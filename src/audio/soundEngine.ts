@@ -333,6 +333,10 @@ export const FURNACE_BLAST_THROTTLE_MS = 120;
 export const RESONANCE_CRATER_THROTTLE_MS = 120;
 export const CAPACITOR_STRIKE_THROTTLE_MS = 95;
 export const SLAG_MINE_DETONATE_THROTTLE_MS = 100;
+export const CINDERLET_DETONATE_THROTTLE_MS = 75;
+export const TRENCH_SPIKE_THROTTLE_MS = 115;
+export const EMERGENCY_BULKHEAD_THROTTLE_MS = 250;
+export const SLAG_CONTAGION_THROTTLE_MS = 85;
 export const BOSS_INTERRUPT_STAGGER_THROTTLE_MS = 200;
 export const BOSS_TETHER_BREAK_THROTTLE_MS = 150;
 const THROTTLE_TIER_PITCH_HZ: readonly [number, number, number, number] = [380, 510, 660, 840];
@@ -1097,6 +1101,15 @@ export class ProceduralSoundEngine {
     let maxCapacitorHopCount = 0;
     let hasSlagMineDetonate = false;
     let slagMineEmpowered = false;
+    let hasCinderletDetonate = false;
+    let maxCinderletHitCount = 0;
+    let hasTrenchSpike = false;
+    let maxTrenchSpikeHitCount = 0;
+    let hasEmergencyBulkhead = false;
+    let maxEmergencyBulkheadInvulnTicks = 0;
+    let hasSlagContagion = false;
+    let maxSlagContagionTargets = 0;
+    let maxSlagContagionChainDepth = 0;
     let piercedHitCount = 0;
     let maxPiercedCount = 0;
     let maxPiercedHardness: number | undefined = undefined;
@@ -1312,6 +1325,7 @@ export class ProceduralSoundEngine {
             deployableSpawnKind = event.kind;
           } else if (
             event.kind === 'arc_pylon' ||
+            (event.kind === 'weld_drone' && deployableSpawnKind !== 'arc_pylon') ||
             (deployableSpawnKind === undefined && event.kind !== undefined)
           ) {
             deployableSpawnKind = event.kind;
@@ -1323,6 +1337,7 @@ export class ProceduralSoundEngine {
             deployableFireKind = event.kind;
           } else if (
             event.kind === 'arc_pylon' ||
+            (event.kind === 'weld_drone' && deployableFireKind !== 'arc_pylon') ||
             (deployableFireKind === undefined && event.kind !== undefined)
           ) {
             deployableFireKind = event.kind;
@@ -1374,6 +1389,46 @@ export class ProceduralSoundEngine {
             slagMineEmpowered = true;
           }
           break;
+        case 'cinderlet_detonate':
+          maxCinderletHitCount = coalesceMaxFinite(
+            hasCinderletDetonate,
+            maxCinderletHitCount,
+            event.hitCount,
+          );
+          hasCinderletDetonate = true;
+          break;
+        case 'trench_spike':
+          if (event.hitCount !== undefined && event.hitCount <= 0) {
+            break;
+          }
+          maxTrenchSpikeHitCount = coalesceMaxFinite(
+            hasTrenchSpike,
+            maxTrenchSpikeHitCount,
+            event.hitCount,
+          );
+          hasTrenchSpike = true;
+          break;
+        case 'emergency_bulkhead':
+          maxEmergencyBulkheadInvulnTicks = coalesceMaxFinite(
+            hasEmergencyBulkhead,
+            maxEmergencyBulkheadInvulnTicks,
+            event.invulnTicks,
+          );
+          hasEmergencyBulkhead = true;
+          break;
+        case 'slag_contagion':
+          maxSlagContagionTargets = coalesceMaxFinite(
+            hasSlagContagion,
+            maxSlagContagionTargets,
+            event.targetCount,
+          );
+          maxSlagContagionChainDepth = coalesceMaxFinite(
+            hasSlagContagion,
+            maxSlagContagionChainDepth,
+            event.chainDepth,
+          );
+          hasSlagContagion = true;
+          break;
         case 'upgrade_offered':
         case 'run_end':
           break;
@@ -1416,6 +1471,9 @@ export class ProceduralSoundEngine {
         }
       }
     }
+    if (hasEmergencyBulkhead) {
+      this.playEmergencyBulkhead(maxEmergencyBulkheadInvulnTicks);
+    }
     if (shouldPlayBossTetherBreak) {
       this.playBossTetherBreak();
     }
@@ -1430,6 +1488,9 @@ export class ProceduralSoundEngine {
     }
     if (hasBulwarkSlam) {
       this.playBulwarkSlam(maxBulwarkSlamRadius);
+    }
+    if (hasTrenchSpike) {
+      this.playTrenchSpike(maxTrenchSpikeHitCount);
     }
     if (hasFurnaceBlast) {
       this.playFurnaceBlast(maxFurnaceStacks);
@@ -1449,6 +1510,9 @@ export class ProceduralSoundEngine {
     if (hasSlagMineDetonate) {
       this.playSlagMineDetonate(slagMineEmpowered);
     }
+    if (hasCinderletDetonate) {
+      this.playCinderletDetonate(maxCinderletHitCount);
+    }
     if (normalKillCount > 0 && this.canSynthesize()) {
       if (normalKillCount >= 3) {
         this.playMultiKillSweep(normalKillCount, hasCritNormalKill, hasWarderKill);
@@ -1457,6 +1521,9 @@ export class ProceduralSoundEngine {
       } else {
         this.playKill(false, firstNormalKillKind);
       }
+    }
+    if (hasSlagContagion) {
+      this.playSlagContagion(maxSlagContagionTargets, maxSlagContagionChainDepth);
     }
     if (hasOverkillBlast) {
       this.playOverkillBlast(maxOverkillRadius);
@@ -4046,6 +4113,28 @@ export class ProceduralSoundEngine {
       return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
     }
 
+    if (kind === 'weld_drone') {
+      // Precision electric arc-weld drone deploy: micro-servo rail lock + twin bright arc-weld chirps + fine spark crackle
+      this.setScratchTone(0, 'triangle', 760 * pitch, 1340 * pitch, 0.048, 0.002, 0.088, 0);
+      this.setScratchToneFilter(0, 'bandpass', 1120 * pitch, 1960 * pitch, 2.8);
+      this.setScratchTone(1, 'sine', 2320 * pitch, 3180 * pitch, 0.052, 0.001, 0.098, 0.022);
+      this.setScratchTone(2, 'square', 1860 * pitch, 2640 * pitch, 0.062, 0.001, 0.072, 0.068);
+      this.setScratchToneFilter(2, 'bandpass', 2480 * pitch, 3420 * pitch, 4.2);
+      this.setScratchNoise(
+        0,
+        'white',
+        0.095,
+        0.001,
+        0.085,
+        'bandpass',
+        5400 * pitch,
+        3600 * pitch,
+        3.6,
+        0.024,
+      );
+      return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
+    }
+
     // Shoulder autocannon / default mechanical deploy: steel clamp-lock thud + crisp dual-latch click
     this.setScratchTone(0, 'triangle', 215 * pitch, 78 * pitch, 0.115, 0.002, 0.15, 0);
     this.setScratchToneFilter(0, 'lowpass', 760 * pitch, 280 * pitch, 1.6);
@@ -4098,6 +4187,23 @@ export class ProceduralSoundEngine {
         3400 * pitch,
         undefined,
         1.6,
+      );
+      return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
+    }
+
+    if (kind === 'weld_drone') {
+      // Quiet compact precision repair-arc zap (priority 1, <= 0.09 peak, <= 0.055s)
+      this.setScratchTone(0, 'sine', 2520 * pitch, 1820 * pitch, 0.04, 0.001, 0.044);
+      this.setScratchNoise(
+        0,
+        'white',
+        0.032,
+        0.001,
+        0.036,
+        'bandpass',
+        4900 * pitch,
+        3200 * pitch,
+        3.4,
       );
       return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
     }
@@ -4694,6 +4800,377 @@ export class ProceduralSoundEngine {
       this.noisesViews[2],
       slot,
     );
+  }
+
+  playCinderletDetonate(hitCount?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const clampedHits = clampFiniteRange(hitCount, 0, 6, 0);
+    const slot = this.prepareVoiceSlot(
+      'card:cinderlet_detonate',
+      CINDERLET_DETONATE_THROTTLE_MS,
+      clampedHits >= 3 ? 3 : 2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const hitNorm = clampedHits / 6;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.78 + hitNorm * 0.28;
+    const durScale = 0.88 + hitNorm * 0.22;
+
+    // Crisp pyro-casing crack transient at t=0 (triangle bandpass 1480 -> 310 Hz)
+    this.setScratchTone(
+      0,
+      'triangle',
+      1480 * pitch,
+      310 * pitch,
+      0.036,
+      0.001,
+      0.13 * gainScale,
+      0,
+    );
+    this.setScratchToneFilter(0, 'bandpass', 2100 * pitch, 780 * pitch, 2.8);
+    // Compact bomblet concussive pop (+6ms sine 168..146 -> 46..40 Hz)
+    this.setScratchTone(
+      1,
+      'sine',
+      (168 - hitNorm * 22) * pitch,
+      (46 - hitNorm * 6) * pitch,
+      0.145 * durScale,
+      0.001,
+      0.19 * gainScale,
+      0.006,
+    );
+    // Hot cinder ember-spark zip (+22ms sawtooth highpass)
+    this.setScratchTone(
+      2,
+      'sawtooth',
+      (920 + hitNorm * 280) * pitch,
+      (460 + hitNorm * 120) * pitch,
+      0.088 * durScale,
+      0.001,
+      (0.055 + hitNorm * 0.04) * gainScale,
+      0.022,
+    );
+    this.setScratchToneFilter(2, 'highpass', 1250 * pitch, undefined, 2.2);
+    // Sharp cinder-spark burst at t=0 (white highpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.072 * durScale,
+      0.001,
+      0.115 * gainScale,
+      'highpass',
+      (3600 + hitNorm * 700) * pitch,
+      1650 * pitch,
+      2.1,
+      0,
+    );
+    // Compact hot-ash puff (+8ms pink bandpass)
+    this.setScratchNoise(
+      1,
+      'pink',
+      0.155 * durScale,
+      0.002,
+      0.125 * gainScale,
+      'bandpass',
+      (1280 + hitNorm * 260) * pitch,
+      290 * pitch,
+      1.3,
+      0.008,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[2], slot);
+  }
+
+  playTrenchSpike(hitCount?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:trench_spike',
+      TRENCH_SPIKE_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedHits = clampFiniteRange(hitCount, 1, 8, 1);
+    const hitNorm = (clampedHits - 1) / 7;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.8 + hitNorm * 0.24;
+    const durScale = 0.88 + hitNorm * 0.22;
+
+    // Mechanical trench-piston launch thud at t=0 (triangle lowpass 162 -> 44 Hz)
+    this.setScratchTone(
+      0,
+      'triangle',
+      162 * pitch,
+      44 * pitch,
+      0.165 * durScale,
+      0.001,
+      0.205 * gainScale,
+      0,
+    );
+    this.setScratchToneFilter(0, 'lowpass', 520 * pitch, 150 * pitch, 1.5);
+    // Upward steel-spike shear eruption (+4ms rising sawtooth bandpass)
+    this.setScratchTone(
+      1,
+      'sawtooth',
+      (380 + hitNorm * 70) * pitch,
+      (1180 + hitNorm * 240) * pitch,
+      0.082 * durScale,
+      0.001,
+      (0.095 + hitNorm * 0.035) * gainScale,
+      0.004,
+    );
+    this.setScratchToneFilter(
+      1,
+      'bandpass',
+      (720 + hitNorm * 140) * pitch,
+      (2150 + hitNorm * 350) * pitch,
+      3.2,
+    );
+    // Impaling steel-spike resonant clash (+24ms square high-Q bandpass)
+    this.setScratchTone(
+      2,
+      'square',
+      (1640 + hitNorm * 260) * pitch,
+      (1220 + hitNorm * 160) * pitch,
+      0.145 * durScale,
+      0.001,
+      (0.075 + hitNorm * 0.035) * gainScale,
+      0.024,
+    );
+    this.setScratchToneFilter(
+      2,
+      'bandpass',
+      (1920 + hitNorm * 280) * pitch,
+      (1340 + hitNorm * 180) * pitch,
+      4.8,
+    );
+    // Rising metallic blade-shear scrape burst at t=0 (white bandpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.095 * durScale,
+      0.001,
+      0.125 * gainScale,
+      'bandpass',
+      (2400 + hitNorm * 450) * pitch,
+      (4100 + hitNorm * 650) * pitch,
+      3.4,
+      0,
+    );
+    // Trench-lip gravel/earth eject wash (+12ms pink lowpass)
+    this.setScratchNoise(
+      1,
+      'pink',
+      0.175 * durScale,
+      0.002,
+      0.12 * gainScale,
+      'lowpass',
+      1050 * pitch,
+      210 * pitch,
+      1.3,
+      0.012,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[2], slot);
+  }
+
+  playEmergencyBulkhead(invulnTicks?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:emergency_bulkhead',
+      EMERGENCY_BULKHEAD_THROTTLE_MS,
+      4,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedTicks = clampFiniteRange(invulnTicks, 30, 240, 132);
+    const durNorm = (clampedTicks - 30) / 210;
+    const pitch = this.nextPitchFactor();
+    const tailScale = 0.88 + durNorm * 0.24;
+
+    // Massive blast-door hull-slam sub-drop at t=0 (sine 126 -> 33 Hz)
+    this.setScratchTone(0, 'sine', 126 * pitch, 33 * pitch, 0.24 * tailScale, 0.002, 0.235, 0);
+    // Heavy hydraulic deadbolt lock clank (+18ms square bandpass 420 -> 155 Hz)
+    this.setScratchTone(1, 'square', 420 * pitch, 155 * pitch, 0.072, 0.001, 0.135, 0.018);
+    this.setScratchToneFilter(1, 'bandpass', 680 * pitch, 260 * pitch, 3.6);
+    // Ascending invulnerability field lock root (+48ms triangle bandpass A4 -> A5)
+    this.setScratchTone(
+      2,
+      'triangle',
+      440 * pitch,
+      880 * pitch,
+      0.25 * tailScale,
+      0.004,
+      0.135,
+      0.048,
+    );
+    this.setScratchToneFilter(2, 'bandpass', 720 * pitch, 1520 * pitch, 2.4);
+    // Upper crystalline safety-field fifth lock (+78ms sine E5 -> E6)
+    this.setScratchTone(
+      3,
+      'sine',
+      659 * pitch,
+      1318 * pitch,
+      0.235 * tailScale,
+      0.005,
+      0.115,
+      0.078,
+    );
+    // Heavy bulkhead kinetic concussion at t=0 (pink lowpass)
+    this.setScratchNoise(
+      0,
+      'pink',
+      0.205 * tailScale,
+      0.002,
+      0.145,
+      'lowpass',
+      920 * pitch,
+      140 * pitch,
+      1.2,
+      0,
+    );
+    // Pressurized heat-flush steam purge (+22ms white highpass)
+    this.setScratchNoise(
+      1,
+      'white',
+      0.165 * tailScale,
+      0.002,
+      0.115,
+      'highpass',
+      3100 * pitch,
+      1450 * pitch,
+      2.0,
+      0.022,
+    );
+
+    return this.renderVoice(this.tonesViews[4], this.noisesViews[2], slot);
+  }
+
+  playSlagContagion(targetCount?: number, chainDepth?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const clampedTargets = clampFiniteRange(targetCount, 1, 6, 1);
+    const clampedDepth = clampFiniteRange(chainDepth, 1, 4, 1);
+    const slot = this.prepareVoiceSlot(
+      'card:slag_contagion',
+      SLAG_CONTAGION_THROTTLE_MS,
+      clampedDepth >= 2 ? 3 : 2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const targetNorm = (clampedTargets - 1) / 5;
+    const depthNorm = (clampedDepth - 1) / 3;
+    const chainPitchMult = 1.0 + depthNorm * 0.24;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.8 + targetNorm * 0.16 + depthNorm * 0.1;
+    const durScale = 0.9 + targetNorm * 0.16;
+
+    // Wet corrosive rupture pop at t=0 (triangle high-Q bandpass)
+    this.setScratchTone(
+      0,
+      'triangle',
+      520 * chainPitchMult * pitch,
+      165 * chainPitchMult * pitch,
+      0.088 * durScale,
+      0.002,
+      0.135 * gainScale,
+      0,
+    );
+    this.setScratchToneFilter(
+      0,
+      'bandpass',
+      940 * chainPitchMult * pitch,
+      310 * chainPitchMult * pitch,
+      4.4,
+    );
+    // Corrosive tendril splash-whip sweep (+18ms rising sawtooth high-Q bandpass)
+    this.setScratchTone(
+      1,
+      'sawtooth',
+      (290 + targetNorm * 90) * chainPitchMult * pitch,
+      (640 + targetNorm * 160) * chainPitchMult * pitch,
+      0.135 * durScale,
+      0.004,
+      (0.085 + targetNorm * 0.03) * gainScale,
+      0.018,
+    );
+    this.setScratchToneFilter(
+      1,
+      'bandpass',
+      780 * chainPitchMult * pitch,
+      1880 * chainPitchMult * pitch,
+      4.8,
+    );
+    // Escalating chain-depth toxic blight shimmer (+44ms sine bandpass)
+    this.setScratchTone(
+      2,
+      'sine',
+      (1120 + depthNorm * 320) * chainPitchMult * pitch,
+      (760 + depthNorm * 220) * chainPitchMult * pitch,
+      0.14 * durScale,
+      0.003,
+      (0.065 + depthNorm * 0.04) * gainScale,
+      0.044,
+    );
+    this.setScratchToneFilter(
+      2,
+      'bandpass',
+      1420 * chainPitchMult * pitch,
+      880 * chainPitchMult * pitch,
+      3.8,
+    );
+    // Acid-slag corrosive sizzle hiss (+4ms white resonant bandpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.175 * durScale,
+      0.004,
+      0.14 * gainScale,
+      'bandpass',
+      (4600 + targetNorm * 700) * pitch,
+      (1850 + depthNorm * 450) * pitch,
+      3.4,
+      0.004,
+    );
+    // Bubbling molten-slag boil wash (+12ms pink bandpass)
+    this.setScratchNoise(
+      1,
+      'pink',
+      0.195 * durScale,
+      0.006,
+      0.125 * gainScale,
+      'bandpass',
+      (1180 + targetNorm * 240) * pitch,
+      360 * pitch,
+      2.6,
+      0.012,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[2], slot);
   }
 
   playBossInterruptStagger(): boolean {
