@@ -63,6 +63,7 @@ import {
   roundMetric,
   validateFrameWorkStats,
   validateRunProvenance,
+  validateSimActiveCombatFrameWorkMs,
 } from '../../tools/playtest/stats.ts';
 import type {
   HarnessResultPayload,
@@ -450,8 +451,10 @@ function makeSampleRunReport(overrides?: {
     ...overrides?.environment?.viewport,
   };
   const { viewport: _viewportOverride, ...envRest } = overrides?.environment ?? {};
+  const effectiveOutcome =
+    overrides?.gameplay?.outcome ?? (mode === 'stress' ? 'stress_complete' : 'victory');
   const gameplay: PlaytestRunReport['gameplay'] = {
-    outcome: mode === 'stress' ? 'stress_complete' : 'victory',
+    outcome: effectiveOutcome,
     turretId,
     simTurretId: mode === 'stress' ? 'autocannon' : turretId,
     stressTargetCount: mode === 'stress' ? 200 : 0,
@@ -466,7 +469,7 @@ function makeSampleRunReport(overrides?: {
     warmupFrames: 0,
     measuredFrames: 32000,
     kills: 2600,
-    finalHp: 100,
+    finalHp: effectiveOutcome === 'defeat' ? 0 : 100,
     maxHp: 120,
     lastRunAshEarned: 280,
     overheatCount: 0,
@@ -6040,6 +6043,525 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(barrelFormatInvalidEntityIdListReason(sparseOne)).toContain('index 0: sparse hole');
       expect(barrelFormatInvalidEntityIdListReason([symbolEntry])).toContain('index 0: symbol');
       expect(barrelFormatInvalidEntityIdListReason([nullProtoEntry])).toContain('index 0: object');
+    });
+  });
+
+  describe('[R50-B] Provenance Parity, Subset-Sum Avg & Outcome HP Bounds (R50-4, R50-7, R50-8)', () => {
+    it('[R50-4] closes all 6 single-run provenance bypasses in validateRunReport, terminal combatFrames=0 in both gates, and null-proto entity arrays', () => {
+      const validNormal = makeSampleRunReport({
+        mode: 'normal',
+        noHitstop: false,
+        gameplay: {
+          outcome: 'victory',
+          stressTargetCount: 0,
+          finalHp: 96,
+          maxHp: 120,
+          combatFrames: 1000,
+        },
+      });
+      const validStress = makeSampleRunReport({
+        mode: 'stress',
+        noHitstop: true,
+        environment: { screenshotsEnabled: false },
+        screenshots: [],
+        gameplay: {
+          outcome: 'stress_complete',
+          simTurretId: 'autocannon',
+          stressTargetCount: 200,
+          finalHp: 1_000_000,
+          maxHp: 1_000_000,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+        },
+        performance: {
+          screenshotPauseMs: 0,
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          measuredFrames: 1000,
+        },
+      });
+      expect(validateRunReport('ValidNormal', validNormal).ok).toBe(true);
+      expect(validateRunReport('ValidStress', validStress).ok).toBe(true);
+      expect(validateRunProvenance(validNormal, 'ValidNormal')).toEqual([]);
+      expect(validateRunProvenance(validStress, 'ValidStress')).toEqual([]);
+
+      // 1. mode==='stress' && noHitstop===true && hitstopFrozenFrames > 0 (with consistent simActive count/ratio)
+      const stressFrozenWithNoHitstop = makeSampleRunReport({
+        mode: 'stress',
+        noHitstop: true,
+        environment: { screenshotsEnabled: false },
+        screenshots: [],
+        gameplay: {
+          outcome: 'stress_complete',
+          simTurretId: 'autocannon',
+          stressTargetCount: 200,
+          finalHp: 1_000_000,
+          maxHp: 1_000_000,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+        },
+        performance: {
+          screenshotPauseMs: 0,
+          hitstopFrozenFrames: 50,
+          hitstopFrozenFrameRatio: 0.05,
+          measuredFrames: 1000,
+          combatFrameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+          simActiveCombatFrameWorkMs: { count: 950, min: 1, avg: 2.02, p50: 2, p95: 3, p99: 4, max: 5 },
+        },
+      });
+      const r1 = validateRunReport('StressNoHitstopFrozen', stressFrozenWithNoHitstop);
+      expect(r1.ok).toBe(false);
+      expect(r1.errors.some((e) => e.includes('hitstopFrozenFrames') && e.includes('noHitstop=true'))).toBe(true);
+      expect(validateRunProvenance(stressFrozenWithNoHitstop, 'StressNoHitstopFrozen').length).toBeGreaterThan(0);
+
+      // 2. mode==='stress' && outcome !== 'stress_complete' (including 'timeout' even with allowTimeout: true)
+      for (const badStressOutcome of ['timeout', 'victory', 'defeat'] as const) {
+        const badStress = makeSampleRunReport({
+          mode: 'stress',
+          noHitstop: true,
+          environment: { screenshotsEnabled: false },
+          screenshots: [],
+          gameplay: {
+            ...validStress.gameplay,
+            outcome: badStressOutcome,
+            finalHp: badStressOutcome === 'defeat' ? 0 : 1_000_000,
+          },
+          performance: {
+            screenshotPauseMs: 0,
+            hitstopFrozenFrames: 0,
+            hitstopFrozenFrameRatio: 0,
+            measuredFrames: 1000,
+          },
+        });
+        const resDefault = validateRunReport(`Stress-${badStressOutcome}`, badStress);
+        expect(resDefault.ok, `stress outcome=${badStressOutcome} must fail`).toBe(false);
+        expect(resDefault.errors.some((e) => e.includes('gameplay.outcome'))).toBe(true);
+        const resAllowTimeout = validateRunReport(`StressAllow-${badStressOutcome}`, badStress, {
+          allowTimeout: true,
+        });
+        expect(resAllowTimeout.ok, `stress outcome=${badStressOutcome} must fail even with allowTimeout`).toBe(false);
+      }
+      const normalStressComplete = makeSampleRunReport({
+        mode: 'normal',
+        gameplay: { ...validNormal.gameplay, outcome: 'stress_complete' },
+      });
+      expect(validateRunReport('NormalStressComplete', normalStressComplete).ok).toBe(false);
+
+      // 3. mode==='normal' && noHitstop===true
+      const normalNoHitstop = makeSampleRunReport({
+        mode: 'normal',
+        noHitstop: true,
+        gameplay: validNormal.gameplay,
+      });
+      const r3 = validateRunReport('NormalNoHitstop', normalNoHitstop);
+      expect(r3.ok).toBe(false);
+      expect(r3.errors.some((e) => e.includes('noHitstop=true'))).toBe(true);
+
+      // 4. mode==='normal' && stressTargetCount not in {undefined, null, 0}
+      for (const okStc of [undefined, null, 0] as const) {
+        const okRep = makeSampleRunReport({
+          mode: 'normal',
+          gameplay: { ...validNormal.gameplay, stressTargetCount: okStc },
+        });
+        expect(validateRunReport(`NormalStcOk-${String(okStc)}`, okRep).ok).toBe(true);
+      }
+      for (const badStc of [200, 1, -1, Number.NaN]) {
+        const badRep = makeSampleRunReport({
+          mode: 'normal',
+          gameplay: { ...validNormal.gameplay, stressTargetCount: badStc },
+        });
+        const r4 = validateRunReport(`NormalStcBad-${String(badStc)}`, badRep);
+        expect(r4.ok, `normal stressTargetCount=${String(badStc)} must fail`).toBe(false);
+        expect(r4.errors.some((e) => e.includes('stressTargetCount'))).toBe(true);
+      }
+
+      // 5. screenshotsEnabled===false with screenshots.length > 0 or screenshotPauseMs !== 0 or non-array
+      const validShot = {
+        key: 'final',
+        path: 'D:\\learn-data\\.tmp\\final.png',
+        frame: 500,
+        tick: 500,
+        tide: 1,
+        phase: 'combat',
+        bytes: 12_000,
+      };
+      const shotsDisabledWithShot = makeSampleRunReport({
+        mode: 'normal',
+        environment: { screenshotsEnabled: false },
+        screenshots: [validShot],
+        gameplay: validNormal.gameplay,
+        performance: { screenshotPauseMs: 0 },
+      });
+      const r5a = validateRunReport('ShotsDisabledLeak', shotsDisabledWithShot);
+      expect(r5a.ok).toBe(false);
+      expect(r5a.errors.some((e) => e.includes('screenshotsEnabled=false'))).toBe(true);
+
+      const shotsDisabledWithPause = makeSampleRunReport({
+        mode: 'normal',
+        environment: { screenshotsEnabled: false },
+        screenshots: [],
+        gameplay: validNormal.gameplay,
+        performance: { screenshotPauseMs: 125 },
+      });
+      const r5b = validateRunReport('ShotsDisabledPause', shotsDisabledWithPause);
+      expect(r5b.ok).toBe(false);
+      expect(r5b.errors.some((e) => e.includes('screenshotPauseMs'))).toBe(true);
+
+      const shotsDisabledNanPause = makeSampleRunReport({
+        mode: 'normal',
+        environment: { screenshotsEnabled: false },
+        screenshots: [],
+        gameplay: validNormal.gameplay,
+        performance: { screenshotPauseMs: Number.NaN },
+      });
+      expect(validateRunReport('ShotsDisabledNanPause', shotsDisabledNanPause).ok).toBe(false);
+
+      const nonArrayShots: PlaytestRunReport = {
+        ...validNormal,
+        screenshots: 'corrupt' as unknown as PlaytestRunReport['screenshots'],
+      };
+      expect(() => validateRunReport('NonArrayShots', nonArrayShots)).not.toThrow();
+      expect(validateRunReport('NonArrayShots', nonArrayShots).ok).toBe(false);
+
+      // 6. Terminal outcomes ('victory', 'defeat', 'stress_complete') with combatFrames===0 rejected in BOTH gates;
+      //    genuine normal 'timeout' with combatFrames===0 stays allowed under allowTimeout: true
+      const zeroStats = { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 };
+      const makeZeroCombat = (
+        mode: 'normal' | 'stress',
+        outcome: 'victory' | 'defeat' | 'timeout' | 'stress_complete',
+      ): PlaytestRunReport =>
+        makeSampleRunReport({
+          mode,
+          noHitstop: mode === 'stress',
+          gameplay: {
+            outcome,
+            simTurretId: mode === 'stress' ? 'autocannon' : 'ashrain',
+            stressTargetCount: mode === 'stress' ? 200 : 0,
+            finalHp: outcome === 'defeat' ? 0 : 100,
+            maxHp: 120,
+            combatFrames: 0,
+            redlineFrames: 0,
+            redlineFrameRatio: 0,
+            overheatedFrames: 0,
+            overheatedFrameRatio: 0,
+            throttleTierFrames: [0, 0, 0, 0],
+          },
+          performance: {
+            hitstopFrozenFrames: 0,
+            hitstopFrozenFrameRatio: 0,
+            combatFrameWorkMs: zeroStats,
+            simActiveCombatFrameWorkMs: zeroStats,
+          },
+        });
+      for (const [mode, outcome] of [
+        ['normal', 'victory'],
+        ['normal', 'defeat'],
+        ['stress', 'stress_complete'],
+      ] as const) {
+        const rep = makeZeroCombat(mode, outcome);
+        const rr = validateRunReport(`ZeroCf-${outcome}`, rep);
+        expect(rr.ok, `validateRunReport must reject ${outcome} with combatFrames=0`).toBe(false);
+        expect(rr.errors.some((e) => e.includes('combatFrames=0'))).toBe(true);
+        const rp = validateRunProvenance(rep, `ZeroCf-${outcome}`);
+        expect(rp.some((e) => e.includes('combatFrames=0'))).toBe(true);
+      }
+      const zeroCombatTimeout = makeZeroCombat('normal', 'timeout');
+      expect(validateRunReport('ZeroCfTimeoutDenied', zeroCombatTimeout).ok).toBe(false);
+      expect(
+        validateRunReport('ZeroCfTimeoutAllowed', zeroCombatTimeout, { allowTimeout: true }).ok,
+      ).toBe(true);
+
+      // 7. Bonus R49-B R2 hygiene: null-prototype valid-element arrays must never throw TypeError on join()
+      const nullProtoAshlings = Object.setPrototypeOf(['exp-ashling'], null) as unknown as readonly string[];
+      const nullProtoCards = Object.setPrototypeOf(['exp-card'], null) as unknown as readonly string[];
+      const nullProtoRep = makeSampleRunReport({
+        mode: 'normal',
+        gameplay: {
+          ...validNormal.gameplay,
+          unrecognizedAshlingKinds: nullProtoAshlings,
+          unrecognizedOfferedCardIds: nullProtoCards,
+        },
+      });
+      expect(() => validateRunReport('NullProtoEntities', nullProtoRep)).not.toThrow();
+      const npReport = validateRunReport('NullProtoEntities', nullProtoRep);
+      expect(npReport.ok).toBe(false);
+      expect(npReport.errors.some((e) => e.includes('exp-ashling'))).toBe(true);
+      expect(npReport.errors.some((e) => e.includes('exp-card'))).toBe(true);
+      expect(() => validateRunProvenance(nullProtoRep, 'NullProtoEntities')).not.toThrow();
+      const npProv = validateRunProvenance(nullProtoRep, 'NullProtoEntities');
+      expect(npProv.some((e) => e.includes('exp-ashling'))).toBe(true);
+      expect(npProv.some((e) => e.includes('exp-card'))).toBe(true);
+    });
+
+    it('[R50-7] enforces algebraic subset-sum avg lower & upper bounds in validateSimActiveCombatFrameWorkMs across all 5 gates', () => {
+      const validDumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 10,
+          finalHp: 0,
+          maxHp: 120,
+          kills: 600,
+          combatFrames: 1000,
+          redlineFrames: 150,
+          redlineFrameRatio: 0.15,
+          throttleTierFrames: [200, 600, 150, 50],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          combatFrameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 10 },
+          simActiveCombatFrameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 10 },
+        },
+      });
+
+      const makeTactWithPerf = (
+        hitstopFrozenFrames: number,
+        cfw: PlaytestRunReport['performance']['combatFrameWorkMs'],
+        simActive: PlaytestRunReport['performance']['simActiveCombatFrameWorkMs'],
+      ): PlaytestRunReport =>
+        makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: {
+            outcome: 'victory',
+            finalTide: 20,
+            finalHp: 96,
+            maxHp: 120,
+            kills: 2400,
+            combatFrames: cfw.count,
+            measuredFrames: cfw.count,
+            redlineFrames: Math.round(cfw.count * 0.75),
+            redlineFrameRatio: 0.75,
+            throttleTierFrames: [0, cfw.count, 0, 0],
+          },
+          performance: {
+            measuredFrames: cfw.count,
+            hitstopFrozenFrames,
+            hitstopFrozenFrameRatio: cfw.count > 0 ? roundMetric(hitstopFrozenFrames / cfw.count, 4) : 0,
+            combatFrameWorkMs: cfw,
+            simActiveCombatFrameWorkMs: simActive,
+          },
+        });
+
+      // Exact lower-bound repro: 900 * 9 + 100 * 1 = 8200 > 1000 * 2 + tol (implied frozen avg = -61ms)
+      const lowerViolator = makeTactWithPerf(
+        100,
+        { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 10 },
+        { count: 900, min: 1, avg: 9, p50: 9, p95: 9, p99: 10, max: 10 },
+      );
+      expect(
+        validateSimActiveCombatFrameWorkMs(lowerViolator, 'Lower').some((e) =>
+          e.includes('subset-sum lower bound') && e.includes('-61ms'),
+        ),
+      ).toBe(true);
+      expect(validateRunReport('Lower', lowerViolator).ok).toBe(false);
+      expect(validateRunProvenance(lowerViolator, 'Lower').some((e) => e.includes('subset-sum'))).toBe(true);
+      expect(evaluateComparableMultiRunSpread([lowerViolator, lowerViolator]).comparable).toBe(false);
+      const lowerPair = evaluatePolicyPairGate(validDumb, lowerViolator);
+      expect(lowerPair.passed).toBe(false);
+      expect(lowerPair.alarms.some((a) => a.code === 'pair_provenance_mismatch' && a.message.includes('subset-sum'))).toBe(
+        true,
+      );
+
+      // Symmetric upper-bound repro: 900 * 2 + 100 * 10 = 2800 < 1000 * 9 - tol (implied frozen avg = 72ms > max=10ms)
+      const upperViolator = makeTactWithPerf(
+        100,
+        { count: 1000, min: 1, avg: 9, p50: 9, p95: 9, p99: 10, max: 10 },
+        { count: 900, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 10 },
+      );
+      expect(
+        validateSimActiveCombatFrameWorkMs(upperViolator, 'Upper').some((e) =>
+          e.includes('subset-sum upper bound') && e.includes('72ms'),
+        ),
+      ).toBe(true);
+      expect(validateRunReport('Upper', upperViolator).ok).toBe(false);
+      expect(validateRunProvenance(upperViolator, 'Upper').some((e) => e.includes('subset-sum'))).toBe(true);
+      expect(evaluateComparableMultiRunSpread([upperViolator, upperViolator]).comparable).toBe(false);
+      expect(evaluatePolicyPairGate(validDumb, upperViolator).passed).toBe(false);
+
+      // Worst-case 3-decimal roundMetric boundary: 900*2.001 + 100*0.501 = 1851.0 vs 1000*1.850 = 1850.0 (tol = 1.000001)
+      const atRoundEdge = makeTactWithPerf(
+        100,
+        { count: 1000, min: 0.501, avg: 1.85, p50: 1.85, p95: 2.5, p99: 2.9, max: 3 },
+        { count: 900, min: 0.501, avg: 2.001, p50: 2.0, p95: 2.5, p99: 2.9, max: 3 },
+      );
+      expect(validateSimActiveCombatFrameWorkMs(atRoundEdge, 'RoundEdge')).toEqual([]);
+      expect(validateRunReport('RoundEdge', atRoundEdge).ok).toBe(true);
+
+      const pastRoundEdge = makeTactWithPerf(
+        100,
+        { count: 1000, min: 0.501, avg: 1.85, p50: 1.85, p95: 2.5, p99: 2.9, max: 3 },
+        { count: 900, min: 0.501, avg: 2.003, p50: 2.0, p95: 2.5, p99: 2.9, max: 3 },
+      );
+      expect(validateSimActiveCombatFrameWorkMs(pastRoundEdge, 'PastRoundEdge').length).toBeGreaterThan(0);
+
+      // All-frozen edge case (simActive.count === 0 && hitstopFrozenFrames === cfw.count) remains clean
+      const allFrozen = makeTactWithPerf(
+        100,
+        { count: 100, min: 0.4, avg: 0.8, p50: 0.8, p95: 1.2, p99: 1.5, max: 2.0 },
+        { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 },
+      );
+      expect(validateSimActiveCombatFrameWorkMs(allFrozen, 'AllFrozen')).toEqual([]);
+      expect(validateRunReport('AllFrozen', allFrozen).ok).toBe(true);
+
+      // Finite huge avg overflow guard (prevents Infinity > Infinity false-negative)
+      const overflowRep = makeTactWithPerf(
+        100,
+        { count: 1000, min: 1, avg: 1e308, p50: 1e308, p95: 1e308, p99: 1e308, max: 1e308 },
+        { count: 900, min: 1, avg: 1e308, p50: 1e308, p95: 1e308, p99: 1e308, max: 1e308 },
+      );
+      expect(validateSimActiveCombatFrameWorkMs(overflowRep, 'Overflow').length).toBeGreaterThan(0);
+    });
+
+    it('[R50-8] enforces strict victory HP (0 < finalHp <= maxHp), maxHp/finalHp bounds, and defeat finalHp===0', () => {
+      const validDumbDefeat = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 10,
+          finalHp: 0,
+          maxHp: 120,
+          kills: 600,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+        },
+        performance: { measuredFrames: 1000 },
+      });
+      const validDumbVictory = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 60,
+          maxHp: 120,
+          kills: 2000,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+        },
+        performance: { measuredFrames: 1000 },
+      });
+      const validTactFullHp = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 120,
+          maxHp: 120,
+          kills: 2400,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+        },
+        performance: { measuredFrames: 1000 },
+      });
+      const validTactFractionalHp = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 108.08,
+          maxHp: 116,
+          kills: 2400,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+        },
+        performance: { measuredFrames: 1000 },
+      });
+      expect(validateRunReport('ValidDumbDefeat', validDumbDefeat).ok).toBe(true);
+      expect(validateRunProvenance(validDumbDefeat, 'ValidDumbDefeat')).toEqual([]);
+      expect(validateRunReport('ValidTactFullHp', validTactFullHp).ok).toBe(true);
+      expect(validateRunReport('ValidTactFractional', validTactFractionalHp).ok).toBe(true);
+      expect(evaluatePolicyPairGate(validDumbDefeat, validTactFullHp).passed).toBe(true);
+      expect(evaluatePolicyPairGate(validDumbVictory, validTactFractionalHp).passed).toBe(true);
+
+      // Invalid victory HP cases: 0/120, 999/120, -1/120, null/120, NaN/120, 50/0, 50/-10, 50/null
+      const badVictoryHpCases: ReadonlyArray<readonly [string, number | null, number | null]> = [
+        ['zero-victory', 0, 120],
+        ['over-max-victory', 999, 120],
+        ['neg-victory', -1, 120],
+        ['null-final-victory', null, 120],
+        ['nan-final-victory', Number.NaN, 120],
+        ['zero-max-victory', 50, 0],
+        ['neg-max-victory', 50, -10],
+        ['null-max-victory', 50, null],
+      ];
+      for (const [caseName, finalHp, maxHp] of badVictoryHpCases) {
+        const badWin = makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: {
+            ...validTactFullHp.gameplay,
+            outcome: 'victory',
+            finalHp,
+            maxHp,
+          },
+          performance: { measuredFrames: 1000 },
+        });
+        expect(validateRunReport(caseName, badWin).ok, `validateRunReport ${caseName}`).toBe(false);
+        expect(validateRunProvenance(badWin, caseName).length, `validateRunProvenance ${caseName}`).toBeGreaterThan(0);
+        expect(evaluateComparableMultiRunSpread([badWin, badWin]).comparable, `spread ${caseName}`).toBe(false);
+        const pairRes = evaluatePolicyPairGate(validDumbVictory, badWin);
+        expect(pairRes.passed, `pair ${caseName}`).toBe(false);
+        expect(pairRes.alarms.map((a) => a.code)).toContain('pair_provenance_mismatch');
+        // Double-victory comparison must NOT award tactical a fake ratio win (e.g. 999/120 = 832.5%)
+        expect(pairRes.alarms.map((a) => a.code)).toContain('tactical_underperformed_dumb');
+      }
+
+      // Dumb victory with 0/120 also rejected in pair gate
+      const zeroDumbWin = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: { ...validDumbVictory.gameplay, outcome: 'victory', finalHp: 0, maxHp: 120 },
+        performance: { measuredFrames: 1000 },
+      });
+      const zeroDumbPair = evaluatePolicyPairGate(zeroDumbWin, validTactFullHp);
+      expect(zeroDumbPair.passed).toBe(false);
+      expect(zeroDumbPair.alarms.map((a) => a.code)).toContain('pair_provenance_mismatch');
+
+      // Defeat with positive HP (120/120, 1/120) rejected by validateRunReport, validateRunProvenance, and spread gate
+      for (const badDefeatHp of [120, 1]) {
+        const badDefeat = makeSampleRunReport({
+          policy: 'dumb',
+          gameplay: {
+            ...validDumbDefeat.gameplay,
+            outcome: 'defeat',
+            finalHp: badDefeatHp,
+            maxHp: 120,
+          },
+          performance: { measuredFrames: 1000 },
+        });
+        const rr = validateRunReport(`DefeatHp-${badDefeatHp}`, badDefeat);
+        expect(rr.ok).toBe(false);
+        expect(rr.errors.some((e) => e.includes('must be 0 for outcome=defeat'))).toBe(true);
+        const rp = validateRunProvenance(badDefeat, `DefeatHp-${badDefeatHp}`);
+        expect(rp.some((e) => e.includes('must be 0 for outcome=defeat'))).toBe(true);
+        expect(evaluateComparableMultiRunSpread([badDefeat, badDefeat]).comparable).toBe(false);
+      }
+
+      // Defeat with finalHp > maxHp (999/120) rejected by ALL 4 gates including evaluatePolicyPairGate
+      const overMaxDefeat = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: { ...validDumbDefeat.gameplay, outcome: 'defeat', finalHp: 999, maxHp: 120 },
+        performance: { measuredFrames: 1000 },
+      });
+      expect(validateRunReport('DefeatOverMax', overMaxDefeat).ok).toBe(false);
+      expect(validateRunProvenance(overMaxDefeat, 'DefeatOverMax').length).toBeGreaterThan(0);
+      expect(evaluatePolicyPairGate(overMaxDefeat, validTactFullHp).passed).toBe(false);
+
+      // Stress mode HP bounds (1_000_000/1_000_000 ok, 1_000_001/1_000_000 rejected)
+      const overMaxStress = makeSampleRunReport({
+        mode: 'stress',
+        noHitstop: true,
+        gameplay: {
+          outcome: 'stress_complete',
+          simTurretId: 'autocannon',
+          stressTargetCount: 200,
+          finalHp: 1_000_001,
+          maxHp: 1_000_000,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+        },
+        performance: { measuredFrames: 1000 },
+      });
+      expect(validateRunReport('StressOverMax', overMaxStress).ok).toBe(false);
+      expect(validateRunProvenance(overMaxStress, 'StressOverMax').length).toBeGreaterThan(0);
     });
   });
 });

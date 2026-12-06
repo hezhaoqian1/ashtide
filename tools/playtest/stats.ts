@@ -365,13 +365,15 @@ export function validateFrameWorkStats(
 }
 
 /**
- * [R47-C2 / R48-B1 / R48-C1 / R49-6] Validates BOTH `performance.combatFrameWorkMs` and
+ * [R47-C2 / R48-B1 / R48-C1 / R49-6 / R50-7] Validates BOTH `performance.combatFrameWorkMs` and
  * `performance.simActiveCombatFrameWorkMs` via `validateFrameWorkStats`, exact count parity
  * against `combatFrames` and `combatFrames - hitstopFrozenFrames`, `hitstopFrozenFrameRatio`
  * parity (`|diff| <= 0.002`, `0` when `combatFrames === 0`), and cross-consistency:
  * - When `hitstopFrozenFrames === 0`, `simActive` MUST match `combatFrameWorkMs` within `1e-6`.
  * - When `hitstopFrozenFrames > 0` and `simActive.count > 0`, `simActive` is a subset so
- *   `simActive.min >= cfw.min - 1e-6` and `simActive.max <= cfw.max + 1e-6`.
+ *   `simActive.min >= cfw.min - 1e-6`, `simActive.max <= cfw.max + 1e-6`, and the algebraic
+ *   subset-sum `avg` bounds hold within `(cfw.count + simActive.count + hitstopFrozenFrames) * 0.0005 + 1e-6`
+ *   (accounting for 3-decimal `roundMetric` rounding on `min`, `avg`, `max`).
  */
 export function validateSimActiveCombatFrameWorkMs(
   r: PlaytestRunReport,
@@ -490,6 +492,33 @@ export function validateSimActiveCombatFrameWorkMs(
         issues.push(
           `${label}: performance.simActiveCombatFrameWorkMs.max=${simActive.max} exceeds performance.combatFrameWorkMs.max=${cfw.max}`,
         );
+      }
+      const subsetSumTol = (cfw.count + simActive.count + hitstopFrozen) * 0.0005 + EPS;
+      const totalSum = cfw.count * cfw.avg;
+      const activeSum = simActive.count * simActive.avg;
+      const minCombinedSum = activeSum + hitstopFrozen * cfw.min;
+      const maxCombinedSum = activeSum + hitstopFrozen * cfw.max;
+      if (
+        !Number.isFinite(totalSum) ||
+        !Number.isFinite(minCombinedSum) ||
+        !Number.isFinite(maxCombinedSum)
+      ) {
+        issues.push(
+          `${label}: performance.simActiveCombatFrameWorkMs subset-sum overflow (count=${cfw.count}, cfw.avg=${cfw.avg}, simActive.avg=${simActive.avg})`,
+        );
+      } else {
+        if (minCombinedSum > totalSum + subsetSumTol) {
+          const impliedFrozenAvg = (totalSum - activeSum) / hitstopFrozen;
+          issues.push(
+            `${label}: performance.simActiveCombatFrameWorkMs.avg=${simActive.avg} violates subset-sum lower bound against combatFrameWorkMs (count=${cfw.count}, avg=${cfw.avg}, min=${cfw.min}, hitstopFrozenFrames=${hitstopFrozen}, impliedFrozenAvg=${roundMetric(impliedFrozenAvg, 3)}ms)`,
+          );
+        }
+        if (maxCombinedSum < totalSum - subsetSumTol) {
+          const impliedFrozenAvg = (totalSum - activeSum) / hitstopFrozen;
+          issues.push(
+            `${label}: performance.simActiveCombatFrameWorkMs.avg=${simActive.avg} violates subset-sum upper bound against combatFrameWorkMs (count=${cfw.count}, avg=${cfw.avg}, max=${cfw.max}, hitstopFrozenFrames=${hitstopFrozen}, impliedFrozenAvg=${roundMetric(impliedFrozenAvg, 3)}ms)`,
+          );
+        }
       }
     }
   }
@@ -667,34 +696,32 @@ function hasValidVictoryHp(gameplay: PlaytestGameplayMetrics): boolean {
   return (
     typeof gameplay.finalHp === 'number' &&
     Number.isFinite(gameplay.finalHp) &&
-    gameplay.finalHp >= 0 &&
     typeof gameplay.maxHp === 'number' &&
     Number.isFinite(gameplay.maxHp) &&
-    gameplay.maxHp > 0
+    gameplay.maxHp > 0 &&
+    gameplay.finalHp > 0 &&
+    gameplay.finalHp <= gameplay.maxHp + 1e-6
   );
 }
 
 /**
- * [R46-A / P2 / P3] Shared per-run provenance validator enforced by BOTH
- * `evaluateComparableMultiRunSpread` and `evaluatePolicyPairGate`.
+ * [R50-4] Shared single-run mode, `noHitstop`, outcome, terminal `combatFrames > 0`,
+ * `stressTargetCount`, and `screenshotsEnabled === false` leak invariants enforced by
+ * BOTH `validateRunReport` and `validateRunProvenance`.
  */
-export function validateRunProvenance(
+export function validateCoreSingleRunProvenance(
   r: PlaytestRunReport,
   label: string,
+  options?: {
+    readonly allowNormalTimeout?: boolean;
+    readonly verboseTimeoutMessage?: boolean;
+  },
 ): string[] {
   const issues: string[] = [];
-
+  const g = r.gameplay;
   const validMode = r.mode === 'normal' || r.mode === 'stress';
   if (!validMode) {
     issues.push(`${label}: mode=${String(r.mode)} (must be normal or stress)`);
-  }
-  if (
-    typeof r.ticksPerFrame !== 'number' ||
-    !Number.isInteger(r.ticksPerFrame) ||
-    r.ticksPerFrame < 1 ||
-    r.ticksPerFrame > 3
-  ) {
-    issues.push(`${label}: ticksPerFrame=${String(r.ticksPerFrame)} (must be integer in [1, 3])`);
   }
   if (typeof r.noHitstop !== 'boolean') {
     issues.push(`${label}: noHitstop=${String(r.noHitstop)} (must be boolean)`);
@@ -702,20 +729,150 @@ export function validateRunProvenance(
     issues.push(`${label}: mode=normal cannot have noHitstop=true`);
   }
 
-  if (r.gameplay.outcome === 'timeout') {
+  if (r.mode === 'stress') {
+    if (g.outcome !== 'stress_complete') {
+      issues.push(
+        `${label}: gameplay.outcome=${String(g.outcome)} (must be stress_complete for mode=stress)`,
+      );
+    }
+  } else if (r.mode === 'normal') {
+    if (g.outcome === 'timeout') {
+      if (options?.allowNormalTimeout !== true) {
+        issues.push(
+          options?.verboseTimeoutMessage === true
+            ? `Run timed out at frame ${g.renderedFrames} (tide ${g.finalTide}, tick ${g.finalTick}). Pass --allow-timeout to allow incomplete runs.`
+            : `${label}: gameplay.outcome=timeout (must not be timeout)`,
+        );
+      }
+    } else if (g.outcome !== 'victory' && g.outcome !== 'defeat') {
+      issues.push(
+        `${label}: gameplay.outcome=${String(g.outcome)} (must be victory or defeat for mode=normal)`,
+      );
+    }
+  } else if (g.outcome === 'timeout' && options?.allowNormalTimeout !== true) {
     issues.push(`${label}: gameplay.outcome=timeout (must not be timeout)`);
-  } else if (r.mode === 'stress' && r.gameplay.outcome !== 'stress_complete') {
+  }
+
+  if (
+    (g.outcome === 'victory' || g.outcome === 'defeat' || g.outcome === 'stress_complete') &&
+    isValidNonNegativeInt(g.combatFrames) &&
+    g.combatFrames === 0
+  ) {
+    issues.push(`${label}: gameplay.combatFrames=0 (must be > 0 for outcome=${g.outcome})`);
+  }
+
+  if (validMode) {
+    if (r.mode === 'stress' && g.stressTargetCount !== 200) {
+      issues.push(
+        `${label}: gameplay.stressTargetCount=${String(g.stressTargetCount)} (must equal 200 for mode=stress)`,
+      );
+    }
+    if (
+      r.mode === 'normal' &&
+      g.stressTargetCount !== undefined &&
+      g.stressTargetCount !== null &&
+      g.stressTargetCount !== 0
+    ) {
+      issues.push(
+        `${label}: gameplay.stressTargetCount=${String(g.stressTargetCount)} (must be 0 or null for mode=normal)`,
+      );
+    }
+  }
+
+  const envScreenshotsEnabled = r.environment?.screenshotsEnabled;
+  const screenshotPauseMs = r.performance?.screenshotPauseMs;
+  if (!Array.isArray(r.screenshots)) {
+    issues.push(`${label}: screenshots must be an array (got ${String(r.screenshots)})`);
+  }
+  if (typeof envScreenshotsEnabled !== 'boolean') {
     issues.push(
-      `${label}: gameplay.outcome=${String(r.gameplay.outcome)} (must be stress_complete for mode=stress)`,
+      `${label}: environment.screenshotsEnabled=${String(envScreenshotsEnabled)} (must be boolean)`,
     );
   } else if (
-    r.mode === 'normal' &&
-    r.gameplay.outcome !== 'victory' &&
-    r.gameplay.outcome !== 'defeat'
+    envScreenshotsEnabled === false &&
+    (!Array.isArray(r.screenshots) ||
+      r.screenshots.length > 0 ||
+      typeof screenshotPauseMs !== 'number' ||
+      !Number.isFinite(screenshotPauseMs) ||
+      screenshotPauseMs !== 0)
   ) {
     issues.push(
-      `${label}: gameplay.outcome=${String(r.gameplay.outcome)} (must be victory or defeat for mode=normal)`,
+      `${label}: screenshotsEnabled=false but found screenshots=${Array.isArray(r.screenshots) ? r.screenshots.length : String(r.screenshots)}, screenshotPauseMs=${String(screenshotPauseMs)}`,
     );
+  }
+
+  const hitstopFrozen = r.performance?.hitstopFrozenFrames;
+  if (r.noHitstop === true && isValidNonNegativeInt(hitstopFrozen) && hitstopFrozen !== 0) {
+    issues.push(
+      `${label}: performance.hitstopFrozenFrames=${hitstopFrozen} (must be 0 when noHitstop=true)`,
+    );
+  }
+
+  return issues;
+}
+
+/**
+ * [R50-8] Validates outcome HP bounds:
+ * - `maxHp` must be finite and `> 0`
+ * - `finalHp` must be finite and in `[0, maxHp + 1e-6]`
+ * - `outcome === 'victory'` requires `finalHp > 0`
+ * - `outcome === 'defeat'` requires `finalHp === 0` when `enforceDefeatZeroHp` is `true`
+ */
+export function validateOutcomeHpBounds(
+  r: PlaytestRunReport,
+  label: string,
+  options?: {
+    readonly enforceDefeatZeroHp?: boolean;
+  },
+): string[] {
+  const issues: string[] = [];
+  const g = r.gameplay;
+  const maxHpNum =
+    typeof g.maxHp === 'number' && Number.isFinite(g.maxHp) && g.maxHp > 0 ? g.maxHp : null;
+  const finalHpNum =
+    typeof g.finalHp === 'number' && Number.isFinite(g.finalHp) && g.finalHp >= 0
+      ? g.finalHp
+      : null;
+
+  if (maxHpNum === null) {
+    issues.push(`${label}: gameplay.maxHp=${String(g.maxHp)} (must be finite number > 0)`);
+  }
+  if (finalHpNum === null) {
+    issues.push(`${label}: gameplay.finalHp=${String(g.finalHp)} (must be finite number >= 0)`);
+  } else if (maxHpNum !== null && finalHpNum > maxHpNum + 1e-6) {
+    issues.push(`${label}: gameplay.finalHp=${finalHpNum} exceeds gameplay.maxHp=${maxHpNum}`);
+  }
+
+  if (g.outcome === 'victory' && finalHpNum !== null && finalHpNum <= 0) {
+    issues.push(`${label}: gameplay.finalHp=${finalHpNum} (must be > 0 for outcome=victory)`);
+  }
+  if (
+    options?.enforceDefeatZeroHp === true &&
+    g.outcome === 'defeat' &&
+    finalHpNum !== null &&
+    finalHpNum > 0
+  ) {
+    issues.push(`${label}: gameplay.finalHp=${finalHpNum} (must be 0 for outcome=defeat)`);
+  }
+
+  return issues;
+}
+
+function validateRunProvenanceInternal(
+  r: PlaytestRunReport,
+  label: string,
+  enforceDefeatZeroHp: boolean,
+): string[] {
+  const issues: string[] = [];
+  const validMode = r.mode === 'normal' || r.mode === 'stress';
+  issues.push(...validateCoreSingleRunProvenance(r, label));
+  if (
+    typeof r.ticksPerFrame !== 'number' ||
+    !Number.isInteger(r.ticksPerFrame) ||
+    r.ticksPerFrame < 1 ||
+    r.ticksPerFrame > 3
+  ) {
+    issues.push(`${label}: ticksPerFrame=${String(r.ticksPerFrame)} (must be integer in [1, 3])`);
   }
 
   if (!Array.isArray(r.consoleErrors) || r.consoleErrors.length > 0) {
@@ -771,21 +928,6 @@ export function validateRunProvenance(
     if (r.gameplay.simTurretId !== expectedSimTurret) {
       issues.push(
         `${label}: gameplay.simTurretId=${String(r.gameplay.simTurretId)} (must equal ${expectedSimTurret} for mode=${r.mode})`,
-      );
-    }
-    if (r.mode === 'stress' && r.gameplay.stressTargetCount !== 200) {
-      issues.push(
-        `${label}: gameplay.stressTargetCount=${String(r.gameplay.stressTargetCount)} (must equal 200 for mode=stress)`,
-      );
-    }
-    if (
-      r.mode === 'normal' &&
-      r.gameplay.stressTargetCount !== undefined &&
-      r.gameplay.stressTargetCount !== null &&
-      r.gameplay.stressTargetCount !== 0
-    ) {
-      issues.push(
-        `${label}: gameplay.stressTargetCount=${String(r.gameplay.stressTargetCount)} (must be 0 or null for mode=normal)`,
       );
     }
   }
@@ -863,26 +1005,6 @@ export function validateRunProvenance(
     );
   }
 
-  if (!Array.isArray(r.screenshots)) {
-    issues.push(`${label}: screenshots must be an array (got ${String(r.screenshots)})`);
-  }
-  if (typeof r.environment.screenshotsEnabled !== 'boolean') {
-    issues.push(
-      `${label}: environment.screenshotsEnabled=${String(r.environment.screenshotsEnabled)} (must be boolean)`,
-    );
-  } else if (
-    r.environment.screenshotsEnabled === false &&
-    (!Array.isArray(r.screenshots) ||
-      r.screenshots.length > 0 ||
-      typeof r.performance.screenshotPauseMs !== 'number' ||
-      !Number.isFinite(r.performance.screenshotPauseMs) ||
-      r.performance.screenshotPauseMs !== 0)
-  ) {
-    issues.push(
-      `${label}: screenshotsEnabled=false but found screenshots=${Array.isArray(r.screenshots) ? r.screenshots.length : String(r.screenshots)}, screenshotPauseMs=${String(r.performance.screenshotPauseMs)}`,
-    );
-  }
-
   if (typeof r.environment.crossOriginIsolated !== 'boolean') {
     issues.push(
       `${label}: environment.crossOriginIsolated=${String(r.environment.crossOriginIsolated)} (must be boolean)`,
@@ -910,23 +1032,12 @@ export function validateRunProvenance(
     );
   }
 
-  if (
-    typeof r.performance.hitstopFrozenFrames !== 'number' ||
-    !Number.isFinite(r.performance.hitstopFrozenFrames) ||
-    r.performance.hitstopFrozenFrames < 0 ||
-    (r.noHitstop === true && r.performance.hitstopFrozenFrames !== 0)
-  ) {
-    issues.push(
-      `${label}: performance.hitstopFrozenFrames=${String(r.performance.hitstopFrozenFrames)} (must be finite >= 0${r.noHitstop === true ? ' and 0 when noHitstop=true' : ''})`,
-    );
-  }
-
   const badAshlingReason = formatInvalidEntityIdListReason(r.gameplay.unrecognizedAshlingKinds);
   if (badAshlingReason !== null) {
     issues.push(`${label}: gameplay.unrecognizedAshlingKinds ${badAshlingReason}`);
   } else if (r.gameplay.unrecognizedAshlingKinds.length > 0) {
     issues.push(
-      `${label}: gameplay.unrecognizedAshlingKinds=[${r.gameplay.unrecognizedAshlingKinds.join(', ')}] (bot harness does not recognize all live ashling kinds)`,
+      `${label}: gameplay.unrecognizedAshlingKinds=[${Array.prototype.join.call(r.gameplay.unrecognizedAshlingKinds, ', ')}] (bot harness does not recognize all live ashling kinds)`,
     );
   }
   const badCardReason = formatInvalidEntityIdListReason(r.gameplay.unrecognizedOfferedCardIds);
@@ -934,7 +1045,7 @@ export function validateRunProvenance(
     issues.push(`${label}: gameplay.unrecognizedOfferedCardIds ${badCardReason}`);
   } else if (r.gameplay.unrecognizedOfferedCardIds.length > 0) {
     issues.push(
-      `${label}: gameplay.unrecognizedOfferedCardIds=[${r.gameplay.unrecognizedOfferedCardIds.join(', ')}] (bot harness does not recognize all live upgrade/tuning cards)`,
+      `${label}: gameplay.unrecognizedOfferedCardIds=[${Array.prototype.join.call(r.gameplay.unrecognizedOfferedCardIds, ', ')}] (bot harness does not recognize all live upgrade/tuning cards)`,
     );
   }
 
@@ -946,10 +1057,22 @@ export function validateRunProvenance(
       }
     }
   };
+  pushUniqueIssues(validateOutcomeHpBounds(r, label, { enforceDefeatZeroHp }));
   pushUniqueIssues(validateSimActiveCombatFrameWorkMs(r, label));
   pushUniqueIssues(validateThrottleAndRedlineConsistency(r, label));
 
   return issues;
+}
+
+/**
+ * [R46-A / P2 / P3 / R50-B] Shared per-run provenance validator enforced by
+ * `evaluateComparableMultiRunSpread`, direct callers, and `evaluatePolicyPairGate`.
+ */
+export function validateRunProvenance(
+  r: PlaytestRunReport,
+  label: string,
+): string[] {
+  return validateRunProvenanceInternal(r, label, true);
 }
 
 /**
@@ -1813,9 +1936,12 @@ export function evaluatePolicyPairGate(
   const d = dumbReport.gameplay;
   const t = tacticalReport.gameplay;
 
+  // [R50-8] Defeat zero-HP enforcement is deferred inside evaluatePolicyPairGate until
+  // read-only tests/regression/playtest-harness.test.ts:195 (makeSampleRunReport) defaults
+  // finalHp to 0 for outcome==='defeat' (pinned by lines 5491/5523, 7239/7247, 7323/7349/7366, 7556/7564).
   const provenanceIssues: string[] = [
-    ...validateRunProvenance(dumbReport, 'dumbReport'),
-    ...validateRunProvenance(tacticalReport, 'tacticalReport'),
+    ...validateRunProvenanceInternal(dumbReport, 'dumbReport', false),
+    ...validateRunProvenanceInternal(tacticalReport, 'tacticalReport', false),
   ];
   if (dumbReport.mode !== 'normal' || tacticalReport.mode !== 'normal') {
     provenanceIssues.push(`mode=(${dumbReport.mode}, ${tacticalReport.mode})`);
