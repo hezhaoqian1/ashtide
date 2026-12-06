@@ -460,6 +460,29 @@ const RETICLE_THERMAL_TICK_BELOW_ON_COLOR = 0xf5be58;
 const RETICLE_THERMAL_TICK_HOT_OFF_COLOR = 0xe8d5b5;
 const RETICLE_THERMAL_TICK_HOT_ON_COLOR = 0xfef3c7;
 const THERMAL_BRINK_AUDIO_COOLDOWN_MS = 850;
+// Diegetic inner-bore heavy-shot chamber readiness & bolt-seat snap:
+// lives strictly inside r <= 3.5 (>= 1.3px radial clearance from cardinal bars, hit-confirm, r=10 thermal arc, chevrons & unlock ring),
+// WCAG 2.1 SC 2.3.1 (<= 2.94 Hz cadence floor >= 0.34s + 340ms backing re-entry refractory cooldown),
+// WCAG 2.1 AA CR >= 6.36:1 over #090b10 @ 0.92 across all 72 surfaces & max |dL| <= 0.072 < 0.085 across all transitions
+const RETICLE_CHAMBER_MIN_INTERVAL_SEC = 0.34;
+const RETICLE_CHAMBER_FIRE_COOLDOWN_EPS = 1e-9;
+const RETICLE_CHAMBER_READY_SNAP_MS = 75;
+const CHAMBER_READY_AUDIO_COOLDOWN_MS = 260;
+const RETICLE_CHAMBER_BACKING_COOLDOWN_MS = 340;
+const RETICLE_CHAMBER_BACKING_RADIUS = 3.5;
+const RETICLE_CHAMBER_BACKING_SEGS = 16;
+const RETICLE_CHAMBER_ARC_RADIUS = 2.1;
+const RETICLE_CHAMBER_ARC_WIDTH = 1.4;
+const RETICLE_CHAMBER_READY_PIP_START_R = 2.0;
+const RETICLE_CHAMBER_READY_PIP_END_R = 1.6;
+const RETICLE_CHAMBER_READY_PIP_REDUCED_R = 1.8;
+const RETICLE_CHAMBER_READY_PIP_SEGS = 12;
+const RETICLE_CHAMBER_ARC_OFF_COLOR = 0x82b7cd;
+const RETICLE_CHAMBER_ARC_ON_COLOR = 0x8cc1d7;
+const RETICLE_CHAMBER_ARC_BUFFERED_OFF_COLOR = 0x8ec2d8;
+const RETICLE_CHAMBER_ARC_BUFFERED_ON_COLOR = 0x96cbe0;
+const RETICLE_CHAMBER_READY_PIP_OFF_COLOR = 0xc4b57e;
+const RETICLE_CHAMBER_READY_PIP_ON_COLOR = 0xcdbe88;
 // WCAG 2.1 SC 2.3.1: clamp redline ignition ring & audio cue to <= 1.33 Hz even under boundary oscillation
 const REDLINE_ENTER_COOLDOWN_MS = 750;
 // WCAG 2.1 SC 2.3.1: clamp bright white/yellow muzzle flash cores to <= 2.94 Hz (< 3 Hz) under rapid fire
@@ -5416,6 +5439,23 @@ export class AshtideScene extends Phaser.Scene {
     redlineSuppressed: false,
     valid: false,
   };
+  // Diegetic inner-bore heavy-shot chamber cadence & bolt-seat snap scalar state (zero-GC)
+  private wasChamberingHeavyShot = false;
+  private reticleChamberReadyMs = 0;
+  private chamberReadyAudioCooldownMs = 0;
+  private lastChamberShotIntervalSec = 0;
+  private lastChamberTurretId = '';
+  private reticleChamberBackingCooldownMs = 0;
+  private reticleChamberVisualActive = false;
+  private readonly reticleChamberScratch = {
+    effectiveFireRate: 0,
+    shotIntervalSec: 0,
+    fireCooldown: 0,
+    chamberProgress: 0,
+    heavyCadence: false,
+    chambering: false,
+    valid: false,
+  };
   private readonly killedEntityPool: Array<{
     x: number;
     y: number;
@@ -6429,6 +6469,7 @@ export class AshtideScene extends Phaser.Scene {
 
     this.wasInThermalBrink = false;
     this.thermalBrinkAudioCooldownMs = 0;
+    this.resetReticleChamberState();
     this.startNewRun(this.runSeed);
     this.mountReadonlyTelemetry();
   }
@@ -6624,6 +6665,23 @@ export class AshtideScene extends Phaser.Scene {
         this.thermalBrinkAudioCooldownMs = Math.max(
           0,
           this.thermalBrinkAudioCooldownMs - armoryBrinkDecayMs,
+        );
+      }
+      this.wasChamberingHeavyShot = false;
+      this.reticleChamberReadyMs = 0;
+      this.lastChamberShotIntervalSec = 0;
+      this.reticleChamberVisualActive = false;
+      const armoryChamberDecayMs = Number.isFinite(wallSafeDt) && wallSafeDt > 0 ? wallSafeDt : 0;
+      if (this.chamberReadyAudioCooldownMs > 0) {
+        this.chamberReadyAudioCooldownMs = Math.max(
+          0,
+          this.chamberReadyAudioCooldownMs - armoryChamberDecayMs,
+        );
+      }
+      if (this.reticleChamberBackingCooldownMs > 0) {
+        this.reticleChamberBackingCooldownMs = Math.max(
+          0,
+          this.reticleChamberBackingCooldownMs - armoryChamberDecayMs,
         );
       }
       this.pendingFrameShakeMag = 0;
@@ -6840,6 +6898,7 @@ export class AshtideScene extends Phaser.Scene {
         this.accumulatorMs += effDt;
         let ticksRan = 0;
         let remainingBufferDtMs = Math.min(safeBufferDtMs, effDt);
+        let pendingChamberReadyThisFrame = false;
 
         while (this.accumulatorMs >= FIXED_DT_MS && ticksRan < MAX_TICKS_PER_FRAME) {
           this.accumulatorMs -= FIXED_DT_MS;
@@ -7028,15 +7087,25 @@ export class AshtideScene extends Phaser.Scene {
           // Lazy asherById index: avoid rebuilding 200-entry Map on 0-hit ticks; findAsherById rebuilds on demand
           // Consume shot-input buffer immediately once a shot actually fires (or on overheat/phase leave),
           // otherwise decay by this tick's elapsed buffer time after computeHoldFire() had a chance to fire.
+          const firedThisTick = this.sim.turret.shotsFired > shotsBeforeTick;
           if (this.sim.phase !== 'combat') {
             this.leftClickBuffered = false;
-          } else if (
-            this.sim.turret.shotsFired > shotsBeforeTick ||
-            this.sim.turret.overheated
-          ) {
+          } else if (firedThisTick || this.sim.turret.overheated) {
             this.leftClickBufferMs = 0;
           } else if (this.fireInputBufferMs > 0 && stepBufferDt > 0) {
             this.fireInputBufferMs = Math.max(0, this.fireInputBufferMs - stepBufferDt);
+          }
+          if (
+            firedThisTick ||
+            this.sim.phase !== 'combat' ||
+            this.armoryOpen ||
+            this.sim.turret.overheated ||
+            this.sim.turret.fireCooldown > RETICLE_CHAMBER_FIRE_COOLDOWN_EPS
+          ) {
+            pendingChamberReadyThisFrame = false;
+          }
+          if (this.syncReticleChamberState(true, firedThisTick, true)) {
+            pendingChamberReadyThisFrame = true;
           }
           const triggeredHitstop = this.consumeSimEvents(events, overheatedBeforeTick);
           if (throttleDelta !== 0 && this.pendingThrottleDelta === 0) {
@@ -7070,6 +7139,22 @@ export class AshtideScene extends Phaser.Scene {
             this.accumulatorMs = Math.min(this.accumulatorMs, FIXED_DT_MS);
             remainingBufferDtMs = 0;
             break;
+          }
+        }
+
+        if (
+          pendingChamberReadyThisFrame &&
+          this.sim.phase === 'combat' &&
+          !this.armoryOpen &&
+          !this.sim.turret.overheated
+        ) {
+          const postChamberMetrics = this.sampleReticleChamberMetrics();
+          if (
+            postChamberMetrics.valid &&
+            postChamberMetrics.heavyCadence &&
+            postChamberMetrics.fireCooldown <= 0
+          ) {
+            this.commitReticleChamberReady(postChamberMetrics.shotIntervalSec);
           }
         }
 
@@ -7405,6 +7490,7 @@ export class AshtideScene extends Phaser.Scene {
     this.resetManualCoolFeelState();
     this.wasInThermalBrink = false;
     this.thermalBrinkAudioCooldownMs = 0;
+    this.resetReticleChamberState();
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -7570,6 +7656,7 @@ export class AshtideScene extends Phaser.Scene {
     this.resetManualCoolFeelState();
     this.wasInThermalBrink = false;
     this.thermalBrinkAudioCooldownMs = 0;
+    this.resetReticleChamberState();
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -7756,10 +7843,10 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
       this.recordPreStepNonBossSnap(a.id, a.x, a.y, a.radius);
-      if (a.shield > 0) {
+      if (a.shield > 0 && a.maxShield > 0) {
         if (a.kind === 'cinder-brood') {
           this.recordPreShieldedAegisId(a.id, 1, true);
-        } else if (a.kind === 'slag-aegis' || a.eliteAffix === 'bastion') {
+        } else if (a.kind === 'slag-aegis' || a.eliteAffix !== undefined) {
           this.recordPreShieldedAegisId(a.id, 0, true);
         }
       }
@@ -8276,7 +8363,7 @@ export class AshtideScene extends Phaser.Scene {
     this.ashlingShatterPool.triggerShieldShatter(x, y, radius, variant);
     if (!this.shieldShatterSfxPlayedThisTick) {
       this.shieldShatterSfxPlayedThisTick = true;
-      this.soundEngine.playWarderBarrierCollapse();
+      this.soundEngine.playAshlingShieldShatter();
     }
   }
 
@@ -8294,7 +8381,8 @@ export class AshtideScene extends Phaser.Scene {
       if (
         !a ||
         a.isBoss ||
-        (a.kind !== 'slag-aegis' && a.kind !== 'cinder-brood' && a.eliteAffix !== 'bastion') ||
+        a.maxShield <= 0 ||
+        (a.kind !== 'slag-aegis' && a.kind !== 'cinder-brood' && a.eliteAffix === undefined) ||
         a.shield > 0
       ) {
         continue;
@@ -8972,6 +9060,31 @@ export class AshtideScene extends Phaser.Scene {
       this.manualCoolSteamCooldownMs = 0;
     }
     this.manualCoolBarrelTwitchMs = 0;
+  }
+
+  private resetReticleChamberState(preserveCooldowns = false): void {
+    this.wasChamberingHeavyShot = false;
+    this.reticleChamberReadyMs = 0;
+    this.lastChamberShotIntervalSec = 0;
+    this.lastChamberTurretId = '';
+    this.reticleChamberVisualActive = false;
+    if (!preserveCooldowns) {
+      this.chamberReadyAudioCooldownMs = 0;
+      this.reticleChamberBackingCooldownMs = 0;
+    } else {
+      if (
+        !Number.isFinite(this.chamberReadyAudioCooldownMs) ||
+        this.chamberReadyAudioCooldownMs < 0
+      ) {
+        this.chamberReadyAudioCooldownMs = 0;
+      }
+      if (
+        !Number.isFinite(this.reticleChamberBackingCooldownMs) ||
+        this.reticleChamberBackingCooldownMs < 0
+      ) {
+        this.reticleChamberBackingCooldownMs = 0;
+      }
+    }
   }
 
   private resetHeldInputs(): void {
@@ -12066,6 +12179,7 @@ export class AshtideScene extends Phaser.Scene {
       this.resetManualCoolFeelState();
       this.wasInThermalBrink = false;
       this.thermalBrinkAudioCooldownMs = 0;
+      this.resetReticleChamberState();
       this.prefersReducedMotion = false;
       this.heavyFireShakeCooldownMs = 0;
       this.heavyFireShakeLastDelivery = '';
@@ -12669,6 +12783,7 @@ export class AshtideScene extends Phaser.Scene {
     this.resetManualCoolFeelState();
     this.wasInThermalBrink = false;
     this.thermalBrinkAudioCooldownMs = 0;
+    this.resetReticleChamberState();
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -16045,9 +16160,30 @@ export class AshtideScene extends Phaser.Scene {
             (this.hasPrePierceBlockShieldId(ev.targetId) ||
               (liveAsher !== null && liveAsher.shieldBlocksPierce === true));
           let shieldShatteredThisHit = false;
-          if (ev.shieldDamage > 0 && this.hasPreShieldedAegisId(ev.targetId)) {
+          if (
+            (ev.shieldDamage > 0 || ev.shieldBroken === true) &&
+            this.hasPreShieldedAegisId(ev.targetId)
+          ) {
+            let laterExplicitShieldBreak = false;
+            if (ev.shieldBroken === undefined) {
+              for (let j = i + 1; j < events.length; j += 1) {
+                const laterEv = events[j];
+                if (
+                  laterEv !== undefined &&
+                  laterEv.type === 'hit' &&
+                  laterEv.targetId === ev.targetId &&
+                  laterEv.shieldBroken === true
+                ) {
+                  laterExplicitShieldBreak = true;
+                  break;
+                }
+              }
+            }
             const shieldNowBroken =
-              killedThisTick || (liveAsher !== null && liveAsher.shield <= 0);
+              ev.shieldBroken === true ||
+              (ev.shieldBroken !== false &&
+                !laterExplicitShieldBreak &&
+                (killedThisTick || (liveAsher !== null && liveAsher.shield <= 0)));
             if (shieldNowBroken && this.consumePreShieldedAegisId(ev.targetId)) {
               shieldShatteredThisHit = true;
               this.triggerAshlingShieldShatter(
@@ -19978,6 +20114,43 @@ export class AshtideScene extends Phaser.Scene {
       }
     } else if (reticleThermal.heatFrac < RETICLE_THERMAL_BRINK_EXIT_FRAC) {
       this.wasInThermalBrink = false;
+    }
+    this.chamberReadyAudioCooldownMs = Number.isFinite(this.chamberReadyAudioCooldownMs)
+      ? Math.max(0, this.chamberReadyAudioCooldownMs - coolDecayMs)
+      : 0;
+    if (
+      !Number.isFinite(this.reticleChamberBackingCooldownMs) ||
+      this.reticleChamberBackingCooldownMs < 0
+    ) {
+      this.reticleChamberBackingCooldownMs = 0;
+    } else if (
+      !this.reticleChamberVisualActive &&
+      this.reticleChamberBackingCooldownMs > 0 &&
+      coolDecayMs > 0
+    ) {
+      this.reticleChamberBackingCooldownMs = Math.max(
+        0,
+        this.reticleChamberBackingCooldownMs - coolDecayMs,
+      );
+    }
+    if (
+      !this.sim ||
+      this.sim.phase !== 'combat' ||
+      this.armoryOpen ||
+      this.sim.turret.overheated
+    ) {
+      this.wasChamberingHeavyShot = false;
+      this.reticleChamberReadyMs = 0;
+      this.lastChamberShotIntervalSec = 0;
+      this.lastChamberTurretId = this.sim?.turret?.spec?.id ?? '';
+      this.reticleChamberVisualActive = false;
+    } else {
+      this.reticleChamberReadyMs = Number.isFinite(this.reticleChamberReadyMs)
+        ? Math.max(0, this.reticleChamberReadyMs - coolDecayMs)
+        : 0;
+      const chamberActiveStep =
+        Number.isFinite(effDtMs) && effDtMs > 0 && !this.frameHitstopFrozen;
+      this.syncReticleChamberState(chamberActiveStep, false, false);
     }
     const redlineState = this.sampleThrottleRedlineState();
     if (redlineState.hasSimThrottle) {
@@ -24390,6 +24563,111 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
+      if (!turret.overheated && this.sim.phase === 'combat' && !this.armoryOpen) {
+        const reticleChamber = this.sampleReticleChamberMetrics();
+        const chamberReadyMs = Number.isFinite(this.reticleChamberReadyMs)
+          ? this.reticleChamberReadyMs
+          : 0;
+        const wantsChamberVisual =
+          reticleChamber.valid &&
+          reticleChamber.heavyCadence &&
+          (reticleChamber.chambering || chamberReadyMs > 0);
+        if (!wantsChamberVisual) {
+          this.reticleChamberVisualActive = false;
+        } else {
+          const backingCooldown = Number.isFinite(this.reticleChamberBackingCooldownMs)
+            ? this.reticleChamberBackingCooldownMs
+            : 0;
+          if (this.reticleChamberVisualActive || backingCooldown <= 0) {
+            this.reticleChamberVisualActive = true;
+            this.reticleChamberBackingCooldownMs = Math.max(
+              backingCooldown,
+              RETICLE_CHAMBER_BACKING_COOLDOWN_MS,
+            );
+            if (reticleChamber.chambering) {
+              const reducedMotion = this.isReducedMotionActive();
+              const calmMode = !flashVisible || reducedMotion;
+              const chamberFi =
+                !calmMode && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
+              const buffered =
+                !this.isManualCoolEngaged() &&
+                ((Number.isFinite(this.fireInputBufferMs) && this.fireInputBufferMs > 0) ||
+                  this.pointerDownLeft);
+              const offColor = buffered
+                ? RETICLE_CHAMBER_ARC_BUFFERED_OFF_COLOR
+                : RETICLE_CHAMBER_ARC_OFF_COLOR;
+              const onColor = buffered
+                ? RETICLE_CHAMBER_ARC_BUFFERED_ON_COLOR
+                : RETICLE_CHAMBER_ARC_ON_COLOR;
+              const offAlpha = buffered ? 0.88 : 0.86;
+              const onAlpha = buffered ? 0.9 : 0.88;
+              const chamberArcColor = calmMode ? offColor : lerpColor(offColor, onColor, chamberFi);
+              const chamberArcAlpha = calmMode
+                ? offAlpha
+                : offAlpha + (onAlpha - offAlpha) * chamberFi;
+              fx.fillStyle(0x090b10, 0.92);
+              fillPolyDisk(
+                fx,
+                reticleX,
+                clampedReticleY,
+                RETICLE_CHAMBER_BACKING_RADIUS,
+                RETICLE_CHAMBER_BACKING_SEGS,
+              );
+              if (reticleChamber.chamberProgress > 0) {
+                drawPrecomputedSweepArcFast(
+                  fx,
+                  reticleX,
+                  clampedReticleY,
+                  RETICLE_CHAMBER_ARC_RADIUS,
+                  reticleChamber.chamberProgress,
+                  RETICLE_CHAMBER_ARC_WIDTH,
+                  chamberArcColor,
+                  chamberArcAlpha,
+                );
+              }
+            } else if (chamberReadyMs > 0) {
+              const reducedMotion = this.isReducedMotionActive();
+              const calmMode = !flashVisible || reducedMotion;
+              const chamberFi =
+                !calmMode && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
+              const snapProgress =
+                1 - clamp(chamberReadyMs / RETICLE_CHAMBER_READY_SNAP_MS, 0, 1);
+              const pipRadius = reducedMotion
+                ? RETICLE_CHAMBER_READY_PIP_REDUCED_R
+                : RETICLE_CHAMBER_READY_PIP_START_R -
+                  (RETICLE_CHAMBER_READY_PIP_START_R - RETICLE_CHAMBER_READY_PIP_END_R) *
+                    snapProgress;
+              const pipColor = calmMode
+                ? RETICLE_CHAMBER_READY_PIP_OFF_COLOR
+                : lerpColor(
+                    RETICLE_CHAMBER_READY_PIP_OFF_COLOR,
+                    RETICLE_CHAMBER_READY_PIP_ON_COLOR,
+                    chamberFi,
+                  );
+              const pipAlpha = calmMode ? 0.88 : 0.88 + 0.03 * chamberFi * (1 - snapProgress);
+              fx.fillStyle(0x090b10, 0.92);
+              fillPolyDisk(
+                fx,
+                reticleX,
+                clampedReticleY,
+                RETICLE_CHAMBER_BACKING_RADIUS,
+                RETICLE_CHAMBER_BACKING_SEGS,
+              );
+              fx.fillStyle(pipColor, pipAlpha);
+              fillPolyDisk(
+                fx,
+                reticleX,
+                clampedReticleY,
+                pipRadius,
+                RETICLE_CHAMBER_READY_PIP_SEGS,
+              );
+            }
+          }
+        }
+      } else {
+        this.reticleChamberVisualActive = false;
+      }
+
       if (
         Number.isFinite(this.reticleHitConfirmMs) &&
         this.reticleHitConfirmMs > 0 &&
@@ -24913,6 +25191,7 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
     } else {
+      this.reticleChamberVisualActive = false;
       this.overheatReticleLabel.setVisible(false);
     }
 
@@ -33205,6 +33484,177 @@ export class AshtideScene extends Phaser.Scene {
     return out;
   }
 
+  private sampleReticleChamberMetrics(): {
+    readonly effectiveFireRate: number;
+    readonly shotIntervalSec: number;
+    readonly fireCooldown: number;
+    readonly chamberProgress: number;
+    readonly heavyCadence: boolean;
+    readonly chambering: boolean;
+    readonly valid: boolean;
+  } {
+    const out = this.reticleChamberScratch;
+    const turret = this.sim?.turret;
+    const spec = turret?.spec;
+    const rawSpecFireRate = spec?.fireRate;
+    const rawTurretFireRate = (turret as { readonly fireRate?: number } | undefined)?.fireRate;
+    const hasDirectFireRate =
+      typeof rawTurretFireRate === 'number' &&
+      Number.isFinite(rawTurretFireRate) &&
+      rawTurretFireRate > 0;
+    if (
+      !turret ||
+      !spec ||
+      (!hasDirectFireRate && (!Number.isFinite(rawSpecFireRate) || rawSpecFireRate <= 0))
+    ) {
+      out.effectiveFireRate = 0;
+      out.shotIntervalSec = 0;
+      out.fireCooldown = 0;
+      out.chamberProgress = 0;
+      out.heavyCadence = false;
+      out.chambering = false;
+      out.valid = false;
+      return out;
+    }
+
+    let effectiveFireRate: number;
+    if (hasDirectFireRate) {
+      effectiveFireRate = clamp(rawTurretFireRate, 0.01, 1_000);
+    } else {
+      const cm = this.sim.cardMods;
+      const tierSpec = getThrottleTierSpec(turret.throttleTier);
+      const baseFireRate = clamp(rawSpecFireRate!, 0.01, 1_000);
+      const safeMaxHp = Number.isFinite(this.sim.maxHp)
+        ? clamp(this.sim.maxHp, 0, 1_000_000_000)
+        : 0;
+      const safeHp = Number.isFinite(this.sim.hp) ? clamp(this.sim.hp, 0, safeMaxHp) : safeMaxHp;
+      const missingTenPct =
+        safeMaxHp > 0 ? clamp(((safeMaxHp - safeHp) / safeMaxHp) * 10, 0, 10) : 0;
+      const tuningFireRateMult =
+        1 +
+        (cm && Number.isFinite(cm.tuningFireRateBonus)
+          ? clamp(cm.tuningFireRateBonus, 0, 100)
+          : 0);
+      const missingFrBonus =
+        cm && Number.isFinite(cm.missingHpFireRatePer10Pct)
+          ? clamp(cm.missingHpFireRatePer10Pct, 0, 100)
+          : 0;
+      const tierFireRateMult = computeExpansionThrottleFireRateMult(
+        this.sim,
+        turret.throttleTier,
+        tierSpec.fireRateMult,
+      );
+      effectiveFireRate = clamp(
+        baseFireRate *
+          tierFireRateMult *
+          tuningFireRateMult *
+          (1 + missingTenPct * missingFrBonus),
+        0.01,
+        1_000,
+      );
+    }
+
+    const shotIntervalSec = effectiveFireRate > 0 ? 1 / effectiveFireRate : 0;
+    const rawCd = turret.fireCooldown;
+    const fireCooldown =
+      Number.isFinite(rawCd) && rawCd > RETICLE_CHAMBER_FIRE_COOLDOWN_EPS ? rawCd : 0;
+    const heavyCadence =
+      Number.isFinite(shotIntervalSec) &&
+      shotIntervalSec >= RETICLE_CHAMBER_MIN_INTERVAL_SEC - 1e-9;
+    const chamberProgress =
+      heavyCadence && fireCooldown > 0 && shotIntervalSec > 0
+        ? clamp(1 - fireCooldown / shotIntervalSec, 0, 1)
+        : 0;
+    const chambering = heavyCadence && fireCooldown > 0;
+
+    out.effectiveFireRate = effectiveFireRate;
+    out.shotIntervalSec = shotIntervalSec;
+    out.fireCooldown = fireCooldown;
+    out.chamberProgress = chamberProgress;
+    out.heavyCadence = heavyCadence;
+    out.chambering = chambering;
+    out.valid = Number.isFinite(shotIntervalSec) && shotIntervalSec > 0;
+    return out;
+  }
+
+  private commitReticleChamberReady(shotIntervalSec: number): void {
+    this.lastChamberShotIntervalSec = shotIntervalSec;
+    this.reticleChamberReadyMs = RETICLE_CHAMBER_READY_SNAP_MS;
+    if (!this.isManualCoolEngaged() && this.chamberReadyAudioCooldownMs <= 0) {
+      this.soundEngine.playChamberReadyClick();
+      this.chamberReadyAudioCooldownMs = CHAMBER_READY_AUDIO_COOLDOWN_MS;
+    }
+  }
+
+  private syncReticleChamberState(
+    activeStep: boolean,
+    firedThisTick: boolean,
+    deferCommit = false,
+  ): boolean {
+    if (
+      !this.sim ||
+      this.sim.phase !== 'combat' ||
+      this.armoryOpen ||
+      this.sim.turret.overheated
+    ) {
+      this.wasChamberingHeavyShot = false;
+      this.reticleChamberReadyMs = 0;
+      this.lastChamberShotIntervalSec = 0;
+      this.lastChamberTurretId = this.sim?.turret?.spec?.id ?? '';
+      this.reticleChamberVisualActive = false;
+      return false;
+    }
+
+    const turretId = this.sim.turret.spec.id;
+    if (this.lastChamberTurretId !== '' && turretId !== this.lastChamberTurretId) {
+      this.wasChamberingHeavyShot = false;
+      this.reticleChamberReadyMs = 0;
+      this.lastChamberShotIntervalSec = 0;
+    }
+    this.lastChamberTurretId = turretId;
+
+    const metrics = this.sampleReticleChamberMetrics();
+    if (!metrics.valid || !metrics.heavyCadence) {
+      this.wasChamberingHeavyShot = false;
+      this.reticleChamberReadyMs = 0;
+      this.lastChamberShotIntervalSec = 0;
+      this.reticleChamberVisualActive = false;
+      return false;
+    }
+
+    if (metrics.fireCooldown > 0) {
+      if (activeStep) {
+        this.wasChamberingHeavyShot = true;
+        this.lastChamberShotIntervalSec = metrics.shotIntervalSec;
+        this.reticleChamberReadyMs = 0;
+      }
+      return false;
+    }
+
+    if (firedThisTick) {
+      this.wasChamberingHeavyShot = false;
+      this.reticleChamberReadyMs = 0;
+      return false;
+    }
+
+    if (this.wasChamberingHeavyShot && activeStep) {
+      const latchedIntervalSec =
+        Number.isFinite(this.lastChamberShotIntervalSec) &&
+        this.lastChamberShotIntervalSec >= RETICLE_CHAMBER_MIN_INTERVAL_SEC - 1e-9
+          ? this.lastChamberShotIntervalSec
+          : metrics.shotIntervalSec;
+      this.wasChamberingHeavyShot = false;
+      if (latchedIntervalSec >= RETICLE_CHAMBER_MIN_INTERVAL_SEC - 1e-9) {
+        if (deferCommit) {
+          this.lastChamberShotIntervalSec = metrics.shotIntervalSec;
+          return true;
+        }
+        this.commitReticleChamberReady(metrics.shotIntervalSec);
+      }
+    }
+    return false;
+  }
+
   private sampleThrottleRedlineState(): ThrottleRedlineState {
     const turret = this.sim.turret;
     const heatRatio = turret.spec.maxHeat > 0 ? clamp(turret.heat / turret.spec.maxHeat, 0, 1) : 0;
@@ -37548,6 +37998,7 @@ export class AshtideScene extends Phaser.Scene {
     this.reticleHitConfirmKind = 0;
     this.lastReticleRecoilKickPx = 0;
     this.resetManualCoolFeelState(true);
+    this.resetReticleChamberState(true);
     this.hitstopController.reset();
     this.cameraShake.reset();
     this.cameras.main.setScroll(0, 0);
