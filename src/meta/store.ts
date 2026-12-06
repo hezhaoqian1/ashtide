@@ -529,9 +529,6 @@ export class MetaProgressionStore {
   }
 
   public completeOnboarding(): MetaSaveData {
-    if (this.state.onboarding.completed) {
-      return this.getState();
-    }
     return this.markOnboardingProgress({ completed: true });
   }
 
@@ -804,6 +801,24 @@ export class MetaProgressionStore {
     let current = cloneMetaSaveData(base);
     const remaining: PendingMetaMutation[] = [];
 
+    const prunePriorSelectTurret = (): void => {
+      for (let j = remaining.length - 1; j >= 0; j -= 1) {
+        if (remaining[j]!.kind === 'select_turret') {
+          remaining.splice(j, 1);
+        }
+      }
+    };
+
+    const getEffectiveSelectedTurret = (): TurretId => {
+      for (let j = remaining.length - 1; j >= 0; j -= 1) {
+        const entry = remaining[j]!;
+        if (entry.kind === 'select_turret' || entry.kind === 'purchase_turret') {
+          return entry.turretId;
+        }
+      }
+      return base.selectedTurretId;
+    };
+
     for (let i = 0; i < this.pendingMutations.length; i += 1) {
       const op = this.pendingMutations[i]!;
       switch (op.kind) {
@@ -845,12 +860,23 @@ export class MetaProgressionStore {
         }
         case 'purchase_turret': {
           if (current.unlockedTurretIds.includes(op.turretId)) {
+            prunePriorSelectTurret();
+            if (current.selectedTurretId !== op.turretId) {
+              current = {
+                ...current,
+                selectedTurretId: op.turretId,
+              };
+            }
+            if (getEffectiveSelectedTurret() !== op.turretId) {
+              remaining.push({ kind: 'select_turret', turretId: op.turretId });
+            }
             break;
           }
           const unlockDef = META_TURRET_UNLOCK_BY_ID[op.turretId];
           if (current.ash < unlockDef.cost) {
             break;
           }
+          prunePriorSelectTurret();
           current = {
             ...current,
             ash: current.ash - unlockDef.cost,
@@ -936,15 +962,17 @@ export class MetaProgressionStore {
           break;
         }
         case 'select_turret': {
-          if (
-            current.unlockedTurretIds.includes(op.turretId) &&
-            current.selectedTurretId !== op.turretId
-          ) {
-            current = {
-              ...current,
-              selectedTurretId: op.turretId,
-            };
-            remaining.push(op);
+          if (current.unlockedTurretIds.includes(op.turretId)) {
+            prunePriorSelectTurret();
+            if (current.selectedTurretId !== op.turretId) {
+              current = {
+                ...current,
+                selectedTurretId: op.turretId,
+              };
+            }
+            if (getEffectiveSelectedTurret() !== op.turretId) {
+              remaining.push(op);
+            }
           }
           break;
         }
@@ -1239,8 +1267,10 @@ export class MetaProgressionStore {
           (clearedFutureConflict ||
             (wasPendingStorageHeal && !this.lastSaveResult.ok) ||
             (!this.lastSaveResult.ok &&
-              this.lastSaveResult.primarySaved === true &&
-              this.lastSaveResult.backupSaved === false))
+              ((this.lastSaveResult.primarySaved === true &&
+                this.lastSaveResult.backupSaved === false) ||
+                (this.lastSaveResult.primarySaved === false &&
+                  this.lastSaveResult.backupSaved === true))))
         ) {
           this.lastSaveResult = { ok: true };
         }
@@ -1343,7 +1373,7 @@ export class MetaProgressionStore {
           !this.readOnly &&
           replayed.remaining.length === 0 &&
           !this.pendingStorageHeal &&
-          !this.lastSaveResult.ok
+          (clearedFutureConflict || (externalHealthy && !this.lastSaveResult.ok))
         ) {
           this.lastSaveResult = { ok: true };
         }
