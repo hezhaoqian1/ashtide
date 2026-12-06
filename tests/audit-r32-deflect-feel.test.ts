@@ -23,7 +23,7 @@ import {
   type AccessibilitySettings,
   type GraphicsLike,
 } from '../src/render/index.ts';
-import { TURRET_BY_ID, type TurretId } from '../src/data/index.ts';
+import { TIDEBRINGER_BY_ID, TURRET_BY_ID, type TidebringerId, type TurretId } from '../src/data/index.ts';
 import { ALL_UPGRADE_CARDS } from '../src/data/cardsExpansion.ts';
 import {
   DEFENSE_LINE_Y,
@@ -81,6 +81,40 @@ function makeA11y(flashEnabled: boolean, flashIntensity: number): AccessibilityS
     flashIntensity,
   };
 }
+
+// Mirrors maybeTriggerTidebringerChargeInterrupt (src/sim/tidebringer.ts) so Boss lunge fixtures
+// track live Tidebringer phase chargeInterrupt SSOT without hardcoded threshold drift.
+function resolveBossPhaseInterruptThreshold(
+  tidebringerId: TidebringerId,
+  phaseIndex: 1 | 2 | 3,
+  maxHp: number,
+  fallbackRatio = 0.1,
+): { readonly ratio: number; readonly damageThreshold: number } {
+  const phaseCi = TIDEBRINGER_BY_ID[tidebringerId].phases[phaseIndex - 1]?.chargeInterrupt;
+  if (phaseCi !== undefined) {
+    const ratio = Math.min(0.35, Math.max(0, phaseCi.damageThresholdRatio));
+    return {
+      ratio,
+      damageThreshold: Math.max(1, Math.ceil(maxHp * ratio - 1e-9)),
+    };
+  }
+  const ratio = Math.min(0.35, Math.max(0, fallbackRatio));
+  return {
+    ratio,
+    damageThreshold: Math.max(1, Math.round(maxHp * ratio)),
+  };
+}
+
+const IRONSPINE_P3_INTERRUPT_THRESHOLD = resolveBossPhaseInterruptThreshold(
+  'tidebringer-ironspine',
+  3,
+  560,
+);
+const ASHENCROWN_P3_INTERRUPT_THRESHOLD = resolveBossPhaseInterruptThreshold(
+  'tidebringer-ashencrown',
+  3,
+  2200,
+);
 
 // ── Web Audio Spy Mock ─────────────────────────────────────────────────────
 interface ParamEvent {
@@ -7042,9 +7076,9 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
       telegraphKind: 'lunge_surge',
       telegraphTicksLeft: 30,
       telegraphTotalTicks: 45,
-      telegraphDamageTaken: 52, // threshold = round(560 * 0.1) = 56; >= 4 dmg triggers 67.5px charge_interrupt pushback
+      telegraphDamageTaken: Math.max(0, IRONSPINE_P3_INTERRUPT_THRESHOLD.damageThreshold - 4), // >= 4 dmg triggers 67.5px charge_interrupt pushback
       telegraphShieldDamageTaken: 0,
-      chargeInterruptThresholdRatio: 0.1,
+      chargeInterruptThresholdRatio: IRONSPINE_P3_INTERRUPT_THRESHOLD.ratio,
       chargeInterruptPushbackPx: 67.5,
       summonCooldownTicks: 999,
       pressureCooldownTicks: 999,
@@ -7851,9 +7885,9 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
       telegraphKind: 'lunge_surge',
       telegraphTicksLeft: 30,
       telegraphTotalTicks: 45,
-      telegraphDamageTaken: 52, // threshold = round(560 * 0.1) = 56; >= 4 dmg triggers 67.5px charge_interrupt pushback
+      telegraphDamageTaken: Math.max(0, IRONSPINE_P3_INTERRUPT_THRESHOLD.damageThreshold - 4), // >= 4 dmg triggers 67.5px charge_interrupt pushback
       telegraphShieldDamageTaken: 0,
-      chargeInterruptThresholdRatio: 0.1,
+      chargeInterruptThresholdRatio: IRONSPINE_P3_INTERRUPT_THRESHOLD.ratio,
       chargeInterruptPushbackPx: 67.5,
       summonCooldownTicks: 999,
       pressureCooldownTicks: 999,
@@ -8336,10 +8370,10 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
 
         const bossStartX = 270;
         const bossStartY = 500;
-        // Threshold = round(560 * 0.1) = 56. Direct hit = 15 -> 35 + 15 = 50 < 56 (NO interrupt yet!).
-        // #36 4-stack blast = 4 * (3 + 40 * 0.14) * 0.5 = 17.2 -> 50 + 17.2 = 67.2 >= 56 (INTERRUPT inside #36!).
+        // Direct hit = 15 (plus BurnZone 0.333/tick) stays below live threshold (NO interrupt yet!).
+        // #36 4-stack blast = 4 * (3 + 40 * 0.14) * 0.5 = 17.2 crosses threshold (INTERRUPT inside #36!).
         const boss = makeR47LungeBoss(4770, bossStartX, bossStartY, {
-          telegraphDamageTaken: 35,
+          telegraphDamageTaken: Math.max(0, IRONSPINE_P3_INTERRUPT_THRESHOLD.damageThreshold - 19),
           emberChargeCount: 3,
           emberChargeTicksLeft: 300,
           emberLastAttachTick: 10,
@@ -8976,7 +9010,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         const bossCarrier2 = makeR47LungeBoss(4832, 270, 500, {
           radius: 31.5,
           chargeInterruptPushbackPx: 78.75,
-          telegraphDamageTaken: 52, // threshold 56; carrier1 blast >= 8.6 (even at 0.5x overheat) triggers interrupt
+          telegraphDamageTaken: Math.max(0, IRONSPINE_P3_INTERRUPT_THRESHOLD.damageThreshold - 4), // carrier1 blast >= 8.6 (even at 0.5x overheat) triggers interrupt
           emberChargeCount: 3,
           emberChargeTicksLeft: 300,
         });
@@ -9050,7 +9084,8 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
           maxHp: 2200,
           shield: 0,
           maxShield: 78,
-          telegraphDamageTaken: 215, // threshold = round(2200 * 0.1) = 220; primary 50 dmg triggers 150px interrupt
+          telegraphDamageTaken: Math.max(0, ASHENCROWN_P3_INTERRUPT_THRESHOLD.damageThreshold - 5), // primary 50 dmg triggers 150px interrupt
+          chargeInterruptThresholdRatio: ASHENCROWN_P3_INTERRUPT_THRESHOLD.ratio,
           chargeInterruptPushbackPx: 150,
           emberChargeCount: 3,
           emberChargeTicksLeft: 300,
@@ -9132,7 +9167,8 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
           maxHp: 2200,
           shield: 0,
           maxShield: 78,
-          telegraphDamageTaken: 215,
+          telegraphDamageTaken: Math.max(0, ASHENCROWN_P3_INTERRUPT_THRESHOLD.damageThreshold - 5),
+          chargeInterruptThresholdRatio: ASHENCROWN_P3_INTERRUPT_THRESHOLD.ratio,
           chargeInterruptPushbackPx: 150,
           emberChargeCount: 3,
           emberChargeTicksLeft: 300,
