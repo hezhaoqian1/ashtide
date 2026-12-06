@@ -306,6 +306,7 @@ import {
   EXPANSION_IMPLEMENTED_CARDS,
   FIXED_DT_MS,
   IMPLEMENTED_UPGRADE_CARDS,
+  REDLINE_MAX_RATIO,
   ROAD_LEFT,
   ROAD_RIGHT,
   ROAD_TO_WORLD_SCALE,
@@ -317,6 +318,7 @@ import {
   TURRET_Y,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  clampThrottleTier,
   computeExpansionThrottleFireRateMult,
   computeScorchHexerChargeRatio,
   computeShieldTetherReduction,
@@ -5355,8 +5357,10 @@ export class AshtideScene extends Phaser.Scene {
     heat: 0,
     effectiveOverheatCap: 0,
     redlineMin: 0,
+    redlineMax: 0,
     heatFrac: 0,
     redlineFrac: RETICLE_THERMAL_DEFAULT_REDLINE_MIN_RATIO,
+    redlineSuppressed: false,
     valid: false,
   };
   private readonly killedEntityPool: Array<{
@@ -24109,7 +24113,11 @@ export class AshtideScene extends Phaser.Scene {
         const safeThermalFi =
           flashVisible && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
         const inBrink = reticleThermal.heatFrac >= RETICLE_THERMAL_BRINK_ENTER_FRAC - 1e-9;
-        const inRedlineBand = !inBrink && reticleThermal.heat >= reticleThermal.redlineMin - 1e-9;
+        const inRedlineBand =
+          !inBrink &&
+          !reticleThermal.redlineSuppressed &&
+          reticleThermal.heat >= reticleThermal.redlineMin - 1e-9 &&
+          reticleThermal.heat <= reticleThermal.redlineMax + 1e-9;
         let arcColor: number;
         let arcAlpha: number;
         if (inBrink) {
@@ -24147,8 +24155,10 @@ export class AshtideScene extends Phaser.Scene {
           arcAlpha,
         );
         if (
+          !reticleThermal.redlineSuppressed &&
           reticleThermal.heatFrac >= RETICLE_THERMAL_REDLINE_TICK_MIN_HEAT_FRAC &&
-          reticleThermal.redlineMin < reticleThermal.effectiveOverheatCap - 1e-9
+          reticleThermal.redlineMin < reticleThermal.effectiveOverheatCap - 1e-9 &&
+          reticleThermal.redlineMin <= reticleThermal.redlineMax + 1e-9
         ) {
           const tickAngle = -Math.PI * 0.5 + reticleThermal.redlineFrac * Math.PI * 2;
           const tickCos = Math.cos(tickAngle);
@@ -32793,8 +32803,10 @@ export class AshtideScene extends Phaser.Scene {
     readonly heat: number;
     readonly effectiveOverheatCap: number;
     readonly redlineMin: number;
+    readonly redlineMax: number;
     readonly heatFrac: number;
     readonly redlineFrac: number;
+    readonly redlineSuppressed: boolean;
     readonly valid: boolean;
   } {
     const out = this.reticleThermalScratch;
@@ -32807,8 +32819,10 @@ export class AshtideScene extends Phaser.Scene {
       out.heat = 0;
       out.effectiveOverheatCap = 0;
       out.redlineMin = 0;
+      out.redlineMax = 0;
       out.heatFrac = 0;
       out.redlineFrac = RETICLE_THERMAL_DEFAULT_REDLINE_MIN_RATIO;
+      out.redlineSuppressed = false;
       out.valid = false;
       return out;
     }
@@ -32832,15 +32846,30 @@ export class AshtideScene extends Phaser.Scene {
       Number.isFinite(rawRedlineRatio) && rawRedlineRatio > 0
         ? clamp(rawRedlineRatio, 0, 1)
         : RETICLE_THERMAL_DEFAULT_REDLINE_MIN_RATIO;
+    const rawRedlineMaxRatio = turret.redlineMaxRatio;
+    const redlineMaxRatio =
+      Number.isFinite(rawRedlineMaxRatio) && rawRedlineMaxRatio > 0
+        ? clamp(rawRedlineMaxRatio, 0, 1)
+        : REDLINE_MAX_RATIO;
     const redlineMin = maxHeat * redlineMinRatio;
+    const redlineMax = Math.min(maxHeat * redlineMaxRatio, effectiveOverheatCap);
+    const effectiveTier = clampThrottleTier(turret.throttleTier);
+    const redlineSuppressed =
+      em?.hasFurnaceOverpressure === true &&
+      (effectiveTier === 3 ||
+        (em.furnaceOverpressureArmed === true &&
+          Number.isFinite(em.furnaceStacks) &&
+          em.furnaceStacks > 0));
     out.heat = heat;
     out.effectiveOverheatCap = effectiveOverheatCap;
     out.redlineMin = redlineMin;
+    out.redlineMax = redlineMax;
     out.heatFrac = effectiveOverheatCap > 0 ? clamp(heat / effectiveOverheatCap, 0, 1) : 0;
     out.redlineFrac =
       effectiveOverheatCap > 0
         ? clamp(redlineMin / effectiveOverheatCap, 0.05, 0.95)
         : RETICLE_THERMAL_DEFAULT_REDLINE_MIN_RATIO;
+    out.redlineSuppressed = redlineSuppressed;
     out.valid = effectiveOverheatCap > 0;
     return out;
   }
