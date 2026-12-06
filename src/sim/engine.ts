@@ -2559,6 +2559,7 @@ function spawnOffspringUnits(
   childId: string,
   count: number,
   events: SimEvent[],
+  anchorParentX = parent.x,
 ): number {
   if (!childId || count <= 0) {
     return 0;
@@ -2591,8 +2592,17 @@ function spawnOffspringUnits(
 
   const spreadStep = childSpec.radius * 2.4;
   const localMaxOffset = Math.max(spreadStep * 2.5, 64);
+  const pass1MaxOffset = 120;
   const minX = state.world.roadLeft + childSpec.radius;
   const maxX = state.world.roadRight - childSpec.radius;
+  const roadMidX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+  const safeMinX = Math.min(minX, roadMidX);
+  const safeMaxX = Math.max(maxX, roadMidX);
+  const safeParentX = Number.isFinite(parent.x) ? parent.x : roadMidX;
+  const safeAnchorX = Number.isFinite(anchorParentX) ? anchorParentX : roadMidX;
+  const parentAnchorX = clamp(safeAnchorX, safeMinX, safeMaxX);
+  const boundedMinX = Math.max(safeMinX, parentAnchorX - pass1MaxOffset);
+  const boundedMaxX = Math.min(safeMaxX, parentAnchorX + pass1MaxOffset);
 
   if (canReuseSplitSession) {
     let completed = false;
@@ -2693,7 +2703,7 @@ function spawnOffspringUnits(
       for (let i = 0; i < count; i += 1) {
         const offsetIndex = count > 1 ? i - (count - 1) * 0.5 : 0;
         const desiredX = clampRoadX(
-          parent.x + offsetIndex * spreadStep,
+          safeParentX + offsetIndex * spreadStep,
           childSpec.radius,
           state.world.roadLeft,
           state.world.roadRight,
@@ -2705,13 +2715,27 @@ function spawnOffspringUnits(
           clamp(baseY + childSpec.radius * 2.2, minY, maxY),
         );
 
-        let spawnX = desiredX;
+        let spawnX = clamp(desiredX, boundedMinX, boundedMaxX);
         let spawnY = splitCandidateRowsScratch[0]!;
         let placed = false;
         const liveCountForQuery = splitGridLiveCount;
-        // Two-pass row search: prefer local clustering across all 3 rows before falling back road-wide.
+        // Two-pass row search: local clustering across 3 rows first, then bounded <=120px span with +-4.4r rows.
         for (let pass = 0; pass < 2 && !placed; pass += 1) {
-          const maxLateralOffset = pass === 0 ? localMaxOffset : Number.POSITIVE_INFINITY;
+          if (pass === 1) {
+            const farRowUp = clamp(baseY - childSpec.radius * 4.4, minY, maxY);
+            const farRowDown = clamp(baseY + childSpec.radius * 4.4, minY, maxY);
+            if (Math.abs(farRowUp - splitCandidateRowsScratch[1]!) > 1e-6) {
+              splitCandidateRowsScratch.push(farRowUp);
+            }
+            if (Math.abs(farRowDown - splitCandidateRowsScratch[2]!) > 1e-6) {
+              splitCandidateRowsScratch.push(farRowDown);
+            }
+          }
+          const maxLateralOffset = pass === 0 ? localMaxOffset : pass1MaxOffset;
+          const useBounds =
+            pass === 1 ||
+            desiredX - localMaxOffset < boundedMinX ||
+            desiredX + localMaxOffset > boundedMaxX;
           for (let rIdx = 0; rIdx < splitCandidateRowsScratch.length; rIdx += 1) {
             const rowY = splitCandidateRowsScratch[rIdx]!;
             const clearX = findBestLateralXGrid(
@@ -2724,8 +2748,8 @@ function spawnOffspringUnits(
               state.world,
               placementBandCacheScratch,
               maxLateralOffset,
-              undefined,
-              undefined,
+              useBounds ? boundedMinX : undefined,
+              useBounds ? boundedMaxX : undefined,
               liveCountForQuery,
             );
             if (clearX !== null) {
@@ -2742,7 +2766,7 @@ function spawnOffspringUnits(
           for (let rIdx = 0; rIdx < splitCandidateRowsScratch.length; rIdx += 1) {
             const rowY = splitCandidateRowsScratch[rIdx]!;
             for (let step = 0; step <= 8; step += 1) {
-              const cx = minX + ((maxX - minX) * step) / 8;
+              const cx = boundedMinX + ((boundedMaxX - boundedMinX) * step) / 8;
               const margin = minClearanceToGridBounded(
                 cx,
                 rowY,
@@ -2808,7 +2832,7 @@ function spawnOffspringUnits(
       for (let i = 0; i < count; i += 1) {
         const offsetIndex = count > 1 ? i - (count - 1) * 0.5 : 0;
         const desiredX = clampRoadX(
-          parent.x + offsetIndex * spreadStep,
+          safeParentX + offsetIndex * spreadStep,
           childSpec.radius,
           state.world.roadLeft,
           state.world.roadRight,
@@ -2820,12 +2844,26 @@ function spawnOffspringUnits(
           clamp(baseY + childSpec.radius * 2.2, minY, maxY),
         );
 
-        let spawnX = desiredX;
+        let spawnX = clamp(desiredX, boundedMinX, boundedMaxX);
         let spawnY = splitCandidateRowsScratch[0]!;
         let placed = false;
-        // Two-pass row search: prefer local clustering across all 3 rows before falling back road-wide.
+        // Two-pass row search: local clustering across 3 rows first, then bounded <=120px span with +-4.4r rows.
         for (let pass = 0; pass < 2 && !placed; pass += 1) {
-          const maxLateralOffset = pass === 0 ? localMaxOffset : Number.POSITIVE_INFINITY;
+          if (pass === 1) {
+            const farRowUp = clamp(baseY - childSpec.radius * 4.4, minY, maxY);
+            const farRowDown = clamp(baseY + childSpec.radius * 4.4, minY, maxY);
+            if (Math.abs(farRowUp - splitCandidateRowsScratch[1]!) > 1e-6) {
+              splitCandidateRowsScratch.push(farRowUp);
+            }
+            if (Math.abs(farRowDown - splitCandidateRowsScratch[2]!) > 1e-6) {
+              splitCandidateRowsScratch.push(farRowDown);
+            }
+          }
+          const maxLateralOffset = pass === 0 ? localMaxOffset : pass1MaxOffset;
+          const useBounds =
+            pass === 1 ||
+            desiredX - localMaxOffset < boundedMinX ||
+            desiredX + localMaxOffset > boundedMaxX;
           for (let rIdx = 0; rIdx < splitCandidateRowsScratch.length; rIdx += 1) {
             const rowY = splitCandidateRowsScratch[rIdx]!;
             const clearX = findBestLateralXGrid(
@@ -2838,6 +2876,9 @@ function spawnOffspringUnits(
               state.world,
               placementBandCacheScratch,
               maxLateralOffset,
+              useBounds ? boundedMinX : undefined,
+              useBounds ? boundedMaxX : undefined,
+              splitOccupiedScratch.length,
             );
             if (clearX !== null) {
               spawnX = clearX;
@@ -2853,7 +2894,7 @@ function spawnOffspringUnits(
           for (let rIdx = 0; rIdx < splitCandidateRowsScratch.length; rIdx += 1) {
             const rowY = splitCandidateRowsScratch[rIdx]!;
             for (let step = 0; step <= 8; step += 1) {
-              const cx = minX + ((maxX - minX) * step) / 8;
+              const cx = boundedMinX + ((boundedMaxX - boundedMinX) * step) / 8;
               const margin = minClearanceToGridBounded(
                 cx,
                 rowY,
@@ -2904,9 +2945,24 @@ function spawnSplitOffspring(
     0,
     Math.trunc(sanitizeFinite(state.cardMods.splitterExtraOffspring, 0, 0, 12)),
   );
-  const count = baseCount > 0 ? Math.min(24, baseCount + extraOffspring) : 0;
-  if (!childId || count <= 0) {
+  const requested = baseCount > 0 ? Math.min(24, baseCount + extraOffspring) : 0;
+  if (!childId || requested <= 0) {
     return 0;
+  }
+  const ashers = state.ashers;
+  let count = requested;
+  if (ashers.length + requested > MAX_TOTAL_ASHERS) {
+    let liveAshers = 0;
+    for (let i = 0; i < ashers.length; i += 1) {
+      if (ashers[i]!.hp > 0) {
+        liveAshers += 1;
+      }
+    }
+    const room = Math.max(0, MAX_TOTAL_ASHERS - liveAshers);
+    count = Math.min(requested, room);
+    if (count <= 0) {
+      return 0;
+    }
   }
   return spawnOffspringUnits(state, parent, childId, count, events);
 }
@@ -2966,7 +3022,7 @@ function spawnFissionAffixOffspring(
     const origX = parent.x;
     parent.x = origX + dir * lateralOffset;
     try {
-      return spawnOffspringUnits(state, parent, childId, count, events);
+      return spawnOffspringUnits(state, parent, childId, count, events, origX);
     } finally {
       parent.x = origX;
     }
@@ -3860,15 +3916,20 @@ function applyDamageToAsher(
       }
     }
 
+    const attemptedNativeSplit = asher.splitIntoId !== undefined && (asher.splitCount ?? 0) > 0;
     let splitSpawned = 0;
-    if (asher.splitIntoId !== undefined && (asher.splitCount ?? 0) > 0) {
+    if (attemptedNativeSplit) {
       splitSpawned = spawnSplitOffspring(state, asher, events);
     }
+    let fissionSpawned = 0;
     if (asher.eliteAffix === 'fission') {
-      const fissionSpawned = spawnFissionAffixOffspring(state, asher, events, splitSpawned);
-      if (fissionSpawned > 0 && !nativeIsSplit) {
-        events[killEventIdx] = { ...killEvent, isSplit: true };
-      }
+      fissionSpawned = spawnFissionAffixOffspring(state, asher, events, splitSpawned);
+    }
+    const spawnedAny = splitSpawned + fissionSpawned > 0;
+    if (spawnedAny && !nativeIsSplit) {
+      events[killEventIdx] = { ...killEvent, isSplit: true };
+    } else if (!spawnedAny && nativeIsSplit && attemptedNativeSplit) {
+      events[killEventIdx] = { ...killEvent, isSplit: false };
     }
     if (!asher.isBoss && asher.eliteAffix === 'scorch-wake') {
       recordScorchWakeNearDeathHeat(asher, killEventIdx);
@@ -17853,6 +17914,21 @@ function consumeDeferredHeatRefundsInAsherStep(state: SimState, rawHeatAdd: numb
   return netHeat;
 }
 
+function beginDeferredKillVentPhase(): void {
+  deferKillVentInAsherStep = true;
+  pendingKillVentRemainderScratch = 0;
+  pendingHeatRefundRemainderScratch = 0;
+}
+
+function finishDeferredKillVentPhase(state: SimState, events: SimEvent[]): void {
+  if (pendingScorchWakeDeathHeat > 0) {
+    flushScorchWakeNearDeathHeat(state, events);
+  }
+  deferKillVentInAsherStep = false;
+  pendingKillVentRemainderScratch = 0;
+  pendingHeatRefundRemainderScratch = 0;
+}
+
 function applyTurretHeatFlare(
   state: SimState,
   heatAdd: number,
@@ -19235,8 +19311,6 @@ function stepAshersAndBreaches(
           ? consumeDeferredHeatRefundsInAsherStep(state, pendingHeatOnHit)
           : 0;
         deferKillVentInAsherStep = false;
-        pendingKillVentRemainderScratch = 0;
-        pendingHeatRefundRemainderScratch = 0;
         const canApplyHeatFlare =
           netHeatOnHit > 0 &&
           state.hp > 0 &&
@@ -19276,6 +19350,13 @@ function stepAshersAndBreaches(
             pendingHeatHitEventsScratch[hi]!.appliedHeat = 0;
           }
         }
+        if (pendingScorchWakeDeathHeat > 0) {
+          deferKillVentInAsherStep = true;
+          flushScorchWakeNearDeathHeat(state, events);
+        }
+        deferKillVentInAsherStep = false;
+        pendingKillVentRemainderScratch = 0;
+        pendingHeatRefundRemainderScratch = 0;
         if (
           state.hp > 0 &&
           state.phase === 'combat' &&
@@ -19821,14 +19902,13 @@ export function stepSim(
       state.ashers.length > 0 || state.tideState.pendingSpawns.length > 0;
     const provider = resolveTideProvider(state, tideProviderOverride);
     let finalizedEarlyVictory = false;
+    beginDeferredKillVentPhase();
     stepBurnZones(state, events);
     if (state.expansionMods?.hasSlagContagion === true && state.phase === 'combat' && state.ashers.length > 0) {
       const acquiredScorchAuras = collectActiveAuraEmitters(state);
       try { stepAsherScorchBurnsExpansion(state, events, DEFAULT_EXPANSION_CALLBACKS); } finally { releaseActiveAuraEmitters(acquiredScorchAuras); }
     }
-    if (pendingScorchWakeDeathHeat > 0) {
-      flushScorchWakeNearDeathHeat(state, events);
-    }
+    finishDeferredKillVentPhase(state, events);
     if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
       clearStepRuleBossesCache();
       stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
@@ -19836,10 +19916,9 @@ export function stepSim(
     }
     if (!finalizedEarlyVictory && !isSimDefeated(state)) {
       updateTurretAim(state, input);
+      beginDeferredKillVentPhase();
       stepTurret(state, input, events, cardPoolOverride);
-      if (pendingScorchWakeDeathHeat > 0) {
-        flushScorchWakeNearDeathHeat(state, events);
-      }
+      finishDeferredKillVentPhase(state, events);
       if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
         clearStepRuleBossesCache();
         stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
@@ -19856,14 +19935,13 @@ export function stepSim(
       if (hasDeployableWork) {
         const acquiredDeployableAuras =
           state.ashers.length > 0 ? collectActiveAuraEmitters(state) : false;
+        beginDeferredKillVentPhase();
         try {
           stepDeployablesExpansion(state, input, events, DEFAULT_EXPANSION_CALLBACKS);
         } finally {
           releaseActiveAuraEmitters(acquiredDeployableAuras);
         }
-        if (pendingScorchWakeDeathHeat > 0) {
-          flushScorchWakeNearDeathHeat(state, events);
-        }
+        finishDeferredKillVentPhase(state, events);
         if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
           clearStepRuleBossesCache();
           stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
@@ -19872,10 +19950,9 @@ export function stepSim(
       }
     }
     if (!finalizedEarlyVictory && (state.phase === 'combat' || state.phase === 'intermission')) {
+      beginDeferredKillVentPhase();
       stepProjectilesAndDamage(state, events);
-      if (pendingScorchWakeDeathHeat > 0) {
-        flushScorchWakeNearDeathHeat(state, events);
-      }
+      finishDeferredKillVentPhase(state, events);
       if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
         clearStepRuleBossesCache();
         stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
@@ -19914,6 +19991,9 @@ export function stepSim(
     state.lastEvents = events;
     return events;
   } finally {
+    deferKillVentInAsherStep = false;
+    pendingKillVentRemainderScratch = 0;
+    pendingHeatRefundRemainderScratch = 0;
     pendingScorchWakeDeathHeat = 0;
     pendingScorchWakeKillCount = 0;
     flushingScorchWakeNearDeathHeat = false;

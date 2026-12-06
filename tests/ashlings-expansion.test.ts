@@ -33253,7 +33253,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       // A2. [71b3eefd P1-2] Corpse-shrapnel recursive kill fills MAX_TOTAL_ASHERS=240 mid-kill:
       //     240 live ashers (1 fission dragger + 1 low-HP fissure-husk nearby + 238 draggers).
       //     Killing fission dragger drops liveAshers -> 239 (< 240!), corpse shrapnel kills fissure-husk
-      //     which spawns 3 mites (-> 241 >= 240), so outer fission spawns 0 offspring -> outer KillEvent.isSplit MUST be false!
+      //     (-> 238 live), which clamps its split to room=2 mites (-> 238 + 2 = 240 === MAX_TOTAL_ASHERS),
+      //     so outer fission spawns 0 offspring -> outer KillEvent.isSplit MUST be false!
       const sShrap = makeSandbox(43402);
       sShrap.cardMods.corpseShrapnelMaxHpRatio = 5.0;
       sShrap.cardMods.corpseShrapnelRadius = 120;
@@ -33276,8 +33277,9 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       expect(outerKillEv).toBeDefined();
       expect(huskKillEv).toBeDefined();
       expect(huskKillEv!.isSplit).toBe(true);
-      // Only the fissure-husk's 3 native mites spawned (0 fission offspring from outerFission!)
-      expect(sShrap.ashers.filter((a) => a.kind === 'ash-mite')).toHaveLength(3);
+      // [AUD4-C5-02] Only 2 of fissure-husk's native mites fit under MAX_TOTAL_ASHERS (238 + 2 = 240, 0 fission offspring from outerFission!)
+      expect(sShrap.ashers.filter((a) => a.kind === 'ash-mite')).toHaveLength(2);
+      expect(sShrap.ashers.filter((a) => a.hp > 0).length).toBeLessThanOrEqual(MAX_TOTAL_ASHERS);
       // Outer fission dragger MUST truthfully report isSplit === false (no stale-read desync!)
       expect(outerKillEv!.isSplit).toBe(false);
 
@@ -55841,6 +55843,927 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         failures.length + fuzz44Vaults + fuzz40Vaults,
         `35Q-REJ-01 seam vaults (fuzz44=${fuzz44Vaults}/100, fuzz40=${fuzz40Vaults}/100): ${failures.join(' | ')}`,
       ).toBe(0);
+    });
+  });
+
+  describe('67. Commit 35R-SplitCapAndRefund — Close AUD4-C5-01/C5-02/C4-03 Refund Remainder, 240 Cap & Split Teleport', () => {
+    it('67.1 [AUD4-C5-01] preserves same-tick #15 counterSalvoHeatRefund & #2 killHeatRefund remainders across near-death scorch-wake heat in every phase', () => {
+      const e9Spec = applyEliteAffixToSpec(
+        makeDataAsherSpec('cinder-dart', getTideHpScale(11)),
+        'scorch-wake',
+        11,
+      );
+      const e5Spec = applyEliteAffixToSpec(
+        makeDataAsherSpec('kiln-ram', getTideHpScale(13)),
+        'scorch-wake',
+        13,
+      );
+      const fillerSpec = makeDataAsherSpec('ash-runner', 1);
+
+      const makeBaseSim = (seed: number, tide: number, turretSpecOverride?: Partial<TurretSpec>): SimState => {
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          turretSpec: {
+            ...makePrecisionTurret({
+              damage: 500,
+              fireRate: 30,
+              projectileSpeed: 24_000,
+              maxHeat: 100,
+              coolRate: 0,
+              heatPerShot: 0,
+            }),
+            ...turretSpecOverride,
+          },
+          tideProvider: makeSoloTide([], tide),
+        });
+        st.phase = 'combat';
+        st.tide = tide;
+        st.tideState.tide = tide;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        return st;
+      };
+
+      // 1a. E9 #5 (+8 near-death) killed by #15 counterSalvo (counterSalvoHeatRefund=12) @ h=0 -> endHeat = 0.000
+      {
+        const st = makeBaseSim(67101, 11);
+        expect(applyUpgradeCard(st, 'survival-reactive-counterbarrage', UPGRADE_CARDS)).toBe(true);
+        st.cardMods.counterSalvoHeatRefund = 12;
+        st.cardMods.counterSalvoCooldownTicks = 0;
+        st.turret.heat = 0;
+        spawnAsherFromSpec(st, { ...fillerSpec, contactDamage: 10 }, TURRET_X - 40, [], DEFENSE_LINE_Y - 0.1);
+        const e9 = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 700);
+        e9.hp = 1;
+        e9.vy = 0;
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+        bystander.vy = 0;
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        expect(evs.some((e) => e.type === 'kill' && e.targetId === e9.id)).toBe(true);
+        expect(st.turret.heat, '1a: #15 counterSalvoHeatRefund=12 must absorb E9 +8 near-death heat').toBeCloseTo(0, 6);
+      }
+
+      // 1b. E9 #5 & E5 #12 killed via #15 counterSalvo + #2 killHeatRefund=10 @ h=0 -> endHeat=0.000 & budgetLeft reduced by 8 (not 0 or 10)
+      for (const variant of [
+        { label: 'E9 #5', seed: 67102, tide: 11, spec: e9Spec },
+        { label: 'E5 #12', seed: 67103, tide: 13, spec: e5Spec },
+      ] as const) {
+        const st = makeBaseSim(variant.seed, variant.tide);
+        expect(applyUpgradeCard(st, 'survival-reactive-counterbarrage', UPGRADE_CARDS)).toBe(true);
+        st.cardMods.counterSalvoHeatRefund = 0;
+        st.cardMods.counterSalvoCooldownTicks = 0;
+        st.killHeatRefund = 10;
+        st.cardMods.killHeatRefundMaxPerSec = 30;
+        st.cardMods.killHeatRefundBudget = 30;
+        st.turret.heat = 0;
+        spawnAsherFromSpec(st, { ...fillerSpec, contactDamage: 10 }, TURRET_X - 40, [], DEFENSE_LINE_Y - 0.1);
+        const target = spawnAsherFromSpec(st, { ...variant.spec, speed: 0 }, TURRET_X, [], 700);
+        target.hp = 1;
+        target.shield = 0;
+        target.vy = 0;
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+        bystander.vy = 0;
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        expect(evs.some((e) => e.type === 'kill' && e.targetId === target.id), `${variant.label} must die`).toBe(true);
+        expect(st.turret.heat, `1b ${variant.label}: endHeat must be 0.000`).toBeCloseTo(0, 6);
+        expect(st.cardMods.killHeatRefundBudget, `1b ${variant.label}: budgetLeft must decrease by exact 8`).toBeCloseTo(22, 6);
+      }
+
+      // 1c. E9 #5 killed via #15 counterSalvo + #2 killHeatRefund=10 @ startHeat=4 -> endHeat=2.000 & budgetLeft=20
+      {
+        const st = makeBaseSim(67104, 11);
+        expect(applyUpgradeCard(st, 'survival-reactive-counterbarrage', UPGRADE_CARDS)).toBe(true);
+        st.cardMods.counterSalvoHeatRefund = 0;
+        st.cardMods.counterSalvoCooldownTicks = 0;
+        st.killHeatRefund = 10;
+        st.cardMods.killHeatRefundMaxPerSec = 30;
+        st.cardMods.killHeatRefundBudget = 30;
+        st.turret.heat = 4;
+        spawnAsherFromSpec(st, { ...fillerSpec, contactDamage: 10 }, TURRET_X - 40, [], DEFENSE_LINE_Y - 0.1);
+        const e9 = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 700);
+        e9.hp = 1;
+        e9.vy = 0;
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+        bystander.vy = 0;
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        expect(evs.some((e) => e.type === 'kill' && e.targetId === e9.id)).toBe(true);
+        expect(st.turret.heat, '1c: exact 4 + 8 - 10 = 2.000').toBeCloseTo(2, 6);
+        expect(st.cardMods.killHeatRefundBudget, '1c: budgetLeft must be 30 - 10 = 20').toBeCloseTo(20, 6);
+      }
+
+      // 1d. E9 #5 killed via #50 bulwark_slam + #2 killHeatRefund=10 @ h=0 -> endHeat=0.000 & budgetLeft=22
+      {
+        const st = makeBaseSim(67105, 11);
+        expect(applyUpgradeCard(st, 'survival-kinetic-bulwark-slam', EXPANSION_UPGRADE_CARDS)).toBe(true);
+        st.cardMods.ventBarrierHp = 50;
+        st.killHeatRefund = 10;
+        st.cardMods.killHeatRefundMaxPerSec = 30;
+        st.cardMods.killHeatRefundBudget = 30;
+        st.turret.heat = 0;
+        spawnAsherFromSpec(st, { ...fillerSpec, contactDamage: 20 }, TURRET_X - 40, [], DEFENSE_LINE_Y - 0.1);
+        const e9 = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 780);
+        e9.hp = 1;
+        e9.vy = 0;
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+        bystander.vy = 0;
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        expect(evs.some((e) => e.type === 'bulwark_slam'), '1d: must trigger #50 bulwark_slam').toBe(true);
+        expect(evs.some((e) => e.type === 'kill' && e.targetId === e9.id), '1d: bulwark_slam must kill E9 #5').toBe(true);
+        expect(st.turret.heat, '1d: endHeat must be 0.000').toBeCloseTo(0, 6);
+        expect(st.cardMods.killHeatRefundBudget, '1d: budgetLeft must be 22').toBeCloseTo(22, 6);
+      }
+
+      // 1e. ashrain projectile kill of E9 #5 @ y=790 + #2 killHeatRefund=10 @ h=0 -> endHeat=0.000 (not 8.000!)
+      {
+        const ashOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
+        const st = createSimState(67106, {
+          ...ashOpts,
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          tideProvider: makeSoloTide([], 11),
+        });
+        st.turret.spec = {
+          ...st.turret.spec,
+          damage: 500,
+          projectileSpeed: 24_000,
+          spreadRad: 0,
+          coolRate: 0,
+          heatPerShot: 0,
+        };
+        st.phase = 'combat';
+        st.tide = 11;
+        st.tideState.tide = 11;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        st.killHeatRefund = 10;
+        st.cardMods.killHeatRefundMaxPerSec = 30;
+        st.cardMods.killHeatRefundBudget = 30;
+        st.turret.heat = 0;
+        const e9 = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 790);
+        e9.hp = 1;
+        e9.vy = 0;
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+        bystander.vy = 0;
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 790, holdFire: true });
+        expect(evs.some((e) => e.type === 'kill' && e.targetId === e9.id), '1e: ashrain shot must kill E9@790').toBe(true);
+        expect(st.turret.heat, '1e: ashrain proj kill E9@790 endHeat must be 0.000').toBeCloseTo(0, 6);
+        expect(st.cardMods.killHeatRefundBudget, '1e: budgetLeft must be 22').toBeCloseTo(22, 6);
+      }
+
+      // 1f. ashrain projectile kill of E9 #5 @ y=790 + #2 killHeatRefund=10 @ startHeat=4 -> endHeat=2.000
+      {
+        const st = makeBaseSim(67107, 11);
+        st.killHeatRefund = 10;
+        st.cardMods.killHeatRefundMaxPerSec = 30;
+        st.cardMods.killHeatRefundBudget = 30;
+        st.turret.heat = 4;
+        const e9 = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 790);
+        e9.hp = 1;
+        e9.vy = 0;
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+        bystander.vy = 0;
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 790, holdFire: true });
+        expect(evs.some((e) => e.type === 'kill' && e.targetId === e9.id)).toBe(true);
+        expect(st.turret.heat, '1f: exact 4 + 8 - 10 = 2.000').toBeCloseTo(2, 6);
+        expect(st.cardMods.killHeatRefundBudget, '1f: budgetLeft must be 20').toBeCloseTo(20, 6);
+      }
+
+      // 1g. Burn-zone kill of E9 #5 @ y=700 + #2 killHeatRefund=10 @ h=0 -> endHeat=0.000, budget reflects exact -8 (+0.5 stepTurret refill)
+      {
+        const st = makeBaseSim(67108, 11);
+        st.killHeatRefund = 10;
+        st.cardMods.killHeatRefundMaxPerSec = 30;
+        st.cardMods.killHeatRefundBudget = 20;
+        st.turret.heat = 0;
+        const e9 = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 700);
+        e9.hp = 1;
+        e9.vy = 0;
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+        bystander.vy = 0;
+        st.burnZones.push({
+          id: 67001,
+          x: TURRET_X,
+          y: 700,
+          radius: 70,
+          dps: 240,
+          remainingTicks: 30,
+          maxTicks: 30,
+        });
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        expect(evs.some((e) => e.type === 'kill' && e.targetId === e9.id)).toBe(true);
+        expect(st.turret.heat, '1g: burn-zone kill endHeat must be 0.000').toBeCloseTo(0, 6);
+        expect(st.cardMods.killHeatRefundBudget, '1g: budget 20 - 8 + 30/60 = 12.5').toBeCloseTo(12.5, 6);
+      }
+
+      // 1h. Deployable (cinderlet mine) kill of E9 #5 @ y=700 + #2 killHeatRefund=10 @ h=0 -> endHeat=0.000 & budgetLeft=22
+      {
+        const st = makeBaseSim(67109, 11);
+        st.killHeatRefund = 10;
+        st.cardMods.killHeatRefundMaxPerSec = 30;
+        st.cardMods.killHeatRefundBudget = 30;
+        st.turret.heat = 0;
+        const e9 = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 700);
+        e9.hp = 1;
+        e9.vy = 0;
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+        bystander.vy = 0;
+        st.cinderlets = [
+          {
+            id: 67002,
+            x: TURRET_X,
+            y: 700,
+            fuseTicksLeft: 1,
+            maxFuseTicks: 30,
+            blastRadiusPx: 60,
+            damage: 200,
+            armorShred: 0,
+            createdAtTick: 0,
+          },
+        ];
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        expect(evs.some((e) => e.type === 'kill' && e.targetId === e9.id)).toBe(true);
+        expect(st.turret.heat, '1h: deployable kill endHeat must be 0.000').toBeCloseTo(0, 6);
+        expect(st.cardMods.killHeatRefundBudget, '1h: budgetLeft must be 22').toBeCloseTo(22, 6);
+      }
+
+      // 1i. Per-second budget strictly caps 2x same-tick E9 #5 near-death kills (+16 heat vs budget=10 -> endHeat=6.000)
+      {
+        const st = makeBaseSim(67110, 11, { pierce: 3 });
+        st.killHeatRefund = 10;
+        st.cardMods.killHeatRefundMaxPerSec = 10;
+        st.cardMods.killHeatRefundBudget = 10;
+        st.turret.heat = 0;
+        const a = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 780);
+        const b = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 720);
+        a.hp = 1;
+        a.vy = 0;
+        b.hp = 1;
+        b.vy = 0;
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 140, [], 220);
+        bystander.vy = 0;
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 720, holdFire: true });
+        expect(evs.filter((e) => e.type === 'kill').length).toBe(2);
+        expect(st.turret.heat, '1i: 0 + 16 - 10 budget cap = 6.000').toBeCloseTo(6, 6);
+        expect(st.cardMods.killHeatRefundBudget, '1i: budget exhausted to 0').toBeCloseTo(0, 6);
+      }
+
+      // 1j. Last-enemy E9 #5 kill suppresses near-death heat AND does NOT consume #2 budget
+      {
+        const st = makeBaseSim(67111, 11);
+        st.killHeatRefund = 10;
+        st.cardMods.killHeatRefundMaxPerSec = 30;
+        st.cardMods.killHeatRefundBudget = 30;
+        st.turret.heat = 0;
+        const e9 = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 790);
+        e9.hp = 1;
+        e9.vy = 0;
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 790, holdFire: true });
+        expect(evs.some((e) => e.type === 'kill' && e.targetId === e9.id)).toBe(true);
+        expect(st.turret.heat).toBeCloseTo(0, 6);
+        expect(st.cardMods.killHeatRefundBudget, '1j: suppressed last-enemy heat must leave budget at 30').toBeCloseTo(30, 6);
+      }
+
+      // 1k. Unused burn-zone kill refund does NOT leak across phases into stepAshersAndBreaches breach heat
+      {
+        const st = makeBaseSim(67112, 13);
+        st.killHeatRefund = 10;
+        st.cardMods.killHeatRefundMaxPerSec = 30;
+        st.cardMods.killHeatRefundBudget = 30;
+        st.turret.heat = 0;
+        const burnVictim = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X - 120, [], 300);
+        burnVictim.hp = 1;
+        burnVictim.vy = 0;
+        st.burnZones.push({
+          id: 67003,
+          x: TURRET_X - 120,
+          y: 300,
+          radius: 50,
+          dps: 240,
+          remainingTicks: 30,
+          maxTicks: 30,
+        });
+        spawnAsherFromSpec(st, e5Spec, TURRET_X, [], DEFENSE_LINE_Y - 0.1);
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 140, [], 220);
+        bystander.vy = 0;
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        expect(evs.some((e) => e.type === 'kill' && e.targetId === burnVictim.id)).toBe(true);
+        expect(st.turret.heat, '1k: burn-zone kill refund must not carry into breach heat').toBeCloseTo(12, 6);
+      }
+
+      // 1l. #05 Manual Vent Barrier self-burn defeat inside stepAshersAndBreaches halts cleanly on run_end
+      {
+        const st = makeBaseSim(67113, 11);
+        expect(applyUpgradeCard(st, 'survival-reactive-counterbarrage', UPGRADE_CARDS)).toBe(true);
+        st.cardMods.counterSalvoHeatRefund = 0;
+        st.cardMods.counterSalvoCooldownTicks = 0;
+        st.cardMods.hasManualVentBarrier = true;
+        st.cardMods.ventBarrierOverheatSelfDamage = 8;
+        st.hp = 15;
+        st.turret.heat = 95;
+        spawnAsherFromSpec(st, { ...fillerSpec, contactDamage: 10 }, TURRET_X - 40, [], DEFENSE_LINE_Y - 0.1);
+        const e9 = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 700);
+        e9.hp = 1;
+        e9.vy = 0;
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+        bystander.vy = 0;
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        expect(st.phase).toBe('defeat');
+        expect(st.hp).toBe(0);
+        expect(evs[evs.length - 1]!.type).toBe('run_end');
+      }
+    });
+
+    it('67.2 [AUD4-C5-02] spawnSplitOffspring strictly enforces MAX_TOTAL_ASHERS (240) across base #6, E7 #6, base #11, and E1 #11', () => {
+      const fillerSpec = makeDataAsherSpec('ash-mite', 1);
+      const cases = [
+        {
+          label: 'base #6 fissure-husk',
+          tide: 6,
+          spec: makeDataAsherSpec('fissure-husk', getTideHpScale(6)),
+          expectedNormalKids: 3,
+          childKind: 'ash-mite',
+        },
+        {
+          label: 'E7 #6 fissure-husk surge',
+          tide: 14,
+          spec: applyEliteAffixToSpec(makeDataAsherSpec('fissure-husk', getTideHpScale(14)), 'surge', 14),
+          expectedNormalKids: 3,
+          childKind: 'ash-mite',
+        },
+        {
+          label: 'base #11 cinder-brood',
+          tide: 11,
+          spec: makeDataAsherSpec('cinder-brood', getTideHpScale(11)),
+          expectedNormalKids: 2,
+          childKind: 'cinder-dart',
+        },
+        {
+          label: 'E1 #11 cinder-brood fission',
+          tide: 12,
+          spec: applyEliteAffixToSpec(makeDataAsherSpec('cinder-brood', getTideHpScale(12)), 'fission', 12),
+          expectedNormalKids: 3,
+          childKind: 'cinder-dart',
+        },
+      ] as const;
+
+      const runCapProbe = (
+        seed: number,
+        tide: number,
+        parentSpec: AsherSpec,
+        bystanderCount: number,
+        extraOffspring = 0,
+      ): {
+        readonly liveAfter: number;
+        readonly spawnedKids: number;
+        readonly totalDelta: number;
+        readonly spawnedDelta: number;
+        readonly killIsSplit: boolean;
+      } => {
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 5000,
+          turretSpec: makePrecisionTurret({
+            damage: 5000,
+            fireRate: 30,
+            projectileSpeed: 60_000,
+            heatPerShot: 0,
+            coolRate: 0,
+          }),
+          tideProvider: makeSoloTide([], tide),
+        });
+        st.phase = 'combat';
+        st.tide = tide;
+        st.tideState.tide = tide;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        st.cardMods.splitterExtraOffspring = extraOffspring;
+
+        for (let b = 0; b < bystanderCount; b += 1) {
+          const col = b % 16;
+          const row = Math.floor(b / 16);
+          const bx = ROAD_LEFT + 18 + col * 26;
+          const by = TOP_ENGAGE_Y + 20 + row * 18;
+          const dummy = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, bx, [], by);
+          dummy.vy = 0;
+        }
+        const parent = spawnAsherFromSpec(st, { ...parentSpec, speed: 0 }, TURRET_X, [], 660);
+        parent.hp = 1;
+        parent.shield = 0;
+        parent.vy = 0;
+
+        st.tideState.totalToSpawn = st.ashers.length;
+        st.tideState.spawnedCount = st.ashers.length;
+        const preTotal = st.tideState.totalToSpawn;
+        const preSpawned = st.tideState.spawnedCount;
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 660, holdFire: true });
+        const killEv = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === parent.id);
+        expect(killEv).toBeDefined();
+        const liveAfter = st.ashers.filter((a) => a.hp > 0).length;
+        const spawnedKids = st.ashers.filter((a) => a.hp > 0 && a.isOffspring === true).length;
+        return {
+          liveAfter,
+          spawnedKids,
+          totalDelta: st.tideState.totalToSpawn - preTotal,
+          spawnedDelta: st.tideState.spawnedCount - preSpawned,
+          killIsSplit: killEv!.isSplit,
+        };
+      };
+
+      for (let idx = 0; idx < cases.length; idx += 1) {
+        const c = cases[idx]!;
+        // At exact 240 live (239 bystanders + 1 parent): parent dies (239), room = 1 -> spawns exact 1 kid (240 total)
+        const atCap = runCapProbe(67200 + idx * 10, c.tide, c.spec, MAX_TOTAL_ASHERS - 1);
+        expect(atCap.liveAfter, `${c.label} @240 must stay <= ${MAX_TOTAL_ASHERS}`).toBe(MAX_TOTAL_ASHERS);
+        expect(atCap.spawnedKids, `${c.label} @240 must spawn exact 1 kid`).toBe(1);
+        expect(atCap.totalDelta, `${c.label} @240 totalToSpawn delta must match spawned`).toBe(1);
+        expect(atCap.spawnedDelta, `${c.label} @240 spawnedCount delta must match spawned`).toBe(1);
+        expect(atCap.killIsSplit, `${c.label} @240 room=1 KillEvent.isSplit must be true`).toBe(true);
+
+        // With splitterExtraOffspring=3 @240: still strictly capped at 240
+        const atCapExtra = runCapProbe(67201 + idx * 10, c.tide, c.spec, MAX_TOTAL_ASHERS - 1, 3);
+        expect(atCapExtra.liveAfter, `${c.label} @240+extra must stay <= ${MAX_TOTAL_ASHERS}`).toBe(MAX_TOTAL_ASHERS);
+        expect(atCapExtra.spawnedKids, `${c.label} @240+extra must spawn exact 1 kid`).toBe(1);
+        expect(atCapExtra.killIsSplit, `${c.label} @240+extra room=1 KillEvent.isSplit must be true`).toBe(true);
+
+        // At 241 live (240 bystanders + 1 parent): parent dies (240), room = 0 -> spawns 0 kids & KillEvent.isSplit === false
+        const overCap = runCapProbe(67202 + idx * 10, c.tide, c.spec, MAX_TOTAL_ASHERS);
+        expect(overCap.liveAfter, `${c.label} @241 must stay at ${MAX_TOTAL_ASHERS}`).toBe(MAX_TOTAL_ASHERS);
+        expect(overCap.spawnedKids, `${c.label} @241 must spawn 0 kids`).toBe(0);
+        expect(overCap.totalDelta, `${c.label} @241 totalToSpawn delta must be 0`).toBe(0);
+        expect(overCap.killIsSplit, `[35R-F1] ${c.label} @241 room=0 KillEvent.isSplit must be false`).toBe(false);
+
+        // At sub-cap (10 bystanders + 1 parent): exact normal offspring count untouched
+        const normal = runCapProbe(67203 + idx * 10, c.tide, c.spec, 10);
+        expect(normal.spawnedKids, `${c.label} sub-cap must spawn ${c.expectedNormalKids} ${c.childKind}`).toBe(
+          c.expectedNormalKids,
+        );
+        expect(normal.killIsSplit, `${c.label} sub-cap KillEvent.isSplit must be true`).toBe(true);
+      }
+
+      // E1 #11 at 238 live (237 bystanders + 1 parent): room = 3 -> exact 3 kids (240 total)
+      const e1Exact3 = runCapProbe(67299, 12, cases[3].spec, MAX_TOTAL_ASHERS - 3);
+      expect(e1Exact3.liveAfter).toBe(MAX_TOTAL_ASHERS);
+      expect(e1Exact3.spawnedKids).toBe(3);
+      expect(e1Exact3.killIsSplit).toBe(true);
+
+      // [35R-F1] Corpse-shrapnel mid-kill fills MAX_TOTAL_ASHERS=240 for outer native splitter (#6 & E1 #11):
+      // inner fissure-husk fills 238 + 2 = 240 (isSplit=true), outer splitter sees room=0 -> spawns 0 & KillEvent.isSplit MUST be false
+      for (const outerCase of [
+        { label: 'base #6 fissure-husk', seed: 67290, tide: 6, spec: cases[0].spec },
+        { label: 'E1 #11 cinder-brood fission', seed: 67291, tide: 12, spec: cases[3].spec },
+      ] as const) {
+        const st = createSimState(outerCase.seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 5000,
+          turretSpec: makePrecisionTurret({
+            damage: 5000,
+            fireRate: 30,
+            projectileSpeed: 60_000,
+            heatPerShot: 0,
+            coolRate: 0,
+          }),
+          tideProvider: makeSoloTide([], outerCase.tide),
+        });
+        st.phase = 'combat';
+        st.tide = outerCase.tide;
+        st.tideState.tide = outerCase.tide;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        st.cardMods.corpseShrapnelMaxHpRatio = 5.0;
+        st.cardMods.corpseShrapnelRadius = 120;
+        const outer = spawnAsherFromSpec(st, { ...outerCase.spec, speed: 0 }, TURRET_X, [], 660);
+        outer.hp = 1;
+        outer.shield = 0;
+        outer.vy = 0;
+        const innerHusk = spawnAsherFromSpec(st, { ...cases[0].spec, speed: 0 }, TURRET_X + 28, [], 660);
+        innerHusk.hp = 1;
+        innerHusk.shield = 0;
+        innerHusk.vy = 0;
+        for (let b = 0; b < MAX_TOTAL_ASHERS - 2; b += 1) {
+          const bx = ROAD_LEFT + 18 + (b % 16) * 26;
+          const by = TOP_ENGAGE_Y + 20 + Math.floor(b / 16) * 18;
+          const dummy = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, bx, [], by);
+          dummy.vy = 0;
+        }
+        expect(st.ashers).toHaveLength(MAX_TOTAL_ASHERS);
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 660, holdFire: true });
+        const outerKill = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === outer.id);
+        const innerKill = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === innerHusk.id);
+        expect(outerKill, `${outerCase.label} shrapnel outer kill`).toBeDefined();
+        expect(innerKill, `${outerCase.label} shrapnel inner kill`).toBeDefined();
+        expect(innerKill!.isSplit, `${outerCase.label} inner husk spawned 2 kids -> isSplit=true`).toBe(true);
+        expect(outerKill!.isSplit, `[35R-F1] ${outerCase.label} outer shrapnel room=0 -> isSplit must be false`).toBe(false);
+        expect(st.ashers.filter((a) => a.hp > 0).length).toBe(MAX_TOTAL_ASHERS);
+      }
+    });
+
+    it('67.3 [AUD4-C4-03] spawnOffspringUnits bounds Pass 1 & fallback lateral placement to <= 120px across packed-240 tides with extra +-4.4*r rows and 0 OOB', () => {
+      const e1Spec = applyEliteAffixToSpec(
+        makeDataAsherSpec('cinder-brood', getTideHpScale(12)),
+        'fission',
+        12,
+      );
+      const e10Spec = applyEliteAffixToSpec(
+        makeDataAsherSpec('ember-spitter', getTideHpScale(15)),
+        'fission',
+        15,
+      );
+      const blockerSpec: AsherSpec = { ...makeDataAsherSpec('ash-runner', 1), speed: 0, radius: 14 };
+      const parentX = 270;
+      const parentY = 400;
+
+      // Helper to populate a packed crowd covering [ROAD_LEFT+16, 445] across selected Y rows,
+      // deliberately leaving the far-right strip near x=478 wide open to expose any >120px teleport!
+      const packBandWithFarRightPocket = (
+        st: SimState,
+        rows: readonly number[],
+        maxBlockerX: number,
+        targetCount: number,
+      ): void => {
+        let added = 0;
+        for (const ry of rows) {
+          for (let bx = ROAD_LEFT + 16; bx <= maxBlockerX && added < targetCount; bx += 22) {
+            if (Math.abs(bx - parentX) < 16 && Math.abs(ry - parentY) < 16) {
+              continue;
+            }
+            const blk = spawnAsherFromSpec(st, blockerSpec, bx, [], ry);
+            blk.vy = 0;
+            added += 1;
+          }
+        }
+        // Fill remaining bystanders safely up near top of road up to targetCount (packed-240 density)
+        for (let k = 0; added < targetCount; k += 1) {
+          const bx = ROAD_LEFT + 16 + (k % 18) * 23;
+          const by = TOP_ENGAGE_Y + 20 + Math.floor(k / 18) * 22;
+          const blk = spawnAsherFromSpec(st, blockerSpec, bx, [], by);
+          blk.vy = 0;
+          added += 1;
+        }
+      };
+
+      const checkOffspringBounds = (
+        kids: readonly Asher[],
+        originX: number,
+        tag: string,
+      ): void => {
+        expect(kids.length, `${tag}: must spawn offspring`).toBeGreaterThan(0);
+        for (const k of kids) {
+          expect(
+            Math.abs(k.x - originX),
+            `${tag}: child at (${k.x.toFixed(1)}, ${k.y.toFixed(1)}) exceeded 120px from parent x=${originX}`,
+          ).toBeLessThanOrEqual(120 + 1e-6);
+          expect(k.x, `${tag}: left OOB`).toBeGreaterThanOrEqual(ROAD_LEFT + k.radius - 1e-6);
+          expect(k.x, `${tag}: right OOB`).toBeLessThanOrEqual(ROAD_RIGHT - k.radius + 1e-6);
+          expect(k.y, `${tag}: top OOB`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + k.radius - 1e-6);
+          expect(k.y, `${tag}: bottom OOB`).toBeLessThanOrEqual(DEFENSE_LINE_Y - k.radius + 1e-6);
+        }
+      };
+
+      // 3a. Packed-240 Pass 1 + +-4.4*childR row test across BOTH splitSession (projectile) and non-splitSession (burn zone) paths
+      for (const killMode of ['projectile', 'burn_zone'] as const) {
+        const st = createSimState(killMode === 'projectile' ? 67301 : 67302, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 5000,
+          turretSpec: makePrecisionTurret({
+            damage: 5000,
+            fireRate: 30,
+            projectileSpeed: 60_000,
+            heatPerShot: 0,
+            coolRate: 0,
+          }),
+          tideProvider: makeSoloTide([], 12),
+        });
+        st.phase = 'combat';
+        st.tide = 12;
+        st.tideState.tide = 12;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        // Pack the 3 inner rows tightly across [66, 442] (leaving x=478 wide open -> +208px teleport before fix!),
+        // while keeping y = 400 - 4.4 * 12 = 347.2 open within +-120px so Pass 1 finds clear room!
+        packBandWithFarRightPocket(st, [374, 396, 404, 426], 442, MAX_TOTAL_ASHERS - 3);
+        const parent = spawnAsherFromSpec(st, { ...e1Spec, speed: 0 }, parentX, [], parentY);
+        parent.hp = 1;
+        parent.shield = 0;
+        parent.vy = 0;
+        if (killMode === 'burn_zone') {
+          st.burnZones.push({
+            id: 67310,
+            x: parentX,
+            y: parentY,
+            radius: 10,
+            dps: 240,
+            remainingTicks: 10,
+            maxTicks: 10,
+          });
+        } else {
+          // Ensure shot reaches parent at (270, 400) directly via pierce without killing blockers
+          st.turret.spec = { ...st.turret.spec, pierce: 250, damage: 500 };
+          for (const a of st.ashers) {
+            if (a.id !== parent.id) {
+              a.hp = 999_999;
+              a.maxHp = 999_999;
+            }
+          }
+        }
+        const evs = stepSim(st, {
+          aimX: parentX,
+          aimY: parentY,
+          holdFire: killMode === 'projectile',
+        });
+        expect(evs.some((e) => e.type === 'kill' && e.targetId === parent.id), `3a ${killMode}: parent must die`).toBe(true);
+        const kids = st.ashers.filter((a) => a.hp > 0 && a.isOffspring === true);
+        expect(kids.length, `3a ${killMode}: E1 #11 should spawn all 3 kids at 237 bystanders`).toBe(3);
+        checkOffspringBounds(kids, parentX, `3a ${killMode}`);
+        // Confirm kids found the open +-4.4*childR row with healthy clearance (minR >= 0.55)
+        let minRatio = Number.POSITIVE_INFINITY;
+        for (const k of kids) {
+          for (const other of st.ashers) {
+            if (other.id === k.id || other.hp <= 0) {
+              continue;
+            }
+            const r = Math.hypot(k.x - other.x, k.y - other.y) / (k.radius + other.radius);
+            if (r < minRatio) {
+              minRatio = r;
+            }
+          }
+        }
+        expect(minRatio, `3a ${killMode}: minR should stay >= 0.55 using +-4.4*childR Pass 1 row`).toBeGreaterThanOrEqual(0.55);
+      }
+
+      // 3b. Full 5-row saturation (!placed fallback) across BOTH splitSession & non-splitSession paths still stays <= 120px (no jump to x=478)
+      for (const killMode of ['projectile', 'burn_zone'] as const) {
+        const st = createSimState(killMode === 'projectile' ? 67303 : 67304, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 5000,
+          turretSpec: makePrecisionTurret({
+            damage: 500,
+            pierce: 250,
+            fireRate: 30,
+            projectileSpeed: 60_000,
+            heatPerShot: 0,
+            coolRate: 0,
+          }),
+          tideProvider: makeSoloTide([], 12),
+        });
+        st.phase = 'combat';
+        st.tide = 12;
+        st.tideState.tide = 12;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        // Saturate ALL 5 rows (y=347..453) across [66, 442], leaving x=478 wide open
+        packBandWithFarRightPocket(st, [340, 358, 376, 396, 404, 424, 444, 460], 442, MAX_TOTAL_ASHERS - 3);
+        for (const a of st.ashers) {
+          a.hp = 999_999;
+          a.maxHp = 999_999;
+        }
+        const parent = spawnAsherFromSpec(st, { ...e1Spec, speed: 0 }, parentX, [], parentY);
+        parent.hp = 1;
+        parent.shield = 0;
+        parent.vy = 0;
+        if (killMode === 'burn_zone') {
+          st.burnZones.push({
+            id: 67311,
+            x: parentX,
+            y: parentY,
+            radius: 10,
+            dps: 240,
+            remainingTicks: 10,
+            maxTicks: 10,
+          });
+        }
+        const evs = stepSim(st, {
+          aimX: parentX,
+          aimY: parentY,
+          holdFire: killMode === 'projectile',
+        });
+        expect(evs.some((e) => e.type === 'kill' && e.targetId === parent.id), `3b ${killMode}: parent must die`).toBe(true);
+        const kids = st.ashers.filter((a) => a.hp > 0 && a.isOffspring === true);
+        expect(kids.length).toBe(3);
+        checkOffspringBounds(kids, parentX, `3b ${killMode} fallback`);
+      }
+
+      // 3c. E10 #4 retains exact +-20px lateral ejection in open road & stays <= 120px from original parentX in packed crowd
+      {
+        const openSim = createSimState(67305, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 5000,
+          turretSpec: makePrecisionTurret({ damage: 5000, fireRate: 30, projectileSpeed: 60_000, heatPerShot: 0, coolRate: 0 }),
+          tideProvider: makeSoloTide([], 15),
+        });
+        openSim.phase = 'combat';
+        openSim.tide = 15;
+        openSim.tideState.pendingSpawns = [];
+        openSim.ashers = [];
+        const spitter = spawnAsherFromSpec(openSim, { ...e10Spec, speed: 0 }, 240, [], 400);
+        spitter.hp = 1;
+        spitter.vy = 0;
+        const expectedOffset = spitter.radius + 6;
+        stepSim(openSim, { aimX: 240, aimY: 400, holdFire: true });
+        const kids = openSim.ashers.filter((a) => a.hp > 0 && a.isOffspring === true);
+        expect(kids).toHaveLength(1);
+        expect(kids[0]!.x, '3c open: E10 #4 exact lateral ejection toward wider side').toBeCloseTo(240 + expectedOffset, 3);
+
+        const packedSim = createSimState(67306, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 5000,
+          turretSpec: makePrecisionTurret({ damage: 500, pierce: 250, fireRate: 30, projectileSpeed: 60_000, heatPerShot: 0, coolRate: 0 }),
+          tideProvider: makeSoloTide([], 15),
+        });
+        packedSim.phase = 'combat';
+        packedSim.tide = 15;
+        packedSim.tideState.pendingSpawns = [];
+        packedSim.ashers = [];
+        packBandWithFarRightPocket(packedSim, [340, 358, 376, 396, 404, 424, 444, 460], 442, MAX_TOTAL_ASHERS - 1);
+        for (const a of packedSim.ashers) {
+          a.hp = 999_999;
+          a.maxHp = 999_999;
+        }
+        const packedSpitter = spawnAsherFromSpec(packedSim, { ...e10Spec, speed: 0 }, parentX, [], parentY);
+        packedSpitter.hp = 1;
+        packedSpitter.vy = 0;
+        stepSim(packedSim, { aimX: parentX, aimY: parentY, holdFire: true });
+        const packedKids = packedSim.ashers.filter((a) => a.hp > 0 && a.isOffspring === true);
+        checkOffspringBounds(packedKids, parentX, '3c E10 #4 packed');
+      }
+
+      // 3d. E1 #11 corner splits stay inside road bounds and <= 120px from parent
+      for (const corner of [
+        { label: 'top-left', seed: 67307, x: ROAD_LEFT + 22, y: TOP_ENGAGE_Y + 30 },
+        { label: 'bottom-right', seed: 67308, x: ROAD_RIGHT - 22, y: DEFENSE_LINE_Y - 40 },
+      ] as const) {
+        const st = createSimState(corner.seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 5000,
+          turretSpec: makePrecisionTurret({ damage: 5000, fireRate: 30, projectileSpeed: 60_000, heatPerShot: 0, coolRate: 0 }),
+          tideProvider: makeSoloTide([], 12),
+        });
+        st.phase = 'combat';
+        st.tide = 12;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        const p = spawnAsherFromSpec(st, { ...e1Spec, speed: 0 }, corner.x, [], corner.y);
+        p.hp = 1;
+        p.shield = 0;
+        p.vy = 0;
+        stepSim(st, { aimX: corner.x, aimY: corner.y, holdFire: true });
+        const kids = st.ashers.filter((a) => a.hp > 0 && a.isOffspring === true);
+        expect(kids).toHaveLength(3);
+        checkOffspringBounds(kids, corner.x, `3d corner ${corner.label}`);
+      }
+
+      // 3e. [35R-F2] Non-finite parent.x = NaN places offspring deterministically near roadMidX without consuming state.rngState fallback
+      {
+        const roadMidX = (ROAD_LEFT + ROAD_RIGHT) * 0.5;
+        const runAnchorProbe = (
+          seed: number,
+          overrideParentX: number,
+        ): { readonly rngAfter: number; readonly kids: readonly Asher[] } => {
+          const st = createSimState(seed, {
+            totalTides: 1,
+            enableUpgrades: false,
+            maxHp: 5000,
+            turretSpec: makePrecisionTurret({
+              damage: 200,
+              fireRate: 30,
+              projectileSpeed: 60_000,
+              spreadRad: 0,
+              critChance: 0,
+              heatPerShot: 0,
+              coolRate: 0,
+            }),
+            tideProvider: makeSoloTide([], 12),
+          });
+          expect(applyUpgradeCard(st, 'ballistics-pain-shackle', EXPANSION_UPGRADE_CARDS)).toBe(true);
+          st.phase = 'combat';
+          st.tide = 12;
+          st.tideState.tide = 12;
+          st.tideState.pendingSpawns = [];
+          st.ashers = [];
+          const anchor = spawnAsherFromSpec(st, { ...blockerSpec, maxHp: 5000 }, TURRET_X, [], 500);
+          anchor.vy = 0;
+          const nanParent = spawnAsherFromSpec(st, { ...e1Spec, speed: 0 }, TURRET_X, [], 400);
+          nanParent.hp = 1;
+          nanParent.shield = 0;
+          nanParent.vy = 0;
+          nanParent.x = overrideParentX;
+          st.painShackles = [
+            {
+              id: 1,
+              aId: anchor.id,
+              bId: nanParent.id,
+              remainingTicks: 60,
+              maxTicks: 60,
+            },
+          ];
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 500, holdFire: true });
+          expect(evs.some((e) => e.type === 'kill' && e.targetId === nanParent.id), '3e: parent must die via pain shackle').toBe(true);
+          return {
+            rngAfter: st.rngState,
+            kids: st.ashers.filter((a) => a.hp > 0 && a.isOffspring === true),
+          };
+        };
+
+        const finiteMidRun = runAnchorProbe(67309, roadMidX);
+        const nanRunA = runAnchorProbe(67309, Number.NaN);
+        const nanRunB = runAnchorProbe(67309, Number.NaN);
+        expect(nanRunA.kids).toHaveLength(3);
+        expect(nanRunA.rngAfter, '[35R-F2] parent.x=NaN must consume identical RNG to finite roadMidX (0 fallback RNG calls)').toBe(
+          finiteMidRun.rngAfter,
+        );
+        checkOffspringBounds(nanRunA.kids, roadMidX, '3e parent.x=NaN');
+        for (let kIdx = 0; kIdx < nanRunA.kids.length; kIdx += 1) {
+          expect(Number.isFinite(nanRunA.kids[kIdx]!.x)).toBe(true);
+          expect(Number.isFinite(nanRunA.kids[kIdx]!.y)).toBe(true);
+          expect(nanRunA.kids[kIdx]!.x, '3e: NaN parent.x must match deterministic roadMidX placement').toBe(
+            finiteMidRun.kids[kIdx]!.x,
+          );
+          expect(nanRunA.kids[kIdx]!.y).toBe(finiteMidRun.kids[kIdx]!.y);
+          expect(nanRunA.kids[kIdx]!.x).toBe(nanRunB.kids[kIdx]!.x);
+          expect(nanRunA.kids[kIdx]!.y).toBe(nanRunB.kids[kIdx]!.y);
+        }
+      }
+
+      // 3f. [35R-F2] Ultra-narrow custom road (roadRight - roadLeft < 2 * childR) produces 0 NaN, 0 OOB, and 0 RNG fallback
+      for (const narrowMode of ['open', 'blocked_fallback', 'nan_parent'] as const) {
+        const st = createSimState(
+          narrowMode === 'open' ? 67312 : narrowMode === 'blocked_fallback' ? 67313 : 67314,
+          {
+            totalTides: 1,
+            enableUpgrades: false,
+            maxHp: 5000,
+            turretSpec: makePrecisionTurret({
+              damage: 200,
+              pierce: 10,
+              fireRate: 30,
+              projectileSpeed: 60_000,
+              spreadRad: 0,
+              critChance: 0,
+              heatPerShot: 0,
+              coolRate: 0,
+            }),
+            tideProvider: makeSoloTide([], 12),
+          },
+        );
+        const narrowLeft = 265;
+        const narrowRight = 275;
+        const narrowMid = 270;
+        st.world = { ...st.world, roadLeft: narrowLeft, roadRight: narrowRight };
+        st.phase = 'combat';
+        st.tide = 12;
+        st.tideState.tide = 12;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        if (narrowMode === 'blocked_fallback') {
+          for (const ry of [347, 374, 396, 404, 426, 453]) {
+            const blk = spawnAsherFromSpec(st, { ...blockerSpec, maxHp: 999_999 }, narrowMid, [], ry);
+            blk.vy = 0;
+          }
+        }
+        const parent = spawnAsherFromSpec(st, { ...e1Spec, speed: 0 }, narrowMid, [], 400);
+        parent.hp = 1;
+        parent.shield = 0;
+        parent.vy = 0;
+        if (narrowMode === 'nan_parent') {
+          expect(applyUpgradeCard(st, 'ballistics-pain-shackle', EXPANSION_UPGRADE_CARDS)).toBe(true);
+          const anchor = spawnAsherFromSpec(st, { ...blockerSpec, maxHp: 5000 }, narrowMid, [], 520);
+          anchor.vy = 0;
+          parent.x = Number.NaN;
+          st.painShackles = [
+            { id: 2, aId: anchor.id, bId: parent.id, remainingTicks: 60, maxTicks: 60 },
+          ];
+        }
+        const rngBefore = st.rngState;
+        const evs = stepSim(st, {
+          aimX: narrowMid,
+          aimY: narrowMode === 'nan_parent' ? 520 : 400,
+          holdFire: true,
+        });
+        expect(evs.some((e) => e.type === 'kill' && e.targetId === parent.id), `3f ${narrowMode}: parent must die`).toBe(true);
+        const kids = st.ashers.filter((a) => a.hp > 0 && a.isOffspring === true);
+        expect(kids, `3f ${narrowMode}: must spawn 3 kids`).toHaveLength(3);
+        // Single turret volley consumes exactly 1 Mulberry32 step (0x6d2b79f5); 0 extra steps from offspring RNG fallback
+        expect(st.rngState, `[35R-F2] 3f ${narrowMode}: 0 offspring RNG fallback calls`).toBe(
+          (rngBefore + 0x6d2b79f5) >>> 0,
+        );
+        for (const k of kids) {
+          expect(Number.isFinite(k.x), `3f ${narrowMode}: finite x`).toBe(true);
+          expect(Number.isFinite(k.y), `3f ${narrowMode}: finite y`).toBe(true);
+          expect(k.x, `3f ${narrowMode}: narrow-road child must center on roadMidX`).toBeCloseTo(narrowMid, 6);
+          expect(k.x).toBeGreaterThanOrEqual(narrowLeft);
+          expect(k.x).toBeLessThanOrEqual(narrowRight);
+          expect(k.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + k.radius - 1e-6);
+          expect(k.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - k.radius + 1e-6);
+        }
+      }
     });
   });
 });
