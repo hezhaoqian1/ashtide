@@ -17,6 +17,7 @@ import {
   evaluateComparableMultiRunSpread,
   evaluateMultiRunSpread,
   evaluatePolicyPairGate,
+  formatInvalidEntityIdListReason,
   isValidTimerResolutionMs,
   validateSimActiveCombatFrameWorkMs,
   validateThrottleAndRedlineConsistency,
@@ -64,6 +65,7 @@ export interface ParsedCliArgs {
 
 export interface RunValidationOptions {
   readonly allowTimeout?: boolean;
+  readonly allowUnrecognizedEntities?: boolean;
 }
 
 export interface RunValidationResult {
@@ -418,6 +420,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
  * - Meta save loaded with status `"ok"` and confirmed requested turret (in normal mode)
  * - Reported telemetry seed strictly equals requested seed (never null / silent fallback)
  * - Normal-mode outcome is not `"timeout"` unless `allowTimeout: true`
+ * - Zero unrecognized ashling kinds / offered card IDs unless `allowUnrecognizedEntities: true`
  * - Zero captured runtime/console errors
  * - Every captured screenshot meets `MIN_VALID_SCREENSHOT_BYTES` (rejects blank/corrupt PNGs)
  */
@@ -428,6 +431,11 @@ export function validateRunReport(
 ): RunValidationResult {
   const g = report.gameplay;
   const errors: string[] = [];
+  const pushUniqueError = (msg: string): void => {
+    if (!errors.includes(msg)) {
+      errors.push(msg);
+    }
+  };
 
   if (g.metaLoadStatus !== 'ok') {
     errors.push(
@@ -452,11 +460,33 @@ export function validateRunReport(
   }
   const simActiveIssues = validateSimActiveCombatFrameWorkMs(report, label);
   for (let i = 0; i < simActiveIssues.length; i += 1) {
-    errors.push(`[${label}] ${simActiveIssues[i]!}`);
+    pushUniqueError(`[${label}] ${simActiveIssues[i]!}`);
   }
   const consistencyIssues = validateThrottleAndRedlineConsistency(report, label);
   for (let i = 0; i < consistencyIssues.length; i += 1) {
-    errors.push(`[${label}] ${consistencyIssues[i]!}`);
+    pushUniqueError(`[${label}] ${consistencyIssues[i]!}`);
+  }
+  const badAshlingReason = formatInvalidEntityIdListReason(g.unrecognizedAshlingKinds);
+  if (badAshlingReason !== null) {
+    errors.push(`[${label}] Invalid gameplay.unrecognizedAshlingKinds: ${badAshlingReason}`);
+  } else if (
+    g.unrecognizedAshlingKinds.length > 0 &&
+    options?.allowUnrecognizedEntities !== true
+  ) {
+    errors.push(
+      `[${label}] Unrecognized ashling kind(s): [${g.unrecognizedAshlingKinds.join(', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
+    );
+  }
+  const badCardReason = formatInvalidEntityIdListReason(g.unrecognizedOfferedCardIds);
+  if (badCardReason !== null) {
+    errors.push(`[${label}] Invalid gameplay.unrecognizedOfferedCardIds: ${badCardReason}`);
+  } else if (
+    g.unrecognizedOfferedCardIds.length > 0 &&
+    options?.allowUnrecognizedEntities !== true
+  ) {
+    errors.push(
+      `[${label}] Unrecognized offered card/tuning ID(s): [${g.unrecognizedOfferedCardIds.join(', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
+    );
   }
   if (
     !isValidTimerResolutionMs(
