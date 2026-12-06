@@ -329,13 +329,26 @@ describe('R48-A Closure: [R48-J2 · P0] HitFlashController & HordeSpecialFxContr
     expect(enr240.coreAlpha).toBe(0);
     expect(fx.hasActiveBrightCooldown()).toBe(true);
 
-    // Advance remaining 100ms (total 340ms since t=0): shared bright cooldown clears -> any pool re-arms bright!
+    // At t=240ms, spit0 crossed impact onset (>= 171ms) and fired a bright impact, re-arming the 340ms cooldown until t=580ms!
+    // Advance 100ms (total 340ms since t=0, only 100ms after impact@240ms):
+    //   - hasActiveBrightCooldown() remains true (both post-impact 340ms cooldown & closed 1000ms sliding window live)
+    //   - enr340 is properly throttled (!bright), blocking a 0->240->340ms (10 Hz) triple flash [R72-F1]!
+    expect(spit0.impactBright).toBe(true);
     fx.update(100, FLASH_ON_100);
-    expect(fx.hasActiveBrightCooldown()).toBe(false);
+    expect(fx.hasActiveBrightCooldown()).toBe(true);
     fx.triggerEnrageIgnition(330, 420, 18, FLASH_ON_100);
     const enr340 = fx.getActiveEnrageIgnitionsView().find((e) => e.x === 330)!;
-    expect(enr340.bright).toBe(true);
-    expect(enr340.coreAlpha).toBeGreaterThan(0.4);
+    expect(enr340.bright).toBe(false);
+    expect(enr340.coreAlpha).toBe(0);
+
+    // Advance remaining 240ms (total 580ms = 240 + 340ms): refractory cooldown clears -> any pool re-arms bright,
+    // while hasActiveBrightCooldown() stays true until the closed 1000ms sliding window drains!
+    fx.update(240, FLASH_ON_100);
+    expect(fx.hasActiveBrightCooldown()).toBe(true);
+    fx.triggerEnrageIgnition(350, 420, 18, FLASH_ON_100);
+    const enr580 = fx.getActiveEnrageIgnitionsView().find((e) => e.x === 350)!;
+    expect(enr580.bright).toBe(true);
+    expect(enr580.coreAlpha).toBeGreaterThan(0.4);
 
     // 3B. Sustained 1000ms rotating cross-pool cadence (every 80ms): <= 3 bright onsets / 1000ms & >= 340ms spacing
     fx.reset();
@@ -384,6 +397,7 @@ describe('R48-A Closure: [R48-J2 · P0] HitFlashController & HordeSpecialFxContr
     expect(fx.getActiveEnrageIgnitionsView()[0]!.bright).toBe(true);
 
     // Idle post-expiry drain: single split expires at 280ms (!isActive()), shared cooldown still active for 60ms
+    // AND hasActiveBrightCooldown() stays true through the closed 1000 + 1e-6 ms sliding window (cbfa8c0) before draining to false!
     fx.reset();
     fx.triggerSplitterRupture(240, 320, 16, FLASH_ON_100, 3);
     fx.update(SPLIT_POD_LIFE_MS, FLASH_ON_100);
@@ -393,9 +407,23 @@ describe('R48-A Closure: [R48-J2 · P0] HitFlashController & HordeSpecialFxContr
     expect(fx.getActiveVolatileDetonationsView()[0]!.bright).toBe(false);
     fx.update(VOLATILE_DETONATE_LIFE_MS, FLASH_ON_100);
     expect(fx.isActive()).toBe(false);
-    expect(fx.hasActiveBrightCooldown()).toBe(false);
+    // At t=600ms (280 + 320ms): 340ms refractory cooldown cleared, while 1000ms closed sliding window from t=0 is still live!
+    expect(fx.hasActiveBrightCooldown()).toBe(true);
     fx.triggerVolatileDetonation(280, 340, 16, FLASH_ON_100, 12);
     expect(fx.getActiveVolatileDetonationsView()[0]!.bright).toBe(true);
+
+    // Advance exact 1000ms from volatile@600ms (t=1600ms): still inside closed [t, t+1000+1e-6] window -> true;
+    // strictly past 1000 + 1e-6 ms -> drains cleanly to false, and reset() clears immediately!
+    fx.update(1000, FLASH_ON_100);
+    expect(fx.isActive()).toBe(false);
+    expect(fx.hasActiveBrightCooldown()).toBe(true);
+    fx.update(1e-3, FLASH_ON_100);
+    expect(fx.hasActiveBrightCooldown()).toBe(false);
+
+    fx.triggerVolatileDetonation(300, 340, 16, FLASH_ON_100, 12);
+    expect(fx.hasActiveBrightCooldown()).toBe(true);
+    fx.reset();
+    expect(fx.hasActiveBrightCooldown()).toBe(false);
   });
 
   it('4. HordeSpecialFxController 2x overlapping throttled (!bright) rings stay float & 8-bit |ΔL| < 0.09 across ALL 4 pools & ALL audit surfaces while single ring stays visible (> 0.01)', () => {

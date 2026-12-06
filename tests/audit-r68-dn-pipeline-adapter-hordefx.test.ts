@@ -1523,14 +1523,18 @@ describe('R68 Core Fixes: DamageNumbers (R68-D2, R57-FIND-1, R67-F1), FeedbackPi
           expect(onsetTimesMs.length, `${variant} cadence=${cadenceMs}ms emitted bright onsets`).toBeGreaterThanOrEqual(5);
         }
 
-        // Single-bolt preservation: 1st bolt launches bright at t=0 AND impacts bright at t=171ms (CR >= 3.05:1),
-        // and 2nd bolt at t=340ms still launches bright!
+        // Single-bolt preservation + [R72-F1] post-impact 340ms re-arm:
+        // 1st bolt launches bright at t=0 AND impacts bright at t=171ms (impactBright=true, CR >= 3.05:1);
+        // 2nd bolt at t=340ms (only 169ms / 5.92Hz after impact@171ms) is properly throttled (!bright);
+        // 3rd bolt at t=511ms (171 + 340ms) re-arms bright=true, and its window-throttled impact at t=682ms exposes impactBright=false!
         const single = new HordeSpecialFxController();
         single.triggerSpitterAttack(200, 180, 270, 820, FLASH_ON_100, variant);
         const first = single.getActiveSpitsView()[0]!;
         expect(first.bright).toBe(true);
+        expect(first.impactBright).toBe(false);
         expect(first.muzzleAlpha).toBeGreaterThan(0.7);
         single.update(impactStartMs, FLASH_ON_100);
+        expect(first.impactBright, `single ${variant} bolt exposes impactBright=true at 171ms`).toBe(true);
         expect(first.impactAlpha, `single ${variant} bolt keeps full-bright impact at 171ms`).toBeGreaterThan(0.5);
         const asphaltBg = unpackHex(HORDE_FX_ASPHALT_HEX);
         const blendedImpact = blendFloat(unpackHex(first.boltColor), first.impactAlpha, asphaltBg);
@@ -1538,15 +1542,36 @@ describe('R68 Core Fixes: DamageNumbers (R68-D2, R57-FIND-1, R67-F1), FeedbackPi
 
         single.update(HORDE_BRIGHT_COOLDOWN_MS - impactStartMs, FLASH_ON_100);
         single.triggerSpitterAttack(260, 180, 270, 820, FLASH_ON_100, variant);
-        const second = single.getActiveSpitsView().find((b) => b.sourceX === 260)!;
-        expect(second.bright, `second ${variant} bolt at 340ms re-arms bright=true`).toBe(true);
+        const secondAt340 = single.getActiveSpitsView().find((b) => b.sourceX === 260)!;
+        expect(
+          secondAt340.bright,
+          `[R72-F1] ${variant} bolt at 340ms (169ms after impact@171ms) MUST be throttled`,
+        ).toBe(false);
+        expect(secondAt340.impactBright).toBe(false);
+
+        single.update(impactStartMs, FLASH_ON_100); // total 511ms = 171 + 340ms
+        single.triggerSpitterAttack(300, 180, 270, 820, FLASH_ON_100, variant);
+        const thirdAt511 = single.getActiveSpitsView().find((b) => b.sourceX === 300)!;
+        expect(thirdAt511.bright, `third ${variant} bolt at 511ms (171+340ms) re-arms bright=true`).toBe(true);
+        expect(thirdAt511.impactBright).toBe(false);
+
+        single.update(impactStartMs, FLASH_ON_100); // total 682ms: 3 onsets [0, 171, 511] in 1000ms window -> impact throttled!
+        expect(
+          thirdAt511.impactBright,
+          `[R72-F1] window-throttled ${variant} impact at 682ms MUST expose impactBright=false`,
+        ).toBe(false);
+        expect(thirdAt511.impactAlpha).toBeLessThanOrEqual(HORDE_THROTTLED_PEAK_ALPHA + 1e-9);
       }
     });
 
     it('enforces controller-wide <= 3 bright onsets per closed [t, t + 1000] window across mixed-pool bursts (spit + impact + volatile/split/enrage) while keeping same-tick beat sharing & reset()', () => {
       const impactStartMs = ACID_SPIT_TRAVEL_MS * 0.9; // 171ms
 
-      // Part A: Exact 680ms cross-pool repro (spit@0ms -> impact@171ms -> otherPool@340ms -> fourth@680ms MUST be throttled!)
+      // Part A: Cross-pool cadence with [R72-F1] post-impact re-arm:
+      // spit@0ms (#1) -> impact@171ms (#2) -> otherPool@340ms throttled (169ms after impact!) ->
+      // otherPool@511ms (#3, 171+340ms) -> fourth@851ms (511+340ms, still inside [0..1000] window) MUST be throttled!
+      const rearmMs = impactStartMs + HORDE_BRIGHT_COOLDOWN_MS; // 511ms
+      const fourthMs = rearmMs + HORDE_BRIGHT_COOLDOWN_MS; // 851ms
       for (const thirdPool of ['volatile', 'split', 'enrage'] as const) {
         for (const fourthPool of ['spit', 'volatile', 'split', 'enrage'] as const) {
           const fx = new HordeSpecialFxController();
@@ -1556,33 +1581,50 @@ describe('R68 Core Fixes: DamageNumbers (R68-D2, R57-FIND-1, R67-F1), FeedbackPi
           fx.triggerSpitterAttack(200, 180, 270, 820, FLASH_ON_100, 'acid');
           const bolt0 = fx.getActiveSpitsView()[0]!;
           expect(bolt0.bright).toBe(true);
+          expect(bolt0.impactBright).toBe(false);
           onsets.push(0);
 
-          // t = 171ms: spit bright impact (#2)
+          // t = 171ms: spit bright impact (#2) re-arms 340ms cooldown until t=511ms
           for (let s = 0; s < impactStartMs; s += 1) {
             fx.update(1, FLASH_ON_100);
           }
+          expect(bolt0.impactBright).toBe(true);
           expect(bolt0.impactAlpha).toBeGreaterThan(0.5);
           onsets.push(impactStartMs);
 
-          // t = 340ms: thirdPool bright (#3)
-          for (let s = impactStartMs; s < 340; s += 1) {
+          // t = 340ms (only 169ms after impact@171ms): [R72-F1] thirdPool@340ms MUST be throttled!
+          for (let s = impactStartMs; s < HORDE_BRIGHT_COOLDOWN_MS; s += 1) {
+            fx.update(1, FLASH_ON_100);
+          }
+          if (thirdPool === 'volatile') {
+            fx.triggerVolatileDetonation(230, 380, 16, FLASH_ON_100, 10);
+            expect(fx.getActiveVolatileDetonationsView().find((it) => it.x === 230)!.bright).toBe(false);
+          } else if (thirdPool === 'split') {
+            fx.triggerSplitterRupture(230, 320, 16, FLASH_ON_100, 3);
+            expect(fx.getLastTriggeredSplitBurst()!.bright).toBe(false);
+          } else {
+            fx.triggerEnrageIgnition(230, 400, 18, FLASH_ON_100);
+            expect(fx.getActiveEnrageIgnitionsView().find((it) => it.x === 230)!.bright).toBe(false);
+          }
+
+          // t = 511ms (171 + 340ms): thirdPool bright (#3)
+          for (let s = HORDE_BRIGHT_COOLDOWN_MS; s < rearmMs; s += 1) {
             fx.update(1, FLASH_ON_100);
           }
           if (thirdPool === 'volatile') {
             fx.triggerVolatileDetonation(240, 380, 16, FLASH_ON_100, 10);
-            expect(fx.getActiveVolatileDetonationsView()[0]!.bright).toBe(true);
+            expect(fx.getActiveVolatileDetonationsView().find((it) => it.x === 240)!.bright).toBe(true);
           } else if (thirdPool === 'split') {
             fx.triggerSplitterRupture(240, 320, 16, FLASH_ON_100, 3);
-            expect(fx.getActiveSplitsView()[0]!.bright).toBe(true);
+            expect(fx.getLastTriggeredSplitBurst()!.bright).toBe(true);
           } else {
             fx.triggerEnrageIgnition(240, 400, 18, FLASH_ON_100);
-            expect(fx.getActiveEnrageIgnitionsView()[0]!.bright).toBe(true);
+            expect(fx.getActiveEnrageIgnitionsView().find((it) => it.x === 240)!.bright).toBe(true);
           }
-          onsets.push(340);
+          onsets.push(rearmMs);
 
-          // t = 680ms: fourthPool MUST be throttled (otherwise 4 bright flashes in 680ms violates WCAG 2.1 SC 2.3.1!)
-          for (let s = 340; s < 680; s += 1) {
+          // t = 851ms (511 + 340ms, still inside [0..1000]): fourthPool MUST be throttled (<= 3 bright onsets / 1000ms!)
+          for (let s = rearmMs; s < fourthMs; s += 1) {
             fx.update(1, FLASH_ON_100);
           }
           let fourthBright = false;
@@ -1612,11 +1654,11 @@ describe('R68 Core Fixes: DamageNumbers (R68-D2, R57-FIND-1, R67-F1), FeedbackPi
             expect(en.alpha).toBeLessThanOrEqual(HORDE_THROTTLED_PEAK_ALPHA + 1e-9);
           }
           if (fourthBright) {
-            onsets.push(680);
+            onsets.push(fourthMs);
           }
           expect(
             onsets.length,
-            `mixed (${thirdPool}@340ms -> ${fourthPool}@680ms) must NOT exceed 3 bright onsets in 680ms (got ${onsets.join(',')}ms)`,
+            `mixed (${thirdPool}@${rearmMs}ms -> ${fourthPool}@${fourthMs}ms) must NOT exceed 3 bright onsets in 1000ms (got ${onsets.join(',')}ms)`,
           ).toBeLessThanOrEqual(3);
 
           // reset() must clear brightOnsetTimesMs so a fresh burst immediately gets bright=true
@@ -1706,7 +1748,7 @@ describe('R68 Core Fixes: DamageNumbers (R68-D2, R57-FIND-1, R67-F1), FeedbackPi
       }
 
       // Part C: Same-tick 4-pool beat sharing counts as ONE global beat (all 4 pools bright at t=0,
-      // spit impact bright at 171ms, next beat bright at 340ms, then 680ms throttled!)
+      // spit impact bright at 171ms, volatile@340ms throttled [R72-F1], next beat bright at 511ms, then 851ms throttled!)
       const shared = new HordeSpecialFxController();
       shared.triggerSpitterAttack(200, 180, 270, 820, FLASH_ON_100, 'acid');
       shared.triggerSplitterRupture(220, 320, 16, FLASH_ON_100, 3);
@@ -1717,11 +1759,15 @@ describe('R68 Core Fixes: DamageNumbers (R68-D2, R57-FIND-1, R67-F1), FeedbackPi
       expect(shared.getActiveVolatileDetonationsView()[0]!.bright).toBe(true);
       expect(shared.getActiveEnrageIgnitionsView()[0]!.bright).toBe(true);
       for (let s = 0; s < impactStartMs; s += 1) shared.update(1, FLASH_ON_100);
+      expect(shared.getActiveSpitsView()[0]!.impactBright).toBe(true);
       expect(shared.getActiveSpitsView()[0]!.impactAlpha).toBeGreaterThan(0.5);
-      for (let s = impactStartMs; s < 340; s += 1) shared.update(1, FLASH_ON_100);
+      for (let s = impactStartMs; s < HORDE_BRIGHT_COOLDOWN_MS; s += 1) shared.update(1, FLASH_ON_100);
+      shared.triggerVolatileDetonation(275, 380, 16, FLASH_ON_100, 8);
+      expect(shared.getActiveVolatileDetonationsView().find((v) => v.x === 275)!.bright).toBe(false);
+      for (let s = HORDE_BRIGHT_COOLDOWN_MS; s < rearmMs; s += 1) shared.update(1, FLASH_ON_100);
       shared.triggerVolatileDetonation(280, 380, 16, FLASH_ON_100, 8);
       expect(shared.getActiveVolatileDetonationsView().find((v) => v.x === 280)!.bright).toBe(true);
-      for (let s = 340; s < 680; s += 1) shared.update(1, FLASH_ON_100);
+      for (let s = rearmMs; s < fourthMs; s += 1) shared.update(1, FLASH_ON_100);
       shared.triggerVolatileDetonation(300, 380, 16, FLASH_ON_100, 8);
       expect(shared.getActiveVolatileDetonationsView().find((v) => v.x === 300)!.bright).toBe(false);
     });
@@ -1849,8 +1895,10 @@ describe('R68 Core Fixes: DamageNumbers (R68-D2, R57-FIND-1, R67-F1), FeedbackPi
         ).toBeGreaterThan(0.5);
       }
 
-      // Case B: Mixed burst (spit@0 + impact@171 + volatile@340 -> expires -> idle 10,000ms -> Splitter rupture)
+      // Case B: Mixed burst with [R72-F1] post-impact re-arm:
+      // spit@0 + impact@171 -> volatile@340 throttled (!bright) -> volatile@511 (171+340ms) bright -> expires -> idle 10,000ms -> Splitter rupture
       {
+        const rearmMs = impactStartMs + HORDE_BRIGHT_COOLDOWN_MS; // 511ms
         const fx = new HordeSpecialFxController();
         fx.triggerSpitterAttack(200, 180, 270, 820, FLASH_ON_100, 'acid');
         const bolt = fx.getActiveSpitsView()[0]!;
@@ -1859,27 +1907,39 @@ describe('R68 Core Fixes: DamageNumbers (R68-D2, R57-FIND-1, R67-F1), FeedbackPi
         for (let t = 1; t <= impactStartMs; t += 1) {
           stepSceneLoop(fx, 1);
         }
+        expect(bolt.impactBright).toBe(true);
         expect(bolt.impactAlpha).toBeGreaterThan(0.5);
 
+        // At t=340ms (169ms after impact@171ms): [R72-F1] volatile@340ms MUST be throttled (!bright)!
         for (let t = impactStartMs + 1; t <= HORDE_BRIGHT_COOLDOWN_MS; t += 1) {
           stepSceneLoop(fx, 1);
         }
-        fx.triggerVolatileDetonation(240, 380, 16, FLASH_ON_100, 10);
-        expect(fx.getActiveVolatileDetonationsView()[0]!.bright).toBe(true);
+        fx.triggerVolatileDetonation(230, 380, 16, FLASH_ON_100, 10);
+        expect(
+          fx.getActiveVolatileDetonationsView().find((v) => v.x === 230)!.bright,
+          'Case B [R72-F1]: volatile@340ms (169ms after impact@171ms) MUST be throttled',
+        ).toBe(false);
 
-        // Advance past volatile expiry (340 + 320 = 660ms) and 340ms cooldown expiry (340 + 340 = 680ms)
-        const postCooldownMs = HORDE_BRIGHT_COOLDOWN_MS + Math.max(VOLATILE_DETONATE_LIFE_MS, HORDE_BRIGHT_COOLDOWN_MS);
-        for (let t = HORDE_BRIGHT_COOLDOWN_MS + 1; t <= postCooldownMs; t += 1) {
+        // At t=511ms (171 + 340ms): volatile@511ms re-arms bright=true!
+        for (let t = HORDE_BRIGHT_COOLDOWN_MS + 1; t <= rearmMs; t += 1) {
+          stepSceneLoop(fx, 1);
+        }
+        fx.triggerVolatileDetonation(240, 380, 16, FLASH_ON_100, 10);
+        expect(fx.getActiveVolatileDetonationsView().find((v) => v.x === 240)!.bright).toBe(true);
+
+        // Advance past volatile expiry (511 + 320 = 831ms) and 340ms cooldown expiry (511 + 340 = 851ms)
+        const postCooldownMs = rearmMs + Math.max(VOLATILE_DETONATE_LIFE_MS, HORDE_BRIGHT_COOLDOWN_MS);
+        for (let t = rearmMs + 1; t <= postCooldownMs; t += 1) {
           stepSceneLoop(fx, 1);
         }
         expect(fx.isActive()).toBe(false);
         expect(
           fx.hasActiveBrightCooldown(),
-          'Case B @ t=680ms: hasActiveBrightCooldown() must stay true while 1000ms window from volatile@340ms is live',
+          'Case B @ t=851ms: hasActiveBrightCooldown() must stay true while 1000ms window from volatile@511ms is live',
         ).toBe(true);
 
-        // Advance to exact 1000ms boundary from volatile@340ms (t = 1340ms)
-        for (let t = postCooldownMs + 1; t <= HORDE_BRIGHT_COOLDOWN_MS + 1000; t += 1) {
+        // Advance to exact 1000ms boundary from volatile@511ms (t = 1511ms)
+        for (let t = postCooldownMs + 1; t <= rearmMs + 1000; t += 1) {
           stepSceneLoop(fx, 1);
         }
         expect(fx.hasActiveBrightCooldown()).toBe(true);
@@ -1889,7 +1949,7 @@ describe('R68 Core Fixes: DamageNumbers (R68-D2, R57-FIND-1, R67-F1), FeedbackPi
         stepSceneLoop(fx, 1e-5);
         expect(
           fx.hasActiveBrightCooldown(),
-          'Case B strictly after 1000 + 1e-6 ms from volatile@340ms: hasActiveBrightCooldown() must drain to false',
+          'Case B strictly after 1000 + 1e-6 ms from volatile@511ms: hasActiveBrightCooldown() must drain to false',
         ).toBe(false);
 
         // Drive real-scene idle loop across 10,000ms idle gap
