@@ -1604,7 +1604,10 @@ export function maybeTriggerTidebringerChargeInterrupt(
       }
     } else if (
       isBarrageCoreExposureBoss(asher) &&
-      (!Number.isFinite(asher.shield) || asher.shield <= 0)
+      Number.isFinite(prevShield) &&
+      prevShield <= 0 &&
+      Number.isFinite(asher.shield) &&
+      asher.shield <= 0
     ) {
       const rawBackfireHp = Math.round(
         safeMaxHp * BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO,

@@ -2876,6 +2876,82 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       expect(boss.hp, 'shielded barrage interrupt deals 0 bare-core HP backfire').toBe(4000);
     }
 
+    //    (a2) [Commit #81A / R41-F1 · P1] Same-hit shield shatter interrupt (prevShield > 0 -> shield === 0)
+    //         MUST NOT claim 252 HP bare-core backfire (no 5.7x low-dmg cliff, no prevShield=220 jump, fail-closed on NaN)
+    {
+      // Low-shield break cliff: shield=44 shattered by 47 raw dmg while core-exposed (0.06 shieldDR)
+      const { state, boss } = makeAshencrownP2State(79611, 47);
+      boss.hp = 4000;
+      boss.shield = 44;
+      boss.pressureCooldownTicks = 1;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(boss.telegraphKind).toBe('ranged_barrage');
+      let intrEv: BossAbilityEvent | undefined;
+      for (let t = 0; t < 10 && !intrEv; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+        intrEv = evs.find(
+          (e): e is BossAbilityEvent =>
+            e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger',
+        );
+      }
+      expect(intrEv, 'meaningfulShieldBreak still interrupts barrage').toBeDefined();
+      expect(boss.shield).toBe(0);
+      expect(intrEv?.backfireShieldDamage, 'direct hit zeroed shield (R16 C2-2)').toBeUndefined();
+      expect(intrEv?.counterplayBreak, 'shielded same-hit break MUST NOT set bare-core counterplayBreak').toBeUndefined();
+      expect(boss.hp, 'no 252 HP bare-core cliff on same-hit 44-shield break').toBeGreaterThan(3990);
+
+      // Direct unit monotonicity check: prevShield=220 (216->4 vs 220->0) has 0 HP cliff, NaN fail-closed, true prevShield=0 still backfires 252 HP
+      const directState = makeAshencrownP2State(79612, 100).state;
+      const bCliff = makeAshencrownP2State(79612, 100).boss;
+      bCliff.hp = 4000;
+      bCliff.shield = 0;
+      bCliff.telegraphKind = 'ranged_barrage';
+      bCliff.telegraphTicksLeft = 40;
+      bCliff.telegraphTotalTicks = 75;
+      bCliff.telegraphDamageTaken = 0;
+      bCliff.telegraphShieldDamageTaken = 0;
+      bCliff.chargeInterruptThresholdRatio = 0.03;
+      const evCliff: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(directState, bCliff, 220, 220, evCliff)).toBe(true);
+      expect(bCliff.hp, 'prevShield=220->0 same-hit break deals 0 bare-core HP backfire').toBe(4000);
+      expect((evCliff[0] as BossAbilityEvent).counterplayBreak).toBeUndefined();
+
+      // NaN prevShield & NaN asher.shield fail-closed (no free 252 HP backfire)
+      bCliff.hp = 4000;
+      bCliff.shield = 0;
+      bCliff.telegraphKind = 'ranged_barrage';
+      bCliff.telegraphTicksLeft = 40;
+      bCliff.telegraphDamageTaken = 0;
+      bCliff.telegraphShieldDamageTaken = 0;
+      const evNanPrev: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(directState, bCliff, Number.NaN, 250, evNanPrev)).toBe(true);
+      expect(bCliff.hp, 'NaN prevShield fails closed -> 0 bare-core HP backfire').toBe(4000);
+      expect((evNanPrev[0] as BossAbilityEvent).counterplayBreak).toBeUndefined();
+
+      bCliff.hp = 4000;
+      bCliff.shield = Number.NaN;
+      bCliff.telegraphKind = 'ranged_barrage';
+      bCliff.telegraphTicksLeft = 40;
+      bCliff.telegraphDamageTaken = 0;
+      bCliff.telegraphShieldDamageTaken = 0;
+      const evNanCur: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(directState, bCliff, 0, 250, evNanCur)).toBe(true);
+      expect(bCliff.hp, 'NaN asher.shield fails closed -> 0 bare-core HP backfire').toBe(4000);
+      expect((evNanCur[0] as BossAbilityEvent).counterplayBreak).toBeUndefined();
+
+      // Genuine bare-core hit (prevShield=0, shield=0) still awards 252 HP backfire
+      bCliff.hp = 4000;
+      bCliff.shield = 0;
+      bCliff.telegraphKind = 'ranged_barrage';
+      bCliff.telegraphTicksLeft = 40;
+      bCliff.telegraphDamageTaken = 0;
+      bCliff.telegraphShieldDamageTaken = 0;
+      const evBare: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(directState, bCliff, 0, 250, evBare)).toBe(true);
+      expect(bCliff.hp, 'true bare-core interrupt still inflicts 252 HP overload backfire').toBe(3748);
+      expect((evBare[0] as BossAbilityEvent).counterplayBreak).toBe(true);
+    }
+
     //    (b) Non-Ashencrown (Veilcaster P2 unshielded) does NOT receive Ashencrown bare-core HP backfire
     {
       const vState = createSimState(79607, {
