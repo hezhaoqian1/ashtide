@@ -39,6 +39,7 @@ import {
   RICOCHET_SEARCH_SCALE,
   ROAD_TO_WORLD_SCALE,
   TICK_RATE,
+  TURRET_Y,
   getThrottleTierSpec,
   isInRedlineZone,
 } from '../../src/sim/constants.ts';
@@ -58,6 +59,8 @@ import type { ThrottleTier } from '../../src/sim/types.ts';
 export const DT = 0.05;
 export const CORRIDOR_HALF_WIDTH = 110;
 export const SPAWN_Y_LIMIT = LANE_HALF_WIDTH;
+/** [R25-D4] Mirrors live src/sim/constants.ts turret setback behind defenseLineY: (860 - 820) / 0.75 = 53.3333 road units. */
+const TURRET_SETBACK_ROAD = (TURRET_Y - DEFENSE_LINE_Y) / ROAD_TO_WORLD_SCALE;
 export const RAY_HIT_RADIUS = 22;
 /** Slightly tighter lateral swath for pierce_slug (accounts for zero unit separation in 1D sim vs 440px highway). */
 const PIERCE_SLUG_HIT_RADIUS = 11.7;
@@ -1366,7 +1369,7 @@ function scoreCardForAi(
             score += 0.06;
             break;
           case 'delayed_mortar':
-            score += 0.1;
+            score -= 0.05;
             break;
           case 'escalating_lance':
             score += 0.1;
@@ -1395,7 +1398,7 @@ function scoreCardForAi(
             score += 0.17;
             break;
           case 'delayed_mortar':
-            score += 0.13;
+            score += 0.07;
             break;
           case 'returning_blade':
             score += 0.15;
@@ -1754,7 +1757,7 @@ function enemyThreatScore(
       }
     }
     if (mods.hasLongRangeAccel && !urgentCloseThreat) {
-      const dist = Math.hypot(enemy.x, enemy.y);
+      const dist = Math.hypot(enemy.x + TURRET_SETBACK_ROAD, enemy.y);
       if (dist > mods.longRangeFarThreshold) {
         score += profile === 'ace' ? 0.45 : 0.3;
       } else if (dist < mods.longRangeNearThreshold) {
@@ -2849,7 +2852,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         tbSurgeTimer: 0,
         shieldDamageReduction: p0.shieldDamageReduction,
         knockbackResist: p0.knockbackResist,
-        moveSpeedBase: p0.speed,
+        // [R25-D5] Mirror live src/sim/tide.ts:546 & tidebringer.ts:1051-1058: Tidebringer phase.speed is in world px/s -> divide by ROAD_TO_WORLD_SCALE (0.75) for road units/s
+        moveSpeedBase: p0.speed / ROAD_TO_WORLD_SCALE,
         stopRange: p0.stopRange,
       };
       enemies.push(bossEnemy);
@@ -2918,7 +2922,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       target.shield = target.maxHp * nextPhase.shieldGrantRatio;
       target.shieldDamageReduction = nextPhase.shieldDamageReduction;
       target.knockbackResist = nextPhase.knockbackResist;
-      target.moveSpeedBase = nextPhase.speed;
+      // [R25-D5] Mirror live src/sim/tidebringer.ts:1051-1058: Tidebringer phase.speed is in world px/s -> road units/s
+      target.moveSpeedBase = nextPhase.speed / ROAD_TO_WORLD_SCALE;
       target.stopRange = nextPhase.stopRange;
       // [R57-D3] Mirror src/sim/tidebringer.ts:937-947 — wall-parked Boss entering a standoff phase recoils cleanly off the defense line
       if (nextPhase.stopRange > 0) {
@@ -3447,7 +3452,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         dmg *= mods.corpseHealthyDamageMult;
       }
       if (mods.hasLongRangeAccel) {
-        const targetDist = Math.hypot(target.x, target.y);
+        // [R25-D4] Mirror live src/sim/engine.ts:6498-6499: measure distance from turret origin (TURRET_Y=860, +53.33u behind defense line)
+        const targetDist = Math.hypot(target.x + TURRET_SETBACK_ROAD, target.y);
         if (targetDist > mods.longRangeFarThreshold) {
           dmg *= mods.longRangeFarDamageMult;
           extraCritChance += mods.longRangeFarCritChanceBonus;

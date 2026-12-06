@@ -776,7 +776,8 @@ describe('Headless balance simulator', () => {
     };
     const lrNearTurret: TurretDef = {
       ...lrFarTurret,
-      stats: { ...lrFarTurret.stats, range: Math.max(100, lrEff.nearThreshold - 30), optimalRangeMax: Math.max(100, lrEff.nearThreshold - 30) },
+      // Account for live +53.33u turret setback (TURRET_Y=860 vs DEFENSE_LINE_Y=820): x<=260 -> dist<=313.3u < 350 nearThreshold
+      stats: { ...lrFarTurret.stats, range: Math.max(100, lrEff.nearThreshold - 90), optimalRangeMax: Math.max(100, lrEff.nearThreshold - 90) },
     };
     const draggerNear: AshlingDef = {
       ...dragger155,
@@ -3721,11 +3722,11 @@ describe('Headless balance simulator', () => {
         profile: 'novice',
         enableDraft: false,
       });
-      // Real src/sim/tidebringer.ts post-surge cooldown reset: cycle = telegraphSec (1.0s) + durationSec (0.5s) + intervalSec (2.0s) = 3.5s
-      // Covers 1.0s*0 + 0.5s*96 + 2.0s*48 = 144u / 3.5s (41.14 u/s) -> 1000u takes ~24.45s (vs 19.35s without brace halt, 26.8s under old buggy 2.0s cycle)
+      // Real src/sim/tidebringer.ts post-surge cooldown reset & px/s->u/s speed (48 px/s = 64 u/s, 2x surge = 128 u/s):
+      // Cycle = telegraphSec (1.0s) + durationSec (0.5s) + intervalSec (2.0s) = 3.5s -> covers 0 + 64 + 128 = 192u / 3.5s (54.86 u/s) -> 1000u takes ~18.23s (vs ~14.5s without brace halt, ~20.1s under old buggy 2.0s cycle)
       expect(surgeRes.won).toBe(false);
-      expect(surgeRes.tideStats[0]!.durationSec).toBeGreaterThan(23.0);
-      expect(surgeRes.tideStats[0]!.durationSec).toBeLessThan(26.0);
+      expect(surgeRes.tideStats[0]!.durationSec).toBeGreaterThan(17.0);
+      expect(surgeRes.tideStats[0]!.durationSec).toBeLessThan(19.5);
     }, 30_000);
 
     it('[R5-H4] hold_fire_field_repair must NOT allow zero-cost opener healing while enemies are outside optimalRangeMax before first shot', () => {
@@ -4719,8 +4720,8 @@ describe('Headless balance simulator', () => {
         profile: 'novice',
         enableDraft: false,
       });
-      // Must NOT die before t_enter (12.31s) + telegraphSec (0.80s) = 13.11s!
-      expect(barrageTimingRes.tideStats[0]!.durationSec).toBeGreaterThanOrEqual(13.1);
+      // Real px/s->u/s Boss speed: 400u / (32.5 / 0.75) = 9.23s + telegraphSec (0.80s) = 10.03s (vs <5s if barrage fired before range entry)
+      expect(barrageTimingRes.tideStats[0]!.durationSec).toBeGreaterThanOrEqual(10.0);
 
       // 2. Walking ranged_barrage Tidebringer: mawbore ace must NOT hold fire while boss walks from x=650 to stopRange=500 firing barrages
       const walkingBarrageBoss: TidebringerDef = {
@@ -5842,9 +5843,10 @@ describe('Headless balance simulator', () => {
         profile: 'novice',
         enableDraft: false,
       });
+      // Real px/s->u/s Boss speed (48 px/s = 64 u/s): 192u / 3.5s = 54.86 u/s -> 1000u takes ~18.23s
       expect(lungeRes.won).toBe(false);
-      expect(lungeRes.tideStats[0]!.durationSec).toBeGreaterThan(23.0);
-      expect(lungeRes.tideStats[0]!.durationSec).toBeLessThan(25.5);
+      expect(lungeRes.tideStats[0]!.durationSec).toBeGreaterThan(17.0);
+      expect(lungeRes.tideStats[0]!.durationSec).toBeLessThan(19.5);
     });
 
     it('[R42-D3] triggers #17 armor_break_salvage_surge when ranged_barrage 30% interrupt backfire shatters boss shield', () => {
@@ -7640,6 +7642,176 @@ describe('Headless balance simulator', () => {
         avgReelOverheats,
         `[R24-D6] tidereel + #16 manual_vent_barrier ace avg overheats/run (${avgReelOverheats.toFixed(2)}) must be <= 2.0 (not 20-28/run forced Tier-3 spam)`,
       ).toBeLessThanOrEqual(2);
+    });
+
+    it('[Commit 5G / R25-D4/D5] aligns #12 turret 53.33u setback geometry and Tidebringer px/s -> road-units/s movement speed with live src/sim/', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const ironspine = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ironspine')!;
+
+      // 1a. [R25-D4] Enemy halted at x=610, y=0 has distFromTurret = 610 + 53.33 = 663.33u > 650 (live src/sim/engine.ts:6499) -> MUST trigger #12 far bonus!
+      const farProbeEnemy: AshlingDef = {
+        ...draggerBase,
+        hp: 200,
+        shield: 0,
+        speed: 40000,
+        attackRange: 610,
+        contactDamage: 0,
+        attackCooldownSec: 99,
+      };
+      const sniperProbeTurret: TurretDef = {
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 100,
+          fireRate: 5,
+          pierce: 1,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          knockback: 0,
+          armorShred: 1,
+          heatPerShot: 0,
+          coolPerSec: 50,
+          range: 700,
+          optimalRangeMax: 700,
+        },
+        hull: { maxHp: 500, tideClearRepair: 0 },
+      };
+      const farRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? sniperProbeTurret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? farProbeEnemy : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R25-D4远界53.33u后退距验真',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['ballistics-sniper-horizon'],
+        enableDraft: false,
+      });
+      expect(farRes.won).toBe(true);
+      expect(
+        farRes.telemetry.longRangeBonusHits,
+        '[R25-D4] enemy at x=610 (distFromTurret=663.33u > 650) must trigger #12 longRangeBonusHits',
+      ).toBeGreaterThanOrEqual(1);
+
+      // 1b. [R25-D4] Enemy halted at x=320, y=0 has distFromTurret = 320 + 53.33 = 373.33u > 350 -> must NOT take 0.70x near penalty (100 dmg kills 100 HP in 1 shot!)
+      const nearProbeEnemy: AshlingDef = {
+        ...draggerBase,
+        hp: 100,
+        shield: 0,
+        speed: 40000,
+        attackRange: 320,
+        contactDamage: 0,
+        attackCooldownSec: 99,
+      };
+      const nearProbeTurret: TurretDef = {
+        ...sniperProbeTurret,
+        stats: {
+          ...sniperProbeTurret.stats,
+          range: 340, // wait until enemy reaches x=320 before shooting!
+          optimalRangeMax: 340,
+        },
+      };
+      const nearRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? nearProbeTurret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? nearProbeEnemy : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R25-D4近界53.33u免误罚验真',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['ballistics-sniper-horizon'],
+        enableDraft: false,
+      });
+      expect(nearRes.won).toBe(true);
+      expect(
+        nearRes.telemetry.shotsFired,
+        '[R25-D4] enemy at x=320 (distFromTurret=373.33u > 350) must take full 100 dmg (1 shot, not 2 from 0.70x near penalty)',
+      ).toBe(1);
+
+      // 2. [R25-D5] T5 Ironspine P1 (speed=30 world px/s = 40 road units/s) must cross 1000u in ~25.0s (not 33.3s!)
+      const speedProbeBoss: TidebringerDef = {
+        ...ironspine,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        contactDamage: 500,
+        attackCooldownSec: 0.1,
+        phases: [
+          {
+            ...ironspine.phases[0]!,
+            speed: 30, // live 30 px/s = 40 road units/s -> 1000 / 40 = 25.0s!
+            stopRange: 0,
+            transitionStaggerSec: 0,
+            summon: undefined,
+            pressure: undefined,
+          },
+          ironspine.phases[1]!,
+          ironspine.phases[2]!,
+        ],
+      };
+      const pacifistTurret: TurretDef = {
+        ...sniperProbeTurret,
+        stats: {
+          ...sniperProbeTurret.stats,
+          damage: 1,
+          fireRate: 0.001,
+          range: 10,
+        },
+        hull: { maxHp: 100, tideClearRepair: 0 },
+      };
+      const speedRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? pacifistTurret : t)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R25-D5执潮者实机移速验真',
+              phase: 'onboarding',
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [speedProbeBoss],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        enableDraft: false,
+      });
+      expect(speedRes.won).toBe(false);
+      // 1000 / (30 / 0.75) = 25.0s (+0.05s attack tick = ~25.1s), strictly < 27.0s (pre-fix was 33.4s!)
+      expect(
+        speedRes.tideStats[0]!.durationSec,
+        `[R25-D5] Ironspine P1 (30 px/s = 40 u/s) must reach wall in ~25.0s (got ${speedRes.tideStats[0]!.durationSec.toFixed(2)}s, pre-fix 33.4s)`,
+      ).toBeLessThanOrEqual(27);
+      expect(speedRes.tideStats[0]!.durationSec).toBeGreaterThanOrEqual(24);
     });
   });
 });

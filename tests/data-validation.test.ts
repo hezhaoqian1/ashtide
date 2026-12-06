@@ -7815,4 +7815,219 @@ describe('Ashtide game data validation', () => {
       '[Commit 5F P2-1] must NOT emit false-positive barrier stacking warning when reachable builds (18+12=30, 18+10=28) are all <= 36',
     ).toBe(false);
   });
+
+  it('[Commit 5G / R25-D1/D2/D3/D6] closes #26/#04/#24 overheat-cycle & cryo stat-stick bypasses, #44 zero-crit conflicts vs #39/#33, #24 -25% lock cut, and #59 tide-repair rounding drift', () => {
+    // 1. [R25-D1] #26 cryo_inversion_redline with lock cut > 0 must NOT co-draft with #04/#24 and must pay <= 0.90 cooling tax
+    const cryoBypassCard = {
+      id: 'chassis-cryo-inversion-core',
+      name: '低温倒置核',
+      category: 'chassis',
+      archetype: 'thermal',
+      rarity: 'rare',
+      oneLiner: '低热段移入红线，高热显著降速',
+      tags: ['cryo_inversion', 'low_redline', 'heat_tax'],
+      ruleHook: {
+        targetRule: 'heat_cycle',
+        trigger: 'passive_threshold',
+        ruleChangeSummary: '红线窗口倒置至 15%–35% 低热段，过热锁机缩短 30%，被动散热 96%。',
+        playstyleShift: '放弃高热压线，转入低热段精准控温维持倒置红线。',
+        tradeoffSummary: '被动散热降为 96% 且高热降射速。',
+        effects: [
+          {
+            kind: 'cryo_inversion_redline',
+            lowRedlineMinRatio: 0.15,
+            lowRedlineMaxRatio: 0.35,
+            hotFireRatePenaltyStartRatio: 0.4,
+            hotFireRatePenaltyPer10Pct: 0.05,
+            overheatLockReductionRatio: 0.3,
+            passiveCoolMultiplier: 0.96,
+          },
+        ],
+      },
+      draftPolicy: {
+        minTide: 1,
+        maxStacks: 1,
+        powerBudget: 6,
+        exclusiveGroup: 'redline_window_override',
+        conflictsWithCardIds: ['chassis-cold-bore-chamber'], // Deliberately omits #04 & #24!
+      },
+    } as unknown as ExpansionUpgradeCardDef;
+
+    // 2. [R25-D2] #39 & #33 omitting conflict with live #44 ballistics-capacitor-strike (critChance=0)
+    const cinderNoCapConflict = {
+      id: 'ballistics-cluster-cinderlets',
+      name: '暴裂烬子群',
+      category: 'ballistics',
+      archetype: 'blast',
+      rarity: 'rare',
+      oneLiner: '暴击撒三烬子延时爆，封顶暴伤',
+      tags: ['crit_cluster', 'cinderlets', 'crit_cap'],
+      ruleHook: {
+        targetRule: 'impact_trigger',
+        trigger: 'on_hit',
+        ruleChangeSummary: '暴击撒 3 烬子，但全局暴伤上限封顶 1.28x。',
+        playstyleShift: '转向高频暴击引爆集群延时烬子清群。',
+        tradeoffSummary: '暴伤上限硬封顶 1.28x 且烬子存在延迟。',
+        effects: [
+          {
+            kind: 'cluster_cinderlets_on_crit',
+            cinderletCount: 3,
+            triggerCooldownSec: 0.4,
+            scatterRadiusRoadUnits: 52,
+            blastRadiusRoadUnits: 40,
+            fuseSec: 0.55,
+            flatDamage: 6,
+            baseDamageScale: 0.22,
+            damageCap: 28,
+            armorShred: 0.25,
+            maxCritMultiplierCap: 1.28,
+            maxGlobalCinderlets: 18,
+          },
+        ],
+      },
+      draftPolicy: {
+        minTide: 3,
+        maxStacks: 1,
+        powerBudget: 6,
+        // Deliberately omits 'ballistics-capacitor-strike'!
+      },
+    } as unknown as ExpansionUpgradeCardDef;
+
+    const termNoCapConflict = {
+      id: 'ballistics-terminal-execution',
+      name: '末穿处决膛',
+      category: 'ballistics',
+      archetype: 'pierce',
+      rarity: 'rare',
+      oneLiner: '初始少一穿，末穿必暴击杀续穿',
+      tags: ['terminal_pierce', 'execution_crit', 'pierce_refund'],
+      ruleHook: {
+        targetRule: 'projectile_trajectory',
+        trigger: 'on_hit',
+        ruleChangeSummary: '初始贯穿 -1；末次贯穿必暴并击杀续穿。',
+        playstyleShift: '精确计算纵列残血站位，借末穿必暴击杀续穿贯通整列。',
+        tradeoffSummary: '基础贯穿永久 -1，未触发击杀则清列缩水。',
+        effects: [
+          {
+            kind: 'terminal_pierce_execution',
+            initialPierceDelta: -1,
+            terminalDamageMultiplier: 1.35,
+            terminalGuaranteedCrit: true,
+            killPierceRefund: 2,
+            maxRefundsPerProjectile: 2,
+          },
+        ],
+      },
+      draftPolicy: {
+        minTide: 3,
+        maxStacks: 1,
+        powerBudget: 6,
+        excludedTurrets: ['cinderlob', 'ashrain', 'mawbore'],
+        // Deliberately omits 'ballistics-capacitor-strike'!
+      },
+    } as unknown as ExpansionUpgradeCardDef;
+
+    // 4. [R25-D6] #59 weld_drone_bay with tideRepairMultiplier=0.75 (rounds to 8/10 = 80%, +5.0pp > 2.5pp drift)
+    const weldRoundingCard = {
+      id: 'survival-weld-drone-bay',
+      name: '焊修蜂群舱',
+      category: 'survival',
+      archetype: 'summon',
+      rarity: 'rare',
+      oneLiner: '双焊蜂补盾修壳，永久失去暴击',
+      tags: ['weld_drones', 'zero_crit', 'shield_repair'],
+      ruleHook: {
+        targetRule: 'defense_response',
+        trigger: 'passive_threshold',
+        ruleChangeSummary: '双焊修蜂充能护罩并焊修耐久，暴击归零且潮间修减至 75%。',
+        playstyleShift: '舍弃暴击体系，靠持续交火驱动双蜂构建防线。',
+        tradeoffSummary: '暴击率锁死 0% 且潮间免费修复折损。',
+        effects: [
+          {
+            kind: 'weld_drone_bay',
+            droneCount: 2,
+            intervalSec: 4,
+            tier0SpeedMultiplier: 1.5,
+            activeFireSpanSec: 2.8,
+            barrierGrant: 4,
+            barrierCap: 24,
+            maxBarrierPerTide: 18,
+            hullRepairAmount: 2,
+            maxHullRepairPerTide: 10,
+            tideRepairMultiplier: 0.75, // Math.round(10 * 0.75) = 8 = 80% (+5.0pp drift!)
+            critChanceOverride: 0,
+          },
+        ],
+      },
+      draftPolicy: {
+        minTide: 1,
+        maxStacks: 1,
+        powerBudget: 6,
+        conflictsWithCardIds: [
+          'ballistics-capacitor-strike',
+          'ballistics-cluster-cinderlets',
+          'ballistics-terminal-execution',
+          'tide-split-harvest',
+        ],
+      },
+    } as unknown as ExpansionUpgradeCardDef;
+
+    const r25BatchRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [
+        ...EXPANSION_UPGRADE_CARDS,
+        cryoBypassCard,
+        cinderNoCapConflict,
+        termNoCapConflict,
+        weldRoundingCard,
+      ],
+    });
+    expect(
+      r25BatchRes.errors.some((e) => e.includes('cryo_inversion_redline') && e.includes('chassis-overheat-blast')),
+      '[R25-D1] must reject #26 cryo_inversion_redline (lockCut>0) co-draftable with #04 chassis-overheat-blast',
+    ).toBe(true);
+    expect(
+      r25BatchRes.errors.some((e) => e.includes('cryo_inversion_redline') && e.includes('chassis-furnace-overpressure')),
+      '[R25-D1] must reject #26 cryo_inversion_redline (lockCut>0) co-draftable with #24 chassis-furnace-overpressure',
+    ).toBe(true);
+    expect(
+      r25BatchRes.errors.some((e) => e.includes('cryo_inversion_redline') && e.includes('passiveCoolMultiplier')),
+      '[R25-D1] must reject #26 cryo_inversion_redline passiveCoolMultiplier=0.96 (> 0.90 stat-stick bypass)',
+    ).toBe(true);
+    expect(
+      r25BatchRes.errors.some(
+        (e) => e.includes('ballistics-capacitor-strike') && e.includes('ballistics-cluster-cinderlets'),
+      ),
+      '[R25-D2] must reject #39 cluster_cinderlets_on_crit co-draftable with live #44 ballistics-capacitor-strike',
+    ).toBe(true);
+    expect(
+      r25BatchRes.errors.some(
+        (e) => e.includes('ballistics-capacitor-strike') && e.includes('ballistics-terminal-execution'),
+      ),
+      '[R25-D2] must reject #33 terminal_pierce_execution (terminalGuaranteedCrit) co-draftable with live #44 ballistics-capacitor-strike',
+    ).toBe(true);
+    expect(
+      r25BatchRes.errors.some((e) => e.includes('weld_drone_bay') && e.includes('tideRepairMultiplier')),
+      '[R25-D6] must reject #59 weld_drone_bay tideRepairMultiplier=0.75 (+5.0pp > 2.5pp integer-rounding drift)',
+    ).toBe(true);
+
+    // 3. [R25-D3] #24 furnace_overpressure_chamber must account for live -25% overheat-lock cut (4/3 cool rate at >=3 stacks):
+    //    ashlance tuned to overheatLockSec=3.25 hits live 80.36 > 72 AoE DPS (pre-fix falsely passed at 69.77 <= 72!)
+    const fastLanceBundle = cloneBundle();
+    const r25FurnaceRes = validateGameData({
+      ...fastLanceBundle,
+      turrets: fastLanceBundle.turrets.map((t) =>
+        t.id === 'ashlance' ? { ...t, stats: { ...t.stats, overheatLockSec: 3.25 } } : t,
+      ),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+    });
+    expect(
+      r25FurnaceRes.errors.some(
+        (e) => e.includes('furnace_overpressure_chamber') && e.includes('ashlance') && e.includes('72'),
+      ),
+      '[R25-D3] must reject #24 furnace_overpressure_chamber when live -25% lock cut drives 60Hz AoE DPS > 72 (ashlance lock=3.25s -> ~80.4 > 72)',
+    ).toBe(true);
+  });
 });

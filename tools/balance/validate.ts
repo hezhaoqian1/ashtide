@@ -4424,14 +4424,17 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const t3ShotHeat = t.stats.heatPerShot * 1.9;
             const t3Interval = 1 / (t.stats.fireRate * 1.55);
             const coolPerTick = t.stats.coolPerSec * dt;
+            // [R25-D3] Mirror live src/sim/cardsExpansion.ts:631-641: armed zero-heat shot interval before reheat resumes + -25% overheat-lock cut (4/3 cool rate) when >=3 furnace stacks are reached
             let simHeat = HEAT_MAX * 0.25;
-            let cdSec = 0;
+            let cdSec = t3Interval;
+            let heatSpent = 0;
             let reheatTicks = 0;
             while (simHeat < HEAT_MAX - 1e-9 && reheatTicks < 60 * 60) {
               if (cdSec > 0) cdSec -= dt;
               let shotsInTick = 0;
               while (cdSec <= 1e-9 && simHeat < HEAT_MAX - 1e-9 && shotsInTick < 8) {
                 simHeat += t3ShotHeat;
+                heatSpent += t3ShotHeat;
                 cdSec += t3Interval;
                 shotsInTick += 1;
               }
@@ -4440,11 +4443,17 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               }
               reheatTicks += 1;
             }
-            const cycleSec = (reheatTicks + 1) / 60 + t.stats.overheatLockSec;
+            const achievedStacks =
+              isFiniteNum(heatPerStack) && heatPerStack > 0 && isFiniteNum(maxStacks)
+                ? Math.min(maxStacks, Math.floor(heatSpent / heatPerStack + 1e-9))
+                : 0;
+            const effectiveLockSec =
+              achievedStacks >= 3 ? t.stats.overheatLockSec * 0.75 : t.stats.overheatLockSec;
+            const cycleSec = (reheatTicks + 1) / 60 + effectiveLockSec;
             const cycleAoeDps = maxFurnaceBlast / cycleSec;
             if (cycleAoeDps > 72 + 1e-9) {
               errors.push(
-                `${cardContext}[furnace_overpressure_chamber]: turret[${t.id}] discrete 60Hz overheat-cycle AoE DPS (${cycleAoeDps.toFixed(2)}) exceeds 72; exclude fast-unlock turrets`,
+                `${cardContext}[furnace_overpressure_chamber]: turret[${t.id}] discrete 60Hz overheat-cycle AoE DPS (${cycleAoeDps.toFixed(2)}, effectiveLock=${effectiveLockSec.toFixed(2)}s) exceeds 72; exclude fast-unlock turrets`,
               );
             }
           }
@@ -4771,21 +4780,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             if (!isFiniteNum(lockCut) || lockCut < 0 || lockCut > 0.3 + 1e-9) {
               errors.push(`${cardContext}[cryo_inversion_redline]: overheatLockReductionRatio must be in [0, 0.30]`);
             }
-            const validCoolTax = isFiniteNum(coolMult) && coolMult >= 0.75 - 1e-9 && coolMult <= 0.96 + 1e-9;
+            // [R25-D1] Enforce genuine <= 0.90 cooling tax (matching #07) so low-heat Redline + halved spread + anti-flare buffer cannot pass as a 0.98x stat-stick
+            const validCoolTax = isFiniteNum(coolMult) && coolMult >= 0.75 - 1e-9 && coolMult <= 0.9 + 1e-9;
             if (!validCoolTax) {
-              errors.push(`${cardContext}[cryo_inversion_redline]: passiveCoolMultiplier must be in [0.75, 0.96]`);
+              errors.push(`${cardContext}[cryo_inversion_redline]: passiveCoolMultiplier must be in [0.75, 0.90]`);
             }
             if (!isNonEmptyString(cardPolicy.exclusiveGroup)) {
               errors.push(
                 `${cardContext}[cryo_inversion_redline]: draftPolicy.exclusiveGroup must be set to prevent stacking redline overrides`,
-              );
-            }
-            if (
-              cardIds.has('chassis-cold-bore-chamber') &&
-              !(cardPolicy.conflictsWithCardIds?.includes('chassis-cold-bore-chamber') ?? false)
-            ) {
-              errors.push(
-                `${cardContext}[cryo_inversion_redline]: draftPolicy.conflictsWithCardIds must include "chassis-cold-bore-chamber" to prevent low-heat double-dipping`,
               );
             }
             return { hasDownside: validHotPen && validCoolTax };
@@ -4967,6 +4969,20 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const validTideRepair = isFiniteNum(tideRepair) && tideRepair >= 0.3 - 1e-9 && tideRepair <= 0.75 + 1e-9;
             if (!validTideRepair) {
               errors.push(`${cardContext}[weld_drone_bay]: tideRepairMultiplier must be in [0.30, 0.75]`);
+            } else {
+              // [R25-D6] Enforce <= 2.5pp integer-rounding parity (matching #03 and #14 against src/sim/tide.ts:2157 Math.round)
+              for (const t of bundle.turrets) {
+                if (excludedSet.has(t.id) || !isFiniteNum(t.hull.tideClearRepair) || t.hull.tideClearRepair <= 0) {
+                  continue;
+                }
+                const roundedRepair = Math.round(t.hull.tideClearRepair * tideRepair);
+                const effectiveRatio = roundedRepair / t.hull.tideClearRepair;
+                if (Math.abs(effectiveRatio - tideRepair) > 0.025 + 1e-9) {
+                  errors.push(
+                    `${cardContext}[weld_drone_bay]: tideRepairMultiplier (${tideRepair}) rounds to ${roundedRepair}/${t.hull.tideClearRepair} (${(effectiveRatio * 100).toFixed(1)}%) on turret[${t.id}], drifting > 2.5pp`,
+                  );
+                }
+              }
             }
             const validCritZero = isFiniteNum(critOverride) && Math.abs(critOverride) <= 1e-9;
             if (!validCritZero) {
@@ -5270,17 +5286,66 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
   ];
   for (const expCard of expansionCardMap.values()) {
     const expEffects = expCard.ruleHook.effects as readonly ({ readonly kind?: unknown } | null | undefined)[];
-    if (expEffects.some((e) => e !== null && e !== undefined && typeof e === 'object' && e.kind === 'cryo_inversion_redline')) {
+    const cryoEff = expEffects.find(
+      (e) => e !== null && e !== undefined && typeof e === 'object' && e.kind === 'cryo_inversion_redline',
+    ) as Record<string, unknown> | undefined;
+    if (cryoEff !== undefined) {
+      const cryoLockCut = Number(cryoEff['overheatLockReductionRatio']);
+      const hasLockCut = isFiniteNum(cryoLockCut) && cryoLockCut > 1e-9;
       for (const other of allCardsWithEffects) {
         if (other.id === expCard.id) continue;
         if (
           other.effects.some(
-            (e) => e !== null && e !== undefined && typeof e === 'object' && e.kind === 'redline_governor_valve',
+            (e) =>
+              e !== null &&
+              e !== undefined &&
+              typeof e === 'object' &&
+              (e.kind === 'redline_governor_valve' || e.kind === 'cold_bore_burst'),
           ) &&
           canCoDraft(expCard, other)
         ) {
           errors.push(
             `expansionCard[${expCard.id}]: cryo_inversion_redline must not be co-draftable with ${other.id} (share exclusiveGroup or declare conflictsWithCardIds)`,
+          );
+        }
+        // [R25-D1] Lock-cut > 0 on #26 would bypass the 72 AoE DPS overheat-cycle redline on #04/#24 (up to 88 AoE DPS!)
+        if (
+          hasLockCut &&
+          other.effects.some(
+            (e) =>
+              e !== null &&
+              e !== undefined &&
+              typeof e === 'object' &&
+              (e.kind === 'overheat_blast' || e.kind === 'furnace_overpressure_chamber'),
+          ) &&
+          canCoDraft(expCard, other)
+        ) {
+          errors.push(
+            `expansionCard[${expCard.id}]: cryo_inversion_redline (overheatLockReductionRatio=${cryoLockCut}) must not be co-draftable with ${other.id} (would breach 72 AoE DPS overheat-cycle redline)`,
+          );
+        }
+      }
+    }
+    // [R25-D2] Live #44 capacitor_five_hit_strike zeroes regular critChance (src/sim/engine.ts:5181-5184) -> must conflict with on-crit #39 and guaranteed-crit #33
+    if (
+      expEffects.some(
+        (e) => e !== null && e !== undefined && typeof e === 'object' && e.kind === 'capacitor_five_hit_strike',
+      )
+    ) {
+      for (const other of allCardsWithEffects) {
+        if (other.id === expCard.id) continue;
+        const collidesWithCapZeroCrit = other.effects.some(
+          (e) =>
+            e !== null &&
+            e !== undefined &&
+            typeof e === 'object' &&
+            (e.kind === 'cluster_cinderlets_on_crit' ||
+              (e.kind === 'terminal_pierce_execution' &&
+                (e as Record<string, unknown>).terminalGuaranteedCrit === true)),
+        );
+        if (collidesWithCapZeroCrit && canCoDraft(expCard, other)) {
+          errors.push(
+            `expansionCard[${expCard.id}]: capacitor_five_hit_strike (zero regular crit) must conflict with ${other.id}`,
           );
         }
       }
