@@ -1275,7 +1275,7 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       ashlingId: 'slag-aegis',
       affixId: 'bastion',
       count: 1,
-      startDelaySec: 1.0,
+      startDelaySec: 5.1,
       intervalSec: 4.6,
       replaceBaseCount: 1,
     },
