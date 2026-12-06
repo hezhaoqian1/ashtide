@@ -9,11 +9,16 @@ import { clampRangedReentryCooldown } from './ashlings.ts';
 import {
   BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
+  DEFAULT_TURRET_SPEC,
   MIN_BOSS_ENTRANCE_SPEED,
   MIN_MOVING_ASHER_SPEED,
+  REDLINE_MAX_RATIO,
+  REDLINE_MIN_RATIO,
   ROAD_TO_WORLD_SCALE,
   TICK_RATE,
   TOP_ENGAGE_Y,
+  clampThrottleTier,
+  isInRedlineZone,
 } from './constants.ts';
 import {
   BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
@@ -29,7 +34,7 @@ import {
   updateTideProgress,
 } from './tide.ts';
 export { hasTidebringerRuleOverride };
-import type { Asher, SimEvent, SimState } from './types.ts';
+import type { Asher, SimEvent, SimState, TurretState } from './types.ts';
 
 export interface TidebringerSummonHelpers {
   readonly beginPlacementBatch?: (occupied: readonly Asher[], extraCapacity: number) => void;
@@ -78,17 +83,100 @@ export interface TidebringerPhaseTransitionPending {
 export const DEFAULT_INTERRUPT_STAGGER_TICKS = 27;
 export const BARRAGE_CORE_EXPOSED_HARDNESS = 0.12;
 export const BARRAGE_CORE_EXPOSED_SHIELD_DR = 0.06;
+export const BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO = 0.035;
+export const IRONSPINE_P1_SHIELD_SHATTER_STAGGER_TICKS = 24;
+export const IRONSPINE_P1_SHIELD_SHATTER_PUSHBACK_ROAD_UNITS = 20;
 export const TETHER_SINGLE_LINK_SHIELD_BACKFIRE_RATIO = 0.1;
 export const TETHER_BREAK_SHIELD_BACKFIRE_RATIO = 0.25;
 export const TETHER_BREAK_STAGGER_TICKS = 18;
+export const HEAT_FLARE_VENT_COOL_RATIO = 0.75;
+export const HEAT_FLARE_VENT_MIN_COOL = 8;
+export const HEAT_FLARE_CEASE_FIRE_TICKS = 7;
+
+const FIRE_COOLDOWN_EPS = 1e-9;
+
+/**
+ * [Commit #78C / R38-10 + Commit #79B / R39-F1 + R73-D1] Zero-GC pure SSOT predicate: true when
+ * the player has deliberately ceased firing on a non-overheated barrel before `heat_flare`
+ * detonates (recoil settled to <= 0 after at least 1 shot, including low-heat barrels that
+ * passively cooled to `heat === 0` during the 0.9s telegraph, and either `fireCooldown` has
+ * settled to <= eps or the player has held cease-fire for at least 7 ticks / ~117ms).
+ */
+export function isTurretHeatFlareVentReady(
+  turret: Pick<
+    TurretState,
+    'overheated' | 'shotsFired' | 'heat' | 'recoil' | 'fireCooldown' | 'ceaseFireTicks'
+  >,
+): boolean {
+  return (
+    !turret.overheated &&
+    Number.isFinite(turret.shotsFired) &&
+    turret.shotsFired > 0 &&
+    Number.isFinite(turret.heat) &&
+    turret.heat >= 0 &&
+    Number.isFinite(turret.recoil) &&
+    turret.recoil <= 0 &&
+    Number.isFinite(turret.fireCooldown) &&
+    (turret.fireCooldown <= FIRE_COOLDOWN_EPS ||
+      (turret.ceaseFireTicks !== undefined &&
+        Number.isFinite(turret.ceaseFireTicks) &&
+        turret.ceaseFireTicks >= HEAT_FLARE_CEASE_FIRE_TICKS))
+  );
+}
+
+/**
+ * [Commit #78C / R38-10] Instant barrel coolant vent awarded on a successful
+ * `heat_flare` trigger-discipline vent-deflect (bypasses T20 P1 thermal_suppression).
+ * T5/T15 (+16) -> 12; T20 P1 (+8) -> 8; non-finite or <= 0 -> 0.
+ */
+export function computeHeatFlareVentCoolAmount(turretHeatAdd: number): number {
+  if (!Number.isFinite(turretHeatAdd) || turretHeatAdd <= 0) {
+    return 0;
+  }
+  const safeAdd = Math.min(1_000_000, turretHeatAdd);
+  return Math.max(HEAT_FLARE_VENT_MIN_COOL, Math.round(safeAdd * HEAT_FLARE_VENT_COOL_RATIO));
+}
+
+function syncTurretRedlineZoneAfterVent(state: SimState): void {
+  const turret = state.turret;
+  const tier = clampThrottleTier(turret.throttleTier);
+  const maxHeat = sanitizeFinite(
+    turret.spec.maxHeat,
+    DEFAULT_TURRET_SPEC.maxHeat,
+    0,
+    1_000_000,
+  );
+  const minRatio = clamp(
+    sanitizeFinite(turret.redlineMinRatio, REDLINE_MIN_RATIO, 0, 1),
+    0,
+    1,
+  );
+  const maxRatio = clamp(
+    sanitizeFinite(turret.redlineMaxRatio, REDLINE_MAX_RATIO, 0, 1),
+    minRatio,
+    1,
+  );
+  const suppressRedline =
+    state.expansionMods?.hasFurnaceOverpressure === true &&
+    (tier === 3 ||
+      (state.expansionMods.furnaceOverpressureArmed === true &&
+        (state.expansionMods.furnaceStacks ?? 0) > 0));
+  turret.inRedlineZone =
+    !suppressRedline &&
+    isInRedlineZone(turret.heat, maxHeat, turret.overheated, minRatio, maxRatio);
+}
 
 function isBarrageCoreExposureBoss(asher: Pick<Asher, 'tidebringerId'>): boolean {
   return asher.tidebringerId === 'tidebringer-ashencrown';
 }
 
 /**
- * Zero-GC pure SSOT predicate: true when a live `tidebringer-ashencrown` Boss is actively
- * charging `ranged_barrage` with core armor exposed (`hardness <= BARRAGE_CORE_EXPOSED_HARDNESS + 1e-6`).
+ * [Commit #77A / R37-2] Zero-GC pure SSOT predicate: true ONLY when a live, shielded
+ * `tidebringer-ashencrown` Boss (`Number.isFinite(shield) && shield > 0`) is actively
+ * charging `ranged_barrage` with its core shield defense exposed
+ * (`hardness <= BARRAGE_CORE_EXPOSED_HARDNESS + 1e-6`). Matches
+ * `AshtideScene.ts:isBossBarrageCoreExposed` — because Bosses have `armor: 0`, core
+ * exposure (`BARRAGE_CORE_EXPOSED_SHIELD_DR = 0.06`) amplifies damage strictly while `shield > 0`.
  */
 export function isTidebringerBarrageCoreExposed(
   asher: Pick<Asher, 'isBoss' | 'tidebringerId' | 'telegraphKind' | 'hardness' | 'hp' | 'shield'>,
@@ -97,6 +185,8 @@ export function isTidebringerBarrageCoreExposed(
     asher.isBoss &&
     Number.isFinite(asher.hp) &&
     asher.hp > 0 &&
+    Number.isFinite(asher.shield) &&
+    asher.shield > 0 &&
     isBarrageCoreExposureBoss(asher) &&
     asher.telegraphKind === 'ranged_barrage' &&
     Number.isFinite(asher.hardness) &&
@@ -106,6 +196,10 @@ export function isTidebringerBarrageCoreExposed(
 
 function applyBarrageCoreExposure(asher: Asher, phase: TidebringerPhaseDef): void {
   if (!isBarrageCoreExposureBoss(asher)) {
+    return;
+  }
+  if (!Number.isFinite(asher.shield) || asher.shield <= 0) {
+    restoreTidebringerPhaseDefenseStats(asher, phase);
     return;
   }
   const baseHardness = clamp(sanitizeFinite(phase.armorHardness, 0, 0, 1), 0, 1);
@@ -366,6 +460,9 @@ export function notifySummonedEscortKilled(
         }
       }
       if (shieldBrokenByBackfire) {
+        if (boss.telegraphKind === 'ranged_barrage') {
+          restoreTidebringerPhaseDefenseStats(boss);
+        }
         onBossShieldBroken?.(state, boss, events);
       }
       return;
@@ -397,6 +494,10 @@ export function notifySummonedEscortKilled(
           Math.trunc(sanitizeFinite(boss.chargeInterruptStaggerTicks ?? 0, 0, 0, 1_000_000)),
         );
         boss.chargeInterruptStaggerTicks = Math.max(prevStagger, TETHER_BREAK_STAGGER_TICKS);
+        const wasActiveTelegraphOrSurge =
+          (boss.telegraphKind ?? null) !== null ||
+          (boss.telegraphTicksLeft ?? 0) > 0 ||
+          (boss.surgeTicksLeft ?? 0) > 0;
         const wasBarrageTelegraph = boss.telegraphKind === 'ranged_barrage';
         boss.telegraphKind = null;
         boss.telegraphTicksLeft = 0;
@@ -406,6 +507,28 @@ export function notifySummonedEscortKilled(
         boss.surgeTicksLeft = 0;
         if (wasBarrageTelegraph) {
           restoreTidebringerPhaseDefenseStats(boss);
+        }
+        if (wasActiveTelegraphOrSurge) {
+          boss.vx = 0;
+          boss.vy = 0;
+          const bossDef =
+            boss.tidebringerId !== undefined ? TIDEBRINGER_BY_ID[boss.tidebringerId] : undefined;
+          const bossPhase = bossDef?.phases[Math.max(0, (boss.formIndex ?? 1) - 1)];
+          if (bossPhase !== undefined) {
+            boss.kbResist = clamp(sanitizeFinite(bossPhase.knockbackResist, 0, 0, 1), 0, 1);
+            const pressure = bossPhase.pressure;
+            if (
+              pressure !== undefined &&
+              'intervalSec' in pressure &&
+              Number.isFinite(pressure.intervalSec) &&
+              pressure.intervalSec > 0
+            ) {
+              boss.pressureCooldownTicks = Math.max(
+                1,
+                Math.round(pressure.intervalSec * TICK_RATE),
+              );
+            }
+          }
         }
       }
       events.push({
@@ -1287,14 +1410,18 @@ export function syncTidebringerPhase1Entrance(
   state: SimState,
   events: SimEvent[],
   helpers: TidebringerSummonHelpers,
+  activeBosses?: readonly Asher[],
 ): void {
   if (state.phase !== 'combat') {
     return;
   }
-  const ashers = state.ashers;
-  const initialLen = ashers.length;
+  const candidates = activeBosses !== undefined ? activeBosses : state.ashers;
+  const initialLen = candidates.length;
+  if (initialLen === 0) {
+    return;
+  }
   for (let i = 0; i < initialLen; i += 1) {
-    const asher = ashers[i]!;
+    const asher = candidates[i]!;
     if (
       asher.hp <= 0 ||
       asher.tidebringerId === undefined ||
@@ -1322,13 +1449,73 @@ export function maybeTriggerTidebringerChargeInterrupt(
   onPushback?: (state: SimState, boss: Asher) => void,
 ): boolean {
   const safeDamage = sanitizeFinite(totalDamage, 0, 0, 1_000_000_000);
-  if (
-    !asher.isBoss ||
-    !(asher.hp > 0) ||
-    safeDamage <= 0 ||
-    (asher.telegraphKind !== 'ranged_barrage' && asher.telegraphKind !== 'lunge_surge') ||
-    !((asher.telegraphTicksLeft ?? 0) > 0)
-  ) {
+  if (!asher.isBoss || !(asher.hp > 0) || safeDamage <= 0) {
+    return false;
+  }
+
+  const hasInterruptibleTelegraph =
+    (asher.telegraphKind === 'ranged_barrage' || asher.telegraphKind === 'lunge_surge') &&
+    (asher.telegraphTicksLeft ?? 0) > 0;
+  if (!hasInterruptibleTelegraph) {
+    // [Commit #79B / R39-F6 exploratory] T5 Ironspine P1 28% carapace shield shatter -> 24t stagger + 20u pushback
+    if (
+      asher.tidebringerId === 'tidebringer-ironspine' &&
+      asher.formIndex === 1 &&
+      !isBossEntering(asher) &&
+      (asher.phaseTransitionTicks ?? 0) <= 0 &&
+      Number.isFinite(asher.maxShield) &&
+      asher.maxShield > 0 &&
+      Number.isFinite(prevShield) &&
+      prevShield > 0 &&
+      Number.isFinite(asher.shield)
+    ) {
+      const shieldDealt = Math.max(0, prevShield - Math.max(0, asher.shield));
+      if (shieldDealt > 0) {
+        const accumulatedShieldDmg =
+          sanitizeFinite(asher.telegraphShieldDamageTaken ?? 0, 0, 0, 1_000_000_000) + shieldDealt;
+        if (asher.shield > 0) {
+          asher.telegraphShieldDamageTaken = accumulatedShieldDmg;
+          return false;
+        }
+        const safeMaxShield = sanitizeFinite(asher.maxShield, 0, 0, 1_000_000_000);
+        const minMeaningfulCarapace = Math.max(10, safeMaxShield * 0.2);
+        asher.telegraphShieldDamageTaken = 0;
+        if (accumulatedShieldDmg < minMeaningfulCarapace) {
+          return false;
+        }
+        asher.vx = 0;
+        asher.vy = 0;
+        const prevStagger = Math.trunc(
+          sanitizeFinite(asher.chargeInterruptStaggerTicks ?? 0, 0, 0, 1_000_000),
+        );
+        asher.chargeInterruptStaggerTicks = Math.max(
+          prevStagger,
+          IRONSPINE_P1_SHIELD_SHATTER_STAGGER_TICKS,
+        );
+        const pushPx = IRONSPINE_P1_SHIELD_SHATTER_PUSHBACK_ROAD_UNITS * ROAD_TO_WORLD_SCALE;
+        if (pushPx > 0 && Number.isFinite(asher.y)) {
+          const bossHudBottom = hasTidebringerRuleOverride(asher) ? 130 : 108;
+          const minBossY = Math.max(BOSS_ENGAGE_Y, bossHudBottom + asher.radius);
+          const floorY = Math.min(asher.y, minBossY);
+          asher.y = Math.max(floorY, asher.y - pushPx);
+          onPushback?.(state, asher);
+        }
+        // R16 C2-2 / D3-3 contract: direct hit already zeroed asher.shield (0 extra backfire shield),
+        // so omit backfireShieldDamage (prevents false '齐射反噬!' callout & floating-point <0.5 payload flip).
+        events.push({
+          type: 'boss_ability',
+          tick: state.tick,
+          targetId: asher.id,
+          kind: asher.kind,
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: asher.x,
+          y: asher.y,
+          value: Math.round(accumulatedShieldDmg),
+        });
+        return true;
+      }
+    }
     return false;
   }
 
@@ -1373,6 +1560,12 @@ export function maybeTriggerTidebringerChargeInterrupt(
   const meaningfulShieldBreak =
     shieldShattered && accumulatedShieldDmg >= minMeaningfulShield;
   if (!meaningfulShieldBreak && accumulatedDmg < damageThreshold) {
+    if (
+      asher.telegraphKind === 'ranged_barrage' &&
+      (!Number.isFinite(asher.shield) || asher.shield <= 0)
+    ) {
+      restoreTidebringerPhaseDefenseStats(asher, phase);
+    }
     return false;
   }
 
@@ -1389,23 +1582,57 @@ export function maybeTriggerTidebringerChargeInterrupt(
     restoreTidebringerPhaseDefenseStats(asher, phase);
   }
 
-  // Interrupting a ranged_barrage channels misfired barrage energy back into the Boss's own barrier (30% maxShield shatter)
+  // Interrupting a ranged_barrage channels misfired barrage energy back into the Boss's own barrier (30% maxShield shatter),
+  // or — for an unshielded T20 Ashencrown bare core — inflicts a phase-gated 3.5% maxHp overload backfire.
   let actualBackfireShieldDamage = 0;
-  if (
-    interruptedKind === 'ranged_barrage' &&
-    Number.isFinite(asher.shield) &&
-    asher.shield > 0 &&
-    Number.isFinite(asher.maxShield) &&
-    asher.maxShield > 0
-  ) {
-    const backfireShield = Math.round(
-      sanitizeFinite(asher.maxShield, 0, 0, 1_000_000_000) *
-        BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
-    );
-    if (backfireShield > 0) {
-      const shieldBeforeBackfire = asher.shield;
-      asher.shield = Math.max(0, shieldBeforeBackfire - backfireShield);
-      actualBackfireShieldDamage = Math.max(0, shieldBeforeBackfire - asher.shield);
+  let actualBackfireHpDamage = 0;
+  if (interruptedKind === 'ranged_barrage') {
+    if (
+      Number.isFinite(asher.shield) &&
+      asher.shield > 0 &&
+      Number.isFinite(asher.maxShield) &&
+      asher.maxShield > 0
+    ) {
+      const backfireShield = Math.round(
+        sanitizeFinite(asher.maxShield, 0, 0, 1_000_000_000) *
+          BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
+      );
+      if (backfireShield > 0) {
+        const shieldBeforeBackfire = asher.shield;
+        asher.shield = Math.max(0, shieldBeforeBackfire - backfireShield);
+        actualBackfireShieldDamage = Math.max(0, shieldBeforeBackfire - asher.shield);
+      }
+    } else if (
+      isBarrageCoreExposureBoss(asher) &&
+      Number.isFinite(prevShield) &&
+      prevShield <= 0 &&
+      Number.isFinite(asher.shield) &&
+      asher.shield <= 0
+    ) {
+      const rawBackfireHp = Math.round(
+        safeMaxHp * BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO,
+      );
+      if (rawBackfireHp > 0) {
+        const nextPhase =
+          def !== undefined && asher.formIndex >= 1 && asher.formIndex < def.phases.length
+            ? def.phases[asher.formIndex]
+            : undefined;
+        const minHpFloor =
+          nextPhase !== undefined
+            ? Math.max(
+                1,
+                Math.ceil(
+                  safeMaxHp * clamp(sanitizeFinite(nextPhase.hpThresholdRatio, 0, 0, 1), 0, 1),
+                ) + 1,
+              )
+            : 1;
+        const hpBeforeBackfire = asher.hp;
+        if (Number.isFinite(hpBeforeBackfire) && hpBeforeBackfire > minHpFloor) {
+          const nextHp = Math.max(minHpFloor, hpBeforeBackfire - rawBackfireHp);
+          asher.hp = nextHp;
+          actualBackfireHpDamage = hpBeforeBackfire - nextHp;
+        }
+      }
     }
   }
 
@@ -1462,10 +1689,21 @@ export function maybeTriggerTidebringerChargeInterrupt(
     phase: 'trigger',
     x: asher.x,
     y: asher.y,
-    value: Math.round(accumulatedDmg),
+    value: Math.round(accumulatedDmg + actualBackfireHpDamage),
     ...(roundedBackfireShield > 0 ? { backfireShieldDamage: roundedBackfireShield } : {}),
+    ...(actualBackfireHpDamage > 0 ? { counterplayBreak: true } : {}),
   });
   return true;
+}
+
+function exitedOverheatThisTick(events: readonly SimEvent[], tick: number): boolean {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]!;
+    if (ev.type === 'overheat' && ev.tick === tick && !ev.entered) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function wasChargeInterruptedThisTick(
@@ -1545,27 +1783,81 @@ export function stepTidebringerAbilities(
   state: SimState,
   events: SimEvent[],
   callbacks: TidebringerAbilityCallbacks,
+  activeBosses?: readonly Asher[],
 ): void {
   if (state.hp <= 0) {
     return;
   }
-  const ashers = state.ashers;
+  if (activeBosses !== undefined && activeBosses.length === 0) {
+    return;
+  }
   tidebringerScratch.length = 0;
   tetherEscortScratch.length = 0;
   try {
-    for (let i = 0; i < ashers.length; i += 1) {
-      const a = ashers[i]!;
-      if (a.hp <= 0) {
-        continue;
-      }
-      if (a.tidebringerId !== undefined) {
+    if (activeBosses !== undefined) {
+      let needsTetherEscortScan = false;
+      for (let i = 0; i < activeBosses.length; i += 1) {
+        const a = activeBosses[i]!;
+        if (!(a.hp > 0) || a.tidebringerId === undefined) {
+          continue;
+        }
+        // Zero-GC inline deduplication so duplicate entries ([boss, boss]) never double-step cooldowns
+        // or falsely clear freshly summoned P1 shield tethers on entrance tick.
+        let isDup = false;
+        for (let j = 0; j < tidebringerScratch.length; j += 1) {
+          const existing = tidebringerScratch[j]!;
+          if (existing === a || existing.id === a.id) {
+            isDup = true;
+            break;
+          }
+        }
+        if (isDup) {
+          continue;
+        }
         tidebringerScratch.push(a);
-      } else if (!a.isBoss && a.summonerBossId !== undefined && a.y + a.radius > TOP_ENGAGE_Y) {
-        tetherEscortScratch.push(a);
+        if (
+          (a.shieldTetherReduction ?? 0) > 0 &&
+          (a.phaseTransitionTicks ?? 0) <= 0 &&
+          !isBossEntering(a) &&
+          (a.formIndex !== 1 || a.phase1SummonTriggered === true)
+        ) {
+          needsTetherEscortScan = true;
+        }
       }
-    }
-    if (tidebringerScratch.length === 0) {
-      return;
+      if (tidebringerScratch.length === 0) {
+        return;
+      }
+      if (needsTetherEscortScan) {
+        const ashers = state.ashers;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const a = ashers[i]!;
+          if (
+            a.hp > 0 &&
+            a.tidebringerId === undefined &&
+            !a.isBoss &&
+            a.summonerBossId !== undefined &&
+            a.y + a.radius > TOP_ENGAGE_Y
+          ) {
+            tetherEscortScratch.push(a);
+          }
+        }
+      }
+    } else {
+      const ashers = state.ashers;
+      for (let i = 0; i < ashers.length; i += 1) {
+        const a = ashers[i]!;
+        if (a.hp <= 0) {
+          continue;
+        }
+        if (a.tidebringerId !== undefined) {
+          tidebringerScratch.push(a);
+        } else if (!a.isBoss && a.summonerBossId !== undefined && a.y + a.radius > TOP_ENGAGE_Y) {
+          tetherEscortScratch.push(a);
+        }
+      }
+      if (tidebringerScratch.length === 0) {
+        return;
+      }
     }
 
     for (let i = 0; i < tidebringerScratch.length; i += 1) {
@@ -1669,20 +1961,49 @@ export function stepTidebringerAbilities(
               1,
               Math.round(pressure.intervalSec * TICK_RATE),
             );
-            events.push({
-              type: 'boss_ability',
-              tick: state.tick,
-              targetId: asher.id,
-              kind: asher.kind,
-              abilityKind: 'heat_flare',
-              phase: 'trigger',
-              x: asher.x,
-              y: asher.y,
-              value: pressure.turretHeatAdd,
-            });
-            callbacks.applyTurretHeatFlare(state, pressure.turretHeatAdd, events);
-            if (state.hp <= 0) {
-              break;
+            const turret = state.turret;
+            const rawVentCool = computeHeatFlareVentCoolAmount(pressure.turretHeatAdd);
+            const heatFlareVentDeflected =
+              rawVentCool > 0 &&
+              !exitedOverheatThisTick(events, state.tick) &&
+              isTurretHeatFlareVentReady(turret);
+            if (heatFlareVentDeflected) {
+              const currentHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
+              const ventCool = Math.min(currentHeat, rawVentCool);
+              turret.heat = Math.max(0, currentHeat - ventCool);
+              if (turret.heat <= 0) {
+                turret.ceaseFireTicks = undefined;
+              }
+              syncTurretRedlineZoneAfterVent(state);
+              events.push({
+                type: 'boss_ability',
+                tick: state.tick,
+                targetId: asher.id,
+                kind: asher.kind,
+                abilityKind: 'heat_flare',
+                phase: 'trigger',
+                x: asher.x,
+                y: asher.y,
+                value: 0,
+                counterplayBreak: true,
+              });
+            } else {
+              events.push({
+                type: 'boss_ability',
+                tick: state.tick,
+                targetId: asher.id,
+                kind: asher.kind,
+                abilityKind: 'heat_flare',
+                phase: 'trigger',
+                x: asher.x,
+                y: asher.y,
+                value: pressure.turretHeatAdd,
+                counterplayBreak: false,
+              });
+              callbacks.applyTurretHeatFlare(state, pressure.turretHeatAdd, events);
+              if (state.hp <= 0) {
+                break;
+              }
             }
           }
         } else {

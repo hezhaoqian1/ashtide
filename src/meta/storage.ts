@@ -491,9 +491,12 @@ function inspectAndMigrateMetaSave(
     const pickedParsed = readBoolean(
       hasOwn(rawOnboarding, 'pickedCard') ? rawOnboarding.pickedCard : undefined,
     );
-    const completedParsed = readBoolean(
+    const rawCompletedParsed = readBoolean(
       hasOwn(rawOnboarding, 'completed') ? rawOnboarding.completed : undefined,
     );
+    const completedParsed = rawCompletedParsed.valid
+      ? rawCompletedParsed
+      : readBoolean(hasOwn(src, 'tutorialCompleted') ? src.tutorialCompleted : undefined);
     if (
       aimedParsed.valid ||
       shiftedParsed.valid ||
@@ -1578,12 +1581,22 @@ export function salvageCorruptedMetaSavePair(
       primaryCandidate.rawSelectedTurretId !== null &&
       !primaryCandidate.hasValidSelectedTurret &&
       backupCandidate.data.unlockedTurretIds.includes(primaryCandidate.rawSelectedTurretId);
+    const primaryForStaleCheck: MetaSaveData =
+      primaryTruncatedSelectedTurret && primaryCandidate.rawSelectedTurretId !== null
+        ? {
+            ...primaryCandidate.data,
+            unlockedTurretIds: [
+              ...primaryCandidate.data.unlockedTurretIds,
+              primaryCandidate.rawSelectedTurretId,
+            ],
+          }
+        : primaryCandidate.data;
     const primaryStrictlyStale =
       (primaryCandidate.data.ash <= backupCandidate.data.ash ||
         (primaryCandidate.hasExplicitMonotonicFields &&
           backupHasStrictlyNewerPurchase &&
           !primaryTruncatedSelectedTurret)) &&
-      isStrictlyStaleMetaSnapshot(primaryCandidate.data, backupCandidate.data, {
+      isStrictlyStaleMetaSnapshot(primaryForStaleCheck, backupCandidate.data, {
         includeOnboarding: primaryOnboardingReliable && backupOnboardingReliable,
         metaGatedCardsOnly: true,
       });

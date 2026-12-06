@@ -120,6 +120,8 @@ export interface BossEncounterRunMetrics {
   readonly tetherBreakSec: number | null;
   readonly barrageCount: number;
   readonly chargeInterruptCount: number;
+  /** Optional counterplay tracker: `heat_flare` triggers deflected via cease-fire vent (`counterplayBreak === true`). */
+  readonly heatFlareVents?: number;
 }
 
 export interface BossTurretAggregate {
@@ -138,6 +140,8 @@ export interface BossTurretAggregate {
   readonly avgBarrageCount: number;
   readonly avgTetherBreakSec: number | null;
   readonly avgChargeInterruptCount: number;
+  /** Optional counterplay tracker: total cease-fire `heat_flare` vent-deflects across aggregated runs. */
+  readonly heatFlareVents?: number;
 }
 
 export interface BossTideAggregate {
@@ -159,6 +163,8 @@ export interface BossTideAggregate {
   readonly avgBarrageCount: number;
   readonly avgTetherBreakSec: number | null;
   readonly avgChargeInterruptCount: number;
+  /** Optional counterplay tracker: total cease-fire `heat_flare` vent-deflects across aggregated runs. */
+  readonly heatFlareVents?: number;
   readonly byTurret: readonly BossTurretAggregate[];
 }
 
@@ -596,14 +602,16 @@ function computeUrgentScore(a: Asher): number {
  *  (2) Alive tethered escorts (`summonerBossId === boss.id`) while `boss.activeTetherCount > 0`
  *  (3) Urgent near-wall enemies (`y > 680`), imminent `#10 flare-skitter` (`y >= 520`),
  *      enraged `#12 kiln-ram` (`y >= 540`), and close `#11 cinder-brood` (`y >= 560`),
- *      then (for `escalating_lance`) dense 3+ collinear pierce columns (`y >= 440`),
+ *      then (for `escalating_lance` / `pierce_slug`) dense 3+ collinear pierce columns (`y >= 440`),
  *      then ranged spitters (`#8 scorch-hexer` first), then `#9 ash-warder` Bulwark aura emitters,
  *      then mid-road `#11 cinder-brood` (`y >= 460`) before its `2x` darts split near the wall
  *  (4) Engageable boss, or closest engageable threat if boss is entering/staggered/absent
  */
 export function selectBotTarget(state: SimState): Asher | null {
   const ashers = state.ashers;
-  const isEscalatingLance = state.turret.spec.delivery === 'escalating_lance';
+  const delivery = state.turret.spec.delivery;
+  const usesCollinearPierceAim =
+    delivery === 'escalating_lance' || delivery === 'pierce_slug';
   let aliveBoss: Asher | null = null;
   let engageableBoss: Asher | null = null;
 
@@ -646,7 +654,7 @@ export function selectBotTarget(state: SimState): Asher | null {
     }
   }
 
-  // Priority (3): urgent near-wall / imminent #10 / enraged #12 / close #11, then dense pierce columns (ashlance),
+  // Priority (3): urgent near-wall / imminent #10 / enraged #12 / close #11, then dense pierce columns (ashlance/ridgebreaker),
   // then ranged spitters (#8 first), then #9 Bulwark emitters, then mid-road #11 broods
   let bestUrgent: Asher | null = null;
   let bestUrgentScore = Number.NEGATIVE_INFINITY;
@@ -665,7 +673,7 @@ export function selectBotTarget(state: SimState): Asher | null {
     if (closestThreat === null || compareByClosestToWall(a, closestThreat) < 0) {
       closestThreat = a;
     }
-    const collinearExtras = isEscalatingLance ? countCollinearPierceTargets(state, a) : 0;
+    const collinearExtras = usesCollinearPierceAim ? countCollinearPierceTargets(state, a) : 0;
     const isImminentSkitter =
       !a.isBoss && a.selfDestructOnAttack === true && a.y >= URGENT_SKITTER_INTERCEPT_Y;
     const isImminentEnragedRam =
@@ -673,7 +681,7 @@ export function selectBotTarget(state: SimState): Asher | null {
     const isBrood = isBroodSplitter(a);
     const isCloseBrood = isBrood && a.y >= URGENT_BROOD_INTERCEPT_Y;
     if (a.y > URGENT_NEAR_WALL_Y || isImminentSkitter || isImminentEnragedRam || isCloseBrood) {
-      if (isEscalatingLance) {
+      if (usesCollinearPierceAim) {
         const score = computeUrgentScore(a) + collinearExtras * LANCE_COLLINEAR_URGENT_BONUS_PX;
         if (
           bestUrgent === null ||
@@ -688,7 +696,7 @@ export function selectBotTarget(state: SimState): Asher | null {
       }
     }
     if (
-      isEscalatingLance &&
+      usesCollinearPierceAim &&
       !a.isBoss &&
       collinearExtras >= LANCE_COLLINEAR_MIN_EXTRAS &&
       a.y >= LANCE_COLLINEAR_MIN_Y
@@ -1166,6 +1174,7 @@ export function runSingleBossEncounter(
   let tetherBreakSec: number | null = null;
   let barrageCount = 0;
   let chargeInterruptCount = 0;
+  let heatFlareVents = 0;
 
   for (let t = 0; t < maxTicks && state.phase === 'combat'; t += 1) {
     const input = chooseBotInput(state);
@@ -1196,6 +1205,8 @@ export function runSingleBossEncounter(
             barrageCount += 1;
           } else if (ev.abilityKind === 'charge_interrupt') {
             chargeInterruptCount += 1;
+          } else if (ev.abilityKind === 'heat_flare' && ev.counterplayBreak === true) {
+            heatFlareVents += 1;
           } else if (ev.abilityKind === 'summon' && ev.value > 0) {
             if (firstTetherActiveTick === null) {
               for (let aIdx = 0; aIdx < state.ashers.length; aIdx += 1) {
@@ -1282,6 +1293,7 @@ export function runSingleBossEncounter(
     tetherBreakSec,
     barrageCount,
     chargeInterruptCount,
+    heatFlareVents,
   };
 }
 
@@ -1300,6 +1312,7 @@ function aggregateMetrics(
   readonly avgBarrageCount: number;
   readonly avgTetherBreakSec: number | null;
   readonly avgChargeInterruptCount: number;
+  readonly heatFlareVents: number;
 } {
   const count = entries.length;
   if (count === 0) {
@@ -1316,6 +1329,7 @@ function aggregateMetrics(
       avgBarrageCount: 0,
       avgTetherBreakSec: null,
       avgChargeInterruptCount: 0,
+      heatFlareVents: 0,
     };
   }
 
@@ -1332,6 +1346,7 @@ function aggregateMetrics(
   let tetherSum = 0;
   let tetherCount = 0;
   let interruptSum = 0;
+  let heatFlareVentSum = 0;
 
   for (let i = 0; i < count; i += 1) {
     const r = entries[i]!;
@@ -1362,6 +1377,7 @@ function aggregateMetrics(
       tetherCount += 1;
     }
     interruptSum += r.chargeInterruptCount;
+    heatFlareVentSum += r.heatFlareVents ?? 0;
   }
 
   return {
@@ -1377,6 +1393,7 @@ function aggregateMetrics(
     avgBarrageCount: barrageSum / count,
     avgTetherBreakSec: tetherCount > 0 ? tetherSum / tetherCount : null,
     avgChargeInterruptCount: interruptSum / count,
+    heatFlareVents: heatFlareVentSum,
   };
 }
 
@@ -1578,6 +1595,15 @@ export function formatBossBenchmarkMarkdown(
   if (ruleCardSummaries.length > 0) {
     lines.push(
       `- **Rule Card Loadouts** (\`applyUpgradeCard\`): ${ruleCardSummaries.join(' | ')}`,
+    );
+  }
+  const totalHeatFlareVents = report.byTide.reduce(
+    (sum, t) => sum + (t.heatFlareVents ?? 0),
+    0,
+  );
+  if (totalHeatFlareVents > 0) {
+    lines.push(
+      `- **Heat-Flare Vents** (\`counterplayBreak\`): ${totalHeatFlareVents} (${report.byTide.map((t) => `T${t.tideNumber}=${t.heatFlareVents ?? 0}`).join(' | ')})`,
     );
   }
   lines.push('');

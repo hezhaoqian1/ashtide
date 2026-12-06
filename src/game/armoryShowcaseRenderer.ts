@@ -24,6 +24,9 @@ export interface ShowcaseModalRenderOptions {
   readonly equippedTurretIndex?: number;
   readonly unlockedTurretMask?: number;
   readonly affordableTurretMask?: number;
+  readonly isTouchMode?: boolean;
+  readonly switchPulseDir?: -1 | 0 | 1;
+  readonly switchPulseRatio?: number;
 }
 
 /** Ash breakdown strip Y inside Settlement card (clears title bottom 358 & stats top 390). */
@@ -36,6 +39,8 @@ export const SETTLEMENT_MILESTONE_BAR: Rect = Object.freeze({ x: 100, y: 529, w:
 export const ARMORY_PREVIEW_BTN: Rect = Object.freeze({ x: 396, y: 142, w: 112, h: 34 });
 /** Tactile celebratory Armory unlock pulse duration in milliseconds. */
 export const ARMORY_UNLOCK_PULSE_DURATION_MS = 420;
+/** Calm monotonic Showcase turret-switch chevron/switcher highlight duration in milliseconds. */
+export const SHOWCASE_SWITCH_PULSE_DURATION_MS = 220;
 /** Full-playfield modal veil clearing top HUD bar (0..66) and bottom bar (906..960). */
 export const SHOWCASE_VEIL_RECT: Rect = Object.freeze({ x: 0, y: 66, w: 540, h: 840 });
 /** Left turret-switcher button inside Showcase header (clears lane y=214 by 28px, hint y=196 by 10px, title x=100 by 12px). */
@@ -66,6 +71,7 @@ export const ARMORY_SHOWCASE_COLORS = Object.freeze({
   closeFill: 0x1a202c, closeTrim: 0x94a3b8, closeText: 0xf1f5f9,
   rosterPipActiveGold: 0xfbbf24, rosterPipActiveUnlocked: 0x7dd3fc, rosterPipActiveLocked: 0xe2e8f0,
   rosterPipEquipped: 0x4ade80, rosterPipUnlocked: 0x38bdf8, rosterPipAffordable: 0xf59e0b, rosterPipLocked: 0x64748b,
+  rosterSwipeChevron: 0x94a3b8, switchPulseCyan: 0x38bdf8,
 });
 
 const TWO_PI = Math.PI * 2;
@@ -451,15 +457,29 @@ function drawShowcaseTurretAndMuzzle(
   }
 }
 
-function drawShowcaseTurretSwitchers(g: GraphicsLike): void {
+function drawShowcaseTurretSwitchers(
+  g: GraphicsLike, pulseDir: -1 | 0 | 1, pulseRatio: number,
+): void {
   const c = ARMORY_SHOWCASE_COLORS;
   fillBoxWithBorder(g, SHOWCASE_PREV_BTN, c.switcherFill, 0.98, 1.5, c.switcherBorder, 1);
+  if (pulseDir === -1 && pulseRatio > 0) {
+    drawRectBorderFast(
+      g, SHOWCASE_PREV_BTN.x, SHOWCASE_PREV_BTN.y, SHOWCASE_PREV_BTN.w, SHOWCASE_PREV_BTN.h,
+      2, c.switchPulseCyan, 0.9 * pulseRatio,
+    );
+  }
   const prevCx = SHOWCASE_PREV_BTN.x + SHOWCASE_PREV_BTN.w * 0.5;
   const prevCy = SHOWCASE_PREV_BTN.y + SHOWCASE_PREV_BTN.h * 0.5;
   g.fillStyle(c.switcherChevron, 1);
   g.fillTriangle(prevCx - 7, prevCy, prevCx + 5, prevCy - 9, prevCx + 5, prevCy + 9);
 
   fillBoxWithBorder(g, SHOWCASE_NEXT_BTN, c.switcherFill, 0.98, 1.5, c.switcherBorder, 1);
+  if (pulseDir === 1 && pulseRatio > 0) {
+    drawRectBorderFast(
+      g, SHOWCASE_NEXT_BTN.x, SHOWCASE_NEXT_BTN.y, SHOWCASE_NEXT_BTN.w, SHOWCASE_NEXT_BTN.h,
+      2, c.switchPulseCyan, 0.9 * pulseRatio,
+    );
+  }
   const nextCx = SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w * 0.5;
   const nextCy = SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h * 0.5;
   g.fillStyle(c.switcherChevron, 1);
@@ -472,6 +492,7 @@ const SHOWCASE_ROSTER_PIP_GAP = 8;
 
 function drawShowcaseRosterStrip(
   g: GraphicsLike, isUnlock: boolean, opts: ShowcaseModalRenderOptions,
+  pulseDir: -1 | 0 | 1, pulseRatio: number,
 ): void {
   const rawActive = opts.activeTurretIndex;
   if (rawActive === undefined || !Number.isFinite(rawActive)) return;
@@ -529,6 +550,23 @@ function drawShowcaseRosterStrip(
       g.fillRect(pipX, strip.y + 1, SHOWCASE_ROSTER_PIP_W, strip.h - 2);
     }
   }
+
+  if (opts.isTouchMode === true && count > 1) {
+    const topY = strip.y;
+    const bottomY = strip.y + strip.h;
+    const cy = topY + strip.h * 0.5;
+    const endX = startX + totalW;
+    g.fillStyle(c.rosterSwipeChevron, 0.9);
+    g.fillTriangle(startX - 14, cy, startX - 9, topY, startX - 9, bottomY);
+    g.fillTriangle(endX + 14, cy, endX + 9, topY, endX + 9, bottomY);
+    if (pulseDir === -1 && pulseRatio > 0) {
+      g.fillStyle(c.switchPulseCyan, pulseRatio);
+      g.fillTriangle(startX - 14, cy, startX - 9, topY, startX - 9, bottomY);
+    } else if (pulseDir === 1 && pulseRatio > 0) {
+      g.fillStyle(c.switchPulseCyan, pulseRatio);
+      g.fillTriangle(endX + 14, cy, endX + 9, topY, endX + 9, bottomY);
+    }
+  }
 }
 
 /**
@@ -543,6 +581,12 @@ export function drawTurretShowcaseModal(
   const effFlash = effectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const flashVisible = effFlash > 0;
   const elapsedMs = finiteOr(state.elapsedMs, 0);
+  const switchPulseDir: -1 | 0 | 1 =
+    opts.switchPulseDir === -1 ? -1 : opts.switchPulseDir === 1 ? 1 : 0;
+  const switchPulseRatio =
+    switchPulseDir !== 0 && opts.switchPulseRatio !== undefined
+      ? clamp01(opts.switchPulseRatio)
+      : 0;
 
   // 1. Dark modal veil covering 0..540 x 66..906
   g.fillStyle(c.modalVeil, 0.84);
@@ -567,7 +611,7 @@ export function drawTurretShowcaseModal(
   // 3. Miniature firing lane -> header turret switchers -> 4. BurnZones -> 5. Dummies -> 6. Turret + Muzzle -> 7. Projectiles
   drawShowcaseFiringLane(g);
   if (opts.showTurretSwitchers !== false) {
-    drawShowcaseTurretSwitchers(g);
+    drawShowcaseTurretSwitchers(g, switchPulseDir, switchPulseRatio);
   }
   for (let i = 0; i < state.burnZones.length; i += 1) {
     const zone = state.burnZones[i]!;
@@ -661,8 +705,8 @@ export function drawTurretShowcaseModal(
     drawRectBorderFast(g, cell.barX, cell.barY, cell.barW, cell.barH, 1, c.statBorder, 1);
   }
 
-  // 9.5. Segmented 6-turret roster progress strip (pure fillRect, zero earcut, zero strobe)
-  drawShowcaseRosterStrip(g, isUnlock, opts);
+  // 9.5. Segmented 6-turret roster progress strip (pure fillRect + touch-only fillTriangle chevrons, zero earcut, zero strobe)
+  drawShowcaseRosterStrip(g, isUnlock, opts, switchPulseDir, switchPulseRatio);
 
   // 10. Action buttons: SHOWCASE_LAUNCH_BTN & SHOWCASE_CLOSE_BTN
   const tone = opts.launchButtonTone ?? 'amber';

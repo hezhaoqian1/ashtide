@@ -1,3 +1,4 @@
+import type { TurretId } from '../../src/data/types.ts';
 import type {
   BotPolicyName,
   TelemetryAsherSnapshot,
@@ -42,6 +43,15 @@ export interface BotControllerState {
   aegisDischargeCooldownUntilTick: number;
   aegisEmpoweredEndTick: number;
   aegisEmpoweredShotsLeft: number;
+  lastShiftAction: 'up' | 'down' | 'none';
+  lastThrottleHoldFire: boolean;
+  holdFireStartTick: number;
+  holdFireStartHeatRatio: number;
+  holdFireStartMaxAsherSimY: number;
+  lastObservedTide: number | null;
+  heatFlareStartTick: number;
+  lastShotsFired: number;
+  detectedShotCount: number;
 }
 
 export interface CardConflictCatalogEntry {
@@ -49,6 +59,13 @@ export interface CardConflictCatalogEntry {
   readonly draftPolicy?: {
     readonly exclusiveGroup?: string;
     readonly conflictsWithCardIds?: readonly string[];
+  };
+}
+
+export interface CardExcludedTurretsCatalogEntry {
+  readonly id: string;
+  readonly draftPolicy?: {
+    readonly excludedTurrets?: readonly string[];
   };
 }
 
@@ -75,7 +92,14 @@ export interface BotCardConstants {
   readonly coldBoreHotThreshold?: number;
   readonly coldBorePassiveCoolMult?: number;
   readonly aegisShieldCost?: number;
+  readonly cryoLowRedlineMinRatio?: number;
+  readonly cryoLowRedlineMaxRatio?: number;
+  readonly cryoHotPenaltyStartRatio?: number;
+  readonly cryoHotPenaltyPer10Pct?: number;
+  readonly cryoHotFireRateFloor?: number;
+  readonly cryoPassiveCoolMult?: number;
   readonly cardConflicts?: Readonly<Record<string, readonly string[]>>;
+  readonly cardExcludedTurrets?: Readonly<Record<string, readonly TurretId[]>>;
 }
 
 export interface BotColdBoreCardConstants {
@@ -111,6 +135,7 @@ export interface BotThrottleInput {
     readonly overheated: boolean;
     readonly throttleTier: number;
     readonly inRedlineZone: boolean;
+    readonly shotsFired?: number;
   } | null;
 }
 
@@ -158,6 +183,13 @@ export interface BotPolicyRuntime {
     appliedCardIds?: readonly string[],
     ashencrownForm?: number,
   ): number;
+  computeEffectiveFireRate(
+    turretId: string,
+    appliedCardIds: readonly string[],
+    hp: number | null | undefined,
+    maxHp: number | null | undefined,
+    currentHeatRatio?: number,
+  ): number;
   computeEffectiveHeatPerShot(
     turretId: string,
     appliedCardIds: readonly string[],
@@ -186,6 +218,7 @@ export interface BotPolicyRuntime {
     turretId: string,
     ashers: readonly TelemetryAsherSnapshot[],
     appliedCardIds: readonly string[],
+    inRedline?: boolean,
   ): BotAimDecision;
   decideThrottleAction(
     policy: BotPolicyName,
@@ -288,6 +321,70 @@ export function buildCardConflictMap(
     const peers = adjacency.get(id);
     if (peers && peers.size > 0) {
       out[id] = Array.from(peers).sort();
+    }
+  }
+  return out;
+}
+
+/**
+ * Pure SSOT helper deriving a canonical, lexicographically sorted card -> excludedTurrets
+ * map from a card catalog without mutating inputs.
+ */
+export function buildCardExcludedTurretsMap(
+  cards: readonly CardExcludedTurretsCatalogEntry[],
+): Readonly<Record<string, readonly TurretId[]>> {
+  const isSafeKey = (k: string): boolean =>
+    k.trim().length > 0 &&
+    k !== '__proto__' &&
+    k !== 'constructor' &&
+    k !== 'prototype' &&
+    !(k in Object.prototype);
+  const toCanonicalTurretId = (value: unknown): TurretId | null => {
+    switch (value) {
+      case 'ashlance':
+      case 'ashrain':
+      case 'cinderlob':
+      case 'mawbore':
+      case 'ridgebreaker':
+      case 'tidereel':
+        return value;
+      default:
+        return null;
+    }
+  };
+  const byCard = new Map<string, Set<TurretId>>();
+  for (let i = 0; i < cards.length; i += 1) {
+    const card = cards[i];
+    if (!card || typeof card.id !== 'string' || !isSafeKey(card.id)) {
+      continue;
+    }
+    const excluded = card.draftPolicy?.excludedTurrets;
+    if (!Array.isArray(excluded) || excluded.length === 0) {
+      continue;
+    }
+    let set = byCard.get(card.id);
+    for (let j = 0; j < excluded.length; j += 1) {
+      const tid = toCanonicalTurretId(excluded[j]);
+      if (tid === null) {
+        continue;
+      }
+      if (!set) {
+        set = new Set<TurretId>();
+        byCard.set(card.id, set);
+      }
+      set.add(tid);
+    }
+  }
+  const out: Record<string, readonly TurretId[]> = {};
+  const sortedIds = Array.from(byCard.keys()).sort();
+  for (let i = 0; i < sortedIds.length; i += 1) {
+    const id = sortedIds[i];
+    if (!id) {
+      continue;
+    }
+    const turrets = byCard.get(id);
+    if (turrets && turrets.size > 0) {
+      out[id] = Array.from(turrets).sort();
     }
   }
   return out;
@@ -427,33 +524,106 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     Number.isFinite(cardConstants.aegisShieldCost)
       ? Math.min(48, Math.max(1, cardConstants.aegisShieldCost))
       : 4;
-  // [R47-A] Dynamic SSOT symmetric card conflicts (exclusiveGroup + conflictsWithCardIds),
-  // synced 1:1 with ALL_UPGRADE_CARDS on main@af78093 (including #24 <-> #22).
+  // [R49-1] Batch 3A #26 chassis-cryo-inversion-core SSOT defaults (10%-30% redline, >35% -9%/10% FR, 0.46 floor, 0.90x cool)
+  const CRYO_LOW_REDLINE_MIN_RATIO =
+    typeof cardConstants?.cryoLowRedlineMinRatio === 'number' &&
+    Number.isFinite(cardConstants.cryoLowRedlineMinRatio)
+      ? Math.min(0.9, Math.max(0, cardConstants.cryoLowRedlineMinRatio))
+      : 0.1;
+  const CRYO_LOW_REDLINE_MAX_RATIO =
+    typeof cardConstants?.cryoLowRedlineMaxRatio === 'number' &&
+    Number.isFinite(cardConstants.cryoLowRedlineMaxRatio)
+      ? Math.min(0.95, Math.max(CRYO_LOW_REDLINE_MIN_RATIO + 0.05, cardConstants.cryoLowRedlineMaxRatio))
+      : 0.3;
+  const CRYO_HOT_PENALTY_START_RATIO =
+    typeof cardConstants?.cryoHotPenaltyStartRatio === 'number' &&
+    Number.isFinite(cardConstants.cryoHotPenaltyStartRatio)
+      ? Math.min(0.99, Math.max(CRYO_LOW_REDLINE_MAX_RATIO, cardConstants.cryoHotPenaltyStartRatio))
+      : 0.35;
+  const CRYO_HOT_PENALTY_PER_10_PCT =
+    typeof cardConstants?.cryoHotPenaltyPer10Pct === 'number' &&
+    Number.isFinite(cardConstants.cryoHotPenaltyPer10Pct)
+      ? Math.min(1, Math.max(0, cardConstants.cryoHotPenaltyPer10Pct))
+      : 0.09;
+  const CRYO_HOT_FIRE_RATE_FLOOR =
+    typeof cardConstants?.cryoHotFireRateFloor === 'number' &&
+    Number.isFinite(cardConstants.cryoHotFireRateFloor)
+      ? Math.min(1, Math.max(0.1, cardConstants.cryoHotFireRateFloor))
+      : 0.46;
+  const CRYO_PASSIVE_COOL_MULT =
+    typeof cardConstants?.cryoPassiveCoolMult === 'number' &&
+    Number.isFinite(cardConstants.cryoPassiveCoolMult)
+      ? Math.min(2, Math.max(0.1, cardConstants.cryoPassiveCoolMult))
+      : 0.9;
+  // [R47-A / R49-2] Dynamic SSOT symmetric card conflicts (exclusiveGroup + conflictsWithCardIds),
+  // synced 1:1 with ALL_UPGRADE_CARDS + BATCH3A_EXPANSION_CARDS (45 cards).
   const DEFAULT_CARD_CONFLICTS: Readonly<Record<string, readonly string[]>> = {
+    'ballistics-capacitor-strike': [
+      'ballistics-cluster-cinderlets',
+      'ballistics-terminal-execution',
+      'survival-weld-drone-bay',
+    ],
     'ballistics-casing-bypass': ['tide-armor-salvage-bounty'],
+    'ballistics-cluster-cinderlets': [
+      'ballistics-capacitor-strike',
+      'survival-weld-drone-bay',
+    ],
+    'ballistics-terminal-execution': [
+      'ballistics-capacitor-strike',
+      'survival-weld-drone-bay',
+    ],
     'ballistics-trifurcate-prism': ['tide-narrow-choke'],
-    'chassis-cold-bore-chamber': ['chassis-redline-governor'],
+    'chassis-cold-bore-chamber': [
+      'chassis-cryo-inversion-core',
+      'chassis-redline-governor',
+    ],
+    'chassis-cryo-inversion-core': [
+      'chassis-cold-bore-chamber',
+      'chassis-furnace-overpressure',
+      'chassis-overheat-blast',
+      'chassis-redline-governor',
+    ],
     'chassis-furnace-overpressure': [
+      'chassis-cryo-inversion-core',
       'chassis-overheat-blast',
       'chassis-redline-governor',
       'survival-emergency-purge-shield',
     ],
     'chassis-overheat-blast': [
+      'chassis-cryo-inversion-core',
       'chassis-furnace-overpressure',
       'survival-emergency-purge-shield',
     ],
     'chassis-redline-governor': [
       'chassis-cold-bore-chamber',
+      'chassis-cryo-inversion-core',
       'chassis-furnace-overpressure',
     ],
-    'survival-aegis-discharge': ['survival-kinetic-bulwark-slam'],
+    'survival-aegis-discharge': [
+      'survival-kinetic-bulwark-slam',
+      'survival-weld-drone-bay',
+    ],
     'survival-emergency-purge-shield': [
       'chassis-furnace-overpressure',
       'chassis-overheat-blast',
+      'survival-weld-drone-bay',
     ],
-    'survival-kinetic-bulwark-slam': ['survival-aegis-discharge'],
+    'survival-kinetic-bulwark-slam': [
+      'survival-aegis-discharge',
+      'survival-weld-drone-bay',
+    ],
+    'survival-weld-drone-bay': [
+      'ballistics-capacitor-strike',
+      'ballistics-cluster-cinderlets',
+      'ballistics-terminal-execution',
+      'survival-aegis-discharge',
+      'survival-emergency-purge-shield',
+      'survival-kinetic-bulwark-slam',
+      'tide-split-harvest',
+    ],
     'tide-armor-salvage-bounty': ['ballistics-casing-bypass'],
     'tide-narrow-choke': ['ballistics-trifurcate-prism'],
+    'tide-split-harvest': ['survival-weld-drone-bay'],
   };
   const normalizeCardConflicts = (
     raw: Readonly<Record<string, readonly string[]>>,
@@ -520,6 +690,100 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     !Array.isArray(cardConstants.cardConflicts)
       ? normalizeCardConflicts(cardConstants.cardConflicts)
       : normalizeCardConflicts(DEFAULT_CARD_CONFLICTS);
+  // [R47-D / R49-2] Dynamic SSOT card -> excludedTurrets map, synced 1:1 with ALL_UPGRADE_CARDS + BATCH3A_EXPANSION_CARDS (45 cards).
+  const DEFAULT_CARD_EXCLUDED_TURRETS: Readonly<Record<string, readonly TurretId[]>> = {
+    'ballistics-capacitor-strike': ['cinderlob', 'mawbore'],
+    'ballistics-casing-bypass': ['cinderlob'],
+    'ballistics-guardrail-bankshot': ['ashrain', 'cinderlob', 'tidereel'],
+    'ballistics-overkill-concussion': ['ashrain', 'cinderlob'],
+    'ballistics-pain-shackle': ['cinderlob', 'mawbore', 'ridgebreaker'],
+    'ballistics-resonance-crater': ['ashrain', 'cinderlob', 'mawbore'],
+    'ballistics-ricochet-edge': ['ashlance', 'cinderlob', 'tidereel'],
+    'ballistics-shrapnel-deathburst': ['cinderlob'],
+    'ballistics-skewer-rupture': ['ashrain', 'cinderlob', 'mawbore'],
+    'ballistics-slag-mine-stake': ['cinderlob'],
+    'ballistics-sniper-horizon': ['cinderlob', 'mawbore'],
+    'ballistics-terminal-execution': ['ashrain', 'cinderlob', 'mawbore'],
+    'ballistics-trifurcate-prism': ['ashrain', 'cinderlob', 'mawbore', 'tidereel'],
+    'ballistics-vacuum-slipstream': ['ashrain', 'cinderlob', 'mawbore', 'ridgebreaker'],
+    'chassis-alternating-barrels': ['ashrain', 'ridgebreaker'],
+    'chassis-charge-capacitor': ['ashlance', 'cinderlob', 'ridgebreaker', 'tidereel'],
+    'chassis-furnace-overpressure': ['ashrain', 'cinderlob', 'mawbore', 'tidereel'],
+    'chassis-overheat-blast': ['cinderlob', 'mawbore'],
+    'chassis-redline-governor': ['cinderlob', 'mawbore', 'ridgebreaker'],
+    'survival-reactive-counterbarrage': ['ashrain', 'tidereel'],
+    'survival-redline-adrenaline': ['mawbore'],
+    'tide-glass-bounty': ['ridgebreaker'],
+    'tide-narrow-choke': ['ashrain', 'mawbore', 'tidereel'],
+    'tide-split-harvest': ['mawbore', 'ridgebreaker'],
+  };
+  const normalizeCardExcludedTurrets = (
+    raw: Readonly<Record<string, readonly string[]>>,
+  ): Readonly<Record<string, readonly TurretId[]>> => {
+    const isSafeKey = (k: string): boolean =>
+      k.trim().length > 0 &&
+      k !== '__proto__' &&
+      k !== 'constructor' &&
+      k !== 'prototype' &&
+      !(k in Object.prototype);
+    const toCanonicalTurretId = (value: unknown): TurretId | null => {
+      switch (value) {
+        case 'ashlance':
+        case 'ashrain':
+        case 'cinderlob':
+        case 'mawbore':
+        case 'ridgebreaker':
+        case 'tidereel':
+          return value;
+        default:
+          return null;
+      }
+    };
+    const byCard = new Map<string, Set<TurretId>>();
+    const keys = Object.keys(raw);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (!k || !Object.prototype.hasOwnProperty.call(raw, k) || !isSafeKey(k)) {
+        continue;
+      }
+      const list = raw[k];
+      if (!Array.isArray(list)) {
+        continue;
+      }
+      let set = byCard.get(k);
+      for (let j = 0; j < list.length; j += 1) {
+        const tid = toCanonicalTurretId(list[j]);
+        if (tid === null) {
+          continue;
+        }
+        if (!set) {
+          set = new Set<TurretId>();
+          byCard.set(k, set);
+        }
+        set.add(tid);
+      }
+    }
+    const normalized: Record<string, readonly TurretId[]> = {};
+    const sortedKeys = Array.from(byCard.keys()).sort();
+    for (let i = 0; i < sortedKeys.length; i += 1) {
+      const k = sortedKeys[i];
+      if (!k) {
+        continue;
+      }
+      const turrets = byCard.get(k);
+      if (turrets && turrets.size > 0) {
+        normalized[k] = Array.from(turrets).sort();
+      }
+    }
+    return normalized;
+  };
+  const CARD_EXCLUDED_TURRETS: Readonly<Record<string, readonly TurretId[]>> =
+    cardConstants?.cardExcludedTurrets !== undefined &&
+    typeof cardConstants.cardExcludedTurrets === 'object' &&
+    cardConstants.cardExcludedTurrets !== null &&
+    !Array.isArray(cardConstants.cardExcludedTurrets)
+      ? normalizeCardExcludedTurrets(cardConstants.cardExcludedTurrets)
+      : normalizeCardExcludedTurrets(DEFAULT_CARD_EXCLUDED_TURRETS);
 
   const BASE_HEAT_PER_SHOT: Readonly<Record<string, number>> = {
     ashrain: 3.36,
@@ -595,6 +859,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     'ballistics-resonance-crater',
     'ballistics-capacitor-strike',
     'ballistics-slag-mine-stake',
+    // Batch 3A expansion cards (43ba2f0)
+    'chassis-cryo-inversion-core',
+    'ballistics-terminal-execution',
+    'ballistics-cluster-cinderlets',
+    'survival-trench-baffle',
+    'survival-weld-drone-bay',
   ];
 
   const KNOWN_TUNING_IDS: readonly string[] = [
@@ -684,6 +954,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       aegisDischargeCooldownUntilTick: -1000,
       aegisEmpoweredEndTick: -1000,
       aegisEmpoweredShotsLeft: 0,
+      lastShiftAction: 'none',
+      lastThrottleHoldFire: false,
+      holdFireStartTick: -1000,
+      holdFireStartHeatRatio: -1,
+      holdFireStartMaxAsherSimY: -1,
+      lastObservedTide: null,
+      heatFlareStartTick: -1000,
+      lastShotsFired: -1,
+      detectedShotCount: 0,
     };
   }
 
@@ -725,6 +1004,30 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
 
   function isKilnRamEnraged(a: TelemetryAsherSnapshot): boolean {
     return a.kind === 'kiln-ram' && a.maxHp > 0 && a.hp / a.maxHp <= 0.5 + 1e-9;
+  }
+
+  // [R47-B5] Commit E3/E4 surge elite affix recognition (SURGE_SPEED_MULT = 1.22 in src/data/ashlingsExpansion.ts)
+  function isSurgeEliteAsher(a: TelemetryAsherSnapshot): boolean {
+    if (a.isBoss) {
+      return false;
+    }
+    const maybeAffix = (a as TelemetryAsherSnapshot & { readonly eliteAffix?: unknown }).eliteAffix;
+    return (
+      maybeAffix === 'surge' ||
+      (typeof a.name === 'string' && a.name.indexOf('疾袭') >= 0)
+    );
+  }
+
+  // [R48-A1] Commit E5 scorch-wake elite affix recognition (speedMultiplier = 1.08, breachHeatBonus = +12 in src/data/ashlingsExpansion.ts)
+  function isScorchWakeEliteAsher(a: TelemetryAsherSnapshot): boolean {
+    if (a.isBoss) {
+      return false;
+    }
+    const maybeAffix = (a as TelemetryAsherSnapshot & { readonly eliteAffix?: unknown }).eliteAffix;
+    return (
+      maybeAffix === 'scorch-wake' ||
+      (typeof a.name === 'string' && a.name.indexOf('灼尾') >= 0)
+    );
   }
 
   function isExposedSlagAegis(a: TelemetryAsherSnapshot): boolean {
@@ -804,6 +1107,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           speed = 34.5;
           break;
       }
+      if (isSurgeEliteAsher(a)) {
+        speed *= 1.22;
+      }
+      if (isScorchWakeEliteAsher(a)) {
+        speed *= 1.08;
+      }
       if (Array.isArray(appliedCardIds)) {
         if (hasCard(appliedCardIds, 'tide-blood-surge')) {
           speed *= 1.04;
@@ -845,6 +1154,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     appliedCardIds: readonly string[],
     hp: number | null | undefined,
     maxHp: number | null | undefined,
+    currentHeatRatio = -1,
   ): number {
     let fireRate = BASE_FIRE_RATE[turretId] ?? 2.0;
     if (hasCard(appliedCardIds, 'chassis-charge-capacitor')) {
@@ -868,6 +1178,19 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           ? clamp(1 - hp / maxHp, 0, 1)
           : 0;
       fireRate *= 1 + ADRENALINE_FR_SCALE * missingHpRatio;
+    }
+    // [R49-1] Batch 3A #26 chassis-cryo-inversion-core hot fire-rate penalty (>35%: -9%/10%, floor 0.46x)
+    if (
+      hasCard(appliedCardIds, 'chassis-cryo-inversion-core') &&
+      Number.isFinite(currentHeatRatio) &&
+      currentHeatRatio > CRYO_HOT_PENALTY_START_RATIO + 1e-9
+    ) {
+      const clampedRatio = clamp(currentHeatRatio, 0, 1);
+      const cryoMult = Math.max(
+        CRYO_HOT_FIRE_RATE_FLOOR,
+        1 - (clampedRatio - CRYO_HOT_PENALTY_START_RATIO) * 10 * CRYO_HOT_PENALTY_PER_10_PCT,
+      );
+      fireRate *= cryoMult;
     }
     return fireRate;
   }
@@ -1133,7 +1456,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     };
   }
 
-  function decideMawboreAim(engageable: readonly TelemetryAsherSnapshot[]): BotAimDecision {
+  function decideMawboreAim(
+    engageable: readonly TelemetryAsherSnapshot[],
+    appliedCardIds: readonly string[],
+  ): BotAimDecision {
+    const hasTrenchBaffle = hasCard(appliedCardIds, 'survival-trench-baffle');
+    const meleeUrgentYThreshold = hasTrenchBaffle ? 680 : 640;
     const inRange: TelemetryAsherSnapshot[] = [];
     let closest = engageable[0]!;
     let closestDist = Math.hypot(closest.simX - TURRET_X, closest.simY - TURRET_Y);
@@ -1187,19 +1515,30 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       const dist = Math.hypot(a.simX - TURRET_X, a.simY - TURRET_Y);
       const baseAngle = Math.atan2(a.simY - TURRET_Y, a.simX - TURRET_X);
       let score = (860 - dist) * 0.4;
-      // [R41-A2] Intercept imminent #10 flare-skitter (+10 heat suicide) at simY >= 520 within effective range
-      // using the same +120px urgency lead as ashrain/boss-bench so urgency stays monotonic across simY = 640.
-      const urgentY = a.kind === 'flare-skitter' ? a.simY + 120 : a.simY;
-      if (urgentY >= 640) {
-        score += 1000 + (urgentY - 640) * 3;
+      // [R41-A2 / R48-A1] Intercept imminent #10 flare-skitter (+10 heat suicide) at simY >= 520 and near-wall
+      // scorch-wake elites (+12 breach heat) at simY >= 580 within effective range.
+      const isNearScorchWake = isScorchWakeEliteAsher(a) && a.simY >= 580;
+      const urgentY =
+        a.kind === 'flare-skitter'
+          ? a.simY + 120
+          : isNearScorchWake
+            ? a.simY + 60
+            : a.simY;
+      const isSpecialUrgent =
+        a.kind === 'flare-skitter' || isNearScorchWake || isKilnRamEnraged(a);
+      const urgentThreshold = isSpecialUrgent ? 640 : meleeUrgentYThreshold;
+      if (urgentY >= urgentThreshold) {
+        score += 1000 + (urgentY - urgentThreshold) * 3;
       }
       if (dist <= 300) {
         score += 320 + (300 - dist) * 0.8;
       }
-      if (a.kind === 'ember-spitter' || a.isBoss) {
+      if (a.kind === 'ember-spitter') {
+        score += hasTrenchBaffle ? 340 : 120;
+      } else if (a.isBoss) {
         score += 120;
       } else if (a.kind === 'scorch-hexer') {
-        score += 160;
+        score += hasTrenchBaffle ? 380 : 160;
       } else if (a.kind === 'flare-skitter') {
         score += 180;
       } else if (a.kind === 'ash-warder') {
@@ -1210,6 +1549,19 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         score += 140;
       } else if (isKilnRamEnraged(a)) {
         score += 160;
+      }
+      if (isNearScorchWake) {
+        score += 200;
+      }
+      if (
+        hasTrenchBaffle &&
+        !a.isBoss &&
+        a.kind !== 'ember-spitter' &&
+        a.kind !== 'scorch-hexer' &&
+        !isSpecialUrgent &&
+        a.simY < 680
+      ) {
+        score *= 0.78;
       }
       for (let j = 0; j < inRange.length; j += 1) {
         if (i === j) continue;
@@ -1260,6 +1612,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     const weights: number[] = [];
     const isUrgentSkitterFlags: boolean[] = [];
 
+    const hasTrenchBaffle = hasCard(appliedCardIds, 'survival-trench-baffle');
     for (let i = 0; i < engageable.length; i += 1) {
       const a = engageable[i]!;
       const px = clamp(a.simX, ROAD_LEFT, ROAD_RIGHT);
@@ -1271,20 +1624,23 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       predX.push(px);
       predY.push(py);
 
-      // [R41-A2] Imminent #10 flare-skitter (simY >= 520, 88.5 px/s, +10 heat suicide) gets strong urgency
-      // and requires direct-center targeting so mortar heat spread never misses by splitting midpoint behind Boss.
+      // [R41-A2 / R48-A1 / R49-3] Imminent #10 flare-skitter (simY >= 520, +10 heat suicide) and near-wall scorch-wake
+      // elites (simY >= 580, +12 breach heat) get strong intercept priority; #52 trench-baffle boosts ranged casters and raises melee threshold to 680.
       const isUrgentSkitter = a.kind === 'flare-skitter' && a.simY >= 520;
+      const isNearScorchWake = isScorchWakeEliteAsher(a) && a.simY >= 580;
       isUrgentSkitterFlags.push(isUrgentSkitter);
       let w = 1.0;
       if (isUrgentSkitter) {
         w += 4.5 + Math.max(0, py + 120 - 620) / 100;
-      } else if (a.simY >= 620 || py >= 660) {
+      } else if (isNearScorchWake) {
+        w += 2.5 + Math.max(0, py + 60 - 620) / 100;
+      } else if (hasTrenchBaffle ? a.simY >= 680 || py >= 690 : a.simY >= 620 || py >= 660) {
         w += 2.5 + Math.max(0, py - 620) / 100;
       }
       if (a.kind === 'ember-spitter') {
-        w += 1.2;
+        w += hasTrenchBaffle ? 2.8 : 1.2;
       } else if (a.kind === 'scorch-hexer') {
-        w += 1.5;
+        w += hasTrenchBaffle ? 3.3 : 1.5;
       } else if (a.kind === 'ash-warder') {
         w += 1.4;
       } else if (a.kind === 'flare-skitter') {
@@ -1300,8 +1656,24 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       } else if (a.kind === 'cinder-dart') {
         w += 0.35;
       }
+      if (isNearScorchWake) {
+        w += 1.6;
+      }
       if (a.isBoss) {
         w += 1.5;
+      }
+      if (
+        hasTrenchBaffle &&
+        !a.isBoss &&
+        a.kind !== 'ember-spitter' &&
+        a.kind !== 'scorch-hexer' &&
+        !isUrgentSkitter &&
+        !isNearScorchWake &&
+        !isKilnRamEnraged(a) &&
+        a.simY < 680 &&
+        py < 690
+      ) {
+        w *= 0.75;
       }
       weights.push(w);
     }
@@ -1379,9 +1751,21 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     return clampAimResult(bestX, bestY, true, false);
   }
 
-  function decideTidereelAim(engageable: readonly TelemetryAsherSnapshot[]): BotAimDecision {
+  function decideTidereelAim(
+    engageable: readonly TelemetryAsherSnapshot[],
+    appliedCardIds: readonly string[],
+    inRedline = false,
+  ): BotAimDecision {
     const CORRIDOR_HALF_WIDTH = 28;
     const MAX_APEX_DIST = 880;
+    // [R49-3] Dynamic effective pierce cap: base 4 - #33 (-1) + #22 in Redline (+1), clamped >= 1
+    const hasTerminalExecution = hasCard(appliedCardIds, 'ballistics-terminal-execution');
+    const hasRedlineGov = hasCard(appliedCardIds, 'chassis-redline-governor');
+    const hasTrenchBaffle = hasCard(appliedCardIds, 'survival-trench-baffle');
+    const maxHitsPerRay = Math.max(
+      1,
+      4 - (hasTerminalExecution ? 1 : 0) + (hasRedlineGov && inRedline ? 1 : 0),
+    );
     let bestScore = Number.NEGATIVE_INFINITY;
     let bestDx = 0;
     let bestDy = -1;
@@ -1417,26 +1801,33 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
 
       let score = 0;
       let maxAlong = 0;
-      const maxHits = Math.min(4, aligned.length);
+      const maxHits = Math.min(maxHitsPerRay, aligned.length);
       for (let k = 0; k < maxHits; k += 1) {
         const item = aligned[k]!;
         const b = item.asher;
         let w = 1.0;
-        // [R41-A2 / R42-2] Give flank #10 flare-skitter at simY >= 520 (+120px lead) and enraged #12 kiln-ram
-        // at simY >= 560 (+80px lead) urgent intercept weights, beating non-telegraph Boss (+1.8) while respecting >= 640 emergencies.
-        const urgentY =
+        // [R41-A2 / R42-2 / R48-A1 / R49-3] Give flank #10 flare-skitter at simY >= 520 (+120px lead), enraged #12 kiln-ram
+        // at simY >= 560 (+80px lead), and near-wall scorch-wake elites at simY >= 580 (+60px/+100px lead) urgent intercept weights.
+        const isNearScorchWake = isScorchWakeEliteAsher(b) && b.simY >= 580;
+        const isSpecialUrgent =
+          b.kind === 'flare-skitter' || isKilnRamEnraged(b) || isNearScorchWake;
+        const baseUrgentY =
           b.kind === 'flare-skitter'
             ? b.simY + 120
             : isKilnRamEnraged(b)
               ? b.simY + 80
               : b.simY;
-        if (urgentY >= 640) {
-          w += 4.0 + (urgentY - 640) / 50;
+        const urgentY = isNearScorchWake
+          ? Math.max(baseUrgentY, b.simY + (isKilnRamEnraged(b) ? 100 : 60))
+          : baseUrgentY;
+        const urgentThreshold = hasTrenchBaffle && !isSpecialUrgent ? 680 : 640;
+        if (urgentY >= urgentThreshold) {
+          w += 4.0 + (urgentY - urgentThreshold) / 50;
         }
         if (b.kind === 'ember-spitter') {
-          w += 1.4;
+          w += hasTrenchBaffle ? 3.4 : 1.4;
         } else if (b.kind === 'scorch-hexer') {
-          w += 1.8;
+          w += hasTrenchBaffle ? 3.8 : 1.8;
         } else if (b.kind === 'flare-skitter') {
           w += 1.6;
         } else if (b.kind === 'ash-warder') {
@@ -1448,11 +1839,31 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         } else if (b.kind === 'kiln-ram') {
           w += isKilnRamEnraged(b) ? 1.6 : 0.8;
         }
+        if (isNearScorchWake) {
+          w += 1.4;
+        }
         if (b.isBoss) {
           w += 1.8;
         }
         if (b.kind === 'slag-carapace' || b.kind === 'fissure-husk') {
           w += 0.6;
+        }
+        if (
+          hasTrenchBaffle &&
+          !b.isBoss &&
+          b.kind !== 'ember-spitter' &&
+          b.kind !== 'scorch-hexer' &&
+          !isSpecialUrgent &&
+          b.simY < 680
+        ) {
+          w *= 0.78;
+        }
+        // [R49-3] #33 terminal-execution: guaranteed 135% crit + kill-refund bonus at terminal hit index (maxHitsPerRay - 1)
+        if (hasTerminalExecution && k === maxHitsPerRay - 1) {
+          w *= 1.55;
+          if (!b.isBoss && b.hp + b.shield <= 140) {
+            w += aligned.length > maxHitsPerRay ? 1.2 : 0.4;
+          }
         }
         score += w;
         if (item.along > maxAlong) {
@@ -1494,11 +1905,21 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     turretId: string,
     engageable: readonly TelemetryAsherSnapshot[],
     appliedCardIds: readonly string[],
+    inRedline = false,
   ): BotAimDecision {
     const isLance = turretId === 'ashlance';
     const hasTrifurcate = hasCard(appliedCardIds, 'ballistics-trifurcate-prism');
-    // [R30-4] Match live src/data/turrets.ts pierce (ridgebreaker=6, ashlance=6 total hits) and trifurcate (-1 pierce -> 5, 3-ray 23-deg fan)
-    const maxHitsPerRay = Math.max(1, 6 - (hasTrifurcate ? 1 : 0));
+    const hasTerminalExecution = hasCard(appliedCardIds, 'ballistics-terminal-execution');
+    const hasRedlineGov = hasCard(appliedCardIds, 'chassis-redline-governor');
+    const hasTrenchBaffle = hasCard(appliedCardIds, 'survival-trench-baffle');
+    // [R30-4 / R49-3] Dynamic effective pierce cap: base 6 (ridgebreaker/ashlance) - #01 (-1) - #33 (-1) + #22 in Redline (+1)
+    const maxHitsPerRay = Math.max(
+      1,
+      6 -
+        (hasTrifurcate ? 1 : 0) -
+        (hasTerminalExecution ? 1 : 0) +
+        (hasRedlineGov && inRedline ? 1 : 0),
+    );
     const fanHalfAngleRad = (11.5 * Math.PI) / 180;
     const fanCos = Math.cos(fanHalfAngleRad);
     const fanSin = Math.sin(fanHalfAngleRad);
@@ -1527,21 +1948,28 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         const b = aligned[k]!.asher;
         const rampMult = isLance ? 1 + 0.21 * k : 1;
         let w = 1.0 * rampMult;
-        // [R41-A2 / R42-2] Give flank #10 flare-skitter at simY >= 520 (+120px lead) and enraged #12 kiln-ram
-        // at simY >= 560 (+80px lead) urgent intercept weights, beating non-telegraph Boss (+2.6/+2.4) while preserving interrupt telegraphs.
-        const urgentY =
+        // [R41-A2 / R42-2 / R48-A1 / R49-3] Give flank #10 flare-skitter at simY >= 520 (+120px lead), enraged #12 kiln-ram
+        // at simY >= 560 (+80px lead), and near-wall scorch-wake elites at simY >= 580 (+60px/+100px lead) urgent intercept weights.
+        const isNearScorchWake = isScorchWakeEliteAsher(b) && b.simY >= 580;
+        const isSpecialUrgent =
+          b.kind === 'flare-skitter' || isKilnRamEnraged(b) || isNearScorchWake;
+        const baseUrgentY =
           b.kind === 'flare-skitter'
             ? b.simY + 120
             : isKilnRamEnraged(b)
               ? b.simY + 80
               : b.simY;
-        if (urgentY >= 640) {
-          w += 8.0 + (urgentY - 640) / 40;
+        const urgentY = isNearScorchWake
+          ? Math.max(baseUrgentY, b.simY + (isKilnRamEnraged(b) ? 100 : 60))
+          : baseUrgentY;
+        const urgentThreshold = hasTrenchBaffle && !isSpecialUrgent ? 680 : 640;
+        if (urgentY >= urgentThreshold) {
+          w += 8.0 + (urgentY - urgentThreshold) / 40;
         }
         if (b.kind === 'ember-spitter') {
-          w += 2.4;
+          w += hasTrenchBaffle ? 4.6 : 2.4;
         } else if (b.kind === 'scorch-hexer') {
-          w += 2.8;
+          w += hasTrenchBaffle ? 5.0 : 2.8;
         } else if (b.kind === 'ash-warder') {
           w += 2.4;
         } else if (b.kind === 'flare-skitter') {
@@ -1553,11 +1981,32 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         } else if (b.kind === 'kiln-ram') {
           w += isKilnRamEnraged(b) ? 2.2 : 1.0;
         }
+        if (isNearScorchWake) {
+          w += 2.0;
+        }
         if (b.isBoss) {
           w += isLance ? (k >= 1 ? 4.2 : 2.4) : 2.6;
         }
         if (b.kind === 'slag-carapace') {
           w += 0.8;
+        }
+        if (
+          hasTrenchBaffle &&
+          !b.isBoss &&
+          b.kind !== 'ember-spitter' &&
+          b.kind !== 'scorch-hexer' &&
+          !isSpecialUrgent &&
+          b.simY < 680
+        ) {
+          w *= 0.78;
+        }
+        // [R49-3] #33 terminal-execution: guaranteed 135% crit + kill-refund bonus at terminal hit index (maxHitsPerRay - 1)
+        if (hasTerminalExecution && k === maxHitsPerRay - 1) {
+          w *= 1.55;
+          const killThresh = isLance ? 180 : 260;
+          if (!b.isBoss && b.hp + b.shield <= killThresh) {
+            w += aligned.length > maxHitsPerRay ? 1.4 : 0.45;
+          }
         }
         rayScore += w;
         // [R29-D1-3] Shielded slag-aegis (shieldBlocksPierce) intercepts linear piercing rays
@@ -1608,6 +2057,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     engageable: readonly TelemetryAsherSnapshot[],
     appliedCardIds: readonly string[],
   ): BotAimDecision {
+    const hasTrenchBaffle = hasCard(appliedCardIds, 'survival-trench-baffle');
+    const meleeEmergencyY = hasTrenchBaffle ? 680 : 640;
     // 1. Imminent defense-line threats always take top priority (incl. urgent #10 flare-skitter & enraged #12 kiln-ram)
     let emergency: TelemetryAsherSnapshot | null = null;
     let maxSimY = Number.NEGATIVE_INFINITY;
@@ -1617,32 +2068,38 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       if (a.simY > maxSimY) {
         maxSimY = a.simY;
       }
+      const isNearScorchWake = isScorchWakeEliteAsher(a) && a.simY >= 580;
       if (
         a.kind === 'scorch-hexer' ||
         a.kind === 'ash-warder' ||
+        (hasTrenchBaffle && a.kind === 'ember-spitter') ||
         (a.kind === 'flare-skitter' && a.simY >= 500) ||
         (isKilnRamEnraged(a) && a.simY >= 460) ||
-        (isExposedSlagAegis(a) && a.simY >= 520)
+        (isExposedSlagAegis(a) && a.simY >= 520) ||
+        isNearScorchWake
       ) {
         hasMidRangePrioritySpecial = true;
       }
       const isUrgentSkitter = a.kind === 'flare-skitter' && a.simY >= 520;
       const isUrgentRam = isKilnRamEnraged(a) && a.simY >= 540;
-      if (a.simY >= 640 || isUrgentSkitter || isUrgentRam) {
+      if (a.simY >= meleeEmergencyY || isUrgentSkitter || isUrgentRam || isNearScorchWake) {
+        const candScorchBonus = isNearScorchWake ? 60 : 0;
         const candUrgency =
-          a.kind === 'flare-skitter'
+          (a.kind === 'flare-skitter'
             ? a.simY + 120
             : isKilnRamEnraged(a)
               ? a.simY + 100
-              : a.simY;
+              : a.simY) + candScorchBonus;
+        const emScorchBonus =
+          emergency !== null && isScorchWakeEliteAsher(emergency) && emergency.simY >= 580 ? 60 : 0;
         const emUrgency =
           emergency === null
             ? Number.NEGATIVE_INFINITY
-            : emergency.kind === 'flare-skitter'
-              ? emergency.simY + 120
-              : isKilnRamEnraged(emergency)
-                ? emergency.simY + 100
-                : emergency.simY;
+            : (emergency.kind === 'flare-skitter'
+                ? emergency.simY + 120
+                : isKilnRamEnraged(emergency)
+                  ? emergency.simY + 100
+                  : emergency.simY) + emScorchBonus;
         if (
           emergency === null ||
           candUrgency > emUrgency ||
@@ -1697,12 +2154,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       }
     }
 
-    // 3. Otherwise prioritize high-threat specials, then #11 cinder-brood (break shield early before near-wall split), then nearest engageable
+    // 3. Otherwise prioritize ranged casters (under #52 trench-baffle), high-threat specials, then #11 cinder-brood, then nearest engageable
+    const rangedCasters: TelemetryAsherSnapshot[] = [];
     const highPrioritySpecials: TelemetryAsherSnapshot[] = [];
     const broodSpecials: TelemetryAsherSnapshot[] = [];
     for (let i = 0; i < engageable.length; i += 1) {
       const a = engageable[i]!;
-      if (
+      if (hasTrenchBaffle && (a.kind === 'scorch-hexer' || a.kind === 'ember-spitter')) {
+        rangedCasters.push(a);
+      } else if (
         a.kind === 'scorch-hexer' ||
         a.kind === 'ember-spitter' ||
         a.kind === 'ash-warder' ||
@@ -1716,11 +2176,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       }
     }
     const target =
-      highPrioritySpecials.length > 0
-        ? pickNearestTarget(highPrioritySpecials)
-        : broodSpecials.length > 0
-          ? pickNearestTarget(broodSpecials)
-          : pickNearestTarget(engageable);
+      rangedCasters.length > 0
+        ? pickNearestTarget(rangedCasters)
+        : highPrioritySpecials.length > 0
+          ? pickNearestTarget(highPrioritySpecials)
+          : broodSpecials.length > 0
+            ? pickNearestTarget(broodSpecials)
+            : pickNearestTarget(engageable);
     return clampAimResult(target.simX, target.simY, true, false);
   }
 
@@ -1729,6 +2191,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     turretId: string,
     ashers: readonly TelemetryAsherSnapshot[],
     appliedCardIds: readonly string[],
+    inRedline = false,
   ): BotAimDecision {
     if (!Array.isArray(ashers) || ashers.length === 0) {
       return clampAimResult(TURRET_X, 360, false, false);
@@ -1841,14 +2304,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
 
     switch (turretId) {
       case 'mawbore':
-        return decideMawboreAim(engageable);
+        return decideMawboreAim(engageable, appliedCardIds);
       case 'cinderlob':
         return decideCinderlobAim(engageable, appliedCardIds, rawAshencrownForm);
       case 'tidereel':
-        return decideTidereelAim(engageable);
+        return decideTidereelAim(engageable, appliedCardIds, Boolean(inRedline));
       case 'ridgebreaker':
       case 'ashlance':
-        return decidePiercingRayAim(turretId, engageable, appliedCardIds);
+        return decidePiercingRayAim(turretId, engageable, appliedCardIds, Boolean(inRedline));
       case 'ashrain':
       default:
         return decideAshrainAim(engageable, appliedCardIds);
@@ -1879,11 +2342,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     const ashencrownForm = detectActiveAshencrownForm(snapshot.ashers);
     let hasHeatFlareTelegraph = false;
     let hasHeavyHeatFlareTelegraph = false;
+    let heatFlareTelegraphTicksLeft: number | null = null;
     let hasActiveHeavyHeatFlareBoss = false;
     let hasBossInterruptTelegraph = false;
     let hasUrgentCloseSpecial = false;
-    let asherHeatThreat = 0;
+    let imminentHexerCount = 0;
+    let approachingHexerCount = 0;
+    let imminentAsherThreat = 0;
+    let approachingAsherThreat = 0;
     let maxAsherSimY = 0;
+    let maxNonBossSimY = 0;
     let hasEnemyInQuenchCone = false;
     const hasExplicitAim =
       typeof snapshot.aimX === 'number' &&
@@ -1902,6 +2370,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         }
         if (a.simY > maxAsherSimY) {
           maxAsherSimY = a.simY;
+        }
+        if (!a.isBoss && a.simY > maxNonBossSimY) {
+          maxNonBossSimY = a.simY;
         }
         // [R34-1B / R35-3] True directional +-12 deg cryo-cone check for #23 quench-discharge
         // (cardsExpansion.ts:1825-1870: engageable only, live a.radius, dist <= 255 + r, within aim cone)
@@ -1952,6 +2423,19 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         }
         if (a.telegraphKind === 'heat_flare') {
           hasHeatFlareTelegraph = true;
+          const maybeTeleTicks = (
+            a as TelemetryAsherSnapshot & { readonly telegraphTicksLeft?: unknown }
+          ).telegraphTicksLeft;
+          if (
+            typeof maybeTeleTicks === 'number' &&
+            Number.isFinite(maybeTeleTicks) &&
+            maybeTeleTicks >= 0
+          ) {
+            const truncTele = Math.trunc(maybeTeleTicks);
+            if (heatFlareTelegraphTicksLeft === null || truncTele < heatFlareTelegraphTicksLeft) {
+              heatFlareTelegraphTicksLeft = truncTele;
+            }
+          }
           const isAshencrown =
             a.kind === 'tidebringer-ashencrown' ||
             (typeof a.name === 'string' && a.name.indexOf('终烬') >= 0);
@@ -1969,12 +2453,38 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         ) {
           hasBossInterruptTelegraph = true;
         }
-        // [R31-1 / R41-A2 / R46-4] Account for non-telegraphed heat-on-hit ashers (#8 scorch-hexer +9 at stopY=415,
-        // #10 flare-skitter +10 at simY>=480 giving ~0.9s extra cooling runway at 88.5 px/s under #02+#22) so tactical-v2 never gets surprise-overheated.
-        if (a.kind === 'scorch-hexer' && a.simY >= 340) {
-          asherHeatThreat += 9 / maxHeatSafe;
-        } else if (a.kind === 'flare-skitter' && a.simY >= 480) {
-          asherHeatThreat += 10 / maxHeatSafe;
+        // [R31-1 / R41-A2 / R46-4 / R47-B3] Account for non-telegraphed heat-on-hit ashers:
+        // #8 scorch-hexer (+9 at stopY=415) only when near stop/cast range (simY>=400, capped to 2 simultaneous casts
+        // with parked casting hexers at simY>=412 prioritized regardless of snapshot array order), and #10 flare-skitter
+        // (+10 on breach) only at near-wall collision risk (simY>=600 normal / >=560 surge elite; imminent >=640 / >=600).
+        if (a.kind === 'scorch-hexer' && a.simY >= 400) {
+          if (a.simY >= 412) {
+            imminentHexerCount += 1;
+          } else {
+            approachingHexerCount += 1;
+          }
+        } else if (a.kind === 'flare-skitter') {
+          const isSurgeSkitter = isSurgeEliteAsher(a);
+          const skitterReserveY = isSurgeSkitter ? 560 : 600;
+          const skitterImminentY = isSurgeSkitter ? 600 : 640;
+          if (a.simY >= skitterImminentY) {
+            imminentAsherThreat += 10 / maxHeatSafe;
+          } else if (a.simY >= skitterReserveY) {
+            approachingAsherThreat += 10 / maxHeatSafe;
+          }
+        }
+        // [R48-A1] Commit E5 scorch-wake elite (+12 breach heat, 1.08x speed; kiln-ram 2.2x enraged at <=50% HP):
+        // reserve heat when approaching (simY >= 640) and treat as imminent at simY >= 700 (or >= 660 when enraged / hp <= 60%).
+        if (isScorchWakeEliteAsher(a)) {
+          const isFastOrNearEnrage =
+            isKilnRamEnraged(a) ||
+            (a.kind === 'kiln-ram' && a.maxHp > 0 && a.hp / a.maxHp <= 0.6 + 1e-9);
+          const scorchWakeImminentY = isFastOrNearEnrage ? 660 : 700;
+          if (a.simY >= scorchWakeImminentY) {
+            imminentAsherThreat += 12 / maxHeatSafe;
+          } else if (a.simY >= 640) {
+            approachingAsherThreat += 12 / maxHeatSafe;
+          }
         }
         if (
           (a.kind === 'flare-skitter' && a.simY >= 520) ||
@@ -1983,6 +2493,48 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           hasUrgentCloseSpecial = true;
         }
       }
+    }
+    const cappedImminentHexers = Math.min(2, imminentHexerCount);
+    const cappedApproachingHexers = Math.min(2 - cappedImminentHexers, approachingHexerCount);
+    imminentAsherThreat += (cappedImminentHexers * 9) / maxHeatSafe;
+    approachingAsherThreat += (cappedApproachingHexers * 9) / maxHeatSafe;
+
+    // [R47-B4] Unconditionally reset transient shift/RMB dwell & pending-ack state across tide transitions
+    // and backward tick resets (for ALL loadouts, including cardless) so prior-tide state never bleeds into Tide N+1.
+    const isTideTransition =
+      currentTide !== null &&
+      controller.lastObservedTide !== null &&
+      currentTide !== controller.lastObservedTide;
+    const isBackwardTickReset =
+      controller.lastSeenTick >= 0 && tick < controller.lastSeenTick;
+    if (isTideTransition || isBackwardTickReset) {
+      controller.lastShiftAction = 'none';
+      controller.lastThrottleHoldFire = false;
+      controller.holdFireStartTick = -1000;
+      controller.holdFireStartHeatRatio = -1;
+      controller.holdFireStartMaxAsherSimY = -1;
+      controller.pendingTargetTier = null;
+      controller.lastThrottleTick = -1000;
+      controller.lastHoldFire = false;
+      controller.heatFlareStartTick = -1000;
+      controller.lastShotsFired =
+        isTideTransition &&
+        typeof turret.shotsFired === 'number' &&
+        Number.isFinite(turret.shotsFired) &&
+        turret.shotsFired >= 0
+          ? Math.trunc(turret.shotsFired)
+          : -1;
+      if (isBackwardTickReset) {
+        controller.detectedShotCount = 0;
+      }
+    }
+    if (currentTide !== null) {
+      controller.lastObservedTide = currentTide;
+    }
+    if (turret.overheated || !hasHeatFlareTelegraph) {
+      controller.heatFlareStartTick = -1000;
+    } else if (controller.heatFlareStartTick < 0) {
+      controller.heatFlareStartTick = tick;
     }
 
     const prevHeatRatio = controller.lastHeatRatio;
@@ -2039,7 +2591,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         tick > controller.aegisEmpoweredEndTick
       ) {
         controller.aegisEmpoweredShotsLeft = 0;
-        controller.aegisForgedShots = 0;
+        controller.aegisForgedShots %= 2;
       }
     } else {
       controller.aegisForgedShots = 0;
@@ -2089,9 +2641,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         ? QUENCH_COOL_FR_MULT
         : (TIER_RATE_MULT[tier] ?? 1.0);
 
-    // [R31-2 / R33-6 / R39-1 / R41-1] Mirror src/sim/cardsExpansion.ts:2598-2607 #21 chassis-gearshift-surge timers
+    // [R31-2 / R33-6 / R39-1 / R41-1 / R47-B5] Mirror src/sim/cardsExpansion.ts:2598-2607 & 3227-3236 #21 chassis-gearshift-surge timers
     // (156t cooldown, 48t surge window, 132t sameTierFiringTicks stale-tier tax with 30t hold-release decay)
-    // WITHOUT gating on snapshot.hasEngageable so auto-fire during Boss entry never underestimates 1.30x stale tax,
+    // gated on snapshot.hasEngageable && !holdFire && !overheated (matching AshtideScene.computeHoldFire() & engine.ts),
     // and ignoring cross-tide automatic tier resets (!isCrossTideGearshift) so Tide N->N+1 never starts a phantom cooldown.
     if (hasGearshiftSurge) {
       const isCrossTideGearshift =
@@ -2149,12 +2701,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           controller.gearshiftSurgeOriginTier = -1;
           controller.gearshiftSurgeStartedDownshift = false;
         }
-        // Frozen hitstop frames have tickDelta === 0 (advance 0), while hitstop-trigger frames executed
-        // stepSim and advanced sim.tick (+1) + em.sameTierFiringTicks (+1), so counting tickDelta > 0
-        // accurately tracks trigger ticks; clamp tide-transition gap to <= 1 and ignore prior-tide holdFire.
+        // [R47-B5] Mirror src/game/AshtideScene.ts computeHoldFire() & src/sim/cardsExpansion.ts:3227-3236:
+        // empty-road / Boss-entry ticks (hasEngageable=false) set wantsFire=false so sameTierFiringTicks decays
+        // after 30t instead of accumulating phantom 1.30x stale-tier tax; frozen hitstop frames have tickDelta===0.
         const gsTickDelta = isNewGearshiftTide ? Math.min(tickDelta, 1) : tickDelta;
         const gsHoldFire = !isNewGearshiftTide && prevHoldFire;
-        if (!gsHoldFire) {
+        const gsActivelyFiring = snapshot.hasEngageable && !gsHoldFire && !turret.overheated;
+        if (gsActivelyFiring) {
           controller.gearshiftHoldReleaseTicks = 0;
           controller.gearshiftSameTierFireTicks += gsTickDelta;
         } else {
@@ -2215,6 +2768,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       appliedCardIds,
       snapshot.hp,
       snapshot.maxHp,
+      prevHeatRatio >= 0 ? prevHeatRatio : heatRatio,
     );
     // [R37-2] Mid-reload upshifts (e.g. T0->T1->T2) shorten remaining fireCooldown to the highest
     // tier visited during that cooldown; using max(lastShotTier, cooldownHighTier, currentTier)
@@ -2233,26 +2787,66 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         ? tick - controller.lastShotTick
         : prevReloadForDetect;
     const heatDelta = prevHeatRatio >= 0 ? heatRatio - prevHeatRatio : 0;
-    // [R29-D1-2 / R31-1 / R37-1] Combine Boss heat_flare (+8 Ashencrown P1 -> 0.10, +16 Ironspine/Breachfang -> 0.18),
+    // [R29-D1-2 / R31-1 / R37-1 / R49-1 / R49-5] Combine Boss heat_flare (+8 Ashencrown P1 -> 0.10, +16 Ironspine/Breachfang -> 0.18),
     // pre-telegraph cooling-deficit reserve when Ironspine/Breachfang P2 is alive under reduced cooling (e.g. kill-vent 0.66x
-    // cools only ~12 < 16 during the 54t telegraph), and active #8 scorch-hexer (+9) / flare-skitter (+10) reserve.
+    // cools only ~12 < 16 during the 54t telegraph), #22 Redline passive-cool lock (neutralizes tuning-cooling-fins inside Redline),
+    // #26 cryo passive cool mult (0.90x), and active #8 scorch-hexer (+9) / flare-skitter (+10) reserve.
+    const hasRedlineGov = hasCard(appliedCardIds, 'chassis-redline-governor');
+    const hasCryoInversion = hasCard(appliedCardIds, 'chassis-cryo-inversion-core');
+    const inRedlineGovCoolLock =
+      hasRedlineGov &&
+      !turret.overheated &&
+      (turret.inRedlineZone || (heatRatio >= 0.7 - 1e-9 && heatRatio < 0.9 - 1e-9));
+    const tuningCoolMult = inRedlineGovCoolLock
+      ? 1
+      : 1 + COOLING_FINS_COOL_BONUS * countCard(appliedCardIds, 'tuning-cooling-fins');
     const effCoolPerSec =
       (BASE_COOL_RATE[turretId] ?? 20.2) *
-      (1 + COOLING_FINS_COOL_BONUS * countCard(appliedCardIds, 'tuning-cooling-fins')) *
+      tuningCoolMult *
       (hasCard(appliedCardIds, 'chassis-kill-vent') ? KILL_VENT_COOL_MULT : 1) *
-      (hasCard(appliedCardIds, 'chassis-cold-bore-chamber') ? COLD_BORE_PASSIVE_COOL_MULT : 1);
+      (hasCard(appliedCardIds, 'chassis-cold-bore-chamber') ? COLD_BORE_PASSIVE_COOL_MULT : 1) *
+      (hasCryoInversion ? CRYO_PASSIVE_COOL_MULT : 1);
     const preFlareDeficit =
       hasActiveHeavyHeatFlareBoss && !hasHeatFlareTelegraph
         ? Math.max(0, 16 - effCoolPerSec * (52 / 60)) / maxHeatSafe
         : 0;
     const preFlareReserve = preFlareDeficit > 0 ? preFlareDeficit + 0.01 : 0;
+    const overheatLimit = hasRedlineGov ? 0.9 : 1.0;
     const bossFlareMargin = hasHeatFlareTelegraph
       ? hasHeavyHeatFlareTelegraph
         ? 0.18
         : 0.1
       : preFlareReserve;
+    const asherHeatThreat = imminentAsherThreat + approachingAsherThreat;
+    const imminentAsherMargin =
+      imminentAsherThreat > 0 ? Math.min(0.3, imminentAsherThreat + 0.025) : 0;
     const asherHeatMargin = asherHeatThreat > 0 ? Math.min(0.3, asherHeatThreat + 0.025) : 0;
-    const flareMargin = Math.min(0.42, bossFlareMargin + asherHeatMargin);
+    const imminentFlareMargin = Math.min(0.42, bossFlareMargin + imminentAsherMargin);
+    const rawFlareMargin = Math.min(0.42, bossFlareMargin + asherHeatMargin);
+    // [R47-B3] Under #22 redline-governor, cap non-imminent approaching #8/#10 margins so Tier-1 safeCeiling
+    // never crashes below ~0.68 into sub-Redline 0.74x DPS collapse while keeping all imminent burst margins intact.
+    const baseCeilingNoFlareT1 = hasRedlineGov
+      ? computeSafeCeiling(
+          turretId,
+          1,
+          turret.maxHeat,
+          appliedCardIds,
+          snapshot.hp,
+          snapshot.maxHp,
+          false,
+          ashencrownForm,
+          0,
+          heatRatio,
+          activeGearshiftMult,
+        )
+      : 0.89;
+    const nonImminentRedlineCap = hasRedlineGov
+      ? Math.max(0, baseCeilingNoFlareT1 - 0.68)
+      : rawFlareMargin;
+    const flareMargin = Math.min(
+      rawFlareMargin,
+      Math.max(imminentFlareMargin, nonImminentRedlineCap),
+    );
 
     // Record a real barrel shot without false triggers from heat_flare, scorch-hexer/flare-skitter
     // external heat, holdFire pauses, or mid-cooldown upshift surcharges.
@@ -2278,79 +2872,146 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       detectMinGearshiftMult,
       false,
     );
-    const minBarrelDelta = Math.max(0.001, nextShotMinForDetect * 0.68 - 0.006);
-    const maxBarrelDelta = nextShotCurrentForDetect * 1.25 + 0.008;
-    // [R40-3] heat_flare only adds external turret heat (+8/+16) on the exact trigger tick when the
+    // [R40-3 / R49-11] heat_flare only adds external turret heat (+8/+16) on the exact trigger tick when the
     // telegraph ends (src/sim/tidebringer.ts:996-1020); keep barrel-shot detection active during the 54t windup.
+    // Prefer exact turret.shotsFired delta when exposed, else use tickDelta-compensated heat-gain heuristic.
     const heatFlareTriggeredThisTick = prevHadHeatFlare && !hasHeatFlareTelegraph;
-    const detectedBarrelShot =
-      prevHeatRatio >= 0 &&
-      !prevHoldFire &&
-      !heatFlareTriggeredThisTick &&
-      ((currentTier <= prevObservedTier &&
-        heatDelta >= minBarrelDelta &&
-        heatDelta <= maxBarrelDelta &&
-        ticksSincePrevShot >= Math.floor(prevReloadForDetect * 0.75)) ||
-        (currentTier > prevObservedTier &&
-          ticksSincePrevShot >= Math.floor(prevReloadForDetect * 0.85) &&
-          nextShotMinForDetect > 0.014 &&
-          heatDelta >= Math.max(0.001, nextShotMinForDetect * 0.72 - 0.004) &&
-          heatDelta <= nextShotCurrentForDetect * 1.6 + 0.05));
+    const rawShotsFired =
+      typeof turret.shotsFired === 'number' &&
+      Number.isFinite(turret.shotsFired) &&
+      turret.shotsFired >= 0
+        ? Math.trunc(turret.shotsFired)
+        : -1;
+    let detectedShotsCount = 0;
+    if (rawShotsFired >= 0) {
+      if (controller.lastShotsFired >= 0 && rawShotsFired >= controller.lastShotsFired) {
+        detectedShotsCount = rawShotsFired - controller.lastShotsFired;
+      }
+      controller.lastShotsFired = rawShotsFired;
+    } else {
+      controller.lastShotsFired = -1;
+      const lawCoolMultForDetect = ashencrownForm === 1 ? 0.82 : 1;
+      const coolPerTickForDetect = (effCoolPerSec * lawCoolMultForDetect) / (60 * maxHeatSafe);
+      const canCompensateMultiTickCool =
+        tickDelta > 1 && tickDelta <= 3 && heatRatio > 1e-6 && Math.abs(heatDelta) > 1e-6;
+      const extraCoolRatio = canCompensateMultiTickCool
+        ? coolPerTickForDetect * (tickDelta - 1)
+        : 0;
+      const adjustedHeatDelta = heatDelta + extraCoolRatio;
+      const maxPossibleShots =
+        tickDelta > 1
+          ? Math.max(1, 1 + Math.floor((tickDelta - 1) / Math.max(1, prevReloadForDetect)))
+          : 1;
+      const nextShotPrevTierForDetect =
+        currentTier < prevObservedTier
+          ? computeNextShotHeatRatio(
+              turretId,
+              prevObservedTier,
+              turret.maxHeat,
+              appliedCardIds,
+              snapshot.hp,
+              snapshot.maxHp,
+              ashencrownForm,
+              prevHeatRatio >= 0 ? prevHeatRatio : heatRatio,
+              activeGearshiftMult,
+            )
+          : nextShotCurrentForDetect;
+      const upperShotForDetect = Math.max(nextShotCurrentForDetect, nextShotPrevTierForDetect);
+      const minBarrelDelta = Math.max(0.001, nextShotMinForDetect * 0.68 - 0.006);
+      const maxBarrelDelta = upperShotForDetect * 1.25 * maxPossibleShots + 0.008;
+      const reloadGateNormal = Math.max(
+        1,
+        Math.floor(prevReloadForDetect * 0.75) - (tickDelta > 1 ? tickDelta - 1 : 0),
+      );
+      const reloadGateUpshift = Math.max(
+        1,
+        Math.floor(prevReloadForDetect * 0.85) - (tickDelta > 1 ? tickDelta - 1 : 0),
+      );
+      const heuristicDetected =
+        prevHeatRatio >= 0 &&
+        !prevHoldFire &&
+        !heatFlareTriggeredThisTick &&
+        ((currentTier <= prevObservedTier &&
+          adjustedHeatDelta >= minBarrelDelta &&
+          adjustedHeatDelta <= maxBarrelDelta &&
+          ticksSincePrevShot >= reloadGateNormal) ||
+          (currentTier > prevObservedTier &&
+            ticksSincePrevShot >= reloadGateUpshift &&
+            nextShotMinForDetect > 0.014 &&
+            adjustedHeatDelta >= Math.max(0.001, nextShotMinForDetect * 0.72 - 0.004) &&
+            adjustedHeatDelta <= upperShotForDetect * 1.6 * maxPossibleShots + 0.05));
+      if (heuristicDetected) {
+        if (tickDelta > 1 && upperShotForDetect > 1e-6) {
+          const grossGain = heatDelta + coolPerTickForDetect * tickDelta;
+          const expectedPerShot = Math.max(nextShotMinForDetect, nextShotCurrentForDetect);
+          detectedShotsCount = Math.min(
+            maxPossibleShots,
+            Math.max(1, Math.round(grossGain / expectedPerShot)),
+          );
+        } else {
+          detectedShotsCount = 1;
+        }
+      }
+    }
+    const detectedBarrelShot = detectedShotsCount > 0;
     if (detectedBarrelShot) {
+      controller.detectedShotCount += detectedShotsCount;
       controller.lastShotTick = tick;
       controller.lastShotTier = currentTier;
       controller.cooldownHighTier = currentTier;
-      if (
-        hasGearshiftSurge &&
-        controller.gearshiftSurgeShotsUsed < 4 &&
-        (tick <= controller.gearshiftSurgeEndTick ||
-          (controller.gearshiftSurgeShotsUsed === 0 &&
-            tick <= controller.gearshiftSurgeEndTick + 132))
-      ) {
-        controller.gearshiftSurgeShotsUsed += 1;
+      for (let shotIdx = 0; shotIdx < detectedShotsCount; shotIdx += 1) {
         if (
-          controller.gearshiftSurgeShotsUsed >= 2 ||
-          !controller.gearshiftSurgeStartedDownshift ||
-          tick - controller.gearshiftSurgeStartTick >= 18
+          hasGearshiftSurge &&
+          controller.gearshiftSurgeShotsUsed < 4 &&
+          (tick <= controller.gearshiftSurgeEndTick ||
+            (controller.gearshiftSurgeShotsUsed === 0 &&
+              tick <= controller.gearshiftSurgeEndTick + 132))
         ) {
-          controller.gearshiftSurgeOriginTier = -1;
-          controller.gearshiftSurgeStartedDownshift = false;
-        }
-      }
-      if (hasAegisDischarge) {
-        if (currentTier === 0) {
-          if (controller.aegisForgedInTide < 36 && tick >= controller.aegisForgeCooldownUntilTick) {
-            controller.aegisForgedShots += 1;
-            if (controller.aegisForgedShots >= 2 && controller.aegisForgedShots % 2 === 0) {
-              const refill = Math.min(4, 36 - controller.aegisForgedInTide);
-              const nextBudget = Math.min(48, controller.aegisBarrierBudget + refill);
-              const realized = Math.max(0, nextBudget - controller.aegisBarrierBudget);
-              controller.aegisBarrierBudget = nextBudget;
-              controller.aegisForgedInTide += realized;
-              controller.aegisForgeCooldownUntilTick = tick + 27;
-            }
-          }
-        } else if (currentTier >= 2) {
-          if (tick <= controller.aegisEmpoweredEndTick && controller.aegisEmpoweredShotsLeft > 0) {
-            controller.aegisEmpoweredShotsLeft -= 1;
-            if (controller.aegisEmpoweredShotsLeft === 0) {
-              controller.aegisForgedShots = 0;
-            }
-          } else if (
-            controller.aegisBarrierBudget >= AEGIS_SHIELD_COST &&
-            tick >= controller.aegisDischargeCooldownUntilTick
+          controller.gearshiftSurgeShotsUsed += 1;
+          if (
+            controller.gearshiftSurgeShotsUsed >= 2 ||
+            !controller.gearshiftSurgeStartedDownshift ||
+            tick - controller.gearshiftSurgeStartTick >= 18
           ) {
-            controller.aegisBarrierBudget = Math.max(
-              0,
-              controller.aegisBarrierBudget - AEGIS_SHIELD_COST,
-            );
-            controller.aegisDischargeCooldownUntilTick = tick + 18;
-            // [R41-A4] stepExpansionTickTimers decrements aegisEmpoweredRemainingTicks BEFORE stepTurret fires,
-            // so Shot 1 at tick T empowers T+1..T+23 and expires on tick T+24.
-            controller.aegisEmpoweredEndTick = tick + 23;
-            controller.aegisEmpoweredShotsLeft = 3;
-          } else {
-            controller.aegisForgedShots = 0;
+            controller.gearshiftSurgeOriginTier = -1;
+            controller.gearshiftSurgeStartedDownshift = false;
+          }
+        }
+        if (hasAegisDischarge) {
+          if (currentTier === 0) {
+            if (controller.aegisForgedInTide < 36 && tick >= controller.aegisForgeCooldownUntilTick) {
+              controller.aegisForgedShots += 1;
+              if (controller.aegisForgedShots >= 2 && controller.aegisForgedShots % 2 === 0) {
+                const refill = Math.min(4, 36 - controller.aegisForgedInTide);
+                const nextBudget = Math.min(48, controller.aegisBarrierBudget + refill);
+                const realized = Math.max(0, nextBudget - controller.aegisBarrierBudget);
+                controller.aegisBarrierBudget = nextBudget;
+                controller.aegisForgedInTide += realized;
+                controller.aegisForgeCooldownUntilTick = tick + 27;
+              }
+            }
+          } else if (currentTier >= 2) {
+            if (tick <= controller.aegisEmpoweredEndTick && controller.aegisEmpoweredShotsLeft > 0) {
+              controller.aegisEmpoweredShotsLeft -= 1;
+              if (controller.aegisEmpoweredShotsLeft === 0) {
+                controller.aegisForgedShots %= 2;
+              }
+            } else if (
+              controller.aegisBarrierBudget >= AEGIS_SHIELD_COST &&
+              tick >= controller.aegisDischargeCooldownUntilTick
+            ) {
+              controller.aegisBarrierBudget = Math.max(
+                0,
+                controller.aegisBarrierBudget - AEGIS_SHIELD_COST,
+              );
+              controller.aegisDischargeCooldownUntilTick = tick + 18;
+              // [R41-A4] stepExpansionTickTimers decrements aegisEmpoweredRemainingTicks BEFORE stepTurret fires,
+              // so Shot 1 at tick T empowers T+1..T+23 and expires on tick T+24.
+              controller.aegisEmpoweredEndTick = tick + 23;
+              controller.aegisEmpoweredShotsLeft = 3;
+            } else {
+              controller.aegisForgedShots %= 2;
+            }
           }
         }
       }
@@ -2361,8 +3022,6 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     controller.lastObservedTier = currentTier;
     controller.hadHeatFlarePrevTick = hasHeatFlareTelegraph;
 
-    const hasRedlineGov = hasCard(appliedCardIds, 'chassis-redline-governor');
-    const overheatLimit = hasRedlineGov ? 0.9 : 1.0;
     const safeCeiling = computeSafeCeiling(
       turretId,
       currentTier,
@@ -2377,7 +3036,109 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       activeGearshiftMult,
     );
 
-    const finish = (action: 'up' | 'down' | 'none', holdFire: boolean): BotThrottleDecision => {
+    const nextShot0 = computeNextShotHeatRatio(
+      turretId,
+      0,
+      turret.maxHeat,
+      appliedCardIds,
+      snapshot.hp,
+      snapshot.maxHp,
+      ashencrownForm,
+      heatRatio,
+      activeGearshiftMult,
+    );
+    const nextShotCurrent = computeNextShotHeatRatio(
+      turretId,
+      currentTier,
+      turret.maxHeat,
+      appliedCardIds,
+      snapshot.hp,
+      snapshot.maxHp,
+      ashencrownForm,
+      heatRatio,
+      activeGearshiftMult,
+    );
+    const hasColdBoreActive =
+      hasCard(appliedCardIds, 'chassis-cold-bore-chamber') && ashencrownForm !== 3;
+    const coldBoreColdRatio = COLD_BORE_COLD_THRESHOLD / 100;
+    const coldBoreHotRatio = COLD_BORE_HOT_THRESHOLD / 100;
+    const coldBoreTarget = coldBoreColdRatio - 0.006;
+    const coldBoreHoldStart = coldBoreColdRatio - 0.005;
+    const coldBoreUpshiftCap = coldBoreColdRatio - 0.002;
+    const coldBoreEmergencyCeiling = coldBoreHotRatio - 0.015;
+    const hasUrgentT0FireNeed =
+      hasBossInterruptTelegraph || maxAsherSimY >= 640 || hasUrgentCloseSpecial;
+
+    // [R47-B4 / R48-A2] Human-plausible RMB holdFire dwell (>= 4 ticks / 67ms) to eliminate 17ms-33ms micro-flickers;
+    // bypassed ONLY on Boss interrupt telegraph, rising-edge imminent wall breach (simY >= 740 when hold started < 740),
+    // empty road, overheat, or cooling well below safeResumeHeat (never oscillating on sustained frontline simY >= 640).
+    const HOLD_FIRE_MIN_DWELL_TICKS = 4;
+    const WALL_BREACH_BYPASS_Y = 740;
+    const safeResumeHeat = hasColdBoreActive
+      ? coldBoreTarget - 0.025
+      : hasCryoInversion
+        ? Math.max(
+            CRYO_LOW_REDLINE_MIN_RATIO + 0.02,
+            CRYO_LOW_REDLINE_MAX_RATIO - nextShotCurrent - 0.02,
+          )
+        : Math.min(
+            safeCeiling - 0.035,
+            (hasRedlineGov ? 0.84 : 0.855) - nextShotCurrent,
+          );
+
+    const finish = (
+      action: 'up' | 'down' | 'none',
+      rawHoldFire: boolean,
+      preserveDwellState = false,
+    ): BotThrottleDecision => {
+      let holdFire = rawHoldFire;
+      const cooledSignificantlySinceHold =
+        heatRatio <= safeResumeHeat &&
+        controller.holdFireStartHeatRatio >= 0 &&
+        heatRatio <= controller.holdFireStartHeatRatio - 0.05;
+      const risingEdgeWallBreach =
+        maxAsherSimY >= WALL_BREACH_BYPASS_Y &&
+        controller.holdFireStartMaxAsherSimY >= 0 &&
+        controller.holdFireStartMaxAsherSimY < WALL_BREACH_BYPASS_Y;
+      const allowHoldFireDwellBypass =
+        hasBossInterruptTelegraph || risingEdgeWallBreach || cooledSignificantlySinceHold;
+      if (
+        policy === 'tactical' &&
+        !preserveDwellState &&
+        !turret.overheated &&
+        !holdFire &&
+        controller.lastThrottleHoldFire &&
+        controller.holdFireStartTick >= 0 &&
+        snapshot.hasEngageable &&
+        !allowHoldFireDwellBypass
+      ) {
+        const heldTicks = tick - controller.holdFireStartTick;
+        if (heldTicks >= 0 && heldTicks < HOLD_FIRE_MIN_DWELL_TICKS) {
+          holdFire = true;
+        }
+      }
+      if (!preserveDwellState) {
+        if (holdFire) {
+          if (
+            !controller.lastThrottleHoldFire ||
+            controller.holdFireStartTick < 0 ||
+            tick < controller.holdFireStartTick
+          ) {
+            controller.holdFireStartTick = tick;
+            controller.holdFireStartHeatRatio = heatRatio;
+            controller.holdFireStartMaxAsherSimY = maxAsherSimY;
+          }
+          controller.lastThrottleHoldFire = true;
+        } else {
+          controller.lastThrottleHoldFire = false;
+          controller.holdFireStartTick = -1000;
+          controller.holdFireStartHeatRatio = -1;
+          controller.holdFireStartMaxAsherSimY = -1;
+        }
+      }
+      if (action === 'up' || action === 'down') {
+        controller.lastShiftAction = action;
+      }
       controller.lastHoldFire = Boolean(holdFire || snapshot.aimHoldFire);
       return { action, holdFire, safeCeiling };
     };
@@ -2405,28 +3166,6 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       controller.pendingTargetTier = null;
     }
 
-    const nextShot0 = computeNextShotHeatRatio(
-      turretId,
-      0,
-      turret.maxHeat,
-      appliedCardIds,
-      snapshot.hp,
-      snapshot.maxHp,
-      ashencrownForm,
-      heatRatio,
-      activeGearshiftMult,
-    );
-    const nextShotCurrent = computeNextShotHeatRatio(
-      turretId,
-      currentTier,
-      turret.maxHeat,
-      appliedCardIds,
-      snapshot.hp,
-      snapshot.maxHp,
-      ashencrownForm,
-      heatRatio,
-      activeGearshiftMult,
-    );
     const imminentOverheatAtT0 =
       !turret.overheated &&
       currentTier === 0 &&
@@ -2434,8 +3173,6 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     // [R26-1.1 / R30-2 / R31-1 / R42-1] Decouple overheat protection (flareMargin guarded strictly against
     // overheatLimit in imminentOverheatAtT0) from optional Tier-0 Redline-ceiling feathering (t0UpperBound).
     // Never tap-hold for Redline-ceiling alone during Boss interrupt telegraphs or urgent defense-line threats.
-    const hasUrgentT0FireNeed =
-      hasBossInterruptTelegraph || maxAsherSimY >= 640 || hasUrgentCloseSpecial;
     const t0UpperBound = hasRedlineGov ? 0.875 : 0.9;
     const tier0RedlineCap = Math.max(0.71, t0UpperBound - nextShot0);
     const holdFireAtT0 =
@@ -2445,30 +3182,58 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         !hasUrgentT0FireNeed &&
         heatRatio >= tier0RedlineCap &&
         heatRatio + nextShot0 > t0UpperBound);
-    // [R32-1 / R46-5] Preserve RMB holdFire across hitstop on ALL tiers (0..3) when unfreezing would
-    // trigger a 1-tick overheat, abort an active #16 vent cycle, break #07 cold-bore discipline,
-    // or prematurely release an active prior RMB hold.
-    const coldBoreColdRatio = COLD_BORE_COLD_THRESHOLD / 100;
-    const coldBoreHotRatio = COLD_BORE_HOT_THRESHOLD / 100;
-    const coldBoreTarget = coldBoreColdRatio - 0.006;
-    const coldBoreHoldStart = coldBoreColdRatio - 0.005;
-    const coldBoreUpshiftCap = coldBoreColdRatio - 0.002;
-    const coldBoreEmergencyCeiling = coldBoreHotRatio - 0.015;
+    const effFireRate = computeEffectiveFireRate(
+      turretId,
+      appliedCardIds,
+      snapshot.hp,
+      snapshot.maxHp,
+      heatRatio,
+    );
+    const curRateMult = effectiveTierRateMult(currentTier);
+    const exactReloadTicks = Math.max(1, Math.ceil(60 / (effFireRate * curRateMult)));
+    const heatFlareRemTicks = hasHeatFlareTelegraph
+      ? heatFlareTelegraphTicksLeft !== null
+        ? heatFlareTelegraphTicksLeft
+        : Math.max(0, 54 - Math.max(0, tick - controller.heatFlareStartTick))
+      : -1;
+    const ventCeaseFireWindow = Math.max(10, exactReloadTicks + 3);
+    const effCoolForVent = effCoolPerSec * (ashencrownForm === 1 ? 0.82 : 1);
+    const projectedImpactHeat =
+      turret.heat - effCoolForVent * (Math.max(0, heatFlareRemTicks) / 60);
+    const canHeatFlareVentDeflect =
+      hasHeatFlareTelegraph &&
+      !turret.overheated &&
+      !(
+        typeof turret.shotsFired === 'number' &&
+        Number.isFinite(turret.shotsFired) &&
+        turret.shotsFired <= 0
+      ) &&
+      turret.heat > 0 &&
+      projectedImpactHeat > 0.1 &&
+      maxNonBossSimY < 700 &&
+      !hasBossInterruptTelegraph;
+
+    // [R32-1 / R46-5 / R49-1 / R49-4] Preserve RMB holdFire across hitstop on ALL tiers (0..3) when unfreezing would
+    // trigger a 1-tick overheat, abort an active #16 vent cycle, break #07/#26 thermal discipline,
+    // break #78C heat_flare cease-fire vent-deflect, or prematurely release an active prior RMB hold.
     const holdFireDuringHitstop =
       !turret.overheated &&
       (holdFireAtT0 ||
         (currentTier > 0 && heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.025) ||
         controller.ventBarrierCycleActive ||
-        (hasCard(appliedCardIds, 'chassis-cold-bore-chamber') &&
-          ashencrownForm !== 3 &&
+        (canHeatFlareVentDeflect && heatFlareRemTicks <= ventCeaseFireWindow) ||
+        (hasColdBoreActive &&
           heatRatio >= coldBoreTarget &&
           (heatRatio >= coldBoreEmergencyCeiling || maxAsherSimY < 680)) ||
+        (hasCryoInversion &&
+          heatRatio >= CRYO_HOT_PENALTY_START_RATIO - 0.01 &&
+          maxAsherSimY < 700) ||
         prevHoldFire);
 
     // Hitstop guard: never emit Q/E while frozen (prevents duplicate stacked shifts),
     // while preserving required tactical RMB holdFire so unfreeze never causes 1-tick overheats.
     if (Number.isFinite(snapshot.hitstopMs) && snapshot.hitstopMs > 0) {
-      return finish('none', policy === 'tactical' && holdFireDuringHitstop);
+      return finish('none', policy === 'tactical' && holdFireDuringHitstop, true);
     }
 
     if (turret.overheated) {
@@ -2480,7 +3245,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       controller.aegisBarrierBudget = 0;
       controller.aegisEmpoweredEndTick = -1000;
       controller.aegisEmpoweredShotsLeft = 0;
-      return finish('none', false);
+      controller.lastShiftAction = 'none';
+      controller.lastThrottleHoldFire = false;
+      controller.holdFireStartTick = -1000;
+      controller.holdFireStartHeatRatio = -1;
+      controller.holdFireStartMaxAsherSimY = -1;
+      controller.heatFlareStartTick = -1000;
+      return finish('none', false, true);
     }
 
     // Check if an unacknowledged throttle shift is still in flight
@@ -2565,11 +3336,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         heatRatio,
         activeGearshiftMult,
       );
-      // [R35-1] Hold fire when EITHER the post-downshift shot OR a 1-tick-delayed current-tier shot
-      // (e.g. #21 surge expiry / browser input latency under #22) would cross overheatLimit.
+      // [R35-1 / R47-B3] Hold fire when EITHER the post-downshift shot OR a 1-tick-delayed current-tier shot
+      // plus imminent external heat (imminentFlareMargin) would cross overheatLimit — do NOT pause fire for
+      // non-imminent approaching #8/#10 units that cannot hit on this tick.
       return (
-        heatRatio + nextShotAfterDown + flareMargin >= overheatLimit - 0.025 ||
-        heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.015
+        heatRatio + nextShotAfterDown + imminentFlareMargin >= overheatLimit - 0.025 ||
+        heatRatio + nextShotCurrent + imminentFlareMargin >= overheatLimit - 0.015
       );
     };
 
@@ -2632,13 +3404,6 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       controller.ventBarrierCycleActive = false;
     }
 
-    const effFireRate = computeEffectiveFireRate(
-      turretId,
-      appliedCardIds,
-      snapshot.hp,
-      snapshot.maxHp,
-    );
-    const curRateMult = effectiveTierRateMult(currentTier);
     const reloadTicks = Math.max(1, Math.floor(60 / (effFireRate * curRateMult)));
     const ticksSinceShot =
       tick >= controller.lastShotTick ? tick - controller.lastShotTick : reloadTicks;
@@ -2661,6 +3426,23 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       controller.lastShotTier >= 0 && tick >= controller.lastShotTick
         ? clamp(1 - (tick - controller.lastShotTick) / lastReloadTicks, 0, 1)
         : 0;
+
+    // [R49-4] Boss #78C (46abc27) heat_flare disciplined cease-fire vent-deflect counterplay:
+    // hold fire cleanly without downshift cooldown-stretching so recoil (7t) & fireCooldown settle <= 0
+    // right before telegraph impact, triggering counterplayBreak (0 flare heat + -12/-8 instant cool).
+    if (canHeatFlareVentDeflect) {
+      if (heatFlareRemTicks <= ventCeaseFireWindow) {
+        return finish('none', true);
+      }
+      if (currentTier > 0 && remFrac > 0) {
+        const downRateMult = effectiveTierRateMult(currentTier - 1);
+        const estRemCdIfDown =
+          downRateMult > 0 ? remFrac * lastReloadTicks * (lastRateMult / downRateMult) : 0;
+        if (estRemCdIfDown >= heatFlareRemTicks - 3) {
+          return finish('none', true);
+        }
+      }
+    }
     const estimateUpshiftSurcharge = (targetTier: number): number => {
       if (remFrac <= 0 || controller.lastShotTier < 0) {
         return 0;
@@ -2782,19 +3564,26 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       return false;
     };
 
-    // [C1-1 / R28-D1.2 / R29-D1-2 / R31-2 / R33-6] While a heavy cannon (reloadTicks >= 16) is mid-reload
-    // after a verified shot, cool passively in that tier instead of dropping on tick +1 (which expands
-    // remaining cooldown and cools heavy cannons below 0.70 Redline).
+    // [C1-1 / R28-D1.2 / R29-D1-2 / R31-2 / R33-6 / R48-A2] While a heavy cannon (reloadTicks >= 16) is mid-reload
+    // after a verified shot (same tier or freshly downshifted from a higher tier with no mid-cooldown upshift
+    // compression), cool passively in that tier instead of panic-dropping on tick +1..+4.
     const midReloadFrac = ashencrownForm === 1 ? 0.68 : 0.82;
     const midReloadMarginTicks = ashencrownForm === 1 ? 8 : 6;
+    const midReloadBaseTicks =
+      controller.lastShotTier === currentTier
+        ? reloadTicks
+        : controller.lastShotTier > currentTier &&
+            controller.cooldownHighTier <= controller.lastShotTier
+          ? lastReloadTicks
+          : 0;
     const safeMidReloadWindow = Math.min(
-      Math.floor(reloadTicks * midReloadFrac),
-      reloadTicks - midReloadMarginTicks,
+      Math.floor(midReloadBaseTicks * midReloadFrac),
+      midReloadBaseTicks - midReloadMarginTicks,
     );
     const inSafeMidReload =
       (currentTier === 1 || (currentTier === 2 && flareMargin === 0)) &&
-      controller.lastShotTier === currentTier &&
-      reloadTicks >= 16 &&
+      controller.lastShotTier >= currentTier &&
+      midReloadBaseTicks >= 16 &&
       safeMidReloadWindow > 0 &&
       ticksSinceShot >= 0 &&
       ticksSinceShot < safeMidReloadWindow &&
@@ -2803,26 +3592,83 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       asherHeatMargin === 0 &&
       heatRatio + flareMargin < overheatLimit - 0.02;
 
+    const imminentExternalHeat =
+      (hasHeatFlareTelegraph ? (hasHeavyHeatFlareTelegraph ? 16 : 8) / maxHeatSafe : 0) +
+      imminentAsherThreat;
+
+    // [R47-B4 / R48-A2] Human-plausible throttle dwell: >= 12 ticks (200ms) for opposite-direction shifts,
+    // >= 6 ticks (100ms) for hot same-direction shifts (>=0.55 heat), and >= 4 ticks (67ms) cold same-direction floor;
+    // bypassed ONLY for genuine imminent thermal death (emergencyOverride) or Boss interrupt window (never blanket simY >= 640).
+    const OPPOSITE_SHIFT_DWELL_TICKS = 12;
+    const SAME_SHIFT_MIN_GAP_TICKS = 6;
+    const COLD_SAME_SHIFT_MIN_GAP_TICKS = 4;
+    const isBlockedByShiftDwell = (
+      dir: 'up' | 'down',
+      emergencyOverride = false,
+    ): boolean => {
+      if (controller.lastShiftAction === 'none') {
+        return false;
+      }
+      const elapsed = tick - controller.lastThrottleTick;
+      if (elapsed < 0) {
+        return false;
+      }
+      const isSameDir = controller.lastShiftAction === dir;
+      if (emergencyOverride || hasBossInterruptTelegraph) {
+        // Even under emergency override, keep a 4-tick (67ms) physical key-repeat floor on
+        // same-direction double-taps (unless #23 quench instant vent is required to survive external heat);
+        // callers still engage RMB holdFire immediately so 0-overheat safety is preserved.
+        const needInstantQuenchVent =
+          dir === 'down' &&
+          hasQuenchDischarge &&
+          currentTier === 1 &&
+          heatRatio >= 0.6 &&
+          tick >= controller.quenchCooldownUntilTick &&
+          heatRatio + imminentExternalHeat >= overheatLimit - 0.025;
+        if (
+          isSameDir &&
+          dir === 'down' &&
+          !needInstantQuenchVent &&
+          elapsed < COLD_SAME_SHIFT_MIN_GAP_TICKS
+        ) {
+          return true;
+        }
+        return false;
+      }
+      const hotSameShiftThreshold = hasCryoInversion ? CRYO_LOW_REDLINE_MIN_RATIO : 0.55;
+      const requiredGap = isSameDir
+        ? heatRatio >= hotSameShiftThreshold
+          ? SAME_SHIFT_MIN_GAP_TICKS
+          : COLD_SAME_SHIFT_MIN_GAP_TICKS
+        : OPPOSITE_SHIFT_DWELL_TICKS;
+      return elapsed < requiredGap;
+    };
+
     // [R28-D1.1 / R31-2 / R35-6 / R36-5 / R37-4 / R39-3 / R46-5] Cold-bore-chamber (Commit 5B: <=25% heat = 1.46x dmg
     // + 18% shred, >54% heat = 0.74x, 0.90x passiveCool). Bypass during Ashencrown P3 Law 3 (+50% on 9a33893:
     // Redline 1.45*1.50*0.74 = 1.6095x > 1.46x per shot plus unthrottled fire rate).
-    if (hasCard(appliedCardIds, 'chassis-cold-bore-chamber') && ashencrownForm !== 3) {
+    if (hasColdBoreActive) {
       const coldTarget = coldBoreTarget;
+      const coldBoreDownImminent =
+        heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.03;
       if (
         currentTier > 1 &&
-        (heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.03 ||
+        (coldBoreDownImminent ||
           (heatRatio >= coldBoreHoldStart && !wouldStripGearshiftOrigin(currentTier - 1))) &&
-        canEmitShift
+        canEmitShift &&
+        !isBlockedByShiftDwell('down', coldBoreDownImminent)
       ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = currentTier - 1;
         return finish('down', shouldHoldFireOnDownshift());
       }
+      const coldBoreT1Emergency = heatRatio >= safeCeiling || coldBoreDownImminent;
       if (
         currentTier === 1 &&
         (heatRatio >= safeCeiling ||
           (!inSafeMidReload && heatRatio >= 0.38 && !wouldStripGearshiftOrigin(0))) &&
-        canEmitShift
+        canEmitShift &&
+        !isBlockedByShiftDwell('down', coldBoreT1Emergency)
       ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 0;
@@ -2834,7 +3680,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         !wouldStripGearshiftOrigin(1) &&
         heatRatio <= coldTarget &&
         heatRatio + estimateUpshiftSurcharge(1) < coldBoreUpshiftCap &&
-        canEmitShift
+        canEmitShift &&
+        !isBlockedByShiftDwell('up')
       ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 1;
@@ -2846,7 +3693,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         !wouldStripGearshiftOrigin(2) &&
         heatRatio + nextShot2 + estimateUpshiftSurcharge(2) < coldTarget &&
         canSafelyUpshiftTo(2) &&
-        canEmitShift
+        canEmitShift &&
+        !isBlockedByShiftDwell('up')
       ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 2;
@@ -2861,6 +3709,167 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           holdForColdBore ||
           (currentTier > 0 && heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.02),
       );
+    }
+
+    // [R49-1 / R49-A R2] Batch 3A #26 chassis-cryo-inversion-core: inverted Redline [10%, 30%], hot fire-rate penalty >35%,
+    // 0.90x passive cooling. Rapidly warm from <10% into [10%, 30%], then cruise via T0/T1 hysteresis (>=4% band) with
+    // mid-reload surcharge guards (preventing zero-shot T0->T1->T0 bounces) and controlled RMB pauses before 35%.
+    if (hasCryoInversion) {
+      const cryoMin = CRYO_LOW_REDLINE_MIN_RATIO;
+      const cryoMax = CRYO_LOW_REDLINE_MAX_RATIO;
+      const cryoPenaltyStart = CRYO_HOT_PENALTY_START_RATIO;
+      const cryoOverheatImminent =
+        heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.025 || imminentOverheatAtT0;
+      const cryoT1DownThreshold = Math.min(
+        cryoMax - 0.03,
+        Math.max(cryoMin + 0.045, cryoPenaltyStart - 0.015 - nextShot1),
+      );
+      const cryoT0UpThreshold = Math.max(
+        cryoMin + 0.002,
+        Math.min(cryoT1DownThreshold - 0.04, cryoMin + 0.055),
+      );
+      const canCryoUpshiftTo = (targetTier: number): boolean => {
+        const postSurcharge = heatRatio + estimateUpshiftSurcharge(targetTier);
+        if (postSurcharge > cryoMax - 0.02) {
+          return false;
+        }
+        if (targetTier === 1) {
+          if (postSurcharge >= cryoT1DownThreshold - 0.01) {
+            return false;
+          }
+          if (nextShot1 >= 0.2 && remFrac > 0.28) {
+            return false;
+          }
+        }
+        if (targetTier >= 2) {
+          if (controller.lastShotTick >= 0 && remFrac > 0.25) {
+            return false;
+          }
+          if (postSurcharge + nextShot2 > cryoMax - 0.01) {
+            return false;
+          }
+        }
+        return canSafelyUpshiftTo(targetTier);
+      };
+
+      // Regime 1: Too hot (>= cryoPenaltyStart - 1%) -> downshift & cool cleanly back inside [10%, 30%]
+      if (heatRatio >= cryoPenaltyStart - 0.01 || heatRatio >= safeCeiling || cryoOverheatImminent) {
+        if (
+          currentTier > 0 &&
+          canEmitShift &&
+          !isBlockedByShiftDwell('down', cryoOverheatImminent) &&
+          !(wouldStripGearshiftOrigin(currentTier - 1) && !cryoOverheatImminent)
+        ) {
+          controller.lastThrottleTick = tick;
+          controller.pendingTargetTier = currentTier - 1;
+          return finish(
+            'down',
+            shouldHoldFireOnDownshift() ||
+              (heatRatio >= cryoPenaltyStart - 0.01 && !hasBossInterruptTelegraph && maxAsherSimY < 700),
+          );
+        }
+        const holdAbovePenalty =
+          heatRatio >= cryoPenaltyStart - 0.01 &&
+          !hasBossInterruptTelegraph &&
+          maxAsherSimY < 700;
+        return finish('none', cryoOverheatImminent || holdAbovePenalty);
+      }
+
+      // Regime 2: Cold (< cryoMin) -> warm rapidly via T1/T2 without mid-reload zero-shot surcharge bounces
+      if (heatRatio < cryoMin && snapshot.hasEngageable) {
+        const wantHoldWarmT2 =
+          currentTier === 2 &&
+          heatRatio + nextShot2 <= cryoMax &&
+          heatRatio + nextShot2 + flareMargin < overheatLimit - 0.08;
+        let cryoWarmTier = 1;
+        if (
+          wantHoldWarmT2 ||
+          (heatRatio < Math.max(0.02, cryoMin - 0.045) &&
+            heatRatio + nextShot2 + estimateUpshiftSurcharge(2) <= cryoMax - 0.01 &&
+            heatRatio + nextShot2 + flareMargin < overheatLimit - 0.08)
+        ) {
+          cryoWarmTier = 2;
+        } else if (heatRatio + nextShot1 + flareMargin < overheatLimit - 0.04) {
+          cryoWarmTier = 1;
+        } else {
+          cryoWarmTier = 0;
+        }
+
+        if (currentTier < cryoWarmTier) {
+          const nextTier = currentTier + 1;
+          if (
+            canEmitShift &&
+            !isBlockedByShiftDwell('up') &&
+            !wouldStripGearshiftOrigin(nextTier) &&
+            canCryoUpshiftTo(nextTier)
+          ) {
+            controller.lastThrottleTick = tick;
+            controller.pendingTargetTier = nextTier;
+            return finish('up', shouldHoldFireOnUpshift(nextTier));
+          }
+          return finish('none', false);
+        }
+        if (
+          currentTier > cryoWarmTier &&
+          !inSafeMidReload &&
+          canEmitShift &&
+          !isBlockedByShiftDwell('down', cryoOverheatImminent) &&
+          !wouldStripGearshiftOrigin(currentTier - 1)
+        ) {
+          controller.lastThrottleTick = tick;
+          controller.pendingTargetTier = currentTier - 1;
+          return finish('down', shouldHoldFireOnDownshift());
+        }
+        return finish('none', false);
+      }
+
+      // Regime 3: Inside [10%, 35%) -> step down T2/T3 -> T1 (with warmup exit hysteresis), oscillate T1 <-> T0 inside [10%, 30%]
+      if (
+        currentTier >= 2 &&
+        (currentTier >= 3 ||
+          heatRatio >= cryoMin + 0.06 ||
+          heatRatio + nextShotCurrent > cryoMax) &&
+        !inSafeMidReload &&
+        canEmitShift &&
+        !isBlockedByShiftDwell('down', cryoOverheatImminent) &&
+        !wouldStripGearshiftOrigin(currentTier - 1)
+      ) {
+        controller.lastThrottleTick = tick;
+        controller.pendingTargetTier = currentTier - 1;
+        return finish('down', shouldHoldFireOnDownshift());
+      }
+      if (
+        currentTier === 1 &&
+        heatRatio >= cryoT1DownThreshold &&
+        !inSafeMidReload &&
+        canEmitShift &&
+        !isBlockedByShiftDwell('down', cryoOverheatImminent) &&
+        !wouldStripGearshiftOrigin(0)
+      ) {
+        controller.lastThrottleTick = tick;
+        controller.pendingTargetTier = 0;
+        return finish('down', shouldHoldFireOnDownshift());
+      }
+      if (
+        currentTier === 0 &&
+        snapshot.hasEngageable &&
+        heatRatio <= cryoT0UpThreshold &&
+        canEmitShift &&
+        !isBlockedByShiftDwell('up') &&
+        !wouldStripGearshiftOrigin(1) &&
+        canCryoUpshiftTo(1)
+      ) {
+        controller.lastThrottleTick = tick;
+        controller.pendingTargetTier = 1;
+        return finish('up', shouldHoldFireOnUpshift(1));
+      }
+
+      const wouldBreachCryoPenalty =
+        heatRatio >= cryoMax - 0.02 &&
+        heatRatio + nextShotCurrent > cryoPenaltyStart - 0.01 &&
+        !hasBossInterruptTelegraph &&
+        maxAsherSimY < 680;
+      return finish('none', cryoOverheatImminent || wouldBreachCryoPenalty);
     }
 
     // [R33-2 / R34-1B / R35-3 / R36-5] Under #23 chassis-quench-discharge, shifting 1->0 at >=60% heat off cooldown
@@ -2881,11 +3890,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     );
 
     const overheatBuffer = hasRedlineGov && heatRatio >= 0.7 ? 0.008 : hasRedlineGov ? 0.015 : 0.035;
+    const gearshiftStripSafetyBuf = hasRedlineGov ? 0.012 : 0.03;
+    const imminentOverheatAtCurrent =
+      heatRatio + nextShotCurrent + imminentExternalHeat >=
+      overheatLimit - gearshiftStripSafetyBuf;
+    const imminentOverheatWithMargin =
+      currentTier > 0 &&
+      heatRatio + nextShotCurrent + flareMargin >= overheatLimit - overheatBuffer;
     if (
       !inSafeMidReload &&
-      (heatRatio >= safeCeiling ||
-        imminentOverheatAtT0 ||
-        (currentTier > 0 && heatRatio + nextShotCurrent + flareMargin >= overheatLimit - overheatBuffer))
+      (heatRatio >= safeCeiling || imminentOverheatAtT0 || imminentOverheatWithMargin)
     ) {
       if (currentTier > 0) {
         // [R45-1] When Tier 1 hits its stale/1.0x safeCeiling while #21 gearshift-surge is off cooldown,
@@ -2896,6 +3910,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           hasGearshiftSurge &&
           snapshot.hasEngageable &&
           canEmitShift &&
+          !isBlockedByShiftDwell('up') &&
           tick >= controller.gearshiftCooldownUntilTick &&
           !wouldStripGearshiftOrigin(2) &&
           rescaledT2RemReloadTicks < 40 &&
@@ -2908,7 +3923,27 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         if (avoidBlindQuenchDump) {
           return finish('none', true);
         }
-        if (canEmitShift) {
+        // [R47-B1] Guard safeCeiling downshift against stripping #21 gearshift-surge origin tier:
+        // (1) If firing a surging shot + imminent external heat stays safely below overheatLimit, hold tier & fire.
+        // (2) If only the combination of shot + external flare would cross cliff while holding fire stays safe,
+        //     hold tier & pause RMB (preserves #21 origin across temporary flares with 0 overheat).
+        // (3) Only downshift (stripping origin) on genuine imminent overheat from barrel heat or unavoidable external spike.
+        if (wouldStripGearshiftOrigin(currentTier - 1)) {
+          if (!imminentOverheatAtCurrent) {
+            return finish('none', false);
+          }
+          const bareShotImminent =
+            heatRatio + nextShotCurrent >= overheatLimit - gearshiftStripSafetyBuf;
+          const passiveExternalImminent =
+            heatRatio + imminentExternalHeat >= overheatLimit - gearshiftStripSafetyBuf;
+          if (!bareShotImminent && !passiveExternalImminent) {
+            return finish('none', true);
+          }
+        }
+        if (
+          canEmitShift &&
+          !isBlockedByShiftDwell('down', imminentOverheatWithMargin || imminentOverheatAtCurrent)
+        ) {
           controller.lastThrottleTick = tick;
           controller.pendingTargetTier = currentTier - 1;
           return finish('down', shouldHoldFireOnDownshift());
@@ -2975,6 +4010,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     ) {
       if (currentTier === 1) {
         if (
+          !isBlockedByShiftDwell('up') &&
+          heatRatio < (hasRedlineGov ? 0.785 : 0.805) &&
           rescaledT2RemReloadTicks < 40 &&
           canSafelyUpshiftTo(2, 0.65)
         ) {
@@ -2984,6 +4021,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         }
         if (
           !avoidBlindQuenchDump &&
+          !isBlockedByShiftDwell('down') &&
           heatRatio >= Math.max(0.74, safeCeiling - 0.04) &&
           (!hasRedlineGov || heatRatio >= 0.8)
         ) {
@@ -2991,11 +4029,20 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           controller.pendingTargetTier = 0;
           return finish('down', shouldHoldFireOnDownshift());
         }
-      } else if (currentTier === 0 && canSafelyUpshiftTo(1, 0.65)) {
+      } else if (
+        currentTier === 0 &&
+        !isBlockedByShiftDwell('up') &&
+        heatRatio <= Math.min(0.82, safeCeilingTier1 - (hasRedlineGov ? 0.035 : 0.025)) &&
+        canSafelyUpshiftTo(1, 0.65)
+      ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 1;
         return finish('up', shouldHoldFireOnUpshift(1, 0.65));
-      } else if (currentTier >= 2 && !holdTier2ForAegisDischarge) {
+      } else if (
+        currentTier >= 2 &&
+        !holdTier2ForAegisDischarge &&
+        !isBlockedByShiftDwell('down')
+      ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = currentTier - 1;
         return finish('down', shouldHoldFireOnDownshift());
@@ -3030,7 +4077,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
 
       if (currentTier < desiredTier) {
         const nextTier = currentTier + 1;
-        if (!wouldStripGearshiftOrigin(nextTier) && canSafelyUpshiftTo(nextTier)) {
+        if (
+          !isBlockedByShiftDwell('up') &&
+          !wouldStripGearshiftOrigin(nextTier) &&
+          canSafelyUpshiftTo(nextTier)
+        ) {
           controller.lastThrottleTick = tick;
           controller.pendingTargetTier = nextTier;
           return finish('up', shouldHoldFireOnUpshift(nextTier));
@@ -3055,8 +4106,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         }
         if (
           wouldStripGearshiftOrigin(currentTier - 1) &&
-          heatRatio + nextShotCurrent + flareMargin < overheatLimit - stripGuardOhBuf
+          !imminentOverheatAtCurrent &&
+          heatRatio + nextShotCurrent < overheatLimit - stripGuardOhBuf
         ) {
+          return finish('none', false);
+        }
+        if (isBlockedByShiftDwell('down', imminentOverheatWithMargin)) {
           return finish('none', false);
         }
         controller.lastThrottleTick = tick;
@@ -3094,7 +4149,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       hasGearshiftSurge &&
       activeGearshiftMult < 0.8 &&
       surgeCoversT2Shot &&
-      heatRatio < 0.78 &&
+      heatRatio < (hasRedlineGov ? 0.74 : 0.78) &&
       postSurchargeHeatT2 < tier2CruiseDownshiftAt(activeGearshiftMult) - 0.005;
     const aegisT2Mult =
       hasGearshiftSurge && activeGearshiftMult < 0.8 && !surgeCoversT2Shot
@@ -3130,6 +4185,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     if (
       (wantSurgeT2Upshift || wantAegisT2Upshift) &&
       currentTier === 1 &&
+      !isBlockedByShiftDwell('up', wantAegisT2Upshift) &&
       !wouldStripGearshiftOrigin(2) &&
       snapshot.hasEngageable &&
       canSafelyUpshiftTo(2, targetT2Mult)
@@ -3142,9 +4198,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       !inSafeMidReload &&
       !holdTier2ForAegisDischarge &&
       currentTier >= 2 &&
+      !isBlockedByShiftDwell('down', imminentOverheatWithMargin) &&
       !(
         wouldStripGearshiftOrigin(currentTier - 1) &&
-        heatRatio + nextShotCurrent + flareMargin < overheatLimit - stripGuardOhBuf
+        !imminentOverheatAtCurrent &&
+        heatRatio + nextShotCurrent < overheatLimit - stripGuardOhBuf
       ) &&
       heatRatio >= Math.min(hasRedlineGov ? 0.8 : 0.82, safeCeiling - 0.04)
     ) {
@@ -3152,9 +4210,21 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       controller.pendingTargetTier = currentTier - 1;
       return finish('down', shouldHoldFireOnDownshift());
     }
+    // [R47-B4] Add cooling hysteresis below safeCeilingTier1 so T0->T1 upshifts enter with genuine
+    // shot headroom instead of bouncing back T1->T0 2 ticks later.
+    const tier1BaseMargin = hasRedlineGov ? 0.006 : 0.016;
+    const tier1Hysteresis = hasBossInterruptTelegraph
+      ? tier1BaseMargin
+      : hasRedlineGov
+        ? 0.032
+        : tier1BaseMargin;
+    const tier1CeilingResume = Math.max(
+      Math.min(safeCeilingTier1 - tier1BaseMargin, 0.715),
+      safeCeilingTier1 - tier1Hysteresis,
+    );
     const tier1ResumeThreshold = Math.min(
-      hasBossInterruptTelegraph ? 0.84 : 0.79,
-      safeCeilingTier1 - (hasRedlineGov ? 0.006 : 0.016),
+      hasBossInterruptTelegraph ? 0.84 : hasRedlineGov ? 0.77 : 0.79,
+      tier1CeilingResume,
     );
     // [R40-2 / R47-A] #49 forges +4 shield on projectile HIT (~30t after T0 fire); when the latest T0 forge is what
     // crossed >= AEGIS_SHIELD_COST (budget in [cost, cost + 4)), hold Tier 0 a few extra ticks while comfortably inside Redline (>0.73)
@@ -3168,9 +4238,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       heatRatio > 0.73 &&
       !hasBossInterruptTelegraph &&
       maxAsherSimY < 640;
+    const aegisReadyInT0 =
+      hasAegisDischarge &&
+      (hasActiveAegisEmpoweredWindow ||
+        (controller.aegisForgedShots >= 2 &&
+          controller.aegisBarrierBudget >= AEGIS_SHIELD_COST &&
+          !waitAegisForgeLandingInT0));
     if (
       currentTier === 0 &&
       !waitAegisForgeLandingInT0 &&
+      !isBlockedByShiftDwell('up', aegisReadyInT0) &&
       !wouldStripGearshiftOrigin(1) &&
       snapshot.hasEngageable &&
       heatRatio <= tier1ResumeThreshold &&
@@ -3212,8 +4289,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           return (tide >= 6 ? 88 : 58) + lowShredBonus;
         }
         case 'tuning-cooling-fins': {
-          // [R30-4 / R36-5 / R39-4] Commit 4G (5052883) buffed cooling-fins to +1.7% coolRate / +4 maxHeat;
-          // heavy-heat cannons rank it above barrel-rifling (74) while still below feed-servo (76).
+          // [R30-4 / R36-5 / R39-4 / R49-5] Commit 4G (5052883) buffed cooling-fins to +1.7% coolRate / +4 maxHeat;
+          // heavy-heat cannons rank it above barrel-rifling (74) while still below feed-servo (76),
+          // EXCEPT under #22 chassis-redline-governor where coolRate bonus is locked off inside Redline (only +maxHeat applies).
+          const ownedForTuning = Array.isArray(context.appliedCardIds)
+            ? context.appliedCardIds
+            : [];
+          if (hasCard(ownedForTuning, 'chassis-redline-governor')) {
+            return 66;
+          }
           const heavyHeatBonus =
             turretId === 'cinderlob' ||
             turretId === 'ridgebreaker' ||
@@ -3233,6 +4317,17 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     }
 
     const owned = Array.isArray(context.appliedCardIds) ? context.appliedCardIds : [];
+    // [R47-D] Dynamic SSOT draftPolicy.excludedTurrets guard -> score 5 (< 10 sentinel)
+    const choiceExcludedTurrets = Object.prototype.hasOwnProperty.call(CARD_EXCLUDED_TURRETS, id)
+      ? CARD_EXCLUDED_TURRETS[id]
+      : undefined;
+    if (choiceExcludedTurrets !== undefined) {
+      for (let i = 0; i < choiceExcludedTurrets.length; i += 1) {
+        if (choiceExcludedTurrets[i] === turretId) {
+          return 5;
+        }
+      }
+    }
     // [R46-6 / R47-A] Dynamic SSOT exclusiveGroup & conflictsWithCardIds mutual-exclusion guard -> score 5
     const choiceConflicts = Object.prototype.hasOwnProperty.call(CARD_CONFLICTS, id)
       ? CARD_CONFLICTS[id]
@@ -3256,6 +4351,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     const ownsQuench = hasCard(owned, 'chassis-quench-discharge');
     const ownsPurgeShield = hasCard(owned, 'survival-emergency-purge-shield');
     const ownsVacuumSlipstream = hasCard(owned, 'ballistics-vacuum-slipstream');
+    const ownsGearshiftSurge = hasCard(owned, 'chassis-gearshift-surge');
+    const ownsSkewerRupture = hasCard(owned, 'ballistics-skewer-rupture');
+    const ownsSplitHarvest = hasCard(owned, 'tide-split-harvest');
+    const ownsGlassBounty = hasCard(owned, 'tide-glass-bounty');
+    const ownsCapacitorStrike = hasCard(owned, 'ballistics-capacitor-strike');
+    const ownsCryoInversion = hasCard(owned, 'chassis-cryo-inversion-core');
+    const ownsTerminalExecution = hasCard(owned, 'ballistics-terminal-execution');
+    const ownsClusterCinderlets = hasCard(owned, 'ballistics-cluster-cinderlets');
+    const ownsTrenchBaffle = hasCard(owned, 'survival-trench-baffle');
+    const ownsWeldDroneBay = hasCard(owned, 'survival-weld-drone-bay');
     // [R44-2] Count heat-pressure cards (including #43 pain-shackle 1.12x active heat) for bidirectional #30 guard
     let ashlanceHeatPressureCount = 0;
     if (hasCard(owned, 'survival-redline-adrenaline')) ashlanceHeatPressureCount += 1;
@@ -3308,21 +4413,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         return coldScore;
       }
       case 'ballistics-trifurcate-prism': {
-        if (
-          turretId === 'ashrain' ||
-          turretId === 'cinderlob' ||
-          turretId === 'mawbore' ||
-          turretId === 'tidereel'
-        ) {
-          return 5;
-        }
         const base = turretId === 'ridgebreaker' || turretId === 'ashlance' ? 86 : 38;
         return ownsSniperHorizon ? base - 25 : base;
       }
       case 'ballistics-ricochet-edge':
-        if (turretId === 'cinderlob' || turretId === 'tidereel' || turretId === 'ashlance') {
-          return 5;
-        }
         return (
           (turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'ridgebreaker'
             ? 76
@@ -3336,11 +4430,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
             : 80) - directTaxPenalty
         );
       case 'chassis-overheat-blast':
-        if (turretId === 'cinderlob' || turretId === 'mawbore') return 5;
         // [C1-3] Zero-overheat tactical bot never triggers overheat-only blasts; avoid +4% heat tax
         return 10;
       case 'ballistics-sniper-horizon': {
-        if (turretId === 'mawbore' || turretId === 'cinderlob') return 5;
         let base = 36;
         if (turretId === 'ridgebreaker' || turretId === 'ashlance') base = 90;
         else if (turretId === 'tidereel') base = 68;
@@ -3349,33 +4441,22 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         return (ownsTrifurcate ? base - 40 : base) - directTaxPenalty;
       }
       case 'chassis-charge-capacitor':
-        if (
-          turretId === 'cinderlob' ||
-          turretId === 'ridgebreaker' ||
-          turretId === 'ashlance' ||
-          turretId === 'tidereel'
-        ) {
-          return 5;
-        }
         if (turretId === 'mawbore') {
           return 10;
         }
         return 68;
       case 'ballistics-shrapnel-deathburst':
-        if (turretId === 'cinderlob') return 5;
         return 74 - directTaxPenalty;
       case 'survival-ablative-plates':
         return hpRatio < 0.7 ? 84 : 70;
       case 'survival-emergency-purge-shield':
-        // [R25-1.3 / R29-D1-1] Manual vent barrier (56% -> <=47% grants +20 barrier, max 1/tide, cap 36 retained);
-        // prioritize when hurt (<70% HP), otherwise keep below core DPS synergies so Redline uptime is preserved.
+        // [R25-1.3 / R29-D1-1 / R49-2] Manual vent barrier (56% -> <=47% grants +20 barrier, max 1/tide, cap 36 retained);
+        // incompatible with #26 cryo-inversion low-heat cruising ([10%, 30%]).
+        if (ownsCryoInversion) return 12;
         return hpRatio < 0.7 ? 62 : 30;
       case 'tide-narrow-choke':
-        // [R25-1.3 / R32-3 / R42-3 / R44-3] Excluded on ashrain/mawbore/tidereel; avoid inflating Boss/heavy HP (+15%)
-        // and locking out corridor_geometry trifurcate-prism on cinderlob, ridgebreaker, and single-target ashlance.
-        if (turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel') {
-          return 5;
-        }
+        // [R25-1.3 / R32-3 / R42-3 / R44-3 / R47-D] Turret exclusions enforced via CARD_EXCLUDED_TURRETS above;
+        // avoid inflating Boss/heavy HP (+15%) and locking out corridor_geometry trifurcate-prism.
         if (turretId === 'cinderlob') {
           return 18;
         }
@@ -3386,15 +4467,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       case 'tide-armor-salvage-bounty':
         // [R34-1D / R46-6] Conflict with #31 casing-bypass returns 5 via CARD_CONFLICTS above
         return turretId === 'ridgebreaker' || turretId === 'ashlance' ? 76 : 52;
-      case 'tide-split-harvest':
-        if (turretId === 'ridgebreaker' || turretId === 'mawbore') return 5;
-        return turretId === 'ashrain' || turretId === 'cinderlob' ? 72 : 42;
+      case 'tide-split-harvest': {
+        const base = turretId === 'ashrain' || turretId === 'cinderlob' ? 72 : 42;
+        return ownsClusterCinderlets ? Math.max(12, base - 30) : base;
+      }
       case 'chassis-alternating-barrels':
-        if (turretId === 'ashrain' || turretId === 'ridgebreaker') return 5;
         // [R25-1.3] Without odd/even shot parity targeting, strips 50% shred/knockback on slow heavy cannons
         return turretId === 'cinderlob' || turretId === 'ashlance' ? 34 : 48;
       case 'survival-reactive-counterbarrage':
-        if (turretId === 'ashrain' || turretId === 'tidereel') return 5;
         if (turretId === 'ashlance') return 18;
         return turretId === 'cinderlob' || turretId === 'ridgebreaker' ? 36 : 46;
       case 'survival-recoil-bulwark':
@@ -3403,22 +4483,17 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       case 'tide-blood-surge':
         return 40;
       case 'survival-redline-adrenaline':
-        if (turretId === 'mawbore') return 5;
         if (turretId === 'ashlance' && ownsVacuumSlipstream) return 26;
         return 38;
       case 'tide-glass-bounty':
-        if (turretId === 'ridgebreaker') return 5;
-        return 32;
+        return ownsTrenchBaffle ? 12 : 32;
       case 'chassis-cold-bore-chamber':
-        // [R46-C] Conflict with #22 redline-governor returns 5 via CARD_CONFLICTS above
+        // [R46-C / R47-D] Turret exclusions & #22 redline-governor conflict return 5 via CARD_EXCLUDED_TURRETS / CARD_CONFLICTS above
         return ownsKillVent ? 2 : 8;
-      // Batch 1 expansion cards (3d91855 / 1e36192 / 546bbb8 / 919d0f7 / R44-2 / R44-3)
+      // Batch 1 expansion cards (3d91855 / 1e36192 / 546bbb8 / 919d0f7 / R44-2 / R44-3 / R47-D)
       case 'chassis-redline-governor':
-        if (turretId === 'cinderlob' || turretId === 'mawbore' || turretId === 'ridgebreaker') {
-          return 5;
-        }
         // High-value Redline cruise (+1 pierce/+15% blast, +4% shred, 0.88x redline heat);
-        // #07 cold-bore conflict returns 5 via CARD_CONFLICTS above; keep quench anti-synergy (18) strictly before ashlance #30 guard (34).
+        // #07 cold-bore conflict & turret exclusions return 5 above; keep quench anti-synergy (18) strictly before ashlance #30 guard (34).
         if (ownsQuench) {
           return 18;
         }
@@ -3429,18 +4504,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       case 'chassis-gearshift-surge':
         return 78;
       case 'ballistics-skewer-rupture':
-        if (turretId === 'cinderlob' || turretId === 'ashrain' || turretId === 'mawbore') {
-          return 5;
-        }
         return (turretId === 'ashlance' || turretId === 'ridgebreaker' ? 86 : 74) - directTaxPenalty;
       case 'ballistics-guardrail-bankshot':
-        if (turretId === 'cinderlob' || turretId === 'tidereel' || turretId === 'ashrain') {
-          return 5;
-        }
         // [R32-3] Direct-aiming bot does not intentionally bank off guardrails; avoid 0.84x unbanked direct tax
         return Math.max(5, 14 - directTaxPenalty);
       case 'ballistics-overkill-concussion':
-        if (turretId === 'ashrain' || turretId === 'cinderlob') return 5;
         return (
           (turretId === 'ridgebreaker' || turretId === 'mawbore' ? 74 : 68) - directTaxPenalty
         );
@@ -3459,20 +4527,19 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         return 84;
       case 'ballistics-arc-pylon-beacon':
         return 68 - directTaxPenalty;
-      // Batch 2A expansion cards (546bbb8 / B2A-1 / R33-2 / R33-3 / R34-1D / R34-1E / R36-5 / R42-3 / R44-2 / R44-3)
+      // Batch 2A expansion cards (546bbb8 / B2A-1 / R33-2 / R33-3 / R34-1D / R34-1E / R36-5 / R42-3 / R44-2 / R44-3 / R47-D)
       case 'chassis-quench-discharge': {
         // Quench instant vent dumps dynamic 10-28 heat out of Redline (anti-synergy with #22) and disarms #16;
-        // keep low on Redline-core turrets (ashlance/ashrain/tidereel) so it does not cripple Redline or lock #22.
-        if (ownsRedlineGov) return 12;
+        // also useless under #26 cryo-inversion ([10%, 30%] never reaches >=60% trigger).
+        if (ownsRedlineGov || ownsCryoInversion) return 12;
         if (turretId === 'ashlance' || turretId === 'ashrain' || turretId === 'tidereel') {
           return ownsPurgeShield ? 24 : 34;
         }
         return ownsPurgeShield ? 44 : 68;
       }
       case 'ballistics-casing-bypass': {
-        // [R33-3 / R34-1D / R36-5 / R41-A3 / R44-3] Excluded on cinderlob; mutual anti-synergy with #17;
+        // [R33-3 / R34-1D / R36-5 / R41-A3 / R44-3 / R47-D] Turret exclusions & #17 conflict enforced above;
         // post-ddafb5d (42% shield bypass, unconditional 0.94x unshielded regular-asher tax across all tiers/pierce).
-        if (turretId === 'cinderlob') return 5;
         const base =
           turretId === 'ashlance' || turretId === 'ridgebreaker'
             ? 78
@@ -3485,32 +4552,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         // [R34-1E / R44-3] Non-cinderlob turrets only unlock #37 via #36 (30t pause) or #57 (passive stakes without aim telemetry)
         return turretId === 'cinderlob' ? 88 : 12;
       case 'ballistics-pain-shackle':
-        // [b8aa912 / R42-3 / R44-2] Excluded on mawbore, cinderlob, and ridgebreaker; avoid stacking 1.12x heat onto #30 on ashlance
-        if (turretId === 'mawbore' || turretId === 'cinderlob' || turretId === 'ridgebreaker') {
-          return 5;
-        }
+        // [b8aa912 / R42-3 / R44-2 / R47-D] Turret exclusions enforced via CARD_EXCLUDED_TURRETS above; avoid stacking 1.12x heat onto #30 on ashlance
         if (turretId === 'ashlance' && ownsVacuumSlipstream) {
           return Math.max(8, 34 - directTaxPenalty);
         }
         return (turretId === 'ashrain' || turretId === 'tidereel' ? 80 : 70) - directTaxPenalty;
       case 'survival-kinetic-bulwark-slam':
         return (hpRatio < 0.75 ? 84 : 76) - directTaxPenalty;
-      // Batch 2B expansion cards ([R43-3 / R44-2 / R44-3] aligned with live SSOT excludedTurrets, bidirectional #30 guard, #38/#57 calibration)
+      // Batch 2B expansion cards ([R43-3 / R44-2 / R44-3 / R47-D] dynamic SSOT excludedTurrets, bidirectional #30 guard, #38/#57 calibration)
       case 'chassis-furnace-overpressure':
-        if (
-          turretId === 'cinderlob' ||
-          turretId === 'mawbore' ||
-          turretId === 'ashrain' ||
-          turretId === 'tidereel'
-        ) {
-          return 5;
-        }
         // Zero-overheat tactical bot never triggers overheat stacks; align with #04 chassis-overheat-blast (10)
         return 10;
       case 'ballistics-vacuum-slipstream': {
-        if (turretId !== 'ashlance' && turretId !== 'tidereel') {
-          return 5;
-        }
         if (turretId === 'ashlance' && ashlanceHeatPressureCount >= 1) {
           return 34;
         }
@@ -3520,16 +4573,82 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         return 72;
       }
       case 'ballistics-resonance-crater':
-        // [R44-3] Without local shot-anchor discipline, bot sweeps globally and eats 79%-88% off-anchor 0.82x tax; align with #36
-        if (turretId === 'mawbore' || turretId === 'ashrain' || turretId === 'cinderlob') return 5;
+        // [R44-3 / R47-D] Without local shot-anchor discipline, bot sweeps globally and eats 79%-88% off-anchor 0.82x tax; align with #36
         return Math.max(8, 28 - directTaxPenalty);
       case 'ballistics-capacitor-strike':
-        if (turretId === 'cinderlob' || turretId === 'mawbore') return 5;
         return turretId === 'ashrain' || turretId === 'tidereel' ? 82 : 74;
       case 'ballistics-slag-mine-stake':
-        // [R44-3 / R47-A] Without deployable-stake telemetry to manually empower mines (98 dmg + burn), passive proximity value is moderate
-        if (turretId === 'cinderlob') return 5;
+        // [R44-3 / R47-A / R47-D] Without deployable-stake telemetry to manually empower mines (98 dmg + burn), passive proximity value is moderate
         return (turretId === 'mawbore' ? 56 : 42) - directTaxPenalty;
+      // Batch 3A expansion cards ([R49-2] explicit scoring, synergy & anti-synergy calibration)
+      case 'chassis-cryo-inversion-core': {
+        // #22/#07/#04/#24 conflicts return 5 via CARD_CONFLICTS above; penalize hot-trigger cards (#23 quench / #16 purge)
+        if (ownsQuench || ownsPurgeShield) {
+          return 28;
+        }
+        const base =
+          turretId === 'ashrain' || turretId === 'ashlance' || turretId === 'tidereel' ? 84 : 80;
+        return ownsKillVent || ownsGearshiftSurge ? base + 4 : base;
+      }
+      case 'ballistics-terminal-execution': {
+        // Exclusions (ashrain/cinderlob/mawbore) & conflicts (#44/#59) enforced via CARD_EXCLUDED_TURRETS / CARD_CONFLICTS above
+        if (ownsCapacitorStrike || ownsWeldDroneBay) {
+          return 10;
+        }
+        let score = turretId === 'ridgebreaker' || turretId === 'ashlance' ? 84 : 78;
+        if (ownsRedlineGov) score += 6;
+        if (ownsSniperHorizon || ownsSkewerRupture || ownsSplitHarvest) score += 4;
+        if (ownsClusterCinderlets) score -= 16;
+        return Math.min(94, score);
+      }
+      case 'ballistics-cluster-cinderlets': {
+        // Conflicts (#44/#59) enforced via CARD_CONFLICTS above; 1.28x crit-mult cap nerfs high-crit-mult turrets & #19
+        if (ownsCapacitorStrike || ownsWeldDroneBay) {
+          return 10;
+        }
+        let score: number;
+        if (turretId === 'ashrain') score = 84;
+        else if (turretId === 'mawbore') score = 80;
+        else if (turretId === 'tidereel' || turretId === 'cinderlob') score = 78;
+        else if (turretId === 'ridgebreaker') score = 32;
+        else score = 38; // ashlance 1.75x crit mult
+        if (ownsSplitHarvest) score -= 42;
+        if (ownsTerminalExecution) score -= 18;
+        return Math.max(12, score);
+      }
+      case 'survival-trench-baffle': {
+        // Strong anti-melee/thorns survival card; heavily penalized with #20 tide-glass-bounty (1.45*1.25=1.8125x ranged taken)
+        if (ownsGlassBounty) {
+          return 18;
+        }
+        const base =
+          turretId === 'mawbore'
+            ? 78
+            : turretId === 'ashrain' || turretId === 'tidereel'
+              ? 72
+              : turretId === 'cinderlob'
+                ? 66
+                : 60;
+        return hpRatio < 0.75 ? base + 12 : base;
+      }
+      case 'survival-weld-drone-bay': {
+        // Conflicts (#16/#49/#50/#44/#39/#33/#19) enforced via CARD_CONFLICTS above; penalize crit builds (#12/#21)
+        if (ownsCapacitorStrike || ownsSplitHarvest || ownsTerminalExecution || ownsClusterCinderlets) {
+          return 10;
+        }
+        const t0FriendlyBase =
+          turretId === 'cinderlob' ||
+          turretId === 'ridgebreaker' ||
+          turretId === 'mawbore' ||
+          turretId === 'tidereel'
+            ? 72
+            : 66;
+        let score = t0FriendlyBase + (hpRatio < 0.75 ? 16 : 0) + (ownsCryoInversion ? 6 : 0);
+        if (ownsSniperHorizon || ownsGearshiftSurge) {
+          score -= 44;
+        }
+        return Math.max(14, score);
+      }
       default:
         return 50;
     }
@@ -3598,7 +4717,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       coldBoreHotThreshold: COLD_BORE_HOT_THRESHOLD,
       coldBorePassiveCoolMult: COLD_BORE_PASSIVE_COOL_MULT,
       aegisShieldCost: AEGIS_SHIELD_COST,
+      cryoLowRedlineMinRatio: CRYO_LOW_REDLINE_MIN_RATIO,
+      cryoLowRedlineMaxRatio: CRYO_LOW_REDLINE_MAX_RATIO,
+      cryoHotPenaltyStartRatio: CRYO_HOT_PENALTY_START_RATIO,
+      cryoHotPenaltyPer10Pct: CRYO_HOT_PENALTY_PER_10_PCT,
+      cryoHotFireRateFloor: CRYO_HOT_FIRE_RATE_FLOOR,
+      cryoPassiveCoolMult: CRYO_PASSIVE_COOL_MULT,
       cardConflicts: CARD_CONFLICTS,
+      cardExcludedTurrets: CARD_EXCLUDED_TURRETS,
     },
     COLD_BORE_CONSTANTS: {
       coldBoreColdThreshold: COLD_BORE_COLD_THRESHOLD,
@@ -3617,6 +4743,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     createControllerState,
     isEngageableAsher,
     estimateAsherWorldSpeed,
+    computeEffectiveFireRate,
     computeEffectiveHeatPerShot,
     computeSafeCeiling,
     decideAim,

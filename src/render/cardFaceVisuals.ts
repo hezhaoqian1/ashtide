@@ -318,6 +318,88 @@ export interface WeldDroneUnitOptions {
   readonly alphaScale?: number | undefined;
 }
 
+export interface SlagBleedHeatBandOptions {
+  readonly leftX: number;
+  readonly rightX: number;
+  readonly defenseY: number;
+  readonly bandDepthPx: number;
+  readonly ventProgress: number;
+  readonly heatRatio: number;
+  readonly timeSec: number;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export interface ChokeBoreFocusConesOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly aimAngle: number;
+  readonly rangePx: number;
+  readonly halfAngleRad: number;
+  readonly focusRatio: number;
+  readonly timeSec?: number | undefined;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export interface SlagContagionTargetPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface SlagContagionLinkBurstOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
+  readonly progress: number;
+  readonly targets?: readonly SlagContagionTargetPoint[] | undefined;
+  readonly targetCount?: number | undefined;
+  readonly t0x?: number | undefined;
+  readonly t0y?: number | undefined;
+  readonly t1x?: number | undefined;
+  readonly t1y?: number | undefined;
+  readonly t2x?: number | undefined;
+  readonly t2y?: number | undefined;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly seed?: number | undefined;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export interface ShredResonanceArcOptions {
+  readonly fromX: number;
+  readonly fromY: number;
+  readonly toX: number;
+  readonly toY: number;
+  readonly shredRatio: number;
+  readonly progress: number;
+  readonly impactRadiusPx?: number | undefined;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly seed?: number | undefined;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export interface EmergencyBulkheadShutterOptions {
+  readonly leftX: number;
+  readonly rightX: number;
+  readonly y: number;
+  readonly heightPx?: number | undefined;
+  readonly active: boolean;
+  readonly remainingRatio: number;
+  readonly timeSec?: number | undefined;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
 /** Industrial wasteland dark-steel card surfaces (docs/CARDS.md §1.1–1.2). */
 export const CARD_SURFACE_COLORS = Object.freeze({
   base: 0x14171d,
@@ -563,6 +645,7 @@ const CARD_CLIP_SCRATCH: { minX: number; maxX: number; minY: number; maxY: numbe
 };
 const BATCH2B_SEG_SCRATCH = new Float64Array(96); // Up to 24 clipped line segments [x0, y0, x1, y1, ...]
 const BATCH2B_BOLT_SCRATCH_XY = new Float64Array(26); // Up to 13 polyline / polygon vertices [x, y, ...]
+const CONTAGION_TARGETS_SCRATCH = new Float64Array(6); // Up to 3 contagion link target endpoints [x, y, ...]
 const STAKE_DIAG_UNIT = new Float64Array([
   Math.SQRT1_2, Math.SQRT1_2,
   -Math.SQRT1_2, Math.SQRT1_2,
@@ -3160,8 +3243,12 @@ export function drawWorldDeployable(
     const lifeRatio = hasFiniteLife ? clamp01(dep.remainingTicks / dep.maxTicks) : 1;
     const relayReady = dep.relayCooldownTicks <= 0;
 
-    // 1. Outer remaining-lifetime arc track + progress ring
+    // 0. Pass-0 dark backing behind outer life ring & progress arc (clears >= 3.05:1 for low-life 0xd1545c over #4e5460 / #bc8025 / 2x Warder-ON)
     const lifeRingR = r * 1.14;
+    const lifeBackAlpha = lerp(0.86, 0.88, effFlash);
+    drawRingOutlineFast(g, dep.x, dep.y, lifeRingR, 16, 4.2, 0x0d1015, lifeBackAlpha);
+
+    // 1. Outer remaining-lifetime arc track + progress ring
     drawRingOutlineFast(g, dep.x, dep.y, lifeRingR, 16, 2.0, 0x2a2f38, 0.68);
 
     if (lifeRatio > 0.01) {
@@ -3218,10 +3305,10 @@ export function drawWorldDeployable(
       drawRingOutlineFast(g, dep.x, dep.y, r * 0.74, 8, 1.4, 0x569bc2, lerp(0.78, 0.94, effFlash));
     }
 
-    // 5. Central top pin electrode spire & crown
+    // 5. Central top pin electrode spire & crown (recharging muted bronze-steel >= 3.50:1 over 0x252b34 base, distinct from ready sulfur-gold & Flash-monotonic)
     const electrodeColor = relayReady
       ? lerpColorHex(0xc8b842, 0xf5ee9e, effFlash)
-      : lerpColorHex(0x6e6a46, 0x9e9554, effFlash);
+      : lerpColorHex(0x968f60, 0xbcb376, effFlash);
     const electrodeAlpha = lerp(0.84, 1.0, effFlash);
 
     drawSegmentQuadFast(
@@ -3542,19 +3629,52 @@ export function drawAsherExpansionMarkers(
     const ay = y;
     const anchorColor = lerpColorHex(0xb9a83a, 0xe3d474, effFlash);
     const anchorAlpha = lerp(0.86, 0.98, effFlash);
+    const prongBackAlpha = lerp(0.84, 0.88, effFlash);
 
+    // Pass-0a: +2.0px 0x0d1015 dark backing behind dual outward antenna prongs (strictly inside diamond Y-band, clears >= 5.20:1 over #4e5460 / #bc8025 / 2x Warder-ON)
+    let backTickCount = 0;
+    backTickCount = appendClippedSeg(
+      MARKER_SEG_SCRATCH,
+      backTickCount,
+      ax - 7.0,
+      ay,
+      ax - 2.5,
+      ay,
+      hasClip,
+      loX,
+      hiX,
+      loY,
+      hiY,
+    );
+    backTickCount = appendClippedSeg(
+      MARKER_SEG_SCRATCH,
+      backTickCount,
+      ax + 2.5,
+      ay,
+      ax + 7.0,
+      ay,
+      hasClip,
+      loX,
+      hiX,
+      loY,
+      hiY,
+    );
+    if (backTickCount > 0) {
+      strokeScratchSegs(g, MARKER_SEG_SCRATCH, backTickCount, 3.3, 0x0d1015, prongBackAlpha, opts.clipBounds);
+    }
+
+    // Pass-0b: Dark backing diamond
     if (hasClip) {
       if (isDiamondVisibleInRect(ax, ay, 4.4, 4.2, loX, hiX, loY, hiY)) {
         g.fillStyle(0x262111, 0.92);
         fillClippedDiamondRect(g, ax, ay, 4.4, 4.2, loX, hiX, loY, hiY);
       }
     } else {
-      // Dark backing diamond
       g.fillStyle(0x262111, 0.92);
       fillDiamond(g, ax, ay, 4.4, 4.2);
     }
 
-    // Flanking magnetic dipole antenna ticks
+    // Pass-1: Flanking magnetic dipole antenna ticks
     let tickCount = 0;
     tickCount = appendClippedSeg(
       MARKER_SEG_SCRATCH,
@@ -5099,25 +5219,27 @@ export function drawPainShackleTether(
   // Strictly below 2.0 Hz (WCAG 2.1 SC 2.3.1); Flash-OFF keeps pulseBoost = 0 (zero flicker)
   const pulse01 = 0.5 + 0.5 * Math.sin(safeTimeSec * 1.4 * TWO_PI);
 
-  // Monotonic Flash-OFF -> Flash-ON molten-amber & electric-yellow chain colors (WCAG >= 3.0:1 vs #22262e)
-  const strandOff = lerpColorHex(0xda7e26, 0xea9230, tension);
-  const strandOn = lerpColorHex(0xf59a32, 0xffb848, tension);
+  // Monotonic Flash-OFF -> Flash-ON molten-amber & electric-yellow chain colors (Flash-OFF rawL < 0.55; WCAG >= 3.91:1 over Pass-0 across #22262e..#FFFDF7)
+  const strandOff = lerpColorHex(0xf2a43c, 0xf6b048, tension);
+  const strandOn = lerpColorHex(0xf8b654, 0xffca68, tension);
   const strandColor = lerpColorHex(strandOff, strandOn, effFlash);
 
-  const coreOff = lerpColorHex(0xc4aa3a, 0xd6be4a, tension);
-  const coreOn = lerpColorHex(0xf4dc64, 0xfff49e, tension);
+  const coreOff = lerpColorHex(0xd4bc46, 0xd8c24c, tension);
+  const coreOn = lerpColorHex(0xf6e270, 0xfff6a8, tension);
   const coreColor = lerpColorHex(coreOff, coreOn, clamp01(effFlash * (0.85 + 0.15 * pulse01)));
 
   const pulseAlphaBoost = effFlash * (0.03 + 0.04 * tension) * pulse01;
+  const backAlpha = baseAlpha * lerp(0.78, 0.82, effFlash);
   const outerAlpha =
-    baseAlpha * clamp01(lerp(0.76 + 0.06 * tension, 0.86 + 0.06 * tension, effFlash) + pulseAlphaBoost);
+    baseAlpha * clamp01(lerp(0.86 + 0.03 * tension, 0.89 + 0.03 * tension, effFlash) + pulseAlphaBoost);
   const coreAlpha =
-    baseAlpha * clamp01(lerp(0.78 + 0.06 * tension, 0.86 + 0.06 * tension, effFlash) + pulseAlphaBoost);
+    baseAlpha * clamp01(lerp(0.88 + 0.03 * tension, 0.90 + 0.03 * tension, effFlash) + pulseAlphaBoost);
   const anchorAlpha =
     baseAlpha * clamp01(lerp(0.80 + 0.06 * tension, 0.88 + 0.06 * tension, effFlash) + effFlash * 0.05 * pulse01);
 
   const outerNodeR = lerp(4.0, 4.8, tension);
   const innerNodeR = lerp(2.4, 3.2, tension);
+  const backNodeR = outerNodeR + 1.0;
 
   const dx = ex - sx;
   const dy = ey - sy;
@@ -5129,6 +5251,10 @@ export function drawPainShackleTether(
       return;
     }
     if (hasClip) {
+      if (isDiamondVisibleInRect(sx, sy, backNodeR, backNodeR, loX, hiX, loY, hiY)) {
+        g.fillStyle(0x0d1015, backAlpha);
+        fillClippedDiamondRect(g, sx, sy, backNodeR, backNodeR, loX, hiX, loY, hiY);
+      }
       if (isDiamondVisibleInRect(sx, sy, outerNodeR, outerNodeR, loX, hiX, loY, hiY)) {
         g.fillStyle(strandColor, outerAlpha);
         fillClippedDiamondRect(g, sx, sy, outerNodeR, outerNodeR, loX, hiX, loY, hiY);
@@ -5138,6 +5264,8 @@ export function drawPainShackleTether(
         fillClippedDiamondRect(g, sx, sy, innerNodeR, innerNodeR, loX, hiX, loY, hiY);
       }
     } else {
+      g.fillStyle(0x0d1015, backAlpha);
+      fillDiamond(g, sx, sy, backNodeR, backNodeR);
       g.fillStyle(strandColor, outerAlpha);
       fillDiamond(g, sx, sy, outerNodeR, outerNodeR);
       g.fillStyle(coreColor, anchorAlpha);
@@ -5149,7 +5277,7 @@ export function drawPainShackleTether(
   const nx = -dy / dist;
   const ny = dx / dist;
 
-  // 1. Twin parallel molten-amber chain strands (tighten inward as tensionRatio approaches 1)
+  // Prepare twin parallel strands & zigzag chain-link vertices in preallocated scratch buffers
   const railSep = lerp(2.8, 1.8, tension);
   let strandSegs = 0;
   strandSegs = appendClippedSeg(
@@ -5178,30 +5306,7 @@ export function drawPainShackleTether(
     loY,
     hiY,
   );
-  strokeScratchSegs(
-    g,
-    BATCH2A_SEG_SCRATCH,
-    strandSegs,
-    lerp(1.9, 2.7, effFlash) * (0.9 + 0.25 * tension),
-    strandColor,
-    outerAlpha,
-    opts.clipBounds,
-  );
 
-  // 2. Clipped central segment core
-  drawSegmentQuadFast(
-    g,
-    sx,
-    sy,
-    ex,
-    ey,
-    lerp(1.4, 2.1, effFlash) * (0.9 + 0.2 * tension),
-    coreColor,
-    coreAlpha,
-    opts.clipBounds,
-  );
-
-  // 3. Deterministic alternating zigzag chain-link chevrons in preallocated scratch buffer
   const linkCount = clamp(Math.round(dist / 16), 3, SHACKLE_MAX_LINKS);
   const amp = Math.min(7.5, Math.max(1.8, dist * 0.085)) * lerp(1.0, 0.68, tension);
   SHACKLE_SCRATCH_XY[0] = sx;
@@ -5222,15 +5327,42 @@ export function drawPainShackleTether(
   SHACKLE_SCRATCH_XY[linkCount * 2] = ex;
   SHACKLE_SCRATCH_XY[linkCount * 2 + 1] = ey;
 
-  drawPolylineFast(
-    g,
-    SHACKLE_SCRATCH_XY,
-    linkCount + 1,
-    lerp(1.3, 2.0, effFlash) * (0.9 + 0.25 * tension),
-    coreColor,
-    coreAlpha,
-    opts.clipBounds,
-  );
+  const strandW = lerp(1.9, 2.7, effFlash) * (0.9 + 0.25 * tension);
+  const coreW = lerp(1.4, 2.1, effFlash) * (0.9 + 0.2 * tension);
+  const zigzagW = lerp(1.3, 2.0, effFlash) * (0.9 + 0.25 * tension);
+
+  // Pass 0 [R71-F1]: +2.0px 0x0d1015 @ baseAlpha * lerp(0.78, 0.82, effFlash) dark backing strictly BEFORE ALL foreground strands, core, zigzag & anchor diamonds
+  strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, strandSegs, strandW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
+  drawSegmentQuadFast(g, sx, sy, ex, ey, coreW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
+  drawPolylineFast(g, SHACKLE_SCRATCH_XY, linkCount + 1, zigzagW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
+  if (hasClip) {
+    const visBackA =
+      endpointAInside && isDiamondVisibleInRect(sx, sy, backNodeR, backNodeR, loX, hiX, loY, hiY);
+    const visBackB =
+      endpointBInside && isDiamondVisibleInRect(ex, ey, backNodeR, backNodeR, loX, hiX, loY, hiY);
+    if (visBackA || visBackB) {
+      g.fillStyle(0x0d1015, backAlpha);
+      if (visBackA) {
+        fillClippedDiamondRect(g, sx, sy, backNodeR, backNodeR, loX, hiX, loY, hiY);
+      }
+      if (visBackB) {
+        fillClippedDiamondRect(g, ex, ey, backNodeR, backNodeR, loX, hiX, loY, hiY);
+      }
+    }
+  } else {
+    g.fillStyle(0x0d1015, backAlpha);
+    fillDiamond(g, sx, sy, backNodeR, backNodeR);
+    fillDiamond(g, ex, ey, backNodeR, backNodeR);
+  }
+
+  // 1. Twin parallel molten-amber chain strands (tighten inward as tensionRatio approaches 1)
+  strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, strandSegs, strandW, strandColor, outerAlpha, opts.clipBounds);
+
+  // 2. Clipped central segment core
+  drawSegmentQuadFast(g, sx, sy, ex, ey, coreW, coreColor, coreAlpha, opts.clipBounds);
+
+  // 3. Deterministic alternating zigzag chain-link chevrons
+  drawPolylineFast(g, SHACKLE_SCRATCH_XY, linkCount + 1, zigzagW, coreColor, coreAlpha, opts.clipBounds);
 
   // 4. Small clamped anchor diamonds strictly for endpoints that lie inside clipBounds
   if (hasClip) {
@@ -5777,9 +5909,10 @@ export function drawResonanceCraterFx(
   if (fade <= 0.001 || alphaScale <= 0.001) return;
   const visFade = 1 - t * t;
   const isBright = alphaScale >= 0.99;
-  const safeStacks = Number.isFinite(opts.stacks) ? clamp(Math.floor(opts.stacks), 1, 3) : 1;
-  const stackRatio = (safeStacks - 1) * 0.5;
   const isDetonate = opts.mode === 'detonate';
+  const isCooldownAnchor = !isDetonate && Number.isFinite(opts.stacks) && Math.floor(opts.stacks) <= 0;
+  const safeStacks = isCooldownAnchor ? 0 : (Number.isFinite(opts.stacks) ? clamp(Math.floor(opts.stacks), 1, 3) : 1);
+  const stackRatio = safeStacks >= 1 ? (safeStacks - 1) * 0.5 : 0;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
 
@@ -5819,6 +5952,16 @@ export function drawResonanceCraterFx(
       opts.bounds,
       true,
     );
+    return;
+  }
+
+  if (isCooldownAnchor) {
+    // [Q5] Active 0-stack cooldown anchor (enforces -18% off-anchor tax): dark-backed cool/dim slate-amber outer contour,
+    // 0 inner charge arcs, WCAG >= 3.0:1 over #22262e asphalt, Flash-OFF lum < 0.55, gentle Flash-ON delta (strobe-safe).
+    const coolRingColor = lerpColorHex(0xb8a28c, 0xcab6a0, effFlash);
+    const coolOuterW = lerp(1.7, 2.3, effFlash) * (0.76 + 0.24 * fade);
+    drawRingOutlineFast(g, opts.x, opts.y, outerR + 1, 12, coolOuterW + 2, 0x0d1015, visFade * 0.76, opts.bounds, true);
+    drawRingOutlineFast(g, opts.x, opts.y, outerR, 12, coolOuterW, coolRingColor, visFade * lerp(0.78, 0.88, effFlash), opts.bounds, true);
     return;
   }
 
@@ -6568,5 +6711,631 @@ export function drawWeldDroneUnit(g: ProceduralGraphicsLike, opts: WeldDroneUnit
   const coreStyle = fillClippedOctagon(g, opts.x, opts.y, coreR, Math.PI / 8, hasClip, loX, hiX, loY, hiY, mintColor, coreAlpha);
   if (hasSpark) {
     fillClippedCenteredDiamond(g, opts.targetX, opts.targetY, sparkR, hasClip, loX, hiX, loY, hiY, mintColor, coreAlpha, coreStyle);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Batch 3B Clipped Battlefield FX (#25 Slag Bleed Heat Band, #32 Choke Bore Focus Cones, #45 Slag Contagion Link Burst, #46 Shred Resonance Arc, #53 Emergency Bulkhead Shutter)
+// ---------------------------------------------------------------------------
+
+function strokeTailScratchSegs(
+  g: ProceduralGraphicsLike,
+  headSegs: number,
+  totalSegs: number,
+  width: number,
+  color: number,
+  alpha: number,
+  bounds?: ClipBoundsRect | undefined,
+): void {
+  const tailSegs = totalSegs - headSegs;
+  if (tailSegs <= 0) return;
+  const off = headSegs * 4;
+  for (let i = 0; i < tailSegs * 4; i += 1) BATCH2B_SEG_SCRATCH[i] = BATCH2B_SEG_SCRATCH[off + i]!;
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, tailSegs, width, color, alpha, bounds);
+}
+
+function drawBandRailsThrottled(
+  g: ProceduralGraphicsLike,
+  x0: number,
+  x1: number,
+  topY: number,
+  botY: number,
+  throtW: number,
+  color: number,
+  alpha: number,
+  hasClip: boolean,
+  loX: number,
+  hiX: number,
+  loY: number,
+  hiY: number,
+  bounds?: ClipBoundsRect | undefined,
+): void {
+  const halfW = throtW * 0.5;
+  let segs = 0;
+  if (botY - topY > 7.0) {
+    segs = appendClippedSeg(BATCH2B_SEG_SCRATCH, segs, x0, topY + halfW, x1, topY + halfW, hasClip, loX, hiX, loY, hiY);
+    segs = appendClippedSeg(BATCH2B_SEG_SCRATCH, segs, x0, botY - halfW, x1, botY - halfW, hasClip, loX, hiX, loY, hiY);
+  } else {
+    const midY = (topY + botY) * 0.5;
+    segs = appendClippedSeg(BATCH2B_SEG_SCRATCH, segs, x0, midY, x1, midY, hasClip, loX, hiX, loY, hiY);
+  }
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, segs, throtW, color, alpha, bounds);
+}
+
+/** #25 沥渣导热管: defense-line thermal exhaust heat band with forge-amber/vermilion vented heat ribs & pulsing upward louver bars, clipped to bounds. */
+export function drawSlagBleedHeatBand(g: ProceduralGraphicsLike, opts: SlagBleedHeatBandOptions): void {
+  if (!Number.isFinite(opts.leftX) || !Number.isFinite(opts.rightX) || !Number.isFinite(opts.defenseY) || !Number.isFinite(opts.bandDepthPx) || opts.bandDepthPx <= 0 || !Number.isFinite(opts.ventProgress) || !Number.isFinite(opts.heatRatio)) return;
+  const x0 = Math.min(opts.leftX, opts.rightX), x1 = Math.max(opts.leftX, opts.rightX), spanX = x1 - x0;
+  if (spanX <= 1e-3) return;
+  const vent = clamp01(opts.ventProgress), alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (vent <= 0.001 || alphaScale <= 0.001) return;
+
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+  const topY = opts.defenseY - opts.bandDepthPx, botY = opts.defenseY;
+  if (hasClip && (x1 < loX || x0 > hiX || botY < loY || topY > hiY)) return;
+
+  const heat = clamp01(opts.heatRatio), visFade = 1 - (1 - vent) * (1 - vent);
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const pulse01 = 0.5 + 0.5 * Math.sin((Number.isFinite(opts.timeSec) ? opts.timeSec : 0) * 1.35 * TWO_PI); // Strictly < 2.0 Hz; Flash-OFF stays steady-state
+  const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
+
+  // Monotonic thermal forge-amber/vermilion palette (WCAG >= 3.05:1 over Pass-0 across all vent ratios; Flash-OFF rawL < 0.55)
+  const bedColor = lerpColorHex(0x522112, 0x8c3818, effFlash);
+  const railOffColor = lerpColorHex(0xf6a64c, 0xf8b054, heat);
+  const railColor = lerpColorHex(railOffColor, lerpColorHex(0xffd07a, 0xffe49c, heat), flashPulse);
+  const louverColor = lerpColorHex(lerpColorHex(0xf4aa50, 0xf8b458, heat), lerpColorHex(0xffdc88, 0xfff0b2, heat), flashPulse);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = visFade * lerp(0.098, 0.110, effFlash) * clamp01(alphaScale / 0.24);
+    drawBandRailsThrottled(g, x0, x1, topY, botY, Math.min(opts.bandDepthPx * 0.4, lerp(1.8, 2.5, effFlash)), railOffColor, throttledAlpha, hasClip, loX, hiX, loY, hiY, opts.bounds);
+    return;
+  }
+
+  const backAlpha = visFade * lerp(0.75, 0.76, effFlash);
+  const depthScale = Math.min(1, opts.bandDepthPx / 5.2);
+  const rawRailW = lerp(2.2, 3.2, effFlash);
+  const railW = rawRailW * depthScale, louverW = lerp(1.7, 2.5, effFlash) * depthScale, backStrokeW = (rawRailW + 2.0) * depthScale;
+  const railInset = 2.6 * depthScale;
+  const topRailY = topY + railInset, botRailY = botY - railInset, innerH = Math.max(0, botRailY - topRailY);
+
+  let railSegs = 0;
+  if (innerH > 1.0) {
+    railSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, railSegs, x0, topRailY, x1, topRailY, hasClip, loX, hiX, loY, hiY);
+    railSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, railSegs, x0, botRailY, x1, botRailY, hasClip, loX, hiX, loY, hiY);
+  } else {
+    const midY = (topY + botY) * 0.5;
+    railSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, railSegs, x0, midY, x1, midY, hasClip, loX, hiX, loY, hiY);
+  }
+
+  let allSegs = railSegs;
+  if (innerH >= 10) {
+    const riseShift = effFlash > 0 ? Math.min(8, innerH * 0.06) * effFlash * pulse01 : 0;
+    const dashGap = Math.min(18, spanX * 0.05), dashW = (spanX - dashGap * 4) / 3;
+    if (dashW > 2) {
+      for (let row = 0; row < 3; row += 1) {
+        const ly = Math.max(topRailY + 5.2, botRailY - innerH * (0.24 + row * 0.26) - riseShift);
+        for (let col = 0; col < 3; col += 1) {
+          const dx0 = x0 + dashGap + col * (dashW + dashGap);
+          allSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, allSegs, dx0, ly, dx0 + dashW, ly, hasClip, loX, hiX, loY, hiY);
+        }
+      }
+    }
+    for (let rib = 0; rib < 5; rib += 1) {
+      const rx = x0 + spanX * ((rib + 0.5) / 5);
+      const ribLen = Math.min(innerH * 0.82, innerH * (0.20 + 0.24 * heat) * ((rib & 1) === 0 ? 1.0 : 0.72));
+      if (ribLen > 2) allSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, allSegs, rx, botRailY, rx, botRailY - ribLen, hasClip, loX, hiX, loY, hiY);
+    }
+  }
+
+  // Translucent thermal exhaust bed (<= 0.31 alpha) underneath Pass-0 dark backing
+  fillClippedQuad(g, x0, topY, x1, topY, x1, botY, x0, botY, hasClip, loX, hiX, loY, hiY, bedColor, visFade * lerp(0.14 + 0.05 * heat, 0.24 + 0.07 * heat, effFlash), false);
+
+  // Pass 0: Unified +2.0px 0x0d1015 @ 0.75-0.76 dark backing strictly before ALL foreground (WebGL & Canvas2D)
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, allSegs, backStrokeW, 0x0d1015, backAlpha, opts.bounds, false);
+
+  // Pass 1: Foreground thermal frontier/manifold rails + pulsing upward louver bars & exhaust heat ribs
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, railSegs, railW, railColor, visFade * lerp(0.90, 0.99, effFlash), opts.bounds);
+  strokeTailScratchSegs(g, railSegs, allSegs, louverW, louverColor, visFade * lerp(0.88, 0.98, effFlash), opts.bounds);
+}
+
+/** #32 缩膛收束套: tightened magnetic choke-bore muzzle collar fins + converging precision sightline & focus chevrons along aimAngle, clipped to bounds. */
+export function drawChokeBoreFocusCones(g: ProceduralGraphicsLike, opts: ChokeBoreFocusConesOptions): void {
+  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.aimAngle) || !Number.isFinite(opts.rangePx) || opts.rangePx <= 0 || !Number.isFinite(opts.halfAngleRad) || opts.halfAngleRad < 0 || !Number.isFinite(opts.focusRatio)) return;
+  const focus = clamp01(opts.focusRatio), alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (focus <= 0.001 || alphaScale <= 0.001) return;
+
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+  const visFade = 1 - (1 - focus) * (1 - focus);
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const pulse01 = 0.5 + 0.5 * Math.sin((opts.timeSec !== undefined && Number.isFinite(opts.timeSec) ? opts.timeSec : 0) * 1.45 * TWO_PI); // Strictly < 2.0 Hz
+  const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
+
+  const ux = Math.cos(opts.aimAngle), uy = Math.sin(opts.aimAngle), px = -uy, py = ux;
+  const tightHalf = clamp(opts.halfAngleRad, 0.015, 0.32), wideHalf = Math.min(0.46, Math.max(tightHalf * 2.8, 0.18));
+
+  // Monotonic industrial steel-cyan / cobalt pierce palette (WCAG >= 3.05:1 over Pass-0; Flash-OFF rawL < 0.55)
+  const bedColor = lerpColorHex(0x1b3a58, 0x326a9e, effFlash);
+  const beamOffColor = 0x6ab8e2, beamColor = lerpColorHex(beamOffColor, 0xa8e6ff, flashPulse);
+  const finColor = lerpColorHex(0x7cc8ec, 0xd4f6ff, flashPulse);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = visFade * lerp(0.104, 0.116, effFlash) * clamp01(alphaScale / 0.24);
+    const throtW = lerp(1.6, 2.3, effFlash), minSepStart = (2.3 + 3.0) / (2 * Math.sin(tightHalf));
+    let segs = 0;
+    if (opts.rangePx > minSepStart + 4.0) {
+      const cL = Math.cos(opts.aimAngle - tightHalf), sL = Math.sin(opts.aimAngle - tightHalf);
+      const cR = Math.cos(opts.aimAngle + tightHalf), sR = Math.sin(opts.aimAngle + tightHalf);
+      segs = appendClippedSeg(BATCH2B_SEG_SCRATCH, segs, opts.x + cL * minSepStart, opts.y + sL * minSepStart, opts.x + cL * opts.rangePx, opts.y + sL * opts.rangePx, hasClip, loX, hiX, loY, hiY);
+      segs = appendClippedSeg(BATCH2B_SEG_SCRATCH, segs, opts.x + cR * minSepStart, opts.y + sR * minSepStart, opts.x + cR * opts.rangePx, opts.y + sR * opts.rangePx, hasClip, loX, hiX, loY, hiY);
+    } else {
+      const r0 = opts.rangePx * 0.12;
+      segs = appendClippedSeg(BATCH2B_SEG_SCRATCH, segs, opts.x + ux * r0, opts.y + uy * r0, opts.x + ux * opts.rangePx, opts.y + uy * opts.rangePx, hasClip, loX, hiX, loY, hiY);
+    }
+    strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, segs, throtW, beamOffColor, throttledAlpha, opts.bounds);
+    return;
+  }
+
+  const backAlpha = visFade * lerp(0.75, 0.76, effFlash);
+  const rStart = Math.min(10, opts.rangePx * 0.10);
+  const collarEnd = Math.min(opts.rangePx * 0.42, Math.max(Math.min(opts.rangePx * 0.65, 24), opts.rangePx * 0.22));
+  const tanTight = Math.tan(tightHalf), w0 = Math.max(2.5, rStart * tanTight);
+  const wCollar = Math.max(2.5, collarEnd * tanTight), w1 = Math.max(wCollar + 0.5, opts.rangePx * tanTight);
+  const finInStart = Math.max(wCollar + 4.0, rStart * Math.tan(wideHalf) + 6.5 - 1.5 * focus), finInEnd = wCollar + 1.4;
+  const finThick = clamp(opts.rangePx * 0.032, 3.0, 6.0);
+  const railW = lerp(1.8, 2.6, effFlash), chevW = lerp(1.5, 2.2, effFlash), backStrokeW = railW + 2.0;
+  const pipR = clamp(opts.rangePx * 0.022, 2.6, 4.6), pipX = opts.x + ux * collarEnd, pipY = opts.y + uy * collarEnd;
+
+  let beamSegs = 0;
+  beamSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, beamSegs, opts.x + ux * collarEnd + px * wCollar, opts.y + uy * collarEnd + py * wCollar, opts.x + ux * opts.rangePx + px * w1, opts.y + uy * opts.rangePx + py * w1, hasClip, loX, hiX, loY, hiY);
+  beamSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, beamSegs, opts.x + ux * collarEnd - px * wCollar, opts.y + uy * collarEnd - py * wCollar, opts.x + ux * opts.rangePx - px * w1, opts.y + uy * opts.rangePx - py * w1, hasClip, loX, hiX, loY, hiY);
+  beamSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, beamSegs, opts.x + ux * rStart, opts.y + uy * rStart, opts.x + ux * opts.rangePx, opts.y + uy * opts.rangePx, hasClip, loX, hiX, loY, hiY);
+
+  let allSegs = beamSegs;
+  const refOut0 = finInStart + finThick + 2.5, refOut1 = finInStart * 0.85 + finThick + 1.0, refEnd = collarEnd * 0.82;
+  allSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, allSegs, opts.x + ux * rStart + px * refOut0, opts.y + uy * rStart + py * refOut0, opts.x + ux * refEnd + px * refOut1, opts.y + uy * refEnd + py * refOut1, hasClip, loX, hiX, loY, hiY);
+  allSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, allSegs, opts.x + ux * rStart - px * refOut0, opts.y + uy * rStart - py * refOut0, opts.x + ux * refEnd - px * refOut1, opts.y + uy * refEnd - py * refOut1, hasClip, loX, hiX, loY, hiY);
+
+  if (opts.rangePx - collarEnd > 14) {
+    const chevBack = Math.min(12, (opts.rangePx - collarEnd) * 0.14), wingDelta = clamp(opts.rangePx * 0.045, 4.5, 9.0);
+    for (let i = 0; i < 3; i += 1) {
+      const sTip = lerp(collarEnd, opts.rangePx, 0.44 + i * 0.21), sBack = Math.max(collarEnd + 2, sTip - chevBack);
+      const tipLat = Math.max(1.5, Math.max(2.5, sTip * tanTight) * (0.95 - 0.10 * effFlash * pulse01)), wingLat = tipLat + wingDelta;
+      allSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, allSegs, opts.x + ux * sBack + px * wingLat, opts.y + uy * sBack + py * wingLat, opts.x + ux * sTip + px * tipLat, opts.y + uy * sTip + py * tipLat, hasClip, loX, hiX, loY, hiY);
+      allSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, allSegs, opts.x + ux * sBack - px * wingLat, opts.y + uy * sBack - py * wingLat, opts.x + ux * sTip - px * tipLat, opts.y + uy * sTip - py * tipLat, hasClip, loX, hiX, loY, hiY);
+    }
+  }
+
+  // Translucent tightened focus cone bed (<= 0.24 alpha) underneath Pass-0 dark backing
+  fillClippedQuad(g, opts.x + ux * rStart + px * w0, opts.y + uy * rStart + py * w0, opts.x + ux * opts.rangePx + px * w1, opts.y + uy * opts.rangePx + py * w1, opts.x + ux * opts.rangePx - px * w1, opts.y + uy * opts.rangePx - py * w1, opts.x + ux * rStart - px * w0, opts.y + uy * rStart - py * w0, hasClip, loX, hiX, loY, hiY, bedColor, visFade * lerp(0.14, 0.24, effFlash), false);
+
+  // Pass 0: Unified +1.0px/side fin & diamond backing + +2.0px stroke backing strictly before ALL foreground (WebGL & Canvas2D)
+  let backStyle = false;
+  const bS0 = rStart - 1.0, bS1 = collarEnd + 1.0;
+  for (let side = -1; side <= 1; side += 2) {
+    const bIn0 = side * (finInStart - 1.0), bIn1 = side * (finInEnd - 1.0), bOut0 = side * (finInStart + finThick + 1.0), bOut1 = side * (finInEnd + finThick + 1.0);
+    if (fillClippedQuad(g, opts.x + ux * bS0 + px * bIn0, opts.y + uy * bS0 + py * bIn0, opts.x + ux * bS1 + px * bIn1, opts.y + uy * bS1 + py * bIn1, opts.x + ux * bS1 + px * bOut1, opts.y + uy * bS1 + py * bOut1, opts.x + ux * bS0 + px * bOut0, opts.y + uy * bS0 + py * bOut0, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, backStyle)) backStyle = true;
+  }
+  backStyle = strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, allSegs, backStrokeW, 0x0d1015, backAlpha, opts.bounds, backStyle);
+  fillClippedCenteredDiamond(g, pipX, pipY, pipR + 1.0, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, backStyle);
+
+  // Pass 1: Foreground magnetic choke fins, flanking tight rails + center sightline, converging chevrons & focus lock diamond
+  const beamAlpha = visFade * lerp(0.88, 0.98, effFlash);
+  let finStyle = false;
+  for (let side = -1; side <= 1; side += 2) {
+    const fIn0 = side * finInStart, fIn1 = side * finInEnd, fOut0 = side * (finInStart + finThick), fOut1 = side * (finInEnd + finThick);
+    if (fillClippedQuad(g, opts.x + ux * rStart + px * fIn0, opts.y + uy * rStart + py * fIn0, opts.x + ux * collarEnd + px * fIn1, opts.y + uy * collarEnd + py * fIn1, opts.x + ux * collarEnd + px * fOut1, opts.y + uy * collarEnd + py * fOut1, opts.x + ux * rStart + px * fOut0, opts.y + uy * rStart + py * fOut0, hasClip, loX, hiX, loY, hiY, beamColor, beamAlpha, finStyle)) finStyle = true;
+  }
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, beamSegs, railW, beamColor, beamAlpha, opts.bounds);
+  strokeTailScratchSegs(g, beamSegs, allSegs, chevW, finColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds);
+  fillClippedCenteredDiamond(g, pipX, pipY, pipR, hasClip, loX, hiX, loY, hiY, finColor, visFade * lerp(0.88, 0.99, effFlash));
+}
+
+/** #45 灰疫传裂: infected asher death-spread contagion burst with fractured hexagonal spore-ring + up to 3 segmented contagion transfer tendrils in sulfur-gold, clipped to bounds. */
+export function drawSlagContagionLinkBurst(g: ProceduralGraphicsLike, opts: SlagContagionLinkBurstOptions): void {
+  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.radiusPx) || opts.radiusPx <= 0 || !Number.isFinite(opts.progress)) return;
+  const t = clamp01(opts.progress), fade = 1 - t, alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (fade <= 0.001 || alphaScale <= 0.001) return;
+
+  const visFade = 1 - t * t, easeOut = 1 - fade * fade, effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+  const curR = Math.min(opts.radiusPx, Math.max(Math.min(8, opts.radiusPx), opts.radiusPx * (0.30 + 0.70 * easeOut))), ringR = curR * 0.46;
+
+  // Monotonic toxic sulfur-gold chain palette (WCAG >= 3.05:1 over Pass-0; Flash-OFF rawL < 0.55)
+  const bedColor = lerpColorHex(0x423e12, 0x766e1e, effFlash);
+  const ringOffColor = 0xc8bc3c, ringColor = lerpColorHex(ringOffColor, 0xfff48c, effFlash);
+  const tendrilColor = lerpColorHex(0xb8c644, 0xeaff98, effFlash);
+
+  const explicitEmptyTargets =
+    (opts.targets !== undefined && opts.targets.length === 0) ||
+    (opts.targets === undefined &&
+      opts.targetCount !== undefined &&
+      Number.isFinite(opts.targetCount) &&
+      Math.floor(opts.targetCount) <= 0);
+  if (explicitEmptyTargets) {
+    return;
+  }
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = visFade * lerp(0.096, 0.108, effFlash) * clamp01(alphaScale / 0.24);
+    drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6, opts.x, opts.y, ringR, Math.min(ringR * 0.45, lerp(1.8, 2.5, effFlash) * (0.55 + 0.45 * fade)), ringOffColor, throttledAlpha, opts.bounds, true);
+    return;
+  }
+
+  // Resolve up to 3 target endpoints into zero-alloc CONTAGION_TARGETS_SCRATCH
+  let tCount = 0;
+  if (opts.targets !== undefined && opts.targets.length > 0) {
+    for (let i = 0; i < opts.targets.length && tCount < 3; i += 1) {
+      const pt = opts.targets[i];
+      if (pt !== undefined && Number.isFinite(pt.x) && Number.isFinite(pt.y) && Math.hypot(pt.x - opts.x, pt.y - opts.y) > 1e-3) {
+        CONTAGION_TARGETS_SCRATCH[tCount * 2] = pt.x; CONTAGION_TARGETS_SCRATCH[tCount * 2 + 1] = pt.y; tCount += 1;
+      }
+    }
+  } else {
+    const maxFlat = opts.targetCount !== undefined && Number.isFinite(opts.targetCount) ? clamp(Math.floor(opts.targetCount), 0, 3) : 3;
+    if (maxFlat >= 1 && opts.t0x !== undefined && opts.t0y !== undefined && Number.isFinite(opts.t0x) && Number.isFinite(opts.t0y) && Math.hypot(opts.t0x - opts.x, opts.t0y - opts.y) > 1e-3) { CONTAGION_TARGETS_SCRATCH[tCount * 2] = opts.t0x; CONTAGION_TARGETS_SCRATCH[tCount * 2 + 1] = opts.t0y; tCount += 1; }
+    if (tCount < maxFlat && opts.t1x !== undefined && opts.t1y !== undefined && Number.isFinite(opts.t1x) && Number.isFinite(opts.t1y) && Math.hypot(opts.t1x - opts.x, opts.t1y - opts.y) > 1e-3) { CONTAGION_TARGETS_SCRATCH[tCount * 2] = opts.t1x; CONTAGION_TARGETS_SCRATCH[tCount * 2 + 1] = opts.t1y; tCount += 1; }
+    if (tCount < maxFlat && opts.t2x !== undefined && opts.t2y !== undefined && Number.isFinite(opts.t2x) && Number.isFinite(opts.t2y) && Math.hypot(opts.t2x - opts.x, opts.t2y - opts.y) > 1e-3) { CONTAGION_TARGETS_SCRATCH[tCount * 2] = opts.t2x; CONTAGION_TARGETS_SCRATCH[tCount * 2 + 1] = opts.t2y; tCount += 1; }
+  }
+  if (tCount === 0) {
+    const synthN = opts.targetCount !== undefined && Number.isFinite(opts.targetCount) ? clamp(Math.floor(opts.targetCount), 1, 3) : 3;
+    const baseA = -Math.PI * 0.5 + (safeSeed !== 0 ? deterministicSignedUnit(safeSeed, 5) * 0.35 : 0);
+    for (let i = 0; i < synthN; i += 1) {
+      const a = baseA + i * (TWO_PI / synthN) + (safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 17 + 3) * 0.14 : 0);
+      CONTAGION_TARGETS_SCRATCH[i * 2] = opts.x + Math.cos(a) * opts.radiusPx;
+      CONTAGION_TARGETS_SCRATCH[i * 2 + 1] = opts.y + Math.sin(a) * opts.radiusPx;
+    }
+    tCount = synthN;
+  }
+
+  const backAlpha = visFade * lerp(0.75, 0.76, effFlash);
+  const ringW = lerp(2.1, 3.1, effFlash) * (0.55 + 0.45 * fade), tendrilW = lerp(1.7, 2.5, effFlash) * (0.55 + 0.45 * fade);
+  const coreR = clamp(ringR * 0.28, 3.0, 6.8) * (0.55 + 0.45 * fade), sporeR = clamp(ringR * 0.24, 2.8, 5.8) * (0.55 + 0.45 * fade);
+
+  let hexSegs = 0;
+  for (let i = 0; i < 6; i += 1) {
+    const next = i + 1 < 6 ? i + 1 : 0;
+    const vx0 = opts.x + UNIT_CIRCLE_6[i * 2]! * ringR, vy0 = opts.y + UNIT_CIRCLE_6[i * 2 + 1]! * ringR;
+    const vx1 = opts.x + UNIT_CIRCLE_6[next * 2]! * ringR, vy1 = opts.y + UNIT_CIRCLE_6[next * 2 + 1]! * ringR;
+    hexSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, hexSegs, lerp(vx0, vx1, 0.10), lerp(vy0, vy1, 0.10), lerp(vx0, vx1, 0.90), lerp(vy0, vy1, 0.90), hasClip, loX, hiX, loY, hiY);
+  }
+
+  const reach = 0.35 + 0.65 * easeOut;
+  let allSegs = hexSegs;
+  for (let k = 0; k < tCount; k += 1) {
+    const ex = opts.x + (CONTAGION_TARGETS_SCRATCH[k * 2]! - opts.x) * reach, ey = opts.y + (CONTAGION_TARGETS_SCRATCH[k * 2 + 1]! - opts.y) * reach;
+    CONTAGION_TARGETS_SCRATCH[k * 2] = ex; CONTAGION_TARGETS_SCRATCH[k * 2 + 1] = ey;
+    const tdx = ex - opts.x, tdy = ey - opts.y, tlen = Math.hypot(tdx, tdy);
+    if (tlen > 1e-3) {
+      const sf = tlen > ringR * 0.85 ? (ringR * 0.78) / tlen : 0, sx = opts.x + tdx * sf, sy = opts.y + tdy * sf;
+      const pnx = -tdy / tlen, pny = tdx / tlen, amp = Math.min(12, Math.max(3, tlen * 0.11));
+      const sDir = deterministicSignedUnit(safeSeed, k * 31 + 7) >= 0 ? 1 : -1;
+      const m1x = lerp(sx, ex, 0.36) + pnx * sDir * amp, m1y = lerp(sy, ey, 0.36) + pny * sDir * amp;
+      const m2x = lerp(sx, ex, 0.70) - pnx * sDir * amp * 0.75, m2y = lerp(sy, ey, 0.70) - pny * sDir * amp * 0.75;
+      allSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, allSegs, sx, sy, m1x, m1y, hasClip, loX, hiX, loY, hiY);
+      allSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, allSegs, m1x, m1y, m2x, m2y, hasClip, loX, hiX, loY, hiY);
+      allSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, allSegs, m2x, m2y, ex, ey, hasClip, loX, hiX, loY, hiY);
+    }
+  }
+
+  // Translucent fractured hex spore bed (<= 0.24 alpha) underneath Pass-0 dark backing
+  fillClippedHexagon(g, UNIT_CIRCLE_6, opts.x, opts.y, ringR * 0.80, hasClip, loX, hiX, loY, hiY, bedColor, visFade * lerp(0.14, 0.24, effFlash));
+
+  // Pass 0: Unified +2.0px stroke & +1.0px/side diamond 0x0d1015 @ 0.75-0.76 dark backing strictly before ALL foreground (WebGL & Canvas2D)
+  let backStyle = strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, allSegs, ringW + 2.0, 0x0d1015, backAlpha, opts.bounds, false);
+  backStyle = fillClippedCenteredDiamond(g, opts.x, opts.y, coreR + 1.0, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, backStyle);
+  for (let k = 0; k < tCount; k += 1) backStyle = fillClippedCenteredDiamond(g, CONTAGION_TARGETS_SCRATCH[k * 2]!, CONTAGION_TARGETS_SCRATCH[k * 2 + 1]!, sporeR + 1.0, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, backStyle);
+
+  // Pass 1: Foreground fractured hex spore-ring, segmented contagion transfer tendrils & epicenter/target spore diamonds
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, hexSegs, ringW, ringColor, visFade * lerp(0.88, 0.98, effFlash), opts.bounds);
+  strokeTailScratchSegs(g, hexSegs, allSegs, tendrilW, tendrilColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds);
+  const diamAlpha = visFade * lerp(0.88, 0.99, effFlash);
+  let diamStyle = fillClippedCenteredDiamond(g, opts.x, opts.y, coreR, hasClip, loX, hiX, loY, hiY, ringColor, diamAlpha, false);
+  for (let k = 0; k < tCount; k += 1) diamStyle = fillClippedCenteredDiamond(g, CONTAGION_TARGETS_SCRATCH[k * 2]!, CONTAGION_TARGETS_SCRATCH[k * 2 + 1]!, sporeR, hasClip, loX, hiX, loY, hiY, ringColor, diamAlpha, diamStyle);
+}
+
+/** #46 蚀甲共鸣链: armor-shred high-voltage gold/white-gold zigzag resonance arc with shredded armor diamond ticks & impact ring at (toX, toY), clipped to bounds. */
+export function drawShredResonanceArc(g: ProceduralGraphicsLike, opts: ShredResonanceArcOptions): void {
+  if (!Number.isFinite(opts.fromX) || !Number.isFinite(opts.fromY) || !Number.isFinite(opts.toX) || !Number.isFinite(opts.toY) || !Number.isFinite(opts.shredRatio) || !Number.isFinite(opts.progress)) return;
+  if (opts.impactRadiusPx !== undefined && (!Number.isFinite(opts.impactRadiusPx) || opts.impactRadiusPx <= 0)) return;
+  const t = clamp01(opts.progress), fade = 1 - t, alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (fade <= 0.001 || alphaScale <= 0.001) return;
+  const dx = opts.toX - opts.fromX, dy = opts.toY - opts.fromY, dist = Math.hypot(dx, dy);
+  if (dist <= 1e-3) return;
+
+  const shred = clamp01(opts.shredRatio), visFade = 1 - t * t, easeOut = 1 - fade * fade;
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+  const ux = dx / dist, uy = dy / dist, px = -uy, py = ux;
+  const impactBaseR = opts.impactRadiusPx === undefined ? 16 : opts.impactRadiusPx;
+  const impactR = Math.min(impactBaseR, Math.max(Math.min(5, impactBaseR), impactBaseR * (0.45 + 0.55 * easeOut)));
+
+  // Monotonic high-voltage gold / white-gold chain palette (WCAG >= 3.05:1 over Pass-0; Flash-OFF rawL < 0.55)
+  const boltOffColor = lerpColorHex(0xc8ae3c, 0xd4bc48, shred);
+  const boltColor = lerpColorHex(boltOffColor, 0xfff8c8, effFlash);
+  const tickColor = lerpColorHex(0xd6be50, 0xfffce0, effFlash);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = visFade * lerp(0.094, 0.106, effFlash) * clamp01(alphaScale / 0.24);
+    const throtRingW = Math.min(impactR * 0.45, lerp(1.6 + 0.4 * shred, 2.3 + 0.5 * shred, effFlash) * (0.55 + 0.45 * fade));
+    let styleSet = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_8, opts.toX, opts.toY, impactR, throtRingW, boltOffColor, throttledAlpha, opts.bounds, true, false);
+    if (dist > impactR + 4.0) {
+      const boltEndDist = dist - impactR - 1.0, segCount = clamp(Math.round(boltEndDist / 26), 3, 7);
+      const maxAmp = Math.min(12, Math.max(3.5, boltEndDist * 0.08)) * (0.75 + 0.25 * shred);
+      const throtBoltW = lerp(1.6 + 0.5 * shred, 2.3 + 0.7 * shred, effFlash) * (0.55 + 0.45 * fade);
+      if (typeof g.fillTriangle === 'function') {
+        const halfW = throtBoltW * 0.5, stepS = boltEndDist / segCount;
+        let prevS = 0, prevL = 0, prevH = halfW;
+        for (let i = 1; i <= segCount; i += 1) {
+          const u = i / segCount, curS = boltEndDist * u;
+          const curL = i < segCount ? (deterministicSignedUnit(safeSeed, i * 23 + 9) * 0.45 + ((i & 1) === 0 ? 1 : -1) * 0.55) * maxAmp * Math.sin(u * Math.PI) : 0;
+          const curH = i < segCount ? Math.min(halfW * 1.45, halfW * (Math.hypot(curL - prevL, stepS) / Math.max(1e-3, stepS))) : halfW;
+          styleSet = emitConvexQuadFast(g, opts.fromX + ux * prevS + px * (prevL - prevH), opts.fromY + uy * prevS + py * (prevL - prevH), opts.fromX + ux * prevS + px * (prevL + prevH), opts.fromY + uy * prevS + py * (prevL + prevH), opts.fromX + ux * curS + px * (curL + curH), opts.fromY + uy * curS + py * (curL + curH), opts.fromX + ux * curS + px * (curL - curH), opts.fromY + uy * curS + py * (curL - curH), hasClip, loX, hiX, loY, hiY, boltOffColor, throttledAlpha, styleSet);
+          prevS = curS; prevL = curL; prevH = curH;
+        }
+      } else {
+        BATCH2B_BOLT_SCRATCH_XY[0] = opts.fromX; BATCH2B_BOLT_SCRATCH_XY[1] = opts.fromY;
+        for (let i = 1; i < segCount; i += 1) {
+          const u = i / segCount, curS = boltEndDist * u;
+          const curL = (deterministicSignedUnit(safeSeed, i * 23 + 9) * 0.45 + ((i & 1) === 0 ? 1 : -1) * 0.55) * maxAmp * Math.sin(u * Math.PI);
+          BATCH2B_BOLT_SCRATCH_XY[i * 2] = opts.fromX + ux * curS + px * curL; BATCH2B_BOLT_SCRATCH_XY[i * 2 + 1] = opts.fromY + uy * curS + py * curL;
+        }
+        BATCH2B_BOLT_SCRATCH_XY[segCount * 2] = opts.fromX + ux * boltEndDist; BATCH2B_BOLT_SCRATCH_XY[segCount * 2 + 1] = opts.fromY + uy * boltEndDist;
+        drawPolylineFast(g, BATCH2B_BOLT_SCRATCH_XY, segCount + 1, throtBoltW, boltOffColor, throttledAlpha, opts.bounds);
+      }
+    }
+    return;
+  }
+
+  const backAlpha = visFade * lerp(0.75, 0.76, effFlash);
+  const boltW = lerp(1.8 + 0.9 * shred, 2.8 + 1.2 * shred, effFlash) * (0.55 + 0.45 * fade);
+  const ringW = lerp(1.8 + 0.6 * shred, 2.7 + 0.9 * shred, effFlash) * (0.55 + 0.45 * fade);
+  const shatterW = lerp(1.4 + 0.4 * shred, 2.1 + 0.5 * shred, effFlash) * (0.55 + 0.45 * fade);
+  const segCount = clamp(Math.round(dist / 26), 3, 7), maxAmp = Math.min(14, Math.max(4, dist * 0.085)) * (0.75 + 0.25 * shred);
+
+  BATCH2B_BOLT_SCRATCH_XY[0] = opts.fromX; BATCH2B_BOLT_SCRATCH_XY[1] = opts.fromY;
+  for (let i = 1; i < segCount; i += 1) {
+    const u = i / segCount, lat = (deterministicSignedUnit(safeSeed, i * 23 + 9) * 0.45 + ((i & 1) === 0 ? 1 : -1) * 0.55) * maxAmp * Math.sin(u * Math.PI);
+    BATCH2B_BOLT_SCRATCH_XY[i * 2] = opts.fromX + dx * u + px * lat; BATCH2B_BOLT_SCRATCH_XY[i * 2 + 1] = opts.fromY + dy * u + py * lat;
+  }
+  BATCH2B_BOLT_SCRATCH_XY[segCount * 2] = opts.toX; BATCH2B_BOLT_SCRATCH_XY[segCount * 2 + 1] = opts.toY;
+
+  let boltSegs = 0;
+  for (let i = 0; i < segCount; i += 1) boltSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, boltSegs, BATCH2B_BOLT_SCRATCH_XY[i * 2]!, BATCH2B_BOLT_SCRATCH_XY[i * 2 + 1]!, BATCH2B_BOLT_SCRATCH_XY[(i + 1) * 2]!, BATCH2B_BOLT_SCRATCH_XY[(i + 1) * 2 + 1]!, hasClip, loX, hiX, loY, hiY);
+  let allSegs = boltSegs;
+  for (let i = 0; i < 4; i += 1) {
+    const cxu = STAKE_DIAG_UNIT[i * 2]!, syu = STAKE_DIAG_UNIT[i * 2 + 1]!;
+    allSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, allSegs, opts.toX + cxu * impactR * 0.74, opts.toY + syu * impactR * 0.74, opts.toX + cxu * impactR * 1.18, opts.toY + syu * impactR * 1.18, hasClip, loX, hiX, loY, hiY);
+  }
+
+  const tickCount = shred >= 0.66 ? 3 : shred >= 0.33 ? 2 : 1;
+  const tickR = clamp(3.0 + 2.2 * shred, 2.8, 5.6) * (0.60 + 0.40 * fade), srcR = clamp(2.8 + 1.4 * shred, 2.6, 4.6) * (0.60 + 0.40 * fade);
+  for (let k = 0; k < tickCount; k += 1) {
+    const pos = ((k + 1) / (tickCount + 1)) * segCount, si = clamp(Math.floor(pos), 0, segCount - 1), frac = pos - si;
+    CONTAGION_TARGETS_SCRATCH[k * 2] = lerp(BATCH2B_BOLT_SCRATCH_XY[si * 2]!, BATCH2B_BOLT_SCRATCH_XY[(si + 1) * 2]!, frac);
+    CONTAGION_TARGETS_SCRATCH[k * 2 + 1] = lerp(BATCH2B_BOLT_SCRATCH_XY[si * 2 + 1]!, BATCH2B_BOLT_SCRATCH_XY[(si + 1) * 2 + 1]!, frac);
+  }
+
+  // Pass 0: Unified +2.0px ring/stroke & +1.0px/side diamond 0x0d1015 @ 0.75-0.76 dark backing strictly before ALL foreground (WebGL & Canvas2D)
+  let backStyle = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_8, opts.toX, opts.toY, impactR + 1.0, ringW + 2.0, 0x0d1015, backAlpha, opts.bounds, true, false);
+  backStyle = strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, allSegs, Math.max(boltW, shatterW) + 2.0, 0x0d1015, backAlpha, opts.bounds, backStyle);
+  backStyle = fillClippedCenteredDiamond(g, opts.fromX, opts.fromY, srcR + 1.0, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, backStyle);
+  for (let k = 0; k < tickCount; k += 1) backStyle = fillClippedCenteredDiamond(g, CONTAGION_TARGETS_SCRATCH[k * 2]!, CONTAGION_TARGETS_SCRATCH[k * 2 + 1]!, tickR + 1.0, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, backStyle);
+
+  // Pass 1: Foreground resonance impact ring, zigzag bolt, shatter ticks & shredded armor diamond ticks
+  drawRingOutlineFromTableFast(g, UNIT_CIRCLE_8, opts.toX, opts.toY, impactR, ringW, boltColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds, true);
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, boltSegs, boltW, boltColor, visFade * lerp(0.90, 0.99, effFlash), opts.bounds);
+  strokeTailScratchSegs(g, boltSegs, allSegs, shatterW, tickColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds);
+  const diamAlpha = visFade * lerp(0.90, 0.99, effFlash);
+  let diamStyle = fillClippedCenteredDiamond(g, opts.fromX, opts.fromY, srcR, hasClip, loX, hiX, loY, hiY, tickColor, diamAlpha, false);
+  for (let k = 0; k < tickCount; k += 1) diamStyle = fillClippedCenteredDiamond(g, CONTAGION_TARGETS_SCRATCH[k * 2]!, CONTAGION_TARGETS_SCRATCH[k * 2 + 1]!, tickR, hasClip, loX, hiX, loY, hiY, tickColor, diamAlpha, diamStyle);
+}
+
+/** #53 绝境铁闸: emergency 1-HP invulnerability steel bulkhead shutter across the defense line with interlocking angled hazard blast-plates, cyan-amber shield lock chevrons & remaining invulnerability bar, clipped to bounds. */
+export function drawEmergencyBulkheadShutter(g: ProceduralGraphicsLike, opts: EmergencyBulkheadShutterOptions): void {
+  if (!opts.active || !Number.isFinite(opts.leftX) || !Number.isFinite(opts.rightX) || !Number.isFinite(opts.y) || !Number.isFinite(opts.remainingRatio)) return;
+  const h = opts.heightPx === undefined ? 24 : opts.heightPx;
+  if (!Number.isFinite(h) || h <= 0) return;
+  const x0 = Math.min(opts.leftX, opts.rightX), x1 = Math.max(opts.leftX, opts.rightX), spanX = x1 - x0;
+  if (spanX <= 1e-3) return;
+  const rem = clamp01(opts.remainingRatio), alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (rem <= 0.001 || alphaScale <= 0.001) return;
+
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+  const topY = opts.y - h, botY = opts.y;
+  if (hasClip && (x1 < loX || x0 > hiX || botY < loY || topY > hiY)) return;
+
+  const visFade = rem >= 0.2 ? 1 : 1 - (1 - rem * 5) * (1 - rem * 5);
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const pulse01 = 0.5 + 0.5 * Math.sin((opts.timeSec !== undefined && Number.isFinite(opts.timeSec) ? opts.timeSec : 0) * 1.55 * TWO_PI); // Strictly < 2.0 Hz
+  const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
+
+  // Monotonic cyan-teal shield & hazard-amber emergency bulkhead palette (WCAG >= 3.05:1 over Pass-0; Flash-OFF rawL < 0.55)
+  const shieldOffColor = 0x5cccb0, shieldColor = lerpColorHex(shieldOffColor, 0x9ef7df, flashPulse);
+  const amberColor = lerpColorHex(0xe8a648, 0xffdf86, flashPulse);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = visFade * lerp(0.100, 0.112, effFlash) * clamp01(alphaScale / 0.24);
+    drawBandRailsThrottled(g, x0, x1, topY, botY, Math.min(h * 0.4, lerp(1.8, 2.5, effFlash)), shieldOffColor, throttledAlpha, hasClip, loX, hiX, loY, hiY, opts.bounds);
+    return;
+  }
+
+  const backAlpha = visFade * lerp(0.75, 0.76, effFlash);
+  const hScale = Math.min(1, h / 4.7);
+  const rawRailW = lerp(1.9, 2.7, effFlash);
+  const railW = rawRailW * hScale, seamW = lerp(1.6, 2.3, effFlash) * hScale, backStrokeW = (rawRailW + 2.0) * hScale;
+  const insetX = Math.min(1.5, spanX * 0.08), insetY = Math.min(1.5, h * 0.08);
+  const ix0 = x0 + insetX, ix1 = x1 - insetX, itop = topY + insetY, ibot = botY - insetY;
+  const innerW = Math.max(0, ix1 - ix0), innerH = Math.max(0, ibot - itop), midX = (x0 + x1) * 0.5, midY = (topY + botY) * 0.5;
+  const plateCount = clamp(Math.floor(innerW / 76), 2, 5), slotW = innerW / plateCount;
+  const gap = Math.min(3.0, slotW * 0.16), skew = Math.min(6.0, innerH * 0.28, (slotW - gap) * 0.28);
+
+  let shieldSegs = 0;
+  const railYOff = 2.35 * hScale, topRailY = topY + railYOff, botRailY = botY - railYOff;
+  if (botRailY - topRailY > 1.0) {
+    shieldSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, shieldSegs, ix0, topRailY, ix1, topRailY, hasClip, loX, hiX, loY, hiY);
+    shieldSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, shieldSegs, ix0, botRailY, ix1, botRailY, hasClip, loX, hiX, loY, hiY);
+  } else {
+    shieldSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, shieldSegs, ix0, midY, ix1, midY, hasClip, loX, hiX, loY, hiY);
+  }
+  const chevHalfH = Math.min(innerH * 0.34, Math.max(0, (botRailY - topRailY) * 0.38));
+  const chevTipOff = Math.min(innerW * 0.16, 12), chevBackOff = Math.min(innerW * 0.28, chevTipOff + Math.max(5, chevHalfH * 1.1));
+  if (chevHalfH > 1.5 && chevBackOff > chevTipOff + 1.5) {
+    shieldSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, shieldSegs, midX - chevBackOff, midY - chevHalfH, midX - chevTipOff, midY, hasClip, loX, hiX, loY, hiY);
+    shieldSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, shieldSegs, midX - chevBackOff, midY + chevHalfH, midX - chevTipOff, midY, hasClip, loX, hiX, loY, hiY);
+    shieldSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, shieldSegs, midX + chevBackOff, midY - chevHalfH, midX + chevTipOff, midY, hasClip, loX, hiX, loY, hiY);
+    shieldSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, shieldSegs, midX + chevBackOff, midY + chevHalfH, midX + chevTipOff, midY, hasClip, loX, hiX, loY, hiY);
+  }
+  let allSegs = shieldSegs;
+  const seamTop = Math.max(itop, topRailY), seamBot = Math.min(ibot, botRailY);
+  if (seamBot > seamTop + 0.5) {
+    for (let k = 1; k < plateCount; k += 1) {
+      const sx = ix0 + k * slotW;
+      allSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, allSegs, sx + skew * 0.5, seamTop, sx - skew * 0.5, seamBot, hasClip, loX, hiX, loY, hiY);
+    }
+  }
+
+  // Pass 0: Unified bulkhead slab + +2.0px stroke 0x0d1015 @ 0.75-0.76 dark backing strictly before plates & foreground (WebGL & Canvas2D)
+  const backStyle = fillClippedQuad(g, x0, topY, x1, topY, x1, botY, x0, botY, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, false);
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, allSegs, backStrokeW, 0x0d1015, backAlpha, opts.bounds, backStyle);
+
+  // Pass 1: Interlocking angled steel blast-plates, cyan shield rails/lock chevrons, amber hazard seams & remaining invulnerability bar
+  let plateStyle = false;
+  for (let i = 0; i < plateCount; i += 1) {
+    const tl = i === 0 ? ix0 : ix0 + i * slotW + gap * 0.5 + skew * 0.5, bl = i === 0 ? ix0 : ix0 + i * slotW + gap * 0.5 - skew * 0.5;
+    const tr = i === plateCount - 1 ? ix1 : ix0 + (i + 1) * slotW - gap * 0.5 + skew * 0.5, br = i === plateCount - 1 ? ix1 : ix0 + (i + 1) * slotW - gap * 0.5 - skew * 0.5;
+    if (tr > tl + 0.5 && br > bl + 0.5 && fillClippedQuad(g, tl, itop, tr, itop, br, ibot, bl, ibot, hasClip, loX, hiX, loY, hiY, 0x242c36, visFade * 0.96, plateStyle)) plateStyle = true;
+  }
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, shieldSegs, railW, shieldColor, visFade * lerp(0.88, 0.98, effFlash), opts.bounds);
+  strokeTailScratchSegs(g, shieldSegs, allSegs, seamW, amberColor, visFade * lerp(0.88, 0.98, effFlash), opts.bounds);
+  const barHalf = innerW * 0.44 * rem, barHalfH = Math.min(innerH * 0.45, clamp(innerH * 0.14, 1.5, 3.0));
+  if (barHalf > 0.5) fillClippedQuad(g, midX - barHalf, midY - barHalfH, midX + barHalf, midY - barHalfH, midX + barHalf, midY + barHalfH, midX - barHalf, midY + barHalfH, hasClip, loX, hiX, loY, hiY, amberColor, visFade * lerp(0.90, 0.99, effFlash), false);
+}
+
+// ---------------------------------------------------------------------------
+// Live Diegetic Combat HUD 5-Pip Strips (#24 Furnace Overpressure & #44 Capacitor Strike)
+// ---------------------------------------------------------------------------
+
+export type ExpansionCombatPipKind = 'furnace' | 'capacitor';
+
+export interface ExpansionCombatPipStripOptions {
+  readonly kind: ExpansionCombatPipKind;
+  readonly x: number;
+  readonly y: number;
+  readonly width?: number | undefined;
+  readonly height?: number | undefined;
+  readonly filledCount: number;
+  readonly maxPips?: number | undefined;
+  readonly armed?: boolean | undefined;
+  readonly cooling?: boolean | undefined;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+}
+
+/** Zero-GC WebGL-fast-path (fillRect/fillTriangle ONLY) 5-pip diegetic combat HUD strip with Pass-0 0x0d1015@0.85 plate. */
+export function drawExpansionCombatPipStrip(
+  g: ProceduralGraphicsLike,
+  opts: ExpansionCombatPipStripOptions,
+): void {
+  const { x, y } = opts;
+  const w = opts.width !== undefined && Number.isFinite(opts.width) && opts.width > 0 ? opts.width : 74;
+  const h = opts.height !== undefined && Number.isFinite(opts.height) && opts.height > 0 ? opts.height : 16;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+
+  const maxPips = clamp(
+    opts.maxPips !== undefined && Number.isFinite(opts.maxPips) ? Math.trunc(opts.maxPips) : 5,
+    1,
+    5,
+  );
+  const filled = clamp(Number.isFinite(opts.filledCount) ? Math.trunc(opts.filledCount) : 0, 0, maxPips);
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const useTri = typeof g.fillTriangle === 'function';
+
+  // Pass 0: Dark backing plate (0x0d1015 @ 0.85) strictly before all rim, glyph & pip geometry
+  g.fillStyle(0x0d1015, 0.85);
+  g.fillRect(x, y, w, h);
+
+  const isFurnace = opts.kind === 'furnace';
+  const isArmed = isFurnace && opts.armed === true;
+  const isCooling = !isFurnace && opts.cooling === true;
+
+  // 1. Crisp 4-edge frame rim (pure fillRect, zero strokePath); #24 armed uses bold high-contrast gold rim
+  const rimColor = isFurnace
+    ? isArmed
+      ? lerpColorHex(0xf6b846, 0xffe680, effFlash)
+      : lerpColorHex(0x9c7a48, 0xb8945e, effFlash)
+    : isCooling
+      ? lerpColorHex(0x76869a, 0x8c9cb0, effFlash)
+      : lerpColorHex(0x469cb8, 0x6cc4de, effFlash);
+  const rimAlpha = isArmed ? lerp(0.96, 1.0, effFlash) : lerp(0.92, 0.96, effFlash);
+  const rimT = isArmed ? 1.5 : 1.0;
+  g.fillStyle(rimColor, rimAlpha);
+  g.fillRect(x, y, w, rimT);
+  g.fillRect(x, y + h - rimT, w, rimT);
+  g.fillRect(x, y, isArmed ? 2.5 : rimT, h);
+  g.fillRect(x + w - rimT, y, rimT, h);
+
+  // 2. Compact diegetic left glyph (forge flame for #24, lightning bolt for #44; fillTriangle/fillRect only)
+  const accentColor = isFurnace
+    ? isArmed
+      ? lerpColorHex(0xf6b846, 0xffe484, effFlash)
+      : lerpColorHex(0xf09a38, 0xffbd59, effFlash)
+    : isCooling
+      ? lerpColorHex(0x649ab8, 0x80b6d4, effFlash)
+      : lerpColorHex(0x38d2e8, 0x84f2ff, effFlash);
+  const accentAlpha = isFurnace
+    ? isArmed
+      ? lerp(0.98, 1.0, effFlash)
+      : lerp(0.96, 1.0, effFlash)
+    : isCooling
+      ? lerp(0.94, 0.98, effFlash)
+      : lerp(0.96, 1.0, effFlash);
+
+  g.fillStyle(accentColor, accentAlpha);
+  if (isFurnace) {
+    if (useTri) {
+      g.fillTriangle!(x + 8.5, y + 3.0, x + 4.5, y + 10.4, x + 12.5, y + 10.4);
+    } else {
+      g.fillRect(x + 7.0, y + 3.5, 3.0, 3.5);
+      g.fillRect(x + 5.0, y + 7.0, 7.0, 3.4);
+    }
+    g.fillRect(x + 5.0, y + 11.2, 7.0, 1.8);
+  } else {
+    if (useTri) {
+      g.fillTriangle!(x + 10.2, y + 2.8, x + 5.2, y + 8.4, x + 9.2, y + 8.4);
+      g.fillTriangle!(x + 7.6, y + 7.4, x + 11.8, y + 7.4, x + 6.8, y + 13.2);
+    } else {
+      g.fillRect(x + 7.2, y + 3.0, 3.2, 4.5);
+      g.fillRect(x + 6.0, y + 7.2, 4.8, 2.2);
+      g.fillRect(x + 6.4, y + 9.2, 3.2, 3.8);
+    }
+  }
+
+  // 3. Five discrete status pips (WCAG >= 3.65:1 for BOTH empty and filled pips vs Pass-0 backing)
+  const pipX0 = x + 17;
+  const pipY = y + 4;
+  const pipW = 8;
+  const pipH = 8;
+  const pipGap = 3;
+  const emptyColor = isFurnace ? 0x768294 : isCooling ? 0x708094 : 0x728498;
+  const emptyAlpha = isCooling ? 0.94 : 0.96;
+
+  if (filled > 0) {
+    // accentColor/accentAlpha already active from glyph
+    for (let i = 0; i < filled; i += 1) {
+      g.fillRect(pipX0 + i * (pipW + pipGap), pipY, pipW, pipH);
+    }
+  }
+  if (filled < maxPips) {
+    g.fillStyle(emptyColor, emptyAlpha);
+    for (let i = filled; i < maxPips; i += 1) {
+      g.fillRect(pipX0 + i * (pipW + pipGap), pipY, pipW, pipH);
+    }
   }
 }

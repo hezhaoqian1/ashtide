@@ -786,6 +786,8 @@ export function resolveExpansionEliteSpawnGroups(
   const validEliteSpecs: AsherSpec[] = [];
   const remainingReduce = Object.create(null) as Record<string, number>;
   const matchingGroupCounts = Object.create(null) as Record<string, number>;
+  const targetSlotsById = Object.create(null) as Record<string, number[]>;
+  const EXACT_SLOT_MATCH_TICKS = Math.round(0.35 * TICK_RATE);
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i]!;
     if (
@@ -822,6 +824,22 @@ export function resolveExpansionEliteSpawnGroups(
       if (dec > 0) {
         remainingReduce[entry.ashlingId] = (remainingReduce[entry.ashlingId] ?? 0) + dec;
         matchingGroupCounts[entry.ashlingId] = 0;
+        if (Number.isFinite(entry.startDelaySec)) {
+          const safeDelayTicks = Math.max(
+            0,
+            Math.round(sanitizeFinite(entry.startDelaySec, 0, 0, 600) * TICK_RATE),
+          );
+          const hasFiniteInterval = Number.isFinite(entry.intervalSec);
+          const safeIntervalTicks = Math.max(
+            3,
+            Math.round(sanitizeFinite(entry.intervalSec, 1, 0.05, 60) * TICK_RATE),
+          );
+          const targetSlots = targetSlotsById[entry.ashlingId] ?? (targetSlotsById[entry.ashlingId] = []);
+          const slotMatches = hasFiniteInterval ? Math.min(clampedCount, dec) : 1;
+          for (let k = 0; k < slotMatches; k += 1) {
+            targetSlots.push(safeDelayTicks + k * safeIntervalTicks);
+          }
+        }
       }
     }
   }
@@ -830,11 +848,83 @@ export function resolveExpansionEliteSpawnGroups(
     return baseGroups;
   }
 
+  // Phase A (cross-group): claim globally closest exact/near-colliding (< 0.35s) base slots across
+  // all same-species eligible groups before falling back to Phase-B fair-share tail deduction.
+  // Deterministic tie-break: lowest groupIdx, then lowest slotIdx, then lowest target index.
+  const preRemovedByGroup: Array<Uint8Array | undefined> = new Array<Uint8Array | undefined>(
+    baseGroups.length,
+  );
+  const preRemovedCountByGroup = new Int32Array(baseGroups.length);
+  for (const id of Object.keys(targetSlotsById)) {
+    const targetSlots = targetSlotsById[id]!;
+    while ((remainingReduce[id] ?? 0) > 0) {
+      let bestDist = EXACT_SLOT_MATCH_TICKS;
+      let bestGIdx = -1;
+      let bestSIdx = -1;
+      let bestTIdx = -1;
+      for (let gIdx = 0; gIdx < baseGroups.length; gIdx += 1) {
+        const grp = baseGroups[gIdx]!;
+        if (grp.spec.isBoss || grp.spec.eliteAffix !== undefined || grp.spec.id !== id) {
+          continue;
+        }
+        const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+        if (safeCount <= 0 || preRemovedCountByGroup[gIdx]! >= safeCount) {
+          continue;
+        }
+        const grpStart = Math.max(
+          0,
+          Math.trunc(sanitizeFinite(grp.startDelayTicks ?? 0, 0, 0, 1_000_000)),
+        );
+        const grpInterval = Math.max(
+          1,
+          Math.trunc(sanitizeFinite(grp.spawnIntervalTicks, 1, 1, 1_000_000)),
+        );
+        const existingRemoved = preRemovedByGroup[gIdx];
+        for (let sIdx = 0; sIdx < safeCount; sIdx += 1) {
+          if (existingRemoved !== undefined && existingRemoved[sIdx] !== 0) {
+            continue;
+          }
+          const slotTick = grpStart + sIdx * grpInterval;
+          for (let ti = 0; ti < targetSlots.length; ti += 1) {
+            const targetTick = targetSlots[ti]!;
+            if (targetTick < 0) {
+              continue;
+            }
+            const dist = Math.abs(slotTick - targetTick);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestGIdx = gIdx;
+              bestSIdx = sIdx;
+              bestTIdx = ti;
+            }
+          }
+        }
+      }
+      if (bestGIdx < 0) {
+        break;
+      }
+      let removed = preRemovedByGroup[bestGIdx];
+      if (removed === undefined) {
+        const bestCount = Math.max(
+          0,
+          Math.trunc(sanitizeFinite(baseGroups[bestGIdx]!.count, 0, 0, 10_000)),
+        );
+        removed = new Uint8Array(bestCount);
+        preRemovedByGroup[bestGIdx] = removed;
+      }
+      removed[bestSIdx] = 1;
+      preRemovedCountByGroup[bestGIdx] = preRemovedCountByGroup[bestGIdx]! + 1;
+      targetSlots[bestTIdx] = -1;
+      remainingReduce[id] = (remainingReduce[id] ?? 0) - 1;
+    }
+  }
+
   for (let i = 0; i < baseGroups.length; i += 1) {
     const grp = baseGroups[i]!;
     const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+    const availCount = safeCount - preRemovedCountByGroup[i]!;
     if (
-      safeCount > 0 &&
+      availCount > 0 &&
       !grp.spec.isBoss &&
       grp.spec.eliteAffix === undefined &&
       matchingGroupCounts[grp.spec.id] !== undefined
@@ -847,25 +937,100 @@ export function resolveExpansionEliteSpawnGroups(
   for (let i = 0; i < baseGroups.length; i += 1) {
     const grp = baseGroups[i]!;
     const id = grp.spec.id;
-    const toReduce =
-      !grp.spec.isBoss && grp.spec.eliteAffix === undefined ? (remainingReduce[id] ?? 0) : 0;
-    if (toReduce > 0) {
+    const isEligible = !grp.spec.isBoss && grp.spec.eliteAffix === undefined;
+    const toReduce = isEligible ? (remainingReduce[id] ?? 0) : 0;
+    const preRemoved = preRemovedByGroup[i];
+    const preCount = preRemovedCountByGroup[i]!;
+    if (toReduce > 0 || preCount > 0) {
       const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
       if (safeCount <= 0) {
         continue;
       }
-      const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
-      // Distribute deductions evenly across twin symmetric spawn groups (matching resolveExpansionTideSpawnGroups)
-      const fairShare = Math.ceil(toReduce / remainingMatches);
-      const deducted = Math.min(safeCount, fairShare);
-      remainingReduce[id] = toReduce - deducted;
-      matchingGroupCounts[id] = remainingMatches - 1;
+      const availCount = safeCount - preCount;
+      let phaseBDeducted = 0;
+      if (toReduce > 0 && availCount > 0) {
+        const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
+        // Phase B: distribute remaining unmatched deductions evenly across twin symmetric spawn groups
+        const fairShare = Math.ceil(toReduce / remainingMatches);
+        phaseBDeducted = Math.min(availCount, fairShare);
+        remainingReduce[id] = toReduce - phaseBDeducted;
+        matchingGroupCounts[id] = remainingMatches - 1;
+      }
+      const deducted = preCount + phaseBDeducted;
       const nextCount = safeCount - deducted;
       if (nextCount > 0) {
-        resolved.push({
-          ...grp,
-          count: nextCount,
-        });
+        if (preRemoved !== undefined) {
+          const grpStart = Math.max(
+            0,
+            Math.trunc(sanitizeFinite(grp.startDelayTicks ?? 0, 0, 0, 1_000_000)),
+          );
+          const grpInterval = Math.max(
+            1,
+            Math.trunc(sanitizeFinite(grp.spawnIntervalTicks, 1, 1, 1_000_000)),
+          );
+          const removed = preRemoved;
+          let removedCount = preCount;
+          // Phase B: deduct any remaining replacement quota from tail slots
+          for (let sIdx = safeCount - 1; sIdx >= 0 && removedCount < deducted; sIdx -= 1) {
+            if (removed[sIdx] === 0) {
+              removed[sIdx] = 1;
+              removedCount += 1;
+            }
+          }
+          // Fast path: if only tail slots were removed, emit the exact single truncated group
+          let pureTailRemoval = true;
+          for (let sIdx = 0; sIdx < nextCount; sIdx += 1) {
+            if (removed[sIdx] !== 0) {
+              pureTailRemoval = false;
+              break;
+            }
+          }
+          if (pureTailRemoval) {
+            resolved.push({
+              ...grp,
+              count: nextCount,
+            });
+          } else {
+            // Split around removed interior/leading slot(s), preserving exact timestamps and per-slot laneX
+            const srcLaneX = grp.laneX && grp.laneX.length > 0 ? grp.laneX : undefined;
+            let sIdx = 0;
+            while (sIdx < safeCount) {
+              if (removed[sIdx] !== 0) {
+                sIdx += 1;
+                continue;
+              }
+              const runStart = sIdx;
+              while (sIdx < safeCount && removed[sIdx] === 0) {
+                sIdx += 1;
+              }
+              const runLen = sIdx - runStart;
+              const runDelay = grpStart + runStart * grpInterval;
+              if (srcLaneX !== undefined) {
+                const runLaneX: number[] = [];
+                for (let k = 0; k < runLen; k += 1) {
+                  runLaneX.push(srcLaneX[(runStart + k) % srcLaneX.length]!);
+                }
+                resolved.push({
+                  ...grp,
+                  count: runLen,
+                  startDelayTicks: runDelay,
+                  laneX: runLaneX,
+                });
+              } else {
+                resolved.push({
+                  ...grp,
+                  count: runLen,
+                  startDelayTicks: runDelay,
+                });
+              }
+            }
+          }
+        } else {
+          resolved.push({
+            ...grp,
+            count: nextCount,
+          });
+        }
       }
     } else {
       resolved.push(grp);
@@ -1580,11 +1745,12 @@ export function beginTide(
   cm.aegisCooldownTicks = 0;
   cm.counterSalvoCooldownTicks = 0;
   const maxVentBar = sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000);
-  // Base #16 and expansion #49/#50 preserve cross-tide barrier clamped to ventBarrierMax
+  // Base #16 and expansion #49/#50/#59 preserve cross-tide barrier clamped to ventBarrierMax
   const preservesCrossTideBarrier =
     cm.hasManualVentBarrier ||
     state.expansionMods?.hasAegisDischarge === true ||
-    state.expansionMods?.hasBulwarkSlam === true;
+    state.expansionMods?.hasBulwarkSlam === true ||
+    state.expansionMods?.hasWeldDroneBay === true;
   cm.ventBarrierHp =
     preservesCrossTideBarrier && maxVentBar > 0
       ? Math.min(maxVentBar, sanitizeFinite(cm.ventBarrierHp, 0, 0, maxVentBar))
@@ -1828,6 +1994,7 @@ export function fastForwardSimToTide(
     state.turret.overheatCycleLockCutUsedSec = 0;
     state.turret.fireCooldown = 0;
     state.turret.fireCooldownTier = state.turret.throttleTier;
+    state.turret.ceaseFireTicks = undefined;
     state.turret.recoil = 0;
     state.turret.inRedlineZone = false;
   }
@@ -1989,6 +2156,7 @@ export function stepTideSpawner(
   tideProvider: TideProvider = getDefaultTideConfig,
   cardPoolOverride?: readonly AnyUpgradeCardDef[],
   tuningPoolOverride?: readonly FieldTuningDef[],
+  corridorActiveOverride?: boolean,
 ): void {
   if (state.phase === 'intermission') {
     state.tideState.intermissionTicksLeft -= 1;
@@ -2035,7 +2203,8 @@ export function stepTideSpawner(
   const ts = state.tideState;
   const currentTideTick = ts.tideTick;
   const corridorCenterX = (state.world.roadLeft + state.world.roadRight) * 0.5;
-  let corridorActive = isBossCorridorActive(state);
+  let corridorActive = corridorActiveOverride === true;
+  let corridorResolved = corridorActiveOverride !== undefined;
   let bossSpawnedThisTick = false;
 
   // Entry-line backpressure gate (zero-GC in-place compaction): never spawn free-lane non-Boss
@@ -2056,6 +2225,11 @@ export function stepTideSpawner(
         writeIdx = pendingLen;
       }
       break;
+    }
+
+    if (!corridorResolved) {
+      corridorActive = isBossCorridorActive(state);
+      corridorResolved = true;
     }
 
     const entryGateActive =
@@ -2112,6 +2286,7 @@ export function stepTideSpawner(
     if (entry.spec.isBoss) {
       bossSpawnedThisTick = true;
       corridorActive = isBossCorridorActive(state);
+      corridorResolved = true;
     }
   }
 

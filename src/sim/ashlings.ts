@@ -553,8 +553,8 @@ export function isValidEliteAffixId(affixId: unknown): affixId is AshlingEliteAf
 /**
  * Single source of truth for T10+ elite affix tide gating:
  * - T1–T9 (and any non-finite tide): false for all affixes.
- * - T10: allows `'surge'`, `'fission'`, `'scorch-wake'`, and STRICTLY rejects `'bastion'`
- *   to preserve the T10 zero-armored redline.
+ * - T10: allows `'surge'`, `'scorch-wake'`, and STRICTLY rejects shield-scaling affixes
+ *   (`'bastion'`, `'fission'`) to preserve the T10 zero-armored redline.
  * - T11+: allows all 4 affixes.
  */
 export function isEliteAffixAllowedOnTide(
@@ -582,8 +582,11 @@ export function isEliteAffixAllowedOnTide(
  * - Enforces `'bastion'` real `armorShred`-interactive shield DR (1.3x shield on shielded species,
  *   preserving `#7 slag-aegis` `isGlassCoreHeavyShield`; ablative plating shield `max(16, 35% HP)`
  *   with `35%` DR on unshielded species) and strictly non-downgrading hardness (`base >= 0.85` kept).
- * - Leaves `turretHeatOnHit` untouched on the spec so `'scorch-wake'` applies `+5` strictly on
- *   contact breach (never double-dipping ranged spit heat even on synthetic fixtures).
+ * - Scales existing shields cleanly whenever an affix sets `shieldMultiplier` (e.g. `'bastion'` 1.3x,
+ *   `'fission'` 1.2x on shielded splitters while leaving unshielded units at 0 shield).
+ * - Leaves `turretHeatOnHit` untouched on the spec so `'scorch-wake'` applies SSOT `breachHeatBonus`
+ *   (`+12`) strictly on contact breach and `nearDeathHeatBonus` (`+8`) on near-zone combat kills
+ *   (`y >= nearDeathMinY`) without ever double-dipping ranged spit heat on synthetic fixtures.
  */
 export function applyEliteAffixToSpec(
   spec: AsherSpec,

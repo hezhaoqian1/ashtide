@@ -495,8 +495,9 @@ export function resolveThrottleRedlineState(
     : typeof input.inRedlineZone === 'boolean'
       ? input.inRedlineZone
       : heatRatio >= redlineMinRatio && heatRatio <= redlineMaxRatio;
-  const inCriticalZone = !overheated && !inRedlineZone && heatRatio > redlineMaxRatio;
-  const inDangerZone = !overheated && heatRatio >= redlineMaxRatio;
+  const dangerThreshold = Math.max(redlineMaxRatio, DEFAULT_REDLINE_MAX_RATIO);
+  const inCriticalZone = !overheated && !inRedlineZone && heatRatio > dangerThreshold;
+  const inDangerZone = !overheated && heatRatio >= dangerThreshold;
 
   let zone: HeatZoneKind;
   if (overheated) {
@@ -621,7 +622,7 @@ export function resolveThrottleRedlineState(
 
   const dangerUrgency =
     inDangerZone && !overheated
-      ? clamp01((heatRatio - redlineMaxRatio) / Math.max(0.01, 1 - redlineMaxRatio))
+      ? clamp01((heatRatio - dangerThreshold) / Math.max(0.01, 1 - dangerThreshold))
       : 0;
 
   const dangerUrgentPulse =
@@ -717,8 +718,8 @@ export function resolveThrottleRedlineState(
     if (overheated) {
       steadyGlowAlpha =
         BARREL_GLOW_OVERHEAT_STEADY_BASE + heatRatio * BARREL_GLOW_OVERHEAT_STEADY_SPAN;
-    } else if (heatRatio >= redlineMaxRatio) {
-      const dangerT = clamp01((heatRatio - redlineMaxRatio) / Math.max(0.01, 1 - redlineMaxRatio));
+    } else if (heatRatio >= dangerThreshold) {
+      const dangerT = clamp01((heatRatio - dangerThreshold) / Math.max(0.01, 1 - dangerThreshold));
       steadyGlowAlpha =
         BARREL_GLOW_DANGER_START_STEADY_ALPHA +
         dangerT * (BARREL_GLOW_DANGER_END_STEADY_ALPHA - BARREL_GLOW_DANGER_START_STEADY_ALPHA);

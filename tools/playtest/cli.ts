@@ -17,6 +17,12 @@ import {
   evaluateComparableMultiRunSpread,
   evaluateMultiRunSpread,
   evaluatePolicyPairGate,
+  formatInvalidEntityIdListReason,
+  isValidTimerResolutionMs,
+  validateCoreSingleRunProvenance,
+  validateOutcomeHpBounds,
+  validateSimActiveCombatFrameWorkMs,
+  validateThrottleAndRedlineConsistency,
   type ComparableMultiRunSpreadResult,
 } from './stats.ts';
 import type {
@@ -61,6 +67,7 @@ export interface ParsedCliArgs {
 
 export interface RunValidationOptions {
   readonly allowTimeout?: boolean;
+  readonly allowUnrecognizedEntities?: boolean;
 }
 
 export interface RunValidationResult {
@@ -413,8 +420,12 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
 /**
  * Validates hard QA invariants on a completed run report:
  * - Meta save loaded with status `"ok"` and confirmed requested turret (in normal mode)
+ * - Valid mode/noHitstop/outcome/stressTargetCount, `noHitstop => hitstopFrozenFrames === 0`,
+ *   terminal `combatFrames > 0`, and `screenshotsEnabled === false` leak guards
+ * - Valid outcome HP bounds (`maxHp > 0`, `0 <= finalHp <= maxHp`, victory `> 0`, defeat `=== 0`)
  * - Reported telemetry seed strictly equals requested seed (never null / silent fallback)
  * - Normal-mode outcome is not `"timeout"` unless `allowTimeout: true`
+ * - Zero unrecognized ashling kinds / offered card IDs unless `allowUnrecognizedEntities: true`
  * - Zero captured runtime/console errors
  * - Every captured screenshot meets `MIN_VALID_SCREENSHOT_BYTES` (rejects blank/corrupt PNGs)
  */
@@ -425,6 +436,11 @@ export function validateRunReport(
 ): RunValidationResult {
   const g = report.gameplay;
   const errors: string[] = [];
+  const pushUniqueError = (msg: string): void => {
+    if (!errors.includes(msg)) {
+      errors.push(msg);
+    }
+  };
 
   if (g.metaLoadStatus !== 'ok') {
     errors.push(
@@ -436,15 +452,65 @@ export function validateRunReport(
       `[${label}] Selected turret mismatch: requested "${g.turretId}", confirmed "${String(g.selectedTurretConfirmed)}"`,
     );
   }
-  const expectedSimTurretId = report.mode === 'stress' ? 'autocannon' : g.turretId;
-  if (g.simTurretId !== expectedSimTurretId) {
+  if (report.mode === 'normal' || report.mode === 'stress') {
+    const expectedSimTurretId = report.mode === 'stress' ? 'autocannon' : g.turretId;
+    if (g.simTurretId !== expectedSimTurretId) {
+      errors.push(
+        `[${label}] Sim turret mismatch: expected "${expectedSimTurretId}" for mode="${report.mode}", reported "${String(g.simTurretId)}"`,
+      );
+    }
+  }
+  const coreProvenanceIssues = validateCoreSingleRunProvenance(report, label, {
+    allowNormalTimeout: options?.allowTimeout === true,
+    verboseTimeoutMessage: true,
+  });
+  for (let i = 0; i < coreProvenanceIssues.length; i += 1) {
+    pushUniqueError(`[${label}] ${coreProvenanceIssues[i]!}`);
+  }
+  const hpBoundIssues = validateOutcomeHpBounds(report, label, {
+    enforceDefeatZeroHp: true,
+  });
+  for (let i = 0; i < hpBoundIssues.length; i += 1) {
+    pushUniqueError(`[${label}] ${hpBoundIssues[i]!}`);
+  }
+  const simActiveIssues = validateSimActiveCombatFrameWorkMs(report, label);
+  for (let i = 0; i < simActiveIssues.length; i += 1) {
+    pushUniqueError(`[${label}] ${simActiveIssues[i]!}`);
+  }
+  const consistencyIssues = validateThrottleAndRedlineConsistency(report, label);
+  for (let i = 0; i < consistencyIssues.length; i += 1) {
+    pushUniqueError(`[${label}] ${consistencyIssues[i]!}`);
+  }
+  const badAshlingReason = formatInvalidEntityIdListReason(g.unrecognizedAshlingKinds);
+  if (badAshlingReason !== null) {
+    errors.push(`[${label}] Invalid gameplay.unrecognizedAshlingKinds: ${badAshlingReason}`);
+  } else if (
+    g.unrecognizedAshlingKinds.length > 0 &&
+    options?.allowUnrecognizedEntities !== true
+  ) {
     errors.push(
-      `[${label}] Sim turret mismatch: expected "${expectedSimTurretId}" for mode="${report.mode}", reported "${String(g.simTurretId)}"`,
+      `[${label}] Unrecognized ashling kind(s): [${Array.prototype.join.call(g.unrecognizedAshlingKinds, ', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
     );
   }
-  if (report.mode === 'stress' && g.stressTargetCount !== undefined && g.stressTargetCount !== 200) {
+  const badCardReason = formatInvalidEntityIdListReason(g.unrecognizedOfferedCardIds);
+  if (badCardReason !== null) {
+    errors.push(`[${label}] Invalid gameplay.unrecognizedOfferedCardIds: ${badCardReason}`);
+  } else if (
+    g.unrecognizedOfferedCardIds.length > 0 &&
+    options?.allowUnrecognizedEntities !== true
+  ) {
     errors.push(
-      `[${label}] Stress target count mismatch: expected 200 for mode="stress", reported ${String(g.stressTargetCount)}`,
+      `[${label}] Unrecognized offered card/tuning ID(s): [${Array.prototype.join.call(g.unrecognizedOfferedCardIds, ', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
+    );
+  }
+  if (
+    !isValidTimerResolutionMs(
+      report.environment?.crossOriginIsolated,
+      report.environment?.timerResolutionMs,
+    )
+  ) {
+    errors.push(
+      `[${label}] Invalid environment.timerResolutionMs=${String(report.environment?.timerResolutionMs)} for crossOriginIsolated=${String(report.environment?.crossOriginIsolated)}`,
     );
   }
   if (g.seed === null || g.seed !== g.requestedSeed) {
@@ -455,11 +521,6 @@ export function validateRunReport(
   if ((g.requestedStartTide ?? null) !== (g.startTide ?? null)) {
     errors.push(
       `[${label}] Start tide mismatch: requested ${String(g.requestedStartTide ?? null)}, reported ${String(g.startTide ?? null)}`,
-    );
-  }
-  if (report.mode === 'normal' && g.outcome === 'timeout' && options?.allowTimeout !== true) {
-    errors.push(
-      `[${label}] Run timed out at frame ${g.renderedFrames} (tide ${g.finalTide}, tick ${g.finalTick}). Pass --allow-timeout to allow incomplete runs.`,
     );
   }
   if (
@@ -476,16 +537,18 @@ export function validateRunReport(
         : String(g.consoleErrorCount);
     errors.push(`[${label}] Captured ${countLabel} runtime/console error(s)`);
   }
-  for (let i = 0; i < report.screenshots.length; i += 1) {
-    const shot = report.screenshots[i]!;
-    if (
-      typeof shot.bytes !== 'number' ||
-      !Number.isFinite(shot.bytes) ||
-      shot.bytes < MIN_VALID_SCREENSHOT_BYTES
-    ) {
-      errors.push(
-        `[${label}] Screenshot "${shot.key}" is undersized (${String(shot.bytes)} bytes < ${MIN_VALID_SCREENSHOT_BYTES} bytes): ${shot.path}`,
-      );
+  if (Array.isArray(report.screenshots)) {
+    for (let i = 0; i < report.screenshots.length; i += 1) {
+      const shot = report.screenshots[i]!;
+      if (
+        typeof shot.bytes !== 'number' ||
+        !Number.isFinite(shot.bytes) ||
+        shot.bytes < MIN_VALID_SCREENSHOT_BYTES
+      ) {
+        errors.push(
+          `[${label}] Screenshot "${shot.key}" is undersized (${String(shot.bytes)} bytes < ${MIN_VALID_SCREENSHOT_BYTES} bytes): ${shot.path}`,
+        );
+      }
     }
   }
 
@@ -505,6 +568,25 @@ function printConsoleErrors(label: string, report: PlaytestRunReport): void {
     const err = report.consoleErrors[i]!;
     console.error(`  - [${label}] [${err.source}] ${err.text}`);
   }
+}
+
+function computeDisplayRatio(
+  rawCount: number,
+  combatFrames: number,
+  storedRatio: number,
+): number {
+  if (
+    typeof combatFrames === 'number' &&
+    Number.isFinite(combatFrames) &&
+    combatFrames > 0 &&
+    typeof rawCount === 'number' &&
+    Number.isFinite(rawCount) &&
+    rawCount >= 0 &&
+    rawCount <= combatFrames
+  ) {
+    return rawCount / combatFrames;
+  }
+  return storedRatio;
 }
 
 export function formatRunSummary(label: string, report: PlaytestRunReport): string {
@@ -543,15 +625,26 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
   }
   const coverageLine = `  coverage: seenKinds=${seenKindsStr || 'none'}${coverageWarnings.length > 0 ? ` WARN(${coverageWarnings.join('; ')})` : ''}`;
   const gameHashStr = `${env.gameTreeHash ?? 'n/a'}${env.gameDirty === true ? '(dirty)' : ''}`;
+  const redlineRatio = computeDisplayRatio(g.redlineFrames, g.combatFrames, g.redlineFrameRatio);
+  const overheatedRatio = computeDisplayRatio(
+    g.overheatedFrames,
+    g.combatFrames,
+    g.overheatedFrameRatio,
+  );
+  const hitstopFrozenRatio = computeDisplayRatio(
+    p.hitstopFrozenFrames,
+    g.combatFrames,
+    p.hitstopFrozenFrameRatio,
+  );
 
   return [
     `[${label}] outcome=${g.outcome} turret=${g.turretId} (sim=${g.simTurretId}, confirmed=${g.selectedTurretConfirmed ?? 'n/a'}, load=${g.metaLoadStatus ?? 'n/a'}) policy=${env.policyVersion} seed=${String(g.seed)}/${g.requestedSeed}${startTideNote} hp=${String(g.finalHp ?? 'n/a')}/${String(g.maxHp ?? 'n/a')} ash=+${String(g.lastRunAshEarned ?? 'n/a')} vp=${env.viewport.width}x${env.viewport.height}@${env.viewport.dpr}x pace=${env.pace} tpf=${report.ticksPerFrame} noHitstop=${String(report.noHitstop)} game=${gameHashStr}`,
-    `  gameplay: tide=${g.finalTide} tick=${g.finalTick} frames=${g.renderedFrames}(measured=${g.measuredFrames}${warmupNote}) kills=${g.kills} redline=${(g.redlineFrameRatio * 100).toFixed(1)}% overheated=${(g.overheatedFrameRatio * 100).toFixed(1)}% overheats=${g.overheatCount} throttleDown=${g.throttleDownCount} throttleUp=${g.throttleUpCount}(obs=${g.observedThrottleChanges}) upgrades=${g.upgradesPickedCount}${preAppliedNote} boss=${g.bossEncounters.length > 0 ? g.bossEncounters.map((b) => `T${b.tide}:${b.defeated ? 'defeated' : 'alive'}`).join(',') : 'no'} damageOverlapsPeak=${g.damageOverlapsPeak} consoleErrors=${g.consoleErrorCount}`,
+    `  gameplay: tide=${g.finalTide} tick=${g.finalTick} frames=${g.renderedFrames}(measured=${g.measuredFrames}${warmupNote}) kills=${g.kills} redline=${(redlineRatio * 100).toFixed(1)}% overheated=${(overheatedRatio * 100).toFixed(1)}% overheats=${g.overheatCount} throttleDown=${g.throttleDownCount} throttleUp=${g.throttleUpCount}(obs=${g.observedThrottleChanges}) upgrades=${g.upgradesPickedCount}${preAppliedNote} boss=${g.bossEncounters.length > 0 ? g.bossEncounters.map((b) => `T${b.tide}:${b.defeated ? 'defeated' : 'alive'}`).join(',') : 'no'} damageOverlapsPeak=${g.damageOverlapsPeak} consoleErrors=${g.consoleErrorCount}`,
     `  hpByTide: ${hpCurve || 'none'}`,
     ...diffGateLines,
     `  peaksByTide: ${peaks || 'none'}`,
     coverageLine,
-    `  perf: wall=${(p.wallDurationMs / 1000).toFixed(2)}s${pauseNote} combatFps=${p.combatEffectiveFps} allFps=${p.effectiveFps} rafDt(p50/p95/p99)=${p.rafDtMs.p50}/${p.rafDtMs.p95}/${p.rafDtMs.p99}ms combatWork(p50/p95/p99)=${p.combatFrameWorkMs.p50}/${p.combatFrameWorkMs.p95}/${p.combatFrameWorkMs.p99}ms simActive=${p.simActiveCombatFrameWorkMs.p50}/${p.simActiveCombatFrameWorkMs.p95}/${p.simActiveCombatFrameWorkMs.p99}ms frz=${(p.hitstopFrozenFrameRatio * 100).toFixed(1)}% longTasks(boot=${p.bootLongTaskCount}/combat=${p.combatLongTaskCount}, combatMax=${p.combatMaxLongTaskMs}ms) heapSlope=${p.heapSummary.slopeMbPer1kFrames ?? 'n/a'}MB/1kf gcDelta=${p.cdpRetainedDeltaMb ?? 'n/a'}MB cdpHeap=${p.cdpJsHeapUsedMb ?? 'n/a'}MB coi=${env.crossOriginIsolated} timerRes=${env.timerResolutionMs}ms renderer=${env.rendererType}`,
+    `  perf: wall=${(p.wallDurationMs / 1000).toFixed(2)}s${pauseNote} combatFps=${p.combatEffectiveFps} allFps=${p.effectiveFps} rafDt(p50/p95/p99)=${p.rafDtMs.p50}/${p.rafDtMs.p95}/${p.rafDtMs.p99}ms combatWork(p50/p95/p99)=${p.combatFrameWorkMs.p50}/${p.combatFrameWorkMs.p95}/${p.combatFrameWorkMs.p99}ms simActive=${p.simActiveCombatFrameWorkMs.p50}/${p.simActiveCombatFrameWorkMs.p95}/${p.simActiveCombatFrameWorkMs.p99}ms frz=${(hitstopFrozenRatio * 100).toFixed(1)}% longTasks(boot=${p.bootLongTaskCount}/combat=${p.combatLongTaskCount}, combatMax=${p.combatMaxLongTaskMs}ms) heapSlope=${p.heapSummary.slopeMbPer1kFrames ?? 'n/a'}MB/1kf gcDelta=${p.cdpRetainedDeltaMb ?? 'n/a'}MB cdpHeap=${p.cdpJsHeapUsedMb ?? 'n/a'}MB coi=${env.crossOriginIsolated} timerRes=${env.timerResolutionMs}ms renderer=${env.rendererType}`,
     `  screenshots (${report.screenshots.length}): ${report.screenshots.map((s) => `${s.key}=${s.path}(${s.bytes}B)`).join(' | ') || 'none'}`,
   ].join('\n');
 }
@@ -560,7 +653,12 @@ export function formatPolicyPairSummary(
   tacticalReport: PlaytestRunReport,
   pairEval: PolicyPairGateEvaluation,
 ): string {
-  return `[PolicyPairGate] turret=${tacticalReport.gameplay.turretId} passed=${String(pairEval.passed)} tacticalTier0Ratio=${(pairEval.tacticalTier0Ratio * 100).toFixed(1)}% redline=${(tacticalReport.gameplay.redlineFrameRatio * 100).toFixed(1)}% alarms=${pairEval.alarms.length}`;
+  const redlineRatio = computeDisplayRatio(
+    tacticalReport.gameplay.redlineFrames,
+    tacticalReport.gameplay.combatFrames,
+    tacticalReport.gameplay.redlineFrameRatio,
+  );
+  return `[PolicyPairGate] turret=${tacticalReport.gameplay.turretId} passed=${String(pairEval.passed)} tacticalTier0Ratio=${(pairEval.tacticalTier0Ratio * 100).toFixed(1)}% redline=${(redlineRatio * 100).toFixed(1)}% alarms=${pairEval.alarms.length}`;
 }
 
 export function formatMultiRunSpreadSummary(

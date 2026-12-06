@@ -160,7 +160,15 @@ export const SHIELD_SHATTER_FLASH_EDGE_COLOR = 0x67e8f9;
 export const SHIELD_SHATTER_STEADY_EDGE_COLOR = 0x5ea3cc;
 export const SHIELD_SHATTER_DARK_STEEL_COLOR = 0x1e293b;
 export const SHIELD_SHATTER_MID_STEEL_COLOR = 0x475569;
+export const SHIELD_SHATTER_WARDER_DARK_PLATE_HEX = 0x122229;
+export const SHIELD_SHATTER_WARDER_MID_PLATE_HEX = 0x24424d;
 export const SLAG_AEGIS_NON_FLASH_CUE_HEX = 0xd9b36c;
+
+export const SCORCH_WAKE_NEAR_ZONE_PULSE_HZ = 1.5;
+export const SCORCH_WAKE_NEAR_ZONE_STEADY_HEX = 0xff623e;
+export const SCORCH_WAKE_NEAR_ZONE_FLASH_HEX = 0xff734e;
+export const SCORCH_WAKE_NEAR_ZONE_CORE_STEADY_HEX = 0xd99226;
+export const SCORCH_WAKE_NEAR_ZONE_CORE_FLASH_HEX = 0xfef08a;
 
 const SLAG_AEGIS_CORE_STEADY_OUTER = 0xd99226;
 const SLAG_AEGIS_CORE_FLASH_OUTER = 0xfde68a;
@@ -1440,7 +1448,8 @@ export function fillThickLineFast(
   color: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
-): void {
+  skipFillStyle = false,
+): boolean {
   if (
     !Number.isFinite(x0) ||
     !Number.isFinite(y0) ||
@@ -1451,16 +1460,16 @@ export function fillThickLineFast(
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
-    return;
+    return false;
   }
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
+    return false;
   }
   const dx = x1 - x0;
   const dy = y1 - y0;
   const lenSq = dx * dx + dy * dy;
   if (!(lenSq > 1e-9)) {
-    return;
+    return false;
   }
   if (isFastTriangleGraphics(g)) {
     const invLen = (width * 0.5) / Math.sqrt(lenSq);
@@ -1474,15 +1483,17 @@ export function fillThickLineFast(
     const cy = y1 - ny;
     const ex = x0 - nx;
     const ey = y0 - ny;
-    g.fillStyle(color, alpha);
+    if (!skipFillStyle) {
+      g.fillStyle(color, alpha);
+    }
     fillQuadFast(g, ax, ay, bx, by, cx, cy, ex, ey, clipBounds);
-    return;
+    return true;
   }
   if (clipBounds !== undefined) {
     const invLen = (width * 0.5) / Math.sqrt(lenSq);
     const nx = -dy * invLen;
     const ny = dx * invLen;
-    fillClippedStyledQuadCanvas2D(
+    return fillClippedStyledQuadCanvas2D(
       g,
       x0 + nx,
       y0 + ny,
@@ -1498,15 +1509,15 @@ export function fillThickLineFast(
       clipBounds.maxY,
       color,
       alpha,
-      false,
+      skipFillStyle,
     );
-    return;
   }
   g.lineStyle(width, color, alpha);
   g.beginPath();
   g.moveTo(x0, y0);
   g.lineTo(x1, y1);
   g.strokePath();
+  return true;
 }
 
 function drawBarricadeStripFast(
@@ -2473,18 +2484,28 @@ export function drawSlagAegisDetailOverlay(
   g.fillStyle(coreInnerColor, coreInnerAlpha);
   fillDiskFast(g, cx, cy - r * 0.04, coreR * 0.52, CORE_DISK_UNIT_8, clipBounds);
 
-  // Bilateral jagged armor-shatter fracture lines along exposed flanks
+  // Bilateral jagged armor-shatter fracture lines along exposed flanks (batched fillStyle: 4 -> 1; lazy Canvas2D 0 phantom fillStyle)
   const crackColor =
     effFlash > 0
       ? lerpColorHex(SLAG_AEGIS_CORE_STEADY_OUTER, SLAG_AEGIS_CORE_FLASH_OUTER, effFlash)
       : SLAG_AEGIS_CORE_STEADY_OUTER;
   const crackAlpha = clamp(0.88 + 0.08 * effFlash, 0, 0.96);
+  let crackStyled = isFastTriangleGraphics(g);
+  if (crackStyled) {
+    g.fillStyle(crackColor, crackAlpha);
+  }
   // Left jagged fracture
-  fillThickLineFast(g, cx - r * 0.62, cy - r * 0.24, cx - r * 0.38, cy - r * 0.04, 1.8, crackColor, crackAlpha, clipBounds);
-  fillThickLineFast(g, cx - r * 0.38, cy - r * 0.04, cx - r * 0.54, cy + r * 0.24, 1.8, crackColor, crackAlpha, clipBounds);
+  crackStyled =
+    fillThickLineFast(g, cx - r * 0.62, cy - r * 0.24, cx - r * 0.38, cy - r * 0.04, 1.8, crackColor, crackAlpha, clipBounds, crackStyled) ||
+    crackStyled;
+  crackStyled =
+    fillThickLineFast(g, cx - r * 0.38, cy - r * 0.04, cx - r * 0.54, cy + r * 0.24, 1.8, crackColor, crackAlpha, clipBounds, crackStyled) ||
+    crackStyled;
   // Right jagged fracture
-  fillThickLineFast(g, cx + r * 0.62, cy - r * 0.24, cx + r * 0.38, cy - r * 0.04, 1.8, crackColor, crackAlpha, clipBounds);
-  fillThickLineFast(g, cx + r * 0.38, cy - r * 0.04, cx + r * 0.54, cy + r * 0.24, 1.8, crackColor, crackAlpha, clipBounds);
+  crackStyled =
+    fillThickLineFast(g, cx + r * 0.62, cy - r * 0.24, cx + r * 0.38, cy - r * 0.04, 1.8, crackColor, crackAlpha, clipBounds, crackStyled) ||
+    crackStyled;
+  fillThickLineFast(g, cx + r * 0.38, cy - r * 0.04, cx + r * 0.54, cy + r * 0.24, 1.8, crackColor, crackAlpha, clipBounds, crackStyled);
 
   // Slender exposed Flash-modulated warm-gold twin ocular slits (matching swarm_lod 0xd99226 -> 0xfde68a)
   g.fillStyle(crackColor, 1);
@@ -2594,11 +2615,11 @@ export function drawSlagAegisShieldNonFlashCue(
 /**
  * Draws full-detail Scorch-Hexer (#8) thermal overlay:
  * - Dark-iron dorsal backplate (3 tris) + twin vertical cast-iron smokestacks with charging vent lips (0 tris)
- * - Triple-prong tuning-fork thermal conduits (6 tris)
+ * - Triple-prong tuning-fork thermal conduits (Pass-0 0x0d1015 @ 0.84 dark contour backing + Pass-1 colored prongs => 6 backing + 6 colored tris)
  * - Expanding dorsal thermal sac (12 tris, 1.0x -> 1.48x during 0.65s charge; strictly steady at Flash-OFF idle)
- * - Charging convergence ring around muzzle ONLY while chargeRatio > 0.01 (+12 tris => 33 tris charging <= 34)
+ * - Charging convergence ring around muzzle ONLY while chargeRatio > 0.01 (+12 backing + 12 colored tris => 33 colored <= 34, 51 total charging)
  * - Forward glowing twin thermal eyes (0 tris)
- * Total: 21 tris idle / 33 tris charging, zero strokePath, WCAG >= 3.0:1, monotonic 0/25/50/100%, clipped via clipBounds.
+ * Total: 27 tris idle (21 colored + 6 backing) / 51 tris charging (33 colored + 18 backing), zero strokePath, WCAG >= 3.05:1, monotonic 0/25/50/100%, clipped via clipBounds.
  */
 export function drawScorchHexerDetailOverlay(
   g: AshlingVisualGraphicsLike,
@@ -2690,20 +2711,73 @@ export function drawScorchHexerDetailOverlay(
   fillClippedRectFast(g, leftStackX, leftStackY - ventLift, stackW, ventLipH, clipBounds);
   fillClippedRectFast(g, rightStackX, rightStackY - ventLift, stackW, ventLipH, clipBounds);
 
-  // 3. Triple-prong tuning-fork thermal conduits (3 x fillThickLineFast => 6 tris)
+  // 3. Triple-prong tuning-fork thermal conduits:
+  //    Pass-0 batched 0x0d1015 @ 0.84 dark contour backing (+2.2px width, +1.0px coaxial tip pad => WCAG >= 3.05:1 over #464b56 & #bc8025)
+  //    followed by Pass-1 colored prongs (6 backing + 6 colored tris, batched fillStyle, 0 strokePath)
   const sideProngW = 1.7 + 0.5 * charge;
+  const centerProngW = 1.9 + 0.6 * charge;
   const sideProngAlpha = 0.88 + 0.1 * effFlash;
+  const centerProngAlpha = 0.92 + 0.06 * effFlash;
+  const hexerFastTri = isFastTriangleGraphics(g);
+  let prongBackStyled = hexerFastTri;
+  if (prongBackStyled) {
+    g.fillStyle(0x0d1015, 0.84);
+  }
+  prongBackStyled =
+    fillThickLineFast(
+      g,
+      cx - r * 0.48 + 0.07,
+      cy + r * 0.36 - 0.8,
+      cx - r * 0.54 - 0.09,
+      cy + r * 1.04 + 1.0,
+      sideProngW + 2.2,
+      0x0d1015,
+      0.84,
+      clipBounds,
+      prongBackStyled,
+    ) || prongBackStyled;
+  prongBackStyled =
+    fillThickLineFast(
+      g,
+      cx + r * 0.48 - 0.07,
+      cy + r * 0.36 - 0.8,
+      cx + r * 0.54 + 0.09,
+      cy + r * 1.04 + 1.0,
+      sideProngW + 2.2,
+      0x0d1015,
+      0.84,
+      clipBounds,
+      prongBackStyled,
+    ) || prongBackStyled;
   fillThickLineFast(
     g,
-    cx - r * 0.48,
-    cy + r * 0.36,
-    cx - r * 0.54,
-    cy + r * 1.04,
-    sideProngW,
-    outerColor,
-    sideProngAlpha,
+    cx,
+    cy + r * 0.42 - 0.8,
+    cx,
+    cy + r * 1.16 + 1.0,
+    centerProngW + 2.2,
+    0x0d1015,
+    0.84,
     clipBounds,
+    prongBackStyled,
   );
+  let sideProngStyled = hexerFastTri;
+  if (sideProngStyled) {
+    g.fillStyle(outerColor, sideProngAlpha);
+  }
+  sideProngStyled =
+    fillThickLineFast(
+      g,
+      cx - r * 0.48,
+      cy + r * 0.36,
+      cx - r * 0.54,
+      cy + r * 1.04,
+      sideProngW,
+      outerColor,
+      sideProngAlpha,
+      clipBounds,
+      sideProngStyled,
+    ) || sideProngStyled;
   fillThickLineFast(
     g,
     cx + r * 0.48,
@@ -2714,6 +2788,7 @@ export function drawScorchHexerDetailOverlay(
     outerColor,
     sideProngAlpha,
     clipBounds,
+    sideProngStyled,
   );
   fillThickLineFast(
     g,
@@ -2721,9 +2796,9 @@ export function drawScorchHexerDetailOverlay(
     cy + r * 0.42,
     cx,
     cy + r * 1.16,
-    1.9 + 0.6 * charge,
+    centerProngW,
     coreColor,
-    0.92 + 0.06 * effFlash,
+    centerProngAlpha,
     clipBounds,
   );
 
@@ -2790,7 +2865,7 @@ export function drawScorchHexerDetailOverlay(
   fillClippedRectFast(g, cx + r * 0.3 - 1, cy + r * 0.34 - 1, 2, 2, clipBounds);
 }
 
-export type AshlingShieldShatterVariant = 'aegis' | 'brood';
+export type AshlingShieldShatterVariant = 'aegis' | 'brood' | 'warder';
 
 interface MutableShieldShard {
   x: number;
@@ -2877,9 +2952,20 @@ export class AshlingShieldShatterPool {
     const safeY = Number.isFinite(y) ? y : 0;
     const safeR = clamp(Number.isFinite(radius) ? radius : 20, 8, 60);
 
-    let chosenIdx = 0;
-    let oldestElapsed = -1;
-    let oldestSeq = Number.POSITIVE_INFINITY;
+    const isBright = this.brightCooldownMs <= 0;
+    if (isBright) {
+      this.brightCooldownMs = ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS;
+    }
+
+    // [R71-F4] Bright-preserving zero-GC slot eviction: prefer inactive slot; when full and
+    // incoming !isBright, evict oldest !bright slot so an active bright burst keeps its full 300ms fade.
+    let chosenIdx = -1;
+    let oldestAnyIdx = 0;
+    let oldestAnyElapsed = -1;
+    let oldestAnySeq = Number.POSITIVE_INFINITY;
+    let oldestDimIdx = -1;
+    let oldestDimElapsed = -1;
+    let oldestDimSeq = Number.POSITIVE_INFINITY;
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       if (!slot.active) {
@@ -2887,18 +2973,26 @@ export class AshlingShieldShatterPool {
         break;
       }
       if (
-        slot.elapsedMs > oldestElapsed ||
-        (slot.elapsedMs === oldestElapsed && slot.spawnSeq < oldestSeq)
+        slot.elapsedMs > oldestAnyElapsed ||
+        (slot.elapsedMs === oldestAnyElapsed && slot.spawnSeq < oldestAnySeq)
       ) {
-        oldestElapsed = slot.elapsedMs;
-        oldestSeq = slot.spawnSeq;
-        chosenIdx = i;
+        oldestAnyElapsed = slot.elapsedMs;
+        oldestAnySeq = slot.spawnSeq;
+        oldestAnyIdx = i;
+      }
+      if (
+        !isBright &&
+        !slot.bright &&
+        (slot.elapsedMs > oldestDimElapsed ||
+          (slot.elapsedMs === oldestDimElapsed && slot.spawnSeq < oldestDimSeq))
+      ) {
+        oldestDimElapsed = slot.elapsedMs;
+        oldestDimSeq = slot.spawnSeq;
+        oldestDimIdx = i;
       }
     }
-
-    const isBright = this.brightCooldownMs <= 0;
-    if (isBright) {
-      this.brightCooldownMs = ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS;
+    if (chosenIdx === -1) {
+      chosenIdx = !isBright && oldestDimIdx !== -1 ? oldestDimIdx : oldestAnyIdx;
     }
 
     const slot = this.slots[chosenIdx]!;
@@ -2908,7 +3002,7 @@ export class AshlingShieldShatterPool {
     this.spawnCounter += 1;
     slot.active = true;
     slot.bright = isBright;
-    slot.variant = variant === 'brood' ? 'brood' : 'aegis';
+    slot.variant = variant === 'brood' ? 'brood' : variant === 'warder' ? 'warder' : 'aegis';
     slot.x = safeX;
     slot.y = safeY;
     slot.radius = safeR;
@@ -2943,6 +3037,7 @@ export class AshlingShieldShatterPool {
       slot.elapsedMs += dt;
       if (slot.elapsedMs >= SHIELD_SHATTER_LIFE_MS) {
         slot.active = false;
+        slot.bright = false;
         continue;
       }
       this.syncSlotKinematics(slot);
@@ -2972,6 +3067,10 @@ export class AshlingShieldShatterPool {
       effFlash > 0
         ? lerpColorHex(CINDER_BROOD_SHIELD_STEADY_HEX, CINDER_BROOD_SHIELD_FLASH_HEX, effFlash)
         : CINDER_BROOD_SHIELD_STEADY_HEX;
+    const warderEdgeColor =
+      effFlash > 0
+        ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, effFlash)
+        : ASH_WARDER_STEADY_TEAL_HEX;
     const broodThrottledColor =
       effFlash > 0
         ? lerpColorHex(
@@ -3005,13 +3104,18 @@ export class AshlingShieldShatterPool {
         continue;
       }
       const isBrood = slot.variant === 'brood';
+      const isWarder = slot.variant === 'warder';
       const lifeT = clamp01(slot.elapsedMs / SHIELD_SHATTER_LIFE_MS);
       const shardFade = Math.pow(1 - lifeT, 1.15);
 
       if (!slot.bright) {
         // Throttled anti-strobe cue (< 340ms cooldown): skip dark/mid steel plates (avoids dark flash on #bc8025)
         // and emit only a soft low-opacity ring + single-layer bevel strip cue capped <= 0.085 |ΔL| even when stacked.
-        const softColor = isBrood ? broodThrottledColor : aegisEdgeColor;
+        const softColor = isBrood
+          ? broodThrottledColor
+          : isWarder
+            ? warderEdgeColor
+            : aegisEdgeColor;
         if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
           const ringT = clamp01(slot.elapsedMs / SHIELD_SHATTER_RING_LIFE_MS);
           const ringFade = Math.pow(1 - ringT, 1.15);
@@ -3068,11 +3172,17 @@ export class AshlingShieldShatterPool {
         continue;
       }
 
-      const edgeColor = isBrood ? broodEdgeColor : aegisEdgeColor;
+      const edgeColor = isBrood ? broodEdgeColor : isWarder ? warderEdgeColor : aegisEdgeColor;
       const darkPlateColor = isBrood
         ? CINDER_BROOD_SHIELD_BACK_HEX
-        : SHIELD_SHATTER_DARK_STEEL_COLOR;
-      const midPlateColor = isBrood ? CINDER_BROOD_HULL_FILL_HEX : SHIELD_SHATTER_MID_STEEL_COLOR;
+        : isWarder
+          ? SHIELD_SHATTER_WARDER_DARK_PLATE_HEX
+          : SHIELD_SHATTER_DARK_STEEL_COLOR;
+      const midPlateColor = isBrood
+        ? CINDER_BROOD_HULL_FILL_HEX
+        : isWarder
+          ? SHIELD_SHATTER_WARDER_MID_PLATE_HEX
+          : SHIELD_SHATTER_MID_STEEL_COLOR;
 
       // 1. Crisp shield-shatter impact ring (<= 240ms) with bright-only Pass-1 0x0d1015 dark contour backing
       if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
@@ -3226,12 +3336,30 @@ export class AshlingShieldShatterPool {
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       slot.active = false;
-      slot.bright = true;
+      slot.bright = false;
       slot.variant = 'aegis';
       slot.elapsedMs = 0;
+      slot.spawnSeq = 0;
     }
     this.activeCount = 0;
     this.brightCooldownMs = 0;
+  }
+
+  /**
+   * [R71-F4] Cross-channel WCAG 2.3.1 anti-strobe bright-gate interlock hook:
+   * monotonically raises this pool's bright refractory cooldown (clamped to `[0, 340]ms`,
+   * ignoring non-finite or `<= 0` inputs, zero heap allocations).
+   */
+  public notifyExternalBrightBurst(
+    cooldownMs = ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS,
+  ): void {
+    if (!Number.isFinite(cooldownMs) || cooldownMs <= 0) {
+      return;
+    }
+    const clamped = Math.min(ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS, cooldownMs);
+    if (clamped > this.brightCooldownMs) {
+      this.brightCooldownMs = clamped;
+    }
   }
 
   public getActiveCount(): number {
@@ -3254,6 +3382,10 @@ export class AshlingShieldShatterPool {
   }
 
   public getBrightCooldownMs(): number {
+    return this.brightCooldownMs;
+  }
+
+  public getBrightCooldownRemainingMs(): number {
     return this.brightCooldownMs;
   }
 
@@ -3327,24 +3459,13 @@ export function drawAshWarderBulwarkField(
   const pulse01 =
     effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ASH_WARDER_AURA_PULSE_HZ) : 0;
 
-  // 1. 24-seg soft teal ground disc (strictly capped <= 0.14)
-  const discColor =
-    effFlash > 0 ? lerpColorHex(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, effFlash) : 0x2ea89a;
-  const discAlpha = clamp(
-    0.06 + (0.04 + 0.04 * pulse01) * effFlash,
-    0,
-    ASH_WARDER_AURA_MAX_FILL_ALPHA,
-  );
-  g.fillStyle(discColor, discAlpha);
-  fillDiskFast(g, cx, cy, auraR, BULWARK_CIRCLE_UNIT_24, clipBounds);
-
-  // 1b. [R49-X2] Pass-1 batched dark contour backing (0x0d1015 @ 0.59, +2px ring/hex & +1.4px diamonds)
-  //     drawn strictly BEFORE colored pass-2 so dark backing never cuts across teal geometry,
-  //     lifting CR >= 3.24:1 over #464b56, 2xWarder ON & #bc8025 across all 6 flash levels.
-  drawRingFast(g, cx, cy, auraR, SHATTER_RING_UNIT_16, 3.5, 0x0d1015, 0.59, clipBounds);
-  drawRingFast(g, cx, cy, auraR, HEX_UNIT_6, 4.4, 0x0d1015, 0.59, clipBounds);
+  // 1a. [R49-X2 / R71-F3] Pass-1 pre-disc dark contour backing (0x0d1015 @ 0.78) for the outer containment
+  //     ring (+2px) & 6 vertex diamonds (+1.4px). Emitted strictly before the soft ground disc so perimeter
+  //     backing sits cleanly beneath the disc edge (preserving post-disc ring order) while lifting outer-halo
+  //     CR >= 4.24:1 over #bc8025 and teal-vs-halo CR >= 4.18:1 across all 5 surfaces & 8 flash tiers.
+  drawRingFast(g, cx, cy, auraR, SHATTER_RING_UNIT_16, 3.5, 0x0d1015, 0.78, clipBounds);
   const dBackRad = dRad + 1.4;
-  g.fillStyle(0x0d1015, 0.59);
+  g.fillStyle(0x0d1015, 0.78);
   for (let i = 0; i < 6; i += 1) {
     const vx = cx + HEX_UNIT_6[i * 2]! * auraR;
     const vy = cy + HEX_UNIT_6[i * 2 + 1]! * auraR;
@@ -3361,6 +3482,22 @@ export function drawAshWarderBulwarkField(
       clipBounds,
     );
   }
+
+  // 1b. 24-seg soft teal ground disc (strictly capped <= 0.14)
+  const discColor =
+    effFlash > 0 ? lerpColorHex(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, effFlash) : 0x2ea89a;
+  const discAlpha = clamp(
+    0.06 + (0.04 + 0.04 * pulse01) * effFlash,
+    0,
+    ASH_WARDER_AURA_MAX_FILL_ALPHA,
+  );
+  g.fillStyle(discColor, discAlpha);
+  fillDiskFast(g, cx, cy, auraR, BULWARK_CIRCLE_UNIT_24, clipBounds);
+
+  // 1c. [R71-F3] Pass-1 post-disc dark contour backing (0x0d1015 @ 0.78, +2px) for the inscribed 6-sided
+  //     hex lattice — drawn strictly on top of the soft teal disc and before colored pass-2 so the disc
+  //     never washes out inner-hex dark-halo CR (>= 4.18:1 float & 8-bit over #bc8025 + disc, 0 extra draw calls).
+  drawRingFast(g, cx, cy, auraR, HEX_UNIT_6, 4.4, 0x0d1015, 0.78, clipBounds);
 
   // 2. Thin 1.5px 16-seg outer containment ring (steady alpha >= 0.94 => CR >= 3.24:1 float & 8-bit over #bc8025, 32 tris)
   const ringColor =
@@ -3536,42 +3673,53 @@ export function drawAshWarderDetailOverlay(
     clipBounds,
   );
 
-  // Glowing teal outer wing antenna blades (4 tris)
-  fillThickLineFast(
-    g,
-    cx + r * 1.26,
-    cy - r * 0.2 + wingSway,
-    cx + r * 1.16,
-    cy + r * 0.24 + wingSway,
-    2.2,
-    wingTealColor,
-    wingTealAlpha,
-    clipBounds,
-  );
-  fillThickLineFast(
-    g,
-    cx - r * 1.26,
-    cy - r * 0.2 - wingSway,
-    cx - r * 1.16,
-    cy + r * 0.24 - wingSway,
-    2.2,
-    wingTealColor,
-    wingTealAlpha,
-    clipBounds,
-  );
+  // Glowing teal outer wing antenna blades & horizontal conduits (batched fillStyle: 4 -> 1; lazy Canvas2D 0 phantom fillStyle; 8 tris)
+  const warderFastTri = isFastTriangleGraphics(g);
+  let wingTealStyled = warderFastTri;
+  if (wingTealStyled) {
+    g.fillStyle(wingTealColor, wingTealAlpha);
+  }
+  wingTealStyled =
+    fillThickLineFast(
+      g,
+      cx + r * 1.26,
+      cy - r * 0.2 + wingSway,
+      cx + r * 1.16,
+      cy + r * 0.24 + wingSway,
+      2.2,
+      wingTealColor,
+      wingTealAlpha,
+      clipBounds,
+      wingTealStyled,
+    ) || wingTealStyled;
+  wingTealStyled =
+    fillThickLineFast(
+      g,
+      cx - r * 1.26,
+      cy - r * 0.2 - wingSway,
+      cx - r * 1.16,
+      cy + r * 0.24 - wingSway,
+      2.2,
+      wingTealColor,
+      wingTealAlpha,
+      clipBounds,
+      wingTealStyled,
+    ) || wingTealStyled;
 
   // Horizontal antenna conduits linking wings to central altar core (4 tris)
-  fillThickLineFast(
-    g,
-    cx + r * 0.42,
-    cy - r * 0.14,
-    cx + r * 1.18,
-    cy - r * 0.06 + wingSway,
-    1.8,
-    wingTealColor,
-    wingTealAlpha,
-    clipBounds,
-  );
+  wingTealStyled =
+    fillThickLineFast(
+      g,
+      cx + r * 0.42,
+      cy - r * 0.14,
+      cx + r * 1.18,
+      cy - r * 0.06 + wingSway,
+      1.8,
+      wingTealColor,
+      wingTealAlpha,
+      clipBounds,
+      wingTealStyled,
+    ) || wingTealStyled;
   fillThickLineFast(
     g,
     cx - r * 0.42,
@@ -3582,6 +3730,7 @@ export function drawAshWarderDetailOverlay(
     wingTealColor,
     wingTealAlpha,
     clipBounds,
+    wingTealStyled,
   );
 
   // Glowing wing-tip emitter diamonds at ±1.24r (4 tris)
@@ -3643,18 +3792,24 @@ export function drawAshWarderDetailOverlay(
     clipBounds,
   );
 
-  // 4. Lower prow altar chevron ribs (4 tris)
-  fillThickLineFast(
-    g,
-    cx - r * 0.64,
-    cy + r * 0.46,
-    cx,
-    cy + r * 0.88,
-    1.8,
-    wingTealColor,
-    wingTealAlpha,
-    clipBounds,
-  );
+  // 4. Lower prow altar chevron ribs (batched fillStyle: 2 -> 1; lazy Canvas2D 0 phantom fillStyle; 4 tris)
+  let prowRibStyled = warderFastTri;
+  if (prowRibStyled) {
+    g.fillStyle(wingTealColor, wingTealAlpha);
+  }
+  prowRibStyled =
+    fillThickLineFast(
+      g,
+      cx - r * 0.64,
+      cy + r * 0.46,
+      cx,
+      cy + r * 0.88,
+      1.8,
+      wingTealColor,
+      wingTealAlpha,
+      clipBounds,
+      prowRibStyled,
+    ) || prowRibStyled;
   fillThickLineFast(
     g,
     cx + r * 0.64,
@@ -3665,6 +3820,7 @@ export function drawAshWarderDetailOverlay(
     wingTealColor,
     wingTealAlpha,
     clipBounds,
+    prowRibStyled,
   );
 
   // 5. Clipped twin teal ocular visors (4 clipped rects / 0 tris; WCAG >= 3.0:1 vs hull & asphalt)
@@ -3745,9 +3901,20 @@ export class AshlingAuraCollapsePool {
     }
     const safeR = clamp(auraRadius, 24, 320);
 
-    let chosenIdx = 0;
-    let oldestElapsed = -1;
-    let oldestSeq = Number.POSITIVE_INFINITY;
+    const isBright = this.brightCooldownMs <= 0;
+    if (isBright) {
+      this.brightCooldownMs = ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS;
+    }
+
+    // [R71-F4] Bright-preserving zero-GC slot eviction: prefer inactive slot; when full and
+    // incoming !isBright, evict oldest !bright slot so an active bright burst keeps its full 280ms fade.
+    let chosenIdx = -1;
+    let oldestAnyIdx = 0;
+    let oldestAnyElapsed = -1;
+    let oldestAnySeq = Number.POSITIVE_INFINITY;
+    let oldestDimIdx = -1;
+    let oldestDimElapsed = -1;
+    let oldestDimSeq = Number.POSITIVE_INFINITY;
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       if (!slot.active) {
@@ -3755,18 +3922,26 @@ export class AshlingAuraCollapsePool {
         break;
       }
       if (
-        slot.elapsedMs > oldestElapsed ||
-        (slot.elapsedMs === oldestElapsed && slot.spawnSeq < oldestSeq)
+        slot.elapsedMs > oldestAnyElapsed ||
+        (slot.elapsedMs === oldestAnyElapsed && slot.spawnSeq < oldestAnySeq)
       ) {
-        oldestElapsed = slot.elapsedMs;
-        oldestSeq = slot.spawnSeq;
-        chosenIdx = i;
+        oldestAnyElapsed = slot.elapsedMs;
+        oldestAnySeq = slot.spawnSeq;
+        oldestAnyIdx = i;
+      }
+      if (
+        !isBright &&
+        !slot.bright &&
+        (slot.elapsedMs > oldestDimElapsed ||
+          (slot.elapsedMs === oldestDimElapsed && slot.spawnSeq < oldestDimSeq))
+      ) {
+        oldestDimElapsed = slot.elapsedMs;
+        oldestDimSeq = slot.spawnSeq;
+        oldestDimIdx = i;
       }
     }
-
-    const isBright = this.brightCooldownMs <= 0;
-    if (isBright) {
-      this.brightCooldownMs = ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS;
+    if (chosenIdx === -1) {
+      chosenIdx = !isBright && oldestDimIdx !== -1 ? oldestDimIdx : oldestAnyIdx;
     }
 
     const slot = this.slots[chosenIdx]!;
@@ -3801,6 +3976,7 @@ export class AshlingAuraCollapsePool {
       slot.elapsedMs += dt;
       if (slot.elapsedMs >= AURA_COLLAPSE_LIFE_MS) {
         slot.active = false;
+        slot.bright = false;
         continue;
       }
       this.syncSlotKinematics(slot);
@@ -3969,11 +4145,29 @@ export class AshlingAuraCollapsePool {
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       slot.active = false;
-      slot.bright = true;
+      slot.bright = false;
       slot.elapsedMs = 0;
+      slot.spawnSeq = 0;
     }
     this.activeCount = 0;
     this.brightCooldownMs = 0;
+  }
+
+  /**
+   * [R71-F4] Cross-channel WCAG 2.3.1 anti-strobe bright-gate interlock hook:
+   * monotonically raises this pool's bright refractory cooldown (clamped to `[0, 340]ms`,
+   * ignoring non-finite or `<= 0` inputs, zero heap allocations).
+   */
+  public notifyExternalBrightBurst(
+    cooldownMs = ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS,
+  ): void {
+    if (!Number.isFinite(cooldownMs) || cooldownMs <= 0) {
+      return;
+    }
+    const clamped = Math.min(ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS, cooldownMs);
+    if (clamped > this.brightCooldownMs) {
+      this.brightCooldownMs = clamped;
+    }
   }
 
   public getActiveCount(): number {
@@ -3996,6 +4190,10 @@ export class AshlingAuraCollapsePool {
   }
 
   public getBrightCooldownMs(): number {
+    return this.brightCooldownMs;
+  }
+
+  public getBrightCooldownRemainingMs(): number {
     return this.brightCooldownMs;
   }
 
@@ -4033,6 +4231,7 @@ export function drawFlareSkitterDetailOverlay(
   flashIntensity: number,
   visualTimeMs: number,
   clipBounds?: TurretClipBounds,
+  compactRearVent = false,
 ): void {
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
     return;
@@ -4107,14 +4306,19 @@ export function drawFlareSkitterDetailOverlay(
   fillClippedRectFast(g, cx + r * 0.66, cy + r * 0.04, r * 0.36, ribH, clipBounds);
 
   // 2. Short rear tail ignition vent strictly at y < cy - 0.72r (0-tri dark backing + housing + 2-tri vent)
-  const ventTipY = cy - r * (1.02 + 0.08 * effFlash);
+  // [AUD2-C2-01] When an active Bulwark / Law-2 top protection crown sits above the dorsal edge (`compactRearVent`),
+  // tuck the ignition vent & its dark backing cleanly inside cy - r * 0.98 - 1.25 so it clears the crown inner arc with 0 SAT overlap.
+  const ventTipY = compactRearVent
+    ? cy - r * (0.94 + 0.04 * effFlash)
+    : cy - r * (1.02 + 0.08 * effFlash);
+  const ventBackTopPad = compactRearVent ? 1.25 : 1.6;
   g.fillStyle(0x0d1015, 0.84);
   fillClippedRectFast(
     g,
     cx - r * 0.3 - 1.2,
-    ventTipY - 1.6,
+    ventTipY - ventBackTopPad,
     r * 0.6 + 2.4,
-    cy - r * 0.74 - ventTipY + 2.2,
+    cy - r * 0.74 - ventTipY + ventBackTopPad + 0.6,
     clipBounds,
   );
   g.fillStyle(0x1b1f27, 0.98);
@@ -5868,4 +6072,113 @@ export function drawAshlingEliteAffixSigil(
       pass2Styled = true;
     }
   }
+}
+
+/**
+ * [AUD3-C2-01] Subtle, zero-GC interior diegetic thermal-core pulse rendered on `scorch-wake`
+ * elites once `asher.y >= nearDeathMinY` (560). Drawn strictly inside the hull center so it
+ * never overlaps Bulwark/Law-2 crowns, HP/shield bars, or bilateral outer-shoulder affix sigils.
+ * Emits 6 filled triangles (3 batched fillStyle passes: 0x0d1015@0.86 backing, vermilion outer
+ * diamond, incandescent core diamond), zero strokePath, steady when Flash-OFF (`rawL <= 0.55`),
+ * strictly monotonic across Flash tiers, and calm 1.5 Hz pulse (`|ΔL| < 0.04`).
+ */
+export function drawScorchWakeNearDeathCorePulse(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  flashEnabled: boolean,
+  flashIntensity: number,
+  timeMs: number,
+  clipBounds?: TurretClipBounds,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    return;
+  }
+  const effFlash = resolveEffectiveFlash(flashEnabled, flashIntensity);
+  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const pulse01 =
+    effFlash > 0
+      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * SCORCH_WAKE_NEAR_ZONE_PULSE_HZ)
+      : 0;
+  const pulseScale = 1 + 0.08 * pulse01 * effFlash;
+  // [35O-F2] Shift upward to the mid-dorsal corridor (cy - 0.21r) and bound compact (r <= 12)
+  // outer radius so E9 #5 cinder-dart-scorch-wake (r = 11) retains >= 0.5px clearance from BOTH
+  // forward headlight eyes (cy + 1.74 / swarm_lod cy + 2.20) & rear thruster (cy - 6.38) at Flash=1.0 peak,
+  // while keeping >= 1.0px perpendicular dark backing contour (1.42 / sqrt(2) = 1.004px).
+  const isCompact = r <= 12;
+  const coreCy = cy - r * 0.21;
+  const baseOuterR = isCompact
+    ? Math.min(1.95, Math.max(1.25, r * 0.178))
+    : Math.min(r * 0.28, Math.max(2.6, r * 0.22));
+  const outerR = baseOuterR * pulseScale;
+  const backR = outerR + 1.42;
+  if (clipBounds !== undefined) {
+    if (hasInvalidClipBounds(clipBounds)) {
+      return;
+    }
+    if (
+      cx + backR <= clipBounds.minX ||
+      cx - backR >= clipBounds.maxX ||
+      coreCy + backR <= clipBounds.minY ||
+      coreCy - backR >= clipBounds.maxY
+    ) {
+      return;
+    }
+  }
+  const innerR = outerR * 0.5;
+  const outerColor =
+    effFlash > 0
+      ? lerpColorHex(SCORCH_WAKE_NEAR_ZONE_STEADY_HEX, SCORCH_WAKE_NEAR_ZONE_FLASH_HEX, effFlash)
+      : SCORCH_WAKE_NEAR_ZONE_STEADY_HEX;
+  const outerAlpha = clamp(0.9 + (0.04 + 0.05 * pulse01) * effFlash, 0.9, 0.99);
+  const coreColor =
+    effFlash > 0
+      ? lerpColorHex(
+          SCORCH_WAKE_NEAR_ZONE_CORE_STEADY_HEX,
+          SCORCH_WAKE_NEAR_ZONE_CORE_FLASH_HEX,
+          effFlash,
+        )
+      : SCORCH_WAKE_NEAR_ZONE_CORE_STEADY_HEX;
+  const coreAlpha = clamp(0.92 + (0.04 + 0.04 * pulse01) * effFlash, 0.92, 1);
+
+  g.fillStyle(0x0d1015, 0.86);
+  fillQuadFast(
+    g,
+    cx,
+    coreCy - backR,
+    cx + backR,
+    coreCy,
+    cx,
+    coreCy + backR,
+    cx - backR,
+    coreCy,
+    clipBounds,
+  );
+  g.fillStyle(outerColor, outerAlpha);
+  fillQuadFast(
+    g,
+    cx,
+    coreCy - outerR,
+    cx + outerR,
+    coreCy,
+    cx,
+    coreCy + outerR,
+    cx - outerR,
+    coreCy,
+    clipBounds,
+  );
+  g.fillStyle(coreColor, coreAlpha);
+  fillQuadFast(
+    g,
+    cx,
+    coreCy - innerR,
+    cx + innerR,
+    coreCy,
+    cx,
+    coreCy + innerR,
+    cx - innerR,
+    coreCy,
+    clipBounds,
+  );
 }

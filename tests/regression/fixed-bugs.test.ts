@@ -1269,7 +1269,7 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
     expect(mortarKnockbackOccurred).toBe(true);
 
     // Part B2: Tightly packed full-road overheat_blast knockback (ridgebreaker, eligible after 97a57cc)
-    // saturates the lateral-shift clamp (> 45px under congestion) while strictly keeping |dx| <= 72/tick & in road bounds.
+    // exercises strong congested vertical knockback & lateral resolution while strictly keeping |dx| <= 72/tick & in road bounds.
     const crowdSim = createSimState(810, {
       ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
       maxHp: 50_000,
@@ -1280,6 +1280,7 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
     spawnDenseCrowd(crowdSim);
 
     let maxLateralShift = 0;
+    let maxVerticalKnockback = 0;
     let knockbackOccurred = false;
     let overheatBlastFired = false;
 
@@ -1311,6 +1312,10 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
           if (dx > maxLateralShift) {
             maxLateralShift = dx;
           }
+          const verticalKnockback = prev.y - a.y;
+          if (verticalKnockback > maxVerticalKnockback) {
+            maxVerticalKnockback = verticalKnockback;
+          }
           expect(
             dx,
             `tick ${crowdSim.tick} asher ${a.id} lateral shift ${dx} exceeded 72`,
@@ -1324,8 +1329,11 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
 
     expect(overheatBlastFired).toBe(true);
     expect(knockbackOccurred).toBe(true);
-    // Verify congested knockback genuinely exercised the lateral clamp (instead of a sparse crowd with tiny dx).
-    expect(maxLateralShift).toBeGreaterThan(45);
+    // Verify congested knockback genuinely displaced the dense crowd vertically & laterally
+    // without requiring excessive lateral drift or tunneling: under 84ee366 anti-tunneling
+    // (KNOCKBACK_TUNNEL_RATIO = 0.65 / MAX_KNOCKBACK_LATERAL_SHIFT_PX = 14), packed push reaches ~13.5px (> 10px).
+    expect(maxVerticalKnockback).toBeGreaterThan(10);
+    expect(maxLateralShift).toBeGreaterThan(1);
     expect(maxLateralShift).toBeLessThanOrEqual(72 + 1e-6);
   });
 });

@@ -2028,7 +2028,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         (t) => t.color === 0xc8b842 && nearPylonB(t.x0, t.y0),
       );
       const pylonBCoolingElectrodeTris = s.worldGfx.triangles.filter(
-        (t) => t.color === 0x6e6a46 && nearPylonB(t.x0, t.y0),
+        (t) => t.color === 0x968f60 && nearPylonB(t.x0, t.y0),
       );
       expect(pylonBCoolingTris.length).toBeGreaterThan(0);
       expect(pylonBReadyElectrodeTris.length).toBe(0);
@@ -4296,9 +4296,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         expect(clangSpy, `${kind}: exact 1 true clang`).toHaveBeenCalledTimes(1);
         const deflectRings = acc.impactRings.filter((r) => r.active && r.color === 0x7dd3fc);
         expect(deflectRings.length === 1 && Math.abs(deflectRings[0]!.y - aegisHits[1]!.y) < 1.5, `${kind}: single cyan deflect ring on ballistic hit`).toBe(true);
-        if (kind === 'resonance_crater' || kind === 'slag_mine_detonate') {
-          expect(bystander.y < 445 && hasDisplaced(acc, bystander.id) && hasDisplaced(acc, rayAegis.id), `${kind}: mid-tick displacement tracked`).toBe(true);
-        }
+        expect(bystander.y < 445 && hasDisplaced(acc, bystander.id) && hasDisplaced(acc, rayAegis.id), `${kind}: mid-tick displacement tracked`).toBe(true);
       }
 
       // 3. Zero impact on baseline 20-card hashSimState
@@ -4344,6 +4342,326 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.sim.turret.inRedlineZone).toBe(true);
       expect(s.redlineBadgeLabel.visible).toBe(true);
       expect(s.redlineBadgeLabel.text).toContain('+45%');
+    });
+
+    it('[6eb7ff97 P1-4] renders #24 Furnace Overpressure & #44 Capacitor Strike live 5-pip diegetic combat HUD strips with Pass-0 0x0d1015@0.85, armed/cooling states, WCAG >= 3.5:1, zero overlap, armory & non-combat suppression, Flash monotonicity & 0 slow-path ops', () => {
+      const scene = mountScene('?cards=expansion');
+      const s = asInternals(scene);
+      s.sim.ashers = [];
+      s.sim.projectiles = [];
+      s.sim.deployables = [];
+      s.sim.phase = 'combat';
+      s.armoryOpen = false;
+      s.accessibility.flashEnabled = false;
+      s.accessibility.flashIntensity = 0;
+
+      const compOver = (fg: number, alpha: number, bg: number): number => {
+        const r = Math.round(((fg >>> 16) & 255) * alpha + ((bg >>> 16) & 255) * (1 - alpha));
+        const g = Math.round(((fg >>> 8) & 255) * alpha + ((bg >>> 8) & 255) * (1 - alpha));
+        const b = Math.round((fg & 255) * alpha + (bg & 255) * (1 - alpha));
+        return (r << 16) | (g << 8) | b;
+      };
+      const contrastRatio = (a: number, b: number): number => {
+        const la = computeRelativeLuminance(a);
+        const lb = computeRelativeLuminance(b);
+        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+      };
+      const rectsOverlap = (
+        a: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+        b: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+      ): boolean => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+      const sumRectLum = (rects: readonly RecordedRect[]): number =>
+        rects.reduce((acc, r) => acc + computeRelativeLuminance(r.color) * r.alpha * r.w * r.h, 0);
+      const flashLevels = [
+        { flashEnabled: false, flashIntensity: 0 },
+        { flashEnabled: true, flashIntensity: 0.5 },
+        { flashEnabled: true, flashIntensity: 1 },
+      ] as const;
+
+      const em = getOrCreateExpansionMods(s.sim);
+      em.hasFurnaceOverpressure = false;
+      em.hasCapacitorStrike = false;
+
+      // Pocket rect bounds for left-of-turret diegetic pip strips (strictly inside bunker apron y=826..906, x=112..226)
+      const inPipPocket = (r: RecordedRect): boolean =>
+        r.x >= 112 && r.x + r.w <= 226 && r.y >= 826 && r.y + r.h <= 906;
+
+      // 1. Baseline: neither #24 nor #44 acquired -> 0 rects in pip pocket
+      s.hudGfx.resetStats();
+      s.renderHud();
+      expect(s.hudGfx.rects.filter(inPipPocket)).toHaveLength(0);
+
+      // 2. Acquire BOTH #24 & #44 (plus #21/#22/#49) simultaneously -> 2 distinct non-overlapping 5-pip strips
+      em.hasFurnaceOverpressure = true;
+      em.furnaceStacks = 3;
+      em.furnaceOverpressureArmed = false;
+      em.hasCapacitorStrike = true;
+      em.capacitorChargeCount = 2;
+      em.capacitorCooldownTicks = 0;
+      em.hasGearshiftSurge = true;
+      em.hasRedlineGovernor = true;
+      em.hasAegisDischarge = true;
+
+      s.hudGfx.resetStats();
+      s.renderHud();
+      expect(s.hudGfx.strokePathCalls).toBe(0);
+      expect(s.hudGfx.fillPathCalls).toBe(0);
+      expect(s.hudGfx.arcCalls).toBe(0);
+      expect(s.hudGfx.fillRoundedRectCalls).toBe(0);
+      expect(s.hudGfx.strokeRoundedRectCalls).toBe(0);
+      expect(s.hudGfx.nanCount).toBe(0);
+
+      const pocketRects = s.hudGfx.rects.filter(inPipPocket);
+      const backPlates = pocketRects.filter(
+        (r) => r.color === 0x0d1015 && Math.abs(r.alpha - 0.85) < 1e-6 && r.w >= 60 && r.h >= 12,
+      );
+      expect(backPlates, 'Both #24 and #44 render Pass-0 0x0d1015 @ 0.85 backing plates').toHaveLength(2);
+      const [furnacePlate, capPlate] = [...backPlates].sort((a, b) => a.y - b.y) as [RecordedRect, RecordedRect];
+
+      // Strict non-overlap between #24, #44, and ALL neighboring HUD / world widgets
+      expect(rectsOverlap(furnacePlate, capPlate), '#24 and #44 strips never overlap').toBe(false);
+      const forbiddenZones = [
+        { name: 'defense-stripe', x: 0, y: 814, w: 540, h: 12 },
+        { name: 'bottom-bar', x: 0, y: 906, w: 540, h: 54 },
+        { name: 'armory-pill-hit', x: 8, y: 851, w: 104, h: 54 },
+        { name: 'turret-bunker-shake', x: 220, y: 816, w: 100, h: 88 },
+        { name: 'turret-tag', x: 318, y: 852, w: 64, h: 20 },
+        { name: 'cool-pad-hit', x: 414, y: 851, w: 118, h: 54 },
+        { name: 'onboarding-hint', x: 100, y: 762, w: 340, h: 20 },
+      ];
+      for (const plate of [furnacePlate, capPlate]) {
+        for (const z of forbiddenZones) {
+          expect(rectsOverlap(plate, z), `plate overlaps ${z.name}`).toBe(false);
+        }
+      }
+
+      // Pass-0 backing precedes ALL foreground pips/rims inside each strip, 5 pips per strip, WCAG >= 3.5:1
+      const plateApronComp = compOver(0x0d1015, 0.85, 0x1d2026);
+      const inspectStripPips = (plate: RecordedRect) => {
+        const plateIdx = s.hudGfx.rects.indexOf(plate);
+        const inside = s.hudGfx.rects.filter(
+          (r) =>
+            r !== plate &&
+            r.x >= plate.x - 1e-6 &&
+            r.x + r.w <= plate.x + plate.w + 1e-6 &&
+            r.y >= plate.y - 1e-6 &&
+            r.y + r.h <= plate.y + plate.h + 1e-6,
+        );
+        for (const r of inside) {
+          expect(s.hudGfx.rects.indexOf(r)).toBeGreaterThan(plateIdx);
+        }
+        const pips = inside.filter((r) => r.w >= 6 && r.w <= 12 && r.h >= 6 && r.h <= 12);
+        expect(pips).toHaveLength(5);
+        for (const p of pips) {
+          const fgComp = compOver(p.color, p.alpha, plateApronComp);
+          expect(
+            contrastRatio(fgComp, plateApronComp),
+            `pip 0x${p.color.toString(16)}@${p.alpha} vs backing >= 3.5:1`,
+          ).toBeGreaterThanOrEqual(3.5);
+        }
+        return { inside, pips };
+      };
+
+      const fUnarmed = inspectStripPips(furnacePlate);
+      const cActive = inspectStripPips(capPlate);
+      // 3 filled amber pips + 2 empty pips for #24; 2 filled cyan pips + 3 empty pips for #44
+      const fFilledColors = fUnarmed.pips.slice(0, 3).map((p) => p.color);
+      const fEmptyColors = fUnarmed.pips.slice(3).map((p) => p.color);
+      expect(new Set(fFilledColors).size).toBe(1);
+      expect(new Set(fEmptyColors).size).toBe(1);
+      expect(fFilledColors[0]).not.toBe(fEmptyColors[0]);
+      const cFilledColors = cActive.pips.slice(0, 2).map((p) => p.color);
+      const cEmptyColors = cActive.pips.slice(2).map((p) => p.color);
+      expect(new Set(cFilledColors).size).toBe(1);
+      expect(new Set(cEmptyColors).size).toBe(1);
+      expect(cFilledColors[0]).not.toBe(cEmptyColors[0]);
+
+      // 3. #24 Armed rim highlight strictly brighter than unarmed; #44 cooling state strictly dimmed vs active
+      const unarmedLum = sumRectLum(fUnarmed.inside);
+      const activeCapLum = sumRectLum(cActive.inside);
+      em.furnaceOverpressureArmed = true;
+      em.capacitorCooldownTicks = 45;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      const [fArmedPlate, cCoolPlate] = s.hudGfx.rects
+        .filter((r) => inPipPocket(r) && r.color === 0x0d1015 && Math.abs(r.alpha - 0.85) < 1e-6 && r.w >= 60)
+        .sort((a, b) => a.y - b.y) as [RecordedRect, RecordedRect];
+      const fArmed = inspectStripPips(fArmedPlate);
+      const cCool = inspectStripPips(cCoolPlate);
+      expect(sumRectLum(fArmed.inside), '#24 armed rim highlight strictly brighter than unarmed').toBeGreaterThan(unarmedLum);
+      expect(sumRectLum(cCool.inside), '#44 cooling state strictly dimmed vs active').toBeLessThan(activeCapLum);
+
+      // 4. Single-card isolation (#24 only vs #44 only) & 0/5 clamped stack boundaries + Flash-OFF steady-state & monotonicity
+      em.hasCapacitorStrike = false;
+      em.furnaceStacks = 9; // clamps to 5
+      s.hudGfx.resetStats();
+      s.renderHud();
+      const onlyFurnacePlates = s.hudGfx.rects.filter(
+        (r) => inPipPocket(r) && r.color === 0x0d1015 && Math.abs(r.alpha - 0.85) < 1e-6 && r.w >= 60,
+      );
+      expect(onlyFurnacePlates).toHaveLength(1);
+      const fullF = inspectStripPips(onlyFurnacePlates[0]!);
+      expect(new Set(fullF.pips.map((p) => p.color)).size).toBe(1); // all 5 filled
+
+      em.hasFurnaceOverpressure = false;
+      em.hasCapacitorStrike = true;
+      em.capacitorChargeCount = -3; // clamps to 0
+      em.capacitorCooldownTicks = 0;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      const onlyCapPlates = s.hudGfx.rects.filter(
+        (r) => inPipPocket(r) && r.color === 0x0d1015 && Math.abs(r.alpha - 0.85) < 1e-6 && r.w >= 60,
+      );
+      expect(onlyCapPlates).toHaveLength(1);
+      const emptyC = inspectStripPips(onlyCapPlates[0]!);
+      expect(new Set(emptyC.pips.map((p) => p.color)).size).toBe(1); // all 5 empty
+
+      // Restore both active for Flash steady-state & monotonicity checks
+      em.hasFurnaceOverpressure = true;
+      em.furnaceStacks = 3;
+      em.capacitorChargeCount = 2;
+      s.visualTimeMs = 100;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      const snapA = s.hudGfx.rects.filter(inPipPocket);
+      s.visualTimeMs = 2475;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      expect(snapA).toEqual(s.hudGfx.rects.filter(inPipPocket));
+
+      const flashLums: number[] = [];
+      for (const lvl of flashLevels) {
+        s.accessibility.flashEnabled = lvl.flashEnabled;
+        s.accessibility.flashIntensity = lvl.flashIntensity;
+        s.hudGfx.resetStats();
+        s.renderHud();
+        expect(s.hudGfx.strokePathCalls + s.hudGfx.fillPathCalls + s.hudGfx.arcCalls + s.hudGfx.fillRoundedRectCalls + s.hudGfx.strokeRoundedRectCalls).toBe(0);
+        flashLums.push(sumRectLum(s.hudGfx.rects.filter(inPipPocket)));
+      }
+      expect(flashLums[1]!).toBeGreaterThanOrEqual(flashLums[0]!);
+      expect(flashLums[2]!).toBeGreaterThan(flashLums[0]!);
+
+      // 5. Strict suppression during armoryOpen & non-combat phases (armory clean-overlay invariant)
+      s.armoryOpen = true;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      expect(s.hudGfx.rects.filter(inPipPocket), 'Suppressed when armoryOpen === true').toHaveLength(0);
+      s.armoryOpen = false;
+      for (const phase of ['intermission', 'upgrade', 'boss_intro', 'victory', 'defeat'] as const) {
+        s.sim.phase = phase;
+        s.hudGfx.resetStats();
+        s.renderHud();
+        expect(s.hudGfx.rects.filter(inPipPocket), `Suppressed during phase=${phase}`).toHaveLength(0);
+      }
+    });
+
+    it('[Q5] gates #22 odd rapid_stream pierce VFX (sameTickFireRays + tick-1 #05 ricochet) & #33 terminalInitialPierceDelta, tracks #24 furnace_blast displacement, and renders #38 final-tick >= 0-stack dark-backed anchor', () => {
+      type Q5Scene = {
+        sim: SimState;
+        pointerDownLeft: boolean;
+        sameTickFireRays: Array<{ piercePerProj: number; canBePierceBlocked: boolean; inRedline: boolean }>;
+        sameTickFireRayCount: number;
+        midTickDisplacedIds: Int32Array;
+        midTickDisplacedCount: number;
+        impactRings: Array<{ active: boolean; color: number }>;
+        resonanceOptScratch: { stacks: number; alphaScale: number };
+        worldGfx: { resetStats: () => void; triangles: Array<{ color: number; alpha: number }> };
+        soundEngine: { playShieldBlockClang: () => void };
+        consumeSimEvents: (events: readonly SimEvent[]) => void;
+        syncRedlineProjectiles: (r: boolean, b?: boolean, l?: boolean) => void;
+        renderWorld: (alpha: number) => void;
+      };
+      // 1. #22 rapid_stream multi-fire sameTickFireRays parity: shotIdx 0 (even) -> base+1; shotIdx 1 (odd) -> base
+      const rain = mountScene('?cards=expansion&turret=ashrain');
+      const rAcc = rain as unknown as Q5Scene;
+      rAcc.sim.tide = 6; rAcc.sim.phase = 'combat'; rAcc.sim.tick = 100;
+      expect(applyUpgradeCard(rAcc.sim, 'chassis-redline-governor')).toBe(true);
+      rAcc.sim.turret.spec = { ...rAcc.sim.turret.spec, pierce: 0 };
+      rAcc.sim.turret.shotsFired = 2;
+      rAcc.sim.turret.heat = rAcc.sim.turret.spec.maxHeat * 0.8;
+      rAcc.sim.turret.inRedlineZone = true;
+      rAcc.consumeSimEvents([
+        { type: 'fire', tick: 100, weaponId: 'ashrain', muzzleX: 270, muzzleY: 830, angle: -Math.PI / 2, heatRatio: 0.8, inRedline: true, delivery: 'rapid_stream' },
+        { type: 'fire', tick: 100, weaponId: 'ashrain', muzzleX: 270, muzzleY: 830, angle: -Math.PI / 2, heatRatio: 0.81, inRedline: true, delivery: 'rapid_stream' },
+      ]);
+      expect(rAcc.sameTickFireRays[0]!.piercePerProj).toBe(1);
+      expect(rAcc.sameTickFireRays[0]!.canBePierceBlocked).toBe(true);
+      expect(rAcc.sameTickFireRays[1]!.piercePerProj).toBe(0);
+      expect(rAcc.sameTickFireRays[1]!.canBePierceBlocked).toBe(false);
+
+      // 2. #22 Step 1 tick-1 #05 inline-ricochet on odd rapid_stream redline shot -> 0 false clang/cyan deflect ring
+      const rico = mountScene('?cards=expansion&turret=ashrain');
+      const rcAcc = rico as unknown as Q5Scene;
+      rcAcc.sim.tide = 6; rcAcc.sim.phase = 'combat'; rcAcc.sim.tick = 101;
+      expect(applyUpgradeCard(rcAcc.sim, 'chassis-redline-governor')).toBe(true);
+      rcAcc.sim.turret.spec = { ...rcAcc.sim.turret.spec, pierce: 0 };
+      const aegis = makeTestAsher({ id: 9501, kind: 'slag-aegis', archetype: 'armored', x: 270, y: 800, radius: 20, hp: 300, maxHp: 300, shield: 300, maxShield: 300, shieldDamageReduction: 0.78, shieldBlocksPierce: true, hardness: 0.95 });
+      rcAcc.sim.ashers = [aegis];
+      rcAcc.sim.turret.shotsFired = 2; // single odd shot (pre-shot idx = 1)
+      rcAcc.sim.projectiles = [{
+        id: 9510, weaponId: 'ashrain', x: 270, y: 800, prevX: 270, prevY: 800, vx: 600, vy: -200, radius: 4,
+        damage: 18, baseDamage: 18, isCrit: false, inRedline: true, pierceLeft: 0, piercedCount: 0,
+        bouncesLeft: 0, bouncedCount: 1, hitIds: [aegis.id], lifeTicks: 1, delivery: 'rapid_stream',
+      }];
+      const clangSpy = vi.spyOn(rcAcc.soundEngine, 'playShieldBlockClang');
+      rcAcc.consumeSimEvents([
+        { type: 'fire', tick: 101, weaponId: 'ashrain', muzzleX: 270, muzzleY: 830, angle: -Math.PI / 2, heatRatio: 0.8, inRedline: true, delivery: 'rapid_stream' },
+        { type: 'hit', tick: 101, targetId: aegis.id, x: 270, y: 800, damage: 10, shieldDamage: 10, hpDamage: 0, armorMitigated: 0, hardness: 0.95, flashMs: 60, angle: -Math.PI / 2, isCrit: false, piercedCount: 0 },
+      ]);
+      expect(clangSpy).toHaveBeenCalledTimes(0);
+      expect(rcAcc.impactRings.some((r) => r.active && r.color === 0x7dd3fc)).toBe(false);
+      // Fallback without sameTickFireRays still enforces odd rapid_stream parity
+      rcAcc.consumeSimEvents([
+        { type: 'hit', tick: 101, targetId: aegis.id, x: 270, y: 800, damage: 10, shieldDamage: 10, hpDamage: 0, armorMitigated: 0, hardness: 0.95, flashMs: 60, angle: -Math.PI / 2, isCrit: false, piercedCount: 0 },
+      ]);
+      expect(clangSpy).toHaveBeenCalledTimes(0);
+
+      // 3. #33 terminalInitialPierceDelta (-1) clamped on sameTickFireRays
+      const term = mountScene('?cards=expansion&turret=ridgebreaker');
+      const tAcc = term as unknown as Q5Scene;
+      tAcc.sim.tide = 6; tAcc.sim.phase = 'combat'; tAcc.sim.tick = 102;
+      const tEm = getOrCreateExpansionMods(tAcc.sim);
+      tEm.hasTerminalExecution = true; tEm.terminalInitialPierceDelta = -1;
+      const baseSpecPierce = Math.trunc(tAcc.sim.turret.spec.pierce);
+      tAcc.sim.turret.shotsFired = 1;
+      tAcc.consumeSimEvents([
+        { type: 'fire', tick: 102, weaponId: 'ridgebreaker', muzzleX: 270, muzzleY: 830, angle: -Math.PI / 2, heatRatio: 0.2, inRedline: false, delivery: 'pierce_slug' },
+      ]);
+      expect(tAcc.sameTickFireRays[0]!.piercePerProj).toBe(Math.max(0, baseSpecPierce - 1));
+
+      // 4. #24 furnace_blast sets displacesTargets so midTickDisplacedIds tracks pushed ashers
+      const fScene = mountScene('?cards=expansion&turret=ridgebreaker');
+      const fAcc = fScene as unknown as Q5Scene;
+      fAcc.sim.tide = 6; fAcc.sim.phase = 'combat'; fAcc.sim.tick = 103;
+      fAcc.consumeSimEvents([
+        { type: 'hit', tick: 103, targetId: 9601, x: 295, y: 450, damage: 120, shieldDamage: 0, hpDamage: 120, armorMitigated: 0, hardness: 0, flashMs: 60, angle: 0, isCrit: false, piercedCount: 0 },
+        { type: 'furnace_blast', tick: 103, x: 270, y: 450, radiusPx: 116, stacks: 5, damage: 280, hitCount: 1, eventSpan: 1 },
+      ]);
+      let foundFurnaceDisp = false;
+      for (let k = 0; k < fAcc.midTickDisplacedCount; k += 1) if (fAcc.midTickDisplacedIds[k] === 9601) foundFurnaceDisp = true;
+      expect(foundFurnaceDisp).toBe(true);
+
+      // 5. #38 final-tick inclusive (>=) render & 0-stack cooldown anchor uses stacks=0, alphaScale=1
+      const r38 = mountScene('?cards=expansion&turret=ridgebreaker');
+      const a38 = r38 as unknown as Q5Scene;
+      a38.sim.phase = 'combat'; a38.sim.tick = 200; a38.sim.ashers = []; a38.sim.deployables = []; a38.sim.vacuumLanes = [];
+      a38.worldGfx.resetStats();
+      a38.renderWorld(1);
+      const baseTris = a38.worldGfx.triangles.length;
+      const em38 = getOrCreateExpansionMods(a38.sim);
+      em38.hasResonanceCrater = true;
+      em38.resonanceAnchorX = 270; em38.resonanceAnchorY = 420;
+      em38.resonanceAnchorStacks = 0;
+      em38.resonanceAnchorExpireTick = 200; // exact final tick === sim.tick
+      a38.worldGfx.resetStats();
+      a38.renderWorld(1);
+      expect(a38.worldGfx.triangles.length).toBeGreaterThan(baseTris);
+      expect(a38.worldGfx.triangles.some((t) => t.color === 0x0d1015)).toBe(true);
+      expect(a38.worldGfx.triangles.some((t) => t.color === 0xb8a28c || t.color === 0xcab6a0)).toBe(true);
+      em38.resonanceAnchorExpireTick = 199; // expired (tick - 1) -> not rendered
+      a38.worldGfx.resetStats();
+      a38.renderWorld(1);
+      expect(a38.worldGfx.triangles.length).toBe(baseTris);
     });
   });
 });

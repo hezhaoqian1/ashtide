@@ -996,6 +996,23 @@ export class MetaProgressionStore {
   } {
     let current = cloneMetaSaveData(base);
     const remaining: PendingMetaMutation[] = [];
+    let selectionMutatedByReplay = false;
+    let explicitSelectionDeviatedFromBase = false;
+    const isAlreadyUnlockedPurchaseRestorer = (entry: PendingMetaMutation): boolean =>
+      entry.kind === 'purchase_turret' && base.unlockedTurretIds.includes(entry.turretId);
+    const stripPriorSelectionOps = (): void => {
+      for (let j = remaining.length - 1; j >= 0; j -= 1) {
+        const entry = remaining[j]!;
+        if (entry.kind === 'select_turret' || isAlreadyUnlockedPurchaseRestorer(entry)) {
+          remaining.splice(j, 1);
+        }
+      }
+    };
+    const hasUnlockingPurchase = (): boolean =>
+      remaining.some(
+        (entry) =>
+          entry.kind === 'purchase_turret' && !base.unlockedTurretIds.includes(entry.turretId),
+      );
 
     for (let i = 0; i < this.pendingMutations.length; i += 1) {
       const op = this.pendingMutations[i]!;
@@ -1038,11 +1055,31 @@ export class MetaProgressionStore {
         }
         case 'purchase_turret': {
           if (current.unlockedTurretIds.includes(op.turretId)) {
+            if (selectionMutatedByReplay && current.selectedTurretId !== op.turretId) {
+              current = {
+                ...current,
+                selectedTurretId: op.turretId,
+              };
+              stripPriorSelectionOps();
+              if (explicitSelectionDeviatedFromBase && base.selectedTurretId !== op.turretId) {
+                remaining.push({ kind: 'select_turret', turretId: op.turretId });
+              } else {
+                explicitSelectionDeviatedFromBase = false;
+                if (hasUnlockingPurchase()) {
+                  remaining.push(op);
+                } else {
+                  selectionMutatedByReplay = false;
+                }
+              }
+            }
             break;
           }
           const unlockDef = META_TURRET_UNLOCK_BY_ID[op.turretId];
           if (current.ash < unlockDef.cost) {
             break;
+          }
+          if (current.selectedTurretId !== op.turretId) {
+            selectionMutatedByReplay = true;
           }
           current = {
             ...current,
@@ -1129,14 +1166,19 @@ export class MetaProgressionStore {
           break;
         }
         case 'select_turret': {
-          if (
-            current.unlockedTurretIds.includes(op.turretId) &&
-            current.selectedTurretId !== op.turretId
-          ) {
+          if (!current.unlockedTurretIds.includes(op.turretId)) {
+            break;
+          }
+          if (current.selectedTurretId !== op.turretId) {
             current = {
               ...current,
               selectedTurretId: op.turretId,
             };
+            selectionMutatedByReplay = true;
+          }
+          explicitSelectionDeviatedFromBase = op.turretId !== base.selectedTurretId;
+          stripPriorSelectionOps();
+          if (hasUnlockingPurchase() || explicitSelectionDeviatedFromBase) {
             remaining.push(op);
           }
           break;

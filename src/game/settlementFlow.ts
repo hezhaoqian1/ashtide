@@ -676,8 +676,8 @@ export function buildRunSettlementViewState(
     quickRestartCtaLabel: input.isStressMode ? '' : isTouchMode ? '再来一局' : '[R] 再来一局',
     secondaryHintText: saveFailed
       ? isTouchMode
-        ? '⚠ 存档写入失败：本次灰烬仅留当前会话 · 轻点上方继续'
-        : '⚠ 存档写入失败：本次灰烬仅留当前会话 · [Enter/R] 继续'
+        ? '⚠ 存档写入失败 · 仅留当前会话 · 轻点上方继续'
+        : '⚠ 存档写入失败 · 仅留当前会话 · [Enter/R] 继续'
       : isTouchMode
         ? input.isStressMode
           ? '轻点屏幕任意处重新开局'
@@ -1049,6 +1049,8 @@ export interface ShowcaseActionStateInput {
   readonly activeMidRunProgress: boolean;
   readonly restartArmed: boolean;
   readonly readOnly?: boolean;
+  /** When true, switches Showcase subtitle hint copy to mobile touch-swipe discoverability wording. */
+  readonly isTouchMode?: boolean;
 }
 
 export interface ShowcaseActionState {
@@ -1072,6 +1074,7 @@ export function computeShowcaseActionState(input: ShowcaseActionStateInput): Sho
   const unlocked = input.unlocked === true;
   const equipped = unlocked && input.equipped === true;
   const readOnly = input.readOnly === true;
+  const isTouchMode = input.isTouchMode === true;
   const activeMidRunProgress = input.activeMidRunProgress === true;
   const restartArmed = activeMidRunProgress && input.restartArmed === true;
   const canUnlockNow = !unlocked && !readOnly && ash >= cost;
@@ -1130,16 +1133,24 @@ export function computeShowcaseActionState(input: ShowcaseActionStateInput): Sho
   let hintText: string;
   let hintColor: string;
   if (unlocked) {
-    hintText = '拖动靶道试射 · 左右切炮可试射全部 6 门炮';
+    hintText = isTouchMode
+      ? '拖动靶道试射 · 下方左右滑切 6 门炮'
+      : '拖动靶道试射 · 左右切炮可试射全部 6 门炮';
     hintColor = '#cbd5e1';
   } else if (readOnly) {
-    hintText = '测试卡池模式不可消耗灰烬 · 仅限实弹试射';
+    hintText = isTouchMode
+      ? '测试模式只读 · 下方左右滑试射 6 门炮'
+      : '测试卡池模式不可消耗灰烬 · 仅限实弹试射';
     hintColor = '#cbd5e1';
   } else if (actionKind === 'unlock') {
-    hintText = '灰烬充足！点左下角立即解锁并装配此炮';
+    hintText = isTouchMode
+      ? '灰烬充足！轻点左下角立即解锁并装配'
+      : '灰烬充足！点左下角立即解锁并装配此炮';
     hintColor = '#6ee7b7';
   } else {
-    hintText = '拖动靶道抢先试射 · 攒够灰烬即可解锁出战';
+    hintText = isTouchMode
+      ? '拖动靶道试射 · 下方左右滑逛全部 6 门炮'
+      : '拖动靶道抢先试射 · 攒够灰烬即可解锁出战';
     hintColor = '#cbd5e1';
   }
 

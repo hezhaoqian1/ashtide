@@ -471,7 +471,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     expect(card.ruleHook.ruleChangeSummary).toContain('88%');
     expect(card.ruleHook.ruleChangeSummary).toContain('+4%');
     expect(card.ruleHook.ruleChangeSummary).toContain('90%');
-    expect(card.ruleHook.ruleChangeSummary).toContain('74%');
+    expect(card.ruleHook.ruleChangeSummary).toContain('70%');
 
     // 1. cinderlob excluded from #22; synthetic delayed_mortar verifies sub-redline 0.82x direct/burnDps & redline 1.15x blastRadius
     const mortarOpts = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);
@@ -702,11 +702,11 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     const eff = getExpansionEffect('ballistics-guardrail-bankshot', 'guardrail_bankshot_ricochet');
     const card = EXPANSION_CARD_BY_ID['ballistics-guardrail-bankshot']!;
     expect(card.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'tidereel', 'ashrain']);
-    expect(eff.bankedDamageMultiplier).toBe(1.02);
+    expect(eff.bankedDamageMultiplier).toBe(1.01);
     expect(eff.bankedPierceBonus).toBe(1);
-    expect(eff.bankedArmorShredBonus).toBe(0.05);
-    expect(card.ruleHook.ruleChangeSummary).toContain('80%');
-    expect(card.ruleHook.ruleChangeSummary).toContain('102%');
+    expect(eff.bankedArmorShredBonus).toBe(0);
+    expect(card.ruleHook.ruleChangeSummary).toContain('72%');
+    expect(card.ruleHook.ruleChangeSummary).toContain('101%');
 
     const baseSpec = {
       ...DEFAULT_TURRET_SPEC,
@@ -859,8 +859,8 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     const eff = getExpansionEffect('ballistics-overkill-concussion', 'overkill_concussion_blast');
     const card = EXPANSION_CARD_BY_ID['ballistics-overkill-concussion']!;
     expect(card.draftPolicy.excludedTurrets).toEqual(['ashrain', 'cinderlob']);
-    expect(eff.radiusRoadUnits).toBe(65);
-    expect(eff.overkillTransferRatio).toBe(0.45);
+    expect(eff.radiusRoadUnits).toBe(80);
+    expect(eff.overkillTransferRatio).toBe(0.55);
     expect(eff.maxBlastBaseDamageMult).toBe(0.95);
     expect(eff.maxTriggersPerTick).toBe(1);
 
@@ -946,8 +946,8 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     const critEvs = stepAndCollect(critCapSim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0 }));
     const critBlast = critEvs.find((e): e is OverkillBlastEvent => e.type === 'overkill_blast')!;
     expect(critBlast).toBeDefined();
-    // Raw crit hit = 100 * 2.5 * 0.88 = 220 -> overkill = 215 -> pre-crit overkill = 215 / 2.5 = 86 -> blast = 86 * 0.45 = 38.7 (NOT 215 * 0.45 = 96.75!)
-    expect(critBlast.damage).toBeCloseTo(((100 * 2.5 * 0.88 - 5) / 2.5) * 0.45, 2);
+    // Raw crit hit = 100 * 2.5 * 0.90 = 225 -> overkill = 220 -> pre-crit overkill = 220 / 2.5 = 88 -> blast = 88 * 0.55 = 48.4 (NOT 220 * 0.55 = 121!)
+    expect(critBlast.damage).toBeCloseTo(((100 * 2.5 * 0.9 - 5) / 2.5) * 0.55, 2);
     expect(critBlast.damage).toBeLessThanOrEqual(100 * eff.maxBlastBaseDamageMult);
 
     // 3. Same-tick maxTriggersPerTick=1 (8e133531 F-07): 2 direct kills in 1 tick only emit 1 overkill blast (blocks 2nd blast in same tick!)
@@ -968,17 +968,17 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     });
     keepCombatOpen(oncePerTickSim);
     applyUpgradeCard(oncePerTickSim, 'ballistics-overkill-concussion');
-    // k1 (5 HP) dies -> blast1 = (88-5)*0.45 = 37.35 hits k2 and sharedBehind.
-    // Same tick, bullet pierces into k2 and kills k2 -> maxTriggersPerTick=1 suppresses blast2 so onlyBehindK2 stays untouched!
+    // k1 (5 HP) dies -> blast1 = (90-5)*0.55 = 46.75 hits k2 and sharedBehind.
+    // Same tick, bullet pierces into k2 and kills k2 -> maxTriggersPerTick=1 suppresses blast2 so onlyBehindK2 (outside k1 74px, inside k2 74px) stays untouched!
     const k1 = makeTestAsher({ id: 37, x: TURRET_X, y: 600, hp: 5, maxHp: 5 });
     const k2 = makeTestAsher({ id: 38, x: TURRET_X, y: 580, hp: 60, maxHp: 60 });
     const sharedBehind = makeTestAsher({ id: 39, x: TURRET_X + 20, y: 560, hp: 500, maxHp: 500 });
-    const onlyBehindK2 = makeTestAsher({ id: 40, x: TURRET_X + 20, y: 530, hp: 500, maxHp: 500 });
+    const onlyBehindK2 = makeTestAsher({ id: 40, x: TURRET_X + 20, y: 515, hp: 500, maxHp: 500 });
     oncePerTickSim.ashers.push(k1, k2, sharedBehind, onlyBehindK2);
     const onceEvs = stepAndCollect(oncePerTickSim, 10, (t) => ({ aimX: TURRET_X, aimY: 200, holdFire: t === 0 }));
     const onceBlasts = onceEvs.filter((e): e is OverkillBlastEvent => e.type === 'overkill_blast');
     expect(onceBlasts.length).toBe(1);
-    const expectedBlast1 = (88 - 5) * 0.45;
+    const expectedBlast1 = (90 - 5) * 0.55;
     expect(500 - sharedBehind.hp).toBeCloseTo(expectedBlast1, 2);
     expect(onlyBehindK2.hp).toBe(500);
   });
@@ -2014,9 +2014,9 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     expect(placed).toBe(true);
     const blasts = allEvs.filter((e): e is OverkillBlastEvent => e.type === 'overkill_blast');
     expect(blasts.length).toBe(1);
-    // t2 took banked (1.02x) * #28 2nd-hit (1.18x) * #35 (0.88x) = 105.9168 dmg -> overkill = 100.9168 -> blast = * 0.45!
-    const expectedT2Overkill = 100 * 1.02 * 1.18 * 0.88 - 5;
-    const expectedBlastDmg = expectedT2Overkill * 0.45;
+    // t2 took banked (1.01x) * #28 2nd-hit (1.18x) * #35 (0.90x) = 107.262 dmg -> overkill = 102.262 -> blast = * 0.55!
+    const expectedT2Overkill = 100 * 1.01 * 1.18 * 0.9 - 5;
+    const expectedBlastDmg = expectedT2Overkill * 0.55;
     expect(blasts[0]!.damage).toBeCloseTo(expectedBlastDmg, 2);
     const heavyArmorMult = ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 80 * (1 - 0.4));
     expect(500 - heavy!.hp).toBeCloseTo(expectedBlastDmg * heavyArmorMult, 2);
@@ -2402,7 +2402,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     // Preserving hitIds prevents pre-bounce (0.80x) + post-bounce (1.12x) double-hit on the same target!
     expect(targetHits.length).toBe(1);
     const unbankedArmorMult = ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100);
-    expect(targetHits[0]!.damage).toBeCloseTo(100 * 0.8 * unbankedArmorMult, 2);
+    expect(targetHits[0]!.damage).toBeCloseTo(100 * 0.72 * unbankedArmorMult, 2);
 
     // 2. #29 + #05 ricochet combo: banked bullet hits target A at 1.28x, while #05 ricochet (both child pierce=1 and inline pierce=0) strips BOTH 1.28x banked dmg AND +20% banked armorShredBonus!
     for (const pierce of [0, 1] as const) {
@@ -2464,8 +2464,8 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
         ricochetEff && ricochetEff.kind === 'ricochet_on_hit'
           ? ricochetEff.bouncedDamageMultiplier
           : 1.02;
-      expect(aHit.damage).toBeCloseTo(100 * ricochetDirectMult * 1.02, 2); // primary banked hit gets 1.02x (after #05 direct mult)
-      // Ricochet B strictly strips BOTH 1.02x banked dmg AND +5% banked armorShredBonus -> uses unbanked base (100 * bouncedMult) * unbankedArmorMult!
+      expect(aHit.damage).toBeCloseTo(100 * ricochetDirectMult * 1.01, 2); // primary banked hit gets 1.01x (after #05 direct mult)
+      // Ricochet B strictly strips BOTH 1.01x banked dmg AND +5% banked armorShredBonus -> uses unbanked base (100 * bouncedMult) * unbankedArmorMult!
       expect(bHit.damage).toBeCloseTo(100 * ricochetBouncedMult * unbankedArmorMult, 2);
     }
 
@@ -2755,7 +2755,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     });
     const bankedRelayEvs = stepSim(bankRelaySim, { aimX: TURRET_X, aimY: 400, holdFire: false });
     const bankedRelayArc = bankedRelayEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain')!;
-    expect(bankedRelayArc.damage).toBeCloseTo(100 * 1.02 * 0.5, 2);
+    expect(bankedRelayArc.damage).toBeCloseTo(100 * 1.01 * 0.5, 2);
 
     // 4. Same-tick pylon-before-unanchored-enemy causality: pylon at y=580 fires BEFORE unanchored E1 at y=520 is hit!
     const causalSim = createSimState(9504, {
@@ -3236,8 +3236,8 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const postHit = bounceResetEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 303)!;
     expect(postHit).toBeDefined();
     expect(postHit.piercedCount).toBe(0);
-    // Exact banked 1st hit: baseDmg * 1.02 (NO carried-over pre-bounce native ramp!)
-    expect(postHit.damage).toBeCloseTo(lanceOpts.turretSpec.damage * 1.02, 2);
+    // Exact banked 1st hit: baseDmg * 1.01 (NO carried-over pre-bounce native ramp!)
+    expect(postHit.damage).toBeCloseTo(lanceOpts.turretSpec.damage * 1.01, 2);
 
     // 2. Ashlance native pierceDamageRamp capped at 6 stacks!
     const rampCapSim = createSimState(10302, {
@@ -3298,7 +3298,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const effectiveMawDist = Math.max(distFromTurret, mawPathDist);
     const origT = Math.min(1, Math.max(0, (effectiveMawDist - mawOpt) / (mawRange - mawOpt)));
     const expectedOrigFalloff = 1 - origT * (1 - mawFarMult);
-    expect(mawHit.damage).toBeCloseTo(mawOpts.turretSpec.damage * 1.02 * expectedOrigFalloff, 1);
+    expect(mawHit.damage).toBeCloseTo(mawOpts.turretSpec.damage * 1.01 * expectedOrigFalloff, 1);
 
     // P2-2: Canonical mawbore distance falloff parity — banked shot hitting an arc_pylon at exact same (tx, ty) uses exact same falloff multiplier!
     const mawPylonBankSim = createSimState(10305, {
@@ -3346,7 +3346,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const bankedPylonArc = mawPylonEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.viaPylon)!;
     expect(bankedPylonArc).toBeDefined();
     expect(bankedPylonArc.damage).toBeCloseTo(
-      mawOpts.turretSpec.damage * 1.02 * expectedOrigFalloff * 0.5,
+      mawOpts.turretSpec.damage * 1.01 * expectedOrigFalloff * 0.5,
       1,
     );
 
@@ -3405,8 +3405,8 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
 
   it('[Audit #4] #35 overkill-concussion: 90° directional cone (65 road units, 24 kb, 1.50x pre-crit cap, angle event), max 2 triggers/tick, max 1 blast/target/tick, and shrapnelDepth=1 anti-storm', () => {
     const eff = getExpansionEffect('ballistics-overkill-concussion', 'overkill_concussion_blast');
-    expect(eff.radiusRoadUnits).toBe(65);
-    expect(eff.overkillTransferRatio).toBe(0.45);
+    expect(eff.radiusRoadUnits).toBe(80);
+    expect(eff.overkillTransferRatio).toBe(0.55);
     expect(eff.knockbackRoadUnits).toBe(24);
     expect(eff.maxBlastBaseDamageMult).toBe(0.95);
     expect(eff.maxTriggersPerTick).toBe(1);
@@ -3434,7 +3434,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const blasts = coneEvs.filter((e): e is OverkillBlastEvent => e.type === 'overkill_blast');
     expect(blasts.length).toBe(1);
     expect(blasts[0]!.angle).toBeCloseTo(-Math.PI / 2, 3);
-    expect(blasts[0]!.radiusPx).toBeCloseTo(65 * ROAD_TO_WORLD_SCALE, 2);
+    expect(blasts[0]!.radiusPx).toBeCloseTo(80 * ROAD_TO_WORLD_SCALE, 2);
     expect(blasts[0]!.hitCount).toBe(1);
     expect(behind.hp).toBeLessThan(500);
     expect(side.hp).toBe(500);
@@ -3467,11 +3467,11 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     keepCombatOpen(stormSim);
     applyUpgradeCard(stormSim, 'ballistics-overkill-concussion');
     applyUpgradeCard(stormSim, 'ballistics-shrapnel-deathburst');
-    // A killed by direct shot -> #35 cone (62.75px reach) kills B at 56px behind A (outside #10 22.5+28=50.5px!)
+    // A killed by direct shot -> #35 cone (74px reach) kills B at 65px behind A (outside #10 50.5px); C is 40px behind B (inside B's #10, outside A's #35 cone 105px > 74px!)
     const a = makeTestAsher({ id: 420, x: TURRET_X, y: 600, hp: 10, maxHp: 10 });
-    const b = makeTestAsher({ id: 421, x: TURRET_X, y: 544, hp: 10, maxHp: 400 });
-    const c = makeTestAsher({ id: 422, x: TURRET_X + 45, y: 544, hp: 10, maxHp: 400 });
-    const d = makeTestAsher({ id: 423, x: TURRET_X + 90, y: 544, hp: 500, maxHp: 500 });
+    const b = makeTestAsher({ id: 421, x: TURRET_X, y: 535, hp: 10, maxHp: 400 });
+    const c = makeTestAsher({ id: 422, x: TURRET_X, y: 495, hp: 10, maxHp: 400 });
+    const d = makeTestAsher({ id: 423, x: TURRET_X, y: 455, hp: 500, maxHp: 500 });
     stormSim.ashers.push(a, b, c, d);
     stepAndCollect(stormSim, 25, (t) => ({ aimX: TURRET_X, aimY: 600, holdFire: t === 0 }));
     expect(a.hp).toBe(0);
@@ -3683,7 +3683,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const visitEvs = stepAndCollect(visitSim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0 }));
     const visitArcs = visitEvs.filter((e): e is ArcChainEvent => e.type === 'arc_chain');
     expect(visitArcs.length).toBe(1);
-    expect(5000 - a2.hp).toBeCloseTo(100 * 0.45, 2);
+    expect(5000 - a2.hp).toBeCloseTo(100 * 0.5, 2);
 
     // 4. Bug ②: #56 pylon relay undoes ONLY its own 0.92x direct tax (preserving #42's 0.88x tax) and passes pre-relay triggerDamage (88) to #42 (NOT 0.50*0.45 double-shrink!)
     const noDoubleDiscSim = createSimState(10603, {
@@ -3719,8 +3719,8 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const chainToR2 = ndEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.toX === r2.x)!;
     expect(relayToR1).toBeDefined();
     expect(chainToR2).toBeDefined();
-    expect(relayToR1.damage).toBeCloseTo(100 * 0.88 * 0.5, 2);
-    expect(chainToR2.damage).toBeCloseTo(100 * 0.88 * 0.45, 2);
+    expect(relayToR1.damage).toBeCloseTo(100 * 0.92 * 0.5, 2);
+    expect(chainToR2.damage).toBeCloseTo(100 * 0.92 * 0.5, 2);
 
     // 5. Pre-crit trigger base guard: guaranteed 2.5x crit strips critMultiplier before 0.45x arc ratio (and undoes 0.88x direct tax)!
     const critArcSim = createSimState(10604, {
@@ -3736,8 +3736,8 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     critArcSim.ashers.push(c1, c2);
     const critArcEvs = stepAndCollect(critArcSim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0 }));
     const critArc = critArcEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain')!;
-    // Pre-crit hit damage (with 0.88x direct tax undone) is 100 -> arc = 100 * 0.45 = 45 (NOT 250 * 0.45 = 112.5!)
-    expect(critArc.damage).toBeCloseTo(100 * 0.45, 2);
+    // Pre-crit hit damage (with 0.92x direct tax undone) is 100 -> arc = 100 * 0.50 = 50 (NOT 250 * 0.50 = 125!)
+    expect(critArc.damage).toBeCloseTo(100 * 0.5, 2);
 
     // 6. #05 ricochet isolation: ricochet shots CANNOT plant or trigger #42 anchors!
     const ricoArcSim = createSimState(10605, {
@@ -4123,19 +4123,19 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('首击94%，每穿+18%伤，贯穿目标刻18%易伤');
     expect(doc).toContain('未触发新脉涌且连续开火超 2.20 秒');
     expect(doc).toContain("excludedTurrets: ['cinderlob', 'tidereel', 'ashrain']");
-    expect(doc).toContain('bankedDamageMultiplier: 1.02');
+    expect(doc).toContain('bankedDamageMultiplier: 1.01');
     expect(doc).toContain('bankedPierceBonus: 1');
-    expect(doc).toContain('bankedArmorShredBonus: 0.05');
+    expect(doc).toContain('bankedArmorShredBonus: 0');
     expect(doc).toContain("excludedTurrets: ['ashrain', 'cinderlob']");
-    expect(doc).toContain('radiusRoadUnits: 65');
-    expect(doc).toContain('overkillTransferRatio: 0.45');
+    expect(doc).toContain('radiusRoadUnits: 80');
+    expect(doc).toContain('overkillTransferRatio: 0.55');
     expect(doc).toContain('maxBlastBaseDamageMult: 0.95');
     expect(doc).toContain('autoOverloadDamageMultiplier: 0.5');
     expect(doc).toContain('perTargetAttachCooldownSec: 0.25');
     expect(doc).toContain('flatBlastDamage: 3');
     expect(doc).toContain('baseDamageScale: 0.14');
     expect(doc).toContain('blastRadiusRoadUnits: 56');
-    expect(doc).toContain('arcDamageRatio: 0.4');
+    expect(doc).toContain('arcDamageRatio: 0.5');
     expect(doc).toContain('minMaxBarrier: 48');
     expect(doc).toContain('tideStartShield: 14');
     expect(doc).toContain('迫炮引爆焦区时不留新火区');
@@ -4170,7 +4170,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('exclusiveGroup: corridor_geometry');
     expect(doc).not.toContain('corridor_geometry_override');
     expect(doc).toContain('exclusiveGroup: overheat_stance');
-    expect(doc).toContain("excludedTurrets: ['cinderlob', 'ashrain']");
+    expect(doc).toContain("excludedTurrets: ['cinderlob', 'ashrain', 'mawbore']");
     expect(doc).toContain('炮壁挂件');
     expect(doc).toContain('公路工事');
   });
@@ -4331,10 +4331,10 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
     const directChainEvs = stepAndCollect(comboSim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0 }));
     const directHit = directChainEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 701)!;
     const directArc = directChainEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain')!;
-    expect(directHit.damage).toBeCloseTo(100 * 0.88 * 0.92, 2);
-    expect(directArc.damage).toBeCloseTo(100 * 0.92 * 0.45, 2);
+    expect(directHit.damage).toBeCloseTo(100 * 0.92 * 0.92, 2);
+    expect(directArc.damage).toBeCloseTo(100 * 0.92 * 0.5, 2);
 
-    // 2. Mortar relay with #42 + #56 undoes ONLY #56's own 0.92 tax (keeping #42's 0.88 tax -> spec.damage * 0.88 * 0.50)!
+    // 2. Mortar relay with #42 + #56 undoes ONLY #56's own 0.92 tax (keeping #42's 0.92 tax -> spec.damage * 0.92 * 0.50)!
     const cinderOpts = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);
     const mortarCombo = createSimState(18705, {
       ...cinderOpts,
@@ -4356,7 +4356,7 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
     const mortarEvs = stepAndCollect(mortarCombo, 45, (t) => ({ aimX: TURRET_X, aimY: 450, holdFire: t === 0 }));
     const mortarArc = mortarEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.viaPylon)!;
     expect(mortarArc).toBeDefined();
-    expect(mortarArc.damage).toBeCloseTo(cinderOpts.turretSpec.damage * 0.88 * 0.5, 2);
+    expect(mortarArc.damage).toBeCloseTo(cinderOpts.turretSpec.damage * 0.92 * 0.5, 2);
 
     // 3. Anti-nuke <= 2.0x cap STILL strictly enforced after undoing own direct tax with redline + aegis + gearshift!
     const capSim = createSimState(18706, {
@@ -5274,11 +5274,11 @@ describe('Independent 6-Category Audit (77b3510f) Red-to-Green suite', () => {
     const hitE2 = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === e2.id)!;
     expect(hitE1).toBeDefined();
     expect(hitE2).toBeDefined();
-    // E1 is the true 1st hit (unbanked 0.80x * skewer first-hit 0.94x = 75.2), no rupture mark
-    expect(hitE1.damage).toBeCloseTo(100 * 0.94 * 0.8, 1);
+    // E1 is the true 1st hit (unbanked 0.72x * skewer first-hit 0.94x = 67.68), no rupture mark
+    expect(hitE1.damage).toBeCloseTo(100 * 0.94 * 0.72, 1);
     expect(e1.ruptureMarkTicksLeft ?? 0).toBe(0);
-    // E2 is hit AFTER wall bounce with piercedCount === 0 (8e133531 F-07): cleanly restarts #28 ramp from hit #1 (0.94x * 1.02x = 95.88) with NO premature rupture mark!
-    expect(hitE2.damage).toBeCloseTo(100 * 0.94 * 1.02, 1);
+    // E2 is hit AFTER wall bounce with piercedCount === 0 (8e133531 F-07): cleanly restarts #28 ramp from hit #1 (0.94x * 1.01x = 94.94) with NO premature rupture mark!
+    expect(hitE2.damage).toBeCloseTo(100 * 0.94 * 1.01, 1);
     expect(e2.ruptureMarkTicksLeft ?? 0).toBe(0);
   });
 
@@ -5494,8 +5494,8 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 1 cards)', () => {
     stackSim.ashers.push(a1, a2);
     const arcEvs = stepAndCollect(stackSim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0 }));
     const arcEv = arcEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain')!;
-    // #42 undoes ONLY 0.88, keeping #56 (0.92) * #36 (0.80) intact -> 100 * 0.92 * 0.80 * 0.45 = 33.12!
-    expect(arcEv.damage).toBeCloseTo(100 * 0.92 * 0.8 * 0.45, 2);
+    // #42 undoes ONLY 0.92, keeping #56 (0.92) * #36 (0.80) intact -> 100 * 0.92 * 0.80 * 0.50 = 36.8!
+    expect(arcEv.damage).toBeCloseTo(100 * 0.92 * 0.8 * 0.5, 2);
 
     // #56 projectile relay with #42 (0.88) + #56 (0.92) + #36 (0.80): undoes ONLY 0.92 -> 100 * 0.88 * 0.80 * 0.50 = 35.2!
     stackSim.ashers = [makeTestAsher({ id: 9513, x: TURRET_X + 60, y: 550, hp: 5000, maxHp: 5000 })];
@@ -5521,7 +5521,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 1 cards)', () => {
     const pylonEvs = stepAndCollect(stackSim, 25, (t) => ({ aimX: TURRET_X, aimY: 400, holdFire: t === 0 }));
     const relayEv = pylonEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.viaPylon)!;
     expect(relayEv).toBeDefined();
-    expect(relayEv.damage).toBeCloseTo(100 * 0.88 * 0.8 * 0.5, 2);
+    expect(relayEv.damage).toBeCloseTo(100 * 0.92 * 0.8 * 0.5, 2);
 
     // 2. Same-tick discharge & re-anchor block: single mortar blast hitting anchored A+B and unanchored C discharges A->B and MUST NOT plant an anchor on C on that same tick!
     const cinderOpts = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);
@@ -5549,7 +5549,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 1 cards)', () => {
     const meta42 = getCardVisualMeta('ballistics-arc-conductor')!;
     expect(meta42.detailSummary).toContain('向最多 4 个带锚近邻/导电塔');
     expect(meta42.detailSummary).toContain('0.2 秒');
-    expect(meta42.detailSummary).toContain('45% 破甲');
+    expect(meta42.detailSummary).toContain('52% 破甲');
   });
 
   it('[bbbbfd95 · Fix 4] #28 skewer-rupture: 0.94x first hit, 2.75x hard cap unclipping ashlance 5th/6th pierce, and applies +18% Rupture Mark on isolated Boss first hit', () => {

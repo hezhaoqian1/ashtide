@@ -303,6 +303,7 @@ const THROTTLE_CHANGE_THROTTLE_MS = 45;
 const REDLINE_ENTER_THROTTLE_MS = 750;
 export const REDLINE_WARN_COOLDOWN_MS = 900;
 export const THERMAL_BRINK_TICK_COOLDOWN_MS = 850;
+export const CHAMBER_READY_CLICK_COOLDOWN_MS = 260;
 export const HEAT_VENT_COOLDOWN_MS = 260;
 export const OVERHEAT_LOCKED_CLICK_COOLDOWN_MS = 280;
 export const OVERHEAT_MISFIRE_COOLDOWN_MS = 320;
@@ -316,6 +317,7 @@ export const FLARE_SKITTER_DETONATE_THROTTLE_MS = 130;
 export const CINDER_BROOD_SPLIT_THROTTLE_MS = 140;
 export const BARRIER_DEFLECT_THROTTLE_MS = 55;
 export const SHIELD_BLOCK_CLANG_THROTTLE_MS = 36;
+export const ASHLING_SHIELD_SHATTER_THROTTLE_MS = 65;
 export const GUARDRAIL_BOUNCE_THROTTLE_MS = 42;
 export const OVERKILL_BLAST_THROTTLE_MS = 65;
 export const EMBER_DETONATE_THROTTLE_MS = 75;
@@ -1111,6 +1113,7 @@ export class ProceduralSoundEngine {
     let tetherLockCount = 0;
     let tetherLockOverflow = false;
     let hasExplicitCounterplayTetherBreak = false;
+    let hasCounterplayHeatFlareVent = false;
 
     for (let i = 0; i < events.length; i += 1) {
       const event = events[i];
@@ -1211,6 +1214,15 @@ export class ProceduralSoundEngine {
           break;
         }
         case 'boss_ability':
+          if (
+            event.abilityKind === 'heat_flare' &&
+            event.phase !== 'telegraph' &&
+            'counterplayBreak' in event &&
+            event.counterplayBreak === true
+          ) {
+            hasCounterplayHeatFlareVent = true;
+            break;
+          }
           if (
             event.abilityKind === 'shield_tether' &&
             event.phase !== 'telegraph' &&
@@ -1406,6 +1418,9 @@ export class ProceduralSoundEngine {
     }
     if (shouldPlayBossTetherBreak) {
       this.playBossTetherBreak();
+    }
+    if (hasCounterplayHeatFlareVent) {
+      this.playHeatVent(true);
     }
     if (hasQuenchCone) {
       this.playQuenchCone(maxQuenchVentedHeat);
@@ -3280,6 +3295,28 @@ export class ProceduralSoundEngine {
     return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
   }
 
+  playChamberReadyClick(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'ui:chamber_ready',
+      CHAMBER_READY_CLICK_COOLDOWN_MS,
+      2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    // Subtle, ultra-crisp metallic bolt-seat click (~22ms, combined peakGain <= 0.085, zero-GC)
+    this.setScratchTone(0, 'triangle', 2420, 1860, 0.022, 0.001, 0.048);
+    this.setScratchToneFilter(0, 'bandpass', 2600, undefined, 3.6);
+    this.setScratchNoise(0, 'white', 0.014, 0.001, 0.032, 'highpass', 4200, 2800, 2.2);
+    return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
+  }
+
   playHeatVent(isKillVent = false): boolean {
     if (!this.canSynthesize()) {
       return false;
@@ -3671,6 +3708,44 @@ export class ProceduralSoundEngine {
       1400 * pitch,
       1050 * pitch,
       4.5,
+    );
+    return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
+  }
+
+  playAshlingShieldShatter(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'fx:ashling_shield_shatter',
+      ASHLING_SHIELD_SHATTER_THROTTLE_MS,
+      2,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+    const base = dbToGain(-7.5);
+
+    // Crisp high crystalline crack descending chirp (sine bandpass, 120ms)
+    this.setScratchTone(0, 'sine', 1620 * pitch, 640 * pitch, 0.12, 0.001, base * 0.42);
+    this.setScratchToneFilter(0, 'bandpass', 1850 * pitch, 820 * pitch, 2.8);
+    // Short brittle shard fracture transient (triangle highpass, 50ms)
+    this.setScratchTone(1, 'triangle', 2680 * pitch, 1480 * pitch, 0.05, 0.001, base * 0.28);
+    this.setScratchToneFilter(1, 'highpass', 1650 * pitch, undefined, 1.8);
+    // Short bandpassed crystalline shatter hiss (white noise, 110ms)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.11,
+      0.001,
+      base * 0.38,
+      'bandpass',
+      3100 * pitch,
+      1250 * pitch,
+      2.2,
     );
     return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
   }

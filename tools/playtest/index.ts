@@ -1,5 +1,6 @@
 export {
   buildCardConflictMap,
+  buildCardExcludedTurretsMap,
   createBotPolicyRuntime,
   type BotAimDecision,
   type BotCardConstants,
@@ -11,10 +12,12 @@ export {
   type BotThrottleInput,
   type BotUpgradeContext,
   type CardConflictCatalogEntry,
+  type CardExcludedTurretsCatalogEntry,
 } from './bot-policy.ts';
 export {
   buildBrowserHarnessScript,
   computeVirtualNowMs,
+  measureTimerResolutionMs,
   readLiveBotCardConstants,
   type BrowserHarnessConfig,
 } from './browser-harness.ts';
@@ -40,9 +43,12 @@ export {
   type RunValidationResult,
 } from './cli.ts';
 export {
+  ALL_META_CARD_IDS,
+  LIVE_CARD_POOL_COUNTS,
   PLAYTEST_TURRET_IDS,
   buildPlaytestMetaStoragePayload,
   isSupportedPlaytestTurret,
+  type BuildPlaytestMetaOptions,
   type SeededMetaStoragePayload,
 } from './meta-seed.ts';
 export {
@@ -67,6 +73,7 @@ export {
   DEFAULT_STRESS_WARMUP_FRAMES,
   buildPlaytestUrl,
   computeCombatEffectiveFps,
+  computeHitstopFrozenFrameRatio,
   getProjectRoot,
   normalizeRunOptions,
   readGitMetadata,
@@ -82,7 +89,14 @@ export {
   evaluateDifficultyGate,
   evaluateMultiRunSpread,
   evaluatePolicyPairGate,
+  findInvalidEntityIdIndex,
+  formatInvalidEntityIdListReason,
+  isValidTimerResolutionMs,
   roundMetric,
+  validateFrameWorkStats,
+  validateRunProvenance,
+  validateSimActiveCombatFrameWorkMs,
+  validateThrottleAndRedlineConsistency,
   type ComparableMultiRunSpreadResult,
   type MultiRunSpreadEvaluation,
 } from './stats.ts';

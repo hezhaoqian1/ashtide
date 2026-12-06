@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ACCESSIBILITY, type AccessibilitySettings } from '../src/render/config.ts';
 import { THROTTLE_SWITCH_FLASH_MS } from '../src/render/throttleRedline.ts';
 import { TURRET_BY_ID } from '../src/data/index.ts';
+import { EXPANSION_CARD_BY_ID } from '../src/data/cardsExpansion.ts';
 import {
   ALL_IMPLEMENTED_UPGRADE_CARDS,
   DEFAULT_ASHER_SPEC,
@@ -347,6 +348,15 @@ function makeStaticTideProvider(
   });
 }
 
+function getCasingBypassShieldPortionFromSsot(): number {
+  const card = EXPANSION_CARD_BY_ID['ballistics-casing-bypass'];
+  const effect = card?.ruleHook.effects.find((eff) => eff.kind === 'casing_bypass_core');
+  if (!effect || effect.kind !== 'casing_bypass_core') {
+    throw new Error('Missing casing_bypass_core SSOT effect on ballistics-casing-bypass');
+  }
+  return 1 - effect.shieldBypassRatio;
+}
+
 function makeBreachfangBoss(overrides: Partial<Asher> = {}): Asher {
   return {
     id: 9201,
@@ -600,7 +610,12 @@ describe('R66-D3 [P1]: consumeSimEvents Boss shield shatter + same-tick phase re
       (s.sim.turret.spec as { critChance: number }).critChance = 0;
       s.armoryOpen = false;
 
-      const boss = makeBreachfangBoss({ shield: 10, hp: 1236, maxHp: 1900 });
+      const shieldPortion = getCasingBypassShieldPortionFromSsot();
+      const singleShotShieldDamage = s.sim.turret.spec.damage * shieldPortion;
+      const shatterShield = Math.max(2, Math.floor(singleShotShieldDamage * 0.65));
+      expect(shatterShield).toBeLessThan(singleShotShieldDamage);
+
+      const boss = makeBreachfangBoss({ shield: shatterShield, hp: 1236, maxHp: 1900 });
       s.sim.ashers = [boss];
 
       let phaseChangeEvents: readonly SimEvent[] = [];
@@ -633,7 +648,8 @@ describe('R66-D3 [P1]: consumeSimEvents Boss shield shatter + same-tick phase re
       expect(phaseEv).toBeDefined();
       expect(hitEv!.isCrit).toBe(false);
       expect(hitEv!.bypassedShield).toBe(true);
-      expect(hitEv!.shieldDamage).toBeCloseTo(10, 5);
+      expect(hitEv!.shieldBroken).toBe(true);
+      expect(hitEv!.shieldDamage).toBeCloseTo(shatterShield, 5);
       expect(hitEv!.hpDamage).toBeGreaterThan(0);
       expect(phaseEv!.shieldGranted).toBe(95);
       expect(boss.shield).toBe(95);
@@ -644,6 +660,7 @@ describe('R66-D3 [P1]: consumeSimEvents Boss shield shatter + same-tick phase re
       expect(s.reticleHitConfirmTotalMs).toBe(130);
 
       // Real stepSim() negative control: partial #25 Casing Bypass hit (shield 50 -> >0, hpDamage > 0, bypassedShield: true) MUST NOT classify as Tier 4!
+      expect(50).toBeGreaterThan(singleShotShieldDamage);
       const boss2 = makeBreachfangBoss({ id: 9211, shield: 50, hp: 1800, maxHp: 1900 });
       s.sim.ashers = [boss2];
       s.sim.projectiles = [];
@@ -1024,11 +1041,18 @@ describe('R66-D3 [P1]: consumeSimEvents Boss shield shatter + same-tick phase re
       (s.sim.turret.spec as { critChance: number }).critChance = 0;
       s.armoryOpen = false;
 
+      const shieldPortion = getCasingBypassShieldPortionFromSsot();
+      const singleShotShieldDamage = s.sim.turret.spec.damage * shieldPortion;
+      const shatterShield = Math.max(2, Math.floor(singleShotShieldDamage * 0.65));
+      const burnZoneDps = 120; // 120 * (1/60) = 2.0 shield damage/tick
+      const burnShavePerTick = burnZoneDps / TICK_RATE;
+      expect(shatterShield).toBeLessThan(singleShotShieldDamage);
+
       // Position Boss close to muzzle so projectile impacts on tick 0 right after stepBurnZones() shaves 2.0 shield
       const boss = makeBreachfangBoss({
         id: 9206,
         y: TURRET_Y - 72,
-        shield: 12,
+        shield: shatterShield + burnShavePerTick,
         hp: 1236,
         maxHp: 1900,
       });
@@ -1039,7 +1063,7 @@ describe('R66-D3 [P1]: consumeSimEvents Boss shield shatter + same-tick phase re
           x: boss.x,
           y: boss.y,
           radius: 80,
-          dps: 120, // 120 * (1/60) = 2.0 shield damage/tick
+          dps: burnZoneDps, // 120 * (1/60) = 2.0 shield damage/tick
           remainingTicks: 30,
           maxTicks: 30,
         },
@@ -1079,6 +1103,7 @@ describe('R66-D3 [P1]: consumeSimEvents Boss shield shatter + same-tick phase re
       expect(hitEv!.bypassedShield).toBe(true);
       expect(hitEv!.shieldBroken).toBe(true);
       expect(preImpactShield - hitEv!.shieldDamage).toBeCloseTo(2, 5);
+      expect(hitEv!.shieldDamage).toBeCloseTo(shatterShield, 5);
       expect(hitEv!.shieldDamage).toBeGreaterThan(0);
       expect(hitEv!.hpDamage).toBeGreaterThan(0);
       expect(phaseEv!.shieldGranted).toBe(95);

@@ -1,10 +1,16 @@
 import { UPGRADE_CARDS } from '../../src/data/cards.ts';
-import { ALL_UPGRADE_CARDS, EXPANSION_CARD_BY_ID } from '../../src/data/cardsExpansion.ts';
+import {
+  ALL_UPGRADE_CARDS,
+  BATCH3A_CARD_BY_ID,
+  BATCH3A_EXPANSION_CARDS,
+  EXPANSION_CARD_BY_ID,
+} from '../../src/data/cardsExpansion.ts';
 import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
 import type { TurretId } from '../../src/data/types.ts';
 import { ROAD_TO_WORLD_SCALE } from '../../src/sim/constants.ts';
 import {
   buildCardConflictMap,
+  buildCardExcludedTurretsMap,
   createBotPolicyRuntime,
   type BotCardConstants,
 } from './bot-policy.ts';
@@ -54,6 +60,10 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const aegis = EXPANSION_CARD_BY_ID['survival-aegis-discharge']?.ruleHook.effects.find(
     (e) => e.kind === 'aegis_shield_discharge',
   );
+  const cryo = BATCH3A_CARD_BY_ID['chassis-cryo-inversion-core']?.ruleHook.effects.find(
+    (e) => e.kind === 'cryo_inversion_redline',
+  );
+  const fullCardCatalog = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS];
   return {
     adrenalineFireRatePer10PctMissing:
       adr?.kind === 'missing_hp_overdrive' ? adr.fireRatePer10PctMissing : 0.13,
@@ -103,7 +113,19 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       coldBore?.kind === 'cold_bore_burst' ? coldBore.passiveCoolMultiplier : 0.9,
     aegisShieldCost:
       aegis?.kind === 'aegis_shield_discharge' ? aegis.shieldCostPerTrigger : 4,
-    cardConflicts: buildCardConflictMap(ALL_UPGRADE_CARDS),
+    cryoLowRedlineMinRatio:
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.lowRedlineMinRatio : 0.1,
+    cryoLowRedlineMaxRatio:
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.lowRedlineMaxRatio : 0.3,
+    cryoHotPenaltyStartRatio:
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.hotFireRatePenaltyStartRatio : 0.35,
+    cryoHotPenaltyPer10Pct:
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.hotFireRatePenaltyPer10Pct : 0.09,
+    cryoHotFireRateFloor: 0.46,
+    cryoPassiveCoolMult:
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.passiveCoolMultiplier : 0.9,
+    cardConflicts: buildCardConflictMap(fullCardCatalog),
+    cardExcludedTurrets: buildCardExcludedTurretsMap(fullCardCatalog),
   };
 }
 
@@ -127,6 +149,43 @@ export function computeVirtualNowMs(stepIndex: number, ticksPerFrame: number): n
   const safeTicks = Math.max(1, Math.min(3, Math.trunc(ticksPerFrame || 1)));
   const stepMs = (1000 / 60) * safeTicks;
   return 1000 + stepIndex * (stepMs + 1e-6);
+}
+
+/**
+ * [R47-C1 / R48-B1] Measures real timer granularity (`performance.now`) without letting a single
+ * OS scheduler preemption spike (even >= 25ms) poison the minimum step: resets the primary wall
+ * budget once on a large first positive step (`positiveSteps === 1 && diff >= 5`), requires >= 5
+ * positive steps before the 5ms wall-time early exit (hard wall cap 80ms, iteration cap 200,000).
+ */
+export function measureTimerResolutionMs(now: () => number): number {
+  let minDelta = Infinity;
+  let positiveSteps = 0;
+  let budgetStart = now();
+  let prev = budgetStart;
+  let resetBudgetOnce = false;
+  for (let i = 0; i < 200000; i += 1) {
+    const cur = now();
+    const diff = cur - prev;
+    if (diff > 0) {
+      positiveSteps += 1;
+      if (diff < minDelta) {
+        minDelta = diff;
+      }
+      if (!resetBudgetOnce && positiveSteps === 1 && diff >= 5) {
+        resetBudgetOnce = true;
+        budgetStart = cur;
+      }
+      prev = cur;
+    }
+    const elapsed = cur - budgetStart;
+    if (positiveSteps >= 10 || (elapsed >= 5 && positiveSteps >= 5) || elapsed >= 80) {
+      break;
+    }
+  }
+  if (!Number.isFinite(minDelta)) {
+    return 0;
+  }
+  return Math.round(minDelta * 10000) / 10000;
 }
 
 /**
@@ -155,6 +214,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   });
 
   const embeddedBotPolicyFactory = createBotPolicyRuntime.toString();
+  const embeddedMeasureTimerResolution = measureTimerResolutionMs.toString();
 
   return `(function initAshtidePlaytestHarness(cfg) {
   if (window.__ashtidePlaytestInstalled) {
@@ -183,31 +243,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
   // Measure real timer granularity & COOP/COEP isolation before boot
   const crossOriginIsolated = Boolean(window.crossOriginIsolated);
-  const timerResolutionMs = (function measureTimerResolutionMs() {
-    let minDelta = Infinity;
-    let positiveSteps = 0;
-    const start = realPerfNow();
-    let prev = start;
-    for (let i = 0; i < 200000; i += 1) {
-      const cur = realPerfNow();
-      const diff = cur - prev;
-      if (diff > 0) {
-        positiveSteps += 1;
-        if (diff < minDelta) {
-          minDelta = diff;
-        }
-        prev = cur;
-      }
-      const elapsed = cur - start;
-      if (positiveSteps >= 10 || (elapsed >= 5 && positiveSteps > 0) || elapsed >= 8) {
-        break;
-      }
-    }
-    if (!Number.isFinite(minDelta)) {
-      return 0;
-    }
-    return Math.round(minDelta * 10000) / 10000;
-  })();
+  const timerResolutionMs = (${embeddedMeasureTimerResolution})(realPerfNow);
 
   // Passive WebGL / Canvas2D renderer detection (per-canvas WeakMap; never creates a conflicting context)
   let rendererType = 'unknown';
@@ -819,6 +855,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       cfg.turretId,
       Array.isArray(t.ashers) ? t.ashers : [],
       appliedCardIds,
+      Boolean(t.turret && t.turret.inRedlineZone && !t.turret.overheated),
     );
 
     const throttleDecision = botPolicy.decideThrottleAction(
