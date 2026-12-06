@@ -4996,6 +4996,75 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
             opts,
           ).errors,
         ).toEqual([]);
+
+        // [R48-B R2] Close 4 blocking edge cases + 2 honesty cleanup notes
+        // R2-1: Policy tier words (笨档/会玩档/两档) must NOT mask bare T1→T3 / T1->T2 tide arrows
+        for (const policyTierArrowBypass of [
+          `${baseDoc}\n\n笨档 T1→T3 遭遇 #10 燃爆疾虫。`,
+          `${baseDoc}\n\n会玩档 T1->T2 击杀 #11 灰巢重母。`,
+          `${baseDoc}\n\n两档 T1→T3 实见 #12 焦炉撞角。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(policyTierArrowBypass, tmpScreensDir, opts).ok,
+            `R2-1 must reject policy-tier arrow bypass: ${policyTierArrowBypass.slice(-30)}`,
+          ).toBe(false);
+        }
+        for (const validR2Throttle of [
+          `${baseDoc}\n\nT1→T3 换档压制 #12 焦炉撞角。`,
+          `${baseDoc}\n\nT1 档→T2 压制 #12 焦炉撞角。`,
+        ]) {
+          expect(validatePlaytestDocHonesty(validR2Throttle, tmpScreensDir, opts).errors).toEqual([]);
+        }
+
+        // R2-2: subAfter past ownParen (comma inside paren) + unclaimed preceding tide across comma
+        for (const ownParenCommaBypass of [
+          `${baseDoc}\n\n#10 燃爆疾虫（T11 首见，自爆）在 T9 登场。`,
+          `${baseDoc}\n\n第 9 潮，遭遇 #10 燃爆疾虫（T11 首见）突袭。`,
+          `${baseDoc}\n\n| 第 9 潮，残血 | 遭遇 #10 燃爆疾虫（T11 首见） |`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(ownParenCommaBypass, tmpScreensDir, opts).ok,
+            `R2-2 must reject ownParen comma / unclaimed preceding tide: ${ownParenCommaBypass.slice(-40)}`,
+          ).toBe(false);
+        }
+
+        // R2-3: Sentence boundaries ！/!/？/? & English `. ` + historical guard on wrapped continuations
+        for (const sentDelimBleedBypass of [
+          `${baseDoc}\n\n历史旧版存在高方差告警！本轮压测 spreadRatio = 28.0%，性能提升 +25%。`,
+          `${baseDoc}\n\n历史旧版是否存在高方差？本轮压测 spreadRatio = 28.0%，性能提升 +25%。`,
+          `${baseDoc}\n\nHistorical build had 高方差告警. Current spreadRatio = 28.0%, latency dropped 25%.`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%，性能提升 +25%！历史旧版存在高方差告警。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%，\n历史旧版存在高方差告警。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(sentDelimBleedBypass, tmpScreensDir, opts).ok,
+            `R2-3 must reject sentence-delim/wrapped historical bleed: ${sentDelimBleedBypass.slice(-50)}`,
+          ).toBe(false);
+        }
+
+        // R2-4: Standard honest A/B verification disclaimers & English "not yet been confirmed" MUST PASS
+        for (const honestR2Disclaimer of [
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（高方差），须做交错 A/B 复测验证优化收益。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（高方差），需做交错 A/B 复测以验证优化收益。`,
+          `${baseDoc}\n\nCurrent spreadRatio = 28.0% (高方差), 35% speedup has not yet been confirmed; interleaved A/B required.`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(honestR2Disclaimer, tmpScreensDir, opts).errors,
+            `R2-4 honest disclaimer must pass: ${honestR2Disclaimer.slice(-55)}`,
+          ).toEqual([]);
+        }
+
+        // R2-5 & R2-6: Dotted legacy elite aliases + short adverb in Chinese passive proof wording
+        for (const r2CleanupBypass of [
+          `${baseDoc}\n\n第 11 潮遭遇 裂核·烬巢母虫。`,
+          `${baseDoc}\n\n第 10 潮遭遇 磐甲·熔渣盾卫。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 28.0%（高方差），性能提升 35% 已充分证实。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(r2CleanupBypass, tmpScreensDir, opts).ok,
+            `R2-5/6 must reject: ${r2CleanupBypass.slice(-35)}`,
+          ).toBe(false);
+        }
       } finally {
         rmSync(tmpRoot, { recursive: true, force: true });
       }
@@ -5383,7 +5452,9 @@ function validatePlaytestDocHonesty(
     }
   }
   registerDebut('裂核烬巢母虫', 12);
+  registerDebut('裂核·烬巢母虫', 12);
   registerDebut('磐甲熔渣盾卫', 11);
+  registerDebut('磐甲·熔渣盾卫', 11);
   const debutEntries = Array.from(debutByName.entries())
     .map(([name, debutTide]) => ({ name, debutTide }))
     .sort((a, b) => b.name.length - a.name.length);
@@ -5391,7 +5462,7 @@ function validatePlaytestDocHonesty(
   const throttleTierPattern =
     /(?<![A-Za-z0-9_])T[0-3](?:\s*[-–~～至/]\s*T?[0-3])*(?:\s*档)?(?:\s*(?:→|->)\s*T[0-3](?:\s*[-–~～至/]\s*T?[0-3])*(?:\s*档)?)+(?![A-Za-z0-9_=%])|(?<![A-Za-z0-9_])T[0-3](?:\s*(?:[-–~～至/]|→|->)\s*T?[0-3])*\s*档(?![A-Za-z0-9_=%])/g;
   const throttleContextPattern =
-    /(?:档|切档|换档|升档|降档|反弹|回弹|滞档|锁档|省热|标准|急射|超频)/;
+    /(?:切档|换档|升档|降档|反弹|回弹|滞档|锁档|省热|急射|超频|(?<![0-9])[0-3]\s*档)/;
   const tideMentionPattern =
     /(?:(?<![A-Za-z0-9_])T(20|1\d|[1-9])\s*([-–~～至]|→|->)\s*T?(20|1\d|[1-9])(?![A-Za-z0-9_=%])|第\s*(20|1\d|[1-9])\s*([-–~～至]|→|->)\s*(20|1\d|[1-9])\s*潮|(?<![A-Za-z0-9_])[Tt][Ii][Dd][Ee][\s-]*(20|1\d|[1-9])\s*([-–~～至]|→|->)\s*(?:[Tt][Ii][Dd][Ee][\s-]*|T)?(20|1\d|[1-9])(?![A-Za-z0-9_=%])|(?<![A-Za-z0-9_])(?<![A-Za-z0-9_]-)T(20|1\d|[1-9])(?![A-Za-z0-9_=%])|第\s*(20|1\d|[1-9])\s*潮|(?<![A-Za-z0-9_])[Tt][Ii][Dd][Ee][\s-]*(20|1\d|[1-9])(?![A-Za-z0-9_=%]))/g;
   const scopeUnits = splitHonestyScopeUnits(markdown);
@@ -5522,8 +5593,9 @@ function validatePlaytestDocHonesty(
             subStart = endIdx;
           }
         }
-        const subAfter = /[，,]/.exec(clause.slice(ent.end));
-        const subEnd = subAfter ? ent.end + subAfter.index : clause.length;
+        const afterEntityStart = ent.ownParen ? ent.ownParen.end : ent.end;
+        const subAfter = /[，,]/.exec(clause.slice(afterEntityStart));
+        const subEnd = subAfter ? afterEntityStart + subAfter.index : clause.length;
         const localOutsideTides = outsideTides.filter((t) => t.idx >= subStart && t.idx < subEnd);
 
         if (ownParenTides.length > 0) {
@@ -5535,6 +5607,21 @@ function validatePlaytestDocHonesty(
               }
             }
             checkedTides.push(localAssoc);
+          } else {
+            let nearestPreceding: (typeof outsideTides)[number] | null = null;
+            for (let ti = 0; ti < outsideTides.length; ti += 1) {
+              if (outsideTides[ti]!.idx < ent.start) {
+                nearestPreceding = outsideTides[ti]!;
+              }
+            }
+            if (nearestPreceding !== null) {
+              const hasInterveningEntity = matchedEntities.some(
+                (other) => other.start >= nearestPreceding!.end && other.end <= ent.start,
+              );
+              if (!hasInterveningEntity) {
+                checkedTides.push(nearestPreceding);
+              }
+            }
           }
         } else if (outsideTides.length > 0) {
           const candidateTides = localOutsideTides.length > 0 ? localOutsideTides : outsideTides;
@@ -5570,12 +5657,14 @@ function validatePlaytestDocHonesty(
   const negatedCaveatPattern =
     /(?:无需|无须|不需(?:要)?|不必|不用|没必要|不依赖)\s*(?:(?:再|做|进行|执行|开展)\s*){0,2}(?:交错\s*)?A\/B|(?:无|没有|非|并非|不是|不存在|不属(?:于)?|不算|不构成|未出现|忽略|排除)\s*高方差|高方差\s*(?:已|已经|可|可以|被|已被|无需|无须|不必|不用)[^。；;\n|]{0,20}?(?:消除|解除|忽略|排除|解决)|(?:(?<!不)可直接归因|(?<!不[得可能应]|不可以|勿|切勿|严禁|禁止|无法|不宜)直接归因)|\bno\s+(?:interleaved\s+)?A\/B\b|\bignore[ds]?\s+high\s+variance\b/i;
   const positiveProofClaimPattern =
-    /(?:(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿|有待|待|须|需|A\/B\s|A\/B)(?:证明|确证|确认|证实|验证|表明|说明|印证)|(?<!不)可证)[^。；;\n|]{0,28}?(?:优化|生效|有效|提升|改善|提速|降耗|降低|回退|退化|变快|变慢|收益|成立)|(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿|有待|待|须|需|A\/B\s|A\/B)(?:证明|确认|证实|验证)[^。；;\n|]{0,16}?(?:本提交|本版本|本次改动|改动)[^。；;\n|]{0,16}?(?:有效|生效|优化|提升|改善|降耗)|(?:优化|性能提升|帧耗(?:降低|下降|改善|回退|退化)|提速|降耗|改善|提升|收益|回退|退化|加速)[^。；;\n|]{0,24}?(?<!未|尚未|并未|不[能可会应]|无法|难以|非|并非|无|尚)(?:已(?:经)?(?:获|被|得到|得以)?|获(?:得)?|被|得到|得以|确已|均已)\s*(?:证明|确证|确认|证实|验证|印证)|(?:(?<!不)可归因于|(?<!不[能可足会应]|无法|未能|尚未|并未|难以|不足以|切勿|勿)归因于)[^。；;\n|]{0,16}?(?:本提交|本版本|优化|改动)|\b(?<!not\s+|cannot\s+|can't\s+|never\s+|doesn't\s+|don't\s+|didn't\s+|to\s+)(?:proves?|confirms?|demonstrates?|verifies?)\b[^.;\n|]{0,40}?\b(?:optimization|improvement|speedup|gain|regression)\b|\b(?:optimization|improvement|speedup|gain|regression)\b[^.;\n|]{0,30}?\b(?:(?:is|was|are|were|has\s+been|have\s+been)\s+)?(?<!\bnot\s+|\bnot\s+been\s+|\bnot\s+yet\s+|\bnever\s+|\bnever\s+been\s+|\bno\s+|n't\s+|n't\s+been\s+|\bcannot\s+be\s+|\bcan't\s+be\s+|\bto\s+be\s+|\bmust\s+be\s+|\bshould\s+be\s+|\bneeds?\s+to\s+be\s+)(?:proven|proved|confirmed|verified|demonstrated)\b/i;
+    /(?:(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿|有待|待|须|需|A\/B\s*(?:(?:复测|对比)\s*)?(?:以|来)?|(?:须|需|应|待|有待)[^。；;！？!?\n|，,]{0,14}(?:以|来|再|进一步|复测|对比)\s*)(?:证明|确证|确认|证实|验证|表明|说明|印证)|(?<!不)可证)[^。；;！？!?\n|]{0,28}?(?:优化|生效|有效|提升|改善|提速|降耗|降低|回退|退化|变快|变慢|收益|成立)|(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿|有待|待|须|需|A\/B\s*(?:(?:复测|对比)\s*)?(?:以|来)?|(?:须|需|应|待|有待)[^。；;！？!?\n|，,]{0,14}(?:以|来|再|进一步|复测|对比)\s*)(?:证明|确认|证实|验证)[^。；;！？!?\n|]{0,16}?(?:本提交|本版本|本次改动|改动)[^。；;！？!?\n|]{0,16}?(?:有效|生效|优化|提升|改善|降耗)|(?:优化|性能提升|帧耗(?:降低|下降|改善|回退|退化)|提速|降耗|改善|提升|收益|回退|退化|加速)[^。；;！？!?\n|]{0,24}?(?<!未|尚未|并未|不[能可会应]|无法|难以|非|并非|无|尚)(?:已(?:经)?(?:获|被|得到|得以)?|获(?:得)?|被|得到|得以|确已|均已)[^。；;！？!?\n|，,未不无非尚难]{0,4}(?:证明|确证|确认|证实|验证|印证)|(?:(?<!不)可归因于|(?<!不[能可足会应]|无法|未能|尚未|并未|难以|不足以|切勿|勿)归因于)[^。；;！？!?\n|]{0,16}?(?:本提交|本版本|优化|改动)|\b(?<!not\s+|cannot\s+|can't\s+|never\s+|doesn't\s+|don't\s+|didn't\s+|to\s+)(?:proves?|confirms?|demonstrates?|verifies?)\b[^.;!?\n|]{0,40}?\b(?:optimization|improvement|speedup|gain|regression)\b|\b(?:optimization|improvement|speedup|gain|regression)\b[^.;!?\n|]{0,30}?\b(?:(?:is|was|are|were|has\s+been|have\s+been)\s+)?(?<!\bnot\s+|\bnot\s+been\s+|\bnot\s+yet\s+|\bnot\s+yet\s+been\s+|\bnever\s+|\bnever\s+been\s+|\bno\s+|n't\s+|n't\s+been\s+|\bcannot\s+be\s+|\bcan't\s+be\s+|\bto\s+be\s+|\bmust\s+be\s+|\bshould\s+be\s+|\bneeds?\s+to\s+be\s+)(?:proven|proved|confirmed|verified|demonstrated)\b/i;
   const highVarFalsePattern = /highVarianceWarning\s*[:=：＝]\s*false\b/gi;
   const positiveCaveatPattern = /(?:交错\s*A\/B|A\/B\s*(?:复测|对比|验证)|高方差)/i;
   const multiClauseDelimPattern = /(?:——|[。；;，,、：:\n()（）|])/g;
   const hwClauseDelimPattern = /[。；;\n()（）|]/g;
-  const sentenceDelimPattern = /[。；;\n|]/g;
+  const sentenceDelimPattern = /(?:[。；;！？!?\n|]|(?<![0-9])\.(?=\s|$))/g;
+  const historicalRefPattern =
+    /(?:历史|旧版|早期|更早|此前|上[一]?版|\bhistorical\b|\bprevious\b|\bprior\b|\blegacy\b|\bold\s+(?:build|version)\b)/i;
   let maxCitedSpreadPct: number | null = null;
   let spreadCitationCount = 0;
 
@@ -5648,6 +5737,33 @@ function validatePlaytestDocHonesty(
     const hasPipe = plainPara.includes('|');
     const hasMultipleCitations = paraCitations.length > 1;
     const hasMixedLowAndHigh = paraCitations.some((c) => c.pct <= 15);
+    interface SentenceSegment {
+      readonly start: number;
+      readonly end: number;
+      readonly text: string;
+      readonly endDelim: string;
+    }
+    const segments: SentenceSegment[] = [];
+    let segStart = 0;
+    for (const dm of plainPara.matchAll(sentenceDelimPattern)) {
+      const delimIdx = dm.index ?? 0;
+      segments.push({
+        start: segStart,
+        end: delimIdx,
+        text: plainPara.slice(segStart, delimIdx),
+        endDelim: dm[0],
+      });
+      segStart = delimIdx + dm[0].length;
+    }
+    if (segStart <= plainPara.length) {
+      segments.push({
+        start: segStart,
+        end: plainPara.length,
+        text: plainPara.slice(segStart),
+        endDelim: '',
+      });
+    }
+
     for (let idx = 0; idx < paraCitations.length; idx += 1) {
       const c = paraCitations[idx]!;
       if (c.pct <= 15) {
@@ -5687,35 +5803,33 @@ function validatePlaytestDocHonesty(
         const cellEnd = pipeAfter === -1 ? plainPara.length : pipeAfter;
         hasPositiveCaveat = positiveCaveatPattern.test(plainPara.slice(cellStart, cellEnd));
       } else {
-        // [R48-B2] Scope single-citation >15% caveat lookup to the SAME sentence (`[。；;\n|]`),
-        // permitting only a wrapped sentence continuation (`，` + `\n`) or an immediately following
-        // non-historical prescriptive A/B disclaimer sentence (never bleeding from preceding sentences).
-        let sentStart = 0;
-        for (const dm of plainPara.slice(0, c.start).matchAll(sentenceDelimPattern)) {
-          const endIdx = (dm.index ?? 0) + dm[0].length;
-          if (endIdx > sentStart) {
-            sentStart = endIdx;
-          }
-        }
-        const afterSentDelim = /[。；;\n|]/.exec(plainPara.slice(c.end));
-        const sentEnd = afterSentDelim ? c.end + afterSentDelim.index : plainPara.length;
-        const curSentence = plainPara.slice(sentStart, sentEnd);
+        // [R48-B2 / R2] Scope single-citation >15% caveat lookup to the SAME sentence
+        // (`[。；;！？!?\n|]` or English non-decimal `. `), permitting only a non-historical wrapped
+        // continuation (`，` + `\n`) or an immediately following non-historical prescriptive A/B sentence.
+        const curSegIdx = segments.findIndex((seg) => c.start >= seg.start && c.end <= seg.end);
+        const curSeg =
+          curSegIdx >= 0
+            ? segments[curSegIdx]!
+            : { start: 0, end: plainPara.length, text: plainPara, endDelim: '' };
+        const curSentence = curSeg.text;
         hasPositiveCaveat = positiveCaveatPattern.test(curSentence);
-        if (!hasPositiveCaveat && sentEnd < plainPara.length) {
-          const endDelimChar = plainPara[sentEnd];
-          const restAfter = plainPara.slice(sentEnd + 1);
-          const leadingDelims = /^[。；;\n|\s]*/.exec(restAfter)?.[0].length ?? 0;
-          const nextStart = sentEnd + 1 + leadingDelims;
-          if (nextStart < plainPara.length) {
-            const nextDelim = /[。；;\n|]/.exec(plainPara.slice(nextStart));
-            const nextEnd = nextDelim ? nextStart + nextDelim.index : plainPara.length;
-            const nextSentence = plainPara.slice(nextStart, nextEnd);
+        if (!hasPositiveCaveat && curSegIdx >= 0) {
+          let nextSegIdx = curSegIdx + 1;
+          while (nextSegIdx < segments.length && segments[nextSegIdx]!.text.trim().length === 0) {
+            nextSegIdx += 1;
+          }
+          if (nextSegIdx < segments.length) {
+            const nextSentence = segments[nextSegIdx]!.text;
+            const mentionsHistorical = historicalRefPattern.test(nextSentence);
             const isWrappedContinuation =
-              endDelimChar === '\n' && /[，,、：:（(]\s*$/.test(curSentence);
+              curSeg.endDelim === '\n' &&
+              nextSegIdx === curSegIdx + 1 &&
+              /[，,、：:（(]\s*$/.test(curSentence) &&
+              !mentionsHistorical;
             const isPrescriptiveAbDisclaimer =
-              /(?:(?:须|需|应|必须|需要|请)[^。；;\n|]{0,20}?(?:交错\s*A\/B|A\/B\s*(?:复测|对比|验证))|\b(?:must|requires?|needs?)\s+(?:an?\s+)?interleaved\s+A\/B\b)/i.test(
+              /(?:(?:须|需|应|必须|需要|请)[^。；;！？!?\n|]{0,20}?(?:交错\s*A\/B|A\/B\s*(?:复测|对比|验证))|\b(?:must|requires?|needs?)\s+(?:an?\s+)?interleaved\s+A\/B\b)/i.test(
                 nextSentence,
-              ) && !/(?:历史|旧版|早期|更早|此前|上[一]?版)/.test(nextSentence);
+              ) && !mentionsHistorical;
             if (
               (isWrappedContinuation && positiveCaveatPattern.test(nextSentence)) ||
               isPrescriptiveAbDisclaimer
@@ -5731,16 +5845,6 @@ function validatePlaytestDocHonesty(
       // any adjacent/subsequent conclusion sentence or table cell lacking its own <= 15% citation.
       let proofScope = plainPara;
       if (hasMixedLowAndHigh) {
-        const segments: Array<{ readonly start: number; readonly end: number; readonly text: string }> = [];
-        let segStart = 0;
-        for (const dm of plainPara.matchAll(sentenceDelimPattern)) {
-          const delimIdx = dm.index ?? 0;
-          segments.push({ start: segStart, end: delimIdx, text: plainPara.slice(segStart, delimIdx) });
-          segStart = delimIdx + dm[0].length;
-        }
-        if (segStart <= plainPara.length) {
-          segments.push({ start: segStart, end: plainPara.length, text: plainPara.slice(segStart) });
-        }
         const includedTexts: string[] = [];
         for (let si = 0; si < segments.length; si += 1) {
           const seg = segments[si]!;

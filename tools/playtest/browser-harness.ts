@@ -132,9 +132,10 @@ export function computeVirtualNowMs(stepIndex: number, ticksPerFrame: number): n
 }
 
 /**
- * [R47-C1] Measures real timer granularity (`performance.now`) without letting a single
- * OS scheduler preemption spike poison the minimum step: requires >= 5 positive steps before
- * the 5ms wall-time early exit (hard wall cap 25ms, iteration cap 200,000).
+ * [R47-C1 / R48-B1] Measures real timer granularity (`performance.now`) without letting a single
+ * OS scheduler preemption spike (even >= 25ms) poison the minimum step: resets the primary wall
+ * budget once on a large first positive step (`positiveSteps === 1 && diff >= 5`), requires >= 5
+ * positive steps before the 5ms wall-time early exit (hard wall cap 80ms, iteration cap 200,000).
  */
 export function measureTimerResolutionMs(now: () => number): number {
   let minDelta = Infinity;
