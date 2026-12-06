@@ -7268,6 +7268,8 @@ export class AshtideScene extends Phaser.Scene {
 
     if (this.sim.phase === 'upgrade' && this.prevPhase !== 'upgrade') {
       this.enterUpgradePhase();
+    } else if (this.sim.phase === 'boss_intro' && this.prevPhase !== 'boss_intro') {
+      this.enterBossIntroPhase();
     } else if (this.sim.phase !== 'combat' && this.sim.phase !== 'intermission') {
       this.discardPendingThrottleDelta();
     }
@@ -7326,6 +7328,14 @@ export class AshtideScene extends Phaser.Scene {
             const phaseAfterPick = this.getSimPhase();
             if (phaseAfterPick === 'upgrade') {
               this.enterUpgradePhase();
+            } else if (phaseAfterPick === 'boss_intro') {
+              if (this.hasPreUpgradeAim) {
+                this.aimX = this.preUpgradeAimX;
+                this.aimY = this.preUpgradeAimY;
+                this.hasPreUpgradeAim = false;
+              }
+              this.syncA11yToastPosition();
+              this.enterBossIntroPhase();
             } else {
               if (this.hasPreUpgradeAim) {
                 this.aimX = this.preUpgradeAimX;
@@ -7675,6 +7685,9 @@ export class AshtideScene extends Phaser.Scene {
           if (phaseAfterTick === 'victory' || phaseAfterTick === 'defeat') {
             this.freezeEndPhaseVisuals(phaseAfterTick);
             break;
+          }
+          if (phaseAfterTick === 'boss_intro' && phaseBeforeTick !== 'boss_intro') {
+            this.enterBossIntroPhase();
           }
           if (triggeredHitstop) {
             // Preserve fractional accumulatorMs cleanly so simulation speed stays steady
@@ -8278,6 +8291,16 @@ export class AshtideScene extends Phaser.Scene {
       ? -1
       : this.hitTestUpgradeCard(this.aimX, this.aimY);
     this.prevPhase = 'upgrade';
+  }
+
+  private enterBossIntroPhase(): void {
+    this.discardPendingThrottleDelta();
+    this.touchTracker.beginModalSession(this.getMonotonicNowMs());
+    this.clearPendingTouchModalTaps();
+    this.coolPadLabel?.setVisible(false);
+    this.leftClickBuffered = false;
+    this.pointerDownLeft = false;
+    this.heldDesktopAimPointerId = null;
   }
 
   private clearPreStepProjectiles(clearAllSlots = false): void {
@@ -11118,6 +11141,32 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
 
+      if (this.sim?.phase === 'boss_intro') {
+        if (
+          wasTouch &&
+          this.touchArmoryPillDownPointerId !== null &&
+          this.touchArmoryPillDownPointerId === pointerId &&
+          (!isDown ||
+            !this.isArmoryPillVisible() ||
+            !isTouchTapWithinThreshold(
+              this.touchArmoryPillDownX,
+              this.touchArmoryPillDownY,
+              lx,
+              ly,
+            ) ||
+            !hitTestTouchArmoryPill(lx, ly))
+        ) {
+          this.clearPendingTouchArmoryPillTap();
+        }
+        if (!wasTouch && !pointer.leftButtonDown() && this.heldDesktopAimPointerId === pointerId) {
+          this.heldDesktopAimPointerId = null;
+        }
+        if (wasTouch && !isDown) {
+          releaseDroppedTouchPointer(pointer, pointerId, nowMs);
+        }
+        return;
+      }
+
       if (
         !wasTouch &&
         this.touchArmoryPillDownPointerId !== null &&
@@ -11708,6 +11757,17 @@ export class AshtideScene extends Phaser.Scene {
           } else if (useTouchHit) {
             this.clearPendingTouchSettlementTap();
           }
+        }
+        return;
+      }
+
+      if (this.sim?.phase === 'boss_intro') {
+        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+        if (!this.touchTracker.isAimPointerActive()) {
+          this.pillPointerCaptured = true;
+          this.heldDesktopAimPointerId = null;
+          this.pointerDownLeft = false;
+          this.leftClickBuffered = false;
         }
         return;
       }
@@ -34756,9 +34816,7 @@ export class AshtideScene extends Phaser.Scene {
     const showCoolPad =
       this.touchTracker.isTouchModeActive() &&
       !this.armoryOpen &&
-      this.sim.phase !== 'upgrade' &&
-      this.sim.phase !== 'victory' &&
-      this.sim.phase !== 'defeat';
+      (this.sim.phase === 'combat' || this.sim.phase === 'intermission');
     if (showCoolPad) {
       const coolActive = this.touchTracker.isCoolPadHeld();
       const coolOverheated = this.sim.turret.overheated;
