@@ -989,7 +989,7 @@ const AFFIX_FISSION: AshlingEliteAffixDef = {
 const AFFIX_SCORCH_WAKE: AshlingEliteAffixDef = {
   id: 'scorch-wake',
   name: '灼尾',
-  cue: '提速12%·近线杀+8/触线+12炮热(剥蚀护板可挡)',
+  cue: '提速12%·近线杀+8热/触线+12热(护板挡触线)',
   minTide: ASHLING_ELITE_DEBUT_TIDE,
   hpMultiplier: 1.22,
   speedMultiplier: 1.12,

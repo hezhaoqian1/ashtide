@@ -912,6 +912,7 @@ export interface KillEvent {
   readonly isBoss: boolean;
   readonly isSplit: boolean;
   readonly reward: number;
+  readonly nearDeathHeat?: number;
 }
 
 export interface OverheatEvent {
