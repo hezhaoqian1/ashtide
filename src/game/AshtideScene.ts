@@ -7843,10 +7843,10 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
       this.recordPreStepNonBossSnap(a.id, a.x, a.y, a.radius);
-      if (a.shield > 0) {
+      if (a.shield > 0 && a.maxShield > 0) {
         if (a.kind === 'cinder-brood') {
           this.recordPreShieldedAegisId(a.id, 1, true);
-        } else if (a.kind === 'slag-aegis' || a.eliteAffix === 'bastion') {
+        } else if (a.kind === 'slag-aegis' || a.eliteAffix !== undefined) {
           this.recordPreShieldedAegisId(a.id, 0, true);
         }
       }
@@ -8363,7 +8363,7 @@ export class AshtideScene extends Phaser.Scene {
     this.ashlingShatterPool.triggerShieldShatter(x, y, radius, variant);
     if (!this.shieldShatterSfxPlayedThisTick) {
       this.shieldShatterSfxPlayedThisTick = true;
-      this.soundEngine.playWarderBarrierCollapse();
+      this.soundEngine.playAshlingShieldShatter();
     }
   }
 
@@ -8381,7 +8381,8 @@ export class AshtideScene extends Phaser.Scene {
       if (
         !a ||
         a.isBoss ||
-        (a.kind !== 'slag-aegis' && a.kind !== 'cinder-brood' && a.eliteAffix !== 'bastion') ||
+        a.maxShield <= 0 ||
+        (a.kind !== 'slag-aegis' && a.kind !== 'cinder-brood' && a.eliteAffix === undefined) ||
         a.shield > 0
       ) {
         continue;
@@ -16159,9 +16160,30 @@ export class AshtideScene extends Phaser.Scene {
             (this.hasPrePierceBlockShieldId(ev.targetId) ||
               (liveAsher !== null && liveAsher.shieldBlocksPierce === true));
           let shieldShatteredThisHit = false;
-          if (ev.shieldDamage > 0 && this.hasPreShieldedAegisId(ev.targetId)) {
+          if (
+            (ev.shieldDamage > 0 || ev.shieldBroken === true) &&
+            this.hasPreShieldedAegisId(ev.targetId)
+          ) {
+            let laterExplicitShieldBreak = false;
+            if (ev.shieldBroken === undefined) {
+              for (let j = i + 1; j < events.length; j += 1) {
+                const laterEv = events[j];
+                if (
+                  laterEv !== undefined &&
+                  laterEv.type === 'hit' &&
+                  laterEv.targetId === ev.targetId &&
+                  laterEv.shieldBroken === true
+                ) {
+                  laterExplicitShieldBreak = true;
+                  break;
+                }
+              }
+            }
             const shieldNowBroken =
-              killedThisTick || (liveAsher !== null && liveAsher.shield <= 0);
+              ev.shieldBroken === true ||
+              (ev.shieldBroken !== false &&
+                !laterExplicitShieldBreak &&
+                (killedThisTick || (liveAsher !== null && liveAsher.shield <= 0)));
             if (shieldNowBroken && this.consumePreShieldedAegisId(ev.targetId)) {
               shieldShatteredThisHit = true;
               this.triggerAshlingShieldShatter(
