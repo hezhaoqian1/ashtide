@@ -19504,11 +19504,13 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       const t13Config = getDefaultTideConfig(13);
       const t13SimRamGroups = t13Config.groups.filter((g) => g.spec.id === 'kiln-ram');
       expect(t13SimRamGroups.reduce((acc, g) => acc + g.count, 0)).toBe(3);
-      const t13SimRam = t13SimRamGroups.find((g) => g.spec.eliteAffix === undefined);
-      expect(t13SimRam).toBeDefined();
-      expect(t13SimRam!.count).toBe(2);
-      expect(t13SimRam!.spec.maxHp).toBe(Math.round(220 * 1.32)); // hpScale 1.32
-      expect(t13SimRam!.spec.enrage).toEqual({ hpThresholdRatio: 0.5, speedMultiplier: 2.2 });
+      const t13RegularRamGroups = t13SimRamGroups.filter((g) => g.spec.eliteAffix === undefined);
+      expect(t13RegularRamGroups.length).toBeGreaterThanOrEqual(1);
+      expect(t13RegularRamGroups.reduce((acc, g) => acc + g.count, 0)).toBe(2);
+      for (const t13SimRam of t13RegularRamGroups) {
+        expect(t13SimRam.spec.maxHp).toBe(Math.round(220 * 1.32)); // hpScale 1.32
+        expect(t13SimRam.spec.enrage).toEqual({ hpThresholdRatio: 0.5, speedMultiplier: 2.2 });
+      }
 
       // T20 (Ashencrown finale): all 6 expansion species present, dense & exciting, raw & split strictly <= 200 (even +1 Boss!)
       const t20Resolved = resolveExpansionTideSpawnGroups(20, TIDES[19]!.groups);
@@ -28005,8 +28007,9 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       expect(ASHLING_ELITE_AFFIX_BY_ID.surge).toMatchObject({
         id: 'surge',
         name: '疾袭',
-        minTide: 10,
+        minTide: 11,
         hpMultiplier: 1.35,
+        shieldMultiplier: 1.2,
         speedMultiplier: 1.22,
         kbResistFloor: 0.35,
         accentHex: 0xfb7185,
@@ -28052,13 +28055,13 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         sigilSteadyAccentHex: 0xff623e,
       });
 
-      // Tide gating SSOT: T1-T9 false; T10 allows surge/scorch-wake & REJECTS shield-scaling bastion/fission; T11-T20 all 4
+      // Tide gating SSOT: T1-T9 false; T10 allows scorch-wake & REJECTS shield-scaling surge/bastion/fission; T11-T20 all 4
       for (const badTide of [Number.NaN, Number.POSITIVE_INFINITY, -1, 0, 1, 5, 9]) {
         for (const id of ASHLING_ELITE_AFFIX_IDS) {
           expect(isEliteAffixAllowedOnTide(id, badTide)).toBe(false);
         }
       }
-      expect(isEliteAffixAllowedOnTide('surge', 10)).toBe(true);
+      expect(isEliteAffixAllowedOnTide('surge', 10)).toBe(false);
       expect(isEliteAffixAllowedOnTide('fission', 10)).toBe(false);
       expect(isEliteAffixAllowedOnTide('scorch-wake', 10)).toBe(true);
       expect(isEliteAffixAllowedOnTide('bastion', 10)).toBe(false);
@@ -28137,7 +28140,9 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           // Idempotent / no double-stacking
           expect(applyEliteAffixToSpec(eliteSpec, affixId, 11)).toBe(eliteSpec);
           if (affixId === 'surge') {
-            expect(eliteSpec.maxShield).toBe(baseSpec.maxShield);
+            expect(eliteSpec.maxShield).toBe(
+              baseSpec.maxShield > 0 ? Math.max(1, Math.round(baseSpec.maxShield * 1.2)) : 0,
+            );
             expect(eliteSpec.speed).toBeCloseTo(Number((baseSpec.speed * 1.22).toFixed(2)), 4);
             expect(eliteSpec.kbResist).toBeGreaterThanOrEqual(0.35);
             expect(eliteSpec.kbResist).toBeGreaterThanOrEqual(baseSpec.kbResist ?? 0);
@@ -28217,14 +28222,15 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       const t10TestSchedule: Readonly<Record<number, readonly AshlingEliteTideSchedule[]>> = {
         10: [
           { ashlingId: 'ash-dragger', affixId: 'bastion', count: 2, startDelaySec: 1, intervalSec: 2, replaceBaseCount: 2 },
-          { ashlingId: 'cinder-dart', affixId: 'surge', count: 1, startDelaySec: 1.5, intervalSec: 2, replaceBaseCount: 1 },
+          { ashlingId: 'cinder-dart', affixId: 'surge', count: 1, startDelaySec: 1.2, intervalSec: 2, replaceBaseCount: 1 },
+          { ashlingId: 'cinder-dart', affixId: 'scorch-wake', count: 1, startDelaySec: 1.5, intervalSec: 2, replaceBaseCount: 1 },
         ],
       };
       const t10Resolved = resolveExpansionEliteSpawnGroups(10, t10Cfg.groups, 1.25, t10TestSchedule);
       const t10EliteGroups = t10Resolved.filter((g) => g.spec.eliteAffix !== undefined);
       expect(t10EliteGroups).toHaveLength(1);
       expect(t10EliteGroups[0]!.spec.id).toBe('cinder-dart');
-      expect(t10EliteGroups[0]!.spec.eliteAffix).toBe('surge');
+      expect(t10EliteGroups[0]!.spec.eliteAffix).toBe('scorch-wake');
 
       // [P1-1] Scheduler sanitization (NaN/Infinity timing, huge count cap, prototype key, replaceBaseCount >= baseCount, twin-group fair distribution)
       const twinBaseGroups = [
@@ -28339,7 +28345,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       {
         const s = makeSandboxState(3901, { damage: 1, knockback: 60, fireRate: 60 });
         const baseSpec = makeDataAsherSpec('ash-dragger', 1);
-        const surgeSpec = applyEliteAffixToSpec(baseSpec, 'surge', 10);
+        const surgeSpec = applyEliteAffixToSpec(baseSpec, 'surge', 11);
         const ev: SimEvent[] = [];
         const baseAsher = spawnAsherFromSpec(s, baseSpec, 190, ev, 300);
         const surgeAsher = spawnAsherFromSpec(s, surgeSpec, 350, ev, 300);
@@ -28362,7 +28368,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         const sKbBase = makeSandboxState(39011, { damage: 1, knockback: 80, fireRate: 1, projectileSpeed: 2400 });
         const sKbSurge = makeSandboxState(39011, { damage: 1, knockback: 80, fireRate: 1, projectileSpeed: 2400 });
         const dartBase = makeDataAsherSpec('cinder-dart', 1);
-        const dartSurge = applyEliteAffixToSpec(dartBase, 'surge', 10);
+        const dartSurge = applyEliteAffixToSpec(dartBase, 'surge', 11);
         const evKb1: SimEvent[] = [];
         const evKb2: SimEvent[] = [];
         const aKbBase = spawnAsherFromSpec(sKbBase, dartBase, TURRET_X, evKb1, 500);
@@ -30649,8 +30655,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }> = [
         { tide: 12, totalBrood: 3, regularBrood: 2, eliteBrood: 1, startDelaySec: 3.5, intervalSec: 3.0 },
         { tide: 14, totalBrood: 4, regularBrood: 3, eliteBrood: 1, startDelaySec: 3.2, intervalSec: 2.7 },
-        { tide: 16, totalBrood: 3, regularBrood: 2, eliteBrood: 1, startDelaySec: 4.0, intervalSec: 3.8 },
-        { tide: 19, totalBrood: 4, regularBrood: 2, eliteBrood: 2, startDelaySec: 2.4, intervalSec: 5.5 },
+        { tide: 16, totalBrood: 3, regularBrood: 2, eliteBrood: 1, startDelaySec: 4.6, intervalSec: 3.8 },
+        { tide: 19, totalBrood: 4, regularBrood: 2, eliteBrood: 2, startDelaySec: 4.2, intervalSec: 3.3 },
       ];
       const scheduledBroodTides = Object.entries(EXPANSION_ELITE_SCHEDULE)
         .filter(([, entries]) => entries.some((e) => e.ashlingId === 'cinder-brood'))
@@ -31203,8 +31209,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         expect(baseAegisGroup).toBeDefined();
         expect(
           Math.abs(entry.startDelaySec - baseAegisGroup.startDelaySec),
-          `Tide ${tide} elite slag-aegis startDelaySec must stagger >= 0.5s from base #7 in early-front slot`,
-        ).toBeGreaterThanOrEqual(0.5);
+          `Tide ${tide} elite slag-aegis startDelaySec must hit Phase-A exact-slot replacement (< 0.35s from base #7 slot 0)`,
+        ).toBeLessThan(0.35);
         expect(
           entry.startDelaySec,
           `Tide ${tide} elite slag-aegis must deploy in early-front vanguard (<= 1.2s)`,
@@ -31736,8 +31742,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         readonly intervalSec: number;
       }> = [
         { tide: 11, totalSkitter: 5, regularSkitter: 4, eliteSkitter: 1, startDelaySec: 2.55, intervalSec: 1.35 },
-        { tide: 13, totalSkitter: 4, regularSkitter: 3, eliteSkitter: 1, startDelaySec: 3.8, intervalSec: 1.8 },
-        { tide: 16, totalSkitter: 6, regularSkitter: 4, eliteSkitter: 2, startDelaySec: 2.6, intervalSec: 3.1 },
+        { tide: 13, totalSkitter: 4, regularSkitter: 3, eliteSkitter: 1, startDelaySec: 3.2, intervalSec: 1.8 },
+        { tide: 16, totalSkitter: 6, regularSkitter: 4, eliteSkitter: 2, startDelaySec: 2.35, intervalSec: 2.9 },
         { tide: 18, totalSkitter: 5, regularSkitter: 3, eliteSkitter: 2, startDelaySec: 3.0, intervalSec: 3.4 },
       ];
       // Cleanly scoped to #10 flare-skitter schedule tides (coexists with E1/E2+ other species entries)
@@ -33616,7 +33622,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       });
       expect(variant!.debutTide).toBeGreaterThanOrEqual(ASHLING_ELITE_AFFIX_BY_ID.surge.minTide);
       expect(isEliteAffixAllowedOnTide('surge', 9)).toBe(false);
-      expect(isEliteAffixAllowedOnTide('surge', 10)).toBe(true);
+      expect(isEliteAffixAllowedOnTide('surge', 10)).toBe(false);
       expect(isEliteAffixAllowedOnTide('surge', 12)).toBe(true);
 
       // 2. Concise tactical cue & originality (zero forbidden terms, distinct from all Tidebringers & 12 base species)
@@ -33663,10 +33669,10 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           }
         >
       > = {
-        12: { totalWarder: 2, regularWarder: 1, eliteWarder: 1, startDelaySec: 1.5, intervalSec: 4.4 },
+        12: { totalWarder: 2, regularWarder: 1, eliteWarder: 1, startDelaySec: 1.3, intervalSec: 4.4 },
         14: { totalWarder: 2, regularWarder: 1, eliteWarder: 1, startDelaySec: 1.5, intervalSec: 4.8 },
-        17: { totalWarder: 3, regularWarder: 2, eliteWarder: 1, startDelaySec: 1.6, intervalSec: 4.2 },
-        18: { totalWarder: 3, regularWarder: 2, eliteWarder: 1, startDelaySec: 1.6, intervalSec: 4.1 },
+        17: { totalWarder: 3, regularWarder: 2, eliteWarder: 1, startDelaySec: 1.4, intervalSec: 4.2 },
+        18: { totalWarder: 3, regularWarder: 2, eliteWarder: 1, startDelaySec: 1.3, intervalSec: 4.1 },
       };
 
       for (const tide of SCHEDULED_E4_TIDES) {
@@ -33724,7 +33730,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         expect(sg.spec.name).toBe(`疾袭·${baseSpec.name}`);
         expect(sg.spec.eliteAffix).toBe('surge');
         expect(sg.spec.maxHp).toBe(Math.round(baseSpec.maxHp * 1.35));
-        expect(sg.spec.maxShield).toBe(baseSpec.maxShield);
+        expect(sg.spec.maxShield).toBe(Math.round(baseSpec.maxShield * 1.2));
         expect(sg.spec.speed).toBe(Number((baseSpec.speed * 1.22).toFixed(2)));
         expect(sg.spec.speed).toBeCloseTo(34.77, 4);
         expect(sg.spec.kbResist).toBeCloseTo(0.4, 6);
@@ -33834,7 +33840,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         const expectedHp = Math.round(baseSpec.maxHp * 1.35);
         const expectedSpeed = Number((baseSpec.speed * 1.22).toFixed(2));
         expect(elite.maxHp).toBe(expectedHp);
-        expect(elite.maxShield).toBe(baseSpec.maxShield);
+        expect(elite.maxShield).toBe(Math.round(baseSpec.maxShield * 1.2));
         expect(elite.speed).toBe(expectedSpeed);
         expect(elite.speed / baseSpec.speed).toBeCloseTo(1.22, 4);
         // Non-downgrading kbResist (0.40 >= 0.35 floor), intact 38% shield DR & 135 road-unit (101.25px) / 32% DR Bulwark aura
@@ -34727,9 +34733,9 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         readonly startDelaySec: number;
         readonly intervalSec: number;
       }> = [
-        { tide: 13, totalRam: 3, regularRam: 2, eliteRam: 1, startDelaySec: 3.4, intervalSec: 4.0 },
-        { tide: 16, totalRam: 3, regularRam: 2, eliteRam: 1, startDelaySec: 3.8, intervalSec: 4.2 },
-        { tide: 18, totalRam: 3, regularRam: 2, eliteRam: 1, startDelaySec: 3.6, intervalSec: 3.9 },
+        { tide: 13, totalRam: 3, regularRam: 2, eliteRam: 1, startDelaySec: 4.6, intervalSec: 4.0 },
+        { tide: 16, totalRam: 3, regularRam: 2, eliteRam: 1, startDelaySec: 5.5, intervalSec: 4.2 },
+        { tide: 18, totalRam: 3, regularRam: 2, eliteRam: 1, startDelaySec: 4.85, intervalSec: 3.9 },
         { tide: 19, totalRam: 4, regularRam: 3, eliteRam: 1, startDelaySec: 4.5, intervalSec: 3.5 },
       ];
       const scheduledRamTides = Object.entries(EXPANSION_ELITE_SCHEDULE)
@@ -38777,7 +38783,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       });
       expect(variant!.debutTide).toBeGreaterThanOrEqual(ASHLING_ELITE_AFFIX_BY_ID.surge.minTide);
       expect(isEliteAffixAllowedOnTide('surge', 9)).toBe(false);
-      expect(isEliteAffixAllowedOnTide('surge', 10)).toBe(true);
+      expect(isEliteAffixAllowedOnTide('surge', 10)).toBe(false);
       expect(isEliteAffixAllowedOnTide('surge', 11)).toBe(true);
 
       // 2. Concise tactical cue (<= 28 chars) & originality (zero forbidden terms, distinct from Tidebringers & all 12 species)
@@ -39861,9 +39867,9 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
 
       // Mid-tide schedule on T13/T16/T18/T19 + 1:1 replaceBaseCount conservation + live arrival while hasRemainingTideThreats===true
       const expectedMidTide: ReadonlyArray<readonly [13 | 16 | 18 | 19, number]> = [
-        [13, 3.4],
-        [16, 3.8],
-        [18, 3.6],
+        [13, 4.6],
+        [16, 5.5],
+        [18, 4.85],
         [19, 4.5],
       ];
       for (const [tide, expectedDelay] of expectedMidTide) {
@@ -40766,7 +40772,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       });
       expect(variant!.debutTide).toBeGreaterThanOrEqual(ASHLING_ELITE_AFFIX_BY_ID.surge.minTide);
       expect(isEliteAffixAllowedOnTide('surge', 9)).toBe(false);
-      expect(isEliteAffixAllowedOnTide('surge', 10)).toBe(true);
+      expect(isEliteAffixAllowedOnTide('surge', 10)).toBe(false);
       expect(isEliteAffixAllowedOnTide('surge', 12)).toBe(true);
 
       // Runtime SSOT check: applyEliteAffixToSpec resolves canonical variant.name even with sentinel spec.name
@@ -40891,7 +40897,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         expect(sg.spec.name).toBe('疾袭·熔甲重灰');
         expect(sg.spec.eliteAffix).toBe('surge');
         expect(sg.spec.maxHp).toBe(expectedHp);
-        expect(sg.spec.maxShield).toBe(baseSpec.maxShield);
+        expect(sg.spec.maxShield).toBe(Math.round(baseSpec.maxShield * 1.2));
         expect(sg.spec.shieldDamageReduction).toBeCloseTo(0.62, 6);
         expect(sg.spec.speed).toBeCloseTo(29.28, 4);
         expect(sg.spec.kbResist).toBeCloseTo(0.8, 6);
@@ -40900,7 +40906,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         expect(sg.spec.radius).toBe(20);
         expect(sg.spec.shieldBlocksPierce).not.toBe(true);
 
-        // Marginal EHP delta from promoting 1 base #3 -> 1 surge #3 must stay strictly < +1.0%
+        // Marginal EHP delta from promoting 1 base #3 -> 1 surge #3 (1.35x HP / 1.2x shield) stays strictly < +2.5%
         const postTideEhp = nonBossGroups.reduce((acc, g) => acc + calcSpecEhp(g.spec) * g.count, 0);
         const marginalDeltaEhp = calcSpecEhp(sg.spec) - calcSpecEhp(baseSpec);
         const preE8TideEhp = postTideEhp - marginalDeltaEhp;
@@ -40908,8 +40914,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         expect(marginalDeltaEhp).toBeGreaterThan(0);
         expect(
           marginalDeltaPct,
-          `Tide ${tide} marginal EHP delta (+${marginalDeltaPct.toFixed(4)}%) must stay < +1.0%`,
-        ).toBeLessThan(1.0);
+          `Tide ${tide} marginal EHP delta (+${marginalDeltaPct.toFixed(4)}%) must stay < +2.5%`,
+        ).toBeLessThan(2.5);
       }
 
       // Co-existence checks on shared tides with E1..E6
@@ -40991,7 +40997,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       const scale1Surge = applyEliteAffixToSpec(scale1Base, 'surge', 12);
       expect(scale1Base.maxHp).toBe(165);
       expect(scale1Surge.maxHp).toBe(223);
-      expect(scale1Surge.maxShield).toBe(155);
+      expect(scale1Surge.maxShield).toBe(Math.round(155 * 1.2));
       expect(scale1Surge.shieldDamageReduction).toBeCloseTo(0.62, 6);
       expect(scale1Base.speed).toBeCloseTo(24, 4);
       expect(scale1Surge.speed).toBeCloseTo(29.28, 4);
@@ -41030,8 +41036,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         const elite = liveElites[0]!;
         expect(elite.name).toBe('疾袭·熔甲重灰');
         expect(elite.maxHp).toBe(Math.round(baseSpec.maxHp * 1.35));
-        expect(elite.maxShield).toBe(baseSpec.maxShield);
-        expect(elite.shield).toBe(baseSpec.maxShield);
+        expect(elite.maxShield).toBe(Math.round(baseSpec.maxShield * 1.2));
+        expect(elite.shield).toBe(Math.round(baseSpec.maxShield * 1.2));
         expect(elite.shieldDamageReduction).toBeCloseTo(0.62, 6);
         expect(elite.speed).toBeCloseTo(29.28, 4);
         expect(elite.kbResist).toBeCloseTo(0.8, 6);
@@ -41152,7 +41158,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       expect(noShredRes.firstShieldDmg).toBeCloseTo(100 * (1 - 0.62), 3);
       expect(shredRes.firstShieldDmg).toBeCloseTo(100 * (1 - 0.62 * (1 - 0.68)), 3);
       expect(shredRes.firstShieldDmg / noShredRes.firstShieldDmg).toBeGreaterThan(2.1);
-      expect(noShredRes.shotsToBreak, 'unshredded 100-dmg needs 6 shots to break 198 shield @ 62% DR').toBe(6);
+      expect(noShredRes.shotsToBreak, 'unshredded 100-dmg needs 7 shots to break 238 shield @ 62% DR').toBe(7);
       expect(shredRes.shotsToBreak, '0.68 armorShred halves shield-break to 3 shots').toBe(3);
       expect(
         shredRes.postBreakHp,
@@ -47324,7 +47330,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         target.vy = 0;
         let shotsFired = 0;
         let killTick = -1;
-        for (let t = 1; t <= 1800; t += 1) {
+        for (let t = 1; t <= 2400; t += 1) {
           const prevShots = st.turret.shotsFired;
           const evs = stepSim(st, { aimX: TURRET_X, aimY: 380, holdFire: target.hp > 0 });
           if (st.turret.shotsFired > prevShots) {
@@ -50575,8 +50581,43 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         const basesBeaten = baseRecs.filter((b) => leadEliteTick < b.tick).length;
         expect(
           basesBeaten,
-          `T${tide} lead E9 #5 (y>=560 @ ${leadEliteTick}t) must beat >= ${baseRecs.length - 1}/${baseRecs.length} base #5 darts (beat ${basesBeaten})`,
-        ).toBeGreaterThanOrEqual(baseRecs.length - 1);
+          `T${tide} lead E9 #5 (y>=560 @ ${leadEliteTick}t) must beat majority >= ${Math.ceil(baseRecs.length * 0.6)}/${baseRecs.length} base #5 darts even behind crowd blockers (beat ${basesBeaten})`,
+        ).toBeGreaterThanOrEqual(Math.ceil(baseRecs.length * 0.6));
+      }
+      // 2b. Multi-seed average race check (3 extra seeds on each scheduled tide): lead E9 #5 beats >= 75% of base #5 pack on average
+      for (const tide of SCHEDULED_E9_TIDES) {
+        let totalBeaten = 0;
+        let totalBase = 0;
+        const expectedDartTotal = tide === 11 ? 10 : tide === 12 ? 11 : 12;
+        for (const seed of [7, 42, 99, 61210 + tide] as const) {
+          const st = createSimState(seed, {
+            startTide: tide,
+            totalTides: tide,
+            enableUpgrades: false,
+            maxHp: 500_000,
+          });
+          const dartDangerTick = new Map<number, { readonly isElite: boolean; tick: number }>();
+          for (let t = 1; t <= 1800; t += 1) {
+            stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+            for (const a of st.ashers) {
+              if (a.kind === 'cinder-dart' && a.isOffspring !== true && a.y >= 560 && !dartDangerTick.has(a.id)) {
+                dartDangerTick.set(a.id, { isElite: a.eliteAffix === 'scorch-wake', tick: t });
+              }
+            }
+            if (dartDangerTick.size >= expectedDartTotal) break;
+          }
+          const recs = [...dartDangerTick.values()];
+          const leadEliteTick = recs
+            .filter((r) => r.isElite)
+            .reduce((m, r) => Math.min(m, r.tick), Number.POSITIVE_INFINITY);
+          const baseRecs = recs.filter((r) => !r.isElite);
+          totalBeaten += baseRecs.filter((b) => leadEliteTick < b.tick).length;
+          totalBase += baseRecs.length;
+        }
+        expect(
+          totalBeaten / totalBase,
+          `T${tide} 4-seed mean E9 #5 overtake ratio (${totalBeaten}/${totalBase}) must be >= 0.75`,
+        ).toBeGreaterThanOrEqual(0.75);
       }
 
       // 3. Kill thermal flare probes (high y=400 -> 0 heat; near y=620 -> +8 heat & Overheat at 95; last enemy -> 0 heat)
@@ -51432,5 +51473,453 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         s.events.emit('shutdown');
       }
     });
+  });
+
+  describe('64. Commit 35P-SurgeDepth — Audit 3653981f Surge Shield eHP & 100% Phase-A Exact-Slot Alignment (AUD3-C1-01)', () => {
+    it('64.1 [AUD3-C1-01 · P1 Class 1] AFFIX_SURGE adds shieldMultiplier=1.2 with minTide=11 (T10 zero-shield redline) & locked speedMultiplier=1.22, lifting E8 #3 & E4 #9 eHP >= 1.22x across all scheduled tides while leaving unshielded E3/E7 untouched and forcing higher 6-turret STK pressure', () => {
+      const surge = ASHLING_ELITE_AFFIX_BY_ID.surge;
+      expect(surge.id).toBe('surge');
+      expect(surge.hpMultiplier).toBe(1.35);
+      expect(surge.shieldMultiplier).toBe(1.2);
+      expect(surge.speedMultiplier).toBe(1.22);
+      expect(surge.kbResistFloor).toBe(0.35);
+      expect(surge.minTide).toBe(11);
+      expect(isEliteAffixAllowedOnTide('surge', 9)).toBe(false);
+      expect(isEliteAffixAllowedOnTide('surge', 10)).toBe(false);
+      expect(isEliteAffixAllowedOnTide('surge', 11)).toBe(true);
+      expect(isEliteAffixAllowedOnTide('scorch-wake', 10)).toBe(true);
+
+      // Honest cue hygiene (<= 28 chars, accurate numbers, zero forbidden clone terms) & scorch-wake cue untouched
+      const forbiddenPattern = new RegExp(
+        [
+          '\u50f5\u5c38',
+          '\u4e27\u5c38',
+          '\u6ce2\u6b21',
+          `(?<![a-z])(?:${'zom' + 'bie'}s?|${'pl' + 'ant'}s?|${'ze' + 'rg'}s?|${'wa' + 've'}s?|${'bo' + 'ss'}(?:es)?)(?![a-z])`,
+        ].join('|'),
+        'iu',
+      );
+      expect(surge.cue.trim().length).toBeLessThanOrEqual(28);
+      expect(surge.cue).toContain('22%');
+      expect(surge.cue).toContain('+35%血');
+      expect(surge.cue).toContain('+20%盾');
+      expect(surge.cue).toContain('35%');
+      expect(forbiddenPattern.test(surge.cue)).toBe(false);
+      expect(ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'].cue).toBe(
+        '提速12%·近线杀+8/触线+12炮热(剥蚀护板可挡)',
+      );
+
+      const calcEhp = (spec: AsherSpec): number => {
+        const dr = Math.min(0.95, Math.max(0, spec.shieldDamageReduction ?? 0));
+        return spec.maxHp + (spec.maxShield > 0 ? spec.maxShield / (1 - dr) : 0);
+      };
+
+      // Shielded surge elites (E8 #3 & E4 #9): exact 1.2x shield and >= 1.22x total eHP on every scheduled tide
+      for (const tide of [12, 14, 16, 19] as const) {
+        const base = makeDataAsherSpec('slag-carapace', getTideHpScale(tide));
+        const elite = applyEliteAffixToSpec(base, 'surge', tide);
+        expect(elite.maxHp, `T${tide} E8 #3 maxHp`).toBe(Math.round(base.maxHp * 1.35));
+        expect(elite.maxShield, `T${tide} E8 #3 maxShield (1.2x)`).toBe(Math.round(base.maxShield * 1.2));
+        expect(elite.speed, `T${tide} E8 #3 speed (1.22x)`).toBeCloseTo(
+          Number((base.speed * 1.22).toFixed(2)),
+          4,
+        );
+        const ratio = calcEhp(elite) / calcEhp(base);
+        expect(
+          ratio,
+          `T${tide} E8 #3 eHP ratio (${ratio.toFixed(4)}x) must be >= 1.22x`,
+        ).toBeGreaterThanOrEqual(1.22);
+      }
+      for (const tide of [12, 14, 17, 18] as const) {
+        const base = makeDataAsherSpec('ash-warder', getTideHpScale(tide));
+        const elite = applyEliteAffixToSpec(base, 'surge', tide);
+        expect(elite.maxHp, `T${tide} E4 #9 maxHp`).toBe(Math.round(base.maxHp * 1.35));
+        expect(elite.maxShield, `T${tide} E4 #9 maxShield (1.2x)`).toBe(Math.round(base.maxShield * 1.2));
+        expect(elite.speed, `T${tide} E4 #9 speed (1.22x)`).toBeCloseTo(
+          Number((base.speed * 1.22).toFixed(2)),
+          4,
+        );
+        const ratio = calcEhp(elite) / calcEhp(base);
+        expect(
+          ratio,
+          `T${tide} E4 #9 eHP ratio (${ratio.toFixed(4)}x) must be >= 1.22x`,
+        ).toBeGreaterThanOrEqual(1.22);
+      }
+
+      // Unshielded surge elites (E3 #10 & E7 #6): strictly 0 shield (never granted ablative shield!)
+      for (const [id, tides] of [
+        ['flare-skitter', [11, 13, 16, 18]],
+        ['fissure-husk', [11, 13, 17, 18]],
+      ] as const) {
+        for (const tide of tides) {
+          const base = makeDataAsherSpec(id, getTideHpScale(tide));
+          const elite = applyEliteAffixToSpec(base, 'surge', tide);
+          expect(base.maxShield, `T${tide} ${id} base maxShield`).toBe(0);
+          expect(elite.maxShield, `T${tide} ${id} surge maxShield stays 0`).toBe(0);
+          expect(elite.maxHp, `T${tide} ${id} surge maxHp`).toBe(Math.round(base.maxHp * 1.35));
+        }
+      }
+
+      // 6-turret real STK pressure verification (1.0x, 1.25x & midgame FF)
+      const measureStk = (
+        turretId: (typeof TURRETS)[number]['id'],
+        spec: AsherSpec,
+        tide: number,
+        mode: '1.0x' | '1.25x' | 'FF',
+      ): { readonly shots: number; readonly killTick: number } => {
+        const opts = turretDefToCreateSimOptions(TURRET_BY_ID[turretId]);
+        const st = createSimState(64000 + tide, {
+          ...opts,
+          enableUpgrades: mode === 'FF',
+          maxHp: 50_000,
+          totalTides: 20,
+        });
+        if (mode === 'FF') {
+          fastForwardSimToTide(st, tide);
+        }
+        const dmgMult = mode === '1.25x' ? 1.25 : 1.0;
+        st.turret.spec = {
+          ...st.turret.spec,
+          damage: st.turret.spec.damage * dmgMult,
+          critChance: 0,
+          knockback: 0,
+        };
+        st.turret.shotsFired = 0;
+        st.phase = 'combat';
+        st.tide = tide;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        st.projectiles = [];
+        const target = spawnAsherFromSpec(st, { ...spec, speed: 0 }, TURRET_X, [], 380);
+        target.vy = 0;
+        for (let t = 1; t <= 1800; t += 1) {
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 380, holdFire: target.hp > 0 });
+          if (evs.some((e) => e.type === 'kill' && e.targetId === target.id)) {
+            return { shots: st.turret.shotsFired, killTick: t };
+          }
+        }
+        return { shots: st.turret.shotsFired, killTick: -1 };
+      };
+
+      const stkExpectations: ReadonlyArray<{
+        readonly id: 'slag-carapace' | 'ash-warder';
+        readonly tide: number;
+        readonly mode: '1.0x' | '1.25x' | 'FF';
+        readonly minMore: number;
+      }> = [
+        { id: 'slag-carapace', tide: 12, mode: '1.0x', minMore: 6 },
+        { id: 'slag-carapace', tide: 12, mode: '1.25x', minMore: 6 },
+        { id: 'slag-carapace', tide: 12, mode: 'FF', minMore: 6 },
+        { id: 'slag-carapace', tide: 19, mode: '1.0x', minMore: 6 },
+        { id: 'slag-carapace', tide: 19, mode: '1.25x', minMore: 6 },
+        { id: 'slag-carapace', tide: 19, mode: 'FF', minMore: 6 },
+        { id: 'ash-warder', tide: 12, mode: '1.0x', minMore: 5 },
+        { id: 'ash-warder', tide: 12, mode: 'FF', minMore: 4 },
+        { id: 'ash-warder', tide: 18, mode: '1.0x', minMore: 5 },
+        { id: 'ash-warder', tide: 18, mode: '1.25x', minMore: 4 },
+        { id: 'ash-warder', tide: 18, mode: 'FF', minMore: 5 },
+      ];
+      for (const req of stkExpectations) {
+        const base = makeDataAsherSpec(req.id, getTideHpScale(req.tide));
+        const elite = applyEliteAffixToSpec(base, 'surge', req.tide);
+        let strictlyMore = 0;
+        const summary: string[] = [];
+        for (const tDef of TURRETS) {
+          const b = measureStk(tDef.id, base, req.tide, req.mode);
+          const e = measureStk(tDef.id, elite, req.tide, req.mode);
+          expect(b.killTick, `T${req.tide} ${req.id} ${req.mode} ${tDef.id} base kills`).toBeGreaterThan(0);
+          expect(e.killTick, `T${req.tide} ${req.id} ${req.mode} ${tDef.id} elite kills`).toBeGreaterThan(0);
+          if (e.shots > b.shots) strictlyMore += 1;
+          summary.push(`${tDef.id}:${b.shots}->${e.shots}`);
+        }
+        expect(
+          strictlyMore,
+          `T${req.tide} ${req.id} ${req.mode} must require strictly more shots on >= ${req.minMore}/6 turrets [${summary.join(', ')}]`,
+        ).toBeGreaterThanOrEqual(req.minMore);
+      }
+
+      // Full validateGameData passes with 0 errors and 0 new elite/surge warnings
+      const vr = validateGameData({
+        turrets: TURRETS,
+        cards: UPGRADE_CARDS,
+        ashlings: ASHLINGS,
+        tides: TIDES,
+        tunings: FIELD_TUNINGS,
+        tidebringers: TIDEBRINGERS,
+        expansionCards: EXPANSION_UPGRADE_CARDS,
+        cardVisualMeta: CARD_VISUAL_META_BY_ID,
+        expansionAshlings: EXPANSION_ASHLINGS,
+        ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+        expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+        eliteAffixes: ASHLING_ELITE_AFFIXES,
+        eliteVariants: EXPANSION_ELITE_VARIANTS,
+        eliteSchedule: EXPANSION_ELITE_SCHEDULE,
+      });
+      expect(vr.ok, `validateGameData errors: ${vr.errors.join('; ')}`).toBe(true);
+      expect(vr.errors).toEqual([]);
+      expect(
+        vr.warnings.filter(
+          (w) =>
+            w.includes('eliteAffix') ||
+            w.includes('eliteVariant') ||
+            w.includes('eliteSchedule') ||
+            w.includes('slag-carapace') ||
+            w.includes('ash-warder'),
+        ),
+      ).toEqual([]);
+    }, 20_000);
+
+    it('64.2 [AUD3-C1-01 · Option C Phase-A Alignment] 34/36 elite slots hit strict Phase-A exact-slot replacement (dist < 21t / <= 20t): 100% of E1/E2/E3/E4/E5/E6/E7 + E8 T12/T19, preserving E8 #3 T14/T16 0.20s deliberate vanguard slots & >= 25t clearance from Commit E9 (#5 cinder-dart-scorch-wake)', () => {
+      const EXACT_SLOT_MATCH_TICKS = Math.round(0.35 * 60); // 21 ticks (tide.ts uses strict dist < 21 -> <= 20t)
+      const DELIBERATE_VANGUARD_EXCEPTIONS = new Set(['14:slag-carapace:0', '16:slag-carapace:0']);
+      const HEAVY_TANK_IDS = new Set(['slag-aegis', 'kiln-ram', 'slag-carapace', 'ash-warder']);
+      // Commit E9 (#5 cinder-dart-scorch-wake, 3f569e8) scheduled spawn ticks requiring crossEliteGap >= 25t
+      const COMMIT_E9_TICKS: Readonly<Record<number, readonly number[]>> = {
+        11: [109],
+        12: [117, 321],
+        14: [123, 222],
+        17: [150, 210],
+      };
+
+      let totalSlots = 0;
+      let phaseAHits = 0;
+      const unexpectedMisses: string[] = [];
+      let sameTickCollisions = 0;
+      let minSameSpeciesGap = Number.POSITIVE_INFINITY;
+      let minEliteHeavyGap = Number.POSITIVE_INFINITY;
+      let minE9Gap = Number.POSITIVE_INFINITY;
+
+      for (const tide of [11, 12, 13, 14, 16, 17, 18, 19] as const) {
+        const tideDef = TIDES.find((t) => t.tideNumber === tide)!;
+        const preRaw = resolveExpansionTideSpawnGroups(tide, tideDef.groups);
+        const preTotal = preRaw.reduce((acc, g) => acc + g.count, 0);
+        const entries = EXPANSION_ELITE_SCHEDULE[tide] ?? [];
+
+        // Mirror src/sim/tide.ts Phase-A strict dist < 21t matching across every scheduled elite slot
+        const usedBySpecies = new Map<string, Set<number>>();
+        const baseSlotsBySpecies = new Map<string, number[]>();
+        for (const g of preRaw) {
+          const arr = baseSlotsBySpecies.get(g.ashlingId) ?? [];
+          const startT = Math.max(0, Math.round(g.startDelaySec * 60));
+          const intT = Math.max(3, Math.round(g.intervalSec * 60));
+          for (let k = 0; k < g.count; k += 1) {
+            arr.push(startT + k * intT);
+          }
+          baseSlotsBySpecies.set(g.ashlingId, arr);
+        }
+
+        for (const entry of entries) {
+          const baseSlots = baseSlotsBySpecies.get(entry.ashlingId) ?? [];
+          const used = usedBySpecies.get(entry.ashlingId) ?? new Set<number>();
+          usedBySpecies.set(entry.ashlingId, used);
+          const startT = Math.max(0, Math.round(entry.startDelaySec * 60));
+          const intT = Math.max(3, Math.round(entry.intervalSec * 60));
+          for (let k = 0; k < entry.count; k += 1) {
+            totalSlots += 1;
+            const targetTick = startT + k * intT;
+            let bestIdx = -1;
+            let bestDist = EXACT_SLOT_MATCH_TICKS;
+            for (let si = 0; si < baseSlots.length; si += 1) {
+              if (used.has(si)) continue;
+              const dist = Math.abs(baseSlots[si]! - targetTick);
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestIdx = si;
+              }
+            }
+            const key = `${tide}:${entry.ashlingId}:${k}`;
+            if (bestIdx >= 0) {
+              phaseAHits += 1;
+              used.add(bestIdx);
+              expect(
+                DELIBERATE_VANGUARD_EXCEPTIONS.has(key),
+                `${key} expected as deliberate vanguard exception`,
+              ).toBe(false);
+            } else if (!DELIBERATE_VANGUARD_EXCEPTIONS.has(key)) {
+              const nearest = baseSlots.reduce(
+                (acc, b) => Math.min(acc, Math.abs(b - targetTick)),
+                Number.POSITIVE_INFINITY,
+              );
+              unexpectedMisses.push(`${key}@${targetTick}t(nearestDist=${nearest}t)`);
+            }
+
+            if (!(entry.ashlingId === 'cinder-dart' && entry.affixId === 'scorch-wake')) {
+              for (const e9Tick of COMMIT_E9_TICKS[tide] ?? []) {
+                const gap = Math.abs(targetTick - e9Tick);
+                if (gap < minE9Gap) minE9Gap = gap;
+                expect(
+                  gap,
+                  `T${tide} ${entry.ashlingId}@${targetTick}t must stay >= 25t from Commit E9@${e9Tick}t (got ${gap}t)`,
+                ).toBeGreaterThanOrEqual(25);
+              }
+            }
+          }
+        }
+
+        // Verify resolved config 1:1 conservation, zero same-tick collisions, same-species >= 18t, elite-heavy >= 14t
+        const cfg = getDefaultTideConfig(tide);
+        const nonBoss = cfg.groups.filter((g) => !g.spec.isBoss);
+        expect(nonBoss.reduce((acc, g) => acc + g.count, 0), `T${tide} 1:1 count conserved`).toBe(preTotal);
+
+        const bySpecies = new Map<string, Array<{ readonly tick: number; readonly elite: boolean }>>();
+        const heavies: Array<{ readonly tick: number; readonly id: string; readonly elite: boolean }> = [];
+        for (const g of nonBoss) {
+          const arr = bySpecies.get(g.spec.id) ?? [];
+          for (let k = 0; k < g.count; k += 1) {
+            const tick = (g.startDelayTicks ?? 0) + k * g.spawnIntervalTicks;
+            const elite = g.spec.eliteAffix !== undefined;
+            arr.push({ tick, elite });
+            if (HEAVY_TANK_IDS.has(g.spec.id)) {
+              heavies.push({ tick, id: g.spec.id, elite });
+            }
+          }
+          bySpecies.set(g.spec.id, arr);
+        }
+        for (const [, arr] of bySpecies) {
+          if (!arr.some((s) => s.elite)) continue;
+          arr.sort((a, b) => a.tick - b.tick);
+          for (let i = 1; i < arr.length; i += 1) {
+            const gap = arr[i]!.tick - arr[i - 1]!.tick;
+            if (gap === 0) sameTickCollisions += 1;
+            if (arr[i]!.elite !== arr[i - 1]!.elite && gap < minSameSpeciesGap) {
+              minSameSpeciesGap = gap;
+            }
+          }
+        }
+        heavies.sort((a, b) => a.tick - b.tick);
+        for (let i = 1; i < heavies.length; i += 1) {
+          if (heavies[i]!.elite || heavies[i - 1]!.elite) {
+            const gap = heavies[i]!.tick - heavies[i - 1]!.tick;
+            if (gap === 0) sameTickCollisions += 1;
+            if (gap < minEliteHeavyGap) minEliteHeavyGap = gap;
+          }
+        }
+      }
+
+      expect(unexpectedMisses, `Unexpected Phase-B fallbacks: ${unexpectedMisses.join(', ')}`).toEqual([]);
+      expect(totalSlots).toBeGreaterThanOrEqual(43);
+      expect(
+        phaseAHits,
+        `${totalSlots - DELIBERATE_VANGUARD_EXCEPTIONS.size}/${totalSlots} slots hit Phase-A (2 deliberate E8 T14/T16 0.20s vanguard slots)`,
+      ).toBe(totalSlots - DELIBERATE_VANGUARD_EXCEPTIONS.size);
+      expect(sameTickCollisions, '0 same-tick same-species or elite-heavy collisions').toBe(0);
+      expect(minSameSpeciesGap, `minSameSpeciesGap=${minSameSpeciesGap}t >= 18t`).toBeGreaterThanOrEqual(18);
+      expect(minEliteHeavyGap, `minEliteHeavyGap=${minEliteHeavyGap}t >= 14t`).toBeGreaterThanOrEqual(14);
+      expect(minE9Gap, `minE9Gap=${minE9Gap}t >= 25t`).toBeGreaterThanOrEqual(25);
+
+      // T1-T10, T15, T20 zero elites + T1 golden hash intact
+      for (const untouched of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20] as const) {
+        expect(EXPANSION_ELITE_SCHEDULE[untouched]).toBeUndefined();
+      }
+      const s1 = createSimState(20260401);
+      for (let t = 0; t < 300; t += 1) {
+        stepSim(s1, { aimX: 270, aimY: 260, holdFire: true });
+      }
+      expect(hashSimState(s1)).toBe('7fba545d');
+    });
+
+    it('64.3 [AUD3-C1-01 · Live E4 #9 Aura Redundancy & Entry Spacing] Across 5 seeds (101..505, 720t), E4 #9 duplicate Bulwark aura overlap collapses to < 3% all-buffed / < 3.5% elite-buffed with minDist >= 120px on T12/T14/T17/T18, and newly spawned elites across T11-T19 keep entry spacing ratio >= 0.75', () => {
+      const seeds = [101, 202, 303, 404, 505] as const;
+      for (const tide of [12, 14, 17, 18] as const) {
+        let totalBuffedTicks = 0;
+        let dupBuffedTicks = 0;
+        let eliteBuffedTicks = 0;
+        let eliteDupBuffedTicks = 0;
+        let minPairDist = Number.POSITIVE_INFINITY;
+
+        for (const seed of seeds) {
+          const st = createSimState(seed, {
+            startTide: tide,
+            totalTides: tide,
+            enableUpgrades: false,
+            maxHp: 500_000,
+          });
+          for (let t = 0; t < 720; t += 1) {
+            stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+            const warders = st.ashers.filter(
+              (a) => a.hp > 0 && a.kind === 'ash-warder' && a.bulwarkAura !== undefined,
+            );
+            const eliteW = warders.find((w) => w.eliteAffix === 'surge');
+            if (eliteW !== undefined && eliteW.y + eliteW.radius > TOP_ENGAGE_Y) {
+              for (const other of warders) {
+                if (other.id === eliteW.id) continue;
+                const dist = Math.hypot(other.x - eliteW.x, other.y - eliteW.y);
+                if (dist < minPairDist) minPairDist = dist;
+              }
+            }
+            for (const ally of st.ashers) {
+              if (ally.hp <= 0 || ally.y + ally.radius <= TOP_ENGAGE_Y) continue;
+              let coverCount = 0;
+              let byElite = false;
+              for (const w of warders) {
+                if (w.id === ally.id || w.y + w.radius <= TOP_ENGAGE_Y) continue;
+                if (Math.hypot(ally.x - w.x, ally.y - w.y) <= w.bulwarkAura!.radius) {
+                  coverCount += 1;
+                  if (w.eliteAffix === 'surge') byElite = true;
+                }
+              }
+              if (coverCount >= 1) totalBuffedTicks += 1;
+              if (coverCount >= 2) dupBuffedTicks += 1;
+              if (byElite) {
+                eliteBuffedTicks += 1;
+                if (coverCount >= 2) eliteDupBuffedTicks += 1;
+              }
+            }
+          }
+        }
+
+        const dupAllPct = (dupBuffedTicks / Math.max(1, totalBuffedTicks)) * 100;
+        const dupElitePct = (eliteDupBuffedTicks / Math.max(1, eliteBuffedTicks)) * 100;
+        expect(
+          dupAllPct,
+          `T${tide} E4 #9 dupOfAllBuffed (${dupAllPct.toFixed(2)}%) must be < 3.0%`,
+        ).toBeLessThan(3.0);
+        expect(
+          dupElitePct,
+          `T${tide} E4 #9 dupOfEliteBuffed (${dupElitePct.toFixed(2)}%) must be < 3.5%`,
+        ).toBeLessThan(3.5);
+        expect(
+          minPairDist,
+          `T${tide} E4 #9 minDist to base #9 (${minPairDist.toFixed(1)}px) must be >= 120px`,
+        ).toBeGreaterThanOrEqual(120);
+      }
+
+      // Entry spacing ratio >= 0.75 on spawn tick for every scheduled elite across T11-T19 (excl. T15)
+      for (const tide of [11, 12, 13, 14, 16, 17, 18, 19] as const) {
+        const expectedElites = (EXPANSION_ELITE_SCHEDULE[tide] ?? []).reduce(
+          (acc, e) => acc + e.count,
+          0,
+        );
+        for (const seed of [101, 202, 303] as const) {
+          const st = createSimState(seed, {
+            startTide: tide,
+            totalTides: tide,
+            enableUpgrades: false,
+            maxHp: 500_000,
+          });
+          const seenEliteIds = new Set<number>();
+          for (let t = 0; t < 720 && seenEliteIds.size < expectedElites; t += 1) {
+            stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+            for (const a of st.ashers) {
+              if (a.eliteAffix === undefined || seenEliteIds.has(a.id)) continue;
+              seenEliteIds.add(a.id);
+              let minRatio = Number.POSITIVE_INFINITY;
+              for (const o of st.ashers) {
+                if (o.id === a.id || o.hp <= 0) continue;
+                const r = Math.hypot(a.x - o.x, a.y - o.y) / (a.radius + o.radius);
+                if (r < minRatio) minRatio = r;
+              }
+              if (Number.isFinite(minRatio)) {
+                expect(
+                  minRatio,
+                  `T${tide} seed=${seed} ${a.kind}:${a.eliteAffix} spawn entry spacing ratio (${minRatio.toFixed(3)}) >= 0.75`,
+                ).toBeGreaterThanOrEqual(0.75);
+              }
+            }
+          }
+          expect(seenEliteIds.size, `T${tide} seed=${seed} all elites spawned`).toBe(expectedElites);
+        }
+      }
+    }, 30_000);
   });
 });

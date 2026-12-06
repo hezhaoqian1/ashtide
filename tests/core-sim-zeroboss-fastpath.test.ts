@@ -374,10 +374,10 @@ describe('Core Sim Zero-Boss Fast-Path (R38-5 / R38-7)', () => {
     }> = [
       { tide: 3, rolling: 'a7e72720', final: '31404f81', expectWarder: false },
       { tide: 8, rolling: '55c4969e', final: '3f57c7bf', expectWarder: true },
-      // T12 re-baselined for Commit E9 (3f569e8: 2x cinder-dart-scorch-wake on T12; bit-identical to 3f569e8 without R72)
-      { tide: 12, rolling: '9eb0041a', final: '3c44df5e', expectWarder: true },
-      { tide: 13, rolling: 'e5e3ce32', final: 'd455e9f7', expectWarder: true },
-      { tide: 19, rolling: '885432c9', final: 'ac71d097', expectWarder: true },
+      // T12/T13/T19 re-baselined for Commit 35P-SurgeDepth (bb600b5: AFFIX_SURGE 1.2x shield minTide=11 & Option C Phase-A slots; bit-identical to bb600b5)
+      { tide: 12, rolling: '1d005686', final: 'c8011e56', expectWarder: true },
+      { tide: 13, rolling: '5c2a605d', final: 'ff56c68d', expectWarder: true },
+      { tide: 19, rolling: '03af30e5', final: 'e829940b', expectWarder: true },
     ];
 
     for (const c of cases) {
