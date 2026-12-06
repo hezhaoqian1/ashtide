@@ -320,9 +320,10 @@ export function validateFrameWorkStats(
 }
 
 /**
- * [R47-C2 / R48-B1 / R48-C1] Validates BOTH `performance.combatFrameWorkMs` and
+ * [R47-C2 / R48-B1 / R48-C1 / R49-6] Validates BOTH `performance.combatFrameWorkMs` and
  * `performance.simActiveCombatFrameWorkMs` via `validateFrameWorkStats`, exact count parity
- * against `combatFrames` and `combatFrames - hitstopFrozenFrames`, and cross-consistency:
+ * against `combatFrames` and `combatFrames - hitstopFrozenFrames`, `hitstopFrozenFrameRatio`
+ * parity (`|diff| <= 0.002`, `0` when `combatFrames === 0`), and cross-consistency:
  * - When `hitstopFrozenFrames === 0`, `simActive` MUST match `combatFrameWorkMs` within `1e-6`.
  * - When `hitstopFrozenFrames > 0` and `simActive.count > 0`, `simActive` is a subset so
  *   `simActive.min >= cfw.min - 1e-6` and `simActive.max <= cfw.max + 1e-6`.
@@ -336,8 +337,14 @@ export function validateSimActiveCombatFrameWorkMs(
   const simActive = r.performance?.simActiveCombatFrameWorkMs;
   const combatFrames = r.gameplay.combatFrames;
   const hitstopFrozen = r.performance?.hitstopFrozenFrames;
+  const hitstopFrozenRatio = r.performance?.hitstopFrozenFrameRatio;
   const validCombatFrames = isValidNonNegativeInt(combatFrames);
   const validHitstopFrozen = isValidNonNegativeInt(hitstopFrozen);
+  const validHitstopFrozenRatio =
+    typeof hitstopFrozenRatio === 'number' &&
+    Number.isFinite(hitstopFrozenRatio) &&
+    hitstopFrozenRatio >= 0 &&
+    hitstopFrozenRatio <= 1;
 
   if (!validCombatFrames) {
     issues.push(
@@ -353,6 +360,27 @@ export function validateSimActiveCombatFrameWorkMs(
     issues.push(
       `${label}: performance.hitstopFrozenFrames=${hitstopFrozen} exceeds gameplay.combatFrames=${combatFrames}`,
     );
+  }
+  if (!validHitstopFrozenRatio) {
+    issues.push(
+      `${label}: performance.hitstopFrozenFrameRatio=${String(hitstopFrozenRatio)} (must be finite number in [0, 1])`,
+    );
+  }
+  if (validCombatFrames && validHitstopFrozenRatio) {
+    if (combatFrames === 0) {
+      if (hitstopFrozenRatio !== 0) {
+        issues.push(
+          `${label}: performance.hitstopFrozenFrameRatio=${hitstopFrozenRatio} must be 0 when combatFrames=0`,
+        );
+      }
+    } else if (validHitstopFrozen && hitstopFrozen <= combatFrames) {
+      const expectedRatio = hitstopFrozen / combatFrames;
+      if (Math.abs(hitstopFrozenRatio - expectedRatio) > 0.002) {
+        issues.push(
+          `${label}: performance.hitstopFrozenFrameRatio=${hitstopFrozenRatio} mismatches hitstopFrozenFrames/combatFrames=${roundMetric(expectedRatio, 4)} (${hitstopFrozen}/${combatFrames})`,
+        );
+      }
+    }
   }
 
   const cfwIssues = validateFrameWorkStats(cfw, `${label}: performance.combatFrameWorkMs`, {
@@ -425,8 +453,10 @@ export function validateSimActiveCombatFrameWorkMs(
 }
 
 /**
- * [R47-C3] Validates `throttleTierFrames` sum parity against `combatFrames` (`|sum - combatFrames| <= 1`)
- * and `redlineFrameRatio` parity against `redlineFrames / combatFrames` (`|diff| <= 0.002`).
+ * [R47-C3 / R49-6] Validates `throttleTierFrames` sum parity against `combatFrames` (`|sum - combatFrames| <= 1`),
+ * `redlineFrameRatio` & `overheatedFrameRatio` parity (`|diff| <= 0.002`, `0` when `combatFrames === 0`),
+ * redline/overheated mutual exclusion (`redlineFrames + overheatedFrames <= combatFrames`),
+ * and zero-overheat consistency (`overheatCount === 0 => overheatedFrames === 0`).
  */
 export function validateThrottleAndRedlineConsistency(
   r: PlaytestRunReport,
@@ -505,6 +535,84 @@ export function validateThrottleAndRedlineConsistency(
         `${label}: redlineFrames=${g.redlineFrames} exceeds combatFrames=${g.combatFrames}`,
       );
     }
+  }
+
+  const validOverheatCount = isValidNonNegativeInt(g.overheatCount);
+  if (!validOverheatCount) {
+    issues.push(
+      `${label}: overheatCount=${String(g.overheatCount)} (must be finite non-negative integer)`,
+    );
+  }
+
+  const validOverheatedFrames = isValidNonNegativeInt(g.overheatedFrames);
+  const validOverheatedRatio =
+    typeof g.overheatedFrameRatio === 'number' &&
+    Number.isFinite(g.overheatedFrameRatio) &&
+    g.overheatedFrameRatio >= 0 &&
+    g.overheatedFrameRatio <= 1;
+
+  if (!validOverheatedFrames) {
+    issues.push(
+      `${label}: overheatedFrames=${String(g.overheatedFrames)} (must be finite non-negative integer)`,
+    );
+  }
+  if (!validOverheatedRatio) {
+    issues.push(
+      `${label}: overheatedFrameRatio=${String(g.overheatedFrameRatio)} (must be finite number in [0, 1])`,
+    );
+  }
+
+  if (validCombatFrames && validOverheatedFrames) {
+    if (g.combatFrames === 0) {
+      if (g.overheatedFrames !== 0) {
+        issues.push(
+          `${label}: overheatedFrames=${g.overheatedFrames} must be 0 when combatFrames=0`,
+        );
+      }
+    } else if (g.overheatedFrames > g.combatFrames) {
+      issues.push(
+        `${label}: overheatedFrames=${g.overheatedFrames} exceeds combatFrames=${g.combatFrames}`,
+      );
+    }
+  }
+
+  if (validCombatFrames && validOverheatedRatio) {
+    if (g.combatFrames === 0) {
+      if (g.overheatedFrameRatio !== 0) {
+        issues.push(
+          `${label}: overheatedFrameRatio=${g.overheatedFrameRatio} must be 0 when combatFrames=0`,
+        );
+      }
+    } else if (validOverheatedFrames && g.overheatedFrames <= g.combatFrames) {
+      const expectedRatio = g.overheatedFrames / g.combatFrames;
+      if (Math.abs(g.overheatedFrameRatio - expectedRatio) > 0.002) {
+        issues.push(
+          `${label}: overheatedFrameRatio=${g.overheatedFrameRatio} mismatches overheatedFrames/combatFrames=${roundMetric(expectedRatio, 4)} (${g.overheatedFrames}/${g.combatFrames})`,
+        );
+      }
+    }
+  }
+
+  if (
+    validCombatFrames &&
+    validRedlineFrames &&
+    validOverheatedFrames &&
+    g.redlineFrames + g.overheatedFrames > g.combatFrames
+  ) {
+    issues.push(
+      `${label}: redlineFrames(${g.redlineFrames}) + overheatedFrames(${g.overheatedFrames}) = ${g.redlineFrames + g.overheatedFrames} exceeds combatFrames=${g.combatFrames} (mutually exclusive)`,
+    );
+  }
+
+  if (
+    validOverheatCount &&
+    validOverheatedFrames &&
+    g.overheatCount === 0 &&
+    g.overheatedFrames !== 0
+  ) {
+    issues.push(
+      `${label}: overheatedFrames=${g.overheatedFrames} must be 0 when overheatCount=0`,
+    );
   }
 
   return issues;
@@ -768,7 +876,35 @@ export function validateRunProvenance(
     );
   }
 
-  issues.push(...validateSimActiveCombatFrameWorkMs(r, label));
+  if (!Array.isArray(r.gameplay.unrecognizedAshlingKinds)) {
+    issues.push(
+      `${label}: gameplay.unrecognizedAshlingKinds must be an array (got ${String(r.gameplay.unrecognizedAshlingKinds)})`,
+    );
+  } else if (r.gameplay.unrecognizedAshlingKinds.length > 0) {
+    issues.push(
+      `${label}: gameplay.unrecognizedAshlingKinds=[${r.gameplay.unrecognizedAshlingKinds.join(', ')}] (bot harness does not recognize all live ashling kinds)`,
+    );
+  }
+  if (!Array.isArray(r.gameplay.unrecognizedOfferedCardIds)) {
+    issues.push(
+      `${label}: gameplay.unrecognizedOfferedCardIds must be an array (got ${String(r.gameplay.unrecognizedOfferedCardIds)})`,
+    );
+  } else if (r.gameplay.unrecognizedOfferedCardIds.length > 0) {
+    issues.push(
+      `${label}: gameplay.unrecognizedOfferedCardIds=[${r.gameplay.unrecognizedOfferedCardIds.join(', ')}] (bot harness does not recognize all live upgrade/tuning cards)`,
+    );
+  }
+
+  const pushUniqueIssues = (extra: readonly string[]): void => {
+    for (let i = 0; i < extra.length; i += 1) {
+      const msg = extra[i]!;
+      if (!issues.includes(msg)) {
+        issues.push(msg);
+      }
+    }
+  };
+  pushUniqueIssues(validateSimActiveCombatFrameWorkMs(r, label));
+  pushUniqueIssues(validateThrottleAndRedlineConsistency(r, label));
 
   return issues;
 }
@@ -790,7 +926,6 @@ export function evaluateComparableMultiRunSpread(
   for (let i = 0; i < reports.length; i += 1) {
     const r = reports[i]!;
     issues.push(...validateRunProvenance(r, `run[${i}]`));
-    issues.push(...validateThrottleAndRedlineConsistency(r, `run[${i}]`));
 
     const cfw = r.performance.combatFrameWorkMs;
     if (isValidNonNegativeInt(r.gameplay.combatFrames) && r.gameplay.combatFrames === 0) {
@@ -1654,11 +1789,6 @@ export function evaluatePolicyPairGate(
       `tacticalReport.policy=${t.policy}/${tacticalReport.policy}/${tacticalReport.environment.policy}`,
     );
   }
-  if (!isValidNonNegativeInt(d.overheatCount) || !isValidNonNegativeInt(t.overheatCount)) {
-    provenanceIssues.push(
-      `overheatCount=(${String(d.overheatCount)}, ${String(t.overheatCount)})`,
-    );
-  }
   const tHasValidTierFrames =
     Array.isArray(t.throttleTierFrames) &&
     t.throttleTierFrames.length === 4 &&
@@ -1685,8 +1815,6 @@ export function evaluatePolicyPairGate(
   if (!isValidNonNegativeInt(t.combatFrames) || t.combatFrames <= 0) {
     provenanceIssues.push(`tactical.combatFrames=${String(t.combatFrames)} (must be integer > 0)`);
   }
-  provenanceIssues.push(...validateThrottleAndRedlineConsistency(dumbReport, 'dumbReport'));
-  provenanceIssues.push(...validateThrottleAndRedlineConsistency(tacticalReport, 'tacticalReport'));
   if (!isValidNonNegativeInt(d.finalTide) || d.finalTide < 1 || !isValidNonNegativeInt(t.finalTide) || t.finalTide < 1) {
     provenanceIssues.push(`finalTide=(${String(d.finalTide)}, ${String(t.finalTide)}) (must be integers >= 1)`);
   }
@@ -1931,11 +2059,20 @@ export function evaluatePolicyPairGate(
     });
   }
 
-  if (t.overheatCount !== 0) {
+  const tacticalOverheatedFramesTriggered =
+    !isValidNonNegativeInt(t.overheatedFrames) || t.overheatedFrames > 0;
+  if (
+    !isValidNonNegativeInt(t.overheatCount) ||
+    t.overheatCount > 0 ||
+    tacticalOverheatedFramesTriggered
+  ) {
+    const overheatFramesNote = tacticalOverheatedFramesTriggered
+      ? ` (${String(t.overheatedFrames)} overheated frames)`
+      : '';
     alarms.push({
       code: 'bot_tactical_overheated',
       notify: '@tide-qa',
-      message: `[BOT GATE ALARM] ${t.turretId} (seed=${String(t.seed ?? t.requestedSeed)}) tactical suffered ${String(t.overheatCount)} overheat(s) — check throttle ceiling / downshift holdFire logic!`,
+      message: `[BOT GATE ALARM] ${t.turretId} (seed=${String(t.seed ?? t.requestedSeed)}) tactical suffered ${String(t.overheatCount)} overheat(s)${overheatFramesNote} — check throttle ceiling / downshift holdFire logic!`,
     });
   }
 

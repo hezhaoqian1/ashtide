@@ -17,15 +17,24 @@ import {
   type BrowserHarnessConfig,
 } from '../../tools/playtest/browser-harness.ts';
 import {
+  ALL_META_CARD_IDS as barrelAllMetaCardIds,
+  LIVE_CARD_POOL_COUNTS as barrelLiveCardPoolCounts,
   computeCombatEffectiveFps as barrelComputeCombatEffectiveFps,
+  computeHitstopFrozenFrameRatio as barrelComputeHitstopFrozenFrameRatio,
   evaluateComparableMultiRunSpread as barrelEvaluateComparableMultiRunSpread,
   evaluateMultiRunSpread as barrelEvaluateMultiRunSpread,
   formatComparableMultiRunSpreadSummary,
   formatMultiRunSpreadSummary,
   formatPolicyPairSummary,
   formatRunSummary,
+  isValidTimerResolutionMs as barrelIsValidTimerResolutionMs,
+  measureTimerResolutionMs as barrelMeasureTimerResolutionMs,
   parseCliArgs,
+  validateFrameWorkStats as barrelValidateFrameWorkStats,
+  validateRunProvenance as barrelValidateRunProvenance,
   validateRunReport,
+  validateSimActiveCombatFrameWorkMs as barrelValidateSimActiveCombatFrameWorkMs,
+  validateThrottleAndRedlineConsistency as barrelValidateThrottleAndRedlineConsistency,
   type ComparableMultiRunSpreadResult,
   type MultiRunSpreadEvaluation,
 } from '../../tools/playtest/index.ts';
@@ -39,6 +48,7 @@ import {
   finalizeEndHeapBeforeGetResult,
   getProjectRoot,
   handleScreenshotBridgeEvent,
+  readGitMetadata,
   resolveLiveSimTurretId,
   resolveLiveStressTargetCount,
 } from '../../tools/playtest/runner.ts';
@@ -421,6 +431,10 @@ function makeSampleRunReport(overrides?: {
     mode === 'stress' ? 0 : Math.round(effectiveCombatFrames * (20000 / 28000));
   const defaultRedlineRatio =
     effectiveCombatFrames > 0 ? roundMetric(defaultRedlineFrames / effectiveCombatFrames, 4) : 0;
+  const defaultHitstopFrozenRatio =
+    effectiveCombatFrames > 0 && Number.isFinite(effectiveHitstopFrozen) && effectiveHitstopFrozen >= 0
+      ? roundMetric(Math.min(effectiveCombatFrames, effectiveHitstopFrozen) / effectiveCombatFrames, 4)
+      : 0;
   const defaultViewport: PlaytestRunReport['environment']['viewport'] = {
     width: 1280,
     height: 720,
@@ -542,7 +556,7 @@ function makeSampleRunReport(overrides?: {
       warmupFrames: 0,
       measuredFrames: 32000,
       hitstopFrozenFrames: 0,
-      hitstopFrozenFrameRatio: 0,
+      hitstopFrozenFrameRatio: defaultHitstopFrozenRatio,
       effectiveFps: 2666.67,
       combatEffectiveFps: 2711.86,
       rafDtMs: zeroStats,
@@ -5474,6 +5488,468 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(validateRunProvenance(real10Tact, 'Real10Frames')).toEqual([]);
       expect(evaluateComparableMultiRunSpread([real10Tact, real10TactPeer]).comparable).toBe(true);
       expect(evaluatePolicyPairGate(real10Dumb, real10Tact).passed).toBe(true);
+    });
+  });
+
+  describe('[R49-B] Overheated/Hitstop Invariants, tsconfig+quotepath Provenance & Unrecognized Entity Gates (R49-6..R49-8)', () => {
+    it('[R49-6] enforces overheatedFrames, overheatedFrameRatio, redline+overheated mutual exclusion, overheatCount===0=>overheatedFrames===0, and hitstopFrozenFrameRatio across all 4 gates', () => {
+      const cfw1000 = { count: 1000, min: 0.4, avg: 0.8, p50: 0.78, p95: 1.3, p99: 1.8, max: 2.4 };
+      const cfw1000Peer = { count: 1000, min: 0.4, avg: 0.81, p50: 0.79, p95: 1.3, p99: 1.8, max: 2.4 };
+
+      const validDumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 10,
+          finalHp: 0,
+          maxHp: 120,
+          kills: 800,
+          overheatCount: 3,
+          combatFrames: 1000,
+          redlineFrames: 180,
+          redlineFrameRatio: 0.18,
+          overheatedFrames: 220,
+          overheatedFrameRatio: 0.22,
+          throttleTierFrames: [0, 1000, 0, 0],
+        },
+        performance: {
+          hitstopFrozenFrames: 50,
+          hitstopFrozenFrameRatio: 0.05,
+          combatFrameWorkMs: cfw1000,
+          simActiveCombatFrameWorkMs: { count: 950, min: 0.4, avg: 0.82, p50: 0.8, p95: 1.3, p99: 1.8, max: 2.4 },
+        },
+      });
+      const validTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 96,
+          maxHp: 120,
+          kills: 2400,
+          overheatCount: 0,
+          combatFrames: 1000,
+          redlineFrames: 750,
+          redlineFrameRatio: 0.75,
+          overheatedFrames: 0,
+          overheatedFrameRatio: 0,
+          throttleTierFrames: [200, 600, 150, 50],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          combatFrameWorkMs: cfw1000,
+          simActiveCombatFrameWorkMs: cfw1000,
+        },
+      });
+      const validTactPeer = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: validTact.gameplay,
+        performance: {
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          combatFrameWorkMs: cfw1000Peer,
+          simActiveCombatFrameWorkMs: cfw1000Peer,
+        },
+      });
+
+      // Control: valid dumb (with real overheatCount=3 & redline+overheated=400<=1000 & hitstop=50/1000=0.05) and valid tactical pass all 4 gates
+      expect(validateRunReport('ValidDumbR49', validDumb).ok).toBe(true);
+      expect(validateRunProvenance(validDumb, 'ValidDumbR49')).toEqual([]);
+      expect(validateRunReport('ValidTactR49', validTact).ok).toBe(true);
+      expect(validateRunProvenance(validTact, 'ValidTactR49')).toEqual([]);
+      expect(evaluateComparableMultiRunSpread([validTact, validTactPeer]).comparable).toBe(true);
+      expect(evaluatePolicyPairGate(validDumb, validTact).passed).toBe(true);
+
+      // Helper verifying ALL 4 gates reject a tampered tactical report (and provenance has zero duplicate messages)
+      const assertAllFourGatesReject = (
+        caseLabel: string,
+        tamperedTact: PlaytestRunReport,
+        expectedSubstrings: readonly string[],
+        expectBotOverheatedAlarm = false,
+      ): void => {
+        const tamperedPeer = makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: tamperedTact.gameplay,
+          performance: {
+            ...tamperedTact.performance,
+            combatFrameWorkMs: cfw1000Peer,
+            simActiveCombatFrameWorkMs:
+              tamperedTact.performance.hitstopFrozenFrames === 0
+                ? cfw1000Peer
+                : { ...cfw1000Peer, count: Math.max(0, 1000 - tamperedTact.performance.hitstopFrozenFrames) },
+          },
+        });
+
+        const reportRes = validateRunReport(caseLabel, tamperedTact);
+        expect(reportRes.ok, `[${caseLabel}] validateRunReport must reject`).toBe(false);
+        const provIssues = validateRunProvenance(tamperedTact, caseLabel);
+        expect(provIssues.length, `[${caseLabel}] validateRunProvenance must reject`).toBeGreaterThan(0);
+        expect(new Set(provIssues).size, `[${caseLabel}] validateRunProvenance must have zero duplicate issues`).toBe(
+          provIssues.length,
+        );
+        const spreadRes = evaluateComparableMultiRunSpread([tamperedTact, tamperedPeer]);
+        expect(spreadRes.comparable, `[${caseLabel}] evaluateComparableMultiRunSpread must reject`).toBe(false);
+        const pairRes = evaluatePolicyPairGate(validDumb, tamperedTact);
+        expect(pairRes.passed, `[${caseLabel}] evaluatePolicyPairGate must reject`).toBe(false);
+        expect(
+          pairRes.alarms.map((a) => a.code),
+          `[${caseLabel}] pair gate must emit pair_provenance_mismatch`,
+        ).toContain('pair_provenance_mismatch');
+
+        if (expectBotOverheatedAlarm) {
+          expect(
+            pairRes.alarms.map((a) => a.code),
+            `[${caseLabel}] pair gate must ALSO emit bot_tactical_overheated when overheatedFrames > 0`,
+          ).toContain('bot_tactical_overheated');
+        }
+
+        for (const sub of expectedSubstrings) {
+          expect(
+            reportRes.errors.some((e) => e.includes(sub)),
+            `[${caseLabel}] validateRunReport errors must mention "${sub}" (got: ${reportRes.errors.join(' | ')})`,
+          ).toBe(true);
+          expect(
+            provIssues.some((e) => e.includes(sub)),
+            `[${caseLabel}] validateRunProvenance issues must mention "${sub}" (got: ${provIssues.join(' | ')})`,
+          ).toBe(true);
+          expect(
+            spreadRes.issues.some((e) => e.includes(sub)),
+            `[${caseLabel}] evaluateComparableMultiRunSpread issues must mention "${sub}" (got: ${spreadRes.issues.join(' | ')})`,
+          ).toBe(true);
+          expect(
+            pairRes.alarms.some((a) => a.message.includes(sub)),
+            `[${caseLabel}] evaluatePolicyPairGate alarms must mention "${sub}" (got: ${pairRes.alarms.map((a) => a.message).join(' | ')})`,
+          ).toBe(true);
+        }
+      };
+
+      // Case 1: Tampered overheatedFrames=5000, overheatedFrameRatio=0.99, overheatCount=0
+      assertAllFourGatesReject(
+        'OverheatedOverflow',
+        makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: {
+            ...validTact.gameplay,
+            overheatCount: 0,
+            overheatedFrames: 5000,
+            overheatedFrameRatio: 0.99,
+          },
+          performance: validTact.performance,
+        }),
+        ['overheatedFrames'],
+        true,
+      );
+
+      // Case 2: Mutual exclusion violation: redlineFrames=750 + overheatedFrames=400 = 1150 > combatFrames=1000 (even with overheatCount=2 and matching ratio=0.4)
+      assertAllFourGatesReject(
+        'RedlinePlusOverheatedExceedsCombat',
+        makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: {
+            ...validTact.gameplay,
+            overheatCount: 2,
+            redlineFrames: 750,
+            redlineFrameRatio: 0.75,
+            overheatedFrames: 400,
+            overheatedFrameRatio: 0.4,
+          },
+          performance: validTact.performance,
+        }),
+        ['redlineFrames', 'overheatedFrames'],
+        true,
+      );
+
+      // Case 3: Zero-overheat consistency violation: overheatCount=0 && overheatedFrames=400 (even when redline+overheated <= combatFrames and ratio=0.4 matches!)
+      assertAllFourGatesReject(
+        'ZeroOverheatCountWithOverheatedFrames',
+        makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: {
+            ...validTact.gameplay,
+            overheatCount: 0,
+            redlineFrames: 500,
+            redlineFrameRatio: 0.5,
+            overheatedFrames: 400,
+            overheatedFrameRatio: 0.4,
+          },
+          performance: validTact.performance,
+        }),
+        ['overheatCount', 'overheatedFrames'],
+        true,
+      );
+
+      // Case 4: overheatedFrameRatio tampering (overheatedFrames=200, overheatCount=2, redline=500, but ratio=0.85 != 0.2)
+      assertAllFourGatesReject(
+        'OverheatedRatioMismatch',
+        makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: {
+            ...validTact.gameplay,
+            overheatCount: 2,
+            redlineFrames: 500,
+            redlineFrameRatio: 0.5,
+            overheatedFrames: 200,
+            overheatedFrameRatio: 0.85,
+          },
+          performance: validTact.performance,
+        }),
+        ['overheatedFrameRatio'],
+        true,
+      );
+
+      // Case 5: hitstopFrozenFrames=0 && hitstopFrozenFrameRatio=0.85 tampering
+      assertAllFourGatesReject(
+        'HitstopRatioTampered',
+        makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: validTact.gameplay,
+          performance: {
+            ...validTact.performance,
+            hitstopFrozenFrames: 0,
+            hitstopFrozenFrameRatio: 0.85,
+          },
+        }),
+        ['hitstopFrozenFrameRatio'],
+      );
+
+      // Case 6: Standalone validateRunProvenance must ALSO catch throttleTierFrames & redlineFrameRatio tampering directly (no caller-only gap)
+      const standaloneBadThrottle = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          ...validTact.gameplay,
+          throttleTierFrames: [100, 100, 0, 0],
+          redlineFrameRatio: 0.12,
+        },
+        performance: validTact.performance,
+      });
+      const standaloneIssues = validateRunProvenance(standaloneBadThrottle, 'StandaloneThrottle');
+      expect(standaloneIssues.some((e) => e.includes('throttleTierFrames'))).toBe(true);
+      expect(standaloneIssues.some((e) => e.includes('redlineFrameRatio'))).toBe(true);
+
+      // Case 7: combatFrames===0 requires overheatedFrameRatio===0 and hitstopFrozenFrameRatio===0
+      const zeroCombatBadRatios = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          ...validTact.gameplay,
+          combatFrames: 0,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          overheatedFrames: 0,
+          overheatedFrameRatio: 0.05,
+          throttleTierFrames: [0, 0, 0, 0],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0.07,
+          combatFrameWorkMs: { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 },
+          simActiveCombatFrameWorkMs: { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 },
+        },
+      });
+      const zeroCombatReport = validateRunReport('ZeroCombatBadRatios', zeroCombatBadRatios);
+      expect(zeroCombatReport.ok).toBe(false);
+      expect(zeroCombatReport.errors.some((e) => e.includes('overheatedFrameRatio'))).toBe(true);
+      expect(zeroCombatReport.errors.some((e) => e.includes('hitstopFrozenFrameRatio'))).toBe(true);
+    });
+
+    it('[R49-7] readGitMetadata tracks tsconfig.json in gameDirty/gameTreeHash and excludes non-ASCII tools/playtest/screens PNGs under core.quotepath=true', () => {
+      const repoDir = mkdtempSync(join(tmpdir(), 'ashtide-r49-gitmeta-'));
+      const cleanGitEnv: NodeJS.ProcessEnv = { ...process.env };
+      delete cleanGitEnv['GIT_DIR'];
+      delete cleanGitEnv['GIT_WORK_TREE'];
+      delete cleanGitEnv['GIT_INDEX_FILE'];
+      delete cleanGitEnv['GIT_COMMON_DIR'];
+      const runGit = (args: readonly string[]): void => {
+        const res = spawnSync('git', args, {
+          cwd: repoDir,
+          env: cleanGitEnv,
+          encoding: 'utf8',
+          stdio: 'pipe',
+          timeout: 15_000,
+          windowsHide: true,
+        });
+        expect(res.error, `git ${args.join(' ')} error: ${res.error?.message}`).toBeUndefined();
+        expect(res.status, `git ${args.join(' ')} failed: ${res.stderr}`).toBe(0);
+      };
+
+      try {
+        runGit(['init']);
+        runGit(['config', 'user.email', 'qa@ashtide.local']);
+        runGit(['config', 'user.name', 'QA Test']);
+        // Explicitly enforce default git core.quotepath=true to reproduce octal-escaped non-ASCII quoting
+        runGit(['config', 'core.quotepath', 'true']);
+        mkdirSync(join(repoDir, 'src'), { recursive: true });
+        mkdirSync(join(repoDir, 'tools', 'playtest', 'screens'), { recursive: true });
+        writeFileSync(join(repoDir, 'src', 'main.ts'), 'export const v = 1;\n', 'utf8');
+        writeFileSync(join(repoDir, 'index.html'), '<html></html>\n', 'utf8');
+        writeFileSync(join(repoDir, 'package.json'), '{"name":"ashtide"}\n', 'utf8');
+        writeFileSync(join(repoDir, 'vite.config.ts'), 'export default {};\n', 'utf8');
+        writeFileSync(join(repoDir, 'tsconfig.json'), '{"compilerOptions":{"strict":true}}\n', 'utf8');
+        writeFileSync(join(repoDir, 'tools', 'playtest', 'runner.ts'), 'export const q = 1;\n', 'utf8');
+        runGit(['add', '.']);
+        runGit(['-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-m', 'init']);
+
+        const baseline = readGitMetadata(repoDir);
+        expect(baseline.gameDirty).toBe(false);
+        expect(baseline.qaHarnessDirty).toBe(false);
+        expect(baseline.gitDirty).toBe(false);
+        expect(baseline.gameTreeHash).not.toBeNull();
+        expect(baseline.qaHarnessTreeHash).not.toBeNull();
+
+        // (a) Modifying tsconfig.json MUST flip gameDirty=true & gitDirty=true (qaHarnessDirty stays false),
+        //     and committing tsconfig.json MUST change gameTreeHash while resetting gameDirty=false!
+        writeFileSync(
+          join(repoDir, 'tsconfig.json'),
+          '{"compilerOptions":{"strict":true,"target":"ES2023"}}\n',
+          'utf8',
+        );
+        const tsconfigDirty = readGitMetadata(repoDir);
+        expect(tsconfigDirty.gameDirty, 'dirty tsconfig.json must set gameDirty=true').toBe(true);
+        expect(tsconfigDirty.qaHarnessDirty, 'dirty tsconfig.json must keep qaHarnessDirty=false').toBe(false);
+        expect(tsconfigDirty.gitDirty).toBe(true);
+
+        runGit(['add', 'tsconfig.json']);
+        runGit(['-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-m', 'update tsconfig']);
+        const tsconfigCommitted = readGitMetadata(repoDir);
+        expect(tsconfigCommitted.gameDirty).toBe(false);
+        expect(tsconfigCommitted.qaHarnessDirty).toBe(false);
+        expect(tsconfigCommitted.gameTreeHash, 'committing tsconfig.json must mutate gameTreeHash').not.toBe(
+          baseline.gameTreeHash,
+        );
+        expect(tsconfigCommitted.qaHarnessTreeHash).toBe(baseline.qaHarnessTreeHash);
+
+        // (b) Adding/modifying/committing non-ASCII PNG tools/playtest/screens/第20潮.png under core.quotepath=true
+        //     MUST keep qaHarnessDirty=false AND qaHarnessTreeHash bit-identical!
+        const nonAsciiPngPath = join(repoDir, 'tools', 'playtest', 'screens', '第20潮.png');
+        writeFileSync(nonAsciiPngPath, 'png-non-ascii-v1', 'utf8');
+        const untrackedNonAscii = readGitMetadata(repoDir);
+        expect(
+          untrackedNonAscii.qaHarnessDirty,
+          'untracked tools/playtest/screens/第20潮.png must keep qaHarnessDirty=false',
+        ).toBe(false);
+        expect(untrackedNonAscii.gameDirty).toBe(false);
+
+        runGit(['add', 'tools/playtest/screens/第20潮.png']);
+        runGit(['-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-m', 'add non-ascii screen']);
+        const committedNonAscii = readGitMetadata(repoDir);
+        expect(committedNonAscii.qaHarnessDirty).toBe(false);
+        expect(
+          committedNonAscii.qaHarnessTreeHash,
+          'committing tools/playtest/screens/第20潮.png under core.quotepath=true must NOT mutate qaHarnessTreeHash',
+        ).toBe(baseline.qaHarnessTreeHash);
+
+        writeFileSync(nonAsciiPngPath, 'png-non-ascii-v2-modified', 'utf8');
+        const modifiedNonAscii = readGitMetadata(repoDir);
+        expect(
+          modifiedNonAscii.qaHarnessDirty,
+          'modifying tracked tools/playtest/screens/第20潮.png must keep qaHarnessDirty=false',
+        ).toBe(false);
+      } finally {
+        rmSync(repoDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+      }
+    }, 15_000);
+
+    it('[R49-8] fails validateRunReport & evaluatePolicyPairGate on unrecognizedOfferedCardIds / unrecognizedAshlingKinds and completes tools/playtest/index.ts barrel exports', () => {
+      const validDumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 10,
+          finalHp: 0,
+          maxHp: 120,
+          kills: 800,
+          overheatCount: 4,
+          combatFrames: 1000,
+          redlineFrames: 150,
+          redlineFrameRatio: 0.15,
+          throttleTierFrames: [0, 1000, 0, 0],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          combatFrameWorkMs: { count: 1000, min: 0.4, avg: 0.8, p50: 0.78, p95: 1.3, p99: 1.8, max: 2.4 },
+          simActiveCombatFrameWorkMs: { count: 1000, min: 0.4, avg: 0.8, p50: 0.78, p95: 1.3, p99: 1.8, max: 2.4 },
+        },
+      });
+      const validTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 96,
+          maxHp: 120,
+          kills: 2400,
+          overheatCount: 0,
+          combatFrames: 1000,
+          redlineFrames: 750,
+          redlineFrameRatio: 0.75,
+          throttleTierFrames: [200, 600, 150, 50],
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          combatFrameWorkMs: { count: 1000, min: 0.4, avg: 0.8, p50: 0.78, p95: 1.3, p99: 1.8, max: 2.4 },
+          simActiveCombatFrameWorkMs: { count: 1000, min: 0.4, avg: 0.8, p50: 0.78, p95: 1.3, p99: 1.8, max: 2.4 },
+        },
+      });
+
+      // 1a. Non-empty unrecognizedOfferedCardIds FAILS validateRunReport (passes only with allowUnrecognizedEntities: true) & FAILS evaluatePolicyPairGate
+      const unrecCardTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          ...validTact.gameplay,
+          unrecognizedOfferedCardIds: ['exp-future-card-alpha'],
+        },
+        performance: validTact.performance,
+      });
+      const cardReportDenied = validateRunReport('UnrecCardDenied', unrecCardTact);
+      expect(cardReportDenied.ok).toBe(false);
+      expect(cardReportDenied.errors.some((e) => e.includes('exp-future-card-alpha'))).toBe(true);
+      const cardReportAllowed = validateRunReport('UnrecCardAllowed', unrecCardTact, {
+        allowUnrecognizedEntities: true,
+      });
+      expect(cardReportAllowed.ok).toBe(true);
+      const cardProvIssues = validateRunProvenance(unrecCardTact, 'UnrecCardProv');
+      expect(cardProvIssues.some((e) => e.includes('exp-future-card-alpha'))).toBe(true);
+      const cardPairGate = evaluatePolicyPairGate(validDumb, unrecCardTact);
+      expect(cardPairGate.passed).toBe(false);
+      expect(cardPairGate.alarms.some((a) => a.message.includes('exp-future-card-alpha'))).toBe(true);
+
+      // 1b. Non-empty unrecognizedAshlingKinds FAILS validateRunReport (passes only with allowUnrecognizedEntities: true),
+      //     validateRunProvenance, evaluateComparableMultiRunSpread, & evaluatePolicyPairGate
+      const unrecAshlingDumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          ...validDumb.gameplay,
+          unrecognizedAshlingKinds: ['exp-future-ashling-beta'],
+        },
+        performance: validDumb.performance,
+      });
+      const ashReportDenied = validateRunReport('UnrecAshlingDenied', unrecAshlingDumb);
+      expect(ashReportDenied.ok).toBe(false);
+      expect(ashReportDenied.errors.some((e) => e.includes('exp-future-ashling-beta'))).toBe(true);
+      const ashReportAllowed = validateRunReport('UnrecAshlingAllowed', unrecAshlingDumb, {
+        allowUnrecognizedEntities: true,
+      });
+      expect(ashReportAllowed.ok).toBe(true);
+      const ashPairGate = evaluatePolicyPairGate(unrecAshlingDumb, validTact);
+      expect(ashPairGate.passed).toBe(false);
+      expect(ashPairGate.alarms.some((a) => a.message.includes('exp-future-ashling-beta'))).toBe(true);
+      const ashSpreadGate = evaluateComparableMultiRunSpread([unrecAshlingDumb, unrecAshlingDumb]);
+      expect(ashSpreadGate.comparable).toBe(false);
+      expect(ashSpreadGate.issues.some((e) => e.includes('exp-future-ashling-beta'))).toBe(true);
+
+      // 2. Barrel export smoke test on tools/playtest/index.ts (compile-time named imports + runtime checks)
+      expect(barrelLiveCardPoolCounts.fullPoolSize).toBe(ALL_IMPLEMENTED_UPGRADE_CARDS.length);
+      expect(barrelAllMetaCardIds.length).toBeGreaterThanOrEqual(barrelLiveCardPoolCounts.gatedCardCount);
+      expect(barrelAllMetaCardIds.length).toBeGreaterThan(0);
+      expect(typeof barrelMeasureTimerResolutionMs).toBe('function');
+      expect(barrelIsValidTimerResolutionMs(true, 0.005)).toBe(true);
+      expect(barrelValidateFrameWorkStats(validTact.performance.combatFrameWorkMs, 'barrel')).toEqual([]);
+      expect(barrelValidateSimActiveCombatFrameWorkMs(validTact, 'barrel')).toEqual([]);
+      expect(barrelValidateThrottleAndRedlineConsistency(validTact, 'barrel')).toEqual([]);
+      expect(barrelValidateRunProvenance(validTact, 'barrel')).toEqual([]);
+      expect(barrelComputeHitstopFrozenFrameRatio(50, 1000)).toBe(0.05);
     });
   });
 });
