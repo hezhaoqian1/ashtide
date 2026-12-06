@@ -1,5 +1,10 @@
 import { UPGRADE_CARDS } from '../../src/data/cards.ts';
-import { ALL_UPGRADE_CARDS, EXPANSION_CARD_BY_ID } from '../../src/data/cardsExpansion.ts';
+import {
+  ALL_UPGRADE_CARDS,
+  BATCH3A_CARD_BY_ID,
+  BATCH3A_EXPANSION_CARDS,
+  EXPANSION_CARD_BY_ID,
+} from '../../src/data/cardsExpansion.ts';
 import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
 import type { TurretId } from '../../src/data/types.ts';
 import { ROAD_TO_WORLD_SCALE } from '../../src/sim/constants.ts';
@@ -55,6 +60,10 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const aegis = EXPANSION_CARD_BY_ID['survival-aegis-discharge']?.ruleHook.effects.find(
     (e) => e.kind === 'aegis_shield_discharge',
   );
+  const cryo = BATCH3A_CARD_BY_ID['chassis-cryo-inversion-core']?.ruleHook.effects.find(
+    (e) => e.kind === 'cryo_inversion_redline',
+  );
+  const fullCardCatalog = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS];
   return {
     adrenalineFireRatePer10PctMissing:
       adr?.kind === 'missing_hp_overdrive' ? adr.fireRatePer10PctMissing : 0.13,
@@ -104,8 +113,19 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       coldBore?.kind === 'cold_bore_burst' ? coldBore.passiveCoolMultiplier : 0.9,
     aegisShieldCost:
       aegis?.kind === 'aegis_shield_discharge' ? aegis.shieldCostPerTrigger : 4,
-    cardConflicts: buildCardConflictMap(ALL_UPGRADE_CARDS),
-    cardExcludedTurrets: buildCardExcludedTurretsMap(ALL_UPGRADE_CARDS),
+    cryoLowRedlineMinRatio:
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.lowRedlineMinRatio : 0.1,
+    cryoLowRedlineMaxRatio:
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.lowRedlineMaxRatio : 0.3,
+    cryoHotPenaltyStartRatio:
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.hotFireRatePenaltyStartRatio : 0.35,
+    cryoHotPenaltyPer10Pct:
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.hotFireRatePenaltyPer10Pct : 0.09,
+    cryoHotFireRateFloor: 0.46,
+    cryoPassiveCoolMult:
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.passiveCoolMultiplier : 0.9,
+    cardConflicts: buildCardConflictMap(fullCardCatalog),
+    cardExcludedTurrets: buildCardExcludedTurretsMap(fullCardCatalog),
   };
 }
 
@@ -835,6 +855,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       cfg.turretId,
       Array.isArray(t.ashers) ? t.ashers : [],
       appliedCardIds,
+      Boolean(t.turret && t.turret.inRedlineZone && !t.turret.overheated),
     );
 
     const throttleDecision = botPolicy.decideThrottleAction(

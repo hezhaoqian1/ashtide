@@ -19,6 +19,8 @@ import {
   evaluatePolicyPairGate,
   formatInvalidEntityIdListReason,
   isValidTimerResolutionMs,
+  validateCoreSingleRunProvenance,
+  validateOutcomeHpBounds,
   validateSimActiveCombatFrameWorkMs,
   validateThrottleAndRedlineConsistency,
   type ComparableMultiRunSpreadResult,
@@ -418,6 +420,9 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
 /**
  * Validates hard QA invariants on a completed run report:
  * - Meta save loaded with status `"ok"` and confirmed requested turret (in normal mode)
+ * - Valid mode/noHitstop/outcome/stressTargetCount, `noHitstop => hitstopFrozenFrames === 0`,
+ *   terminal `combatFrames > 0`, and `screenshotsEnabled === false` leak guards
+ * - Valid outcome HP bounds (`maxHp > 0`, `0 <= finalHp <= maxHp`, victory `> 0`, defeat `=== 0`)
  * - Reported telemetry seed strictly equals requested seed (never null / silent fallback)
  * - Normal-mode outcome is not `"timeout"` unless `allowTimeout: true`
  * - Zero unrecognized ashling kinds / offered card IDs unless `allowUnrecognizedEntities: true`
@@ -447,16 +452,26 @@ export function validateRunReport(
       `[${label}] Selected turret mismatch: requested "${g.turretId}", confirmed "${String(g.selectedTurretConfirmed)}"`,
     );
   }
-  const expectedSimTurretId = report.mode === 'stress' ? 'autocannon' : g.turretId;
-  if (g.simTurretId !== expectedSimTurretId) {
-    errors.push(
-      `[${label}] Sim turret mismatch: expected "${expectedSimTurretId}" for mode="${report.mode}", reported "${String(g.simTurretId)}"`,
-    );
+  if (report.mode === 'normal' || report.mode === 'stress') {
+    const expectedSimTurretId = report.mode === 'stress' ? 'autocannon' : g.turretId;
+    if (g.simTurretId !== expectedSimTurretId) {
+      errors.push(
+        `[${label}] Sim turret mismatch: expected "${expectedSimTurretId}" for mode="${report.mode}", reported "${String(g.simTurretId)}"`,
+      );
+    }
   }
-  if (report.mode === 'stress' && g.stressTargetCount !== 200) {
-    errors.push(
-      `[${label}] Stress target count mismatch: expected 200 for mode="stress", reported ${String(g.stressTargetCount)}`,
-    );
+  const coreProvenanceIssues = validateCoreSingleRunProvenance(report, label, {
+    allowNormalTimeout: options?.allowTimeout === true,
+    verboseTimeoutMessage: true,
+  });
+  for (let i = 0; i < coreProvenanceIssues.length; i += 1) {
+    pushUniqueError(`[${label}] ${coreProvenanceIssues[i]!}`);
+  }
+  const hpBoundIssues = validateOutcomeHpBounds(report, label, {
+    enforceDefeatZeroHp: true,
+  });
+  for (let i = 0; i < hpBoundIssues.length; i += 1) {
+    pushUniqueError(`[${label}] ${hpBoundIssues[i]!}`);
   }
   const simActiveIssues = validateSimActiveCombatFrameWorkMs(report, label);
   for (let i = 0; i < simActiveIssues.length; i += 1) {
@@ -474,7 +489,7 @@ export function validateRunReport(
     options?.allowUnrecognizedEntities !== true
   ) {
     errors.push(
-      `[${label}] Unrecognized ashling kind(s): [${g.unrecognizedAshlingKinds.join(', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
+      `[${label}] Unrecognized ashling kind(s): [${Array.prototype.join.call(g.unrecognizedAshlingKinds, ', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
     );
   }
   const badCardReason = formatInvalidEntityIdListReason(g.unrecognizedOfferedCardIds);
@@ -485,7 +500,7 @@ export function validateRunReport(
     options?.allowUnrecognizedEntities !== true
   ) {
     errors.push(
-      `[${label}] Unrecognized offered card/tuning ID(s): [${g.unrecognizedOfferedCardIds.join(', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
+      `[${label}] Unrecognized offered card/tuning ID(s): [${Array.prototype.join.call(g.unrecognizedOfferedCardIds, ', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
     );
   }
   if (
@@ -508,11 +523,6 @@ export function validateRunReport(
       `[${label}] Start tide mismatch: requested ${String(g.requestedStartTide ?? null)}, reported ${String(g.startTide ?? null)}`,
     );
   }
-  if (report.mode === 'normal' && g.outcome === 'timeout' && options?.allowTimeout !== true) {
-    errors.push(
-      `[${label}] Run timed out at frame ${g.renderedFrames} (tide ${g.finalTide}, tick ${g.finalTick}). Pass --allow-timeout to allow incomplete runs.`,
-    );
-  }
   if (
     typeof g.consoleErrorCount !== 'number' ||
     !Number.isFinite(g.consoleErrorCount) ||
@@ -527,16 +537,18 @@ export function validateRunReport(
         : String(g.consoleErrorCount);
     errors.push(`[${label}] Captured ${countLabel} runtime/console error(s)`);
   }
-  for (let i = 0; i < report.screenshots.length; i += 1) {
-    const shot = report.screenshots[i]!;
-    if (
-      typeof shot.bytes !== 'number' ||
-      !Number.isFinite(shot.bytes) ||
-      shot.bytes < MIN_VALID_SCREENSHOT_BYTES
-    ) {
-      errors.push(
-        `[${label}] Screenshot "${shot.key}" is undersized (${String(shot.bytes)} bytes < ${MIN_VALID_SCREENSHOT_BYTES} bytes): ${shot.path}`,
-      );
+  if (Array.isArray(report.screenshots)) {
+    for (let i = 0; i < report.screenshots.length; i += 1) {
+      const shot = report.screenshots[i]!;
+      if (
+        typeof shot.bytes !== 'number' ||
+        !Number.isFinite(shot.bytes) ||
+        shot.bytes < MIN_VALID_SCREENSHOT_BYTES
+      ) {
+        errors.push(
+          `[${label}] Screenshot "${shot.key}" is undersized (${String(shot.bytes)} bytes < ${MIN_VALID_SCREENSHOT_BYTES} bytes): ${shot.path}`,
+        );
+      }
     }
   }
 
