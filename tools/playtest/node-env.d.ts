@@ -188,3 +188,17 @@ declare module 'node:path' {
 declare module 'node:url' {
   export function fileURLToPath(url: string | URL): string;
 }
+
+declare module 'node:vm' {
+  export interface Context {
+    readonly [key: string]: unknown;
+  }
+
+  export function createContext(contextObject?: Record<string, unknown>): Context;
+
+  export class Script {
+    constructor(code: string);
+    runInContext(contextifiedObject: Context): unknown;
+    runInNewContext(contextObject?: Record<string, unknown>): unknown;
+  }
+}

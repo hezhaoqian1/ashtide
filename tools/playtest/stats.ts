@@ -227,8 +227,273 @@ function normalizeComparableChromeFlags(flags: readonly string[] | null | undefi
   return JSON.stringify(normalized);
 }
 
+function isValidNonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 0;
+}
+
+function hasValidVictoryHp(gameplay: PlaytestGameplayMetrics): boolean {
+  return (
+    typeof gameplay.finalHp === 'number' &&
+    Number.isFinite(gameplay.finalHp) &&
+    gameplay.finalHp >= 0 &&
+    typeof gameplay.maxHp === 'number' &&
+    Number.isFinite(gameplay.maxHp) &&
+    gameplay.maxHp > 0
+  );
+}
+
 /**
- * [R42-4 / R43-4] Enforces strict cross-run comparability before summarizing multi-run benchmark spread.
+ * [R46-A / P2 / P3] Shared per-run provenance validator enforced by BOTH
+ * `evaluateComparableMultiRunSpread` and `evaluatePolicyPairGate`.
+ */
+function validateRunProvenance(r: PlaytestRunReport, label: string): string[] {
+  const issues: string[] = [];
+
+  const validMode = r.mode === 'normal' || r.mode === 'stress';
+  if (!validMode) {
+    issues.push(`${label}: mode=${String(r.mode)} (must be normal or stress)`);
+  }
+  if (
+    typeof r.ticksPerFrame !== 'number' ||
+    !Number.isInteger(r.ticksPerFrame) ||
+    r.ticksPerFrame < 1 ||
+    r.ticksPerFrame > 3
+  ) {
+    issues.push(`${label}: ticksPerFrame=${String(r.ticksPerFrame)} (must be integer in [1, 3])`);
+  }
+  if (typeof r.noHitstop !== 'boolean') {
+    issues.push(`${label}: noHitstop=${String(r.noHitstop)} (must be boolean)`);
+  } else if (r.mode === 'normal' && r.noHitstop === true) {
+    issues.push(`${label}: mode=normal cannot have noHitstop=true`);
+  }
+
+  if (r.gameplay.outcome === 'timeout') {
+    issues.push(`${label}: gameplay.outcome=timeout (must not be timeout)`);
+  } else if (r.mode === 'stress' && r.gameplay.outcome !== 'stress_complete') {
+    issues.push(
+      `${label}: gameplay.outcome=${String(r.gameplay.outcome)} (must be stress_complete for mode=stress)`,
+    );
+  } else if (
+    r.mode === 'normal' &&
+    r.gameplay.outcome !== 'victory' &&
+    r.gameplay.outcome !== 'defeat'
+  ) {
+    issues.push(
+      `${label}: gameplay.outcome=${String(r.gameplay.outcome)} (must be victory or defeat for mode=normal)`,
+    );
+  }
+
+  if (!Array.isArray(r.consoleErrors) || r.consoleErrors.length > 0) {
+    issues.push(
+      `${label}: consoleErrors.length=${Array.isArray(r.consoleErrors) ? r.consoleErrors.length : String(r.consoleErrors)} (must be 0)`,
+    );
+  }
+  if (
+    typeof r.gameplay.consoleErrorCount !== 'number' ||
+    !Number.isFinite(r.gameplay.consoleErrorCount) ||
+    r.gameplay.consoleErrorCount !== 0
+  ) {
+    issues.push(
+      `${label}: gameplay.consoleErrorCount=${String(r.gameplay.consoleErrorCount)} (must be 0)`,
+    );
+  }
+
+  if (
+    typeof r.gameplay.requestedSeed !== 'number' ||
+    !Number.isFinite(r.gameplay.requestedSeed) ||
+    typeof r.gameplay.seed !== 'number' ||
+    !Number.isFinite(r.gameplay.seed) ||
+    r.gameplay.seed !== r.gameplay.requestedSeed
+  ) {
+    issues.push(
+      `${label}: gameplay.seed=${String(r.gameplay.seed)} (must equal requestedSeed=${String(r.gameplay.requestedSeed)})`,
+    );
+  }
+
+  if (r.gameplay.metaLoadStatus !== 'ok') {
+    issues.push(
+      `${label}: gameplay.metaLoadStatus=${String(r.gameplay.metaLoadStatus)} (must be ok)`,
+    );
+  }
+
+  if (
+    (r.policy !== 'tactical' && r.policy !== 'dumb') ||
+    r.gameplay.policy !== r.policy ||
+    r.environment.policy !== r.policy
+  ) {
+    issues.push(
+      `${label}: policy desync report=${String(r.policy)} gameplay=${String(r.gameplay.policy)} environment=${String(r.environment.policy)}`,
+    );
+  }
+
+  if (r.mode === 'normal' && r.gameplay.selectedTurretConfirmed !== r.gameplay.turretId) {
+    issues.push(
+      `${label}: gameplay.selectedTurretConfirmed=${String(r.gameplay.selectedTurretConfirmed)} (must equal turretId=${r.gameplay.turretId})`,
+    );
+  }
+  if (validMode) {
+    const expectedSimTurret = r.mode === 'stress' ? 'autocannon' : r.gameplay.turretId;
+    if (r.gameplay.simTurretId !== expectedSimTurret) {
+      issues.push(
+        `${label}: gameplay.simTurretId=${String(r.gameplay.simTurretId)} (must equal ${expectedSimTurret} for mode=${r.mode})`,
+      );
+    }
+    if (
+      r.mode === 'stress' &&
+      r.gameplay.stressTargetCount !== undefined &&
+      r.gameplay.stressTargetCount !== 200
+    ) {
+      issues.push(
+        `${label}: gameplay.stressTargetCount=${String(r.gameplay.stressTargetCount)} (must equal 200 for mode=stress)`,
+      );
+    }
+    if (
+      r.mode === 'normal' &&
+      r.gameplay.stressTargetCount !== undefined &&
+      r.gameplay.stressTargetCount !== null &&
+      r.gameplay.stressTargetCount !== 0
+    ) {
+      issues.push(
+        `${label}: gameplay.stressTargetCount=${String(r.gameplay.stressTargetCount)} (must be 0 or null for mode=normal)`,
+      );
+    }
+  }
+
+  const envStartTide = r.environment.startTide ?? null;
+  const requestedStartTide = r.gameplay.requestedStartTide ?? null;
+  const actualStartTide = r.gameplay.startTide ?? null;
+  if (requestedStartTide !== envStartTide) {
+    issues.push(
+      `${label}: gameplay.requestedStartTide=${String(requestedStartTide)} (must equal environment.startTide=${String(envStartTide)})`,
+    );
+  }
+  if (actualStartTide !== requestedStartTide) {
+    issues.push(
+      `${label}: gameplay.startTide=${String(actualStartTide)} (must equal requestedStartTide=${String(requestedStartTide)})`,
+    );
+  }
+
+  if (r.environment.gameDirty !== false) {
+    issues.push(`${label}: environment.gameDirty=${String(r.environment.gameDirty)} (must be false)`);
+  }
+  if (r.environment.qaHarnessDirty !== false) {
+    issues.push(
+      `${label}: environment.qaHarnessDirty=${String(r.environment.qaHarnessDirty)} (must be false)`,
+    );
+  }
+  if (
+    typeof r.environment.gameTreeHash !== 'string' ||
+    r.environment.gameTreeHash.trim().length === 0
+  ) {
+    issues.push(`${label}: environment.gameTreeHash is missing`);
+  }
+  if (
+    typeof r.environment.qaHarnessTreeHash !== 'string' ||
+    r.environment.qaHarnessTreeHash.trim().length === 0
+  ) {
+    issues.push(`${label}: environment.qaHarnessTreeHash is missing`);
+  }
+
+  if (!hasValidChromeFlags(r.environment.chromeFlags)) {
+    issues.push(`${label}: environment.chromeFlags must be a non-empty array of strings`);
+  }
+  if (
+    typeof r.environment.chromeVersion !== 'string' ||
+    r.environment.chromeVersion.trim().length === 0
+  ) {
+    issues.push(`${label}: environment.chromeVersion is missing`);
+  }
+  if (
+    typeof r.environment.platform !== 'string' ||
+    r.environment.platform.trim().length === 0
+  ) {
+    issues.push(`${label}: environment.platform is missing`);
+  }
+  if (
+    r.environment.rendererType !== 'webgl2' &&
+    r.environment.rendererType !== 'webgl' &&
+    r.environment.rendererType !== 'canvas2d'
+  ) {
+    issues.push(
+      `${label}: environment.rendererType=${String(r.environment.rendererType)} (must be known renderer)`,
+    );
+  } else if (
+    (r.environment.rendererType === 'webgl2' || r.environment.rendererType === 'webgl') &&
+    (typeof r.environment.webglRenderer !== 'string' || r.environment.webglRenderer.trim().length === 0)
+  ) {
+    issues.push(
+      `${label}: environment.webglRenderer is missing for ${r.environment.rendererType}`,
+    );
+  }
+
+  if (!hasValidViewportBacking(r.environment.viewport)) {
+    issues.push(
+      `${label}: environment.viewport backing/textResolution must be finite positive numbers (${String(r.environment.viewport?.backingWidth)}x${String(r.environment.viewport?.backingHeight)}@t${String(r.environment.viewport?.textResolution)})`,
+    );
+  }
+
+  if (!Array.isArray(r.screenshots)) {
+    issues.push(`${label}: screenshots must be an array (got ${String(r.screenshots)})`);
+  }
+  if (typeof r.environment.screenshotsEnabled !== 'boolean') {
+    issues.push(
+      `${label}: environment.screenshotsEnabled=${String(r.environment.screenshotsEnabled)} (must be boolean)`,
+    );
+  } else if (
+    r.environment.screenshotsEnabled === false &&
+    (!Array.isArray(r.screenshots) ||
+      r.screenshots.length > 0 ||
+      typeof r.performance.screenshotPauseMs !== 'number' ||
+      !Number.isFinite(r.performance.screenshotPauseMs) ||
+      r.performance.screenshotPauseMs !== 0)
+  ) {
+    issues.push(
+      `${label}: screenshotsEnabled=false but found screenshots=${Array.isArray(r.screenshots) ? r.screenshots.length : String(r.screenshots)}, screenshotPauseMs=${String(r.performance.screenshotPauseMs)}`,
+    );
+  }
+
+  if (typeof r.environment.crossOriginIsolated !== 'boolean') {
+    issues.push(
+      `${label}: environment.crossOriginIsolated=${String(r.environment.crossOriginIsolated)} (must be boolean)`,
+    );
+  }
+  if (
+    typeof r.environment.timerResolutionMs !== 'number' ||
+    !Number.isFinite(r.environment.timerResolutionMs) ||
+    r.environment.timerResolutionMs <= 0 ||
+    (r.environment.crossOriginIsolated === true && r.environment.timerResolutionMs >= 0.05)
+  ) {
+    issues.push(
+      `${label}: environment.timerResolutionMs=${String(r.environment.timerResolutionMs)} invalid for crossOriginIsolated=${String(r.environment.crossOriginIsolated)}`,
+    );
+  }
+
+  if (
+    !isValidNonNegativeInt(r.gameplay.warmupFrames) ||
+    !isValidNonNegativeInt(r.performance.warmupFrames) ||
+    r.performance.warmupFrames !== r.gameplay.warmupFrames
+  ) {
+    issues.push(
+      `${label}: warmupFrames invalid or desynced gameplay=${String(r.gameplay.warmupFrames)} performance=${String(r.performance.warmupFrames)}`,
+    );
+  }
+
+  if (
+    typeof r.performance.hitstopFrozenFrames !== 'number' ||
+    !Number.isFinite(r.performance.hitstopFrozenFrames) ||
+    r.performance.hitstopFrozenFrames < 0 ||
+    (r.noHitstop === true && r.performance.hitstopFrozenFrames !== 0)
+  ) {
+    issues.push(
+      `${label}: performance.hitstopFrozenFrames=${String(r.performance.hitstopFrozenFrames)} (must be finite >= 0${r.noHitstop === true ? ' and 0 when noHitstop=true' : ''})`,
+    );
+  }
+
+  return issues;
+}
+
+/**
+ * [R42-4 / R43-4 / R46-A] Enforces strict cross-run comparability before summarizing multi-run benchmark spread.
  * Rejects mixed screenshotsEnabled/mode/noHitstop/seed/outcome/turret/tree-hash/viewport/chrome/platform/flags/warmup/measured
  * settings, timeout/non-ok meta loads, seed drift, dirty working trees, console errors, or corrupted zero-frame / non-positive timings.
  */
@@ -243,154 +508,88 @@ export function evaluateComparableMultiRunSpread(
 
   for (let i = 0; i < reports.length; i += 1) {
     const r = reports[i]!;
-    if (r.consoleErrors.length > 0) {
-      issues.push(`run[${i}]: consoleErrors.length=${r.consoleErrors.length} (must be 0)`);
-    }
-    if (r.gameplay.consoleErrorCount !== 0) {
-      issues.push(
-        `run[${i}]: gameplay.consoleErrorCount=${String(r.gameplay.consoleErrorCount)} (must be 0)`,
-      );
-    }
+    issues.push(...validateRunProvenance(r, `run[${i}]`));
+
+    const cfw = r.performance.combatFrameWorkMs;
     if (
-      typeof r.gameplay.seed !== 'number' ||
-      !Number.isFinite(r.gameplay.seed) ||
-      r.gameplay.seed !== r.gameplay.requestedSeed
+      typeof cfw.count !== 'number' ||
+      !Number.isFinite(cfw.count) ||
+      !Number.isInteger(cfw.count) ||
+      cfw.count <= 0
     ) {
       issues.push(
-        `run[${i}]: gameplay.seed=${String(r.gameplay.seed)} (must equal requestedSeed=${String(r.gameplay.requestedSeed)})`,
-      );
-    }
-    if (r.gameplay.outcome === 'timeout') {
-      issues.push(`run[${i}]: gameplay.outcome=timeout (must not be timeout)`);
-    }
-    if (r.gameplay.metaLoadStatus !== 'ok') {
-      issues.push(
-        `run[${i}]: gameplay.metaLoadStatus=${String(r.gameplay.metaLoadStatus)} (must be ok)`,
-      );
-    }
-    if (
-      !Number.isFinite(r.performance.combatFrameWorkMs.count) ||
-      r.performance.combatFrameWorkMs.count <= 0
-    ) {
-      issues.push(
-        `run[${i}]: performance.combatFrameWorkMs.count=${String(r.performance.combatFrameWorkMs.count)} (must be finite > 0)`,
-      );
-    }
-    if (
-      !Number.isFinite(r.performance.combatFrameWorkMs.p50) ||
-      r.performance.combatFrameWorkMs.p50 <= 0
-    ) {
-      issues.push(
-        `run[${i}]: performance.combatFrameWorkMs.p50=${String(r.performance.combatFrameWorkMs.p50)} (must be finite > 0)`,
-      );
-    }
-    if (r.environment.gameDirty !== false) {
-      issues.push(`run[${i}]: environment.gameDirty=${String(r.environment.gameDirty)} (must be false)`);
-    }
-    if (r.environment.qaHarnessDirty !== false) {
-      issues.push(
-        `run[${i}]: environment.qaHarnessDirty=${String(r.environment.qaHarnessDirty)} (must be false)`,
-      );
-    }
-    if (
-      typeof r.environment.gameTreeHash !== 'string' ||
-      r.environment.gameTreeHash.trim().length === 0
-    ) {
-      issues.push(`run[${i}]: environment.gameTreeHash is missing`);
-    }
-    if (
-      typeof r.environment.qaHarnessTreeHash !== 'string' ||
-      r.environment.qaHarnessTreeHash.trim().length === 0
-    ) {
-      issues.push(`run[${i}]: environment.qaHarnessTreeHash is missing`);
-    }
-    if (!hasValidChromeFlags(r.environment.chromeFlags)) {
-      issues.push(`run[${i}]: environment.chromeFlags must be a non-empty array of strings`);
-    }
-    if (
-      typeof r.environment.chromeVersion !== 'string' ||
-      r.environment.chromeVersion.trim().length === 0
-    ) {
-      issues.push(`run[${i}]: environment.chromeVersion is missing`);
-    }
-    if (
-      typeof r.environment.platform !== 'string' ||
-      r.environment.platform.trim().length === 0
-    ) {
-      issues.push(`run[${i}]: environment.platform is missing`);
-    }
-    if (
-      r.environment.rendererType !== 'webgl2' &&
-      r.environment.rendererType !== 'webgl' &&
-      r.environment.rendererType !== 'canvas2d'
-    ) {
-      issues.push(
-        `run[${i}]: environment.rendererType=${String(r.environment.rendererType)} (must be known renderer)`,
+        `run[${i}]: performance.combatFrameWorkMs.count=${String(cfw.count)} (must be finite integer > 0)`,
       );
     } else if (
-      (r.environment.rendererType === 'webgl2' || r.environment.rendererType === 'webgl') &&
-      (typeof r.environment.webglRenderer !== 'string' || r.environment.webglRenderer.trim().length === 0)
+      typeof r.gameplay.combatFrames !== 'number' ||
+      !Number.isInteger(r.gameplay.combatFrames) ||
+      cfw.count !== r.gameplay.combatFrames
     ) {
       issues.push(
-        `run[${i}]: environment.webglRenderer is missing for ${r.environment.rendererType}`,
+        `run[${i}]: performance.combatFrameWorkMs.count=${String(cfw.count)} (must equal gameplay.combatFrames=${String(r.gameplay.combatFrames)})`,
       );
     }
-    const requestedStart = r.gameplay.requestedStartTide ?? r.environment.startTide ?? null;
-    const actualStart = r.gameplay.startTide ?? null;
-    if (requestedStart !== actualStart) {
+
+    const hasFinitePositiveStats =
+      typeof cfw.min === 'number' &&
+      Number.isFinite(cfw.min) &&
+      cfw.min > 0 &&
+      typeof cfw.avg === 'number' &&
+      Number.isFinite(cfw.avg) &&
+      cfw.avg > 0 &&
+      typeof cfw.p50 === 'number' &&
+      Number.isFinite(cfw.p50) &&
+      cfw.p50 > 0 &&
+      typeof cfw.p95 === 'number' &&
+      Number.isFinite(cfw.p95) &&
+      cfw.p95 > 0 &&
+      typeof cfw.p99 === 'number' &&
+      Number.isFinite(cfw.p99) &&
+      cfw.p99 > 0 &&
+      typeof cfw.max === 'number' &&
+      Number.isFinite(cfw.max) &&
+      cfw.max > 0;
+    if (!hasFinitePositiveStats) {
       issues.push(
-        `run[${i}]: gameplay.startTide=${String(actualStart)} (must equal requestedStartTide=${String(requestedStart)})`,
+        `run[${i}]: performance.combatFrameWorkMs stats must all be finite > 0 (min=${String(cfw.min)}, avg=${String(cfw.avg)}, p50=${String(cfw.p50)}, p95=${String(cfw.p95)}, p99=${String(cfw.p99)}, max=${String(cfw.max)})`,
       );
-    }
-    if (r.mode === 'normal' && r.gameplay.selectedTurretConfirmed !== r.gameplay.turretId) {
+    } else if (
+      !(
+        cfw.min <= cfw.p50 &&
+        cfw.p50 <= cfw.p95 &&
+        cfw.p95 <= cfw.p99 &&
+        cfw.p99 <= cfw.max &&
+        cfw.min <= cfw.avg &&
+        cfw.avg <= cfw.max
+      )
+    ) {
       issues.push(
-        `run[${i}]: gameplay.selectedTurretConfirmed=${String(r.gameplay.selectedTurretConfirmed)} (must equal turretId=${r.gameplay.turretId})`,
+        `run[${i}]: performance.combatFrameWorkMs must be monotonic min <= p50 <= p95 <= p99 <= max with min <= avg <= max (min=${cfw.min}, avg=${cfw.avg}, p50=${cfw.p50}, p95=${cfw.p95}, p99=${cfw.p99}, max=${cfw.max})`,
       );
     }
+
     if (
-      r.noHitstop === true &&
-      (!Number.isFinite(r.performance.hitstopFrozenFrames) || r.performance.hitstopFrozenFrames !== 0)
+      typeof r.gameplay.measuredFrames !== 'number' ||
+      !Number.isInteger(r.gameplay.measuredFrames) ||
+      r.gameplay.measuredFrames <= 0 ||
+      typeof r.performance.measuredFrames !== 'number' ||
+      !Number.isInteger(r.performance.measuredFrames) ||
+      r.performance.measuredFrames <= 0 ||
+      r.performance.measuredFrames !== r.gameplay.measuredFrames
     ) {
       issues.push(
-        `run[${i}]: performance.hitstopFrozenFrames=${String(r.performance.hitstopFrozenFrames)} (must be 0 when noHitstop=true)`,
+        `run[${i}]: measuredFrames invalid or desynced gameplay=${String(r.gameplay.measuredFrames)} performance=${String(r.performance.measuredFrames)} (must be positive equal integers)`,
       );
     }
-    if (r.gameplay.policy !== r.policy || r.environment.policy !== r.policy) {
-      issues.push(
-        `run[${i}]: policy desync report=${r.policy} gameplay=${r.gameplay.policy} environment=${r.environment.policy}`,
-      );
-    }
-    if (!hasValidViewportBacking(r.environment.viewport)) {
-      issues.push(
-        `run[${i}]: environment.viewport backing/textResolution must be finite positive numbers (${String(r.environment.viewport?.backingWidth)}x${String(r.environment.viewport?.backingHeight)}@t${String(r.environment.viewport?.textResolution)})`,
-      );
-    }
+
     if (
       r.mode === 'stress' &&
-      r.performance.combatFrameWorkMs.count !== r.performance.measuredFrames
+      Number.isInteger(cfw.count) &&
+      Number.isInteger(r.performance.measuredFrames) &&
+      cfw.count !== r.performance.measuredFrames
     ) {
       issues.push(
-        `run[${i}]: performance.combatFrameWorkMs.count=${String(r.performance.combatFrameWorkMs.count)} (must equal measuredFrames=${String(r.performance.measuredFrames)} in stress mode)`,
-      );
-    }
-    if (
-      r.environment.screenshotsEnabled === false &&
-      (r.screenshots.length > 0 ||
-        !Number.isFinite(r.performance.screenshotPauseMs) ||
-        r.performance.screenshotPauseMs !== 0)
-    ) {
-      issues.push(
-        `run[${i}]: screenshotsEnabled=false but found screenshots=${r.screenshots.length}, screenshotPauseMs=${String(r.performance.screenshotPauseMs)}`,
-      );
-    }
-    if (
-      typeof r.environment.timerResolutionMs !== 'number' ||
-      !Number.isFinite(r.environment.timerResolutionMs) ||
-      r.environment.timerResolutionMs <= 0 ||
-      (r.environment.crossOriginIsolated === true && r.environment.timerResolutionMs >= 0.05)
-    ) {
-      issues.push(
-        `run[${i}]: environment.timerResolutionMs=${String(r.environment.timerResolutionMs)} invalid for crossOriginIsolated=${String(r.environment.crossOriginIsolated)}`,
+        `run[${i}]: performance.combatFrameWorkMs.count=${String(cfw.count)} (must equal measuredFrames=${String(r.performance.measuredFrames)} in stress mode)`,
       );
     }
   }
@@ -411,7 +610,13 @@ export function evaluateComparableMultiRunSpread(
       checkField('gameplay.outcome', base.gameplay.outcome, cur.gameplay.outcome);
       checkField('gameplay.turretId', base.gameplay.turretId, cur.gameplay.turretId);
       checkField('gameplay.simTurretId', base.gameplay.simTurretId ?? null, cur.gameplay.simTurretId ?? null);
+      checkField(
+        'gameplay.stressTargetCount',
+        base.gameplay.stressTargetCount ?? null,
+        cur.gameplay.stressTargetCount ?? null,
+      );
       checkField('gameplay.seed', base.gameplay.seed, cur.gameplay.seed);
+      checkField('gameplay.startTide', base.gameplay.startTide ?? null, cur.gameplay.startTide ?? null);
       checkField(
         'gameplay.unlockedCardCount',
         base.gameplay.unlockedCardCount ?? null,
@@ -445,6 +650,7 @@ export function evaluateComparableMultiRunSpread(
         normalizeComparableChromeFlags(cur.environment.chromeFlags),
       );
       checkField('environment.rendererType', base.environment.rendererType, cur.environment.rendererType);
+      checkField('environment.webglVendor', base.environment.webglVendor ?? null, cur.environment.webglVendor ?? null);
       checkField('environment.webglRenderer', base.environment.webglRenderer, cur.environment.webglRenderer);
       checkField(
         'environment.viewport',
@@ -453,11 +659,23 @@ export function evaluateComparableMultiRunSpread(
       );
       checkField('performance.warmupFrames', base.performance.warmupFrames, cur.performance.warmupFrames);
       checkField('performance.measuredFrames', base.performance.measuredFrames, cur.performance.measuredFrames);
-      if (base.mode === 'stress') {
+      checkField(
+        'performance.combatFrameWorkMs.count',
+        base.performance.combatFrameWorkMs.count,
+        cur.performance.combatFrameWorkMs.count,
+      );
+      if (base.noHitstop === false && cur.noHitstop === false) {
         checkField(
-          'performance.combatFrameWorkMs.count',
-          base.performance.combatFrameWorkMs.count,
-          cur.performance.combatFrameWorkMs.count,
+          'performance.hitstopFrozenFrames',
+          base.performance.hitstopFrozenFrames,
+          cur.performance.hitstopFrozenFrames,
+        );
+      }
+      if (base.environment.screenshotsEnabled === true && cur.environment.screenshotsEnabled === true) {
+        checkField(
+          'screenshots.length',
+          Array.isArray(base.screenshots) ? base.screenshots.length : -1,
+          Array.isArray(cur.screenshots) ? cur.screenshots.length : -1,
         );
       }
     }
@@ -816,6 +1034,7 @@ export function compareDeterminism(
     { field: 'outcome', v1: g1.outcome, v2: g2.outcome },
     { field: 'turretId', v1: g1.turretId, v2: g2.turretId },
     { field: 'simTurretId', v1: g1.simTurretId, v2: g2.simTurretId },
+    { field: 'stressTargetCount', v1: g1.stressTargetCount ?? null, v2: g2.stressTargetCount ?? null },
     { field: 'policy', v1: g1.policy, v2: g2.policy },
     { field: 'requestedSeed', v1: g1.requestedSeed, v2: g2.requestedSeed },
     { field: 'seed', v1: g1.seed, v2: g2.seed },
@@ -1093,7 +1312,10 @@ export function evaluatePolicyPairGate(
   const d = dumbReport.gameplay;
   const t = tacticalReport.gameplay;
 
-  const provenanceIssues: string[] = [];
+  const provenanceIssues: string[] = [
+    ...validateRunProvenance(dumbReport, 'dumbReport'),
+    ...validateRunProvenance(tacticalReport, 'tacticalReport'),
+  ];
   if (dumbReport.mode !== 'normal' || tacticalReport.mode !== 'normal') {
     provenanceIssues.push(`mode=(${dumbReport.mode}, ${tacticalReport.mode})`);
   }
@@ -1109,40 +1331,49 @@ export function evaluatePolicyPairGate(
       `tacticalReport.policy=${t.policy}/${tacticalReport.policy}/${tacticalReport.environment.policy}`,
     );
   }
-  if (d.outcome === 'timeout' || t.outcome === 'timeout') {
-    provenanceIssues.push(`outcome=(${d.outcome}, ${t.outcome})`);
-  }
-  if (d.metaLoadStatus !== 'ok' || t.metaLoadStatus !== 'ok') {
+  if (!isValidNonNegativeInt(d.overheatCount) || !isValidNonNegativeInt(t.overheatCount)) {
     provenanceIssues.push(
-      `metaLoadStatus=(${String(d.metaLoadStatus)}, ${String(t.metaLoadStatus)})`,
+      `overheatCount=(${String(d.overheatCount)}, ${String(t.overheatCount)})`,
     );
   }
-  if (d.selectedTurretConfirmed !== d.turretId || t.selectedTurretConfirmed !== t.turretId) {
-    provenanceIssues.push(
-      `confirmedTurret=(${String(d.selectedTurretConfirmed)}/${d.turretId}, ${String(t.selectedTurretConfirmed)}/${t.turretId})`,
-    );
+  if (!isValidNonNegativeInt(d.combatFrames) || d.combatFrames <= 0) {
+    provenanceIssues.push(`dumb.combatFrames=${String(d.combatFrames)} (must be integer > 0)`);
+  }
+  if (!isValidNonNegativeInt(t.combatFrames) || t.combatFrames <= 0) {
+    provenanceIssues.push(`tactical.combatFrames=${String(t.combatFrames)} (must be integer > 0)`);
   }
   if (
-    d.consoleErrorCount > 0 ||
-    dumbReport.consoleErrors.length > 0 ||
-    t.consoleErrorCount > 0 ||
-    tacticalReport.consoleErrors.length > 0
+    !Array.isArray(d.throttleTierFrames) ||
+    d.throttleTierFrames.length !== 4 ||
+    !d.throttleTierFrames.every((v) => isValidNonNegativeInt(v))
+  ) {
+    provenanceIssues.push(`dumb.throttleTierFrames=${String(d.throttleTierFrames)} (must be 4 non-negative ints)`);
+  }
+  if (
+    !Array.isArray(t.throttleTierFrames) ||
+    t.throttleTierFrames.length !== 4 ||
+    !t.throttleTierFrames.every((v) => isValidNonNegativeInt(v))
   ) {
     provenanceIssues.push(
-      `consoleErrors=(${Math.max(d.consoleErrorCount, dumbReport.consoleErrors.length)}, ${Math.max(t.consoleErrorCount, tacticalReport.consoleErrors.length)})`,
+      `tactical.throttleTierFrames=${String(t.throttleTierFrames)} (must be 4 non-negative ints)`,
     );
+  }
+  if (!isValidNonNegativeInt(d.finalTide) || d.finalTide < 1 || !isValidNonNegativeInt(t.finalTide) || t.finalTide < 1) {
+    provenanceIssues.push(`finalTide=(${String(d.finalTide)}, ${String(t.finalTide)}) (must be integers >= 1)`);
+  }
+  if (!isValidNonNegativeInt(d.kills) || !isValidNonNegativeInt(t.kills)) {
+    provenanceIssues.push(`kills=(${String(d.kills)}, ${String(t.kills)}) (must be non-negative ints)`);
+  }
+  if (d.outcome === 'victory' && !hasValidVictoryHp(d)) {
+    provenanceIssues.push(`dumbReport.victoryHp=(${String(d.finalHp)}/${String(d.maxHp)})`);
+  }
+  if (t.outcome === 'victory' && !hasValidVictoryHp(t)) {
+    provenanceIssues.push(`tacticalReport.victoryHp=(${String(t.finalHp)}/${String(t.maxHp)})`);
   }
   if (d.turretId !== t.turretId) {
     provenanceIssues.push(`turret=(${d.turretId}, ${t.turretId})`);
   }
-  if (
-    d.seed === null ||
-    t.seed === null ||
-    d.seed !== d.requestedSeed ||
-    t.seed !== t.requestedSeed ||
-    d.seed !== t.seed ||
-    d.requestedSeed !== t.requestedSeed
-  ) {
+  if (d.seed !== t.seed || d.requestedSeed !== t.requestedSeed) {
     provenanceIssues.push(
       `seed=(${String(d.seed)}/${d.requestedSeed}, ${String(t.seed)}/${t.requestedSeed})`,
     );
@@ -1152,13 +1383,12 @@ export function evaluatePolicyPairGate(
   }
   const dumbReportedStart = d.startTide ?? null;
   const tactReportedStart = t.startTide ?? null;
-  const dumbRequestedStart = d.requestedStartTide ?? dumbReport.environment.startTide ?? null;
-  const tactRequestedStart = t.requestedStartTide ?? tacticalReport.environment.startTide ?? null;
+  const dumbRequestedStart = d.requestedStartTide ?? null;
+  const tactRequestedStart = t.requestedStartTide ?? null;
   if (
     dumbReportedStart !== tactReportedStart ||
     dumbRequestedStart !== tactRequestedStart ||
-    dumbReportedStart !== dumbRequestedStart ||
-    tactReportedStart !== tactRequestedStart
+    (dumbReport.environment.startTide ?? null) !== (tacticalReport.environment.startTide ?? null)
   ) {
     provenanceIssues.push(
       `startTide=(${String(dumbReportedStart)}/${String(dumbRequestedStart)}, ${String(tactReportedStart)}/${String(tactRequestedStart)})`,
@@ -1181,11 +1411,7 @@ export function evaluatePolicyPairGate(
       `cardPool=(${String(Boolean(dumbReport.environment.unlockAllCards))}/${String(d.unlockedCardCount ?? null)}, ${String(Boolean(tacticalReport.environment.unlockAllCards))}/${String(t.unlockedCardCount ?? null)})`,
     );
   }
-  if (
-    dumbReport.environment.gameTreeHash === null ||
-    tacticalReport.environment.gameTreeHash === null ||
-    dumbReport.environment.gameTreeHash !== tacticalReport.environment.gameTreeHash
-  ) {
+  if (dumbReport.environment.gameTreeHash !== tacticalReport.environment.gameTreeHash) {
     provenanceIssues.push(
       `gameTreeHash=(${String(dumbReport.environment.gameTreeHash)}, ${String(tacticalReport.environment.gameTreeHash)})`,
     );
@@ -1198,11 +1424,7 @@ export function evaluatePolicyPairGate(
       `gameDirty=(${String(dumbReport.environment.gameDirty)}, ${String(tacticalReport.environment.gameDirty)})`,
     );
   }
-  if (
-    dumbReport.environment.qaHarnessTreeHash === null ||
-    tacticalReport.environment.qaHarnessTreeHash === null ||
-    dumbReport.environment.qaHarnessTreeHash !== tacticalReport.environment.qaHarnessTreeHash
-  ) {
+  if (dumbReport.environment.qaHarnessTreeHash !== tacticalReport.environment.qaHarnessTreeHash) {
     provenanceIssues.push(
       `qaHarnessTreeHash=(${String(dumbReport.environment.qaHarnessTreeHash)}, ${String(tacticalReport.environment.qaHarnessTreeHash)})`,
     );
@@ -1230,14 +1452,14 @@ export function evaluatePolicyPairGate(
     provenanceIssues.push(`warmupFrames=(${d.warmupFrames}, ${t.warmupFrames})`);
   }
   if (
-    !hasValidViewportBacking(dumbReport.environment.viewport) ||
-    !hasValidViewportBacking(tacticalReport.environment.viewport) ||
-    dumbReport.environment.viewport.width !== tacticalReport.environment.viewport.width ||
-    dumbReport.environment.viewport.height !== tacticalReport.environment.viewport.height ||
-    dumbReport.environment.viewport.dpr !== tacticalReport.environment.viewport.dpr ||
-    dumbReport.environment.viewport.backingWidth !== tacticalReport.environment.viewport.backingWidth ||
-    dumbReport.environment.viewport.backingHeight !== tacticalReport.environment.viewport.backingHeight ||
-    dumbReport.environment.viewport.textResolution !== tacticalReport.environment.viewport.textResolution
+    hasValidViewportBacking(dumbReport.environment.viewport) &&
+    hasValidViewportBacking(tacticalReport.environment.viewport) &&
+    (dumbReport.environment.viewport.width !== tacticalReport.environment.viewport.width ||
+      dumbReport.environment.viewport.height !== tacticalReport.environment.viewport.height ||
+      dumbReport.environment.viewport.dpr !== tacticalReport.environment.viewport.dpr ||
+      dumbReport.environment.viewport.backingWidth !== tacticalReport.environment.viewport.backingWidth ||
+      dumbReport.environment.viewport.backingHeight !== tacticalReport.environment.viewport.backingHeight ||
+      dumbReport.environment.viewport.textResolution !== tacticalReport.environment.viewport.textResolution)
   ) {
     const dv = dumbReport.environment.viewport;
     const tv = tacticalReport.environment.viewport;
@@ -1248,12 +1470,7 @@ export function evaluatePolicyPairGate(
   if (dumbReport.environment.pace !== tacticalReport.environment.pace) {
     provenanceIssues.push(`pace=(${dumbReport.environment.pace}, ${tacticalReport.environment.pace})`);
   }
-  if (
-    dumbReport.environment.rendererType !== tacticalReport.environment.rendererType ||
-    (dumbReport.environment.rendererType !== 'webgl2' &&
-      dumbReport.environment.rendererType !== 'webgl' &&
-      dumbReport.environment.rendererType !== 'canvas2d')
-  ) {
+  if (dumbReport.environment.rendererType !== tacticalReport.environment.rendererType) {
     provenanceIssues.push(
       `rendererType=(${dumbReport.environment.rendererType}, ${tacticalReport.environment.rendererType})`,
     );
@@ -1263,41 +1480,29 @@ export function evaluatePolicyPairGate(
       `crossOriginIsolated=(${String(dumbReport.environment.crossOriginIsolated)}, ${String(tacticalReport.environment.crossOriginIsolated)})`,
     );
   }
-  if (
-    dumbReport.environment.chromeVersion !== tacticalReport.environment.chromeVersion ||
-    typeof dumbReport.environment.chromeVersion !== 'string' ||
-    dumbReport.environment.chromeVersion.trim().length === 0
-  ) {
+  if (dumbReport.environment.chromeVersion !== tacticalReport.environment.chromeVersion) {
     provenanceIssues.push(
       `chromeVersion=(${String(dumbReport.environment.chromeVersion)}, ${String(tacticalReport.environment.chromeVersion)})`,
     );
   }
-  if (
-    dumbReport.environment.webglRenderer !== tacticalReport.environment.webglRenderer ||
-    ((dumbReport.environment.rendererType === 'webgl2' || dumbReport.environment.rendererType === 'webgl') &&
-      (typeof dumbReport.environment.webglRenderer !== 'string' ||
-        dumbReport.environment.webglRenderer.trim().length === 0))
-  ) {
+  if ((dumbReport.environment.webglVendor ?? null) !== (tacticalReport.environment.webglVendor ?? null)) {
+    provenanceIssues.push(
+      `webglVendor=(${String(dumbReport.environment.webglVendor ?? null)}, ${String(tacticalReport.environment.webglVendor ?? null)})`,
+    );
+  }
+  if (dumbReport.environment.webglRenderer !== tacticalReport.environment.webglRenderer) {
     provenanceIssues.push(
       `webglRenderer=(${String(dumbReport.environment.webglRenderer)}, ${String(tacticalReport.environment.webglRenderer)})`,
     );
   }
-  if (
-    dumbReport.environment.platform !== tacticalReport.environment.platform ||
-    typeof dumbReport.environment.platform !== 'string' ||
-    dumbReport.environment.platform.trim().length === 0
-  ) {
+  if (dumbReport.environment.platform !== tacticalReport.environment.platform) {
     provenanceIssues.push(
       `platform=(${dumbReport.environment.platform}, ${tacticalReport.environment.platform})`,
     );
   }
   const dumbFlagsNorm = normalizeComparableChromeFlags(dumbReport.environment.chromeFlags);
   const tactFlagsNorm = normalizeComparableChromeFlags(tacticalReport.environment.chromeFlags);
-  if (
-    !hasValidChromeFlags(dumbReport.environment.chromeFlags) ||
-    !hasValidChromeFlags(tacticalReport.environment.chromeFlags) ||
-    dumbFlagsNorm !== tactFlagsNorm
-  ) {
+  if (dumbFlagsNorm !== tactFlagsNorm) {
     provenanceIssues.push(`chromeFlags=(${dumbFlagsNorm}, ${tactFlagsNorm})`);
   }
   if (dumbReport.environment.screenshotsEnabled !== tacticalReport.environment.screenshotsEnabled) {
@@ -1331,27 +1536,15 @@ export function evaluatePolicyPairGate(
     d.finalTide === dumbReportedStart &&
     t.finalTide === tactReportedStart;
   const tacticalBeatDumbOnTiedLoss = tiedJumpStartTide && t.kills > d.kills;
-  const tHpRatio =
-    t.finalHp !== null &&
-    t.maxHp !== null &&
-    Number.isFinite(t.finalHp) &&
-    Number.isFinite(t.maxHp) &&
-    t.maxHp > 0
-      ? t.finalHp / t.maxHp
-      : 0;
-  const dHpRatio =
-    d.finalHp !== null &&
-    d.maxHp !== null &&
-    Number.isFinite(d.finalHp) &&
-    Number.isFinite(d.maxHp) &&
-    d.maxHp > 0
-      ? d.finalHp / d.maxHp
-      : 0;
+  const validDoubleVictoryHp = hasValidVictoryHp(d) && hasValidVictoryHp(t);
+  const tHpRatio = hasValidVictoryHp(t) ? t.finalHp! / t.maxHp! : 0;
+  const dHpRatio = hasValidVictoryHp(d) ? d.finalHp! / d.maxHp! : 0;
   const tacticalBeatDumbOnDoubleVictory =
-    tHpRatio > dHpRatio + 1e-9 ||
-    (Math.abs(tHpRatio - dHpRatio) <= 1e-9 &&
-      (t.overheatCount < d.overheatCount ||
-        (t.overheatCount === d.overheatCount && t.kills > d.kills)));
+    validDoubleVictoryHp &&
+    (tHpRatio > dHpRatio + 1e-9 ||
+      (Math.abs(tHpRatio - dHpRatio) <= 1e-9 &&
+        (t.overheatCount < d.overheatCount ||
+          (t.overheatCount === d.overheatCount && t.kills > d.kills))));
   if (
     (dumbWon && !tacticalWon) ||
     (dumbWon && tacticalWon && !tacticalBeatDumbOnDoubleVictory) ||
@@ -1386,11 +1579,11 @@ export function evaluatePolicyPairGate(
     });
   }
 
-  if (t.overheatCount > 0) {
+  if (t.overheatCount !== 0) {
     alarms.push({
       code: 'bot_tactical_overheated',
       notify: '@tide-qa',
-      message: `[BOT GATE ALARM] ${t.turretId} (seed=${String(t.seed ?? t.requestedSeed)}) tactical suffered ${t.overheatCount} overheat(s) — check throttle ceiling / downshift holdFire logic!`,
+      message: `[BOT GATE ALARM] ${t.turretId} (seed=${String(t.seed ?? t.requestedSeed)}) tactical suffered ${String(t.overheatCount)} overheat(s) — check throttle ceiling / downshift holdFire logic!`,
     });
   }
 
