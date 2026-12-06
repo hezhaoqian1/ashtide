@@ -513,7 +513,15 @@ export class FeedbackPipeline {
           break;
         }
         case 'boss_ability': {
-          if (event.phase === 'trigger' && event.abilityKind !== 'summon') {
+          const isNonCounterplayTetherBreak =
+            event.abilityKind === 'shield_tether' &&
+            !(Number.isFinite(event.value) && (event.value ?? 0) > 0) &&
+            event.counterplayBreak !== true;
+          if (
+            event.phase === 'trigger' &&
+            event.abilityKind !== 'summon' &&
+            !isNonCounterplayTetherBreak
+          ) {
             this.pushNormalTrauma(0.32, 0, 1);
           }
           break;

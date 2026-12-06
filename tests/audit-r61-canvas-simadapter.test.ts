@@ -886,9 +886,9 @@ describe('R61 Canvas2D & SimAdapter Fixes', () => {
 
     const expectedBastionShieldR = (r: number, species?: string): number =>
       species === 'kiln-ram'
-        ? Math.max(r + 5, r * 1.48)
+        ? Math.max(r + 12, r * 1.62)
         : species === 'scorch-hexer'
-          ? Math.max(r + 5, r * 1.56)
+          ? Math.max(r + 12, r * 1.85)
           : r + 6;
 
     const isFrontShieldArc = (op: SpyOp, r: number, species?: string): boolean => {

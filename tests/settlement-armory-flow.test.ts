@@ -6657,7 +6657,10 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     const slot0Pips = s.overlayGfx.fillRects.filter((r) => r.y === 659 && r.h === 3 && r.x >= 40 && r.x < 264);
     expect(slot0Pips).toHaveLength(5);
     expect(slot0Pips.filter((r) => r.color === 0xfbbf24)).toHaveLength(1);
-    expect(slot0Pips.filter((r) => r.color === 0x3d311f)).toHaveLength(4);
+    expect(slot0Pips.filter((r) => r.color === 0x796950)).toHaveLength(4);
+    expect(contrast(slot0Pips[1]!.color, 0x221b11)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(slot0Pips[0]!.color, slot0Pips[1]!.color)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(slot0Pips[0]!.color, 0x221b11)).toBeGreaterThanOrEqual(3.0);
 
     // Slot 1 (barrel_calibration Lv.2, owned non-affordable): cyan-tinted owned tier + 2px cyan accent bar + cumulative subtext
     expect(s.armoryBonusSlots[1]!.titleText.text).toBe('膛线定标  Lv.2/5');
@@ -6672,8 +6675,11 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     ).toBe(true);
     const slot1Pips = s.overlayGfx.fillRects.filter((r) => r.y === 659 && r.h === 3 && r.x >= 286 && r.x < 510);
     expect(slot1Pips).toHaveLength(5);
-    expect(slot1Pips.filter((r) => r.color === 0x38bdf8)).toHaveLength(2);
-    expect(slot1Pips.filter((r) => r.color === 0x243645)).toHaveLength(3);
+    expect(slot1Pips.filter((r) => r.color === 0x7dd3fc)).toHaveLength(2);
+    expect(slot1Pips.filter((r) => r.color === 0x557085)).toHaveLength(3);
+    expect(contrast(slot1Pips[2]!.color, 0x14222b)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(slot1Pips[0]!.color, slot1Pips[2]!.color)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(slot1Pips[0]!.color, 0x14222b)).toBeGreaterThanOrEqual(4.5);
 
     // Slot 2 (cooling_manifold Lv.5/5, maxed): emerald tier + 5/5 emerald pips
     expect(s.armoryBonusSlots[2]!.titleText.text).toBe('散热歧管  Lv.5/5');
@@ -6682,8 +6688,9 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     const slot2Pips = s.overlayGfx.fillRects.filter((r) => r.y === 735 && r.h === 3 && r.x >= 40 && r.x < 264);
     expect(slot2Pips).toHaveLength(5);
     expect(slot2Pips.filter((r) => r.color === 0x4ade80)).toHaveLength(5);
+    expect(contrast(slot2Pips[0]!.color, 0x18241d)).toBeGreaterThanOrEqual(3.0);
 
-    // Zero earcut / strokePath & strict WCAG 1.4.3 (>=4.5:1) & 1.4.11 (>=3.0:1)
+    // Zero earcut / strokePath & strict WCAG 1.4.3 (>=4.5:1) & 1.4.11 (>=3.0:1) dual-contrast (empty-vs-card AND filled-vs-empty)
     expect(s.overlayGfx.fillPathCalls).toBe(0);
     expect(s.overlayGfx.strokePathCalls).toBe(0);
     expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
@@ -6691,9 +6698,12 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(contrast(0x7dd3fc, 0x14222b)).toBeGreaterThanOrEqual(4.5);
     expect(contrast(0x38bdf8, 0x14222b)).toBeGreaterThanOrEqual(3.0);
     expect(contrast(0x38bdf8, 0x11151d)).toBeGreaterThanOrEqual(3.0);
-    expect(contrast(0x38bdf8, 0x243645)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(0x7dd3fc, 0x557085)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(0x557085, 0x14222b)).toBeGreaterThanOrEqual(3.0);
     expect(contrast(0xfbbf24, 0x221b11)).toBeGreaterThanOrEqual(3.0);
-    expect(contrast(0xfbbf24, 0x3d311f)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(0xfbbf24, 0x796950)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(0x796950, 0x221b11)).toBeGreaterThanOrEqual(3.0);
+    expect(contrast(0x64748b, 0x141922)).toBeGreaterThanOrEqual(3.0);
     expect(contrast(0x4ade80, 0x18241d)).toBeGreaterThanOrEqual(3.0);
 
     // Zero steady-state idle redraw churn over 60 frames
@@ -6721,9 +6731,14 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.armoryBonusSlots[3]!.titleText.style.color).toBe('#94a3b8');
     expect(s.armoryBonusSlots[3]!.subText.style.color).toBe('#94a3b8');
     expect(s.armoryBonusSlots[3]!.subText.text).toBe('+10% 灰烬/级 · 升级 25 灰烬');
+    const slot0OwnedPips = s.overlayGfx.fillRects.filter((r) => r.y === 659 && r.h === 3 && r.x >= 40 && r.x < 264);
+    expect(slot0OwnedPips).toHaveLength(5);
+    expect(slot0OwnedPips.filter((r) => r.color === 0x7dd3fc)).toHaveLength(1);
+    expect(slot0OwnedPips.filter((r) => r.color === 0x557085)).toHaveLength(4);
     const slot3Pips = s.overlayGfx.fillRects.filter((r) => r.y === 735 && r.h === 3 && r.x >= 286 && r.x < 510);
     expect(slot3Pips).toHaveLength(4);
-    expect(slot3Pips.filter((r) => r.color === 0x252d3b)).toHaveLength(4);
+    expect(slot3Pips.filter((r) => r.color === 0x64748b)).toHaveLength(4);
+    expect(contrast(slot3Pips[0]!.color, 0x141922)).toBeGreaterThanOrEqual(3.0);
 
     // Verify all 4 bonuses at every Lv.1..maxLevel-1 stay strictly <= 214px with zero ellipsis/overflow
     for (const lvl of [1, 2, 3, 4] as const) {

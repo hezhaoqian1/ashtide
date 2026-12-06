@@ -339,7 +339,7 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(boss.phaseTransitionTicks).toBe(30); // 0.50s Phase 3 stagger
   });
 
-  it('holds at Phase 2 stopRange (y=490), caps summoned ash-mites at 7, fires heat_flare (+18 heat -> overheat), and prevents premature tide clear', () => {
+  it('holds at Phase 2 stopRange (y=490), caps summoned ash-mites at 7, fires heat_flare (+16 active-fire overheat & -12 cease-fire vent-deflect), and prevents premature tide clear', () => {
     const state = createSimState(5004, {
       totalTides: 1,
       enableUpgrades: false,
@@ -360,16 +360,27 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(boss.formIndex).toBe(2);
     expect(boss.summonedInPhaseCount).toBe(3);
 
-    // Set turret heat to 85 so +18 heat_flare pushes it over 100 into overheat!
+    // Set turret heat to 85 so +16 heat_flare while actively firing (recoil > 0) pushes it over 100 into overheat!
     state.turret.heat = 85;
 
     const abilityEvents: BossAbilityEvent[] = [];
     let overheatFromFlare = false;
     let firstTelegraphTick = -1;
     let firstTriggerTick = -1;
+    let firstFlareEv: BossAbilityEvent | undefined;
+    let secondFlareEv: BossAbilityEvent | undefined;
+    let heatAfterSecondFlare = -1;
 
-    // Step 15 seconds (900 ticks): covers 0.45s stagger, stopRange hold, heat_flare cycle, and 2 periodic summons (3+2+2=7 cap)
+    // Step 15 seconds (900 ticks): covers 0.45s stagger, stopRange hold, 2 heat_flare cycles (active-fire +16 -> overheat, then cease-fire -12 vent-deflect), and 2 periodic summons (3+2+2=7 cap)
     for (let t = 0; t < 900; t += 1) {
+      // Simulate active-firing recoil on the 1st flare detonation only (without firing stray 9999-dmg shots at mites)
+      if (
+        firstTriggerTick < 0 &&
+        boss.telegraphKind === 'heat_flare' &&
+        boss.telegraphTicksLeft === 1
+      ) {
+        state.turret.recoil = 0.5;
+      }
       const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       for (const ev of evs) {
         if (ev.type === 'boss_ability') {
@@ -377,17 +388,23 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
           if (ev.abilityKind === 'heat_flare' && ev.phase === 'telegraph' && firstTelegraphTick < 0) {
             firstTelegraphTick = ev.tick;
           }
-          if (ev.abilityKind === 'heat_flare' && ev.phase === 'trigger' && firstTriggerTick < 0) {
-            firstTriggerTick = ev.tick;
+          if (ev.abilityKind === 'heat_flare' && ev.phase === 'trigger') {
+            if (firstTriggerTick < 0) {
+              firstTriggerTick = ev.tick;
+              firstFlareEv = ev;
+            } else if (!secondFlareEv) {
+              secondFlareEv = ev;
+              heatAfterSecondFlare = state.turret.heat;
+            }
           }
         } else if (ev.type === 'overheat' && ev.entered) {
           overheatFromFlare = true;
         }
       }
-      // Keep turret un-overheated after first flare test so we inspect stopRange/summons cleanly
+      // Keep turret un-overheated on a warm barrel (heat=30) after first flare test so 2nd flare verifies cease-fire vent-deflect cleanly
       if (overheatFromFlare && state.turret.overheated) {
         state.turret.overheated = false;
-        state.turret.heat = 10;
+        state.turret.heat = 30;
       }
     }
 
@@ -395,10 +412,17 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(boss.y).toBeCloseTo(DEFENSE_LINE_Y - 440 * ROAD_TO_WORLD_SCALE, 5);
     expect(boss.vy).toBe(0);
 
-    // Heat flare telegraphed for exact 0.9s (54 ticks) and pushed turret into overheat
+    // 1st heat_flare (active recoil): telegraphed exact 0.9s (54 ticks), emitted value=16 / counterplayBreak=false, and pushed turret into overheat
     expect(firstTelegraphTick).toBeGreaterThan(0);
     expect(firstTriggerTick - firstTelegraphTick).toBe(Math.round(0.9 * TICK_RATE));
+    expect(firstFlareEv?.value).toBe(16);
+    expect(firstFlareEv?.counterplayBreak).toBe(false);
     expect(overheatFromFlare).toBe(true);
+
+    // 2nd heat_flare (disciplined cease-fire on warm barrel heat=30): nullified +16 and vented -12 -> heat=18!
+    expect(secondFlareEv?.value).toBe(0);
+    expect(secondFlareEv?.counterplayBreak).toBe(true);
+    expect(heatAfterSecondFlare).toBeCloseTo(18, 5);
 
     // Periodic summons capped strictly at 7 (entry 3 + periodic 2 + periodic 2 = 7)
     expect(boss.summonedInPhaseCount).toBe(7);

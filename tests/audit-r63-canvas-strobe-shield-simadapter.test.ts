@@ -1760,7 +1760,7 @@ describe('R63 Canvas Strobe, Shield Contrast/Geometry & SimAdapter Regression Su
     const projOps = projSpy.ops.slice(baseSpy.ops.length);
     expect(projOps.length).toBeGreaterThanOrEqual(16);
 
-    // Identify mortar internal nose-dot backing (filled circle arc at (r*0.95, 0) in Pass 2)
+    // Identify mortar nose-dot backing (filled circle arc at (r*0.95, 0) in Pass 1)
     const isMortarNoseBacking = (op: SpyOp): boolean =>
       op.op === 'fill' &&
       op.color.toUpperCase() === DARK_BACKING_CSS &&
@@ -1775,6 +1775,7 @@ describe('R63 Canvas Strobe, Shield Contrast/Geometry & SimAdapter Regression Su
     for (const op of projOps) {
       if (isMortarNoseBacking(op)) {
         mortarNoseBackingOrder = op.order;
+        outerBackingOrders.push(op.order);
       } else if (op.color.toUpperCase() === DARK_BACKING_CSS) {
         outerBackingOrders.push(op.order);
       } else {
@@ -1785,17 +1786,18 @@ describe('R63 Canvas Strobe, Shield Contrast/Geometry & SimAdapter Regression Su
       }
     }
 
-    expect(outerBackingOrders.length).toBeGreaterThanOrEqual(8);
+    expect(outerBackingOrders.length).toBeGreaterThanOrEqual(9);
     expect(fgOrders.length).toBeGreaterThanOrEqual(8);
     const lastOuterBackingOrder = Math.max(...outerBackingOrders);
     const firstFgOrder = Math.min(...fgOrders);
     expect(
       lastOuterBackingOrder,
-      'every Pass-1 projectile dark backing must execute strictly before the first Pass-2 foreground draw',
+      'every Pass-1 projectile dark backing (including mortar nose-dot) must execute strictly before the first Pass-2 foreground draw',
     ).toBeLessThan(firstFgOrder);
 
-    // Mortar's internal nose-dot backing remains inside Pass 2 immediately before its hot nose dot
-    expect(mortarNoseBackingOrder).toBeGreaterThan(firstFgOrder);
+    // Mortar nose-dot dark backing executes in Pass 1 (before any Pass-2 foreground) and strictly before its hot nose dot
+    expect(mortarNoseBackingOrder).toBeGreaterThanOrEqual(0);
+    expect(mortarNoseBackingOrder).toBeLessThan(firstFgOrder);
     expect(mortarNoseDotOrder).toBeGreaterThan(mortarNoseBackingOrder);
   });
 
@@ -2083,17 +2085,17 @@ describe('R63 Canvas Strobe, Shield Contrast/Geometry & SimAdapter Regression Su
         species: 'kiln-ram',
         kind: 'crawler' as const,
         r: 18.2,
-        // Plow corner at (1.16r, ±0.76r) -> hypot = 1.38679r ≈ 25.24px
-        minRequiredR: 18.2 * Math.hypot(1.16, 0.76),
-        expectedR: Math.max(18.2 + 5, 18.2 * 1.48),
+        // Plow corner outer fg edge at (1.16r, ±0.76r) + 1.3px fg half-width + 2.75px shield bk half-width
+        minRequiredR: 18.2 * Math.hypot(1.16, 0.76) + 1.3 + 2.75,
+        expectedR: Math.max(18.2 + 12, 18.2 * 1.62),
       },
       {
         species: 'scorch-hexer',
         kind: 'spitter' as const,
         r: 14,
-        // Charge telegraph outer reach at charge->0.01: 0.92r + 0.58r = 1.50r = 21.0px
-        minRequiredR: 14 * 1.5,
-        expectedR: Math.max(14 + 5, 14 * 1.56),
+        // Charge telegraph outer reach at charge->0.01 (0.92r + 0.58r + 0.9px) + 2.75px shield bk half-width
+        minRequiredR: 14 * 1.5 + 0.9 + 2.75,
+        expectedR: Math.max(14 + 12, 14 * 1.85),
       },
       {
         species: 'flare-skitter',

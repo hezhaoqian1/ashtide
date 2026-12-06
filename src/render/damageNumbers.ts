@@ -93,6 +93,12 @@ const MAX_CORRIDOR_EVICT_DIST_SQ = MAX_CORRIDOR_EVICT_DIST * MAX_CORRIDOR_EVICT_
 const STD_POPUP_MAX_WIDTH = 125;
 const MAX_STD_FRAME_DISP = 136;
 const MAX_STD_FRAME_DISP_SQ = MAX_STD_FRAME_DISP * MAX_STD_FRAME_DISP;
+// Minimum pre-collision frame-sync displacement leaving <= 20px of MAX_STD_FRAME_DISP (136px)
+// budget so only genuinely deadlocked >=116px setBounds/sync shifts can fire the scoped escape
+// hatch (moderate 48..115px follow shifts into saturation keep single-budget <=145px cap).
+const LARGE_FRAME_SYNC_ORIGIN_PX = MAX_STD_FRAME_DISP - 20;
+const LARGE_FRAME_SYNC_ORIGIN_PX_SQ =
+  LARGE_FRAME_SYNC_ORIGIN_PX * LARGE_FRAME_SYNC_ORIGIN_PX;
 const ENTITY_FOLLOW_MS = 120;
 const ENTITY_FOLLOW_RATIO = 0.55;
 const COMBO_WINDOW_MS = 520;
@@ -438,6 +444,7 @@ interface DamageNumberSlot {
   slashAlpha: number;
   slashElapsedMs: number;
   revealDelayMs: number;
+  rendered: boolean;
   hasBoundsOverride: boolean;
   overrideBounds: RenderRoadBounds | null;
   overrideBoundsBuf: MutableRoadBounds;
@@ -486,6 +493,7 @@ function createEmptySlot(): DamageNumberSlot {
     slashAlpha: 0,
     slashElapsedMs: 0,
     revealDelayMs: 0,
+    rendered: false,
     hasBoundsOverride: false,
     overrideBounds: null,
     overrideBoundsBuf: { left: 0, right: 0, top: 0, bottom: 0, orientation: undefined },
@@ -646,6 +654,7 @@ export class DamageNumberPool {
   private frameSyncOriginX: Float64Array;
   private frameSyncOriginY: Float64Array;
   private hasFrameSyncOrigin: Uint8Array;
+  private largeFrameSyncOrigin: Uint8Array;
   private colHasRect: Uint8Array;
   private setBoundsNeedsDodge: Uint8Array;
   private failedRelocMask: Uint8Array;
@@ -742,6 +751,7 @@ export class DamageNumberPool {
     this.frameSyncOriginX = new Float64Array(cap);
     this.frameSyncOriginY = new Float64Array(cap);
     this.hasFrameSyncOrigin = new Uint8Array(cap);
+    this.largeFrameSyncOrigin = new Uint8Array(cap);
     this.colHasRect = new Uint8Array(cap);
     this.setBoundsNeedsDodge = new Uint8Array(cap);
     this.failedRelocMask = new Uint8Array(cap);
@@ -814,7 +824,11 @@ export class DamageNumberPool {
     for (let k = 0; k < activeLen; k += 1) {
       const slotIdx = activeIndices[k]!;
       const slot = this.slots[slotIdx]!;
-      if (hasFrameSyncOrigin[slotIdx] === 1 && slot.ageMs > 0 && slot.revealDelayMs <= 0) {
+      if (
+        hasFrameSyncOrigin[slotIdx] === 1 &&
+        (slot.rendered || slot.ageMs > 0) &&
+        slot.revealDelayMs <= 0
+      ) {
         colStartX[k] = frameSyncOriginX[slotIdx]!;
         colStartY[k] = frameSyncOriginY[slotIdx]!;
       } else {
@@ -1011,7 +1025,7 @@ export class DamageNumberPool {
             const pass1Dy = curY - preOrigY;
             const pass1DistSq = pass1Dx * pass1Dx + pass1Dy * pass1Dy;
             const enforcePass2Cap =
-              slot.ageMs > 0 &&
+              (slot.rendered || slot.ageMs > 0) &&
               slot.revealDelayMs <= 0 &&
               pass1DistSq <= MAX_STD_FRAME_DISP_SQ + 1e-6;
             let nextX = curX;
@@ -1476,11 +1490,13 @@ export class DamageNumberPool {
         this.bossSilhouetteBackoffAnchorTop = this.bossSilhouetteTopExtent;
         this.bossSilhouetteBackoffAnchorBottom = this.bossSilhouetteBottomExtent;
       }
+      const largeFrameSyncOrigin = this.largeFrameSyncOrigin;
       for (let k = 0; k < activeLen; k += 1) {
         const slotIdx = activeIndices[k]!;
         const slot = this.slots[slotIdx]!;
-        if (slot.ageMs <= 0 || slot.revealDelayMs > 0) {
+        if ((!slot.rendered && slot.ageMs <= 0) || slot.revealDelayMs > 0) {
           hasFrameSyncOrigin[slotIdx] = 0;
+          largeFrameSyncOrigin[slotIdx] = 0;
           continue;
         }
         const fdx = slot.x - colStartX[k]!;
@@ -1491,8 +1507,10 @@ export class DamageNumberPool {
             frameSyncOriginX[slotIdx] = colStartX[k]!;
             frameSyncOriginY[slotIdx] = colStartY[k]!;
             hasFrameSyncOrigin[slotIdx] = 1;
+            largeFrameSyncOrigin[slotIdx] = movedSq >= LARGE_FRAME_SYNC_ORIGIN_PX_SQ ? 1 : 0;
           } else {
             hasFrameSyncOrigin[slotIdx] = 0;
+            largeFrameSyncOrigin[slotIdx] = 0;
           }
         }
       }
@@ -1702,6 +1720,10 @@ export class DamageNumberPool {
             this.frameSyncOriginY[i] = beforeY;
             this.hasFrameSyncOrigin[i] = 1;
           }
+          const syncDx = slot.x - this.frameSyncOriginX[i]!;
+          const syncDy = slot.y - this.frameSyncOriginY[i]!;
+          this.largeFrameSyncOrigin[i] =
+            syncDx * syncDx + syncDy * syncDy >= LARGE_FRAME_SYNC_ORIGIN_PX_SQ ? 1 : 0;
           slot.sepOffsetX += slot.x - beforeX;
           slot.sepOffsetY += slot.y - beforeY;
           this.relocBackoffFrames[i] = 0;
@@ -2155,6 +2177,7 @@ export class DamageNumberPool {
       this.frameSyncOriginX = new Float64Array(nextCapacity);
       this.frameSyncOriginY = new Float64Array(nextCapacity);
       this.hasFrameSyncOrigin = new Uint8Array(nextCapacity);
+      this.largeFrameSyncOrigin = new Uint8Array(nextCapacity);
       this.colHasRect = new Uint8Array(nextCapacity);
       this.setBoundsNeedsDodge = new Uint8Array(nextCapacity);
       this.failedRelocMask = new Uint8Array(nextCapacity);
@@ -4682,6 +4705,7 @@ export class DamageNumberPool {
     slot.slashAlpha = tier === 'crit' ? 1 : 0;
     slot.slashElapsedMs = 0;
     slot.revealDelayMs = safeRevealDelayMs;
+    slot.rendered = false;
     slot.hasBoundsOverride = hasBoundsOverride;
     if (hasBoundsOverride && effectiveBounds !== null) {
       const buf = slot.overrideBoundsBuf;
@@ -4698,6 +4722,7 @@ export class DamageNumberPool {
     this.corridorBackoffFrames[slotIndex] = 0;
     this.bossSilhouetteBackoffFrames[slotIndex] = 0;
     this.hasFrameSyncOrigin[slotIndex] = 0;
+    this.largeFrameSyncOrigin[slotIndex] = 0;
 
     if (safeRevealDelayMs <= 0 && pos.hadOverlap) {
       this.collisionsDirty = true;
@@ -4780,39 +4805,51 @@ export class DamageNumberPool {
       if (shouldFollow) {
         // Pending popups stay 100% locked to moving enemies during the brief freeze/flash handoff
         const followRatio = isPending ? 1 : ENTITY_FOLLOW_RATIO;
-        let followDx = dx * followRatio;
-        let followDy = dy * followRatio;
-        if (!isPending && this.hasFrameSyncOrigin[slotIdx] === 1) {
-          const origX = this.frameSyncOriginX[slotIdx]!;
-          const origY = this.frameSyncOriginY[slotIdx]!;
-          const nx = slot.x + followDx - origX;
-          const ny = slot.y + followDy - origY;
-          if (nx * nx + ny * ny > MAX_STD_FRAME_DISP_SQ) {
-            const ox = slot.x - origX;
-            const oy = slot.y - origY;
-            const qa = followDx * followDx + followDy * followDy;
-            const qc = ox * ox + oy * oy - MAX_STD_FRAME_DISP_SQ;
-            if (qa > 1e-8 && qc < 0) {
-              const qb = 2 * (ox * followDx + oy * followDy);
-              const qDisc = qb * qb - 4 * qa * qc;
-              const tMax = qDisc > 0 ? clamp01((-qb + Math.sqrt(qDisc)) / (2 * qa)) : 0;
-              followDx *= tMax;
-              followDy *= tMax;
-            } else {
-              followDx = 0;
-              followDy = 0;
-            }
-          }
-        }
+        const followDx = dx * followRatio;
+        const followDy = dy * followRatio;
         rect = this.fillSlotFlightRect(slot, this.flightRectScratchA);
         hasRectComputed = true;
 
-        slot.originX += followDx;
-        slot.originY += followDy;
-        slot.startX += followDx;
-        slot.startY += followDy;
-        slot.x += followDx;
-        slot.y += followDy;
+        // [R67-F1] Clamp proposed target position into flight rect BEFORE evaluating the
+        // MAX_STD_FRAME_DISP_SQ follow-cap so a diagonal upward surge + ceiling lift can never
+        // pass pre-clamp checks and then exceed 145px once snapped back onto rect.minY.
+        let clampedTargetX = slot.x + followDx;
+        let clampedTargetY = slot.y + followDy;
+        if (rect) {
+          clampedTargetX = clamp(clampedTargetX, rect.minX, rect.maxX);
+          clampedTargetY = clamp(clampedTargetY, rect.minY, rect.maxY);
+        }
+        let effDx = clampedTargetX - slot.x;
+        let effDy = clampedTargetY - slot.y;
+        if (!isPending && this.hasFrameSyncOrigin[slotIdx] === 1) {
+          const origX = this.frameSyncOriginX[slotIdx]!;
+          const origY = this.frameSyncOriginY[slotIdx]!;
+          const nx = clampedTargetX - origX;
+          const ny = clampedTargetY - origY;
+          if (nx * nx + ny * ny > MAX_STD_FRAME_DISP_SQ) {
+            const ox = slot.x - origX;
+            const oy = slot.y - origY;
+            const qa = effDx * effDx + effDy * effDy;
+            const qc = ox * ox + oy * oy - MAX_STD_FRAME_DISP_SQ;
+            if (qa > 1e-8 && qc < 0) {
+              const qb = 2 * (ox * effDx + oy * effDy);
+              const qDisc = qb * qb - 4 * qa * qc;
+              const tMax = qDisc > 0 ? clamp01((-qb + Math.sqrt(qDisc)) / (2 * qa)) : 0;
+              effDx *= tMax;
+              effDy *= tMax;
+            } else {
+              effDx = 0;
+              effDy = 0;
+            }
+          }
+        }
+
+        slot.originX += isPending ? followDx : effDx;
+        slot.originY += isPending ? followDy : effDy;
+        slot.startX += effDx;
+        slot.startY += effDy;
+        slot.x += effDx;
+        slot.y += effDy;
 
         if (rect) {
           slot.startX = clamp(slot.startX, rect.minX, rect.maxX);
@@ -4969,6 +5006,10 @@ export class DamageNumberPool {
           this.frameSyncOriginY[slotIdx] = prevY;
           this.hasFrameSyncOrigin[slotIdx] = 1;
         }
+        const syncDx = slot.x - this.frameSyncOriginX[slotIdx]!;
+        const syncDy = slot.y - this.frameSyncOriginY[slotIdx]!;
+        this.largeFrameSyncOrigin[slotIdx] =
+          syncDx * syncDx + syncDy * syncDy >= LARGE_FRAME_SYNC_ORIGIN_PX_SQ ? 1 : 0;
         this.corridorBackoffFrames[slotIdx] = 0;
         if (heldMoved) {
           this.relocBackoffFrames[slotIdx] = 0;
@@ -5052,7 +5093,7 @@ export class DamageNumberPool {
     let hasBoundA = rectA !== null;
     let minAx = rectA ? rectA.minX : Number.NEGATIVE_INFINITY;
     let maxAx = rectA ? rectA.maxX : Number.POSITIVE_INFINITY;
-    if (a.boxWidth <= STD_POPUP_MAX_WIDTH) {
+    if (a.boxWidth <= STD_POPUP_MAX_WIDTH || (a.rendered && a.revealDelayMs <= 0)) {
       const aDy = a.y - aStartY;
       const aRemSq = MAX_STD_FRAME_DISP_SQ - aDy * aDy;
       const aMaxDx = aRemSq > 0 ? Math.sqrt(aRemSq) : 0;
@@ -5070,7 +5111,7 @@ export class DamageNumberPool {
     let hasBoundB = rectB !== null;
     let minBx = rectB ? rectB.minX : Number.NEGATIVE_INFINITY;
     let maxBx = rectB ? rectB.maxX : Number.POSITIVE_INFINITY;
-    if (b.boxWidth <= STD_POPUP_MAX_WIDTH) {
+    if (b.boxWidth <= STD_POPUP_MAX_WIDTH || (b.rendered && b.revealDelayMs <= 0)) {
       const bDy = b.y - bStartY;
       const bRemSq = MAX_STD_FRAME_DISP_SQ - bDy * bDy;
       const bMaxDx = bRemSq > 0 ? Math.sqrt(bRemSq) : 0;
@@ -5142,7 +5183,7 @@ export class DamageNumberPool {
     let hasBoundA = rectA !== null;
     let minAy = rectA ? rectA.minY : Number.NEGATIVE_INFINITY;
     let maxAy = rectA ? rectA.maxY : Number.POSITIVE_INFINITY;
-    if (a.boxWidth <= STD_POPUP_MAX_WIDTH) {
+    if (a.boxWidth <= STD_POPUP_MAX_WIDTH || (a.rendered && a.revealDelayMs <= 0)) {
       const aDx = a.x - aStartX;
       const aRemSq = MAX_STD_FRAME_DISP_SQ - aDx * aDx;
       const aMaxDy = aRemSq > 0 ? Math.sqrt(aRemSq) : 0;
@@ -5160,7 +5201,7 @@ export class DamageNumberPool {
     let hasBoundB = rectB !== null;
     let minBy = rectB ? rectB.minY : Number.NEGATIVE_INFINITY;
     let maxBy = rectB ? rectB.maxY : Number.POSITIVE_INFINITY;
-    if (b.boxWidth <= STD_POPUP_MAX_WIDTH) {
+    if (b.boxWidth <= STD_POPUP_MAX_WIDTH || (b.rendered && b.revealDelayMs <= 0)) {
       const bDx = b.x - bStartX;
       const bRemSq = MAX_STD_FRAME_DISP_SQ - bDx * bDx;
       const bMaxDy = bRemSq > 0 ? Math.sqrt(bRemSq) : 0;
@@ -5880,10 +5921,10 @@ export class DamageNumberPool {
     const origY = m.y;
     const frameOrigX = this.colStartX[slotOrderIdx]!;
     const frameOrigY = this.colStartY[slotOrderIdx]!;
-    // Never bypass MAX_STD_FRAME_DISP for already-visible popups (m.ageMs > 0), even when the
+    // Never bypass MAX_STD_FRAME_DISP for already-visible popups (m.rendered || m.ageMs > 0), even when the
     // Boss silhouette just activated ([R52-BUG-1]). If no clear escape lies within 136px on
     // activation, glide smoothly toward the nearest clear escape across 2 frames instead.
-    const enforceDispCap = m.ageMs > 0;
+    const enforceDispCap = m.rendered || m.ageMs > 0;
     const maxDisp = MAX_STD_FRAME_DISP;
     const maxDispSq = MAX_STD_FRAME_DISP_SQ;
     const trackUncappedTarget = enforceDispCap && allowMultiFrameStep;
@@ -7417,13 +7458,15 @@ export class DamageNumberPool {
     // 1. Direct neighbor-edge escapes around the blocker (cardinal, vertical-under/over blocker, and diagonals)
     const bReqX = Math.max(minX, (m.boxWidth + blocker.boxWidth) * 0.5 + OVERLAP_GAP_X) + 0.5;
     const bReqY = Math.max(minY, (m.boxHeight + blocker.boxHeight) * 0.5 + OVERLAP_GAP_Y) + 0.5;
-    // Hard local radius cap preserves single-frame jump <= 145px ([R22-6], [R26-3]) including
-    // ~4-6px rise/follow for standard popups (boxWidth <= 125 -> strictly <= 136px, NEVER widened
-    // when colliding with a wide crit plate), while letting ultra-wide aggregated plates
-    // (boxWidth > 125, e.g. 1803×46 with bReqX > 134) step cleanly past wide blockers.
+    // Hard local radius cap preserves single-frame jump <= 145px ([R22-6], [R26-3], [R57-FIND-1])
+    // including ~4-6px rise/follow for standard popups and already-rendered revealed wide crit
+    // plates (boxWidth > 125). Prefer vertical/tiered dodges within MAX_STD_FRAME_DISP (136px)
+    // first; only unrendered initial wide-plate placement (e.g. spawn/bounds layout before first
+    // frame) may probe past 136px to settle wide 1803×46 plates cleanly in one pass.
     const isWidePlate = m.boxWidth > STD_POPUP_MAX_WIDTH;
+    const isRevealedWide = isWidePlate && m.rendered && m.revealDelayMs <= 0;
     const maxRelocDist =
-      isWidePlate && bReqX > 134
+      isWidePlate && !isRevealedWide && bReqX > 134
         ? Math.min(240, Math.max(142, Math.ceil(bReqX + 28)))
         : MAX_STD_FRAME_DISP;
     const maxRelocDistSq = maxRelocDist * maxRelocDist;
@@ -7519,10 +7562,19 @@ export class DamageNumberPool {
 
     if (bestDistSq === Number.POSITIVE_INFINITY) {
       // 2. Bounded local expanding ring grid scan scaled to max(self, blocker) box so normals/crits
-      //    can step cleanly past wide 105-154x77 crit plates within maxRelocDistSq <= 140px.
+      //    can step cleanly past wide 105-154x77 crit plates within maxRelocDistSq <= 136px.
       const refW = m.boxWidth > blocker.boxWidth ? m.boxWidth : blocker.boxWidth;
       const refH = m.boxHeight > blocker.boxHeight ? m.boxHeight : blocker.boxHeight;
-      const stepXUpper = isWidePlate && bReqX > 142 ? Math.ceil(maxRelocDist / 3) : 46;
+      const wideStepRef =
+        isWidePlate && bReqX > 142
+          ? Math.min(240, Math.max(142, Math.ceil(bReqX + 28)))
+          : maxRelocDist;
+      const stepXUpper =
+        isWidePlate && bReqX > 142
+          ? isRevealedWide
+            ? Math.min(64, Math.ceil(wideStepRef / 3))
+            : Math.ceil(maxRelocDist / 3)
+          : 46;
       const stepX = Math.max(
         16,
         Math.min(
@@ -7589,6 +7641,50 @@ export class DamageNumberPool {
         }
         if (bestDistSq < Number.POSITIVE_INFINITY) {
           break;
+        }
+      }
+    }
+
+    // 2b. For ultra-wide crit plates (boxWidth > 125) when Stage 1 + grid scan miss exact
+    //     blocker-edge clearance within MAX_STD_FRAME_DISP (136px), probe vertical/tiered
+    //     diagonal pockets (origX ± {52, 92}, blocker.y ± bReqY) within 136px ([R57-FIND-1]).
+    if (bestDistSq === Number.POSITIVE_INFINITY && isWidePlate) {
+      for (let wc = 0; wc < 8; wc += 1) {
+        const tierDx = (wc & 4) === 0 ? 52 : 92;
+        const signX = (wc & 1) === 0 ? -1 : 1;
+        const signY = (wc & 2) === 0 ? 1 : -1;
+        const rawTx = origX + signX * tierDx;
+        const rawTy = blocker.y + signY * bReqY;
+        const tx = hasRect ? clamp(rawTx, rMinX, rMaxX) : rawTx;
+        const ty = hasRect ? clamp(rawTy, rMinY, rMaxY) : rawTy;
+        if (avoidCorridor && this.overlapsCorridor(tx, ty, halfW, halfH)) {
+          continue;
+        }
+        if (
+          (avoidBossBody || avoidOwnBody) &&
+          this.overlapsEntityBody(tx, ty, halfW, halfH, ownEx, ownEy, ownEr, ownTopClear, ownBotClear, ownBarHalfW)
+        ) {
+          continue;
+        }
+        if (avoidBossSil && this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
+          continue;
+        }
+        const cdx = tx - origX;
+        const cdy = ty - origY;
+        if (cdx * cdx + cdy * cdy <= 1e-4) {
+          continue;
+        }
+        const fdx = tx - frameOrigX;
+        const fdy = ty - frameOrigY;
+        const frameDistSq = fdx * fdx + fdy * fdy;
+        if (
+          frameDistSq <= maxRelocDistSq &&
+          frameDistSq < bestDistSq &&
+          !this.overlapsOtherRevealed(activeLen, slotOrderIdx, tx, ty, m.boxWidth, m.boxHeight, minX, minY)
+        ) {
+          bestDistSq = frameDistSq;
+          bestX = tx;
+          bestY = ty;
         }
       }
     }
@@ -7936,6 +8032,124 @@ export class DamageNumberPool {
     }
   }
 
+  private hasOverlappingLargeSyncSlot(activeLen: number, minX: number, minY: number): boolean {
+    const activeIndices = this.activeIndicesScratch;
+    const largeSync = this.largeFrameSyncOrigin;
+    for (let k = 0; k < activeLen; k += 1) {
+      const slotIdx = activeIndices[k]!;
+      if (largeSync[slotIdx] !== 1) {
+        continue;
+      }
+      const slot = this.slots[slotIdx]!;
+      if (
+        this.overlapsOtherRevealed(
+          activeLen,
+          k,
+          slot.x,
+          slot.y,
+          slot.boxWidth,
+          slot.boxHeight,
+          minX,
+          minY,
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private prepareLargeSyncEscapeHatch(
+    activeLen: number,
+    minX: number,
+    minY: number,
+    clearNonCorridor: boolean,
+  ): boolean {
+    const activeIndices = this.activeIndicesScratch;
+    const largeSync = this.largeFrameSyncOrigin;
+    const colStartX = this.colStartX;
+    const colStartY = this.colStartY;
+    const relocBackoff = this.relocBackoffFrames;
+    const relocated = this.relocatedThisFrame;
+    const corridorBackoff = this.corridorBackoffFrames;
+    let preparedAny = false;
+    for (let k = 0; k < activeLen; k += 1) {
+      const slotIdx = activeIndices[k]!;
+      if (largeSync[slotIdx] !== 1) {
+        continue;
+      }
+      const slot = this.slots[slotIdx]!;
+      if (
+        !this.overlapsOtherRevealed(
+          activeLen,
+          k,
+          slot.x,
+          slot.y,
+          slot.boxWidth,
+          slot.boxHeight,
+          minX,
+          minY,
+        )
+      ) {
+        continue;
+      }
+      colStartX[k] = slot.x;
+      colStartY[k] = slot.y;
+      relocBackoff[slotIdx] = 0;
+      relocated[slotIdx] = 0;
+      if (
+        clearNonCorridor &&
+        corridorBackoff[slotIdx]! > 0 &&
+        !this.overlapsCorridor(slot.x, slot.y, slot.boxWidth * 0.5, slot.boxHeight * 0.5)
+      ) {
+        corridorBackoff[slotIdx] = 0;
+      }
+      preparedAny = true;
+    }
+    return preparedAny;
+  }
+
+  private clearRelocatedForOverlappingLargeSync(
+    activeLen: number,
+    minX: number,
+    minY: number,
+    clearNonCorridor: boolean,
+  ): void {
+    const activeIndices = this.activeIndicesScratch;
+    const largeSync = this.largeFrameSyncOrigin;
+    const relocated = this.relocatedThisFrame;
+    const corridorBackoff = this.corridorBackoffFrames;
+    for (let k = 0; k < activeLen; k += 1) {
+      const slotIdx = activeIndices[k]!;
+      if (largeSync[slotIdx] !== 1) {
+        continue;
+      }
+      const slot = this.slots[slotIdx]!;
+      if (
+        !this.overlapsOtherRevealed(
+          activeLen,
+          k,
+          slot.x,
+          slot.y,
+          slot.boxWidth,
+          slot.boxHeight,
+          minX,
+          minY,
+        )
+      ) {
+        continue;
+      }
+      relocated[slotIdx] = 0;
+      if (
+        clearNonCorridor &&
+        corridorBackoff[slotIdx]! > 0 &&
+        !this.overlapsCorridor(slot.x, slot.y, slot.boxWidth * 0.5, slot.boxHeight * 0.5)
+      ) {
+        corridorBackoff[slotIdx] = 0;
+      }
+    }
+  }
+
   private resolveActiveCollisions(): void {
     const activeIndices = this.activeIndicesScratch;
     activeIndices.length = 0;
@@ -7952,6 +8166,7 @@ export class DamageNumberPool {
     const activeLen = activeIndices.length;
     if (activeLen === 0 || (activeLen < 2 && !this.corridorActive && !this.bossSilhouetteActive)) {
       this.hasFrameSyncOrigin.fill(0);
+      this.largeFrameSyncOrigin.fill(0);
       return;
     }
 
@@ -7965,13 +8180,14 @@ export class DamageNumberPool {
     const frameSyncOriginX = this.frameSyncOriginX;
     const frameSyncOriginY = this.frameSyncOriginY;
     const hasFrameSyncOrigin = this.hasFrameSyncOrigin;
+    const largeFrameSyncOrigin = this.largeFrameSyncOrigin;
     const colHasRect = this.colHasRect;
     const scratchA = this.flightRectScratchA;
     let anyCanFitOutsideCorridor = false;
     let anyBossAnchor = false;
     let anyNonBossAnchor = false;
     let anyBossSilhouetteSubject = false;
-    let hadFrameSyncOrigin = false;
+    let hadLargeFrameSyncOrigin = false;
 
     for (let k = 0; k < activeLen; k += 1) {
       const slotIdx = activeIndices[k]!;
@@ -7980,10 +8196,13 @@ export class DamageNumberPool {
         colStartX[k] = frameSyncOriginX[slotIdx]!;
         colStartY[k] = frameSyncOriginY[slotIdx]!;
         hasFrameSyncOrigin[slotIdx] = 0;
-        hadFrameSyncOrigin = true;
+        if (largeFrameSyncOrigin[slotIdx] === 1) {
+          hadLargeFrameSyncOrigin = true;
+        }
       } else {
         colStartX[k] = slot.x;
         colStartY[k] = slot.y;
+        largeFrameSyncOrigin[slotIdx] = 0;
       }
       const slotIsLargeBoss =
         slot.hasEntityAnchor && slot.entityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX;
@@ -8078,6 +8297,7 @@ export class DamageNumberPool {
     if (!useCorridor) {
       if (activeLen < 2) {
         hasFrameSyncOrigin.fill(0);
+        largeFrameSyncOrigin.fill(0);
         return;
       }
       const respectOwnBodyNow = anyNonBossAnchor && activeLen <= 32;
@@ -8171,7 +8391,7 @@ export class DamageNumberPool {
             }
             if (
               anyBossSilhouetteSubject &&
-              !(hadFrameSyncOrigin && this.hasAnyRevealedOverlap(activeLen, minX, minY))
+              !(hadLargeFrameSyncOrigin && this.hasOverlappingLargeSyncSlot(activeLen, minX, minY))
             ) {
               this.stampBossSilhouetteBackoff(activeLen);
             }
@@ -8180,20 +8400,17 @@ export class DamageNumberPool {
           this.runPairwiseSeparation(activeLen, minX, minY, 48, false, false, false, false, false);
         }
       }
-      // Escape hatch for preserved frameSyncOrigin deadlocks ([R63-R2]): if a near-136px
-      // setBounds()/syncTargetPositions() shift exhausted remaining displacement budget and left
-      // residual overlap, re-anchor colStartX/Y to current positions and resolve cleanly without
-      // perturbing the normal path whenever zero residual overlap remains.
-      if (hadFrameSyncOrigin && this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
-        for (let k = 0; k < activeLen; k += 1) {
-          const slot = this.slots[activeIndices[k]!]!;
-          colStartX[k] = slot.x;
-          colStartY[k] = slot.y;
-        }
+      // Escape hatch for preserved large-sync deadlocks ([R63-R2], [R68-D2]): ONLY fire when at
+      // least one currently overlapping revealed slot experienced a >= 116px setBounds/sync shift
+      // (leaving <= 20px of MAX_STD_FRAME_DISP budget), and ONLY re-anchor colStartX/Y & clear
+      // backoff/relocated flags for those overlapping large-sync slots (NEVER clear pool-wide
+      // relocBackoffFrames or re-anchor non-sync / moderate-follow slots).
+      if (
+        hadLargeFrameSyncOrigin &&
+        this.prepareLargeSyncEscapeHatch(activeLen, minX, minY, false)
+      ) {
         this.relocAttemptsUsed = 0;
         this.relocFailedUsed = 0;
-        this.relocatedThisFrame.fill(0);
-        this.relocBackoffFrames.fill(0);
         if (respectAnyEntity) {
           this.runPairwiseSeparation(
             activeLen,
@@ -8247,7 +8464,7 @@ export class DamageNumberPool {
         if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
           this.relocAttemptsUsed = 0;
           this.relocFailedUsed = 0;
-          this.relocatedThisFrame.fill(0);
+          this.clearRelocatedForOverlappingLargeSync(activeLen, minX, minY, false);
           this.runPairwiseSeparation(activeLen, minX, minY, 24, false, true, false, false, false);
           this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14, false, false, false);
           if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
@@ -8259,6 +8476,7 @@ export class DamageNumberPool {
         }
       }
       hasFrameSyncOrigin.fill(0);
+      largeFrameSyncOrigin.fill(0);
       return;
     }
 
@@ -8302,6 +8520,7 @@ export class DamageNumberPool {
     }
     if (activeLen < 2) {
       hasFrameSyncOrigin.fill(0);
+      largeFrameSyncOrigin.fill(0);
       return;
     }
 
@@ -8399,7 +8618,7 @@ export class DamageNumberPool {
         }
         if (
           anyBossSilhouetteSubject &&
-          !(hadFrameSyncOrigin && this.hasAnyRevealedOverlap(activeLen, minX, minY))
+          !(hadLargeFrameSyncOrigin && this.hasOverlappingLargeSyncSlot(activeLen, minX, minY))
         ) {
           this.stampBossSilhouetteBackoff(activeLen);
         }
@@ -8415,24 +8634,24 @@ export class DamageNumberPool {
         }
       }
     }
-    // Corridor-aware escape hatch for preserved frameSyncOrigin deadlocks ([R63-R2]): re-anchor
-    // colStartX/Y to current positions, try corridor-preserving escapes first so popups stay
-    // outside an active Boss warning corridor whenever flanks have room, then relax only if needed.
-    if (hadFrameSyncOrigin && this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
-      for (let k = 0; k < activeLen; k += 1) {
-        const slot = this.slots[activeIndices[k]!]!;
-        colStartX[k] = slot.x;
-        colStartY[k] = slot.y;
-      }
+    // Corridor-aware escape hatch for preserved large-sync deadlocks ([R63-R2], [R68-D2]):
+    // ONLY fire when at least one currently overlapping revealed slot experienced a >= 116px
+    // setBounds/sync shift (leaving <= 20px of MAX_STD_FRAME_DISP budget), and ONLY re-anchor
+    // colStartX/Y & clear backoff/relocated flags for those overlapping large-sync slots (NEVER
+    // clear pool-wide relocBackoffFrames or re-anchor non-sync / moderate-follow slots).
+    if (
+      hadLargeFrameSyncOrigin &&
+      this.prepareLargeSyncEscapeHatch(activeLen, minX, minY, true)
+    ) {
       this.relocAttemptsUsed = 0;
       this.relocFailedUsed = 0;
-      this.relocatedThisFrame.fill(0);
-      this.relocBackoffFrames.fill(0);
-      this.clearNonCorridorBackoff(activeLen);
 
       let fallbackCorrEvictFails = 0;
       for (let k = 0; k < activeLen && fallbackCorrEvictFails < maxCorridorEvictFails; k += 1) {
         const slotIdx = activeIndices[k]!;
+        if (largeFrameSyncOrigin[slotIdx] !== 1) {
+          continue;
+        }
         const slot = this.slots[slotIdx]!;
         const halfW = slot.boxWidth * 0.5;
         const halfH = slot.boxHeight * 0.5;
@@ -8526,15 +8745,14 @@ export class DamageNumberPool {
         if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
           this.relocAttemptsUsed = 0;
           this.relocFailedUsed = 0;
-          this.relocatedThisFrame.fill(0);
-          this.clearNonCorridorBackoff(activeLen);
+          this.clearRelocatedForOverlappingLargeSync(activeLen, minX, minY, true);
           this.runPairwiseSeparation(activeLen, minX, minY, 24, true, true, false, false, false);
           this.runPostPassRelocation(activeLen, minX, minY, true, false, 32, 14, false, false, false);
         }
         if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
           this.relocAttemptsUsed = 0;
           this.relocFailedUsed = 0;
-          this.relocatedThisFrame.fill(0);
+          this.clearRelocatedForOverlappingLargeSync(activeLen, minX, minY, false);
           this.runPairwiseSeparation(activeLen, minX, minY, 24, false, true, false, false, false);
           this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14, false, false, false);
           if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
@@ -8557,6 +8775,7 @@ export class DamageNumberPool {
       }
     }
     hasFrameSyncOrigin.fill(0);
+    largeFrameSyncOrigin.fill(0);
   }
 
   private runPairwiseSeparation(
@@ -8681,6 +8900,7 @@ export class DamageNumberPool {
           // Break wall-to-wall 1D wedges (e.g., horizontal row pinned left-to-right or vertical column
           // pinned top-to-bottom under Boss Warning top=308) by cross-axis splitting ONE jammed pair,
           // then letting subsequent minimum-penetration passes settle the ripple cleanly.
+          let flippedWideToX = false;
           if (allowUnjamFlip && !flippedOneThisPass && canSepX && canSepY) {
             const canFlipY = preferX && needY <= 135;
             const canFlipX = !preferX && needX <= Math.max(135, Math.ceil(reqX + 4));
@@ -8688,6 +8908,13 @@ export class DamageNumberPool {
               if (flipEligibleSeen >= flipTargetOrdinal) {
                 preferX = !preferX;
                 flippedOneThisPass = true;
+                if (
+                  canFlipX &&
+                  ((a.boxWidth > STD_POPUP_MAX_WIDTH && a.rendered && a.revealDelayMs <= 0) ||
+                    (b.boxWidth > STD_POPUP_MAX_WIDTH && b.rendered && b.revealDelayMs <= 0))
+                ) {
+                  flippedWideToX = true;
+                }
               }
               flipEligibleSeen += 1;
             }
@@ -8696,38 +8923,51 @@ export class DamageNumberPool {
           const aStartY = this.colStartY[ai]!;
           const bStartX = this.colStartX[bi]!;
           const bStartY = this.colStartY[bi]!;
-          let resolved = preferX
-            ? (canSepX &&
-                this.separatePairX(
-                  a,
-                  b,
-                  dx,
-                  absDx,
-                  reqX,
-                  needX,
-                  rectA,
-                  rectB,
-                  aStartX,
-                  aStartY,
-                  bStartX,
-                  bStartY,
-                )) ||
+          let resolved = false;
+          if (preferX) {
+            resolved =
+              canSepX &&
+              this.separatePairX(
+                a,
+                b,
+                dx,
+                absDx,
+                reqX,
+                needX,
+                rectA,
+                rectB,
+                aStartX,
+                aStartY,
+                bStartX,
+                bStartY,
+              );
+            // When an unjam flip breaks a jammed vertical column of revealed ultra-wide plates
+            // ([R57-FIND-1]), commit the bounded <= 136px partial horizontal glide step instead of
+            // falling back to separatePairY (which only bounces the overlap back up/down the stack).
+            const commitWideHorizontalGlide =
+              !resolved &&
+              flippedWideToX &&
+              this.partialSepScratch.axis === 1 &&
+              partial.gain >= 40;
+            if (!resolved && !commitWideHorizontalGlide && canSepY) {
+              resolved = this.separatePairY(
+                a,
+                b,
+                dy,
+                absDy,
+                reqY,
+                needY,
+                rectA,
+                rectB,
+                aStartX,
+                aStartY,
+                bStartX,
+                bStartY,
+              );
+            }
+          } else {
+            resolved =
               (canSepY &&
-                this.separatePairY(
-                  a,
-                  b,
-                  dy,
-                  absDy,
-                  reqY,
-                  needY,
-                  rectA,
-                  rectB,
-                  aStartX,
-                  aStartY,
-                  bStartX,
-                  bStartY,
-                ))
-            : (canSepY &&
                 this.separatePairY(
                   a,
                   b,
@@ -8757,6 +8997,7 @@ export class DamageNumberPool {
                   bStartX,
                   bStartY,
                 ));
+          }
 
           if (!resolved && partial.axis !== 0) {
             if (partial.axis === 1) {
@@ -8843,6 +9084,7 @@ export class DamageNumberPool {
       slot.slashElapsedMs += activeDt;
       if (slot.ageMs >= slot.lifetimeMs) {
         slot.active = false;
+        slot.rendered = false;
         slot.entityTopClearancePx = 0;
         slot.entityBottomClearancePx = 0;
         slot.entityBarHalfWidthPx = 0;
@@ -8850,6 +9092,7 @@ export class DamageNumberPool {
         corridorBackoff[slotIdx] = 0;
         bossSilBackoff[slotIdx] = 0;
         this.hasFrameSyncOrigin[slotIdx] = 0;
+        this.largeFrameSyncOrigin[slotIdx] = 0;
         expiredAny = true;
         continue;
       }
@@ -8994,6 +9237,7 @@ export class DamageNumberPool {
     }
     if (!this.collisionsDirty) {
       this.hasFrameSyncOrigin.fill(0);
+      this.largeFrameSyncOrigin.fill(0);
     }
   }
 
@@ -9007,6 +9251,7 @@ export class DamageNumberPool {
       if (!slot.active || slot.revealDelayMs > 0) {
         continue;
       }
+      slot.rendered = true;
       active.push(slotToItem(slot));
     }
     this.cachedSnapshot = active;
@@ -9023,6 +9268,7 @@ export class DamageNumberPool {
       if (!slot || !slot.active || slot.revealDelayMs > 0) {
         continue;
       }
+      slot.rendered = true;
       let item = this.activeViewPool[outLen];
       if (item === undefined) {
         item = slotToItem(slot) as MutableDamageNumberItem;
@@ -9135,6 +9381,7 @@ export class DamageNumberPool {
   clear(): void {
     for (const slot of this.slots) {
       slot.active = false;
+      slot.rendered = false;
       slot.revealDelayMs = 0;
       slot.slashElapsedMs = 0;
       slot.entityTopClearancePx = 0;
@@ -9168,6 +9415,7 @@ export class DamageNumberPool {
     this.corridorBackoffFrames.fill(0);
     this.bossSilhouetteBackoffFrames.fill(0);
     this.hasFrameSyncOrigin.fill(0);
+    this.largeFrameSyncOrigin.fill(0);
     this.clockMs = 0;
     this.collisionsDirty = false;
     this.cachedSnapshot = [];
