@@ -199,34 +199,108 @@ function hasRecognizedSaveFields(obj: Record<string, unknown>): boolean {
   return false;
 }
 
+type CanonicalStackFrame =
+  | {
+      readonly kind: 'array';
+      readonly arr: readonly unknown[];
+      index: number;
+    }
+  | {
+      readonly kind: 'object';
+      readonly obj: Record<string, unknown>;
+      readonly keys: readonly string[];
+      index: number;
+      emitted: number;
+    };
+
+function canonicalStringifyPrimitive(value: unknown): string {
+  if (typeof value === 'bigint') {
+    return JSON.stringify(value.toString());
+  }
+  const serialized = JSON.stringify(value);
+  return serialized === undefined ? 'null' : serialized;
+}
+
 /**
  * Deterministic canonical JSON serialization with recursively sorted object keys.
- * Guarantees stable checksums regardless of property insertion order.
+ * Uses an explicit iterative stack with cycle detection so deeply nested or circular
+ * inputs never overflow the JS call stack while remaining bit-identical for valid JSON.
  */
 export function canonicalStringify(value: unknown): string {
   if (value === null || typeof value !== 'object') {
-    const serialized = JSON.stringify(value);
-    return serialized === undefined ? 'null' : serialized;
+    return canonicalStringifyPrimitive(value);
   }
-  if (Array.isArray(value)) {
-    const parts: string[] = [];
-    for (let i = 0; i < value.length; i += 1) {
-      parts.push(canonicalStringify(value[i]));
+
+  const out: string[] = [];
+  const ancestors = new WeakSet<object>();
+  const stack: CanonicalStackFrame[] = [];
+
+  const pushContainer = (container: object): void => {
+    if (ancestors.has(container)) {
+      out.push('"[Circular]"');
+      return;
     }
-    return `[${parts.join(',')}]`;
-  }
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj).sort();
-  const entries: string[] = [];
-  for (let i = 0; i < keys.length; i += 1) {
-    const k = keys[i]!;
-    const v = obj[k];
-    if (v === undefined || typeof v === 'function' || typeof v === 'symbol') {
-      continue;
+    ancestors.add(container);
+    if (Array.isArray(container)) {
+      out.push('[');
+      stack.push({ kind: 'array', arr: container, index: 0 });
+    } else {
+      out.push('{');
+      const obj = container as Record<string, unknown>;
+      const keys = Object.keys(obj).sort();
+      stack.push({ kind: 'object', obj, keys, index: 0, emitted: 0 });
     }
-    entries.push(`${JSON.stringify(k)}:${canonicalStringify(v)}`);
+  };
+
+  pushContainer(value);
+
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!;
+    if (frame.kind === 'array') {
+      if (frame.index >= frame.arr.length) {
+        out.push(']');
+        ancestors.delete(frame.arr);
+        stack.pop();
+        continue;
+      }
+      const idx = frame.index;
+      frame.index += 1;
+      if (idx > 0) {
+        out.push(',');
+      }
+      const elem = frame.arr[idx];
+      if (elem === null || typeof elem !== 'object') {
+        out.push(canonicalStringifyPrimitive(elem));
+      } else {
+        pushContainer(elem);
+      }
+    } else {
+      if (frame.index >= frame.keys.length) {
+        out.push('}');
+        ancestors.delete(frame.obj);
+        stack.pop();
+        continue;
+      }
+      const key = frame.keys[frame.index]!;
+      frame.index += 1;
+      const prop = frame.obj[key];
+      if (prop === undefined || typeof prop === 'function' || typeof prop === 'symbol') {
+        continue;
+      }
+      if (frame.emitted > 0) {
+        out.push(',');
+      }
+      frame.emitted += 1;
+      out.push(`${JSON.stringify(key)}:`);
+      if (prop === null || typeof prop !== 'object') {
+        out.push(canonicalStringifyPrimitive(prop));
+      } else {
+        pushContainer(prop);
+      }
+    }
   }
-  return `{${entries.join(',')}}`;
+
+  return out.join('');
 }
 
 /**
@@ -589,7 +663,11 @@ function inspectAndMigrateMetaSave(
  * guaranteed-valid `MetaSaveData`. Never throws.
  */
 export function migrateAndSanitizeMetaSave(raw: unknown): MetaSaveData {
-  return inspectAndMigrateMetaSave(raw).data;
+  try {
+    return inspectAndMigrateMetaSave(raw).data;
+  } catch {
+    return createDefaultMetaSaveData();
+  }
 }
 
 /**
@@ -687,13 +765,16 @@ export function mergeMonotonicMetaSave(
   });
 }
 
-export function createMetaSaveEnvelope(data: MetaSaveData): MetaSaveEnvelope {
-  const sanitized = migrateAndSanitizeMetaSave(data);
+function buildMetaSaveEnvelopeFromSanitized(sanitized: MetaSaveData): MetaSaveEnvelope {
   return {
     v: META_SAVE_SCHEMA_VERSION,
     checksum: computeMetaChecksum(sanitized),
     payload: sanitized,
   };
+}
+
+export function createMetaSaveEnvelope(data: MetaSaveData): MetaSaveEnvelope {
+  return buildMetaSaveEnvelopeFromSanitized(migrateAndSanitizeMetaSave(data));
 }
 
 interface VerifiedEnvelope {
@@ -715,7 +796,12 @@ function verifyMetaEnvelope(parsed: unknown): VerifiedEnvelope {
   ) {
     return { valid: false, version: 0 };
   }
-  const expectedChecksum = computeMetaChecksum(parsed.payload);
+  let expectedChecksum: string;
+  try {
+    expectedChecksum = computeMetaChecksum(parsed.payload);
+  } catch {
+    return { valid: false, version: parsed.v };
+  }
   if (parsed.checksum !== expectedChecksum) {
     return { valid: false, version: parsed.v };
   }
@@ -813,8 +899,10 @@ const NOT_FUTURE_SAVE: FutureSaveInfo = {
   enveloped: false,
 };
 
-function inspectFutureSaveRaw(raw: string | null): FutureSaveInfo {
-  const parsed = safeParseJson(raw);
+function inspectFutureSaveParsed(parsed: {
+  readonly ok: boolean;
+  readonly value: unknown;
+}): FutureSaveInfo {
   if (!parsed.ok) {
     return NOT_FUTURE_SAVE;
   }
@@ -839,6 +927,10 @@ function inspectFutureSaveRaw(raw: string | null): FutureSaveInfo {
     }
   }
   return NOT_FUTURE_SAVE;
+}
+
+function inspectFutureSaveRaw(raw: string | null): FutureSaveInfo {
+  return inspectFutureSaveParsed(safeParseJson(raw));
 }
 
 function compareFuturePrecedence(a: FutureSaveInfo, b: FutureSaveInfo): number {
@@ -898,21 +990,28 @@ function selectFutureArchivePayload(
   rawFutureArchive: string | null,
 ): string | null {
   const primaryFuture = inspectFutureSaveRaw(rawPrimary);
-  const backupFuture = inspectFutureSaveRaw(rawBackup);
-  const archivedFuture = inspectFutureSaveRaw(rawFutureArchive);
-
-  const primaryIsAuthoritative = isAuthoritativePrimaryRaw(rawPrimary, primaryFuture);
-  const backupIsValidEnvelope = isValidChecksummedEnvelopeRaw(rawBackup);
+  const backupFuture =
+    rawBackup === rawPrimary ? primaryFuture : inspectFutureSaveRaw(rawBackup);
+  const archivedFuture =
+    rawFutureArchive === rawPrimary
+      ? primaryFuture
+      : rawFutureArchive === rawBackup
+        ? backupFuture
+        : inspectFutureSaveRaw(rawFutureArchive);
 
   const primaryIsTrustedFuture =
     rawPrimary !== null &&
     primaryFuture.isFuture &&
-    (primaryFuture.enveloped || (!backupIsValidEnvelope && !archivedFuture.enveloped));
+    (primaryFuture.enveloped ||
+      (!archivedFuture.enveloped &&
+        !(rawBackup !== rawPrimary && isValidChecksummedEnvelopeRaw(rawBackup))));
 
   const backupIsTrustedFuture =
     rawBackup !== null &&
     backupFuture.isFuture &&
-    (backupFuture.enveloped || (!primaryIsAuthoritative && !archivedFuture.enveloped));
+    (backupFuture.enveloped ||
+      (!archivedFuture.enveloped &&
+        !(rawBackup !== rawPrimary && isAuthoritativePrimaryRaw(rawPrimary, primaryFuture))));
 
   let best: { readonly raw: string; readonly info: FutureSaveInfo } | null = null;
   if (rawFutureArchive !== null && archivedFuture.isFuture) {
@@ -1177,18 +1276,18 @@ export function inspectExternalMetaSave(
   }
 
   const parsedPrimary = safeParseJson(rawPrimary);
-  const parsedBackup = safeParseJson(rawBackup);
+  const parsedBackup = rawBackup === rawPrimary ? parsedPrimary : safeParseJson(rawBackup);
 
   // 1. Primary valid JSON + valid checksum envelope
   if (parsedPrimary.ok) {
     const primaryEnv = verifyMetaEnvelope(parsedPrimary.value);
     if (primaryEnv.valid && primaryEnv.payload !== undefined) {
-      const primaryEffectiveVersion = getEnvelopeEffectiveVersion(primaryEnv);
+      const primaryPayloadVersion = readPayloadVersion(primaryEnv.payload, 0);
+      const primaryEffectiveVersion = Math.max(primaryEnv.version, primaryPayloadVersion);
       if (primaryEffectiveVersion > META_SAVE_SCHEMA_VERSION) {
         return { status: 'future_version', version: primaryEffectiveVersion };
       }
       const migrated = inspectAndMigrateMetaSave(primaryEnv.payload, primaryEnv.version);
-      const primaryPayloadVersion = readPayloadVersion(primaryEnv.payload, 0);
       const needsMigration =
         primaryEnv.version < META_SAVE_SCHEMA_VERSION ||
         (primaryEnv.version === META_SAVE_SCHEMA_VERSION &&
@@ -1228,15 +1327,13 @@ export function inspectExternalMetaSave(
   if (parsedBackup.ok) {
     const backupEnv = verifyMetaEnvelope(parsedBackup.value);
     if (backupEnv.valid && backupEnv.payload !== undefined) {
-      const backupEffectiveVersion = getEnvelopeEffectiveVersion(backupEnv);
+      const backupPayloadVersion = readPayloadVersion(backupEnv.payload, 0);
+      const backupEffectiveVersion = Math.max(backupEnv.version, backupPayloadVersion);
       if (backupEffectiveVersion > META_SAVE_SCHEMA_VERSION) {
         return { status: 'future_version', version: backupEffectiveVersion };
       }
       const restored = inspectAndMigrateMetaSave(backupEnv.payload, backupEnv.version);
-      const backupSourceVersion = Math.min(
-        backupEnv.version,
-        readPayloadVersion(backupEnv.payload, 0),
-      );
+      const backupSourceVersion = Math.min(backupEnv.version, backupPayloadVersion);
       return {
         status: 'recovered_from_backup',
         data: restored.data,
@@ -1435,7 +1532,22 @@ export function saveMetaSaveWithRaw(
       backupRaw: null,
     };
   }
-  const encoded = JSON.stringify(createMetaSaveEnvelope(data));
+  let encoded: string;
+  try {
+    const sanitized = inspectAndMigrateMetaSave(data).data;
+    encoded = JSON.stringify(buildMetaSaveEnvelopeFromSanitized(sanitized));
+  } catch (err) {
+    return {
+      result: {
+        ok: false,
+        error: readStorageError(err, 'storage_serialize_failed'),
+        primarySaved: false,
+        backupSaved: false,
+      },
+      encoded: '',
+      backupRaw: null,
+    };
+  }
   const primaryRead = tryGetItem(storage, META_SAVE_KEY);
   const backupRead = tryGetItem(storage, META_SAVE_BACKUP_KEY);
   const futureRead = tryGetItem(storage, META_SAVE_FUTURE_BACKUP_KEY);
@@ -1623,7 +1735,7 @@ export function loadMetaSaveWithRaw(
   }
 
   const parsedPrimary = safeParseJson(rawPrimary);
-  const parsedBackup = safeParseJson(rawBackup);
+  const parsedBackup = rawBackup === rawPrimary ? parsedPrimary : safeParseJson(rawBackup);
 
   // 1. Primary valid JSON + valid checksum envelope
   if (parsedPrimary.ok) {
@@ -1631,7 +1743,7 @@ export function loadMetaSaveWithRaw(
     if (primaryEnv.valid && primaryEnv.payload !== undefined) {
       const migrated = inspectAndMigrateMetaSave(primaryEnv.payload, primaryEnv.version);
       const primaryPayloadVersion = readPayloadVersion(primaryEnv.payload, 0);
-      const primaryEffectiveVersion = getEnvelopeEffectiveVersion(primaryEnv);
+      const primaryEffectiveVersion = Math.max(primaryEnv.version, primaryPayloadVersion);
       const needsMigration =
         primaryEffectiveVersion <= META_SAVE_SCHEMA_VERSION &&
         (primaryEnv.version < META_SAVE_SCHEMA_VERSION ||
@@ -1659,9 +1771,10 @@ export function loadMetaSaveWithRaw(
       let healPersistResult: MetaSaveResult | undefined;
       let nextBackupRaw: string | null = rawBackup;
       if (!readOnly && partialReadError === undefined && rawPrimary !== null && rawBackup !== rawPrimary) {
-        const backupFuture = inspectFutureSaveRaw(rawBackup);
-        const backupIsValidEnvelope = isValidChecksummedEnvelopeRaw(rawBackup);
+        const backupFuture = inspectFutureSaveParsed(parsedBackup);
         if (primaryEffectiveVersion > META_SAVE_SCHEMA_VERSION) {
+          const backupIsValidEnvelope =
+            parsedBackup.ok && verifyMetaEnvelope(parsedBackup.value).valid;
           if (
             shouldMirrorFutureToBackup(
               { isFuture: true, version: primaryEffectiveVersion, enveloped: true },
@@ -1767,7 +1880,7 @@ export function loadMetaSaveWithRaw(
             rawBackup !== rawPrimary &&
             shouldMirrorFutureToBackup(
               { isFuture: true, version: detectedVersion, enveloped: false },
-              inspectFutureSaveRaw(rawBackup),
+              inspectFutureSaveParsed(parsedBackup),
               false,
             )
           ) {
@@ -1826,7 +1939,7 @@ export function loadMetaSaveWithRaw(
     if (backupEnv.valid && backupEnv.payload !== undefined) {
       const restored = inspectAndMigrateMetaSave(backupEnv.payload, backupEnv.version);
       const backupPayloadVersion = readPayloadVersion(backupEnv.payload, 0);
-      const backupEffectiveVersion = getEnvelopeEffectiveVersion(backupEnv);
+      const backupEffectiveVersion = Math.max(backupEnv.version, backupPayloadVersion);
       const backupSourceVersion =
         backupEffectiveVersion <= META_SAVE_SCHEMA_VERSION
           ? Math.min(backupEnv.version, backupPayloadVersion)
