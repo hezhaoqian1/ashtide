@@ -270,10 +270,12 @@ import {
   drawAsherExpansionMarkers,
   drawBulwarkSlamRing,
   drawCapacitorStrikeBolt,
+  drawChokeBoreFocusCones,
   drawClusterCinderletMine,
   drawConcussionShockRing,
   drawCryoInversionHalo,
   drawEmberDetonationBurst,
+  drawEmergencyBulkheadShutter,
   drawExpansionCombatPipStrip,
   drawFuelAirDetonation,
   drawFurnaceOverpressureBlast,
@@ -281,6 +283,9 @@ import {
   drawPainShackleTether,
   drawQuenchCryoCone,
   drawResonanceCraterFx,
+  drawShredResonanceArc,
+  drawSlagBleedHeatBand,
+  drawSlagContagionLinkBurst,
   drawSlagMineStake,
   drawTerminalExecutionSlash,
   drawTrenchBaffleSpikePulse,
@@ -296,6 +301,7 @@ import {
   type BankshotSparkOptions,
   type BulwarkSlamRingOptions,
   type CapacitorStrikeBoltOptions,
+  type ChokeBoreFocusConesOptions,
   type ClipBoundsRect,
   type ClusterCinderletMineOptions,
   type ClusterCinderletMode,
@@ -303,6 +309,7 @@ import {
   type CryoInversionHaloOptions,
   type DeployableDrawOptions,
   type EmberDetonationOptions,
+  type EmergencyBulkheadShutterOptions,
   type ExpansionCombatPipKind,
   type ExpansionCombatPipStripOptions,
   type FuelAirDetonationOptions,
@@ -311,6 +318,9 @@ import {
   type QuenchCryoConeOptions,
   type ResonanceCraterFxOptions,
   type ResonanceCraterMode,
+  type ShredResonanceArcOptions,
+  type SlagBleedHeatBandOptions,
+  type SlagContagionLinkBurstOptions,
   type SlagMineStakeOptions,
   type TerminalExecutionSlashOptions,
   type TrenchBaffleSpikePulseOptions,
@@ -613,12 +623,21 @@ const EXPANSION_OWNER_BULWARK_SLAM = 1 << 9;
 const EXPANSION_OWNER_TERMINAL_EXECUTION = 1 << 10;
 const EXPANSION_OWNER_CINDERLET_DETONATE = 1 << 11;
 const EXPANSION_OWNER_TRENCH_SPIKE = 1 << 12;
+const EXPANSION_OWNER_SLAG_CONTAGION = 1 << 13;
+const EXPANSION_OWNER_SHRED_RESONANCE = 1 << 14;
+const EXPANSION_OWNER_EMERGENCY_BULKHEAD = 1 << 15;
 const MAX_TERMINAL_EXECUTION_FX = 12, TERMINAL_EXECUTION_FX_LIFE_MS = 260;
 const MAX_CINDERLET_DETONATE_FX = 16, CINDERLET_DETONATE_FX_LIFE_MS = 280, CINDERLET_ARMED_RADIUS_PX = 13;
 const MAX_TRENCH_SPIKE_FX = 6, TRENCH_SPIKE_FX_LIFE_MS = 340, TRENCH_SPIKE_DEFAULT_RADIUS_PX = 120 * ROAD_TO_WORLD_SCALE;
 const CRYO_INVERSION_HALO_RADIUS_PX = 42, CRYO_INVERSION_HALO_SMOOTH_MS = 180;
 const WELD_DRONE_PULSE_MS = 420, WELD_DRONE_DEFAULT_LEFT_X = 96, WELD_DRONE_DEFAULT_RIGHT_X = 444, WELD_DRONE_DEFAULT_Y = 826, WELD_DRONE_DEFAULT_RADIUS_PX = 12;
 const BATCH3A_BRIGHT_COOLDOWN_MS = 340, BATCH3A_THROTTLED_ALPHA_SCALE = 0.24;
+const MAX_SLAG_CONTAGION_FX = 10, SLAG_CONTAGION_FX_LIFE_MS = 320, SLAG_CONTAGION_DEFAULT_RADIUS_PX = 145 * ROAD_TO_WORLD_SCALE;
+const MAX_SHRED_RESONANCE_FX = 12, SHRED_RESONANCE_FX_LIFE_MS = 280, SHRED_RESONANCE_IMPACT_RADIUS_PX = 16;
+const MAX_EMERGENCY_BULKHEAD_FX = 4, EMERGENCY_BULKHEAD_FX_LIFE_MS = 480, EMERGENCY_BULKHEAD_HEIGHT_PX = 24;
+const SLAG_BLEED_BAND_SMOOTH_MS = 180, SLAG_BLEED_DEFAULT_DELAY_TICKS = Math.max(1, Math.round(0.25 * TICK_RATE));
+const SLAG_BLEED_DEFAULT_DEPTH_PX = 190 * ROAD_TO_WORLD_SCALE, EMERGENCY_BULKHEAD_DEFAULT_INVULN_TICKS = Math.max(1, Math.round(2.2 * TICK_RATE));
+const BATCH3B_BRIGHT_COOLDOWN_MS = 340, BATCH3B_THROTTLED_ALPHA_SCALE = 0.24;
 const DEFAULT_PAIN_SHACKLE_BREAK_DIST_ROAD_UNITS = 300;
 const AEGIS_DISCHARGE_FLASH_MS = 220;
 // WCAG 2.1 SC 2.3.1: clamp bright shield-discharge shock rings & Aegis deflected bolts to <= 2.94 Hz (< 3 Hz)
@@ -1218,6 +1237,18 @@ interface CinderletDetonateFxEntry {
 interface TrenchSpikeFxEntry {
   active: boolean; x: number; y: number; radiusPx: number;
   bright: boolean; remainingMs: number; lifeMs: number;
+}
+interface SlagContagionFxEntry {
+  active: boolean; x: number; y: number; radiusPx: number; targetCount: number;
+  t0x: number; t0y: number; t1x: number; t1y: number; t2x: number; t2y: number;
+  seed: number; bright: boolean; remainingMs: number; lifeMs: number;
+}
+interface ShredResonanceFxEntry {
+  active: boolean; fromX: number; fromY: number; toX: number; toY: number;
+  shredRatio: number; seed: number; bright: boolean; remainingMs: number; lifeMs: number;
+}
+interface EmergencyBulkheadFxEntry {
+  active: boolean; invulnTicks: number; bright: boolean; remainingMs: number; lifeMs: number;
 }
 
 interface ImpactRing {
@@ -6264,6 +6295,17 @@ export class AshtideScene extends Phaser.Scene {
   private cryoInversionHaloStepped = false;
   private weldDroneLeftPulseMs = 0;
   private weldDroneRightPulseMs = 0;
+  private slagContagionFxPool: SlagContagionFxEntry[] = [];
+  private slagContagionFxCursor = 0;
+  private slagContagionBrightCooldownMs = 0;
+  private shredResonanceFxPool: ShredResonanceFxEntry[] = [];
+  private shredResonanceFxCursor = 0;
+  private shredResonanceBrightCooldownMs = 0;
+  private emergencyBulkheadFxPool: EmergencyBulkheadFxEntry[] = [];
+  private emergencyBulkheadFxCursor = 0;
+  private emergencyBulkheadBrightCooldownMs = 0;
+  private slagBleedBandRatio = 0;
+  private slagBleedBandStepped = false;
   private aegisDischargeFlashMs = 0;
   private aegisDischargeBrightCooldownMs = 0;
   private aegisDischargeFlashBright = false;
@@ -6628,6 +6670,48 @@ export class AshtideScene extends Phaser.Scene {
     x: WELD_DRONE_DEFAULT_LEFT_X, y: WELD_DRONE_DEFAULT_Y, targetX: TURRET_X, targetY: TURRET_Y,
     radiusPx: WELD_DRONE_DEFAULT_RADIUS_PX, tier0Boosted: false, weldPulse: 0, timeSec: 0,
     flashEnabled: true, flashIntensity: 1, bounds: WORLD_PROJECTILE_CLIP_BOUNDS, alphaScale: 1,
+  };
+  private readonly slagBleedOptScratch: {
+    leftX: number; rightX: number; defenseY: number; bandDepthPx: number; ventProgress: number;
+    heatRatio: number; timeSec: number; flashEnabled: boolean; flashIntensity: number;
+    bounds: ClipBoundsRect; alphaScale: number;
+  } = {
+    leftX: WORLD_HIGHWAY_CLIP_BOUNDS.minX, rightX: WORLD_HIGHWAY_CLIP_BOUNDS.maxX, defenseY: DEFENSE_LINE_Y,
+    bandDepthPx: SLAG_BLEED_DEFAULT_DEPTH_PX, ventProgress: 0, heatRatio: 0, timeSec: 0,
+    flashEnabled: true, flashIntensity: 1, bounds: WORLD_HIGHWAY_CLIP_BOUNDS, alphaScale: 1,
+  };
+  private readonly chokeBoreOptScratch: {
+    x: number; y: number; aimAngle: number; rangePx: number; halfAngleRad: number; focusRatio: number;
+    timeSec: number; flashEnabled: boolean; flashIntensity: number; bounds: ClipBoundsRect; alphaScale: number;
+  } = {
+    x: TURRET_X, y: TURRET_Y, aimAngle: -Math.PI * 0.5, rangePx: 220, halfAngleRad: 0.03, focusRatio: 0.85,
+    timeSec: 0, flashEnabled: true, flashIntensity: 1, bounds: WORLD_PROJECTILE_CLIP_BOUNDS, alphaScale: 1,
+  };
+  private readonly slagContagionOptScratch: {
+    x: number; y: number; radiusPx: number; progress: number; targetCount: number;
+    t0x: number; t0y: number; t1x: number; t1y: number; t2x: number; t2y: number;
+    flashEnabled: boolean; flashIntensity: number; seed: number; bounds: ClipBoundsRect; alphaScale: number;
+  } = {
+    x: 0, y: 0, radiusPx: SLAG_CONTAGION_DEFAULT_RADIUS_PX, progress: 0, targetCount: 0,
+    t0x: Number.NaN, t0y: Number.NaN, t1x: Number.NaN, t1y: Number.NaN, t2x: Number.NaN, t2y: Number.NaN,
+    flashEnabled: true, flashIntensity: 1, seed: 0, bounds: WORLD_HIGHWAY_CLIP_BOUNDS, alphaScale: 1,
+  };
+  private readonly shredResonanceOptScratch: {
+    fromX: number; fromY: number; toX: number; toY: number; shredRatio: number; progress: number;
+    impactRadiusPx: number; flashEnabled: boolean; flashIntensity: number; seed: number;
+    bounds: ClipBoundsRect; alphaScale: number;
+  } = {
+    fromX: 0, fromY: 0, toX: 0, toY: 0, shredRatio: 0.4, progress: 0,
+    impactRadiusPx: SHRED_RESONANCE_IMPACT_RADIUS_PX, flashEnabled: true, flashIntensity: 1, seed: 0,
+    bounds: WORLD_HIGHWAY_CLIP_BOUNDS, alphaScale: 1,
+  };
+  private readonly emergencyBulkheadOptScratch: {
+    leftX: number; rightX: number; y: number; heightPx: number; active: boolean; remainingRatio: number;
+    timeSec: number; flashEnabled: boolean; flashIntensity: number; bounds: ClipBoundsRect; alphaScale: number;
+  } = {
+    leftX: WORLD_HIGHWAY_CLIP_BOUNDS.minX, rightX: WORLD_HIGHWAY_CLIP_BOUNDS.maxX, y: DEFENSE_LINE_Y,
+    heightPx: EMERGENCY_BULKHEAD_HEIGHT_PX, active: true, remainingRatio: 1,
+    timeSec: 0, flashEnabled: true, flashIntensity: 1, bounds: WORLD_HIGHWAY_CLIP_BOUNDS, alphaScale: 1,
   };
   private readonly bankshotAimClipScratch: {
     minX: number;
@@ -8060,6 +8144,8 @@ export class AshtideScene extends Phaser.Scene {
     this.terminalExecutionBrightCooldownMs = 0; this.cinderletDetonateBrightCooldownMs = 0; this.trenchSpikeBrightCooldownMs = 0;
     this.cryoInversionHaloRatio = 0; this.cryoInversionHaloStepped = false;
     this.weldDroneLeftPulseMs = 0; this.weldDroneRightPulseMs = 0;
+    this.slagContagionBrightCooldownMs = 0; this.shredResonanceBrightCooldownMs = 0; this.emergencyBulkheadBrightCooldownMs = 0;
+    this.slagBleedBandRatio = 0; this.slagBleedBandStepped = false;
     this.damageNumberPool?.clearBossSilhouetteExclusion();
     this.clearDamageNumberNonBossFlippedBars();
     this.lastReticleValid = false;
@@ -8243,6 +8329,8 @@ export class AshtideScene extends Phaser.Scene {
     this.terminalExecutionBrightCooldownMs = 0; this.cinderletDetonateBrightCooldownMs = 0; this.trenchSpikeBrightCooldownMs = 0;
     this.cryoInversionHaloRatio = 0; this.cryoInversionHaloStepped = false;
     this.weldDroneLeftPulseMs = 0; this.weldDroneRightPulseMs = 0;
+    this.slagContagionBrightCooldownMs = 0; this.shredResonanceBrightCooldownMs = 0; this.emergencyBulkheadBrightCooldownMs = 0;
+    this.slagBleedBandRatio = 0; this.slagBleedBandStepped = false;
     this.damageNumberPool?.clearBossSilhouetteExclusion();
     this.clearDamageNumberNonBossFlippedBars();
     this.lastReticleValid = false;
@@ -8329,6 +8417,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hitProjMatchScratch.matchedProj = null;
     this.hitProjMatchScratch.matchedPreSnap = null;
     this.hitProjMatchScratch.matchedDeployableRay = false;
+    this.hitProjMatchScratch.matchedTurretRayIdx = -1;
     this.preStepProjectileCount = 0;
     this.preStepProjIndexDirty = false;
     this.aliveProjIdScratchValid = false;
@@ -13010,7 +13099,11 @@ export class AshtideScene extends Phaser.Scene {
       this.trenchSpikeFxPool.length = 0; this.trenchSpikeFxCursor = 0; this.trenchSpikeBrightCooldownMs = 0;
       this.cryoInversionHaloRatio = 0; this.cryoInversionHaloStepped = false;
       this.weldDroneLeftPulseMs = 0; this.weldDroneRightPulseMs = 0;
-      this.hitProjMatchScratch.matchedProj = null; this.hitProjMatchScratch.matchedPreSnap = null; this.hitProjMatchScratch.matchedDeployableRay = false;
+      this.slagContagionFxPool.length = 0; this.slagContagionFxCursor = 0; this.slagContagionBrightCooldownMs = 0;
+      this.shredResonanceFxPool.length = 0; this.shredResonanceFxCursor = 0; this.shredResonanceBrightCooldownMs = 0;
+      this.emergencyBulkheadFxPool.length = 0; this.emergencyBulkheadFxCursor = 0; this.emergencyBulkheadBrightCooldownMs = 0;
+      this.slagBleedBandRatio = 0; this.slagBleedBandStepped = false;
+      this.hitProjMatchScratch.matchedProj = null; this.hitProjMatchScratch.matchedPreSnap = null; this.hitProjMatchScratch.matchedDeployableRay = false; this.hitProjMatchScratch.matchedTurretRayIdx = -1;
       this.aegisDischargeFlashMs = 0;
       this.aegisDischargeBrightCooldownMs = 0;
       this.aegisDischargeFlashBright = false;
@@ -13714,6 +13807,8 @@ export class AshtideScene extends Phaser.Scene {
     this.terminalExecutionBrightCooldownMs = 0; this.cinderletDetonateBrightCooldownMs = 0; this.trenchSpikeBrightCooldownMs = 0;
     this.cryoInversionHaloRatio = 0; this.cryoInversionHaloStepped = false;
     this.weldDroneLeftPulseMs = 0; this.weldDroneRightPulseMs = 0;
+    this.slagContagionBrightCooldownMs = 0; this.shredResonanceBrightCooldownMs = 0; this.emergencyBulkheadBrightCooldownMs = 0;
+    this.slagBleedBandRatio = 0; this.slagBleedBandStepped = false;
     this.damageNumberPool?.clearBossSilhouetteExclusion();
     this.clearDamageNumberNonBossFlippedBars();
     this.lastReticleValid = false;
@@ -14151,6 +14246,20 @@ export class AshtideScene extends Phaser.Scene {
     for (let i = 0; i < MAX_TRENCH_SPIKE_FX; i += 1) {
       this.trenchSpikeFxPool.push({ active: false, x: TURRET_X, y: DEFENSE_LINE_Y, radiusPx: TRENCH_SPIKE_DEFAULT_RADIUS_PX, bright: false, remainingMs: 0, lifeMs: TRENCH_SPIKE_FX_LIFE_MS });
     }
+    this.slagContagionBrightCooldownMs = 0; this.shredResonanceBrightCooldownMs = 0; this.emergencyBulkheadBrightCooldownMs = 0;
+    this.slagBleedBandRatio = 0; this.slagBleedBandStepped = false;
+    this.slagContagionFxPool = []; this.slagContagionFxCursor = 0;
+    for (let i = 0; i < MAX_SLAG_CONTAGION_FX; i += 1) {
+      this.slagContagionFxPool.push({ active: false, x: 0, y: 0, radiusPx: SLAG_CONTAGION_DEFAULT_RADIUS_PX, targetCount: 0, t0x: Number.NaN, t0y: Number.NaN, t1x: Number.NaN, t1y: Number.NaN, t2x: Number.NaN, t2y: Number.NaN, seed: 0, bright: false, remainingMs: 0, lifeMs: SLAG_CONTAGION_FX_LIFE_MS });
+    }
+    this.shredResonanceFxPool = []; this.shredResonanceFxCursor = 0;
+    for (let i = 0; i < MAX_SHRED_RESONANCE_FX; i += 1) {
+      this.shredResonanceFxPool.push({ active: false, fromX: 0, fromY: 0, toX: 0, toY: 0, shredRatio: 0.4, seed: 0, bright: false, remainingMs: 0, lifeMs: SHRED_RESONANCE_FX_LIFE_MS });
+    }
+    this.emergencyBulkheadFxPool = []; this.emergencyBulkheadFxCursor = 0;
+    for (let i = 0; i < MAX_EMERGENCY_BULKHEAD_FX; i += 1) {
+      this.emergencyBulkheadFxPool.push({ active: false, invulnTicks: EMERGENCY_BULKHEAD_DEFAULT_INVULN_TICKS, bright: false, remainingMs: 0, lifeMs: EMERGENCY_BULKHEAD_FX_LIFE_MS });
+    }
 
     this.barrageBoltPool = [];
     this.barrageBoltCursor = 0;
@@ -14337,6 +14446,13 @@ export class AshtideScene extends Phaser.Scene {
     for (let i = 0; i < this.trenchSpikeFxPool.length; i += 1) { const e = this.trenchSpikeFxPool[i]!; e.active = false; e.bright = false; e.remainingMs = 0; }
     this.cryoInversionHaloRatio = 0; this.cryoInversionHaloStepped = false;
     this.weldDroneLeftPulseMs = 0; this.weldDroneRightPulseMs = 0;
+    this.slagContagionFxCursor = 0; this.slagContagionBrightCooldownMs = 0;
+    for (let i = 0; i < this.slagContagionFxPool.length; i += 1) { const e = this.slagContagionFxPool[i]!; e.active = false; e.targetCount = 0; e.t0x = Number.NaN; e.t0y = Number.NaN; e.t1x = Number.NaN; e.t1y = Number.NaN; e.t2x = Number.NaN; e.t2y = Number.NaN; e.bright = false; e.remainingMs = 0; }
+    this.shredResonanceFxCursor = 0; this.shredResonanceBrightCooldownMs = 0;
+    for (let i = 0; i < this.shredResonanceFxPool.length; i += 1) { const e = this.shredResonanceFxPool[i]!; e.active = false; e.bright = false; e.remainingMs = 0; }
+    this.emergencyBulkheadFxCursor = 0; this.emergencyBulkheadBrightCooldownMs = 0;
+    for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) { const e = this.emergencyBulkheadFxPool[i]!; e.active = false; e.bright = false; e.remainingMs = 0; }
+    this.slagBleedBandRatio = 0; this.slagBleedBandStepped = false;
     this.aegisDischargeFlashMs = 0;
     this.aegisDischargeBrightCooldownMs = 0;
     this.aegisDischargeFlashBright = false;
@@ -15426,8 +15542,9 @@ export class AshtideScene extends Phaser.Scene {
       const rayIdx = this.hitProjMatchScratch.matchedTurretRayIdx;
       const matchedRay = rayIdx >= 0 ? (this.sameTickFireRays[rayIdx] ?? null) : null;
       if (
-        secondaryFlag === 0 && !hasOverheatBlastThisTick && !hasTurretHitThisTick &&
-        this.sim.turret.spec.delivery !== 'delayed_mortar' && (matchedRay !== null || this.preStepProjectileCount === 0)
+        secondaryFlag === 0 &&
+        this.sim.turret.spec.delivery !== 'delayed_mortar' &&
+        (matchedRay !== null || (!hasOverheatBlastThisTick && !hasTurretHitThisTick && this.preStepProjectileCount === 0))
       ) {
         let expectedInitPierce: number;
         if (matchedRay !== null) {
@@ -15479,6 +15596,64 @@ export class AshtideScene extends Phaser.Scene {
     o.timeSec = this.visualTimeMs * 0.001; o.flashEnabled = flashVisible; o.flashIntensity = worldFlashIntensity;
     o.bounds = WORLD_PROJECTILE_CLIP_BOUNDS; o.alphaScale = 1;
     drawWeldDroneUnit(g, o as WeldDroneUnitOptions);
+  }
+
+  private isSlagBleedBandActiveNow(): boolean {
+    const em = this.sim.expansionMods;
+    const turret = this.sim.turret;
+    if (em === undefined || em.hasSlagBleedCooler !== true || turret.overheated || !(Number.isFinite(turret.heat) && turret.heat > 0)) return false;
+    if (em.slagBleedActive === true) return true;
+    const delayTicks = Math.max(1, Math.trunc(Number.isFinite(em.slagBleedDelayTicks) ? em.slagBleedDelayTicks! : SLAG_BLEED_DEFAULT_DELAY_TICKS));
+    return Number.isFinite(em.slagBleedCeaseTicks) && em.slagBleedCeaseTicks! >= delayTicks;
+  }
+
+  private spawnSlagContagionFx(
+    x: number, y: number, radiusPx: number, targetCount: number,
+    t0x: number | undefined, t0y: number | undefined, t1x: number | undefined, t1y: number | undefined, t2x: number | undefined, t2y: number | undefined,
+    tick: number, bright: boolean,
+  ): void {
+    const len = this.slagContagionFxPool.length;
+    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(targetCount) || Math.floor(targetCount) <= 0) return;
+    const slotIdx = this.selectExpansionFxSlotIndex(this.slagContagionFxPool, this.slagContagionFxCursor, bright);
+    const target = this.slagContagionFxPool[slotIdx]!;
+    this.slagContagionFxCursor = (slotIdx + 1) % len;
+    target.active = true; target.x = x; target.y = y;
+    target.radiusPx = Math.max(18, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : SLAG_CONTAGION_DEFAULT_RADIUS_PX);
+    target.targetCount = clamp(Math.floor(targetCount), 1, 3);
+    target.t0x = t0x !== undefined && Number.isFinite(t0x) ? t0x : Number.NaN;
+    target.t0y = t0y !== undefined && Number.isFinite(t0y) ? t0y : Number.NaN;
+    target.t1x = t1x !== undefined && Number.isFinite(t1x) ? t1x : Number.NaN;
+    target.t1y = t1y !== undefined && Number.isFinite(t1y) ? t1y : Number.NaN;
+    target.t2x = t2x !== undefined && Number.isFinite(t2x) ? t2x : Number.NaN;
+    target.t2y = t2y !== undefined && Number.isFinite(t2y) ? t2y : Number.NaN;
+    target.bright = bright;
+    target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(x * 19) | 0, 19349663) ^ Math.imul(this.slagContagionFxCursor | 0, 2654435761)) >>> 0;
+    target.remainingMs = SLAG_CONTAGION_FX_LIFE_MS; target.lifeMs = SLAG_CONTAGION_FX_LIFE_MS;
+  }
+
+  private spawnShredResonanceFx(
+    fromX: number, fromY: number, toX: number, toY: number, shredRatio: number, tick: number, bright: boolean,
+  ): void {
+    const len = this.shredResonanceFxPool.length;
+    if (len === 0 || !Number.isFinite(fromX) || !Number.isFinite(fromY) || !Number.isFinite(toX) || !Number.isFinite(toY) || Math.hypot(toX - fromX, toY - fromY) <= 1e-3) return;
+    const slotIdx = this.selectExpansionFxSlotIndex(this.shredResonanceFxPool, this.shredResonanceFxCursor, bright);
+    const target = this.shredResonanceFxPool[slotIdx]!;
+    this.shredResonanceFxCursor = (slotIdx + 1) % len;
+    target.active = true; target.fromX = fromX; target.fromY = fromY; target.toX = toX; target.toY = toY;
+    target.shredRatio = clamp(Number.isFinite(shredRatio) ? shredRatio : 0.4, 0, 1);
+    target.bright = bright;
+    target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(toX * 23) | 0, 83492791) ^ Math.imul(this.shredResonanceFxCursor | 0, 2654435761)) >>> 0;
+    target.remainingMs = SHRED_RESONANCE_FX_LIFE_MS; target.lifeMs = SHRED_RESONANCE_FX_LIFE_MS;
+  }
+
+  private spawnEmergencyBulkheadFx(invulnTicks: number, bright: boolean): void {
+    const len = this.emergencyBulkheadFxPool.length;
+    if (len === 0 || !Number.isFinite(invulnTicks) || Math.floor(invulnTicks) <= 0) return;
+    const slotIdx = this.selectExpansionFxSlotIndex(this.emergencyBulkheadFxPool, this.emergencyBulkheadFxCursor, bright);
+    const target = this.emergencyBulkheadFxPool[slotIdx]!;
+    this.emergencyBulkheadFxCursor = (slotIdx + 1) % len;
+    target.active = true; target.invulnTicks = Math.max(1, Math.floor(invulnTicks));
+    target.bright = bright; target.remainingMs = EMERGENCY_BULKHEAD_FX_LIFE_MS; target.lifeMs = EMERGENCY_BULKHEAD_FX_LIFE_MS;
   }
 
   private spawnChainSweep(cluster: KillClusterOutput): void {
@@ -16363,6 +16538,9 @@ export class AshtideScene extends Phaser.Scene {
         }
         lastSectionBoundaryIdx = i;
       } else if (ev0?.type === 'arc_chain') {
+        if (ev0.arcSource === 'shred_resonance') {
+          this.recordPrePierceBlockShieldsNear(ev0.toX, ev0.toY, 24);
+        }
         if (ev0.damage > 0) {
           for (let j = i - 1; j > lastSectionBoundaryIdx; j -= 1) {
             const prev = events[j];
@@ -17145,7 +17323,8 @@ export class AshtideScene extends Phaser.Scene {
         ev0?.type === 'resonance_crater' ||
         ev0?.type === 'slag_mine_detonate' ||
         ev0?.type === 'cinderlet_detonate' ||
-        ev0?.type === 'trench_spike'
+        ev0?.type === 'trench_spike' ||
+        ev0?.type === 'slag_contagion'
       ) {
         const displacesTargets =
           ev0.type === 'furnace_blast' ||
@@ -17163,7 +17342,7 @@ export class AshtideScene extends Phaser.Scene {
           }
         } else {
           // Synthetic fallback strictly when eventSpan === undefined
-          const blastLimit = Math.max(0, Math.trunc(ev0.hitCount));
+          const blastLimit = Math.max(0, Math.trunc(ev0.type === 'slag_contagion' ? ev0.targetCount : ev0.hitCount));
           const blastReachSq = (ev0.radiusPx + 64) * (ev0.radiusPx + 64);
           let marked = 0;
           let lowestMarkedIdx = i;
@@ -19130,6 +19309,19 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'arc_chain': {
+          if (ev.arcSource === 'shred_resonance') {
+            if (
+              this.shredResonanceFxPool.length === 0 ||
+              !Number.isFinite(ev.fromX) || !Number.isFinite(ev.fromY) ||
+              !Number.isFinite(ev.toX) || !Number.isFinite(ev.toY) ||
+              Math.hypot(ev.toX - ev.fromX, ev.toY - ev.fromY) <= 1e-3 ||
+              (ev.shredRatio !== undefined && !Number.isFinite(ev.shredRatio))
+            ) break;
+            const shredBright = this.acquireExpansionBright(this.shredResonanceBrightCooldownMs, ev.tick, EXPANSION_OWNER_SHRED_RESONANCE);
+            if (shredBright) this.shredResonanceBrightCooldownMs = BATCH3B_BRIGHT_COOLDOWN_MS;
+            this.spawnShredResonanceFx(ev.fromX, ev.fromY, ev.toX, ev.toY, ev.shredRatio ?? 0.4, ev.tick, shredBright);
+            break;
+          }
           const arcBright = this.resolveArcChainBright(ev.tick);
           this.spawnArcChainFx(ev.fromX, ev.fromY, ev.toX, ev.toY, ev.viaPylon, ev.tick, arcBright);
           break;
@@ -19292,6 +19484,24 @@ export class AshtideScene extends Phaser.Scene {
           if (ev.kind === 'weld_drone') this.triggerWeldDronePulseFx(ev.deployableId, ev.x);
           break;
         }
+        case 'slag_contagion': {
+          if (
+            this.slagContagionFxPool.length === 0 ||
+            !Number.isFinite(ev.x) || !Number.isFinite(ev.y) ||
+            !Number.isFinite(ev.targetCount) || Math.floor(ev.targetCount) <= 0
+          ) break;
+          const contagionBright = this.acquireExpansionBright(this.slagContagionBrightCooldownMs, ev.tick, EXPANSION_OWNER_SLAG_CONTAGION);
+          if (contagionBright) this.slagContagionBrightCooldownMs = BATCH3B_BRIGHT_COOLDOWN_MS;
+          this.spawnSlagContagionFx(ev.x, ev.y, ev.radiusPx, Math.floor(ev.targetCount), ev.t0x, ev.t0y, ev.t1x, ev.t1y, ev.t2x, ev.t2y, ev.tick, contagionBright);
+          break;
+        }
+        case 'emergency_bulkhead': {
+          if (this.emergencyBulkheadFxPool.length === 0 || !Number.isFinite(ev.invulnTicks) || Math.floor(ev.invulnTicks) <= 0) break;
+          const bulkheadBright = this.acquireExpansionBright(this.emergencyBulkheadBrightCooldownMs, ev.tick, EXPANSION_OWNER_EMERGENCY_BULKHEAD);
+          if (bulkheadBright) this.emergencyBulkheadBrightCooldownMs = BATCH3B_BRIGHT_COOLDOWN_MS;
+          this.spawnEmergencyBulkheadFx(ev.invulnTicks, bulkheadBright);
+          break;
+        }
       }
     }
 
@@ -19449,6 +19659,9 @@ export class AshtideScene extends Phaser.Scene {
     if ((mask & EXPANSION_OWNER_TERMINAL_EXECUTION) !== 0 && this.terminalExecutionBrightCooldownMs > 0) return true;
     if ((mask & EXPANSION_OWNER_CINDERLET_DETONATE) !== 0 && this.cinderletDetonateBrightCooldownMs > 0) return true;
     if ((mask & EXPANSION_OWNER_TRENCH_SPIKE) !== 0 && this.trenchSpikeBrightCooldownMs > 0) return true;
+    if ((mask & EXPANSION_OWNER_SLAG_CONTAGION) !== 0 && this.slagContagionBrightCooldownMs > 0) return true;
+    if ((mask & EXPANSION_OWNER_SHRED_RESONANCE) !== 0 && this.shredResonanceBrightCooldownMs > 0) return true;
+    if ((mask & EXPANSION_OWNER_EMERGENCY_BULKHEAD) !== 0 && this.emergencyBulkheadBrightCooldownMs > 0) return true;
     return false;
   }
 
@@ -19700,6 +19913,9 @@ export class AshtideScene extends Phaser.Scene {
       for (let i = 0; i < this.terminalExecutionFxPool.length; i += 1) { const e = this.terminalExecutionFxPool[i]!; if (e.active && !e.bright && e.remainingMs / Math.max(1, e.lifeMs) > 0.01) total += 1; }
       for (let i = 0; i < this.cinderletDetonateFxPool.length; i += 1) { const e = this.cinderletDetonateFxPool[i]!; if (e.active && !e.bright && e.remainingMs / Math.max(1, e.lifeMs) > 0.01) total += 1; }
       for (let i = 0; i < this.trenchSpikeFxPool.length; i += 1) { const e = this.trenchSpikeFxPool[i]!; if (e.active && !e.bright && e.remainingMs / Math.max(1, e.lifeMs) > 0.01) total += 1; }
+      for (let i = 0; i < this.slagContagionFxPool.length; i += 1) { const e = this.slagContagionFxPool[i]!; if (e.active && !e.bright && e.remainingMs / Math.max(1, e.lifeMs) > 0.01) total += 1; }
+      for (let i = 0; i < this.shredResonanceFxPool.length; i += 1) { const e = this.shredResonanceFxPool[i]!; if (e.active && !e.bright && e.remainingMs / Math.max(1, e.lifeMs) > 0.01) total += 1; }
+      for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) { const e = this.emergencyBulkheadFxPool[i]!; if (e.active && !e.bright && e.remainingMs / Math.max(1, e.lifeMs) > 0.01) total += 1; }
     }
     if (
       this.aegisDischargeFlashMs > 0 &&
@@ -21693,6 +21909,9 @@ export class AshtideScene extends Phaser.Scene {
       if (this.terminalExecutionBrightCooldownMs > 0) this.terminalExecutionBrightCooldownMs = Math.max(0, this.terminalExecutionBrightCooldownMs - controllerStrobeDtMs);
       if (this.cinderletDetonateBrightCooldownMs > 0) this.cinderletDetonateBrightCooldownMs = Math.max(0, this.cinderletDetonateBrightCooldownMs - controllerStrobeDtMs);
       if (this.trenchSpikeBrightCooldownMs > 0) this.trenchSpikeBrightCooldownMs = Math.max(0, this.trenchSpikeBrightCooldownMs - controllerStrobeDtMs);
+      if (this.slagContagionBrightCooldownMs > 0) this.slagContagionBrightCooldownMs = Math.max(0, this.slagContagionBrightCooldownMs - controllerStrobeDtMs);
+      if (this.shredResonanceBrightCooldownMs > 0) this.shredResonanceBrightCooldownMs = Math.max(0, this.shredResonanceBrightCooldownMs - controllerStrobeDtMs);
+      if (this.emergencyBulkheadBrightCooldownMs > 0) this.emergencyBulkheadBrightCooldownMs = Math.max(0, this.emergencyBulkheadBrightCooldownMs - controllerStrobeDtMs);
       this.aegisDeflectedBoltClockMs += controllerStrobeDtMs;
       if (this.aegisDeflectedBoltBrightCooldownMs > 0) {
         this.aegisDeflectedBoltBrightCooldownMs = Math.max(
@@ -22086,6 +22305,9 @@ export class AshtideScene extends Phaser.Scene {
     if (this.sim.turret.overheated) {
       this.cryoInversionHaloRatio = 0;
     }
+    if (this.sim.turret.overheated || !(Number.isFinite(this.sim.turret.heat) && this.sim.turret.heat > 0)) {
+      this.slagBleedBandRatio = 0;
+    }
 
     if (effDtMs > 0) {
       this.hitFlashController.update(controllerStrobeDtMs);
@@ -22415,6 +22637,9 @@ export class AshtideScene extends Phaser.Scene {
       for (let i = 0; i < this.terminalExecutionFxPool.length; i += 1) { const e = this.terminalExecutionFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.refunded = false; e.remainingMs = 0; } }
       for (let i = 0; i < this.cinderletDetonateFxPool.length; i += 1) { const e = this.cinderletDetonateFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } }
       for (let i = 0; i < this.trenchSpikeFxPool.length; i += 1) { const e = this.trenchSpikeFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } }
+      for (let i = 0; i < this.slagContagionFxPool.length; i += 1) { const e = this.slagContagionFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.targetCount = 0; e.remainingMs = 0; } }
+      for (let i = 0; i < this.shredResonanceFxPool.length; i += 1) { const e = this.shredResonanceFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } }
+      for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) { const e = this.emergencyBulkheadFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } }
       if (this.weldDroneLeftPulseMs > 0) this.weldDroneLeftPulseMs = Math.max(0, this.weldDroneLeftPulseMs - effDtMs);
       if (this.weldDroneRightPulseMs > 0) this.weldDroneRightPulseMs = Math.max(0, this.weldDroneRightPulseMs - effDtMs);
       const b3aEm = this.sim.expansionMods;
@@ -22431,6 +22656,20 @@ export class AshtideScene extends Phaser.Scene {
         }
       } else if (b3aEm?.hasCryoInversion !== true || this.sim.phase !== 'combat') {
         this.cryoInversionHaloRatio = 0; this.cryoInversionHaloStepped = false;
+      }
+      if (b3aEm?.hasSlagBleedCooler === true && this.sim.phase === 'combat' && !this.armoryOpen) {
+        this.slagBleedBandStepped = true;
+        if (this.sim.turret.overheated || !(Number.isFinite(this.sim.turret.heat) && this.sim.turret.heat > 0)) {
+          this.slagBleedBandRatio = 0;
+        } else {
+          const bleedTarget = this.isSlagBleedBandActiveNow() ? 1 : 0;
+          const bleedStep = effDtMs / SLAG_BLEED_BAND_SMOOTH_MS;
+          this.slagBleedBandRatio = this.slagBleedBandRatio < bleedTarget
+            ? Math.min(bleedTarget, this.slagBleedBandRatio + bleedStep)
+            : Math.max(bleedTarget, this.slagBleedBandRatio - bleedStep);
+        }
+      } else if (b3aEm?.hasSlagBleedCooler !== true || this.sim.phase !== 'combat') {
+        this.slagBleedBandRatio = 0; this.slagBleedBandStepped = false;
       }
 
       if (this.aegisDischargeFlashMs > 0) {
@@ -24524,6 +24763,51 @@ export class AshtideScene extends Phaser.Scene {
       drawResonanceCraterFx(g, this.resonanceOptScratch as ResonanceCraterFxOptions);
     }
 
+    // Batch 3B ground overlays (#25 slag bleed defense-line heat band & #53 steady active emergency bulkhead shutter)
+    const b3bReducedMotion = this.isReducedMotionActive();
+    const b3bSteadyFlash = flashVisible && !b3bReducedMotion;
+    const b3bDefenseY = Number.isFinite(this.sim.world.defenseLineY) ? this.sim.world.defenseLineY : DEFENSE_LINE_Y;
+    if (
+      this.sim.phase === 'combat' && !this.armoryOpen && resEm?.hasSlagBleedCooler === true &&
+      !turret.overheated && Number.isFinite(turret.heat) && turret.heat > 0
+    ) {
+      const ventProgress = this.slagBleedBandRatio > 0.001
+        ? this.slagBleedBandRatio
+        : !this.slagBleedBandStepped && this.isSlagBleedBandActiveNow() ? 1 : 0;
+      if (ventProgress > 0.001) {
+        const maxHeat = Number.isFinite(turret.spec.maxHeat) && turret.spec.maxHeat > 0 ? turret.spec.maxHeat : 100;
+        const simRatio = resEm.slagBleedHeatRatio;
+        const depthRoad = resEm.slagBleedBandDepthRoadUnits;
+        const b = this.slagBleedOptScratch;
+        b.leftX = WORLD_HIGHWAY_CLIP_BOUNDS.minX; b.rightX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX; b.defenseY = b3bDefenseY;
+        b.bandDepthPx = typeof depthRoad === 'number' && Number.isFinite(depthRoad) && depthRoad > 0 ? depthRoad * ROAD_TO_WORLD_SCALE : SLAG_BLEED_DEFAULT_DEPTH_PX;
+        b.ventProgress = ventProgress;
+        b.heatRatio = clamp(typeof simRatio === 'number' && Number.isFinite(simRatio) && simRatio > 0 ? simRatio : turret.heat / maxHeat, 0, 1);
+        b.timeSec = b3bReducedMotion ? 0 : this.visualTimeMs * 0.001;
+        b.flashEnabled = b3bSteadyFlash; b.flashIntensity = b3bSteadyFlash ? worldFlashIntensity : 0;
+        b.bounds = WORLD_HIGHWAY_CLIP_BOUNDS; b.alphaScale = 1;
+        drawSlagBleedHeatBand(g, b as SlagBleedHeatBandOptions);
+      }
+    }
+    let hasActiveBulkheadPoolFx = false;
+    for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) {
+      if (this.emergencyBulkheadFxPool[i]!.active) { hasActiveBulkheadPoolFx = true; break; }
+    }
+    if (
+      !hasActiveBulkheadPoolFx && this.sim.phase === 'combat' && !this.armoryOpen &&
+      resEm?.hasEmergencyBulkhead === true && Number.isFinite(resEm.bulkheadInvulnTicksLeft) && resEm.bulkheadInvulnTicksLeft! > 0
+    ) {
+      const durTicks = Math.max(1, Math.trunc(Number.isFinite(resEm.bulkheadInvulnDurationTicks) && resEm.bulkheadInvulnDurationTicks! > 0 ? resEm.bulkheadInvulnDurationTicks! : EMERGENCY_BULKHEAD_DEFAULT_INVULN_TICKS));
+      const eb = this.emergencyBulkheadOptScratch;
+      eb.leftX = WORLD_HIGHWAY_CLIP_BOUNDS.minX; eb.rightX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX; eb.y = b3bDefenseY;
+      eb.heightPx = EMERGENCY_BULKHEAD_HEIGHT_PX; eb.active = true;
+      eb.remainingRatio = clamp(resEm.bulkheadInvulnTicksLeft! / durTicks, 0, 1);
+      eb.timeSec = b3bReducedMotion ? 0 : this.visualTimeMs * 0.001;
+      eb.flashEnabled = b3bSteadyFlash; eb.flashIntensity = b3bSteadyFlash ? worldFlashIntensity : 0;
+      eb.bounds = WORLD_HIGHWAY_CLIP_BOUNDS; eb.alphaScale = 1;
+      drawEmergencyBulkheadShutter(g, eb as EmergencyBulkheadShutterOptions);
+    }
+
     // Batch 1, 2B & 3A battlefield deployables (#55 shoulder autocannons, #56 arc pylons, #57 slag mine stakes, #59 weld drones)
     const deployables = this.sim.deployables;
     const depEm = this.sim.expansionMods;
@@ -25569,6 +25853,26 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
+    // #32 chassis-choke-bore-sabot: tightened precision barrel focus cones around turret aim direction
+    if (this.sim.phase === 'combat' && !this.armoryOpen && !turret.overheated && this.sim.expansionMods?.hasChokeBoreSabot === true) {
+      const cbEm = this.sim.expansionMods;
+      const maxHeat = Number.isFinite(turret.spec.maxHeat) && turret.spec.maxHeat > 0 ? turret.spec.maxHeat : 100;
+      const heatRatio = clamp((Number.isFinite(turret.heat) ? turret.heat : 0) / maxHeat, 0, 1);
+      const rawSpread = (Number.isFinite(turret.spec.spreadRad) ? Math.max(0, turret.spec.spreadRad) : 0)
+        + (Number.isFinite(turret.spec.heatSpreadRad) ? Math.max(0, turret.spec.heatSpreadRad!) : 0) * heatRatio;
+      const optRange = Number.isFinite(turret.spec.optimalRangeMax) && turret.spec.optimalRangeMax! > 0 ? turret.spec.optimalRangeMax! : 460;
+      const spreadMult = cbEm.chokeBoreSpreadMult;
+      const cb = this.chokeBoreOptScratch;
+      cb.x = turret.x; cb.y = turret.y; cb.aimAngle = renderAimAngle;
+      cb.rangePx = clamp(optRange * 0.48, 160, 260);
+      cb.halfAngleRad = clamp(rawSpread > 0.001 ? rawSpread * 0.5 : 0.025, 0.015, 0.32);
+      cb.focusRatio = typeof spreadMult === 'number' && Number.isFinite(spreadMult) ? clamp(1 - spreadMult, 0.5, 1) : 0.85;
+      cb.timeSec = b3bReducedMotion ? 0 : this.visualTimeMs * 0.001;
+      cb.flashEnabled = b3bSteadyFlash; cb.flashIntensity = b3bSteadyFlash ? worldFlashIntensity : 0;
+      cb.bounds = WORLD_PROJECTILE_CLIP_BOUNDS; cb.alphaScale = 1;
+      drawChokeBoreFocusCones(g, cb as ChokeBoreFocusConesOptions);
+    }
+
     // Draw turret + heat arc at interpolated angle & recoil
     this.drawTurret(
       g,
@@ -26222,6 +26526,42 @@ export class AshtideScene extends Phaser.Scene {
         k.flashEnabled = allowBright; k.flashIntensity = allowBright ? flashIntensity : 0;
         k.alphaScale = e.bright ? 1 : BATCH3A_THROTTLED_ALPHA_SCALE * expansionThrottledInv;
         drawTrenchBaffleSpikePulse(fx, k as TrenchBaffleSpikePulseOptions);
+      }
+      // Batch 3B expansion transient FX pools (#45 slag contagion link burst, #46 shred resonance arc, #53 emergency bulkhead slam)
+      const sc = this.slagContagionOptScratch; sc.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+      for (let i = 0; i < this.slagContagionFxPool.length; i += 1) {
+        const e = this.slagContagionFxPool[i]!; if (!e.active) continue;
+        const allowBright = e.bright && flashVisible;
+        sc.x = e.x; sc.y = e.y; sc.radiusPx = e.radiusPx; sc.targetCount = e.targetCount;
+        sc.t0x = e.t0x; sc.t0y = e.t0y; sc.t1x = e.t1x; sc.t1y = e.t1y; sc.t2x = e.t2x; sc.t2y = e.t2y; sc.seed = e.seed;
+        sc.progress = clamp(1 - e.remainingMs / Math.max(1, e.lifeMs), 0, 1);
+        sc.flashEnabled = allowBright; sc.flashIntensity = allowBright ? flashIntensity : 0;
+        sc.alphaScale = e.bright ? 1 : BATCH3B_THROTTLED_ALPHA_SCALE * expansionThrottledInv;
+        drawSlagContagionLinkBurst(fx, sc as SlagContagionLinkBurstOptions);
+      }
+      const sr = this.shredResonanceOptScratch; sr.impactRadiusPx = SHRED_RESONANCE_IMPACT_RADIUS_PX; sr.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+      for (let i = 0; i < this.shredResonanceFxPool.length; i += 1) {
+        const e = this.shredResonanceFxPool[i]!; if (!e.active) continue;
+        const allowBright = e.bright && flashVisible;
+        sr.fromX = e.fromX; sr.fromY = e.fromY; sr.toX = e.toX; sr.toY = e.toY; sr.shredRatio = e.shredRatio; sr.seed = e.seed;
+        sr.progress = clamp(1 - e.remainingMs / Math.max(1, e.lifeMs), 0, 1);
+        sr.flashEnabled = allowBright; sr.flashIntensity = allowBright ? flashIntensity : 0;
+        sr.alphaScale = e.bright ? 1 : BATCH3B_THROTTLED_ALPHA_SCALE * expansionThrottledInv;
+        drawShredResonanceArc(fx, sr as ShredResonanceArcOptions);
+      }
+      const eb = this.emergencyBulkheadOptScratch;
+      eb.leftX = WORLD_HIGHWAY_CLIP_BOUNDS.minX; eb.rightX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
+      eb.y = b3bDefenseY; eb.heightPx = EMERGENCY_BULKHEAD_HEIGHT_PX; eb.active = true;
+      eb.timeSec = b3bReducedMotion ? 0 : this.visualTimeMs * 0.001; eb.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+      for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) {
+        const e = this.emergencyBulkheadFxPool[i]!; if (!e.active) continue;
+        const allowBright = e.bright && flashVisible;
+        const liveLeft = resEm?.hasEmergencyBulkhead === true && Number.isFinite(resEm.bulkheadInvulnTicksLeft) && resEm.bulkheadInvulnTicksLeft! > 0 ? resEm.bulkheadInvulnTicksLeft! : 0;
+        const liveDur = Math.max(1, Number.isFinite(resEm?.bulkheadInvulnDurationTicks) && resEm!.bulkheadInvulnDurationTicks! > 0 ? resEm!.bulkheadInvulnDurationTicks! : e.invulnTicks);
+        eb.remainingRatio = liveLeft > 0 ? clamp(liveLeft / liveDur, 0, 1) : clamp(e.remainingMs / Math.max(1, e.lifeMs), 0, 1);
+        eb.flashEnabled = allowBright; eb.flashIntensity = allowBright ? flashIntensity : 0;
+        eb.alphaScale = e.bright ? 1 : BATCH3B_THROTTLED_ALPHA_SCALE * expansionThrottledInv;
+        drawEmergencyBulkheadShutter(fx, eb as EmergencyBulkheadShutterOptions);
       }
     }
 
