@@ -11993,4 +11993,418 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       win.localStorage = prevStorage;
     }
   });
+
+  it('61. [Wave-26B] Showcase locked-CTA 360ms amber pulse, cross-tab insufficient_ash parity, and 220ms directional switch highlight honor monotonicity, reducedMotion, zero-earcut, zero-GC & full reset isolation', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const doc = (globalThis as Record<string, unknown>).document as {
+      hidden: boolean;
+      dispatchEvent?: (evt: Event) => boolean;
+      listeners?: Map<string, Set<() => void>>;
+    } | undefined;
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    let fakeNowMs = 20_000;
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakeNowMs);
+
+    type Wave26BSceneAccess = SceneTestAccess & {
+      touchTracker: TouchInputTracker;
+      armoryNotice: string;
+      armoryInputLockMs: number;
+      armoryLockedPulseMs: number;
+      devTurretOverride: string | null;
+      showcaseInsufficientHintMs: number;
+      showcaseInsufficientHintText: string;
+      showcaseLockedPulseMs: number;
+      showcaseSwitchPulseMs: number;
+      showcaseSwitchPulseDir: -1 | 0 | 1;
+      prefersReducedMotion: boolean;
+      accessibility: { flashEnabled: boolean; flashIntensity: number; shakeEnabled: boolean; shakeIntensity: number };
+      soundEngine: { playOverheatLockedClick: () => void };
+      showcaseRenderOptsScratch: {
+        isTouchMode: boolean;
+        switchPulseDir: -1 | 0 | 1;
+        switchPulseRatio: number;
+      };
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      closeTurretShowcase: () => void;
+      closeArmoryResumeRun: (fromPointerClick?: boolean) => void;
+      closeArmoryAndLaunch: (fromPointerClick?: boolean) => void;
+      stepTurretShowcase: (delta: -1 | 1) => void;
+    };
+
+    const getLaunchAmberRim = (s: Wave26BSceneAccess) =>
+      s.overlayGfx.fillRects.filter(
+        (r) =>
+          r.color === 0xfbbf24 &&
+          r.x >= SHOWCASE_LAUNCH_BTN.x &&
+          r.y >= SHOWCASE_LAUNCH_BTN.y &&
+          r.x + r.w <= SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w &&
+          r.y + r.h <= SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h &&
+          (r.h === 2 || r.w === 2),
+      );
+
+    const getCyanSwitcherTop = (
+      s: Wave26BSceneAccess,
+      btn: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+    ) =>
+      s.overlayGfx.fillRects.filter(
+        (r) => r.x === btn.x && r.y === btn.y && r.w === btn.w && r.h === 2 && r.color === 0x38bdf8,
+      );
+
+    const getCyanChevronTris = (s: Wave26BSceneAccess) =>
+      s.overlayGfx.fillTriangles.filter((t) => {
+        const minY = Math.min(t.y0, t.y1, t.y2);
+        const maxY = Math.max(t.y0, t.y1, t.y2);
+        return minY >= 740 && maxY <= 765 && t.color === 0x38bdf8;
+      });
+
+    const launchCx = SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5;
+    const launchCy = SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5;
+    const prevCx = SHOWCASE_PREV_BTN.x + SHOWCASE_PREV_BTN.w * 0.5;
+    const prevCy = SHOWCASE_PREV_BTN.y + SHOWCASE_PREV_BTN.h * 0.5;
+    const nextCx = SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w * 0.5;
+    const nextCy = SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h * 0.5;
+    const swipeBandY = 660;
+
+    try {
+      const storage = createMemoryStorage();
+      win.location.search = '';
+      win.localStorage = storage;
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 20,
+        totalAshEarned: 20,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as Wave26BSceneAccess;
+      const scratchRef = s.showcaseRenderOptsScratch;
+      const lockedClickSpy = vi.spyOn(s.soundEngine, 'playOverheatLockedClick');
+
+      s.openArmory(0);
+      s.openTurretShowcase('ridgebreaker', 'preview', false);
+      expect(s.showcaseLockedPulseMs).toBe(0);
+      expect(s.armoryLockedPulseMs).toBe(0);
+      expect(s.showcaseSwitchPulseMs).toBe(0);
+      expect(s.showcaseSwitchPulseDir).toBe(0);
+
+      // 1. locked_insufficient tap triggers audio + exact unchanged amber hint + isolated 360ms amber rim
+      s.handleArmoryClick(launchCx, launchCy, false);
+      expect(lockedClickSpy).toHaveBeenCalledTimes(1);
+      expect(s.showcaseLockedPulseMs).toBe(360);
+      expect(s.armoryLockedPulseMs).toBe(0);
+      expect(s.showcaseInsufficientHintMs).toBe(2200);
+      expect(s.showcaseInsufficientHintText).toBe('还差 60 灰烬 · 返回军械库可先强化 2 项');
+      expect(s.armoryNotice).toBe('');
+
+      // Flash monotonicity (flashEnabled=false === flashIntensity=0 < 0.5 < 1.0) & zero earcut
+      s.accessibility.flashEnabled = false;
+      s.accessibility.flashIntensity = 1;
+      s.renderOverlays();
+      const rimOff = getLaunchAmberRim(s);
+      expect(rimOff).toHaveLength(4);
+      expect(rimOff[0]!.alpha).toBeCloseTo(0.65, 6);
+      expect(s.overlayGfx.fillPathCalls).toBe(0);
+      expect(s.overlayGfx.strokePathCalls).toBe(0);
+
+      s.accessibility.flashEnabled = true;
+      s.accessibility.flashIntensity = 0;
+      s.renderOverlays();
+      expect(getLaunchAmberRim(s)[0]!.alpha).toBeCloseTo(0.65, 6);
+
+      s.accessibility.flashIntensity = 0.5;
+      s.renderOverlays();
+      expect(getLaunchAmberRim(s)[0]!.alpha).toBeCloseTo(0.75, 6);
+
+      s.accessibility.flashIntensity = 1;
+      s.renderOverlays();
+      expect(getLaunchAmberRim(s)[0]!.alpha).toBeCloseTo(0.85, 6);
+
+      // Reduced motion holds steady calm 0.55 alpha while active
+      s.prefersReducedMotion = true;
+      s.renderOverlays();
+      expect(getLaunchAmberRim(s)[0]!.alpha).toBeCloseTo(0.55, 6);
+      scene.update(100, 100);
+      expect(s.showcaseLockedPulseMs).toBeLessThan(360);
+      expect(s.showcaseLockedPulseMs).toBeGreaterThan(0);
+      s.renderOverlays();
+      expect(getLaunchAmberRim(s)[0]!.alpha).toBeCloseTo(0.55, 6);
+      s.prefersReducedMotion = false;
+
+      // Backwards clock safety & monotonic decay to 0
+      const msBeforeBackwards = s.showcaseLockedPulseMs;
+      scene.update(50, 16);
+      expect(s.showcaseLockedPulseMs).toBe(msBeforeBackwards);
+      scene.update(220, 120);
+      expect(s.showcaseLockedPulseMs).toBeLessThan(msBeforeBackwards);
+      expect(s.showcaseLockedPulseMs).toBeGreaterThan(0);
+      const midExpectedAlpha = 0.85 * (s.showcaseLockedPulseMs / 360);
+      s.renderOverlays();
+      expect(getLaunchAmberRim(s)[0]!.alpha).toBeCloseTo(midExpectedAlpha, 4);
+      advanceMs(scene, 400, 50);
+      expect(s.showcaseLockedPulseMs).toBe(0);
+      s.renderOverlays();
+      expect(getLaunchAmberRim(s)).toHaveLength(0);
+
+      // 2. Cross-tab spend race parity: case 'unlock' -> purchaseTurret returns insufficient_ash
+      scene.getMetaStore().resetForTesting({
+        ash: 100,
+        totalAshEarned: 100,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      s.openTurretShowcase('ridgebreaker', 'preview', false);
+      s.renderOverlays();
+      expect(s.showcaseLaunchLabel.text).toBe('解锁并试射 (-80)');
+      const spentState = { ...scene.getMetaStore().getState(), ash: 5 };
+      const purchaseSpy = vi.spyOn(scene.getMetaStore(), 'purchaseTurret').mockReturnValueOnce({
+        ok: false,
+        reason: 'insufficient_ash',
+        costSpent: 0,
+        newAshBalance: 5,
+        state: spentState,
+      });
+      lockedClickSpy.mockClear();
+      s.handleArmoryClick(launchCx, launchCy, false);
+      expect(purchaseSpy).toHaveBeenCalledTimes(1);
+      expect(lockedClickSpy).toHaveBeenCalledTimes(1);
+      expect(s.showcaseLockedPulseMs).toBe(360);
+      expect(s.armoryLockedPulseMs).toBe(0);
+      expect(s.showcaseInsufficientHintMs).toBe(2200);
+      expect(s.showcaseInsufficientHintText).toBe('还差 75 灰烬 · 返回军械库出击再攒灰烬');
+      expect(s.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+      expect(s.armoryNotice).toBe('');
+      purchaseSpy.mockRestore();
+
+      // 3. Isolation & reset matrix for showcaseLockedPulseMs & showcaseSwitchPulseMs
+      // 3a. closeTurretShowcase leaves zero ghost rim on Armory cards
+      s.showcaseSwitchPulseDir = 1;
+      s.showcaseSwitchPulseMs = 220;
+      s.closeTurretShowcase();
+      expect(s.showcaseLockedPulseMs).toBe(0);
+      expect(s.armoryLockedPulseMs).toBe(0);
+      expect(s.showcaseSwitchPulseMs).toBe(0);
+      expect(s.showcaseSwitchPulseDir).toBe(0);
+      s.renderOverlays();
+      expect(
+        s.overlayGfx.fillRects.filter((r) => r.color === 0xfbbf24 && r.alpha < 0.9 && (r.h === 2 || r.w === 2)),
+      ).toHaveLength(0);
+
+      // 3b. Cross-tab store sync while Showcase open clears showcaseLockedPulseMs
+      scene.getMetaStore().resetForTesting({
+        ash: 20,
+        totalAshEarned: 20,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      s.openTurretShowcase('ridgebreaker', 'preview', false);
+      s.armoryInputLockMs = 0;
+      s.handleArmoryClick(launchCx, launchCy, false);
+      expect(s.showcaseLockedPulseMs).toBe(360);
+      saveMetaSave(storage, { ...scene.getMetaStore().getState(), ash: 30, totalAshEarned: 30 });
+      expect(scene.getMetaStore().syncFromStorage()).toBe(true);
+      expect(s.showcaseLockedPulseMs).toBe(0);
+      expect(s.showcaseInsufficientHintMs).toBe(0);
+
+      // 3c. Cross-tab race guard #1 (locked_insufficient -> became affordable) clears showcaseLockedPulseMs
+      s.handleArmoryClick(launchCx, launchCy, false);
+      expect(s.showcaseLockedPulseMs).toBe(360);
+      saveMetaSave(storage, { ...scene.getMetaStore().getState(), ash: 150, totalAshEarned: 150 });
+      s.handleArmoryClick(launchCx, launchCy, false);
+      expect(s.showcaseLockedPulseMs).toBe(0);
+      expect(s.showcaseInsufficientHintMs).toBe(0);
+
+      // 3d. Turret switch clears showcaseLockedPulseMs and arms 220ms showcaseSwitchPulseMs
+      scene.getMetaStore().resetForTesting({
+        ash: 20,
+        totalAshEarned: 20,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      s.openTurretShowcase('ridgebreaker', 'preview', false);
+      s.armoryInputLockMs = 0;
+      s.handleArmoryClick(launchCx, launchCy, false);
+      expect(s.showcaseLockedPulseMs).toBe(360);
+
+      // Touch swipe left (dx < 0) -> +1 next turret & right chevron + NEXT button cyan highlight
+      fakeNowMs += 50;
+      s.input.emit('pointerdown', {
+        id: 71, x: 380, y: swipeBandY, button: 0, wasTouch: true, isDown: true,
+        leftButtonDown: () => true, rightButtonDown: () => false,
+      });
+      s.input.emit('pointermove', {
+        id: 71, x: 200, y: swipeBandY, button: 0, wasTouch: true, isDown: true,
+        leftButtonDown: () => true, rightButtonDown: () => false,
+      });
+      s.input.emit('pointerup', {
+        id: 71, x: 200, y: swipeBandY, button: 0, wasTouch: true, isDown: false,
+        leftButtonDown: () => false, rightButtonDown: () => false,
+      });
+      expect(s.showcaseLockedPulseMs).toBe(0);
+      expect(s.showcaseSwitchPulseDir).toBe(1);
+      expect(s.showcaseSwitchPulseMs).toBe(220);
+      s.renderOverlays();
+      expect(s.showcaseRenderOptsScratch).toBe(scratchRef);
+      expect(s.showcaseRenderOptsScratch.switchPulseDir).toBe(1);
+      expect(s.showcaseRenderOptsScratch.switchPulseRatio).toBeCloseTo(1, 6);
+      expect(getCyanChevronTris(s)).toHaveLength(1);
+      expect(Math.max(getCyanChevronTris(s)[0]!.x0, getCyanChevronTris(s)[0]!.x1, getCyanChevronTris(s)[0]!.x2)).toBe(388);
+      expect(getCyanSwitcherTop(s, SHOWCASE_NEXT_BTN)).toHaveLength(1);
+      expect(getCyanSwitcherTop(s, SHOWCASE_PREV_BTN)).toHaveLength(0);
+
+      // Touch swipe right (dx > 0) -> -1 prev turret & left chevron + PREV button cyan highlight
+      fakeNowMs += 50;
+      s.input.emit('pointerdown', {
+        id: 72, x: 200, y: swipeBandY, button: 0, wasTouch: true, isDown: true,
+        leftButtonDown: () => true, rightButtonDown: () => false,
+      });
+      s.input.emit('pointermove', {
+        id: 72, x: 380, y: swipeBandY, button: 0, wasTouch: true, isDown: true,
+        leftButtonDown: () => true, rightButtonDown: () => false,
+      });
+      s.input.emit('pointerup', {
+        id: 72, x: 380, y: swipeBandY, button: 0, wasTouch: true, isDown: false,
+        leftButtonDown: () => false, rightButtonDown: () => false,
+      });
+      expect(s.showcaseSwitchPulseDir).toBe(-1);
+      expect(s.showcaseSwitchPulseMs).toBe(220);
+      s.renderOverlays();
+      expect(getCyanChevronTris(s)).toHaveLength(1);
+      expect(Math.min(getCyanChevronTris(s)[0]!.x0, getCyanChevronTris(s)[0]!.x1, getCyanChevronTris(s)[0]!.x2)).toBe(152);
+      expect(getCyanSwitcherTop(s, SHOWCASE_PREV_BTN)).toHaveLength(1);
+      expect(getCyanSwitcherTop(s, SHOWCASE_NEXT_BTN)).toHaveLength(0);
+
+      // Reduced motion steady low-alpha calm tint (0.4 ratio) while decaying monotonically to 0
+      s.prefersReducedMotion = true;
+      s.renderOverlays();
+      expect(s.showcaseRenderOptsScratch.switchPulseRatio).toBeCloseTo(0.4, 6);
+      expect(getCyanChevronTris(s)[0]!.alpha).toBeCloseTo(0.4, 6);
+      expect(getCyanSwitcherTop(s, SHOWCASE_PREV_BTN)[0]!.alpha).toBeCloseTo(0.9 * 0.4, 6);
+      advanceMs(scene, 100, 50);
+      expect(s.showcaseSwitchPulseMs).toBeGreaterThan(0);
+      expect(s.showcaseSwitchPulseMs).toBeLessThan(220);
+      s.renderOverlays();
+      expect(s.showcaseRenderOptsScratch.switchPulseRatio).toBeCloseTo(0.4, 6);
+      advanceMs(scene, 150, 50);
+      expect(s.showcaseSwitchPulseMs).toBe(0);
+      expect(s.showcaseSwitchPulseDir).toBe(0);
+      s.renderOverlays();
+      expect(getCyanChevronTris(s)).toHaveLength(0);
+      expect(getCyanSwitcherTop(s, SHOWCASE_PREV_BTN)).toHaveLength(0);
+      s.prefersReducedMotion = false;
+
+      // Desktop Prev/Next button tap -> switcher rim highlighted, 0 roster chevrons
+      fakeNowMs += 700;
+      s.input.emit('pointerdown', {
+        id: 0, x: nextCx, y: nextCy, button: 0, wasTouch: false, isDown: true,
+        leftButtonDown: () => true, rightButtonDown: () => false,
+      });
+      s.input.emit('pointerup', {
+        id: 0, x: nextCx, y: nextCy, button: 0, wasTouch: false, isDown: false,
+        leftButtonDown: () => false, rightButtonDown: () => false,
+      });
+      expect(s.touchTracker.isTouchModeActive()).toBe(false);
+      expect(s.showcaseSwitchPulseDir).toBe(1);
+      expect(s.showcaseSwitchPulseMs).toBe(220);
+      s.renderOverlays();
+      expect(getCyanChevronTris(s)).toHaveLength(0);
+      expect(getCyanSwitcherTop(s, SHOWCASE_NEXT_BTN)).toHaveLength(1);
+
+      s.handleArmoryClick(prevCx, prevCy, false);
+      expect(s.showcaseSwitchPulseDir).toBe(-1);
+      expect(s.showcaseSwitchPulseMs).toBe(220);
+
+      // Keyboard LEFT (37) / RIGHT (39) arrows arm -1 / +1 220ms directional pulse
+      s.showcaseSwitchPulseMs = 0;
+      s.showcaseSwitchPulseDir = 0;
+      s.keysByCode.get(39)?.emit('down', undefined, { repeat: false });
+      expect(s.showcaseSwitchPulseDir).toBe(1);
+      expect(s.showcaseSwitchPulseMs).toBe(220);
+      s.showcaseSwitchPulseMs = 0;
+      s.showcaseSwitchPulseDir = 0;
+      s.keysByCode.get(37)?.emit('down', undefined, { repeat: false });
+      expect(s.showcaseSwitchPulseDir).toBe(-1);
+      expect(s.showcaseSwitchPulseMs).toBe(220);
+
+      // Unlock openTurretShowcase clears switch pulse
+      s.openTurretShowcase('ridgebreaker', 'unlock', false);
+      expect(s.showcaseSwitchPulseMs).toBe(0);
+      expect(s.showcaseSwitchPulseDir).toBe(0);
+
+      // openArmory / closeArmoryResumeRun / closeArmoryAndLaunch / startNewRun / visibilitychange / shutdown resets
+      for (const resetAction of [
+        () => s.openArmory(0),
+        () => s.closeArmoryResumeRun(false),
+        () => s.closeArmoryAndLaunch(false),
+        () => s.startNewRun(99881),
+      ]) {
+        s.openArmory(0);
+        s.openTurretShowcase('ridgebreaker', 'preview', false);
+        s.showcaseLockedPulseMs = 360;
+        s.showcaseSwitchPulseMs = 220;
+        s.showcaseSwitchPulseDir = 1;
+        resetAction();
+        expect(s.showcaseLockedPulseMs).toBe(0);
+        expect(s.showcaseSwitchPulseMs).toBe(0);
+        expect(s.showcaseSwitchPulseDir).toBe(0);
+      }
+
+      if (doc) {
+        const prevHidden = doc.hidden;
+        s.openArmory(0);
+        s.openTurretShowcase('ridgebreaker', 'preview', false);
+        s.showcaseLockedPulseMs = 360;
+        s.showcaseSwitchPulseMs = 220;
+        s.showcaseSwitchPulseDir = -1;
+        doc.hidden = true;
+        if (typeof doc.dispatchEvent === 'function') {
+          doc.dispatchEvent(new Event('visibilitychange'));
+          expect(s.showcaseLockedPulseMs).toBe(0);
+          expect(s.showcaseSwitchPulseMs).toBe(0);
+          expect(s.showcaseSwitchPulseDir).toBe(0);
+        }
+        doc.hidden = prevHidden;
+      }
+
+      s.openArmory(0);
+      s.openTurretShowcase('ridgebreaker', 'preview', false);
+      s.showcaseLockedPulseMs = 360;
+      s.showcaseSwitchPulseMs = 220;
+      s.showcaseSwitchPulseDir = 1;
+      s.events.emit('shutdown');
+      expect(s.showcaseLockedPulseMs).toBe(0);
+      expect(s.showcaseSwitchPulseMs).toBe(0);
+      expect(s.showcaseSwitchPulseDir).toBe(0);
+
+      // 4. Read-only ?cards=all (locked) & devTurretOverride (unlocked other turret) keep showcaseLockedPulseMs = 0
+      win.location.search = '?cards=all';
+      win.localStorage = createMemoryStorage();
+      const devScene = new AshtideScene();
+      devScene.create();
+      const ds = devScene as unknown as Wave26BSceneAccess;
+      ds.openArmory(0);
+      ds.openTurretShowcase('ridgebreaker', 'preview', false);
+      ds.handleArmoryClick(launchCx, launchCy, false);
+      expect(ds.showcaseLockedPulseMs).toBe(0);
+      expect(ds.showcaseInsufficientHintMs).toBe(0);
+
+      devScene.getMetaStore().resetForTesting({
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      ds.openTurretShowcase('ridgebreaker', 'preview', false);
+      ds.devTurretOverride = 'ashrain';
+      ds.renderOverlays();
+      ds.showcaseLockedPulseMs = 120;
+      ds.handleArmoryClick(launchCx, launchCy, false);
+      expect(ds.showcaseLockedPulseMs).toBe(0);
+      expect(ds.showcaseInsufficientHintMs).toBe(2200);
+      ds.events.emit('shutdown');
+    } finally {
+      perfSpy.mockRestore();
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
 });
