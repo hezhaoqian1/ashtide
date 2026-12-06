@@ -457,12 +457,14 @@ const RETICLE_THERMAL_TICK_HOT_OFF_COLOR = 0xe8d5b5;
 const RETICLE_THERMAL_TICK_HOT_ON_COLOR = 0xfef3c7;
 const THERMAL_BRINK_AUDIO_COOLDOWN_MS = 850;
 // Diegetic inner-bore heavy-shot chamber readiness & bolt-seat snap:
-// lives strictly inside r <= 3.5 (>= 1.9px radial clearance from cardinal bars, hit-confirm, r=10 thermal arc, chevrons & unlock ring),
+// lives strictly inside r <= 3.5 (>= 1.3px radial clearance from cardinal bars, hit-confirm, r=10 thermal arc, chevrons & unlock ring),
+// WCAG 2.1 SC 2.3.1 (<= 2.94 Hz cadence floor >= 0.34s + 340ms backing re-entry refractory cooldown),
 // WCAG 2.1 AA CR >= 6.36:1 over #090b10 @ 0.92 across all 72 surfaces & max |dL| <= 0.072 < 0.085 across all transitions
-const RETICLE_CHAMBER_MIN_INTERVAL_SEC = 0.28;
-const RETICLE_CHAMBER_MAX_VISIBLE_PROGRESS = 0.999;
+const RETICLE_CHAMBER_MIN_INTERVAL_SEC = 0.34;
+const RETICLE_CHAMBER_FIRE_COOLDOWN_EPS = 1e-9;
 const RETICLE_CHAMBER_READY_SNAP_MS = 75;
 const CHAMBER_READY_AUDIO_COOLDOWN_MS = 260;
+const RETICLE_CHAMBER_BACKING_COOLDOWN_MS = 340;
 const RETICLE_CHAMBER_BACKING_RADIUS = 3.5;
 const RETICLE_CHAMBER_BACKING_SEGS = 16;
 const RETICLE_CHAMBER_ARC_RADIUS = 2.1;
@@ -5386,6 +5388,8 @@ export class AshtideScene extends Phaser.Scene {
   private chamberReadyAudioCooldownMs = 0;
   private lastChamberShotIntervalSec = 0;
   private lastChamberTurretId = '';
+  private reticleChamberBackingCooldownMs = 0;
+  private reticleChamberVisualActive = false;
   private readonly reticleChamberScratch = {
     effectiveFireRate: 0,
     shotIntervalSec: 0,
@@ -6601,12 +6605,18 @@ export class AshtideScene extends Phaser.Scene {
       this.wasChamberingHeavyShot = false;
       this.reticleChamberReadyMs = 0;
       this.lastChamberShotIntervalSec = 0;
+      this.reticleChamberVisualActive = false;
+      const armoryChamberDecayMs = Number.isFinite(wallSafeDt) && wallSafeDt > 0 ? wallSafeDt : 0;
       if (this.chamberReadyAudioCooldownMs > 0) {
-        const armoryChamberDecayMs =
-          Number.isFinite(wallSafeDt) && wallSafeDt > 0 ? wallSafeDt : 0;
         this.chamberReadyAudioCooldownMs = Math.max(
           0,
           this.chamberReadyAudioCooldownMs - armoryChamberDecayMs,
+        );
+      }
+      if (this.reticleChamberBackingCooldownMs > 0) {
+        this.reticleChamberBackingCooldownMs = Math.max(
+          0,
+          this.reticleChamberBackingCooldownMs - armoryChamberDecayMs,
         );
       }
       this.pendingFrameShakeMag = 0;
@@ -6813,6 +6823,7 @@ export class AshtideScene extends Phaser.Scene {
         this.accumulatorMs += effDt;
         let ticksRan = 0;
         let remainingBufferDtMs = safeBufferDtMs;
+        let pendingChamberReadyThisFrame = false;
 
         while (this.accumulatorMs >= FIXED_DT_MS && ticksRan < MAX_TICKS_PER_FRAME) {
           this.accumulatorMs -= FIXED_DT_MS;
@@ -7006,7 +7017,18 @@ export class AshtideScene extends Phaser.Scene {
           } else if (firedThisTick || this.sim.turret.overheated) {
             this.leftClickBufferMs = 0;
           }
-          this.syncReticleChamberState(true, firedThisTick);
+          if (
+            firedThisTick ||
+            this.sim.phase !== 'combat' ||
+            this.armoryOpen ||
+            this.sim.turret.overheated ||
+            this.sim.turret.fireCooldown > RETICLE_CHAMBER_FIRE_COOLDOWN_EPS
+          ) {
+            pendingChamberReadyThisFrame = false;
+          }
+          if (this.syncReticleChamberState(true, firedThisTick, true)) {
+            pendingChamberReadyThisFrame = true;
+          }
           const triggeredHitstop = this.consumeSimEvents(events, overheatedBeforeTick);
           if (throttleDelta !== 0 && this.pendingThrottleDelta === 0) {
             const prevKnownTier = this.lastKnownThrottleTier;
@@ -7038,6 +7060,22 @@ export class AshtideScene extends Phaser.Scene {
             // multi-tick slow-frame backlog to 1 fixed tick so unfreeze never lurches.
             this.accumulatorMs = Math.min(this.accumulatorMs, FIXED_DT_MS);
             break;
+          }
+        }
+
+        if (
+          pendingChamberReadyThisFrame &&
+          this.sim.phase === 'combat' &&
+          !this.armoryOpen &&
+          !this.sim.turret.overheated
+        ) {
+          const postChamberMetrics = this.sampleReticleChamberMetrics();
+          if (
+            postChamberMetrics.valid &&
+            postChamberMetrics.heavyCadence &&
+            postChamberMetrics.fireCooldown <= 0
+          ) {
+            this.commitReticleChamberReady(postChamberMetrics.shotIntervalSec);
           }
         }
 
@@ -8928,18 +8966,28 @@ export class AshtideScene extends Phaser.Scene {
     this.manualCoolBarrelTwitchMs = 0;
   }
 
-  private resetReticleChamberState(preserveAudioCooldown = false): void {
+  private resetReticleChamberState(preserveCooldowns = false): void {
     this.wasChamberingHeavyShot = false;
     this.reticleChamberReadyMs = 0;
     this.lastChamberShotIntervalSec = 0;
     this.lastChamberTurretId = '';
-    if (!preserveAudioCooldown) {
+    this.reticleChamberVisualActive = false;
+    if (!preserveCooldowns) {
       this.chamberReadyAudioCooldownMs = 0;
-    } else if (
-      !Number.isFinite(this.chamberReadyAudioCooldownMs) ||
-      this.chamberReadyAudioCooldownMs < 0
-    ) {
-      this.chamberReadyAudioCooldownMs = 0;
+      this.reticleChamberBackingCooldownMs = 0;
+    } else {
+      if (
+        !Number.isFinite(this.chamberReadyAudioCooldownMs) ||
+        this.chamberReadyAudioCooldownMs < 0
+      ) {
+        this.chamberReadyAudioCooldownMs = 0;
+      }
+      if (
+        !Number.isFinite(this.reticleChamberBackingCooldownMs) ||
+        this.reticleChamberBackingCooldownMs < 0
+      ) {
+        this.reticleChamberBackingCooldownMs = 0;
+      }
     }
   }
 
@@ -19882,6 +19930,9 @@ export class AshtideScene extends Phaser.Scene {
     this.chamberReadyAudioCooldownMs = Number.isFinite(this.chamberReadyAudioCooldownMs)
       ? Math.max(0, this.chamberReadyAudioCooldownMs - coolDecayMs)
       : 0;
+    this.reticleChamberBackingCooldownMs = Number.isFinite(this.reticleChamberBackingCooldownMs)
+      ? Math.max(0, this.reticleChamberBackingCooldownMs - coolDecayMs)
+      : 0;
     if (
       !this.sim ||
       this.sim.phase !== 'combat' ||
@@ -19892,13 +19943,14 @@ export class AshtideScene extends Phaser.Scene {
       this.reticleChamberReadyMs = 0;
       this.lastChamberShotIntervalSec = 0;
       this.lastChamberTurretId = this.sim?.turret?.spec?.id ?? '';
+      this.reticleChamberVisualActive = false;
     } else {
       this.reticleChamberReadyMs = Number.isFinite(this.reticleChamberReadyMs)
         ? Math.max(0, this.reticleChamberReadyMs - coolDecayMs)
         : 0;
       const chamberActiveStep =
         Number.isFinite(effDtMs) && effDtMs > 0 && !this.frameHitstopFrozen;
-      this.syncReticleChamberState(chamberActiveStep, false);
+      this.syncReticleChamberState(chamberActiveStep, false, false);
     }
     const redlineState = this.sampleThrottleRedlineState();
     if (redlineState.hasSimThrottle) {
@@ -24272,89 +24324,106 @@ export class AshtideScene extends Phaser.Scene {
 
       if (!turret.overheated && this.sim.phase === 'combat' && !this.armoryOpen) {
         const reticleChamber = this.sampleReticleChamberMetrics();
-        if (reticleChamber.valid && reticleChamber.heavyCadence) {
-          const chamberReadyMs = Number.isFinite(this.reticleChamberReadyMs)
-            ? this.reticleChamberReadyMs
+        const chamberReadyMs = Number.isFinite(this.reticleChamberReadyMs)
+          ? this.reticleChamberReadyMs
+          : 0;
+        const wantsChamberVisual =
+          reticleChamber.valid &&
+          reticleChamber.heavyCadence &&
+          (reticleChamber.chambering || chamberReadyMs > 0);
+        if (!wantsChamberVisual) {
+          this.reticleChamberVisualActive = false;
+        } else {
+          const backingCooldown = Number.isFinite(this.reticleChamberBackingCooldownMs)
+            ? this.reticleChamberBackingCooldownMs
             : 0;
-          if (reticleChamber.chambering) {
-            const reducedMotion = this.isReducedMotionActive();
-            const calmMode = !flashVisible || reducedMotion;
-            const chamberFi =
-              !calmMode && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
-            const buffered =
-              !this.isManualCoolEngaged() &&
-              ((Number.isFinite(this.fireInputBufferMs) && this.fireInputBufferMs > 0) ||
-                this.pointerDownLeft);
-            const offColor = buffered
-              ? RETICLE_CHAMBER_ARC_BUFFERED_OFF_COLOR
-              : RETICLE_CHAMBER_ARC_OFF_COLOR;
-            const onColor = buffered
-              ? RETICLE_CHAMBER_ARC_BUFFERED_ON_COLOR
-              : RETICLE_CHAMBER_ARC_ON_COLOR;
-            const offAlpha = buffered ? 0.88 : 0.86;
-            const onAlpha = buffered ? 0.9 : 0.88;
-            const chamberArcColor = calmMode ? offColor : lerpColor(offColor, onColor, chamberFi);
-            const chamberArcAlpha = calmMode
-              ? offAlpha
-              : offAlpha + (onAlpha - offAlpha) * chamberFi;
-            fx.fillStyle(0x090b10, 0.92);
-            fillPolyDisk(
-              fx,
-              reticleX,
-              clampedReticleY,
-              RETICLE_CHAMBER_BACKING_RADIUS,
-              RETICLE_CHAMBER_BACKING_SEGS,
-            );
-            if (reticleChamber.chamberProgress > 0) {
-              drawPrecomputedSweepArcFast(
+          if (this.reticleChamberVisualActive || backingCooldown <= 0) {
+            if (!this.reticleChamberVisualActive) {
+              this.reticleChamberVisualActive = true;
+              this.reticleChamberBackingCooldownMs = RETICLE_CHAMBER_BACKING_COOLDOWN_MS;
+            }
+            if (reticleChamber.chambering) {
+              const reducedMotion = this.isReducedMotionActive();
+              const calmMode = !flashVisible || reducedMotion;
+              const chamberFi =
+                !calmMode && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
+              const buffered =
+                !this.isManualCoolEngaged() &&
+                ((Number.isFinite(this.fireInputBufferMs) && this.fireInputBufferMs > 0) ||
+                  this.pointerDownLeft);
+              const offColor = buffered
+                ? RETICLE_CHAMBER_ARC_BUFFERED_OFF_COLOR
+                : RETICLE_CHAMBER_ARC_OFF_COLOR;
+              const onColor = buffered
+                ? RETICLE_CHAMBER_ARC_BUFFERED_ON_COLOR
+                : RETICLE_CHAMBER_ARC_ON_COLOR;
+              const offAlpha = buffered ? 0.88 : 0.86;
+              const onAlpha = buffered ? 0.9 : 0.88;
+              const chamberArcColor = calmMode ? offColor : lerpColor(offColor, onColor, chamberFi);
+              const chamberArcAlpha = calmMode
+                ? offAlpha
+                : offAlpha + (onAlpha - offAlpha) * chamberFi;
+              fx.fillStyle(0x090b10, 0.92);
+              fillPolyDisk(
                 fx,
                 reticleX,
                 clampedReticleY,
-                RETICLE_CHAMBER_ARC_RADIUS,
-                reticleChamber.chamberProgress,
-                RETICLE_CHAMBER_ARC_WIDTH,
-                chamberArcColor,
-                chamberArcAlpha,
+                RETICLE_CHAMBER_BACKING_RADIUS,
+                RETICLE_CHAMBER_BACKING_SEGS,
+              );
+              if (reticleChamber.chamberProgress > 0) {
+                drawPrecomputedSweepArcFast(
+                  fx,
+                  reticleX,
+                  clampedReticleY,
+                  RETICLE_CHAMBER_ARC_RADIUS,
+                  reticleChamber.chamberProgress,
+                  RETICLE_CHAMBER_ARC_WIDTH,
+                  chamberArcColor,
+                  chamberArcAlpha,
+                );
+              }
+            } else if (chamberReadyMs > 0) {
+              const reducedMotion = this.isReducedMotionActive();
+              const calmMode = !flashVisible || reducedMotion;
+              const chamberFi =
+                !calmMode && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
+              const snapProgress =
+                1 - clamp(chamberReadyMs / RETICLE_CHAMBER_READY_SNAP_MS, 0, 1);
+              const pipRadius = reducedMotion
+                ? RETICLE_CHAMBER_READY_PIP_REDUCED_R
+                : RETICLE_CHAMBER_READY_PIP_START_R -
+                  (RETICLE_CHAMBER_READY_PIP_START_R - RETICLE_CHAMBER_READY_PIP_END_R) *
+                    snapProgress;
+              const pipColor = calmMode
+                ? RETICLE_CHAMBER_READY_PIP_OFF_COLOR
+                : lerpColor(
+                    RETICLE_CHAMBER_READY_PIP_OFF_COLOR,
+                    RETICLE_CHAMBER_READY_PIP_ON_COLOR,
+                    chamberFi,
+                  );
+              const pipAlpha = calmMode ? 0.88 : 0.88 + 0.03 * chamberFi * (1 - snapProgress);
+              fx.fillStyle(0x090b10, 0.92);
+              fillPolyDisk(
+                fx,
+                reticleX,
+                clampedReticleY,
+                RETICLE_CHAMBER_BACKING_RADIUS,
+                RETICLE_CHAMBER_BACKING_SEGS,
+              );
+              fx.fillStyle(pipColor, pipAlpha);
+              fillPolyDisk(
+                fx,
+                reticleX,
+                clampedReticleY,
+                pipRadius,
+                RETICLE_CHAMBER_READY_PIP_SEGS,
               );
             }
-          } else if (chamberReadyMs > 0) {
-            const reducedMotion = this.isReducedMotionActive();
-            const calmMode = !flashVisible || reducedMotion;
-            const chamberFi =
-              !calmMode && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
-            const snapProgress =
-              1 - clamp(chamberReadyMs / RETICLE_CHAMBER_READY_SNAP_MS, 0, 1);
-            const pipRadius = reducedMotion
-              ? RETICLE_CHAMBER_READY_PIP_REDUCED_R
-              : RETICLE_CHAMBER_READY_PIP_START_R -
-                (RETICLE_CHAMBER_READY_PIP_START_R - RETICLE_CHAMBER_READY_PIP_END_R) *
-                  snapProgress;
-            const pipColor = calmMode
-              ? RETICLE_CHAMBER_READY_PIP_OFF_COLOR
-              : lerpColor(
-                  RETICLE_CHAMBER_READY_PIP_OFF_COLOR,
-                  RETICLE_CHAMBER_READY_PIP_ON_COLOR,
-                  chamberFi,
-                );
-            const pipAlpha = calmMode ? 0.88 : 0.88 + 0.03 * chamberFi * (1 - snapProgress);
-            fx.fillStyle(0x090b10, 0.92);
-            fillPolyDisk(
-              fx,
-              reticleX,
-              clampedReticleY,
-              RETICLE_CHAMBER_BACKING_RADIUS,
-              RETICLE_CHAMBER_BACKING_SEGS,
-            );
-            fx.fillStyle(pipColor, pipAlpha);
-            fillPolyDisk(
-              fx,
-              reticleX,
-              clampedReticleY,
-              pipRadius,
-              RETICLE_CHAMBER_READY_PIP_SEGS,
-            );
           }
         }
+      } else {
+        this.reticleChamberVisualActive = false;
       }
 
       if (
@@ -24878,6 +24947,7 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
     } else {
+      this.reticleChamberVisualActive = false;
       this.overheatReticleLabel.setVisible(false);
     }
 
@@ -33091,7 +33161,8 @@ export class AshtideScene extends Phaser.Scene {
 
     const shotIntervalSec = effectiveFireRate > 0 ? 1 / effectiveFireRate : 0;
     const rawCd = turret.fireCooldown;
-    const fireCooldown = Number.isFinite(rawCd) && rawCd > 0 ? rawCd : 0;
+    const fireCooldown =
+      Number.isFinite(rawCd) && rawCd > RETICLE_CHAMBER_FIRE_COOLDOWN_EPS ? rawCd : 0;
     const heavyCadence =
       Number.isFinite(shotIntervalSec) &&
       shotIntervalSec >= RETICLE_CHAMBER_MIN_INTERVAL_SEC - 1e-9;
@@ -33099,10 +33170,7 @@ export class AshtideScene extends Phaser.Scene {
       heavyCadence && fireCooldown > 0 && shotIntervalSec > 0
         ? clamp(1 - fireCooldown / shotIntervalSec, 0, 1)
         : 0;
-    const chambering =
-      heavyCadence &&
-      fireCooldown > 0 &&
-      chamberProgress < RETICLE_CHAMBER_MAX_VISIBLE_PROGRESS;
+    const chambering = heavyCadence && fireCooldown > 0;
 
     out.effectiveFireRate = effectiveFireRate;
     out.shotIntervalSec = shotIntervalSec;
@@ -33114,7 +33182,20 @@ export class AshtideScene extends Phaser.Scene {
     return out;
   }
 
-  private syncReticleChamberState(activeStep: boolean, firedThisTick: boolean): void {
+  private commitReticleChamberReady(shotIntervalSec: number): void {
+    this.lastChamberShotIntervalSec = shotIntervalSec;
+    this.reticleChamberReadyMs = RETICLE_CHAMBER_READY_SNAP_MS;
+    if (!this.isManualCoolEngaged() && this.chamberReadyAudioCooldownMs <= 0) {
+      this.soundEngine.playChamberReadyClick();
+      this.chamberReadyAudioCooldownMs = CHAMBER_READY_AUDIO_COOLDOWN_MS;
+    }
+  }
+
+  private syncReticleChamberState(
+    activeStep: boolean,
+    firedThisTick: boolean,
+    deferCommit = false,
+  ): boolean {
     if (
       !this.sim ||
       this.sim.phase !== 'combat' ||
@@ -33125,7 +33206,8 @@ export class AshtideScene extends Phaser.Scene {
       this.reticleChamberReadyMs = 0;
       this.lastChamberShotIntervalSec = 0;
       this.lastChamberTurretId = this.sim?.turret?.spec?.id ?? '';
-      return;
+      this.reticleChamberVisualActive = false;
+      return false;
     }
 
     const turretId = this.sim.turret.spec.id;
@@ -33141,7 +33223,8 @@ export class AshtideScene extends Phaser.Scene {
       this.wasChamberingHeavyShot = false;
       this.reticleChamberReadyMs = 0;
       this.lastChamberShotIntervalSec = 0;
-      return;
+      this.reticleChamberVisualActive = false;
+      return false;
     }
 
     if (metrics.fireCooldown > 0) {
@@ -33150,13 +33233,13 @@ export class AshtideScene extends Phaser.Scene {
         this.lastChamberShotIntervalSec = metrics.shotIntervalSec;
         this.reticleChamberReadyMs = 0;
       }
-      return;
+      return false;
     }
 
     if (firedThisTick) {
       this.wasChamberingHeavyShot = false;
       this.reticleChamberReadyMs = 0;
-      return;
+      return false;
     }
 
     if (this.wasChamberingHeavyShot && activeStep) {
@@ -33167,14 +33250,14 @@ export class AshtideScene extends Phaser.Scene {
           : metrics.shotIntervalSec;
       this.wasChamberingHeavyShot = false;
       if (latchedIntervalSec >= RETICLE_CHAMBER_MIN_INTERVAL_SEC - 1e-9) {
-        this.lastChamberShotIntervalSec = metrics.shotIntervalSec;
-        this.reticleChamberReadyMs = RETICLE_CHAMBER_READY_SNAP_MS;
-        if (!this.isManualCoolEngaged() && this.chamberReadyAudioCooldownMs <= 0) {
-          this.soundEngine.playChamberReadyClick();
-          this.chamberReadyAudioCooldownMs = CHAMBER_READY_AUDIO_COOLDOWN_MS;
+        if (deferCommit) {
+          this.lastChamberShotIntervalSec = metrics.shotIntervalSec;
+          return true;
         }
+        this.commitReticleChamberReady(metrics.shotIntervalSec);
       }
     }
+    return false;
   }
 
   private sampleThrottleRedlineState(): ThrottleRedlineState {

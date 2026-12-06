@@ -18,6 +18,7 @@ import { DEFAULT_ACCESSIBILITY, type AccessibilitySettings } from '../src/render
 import {
   DEFAULT_ASHER_SPEC,
   TICK_RATE,
+  TOP_ENGAGE_Y,
   TURRET_X,
   createSimState,
   turretDefToCreateSimOptions,
@@ -453,6 +454,8 @@ type SceneProbe = InstanceType<typeof MockSceneBase> & {
   reticleChamberReadyMs: number;
   chamberReadyAudioCooldownMs: number;
   lastChamberShotIntervalSec: number;
+  reticleChamberBackingCooldownMs: number;
+  reticleChamberVisualActive: boolean;
   manualCoolEngageMs: number;
   overheatUnlockReticleMs: number;
   reticleThrottleShiftMs: number;
@@ -1035,7 +1038,7 @@ describe('Core Tactile Feel Rank #4 — Diegetic Inner-Bore Heavy-Shot Chamber R
     vi.restoreAllMocks();
   });
 
-  it('1. enforces >= 0.28s heavy-cadence gate across all 6 turrets & throttle tiers, sweeps exact chamberProgress * 2PI, and guards non-finite/<=0 inputs', () => {
+  it('1. enforces >= 0.34s (<= 2.94 Hz) heavy-cadence gate across all 6 turrets & throttle tiers, sweeps exact chamberProgress * 2PI, and guards non-finite/<=0 inputs', () => {
     const scene = new AshtideScene();
     scene.create();
     const s = scene as unknown as SceneProbe;
@@ -1047,19 +1050,22 @@ describe('Core Tactile Feel Rank #4 — Diegetic Inner-Bore Heavy-Shot Chamber R
       s.prefersReducedMotion = false;
       s.fxGfx.recordTriangles = true;
 
-      // 1a. Heavy turrets at standard Tier 1 (>= 0.28s): ALL active with exact clockwise sweep!
+      // 1a. Heavy turrets (>= 0.34s / <= 2.94 Hz): all 4 heavy turrets across all 4 tiers + ashlance T0/T1 ALL active with exact clockwise sweep!
       const heavyCases: ReadonlyArray<{ readonly id: TurretId; readonly tier: ThrottleTier; readonly expectedInterval: number }> = [
         { id: 'cinderlob', tier: 1, expectedInterval: 1 / 1.16 },
+        { id: 'cinderlob', tier: 3, expectedInterval: 1 / (1.16 * 1.55) },
         { id: 'mawbore', tier: 1, expectedInterval: 1 / 1.6 },
+        { id: 'mawbore', tier: 3, expectedInterval: 1 / (1.6 * 1.55) },
         { id: 'ridgebreaker', tier: 1, expectedInterval: 1 / 1.62 },
+        { id: 'ridgebreaker', tier: 3, expectedInterval: 1 / (1.62 * 1.55) },
         { id: 'tidereel', tier: 1, expectedInterval: 1 / 1.68 },
+        { id: 'tidereel', tier: 3, expectedInterval: 1 / (1.68 * 1.55) },
         { id: 'ashlance', tier: 0, expectedInterval: 1 / (2.55 * 0.65) },
         { id: 'ashlance', tier: 1, expectedInterval: 1 / 2.55 },
-        { id: 'ashlance', tier: 2, expectedInterval: 1 / (2.55 * 1.28) },
       ];
 
       for (const tc of heavyCases) {
-        expect(tc.expectedInterval).toBeGreaterThanOrEqual(0.28);
+        expect(tc.expectedInterval).toBeGreaterThanOrEqual(0.34);
         s.sim = makeCombatSim(tc.id, 9401);
         s.sim.turret.throttleTier = tc.tier;
         // 50% chamber progress -> exact PI clockwise sweep
@@ -1088,7 +1094,7 @@ describe('Core Tactile Feel Rank #4 — Diegetic Inner-Bore Heavy-Shot Chamber R
         );
       }
 
-      // 1c. Rapid-fire (< 0.28s): ashrain ALL 4 tiers, ashlance Tier 3 (overclock ~0.253s), and card-buffed turret -> 0 inner-bore triangles & 0 audio clicks!
+      // 1c. Rapid-fire (< 0.34s / > 2.94 Hz): ashrain ALL 4 tiers, ashlance Tier 2 (0.306s / 3.264 Hz) & Tier 3 (0.253s / 3.953 Hz), and card-buffed turret -> 0 inner-bore triangles & 0 audio clicks!
       const clickSpy = vi.spyOn(s.soundEngine, 'playChamberReadyClick');
       for (const tier of [0, 1, 2, 3] as const) {
         s.sim = makeCombatSim('ashrain', 9403);
@@ -1108,44 +1114,46 @@ describe('Core Tactile Feel Rank #4 — Diegetic Inner-Bore Heavy-Shot Chamber R
       }
       expect(clickSpy).not.toHaveBeenCalled();
 
-      // ashlance Tier 3 (overclock 1.55x -> 0.253s < 0.28s): 100% inactive!
-      s.sim = makeCombatSim('ashlance', 9404);
-      s.sim.turret.throttleTier = 3;
-      s.sim.turret.fireCooldown = 0.12;
-      s.updateVisualEffects(16, 16, 0, 16);
-      s.fxGfx.clear();
-      s.renderWorld(1);
-      let cRapid = classifyInnerBoreTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
-      expect(cRapid.boreBacking).toHaveLength(0);
-      expect(cRapid.chamberArc).toHaveLength(0);
-      expect(cRapid.readyPip).toHaveLength(0);
-      s.sim.turret.fireCooldown = 0;
-      s.updateVisualEffects(16, 16, 0, 16);
+      // ashlance Tier 2 (rapid 1.28x -> 0.306s / 3.264 Hz < 0.34s) & Tier 3 (overclock 1.55x -> 0.253s < 0.34s): 100% excluded!
+      for (const rapidTier of [2, 3] as const) {
+        s.sim = makeCombatSim('ashlance', 9404);
+        s.sim.turret.throttleTier = rapidTier;
+        s.sim.turret.fireCooldown = 0.15;
+        s.updateVisualEffects(16, 16, 0, 16);
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        const cRapid = classifyInnerBoreTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
+        expect(cRapid.boreBacking, `ashlance T${rapidTier}: 0 bore backing`).toHaveLength(0);
+        expect(cRapid.chamberArc, `ashlance T${rapidTier}: 0 chamber arc`).toHaveLength(0);
+        expect(cRapid.readyPip, `ashlance T${rapidTier}: 0 ready pip`).toHaveLength(0);
+        s.sim.turret.fireCooldown = 0;
+        s.updateVisualEffects(16, 16, 0, 16);
+      }
       expect(clickSpy).not.toHaveBeenCalled();
 
-      // Mid-cooldown upshift on ashlance T2 (0.306s >= 0.28s) -> T3 (0.253s < 0.28s) clears latch silently
+      // Mid-cooldown upshift on ashlance T1 (0.392s >= 0.34s) -> T2 (0.306s < 0.34s) clears latch silently
       s.sim = makeCombatSim('ashlance', 9405);
-      s.sim.turret.throttleTier = 2;
+      s.sim.turret.throttleTier = 1;
       s.sim.turret.fireCooldown = 0.2;
       s.updateVisualEffects(16, 16, 0, 16);
       expect(s.wasChamberingHeavyShot).toBe(true);
-      s.sim.turret.throttleTier = 3;
+      s.sim.turret.throttleTier = 2;
       s.sim.turret.fireCooldown = 0;
       s.updateVisualEffects(16, 16, 0, 16);
       expect(s.wasChamberingHeavyShot).toBe(false);
       expect(s.reticleChamberReadyMs).toBe(0);
       expect(clickSpy).not.toHaveBeenCalled();
 
-      // Card-buffed ridgebreaker pushed < 0.28s via tuningFireRateBonus (+150% => 4.05/s => 0.247s) -> 100% inactive!
+      // Card-buffed ridgebreaker pushed < 0.34s via tuningFireRateBonus (+100% => 3.24/s => 0.309s) -> 100% inactive!
       s.sim = makeCombatSim('ridgebreaker', 9406);
-      s.sim.cardMods.tuningFireRateBonus = 1.5;
-      s.sim.turret.fireCooldown = 0.12;
+      s.sim.cardMods.tuningFireRateBonus = 1.0;
+      s.sim.turret.fireCooldown = 0.15;
       s.updateVisualEffects(16, 16, 0, 16);
       s.fxGfx.clear();
       s.renderWorld(1);
-      cRapid = classifyInnerBoreTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
-      expect(cRapid.boreBacking).toHaveLength(0);
-      expect(cRapid.chamberArc).toHaveLength(0);
+      const cBuffed = classifyInnerBoreTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
+      expect(cBuffed.boreBacking).toHaveLength(0);
+      expect(cBuffed.chamberArc).toHaveLength(0);
 
       // 1d. Non-finite / <= 0 guards: zero NaN coordinates, zero throws
       s.sim = makeCombatSim('ridgebreaker', 9407);
@@ -1758,6 +1766,47 @@ describe('Core Tactile Feel Rank #4 — Diegetic Inner-Bore Heavy-Shot Chamber R
         }
       }
 
+      // 5d. WCAG 2.1 SC 2.3.1 anti-strobe (<= 2.94 Hz): rapid Q/E throttle oscillation across the 0.34s boundary (ashlance T1 <-> T2 and T1 <-> T3)
+      //     during fireCooldown > 0 MUST be gated by the 340ms wall-clock backing re-entry refractory cooldown!
+      for (const fastTier of [2, 3] as const) {
+        s.startNewRun(9416);
+        s.sim = makeCombatSim('ashlance', 9416);
+        s.aimX = 270;
+        s.aimY = 360;
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0, reducedMotion: false };
+        s.prefersReducedMotion = false;
+        s.fxGfx.recordTriangles = true;
+
+        const emergenceTimesMs: number[] = [];
+        let prevBackingVisible = false;
+        for (let step = 0; step <= 20; step += 1) {
+          const tMs = step * 50;
+          if (step > 0) {
+            s.updateVisualEffects(50, 50, 0, 50);
+          }
+          // Oscillate T1 (0.392s >= 0.34s) <-> fastTier (< 0.34s) every 50ms (10 Hz attempt rate!) while fireCooldown > 0
+          s.sim.turret.throttleTier = step % 2 === 0 ? 1 : fastTier;
+          s.sim.turret.fireCooldown = 0.22;
+          s.reticleChamberReadyMs = 0;
+          s.fxGfx.clear();
+          s.renderWorld(1);
+          const bore = classifyInnerBoreTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
+          const visibleNow = bore.boreBacking.length > 0;
+          if (!prevBackingVisible && visibleNow) {
+            emergenceTimesMs.push(tMs);
+          }
+          prevBackingVisible = visibleNow;
+        }
+        expect(emergenceTimesMs.length, `T1<->T${fastTier}: initial emergence occurs at t=0`).toBeGreaterThanOrEqual(2);
+        expect(emergenceTimesMs.length, `T1<->T${fastTier}: strictly <= 3 emergences across [0..1000ms] (<= 2.94 Hz)`).toBeLessThanOrEqual(3);
+        for (let i = 1; i < emergenceTimesMs.length; i += 1) {
+          expect(
+            emergenceTimesMs[i]! - emergenceTimesMs[i - 1]!,
+            `T1<->T${fastTier}: every hidden->visible backing re-entry spaced >= 340ms`,
+          ).toBeGreaterThanOrEqual(340);
+        }
+      }
+
       s.fxGfx.recordTriangles = false;
     } finally {
       scene.events.emit('shutdown');
@@ -2015,28 +2064,35 @@ describe('Core Tactile Feel Rank #4 — Diegetic Inner-Bore Heavy-Shot Chamber R
       expect(clickSpy).toHaveBeenCalledTimes(1);
       s.sim.turret.overheated = false;
 
-      // 8d. Armory & Showcase clear visual latch/readyMs while preserving & monotonically decaying audio cooldown via wallSafeDt (ignoring backwards clock)
+      // 8d. Armory & Showcase clear visual latch/readyMs/active flag while preserving & monotonically decaying audio + backing cooldowns via wallSafeDt (ignoring backwards clock)
       scene.update(2000, fixedDtMs);
       s.wasChamberingHeavyShot = true;
       s.reticleChamberReadyMs = 60;
       s.lastChamberShotIntervalSec = 0.617;
       s.chamberReadyAudioCooldownMs = 200;
+      s.reticleChamberBackingCooldownMs = 300;
+      s.reticleChamberVisualActive = true;
       s.openArmory(0);
       expect(s.armoryOpen).toBe(true);
       expect(s.wasChamberingHeavyShot).toBe(false);
       expect(s.reticleChamberReadyMs).toBe(0);
       expect(s.lastChamberShotIntervalSec).toBe(0);
+      expect(s.reticleChamberVisualActive).toBe(false);
       expect(s.chamberReadyAudioCooldownMs).toBeCloseTo(200, 3);
+      expect(s.reticleChamberBackingCooldownMs).toBeCloseTo(300, 3);
 
       scene.update(2040, 40);
       expect(s.chamberReadyAudioCooldownMs).toBeCloseTo(160, 3);
+      expect(s.reticleChamberBackingCooldownMs).toBeCloseTo(260, 3);
       // Backwards clock cannot accelerate decay
       scene.update(2010, 50);
       expect(s.chamberReadyAudioCooldownMs).toBeCloseTo(160, 3);
+      expect(s.reticleChamberBackingCooldownMs).toBeCloseTo(260, 3);
       expect(clickSpy).toHaveBeenCalledTimes(1);
 
       s.openTurretShowcase('ridgebreaker', 'preview', false);
       expect(s.chamberReadyAudioCooldownMs).toBeCloseTo(160, 3);
+      expect(s.reticleChamberBackingCooldownMs).toBeCloseTo(260, 3);
       s.closeArmoryResumeRun(false);
 
       // 8e. Non-combat ('intermission') clears latch & readyMs, decays audio cooldown monotonically, 0 clicks
@@ -2075,12 +2131,270 @@ describe('Core Tactile Feel Rank #4 — Diegetic Inner-Bore Heavy-Shot Chamber R
         s.reticleChamberReadyMs = 70;
         s.chamberReadyAudioCooldownMs = 240;
         s.lastChamberShotIntervalSec = 0.617;
+        s.reticleChamberBackingCooldownMs = 310;
+        s.reticleChamberVisualActive = true;
         resetAction();
         expect(s.wasChamberingHeavyShot).toBe(false);
         expect(s.reticleChamberReadyMs).toBe(0);
         expect(s.chamberReadyAudioCooldownMs).toBe(0);
         expect(s.lastChamberShotIntervalSec).toBe(0);
+        expect(s.reticleChamberBackingCooldownMs).toBe(0);
+        expect(s.reticleChamberVisualActive).toBe(false);
       }
+    } finally {
+      scene.events.emit('shutdown');
+    }
+  });
+
+  it('9. [R2 P1 #2] eliminates deterministic 1-frame visual blink-off on default starter ridgebreaker T1 tick 37 across deliberate & continuous-hold cycles', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+    const fixedDtMs = 1000 / TICK_RATE;
+
+    try {
+      // 9a. Deliberate single shot on starter ridgebreaker T1 (1/1.62s = 0.617284s):
+      //     Tick 37 has residual fireCooldown = 0.000617s > 1e-9 (chamberProgress = 0.999000) -> MUST NOT blink off!
+      s.sim = makeCombatSim('ridgebreaker', 9425, false);
+      s.aimX = 270;
+      s.aimY = 360;
+      s.fxGfx.recordTriangles = true;
+
+      let nowMs = 1000;
+      s.pointerDownLeft = true;
+      nowMs += fixedDtMs;
+      scene.update(nowMs, fixedDtMs);
+      expect(s.sim.turret.shotsFired).toBe(1);
+      s.pointerDownLeft = false;
+
+      let sawTick37HighProgress = false;
+      let readyStartTick = -1;
+      for (let tick = 1; tick <= 41; tick += 1) {
+        nowMs += fixedDtMs;
+        scene.update(nowMs, fixedDtMs);
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        const bore = classifyInnerBoreTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
+        expect(
+          bore.boreBacking.length,
+          `deliberate tick ${tick}: continuous dark bore backing (0 blink-off frames)`,
+        ).toBeGreaterThanOrEqual(10);
+        if (readyStartTick < 0) {
+          if (bore.readyPip.length > 0) {
+            readyStartTick = tick;
+          } else {
+            expect(
+              bore.chamberArc.length,
+              `deliberate tick ${tick}: chamber arc continuously visible through tick 37`,
+            ).toBeGreaterThan(0);
+            if (tick === 37) {
+              sawTick37HighProgress = true;
+              expect(s.sim.turret.fireCooldown).toBeGreaterThan(1e-9);
+            }
+          }
+        } else {
+          // Seamless handoff into 75ms (~4.5 ticks) ready-pip with 0 blank frames
+          expect(bore.readyPip.length, `ready tick ${tick}: ready-pip visible`).toBeGreaterThanOrEqual(8);
+        }
+      }
+      expect(sawTick37HighProgress, 'verified ridgebreaker T1 tick 37 residual cooldown without blank-off').toBe(true);
+      expect(readyStartTick).toBe(38);
+
+      // 9b. Continuous LMB hold across 2 full cycles (ticks 1..80): ZERO blank-off frames on tick 37 or tick 74!
+      s.startNewRun(9426);
+      s.sim = makeCombatSim('ridgebreaker', 9426, false);
+      s.aimX = 270;
+      s.aimY = 360;
+      s.pointerDownLeft = true;
+      nowMs += fixedDtMs;
+      scene.update(nowMs, fixedDtMs);
+      expect(s.sim.turret.shotsFired).toBe(1);
+
+      for (let tick = 1; tick <= 80; tick += 1) {
+        nowMs += fixedDtMs;
+        scene.update(nowMs, fixedDtMs);
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        const bore = classifyInnerBoreTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
+        expect(
+          bore.boreBacking.length,
+          `continuous hold tick ${tick}: zero blank-off frames`,
+        ).toBeGreaterThanOrEqual(10);
+      }
+      expect(s.sim.turret.shotsFired).toBeGreaterThanOrEqual(3);
+
+      s.fxGfx.recordTriangles = false;
+    } finally {
+      scene.events.emit('shutdown');
+    }
+  });
+
+  it('10. [R2 P2 #3] defers chamber-ready commit across 2-step catchup frames (delta = 36ms) to eliminate phantom bolt-clicks simultaneous with Tick-2 fire or phase exit', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+    const fixedDtMs = 1000 / TICK_RATE;
+
+    try {
+      const clickSpy = vi.spyOn(s.soundEngine, 'playChamberReadyClick');
+
+      // 10a. 2-step catchup frame (delta = 36ms, ticksRan = 2):
+      //      Tick 1 finishes fireCooldown (0.010 -> 0) while asher is just above TOP_ENGAGE_Y (auto-fire off);
+      //      asher crosses TOP_ENGAGE_Y during Tick 1 so Tick 2 auto-fires in the SAME frame -> 0 bolt-clicks & 0 ready-pip!
+      s.sim = makeCombatSim('ridgebreaker', 9430, false);
+      s.aimX = TURRET_X;
+      s.aimY = TOP_ENGAGE_Y + 20;
+      s.pointerDownLeft = false;
+      const asherR = 17;
+      s.sim.ashers = [
+        {
+          id: 971,
+          kind: 'ashling',
+          name: DEFAULT_ASHER_SPEC.name,
+          archetype: DEFAULT_ASHER_SPEC.archetype,
+          x: TURRET_X,
+          y: TOP_ENGAGE_Y - asherR - 1.5,
+          vx: 0,
+          vy: 180,
+          radius: asherR,
+          hp: 5000,
+          maxHp: 5000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: 180,
+          contactDamage: 10,
+          reward: 5,
+          formIndex: 0,
+          hitFlashMs: 0,
+          isBoss: false,
+        },
+      ];
+      // Seed wall clock cleanly and latch wasChamberingHeavyShot with fireCooldown = 0.010
+      let nowMs = 3000;
+      scene.update(nowMs, 1);
+      s.sim.turret.fireCooldown = 0.01;
+      s.wasChamberingHeavyShot = true;
+      s.lastChamberShotIntervalSec = 1 / s.sim.turret.spec.fireRate;
+      s.reticleChamberReadyMs = 0;
+      s.chamberReadyAudioCooldownMs = 0;
+      clickSpy.mockClear();
+
+      const tickBefore10a = s.sim.tick;
+      nowMs += 36;
+      scene.update(nowMs, 36);
+      expect(s.sim.tick - tickBefore10a, '10a executed 2 catchup ticks').toBe(2);
+      expect(s.sim.turret.shotsFired, '10a auto-fired on Tick 2').toBe(1);
+      expect(clickSpy, '10a: ZERO phantom bolt-click simultaneous with Tick-2 gunshot').not.toHaveBeenCalled();
+      expect(s.reticleChamberReadyMs, '10a: ZERO ready-pip flash').toBe(0);
+
+      // 10b. 2-step catchup frame (delta = 36ms, ticksRan = 2):
+      //      Tick 1 finishes fireCooldown (0.010 -> 0) with !firedThisTick (asher out of turret auto-fire range);
+      //      Tick 2 in-flight projectile kills last asher & exits combat -> upgrade -> 0 bolt-clicks & 0 ready-pip!
+      s.startNewRun(9431);
+      s.sim = makeCombatSim('ridgebreaker', 9431, false);
+      (s.sim.turret.spec as { range: number }).range = 120;
+      s.aimX = TURRET_X;
+      s.aimY = 260;
+      s.pointerDownLeft = false;
+      const targetY = 260;
+      s.sim.ashers = [
+        {
+          id: 972,
+          kind: 'ashling',
+          name: DEFAULT_ASHER_SPEC.name,
+          archetype: DEFAULT_ASHER_SPEC.archetype,
+          x: TURRET_X,
+          y: targetY,
+          vx: 0,
+          vy: 0,
+          radius: asherR,
+          hp: 10,
+          maxHp: 10,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: 0,
+          contactDamage: 10,
+          reward: 5,
+          formIndex: 0,
+          hitFlashMs: 0,
+          isBoss: false,
+        },
+      ];
+      s.sim.tideState.pendingSpawns = [];
+      s.sim.tideState.totalToSpawn = 1;
+      s.sim.tideState.spawnedCount = 1;
+      s.sim.tideState.killedInTide = 0;
+      s.sim.tideState.intermissionDurationTicks = 0;
+      s.sim.tideState.pendingUpgradeAfterClear = true;
+      s.sim.projectiles = [
+        {
+          id: 9801,
+          weaponId: s.sim.turret.spec.id,
+          x: TURRET_X,
+          y: targetY + 46,
+          prevX: TURRET_X,
+          prevY: targetY + 46,
+          vx: 0,
+          vy: -1200,
+          radius: 5,
+          damage: 100,
+          baseDamage: 100,
+          isCrit: false,
+          pierceLeft: 2,
+          piercedCount: 0,
+          bouncesLeft: 0,
+          bouncedCount: 0,
+          hitIds: [],
+          lifeTicks: 60,
+          delivery: 'pierce_slug',
+          originX: TURRET_X,
+          originY: 700,
+          traveledDist: 0,
+          maxRange: 980,
+        },
+      ];
+      nowMs += fixedDtMs;
+      scene.update(nowMs, 1);
+      s.sim.turret.fireCooldown = 0.01;
+      s.wasChamberingHeavyShot = true;
+      s.lastChamberShotIntervalSec = 1 / s.sim.turret.spec.fireRate;
+      s.reticleChamberReadyMs = 0;
+      s.chamberReadyAudioCooldownMs = 0;
+      clickSpy.mockClear();
+
+      const tickBefore10b = s.sim.tick;
+      nowMs += 36;
+      scene.update(nowMs, 36);
+      expect(s.sim.tick - tickBefore10b, '10b executed 2 catchup ticks').toBe(2);
+      expect(s.sim.turret.shotsFired, '10b did not fire (pure phase-exit cancellation)').toBe(0);
+      expect(s.sim.phase, '10b exited combat to upgrade on Tick 2').toBe('upgrade');
+      expect(clickSpy, '10b: ZERO phantom bolt-click simultaneous with Tick-2 phase exit').not.toHaveBeenCalled();
+      expect(s.reticleChamberReadyMs, '10b: ZERO ready-pip on phase exit').toBe(0);
+
+      // 10c. Control: 2-step catchup frame where Tick 1 finishes chambering and Tick 2 stays idle in combat -> commits ONCE cleanly!
+      s.startNewRun(9432);
+      s.sim = makeCombatSim('ridgebreaker', 9432, false);
+      s.pointerDownLeft = false;
+      nowMs += fixedDtMs;
+      scene.update(nowMs, 1);
+      s.sim.turret.fireCooldown = 0.01;
+      s.wasChamberingHeavyShot = true;
+      s.lastChamberShotIntervalSec = 1 / s.sim.turret.spec.fireRate;
+      s.reticleChamberReadyMs = 0;
+      s.chamberReadyAudioCooldownMs = 0;
+      clickSpy.mockClear();
+
+      const tickBefore10c = s.sim.tick;
+      nowMs += 36;
+      scene.update(nowMs, 36);
+      expect(s.sim.tick - tickBefore10c, '10c executed 2 catchup ticks').toBe(2);
+      expect(s.sim.phase).toBe('combat');
+      expect(clickSpy, '10c: commits 1 bolt-click cleanly when staying idle in combat').toHaveBeenCalledTimes(1);
+      expect(s.reticleChamberReadyMs).toBeCloseTo(75, 2);
     } finally {
       scene.events.emit('shutdown');
     }
