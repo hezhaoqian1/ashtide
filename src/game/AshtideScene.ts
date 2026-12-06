@@ -491,7 +491,7 @@ const RETICLE_CHAMBER_READY_PIP_ON_COLOR = 0xcdbe88;
 // 0.000000 px^2 overlap against all 10 reticle/HUD/tether zones (minDx >= 30.05 > 29.35 cool-vent, maxDx <= 37.35 < 38 touch clamp,
 // minDy = -13.91 clears Boss HP/Top HUD/Law Badge/Overheat Label, maxDy = -7.69 < -6.80 clears Touch Aim Tether & Throttle chevrons),
 // WCAG 2.1 AA CR >= 6.57:1 over #090b10 @ 0.92 across all 72 surfaces + #FFFDF7 white hit-flash,
-// WCAG 2.1 SC 2.3.1: max |dL| <= 0.075 < 0.085 & 340ms post-exit refractory cooldown (pinned while active, decays only while inactive => <= 2.94 Hz)
+// WCAG 2.1 SC 2.3.1: max |dL| <= 0.083 < 0.085 & 340ms post-exit refractory cooldown (pinned while active, decays only while inactive => <= 2.94 Hz)
 const RETICLE_COUNTERPLAY_BREAK_BURST_MS = 220;
 const RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS = 340;
 const RETICLE_COUNTERPLAY_BREAK_CY_OFFSET = -10.8;
@@ -6946,7 +6946,7 @@ export class AshtideScene extends Phaser.Scene {
     this.pendingFrameShakeFromBossDeath = false;
 
     try {
-      this.updateVisualEffects(rawDt, effDt, frozenDt, wallSafeDt);
+      this.updateVisualEffects(rawDt, effDt, frozenDt, wallSafeDt, safeBufferDtMs);
 
       if (this.sim.phase === 'upgrade') {
         this.accumulatorMs = 0;
@@ -19958,11 +19958,14 @@ export class AshtideScene extends Phaser.Scene {
     effDtMs: number,
     frozenDtMs: number,
     strobeCooldownDtMs = rawDtMs,
+    strictStrobeDtMs = strobeCooldownDtMs,
   ): void {
     const effDtSec = effDtMs / 1000;
     const safeStrobeDtMs = Number.isFinite(strobeCooldownDtMs)
       ? Math.max(0, strobeCooldownDtMs)
       : rawDtMs;
+    const counterplayBreakDecayMs =
+      Number.isFinite(strictStrobeDtMs) && strictStrobeDtMs > 0 ? strictStrobeDtMs : 0;
     const controllerStrobeDtMs = Math.min(effDtMs, safeStrobeDtMs);
 
     if (rawDtMs > 0) {
@@ -20443,15 +20446,15 @@ export class AshtideScene extends Phaser.Scene {
           this.reticleCounterplayBreakCooldownMs,
           RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
         );
-      } else if (this.reticleCounterplayBreakCooldownMs > 0 && coolDecayMs > 0) {
+      } else if (this.reticleCounterplayBreakCooldownMs > 0 && counterplayBreakDecayMs > 0) {
         this.reticleCounterplayBreakCooldownMs = Math.max(
           0,
-          this.reticleCounterplayBreakCooldownMs - coolDecayMs,
+          this.reticleCounterplayBreakCooldownMs - counterplayBreakDecayMs,
         );
       }
     } else if (this.reticleCounterplayBreakMs > 0 && this.reticleCounterplayBreakKind > 0) {
       const wasBreakVisible = this.reticleCounterplayBreakVisualActive;
-      const nextBreakMs = Math.max(0, this.reticleCounterplayBreakMs - coolDecayMs);
+      const nextBreakMs = Math.max(0, this.reticleCounterplayBreakMs - counterplayBreakDecayMs);
       this.reticleCounterplayBreakMs = nextBreakMs;
       if (nextBreakMs <= 0) {
         this.reticleCounterplayBreakKind = 0;
@@ -20467,10 +20470,10 @@ export class AshtideScene extends Phaser.Scene {
           this.reticleCounterplayBreakCooldownMs,
           RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
         );
-      } else if (this.reticleCounterplayBreakCooldownMs > 0 && coolDecayMs > 0) {
+      } else if (this.reticleCounterplayBreakCooldownMs > 0 && counterplayBreakDecayMs > 0) {
         this.reticleCounterplayBreakCooldownMs = Math.max(
           0,
-          this.reticleCounterplayBreakCooldownMs - coolDecayMs,
+          this.reticleCounterplayBreakCooldownMs - counterplayBreakDecayMs,
         );
       }
     } else {
@@ -20482,10 +20485,10 @@ export class AshtideScene extends Phaser.Scene {
           this.reticleCounterplayBreakCooldownMs,
           RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
         );
-      } else if (this.reticleCounterplayBreakCooldownMs > 0 && coolDecayMs > 0) {
+      } else if (this.reticleCounterplayBreakCooldownMs > 0 && counterplayBreakDecayMs > 0) {
         this.reticleCounterplayBreakCooldownMs = Math.max(
           0,
-          this.reticleCounterplayBreakCooldownMs - coolDecayMs,
+          this.reticleCounterplayBreakCooldownMs - counterplayBreakDecayMs,
         );
       }
     }

@@ -1171,6 +1171,7 @@ describe('Core Tactile Feel Rank #5 — Diegetic Boss Counterplay-Break Reticle 
         makeBossAbilityEv('charge_interrupt', 'telegraph', { value: 0 }),
         makeBossAbilityEv('heat_flare', 'telegraph'),
         makeBossAbilityEv('heat_flare', 'trigger'),
+        makeBossAbilityEv('heat_flare', 'trigger', { value: 0, counterplayBreak: true }),
         makeBossAbilityEv('lunge_surge', 'telegraph'),
         makeBossAbilityEv('lunge_surge', 'trigger'),
         makeBossAbilityEv('summon', 'trigger'),
@@ -1926,7 +1927,7 @@ describe('Core Tactile Feel Rank #5 — Diegetic Boss Counterplay-Break Reticle 
       }
       s.sim.phase = 'combat';
 
-      // 7b. Backwards / NaN / negative / Infinity dt fails closed in both Armory update() and combat updateVisualEffects()
+      // 7b. Backwards / NaN / Infinity / 0 / negative dt fails closed across Armory update(), Combat update(), AND direct updateVisualEffects(16, 16, 0, bad)
       let nowMs = 6000;
       scene.update(nowMs, 16);
       s.reticleCounterplayBreakMs = 0;
@@ -1935,13 +1936,17 @@ describe('Core Tactile Feel Rank #5 — Diegetic Boss Counterplay-Break Reticle 
       s.reticleCounterplayBreakCooldownMs = 300;
       s.openArmory(0);
 
-      // Backwards clock -> 0 decay!
+      // Armory update(): backwards / NaN / Infinity / 0 / -16 -> 0 decay!
       scene.update(nowMs - 50, 50);
       expect(s.reticleCounterplayBreakCooldownMs, 'Armory backwards clock: 0 decay').toBeCloseTo(300, 3);
-      // NaN delta -> 0 decay!
-      scene.update(nowMs, Number.NaN);
-      expect(s.reticleCounterplayBreakCooldownMs, 'Armory NaN dt: 0 decay').toBeCloseTo(300, 3);
-      // Forward 40ms -> decays by 40ms!
+      for (const badDelta of [Number.NaN, Number.POSITIVE_INFINITY, 0, -16] as const) {
+        scene.update(nowMs, badDelta);
+        expect(
+          s.reticleCounterplayBreakCooldownMs,
+          `Armory update(nowMs, ${String(badDelta)}): 0 decay`,
+        ).toBeCloseTo(300, 3);
+      }
+      // Forward 40ms in Armory -> decays by 40ms!
       nowMs += 40;
       scene.update(nowMs, 40);
       expect(s.reticleCounterplayBreakCooldownMs).toBeCloseTo(260, 3);
@@ -1950,11 +1955,33 @@ describe('Core Tactile Feel Rank #5 — Diegetic Boss Counterplay-Break Reticle 
       expect(s.reticleCounterplayBreakCooldownMs, 'openTurretShowcase preserves refractory cooldown').toBeCloseTo(260, 3);
       s.closeArmoryResumeRun(false);
 
-      // Combat updateVisualEffects fail-closed on NaN / negative / 0 strobeDt
+      // Combat update(): NaN / Infinity / 0 / -16 / backwards clock -> 0 decay!
+      for (const badDelta of [Number.NaN, Number.POSITIVE_INFINITY, 0, -16] as const) {
+        scene.update(nowMs, badDelta);
+        expect(
+          s.reticleCounterplayBreakCooldownMs,
+          `Combat update(nowMs, ${String(badDelta)}): 0 decay`,
+        ).toBeCloseTo(260, 3);
+      }
+      scene.update(nowMs - 50, 50);
+      expect(s.reticleCounterplayBreakCooldownMs, 'Combat backwards clock: 0 decay').toBeCloseTo(260, 3);
+      // Forward 20ms in Combat -> decays cleanly by 20ms!
+      nowMs += 20;
+      scene.update(nowMs, 20);
+      expect(s.reticleCounterplayBreakCooldownMs, 'Combat forward 20ms decay').toBeCloseTo(240, 3);
+
+      // Direct updateVisualEffects(16, 16, 0, NaN | Infinity | 0 | -50): MUST fail closed with 0 decay (NO rawDtMs fallback!)
+      for (const badStrobeDt of [Number.NaN, Number.POSITIVE_INFINITY, 0, -50] as const) {
+        s.updateVisualEffects(16, 16, 0, badStrobeDt);
+        expect(
+          s.reticleCounterplayBreakCooldownMs,
+          `updateVisualEffects(16, 16, 0, ${String(badStrobeDt)}): 0 decay`,
+        ).toBeCloseTo(240, 3);
+      }
       s.updateVisualEffects(Number.NaN, Number.NaN, 0, Number.NaN);
-      expect(s.reticleCounterplayBreakCooldownMs).toBeCloseTo(260, 3);
+      expect(s.reticleCounterplayBreakCooldownMs).toBeCloseTo(240, 3);
       s.updateVisualEffects(-50, -50, 0, -50);
-      expect(s.reticleCounterplayBreakCooldownMs).toBeCloseTo(260, 3);
+      expect(s.reticleCounterplayBreakCooldownMs).toBeCloseTo(240, 3);
 
       // Corrupted NaN/negative internal fields fail closed without throwing or emitting NaN vertices
       s.reticleCounterplayBreakMs = Number.NaN;
