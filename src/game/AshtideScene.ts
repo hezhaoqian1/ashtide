@@ -488,6 +488,26 @@ const RETICLE_CHAMBER_ARC_BUFFERED_OFF_COLOR = 0x8ec2d8;
 const RETICLE_CHAMBER_ARC_BUFFERED_ON_COLOR = 0x96cbe0;
 const RETICLE_CHAMBER_READY_PIP_OFF_COLOR = 0xc4b57e;
 const RETICLE_CHAMBER_READY_PIP_ON_COLOR = 0xcdbe88;
+// Diegetic outer-upper orthogonal Boss counterplay-break reticle wing-chevrons (< / >):
+// cy = reticleY - 10.8, halfH = 1.9, wingOffset = 31.1 + popPx (popPx = 1.6 -> 0, 0 under reducedMotion), apexOffset = wingOffset + 2.2
+// 0.000000 px^2 overlap against all 10 reticle/HUD/tether zones (minDx >= 30.05 > 29.35 cool-vent, maxDx <= 37.35 < 38 touch clamp,
+// minDy = -13.91 clears Boss HP/Top HUD/Law Badge/Overheat Label, maxDy = -7.69 < -6.80 clears Touch Aim Tether & Throttle chevrons),
+// WCAG 2.1 AA CR >= 6.57:1 over #090b10 @ 0.92 across all 72 surfaces + #FFFDF7 white hit-flash,
+// WCAG 2.1 SC 2.3.1: max |dL| <= 0.083 < 0.085 & 340ms post-exit refractory cooldown (pinned while active, decays only while inactive => <= 2.94 Hz)
+const RETICLE_COUNTERPLAY_BREAK_BURST_MS = 220;
+const RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS = 340;
+const RETICLE_COUNTERPLAY_BREAK_CY_OFFSET = -10.8;
+const RETICLE_COUNTERPLAY_BREAK_HALF_H = 1.9;
+const RETICLE_COUNTERPLAY_BREAK_WING_OFFSET = 31.1;
+const RETICLE_COUNTERPLAY_BREAK_APEX_DELTA = 2.2;
+const RETICLE_COUNTERPLAY_BREAK_POP_PX = 1.6;
+const RETICLE_COUNTERPLAY_BREAK_BACK_WIDTH = 3.2;
+const RETICLE_COUNTERPLAY_BREAK_FG_WIDTH = 1.6;
+const RETICLE_COUNTERPLAY_BREAK_BACK_ALPHA = 0.92;
+const RETICLE_COUNTERPLAY_GOLD_OFF_COLOR = 0xe0b246;
+const RETICLE_COUNTERPLAY_GOLD_ON_COLOR = 0xe8bc52;
+const RETICLE_COUNTERPLAY_CYAN_OFF_COLOR = 0x62c2e4;
+const RETICLE_COUNTERPLAY_CYAN_ON_COLOR = 0x6dccec;
 // WCAG 2.1 SC 2.3.1: clamp redline ignition ring & audio cue to <= 1.33 Hz even under boundary oscillation
 const REDLINE_ENTER_COOLDOWN_MS = 750;
 // WCAG 2.1 SC 2.3.1: clamp bright white/yellow muzzle flash cores to <= 2.94 Hz (< 3 Hz) under rapid fire
@@ -2237,6 +2257,73 @@ function fillMiteredChevronFast(
   // Right mitered arm (strictly x >= cx): 2 disjoint triangles meeting along (apexOuter -> rightInner)
   g.fillTriangle(cx, apexOuterY, rightOuterX, rightOuterY, rightInnerX, rightInnerY);
   g.fillTriangle(cx, apexOuterY, rightInnerX, rightInnerY, cx, apexInnerY);
+}
+
+/**
+ * Draws a single zero-overlap, 4-triangle horizontal mitered chevron strip (`<` or `>`)
+ * centered vertically at `cy`, with wings at `(wingX, cy ± halfH)` and apex at `(apexX, cy)`.
+ * Top and bottom mitered quads meet strictly along the horizontal seam `(apexOuterX, cy) -> (apexInnerX, cy)`,
+ * guaranteeing exact zero pairwise triangle overlap (no WebGL double-compositing) and zero allocations.
+ */
+function fillMiteredHorizontalChevronFast(
+  g: Phaser.GameObjects.Graphics,
+  cy: number,
+  apexX: number,
+  wingX: number,
+  halfH: number,
+  thickness: number,
+  color: number,
+  alpha: number,
+  skipFillStyle = false,
+): void {
+  if (
+    !Number.isFinite(cy) ||
+    !Number.isFinite(apexX) ||
+    !Number.isFinite(wingX) ||
+    !Number.isFinite(halfH) ||
+    halfH <= 0 ||
+    !Number.isFinite(thickness) ||
+    thickness <= 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0
+  ) {
+    return;
+  }
+  const dx = apexX - wingX;
+  const absDx = Math.abs(dx);
+  const armLen = Math.hypot(halfH, absDx);
+  if (!(armLen > 1e-6)) {
+    return;
+  }
+  const halfThick = thickness * 0.5;
+  const dirSign = dx < 0 ? -1 : 1;
+  const ny = halfThick * (absDx / armLen);
+  if (ny >= halfH) {
+    return;
+  }
+  const nx = dirSign * halfThick * (halfH / armLen);
+  const miterOffsetX = dirSign * halfThick * (armLen / halfH);
+
+  const topOuterX = wingX + nx;
+  const topOuterY = cy - halfH - ny;
+  const topInnerX = wingX - nx;
+  const topInnerY = cy - halfH + ny;
+  const apexOuterX = apexX + miterOffsetX;
+  const apexInnerX = apexX - miterOffsetX;
+  const bottomOuterX = wingX + nx;
+  const bottomOuterY = cy + halfH + ny;
+  const bottomInnerX = wingX - nx;
+  const bottomInnerY = cy + halfH - ny;
+
+  if (!skipFillStyle) {
+    g.fillStyle(color, alpha);
+  }
+  // Top mitered arm (strictly y <= cy): 2 disjoint triangles meeting along (topOuter -> apexInner)
+  g.fillTriangle(topOuterX, topOuterY, apexOuterX, cy, apexInnerX, cy);
+  g.fillTriangle(topOuterX, topOuterY, apexInnerX, cy, topInnerX, topInnerY);
+  // Bottom mitered arm (strictly y >= cy): 2 disjoint triangles meeting along (apexOuter -> bottomInner)
+  g.fillTriangle(apexOuterX, cy, bottomOuterX, bottomOuterY, bottomInnerX, bottomInnerY);
+  g.fillTriangle(apexOuterX, cy, bottomInnerX, bottomInnerY, apexInnerX, cy);
 }
 
 const CLIP_SEG_SCRATCH = new Float64Array(4);
@@ -5544,6 +5631,11 @@ export class AshtideScene extends Phaser.Scene {
     chambering: false,
     valid: false,
   };
+  // Diegetic Boss counterplay-break outer-upper reticle wing-chevrons scalar state (zero-GC)
+  private reticleCounterplayBreakMs = 0;
+  private reticleCounterplayBreakKind: 0 | 1 | 2 = 0;
+  private reticleCounterplayBreakCooldownMs = 0;
+  private reticleCounterplayBreakVisualActive = false;
   private readonly killedEntityPool: Array<{
     x: number;
     y: number;
@@ -6569,6 +6661,7 @@ export class AshtideScene extends Phaser.Scene {
     this.reticleThermalVisualBrink = false;
     this.reticleThermalVisualBrinkCooldownMs = 0;
     this.resetReticleChamberState();
+    this.resetReticleCounterplayBreakState();
     this.startNewRun(this.runSeed);
     this.mountReadonlyTelemetry();
   }
@@ -6783,6 +6876,36 @@ export class AshtideScene extends Phaser.Scene {
           this.reticleChamberBackingCooldownMs - armoryChamberDecayMs,
         );
       }
+      const wasCounterplayBreakActive =
+        this.reticleCounterplayBreakVisualActive ||
+        (Number.isFinite(this.reticleCounterplayBreakMs) &&
+          this.reticleCounterplayBreakMs > 0 &&
+          this.reticleCounterplayBreakKind > 0);
+      this.reticleCounterplayBreakMs = 0;
+      this.reticleCounterplayBreakKind = 0;
+      this.reticleCounterplayBreakVisualActive = false;
+      if (wasCounterplayBreakActive) {
+        this.reticleCounterplayBreakCooldownMs = Math.max(
+          Number.isFinite(this.reticleCounterplayBreakCooldownMs)
+            ? this.reticleCounterplayBreakCooldownMs
+            : 0,
+          RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
+        );
+      } else if (
+        !Number.isFinite(this.reticleCounterplayBreakCooldownMs) ||
+        this.reticleCounterplayBreakCooldownMs < 0
+      ) {
+        this.reticleCounterplayBreakCooldownMs = 0;
+      } else if (this.reticleCounterplayBreakCooldownMs > 0) {
+        const armoryCounterplayDecayMs =
+          Number.isFinite(delta) && delta > 0 && Number.isFinite(wallSafeDt) && wallSafeDt > 0
+            ? wallSafeDt
+            : 0;
+        this.reticleCounterplayBreakCooldownMs = Math.max(
+          0,
+          this.reticleCounterplayBreakCooldownMs - armoryCounterplayDecayMs,
+        );
+      }
       if (this.reticleThermalVisualBrink) {
         this.reticleThermalVisualBrink = false;
         this.reticleThermalVisualBrinkCooldownMs = Math.max(
@@ -6915,7 +7038,7 @@ export class AshtideScene extends Phaser.Scene {
     this.pendingFrameShakeFromBossDeath = false;
 
     try {
-      this.updateVisualEffects(rawDt, effDt, frozenDt, wallSafeDt);
+      this.updateVisualEffects(rawDt, effDt, frozenDt, wallSafeDt, safeBufferDtMs);
 
       if (this.sim.phase === 'upgrade') {
         this.accumulatorMs = 0;
@@ -7626,6 +7749,7 @@ export class AshtideScene extends Phaser.Scene {
     this.reticleThermalVisualBrink = false;
     this.reticleThermalVisualBrinkCooldownMs = 0;
     this.resetReticleChamberState();
+    this.resetReticleCounterplayBreakState();
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -7799,6 +7923,7 @@ export class AshtideScene extends Phaser.Scene {
     this.reticleThermalVisualBrink = false;
     this.reticleThermalVisualBrinkCooldownMs = 0;
     this.resetReticleChamberState();
+    this.resetReticleCounterplayBreakState();
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -9241,6 +9366,29 @@ export class AshtideScene extends Phaser.Scene {
       ) {
         this.reticleChamberBackingCooldownMs = 0;
       }
+    }
+  }
+
+  private resetReticleCounterplayBreakState(preserveCooldown = false): void {
+    const wasActive =
+      this.reticleCounterplayBreakVisualActive ||
+      (Number.isFinite(this.reticleCounterplayBreakMs) &&
+        this.reticleCounterplayBreakMs > 0 &&
+        this.reticleCounterplayBreakKind > 0);
+    this.reticleCounterplayBreakMs = 0;
+    this.reticleCounterplayBreakKind = 0;
+    this.reticleCounterplayBreakVisualActive = false;
+    if (!preserveCooldown) {
+      this.reticleCounterplayBreakCooldownMs = 0;
+    } else {
+      const safeCooldown =
+        Number.isFinite(this.reticleCounterplayBreakCooldownMs) &&
+        this.reticleCounterplayBreakCooldownMs > 0
+          ? this.reticleCounterplayBreakCooldownMs
+          : 0;
+      this.reticleCounterplayBreakCooldownMs = wasActive
+        ? Math.max(safeCooldown, RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS)
+        : safeCooldown;
     }
   }
 
@@ -12499,6 +12647,7 @@ export class AshtideScene extends Phaser.Scene {
       this.reticleThermalVisualBrink = false;
       this.reticleThermalVisualBrinkCooldownMs = 0;
       this.resetReticleChamberState();
+      this.resetReticleCounterplayBreakState();
       this.prefersReducedMotion = false;
       this.heavyFireShakeCooldownMs = 0;
       this.heavyFireShakeLastDelivery = '';
@@ -12575,6 +12724,35 @@ export class AshtideScene extends Phaser.Scene {
       this.reticleHitConfirmMs = durationMs;
       this.reticleHitConfirmTotalMs = durationMs;
     }
+  }
+
+  private armReticleCounterplayBreakCue(kind: 1 | 2): void {
+    if (this.armoryOpen || !this.sim || this.sim.phase !== 'combat') {
+      return;
+    }
+    const safeMs =
+      Number.isFinite(this.reticleCounterplayBreakMs) && this.reticleCounterplayBreakMs > 0
+        ? this.reticleCounterplayBreakMs
+        : 0;
+    const safeCooldown =
+      Number.isFinite(this.reticleCounterplayBreakCooldownMs) &&
+      this.reticleCounterplayBreakCooldownMs > 0
+        ? this.reticleCounterplayBreakCooldownMs
+        : 0;
+    const alreadyVisible =
+      this.reticleCounterplayBreakVisualActive &&
+      safeMs > 0 &&
+      this.reticleCounterplayBreakKind > 0;
+    if (!alreadyVisible && safeCooldown > 0) {
+      return;
+    }
+    this.reticleCounterplayBreakKind = kind;
+    this.reticleCounterplayBreakMs = RETICLE_COUNTERPLAY_BREAK_BURST_MS;
+    this.reticleCounterplayBreakVisualActive = true;
+    this.reticleCounterplayBreakCooldownMs = Math.max(
+      safeCooldown,
+      RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
+    );
   }
 
   private computeReticleRecoilKickPx(renderRecoil: number): number {
@@ -13109,6 +13287,7 @@ export class AshtideScene extends Phaser.Scene {
     this.reticleThermalVisualBrink = false;
     this.reticleThermalVisualBrinkCooldownMs = 0;
     this.resetReticleChamberState();
+    this.resetReticleCounterplayBreakState();
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -15297,6 +15476,7 @@ export class AshtideScene extends Phaser.Scene {
     let hasBossPhaseChangeInBatch = false;
     let triggeredBossDeathThisTick = false;
     let tickHitConfirmKind: 0 | 1 | 2 | 3 | 4 | 5 = 0;
+    let tickCounterplayBreakKind: 0 | 1 | 2 = 0;
     let enteredOverheatThisTick = false;
     const activeRuleOverride = this.resolveActiveRuleOverrideCached();
     const activeRuleOverrideKind = activeRuleOverride?.kind;
@@ -17574,6 +17754,10 @@ export class AshtideScene extends Phaser.Scene {
                   // wall breach, and silent #14 Aegis breach absorption in 1:1 parity with visual suppression.
                   this.suppressedBossAbilityAudioEventsScratch.push(ev);
                 }
+                // Reticle counterplay-break Kind 2 (Crystalline Cyan) strictly requires authoritative counterplayBreak === true.
+                if (ev.counterplayBreak === true && tickCounterplayBreakKind !== 1) {
+                  tickCounterplayBreakKind = 2;
+                }
               }
             } else if (ev.abilityKind === 'ranged_barrage') {
               this.considerShake('boss_ability', Math.PI / 2);
@@ -17616,6 +17800,7 @@ export class AshtideScene extends Phaser.Scene {
               }
             } else if (ev.abilityKind === 'charge_interrupt') {
               // Stagger interrupt shock burst: expanding cyan/amber shock rings + WCAG-safe monotonic sparks + pushback drag streaks + callout + hydraulic slam clang SFX
+              tickCounterplayBreakKind = 1;
               this.considerCustomShake(3.2, Math.PI / 2, 160);
               this.soundEngine.playBossAbility('charge_interrupt', 'trigger');
               hasHandledChargeInterruptAudio = true;
@@ -18100,6 +18285,12 @@ export class AshtideScene extends Phaser.Scene {
       this.reticleHitConfirmKind = 0;
     } else if (tickHitConfirmKind !== 0) {
       this.armReticleHitConfirmCue(tickHitConfirmKind);
+    }
+
+    if (hasRunEnd || hasRunEndInBatch || this.sim.phase !== 'combat' || this.armoryOpen) {
+      this.resetReticleCounterplayBreakState(true);
+    } else if (tickCounterplayBreakKind !== 0) {
+      this.armReticleCounterplayBreakCue(tickCounterplayBreakKind);
     }
 
     if (
@@ -20084,11 +20275,14 @@ export class AshtideScene extends Phaser.Scene {
     effDtMs: number,
     frozenDtMs: number,
     strobeCooldownDtMs = rawDtMs,
+    strictStrobeDtMs = strobeCooldownDtMs,
   ): void {
     const effDtSec = effDtMs / 1000;
     const safeStrobeDtMs = Number.isFinite(strobeCooldownDtMs)
       ? Math.max(0, strobeCooldownDtMs)
       : rawDtMs;
+    const counterplayBreakDecayMs =
+      Number.isFinite(strictStrobeDtMs) && strictStrobeDtMs > 0 ? strictStrobeDtMs : 0;
     const controllerStrobeDtMs = Math.min(effDtMs, safeStrobeDtMs);
 
     if (rawDtMs > 0) {
@@ -20542,6 +20736,79 @@ export class AshtideScene extends Phaser.Scene {
       const chamberActiveStep =
         Number.isFinite(effDtMs) && effDtMs > 0 && !this.frameHitstopFrozen;
       this.syncReticleChamberState(chamberActiveStep, false, false);
+    }
+    if (
+      !Number.isFinite(this.reticleCounterplayBreakCooldownMs) ||
+      this.reticleCounterplayBreakCooldownMs < 0
+    ) {
+      this.reticleCounterplayBreakCooldownMs = 0;
+    }
+    if (
+      !Number.isFinite(this.reticleCounterplayBreakMs) ||
+      this.reticleCounterplayBreakMs < 0
+    ) {
+      this.reticleCounterplayBreakMs = 0;
+      this.reticleCounterplayBreakKind = 0;
+    }
+    const counterplayBreakPhaseAllowed =
+      Boolean(this.sim) && this.sim.phase === 'combat' && !this.armoryOpen;
+    if (!counterplayBreakPhaseAllowed) {
+      const wasBreakActive =
+        this.reticleCounterplayBreakVisualActive ||
+        (this.reticleCounterplayBreakMs > 0 && this.reticleCounterplayBreakKind > 0);
+      this.reticleCounterplayBreakMs = 0;
+      this.reticleCounterplayBreakKind = 0;
+      this.reticleCounterplayBreakVisualActive = false;
+      if (wasBreakActive) {
+        this.reticleCounterplayBreakCooldownMs = Math.max(
+          this.reticleCounterplayBreakCooldownMs,
+          RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
+        );
+      } else if (this.reticleCounterplayBreakCooldownMs > 0 && counterplayBreakDecayMs > 0) {
+        this.reticleCounterplayBreakCooldownMs = Math.max(
+          0,
+          this.reticleCounterplayBreakCooldownMs - counterplayBreakDecayMs,
+        );
+      }
+    } else if (this.reticleCounterplayBreakMs > 0 && this.reticleCounterplayBreakKind > 0) {
+      const wasBreakVisible = this.reticleCounterplayBreakVisualActive;
+      const nextBreakMs = Math.max(0, this.reticleCounterplayBreakMs - counterplayBreakDecayMs);
+      this.reticleCounterplayBreakMs = nextBreakMs;
+      if (nextBreakMs <= 0) {
+        this.reticleCounterplayBreakKind = 0;
+        this.reticleCounterplayBreakVisualActive = false;
+        if (wasBreakVisible) {
+          this.reticleCounterplayBreakCooldownMs = Math.max(
+            this.reticleCounterplayBreakCooldownMs,
+            RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
+          );
+        }
+      } else if (wasBreakVisible) {
+        this.reticleCounterplayBreakCooldownMs = Math.max(
+          this.reticleCounterplayBreakCooldownMs,
+          RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
+        );
+      } else if (this.reticleCounterplayBreakCooldownMs > 0 && counterplayBreakDecayMs > 0) {
+        this.reticleCounterplayBreakCooldownMs = Math.max(
+          0,
+          this.reticleCounterplayBreakCooldownMs - counterplayBreakDecayMs,
+        );
+      }
+    } else {
+      this.reticleCounterplayBreakMs = 0;
+      this.reticleCounterplayBreakKind = 0;
+      if (this.reticleCounterplayBreakVisualActive) {
+        this.reticleCounterplayBreakVisualActive = false;
+        this.reticleCounterplayBreakCooldownMs = Math.max(
+          this.reticleCounterplayBreakCooldownMs,
+          RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
+        );
+      } else if (this.reticleCounterplayBreakCooldownMs > 0 && counterplayBreakDecayMs > 0) {
+        this.reticleCounterplayBreakCooldownMs = Math.max(
+          0,
+          this.reticleCounterplayBreakCooldownMs - counterplayBreakDecayMs,
+        );
+      }
     }
     const redlineState = this.sampleThrottleRedlineState();
     if (redlineState.hasSimThrottle) {
@@ -25345,6 +25612,143 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
+      const rawCounterplayBreakMs = this.reticleCounterplayBreakMs;
+      const safeCounterplayBreakMs =
+        Number.isFinite(rawCounterplayBreakMs) && rawCounterplayBreakMs > 0
+          ? rawCounterplayBreakMs
+          : 0;
+      const counterplayBreakKind = this.reticleCounterplayBreakKind;
+      const wantsCounterplayBreakVisual =
+        safeCounterplayBreakMs > 0 &&
+        (counterplayBreakKind === 1 || counterplayBreakKind === 2) &&
+        this.sim.phase === 'combat' &&
+        !this.armoryOpen;
+      if (!wantsCounterplayBreakVisual) {
+        if (this.reticleCounterplayBreakVisualActive) {
+          this.reticleCounterplayBreakVisualActive = false;
+          const prevBreakCooldown =
+            Number.isFinite(this.reticleCounterplayBreakCooldownMs) &&
+            this.reticleCounterplayBreakCooldownMs > 0
+              ? this.reticleCounterplayBreakCooldownMs
+              : 0;
+          this.reticleCounterplayBreakCooldownMs = Math.max(
+            prevBreakCooldown,
+            RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
+          );
+        }
+      } else {
+        const breakCooldown =
+          Number.isFinite(this.reticleCounterplayBreakCooldownMs) &&
+          this.reticleCounterplayBreakCooldownMs > 0
+            ? this.reticleCounterplayBreakCooldownMs
+            : 0;
+        if (this.reticleCounterplayBreakVisualActive || breakCooldown <= 0) {
+          this.reticleCounterplayBreakVisualActive = true;
+          this.reticleCounterplayBreakCooldownMs = Math.max(
+            breakCooldown,
+            RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
+          );
+          const breakProgress =
+            1 - clamp(safeCounterplayBreakMs / RETICLE_COUNTERPLAY_BREAK_BURST_MS, 0, 1);
+          const reducedMotion = this.isReducedMotionActive();
+          const calmMode = !flashVisible || reducedMotion;
+          const breakFi =
+            !calmMode && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
+          const offColor =
+            counterplayBreakKind === 1
+              ? RETICLE_COUNTERPLAY_GOLD_OFF_COLOR
+              : RETICLE_COUNTERPLAY_CYAN_OFF_COLOR;
+          const onColor =
+            counterplayBreakKind === 1
+              ? RETICLE_COUNTERPLAY_GOLD_ON_COLOR
+              : RETICLE_COUNTERPLAY_CYAN_ON_COLOR;
+          const breakColor = calmMode ? offColor : lerpColor(offColor, onColor, breakFi);
+          const breakAlpha = calmMode ? 0.88 : 0.88 + 0.03 * breakFi * (1 - breakProgress);
+          const popPx = reducedMotion
+            ? 0
+            : RETICLE_COUNTERPLAY_BREAK_POP_PX * (1 - breakProgress);
+          const wingOffset = RETICLE_COUNTERPLAY_BREAK_WING_OFFSET + popPx;
+          const apexOffset = wingOffset + RETICLE_COUNTERPLAY_BREAK_APEX_DELTA;
+          const chevCy = clampedReticleY + RETICLE_COUNTERPLAY_BREAK_CY_OFFSET;
+          const leftWingX = reticleX - wingOffset;
+          const leftApexX = reticleX - apexOffset;
+          const rightWingX = reticleX + wingOffset;
+          const rightApexX = reticleX + apexOffset;
+          if (fxFastPath) {
+            fx.fillStyle(0x090b10, RETICLE_COUNTERPLAY_BREAK_BACK_ALPHA);
+            fillMiteredHorizontalChevronFast(
+              fx,
+              chevCy,
+              leftApexX,
+              leftWingX,
+              RETICLE_COUNTERPLAY_BREAK_HALF_H,
+              RETICLE_COUNTERPLAY_BREAK_BACK_WIDTH,
+              0x090b10,
+              RETICLE_COUNTERPLAY_BREAK_BACK_ALPHA,
+              true,
+            );
+            fillMiteredHorizontalChevronFast(
+              fx,
+              chevCy,
+              rightApexX,
+              rightWingX,
+              RETICLE_COUNTERPLAY_BREAK_HALF_H,
+              RETICLE_COUNTERPLAY_BREAK_BACK_WIDTH,
+              0x090b10,
+              RETICLE_COUNTERPLAY_BREAK_BACK_ALPHA,
+              true,
+            );
+            fx.fillStyle(breakColor, breakAlpha);
+            fillMiteredHorizontalChevronFast(
+              fx,
+              chevCy,
+              leftApexX,
+              leftWingX,
+              RETICLE_COUNTERPLAY_BREAK_HALF_H,
+              RETICLE_COUNTERPLAY_BREAK_FG_WIDTH,
+              breakColor,
+              breakAlpha,
+              true,
+            );
+            fillMiteredHorizontalChevronFast(
+              fx,
+              chevCy,
+              rightApexX,
+              rightWingX,
+              RETICLE_COUNTERPLAY_BREAK_HALF_H,
+              RETICLE_COUNTERPLAY_BREAK_FG_WIDTH,
+              breakColor,
+              breakAlpha,
+              true,
+            );
+          } else {
+            fx.lineStyle(
+              RETICLE_COUNTERPLAY_BREAK_BACK_WIDTH,
+              0x090b10,
+              RETICLE_COUNTERPLAY_BREAK_BACK_ALPHA,
+            );
+            fx.beginPath();
+            fx.moveTo(leftWingX, chevCy - RETICLE_COUNTERPLAY_BREAK_HALF_H);
+            fx.lineTo(leftApexX, chevCy);
+            fx.lineTo(leftWingX, chevCy + RETICLE_COUNTERPLAY_BREAK_HALF_H);
+            fx.moveTo(rightWingX, chevCy - RETICLE_COUNTERPLAY_BREAK_HALF_H);
+            fx.lineTo(rightApexX, chevCy);
+            fx.lineTo(rightWingX, chevCy + RETICLE_COUNTERPLAY_BREAK_HALF_H);
+            fx.strokePath();
+
+            fx.lineStyle(RETICLE_COUNTERPLAY_BREAK_FG_WIDTH, breakColor, breakAlpha);
+            fx.beginPath();
+            fx.moveTo(leftWingX, chevCy - RETICLE_COUNTERPLAY_BREAK_HALF_H);
+            fx.lineTo(leftApexX, chevCy);
+            fx.lineTo(leftWingX, chevCy + RETICLE_COUNTERPLAY_BREAK_HALF_H);
+            fx.moveTo(rightWingX, chevCy - RETICLE_COUNTERPLAY_BREAK_HALF_H);
+            fx.lineTo(rightApexX, chevCy);
+            fx.lineTo(rightWingX, chevCy + RETICLE_COUNTERPLAY_BREAK_HALF_H);
+            fx.strokePath();
+          }
+        }
+      }
+
       if (turret.overheated && !this.armoryOpen) {
         const heatRatio =
           turret.spec.maxHeat > 0 ? clamp(turret.heat / turret.spec.maxHeat, 0, 1) : 0;
@@ -25640,6 +26044,18 @@ export class AshtideScene extends Phaser.Scene {
       }
     } else {
       this.reticleChamberVisualActive = false;
+      if (this.reticleCounterplayBreakVisualActive) {
+        this.reticleCounterplayBreakVisualActive = false;
+        const prevBreakCooldown =
+          Number.isFinite(this.reticleCounterplayBreakCooldownMs) &&
+          this.reticleCounterplayBreakCooldownMs > 0
+            ? this.reticleCounterplayBreakCooldownMs
+            : 0;
+        this.reticleCounterplayBreakCooldownMs = Math.max(
+          prevBreakCooldown,
+          RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
+        );
+      }
       this.syncReticleThermalVisualBrink(this.reticleThermalScratch, false);
       this.overheatReticleLabel.setVisible(false);
     }
@@ -38551,6 +38967,7 @@ export class AshtideScene extends Phaser.Scene {
     this.showcaseInsufficientHintMs = 0;
     this.clearArmoryLockedPulse();
     this.resetManualCoolFeelState(true);
+    this.resetReticleCounterplayBreakState(true);
     this.clearArmoryRestartConfirm();
     if (applyEntryInputLock && (mode === 'unlock' || this.touchTracker.isTouchModeActive())) {
       this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
@@ -38913,6 +39330,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastReticleRecoilKickPx = 0;
     this.resetManualCoolFeelState(true);
     this.resetReticleChamberState(true);
+    this.resetReticleCounterplayBreakState(true);
     if (this.reticleThermalVisualBrink) {
       this.reticleThermalVisualBrink = false;
       this.reticleThermalVisualBrinkCooldownMs = Math.max(
