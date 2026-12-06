@@ -526,6 +526,87 @@ describe('R72 Audit Fixes (Strict RED -> GREEN)', () => {
       expect(def95.inDangerZone).toBe(true);
       expect(def95.inCriticalZone).toBe(true);
       expect(def95.dangerUrgency).toBeCloseTo(0.5, 4);
+
+      // Edge cases: NaN redlineMaxRatio falls back to DEFAULT_REDLINE_MAX_RATIO (0.90),
+      // inverted bounds (min=0.80, max=0.20) normalize without false danger < 0.90,
+      // and degenerate redlineMaxRatio = 1.0 stays strictly finite with zero jitter below 1.0.
+      const nanMax = resolveThrottleRedlineState(
+        {
+          heatRatio: 0.85,
+          overheated: false,
+          visualTimeMs: 137,
+          throttleTier: 1,
+          redlineMinRatio: 0.1,
+          redlineMaxRatio: Number.NaN,
+          shakeEnabled: true,
+          shakeIntensity: 1,
+        },
+        a11y,
+      );
+      expect(nanMax.redlineMaxRatio).toBe(DEFAULT_REDLINE_MAX_RATIO);
+      expect(nanMax.inDangerZone).toBe(false);
+      expect(nanMax.inCriticalZone).toBe(false);
+      expect(nanMax.turretJitterX).toBe(0);
+      expect(nanMax.turretJitterY).toBe(0);
+
+      const inverted = resolveThrottleRedlineState(
+        {
+          heatRatio: 0.85,
+          overheated: false,
+          visualTimeMs: 137,
+          throttleTier: 1,
+          redlineMinRatio: 0.8,
+          redlineMaxRatio: 0.2,
+          shakeEnabled: true,
+          shakeIntensity: 1,
+        },
+        a11y,
+      );
+      expect(inverted.redlineMinRatio).toBe(0.2);
+      expect(inverted.redlineMaxRatio).toBe(0.8);
+      expect(inverted.inDangerZone).toBe(false);
+      expect(inverted.inCriticalZone).toBe(false);
+      expect(inverted.dangerUrgency).toBe(0);
+      expect(inverted.turretJitterX).toBe(0);
+      expect(inverted.turretJitterY).toBe(0);
+
+      const maxOneBelow = resolveThrottleRedlineState(
+        {
+          heatRatio: 0.95,
+          overheated: false,
+          visualTimeMs: 137,
+          throttleTier: 1,
+          redlineMinRatio: 0.8,
+          redlineMaxRatio: 1.0,
+          shakeEnabled: true,
+          shakeIntensity: 1,
+        },
+        a11y,
+      );
+      expect(maxOneBelow.inRedlineZone).toBe(true);
+      expect(maxOneBelow.inDangerZone).toBe(false);
+      expect(maxOneBelow.inCriticalZone).toBe(false);
+      expect(maxOneBelow.dangerUrgency).toBe(0);
+      expect(maxOneBelow.turretJitterX).toBe(0);
+      expect(maxOneBelow.turretJitterY).toBe(0);
+
+      const maxOneAtCap = resolveThrottleRedlineState(
+        {
+          heatRatio: 1.0,
+          overheated: false,
+          visualTimeMs: 137,
+          throttleTier: 1,
+          redlineMinRatio: 0.8,
+          redlineMaxRatio: 1.0,
+          shakeEnabled: true,
+          shakeIntensity: 1,
+        },
+        a11y,
+      );
+      expect(Number.isFinite(maxOneAtCap.dangerUrgency)).toBe(true);
+      expect(Number.isFinite(maxOneAtCap.barrelGlowAlpha)).toBe(true);
+      expect(maxOneAtCap.dangerUrgency).toBe(0);
+      expect(maxOneAtCap.inDangerZone).toBe(true);
     });
   });
 
@@ -708,6 +789,56 @@ describe('R72 Audit Fixes (Strict RED -> GREEN)', () => {
       const minClear = (boss.radius + bystander.radius) * 0.9;
       expect(dist).toBeGreaterThanOrEqual(minClear);
     });
+
+    it('handles bulwark_slam followed by boss_phase_change in the same resolveEnemyAttackOnTurret slice without early-break shadowing', () => {
+      const sim = makeEmptySim(72033);
+      expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam')).toBe(true);
+      expect(applyUpgradeCard(sim, 'survival-trench-baffle')).toBe(true);
+      sim.cardMods.ventBarrierHp = 20;
+
+      const bystander = makeBystander({
+        id: 206,
+        x: TURRET_X,
+        y: 655,
+        speed: 12,
+        vy: 12,
+        hp: 500,
+        maxHp: 500,
+      });
+      // Set Boss hp above P2 gate (364) so bulwark_slam emits FIRST without phasing yet,
+      // then trench_spike triggers boss_phase_change SECOND in the same attack slice.
+      const boss = makeIronspineBoss({
+        id: 105,
+        x: TURRET_X,
+        y: DEFENSE_LINE_Y,
+        shield: 0,
+        maxShield: 0,
+        hp: 450,
+        maxHp: 560,
+        meleeAttackCooldownTicks: 1,
+      });
+      // Tune bulwark base dmg low enough so bulwark_slam fires & leaves hp > 364, then trench_spike crosses 364.
+      if (sim.expansionMods !== undefined) {
+        sim.expansionMods.bulwarkBaseDamage = 20;
+        sim.expansionMods.bulwarkDamagePerAbsorbed = 0.5;
+        sim.expansionMods.bulwarkKnockbackRoadUnits = 20;
+        sim.expansionMods.trenchSpikeDamage = 120;
+      }
+      sim.ashers.push(bystander, boss);
+
+      const events = stepSim(sim, { aimX: TURRET_X, aimY: 400, holdFire: false });
+      const slamIdx = events.findIndex((e) => e.type === 'bulwark_slam');
+      const phaseIdx = events.findIndex(
+        (e) => e.type === 'boss_phase_change' && e.targetId === boss.id,
+      );
+      expect(slamIdx).toBeGreaterThanOrEqual(0);
+      expect(phaseIdx).toBeGreaterThan(slamIdx);
+      expect(boss.y).toBeCloseTo(655, 1);
+
+      const dist = Math.hypot(bystander.x - boss.x, bystander.y - boss.y);
+      const minClear = (boss.radius + bystander.radius) * 0.9;
+      expect(dist).toBeGreaterThanOrEqual(minClear);
+    });
   });
 
   describe('[R72-HEAD-A] AshtideScene applies #26 getCryoHotFireRateMultExpansion in chamber metrics & net heat/sec', () => {
@@ -720,36 +851,40 @@ describe('R72 Audit Fixes (Strict RED -> GREEN)', () => {
       const cryoMult = getCryoHotFireRateMultExpansion(sim);
       expect(cryoMult).toBeCloseTo(0.46, 4);
 
-      const { probe } = createSceneProbe(sim);
-      const tierSpec = getThrottleTierSpec(2);
-      const expectedFireRate = sim.turret.spec.fireRate * tierSpec.fireRateMult * cryoMult;
-      const expectedShotInterval = 1 / expectedFireRate;
+      const { scene, probe } = createSceneProbe(sim);
+      try {
+        const tierSpec = getThrottleTierSpec(2);
+        const expectedFireRate = sim.turret.spec.fireRate * tierSpec.fireRateMult * cryoMult;
+        const expectedShotInterval = 1 / expectedFireRate;
 
-      // Fire one shot in sim so fireCooldown is set using the real cryo-slowed rate
-      stepSim(sim, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 2 });
-      const initialCd = sim.turret.fireCooldown;
-      expect(initialCd).toBeCloseTo(expectedShotInterval, 2);
+        // Fire one shot in sim so fireCooldown is set using the real cryo-slowed rate
+        stepSim(sim, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 2 });
+        const initialCd = sim.turret.fireCooldown;
+        expect(initialCd).toBeCloseTo(expectedShotInterval, 2);
 
-      // Step 5 ticks (~0.083s into reload): chamberProgress must already advance (> 0.08), NOT stay frozen at 0!
-      for (let t = 0; t < 5; t += 1) {
-        stepSim(sim, { aimX: TURRET_X, aimY: 400, holdFire: false, throttleTier: 2 });
+        // Step 5 ticks (~0.083s into reload): chamberProgress must already advance (> 0.08), NOT stay frozen at 0!
+        for (let t = 0; t < 5; t += 1) {
+          stepSim(sim, { aimX: TURRET_X, aimY: 400, holdFire: false, throttleTier: 2 });
+        }
+        // Keep heat at 95% for crisp analytical comparison
+        sim.turret.heat = sim.turret.spec.maxHeat * 0.95;
+        const metrics = probe.sampleReticleChamberMetrics();
+        expect(metrics.valid).toBe(true);
+        expect(metrics.effectiveFireRate).toBeCloseTo(expectedFireRate, 3);
+        expect(metrics.shotIntervalSec).toBeCloseTo(expectedShotInterval, 3);
+        expect(metrics.heavyCadence).toBe(true);
+        expect(metrics.chambering).toBe(true);
+        expect(metrics.chamberProgress).toBeGreaterThan(0.08);
+        expect(metrics.chamberProgress).toBeLessThan(0.4);
+
+        const netHeatPerSec = probe.computeEffectiveNetHeatPerSec();
+        const expectedHeatPerShot = sim.turret.spec.heatPerShot * tierSpec.heatPerShotMult;
+        const expectedNetHeatPerSec =
+          expectedFireRate * expectedHeatPerShot - sim.turret.spec.coolRate;
+        expect(netHeatPerSec).toBeCloseTo(expectedNetHeatPerSec, 2);
+      } finally {
+        scene.events.emit('shutdown');
       }
-      // Keep heat at 95% for crisp analytical comparison
-      sim.turret.heat = sim.turret.spec.maxHeat * 0.95;
-      const metrics = probe.sampleReticleChamberMetrics();
-      expect(metrics.valid).toBe(true);
-      expect(metrics.effectiveFireRate).toBeCloseTo(expectedFireRate, 3);
-      expect(metrics.shotIntervalSec).toBeCloseTo(expectedShotInterval, 3);
-      expect(metrics.heavyCadence).toBe(true);
-      expect(metrics.chambering).toBe(true);
-      expect(metrics.chamberProgress).toBeGreaterThan(0.08);
-      expect(metrics.chamberProgress).toBeLessThan(0.4);
-
-      const netHeatPerSec = probe.computeEffectiveNetHeatPerSec();
-      const expectedHeatPerShot = sim.turret.spec.heatPerShot * tierSpec.heatPerShotMult;
-      const expectedNetHeatPerSec =
-        expectedFireRate * expectedHeatPerShot - sim.turret.spec.coolRate;
-      expect(netHeatPerSec).toBeCloseTo(expectedNetHeatPerSec, 2);
     });
   });
 
@@ -759,199 +894,203 @@ describe('R72 Audit Fixes (Strict RED -> GREEN)', () => {
       sim.turret.heat = sim.turret.spec.maxHeat * 0.8;
       sim.turret.inRedlineZone = true;
 
-      const { probe } = createSceneProbe(sim);
-      const spawned: DamageNumberSpawnParams[] = [];
-      vi.spyOn(probe.damageNumberPool, 'spawnBatch').mockImplementation((batch) => {
-        for (const params of batch) {
-          spawned.push({ ...params });
-        }
-        return 0;
-      });
+      const { scene, probe } = createSceneProbe(sim);
+      try {
+        const spawned: DamageNumberSpawnParams[] = [];
+        vi.spyOn(probe.damageNumberPool, 'spawnBatch').mockImplementation((batch) => {
+          for (const params of batch) {
+            spawned.push({ ...params });
+          }
+          return 0;
+        });
 
-      // Scenario A: Same tick has Redline fire -> #39 cinderlet_detonate hit (before primary hit!) -> primary Redline projectile hit
-      const target1 = makeBystander({ id: 301, x: TURRET_X, y: 500 });
-      const target2 = makeBystander({ id: 302, x: TURRET_X, y: 420 });
-      sim.ashers.push(target1, target2);
+        // Scenario A: Same tick has Redline fire -> #39 cinderlet_detonate hit (before primary hit!) -> primary Redline projectile hit
+        const target1 = makeBystander({ id: 301, x: TURRET_X, y: 500 });
+        const target2 = makeBystander({ id: 302, x: TURRET_X, y: 420 });
+        sim.ashers.push(target1, target2);
 
-      const eventsA: SimEvent[] = [
-        {
-          type: 'fire',
-          tick: 10,
-          weaponId: 'ridgebreaker',
-          muzzleX: TURRET_X,
-          muzzleY: 826,
-          angle: -Math.PI / 2,
-          heatRatio: 0.8,
-          inRedline: true,
-          delivery: 'rapid_stream',
-        },
-        {
-          type: 'hit',
-          tick: 10,
-          targetId: target1.id,
-          x: target1.x,
-          y: target1.y,
-          damage: 25,
-          isCrit: false,
-          shieldDamage: 0,
-          hpDamage: 25,
-          armorMitigated: 0,
-          hardness: 0,
-          piercedCount: 0,
-          angle: -Math.PI / 2,
-          flashMs: 80,
-        },
-        {
-          type: 'cinderlet_detonate',
-          tick: 10,
-          mineId: 901,
-          x: target1.x,
-          y: target1.y + 10,
-          radiusPx: 48,
-          damage: 25,
-          hitCount: 1,
-          eventSpan: 1,
-        },
-        {
-          type: 'hit',
-          tick: 10,
-          targetId: target2.id,
-          x: target2.x,
-          y: target2.y,
-          damage: 60,
-          isCrit: false,
-          shieldDamage: 0,
-          hpDamage: 60,
-          armorMitigated: 0,
-          hardness: 0,
-          piercedCount: 0,
-          angle: -Math.PI / 2,
-          flashMs: 80,
-        },
-      ];
+        const eventsA: SimEvent[] = [
+          {
+            type: 'fire',
+            tick: 10,
+            weaponId: 'ridgebreaker',
+            muzzleX: TURRET_X,
+            muzzleY: 826,
+            angle: -Math.PI / 2,
+            heatRatio: 0.8,
+            inRedline: true,
+            delivery: 'rapid_stream',
+          },
+          {
+            type: 'hit',
+            tick: 10,
+            targetId: target1.id,
+            x: target1.x,
+            y: target1.y,
+            damage: 25,
+            isCrit: false,
+            shieldDamage: 0,
+            hpDamage: 25,
+            armorMitigated: 0,
+            hardness: 0,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 80,
+          },
+          {
+            type: 'cinderlet_detonate',
+            tick: 10,
+            mineId: 901,
+            x: target1.x,
+            y: target1.y + 10,
+            radiusPx: 48,
+            damage: 25,
+            hitCount: 1,
+            eventSpan: 1,
+          },
+          {
+            type: 'hit',
+            tick: 10,
+            targetId: target2.id,
+            x: target2.x,
+            y: target2.y,
+            damage: 60,
+            isCrit: false,
+            shieldDamage: 0,
+            hpDamage: 60,
+            armorMitigated: 0,
+            hardness: 0,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 80,
+          },
+        ];
 
-      probe.consumeSimEvents(eventsA, false);
-      expect(probe.hitSecondaryFlagsScratch[1]).toBe(1);
-      expect(probe.hitSecondaryFlagsScratch[3]).toBe(0);
-      expect(spawned).toHaveLength(2);
-      expect(spawned[0]!.isRedline).toBe(false); // #39 cinderlet blast is secondary, NOT Redline
-      expect(spawned[1]!.isRedline).toBe(true); // Primary shot keeps its Redline attribution!
+        probe.consumeSimEvents(eventsA, false);
+        expect(probe.hitSecondaryFlagsScratch[1]).toBe(1);
+        expect(probe.hitSecondaryFlagsScratch[3]).toBe(0);
+        expect(spawned).toHaveLength(2);
+        expect(spawned[0]!.isRedline).toBe(false); // #39 cinderlet blast is secondary, NOT Redline
+        expect(spawned[1]!.isRedline).toBe(true); // Primary shot keeps its Redline attribution!
 
-      // Scenario B: #52 trench_spike hits (both explicit eventSpan and synthetic fallback)
-      spawned.length = 0;
-      const eventsB: SimEvent[] = [
-        {
-          type: 'fire',
-          tick: 11,
-          weaponId: 'ridgebreaker',
-          muzzleX: TURRET_X,
-          muzzleY: 826,
-          angle: -Math.PI / 2,
-          heatRatio: 0.8,
-          inRedline: true,
-          delivery: 'rapid_stream',
-        },
-        {
-          type: 'turret_hit',
-          tick: 11,
-          targetId: target1.id,
-          damage: 10,
-          remainingHp: 4990,
-          sourceX: TURRET_X,
-          sourceY: DEFENSE_LINE_Y,
-          attackKind: 'breach',
-        },
-        {
-          type: 'hit',
-          tick: 11,
-          targetId: target1.id,
-          x: TURRET_X,
-          y: DEFENSE_LINE_Y - 30,
-          damage: 40,
-          isCrit: false,
-          shieldDamage: 0,
-          hpDamage: 40,
-          armorMitigated: 0,
-          hardness: 0,
-          piercedCount: 0,
-          angle: -Math.PI / 2,
-          flashMs: 80,
-        },
-        {
-          type: 'trench_spike',
-          tick: 11,
-          x: TURRET_X,
-          y: DEFENSE_LINE_Y,
-          radiusPx: 90,
-          damage: 40,
-          hitCount: 1,
-          eventSpan: 1,
-        },
-      ];
+        // Scenario B: #52 trench_spike hits (both explicit eventSpan and synthetic fallback)
+        spawned.length = 0;
+        const eventsB: SimEvent[] = [
+          {
+            type: 'fire',
+            tick: 11,
+            weaponId: 'ridgebreaker',
+            muzzleX: TURRET_X,
+            muzzleY: 826,
+            angle: -Math.PI / 2,
+            heatRatio: 0.8,
+            inRedline: true,
+            delivery: 'rapid_stream',
+          },
+          {
+            type: 'turret_hit',
+            tick: 11,
+            targetId: target1.id,
+            damage: 10,
+            remainingHp: 4990,
+            sourceX: TURRET_X,
+            sourceY: DEFENSE_LINE_Y,
+            attackKind: 'breach',
+          },
+          {
+            type: 'hit',
+            tick: 11,
+            targetId: target1.id,
+            x: TURRET_X,
+            y: DEFENSE_LINE_Y - 30,
+            damage: 40,
+            isCrit: false,
+            shieldDamage: 0,
+            hpDamage: 40,
+            armorMitigated: 0,
+            hardness: 0,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 80,
+          },
+          {
+            type: 'trench_spike',
+            tick: 11,
+            x: TURRET_X,
+            y: DEFENSE_LINE_Y,
+            radiusPx: 90,
+            damage: 40,
+            hitCount: 1,
+            eventSpan: 1,
+          },
+        ];
 
-      probe.consumeSimEvents(eventsB, false);
-      expect(probe.hitSecondaryFlagsScratch[2]).toBe(1);
-      expect(spawned).toHaveLength(1);
-      expect(spawned[0]!.isRedline).toBe(false);
+        probe.consumeSimEvents(eventsB, false);
+        expect(probe.hitSecondaryFlagsScratch[2]).toBe(1);
+        expect(spawned).toHaveLength(1);
+        expect(spawned[0]!.isRedline).toBe(false);
 
-      // Synthetic fallback (eventSpan omitted) for both cinderlet_detonate & trench_spike
-      spawned.length = 0;
-      const eventsC: SimEvent[] = [
-        {
-          type: 'hit',
-          tick: 12,
-          targetId: target1.id,
-          x: target1.x,
-          y: target1.y,
-          damage: 25,
-          isCrit: false,
-          shieldDamage: 0,
-          hpDamage: 25,
-          armorMitigated: 0,
-          hardness: 0,
-          piercedCount: 0,
-          angle: -Math.PI / 2,
-          flashMs: 80,
-        },
-        {
-          type: 'cinderlet_detonate',
-          tick: 12,
-          mineId: 902,
-          x: target1.x,
-          y: target1.y + 10,
-          radiusPx: 48,
-          damage: 25,
-          hitCount: 1,
-        },
-        {
-          type: 'hit',
-          tick: 12,
-          targetId: target2.id,
-          x: TURRET_X,
-          y: DEFENSE_LINE_Y - 30,
-          damage: 40,
-          isCrit: false,
-          shieldDamage: 0,
-          hpDamage: 40,
-          armorMitigated: 0,
-          hardness: 0,
-          piercedCount: 0,
-          angle: -Math.PI / 2,
-          flashMs: 80,
-        },
-        {
-          type: 'trench_spike',
-          tick: 12,
-          x: TURRET_X,
-          y: DEFENSE_LINE_Y,
-          radiusPx: 90,
-          damage: 40,
-          hitCount: 1,
-        },
-      ];
-      probe.consumeSimEvents(eventsC, false);
-      expect(probe.hitSecondaryFlagsScratch[0]).toBe(1);
-      expect(probe.hitSecondaryFlagsScratch[2]).toBe(1);
+        // Synthetic fallback (eventSpan omitted) for both cinderlet_detonate & trench_spike
+        spawned.length = 0;
+        const eventsC: SimEvent[] = [
+          {
+            type: 'hit',
+            tick: 12,
+            targetId: target1.id,
+            x: target1.x,
+            y: target1.y,
+            damage: 25,
+            isCrit: false,
+            shieldDamage: 0,
+            hpDamage: 25,
+            armorMitigated: 0,
+            hardness: 0,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 80,
+          },
+          {
+            type: 'cinderlet_detonate',
+            tick: 12,
+            mineId: 902,
+            x: target1.x,
+            y: target1.y + 10,
+            radiusPx: 48,
+            damage: 25,
+            hitCount: 1,
+          },
+          {
+            type: 'hit',
+            tick: 12,
+            targetId: target2.id,
+            x: TURRET_X,
+            y: DEFENSE_LINE_Y - 30,
+            damage: 40,
+            isCrit: false,
+            shieldDamage: 0,
+            hpDamage: 40,
+            armorMitigated: 0,
+            hardness: 0,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 80,
+          },
+          {
+            type: 'trench_spike',
+            tick: 12,
+            x: TURRET_X,
+            y: DEFENSE_LINE_Y,
+            radiusPx: 90,
+            damage: 40,
+            hitCount: 1,
+          },
+        ];
+        probe.consumeSimEvents(eventsC, false);
+        expect(probe.hitSecondaryFlagsScratch[0]).toBe(1);
+        expect(probe.hitSecondaryFlagsScratch[2]).toBe(1);
+      } finally {
+        scene.events.emit('shutdown');
+      }
     });
   });
 });
