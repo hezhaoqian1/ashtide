@@ -440,7 +440,10 @@ function isAsherEngageable(state: SimState, asher: Asher): boolean {
         : delivery === 'returning_blade'
           ? Math.max(state.turret.spec.projectileRadius, state.turret.spec.blastRadius ?? 0)
           : state.turret.spec.projectileRadius;
-    const rangeBoost = (state.expansionMods?.guardrailMaxWallBounces ?? 0) > 0 ? 1.05 : 1;
+    const rangeBoost =
+      (state.expansionMods?.guardrailMaxWallBounces ?? 0) > 0
+        ? Math.max(1, state.expansionMods?.guardrailBankedRangeMult ?? 1.0)
+        : 1;
     if (dist > specRange * rangeBoost + hitAllowance + asher.radius) {
       return false;
     }
@@ -642,7 +645,7 @@ function computeGuardrailBankAim(
   const totalDist = Math.hypot(dx, dy);
   const specRange = state.turret.spec.range ?? 0;
   if (specRange > 0) {
-    const bankedRangeMult = state.expansionMods?.guardrailBankedRangeMult ?? 1.08;
+    const bankedRangeMult = state.expansionMods?.guardrailBankedRangeMult ?? 1.0;
     if (totalDist > specRange * bankedRangeMult - 12) {
       return null;
     }
@@ -653,68 +656,98 @@ function computeGuardrailBankAim(
 
 function findArcConductorTarget(state: SimState): Asher | null {
   const em = state.expansionMods;
-  if (em === undefined || em.hasArcConductor !== true) {
+  if (em === undefined || em.hasArcConductor !== true || (em.arcDischargeCooldownTicks ?? 0) > 0) {
     return null;
   }
   const chainRadiusPx = (em.arcChainRadiusRoadUnits || 165) * ROAD_TO_WORLD_SCALE;
-  const chainRadiusSq = chainRadiusPx * chainRadiusPx;
   const ashers = state.ashers;
+  const deployables = Array.isArray(state.deployables) ? state.deployables : null;
 
-  let firstAnchored: Asher | null = null;
-  let anchoredCount = 0;
+  // Phase 1: Find an engageable anchored asher that ACTUALLY has another anchored neighbor
+  // (within chainRadiusPx + b.radius) or an active arc_pylon (within chainRadiusPx + d.radius)
+  let bestDetonate: Asher | null = null;
+  let anyAnchored = false;
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
-    if (!isAsherEngageable(state, a)) {
+    if (!isAsherEngageable(state, a) || (a.arcAnchorTicksLeft ?? 0) <= 0) {
       continue;
     }
-    if ((a.arcAnchorTicksLeft ?? 0) > 0) {
-      anchoredCount += 1;
-      if (firstAnchored === null || compareNearWall(a, firstAnchored) < 0) {
-        firstAnchored = a;
+    anyAnchored = true;
+    let hasReachablePartner = false;
+    for (let j = 0; j < ashers.length; j += 1) {
+      if (i === j) continue;
+      const b = ashers[j]!;
+      if (!isAsherEngageable(state, b) || (b.arcAnchorTicksLeft ?? 0) <= 0) {
+        continue;
+      }
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const reach = chainRadiusPx + b.radius;
+      if (dx * dx + dy * dy <= reach * reach) {
+        hasReachablePartner = true;
+        break;
       }
     }
-  }
-
-  // If >= 2 anchors exist (or 1 anchor near a pylon) and cooldown ready, detonate the arc chain
-  if (firstAnchored !== null && (em.arcDischargeCooldownTicks ?? 0) <= 0) {
-    if (anchoredCount >= 2) {
-      return firstAnchored;
-    }
-    const deployables = state.deployables;
-    if (Array.isArray(deployables)) {
-      for (let i = 0; i < deployables.length; i += 1) {
-        const d = deployables[i]!;
+    if (!hasReachablePartner && deployables !== null) {
+      for (let dIdx = 0; dIdx < deployables.length; dIdx += 1) {
+        const d = deployables[dIdx]!;
         if (d.kind === 'arc_pylon' && d.remainingTicks > 0) {
-          const dx = d.x - firstAnchored.x;
-          const dy = d.y - firstAnchored.y;
-          if (dx * dx + dy * dy <= chainRadiusSq) {
-            return firstAnchored;
+          const dx = d.x - a.x;
+          const dy = d.y - a.y;
+          const reach = chainRadiusPx + d.radius;
+          if (dx * dx + dy * dy <= reach * reach) {
+            for (let k = 0; k < ashers.length; k += 1) {
+              const u = ashers[k]!;
+              if (u.id === a.id || !isAsherEngageable(state, u)) continue;
+              const ux = u.x - d.x;
+              const uy = u.y - d.y;
+              const uReach = chainRadiusPx + u.radius;
+              if (ux * ux + uy * uy <= uReach * uReach) {
+                hasReachablePartner = true;
+                break;
+              }
+            }
+            if (hasReachablePartner) break;
           }
         }
       }
     }
-    // Only 1 anchor so far: tag a nearby unanchored asher to create a 2nd anchor node
-    let bestUnanchored: Asher | null = null;
-    let bestDistSq = Number.POSITIVE_INFINITY;
-    for (let i = 0; i < ashers.length; i += 1) {
-      const a = ashers[i]!;
-      if (!isAsherEngageable(state, a) || (a.arcAnchorTicksLeft ?? 0) > 0) {
-        continue;
-      }
-      const dx = a.x - firstAnchored.x;
-      const dy = a.y - firstAnchored.y;
-      const distSq = dx * dx + dy * dy;
-      if (distSq <= chainRadiusSq && distSq < bestDistSq) {
-        bestDistSq = distSq;
-        bestUnanchored = a;
-      }
-    }
-    if (bestUnanchored !== null) {
-      return bestUnanchored;
+    if (hasReachablePartner && (bestDetonate === null || compareNearWall(a, bestDetonate) < 0)) {
+      bestDetonate = a;
     }
   }
+  if (bestDetonate !== null) {
+    return bestDetonate;
+  }
 
-  return null;
+  // Phase 2: No anchored pair within chain radius yet — tag an unanchored neighbor within chainRadiusPx
+  // of an anchored asher to complete a reachable circuit on the next shot!
+  if (!anyAnchored) {
+    return null;
+  }
+  let bestUnanchored: Asher | null = null;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const a = ashers[i]!;
+    if (!isAsherEngageable(state, a) || (a.arcAnchorTicksLeft ?? 0) <= 0) {
+      continue;
+    }
+    for (let j = 0; j < ashers.length; j += 1) {
+      const u = ashers[j]!;
+      if (!isAsherEngageable(state, u) || (u.arcAnchorTicksLeft ?? 0) > 0) {
+        continue;
+      }
+      const dx = u.x - a.x;
+      const dy = u.y - a.y;
+      const distSq = dx * dx + dy * dy;
+      const reach = chainRadiusPx + u.radius;
+      if (distSq <= reach * reach && distSq < bestDistSq) {
+        bestDistSq = distSq;
+        bestUnanchored = u;
+      }
+    }
+  }
+  return bestUnanchored;
 }
 
 function findBestShootableSlagMine(state: SimState): DeployableEntity | null {
@@ -738,7 +771,7 @@ function findBestShootableSlagMine(state: SimState): DeployableEntity | null {
 
 function findResonanceAnchorTarget(state: SimState): Asher | null {
   const em = state.expansionMods;
-  if (em?.hasResonanceCrater !== true || (em.resonanceAnchorStacks ?? 0) < 1 || state.tick > (em.resonanceAnchorExpireTick ?? -1)) return null;
+  if (em?.hasResonanceCrater !== true || state.tick > (em.resonanceAnchorExpireTick ?? -1)) return null;
   const radiusSq = RESONANCE_ANCHOR_RADIUS_PX * RESONANCE_ANCHOR_RADIUS_PX;
   let best: Asher | null = null;
   for (let i = 0; i < state.ashers.length; i += 1) {
@@ -1341,21 +1374,21 @@ function selectPrimaryTarget(
     };
   }
 
-  // Priority 4: High-impact card tactical targets (#37 armed burn zone, #43 pain shackle, #42 arc web, #31 protected bypass/pierce lineup, #28 skewer)
-  const fuelAirTarget = findArmedBurnZoneTarget(state);
-  if (fuelAirTarget !== null) {
-    return {
-      target: fuelAirTarget,
-      hasUrgent: false,
-      targetProtected: isProtected(fuelAirTarget),
-    };
-  }
-
+  // Priority 4: High-impact card tactical targets (#37 armed burn zone, #43 pain shackle, #42 arc web, #38 resonance anchor, #31 protected bypass/pierce lineup, #28 skewer)
   if (
     bestSpitter === null &&
     bestSprinter === null &&
     (closestThreat === null || closestThreat.y < 600)
   ) {
+    const fuelAirTarget = findArmedBurnZoneTarget(state);
+    if (fuelAirTarget !== null) {
+      return {
+        target: fuelAirTarget,
+        hasUrgent: false,
+        targetProtected: isProtected(fuelAirTarget),
+      };
+    }
+
     const shackleTarget = findPainShackleTarget(state);
     if (shackleTarget !== null) {
       return {
@@ -1364,15 +1397,15 @@ function selectPrimaryTarget(
         targetProtected: isProtected(shackleTarget),
       };
     }
-  }
 
-  const arcTarget = findArcConductorTarget(state);
-  if (arcTarget !== null) {
-    return {
-      target: arcTarget,
-      hasUrgent: false,
-      targetProtected: isProtected(arcTarget),
-    };
+    const arcTarget = findArcConductorTarget(state);
+    if (arcTarget !== null) {
+      return {
+        target: arcTarget,
+        hasUrgent: false,
+        targetProtected: isProtected(arcTarget),
+      };
+    }
   }
 
   const resonanceTarget = findResonanceAnchorTarget(state);
@@ -2213,7 +2246,7 @@ function scoreRuleCardTurretAffinity(
       affinity += stats.pierce >= 5 ? 0.35 : stats.pierce <= 3 ? -0.35 : 0;
       break;
     case 'ballistics-guardrail-bankshot':
-      affinity += stats.farRangeDamageMult >= 0.95 ? 0.25 : -0.5;
+      affinity += stats.farRangeDamageMult >= 0.95 ? 0.25 : 0;
       break;
     case 'ballistics-overkill-concussion':
       affinity += stats.damage >= 55 ? 0.35 : stats.damage <= 40 ? -0.35 : 0;
@@ -2222,7 +2255,8 @@ function scoreRuleCardTurretAffinity(
       affinity += hitThroughput >= 4.5 || turretDef.delivery === 'delayed_mortar' ? 0.35 : -0.35;
       break;
     case 'ballistics-arc-conductor':
-      affinity += hitThroughput >= 4.5 ? 0.45 : hitThroughput <= 1.6 ? -0.3 : 0;
+      // Zero-centered across all 6 turrets (2 high-throughput >=4.5 vs 2 low <=1.65 vs 2 mid)
+      affinity += hitThroughput >= 4.5 ? 0.15 : hitThroughput <= 1.65 ? -0.15 : 0;
       break;
     case 'survival-aegis-discharge':
       affinity += stats.armorShred < 0.4 ? 0.35 : -0.35;
@@ -2240,8 +2274,8 @@ function scoreRuleCardTurretAffinity(
       affinity += heatPerSec >= 24 ? 0.35 : -0.35;
       break;
     case 'ballistics-casing-bypass':
-      // Zero-centered across 5 eligible turrets (excludedTurrets: cinderlob; 2 armorShred < 0.40 vs 3 >= 0.40)
-      affinity += stats.armorShred < 0.4 ? 0.36 : -0.24;
+      // Zero-centered across 5 eligible turrets (excludedTurrets: cinderlob; 3 armorShred < 0.49 vs 2 >= 0.49)
+      affinity += stats.armorShred < 0.49 ? 0.24 : -0.36;
       if (
         state.cardMods.salvageHullHealOnBreak > 0 ||
         state.cardMods.salvageNearbyShieldStripRatio > 0

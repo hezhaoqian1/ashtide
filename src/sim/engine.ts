@@ -7410,11 +7410,13 @@ function resolveProjectileImpact(
     }
   }
 
-  // #31 破壳穿芯弹: non-ricochet main hits targeting unshielded, non-armored, low-hardness, non-Boss ashers
-  // suffer 0.95x direct damage across ALL throttle tiers and pierced hits (#05 ricochet excluded;
-  // heavy-hardness brutes like #12 kiln-ram and broken-shield elites like #11 cinder-brood are exempt)
+  // #31 破壳穿芯弹: Tier 0/1 unpierced shots deal full 1.00x to unshielded mobs (no bypass/shred);
+  // only when casing bypass stance is active (Tier 2/3 or pierced >= 1) do non-ricochet main hits
+  // targeting unshielded, non-armored, low-hardness, non-Boss ashers take 0.90x direct damage
+  // (#05 ricochet excluded; heavy-hardness brutes like #12 kiln-ram and broken-shield elites like #11 cinder-brood are exempt)
   const em = state.expansionMods;
-  if (em !== undefined && em.hasCasingBypass === true && !isRicochetShot) {
+  const casingConditionActive = _isHighThrottleShot === true || _piercedCount >= 1;
+  if (em !== undefined && em.hasCasingBypass === true && !isRicochetShot && casingConditionActive) {
     const targetProtected =
       asher.shield > 0 ||
       asher.maxShield > 0 ||
@@ -7423,7 +7425,7 @@ function resolveProjectileImpact(
       asher.archetype === 'armored' ||
       (asher.baseHardness ?? asher.hardness) >= 0.7;
     if (!targetProtected) {
-      dmg *= sanitizeFinite(em.casingUnshieldedDamageMult ?? 0.95, 0.95, 0.05, 10);
+      dmg *= sanitizeFinite(em.casingUnshieldedDamageMult ?? 0.9, 0.9, 0.05, 10);
     }
   }
   if (hitX !== undefined && hitY !== undefined) {
@@ -9325,8 +9327,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 proj.hasWallBounced === true
                   ? clamp(
                       sanitizeFinite(
-                        state.expansionMods?.guardrailBankedArmorShredBonus ?? 0.05,
-                        0.05,
+                        state.expansionMods?.guardrailBankedArmorShredBonus ?? 0,
+                        0,
                         0,
                         1,
                       ),
@@ -9412,8 +9414,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             if (proj.hasWallBounced === true) {
               const bankedShredToStrip = clamp(
                 sanitizeFinite(
-                  state.expansionMods?.guardrailBankedArmorShredBonus ?? 0.05,
-                  0.05,
+                  state.expansionMods?.guardrailBankedArmorShredBonus ?? 0,
+                  0,
                   0,
                   1,
                 ),
@@ -18884,7 +18886,7 @@ export function stepSim(
         : 0;
     const newlyDraftedBulwarkBonus =
       !hadBulwarkBeforePick && state.expansionMods?.hasBulwarkSlam === true
-        ? sanitizeFinite(state.expansionMods.bulwarkTideStartShield ?? 14, 14, 0, 1_000_000)
+        ? sanitizeFinite(state.expansionMods.bulwarkTideStartShield ?? 10, 10, 0, 1_000_000)
         : 0;
     const newlyDraftedBarrierBonus = newlyDraftedAegisBonus + newlyDraftedBulwarkBonus;
     if (newlyDraftedBarrierBonus > 0) {
