@@ -2101,6 +2101,7 @@ export function stepTideSpawner(
   tideProvider: TideProvider = getDefaultTideConfig,
   cardPoolOverride?: readonly AnyUpgradeCardDef[],
   tuningPoolOverride?: readonly FieldTuningDef[],
+  corridorActiveOverride?: boolean,
 ): void {
   if (state.phase === 'intermission') {
     state.tideState.intermissionTicksLeft -= 1;
@@ -2147,7 +2148,8 @@ export function stepTideSpawner(
   const ts = state.tideState;
   const currentTideTick = ts.tideTick;
   const corridorCenterX = (state.world.roadLeft + state.world.roadRight) * 0.5;
-  let corridorActive = isBossCorridorActive(state);
+  let corridorActive = corridorActiveOverride === true;
+  let corridorResolved = corridorActiveOverride !== undefined;
   let bossSpawnedThisTick = false;
 
   // Entry-line backpressure gate (zero-GC in-place compaction): never spawn free-lane non-Boss
@@ -2168,6 +2170,11 @@ export function stepTideSpawner(
         writeIdx = pendingLen;
       }
       break;
+    }
+
+    if (!corridorResolved) {
+      corridorActive = isBossCorridorActive(state);
+      corridorResolved = true;
     }
 
     const entryGateActive =
@@ -2224,6 +2231,7 @@ export function stepTideSpawner(
     if (entry.spec.isBoss) {
       bossSpawnedThisTick = true;
       corridorActive = isBossCorridorActive(state);
+      corridorResolved = true;
     }
   }
 
