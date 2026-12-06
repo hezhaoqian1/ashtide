@@ -164,6 +164,26 @@ export const MAX_SUPPRESSED_POINTERS = 16;
 /** Max pointer travel distance (logical px) to treat a touch gesture as a card tap rather than a swipe. */
 export const TOUCH_UPGRADE_TAP_MAX_MOVE_PX = 28;
 
+/**
+ * One-handed horizontal swipe band inside Live Turret Showcase in logical 540x960 coordinates.
+ * Spans the full modal width (x=32..508) across the lower personality-copy + 2x2 stat-bar area
+ * (y=550..748, 198 logical px / ~143 CSS px on 390x844): strictly clears SHOWCASE_LANE_RECT
+ * (y=214..540) by 10px above, touch-expanded top switchers (y=133..195) by 355px above,
+ * and TOUCH_SHOWCASE_LAUNCH_HIT_RECT / TOUCH_SHOWCASE_CLOSE_HIT_RECT (y=759..821) by 11px below.
+ */
+export const SHOWCASE_SWIPE_BAND_RECT: TouchRect = Object.freeze({
+  x: 32,
+  y: 550,
+  w: 476,
+  h: 198,
+});
+
+/** Minimum horizontal travel (logical px; ~34.7 CSS px on 390x844) to confirm a Showcase swipe. */
+export const SHOWCASE_SWIPE_MIN_DX_PX = 48;
+
+/** Minimum |dx| / |dy| dominance ratio rejecting vertical and diagonal drags in Showcase. */
+export const SHOWCASE_SWIPE_MIN_DOMINANCE_RATIO = 1.6;
+
 export const TOUCH_AIM_MIN_X = ROAD_LEFT - 12;
 export const TOUCH_AIM_MAX_X = ROAD_RIGHT + 12;
 export const TOUCH_AIM_MIN_Y = TOP_ENGAGE_Y;
@@ -623,6 +643,33 @@ export function isTouchTapWithinThreshold(
   }
   const threshold = Number.isFinite(maxMovePx) ? Math.max(0, maxMovePx) : TOUCH_UPGRADE_TAP_MAX_MOVE_PX;
   return Math.hypot(endX - startX, endY - startY) <= threshold;
+}
+
+/**
+ * Hit-tests the lower one-handed horizontal swipe band inside Live Turret Showcase.
+ */
+export function hitTestTouchShowcaseSwipeBand(px: number, py: number): boolean {
+  return pointInRect(px, py, SHOWCASE_SWIPE_BAND_RECT);
+}
+
+/**
+ * Resolves a completed horizontal swipe delta inside Live Turret Showcase:
+ * returns `1` (next turret) on left swipe (`dx < 0`), `-1` (prev turret) on right swipe (`dx > 0`),
+ * or `0` when non-finite, below `SHOWCASE_SWIPE_MIN_DX_PX`, or failing `1.6x` horizontal dominance.
+ */
+export function resolveShowcaseHorizontalSwipe(dx: number, dy: number): -1 | 0 | 1 {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+    return 0;
+  }
+  const absDx = Math.abs(dx);
+  const absDy = Math.abs(dy);
+  if (
+    absDx < SHOWCASE_SWIPE_MIN_DX_PX ||
+    absDx < absDy * SHOWCASE_SWIPE_MIN_DOMINANCE_RATIO
+  ) {
+    return 0;
+  }
+  return dx < 0 ? 1 : -1;
 }
 
 interface SecondaryAimPointerState {

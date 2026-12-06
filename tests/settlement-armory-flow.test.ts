@@ -7,6 +7,7 @@ import {
 } from '../src/data/cardsExpansion.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
+  META_TURRET_UNLOCKS,
   createDefaultMetaSaveData,
   saveMetaSave,
   type MetaBonusCatalogEntry,
@@ -46,6 +47,7 @@ import {
   SHOWCASE_LANE_RECT,
   SHOWCASE_LAUNCH_BTN,
 } from '../src/game/turretShowcase.ts';
+import { SHOWCASE_SWIPE_BAND_RECT, type TouchInputTracker } from '../src/game/touchControls.ts';
 import {
   ALL_IMPLEMENTED_UPGRADE_CARDS,
   applyUpgradeCard,
@@ -519,6 +521,10 @@ import {
   SETTLEMENT_QUICK_RESTART_BTN,
   TOUCH_SETTLEMENT_CTA_HIT_RECT,
   TOUCH_SETTLEMENT_QUICK_RESTART_HIT_RECT,
+  TOUCH_SHOWCASE_CLOSE_HIT_RECT,
+  TOUCH_SHOWCASE_LAUNCH_HIT_RECT,
+  TOUCH_SHOWCASE_NEXT_HIT_RECT,
+  TOUCH_SHOWCASE_PREV_HIT_RECT,
 } from '../src/game/AshtideScene.ts';
 
 function srgbToLinear(c: number): number {
@@ -11014,6 +11020,427 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     } finally {
       win.location.search = prevSearch;
       win.localStorage = prevStorage;
+    }
+  });
+
+  it('58. [Wave-25A] Showcase one-handed horizontal touch swipe browsing (6-turret wrap, threshold/dominance/multi-touch/cancel/input-lock safety, lane aim & CTA isolation, WCAG < 3Hz flash clamp, desktop mouse unaffected, zero pointer leak & 0-GC steady state)', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      addEventListener: (type: string, fn: (event?: Event) => void) => void;
+      removeEventListener: (type: string, fn: (event?: Event) => void) => void;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevAdd = win.addEventListener;
+    const prevRemove = win.removeEventListener;
+
+    const winListeners = new Map<string, Set<(event?: Event) => void>>();
+    win.addEventListener = (type: string, fn: (event?: Event) => void) => {
+      let bucket = winListeners.get(type);
+      if (!bucket) {
+        bucket = new Set();
+        winListeners.set(type, bucket);
+      }
+      bucket.add(fn);
+    };
+    win.removeEventListener = (type: string, fn: (event?: Event) => void) => {
+      winListeners.get(type)?.delete(fn);
+    };
+    const emitWinEvent = (type: string, event?: unknown): void => {
+      const bucket = winListeners.get(type);
+      if (!bucket) return;
+      for (const fn of [...bucket]) {
+        fn(event as Event);
+      }
+    };
+
+    type Wave25ASceneAccess = SceneTestAccess & {
+      touchTracker: TouchInputTracker;
+      touchShowcaseSwipePointerId: number | null;
+      touchShowcaseAimPointerId: number | null;
+      touchArmoryDownPointerId: number | null;
+      activePointerIds: Set<number>;
+      armoryInputLockMs: number;
+      armoryMidRunRestartArmed: boolean;
+      showcaseInsufficientHintMs: number;
+      showcaseInsufficientHintText: string;
+      showcaseRenderOptsScratch: {
+        activeTurretIndex?: number;
+        turretCount?: number;
+      };
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      closeTurretShowcase: () => void;
+      closeArmoryResumeRun: (fromPointerClick?: boolean) => void;
+      closeArmoryAndLaunch: (fromPointerClick?: boolean) => void;
+    };
+
+    const makePointer = (
+      id: number,
+      x: number,
+      y: number,
+      opts: { wasTouch: boolean; isDown: boolean; wasCanceled?: boolean },
+    ) => ({
+      id,
+      x,
+      y,
+      button: 0,
+      wasTouch: opts.wasTouch,
+      isDown: opts.isDown,
+      wasCanceled: opts.wasCanceled === true,
+      leftButtonDown: () => opts.isDown,
+      rightButtonDown: () => false,
+    });
+
+    const emitTouchSwipe = (
+      s: Wave25ASceneAccess,
+      pointerId: number,
+      startX: number,
+      startY: number,
+      endX: number,
+      endY: number,
+    ): void => {
+      const midX = (startX + endX) * 0.5;
+      const midY = (startY + endY) * 0.5;
+      s.input.emit('pointerdown', makePointer(pointerId, startX, startY, { wasTouch: true, isDown: true }));
+      s.input.emit('pointermove', makePointer(pointerId, midX, midY, { wasTouch: true, isDown: true }));
+      s.input.emit('pointermove', makePointer(pointerId, endX, endY, { wasTouch: true, isDown: true }));
+      s.input.emit('pointerup', makePointer(pointerId, endX, endY, { wasTouch: true, isDown: false }));
+    };
+
+    const emitTouchTap = (s: Wave25ASceneAccess, pointerId: number, x: number, y: number): void => {
+      s.input.emit('pointerdown', makePointer(pointerId, x, y, { wasTouch: true, isDown: true }));
+      s.input.emit('pointerup', makePointer(pointerId, x, y, { wasTouch: true, isDown: false }));
+    };
+
+    const rectsOverlap = (
+      a: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+      b: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+    ): boolean =>
+      a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+    const assertZeroPointerLeak = (s: Wave25ASceneAccess, label: string): void => {
+      expect(s.touchShowcaseSwipePointerId, `${label}: swipePointerId`).toBeNull();
+      expect(s.touchShowcaseAimPointerId, `${label}: aimPointerId`).toBeNull();
+      expect(s.touchArmoryDownPointerId, `${label}: armoryDownPointerId`).toBeNull();
+      expect(s.touchTracker.hasActiveTouchPointer(), `${label}: hasActiveTouchPointer`).toBe(false);
+      expect(s.activePointerIds.size, `${label}: activePointerIds`).toBe(0);
+    };
+
+    try {
+      // 1. Live exported Showcase touch hit rects strictly clear SHOWCASE_SWIPE_BAND_RECT
+      expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, SHOWCASE_LANE_RECT)).toBe(false);
+      expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, TOUCH_SHOWCASE_PREV_HIT_RECT)).toBe(false);
+      expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, TOUCH_SHOWCASE_NEXT_HIT_RECT)).toBe(false);
+      expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, TOUCH_SHOWCASE_LAUNCH_HIT_RECT)).toBe(false);
+      expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, TOUCH_SHOWCASE_CLOSE_HIT_RECT)).toBe(false);
+      expect(
+        SHOWCASE_SWIPE_BAND_RECT.y - (SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h),
+      ).toBe(10);
+      expect(
+        TOUCH_SHOWCASE_LAUNCH_HIT_RECT.y - (SHOWCASE_SWIPE_BAND_RECT.y + SHOWCASE_SWIPE_BAND_RECT.h),
+      ).toBe(11);
+      expect(
+        TOUCH_SHOWCASE_CLOSE_HIT_RECT.y - (SHOWCASE_SWIPE_BAND_RECT.y + SHOWCASE_SWIPE_BAND_RECT.h),
+      ).toBe(11);
+
+      // 2. Boot touch scene, open Armory & Live Showcase via touch
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        totalAshEarned: 0,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as Wave25ASceneAccess;
+      s.startNewRun(99850);
+      s.openArmory(0);
+
+      emitTouchTap(
+        s,
+        10,
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+      );
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(META_TURRET_UNLOCKS[0]!.id);
+      expect(s.armoryInputLockMs).toBeGreaterThan(0);
+
+      // 3. Swipe during armoryInputLockMs > 0 MUST be ignored & leave zero pointer leak
+      const bandCenterY = SHOWCASE_SWIPE_BAND_RECT.y + SHOWCASE_SWIPE_BAND_RECT.h * 0.5;
+      emitTouchSwipe(s, 11, 380, bandCenterY, 200, bandCenterY);
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(META_TURRET_UNLOCKS[0]!.id);
+      assertZeroPointerLeak(s, 'during input lock');
+
+      // Advance past entry input lock
+      advanceMs(scene, 240, 60);
+      expect(s.armoryInputLockMs).toBe(0);
+
+      // 4. Swipe LEFT 6 times cycles all 6 turrets & wraps 6/6 -> 1/6, updating roster strip & clearing transient hints
+      s.armoryMidRunRestartArmed = true;
+      s.showcaseInsufficientHintMs = 1500;
+      s.showcaseInsufficientHintText = '还差 20 灰烬';
+      const rosterOrder = META_TURRET_UNLOCKS.map((entry) => entry.id);
+      expect(rosterOrder.length).toBe(6);
+
+      for (let i = 0; i < rosterOrder.length; i += 1) {
+        const expectedNextId = rosterOrder[(i + 1) % rosterOrder.length]!;
+        emitTouchSwipe(s, 20 + i, 370, bandCenterY, 240, bandCenterY + 12);
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(scene.getTurretShowcaseState().turretDef?.id).toBe(expectedNextId);
+        expect(s.armoryMidRunRestartArmed).toBe(false);
+        expect(s.showcaseInsufficientHintMs).toBe(0);
+        s.renderOverlays();
+        expect(s.showcaseRenderOptsScratch.activeTurretIndex).toBe((i + 1) % rosterOrder.length);
+        expect(s.showcaseRenderOptsScratch.turretCount).toBe(6);
+        assertZeroPointerLeak(s, `swipe left #${i + 1}`);
+      }
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(rosterOrder[0]);
+
+      // 5. Swipe RIGHT wraps backward (0 -> 5 -> 4)
+      emitTouchSwipe(s, 30, 170, bandCenterY, 310, bandCenterY - 10);
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(rosterOrder[5]);
+      emitTouchSwipe(s, 31, 170, bandCenterY, 310, bandCenterY + 8);
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(rosterOrder[4]);
+      assertZeroPointerLeak(s, 'swipe right wrap');
+
+      // 6. Swipe starting near bottom of band and drifting over CTA area cycles turret with ZERO accidental launch/close
+      const simBefore = s.sim;
+      emitTouchSwipe(s, 32, 390, 742, 230, 775); // dx=-160, dy=33 (|dx| >= 1.6*|dy| = 52.8)
+      expect(s.armoryOpen).toBe(true);
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      expect(s.sim).toBe(simBefore);
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(rosterOrder[5]);
+      assertZeroPointerLeak(s, 'swipe drifting over CTA');
+
+      // 7. Short tap, vertical drag, diagonal drag MUST NOT switch turret
+      const steadyTurret = rosterOrder[5]!;
+      emitTouchSwipe(s, 40, 270, bandCenterY, 230, bandCenterY); // dx=-40 < 48
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(steadyTurret);
+      emitTouchSwipe(s, 41, 270, 700, 280, 560); // vertical drag
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(steadyTurret);
+      emitTouchSwipe(s, 42, 340, 620, 260, 700); // 45-degree diagonal (|dx|=80 < 128)
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(steadyTurret);
+      assertZeroPointerLeak(s, 'short/vertical/diagonal rejection');
+
+      // 8. Multi-touch cancels active swipe & never switches on either finger lift (even with 3rd finger)
+      s.input.emit('pointerdown', makePointer(50, 380, bandCenterY, { wasTouch: true, isDown: true }));
+      expect(s.touchShowcaseSwipePointerId).toBe(50);
+      expect(s.touchTracker.isUiPointerCaptured(50)).toBe(true);
+      s.input.emit('pointerdown', makePointer(51, 180, bandCenterY, { wasTouch: true, isDown: true }));
+      expect(s.touchShowcaseSwipePointerId).toBeNull();
+      s.input.emit('pointerdown', makePointer(52, 320, bandCenterY, { wasTouch: true, isDown: true }));
+      expect(s.touchShowcaseSwipePointerId).toBeNull();
+      s.input.emit('pointerup', makePointer(50, 180, bandCenterY, { wasTouch: true, isDown: false }));
+      s.input.emit('pointerup', makePointer(51, 380, bandCenterY, { wasTouch: true, isDown: false }));
+      s.input.emit('pointerup', makePointer(52, 160, bandCenterY, { wasTouch: true, isDown: false }));
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(steadyTurret);
+      expect(s.touchTracker.isUiPointerCaptured(50)).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(51)).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(52)).toBe(false);
+      assertZeroPointerLeak(s, 'multi-touch cancel');
+
+      // 9. pointercancel, wasCanceled pointerup, pointerupoutside, window pointercancel, and dropped pointerup (move isDown:false)
+      // 9a. Phaser pointercancel
+      s.input.emit('pointerdown', makePointer(60, 380, bandCenterY, { wasTouch: true, isDown: true }));
+      expect(s.touchShowcaseSwipePointerId).toBe(60);
+      s.input.emit('pointercancel', makePointer(60, 200, bandCenterY, { wasTouch: true, isDown: false, wasCanceled: true }));
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(steadyTurret);
+      assertZeroPointerLeak(s, 'Phaser pointercancel');
+
+      // 9b. pointerup with wasCanceled: true
+      s.input.emit('pointerdown', makePointer(61, 380, bandCenterY, { wasTouch: true, isDown: true }));
+      s.input.emit('pointerup', makePointer(61, 200, bandCenterY, { wasTouch: true, isDown: false, wasCanceled: true }));
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(steadyTurret);
+      assertZeroPointerLeak(s, 'wasCanceled pointerup');
+
+      // 9c. pointerupoutside
+      s.input.emit('pointerdown', makePointer(62, 380, bandCenterY, { wasTouch: true, isDown: true }));
+      s.input.emit('pointerupoutside', makePointer(62, 200, bandCenterY, { wasTouch: true, isDown: false }));
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(steadyTurret);
+      assertZeroPointerLeak(s, 'pointerupoutside');
+
+      // 9d. window pointercancel
+      s.input.emit('pointerdown', makePointer(63, 380, bandCenterY, { wasTouch: true, isDown: true }));
+      expect(s.touchShowcaseSwipePointerId).toBe(63);
+      emitWinEvent('pointercancel', { pointerId: 63, pointerType: 'touch' });
+      expect(s.touchShowcaseSwipePointerId).toBeNull();
+      s.input.emit('pointerup', makePointer(63, 200, bandCenterY, { wasTouch: true, isDown: false }));
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(steadyTurret);
+      assertZeroPointerLeak(s, 'window pointercancel');
+
+      // 9e. Dropped pointerup recovered via pointermove with isDown: false
+      s.input.emit('pointerdown', makePointer(64, 380, bandCenterY, { wasTouch: true, isDown: true }));
+      expect(s.touchShowcaseSwipePointerId).toBe(64);
+      s.input.emit('pointermove', makePointer(64, 200, bandCenterY, { wasTouch: true, isDown: false }));
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(steadyTurret);
+      assertZeroPointerLeak(s, 'dropped pointerup move');
+
+      // 10. Lane drag aiming 100% unaffected (even when dragging down from lane past y=540 into swipe band!)
+      s.input.emit('pointerdown', makePointer(70, 380, 340, { wasTouch: true, isDown: true }));
+      expect(s.touchShowcaseAimPointerId).toBe(70);
+      expect(s.touchShowcaseSwipePointerId).toBeNull();
+      const angleRight = scene.getTurretShowcaseState().aimAngle;
+      s.input.emit('pointermove', makePointer(70, 120, 340, { wasTouch: true, isDown: true }));
+      const angleLeft = scene.getTurretShowcaseState().aimAngle;
+      expect(angleLeft).toBeLessThan(angleRight - 0.2);
+      // Drag down into swipe band & lift -> must NOT switch turret!
+      s.input.emit('pointermove', makePointer(70, 120, bandCenterY, { wasTouch: true, isDown: true }));
+      s.input.emit('pointerup', makePointer(70, 120, bandCenterY, { wasTouch: true, isDown: false }));
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe(steadyTurret);
+      assertZeroPointerLeak(s, 'lane drag crossing into swipe band');
+
+      // 11. Rapid touch swipes preserve WCAG < 3.0 Hz bright flash clamp
+      let wallClockMs = 5000;
+      const dt = 16;
+      for (let drain = 0; drain < 25; drain += 1) {
+        wallClockMs += dt;
+        scene.update(wallClockMs, dt);
+      }
+      const totalTicks = 200; // 3200ms
+      const durationSec = (totalTicks * dt) / 1000;
+      const muzzleBrightTs: number[] = [];
+      let prevMuzzleBright = false;
+      let swipeCount = 0;
+      for (let tick = 0; tick < totalTicks; tick += 1) {
+        if (tick > 0 && tick % 10 === 0) {
+          emitTouchSwipe(s, 200 + swipeCount, 380, bandCenterY, 220, bandCenterY);
+          prevMuzzleBright = false;
+          swipeCount += 1;
+        }
+        wallClockMs += dt;
+        scene.update(wallClockMs, dt);
+        const st = scene.getTurretShowcaseState();
+        const bright = st.muzzleFlashAlpha > 0.25;
+        if (bright && !prevMuzzleBright) {
+          muzzleBrightTs.push(wallClockMs);
+        }
+        prevMuzzleBright = bright;
+      }
+      expect(swipeCount).toBeGreaterThanOrEqual(19);
+      expect(muzzleBrightTs.length).toBeGreaterThanOrEqual(4);
+      let minGapMs = Number.POSITIVE_INFINITY;
+      for (let i = 1; i < muzzleBrightTs.length; i += 1) {
+        minGapMs = Math.min(minGapMs, muzzleBrightTs[i]! - muzzleBrightTs[i - 1]!);
+      }
+      expect(minGapMs).toBeGreaterThanOrEqual(SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS);
+      expect(muzzleBrightTs.length / durationSec).toBeLessThan(3.0);
+      assertZeroPointerLeak(s, 'rapid WCAG swipes');
+
+      // 12. Steady-state 60fps Showcase after swiping: 0 store.getState(), 0 getCatalogSnapshot(), 0 earcut
+      s.renderOverlays();
+      const getStateSpy = vi.spyOn(scene.getMetaStore(), 'getState');
+      const getSnapSpy = vi.spyOn(scene.getMetaStore(), 'getCatalogSnapshot');
+      for (let f = 0; f < 30; f += 1) {
+        wallClockMs += dt;
+        scene.update(wallClockMs, dt);
+      }
+      expect(getStateSpy).toHaveBeenCalledTimes(0);
+      expect(getSnapSpy).toHaveBeenCalledTimes(0);
+      expect(s.overlayGfx.strokePathCalls).toBe(0);
+      expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+      getStateSpy.mockRestore();
+      getSnapSpy.mockRestore();
+
+      // 13. Bottom CTA touch taps (CLOSE & LAUNCH at top slop y=761) remain 100% unaffected
+      emitTouchTap(
+        s,
+        80,
+        TOUCH_SHOWCASE_CLOSE_HIT_RECT.x + TOUCH_SHOWCASE_CLOSE_HIT_RECT.w * 0.5,
+        TOUCH_SHOWCASE_CLOSE_HIT_RECT.y + 2,
+      );
+      expect(scene.getTurretShowcaseState().open).toBe(false);
+      expect(s.armoryOpen).toBe(true);
+      assertZeroPointerLeak(s, 'touch close CTA');
+
+      advanceMs(scene, 240, 60);
+      emitTouchTap(
+        s,
+        81,
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+      );
+      advanceMs(scene, 240, 60);
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ashrain');
+      const simBeforeLaunch = s.sim;
+      emitTouchTap(
+        s,
+        82,
+        TOUCH_SHOWCASE_LAUNCH_HIT_RECT.x + TOUCH_SHOWCASE_LAUNCH_HIT_RECT.w * 0.5,
+        TOUCH_SHOWCASE_LAUNCH_HIT_RECT.y + 2,
+      );
+      expect(s.armoryOpen).toBe(false);
+      expect(scene.getTurretShowcaseState().open).toBe(false);
+      expect(s.sim).not.toBe(simBeforeLaunch);
+      assertZeroPointerLeak(s, 'touch launch CTA');
+
+      // 14. Lifecycle clear audit (openTurretShowcase, closeTurretShowcase, openArmory, closeArmoryResumeRun, closeArmoryAndLaunch, startNewRun, shutdown)
+      const armSwipe = (pid: number) => {
+        s.openArmory(0);
+        s.openTurretShowcase('ashrain', 'preview', false);
+        s.input.emit('pointerdown', makePointer(pid, 380, bandCenterY, { wasTouch: true, isDown: true }));
+        expect(s.touchShowcaseSwipePointerId).toBe(pid);
+      };
+      armSwipe(90);
+      s.openTurretShowcase('ridgebreaker', 'preview', false);
+      expect(s.touchShowcaseSwipePointerId).toBeNull();
+      s.input.emit('pointerup', makePointer(90, 200, bandCenterY, { wasTouch: true, isDown: false }));
+
+      armSwipe(91);
+      s.closeTurretShowcase();
+      expect(s.touchShowcaseSwipePointerId).toBeNull();
+      s.input.emit('pointerup', makePointer(91, 200, bandCenterY, { wasTouch: true, isDown: false }));
+
+      armSwipe(92);
+      s.openArmory(0);
+      expect(s.touchShowcaseSwipePointerId).toBeNull();
+      s.input.emit('pointerup', makePointer(92, 200, bandCenterY, { wasTouch: true, isDown: false }));
+
+      armSwipe(93);
+      s.closeArmoryResumeRun(false);
+      expect(s.touchShowcaseSwipePointerId).toBeNull();
+      s.input.emit('pointerup', makePointer(93, 200, bandCenterY, { wasTouch: true, isDown: false }));
+
+      armSwipe(94);
+      s.closeArmoryAndLaunch(false);
+      expect(s.touchShowcaseSwipePointerId).toBeNull();
+      s.input.emit('pointerup', makePointer(94, 200, bandCenterY, { wasTouch: true, isDown: false }));
+
+      armSwipe(95);
+      s.startNewRun(99855);
+      expect(s.touchShowcaseSwipePointerId).toBeNull();
+      s.input.emit('pointerup', makePointer(95, 200, bandCenterY, { wasTouch: true, isDown: false }));
+
+      armSwipe(96);
+      s.events.emit('shutdown');
+      expect(s.touchShowcaseSwipePointerId).toBeNull();
+
+      // 15. Desktop mouse drag in SHOWCASE_SWIPE_BAND_RECT MUST NOT trigger touch swipe
+      const deskScene = new AshtideScene();
+      deskScene.getMetaStore().resetForTesting({
+        ash: 0,
+        totalAshEarned: 0,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      deskScene.create();
+      const ds = deskScene as unknown as Wave25ASceneAccess;
+      ds.openArmory(0);
+      ds.openTurretShowcase('ashrain', 'preview', false);
+      ds.input.emit('pointerdown', makePointer(0, 380, bandCenterY, { wasTouch: false, isDown: true }));
+      expect(ds.touchShowcaseSwipePointerId).toBeNull();
+      ds.input.emit('pointermove', makePointer(0, 200, bandCenterY, { wasTouch: false, isDown: true }));
+      ds.input.emit('pointerup', makePointer(0, 200, bandCenterY, { wasTouch: false, isDown: false }));
+      expect(deskScene.getTurretShowcaseState().turretDef?.id).toBe('ashrain');
+      expect(ds.touchShowcaseSwipePointerId).toBeNull();
+      ds.events.emit('shutdown');
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+      win.addEventListener = prevAdd;
+      win.removeEventListener = prevRemove;
     }
   });
 });
