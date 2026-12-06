@@ -112,7 +112,8 @@ export function isTurretHeatFlareVentReady(
     turret.heat > 0 &&
     Number.isFinite(turret.recoil) &&
     turret.recoil <= 0 &&
-    ((Number.isFinite(turret.fireCooldown) && turret.fireCooldown <= FIRE_COOLDOWN_EPS) ||
+    Number.isFinite(turret.fireCooldown) &&
+    (turret.fireCooldown <= FIRE_COOLDOWN_EPS ||
       (turret.ceaseFireTicks !== undefined &&
         Number.isFinite(turret.ceaseFireTicks) &&
         turret.ceaseFireTicks >= HEAT_FLARE_CEASE_FIRE_TICKS))

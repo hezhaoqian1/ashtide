@@ -22,6 +22,7 @@ import {
   TURRET_X,
   createDefaultExpansionCardModifiers,
   createSimState,
+  fastForwardSimToTide,
   hashSimState,
   isTurretHeatFlareVentReady,
   makeDataAsherSpec,
@@ -34,6 +35,7 @@ import {
   type SimEvent,
   type SimState,
   type TurretState,
+  type VacuumSlipstreamLane,
 } from '../src/sim/index.ts';
 
 const { MockSceneBase } = vi.hoisted(() => {
@@ -301,6 +303,24 @@ interface SceneProbe {
   sparkBrightCooldownMs: number;
   chainSweepBrightCooldownMs: number;
   muzzleFlashBrightCooldownMs: number;
+  bossFlankCueBrightCooldownMs: number;
+  overheatUnlockBrightCooldownMs: number;
+  bossLawSweepBrightCooldownMs: number;
+  aegisDeflectedBoltBrightCooldownMs: number;
+  expansionBrightCooldownMs: number;
+  vacuumLaneBrightCooldownMs: number;
+  ashlingShatterPool: {
+    hasActiveBrightCooldown: () => boolean;
+    notifyExternalBrightBurst: (cooldownMs?: number) => void;
+    clear?: () => void;
+    reset?: () => void;
+  };
+  ashlingAuraCollapsePool: {
+    hasActiveBrightCooldown: () => boolean;
+    notifyExternalBrightBurst: (cooldownMs?: number) => void;
+    clear?: () => void;
+    reset?: () => void;
+  };
   activeLaw2TempoSurge: boolean;
   bossLawBadgeVisible: boolean;
   activeBulwarkEmitterCount: number;
@@ -317,6 +337,15 @@ interface SceneProbe {
   resetTransientWorldFxPools: () => void;
   acquireHitImpactRingBright: (tick: number) => boolean;
   acquireSparkBright: (tick: number) => boolean;
+  acquireBossFlankCueBright: (tick: number) => boolean;
+  acquireExpansionBright: (poolCooldownMs: number, tick: number, ownerBit: number) => boolean;
+  syncVacuumLaneBrightStates: (vacuumLanes: readonly VacuumSlipstreamLane[] | undefined) => number;
+  spawnAegisDeflectedBolt: (
+    startX: number,
+    startY: number,
+    targetX: number,
+    targetY: number,
+  ) => boolean;
   spawnChainSweep: (cluster: {
     active: boolean;
     count: number;
@@ -328,7 +357,13 @@ interface SceneProbe {
     chainPoints: ReadonlyArray<{ x: number; y: number }>;
   }) => void;
   consumeSimEvents: (events: readonly SimEvent[]) => void;
-  updateVisualEffects: (effDt: number, wallDt: number, simStepCount: number) => void;
+  updateVisualEffects: (
+    rawDtMs: number,
+    effDtMs: number,
+    frozenDtMs: number,
+    strobeCooldownDtMs?: number,
+    strictStrobeDtMs?: number,
+  ) => void;
   triggerTaggedSplitterRupture: (
     x: number,
     y: number,
@@ -351,17 +386,38 @@ const activeScenes: SceneProbe[] = [];
 function createTestScene(seed = 73001): SceneProbe {
   const scene = new AshtideScene() as unknown as SceneProbe;
   scene.create();
-  scene.startNewRun(seed);
-  scene.sim.phase = 'combat';
-  scene.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+  try {
+    scene.startNewRun(seed);
+    scene.sim.phase = 'combat';
+    scene.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+  } catch (err) {
+    try {
+      scene.events.emit('shutdown');
+    } catch {
+      // isolate teardown failure so original setup error propagates
+    }
+    throw err;
+  }
   activeScenes.push(scene);
   return scene;
+}
+
+function shutdownTestScene(scene: SceneProbe): void {
+  const idx = activeScenes.indexOf(scene);
+  if (idx !== -1) {
+    activeScenes.splice(idx, 1);
+  }
+  scene.events.emit('shutdown');
 }
 
 afterEach(() => {
   while (activeScenes.length > 0) {
     const sc = activeScenes.pop()!;
-    sc.events.emit('shutdown');
+    try {
+      sc.events.emit('shutdown');
+    } catch {
+      // isolate teardown failure so remaining scenes are still shut down
+    }
   }
   vi.restoreAllMocks();
 });
@@ -498,6 +554,56 @@ describe('R73 Strict 5-Class Audit Fixes (D1, D2, D3, D4, D6, D7)', () => {
       expect(isTurretHeatFlareVentReady({ ...base, ceaseFireTicks: 10, recoil: 0.01 })).toBe(false);
       expect(isTurretHeatFlareVentReady({ ...base, ceaseFireTicks: Number.NaN })).toBe(false);
       expect(isTurretHeatFlareVentReady({ ...base, ceaseFireTicks: Number.POSITIVE_INFINITY })).toBe(false);
+      // P2-2: non-finite fireCooldown must stay false even when ceaseFireTicks >= 7
+      expect(isTurretHeatFlareVentReady({ ...base, ceaseFireTicks: 10, fireCooldown: Number.NaN })).toBe(false);
+      expect(isTurretHeatFlareVentReady({ ...base, ceaseFireTicks: 10, fireCooldown: Number.POSITIVE_INFINITY })).toBe(false);
+    });
+
+    it('P2-1/P2-2/P2-3: clears ceaseFireTicks on fastForwardSimToTide, non-finite fireCooldown, and non-overheated killHeatRefund to 0', () => {
+      // P2-1: fastForwardSimToTide clears ceaseFireTicks
+      const ffState = makeEmptyCombatState(73161, 'cinderlob');
+      ffState.turret.shotsFired = 1;
+      ffState.turret.heat = 20;
+      ffState.turret.fireCooldown = 1.0;
+      ffState.turret.ceaseFireTicks = 7;
+      fastForwardSimToTide(ffState, 2);
+      expect(ffState.turret.ceaseFireTicks).toBeUndefined();
+
+      // P2-2: non-finite fireCooldown resets ceaseFireTicks in stepTurret
+      const infState = makeEmptyCombatState(73162, 'cinderlob');
+      infState.turret.shotsFired = 1;
+      infState.turret.heat = 20;
+      infState.turret.spec = { ...infState.turret.spec, coolRate: 0 };
+      infState.turret.fireCooldown = Number.POSITIVE_INFINITY;
+      infState.turret.ceaseFireTicks = 5;
+      stepSim(infState, { aimX: TURRET_X, aimY: 260, holdFire: false });
+      expect(infState.turret.ceaseFireTicks).toBeUndefined();
+
+      // P2-3: non-overheated kill heat refund dropping heat to 0 clears ceaseFireTicks on that same tick
+      const kvState = makeEmptyCombatState(73163, 'cinderlob');
+      kvState.turret.shotsFired = 1;
+      kvState.turret.heat = 10;
+      kvState.turret.fireCooldown = 1.0;
+      kvState.turret.ceaseFireTicks = 6;
+      kvState.turret.spec = { ...kvState.turret.spec, coolRate: 0 };
+      kvState.killHeatRefund = 25;
+      const target = makeAsher({ id: kvState.nextEntityId++, x: TURRET_X, y: 360, hp: 5, maxHp: 5, speed: 0 });
+      kvState.ashers.push(target);
+      kvState.projectiles.push(
+        makeTerminalProjectile(kvState.nextEntityId++, {
+          x: TURRET_X,
+          y: 390,
+          prevX: TURRET_X,
+          prevY: 390,
+          vy: -6000,
+          damage: 500,
+          baseDamage: 500,
+        }),
+      );
+      stepSim(kvState, { aimX: TURRET_X, aimY: 260, holdFire: false });
+      expect(target.hp).toBeLessThanOrEqual(0);
+      expect(kvState.turret.heat).toBe(0);
+      expect(kvState.turret.ceaseFireTicks).toBeUndefined();
     });
 
     it('lets all 4 slow Tier-0 turrets (cinderlob, mawbore, ridgebreaker, tidereel) reach vent-ready in 7 cease-fire ticks and deflect heat_flare', () => {
@@ -741,134 +847,264 @@ describe('R73 Strict 5-Class Audit Fixes (D1, D2, D3, D4, D6, D7)', () => {
   describe('R73-D3: Bidirectional Scene <-> PhaserDamageNumberRenderer 340ms bright lockstep', () => {
     it('notifies damageNumberRenderer(340) on scene bright bursts (ring, spark, chainSweep, splitter) and clears flag after render', () => {
       const s = createTestScene(73301);
-      const notifySpy = vi.spyOn(s.damageNumberRenderer, 'notifyExternalBrightBurst');
+      try {
+        const notifySpy = vi.spyOn(s.damageNumberRenderer, 'notifyExternalBrightBurst');
 
-      // 1. Hit impact ring bright onset -> notifies damageNumberRenderer before render
-      expect(s.acquireHitImpactRingBright(10)).toBe(true);
-      s.damageNumberPool.spawn({ x: TURRET_X, y: 360, amount: 120, isCrit: true, targetId: '1' });
-      s.frameDamageNumberStrobeDtMs = 16;
-      s.renderWorld(1);
-      expect(notifySpy).toHaveBeenCalledTimes(1);
-      expect(notifySpy).toHaveBeenCalledWith(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
-      expect(s.damageNumberRenderer.globalBrightCooldownRemainingMs).toBe(
-        DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS,
-      );
-      expect(s.damageNumberRenderer.openedBrightBurstThisFrame).toBe(false);
+        // 1. Hit impact ring bright onset -> notifies damageNumberRenderer before render
+        expect(s.acquireHitImpactRingBright(10)).toBe(true);
+        s.damageNumberPool.spawn({ x: TURRET_X, y: 360, amount: 120, isCrit: true, targetId: '1' });
+        s.frameDamageNumberStrobeDtMs = 16;
+        s.renderWorld(1);
+        expect(notifySpy).toHaveBeenCalledTimes(1);
+        expect(notifySpy).toHaveBeenCalledWith(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+        expect(s.damageNumberRenderer.globalBrightCooldownRemainingMs).toBe(
+          DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS,
+        );
+        expect(s.damageNumberRenderer.openedBrightBurstThisFrame).toBe(false);
 
-      // Next frame with no scene bright burst does NOT re-notify
-      notifySpy.mockClear();
-      s.frameDamageNumberStrobeDtMs = 16;
-      s.renderWorld(1);
-      expect(notifySpy).not.toHaveBeenCalled();
+        // Next frame with no scene bright burst does NOT re-notify
+        notifySpy.mockClear();
+        s.frameDamageNumberStrobeDtMs = 16;
+        s.renderWorld(1);
+        expect(notifySpy).not.toHaveBeenCalled();
 
-      // 2. Spark bright onset
-      s.damageNumberRenderer.clear();
-      s.sparkBrightCooldownMs = 0;
-      expect(s.acquireSparkBright(20)).toBe(true);
-      s.frameDamageNumberStrobeDtMs = 16;
-      s.renderWorld(1);
-      expect(notifySpy).toHaveBeenCalledTimes(1);
-      expect(notifySpy).toHaveBeenCalledWith(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+        // 2. Spark bright onset
+        s.damageNumberRenderer.clear();
+        s.sparkBrightCooldownMs = 0;
+        expect(s.acquireSparkBright(20)).toBe(true);
+        s.frameDamageNumberStrobeDtMs = 16;
+        s.renderWorld(1);
+        expect(notifySpy).toHaveBeenCalledTimes(1);
+        expect(notifySpy).toHaveBeenCalledWith(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
 
-      // 3. Chain sweep bright onset
-      notifySpy.mockClear();
-      s.damageNumberRenderer.clear();
-      s.chainSweepBrightCooldownMs = 0;
-      s.spawnChainSweep({
-        active: true,
-        count: 3,
-        anchorX: TURRET_X,
-        anchorY: 360,
-        tier: 1,
-        label: '3x',
-        intensity: 1,
-        chainPoints: [
-          { x: TURRET_X - 20, y: 360 },
-          { x: TURRET_X, y: 350 },
-          { x: TURRET_X + 20, y: 340 },
-        ],
-      });
-      s.frameDamageNumberStrobeDtMs = 16;
-      s.renderWorld(1);
-      expect(notifySpy).toHaveBeenCalledTimes(1);
+        // 3. Chain sweep bright onset
+        notifySpy.mockClear();
+        s.damageNumberRenderer.clear();
+        s.chainSweepBrightCooldownMs = 0;
+        s.spawnChainSweep({
+          active: true,
+          count: 3,
+          anchorX: TURRET_X,
+          anchorY: 360,
+          tier: 1,
+          label: '3x',
+          intensity: 1,
+          chainPoints: [
+            { x: TURRET_X - 20, y: 360 },
+            { x: TURRET_X, y: 350 },
+            { x: TURRET_X + 20, y: 340 },
+          ],
+        });
+        s.frameDamageNumberStrobeDtMs = 16;
+        s.renderWorld(1);
+        expect(notifySpy).toHaveBeenCalledTimes(1);
 
-      // 4. hordeSpecialFx bright splitter rupture onset
-      notifySpy.mockClear();
-      s.damageNumberRenderer.clear();
-      s.hordeSpecialFx.reset();
-      s.triggerTaggedSplitterRupture(270, 340, 16, 2, false);
-      s.frameDamageNumberStrobeDtMs = 16;
-      s.renderWorld(1);
-      expect(notifySpy).toHaveBeenCalledTimes(1);
+        // 4. hordeSpecialFx bright splitter rupture onset
+        notifySpy.mockClear();
+        s.damageNumberRenderer.clear();
+        s.hordeSpecialFx.reset();
+        s.triggerTaggedSplitterRupture(270, 340, 16, 2, false);
+        s.frameDamageNumberStrobeDtMs = 16;
+        s.renderWorld(1);
+        expect(notifySpy).toHaveBeenCalledTimes(1);
 
-      // 4b. hordeSpecialFx bright acid-spit impact onset during updateVisualEffects
-      notifySpy.mockClear();
-      s.damageNumberRenderer.clear();
-      s.hordeSpecialFx.reset();
-      s.hordeSpecialFx.triggerSpitterAttack(270, 300, 270, 740, s.accessibility, 'acid');
-      // Advance close to impact (160ms < 171ms trigger), verify no false notification yet
-      for (let step = 0; step < 4; step += 1) {
-        s.updateVisualEffects(40, 40, 0);
+        // 4b. hordeSpecialFx bright acid-spit impact onset during updateVisualEffects
+        notifySpy.mockClear();
+        s.damageNumberRenderer.clear();
+        s.hordeSpecialFx.reset();
+        s.hordeSpecialFx.triggerSpitterAttack(270, 300, 270, 740, s.accessibility, 'acid');
+        // Advance close to impact (160ms < 171ms trigger), verify no false notification yet
+        for (let step = 0; step < 4; step += 1) {
+          s.updateVisualEffects(40, 40, 0);
+        }
+        s.frameDamageNumberStrobeDtMs = 16;
+        s.renderWorld(1);
+        expect(notifySpy).not.toHaveBeenCalled();
+        // Cross 171ms threshold -> bright impact splash opens -> notifies damageNumberRenderer(340)
+        s.updateVisualEffects(20, 20, 0);
+        s.frameDamageNumberStrobeDtMs = 16;
+        s.renderWorld(1);
+        expect(notifySpy).toHaveBeenCalledTimes(1);
+        expect(notifySpy).toHaveBeenCalledWith(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+
+        // 4c. Muzzle flash bright onset from a 'fire' SimEvent
+        notifySpy.mockClear();
+        s.damageNumberRenderer.clear();
+        s.muzzleFlashBrightCooldownMs = 0;
+        s.consumeSimEvents([
+          {
+            type: 'fire',
+            tick: 25,
+            weaponId: s.sim.turret.spec.id,
+            muzzleX: TURRET_X,
+            muzzleY: 820,
+            angle: -Math.PI / 2,
+            heatRatio: 0.25,
+            inRedline: false,
+            delivery: 'rapid_stream',
+          },
+        ]);
+        s.frameDamageNumberStrobeDtMs = 16;
+        s.renderWorld(1);
+        expect(notifySpy).toHaveBeenCalledTimes(1);
+        expect(notifySpy).toHaveBeenCalledWith(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+
+        // 5. Reset clears pending flag so stale bright burst never leaks across run reset
+        notifySpy.mockClear();
+        s.hitImpactRingBrightCooldownMs = 0;
+        expect(s.acquireHitImpactRingBright(30)).toBe(true);
+        s.resetTransientWorldFxPools();
+        s.frameDamageNumberStrobeDtMs = 16;
+        s.renderWorld(1);
+        expect(notifySpy).not.toHaveBeenCalled();
+      } finally {
+        shutdownTestScene(s);
       }
-      s.frameDamageNumberStrobeDtMs = 16;
-      s.renderWorld(1);
-      expect(notifySpy).not.toHaveBeenCalled();
-      // Cross 171ms threshold -> bright impact splash opens -> notifies damageNumberRenderer(340)
-      s.updateVisualEffects(20, 20, 0);
-      s.frameDamageNumberStrobeDtMs = 16;
-      s.renderWorld(1);
-      expect(notifySpy).toHaveBeenCalledTimes(1);
-      expect(notifySpy).toHaveBeenCalledWith(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
-
-      // 4c. Muzzle flash bright onset from a 'fire' SimEvent
-      notifySpy.mockClear();
-      s.damageNumberRenderer.clear();
-      s.muzzleFlashBrightCooldownMs = 0;
-      s.consumeSimEvents([
-        {
-          type: 'fire',
-          tick: 25,
-          weaponId: s.sim.turret.spec.id,
-          muzzleX: TURRET_X,
-          muzzleY: 820,
-          angle: -Math.PI / 2,
-          heatRatio: 0.25,
-          inRedline: false,
-          delivery: 'rapid_stream',
-        },
-      ]);
-      s.frameDamageNumberStrobeDtMs = 16;
-      s.renderWorld(1);
-      expect(notifySpy).toHaveBeenCalledTimes(1);
-      expect(notifySpy).toHaveBeenCalledWith(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
-
-      // 5. Reset clears pending flag so stale bright burst never leaks across run reset
-      notifySpy.mockClear();
-      s.hitImpactRingBrightCooldownMs = 0;
-      expect(s.acquireHitImpactRingBright(30)).toBe(true);
-      s.resetTransientWorldFxPools();
-      s.frameDamageNumberStrobeDtMs = 16;
-      s.renderWorld(1);
-      expect(notifySpy).not.toHaveBeenCalled();
     });
 
-    it('clamps hitImpactRing/spark/chainSweep bright cooldowns to >= 340 when damageNumberRenderer opens a bright burst', () => {
+    it('clamps hitImpactRing/spark/chainSweep/muzzleFlash/flank/overheatUnlock/bossLawSweep/deflectedBolt cooldowns with NaN/Infinity recovery and notifies shatter/collapse pools', () => {
       const s = createTestScene(73302);
-      s.hitImpactRingBrightCooldownMs = 0;
-      s.sparkBrightCooldownMs = 0;
-      s.chainSweepBrightCooldownMs = 0;
-      s.damageNumberRenderer.clear();
+      try {
+        s.hitImpactRingBrightCooldownMs = Number.NaN;
+        s.sparkBrightCooldownMs = Number.POSITIVE_INFINITY;
+        s.chainSweepBrightCooldownMs = Number.NEGATIVE_INFINITY;
+        s.muzzleFlashBrightCooldownMs = 0;
+        s.bossFlankCueBrightCooldownMs = 0;
+        s.overheatUnlockBrightCooldownMs = 0;
+        s.bossLawSweepBrightCooldownMs = 0;
+        s.aegisDeflectedBoltBrightCooldownMs = 500; // finite > 340 must be preserved
+        s.expansionBrightCooldownMs = 0; // must NOT be mutated (preserves hasActiveExpansionBrightOwner invariant)
+        const shatterSpy = vi.spyOn(s.ashlingShatterPool, 'notifyExternalBrightBurst');
+        const collapseSpy = vi.spyOn(s.ashlingAuraCollapsePool, 'notifyExternalBrightBurst');
+        s.damageNumberRenderer.clear();
 
-      s.damageNumberPool.spawn({ x: TURRET_X, y: 360, amount: 250, isCrit: true, targetId: '42' });
-      s.frameDamageNumberStrobeDtMs = 16;
-      s.renderWorld(1);
+        s.damageNumberPool.spawn({ x: TURRET_X, y: 360, amount: 250, isCrit: true, targetId: '42' });
+        s.frameDamageNumberStrobeDtMs = 16;
+        s.renderWorld(1);
 
-      expect(s.damageNumberRenderer.openedBrightBurstThisFrame).toBe(true);
-      expect(s.hitImpactRingBrightCooldownMs).toBeGreaterThanOrEqual(
-        DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS,
-      );
-      expect(s.sparkBrightCooldownMs).toBeGreaterThanOrEqual(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
-      expect(s.chainSweepBrightCooldownMs).toBeGreaterThanOrEqual(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+        expect(s.damageNumberRenderer.openedBrightBurstThisFrame).toBe(true);
+        expect(s.hitImpactRingBrightCooldownMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+        expect(s.sparkBrightCooldownMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+        expect(s.chainSweepBrightCooldownMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+        expect(s.muzzleFlashBrightCooldownMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+        expect(s.bossFlankCueBrightCooldownMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+        expect(s.overheatUnlockBrightCooldownMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+        expect(s.bossLawSweepBrightCooldownMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+        expect(s.aegisDeflectedBoltBrightCooldownMs).toBe(500);
+        expect(s.expansionBrightCooldownMs).toBe(0);
+        expect(shatterSpy).toHaveBeenCalledWith(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+        expect(collapseSpy).toHaveBeenCalledWith(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      } finally {
+        shutdownTestScene(s);
+      }
+    });
+
+    it('P1-2: notifies damageNumberRenderer(340) from acquireExpansionBright, pre-aged vacuumLane, acquireBossFlankCueBright, overheatUnlock, bossLawSweep, and aegisDeflectedBolt', () => {
+      const s = createTestScene(73303);
+      try {
+        const notifySpy = vi.spyOn(s.damageNumberRenderer, 'notifyExternalBrightBurst');
+
+        // 1. acquireExpansionBright
+        s.expansionBrightCooldownMs = 0;
+        expect(s.acquireExpansionBright(0, 10, 1)).toBe(true);
+        s.frameDamageNumberStrobeDtMs = 16;
+        s.renderWorld(1);
+        expect(notifySpy, 'acquireExpansionBright must notify').toHaveBeenCalledTimes(1);
+        expect(notifySpy).toHaveBeenCalledWith(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+
+        // 2. pre-aged vacuumLane bright grant
+        notifySpy.mockClear();
+        s.damageNumberRenderer.clear();
+        s.expansionBrightCooldownMs = 0;
+        s.vacuumLaneBrightCooldownMs = 0;
+        s.sim.tick = 100;
+        s.syncVacuumLaneBrightStates([
+          {
+            id: 901,
+            x0: TURRET_X,
+            y0: 200,
+            x1: TURRET_X,
+            y1: 600,
+            halfWidthPx: 40,
+            remainingTicks: 30,
+            maxTicks: 60, // elapsedTicks = 30 -> 500ms >= 340ms, tickDelta = 30 >= 20
+            createdAtTick: 70,
+          },
+        ]);
+        s.frameDamageNumberStrobeDtMs = 16;
+        s.renderWorld(1);
+        expect(notifySpy, 'pre-aged vacuumLane must notify').toHaveBeenCalledTimes(1);
+
+        // 3. acquireBossFlankCueBright
+        notifySpy.mockClear();
+        s.damageNumberRenderer.clear();
+        s.bossFlankCueBrightCooldownMs = 0;
+        expect(s.acquireBossFlankCueBright(105)).toBe(true);
+        s.frameDamageNumberStrobeDtMs = 16;
+        s.renderWorld(1);
+        expect(notifySpy, 'acquireBossFlankCueBright must notify').toHaveBeenCalledTimes(1);
+
+        // 4. overheatUnlockBrightCooldownMs (keep hitImpactRingBrightCooldownMs=340 to isolate overheatUnlock!)
+        notifySpy.mockClear();
+        s.damageNumberRenderer.clear();
+        s.overheatUnlockBrightCooldownMs = 0;
+        s.hitImpactRingBrightCooldownMs = 340;
+        s.consumeSimEvents([{ type: 'overheat', tick: 110, entered: false }]);
+        s.frameDamageNumberStrobeDtMs = 16;
+        s.renderWorld(1);
+        expect(notifySpy, 'overheatUnlock must notify even when hitImpactRing is throttled').toHaveBeenCalledTimes(1);
+
+        // 5. bossLawSweepBrightCooldownMs
+        notifySpy.mockClear();
+        s.damageNumberRenderer.clear();
+        s.bossLawSweepBrightCooldownMs = 0;
+        s.hitImpactRingBrightCooldownMs = 340;
+        s.sparkBrightCooldownMs = 340;
+        s.consumeSimEvents([
+          {
+            type: 'boss_ability',
+            tick: 115,
+            targetId: 1,
+            kind: 'tidebringer-ashencrown',
+            abilityKind: 'rule_override',
+            phase: 'trigger',
+            x: TURRET_X,
+            y: 260,
+            value: 2,
+          },
+        ]);
+        s.frameDamageNumberStrobeDtMs = 16;
+        s.renderWorld(1);
+        expect(notifySpy, 'bossLawSweep must notify').toHaveBeenCalledTimes(1);
+
+        // 6. aegisDeflectedBoltBrightCooldownMs
+        notifySpy.mockClear();
+        s.damageNumberRenderer.clear();
+        s.aegisDeflectedBoltBrightCooldownMs = 0;
+        expect(s.spawnAegisDeflectedBolt(TURRET_X, 340, TURRET_X + 80, 260)).toBe(true);
+        s.frameDamageNumberStrobeDtMs = 16;
+        s.renderWorld(1);
+        expect(notifySpy, 'aegisDeflectedBolt must notify').toHaveBeenCalledTimes(1);
+
+        // P2-4: thrown frame inside renderWorld() still clears sceneBrightOpenedThisFrame in finally
+        notifySpy.mockClear();
+        s.damageNumberRenderer.clear();
+        s.sceneBrightOpenedThisFrame = true;
+        const origRender = s.damageNumberRenderer.render.bind(s.damageNumberRenderer);
+        const throwSpy = vi.spyOn(s.damageNumberRenderer, 'render').mockImplementationOnce(() => {
+          s.sceneBrightOpenedThisFrame = true;
+          throw new Error('simulated renderWorld fault');
+        });
+        expect(() => s.renderWorld(1)).toThrow('simulated renderWorld fault');
+        throwSpy.mockRestore();
+        expect(s.sceneBrightOpenedThisFrame).toBe(false);
+        notifySpy.mockClear();
+        origRender([], [], 1, 16);
+        s.renderWorld(1);
+        expect(notifySpy).not.toHaveBeenCalled();
+      } finally {
+        shutdownTestScene(s);
+      }
     });
   });
 
@@ -969,111 +1205,119 @@ describe('R73 Strict 5-Class Audit Fixes (D1, D2, D3, D4, D6, D7)', () => {
   describe('R73-D7: AshtideScene merge-integration alignments (wakeLeadPx & getLastTriggeredSplitBurst)', () => {
     it('6a: writeNonBossBarClearances aligns wakeLeadPx with renderWorld for Bulwark-protected ashers and Warders under Law-2 surge', () => {
       const s = createTestScene(73701);
-      // Place enraged non-boss with bossLawBadgeVisible=true (overlayMinY=131, barSafeTopY=147)
-      // and shield>0 so its overhead bar flips below while chevrons stay unclipped above overlayMinY.
-      const renderX = (ROAD_LEFT + ROAD_RIGHT) * 0.5;
-      const renderY = 178;
-      const radius = 16;
-      s.bossLawBadgeVisible = true;
+      try {
+        // Place enraged non-boss with bossLawBadgeVisible=true (overlayMinY=131, barSafeTopY=147)
+        // and shield>0 so its overhead bar flips below while chevrons stay unclipped above overlayMinY.
+        const renderX = (ROAD_LEFT + ROAD_RIGHT) * 0.5;
+        const renderY = 178;
+        const radius = 16;
+        s.bossLawBadgeVisible = true;
 
-      const enragedAsher = makeAsher({
-        id: 7001,
-        x: renderX,
-        y: renderY,
-        radius,
-        hp: 40,
-        maxHp: 100,
-        shield: 50,
-        maxShield: 50,
-        enraged: true,
-      });
-      s.sim.ashers.push(enragedAsher);
+        const enragedAsher = makeAsher({
+          id: 7001,
+          x: renderX,
+          y: renderY,
+          radius,
+          hp: 40,
+          maxHp: 100,
+          shield: 50,
+          maxShield: 50,
+          enraged: true,
+        });
+        s.sim.ashers.push(enragedAsher);
 
-      const unprotectedNoLaw: BarClearanceOut = {};
-      s.activeLaw2TempoSurge = false;
-      s.activeBulwarkEmitterCount = 0;
-      s.writeNonBossBarClearances(enragedAsher, renderX, renderY, unprotectedNoLaw);
-      expect(unprotectedNoLaw.entityTopClearancePx).toBe(29);
+        const unprotectedNoLaw: BarClearanceOut = {};
+        s.activeLaw2TempoSurge = false;
+        s.activeBulwarkEmitterCount = 0;
+        s.writeNonBossBarClearances(enragedAsher, renderX, renderY, unprotectedNoLaw);
+        expect(unprotectedNoLaw.entityTopClearancePx).toBe(29);
 
-      // Case 1: Bulwark-protected enraged non-boss (no Law-2) MUST use wakeLeadPx=13.5 (ceil(30.1)=31 vs ceil(28.6)=29)
-      s.activeBulwarkEmitterCount = 1;
-      s.bulwarkEmitterPool[0] = {
-        id: 9999,
-        simX: renderX,
-        simY: renderY + 20,
-        radiusSq: 120 * 120,
-        dr: 0.3,
-      };
-      const bulwarkProtected: BarClearanceOut = {};
-      s.writeNonBossBarClearances(enragedAsher, renderX, renderY, bulwarkProtected);
-      expect(bulwarkProtected.entityTopClearancePx).toBe(31);
+        // Case 1: Bulwark-protected enraged non-boss (no Law-2) MUST use wakeLeadPx=13.5 (ceil(30.1)=31 vs ceil(28.6)=29)
+        s.activeBulwarkEmitterCount = 1;
+        s.bulwarkEmitterPool[0] = {
+          id: 9999,
+          simX: renderX,
+          simY: renderY + 20,
+          radiusSq: 120 * 120,
+          dr: 0.3,
+        };
+        const bulwarkProtected: BarClearanceOut = {};
+        s.writeNonBossBarClearances(enragedAsher, renderX, renderY, bulwarkProtected);
+        expect(bulwarkProtected.entityTopClearancePx).toBe(31);
 
-      // Case 2: Enraged Bulwark emitter (bulwarkAura !== undefined) under Law-2 with no external protection MUST use wakeLeadPx=12 (29), NOT 13.5 (31)
-      const warderEnraged = makeAsher({
-        id: 7002,
-        kind: 'bulwark-warder',
-        x: renderX,
-        y: renderY,
-        radius,
-        hp: 40,
-        maxHp: 100,
-        shield: 50,
-        maxShield: 50,
-        enraged: true,
-        bulwarkAura: { radius: 120, damageReduction: 0.3 },
-      });
-      s.activeBulwarkEmitterCount = 0;
-      s.activeLaw2TempoSurge = true;
-      const warderLaw2: BarClearanceOut = {};
-      s.writeNonBossBarClearances(warderEnraged, renderX, renderY, warderLaw2);
-      expect(warderLaw2.entityTopClearancePx).toBe(29);
+        // Case 2: Enraged Bulwark emitter (bulwarkAura !== undefined) under Law-2 with no external protection MUST use wakeLeadPx=12 (29), NOT 13.5 (31)
+        const warderEnraged = makeAsher({
+          id: 7002,
+          kind: 'bulwark-warder',
+          x: renderX,
+          y: renderY,
+          radius,
+          hp: 40,
+          maxHp: 100,
+          shield: 50,
+          maxShield: 50,
+          enraged: true,
+          bulwarkAura: { radius: 120, damageReduction: 0.3 },
+        });
+        s.activeBulwarkEmitterCount = 0;
+        s.activeLaw2TempoSurge = true;
+        const warderLaw2: BarClearanceOut = {};
+        s.writeNonBossBarClearances(warderEnraged, renderX, renderY, warderLaw2);
+        expect(warderLaw2.entityTopClearancePx).toBe(29);
 
-      // Control: non-emitter enraged under Law-2 gets wakeLeadPx=13.5 (31)
-      const normalLaw2: BarClearanceOut = {};
-      s.writeNonBossBarClearances(enragedAsher, renderX, renderY, normalLaw2);
-      expect(normalLaw2.entityTopClearancePx).toBe(31);
+        // Control: non-emitter enraged under Law-2 gets wakeLeadPx=13.5 (31)
+        const normalLaw2: BarClearanceOut = {};
+        s.writeNonBossBarClearances(enragedAsher, renderX, renderY, normalLaw2);
+        expect(normalLaw2.entityTopClearancePx).toBe(31);
+      } finally {
+        shutdownTestScene(s);
+      }
     });
 
     it('6b: triggerTaggedSplitterRupture tags the exact slot returned by getLastTriggeredSplitBurst() when bright-preserving eviction skips Slot 0', () => {
       const s = createTestScene(73702);
-      s.hordeSpecialFx.reset();
+      try {
+        s.hordeSpecialFx.reset();
 
-      // Fill all 12 split slots at progress=0 at identical (270, 340, splitCount=2), all non-brood.
-      // Slot 0 is bright=true (seq=1); slots 1..11 are throttled bright=false (seq=2..12).
-      s.triggerTaggedSplitterRupture(270, 340, 16, 2, false);
-      const brightSlot0 = s.hordeSpecialFx.getLastTriggeredSplitBurst();
-      expect(brightSlot0).not.toBeNull();
-      expect(brightSlot0!.bright).toBe(true);
-
-      // Advance tiny dt? Keep progress=0 so all 12 tie on progress=0, x, y, splitCount!
-      for (let i = 1; i < MAX_SPLIT_POD_BURSTS; i += 1) {
+        // Fill all 12 split slots at progress=0 at identical (270, 340, splitCount=2), all non-brood.
+        // Slot 0 is bright=true (seq=1); slots 1..11 are throttled bright=false (seq=2..12).
         s.triggerTaggedSplitterRupture(270, 340, 16, 2, false);
-      }
-      expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(MAX_SPLIT_POD_BURSTS);
+        const brightSlot0 = s.hordeSpecialFx.getLastTriggeredSplitBurst();
+        expect(brightSlot0).not.toBeNull();
+        expect(brightSlot0!.bright).toBe(true);
 
-      // Wait: consumeBrightBurst shares same clockMs unless clockMs advances; advance 0? No, check bright count!
-      const splitsBefore = s.hordeSpecialFx.getActiveSplitsView();
-      const nonBrightBefore = splitsBefore.filter((b) => !b.bright);
-      if (nonBrightBefore.length === 0) {
-        // Same-clockMs co-burst marks first batch bright only if poolCooldownMs===0;
-        // triggerSplitterRupture sets splitBrightCdMs=340 on slot 0 so slots 1..11 are ALREADY bright=false!
-        throw new Error('Expected slots 1..11 to be throttled (!bright)');
-      }
+        // Advance tiny dt? Keep progress=0 so all 12 tie on progress=0, x, y, splitCount!
+        for (let i = 1; i < MAX_SPLIT_POD_BURSTS; i += 1) {
+          s.triggerTaggedSplitterRupture(270, 340, 16, 2, false);
+        }
+        expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(MAX_SPLIT_POD_BURSTS);
 
-      // 13th trigger: throttled (!bright) cinder-brood at IDENTICAL (270, 340, splitCount=2).
-      // Bright-preserving pool keeps brightSlot0 and evicts oldest !bright slot (Slot 1).
-      s.triggerTaggedSplitterRupture(270, 340, 16, 2, true);
-      const writtenBurst = s.hordeSpecialFx.getLastTriggeredSplitBurst();
-      expect(writtenBurst).not.toBeNull();
-      expect(writtenBurst).not.toBe(brightSlot0);
-      expect(
-        s.isCinderBroodSplitBurst(brightSlot0!),
-        'preserved bright fissure-husk Slot 0 must NOT be mistagged as cinder-brood',
-      ).toBe(false);
-      expect(
-        s.isCinderBroodSplitBurst(writtenBurst!),
-        'evicted/overwritten Slot 1 returned by getLastTriggeredSplitBurst() MUST be tagged as cinder-brood',
-      ).toBe(true);
+        // Wait: consumeBrightBurst shares same clockMs unless clockMs advances; advance 0? No, check bright count!
+        const splitsBefore = s.hordeSpecialFx.getActiveSplitsView();
+        const nonBrightBefore = splitsBefore.filter((b) => !b.bright);
+        if (nonBrightBefore.length === 0) {
+          // Same-clockMs co-burst marks first batch bright only if poolCooldownMs===0;
+          // triggerSplitterRupture sets splitBrightCdMs=340 on slot 0 so slots 1..11 are ALREADY bright=false!
+          throw new Error('Expected slots 1..11 to be throttled (!bright)');
+        }
+
+        // 13th trigger: throttled (!bright) cinder-brood at IDENTICAL (270, 340, splitCount=2).
+        // Bright-preserving pool keeps brightSlot0 and evicts oldest !bright slot (Slot 1).
+        s.triggerTaggedSplitterRupture(270, 340, 16, 2, true);
+        const writtenBurst = s.hordeSpecialFx.getLastTriggeredSplitBurst();
+        expect(writtenBurst).not.toBeNull();
+        expect(writtenBurst).not.toBe(brightSlot0);
+        expect(
+          s.isCinderBroodSplitBurst(brightSlot0!),
+          'preserved bright fissure-husk Slot 0 must NOT be mistagged as cinder-brood',
+        ).toBe(false);
+        expect(
+          s.isCinderBroodSplitBurst(writtenBurst!),
+          'evicted/overwritten Slot 1 returned by getLastTriggeredSplitBurst() MUST be tagged as cinder-brood',
+        ).toBe(true);
+      } finally {
+        shutdownTestScene(s);
+      }
     });
   });
 });

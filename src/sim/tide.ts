@@ -1940,6 +1940,7 @@ export function fastForwardSimToTide(
     state.turret.overheatCycleLockCutUsedSec = 0;
     state.turret.fireCooldown = 0;
     state.turret.fireCooldownTier = state.turret.throttleTier;
+    state.turret.ceaseFireTicks = undefined;
     state.turret.recoil = 0;
     state.turret.inRedlineZone = false;
   }
