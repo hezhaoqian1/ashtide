@@ -5243,6 +5243,71 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     validateConflictsList(`expansionCard[${id}]`, id, expCard.draftPolicy.conflictsWithCardIds);
   }
 
+  const canCoDraft = (
+    a: { readonly id: string; readonly draftPolicy: UpgradeCardDef['draftPolicy'] },
+    b: { readonly id: string; readonly draftPolicy: UpgradeCardDef['draftPolicy'] },
+  ): boolean => {
+    if (a.draftPolicy.exclusiveGroup !== undefined && a.draftPolicy.exclusiveGroup === b.draftPolicy.exclusiveGroup) {
+      return false;
+    }
+    return !(conflictPairsByCard.get(a.id)?.has(b.id) ?? false);
+  };
+
+  // [R24-D3] Batch 3A cross-card anti-exploit guards:
+  // - #26 cryo_inversion_redline must not co-draft with #22 redline_governor_valve (contradictory redline windows)
+  // - #59 weld_drone_bay (critChanceOverride === 0) must conflict with crit-dependent cards (#44, #39, #33, #19)
+  const allCardsWithEffects: readonly {
+    readonly id: string;
+    readonly draftPolicy: UpgradeCardDef['draftPolicy'];
+    readonly effects: readonly { readonly kind: string }[];
+  }[] = [
+    ...bundle.cards.map((c) => ({ id: c.id, draftPolicy: c.draftPolicy, effects: c.ruleHook.effects })),
+    ...[...expansionCardMap.values()].map((c) => ({
+      id: c.id,
+      draftPolicy: c.draftPolicy,
+      effects: c.ruleHook.effects as readonly { readonly kind: string }[],
+    })),
+  ];
+  for (const expCard of expansionCardMap.values()) {
+    const expEffects = expCard.ruleHook.effects as readonly ({ readonly kind?: unknown } | null | undefined)[];
+    if (expEffects.some((e) => e !== null && e !== undefined && typeof e === 'object' && e.kind === 'cryo_inversion_redline')) {
+      for (const other of allCardsWithEffects) {
+        if (other.id === expCard.id) continue;
+        if (
+          other.effects.some(
+            (e) => e !== null && e !== undefined && typeof e === 'object' && e.kind === 'redline_governor_valve',
+          ) &&
+          canCoDraft(expCard, other)
+        ) {
+          errors.push(
+            `expansionCard[${expCard.id}]: cryo_inversion_redline must not be co-draftable with ${other.id} (share exclusiveGroup or declare conflictsWithCardIds)`,
+          );
+        }
+      }
+    }
+    if (expEffects.some((e) => e !== null && e !== undefined && typeof e === 'object' && e.kind === 'weld_drone_bay')) {
+      for (const other of allCardsWithEffects) {
+        if (other.id === expCard.id) continue;
+        const isCritDependent = other.effects.some(
+          (e) =>
+            e !== null &&
+            e !== undefined &&
+            typeof e === 'object' &&
+            (e.kind === 'capacitor_five_hit_strike' ||
+              e.kind === 'cluster_cinderlets_on_crit' ||
+              e.kind === 'splitter_frenzy_harvest' ||
+              (e.kind === 'terminal_pierce_execution' &&
+                (e as Record<string, unknown>).terminalGuaranteedCrit === true)),
+        );
+        if (isCritDependent && canCoDraft(expCard, other)) {
+          errors.push(
+            `expansionCard[${expCard.id}]: weld_drone_bay (critChanceOverride=0) must conflict with crit-dependent card ${other.id}`,
+          );
+        }
+      }
+    }
+  }
+
   // Non-blocking cross-system monitor: Tier-1 cooling-fins 5-stack overheat time (>38s) & ungrouped barrier stacking (>36)
   const coolingTuning = (bundle.tunings ?? []).find((t) => t.effect.kind === 'cooling_capacity');
   if (coolingTuning !== undefined && coolingTuning.effect.kind === 'cooling_capacity') {
@@ -5265,15 +5330,6 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
   const aegisExpCard = expansionCardMap.get('survival-aegis-discharge');
   const bulwarkExpCard = expansionCardMap.get('survival-kinetic-bulwark-slam');
   if (purgeBaseCard !== undefined && aegisExpCard !== undefined) {
-    const canCoDraft = (
-      a: { readonly id: string; readonly draftPolicy: UpgradeCardDef['draftPolicy'] },
-      b: { readonly id: string; readonly draftPolicy: UpgradeCardDef['draftPolicy'] },
-    ): boolean => {
-      if (a.draftPolicy.exclusiveGroup !== undefined && a.draftPolicy.exclusiveGroup === b.draftPolicy.exclusiveGroup) {
-        return false;
-      }
-      return !(conflictPairsByCard.get(a.id)?.has(b.id) ?? false);
-    };
     if (canCoDraft(purgeBaseCard, aegisExpCard)) {
       const purgeEff = purgeBaseCard.ruleHook.effects.find((e) => e.kind === 'manual_vent_barrier');
       const aegisEff = aegisExpCard.ruleHook.effects.find((e) => e.kind === 'aegis_shield_discharge');
@@ -5303,6 +5359,83 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           );
         }
       }
+    }
+  }
+  for (const weldCard of expansionCardMap.values()) {
+    const weldEff = (weldCard.ruleHook.effects as readonly (Record<string, unknown> | null | undefined)[]).find(
+      (e) => e !== null && e !== undefined && typeof e === 'object' && e.kind === 'weld_drone_bay',
+    );
+    if (weldEff === undefined || weldEff === null) continue;
+    const weldCap = Number(weldEff.barrierCap);
+    const weldPerTide = Number(weldEff.maxBarrierPerTide);
+    if (!isFiniteNum(weldCap) || !isFiniteNum(weldPerTide)) continue;
+    interface BarrierPartner {
+      readonly card: { readonly id: string; readonly draftPolicy: UpgradeCardDef['draftPolicy'] };
+      readonly cap: number;
+      readonly perTide: number;
+    }
+    const candidates: BarrierPartner[] = [];
+    if (purgeBaseCard !== undefined && canCoDraft(weldCard, purgeBaseCard)) {
+      const purgeEff = purgeBaseCard.ruleHook.effects.find((e) => e.kind === 'manual_vent_barrier');
+      if (purgeEff !== undefined && purgeEff.kind === 'manual_vent_barrier') {
+        candidates.push({ card: purgeBaseCard, cap: purgeEff.maxBarrier, perTide: purgeEff.barrierGrant });
+      }
+    }
+    if (aegisExpCard !== undefined && canCoDraft(weldCard, aegisExpCard)) {
+      const aegisEff = aegisExpCard.ruleHook.effects.find((e) => e.kind === 'aegis_shield_discharge');
+      if (aegisEff !== undefined && aegisEff.kind === 'aegis_shield_discharge') {
+        candidates.push({ card: aegisExpCard, cap: aegisEff.minMaxBarrier, perTide: aegisEff.tideStartShield });
+      }
+    }
+    if (bulwarkExpCard !== undefined && canCoDraft(weldCard, bulwarkExpCard)) {
+      const bulwarkEff = bulwarkExpCard.ruleHook.effects.find((e) => e.kind === 'kinetic_bulwark_slam');
+      if (bulwarkEff !== undefined && bulwarkEff.kind === 'kinetic_bulwark_slam') {
+        candidates.push({ card: bulwarkExpCard, cap: bulwarkEff.minMaxBarrier, perTide: bulwarkEff.tideStartShield });
+      }
+    }
+    // Evaluate only mutually co-draftable partner subsets (e.g. never sum mutually exclusive #49 + #55)
+    let bestSubset: { partners: string[]; cap: number; perTide: number; score: number } | undefined;
+    const subsetCount = 1 << candidates.length;
+    for (let mask = 1; mask < subsetCount; mask++) {
+      const chosen: BarrierPartner[] = [];
+      for (let bi = 0; bi < candidates.length; bi++) {
+        if ((mask & (1 << bi)) !== 0) chosen.push(candidates[bi]!);
+      }
+      let mutuallyCompatible = true;
+      for (let ai = 0; ai < chosen.length && mutuallyCompatible; ai++) {
+        for (let bi = ai + 1; bi < chosen.length; bi++) {
+          if (!canCoDraft(chosen[ai]!.card, chosen[bi]!.card)) {
+            mutuallyCompatible = false;
+            break;
+          }
+        }
+      }
+      if (!mutuallyCompatible) continue;
+      let cap = weldCap;
+      let perTide = weldPerTide;
+      for (const p of chosen) {
+        cap = Math.max(cap, p.cap);
+        perTide += p.perTide;
+      }
+      if (cap > 36 + 1e-9 || perTide > 36 + 1e-9) {
+        const score = Math.max(cap, perTide) * 1000 + perTide + cap;
+        if (bestSubset === undefined || score > bestSubset.score) {
+          bestSubset = {
+            partners: chosen.map((p) => p.card.id),
+            cap,
+            perTide,
+            score,
+          };
+        }
+      }
+    }
+    if (bestSubset !== undefined) {
+      const reasons: string[] = [];
+      if (bestSubset.cap > 36 + 1e-9) reasons.push(`combined cap=${bestSubset.cap} > 36`);
+      if (bestSubset.perTide > 36 + 1e-9) reasons.push(`per-tide barrier=${bestSubset.perTide} > 36`);
+      warnings.push(
+        `cross-card barrier stacking: ${weldCard.id} + ${bestSubset.partners.join(' + ')} share no exclusiveGroup/conflict (${reasons.join(', ')})`,
+      );
     }
   }
 
@@ -5794,14 +5927,24 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     }
   }
 
-  // --- 9. Commit E0 Shared T10+ Elite Affixes, Variants & Schedule ([R22-A3]) ---
+  // --- 9. Commit E0 Shared T10+ Elite Affixes, Variants & Schedule ([R22-A3 / R66-D6 / R24-D2]) ---
   const allAshlingsById = new Map<string, AshlingDef>();
   for (const [id, ash] of ashlingMap.entries()) {
     allAshlingsById.set(id, ash);
   }
+  const expAshDebutById = new Map<string, number>();
   for (const [id, ash] of expansionAshlingMap.entries()) {
     allAshlingsById.set(id, ash);
+    if (isFiniteNum(ash.debutTide) && Number.isInteger(ash.debutTide)) {
+      expAshDebutById.set(id, ash.debutTide);
+    }
   }
+
+  const isShieldGrantingAffix = (affix: AshlingEliteAffixDef | undefined): boolean =>
+    affix !== undefined &&
+    ((isFiniteNum(affix.grantShieldHpRatio) && affix.grantShieldHpRatio > 0) ||
+      (isFiniteNum(affix.grantShieldMin) && affix.grantShieldMin > 0) ||
+      (isFiniteNum(affix.shieldMultiplier) && affix.shieldMultiplier > 1 + 1e-9));
 
   const eliteAffixById = new Map<string, AshlingEliteAffixDef>();
   if (bundle.eliteAffixes !== undefined) {
@@ -5829,7 +5972,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       } else {
         checkOriginality(affix.cue, `${ctx}.cue`, errors);
       }
-      const requiredMinTide = affix.id === 'bastion' ? 11 : ASHLING_ELITE_DEBUT_TIDE;
+      const isShieldAffix = affix.id === 'bastion' || isShieldGrantingAffix(affix);
+      const requiredMinTide = isShieldAffix ? 11 : ASHLING_ELITE_DEBUT_TIDE;
       if (
         !isFiniteNum(affix.minTide) ||
         !Number.isInteger(affix.minTide) ||
@@ -5837,7 +5981,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         affix.minTide > EXPECTED_TIDE_COUNT
       ) {
         errors.push(
-          `${ctx}: minTide (${String(affix.minTide)}) must be an integer in [${requiredMinTide}, ${EXPECTED_TIDE_COUNT}]${affix.id === 'bastion' ? ' (T10 zero-armored redline)' : ''}`,
+          `${ctx}: minTide (${String(affix.minTide)}) must be an integer in [${requiredMinTide}, ${EXPECTED_TIDE_COUNT}]${isShieldAffix ? ' (T10 zero-armored redline)' : ''}`,
         );
       }
       if (!isFiniteNum(affix.hpMultiplier) || affix.hpMultiplier < 1.0 || affix.hpMultiplier > 2.5) {
@@ -5931,6 +6075,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     }
   }
 
+  const eliteVariantByPair = new Map<string, AshlingEliteVariantDef>();
   if (bundle.eliteVariants !== undefined) {
     const seenVariantIds = new Set<string>();
     for (let i = 0; i < bundle.eliteVariants.length; i++) {
@@ -5958,6 +6103,15 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       } else if (eliteAffixById.size > 0 && !eliteAffixById.has(variant.affixId)) {
         errors.push(`${ctx}: affixId "${variant.affixId}" missing from bundle.eliteAffixes`);
       }
+      const pairKey = `${variant.baseAshlingId}/${variant.affixId}`;
+      const existingPair = eliteVariantByPair.get(pairKey);
+      if (existingPair !== undefined) {
+        errors.push(
+          `${ctx}: duplicate elite variant pair "${pairKey}" (already registered by "${existingPair.id}")`,
+        );
+      } else {
+        eliteVariantByPair.set(pairKey, variant);
+      }
       if (!isNonEmptyString(variant.name)) {
         errors.push(`${ctx}: name must be non-empty`);
       } else {
@@ -5971,9 +6125,19 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
       }
       const affixDef = eliteAffixById.get(variant.affixId);
+      const isShieldVariantAffix = variant.affixId === 'bastion' || isShieldGrantingAffix(affixDef);
+      const isArmoredBaseAsh =
+        baseAsh !== undefined &&
+        (baseAsh.archetype === 'armored' || (isFiniteNum(baseAsh.shield) && baseAsh.shield > 0));
+      const baseExpDebut = expAshDebutById.get(variant.baseAshlingId) ?? ASHLING_ELITE_DEBUT_TIDE;
+      const affixMinTide =
+        affixDef !== undefined && isFiniteNum(affixDef.minTide)
+          ? affixDef.minTide
+          : ASHLING_ELITE_DEBUT_TIDE;
       const minAllowedTide = Math.max(
-        affixDef?.minTide ?? ASHLING_ELITE_DEBUT_TIDE,
-        variant.affixId === 'bastion' ? 11 : ASHLING_ELITE_DEBUT_TIDE,
+        affixMinTide,
+        isShieldVariantAffix || isArmoredBaseAsh ? 11 : ASHLING_ELITE_DEBUT_TIDE,
+        baseExpDebut,
       );
       if (
         !isFiniteNum(variant.debutTide) ||
@@ -5982,7 +6146,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         variant.debutTide > EXPECTED_TIDE_COUNT
       ) {
         errors.push(
-          `${ctx}: debutTide (${String(variant.debutTide)}) must be an integer in [${minAllowedTide}, ${EXPECTED_TIDE_COUNT}]`,
+          `${ctx}: debutTide (${String(variant.debutTide)}) must be an integer in [${minAllowedTide}, ${EXPECTED_TIDE_COUNT}]${(isShieldVariantAffix || isArmoredBaseAsh) && variant.debutTide === 10 ? ' (T10 zero-armored redline)' : ''}`,
         );
       }
       if (variant.affixId === 'scorch-wake' && baseAsh !== undefined && baseAsh.attackRange > 0) {
@@ -5994,6 +6158,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
   }
 
   if (bundle.eliteSchedule !== undefined) {
+    const scheduledTidesByPair = new Map<string, Set<number>>();
     for (const [tideKey, entries] of Object.entries(bundle.eliteSchedule)) {
       const ctx = `eliteSchedule[${tideKey}]`;
       const tideNum = Number(tideKey);
@@ -6037,16 +6202,29 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         const entry = entries[ei];
         if (entry === undefined) continue;
         const ectx = `${ctx}[${ei}:${String(entry.ashlingId)}/${String(entry.affixId)}]`;
+        const pairKey = `${entry.ashlingId}/${entry.affixId}`;
+        if (!scheduledTidesByPair.has(pairKey)) {
+          scheduledTidesByPair.set(pairKey, new Set());
+        }
+        scheduledTidesByPair.get(pairKey)!.add(tideNum);
         const ashDef = allAshlingsById.get(entry.ashlingId);
         if (ashDef === undefined) {
           errors.push(`${ectx}: unknown ashlingId "${String(entry.ashlingId)}"`);
-        } else if (
-          tideNum === 10 &&
-          (ashDef.archetype === 'armored' || (isFiniteNum(ashDef.shield) && ashDef.shield > 0))
-        ) {
-          errors.push(
-            `${ectx}: Tide 10 zero-armored redline violated by elite ashling "${ashDef.id}" (archetype=${ashDef.archetype}, shield=${ashDef.shield})`,
-          );
+        } else {
+          if (
+            tideNum === 10 &&
+            (ashDef.archetype === 'armored' || (isFiniteNum(ashDef.shield) && ashDef.shield > 0))
+          ) {
+            errors.push(
+              `${ectx}: Tide 10 zero-armored redline violated by elite ashling "${ashDef.id}" (archetype=${ashDef.archetype}, shield=${ashDef.shield})`,
+            );
+          }
+          const baseExpDebut = expAshDebutById.get(entry.ashlingId);
+          if (baseExpDebut !== undefined && tideNum < baseExpDebut) {
+            errors.push(
+              `${ectx}: scheduled on Tide ${tideNum} < base expansion ashling debutTide ${baseExpDebut}`,
+            );
+          }
         }
         if (!inList(ASHLING_ELITE_AFFIX_IDS, entry.affixId)) {
           errors.push(`${ectx}: invalid affixId "${String(entry.affixId)}"`);
@@ -6054,10 +6232,13 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           if (eliteAffixById.size > 0 && !eliteAffixById.has(entry.affixId)) {
             errors.push(`${ectx}: affixId "${entry.affixId}" missing from bundle.eliteAffixes`);
           }
-          if (tideNum === 10 && entry.affixId === 'bastion') {
-            errors.push(`${ectx}: bastion elite affix is forbidden on Tide 10 (zero-armored T10 redline)`);
-          }
           const affixDef = eliteAffixById.get(entry.affixId);
+          const isShieldEntryAffix = entry.affixId === 'bastion' || isShieldGrantingAffix(affixDef);
+          if (tideNum === 10 && isShieldEntryAffix) {
+            errors.push(
+              `${ectx}: shield-granting elite affix "${entry.affixId}" is forbidden on Tide 10 (T10 zero-armored redline)`,
+            );
+          }
           if (affixDef !== undefined && tideNum < affixDef.minTide) {
             errors.push(`${ectx}: scheduled on Tide ${tideNum} < affix minTide ${affixDef.minTide}`);
           }
@@ -6065,6 +6246,18 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             errors.push(
               `${ectx}: scorch-wake elite cannot schedule ranged ashling "${ashDef.id}" (attackRange=${ashDef.attackRange} > 0)`,
             );
+          }
+          if (bundle.eliteVariants !== undefined) {
+            const regVariant = eliteVariantByPair.get(pairKey);
+            if (regVariant === undefined) {
+              errors.push(
+                `${ectx}: unregistered elite pair "${pairKey}" missing from bundle.eliteVariants`,
+              );
+            } else if (tideNum < regVariant.debutTide) {
+              errors.push(
+                `${ectx}: scheduled on Tide ${tideNum} < registered variant "${regVariant.id}" debutTide ${regVariant.debutTide}`,
+              );
+            }
           }
         }
         if (!isFiniteNum(entry.count) || !Number.isInteger(entry.count) || entry.count < 1 || entry.count > 40) {
@@ -6093,6 +6286,18 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               );
             }
           }
+        }
+      }
+    }
+    if (bundle.eliteVariants !== undefined) {
+      for (const variant of bundle.eliteVariants) {
+        if (variant === undefined) continue;
+        if (!isFiniteNum(variant.debutTide) || !Number.isInteger(variant.debutTide)) continue;
+        const pairKey = `${variant.baseAshlingId}/${variant.affixId}`;
+        if (!(scheduledTidesByPair.get(pairKey)?.has(variant.debutTide) ?? false)) {
+          errors.push(
+            `eliteVariant[${variant.id}]: registered debutTide ${variant.debutTide} has no matching "${pairKey}" entry in bundle.eliteSchedule[${variant.debutTide}]`,
+          );
         }
       }
     }

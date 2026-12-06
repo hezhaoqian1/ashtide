@@ -4775,7 +4775,7 @@ describe('Headless balance simulator', () => {
       expect(mawWalkRes.telemetry.hullDamageTaken).toBeLessThanOrEqual(90);
     });
 
-    it('[R7-M1] clamps Tidebringer summons inside tide-narrow-choke effectiveSpawnYLimit', () => {
+    it('[R7-M1 / R24-D4] clamps regular spawns inside tide-narrow-choke effectiveSpawnYLimit while leaving Tidebringer summons unclamped', () => {
       const ironspine = TIDEBRINGERS[0]!;
       const chokeCard = UPGRADE_CARDS.find((c) => c.id === 'tide-narrow-choke')!;
       const chokeMult =
@@ -4783,9 +4783,32 @@ describe('Headless balance simulator', () => {
           ? chokeCard.ruleHook.effects[0].spawnWidthMultiplier
           : 1;
       const chokeLimit = 95 * chokeMult; // 61.75 < Ironspine flankOffset 65!
+      const regularOnlyTide: TideDef = {
+        tideNumber: 1,
+        label: '第1潮·窄道常规刷怪夹紧验真',
+        phase: 'onboarding',
+        isEliteTide: false,
+        hpScale: 1,
+        groups: [{ ashlingId: 'ash-dragger', count: 25, startDelaySec: 0, intervalSec: 0.2 }],
+      };
+      const regularChokeRes = simulateRun({
+        data: {
+          ...DATA,
+          tides: [regularOnlyTide],
+          tidebringers: [],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['tide-narrow-choke'],
+        enableDraft: false,
+      });
+      expect(regularChokeRes.won).toBe(true);
+      expect(regularChokeRes.telemetry.maxEnemyAbsY).toBeLessThanOrEqual(chokeLimit + 1e-6);
+
       const t5Only: TideDef = {
         tideNumber: 5,
-        label: '第5潮·窄道执潮者召潮夹紧验真',
+        label: '第5潮·窄道执潮者召潮不夹紧验真',
         phase: 'onboarding',
         isEliteTide: true,
         hpScale: 1,
@@ -4804,7 +4827,8 @@ describe('Headless balance simulator', () => {
         enableDraft: false,
       });
       expect(chokeRes.won).toBe(true);
-      expect(chokeRes.telemetry.maxEnemyAbsY).toBeLessThanOrEqual(chokeLimit + 1e-6);
+      expect(chokeRes.telemetry.maxEnemyAbsY).toBeGreaterThan(chokeLimit + 1);
+      expect(chokeRes.telemetry.maxEnemyAbsY).toBeLessThanOrEqual(95 + 1e-6);
     });
 
     it('[R7-C2/H1/H3] enforces 6-turret roster parity, trifurcate non-trap solo, ricochet+shrapnel <85% cap, and cold-bore non-dead solo', () => {
@@ -7417,6 +7441,205 @@ describe('Headless balance simulator', () => {
         hot55Res.telemetry.shotsFired,
         '[R22-A6] exact 55% IEEE-754 boundary ((55/100)*100=55.00000000000001) must deal neutral 100 dmg (2 shots = 246 >= 245), not 74 dmg (3 shots)',
       ).toBe(2);
+    });
+
+    it('[Commit 5F / R24-D4/D5/D6] aligns #18 summon/offspring spread, Tide 10 Veilcaster shield tether backfire/stagger, and tidereel emergency cooling', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const huskBase = ASHLINGS.find((a) => a.id === 'fissure-husk')!;
+      const veilcaster = TIDEBRINGERS.find((b) => b.id === 'tidebringer-veilcaster')!;
+      const ironspine = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ironspine')!;
+
+      // 1. [R24-D4] #18 tide-narrow-choke must NOT clamp Tidebringer summons (flankOffset 65 > 61.75) inside 65% regular spawn corridor
+      const chokeCard = UPGRADE_CARDS.find((c) => c.id === 'tide-narrow-choke')!;
+      const chokeMult =
+        chokeCard.ruleHook.effects[0]?.kind === 'corridor_chokepoint_compression'
+          ? chokeCard.ruleHook.effects[0].spawnWidthMultiplier
+          : 1;
+      const chokeLimit = 95 * chokeMult; // 61.75 < Ironspine P2 flankOffset 65
+      const chokeBossRes = simulateRun({
+        data: {
+          ...DATA,
+          tides: [
+            {
+              tideNumber: 5,
+              label: '第5潮·R24-D4执潮者召潮不缩窄验真',
+              phase: 'onboarding',
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [ironspine],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['tide-narrow-choke'],
+        enableDraft: false,
+      });
+      expect(chokeBossRes.won).toBe(true);
+      expect(
+        chokeBossRes.telemetry.maxEnemyAbsY,
+        '[R24-D4] Ironspine P2 summons (flankOffset=65) must NOT be clamped inside #18 61.75 regular spawn limit',
+      ).toBeGreaterThan(chokeLimit + 1);
+      expect(chokeBossRes.telemetry.maxEnemyAbsY).toBeLessThanOrEqual(95 + 1e-6);
+
+      // 2. [R24-D5] Killing Veilcaster P1 tethered escorts strips 10% (1st) + 25% (final) maxShield, triggers #17 salvage on shatter, and applies 0.30s stagger
+      const weakEscort: AshlingDef = {
+        ...huskBase,
+        hp: 10,
+        shield: 0,
+        speed: 0,
+        splitIntoId: undefined,
+        splitCount: undefined,
+      };
+      const tetherProbeBoss: TidebringerDef = {
+        ...veilcaster,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 1000,
+        phases: [
+          {
+            ...veilcaster.phases[0]!,
+            speed: 0,
+            stopRange: 440,
+            transitionStaggerSec: 0,
+            shieldGrantRatio: 0.35, // 350 maxShield -> 10% (35) + 25% (88) = 123 backfire -> leaves 227 shield!
+            shieldDamageReduction: 0,
+            armorHardness: 0,
+            summon: {
+              ...veilcaster.phases[0]!.summon!,
+              ashlingId: 'fissure-husk',
+              onEnterCount: 2,
+              periodicCount: 0,
+              maxTotalSummons: 2,
+              flankOffset: 80,
+            },
+          },
+          { ...veilcaster.phases[1]!, hpThresholdRatio: 0.773, shieldGrantRatio: 0, summon: undefined, transitionStaggerSec: 0 },
+          { ...veilcaster.phases[2]!, hpThresholdRatio: 0.546, shieldGrantRatio: 0, summon: undefined, transitionStaggerSec: 0 },
+        ],
+      };
+      const tetherTurret: TurretDef = {
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 227,
+          fireRate: 10,
+          pierce: 1,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          critChance: 0,
+          knockback: 0,
+          armorShred: 1,
+          heatPerShot: 0,
+          coolPerSec: 50,
+          range: 1050,
+        },
+        hull: { maxHp: 500, tideClearRepair: 0 },
+      };
+      const tetherRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? tetherTurret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'fissure-husk' ? weakEscort : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R24-D5灰幕破链反噬验真',
+              phase: 'onboarding',
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [tetherProbeBoss],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['tide-armor-salvage-bounty'],
+        enableDraft: false,
+      });
+      expect(tetherRes.won).toBe(true);
+      // 2 shots kill 2 escorts (123 backfire -> boss shield 227) + 1 shot breaks 227 shield + 5 shots kill 1000 HP = 8 shots total (vs 9 shots without backfire!)
+      expect(
+        tetherRes.telemetry.shotsFired,
+        '[R24-D5] Veilcaster P1 tether backfire (35 + 88 = 123 shield stripped) must reduce shots to kill from 9 to 8',
+      ).toBe(8);
+      expect(
+        tetherRes.telemetry.armorSalvagePulses,
+        '[R24-D5] boss shield break must trigger #17 armor_break_salvage_surge',
+      ).toBeGreaterThanOrEqual(1);
+
+      // 2b. [R24-D5 / af78093] Pure tether backfire shattering boss shield (8*10% + 25% = 105% maxShield, 0 boss hits needed to shatter) triggers #17 salvage pulse
+      const pureBackfireBoss: TidebringerDef = {
+        ...tetherProbeBoss,
+        phases: [
+          {
+            ...tetherProbeBoss.phases[0]!,
+            shieldGrantRatio: 0.5, // 500 shield: 8*50 + 125 = 525 >= 500 -> shattered purely by tether backfire!
+            shieldTether: {
+              ...tetherProbeBoss.phases[0]!.shieldTether!,
+              maxLinks: 9,
+            },
+            summon: {
+              ...tetherProbeBoss.phases[0]!.summon!,
+              onEnterCount: 9,
+              maxTotalSummons: 9,
+            },
+          },
+          tetherProbeBoss.phases[1]!,
+          tetherProbeBoss.phases[2]!,
+        ],
+      };
+      const pureBackfireRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? tetherTurret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'fissure-husk' ? weakEscort : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R24-D5纯破链碎盾触发17号验真',
+              phase: 'onboarding',
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [pureBackfireBoss],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['tide-armor-salvage-bounty'],
+        enableDraft: false,
+      });
+      expect(pureBackfireRes.won).toBe(true);
+      // 9 escort shots shatter the 500 shield purely via tether backfire + 5 boss shots kill 1000 HP = 14 shots (vs 17 without backfire!)
+      expect(pureBackfireRes.telemetry.shotsFired).toBe(14);
+      expect(pureBackfireRes.telemetry.armorSalvagePulses).toBeGreaterThanOrEqual(1);
+
+      // 3. [R24-D6] tidereel without overheat_blast (especially holding #16 manual_vent_barrier) must NOT spam forced Tier-3 overheats
+      let reelOverheatTotal = 0;
+      const reelSeeds = 5;
+      for (let i = 0; i < reelSeeds; i++) {
+        const reelRes = simulateRun({
+          data: DATA,
+          turretId: 'tidereel',
+          seed: 20261129 + i,
+          profile: 'ace',
+          startingCardIds: ['survival-emergency-purge-shield'],
+          enableDraft: false,
+        });
+        reelOverheatTotal += reelRes.telemetry.overheats;
+      }
+      const avgReelOverheats = reelOverheatTotal / reelSeeds;
+      expect(
+        avgReelOverheats,
+        `[R24-D6] tidereel + #16 manual_vent_barrier ace avg overheats/run (${avgReelOverheats.toFixed(2)}) must be <= 2.0 (not 20-28/run forced Tier-3 spam)`,
+      ).toBeLessThanOrEqual(2);
     });
   });
 });

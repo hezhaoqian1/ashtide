@@ -6094,11 +6094,11 @@ describe('Ashtide game data validation', () => {
 
     const sniper = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')!.ruleHook.effects[0]!;
     if (sniper.kind === 'long_range_acceleration') {
-      expect(sniper.farThreshold).toBeLessThanOrEqual(650);
+      expect(sniper.farThreshold).toBe(650);
       expect(sniper.farDamageMultiplier).toBeGreaterThanOrEqual(1.23);
       expect(sniper.farCritChanceBonus).toBeGreaterThanOrEqual(0.14);
-      expect(sniper.nearThreshold).toBeLessThanOrEqual(380);
-      expect(sniper.nearDamageMultiplier).toBeGreaterThanOrEqual(0.55);
+      expect(sniper.nearThreshold).toBeLessThanOrEqual(350);
+      expect(sniper.nearDamageMultiplier).toBeGreaterThanOrEqual(0.7);
     }
 
     const blast = UPGRADE_CARDS.find((c) => c.id === 'chassis-overheat-blast')!.ruleHook.effects[0]!;
@@ -7461,5 +7461,358 @@ describe('Ashtide game data validation', () => {
       expect(glassEff.incomingDamageMultiplier).toBeCloseTo(1.25, 6);
       expect(glassEff.enemySpeedMultiplier).toBeCloseTo(1.1, 6);
     }
+  });
+
+  it('[Commit 5F / R24-D2 / R66-D6 / R24-D3] cross-checks eliteSchedule against eliteVariants/debutTide, enforces semantic T10 shield redline, and closes Batch 3A #26/#59 cross-card bypasses', () => {
+    // 1. [R66-D6 / R24-D2] Live full bundle (all 6/6 variants + schedule) must pass cleanly
+    const liveAllElite = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+      cardVisualMeta: CARD_VISUAL_META_BY_ID,
+      expansionAshlings: EXPANSION_ASHLINGS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      tidebringerExpansionSummonOverrides: TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES,
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteVariants: EXPANSION_ELITE_VARIANTS,
+      eliteSchedule: EXPANSION_ELITE_SCHEDULE,
+    });
+    expect(liveAllElite.ok, `[R66-D6] live 6/6 elite bundle must pass: ${liveAllElite.errors.join('; ')}`).toBe(true);
+
+    // 1a. Unregistered (ashlingId, affixId) in eliteSchedule + entry before variant.debutTide
+    const badScheduleRes = validateGameData({
+      ...cloneBundle(),
+      expansionAshlings: EXPANSION_ASHLINGS,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteVariants: EXPANSION_ELITE_VARIANTS,
+      eliteSchedule: {
+        ...EXPANSION_ELITE_SCHEDULE,
+        11: [
+          ...(EXPANSION_ELITE_SCHEDULE[11] ?? []),
+          { ashlingId: 'ash-warder', affixId: 'surge', count: 1, startDelaySec: 4, intervalSec: 3 },
+          { ashlingId: 'ash-dragger', affixId: 'fission', count: 1, startDelaySec: 5, intervalSec: 3 },
+        ],
+      },
+    });
+    expect(
+      badScheduleRes.errors.some((e) => e.includes('ash-dragger/fission') && e.includes('eliteVariants')),
+      '[R66-D6] must reject unregistered (ashlingId, affixId) pair in eliteSchedule',
+    ).toBe(true);
+    expect(
+      badScheduleRes.errors.some((e) => e.includes('ash-warder/surge') && e.includes('debutTide')),
+      '[R66-D6] must reject eliteSchedule entry scheduled before variant.debutTide',
+    ).toBe(true);
+
+    // 1b. Duplicate (baseAshlingId, affixId), variant.debutTide < baseExpAsh.debutTide, and missing debut spawn in schedule
+    const badVariantRes = validateGameData({
+      ...cloneBundle(),
+      expansionAshlings: EXPANSION_ASHLINGS,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteVariants: [
+        ...EXPANSION_ELITE_VARIANTS.map((v) =>
+          v.id === 'kiln-ram-scorch-wake' ? { ...v, debutTide: 11 } : v,
+        ),
+        {
+          ...EXPANSION_ELITE_VARIANTS[0]!,
+          id: 'cinder-brood-fission-dup',
+        },
+      ],
+      eliteSchedule: EXPANSION_ELITE_SCHEDULE,
+    });
+    expect(
+      badVariantRes.errors.some((e) => e.includes('kiln-ram-scorch-wake') && e.includes('debutTide')),
+      '[R24-D2] must reject variant.debutTide < base expansion ashling debutTide (11 < 13)',
+    ).toBe(true);
+    expect(
+      badVariantRes.errors.some((e) => e.includes('cinder-brood-fission-dup') && e.includes('duplicate')),
+      '[R24-D2] must reject duplicate (baseAshlingId, affixId) eliteVariants under distinct IDs',
+    ).toBe(true);
+    expect(
+      badVariantRes.errors.some((e) => e.includes('kiln-ram-scorch-wake') && e.includes('eliteSchedule')),
+      '[R24-D2] must reject registered eliteVariant missing from eliteSchedule at its debutTide',
+    ).toBe(true);
+
+    // 1c. Semantic T10 shield-granting affix redline (not hardcoded only to 'bastion')
+    const semanticShieldT10 = validateGameData({
+      ...cloneBundle(),
+      expansionAshlings: EXPANSION_ASHLINGS,
+      eliteAffixes: ASHLING_ELITE_AFFIXES.map((a) =>
+        a.id === 'surge' ? { ...a, grantShieldHpRatio: 0.35, minTide: 10 } : a,
+      ),
+      eliteVariants: [
+        {
+          id: 'ash-dragger-surge-test',
+          baseAshlingId: 'ash-dragger',
+          affixId: 'surge',
+          name: '疾袭盾测试',
+          debutTide: 10,
+        },
+      ],
+      eliteSchedule: {
+        10: [{ ashlingId: 'ash-dragger', affixId: 'surge', count: 1, startDelaySec: 2, intervalSec: 3 }],
+      },
+    });
+    expect(
+      semanticShieldT10.errors.some((e) => e.includes('surge') && e.includes('T10')),
+      '[R24-D2] must reject non-bastion shield-granting affix on Tide 10 (semantic zero-armored redline)',
+    ).toBe(true);
+
+    // 2. [R24-D3] Batch 3A cross-card guards: #26 <-> #22 exclusivity, #59 zero-crit conflicts, and #59 barrier stacking warning
+    const mkBadCross3A = (): readonly ExpansionUpgradeCardDef[] =>
+      [
+        {
+          id: 'chassis-cryo-inversion-core',
+          name: '低温倒置核',
+          category: 'chassis',
+          archetype: 'thermal',
+          rarity: 'rare',
+          oneLiner: '低热段移入红线，高热显著降速',
+          tags: ['cryo_inversion', 'low_redline', 'heat_tax'],
+          ruleHook: {
+            targetRule: 'heat_cycle',
+            trigger: 'passive_threshold',
+            ruleChangeSummary: '红线窗口倒置至 10%–30% 低热段；热量超过 35% 降射速，被动散热 90%。',
+            playstyleShift: '放弃高热压线，转入低热段精准控温维持倒置红线。',
+            tradeoffSummary: '被动散热降为 90% 且 35% 以上高热持续压降射速。',
+            effects: [
+              {
+                kind: 'cryo_inversion_redline',
+                lowRedlineMinRatio: 0.1,
+                lowRedlineMaxRatio: 0.3,
+                hotFireRatePenaltyStartRatio: 0.35,
+                hotFireRatePenaltyPer10Pct: 0.09,
+                overheatLockReductionRatio: 0.15,
+                passiveCoolMultiplier: 0.9,
+              },
+            ],
+          },
+          draftPolicy: {
+            minTide: 1,
+            maxStacks: 1,
+            powerBudget: 6,
+            exclusiveGroup: 'cryo_isolated_group', // does NOT match #22 'redline_window_override'!
+            conflictsWithCardIds: ['chassis-cold-bore-chamber'],
+          },
+        },
+        {
+          id: 'ballistics-cluster-cinderlets',
+          name: '暴裂烬子群',
+          category: 'ballistics',
+          archetype: 'blast',
+          rarity: 'rare',
+          oneLiner: '暴击撒三烬子延时爆，封顶暴伤',
+          tags: ['crit_cluster', 'cinderlets', 'crit_cap'],
+          ruleHook: {
+            targetRule: 'impact_trigger',
+            trigger: 'on_hit',
+            ruleChangeSummary: '暴击时撒出 3 枚延时烬子，但全局暴伤上限封顶 1.28x。',
+            playstyleShift: '放弃高暴伤单点，转向高频暴击引爆集群延时烬子清群。',
+            tradeoffSummary: '暴击伤害倍率硬封顶 1.28x 且烬子存在 0.55 秒延迟。',
+            effects: [
+              {
+                kind: 'cluster_cinderlets_on_crit',
+                cinderletCount: 3,
+                triggerCooldownSec: 0.4,
+                scatterRadiusRoadUnits: 52,
+                blastRadiusRoadUnits: 40,
+                fuseSec: 0.55,
+                flatDamage: 6,
+                baseDamageScale: 0.22,
+                damageCap: 28,
+                armorShred: 0.25,
+                maxCritMultiplierCap: 1.28,
+                maxGlobalCinderlets: 18,
+              },
+            ],
+          },
+          draftPolicy: {
+            minTide: 3,
+            maxStacks: 1,
+            powerBudget: 6,
+            conflictsWithCardIds: ['ballistics-capacitor-strike'],
+          },
+        },
+        {
+          id: 'ballistics-terminal-execution',
+          name: '末穿处决',
+          category: 'ballistics',
+          archetype: 'pierce',
+          rarity: 'rare',
+          oneLiner: '末层贯穿必暴处决，但穿透减一',
+          tags: ['terminal_pierce', 'guaranteed_crit', 'pierce_tax'],
+          ruleHook: {
+            targetRule: 'projectile_behavior',
+            trigger: 'on_hit',
+            ruleChangeSummary: '贯穿层数减 1，但末层命中最远目标必触发暴击与额外处决增伤。',
+            playstyleShift: '改用斜角精准对齐末层落点收割后排精英而非无脑串扫。',
+            tradeoffSummary: '初始穿透永久减 1 且首层命中无增伤。',
+            effects: [
+              {
+                kind: 'terminal_pierce_execution',
+                initialPierceDelta: -1,
+                terminalDamageMultiplier: 1.55,
+                terminalArmorShredBonus: 0.25,
+                terminalGuaranteedCrit: true,
+                minTargetsRequired: 2,
+              },
+            ],
+          },
+          draftPolicy: {
+            minTide: 3,
+            maxStacks: 1,
+            powerBudget: 6,
+            excludedTurrets: ['ashrain', 'cinderlob', 'mawbore', 'tidereel'],
+          },
+        },
+        {
+          id: 'survival-weld-drone-bay',
+          name: '焊修蜂群舱',
+          category: 'survival',
+          archetype: 'summon',
+          rarity: 'rare',
+          oneLiner: '双焊蜂补盾修壳，永久失去暴击',
+          tags: ['weld_drones', 'zero_crit', 'shield_repair'],
+          ruleHook: {
+            targetRule: 'defense_response',
+            trigger: 'passive_threshold',
+            ruleChangeSummary: '部署双焊修蜂充能护罩并焊修耐久，但暴击率永久归零且潮间修减至 60%。',
+            playstyleShift: '彻底舍弃暴击体系，靠持续交火与 0 档巡航驱动双蜂构建铁壁防线。',
+            tradeoffSummary: '全局暴击率锁死 0% 且潮间免费修复折损 40%。',
+            effects: [
+              {
+                kind: 'weld_drone_bay',
+                droneCount: 2,
+                intervalSec: 4,
+                tier0SpeedMultiplier: 1.5,
+                activeFireSpanSec: 2.8,
+                barrierGrant: 4,
+                barrierCap: 32,
+                maxBarrierPerTide: 24,
+                hullRepairAmount: 2,
+                maxHullRepairPerTide: 10,
+                tideRepairMultiplier: 0.6,
+                critChanceOverride: 0,
+              },
+            ],
+          },
+          draftPolicy: {
+            minTide: 1,
+            maxStacks: 1,
+            powerBudget: 6,
+            // Deliberately omits conflicts with #44, #39, #33, #19!
+          },
+        },
+      ] as unknown as readonly ExpansionUpgradeCardDef[];
+
+    const badCross3ARes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [...EXPANSION_UPGRADE_CARDS, ...mkBadCross3A()],
+    });
+    expect(
+      badCross3ARes.errors.some((e) => e.includes('cryo_inversion_redline') && e.includes('chassis-redline-governor')),
+      '[R24-D3] must reject #26 cryo_inversion_redline co-draftable with #22 chassis-redline-governor',
+    ).toBe(true);
+    expect(
+      badCross3ARes.errors.some((e) => e.includes('weld_drone_bay') && e.includes('ballistics-capacitor-strike')),
+      '[R24-D3] must reject #59 weld_drone_bay co-draftable with #44 ballistics-capacitor-strike',
+    ).toBe(true);
+    expect(
+      badCross3ARes.errors.some((e) => e.includes('weld_drone_bay') && e.includes('ballistics-cluster-cinderlets')),
+      '[R24-D3] must reject #59 weld_drone_bay co-draftable with #39 ballistics-cluster-cinderlets',
+    ).toBe(true);
+    expect(
+      badCross3ARes.errors.some((e) => e.includes('weld_drone_bay') && e.includes('ballistics-terminal-execution')),
+      '[R24-D3] must reject #59 weld_drone_bay co-draftable with #33 ballistics-terminal-execution (terminalGuaranteedCrit)',
+    ).toBe(true);
+    expect(
+      badCross3ARes.errors.some((e) => e.includes('weld_drone_bay') && e.includes('tide-split-harvest')),
+      '[R24-D3] must reject #59 weld_drone_bay co-draftable with #19 tide-split-harvest',
+    ).toBe(true);
+    const weldStackWarn = badCross3ARes.warnings.find(
+      (w) => w.includes('survival-weld-drone-bay') && w.includes('barrier stacking'),
+    );
+    expect(
+      weldStackWarn,
+      '[R24-D3] must emit cross-card barrier stacking warning when #59 weld_drone_bay co-drafts with #16/#49',
+    ).toBeDefined();
+    expect(
+      weldStackWarn?.includes('survival-aegis-discharge') && weldStackWarn?.includes('survival-kinetic-bulwark-slam'),
+      '[Commit 5F P2-1] barrier stacking warning must NOT sum mutually exclusive #49 + #55 together',
+    ).toBe(false);
+
+    // [Commit 5F P2-1] Non-false-positive check: mutually exclusive #49 (12) & #55 (10) with #59 (cap 24, per-tide 18, conflicting #16) must stay <= 30 <= 36 (no warning)
+    const cleanWeldBarrierRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [
+        ...EXPANSION_UPGRADE_CARDS.map((c) => {
+          if (c.id === 'survival-aegis-discharge') {
+            return {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'aegis_shield_discharge' ? { ...e, minMaxBarrier: 36, tideStartShield: 12 } : e,
+                ),
+              },
+            };
+          }
+          if (c.id === 'survival-kinetic-bulwark-slam') {
+            return {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'kinetic_bulwark_slam' ? { ...e, minMaxBarrier: 36, tideStartShield: 10 } : e,
+                ),
+              },
+            };
+          }
+          return c;
+        }),
+        {
+          ...mkBadCross3A().find((c) => c.id === 'survival-weld-drone-bay')!,
+          ruleHook: {
+            ...mkBadCross3A().find((c) => c.id === 'survival-weld-drone-bay')!.ruleHook,
+            effects: [
+              {
+                kind: 'weld_drone_bay',
+                droneCount: 2,
+                intervalSec: 4,
+                tier0SpeedMultiplier: 1.5,
+                activeFireSpanSec: 2.8,
+                barrierGrant: 4,
+                barrierCap: 24,
+                maxBarrierPerTide: 18,
+                hullRepairAmount: 2,
+                maxHullRepairPerTide: 10,
+                tideRepairMultiplier: 0.6,
+                critChanceOverride: 0,
+              },
+            ],
+          },
+          draftPolicy: {
+            minTide: 1,
+            maxStacks: 1,
+            powerBudget: 6,
+            conflictsWithCardIds: [
+              'survival-emergency-purge-shield',
+              'ballistics-capacitor-strike',
+              'tide-split-harvest',
+            ],
+          },
+        } as unknown as ExpansionUpgradeCardDef,
+      ],
+    });
+    expect(
+      cleanWeldBarrierRes.warnings.some(
+        (w) => w.includes('survival-weld-drone-bay') && w.includes('barrier stacking'),
+      ),
+      '[Commit 5F P2-1] must NOT emit false-positive barrier stacking warning when reachable builds (18+12=30, 18+10=28) are all <= 36',
+    ).toBe(false);
   });
 });

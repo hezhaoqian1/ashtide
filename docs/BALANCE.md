@@ -752,7 +752,7 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 | `tide-blood-surge` **催潮赌注** | 6/6 | +0.0pp / -0.82T | -2.2pp / -0.73T | +3.3pp / -0.44T | -8.9pp / -0.56T | `ridgebreaker` (-2.13T) | **高风险赌注**（ace Solo 正贡献，非熟练玩家易触发 `1.46x` 破防失血） |
 | `ballistics-sniper-horizon` **远界惯性** | 4/6 | +0.0pp / -0.87T | -3.3pp / -0.07T | -1.7pp / -0.37T | **-15.0pp** / -0.20T | `tidereel` (-1.80T) | **偏弱/待解耦**（4J 改 `1.23x/350/0.70x` 后 tactical `-10.0pp→-3.3pp`、ace Solo `-11.7pp→-1.7pp`；`farThreshold=650`/`farCrit=0.14` 被跨组测试硬锁） |
 | `chassis-alternating-barrels` **奇偶双膛** | 4/6 | +0.0pp / -0.75T | **-8.3pp** / +0.10T | -3.3pp / -0.53T | **-21.7pp** / **-1.17T** | `mawbore` (-2.67T) | **明显弱势（已解耦，待 Commit 5E 机制重构）**（均值直伤 `1.00x` 却奇数零击退/偶数零破甲，严重拖累 `mawbore`；`@tide-cards` 已于 `363a15e` 完成基础卡测试字面量 SSOT 解耦） |
-| `chassis-cold-bore-chamber` **冷膛首弹** | 6/6 | +0.0pp / **-1.19T** | -1.1pp / -0.30T | **-7.8pp** / **-1.14T** | **-28.9pp** / -0.52T | `cinderlob` (-3.40T) | **全场最弱/明显拖后腿（已在 Commit 5E 首批救活，待 `@tide-meta` 解耦后排除 `cinderlob`）** |
+| `chassis-cold-bore-chamber` **冷膛首弹** | 6/6 | +0.0pp / **-1.19T** | -1.1pp / -0.30T | **-7.8pp** / **-1.14T** | **-28.9pp** / -0.52T | `cinderlob` (-3.40T) | **全场最弱/明显拖后腿（已在 Commit 5E 首批减负，待 `@tide-qa` 解耦后排除 `cinderlob`）** |
 
 ---
 
@@ -785,6 +785,49 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 | `survival-recoil-bulwark` **静默自修**（对照） | 6/6 | +0.32T / -2.2pp | +0.32T / -3.3pp (-0.18T) | +0.0pp (+0.19T) / +2.2pp | +0.0pp (+0.19T) / **+2.2pp** (-0.02T) | `cinderlob -0.67T` | 稳健续航功能卡 |
 | `ballistics-trifurcate-prism` **三棱折裂**（对照） | 2/6 | +0.90T / -16.7pp | +0.90T / -6.7pp (-0.97T) | -3.3pp (+0.53T) / +0.0pp | -3.3pp (+0.53T) / **+3.3pp** (+0.00T) | `ashlance -3.80T` | 强炮型分化卡（`ridgebreaker` 强、`ashlance` 吃亏） |
 | `tide-blood-surge` **催潮赌注**（对照） | 6/6 | -0.80T / -18.9pp (-1.54T) | -0.80T / -7.8pp (-1.01T) | +0.0pp (-0.30T) / -0.0pp (-0.08T) | +0.0pp (-0.30T) / -2.2pp (-0.20T) | `ridgebreaker -2.33T` | 极限控损赌注卡（刻意保留高风险高门槛特性） |
+
+---
+
+## 14. Commit 5F：R24 严格四类审计闭环（`R24-D2..D6` + `@tide-core [R66-D6]`）与 Post-5F 10 卡消融
+
+> 范围：基于合并最新 `github/main@24077d1`（含 6/6 精英变体、Boss `#74B` 铁脊 P3 `chargeInterrupt`、`@tide-core af78093` `#17` 破链碎盾钩子）的独立只读 R24 四类严审（先红后绿闭环 `R24-D2..D6`）：
+> 1. **`tools/balance/validate.ts`（`R24-D2 / R66-D6` & `R24-D3`）**：
+>    - 补齐 `eliteSchedule ↔ eliteVariants` 双向交叉校验（拦截未注册 `(ashlingId, affixId)` 排期、早于变体/基底扩展灰者 `debutTide` 的排期、重复 `(baseAshlingId, affixId)` 变体，以及已注册变体在 `debutTide` 缺少排期）；
+>    - T10 零重甲红线从硬编码 `'bastion'` 升格为语义赋盾检测（`grantShieldHpRatio > 0 || grantShieldMin > 0 || shieldMultiplier > 1`）；
+>    - 封堵 Batch 3A 跨卡组合漏洞：`#26 cryo_inversion_redline` 严禁与 `#22 chassis-redline-governor` 同抽；`#59 weld_drone_bay`（`critChanceOverride === 0`）强制与 `#44`/`#39`/`#33 (guaranteedCrit)`/`#19` 互斥，并纳入跨卡护罩叠加上限（`> 36`）告警监控。
+> 2. **`tools/balance/sim.ts`（`R24-D4/D5/D6` + Boss `#76` 同步）**：
+>    - **`R24-D4`**：`#18 断桥窄道` 仅缩窄常规出怪走廊（`±effectiveSpawnYLimit`），执潮者 P1/P2/P3 入态召唤、周期召唤及裂生子体全部恢复全幅 `±SPAWN_Y_LIMIT`（与 `src/sim/` 及 `src/data/cards.ts`「不含执潮者及召潮/裂生增援」1:1 对齐）；
+>    - **`R24-D5`**：补齐 T10 灰幕铸潮者 P1 `shieldTether` 击杀破链反噬（非末链 `10%` / 末链 `25%` 最大护盾反噬、末链 `18/60 = 0.30s` 顿挫与清预告/重置冷却、反噬碎盾触发 `#17` 破甲脉冲，直接引用 `src/sim/tidebringer.ts` SSOT 常量）；
+>    - **`R24-D6`**：按 Tier-0 散热物理比（单发 0 档散热耗时 `< 0.40 × overheatLockSec` 且无 `#04` 泄爆）对 `tidereel`（基准 `14.2 × 0.45 / 20.2 = 0.316s`、带 `#02` 减速 `0.479s` 均 `< 0.60s`）启用短停蓄冷，消除 `tidereel` 每局 20–28 次无意义强推 3 档过热清盾自伤；同时校准上游 Boss `#74B` 与 5F 对齐后的 `ace` 抓牌防自杀权重（无清群不强叠 `#19+#06`）。
+
+### 14.1 Commit 5F 360 局全 6 炮基准（`baseSeed=20261129`，60 runs/炮）
+
+| 炮台 | `tactical` 均潮 / 胜率 | `ace` 均潮 / 胜率 | 关键变化 |
+|---|---:|---:|---|
+| `ridgebreaker` **断脊** | `19.18T` / `30.0%` | `19.90T` / `66.7%` | 严守单调，`[R5-C3]` 抓率 `<= 82%` |
+| `ashrain` **骤雨** | `20.00T` / `80.0%` | `20.00T` / `90.0%` | 零清群防 `#19` 自杀后 `ace` 满潮 `90%` |
+| `cinderlob` **余烬** | `17.77T` / `36.7%` | `19.15T` / `76.7%` | 稳健单调提升 |
+| `mawbore` **裂口** | `15.70T` / `36.7%` | `19.95T` / `61.7%` | 稳健单调提升 |
+| `ashlance` **贯灰** | `19.32T` / `20.0%` | `20.00T` / `48.3%` | 稳健单调提升 |
+| `tidereel` **折潮** | `18.37T` / `46.7%` | `19.92T` / `55.0%` | `R24-D6` 消除 28 次过热误判后 `ace` 跃升 `+1.55T / +8.3pp` |
+
+> `[F2]` 360 局最高单卡抓率 **`73.73% <= 74%`**（`ballistics-sniper-horizon`）；全 66 项 `balance-sim` + 13 套跨组单测 + 隔离 `audit-r29-perf` 合计 **`665/665 PASS`**。
+
+### 14.2 Post-5F 10 张核心卡模拟器胜率贡献消融（`15 seeds × 适用炮`，`--seed=20261206`）
+
+| 卡牌 ID / 中文名 | 适用炮 | `tactical` Solo ΔWR / ΔTide | `tactical` Eq10 ΔWR / ΔTide | `ace` Solo ΔWR / ΔTide | `ace` Eq10 ΔWR / ΔTide | 最劣单炮 (Solo ΔTide) | 评级与诊断 |
+|---|---:|---:|---:|---:|---:|---|---|
+| `chassis-alternating-barrels` **奇偶双膛** | 4/6 | +0.0pp / +0.07T | -20.0pp / -1.15T | **+5.0pp** / -0.23T | **+1.7pp** / -0.25T | `cinderlob` (-0.73T) | **`ace` 榜首正收益**（5E `0.88/1.12` 调校见效，`tactical` 仍受 `mawbore` 拖累） |
+| `tide-glass-bounty` **薄壳死斗** | 5/6 | +0.0pp / -0.15T | -16.0pp / -0.73T | -1.3pp / -0.65T | **+1.3pp** / -0.20T | `cinderlob` (-3.73T) | **`ace` 正收益玻璃炮**（`cinderlob` 低容错单炮吃亏明显） |
+| `ballistics-ricochet-edge` **路障跳弹** | 3/6 | +0.0pp / **+3.36T** | -4.4pp / +0.16T | +0.0pp / **+1.38T** | -0.0pp / **+0.20T** | `ashrain` (+0.80T) | **稳健弹道核心**（全适用炮 Solo 正收益） |
+| `survival-recoil-bulwark` **静默自修** | 6/6 | +0.0pp / +0.28T | -13.3pp / -0.34T | -1.1pp / +0.14T | -2.2pp / +0.04T | `ridgebreaker` (-0.53T) | **中性续航功能卡**（小幅正生存潮数） |
+| `tide-narrow-choke` **断桥窄道** | 3/6 | +0.0pp / **+2.16T** | **+11.1pp** / **+0.82T** | **+11.1pp** / **+1.36T** | -6.7pp / +0.20T | `ashlance` (+0.00T) | **正常化几何核心**（修复 `R24-D4` 召潮缩窄后虚高 `+20pp/+13pp` 回落至合理区间） |
+| `tide-split-harvest` **裂殖悬赏** | 4/6 | +0.0pp / -0.27T | +6.7pp / -0.22T | -1.7pp / +0.07T | -6.7pp / -0.18T | `cinderlob` (-0.13T) | **条件暴击滚雪球卡**（需搭配清群手段） |
+| `ballistics-trifurcate-prism` **三棱折裂** | 2/6 | +0.0pp / +0.80T | **-40.0pp** / -0.13T | +3.3pp / +0.67T | -6.7pp / +0.37T | `ashlance` (-3.67T tac / -0.53T ace) | **强炮型分化/单炮陷阱**（`ridgebreaker` 强、`ashlance` `tactical` 严重吃亏） |
+| `tide-blood-surge` **催潮赌注** | 6/6 | +0.0pp / -0.63T | **-20.0pp** / **-1.39T** | +0.0pp / -0.56T | **-10.0pp** / +0.01T | `ridgebreaker` (-2.60T / -2.00T) | **明显负收益高风险赌注**（双档 Eq10 与 Solo 全负，仅限极限竞速） |
+| `chassis-cold-bore-chamber` **冷膛首弹** | 6/6 | +0.0pp / **-1.04T** | **-25.6pp** / -0.61T | -1.1pp / **-0.83T** | **-22.2pp** / -0.22T | `cinderlob` (-2.67T / -2.60T) | **明显拖后腿弱卡**（双档全负，亟待 `@tide-qa` 解耦 `excludedTurrets` 排除 `cinderlob`） |
+| `ballistics-sniper-horizon` **远界惯性** | 4/6 | +0.0pp / -0.65T | **-13.3pp** / -0.07T | -1.7pp / -0.37T | **-23.3pp** / -0.05T | `tidereel` (-1.20T) / `ashrain` (-0.87T) | **明显拖后腿弱卡**（`ace` Eq10 全场最低；`farThreshold=650` 受跨组锁，待解耦后下调远界线并排除 `tidereel`） |
+
 
 
 
