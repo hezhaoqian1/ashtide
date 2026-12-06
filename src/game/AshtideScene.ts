@@ -87,10 +87,12 @@ import {
   hitTestTouchArmoryPill,
   hitTestTouchBottomBarPills,
   hitTestTouchCoolPad,
+  hitTestTouchShowcaseSwipeBand,
   hitTestTouchThrottleBadge,
   hitTestTouchThrottleControl,
   isInBottomBarBand,
   isTouchTapWithinThreshold,
+  resolveShowcaseHorizontalSwipe,
   type TouchRect,
 } from './touchControls.ts';
 import {
@@ -601,26 +603,26 @@ const TOUCH_ARMORY_PREVIEW_HIT_RECT: TouchRect = Object.freeze({
 });
 // 9px slop expands 44x44 switchers to 62x62 logical (44.8x44.8 CSS px on 390x844), clearing lane y=214 by 19px & modal edges
 const SHOWCASE_SWITCHER_TOUCH_SLOP_PX = 9;
-const TOUCH_SHOWCASE_PREV_HIT_RECT: TouchRect = Object.freeze({
+export const TOUCH_SHOWCASE_PREV_HIT_RECT: TouchRect = Object.freeze({
   x: SHOWCASE_PREV_BTN.x - SHOWCASE_SWITCHER_TOUCH_SLOP_PX,
   y: SHOWCASE_PREV_BTN.y - SHOWCASE_SWITCHER_TOUCH_SLOP_PX,
   w: SHOWCASE_PREV_BTN.w + SHOWCASE_SWITCHER_TOUCH_SLOP_PX * 2,
   h: SHOWCASE_PREV_BTN.h + SHOWCASE_SWITCHER_TOUCH_SLOP_PX * 2,
 });
-const TOUCH_SHOWCASE_NEXT_HIT_RECT: TouchRect = Object.freeze({
+export const TOUCH_SHOWCASE_NEXT_HIT_RECT: TouchRect = Object.freeze({
   x: SHOWCASE_NEXT_BTN.x - SHOWCASE_SWITCHER_TOUCH_SLOP_PX,
   y: SHOWCASE_NEXT_BTN.y - SHOWCASE_SWITCHER_TOUCH_SLOP_PX,
   w: SHOWCASE_NEXT_BTN.w + SHOWCASE_SWITCHER_TOUCH_SLOP_PX * 2,
   h: SHOWCASE_NEXT_BTN.h + SHOWCASE_SWITCHER_TOUCH_SLOP_PX * 2,
 });
 // Expanded touch-only Showcase CTA hitboxes (y: 759..821, 62 logical = 44.8 CSS px; clears stat bars 744 by 15px & modal bottom 846 by 25px)
-const TOUCH_SHOWCASE_LAUNCH_HIT_RECT: TouchRect = Object.freeze({
+export const TOUCH_SHOWCASE_LAUNCH_HIT_RECT: TouchRect = Object.freeze({
   x: SHOWCASE_LAUNCH_BTN.x,
   y: 759,
   w: SHOWCASE_LAUNCH_BTN.w,
   h: 62,
 });
-const TOUCH_SHOWCASE_CLOSE_HIT_RECT: TouchRect = Object.freeze({
+export const TOUCH_SHOWCASE_CLOSE_HIT_RECT: TouchRect = Object.freeze({
   x: SHOWCASE_CLOSE_BTN.x,
   y: 759,
   w: SHOWCASE_CLOSE_BTN.w,
@@ -4945,6 +4947,9 @@ export class AshtideScene extends Phaser.Scene {
   private touchArmoryDownTargetId: string | null = null;
   private touchArmoryPressedTargetId: string | null = null;
   private touchShowcaseAimPointerId: number | null = null;
+  private touchShowcaseSwipePointerId: number | null = null;
+  private touchShowcaseSwipeStartX = 0;
+  private touchShowcaseSwipeStartY = 0;
   private touchArmoryPillDownX = 0;
   private touchArmoryPillDownY = 0;
   private touchArmoryPillDownPointerId: number | null = null;
@@ -8861,6 +8866,12 @@ export class AshtideScene extends Phaser.Scene {
     this.touchSettlementPressedTargetId = null;
   }
 
+  private clearTouchShowcaseSwipe(): void {
+    this.touchShowcaseSwipePointerId = null;
+    this.touchShowcaseSwipeStartX = 0;
+    this.touchShowcaseSwipeStartY = 0;
+  }
+
   private clearPendingTouchModalTaps(): void {
     this.touchUpgradeDownCardIdx = null;
     this.touchUpgradeDownPointerId = null;
@@ -8872,6 +8883,7 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
     this.touchShowcaseAimPointerId = null;
+    this.clearTouchShowcaseSwipe();
     this.clearPendingTouchArmoryPillTap();
     this.clearPendingTouchA11yPillTap();
     this.clearPendingTouchThrottleTap();
@@ -9913,6 +9925,7 @@ export class AshtideScene extends Phaser.Scene {
       this.touchUpgradeDownPointerId !== null ||
       this.touchArmoryDownPointerId !== null ||
       this.touchShowcaseAimPointerId !== null ||
+      this.touchShowcaseSwipePointerId !== null ||
       this.touchArmoryPillDownPointerId !== null ||
       this.touchA11yPillDownPointerId !== null ||
       this.touchThrottleDownPointerId !== null ||
@@ -9922,6 +9935,7 @@ export class AshtideScene extends Phaser.Scene {
       this.touchUpgradeDownPointerId === pid ||
       this.touchArmoryDownPointerId === pid ||
       this.touchShowcaseAimPointerId === pid ||
+      this.touchShowcaseSwipePointerId === pid ||
       this.touchArmoryPillDownPointerId === pid ||
       this.touchA11yPillDownPointerId === pid ||
       this.touchThrottleDownPointerId === pid ||
@@ -9989,6 +10003,9 @@ export class AshtideScene extends Phaser.Scene {
       if (this.touchShowcaseAimPointerId === staleId) {
         this.touchShowcaseAimPointerId = null;
       }
+      if (this.touchShowcaseSwipePointerId === staleId) {
+        this.clearTouchShowcaseSwipe();
+      }
       if (this.touchArmoryPillDownPointerId === staleId) {
         this.clearPendingTouchArmoryPillTap();
       }
@@ -10024,6 +10041,9 @@ export class AshtideScene extends Phaser.Scene {
       }
       if (isStaleTouchModalField(this.touchShowcaseAimPointerId)) {
         releaseOrphanedPointerId(this.touchShowcaseAimPointerId, nowMs);
+      }
+      if (isStaleTouchModalField(this.touchShowcaseSwipePointerId)) {
+        releaseOrphanedPointerId(this.touchShowcaseSwipePointerId, nowMs);
       }
       if (isStaleTouchModalField(this.touchArmoryPillDownPointerId)) {
         releaseOrphanedPointerId(this.touchArmoryPillDownPointerId, nowMs);
@@ -10268,6 +10288,13 @@ export class AshtideScene extends Phaser.Scene {
                 this.touchShowcaseAimPointerId = null;
               } else if (this.isPointInRect(lx, ly, SHOWCASE_LANE_RECT)) {
                 this.turretShowcase.setManualAim(lx, ly);
+              }
+            } else if (
+              this.touchShowcaseSwipePointerId !== null &&
+              this.touchShowcaseSwipePointerId === pointerId
+            ) {
+              if (!isDown) {
+                this.clearTouchShowcaseSwipe();
               }
             } else if (
               this.touchArmoryDownPointerId !== null &&
@@ -10563,6 +10590,9 @@ export class AshtideScene extends Phaser.Scene {
       if (this.touchShowcaseAimPointerId === pointerId) {
         this.touchShowcaseAimPointerId = null;
       }
+      if (this.touchShowcaseSwipePointerId === pointerId) {
+        this.clearTouchShowcaseSwipe();
+      }
       if (this.touchSettlementDownPointerId === pointerId) {
         this.clearPendingTouchSettlementTap();
       }
@@ -10589,6 +10619,12 @@ export class AshtideScene extends Phaser.Scene {
         ly > WORLD_HEIGHT
       ) {
         if (wasTouch) {
+          if (
+            this.touchShowcaseSwipePointerId !== null &&
+            this.touchShowcaseSwipePointerId !== pointerId
+          ) {
+            this.clearTouchShowcaseSwipe();
+          }
           if (this.activePointerIds.size >= 32) {
             this.activePointerIds.clear();
           }
@@ -10643,6 +10679,13 @@ export class AshtideScene extends Phaser.Scene {
       if (isLeftClick) {
         const a11yPillIdx = this.hitTestAccessibilityPillIndex(lx, ly, useTouchHit);
         if (a11yPillIdx !== -1) {
+          if (
+            wasTouch &&
+            this.touchShowcaseSwipePointerId !== null &&
+            this.touchShowcaseSwipePointerId !== pointerId
+          ) {
+            this.clearTouchShowcaseSwipe();
+          }
           this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
           if (useTouchHit) {
             if (
@@ -10669,6 +10712,10 @@ export class AshtideScene extends Phaser.Scene {
 
       // Armory overlay captures pointer interaction exclusively while open
       if (this.armoryOpen) {
+        const hadOtherTouchPointer =
+          wasTouch &&
+          this.touchTracker.hasActiveTouchPointer() &&
+          !this.touchTracker.isTouchPointerTracked(pointerId);
         this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
         if (isLeftClick) {
           this.suppressLeftFireUntilRelease = true;
@@ -10680,6 +10727,14 @@ export class AshtideScene extends Phaser.Scene {
             this.touchArmoryDownPointerId !== null &&
             this.touchArmoryDownPointerId !== pointerId
           ) {
+            return;
+          }
+          if (
+            useTouchHit &&
+            this.touchShowcaseSwipePointerId !== null &&
+            this.touchShowcaseSwipePointerId !== pointerId
+          ) {
+            this.clearTouchShowcaseSwipe();
             return;
           }
           if (this.armoryInputLockMs <= 0) {
@@ -10711,6 +10766,15 @@ export class AshtideScene extends Phaser.Scene {
                     this.touchArmoryDownPointerId = null;
                     this.touchArmoryDownTargetId = null;
                     this.touchArmoryPressedTargetId = null;
+                    if (
+                      wasTouch &&
+                      !hadOtherTouchPointer &&
+                      hitTestTouchShowcaseSwipeBand(lx, ly)
+                    ) {
+                      this.touchShowcaseSwipePointerId = pointerId;
+                      this.touchShowcaseSwipeStartX = lx;
+                      this.touchShowcaseSwipeStartY = ly;
+                    }
                     return;
                   }
                   this.touchArmoryDownPointerId = pointerId;
@@ -10742,6 +10806,7 @@ export class AshtideScene extends Phaser.Scene {
             this.touchArmoryDownTargetId = null;
             this.touchArmoryPressedTargetId = null;
             this.touchShowcaseAimPointerId = null;
+            this.clearTouchShowcaseSwipe();
           }
         }
         return;
@@ -11194,6 +11259,28 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (
+        this.touchShowcaseSwipePointerId !== null &&
+        this.touchShowcaseSwipePointerId === pointerId
+      ) {
+        const startX = this.touchShowcaseSwipeStartX;
+        const startY = this.touchShowcaseSwipeStartY;
+        this.clearTouchShowcaseSwipe();
+        if (
+          allowModalConfirm &&
+          !wasCanceled &&
+          !wasSuppressed &&
+          this.armoryOpen &&
+          this.turretShowcase.isOpen() &&
+          this.armoryInputLockMs <= 0
+        ) {
+          const swipeDir = resolveShowcaseHorizontalSwipe(lx - startX, ly - startY);
+          if (swipeDir !== 0) {
+            this.stepTurretShowcase(swipeDir);
+          }
+        }
+      }
+
+      if (
         this.touchSettlementDownPointerId !== null &&
         this.touchSettlementDownPointerId === pointerId
       ) {
@@ -11433,6 +11520,9 @@ export class AshtideScene extends Phaser.Scene {
       if (this.touchShowcaseAimPointerId === pointerId) {
         this.touchShowcaseAimPointerId = null;
       }
+      if (this.touchShowcaseSwipePointerId === pointerId) {
+        this.clearTouchShowcaseSwipe();
+      }
       this.touchTracker.onPointerCancel(pointerId, nowMs);
       if (this.heldDesktopAimPointerId === pointerId) {
         this.heldDesktopAimPointerId = null;
@@ -11543,6 +11633,9 @@ export class AshtideScene extends Phaser.Scene {
             if (this.touchShowcaseAimPointerId === mappedId) {
               this.touchShowcaseAimPointerId = null;
             }
+            if (this.touchShowcaseSwipePointerId === mappedId) {
+              this.clearTouchShowcaseSwipe();
+            }
             if (this.touchSettlementDownPointerId === mappedId) {
               this.clearPendingTouchSettlementTap();
             }
@@ -11610,6 +11703,7 @@ export class AshtideScene extends Phaser.Scene {
           this.touchUpgradeDownPointerId !== null ||
           this.touchArmoryDownPointerId !== null ||
           this.touchShowcaseAimPointerId !== null ||
+          this.touchShowcaseSwipePointerId !== null ||
           this.touchArmoryPillDownPointerId !== null ||
           this.touchA11yPillDownPointerId !== null ||
           this.touchThrottleDownPointerId !== null ||
@@ -11639,6 +11733,7 @@ export class AshtideScene extends Phaser.Scene {
         this.touchUpgradeDownPointerId !== null ||
         this.touchArmoryDownPointerId !== null ||
         this.touchShowcaseAimPointerId !== null ||
+        this.touchShowcaseSwipePointerId !== null ||
         this.touchArmoryPillDownPointerId !== null ||
         this.touchA11yPillDownPointerId !== null ||
         this.touchThrottleDownPointerId !== null ||
@@ -11676,6 +11771,7 @@ export class AshtideScene extends Phaser.Scene {
         const matchedUpgrade = this.touchUpgradeDownPointerId === rawId;
         const matchedArmory = this.touchArmoryDownPointerId === rawId;
         const matchedShowcaseAim = this.touchShowcaseAimPointerId === rawId;
+        const matchedShowcaseSwipe = this.touchShowcaseSwipePointerId === rawId;
         const matchedArmoryPill = this.touchArmoryPillDownPointerId === rawId;
         const matchedA11yPill = this.touchA11yPillDownPointerId === rawId;
         const matchedThrottle = this.touchThrottleDownPointerId === rawId;
@@ -11707,6 +11803,9 @@ export class AshtideScene extends Phaser.Scene {
         if (matchedShowcaseAim) {
           this.touchShowcaseAimPointerId = null;
         }
+        if (matchedShowcaseSwipe) {
+          this.clearTouchShowcaseSwipe();
+        }
         if (matchedArmoryPill) {
           this.clearPendingTouchArmoryPillTap();
         }
@@ -11731,6 +11830,7 @@ export class AshtideScene extends Phaser.Scene {
           matchedUpgrade ||
           matchedArmory ||
           matchedShowcaseAim ||
+          matchedShowcaseSwipe ||
           matchedArmoryPill ||
           matchedA11yPill ||
           matchedThrottle ||
@@ -11776,6 +11876,7 @@ export class AshtideScene extends Phaser.Scene {
           this.touchUpgradeDownPointerId !== null ||
           this.touchArmoryDownPointerId !== null ||
           this.touchShowcaseAimPointerId !== null ||
+          this.touchShowcaseSwipePointerId !== null ||
           this.touchArmoryPillDownPointerId !== null ||
           this.touchA11yPillDownPointerId !== null ||
           this.touchThrottleDownPointerId !== null ||
@@ -37814,6 +37915,7 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
     this.touchShowcaseAimPointerId = null;
+    this.clearTouchShowcaseSwipe();
     this.leftClickBuffered = false;
     this.reticleThrottleShiftMs = 0;
     this.reticleThrottleShiftDir = 0;
@@ -38074,6 +38176,7 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
     this.touchShowcaseAimPointerId = null;
+    this.clearTouchShowcaseSwipe();
     this.clearPendingTouchA11yPillTap();
     this.clearPendingTouchThrottleTap();
     this.showcaseInsufficientHintText = '';
@@ -38204,6 +38307,7 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
     this.touchShowcaseAimPointerId = null;
+    this.clearTouchShowcaseSwipe();
     this.clearPendingTouchA11yPillTap();
     this.clearPendingTouchThrottleTap();
     this.showcaseInsufficientHintText = '';
@@ -38243,6 +38347,7 @@ export class AshtideScene extends Phaser.Scene {
       this.touchArmoryDownTargetId = null;
       this.touchArmoryPressedTargetId = null;
       this.touchShowcaseAimPointerId = null;
+      this.clearTouchShowcaseSwipe();
       this.armoryMidRunRestartArmed = true;
       this.armoryInputLockMs = ARMORY_POINTER_INPUT_LOCK_MS;
       this.armoryNotice = ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE;
@@ -38284,6 +38389,7 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
     this.touchShowcaseAimPointerId = null;
+    this.clearTouchShowcaseSwipe();
     this.showcaseInsufficientHintText = '';
     this.showcaseInsufficientHintMs = 0;
     this.turretShowcase.close();
