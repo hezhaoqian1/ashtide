@@ -397,6 +397,10 @@ export function notifySummonedEscortKilled(
           Math.trunc(sanitizeFinite(boss.chargeInterruptStaggerTicks ?? 0, 0, 0, 1_000_000)),
         );
         boss.chargeInterruptStaggerTicks = Math.max(prevStagger, TETHER_BREAK_STAGGER_TICKS);
+        const wasActiveTelegraphOrSurge =
+          (boss.telegraphKind ?? null) !== null ||
+          (boss.telegraphTicksLeft ?? 0) > 0 ||
+          (boss.surgeTicksLeft ?? 0) > 0;
         const wasBarrageTelegraph = boss.telegraphKind === 'ranged_barrage';
         boss.telegraphKind = null;
         boss.telegraphTicksLeft = 0;
@@ -406,6 +410,28 @@ export function notifySummonedEscortKilled(
         boss.surgeTicksLeft = 0;
         if (wasBarrageTelegraph) {
           restoreTidebringerPhaseDefenseStats(boss);
+        }
+        if (wasActiveTelegraphOrSurge) {
+          boss.vx = 0;
+          boss.vy = 0;
+          const bossDef =
+            boss.tidebringerId !== undefined ? TIDEBRINGER_BY_ID[boss.tidebringerId] : undefined;
+          const bossPhase = bossDef?.phases[Math.max(0, (boss.formIndex ?? 1) - 1)];
+          if (bossPhase !== undefined) {
+            boss.kbResist = clamp(sanitizeFinite(bossPhase.knockbackResist, 0, 0, 1), 0, 1);
+            const pressure = bossPhase.pressure;
+            if (
+              pressure !== undefined &&
+              'intervalSec' in pressure &&
+              Number.isFinite(pressure.intervalSec) &&
+              pressure.intervalSec > 0
+            ) {
+              boss.pressureCooldownTicks = Math.max(
+                1,
+                Math.round(pressure.intervalSec * TICK_RATE),
+              );
+            }
+          }
         }
       }
       events.push({
