@@ -867,7 +867,24 @@ export function formatMultiRunSpreadSummary(
   reports: readonly Pick<PlaytestRunReport, 'performance'>[],
   warnThresholdRatio = 0.15,
 ): string {
-  const samples = reports.map((report) => report.performance.combatFrameWorkMs.p50);
+  const samples: number[] = [];
+  if (Array.isArray(reports)) {
+    for (let i = 0; i < reports.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(reports, i)) {
+        continue;
+      }
+      const report: unknown = reports[i];
+      if (!isPlainRecord(report)) {
+        continue;
+      }
+      const perf = report['performance'];
+      const cfw = isPlainRecord(perf) ? perf['combatFrameWorkMs'] : undefined;
+      const p50 = isPlainRecord(cfw) ? cfw['p50'] : undefined;
+      if (typeof p50 === 'number' && Number.isFinite(p50)) {
+        samples.push(p50);
+      }
+    }
+  }
   const spread = evaluateMultiRunSpread(samples, warnThresholdRatio);
   const spreadPct = Number.isFinite(spread.spreadRatio)
     ? `${(spread.spreadRatio * 100).toFixed(1)}%`

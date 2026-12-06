@@ -45,10 +45,15 @@ function pickPercentile(sorted: readonly number[], percentile: number): number {
 
 export function computePercentiles(samples: readonly number[]): PercentileStats {
   const finite: number[] = [];
-  for (let i = 0; i < samples.length; i += 1) {
-    const v = samples[i];
-    if (v !== undefined && Number.isFinite(v)) {
-      finite.push(v);
+  if (Array.isArray(samples)) {
+    for (let i = 0; i < samples.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(samples, i)) {
+        continue;
+      }
+      const v: unknown = samples[i];
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        finite.push(v);
+      }
     }
   }
   if (finite.length === 0) {
@@ -103,10 +108,15 @@ export function evaluateMultiRunSpread(
   warnThresholdRatio = 0.15,
 ): MultiRunSpreadEvaluation {
   const finite: number[] = [];
-  for (let i = 0; i < samples.length; i += 1) {
-    const v = samples[i];
-    if (v !== undefined && Number.isFinite(v)) {
-      finite.push(v);
+  if (Array.isArray(samples)) {
+    for (let i = 0; i < samples.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(samples, i)) {
+        continue;
+      }
+      const v: unknown = samples[i];
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        finite.push(v);
+      }
     }
   }
   if (finite.length === 0) {
@@ -247,6 +257,10 @@ function normalizeComparableChromeFlags(flags: readonly string[] | null | undefi
     normalized.push(raw);
   }
   return JSON.stringify(normalized);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value);
 }
 
 function isValidNonNegativeInt(value: unknown): value is number {
@@ -1180,13 +1194,52 @@ export function evaluateComparableMultiRunSpread(
   reports: readonly PlaytestRunReport[],
   warnThresholdRatio = 0.15,
 ): ComparableMultiRunSpreadResult {
+  if (!Array.isArray(reports)) {
+    return {
+      comparable: false,
+      issues: ['reports must be an array'],
+      spread: evaluateMultiRunSpread([], warnThresholdRatio),
+    };
+  }
+
   const issues: string[] = [];
   if (reports.length < 2) {
     issues.push(`at least 2 reports are required to evaluate multi-run spread (got ${reports.length})`);
   }
 
+  const validOwnReportMask: boolean[] = new Array<boolean>(reports.length);
   for (let i = 0; i < reports.length; i += 1) {
-    const r = reports[i]!;
+    validOwnReportMask[i] = false;
+    if (!Object.prototype.hasOwnProperty.call(reports, i)) {
+      issues.push(`run[${i}]: sparse hole`);
+      continue;
+    }
+    const rawReport: unknown = reports[i];
+    if (!isPlainObject(rawReport)) {
+      const kind =
+        rawReport === null ? 'null' : Array.isArray(rawReport) ? 'array' : typeof rawReport;
+      issues.push(`run[${i}]: invalid report object (got ${kind})`);
+      continue;
+    }
+    const malformedSections: string[] = [];
+    if (!isPlainObject(rawReport['gameplay'])) {
+      malformedSections.push('gameplay');
+    }
+    if (!isPlainObject(rawReport['performance'])) {
+      malformedSections.push('performance');
+    }
+    if (!isPlainObject(rawReport['environment'])) {
+      malformedSections.push('environment');
+    }
+    if (malformedSections.length > 0) {
+      issues.push(
+        `run[${i}]: invalid report object (missing/malformed ${malformedSections.join(', ')})`,
+      );
+      continue;
+    }
+
+    validOwnReportMask[i] = true;
+    const r = rawReport as unknown as PlaytestRunReport;
     issues.push(...validateRunProvenance(r, `run[${i}]`));
 
     const cfw = r.performance.combatFrameWorkMs;
@@ -1311,22 +1364,24 @@ export function evaluateComparableMultiRunSpread(
     }
   }
 
+  let validTimerCount = 0;
   let allValidTimers = reports.length >= 2;
-  for (let i = 0; i < reports.length && allValidTimers; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(reports, i)) {
+  for (let i = 0; i < reports.length; i += 1) {
+    if (!validOwnReportMask[i]) {
       allValidTimers = false;
-      break;
+      continue;
     }
-    const r = reports[i];
+    const r = reports[i]!;
     if (
-      r === undefined ||
-      r === null ||
+      !isPlainObject(r.environment) ||
       !isValidTimerResolutionMs(r.environment.crossOriginIsolated, r.environment.timerResolutionMs)
     ) {
       allValidTimers = false;
+    } else {
+      validTimerCount += 1;
     }
   }
-  if (allValidTimers) {
+  if (allValidTimers && validTimerCount >= 2) {
     let minTimer = Infinity;
     let maxTimer = -Infinity;
     for (let i = 0; i < reports.length; i += 1) {
@@ -1341,13 +1396,32 @@ export function evaluateComparableMultiRunSpread(
     }
   }
 
-  const base = reports[0];
-  if (base !== undefined) {
-    for (let i = 1; i < reports.length; i += 1) {
+  const formatComparableViewport = (
+    vp: PlaytestRunReport['environment']['viewport'] | null | undefined,
+  ): string => {
+    if (!isPlainObject(vp)) {
+      return '<invalid>';
+    }
+    return `${formatSafeValue(vp['width'])}x${formatSafeValue(vp['height'])}@${formatSafeValue(vp['dpr'])}x(${formatSafeValue(vp['backingWidth'])}x${formatSafeValue(vp['backingHeight'])}@t${formatSafeValue(vp['textResolution'])})`;
+  };
+
+  let baseIdx = -1;
+  for (let i = 0; i < reports.length; i += 1) {
+    if (validOwnReportMask[i]) {
+      baseIdx = i;
+      break;
+    }
+  }
+  if (baseIdx >= 0) {
+    const base = reports[baseIdx]!;
+    for (let i = baseIdx + 1; i < reports.length; i += 1) {
+      if (!validOwnReportMask[i]) {
+        continue;
+      }
       const cur = reports[i]!;
       const checkField = (label: string, a: unknown, b: unknown): void => {
         if (a !== b) {
-          issues.push(`run[${i}] ${label} mismatch: ${String(a)} vs ${String(b)}`);
+          issues.push(`run[${i}] ${label} mismatch: ${formatSafeValue(a)} vs ${formatSafeValue(b)}`);
         }
       };
       checkField('mode', base.mode, cur.mode);
@@ -1401,8 +1475,8 @@ export function evaluateComparableMultiRunSpread(
       checkField('environment.webglRenderer', base.environment.webglRenderer, cur.environment.webglRenderer);
       checkField(
         'environment.viewport',
-        `${base.environment.viewport.width}x${base.environment.viewport.height}@${base.environment.viewport.dpr}x(${String(base.environment.viewport.backingWidth)}x${String(base.environment.viewport.backingHeight)}@t${String(base.environment.viewport.textResolution)})`,
-        `${cur.environment.viewport.width}x${cur.environment.viewport.height}@${cur.environment.viewport.dpr}x(${String(cur.environment.viewport.backingWidth)}x${String(cur.environment.viewport.backingHeight)}@t${String(cur.environment.viewport.textResolution)})`,
+        formatComparableViewport(base.environment.viewport),
+        formatComparableViewport(cur.environment.viewport),
       );
       checkField('performance.warmupFrames', base.performance.warmupFrames, cur.performance.warmupFrames);
       checkField('performance.measuredFrames', base.performance.measuredFrames, cur.performance.measuredFrames);
@@ -1432,7 +1506,17 @@ export function evaluateComparableMultiRunSpread(
     }
   }
 
-  const samples = reports.map((report) => report.performance?.combatFrameWorkMs?.p50 ?? Number.NaN);
+  const samples: number[] = [];
+  for (let i = 0; i < reports.length; i += 1) {
+    if (!validOwnReportMask[i]) {
+      samples.push(Number.NaN);
+      continue;
+    }
+    const report = reports[i]!;
+    const cfw = report.performance.combatFrameWorkMs;
+    const p50 = isPlainObject(cfw) ? cfw['p50'] : undefined;
+    samples.push(typeof p50 === 'number' ? p50 : Number.NaN);
+  }
   const spread = evaluateMultiRunSpread(samples, warnThresholdRatio);
   return {
     comparable: issues.length === 0,

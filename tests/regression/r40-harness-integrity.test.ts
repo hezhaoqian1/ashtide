@@ -6798,6 +6798,140 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       }
     });
 
+    it('[R51-7 R2 / BLK-1] evaluateComparableMultiRunSpread & formatMultiRunSpreadSummary never crash or bypass on sparse, null, malformed, or prototype-poisoned reports arrays', () => {
+      const validFast = makeSampleRunReport({
+        policy: 'tactical',
+        environment: {
+          crossOriginIsolated: true,
+          timerResolutionMs: 0.01,
+        },
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 96,
+          maxHp: 120,
+          kills: 2400,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+          redlineFrames: 750,
+          redlineFrameRatio: 0.75,
+          throttleTierFrames: [0, 1000, 0, 0],
+        },
+        performance: {
+          measuredFrames: 1000,
+          combatFrameWorkMs: { count: 1000, min: 1.0, avg: 1.5, p50: 1.5, p95: 2.0, p99: 2.5, max: 3.0 },
+          simActiveCombatFrameWorkMs: { count: 1000, min: 1.0, avg: 1.5, p50: 1.5, p95: 2.0, p99: 2.5, max: 3.0 },
+        },
+      });
+      const validSlowTimer = makeSampleRunReport({
+        policy: 'tactical',
+        environment: {
+          crossOriginIsolated: true,
+          timerResolutionMs: 0.04,
+        },
+        gameplay: { ...validFast.gameplay },
+        performance: {
+          measuredFrames: 1000,
+          combatFrameWorkMs: { count: 1000, min: 1.0, avg: 1.52, p50: 1.52, p95: 2.0, p99: 2.5, max: 3.0 },
+          simActiveCombatFrameWorkMs: { count: 1000, min: 1.0, avg: 1.52, p50: 1.52, p95: 2.0, p99: 2.5, max: 3.0 },
+        },
+      });
+
+      // Baseline sanity: dense pair with 4.0x timer ratio mismatch is rejected
+      const denseTimerMismatch = evaluateComparableMultiRunSpread([validFast, validSlowTimer]);
+      expect(denseTimerMismatch.comparable).toBe(false);
+      expect(denseTimerMismatch.issues.some((e) => e.includes('timerResolutionMs ratio mismatch'))).toBe(
+        true,
+      );
+
+      // 1. Unpoisoned malformed/sparse reports arrays: 0 throws, comparable === false, explicit issues
+      const sparse2 = new Array<PlaytestRunReport>(2);
+      const tailHole = new Array<PlaytestRunReport>(2);
+      tailHole[0] = validFast;
+      const headHole = new Array<PlaytestRunReport>(2);
+      headHole[1] = validFast;
+
+      const malformedCases: readonly [string, unknown, string][] = [
+        ['null-reports', null, 'reports must be an array'],
+        ['sparse-2', sparse2, 'run[0]: sparse hole'],
+        ['tail-hole', tailHole, 'run[1]: sparse hole'],
+        ['head-hole', headHole, 'run[0]: sparse hole'],
+        ['null-element', [validFast, null], 'run[1]: invalid report object'],
+        ['partial-object', [validFast, { mode: 'normal' }], 'run[1]: invalid report object'],
+        [
+          'null-viewport',
+          [
+            validFast,
+            {
+              ...validFast,
+              environment: {
+                ...validFast.environment,
+                viewport: null as unknown as PlaytestRunReport['environment']['viewport'],
+              },
+            },
+          ],
+          'environment.viewport',
+        ],
+      ];
+      for (const [caseName, badReports, expectedSub] of malformedCases) {
+        let res: ComparableMultiRunSpreadResult | null = null;
+        expect(() => {
+          res = evaluateComparableMultiRunSpread(badReports as readonly PlaytestRunReport[]);
+        }, `${caseName}: evaluateComparableMultiRunSpread must not throw`).not.toThrow();
+        expect(res!.comparable, `${caseName}: must be incomparable`).toBe(false);
+        expect(
+          res!.issues.some((e) => e.includes(expectedSub)),
+          `${caseName}: expected issue containing "${expectedSub}" (got: ${res!.issues.join(' | ')})`,
+        ).toBe(true);
+        expect(() => {
+          formatMultiRunSpreadSummary(badReports as readonly PlaytestRunReport[]);
+        }, `${caseName}: formatMultiRunSpreadSummary must not throw`).not.toThrow();
+      }
+
+      // 2. Prototype-poisoned sparse reports: Object.prototype[1] = validSlowTimer & Array.prototype[1] = validSlowTimer
+      const objProto = Object.prototype as Record<string, unknown>;
+      try {
+        Object.defineProperty(objProto, '1', {
+          value: validSlowTimer,
+          configurable: true,
+          writable: true,
+        });
+        const poisonedObjTail = new Array<PlaytestRunReport>(2);
+        poisonedObjTail[0] = validFast;
+        let objRes: ComparableMultiRunSpreadResult | null = null;
+        expect(() => {
+          objRes = evaluateComparableMultiRunSpread(poisonedObjTail);
+        }).not.toThrow();
+        expect(objRes!.comparable).toBe(false);
+        expect(objRes!.issues.some((e) => e.includes('run[1]: sparse hole'))).toBe(true);
+        expect(objRes!.spread.count).toBe(1);
+        expect(formatMultiRunSpreadSummary(poisonedObjTail)).toContain('count=1');
+      } finally {
+        delete objProto['1'];
+      }
+
+      const arrProto = Array.prototype as unknown as Record<string, unknown>;
+      try {
+        Object.defineProperty(arrProto, '1', {
+          value: validSlowTimer,
+          configurable: true,
+          writable: true,
+        });
+        const poisonedArrTail = new Array<PlaytestRunReport>(2);
+        poisonedArrTail[0] = validFast;
+        let arrRes: ComparableMultiRunSpreadResult | null = null;
+        expect(() => {
+          arrRes = evaluateComparableMultiRunSpread(poisonedArrTail);
+        }).not.toThrow();
+        expect(arrRes!.comparable).toBe(false);
+        expect(arrRes!.issues.some((e) => e.includes('run[1]: sparse hole'))).toBe(true);
+        expect(arrRes!.spread.count).toBe(1);
+        expect(formatMultiRunSpreadSummary(poisonedArrTail)).toContain('count=1');
+      } finally {
+        delete arrProto['1'];
+      }
+    });
+
     it('[R51-8] hoists ticksPerFrame/policy/warmupFrames without duplication, guards consoleErrors/screenshots, enforces count===1 equality, enforces stress hitstop finalTick, and re-exports validators from index.ts', () => {
       const validDumb = makeSampleRunReport({
         policy: 'dumb',
