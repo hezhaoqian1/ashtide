@@ -2053,7 +2053,7 @@ export function applyExpansionCardEffect(
       const spreadMult = round4(clamp(sanitizeFinite(effect.spreadMultiplier, CHOKE_BORE_CFG.spreadMultiplier, 0.01, 1), 0.01, 1));
       em.chokeBoreSpreadMult = spreadMult;
       const spec = state.turret.spec; const specRange = sanitizeFinite(spec.range ?? 0, 0, 0, 100_000);
-      const optMin = sanitizeFinite(effect.optimalRangeMinRoadUnits, CHOKE_BORE_CFG.optimalRangeMinRoadUnits, 0, 100_000);
+      const optMinPx = round2(sanitizeFinite(effect.optimalRangeMinRoadUnits, CHOKE_BORE_CFG.optimalRangeMinRoadUnits, 0, 100_000) * ROAD_TO_WORLD_SCALE);
       const curOpt = sanitizeFinite(spec.optimalRangeMax ?? specRange, specRange, 0, 100_000);
       const baseFr = sanitizeFinite(spec.fireRate, DEFAULT_TURRET_SPEC.fireRate, 0.01, 1_000);
       state.turret.spec = {
@@ -2062,7 +2062,7 @@ export function applyExpansionCardEffect(
         heatSpreadRad: round4(sanitizeFinite(spec.heatSpreadRad ?? 0, 0, 0, Math.PI / 2) * spreadMult),
         projectileSpeed: Math.max(1, round2(sanitizeFinite(spec.projectileSpeed, DEFAULT_TURRET_SPEC.projectileSpeed, 1, 100_000) * sanitizeFinite(effect.projectileSpeedMultiplier, CHOKE_BORE_CFG.projectileSpeedMultiplier, 0.1, 10))),
         pierce: Math.max(0, Math.trunc(sanitizeFinite(spec.pierce, DEFAULT_TURRET_SPEC.pierce, 0, 1_000))) + Math.max(0, Math.trunc(sanitizeFinite(effect.pierceBonus, CHOKE_BORE_CFG.pierceBonus, 0, 20))),
-        optimalRangeMax: specRange > 0 ? Math.min(specRange, Math.max(curOpt, optMin)) : Math.max(curOpt, optMin),
+        optimalRangeMax: specRange > 0 ? Math.min(specRange, Math.max(curOpt, optMinPx)) : Math.max(curOpt, optMinPx),
         fireRate: sanitizeFinite(round4(baseFr * sanitizeFinite(effect.fireRateMultiplier, CHOKE_BORE_CFG.fireRateMultiplier, 0.05, 10)), baseFr, 0.01, 1_000),
         heatPerShot: round4(sanitizeFinite(spec.heatPerShot, DEFAULT_TURRET_SPEC.heatPerShot, 0, 1_000_000) * sanitizeFinite(effect.heatPerShotMultiplier, CHOKE_BORE_CFG.heatPerShotMultiplier, 0.05, 10)),
       };
@@ -2855,7 +2855,11 @@ export function computeExpansionPassiveCoolMult(state: SimState): number {
   if (em === undefined || state.turret.overheated) {
     return 1;
   }
-  if (em.hasSlagBleedCooler === true && (em.slagBleedCeaseTicks ?? 0) < Math.max(1, Math.trunc(em.slagBleedDelayTicks ?? Math.round(SLAG_BLEED_CFG.ceaseFireDelaySec * TICK_RATE)))) {
+  if (
+    state.phase === 'combat' &&
+    em.hasSlagBleedCooler === true &&
+    (em.slagBleedCeaseTicks ?? 0) < Math.max(1, Math.trunc(em.slagBleedDelayTicks ?? Math.round(SLAG_BLEED_CFG.ceaseFireDelaySec * TICK_RATE)))
+  ) {
     return 0;
   }
   const bulkheadMult = em.hasEmergencyBulkhead === true && em.bulkheadCoolPenaltyActive === true
@@ -7790,7 +7794,7 @@ function resetBatch3BCombatState(em: ExpansionCardModifiers, isBeginTide: boolea
 export function updateSlagBleedCeaseStateExpansion(state: SimState, firedThisTick: boolean, wantsFire: boolean, overheatedBeforeThrottle: boolean): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasSlagBleedCooler !== true) return;
-  if (state.turret.overheated || overheatedBeforeThrottle || firedThisTick || wantsFire) {
+  if (state.turret.overheated || overheatedBeforeThrottle || firedThisTick || wantsFire || state.turret.fireCooldown > 1e-6) {
     em.slagBleedCeaseTicks = 0; em.slagBleedActive = false; em.slagBleedHeatRatio = 0; em.slagBleedCurrentDps = 0;
   } else em.slagBleedCeaseTicks = Math.min(60_000, Math.trunc(em.slagBleedCeaseTicks ?? 0) + 1);
 }
@@ -7828,7 +7832,7 @@ function stepSlagBleedHeatBand(
     for (let i = 0; i < slagBleedTargetsScratch.length; i += 1) {
       const target = slagBleedTargetsScratch[i]!;
       if (!isAsherEngageable(target, state.tick)) continue;
-      target.slagBleedSlowTicksLeft = Math.max(target.slagBleedSlowTicksLeft ?? 0, 1); target.slagBleedSlowSpeedMult = slowMult;
+      target.slagBleedSlowTicksLeft = Math.max(target.slagBleedSlowTicksLeft ?? 0, 12); target.slagBleedSlowSpeedMult = slowMult;
       invokeExpansionApplyDamage(callbacks, state, target, tickDmg, armorShred, target.x, target.y, -Math.PI / 2, 'slag_bleed', events, 2, undefined, true);
       if (target.hp <= 0) { anyKilled = true; callbacks.markAsherKilled?.(); }
     }
@@ -7875,7 +7879,9 @@ export function stepAsherScorchBurnsExpansion(state: SimState, events: SimEvent[
       const a = scorchBurnTargetsScratch[i]!;
       if (!isAsherEngageable(a, state.tick) || (a.scorchBurnTicksLeft ?? 0) <= 0) continue;
       const dps = sanitizeFinite(a.scorchBurnDps ?? 0, 0, 0, 1_000_000);
-      if (dps > 0) invokeExpansionApplyDamage(callbacks, state, a, dps * FIXED_DT, clamp(sanitizeFinite(a.scorchBurnArmorShred ?? 0.35, 0.35, 0, 1), 0, 1), a.x, a.y, -Math.PI / 2, 'slag_contagion', events, 2, undefined, true);
+      const inZone = queryBestActiveBurnZoneAtAsher(state, a);
+      const effectiveDps = Math.max(0, dps - (inZone ? burnZoneQueryDpsScratch : 0));
+      if (effectiveDps > 0) invokeExpansionApplyDamage(callbacks, state, a, effectiveDps * FIXED_DT, clamp(sanitizeFinite(a.scorchBurnArmorShred ?? 0.35, 0.35, 0, 1), 0, 1), a.x, a.y, -Math.PI / 2, 'slag_contagion', events, 2, undefined, true);
       if (a.hp <= 0) anyKilled = true;
       else {
         const nextTicks = Math.max(0, Math.trunc(a.scorchBurnTicksLeft!) - 1);
@@ -8065,7 +8071,8 @@ export function tryTriggerEmergencyBulkheadExpansion(state: SimState, events: Si
   if (em === undefined || em.hasEmergencyBulkhead !== true || em.bulkheadUsedThisTide === true || (state.phase !== 'combat' && state.phase !== 'intermission')) return false;
   em.bulkheadUsedThisTide = true;
   const invulnTicks = Math.max(1, Math.trunc(em.bulkheadInvulnDurationTicks ?? Math.round(BULKHEAD_CFG.invulnDurationSec * TICK_RATE)));
-  em.bulkheadInvulnTicksLeft = invulnTicks; em.bulkheadCoolPenaltyActive = true;
+  const appliedInvulnTicks = state.phase === 'combat' ? invulnTicks : 0;
+  em.bulkheadInvulnTicksLeft = appliedInvulnTicks; em.bulkheadCoolPenaltyActive = true;
   state.hp = Math.min(sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000), 1);
   const turret = state.turret; const wasOverheated = turret.overheated;
   turret.heat = 0; turret.overheated = false; turret.overheatExtraLockTicks = 0;
@@ -8075,6 +8082,6 @@ export function tryTriggerEmergencyBulkheadExpansion(state: SimState, events: Si
     turret.fireCooldownTier = clampThrottleTier(turret.throttleTier);
     events.push({ type: 'overheat', tick: state.tick, entered: false });
   }
-  events.push({ type: 'emergency_bulkhead', tick: state.tick, invulnTicks, remainingHp: state.hp });
+  events.push({ type: 'emergency_bulkhead', tick: state.tick, invulnTicks: appliedInvulnTicks, remainingHp: state.hp });
   return true;
 }
