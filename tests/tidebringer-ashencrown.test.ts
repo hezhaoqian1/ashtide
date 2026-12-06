@@ -19,6 +19,7 @@ import {
 import {
   BARRAGE_CORE_EXPOSED_HARDNESS,
   BARRAGE_CORE_EXPOSED_SHIELD_DR,
+  BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO,
   BOSS_CORRIDOR_HALF_WIDTH,
   DEFAULT_ASHER_SPEC,
   DEFAULT_TURRET_SPEC,
@@ -37,8 +38,10 @@ import {
   getOrCreateExpansionMods,
   hashSimState,
   isBossEntering,
+  isTidebringerBarrageCoreExposed,
   isTurretHeatFlareVentReady,
   makeWardenSpec,
+  maybeTriggerTidebringerChargeInterrupt,
   notifyTidebringerKilled,
   resolveTidebringerPhaseInterruptThresholdRatio,
   resolveTidebringerPhaseSummon,
@@ -52,6 +55,7 @@ import {
   type BossSpawnEvent,
   type BossWarningEvent,
   type HitEvent,
+  type SimEvent,
   type SimState,
   type TideConfig,
   type TurretHitEvent,
@@ -2001,6 +2005,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     const def = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
     const p2 = def.phases[1]!;
     const p3 = def.phases[2]!;
+    expect(BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO).toBe(0.035);
 
     // A. T20 P3 explicit chargeInterrupt data contract & live lunge_surge interrupt (324 dmg < 720 old 10% fallback)
     expect(def.baseHp, 'Commit #68 must NEVER nerf Ashencrown baseHp').toBe(4500);
@@ -2175,9 +2180,9 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       'Exit Path 2 (interrupt) restores shieldDamageReduction to 0.24',
     ).toBeCloseTo(p2.shieldDamageReduction, 6);
 
-    // Exit Path 3: phase transition P2 -> P3 during ranged_barrage telegraph -> cleanly adopts P3 0.40 / 0.22
+    // Exit Path 3: phase transition P2 -> P3 during shielded ranged_barrage telegraph -> cleanly adopts P3 0.40 / 0.22
     p2Boss.chargeInterruptStaggerTicks = 0;
-    p2Boss.shield = 0;
+    p2Boss.shield = p2Boss.maxShield;
     p2Boss.pressureCooldownTicks = 1;
     stepSim(p2State, { aimX: TURRET_X, aimY: 200, holdFire: false });
     expect(p2Boss.telegraphKind).toBe('ranged_barrage');
@@ -2466,7 +2471,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(isTurretHeatFlareVentReady({ ...readyBase, shotsFired: -3 })).toBe(false);
     expect(isTurretHeatFlareVentReady({ ...readyBase, shotsFired: Number.NaN })).toBe(false);
     expect(isTurretHeatFlareVentReady({ ...readyBase, shotsFired: Number.POSITIVE_INFINITY })).toBe(false);
-    expect(isTurretHeatFlareVentReady({ ...readyBase, heat: 0 })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, heat: 0 })).toBe(true);
     expect(isTurretHeatFlareVentReady({ ...readyBase, heat: -5 })).toBe(false);
     expect(isTurretHeatFlareVentReady({ ...readyBase, heat: Number.NaN })).toBe(false);
     expect(isTurretHeatFlareVentReady({ ...readyBase, heat: Number.POSITIVE_INFINITY })).toBe(false);
@@ -2607,6 +2612,44 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       expect(state.turret.inRedlineZone).toBe(false);
     }
 
+    // (2d) [Commit #79B / R39-F1] T20 P1 low-heat cease-fire immunity & strict monotonicity under 0.82x thermal_suppression:
+    //      coolRate=20 cools 14.76 over 0.9s (54 ticks): heat0=0 -> 0 <= heat0=10 -> 0 <= heat0=25 -> ~2.24
+    {
+      const runP1CeaseFire = (initialHeat: number) => {
+        const { state, boss } = setupAshencrownP1(79150 + initialHeat, 20, 10);
+        state.turret.shotsFired = 3;
+        state.turret.heat = initialHeat;
+        state.turret.recoil = 0;
+        state.turret.fireCooldown = 0;
+        boss.telegraphKind = 'heat_flare';
+        boss.telegraphTicksLeft = 54;
+        boss.telegraphTotalTicks = 54;
+        let flareEv: BossAbilityEvent | undefined;
+        for (let t = 0; t < 60 && !flareEv; t += 1) {
+          const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+          flareEv = evs.find(
+            (e): e is BossAbilityEvent =>
+              e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+          );
+        }
+        return { endHeat: state.turret.heat, flareEv };
+      };
+      const c0 = runP1CeaseFire(0);
+      const c10 = runP1CeaseFire(10);
+      const c25 = runP1CeaseFire(25);
+      expect(c0.flareEv?.value).toBe(0);
+      expect(c0.flareEv?.counterplayBreak).toBe(true);
+      expect(c0.endHeat).toBe(0);
+      expect(c10.flareEv?.value).toBe(0);
+      expect(c10.flareEv?.counterplayBreak).toBe(true);
+      expect(c10.endHeat).toBe(0);
+      expect(c25.flareEv?.value).toBe(0);
+      expect(c25.flareEv?.counterplayBreak).toBe(true);
+      expect(c25.endHeat).toBeCloseTo(25 - 20 * 0.82 * (54 * FIXED_DT) - 8, 4);
+      expect(c0.endHeat).toBeLessThanOrEqual(c10.endHeat);
+      expect(c10.endHeat).toBeLessThanOrEqual(c25.endHeat);
+    }
+
     // 3. Twin-run + JSON round-trip hashSimState determinism across vent-deflect detonation
     const runTwin = (roundTripMid: boolean): string[] => {
       const { state, boss } = setupAshencrownP1(78104, 12, 14);
@@ -2634,5 +2677,269 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     const twinRt = runTwin(true);
     expect(twinA).toEqual(twinB);
     expect(twinRt).toEqual(twinA);
+  });
+
+  it('19. [Commit #79B / R39-F6] eliminates unshielded T20 P2 ranged_barrage hardness tear and awards phase-gated 3.5% maxHp bare-core HP backfire on interrupt', () => {
+    const def = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+    const p2 = def.phases[1]!;
+    const p3 = def.phases[2]!;
+    expect(BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO).toBe(0.035);
+
+    const makeAshencrownP2State = (seed: number, damage = 220) => {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 2000,
+        turretSpec: makePrecisionTurret({ damage }),
+        tideProvider: makeAshencrownSoloTide(),
+      });
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const boss = findBoss(state);
+      boss.entranceComplete = true;
+      boss.phase1SummonTriggered = true;
+      boss.x = TURRET_X;
+      boss.y = 460;
+      boss.formIndex = 2;
+      boss.phaseTransitionTicks = 0;
+      boss.hp = Math.ceil(boss.maxHp * p2.hpThresholdRatio); // 4752
+      boss.shield = Math.round(boss.maxHp * p2.shieldGrantRatio); // 720
+      boss.maxShield = boss.shield;
+      boss.hardness = p2.armorHardness;
+      boss.baseHardness = p2.armorHardness;
+      boss.shieldDamageReduction = p2.shieldDamageReduction;
+      boss.chargeInterruptThresholdRatio = resolveTidebringerPhaseInterruptThresholdRatio(p2); // 0.03 -> 216
+      boss.summonCooldownTicks = 9999;
+      boss.pressureCooldownTicks = 9999;
+      state.ashers = [boss];
+      return { state, boss };
+    };
+
+    // 1. Unshielded T20 P2 starting ranged_barrage MUST keep phase hardness (0.38) & shieldDR (0.24)
+    //    strictly synchronized with isTidebringerBarrageCoreExposed === false (0 hardness tear!).
+    {
+      const { state, boss } = makeAshencrownP2State(79601, 50);
+      boss.shield = 0;
+      boss.pressureCooldownTicks = 1;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(boss.telegraphKind).toBe('ranged_barrage');
+      expect(isTidebringerBarrageCoreExposed(boss)).toBe(false);
+      expect(boss.hardness, 'unshielded barrage start keeps P2 hardness 0.38').toBeCloseTo(p2.armorHardness, 6);
+      expect(boss.shieldDamageReduction, 'unshielded barrage start keeps P2 shieldDR 0.24').toBeCloseTo(
+        p2.shieldDamageReduction,
+        6,
+      );
+      // Subsequent telegraph tick keeps exact 0.38 / 0.24
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(boss.telegraphKind).toBe('ranged_barrage');
+      expect(boss.hardness).toBeCloseTo(p2.armorHardness, 6);
+      expect(boss.shieldDamageReduction).toBeCloseTo(p2.shieldDamageReduction, 6);
+    }
+
+    // 2. Mid-telegraph sub-threshold shield shatter (e.g. 5-HP sliver broken by 50 dmg < 216 threshold):
+    //    immediately restores hardness=0.38 & shieldDR=0.24 on the EXACT same hit tick AND subsequent telegraph ticks!
+    {
+      const { state, boss } = makeAshencrownP2State(79602, 50);
+      boss.shield = 5;
+      boss.pressureCooldownTicks = 1;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(boss.telegraphKind).toBe('ranged_barrage');
+      expect(isTidebringerBarrageCoreExposed(boss)).toBe(true);
+      expect(boss.hardness).toBeCloseTo(BARRAGE_CORE_EXPOSED_HARDNESS, 6);
+
+      // Fire 1 shot that shatters the 5-HP sliver without reaching interrupt threshold (50 < 216, 5 < 43.2)
+      let hitTickObserved = false;
+      for (let t = 0; t < 10 && !hitTickObserved; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+        if (evs.some((e) => e.type === 'hit' && e.targetId === boss.id)) {
+          hitTickObserved = true;
+          expect(evs.some((e) => e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt')).toBe(false);
+          expect(boss.shield).toBe(0);
+          expect(boss.telegraphKind).toBe('ranged_barrage');
+          expect(isTidebringerBarrageCoreExposed(boss)).toBe(false);
+          expect(boss.hardness, 'same-tick mid-telegraph shield break restores hardness 0.38').toBeCloseTo(
+            p2.armorHardness,
+            6,
+          );
+          expect(boss.shieldDamageReduction, 'same-tick mid-telegraph shield break restores shieldDR 0.24').toBeCloseTo(
+            p2.shieldDamageReduction,
+            6,
+          );
+        }
+      }
+      expect(hitTickObserved).toBe(true);
+    }
+
+    // 3. Bare-core HP backfire on unshielded T20 P2 ranged_barrage interrupt:
+    //    3.5% maxHp = Math.round(7200 * 0.035) = 252 HP deducted, backfireShieldDamage omitted, counterplayBreak: true!
+    {
+      const { state, boss } = makeAshencrownP2State(79603, 220);
+      boss.shield = 0;
+      boss.hp = 4000;
+      boss.pressureCooldownTicks = 1;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(boss.telegraphKind).toBe('ranged_barrage');
+
+      let intrEv: BossAbilityEvent | undefined;
+      for (let t = 0; t < 10 && !intrEv; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+        intrEv = evs.find(
+          (e): e is BossAbilityEvent =>
+            e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger',
+        );
+      }
+      const expectedBackfireHp = Math.round(boss.maxHp * BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO); // 252
+      expect(expectedBackfireHp).toBe(252);
+      expect(intrEv).toBeDefined();
+      expect(intrEv?.backfireShieldDamage, 'bare-core interrupt MUST omit backfireShieldDamage').toBeUndefined();
+      expect(intrEv?.counterplayBreak, 'bare-core HP backfire stamps counterplayBreak: true').toBe(true);
+      expect(intrEv?.value).toBe(220 + expectedBackfireHp);
+      expect(boss.hp).toBeCloseTo(4000 - 220 - expectedBackfireHp, 5);
+      expect(boss.chargeInterruptStaggerTicks).toBe(27);
+      expect(boss.hardness).toBeCloseTo(p2.armorHardness, 6);
+      expect(boss.shieldDamageReduction).toBeCloseTo(p2.shieldDamageReduction, 6);
+    }
+
+    // 4. Phase-gate floor protection (P2 -> P3 threshold ceil(7200 * 0.33) = 2376 -> floor = 2377):
+    //    MUST clamp bare-core backfire to 2377 and NEVER skip P2->P3 phase transition!
+    {
+      const { state, boss } = makeAshencrownP2State(79604, 220);
+      const p3Threshold = Math.ceil(boss.maxHp * p3.hpThresholdRatio); // 2376
+      boss.shield = 0;
+      boss.hp = p3Threshold + 264; // 2640 -> after 220 hit = 2420 (> 2376), 252 backfire clamped to 2377 (actual=43)!
+      boss.pressureCooldownTicks = 1;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+
+      let intrEv: BossAbilityEvent | undefined;
+      for (let t = 0; t < 10 && !intrEv; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+        intrEv = evs.find(
+          (e): e is BossAbilityEvent =>
+            e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger',
+        );
+      }
+      expect(intrEv).toBeDefined();
+      expect(boss.formIndex, 'phase-gate clamp preserves formIndex=2').toBe(2);
+      expect(boss.hp, 'bare-core backfire clamps strictly at P3 threshold + 1').toBe(p3Threshold + 1);
+      expect(intrEv?.counterplayBreak).toBe(true);
+      expect(intrEv?.value).toBe(220 + 43);
+
+      // Already at floor (hp === 2377): direct interrupt deals 0 HP backfire (never heals, never crosses gate)
+      boss.telegraphKind = 'ranged_barrage';
+      boss.telegraphTicksLeft = 40;
+      boss.telegraphTotalTicks = 75;
+      boss.telegraphDamageTaken = 0;
+      const directEvs: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(state, boss, 0, 220, directEvs)).toBe(true);
+      expect(boss.hp).toBe(p3Threshold + 1);
+      const floorEv = directEvs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger',
+      );
+      expect(floorEv?.counterplayBreak).toBeUndefined();
+      expect(floorEv?.value).toBe(220);
+    }
+
+    // 5. Final-form 1-HP floor protection: never creates a 0-HP stall entity bypassing kill pipeline!
+    {
+      const { state, boss } = makeAshencrownP2State(79605, 220);
+      boss.formIndex = 3; // final phase
+      boss.shield = 0;
+      boss.hp = 100;
+      boss.telegraphKind = 'ranged_barrage';
+      boss.telegraphTicksLeft = 40;
+      boss.telegraphTotalTicks = 75;
+      boss.telegraphDamageTaken = 0;
+      boss.chargeInterruptThresholdRatio = 0.03;
+      const directEvs: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(state, boss, 0, 350, directEvs)).toBe(true);
+      expect(boss.hp, 'final-form bare-core backfire clamps strictly at 1 HP').toBe(1);
+    }
+
+    // 6. Mutual exclusion & non-Ashencrown guard:
+    //    (a) Shielded Ashencrown P2 takes 30% shield backfire (216) and 0 HP backfire
+    {
+      const { state, boss } = makeAshencrownP2State(79606, 260);
+      boss.hp = 4000;
+      boss.shield = boss.maxShield; // 720
+      boss.pressureCooldownTicks = 1;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      let intrEv: BossAbilityEvent | undefined;
+      for (let t = 0; t < 10 && !intrEv; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+        intrEv = evs.find(
+          (e): e is BossAbilityEvent =>
+            e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger',
+        );
+      }
+      expect(intrEv?.backfireShieldDamage).toBe(216);
+      expect(intrEv?.counterplayBreak).toBeUndefined();
+      expect(boss.hp, 'shielded barrage interrupt deals 0 bare-core HP backfire').toBe(4000);
+    }
+
+    //    (b) Non-Ashencrown (Veilcaster P2 unshielded) does NOT receive Ashencrown bare-core HP backfire
+    {
+      const vState = createSimState(79607, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 2000,
+        turretSpec: makePrecisionTurret({ damage: 100 }),
+        tideProvider: () => ({
+          tide: 10,
+          name: '灰幕裸核对照组',
+          isBossTide: true,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: makeWardenSpec(10),
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [HIGHWAY_LANES[2]!],
+            },
+          ],
+        }),
+      });
+      stepSim(vState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const vBoss = findBoss(vState);
+      vBoss.entranceComplete = true;
+      vBoss.phase1SummonTriggered = true;
+      vBoss.formIndex = 2;
+      vBoss.x = TURRET_X;
+      vBoss.y = 460;
+      vBoss.hp = 700;
+      vBoss.shield = 0;
+      vBoss.telegraphKind = 'ranged_barrage';
+      vBoss.telegraphTicksLeft = 40;
+      vBoss.telegraphTotalTicks = 57;
+      vBoss.telegraphDamageTaken = 0;
+      vBoss.chargeInterruptThresholdRatio = 0.04;
+      const vEvs: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(vState, vBoss, 0, 100, vEvs)).toBe(true);
+      expect(vBoss.hp, 'Veilcaster P2 does not trigger Ashencrown bare-core HP backfire').toBe(700);
+    }
+
+    // 7. Twin-run + mid-interrupt JSON round-trip determinism
+    const runDeterminism = (roundTrip: boolean): string[] => {
+      const { state, boss } = makeAshencrownP2State(79608, 220);
+      let s = state;
+      boss.shield = 0;
+      boss.hp = 4000;
+      boss.pressureCooldownTicks = 1;
+      const hashes: string[] = [];
+      for (let t = 0; t < 35; t += 1) {
+        if (roundTrip && t === 3) {
+          s = JSON.parse(JSON.stringify(s)) as SimState;
+        }
+        const curBoss = findBoss(s);
+        stepSim(s, { aimX: curBoss.x, aimY: curBoss.y, holdFire: t === 5 });
+        hashes.push(hashSimState(s));
+      }
+      return hashes;
+    };
+    const hA = runDeterminism(false);
+    const hB = runDeterminism(false);
+    const hRt = runDeterminism(true);
+    expect(hA).toEqual(hB);
+    expect(hRt).toEqual(hA);
   });
 });
