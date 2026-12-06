@@ -139,7 +139,6 @@ import {
   DEFAULT_THROTTLE_CONTROLS_LAYOUT,
   DamageNumberPool,
   DenseDamageAggregator,
-  HORDE_THROTTLED_PEAK_ALPHA,
   HitFlashController,
   HitstopController,
   HordeSpecialFxController,
@@ -510,6 +509,12 @@ const RETICLE_CHAMBER_READY_PIP_ON_COLOR = 0xcdbe88;
 // WCAG 2.1 SC 2.3.1: max |dL| <= 0.083 < 0.085 & 340ms post-exit refractory cooldown (pinned while active, decays only while inactive => <= 2.94 Hz)
 const RETICLE_COUNTERPLAY_BREAK_BURST_MS = 220;
 const RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS = 340;
+// WCAG 2.1 SC 2.3.1: refractory hold on Boss top-bar heat_flare [泄压就绪](9) <-> [停火泄压](10) swaps (<= 2.94 Hz < 3 Hz)
+const HEAT_FLARE_HUD_TAG_HOLD_MS = 340;
+// Muted peak alpha caps for bright-launched spit bolts whose impact was window-throttled or superseded (impactBright=false):
+// heat Flash-OFF 0xd99226 @ 0.10 keeps |ΔL| <= 0.085 float (0.087 8-bit) < 0.09 < 0.10 over #FFFDF7 & #FFFFFF.
+const MUTED_HEAT_SPIT_IMPACT_MAX_ALPHA = 0.1;
+const MUTED_ACID_SPIT_IMPACT_MAX_ALPHA = 0.14;
 const RETICLE_COUNTERPLAY_BREAK_CY_OFFSET = -10.8;
 const RETICLE_COUNTERPLAY_BREAK_HALF_H = 1.9;
 const RETICLE_COUNTERPLAY_BREAK_WING_OFFSET = 31.1;
@@ -5944,6 +5949,9 @@ export class AshtideScene extends Phaser.Scene {
   private lastBossBarTetherCount = -1;
   private lastBossBarInterruptStagger = false;
   private lastBossBarTelegraphTagCode = -1;
+  private heatFlareHudTagHoldCode: 0 | 9 | 10 = 0;
+  private heatFlareHudTagHoldMs = 0;
+  private heatFlareHudTagBossId = -1;
   private lastBossBarHpColorKey = -1;
   private lastBossBarNameText = '';
   private lastBossBarFormText = '';
@@ -7912,6 +7920,7 @@ export class AshtideScene extends Phaser.Scene {
     this.summonedEscortScratch.length = 0;
     this.sceneBrightOpenedThisFrame = false;
     this.prePendingBrightSpitRefsScratch.fill(null);
+    this.clearHeatFlareHudTagHold();
     this.hitImpactRingBrightCooldownMs = 0;
     this.hitImpactRingBrightBurstTick = -1;
     this.hitImpactRingBrightBurstState = false;
@@ -13030,6 +13039,12 @@ export class AshtideScene extends Phaser.Scene {
     this.bossLawSweepBrightCooldownMs = 0;
   }
 
+  private clearHeatFlareHudTagHold(): void {
+    this.heatFlareHudTagHoldCode = 0;
+    this.heatFlareHudTagHoldMs = 0;
+    this.heatFlareHudTagBossId = -1;
+  }
+
   private resetBossHudCache(): void {
     this.bossCacheAshersRef = null;
     this.bossCacheAsherIndex = -1;
@@ -13056,6 +13071,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastBossBarTetherCount = -1;
     this.lastBossBarInterruptStagger = false;
     this.lastBossBarTelegraphTagCode = -1;
+    this.clearHeatFlareHudTagHold();
     this.lastBossBarHpColorKey = -1;
     this.lastBossBarNameText = '';
     this.lastBossBarFormText = '';
@@ -17660,6 +17676,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'tide_start': {
+          this.clearHeatFlareHudTagHold();
           this.ashlingDebutBanner.dismiss();
           this.hideAshlingDebutLabels();
           this.bannerSuppressedByDebut = false;
@@ -20708,6 +20725,20 @@ export class AshtideScene extends Phaser.Scene {
     if (this.breachFlashCooldownMs > 0) {
       this.breachFlashCooldownMs = Math.max(0, this.breachFlashCooldownMs - safeStrobeDtMs);
     }
+    if (!Number.isFinite(this.heatFlareHudTagHoldMs)) {
+      this.heatFlareHudTagHoldMs =
+        this.heatFlareHudTagHoldCode !== 0 ? HEAT_FLARE_HUD_TAG_HOLD_MS : 0;
+    } else if (this.heatFlareHudTagHoldMs > 0) {
+      if (this.heatFlareHudTagHoldMs > HEAT_FLARE_HUD_TAG_HOLD_MS) {
+        this.heatFlareHudTagHoldMs = HEAT_FLARE_HUD_TAG_HOLD_MS;
+      }
+      if (counterplayBreakDecayMs > 0) {
+        this.heatFlareHudTagHoldMs = Math.max(
+          0,
+          this.heatFlareHudTagHoldMs - counterplayBreakDecayMs,
+        );
+      }
+    }
 
     if (this.bannerTimerMs > 0) {
       this.bannerTimerMs = Math.max(0, this.bannerTimerMs - rawDtMs);
@@ -21772,7 +21803,7 @@ export class AshtideScene extends Phaser.Scene {
         let pendingSpitCount = 0;
         for (let si = 0; si < preSpits.length && pendingSpitCount < MAX_ACID_SPIT_BOLTS; si += 1) {
           const sp = preSpits[si];
-          if (sp !== undefined && sp.bright && sp.impactAlpha <= 0) {
+          if (sp !== undefined && sp.bright && !sp.impactBright) {
             this.prePendingBrightSpitRefsScratch[pendingSpitCount] = sp;
             pendingSpitCount += 1;
           }
@@ -21781,7 +21812,7 @@ export class AshtideScene extends Phaser.Scene {
         for (let pi = 0; pi < pendingSpitCount; pi += 1) {
           const sp = this.prePendingBrightSpitRefsScratch[pi];
           this.prePendingBrightSpitRefsScratch[pi] = null;
-          if (sp !== null && sp !== undefined && sp.bright && sp.impactAlpha > HORDE_THROTTLED_PEAK_ALPHA) {
+          if (sp !== null && sp !== undefined && sp.bright && sp.impactBright) {
             this.sceneBrightOpenedThisFrame = true;
           }
         }
@@ -34883,10 +34914,13 @@ export class AshtideScene extends Phaser.Scene {
     let totalThrottledHordeFx = 0;
     for (let i = 0; i < spits.length; i += 1) {
       const bolt = spits[i];
+      if (!bolt) {
+        continue;
+      }
+      const boltBright = bolt.bright !== false;
       if (
-        bolt &&
-        bolt.trailAlpha > 0.01 &&
-        ((bolt as { readonly bright?: boolean }).bright ?? true) === false
+        (bolt.trailAlpha > 0.01 && !boltBright) ||
+        (boltBright && bolt.impactAlpha > 0.01 && bolt.impactBright === false)
       ) {
         totalThrottledHordeFx += 1;
       }
@@ -34922,7 +34956,8 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
       const isHeatBolt = bolt.variant === 'heat';
-      const boltBright = (bolt as { readonly bright?: boolean }).bright ?? true;
+      const boltBright = bolt.bright !== false;
+      const impactBright = boltBright && bolt.impactBright !== false;
       const boostHeat = isHeatBolt && boltBright;
       const drawBoltColor = isHeatBolt
         ? effFlash > 0
@@ -35013,7 +35048,7 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
       }
-      if (boltBright && bolt.impactAlpha > 0.01) {
+      if (impactBright && bolt.impactAlpha > 0.01) {
         const impactClip =
           isHeatBolt && bolt.targetY >= DEFENSE_LINE_Y
             ? projHudClip
@@ -35141,6 +35176,27 @@ export class AshtideScene extends Phaser.Scene {
             impactClip,
           );
         }
+      } else if (boltBright && bolt.impactAlpha > 0.01) {
+        const impactClip =
+          isHeatBolt && bolt.targetY >= DEFENSE_LINE_Y
+            ? projHudClip
+            : ashlingHudClip;
+        const mutedImpactAlpha =
+          Math.min(
+            bolt.impactAlpha,
+            isHeatBolt ? MUTED_HEAT_SPIT_IMPACT_MAX_ALPHA : MUTED_ACID_SPIT_IMPACT_MAX_ALPHA,
+          ) * hordeThrottledInv;
+        drawPrecomputedRingFast(
+          fx,
+          bolt.targetX,
+          bolt.targetY,
+          bolt.impactRadius,
+          12,
+          2.6,
+          drawBoltColor,
+          mutedImpactAlpha,
+          impactClip,
+        );
       }
     }
 
@@ -37529,6 +37585,33 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
       }
+      if (telegraphTagCode === 9 || telegraphTagCode === 10) {
+        const rawTagCode = telegraphTagCode;
+        const bossId =
+          activeBoss !== null && Number.isFinite(activeBoss.id) ? activeBoss.id : -1;
+        if (this.heatFlareHudTagHoldCode === 0 || this.heatFlareHudTagBossId !== bossId) {
+          this.heatFlareHudTagHoldCode = rawTagCode;
+          this.heatFlareHudTagHoldMs = 0;
+          this.heatFlareHudTagBossId = bossId;
+        } else if (rawTagCode !== this.heatFlareHudTagHoldCode) {
+          const safeHoldMs = Number.isFinite(this.heatFlareHudTagHoldMs)
+            ? this.heatFlareHudTagHoldMs
+            : HEAT_FLARE_HUD_TAG_HOLD_MS;
+          if (safeHoldMs <= 0) {
+            this.heatFlareHudTagHoldCode = rawTagCode;
+            this.heatFlareHudTagHoldMs = HEAT_FLARE_HUD_TAG_HOLD_MS;
+          } else {
+            this.heatFlareHudTagHoldMs = Math.min(safeHoldMs, HEAT_FLARE_HUD_TAG_HOLD_MS);
+          }
+        }
+        telegraphTagCode = this.heatFlareHudTagHoldCode;
+      } else if (
+        this.heatFlareHudTagHoldCode !== 0 ||
+        this.heatFlareHudTagHoldMs !== 0 ||
+        this.heatFlareHudTagBossId !== -1
+      ) {
+        this.clearHeatFlareHudTagHold();
+      }
       if (interruptStaggered && activeBoss !== null) {
         const hudStaggerRatio = this.resolveBossStaggerRatio(activeBoss);
         if (hudStaggerRatio > 0) {
@@ -38057,6 +38140,7 @@ export class AshtideScene extends Phaser.Scene {
       }
     } else {
       this.clearActiveBossLawSweep();
+      this.clearHeatFlareHudTagHold();
       this.bossBarNameLabel.setVisible(false);
       this.bossBarFormLabel.setVisible(false);
       this.bossBarHpLabel.setVisible(false);
