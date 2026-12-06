@@ -19930,9 +19930,21 @@ export class AshtideScene extends Phaser.Scene {
     this.chamberReadyAudioCooldownMs = Number.isFinite(this.chamberReadyAudioCooldownMs)
       ? Math.max(0, this.chamberReadyAudioCooldownMs - coolDecayMs)
       : 0;
-    this.reticleChamberBackingCooldownMs = Number.isFinite(this.reticleChamberBackingCooldownMs)
-      ? Math.max(0, this.reticleChamberBackingCooldownMs - coolDecayMs)
-      : 0;
+    if (
+      !Number.isFinite(this.reticleChamberBackingCooldownMs) ||
+      this.reticleChamberBackingCooldownMs < 0
+    ) {
+      this.reticleChamberBackingCooldownMs = 0;
+    } else if (
+      !this.reticleChamberVisualActive &&
+      this.reticleChamberBackingCooldownMs > 0 &&
+      coolDecayMs > 0
+    ) {
+      this.reticleChamberBackingCooldownMs = Math.max(
+        0,
+        this.reticleChamberBackingCooldownMs - coolDecayMs,
+      );
+    }
     if (
       !this.sim ||
       this.sim.phase !== 'combat' ||
@@ -24338,10 +24350,11 @@ export class AshtideScene extends Phaser.Scene {
             ? this.reticleChamberBackingCooldownMs
             : 0;
           if (this.reticleChamberVisualActive || backingCooldown <= 0) {
-            if (!this.reticleChamberVisualActive) {
-              this.reticleChamberVisualActive = true;
-              this.reticleChamberBackingCooldownMs = RETICLE_CHAMBER_BACKING_COOLDOWN_MS;
-            }
+            this.reticleChamberVisualActive = true;
+            this.reticleChamberBackingCooldownMs = Math.max(
+              backingCooldown,
+              RETICLE_CHAMBER_BACKING_COOLDOWN_MS,
+            );
             if (reticleChamber.chambering) {
               const reducedMotion = this.isReducedMotionActive();
               const calmMode = !flashVisible || reducedMotion;

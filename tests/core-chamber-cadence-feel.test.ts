@@ -1807,6 +1807,138 @@ describe('Core Tactile Feel Rank #4 — Diegetic Inner-Bore Heavy-Shot Chamber R
         }
       }
 
+      // 5e. [R3 P1] Backing refractory cooldown MUST stay armed at 340ms while continuously visible (>= 400ms),
+      //     preventing 60 Hz ON->OFF->ON blinks after a long heavy cycle, capping opposing luminance transitions <= 6
+      //     (<= 3 full flashes) in EVERY 1000ms sliding window, while keeping rhythmic firing & <=75ms ready-pip re-fire seamless!
+      for (const oscStepMs of [1000 / TICK_RATE, 50] as const) {
+        s.startNewRun(9417);
+        s.sim = makeCombatSim('ashlance', 9417);
+        s.aimX = 270;
+        s.aimY = 360;
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0, reducedMotion: false };
+        s.prefersReducedMotion = false;
+        s.fxGfx.recordTriangles = true;
+
+        // Hold inner-bore continuously visible for 25 frames = 416.7ms (> 340ms!) on ashlance T0 (603ms)
+        const fixedDtMs = 1000 / TICK_RATE;
+        let simClockMs = 0;
+        s.sim.turret.throttleTier = 0;
+        for (let f = 0; f < 25; f += 1) {
+          if (f > 0) {
+            simClockMs += fixedDtMs;
+            s.updateVisualEffects(fixedDtMs, fixedDtMs, 0, fixedDtMs);
+          }
+          s.sim.turret.fireCooldown = 0.45;
+          s.fxGfx.clear();
+          s.renderWorld(1);
+          const bore = classifyInnerBoreTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
+          expect(bore.boreBacking.length, `stepMs=${oscStepMs} warmup f=${f}: continuously visible`).toBeGreaterThanOrEqual(10);
+          expect(
+            s.reticleChamberBackingCooldownMs,
+            `stepMs=${oscStepMs} warmup f=${f}: cooldown stays armed at 340ms while visible`,
+          ).toBeCloseTo(340, 3);
+        }
+
+        // Now oscillate T1 (0.392s >= 0.34s) <-> T2 (0.306s < 0.34s) across 1500ms at oscStepMs cadence
+        const transitions: Array<{ readonly timeMs: number; readonly kind: 'ON_TO_OFF' | 'OFF_TO_ON' }> = [];
+        let prevVisible = true;
+        let lastOffTimeMs = Number.NEGATIVE_INFINITY;
+        const steps = Math.ceil(1500 / oscStepMs);
+        for (let k = 1; k <= steps; k += 1) {
+          simClockMs += oscStepMs;
+          // Start immediately on T2 (k=1 -> ON->OFF!) then alternate T1 / T2
+          s.sim.turret.throttleTier = k % 2 === 1 ? 2 : 1;
+          s.sim.turret.fireCooldown = 0.22;
+          s.reticleChamberReadyMs = 0;
+          s.updateVisualEffects(oscStepMs, oscStepMs, 0, oscStepMs);
+          s.fxGfx.clear();
+          s.renderWorld(1);
+          const bore = classifyInnerBoreTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
+          const visibleNow = bore.boreBacking.length > 0;
+          if (prevVisible && !visibleNow) {
+            transitions.push({ timeMs: simClockMs, kind: 'ON_TO_OFF' });
+            lastOffTimeMs = simClockMs;
+          } else if (!prevVisible && visibleNow) {
+            expect(
+              simClockMs - lastOffTimeMs,
+              `stepMs=${oscStepMs} t=${simClockMs.toFixed(1)}ms: OFF->ON re-entry must wait >= 340ms after ON->OFF`,
+            ).toBeGreaterThanOrEqual(340 - 1e-6);
+            transitions.push({ timeMs: simClockMs, kind: 'OFF_TO_ON' });
+          }
+          prevVisible = visibleNow;
+        }
+        expect(transitions.length, `stepMs=${oscStepMs}: observed transitions`).toBeGreaterThanOrEqual(3);
+        // Sliding 1000ms window check: strictly <= 6 opposing transitions (<= 3 full flashes) in EVERY 1000ms window!
+        for (let i = 0; i < transitions.length; i += 1) {
+          const winStart = transitions[i]!.timeMs;
+          let countInWindow = 0;
+          for (let j = i; j < transitions.length && transitions[j]!.timeMs < winStart + 1000 - 1e-6; j += 1) {
+            countInWindow += 1;
+          }
+          expect(
+            countInWindow,
+            `stepMs=${oscStepMs} window [${winStart.toFixed(1)}, ${(winStart + 1000).toFixed(1)}): <= 6 opposing transitions (<= 3 flashes)`,
+          ).toBeLessThanOrEqual(6);
+        }
+      }
+
+      // 5e-2. Rhythmic firing on ridgebreaker T1: chambering -> 75ms ready-pip -> click-fire within 75ms -> next chambering cycle has ZERO suppression!
+      s.startNewRun(9418);
+      s.sim = makeCombatSim('ridgebreaker', 9418, false);
+      s.aimX = 270;
+      s.aimY = 360;
+      s.fxGfx.recordTriangles = true;
+      const fixedDtMs = 1000 / TICK_RATE;
+      let nowMs = 5000;
+      s.pointerDownLeft = true;
+      nowMs += fixedDtMs;
+      scene.update(nowMs, fixedDtMs);
+      expect(s.sim.turret.shotsFired).toBe(1);
+      s.pointerDownLeft = false;
+
+      // Step through full chambering (ticks 1..37) + 2 ticks (33.3ms < 75ms) into ready-pip, then click-fire on tick 40!
+      for (let tick = 1; tick <= 45; tick += 1) {
+        if (tick === 40) {
+          s.pointerDownLeft = true;
+        } else if (tick === 41) {
+          s.pointerDownLeft = false;
+        }
+        nowMs += fixedDtMs;
+        scene.update(nowMs, fixedDtMs);
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        const bore = classifyInnerBoreTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY);
+        expect(
+          bore.boreBacking.length,
+          `rhythmic ready-pip re-fire tick ${tick}: zero suppression across chambering -> ready-pip -> fire -> chambering`,
+        ).toBeGreaterThanOrEqual(10);
+      }
+      expect(s.sim.turret.shotsFired).toBe(2);
+
+      // 5e-3. Rapid Armory open/close after >= 400ms continuously visible MUST also respect 340ms off-time refractory gate
+      s.openArmory(0);
+      expect(s.reticleChamberVisualActive).toBe(false);
+      expect(s.reticleChamberBackingCooldownMs).toBeCloseTo(340, 3);
+      nowMs += 50;
+      scene.update(nowMs, 50);
+      expect(s.reticleChamberBackingCooldownMs).toBeCloseTo(290, 3);
+      s.closeArmoryResumeRun(false);
+      s.sim.turret.fireCooldown = 0.4;
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      expect(
+        classifyInnerBoreTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY).boreBacking,
+        'rapid Armory toggle after >= 400ms visible blocked while 290ms refractory remains',
+      ).toHaveLength(0);
+      s.updateVisualEffects(295, 295, 0, 295);
+      expect(s.reticleChamberBackingCooldownMs).toBe(0);
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      expect(
+        classifyInnerBoreTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY).boreBacking.length,
+        're-emerges cleanly once full 340ms off-time expires',
+      ).toBeGreaterThanOrEqual(10);
+
       s.fxGfx.recordTriangles = false;
     } finally {
       scene.events.emit('shutdown');
