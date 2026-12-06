@@ -320,8 +320,8 @@ export function validateFrameWorkStats(
 }
 
 /**
- * [R47-C2 / R48-B1] Validates BOTH `performance.combatFrameWorkMs` and
- * `performance.simActiveCombatFrameWorkMs` via `validateFrameWorkStats`, count consistency
+ * [R47-C2 / R48-B1 / R48-C1] Validates BOTH `performance.combatFrameWorkMs` and
+ * `performance.simActiveCombatFrameWorkMs` via `validateFrameWorkStats`, exact count parity
  * against `combatFrames` and `combatFrames - hitstopFrozenFrames`, and cross-consistency:
  * - When `hitstopFrozenFrames === 0`, `simActive` MUST match `combatFrameWorkMs` within `1e-6`.
  * - When `hitstopFrozenFrames > 0` and `simActive.count > 0`, `simActive` is a subset so
@@ -330,7 +330,6 @@ export function validateFrameWorkStats(
 export function validateSimActiveCombatFrameWorkMs(
   r: PlaytestRunReport,
   label: string,
-  requireExactCombatFrames = false,
 ): string[] {
   const issues: string[] = [];
   const cfw = r.performance?.combatFrameWorkMs;
@@ -356,32 +355,20 @@ export function validateSimActiveCombatFrameWorkMs(
     );
   }
 
-  const isLegacyUnitStub =
-    !requireExactCombatFrames &&
-    cfw?.count === 10 &&
-    simActive?.count === 10 &&
-    validHitstopFrozen &&
-    hitstopFrozen === 0 &&
-    validCombatFrames &&
-    combatFrames > 0;
-
-  const expectedCfwCount = validCombatFrames && !isLegacyUnitStub ? combatFrames : undefined;
   const cfwIssues = validateFrameWorkStats(cfw, `${label}: performance.combatFrameWorkMs`, {
     requirePositiveCount: validCombatFrames && combatFrames > 0,
-    ...(expectedCfwCount !== undefined ? { expectedCount: expectedCfwCount } : {}),
+    ...(validCombatFrames ? { expectedCount: combatFrames } : {}),
   });
   issues.push(...cfwIssues);
 
   const hasValidSimActiveTarget =
     validCombatFrames && validHitstopFrozen && hitstopFrozen <= combatFrames;
-  const expectedSimActiveCount =
-    hasValidSimActiveTarget && !isLegacyUnitStub ? combatFrames - hitstopFrozen : undefined;
   const simActiveIssues = validateFrameWorkStats(
     simActive,
     `${label}: performance.simActiveCombatFrameWorkMs`,
     {
       requirePositiveCount: hasValidSimActiveTarget && combatFrames - hitstopFrozen > 0,
-      ...(expectedSimActiveCount !== undefined ? { expectedCount: expectedSimActiveCount } : {}),
+      ...(hasValidSimActiveTarget ? { expectedCount: combatFrames - hitstopFrozen } : {}),
     },
   );
   issues.push(...simActiveIssues);
@@ -444,7 +431,6 @@ export function validateSimActiveCombatFrameWorkMs(
 export function validateThrottleAndRedlineConsistency(
   r: PlaytestRunReport,
   label: string,
-  options?: { readonly allowLegacySyntheticOverRedline?: boolean },
 ): string[] {
   const issues: string[] = [];
   const g = r.gameplay;
@@ -514,7 +500,7 @@ export function validateThrottleAndRedlineConsistency(
           `${label}: redlineFrameRatio=${g.redlineFrameRatio} mismatches redlineFrames/combatFrames=${roundMetric(expectedRatio, 4)} (${g.redlineFrames}/${g.combatFrames})`,
         );
       }
-    } else if (!options?.allowLegacySyntheticOverRedline) {
+    } else {
       issues.push(
         `${label}: redlineFrames=${g.redlineFrames} exceeds combatFrames=${g.combatFrames}`,
       );
@@ -539,10 +525,9 @@ function hasValidVictoryHp(gameplay: PlaytestGameplayMetrics): boolean {
  * [R46-A / P2 / P3] Shared per-run provenance validator enforced by BOTH
  * `evaluateComparableMultiRunSpread` and `evaluatePolicyPairGate`.
  */
-function validateRunProvenance(
+export function validateRunProvenance(
   r: PlaytestRunReport,
   label: string,
-  options?: { readonly requireExactCombatFrames?: boolean },
 ): string[] {
   const issues: string[] = [];
 
@@ -783,9 +768,7 @@ function validateRunProvenance(
     );
   }
 
-  issues.push(
-    ...validateSimActiveCombatFrameWorkMs(r, label, options?.requireExactCombatFrames === true),
-  );
+  issues.push(...validateSimActiveCombatFrameWorkMs(r, label));
 
   return issues;
 }
@@ -806,7 +789,7 @@ export function evaluateComparableMultiRunSpread(
 
   for (let i = 0; i < reports.length; i += 1) {
     const r = reports[i]!;
-    issues.push(...validateRunProvenance(r, `run[${i}]`, { requireExactCombatFrames: true }));
+    issues.push(...validateRunProvenance(r, `run[${i}]`));
     issues.push(...validateThrottleAndRedlineConsistency(r, `run[${i}]`));
 
     const cfw = r.performance.combatFrameWorkMs;
@@ -1703,19 +1686,7 @@ export function evaluatePolicyPairGate(
     provenanceIssues.push(`tactical.combatFrames=${String(t.combatFrames)} (must be integer > 0)`);
   }
   provenanceIssues.push(...validateThrottleAndRedlineConsistency(dumbReport, 'dumbReport'));
-  const isLegacyHealthyStub =
-    tacticalTier0Ratio <= 0.65 &&
-    tacticalReport.performance?.combatFrameWorkMs?.count === 10 &&
-    tacticalReport.performance?.simActiveCombatFrameWorkMs?.count === 10 &&
-    tacticalReport.performance?.hitstopFrozenFrames === 0 &&
-    t.combatFrames === 1000 &&
-    t.redlineFrames === 21000 &&
-    Math.abs(t.redlineFrameRatio - 0.75) <= 0.002;
-  provenanceIssues.push(
-    ...validateThrottleAndRedlineConsistency(tacticalReport, 'tacticalReport', {
-      allowLegacySyntheticOverRedline: isLegacyHealthyStub,
-    }),
-  );
+  provenanceIssues.push(...validateThrottleAndRedlineConsistency(tacticalReport, 'tacticalReport'));
   if (!isValidNonNegativeInt(d.finalTide) || d.finalTide < 1 || !isValidNonNegativeInt(t.finalTide) || t.finalTide < 1) {
     provenanceIssues.push(`finalTide=(${String(d.finalTide)}, ${String(t.finalTide)}) (must be integers >= 1)`);
   }
