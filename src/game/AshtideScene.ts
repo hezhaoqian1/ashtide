@@ -336,6 +336,7 @@ import {
   getActiveTidebringerRuleOverride,
   getActiveTidebringerRuleOverrideFromAshers,
   getCardVisualMeta,
+  getCryoHotFireRateMultExpansion,
   getEffectiveTurretBlastRadius,
   getThrottleTierSpec,
   hasActivePainShackle,
@@ -16485,7 +16486,9 @@ export class AshtideScene extends Phaser.Scene {
       } else if (
         ev0?.type === 'furnace_blast' ||
         ev0?.type === 'resonance_crater' ||
-        ev0?.type === 'slag_mine_detonate'
+        ev0?.type === 'slag_mine_detonate' ||
+        ev0?.type === 'cinderlet_detonate' ||
+        ev0?.type === 'trench_spike'
       ) {
         const displacesTargets =
           ev0.type === 'resonance_crater' || (ev0.type === 'slag_mine_detonate' && ev0.empowered === true);
@@ -35081,8 +35084,16 @@ export class AshtideScene extends Phaser.Scene {
       turret.throttleTier,
       tierSpec.fireRateMult,
     );
+    const rawCryoFireRateMult = getCryoHotFireRateMultExpansion(this.sim);
+    const cryoFireRateMult = Number.isFinite(rawCryoFireRateMult)
+      ? clamp(rawCryoFireRateMult, 0.01, 10)
+      : 1;
     const effectiveFireRate = clamp(
-      baseFireRate * tierFireRateMult * tuningFireRateMult * (1 + missingTenPct * missingFrBonus),
+      baseFireRate *
+        tierFireRateMult *
+        tuningFireRateMult *
+        (1 + missingTenPct * missingFrBonus) *
+        cryoFireRateMult,
       0.01,
       1_000,
     );
@@ -35314,11 +35325,16 @@ export class AshtideScene extends Phaser.Scene {
         turret.throttleTier,
         tierSpec.fireRateMult,
       );
+      const rawCryoFireRateMult = getCryoHotFireRateMultExpansion(this.sim);
+      const cryoFireRateMult = Number.isFinite(rawCryoFireRateMult)
+        ? clamp(rawCryoFireRateMult, 0.01, 10)
+        : 1;
       effectiveFireRate = clamp(
         baseFireRate *
           tierFireRateMult *
           tuningFireRateMult *
-          (1 + missingTenPct * missingFrBonus),
+          (1 + missingTenPct * missingFrBonus) *
+          cryoFireRateMult,
         0.01,
         1_000,
       );
