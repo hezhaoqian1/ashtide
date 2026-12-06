@@ -59374,4 +59374,578 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
   });
+
+  describe('70. Commit 35R-NetHeatSync — Authoritative KillEvent.nearDeathHeat Under #2/#15 Refund Absorption', () => {
+    const makeNetHeatSim = (
+      seed: number,
+      tide: number,
+      turretSpecOverride?: Partial<TurretSpec>,
+    ): SimState => {
+      const st = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 500,
+        turretSpec: {
+          ...makePrecisionTurret({
+            damage: 500,
+            fireRate: 30,
+            projectileSpeed: 24_000,
+            maxHeat: 100,
+            coolRate: 0,
+            overheatCoolRate: 0,
+            heatPerShot: 0,
+            knockback: 0,
+          }),
+          ...turretSpecOverride,
+        },
+        tideProvider: makeSoloTide([], tide),
+      });
+      st.phase = 'combat';
+      st.tide = tide;
+      st.tideState.tide = tide;
+      st.tideState.pendingSpawns = [];
+      st.ashers = [];
+      return st;
+    };
+
+    const e9Spec = applyEliteAffixToSpec(
+      makeDataAsherSpec('cinder-dart', getTideHpScale(11)),
+      'scorch-wake',
+      11,
+    );
+    const e5Spec = applyEliteAffixToSpec(
+      makeDataAsherSpec('kiln-ram', getTideHpScale(13)),
+      'scorch-wake',
+      13,
+    );
+    const fillerSpec = makeDataAsherSpec('ash-runner', 1);
+
+    it('70.1 full absorption (#15 counterSalvoHeatRefund=12 or #2 killHeatRefund=10 @ h=0 + E9 #5 +8) keeps endHeat=0, omits KillEvent.nearDeathHeat, and emits 0 phantom AshtideScene VFX/SFX', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        consumeSimEvents: (events: readonly SimEvent[], overheatedBeforeTick?: boolean) => boolean;
+      };
+      try {
+        const detonateCalls: Array<{ x: number; y: number; r: number; heat: number }> = [];
+        const origDet = s.hordeSpecialFx.triggerVolatileDetonation.bind(s.hordeSpecialFx);
+        s.hordeSpecialFx.triggerVolatileDetonation = (x, y, r = 0, a11y, heat = 0) => {
+          detonateCalls.push({ x, y, r, heat });
+          origDet(x, y, r, a11y, heat);
+        };
+        let volatileSfxCount = 0;
+        s.soundEngine.playVolatileDetonate = () => {
+          volatileSfxCount += 1;
+        };
+
+        // 1a. #15 counterSalvoHeatRefund=12 @ h=0 absorbs E9 #5 +8 completely -> nearDeathHeat omitted & 0 VFX/SFX
+        {
+          const st = makeNetHeatSim(70101, 11);
+          expect(applyUpgradeCard(st, 'survival-reactive-counterbarrage', UPGRADE_CARDS)).toBe(true);
+          st.cardMods.counterSalvoHeatRefund = 12;
+          st.cardMods.counterSalvoCooldownTicks = 0;
+          st.turret.heat = 0;
+          spawnAsherFromSpec(st, { ...fillerSpec, contactDamage: 10 }, TURRET_X - 40, [], DEFENSE_LINE_Y - 0.1);
+          const e9 = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 700);
+          e9.hp = 1;
+          e9.vy = 0;
+          const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+          bystander.vy = 0;
+
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+          const killEv = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === e9.id);
+          expect(killEv, '1a: E9 #5 must die via #15 counterSalvo').toBeDefined();
+          expect(st.turret.heat, '1a: endHeat must stay 0').toBeCloseTo(0, 6);
+          expect(killEv!.nearDeathHeat, '1a: fully absorbed #15 refund must omit nearDeathHeat').toBeUndefined();
+          expect('nearDeathHeat' in killEv!, '1a: nearDeathHeat key must be absent').toBe(false);
+
+          detonateCalls.length = 0;
+          volatileSfxCount = 0;
+          s.hordeSpecialFx.reset();
+          s.consumeSimEvents(evs);
+          expect(detonateCalls, '1a: 0 phantom volatile detonation VFX on full #15 absorption').toHaveLength(0);
+          expect(volatileSfxCount, '1a: 0 phantom volatile detonation SFX on full #15 absorption').toBe(0);
+        }
+
+        // 1b. #2 killHeatRefund=10 @ h=0 absorbs E9 #5 +8 across projectile, burn_zone, deployable, and counter_salvo phases
+        for (const mode of ['projectile', 'burn_zone', 'deployable', 'counter_salvo'] as const) {
+          const seedMap = {
+            projectile: 70102,
+            burn_zone: 70103,
+            deployable: 70104,
+            counter_salvo: 70105,
+          } as const;
+          const st = makeNetHeatSim(seedMap[mode], 11);
+          st.killHeatRefund = 10;
+          st.cardMods.killHeatRefundMaxPerSec = 30;
+          st.cardMods.killHeatRefundBudget = 30;
+          st.turret.heat = 0;
+          if (mode === 'counter_salvo') {
+            expect(applyUpgradeCard(st, 'survival-reactive-counterbarrage', UPGRADE_CARDS)).toBe(true);
+            st.cardMods.counterSalvoHeatRefund = 0;
+            st.cardMods.counterSalvoCooldownTicks = 0;
+            spawnAsherFromSpec(st, { ...fillerSpec, contactDamage: 10 }, TURRET_X - 40, [], DEFENSE_LINE_Y - 0.1);
+          }
+          const e9 = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 700);
+          e9.hp = 1;
+          e9.vy = 0;
+          const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+          bystander.vy = 0;
+          if (mode === 'burn_zone') {
+            st.burnZones.push({
+              id: 70001,
+              x: TURRET_X,
+              y: 700,
+              radius: 70,
+              dps: 240,
+              remainingTicks: 30,
+              maxTicks: 30,
+            });
+          } else if (mode === 'deployable') {
+            st.cinderlets = [
+              {
+                id: 70002,
+                x: TURRET_X,
+                y: 700,
+                fuseTicksLeft: 1,
+                maxFuseTicks: 30,
+                blastRadiusPx: 60,
+                damage: 200,
+                armorShred: 0,
+                createdAtTick: 0,
+              },
+            ];
+          }
+
+          const evs = stepSim(st, {
+            aimX: TURRET_X,
+            aimY: mode === 'projectile' ? 700 : 200,
+            holdFire: mode === 'projectile',
+          });
+          const killEv = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === e9.id);
+          expect(killEv, `1b ${mode}: E9 #5 must die`).toBeDefined();
+          expect(st.turret.heat, `1b ${mode}: endHeat must stay 0`).toBeCloseTo(0, 6);
+          expect(killEv!.nearDeathHeat, `1b ${mode}: fully absorbed #2 refund must omit nearDeathHeat`).toBeUndefined();
+          expect('nearDeathHeat' in killEv!, `1b ${mode}: nearDeathHeat key must be absent`).toBe(false);
+
+          detonateCalls.length = 0;
+          volatileSfxCount = 0;
+          s.hordeSpecialFx.reset();
+          s.consumeSimEvents(evs);
+          expect(detonateCalls, `1b ${mode}: 0 phantom VFX`).toHaveLength(0);
+          expect(volatileSfxCount, `1b ${mode}: 0 phantom SFX`).toBe(0);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('70.2 partial absorption (#2 killHeatRefund=5 or #15 counterSalvoHeatRefund=5 @ h=0, and #2=10 @ h=4) stamps exact net applied heat (3 or 2, never 8) without double-discounting', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        consumeSimEvents: (events: readonly SimEvent[], overheatedBeforeTick?: boolean) => boolean;
+      };
+      try {
+        const detonateCalls: Array<{ x: number; y: number; r: number; heat: number }> = [];
+        const origDet = s.hordeSpecialFx.triggerVolatileDetonation.bind(s.hordeSpecialFx);
+        s.hordeSpecialFx.triggerVolatileDetonation = (x, y, r = 0, a11y, heat = 0) => {
+          detonateCalls.push({ x, y, r, heat });
+          origDet(x, y, r, a11y, heat);
+        };
+        let volatileSfxCount = 0;
+        s.soundEngine.playVolatileDetonate = () => {
+          volatileSfxCount += 1;
+        };
+
+        // 2a. #2 killHeatRefund=5 @ h=0 + E9 #5 +8 -> endHeat=3, nearDeathHeat=3, budgetLeft=25, VFX heat=3
+        {
+          const st = makeNetHeatSim(70201, 11);
+          st.killHeatRefund = 5;
+          st.cardMods.killHeatRefundMaxPerSec = 30;
+          st.cardMods.killHeatRefundBudget = 30;
+          st.turret.heat = 0;
+          const e9 = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 700);
+          e9.hp = 1;
+          e9.vy = 0;
+          const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+          bystander.vy = 0;
+
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 700, holdFire: true });
+          const killEv = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === e9.id);
+          expect(killEv).toBeDefined();
+          expect(st.turret.heat, '2a: endHeat must be exact 3 (8 - 5)').toBeCloseTo(3, 6);
+          expect(killEv!.nearDeathHeat, '2a: nearDeathHeat must be exact 3 (not 8)').toBe(3);
+          expect(st.cardMods.killHeatRefundBudget, '2a: budget must decrease by exact 5 (no double-discount)').toBeCloseTo(25, 6);
+
+          detonateCalls.length = 0;
+          volatileSfxCount = 0;
+          s.hordeSpecialFx.reset();
+          s.consumeSimEvents(evs);
+          expect(detonateCalls).toHaveLength(1);
+          expect(detonateCalls[0]!.heat).toBe(3);
+          expect(volatileSfxCount).toBe(1);
+        }
+
+        // 2b. #15 counterSalvoHeatRefund=5 @ h=0 + E9 #5 +8 -> endHeat=3, nearDeathHeat=3 (not 8, not 0)
+        {
+          const st = makeNetHeatSim(70202, 11);
+          expect(applyUpgradeCard(st, 'survival-reactive-counterbarrage', UPGRADE_CARDS)).toBe(true);
+          st.cardMods.counterSalvoHeatRefund = 5;
+          st.cardMods.counterSalvoCooldownTicks = 0;
+          st.turret.heat = 0;
+          spawnAsherFromSpec(st, { ...fillerSpec, contactDamage: 10 }, TURRET_X - 40, [], DEFENSE_LINE_Y - 0.1);
+          const e9 = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 700);
+          e9.hp = 1;
+          e9.vy = 0;
+          const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+          bystander.vy = 0;
+
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+          const killEv = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === e9.id);
+          expect(killEv).toBeDefined();
+          expect(st.turret.heat, '2b: endHeat must be exact 3').toBeCloseTo(3, 6);
+          expect(killEv!.nearDeathHeat, '2b: nearDeathHeat must be exact 3').toBe(3);
+        }
+
+        // 2c. #2 killHeatRefund=10 @ startHeat=4 + E9 #5 +8 -> immediate vent 4->0, remainder 6 absorbs 6 of 8 -> endHeat=2, nearDeathHeat=2, budgetLeft=20
+        {
+          const st = makeNetHeatSim(70203, 11);
+          st.killHeatRefund = 10;
+          st.cardMods.killHeatRefundMaxPerSec = 30;
+          st.cardMods.killHeatRefundBudget = 30;
+          st.turret.heat = 4;
+          const e9 = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 700);
+          e9.hp = 1;
+          e9.vy = 0;
+          const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+          bystander.vy = 0;
+
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 700, holdFire: true });
+          const killEv = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === e9.id);
+          expect(killEv).toBeDefined();
+          expect(st.turret.heat, '2c: exact 4 - 10 + 8 = 2').toBeCloseTo(2, 6);
+          expect(killEv!.nearDeathHeat, '2c: nearDeathHeat must equal actual applied flare 2 (not 8)').toBe(2);
+          expect(st.cardMods.killHeatRefundBudget, '2c: budget must be 30 - 10 = 20').toBeCloseTo(20, 6);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('70.3 multi-kill same tick (2x E9 #5 +16 with #2 killHeatRefund=10 or 5 @ h=0) distributes exact net heat so sum(nearDeathHeat) === endHeat', () => {
+      // 3a. 2x E9 #5 (+16) with #2 budget=10 @ h=0 -> endHeat=6, nearDeathHeats=[6, undefined], sum=6
+      {
+        const st = makeNetHeatSim(70301, 11, { pierce: 3 });
+        st.killHeatRefund = 10;
+        st.cardMods.killHeatRefundMaxPerSec = 10;
+        st.cardMods.killHeatRefundBudget = 10;
+        st.turret.heat = 0;
+        const a = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 780);
+        const b = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 720);
+        a.hp = 1;
+        a.vy = 0;
+        b.hp = 1;
+        b.vy = 0;
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 140, [], 220);
+        bystander.vy = 0;
+
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 720, holdFire: true });
+        const kills = evs.filter((e): e is KillEvent => e.type === 'kill');
+        expect(kills).toHaveLength(2);
+        expect(st.turret.heat, '3a: endHeat must be 6 (16 - 10)').toBeCloseTo(6, 6);
+        expect(kills.map((k) => k.nearDeathHeat)).toEqual([6, undefined]);
+        expect('nearDeathHeat' in kills[1]!, '3a: second kill with 0 remaining share must omit key').toBe(false);
+        const sumHeat = kills.reduce((acc, k) => acc + (k.nearDeathHeat ?? 0), 0);
+        expect(sumHeat, '3a: sum(nearDeathHeat) must equal exact applied heat 6').toBeCloseTo(6, 6);
+        expect(st.cardMods.killHeatRefundBudget).toBeCloseTo(0, 6);
+      }
+
+      // 3b. 2x E9 #5 (+16) with #2 budget=5 @ h=0 -> endHeat=11, nearDeathHeats=[8, 3], sum=11
+      {
+        const st = makeNetHeatSim(70302, 11, { pierce: 3 });
+        st.killHeatRefund = 5;
+        st.cardMods.killHeatRefundMaxPerSec = 5;
+        st.cardMods.killHeatRefundBudget = 5;
+        st.turret.heat = 0;
+        const a = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 780);
+        const b = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 720);
+        a.hp = 1;
+        a.vy = 0;
+        b.hp = 1;
+        b.vy = 0;
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 140, [], 220);
+        bystander.vy = 0;
+
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 720, holdFire: true });
+        const kills = evs.filter((e): e is KillEvent => e.type === 'kill');
+        expect(kills).toHaveLength(2);
+        expect(st.turret.heat, '3b: endHeat must be 11 (16 - 5)').toBeCloseTo(11, 6);
+        expect(kills.map((k) => k.nearDeathHeat)).toEqual([8, 3]);
+        const sumHeat = kills.reduce((acc, k) => acc + (k.nearDeathHeat ?? 0), 0);
+        expect(sumHeat, '3b: sum(nearDeathHeat) must equal exact applied heat 11').toBeCloseTo(11, 6);
+      }
+    });
+
+    it('70.4 #53 survival-emergency-bulkhead invulnerability suppresses near-death heat flare, omits KillEvent.nearDeathHeat, and preserves #2 killHeatRefundBudget', async () => {
+      const { BATCH3B_EXPANSION_CARDS } = await import('../src/data/cardsExpansion.ts');
+      for (const withKillRefund of [false, true] as const) {
+        const st = makeNetHeatSim(withKillRefund ? 70402 : 70401, 11);
+        expect(applyUpgradeCard(st, 'survival-emergency-bulkhead', BATCH3B_EXPANSION_CARDS)).toBe(true);
+        st.expansionMods!.bulkheadInvulnTicksLeft = 30;
+        st.turret.heat = 0;
+        if (withKillRefund) {
+          st.killHeatRefund = 10;
+          st.cardMods.killHeatRefundMaxPerSec = 30;
+          st.cardMods.killHeatRefundBudget = 30;
+        }
+        const e9 = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 700);
+        e9.hp = 1;
+        e9.vy = 0;
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+        bystander.vy = 0;
+
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 700, holdFire: true });
+        const killEv = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === e9.id);
+        expect(killEv, `4 (refund=${withKillRefund}): E9 #5 must die`).toBeDefined();
+        expect(st.turret.heat, `4 (refund=${withKillRefund}): #53 invuln must add 0 heat`).toBeCloseTo(0, 6);
+        expect(killEv!.nearDeathHeat, `4 (refund=${withKillRefund}): #53 invuln must omit nearDeathHeat`).toBeUndefined();
+        expect('nearDeathHeat' in killEv!, `4 (refund=${withKillRefund}): nearDeathHeat key must be absent`).toBe(false);
+        if (withKillRefund) {
+          expect(
+            st.cardMods.killHeatRefundBudget,
+            '4: #53 invuln must not waste #2 killHeatRefundBudget on blocked near-death flare',
+          ).toBeCloseTo(30, 6);
+        }
+      }
+    });
+
+    it('70.5 no-refund baseline (#2=0, #15=0), [OBS-1] sub-cent floor (99.996->100 & post-refund 0.004), and #05 self-burn defeat halt stay 100% intact', () => {
+      // 5a. No refund (#2=0, #15=0) -> exact +8 heat & nearDeathHeat=8
+      {
+        const st = makeNetHeatSim(70501, 11);
+        st.turret.heat = 10;
+        const e9 = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 700);
+        e9.hp = 1;
+        e9.vy = 0;
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+        bystander.vy = 0;
+
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 700, holdFire: true });
+        const killEv = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === e9.id);
+        expect(killEv).toBeDefined();
+        expect(st.turret.heat).toBeCloseTo(18, 6);
+        expect(killEv!.nearDeathHeat).toBe(8);
+      }
+
+      // 5b. [OBS-1] sub-cent clamp (99.996 -> 100) without refund -> nearDeathHeat=0.01 & overheat
+      {
+        const st = makeNetHeatSim(70502, 13);
+        st.turret.heat = 99.996;
+        const ram = spawnAsherFromSpec(st, { ...e5Spec, speed: 0 }, TURRET_X, [], 620);
+        ram.hp = 1;
+        ram.shield = 0;
+        ram.vy = 0;
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+        bystander.vy = 0;
+
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 620, holdFire: true });
+        const killEv = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === ram.id);
+        expect(killEv).toBeDefined();
+        expect(st.turret.heat).toBe(100);
+        expect(st.turret.overheated).toBe(true);
+        expect(killEv!.nearDeathHeat).toBe(0.01);
+      }
+
+      // 5c. [OBS-1] sub-cent post-refund net heat (8 - 7.996 = 0.004) -> nearDeathHeat=0.01 (not omitted!)
+      {
+        const st = makeNetHeatSim(70503, 11);
+        st.killHeatRefund = 7.996;
+        st.cardMods.killHeatRefundMaxPerSec = 30;
+        st.cardMods.killHeatRefundBudget = 30;
+        st.turret.heat = 0;
+        const e9 = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 700);
+        e9.hp = 1;
+        e9.vy = 0;
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+        bystander.vy = 0;
+
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 700, holdFire: true });
+        const killEv = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === e9.id);
+        expect(killEv).toBeDefined();
+        expect(st.turret.heat).toBeCloseTo(0.004, 6);
+        expect(killEv!.nearDeathHeat).toBe(0.01);
+      }
+
+      // 5d. #05 Manual Vent Barrier self-burn defeat halt (59.2/63.1 parity) -> defeat, run_end last, nearDeathHeat=5
+      {
+        const cinderOpts = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);
+        const st = createSimState(70504, {
+          ...cinderOpts,
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 100,
+          tideProvider: makeSoloTide([], 13),
+        });
+        st.phase = 'combat';
+        st.tide = 13;
+        st.tideState.tide = 13;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        st.hp = 5;
+        st.cardMods.hasManualVentBarrier = true;
+        st.cardMods.ventBarrierOverheatSelfDamage = 8;
+        st.turret.heat = 95;
+        st.turret.overheated = false;
+        st.turret.throttleTier = 2;
+        const aimAngleBefore = st.turret.aimAngle;
+        const ram = spawnAsherFromSpec(st, { ...e5Spec, speed: 0 }, TURRET_X, [], 650);
+        ram.hp = 1;
+        ram.shield = 0;
+        ram.vy = 0;
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 260);
+        bystander.vy = 0;
+        st.burnZones.push({
+          id: 70003,
+          x: TURRET_X,
+          y: 650,
+          radius: 70,
+          dps: 120,
+          remainingTicks: 30,
+          maxTicks: 30,
+        });
+
+        const evs = stepSim(st, { aimX: TURRET_X + 150, aimY: 300, holdFire: false });
+        expect(st.phase).toBe('defeat');
+        expect(st.hp).toBe(0);
+        expect(evs[evs.length - 1]!.type).toBe('run_end');
+        expect(st.turret.aimAngle).toBe(aimAngleBefore);
+        const killEv = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === ram.id);
+        expect(killEv?.nearDeathHeat).toBe(5);
+      }
+    });
+
+    it('70.6 [AUD5-C5-01 / R76-D4] #53 survival-emergency-bulkhead trigger tick & active invuln suppress TurretHitEvent.appliedHeat (=0) for #10/#8/scorch-wake and preserve #2 killHeatRefundBudget with 0 waste', async () => {
+      const { BATCH3B_EXPANSION_CARDS } = await import('../src/data/cardsExpansion.ts');
+      const flareSpec = makeDataAsherSpec('flare-skitter', 1);
+      const hexerSpec = makeDataAsherSpec('scorch-hexer', 1);
+
+      // 6a. Fatal breach/spit by #10 flare-skitter (+10), #8 scorch-hexer (+9), and E5 scorch-wake (+12)
+      //     triggers #53 survival-emergency-bulkhead on the same tick -> turret.heat=0 & hitEv.appliedHeat=0 (never 10/9/12!)
+      for (const variant of [
+        { label: '#10 flare-skitter', seed: 70601, tide: 11, mode: 'breach' as const, spec: flareSpec, startHp: 5 },
+        { label: '#8 scorch-hexer', seed: 70602, tide: 11, mode: 'spit' as const, spec: hexerSpec, startHp: 2 },
+        { label: 'E5 scorch-wake', seed: 70603, tide: 13, mode: 'breach' as const, spec: e5Spec, startHp: 5 },
+      ] as const) {
+        const st = makeNetHeatSim(variant.seed, variant.tide);
+        expect(applyUpgradeCard(st, 'survival-emergency-bulkhead', BATCH3B_EXPANSION_CARDS)).toBe(true);
+        st.hp = variant.startHp;
+        st.turret.heat = 60;
+        const attacker =
+          variant.mode === 'spit'
+            ? spawnAsherFromSpec(st, { ...variant.spec, speed: 0 }, TURRET_X, [], 415)
+            : spawnAsherFromSpec(st, variant.spec, TURRET_X, [], DEFENSE_LINE_Y - 0.1);
+        if (variant.mode === 'spit') {
+          attacker.rangedCooldownTicks = 1;
+          attacker.vy = 0;
+        }
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+        bystander.vy = 0;
+
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        expect(evs.some((e) => e.type === 'emergency_bulkhead'), `6a ${variant.label}: must trigger #53`).toBe(true);
+        expect(st.hp, `6a ${variant.label}: #53 locks hp at 1`).toBe(1);
+        expect(st.turret.heat, `6a ${variant.label}: #53 clears heat and blocks flare`).toBeCloseTo(0, 6);
+        const hitEv = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === attacker.id);
+        expect(hitEv, `6a ${variant.label}: turret_hit event must exist`).toBeDefined();
+        expect(
+          hitEv!.appliedHeat,
+          `6a ${variant.label}: #53 trigger tick must set authoritative appliedHeat=0 (no phantom heat)`,
+        ).toBe(0);
+      }
+
+      // 6c. Same-tick non-fatal #8 scorch-hexer (+9) followed by fatal kiln-ram breach triggering #53
+      //     -> turret.heat=0 & earlier #8 TurretHitEvent.appliedHeat=0 (no phantom heat!)
+      {
+        const st = makeNetHeatSim(70605, 13);
+        expect(applyUpgradeCard(st, 'survival-emergency-bulkhead', BATCH3B_EXPANSION_CARDS)).toBe(true);
+        st.hp = 10;
+        st.turret.heat = 20;
+        const hexer = spawnAsherFromSpec(st, { ...hexerSpec, speed: 0 }, TURRET_X - 40, [], 415);
+        hexer.rangedCooldownTicks = 1;
+        hexer.vy = 0;
+        spawnAsherFromSpec(st, { ...makeDataAsherSpec('kiln-ram', 1), contactDamage: 24 }, TURRET_X + 20, [], DEFENSE_LINE_Y - 0.1);
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+        bystander.vy = 0;
+
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        expect(evs.some((e) => e.type === 'emergency_bulkhead'), '6c: later breach must trigger #53').toBe(true);
+        expect(st.turret.heat, '6c: turret.heat must stay 0').toBeCloseTo(0, 6);
+        const hexerHit = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === hexer.id);
+        expect(hexerHit, '6c: earlier #8 scorch-hexer turret_hit must exist').toBeDefined();
+        expect(hexerHit!.appliedHeat, '6c: earlier #8 hit must have appliedHeat=0 once #53 triggers same tick').toBe(0);
+      }
+
+      // 6d. Subsequent invuln tick (bulkheadInvulnTicksLeft=30) -> #10 breach & #8 spit add 0 heat & 0 phantom appliedHeat>0
+      {
+        const st = makeNetHeatSim(70606, 11);
+        expect(applyUpgradeCard(st, 'survival-emergency-bulkhead', BATCH3B_EXPANSION_CARDS)).toBe(true);
+        st.expansionMods!.bulkheadInvulnTicksLeft = 30;
+        st.hp = 1;
+        st.turret.heat = 0;
+        spawnAsherFromSpec(st, flareSpec, TURRET_X - 30, [], DEFENSE_LINE_Y - 0.1);
+        const hexer = spawnAsherFromSpec(st, { ...hexerSpec, speed: 0 }, TURRET_X + 30, [], 415);
+        hexer.rangedCooldownTicks = 1;
+        hexer.vy = 0;
+        const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+        bystander.vy = 0;
+
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        expect(st.turret.heat, '6d: active #53 invuln tick keeps heat at 0').toBeCloseTo(0, 6);
+        const phantomHeatHits = evs.filter(
+          (e): e is TurretHitEvent => e.type === 'turret_hit' && (e.appliedHeat ?? 0) > 0,
+        );
+        expect(phantomHeatHits, '6d: 0 phantom appliedHeat > 0 events during #53 invuln').toHaveLength(0);
+      }
+    });
+
+    it('70.7 [R76-D4] #53 survival-emergency-bulkhead trigger tick does NOT waste #2 killHeatRefundBudget on blocked breach or near-death heat', async () => {
+      const { BATCH3B_EXPANSION_CARDS } = await import('../src/data/cardsExpansion.ts');
+      const flareSpec = makeDataAsherSpec('flare-skitter', 1);
+
+      // Fatal #10 flare-skitter (+10 heat) triggers #53 + #15 counterSalvo kills E9 #5 (+8 near-death) with #2 killHeatRefund=10 (budget=30)
+      // -> turret.heat=0, hitEv.appliedHeat=0, killEv.nearDeathHeat=undefined, AND killHeatRefundBudget stays exact 30 (0 waste!)
+      const st = makeNetHeatSim(70604, 11);
+      expect(applyUpgradeCard(st, 'survival-emergency-bulkhead', BATCH3B_EXPANSION_CARDS)).toBe(true);
+      expect(applyUpgradeCard(st, 'survival-reactive-counterbarrage', UPGRADE_CARDS)).toBe(true);
+      st.cardMods.counterSalvoHeatRefund = 0;
+      st.cardMods.counterSalvoCooldownTicks = 0;
+      st.killHeatRefund = 10;
+      st.cardMods.killHeatRefundMaxPerSec = 30;
+      st.cardMods.killHeatRefundBudget = 30;
+      st.hp = 5;
+      st.turret.heat = 50;
+      const skitter = spawnAsherFromSpec(st, flareSpec, TURRET_X - 40, [], DEFENSE_LINE_Y - 0.1);
+      const e9 = spawnAsherFromSpec(st, { ...e9Spec, speed: 0 }, TURRET_X, [], 700);
+      e9.hp = 1;
+      e9.vy = 0;
+      const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+      bystander.vy = 0;
+
+      const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(evs.some((e) => e.type === 'emergency_bulkhead'), '70.7: must trigger #53').toBe(true);
+      const hitEv = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === skitter.id);
+      const killEv = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === e9.id);
+      expect(hitEv, '70.7: #10 turret_hit must exist').toBeDefined();
+      expect(killEv, '70.7: #15 counterSalvo must kill E9 #5').toBeDefined();
+      expect(st.turret.heat, '70.7: turret.heat must stay 0').toBeCloseTo(0, 6);
+      expect(
+        st.cardMods.killHeatRefundBudget,
+        '70.7 [R76-D4]: #2 killHeatRefundBudget must stay 30 (0 wasted on blocked #10/#5 heat)',
+      ).toBeCloseTo(30, 6);
+      expect(hitEv!.appliedHeat, '70.7: #10 appliedHeat must be 0 under #53 invuln').toBe(0);
+      expect(killEv!.nearDeathHeat, '70.7: E9 #5 nearDeathHeat must be omitted under #53 invuln').toBeUndefined();
+      expect('nearDeathHeat' in killEv!, '70.7: nearDeathHeat key must be absent').toBe(false);
+    });
+  });
 });

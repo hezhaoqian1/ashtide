@@ -3068,7 +3068,8 @@ function flushScorchWakeNearDeathHeat(state: SimState, events: SimEvent[]): void
     rawHeat <= 0 ||
     isSimDefeated(state) ||
     state.phase !== 'combat' ||
-    state.turret.overheated
+    state.turret.overheated ||
+    isBulkheadInvulnerableExpansion(state)
   ) {
     return;
   }
@@ -3092,9 +3093,17 @@ function flushScorchWakeNearDeathHeat(state: SimState, events: SimEvent[]): void
     0,
     1_000_000,
   );
+  if (maxHeat <= 0) {
+    return;
+  }
+  const netHeat = deferKillVentInAsherStep
+    ? consumeDeferredHeatRefundsInAsherStep(state, rawHeat)
+    : rawHeat;
+  if (netHeat <= 0) {
+    return;
+  }
   const prevHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
-  const rawDelta =
-    maxHeat > 0 ? Math.max(0, Math.min(maxHeat, prevHeat + rawHeat) - prevHeat) : 0;
+  const rawDelta = Math.max(0, Math.min(maxHeat, prevHeat + netHeat) - prevHeat);
   const totalApplied = rawDelta > 0 ? Math.max(0.01, round2(rawDelta)) : 0;
   if (totalApplied > 0 && killCount > 0) {
     let remaining = totalApplied;
@@ -3113,10 +3122,13 @@ function flushScorchWakeNearDeathHeat(state: SimState, events: SimEvent[]): void
       }
     }
   }
+  const savedDefer = deferKillVentInAsherStep;
+  deferKillVentInAsherStep = false;
   flushingScorchWakeNearDeathHeat = true;
   try {
-    applyTurretHeatFlare(state, rawHeat, events);
+    applyTurretHeatFlare(state, netHeat, events);
   } finally {
+    deferKillVentInAsherStep = savedDefer;
     flushingScorchWakeNearDeathHeat = false;
     pendingScorchWakeDeathHeat = 0;
     pendingScorchWakeKillCount = 0;
@@ -19307,21 +19319,22 @@ function stepAshersAndBreaches(
         }
         const hasRemainingTideThreats =
           ashers.length > 0 || state.tideState.pendingSpawns.length > 0;
-        const netHeatOnHit = hasRemainingTideThreats
-          ? consumeDeferredHeatRefundsInAsherStep(state, pendingHeatOnHit)
-          : 0;
-        deferKillVentInAsherStep = false;
-        const canApplyHeatFlare =
-          netHeatOnHit > 0 &&
+        const canReceiveHeatFlare =
           state.hp > 0 &&
           hasRemainingTideThreats &&
           !state.turret.overheated &&
+          !isBulkheadInvulnerableExpansion(state) &&
           sanitizeFinite(
             state.turret.spec.maxHeat,
             DEFAULT_TURRET_SPEC.maxHeat,
             0,
             1_000_000,
           ) > 0;
+        const netHeatOnHit = canReceiveHeatFlare
+          ? consumeDeferredHeatRefundsInAsherStep(state, pendingHeatOnHit)
+          : 0;
+        deferKillVentInAsherStep = false;
+        const canApplyHeatFlare = netHeatOnHit > 0 && canReceiveHeatFlare;
         if (canApplyHeatFlare) {
           if (pendingHeatHitCount > 0) {
             let refundLeft = Math.max(0, pendingHeatOnHit - netHeatOnHit);
