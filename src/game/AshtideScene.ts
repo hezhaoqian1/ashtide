@@ -9203,6 +9203,7 @@ export class AshtideScene extends Phaser.Scene {
       entityBottomClearancePx?: number | undefined;
       entityBarHalfWidthPx?: number | undefined;
     },
+    lodTierOverride?: EntityLodTier,
   ): void {
     if (
       asher === null ||
@@ -9221,13 +9222,15 @@ export class AshtideScene extends Phaser.Scene {
 
     const r = asher.radius;
     const activeCount = this.sim.ashers.length;
-    let lodTier = classifyHordeEntityLod(
-      asher,
-      activeCount,
-      this.sim.world.defenseLineY,
-    );
     const isWarden = asher.archetype === 'warden';
-    if (!isWarden && asher.eliteAffix !== undefined) {
+    let lodTier =
+      lodTierOverride ??
+      classifyHordeEntityLod(
+        asher,
+        activeCount,
+        this.sim.world.defenseLineY,
+      );
+    if (lodTierOverride === undefined && !isWarden && asher.eliteAffix !== undefined) {
       lodTier = 'elite';
     }
     if (!shouldDrawEntityHealthBar(asher, lodTier, activeCount)) {
@@ -9238,9 +9241,14 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     const isSwarmLod = lodTier === 'swarm_lod';
-    const hasShield = !isSwarmLod && asher.maxShield > 0 && asher.shield > 0;
+    const hasShield = !asher.isBoss && !isWarden && asher.maxShield > 0 && asher.shield > 0;
+    const isHeavyFrontShield = hasShield && asher.maxShield >= asher.maxHp * 3;
     const isGlassCoreHeavyShield =
-      !isSwarmLod && !isWarden && asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3;
+      !isSwarmLod &&
+      !asher.isBoss &&
+      !isWarden &&
+      asher.maxShield > 0 &&
+      asher.maxShield >= asher.maxHp * 3;
     const bossBarState = this.bossPresentation.getState().bar;
     const bossBarHudActive =
       this.bossBarBoundsApplied || (bossBarState.visible && bossBarState.alpha > 0.01);
@@ -9267,7 +9275,7 @@ export class AshtideScene extends Phaser.Scene {
       r,
       isWarden,
       hasShield,
-      isGlassCoreHeavyShield,
+      isHeavyFrontShield,
     );
 
     const barLayout = computeAsherBarLayout(
@@ -9302,9 +9310,15 @@ export class AshtideScene extends Phaser.Scene {
     let topClear = 0;
     let botClear = 0;
     if (!barLayout.flippedBelow) {
-      const topOuterEdge =
+      const shY =
         hasShield && barLayout.shY !== null
-          ? barLayout.shY - (hasDarkShieldBacking ? 2 : 1)
+          ? isSwarmLod
+            ? barLayout.shY + 1
+            : barLayout.shY
+          : null;
+      const topOuterEdge =
+        shY !== null
+          ? shY - (hasDarkShieldBacking ? 2 : 1)
           : barLayout.barY - 1.5;
       topClear = Math.max(0, Math.ceil(renderY - r - topOuterEdge));
     } else {
@@ -27094,6 +27108,12 @@ export class AshtideScene extends Phaser.Scene {
       );
     }
 
+    // Resolve Bulwark / Law-2 top-crown occupancy once so generic elite top-prow chevron yields cleanly without dead-center collision
+    const bulwarkProtectionSource = !isWarden ? this.classifyBulwarkProtectionSource(asher) : 0;
+    const hasTopProtectionCrown =
+      bulwarkProtectionSource !== 0 ||
+      (!isWarden && asher.bulwarkAura === undefined && this.activeLaw2TempoSurge);
+
     // Near-field elite tactical identification halo/brackets (WCAG >= 4.5:1 vs #25282f, zero-GC)
     // Skip generic square brackets & hardcoded amber chevron on Veilcaster, Breachfang, Ashencrown, Slag-Aegis, Scorch-Hexer, Ash-Warder, Flare-Skitter, Cinder-Brood & Kiln-Ram so custom silhouettes/barricades/smokestacks/wing-antennas/powder-sacs/brood-incubators/anvil-prows remain unobstructed
     if (
@@ -27123,10 +27143,11 @@ export class AshtideScene extends Phaser.Scene {
         const bracketBackW = bracketW + 2.0;
         const b = ringR * 0.96;
         const arm = Math.max(5, ringR * 0.34);
+        const drawEliteProwChevron = !hasTopProtectionCrown;
         const bracketNeedsClip =
           cx - b < bodyClip.minX ||
           cx + b > bodyClip.maxX ||
-          Math.min(cy - b, cy - r * 1.28) < bodyClip.minY ||
+          (drawEliteProwChevron ? Math.min(cy - b, cy - r * 1.28) : cy - b) < bodyClip.minY ||
           cy + b > bodyClip.maxY;
         if (hasFastTri || !isWarden || bracketNeedsClip) {
           // Dark backing pass (0x0d1015 @ 0.88, +2.0px wider) lifts WCAG 1.4.11 >= 3.8:1 over bare/1x/2x Bulwark aura (batched fillStyle on WebGL; clipped quads on Canvas2D non-Boss)
@@ -27139,8 +27160,10 @@ export class AshtideScene extends Phaser.Scene {
           fillThickLineFast(g, cx - b, cy + b, cx - b + arm, cy + b, bracketBackW, 0x0d1015, 0.88, bodyClip, hasFastTri);
           fillThickLineFast(g, cx + b - arm, cy + b, cx + b, cy + b, bracketBackW, 0x0d1015, 0.88, bodyClip, hasFastTri);
           fillThickLineFast(g, cx + b, cy + b, cx + b, cy + b - arm, bracketBackW, 0x0d1015, 0.88, bodyClip, hasFastTri);
-          fillThickLineFast(g, cx - r * 0.46, cy - r * 1.06, cx, cy - r * 1.28, 3.8, 0x0d1015, 0.88, bodyClip, hasFastTri);
-          fillThickLineFast(g, cx, cy - r * 1.28, cx + r * 0.46, cy - r * 1.06, 3.8, 0x0d1015, 0.88, bodyClip, hasFastTri);
+          if (drawEliteProwChevron) {
+            fillThickLineFast(g, cx - r * 0.46, cy - r * 1.06, cx, cy - r * 1.28, 3.8, 0x0d1015, 0.88, bodyClip, hasFastTri);
+            fillThickLineFast(g, cx, cy - r * 1.28, cx + r * 0.46, cy - r * 1.06, 3.8, 0x0d1015, 0.88, bodyClip, hasFastTri);
+          }
 
           if (hasFastTri) g.fillStyle(marker.rimColor, bracketAlpha);
           fillThickLineFast(g, cx - b, cy - b + arm, cx - b, cy - b, bracketW, marker.rimColor, bracketAlpha, bodyClip, hasFastTri);
@@ -27152,9 +27175,11 @@ export class AshtideScene extends Phaser.Scene {
           fillThickLineFast(g, cx + b - arm, cy + b, cx + b, cy + b, bracketW, marker.rimColor, bracketAlpha, bodyClip, hasFastTri);
           fillThickLineFast(g, cx + b, cy + b, cx + b, cy + b - arm, bracketW, marker.rimColor, bracketAlpha, bodyClip, hasFastTri);
 
-          if (hasFastTri) g.fillStyle(marker.accentColor, 0.92);
-          fillThickLineFast(g, cx - r * 0.46, cy - r * 1.06, cx, cy - r * 1.28, 1.8, marker.accentColor, 0.92, bodyClip, hasFastTri);
-          fillThickLineFast(g, cx, cy - r * 1.28, cx + r * 0.46, cy - r * 1.06, 1.8, marker.accentColor, 0.92, bodyClip, hasFastTri);
+          if (drawEliteProwChevron) {
+            if (hasFastTri) g.fillStyle(marker.accentColor, 0.92);
+            fillThickLineFast(g, cx - r * 0.46, cy - r * 1.06, cx, cy - r * 1.28, 1.8, marker.accentColor, 0.92, bodyClip, hasFastTri);
+            fillThickLineFast(g, cx, cy - r * 1.28, cx + r * 0.46, cy - r * 1.06, 1.8, marker.accentColor, 0.92, bodyClip, hasFastTri);
+          }
         } else {
           g.lineStyle(bracketBackW, 0x0d1015, 0.88);
           g.beginPath();
@@ -27188,20 +27213,22 @@ export class AshtideScene extends Phaser.Scene {
           g.lineTo(cx + b, cy + b - arm);
           g.strokePath();
 
-          // Top-prow accent chevron for immediate archetype read inside a dense crowd
-          g.lineStyle(3.8, 0x0d1015, 0.88);
-          g.beginPath();
-          g.moveTo(cx - r * 0.46, cy - r * 1.06);
-          g.lineTo(cx, cy - r * 1.28);
-          g.lineTo(cx + r * 0.46, cy - r * 1.06);
-          g.strokePath();
+          if (drawEliteProwChevron) {
+            // Top-prow accent chevron for immediate archetype read inside a dense crowd
+            g.lineStyle(3.8, 0x0d1015, 0.88);
+            g.beginPath();
+            g.moveTo(cx - r * 0.46, cy - r * 1.06);
+            g.lineTo(cx, cy - r * 1.28);
+            g.lineTo(cx + r * 0.46, cy - r * 1.06);
+            g.strokePath();
 
-          g.lineStyle(1.8, marker.accentColor, 0.92);
-          g.beginPath();
-          g.moveTo(cx - r * 0.46, cy - r * 1.06);
-          g.lineTo(cx, cy - r * 1.28);
-          g.lineTo(cx + r * 0.46, cy - r * 1.06);
-          g.strokePath();
+            g.lineStyle(1.8, marker.accentColor, 0.92);
+            g.beginPath();
+            g.moveTo(cx - r * 0.46, cy - r * 1.06);
+            g.lineTo(cx, cy - r * 1.28);
+            g.lineTo(cx + r * 0.46, cy - r * 1.06);
+            g.strokePath();
+          }
         }
       }
     }
@@ -29312,12 +29339,11 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Protected Bulwark Aura member crown sheen (Boss escort_bulwark or #9 ash-warder) OR Law-2 swarm_tempo_surge haste/DR rim:
-    // narrow top crown arc ([-105.3°, -74.7°] at r+3.2, w=1.5 -> outer top cy-r-3.95,
-    // strictly above #1/#3/#7/#8 hulls & #8 charging smokestacks) + separated upper emblem tucked strictly in [cy-r-7.10, cy-r-4.30]
-    // below non-Boss overhead HP bar rim (cy-r-7.5, zero strokePath, WCAG >= 3.0:1 even over double-aura #333845):
+    // narrow top crown arc ([-105.3°, -74.7°] at r+3.2, w=1.5 -> outer top cy-r-3.95, backing w=3.2 -> strictly >= 0.50px above #3 outer hull)
+    // + separated upper emblem tucked strictly in [cy-r-7.00, cy-r-4.30] (BOTH backing & fg >= 0.50px below non-Boss overhead HP bar rim cy-r-7.50,
+    // zero strokePath, WCAG >= 3.05:1 even over double-aura #333845 & #bc8025):
     // - Boss escort_bulwark (source === 1): sky-blue crown arc (12 tris) + sky-blue chevron (4 tris) = 16 tris
     // - #9 ash-warder (source === 2): emerald-teal crown arc (12 tris) + central diamond crest pip (2 tris) + twin flanking wing pips (4 tris) = 18 tris
-    const bulwarkProtectionSource = !isWarden ? this.classifyBulwarkProtectionSource(asher) : 0;
     if (bulwarkProtectionSource !== 0) {
       const bTone = this.bulwarkToneScratch;
       const isWarderSource = bulwarkProtectionSource === 2;
@@ -29329,25 +29355,25 @@ export class AshtideScene extends Phaser.Scene {
       const rimAlpha = isWarderSource
         ? 0.94 + 0.06 * asherFlashIntensity
         : clamp(0.76 + (bTone.memberRimAlpha - 0.62) * 0.75, 0.76, 0.96);
-      // [R49-X2] Pass-1 batched dark contour backing (0x0d1015 @ 0.59) before colored crown arc & emblem
+      // [R49-X2 / Commit 35H-Vis] Pass-1 batched dark contour backing (0x0d1015 @ 0.59) before colored crown arc & emblem
       drawPrecomputedArcFast(
         g,
         cx,
         cy,
         r + 3.2,
         BULWARK_CROWN_ARC_UNIT_6,
-        3.5,
+        3.2,
         0x0d1015,
         0.59,
         overlayClip,
       );
       if (isWarderSource) {
-        const pipCy = cy - r - 5.65;
-        const pipR = 1.35;
-        const wingOffX = pipR + 2.3;
-        const wingR = 0.95;
-        const pipBackR = pipR + 1.0;
-        const wingBackR = wingR + 0.9;
+        const pipCy = cy - r - 5.4;
+        const pipR = 1.1;
+        const wingOffX = pipR + 2.2;
+        const wingR = 0.8;
+        const pipBackR = pipR + 0.5;
+        const wingBackR = wingR + 0.5;
         g.fillStyle(0x0d1015, 0.59);
         fillQuadFast(
           g,
@@ -29806,21 +29832,23 @@ export class AshtideScene extends Phaser.Scene {
         : isCinderBroodShieldBar
           ? CINDER_BROOD_SHIELD_BACK_HEX
           : 0x0c1f2e;
-      const shFillColor = isAshWarderShieldBar
-        ? 0x2dd4bf
-        : isCinderBroodShieldBar
-          ? broodShieldViolet
-          : 0x38bdf8;
+      const shFillColor = isWarden
+        ? 0x38bdf8
+        : isAshWarderShieldBar
+          ? 0x158075
+          : isCinderBroodShieldBar
+            ? 0x9c48c4
+            : 0x1d78a8;
       if (!isWarden) {
         g.fillStyle(0x0d1015, 0.84);
         fillClippedRectFast(g, shX - 2.5, shY - 2, shW + 5, shH + 3, overlayClip);
       }
       g.fillStyle(shBorderColor, shBorderAlpha);
-      g.fillRect(shX - 1.5, shY - 1, shW + 3, shH + 2);
+      fillClippedRectFast(g, shX - 1.5, shY - 1, shW + 3, shH + 2, overlayClip);
       g.fillStyle(shTroughColor, 1);
-      g.fillRect(shX, shY, shW, shH);
+      fillClippedRectFast(g, shX, shY, shW, shH, overlayClip);
       g.fillStyle(shFillColor, 1);
-      g.fillRect(shX, shY, shW * shRatio, shH);
+      fillClippedRectFast(g, shX, shY, shW * shRatio, shH, overlayClip);
     }
   }
 
