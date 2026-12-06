@@ -36,6 +36,7 @@ import {
   readMetaSaveBackupRaw,
   readMetaSaveRawPair,
   resolveUnlockedUpgradeCards,
+  salvageCorruptedMetaSavePair,
   saveMetaSave,
   type MetaBonusId,
   type MetaOnboardingState,
@@ -14710,6 +14711,240 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99EnvRaw);
       expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v2Raw);
       expect(store.getLastSaveResult()).toEqual({ ok: true });
+    }
+  });
+
+  it('Wave-23A R7-A BUG-R7A-3 [P2]: hybrid legacy v0/v1 saves with tutorialCompleted and partial onboarding fall back completed to tutorialCompleted while preserving explicit onboarding.completed precedence and v2 roundtrip stability', () => {
+    // 1. Zero-progress hybrid with tutorialCompleted: true + partial onboarding (missing completed) -> respects tutorialCompleted: true
+    const hybridTruePartial = migrateAndSanitizeMetaSave({
+      ash: 0,
+      tutorialCompleted: true,
+      onboarding: { aimed: true },
+    });
+    expect(hybridTruePartial.onboarding).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+
+    // 2. Progress-bearing hybrid with tutorialCompleted: false + partial onboarding -> respects tutorialCompleted: false (does NOT flip via hasProgress)
+    const hybridFalsePartial = migrateAndSanitizeMetaSave({
+      ash: 100,
+      tutorialCompleted: false,
+      onboarding: { aimed: true },
+    });
+    expect(hybridFalsePartial.ash).toBe(100);
+    expect(hybridFalsePartial.onboarding).toEqual({
+      completed: false,
+      aimed: true,
+      shiftedThrottle: false,
+      pickedCard: false,
+    });
+
+    // 3. Corrupted non-boolean onboarding.completed falls back to valid tutorialCompleted (both true & false)
+    const hybridCorruptCompletedTrue = migrateAndSanitizeMetaSave({
+      ash: 0,
+      tutorialCompleted: true,
+      onboarding: { completed: 'bad', aimed: true },
+    });
+    expect(hybridCorruptCompletedTrue.onboarding).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+
+    const hybridCorruptCompletedFalse = migrateAndSanitizeMetaSave({
+      ash: 100,
+      tutorialCompleted: false,
+      onboarding: { completed: 'bad', aimed: true },
+    });
+    expect(hybridCorruptCompletedFalse.onboarding).toEqual({
+      completed: false,
+      aimed: true,
+      shiftedThrottle: false,
+      pickedCard: false,
+    });
+
+    // 4. Explicit valid boolean onboarding.completed STILL takes precedence over tutorialCompleted
+    const explicitFalseOverTutTrueZero = migrateAndSanitizeMetaSave({
+      ash: 0,
+      tutorialCompleted: true,
+      onboarding: { completed: false, aimed: true },
+    });
+    expect(explicitFalseOverTutTrueZero.onboarding).toEqual({
+      completed: false,
+      aimed: true,
+      shiftedThrottle: false,
+      pickedCard: false,
+    });
+
+    const explicitFalseOverTutTrueWithProgress = migrateAndSanitizeMetaSave({
+      ash: 100,
+      tutorialCompleted: true,
+      onboarding: { completed: false, aimed: true },
+    });
+    expect(explicitFalseOverTutTrueWithProgress.onboarding).toEqual({
+      completed: false,
+      aimed: true,
+      shiftedThrottle: false,
+      pickedCard: false,
+    });
+
+    const explicitTrueOverTutFalse = migrateAndSanitizeMetaSave({
+      ash: 0,
+      tutorialCompleted: false,
+      onboarding: { completed: true, aimed: false },
+    });
+    expect(explicitTrueOverTutFalse.onboarding).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+
+    // 5. All 3 sub-steps true still auto-completes onboarding even with tutorialCompleted: false, and empty/all-invalid onboarding falls back cleanly
+    const allStepsTrueWithTutFalse = migrateAndSanitizeMetaSave({
+      ash: 0,
+      tutorialCompleted: false,
+      onboarding: { aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    expect(allStepsTrueWithTutFalse.onboarding).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+
+    const emptyObjWithTutFalse = migrateAndSanitizeMetaSave({
+      ash: 100,
+      tutorialCompleted: false,
+      onboarding: {},
+    });
+    expect(emptyObjWithTutFalse.onboarding).toEqual({
+      completed: false,
+      aimed: false,
+      shiftedThrottle: false,
+      pickedCard: false,
+    });
+
+    // 6. Legacy v0 un-enveloped loadMetaSave() -> migrates with sourceVersion: 0, persists canonical v2, and roundtrips stably on reload
+    {
+      const v0TrueStorage = createMemoryStorage({
+        [META_SAVE_KEY]: JSON.stringify({
+          ash: 0,
+          tutorialCompleted: true,
+          onboarding: { aimed: true },
+        }),
+      });
+      const loadedV0True = loadMetaSave(v0TrueStorage);
+      expect(loadedV0True.status).toBe('migrated');
+      expect(loadedV0True.sourceVersion).toBe(0);
+      expect(loadedV0True.persistResult).toEqual({
+        ok: true,
+        primarySaved: true,
+        backupSaved: true,
+      });
+      expect(loadedV0True.data.onboarding).toEqual({
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      });
+
+      const persistedRaw = v0TrueStorage.getItem(META_SAVE_KEY);
+      expect(persistedRaw).not.toBeNull();
+      expect(v0TrueStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(persistedRaw);
+      const reloadedV0True = loadMetaSave(v0TrueStorage);
+      expect(reloadedV0True.status).toBe('ok');
+      expect(reloadedV0True.sourceVersion).toBe(META_SAVE_SCHEMA_VERSION);
+      expect(reloadedV0True.data).toEqual(loadedV0True.data);
+      expect(v0TrueStorage.getItem(META_SAVE_KEY)).toBe(persistedRaw);
+    }
+
+    // 7. Checksummed v1 envelope with hybrid tutorialCompleted: false + partial onboarding -> migrates with sourceVersion: 1 & roundtrips stably
+    {
+      const v1HybridPayload = {
+        schemaVersion: 1,
+        ash: 100,
+        totalAshEarned: 100,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain'],
+        unlockedCardIds: [...STARTER_CARD_IDS],
+        bonusLevels: {
+          hull_reinforce: 0,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        stats: { runsCompleted: 1, victories: 0, bestTide: 4, totalKills: 30 },
+        tutorialCompleted: false,
+        onboarding: { aimed: true },
+      };
+      const v1Storage = createMemoryStorage({
+        [META_SAVE_KEY]: JSON.stringify({
+          v: 1,
+          checksum: computeMetaChecksum(v1HybridPayload),
+          payload: v1HybridPayload,
+        }),
+      });
+      const loadedV1 = loadMetaSave(v1Storage);
+      expect(loadedV1.status).toBe('migrated');
+      expect(loadedV1.sourceVersion).toBe(1);
+      expect(loadedV1.persistResult).toEqual({
+        ok: true,
+        primarySaved: true,
+        backupSaved: true,
+      });
+      expect(loadedV1.data.onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+
+      const persistedV2Raw = v1Storage.getItem(META_SAVE_KEY);
+      expect(persistedV2Raw).not.toBeNull();
+      expect(v1Storage.getItem(META_SAVE_BACKUP_KEY)).toBe(persistedV2Raw);
+      const reloadedV1 = loadMetaSave(v1Storage);
+      expect(reloadedV1.status).toBe('ok');
+      expect(reloadedV1.sourceVersion).toBe(META_SAVE_SCHEMA_VERSION);
+      expect(reloadedV1.data).toEqual(loadedV1.data);
+      expect(v1Storage.getItem(META_SAVE_KEY)).toBe(persistedV2Raw);
+    }
+
+    // 8. Corrupted envelope salvage preserves explicit tutorialCompleted: false + partial onboarding (hasExplicitOnboarding && !onboardingSynthesizedFromProgress)
+    {
+      const corruptHybridRaw = JSON.stringify({
+        v: 2,
+        checksum: '00000000',
+        payload: {
+          schemaVersion: 2,
+          ash: 100,
+          tutorialCompleted: false,
+          onboarding: { aimed: true },
+        },
+      });
+      const salvaged = salvageCorruptedMetaSavePair(corruptHybridRaw, null);
+      expect(salvaged.salvagedAnyField).toBe(true);
+      expect(salvaged.hasExplicitOnboarding).toBe(true);
+      expect(salvaged.data.onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+
+      const corruptStorage = createMemoryStorage({ [META_SAVE_KEY]: corruptHybridRaw });
+      const repaired = loadMetaSave(corruptStorage);
+      expect(repaired.status).toBe('repaired_corrupt');
+      expect(repaired.data.onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
     }
   });
 });

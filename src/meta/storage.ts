@@ -491,9 +491,12 @@ function inspectAndMigrateMetaSave(
     const pickedParsed = readBoolean(
       hasOwn(rawOnboarding, 'pickedCard') ? rawOnboarding.pickedCard : undefined,
     );
-    const completedParsed = readBoolean(
+    const rawCompletedParsed = readBoolean(
       hasOwn(rawOnboarding, 'completed') ? rawOnboarding.completed : undefined,
     );
+    const completedParsed = rawCompletedParsed.valid
+      ? rawCompletedParsed
+      : readBoolean(hasOwn(src, 'tutorialCompleted') ? src.tutorialCompleted : undefined);
     if (
       aimedParsed.valid ||
       shiftedParsed.valid ||
