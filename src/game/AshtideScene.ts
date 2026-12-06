@@ -460,6 +460,8 @@ const RETICLE_THERMAL_TICK_BELOW_ON_COLOR = 0xf5be58;
 const RETICLE_THERMAL_TICK_HOT_OFF_COLOR = 0xe8d5b5;
 const RETICLE_THERMAL_TICK_HOT_ON_COLOR = 0xfef3c7;
 const THERMAL_BRINK_AUDIO_COOLDOWN_MS = 850;
+// WCAG 2.1 SC 2.3.1: clamp visual Brink re-entry after exiting (< 0.80) to <= 2.94 Hz (< 3 Hz)
+const RETICLE_THERMAL_BRINK_VISUAL_COOLDOWN_MS = 340;
 // WCAG 2.1 SC 2.3.1: clamp redline ignition ring & audio cue to <= 1.33 Hz even under boundary oscillation
 const REDLINE_ENTER_COOLDOWN_MS = 750;
 // WCAG 2.1 SC 2.3.1: clamp bright white/yellow muzzle flash cores to <= 2.94 Hz (< 3 Hz) under rapid fire
@@ -5406,6 +5408,8 @@ export class AshtideScene extends Phaser.Scene {
   // Diegetic r=10 reticle thermal arc & rising-edge brink audio scalar state (zero-GC)
   private wasInThermalBrink = false;
   private thermalBrinkAudioCooldownMs = 0;
+  private reticleThermalVisualBrink = false;
+  private reticleThermalVisualBrinkCooldownMs = 0;
   private readonly reticleThermalScratch = {
     heat: 0,
     effectiveOverheatCap: 0,
@@ -6429,6 +6433,8 @@ export class AshtideScene extends Phaser.Scene {
 
     this.wasInThermalBrink = false;
     this.thermalBrinkAudioCooldownMs = 0;
+    this.reticleThermalVisualBrink = false;
+    this.reticleThermalVisualBrinkCooldownMs = 0;
     this.startNewRun(this.runSeed);
     this.mountReadonlyTelemetry();
   }
@@ -6624,6 +6630,27 @@ export class AshtideScene extends Phaser.Scene {
         this.thermalBrinkAudioCooldownMs = Math.max(
           0,
           this.thermalBrinkAudioCooldownMs - armoryBrinkDecayMs,
+        );
+      }
+      if (this.reticleThermalVisualBrink) {
+        this.reticleThermalVisualBrink = false;
+        this.reticleThermalVisualBrinkCooldownMs = Math.max(
+          Number.isFinite(this.reticleThermalVisualBrinkCooldownMs)
+            ? this.reticleThermalVisualBrinkCooldownMs
+            : 0,
+          RETICLE_THERMAL_BRINK_VISUAL_COOLDOWN_MS,
+        );
+      } else if (
+        !Number.isFinite(this.reticleThermalVisualBrinkCooldownMs) ||
+        this.reticleThermalVisualBrinkCooldownMs < 0
+      ) {
+        this.reticleThermalVisualBrinkCooldownMs = 0;
+      } else if (this.reticleThermalVisualBrinkCooldownMs > 0) {
+        const armoryVisualBrinkDecayMs =
+          Number.isFinite(wallSafeDt) && wallSafeDt > 0 ? wallSafeDt : 0;
+        this.reticleThermalVisualBrinkCooldownMs = Math.max(
+          0,
+          this.reticleThermalVisualBrinkCooldownMs - armoryVisualBrinkDecayMs,
         );
       }
       this.pendingFrameShakeMag = 0;
@@ -7405,6 +7432,8 @@ export class AshtideScene extends Phaser.Scene {
     this.resetManualCoolFeelState();
     this.wasInThermalBrink = false;
     this.thermalBrinkAudioCooldownMs = 0;
+    this.reticleThermalVisualBrink = false;
+    this.reticleThermalVisualBrinkCooldownMs = 0;
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -7570,6 +7599,8 @@ export class AshtideScene extends Phaser.Scene {
     this.resetManualCoolFeelState();
     this.wasInThermalBrink = false;
     this.thermalBrinkAudioCooldownMs = 0;
+    this.reticleThermalVisualBrink = false;
+    this.reticleThermalVisualBrinkCooldownMs = 0;
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -12066,6 +12097,8 @@ export class AshtideScene extends Phaser.Scene {
       this.resetManualCoolFeelState();
       this.wasInThermalBrink = false;
       this.thermalBrinkAudioCooldownMs = 0;
+      this.reticleThermalVisualBrink = false;
+      this.reticleThermalVisualBrinkCooldownMs = 0;
       this.prefersReducedMotion = false;
       this.heavyFireShakeCooldownMs = 0;
       this.heavyFireShakeLastDelivery = '';
@@ -12669,6 +12702,8 @@ export class AshtideScene extends Phaser.Scene {
     this.resetManualCoolFeelState();
     this.wasInThermalBrink = false;
     this.thermalBrinkAudioCooldownMs = 0;
+    this.reticleThermalVisualBrink = false;
+    this.reticleThermalVisualBrinkCooldownMs = 0;
     this.heavyFireShakeCooldownMs = 0;
     this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
@@ -19959,7 +19994,26 @@ export class AshtideScene extends Phaser.Scene {
     this.thermalBrinkAudioCooldownMs = Number.isFinite(this.thermalBrinkAudioCooldownMs)
       ? Math.max(0, this.thermalBrinkAudioCooldownMs - coolDecayMs)
       : 0;
+    if (
+      !Number.isFinite(this.reticleThermalVisualBrinkCooldownMs) ||
+      this.reticleThermalVisualBrinkCooldownMs < 0
+    ) {
+      this.reticleThermalVisualBrinkCooldownMs = 0;
+    } else if (!this.reticleThermalVisualBrink && this.reticleThermalVisualBrinkCooldownMs > 0) {
+      this.reticleThermalVisualBrinkCooldownMs = Math.max(
+        0,
+        this.reticleThermalVisualBrinkCooldownMs - coolDecayMs,
+      );
+    }
     const reticleThermal = this.sampleReticleThermalMetrics();
+    const reticleThermalVisualActive =
+      Boolean(this.sim) &&
+      !this.sim.turret.overheated &&
+      this.sim.phase === 'combat' &&
+      !this.armoryOpen &&
+      reticleThermal.valid &&
+      reticleThermal.heatFrac > RETICLE_THERMAL_ARC_MIN_HEAT_FRAC;
+    this.syncReticleThermalVisualBrink(reticleThermal, reticleThermalVisualActive);
     if (!this.sim || this.sim.turret.overheated || !reticleThermal.valid) {
       this.wasInThermalBrink = false;
     } else if (this.sim.phase === 'combat' && !this.armoryOpen) {
@@ -24255,6 +24309,7 @@ export class AshtideScene extends Phaser.Scene {
         !this.armoryOpen &&
         reticleThermal.valid &&
         reticleThermal.heatFrac > RETICLE_THERMAL_ARC_MIN_HEAT_FRAC;
+      const inBrink = this.syncReticleThermalVisualBrink(reticleThermal, thermalArcActive);
       const reticleAlpha = turret.overheated ? 0.94 : 0.88;
       const baseRingAlpha = thermalArcActive
         ? RETICLE_THERMAL_BASE_RING_CALMED_ALPHA
@@ -24309,7 +24364,6 @@ export class AshtideScene extends Phaser.Scene {
         const reducedMotion = this.isReducedMotionActive();
         const safeThermalFi =
           flashVisible && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
-        const inBrink = reticleThermal.heatFrac >= RETICLE_THERMAL_BRINK_ENTER_FRAC - 1e-9;
         const inRedlineBand =
           !inBrink &&
           !reticleThermal.redlineSuppressed &&
@@ -24913,6 +24967,7 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
     } else {
+      this.syncReticleThermalVisualBrink(this.reticleThermalScratch, false);
       this.overheatReticleLabel.setVisible(false);
     }
 
@@ -33205,6 +33260,44 @@ export class AshtideScene extends Phaser.Scene {
     return out;
   }
 
+  private syncReticleThermalVisualBrink(
+    reticleThermal: { readonly heatFrac: number; readonly valid: boolean },
+    active: boolean,
+  ): boolean {
+    if (
+      !Number.isFinite(this.reticleThermalVisualBrinkCooldownMs) ||
+      this.reticleThermalVisualBrinkCooldownMs < 0
+    ) {
+      this.reticleThermalVisualBrinkCooldownMs = 0;
+    }
+    if (!active || !reticleThermal.valid) {
+      if (this.reticleThermalVisualBrink) {
+        this.reticleThermalVisualBrink = false;
+        this.reticleThermalVisualBrinkCooldownMs = Math.max(
+          this.reticleThermalVisualBrinkCooldownMs,
+          RETICLE_THERMAL_BRINK_VISUAL_COOLDOWN_MS,
+        );
+      }
+      return false;
+    }
+    if (this.reticleThermalVisualBrink) {
+      if (reticleThermal.heatFrac < RETICLE_THERMAL_BRINK_EXIT_FRAC) {
+        this.reticleThermalVisualBrink = false;
+        this.reticleThermalVisualBrinkCooldownMs = Math.max(
+          this.reticleThermalVisualBrinkCooldownMs,
+          RETICLE_THERMAL_BRINK_VISUAL_COOLDOWN_MS,
+        );
+      }
+    } else if (
+      reticleThermal.heatFrac >= RETICLE_THERMAL_BRINK_ENTER_FRAC - 1e-9 &&
+      this.reticleThermalVisualBrinkCooldownMs <= 0
+    ) {
+      this.reticleThermalVisualBrink = true;
+      this.reticleThermalVisualBrinkCooldownMs = RETICLE_THERMAL_BRINK_VISUAL_COOLDOWN_MS;
+    }
+    return this.reticleThermalVisualBrink;
+  }
+
   private sampleThrottleRedlineState(): ThrottleRedlineState {
     const turret = this.sim.turret;
     const heatRatio = turret.spec.maxHeat > 0 ? clamp(turret.heat / turret.spec.maxHeat, 0, 1) : 0;
@@ -37548,6 +37641,15 @@ export class AshtideScene extends Phaser.Scene {
     this.reticleHitConfirmKind = 0;
     this.lastReticleRecoilKickPx = 0;
     this.resetManualCoolFeelState(true);
+    if (this.reticleThermalVisualBrink) {
+      this.reticleThermalVisualBrink = false;
+      this.reticleThermalVisualBrinkCooldownMs = Math.max(
+        Number.isFinite(this.reticleThermalVisualBrinkCooldownMs)
+          ? this.reticleThermalVisualBrinkCooldownMs
+          : 0,
+        RETICLE_THERMAL_BRINK_VISUAL_COOLDOWN_MS,
+      );
+    }
     this.hitstopController.reset();
     this.cameraShake.reset();
     this.cameras.main.setScroll(0, 0);
