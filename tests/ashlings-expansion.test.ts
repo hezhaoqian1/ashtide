@@ -28172,7 +28172,12 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             expect(eliteSpec.maxHp).toBe(Math.max(1, Math.round(baseSpec.maxHp * 1.25)));
           } else if (affixId === 'scorch-wake') {
             expect(eliteSpec.maxShield).toBe(baseSpec.maxShield);
-            expect(eliteSpec.maxHp).toBe(Math.max(1, Math.round(baseSpec.maxHp * 1.22)));
+            const t11ScorchFloor = Math.round(
+              (ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'].hpFloorAtBaseScale ?? 0) * getTideHpScale(11),
+            );
+            expect(eliteSpec.maxHp).toBe(
+              Math.max(1, Math.round(baseSpec.maxHp * 1.22), t11ScorchFloor),
+            );
             // Does NOT mutate ranged turretHeatOnHit on spec (handled cleanly on contact breach & near-zone kill)
             expect(eliteSpec.turretHeatOnHit).toBe(baseSpec.turretHeatOnHit);
           }
@@ -32460,12 +32465,15 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
 
       // 2. applyEliteAffixToSpec accepts 'scorch-wake' on all 10 melee species
+      const t10FloorHp = Math.round(
+        (ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'].hpFloorAtBaseScale ?? 0) * getTideHpScale(10),
+      );
       for (const meleeId of meleeIds) {
         const baseSpec = makeDataAsherSpec(meleeId, 1.25);
         expect(baseSpec.stopRange ?? 0).toBe(0);
         const eliteSpec = applyEliteAffixToSpec(baseSpec, 'scorch-wake', 10);
         expect(eliteSpec.eliteAffix).toBe('scorch-wake');
-        expect(eliteSpec.maxHp).toBe(Math.max(1, Math.round(baseSpec.maxHp * 1.22)));
+        expect(eliteSpec.maxHp).toBe(Math.max(1, Math.round(baseSpec.maxHp * 1.22), t10FloorHp));
       }
 
       // 3. resolveExpansionEliteSpawnGroups skips scorch-wake on #5/#8 WITHOUT dropping replaceBaseCount
@@ -49095,10 +49103,10 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           gfx.clear();
           drawAshWarderBulwarkField(gfx, 270, 360, 101.25, fOn, fInt, visualTimeMs, clipBounds);
 
-          // 0 strokePath & 0 extra draw calls (24 disc + 56 Pass-1 dark backing + 32 ring + 12 hex + 12 diamonds = 136 tris, 7 fillStyle calls)
+          // 0 strokePath & 0 extra draw calls (24 disc + 56 Pass-1 dark backing + 32 ring + 12 hex + 12 diamonds = 136 tris, 6 batched fillStyle calls after AUD4-C3-02)
           expect(gfx.strokePathCount, `t=${visualTimeMs} ${tierLabel}: 0 strokePath`).toBe(0);
           expect(gfx.triangles.length, `t=${visualTimeMs} ${tierLabel}: 136 tris (0 extra)`).toBe(136);
-          expect(gfx.fillStyleCallCount, `t=${visualTimeMs} ${tierLabel}: 7 batched fillStyle calls`).toBe(7);
+          expect(gfx.fillStyleCallCount, `t=${visualTimeMs} ${tierLabel}: 6 batched fillStyle calls`).toBe(6);
 
           const preDiscBackTris = gfx.triangles.slice(0, 44);
           const discTris = gfx.triangles.slice(44, 68);
@@ -50413,15 +50421,18 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         }
 
         const baseSpec = makeDataAsherSpec('cinder-dart', baseTide.hpScale);
+        const scorchFloorHp = Math.round(
+          (ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'].hpFloorAtBaseScale ?? 0) * baseTide.hpScale,
+        );
         expect(dartEliteSpec).toBeDefined();
         expect(dartEliteSpec!.name).toBe('灼尾·掠灰疾足');
         expect(dartEliteSpec!.eliteAffix).toBe('scorch-wake');
-        expect(dartEliteSpec!.maxHp).toBe(Math.round(baseSpec.maxHp * 1.22));
+        expect(dartEliteSpec!.maxHp).toBe(Math.max(Math.round(baseSpec.maxHp * 1.22), scorchFloorHp));
         expect(dartEliteSpec!.maxShield).toBe(0);
         expect(dartEliteSpec!.speed).toBeCloseTo(104.16, 4);
         expect(dartEliteSpec!.radius).toBe(11);
         expect(dartEliteSpec!.contactDamage).toBe(4);
-        expect(dartEliteSpec!.kbResist).toBeCloseTo(0, 6);
+        expect(dartEliteSpec!.kbResist).toBeCloseTo(0.25, 6);
         expect(dartEliteSpec!.stopRange).toBe(0);
 
         // Marginal tide EHP delta strictly < +0.6%
@@ -56764,6 +56775,865 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           expect(k.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - k.radius + 1e-6);
         }
       }
+    });
+  });
+
+  describe('68. Commit 35S-VisMicroAndScorchDepth — Close AUD4-C1-01/C2-03/C3-02', () => {
+    const FLASH_TIERS_68 = [
+      [false, 0],
+      [true, 0.01],
+      [true, 0.05],
+      [true, 0.15],
+      [true, 0.25],
+      [true, 0.5],
+      [true, 0.75],
+      [true, 1.0],
+    ] as const;
+
+    const SURFACES_68 = [
+      { label: '#25282f(asphalt)', hex: 0x25282f },
+      { label: '#333845(laneLine)', hex: 0x333845 },
+      { label: '#464b56(curb)', hex: 0x464b56 },
+      { label: '#2d5c5c(2xWarder)', hex: 0x2d5c5c },
+      { label: '#bc8025(stripe)', hex: 0xbc8025 },
+    ] as const;
+
+    const ROAD_CLIP_68 = {
+      minX: ROAD_LEFT,
+      maxX: ROAD_RIGHT,
+      minY: TOP_ENGAGE_Y,
+      maxY: DEFENSE_LINE_Y,
+    } as const;
+
+    type Pt2_68 = readonly [number, number];
+    type Tri68 = {
+      readonly color: number;
+      readonly alpha: number;
+      readonly x0: number;
+      readonly y0: number;
+      readonly x1: number;
+      readonly y1: number;
+      readonly x2: number;
+      readonly y2: number;
+    };
+    type Rect68 = {
+      readonly color: number;
+      readonly alpha: number;
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+    };
+
+    class FillStyleTraceWgl68 implements AshlingVisualGraphicsLike {
+      fillStyles: Array<readonly [number, number]> = [];
+      triangles: Tri68[] = [];
+      rects: Rect68[] = [];
+      strokePathCount = 0;
+      private curColor = 0;
+      private curAlpha = 1;
+
+      clear(): void {
+        this.fillStyles = [];
+        this.triangles = [];
+        this.rects = [];
+        this.strokePathCount = 0;
+      }
+      fillStyle(color: number, alpha = 1): this {
+        this.fillStyles.push([color, alpha]);
+        this.curColor = color;
+        this.curAlpha = alpha;
+        return this;
+      }
+      lineStyle(_w: number, _c: number, _a = 1): this {
+        return this;
+      }
+      fillRect(x: number, y: number, w: number, h: number): this {
+        this.rects.push({ color: this.curColor, alpha: this.curAlpha, x, y, w, h });
+        return this;
+      }
+      strokeRect(x: number, y: number, w: number, h: number): this {
+        this.rects.push({ color: this.curColor, alpha: this.curAlpha, x, y, w, h });
+        return this;
+      }
+      fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number): this {
+        this.triangles.push({
+          color: this.curColor,
+          alpha: this.curAlpha,
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+        });
+        return this;
+      }
+      beginPath(): this {
+        return this;
+      }
+      moveTo(_x: number, _y: number): this {
+        return this;
+      }
+      lineTo(_x: number, _y: number): this {
+        return this;
+      }
+      closePath(): this {
+        return this;
+      }
+      fillPath(): this {
+        return this;
+      }
+      strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+    }
+
+    class FillStyleTraceC2d68 implements AshlingVisualGraphicsLike {
+      fillStyles: Array<readonly [number, number]> = [];
+      paths: Array<{ readonly color: number; readonly alpha: number; readonly pts: readonly Pt2_68[] }> = [];
+      rects: Rect68[] = [];
+      strokePathCount = 0;
+      private curColor = 0;
+      private curAlpha = 1;
+      private curPath: Pt2_68[] = [];
+
+      clear(): void {
+        this.fillStyles = [];
+        this.paths = [];
+        this.rects = [];
+        this.strokePathCount = 0;
+        this.curPath = [];
+      }
+      fillStyle(color: number, alpha = 1): this {
+        this.fillStyles.push([color, alpha]);
+        this.curColor = color;
+        this.curAlpha = alpha;
+        return this;
+      }
+      lineStyle(_w: number, _c: number, _a = 1): this {
+        return this;
+      }
+      fillRect(x: number, y: number, w: number, h: number): this {
+        this.rects.push({ color: this.curColor, alpha: this.curAlpha, x, y, w, h });
+        return this;
+      }
+      strokeRect(x: number, y: number, w: number, h: number): this {
+        this.rects.push({ color: this.curColor, alpha: this.curAlpha, x, y, w, h });
+        return this;
+      }
+      beginPath(): this {
+        this.curPath = [];
+        return this;
+      }
+      moveTo(x: number, y: number): this {
+        this.curPath.push([x, y]);
+        return this;
+      }
+      lineTo(x: number, y: number): this {
+        this.curPath.push([x, y]);
+        return this;
+      }
+      closePath(): this {
+        return this;
+      }
+      fillPath(): this {
+        if (this.curPath.length > 0) {
+          this.paths.push({ color: this.curColor, alpha: this.curAlpha, pts: this.curPath });
+        }
+        this.curPath = [];
+        return this;
+      }
+      strokePath(): this {
+        this.strokePathCount += 1;
+        this.curPath = [];
+        return this;
+      }
+    }
+
+    const findConsecutiveDuplicateFillStyles = (
+      calls: ReadonlyArray<readonly [number, number]>,
+    ): string[] => {
+      const dupes: string[] = [];
+      for (let i = 1; i < calls.length; i += 1) {
+        const prev = calls[i - 1]!;
+        const cur = calls[i]!;
+        if (prev[0] === cur[0] && Math.abs(prev[1] - cur[1]) < 1e-12) {
+          dupes.push(`#${i}:0x${cur[0].toString(16)}@${cur[1].toFixed(3)}`);
+        }
+      }
+      return dupes;
+    };
+
+    it('68.1 [AUD4-C3-02 · P2] Eliminates all 3 redundant consecutive identical fillStyle calls across drawAshWarderBulwarkField (7->6), drawFlareSkitterDetailOverlay (11->10), and drawCinderBroodDetailOverlay (7->6) on WebGL & Canvas2D with bit-identical geometry', () => {
+      const wgl = new FillStyleTraceWgl68();
+      const c2d = new FillStyleTraceC2d68();
+      const exactWarderPeakMs = 1000 / (4 * ASH_WARDER_AURA_PULSE_HZ);
+      const times = [0, 100, 138, 156, 167, 185, exactWarderPeakMs, 370, 500, 556] as const;
+
+      const shieldedBrood = {
+        kind: 'cinder-brood',
+        hp: 100,
+        maxHp: 100,
+        shield: 80,
+        maxShield: 80,
+      };
+      const brokenBrood = {
+        kind: 'cinder-brood',
+        hp: 100,
+        maxHp: 100,
+        shield: 0,
+        maxShield: 80,
+      };
+
+      for (const [fOn, fInt] of FLASH_TIERS_68) {
+        for (const tMs of times) {
+          const tag = `f=${fOn ? fInt : 0} t=${tMs.toFixed(2)}`;
+
+          // 1. drawAshWarderBulwarkField (WebGL clipped, Canvas2D clipped, Canvas2D unclipped)
+          wgl.clear();
+          drawAshWarderBulwarkField(wgl, 270, 360, 101.25, fOn, fInt, tMs, ROAD_CLIP_68);
+          expect(wgl.strokePathCount).toBe(0);
+          expect(wgl.triangles).toHaveLength(136);
+          expect(
+            findConsecutiveDuplicateFillStyles(wgl.fillStyles),
+            `drawAshWarderBulwarkField WGL ${tag} consecutive dupes`,
+          ).toEqual([]);
+          expect(
+            wgl.fillStyles.length,
+            `drawAshWarderBulwarkField WGL ${tag} totalFs <= 6`,
+          ).toBeLessThanOrEqual(6);
+          // Backing geometry (first 44 pre-disc tris & 12 post-disc hex tris) stays 0x0d1015@0.78
+          for (let ti = 0; ti < 44; ti += 1) {
+            expect(wgl.triangles[ti]!.color).toBe(0x0d1015);
+            expect(wgl.triangles[ti]!.alpha).toBeCloseTo(0.78, 9);
+          }
+
+          c2d.clear();
+          drawAshWarderBulwarkField(c2d, 270, 360, 101.25, fOn, fInt, tMs, ROAD_CLIP_68);
+          expect(c2d.strokePathCount).toBe(0);
+          expect(
+            findConsecutiveDuplicateFillStyles(c2d.fillStyles),
+            `drawAshWarderBulwarkField C2D-clip ${tag} consecutive dupes`,
+          ).toEqual([]);
+          expect(c2d.fillStyles.length).toBeLessThanOrEqual(6);
+
+          c2d.clear();
+          drawAshWarderBulwarkField(c2d, 270, 360, 101.25, fOn, fInt, tMs);
+          expect(
+            findConsecutiveDuplicateFillStyles(c2d.fillStyles),
+            `drawAshWarderBulwarkField C2D-unclipped ${tag} consecutive dupes`,
+          ).toEqual([]);
+
+          // 2. drawFlareSkitterDetailOverlay (compactRearVent = false & true)
+          for (const compact of [false, true] as const) {
+            wgl.clear();
+            drawFlareSkitterDetailOverlay(wgl, 270, 360, 14, fOn, fInt, tMs, ROAD_CLIP_68, compact);
+            expect(wgl.strokePathCount).toBe(0);
+            expect(
+              findConsecutiveDuplicateFillStyles(wgl.fillStyles),
+              `drawFlareSkitterDetailOverlay(${compact}) WGL ${tag} consecutive dupes`,
+            ).toEqual([]);
+            expect(
+              wgl.fillStyles.length,
+              `drawFlareSkitterDetailOverlay(${compact}) WGL ${tag} totalFs <= 10`,
+            ).toBeLessThanOrEqual(10);
+
+            c2d.clear();
+            drawFlareSkitterDetailOverlay(c2d, 270, 360, 14, fOn, fInt, tMs, ROAD_CLIP_68, compact);
+            expect(c2d.strokePathCount).toBe(0);
+            expect(
+              findConsecutiveDuplicateFillStyles(c2d.fillStyles),
+              `drawFlareSkitterDetailOverlay(${compact}) C2D-clip ${tag} consecutive dupes`,
+            ).toEqual([]);
+            expect(c2d.fillStyles.length).toBeLessThanOrEqual(10);
+          }
+
+          // 3. drawCinderBroodDetailOverlay (shielded & broken, 2 & 3 pods)
+          for (const [label, snap] of [
+            ['shielded', shieldedBrood],
+            ['broken', brokenBrood],
+          ] as const) {
+            for (const pods of [2, 3] as const) {
+              wgl.clear();
+              drawCinderBroodDetailOverlay(
+                wgl,
+                snap,
+                270,
+                360,
+                16,
+                0,
+                pods,
+                fOn,
+                fInt,
+                tMs,
+                ROAD_CLIP_68,
+              );
+              expect(wgl.strokePathCount).toBe(0);
+              expect(
+                findConsecutiveDuplicateFillStyles(wgl.fillStyles),
+                `drawCinderBroodDetailOverlay(${label},p=${pods}) WGL ${tag} consecutive dupes`,
+              ).toEqual([]);
+              if (label === 'broken') {
+                expect(
+                  wgl.fillStyles.length,
+                  `drawCinderBroodDetailOverlay(broken,p=${pods}) WGL ${tag} totalFs <= 6`,
+                ).toBeLessThanOrEqual(6);
+              }
+
+              c2d.clear();
+              drawCinderBroodDetailOverlay(
+                c2d,
+                snap,
+                270,
+                360,
+                16,
+                0,
+                pods,
+                fOn,
+                fInt,
+                tMs,
+                ROAD_CLIP_68,
+              );
+              expect(c2d.strokePathCount).toBe(0);
+              expect(
+                findConsecutiveDuplicateFillStyles(c2d.fillStyles),
+                `drawCinderBroodDetailOverlay(${label},p=${pods}) C2D-clip ${tag} consecutive dupes`,
+              ).toEqual([]);
+              if (label === 'broken') {
+                expect(c2d.fillStyles.length).toBeLessThanOrEqual(6);
+              }
+            }
+          }
+        }
+      }
+
+      // Edge-clip safety on Canvas2D: unclipped brood eye must keep exact eyeColor/eyeAlpha after lineStyle cracks
+      c2d.clear();
+      drawCinderBroodDetailOverlay(c2d, brokenBrood, 270, 360, 16, 0, 2, false, 0, 0);
+      const unclippedEyes = c2d.rects.slice(-2);
+      expect(unclippedEyes).toHaveLength(2);
+      for (const eye of unclippedEyes) {
+        expect(eye.color).toBe(CINDER_BROOD_EYE_STEADY_HEX);
+        expect(eye.alpha).toBeCloseTo(0.9, 9);
+      }
+
+      // 240-overlay mix (80 warder fields + 80 flare-skitters + 80 broken cinder-broods): 0 redundant fillStyle calls
+      let totalRedundantIn240 = 0;
+      for (let i = 0; i < 80; i += 1) {
+        wgl.clear();
+        drawAshWarderBulwarkField(wgl, 270, 360, 101.25, true, 1, 167, ROAD_CLIP_68);
+        totalRedundantIn240 += findConsecutiveDuplicateFillStyles(wgl.fillStyles).length;
+
+        wgl.clear();
+        drawFlareSkitterDetailOverlay(wgl, 270, 360, 14, true, 1, 167, ROAD_CLIP_68, false);
+        totalRedundantIn240 += findConsecutiveDuplicateFillStyles(wgl.fillStyles).length;
+
+        wgl.clear();
+        drawCinderBroodDetailOverlay(wgl, brokenBrood, 270, 360, 16, 0, 2, false, 0, 0, ROAD_CLIP_68);
+        totalRedundantIn240 += findConsecutiveDuplicateFillStyles(wgl.fillStyles).length;
+      }
+      expect(totalRedundantIn240, '240-overlay mix must emit 0 redundant consecutive fillStyle calls').toBe(0);
+    });
+
+    it('68.2 [AUD4-C2-03 · P2] scorch-wake elite sigil maintains >= 1.0px vertical gap to overhead full-detail HP bar (cy - r - 7.5) across r=10..24 with 0 exact 2D SAT overlap across all 12 species x 4 crown modes x elite/swarm_lod x near-death core pulse (y=620), WebGL & Canvas2D, exact 4 fg tris & WCAG >= 3.05:1', () => {
+      const satOverlap = (polyA: readonly Pt2_68[], polyB: readonly Pt2_68[]): boolean => {
+        for (const poly of [polyA, polyB]) {
+          for (let i = 0; i < poly.length; i += 1) {
+            const a = poly[i]!;
+            const b = poly[(i + 1) % poly.length]!;
+            const nx = -(b[1] - a[1]);
+            const ny = b[0] - a[0];
+            if (nx * nx + ny * ny < 1e-12) continue;
+            let minA = Number.POSITIVE_INFINITY;
+            let maxA = Number.NEGATIVE_INFINITY;
+            for (const v of polyA) {
+              const d = v[0] * nx + v[1] * ny;
+              if (d < minA) minA = d;
+              if (d > maxA) maxA = d;
+            }
+            let minB = Number.POSITIVE_INFINITY;
+            let maxB = Number.NEGATIVE_INFINITY;
+            for (const v of polyB) {
+              const d = v[0] * nx + v[1] * ny;
+              if (d < minB) minB = d;
+              if (d > maxB) maxB = d;
+            }
+            if (maxA <= minB + 1e-6 || maxB <= minA + 1e-6) return false;
+          }
+        }
+        return true;
+      };
+      const rectPoly = (x: number, y: number, w: number, h: number): Pt2_68[] => [
+        [x, y],
+        [x + w, y],
+        [x + w, y + h],
+        [x, y + h],
+      ];
+      const triMinAltitude = (t: Tri68): number => {
+        const area2 = Math.abs((t.x1 - t.x0) * (t.y2 - t.y0) - (t.y1 - t.y0) * (t.x2 - t.x0));
+        const maxEdge = Math.max(
+          Math.hypot(t.x1 - t.x0, t.y1 - t.y0),
+          Math.hypot(t.x2 - t.x1, t.y2 - t.y1),
+          Math.hypot(t.x0 - t.x2, t.y0 - t.y2),
+        );
+        return maxEdge > 1e-9 ? area2 / maxEdge : 0;
+      };
+
+      const wgl = new FillStyleTraceWgl68();
+      const c2d = new FillStyleTraceC2d68();
+      const radii = [10, 11, 12, 14, 15, 16, 18, 20, 22, 24] as const;
+
+      // 1. Direct overhead HP-bar vertical clearance >= 1.0px across ALL r=10..24 (WebGL & Canvas2D)
+      for (const r of radii) {
+        const cy = 360;
+        const hpBarBottom = cy - r - 7.5;
+        wgl.clear();
+        drawAshlingEliteAffixSigil(wgl, 270, cy, r, 'scorch-wake', true, 1, 167, ROAD_CLIP_68);
+        expect(wgl.strokePathCount).toBe(0);
+        expect(wgl.fillStyles.length).toBeLessThanOrEqual(2);
+        expect(findConsecutiveDuplicateFillStyles(wgl.fillStyles)).toEqual([]);
+        const fgTris = wgl.triangles.filter((t) => t.color !== ASHLING_ELITE_BACKING_HEX);
+        expect(fgTris, `r=${r} exact 4 fg flame-crest tris`).toHaveLength(4);
+        for (const fg of fgTris) {
+          expect(triMinAltitude(fg), `r=${r} altitude >= 2.4px`).toBeGreaterThanOrEqual(2.4);
+        }
+        const minY = Math.min(...wgl.triangles.flatMap((t) => [t.y0, t.y1, t.y2]));
+        const gap = minY - hpBarBottom;
+        expect(
+          gap,
+          `r=${r} scorch-wake overhead HP-bar gap (${gap.toFixed(3)}px) must be >= 1.0px`,
+        ).toBeGreaterThanOrEqual(1.0);
+        if (r >= 18) {
+          const maxDx = Math.max(
+            ...wgl.triangles.flatMap((t) => [
+              Math.abs(t.x0 - 270),
+              Math.abs(t.x1 - 270),
+              Math.abs(t.x2 - 270),
+            ]),
+          );
+          expect(maxDx, `r=${r} outer |dx| <= 1.56r`).toBeLessThanOrEqual(r * 1.56 + 1e-6);
+        }
+
+        c2d.clear();
+        drawAshlingEliteAffixSigil(c2d, 270, cy, r, 'scorch-wake', true, 1, 167, ROAD_CLIP_68);
+        expect(c2d.strokePathCount).toBe(0);
+        expect(c2d.fillStyles.length).toBeLessThanOrEqual(2);
+        const c2dMinY = Math.min(...c2d.paths.flatMap((p) => p.pts.map((pt) => pt[1])));
+        expect(
+          c2dMinY - hpBarBottom,
+          `r=${r} Canvas2D scorch-wake overhead HP-bar gap must be >= 1.0px`,
+        ).toBeGreaterThanOrEqual(1.0);
+      }
+
+      // 2. WCAG >= 3.05:1 across 5 surfaces x 8 Flash tiers (float & 8-bit)
+      const hexToRgb = (hex: number): readonly [number, number, number] => [
+        (hex >>> 16) & 0xff,
+        (hex >>> 8) & 0xff,
+        hex & 0xff,
+      ];
+      const lum = (rgb: readonly [number, number, number]): number =>
+        0.2126 * srgbToLinear(rgb[0]) +
+        0.7152 * srgbToLinear(rgb[1]) +
+        0.0722 * srgbToLinear(rgb[2]);
+      const cr = (l1: number, l2: number): number =>
+        (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      const blendF = (hex: number, a: number, bg: readonly [number, number, number]): readonly [number, number, number] => {
+        const fg = hexToRgb(hex);
+        return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a)];
+      };
+      const blend8 = (hex: number, a: number, bg: readonly [number, number, number]): readonly [number, number, number] => {
+        const fg = hexToRgb(hex);
+        return [
+          Math.round(fg[0] * a + bg[0] * (1 - a)),
+          Math.round(fg[1] * a + bg[1] * (1 - a)),
+          Math.round(fg[2] * a + bg[2] * (1 - a)),
+        ];
+      };
+      for (const [fOn, fInt] of FLASH_TIERS_68) {
+        wgl.clear();
+        drawAshlingEliteAffixSigil(wgl, 270, 360, 11, 'scorch-wake', fOn, fInt, 167, ROAD_CLIP_68);
+        const fg = wgl.triangles.find((t) => t.color !== ASHLING_ELITE_BACKING_HEX)!;
+        for (const surf of SURFACES_68) {
+          const base = hexToRgb(surf.hex);
+          const bkF = blendF(ASHLING_ELITE_BACKING_HEX, ASHLING_ELITE_BACKING_ALPHA, base);
+          const bk8 = blend8(ASHLING_ELITE_BACKING_HEX, ASHLING_ELITE_BACKING_ALPHA, base);
+          expect(cr(lum(blendF(fg.color, fg.alpha, bkF)), lum(bkF))).toBeGreaterThanOrEqual(3.05);
+          expect(cr(lum(blend8(fg.color, fg.alpha, bk8)), lum(bk8))).toBeGreaterThanOrEqual(3.05);
+        }
+      }
+
+      // 3. Exact 2D SAT 0-overlap across ALL 12 species x 4 crown modes x elite & swarm_lod at y=620 (near-death core pulse active!)
+      const all12Defs = [...ASHLINGS, ...EXPANSION_ASHLINGS];
+      expect(all12Defs).toHaveLength(12);
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        activeLaw2TempoSurge: boolean;
+      };
+      const mkEmitter = (
+        id: number,
+        kind: string,
+        radius: number,
+        extra: Partial<Asher>,
+      ): Asher => ({
+        id,
+        kind,
+        name: kind,
+        archetype: 'warden',
+        x: 220,
+        y: 620,
+        vx: 0,
+        vy: 0,
+        speed: 0,
+        radius,
+        hp: 500,
+        maxHp: 500,
+        armor: 0,
+        shield: 0,
+        maxShield: 0,
+        hardness: 0.5,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        ...extra,
+      });
+
+      try {
+        const sceneWgl = new FillStyleTraceWgl68();
+        const sceneC2d = new FillStyleTraceC2d68();
+        const sigilRef = new FillStyleTraceWgl68();
+        s.worldGfx = sceneWgl as unknown as RecordingWebGLGraphics;
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        s.visualTimeMs = 167;
+
+        for (const crownMode of ['none', 'bulwark9', 'bulwarkBoss', 'law2'] as const) {
+          s.bossBarBoundsApplied = false;
+          s.bossLawBadgeVisible = false;
+          if (crownMode === 'none') {
+            s.sim.ashers = [];
+          } else if (crownMode === 'bulwark9') {
+            s.sim.ashers = [
+              mkEmitter(6801, 'ash-warder', 16, {
+                archetype: 'armored',
+                bulwarkAura: { radius: 135, damageReduction: 0.32 },
+              }),
+            ];
+          } else if (crownMode === 'bulwarkBoss') {
+            s.sim.ashers = [
+              mkEmitter(6802, 'tidebringer-ironspine', 38, {
+                isBoss: true,
+                entranceComplete: true,
+                escortAuraRadius: 150,
+                escortDamageReduction: 0.25,
+              }),
+            ];
+          } else {
+            s.sim.ashers = [
+              mkEmitter(6803, 'tidebringer-ashencrown', 40, {
+                y: 240,
+                tidebringerId: 'tidebringer-ashencrown',
+                isBoss: true,
+                formIndex: 2,
+                entranceComplete: true,
+              }),
+            ];
+          }
+          sceneWgl.clear();
+          s.renderWorld(1);
+          if (crownMode !== 'law2') {
+            s.activeLaw2TempoSurge = false;
+          } else {
+            expect(s.activeLaw2TempoSurge).toBe(true);
+          }
+
+          for (const def of all12Defs) {
+            const spec = makeDataAsherSpec(def.id, 1);
+            const r = spec.radius;
+            const cy = 620; // >= nearDeathMinY (560) so near-death core pulse also draws!
+            const unit: Asher = {
+              id: 68100,
+              kind: def.id,
+              name: def.name,
+              archetype: spec.archetype,
+              x: 270,
+              y: cy,
+              vx: 0,
+              vy: spec.speed,
+              speed: spec.speed,
+              radius: r,
+              hp: Math.max(1, spec.maxHp - 5),
+              maxHp: spec.maxHp,
+              armor: spec.armor,
+              shield: spec.maxShield,
+              maxShield: spec.maxShield,
+              hardness: spec.hardness ?? 0.2,
+              contactDamage: spec.contactDamage,
+              reward: spec.reward,
+              isBoss: false,
+              formIndex: 0,
+              hitFlashMs: 0,
+              eliteAffix: 'scorch-wake',
+              ...(spec.stopRange !== undefined ? { stopRange: spec.stopRange } : {}),
+              ...(spec.enrage !== undefined ? { enrage: spec.enrage } : {}),
+              ...(spec.bulwarkAura !== undefined ? { bulwarkAura: spec.bulwarkAura } : {}),
+              ...(spec.shieldBlocksPierce !== undefined
+                ? { shieldBlocksPierce: spec.shieldBlocksPierce }
+                : {}),
+              ...(spec.turretHeatOnHit !== undefined
+                ? { turretHeatOnHit: spec.turretHeatOnHit }
+                : {}),
+            };
+
+            sigilRef.clear();
+            drawAshlingEliteAffixSigil(sigilRef, 270, cy, r, 'scorch-wake', true, 1.0, 167, ROAD_CLIP_68);
+            const expectedSigilTriCount = sigilRef.triangles.length;
+            const expectedBackTriCount = expectedSigilTriCount - 4;
+
+            for (const lodTier of ['elite', 'swarm_lod'] as const) {
+              const tag = `${def.id}(r=${r}) crown=${crownMode} lod=${lodTier}`;
+              sceneWgl.clear();
+              s.drawAsher(sceneWgl as unknown as RecordingWebGLGraphics, unit, 270, cy, 80, lodTier);
+              expect(sceneWgl.strokePathCount, `${tag} WGL 0 strokePath`).toBe(0);
+
+              expect(sceneWgl.triangles.length, `${tag} emitted hull + sigil tris`).toBeGreaterThan(
+                expectedSigilTriCount,
+              );
+              const splitIdx = sceneWgl.triangles.length - expectedSigilTriCount;
+              const otherTris = sceneWgl.triangles.slice(0, splitIdx);
+              const sigilTris = sceneWgl.triangles.slice(splitIdx);
+              for (let bi = 0; bi < expectedBackTriCount; bi += 1) {
+                expect(sigilTris[bi]!.color, `${tag} sigil backing tri #${bi}`).toBe(
+                  ASHLING_ELITE_BACKING_HEX,
+                );
+                expect(sigilTris[bi]!.alpha, `${tag} sigil backing alpha #${bi}`).toBeCloseTo(
+                  ASHLING_ELITE_BACKING_ALPHA,
+                  4,
+                );
+              }
+              expect(
+                sigilTris.slice(expectedBackTriCount).filter((t) => t.color === 0xff734e),
+                `${tag} exact 4 fg flame-crest tris`,
+              ).toHaveLength(4);
+              // Confirm near-death core pulse also rendered strictly inside hull at y=620 >= 560
+              expect(
+                otherTris.some((t) => t.color === 0xff734e || t.color === 0xff623e || t.color === 0xfff3c4 || t.color === 0xfde047),
+                `${tag} near-death core pulse present in non-sigil tris at y=620`,
+              ).toBe(true);
+
+              for (const st of sigilTris) {
+                const sp: Pt2_68[] = [
+                  [st.x0, st.y0],
+                  [st.x1, st.y1],
+                  [st.x2, st.y2],
+                ];
+                for (const ot of otherTris) {
+                  expect(
+                    satOverlap(sp, [
+                      [ot.x0, ot.y0],
+                      [ot.x1, ot.y1],
+                      [ot.x2, ot.y2],
+                    ]),
+                    `${tag} sigil overlapped non-sigil tri c=0x${ot.color.toString(16)}`,
+                  ).toBe(false);
+                }
+                for (const rc of sceneWgl.rects) {
+                  expect(
+                    satOverlap(sp, rectPoly(rc.x, rc.y, rc.w, rc.h)),
+                    `${tag} sigil overlapped rect (${rc.x.toFixed(1)},${rc.y.toFixed(1)},${rc.w.toFixed(1)}x${rc.h.toFixed(1)})`,
+                  ).toBe(false);
+                }
+              }
+
+              // Canvas2D drawAsher 0 strokePath parity (final 4 paths are the 4 vermilion flame-crest fins;
+              // near-death core pulse at y=620 also emits 1 interior vermilion outer diamond earlier)
+              sceneC2d.clear();
+              s.drawAsher(sceneC2d as unknown as RecordingWebGLGraphics, unit, 270, cy, 80, lodTier);
+              expect(sceneC2d.strokePathCount, `${tag} C2D 0 strokePath`).toBe(0);
+              expect(
+                sceneC2d.paths.slice(-4).filter((p) => p.color === 0xff734e),
+                `${tag} C2D emits 4 trailing vermilion flame-crest paths`,
+              ).toHaveLength(4);
+              expect(
+                sceneC2d.paths.filter((p) => p.color === 0xff734e).length,
+                `${tag} C2D emits 4 sigil fins + 1 near-death core diamond at y=620`,
+              ).toBe(5);
+            }
+          }
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('68.3 [AUD4-C1-01 · P1 + JSDoc R28-D7] AFFIX_SCORCH_WAKE adds kbResistFloor=0.25 & hpFloorAtBaseScale=32, breaking E9 #5 24/24 identical STK (12/24 gain +1 volley across ashrain/ashlance/tidereel on T11/12/14/17) with ΔEHP% < +0.6%, E5 #12 100% unchanged, T10 zero-shield preserved, and sim/ashlings.ts JSDoc refreshed', () => {
+      const sw = ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'];
+      // Immutable scorch-wake contracts
+      expect(sw.minTide).toBe(ASHLING_ELITE_DEBUT_TIDE);
+      expect(sw.minTide).toBe(10);
+      expect(sw.hpMultiplier).toBe(1.22);
+      expect(sw.speedMultiplier).toBe(1.12);
+      expect(sw.nearDeathMinY).toBe(560);
+      expect(sw.nearDeathHeatBonus).toBe(8);
+      expect(sw.breachHeatBonus).toBe(12);
+      expect(sw.shieldMultiplier).toBeUndefined();
+      expect(sw.grantShieldHpRatio).toBeUndefined();
+      expect(sw.grantShieldMin).toBeUndefined();
+      expect(sw.shieldDamageReductionFloor).toBeUndefined();
+      expect(isEliteAffixAllowedOnTide('scorch-wake', 10)).toBe(true);
+
+      // New AUD4-C1-01 floors
+      expect(sw.kbResistFloor).toBe(0.25);
+      expect(sw.hpFloorAtBaseScale).toBe(32);
+
+      // Honest CINDER_DART_SCORCH_WAKE_VARIANT cue (<= 28 chars, accurate +8/+12, zero forbidden words)
+      const e9Var = EXPANSION_ELITE_VARIANT_BY_ID['cinder-dart-scorch-wake']!;
+      expect(e9Var.cue).toBeDefined();
+      expect(e9Var.cue!.length).toBeLessThanOrEqual(28);
+      expect(e9Var.cue).toContain('12%');
+      expect(e9Var.cue).toContain('+8');
+      expect(e9Var.cue).toContain('+12');
+
+      // 6-turret un-upgraded STK matrix across T11/T12/T14/T17 & marginal tide ΔEHP% < +0.6%
+      const calcEhp = (spec: AsherSpec): number => {
+        const dr = Math.min(0.95, Math.max(0, spec.shieldDamageReduction ?? 0));
+        return spec.maxHp + Math.max(0, spec.maxShield) / (1 - dr);
+      };
+      const expectedByTide: Readonly<Record<11 | 12 | 14 | 17, { readonly baseHp: number; readonly eliteHp: number; readonly count: number }>> = {
+        11: { baseHp: 21, eliteHp: 40, count: 1 },
+        12: { baseHp: 22, eliteHp: 41, count: 2 },
+        14: { baseHp: 23, eliteHp: 44, count: 2 },
+        17: { baseHp: 25, eliteHp: 47, count: 2 },
+      };
+      let stkIncreasedCount = 0;
+      for (const tide of [11, 12, 14, 17] as const) {
+        const exp = expectedByTide[tide];
+        const hpScale = getTideHpScale(tide);
+        const baseSpec = makeDataAsherSpec('cinder-dart', hpScale);
+        const cfg = getDefaultTideConfig(tide);
+        const nonBoss = cfg.groups.filter((g) => !g.spec.isBoss);
+        const eliteGroup = nonBoss.find(
+          (g) => g.spec.id === 'cinder-dart' && g.spec.eliteAffix === 'scorch-wake',
+        )!;
+        expect(eliteGroup).toBeDefined();
+        expect(eliteGroup.count).toBe(exp.count);
+        expect(baseSpec.maxHp).toBe(exp.baseHp);
+        expect(eliteGroup.spec.maxHp, `T${tide} E9 #5 maxHp`).toBe(exp.eliteHp);
+        expect(eliteGroup.spec.maxShield).toBe(0);
+        expect(eliteGroup.spec.kbResist, `T${tide} E9 #5 kbResist`).toBeCloseTo(0.25, 6);
+        expect(eliteGroup.spec.speed).toBeCloseTo(104.16, 4);
+
+        const postEhp = nonBoss.reduce((acc, g) => acc + calcEhp(g.spec) * g.count, 0);
+        const deltaEhp = (calcEhp(eliteGroup.spec) - calcEhp(baseSpec)) * eliteGroup.count;
+        const deltaPct = (deltaEhp / (postEhp - deltaEhp)) * 100;
+        expect(deltaPct, `T${tide} marginal ΔEHP% (+${deltaPct.toFixed(4)}%) < +0.6%`).toBeLessThan(0.6);
+
+        for (const tDef of TURRETS) {
+          const dmg = tDef.stats.damage;
+          const baseStk = Math.ceil(baseSpec.maxHp / dmg);
+          const eliteStk = Math.ceil(eliteGroup.spec.maxHp / dmg);
+          if (eliteStk > baseStk) {
+            stkIncreasedCount += 1;
+          }
+          if (tDef.id === 'ashrain') {
+            expect(baseStk).toBe(2);
+            expect(eliteStk, `T${tide} ashrain STK`).toBe(3);
+          } else if (tDef.id === 'ashlance' || tDef.id === 'tidereel') {
+            expect(baseStk).toBe(1);
+            expect(eliteStk, `T${tide} ${tDef.id} outbound STK`).toBe(2);
+          }
+        }
+      }
+      expect(stkIncreasedCount, '12/24 un-upgraded 6-turret x 4-tide STKs must gain +1 volley').toBe(12);
+
+      // Live sim knockback test: E9 #5 (kbResist=0.25) resists 25% of knockback impulse vs base #5 (0.00)
+      const measureKbDeltaY = (isElite: boolean): number => {
+        const st = createSimState(68301, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          turretSpec: {
+            ...DEFAULT_TURRET_SPEC,
+            damage: 1,
+            fireRate: 60,
+            projectileSpeed: 24_000,
+            knockback: 40,
+            critChance: 0,
+            spreadRad: 0,
+            heatSpreadRad: 0,
+            heatPerShot: 0,
+          },
+          tideProvider: makeSoloTide([], 11),
+        });
+        st.phase = 'combat';
+        st.tide = 11;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        const base = { ...makeDataAsherSpec('cinder-dart', getTideHpScale(11)), speed: 0 };
+        const spec = isElite ? applyEliteAffixToSpec(base, 'scorch-wake', 11) : base;
+        const u = spawnAsherFromSpec(st, spec, TURRET_X, [], 400);
+        const startY = u.y;
+        stepSim(st, { aimX: TURRET_X, aimY: 400, holdFire: true });
+        stepSim(st, { aimX: TURRET_X, aimY: 400, holdFire: false });
+        return startY - u.y;
+      };
+      const baseKb = measureKbDeltaY(false);
+      const eliteKb = measureKbDeltaY(true);
+      expect(baseKb).toBeGreaterThan(0);
+      expect(eliteKb / baseKb, 'E9 #5 knockback displacement ratio must equal 0.75 (25% resist)').toBeCloseTo(
+        0.75,
+        4,
+      );
+
+      // E5 #12 kiln-ram-scorch-wake stats 100% UNCHANGED on T13/T16/T18/T19
+      const expectedRamHp: Readonly<Record<13 | 16 | 18 | 19, number>> = {
+        13: 354,
+        16: 387,
+        18: 407,
+        19: 418,
+      };
+      for (const tide of [13, 16, 18, 19] as const) {
+        const ramGroup = getDefaultTideConfig(tide).groups.find(
+          (g) => g.spec.id === 'kiln-ram' && g.spec.eliteAffix === 'scorch-wake',
+        )!;
+        expect(ramGroup).toBeDefined();
+        expect(ramGroup.spec.maxHp, `T${tide} E5 #12 maxHp unchanged`).toBe(expectedRamHp[tide]);
+        expect(ramGroup.spec.kbResist, `T${tide} E5 #12 kbResist unchanged`).toBeCloseTo(0.92, 6);
+        expect(ramGroup.spec.speed, `T${tide} E5 #12 speed unchanged`).toBeCloseTo(26.88, 4);
+        expect(ramGroup.spec.maxShield).toBe(0);
+      }
+
+      // Edge cases: omitted tideNumber uses base scale 1.0 (32 HP); tide > 20 extrapolates; NaN maxHp sanitized
+      const noTideDart = applyEliteAffixToSpec(makeDataAsherSpec('cinder-dart', 1), 'scorch-wake');
+      expect(noTideDart.maxHp).toBe(32);
+      expect(noTideDart.kbResist).toBeCloseTo(0.25, 6);
+      const t25Dart = applyEliteAffixToSpec(
+        makeDataAsherSpec('cinder-dart', getTideHpScale(25)),
+        'scorch-wake',
+        25,
+      );
+      expect(t25Dart.maxHp).toBe(Math.round(32 * getTideHpScale(25)));
+
+      // JSDoc hygiene in src/sim/ashlings.ts (T10 allows scorch-wake only + R28-D7 bastion 52 / 80% / 50% DR)
+      const simAshSrc = readFileSync(resolve(process.cwd(), 'src/sim/ashlings.ts'), 'utf8');
+      const gateDoc = simAshSrc.match(/\/\*\*[\s\S]*?\*\/\s*export function isEliteAffixAllowedOnTide/);
+      expect(gateDoc).not.toBeNull();
+      expect(gateDoc![0]).not.toContain("allows `'surge'`, `'scorch-wake'`");
+      expect(gateDoc![0]).toContain("allows `'scorch-wake'`");
+
+      const applyDoc = simAshSrc.match(/\/\*\*[\s\S]*?\*\/\s*export function applyEliteAffixToSpec/);
+      expect(applyDoc).not.toBeNull();
+      expect(applyDoc![0]).not.toContain('max(16, 35% HP)');
+      expect(applyDoc![0]).not.toContain('with `35%` DR');
+      expect(applyDoc![0]).toContain('max(52, 80% HP)');
+      expect(applyDoc![0]).toContain('50%');
     });
   });
 });
