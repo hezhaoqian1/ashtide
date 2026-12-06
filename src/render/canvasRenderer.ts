@@ -404,10 +404,13 @@ const THROTTLED_SUPPRESSED_CUE_CAP_ON = 0.055;
 const THROTTLED_SUPPRESSED_CUE_CAP_OFF = 0.1;
 const MAX_THROTTLED_HIT_SPARK_STROKES_PER_FRAME = 8;
 const CRIT_BACKING_ALPHA = 0.88;
+const CRIT_PLATE_BACKING_ALPHA = 0.9;
 const CRIT_BACKING_WIDTH_PAD_PX = 2.0;
 const CANVAS_DARK_BACKING_COLOR = '#0D1015';
 const CANVAS_DARK_BACKING_ALPHA = 0.85;
+const PARTICLE_BRIGHT_BACKING_ALPHA = 0.88;
 const CANVAS_DARK_BACKING_WIDTH_PAD_PX = 2.0;
+const CANVAS_AFFIX_MITER_SCRATCH = new Float64Array(12);
 
 const DECISION_RING_CAPACITY = 128;
 const PARTICLE_DECISION_RING_CAPACITY = 256;
@@ -1563,6 +1566,11 @@ function drawExpansionSpeciesDetails(
 
   if (species === 'cinder-brood') {
     const hasShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
+    const isFission =
+      enemy.eliteAffix === 'fission' &&
+      enemy.isBoss !== true &&
+      Number.isFinite(enemy.hp) &&
+      enemy.hp > 0;
 
     // Dark obsidian-violet dorsal incubator cradle + spine ridge
     ctx.fillStyle = SPECIES_INTERIOR_BROOD;
@@ -1572,11 +1580,14 @@ function drawExpansionSpeciesDetails(
     ctx.fillRect(-r * 0.72, -r * 0.12, r * 1.24, r * 0.24);
 
     ctx.save();
-    // Twin prominent shoulder spore sacs at (-0.14r, ±0.56r)
-    const podR = Math.max(3.8, r * (hasShield ? 0.28 : 0.33));
+    // Twin shoulder spore sacs (plus a third forward midline pod when eliteAffix === 'fission')
+    const podR = isFission
+      ? Math.max(3.2, r * (hasShield ? 0.22 : 0.25))
+      : Math.max(3.8, r * (hasShield ? 0.28 : 0.33));
     const podColor = hasShield ? colors.amberAccent : colors.broodPodBroken;
-    const podX = -r * 0.14;
-    const podY = r * 0.56;
+    const podX = isFission ? -r * 0.36 : -r * 0.14;
+    const podY = isFission ? r * 0.62 : r * 0.56;
+    const centerPodX = r * 0.28;
 
     ctx.globalAlpha = 0.94;
     ctx.fillStyle = PALETTE.damageNumber.stroke;
@@ -1586,6 +1597,11 @@ function drawExpansionSpeciesDetails(
     ctx.beginPath();
     ctx.arc(podX, podY, podR + 1.8, 0, Math.PI * 2);
     ctx.fill();
+    if (isFission) {
+      ctx.beginPath();
+      ctx.arc(centerPodX, 0, podR + 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     ctx.globalAlpha = brightAlpha;
     ctx.fillStyle = podColor;
@@ -1595,6 +1611,11 @@ function drawExpansionSpeciesDetails(
     ctx.beginPath();
     ctx.arc(podX, podY, podR, 0, Math.PI * 2);
     ctx.fill();
+    if (isFission) {
+      ctx.beginPath();
+      ctx.arc(centerPodX, 0, podR, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     ctx.globalAlpha = brightAlpha;
     ctx.fillStyle = colors.amberCore;
@@ -1602,6 +1623,10 @@ function drawExpansionSpeciesDetails(
     ctx.fill();
     drawDiamond(ctx, podX, podY, podR * 0.56);
     ctx.fill();
+    if (isFission) {
+      drawDiamond(ctx, centerPodX, 0, podR * 0.56);
+      ctx.fill();
+    }
 
     if (hasShield) {
       // Protruding front metallic-violet carapace shield prow along +X
@@ -2051,6 +2076,60 @@ function fillCanvasTriangle(
   ctx.fill();
 }
 
+function appendCanvasMiterCornerToScratch(
+  vx: number,
+  vy: number,
+  n1x: number,
+  n1y: number,
+  n2x: number,
+  n2y: number,
+  pad: number,
+  maxMiterSq: number,
+  bevelDist: number,
+  vCount: number,
+): number {
+  const bx = n1x + n2x;
+  const by = n1y + n2y;
+  const bLenSq = bx * bx + by * by;
+  const denom = 1 + n1x * n2x + n1y * n2y;
+  if (denom > 1e-6 && bLenSq > 1e-12) {
+    const s = pad / denom;
+    const mx = bx * s;
+    const my = by * s;
+    if (mx * mx + my * my <= maxMiterSq) {
+      CANVAS_AFFIX_MITER_SCRATCH[vCount * 2] = vx + mx;
+      CANVAS_AFFIX_MITER_SCRATCH[vCount * 2 + 1] = vy + my;
+      return vCount + 1;
+    }
+    const invBLen = 1 / Math.sqrt(bLenSq);
+    const ux = bx * invBLen;
+    const uy = by * invBLen;
+    const det1 = n1x * uy - n1y * ux;
+    const det2 = n2x * uy - n2y * ux;
+    if (Math.abs(det1) > 1e-6 && Math.abs(det2) > 1e-6) {
+      CANVAS_AFFIX_MITER_SCRATCH[vCount * 2] = vx + (pad * uy - n1y * bevelDist) / det1;
+      CANVAS_AFFIX_MITER_SCRATCH[vCount * 2 + 1] = vy + (n1x * bevelDist - pad * ux) / det1;
+      CANVAS_AFFIX_MITER_SCRATCH[(vCount + 1) * 2] = vx + (pad * uy - n2y * bevelDist) / det2;
+      CANVAS_AFFIX_MITER_SCRATCH[(vCount + 1) * 2 + 1] = vy + (n2x * bevelDist - pad * ux) / det2;
+      return vCount + 2;
+    }
+    CANVAS_AFFIX_MITER_SCRATCH[vCount * 2] = vx + ux * bevelDist;
+    CANVAS_AFFIX_MITER_SCRATCH[vCount * 2 + 1] = vy + uy * bevelDist;
+    return vCount + 1;
+  }
+  CANVAS_AFFIX_MITER_SCRATCH[vCount * 2] = vx + n1x * pad;
+  CANVAS_AFFIX_MITER_SCRATCH[vCount * 2 + 1] = vy + n1y * pad;
+  CANVAS_AFFIX_MITER_SCRATCH[(vCount + 1) * 2] = vx + n2x * pad;
+  CANVAS_AFFIX_MITER_SCRATCH[(vCount + 1) * 2 + 1] = vy + n2y * pad;
+  return vCount + 2;
+}
+
+/**
+ * Zero-GC outward edge-normal beveled-miter offset for acute affix triangles.
+ * Intersects adjacent outward-offset edges (`pad`), beveling sharp corners whose miter exceeds
+ * `2.2 * pad` at `1.05 * pad` along the outward bisector so every edge & vertex retains exact
+ * `>= pad` perpendicular dark backing thickness without spiky overshoot.
+ */
 function fillExpandedCanvasTriangle(
   ctx: CanvasRenderingContext2D,
   x0: number,
@@ -2061,18 +2140,50 @@ function fillExpandedCanvasTriangle(
   y2: number,
   pad: number,
 ): void {
-  const mx = (x0 + x1 + x2) / 3;
-  const my = (y0 + y1 + y2) / 3;
-  const d0 = Math.hypot(x0 - mx, y0 - my);
-  const d1 = Math.hypot(x1 - mx, y1 - my);
-  const d2 = Math.hypot(x2 - mx, y2 - my);
-  const ex0 = d0 > 1e-6 ? x0 + ((x0 - mx) / d0) * pad : x0;
-  const ey0 = d0 > 1e-6 ? y0 + ((y0 - my) / d0) * pad : y0;
-  const ex1 = d1 > 1e-6 ? x1 + ((x1 - mx) / d1) * pad : x1;
-  const ey1 = d1 > 1e-6 ? y1 + ((y1 - my) / d1) * pad : y1;
-  const ex2 = d2 > 1e-6 ? x2 + ((x2 - mx) / d2) * pad : x2;
-  const ey2 = d2 > 1e-6 ? y2 + ((y2 - my) / d2) * pad : y2;
-  fillCanvasTriangle(ctx, ex0, ey0, ex1, ey1, ex2, ey2);
+  const cross = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+  if (Math.abs(cross) < 1e-9) {
+    fillCanvasTriangle(ctx, x0, y0, x1, y1, x2, y2);
+    return;
+  }
+  const sign = cross > 0 ? 1 : -1;
+  const dx0 = x1 - x0;
+  const dy0 = y1 - y0;
+  const len0 = Math.hypot(dx0, dy0);
+  const dx1 = x2 - x1;
+  const dy1 = y2 - y1;
+  const len1 = Math.hypot(dx1, dy1);
+  const dx2 = x0 - x2;
+  const dy2 = y0 - y2;
+  const len2 = Math.hypot(dx2, dy2);
+  if (len0 <= 1e-6 || len1 <= 1e-6 || len2 <= 1e-6) {
+    fillCanvasTriangle(ctx, x0, y0, x1, y1, x2, y2);
+    return;
+  }
+  const nx0 = (dy0 * sign) / len0;
+  const ny0 = (-dx0 * sign) / len0;
+  const nx1 = (dy1 * sign) / len1;
+  const ny1 = (-dx1 * sign) / len1;
+  const nx2 = (dy2 * sign) / len2;
+  const ny2 = (-dx2 * sign) / len2;
+
+  const maxMiter = pad * 2.2;
+  const maxMiterSq = maxMiter * maxMiter;
+  const bevelDist = pad * 1.05;
+  let vCount = 0;
+  vCount = appendCanvasMiterCornerToScratch(x0, y0, nx2, ny2, nx0, ny0, pad, maxMiterSq, bevelDist, vCount);
+  vCount = appendCanvasMiterCornerToScratch(x1, y1, nx0, ny0, nx1, ny1, pad, maxMiterSq, bevelDist, vCount);
+  vCount = appendCanvasMiterCornerToScratch(x2, y2, nx1, ny1, nx2, ny2, pad, maxMiterSq, bevelDist, vCount);
+  if (vCount < 3) {
+    return;
+  }
+
+  ctx.beginPath();
+  ctx.moveTo(CANVAS_AFFIX_MITER_SCRATCH[0]!, CANVAS_AFFIX_MITER_SCRATCH[1]!);
+  for (let i = 1; i < vCount; i += 1) {
+    ctx.lineTo(CANVAS_AFFIX_MITER_SCRATCH[i * 2]!, CANVAS_AFFIX_MITER_SCRATCH[i * 2 + 1]!);
+  }
+  ctx.closePath();
+  ctx.fill();
 }
 
 /**
@@ -2221,7 +2332,7 @@ function drawEnemyEliteAffixSigil(
       );
     }
   } else {
-    const backPad = 2.2;
+    const backPad = 1.2;
 
     ctx.fillStyle = CANVAS_DARK_BACKING_COLOR;
     ctx.globalAlpha = ELITE_AFFIX_BACKING_ALPHA;
@@ -2883,21 +2994,34 @@ function drawBackParticles(
     if (p.kind === 'overpen_trail') {
       const isBright =
         i < scratchCap ? PARTICLE_BRIGHT_SCRATCH[i] === 1 : strobeGate.resolveParticleBright(p.id);
-      // Ice-white cyan over-penetration filament (WCAG >= 3.2:1 muted slate-cyan #8FA8BE @ 0.72 at Flash-OFF; throttled (!isBright) scales muted #8FA8BE by 1/N so concurrent |ΔL| < 0.02)
+      const fade = clamp01(p.alpha);
+      const coreW = Math.max(1.2, p.size * overPenCoreWidthScale);
+      const haloW = p.size * 2.6;
+      // Ice-white cyan over-penetration filament (bright-only +2.0px #0D1015@0.88*fade dark backing clears WCAG >= 3.05:1 over #bc8025/#fffdf7; throttled !isBright stays strictly unbacked so concurrent |ΔL| < 0.02)
       ctx.save();
-      if (isBright && safeFlashIntensity > 0) {
-        ctx.globalAlpha = clamp01(p.alpha * 0.4 * safeFlashIntensity);
-        ctx.strokeStyle = PALETTE.projectile.overPen;
-        ctx.lineWidth = p.size * 2.6;
+      if (isBright) {
+        ctx.globalAlpha = fade * PARTICLE_BRIGHT_BACKING_ALPHA;
+        ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
+        ctx.lineWidth =
+          (safeFlashIntensity > 0 ? Math.max(coreW, haloW) : coreW) +
+          CANVAS_DARK_BACKING_WIDTH_PAD_PX;
         ctx.beginPath();
         ctx.moveTo(p.x, p.y);
         ctx.lineTo(p.x2, p.y2);
         ctx.stroke();
       }
-      ctx.globalAlpha =
-        clamp01(p.alpha) * (isBright ? overPenCoreAlphaScale : throttledOverPenAlpha);
+      if (isBright && safeFlashIntensity > 0) {
+        ctx.globalAlpha = clamp01(p.alpha * 0.4 * safeFlashIntensity);
+        ctx.strokeStyle = PALETTE.projectile.overPen;
+        ctx.lineWidth = haloW;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x2, p.y2);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = fade * (isBright ? overPenCoreAlphaScale : throttledOverPenAlpha);
       ctx.strokeStyle = isBright ? colors.overPenTrailCore : MUTED_OVERPEN_TRAIL;
-      ctx.lineWidth = Math.max(1.2, p.size * overPenCoreWidthScale);
+      ctx.lineWidth = coreW;
       ctx.beginPath();
       ctx.moveTo(p.x, p.y);
       ctx.lineTo(p.x2, p.y2);
@@ -2906,20 +3030,36 @@ function drawBackParticles(
     } else if (p.kind === 'ash_ring') {
       const isBright =
         i < scratchCap ? PARTICLE_BRIGHT_SCRATCH[i] === 1 : strobeGate.resolveParticleBright(p.id);
-      // Crisp expanding ash shock ring on enemy kill (Flash-OFF: muted #B5A692 @ 0.65 -> L=0.20 <= 0.35, CR=3.50:1; throttled (!isBright) scales muted #B5A692 by 1/N so concurrent |ΔL| < 0.02)
+      const fade = clamp01(p.alpha);
+      const outerR = Math.max(1, p.size);
+      const outerW = Math.max(1.5, 4 * p.alpha);
+      // Crisp expanding ash shock ring on enemy kill (bright-only +2.0px #0D1015@0.88*fade filled annulus clears WCAG >= 3.05:1 over #bc8025/#fffdf7; throttled !isBright stays strictly unbacked so concurrent |ΔL| < 0.02)
       ctx.save();
-      ctx.globalAlpha =
-        clamp01(p.alpha) * (isBright ? ashRingOuterAlphaScale : throttledAshRingOuterAlpha);
+      if (isBright) {
+        const bkHalfW = (outerW + CANVAS_DARK_BACKING_WIDTH_PAD_PX) * 0.5;
+        const bkOuterR = outerR + bkHalfW;
+        const bkInnerR = outerR - bkHalfW;
+        ctx.globalAlpha = fade * PARTICLE_BRIGHT_BACKING_ALPHA;
+        ctx.fillStyle = CANVAS_DARK_BACKING_COLOR;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, bkOuterR, 0, TWO_PI, false);
+        if (bkInnerR > 0.25) {
+          ctx.moveTo(p.x + bkInnerR, p.y);
+          ctx.arc(p.x, p.y, bkInnerR, 0, TWO_PI, true);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.globalAlpha = fade * (isBright ? ashRingOuterAlphaScale : throttledAshRingOuterAlpha);
       ctx.strokeStyle = isBright
         ? resolveAshRingOuterColor(p.color, safeFlashIntensity, colors)
         : MUTED_ASH_RING_OUTER;
-      ctx.lineWidth = Math.max(1.5, 4 * p.alpha);
+      ctx.lineWidth = outerW;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, Math.max(1, p.size), 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, outerR, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.globalAlpha =
-        clamp01(p.alpha) * (isBright ? ashRingInnerAlphaScale : throttledAshRingInnerAlpha);
+      ctx.globalAlpha = fade * (isBright ? ashRingInnerAlphaScale : throttledAshRingInnerAlpha);
       ctx.strokeStyle = p.strokeColor;
       ctx.lineWidth = Math.max(1, 2 * p.alpha);
       ctx.beginPath();
@@ -2995,23 +3135,34 @@ function drawFrontParticles(
         }
         throttledHitSparkCount += 1;
       }
+      const fade = clamp01(p.alpha);
       const len = Math.max(5, p.length * (0.55 + 0.45 * p.alpha));
       const tx = p.x - Math.cos(p.angle) * len;
       const ty = p.y - Math.sin(p.angle) * len;
       const coreW = Math.max(1, p.size);
+      const haloW = coreW + 1.1;
       ctx.save();
-      if (isBright && safeFlashIntensity > 0) {
-        ctx.globalAlpha = clamp01(p.alpha * sparkHaloAlphaScale);
-        ctx.strokeStyle = p.strokeColor;
-        ctx.lineWidth = coreW + 1.1;
+      if (isBright) {
+        ctx.globalAlpha = fade * PARTICLE_BRIGHT_BACKING_ALPHA;
+        ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
+        ctx.lineWidth =
+          (safeFlashIntensity > 0 ? haloW : coreW) + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
         ctx.beginPath();
         ctx.moveTo(tx, ty);
         ctx.lineTo(p.x, p.y);
         ctx.stroke();
       }
-      // WCAG >= 3.2:1 warm amber #D99226 @ 0.68 at Flash-OFF; throttled (!isBright) forces muted #D99226 with 1/N & cross-category normalization (<= 8 strokes/frame)
-      ctx.globalAlpha =
-        clamp01(p.alpha) * (isBright ? sparkCoreAlphaScale : throttledHitSparkAlpha);
+      if (isBright && safeFlashIntensity > 0) {
+        ctx.globalAlpha = clamp01(p.alpha * sparkHaloAlphaScale);
+        ctx.strokeStyle = p.strokeColor;
+        ctx.lineWidth = haloW;
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(p.x, p.y);
+        ctx.stroke();
+      }
+      // Bright-only +2.0px #0D1015@0.88*fade dark backing clears WCAG >= 3.05:1 over #bc8025/#fffdf7; throttled (!isBright) stays strictly unbacked with 1/N & cross-category normalization (<= 8 strokes/frame)
+      ctx.globalAlpha = fade * (isBright ? sparkCoreAlphaScale : throttledHitSparkAlpha);
       ctx.strokeStyle = isBright
         ? resolveHitSparkColor(p.color, safeFlashIntensity, colors)
         : MUTED_HIT_SPARK;
@@ -3344,6 +3495,15 @@ function drawDamageNumbers(
       ctx.fill();
       ctx.restore();
 
+      // Outer +2.0px #0E1116 dark contour pass strictly before #FFE066 gold border (WCAG >= 4.82:1 over #bc8025/#fffdf7)
+      ctx.save();
+      ctx.globalAlpha = CRIT_PLATE_BACKING_ALPHA * drawAlpha;
+      ctx.strokeStyle = PALETTE.damageNumber.stroke;
+      ctx.lineWidth = 1.8 + CRIT_BACKING_WIDTH_PAD_PX;
+      traceCritChamferPlate(ctx, halfW, halfH, cSmall, cBig);
+      ctx.stroke();
+      ctx.restore();
+
       ctx.strokeStyle = PALETTE.damageNumber.critGold;
       ctx.lineWidth = 1.8;
       traceCritChamferPlate(ctx, halfW, halfH, cSmall, cBig);
@@ -3390,6 +3550,23 @@ function drawDamageNumbers(
       const tabRight = -halfW + 39;
       const tabTop = -halfH - 11;
       const tabBottom = -halfH + 1.5;
+
+      // Outer +2.0px #0E1116 dark contour pass strictly before #FF6B2B tab & #FFE066 top edge (WCAG >= 4.82:1)
+      ctx.save();
+      ctx.globalAlpha = CRIT_PLATE_BACKING_ALPHA * drawAlpha;
+      ctx.fillStyle = PALETTE.damageNumber.stroke;
+      ctx.strokeStyle = PALETTE.damageNumber.stroke;
+      ctx.lineWidth = 1.4 + CRIT_BACKING_WIDTH_PAD_PX;
+      ctx.beginPath();
+      ctx.moveTo(tabLeft + 3, tabTop);
+      ctx.lineTo(tabRight, tabTop);
+      ctx.lineTo(tabRight - 3, tabBottom);
+      ctx.lineTo(tabLeft, tabBottom);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
       ctx.save();
       ctx.globalAlpha = 0.96 * drawAlpha;
       ctx.fillStyle = PALETTE.damageNumber.critAccent;
