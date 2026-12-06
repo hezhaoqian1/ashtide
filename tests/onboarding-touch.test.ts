@@ -3419,7 +3419,7 @@ describe('Mobile viewport & pure-module contracts', () => {
 
     // 1. Exported constants & immutability
     expect(Object.isFrozen(SHOWCASE_SWIPE_BAND_RECT)).toBe(true);
-    expect(SHOWCASE_SWIPE_BAND_RECT).toEqual({ x: 32, y: 550, w: 476, h: 198 });
+    expect(SHOWCASE_SWIPE_BAND_RECT).toEqual({ x: 32, y: 550, w: 476, h: 207 });
     expect(SHOWCASE_SWIPE_MIN_DX_PX).toBe(48);
     expect(SHOWCASE_SWIPE_MIN_DOMINANCE_RATIO).toBe(1.6);
 
@@ -3466,9 +3466,11 @@ describe('Mobile viewport & pure-module contracts', () => {
     const touchCloseHit = { x: SHOWCASE_CLOSE_BTN.x, y: 759, w: SHOWCASE_CLOSE_BTN.w, h: 62 };
     expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, touchLaunchHit)).toBe(false);
     expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, touchCloseHit)).toBe(false);
-    expect(touchLaunchHit.y - bandBottom).toBe(11);
-    expect(touchCloseHit.y - bandBottom).toBe(11);
-    expect(bandBottom).toBeLessThan(SHOWCASE_ROSTER_STRIP_RECT.y);
+    expect(touchLaunchHit.y - bandBottom).toBe(2);
+    expect(touchCloseHit.y - bandBottom).toBe(2);
+    expect(bandBottom).toBeGreaterThanOrEqual(
+      SHOWCASE_ROSTER_STRIP_RECT.y + SHOWCASE_ROSTER_STRIP_RECT.h,
+    );
 
     // Comfortable one-handed thumb target on 390x844 portrait
     const mobileViewport = computeViewportScale({
@@ -3551,6 +3553,38 @@ describe('Mobile viewport & pure-module contracts', () => {
     expect(resolveShowcaseHorizontalSwipe(Number.NEGATIVE_INFINITY, 0)).toBe(0);
     expect(resolveShowcaseHorizontalSwipe(-100, Number.POSITIVE_INFINITY)).toBe(0);
     expect(resolveShowcaseHorizontalSwipe(100, Number.NEGATIVE_INFINITY)).toBe(0);
+  });
+
+  it('Wave-26D R13-B-1: hitTestTouchShowcaseSwipeBand covers roster strip (y=749..755) and flanking </> chevrons down to y=757 with strict 2px seam guard above y=759 CTAs', () => {
+    const rectsOverlap = (
+      a: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+      b: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+    ): boolean =>
+      a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+    const touchLaunchHit = { x: SHOWCASE_LAUNCH_BTN.x, y: 759, w: SHOWCASE_LAUNCH_BTN.w, h: 62 };
+    const touchCloseHit = { x: SHOWCASE_CLOSE_BTN.x, y: 759, w: SHOWCASE_CLOSE_BTN.w, h: 62 };
+    const bandBottom = SHOWCASE_SWIPE_BAND_RECT.y + SHOWCASE_SWIPE_BAND_RECT.h;
+
+    // Roster strip center, flanking < / > chevrons, and bottom edge y=757 must be inside swipe band
+    expect(hitTestTouchShowcaseSwipeBand(270, 752)).toBe(true);
+    expect(hitTestTouchShowcaseSwipeBand(155, 752)).toBe(true);
+    expect(hitTestTouchShowcaseSwipeBand(385, 752)).toBe(true);
+    expect(hitTestTouchShowcaseSwipeBand(270, 757)).toBe(true);
+
+    // 2 logical px seam guard above y=759 touch CTA hit rects
+    expect(hitTestTouchShowcaseSwipeBand(270, 758)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(150, 759)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(380, 759)).toBe(false);
+
+    expect(bandBottom).toBe(757);
+    expect(bandBottom).toBeGreaterThanOrEqual(
+      SHOWCASE_ROSTER_STRIP_RECT.y + SHOWCASE_ROSTER_STRIP_RECT.h,
+    );
+    expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, touchLaunchHit)).toBe(false);
+    expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, touchCloseHit)).toBe(false);
+    expect(touchLaunchHit.y - bandBottom).toBe(2);
+    expect(touchCloseHit.y - bandBottom).toBe(2);
   });
 
   it('keeps onboardingFlow.ts and touchControls.ts pure with zero Phaser/DOM/meta coupling', () => {

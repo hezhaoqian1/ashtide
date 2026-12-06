@@ -20741,6 +20741,7 @@ export class AshtideScene extends Phaser.Scene {
         this.onboardingHintMs > 0 &&
         !this.touchTracker.isTouchModeActive() &&
         !this.armoryOpen &&
+        this.sim.phase !== 'boss_intro' &&
         this.sim.phase !== 'upgrade' &&
         this.sim.phase !== 'victory' &&
         this.sim.phase !== 'defeat';
@@ -33351,6 +33352,7 @@ export class AshtideScene extends Phaser.Scene {
       this.onboardingHintMs > 0 &&
       !this.touchTracker.isTouchModeActive() &&
       !this.armoryOpen &&
+      this.sim.phase !== 'boss_intro' &&
       this.sim.phase !== 'upgrade' &&
       this.sim.phase !== 'victory' &&
       this.sim.phase !== 'defeat'
@@ -33371,6 +33373,7 @@ export class AshtideScene extends Phaser.Scene {
     } else if (
       this.touchTracker.isTouchModeActive() ||
       this.armoryOpen ||
+      this.sim.phase === 'boss_intro' ||
       this.sim.phase === 'upgrade' ||
       this.sim.phase === 'victory' ||
       this.sim.phase === 'defeat'
