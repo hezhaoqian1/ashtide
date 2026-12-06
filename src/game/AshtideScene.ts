@@ -9,6 +9,7 @@ import {
   META_BONUSES,
   META_BONUS_BY_ID,
   META_SAVE_BACKUP_KEY,
+  META_SAVE_FUTURE_BACKUP_KEY,
   META_SAVE_KEY,
   META_TURRET_UNLOCKS,
   META_TURRET_UNLOCK_BY_ID,
@@ -10412,6 +10413,7 @@ export class AshtideScene extends Phaser.Scene {
         (!isDown ||
           !this.isArmoryPillVisible() ||
           this.touchTracker.isAimPointerActive() ||
+          this.touchTracker.isCoolPadHeld() ||
           !isTouchTapWithinThreshold(
             this.touchArmoryPillDownX,
             this.touchArmoryPillDownY,
@@ -10700,7 +10702,7 @@ export class AshtideScene extends Phaser.Scene {
       if (hitArmoryPill) {
         this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
         if (useTouchHit) {
-          if (this.touchTracker.isAimPointerActive()) {
+          if (this.touchTracker.isAimPointerActive() || this.touchTracker.isCoolPadHeld()) {
             return;
           }
           if (
@@ -10955,6 +10957,7 @@ export class AshtideScene extends Phaser.Scene {
 
       // Right-bunker hold-to-cool ("按住散热") pad in touch mode (multi-touch safe alongside Finger #1 aim)
       if (isLeftClick && useTouchHit && hitTestTouchCoolPad(lx, ly, true)) {
+        this.clearPendingTouchArmoryPillTap();
         this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'cool', nowMs });
         this.leftClickBuffered = false;
         return;
@@ -11204,6 +11207,7 @@ export class AshtideScene extends Phaser.Scene {
           !wasCanceled &&
           !wasSuppressed &&
           !this.touchTracker.isAimPointerActive() &&
+          !this.touchTracker.isCoolPadHeld() &&
           this.isArmoryPillVisible() &&
           isTouchTapWithinThreshold(downX, downY, lx, ly) &&
           hitTestTouchArmoryPill(lx, ly)
@@ -11817,11 +11821,14 @@ export class AshtideScene extends Phaser.Scene {
         key !== null &&
         key !== undefined &&
         key !== META_SAVE_KEY &&
-        key !== META_SAVE_BACKUP_KEY
+        key !== META_SAVE_BACKUP_KEY &&
+        key !== META_SAVE_FUTURE_BACKUP_KEY
       ) {
         return;
       }
-      this.getMetaStore().syncFromStorage();
+      const store = this.getMetaStore();
+      store.syncFromStorage();
+      store.retryBackupMirror();
     };
     const handleVisibilityChange = (): void => {
       if (doc?.hidden) {
@@ -24428,7 +24435,7 @@ export class AshtideScene extends Phaser.Scene {
         !this.armoryOpen &&
         reticleThermal.valid &&
         reticleThermal.heatFrac > RETICLE_THERMAL_ARC_MIN_HEAT_FRAC;
-      const reticleAlpha = turret.overheated ? 0.94 : 0.88;
+      const reticleAlpha = turret.overheated && !this.armoryOpen ? 0.94 : 0.88;
       const baseRingAlpha = thermalArcActive
         ? RETICLE_THERMAL_BASE_RING_CALMED_ALPHA
         : reticleAlpha;
@@ -24817,7 +24824,8 @@ export class AshtideScene extends Phaser.Scene {
       if (
         this.reticleThrottleShiftMs > 0 &&
         this.reticleThrottleShiftDir !== 0 &&
-        this.sim.phase === 'combat'
+        this.sim.phase === 'combat' &&
+        !this.armoryOpen
       ) {
         const shiftProgress =
           1 - clamp(this.reticleThrottleShiftMs / RETICLE_THROTTLE_SHIFT_MS, 0, 1);
@@ -24897,7 +24905,7 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
-      if (turret.overheated) {
+      if (turret.overheated && !this.armoryOpen) {
         const heatRatio =
           turret.spec.maxHeat > 0 ? clamp(turret.heat / turret.spec.maxHeat, 0, 1) : 0;
         const unlockRatio = clamp(turret.spec.overheatUnlockRatio, 0, 0.99);
@@ -25150,7 +25158,7 @@ export class AshtideScene extends Phaser.Scene {
         this.overheatReticleLabel.setVisible(true);
       } else {
         this.overheatReticleLabel.setVisible(false);
-        if (this.overheatUnlockReticleMs > 0 && this.sim.phase === 'combat') {
+        if (this.overheatUnlockReticleMs > 0 && this.sim.phase === 'combat' && !this.armoryOpen) {
           const progress = 1 - clamp(this.overheatUnlockReticleMs / OVERHEAT_UNLOCK_RETICLE_MS, 0, 1);
           const snapEase = 1 - (1 - progress) * (1 - progress);
           const ringR = 18 - 7.5 * snapEase;
@@ -37966,6 +37974,7 @@ export class AshtideScene extends Phaser.Scene {
     this.sweepCalloutLabel?.setVisible(false);
     this.hideOnboardingCueLabels();
     this.onboardingHintLabel?.setVisible(false);
+    this.overheatReticleLabel?.setVisible(false);
     this.showcaseInsufficientHintText = '';
     this.showcaseInsufficientHintMs = 0;
     this.turretShowcase.close();
