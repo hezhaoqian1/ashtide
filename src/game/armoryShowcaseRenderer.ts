@@ -24,6 +24,7 @@ export interface ShowcaseModalRenderOptions {
   readonly equippedTurretIndex?: number;
   readonly unlockedTurretMask?: number;
   readonly affordableTurretMask?: number;
+  readonly isTouchMode?: boolean;
 }
 
 /** Ash breakdown strip Y inside Settlement card (clears title bottom 358 & stats top 390). */
@@ -66,6 +67,7 @@ export const ARMORY_SHOWCASE_COLORS = Object.freeze({
   closeFill: 0x1a202c, closeTrim: 0x94a3b8, closeText: 0xf1f5f9,
   rosterPipActiveGold: 0xfbbf24, rosterPipActiveUnlocked: 0x7dd3fc, rosterPipActiveLocked: 0xe2e8f0,
   rosterPipEquipped: 0x4ade80, rosterPipUnlocked: 0x38bdf8, rosterPipAffordable: 0xf59e0b, rosterPipLocked: 0x64748b,
+  rosterSwipeChevron: 0x94a3b8,
 });
 
 const TWO_PI = Math.PI * 2;
@@ -529,6 +531,16 @@ function drawShowcaseRosterStrip(
       g.fillRect(pipX, strip.y + 1, SHOWCASE_ROSTER_PIP_W, strip.h - 2);
     }
   }
+
+  if (opts.isTouchMode === true && count > 1) {
+    const topY = strip.y;
+    const bottomY = strip.y + strip.h;
+    const cy = topY + strip.h * 0.5;
+    const endX = startX + totalW;
+    g.fillStyle(c.rosterSwipeChevron, 0.9);
+    g.fillTriangle(startX - 14, cy, startX - 9, topY, startX - 9, bottomY);
+    g.fillTriangle(endX + 14, cy, endX + 9, topY, endX + 9, bottomY);
+  }
 }
 
 /**
@@ -661,7 +673,7 @@ export function drawTurretShowcaseModal(
     drawRectBorderFast(g, cell.barX, cell.barY, cell.barW, cell.barH, 1, c.statBorder, 1);
   }
 
-  // 9.5. Segmented 6-turret roster progress strip (pure fillRect, zero earcut, zero strobe)
+  // 9.5. Segmented 6-turret roster progress strip (pure fillRect + touch-only fillTriangle chevrons, zero earcut, zero strobe)
   drawShowcaseRosterStrip(g, isUnlock, opts);
 
   // 10. Action buttons: SHOWCASE_LAUNCH_BTN & SHOWCASE_CLOSE_BTN
