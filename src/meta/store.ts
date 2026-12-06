@@ -27,6 +27,7 @@ import {
   ensureFutureBackupArchived,
   getBrowserMetaStorage,
   inspectExternalMetaSave,
+  isFutureBackupAlreadyArchivedOrSuperseded,
   isFutureMetaSaveRaw,
   isStrictlyStaleMetaSnapshot,
   isValidChecksummedEnvelopeRaw,
@@ -297,7 +298,10 @@ export class MetaProgressionStore {
         return true;
       }
       const futureRead = readMetaSaveFutureBackupRaw(this.storage);
-      return !futureRead.ok || futureRead.value !== rawBackup;
+      return (
+        !futureRead.ok ||
+        !isFutureBackupAlreadyArchivedOrSuperseded(rawBackup, futureRead.value)
+      );
     }
     return isValidChecksummedEnvelopeRaw(rawBackup) && !isValidChecksummedEnvelopeRaw(targetRaw);
   }
@@ -344,9 +348,6 @@ export class MetaProgressionStore {
           };
         }
         return false;
-      }
-      if (archiveResult.archived) {
-        this.pendingFutureArchiveRaw = null;
       }
     }
 
