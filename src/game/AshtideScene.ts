@@ -19516,8 +19516,6 @@ export class AshtideScene extends Phaser.Scene {
             this.soundEngine.playThermalBrinkTick();
             this.thermalBrinkAudioCooldownMs = THERMAL_BRINK_AUDIO_COOLDOWN_MS;
           }
-        }
-        if (activeStep) {
           this.wasInThermalBrink = true;
         }
       } else if (reticleThermal.heatFrac < RETICLE_THERMAL_BRINK_EXIT_FRAC) {
@@ -23843,7 +23841,10 @@ export class AshtideScene extends Phaser.Scene {
           arcColor,
           arcAlpha,
         );
-        if (reticleThermal.heatFrac >= RETICLE_THERMAL_REDLINE_TICK_MIN_HEAT_FRAC) {
+        if (
+          reticleThermal.heatFrac >= RETICLE_THERMAL_REDLINE_TICK_MIN_HEAT_FRAC &&
+          reticleThermal.redlineMin < reticleThermal.effectiveOverheatCap - 1e-9
+        ) {
           const tickAngle = -Math.PI * 0.5 + reticleThermal.redlineFrac * Math.PI * 2;
           const tickCos = Math.cos(tickAngle);
           const tickSin = Math.sin(tickAngle);

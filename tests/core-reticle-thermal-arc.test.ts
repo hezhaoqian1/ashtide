@@ -1129,6 +1129,19 @@ describe('Core Tactile Feel #3 — Diegetic r=10 Reticle Thermal Arc & Redline S
         4,
       );
 
+      // 1f-2. Unreachable Redline (redlineMin >= effectiveOverheatCap): suppress Redline tick
+      s.sim.expansionMods.hasRedlineGovernor = true;
+      s.sim.expansionMods.redlineGovForcedOverheatRatio = 0.65;
+      s.sim.turret.redlineMinRatio = 0.7;
+      s.sim.turret.heat = maxHeat * 0.45;
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      c = classifyReticleRingTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY, s.lastReticleColor);
+      expect(c.thermalArc.length).toBeGreaterThan(0);
+      expect(c.redlineTick).toHaveLength(0);
+      s.sim.expansionMods.hasRedlineGovernor = false;
+      s.sim.expansionMods.redlineGovForcedOverheatRatio = 0.9;
+
       // 1g. Non-finite / <= 0 guards: zero NaN coordinates, no throw
       const mutableSpec = s.sim.turret.spec as { maxHeat: number };
       for (const badCase of [
@@ -1852,23 +1865,24 @@ describe('Core Tactile Feel #3 — Diegetic r=10 Reticle Thermal Arc & Redline S
 
     try {
       s.sim = makeCombatSim('ashrain', 9108);
+      const initialAshers = [...s.sim.ashers];
       const brinkSpy = vi.spyOn(s.soundEngine, 'playThermalBrinkTick');
       const maxHeat = s.sim.turret.spec.maxHeat;
 
-      // 8a. Manual cool (Space, RMB, Touch Cool Pad) -> NEVER triggers
+      // 8a. Manual cool (Space, RMB, Touch Cool Pad) -> NEVER triggers and NEVER silently latches wasInThermalBrink
       s.pointerDownLeft = false;
       s.spaceKey!.isDown = true;
       s.sim.turret.heat = maxHeat * 0.9;
       s.updateVisualEffects(16, 16, 0, 16);
       expect(brinkSpy).not.toHaveBeenCalled();
+      expect(s.wasInThermalBrink).toBe(false);
       s.spaceKey!.isDown = false;
-      s.wasInThermalBrink = false;
 
       s.pointerDownRight = true;
       s.updateVisualEffects(16, 16, 0, 16);
       expect(brinkSpy).not.toHaveBeenCalled();
+      expect(s.wasInThermalBrink).toBe(false);
       s.pointerDownRight = false;
-      s.wasInThermalBrink = false;
 
       s.touchTracker.onPointerDown({
         pointerId: 2,
@@ -1880,31 +1894,98 @@ describe('Core Tactile Feel #3 — Diegetic r=10 Reticle Thermal Arc & Redline S
       });
       s.updateVisualEffects(16, 16, 0, 16);
       expect(brinkSpy).not.toHaveBeenCalled();
+      expect(s.wasInThermalBrink).toBe(false);
       s.touchTracker.onPointerUp(2, 120);
-      s.wasInThermalBrink = false;
 
-      // 8b. Auto-standby (road clear, no ashers, no LMB) -> NEVER triggers
+      // 8a-repro(a). Boss heat_flare pushes heat 75% -> 92% during manual cool (silent, unlatched),
+      // then releasing cool and resuming fire at 91% triggers playThermalBrinkTick() once & latches true
+      s.pointerDownLeft = false;
+      s.spaceKey!.isDown = true;
+      s.sim.turret.heat = maxHeat * 0.75;
+      s.updateVisualEffects(16, 16, 0, 16);
+      expect(brinkSpy).not.toHaveBeenCalled();
+      expect(s.wasInThermalBrink).toBe(false);
+
+      s.sim.turret.heat = maxHeat * 0.92;
+      s.updateVisualEffects(16, 16, 0, 16);
+      expect(brinkSpy).not.toHaveBeenCalled();
+      expect(s.wasInThermalBrink).toBe(false);
+
+      s.spaceKey!.isDown = false;
+      s.pointerDownLeft = true;
+      s.sim.turret.heat = maxHeat * 0.91;
+      s.updateVisualEffects(16, 16, 0, 16);
+      expect(brinkSpy).toHaveBeenCalledTimes(1);
+      expect(s.wasInThermalBrink).toBe(true);
+
+      // 8a-repro(c). Already latched while firing -> brief cool tap keeping heat >= 80% (85%) ->
+      // resuming fire at 90% (even after cooldown expires) MUST NOT re-trigger (0 extra calls)
+      s.pointerDownLeft = false;
+      s.spaceKey!.isDown = true;
+      s.sim.turret.heat = maxHeat * 0.85;
+      s.updateVisualEffects(900, 900, 0, 900);
+      expect(s.wasInThermalBrink).toBe(true);
+      expect(s.thermalBrinkAudioCooldownMs).toBe(0);
+      expect(brinkSpy).toHaveBeenCalledTimes(1);
+
+      s.spaceKey!.isDown = false;
+      s.pointerDownLeft = true;
+      s.sim.turret.heat = maxHeat * 0.9;
+      s.updateVisualEffects(16, 16, 0, 16);
+      expect(brinkSpy).toHaveBeenCalledTimes(1);
+      expect(s.wasInThermalBrink).toBe(true);
+
+      // Cool cleanly below exit hysteresis (< 0.80) before auto-standby checks
+      s.sim.turret.heat = maxHeat * 0.7;
+      s.updateVisualEffects(16, 16, 0, 16);
+      expect(s.wasInThermalBrink).toBe(false);
+
+      // 8b. Auto-standby (road clear, no ashers, no LMB) -> NEVER triggers and NEVER silently latches wasInThermalBrink
       s.sim.ashers = [];
       s.pointerDownLeft = false;
       s.sim.turret.heat = maxHeat * 0.9;
       s.updateVisualEffects(16, 16, 0, 16);
-      expect(brinkSpy).not.toHaveBeenCalled();
-      s.wasInThermalBrink = false;
+      expect(brinkSpy).toHaveBeenCalledTimes(1);
+      expect(s.wasInThermalBrink).toBe(false);
+
+      // 8b-repro(b). Brief auto-standby gap at 89% (hasEngageableAsher() === false, silent, unlatched),
+      // then asher enters / auto-fire resumes at 88.5% -> triggers playThermalBrinkTick() once & latches true
+      s.sim.turret.heat = maxHeat * 0.89;
+      s.updateVisualEffects(16, 16, 0, 16);
+      expect(brinkSpy).toHaveBeenCalledTimes(1);
+      expect(s.wasInThermalBrink).toBe(false);
+
+      s.sim.ashers = initialAshers;
+      s.sim.turret.heat = maxHeat * 0.885;
+      s.updateVisualEffects(16, 16, 0, 16);
+      expect(brinkSpy).toHaveBeenCalledTimes(2);
+      expect(s.wasInThermalBrink).toBe(true);
+
+      // Cool below exit hysteresis & drain cooldown naturally before hitstop check
+      s.pointerDownLeft = false;
+      s.spaceKey!.isDown = true;
+      s.sim.turret.heat = maxHeat * 0.7;
+      s.updateVisualEffects(900, 900, 0, 900);
+      s.spaceKey!.isDown = false;
+      expect(s.wasInThermalBrink).toBe(false);
+      expect(s.thermalBrinkAudioCooldownMs).toBe(0);
 
       // 8c. Hitstop freeze (effDtMs === 0) while firing -> NEVER triggers while frozen, fires on unfreeze
       s.pointerDownLeft = true;
       s.sim.turret.heat = maxHeat * 0.9;
       s.updateVisualEffects(16, 0, 16, 16);
-      expect(brinkSpy).not.toHaveBeenCalled();
+      expect(brinkSpy).toHaveBeenCalledTimes(2);
+      expect(s.wasInThermalBrink).toBe(false);
       s.updateVisualEffects(16, 16, 0, 16);
-      expect(brinkSpy).toHaveBeenCalledTimes(1);
+      expect(brinkSpy).toHaveBeenCalledTimes(3);
+      expect(s.wasInThermalBrink).toBe(true);
 
       // 8d. Overheated clears wasInThermalBrink & NEVER triggers, while monotonically decaying cooldown
       s.sim.turret.overheated = true;
       s.updateVisualEffects(50, 50, 0, 50);
       expect(s.wasInThermalBrink).toBe(false);
       expect(s.thermalBrinkAudioCooldownMs).toBeCloseTo(800, 3);
-      expect(brinkSpy).toHaveBeenCalledTimes(1);
+      expect(brinkSpy).toHaveBeenCalledTimes(3);
       s.sim.turret.overheated = false;
 
       // 8e. Armory & Showcase preserve cooldown (cannot bypass 850ms gate), decay monotonically via wallSafeDt, ignore backwards clock, NEVER trigger
@@ -1920,7 +2001,7 @@ describe('Core Tactile Feel #3 — Diegetic r=10 Reticle Thermal Arc & Redline S
       // Backwards clock while armoryOpen cannot accelerate decay
       scene.update(1010, 50);
       expect(s.thermalBrinkAudioCooldownMs).toBeCloseTo(560, 3);
-      expect(brinkSpy).toHaveBeenCalledTimes(1);
+      expect(brinkSpy).toHaveBeenCalledTimes(3);
 
       s.openTurretShowcase('ashrain', 'preview', false);
       expect(s.thermalBrinkAudioCooldownMs).toBeCloseTo(560, 3);
@@ -1935,7 +2016,7 @@ describe('Core Tactile Feel #3 — Diegetic r=10 Reticle Thermal Arc & Redline S
       s.sim.turret.heat = maxHeat * 0.92;
       s.updateVisualEffects(60, 60, 0, 60);
       expect(s.thermalBrinkAudioCooldownMs).toBeCloseTo(500, 3);
-      expect(brinkSpy).toHaveBeenCalledTimes(1);
+      expect(brinkSpy).toHaveBeenCalledTimes(3);
 
       // 8g. Clean resets in enterUpgradePhase, freezeEndPhaseVisuals, startNewRun, and shutdown
       s.sim.phase = 'combat';
