@@ -6457,10 +6457,10 @@ export class AshtideScene extends Phaser.Scene {
   };
   private readonly resonanceOptScratch: {
     x: number; y: number; radiusPx: number; mode: ResonanceCraterMode; stacks: number; progress: number;
-    flashEnabled: boolean; flashIntensity: number; seed: number; bounds: ClipBoundsRect;
+    flashEnabled: boolean; flashIntensity: number; seed: number; alphaScale: number; bounds: ClipBoundsRect;
   } = {
     x: 0, y: 0, radiusPx: RESONANCE_ANCHOR_RADIUS_PX, mode: 'anchor', stacks: 1, progress: 0,
-    flashEnabled: true, flashIntensity: 1, seed: 0, bounds: WORLD_HIGHWAY_CLIP_BOUNDS,
+    flashEnabled: true, flashIntensity: 1, seed: 0, alphaScale: 1, bounds: WORLD_HIGHWAY_CLIP_BOUNDS,
   };
   private readonly capacitorOptScratch: {
     x: number; y: number; topY: number; groundRadiusPx: number; progress: number;
@@ -23333,7 +23333,7 @@ export class AshtideScene extends Phaser.Scene {
                   ? (clipMinX - bounceX) / refVx
                   : Number.POSITIVE_INFINITY;
             const tTop = refVy < -1e-6 ? (clipTopY - bounceY) / refVy : Number.POSITIVE_INFINITY;
-            const bankedRangeMult = this.sim.expansionMods?.guardrailBankedRangeMult ?? 1.25;
+            const bankedRangeMult = this.sim.expansionMods?.guardrailBankedRangeMult ?? 1.0;
             const maxRefLen = hasFiniteRange
               ? Math.max(0, rawRange * bankedRangeMult - (tWall + TURRET_MUZZLE_LENGTH))
               : 460;
@@ -23524,22 +23524,23 @@ export class AshtideScene extends Phaser.Scene {
       this.sim.phase === 'combat' &&
       resEm !== undefined &&
       resEm.hasResonanceCrater === true &&
-      (resEm.resonanceAnchorStacks ?? 0) >= 1 &&
       (resEm.resonanceAnchorExpireTick ?? -1) > this.sim.tick &&
       Number.isFinite(resEm.resonanceAnchorX) &&
       Number.isFinite(resEm.resonanceAnchorY)
     ) {
       const remainTicks = Math.max(0, (resEm.resonanceAnchorExpireTick ?? 0) - this.sim.tick);
       const lifeRatio = clamp(remainTicks / RESONANCE_ANCHOR_DURATION_TICKS, 0, 1);
+      const rawStacks = Math.trunc(resEm.resonanceAnchorStacks ?? 0);
       this.resonanceOptScratch.x = resEm.resonanceAnchorX;
       this.resonanceOptScratch.y = resEm.resonanceAnchorY;
       this.resonanceOptScratch.radiusPx = RESONANCE_ANCHOR_RADIUS_PX;
       this.resonanceOptScratch.mode = 'anchor';
       this.resonanceOptScratch.stacks = clamp(
-        Math.trunc(resEm.resonanceAnchorStacks),
+        rawStacks,
         1,
         RESONANCE_REQUIRED_STACKS,
       );
+      this.resonanceOptScratch.alphaScale = rawStacks >= 1 ? 1 : 0.24;
       this.resonanceOptScratch.progress = lifeRatio < 0.25 ? clamp(1 - lifeRatio / 0.25, 0, 0.92) : 0;
       this.resonanceOptScratch.flashEnabled = flashVisible;
       this.resonanceOptScratch.flashIntensity = worldFlashIntensity;
@@ -24945,6 +24946,7 @@ export class AshtideScene extends Phaser.Scene {
 
     this.resonanceOptScratch.mode = 'detonate';
     this.resonanceOptScratch.stacks = RESONANCE_REQUIRED_STACKS;
+    this.resonanceOptScratch.alphaScale = 1;
     this.resonanceOptScratch.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
     for (let i = 0; i < this.resonanceCraterFxPool.length; i += 1) {
       const entry = this.resonanceCraterFxPool[i]!;

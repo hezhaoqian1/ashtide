@@ -304,8 +304,9 @@ const EMBER_MAX_PLANTS_PER_VOLLEY = 3;
 const EMBER_VOLLEY_HISTORY_MAX_ENTRIES = 16;
 const EMBER_MAX_BURN_ZONES_PER_DETONATION = 4;
 const BULWARK_REBUILD_RANGE_PX = 160 * ROAD_TO_WORLD_SCALE;
-const BULWARK_REBUILD_AMOUNT = 3;
-const BULWARK_MAX_REBUILD_PER_TIDE = 12;
+const BULWARK_REBUILD_AMOUNT = 2;
+const BULWARK_MAX_REBUILD_PER_TIDE = 8;
+const FURNACE_BLAST_KNOCKBACK_ROAD_UNITS = 35;
 const ARC_TRANSFER_RADIUS_PX = 120 * ROAD_TO_WORLD_SCALE;
 const SHOULDER_LEFT_X = 34;
 const SHOULDER_RIGHT_X = 506;
@@ -1259,7 +1260,7 @@ export function applyExpansionCardEffect(
         clamp(sanitizeFinite(effect.forcedOverheatRatio, 0.9, 0.1, 1), 0.1, 1),
       );
       em.redlineGovSubRedlineDamageMult = round4(
-        sanitizeFinite(effect.subRedlineDamageMultiplier, 0.74, 0.05, 10),
+        sanitizeFinite(effect.subRedlineDamageMultiplier, 0.7, 0.05, 10),
       );
       break;
     }
@@ -1295,7 +1296,7 @@ export function applyExpansionCardEffect(
         Math.trunc(sanitizeFinite(effect.maxWallBounces, 1, 1, 5)),
       );
       em.guardrailUnbankedDamageMult = round4(
-        sanitizeFinite(effect.unbankedDamageMultiplier, 0.76, 0.05, 10),
+        sanitizeFinite(effect.unbankedDamageMultiplier, 0.72, 0.05, 10),
       );
       em.guardrailBankedDamageMult = round4(
         sanitizeFinite(effect.bankedDamageMultiplier, 1.01, 0.05, 10),
@@ -1305,10 +1306,10 @@ export function applyExpansionCardEffect(
         Math.trunc(sanitizeFinite(effect.bankedPierceBonus, 1, 0, 50)),
       );
       em.guardrailBankedArmorShredBonus = round4(
-        clamp(sanitizeFinite(effect.bankedArmorShredBonus, 0.05, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.bankedArmorShredBonus, 0, 0, 1), 0, 1),
       );
       em.guardrailBankedRangeMult = round4(
-        sanitizeFinite(effect.bankedRangeMultiplier, 1.08, 0.5, 10),
+        sanitizeFinite(effect.bankedRangeMultiplier, 1.0, 0.5, 10),
       );
       break;
     }
@@ -1316,13 +1317,13 @@ export function applyExpansionCardEffect(
     case 'overkill_concussion_blast': {
       em.hasOverkillConcussion = true;
       em.overkillDirectDamageMult = round4(
-        sanitizeFinite(effect.directDamageMultiplier, 0.88, 0.05, 10),
+        sanitizeFinite(effect.directDamageMultiplier, 0.9, 0.05, 10),
       );
       em.overkillTransferRatio = round4(
-        sanitizeFinite(effect.overkillTransferRatio, 0.45, 0, 10),
+        sanitizeFinite(effect.overkillTransferRatio, 0.55, 0, 10),
       );
       em.overkillRadiusRoadUnits = round2(
-        sanitizeFinite(effect.radiusRoadUnits, 65, 1, 10_000),
+        sanitizeFinite(effect.radiusRoadUnits, 80, 1, 10_000),
       );
       em.overkillConeHalfAngleDeg = round2(
         sanitizeFinite(effect.coneHalfAngleDeg, 45, 5, 180),
@@ -1416,10 +1417,10 @@ export function applyExpansionCardEffect(
       );
       em.arcMaxHops = Math.max(1, Math.trunc(sanitizeFinite(effect.maxHops, 4, 1, 20)));
       em.arcDamageRatio = round4(
-        sanitizeFinite(effect.arcDamageRatio, 0.45, 0, 10),
+        sanitizeFinite(effect.arcDamageRatio, 0.5, 0, 10),
       );
       em.arcArmorShred = round4(
-        clamp(sanitizeFinite(effect.armorShred, 0.45, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.armorShred, 0.52, 0, 1), 0, 1),
       );
       em.arcDischargeCooldownDurationTicks = Math.max(
         1,
@@ -1655,7 +1656,7 @@ export function applyExpansionCardEffect(
         clamp(sanitizeFinite(effect.heavyArmorShredBonus, 0.25, 0, 1), 0, 1),
       );
       em.casingUnshieldedDamageMult = round4(
-        sanitizeFinite(effect.unshieldedDamageMultiplier, 0.95, 0.05, 10),
+        sanitizeFinite(effect.unshieldedDamageMultiplier, 0.9, 0.05, 10),
       );
       em.casingSuppressShieldBreak = effect.suppressShieldBreakTriggers !== false;
       break;
@@ -1674,13 +1675,13 @@ export function applyExpansionCardEffect(
         sanitizeFinite(effect.maxBlastRadiusPx, 165, 1, 10_000),
       );
       em.fuelAirRemainingBurnRatio = round4(
-        sanitizeFinite(effect.remainingBurnDamageRatio, 2.75, 0, 100),
+        sanitizeFinite(effect.remainingBurnDamageRatio, 3.0, 0, 100),
       );
       em.fuelAirFlatBonusDamage = round2(
-        sanitizeFinite(effect.flatBonusDamage, 48, 0, 1_000_000),
+        sanitizeFinite(effect.flatBonusDamage, 62, 0, 1_000_000),
       );
       em.fuelAirMinDamageCap = round2(
-        sanitizeFinite(effect.minDamageCap, 150, 1, 1_000_000),
+        sanitizeFinite(effect.minDamageCap, 175, 1, 1_000_000),
       );
       em.fuelAirMaxBaseDamageCapMult = round4(
         sanitizeFinite(effect.maxBaseDamageCapMult, 2.0, 0.1, 100),
@@ -1763,7 +1764,7 @@ export function applyExpansionCardEffect(
       em.hasBulwarkSlam = true;
       const minMax = round2(sanitizeFinite(effect.minMaxBarrier, 48, 1, 1_000_000));
       em.bulwarkMinMaxBarrier = minMax;
-      const tideStart = round2(sanitizeFinite(effect.tideStartShield, 14, 0, 1_000_000));
+      const tideStart = round2(sanitizeFinite(effect.tideStartShield, 10, 0, 1_000_000));
       em.bulwarkTideStartShield = tideStart;
       em.bulwarkAbsorbThreshold = round2(
         sanitizeFinite(effect.absorbTriggerThreshold, 14, 0.1, 1_000_000),
@@ -1780,9 +1781,9 @@ export function applyExpansionCardEffect(
         sanitizeFinite(effect.maxCycleAbsorbCap, 48, 0, 1_000_000),
       );
       em.bulwarkSlamRadiusRoadUnits = round2(
-        sanitizeFinite(effect.slamRadiusRoadUnits, 260, 1, 10_000),
+        sanitizeFinite(effect.slamRadiusRoadUnits, 225, 1, 10_000),
       );
-      em.bulwarkBaseDamage = round2(sanitizeFinite(effect.baseDamage, 50, 0, 1_000_000));
+      em.bulwarkBaseDamage = round2(sanitizeFinite(effect.baseDamage, 40, 0, 1_000_000));
       em.bulwarkDamagePerAbsorbed = round4(
         sanitizeFinite(effect.damagePerAbsorbed, 1.2, 0, 100),
       );
@@ -1790,7 +1791,7 @@ export function applyExpansionCardEffect(
         clamp(sanitizeFinite(effect.armorShred, 0.45, 0, 1), 0, 1),
       );
       em.bulwarkKnockbackRoadUnits = round2(
-        sanitizeFinite(effect.knockbackRoadUnits, 115, 0, 10_000),
+        sanitizeFinite(effect.knockbackRoadUnits, 92, 0, 10_000),
       );
       em.bulwarkKbResistBypassRatio = round4(
         clamp(sanitizeFinite(effect.kbResistBypassRatio, 0.5, 0, 1), 0, 1),
@@ -2100,7 +2101,7 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
     em.bulwarkRebuiltInTide = 0;
     const minMax = sanitizeFinite(em.bulwarkMinMaxBarrier ?? 48, 48, 1, 1_000_000);
     cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), minMax);
-    const tideStart = sanitizeFinite(em.bulwarkTideStartShield ?? 14, 14, 0, 1_000_000);
+    const tideStart = sanitizeFinite(em.bulwarkTideStartShield ?? 10, 10, 0, 1_000_000);
     const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, cm.ventBarrierMax);
     const retentionCap = getCrossTideBarrierRetentionCap(state);
     cm.ventBarrierHp = Math.min(
@@ -2379,7 +2380,7 @@ export function stepExpansionTickTimers(state: SimState): void {
         commitPendingResonanceAnchor(state, em);
       }
     }
-    if ((em.resonanceAnchorStacks ?? 0) > 0 && state.tick > (em.resonanceAnchorExpireTick ?? -1)) {
+    if (((em.resonanceAnchorStacks ?? 0) > 0 || (em.resonanceAnchorExpireTick ?? -1) >= 0) && state.tick > (em.resonanceAnchorExpireTick ?? -1)) {
       em.resonanceAnchorStacks = 0; em.resonanceAnchorExpireTick = -1;
     }
   }
@@ -2914,7 +2915,7 @@ export function computeExpansionShotMods(
       1,
     );
     if (heatRatioBeforeShot < redlineMinRatio - 1e-9) {
-      const subMult = sanitizeFinite(em.redlineGovSubRedlineDamageMult ?? 0.74, 0.74, 0.05, 10);
+      const subMult = sanitizeFinite(em.redlineGovSubRedlineDamageMult ?? 0.7, 0.7, 0.05, 10);
       out.directDamageMult *= subMult;
       out.burnDpsMult *= subMult;
     } else if (
@@ -2928,7 +2929,12 @@ export function computeExpansionShotMods(
         0,
         1,
       );
-      out.extraPierce += Math.max(0, Math.trunc(em.redlineGovPierceBonus ?? 1));
+      if (
+        state.turret.spec.delivery !== 'rapid_stream' ||
+        (Math.trunc(state.turret.shotsFired) & 1) === 0
+      ) {
+        out.extraPierce += Math.max(0, Math.trunc(em.redlineGovPierceBonus ?? 1));
+      }
       out.mortarBlastMult *= sanitizeFinite(
         em.redlineGovMortarBlastMult ?? 1.15,
         1.15,
@@ -2950,7 +2956,7 @@ export function computeExpansionShotMods(
 
   // Direct-damage-only tradeoffs (#35, #36, #42, #56, #50 — burn zones unaffected)
   if (em.hasOverkillConcussion === true) {
-    out.directDamageMult *= sanitizeFinite(em.overkillDirectDamageMult ?? 0.88, 0.88, 0.05, 10);
+    out.directDamageMult *= sanitizeFinite(em.overkillDirectDamageMult ?? 0.9, 0.9, 0.05, 10);
   }
   if (em.hasEmberDetonator === true) {
     out.directDamageMult *= sanitizeFinite(em.emberDirectDamageMult ?? 0.8, 0.8, 0.05, 10);
@@ -3612,7 +3618,7 @@ export function computePierceAndBankshotMult(
     mult *=
       proj.hasWallBounced === true
         ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.01, 1.01, 0.05, 10)
-        : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.76, 0.76, 0.05, 10);
+        : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.72, 0.72, 0.05, 10);
   }
 
   return mult;
@@ -3761,7 +3767,7 @@ export function commitGuardrailBounce(
   proj.pierceLeft += Math.max(0, Math.trunc(em?.guardrailBankedPierceBonus ?? 1));
   proj.armorShredBonus = clamp(
     sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1) +
-      clamp(sanitizeFinite(em?.guardrailBankedArmorShredBonus ?? 0.05, 0.05, 0, 1), 0, 1),
+      clamp(sanitizeFinite(em?.guardrailBankedArmorShredBonus ?? 0, 0, 0, 1), 0, 1),
     0,
     1,
   );
@@ -3769,7 +3775,7 @@ export function commitGuardrailBounce(
     if (proj.falloffMaxRange === undefined) {
       proj.falloffMaxRange = proj.maxRange;
     }
-    const rangeMult = sanitizeFinite(em?.guardrailBankedRangeMult ?? 1.08, 1.08, 0.5, 10);
+    const rangeMult = sanitizeFinite(em?.guardrailBankedRangeMult ?? 1.0, 1.0, 0.5, 10);
     proj.maxRange = proj.maxRange * rangeMult;
   }
 
@@ -3856,8 +3862,8 @@ function triggerArcConductorChain(
     volleySpecDmg > 0
       ? Math.min(normalizedTriggerDmg, volleySpecDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
       : normalizedTriggerDmg;
-  const arcDamage = cappedTriggerDmg * sanitizeFinite(em.arcDamageRatio ?? 0.45, 0.45, 0, 10);
-  const arcShred = clamp(sanitizeFinite(em.arcArmorShred ?? 0.45, 0.45, 0, 1), 0, 1);
+  const arcDamage = cappedTriggerDmg * sanitizeFinite(em.arcDamageRatio ?? 0.5, 0.5, 0, 10);
+  const arcShred = clamp(sanitizeFinite(em.arcArmorShred ?? 0.52, 0.52, 0, 1), 0, 1);
 
   arcVisitedAsherIdsScratch.length = 0;
   arcVisitedPylonIdsScratch.length = 0;
@@ -4329,9 +4335,9 @@ function detonateFuelAirBurnZone(
   const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? 165, 165, 1, 10_000);
   const blastRadius = Math.min(maxRadiusPx, Math.max(0, zone.radius) * radiusMult);
 
-  const burnRatio = sanitizeFinite(em.fuelAirRemainingBurnRatio ?? 2.75, 2.75, 0, 100);
-  const flatBonus = sanitizeFinite(em.fuelAirFlatBonusDamage ?? 48, 48, 0, 1_000_000);
-  const minCap = sanitizeFinite(em.fuelAirMinDamageCap ?? 150, 150, 1, 1_000_000);
+  const burnRatio = sanitizeFinite(em.fuelAirRemainingBurnRatio ?? 3.0, 3.0, 0, 100);
+  const flatBonus = sanitizeFinite(em.fuelAirFlatBonusDamage ?? 62, 62, 0, 1_000_000);
+  const minCap = sanitizeFinite(em.fuelAirMinDamageCap ?? 175, 175, 1, 1_000_000);
   const baseCapMult = sanitizeFinite(em.fuelAirMaxBaseDamageCapMult ?? 2.0, 2.0, 0.1, 100);
   const specDmg = getUninflatedVolleyBaseDamage(state);
   const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
@@ -4340,10 +4346,14 @@ function detonateFuelAirBurnZone(
     zone.dpsIncludesTuning === true && tuningMult > 0
       ? remainingTotalBurn / tuningMult
       : remainingTotalBurn;
-  // [SPOT-03] Scale flatBonus by remaining zone life fraction & cap relative to remaining burn so dying/micro zones cannot explode 254x
+  // [SPOT-03] Scale flatBonus by remaining zone life fraction & cap relative to remaining burn so dying/micro zones cannot explode 254x;
+  // for slow-cadence delayed_mortar shells (0.86s-1.33s), floor flatFrac >= 0.70 with an 8x burn cap so 2nd-shell detonations stay net-positive.
+  const isDelayedMortar = state.turret.spec.delivery === 'delayed_mortar';
   const lifeFrac =
     zone.maxTicks > 0 ? clamp(sanitizeFinite(zone.remainingTicks / zone.maxTicks, 1, 0, 1), 0, 1) : 1;
-  const scaledFlat = Math.min(flatBonus * lifeFrac, preTuningRemainingBurn * 2.5);
+  const flatFrac = isDelayedMortar ? Math.max(0.7, lifeFrac) : lifeFrac;
+  const flatCapMult = isDelayedMortar ? 8.0 : 2.5;
+  const scaledFlat = Math.min(flatBonus * flatFrac, preTuningRemainingBurn * flatCapMult);
   const blastDamage = Math.min(preTuningRemainingBurn * burnRatio + scaledFlat, damageCap) * tuningMult;
   const armorShred = clamp(sanitizeFinite(em.fuelAirArmorShred ?? 0.5, 0.5, 0, 1), 0, 1);
 
@@ -4943,7 +4953,7 @@ export function onBarrierAbsorbedExpansion(
   }
 
   const radiusPx =
-    sanitizeFinite(em.bulwarkSlamRadiusRoadUnits ?? 260, 260, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+    sanitizeFinite(em.bulwarkSlamRadiusRoadUnits ?? 225, 225, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const originX = state.turret.x;
   const originY = state.world.defenseLineY;
 
@@ -4973,7 +4983,7 @@ export function onBarrierAbsorbedExpansion(
   em.bulwarkAbsorbedAccum = 0;
 
   const scale = clamp(cycleAbsorbed / threshold, 0, 1);
-  const baseDmg = sanitizeFinite(em.bulwarkBaseDamage ?? 50, 50, 0, 1_000_000);
+  const baseDmg = sanitizeFinite(em.bulwarkBaseDamage ?? 40, 40, 0, 1_000_000);
   const dmgPerAbsorbed = sanitizeFinite(em.bulwarkDamagePerAbsorbed ?? 1.2, 1.2, 0, 100);
   const slamDamage = baseDmg * scale + cycleAbsorbed * dmgPerAbsorbed;
   const armorShred = clamp(sanitizeFinite(em.bulwarkArmorShred ?? 0.45, 0.45, 0, 1), 0, 1);
@@ -4981,7 +4991,7 @@ export function onBarrierAbsorbedExpansion(
     sanitizeFinite(state.cardMods.snareKnockbackMult, 1, 0, 100) *
     getGlobalKnockbackMultExpansion(state);
   const rawKbPx =
-    sanitizeFinite(em.bulwarkKnockbackRoadUnits ?? 115, 115, 0, 10_000) *
+    sanitizeFinite(em.bulwarkKnockbackRoadUnits ?? 92, 92, 0, 10_000) *
     ROAD_TO_WORLD_SCALE *
     scale *
     snareKbMult;
@@ -5369,7 +5379,7 @@ export function onAsherKilledExpansion(
   }
   const cm = state.cardMods;
 
-  // #50 破罩反震壁: close-defense kill (excluding #50's own bulwark_slam) within 160 road units (120px) of defenseLineY rebuilds +3 barrier (capped at 12/tide)
+  // #50 破罩反震壁: close-defense kill (excluding #50's own bulwark_slam) within 160 road units (120px) of defenseLineY rebuilds +2 barrier (capped at 8/tide)
   if (
     em.hasBulwarkSlam === true &&
     state.phase === 'combat' &&
@@ -5393,7 +5403,7 @@ export function onAsherKilledExpansion(
   }
 
   // #35 溢伤震爆: directional 90° piercing concussion cone along travel angle
-  // (non-ricochet direct/returning_blade kills only; pre-crit overkill * 0.45, capped <= 0.95x volley base damage, radius 65 road units, max 1 trigger/tick & per volley, max 1 blast hit per target per tick, shrapnelDepth=2)
+  // (non-ricochet direct/returning_blade kills only; pre-crit overkill * 0.55, capped <= 0.95x volley base damage, radius 80 road units, max 1 trigger/tick & per volley, max 1 blast hit per target per tick, shrapnelDepth=2)
   const preCritOverkill =
     isCrit === true ? overkillDamage / getEffectiveCritMultiplier(state) : overkillDamage;
   if (
@@ -5415,7 +5425,7 @@ export function onAsherKilledExpansion(
       }
     }
 
-    const transferRatio = sanitizeFinite(em.overkillTransferRatio ?? 0.45, 0.45, 0, 10);
+    const transferRatio = sanitizeFinite(em.overkillTransferRatio ?? 0.55, 0.55, 0, 10);
     const maxCapMult = sanitizeFinite(em.overkillMaxBaseDamageMult ?? 0.95, 0.95, 0.1, 100);
     const specDmg = getUninflatedTurretBaseDamage(state);
     const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
@@ -5467,7 +5477,7 @@ export function onAsherKilledExpansion(
       const coneUy = Math.sin(coneAngle);
 
       const radiusPx =
-        sanitizeFinite(em.overkillRadiusRoadUnits ?? 65, 65, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+        sanitizeFinite(em.overkillRadiusRoadUnits ?? 80, 80, 1, 10_000) * ROAD_TO_WORLD_SCALE;
       const armorShred = clamp(sanitizeFinite(em.overkillArmorShred ?? 0.4, 0.4, 0, 1), 0, 1);
       const snareKbMult =
         sanitizeFinite(cm.snareKnockbackMult, 1, 0, 100) *
@@ -6381,7 +6391,7 @@ function computePylonRelayTriggerDamage(
     dmg *=
       proj.hasWallBounced === true
         ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.01, 1.01, 0.05, 10)
-        : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.76, 0.76, 0.05, 10);
+        : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.72, 0.72, 0.05, 10);
   }
   return dmg;
 }
@@ -6584,8 +6594,13 @@ function detonateFurnaceOverpressureBlast(
   const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
   const radiusPx = radiusRoad * ROAD_TO_WORLD_SCALE;
   const blastDamage = round2(Math.min(dmgCap, dmgPerStack * stacks) * tuningMult);
+  const kbPx =
+    FURNACE_BLAST_KNOCKBACK_ROAD_UNITS *
+    ROAD_TO_WORLD_SCALE *
+    sanitizeFinite(state.cardMods.snareKnockbackMult, 1, 0, 100) *
+    getGlobalKnockbackMultExpansion(state);
   const eventsStart = events.length;
-  const res = applyCircularExpansionBlast(state, x, y, radiusPx, blastDamage, shred, 0, 'furnace_blast', events, callbacks);
+  const res = applyCircularExpansionBlast(state, x, y, radiusPx, blastDamage, shred, kbPx, 'furnace_blast', events, callbacks);
   events.push({ type: 'furnace_blast', tick: state.tick, x, y, radiusPx, stacks, damage: blastDamage, hitCount: res.hitCount, eventSpan: events.length - eventsStart });
 }
 
@@ -6744,7 +6759,8 @@ function recordResonanceMatchedVolley(em: ExpansionCardModifiers, volleyId: numb
 
 function setResonanceAnchor(state: SimState, em: ExpansionCardModifiers, x: number, y: number, volleyId: number, isReset = false): void {
   const durTicks = Math.max(1, Math.trunc(em.resonanceAnchorDurationTicks ?? Math.round(RESONANCE_CFG.anchorDurationSec * TICK_RATE)));
-  em.resonanceAnchorX = x; em.resonanceAnchorY = y; em.resonanceAnchorStacks = 1;
+  em.resonanceAnchorX = x; em.resonanceAnchorY = y;
+  em.resonanceAnchorStacks = (em.resonanceCooldownTicks ?? 0) > 0 ? 0 : 1;
   em.resonanceAnchorExpireTick = state.tick + durTicks;
   recordResonanceMatchedVolley(em, volleyId, isReset);
   em.resonancePendingVolleyId = 0; em.resonancePendingX = 0; em.resonancePendingY = 0;
@@ -6886,7 +6902,7 @@ function canProjectileReachResonanceAnchor(
         rvx *= scale;
         rvy *= scale;
       }
-      const rangeMult = sanitizeFinite(state.expansionMods?.guardrailBankedRangeMult ?? 1.08, 1.08, 0.5, 10);
+      const rangeMult = sanitizeFinite(state.expansionMods?.guardrailBankedRangeMult ?? 1.0, 1.0, 0.5, 10);
       const tPostMax = hasMaxRange
         ? Math.max(0, p.maxRange! * rangeMult - (traveled + speed * tWall)) / speed
         : Number.POSITIVE_INFINITY;
@@ -6956,7 +6972,7 @@ export function computeResonanceDirectDamageMult(
   if (isResetVolley && !isReturningBladeReturn) return offAnchorMult;
   if (isResonanceVolleyMatched(em, volleyId)) return 1;
   let ax = em.resonanceAnchorX ?? 0; let ay = em.resonanceAnchorY ?? 0;
-  let active = (em.resonanceAnchorStacks ?? 0) > 0 && state.tick <= (em.resonanceAnchorExpireTick ?? -1);
+  let active = state.tick <= (em.resonanceAnchorExpireTick ?? -1);
   const anchorR = sanitizeFinite(em.resonanceAnchorRadiusRoadUnits ?? RESONANCE_CFG.anchorRadiusRoadUnits, RESONANCE_CFG.anchorRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const pendId = em.resonancePendingVolleyId ?? 0;
   if (
@@ -6993,7 +7009,8 @@ function handleResonanceCraterHit(
   const reqStacks = Math.max(1, Math.trunc(em.resonanceRequiredStacks ?? RESONANCE_CFG.requiredStacks));
   const maxStacksPerVolley = Math.max(1, Math.trunc(em.resonanceMaxStacksPerVolley ?? RESONANCE_CFG.maxStacksPerVolley));
   const newestMatched = em.resonanceMatchedVolleyId ?? 0;
-  if ((em.resonanceAnchorStacks ?? 0) <= 0 || state.tick > (em.resonanceAnchorExpireTick ?? -1)) {
+  const onCooldown = (em.resonanceCooldownTicks ?? 0) > 0;
+  if (state.tick > (em.resonanceAnchorExpireTick ?? -1)) {
     if (volleyId > 0 && volleyId < newestMatched) return;
     setResonanceAnchor(state, em, hitX, hitY, volleyId); return;
   }
@@ -7017,11 +7034,13 @@ function handleResonanceCraterHit(
     em.resonancePendingVolleyId = 0; em.resonancePendingX = 0; em.resonancePendingY = 0;
   }
   em.resonanceAnchorExpireTick = state.tick + Math.max(1, Math.trunc(em.resonanceAnchorDurationTicks ?? Math.round(RESONANCE_CFG.anchorDurationSec * TICK_RATE)));
-  const onCooldown = (em.resonanceCooldownTicks ?? 0) > 0;
-  const stackCap = onCooldown ? Math.max(0, reqStacks - 1) : reqStacks;
-  const nextStacks = Math.min(stackCap, Math.trunc(em.resonanceAnchorStacks ?? 0) + maxStacksPerVolley);
+  if (onCooldown) {
+    em.resonanceAnchorStacks = 0;
+    return;
+  }
+  const nextStacks = Math.min(reqStacks, Math.trunc(em.resonanceAnchorStacks ?? 0) + maxStacksPerVolley);
   em.resonanceAnchorStacks = nextStacks;
-  if (nextStacks >= reqStacks && !onCooldown) {
+  if (nextStacks >= reqStacks) {
     const anchorX = em.resonanceAnchorX; const anchorY = em.resonanceAnchorY;
     const radiusPx = sanitizeFinite(em.resonanceCraterRadiusRoadUnits ?? RESONANCE_CFG.craterRadiusRoadUnits, RESONANCE_CFG.craterRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
     // R53-D3: pre-check for at least 1 live engageable target inside crater radius (exact parity with applyCircularExpansionBlast)

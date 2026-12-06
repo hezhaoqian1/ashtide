@@ -197,7 +197,8 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
 
     fireShots(s, 1, tA.x, tA.y, 35);
     const hpBeforeB = tB.hp; fireShots(s, 1, tB.x, tB.y, 35);
-    expect(hpBeforeB - tB.hp).toBeCloseTo(82, 1); expect(s.expansionMods!.resonanceAnchorStacks).toBe(1);
+    // Q3 P0-1: off-anchor 0.82x discipline holds during 1.35s CD while stack banking stays blocked (0).
+    expect(hpBeforeB - tB.hp).toBeCloseTo(82, 1); expect(s.expansionMods!.resonanceAnchorStacks).toBe(0);
 
     const sp = makeRealTurret(3803, 'ridgebreaker'); sp.turret.spec = { ...sp.turret.spec, critChance: 0 };
     applyUpgradeCard(sp, 'ballistics-trifurcate-prism'); applyUpgradeCard(sp, 'ballistics-resonance-crater');
