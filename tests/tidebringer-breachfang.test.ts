@@ -452,7 +452,7 @@ describe('Tide 15 Tidebringer #3: 蚀壁冲潮者 (tidebringer-breachfang)', () 
     expect(boss.y).toBeLessThanOrEqual(400 - 78.75 + 1e-6);
   });
 
-  it('3. executes P2 炽喉裂锋: clamps at 65% (1365 HP), clears interrupt stagger, halts at stopRange=320 (y=580), grants 5% shield (hardness=0.42), summons flare-skitters, and fires +16 heat_flare (guarded while overheated)', () => {
+  it('3. executes P2 炽喉裂锋: clamps at 65% (1365 HP), clears interrupt stagger, halts at stopRange=320 (y=580), grants 5% shield (hardness=0.42), summons flare-skitters, and fires +16 active-fire heat_flare / -12 cease-fire vent-deflect (guarded while overheated)', () => {
     const state = createSimState(15003, {
       totalTides: 1,
       enableUpgrades: false,
@@ -504,7 +504,7 @@ describe('Tide 15 Tidebringer #3: 蚀壁冲潮者 (tidebringer-breachfang)', () 
     }
     expect(boss.summonedInPhaseCount).toBe(2);
 
-    // Remove escorts and march Boss into stopY = 820 - 240 = 580 while observing heat_flare +16
+    // Remove escorts and march Boss into stopY = 820 - 240 = 580 while observing active-fire heat_flare (+16)
     state.ashers = [boss];
     boss.y = 560;
     boss.phaseTransitionTicks = 0;
@@ -515,8 +515,15 @@ describe('Tide 15 Tidebringer #3: 蚀壁冲潮者 (tidebringer-breachfang)', () 
     let flareTeleTick = -1;
     let flareTrigTick = -1;
     let flareVal = 0;
+    let flareCounterplayBreak: boolean | undefined;
     for (let t = 0; t < 100 && flareTrigTick < 0; t += 1) {
-      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      // Actively fire harmlessly off-axis on the detonation tick so recoil/cooldown remain active (non-deflected +16)
+      const fireOnDetonate = boss.telegraphKind === 'heat_flare' && boss.telegraphTicksLeft === 1;
+      const evs = stepSim(state, {
+        aimX: fireOnDetonate ? 50 : TURRET_X,
+        aimY: fireOnDetonate ? DEFENSE_LINE_Y : 200,
+        holdFire: fireOnDetonate,
+      });
       for (const ev of evs) {
         if (ev.type === 'boss_ability' && ev.abilityKind === 'heat_flare') {
           if (ev.phase === 'telegraph' && flareTeleTick < 0) {
@@ -524,6 +531,7 @@ describe('Tide 15 Tidebringer #3: 蚀壁冲潮者 (tidebringer-breachfang)', () 
           } else if (ev.phase === 'trigger' && flareTrigTick < 0) {
             flareTrigTick = ev.tick;
             flareVal = ev.value;
+            flareCounterplayBreak = ev.counterplayBreak;
           }
         }
       }
@@ -534,7 +542,25 @@ describe('Tide 15 Tidebringer #3: 蚀壁冲潮者 (tidebringer-breachfang)', () 
     expect(flareTeleTick).toBeGreaterThan(0);
     expect(flareTrigTick - flareTeleTick).toBe(Math.round(0.9 * TICK_RATE)); // 54 ticks
     expect(flareVal).toBe(16);
+    expect(flareCounterplayBreak).toBe(false);
     expect(state.turret.heat).toBeCloseTo(36, 5); // 20 + 16
+
+    // Disciplined cease-fire vent-deflect: holding fire OFF (recoil=0, fireCooldown=0) on warm barrel (heat=36)
+    // nullifies +16 heat_flare (value=0, counterplayBreak=true) and vents -12 heat -> 24!
+    state.projectiles = [];
+    boss.pressureCooldownTicks = 1;
+    let ventFlareEv: BossAbilityEvent | undefined;
+    for (let t = 0; t < 80 && !ventFlareEv; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      ventFlareEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+    }
+    expect(ventFlareEv).toBeDefined();
+    expect(ventFlareEv?.value).toBe(0);
+    expect(ventFlareEv?.counterplayBreak).toBe(true);
+    expect(state.turret.heat).toBeCloseTo(24, 5); // 36 - 12
 
     // Overheated guard: heat_flare must NOT add heat while turret is already overheated
     state.turret.overheated = true;
