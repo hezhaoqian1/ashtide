@@ -5914,6 +5914,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastBossBarHpCeil = -1;
   private lastBossBarMaxHpCeil = -1;
   private lastBossBarShieldCeil = -1;
+  private lastBossBarFormIndex = -1;
   private lastBossBarTetherCount = -1;
   private lastBossBarInterruptStagger = false;
   private lastBossBarTelegraphTagCode = -1;
@@ -13057,6 +13058,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastBossBarHpCeil = -1;
     this.lastBossBarMaxHpCeil = -1;
     this.lastBossBarShieldCeil = -1;
+    this.lastBossBarFormIndex = -1;
     this.lastBossBarTetherCount = -1;
     this.lastBossBarInterruptStagger = false;
     this.lastBossBarTelegraphTagCode = -1;
@@ -17625,6 +17627,11 @@ export class AshtideScene extends Phaser.Scene {
           }
           break;
         }
+        case 'boss_warning': {
+          // [Commit #80A / R39-F4] Resync BossPresentation on Frame 0 (allowWarningHorn=false prevents duplicate horn)
+          this.bossHudNeedsPostStepResync = true;
+          break;
+        }
         case 'boss_spawn': {
           this.bossHudNeedsPostStepResync = true;
           this.showBanner(`执潮者现身 · ${ev.name}`, 2000);
@@ -18216,6 +18223,8 @@ export class AshtideScene extends Phaser.Scene {
                 'interrupt',
               );
             } else if (ev.abilityKind === 'rule_override') {
+              // [Commit #80A / R39-F4] Sync walkIn.fullyInFrame & Live Law Badge clearance on Frame 0 (e.g. T20 Law 1 entrance completion)
+              this.bossHudNeedsPostStepResync = true;
               // Imperial decree shock ring + Live Law Badge decree transition sweep when Ashencrown imposes Law 1/2/3 (WCAG >= 3.0:1, monotonic Flash-OFF dimming)
               this.considerCustomShake(2.4, Math.PI / 2, 140);
               const lawIdx = ev.value ?? 1;
@@ -26874,8 +26883,20 @@ export class AshtideScene extends Phaser.Scene {
       : 0.82;
     const bossBarState = this.bossPresentation.getState().bar;
     const haloClip = this.getBossHudClipBounds(bossBarState.visible && bossBarState.alpha > 0.01);
-    drawPrecomputedRingFast(g, drawX, drawY, r + 6.5, 16, 4.4, 0x0d1015, 0.88, haloClip);
-    drawPrecomputedRingFast(g, drawX, drawY, r + 6.5, 16, 2.4, haloColor, haloAlpha, haloClip);
+    // [Commit #80A / R39-F3 #4 + R67-F5 parity] 0x0d1015@0.88 dark backing ring via drawBackedBossRingFast
+    // preserves audit-r68 6A alpha=0.88 contract while ensuring WCAG >= 3.88:1 over #FFFDF7 & >= 4.48:1 over #bc8025
+    drawBackedBossRingFast(
+      g,
+      drawX,
+      drawY,
+      r + 6.5,
+      16,
+      2.4,
+      haloColor,
+      haloAlpha,
+      haloClip,
+      0.88,
+    );
 
     // Place diamond anchor lock marker cleanly below escort (opposite overhead HP bar) so damaged escort HP bars are never obscured
     const dy = drawY + r + 10;
@@ -27572,14 +27593,15 @@ export class AshtideScene extends Phaser.Scene {
               ? 0x8b95a3
               : 0xa9aeb5;
     const hullStrokeWidth = isWarden ? 2.5 : 2;
+    // [Commit #80A / R39-F3 #5] Include isWarden Boss hulls so warm-gold/bright Boss contours stay WCAG >= 3.0:1 over #bc8025/#FFFDF7
     const needsHullDarkBacking =
-      !isWarden &&
-      (asher.kind === 'slag-aegis' ||
-        asher.kind === 'scorch-hexer' ||
-        asher.kind === 'ash-warder' ||
-        asher.kind === 'flare-skitter' ||
-        asher.kind === 'cinder-brood' ||
-        asher.kind === 'kiln-ram');
+      isWarden ||
+      asher.kind === 'slag-aegis' ||
+      asher.kind === 'scorch-hexer' ||
+      asher.kind === 'ash-warder' ||
+      asher.kind === 'flare-skitter' ||
+      asher.kind === 'cinder-brood' ||
+      asher.kind === 'kiln-ram';
     const hullDarkPad = !needsHullDarkBacking
       ? 0
       : asher.kind === 'cinder-brood'
@@ -28931,7 +28953,7 @@ export class AshtideScene extends Phaser.Scene {
 
     // Crisp hull outline + inner hull fill (zero strokePath/batchLine/earcut on WebGL and clipped Canvas2D non-Bosses / wall-hugging or HUD-adjacent Bosses)
     let vCount: number;
-    const bossHullBoundR = (r + hullStrokeWidth) * 1.2;
+    const bossHullBoundR = (r + hullStrokeWidth + hullDarkPad) * 1.2;
     const bossHullNeedsClip =
       isWarden &&
       (cx - bossHullBoundR < bodyClip.minX ||
@@ -28970,10 +28992,12 @@ export class AshtideScene extends Phaser.Scene {
         }
         if (asher.kind === 'flare-skitter') {
           g.fillStyle(0x1b1f27, 0.94);
+        } else if (isWarden) {
+          g.fillStyle(BOSS_RING_BACKING_COLOR, BOSS_HIGH_CONTRAST_BACKING_ALPHA);
         } else {
           g.fillStyle(0x0d1015, 0.84);
         }
-        if (asher.kind === 'scorch-hexer') {
+        if (asher.kind === 'scorch-hexer' || isWarden || asher.isBoss) {
           fillStarPolyFast(g, cx, cy, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
         } else {
           fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
@@ -29027,6 +29051,20 @@ export class AshtideScene extends Phaser.Scene {
       }
     } else {
       vCount = this.writeAsherHullVerts(asher, cx, cy, r, stride, HULL_VERTS_SCRATCH);
+      if (needsHullDarkBacking) {
+        g.lineStyle(
+          hullStrokeWidth + hullDarkPad * 2,
+          BOSS_RING_BACKING_COLOR,
+          BOSS_HIGH_CONTRAST_BACKING_ALPHA,
+        );
+        g.beginPath();
+        g.moveTo(HULL_VERTS_SCRATCH[0]!, HULL_VERTS_SCRATCH[1]!);
+        for (let vi = 1; vi < vCount; vi += 1) {
+          g.lineTo(HULL_VERTS_SCRATCH[vi * 2]!, HULL_VERTS_SCRATCH[vi * 2 + 1]!);
+        }
+        g.closePath();
+        g.strokePath();
+      }
       g.fillStyle(hullFill, 1);
       g.lineStyle(hullStrokeWidth, hullStroke, 1);
       g.beginPath();
@@ -29038,6 +29076,9 @@ export class AshtideScene extends Phaser.Scene {
       g.fillPath();
       g.strokePath();
     }
+
+    // [Commit #80A / R39-F3 #1] Defer T20 P2 barrage exposed core weakpoint until AFTER Boss 0xfffdf7 hit-flash overlay
+    let drawDeferredBarrageCoreExposed = false;
 
     // Archetype-specific downward-facing armor plates, eyes, and weapons
     if (isWarden) {
@@ -30032,18 +30073,50 @@ export class AshtideScene extends Phaser.Scene {
         // Breachfang interrupt progress arc clears Form 1/3 molten pincer fang tips (polar dist <= 1.461*r) & chevrons clear outer rim
         const interruptArcR = isBreachfang ? Math.max(r + 24, Math.ceil(r * 1.48 + 7)) : r + 24;
         if (teleKind === 'heat_flare') {
-          // Lerp amber toward brighter warm gold (#fde047) so lum(0%) <= lum(50%) <= lum(100%) and CR >= 3.39:1 across all phases & angles
-          const warnColor = lerpColor(
-            0xf59e0b,
-            0xfde047,
-            clamp(teleProgress * 0.3 + telePulse * 0.65, 0, 1),
-          );
+          const simTurret = this.sim?.turret;
+          const flareCombatActive =
+            simTurret !== undefined && !simTurret.overheated && this.sim.phase === 'combat';
+          let flareHeatAdd = 0;
+          if (flareCombatActive) {
+            const bossDef =
+              asher.tidebringerId !== undefined &&
+              Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, asher.tidebringerId)
+                ? TIDEBRINGER_BY_ID[asher.tidebringerId]
+                : undefined;
+            const bossPhaseDef = bossDef?.phases[Math.max(0, wardenForm - 1)];
+            const bossPressure = bossPhaseDef?.pressure;
+            flareHeatAdd =
+              bossPressure && bossPressure.kind === 'heat_flare' && Number.isFinite(bossPressure.turretHeatAdd)
+                ? Math.max(0, bossPressure.turretHeatAdd)
+                : this.getActiveBossHeatFlareAdd();
+          }
+          // [Commit #80A / R39-F2] Shift heat_flare telegraph rings to calm cool-cyan when player has ceased firing into vent-deflect ready posture
+          const flareVentReady =
+            flareCombatActive &&
+            computeHeatFlareVentCoolAmount(flareHeatAdd) > 0 &&
+            isTurretHeatFlareVentReady(simTurret);
+          // Lerp amber toward brighter warm gold (#fde047) when not vent-ready, or steady cyan (#5ea3cc -> #7dd3fc) when vent-ready (strict 8-tier monotonic, CR >= 3.0:1)
+          const warnColor = flareVentReady
+            ? flashVisible
+              ? lerpColor(0x5ea3cc, 0x7dd3fc, teleFlashIntensity)
+              : 0x5ea3cc
+            : lerpColor(
+                0xf59e0b,
+                0xfde047,
+                clamp(teleProgress * 0.3 + telePulse * 0.65, 0, 1),
+              );
           const ringR = r + 12 + (1 - teleProgress) * 18;
-          const ringAlpha = clamp(
-            0.6 + teleProgress * 0.24 + teleFlashIntensity * (0.06 + 0.06 * telePhase),
-            0.6,
-            0.96,
-          );
+          const ringAlpha = flareVentReady
+            ? clamp(
+                0.76 + teleProgress * 0.1 + teleFlashIntensity * (0.08 + 0.04 * telePhase),
+                0.76,
+                0.98,
+              )
+            : clamp(
+                0.6 + teleProgress * 0.24 + teleFlashIntensity * (0.06 + 0.06 * telePhase),
+                0.6,
+                0.96,
+              );
           const arcAlpha = clamp(
             0.84 + teleFlashIntensity * (0.06 + 0.06 * telePhase),
             0.84,
@@ -30055,7 +30128,8 @@ export class AshtideScene extends Phaser.Scene {
               ? 110
               : TOP_ENGAGE_Y;
           drawBackedBossRingFast(g, cx, cy, ringR, 20, 2.5, warnColor, ringAlpha, bossHudClip);
-          drawPolyArcFast(
+          // [Commit #80A / R39-F3 #3] Dark-backed progress arc (0x0d1015@0.85 matching R56-F5 outer ring; WCAG >= 3.65:1 vent / >= 4.58:1 amber over #bc8025/#FFFDF7)
+          drawBackedBossArcFast(
             g,
             cx,
             cy,
@@ -30070,19 +30144,7 @@ export class AshtideScene extends Phaser.Scene {
           );
           // Boss-side imminent-overheat escalation (T5 P2 / T15 P2 / T20 P1): warns right where the player aims
           // when this heat_flare would push the turret past its overheat/governor lockout cap (WCAG >= 3.5:1, 6-level monotonic, 0 strokePath)
-          const simTurret = this.sim?.turret;
-          if (simTurret && !simTurret.overheated && this.sim.phase === 'combat') {
-            const bossDef =
-              asher.tidebringerId !== undefined &&
-              Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, asher.tidebringerId)
-                ? TIDEBRINGER_BY_ID[asher.tidebringerId]
-                : undefined;
-            const bossPhaseDef = bossDef?.phases[Math.max(0, wardenForm - 1)];
-            const bossPressure = bossPhaseDef?.pressure;
-            const flareHeatAdd =
-              bossPressure && bossPressure.kind === 'heat_flare' && Number.isFinite(bossPressure.turretHeatAdd)
-                ? Math.max(0, bossPressure.turretHeatAdd)
-                : this.getActiveBossHeatFlareAdd();
+          if (flareCombatActive) {
             const maxHeat = Math.max(1, simTurret.spec.maxHeat);
             const emGov = this.sim.expansionMods;
             const overheatCap =
@@ -30091,87 +30153,120 @@ export class AshtideScene extends Phaser.Scene {
                 : 1;
             if (flareHeatAdd > 0 && (simTurret.heat + flareHeatAdd) / maxHeat >= overheatCap - 1e-4) {
               // [R19-1 / R19-2] Place overheat-danger ring cleanly outside BOTH the shrinking amber ring (max r+31.25)
-              // and Breachfang P2 molten pincer fangs (polar dist 1.467*r = 71.89px), with dark 0x0d1015@0.88 backing
+              // and Breachfang P2 molten pincer fangs (polar dist 1.467*r = 71.89px), with dark 0x0d1015 backing
               // so WCAG CR >= 7.0:1 (backed) & >= 3.0:1 (raw) even directly over the #685434 highway centerline.
               const dangerRingR = Math.max(interruptArcR, r + 36);
-              const dangerColor = flashVisible
-                ? lerpColor(0xff9494, 0xffb4be, teleFlashIntensity)
-                : 0xff9494;
-              const dangerAlpha = clamp(
-                0.9 + 0.08 * teleFlashIntensity * (0.5 + 0.5 * telePhase),
-                0.9,
-                0.98,
-              );
-              drawPrecomputedRingFast(
-                g,
-                cx,
-                cy,
-                dangerRingR,
-                20,
-                5.6,
-                0x0d1015,
-                0.88,
-                bossHudClip,
-              );
-              drawPrecomputedRingFast(
-                g,
-                cx,
-                cy,
-                dangerRingR,
-                20,
-                3.0,
-                dangerColor,
-                dangerAlpha,
-                bossHudClip,
-              );
-              const chevSpan = 10;
-              const chevDrop = 6.5;
-              for (let c = 0; c < 2; c += 1) {
-                const chevY = cy + dangerRingR + 10 + c * 9;
-                fillThickLineFast(
+              if (flareVentReady) {
+                const ventOuterColor = flashVisible
+                  ? lerpColor(0x5ea3cc, 0xbae6fd, teleFlashIntensity)
+                  : 0x5ea3cc;
+                const ventOuterAlpha = clamp(
+                  0.86 + 0.12 * teleFlashIntensity * (0.5 + 0.5 * telePhase),
+                  0.86,
+                  0.98,
+                );
+                drawPrecomputedRingFast(
                   g,
-                  cx - chevSpan,
-                  chevY - chevDrop,
                   cx,
-                  chevY,
-                  5.2,
+                  cy,
+                  dangerRingR,
+                  20,
+                  5.6,
+                  BOSS_RING_BACKING_COLOR,
+                  BOSS_HIGH_CONTRAST_BACKING_ALPHA,
+                  bossHudClip,
+                );
+                drawPrecomputedRingFast(
+                  g,
+                  cx,
+                  cy,
+                  dangerRingR,
+                  20,
+                  3.0,
+                  ventOuterColor,
+                  ventOuterAlpha,
+                  bossHudClip,
+                );
+              } else {
+                const dangerColor = flashVisible
+                  ? lerpColor(0xff9494, 0xffb4be, teleFlashIntensity)
+                  : 0xff9494;
+                const dangerAlpha = clamp(
+                  0.9 + 0.08 * teleFlashIntensity * (0.5 + 0.5 * telePhase),
+                  0.9,
+                  0.98,
+                );
+                drawPrecomputedRingFast(
+                  g,
+                  cx,
+                  cy,
+                  dangerRingR,
+                  20,
+                  5.6,
                   0x0d1015,
                   0.88,
                   bossHudClip,
                 );
-                fillThickLineFast(
+                drawPrecomputedRingFast(
                   g,
-                  cx + chevSpan,
-                  chevY - chevDrop,
                   cx,
-                  chevY,
-                  5.2,
-                  0x0d1015,
-                  0.88,
-                  bossHudClip,
-                );
-                fillThickLineFast(
-                  g,
-                  cx - chevSpan,
-                  chevY - chevDrop,
-                  cx,
-                  chevY,
-                  2.6,
+                  cy,
+                  dangerRingR,
+                  20,
+                  3.0,
                   dangerColor,
                   dangerAlpha,
                   bossHudClip,
                 );
-                fillThickLineFast(
-                  g,
-                  cx + chevSpan,
-                  chevY - chevDrop,
-                  cx,
-                  chevY,
-                  2.6,
-                  dangerColor,
-                  dangerAlpha,
-                  bossHudClip,
-                );
+                const chevSpan = 10;
+                const chevDrop = 6.5;
+                for (let c = 0; c < 2; c += 1) {
+                  const chevY = cy + dangerRingR + 10 + c * 9;
+                  fillThickLineFast(
+                    g,
+                    cx - chevSpan,
+                    chevY - chevDrop,
+                    cx,
+                    chevY,
+                    5.2,
+                    0x0d1015,
+                    0.88,
+                    bossHudClip,
+                  );
+                  fillThickLineFast(
+                    g,
+                    cx + chevSpan,
+                    chevY - chevDrop,
+                    cx,
+                    chevY,
+                    5.2,
+                    0x0d1015,
+                    0.88,
+                    bossHudClip,
+                  );
+                  fillThickLineFast(
+                    g,
+                    cx - chevSpan,
+                    chevY - chevDrop,
+                    cx,
+                    chevY,
+                    2.6,
+                    dangerColor,
+                    dangerAlpha,
+                    bossHudClip,
+                  );
+                  fillThickLineFast(
+                    g,
+                    cx + chevSpan,
+                    chevY - chevDrop,
+                    cx,
+                    chevY,
+                    2.6,
+                    dangerColor,
+                    dangerAlpha,
+                    bossHudClip,
+                  );
+                }
               }
             }
           }
@@ -30187,8 +30282,8 @@ export class AshtideScene extends Phaser.Scene {
             ? lerpColor(0xfb923c, 0xf87171, 0.35 + teleProgress * 0.65)
             : 0xe87a3e;
           const ringAlpha = flashVisible ? 0.84 + 0.12 * teleFlashIntensity : 0.78;
-          // Telegraph ring around bracing boss (clipped cleanly below Top Boss HP Bar / Live Law Badge)
-          drawPolyArcFast(
+          // Telegraph ring around bracing boss ([Commit #80A / R39-F3 #3] dark-backed, clipped cleanly below Top Boss HP Bar / Live Law Badge)
+          drawBackedBossArcFast(
             g,
             cx,
             cy,
@@ -30200,6 +30295,7 @@ export class AshtideScene extends Phaser.Scene {
             chargeColor,
             ringAlpha,
             bossHudClip,
+            BOSS_HIGH_CONTRAST_BACKING_ALPHA,
           );
           // Forward downward charge chevrons showing impending rush path (clipped strictly inside highway, Boss HUD, defenseLineY,
           // AND Pass-1 physical terminus intercept bar [Commit #74B / R35-C3-1] so chevrons never punch past the stop line).
@@ -30386,6 +30482,7 @@ export class AshtideScene extends Phaser.Scene {
             }
           }
         } else if (teleKind === 'ranged_barrage') {
+          const defY = this.sim.world.defenseLineY;
           bossHudClip.minX = ROAD_LEFT;
           bossHudClip.maxX = ROAD_RIGHT;
           bossHudClip.minY = this.bossLawBadgeVisible
@@ -30393,7 +30490,7 @@ export class AshtideScene extends Phaser.Scene {
             : this.bossBarBoundsApplied
               ? 110
               : TOP_ENGAGE_Y;
-          bossHudClip.maxY = DEFENSE_LINE_Y;
+          bossHudClip.maxY = Number.isFinite(defY) ? Math.min(DEFENSE_LINE_Y, defY) : DEFENSE_LINE_Y;
           // Dynamic N-bolt sightline telegraph (clamped 1..6 from bossDef pressure.projectileCount) to defenseLineY (WCAG >= 3.0:1, monotonic 0% <= 50% <= 100%, zero strokePath)
           const barrageColor = flashVisible
             ? lerpColor(0xfbbf24, 0xfef08a, clamp(teleProgress * 0.35 + telePulse * 0.55, 0, 1))
@@ -30401,7 +30498,8 @@ export class AshtideScene extends Phaser.Scene {
           const arcAlpha = flashVisible
             ? clamp(0.84 + 0.12 * teleFlashIntensity, 0.84, 0.96)
             : 0.78;
-          drawPolyArcFast(
+          // [Commit #80A / R39-F3 #3] Dark-backed progress arc for WCAG >= 3.0:1 over #bc8025/#FFFDF7
+          drawBackedBossArcFast(
             g,
             cx,
             cy,
@@ -30413,8 +30511,8 @@ export class AshtideScene extends Phaser.Scene {
             barrageColor,
             arcAlpha,
             bossHudClip,
+            BOSS_HIGH_CONTRAST_BACKING_ALPHA,
           );
-          const defY = this.sim.world.defenseLineY;
           const roadMinX = this.sim.world.roadLeft + 18;
           const roadMaxX = this.sim.world.roadRight - 18;
           const beamAlpha = flashVisible
@@ -30423,87 +30521,71 @@ export class AshtideScene extends Phaser.Scene {
           const beamWidth = 1.8 + teleProgress * 1.8;
           const barrageCount = this.resolveBossBarrageCount(asher);
           const spreadSpanX = barrageCount > 3 ? 52 : 36;
+          const crossHalf = 8 + teleProgress * 5;
+          // [Commit #80A / R39-F3 #3] Pass-1 full-opacity (0.92) dark backings for sightline beams (0x0b0e14) so t=0..1 stays WCAG >= 3.0:1
           for (let idx = 0; idx < barrageCount; idx += 1) {
             const b = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
             const startX = cx + b * r * 0.58;
             const startY = Math.min(cy + (Math.abs(b) < 0.01 ? r * 0.72 : r * 0.58), defY - 12);
             const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
-            fillThickLineFast(g, startX, startY, targetX, defY - 1.5, beamWidth + 1.8, 0x0b0e14, beamAlpha * 0.55, bossHudClip);
+            fillThickLineFast(
+              g,
+              startX,
+              startY,
+              targetX,
+              defY - 1.5,
+              beamWidth + BOSS_RING_BACKING_EXTRA_W,
+              0x0b0e14,
+              BOSS_HIGH_CONTRAST_BACKING_ALPHA,
+              bossHudClip,
+            );
+          }
+          // Pass-2 luminous foreground sightline beams (strictly HUD/highway-clipped)
+          for (let idx = 0; idx < barrageCount; idx += 1) {
+            const b = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
+            const startX = cx + b * r * 0.58;
+            const startY = Math.min(cy + (Math.abs(b) < 0.01 ? r * 0.72 : r * 0.58), defY - 12);
+            const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
             fillThickLineFast(g, startX, startY, targetX, defY - 1.5, beamWidth, barrageColor, beamAlpha, bossHudClip);
-            // Glowing lock-on crossbar sitting flush above defenseLineY (strictly HUD/highway-clipped, zero bleed past y=820 or into Boss HUD)
-            const crossHalf = 8 + teleProgress * 5;
+          }
+          // Pass-3 lock-on crossbar 0x0d1015@0.92 dark backings flush above defenseLineY (strictly clipped <= 820)
+          for (let idx = 0; idx < barrageCount; idx += 1) {
+            const b = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
+            const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
+            fillThickLineFast(
+              g,
+              targetX - crossHalf - 1.1,
+              defY - 1.3,
+              targetX + crossHalf + 1.1,
+              defY - 1.3,
+              2.6 + BOSS_RING_BACKING_EXTRA_W,
+              BOSS_RING_BACKING_COLOR,
+              BOSS_HIGH_CONTRAST_BACKING_ALPHA,
+              bossHudClip,
+            );
+            fillThickLineFast(
+              g,
+              targetX,
+              defY - 13.1,
+              targetX,
+              defY,
+              2.2 + BOSS_RING_BACKING_EXTRA_W,
+              BOSS_RING_BACKING_COLOR,
+              BOSS_HIGH_CONTRAST_BACKING_ALPHA,
+              bossHudClip,
+            );
+          }
+          // Pass-4 luminous foreground lock-on crossbars (zero bleed past y=820)
+          for (let idx = 0; idx < barrageCount; idx += 1) {
+            const b = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
+            const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
             fillThickLineFast(g, targetX - crossHalf, defY - 1.3, targetX + crossHalf, defY - 1.3, 2.6, barrageColor, arcAlpha, bossHudClip);
             fillThickLineFast(g, targetX, defY - 12, targetX, defY, 2.2, barrageColor, arcAlpha, bossHudClip);
           }
 
-          // [Commit #73] T20 Ashencrown P2 Barrage Core-Exposed Aperture Ring + 4 diagonal inward Weakpoint V-Brackets
-          // Strictly clipped inside bossHudClip, dark-backed 0x0d1015@0.85, WCAG >= 4.5:1, 8-tier Flash strictly monotonic, zero strokePath/alloc
+          // [Commit #73 + Commit #80A / R39-F3 #1] Defer T20 Ashencrown P2 Barrage Core-Exposed cue until AFTER Boss 0xfffdf7 hit-flash overlay
           if (isBossBarrageCoreExposed(asher)) {
-            const coreApertureR = r * 0.56;
-            const bracketOuterR = r * 0.82;
-            const bracketInnerR = r * 0.62;
-            const bracketWingHalfAngle = 0.18;
-            const coreAlpha = flashVisible
-              ? clamp(0.86 + 0.12 * teleFlashIntensity, 0.86, 0.98)
-              : 0.86;
-            const coreRingColor = flashVisible
-              ? lerpColor(0x5cc2e2, 0xbae6fd, teleFlashIntensity)
-              : 0x5cc2e2;
-            const coreBracketColor = flashVisible
-              ? lerpColor(0xfbbf24, 0xfef08a, teleFlashIntensity)
-              : 0xd99226;
-
-            // Dark backing pass: aperture ring + 4 diagonal V-brackets
-            drawPolyArcFast(
-              g,
-              cx,
-              cy,
-              coreApertureR,
-              0,
-              Math.PI * 2,
-              16,
-              5.4,
-              BOSS_RING_BACKING_COLOR,
-              BOSS_RING_BACKING_ALPHA,
-              bossHudClip,
-            );
-            for (let k = 0; k < 4; k += 1) {
-              const diagAng = Math.PI * 0.25 + k * (Math.PI * 0.5);
-              const tipX = cx + Math.cos(diagAng) * bracketInnerR;
-              const tipY = cy + Math.sin(diagAng) * bracketInnerR;
-              const w1X = cx + Math.cos(diagAng - bracketWingHalfAngle) * bracketOuterR;
-              const w1Y = cy + Math.sin(diagAng - bracketWingHalfAngle) * bracketOuterR;
-              const w2X = cx + Math.cos(diagAng + bracketWingHalfAngle) * bracketOuterR;
-              const w2Y = cy + Math.sin(diagAng + bracketWingHalfAngle) * bracketOuterR;
-              fillThickLineFast(g, w1X, w1Y, tipX, tipY, 4.2, BOSS_RING_BACKING_COLOR, BOSS_RING_BACKING_ALPHA, bossHudClip);
-              fillThickLineFast(g, w2X, w2Y, tipX, tipY, 4.2, BOSS_RING_BACKING_COLOR, BOSS_RING_BACKING_ALPHA, bossHudClip);
-            }
-
-            // Luminous foreground pass: exposed core aperture ring + 4 inward V-brackets
-            drawPolyArcFast(
-              g,
-              cx,
-              cy,
-              coreApertureR,
-              0,
-              Math.PI * 2,
-              16,
-              2.6,
-              coreRingColor,
-              coreAlpha,
-              bossHudClip,
-            );
-            for (let k = 0; k < 4; k += 1) {
-              const diagAng = Math.PI * 0.25 + k * (Math.PI * 0.5);
-              const tipX = cx + Math.cos(diagAng) * bracketInnerR;
-              const tipY = cy + Math.sin(diagAng) * bracketInnerR;
-              const w1X = cx + Math.cos(diagAng - bracketWingHalfAngle) * bracketOuterR;
-              const w1Y = cy + Math.sin(diagAng - bracketWingHalfAngle) * bracketOuterR;
-              const w2X = cx + Math.cos(diagAng + bracketWingHalfAngle) * bracketOuterR;
-              const w2Y = cy + Math.sin(diagAng + bracketWingHalfAngle) * bracketOuterR;
-              fillThickLineFast(g, w1X, w1Y, tipX, tipY, 2.2, coreBracketColor, coreAlpha, bossHudClip);
-              fillThickLineFast(g, w2X, w2Y, tipX, tipY, 2.2, coreBracketColor, coreAlpha, bossHudClip);
-            }
+            drawDeferredBarrageCoreExposed = true;
           }
         }
 
@@ -31136,6 +31218,18 @@ export class AshtideScene extends Phaser.Scene {
             !flashVisible ? 0.22 : 0.3,
             shieldClip,
           );
+          // [Commit #80A / R39-F3 #2] 0x0d1015@0.92 dark backing between soft outer blue mist and crisp rim for WCAG >= 3.0:1 over #bc8025/#FFFDF7
+          drawPrecomputedArcFast(
+            g,
+            cx,
+            shieldCy,
+            shieldRadius,
+            arcTable,
+            4.6,
+            BOSS_RING_BACKING_COLOR,
+            BOSS_HIGH_CONTRAST_BACKING_ALPHA,
+            shieldClip,
+          );
         } else {
           drawPrecomputedArcFast(
             g,
@@ -31550,6 +31644,86 @@ export class AshtideScene extends Phaser.Scene {
             drawPrecomputedRingFast(g, cx, cy, shrinkRadius, 12, 1.6, cueColor, cueAlpha, cueClipBounds);
           }
         }
+      }
+    }
+
+    // [Commit #73 + Commit #80A / R39-F3 #1] T20 Ashencrown P2 Barrage Core-Exposed Aperture Ring + 4 diagonal inward Weakpoint V-Brackets
+    // Drawn strictly AFTER Boss 0xfffdf7 hit-flash overlay so focus fire never washes out weakpoint contrast;
+    // strictly clipped inside bossHudClip, dark-backed 0x0d1015@0.85, WCAG >= 3.97:1 even over #FFFDF7, 8-tier Flash strictly monotonic, zero strokePath/alloc.
+    if (drawDeferredBarrageCoreExposed) {
+      const coreClip = this.getBossHudClipBounds();
+      coreClip.minX = ROAD_LEFT;
+      coreClip.maxX = ROAD_RIGHT;
+      coreClip.minY = this.bossLawBadgeVisible
+        ? 131
+        : this.bossBarBoundsApplied
+          ? 110
+          : TOP_ENGAGE_Y;
+      coreClip.maxY = DEFENSE_LINE_Y;
+      const coreApertureR = r * 0.56;
+      const bracketOuterR = r * 0.82;
+      const bracketInnerR = r * 0.62;
+      const bracketWingHalfAngle = 0.18;
+      const coreAlpha = flashVisible
+        ? clamp(0.86 + 0.12 * asherFlashIntensity, 0.86, 0.98)
+        : 0.86;
+      const coreRingColor = flashVisible
+        ? lerpColor(0x5cc2e2, 0xbae6fd, asherFlashIntensity)
+        : 0x5cc2e2;
+      const coreBracketColor = flashVisible
+        ? lerpColor(0xfbbf24, 0xfef08a, asherFlashIntensity)
+        : 0xd99226;
+
+      // Dark backing pass: aperture ring + 4 diagonal V-brackets
+      drawPolyArcFast(
+        g,
+        cx,
+        cy,
+        coreApertureR,
+        0,
+        Math.PI * 2,
+        16,
+        5.4,
+        BOSS_RING_BACKING_COLOR,
+        BOSS_RING_BACKING_ALPHA,
+        coreClip,
+      );
+      for (let k = 0; k < 4; k += 1) {
+        const diagAng = Math.PI * 0.25 + k * (Math.PI * 0.5);
+        const tipX = cx + Math.cos(diagAng) * bracketInnerR;
+        const tipY = cy + Math.sin(diagAng) * bracketInnerR;
+        const w1X = cx + Math.cos(diagAng - bracketWingHalfAngle) * bracketOuterR;
+        const w1Y = cy + Math.sin(diagAng - bracketWingHalfAngle) * bracketOuterR;
+        const w2X = cx + Math.cos(diagAng + bracketWingHalfAngle) * bracketOuterR;
+        const w2Y = cy + Math.sin(diagAng + bracketWingHalfAngle) * bracketOuterR;
+        fillThickLineFast(g, w1X, w1Y, tipX, tipY, 4.2, BOSS_RING_BACKING_COLOR, BOSS_RING_BACKING_ALPHA, coreClip);
+        fillThickLineFast(g, w2X, w2Y, tipX, tipY, 4.2, BOSS_RING_BACKING_COLOR, BOSS_RING_BACKING_ALPHA, coreClip);
+      }
+
+      // Luminous foreground pass: exposed core aperture ring + 4 inward V-brackets
+      drawPolyArcFast(
+        g,
+        cx,
+        cy,
+        coreApertureR,
+        0,
+        Math.PI * 2,
+        16,
+        2.6,
+        coreRingColor,
+        coreAlpha,
+        coreClip,
+      );
+      for (let k = 0; k < 4; k += 1) {
+        const diagAng = Math.PI * 0.25 + k * (Math.PI * 0.5);
+        const tipX = cx + Math.cos(diagAng) * bracketInnerR;
+        const tipY = cy + Math.sin(diagAng) * bracketInnerR;
+        const w1X = cx + Math.cos(diagAng - bracketWingHalfAngle) * bracketOuterR;
+        const w1Y = cy + Math.sin(diagAng - bracketWingHalfAngle) * bracketOuterR;
+        const w2X = cx + Math.cos(diagAng + bracketWingHalfAngle) * bracketOuterR;
+        const w2Y = cy + Math.sin(diagAng + bracketWingHalfAngle) * bracketOuterR;
+        fillThickLineFast(g, w1X, w1Y, tipX, tipY, 2.2, coreBracketColor, coreAlpha, coreClip);
+        fillThickLineFast(g, w2X, w2Y, tipX, tipY, 2.2, coreBracketColor, coreAlpha, coreClip);
       }
     }
 
@@ -31972,41 +32146,83 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // Boss heat_flare projected heat surge preview on turret arc ([R11-6], WCAG monotonic, 0 strokePath on WebGL)
+    // Boss heat_flare projected heat surge / cease-fire vent-deflect preview on turret arc ([R11-6], [Commit #80A / R39-F2], WCAG monotonic, 0 strokePath on WebGL)
     if (!turret.overheated && this.sim.phase === 'combat') {
       const flareHeatAdd = this.getActiveBossHeatFlareAdd();
       const maxHeat = Math.max(1, turret.spec.maxHeat);
-      if (flareHeatAdd > 0 && heatRatio < 0.999) {
-        const projRatio = clamp((turret.heat + flareHeatAdd) / maxHeat, heatRatio, 1);
-        if (projRatio > heatRatio + 0.005) {
-          const surgePulse = flashVisible
-            ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
-            : 0;
-          const surgeColor = flashVisible
-            ? lerpColor(0xf59e0b, 0xfbbf24, turretFlashScale)
-            : 0xf59e0b;
-          const surgeAlpha = 0.86 + 0.12 * turretFlashScale * (0.4 + 0.6 * surgePulse);
-          const surgeA0 = arcStart + arcSpan * heatRatio;
-          const surgeA1 = arcStart + arcSpan * projRatio;
-          if (turretFastPath) {
-            drawPolyArcFast(g, turret.x, turret.y, arcRadius, surgeA0, surgeA1, 8, 5.0, surgeColor, surgeAlpha);
-          } else {
-            g.lineStyle(5.0, surgeColor, surgeAlpha);
-            strokePolyArc(g, turret.x, turret.y, arcRadius, surgeA0, surgeA1, 8);
-          }
-          if (projRatio >= govLockRatio - 1e-4) {
-            const capColor = flashVisible
-              ? lerpColor(0xf4685e, 0xfda4af, turretFlashScale)
-              : 0xf4685e;
+      if (flareHeatAdd > 0) {
+        const ventCool = computeHeatFlareVentCoolAmount(flareHeatAdd);
+        if (ventCool > 0 && isTurretHeatFlareVentReady(turret)) {
+          const cooledRatio = clamp((turret.heat - ventCool) / maxHeat, 0, heatRatio);
+          if (heatRatio > cooledRatio + 0.001) {
+            const surgePulse = flashVisible
+              ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
+              : 0;
+            const ventColor = flashVisible
+              ? lerpColor(0x5ea3cc, 0x7dd3fc, turretFlashScale)
+              : 0x5ea3cc;
+            const ventAlpha = 0.86 + 0.12 * turretFlashScale * (0.4 + 0.6 * surgePulse);
+            const ventA0 = arcStart + arcSpan * cooledRatio;
+            const ventA1 = arcStart + arcSpan * heatRatio;
+            drawBackedBossArcFast(
+              g,
+              turret.x,
+              turret.y,
+              arcRadius,
+              ventA0,
+              ventA1,
+              8,
+              4.4,
+              ventColor,
+              ventAlpha,
+              undefined,
+              BOSS_HIGH_CONTRAST_BACKING_ALPHA,
+            );
+            const ventTickColor = flashVisible
+              ? lerpColor(0x7dd3fc, 0xbae6fd, turretFlashScale)
+              : 0x7dd3fc;
             this.drawTurretArcTick(
               g,
               turret.x,
               turret.y,
               arcRadius,
-              arcStart + arcSpan * Math.min(projRatio, govLockRatio),
-              capColor,
+              ventA0,
+              ventTickColor,
               0.9 + 0.1 * turretFlashScale,
             );
+          }
+        } else if (heatRatio < 0.999) {
+          const projRatio = clamp((turret.heat + flareHeatAdd) / maxHeat, heatRatio, 1);
+          if (projRatio > heatRatio + 0.005) {
+            const surgePulse = flashVisible
+              ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
+              : 0;
+            const surgeColor = flashVisible
+              ? lerpColor(0xf59e0b, 0xfbbf24, turretFlashScale)
+              : 0xf59e0b;
+            const surgeAlpha = 0.86 + 0.12 * turretFlashScale * (0.4 + 0.6 * surgePulse);
+            const surgeA0 = arcStart + arcSpan * heatRatio;
+            const surgeA1 = arcStart + arcSpan * projRatio;
+            if (turretFastPath) {
+              drawPolyArcFast(g, turret.x, turret.y, arcRadius, surgeA0, surgeA1, 8, 5.0, surgeColor, surgeAlpha);
+            } else {
+              g.lineStyle(5.0, surgeColor, surgeAlpha);
+              strokePolyArc(g, turret.x, turret.y, arcRadius, surgeA0, surgeA1, 8);
+            }
+            if (projRatio >= govLockRatio - 1e-4) {
+              const capColor = flashVisible
+                ? lerpColor(0xf4685e, 0xfda4af, turretFlashScale)
+                : 0xf4685e;
+              this.drawTurretArcTick(
+                g,
+                turret.x,
+                turret.y,
+                arcRadius,
+                arcStart + arcSpan * Math.min(projRatio, govLockRatio),
+                capColor,
+                0.9 + 0.1 * turretFlashScale,
+              );
+            }
           }
         }
       }
@@ -33166,35 +33382,65 @@ export class AshtideScene extends Phaser.Scene {
       g.fillRect(heatBarX, heatBarY, Math.max(5, heatBarW * heatRatio), heatBarH);
     }
 
-    // Boss heat_flare projected surge preview on bottom heat bar ([R11-6], WCAG >= 3.9:1, 6-level monotonic)
+    // Boss heat_flare projected surge / cease-fire vent-deflect preview on bottom heat bar ([R11-6], [Commit #80A / R39-F2], WCAG >= 3.9:1, 8-tier monotonic)
     if (!this.sim.turret.overheated && this.sim.phase === 'combat') {
       const flareHeatAdd = this.getActiveBossHeatFlareAdd();
       const maxHeat = Math.max(1, this.sim.turret.spec.maxHeat);
-      if (flareHeatAdd > 0 && heatRatio < 0.999) {
-        const projRatio = clamp((this.sim.turret.heat + flareHeatAdd) / maxHeat, heatRatio, 1);
-        if (projRatio > heatRatio + 0.005) {
-          const hudFlashVis =
-            this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-          const hudFi = hudFlashVis ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
-          const surgePulse = hudFlashVis
-            ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
-            : 0;
-          const surgeColor = hudFlashVis ? lerpColor(0xf59e0b, 0xfbbf24, hudFi) : 0xf59e0b;
-          const surgeAlpha = 0.86 + 0.12 * hudFi * (0.4 + 0.6 * surgePulse);
-          const surgeX = heatBarX + heatBarW * heatRatio;
-          const surgeW = Math.max(2, heatBarW * (projRatio - heatRatio));
-          g.fillStyle(surgeColor, surgeAlpha);
-          g.fillRect(surgeX, heatBarY, surgeW, heatBarH);
-          const emGov = this.sim.expansionMods;
-          const hudOverheatCap =
-            emGov?.hasRedlineGovernor === true && Number.isFinite(emGov.redlineGovForcedOverheatRatio)
-              ? clamp(emGov.redlineGovForcedOverheatRatio, 0.1, 1)
-              : 1;
-          if (projRatio >= hudOverheatCap - 1e-4) {
-            const capX = heatBarX + heatBarW * Math.min(projRatio, hudOverheatCap);
-            const capColor = hudFlashVis ? lerpColor(0xf4685e, 0xfda4af, hudFi) : 0xf4685e;
-            g.fillStyle(capColor, 0.9 + 0.1 * hudFi);
-            g.fillRect(capX - 1.2, heatBarY - 2.5, 2.4, heatBarH + 5);
+      if (flareHeatAdd > 0) {
+        const ventCool = computeHeatFlareVentCoolAmount(flareHeatAdd);
+        if (ventCool > 0 && isTurretHeatFlareVentReady(this.sim.turret)) {
+          const cooledRatio = clamp((this.sim.turret.heat - ventCool) / maxHeat, 0, heatRatio);
+          if (heatRatio > cooledRatio + 0.001) {
+            const hudFlashVis =
+              this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
+            const hudFi = hudFlashVis ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+            const surgePulse = hudFlashVis
+              ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
+              : 0;
+            const ventColor = hudFlashVis ? lerpColor(0x5ea3cc, 0x7dd3fc, hudFi) : 0x5ea3cc;
+            const ventAlpha = 0.86 + 0.12 * hudFi * (0.4 + 0.6 * surgePulse);
+            const ventEndX = heatBarX + heatBarW * heatRatio;
+            const ventW = Math.min(
+              Math.max(2, ventEndX - heatBarX),
+              Math.max(3, heatBarW * (heatRatio - cooledRatio)),
+            );
+            const ventX = Math.max(heatBarX, ventEndX - ventW);
+            g.fillStyle(BOSS_RING_BACKING_COLOR, BOSS_HIGH_CONTRAST_BACKING_ALPHA);
+            g.fillRect(ventX - 1, heatBarY - 1, ventW + 2, heatBarH + 2);
+            g.fillStyle(ventColor, ventAlpha);
+            g.fillRect(ventX, heatBarY, ventW, heatBarH);
+            const ventTickColor = hudFlashVis ? lerpColor(0x7dd3fc, 0xbae6fd, hudFi) : 0x7dd3fc;
+            g.fillStyle(BOSS_RING_BACKING_COLOR, BOSS_HIGH_CONTRAST_BACKING_ALPHA);
+            g.fillRect(ventX - 2, heatBarY - 3, 4, heatBarH + 6);
+            g.fillStyle(ventTickColor, 0.9 + 0.1 * hudFi);
+            g.fillRect(ventX - 1, heatBarY - 2.5, 2, heatBarH + 5);
+          }
+        } else if (heatRatio < 0.999) {
+          const projRatio = clamp((this.sim.turret.heat + flareHeatAdd) / maxHeat, heatRatio, 1);
+          if (projRatio > heatRatio + 0.005) {
+            const hudFlashVis =
+              this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
+            const hudFi = hudFlashVis ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+            const surgePulse = hudFlashVis
+              ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
+              : 0;
+            const surgeColor = hudFlashVis ? lerpColor(0xf59e0b, 0xfbbf24, hudFi) : 0xf59e0b;
+            const surgeAlpha = 0.86 + 0.12 * hudFi * (0.4 + 0.6 * surgePulse);
+            const surgeX = heatBarX + heatBarW * heatRatio;
+            const surgeW = Math.max(2, heatBarW * (projRatio - heatRatio));
+            g.fillStyle(surgeColor, surgeAlpha);
+            g.fillRect(surgeX, heatBarY, surgeW, heatBarH);
+            const emGov = this.sim.expansionMods;
+            const hudOverheatCap =
+              emGov?.hasRedlineGovernor === true && Number.isFinite(emGov.redlineGovForcedOverheatRatio)
+                ? clamp(emGov.redlineGovForcedOverheatRatio, 0.1, 1)
+                : 1;
+            if (projRatio >= hudOverheatCap - 1e-4) {
+              const capX = heatBarX + heatBarW * Math.min(projRatio, hudOverheatCap);
+              const capColor = hudFlashVis ? lerpColor(0xf4685e, 0xfda4af, hudFi) : 0xf4685e;
+              g.fillStyle(capColor, 0.9 + 0.1 * hudFi);
+              g.fillRect(capX - 1.2, heatBarY - 2.5, 2.4, heatBarH + 5);
+            }
           }
         }
       }
@@ -37186,6 +37432,8 @@ export class AshtideScene extends Phaser.Scene {
         hpCeil !== this.lastBossBarHpCeil || shieldCeil !== this.lastBossBarShieldCeil;
       const semanticChanged =
         availWChanged ||
+        bar.formIndex !== this.lastBossBarFormIndex ||
+        bar.justShiftedPhase ||
         maxHpCeil !== this.lastBossBarMaxHpCeil ||
         tetherCount !== this.lastBossBarTetherCount ||
         interruptStaggered !== this.lastBossBarInterruptStagger ||
@@ -37201,6 +37449,7 @@ export class AshtideScene extends Phaser.Scene {
         this.lastBossBarHpCeil = hpCeil;
         this.lastBossBarMaxHpCeil = maxHpCeil;
         this.lastBossBarShieldCeil = shieldCeil;
+        this.lastBossBarFormIndex = bar.formIndex;
         this.lastBossBarTetherCount = tetherCount;
         this.lastBossBarInterruptStagger = interruptStaggered;
         this.lastBossBarTelegraphTagCode = telegraphTagCode;
