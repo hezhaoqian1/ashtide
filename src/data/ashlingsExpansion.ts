@@ -1117,6 +1117,15 @@ const CINDER_DART_SCORCH_WAKE_VARIANT: AshlingEliteVariantDef = {
   cue: '提速12%疾冲·高位抢杀止热（过线杀+8/触线+12热）',
 };
 
+const EMBER_SPITTER_FISSION_VARIANT: AshlingEliteVariantDef = {
+  id: 'ember-spitter-fission',
+  baseAshlingId: 'ember-spitter',
+  affixId: 'fission',
+  name: '裂核·烬喉远吐',
+  debutTide: 11,
+  cue: '生命+25%远吐·击杀侧裂1只掠灰疾足，留弹补清',
+};
+
 /**
  * Registered T10+ Ashling elite variants (incrementally populated 1 species per commit, E1..E12).
  * - Commit E1: #11 cinder-brood (`cinder-brood-fission`, fission T12+)
@@ -1128,6 +1137,7 @@ const CINDER_DART_SCORCH_WAKE_VARIANT: AshlingEliteVariantDef = {
  * - Commit E7: #6 fissure-husk (`fissure-husk-surge`, surge T11+)
  * - Commit E8: #3 slag-carapace (`slag-carapace-surge`, surge T12+)
  * - Commit E9: #5 cinder-dart (`cinder-dart-scorch-wake`, scorch-wake T11+)
+ * - Commit E10: #4 ember-spitter (`ember-spitter-fission`, fission T11+)
  */
 export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [
   CINDER_BROOD_FISSION_VARIANT,
@@ -1139,6 +1149,7 @@ export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [
   FISSURE_HUSK_SURGE_VARIANT,
   SLAG_CARAPACE_SURGE_VARIANT,
   CINDER_DART_SCORCH_WAKE_VARIANT,
+  EMBER_SPITTER_FISSION_VARIANT,
 ];
 
 export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
@@ -1153,6 +1164,7 @@ export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
   [FISSURE_HUSK_SURGE_VARIANT.id]: FISSURE_HUSK_SURGE_VARIANT,
   [SLAG_CARAPACE_SURGE_VARIANT.id]: SLAG_CARAPACE_SURGE_VARIANT,
   [CINDER_DART_SCORCH_WAKE_VARIANT.id]: CINDER_DART_SCORCH_WAKE_VARIANT,
+  [EMBER_SPITTER_FISSION_VARIANT.id]: EMBER_SPITTER_FISSION_VARIANT,
 };
 
 /**
@@ -1183,6 +1195,7 @@ export function resolveExpansionEliteVariant(
  * - Commit E7: #6 fissure-husk (`surge`) on T11/T13/T17/T18
  * - Commit E8: #3 slag-carapace (`surge`) on T12/T14/T16/T19
  * - Commit E9: #5 cinder-dart (`scorch-wake`) on T11/T12/T14/T17 (complementary to E5 on T13/T16/T18/T19)
+ * - Commit E10: #4 ember-spitter (`fission`) on T11/T13/T17/T18 (complementary to E1 on T12/T14/T16/T19)
  */
 export const EXPANSION_ELITE_SCHEDULE: Readonly<
   Record<number, readonly AshlingEliteTideSchedule[]>
@@ -1218,6 +1231,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       count: 1,
       startDelaySec: 1.82,
       intervalSec: 0.42,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'ember-spitter',
+      affixId: 'fission',
+      count: 1,
+      startDelaySec: 4.6,
+      intervalSec: 0.6,
       replaceBaseCount: 1,
     },
   ],
@@ -1294,6 +1315,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       count: 1,
       startDelaySec: 2.0,
       intervalSec: 1.0,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'ember-spitter',
+      affixId: 'fission',
+      count: 1,
+      startDelaySec: 2.42,
+      intervalSec: 1.2,
       replaceBaseCount: 1,
     },
   ],
@@ -1414,6 +1443,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       intervalSec: 1.0,
       replaceBaseCount: 2,
     },
+    {
+      ashlingId: 'ember-spitter',
+      affixId: 'fission',
+      count: 1,
+      startDelaySec: 6.25,
+      intervalSec: 0.75,
+      replaceBaseCount: 1,
+    },
   ],
   18: [
     {
@@ -1447,6 +1484,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       startDelaySec: 1.88,
       intervalSec: 0.88,
       replaceBaseCount: 2,
+    },
+    {
+      ashlingId: 'ember-spitter',
+      affixId: 'fission',
+      count: 1,
+      startDelaySec: 5.5,
+      intervalSec: 0.75,
+      replaceBaseCount: 1,
     },
   ],
   19: [

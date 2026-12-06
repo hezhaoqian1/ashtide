@@ -848,11 +848,83 @@ export function resolveExpansionEliteSpawnGroups(
     return baseGroups;
   }
 
+  // Phase A (cross-group): claim globally closest exact/near-colliding (< 0.35s) base slots across
+  // all same-species eligible groups before falling back to Phase-B fair-share tail deduction.
+  // Deterministic tie-break: lowest groupIdx, then lowest slotIdx, then lowest target index.
+  const preRemovedByGroup: Array<Uint8Array | undefined> = new Array<Uint8Array | undefined>(
+    baseGroups.length,
+  );
+  const preRemovedCountByGroup = new Int32Array(baseGroups.length);
+  for (const id of Object.keys(targetSlotsById)) {
+    const targetSlots = targetSlotsById[id]!;
+    while ((remainingReduce[id] ?? 0) > 0) {
+      let bestDist = EXACT_SLOT_MATCH_TICKS;
+      let bestGIdx = -1;
+      let bestSIdx = -1;
+      let bestTIdx = -1;
+      for (let gIdx = 0; gIdx < baseGroups.length; gIdx += 1) {
+        const grp = baseGroups[gIdx]!;
+        if (grp.spec.isBoss || grp.spec.eliteAffix !== undefined || grp.spec.id !== id) {
+          continue;
+        }
+        const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+        if (safeCount <= 0 || preRemovedCountByGroup[gIdx]! >= safeCount) {
+          continue;
+        }
+        const grpStart = Math.max(
+          0,
+          Math.trunc(sanitizeFinite(grp.startDelayTicks ?? 0, 0, 0, 1_000_000)),
+        );
+        const grpInterval = Math.max(
+          1,
+          Math.trunc(sanitizeFinite(grp.spawnIntervalTicks, 1, 1, 1_000_000)),
+        );
+        const existingRemoved = preRemovedByGroup[gIdx];
+        for (let sIdx = 0; sIdx < safeCount; sIdx += 1) {
+          if (existingRemoved !== undefined && existingRemoved[sIdx] !== 0) {
+            continue;
+          }
+          const slotTick = grpStart + sIdx * grpInterval;
+          for (let ti = 0; ti < targetSlots.length; ti += 1) {
+            const targetTick = targetSlots[ti]!;
+            if (targetTick < 0) {
+              continue;
+            }
+            const dist = Math.abs(slotTick - targetTick);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestGIdx = gIdx;
+              bestSIdx = sIdx;
+              bestTIdx = ti;
+            }
+          }
+        }
+      }
+      if (bestGIdx < 0) {
+        break;
+      }
+      let removed = preRemovedByGroup[bestGIdx];
+      if (removed === undefined) {
+        const bestCount = Math.max(
+          0,
+          Math.trunc(sanitizeFinite(baseGroups[bestGIdx]!.count, 0, 0, 10_000)),
+        );
+        removed = new Uint8Array(bestCount);
+        preRemovedByGroup[bestGIdx] = removed;
+      }
+      removed[bestSIdx] = 1;
+      preRemovedCountByGroup[bestGIdx] = preRemovedCountByGroup[bestGIdx]! + 1;
+      targetSlots[bestTIdx] = -1;
+      remainingReduce[id] = (remainingReduce[id] ?? 0) - 1;
+    }
+  }
+
   for (let i = 0; i < baseGroups.length; i += 1) {
     const grp = baseGroups[i]!;
     const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+    const availCount = safeCount - preRemovedCountByGroup[i]!;
     if (
-      safeCount > 0 &&
+      availCount > 0 &&
       !grp.spec.isBoss &&
       grp.spec.eliteAffix === undefined &&
       matchingGroupCounts[grp.spec.id] !== undefined
@@ -865,23 +937,29 @@ export function resolveExpansionEliteSpawnGroups(
   for (let i = 0; i < baseGroups.length; i += 1) {
     const grp = baseGroups[i]!;
     const id = grp.spec.id;
-    const toReduce =
-      !grp.spec.isBoss && grp.spec.eliteAffix === undefined ? (remainingReduce[id] ?? 0) : 0;
-    if (toReduce > 0) {
+    const isEligible = !grp.spec.isBoss && grp.spec.eliteAffix === undefined;
+    const toReduce = isEligible ? (remainingReduce[id] ?? 0) : 0;
+    const preRemoved = preRemovedByGroup[i];
+    const preCount = preRemovedCountByGroup[i]!;
+    if (toReduce > 0 || preCount > 0) {
       const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
       if (safeCount <= 0) {
         continue;
       }
-      const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
-      // Distribute deductions evenly across twin symmetric spawn groups (matching resolveExpansionTideSpawnGroups)
-      const fairShare = Math.ceil(toReduce / remainingMatches);
-      const deducted = Math.min(safeCount, fairShare);
-      remainingReduce[id] = toReduce - deducted;
-      matchingGroupCounts[id] = remainingMatches - 1;
+      const availCount = safeCount - preCount;
+      let phaseBDeducted = 0;
+      if (toReduce > 0 && availCount > 0) {
+        const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
+        // Phase B: distribute remaining unmatched deductions evenly across twin symmetric spawn groups
+        const fairShare = Math.ceil(toReduce / remainingMatches);
+        phaseBDeducted = Math.min(availCount, fairShare);
+        remainingReduce[id] = toReduce - phaseBDeducted;
+        matchingGroupCounts[id] = remainingMatches - 1;
+      }
+      const deducted = preCount + phaseBDeducted;
       const nextCount = safeCount - deducted;
       if (nextCount > 0) {
-        const targetSlots = targetSlotsById[id];
-        if (targetSlots !== undefined && targetSlots.length > 0) {
+        if (preRemoved !== undefined) {
           const grpStart = Math.max(
             0,
             Math.trunc(sanitizeFinite(grp.startDelayTicks ?? 0, 0, 0, 1_000_000)),
@@ -890,33 +968,9 @@ export function resolveExpansionEliteSpawnGroups(
             1,
             Math.trunc(sanitizeFinite(grp.spawnIntervalTicks, 1, 1, 1_000_000)),
           );
-          const removed = new Uint8Array(safeCount);
-          let removedCount = 0;
-          // Phase A: Replace exact/near-colliding (< 0.35s) base slot(s) matched to elite spawn timestamps
-          for (let ti = 0; ti < targetSlots.length && removedCount < deducted; ti += 1) {
-            const targetTick = targetSlots[ti]!;
-            if (targetTick < 0) {
-              continue;
-            }
-            let bestSIdx = -1;
-            let bestDist = EXACT_SLOT_MATCH_TICKS;
-            for (let sIdx = 0; sIdx < safeCount; sIdx += 1) {
-              if (removed[sIdx] !== 0) {
-                continue;
-              }
-              const dist = Math.abs(grpStart + sIdx * grpInterval - targetTick);
-              if (dist < bestDist) {
-                bestDist = dist;
-                bestSIdx = sIdx;
-              }
-            }
-            if (bestSIdx >= 0) {
-              removed[bestSIdx] = 1;
-              removedCount += 1;
-              targetSlots[ti] = -1;
-            }
-          }
-          // Phase B: Deduct any remaining replacement quota from tail slots
+          const removed = preRemoved;
+          let removedCount = preCount;
+          // Phase B: deduct any remaining replacement quota from tail slots
           for (let sIdx = safeCount - 1; sIdx >= 0 && removedCount < deducted; sIdx -= 1) {
             if (removed[sIdx] === 0) {
               removed[sIdx] = 1;

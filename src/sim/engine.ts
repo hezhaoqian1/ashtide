@@ -2846,6 +2846,33 @@ function spawnFissionAffixOffspring(
   if (count <= 0) {
     return 0;
   }
+  if (
+    count === 1 &&
+    alreadySplitCount <= 0 &&
+    (parent.splitCount ?? 0) <= 0 &&
+    Number.isFinite(parent.x)
+  ) {
+    // Eject lone non-native fission offspring laterally toward the wider side of the highway
+    // so piercing shots cannot free-kill it on the very next tick behind the dead parent.
+    const lateralOffset = sanitizeFinite(parent.radius, 12, 4, 64) + 6;
+    const roadMidX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+    const deltaFromMid = parent.x - roadMidX;
+    const dir =
+      Math.abs(deltaFromMid) < 1e-6
+        ? (parent.id & 1) === 0
+          ? 1
+          : -1
+        : deltaFromMid < 0
+          ? 1
+          : -1;
+    const origX = parent.x;
+    parent.x = origX + dir * lateralOffset;
+    try {
+      return spawnOffspringUnits(state, parent, childId, count, events);
+    } finally {
+      parent.x = origX;
+    }
+  }
   return spawnOffspringUnits(state, parent, childId, count, events);
 }
 
@@ -15723,20 +15750,23 @@ function runSepPassMovingPairs(
   const reverseSweep = (stationaryLen > 0 || enableOffscreenBrake) && (sepPass & 1) === 1;
   // On late corrective passes (sepPass >= 3) near stationary obstacles,
   // restrict separation to compressed pairs (< 0.78 on pass 3, < 0.70 on passes 4-5,
-  // < 0.72 on chain-propagation polish passes 6-9, and < 0.61 on final crush-isolation
-  // polish passes 10-15) so shallow flanking neighbors (0.62..0.70) can never re-crush
-  // a severely compressed pair (< 0.55) while sandwiched chains converge smoothly.
+  // < 0.72 on chain-propagation polish passes 6-9, < 0.61 on crush-isolation polish passes 10-12,
+  // and < 0.575 on final severe-crush equalization passes 13-15) so shallow flanking neighbors
+  // (0.62..0.70) or pinned larger outer pairs (0.578..0.598) cannot starve a squeezed smaller inner
+  // pair below 0.55 sumR while sandwiched chains converge smoothly.
   const isDampedCrushPolish = sepPass >= 6;
   const lateActiveRatio =
-    sepPass >= 10
-      ? 0.61
-      : isDampedCrushPolish
-        ? 0.72
-        : sepPass >= 4
-          ? 0.70
-          : sepPass === 3
-            ? 0.78
-            : 1.0;
+    sepPass >= 13
+      ? 0.575
+      : sepPass >= 10
+        ? 0.61
+        : isDampedCrushPolish
+          ? 0.72
+          : sepPass >= 4
+            ? 0.70
+            : sepPass === 3
+              ? 0.78
+              : 1.0;
   const hasStat = stationaryLen > 0;
   const statYLow = statIndexMinY;
   const statYHigh = statIndexMaxY;
@@ -18237,12 +18267,66 @@ function resolveEnemyAttackOnTurret(
   return out;
 }
 
+// Zero-GC Y-band spatial bucket scratch buffers for dampClosingVacuumPullOverlap (AUD3-C3-01)
+const VAC_YBAND_SIZE = 32;
+const VAC_YBAND_INV_SIZE = 1 / VAC_YBAND_SIZE;
+const VAC_YBAND_ORIGIN_Y = -128;
+const VAC_YBAND_COUNT = 40;
+const vacYBandHead = new Int32Array(VAC_YBAND_COUNT);
+let vacYBandNext = new Int32Array(512);
+let vacNonBossIdxScratch = new Int32Array(512);
+let vacPulledIdxScratch = new Int32Array(512);
+let vacBossIdxScratch = new Int32Array(32);
+let vacRawXScratch = new Float64Array(512);
+let vacYScratch = new Float64Array(512);
+let vacRScratch = new Float64Array(512);
+
+function ensureVacScratchCapacity(size: number): void {
+  if (size <= vacYBandNext.length) {
+    return;
+  }
+  let cap = vacYBandNext.length;
+  while (cap < size) {
+    cap *= 2;
+  }
+  vacYBandNext = new Int32Array(cap);
+  vacNonBossIdxScratch = new Int32Array(cap);
+  vacPulledIdxScratch = new Int32Array(cap);
+  vacRawXScratch = new Float64Array(cap);
+  vacYScratch = new Float64Array(cap);
+  vacRScratch = new Float64Array(cap);
+}
+
+function ensureVacBossCapacity(count: number): void {
+  if (count <= vacBossIdxScratch.length) {
+    return;
+  }
+  let cap = vacBossIdxScratch.length;
+  while (cap < count) {
+    cap *= 2;
+  }
+  const next = new Int32Array(cap);
+  next.set(vacBossIdxScratch);
+  vacBossIdxScratch = next;
+}
+
+function vacYBandIdx(y: number): number {
+  const b = Math.floor((y - VAC_YBAND_ORIGIN_Y) * VAC_YBAND_INV_SIZE);
+  if (!(b > 0)) {
+    return 0;
+  }
+  return b >= VAC_YBAND_COUNT ? VAC_YBAND_COUNT - 1 : b;
+}
+
 /**
  * Guard against #30 Vacuum Slipstream lanes compressing already-packed units deeper into
- * horizontal overlap (< 0.90 sumR) on consecutive ticks, which otherwise traps dense columns
- * in a perpetual horizontal pinch deadlock (pull in -> separate out -> brake to dy=0).
- * Only damps closing lateral pull toward a neighbor already within 0.90 sumR; pull in open space
- * or pull away from crowded neighbors stays 100% full strength. Zero work when no vacuum lanes exist.
+ * horizontal overlap (< ASHER_SEPARATION_RATIO * sumR = 0.98 * sumR) on consecutive ticks,
+ * which otherwise traps dense columns or Boss flanks in a horizontal pinch deadlock
+ * (pull in -> separate out -> brake to dy=0).
+ * Uses a zero-GC Y-band spatial bucket index for alive non-boss units and a compact list for
+ * live Bosses (treated as immovable obstacles with bClosing=false; Boss movement itself is
+ * never damped). Pull in open space, pull away from crowded neighbors, and opposite-direction
+ * separation from identical X (|signedPreDx| <= 1e-6) stay 100% full strength.
  */
 function dampClosingVacuumPullOverlap(
   state: SimState,
@@ -18257,79 +18341,147 @@ function dampClosingVacuumPullOverlap(
   if (n < 2) {
     return;
   }
-  ensureGridCapacity(n);
-  let anyPulled = false;
+  ensureVacScratchCapacity(n);
+
+  let nonBossCount = 0;
+  let pulledCount = 0;
+  let bossCount = 0;
+  let maxNonBossR = 0;
   for (let i = 0; i < n; i += 1) {
     const a = ashers[i]!;
+    if (a.hp <= 0) {
+      continue;
+    }
     const rawX = a.x;
-    kbRowXScratch[i] = rawX;
-    if (!a.isBoss && a.hp > 0 && Math.abs(rawX - preMoveX[i]!) > 1e-6) {
-      anyPulled = true;
+    const ar = a.radius;
+    vacRawXScratch[i] = rawX;
+    vacYScratch[i] = a.y;
+    vacRScratch[i] = ar;
+    if (a.isBoss) {
+      if (bossCount >= vacBossIdxScratch.length) {
+        ensureVacBossCapacity(bossCount + 1);
+      }
+      vacBossIdxScratch[bossCount] = i;
+      bossCount += 1;
+    } else {
+      vacNonBossIdxScratch[nonBossCount] = i;
+      nonBossCount += 1;
+      if (ar > maxNonBossR) {
+        maxNonBossR = ar;
+      }
+      if (Math.abs(rawX - preMoveX[i]!) > 1e-6) {
+        vacPulledIdxScratch[pulledCount] = i;
+        pulledCount += 1;
+      }
     }
   }
-  if (!anyPulled) {
+  if (pulledCount === 0 || (nonBossCount < 2 && bossCount === 0)) {
     return;
   }
+
+  if (nonBossCount > 1) {
+    vacYBandHead.fill(-1);
+    for (let k = nonBossCount - 1; k >= 0; k -= 1) {
+      const idx = vacNonBossIdxScratch[k]!;
+      const band = vacYBandIdx(vacYScratch[idx]!);
+      vacYBandNext[idx] = vacYBandHead[band]!;
+      vacYBandHead[band] = idx;
+    }
+  }
+
   const { roadLeft, roadRight } = state.world;
-  for (let i = 0; i < n; i += 1) {
-    const a = ashers[i]!;
-    if (a.isBoss || a.hp <= 0) {
-      continue;
-    }
+  for (let pi = 0; pi < pulledCount; pi += 1) {
+    const i = vacPulledIdxScratch[pi]!;
     const preAx = preMoveX[i]!;
-    const rawAx = a.x;
-    const vacDx = rawAx - preAx;
+    const vacDx = vacRawXScratch[i]! - preAx;
     const absVac = Math.abs(vacDx);
-    if (absVac <= 1e-6) {
-      continue;
-    }
     const dir = vacDx > 0 ? 1 : -1;
-    const ay = a.y;
-    const ar = a.radius;
+    const ay = vacYScratch[i]!;
+    const ar = vacRScratch[i]!;
     let allowedStep = absVac;
-    for (let j = 0; j < n; j += 1) {
-      if (j === i) {
+
+    // 1. Live Bosses act as immovable obstacles (bClosing = false; never damp Boss itself)
+    for (let bk = 0; bk < bossCount; bk += 1) {
+      const j = vacBossIdxScratch[bk]!;
+      const targetDist = (ar + vacRScratch[j]!) * ASHER_SEPARATION_RATIO;
+      const dy = vacYScratch[j]! - ay;
+      if (!(dy > -targetDist && dy < targetDist)) {
         continue;
       }
-      const b = ashers[j]!;
-      if (b.hp <= 0 || b.isBoss) {
+      const signedPreDx = (vacRawXScratch[j]! - preAx) * dir;
+      if (signedPreDx < -1e-6 || signedPreDx >= targetDist + allowedStep + 1e-9) {
         continue;
       }
-      const sumR = ar + b.radius;
-      const targetDist = sumR * 0.9;
-      const dy = b.y - ay;
-      if (dy >= targetDist || dy <= -targetDist) {
-        continue;
+      const remSq = targetDist * targetDist - dy * dy;
+      if (signedPreDx <= 0 || signedPreDx * signedPreDx <= remSq) {
+        allowedStep = 0;
+        break;
       }
-      const preBx = preMoveX[j]!;
-      const signedPreDx = (preBx - preAx) * dir;
-      if (signedPreDx < -1e-6) {
-        continue;
-      }
-      const reqDx = Math.sqrt(Math.max(0, targetDist * targetDist - dy * dy));
-      const avail = signedPreDx - reqDx;
+      const avail = signedPreDx - Math.sqrt(remSq > 0 ? remSq : 0);
       if (avail <= 0) {
         allowedStep = 0;
         break;
       }
-      const bVacDx = b.x - preBx;
-      const bClosing = bVacDx * dir < -1e-6;
-      const cap = bClosing ? avail * 0.5 : avail;
-      if (cap < allowedStep) {
-        allowedStep = cap;
+      if (avail < allowedStep) {
+        allowedStep = avail;
       }
     }
+
+    // 2. Non-boss neighbors restricted strictly to Y bands overlapping [ay - queryRange, ay + queryRange]
+    if (allowedStep > 0 && nonBossCount > 1) {
+      const queryRange = (ar + maxNonBossR) * ASHER_SEPARATION_RATIO;
+      const bMin = vacYBandIdx(ay - queryRange);
+      const bMax = vacYBandIdx(ay + queryRange);
+      for (let band = bMin; band <= bMax && allowedStep > 0; band += 1) {
+        for (let j = vacYBandHead[band]!; j !== -1; j = vacYBandNext[j]!) {
+          if (j === i) {
+            continue;
+          }
+          const targetDist = (ar + vacRScratch[j]!) * ASHER_SEPARATION_RATIO;
+          const dy = vacYScratch[j]! - ay;
+          if (!(dy > -targetDist && dy < targetDist)) {
+            continue;
+          }
+          const preBx = preMoveX[j]!;
+          const signedPreDx = (preBx - preAx) * dir;
+          if (signedPreDx < -1e-6 || signedPreDx >= targetDist + allowedStep * 2 + 1e-9) {
+            continue;
+          }
+          const bVacDx = vacRawXScratch[j]! - preBx;
+          const bOpposite = bVacDx * dir < -1e-6;
+          // Two non-boss units at the same X pulled in opposite directions separate cleanly instead of pinning
+          if (signedPreDx <= 1e-6 && bOpposite) {
+            continue;
+          }
+          if (!bOpposite && signedPreDx >= targetDist + allowedStep + 1e-9) {
+            continue;
+          }
+          const remSq = targetDist * targetDist - dy * dy;
+          if (signedPreDx <= 0 || signedPreDx * signedPreDx <= remSq) {
+            allowedStep = 0;
+            break;
+          }
+          const avail = signedPreDx - Math.sqrt(remSq > 0 ? remSq : 0);
+          if (avail <= 0) {
+            allowedStep = 0;
+            break;
+          }
+          const cap = bOpposite ? avail * 0.5 : avail;
+          if (cap < allowedStep) {
+            allowedStep = cap;
+          }
+        }
+      }
+    }
+
     if (allowedStep < absVac) {
       const minX = roadLeft + ar;
       const maxX = roadRight - ar;
-      kbRowXScratch[i] =
+      ashers[i]!.x =
         minX > maxX
           ? (roadLeft + roadRight) * 0.5
           : clamp(preAx + dir * allowedStep, minX, maxX);
     }
-  }
-  for (let i = 0; i < n; i += 1) {
-    ashers[i]!.x = kbRowXScratch[i]!;
   }
 }
 
