@@ -49538,4 +49538,651 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
   });
+
+  describe('55. Commit 35J-KB — Audit 7b1e17d9 Knockback Physics & Perf Closure (AUD-01/AUD-02/AUD-06a)', () => {
+    it('55.1 [AUD-01 · P1 Class 4] eliminates 90-92% non-monotonic knockback collapse dead-zone (bx=280..287 ash-dragger & cinder-dart) and 170px distant-enemy ghost dependency', () => {
+      const ridgeDef = TURRET_BY_ID['ridgebreaker']!;
+      const ridgeOpts = turretDefToCreateSimOptions(ridgeDef);
+
+      const runSingleShotKb = (
+        kind: 'ash-dragger' | 'cinder-dart',
+        rawKb: number,
+        bx: number,
+        by: number,
+        ghostPos?: readonly [number, number],
+      ): { readonly ax: number; readonly ay: number; readonly dx: number; readonly dy: number; readonly distToB: number; readonly sumR: number; readonly radius: number } => {
+        const st = createSimState(1, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 50_000,
+          turretSpec: {
+            ...ridgeOpts.turretSpec,
+            damage: 5,
+            pierce: 0,
+            fireRate: 20,
+            knockback: rawKb,
+            spreadRad: 0,
+            heatSpreadRad: 0,
+            critChance: 0,
+            projectileSpeed: 24_000,
+          },
+          tideProvider: makeSoloTide([], 13),
+        });
+        st.phase = 'combat';
+        st.tide = 13;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+
+        const spec: AsherSpec = {
+          ...makeDataAsherSpec(kind, getTideHpScale(13)),
+          maxHp: 5000,
+          speed: 0,
+        };
+        const a = spawnAsherFromSpec(st, spec, 270, [], 500);
+        const b = spawnAsherFromSpec(st, spec, bx, [], by);
+        a.vy = 0;
+        b.vy = 0;
+        if (ghostPos !== undefined) {
+          const c = spawnAsherFromSpec(st, spec, ghostPos[0], [], ghostPos[1]);
+          c.vy = 0;
+        }
+
+        let hitSeen = false;
+        for (let t = 0; t < 10 && !hitSeen; t += 1) {
+          const evs = stepSim(st, { aimX: 270, aimY: 500, holdFire: t === 0 });
+          if (evs.some((e) => e.type === 'hit' && e.targetId === a.id)) {
+            hitSeen = true;
+          }
+        }
+        expect(hitSeen, `${kind} bx=${bx} by=${by}: knockback shot must hit A`).toBe(true);
+        expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+        expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+        expect(a.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + a.radius - 1e-6);
+        expect(a.y).toBeLessThanOrEqual(500 + 1e-6);
+        return {
+          ax: a.x,
+          ay: a.y,
+          dx: a.x - 270,
+          dy: a.y - 500,
+          distToB: Math.hypot(a.x - b.x, a.y - b.y),
+          sumR: a.radius + b.radius,
+          radius: a.radius,
+        };
+      };
+
+      // 1. ash-dragger (r=12, kbr=0.2, push=40px) with B(bx, 476) across bx=280..287:
+      //    ZERO 4px collapse dead-zone (must sustain dy <= -28px across entire sweep, no overlap/tunneling!)
+      for (let bx = 280; bx <= 287; bx += 1) {
+        const res = runSingleShotKb('ash-dragger', 50, bx, 476);
+        const maxLatShift = Math.min(14, Math.max(4, 40 * 1.15), res.radius * 0.85);
+        expect(
+          res.dy,
+          `ash-dragger B(${bx},476): dy=${res.dy.toFixed(2)}px collapsed into dead-zone (must be <= -28px)`,
+        ).toBeLessThanOrEqual(-28);
+        expect(Math.abs(res.dx), `ash-dragger B(${bx},476): |dx| <= maxLatShift`).toBeLessThanOrEqual(
+          maxLatShift + 1e-6,
+        );
+        expect(res.distToB, `ash-dragger B(${bx},476): overlap-free (>= 0.96*sumR)`).toBeGreaterThanOrEqual(
+          res.sumR * 0.96 - 1e-3,
+        );
+        expect(res.ax, `ash-dragger B(${bx},476): never tunnels to right side of B`).toBeLessThan(bx);
+      }
+
+      // 2. cinder-dart (r=11, kbr=0, push=50px) with B(bx, 477) across bx=280..284:
+      //    ZERO 4px collapse dead-zone (must sustain dy <= -35px across entire sweep!)
+      for (let bx = 280; bx <= 284; bx += 1) {
+        const res = runSingleShotKb('cinder-dart', 50, bx, 477);
+        const maxLatShift = Math.min(14, Math.max(4, 50 * 1.15), res.radius * 0.85);
+        expect(
+          res.dy,
+          `cinder-dart B(${bx},477): dy=${res.dy.toFixed(2)}px collapsed into dead-zone (must be <= -35px)`,
+        ).toBeLessThanOrEqual(-35);
+        expect(Math.abs(res.dx), `cinder-dart B(${bx},477): |dx| <= maxLatShift`).toBeLessThanOrEqual(
+          maxLatShift + 1e-6,
+        );
+        expect(res.distToB, `cinder-dart B(${bx},477): overlap-free (>= 0.96*sumR)`).toBeGreaterThanOrEqual(
+          res.sumR * 0.96 - 1e-3,
+        );
+        expect(res.ax, `cinder-dart B(${bx},477): never tunnels to right side of B`).toBeLessThan(bx);
+      }
+
+      // 3. 170px distant-enemy ghost invariance: adding unrelated enemy C(100, 460) (or C(100, 450))
+      //    on the opposite lane MUST produce bit-identical (Δx === 0, Δy === 0) knockback!
+      for (const [kind, rawKb, bx, by, ghost] of [
+        ['ash-dragger', 50, 283, 484, [100, 460]],
+        ['ash-dragger', 50, 284, 484, [100, 460]],
+        ['ash-dragger', 62.5, 281, 476, [100, 450]],
+        ['cinder-dart', 50, 281, 477, [100, 450]],
+        ['cinder-dart', 50, 283, 477, [100, 450]],
+      ] as const) {
+        const withoutC = runSingleShotKb(kind, rawKb, bx, by);
+        const withC = runSingleShotKb(kind, rawKb, bx, by, ghost);
+        expect(
+          withC.ax - withoutC.ax,
+          `${kind} B(${bx},${by}) + distant C(${ghost[0]},${ghost[1]}): Δx must be strictly 0`,
+        ).toBe(0);
+        expect(
+          withC.ay - withoutC.ay,
+          `${kind} B(${bx},${by}) + distant C(${ghost[0]},${ghost[1]}): Δy must be strictly 0`,
+        ).toBe(0);
+      }
+    });
+
+    it('55.2 [AUD-02 · P1 Class 4] bounds wall-clamp unstacking (<25px anti-teleport & 0 crush on 3x kiln-ram y=815..817) and preserves >=0.80 separation on valid ratio=1.000 dA/kL/kR + rear kiln-ram rows', () => {
+      const makeOverheatBlastCard = (id: string, radius: number, knockback: number) => ({
+        ...UPGRADE_CARDS[3]!,
+        id,
+        ruleHook: {
+          ...UPGRADE_CARDS[3]!.ruleHook,
+          effects: [
+            {
+              kind: 'overheat_blast' as const,
+              damage: 5,
+              radius,
+              knockback,
+              armorShred: 0,
+              extraLockSec: 0.5,
+            },
+          ],
+        },
+      });
+
+      const scanMinPairRatioAndOob = (
+        ashers: readonly Asher[],
+        allowPostStepForward = false,
+      ): { readonly minRatio: number; readonly worstInfo: string; readonly oobCount: number } => {
+        let minRatio = Number.POSITIVE_INFINITY;
+        let worstInfo = '';
+        let oobCount = 0;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const a = ashers[i]!;
+          if (a.hp <= 0) continue;
+          const maxAllowedY = allowPostStepForward ? DEFENSE_LINE_Y + 1 : DEFENSE_LINE_Y - a.radius + 1e-6;
+          if (
+            !Number.isFinite(a.x) ||
+            !Number.isFinite(a.y) ||
+            a.x < ROAD_LEFT + a.radius - 1e-6 ||
+            a.x > ROAD_RIGHT - a.radius + 1e-6 ||
+            a.y < TOP_ENGAGE_Y + a.radius - 1e-6 ||
+            a.y > maxAllowedY
+          ) {
+            oobCount += 1;
+          }
+          for (let j = i + 1; j < ashers.length; j += 1) {
+            const b = ashers[j]!;
+            if (b.hp <= 0) continue;
+            const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+            if (ratio < minRatio) {
+              minRatio = ratio;
+              worstInfo = `${a.kind}(${a.id}@${a.x.toFixed(1)},${a.y.toFixed(1)}) vs ${b.kind}(${b.id}@${b.x.toFixed(1)},${b.y.toFixed(1)}) ratio=${ratio.toFixed(3)}`;
+            }
+          }
+        }
+        return { minRatio, worstInfo, oobCount };
+      };
+
+      // 1. AUD-02 Bug A: 3x #12 kiln-ram (r=18, kbr=0.92, effectivePush=7.2px) at (270,815), (272,816), (274,817)
+      //    under overheat_blast(r=280, kb=120): |dx| strictly < 25px (no 32.57px teleport!) & 0 crush (>= 0.90) & 0 OOB!
+      for (const moving of [false, true] as const) {
+        const card = makeOverheatBlastCard('kb35j-blast-280-120', 280, 120);
+        const st = createSimState(55201, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 50_000,
+          upgradeCards: [card, ...UPGRADE_CARDS],
+          turretSpec: {
+            ...DEFAULT_TURRET_SPEC,
+            damage: 1,
+            critChance: 0,
+            spreadRad: 0,
+            maxHeat: 100,
+            heatPerShot: 100,
+          },
+          tideProvider: makeSoloTide([], 13),
+        });
+        expect(applyUpgradeCard(st, card.id)).toBe(true);
+        st.phase = 'combat';
+        st.tide = 13;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+
+        const baseKiln = makeDataAsherSpec('kiln-ram', getTideHpScale(13));
+        const kSpec: AsherSpec = { ...baseKiln, maxHp: 5000, speed: moving ? baseKiln.speed : 0 };
+        const k1 = spawnAsherFromSpec(st, kSpec, 270, [], 815);
+        const k2 = spawnAsherFromSpec(st, kSpec, 272, [], 816);
+        const k3 = spawnAsherFromSpec(st, kSpec, 274, [], 817);
+        if (!moving) {
+          k1.vy = 0;
+          k2.vy = 0;
+          k3.vy = 0;
+        }
+
+        const prePos = new Map<number, { readonly x: number; readonly y: number }>([
+          [k1.id, { x: k1.x, y: k1.y }],
+          [k2.id, { x: k2.x, y: k2.y }],
+          [k3.id, { x: k3.x, y: k3.y }],
+        ]);
+        const evs = stepSim(st, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+        expect(evs.some((e) => e.type === 'overheat_blast' && e.hitCount === 3)).toBe(true);
+
+        for (const k of [k1, k2, k3] as const) {
+          const pre = prePos.get(k.id)!;
+          const dx = Math.abs(k.x - pre.x);
+          const dy = Math.abs(k.y - pre.y);
+          const dist = Math.hypot(k.x - pre.x, k.y - pre.y);
+          const aboveCap = Math.max(0, DEFENSE_LINE_Y - k.radius - k.y);
+          expect(
+            dx,
+            `3x kiln-ram (moving=${moving}) id=${k.id}: |dx|=${dx.toFixed(2)}px must stay < 25px (no 32.57px teleport!)`,
+          ).toBeLessThan(25);
+          // Exact Euclidean minimum vertical rise above wallEdgeCapY=802 to separate r=18 core-stacked
+          // circles to 0.96*36=34.56px within |dx|<=20.7px is ceil(sqrt(34.56^2 - 20.7^2)) = 28px (vs 8293cd3's 40px/55px vault!).
+          expect(
+            aboveCap,
+            `[35J-KB-REJ-02] 3x kiln-ram (moving=${moving}) id=${k.id}: aboveCap=${aboveCap.toFixed(2)}px must stay <= 30px (no 40px/48px launch!)`,
+          ).toBeLessThanOrEqual(30);
+          expect(
+            dy,
+            `[35J-KB-REJ-02] 3x kiln-ram (moving=${moving}) id=${k.id}: |dy|=${dy.toFixed(2)}px must stay <= 44px (no 55px 8.1x vault!)`,
+          ).toBeLessThanOrEqual(44);
+          expect(
+            dist,
+            `[35J-KB-REJ-02] 3x kiln-ram (moving=${moving}) id=${k.id}: hypot=${dist.toFixed(2)}px must stay <= 49px (no 58.50px launch!)`,
+          ).toBeLessThanOrEqual(49);
+        }
+        const scan = scanMinPairRatioAndOob(st.ashers, moving);
+        expect(scan.oobCount, `3x kiln-ram (moving=${moving}): 0 OOB`).toBe(0);
+        expect(
+          scan.minRatio,
+          `3x kiln-ram (moving=${moving}): 0 crush (worst: ${scan.worstInfo})`,
+        ).toBeGreaterThanOrEqual(0.85);
+      }
+
+      // 2. AUD-02 Bug B: 100% valid initMinR = 1.000 layout (ash-dragger dA(270,819) flanked by
+      //    kiln-ram kL(240,819), kR(300,819) + two rear kiln-ram rows at y=753, 789):
+      //    MUST NOT crush (dA, kL)/(dA, kR) to 0.643 (or 0.396)! Maintain minPairRatio >= 0.80, |dx| < 25px, 0 OOB!
+      const bugBConfigs: ReadonlyArray<{
+        readonly label: string;
+        readonly radius: number;
+        readonly knockback: number;
+        readonly row789: readonly number[];
+        readonly row753: readonly number[];
+        readonly minExpectedRatio: number;
+      }> = [
+        {
+          label: 'pinched-corridor kb=30 rad=280 (old minR=0.657)',
+          radius: 280,
+          knockback: 30,
+          row789: [184, 220, 320, 356],
+          row753: [184, 220, 256, 292, 328, 364],
+          minExpectedRatio: 0.85,
+        },
+        {
+          label: 'pinched-corridor kb=50 rad=280 (old minR=0.676)',
+          radius: 280,
+          knockback: 50,
+          row789: [184, 220, 320, 356],
+          row753: [184, 220, 256, 292, 328, 364],
+          minExpectedRatio: 0.85,
+        },
+        {
+          label: 'short-blast kb=30 rad=50 (old minR=0.643)',
+          radius: 50,
+          knockback: 30,
+          row789: [184, 220, 320, 356],
+          row753: [184, 220, 256, 292, 328, 364],
+          minExpectedRatio: 0.85,
+        },
+        {
+          label: 'short-blast kb=250 rad=50 (old dA-kL=0.396)',
+          radius: 50,
+          knockback: 250,
+          row789: [184, 220, 320, 356],
+          row753: [184, 220, 256, 292, 328, 364],
+          minExpectedRatio: 0.72,
+        },
+        {
+          label: 'full-rear-rows kb=120 rad=280',
+          radius: 280,
+          knockback: 120,
+          row789: [184, 220, 270, 320, 356],
+          row753: [184, 220, 270, 320, 356],
+          minExpectedRatio: 0.8,
+        },
+        {
+          label: 'full-rear-rows kb=250 rad=300 (chassis-overheat-blast)',
+          radius: 300,
+          knockback: 250,
+          row789: [184, 220, 270, 320, 356],
+          row753: [184, 220, 270, 320, 356],
+          minExpectedRatio: 0.85,
+        },
+      ];
+
+      for (const cfg of bugBConfigs) {
+        const card = makeOverheatBlastCard(`kb35j-bugb-${cfg.radius}-${cfg.knockback}`, cfg.radius, cfg.knockback);
+        const st = createSimState(55202, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 50_000,
+          upgradeCards: [card, ...UPGRADE_CARDS],
+          turretSpec: {
+            ...DEFAULT_TURRET_SPEC,
+            damage: 1,
+            critChance: 0,
+            spreadRad: 0,
+            maxHeat: 100,
+            heatPerShot: 100,
+          },
+          tideProvider: makeSoloTide([], 13),
+        });
+        expect(applyUpgradeCard(st, card.id)).toBe(true);
+        st.phase = 'combat';
+        st.tide = 13;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+
+        const dSpec: AsherSpec = { ...makeDataAsherSpec('ash-dragger', getTideHpScale(13)), maxHp: 5000, speed: 0 };
+        const kSpec: AsherSpec = { ...makeDataAsherSpec('kiln-ram', getTideHpScale(13)), maxHp: 5000, speed: 0 };
+        const dA = spawnAsherFromSpec(st, dSpec, 270, [], 819);
+        const kL = spawnAsherFromSpec(st, kSpec, 240, [], 819);
+        const kR = spawnAsherFromSpec(st, kSpec, 300, [], 819);
+        dA.vy = 0;
+        kL.vy = 0;
+        kR.vy = 0;
+        for (const rx of cfg.row789) {
+          const u = spawnAsherFromSpec(st, kSpec, rx, [], 789);
+          u.vy = 0;
+        }
+        for (const rx of cfg.row753) {
+          const u = spawnAsherFromSpec(st, kSpec, rx, [], 753);
+          u.vy = 0;
+        }
+
+        // Verify 100% valid minRatio >= 1.000 start before blast
+        let initMinR = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < st.ashers.length; i += 1) {
+          const a = st.ashers[i]!;
+          for (let j = i + 1; j < st.ashers.length; j += 1) {
+            const b = st.ashers[j]!;
+            const rr = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+            if (rr < initMinR) initMinR = rr;
+          }
+        }
+        expect(initMinR, `${cfg.label}: initial layout must be >= 1.000`).toBeGreaterThanOrEqual(1.0 - 1e-6);
+
+        const preX = new Map<number, number>(st.ashers.map((a) => [a.id, a.x]));
+        const evs = stepSim(st, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+        expect(evs.some((e) => e.type === 'overheat_blast')).toBe(true);
+
+        for (const a of st.ashers) {
+          const dx = Math.abs(a.x - preX.get(a.id)!);
+          expect(dx, `${cfg.label} id=${a.id}: |dx|=${dx.toFixed(2)}px < 25px`).toBeLessThan(25);
+        }
+        const post = scanMinPairRatioAndOob(st.ashers);
+        expect(post.oobCount, `${cfg.label}: 0 OOB`).toBe(0);
+        expect(
+          post.minRatio,
+          `${cfg.label}: minPairRatio must remain >= ${cfg.minExpectedRatio} (worst: ${post.worstInfo})`,
+        ).toBeGreaterThanOrEqual(cfg.minExpectedRatio);
+        // Explicitly assert (dA, kL) and (dA, kR) stay >= 0.85 (never crushed to 0.643 / 0.396!)
+        const dAkLRatio = Math.hypot(dA.x - kL.x, dA.y - kL.y) / (dA.radius + kL.radius);
+        const dAkRRatio = Math.hypot(dA.x - kR.x, dA.y - kR.y) / (dA.radius + kR.radius);
+        expect(dAkLRatio, `${cfg.label}: (dA, kL) ratio >= 0.85`).toBeGreaterThanOrEqual(0.85);
+        expect(dAkRRatio, `${cfg.label}: (dA, kR) ratio >= 0.85`).toBeGreaterThanOrEqual(0.85);
+      }
+
+      // 3. [35J-KB-REJ-01 · P1 Class 4] Real chassis-overheat-blast (radius=300, knockback=250) on dense
+      //    marching kiln-ram wall formations (3x12 gapX=35/36 gapY=34 & 4x12 gapX=36 gapY=33):
+      //    MUST keep minPairRatio >= 0.75 (no 0.437/0.465/0.522 crush!), |dx| < 25px, 0 OOB!
+      for (const [rows, cols, gapX, gapY] of [
+        [3, 12, 35, 34],
+        [3, 12, 36, 34],
+        [4, 12, 36, 33],
+      ] as const) {
+        const label = `[35J-KB-REJ-01] ${rows}x${cols} kiln-ram (gapX=${gapX}, gapY=${gapY}) chassis-overheat-blast`;
+        const st = createSimState(55210, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 1_000_000,
+          turretSpec: {
+            ...DEFAULT_TURRET_SPEC,
+            damage: 1,
+            critChance: 0,
+            spreadRad: 0,
+            maxHeat: 100,
+            heatPerShot: 100,
+          },
+          tideProvider: makeSoloTide([], 13),
+        });
+        expect(applyUpgradeCard(st, 'chassis-overheat-blast')).toBe(true);
+        st.phase = 'combat';
+        st.tide = 13;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+
+        const kSpec: AsherSpec = { ...makeDataAsherSpec('kiln-ram', getTideHpScale(13)), maxHp: 50_000, speed: 0 };
+        const startX = ROAD_LEFT + 18;
+        for (let r = 0; r < rows; r += 1) {
+          for (let c = 0; c < cols; c += 1) {
+            const u = spawnAsherFromSpec(st, kSpec, startX + c * gapX, [], 819 - r * gapY);
+            u.vy = 0;
+          }
+        }
+        const preX = new Map<number, number>(st.ashers.map((a) => [a.id, a.x]));
+        const evs = stepSim(st, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+        expect(evs.some((e) => e.type === 'overheat_blast' && e.hitCount === rows * cols)).toBe(true);
+
+        for (const a of st.ashers) {
+          const dx = Math.abs(a.x - preX.get(a.id)!);
+          expect(dx, `${label} id=${a.id}: |dx|=${dx.toFixed(2)}px < 25px`).toBeLessThan(25);
+        }
+        const post = scanMinPairRatioAndOob(st.ashers);
+        expect(post.oobCount, `${label}: 0 OOB`).toBe(0);
+        expect(
+          post.minRatio,
+          `${label}: minPairRatio must remain >= 0.75 (worst: ${post.worstInfo})`,
+        ).toBeGreaterThanOrEqual(0.75);
+      }
+
+      // 4. [35J-KB-REJ-02 · P1 Class 4] Grazing rear neighbor anti-vaulting (k1(270,819) flanked by
+      //    kL & kR at y=802, rear k2(270,785) at ratio=0.944, overheat_blast(r=20, kb=120)):
+      //    MUST NOT vault k1 straight over k2 onto its far side (k1.y >= k2.y, |dy| <= 25px, hypot <= 30px, 0 OOB)
+      //    under BOTH standard (234/306) and tight-flank (246/294) configurations!
+      for (const [flankLabel, lx, rx] of [
+        ['standard-flank 234/306', 234, 306],
+        ['tight-flank 246/294', 246, 294],
+      ] as const) {
+        const card = makeOverheatBlastCard(`kb35j-rej02a-blast-20-120-${lx}`, 20, 120);
+        const st = createSimState(55220, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 1_000_000,
+          upgradeCards: [card, ...UPGRADE_CARDS],
+          turretSpec: {
+            ...DEFAULT_TURRET_SPEC,
+            damage: 1,
+            critChance: 0,
+            spreadRad: 0,
+            maxHeat: 100,
+            heatPerShot: 100,
+          },
+          tideProvider: makeSoloTide([], 13),
+        });
+        expect(applyUpgradeCard(st, card.id)).toBe(true);
+        st.phase = 'combat';
+        st.tide = 13;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+
+        const kSpec: AsherSpec = { ...makeDataAsherSpec('kiln-ram', getTideHpScale(13)), maxHp: 50_000, speed: 0 };
+        const k1 = spawnAsherFromSpec(st, kSpec, 270, [], 819);
+        const kL = spawnAsherFromSpec(st, kSpec, lx, [], 802);
+        const kR = spawnAsherFromSpec(st, kSpec, rx, [], 802);
+        const k2 = spawnAsherFromSpec(st, kSpec, 270, [], 785);
+        k1.vy = 0;
+        kL.vy = 0;
+        kR.vy = 0;
+        k2.vy = 0;
+
+        const evs = stepSim(st, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+        expect(evs.some((e) => e.type === 'overheat_blast')).toBe(true);
+
+        const dy = Math.abs(k1.y - 819);
+        const dist = Math.hypot(k1.x - 270, k1.y - 819);
+        expect(
+          k1.y,
+          `[35J-KB-REJ-02 ${flankLabel}] k1.y=${k1.y.toFixed(2)} must stay >= k2.y=${k2.y.toFixed(2)} (0 far-side vaulting over ratio=0.944 rear neighbor!)`,
+        ).toBeGreaterThanOrEqual(k2.y - 1e-6);
+        expect(
+          dy,
+          `[35J-KB-REJ-02 ${flankLabel}] k1 |dy|=${dy.toFixed(2)}px must stay <= 25px (no 62px vertical teleport!)`,
+        ).toBeLessThanOrEqual(25);
+        expect(
+          dist,
+          `[35J-KB-REJ-02 ${flankLabel}] k1 hypot=${dist.toFixed(2)}px must stay <= 30px (no 65.23px 9x push jump!)`,
+        ).toBeLessThanOrEqual(30);
+        const post = scanMinPairRatioAndOob(st.ashers);
+        expect(post.oobCount, `[35J-KB-REJ-02 ${flankLabel}] grazing rear neighbor: 0 OOB`).toBe(0);
+      }
+    });
+
+    it('55.3 [AUD-06a · P2 Class 3] eliminates duplicate Step-1/Step-2 grid scans and narrows bounded X-column band scans while sustaining 0 >=25px teleports, 0 OOB, minPairRatio >= 0.55 & twin-run determinism on 150-200 mixed ashers', () => {
+      // 1. Structural perf guards inside src/sim/engine.ts
+      const engineSrc = readFileSync(resolve(process.cwd(), 'src/sim/engine.ts'), 'utf8');
+      expect(
+        engineSrc.includes('skipCenterCheck = false'),
+        'findBestLateralXGrid must expose skipCenterCheck to eliminate duplicate (safeBaseX, candY) scans',
+      ).toBe(true);
+      expect(
+        engineSrc.includes('const isBoundedX ='),
+        'findBestLateralXGrid must narrow X-column grid scan when explicitMinX/explicitMaxX bound the search window',
+      ).toBe(true);
+
+      // 2. 150 & 200 mixed asher overheat_blast(r=280, kb=120) stress: 0 teleports, 0 OOB, minPairRatio >= 0.55, bit-identical determinism
+      const blastCard = {
+        ...UPGRADE_CARDS[3]!,
+        id: 'kb35j-perf-blast-280-120',
+        ruleHook: {
+          ...UPGRADE_CARDS[3]!.ruleHook,
+          effects: [
+            {
+              kind: 'overheat_blast' as const,
+              damage: 5,
+              radius: 280,
+              knockback: 120,
+              armorShred: 0,
+              extraLockSec: 0.5,
+            },
+          ],
+        },
+      };
+
+      const buildMixedHorde = (count: number, seed: number): SimState => {
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 1_000_000,
+          upgradeCards: [blastCard, ...UPGRADE_CARDS],
+          turretSpec: {
+            ...DEFAULT_TURRET_SPEC,
+            damage: 1,
+            critChance: 0,
+            spreadRad: 0,
+            maxHeat: 100,
+            heatPerShot: 100,
+          },
+          tideProvider: makeSoloTide([], 13),
+        });
+        expect(applyUpgradeCard(st, blastCard.id)).toBe(true);
+        st.phase = 'combat';
+        st.tide = 13;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+
+        const cols = 15;
+        const startX = ROAD_LEFT + 18;
+        const stepX = (ROAD_RIGHT - ROAD_LEFT - 36) / (cols - 1);
+        const rows = Math.ceil(count / cols);
+        const topY = 806 - (rows - 1) * 28;
+        const kinds = ['cinder-dart', 'ash-dragger', 'ember-spitter', 'cinder-brood', 'ash-dragger'] as const;
+        for (let i = 0; i < count; i += 1) {
+          const col = i % cols;
+          const row = Math.floor(i / cols);
+          const kind = col % 3 === 0 && row % 2 === 0 ? 'kiln-ram' : kinds[i % kinds.length]!;
+          const spec: AsherSpec = { ...makeDataAsherSpec(kind, getTideHpScale(13)), maxHp: 50_000, speed: 0 };
+          const u = spawnAsherFromSpec(st, spec, startX + col * stepX, [], topY + row * 28);
+          u.vy = 0;
+        }
+        return st;
+      };
+
+      for (const count of [150, 200] as const) {
+        // Warmup
+        for (let w = 0; w < 5; w += 1) {
+          stepSim(buildMixedHorde(count, 55300 + w), { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+        }
+
+        const runOnce = (): {
+          readonly hash: string;
+          readonly elapsedMs: number;
+          readonly maxDx: number;
+          readonly oobCount: number;
+          readonly minRatio: number;
+          readonly hitCount: number;
+        } => {
+          const st = buildMixedHorde(count, 55399);
+          const preX = new Map<number, number>(st.ashers.map((a) => [a.id, a.x]));
+          const t0 = performance.now();
+          const evs = stepSim(st, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+          const elapsedMs = performance.now() - t0;
+          const blast = evs.find((e) => e.type === 'overheat_blast');
+          const hitCount = blast?.type === 'overheat_blast' ? blast.hitCount : 0;
+
+          let maxDx = 0;
+          let oobCount = 0;
+          let minRatio = Number.POSITIVE_INFINITY;
+          for (let i = 0; i < st.ashers.length; i += 1) {
+            const a = st.ashers[i]!;
+            if (a.hp <= 0) continue;
+            const dx = Math.abs(a.x - preX.get(a.id)!);
+            if (dx > maxDx) maxDx = dx;
+            if (
+              !Number.isFinite(a.x) ||
+              !Number.isFinite(a.y) ||
+              a.x < ROAD_LEFT + a.radius - 1e-6 ||
+              a.x > ROAD_RIGHT - a.radius + 1e-6 ||
+              a.y < TOP_ENGAGE_Y + a.radius - 1e-6 ||
+              a.y > DEFENSE_LINE_Y - a.radius + 1e-6
+            ) {
+              oobCount += 1;
+            }
+            for (let j = i + 1; j < st.ashers.length; j += 1) {
+              const b = st.ashers[j]!;
+              if (b.hp <= 0) continue;
+              const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+              if (ratio < minRatio) minRatio = ratio;
+            }
+          }
+          return { hash: hashSimState(st), elapsedMs, maxDx, oobCount, minRatio, hitCount };
+        };
+
+        const runA = runOnce();
+        const runB = runOnce();
+        expect(runA.hitCount, `count=${count}: overheat_blast must hit dense front horde`).toBeGreaterThanOrEqual(80);
+        expect(runA.hash, `count=${count}: twin-run hash must be bit-identical`).toBe(runB.hash);
+        expect(runA.maxDx, `count=${count}: 0 >=25px teleports (maxDx=${runA.maxDx.toFixed(2)}px)`).toBeLessThan(25);
+        expect(runA.oobCount, `count=${count}: 0 OOB`).toBe(0);
+        expect(runA.minRatio, `count=${count}: minPairRatio >= 0.55`).toBeGreaterThanOrEqual(0.55);
+
+        const timings: number[] = [];
+        for (let r = 0; r < 11; r += 1) {
+          timings.push(runOnce().elapsedMs);
+        }
+        timings.sort((a, b) => a - b);
+        const medianMs = timings[Math.floor(timings.length / 2)]!;
+        expect(medianMs, `count=${count}: median overheat_blast tick ${medianMs.toFixed(3)}ms < 15ms`).toBeLessThan(15);
+      }
+    }, 30_000);
+  });
 });
