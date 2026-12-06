@@ -642,7 +642,7 @@ function computeGuardrailBankAim(
   const totalDist = Math.hypot(dx, dy);
   const specRange = state.turret.spec.range ?? 0;
   if (specRange > 0) {
-    const bankedRangeMult = state.expansionMods?.guardrailBankedRangeMult ?? 1.12;
+    const bankedRangeMult = state.expansionMods?.guardrailBankedRangeMult ?? 1.08;
     if (totalDist > specRange * bankedRangeMult - 12) {
       return null;
     }
@@ -863,7 +863,7 @@ function findFurnaceArmedClusterTarget(state: SimState): Asher | null {
   if (em?.hasFurnaceOverpressure !== true || em.furnaceOverpressureArmed !== true) {
     return null;
   }
-  const blastR = 115 * ROAD_TO_WORLD_SCALE;
+  const blastR = (em.furnaceBlastRadiusRoadUnits ?? 155) * ROAD_TO_WORLD_SCALE;
   let best: Asher | null = null;
   let bestWeight = 0;
   for (let i = 0; i < state.ashers.length; i += 1) {
@@ -1351,13 +1351,19 @@ function selectPrimaryTarget(
     };
   }
 
-  const shackleTarget = findPainShackleTarget(state);
-  if (shackleTarget !== null) {
-    return {
-      target: shackleTarget,
-      hasUrgent: false,
-      targetProtected: isProtected(shackleTarget),
-    };
+  if (
+    bestSpitter === null &&
+    bestSprinter === null &&
+    (closestThreat === null || closestThreat.y < 600)
+  ) {
+    const shackleTarget = findPainShackleTarget(state);
+    if (shackleTarget !== null) {
+      return {
+        target: shackleTarget,
+        hasUrgent: false,
+        targetProtected: isProtected(shackleTarget),
+      };
+    }
   }
 
   const arcTarget = findArcConductorTarget(state);
@@ -2244,16 +2250,16 @@ function scoreRuleCardTurretAffinity(
       }
       break;
     case 'ballistics-scorch-fuel-air':
-      // Value #37 strongly when a burn source (cinderlob / #36 / #57) is present while staying selective (<100% locked)
+      // Honest burn-source fit without inflating bare-cinderlob selection
       if (stats.burnDps > 0) {
-        affinity += 0.35;
+        affinity += 0.15;
       } else if (
         state.expansionMods?.hasEmberDetonator === true ||
         state.expansionMods?.hasSlagMineStake === true
       ) {
         affinity += 0.12;
       } else {
-        affinity -= 0.15;
+        affinity -= 0.25;
       }
       break;
     case 'ballistics-pain-shackle':
@@ -2261,8 +2267,8 @@ function scoreRuleCardTurretAffinity(
       affinity += stats.armorShred < 0.4 ? 0.25 : -0.25;
       break;
     case 'survival-kinetic-bulwark-slam':
-      // Reflect real slam/shield utility across turrets without over-penalizing high-KB guns
-      affinity += stats.knockback <= 10 ? 0.55 : 0.05;
+      // Re-centered across all 6 turrets (3 low-KB <= 10 vs 3 high-KB > 10)
+      affinity += stats.knockback <= 10 ? 0.3 : -0.2;
       break;
     case 'chassis-furnace-overpressure':
       // Symmetric heavy-lockout precision rifles (ridgebreaker 4.4s & ashlance 4.2s)
@@ -2295,7 +2301,7 @@ function scoreRuleCardTurretAffinity(
       break;
     }
     case 'ballistics-slag-mine-stake': {
-      // Calibrated for buffed 3.5s cadence, 36/98 blast & 18 DPS burn (offsets summon base 0.35-0.60); cinderlob excluded
+      // Calibrated for 3.5s cadence, 28/84 blast & 18 DPS burn (offsets summon base 0.35-0.60); cinderlob excluded
       let slagAff =
         turretDef.id === 'ashrain' || turretDef.id === 'tidereel'
           ? 0.95

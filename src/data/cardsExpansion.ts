@@ -205,7 +205,7 @@ export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): 
     case 'throttle_gearshift_surge':
       return `主动切档启 ${formatOneLinerNumber(eff.windowSec)} 秒脉涌（${formatOneLinerNumber(eff.minShots)}–${formatOneLinerNumber(eff.maxShots)} 发，冷却 ${formatOneLinerNumber(eff.triggerCooldownSec)} 秒，未开火即切回原档或降档 0.30 秒内单发闪切回原档剥离增伤与暴击）：产热 ${formatOneLinerPct(eff.surgeHeatMultiplier)}、伤 ${formatOneLinerPct(eff.surgeDamageMultiplier)}、暴击 +${formatOneLinerPct(eff.bonusCritChance)} · 未启新脉涌连射超 ${formatOneLinerNumber(eff.staleTierThresholdSec)} 秒产热 ${formatOneLinerPct(eff.staleTierHeatMultiplier)}`;
     case 'redline_governor_valve':
-      return `红线内产热 ${formatOneLinerPct(eff.redlineHeatMultiplier)}、贯穿 +${formatOneLinerNumber(eff.redlinePierceBonus)}、+${formatOneLinerPct(eff.redlineArmorShredBonus)} 破甲 · 低于红线伤 ${formatOneLinerPct(eff.subRedlineDamageMultiplier)} · 触及 ${formatOneLinerPct(eff.forcedOverheatRatio)} 立即强锁（熔芯泄爆伤降至 72%）`;
+      return `红线内产热 ${formatOneLinerPct(eff.redlineHeatMultiplier)}（被动散热锁定基础值，整备散热仅在红线外生效）、贯穿 +${formatOneLinerNumber(eff.redlinePierceBonus)}、+${formatOneLinerPct(eff.redlineArmorShredBonus)} 破甲 · 低于红线伤 ${formatOneLinerPct(eff.subRedlineDamageMultiplier)} · 触及 ${formatOneLinerPct(eff.forcedOverheatRatio)} 立即强锁（熔芯泄爆伤降至 72%）`;
     case 'skewer_rupture_ramp':
       return `首击伤害 ${formatOneLinerPct(eff.firstHitDamageMultiplier)} · 后续每多穿 1 人 +${formatOneLinerPct(eff.perPierceDamageBonus)} 伤（上限 ${formatOneLinerNumber(eff.maxRampStacks)} 层，合并上限 ${formatOneLinerNumber(eff.totalPierceRampHardCap)}x）· 贯穿命中（第 2 名起）挂 ${formatOneLinerNumber(eff.ruptureDurationSec)} 秒 +${formatOneLinerPct(eff.ruptureIncomingBonus)} 易伤`;
     case 'guardrail_bankshot_ricochet':
@@ -234,15 +234,15 @@ export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): 
     case 'pain_shackle_link':
       return `${formatOneLinerNumber(eff.linkTimeoutSec)} 秒内连击两怪拴 ${formatOneLinerNumber(eff.linkDurationSec)} 秒痛链（每怪限 1 条，全屏上限 ${formatOneLinerNumber(eff.maxActiveLinks)} 条）：传导 ${formatOneLinerPct(eff.transferRatio)} 直伤（执潮者 ${formatOneLinerPct(eff.bossTransferRatio)}，${formatOneLinerPct(eff.armorShred ?? 0.65)} 破甲，0.07 秒冷却）· 常规直伤 ${formatOneLinerPct(eff.directDamageMultiplier ?? 0.98)} · 挂链期间产热 ${formatOneLinerPct(eff.activeHeatMultiplier)}`;
     case 'kinetic_bulwark_slam':
-      return `开潮保底 ${formatOneLinerNumber(eff.tideStartShield)} 护罩并跨潮保留（单持限 24，搭泄压罩限 36，过热清罩，与蓄盾重轰互斥）· 近防 160 距非反震击杀补 2 盾（单潮上限 6）· 吸伤满 ${formatOneLinerNumber(eff.absorbTriggerThreshold)} 或碎裂（≥${formatOneLinerNumber(eff.minShatterAbsorb)}，冷却 ${formatOneLinerNumber(eff.cooldownSec)} 秒）放半圆反震（伤为基础 ${formatOneLinerNumber(eff.baseDamage)} + ${formatOneLinerNumber(eff.damagePerAbsorbed)}×吸伤，吸伤封顶 ${formatOneLinerNumber(eff.maxCycleAbsorbCap)}，未满额碎裂按吸伤比例折算、${formatOneLinerPct(eff.armorShred)} 破甲）与强震退 · 直伤 ${formatOneLinerPct(eff.directDamageMultiplier)} · 普攻击退 ${formatOneLinerPct(eff.normalKnockbackMultiplier)}`;
+      return `开潮保底 ${formatOneLinerNumber(eff.tideStartShield)} 盾并跨潮保留（单持限 24，搭泄压罩限 36，过热清罩，与蓄盾重轰互斥）· 近防 160 距非反震击杀补 3 盾（单潮上限 12）· 吸伤满 ${formatOneLinerNumber(eff.absorbTriggerThreshold)} 或碎裂（≥${formatOneLinerNumber(eff.minShatterAbsorb)}，冷 ${formatOneLinerNumber(eff.cooldownSec)} 秒，未触震保留蓄伤）放半圆反震（基础 ${formatOneLinerNumber(eff.baseDamage)} + ${formatOneLinerNumber(eff.damagePerAbsorbed)}×吸伤，封顶 ${formatOneLinerNumber(eff.maxCycleAbsorbCap)}，未满按比例折算、${formatOneLinerPct(eff.armorShred)} 破甲）并强震退 · 直伤 ${formatOneLinerPct(eff.directDamageMultiplier)} · 普攻击退 ${formatOneLinerPct(eff.normalKnockbackMultiplier)}`;
     case 'furnace_overpressure_chamber':
-      return `3 档开火每产 ${formatOneLinerNumber(eff.heatPerStack)} 热叠 1 层熔压（上限 ${formatOneLinerNumber(eff.maxStacks)} 层，过热保留且 ≥3 层过热锁死 -25%）· 解锁首弹零产热免 3 档散射（上膛首击固定不吃红线增伤）并清空全层：直伤 +${formatOneLinerPct(eff.directDamageBonusPerStack)}/层且首击命中炸破甲熔渣（${formatOneLinerNumber(eff.blastDamagePerStack)}/层、上限 ${formatOneLinerNumber(eff.blastDamageCap)}、随整备增伤缩放、${formatOneLinerPct(eff.blastArmorShred)} 破甲）· 3 档失红线增伤且散射 +${formatOneLinerNumber(eff.tier3SpreadAddDeg)}° · 与熔芯泄爆/紧急泄压罩/红线稳压阀互斥`;
+      return `3 档每产 ${formatOneLinerNumber(eff.heatPerStack)} 热叠 1 层熔压（限 ${formatOneLinerNumber(eff.maxStacks)} 层，停火 ${formatOneLinerNumber(eff.idleResetSec)} 秒清零，过热保留且 2/3–4/5 层锁死 -20%/25%/30%）· 解锁首弹零热免散清层（不吃红线）：直伤 +${formatOneLinerPct(eff.directDamageBonusPerStack)}/层且首击命中炸熔渣（${formatOneLinerNumber(eff.blastDamagePerStack)}/层、限 ${formatOneLinerNumber(eff.blastDamageCap)}、吃整备、${formatOneLinerPct(eff.blastArmorShred)} 破甲）· 3 档失红线且散射 +${formatOneLinerNumber(eff.tier3SpreadAddDeg)}° · 与熔芯泄爆/紧急泄压罩/红线稳压阀互斥`;
     case 'vacuum_slipstream_lane':
       return `单发命中 ≥ ${formatOneLinerNumber(eff.minDistinctHits)} 名不同灰者或执潮者撕开 ${formatOneLinerNumber(eff.laneDurationSec)} 秒宽幅真空槽（上限 ${formatOneLinerNumber(eff.maxActiveLanes)} 条）：横向吸拢推进中非执潮者（跳过停驻远吐，重甲抗性减半抵消）· 槽内贯穿命中与执潮者所受直伤 +${formatOneLinerPct(eff.bossInLaneDamageBonus)} · 全局正向击退归零 · 单发产热 +${formatOneLinerPct(eff.heatPerShotMultiplier - 1)}`;
     case 'resonance_crater_anchor':
       return `${formatOneLinerNumber(eff.anchorDurationSec)} 秒内于落点附近连中 ${formatOneLinerNumber(eff.requiredStacks)} 发（单轮限 +${formatOneLinerNumber(eff.maxStacksPerVolley)} 层，冷却 ${formatOneLinerNumber(eff.cooldownSec)} 秒）炸震荡坑：${formatOneLinerNumber(eff.requiredStacks)} × 基伤 × ${formatOneLinerPct(eff.damageScalePerStack)}（上限 ${formatOneLinerNumber(eff.maxDamageCap)}）、${formatOneLinerPct(eff.armorShred)} 破甲并击退 · 偏离锚点直伤 ${formatOneLinerPct(eff.offAnchorDamageMultiplier)} 并重置`;
     case 'capacitor_five_hit_strike':
-      return `蓄满 ${formatOneLinerNumber(eff.hitsRequired)} 层蓄荷（换靶命中 +2、同靶 +1，单轮限 ${formatOneLinerNumber(eff.maxHitsPerVolley)} 击，冷却 ${formatOneLinerNumber(eff.cooldownSec)} 秒内不计层，2.0 秒未命中每 1.0 秒衰 1 层）降 1 道落雷并链跳 ${formatOneLinerNumber(eff.maxHops - 1)} 名近邻（共 ${formatOneLinerNumber(eff.maxHops)} 击）：每击 ${formatOneLinerNumber(eff.baseDamage)}+${formatOneLinerPct(eff.baseDamageScale)} 基伤按原暴率与暴伤倍率转化（基础上限 ${formatOneLinerNumber(eff.damageCap)} 随整备增伤缩放、${formatOneLinerPct(eff.armorShred)} 破甲）并麻痹 ${formatOneLinerNumber(eff.stunDurationSec)} 秒（抗性折减，单目标 ${formatOneLinerNumber(eff.stunImmunitySec)} 秒免疫）· 常规暴击归零`;
+      return `蓄满 ${formatOneLinerNumber(eff.hitsRequired)} 层蓄荷（首击换靶 +2、同靶/贯穿次击 +1，单轮限 ${formatOneLinerNumber(eff.maxHitsPerVolley)} 击，冷却 ${formatOneLinerNumber(eff.cooldownSec)} 秒内不计层，2.0 秒未命中每 1.0 秒衰 1 层）降 1 道落雷并链跳 ${formatOneLinerNumber(eff.maxHops - 1)} 名近邻（共 ${formatOneLinerNumber(eff.maxHops)} 击）：每击 ${formatOneLinerNumber(eff.baseDamage)}+${formatOneLinerPct(eff.baseDamageScale)} 基伤按原暴率与暴伤倍率转化（基础上限 ${formatOneLinerNumber(eff.damageCap)} 随整备增伤缩放、${formatOneLinerPct(eff.armorShred)} 破甲）并麻痹 ${formatOneLinerNumber(eff.stunDurationSec)} 秒（抗性折减，单目标 ${formatOneLinerNumber(eff.stunImmunitySec)} 秒免疫）· 常规暴击归零`;
     case 'slag_mine_stake_deploy':
       return `持续开火每 ${formatOneLinerNumber(eff.spawnIntervalSec)} 秒在侧翼公路埋 1 枚地桩（预热 ${formatOneLinerNumber(eff.armingDelaySec)} 秒，上限 ${formatOneLinerNumber(eff.maxActiveStakes)} 枚）：靠近炸 ${formatOneLinerNumber(eff.proximityDamage)} 伤（${formatOneLinerPct(eff.proximityArmorShred)} 破甲，留半时 1.25 秒焦区）；手打（单弹限爆 1 枚并耗 1 贯穿）扩爆 ${formatOneLinerNumber(eff.empoweredDamage)} 伤（${formatOneLinerPct(eff.empoweredArmorShred)} 破甲、微击退）并留 ${formatOneLinerNumber(eff.burnDurationSec)} 秒 ${formatOneLinerNumber(eff.burnDps)} DPS 宽焦区（爆伤与焦区均随整备增伤缩放）· 主炮直伤 ${formatOneLinerPct(eff.directDamageMultiplier)} · 弹速 ${formatOneLinerPct(eff.projectileSpeedMultiplier)}`;
     default: {
@@ -323,15 +323,15 @@ export type ExpansionCardEffect =
       readonly kind: 'guardrail_bankshot_ricochet';
       /** 每发弹体允许的护栏镜面反弹次数，默认 1 */
       readonly maxWallBounces: number;
-      /** 未经护栏反弹的常规直射伤害倍率，默认 0.80 */
+      /** 未经护栏反弹的常规直射伤害倍率，默认 0.76 */
       readonly unbankedDamageMultiplier: number;
-      /** 经护栏反弹后的伤害倍率，默认 1.02 */
+      /** 经护栏反弹后的伤害倍率，默认 1.01 */
       readonly bankedDamageMultiplier: number;
       /** 经护栏反弹后附加的贯穿层数，默认 1 */
       readonly bankedPierceBonus: number;
       /** 经护栏反弹后附加的破甲值，默认 0.05 */
       readonly bankedArmorShredBonus: number;
-      /** 经护栏反弹后相对基础射程的延长倍率，默认 1.12 */
+      /** 经护栏反弹后相对基础射程的延长倍率，默认 1.08 */
       readonly bankedRangeMultiplier: number;
     }
   | {
@@ -384,7 +384,7 @@ export type ExpansionCardEffect =
     }
   | {
       readonly kind: 'arc_conductor_web';
-      /** 常规直击伤害倍率（代价），默认 0.88 */
+      /** 常规直击伤害倍率（代价），默认 0.92 */
       readonly directDamageMultiplier: number;
       /** 导弧锚存续时间（秒），默认 4.50 */
       readonly anchorDurationSec: number;
@@ -521,11 +521,11 @@ export type ExpansionCardEffect =
     }
   | {
       readonly kind: 'casing_bypass_core';
-      /** 2/3档或贯穿命中带护盾灰者时绕过护盾与护盾减伤直切本体 HP 的伤害比例，默认 0.42 */
+      /** 2/3档或贯穿命中带护盾灰者时绕过护盾与护盾减伤直切本体 HP 的伤害比例，默认 0.62 */
       readonly shieldBypassRatio: number;
       /** 满足高档(2/3档)或贯穿(>=1)条件时附加的额外破甲值，默认 0.25 */
       readonly heavyArmorShredBonus: number;
-      /** 命中无盾常规灰者（非重甲非执潮者）时的直击伤害倍率（全档位与贯穿均生效），默认 0.94 */
+      /** 命中无盾常规灰者（非重甲非执潮者）时的直击伤害倍率（全档位与贯穿均生效），默认 0.95 */
       readonly unshieldedDamageMultiplier: number;
       /** 持有期间是否禁用一切击碎护盾联动收益（防御性兜底，主防线为与 #17 互斥），默认 true */
       readonly suppressShieldBreakTriggers: boolean;
@@ -538,11 +538,11 @@ export type ExpansionCardEffect =
       readonly blastRadiusMultiplier: number;
       /** 油气扩爆最大半径封顶（px），默认 165 */
       readonly maxBlastRadiusPx: number;
-      /** 焦区剩余总灼烧伤转化为扩爆伤害的系数，默认 2.35 */
+      /** 焦区剩余总灼烧伤转化为扩爆伤害的系数，默认 2.75 */
       readonly remainingBurnDamageRatio: number;
-      /** 油气扩爆附加固定基础伤害，默认 38 */
+      /** 油气扩爆附加固定基础伤害，默认 48 */
       readonly flatBonusDamage: number;
-      /** 单次油气扩爆抗核爆封顶上限（伤害），默认 130 */
+      /** 单次油气扩爆抗核爆封顶上限（伤害），默认 150 */
       readonly minDamageCap: number;
       /** 单次油气扩爆抗核爆封顶相对单发基伤的倍率，默认 2.0 */
       readonly maxBaseDamageCapMult: number;
@@ -582,7 +582,7 @@ export type ExpansionCardEffect =
     }
   | {
       readonly kind: 'kinetic_bulwark_slam';
-      /** 选卡与每潮开局保底补足的临时护罩，默认 10 */
+      /** 选卡与每潮开局保底补足的临时护罩，默认 14 */
       readonly tideStartShield: number;
       /** 共享全局临时护罩保底上限（<= 48），默认 48 */
       readonly minMaxBarrier: number;
@@ -740,7 +740,7 @@ const REDLINE_GOVERNOR: ExpansionUpgradeCardDef = {
     targetRule: 'heat_cycle',
     trigger: 'passive_threshold',
     ruleChangeSummary:
-      '热量处于红线区 [70%, 90%) 时，单发产热降至 88%、弹体贯穿 +1 且附加 +4% 破甲；但热量触及 ≥ 90%（含执潮者热涌与热蚀/爆燃灰者灌热）立刻强制触发过热锁死（此时熔芯泄爆伤害降至 72%），且热量低于 70% 时所有武器直击伤害降至 74%（排除燃雷迫炮、裂口霰炮与断脊重轨炮）。',
+      '热量处于红线区 [70%, 90%) 时，单发产热降至 88%（被动散热锁定基础值，整备散热仅在红线外生效）、弹体贯穿 +1 且附加 +4% 破甲；触及 ≥ 90%（含执潮者热涌与热蚀/爆燃灰者灌热）立刻强锁（熔芯泄爆伤降至 72%），低于 70% 时直伤降至 74%（排除迫炮、裂口与断脊）。',
     playstyleShift:
       '把热量管理升格为极致钢丝术——开潮先挂 3 档急拉进 70% 红线，随即在 1 档与 0 档间精密控热「悬停」在 70%–89% 黄金狭缝倾泻高穿重火，严守 90% 死线。',
     tradeoffSummary:
@@ -810,26 +810,26 @@ const GUARDRAIL_BANKSHOT: ExpansionUpgradeCardDef = {
   category: 'ballistics',
   archetype: 'pierce',
   rarity: 'rare',
-  oneLiner: '撞击护栏镜面反弹，补1穿+5%破甲且伤至102%',
+  oneLiner: '撞击护栏镜面反弹，补1穿+5%破甲且伤至101%',
   tags: ['bankshot', 'wall_ricochet', 'geometry_aim'],
   ruleHook: {
     targetRule: 'projectile_trajectory',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '直线弹体触碰公路左右钢护栏时不销毁，执行 1 次镜面反弹（每弹上限 1 次）：保留已命中名单并重置贯穿递增计数、补 +1 层贯穿、射程延长至 1.12x，折返段伤害提至 102%、破甲 +5%（跳弹不继承折返增伤与破甲）；但未经反弹的常规直射伤害永久降至 80%（排除燃雷迫炮、折潮投刃与骤雨机炮）。',
+      '直线弹体触碰公路左右钢护栏时不销毁，执行 1 次镜面反弹（每弹上限 1 次）：保留已命中名单并重置贯穿递增计数、补 +1 层贯穿、射程延长至 1.08x，折返段伤害提至 101%、破甲 +5%（跳弹不继承折返增伤与破甲）；但未经反弹的常规直射伤害永久降至 76%（排除燃雷迫炮、折潮投刃与骤雨机炮）。',
     playstyleShift:
-      '开创「公路台球斜射流」——刻意朝左右护栏斜射弹幕，借 102% 破甲反弹线横切整排横列灰者，或绕过前排肉盾侧击后排远吐。',
+      '开创「公路台球斜射流」——刻意朝左右护栏斜射弹幕，借 101% 破甲反弹线横切整排横列灰者，或绕过前排肉盾侧击后排远吐。',
     tradeoffSummary:
-      '中路直射永久折损 20% 输出，且斜射路径显著拉长，遭遇中线高速疾足直扑防线时很难靠护栏折射救场。',
+      '中路直射永久折损 24% 输出，且斜射路径显著拉长，遭遇中线高速疾足直扑防线时很难靠护栏折射救场。',
     effects: [
       {
         kind: 'guardrail_bankshot_ricochet',
         maxWallBounces: 1,
-        unbankedDamageMultiplier: 0.8,
-        bankedDamageMultiplier: 1.02,
+        unbankedDamageMultiplier: 0.76,
+        bankedDamageMultiplier: 1.01,
         bankedPierceBonus: 1,
         bankedArmorShredBonus: 0.05,
-        bankedRangeMultiplier: 1.12,
+        bankedRangeMultiplier: 1.08,
       },
     ],
   },
@@ -853,7 +853,7 @@ const OVERKILL_CONCUSSION: ExpansionUpgradeCardDef = {
     targetRule: 'impact_trigger',
     trigger: 'on_kill',
     ruleChangeSummary:
-      '主炮非跳弹直击或回旋命中击杀灰者时，沿击杀弹体行进方向向死者身后展开 90° 定向溢伤冲击锥，传递溢出伤害的 45%（多弹片齐射按弹片折算，40% 破甲并附带强力击退，单次封顶为主炮单发基伤 × 0.95，单轮齐射与同帧至多触发 1 次、绝不递归）；但主炮直击与回旋伤害永久降至 88%（不适用于骤雨机炮与燃雷迫炮）。',
+      '主炮非跳弹直击/回旋击杀灰者时，沿弹道向身后展开 90° 溢伤冲击锥，传递税前溢出伤 45%（三棱折裂按整轮基伤还原、多弹片霰炮按弹片折算并封顶 1.6x/85.12，40% 破甲并强击退，其余封顶整轮基伤 × 0.95，单轮与同帧限 1 次、不递归）；主炮直击/回旋伤害永久降至 88%（排除骤雨与迫炮）。',
     playstyleShift:
       '把重轨炮、霰炮、长矛与投刃「打小怪浪费伤害」的弱点翻盘为纵深穿刺爆破——故意轰杀挡在重甲正前方的裂灰幼体或疾足，把溢出伤害顺着弹道直灌进身后重甲脸上。',
     tradeoffSummary:
@@ -935,15 +935,15 @@ const ARC_CONDUCTOR: ExpansionUpgradeCardDef = {
     targetRule: 'impact_trigger',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '主炮非跳弹命中无锚灰者植入 4.50 秒「导弧锚」（全屏上限 8 枚顶旧；秒杀无锚者转锚近邻；同帧拉弧后不补锚）。再击带锚目标且冷却（0.20 秒）就绪时，向附近其余带锚灰者或导电塔拉出高压弧链（最多 4 跳，经塔可额外折返 1 跳），每跳造成 45% 基伤（45% 破甲、不递归）并消耗参与锚；主炮直伤降至 88%（焦区不受影响）。',
+      '主炮非跳弹命中无锚灰者植入 4.50 秒「导弧锚」（全屏上限 8 枚顶旧；秒杀无锚者转锚近邻；同帧拉弧后不补锚）。再击带锚目标且冷却（0.20 秒）就绪时，向附近其余带锚灰者或导电塔拉出高压弧链（最多 4 跳，经塔可额外折返 1 跳），每跳造成 45% 基伤（45% 破甲、不递归）并消耗参与锚；主炮直伤降至 92%（焦区不受影响）。',
     playstyleShift:
       '把传统单点射击变成「电路布线艺术」——先横扫给 3~5 只灰者挂上导弧节点（重炮秒杀小怪也会自动把锚甩给近邻），再一发高伤重炮击中核心节点拉亮横跨全屏的高压电弧网。',
     tradeoffSummary:
-      '常规直击永久缩水 12%，且面对无护卫的孤立执潮者时因缺乏第二目标而无法拉弧（需借护卫或主动射塔折射破局）。',
+      '常规直击永久缩水 8%，且面对无护卫的孤立执潮者时因缺乏第二目标而无法拉弧（需借护卫或主动射塔折射破局）。',
     effects: [
       {
         kind: 'arc_conductor_web',
-        directDamageMultiplier: 0.88,
+        directDamageMultiplier: 0.92,
         anchorDurationSec: 4.5,
         maxGlobalAnchors: 8,
         chainSearchRadiusRoadUnits: 165,
@@ -1145,23 +1145,23 @@ const CASING_BYPASS: ExpansionUpgradeCardDef = {
   category: 'ballistics',
   archetype: 'pierce',
   rarity: 'relic',
-  oneLiner: '高档或贯穿透盾42%+25%破甲，无盾常怪直伤94%',
+  oneLiner: '高档或贯穿透盾62%+25%破甲，无盾常怪直伤95%',
   tags: ['shield_bypass', 'anti_armor', 'no_shield_break'],
   ruleHook: {
     targetRule: 'damage_scaling_condition',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '主炮非跳弹直击/回旋在 2/3 档或已贯穿(≥1)命中时触发穿芯：附加 +25% 破甲，命中带盾灰者时 42% 伤害无视护盾与护盾减伤直扣本体 HP（执潮者仍遵守换相锁血）；全档位及贯穿命中无盾常规灰者时直伤均降至 94%（重甲、高硬、曾带盾精英与执潮者免受降伤，焦区与跳弹不受影响），与破甲熔炉互斥（排除燃雷迫炮）。',
+      '主炮非跳弹直击/回旋在 2/3 档或已贯穿(≥1)命中时触发穿芯：附加 +25% 破甲，命中带盾灰者时 62% 伤害无视护盾与护盾减伤直扣本体 HP（执潮者仍遵守换相锁血）；全档位及贯穿命中无盾常规灰者时直伤均降至 95%（重甲、高硬、曾带盾精英与执潮者免受降伤，焦区与跳弹不受影响），与破甲熔炉互斥（排除燃雷迫炮）。',
     playstyleShift:
       '主动推入 2/3 高速档位或排队串穿激活穿芯破甲，专精透壳点杀熔甲重灰、炉盾前卫与执潮者护盾期，不再被高额护盾减伤与厚甲拖死。',
     tradeoffSummary:
-      '全档位与贯穿命中无盾常规灰者均承受 94% 直伤折损，且与破甲熔炉双向互斥，要求玩家在高档控热或贯穿站位与常规清群效率间做出取舍。',
+      '全档位与贯穿命中无盾常规灰者均承受 95% 直伤折损，且与破甲熔炉双向互斥，要求玩家在高档控热或贯穿站位与常规清群效率间做出取舍。',
     effects: [
       {
         kind: 'casing_bypass_core',
-        shieldBypassRatio: 0.42,
+        shieldBypassRatio: 0.62,
         heavyArmorShredBonus: 0.25,
-        unshieldedDamageMultiplier: 0.94,
+        unshieldedDamageMultiplier: 0.95,
         suppressShieldBreakTriggers: true,
       },
     ],
@@ -1187,7 +1187,7 @@ const SCORCH_FUEL_AIR: ExpansionUpgradeCardDef = {
     targetRule: 'impact_trigger',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '仅在有焦区来源（燃雷迫炮/埋信引燃栓/震雷地桩）时入池。主炮命中预热 ≥ 0.25 秒焦区内灰者或迫炮覆盖已预热焦区时，吞噬最旧焦区（迫炮引爆焦区时不留新火区）：以 145% 范围炸出随整备缩放的油气爆伤（剩余灼烧 ×2.35 + 按余时比例附 38 伤，基础封顶 95–130，50% 破甲，同帧限 2 爆、同目标 0.25 秒冷却）；产热 +8%、迫炮爆径 95%。',
+      '仅在有焦区来源（燃雷迫炮/埋信引燃栓/震雷地桩）时入池。主炮命中预热 ≥ 0.25 秒焦区内灰者或迫炮覆盖已预热焦区时，吞噬最旧焦区（迫炮引爆焦区时不留新火区）：以 145% 范围炸出随整备缩放的油气爆伤（剩余灼烧 ×2.75 + 按余时比例附 48 伤，基础封顶 95–150，50% 破甲，同帧限 2 爆、同目标 0.25 秒冷却）；产热 +8%、迫炮爆径 95%。',
     playstyleShift:
       '把「留地焦区慢烤」升级为「先铺火、等 0.25 秒立刻点爆清屏」的瞬时高爆二段连招，迫炮引爆焦区后需重新铺火形成节拍循环。',
     tradeoffSummary:
@@ -1198,9 +1198,9 @@ const SCORCH_FUEL_AIR: ExpansionUpgradeCardDef = {
         armingGraceSec: 0.25,
         blastRadiusMultiplier: 1.45,
         maxBlastRadiusPx: 165,
-        remainingBurnDamageRatio: 2.35,
-        flatBonusDamage: 38,
-        minDamageCap: 130,
+        remainingBurnDamageRatio: 2.75,
+        flatBonusDamage: 48,
+        minDamageCap: 150,
         maxBaseDamageCapMult: 2.0,
         armorShred: 0.5,
         maxDetonationsPerTick: 2,
@@ -1271,15 +1271,15 @@ const KINETIC_BULWARK_SLAM: ExpansionUpgradeCardDef = {
     targetRule: 'defense_response',
     trigger: 'on_player_hit',
     ruleChangeSummary:
-      '选卡叠铸 10 盾、每潮保底补至 10 并跨潮保留（单持限 24，搭泄压罩限 36，池上限 ≥ 48，过热清罩，与蓄盾重轰互斥）；近防 160 距非反震击杀补 2 盾（单潮上限 6）。吸伤 ≥ 14 或 ≥ 10 碎裂（2.80 秒冷却）放半圆反震（50+1.2×吸伤，吸伤封顶 48，未满按比例折算、45% 破甲）并震退；直伤 92%、普攻击退减半。',
+      '选卡叠铸 14 盾、每潮保底补至 14 并跨潮保留（单持限 24，搭泄压罩限 36，池上限 ≥ 48，过热清罩，与蓄盾重轰互斥）；近防 160 距非反震击杀补 3 盾（单潮上限 12）。吸伤 ≥ 14 或 ≥ 10 碎裂（2.80 秒冷却，未触震碎裂保留蓄伤）放半圆反震（50+1.2×吸伤，吸伤封顶 48，未满按比例折算、45% 破甲）并震退；直伤 92%、普攻击退减半。',
     playstyleShift:
       '从「寸步不让死防贴脸」变成「近防击杀续盾并刻意用护罩吃满 14 伤引爆半圆大反震把前排掀回中场」的自循环盾反流。',
     tradeoffSummary:
-      '全炮型主炮直伤永久 -8%、普攻击退砍半，失手过热立即清罩且与蓄盾重轰互斥，单潮近防补盾上限 6（反震击杀不续盾）、碎盾不足 10 伤不触发反震。',
+      '全炮型主炮直伤永久 -8%、普攻击退砍半，失手过热立即清罩且与蓄盾重轰互斥，单潮近防补盾上限 12（反震击杀不续盾）、碎盾不足 10 伤不触发反震。',
     effects: [
       {
         kind: 'kinetic_bulwark_slam',
-        tideStartShield: 10,
+        tideStartShield: 14,
         minMaxBarrier: 48,
         absorbTriggerThreshold: 14,
         minShatterAbsorb: 10,
@@ -1307,20 +1307,20 @@ const KINETIC_BULWARK_SLAM: ExpansionUpgradeCardDef = {
 // Batch 2B: 5 Expansion Cards (#24, #30, #38, #44, #57)
 const FURNACE_OVERPRESSURE: ExpansionUpgradeCardDef = {
   id: 'chassis-furnace-overpressure', name: '窑压蓄爆膛', category: 'chassis', archetype: 'thermal', rarity: 'rare',
-  oneLiner: '超频蓄熔压，≥3层缩锁25%且首击命中炸破甲熔渣',
+  oneLiner: '超频蓄压，≥2层缩锁20–30%且首击命中炸破甲熔渣',
   tags: ['overheat_payoff', 'overclock_stack', 'slag_blast'],
   ruleHook: {
     targetRule: 'heat_cycle', trigger: 'on_overheat',
-    ruleChangeSummary: '3 超频档开火每耗 10 热叠 1 层熔压（限 5 层，离 3 档或停火 1.20 秒清零；过热保留，≥3 层过热锁死 -25%）。解锁首弹零热免散并清层（上膛首击固定不吃红线增伤）：直伤 +7%/层、首击命中炸熔渣（60/层、上限 300、随整备增伤、55% 破甲）。3 档失红线且散射 +3°；与熔芯泄爆/紧急泄压罩/红线稳压阀互斥（排除余烬/裂口/骤雨/折潮）。',
-    playstyleShift: '将过热重写为蓄能巅峰——主动挂 3 档连射耗热叠满 5 层熔压强行过热，借 ≥3 层缩锁 25% 快速解锁并用零热满载精准首弹命中核心炸穿重甲，无缝循环下一轮蓄压。',
+    ruleChangeSummary: '3 超频档开火每耗 10 热叠 1 层熔压（限 5 层，离 3 档或停火 2 秒清零；过热保留，2/3–4/5 层锁死 -20/25/30%）。解锁首弹零热免散并清层（上膛首击固定不吃红线增伤）：直伤 +7%/层、首击命中炸熔渣（60/层、上限 300、随整备增伤、55% 破甲）。3 档失红线且散射 +3°；与熔芯泄爆/紧急泄压罩/红线稳压阀互斥（排除余烬/裂口/骤雨/折潮）。',
+    playstyleShift: '将过热重写为蓄能巅峰——主动挂 3 档连射耗热叠满 5 层熔压强行过热，借 ≥2 层缩锁 20%–30% 快速解锁并用零热满载精准首弹命中核心炸穿重甲，无缝循环下一轮蓄压。',
     tradeoffSummary: '3 超频档失去固有红线 +45% 增伤并额外增加 3° 散射，每次兑现爆发前须先承压进入过热且首弹须命中目标才会引爆，且与熔芯泄爆/紧急泄压罩/红线稳压阀互斥。',
     effects: [{
-      kind: 'furnace_overpressure_chamber', heatPerStack: 10, maxStacks: 5, idleResetSec: 1.2,
-      directDamageBonusPerStack: 0.07, blastRadiusRoadUnits: 130, blastDamagePerStack: 60,
+      kind: 'furnace_overpressure_chamber', heatPerStack: 10, maxStacks: 5, idleResetSec: 2.0,
+      directDamageBonusPerStack: 0.07, blastRadiusRoadUnits: 155, blastDamagePerStack: 60,
       blastDamageCap: 300, blastArmorShred: 0.55, tier3SpreadAddDeg: 3,
     }],
   },
-  draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 6, excludedTurrets: ['cinderlob', 'mawbore', 'ashrain', 'tidereel'], exclusiveGroup: 'overheat_stance', conflictsWithCardIds: ['chassis-redline-governor'] },
+  draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 6, excludedTurrets: ['cinderlob', 'mawbore', 'ashrain', 'tidereel'], exclusiveGroup: 'overheat_stance', conflictsWithCardIds: ['chassis-redline-governor'] },
 };
 
 const VACUUM_SLIPSTREAM: ExpansionUpgradeCardDef = {
@@ -1365,7 +1365,7 @@ const CAPACITOR_STRIKE: ExpansionUpgradeCardDef = {
   tags: ['hit_counter', 'chain_stun', 'crit_convert'],
   ruleHook: {
     targetRule: 'impact_trigger', trigger: 'on_hit',
-    ruleChangeSummary: '有效命中满 5 层蓄荷（换靶 +2、同靶 +1，单轮限 2 击，0.85 秒冷却内不计层，2 秒无命中每秒衰 1 层，空劈保 4 层）降链雷 3 击：每击按原暴率与暴伤转破甲雷伤（8+22% 基伤×暴击转化，基础上限 120 随整备增伤、35% 破甲）并麻痹 0.35 秒（1.8 秒免疫）；常规暴击归零（排除余烬/裂口）。',
+    ruleChangeSummary: '有效命中满 5 层蓄荷（首击换靶 +2、同靶/贯穿次击 +1，单轮限 2 击，0.85 秒冷却内不计层，2 秒无命中每秒衰 1 层，空劈保 4 层）降链雷 3 击：每击按原暴率与暴伤转破甲雷伤（8+22% 基伤×暴击转化，基础上限 120 随整备增伤、35% 破甲）并麻痹 0.35 秒（1.8 秒免疫）；常规暴击归零（排除余烬/裂口）。',
     playstyleShift: '舍弃随机暴击波动并打破站桩单点——主动左右换靶甩枪每 3 击速发破甲链雷麻痹，单挑执潮者则稳打五击一雷。',
     tradeoffSummary: '常规射击暴击率永久归零，单点同靶蓄能慢且 0.85 秒冷却不计层、2.0 秒断击逐步衰减，单体慢速集火时失去暴击爆发。',
     effects: [{
@@ -1383,13 +1383,13 @@ const SLAG_MINE_STAKE: ExpansionUpgradeCardDef = {
   tags: ['deployable_mine', 'shootable_detonate', 'burn_zone'],
   ruleHook: {
     targetRule: 'fire_cadence', trigger: 'on_fire',
-    ruleChangeSummary: '持续开火每 3.50 秒于前方侧翼公路埋 1 枚地桩（预热 0.30 秒、限 3 枚、不顶替他物）：灰者靠近炸 36 伤（35% 破甲，留半时 1.25 秒 70 距焦区）；主炮手打（单弹限爆 1 枚并耗 1 贯穿）扩爆 98 伤（45% 破甲、微击退）并留 2.50 秒 18 DPS 宽焦区（爆伤与焦区均随整备增伤）；主炮直伤降至 96%、弹速降至 92%（排除余烬）。',
+    ruleChangeSummary: '持续开火每 3.50 秒于前方侧翼公路埋 1 枚地桩（预热 0.30 秒、限 3 枚、不顶替他物）：灰者靠近炸 28 伤（35% 破甲，留半时 1.25 秒 70 距焦区）；主炮手打（单弹限爆 1 枚并耗 1 贯穿）扩爆 84 伤（45% 破甲、微击退）并留 2.50 秒 18 DPS 宽焦区（爆伤与焦区均随整备增伤）；主炮直伤降至 96%、弹速降至 92%（排除余烬）。',
     playstyleShift: '持续压制火力同步在侧翼公路铺设地桩，看准重甲群靠近瞬间主动甩枪点爆，打出大范围扩爆与持久宽焦区联动。',
     tradeoffSummary: '主炮直伤降至 96%、弹速降至 92%，且手打地桩消耗 1 层贯穿并须主动甩枪引爆（排除余烬迫炮）。',
     effects: [{
       kind: 'slag_mine_stake_deploy', spawnIntervalSec: 3.5, activeFireSpanSec: 2.0, armingDelaySec: 0.3,
-      stakeLifetimeSec: 18.0, maxActiveStakes: 3, proximityTriggerRoadUnits: 42, proximityDamage: 36,
-      proximityBlastRoadUnits: 75, proximityArmorShred: 0.35, empoweredDamage: 98, empoweredBlastRoadUnits: 115,
+      stakeLifetimeSec: 18.0, maxActiveStakes: 3, proximityTriggerRoadUnits: 42, proximityDamage: 28,
+      proximityBlastRoadUnits: 75, proximityArmorShred: 0.35, empoweredDamage: 84, empoweredBlastRoadUnits: 115,
       empoweredArmorShred: 0.45, empoweredKnockbackRoadUnits: 20, burnRadiusRoadUnits: 95, burnDurationSec: 2.5,
       burnDps: 18, directDamageMultiplier: 0.96, projectileSpeedMultiplier: 0.92, mortarFuseAddSec: 0,
     }],

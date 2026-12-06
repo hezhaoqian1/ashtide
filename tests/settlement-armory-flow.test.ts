@@ -5326,7 +5326,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       s.events.emit('shutdown');
     }
 
-    // 32b-2: hull_reinforce Lv.0 -> external Lv.1 + ash=50 -> handleArmoryBonusAction says 需要 85 灰烬 (NOT 需要 20 灰烬)
+    // 32b-2: hull_reinforce Lv.0 -> external Lv.1 + ash=50 -> handleArmoryBonusAction uses live Lv.1 cost 85 (missing 35, NOT stale cost 20)
     {
       const storage = createMemoryStorage();
       win.localStorage = storage;
@@ -5350,8 +5350,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
 
       s.handleArmoryBonusAction(staleBonusEntry, 0);
       expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
-      expect(s.armoryNotice).toContain('需要 85 灰烬');
-      expect(s.armoryNotice).not.toContain('需要 20 灰烬');
+      expect(s.armoryNotice).toContain('还差 35 / 需 85');
+      expect(s.armoryNotice).not.toContain('需 20');
 
       s.events.emit('shutdown');
     }
@@ -10597,6 +10597,408 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
           }
         }
       }
+    }
+  });
+
+  it('57. [Wave-24A] Tapping unaffordable Armory Rule Cards & Bonuses plays tactile locked audio, shows exact missing-Ash deficit + gold-tile pull (<= 448px single-line), renders calm monotonic zero-earcut 360ms amber rim, clears cleanly across lifecycles, and stays silent in ?cards=all read-only mode', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+
+    type SlotRect = { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+    type Wave24ASceneAccess = SceneTestAccess & {
+      armoryNotice: string;
+      armoryLockedPulseMs: number;
+      armoryLockedPulseRect: SlotRect | null;
+      getArmoryCardSlotRect: (i: number) => SlotRect;
+      getArmoryBonusSlotRect: (i: number) => SlotRect;
+      closeTurretShowcase: () => void;
+      closeArmoryResumeRun: (fromPointerClick?: boolean) => void;
+      closeArmoryAndLaunch: (fromPointerClick?: boolean) => void;
+    };
+
+    const fakeTextObj = {
+      context: {
+        measureText: (str: string) => ({ width: estimateCjk12PxWidth(str) }),
+      },
+    };
+
+    const getAmberRimRects = (
+      rects: ReadonlyArray<{ x: number; y: number; w: number; h: number; color: number; alpha: number }>,
+      slot: SlotRect,
+    ) =>
+      rects.filter(
+        (r) =>
+          r.color === 0xfbbf24 &&
+          ((r.x === slot.x && r.y === slot.y && r.w === slot.w && r.h === 2) ||
+            (r.x === slot.x && r.y === slot.y + slot.h - 2 && r.w === slot.w && r.h === 2) ||
+            (r.x === slot.x && r.y === slot.y + 2 && r.w === 2 && r.h === slot.h - 4) ||
+            (r.x === slot.x + slot.w - 2 && r.y === slot.y + 2 && r.w === 2 && r.h === slot.h - 4)),
+      );
+
+    const emitTouchTap = (s: Wave24ASceneAccess, pointerId: number, x: number, y: number): void => {
+      s.input.emit('pointerdown', {
+        id: pointerId,
+        x,
+        y,
+        button: 0,
+        wasTouch: true,
+        isDown: true,
+        leftButtonDown: () => true,
+        rightButtonDown: () => false,
+      });
+      s.input.emit('pointerup', {
+        id: pointerId,
+        x,
+        y,
+        button: 0,
+        wasTouch: true,
+        isDown: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => false,
+      });
+    };
+
+    const assertSingleLineDeficitNotice = (
+      s: Wave24ASceneAccess,
+      label: string,
+    ): void => {
+      const txt = s.armoryNoticeLabel.text;
+      expect(txt, `${label}: includes 灰烬不足`).toContain('灰烬不足');
+      expect(s.armoryNoticeLabel.style.color, `${label}: #fca5a5 warning color`).toBe('#fca5a5');
+      expect(txt, `${label}: no dangling punctuation before ellipsis`).not.toMatch(/[\s，、；：]…/);
+      expect(
+        estimateCjk12PxWidth(txt),
+        `${label}: "${txt}" exceeded 448px (${estimateCjk12PxWidth(txt)}px)`,
+      ).toBeLessThanOrEqual(448);
+      expect(
+        s.armoryNoticeLabel.style.wordWrap?.callback?.(txt, fakeTextObj),
+        `${label}: wrapped across lines`,
+      ).not.toContain('\n');
+    };
+
+    try {
+      // --- Part 1: 20 Ash (2 affordable Lv.1 bonuses: hull_reinforce 20, cooling_manifold 20) ---
+      const storage = createMemoryStorage();
+      win.location.search = '';
+      win.localStorage = storage;
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 20,
+        totalAshEarned: 20,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as Wave24ASceneAccess;
+
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armoryLockedPulseMs).toBe(0);
+      expect(s.armoryLockedPulseRect).toBeNull();
+
+      const lockedClickSpy = vi.spyOn(s.soundEngine, 'playOverheatLockedClick');
+
+      // Tap unaffordable Bonus slot 1 (膛线定标, cost 22, missing 2, 2 affordable gold tiles)
+      const bonus1Rect = s.getArmoryBonusSlotRect(1);
+      emitTouchTap(s, 101, bonus1Rect.x + bonus1Rect.w * 0.5, bonus1Rect.y + bonus1Rect.h * 0.5);
+      expect(lockedClickSpy).toHaveBeenCalledTimes(1);
+      expect(s.armoryLockedPulseMs).toBe(360);
+      expect(s.armoryLockedPulseRect).toEqual(bonus1Rect);
+      expect(s.armoryUnlockPulseMs).toBe(0);
+      expect(s.armoryUnlockPulseRect).toBeNull();
+
+      s.renderOverlays();
+      expect(s.armoryNoticeLabel.text).toBe(
+        '灰烬不足（还差 2 / 需 22）：升级 膛线定标 · 可先强化 2 项金框',
+      );
+      assertSingleLineDeficitNotice(s, 'bonus slot 1 at 20 Ash');
+
+      // Calm monotonic zero-earcut 2px amber feedback rim at alpha = 0.85 (WCAG 1.4.11 >= 3:1 vs #101723)
+      expect(s.overlayGfx.strokePathCalls).toBe(0);
+      expect(s.overlayGfx.fillPathCalls).toBe(0);
+      expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+      expect(s.overlayGfx.strokeRoundedRectCalls).toBe(0);
+      expect(s.overlayGfx.fillCircleCalls).toBe(0);
+      expect(s.overlayGfx.arcCalls).toBe(0);
+      const rimStart = getAmberRimRects(s.overlayGfx.fillRects, bonus1Rect);
+      expect(rimStart).toHaveLength(4);
+      const alphaStart = rimStart[0]!.alpha;
+      expect(alphaStart).toBeCloseTo(0.85, 4);
+      expect(contrastRatioHex(0xfbbf24, alphaStart, 0x101723)).toBeGreaterThanOrEqual(3.0);
+
+      // Establish monotonic clock, then verify backwards timestamp (wallSafeDt === 0) does NOT decay pulse
+      scene.update(1000, 16);
+      const msAfterFirstTick = s.armoryLockedPulseMs;
+      expect(msAfterFirstTick).toBe(344);
+      scene.update(900, 50); // backwards clock -> wallSafeDt = 0
+      expect(s.armoryLockedPulseMs).toBe(msAfterFirstTick);
+
+      // Monotonic decay via wallSafeDt to mid-pulse & full expiry to 0
+      scene.update(1164, 164); // 164ms -> clamped to MAX_FRAME_DELTA_MS (100ms), remaining 244ms
+      expect(s.armoryLockedPulseMs).toBeLessThan(msAfterFirstTick);
+      expect(s.armoryLockedPulseMs).toBeGreaterThan(0);
+      const rimMid = getAmberRimRects(s.overlayGfx.fillRects, bonus1Rect);
+      expect(rimMid).toHaveLength(4);
+      expect(rimMid[0]!.alpha).toBeLessThan(alphaStart);
+      expect(rimMid[0]!.alpha).toBeCloseTo(0.85 * (s.armoryLockedPulseMs / 360), 4);
+
+      for (let i = 0; i < 8; i += 1) {
+        scene.update(1214 + i * 50, 50);
+      }
+      expect(s.armoryLockedPulseMs).toBe(0);
+      expect(s.armoryLockedPulseRect).toBeNull();
+      expect(getAmberRimRects(s.overlayGfx.fillRects, bonus1Rect)).toHaveLength(0);
+
+      // Steady-state zero-alloc invariant after pulse expires: 0 store.getState(), 0 getCatalogSnapshot(), 0 redraws
+      const getStateSpy = vi.spyOn(scene.getMetaStore(), 'getState');
+      const getSnapshotSpy = vi.spyOn(scene.getMetaStore(), 'getCatalogSnapshot');
+      const steadyClears = s.overlayGfx.clearCalls;
+      for (let f = 0; f < 30; f += 1) {
+        scene.update(2000 + f * 16.67, 16.67);
+      }
+      expect(getStateSpy).toHaveBeenCalledTimes(0);
+      expect(getSnapshotSpy).toHaveBeenCalledTimes(0);
+      expect(s.overlayGfx.clearCalls).toBe(steadyClears);
+      getStateSpy.mockRestore();
+      getSnapshotSpy.mockRestore();
+
+      // --- Part 2: Unaffordable Rule Cards at 20 Ash (冷膛首弹 65 & 薄壳死斗 95 + exclusion suffix) ---
+      const card0Rect = s.getArmoryCardSlotRect(0);
+      emitTouchTap(s, 102, card0Rect.x + card0Rect.w * 0.5, card0Rect.y + card0Rect.h * 0.5);
+      expect(lockedClickSpy).toHaveBeenCalledTimes(2);
+      expect(s.armoryLockedPulseMs).toBe(360);
+      expect(s.armoryLockedPulseRect).toEqual(card0Rect);
+      expect(s.armoryUnlockPulseMs).toBe(0);
+      s.renderOverlays();
+      expect(s.armoryNoticeLabel.text).toMatch(/^灰烬不足（还差 45 \/ 需 65）：「冷膛首弹」 · /);
+      assertSingleLineDeficitNotice(s, 'card slot 0 冷膛首弹 at 20 Ash');
+
+      const card3Rect = s.getArmoryCardSlotRect(3);
+      emitTouchTap(s, 103, card3Rect.x + card3Rect.w * 0.5, card3Rect.y + card3Rect.h * 0.5);
+      expect(lockedClickSpy).toHaveBeenCalledTimes(3);
+      expect(s.armoryLockedPulseMs).toBe(360);
+      expect(s.armoryLockedPulseRect).toEqual(card3Rect);
+      expect(s.armoryUnlockPulseMs).toBe(0);
+      s.renderOverlays();
+      expect(s.armoryNoticeLabel.text).toMatch(
+        /^灰烬不足（还差 75 \/ 需 95）：「薄壳死斗」（不适断脊） · /,
+      );
+      assertSingleLineDeficitNotice(s, 'card slot 3 薄壳死斗 at 20 Ash');
+      expect(getAmberRimRects(s.overlayGfx.fillRects, card3Rect)).toHaveLength(4);
+      expect(getAmberRimRects(s.overlayGfx.fillRects, card0Rect)).toHaveLength(0);
+      expect(s.overlayGfx.strokePathCalls).toBe(0);
+
+      // --- Part 3: Clean lifecycle clears (unlock, openTurretShowcase, openArmory, closeArmory, startNewRun, shutdown) ---
+      // 3a. Successful bonus unlock clears armoryLockedPulse cleanly and triggers armoryUnlockPulse
+      const bonus0Rect = s.getArmoryBonusSlotRect(0); // 壁垒补强 cost 20 -> affordable!
+      emitTouchTap(s, 104, bonus0Rect.x + bonus0Rect.w * 0.5, bonus0Rect.y + bonus0Rect.h * 0.5);
+      expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(s.armoryLockedPulseMs).toBe(0);
+      expect(s.armoryLockedPulseRect).toBeNull();
+      expect(s.armoryUnlockPulseMs).toBe(420);
+
+      // 3b. At 0 Ash (affordableCount === 0), unaffordable Bonus omits '可先强化'
+      emitTouchTap(s, 105, bonus1Rect.x + bonus1Rect.w * 0.5, bonus1Rect.y + bonus1Rect.h * 0.5);
+      expect(lockedClickSpy).toHaveBeenCalledTimes(4);
+      expect(s.armoryLockedPulseMs).toBe(360);
+      s.renderOverlays();
+      expect(s.armoryNoticeLabel.text).toBe('灰烬不足（还差 22 / 需 22）：升级 膛线定标');
+      expect(s.armoryNoticeLabel.text).not.toContain('可先强化');
+      assertSingleLineDeficitNotice(s, 'bonus slot 1 at 0 Ash');
+
+      // 3c. openTurretShowcase clears armoryLockedPulse
+      s.handleArmoryClick(
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+        false,
+      );
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      expect(s.armoryLockedPulseMs).toBe(0);
+      expect(s.armoryLockedPulseRect).toBeNull();
+      s.closeTurretShowcase();
+      advanceMs(scene, 200, 50);
+
+      // 3d. openArmory clears armoryLockedPulse
+      emitTouchTap(s, 106, bonus1Rect.x + bonus1Rect.w * 0.5, bonus1Rect.y + bonus1Rect.h * 0.5);
+      expect(s.armoryLockedPulseMs).toBe(360);
+      s.openArmory(0);
+      expect(s.armoryLockedPulseMs).toBe(0);
+      expect(s.armoryLockedPulseRect).toBeNull();
+
+      // 3e. closeArmoryResumeRun clears armoryLockedPulse
+      emitTouchTap(s, 107, bonus1Rect.x + bonus1Rect.w * 0.5, bonus1Rect.y + bonus1Rect.h * 0.5);
+      expect(s.armoryLockedPulseMs).toBe(360);
+      s.closeArmoryResumeRun(false);
+      expect(s.armoryLockedPulseMs).toBe(0);
+      expect(s.armoryLockedPulseRect).toBeNull();
+
+      // 3f. closeArmoryAndLaunch clears armoryLockedPulse
+      s.openArmory(0);
+      emitTouchTap(s, 108, bonus1Rect.x + bonus1Rect.w * 0.5, bonus1Rect.y + bonus1Rect.h * 0.5);
+      expect(s.armoryLockedPulseMs).toBe(360);
+      s.closeArmoryAndLaunch(false);
+      expect(s.armoryLockedPulseMs).toBe(0);
+      expect(s.armoryLockedPulseRect).toBeNull();
+
+      // 3g. startNewRun clears armoryLockedPulse
+      s.openArmory(0);
+      emitTouchTap(s, 109, bonus1Rect.x + bonus1Rect.w * 0.5, bonus1Rect.y + bonus1Rect.h * 0.5);
+      expect(s.armoryLockedPulseMs).toBe(360);
+      s.startNewRun(99802);
+      expect(s.armoryLockedPulseMs).toBe(0);
+      expect(s.armoryLockedPulseRect).toBeNull();
+
+      // --- Part 4: Exhaustive <= 448px single-line width audit across ALL 4 Cards & ALL 4 Bonuses (including 3-digit costs & worst-case exclusions) ---
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        totalAshEarned: 0,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      s.openArmory(0);
+      const expectedCardCosts = [65, 75, 85, 95] as const;
+      for (let i = 0; i < 4; i += 1) {
+        const r = s.getArmoryCardSlotRect(i);
+        emitTouchTap(s, 110 + i, r.x + r.w * 0.5, r.y + r.h * 0.5);
+        s.renderOverlays();
+        expect(s.armoryLockedPulseMs).toBe(360);
+        expect(s.armoryLockedPulseRect).toEqual(r);
+        expect(s.armoryNoticeLabel.text).toContain(
+          `还差 ${expectedCardCosts[i]} / 需 ${expectedCardCosts[i]}`,
+        );
+        assertSingleLineDeficitNotice(s, `0 Ash card slot ${i}`);
+      }
+
+      // High-tier 3-digit bonus costs (260, 290, 260, 275) with affordableCount > 0 (ash=250 makes all 4 cards + turrets affordable -> 2-digit affordableCount!)
+      scene.getMetaStore().resetForTesting({
+        ash: 250,
+        totalAshEarned: 1500,
+        bonusLevels: {
+          hull_reinforce: 4, // next cost 260 (missing 10)
+          barrel_calibration: 4, // next cost 290 (missing 40)
+          cooling_manifold: 4, // next cost 260 (missing 10)
+          ash_salvage: 3, // next cost 275 (missing 25)
+        },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      const expectedHighBonusCosts = [260, 290, 260, 275] as const;
+      for (let i = 0; i < 4; i += 1) {
+        const r = s.getArmoryBonusSlotRect(i);
+        emitTouchTap(s, 120 + i, r.x + r.w * 0.5, r.y + r.h * 0.5);
+        s.renderOverlays();
+        const cost = expectedHighBonusCosts[i]!;
+        expect(s.armoryNoticeLabel.text).toContain(`还差 ${cost - 250} / 需 ${cost}`);
+        expect(s.armoryNoticeLabel.text).toContain('可先强化 ');
+        expect(s.armoryNoticeLabel.text).toContain(' 项金框');
+        assertSingleLineDeficitNotice(s, `3-digit bonus slot ${i} with affordableCount>0`);
+      }
+
+      // 3-digit missing Ash + 3-digit cost (0 Ash at Lv.4/Lv.3)
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        totalAshEarned: 1500,
+        bonusLevels: {
+          hull_reinforce: 4,
+          barrel_calibration: 4,
+          cooling_manifold: 4,
+          ash_salvage: 3,
+        },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      for (let i = 0; i < 4; i += 1) {
+        const r = s.getArmoryBonusSlotRect(i);
+        emitTouchTap(s, 130 + i, r.x + r.w * 0.5, r.y + r.h * 0.5);
+        s.renderOverlays();
+        const cost = expectedHighBonusCosts[i]!;
+        expect(s.armoryNoticeLabel.text).toContain(`还差 ${cost} / 需 ${cost}`);
+        expect(s.armoryNoticeLabel.text).not.toContain('可先强化');
+        assertSingleLineDeficitNotice(s, `3-digit bonus slot ${i} at 0 Ash`);
+      }
+
+      // Shutdown clears armoryLockedPulse cleanly
+      expect(s.armoryLockedPulseMs).toBe(360);
+      lockedClickSpy.mockRestore();
+      s.events.emit('shutdown');
+      expect(s.armoryLockedPulseMs).toBe(0);
+      expect(s.armoryLockedPulseRect).toBeNull();
+
+      // --- Part 4b: Desktop mouse leftClick parity (locked card & bonus trigger audio, deficit copy & 360ms amber rim) ---
+      {
+        const deskStorage = createMemoryStorage();
+        win.location.search = '';
+        win.localStorage = deskStorage;
+        const deskScene = new AshtideScene();
+        deskScene.getMetaStore().resetForTesting({
+          ash: 20,
+          totalAshEarned: 20,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        deskScene.create();
+        const ds = deskScene as unknown as Wave24ASceneAccess;
+        ds.openArmory(0);
+        const deskLockedSpy = vi.spyOn(ds.soundEngine, 'playOverheatLockedClick');
+        const db1 = ds.getArmoryBonusSlotRect(1);
+        leftClick(ds, db1.x + db1.w * 0.5, db1.y + db1.h * 0.5);
+        ds.renderOverlays();
+        expect(deskLockedSpy).toHaveBeenCalledTimes(1);
+        expect(ds.armoryLockedPulseMs).toBe(360);
+        expect(ds.armoryLockedPulseRect).toEqual(db1);
+        expect(ds.armoryNoticeLabel.text).toBe(
+          '灰烬不足（还差 2 / 需 22）：升级 膛线定标 · 可先强化 2 项金框',
+        );
+        const dc3 = ds.getArmoryCardSlotRect(3);
+        leftClick(ds, dc3.x + dc3.w * 0.5, dc3.y + dc3.h * 0.5);
+        ds.renderOverlays();
+        expect(deskLockedSpy).toHaveBeenCalledTimes(2);
+        expect(ds.armoryLockedPulseMs).toBe(360);
+        expect(ds.armoryLockedPulseRect).toEqual(dc3);
+        expect(ds.armoryNoticeLabel.text).toMatch(
+          /^灰烬不足（还差 75 \/ 需 95）：「薄壳死斗」（不适断脊） · /,
+        );
+        deskLockedSpy.mockRestore();
+        ds.events.emit('shutdown');
+      }
+
+      // --- Part 5: Read-only ?cards=all mode stays strictly silent (0 lockedClick, 0 pulse, 0 writes) ---
+      const roStorage = createMemoryStorage();
+      saveMetaSave(roStorage, {
+        ...createDefaultMetaSaveData(),
+        ash: 0,
+        totalAshEarned: 0,
+      });
+      win.location.search = '?cards=all';
+      win.localStorage = roStorage;
+
+      const roScene = new AshtideScene();
+      roScene.create();
+      const rs = roScene as unknown as Wave24ASceneAccess;
+      rs.openArmory(0);
+      rs.renderOverlays();
+
+      const roLockedSpy = vi.spyOn(rs.soundEngine, 'playOverheatLockedClick');
+      const roSetItemSpy = vi.spyOn(roStorage, 'setItem');
+      for (const rect of [
+        rs.getArmoryCardSlotRect(0),
+        rs.getArmoryCardSlotRect(3),
+        rs.getArmoryBonusSlotRect(0),
+        rs.getArmoryBonusSlotRect(1),
+      ]) {
+        leftClick(rs, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+        expect(rs.armoryLockedPulseMs).toBe(0);
+        expect(rs.armoryLockedPulseRect).toBeNull();
+        expect(rs.armoryNotice).toBe('测试卡池模式不可消耗灰烬或改写存档');
+      }
+      expect(roLockedSpy).toHaveBeenCalledTimes(0);
+      expect(roSetItemSpy).toHaveBeenCalledTimes(0);
+      roLockedSpy.mockRestore();
+      roSetItemSpy.mockRestore();
+      rs.events.emit('shutdown');
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
     }
   });
 });
