@@ -1972,9 +1972,6 @@ export function stepTidebringerAbilities(
               const currentHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
               const ventCool = Math.min(currentHeat, rawVentCool);
               turret.heat = Math.max(0, currentHeat - ventCool);
-              if (turret.heat <= 0) {
-                turret.ceaseFireTicks = undefined;
-              }
               syncTurretRedlineZoneAfterVent(state);
               events.push({
                 type: 'boss_ability',

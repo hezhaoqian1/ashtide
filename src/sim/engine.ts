@@ -1942,9 +1942,6 @@ function applyKillHeatVent(
     const cappedRefund = maxPerSec > 0 ? Math.min(rawKillRefund, budget) : rawKillRefund;
     const vented = Math.min(currentHeat, cappedRefund);
     turret.heat = Math.max(0, currentHeat - vented);
-    if (turret.heat <= 0) {
-      turret.ceaseFireTicks = undefined;
-    }
     if (maxPerSec > 0 && vented > 0) {
       budget = Math.max(0, budget - vented);
       state.cardMods.killHeatRefundBudget = budget;
@@ -7355,7 +7352,8 @@ function stepTurret(
     !wantsFire &&
     !firedThisTick &&
     turret.shotsFired > 0 &&
-    turret.heat > 0 &&
+    Number.isFinite(turret.heat) &&
+    turret.heat >= 0 &&
     !turret.overheated
   ) {
     const prevCease =
