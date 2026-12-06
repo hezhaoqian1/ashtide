@@ -17694,6 +17694,11 @@ export class AshtideScene extends Phaser.Scene {
               if (ev.counterplayBreak === true) {
                 // [Commit #79A] Cease-fire vent-deflect counterplay success: cool-cyan relief rings,
                 // 8 upward coolant sparks, positive callout, bright playHeatVent(true), & suppress punitive scorch blast/SFX.
+                // Reticle counterplay-break Kind 2 (Crystalline Cyan) strictly requires authoritative counterplayBreak === true
+                // while preserving Kind 1 (charge_interrupt Imperial Gold) priority on the same tick.
+                if (tickCounterplayBreakKind !== 1) {
+                  tickCounterplayBreakKind = 2;
+                }
                 const reliefCyan = flashVisible ? 0x7dd3fc : 0x5ea3cc;
                 const ventCoreCyan = flashVisible ? 0xbae6fd : 0x8ec5df;
                 this.considerCustomShake(1.4, -Math.PI / 2, 80);
