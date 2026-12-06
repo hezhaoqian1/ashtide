@@ -1,9 +1,13 @@
 import { UPGRADE_CARDS } from '../../src/data/cards.ts';
-import { EXPANSION_CARD_BY_ID } from '../../src/data/cardsExpansion.ts';
+import { ALL_UPGRADE_CARDS, EXPANSION_CARD_BY_ID } from '../../src/data/cardsExpansion.ts';
 import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
 import type { TurretId } from '../../src/data/types.ts';
 import { ROAD_TO_WORLD_SCALE } from '../../src/sim/constants.ts';
-import { createBotPolicyRuntime, type BotCardConstants } from './bot-policy.ts';
+import {
+  buildCardConflictMap,
+  createBotPolicyRuntime,
+  type BotCardConstants,
+} from './bot-policy.ts';
 import type { SeededMetaStoragePayload } from './meta-seed.ts';
 import type { BotPolicyName, PlaytestMode } from './types.ts';
 
@@ -43,6 +47,12 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   );
   const vacuumSlip = EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']?.ruleHook.effects.find(
     (e) => e.kind === 'vacuum_slipstream_lane',
+  );
+  const coldBore = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')?.ruleHook.effects.find(
+    (e) => e.kind === 'cold_bore_burst',
+  );
+  const aegis = EXPANSION_CARD_BY_ID['survival-aegis-discharge']?.ruleHook.effects.find(
+    (e) => e.kind === 'aegis_shield_discharge',
   );
   return {
     adrenalineFireRatePer10PctMissing:
@@ -85,6 +95,15 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       slagMine?.kind === 'slag_mine_stake_deploy' ? slagMine.mortarFuseAddSec : 0,
     vacuumSlipstreamHeatMult:
       vacuumSlip?.kind === 'vacuum_slipstream_lane' ? vacuumSlip.heatPerShotMultiplier : 1.12,
+    coldBoreColdThreshold:
+      coldBore?.kind === 'cold_bore_burst' ? coldBore.coldThreshold : 25,
+    coldBoreHotThreshold:
+      coldBore?.kind === 'cold_bore_burst' ? coldBore.hotThreshold : 54,
+    coldBorePassiveCoolMult:
+      coldBore?.kind === 'cold_bore_burst' ? coldBore.passiveCoolMultiplier : 0.9,
+    aegisShieldCost:
+      aegis?.kind === 'aegis_shield_discharge' ? aegis.shieldCostPerTrigger : 4,
+    cardConflicts: buildCardConflictMap(ALL_UPGRADE_CARDS),
   };
 }
 
@@ -167,8 +186,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   const timerResolutionMs = (function measureTimerResolutionMs() {
     let minDelta = Infinity;
     let positiveSteps = 0;
-    let prev = realPerfNow();
-    for (let i = 0; i < 2000 && positiveSteps < 10; i += 1) {
+    const start = realPerfNow();
+    let prev = start;
+    for (let i = 0; i < 200000; i += 1) {
       const cur = realPerfNow();
       const diff = cur - prev;
       if (diff > 0) {
@@ -177,6 +197,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           minDelta = diff;
         }
         prev = cur;
+      }
+      const elapsed = cur - start;
+      if (positiveSteps >= 10 || (elapsed >= 5 && positiveSteps > 0) || elapsed >= 8) {
+        break;
       }
     }
     if (!Number.isFinite(minDelta)) {
@@ -360,6 +384,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let viewportBackingWidth = null;
   let viewportBackingHeight = null;
   let textResolution = null;
+  let reportedSimTurretId = null;
+  let reportedStressTargetCount = null;
 
   const upgradesPicked = [];
   const seenAsherIds = new Set();
@@ -806,6 +832,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         maxHp: typeof t.maxHp === 'number' ? t.maxHp : null,
         // [R38-2] Do not report engageable while aim holds fire (e.g. mawbore out of shotgun range)
         hasEngageable: aimDecision.hasEngageable && !aimDecision.holdFire,
+        aimHoldFire: Boolean(aimDecision.holdFire),
         aimX: aimDecision.aimX,
         aimY: aimDecision.aimY,
         ashers: Array.isArray(t.ashers) ? t.ashers : [],
@@ -816,6 +843,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     );
 
     const wantHoldFire = Boolean(aimDecision.holdFire || throttleDecision.holdFire);
+    const isWarmupFrame = renderedFrames < cfg.warmupFrames;
 
     if (canvas && rect && rect.width > 0 && rect.height > 0) {
       const clientX = rect.left + (aimDecision.aimX / WORLD_WIDTH) * rect.width;
@@ -836,10 +864,14 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
     if (throttleDecision.action === 'down') {
       dispatchKeyTap('q', 'KeyQ', 81);
-      throttleDownCount += 1;
+      if (!isWarmupFrame) {
+        throttleDownCount += 1;
+      }
     } else if (throttleDecision.action === 'up') {
       dispatchKeyTap('e', 'KeyE', 69);
-      throttleUpCount += 1;
+      if (!isWarmupFrame) {
+        throttleUpCount += 1;
+      }
     }
   }
 
@@ -1030,6 +1062,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     lastTelemetry = t;
     lastPhase = t.phase;
     lastTide = t.tide;
+
+    if (t.turret && typeof t.turret.id === 'string' && t.turret.id.length > 0) {
+      reportedSimTurretId = t.turret.id;
+    }
+    if (typeof t.stressTargetCount === 'number' && Number.isFinite(t.stressTargetCount)) {
+      reportedStressTargetCount = t.stressTargetCount;
+    }
 
     if (t.viewport) {
       if (Number.isFinite(t.viewport.backingWidth)) {
@@ -1458,7 +1497,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
     }
 
-    if (!isWarmupFrame && !inEndPhase && renderedFrames % 600 === 0) {
+    if (!isWarmupFrame && !inEndPhase && measuredFrames > 0 && measuredFrames % 600 === 0) {
       notifyHost({
         type: 'progress',
         frame: renderedFrames,
@@ -1536,6 +1575,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         prevKills = bootTelemetry.kills;
       }
       if (bootTelemetry && bootTelemetry.turret) {
+        if (typeof bootTelemetry.turret.id === 'string' && bootTelemetry.turret.id.length > 0) {
+          reportedSimTurretId = bootTelemetry.turret.id;
+        }
         prevOverheated = Boolean(bootTelemetry.turret.overheated);
         if (
           typeof bootTelemetry.turret.throttleTier === 'number' &&
@@ -1543,6 +1585,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         ) {
           prevThrottleTier = bootTelemetry.turret.throttleTier;
         }
+      }
+      if (
+        bootTelemetry &&
+        typeof bootTelemetry.stressTargetCount === 'number' &&
+        Number.isFinite(bootTelemetry.stressTargetCount)
+      ) {
+        reportedStressTargetCount = bootTelemetry.stressTargetCount;
       }
       lastPhase = bootTelemetry ? bootTelemetry.phase : 'combat';
       lastTide = bootTelemetry ? bootTelemetry.tide : 1;
@@ -1908,6 +1957,14 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       renderedFrames,
       warmupFrames: Math.min(renderedFrames, cfg.warmupFrames),
       measuredFrames,
+      simTurretId:
+        reportedSimTurretId ??
+        (t && t.turret && typeof t.turret.id === 'string' && t.turret.id.length > 0 ? t.turret.id : null),
+      stressTargetCount:
+        reportedStressTargetCount ??
+        (t && typeof t.stressTargetCount === 'number' && Number.isFinite(t.stressTargetCount)
+          ? t.stressTargetCount
+          : null),
       reportedSeed: t && typeof t.seed === 'number' && Number.isFinite(t.seed) ? t.seed : null,
       reportedStartTide:
         t && typeof t.devStartTide === 'number' && Number.isFinite(t.devStartTide)

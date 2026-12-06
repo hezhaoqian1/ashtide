@@ -1055,6 +1055,114 @@ export function isFutureMetaSaveRaw(raw: string | null): boolean {
   return inspectFutureSaveRaw(raw).isFuture;
 }
 
+/**
+ * Pure precedence check mirroring `loadMetaSaveWithRaw()`'s `shouldMirrorFutureToBackup()` rule
+ * for retrying a deferred `.bak` mirror when `targetRaw` is itself a future-schema save.
+ */
+export function canRetryMirrorOverFutureBackup(
+  targetRaw: string,
+  rawBackup: string,
+): boolean {
+  const targetFuture = inspectFutureSaveRaw(targetRaw);
+  if (!targetFuture.isFuture) {
+    return false;
+  }
+  const backupFuture = inspectFutureSaveRaw(rawBackup);
+  return shouldMirrorFutureToBackup(
+    targetFuture,
+    backupFuture,
+    isValidChecksummedEnvelopeRaw(rawBackup),
+  );
+}
+
+/**
+ * Pure precedence check verifying whether a future-schema `.bak` payload (`rawBackup`)
+ * is already safely archived verbatim in `META_SAVE_FUTURE_BACKUP_KEY` (`rawFutureArchive`)
+ * or strictly superseded by a higher-precedence future archive.
+ *
+ * Returns `false` when `rawFutureArchive === null`, when either side is not a recognized
+ * future save, or when `rawFutureArchive` has equal-or-lower precedence (so equal-precedence
+ * divergent saves remain protected against silent data loss).
+ */
+export function isFutureBackupAlreadyArchivedOrSuperseded(
+  rawBackup: string,
+  rawFutureArchive: string | null,
+): boolean {
+  if (rawFutureArchive === null) {
+    return false;
+  }
+  if (rawFutureArchive === rawBackup) {
+    return true;
+  }
+  const backupFuture = inspectFutureSaveRaw(rawBackup);
+  const archivedFuture = inspectFutureSaveRaw(rawFutureArchive);
+  if (!backupFuture.isFuture || !archivedFuture.isFuture) {
+    return false;
+  }
+  return compareFuturePrecedence(backupFuture, archivedFuture) < 0;
+}
+
+export interface FutureArchiveAttemptResult {
+  readonly ok: boolean;
+  readonly archived: boolean;
+  readonly error?: string;
+}
+
+/**
+ * Ensures a trusted enveloped future-schema `.bak` payload (`rawBackup`) is archived verbatim
+ * into `META_SAVE_FUTURE_BACKUP_KEY` (or already superseded by a strictly higher-precedence
+ * future archive) without downgrading an existing higher/equal-precedence archive.
+ * Mirrors boot `loadMetaSaveWithRaw()`'s archive-before-heal precedence safely and never throws.
+ */
+export function ensureFutureBackupArchived(
+  storage: StorageLike | null,
+  rawBackup: string,
+): FutureArchiveAttemptResult {
+  if (storage === null) {
+    return { ok: false, archived: false, error: 'no_storage' };
+  }
+  const backupFuture = inspectFutureSaveRaw(rawBackup);
+  if (!backupFuture.isFuture || !backupFuture.enveloped) {
+    return { ok: false, archived: false, error: 'backup_not_trusted_future' };
+  }
+  const futureRead = tryGetItem(storage, META_SAVE_FUTURE_BACKUP_KEY);
+  if (!futureRead.ok) {
+    return {
+      ok: false,
+      archived: false,
+      error: futureRead.error ?? 'storage_read_failed',
+    };
+  }
+  const rawFutureArchive = futureRead.value;
+  if (rawFutureArchive === rawBackup) {
+    return { ok: true, archived: false };
+  }
+  const archivedFuture = inspectFutureSaveRaw(rawFutureArchive);
+  if (
+    !archivedFuture.isFuture ||
+    compareFuturePrecedence(backupFuture, archivedFuture) > 0
+  ) {
+    const writeRes = trySetItem(
+      storage,
+      META_SAVE_FUTURE_BACKUP_KEY,
+      rawBackup,
+      'backup_write_failed',
+    );
+    if (!writeRes.ok) {
+      return {
+        ok: false,
+        archived: false,
+        error: writeRes.error ?? 'backup_write_failed',
+      };
+    }
+    return { ok: true, archived: true };
+  }
+  if (compareFuturePrecedence(archivedFuture, backupFuture) > 0) {
+    return { ok: true, archived: false };
+  }
+  return { ok: false, archived: false, error: 'future_archive_conflict' };
+}
+
 export interface MetaSaveRawPairReadResult {
   readonly ok: boolean;
   readonly primaryRaw: string | null;
