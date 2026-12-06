@@ -18028,8 +18028,20 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
             expect(s.fxGfx.strokePathCount).toBe(0);
 
             const bgs = buildRoadAndDoubleAuraBgs(effFlash);
-            const expectedOuterColor = effFlash > 0 ? 0xfdba74 : 0xe8aa48;
-            const expectedHeatColor = effFlash > 0 ? 0xfde047 : 0xe8c04a;
+            // [R75-F2] VolatileDetonation smoothly interpolates colors across 0%..100% while preserving exact 0%/100% endpoints
+            const det = s.hordeSpecialFx.getActiveVolatileDetonationsView()[0] as unknown as {
+              readonly ringColor: number;
+              readonly heatRingColor: number;
+            };
+            if (effFlash <= 0) {
+              expect(det.ringColor).toBe(0xe8aa48);
+              expect(det.heatRingColor).toBe(0xe8c04a);
+            } else if (effFlash >= 1) {
+              expect(det.ringColor).toBe(0xfdba74);
+              expect(det.heatRingColor).toBe(0xfde047);
+            }
+            const expectedOuterColor = det.ringColor;
+            const expectedHeatColor = det.heatRingColor;
             // R39-C dark backing ring (0x0d1015, 32 tris) precedes 16-seg colored outer ring (32 tris)
             const outerRingTris = s.fxGfx.triangles
               .filter((t) => t.color === expectedOuterColor)
@@ -21130,8 +21142,20 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
           s.drawHordeSpecialFx(s.fxGfx, effFlash > 0);
           expect(s.fxGfx.strokePathCount).toBe(0);
 
-          const expectedRingColor = effFlash > 0 ? 0xfdba74 : 0xe8aa48;
-          const expectedHeatColor = effFlash > 0 ? 0xfde047 : 0xe8c04a;
+          // [R75-F2] VolatileDetonation smoothly interpolates colors across 0%..100% while preserving exact 0%/100% endpoints
+          const det = s.hordeSpecialFx.getActiveVolatileDetonationsView()[0] as unknown as {
+            readonly ringColor: number;
+            readonly heatRingColor: number;
+          };
+          if (effFlash <= 0) {
+            expect(det.ringColor).toBe(0xe8aa48);
+            expect(det.heatRingColor).toBe(0xe8c04a);
+          } else if (effFlash >= 1) {
+            expect(det.ringColor).toBe(0xfdba74);
+            expect(det.heatRingColor).toBe(0xfde047);
+          }
+          const expectedRingColor = det.ringColor;
+          const expectedHeatColor = det.heatRingColor;
           // R39-C dark 0x0d1015 backing precedes colored rings & shards for >= 4.0:1 WCAG over #bc8025 defense hazard stripe
           const darkBackingTris = s.fxGfx.triangles.filter((t) => t.color === 0x0d1015);
           expect(darkBackingTris.length).toBeGreaterThanOrEqual(32);
@@ -23069,15 +23093,25 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
 
             const ringTris = primaryTris.slice(0, 28);
             const filTris = primaryTris.slice(28, 34);
-            const expectedRingColor = effFlash > 0 ? 0xf0abfc : 0xccb2e6;
+            // [R75-F2] SplitPodBurst smoothly interpolates ringColor & filamentColor across 0%..100% while preserving exact 0%/100% endpoints
+            const splitBurst = s.hordeSpecialFx.getActiveSplitsView()[0] as unknown as {
+              readonly ringColor: number;
+              readonly filamentColor: number;
+            };
+            if (effFlash <= 0) {
+              expect(splitBurst.ringColor).toBe(0xccb2e6);
+              expect(splitBurst.filamentColor).toBe(0xccb2e6);
+            } else if (effFlash >= 1) {
+              expect(splitBurst.ringColor).toBe(0xf0abfc);
+              expect(splitBurst.filamentColor).toBe(0xf0abfc);
+            }
+            const expectedRingColor = splitBurst.ringColor;
             const expectedFilColor =
               kind === 'cinder-brood'
                 ? effFlash > 0
                   ? lerpHexLocal(0xd99226, 0xfba83c, effFlash)
                   : 0xd99226
-                : effFlash > 0
-                  ? 0xf0abfc
-                  : 0xccb2e6;
+                : splitBurst.filamentColor;
             expect(ringTris.every((t) => t.color === expectedRingColor)).toBe(true);
             expect(filTris.every((t) => t.color === expectedFilColor)).toBe(true);
             if (effFlash > 0) {

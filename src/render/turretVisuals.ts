@@ -143,6 +143,17 @@ export const TURRET_FEEL_SAFETY_CAPS = Object.freeze({
 const TWO_PI = Math.PI * 2;
 const GOLDEN_RATIO_CONJUGATE = 0.6180339887498949;
 const MORTAR_RETICLE_PULSE_HZ = 1.45;
+const MORTAR_FIN_BACKING_PAD_PX = 1.2;
+const MORTAR_FIN_BASE_RATIO = 1.45;
+const MORTAR_FIN_TIP_RATIO = 0.4;
+const MORTAR_FIN_HEIGHT_RATIO = MORTAR_FIN_BASE_RATIO - MORTAR_FIN_TIP_RATIO;
+const MORTAR_FIN_HALF_WIDTH_RATIO = 0.92;
+const MORTAR_FIN_SIDE_RATIO = Math.hypot(MORTAR_FIN_HEIGHT_RATIO, MORTAR_FIN_HALF_WIDTH_RATIO);
+const MORTAR_FIN_TIP_EXTEND_PX =
+  (MORTAR_FIN_BACKING_PAD_PX * MORTAR_FIN_SIDE_RATIO) / MORTAR_FIN_HALF_WIDTH_RATIO;
+const MORTAR_FIN_LATERAL_EXTEND_PX =
+  (MORTAR_FIN_BACKING_PAD_PX * (MORTAR_FIN_SIDE_RATIO + MORTAR_FIN_HALF_WIDTH_RATIO)) /
+  MORTAR_FIN_HEIGHT_RATIO;
 const BURN_ZONE_PULSE_HZ = 1.55;
 const BURN_ZONE_FLECK_COUNT = 6;
 const BURN_ZONE_SLAG_VEIN_COUNT = 4;
@@ -1870,16 +1881,32 @@ export function drawDeliveryProjectile(
         g.fillStyle(COLOR_CHASSIS_DARK, 0.42);
         fillPolyDisk(g, px, py + shadowOffsetY, shellR * 0.78, UNIT_CIRCLE_8);
 
-        // Rear stabilizer fins
+        // Rear stabilizer fins (+1.2px exact perpendicular 0x0d1015 dark backing clears 11.94:1 fin/dark, 5.67:1 dark/#bc8025, 18.73:1 dark/#FFFDF7 even at min shellR)
+        const finBaseDist = shellR * MORTAR_FIN_BASE_RATIO;
+        const finTipDist = shellR * MORTAR_FIN_TIP_RATIO;
+        const finHalfW = shellR * MORTAR_FIN_HALF_WIDTH_RATIO;
+        const finBkBaseDist = finBaseDist + MORTAR_FIN_BACKING_PAD_PX;
+        const finBkTipDist = finTipDist - MORTAR_FIN_TIP_EXTEND_PX;
+        const finBkHalfW = finHalfW + MORTAR_FIN_LATERAL_EXTEND_PX;
+        g.fillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+        emitTriangle(
+          g,
+          px - dirX * finBkBaseDist + perpX * finBkHalfW,
+          py - dirY * finBkBaseDist + perpY * finBkHalfW,
+          px - dirX * finBkTipDist,
+          py - dirY * finBkTipDist,
+          px - dirX * finBkBaseDist - perpX * finBkHalfW,
+          py - dirY * finBkBaseDist - perpY * finBkHalfW,
+        );
         g.fillStyle(COLOR_CHASSIS_TRIM, 1);
         emitTriangle(
           g,
-          px - dirX * (shellR * 1.45) + perpX * (shellR * 0.92),
-          py - dirY * (shellR * 1.45) + perpY * (shellR * 0.92),
-          px - dirX * (shellR * 0.4),
-          py - dirY * (shellR * 0.4),
-          px - dirX * (shellR * 1.45) - perpX * (shellR * 0.92),
-          py - dirY * (shellR * 1.45) - perpY * (shellR * 0.92),
+          px - dirX * finBaseDist + perpX * finHalfW,
+          py - dirY * finBaseDist + perpY * finHalfW,
+          px - dirX * finTipDist,
+          py - dirY * finTipDist,
+          px - dirX * finBaseDist - perpX * finHalfW,
+          py - dirY * finBaseDist - perpY * finHalfW,
         );
         // Heavy mortar bomb casing (0x0d1015 outer outline + lifted 0x687382 shell >= 3.05:1) + dark recessed nose collar
         g.fillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
