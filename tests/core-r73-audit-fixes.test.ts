@@ -561,7 +561,7 @@ describe('R73 Strict 5-Class Audit Fixes (D1, D2, D3, D4, D6, D7)', () => {
       expect(isTurretHeatFlareVentReady({ ...base, ceaseFireTicks: 10, fireCooldown: Number.POSITIVE_INFINITY })).toBe(false);
     });
 
-    it('P2-1/P2-2/P2-3: clears ceaseFireTicks on fastForwardSimToTide, non-finite fireCooldown, and non-overheated killHeatRefund to 0', () => {
+    it('P2-1/P2-2/P2-3: clears ceaseFireTicks on fastForwardSimToTide and non-finite fireCooldown, while preserving ceaseFireTicks when non-overheated killHeatRefund cools heat to 0 mid-fireCooldown (R76-D1)', () => {
       // P2-1: fastForwardSimToTide clears ceaseFireTicks
       const ffState = makeEmptyCombatState(73161, 'cinderlob');
       ffState.turret.shotsFired = 1;
@@ -581,7 +581,7 @@ describe('R73 Strict 5-Class Audit Fixes (D1, D2, D3, D4, D6, D7)', () => {
       stepSim(infState, { aimX: TURRET_X, aimY: 260, holdFire: false });
       expect(infState.turret.ceaseFireTicks).toBeUndefined();
 
-      // P2-3: non-overheated kill heat refund dropping heat to 0 clears ceaseFireTicks on that same tick
+      // P2-3 (updated for R76-D1 / #79B heat >= 0): non-overheated kill heat refund dropping heat to 0 mid-fireCooldown preserves ceaseFireTicks & vent-ready
       const kvState = makeEmptyCombatState(73163, 'cinderlob');
       kvState.turret.shotsFired = 1;
       kvState.turret.heat = 10;
@@ -605,7 +605,8 @@ describe('R73 Strict 5-Class Audit Fixes (D1, D2, D3, D4, D6, D7)', () => {
       stepSim(kvState, { aimX: TURRET_X, aimY: 260, holdFire: false });
       expect(target.hp).toBeLessThanOrEqual(0);
       expect(kvState.turret.heat).toBe(0);
-      expect(kvState.turret.ceaseFireTicks).toBeUndefined();
+      expect(kvState.turret.ceaseFireTicks).toBe(7);
+      expect(isTurretHeatFlareVentReady(kvState.turret)).toBe(true);
     });
 
     it('lets all 4 slow Tier-0 turrets (cinderlob, mawbore, ridgebreaker, tidereel) reach vent-ready in 7 cease-fire ticks and deflect heat_flare', () => {

@@ -366,6 +366,7 @@ import {
   type BladePhase,
   type TideDraftKind,
   type TurretDelivery,
+  type TurretState,
   type UpgradeChoiceView,
   type VacuumSlipstreamLane,
 } from '../sim/index.ts';
@@ -6133,6 +6134,7 @@ export class AshtideScene extends Phaser.Scene {
   private bossFlankCueBrightBurstTick = -1;
   private bossFlankCueBrightBurstState = false;
   private expansionBrightCooldownMs = 0;
+  private externalExpansionBrightLockMs = 0;
   private expansionBrightBurstTick = -1;
   private expansionBrightBurstState = false;
   private expansionBrightOwnerMask = 0;
@@ -7840,6 +7842,7 @@ export class AshtideScene extends Phaser.Scene {
     this.redlineEnterCooldownMs = 0;
     this.muzzleFlashBrightCooldownMs = 0;
     this.expansionBrightCooldownMs = 0;
+    this.externalExpansionBrightLockMs = 0;
     this.expansionBrightBurstTick = -1;
     this.expansionBrightBurstState = false;
     this.expansionBrightOwnerMask = 0;
@@ -7919,6 +7922,7 @@ export class AshtideScene extends Phaser.Scene {
     this.activeBossScratch.length = 0;
     this.summonedEscortScratch.length = 0;
     this.sceneBrightOpenedThisFrame = false;
+    this.externalExpansionBrightLockMs = 0;
     this.prePendingBrightSpitRefsScratch.fill(null);
     this.clearHeatFlareHudTagHold();
     this.hitImpactRingBrightCooldownMs = 0;
@@ -8017,6 +8021,7 @@ export class AshtideScene extends Phaser.Scene {
     this.redlineEnterCooldownMs = 0;
     this.muzzleFlashBrightCooldownMs = 0;
     this.expansionBrightCooldownMs = 0;
+    this.externalExpansionBrightLockMs = 0;
     this.expansionBrightBurstTick = -1;
     this.expansionBrightBurstState = false;
     this.expansionBrightOwnerMask = 0;
@@ -8800,6 +8805,7 @@ export class AshtideScene extends Phaser.Scene {
     this.ashlingShatterPool.triggerShieldShatter(x, y, radius, variant);
     if (wasBrightReady && this.ashlingShatterPool.getBrightCooldownRemainingMs() > 0) {
       this.ashlingAuraCollapsePool.notifyExternalBrightBurst(340);
+      this.sceneBrightOpenedThisFrame = true;
     }
     if (!this.shieldShatterSfxPlayedThisTick) {
       this.shieldShatterSfxPlayedThisTick = true;
@@ -12659,6 +12665,7 @@ export class AshtideScene extends Phaser.Scene {
       this.bossPhaseSubLabel = undefined;
       this.onboardingRoadHintLabel = undefined;
       this.expansionBrightCooldownMs = 0;
+      this.externalExpansionBrightLockMs = 0;
       this.expansionBrightBurstTick = -1;
       this.expansionBrightBurstState = false;
       this.expansionBrightOwnerMask = 0;
@@ -13372,6 +13379,7 @@ export class AshtideScene extends Phaser.Scene {
     this.redlineEnterCooldownMs = 0;
     this.muzzleFlashBrightCooldownMs = 0;
     this.expansionBrightCooldownMs = 0;
+    this.externalExpansionBrightLockMs = 0;
     this.expansionBrightBurstTick = -1;
     this.expansionBrightBurstState = false;
     this.expansionBrightOwnerMask = 0;
@@ -13665,6 +13673,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private createExpansionFxPools(): void {
     this.expansionBrightCooldownMs = 0;
+    this.externalExpansionBrightLockMs = 0;
     this.expansionBrightBurstTick = -1;
     this.expansionBrightBurstState = false;
     this.expansionBrightOwnerMask = 0;
@@ -13880,6 +13889,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private resetExpansionFxPools(): void {
     this.expansionBrightCooldownMs = 0;
+    this.externalExpansionBrightLockMs = 0;
     this.expansionBrightBurstTick = -1;
     this.expansionBrightBurstState = false;
     this.expansionBrightOwnerMask = 0;
@@ -14471,35 +14481,132 @@ export class AshtideScene extends Phaser.Scene {
     return 0;
   }
 
-  private getActiveBossHeatFlareAdd(): number {
+  private findActiveHeatFlareBoss(): Asher | null {
     if (this.renderWorldHasActiveBossScan) {
       const bosses = this.activeBossScratch;
       for (let i = 0; i < bosses.length; i += 1) {
-        const add = this.resolveBossHeatFlareAdd(bosses[i] ?? null);
-        if (add > 0) {
-          return add;
+        const b = bosses[i] ?? null;
+        if (this.resolveBossHeatFlareAdd(b) > 0) {
+          return b;
         }
       }
-      return 0;
+      return null;
     }
     const ashers = this.sim?.ashers;
     if (!ashers || ashers.length === 0) {
-      return 0;
+      return null;
     }
     this.syncBossCacheForCurrentTick();
     if (this.bossCacheLivingBossCount === 0) {
-      return 0;
+      return null;
     }
     if (this.bossCacheLivingBossCount === 1) {
-      return this.resolveBossHeatFlareAdd(this.bossInputScratch.activeBoss);
+      const b = this.bossInputScratch.activeBoss;
+      return this.resolveBossHeatFlareAdd(b) > 0 ? b : null;
     }
     for (let i = 0; i < ashers.length; i += 1) {
-      const add = this.resolveBossHeatFlareAdd(ashers[i] ?? null);
-      if (add > 0) {
-        return add;
+      const b = ashers[i] ?? null;
+      if (this.resolveBossHeatFlareAdd(b) > 0) {
+        return b;
       }
     }
-    return 0;
+    return null;
+  }
+
+  private getActiveBossHeatFlareAdd(): number {
+    const boss = this.findActiveHeatFlareBoss();
+    return boss !== null ? this.resolveBossHeatFlareAdd(boss) : 0;
+  }
+
+  private resolveDisplayedHeatFlareTagCode(
+    boss: Asher | null,
+    turret: TurretState | undefined,
+    flareHeatAdd: number,
+  ): 4 | 9 | 10 {
+    if (
+      boss === null ||
+      !boss.isBoss ||
+      boss.hp <= 0 ||
+      boss.telegraphKind !== 'heat_flare' ||
+      (boss.telegraphTicksLeft ?? 0) <= 0 ||
+      turret === undefined ||
+      computeHeatFlareVentCoolAmount(flareHeatAdd) <= 0
+    ) {
+      if (
+        this.heatFlareHudTagHoldCode !== 0 ||
+        this.heatFlareHudTagHoldMs !== 0 ||
+        this.heatFlareHudTagBossId !== -1
+      ) {
+        this.clearHeatFlareHudTagHold();
+      }
+      return 4;
+    }
+
+    let rawTagCode: 4 | 9 | 10;
+    if (isTurretHeatFlareVentReady(turret)) {
+      rawTagCode = 9;
+    } else if (
+      !turret.overheated &&
+      Number.isFinite(turret.shotsFired) &&
+      turret.shotsFired > 0 &&
+      Number.isFinite(turret.heat) &&
+      turret.heat >= 0 &&
+      ((Number.isFinite(turret.recoil) && turret.recoil > 0) ||
+        (Number.isFinite(turret.fireCooldown) && turret.fireCooldown > 0))
+    ) {
+      rawTagCode = 10;
+    } else {
+      rawTagCode = 4;
+    }
+
+    if (rawTagCode === 9 || rawTagCode === 10) {
+      const bossId = Number.isFinite(boss.id) ? boss.id : -1;
+      if (this.heatFlareHudTagHoldCode === 0 || this.heatFlareHudTagBossId !== bossId) {
+        this.heatFlareHudTagHoldCode = rawTagCode;
+        this.heatFlareHudTagHoldMs = 0;
+        this.heatFlareHudTagBossId = bossId;
+      } else if (rawTagCode !== this.heatFlareHudTagHoldCode) {
+        const safeHoldMs = Number.isFinite(this.heatFlareHudTagHoldMs)
+          ? this.heatFlareHudTagHoldMs
+          : HEAT_FLARE_HUD_TAG_HOLD_MS;
+        if (safeHoldMs <= 0) {
+          this.heatFlareHudTagHoldCode = rawTagCode;
+          this.heatFlareHudTagHoldMs = HEAT_FLARE_HUD_TAG_HOLD_MS;
+        } else {
+          this.heatFlareHudTagHoldMs = Math.min(safeHoldMs, HEAT_FLARE_HUD_TAG_HOLD_MS);
+        }
+      }
+      return this.heatFlareHudTagHoldCode;
+    }
+
+    if (
+      this.heatFlareHudTagHoldCode !== 0 ||
+      this.heatFlareHudTagHoldMs !== 0 ||
+      this.heatFlareHudTagBossId !== -1
+    ) {
+      this.clearHeatFlareHudTagHold();
+    }
+    return 4;
+  }
+
+  private resolveDisplayedHeatFlareVentReady(
+    boss: Asher | null,
+    turret: TurretState | undefined,
+    flareHeatAdd?: number,
+  ): boolean {
+    if (turret === undefined || turret.overheated || this.sim.phase !== 'combat') {
+      if (
+        this.heatFlareHudTagHoldCode !== 0 ||
+        this.heatFlareHudTagHoldMs !== 0 ||
+        this.heatFlareHudTagBossId !== -1
+      ) {
+        this.clearHeatFlareHudTagHold();
+      }
+      return false;
+    }
+    const resolvedAdd =
+      flareHeatAdd !== undefined ? flareHeatAdd : this.resolveBossHeatFlareAdd(boss);
+    return this.resolveDisplayedHeatFlareTagCode(boss, turret, resolvedAdd) === 9;
   }
 
   private selectExpansionFxSlotIndex(
@@ -17252,6 +17359,7 @@ export class AshtideScene extends Phaser.Scene {
                 this.ashlingAuraCollapsePool.getBrightCooldownRemainingMs() > 0
               ) {
                 this.ashlingShatterPool.notifyExternalBrightBurst(340);
+                this.sceneBrightOpenedThisFrame = true;
               }
             }
             if (
@@ -17266,6 +17374,20 @@ export class AshtideScene extends Phaser.Scene {
                 this.accessibility,
                 ev.nearDeathHeat,
               );
+              const volatiles = this.hordeSpecialFx.getActiveVolatileDetonationsView();
+              for (let vi = 0; vi < volatiles.length; vi += 1) {
+                const vol = volatiles[vi];
+                if (
+                  vol !== undefined &&
+                  vol.bright &&
+                  vol.progress === 0 &&
+                  vol.x === ev.x &&
+                  vol.y === ev.y
+                ) {
+                  this.sceneBrightOpenedThisFrame = true;
+                  break;
+                }
+              }
               if (!volatileDetonateSfxPlayedThisTick) {
                 volatileDetonateSfxPlayedThisTick = true;
                 this.soundEngine.playVolatileDetonate();
@@ -18758,6 +18880,12 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private hasActiveExpansionBrightOwner(): boolean {
+    if (
+      !Number.isFinite(this.externalExpansionBrightLockMs) ||
+      this.externalExpansionBrightLockMs > 0
+    ) {
+      return true;
+    }
     const mask = this.expansionBrightOwnerMask;
     if (mask === 0) {
       return true;
@@ -18777,6 +18905,15 @@ export class AshtideScene extends Phaser.Scene {
 
   private acquireExpansionBright(poolCooldownMs: number, tick: number, ownerBit: number): boolean {
     if (poolCooldownMs > 0) {
+      return false;
+    }
+    if (
+      !Number.isFinite(this.externalExpansionBrightLockMs) ||
+      this.externalExpansionBrightLockMs > 0
+    ) {
+      const safeTick = Number.isFinite(tick) ? Math.trunc(tick) : -1;
+      this.expansionBrightBurstTick = safeTick;
+      this.expansionBrightBurstState = false;
       return false;
     }
     if (this.expansionBrightCooldownMs > 0 && !this.hasActiveExpansionBrightOwner()) {
@@ -18890,13 +19027,21 @@ export class AshtideScene extends Phaser.Scene {
         const elapsedTicks = lane.maxTicks > 0 ? Math.max(0, lane.maxTicks - lane.remainingTicks) : 0;
         const preAgedElapsedMs = (elapsedTicks * 1000) / TICK_RATE;
         if (tickDelta >= 20 && preAgedElapsedMs >= EXPANSION_BRIGHT_COOLDOWN_MS) {
-          if (this.expansionBrightCooldownMs > 0 && !this.hasActiveExpansionBrightOwner()) {
+          const externalLocked =
+            !Number.isFinite(this.externalExpansionBrightLockMs) ||
+            this.externalExpansionBrightLockMs > 0;
+          if (!externalLocked && this.expansionBrightCooldownMs > 0 && !this.hasActiveExpansionBrightOwner()) {
             this.expansionBrightCooldownMs = 0;
             this.expansionBrightOwnerMask = 0;
             this.expansionBrightBurstTick = -1;
             this.expansionBrightBurstState = false;
           }
-          if (!grantedPreAgedBright && !hasBrightTrackedLane && this.expansionBrightCooldownMs <= 0) {
+          if (
+            !externalLocked &&
+            !grantedPreAgedBright &&
+            !hasBrightTrackedLane &&
+            this.expansionBrightCooldownMs <= 0
+          ) {
             laneBright = true;
             grantedPreAgedBright = true;
             this.expansionBrightCooldownMs = EXPANSION_BRIGHT_COOLDOWN_MS;
@@ -20736,6 +20881,19 @@ export class AshtideScene extends Phaser.Scene {
         this.heatFlareHudTagHoldMs = Math.max(
           0,
           this.heatFlareHudTagHoldMs - counterplayBreakDecayMs,
+        );
+      }
+    }
+    if (!Number.isFinite(this.externalExpansionBrightLockMs)) {
+      this.externalExpansionBrightLockMs = EXPANSION_BRIGHT_COOLDOWN_MS;
+    } else if (this.externalExpansionBrightLockMs > 0) {
+      if (this.externalExpansionBrightLockMs > EXPANSION_BRIGHT_COOLDOWN_MS) {
+        this.externalExpansionBrightLockMs = EXPANSION_BRIGHT_COOLDOWN_MS;
+      }
+      if (counterplayBreakDecayMs > 0) {
+        this.externalExpansionBrightLockMs = Math.max(
+          0,
+          this.externalExpansionBrightLockMs - counterplayBreakDecayMs,
         );
       }
     }
@@ -26543,6 +26701,12 @@ export class AshtideScene extends Phaser.Scene {
         );
         this.ashlingShatterPool.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
         this.ashlingAuraCollapsePool.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+        this.hordeSpecialFx.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+        this.externalExpansionBrightLockMs = raiseBrightCooldownMs(
+          this.externalExpansionBrightLockMs,
+        );
+        this.expansionBrightBurstTick = -1;
+        this.expansionBrightBurstState = false;
       }
       this.sceneBrightOpenedThisFrame = false;
     } finally {
@@ -30403,11 +30567,12 @@ export class AshtideScene extends Phaser.Scene {
                 ? Math.max(0, bossPressure.turretHeatAdd)
                 : this.getActiveBossHeatFlareAdd();
           }
-          // [Commit #80A / R39-F2] Shift heat_flare telegraph rings to calm cool-cyan when player has ceased firing into vent-deflect ready posture
-          const flareVentReady =
-            flareCombatActive &&
-            computeHeatFlareVentCoolAmount(flareHeatAdd) > 0 &&
-            isTurretHeatFlareVentReady(simTurret);
+          // [Commit #80A / R39-F2 + R76-D3] Shift heat_flare telegraph rings to calm cool-cyan when player has ceased firing into vent-deflect ready posture (unified 340ms hysteresis latch)
+          const flareVentReady = this.resolveDisplayedHeatFlareVentReady(
+            asher,
+            simTurret,
+            flareHeatAdd,
+          );
           // Lerp amber toward brighter warm gold (#fde047) when not vent-ready, or steady cyan (#5ea3cc -> #7dd3fc) when vent-ready (strict 8-tier monotonic, CR >= 3.0:1)
           const warnColor = flareVentReady
             ? flashVisible
@@ -32477,13 +32642,14 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // Boss heat_flare projected heat surge / cease-fire vent-deflect preview on turret arc ([R11-6], [Commit #80A / R39-F2], WCAG monotonic, 0 strokePath on WebGL)
+    // Boss heat_flare projected heat surge / cease-fire vent-deflect preview on turret arc ([R11-6], [Commit #80A / R39-F2 + R76-D3], WCAG monotonic, 0 strokePath on WebGL)
     if (!turret.overheated && this.sim.phase === 'combat') {
-      const flareHeatAdd = this.getActiveBossHeatFlareAdd();
+      const flareBoss = this.findActiveHeatFlareBoss();
+      const flareHeatAdd = flareBoss !== null ? this.resolveBossHeatFlareAdd(flareBoss) : 0;
       const maxHeat = Math.max(1, turret.spec.maxHeat);
       if (flareHeatAdd > 0) {
         const ventCool = computeHeatFlareVentCoolAmount(flareHeatAdd);
-        if (ventCool > 0 && isTurretHeatFlareVentReady(turret)) {
+        if (ventCool > 0 && this.resolveDisplayedHeatFlareVentReady(flareBoss, turret, flareHeatAdd)) {
           const cooledRatio = clamp((turret.heat - ventCool) / maxHeat, 0, heatRatio);
           if (heatRatio > cooledRatio + 0.001) {
             const surgePulse = flashVisible
@@ -32556,7 +32722,19 @@ export class AshtideScene extends Phaser.Scene {
             }
           }
         }
+      } else if (
+        this.heatFlareHudTagHoldCode !== 0 ||
+        this.heatFlareHudTagHoldMs !== 0 ||
+        this.heatFlareHudTagBossId !== -1
+      ) {
+        this.clearHeatFlareHudTagHold();
       }
+    } else if (
+      this.heatFlareHudTagHoldCode !== 0 ||
+      this.heatFlareHudTagHoldMs !== 0 ||
+      this.heatFlareHudTagBossId !== -1
+    ) {
+      this.clearHeatFlareHudTagHold();
     }
 
     // Crisp radial notch markers at redline min (70%) and max (90%) on turret arc (zero-closure, fast quad)
@@ -33715,13 +33893,17 @@ export class AshtideScene extends Phaser.Scene {
       g.fillRect(heatBarX, heatBarY, Math.max(5, heatBarW * heatRatio), heatBarH);
     }
 
-    // Boss heat_flare projected surge / cease-fire vent-deflect preview on bottom heat bar ([R11-6], [Commit #80A / R39-F2], WCAG >= 3.9:1, 8-tier monotonic)
+    // Boss heat_flare projected surge / cease-fire vent-deflect preview on bottom heat bar ([R11-6], [Commit #80A / R39-F2 + R76-D3], WCAG >= 3.9:1, 8-tier monotonic)
     if (!this.sim.turret.overheated && this.sim.phase === 'combat') {
-      const flareHeatAdd = this.getActiveBossHeatFlareAdd();
+      const flareBoss = this.findActiveHeatFlareBoss();
+      const flareHeatAdd = flareBoss !== null ? this.resolveBossHeatFlareAdd(flareBoss) : 0;
       const maxHeat = Math.max(1, this.sim.turret.spec.maxHeat);
       if (flareHeatAdd > 0) {
         const ventCool = computeHeatFlareVentCoolAmount(flareHeatAdd);
-        if (ventCool > 0 && isTurretHeatFlareVentReady(this.sim.turret)) {
+        if (
+          ventCool > 0 &&
+          this.resolveDisplayedHeatFlareVentReady(flareBoss, this.sim.turret, flareHeatAdd)
+        ) {
           const cooledRatio = clamp((this.sim.turret.heat - ventCool) / maxHeat, 0, heatRatio);
           if (heatRatio > cooledRatio + 0.001) {
             const hudFlashVis =
@@ -33776,7 +33958,19 @@ export class AshtideScene extends Phaser.Scene {
             }
           }
         }
+      } else if (
+        this.heatFlareHudTagHoldCode !== 0 ||
+        this.heatFlareHudTagHoldMs !== 0 ||
+        this.heatFlareHudTagBossId !== -1
+      ) {
+        this.clearHeatFlareHudTagHold();
       }
+    } else if (
+      this.heatFlareHudTagHoldCode !== 0 ||
+      this.heatFlareHudTagHoldMs !== 0 ||
+      this.heatFlareHudTagBossId !== -1
+    ) {
+      this.clearHeatFlareHudTagHold();
     }
 
     // Active redline indicator: crisp steady border around 70%..90% zone (pure fillRect, zero strokeRect)
@@ -37291,6 +37485,7 @@ export class AshtideScene extends Phaser.Scene {
     ) {
       this.syncDamageNumberTopBound(false, 0);
       this.clearActiveBossLawSweep();
+      this.clearHeatFlareHudTagHold();
       this.damageNumberPool?.clearCorridorExclusion();
       this.damageNumberPool?.clearBossSilhouetteExclusion();
       this.hideBossHudLabels();
@@ -37560,55 +37755,19 @@ export class AshtideScene extends Phaser.Scene {
             telegraphTagCode = this.isMeaningfulBarrageBackfireShield(activeBoss) ? 2 : 3;
           }
         } else if (activeBoss.telegraphKind === 'heat_flare') {
-          const flareTurret = this.sim?.turret;
-          if (
-            flareTurret !== undefined &&
-            computeHeatFlareVentCoolAmount(this.resolveBossHeatFlareAdd(activeBoss)) > 0
-          ) {
-            if (isTurretHeatFlareVentReady(flareTurret)) {
-              telegraphTagCode = 9;
-            } else if (
-              !flareTurret.overheated &&
-              Number.isFinite(flareTurret.shotsFired) &&
-              flareTurret.shotsFired > 0 &&
-              Number.isFinite(flareTurret.heat) &&
-              flareTurret.heat >= 0 &&
-              ((Number.isFinite(flareTurret.recoil) && flareTurret.recoil > 0) ||
-                (Number.isFinite(flareTurret.fireCooldown) && flareTurret.fireCooldown > 0))
-            ) {
-              telegraphTagCode = 10;
-            } else {
-              telegraphTagCode = 4;
-            }
-          } else {
-            telegraphTagCode = 4;
-          }
+          telegraphTagCode = this.resolveDisplayedHeatFlareTagCode(
+            activeBoss,
+            this.sim?.turret,
+            this.resolveBossHeatFlareAdd(activeBoss),
+          );
         }
       }
-      if (telegraphTagCode === 9 || telegraphTagCode === 10) {
-        const rawTagCode = telegraphTagCode;
-        const bossId =
-          activeBoss !== null && Number.isFinite(activeBoss.id) ? activeBoss.id : -1;
-        if (this.heatFlareHudTagHoldCode === 0 || this.heatFlareHudTagBossId !== bossId) {
-          this.heatFlareHudTagHoldCode = rawTagCode;
-          this.heatFlareHudTagHoldMs = 0;
-          this.heatFlareHudTagBossId = bossId;
-        } else if (rawTagCode !== this.heatFlareHudTagHoldCode) {
-          const safeHoldMs = Number.isFinite(this.heatFlareHudTagHoldMs)
-            ? this.heatFlareHudTagHoldMs
-            : HEAT_FLARE_HUD_TAG_HOLD_MS;
-          if (safeHoldMs <= 0) {
-            this.heatFlareHudTagHoldCode = rawTagCode;
-            this.heatFlareHudTagHoldMs = HEAT_FLARE_HUD_TAG_HOLD_MS;
-          } else {
-            this.heatFlareHudTagHoldMs = Math.min(safeHoldMs, HEAT_FLARE_HUD_TAG_HOLD_MS);
-          }
-        }
-        telegraphTagCode = this.heatFlareHudTagHoldCode;
-      } else if (
-        this.heatFlareHudTagHoldCode !== 0 ||
-        this.heatFlareHudTagHoldMs !== 0 ||
-        this.heatFlareHudTagBossId !== -1
+      if (
+        telegraphTagCode !== 9 &&
+        telegraphTagCode !== 10 &&
+        (this.heatFlareHudTagHoldCode !== 0 ||
+          this.heatFlareHudTagHoldMs !== 0 ||
+          this.heatFlareHudTagBossId !== -1)
       ) {
         this.clearHeatFlareHudTagHold();
       }
