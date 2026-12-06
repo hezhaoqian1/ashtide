@@ -214,18 +214,18 @@ const COLD_BORE_CHAMBER: UpgradeCardDef = {
     targetRule: 'heat_cycle',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '热量不超过 25% 时开火伤害提升至 146% 并额外获得 +18% 破甲；但被动散热速率降至 90%，且热量高于 54% 时开火伤害跌至 74%（冷膛/高热伤害倍率同步作用于燃雷焦区，焦区不继承额外破甲）。',
+      '热量不超过 25% 时开火伤害提升至 146% 并额外获得 +30% 破甲；但被动散热速率降至 90%，且热量高于 55% 时开火伤害跌至 74%（冷膛/高热伤害倍率同步作用于燃雷焦区，焦区不继承额外破甲）。',
     playstyleShift:
       '把按住不放的持续倾泻与红线巡航改写为严苛的「冷膛点射循环」：在 25% 冰冷热量线以下换取高破甲、低散布与充裕抗热涌余量，同时以更慢回冷作为代价。',
     tradeoffSummary:
-      '被动散热永久降为 90% 且 54% 以上即坠入 74% 高热衰减（持续压制略低于红线，且与第 20 潮终烬三律高温红线存在天然冲突），一旦贪枪滑入高热或盲目连射则全程均伤低于白板。',
+      '被动散热永久降为 90% 且 55% 以上即坠入 74% 高热衰减（持续压制略低于红线，且与第 20 潮终烬三律高温红线存在天然冲突），一旦贪枪滑入高热或盲目连射则全程均伤低于白板。',
     effects: [
       {
         kind: 'cold_bore_burst',
         coldThreshold: 25,
         coldDamageMultiplier: 1.46,
-        coldArmorShredBonus: 0.18,
-        hotThreshold: 54,
+        coldArmorShredBonus: 0.3,
+        hotThreshold: 55,
         hotDamageMultiplier: 0.74,
         passiveCoolMultiplier: 0.9,
       },
@@ -282,18 +282,18 @@ const ALTERNATING_BARRELS: UpgradeCardDef = {
     targetRule: 'fire_cadence',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '奇数发为破甲膛（75% 伤害、+75% 破甲、击退归零），偶数发为重轰膛（125% 伤害、击退倍率 2.70x、全层破甲归零），两膛严格交替击发（第 5 潮解禁；不适用于高频骤雨与重轨断脊，不影响燃雷留地焦区）。',
+      '奇数发为破甲膛（88% 伤害、+75% 破甲、击退归零），偶数发为重轰膛（112% 伤害、击退倍率 2.70x、全层破甲归零），两膛严格交替击发（第 5 潮解禁；不适用于高频骤雨与重轨断脊，不影响燃雷留地焦区）。',
     playstyleShift:
-      '强制建立「奇破甲、偶重轰」的双拍切靶节奏：奇数发满额破甲喂给带盾熔甲重灰掀壳，下一拍立刻把 125% 高伤与 2.70x 重击退的偶数发甩向无甲高危目标或贴脸疾足。',
+      '强制建立「奇破甲、偶重轰」的双拍切靶节奏：奇数发高破甲掀开带盾熔甲重灰护壳，下一拍立刻把 112% 高伤与 2.70x 重击退的偶数发甩向无甲高危目标或贴脸疾足。',
     tradeoffSummary:
       '若盲目站桩硬盯单目标，两发均伤无额外增益且奇数发零击退、偶数发零破甲（贯灰递进破甲同步归零），节奏错位攻防俱亏。',
     effects: [
       {
         kind: 'alternating_salvo_polarity',
-        oddDamageMultiplier: 0.75,
+        oddDamageMultiplier: 0.88,
         oddArmorShredBonus: 0.75,
         oddKnockbackMultiplier: 0,
-        evenDamageMultiplier: 1.25,
+        evenDamageMultiplier: 1.12,
         evenKnockbackMultiplier: 2.7,
         evenArmorShredMultiplier: 0,
       },
@@ -648,16 +648,16 @@ const GLASS_BOUNTY: UpgradeCardDef = {
     targetRule: 'tide_economy',
     trigger: 'on_tide_start',
     ruleChangeSummary:
-      '全局灰者生命与护盾降至 80%，但灰者移速提至 110% 且炮体承受的全部伤害（含过热自灼）放大至 126%（不适用于高单发溢出断脊重轨炮）。',
+      '全局灰者生命与护盾降至 79%，但灰者移速提至 110% 且炮体承受的全部伤害（含过热自灼）放大至 125%（不适用于高单发溢出断脊重轨炮）。',
     playstyleShift:
-      '把拉锯消耗战翻转为极高速薄壳快枪死斗：灰者冲锋时间显著压缩，逼迫玩家依靠精准先手点杀跨过斩杀线，任何失误都被 1.26 倍剧痛瞬间惩罚。',
+      '把拉锯消耗战翻转为极高速薄壳快枪死斗：灰者冲锋时间显著压缩，逼迫玩家依靠精准先手点杀跨过斩杀线，任何失误都被 1.25 倍剧痛瞬间惩罚。',
     tradeoffSummary:
-      '敌潮提速 10% 令留给反应与散热的窗口缩水，且任何破防撕咬、远吐酸弹或过热自灼均以 1.26 倍痛击结算，高压终潮容错大幅收紧。',
+      '敌潮提速 10% 令留给反应与散热的窗口缩水，且任何破防撕咬、远吐酸弹或过热自灼均以 1.25 倍痛击结算，高压终潮容错大幅收紧。',
     effects: [
       {
         kind: 'mutual_fragility_pact',
-        enemyHpMultiplier: 0.8,
-        incomingDamageMultiplier: 1.26,
+        enemyHpMultiplier: 0.79,
+        incomingDamageMultiplier: 1.25,
         enemySpeedMultiplier: 1.1,
       },
     ],
