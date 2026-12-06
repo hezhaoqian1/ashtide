@@ -2993,9 +2993,13 @@ function drawBackParticles(
   for (let i = 0; i < particles.length; i += 1) {
     const p = particles[i]!;
     if (p.kind === 'overpen_trail') {
-      const isBright =
-        i < scratchCap ? PARTICLE_BRIGHT_SCRATCH[i] === 1 : strobeGate.resolveParticleBright(p.id);
       const fade = clamp01(p.alpha);
+      const isBright =
+        fade > 0
+          ? i < scratchCap
+            ? PARTICLE_BRIGHT_SCRATCH[i] === 1
+            : strobeGate.resolveParticleBright(p.id)
+          : false;
       const coreW = Math.max(1.2, p.size * overPenCoreWidthScale);
       const haloW = p.size * 2.6;
       // Ice-white cyan over-penetration filament (bright-only +2.0px #0D1015@0.88*fade dark backing clears WCAG >= 3.05:1 over #bc8025/#fffdf7; throttled !isBright stays strictly unbacked so concurrent |ΔL| < 0.02)
@@ -3029,9 +3033,13 @@ function drawBackParticles(
       ctx.stroke();
       ctx.restore();
     } else if (p.kind === 'ash_ring') {
-      const isBright =
-        i < scratchCap ? PARTICLE_BRIGHT_SCRATCH[i] === 1 : strobeGate.resolveParticleBright(p.id);
       const fade = clamp01(p.alpha);
+      const isBright =
+        fade > 0
+          ? i < scratchCap
+            ? PARTICLE_BRIGHT_SCRATCH[i] === 1
+            : strobeGate.resolveParticleBright(p.id)
+          : false;
       const outerR = Math.max(1, p.size);
       const outerW = Math.max(1.5, 4 * p.alpha);
       // Crisp expanding ash shock ring on enemy kill (bright-only +2.0px #0D1015@0.88*fade filled annulus clears WCAG >= 3.05:1 over #bc8025/#fffdf7; throttled !isBright stays strictly unbacked so concurrent |ΔL| < 0.02)
@@ -3097,6 +3105,10 @@ function drawFrontParticles(
       if (safeFlashIntensity <= 0) {
         continue;
       }
+      const muzzleAlpha = clamp01(p.alpha * safeFlashIntensity);
+      if (muzzleAlpha <= 0) {
+        continue;
+      }
       const isBright =
         i < scratchCap
           ? PARTICLE_BRIGHT_SCRATCH[i] === 1
@@ -3104,7 +3116,6 @@ function drawFrontParticles(
       if (!isBright) {
         continue;
       }
-      const muzzleAlpha = clamp01(p.alpha * safeFlashIntensity);
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(p.angle);
@@ -3136,6 +3147,10 @@ function drawFrontParticles(
       ctx.fill();
       ctx.restore();
     } else if (p.kind === 'hit_spark') {
+      const fade = clamp01(p.alpha);
+      if (fade <= 0) {
+        continue;
+      }
       const isBright =
         i < scratchCap ? PARTICLE_BRIGHT_SCRATCH[i] === 1 : strobeGate.resolveParticleBright(p.id);
       if (!isBright) {
@@ -3144,7 +3159,6 @@ function drawFrontParticles(
         }
         throttledHitSparkCount += 1;
       }
-      const fade = clamp01(p.alpha);
       const len = Math.max(5, p.length * (0.55 + 0.45 * p.alpha));
       const tx = p.x - Math.cos(p.angle) * len;
       const ty = p.y - Math.sin(p.angle) * len;
@@ -3182,9 +3196,13 @@ function drawFrontParticles(
       ctx.stroke();
       ctx.restore();
     } else if (p.kind === 'shell_shard') {
-      const isBright =
-        i < scratchCap ? PARTICLE_BRIGHT_SCRATCH[i] === 1 : strobeGate.resolveParticleBright(p.id);
       const fade = clamp01(p.alpha);
+      const isBright =
+        fade > 0
+          ? i < scratchCap
+            ? PARTICLE_BRIGHT_SCRATCH[i] === 1
+            : strobeGate.resolveParticleBright(p.id)
+          : false;
       const s = Math.max(1.5, p.size);
       ctx.save();
       ctx.translate(p.x, p.y);
@@ -3401,6 +3419,10 @@ function drawDamageNumbers(
 
   for (let s = 0; s < pendingSlashes.length; s += 1) {
     const slash = pendingSlashes[s]!;
+    const slashAlpha = clamp01(finiteOr(slash.alpha, 1));
+    if (slashAlpha <= 0.01) {
+      continue;
+    }
     const isBright =
       strobeGate === undefined
         ? true
@@ -3413,7 +3435,7 @@ function drawDamageNumbers(
       finiteOr(slash.originY, roadMidY),
       finiteOr(slash.targetX, roadMidX),
       finiteOr(slash.targetY, roadMidY),
-      clamp01(finiteOr(slash.alpha, 1)),
+      slashAlpha,
       flashIntensity,
       isBright,
       throttledCritSlashAlpha,
@@ -4036,6 +4058,21 @@ export class CanvasRenderer implements CanvasStrobeGate {
     this.trackedParticleIds.fill(-1);
   }
 
+  private markDecisionSeen(
+    ids: Int32Array,
+    seenGen: Uint32Array,
+    count: number,
+    id: number,
+  ): void {
+    const frameGen = this.renderFrameGen;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        seenGen[i] = frameGen;
+        return;
+      }
+    }
+  }
+
   private consumeGlobalBrightBurst(): boolean {
     if (this._globalBrightCooldownMs <= 0) {
       this._globalBrightCooldownMs = CANVAS_BRIGHT_COOLDOWN_MS;
@@ -4443,43 +4480,101 @@ export class CanvasRenderer implements CanvasStrobeGate {
     for (let i = 0; i < particles.length; i += 1) {
       const p = particles[i]!;
       if (p.kind === 'overpen_trail') {
-        const isBright = this.resolveParticleBright(p.id);
-        if (i < particleScratchCap) {
-          PARTICLE_BRIGHT_SCRATCH[i] = isBright ? 1 : 0;
-        }
-        if (!isBright && clamp01(p.alpha) > 0) {
-          this._throttledOverPenCount += 1;
+        if (clamp01(p.alpha) > 0) {
+          const isBright = this.resolveParticleBright(p.id);
+          if (i < particleScratchCap) {
+            PARTICLE_BRIGHT_SCRATCH[i] = isBright ? 1 : 0;
+          }
+          if (!isBright) {
+            this._throttledOverPenCount += 1;
+          }
+        } else {
+          this.markDecisionSeen(
+            this.particleDecisionIds,
+            this.particleDecisionSeenGen,
+            this.particleDecisionCount,
+            p.id,
+          );
+          if (i < particleScratchCap) {
+            PARTICLE_BRIGHT_SCRATCH[i] = 0;
+          }
         }
       } else if (p.kind === 'ash_ring') {
-        const isBright = this.resolveParticleBright(p.id);
-        if (i < particleScratchCap) {
-          PARTICLE_BRIGHT_SCRATCH[i] = isBright ? 1 : 0;
-        }
-        if (!isBright && clamp01(p.alpha) > 0) {
-          this._throttledAshRingCount += 1;
+        if (clamp01(p.alpha) > 0) {
+          const isBright = this.resolveParticleBright(p.id);
+          if (i < particleScratchCap) {
+            PARTICLE_BRIGHT_SCRATCH[i] = isBright ? 1 : 0;
+          }
+          if (!isBright) {
+            this._throttledAshRingCount += 1;
+          }
+        } else {
+          this.markDecisionSeen(
+            this.particleDecisionIds,
+            this.particleDecisionSeenGen,
+            this.particleDecisionCount,
+            p.id,
+          );
+          if (i < particleScratchCap) {
+            PARTICLE_BRIGHT_SCRATCH[i] = 0;
+          }
         }
       } else if (p.kind === 'muzzle_flash') {
-        if (safeFlash > 0) {
+        if (safeFlash > 0 && clamp01(p.alpha * safeFlash) > 0) {
           const isBright = this.resolveMuzzleFlashBright(p.id);
           if (i < particleScratchCap) {
             PARTICLE_BRIGHT_SCRATCH[i] = isBright ? 1 : 0;
           }
+        } else {
+          this.markDecisionSeen(
+            this.muzzleFlashDecisionIds,
+            this.muzzleFlashDecisionSeenGen,
+            this.muzzleFlashDecisionCount,
+            p.id,
+          );
+          if (i < particleScratchCap) {
+            PARTICLE_BRIGHT_SCRATCH[i] = 0;
+          }
         }
       } else if (p.kind === 'hit_spark') {
-        const isBright = this.resolveParticleBright(p.id);
-        if (i < particleScratchCap) {
-          PARTICLE_BRIGHT_SCRATCH[i] = isBright ? 1 : 0;
-        }
-        if (!isBright && clamp01(p.alpha) > 0) {
-          this._throttledHitSparkCount += 1;
+        if (clamp01(p.alpha) > 0) {
+          const isBright = this.resolveParticleBright(p.id);
+          if (i < particleScratchCap) {
+            PARTICLE_BRIGHT_SCRATCH[i] = isBright ? 1 : 0;
+          }
+          if (!isBright) {
+            this._throttledHitSparkCount += 1;
+          }
+        } else {
+          this.markDecisionSeen(
+            this.particleDecisionIds,
+            this.particleDecisionSeenGen,
+            this.particleDecisionCount,
+            p.id,
+          );
+          if (i < particleScratchCap) {
+            PARTICLE_BRIGHT_SCRATCH[i] = 0;
+          }
         }
       } else if (p.kind === 'shell_shard') {
-        const isBright = this.resolveParticleBright(p.id);
-        if (i < particleScratchCap) {
-          PARTICLE_BRIGHT_SCRATCH[i] = isBright ? 1 : 0;
-        }
-        if (!isBright && clamp01(p.alpha) > 0) {
-          this._throttledShellShardCount += 1;
+        if (clamp01(p.alpha) > 0) {
+          const isBright = this.resolveParticleBright(p.id);
+          if (i < particleScratchCap) {
+            PARTICLE_BRIGHT_SCRATCH[i] = isBright ? 1 : 0;
+          }
+          if (!isBright) {
+            this._throttledShellShardCount += 1;
+          }
+        } else {
+          this.markDecisionSeen(
+            this.particleDecisionIds,
+            this.particleDecisionSeenGen,
+            this.particleDecisionCount,
+            p.id,
+          );
+          if (i < particleScratchCap) {
+            PARTICLE_BRIGHT_SCRATCH[i] = 0;
+          }
         }
       }
     }
@@ -4487,12 +4582,25 @@ export class CanvasRenderer implements CanvasStrobeGate {
     const pendingScratchCap = PENDING_SLASH_BRIGHT_SCRATCH.length;
     for (let s = 0; s < pendingSlashes.length; s += 1) {
       const slash = pendingSlashes[s]!;
-      const isBright = this.resolveCritSlashBright(slash.id);
-      if (s < pendingScratchCap) {
-        PENDING_SLASH_BRIGHT_SCRATCH[s] = isBright ? 1 : 0;
-      }
-      if (!isBright && clamp01(finiteOr(slash.alpha, 1)) > 0.01) {
-        this._throttledCritSlashCount += 1;
+      const slashAlpha = clamp01(finiteOr(slash.alpha, 1));
+      if (slashAlpha > 0.01) {
+        const isBright = this.resolveCritSlashBright(slash.id);
+        if (s < pendingScratchCap) {
+          PENDING_SLASH_BRIGHT_SCRATCH[s] = isBright ? 1 : 0;
+        }
+        if (!isBright) {
+          this._throttledCritSlashCount += 1;
+        }
+      } else {
+        this.markDecisionSeen(
+          this.slashDecisionIds,
+          this.slashDecisionSeenGen,
+          this.slashDecisionCount,
+          slash.id,
+        );
+        if (s < pendingScratchCap) {
+          PENDING_SLASH_BRIGHT_SCRATCH[s] = 0;
+        }
       }
     }
 

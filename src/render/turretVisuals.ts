@@ -2175,7 +2175,7 @@ export function drawBurnZone(
         y - radius + padTop,
         y + radius - padBottom,
       );
-      const fleckAlpha = tone.fleckAlpha * (0.74 + 0.26 * env);
+      const fleckAlpha = tone.fleckAlpha * (0.92 + 0.08 * env);
 
       g.fillStyle(tone.fleckColor, fleckAlpha);
       emitTriangle(
