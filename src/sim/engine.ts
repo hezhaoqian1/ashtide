@@ -14,6 +14,7 @@ import {
   checkProjectilePylonRelayExpansion,
   checkProjectileSlagMineDetonationExpansion,
   commitGuardrailBounce,
+  computeExpansionPassiveCoolMult,
   computeExpansionShotMods,
   computeExpansionThrottleFireRateMult,
   computeExpansionUpshiftHeatMult,
@@ -3106,7 +3107,7 @@ function applyDamageToAsher(
     const effectiveShieldDr =
       rawShieldDr > 0 ? clamp(rawShieldDr * (1 - armorShred), 0, 0.95) : 0;
     if (applyCasingBypass) {
-      const bypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.42, 0.42, 0, 1), 0, 1);
+      const bypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.62, 0.62, 0, 1), 0, 1);
       const bypassHpPart = afterArmorDamage * bypassRatio;
       if (bypassHpPart > 0) {
         bypassedShield = true;
@@ -5325,6 +5326,11 @@ function fireTurretVolley(
           : {}),
         ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
         ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
+        ...(state.expansionMods?.hasPainShackle === true &&
+        count > 1 &&
+        i !== Math.floor(count / 2)
+          ? { isSplitSideBeam: true }
+          : {}),
         ...(stampedGearshiftCrit > 0 ? { gearshiftBonusCrit: stampedGearshiftCrit } : {}),
         ...(expansionShotModsScratch.furnaceBlastStacks > 0
           ? { furnaceBlastStacks: expansionShotModsScratch.furnaceBlastStacks, furnaceBlastShotSeq: expansionShotModsScratch.furnaceBlastShotSeq }
@@ -5456,6 +5462,11 @@ function fireTurretVolley(
           : {}),
         ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
         ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
+        ...(state.expansionMods?.hasPainShackle === true &&
+        count > 1 &&
+        i !== Math.floor(count / 2)
+          ? { isSplitSideBeam: true }
+          : {}),
         ...(stampedGearshiftCrit > 0 ? { gearshiftBonusCrit: stampedGearshiftCrit } : {}),
         ...(expansionShotModsScratch.furnaceBlastStacks > 0
           ? { furnaceBlastStacks: expansionShotModsScratch.furnaceBlastStacks, furnaceBlastShotSeq: expansionShotModsScratch.furnaceBlastShotSeq }
@@ -5513,6 +5524,11 @@ function fireTurretVolley(
         : {}),
       ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
       ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
+      ...(state.expansionMods?.hasPainShackle === true &&
+      count > 1 &&
+      i !== Math.floor(count / 2)
+        ? { isSplitSideBeam: true }
+        : {}),
       ...(stampedGearshiftCrit > 0 ? { gearshiftBonusCrit: stampedGearshiftCrit } : {}),
       ...(expansionShotModsScratch.furnaceBlastStacks > 0
         ? { furnaceBlastStacks: expansionShotModsScratch.furnaceBlastStacks, furnaceBlastShotSeq: expansionShotModsScratch.furnaceBlastShotSeq }
@@ -5719,9 +5735,10 @@ function stepTurret(
       coolLaw?.kind === 'thermal_suppression'
         ? clamp(sanitizeFinite(coolLaw.coolRateMultiplier, 1, 0.05, 1), 0.05, 1)
         : 1;
+    const expCoolMult = computeExpansionPassiveCoolMult(state);
     turret.heat = Math.max(
       0,
-      currentHeat - coolRate * tuningCoolMult * coolMult * lawCoolMult * FIXED_DT,
+      currentHeat - coolRate * tuningCoolMult * coolMult * lawCoolMult * expCoolMult * FIXED_DT,
     );
   }
 
@@ -6450,6 +6467,7 @@ function resolveProjectileImpact(
   hitX?: number,
   hitY?: number,
   volleyId = 0,
+  isReturningBladeReturn = false,
 ): void {
   let dmg = baseRawDamage;
   let crit = baseIsCrit;
@@ -6466,7 +6484,7 @@ function resolveProjectileImpact(
   }
 
   // #31 破壳穿芯弹: non-ricochet main hits targeting unshielded, non-armored, low-hardness, non-Boss ashers
-  // suffer 0.94x direct damage across ALL throttle tiers and pierced hits (#05 ricochet excluded;
+  // suffer 0.95x direct damage across ALL throttle tiers and pierced hits (#05 ricochet excluded;
   // heavy-hardness brutes like #12 kiln-ram and broken-shield elites like #11 cinder-brood are exempt)
   const em = state.expansionMods;
   if (em !== undefined && em.hasCasingBypass === true && !isRicochetShot) {
@@ -6478,11 +6496,18 @@ function resolveProjectileImpact(
       asher.archetype === 'armored' ||
       (asher.baseHardness ?? asher.hardness) >= 0.7;
     if (!targetProtected) {
-      dmg *= sanitizeFinite(em.casingUnshieldedDamageMult ?? 0.94, 0.94, 0.05, 10);
+      dmg *= sanitizeFinite(em.casingUnshieldedDamageMult ?? 0.95, 0.95, 0.05, 10);
     }
   }
   if (hitX !== undefined && hitY !== undefined) {
-    dmg *= computeResonanceDirectDamageMult(state, hitX, hitY, volleyId, isRicochetShot);
+    dmg *= computeResonanceDirectDamageMult(
+      state,
+      hitX,
+      hitY,
+      volleyId,
+      isRicochetShot,
+      isReturningBladeReturn,
+    );
   }
   dmg *= computeVacuumBossDamageMult(state, asher, isRicochetShot, _piercedCount);
 
@@ -7470,6 +7495,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 asher.x,
                 asher.y,
                 proj.volleyId ?? 0,
+                proj.bladePhase === 'return',
               );
               const shieldBeforeHit = asher.shield;
               const preHitX = asher.x;
@@ -7914,6 +7940,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 asher.x,
                 asher.y,
                 proj.volleyId ?? 0,
+                proj.bladePhase === 'return',
               );
               const preHitX = asher.x;
               const preHitY = asher.y;
@@ -17657,7 +17684,7 @@ export function stepSim(
         : 0;
     const newlyDraftedBulwarkBonus =
       !hadBulwarkBeforePick && state.expansionMods?.hasBulwarkSlam === true
-        ? sanitizeFinite(state.expansionMods.bulwarkTideStartShield ?? 10, 10, 0, 1_000_000)
+        ? sanitizeFinite(state.expansionMods.bulwarkTideStartShield ?? 14, 14, 0, 1_000_000)
         : 0;
     const newlyDraftedBarrierBonus = newlyDraftedAegisBonus + newlyDraftedBulwarkBonus;
     if (newlyDraftedBarrierBonus > 0) {
