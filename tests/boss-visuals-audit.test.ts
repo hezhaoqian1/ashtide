@@ -42,13 +42,14 @@ import {
   PHASE_FLASH_DURATION_MS,
   PHASE_FLASH_MAX_ALPHA,
 } from '../src/render/bossPresentation';
-import { DEFENSE_LINE_Y, ROAD_LEFT, ROAD_RIGHT, TOP_ENGAGE_Y } from '../src/sim/constants';
+import { DEFENSE_LINE_Y, ROAD_LEFT, ROAD_RIGHT, TICK_RATE, TOP_ENGAGE_Y } from '../src/sim/constants';
 import { hashSimState } from '../src/sim/hash';
 import { createSimState, stepSim } from '../src/sim/engine';
 import { getOrCreateExpansionMods } from '../src/sim/cardsExpansion';
 import {
   BARRAGE_CORE_EXPOSED_HARDNESS,
   DEFAULT_INTERRUPT_STAGGER_TICKS,
+  IRONSPINE_P1_SHIELD_SHATTER_STAGGER_TICKS,
   TETHER_BREAK_STAGGER_TICKS,
   computeHeatFlareVentCoolAmount,
   isTurretHeatFlareVentReady,
@@ -18114,6 +18115,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       };
       bossLawBadgeLabel: { text: string };
       resolveActiveRuleOverrideCached: () => { kind: string } | null;
+        capturePreStepAsherSnapshots: () => void;
       getActiveBossHeatFlareAdd: () => number;
       clearActiveBossLawSweep: () => void;
     }
@@ -19467,6 +19469,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       const s = attachSceneMocks(new AshtideScene(), true);
       const internals = s as unknown as {
         resolveActiveRuleOverrideCached: () => { kind: string } | null;
+        capturePreStepAsherSnapshots: () => void;
         impactRings: Array<{ active: boolean; x: number; y: number; color: number }>;
         sweepCalloutLabel: { text: string; visible: boolean };
       };
@@ -19630,6 +19633,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       const s = attachSceneMocks(new AshtideScene(), true);
       const internals = s as unknown as {
         resolveActiveRuleOverrideCached: () => { kind: string } | null;
+        capturePreStepAsherSnapshots: () => void;
         preStepAsherCount: number;
       };
       s.sim.phase = 'combat';
@@ -22300,6 +22304,890 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         ),
         'heat=0 unfired control still previews warm amber +heat surge on bottom bar',
       ).toBe(true);
+    });
+  });
+
+  describe('Commit #81B — R41 Scene Quality Audit Closure (R41-F2 / R41-F3 / R41-F5 / R41-F6)', () => {
+    const TIERS_8 = [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1] as const;
+    const SURFACES_R41 = [
+      { name: 'asphalt(#25282f)', hex: BOSS_ASPHALT_HEX },
+      { name: 'burn(#bc8025)', hex: 0xbc8025 },
+      { name: 'flashWhite(#FFFDF7)', hex: 0xfffdf7 },
+    ] as const;
+
+    const assertBackedContrastR41 = (
+      label: string,
+      fgHex: number,
+      fgAlpha: number,
+      backHex: number,
+      backAlpha: number,
+    ): void => {
+      for (const surf of SURFACES_R41) {
+        const backedBg = blendOverBg(backHex, backAlpha, surf.hex);
+        const fgComp = blendOverBg(fgHex, fgAlpha, backedBg);
+        const crFg = wcagContrastRatio(fgComp, backedBg);
+        expect(
+          crFg,
+          `${label} on ${surf.name}: fg-over-backing CR (${crFg.toFixed(2)}) >= 3.0`,
+        ).toBeGreaterThanOrEqual(3.0);
+        if (surf.hex === 0xbc8025 || surf.hex === 0xfffdf7) {
+          const crBack = wcagContrastRatio(backedBg, surf.hex);
+          expect(
+            crBack,
+            `${label} on ${surf.name}: backing-vs-surface CR (${crBack.toFixed(2)}) >= 3.0`,
+          ).toBeGreaterThanOrEqual(3.0);
+        }
+      }
+    };
+
+    const makeCountingAsherProxyR41 = (raw: Asher[]) => {
+      let reads = 0;
+      const proxy = new Proxy(raw, {
+        get(target, prop, receiver) {
+          if (typeof prop === 'string' && prop.length > 0 && prop !== 'length') {
+            const idx = Number(prop);
+            if (Number.isInteger(idx) && idx >= 0 && idx < target.length) {
+              reads += 1;
+            }
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      return {
+        proxy,
+        getReads: () => reads,
+        resetReads: () => {
+          reads = 0;
+        },
+      };
+    };
+
+    it('1. [R41-F2 + #80B] resolveBossStaggerRatio starts T5 Ironspine P1 shield-shatter strictly at 1.0 (24/24) and prevents mismatched ev.kind callout misrouting', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        resolveBossStaggerRatio: (asher: Asher) => number;
+        sweepCalloutLabel: { text: string; visible: boolean };
+        sweepCalloutTimerMs: number;
+        sweepCalloutIsBossPriority: boolean;
+        capturePreStepAsherSnapshots: () => void;
+        drawBossHudAndWarning: (g: AuditMockGraphics) => void;
+      };
+
+      expect(IRONSPINE_P1_SHIELD_SHATTER_STAGGER_TICKS).toBe(24);
+      const ironP1Full = makeIronspineAsher({
+        id: 8110,
+        formIndex: 1,
+        entranceComplete: true,
+        chargeInterruptStaggerTicks: IRONSPINE_P1_SHIELD_SHATTER_STAGGER_TICKS,
+      });
+      expect(
+        internals.resolveBossStaggerRatio(ironP1Full),
+        'Ironspine P1 shatter Frame-0 (24t) resolves strictly to 1.0 (not 24/27)',
+      ).toBeCloseTo(1.0, 6);
+
+      const ironP1Half = makeIronspineAsher({
+        id: 8111,
+        formIndex: 1,
+        entranceComplete: true,
+        chargeInterruptStaggerTicks: IRONSPINE_P1_SHIELD_SHATTER_STAGGER_TICKS / 2,
+      });
+      expect(
+        internals.resolveBossStaggerRatio(ironP1Half),
+        'Ironspine P1 shatter mid-decay (12t) resolves to 0.5',
+      ).toBeCloseTo(0.5, 6);
+
+      // Controls: Ironspine P2 still uses DEFAULT_INTERRUPT_STAGGER_TICKS (27), P3 uses phaseDef.chargeInterrupt.staggerSec (0.75s * TICK_RATE = 45t), Veilcaster P1 uses TETHER_BREAK_STAGGER_TICKS (18)
+      const ironP2 = makeIronspineAsher({
+        id: 8112,
+        formIndex: 2,
+        entranceComplete: true,
+        chargeInterruptStaggerTicks: 18,
+      });
+      expect(internals.resolveBossStaggerRatio(ironP2)).toBeCloseTo(
+        18 / DEFAULT_INTERRUPT_STAGGER_TICKS,
+        6,
+      );
+      const ironP3 = makeIronspineAsher({
+        id: 8113,
+        formIndex: 3,
+        entranceComplete: true,
+        chargeInterruptStaggerTicks: Math.round(0.75 * TICK_RATE),
+      });
+      expect(internals.resolveBossStaggerRatio(ironP3)).toBeCloseTo(1.0, 6);
+      const veilP1 = makeVeilcasterAsher({
+        id: 8114,
+        formIndex: 1,
+        entranceComplete: true,
+        chargeInterruptStaggerTicks: TETHER_BREAK_STAGGER_TICKS,
+      });
+      expect(internals.resolveBossStaggerRatio(veilP1)).toBeCloseTo(1.0, 6);
+
+      // #80B tightening: living Veilcaster P1 with mismatched synthetic ev.kind='tidebringer-ironspine' MUST NOT trigger 破甲崩裂!
+      const veilMismatch = makeVeilcasterAsher({
+        id: 8115,
+        formIndex: 1,
+        x: 270,
+        y: 360,
+        shield: 0,
+        maxShield: 400,
+        entranceComplete: true,
+        telegraphKind: null,
+      });
+      s.sim.phase = 'combat';
+      s.sim.tide = 10;
+      s.sim.ashers = [veilMismatch];
+      internals.capturePreStepAsherSnapshots();
+      internals.sweepCalloutLabel.text = '';
+      internals.sweepCalloutLabel.visible = false;
+      internals.sweepCalloutTimerMs = 0;
+      internals.sweepCalloutIsBossPriority = false;
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 2100,
+          targetId: veilMismatch.id,
+          kind: 'tidebringer-ironspine',
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: veilMismatch.x,
+          y: veilMismatch.y,
+        } as SimEvent,
+      ]);
+      expect(
+        internals.sweepCalloutLabel.text,
+        'mismatched synthetic ev.kind on living Veilcaster must not misroute to 破甲崩裂!',
+      ).not.toBe('破甲崩裂!');
+    });
+
+    it('2. [R41-F3(a)] raises T10 Veilcaster shield tether beam backing rail (0x0b1622) alpha for WCAG >= 3.0:1 over #bc8025 & #FFFDF7, 8-tier monotonic, WebGL 0 strokePath & Canvas2D clipped', () => {
+      const boss = makeVeilcasterAsher({
+        id: 8120,
+        formIndex: 1,
+        x: 270,
+        y: 260,
+        shield: 300,
+        maxShield: 400,
+        escortAuraRadius: 0,
+        shieldTetherReduction: 0.45,
+        activeTetherCount: 1,
+        shieldTetherMaxLinks: 2,
+        entranceComplete: true,
+      });
+      const escort = makeTetheredHusk(8121, boss.id, 175, 360);
+
+      let prevLumAsphalt = -1;
+      let prevLumBurn = -1;
+      let prevLumFlash = -1;
+      for (const fi of TIERS_8) {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        const sInt = s as unknown as { renderInterp: { snap: (sim: SimState) => void } };
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+        s.sim.ashers = [boss, escort];
+        sInt.renderInterp.snap(s.sim);
+        s.worldGfx.clear();
+        s.drawBossGroundLayer(s.worldGfx, boss, boss.x, boss.y, fi > 0);
+        expect(s.worldGfx.strokePathCount, `fi=${fi}: WebGL 0 strokePath`).toBe(0);
+
+        const railTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x0b1622);
+        const expectedFg = fi > 0 ? 0x7dd3fc : 0x5ea3cc;
+        const beamTri = s.worldGfx.ops.find((o) => o.op === 'tri' && o.color === expectedFg);
+        expect(railTris.length, `fi=${fi}: 2 backing rail tris (0x0b1622)`).toBe(2);
+        expect(beamTri, `fi=${fi}: foreground tether beam drawn`).toBeDefined();
+        const railAlpha = railTris[0]!.alpha;
+        expect(railAlpha, `fi=${fi}: 0x0b1622 backing alpha >= 0.88`).toBeGreaterThanOrEqual(0.88);
+        assertBackedContrastR41(
+          `tether beam fi=${fi}`,
+          beamTri!.color,
+          beamTri!.alpha,
+          0x0b1622,
+          railAlpha,
+        );
+
+        const lumA = relativeLuminance(
+          blendOverBg(beamTri!.color, beamTri!.alpha, blendOverBg(0x0b1622, railAlpha, BOSS_ASPHALT_HEX)),
+        );
+        const lumB = relativeLuminance(
+          blendOverBg(beamTri!.color, beamTri!.alpha, blendOverBg(0x0b1622, railAlpha, 0xbc8025)),
+        );
+        const lumF = relativeLuminance(
+          blendOverBg(beamTri!.color, beamTri!.alpha, blendOverBg(0x0b1622, railAlpha, 0xfffdf7)),
+        );
+        expect(lumA).toBeGreaterThanOrEqual(prevLumAsphalt - 1e-6);
+        expect(lumB).toBeGreaterThanOrEqual(prevLumBurn - 1e-6);
+        expect(lumF).toBeGreaterThanOrEqual(prevLumFlash - 1e-6);
+        prevLumAsphalt = lumA;
+        prevLumBurn = lumB;
+        prevLumFlash = lumF;
+      }
+
+      // Canvas2D clipping near left road border
+      const s2d = attachSceneMocks(new AshtideScene(), false);
+      const s2dInt = s2d as unknown as { renderInterp: { snap: (sim: SimState) => void } };
+      const edgeEscort = makeTetheredHusk(8122, boss.id, ROAD_LEFT - 20, 320);
+      s2d.sim.ashers = [boss, edgeEscort];
+      s2dInt.renderInterp.snap(s2d.sim);
+      s2d.worldGfx.clear();
+      s2d.drawBossGroundLayer(s2d.worldGfx, boss, boss.x, boss.y, false);
+      const backFill = s2d.worldGfx.fillPathCalls.find((c) => c.color === 0x0b1622);
+      expect(backFill, 'Canvas2D tether beam emits clipped 0x0b1622 backing quad').toBeDefined();
+      expect(backFill!.alpha).toBeGreaterThanOrEqual(0.88);
+      for (const px of s2d.worldGfx.pathXs) {
+        expect(px).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-3);
+        expect(px).toBeLessThanOrEqual(ROAD_RIGHT + 1e-3);
+      }
+      for (const py of s2d.worldGfx.pathYs) {
+        expect(py).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-3);
+        expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
+      }
+    });
+
+    it('3. [R41-F3(b)] backs T5/T10 escort bulwark ground aura 4 cardinal ticks with Pass-1 0x0d1015@0.85 (+2.2px width, ±1.1px axial) in WebGL (fillThickLineFast, 0 strokePath) & Canvas2D (CLIP_SEG_SCRATCH)', () => {
+      const auraBoss = makeIronspineAsher({
+        id: 8130,
+        formIndex: 1,
+        x: 270,
+        y: 300,
+        escortAuraRadius: 110,
+        entranceComplete: true,
+      });
+
+      let prevLumAsphalt = -1;
+      let prevLumBurn = -1;
+      let prevLumFlash = -1;
+      for (const fi of TIERS_8) {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+        s.sim.ashers = [auraBoss];
+        s.worldGfx.clear();
+        s.drawBossGroundLayer(s.worldGfx, auraBoss, 270, 300, fi > 0);
+        expect(s.worldGfx.strokePathCount, `fi=${fi}: WebGL 0 strokePath`).toBe(0);
+
+        const tickBackTris = s.worldGfx.ops.filter(
+          (o) =>
+            o.op === 'tri' &&
+            o.color === BOSS_RING_BACKING_COLOR &&
+            Math.abs(o.alpha - BOSS_RING_BACKING_ALPHA) < 1e-4,
+        );
+        const tickRects = s.worldGfx.ops.filter((o) => o.op === 'rect');
+        // 4 cardinal ticks * 2 triangles each = 8 backing triangles strictly before the 4 foreground rect ticks
+        expect(tickBackTris.length, `fi=${fi}: 4 cardinal tick backings = 8 tris @ 0.85`).toBe(8);
+        expect(tickRects.length, `fi=${fi}: preserves 4 foreground tick rects`).toBe(4);
+        const lastBackIdx = s.worldGfx.ops.lastIndexOf(tickBackTris[tickBackTris.length - 1]!);
+        const firstRectIdx = s.worldGfx.ops.indexOf(tickRects[0]!);
+        expect(lastBackIdx, `fi=${fi}: tick backing precedes foreground rects`).toBeLessThan(firstRectIdx);
+
+        // Verify left vertical tick backing geometry: width 4.4 (+2.2px over 2.2) & height 18.2 (±1.1px over 16)
+        const leftBack = tickBackTris.slice(0, 2);
+        const lxs = leftBack.flatMap((t) => [t.x!, t.x1!, t.x2!]);
+        const lys = leftBack.flatMap((t) => [t.y!, t.y1!, t.y2!]);
+        expect(Math.max(...lxs) - Math.min(...lxs)).toBeCloseTo(2.2 + BOSS_RING_BACKING_EXTRA_W, 2);
+        expect(Math.max(...lys) - Math.min(...lys)).toBeCloseTo(18.2, 2);
+
+        const fgTick = tickRects[0]!;
+        assertBackedContrastR41(
+          `bulwark tick fi=${fi}`,
+          fgTick.color,
+          fgTick.alpha,
+          BOSS_RING_BACKING_COLOR,
+          BOSS_RING_BACKING_ALPHA,
+        );
+
+        const lumA = relativeLuminance(
+          blendOverBg(
+            fgTick.color,
+            fgTick.alpha,
+            blendOverBg(BOSS_RING_BACKING_COLOR, BOSS_RING_BACKING_ALPHA, BOSS_ASPHALT_HEX),
+          ),
+        );
+        const lumB = relativeLuminance(
+          blendOverBg(
+            fgTick.color,
+            fgTick.alpha,
+            blendOverBg(BOSS_RING_BACKING_COLOR, BOSS_RING_BACKING_ALPHA, 0xbc8025),
+          ),
+        );
+        const lumF = relativeLuminance(
+          blendOverBg(
+            fgTick.color,
+            fgTick.alpha,
+            blendOverBg(BOSS_RING_BACKING_COLOR, BOSS_RING_BACKING_ALPHA, 0xfffdf7),
+          ),
+        );
+        expect(lumA).toBeGreaterThanOrEqual(prevLumAsphalt - 1e-6);
+        expect(lumB).toBeGreaterThanOrEqual(prevLumBurn - 1e-6);
+        expect(lumF).toBeGreaterThanOrEqual(prevLumFlash - 1e-6);
+        prevLumAsphalt = lumA;
+        prevLumBurn = lumB;
+        prevLumFlash = lumF;
+      }
+
+      // Canvas2D Pass-1 backing + strict highway/HUD clipping
+      const s2d = attachSceneMocks(new AshtideScene(), false);
+      (s2d as unknown as { bossBarBoundsApplied: boolean }).bossBarBoundsApplied = true;
+      s2d.sim.ashers = [auraBoss];
+      s2d.worldGfx.clear();
+      s2d.drawBossGroundLayer(s2d.worldGfx, auraBoss, ROAD_LEFT + 12, 132, false);
+      const backTickLineIdx = s2d.worldGfx.lineCalls.findIndex(
+        (l) =>
+          l.color === BOSS_RING_BACKING_COLOR &&
+          Math.abs(l.alpha - BOSS_RING_BACKING_ALPHA) < 1e-4 &&
+          Math.abs(l.width - (2.2 + BOSS_RING_BACKING_EXTRA_W)) < 1e-4,
+      );
+      const fgTickLineIdx = s2d.worldGfx.lineCalls.findIndex(
+        (l) => l.color === 0x5cc2e2 && Math.abs(l.width - 2.2) < 1e-4,
+      );
+      expect(backTickLineIdx, 'Canvas2D emits 0x0d1015@0.85 w=4.4 tick backing stroke').toBeGreaterThanOrEqual(0);
+      expect(fgTickLineIdx, 'Canvas2D emits foreground w=2.2 tick stroke after backing').toBeGreaterThan(
+        backTickLineIdx,
+      );
+      for (const px of s2d.worldGfx.pathXs) {
+        expect(px).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-3);
+        expect(px).toBeLessThanOrEqual(ROAD_RIGHT + 1e-3);
+      }
+      for (const py of s2d.worldGfx.pathYs) {
+        expect(py).toBeGreaterThanOrEqual(110 - 1e-3);
+        expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
+      }
+    });
+
+    it('4. [R41-F3(c)] encloses charge_interrupt outer/inner rims inside 0x0b0e14@0.90 trough and backs >=75% near-break tip with 0x0d1015@0.88 (WCAG >= 3.0:1 over #bc8025 & #FFFDF7, 8-tier monotonic, WebGL & Canvas2D)', () => {
+      const variants = [
+        {
+          label: 'Breachfang P1 lunge (steel rim + gold tip)',
+          makeBoss: () =>
+            makeBreachfangAsher({
+              id: 8140,
+              formIndex: 1,
+              x: 270,
+              y: 300,
+              maxHp: 2000,
+              hp: 1500,
+              shield: 0,
+              maxShield: 0,
+              entranceComplete: true,
+              telegraphKind: 'lunge_surge',
+              telegraphTicksLeft: 24,
+              telegraphTotalTicks: 50,
+              chargeInterruptThresholdRatio: 0.06,
+              telegraphDamageTaken: 102, // 85%
+            }),
+          isCyan: false,
+        },
+        {
+          label: 'Ashencrown P2 shielded barrage (cyan rim + cyan tip)',
+          makeBoss: () =>
+            makeAshencrownAsher({
+              id: 8141,
+              formIndex: 2,
+              x: 270,
+              y: 340,
+              maxHp: 7200,
+              hp: 4000,
+              shield: 720,
+              maxShield: 720,
+              entranceComplete: true,
+              telegraphKind: 'ranged_barrage',
+              telegraphTicksLeft: 30,
+              telegraphTotalTicks: 75,
+              chargeInterruptThresholdRatio: 0.03,
+              telegraphDamageTaken: 184, // ~85%
+            }),
+          isCyan: true,
+        },
+      ] as const;
+
+      for (const v of variants) {
+        let prevTipLumBurn = -1;
+        let prevTipLumFlash = -1;
+        for (const fi of TIERS_8) {
+          const s = attachSceneMocks(new AshtideScene(), true);
+          s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+          const boss = v.makeBoss();
+          s.sim.ashers = [boss];
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, boss, boss.x, boss.y, 1, 'elite');
+          expect(s.worldGfx.strokePathCount, `${v.label} fi=${fi}: WebGL 0 strokePath`).toBe(0);
+
+          const troughTris = s.worldGfx.ops.filter(
+            (o) =>
+              o.op === 'tri' &&
+              o.color === 0x0b0e14 &&
+              Math.abs(o.alpha - 0.9) < 1e-4 &&
+              Math.min(o.y!, o.y1!, o.y2!) > boss.y + 10,
+          );
+          const rimColor = v.isCyan ? (fi > 0 ? 0x7dd3fc : 0x5cc2e2) : 0x94a3b8;
+          const rimOuterTris = s.worldGfx.ops.filter(
+            (o) =>
+              o.op === 'tri' &&
+              o.color === rimColor &&
+              Math.abs(o.alpha - 0.88) < 1e-4 &&
+              Math.min(o.y!, o.y1!, o.y2!) > boss.y + 10,
+          );
+          const rimInnerTris = s.worldGfx.ops.filter(
+            (o) =>
+              o.op === 'tri' &&
+              o.color === rimColor &&
+              Math.abs(o.alpha - 0.76) < 1e-4 &&
+              Math.min(o.y!, o.y1!, o.y2!) > boss.y + 10,
+          );
+          expect(troughTris.length).toBe(32);
+          expect(rimOuterTris.length).toBe(32);
+          expect(rimInnerTris.length).toBe(32);
+
+          const radialExtent = (tris: readonly DrawRecord[]) => {
+            let minR = Number.POSITIVE_INFINITY;
+            let maxR = Number.NEGATIVE_INFINITY;
+            for (const t of tris) {
+              for (const [px, py] of [
+                [t.x!, t.y!],
+                [t.x1!, t.y1!],
+                [t.x2!, t.y2!],
+              ] as const) {
+                const d = Math.hypot(px - boss.x, py - boss.y);
+                if (d < minR) minR = d;
+                if (d > maxR) maxR = d;
+              }
+            }
+            return { minR, maxR };
+          };
+          const troughR = radialExtent(troughTris);
+          const outerRimR = radialExtent(rimOuterTris);
+          const innerRimR = radialExtent(rimInnerTris);
+          // Backing trough strictly encloses BOTH outer & inner rims with >= 0.9px dark halo margin on both sides
+          expect(
+            troughR.maxR - outerRimR.maxR,
+            `${v.label} fi=${fi}: trough extends >= 0.9px outside outer rim`,
+          ).toBeGreaterThanOrEqual(0.9);
+          expect(
+            innerRimR.minR - troughR.minR,
+            `${v.label} fi=${fi}: trough extends >= 0.9px inside inner rim`,
+          ).toBeGreaterThanOrEqual(0.9);
+
+          assertBackedContrastR41(`${v.label} outerRim fi=${fi}`, rimColor, 0.88, 0x0b0e14, 0.9);
+          assertBackedContrastR41(`${v.label} innerRim fi=${fi}`, rimColor, 0.76, 0x0b0e14, 0.9);
+
+          // >=75% near-break perpendicular tip has dedicated 0x0d1015@0.88 dark backing strictly before foreground tip
+          const expectedTipColor = v.isCyan
+            ? fi > 0
+              ? 0xbae6fd
+              : 0x7dd3fc
+            : fi > 0
+              ? 0xfef08a
+              : 0xe5c87b;
+          const tipTris = s.worldGfx.ops.filter(
+            (o) => o.op === 'tri' && o.color === expectedTipColor && (o.y ?? 0) > boss.y + 40,
+          );
+          expect(tipTris.length, `${v.label} fi=${fi}: 2 foreground tip tris`).toBe(2);
+          const firstTipIdx = s.worldGfx.ops.indexOf(tipTris[0]!);
+          const tipBackCandidate = s.worldGfx.ops.slice(Math.max(0, firstTipIdx - 2), firstTipIdx);
+          expect(tipBackCandidate.length).toBe(2);
+          for (const bk of tipBackCandidate) {
+            expect(bk.op).toBe('tri');
+            expect(bk.color, `${v.label} fi=${fi}: tip backing is 0x0d1015`).toBe(BOSS_RING_BACKING_COLOR);
+            expect(bk.alpha, `${v.label} fi=${fi}: tip backing alpha is 0.88`).toBeCloseTo(0.88, 4);
+          }
+          const tipBackR = radialExtent(tipBackCandidate);
+          const tipFgR = radialExtent(tipTris);
+          expect(tipBackR.maxR).toBeGreaterThanOrEqual(tipFgR.maxR + 0.9);
+          expect(tipBackR.minR).toBeLessThanOrEqual(tipFgR.minR - 0.9);
+
+          const tipAlpha = tipTris[0]!.alpha;
+          assertBackedContrastR41(
+            `${v.label} tip fi=${fi}`,
+            expectedTipColor,
+            tipAlpha,
+            BOSS_RING_BACKING_COLOR,
+            0.88,
+          );
+          const lumBurn = relativeLuminance(
+            blendOverBg(expectedTipColor, tipAlpha, blendOverBg(BOSS_RING_BACKING_COLOR, 0.88, 0xbc8025)),
+          );
+          const lumFlash = relativeLuminance(
+            blendOverBg(expectedTipColor, tipAlpha, blendOverBg(BOSS_RING_BACKING_COLOR, 0.88, 0xfffdf7)),
+          );
+          expect(lumBurn).toBeGreaterThanOrEqual(prevTipLumBurn - 1e-6);
+          expect(lumFlash).toBeGreaterThanOrEqual(prevTipLumFlash - 1e-6);
+          prevTipLumBurn = lumBurn;
+          prevTipLumFlash = lumFlash;
+        }
+      }
+
+      // Canvas2D clipping check for high-positioned barrage boss with >=75% tip
+      const s2d = attachSceneMocks(new AshtideScene(), false);
+      (s2d as unknown as { bossBarBoundsApplied: boolean }).bossBarBoundsApplied = true;
+      const highCrown = makeAshencrownAsher({
+        id: 8142,
+        formIndex: 2,
+        x: 270,
+        y: 120,
+        maxHp: 7200,
+        hp: 4000,
+        shield: 720,
+        maxShield: 720,
+        entranceComplete: true,
+        telegraphKind: 'ranged_barrage',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 75,
+        chargeInterruptThresholdRatio: 0.03,
+        telegraphDamageTaken: 184,
+      });
+      s2d.sim.ashers = [highCrown];
+      s2d.worldGfx.clear();
+      s2d.drawAsher(s2d.worldGfx, highCrown, highCrown.x, highCrown.y, 1, 'elite');
+      expect(
+        s2d.worldGfx.fillPathCalls.some(
+          (c) => c.color === BOSS_RING_BACKING_COLOR && Math.abs(c.alpha - 0.88) < 1e-4,
+        ),
+        'Canvas2D emits clipped 0x0d1015@0.88 backing quad for >=75% tip',
+      ).toBe(true);
+      for (const px of s2d.worldGfx.pathXs) {
+        expect(px).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-3);
+        expect(px).toBeLessThanOrEqual(ROAD_RIGHT + 1e-3);
+      }
+      for (const py of s2d.worldGfx.pathYs) {
+        expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
+      }
+    });
+
+    it('5. [R41-F5] eliminates redundant pre-renderWorld 200-entity full scan on 0-Boss combat frames while preserving Frame-0 boss_spawn silhouette sync', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        syncDamageNumberBossSilhouette: (renderAlpha?: number, activeBossOverride?: Asher | null) => void;
+        syncDamageNumberNonBossFlippedBars: (renderAlpha?: number) => void;
+        refreshBossCacheNow: () => void;
+        resolveActiveRuleOverrideCached: () => { kind: string } | null;
+        capturePreStepAsherSnapshots: () => void;
+        bossCacheLivingBossCount: number;
+        bossCacheSimTick: number;
+        bossHudNeedsPostStepResync: boolean;
+        renderInterp: { snap: (sim: SimState) => void };
+        damageNumberPool: {
+          clearBossSilhouetteExclusion: () => void;
+          setBossSilhouetteExclusion: (
+            x: number,
+            y: number,
+            radius: number,
+            extents?: unknown,
+          ) => void;
+        };
+      };
+      s.sim.phase = 'combat';
+      s.sim.tide = 16; // non-Boss tide
+      s.sim.tick = 900;
+      const rawAshers: Asher[] = Array.from({ length: 200 }, (_, idx) => ({
+        ...makeTetheredHusk(8150 + idx, 99999, 90 + (idx % 10) * 38, 180 + Math.floor(idx / 10) * 24),
+        kind: 'ash-dragger',
+        archetype: 'crawler',
+        radius: 12,
+        summonerBossId: undefined,
+      }));
+      const tracked = makeCountingAsherProxyR41(rawAshers);
+      s.sim.ashers = tracked.proxy;
+      internals.renderInterp.snap(s.sim);
+
+      // Warm 0-Boss cache at tick 900 via updateVisualEffects (1 pass = 200 reads, bar.visible === false)
+      s.updateVisualEffects(16, 16, 0);
+      expect(internals.bossCacheLivingBossCount).toBe(0);
+      expect(internals.bossCacheSimTick).toBe(900);
+      expect(s.bossPresentation.getState().bar.visible).toBe(false);
+
+      // 5A. Real update() 0-Boss step verifies zeroBossVerifiedTick/AsherLen so post-step queries BEFORE renderWorld() do 0 reads
+      //     (simulate update() having stepped 900 -> 901 by running an actual 1-tick s.update() with renderWorld spied)
+      const renderWorldSpy = vi.spyOn(s, 'renderWorld').mockImplementation(() => {});
+      const renderHudSpy = vi.spyOn(s, 'renderHud').mockImplementation(() => {});
+      const syncSilSpy = vi.spyOn(internals, 'syncDamageNumberBossSilhouette');
+      tracked.resetReads();
+      s.update(1000, 16.67);
+      const tickAfterUpdate = s.sim.tick;
+      expect(tickAfterUpdate, 'real s.update() stepped sim.tick forward').toBeGreaterThan(900);
+      expect(internals.bossCacheSimTick, 'before renderWorld, Boss cache stayed on prior tick 900 (no redundant pre-render refresh)').toBe(900);
+      const clearSilSpy = vi.spyOn(internals.damageNumberPool, 'clearBossSilhouetteExclusion');
+      tracked.resetReads();
+      internals.syncDamageNumberBossSilhouette(0.5);
+      expect(internals.resolveActiveRuleOverrideCached()).toBeNull();
+      expect(
+        tracked.getReads(),
+        '5A: update()-verified 0-Boss post-step syncDamageNumberBossSilhouette + resolveActiveRuleOverrideCached do 0 ashers reads (was 200)',
+      ).toBe(0);
+      expect(clearSilSpy.mock.calls.length, '5A: O(1) cleared Boss silhouette exclusion').toBeGreaterThanOrEqual(1);
+
+      // 5B. Hit tick on update()-verified tick BEFORE renderWorld(): isolate non-Boss flipped-bar scan (added by @tide-juice on main)
+      //     so we measure strictly Boss cache reads: only lazy asherById rebuild (~200 reads), 0 refreshBossCacheNow calls & 0 Boss scans.
+      const flippedBarSpy = vi.spyOn(internals, 'syncDamageNumberNonBossFlippedBars').mockImplementation(() => {});
+      const refreshBossSpy = vi.spyOn(internals, 'refreshBossCacheNow');
+      tracked.resetReads();
+      s.consumeSimEvents([
+        {
+          type: 'hit',
+          tick: tickAfterUpdate,
+          targetId: rawAshers[0]!.id,
+          x: rawAshers[0]!.x,
+          y: rawAshers[0]!.y,
+          damage: 25,
+          hpDamage: 25,
+          shieldDamage: 0,
+          armorMitigated: 0,
+          isCrit: false,
+          angle: -Math.PI / 2,
+          hardness: 0,
+          flashMs: 40,
+          piercedCount: 0,
+        } as SimEvent,
+      ]);
+      internals.syncDamageNumberBossSilhouette(0.5);
+      expect(internals.resolveActiveRuleOverrideCached()).toBeNull();
+      expect(
+        refreshBossSpy.mock.calls.length,
+        '5B: 0-Boss hit tick triggers 0 refreshBossCacheNow full scans',
+      ).toBe(0);
+      expect(
+        internals.bossCacheSimTick,
+        '5B: Boss cache stays on prior tick 900 during update()-verified 0-Boss hit batch',
+      ).toBe(900);
+      expect(
+        tracked.getReads(),
+        '5B: 0-Boss hit tick eliminates the entire 200-element Boss scan (<=210 reads for lazy asherById vs 406 pre-#81B)',
+      ).toBeLessThanOrEqual(210);
+      refreshBossSpy.mockRestore();
+      flippedBarSpy.mockRestore();
+      clearSilSpy.mockRestore();
+      syncSilSpy.mockRestore();
+      renderWorldSpy.mockRestore();
+      renderHudSpy.mockRestore();
+
+      // renderWorld() refreshes cache to tickAfterUpdate and clears zeroBossVerifiedTick
+      s.worldGfx.clear();
+      s.fxGfx.clear();
+      s.renderWorld(0.5);
+      expect(internals.bossCacheSimTick).toBe(tickAfterUpdate);
+      expect(internals.bossCacheLivingBossCount).toBe(0);
+
+      // 5C. [Commit #81B R2 / BLK-1] No-event external Boss injection (same array rawAshers.push(ashencrown) + sim.tick += 1)
+      //     & direct external consumeSimEvents([hit]) MUST NEVER falsely short-circuit as 0-Boss!
+      const injectedCrown = makeAshencrownAsher({
+        id: 8198,
+        formIndex: 1,
+        x: 270,
+        y: 260,
+        entranceComplete: true,
+      });
+      rawAshers.push(injectedCrown);
+      s.sim.tick = tickAfterUpdate + 1;
+      const setSilNoEventSpy = vi.spyOn(internals.damageNumberPool, 'setBossSilhouetteExclusion');
+      expect(
+        internals.resolveActiveRuleOverrideCached()?.kind,
+        '5C-PathA: no-event push(ashencrown) + tick+=1 resolves active Law 1 instead of null',
+      ).toBe('thermal_suppression');
+      internals.syncDamageNumberBossSilhouette(0.5);
+      expect(
+        setSilNoEventSpy.mock.calls.length,
+        '5C-PathA: no-event push(ashencrown) sets Boss silhouette exclusion',
+      ).toBeGreaterThanOrEqual(1);
+      setSilNoEventSpy.mockRestore();
+
+      // 5C-PathB: Direct external consumeSimEvents([hit]) without boss_spawn after warm 0-Boss cache + same-tick length mutation
+      rawAshers.pop();
+      s.sim.tick = tickAfterUpdate + 2;
+      s.updateVisualEffects(16, 16, 0);
+      expect(internals.bossCacheLivingBossCount).toBe(0);
+      rawAshers.push(injectedCrown);
+      s.sim.tick = tickAfterUpdate + 3;
+      const setSilDirectHitSpy = vi.spyOn(internals.damageNumberPool, 'setBossSilhouetteExclusion');
+      s.consumeSimEvents([
+        {
+          type: 'hit',
+          tick: tickAfterUpdate + 3,
+          targetId: rawAshers[0]!.id,
+          x: rawAshers[0]!.x,
+          y: rawAshers[0]!.y,
+          damage: 25,
+          hpDamage: 25,
+          shieldDamage: 0,
+          armorMitigated: 0,
+          isCrit: false,
+          angle: -Math.PI / 2,
+          hardness: 0,
+          flashMs: 40,
+          piercedCount: 0,
+        } as SimEvent,
+      ]);
+      expect(
+        internals.resolveActiveRuleOverrideCached()?.kind,
+        '5C-PathB: direct consumeSimEvents([hit]) without boss_spawn still detects injected Ashencrown Law',
+      ).toBe('thermal_suppression');
+      expect(
+        setSilDirectHitSpy.mock.calls.length,
+        '5C-PathB: direct consumeSimEvents([hit]) sets Boss silhouette exclusion',
+      ).toBeGreaterThanOrEqual(1);
+      setSilDirectHitSpy.mockRestore();
+      rawAshers.pop();
+
+      // 5C-PathC: Defense-in-depth in capturePreStepAsherSnapshots() invalidates stale 0-Boss cache if live Boss encountered
+      s.sim.tick = tickAfterUpdate + 4;
+      s.updateVisualEffects(16, 16, 0);
+      expect(internals.bossCacheLivingBossCount).toBe(0);
+      rawAshers[0] = injectedCrown; // in-place replacement (same length!)
+      internals.capturePreStepAsherSnapshots();
+      expect(internals.bossCacheLivingBossCount, '5C-PathC: live Boss in Loop 2 invalidates stale 0-Boss cache').toBe(-1);
+      rawAshers[0] = {
+        ...makeTetheredHusk(8150, 99999, 90, 180),
+        kind: 'ash-dragger',
+        archetype: 'crawler',
+        radius: 12,
+        summonerBossId: undefined,
+      };
+
+      // Control: Boss tide Frame-0 boss_spawn on the SAME ashers array immediately sets silhouette exclusion with ZERO lag
+      s.sim.tide = 5;
+      s.sim.tick = 910;
+      s.updateVisualEffects(16, 16, 0);
+      expect(internals.bossCacheLivingBossCount).toBe(0);
+      expect(s.bossPresentation.getState().bar.visible).toBe(false);
+
+      const spawnedIron = makeIronspineAsher({
+        id: 8199,
+        formIndex: 1,
+        x: 270,
+        y: 120,
+        entranceComplete: false,
+      });
+      rawAshers.push(spawnedIron);
+      s.sim.tick = 911;
+      const setSilSpy = vi.spyOn(internals.damageNumberPool, 'setBossSilhouetteExclusion');
+      s.consumeSimEvents([
+        {
+          type: 'boss_spawn',
+          tick: 911,
+          bossId: spawnedIron.id,
+          name: '铁脊执潮者',
+          formIndex: 1,
+          x: spawnedIron.x,
+          y: spawnedIron.y,
+        },
+        {
+          type: 'hit',
+          tick: 911,
+          targetId: rawAshers[0]!.id,
+          x: rawAshers[0]!.x,
+          y: rawAshers[0]!.y,
+          damage: 25,
+          hpDamage: 25,
+          shieldDamage: 0,
+          armorMitigated: 0,
+          isCrit: false,
+          angle: -Math.PI / 2,
+          hardness: 0,
+          flashMs: 40,
+          piercedCount: 0,
+        } as SimEvent,
+      ]);
+      expect(internals.bossHudNeedsPostStepResync, 'boss_spawn arms post-step resync').toBe(true);
+      expect(
+        setSilSpy.mock.calls.length,
+        'boss_spawn Frame-0 immediate hit syncs Boss silhouette exclusion with 0 lag',
+      ).toBeGreaterThanOrEqual(1);
+      setSilSpy.mockRestore();
+    });
+
+    it('6. [R41-F6] syncs walkIn.fullyInFrame=true & warning.warningActive=false on Frame 0 when T5/T10/T15 entranceComplete flips false -> true during stepSim (0 extra scans, 0 double horn)', () => {
+      const cases = [
+        {
+          label: 'T5 Ironspine',
+          tide: 5,
+          makeBoss: () =>
+            makeIronspineAsher({
+              id: 8161,
+              formIndex: 1,
+              x: 270,
+              y: 151.5, // engageY = max(144, 108 + 44) = 152 -> 1 tick crosses into engageY
+              radius: 44,
+              speed: 48,
+              entranceComplete: false,
+            }),
+        },
+        {
+          label: 'T10 Veilcaster',
+          tide: 10,
+          makeBoss: () =>
+            makeVeilcasterAsher({
+              id: 8162,
+              formIndex: 1,
+              x: 270,
+              y: 151.5,
+              radius: 44,
+              speed: 48,
+              entranceComplete: false,
+            }),
+        },
+        {
+          label: 'T15 Breachfang',
+          tide: 15,
+          makeBoss: () =>
+            makeBreachfangAsher({
+              id: 8163,
+              formIndex: 1,
+              x: 270,
+              y: 156.5, // radius 49 -> engageY = 108 + 49 = 157 -> 1 tick crosses
+              radius: 49,
+              speed: 52,
+              entranceComplete: false,
+            }),
+        },
+      ] as const;
+
+      for (const tc of cases) {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        const internals = s as unknown as {
+          soundEngine: { playBossWarningHorn: (tide?: number | string) => boolean };
+          accumulatorMs: number;
+          pointerDownLeft: boolean;
+          renderInterp: { snap: (sim: SimState) => void };
+        };
+        s.sim.phase = 'combat';
+        s.sim.tide = tc.tide;
+        s.sim.tideState.bossWarningEmitted = true;
+        s.sim.tideState.bossWarningTicksLeft = 0;
+        s.sim.tideState.bossWarningName = '';
+        s.sim.tideState.pendingSpawns = [];
+        s.sim.turret.fireCooldown = 9999;
+        internals.pointerDownLeft = false;
+        const boss = tc.makeBoss();
+        boss.vy = boss.speed;
+        s.sim.ashers = [boss];
+        internals.renderInterp.snap(s.sim);
+
+        // Frame -1 (below 1 fixed tick so sim does NOT step yet): boss is still entering
+        internals.accumulatorMs = 0;
+        s.update(1000, 10);
+        expect(boss.entranceComplete, `${tc.label}: still entering before step`).toBe(false);
+        expect(
+          s.bossPresentation.getState().walkIn.fullyInFrame,
+          `${tc.label}: Frame -1 walkIn.fullyInFrame = false`,
+        ).toBe(false);
+        expect(
+          s.bossPresentation.getState().warning.warningActive,
+          `${tc.label}: Frame -1 warning.warningActive = true during walk-in`,
+        ).toBe(true);
+
+        const hornSpy = vi.spyOn(internals.soundEngine, 'playBossWarningHorn');
+        // Frame 0: advance 1 fixed sim tick (10 + 25 = 35ms >= 33.33ms) so stepSim flips entranceComplete: false -> true
+        s.update(1025, 25);
+
+        expect(boss.entranceComplete, `${tc.label}: stepSim flipped entranceComplete = true`).toBe(true);
+        expect(
+          s.bossPresentation.getState().walkIn.fullyInFrame,
+          `${tc.label}: Frame-0 walkIn.fullyInFrame synced immediately to true`,
+        ).toBe(true);
+        expect(
+          s.bossPresentation.getState().warning.warningActive,
+          `${tc.label}: Frame-0 warning.warningActive cleared immediately to false`,
+        ).toBe(false);
+        expect(
+          hornSpy.mock.calls.length,
+          `${tc.label}: allowWarningHorn=false emits 0 duplicate warning horns`,
+        ).toBe(0);
+        hornSpy.mockRestore();
+      }
     });
   });
 });
