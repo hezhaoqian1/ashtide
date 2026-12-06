@@ -1378,7 +1378,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     sim.tide = 2;
     expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam')).toBe(true);
     expect(sim.cardMods.ventBarrierMax).toBe(48);
-    expect(sim.cardMods.ventBarrierHp).toBe(10);
+    expect(sim.cardMods.ventBarrierHp).toBe(14);
     expect(sim.turret.spec.knockback).toBeCloseTo(10, 4); // 20 * 0.50
     expect(sim.expansionMods!.bulwarkDirectDamageMult).toBeCloseTo(0.92, 4);
     expect(sim.expansionMods!.bulwarkMinShatterAbsorb).toBe(10);
@@ -1407,7 +1407,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(sim.cardMods.ventBarrierHp).toBe(22);
     sim.cardMods.ventBarrierHp = 6;
     onBeginTideExpansion(sim, []);
-    expect(sim.cardMods.ventBarrierHp).toBe(10);
+    expect(sim.cardMods.ventBarrierHp).toBe(14);
 
     // Commutativity with #16 and #49 across pickup orders
     const orderA = createSimState(5002, { enableUpgrades: false, tideProvider: makeEmptyTideProvider(), includeExpansionCards: true });
@@ -2122,7 +2122,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const eff50 = getExpansionEffect('survival-kinetic-bulwark-slam', 'kinetic_bulwark_slam');
     const meta50 = getCardVisualMeta('survival-kinetic-bulwark-slam')!;
     expect(card50.draftPolicy.minTide).toBe(3);
-    expect(eff50.tideStartShield).toBe(10);
+    expect(eff50.tideStartShield).toBe(14);
     expect(eff50.absorbTriggerThreshold).toBe(14);
     expect(meta50.detailSummary).toContain(`基础 ${eff50.baseDamage} + ${eff50.damagePerAbsorbed}×吸伤`);
     expect(/\d/.test(meta50.cardSummary)).toBe(false);
@@ -2138,7 +2138,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam')).toBe(false);
     sim.tide = 2;
     expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam')).toBe(true);
-    expect(sim.cardMods.ventBarrierHp).toBe(10);
+    expect(sim.cardMods.ventBarrierHp).toBe(14);
 
     // Solo #50 triggers cleanly on 12-HP shatter (>= 10 minShatterAbsorb)!
     const target = makeTestAsher({ id: 95171, x: TURRET_X, y: 700, hp: 500, maxHp: 500 });

@@ -255,7 +255,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
   it('#44 ballistics-capacitor-strike: 0.55s CD, critMultiplier-scaled dmg, kbResist stun + 1.80s immunity, #12 distance-gated far crit, arc_chain parity', () => {
     const al = makeRealTurret(4401, 'ashlance'); applyUpgradeCard(al, 'ballistics-capacitor-strike');
     al.ashers.push(makeAsher({ id: 1, x: TURRET_X, y: 580, radius: 20, hp: 1000, maxHp: 1000 }), makeAsher({ id: 2, x: TURRET_X, y: 520, radius: 20, hp: 1000, maxHp: 1000 }), makeAsher({ id: 3, x: TURRET_X, y: 460, radius: 20, hp: 1000, maxHp: 1000 }));
-    fireShots(al, 1, TURRET_X, 460, 25); expect(al.expansionMods!.capacitorChargeCount).toBe(3); // 1st hit +1, 2nd distinct target +2, 3rd blocked by maxHitsPerVolley=2
+    fireShots(al, 1, TURRET_X, 460, 25); expect(al.expansionMods!.capacitorChargeCount).toBe(2); // 1st hit +1, 2nd pierced hit +1 (no stationary pierce self-swap), 3rd blocked by maxHitsPerVolley=2
 
     const s = makeSim(4402, { damage: 40, fireRate: 10, heatPerShot: 1, critChance: 0.5, critMultiplier: 2, pierce: 0 });
     expect(applyUpgradeCard(s, 'ballistics-capacitor-strike')).toBe(true); expect(s.turret.spec.critChance).toBe(0);
@@ -594,8 +594,8 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     const boss = makeAsher({
       id: 10, kind: 'tidebringer-ironspine', name: '铁脊执潮者', archetype: 'warden', x: TURRET_X, y: bossStartY,
       radius: 38, hp: 500, maxHp: 560, isBoss: true, entranceComplete: true, formIndex: 3, tidebringerId: 'tidebringer-ironspine',
-      telegraphKind: 'lunge_surge', telegraphTicksLeft: 30, telegraphTotalTicks: 45, telegraphDamageTaken: 35,
-      telegraphShieldDamageTaken: 0, chargeInterruptThresholdRatio: 0.1, chargeInterruptPushbackPx: 67.5, summonCooldownTicks: 999, pressureCooldownTicks: 999,
+      telegraphKind: 'lunge_surge', telegraphTicksLeft: 30, telegraphTotalTicks: 45, telegraphDamageTaken: 10,
+      telegraphShieldDamageTaken: 0, chargeInterruptThresholdRatio: 0.06, chargeInterruptPushbackPx: 67.5, summonCooldownTicks: 999, pressureCooldownTicks: 999,
     });
     const neighbor = makeAsher({ id: 11, x: TURRET_X + 75, y: bossStartY + 40, hp: 500, maxHp: 500 });
     sb.ashers.push(boss, neighbor); sb.expansionMods!.capacitorChargeCount = 4;
@@ -615,8 +615,8 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
       const boss: Asher = {
         ...makeAsher({ id: 1, x: TURRET_X, y: bossStartY, radius: 38, hp: 500, maxHp: 560, isBoss: true }),
         kind: 'tidebringer-ironspine', tidebringerId: 'tidebringer-ironspine', formIndex: 3, entranceComplete: true,
-        telegraphKind: 'lunge_surge', telegraphTicksLeft: 30, telegraphTotalTicks: 45, telegraphDamageTaken: 40,
-        telegraphShieldDamageTaken: 0, chargeInterruptThresholdRatio: 0.1, chargeInterruptPushbackPx: 78.75, summonCooldownTicks: 999, pressureCooldownTicks: 999,
+        telegraphKind: 'lunge_surge', telegraphTicksLeft: 30, telegraphTotalTicks: 45, telegraphDamageTaken: 15,
+        telegraphShieldDamageTaken: 0, chargeInterruptThresholdRatio: 0.06, chargeInterruptPushbackPx: 78.75, summonCooldownTicks: 999, pressureCooldownTicks: 999,
       };
       const hop2 = makeAsher({ id: 2, x: TURRET_X + 85, y: 540, radius: 14, hp: 500, maxHp: 500 });
       s.ashers.push(boss, hop2);

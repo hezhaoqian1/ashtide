@@ -383,6 +383,7 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedFloat(h, 0x2b99, p.gearshiftBonusCrit ?? 0);
     h = hashTaggedFloat(h, 0x2b9a, p.furnaceOutboundMult ?? 0);
     h = hashTaggedBool(h, 0x2b9b, p.hasDetonatedSlagMine === true);
+    h = hashTaggedBool(h, 0x2b9c, p.isSplitSideBeam === true);
     h = hashInt32(h, p.hitIds.length);
     for (let j = 0; j < p.hitIds.length; j += 1) {
       h = hashInt32(h, p.hitIds[j]!);
@@ -782,6 +783,16 @@ export function hashSimState(state: SimState): string {
   if (em !== undefined && em.lastShackleVolleyId !== undefined && em.lastShackleVolleyId >= 0) {
     h = hashInt32(h, 0x53484b34);
     h = hashInt32(h, em.lastShackleVolleyId);
+  }
+  if (
+    em !== undefined &&
+    Array.isArray(em.shackleSplitBoostVolleyIds) &&
+    em.shackleSplitBoostVolleyIds.length > 0
+  ) {
+    h = hashInt32(hashInt32(h, 0x53484b35), em.shackleSplitBoostVolleyIds.length);
+    for (let i = 0; i < em.shackleSplitBoostVolleyIds.length; i += 1) {
+      h = hashInt32(h, em.shackleSplitBoostVolleyIds[i] ?? 0);
+    }
   }
   h = hashBool(h, em?.hasBulwarkSlam === true);
   h = hashFloat64(h, em?.bulwarkTideStartShield ?? 0);

@@ -300,6 +300,7 @@ export const FLARE_SKITTER_DETONATE_THROTTLE_MS = 130;
 export const CINDER_BROOD_SPLIT_THROTTLE_MS = 140;
 export const BARRIER_DEFLECT_THROTTLE_MS = 55;
 export const SHIELD_BLOCK_CLANG_THROTTLE_MS = 36;
+export const ASHLING_SHIELD_SHATTER_THROTTLE_MS = 65;
 export const GUARDRAIL_BOUNCE_THROTTLE_MS = 42;
 export const OVERKILL_BLAST_THROTTLE_MS = 65;
 export const EMBER_DETONATE_THROTTLE_MS = 75;
@@ -3581,6 +3582,44 @@ export class ProceduralSoundEngine {
       1400 * pitch,
       1050 * pitch,
       4.5,
+    );
+    return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
+  }
+
+  playAshlingShieldShatter(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'fx:ashling_shield_shatter',
+      ASHLING_SHIELD_SHATTER_THROTTLE_MS,
+      2,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+    const base = dbToGain(-7.5);
+
+    // Crisp high crystalline crack descending chirp (sine bandpass, 120ms)
+    this.setScratchTone(0, 'sine', 1620 * pitch, 640 * pitch, 0.12, 0.001, base * 0.42);
+    this.setScratchToneFilter(0, 'bandpass', 1850 * pitch, 820 * pitch, 2.8);
+    // Short brittle shard fracture transient (triangle highpass, 50ms)
+    this.setScratchTone(1, 'triangle', 2680 * pitch, 1480 * pitch, 0.05, 0.001, base * 0.28);
+    this.setScratchToneFilter(1, 'highpass', 1650 * pitch, undefined, 1.8);
+    // Short bandpassed crystalline shatter hiss (white noise, 110ms)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.11,
+      0.001,
+      base * 0.38,
+      'bandpass',
+      3100 * pitch,
+      1250 * pitch,
+      2.2,
     );
     return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
   }
