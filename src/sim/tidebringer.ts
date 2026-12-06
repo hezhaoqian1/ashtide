@@ -140,11 +140,13 @@ export function computeHeatFlareVentCoolAmount(turretHeatAdd: number): number {
 }
 
 /**
- * [Commit #82A] Zero-GC Coolant-Backwash Chill Pulse applied strictly on a successful
- * `heat_flare` cease-fire vent-deflect (`heatFlareVentDeflected === true`).
- * Slows living non-Boss ashers (78 ticks / 1.30s @ 0.58x raw speed, naturally attenuated
- * by `kbResist` in `engine.ts:computeEffectiveSnareMult`) via non-weakening merge with any
- * existing snare, while leaving all Bosses and dead ashers strictly untouched.
+ * [Commit #82A + Commit #83 / R42-F2] Zero-GC Coolant-Backwash Chill Pulse applied strictly on a
+ * successful `heat_flare` cease-fire vent-deflect (`heatFlareVentDeflected === true`).
+ * Slows living engageable (`y + radius > TOP_ENGAGE_Y`) non-Boss ashers (78 ticks / 1.30s @ 0.58x
+ * raw speed, naturally attenuated by `kbResist` in `engine.ts:computeEffectiveSnareMult`) via
+ * non-weakening merge with any existing snare, while leaving all Bosses, dead ashers,
+ * offscreen-staged / HUD-occluded ashers (`y + radius <= TOP_ENGAGE_Y`), and non-finite positions
+ * strictly untouched.
  */
 export function applyHeatFlareVentBackwashSnare(ashers: readonly Asher[]): number {
   let affected = 0;
@@ -154,7 +156,10 @@ export function applyHeatFlareVentBackwashSnare(ashers: readonly Asher[]): numbe
       !Number.isFinite(other.hp) ||
       other.hp <= 0 ||
       other.isBoss ||
-      other.tidebringerId !== undefined
+      other.tidebringerId !== undefined ||
+      !Number.isFinite(other.y) ||
+      !Number.isFinite(other.radius) ||
+      other.y + other.radius <= TOP_ENGAGE_Y
     ) {
       continue;
     }

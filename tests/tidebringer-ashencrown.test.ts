@@ -32,6 +32,7 @@ import {
   ROAD_RIGHT,
   ROAD_TO_WORLD_SCALE,
   TICK_RATE,
+  TOP_ENGAGE_Y,
   TURRET_X,
   applyHeatFlareVentBackwashSnare,
   createSimState,
@@ -3117,6 +3118,28 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       const deadZeroHp = makeUnit(3001, { hp: 0 });
       const deadNegHp = makeUnit(3002, { hp: -10, snareTicksLeft: 5, snareSpeedMult: 0.8 });
       const deadNanHp = makeUnit(3003, { hp: Number.NaN });
+      // [Commit #83 / R42-F2] Engageability gate: offscreen-staged, HUD-occluded boundary, non-finite y/radius, & barely-engageable
+      const offscreenStagedUnit = makeUnit(3004, {
+        y: -14,
+        radius: 12,
+        offscreenStaged: true,
+      });
+      const hudOccludedBoundary = makeUnit(3005, {
+        y: TOP_ENGAGE_Y - 12,
+        radius: 12,
+      });
+      const hudOccludedExistingSnare = makeUnit(3006, {
+        y: TOP_ENGAGE_Y - 20,
+        radius: 12,
+        snareTicksLeft: 10,
+        snareSpeedMult: 0.85,
+      });
+      const nonFiniteY = makeUnit(3007, { y: Number.NaN, radius: 12 });
+      const nonFiniteRadius = makeUnit(3008, { y: 260, radius: Number.NaN });
+      const barelyEngageable = makeUnit(1015, {
+        y: TOP_ENGAGE_Y - 11,
+        radius: 12,
+      });
 
       const affected = applyHeatFlareVentBackwashSnare([
         freshMob,
@@ -3133,15 +3156,21 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
         zeroMult,
         hugeMult,
         negMultLongTicks,
+        barelyEngageable,
         liveBoss,
         bossFlagOnly,
         tidebringerIdOnly,
         deadZeroHp,
         deadNegHp,
         deadNanHp,
+        offscreenStagedUnit,
+        hudOccludedBoundary,
+        hudOccludedExistingSnare,
+        nonFiniteY,
+        nonFiniteRadius,
       ]);
 
-      expect(affected).toBe(14);
+      expect(affected).toBe(15);
       expect(freshMob.snareTicksLeft).toBe(78);
       expect(freshMob.snareSpeedMult).toBe(0.58);
       expect(strongerLonger.snareTicksLeft).toBe(120);
@@ -3170,8 +3199,10 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       expect(hugeMult.snareSpeedMult).toBe(0.58);
       expect(negMultLongTicks.snareTicksLeft).toBe(120);
       expect(negMultLongTicks.snareSpeedMult).toBe(0.58);
+      expect(barelyEngageable.snareTicksLeft).toBe(78);
+      expect(barelyEngageable.snareSpeedMult).toBe(0.58);
 
-      // Bosses & dead ashers MUST remain strictly untouched
+      // Bosses, dead ashers, offscreen-staged, HUD-occluded (y + r <= TOP_ENGAGE_Y), & non-finite y/radius MUST remain strictly untouched
       expect(liveBoss.snareTicksLeft).toBeUndefined();
       expect(liveBoss.snareSpeedMult).toBeUndefined();
       expect(bossFlagOnly.snareTicksLeft).toBe(12);
@@ -3184,6 +3215,16 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       expect(deadNegHp.snareSpeedMult).toBe(0.8);
       expect(deadNanHp.snareTicksLeft).toBeUndefined();
       expect(deadNanHp.snareSpeedMult).toBeUndefined();
+      expect(offscreenStagedUnit.snareTicksLeft).toBeUndefined();
+      expect(offscreenStagedUnit.snareSpeedMult).toBeUndefined();
+      expect(hudOccludedBoundary.snareTicksLeft).toBeUndefined();
+      expect(hudOccludedBoundary.snareSpeedMult).toBeUndefined();
+      expect(hudOccludedExistingSnare.snareTicksLeft).toBe(10);
+      expect(hudOccludedExistingSnare.snareSpeedMult).toBe(0.85);
+      expect(nonFiniteY.snareTicksLeft).toBeUndefined();
+      expect(nonFiniteY.snareSpeedMult).toBeUndefined();
+      expect(nonFiniteRadius.snareTicksLeft).toBeUndefined();
+      expect(nonFiniteRadius.snareSpeedMult).toBeUndefined();
     }
 
     const setupHeatFlareBoss = (
@@ -3449,6 +3490,97 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       expect(heavyMob.y - heavyBeforeTick79).toBeCloseTo(60 * FIXED_DT, 5);
       expect(lightMob.snareTicksLeft).toBe(0);
       expect(lightMob.snareSpeedMult).toBe(1);
+    }
+
+    // 5b. [Commit #83 / R42-F2] Real stepSim engageability gate: offscreen-staged & HUD-occluded
+    //     non-Boss ashers stay untouched and enter at full 1.0x speed, while barely-engageable
+    //     (y + radius === TOP_ENGAGE_Y + 1) & mid-road ashers receive 78t @ 0.58x backwash snare
+    {
+      const { state, boss } = setupHeatFlareBoss(82250, 20, 1);
+      boss.x = 270;
+      boss.y = 320;
+      const offscreenMob = makeUnit(6101, {
+        x: 110,
+        y: -14,
+        radius: 12,
+        speed: 60,
+        vy: 60,
+        kbResist: 0,
+        offscreenStaged: true,
+      });
+      const hudOccludedMob = makeUnit(6102, {
+        x: 190,
+        y: TOP_ENGAGE_Y - 12,
+        radius: 12,
+        speed: 60,
+        vy: 60,
+        kbResist: 0,
+      });
+      const barelyEngageableMob = makeUnit(6103, {
+        x: 350,
+        y: TOP_ENGAGE_Y - 11,
+        radius: 12,
+        speed: 60,
+        vy: 60,
+        kbResist: 0,
+      });
+      const engageableMob = makeUnit(6104, {
+        x: 430,
+        y: 200,
+        radius: 12,
+        speed: 60,
+        vy: 60,
+        kbResist: 0,
+      });
+      state.ashers.push(offscreenMob, hudOccludedMob, barelyEngageableMob, engageableMob);
+
+      state.turret.shotsFired = 4;
+      state.turret.heat = 40;
+      state.turret.overheated = false;
+      state.turret.recoil = 0;
+      state.turret.fireCooldown = 0;
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+
+      const offY0 = offscreenMob.y;
+      const hudY0 = hudOccludedMob.y;
+      const barelyY0 = barelyEngageableMob.y;
+      const engY0 = engageableMob.y;
+
+      const trigEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const trigFlare = trigEvs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+      expect(trigFlare?.counterplayBreak).toBe(true);
+
+      // Offscreen-staged & HUD-occluded ashers MUST remain unsnared and advance at full 1.0x entry speed
+      expect(offscreenMob.snareTicksLeft).toBeUndefined();
+      expect(offscreenMob.snareSpeedMult).toBeUndefined();
+      expect(offscreenMob.y - offY0).toBeCloseTo(60 * FIXED_DT, 5);
+      expect(hudOccludedMob.snareTicksLeft).toBeUndefined();
+      expect(hudOccludedMob.snareSpeedMult).toBeUndefined();
+      expect(hudOccludedMob.y - hudY0).toBeCloseTo(60 * FIXED_DT, 5);
+
+      // Barely-engageable (y + radius === TOP_ENGAGE_Y + 1) & mid-road ashers get 78t @ 0.58x (77 left after 1st slowed tick)
+      expect(barelyEngageableMob.snareTicksLeft).toBe(77);
+      expect(barelyEngageableMob.snareSpeedMult).toBe(0.58);
+      expect(barelyEngageableMob.y - barelyY0).toBeCloseTo(60 * 0.58 * FIXED_DT, 5);
+      expect(engageableMob.snareTicksLeft).toBe(77);
+      expect(engageableMob.snareSpeedMult).toBe(0.58);
+      expect(engageableMob.y - engY0).toBeCloseTo(60 * 0.58 * FIXED_DT, 5);
+
+      // Next tick: offscreen & HUD-occluded units continue at 1.0x while snared units stay at 0.58x
+      const offY1 = offscreenMob.y;
+      const hudY1 = hudOccludedMob.y;
+      const engY1 = engageableMob.y;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(offscreenMob.snareTicksLeft).toBeUndefined();
+      expect(hudOccludedMob.snareTicksLeft).toBeUndefined();
+      expect(offscreenMob.y - offY1).toBeCloseTo(60 * FIXED_DT, 5);
+      expect(hudOccludedMob.y - hudY1).toBeCloseTo(60 * FIXED_DT, 5);
+      expect(engageableMob.y - engY1).toBeCloseTo(60 * 0.58 * FIXED_DT, 5);
     }
 
     // 6. Twin-run + mid-snare JSON round-trip bit-identical determinism
