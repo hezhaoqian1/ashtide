@@ -4703,6 +4703,14 @@ function fireTurretVolley(
   syncTurretThrottleDerived(turret);
 }
 
+function isStepTurretHalted(state: SimState, hadEntitiesBeforeThrottle: boolean): boolean {
+  return (
+    isSimDefeated(state) ||
+    (state.phase !== 'combat' && state.phase !== 'intermission') ||
+    (hadEntitiesBeforeThrottle && isFinalTideClearedForVictory(state))
+  );
+}
+
 function stepTurret(
   state: SimState,
   input: SimInput,
@@ -4712,8 +4720,10 @@ function stepTurret(
   const turret = state.turret;
   const spec = turret.spec;
   const overheatedBeforeThrottle = turret.overheated;
+  const hadEntitiesBeforeThrottle =
+    state.ashers.length > 0 || state.tideState.pendingSpawns.length > 0;
   updateTurretThrottle(state, input, events);
-  if (isSimDefeated(state)) {
+  if (isStepTurretHalted(state, hadEntitiesBeforeThrottle)) {
     return;
   }
   const wantsFire = state.phase === 'combat' && input.holdFire !== false;
@@ -4731,7 +4741,7 @@ function stepTurret(
   if (wantsFire && !turret.overheated) {
     let shots = 0;
     while (
-      !isSimDefeated(state) &&
+      !isStepTurretHalted(state, hadEntitiesBeforeThrottle) &&
       state.phase === 'combat' &&
       turret.fireCooldown <= FIRE_COOLDOWN_EPS &&
       !turret.overheated &&
@@ -4742,7 +4752,7 @@ function stepTurret(
       shots += 1;
     }
   }
-  if (isSimDefeated(state)) {
+  if (isStepTurretHalted(state, hadEntitiesBeforeThrottle)) {
     return;
   }
 
