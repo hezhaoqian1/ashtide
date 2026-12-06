@@ -1,3 +1,4 @@
+import { ASHLING_ELITE_AFFIX_BY_ID } from '../../src/data/ashlingsExpansion.ts';
 import { UPGRADE_CARDS } from '../../src/data/cards.ts';
 import {
   ALL_UPGRADE_CARDS,
@@ -63,6 +64,8 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const cryo = BATCH3A_CARD_BY_ID['chassis-cryo-inversion-core']?.ruleHook.effects.find(
     (e) => e.kind === 'cryo_inversion_redline',
   );
+  const scorchWakeAffix = ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'];
+  const surgeAffix = ASHLING_ELITE_AFFIX_BY_ID.surge;
   const fullCardCatalog = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS];
   return {
     adrenalineFireRatePer10PctMissing:
@@ -108,7 +111,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     coldBoreColdThreshold:
       coldBore?.kind === 'cold_bore_burst' ? coldBore.coldThreshold : 25,
     coldBoreHotThreshold:
-      coldBore?.kind === 'cold_bore_burst' ? coldBore.hotThreshold : 54,
+      coldBore?.kind === 'cold_bore_burst' ? coldBore.hotThreshold : 50,
     coldBorePassiveCoolMult:
       coldBore?.kind === 'cold_bore_burst' ? coldBore.passiveCoolMultiplier : 0.9,
     aegisShieldCost:
@@ -124,6 +127,18 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     cryoHotFireRateFloor: 0.46,
     cryoPassiveCoolMult:
       cryo?.kind === 'cryo_inversion_redline' ? cryo.passiveCoolMultiplier : 0.9,
+    scorchWakeSpeedMult:
+      typeof scorchWakeAffix.speedMultiplier === 'number' ? scorchWakeAffix.speedMultiplier : 1.12,
+    scorchWakeBreachHeat:
+      typeof scorchWakeAffix.breachHeatBonus === 'number' ? scorchWakeAffix.breachHeatBonus : 12,
+    scorchWakeNearDeathHeat:
+      typeof scorchWakeAffix.nearDeathHeatBonus === 'number'
+        ? scorchWakeAffix.nearDeathHeatBonus
+        : 8,
+    scorchWakeNearDeathMinY:
+      typeof scorchWakeAffix.nearDeathMinY === 'number' ? scorchWakeAffix.nearDeathMinY : 560,
+    surgeSpeedMult:
+      typeof surgeAffix.speedMultiplier === 'number' ? surgeAffix.speedMultiplier : 1.22,
     cardConflicts: buildCardConflictMap(fullCardCatalog),
     cardExcludedTurrets: buildCardExcludedTurretsMap(fullCardCatalog),
   };

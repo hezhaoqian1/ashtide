@@ -32,7 +32,9 @@ import {
   isValidTimerResolutionMs as barrelIsValidTimerResolutionMs,
   measureTimerResolutionMs as barrelMeasureTimerResolutionMs,
   parseCliArgs,
+  validateCoreSingleRunProvenance as barrelValidateCoreSingleRunProvenance,
   validateFrameWorkStats as barrelValidateFrameWorkStats,
+  validateOutcomeHpBounds as barrelValidateOutcomeHpBounds,
   validateRunProvenance as barrelValidateRunProvenance,
   validateRunReport,
   validateSimActiveCombatFrameWorkMs as barrelValidateSimActiveCombatFrameWorkMs,
@@ -61,9 +63,12 @@ import {
   evaluateMultiRunSpread,
   evaluatePolicyPairGate,
   roundMetric,
+  validateCoreSingleRunProvenance,
   validateFrameWorkStats,
+  validateOutcomeHpBounds,
   validateRunProvenance,
   validateSimActiveCombatFrameWorkMs,
+  validateThrottleAndRedlineConsistency,
 } from '../../tools/playtest/stats.ts';
 import type {
   HarnessResultPayload,
@@ -6515,9 +6520,9 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(zeroDumbPair.passed).toBe(false);
       expect(zeroDumbPair.alarms.map((a) => a.code)).toContain('pair_provenance_mismatch');
 
-      // Defeat with positive HP (120/120, 1/120) rejected by validateRunReport, validateRunProvenance, and spread gate
+      // Defeat with positive HP (120/120, 1/120) rejected by ALL 4 gates including evaluatePolicyPairGate
       for (const badDefeatHp of [120, 1]) {
-        const badDefeat = makeSampleRunReport({
+        const badDumbDefeat = makeSampleRunReport({
           policy: 'dumb',
           gameplay: {
             ...validDumbDefeat.gameplay,
@@ -6527,12 +6532,33 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           },
           performance: { measuredFrames: 1000 },
         });
-        const rr = validateRunReport(`DefeatHp-${badDefeatHp}`, badDefeat);
+        const badTactDefeat = makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: {
+            ...validDumbDefeat.gameplay,
+            policy: 'tactical',
+            outcome: 'defeat',
+            finalTide: 15,
+            kills: 1200,
+            finalHp: badDefeatHp,
+            maxHp: 120,
+          },
+          performance: { measuredFrames: 1000 },
+        });
+        const rr = validateRunReport(`DefeatHp-${badDefeatHp}`, badDumbDefeat);
         expect(rr.ok).toBe(false);
         expect(rr.errors.some((e) => e.includes('must be 0 for outcome=defeat'))).toBe(true);
-        const rp = validateRunProvenance(badDefeat, `DefeatHp-${badDefeatHp}`);
+        const rp = validateRunProvenance(badDumbDefeat, `DefeatHp-${badDefeatHp}`);
         expect(rp.some((e) => e.includes('must be 0 for outcome=defeat'))).toBe(true);
-        expect(evaluateComparableMultiRunSpread([badDefeat, badDefeat]).comparable).toBe(false);
+        expect(evaluateComparableMultiRunSpread([badDumbDefeat, badDumbDefeat]).comparable).toBe(false);
+        const pairDumbBad = evaluatePolicyPairGate(badDumbDefeat, validTactFullHp);
+        expect(pairDumbBad.passed, `pair dumb defeat finalHp=${badDefeatHp}`).toBe(false);
+        expect(pairDumbBad.alarms.map((a) => a.code)).toContain('pair_provenance_mismatch');
+        expect(pairDumbBad.alarms.some((a) => a.message.includes('must be 0 for outcome=defeat'))).toBe(true);
+        const pairTactBad = evaluatePolicyPairGate(validDumbDefeat, badTactDefeat);
+        expect(pairTactBad.passed, `pair tactical defeat finalHp=${badDefeatHp}`).toBe(false);
+        expect(pairTactBad.alarms.map((a) => a.code)).toContain('pair_provenance_mismatch');
+        expect(pairTactBad.alarms.some((a) => a.message.includes('must be 0 for outcome=defeat'))).toBe(true);
       }
 
       // Defeat with finalHp > maxHp (999/120) rejected by ALL 4 gates including evaluatePolicyPairGate
@@ -6562,6 +6588,890 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       });
       expect(validateRunReport('StressOverMax', overMaxStress).ok).toBe(false);
       expect(validateRunProvenance(overMaxStress, 'StressOverMax').length).toBeGreaterThan(0);
+    });
+  });
+
+  describe('[R51-B] Sparse-Array, Provenance & CLI Safety Gates (R51-7, R51-8, R51-9)', () => {
+    it('[R51-7] rejects sparse throttleTierFrames & chromeFlags (even with Object.prototype/Array.prototype poisoning) and non-finite tierSum across all gates', () => {
+      const validDumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 10,
+          finalHp: 0,
+          maxHp: 120,
+          kills: 600,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+          redlineFrames: 150,
+          redlineFrameRatio: 0.15,
+          throttleTierFrames: [0, 1000, 0, 0],
+        },
+        performance: { measuredFrames: 1000 },
+      });
+      const validTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 96,
+          maxHp: 120,
+          kills: 2400,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+          redlineFrames: 750,
+          redlineFrameRatio: 0.75,
+          throttleTierFrames: [0, 1000, 0, 0],
+        },
+        performance: { measuredFrames: 1000 },
+      });
+      expect(validateThrottleAndRedlineConsistency(validTact, 'ValidTact')).toEqual([]);
+      expect(validateRunReport('ValidTact', validTact).ok).toBe(true);
+      expect(validateRunProvenance(validTact, 'ValidTact')).toEqual([]);
+      expect(evaluateComparableMultiRunSpread([validTact, validTact]).comparable).toBe(true);
+      expect(evaluatePolicyPairGate(validDumb, validTact).passed).toBe(true);
+
+      const assertBadTierFramesRejected = (
+        caseLabel: string,
+        badFrames: readonly [number, number, number, number],
+      ): void => {
+        const rep = makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: {
+            ...validTact.gameplay,
+            throttleTierFrames: badFrames,
+          },
+          performance: { measuredFrames: 1000 },
+        });
+        expect(() => validateThrottleAndRedlineConsistency(rep, caseLabel)).not.toThrow();
+        expect(
+          validateThrottleAndRedlineConsistency(rep, caseLabel).some((e) =>
+            e.includes('throttleTierFrames'),
+          ),
+          `${caseLabel}: validateThrottleAndRedlineConsistency must reject`,
+        ).toBe(true);
+        expect(validateRunReport(caseLabel, rep).ok, `${caseLabel}: validateRunReport must reject`).toBe(
+          false,
+        );
+        expect(
+          validateRunProvenance(rep, caseLabel).some((e) => e.includes('throttleTierFrames')),
+          `${caseLabel}: validateRunProvenance must reject`,
+        ).toBe(true);
+        expect(
+          evaluateComparableMultiRunSpread([rep, rep]).comparable,
+          `${caseLabel}: spread must reject`,
+        ).toBe(false);
+        const pair = evaluatePolicyPairGate(validDumb, rep);
+        expect(pair.passed, `${caseLabel}: pair gate must reject`).toBe(false);
+        expect(Number.isFinite(pair.tacticalTier0Ratio), `${caseLabel}: tier0 ratio must be finite`).toBe(
+          true,
+        );
+        expect(pair.alarms.some((a) => a.code === 'pair_provenance_mismatch')).toBe(true);
+      };
+
+      const assertBadChromeFlagsRejected = (
+        caseLabel: string,
+        badFlags: readonly string[],
+      ): void => {
+        const rep = makeSampleRunReport({
+          policy: 'tactical',
+          environment: { chromeFlags: badFlags },
+          gameplay: { ...validTact.gameplay },
+          performance: { measuredFrames: 1000 },
+        });
+        expect(
+          validateRunProvenance(rep, caseLabel).some((e) => e.includes('chromeFlags')),
+          `${caseLabel}: validateRunProvenance must reject`,
+        ).toBe(true);
+        expect(
+          evaluateComparableMultiRunSpread([rep, rep]).comparable,
+          `${caseLabel}: spread must reject`,
+        ).toBe(false);
+        const pair = evaluatePolicyPairGate(validDumb, rep);
+        expect(pair.passed, `${caseLabel}: pair gate must reject`).toBe(false);
+        expect(pair.alarms.some((a) => a.code === 'pair_provenance_mismatch')).toBe(true);
+      };
+
+      // 1. Unpoisoned sparse arrays (full & partial holes)
+      const sparse4 = new Array<number>(4) as unknown as readonly [number, number, number, number];
+      const partialSparseTier = new Array<number>(4);
+      partialSparseTier[0] = 0;
+      partialSparseTier[2] = 0;
+      partialSparseTier[3] = 0;
+      assertBadTierFramesRejected('SparseTier4', sparse4);
+      assertBadTierFramesRejected(
+        'PartialSparseTier',
+        partialSparseTier as unknown as readonly [number, number, number, number],
+      );
+
+      const sparseFlags1 = new Array<string>(1) as unknown as readonly string[];
+      const partialSparseFlags = new Array<string>(2);
+      partialSparseFlags[0] = '--headless=new';
+      assertBadChromeFlagsRejected('SparseFlags1', sparseFlags1);
+      assertBadChromeFlagsRejected('PartialSparseFlags', partialSparseFlags);
+
+      // 2. Non-finite tierSum overflow (each entry passes Number.isInteger & Number.isFinite)
+      assertBadTierFramesRejected('OverflowTierSum', [1e308, 1e308, 0, 0]);
+
+      // 3. Null-prototype valid & symbol-containing throttleTierFrames must never throw
+      const nullProtoValidTiers = Object.setPrototypeOf([0, 1000, 0, 0], null) as unknown as readonly [
+        number,
+        number,
+        number,
+        number,
+      ];
+      expect(
+        validateThrottleAndRedlineConsistency(
+          makeSampleRunReport({
+            policy: 'tactical',
+            gameplay: { ...validTact.gameplay, throttleTierFrames: nullProtoValidTiers },
+            performance: { measuredFrames: 1000 },
+          }),
+          'NullProtoValidTiers',
+        ),
+      ).toEqual([]);
+      const symbolTiers = Object.setPrototypeOf(
+        [Symbol('t0'), 0, 0, 0],
+        null,
+      ) as unknown as readonly [number, number, number, number];
+      assertBadTierFramesRejected('SymbolNullProtoTiers', symbolTiers);
+
+      // 4. Poisoned Object.prototype[0..3] summing to combatFrames=1000
+      const objProto = Object.prototype as Record<string, unknown>;
+      try {
+        for (const k of ['0', '1', '2', '3']) {
+          Object.defineProperty(objProto, k, {
+            value: 250,
+            configurable: true,
+            writable: true,
+          });
+        }
+        assertBadTierFramesRejected('PoisonedObjProtoSparseTier4', new Array<number>(4) as unknown as readonly [number, number, number, number]);
+      } finally {
+        for (const k of ['0', '1', '2', '3']) {
+          delete objProto[k];
+        }
+      }
+
+      // 5. Poisoned Object.prototype[0] = '--headless=new' for sparse chromeFlags
+      try {
+        Object.defineProperty(objProto, '0', {
+          value: '--headless=new',
+          configurable: true,
+          writable: true,
+        });
+        const poisonedSparseFlags = new Array<string>(1) as unknown as readonly string[];
+        assertBadChromeFlagsRejected('PoisonedObjProtoSparseFlags1', poisonedSparseFlags);
+        const poisonedPeer = makeSampleRunReport({
+          policy: 'tactical',
+          environment: { chromeFlags: poisonedSparseFlags },
+          gameplay: { ...validTact.gameplay },
+          performance: { measuredFrames: 1000 },
+        });
+        const diffFlagsSpread = evaluateComparableMultiRunSpread([validTact, poisonedPeer]);
+        expect(diffFlagsSpread.comparable).toBe(false);
+        expect(diffFlagsSpread.issues.some((e) => e.includes('environment.chromeFlags mismatch'))).toBe(
+          true,
+        );
+      } finally {
+        delete objProto['0'];
+      }
+
+      // 6. Poisoned Array.prototype[0] = 1000 for partial sparse throttleTierFrames
+      const arrProto = Array.prototype as unknown as Record<string, unknown>;
+      try {
+        Object.defineProperty(arrProto, '0', {
+          value: 1000,
+          configurable: true,
+          writable: true,
+        });
+        const holeAt0 = new Array<number>(4);
+        holeAt0[1] = 0;
+        holeAt0[2] = 0;
+        holeAt0[3] = 0;
+        assertBadTierFramesRejected(
+          'PoisonedArrProtoHole0',
+          holeAt0 as unknown as readonly [number, number, number, number],
+        );
+      } finally {
+        delete arrProto['0'];
+      }
+    });
+
+    it('[R51-7 R2 / BLK-1] evaluateComparableMultiRunSpread & formatMultiRunSpreadSummary never crash or bypass on sparse, null, malformed, or prototype-poisoned reports arrays', () => {
+      const validFast = makeSampleRunReport({
+        policy: 'tactical',
+        environment: {
+          crossOriginIsolated: true,
+          timerResolutionMs: 0.01,
+        },
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 96,
+          maxHp: 120,
+          kills: 2400,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+          redlineFrames: 750,
+          redlineFrameRatio: 0.75,
+          throttleTierFrames: [0, 1000, 0, 0],
+        },
+        performance: {
+          measuredFrames: 1000,
+          combatFrameWorkMs: { count: 1000, min: 1.0, avg: 1.5, p50: 1.5, p95: 2.0, p99: 2.5, max: 3.0 },
+          simActiveCombatFrameWorkMs: { count: 1000, min: 1.0, avg: 1.5, p50: 1.5, p95: 2.0, p99: 2.5, max: 3.0 },
+        },
+      });
+      const validSlowTimer = makeSampleRunReport({
+        policy: 'tactical',
+        environment: {
+          crossOriginIsolated: true,
+          timerResolutionMs: 0.04,
+        },
+        gameplay: { ...validFast.gameplay },
+        performance: {
+          measuredFrames: 1000,
+          combatFrameWorkMs: { count: 1000, min: 1.0, avg: 1.52, p50: 1.52, p95: 2.0, p99: 2.5, max: 3.0 },
+          simActiveCombatFrameWorkMs: { count: 1000, min: 1.0, avg: 1.52, p50: 1.52, p95: 2.0, p99: 2.5, max: 3.0 },
+        },
+      });
+
+      // Baseline sanity: dense pair with 4.0x timer ratio mismatch is rejected
+      const denseTimerMismatch = evaluateComparableMultiRunSpread([validFast, validSlowTimer]);
+      expect(denseTimerMismatch.comparable).toBe(false);
+      expect(denseTimerMismatch.issues.some((e) => e.includes('timerResolutionMs ratio mismatch'))).toBe(
+        true,
+      );
+
+      // 1. Unpoisoned malformed/sparse reports arrays: 0 throws, comparable === false, explicit issues
+      const sparse2 = new Array<PlaytestRunReport>(2);
+      const tailHole = new Array<PlaytestRunReport>(2);
+      tailHole[0] = validFast;
+      const headHole = new Array<PlaytestRunReport>(2);
+      headHole[1] = validFast;
+
+      const malformedCases: readonly [string, unknown, string][] = [
+        ['null-reports', null, 'reports must be an array'],
+        ['sparse-2', sparse2, 'run[0]: sparse hole'],
+        ['tail-hole', tailHole, 'run[1]: sparse hole'],
+        ['head-hole', headHole, 'run[0]: sparse hole'],
+        ['null-element', [validFast, null], 'run[1]: invalid report object'],
+        ['partial-object', [validFast, { mode: 'normal' }], 'run[1]: invalid report object'],
+        [
+          'null-viewport',
+          [
+            validFast,
+            {
+              ...validFast,
+              environment: {
+                ...validFast.environment,
+                viewport: null as unknown as PlaytestRunReport['environment']['viewport'],
+              },
+            },
+          ],
+          'environment.viewport',
+        ],
+      ];
+      for (const [caseName, badReports, expectedSub] of malformedCases) {
+        let res: ComparableMultiRunSpreadResult | null = null;
+        expect(() => {
+          res = evaluateComparableMultiRunSpread(badReports as readonly PlaytestRunReport[]);
+        }, `${caseName}: evaluateComparableMultiRunSpread must not throw`).not.toThrow();
+        expect(res!.comparable, `${caseName}: must be incomparable`).toBe(false);
+        expect(
+          res!.issues.some((e) => e.includes(expectedSub)),
+          `${caseName}: expected issue containing "${expectedSub}" (got: ${res!.issues.join(' | ')})`,
+        ).toBe(true);
+        expect(() => {
+          formatMultiRunSpreadSummary(badReports as readonly PlaytestRunReport[]);
+        }, `${caseName}: formatMultiRunSpreadSummary must not throw`).not.toThrow();
+      }
+
+      // 2. Prototype-poisoned sparse reports: Object.prototype[1] = validSlowTimer & Array.prototype[1] = validSlowTimer
+      const objProto = Object.prototype as Record<string, unknown>;
+      try {
+        Object.defineProperty(objProto, '1', {
+          value: validSlowTimer,
+          configurable: true,
+          writable: true,
+        });
+        const poisonedObjTail = new Array<PlaytestRunReport>(2);
+        poisonedObjTail[0] = validFast;
+        let objRes: ComparableMultiRunSpreadResult | null = null;
+        expect(() => {
+          objRes = evaluateComparableMultiRunSpread(poisonedObjTail);
+        }).not.toThrow();
+        expect(objRes!.comparable).toBe(false);
+        expect(objRes!.issues.some((e) => e.includes('run[1]: sparse hole'))).toBe(true);
+        expect(objRes!.spread.count).toBe(1);
+        expect(formatMultiRunSpreadSummary(poisonedObjTail)).toContain('count=1');
+      } finally {
+        delete objProto['1'];
+      }
+
+      const arrProto = Array.prototype as unknown as Record<string, unknown>;
+      try {
+        Object.defineProperty(arrProto, '1', {
+          value: validSlowTimer,
+          configurable: true,
+          writable: true,
+        });
+        const poisonedArrTail = new Array<PlaytestRunReport>(2);
+        poisonedArrTail[0] = validFast;
+        let arrRes: ComparableMultiRunSpreadResult | null = null;
+        expect(() => {
+          arrRes = evaluateComparableMultiRunSpread(poisonedArrTail);
+        }).not.toThrow();
+        expect(arrRes!.comparable).toBe(false);
+        expect(arrRes!.issues.some((e) => e.includes('run[1]: sparse hole'))).toBe(true);
+        expect(arrRes!.spread.count).toBe(1);
+        expect(formatMultiRunSpreadSummary(poisonedArrTail)).toContain('count=1');
+      } finally {
+        delete arrProto['1'];
+      }
+    });
+
+    it('[R51-8] hoists ticksPerFrame/policy/warmupFrames without duplication, guards consoleErrors/screenshots, enforces count===1 equality, enforces stress hitstop finalTick, and re-exports validators from index.ts', () => {
+      const validDumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 10,
+          finalHp: 0,
+          maxHp: 120,
+          kills: 600,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+          redlineFrames: 150,
+          redlineFrameRatio: 0.15,
+          throttleTierFrames: [0, 1000, 0, 0],
+        },
+        performance: { measuredFrames: 1000 },
+      });
+      const validTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 96,
+          maxHp: 120,
+          kills: 2400,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+          redlineFrames: 750,
+          redlineFrameRatio: 0.75,
+          throttleTierFrames: [0, 1000, 0, 0],
+        },
+        performance: { measuredFrames: 1000 },
+      });
+
+      // 1a. ticksPerFrame hoisted into validateCoreSingleRunProvenance (zero duplicates in validateRunProvenance)
+      for (const okTpf of [1, 2, 3]) {
+        const rep = makeSampleRunReport({ ticksPerFrame: okTpf });
+        expect(validateCoreSingleRunProvenance(rep, `OkTpf${okTpf}`)).toEqual([]);
+        expect(validateRunReport(`OkTpf${okTpf}`, rep).ok).toBe(true);
+      }
+      for (const badTpf of [0, 4, 1.5, Number.NaN, null as unknown as number, undefined as unknown as number]) {
+        const rep: PlaytestRunReport = { ...validTact, ticksPerFrame: badTpf };
+        const core = validateCoreSingleRunProvenance(rep, 'BadTpf');
+        expect(core.filter((e) => e.includes('ticksPerFrame=')).length).toBe(1);
+        const rr = validateRunReport('BadTpf', rep);
+        expect(rr.ok).toBe(false);
+        expect(rr.errors.filter((e) => e.includes('ticksPerFrame=')).length).toBe(1);
+        const rp = validateRunProvenance(rep, 'BadTpf');
+        expect(rp.filter((e) => e.includes('ticksPerFrame=')).length).toBe(1);
+      }
+
+      // 1b. policy triple-sync hoisted (report.policy / gameplay.policy / environment.policy)
+      const policyDesyncCases: readonly [string, PlaytestRunReport][] = [
+        [
+          'report-only',
+          { ...validTact, policy: 'dumb' },
+        ],
+        [
+          'gameplay-only',
+          makeSampleRunReport({ policy: 'tactical', gameplay: { ...validTact.gameplay, policy: 'dumb' } }),
+        ],
+        [
+          'env-only',
+          makeSampleRunReport({
+            policy: 'tactical',
+            environment: { policy: 'dumb' },
+            gameplay: { ...validTact.gameplay },
+          }),
+        ],
+        [
+          'bogus-all',
+          {
+            ...validTact,
+            policy: 'bogus' as unknown as 'tactical',
+            gameplay: { ...validTact.gameplay, policy: 'bogus' as unknown as 'tactical' },
+            environment: { ...validTact.environment, policy: 'bogus' as unknown as 'tactical' },
+          },
+        ],
+      ];
+      for (const [caseName, rep] of policyDesyncCases) {
+        expect(
+          validateCoreSingleRunProvenance(rep, caseName).filter((e) => e.includes('policy desync')).length,
+          `${caseName}: core must report single policy desync`,
+        ).toBe(1);
+        const rr = validateRunReport(caseName, rep);
+        expect(rr.ok, `${caseName}: validateRunReport must reject`).toBe(false);
+        expect(rr.errors.filter((e) => e.includes('policy desync')).length).toBe(1);
+        const rp = validateRunProvenance(rep, caseName);
+        expect(rp.filter((e) => e.includes('policy desync')).length).toBe(1);
+      }
+
+      // 1c. warmupFrames sync hoisted
+      const syncedWarmup = makeSampleRunReport({
+        gameplay: { ...validTact.gameplay, warmupFrames: 120 },
+        performance: { measuredFrames: 1000, warmupFrames: 120 },
+      });
+      expect(validateCoreSingleRunProvenance(syncedWarmup, 'WarmupOk')).toEqual([]);
+      expect(validateRunReport('WarmupOk', syncedWarmup).ok).toBe(true);
+
+      const badWarmupCases: readonly [string, PlaytestRunReport][] = [
+        [
+          'gameplay-only',
+          makeSampleRunReport({
+            gameplay: { ...validTact.gameplay, warmupFrames: 60 },
+            performance: { measuredFrames: 1000, warmupFrames: 0 },
+          }),
+        ],
+        [
+          'perf-only',
+          makeSampleRunReport({
+            gameplay: { ...validTact.gameplay, warmupFrames: 0 },
+            performance: { measuredFrames: 1000, warmupFrames: 60 },
+          }),
+        ],
+        [
+          'negative',
+          makeSampleRunReport({
+            gameplay: { ...validTact.gameplay, warmupFrames: -1 },
+            performance: { measuredFrames: 1000, warmupFrames: -1 },
+          }),
+        ],
+        [
+          'fractional',
+          makeSampleRunReport({
+            gameplay: { ...validTact.gameplay, warmupFrames: 1.5 },
+            performance: { measuredFrames: 1000, warmupFrames: 1.5 },
+          }),
+        ],
+      ];
+      for (const [caseName, rep] of badWarmupCases) {
+        expect(
+          validateCoreSingleRunProvenance(rep, caseName).filter((e) =>
+            e.includes('warmupFrames invalid or desynced'),
+          ).length,
+          `${caseName}: core must report single warmupFrames error`,
+        ).toBe(1);
+        const rr = validateRunReport(caseName, rep);
+        expect(rr.ok, `${caseName}: validateRunReport must reject`).toBe(false);
+        expect(rr.errors.filter((e) => e.includes('warmupFrames invalid or desynced')).length).toBe(1);
+        const rp = validateRunProvenance(rep, caseName);
+        expect(rp.filter((e) => e.includes('warmupFrames invalid or desynced')).length).toBe(1);
+      }
+
+      // 2. validateRunReport never throws on malformed consoleErrors or screenshots
+      const badConsoleErrorsList: readonly [string, unknown][] = [
+        ['null', null],
+        ['undefined', undefined],
+        ['string', 'boom'],
+        ['null-element', [null]],
+        ['sparse-hole', new Array(1)],
+        ['bad-entry-shape', [{ source: 123, text: null }]],
+      ];
+      for (const [caseName, badConsoleErrors] of badConsoleErrorsList) {
+        const rep: PlaytestRunReport = {
+          ...validTact,
+          consoleErrors: badConsoleErrors as PlaytestRunReport['consoleErrors'],
+        };
+        expect(() => validateRunReport(`CE-${caseName}`, rep)).not.toThrow();
+        const res = validateRunReport(`CE-${caseName}`, rep);
+        expect(res.ok, `CE-${caseName}: must fail validation`).toBe(false);
+        expect(res.errors.some((e) => e.includes('consoleErrors'))).toBe(true);
+      }
+
+      const badScreenshotsList: readonly [string, unknown][] = [
+        ['null-element', [null]],
+        ['undefined-element', [undefined]],
+        ['string-element', ['not-a-shot']],
+        ['array-element', [[]]],
+        ['sparse-hole', new Array(1)],
+        [
+          'null-proto-fields',
+          [{ key: Symbol('shot'), path: Object.create(null), bytes: Object.create(null) }],
+        ],
+      ];
+      for (const [caseName, badShots] of badScreenshotsList) {
+        const rep: PlaytestRunReport = {
+          ...validTact,
+          screenshots: badShots as PlaytestRunReport['screenshots'],
+        };
+        expect(() => validateRunReport(`Shot-${caseName}`, rep)).not.toThrow();
+        const res = validateRunReport(`Shot-${caseName}`, rep);
+        expect(res.ok, `Shot-${caseName}: must fail validation`).toBe(false);
+      }
+
+      const objProto = Object.prototype as Record<string, unknown>;
+      try {
+        Object.defineProperty(objProto, '0', {
+          value: { key: 'spoof', path: 'spoof.png', bytes: 20_000, source: 'console', text: 'x' },
+          configurable: true,
+          writable: true,
+        });
+        const sparseShotRep = makeSampleRunReport({
+          screenshots: new Array(1) as PlaytestRunReport['screenshots'],
+        });
+        expect(validateRunReport('PoisonedSparseShot', sparseShotRep).ok).toBe(false);
+        const sparseCeRep = makeSampleRunReport({
+          consoleErrors: new Array(1) as PlaytestRunReport['consoleErrors'],
+        });
+        const sparseCeRes = validateRunReport('PoisonedSparseCE', sparseCeRep);
+        expect(sparseCeRes.ok).toBe(false);
+        expect(sparseCeRes.errors.some((e) => e.includes('sparse hole'))).toBe(true);
+      } finally {
+        delete objProto['0'];
+      }
+
+      // 3. validateFrameWorkStats count === 1 enforces max - min <= 1e-6
+      const badCount1 = { count: 1, min: 1.0, avg: 2.0, p50: 2.0, p95: 3.0, p99: 4.0, max: 5.0 };
+      const tinySpreadFail = { count: 1, min: 2.0, avg: 2.0, p50: 2.0, p95: 2.0, p99: 2.0, max: 2.0001 };
+      const exactCount1 = { count: 1, min: 2.5, avg: 2.5, p50: 2.5, p95: 2.5, p99: 2.5, max: 2.5 };
+      const epsCount1 = { count: 1, min: 1.0, avg: 1.0, p50: 1.0, p95: 1.0, p99: 1.0, max: 1.0 + 5e-7 };
+      expect(validateFrameWorkStats(badCount1, 'Bad1').some((e) => e.includes('count=1'))).toBe(true);
+      expect(validateFrameWorkStats(tinySpreadFail, 'Tiny1').some((e) => e.includes('count=1'))).toBe(
+        true,
+      );
+      expect(validateFrameWorkStats(exactCount1, 'Exact1')).toEqual([]);
+      expect(validateFrameWorkStats(epsCount1, 'Eps1')).toEqual([]);
+
+      const badCount1Rep = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          ...validTact.gameplay,
+          combatFrames: 1,
+          measuredFrames: 1,
+          redlineFrames: 1,
+          redlineFrameRatio: 1,
+          throttleTierFrames: [0, 1, 0, 0],
+        },
+        performance: {
+          measuredFrames: 1,
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          combatFrameWorkMs: badCount1,
+          simActiveCombatFrameWorkMs: badCount1,
+        },
+      });
+      expect(validateSimActiveCombatFrameWorkMs(badCount1Rep, 'Bad1Rep').length).toBeGreaterThan(0);
+      expect(validateRunReport('Bad1Rep', badCount1Rep).ok).toBe(false);
+      expect(validateRunProvenance(badCount1Rep, 'Bad1Rep').length).toBeGreaterThan(0);
+      expect(evaluateComparableMultiRunSpread([badCount1Rep, badCount1Rep]).comparable).toBe(false);
+      expect(evaluatePolicyPairGate(validDumb, badCount1Rep).passed).toBe(false);
+
+      const goodCount1SimActive = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          ...validTact.gameplay,
+          combatFrames: 10,
+          measuredFrames: 10,
+          redlineFrames: 8,
+          redlineFrameRatio: 0.8,
+          throttleTierFrames: [0, 10, 0, 0],
+        },
+        performance: {
+          measuredFrames: 10,
+          hitstopFrozenFrames: 9,
+          hitstopFrozenFrameRatio: 0.9,
+          combatFrameWorkMs: { count: 10, min: 1.0, avg: 1.5, p50: 1.5, p95: 2.0, p99: 2.5, max: 3.0 },
+          simActiveCombatFrameWorkMs: { count: 1, min: 1.0, avg: 1.5, p50: 1.5, p95: 2.0, p99: 2.0, max: 2.0 },
+        },
+      });
+      expect(validateRunReport('BadSimActiveCount1', goodCount1SimActive).ok).toBe(false);
+
+      // 4. Stress mode with noHitstop === false (--hitstop) enforces finalTick lower bound
+      const makeHitstopStress = (
+        p50: number,
+        opts?: {
+          readonly warmupFrames?: number;
+          readonly measuredFrames?: number;
+          readonly hitstopFrozenFrames?: number;
+          readonly ticksPerFrame?: number;
+          readonly finalTick?: number;
+        },
+      ): PlaytestRunReport => {
+        const warmupFrames = opts?.warmupFrames ?? 120;
+        const measuredFrames = opts?.measuredFrames ?? 1000;
+        const hitstopFrozenFrames = opts?.hitstopFrozenFrames ?? 100;
+        const activeCount = measuredFrames - hitstopFrozenFrames;
+        const cfw = { count: measuredFrames, min: 1.0, avg: p50, p50, p95: p50 + 0.5, p99: p50 + 1, max: p50 + 2 };
+        const simActive =
+          activeCount > 0
+            ? { ...cfw, count: activeCount }
+            : { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 };
+        return makeSampleRunReport({
+          mode: 'stress',
+          noHitstop: false,
+          ticksPerFrame: opts?.ticksPerFrame ?? 1,
+          environment: { screenshotsEnabled: false },
+          screenshots: [],
+          gameplay: {
+            outcome: 'stress_complete',
+            simTurretId: 'autocannon',
+            stressTargetCount: 200,
+            warmupFrames,
+            measuredFrames,
+            renderedFrames: warmupFrames + measuredFrames,
+            combatFrames: measuredFrames,
+            finalTick: opts?.finalTick ?? Math.max(0, warmupFrames + measuredFrames - hitstopFrozenFrames) * (opts?.ticksPerFrame ?? 1),
+            finalHp: 1_000_000,
+            maxHp: 1_000_000,
+            kills: 500,
+            peakConcurrentByTide: { '1': 200 },
+            redlineFrames: 0,
+            redlineFrameRatio: 0,
+            throttleTierFrames: [0, measuredFrames, 0, 0],
+          },
+          performance: {
+            warmupFrames,
+            measuredFrames,
+            screenshotPauseMs: 0,
+            hitstopFrozenFrames,
+            hitstopFrozenFrameRatio: roundMetric(hitstopFrozenFrames / measuredFrames, 4),
+            combatFrameWorkMs: cfw,
+            simActiveCombatFrameWorkMs: simActive,
+          },
+        });
+      };
+
+      // Valid hitstop stress at exact bound (120 + 1000 - 100) * 1 = 1020
+      expect(
+        evaluateComparableMultiRunSpread([makeHitstopStress(1.5), makeHitstopStress(1.52)]).comparable,
+      ).toBe(true);
+      // Stalled finalTick = 1 must be rejected
+      const stalledHitstop = evaluateComparableMultiRunSpread([
+        makeHitstopStress(1.5, { finalTick: 1 }),
+        makeHitstopStress(1.52, { finalTick: 1 }),
+      ]);
+      expect(stalledHitstop.comparable).toBe(false);
+      expect(stalledHitstop.issues.some((e) => e.includes('finalTick=1'))).toBe(true);
+      // Short by 1 tick (1019 < 1020) rejected
+      expect(
+        evaluateComparableMultiRunSpread([
+          makeHitstopStress(1.5, { finalTick: 1019 }),
+          makeHitstopStress(1.52, { finalTick: 1019 }),
+        ]).comparable,
+      ).toBe(false);
+      // ticksPerFrame = 2 boundary: 2039 rejected, 2040 accepted
+      expect(
+        evaluateComparableMultiRunSpread([
+          makeHitstopStress(1.5, { ticksPerFrame: 2, finalTick: 2039 }),
+          makeHitstopStress(1.52, { ticksPerFrame: 2, finalTick: 2039 }),
+        ]).comparable,
+      ).toBe(false);
+      expect(
+        evaluateComparableMultiRunSpread([
+          makeHitstopStress(1.5, { ticksPerFrame: 2, finalTick: 2040 }),
+          makeHitstopStress(1.52, { ticksPerFrame: 2, finalTick: 2040 }),
+        ]).comparable,
+      ).toBe(true);
+      // All measured frames frozen: warmup=120 still enforces >= 120; warmup=0 allows finalTick=1
+      expect(
+        evaluateComparableMultiRunSpread([
+          makeHitstopStress(1.5, { hitstopFrozenFrames: 1000, finalTick: 1 }),
+          makeHitstopStress(1.52, { hitstopFrozenFrames: 1000, finalTick: 1 }),
+        ]).comparable,
+      ).toBe(false);
+      expect(
+        evaluateComparableMultiRunSpread([
+          makeHitstopStress(1.5, { hitstopFrozenFrames: 1000, finalTick: 120 }),
+          makeHitstopStress(1.52, { hitstopFrozenFrames: 1000, finalTick: 120 }),
+        ]).comparable,
+      ).toBe(true);
+      expect(
+        evaluateComparableMultiRunSpread([
+          makeHitstopStress(1.5, { warmupFrames: 0, hitstopFrozenFrames: 1000, finalTick: 1 }),
+          makeHitstopStress(1.52, { warmupFrames: 0, hitstopFrozenFrames: 1000, finalTick: 1 }),
+        ]).comparable,
+      ).toBe(true);
+
+      // 5. Barrel re-exports in tools/playtest/index.ts (compile-time named imports + runtime identity)
+      expect(barrelValidateCoreSingleRunProvenance).toBe(validateCoreSingleRunProvenance);
+      expect(barrelValidateOutcomeHpBounds).toBe(validateOutcomeHpBounds);
+      expect(barrelValidateCoreSingleRunProvenance(validTact, 'ValidCore')).toEqual([]);
+      expect(barrelValidateOutcomeHpBounds(validTact, 'ValidHp')).toEqual([]);
+    });
+
+    it('[R51-9] formatRunSummary & formatPolicyPairSummary never throw on malformed fields and print n/a instead of masking null/non-finite ratios as 0.0%', () => {
+      // 1. Malformed unrecognizedAshlingKinds & unrecognizedOfferedCardIds
+      const badEntityCases: readonly [string, unknown, string][] = [
+        ['string', 'rogue-ashling', 'got string'],
+        ['null', null, 'got null'],
+        ['symbol-entry', [Symbol('x')], 'symbol'],
+        ['null-proto-entry', [Object.create(null)], 'object'],
+        ['sparse-hole', new Array(1), 'sparse hole'],
+      ];
+      for (const [caseName, badVal, expectedSub] of badEntityCases) {
+        const rep = makeSampleRunReport({
+          gameplay: {
+            unrecognizedAshlingKinds: badVal as readonly string[],
+            unrecognizedOfferedCardIds: badVal as readonly string[],
+          },
+        });
+        let summary = '';
+        expect(() => {
+          summary = formatRunSummary(`BadEnt-${caseName}`, rep);
+        }).not.toThrow();
+        expect(summary, `${caseName}: ashling warning`).toContain('unrecognizedAshlings=<invalid:');
+        expect(summary, `${caseName}: card warning`).toContain('unrecognizedCards=<invalid:');
+        expect(summary, `${caseName}: reason`).toContain(expectedSub);
+      }
+
+      // Null-prototype valid-element array must render cleanly via Array.prototype.join.call
+      const nullProtoValid = makeSampleRunReport({
+        gameplay: {
+          unrecognizedAshlingKinds: Object.setPrototypeOf(['exp-ashling'], null) as unknown as readonly string[],
+          unrecognizedOfferedCardIds: Object.setPrototypeOf(['exp-card'], null) as unknown as readonly string[],
+        },
+      });
+      let npSummary = '';
+      expect(() => {
+        npSummary = formatRunSummary('NullProtoOk', nullProtoValid);
+      }).not.toThrow();
+      expect(npSummary).toContain('unrecognizedAshlings=[exp-ashling]');
+      expect(npSummary).toContain('unrecognizedCards=[exp-card]');
+
+      // 2. Malformed container fields (null, non-array, null entries, sparse holes)
+      const baseReport = makeSampleRunReport();
+      const malformedContainers: PlaytestRunReport = {
+        ...baseReport,
+        screenshots: null as unknown as PlaytestRunReport['screenshots'],
+        consoleErrors: null as unknown as PlaytestRunReport['consoleErrors'],
+        difficultyGate: null as unknown as PlaytestRunReport['difficultyGate'],
+        gameplay: {
+          ...baseReport.gameplay,
+          peakConcurrentByTide: null as unknown as Record<string, number>,
+          tideTimeline: null as unknown as PlaytestRunReport['gameplay']['tideTimeline'],
+          seenAshlingKinds: null as unknown as Record<string, number>,
+          bossEncounters: null as unknown as PlaytestRunReport['gameplay']['bossEncounters'],
+        },
+      };
+      let containerSummary = '';
+      expect(() => {
+        containerSummary = formatRunSummary('MalformedNull', malformedContainers);
+      }).not.toThrow();
+      expect(containerSummary).toContain('peaksByTide: <invalid>');
+      expect(containerSummary).toContain('hpByTide: <invalid>');
+      expect(containerSummary).toContain('difficultyGate: <invalid>');
+      expect(containerSummary).toContain('seenKinds=<invalid>');
+      expect(containerSummary).toContain('screenshots (<invalid>): <invalid>');
+
+      const sparseShots = new Array<unknown>(2);
+      sparseShots[0] = null;
+      const sparseTimeline = new Array<unknown>(2);
+      sparseTimeline[0] = null;
+      const sparseBosses = new Array<unknown>(2);
+      sparseBosses[0] = null;
+      const sparseContainers: PlaytestRunReport = {
+        ...baseReport,
+        screenshots: sparseShots as unknown as PlaytestRunReport['screenshots'],
+        gameplay: {
+          ...baseReport.gameplay,
+          peakConcurrentByTide: { '1': Object.create(null) as unknown as number },
+          tideTimeline: sparseTimeline as unknown as PlaytestRunReport['gameplay']['tideTimeline'],
+          seenAshlingKinds: [] as unknown as Record<string, number>,
+          bossEncounters: sparseBosses as unknown as PlaytestRunReport['gameplay']['bossEncounters'],
+        },
+      };
+      expect(() => formatRunSummary('MalformedSparse', sparseContainers)).not.toThrow();
+
+      // 3. null / NaN / undefined / Infinity / string ratios render as n/a (NEVER masked as 0.0%!)
+      const nullRatioRep: PlaytestRunReport = {
+        ...baseReport,
+        gameplay: {
+          ...baseReport.gameplay,
+          combatFrames: 1000,
+          redlineFrames: null as unknown as number,
+          redlineFrameRatio: null as unknown as number,
+          overheatedFrames: null as unknown as number,
+          overheatedFrameRatio: Number.NaN,
+          throttleTierFrames: [0, 1000, 0, 0],
+        },
+        performance: {
+          ...baseReport.performance,
+          hitstopFrozenFrames: null as unknown as number,
+          hitstopFrozenFrameRatio: undefined as unknown as number,
+        },
+      };
+      const nullRatioSummary = formatRunSummary('NullRatios', nullRatioRep);
+      expect(nullRatioSummary).toContain('redline=n/a');
+      expect(nullRatioSummary).toContain('overheated=n/a');
+      expect(nullRatioSummary).toContain('frz=n/a');
+      expect(nullRatioSummary).not.toContain('redline=0.0%');
+      expect(nullRatioSummary).not.toContain('overheated=0.0%');
+      expect(nullRatioSummary).not.toContain('frz=0.0%');
+      expect(nullRatioSummary).not.toContain('NaN%');
+
+      const infAndStringRatioRep: PlaytestRunReport = {
+        ...baseReport,
+        gameplay: {
+          ...baseReport.gameplay,
+          combatFrames: 0,
+          redlineFrames: 0,
+          redlineFrameRatio: Number.POSITIVE_INFINITY,
+          overheatedFrames: 0,
+          overheatedFrameRatio: '0.5' as unknown as number,
+          throttleTierFrames: [0, 0, 0, 0],
+        },
+        performance: {
+          ...baseReport.performance,
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: null as unknown as number,
+        },
+      };
+      const infSummary = formatRunSummary('InfRatios', infAndStringRatioRep);
+      expect(infSummary).toContain('redline=n/a');
+      expect(infSummary).toContain('overheated=n/a');
+      expect(infSummary).toContain('frz=n/a');
+
+      const pairSummaryNull = formatPolicyPairSummary(nullRatioRep, {
+        passed: false,
+        alarms: [],
+        tacticalTier0Ratio: null as unknown as number,
+      });
+      expect(pairSummaryNull).toContain('redline=n/a');
+      expect(pairSummaryNull).toContain('tacticalTier0Ratio=n/a');
+      expect(pairSummaryNull).not.toContain('0.0%');
+
+      // 4. Normal valid ratio formatting remains 100% bit-identical
+      const validRatioRep = makeSampleRunReport({
+        gameplay: {
+          combatFrames: 1000,
+          redlineFrames: 828,
+          redlineFrameRatio: 0.828,
+          overheatedFrames: 0,
+          overheatedFrameRatio: 0,
+          throttleTierFrames: [0, 1000, 0, 0],
+        },
+        performance: {
+          hitstopFrozenFrames: 46,
+          hitstopFrozenFrameRatio: 0.046,
+        },
+      });
+      const validSummary = formatRunSummary('ValidRatios', validRatioRep);
+      expect(validSummary).toContain('redline=82.8%');
+      expect(validSummary).toContain('overheated=0.0%');
+      expect(validSummary).toContain('frz=4.6%');
+      const validPairSummary = formatPolicyPairSummary(validRatioRep, {
+        passed: true,
+        alarms: [],
+        tacticalTier0Ratio: 0.143,
+      });
+      expect(validPairSummary).toContain('tacticalTier0Ratio=14.3% redline=82.8% alarms=0');
     });
   });
 });
