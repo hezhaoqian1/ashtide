@@ -138,6 +138,7 @@ import {
   DEFAULT_THROTTLE_CONTROLS_LAYOUT,
   DamageNumberPool,
   DenseDamageAggregator,
+  HORDE_THROTTLED_PEAK_ALPHA,
   HitFlashController,
   HitstopController,
   HordeSpecialFxController,
@@ -163,6 +164,7 @@ import {
   KILN_RAM_RIM_ENRAGED_FLASH_HEX,
   KILN_RAM_RIM_ENRAGED_STEADY_HEX,
   KillClusterer,
+  MAX_ACID_SPIT_BOLTS,
   MAX_SPLIT_POD_BURSTS,
   REDLINE_ENTER_FLASH_MS,
   SCRAP_MOLTEN_COLOR,
@@ -226,6 +228,7 @@ import {
   shouldDrawEntityHealthBar,
   writeExpansionAshlingHullVerts,
   type AccessibilitySettings,
+  type AcidSpitBolt,
   type AshencrownLawTelegraphState,
   type AshencrownLawTelegraphTone,
   type AshlingShieldShatterVariant,
@@ -255,7 +258,10 @@ import {
   type TurretClipBounds,
   type VolatileCoreTone,
 } from '../render/index.ts';
-import { PhaserDamageNumberRenderer } from '../render/phaserDamageNumbers.ts';
+import {
+  DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS,
+  PhaserDamageNumberRenderer,
+} from '../render/phaserDamageNumbers.ts';
 import { getTidebringerVisualBundle } from '../render/tidebringerRegistry.ts';
 import {
   drawArcChainBolt,
@@ -5769,6 +5775,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastOverlayHadGraphics = false;
   private frameHitstopFrozen = false;
   private frameDamageNumberStrobeDtMs = 0;
+  private sceneBrightOpenedThisFrame = false;
   private readonly hitstopStepScratch = {
     frozen: false,
     freezeRemainingMs: 0,
@@ -5817,9 +5824,8 @@ export class AshtideScene extends Phaser.Scene {
   private readonly splitBurstMetaY = new Float64Array(MAX_SPLIT_POD_BURSTS);
   private readonly splitBurstMetaSeq = new Float64Array(MAX_SPLIT_POD_BURSTS);
   private splitBurstMetaSeqCounter = 0;
-  private readonly preSplitRefsScratch: Array<SplitPodBurst | null> =
-    new Array<SplitPodBurst | null>(MAX_SPLIT_POD_BURSTS).fill(null);
-  private readonly preSplitProgressScratch = new Float64Array(MAX_SPLIT_POD_BURSTS);
+  private readonly prePendingBrightSpitRefsScratch: Array<AcidSpitBolt | null> =
+    new Array<AcidSpitBolt | null>(MAX_ACID_SPIT_BOLTS).fill(null);
   private readonly aegisDeflectedBolts: Array<{
     active: boolean;
     startX: number;
@@ -6929,6 +6935,7 @@ export class AshtideScene extends Phaser.Scene {
     if (this.armoryOpen) {
       this.accumulatorMs = 0;
       this.frameDamageNumberStrobeDtMs = 0;
+      this.sceneBrightOpenedThisFrame = false;
       this.discardPendingThrottleDelta();
       this.leftClickBuffered = false;
       this.pointerDownLeft = false;
@@ -7664,6 +7671,7 @@ export class AshtideScene extends Phaser.Scene {
         this.renderHud();
       } else {
         this.frameDamageNumberStrobeDtMs = 0;
+        this.sceneBrightOpenedThisFrame = false;
       }
     } else {
       this.resetPausedBackdropCache();
@@ -7809,6 +7817,7 @@ export class AshtideScene extends Phaser.Scene {
     this.quenchConeBrightCooldownMs = 0;
     this.bulwarkSlamBrightCooldownMs = 0;
     this.frameDamageNumberStrobeDtMs = 0;
+    this.sceneBrightOpenedThisFrame = false;
     this.hitImpactRingBrightCooldownMs = 0;
     this.hitImpactRingBrightBurstTick = -1;
     this.hitImpactRingBrightBurstState = false;
@@ -7871,6 +7880,8 @@ export class AshtideScene extends Phaser.Scene {
   private resetTransientWorldFxPools(): void {
     this.activeBossScratch.length = 0;
     this.summonedEscortScratch.length = 0;
+    this.sceneBrightOpenedThisFrame = false;
+    this.prePendingBrightSpitRefsScratch.fill(null);
     this.hitImpactRingBrightCooldownMs = 0;
     this.hitImpactRingBrightBurstTick = -1;
     this.hitImpactRingBrightBurstState = false;
@@ -7982,6 +7993,7 @@ export class AshtideScene extends Phaser.Scene {
     this.quenchConeBrightCooldownMs = 0;
     this.bulwarkSlamBrightCooldownMs = 0;
     this.frameDamageNumberStrobeDtMs = 0;
+    this.sceneBrightOpenedThisFrame = false;
     this.hitImpactRingBrightCooldownMs = 0;
     this.hitImpactRingBrightBurstTick = -1;
     this.hitImpactRingBrightBurstState = false;
@@ -8316,6 +8328,14 @@ export class AshtideScene extends Phaser.Scene {
       const preSnap = this.preStepAsherById.get(a.id);
       if (preSnap !== undefined && !preSnap.enraged) {
         this.hordeSpecialFx.triggerEnrageIgnition(a.x, a.y, a.radius, this.accessibility);
+        const enrages = this.hordeSpecialFx.getActiveEnrageIgnitionsView();
+        for (let ei = 0; ei < enrages.length; ei += 1) {
+          const en = enrages[ei];
+          if (en !== undefined && en.bright && en.progress === 0 && en.x === a.x && en.y === a.y) {
+            this.sceneBrightOpenedThisFrame = true;
+            break;
+          }
+        }
         this.soundEngine.playAsherEnrage();
       }
     }
@@ -8772,7 +8792,6 @@ export class AshtideScene extends Phaser.Scene {
     this.splitBurstMetaIsBrood.fill(0);
     this.splitBurstMetaSeq.fill(0);
     this.splitBurstMetaSeqCounter = 0;
-    this.preSplitRefsScratch.fill(null);
   }
 
   private pruneInactiveSplitBurstMeta(): void {
@@ -8816,89 +8835,16 @@ export class AshtideScene extends Phaser.Scene {
     }
     const safeSplitCount: 2 | 3 =
       Number.isFinite(splitCount) && Math.round(splitCount) <= 2 ? 2 : 3;
-    const preView = this.hordeSpecialFx.getActiveSplitsView();
-    const preLen = Math.min(preView.length, MAX_SPLIT_POD_BURSTS);
-    for (let i = 0; i < preLen; i += 1) {
-      const b = preView[i] ?? null;
-      this.preSplitRefsScratch[i] = b;
-      this.preSplitProgressScratch[i] = b !== null ? b.progress : 0;
-    }
 
     this.hordeSpecialFx.triggerSplitterRupture(x, y, radius, this.accessibility, safeSplitCount);
-
-    const postView = this.hordeSpecialFx.getActiveSplitsView();
-    let chosen: SplitPodBurst | null = null;
-    if (postView.length > preLen) {
-      for (let i = 0; i < postView.length; i += 1) {
-        const b = postView[i];
-        if (!b) {
-          continue;
-        }
-        let existed = false;
-        for (let j = 0; j < preLen; j += 1) {
-          if (this.preSplitRefsScratch[j] === b) {
-            existed = true;
-            break;
-          }
-        }
-        if (!existed) {
-          chosen = b;
-          break;
-        }
-      }
-    } else if (postView.length > 0) {
-      for (let i = 0; i < postView.length; i += 1) {
-        const b = postView[i];
-        if (!b || b.progress !== 0) {
-          continue;
-        }
-        for (let j = 0; j < preLen; j += 1) {
-          if (this.preSplitRefsScratch[j] === b) {
-            if (this.preSplitProgressScratch[j]! > 0) {
-              chosen = b;
-            }
-            break;
-          }
-        }
-        if (chosen !== null) {
-          break;
-        }
-      }
-      if (chosen === null) {
-        let bestSeq = Number.POSITIVE_INFINITY;
-        for (let i = 0; i < postView.length; i += 1) {
-          const b = postView[i];
-          if (
-            !b ||
-            b.progress !== 0 ||
-            b.x !== x ||
-            b.y !== y ||
-            b.splitCount !== safeSplitCount
-          ) {
-            continue;
-          }
-          let seq = 0;
-          for (let k = 0; k < MAX_SPLIT_POD_BURSTS; k += 1) {
-            if (this.splitBurstMetaRefs[k] === b) {
-              seq = this.splitBurstMetaSeq[k]!;
-              break;
-            }
-          }
-          if (seq < bestSeq) {
-            bestSeq = seq;
-            chosen = b;
-          }
-        }
-      }
-    }
-
-    for (let i = 0; i < preLen; i += 1) {
-      this.preSplitRefsScratch[i] = null;
-    }
-
+    const chosen = this.hordeSpecialFx.getLastTriggeredSplitBurst();
     if (chosen === null) {
       return;
     }
+    if (chosen.bright) {
+      this.sceneBrightOpenedThisFrame = true;
+    }
+    const postView = this.hordeSpecialFx.getActiveSplitsView();
 
     let slotIdx = -1;
     let freeIdx = -1;
@@ -9889,10 +9835,10 @@ export class AshtideScene extends Phaser.Scene {
       if (!barLayout.flippedBelow) {
         topClear += Math.max(24, Math.ceil(18 + r * 0.26));
       } else {
-        const wakeLeadPx =
-          this.activeLaw2TempoSurge && this.classifyBulwarkProtectionSource(asher) === 0
-            ? 13.5
-            : 12;
+        const wakeHasTopEmblem =
+          this.classifyBulwarkProtectionSource(asher) !== 0 ||
+          (asher.bulwarkAura === undefined && this.activeLaw2TempoSurge);
+        const wakeLeadPx = wakeHasTopEmblem ? 13.5 : 12;
         const visibleChevTopY = Math.max(overlayMinY, renderY - r - wakeLeadPx - 16.6);
         const chevTopClear = Math.max(0, Math.ceil(renderY - r - visibleChevTopY));
         topClear = Math.max(topClear, Math.ceil(15 + r * 0.26), chevTopClear);
@@ -12610,6 +12556,8 @@ export class AshtideScene extends Phaser.Scene {
       this.quenchConeBrightCooldownMs = 0;
       this.bulwarkSlamBrightCooldownMs = 0;
       this.frameDamageNumberStrobeDtMs = 0;
+      this.sceneBrightOpenedThisFrame = false;
+      this.prePendingBrightSpitRefsScratch.fill(null);
       this.hitImpactRingBrightCooldownMs = 0;
       this.hitImpactRingBrightBurstTick = -1;
       this.hitImpactRingBrightBurstState = false;
@@ -13313,6 +13261,7 @@ export class AshtideScene extends Phaser.Scene {
     this.quenchConeBrightCooldownMs = 0;
     this.bulwarkSlamBrightCooldownMs = 0;
     this.frameDamageNumberStrobeDtMs = 0;
+    this.sceneBrightOpenedThisFrame = false;
     this.hitImpactRingBrightCooldownMs = 0;
     this.hitImpactRingBrightBurstTick = -1;
     this.hitImpactRingBrightBurstState = false;
@@ -13467,6 +13416,7 @@ export class AshtideScene extends Phaser.Scene {
     this.damageNumberPool.clear();
     this.damageNumberPool.clearCorridorExclusion();
     this.frameDamageNumberStrobeDtMs = 0;
+    this.sceneBrightOpenedThisFrame = false;
     this.damageNumberRenderer.clear();
     this.resetTransientWorldFxPools();
     this.resetExpansionFxPools();
@@ -14798,6 +14748,7 @@ export class AshtideScene extends Phaser.Scene {
     const bright = this.chainSweepBrightCooldownMs <= 0;
     if (bright) {
       this.chainSweepBrightCooldownMs = CHAIN_SWEEP_BRIGHT_COOLDOWN_MS;
+      this.sceneBrightOpenedThisFrame = true;
     }
     let chosen: ChainSweepEffect | null = null;
     if (!bright) {
@@ -14951,6 +14902,7 @@ export class AshtideScene extends Phaser.Scene {
       this.hitImpactRingBrightCooldownMs = HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS;
       this.hitImpactRingBrightBurstTick = safeTick;
       this.hitImpactRingBrightBurstState = true;
+      this.sceneBrightOpenedThisFrame = true;
       return true;
     }
     this.hitImpactRingBrightBurstTick = safeTick;
@@ -14964,6 +14916,7 @@ export class AshtideScene extends Phaser.Scene {
       this.sparkBrightCooldownMs = SPARK_BRIGHT_COOLDOWN_MS;
       this.sparkBrightBurstTick = safeTick;
       this.sparkBrightBurstState = true;
+      this.sceneBrightOpenedThisFrame = true;
       return true;
     }
     if (safeTick >= 0 && safeTick === this.sparkBrightBurstTick) {
@@ -16641,6 +16594,7 @@ export class AshtideScene extends Phaser.Scene {
           if (this.muzzleFlashBrightCooldownMs <= 0) {
             this.muzzleFlash.bright = true;
             this.muzzleFlashBrightCooldownMs = MUZZLE_FLASH_BRIGHT_COOLDOWN_MS;
+            this.sceneBrightOpenedThisFrame = true;
           } else {
             this.muzzleFlash.bright = false;
           }
@@ -17325,6 +17279,20 @@ export class AshtideScene extends Phaser.Scene {
                 this.accessibility,
                 detonateHeat,
               );
+              const volatiles = this.hordeSpecialFx.getActiveVolatileDetonationsView();
+              for (let vi = 0; vi < volatiles.length; vi += 1) {
+                const vol = volatiles[vi];
+                if (
+                  vol !== undefined &&
+                  vol.bright &&
+                  vol.progress === 0 &&
+                  vol.x === ev.sourceX &&
+                  vol.y === ev.sourceY
+                ) {
+                  this.sceneBrightOpenedThisFrame = true;
+                  break;
+                }
+              }
               if (preSnap.kind === 'flare-skitter') {
                 this.soundEngine.playFlareSkitterDetonate(detonateHeat > 0);
               } else {
@@ -17447,6 +17415,22 @@ export class AshtideScene extends Phaser.Scene {
                 this.accessibility,
                 isHeatHex ? 'heat' : 'acid',
               );
+              const spits = this.hordeSpecialFx.getActiveSpitsView();
+              for (let si = 0; si < spits.length; si += 1) {
+                const sp = spits[si];
+                if (
+                  sp !== undefined &&
+                  sp.bright &&
+                  sp.travelProgress === 0 &&
+                  sp.sourceX === ev.sourceX &&
+                  sp.sourceY === ev.sourceY &&
+                  sp.targetX === hitX &&
+                  sp.targetY === hitY
+                ) {
+                  this.sceneBrightOpenedThisFrame = true;
+                  break;
+                }
+              }
               if (isHeatHex) {
                 this.soundEngine.playHeatHexBolt();
               } else {
@@ -21577,7 +21561,23 @@ export class AshtideScene extends Phaser.Scene {
     // and continue draining remaining 340ms bright cooldowns after 280ms split / 320ms volatile slots expire.
     if (this.hordeSpecialFx.isActive() || this.hordeSpecialFx.hasActiveBrightCooldown()) {
       if (effDtMs > 0) {
+        const preSpits = this.hordeSpecialFx.getActiveSpitsView();
+        let pendingSpitCount = 0;
+        for (let si = 0; si < preSpits.length && pendingSpitCount < MAX_ACID_SPIT_BOLTS; si += 1) {
+          const sp = preSpits[si];
+          if (sp !== undefined && sp.bright && sp.impactAlpha <= 0) {
+            this.prePendingBrightSpitRefsScratch[pendingSpitCount] = sp;
+            pendingSpitCount += 1;
+          }
+        }
         this.hordeSpecialFx.update(controllerStrobeDtMs, this.accessibility);
+        for (let pi = 0; pi < pendingSpitCount; pi += 1) {
+          const sp = this.prePendingBrightSpitRefsScratch[pi];
+          this.prePendingBrightSpitRefsScratch[pi] = null;
+          if (sp !== null && sp !== undefined && sp.bright && sp.impactAlpha > HORDE_THROTTLED_PEAK_ALPHA) {
+            this.sceneBrightOpenedThisFrame = true;
+          }
+        }
         this.pruneInactiveSplitBurstMeta();
       } else {
         this.hordeSpecialFx.syncAccessibility(this.accessibility);
@@ -26270,12 +26270,31 @@ export class AshtideScene extends Phaser.Scene {
 
       const damageNumberStrobeDtMs = this.frameDamageNumberStrobeDtMs;
       this.frameDamageNumberStrobeDtMs = 0;
+      if (this.sceneBrightOpenedThisFrame) {
+        this.damageNumberRenderer.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+        this.sceneBrightOpenedThisFrame = false;
+      }
       this.damageNumberRenderer.render(
         activeDamageNumbers,
         this.damageNumberPool.getPendingCritSlashesView(),
         flashIntensity,
         damageNumberStrobeDtMs,
       );
+      if (this.damageNumberRenderer.openedBrightBurstThisFrame === true) {
+        this.hitImpactRingBrightCooldownMs = Math.max(
+          this.hitImpactRingBrightCooldownMs,
+          DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS,
+        );
+        this.sparkBrightCooldownMs = Math.max(
+          this.sparkBrightCooldownMs,
+          DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS,
+        );
+        this.chainSweepBrightCooldownMs = Math.max(
+          this.chainSweepBrightCooldownMs,
+          DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS,
+        );
+      }
+      this.sceneBrightOpenedThisFrame = false;
     } finally {
       this.renderWorldHasActiveBossScan = false;
       this.activeBossScratch.length = 0;

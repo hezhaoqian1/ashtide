@@ -85,6 +85,9 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, t.aimAngle);
   h = hashFloat64(h, t.fireCooldown);
   h = hashInt32(h, t.fireCooldownTier ?? t.throttleTier);
+  if (t.ceaseFireTicks !== undefined && t.ceaseFireTicks > 0) {
+    h = hashInt32(hashInt32(h, 0x3b71), t.ceaseFireTicks);
+  }
   h = hashFloat64(h, t.heat);
   h = hashBool(h, t.overheated);
   h = hashInt32(h, t.overheatExtraLockTicks);
@@ -287,6 +290,9 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedInt(h, 0x2ba1, a.stunTicksLeft ?? 0);
     if (a.lastStunAppliedTick !== undefined && a.lastStunAppliedTick >= 0) {
       h = hashInt32(hashInt32(h, 0x2ba2), a.lastStunAppliedTick);
+    }
+    if (a.lastStunWakeTick !== undefined && a.lastStunWakeTick >= 0) {
+      h = hashInt32(hashInt32(h, 0x2ba3), a.lastStunWakeTick);
     }
     h = hashTaggedBool(h, 0x5253, a.offscreenStaged === true);
     if (a.eliteAffix !== undefined) {

@@ -88,14 +88,21 @@ export const TETHER_BREAK_SHIELD_BACKFIRE_RATIO = 0.25;
 export const TETHER_BREAK_STAGGER_TICKS = 18;
 export const HEAT_FLARE_VENT_COOL_RATIO = 0.75;
 export const HEAT_FLARE_VENT_MIN_COOL = 8;
+export const HEAT_FLARE_CEASE_FIRE_TICKS = 7;
+
+const FIRE_COOLDOWN_EPS = 1e-9;
 
 /**
- * [Commit #78C / R38-10] Zero-GC pure SSOT predicate: true when the player has
+ * [Commit #78C / R38-10 / R73-D1] Zero-GC pure SSOT predicate: true when the player has
  * deliberately ceased firing on a warm, non-overheated barrel before `heat_flare`
- * detonates (recoil & fireCooldown both settled to <= 0 after at least 1 shot).
+ * detonates (recoil settled to <= 0 after at least 1 shot, and either `fireCooldown`
+ * has settled to <= eps or the player has held cease-fire for at least 7 ticks / ~117ms).
  */
 export function isTurretHeatFlareVentReady(
-  turret: Pick<TurretState, 'overheated' | 'shotsFired' | 'heat' | 'recoil' | 'fireCooldown'>,
+  turret: Pick<
+    TurretState,
+    'overheated' | 'shotsFired' | 'heat' | 'recoil' | 'fireCooldown' | 'ceaseFireTicks'
+  >,
 ): boolean {
   return (
     !turret.overheated &&
@@ -105,8 +112,10 @@ export function isTurretHeatFlareVentReady(
     turret.heat > 0 &&
     Number.isFinite(turret.recoil) &&
     turret.recoil <= 0 &&
-    Number.isFinite(turret.fireCooldown) &&
-    turret.fireCooldown <= 0
+    ((Number.isFinite(turret.fireCooldown) && turret.fireCooldown <= FIRE_COOLDOWN_EPS) ||
+      (turret.ceaseFireTicks !== undefined &&
+        Number.isFinite(turret.ceaseFireTicks) &&
+        turret.ceaseFireTicks >= HEAT_FLARE_CEASE_FIRE_TICKS))
   );
 }
 
@@ -1791,6 +1800,9 @@ export function stepTidebringerAbilities(
               const currentHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
               const ventCool = Math.min(currentHeat, rawVentCool);
               turret.heat = Math.max(0, currentHeat - ventCool);
+              if (turret.heat <= 0) {
+                turret.ceaseFireTicks = undefined;
+              }
               syncTurretRedlineZoneAfterVent(state);
               events.push({
                 type: 'boss_ability',
