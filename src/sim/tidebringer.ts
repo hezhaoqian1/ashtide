@@ -1680,6 +1680,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
   }
 
   const roundedBackfireShield = Math.round(actualBackfireShieldDamage);
+  const roundedBackfireHp = Math.round(actualBackfireHpDamage);
   events.push({
     type: 'boss_ability',
     tick: state.tick,
@@ -1691,7 +1692,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
     y: asher.y,
     value: Math.round(accumulatedDmg + actualBackfireHpDamage),
     ...(roundedBackfireShield > 0 ? { backfireShieldDamage: roundedBackfireShield } : {}),
-    ...(actualBackfireHpDamage > 0 ? { counterplayBreak: true } : {}),
+    ...(roundedBackfireHp > 0 ? { counterplayBreak: true } : {}),
   });
   return true;
 }

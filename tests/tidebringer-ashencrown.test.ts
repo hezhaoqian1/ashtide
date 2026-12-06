@@ -2950,6 +2950,36 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       expect(maybeTriggerTidebringerChargeInterrupt(directState, bCliff, 0, 250, evBare)).toBe(true);
       expect(bCliff.hp, 'true bare-core interrupt still inflicts 252 HP overload backfire').toBe(3748);
       expect((evBare[0] as BossAbilityEvent).counterplayBreak).toBe(true);
+
+      // [Commit #81C / @tide-core R75-P2-1] Sub-0.5 fractional bare-core HP dust (hp = minHpFloor + 0.4 = 2377.4)
+      // rounds to 0 net backfire HP -> MUST omit counterplayBreak (mirrors backfireShieldDamage R16 C2-2 rounding)
+      bCliff.hp = 2377.4; // P2 minHpFloor = ceil(7200 * 0.33) + 1 = 2377 -> actualBackfireHpDamage = 0.4
+      bCliff.shield = 0;
+      bCliff.telegraphKind = 'ranged_barrage';
+      bCliff.telegraphTicksLeft = 40;
+      bCliff.telegraphDamageTaken = 0;
+      bCliff.telegraphShieldDamageTaken = 0;
+      const evSubHalf: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(directState, bCliff, 0, 220, evSubHalf)).toBe(true);
+      expect(bCliff.hp).toBe(2377);
+      expect((evSubHalf[0] as BossAbilityEvent).value).toBe(220);
+      expect(
+        (evSubHalf[0] as BossAbilityEvent).counterplayBreak,
+        'sub-0.5 rounded-to-0 HP backfire dust MUST omit counterplayBreak (R75-P2-1)',
+      ).toBeUndefined();
+
+      // Control: >= 0.5 net backfire (hp = 2377.6 -> 0.6 rounds to 1) keeps counterplayBreak: true
+      bCliff.hp = 2377.6;
+      bCliff.shield = 0;
+      bCliff.telegraphKind = 'ranged_barrage';
+      bCliff.telegraphTicksLeft = 40;
+      bCliff.telegraphDamageTaken = 0;
+      bCliff.telegraphShieldDamageTaken = 0;
+      const evAboveHalf: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(directState, bCliff, 0, 220, evAboveHalf)).toBe(true);
+      expect(bCliff.hp).toBe(2377);
+      expect((evAboveHalf[0] as BossAbilityEvent).value).toBe(221);
+      expect((evAboveHalf[0] as BossAbilityEvent).counterplayBreak).toBe(true);
     }
 
     //    (b) Non-Ashencrown (Veilcaster P2 unshielded) does NOT receive Ashencrown bare-core HP backfire
