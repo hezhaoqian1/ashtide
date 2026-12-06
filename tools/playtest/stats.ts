@@ -1936,12 +1936,9 @@ export function evaluatePolicyPairGate(
   const d = dumbReport.gameplay;
   const t = tacticalReport.gameplay;
 
-  // [R50-8] Defeat zero-HP enforcement is deferred inside evaluatePolicyPairGate until
-  // read-only tests/regression/playtest-harness.test.ts:195 (makeSampleRunReport) defaults
-  // finalHp to 0 for outcome==='defeat' (pinned by lines 5491/5523, 7239/7247, 7323/7349/7366, 7556/7564).
   const provenanceIssues: string[] = [
-    ...validateRunProvenanceInternal(dumbReport, 'dumbReport', false),
-    ...validateRunProvenanceInternal(tacticalReport, 'tacticalReport', false),
+    ...validateRunProvenance(dumbReport, 'dumbReport'),
+    ...validateRunProvenance(tacticalReport, 'tacticalReport'),
   ];
   if (dumbReport.mode !== 'normal' || tacticalReport.mode !== 'normal') {
     provenanceIssues.push(`mode=(${dumbReport.mode}, ${tacticalReport.mode})`);

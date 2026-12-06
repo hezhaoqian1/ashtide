@@ -6515,9 +6515,9 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(zeroDumbPair.passed).toBe(false);
       expect(zeroDumbPair.alarms.map((a) => a.code)).toContain('pair_provenance_mismatch');
 
-      // Defeat with positive HP (120/120, 1/120) rejected by validateRunReport, validateRunProvenance, and spread gate
+      // Defeat with positive HP (120/120, 1/120) rejected by ALL 4 gates including evaluatePolicyPairGate
       for (const badDefeatHp of [120, 1]) {
-        const badDefeat = makeSampleRunReport({
+        const badDumbDefeat = makeSampleRunReport({
           policy: 'dumb',
           gameplay: {
             ...validDumbDefeat.gameplay,
@@ -6527,12 +6527,33 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           },
           performance: { measuredFrames: 1000 },
         });
-        const rr = validateRunReport(`DefeatHp-${badDefeatHp}`, badDefeat);
+        const badTactDefeat = makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: {
+            ...validDumbDefeat.gameplay,
+            policy: 'tactical',
+            outcome: 'defeat',
+            finalTide: 15,
+            kills: 1200,
+            finalHp: badDefeatHp,
+            maxHp: 120,
+          },
+          performance: { measuredFrames: 1000 },
+        });
+        const rr = validateRunReport(`DefeatHp-${badDefeatHp}`, badDumbDefeat);
         expect(rr.ok).toBe(false);
         expect(rr.errors.some((e) => e.includes('must be 0 for outcome=defeat'))).toBe(true);
-        const rp = validateRunProvenance(badDefeat, `DefeatHp-${badDefeatHp}`);
+        const rp = validateRunProvenance(badDumbDefeat, `DefeatHp-${badDefeatHp}`);
         expect(rp.some((e) => e.includes('must be 0 for outcome=defeat'))).toBe(true);
-        expect(evaluateComparableMultiRunSpread([badDefeat, badDefeat]).comparable).toBe(false);
+        expect(evaluateComparableMultiRunSpread([badDumbDefeat, badDumbDefeat]).comparable).toBe(false);
+        const pairDumbBad = evaluatePolicyPairGate(badDumbDefeat, validTactFullHp);
+        expect(pairDumbBad.passed, `pair dumb defeat finalHp=${badDefeatHp}`).toBe(false);
+        expect(pairDumbBad.alarms.map((a) => a.code)).toContain('pair_provenance_mismatch');
+        expect(pairDumbBad.alarms.some((a) => a.message.includes('must be 0 for outcome=defeat'))).toBe(true);
+        const pairTactBad = evaluatePolicyPairGate(validDumbDefeat, badTactDefeat);
+        expect(pairTactBad.passed, `pair tactical defeat finalHp=${badDefeatHp}`).toBe(false);
+        expect(pairTactBad.alarms.map((a) => a.code)).toContain('pair_provenance_mismatch');
+        expect(pairTactBad.alarms.some((a) => a.message.includes('must be 0 for outcome=defeat'))).toBe(true);
       }
 
       // Defeat with finalHp > maxHp (999/120) rejected by ALL 4 gates including evaluatePolicyPairGate
