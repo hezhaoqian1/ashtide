@@ -18528,7 +18528,12 @@ function stepAshersAndBreaches(
   pendingHeatHitCount = 0;
   try {
     if (hasLiveTidebringerInStep(state)) {
-      stepTidebringerAbilities(state, events, TIDEBRINGER_ABILITY_CALLBACKS);
+      stepTidebringerAbilities(
+        state,
+        events,
+        TIDEBRINGER_ABILITY_CALLBACKS,
+        stepRuleBossesState === state ? stepRuleBossesScratch : undefined,
+      );
     }
 
     if (state.phase === 'combat' && state.hp > 0) {
@@ -18950,7 +18955,12 @@ function stepAshersAndBreaches(
           state.phase === 'combat' &&
           hasPendingPhase1TidebringerInStep(state)
         ) {
-          syncTidebringerPhase1Entrance(state, events, TIDEBRINGER_SUMMON_HELPERS);
+          syncTidebringerPhase1Entrance(
+            state,
+            events,
+            TIDEBRINGER_SUMMON_HELPERS,
+            stepRuleBossesState === state ? stepRuleBossesScratch : undefined,
+          );
         }
       } else if (pendingHeatHitCount > 0) {
         for (let hi = 0; hi < pendingHeatHitCount; hi += 1) {
@@ -19471,7 +19481,12 @@ export function stepSim(
 
     stepExpansionTickTimers(state);
     if (hasPendingPhase1TidebringerInStep(state)) {
-      syncTidebringerPhase1Entrance(state, events, TIDEBRINGER_SUMMON_HELPERS);
+      syncTidebringerPhase1Entrance(
+        state,
+        events,
+        TIDEBRINGER_SUMMON_HELPERS,
+        stepRuleBossesState === state ? stepRuleBossesScratch : undefined,
+      );
     }
 
     const prevTide = state.tide;
