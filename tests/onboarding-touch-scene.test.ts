@@ -1676,12 +1676,12 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.overlayGfx.clearCalls).toBe(steadySettlementClears);
     getStateSpy.mockRestore();
 
-    // Open Armory in touch mode (22 Ash -> 3 affordable Lv.1 bonuses) -> actionable touch guidance <= 410px, and idle Armory stays 0-redraw
+    // Open Armory in touch mode (22 Ash -> all 4 affordable Lv.1 bonuses) -> actionable touch guidance <= 410px, and idle Armory stays 0-redraw
     s.input.emit('pointerdown', makePointer(2, 270, 580, true, true)); // SETTLEMENT_CTA_BTN
     s.input.emit('pointerup', makePointer(2, 270, 580, true, false));
     expect(s.armoryOpen).toBe(true);
     scene.update(3000, 16.67);
-    expect(s.armoryNoticeLabel.text).toBe('▼ 下方永久改装可解锁 3 项 · 轻点金框强化');
+    expect(s.armoryNoticeLabel.text).toBe('▼ 下方永久改装可解锁 4 项 · 轻点金框强化');
     expect(s.armoryNoticeLabel.style.color).toBe('#fbbf24');
     expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(410);
 
@@ -3739,10 +3739,10 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointerup', makePointer(1, 270, 480, true, false));
     expect(s.touchTracker.isTouchModeActive()).toBe(true);
 
-    // Early Run-1 defeat (+17 Ash -> 17 Ash total < 20 cheapest, affordableCount === 0)
+    // Early Run-1 Tide-2 defeat (+10 Ash -> 10 Ash total < 15 cheapest, affordableCount === 0)
     s.sim.phase = 'defeat';
     s.consumeSimEvents([
-      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
+      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 2, kills: 50, score: 500 },
     ]);
     expect(s.endCooldownMs).toBe(300);
 
@@ -4511,7 +4511,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.armoryHeaderAsh.text).toContain('150');
     expect(s.armoryTurretSlots[1]!.subText.text).toContain('已装配');
 
-    // 4. Open Settlement (0 affordable initially: 5 + 12 = 17 Ash < 20 cheapest), then external Tab B writes 180 Ash via storage event ->
+    // 4. Open Settlement (0 affordable initially: 5 + 8 = 13 Ash < 15 cheapest), then external Tab B writes 180 Ash via storage event ->
     //    live-updates Settlement milestone teaser to affordable state with zero stale cache!
     s.keysByCode.get(27)?.emit('down', {}, { repeat: false }); // close Armory
     scene.getMetaStore().resetForTesting({
@@ -4522,7 +4522,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     });
     s.sim.phase = 'defeat';
     s.consumeSimEvents([
-      { type: 'run_end', outcome: 'defeat', finalTide: 3, kills: 10 },
+      { type: 'run_end', outcome: 'defeat', finalTide: 2, kills: 10 },
     ]);
     s.renderOverlays();
     expect(s.settlementMilestoneLabel.text).toContain('还差');
@@ -4600,7 +4600,8 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
 
     s1.sim.phase = 'defeat';
     s1.consumeSimEvents([
-      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
+      // Tide-2 defeat (8 tide + 2 kill = 10 Ash < 15 cheapest -> hasAffordableUnlock === false)
+      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 2, kills: 50, score: 500 },
     ]);
     expect(s1.endCooldownMs).toBe(300);
 
@@ -5682,7 +5683,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.renderOverlays();
     expect(s.overlayGfx.clearCalls).toBe(clearsAfterComplete);
 
-    // 1. Tab B buys 壁垒补强 Lv.1 (-20 Ash) leaving live ash = 6 -> BOTH overlayStats & milestone bar sync 1:1!
+    // 1. Tab B buys 壁垒补强 Lv.1 (-15 Ash) leaving live ash = 6 -> BOTH overlayStats & milestone bar sync 1:1!
     const baseState = scene.getMetaStore().getState();
     saveMetaSave(
       win.localStorage,
@@ -5697,7 +5698,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(scene.getRunSettlementViewState()?.roll.ashBalance).toBe(6);
     expect(scene.getRunSettlementViewState()?.roll.targetAshBalance).toBe(6);
     expect(s.overlayStats.text).toContain(`灰烬收益：+${earned}（累计 6）`);
-    expect(s.settlementMilestoneLabel.text).toBe('距「散热歧管」还差 14 灰烬');
+    expect(s.settlementMilestoneLabel.text).toBe('距「散热歧管」还差 9 灰烬');
 
     // Layer-1 cache re-engages cleanly in steady state after cross-tab update
     const clearsAfter6 = s.overlayGfx.clearCalls;
@@ -5718,7 +5719,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(scene.getRunSettlementViewState()?.roll.ashBalance).toBe(0);
     expect(scene.getRunSettlementViewState()?.roll.targetAshBalance).toBe(0);
     expect(s.overlayStats.text).toContain(`灰烬收益：+${earned}（累计 0）`);
-    expect(s.settlementMilestoneLabel.text).toBe('距「散热歧管」还差 20 灰烬');
+    expect(s.settlementMilestoneLabel.text).toBe('距「散热歧管」还差 15 灰烬');
 
     // 3. Tab B finishes a run earning up to 90 Ash -> overlayStats shows 累计 90 AND milestone unlocks 「断脊」!
     saveMetaSave(
@@ -6901,7 +6902,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     advanceMs(scene, 240, 60); // clear armory entry lock
     const ashBefore = scene.getMetaStore().getState().ash;
     nowClockMs += 20;
-    s.input.emit('pointerdown', makePointer(1, 147, 634, true, true, 33)); // 壁垒补强 Lv.1 (-20 Ash)
+    s.input.emit('pointerdown', makePointer(1, 147, 634, true, true, 33)); // 壁垒补强 Lv.1 (-15 Ash)
     expect(s.touchArmoryDownPointerId).toBe(33);
     expect(scene.getMetaStore().getState().ash).toBe(ashBefore);
     nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
@@ -6913,7 +6914,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.touchArmoryDownPointerId).toBe(33);
     expect(scene.getMetaStore().getState().ash).toBe(ashBefore);
     s.input.emit('pointerup', makePointer(1, 147, 634, true, false, 33));
-    expect(scene.getMetaStore().getState().ash).toBe(ashBefore - 20);
+    expect(scene.getMetaStore().getState().ash).toBe(ashBefore - 15);
     (s as unknown as { closeArmoryResumeRun: (fromPointer?: boolean) => void }).closeArmoryResumeRun(false);
     expect(s.armoryOpen).toBe(false);
 
@@ -7483,7 +7484,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.openArmory(0);
     expect(s.armoryOpen).toBe(true);
     const ashBeforeSwipe = scene.getMetaStore().getState().ash;
-    // Touch down on 壁垒补强 bonus slot (147, 634, cost 20)
+    // Touch down on 壁垒补强 bonus slot (147, 634, cost 15)
     s.input.emit('pointerdown', makePointer(1, 147, 634, true, true, 1));
     expect(s.touchArmoryDownPointerId).toBe(1);
     expect(s.touchArmoryDownTargetId).toBe('bonus:0');
@@ -7533,7 +7534,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointerdown', makePointer(3, 147, 634, true, true, 3));
     expect(s.touchArmoryDownPointerId).toBe(3);
     s.input.emit('pointerup', makePointer(3, 147, 634, true, false, 3));
-    expect(scene.getMetaStore().getState().ash).toBe(ashBeforeSwipe - 20);
+    expect(scene.getMetaStore().getState().ash).toBe(ashBeforeSwipe - 15);
     (s as unknown as { closeArmoryResumeRun: (fromPointer?: boolean) => void }).closeArmoryResumeRun(false);
     expect(s.armoryOpen).toBe(false);
 

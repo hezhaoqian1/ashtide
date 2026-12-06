@@ -72,7 +72,7 @@ export const META_BONUSES: readonly MetaBonusDef[] = [
     perLevelValue: 6,
     unitLabel: '耐久',
     maxLevel: 5,
-    costs: [20, 85, 125, 185, 260],
+    costs: [15, 90, 125, 185, 260],
   },
   {
     id: 'barrel_calibration',
@@ -81,7 +81,7 @@ export const META_BONUSES: readonly MetaBonusDef[] = [
     perLevelValue: 0.025,
     unitLabel: '% 伤害',
     maxLevel: 5,
-    costs: [22, 98, 145, 200, 290],
+    costs: [17, 103, 145, 200, 290],
   },
   {
     id: 'cooling_manifold',
@@ -90,7 +90,7 @@ export const META_BONUSES: readonly MetaBonusDef[] = [
     perLevelValue: 0.03,
     unitLabel: '% 散热',
     maxLevel: 5,
-    costs: [20, 85, 125, 185, 260],
+    costs: [15, 90, 125, 185, 260],
   },
   {
     id: 'ash_salvage',
@@ -99,7 +99,7 @@ export const META_BONUSES: readonly MetaBonusDef[] = [
     perLevelValue: 0.1,
     unitLabel: '% 灰烬',
     maxLevel: 4,
-    costs: [25, 115, 185, 275],
+    costs: [20, 120, 185, 275],
   },
 ] as const;
 
@@ -112,16 +112,16 @@ export const META_BONUS_BY_ID: Readonly<Record<MetaBonusId, MetaBonusDef>> = {
 
 function clampInt(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) {
-    return min;
+    return min === 0 ? 0 : min;
   }
   const truncated = Math.trunc(value);
   if (truncated < min) {
-    return min;
+    return min === 0 ? 0 : min;
   }
   if (truncated > max) {
-    return max;
+    return max === 0 ? 0 : max;
   }
-  return truncated;
+  return truncated === 0 ? 0 : truncated;
 }
 
 export function isValidTurretId(id: unknown): id is TurretId {
@@ -184,8 +184,8 @@ export function calculateRunAshSettlement(
   const safePrevBestTide = clampInt(prevBestTide, 0, MAX_BEST_TIDE);
   const safePreviousAsh = clampInt(previousAsh, 0, MAX_SAFE_META_INT);
 
-  // Calibrated by tide-sys 180-run headless economy simulation (T1..T20 horde density):
-  // Run-1 T4 early defeat (~22 Ash) reaches 3 Lv.1 bonuses (20/20/22) and T5 defeat (~27 Ash) reaches all 4 (20/22/20/25); 2nd turret Run 2-3; full unlock ~Run 14-17 (3,855 Ash total).
+  // Calibrated by tide-sys headless economy simulation (T1..T20 horde density):
+  // Run-1 T3 defeat (~15 Ash) reaches 2 Lv.1 bonuses (15/15) and T4 defeat (~22 Ash) reaches all 4 (15/17/15/20); 2nd turret Run 2-3; full unlock ~Run 14-17 (3,855 Ash total).
   const rawTideAsh =
     outcome === 'victory'
       ? finalTide * 5

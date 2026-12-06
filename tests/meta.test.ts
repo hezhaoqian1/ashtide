@@ -477,6 +477,24 @@ describe('Ash settlement formula', () => {
     );
     expect(clampedNeg.salvageLevel).toBe(0);
     expect(clampedNeg.totalAshEarned).toBe(0);
+
+    // 7. Normalizes -0 and (-1, 0) negative fractional inputs cleanly to +0 via clampInt
+    const negZero = calculateRunAshSettlement(
+      { outcome: 'defeat', finalTide: -0, kills: -0.5 },
+      -0,
+      -0.2,
+      -0,
+    );
+    expect(Object.is(negZero.finalTide, 0)).toBe(true);
+    expect(Object.is(negZero.kills, 0)).toBe(true);
+    expect(Object.is(negZero.tideAsh, 0)).toBe(true);
+    expect(Object.is(negZero.killAsh, 0)).toBe(true);
+    expect(Object.is(negZero.salvageLevel, 0)).toBe(true);
+    expect(Object.is(negZero.totalAshEarned, 0)).toBe(true);
+    expect(Object.is(negZero.previousAsh, 0)).toBe(true);
+    expect(Object.is(negZero.newAshBalance, 0)).toBe(true);
+    expect(Object.is(negZero.prevBestTide, 0)).toBe(true);
+    expect(Object.is(negZero.newBestTide, 0)).toBe(true);
   });
 });
 
@@ -628,16 +646,16 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
     expect(withColdBore.length).toBe(expectedStarterCount + 1);
   });
 
-  it('guarantees Run-1 Tide-4 early defeat (~22 Ash) unlocks >= 3 Lv.1 bonuses (20/20/22) and Tide-5 defeat (~27 Ash) unlocks all 4 (20/22/20/25) while preserving exact per-track sums (675/755/675/600), grand total (3,855 Ash), and max-level power', () => {
+  it('guarantees Run-1 Tide-3 defeat (~15 Ash) unlocks 2 Lv.1 bonuses (15/15) and Tide-4 (~22 Ash) / Tide-5 (~27 Ash) unlock all 4 (15/17/15/20) while preserving exact per-track sums (675/755/675/600), grand total (3,855 Ash), and max-level power', () => {
     const storage = createMemoryStorage();
     const store = new MetaProgressionStore(storage);
 
     // Verify exact monotonic Lv.1..maxLevel curves, per-track sums, grand total, and unchanged max-level stats
     const expectedCurves: Readonly<Record<MetaBonusId, readonly number[]>> = {
-      hull_reinforce: [20, 85, 125, 185, 260],
-      barrel_calibration: [22, 98, 145, 200, 290],
-      cooling_manifold: [20, 85, 125, 185, 260],
-      ash_salvage: [25, 115, 185, 275],
+      hull_reinforce: [15, 90, 125, 185, 260],
+      barrel_calibration: [17, 103, 145, 200, 290],
+      cooling_manifold: [15, 90, 125, 185, 260],
+      ash_salvage: [20, 120, 185, 275],
     };
     const expectedSums: Readonly<Record<MetaBonusId, number>> = {
       hull_reinforce: 675,
@@ -677,7 +695,53 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
     expect(bonusGrandTotal).toBe(2_705);
     expect(turretTotal + cardTotal + bonusGrandTotal).toBe(3_855);
 
-    // 1. Simulate Run-1 Tide-4 early defeat (150 kills -> tideAsh 16 + killAsh 6 = +22 Ash) -> immediately affords 3 Lv.1 bonuses (20 / 20 / 22)
+    // 0. Simulate Run-1 Tide-3 defeat (75..95 kills -> tideAsh 12 + killAsh 3 = +15 Ash) -> immediately affords 2 Lv.1 bonuses (hull_reinforce 15 & cooling_manifold 15)
+    for (const t3Kills of [75, 95]) {
+      const storeT3 = new MetaProgressionStore(createMemoryStorage());
+      const run1T3 = storeT3.settleRun({ outcome: 'defeat', finalTide: 3, kills: t3Kills });
+      expect(run1T3.tideAsh).toBe(12);
+      expect(run1T3.killAsh).toBe(3);
+      expect(run1T3.totalAshEarned).toBe(15);
+      expect(run1T3.newAshBalance).toBe(15);
+
+      const milestonesT3 = computeMetaMilestones(storeT3.getState(), run1T3.previousAsh);
+      expect(milestonesT3.affordableCount).toBe(2);
+      expect(milestonesT3.newlyAffordableCount).toBe(2);
+      expect(milestonesT3.nextCheapestUnlock).toEqual({
+        kind: 'bonus',
+        id: 'hull_reinforce',
+        name: '壁垒补强',
+        subtitle: 'Lv.1',
+        cost: 15,
+        missingAsh: 0,
+        progressRatio: 1,
+      });
+
+      const snapT3 = storeT3.getCatalogSnapshot();
+      const affordableBonusIdsT3 = snapT3.bonuses.filter((b) => b.canAfford).map((b) => b.id);
+      expect(affordableBonusIdsT3).toEqual(['hull_reinforce', 'cooling_manifold']);
+      expect(snapT3.bonuses.find((b) => b.id === 'barrel_calibration')?.canAfford).toBe(false);
+      expect(snapT3.bonuses.find((b) => b.id === 'ash_salvage')?.canAfford).toBe(false);
+
+      const viewT3 = buildRunSettlementViewState({
+        active: true,
+        isStressMode: false,
+        outcome: 'defeat',
+        tideReached: 3,
+        kills: t3Kills,
+        scrap: 55,
+        score: 420,
+        runDurationMs: 58_000,
+        settlement: run1T3,
+        milestones: milestonesT3,
+        elapsedMs: 900,
+      });
+      expect(viewT3.hasAffordableUnlock).toBe(true);
+      expect(viewT3.unlockTeaserText).toBe('军械库有 2 项新武装可解锁！');
+      expect(viewT3.unlockProgressRatio).toBe(1);
+    }
+
+    // 1. Simulate Run-1 Tide-4 early defeat (150 kills -> tideAsh 16 + killAsh 6 = +22 Ash) -> immediately affords all 4 Lv.1 bonuses (15 / 17 / 15 / 20)
     const run1T4 = store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 150 });
     expect(run1T4.tideAsh).toBe(16);
     expect(run1T4.killAsh).toBe(6);
@@ -685,14 +749,14 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
     expect(run1T4.newAshBalance).toBe(22);
 
     const milestonesT4 = computeMetaMilestones(store.getState(), run1T4.previousAsh);
-    expect(milestonesT4.affordableCount).toBe(3);
-    expect(milestonesT4.newlyAffordableCount).toBe(3);
+    expect(milestonesT4.affordableCount).toBe(4);
+    expect(milestonesT4.newlyAffordableCount).toBe(4);
     expect(milestonesT4.nextCheapestUnlock).toEqual({
       kind: 'bonus',
       id: 'hull_reinforce',
       name: '壁垒补强',
       subtitle: 'Lv.1',
-      cost: 20,
+      cost: 15,
       missingAsh: 0,
       progressRatio: 1,
     });
@@ -703,8 +767,9 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
       'hull_reinforce',
       'barrel_calibration',
       'cooling_manifold',
+      'ash_salvage',
     ]);
-    expect(snapT4.bonuses.find((b) => b.id === 'ash_salvage')?.canAfford).toBe(false);
+    expect(snapT4.bonuses.find((b) => b.id === 'ash_salvage')?.canAfford).toBe(true);
 
     const viewT4 = buildRunSettlementViewState({
       active: true,
@@ -720,10 +785,10 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
       elapsedMs: 900,
     });
     expect(viewT4.hasAffordableUnlock).toBe(true);
-    expect(viewT4.unlockTeaserText).toBe('军械库有 3 项新武装可解锁！');
+    expect(viewT4.unlockTeaserText).toBe('军械库有 4 项新武装可解锁！');
     expect(viewT4.unlockProgressRatio).toBe(1);
 
-    // 2. Simulate natural Run-1 Tide-5 defeat (175 kills -> tideAsh 20 + killAsh 7 = +27 Ash) -> immediately affords all 4 Lv.1 bonuses (20 / 22 / 20 / 25)
+    // 2. Simulate natural Run-1 Tide-5 defeat (175 kills -> tideAsh 20 + killAsh 7 = +27 Ash) -> immediately affords all 4 Lv.1 bonuses (15 / 17 / 15 / 20)
     const storeT5 = new MetaProgressionStore(createMemoryStorage());
     const run1T5 = storeT5.settleRun({ outcome: 'defeat', finalTide: 5, kills: 175 });
     expect(run1T5.tideAsh).toBe(20);
@@ -739,7 +804,7 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
       id: 'hull_reinforce',
       name: '壁垒补强',
       subtitle: 'Lv.1',
-      cost: 20,
+      cost: 15,
       missingAsh: 0,
       progressRatio: 1,
     });
@@ -2713,7 +2778,7 @@ describe('MetaProgressionStore onboarding progression & idempotency', () => {
 });
 
 describe('Unlock milestones (computeMetaMilestones) & Settlement view contract integration', () => {
-  it('tracks the 3-run progression curve from early T3 defeat (16 Ash) -> T10 defeat (84 Ash) -> turret unlock -> full-maxed state', () => {
+  it('tracks the 3-run progression curve from early T2 defeat (10 Ash) -> T10 defeat (84 Ash) -> turret unlock -> full-maxed state', () => {
     const storage = createMemoryStorage();
     const store = new MetaProgressionStore(storage);
 
@@ -2742,15 +2807,15 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
       id: 'hull_reinforce',
       name: '壁垒补强',
       subtitle: 'Lv.1',
-      cost: 20,
-      missingAsh: 20,
+      cost: 15,
+      missingAsh: 15,
       progressRatio: 0,
     });
 
-    // Run 1: Early T3 defeat with 100 kills -> tideAsh 12 + killAsh 4 = 16 Ash (< 20 cheapest, previousAsh = 0)
-    const run1Settlement = store.settleRun({ outcome: 'defeat', finalTide: 3, kills: 100 });
-    expect(run1Settlement.totalAshEarned).toBe(16);
-    expect(run1Settlement.newAshBalance).toBe(16);
+    // Run 1: Early T2 defeat with 50 kills -> tideAsh 8 + killAsh 2 = 10 Ash (< 15 cheapest, previousAsh = 0)
+    const run1Settlement = store.settleRun({ outcome: 'defeat', finalTide: 2, kills: 50 });
+    expect(run1Settlement.totalAshEarned).toBe(10);
+    expect(run1Settlement.newAshBalance).toBe(10);
     expect(run1Settlement.isNewBestTide).toBe(true);
 
     const run1Milestones = computeMetaMilestones(store.getState(), run1Settlement.previousAsh);
@@ -2762,9 +2827,9 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
       id: 'hull_reinforce',
       name: '壁垒补强',
       subtitle: 'Lv.1',
-      cost: 20,
-      missingAsh: 4,
-      progressRatio: 16 / 20,
+      cost: 15,
+      missingAsh: 5,
+      progressRatio: 10 / 15,
     });
     expect(run1Milestones.nextLockedTurret).toEqual({
       kind: 'turret',
@@ -2772,37 +2837,37 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
       name: '断脊',
       subtitle: '重轨炮',
       cost: 80,
-      missingAsh: 64,
-      progressRatio: 16 / 80,
+      missingAsh: 70,
+      progressRatio: 10 / 80,
     });
 
     const run1View = buildRunSettlementViewState({
       active: true,
       isStressMode: false,
       outcome: 'defeat',
-      tideReached: 3,
-      kills: 100,
-      scrap: 120,
-      score: 700,
-      runDurationMs: 42_000,
+      tideReached: 2,
+      kills: 50,
+      scrap: 70,
+      score: 420,
+      runDurationMs: 32_000,
       settlement: run1Settlement,
       milestones: run1Milestones,
       elapsedMs: 900,
     });
-    expect(run1View.ashBreakdownText).toBe('潮次 +12 · 击杀 +4');
+    expect(run1View.ashBreakdownText).toBe('潮次 +8 · 击杀 +2');
     expect(run1View.newBestBadgeText).toBe('新纪录！');
     expect(run1View.hasAffordableUnlock).toBe(false);
-    expect(run1View.unlockTeaserText).toBe('距「壁垒补强」还差 4 灰烬');
-    expect(run1View.unlockProgressRatio).toBeCloseTo(16 / 20, 6);
+    expect(run1View.unlockTeaserText).toBe('距「壁垒补强」还差 5 灰烬');
+    expect(run1View.unlockProgressRatio).toBeCloseTo(10 / 15, 6);
 
-    // Run 2: T10 defeat with 700 kills -> tideAsh 40 + killAsh 28 = +68 Ash (16 -> 84 Ash)
-    const run2Settlement = store.settleRun({ outcome: 'defeat', finalTide: 10, kills: 700 });
-    expect(run2Settlement.totalAshEarned).toBe(68);
-    expect(run2Settlement.previousAsh).toBe(16);
+    // Run 2: T10 defeat with 850 kills -> tideAsh 40 + killAsh 34 = +74 Ash (10 -> 84 Ash)
+    const run2Settlement = store.settleRun({ outcome: 'defeat', finalTide: 10, kills: 850 });
+    expect(run2Settlement.totalAshEarned).toBe(74);
+    expect(run2Settlement.previousAsh).toBe(10);
     expect(run2Settlement.newAshBalance).toBe(84);
 
     const run2Milestones = computeMetaMilestones(store.getState(), run2Settlement.previousAsh);
-    // Affordable <= 84: ridgebreaker(80), cold-bore(65), recoil-bulwark(75), 4 Lv1 bonuses(20,22,20,25) = 7 items
+    // Affordable <= 84: ridgebreaker(80), cold-bore(65), recoil-bulwark(75), 4 Lv1 bonuses(15,17,15,20) = 7 items
     expect(run2Milestones.affordableCount).toBe(7);
     expect(run2Milestones.newlyAffordableCount).toBe(7);
     expect(run2Milestones.affordableTurretNames).toEqual(['断脊']);
@@ -2815,7 +2880,7 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
       isStressMode: false,
       outcome: 'defeat',
       tideReached: 10,
-      kills: 700,
+      kills: 850,
       scrap: 480,
       score: 2600,
       runDurationMs: 110_000,
@@ -2823,7 +2888,7 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
       milestones: run2Milestones,
       elapsedMs: 900,
     });
-    expect(run2View.ashBreakdownText).toBe('潮次 +40 · 击杀 +28');
+    expect(run2View.ashBreakdownText).toBe('潮次 +40 · 击杀 +34');
     expect(run2View.newBestBadgeText).toBe('新纪录！');
     expect(run2View.hasAffordableUnlock).toBe(true);
     expect(run2View.unlockTeaserText).toBe('可解锁新炮「断脊」等 7 项');
@@ -2839,7 +2904,7 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
     const run3Milestones = computeMetaMilestones(store.getState(), run3Settlement.previousAsh);
     expect(run3Milestones.unlockedTurretCount).toBe(2);
     expect(run3Milestones.affordableTurretNames).toEqual([]);
-    expect(run3Milestones.affordableCount).toBe(4); // 4 Lv1 bonuses (20, 22, 20, 25)
+    expect(run3Milestones.affordableCount).toBe(4); // 4 Lv1 bonuses (15, 17, 15, 20)
     expect(run3Milestones.newlyAffordableCount).toBe(4);
     expect(run3Milestones.nextLockedTurret?.id).toBe('mawbore');
     expect(run3Milestones.nextLockedTurret?.missingAsh).toBe(70);
@@ -2907,10 +2972,13 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
   });
 
   it('handles milestone tie-breaking (turret > card > bonus), previousAsh boundary cases, single-turret teaser, stress mode, and formatAshBreakdownText edge cases', () => {
-    // 1. Tie-breaking: card (ballistics-shrapnel-deathburst 85) vs bonus Lv.2 (hull_reinforce 85 & cooling_manifold 85) -> card wins!
+    // 1. Cheapest card (ballistics-shrapnel-deathburst 85) beats Lv.2 bonuses (90/103/90/120),
+    //    turret (mawbore 120) ties bonus Lv.2 (ash_salvage 120) -> turret wins,
+    //    and bonus Lv.2 tie (hull_reinforce 90 vs cooling_manifold 90) -> catalog order wins!
     expect(META_CARD_UNLOCK_BY_ID['ballistics-shrapnel-deathburst']?.cost).toBe(85);
-    expect(META_BONUS_BY_ID.hull_reinforce.costs[1]).toBe(85);
-    expect(META_BONUS_BY_ID.cooling_manifold.costs[1]).toBe(85);
+    expect(META_BONUS_BY_ID.hull_reinforce.costs[1]).toBe(90);
+    expect(META_BONUS_BY_ID.cooling_manifold.costs[1]).toBe(90);
+    expect(META_BONUS_BY_ID.ash_salvage.costs[1]).toBe(120);
     const tieState = migrateAndSanitizeMetaSave({
       ash: 60,
       unlockedTurretIds: ['ashrain', 'ridgebreaker'], // next turret: mawbore (120)
@@ -2920,10 +2988,10 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
         'survival-recoil-bulwark',
       ], // next card: ballistics-shrapnel-deathburst (85)
       bonusLevels: {
-        hull_reinforce: 1, // next cost 85 (exact tie with ballistics-shrapnel-deathburst!)
-        barrel_calibration: 1, // next cost 98
-        cooling_manifold: 1, // next cost 85 (exact tie with ballistics-shrapnel-deathburst!)
-        ash_salvage: 1, // next cost 115
+        hull_reinforce: 1, // next cost 90
+        barrel_calibration: 1, // next cost 103
+        cooling_manifold: 1, // next cost 90
+        ash_salvage: 1, // next cost 120 (exact tie with mawbore!)
       },
     });
     const tieMilestones = computeMetaMilestones(tieState);
@@ -2936,6 +3004,54 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
       cost: 85,
       missingAsh: 25,
       progressRatio: 60 / 85,
+    });
+
+    // Exact tie: turret (mawbore 120) vs bonus Lv.2 (ash_salvage 120) -> turret wins!
+    const mawboreVsSalvageTie = computeMetaMilestones(
+      migrateAndSanitizeMetaSave({
+        ash: 60,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'], // next turret: mawbore (120)
+        unlockedCardIds: META_CARD_UNLOCKS.map((c) => c.id),
+        bonusLevels: {
+          hull_reinforce: 2, // next cost 125
+          barrel_calibration: 2, // next cost 145
+          cooling_manifold: 2, // next cost 125
+          ash_salvage: 1, // next cost 120 (exact tie with mawbore!)
+        },
+      }),
+    );
+    expect(mawboreVsSalvageTie.nextCheapestUnlock).toEqual({
+      kind: 'turret',
+      id: 'mawbore',
+      name: '裂口',
+      subtitle: '近距霰炮',
+      cost: 120,
+      missingAsh: 60,
+      progressRatio: 0.5,
+    });
+
+    // Exact bonus catalog-order tie: hull_reinforce Lv.2 (90) vs cooling_manifold Lv.2 (90) -> hull_reinforce wins!
+    const bonusOrderTie = computeMetaMilestones(
+      migrateAndSanitizeMetaSave({
+        ash: 45,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'], // next turret: mawbore (120)
+        unlockedCardIds: META_CARD_UNLOCKS.map((c) => c.id),
+        bonusLevels: {
+          hull_reinforce: 1, // next cost 90 (order 0)
+          barrel_calibration: 1, // next cost 103
+          cooling_manifold: 1, // next cost 90 (order 2)
+          ash_salvage: 1, // next cost 120
+        },
+      }),
+    );
+    expect(bonusOrderTie.nextCheapestUnlock).toEqual({
+      kind: 'bonus',
+      id: 'hull_reinforce',
+      name: '壁垒补强',
+      subtitle: 'Lv.2',
+      cost: 90,
+      missingAsh: 45,
+      progressRatio: 0.5,
     });
 
     // Tie-breaking: turret (tidereel 260) vs bonus Lv.5 (hull_reinforce 260 & cooling_manifold 260) -> turret wins!
@@ -2965,7 +3081,7 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
 
     // 2. previousAsh partial overlap: only items with previousAsh < cost <= ash count as newly affordable
     const overlapState = migrateAndSanitizeMetaSave({ ash: 100 });
-    // At previousAsh=50: 4 bonuses (20,22,20,25) were ALREADY affordable;
+    // At previousAsh=50: 4 bonuses (15,17,15,20) were ALREADY affordable;
     // newly affordable in (50, 100]: cold-bore(65), recoil-bulwark(75), ridgebreaker(80), shrapnel(85), glass-bounty(95) = 5
     const overlapMilestones = computeMetaMilestones(overlapState, 50);
     expect(overlapMilestones.affordableCount).toBe(9);
@@ -6352,7 +6468,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     const tabA = new MetaProgressionStore(sharedStorage);
     const tabB = new MetaProgressionStore(sharedStorage);
 
-    // Tab B plays a victory run (+183 Ash -> 283) & unlocks ridgebreaker (-80), cold-bore (-65), hull_reinforce (-20) -> 118 Ash
+    // Tab B plays a victory run (+183 Ash -> 283) & unlocks ridgebreaker (-80), cold-bore (-65), hull_reinforce (-15) -> 123 Ash
     const runB = tabB.settleRun({ outcome: 'victory', finalTide: 20, kills: 200 });
     expect(runB.totalAshEarned).toBe(183);
     expect(tabB.purchaseTurret('ridgebreaker').ok).toBe(true);
@@ -6360,7 +6476,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     expect(tabB.purchaseBonus('hull_reinforce').ok).toBe(true);
 
     const tabBFinal = tabB.getState();
-    expect(tabBFinal.ash).toBe(118);
+    expect(tabBFinal.ash).toBe(123);
     expect(tabBFinal.unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
     expect(tabBFinal.selectedTurretId).toBe('ridgebreaker');
     expect(tabBFinal.unlockedCardIds).toContain('chassis-cold-bore-chamber');
@@ -6375,7 +6491,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
 
     // Stale Tab A fires onboarding progress write (e.g. 9-second onboarding milestone)
     const afterOnboarding = tabA.markOnboardingProgress({ aimed: true });
-    expect(afterOnboarding.ash).toBe(118);
+    expect(afterOnboarding.ash).toBe(123);
     expect(afterOnboarding.totalAshEarned).toBe(tabBFinal.totalAshEarned);
     expect(afterOnboarding.unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
     expect(afterOnboarding.selectedTurretId).toBe('ridgebreaker');
@@ -6401,9 +6517,9 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
 
     // Also verify stale Tab C completeOnboarding() preserves everything on disk
     const tabC = new MetaProgressionStore(sharedStorage);
-    expect(tabB.purchaseBonus('cooling_manifold').ok).toBe(true); // -20 -> 98 Ash
+    expect(tabB.purchaseBonus('cooling_manifold').ok).toBe(true); // -15 -> 108 Ash
     const afterComplete = tabC.completeOnboarding();
-    expect(afterComplete.ash).toBe(98);
+    expect(afterComplete.ash).toBe(108);
     expect(afterComplete.unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
     expect(afterComplete.unlockedCardIds).toContain('chassis-cold-bore-chamber');
     expect(afterComplete.bonusLevels.hull_reinforce).toBe(1);
@@ -6584,8 +6700,8 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     saveMetaSave(
       backing,
       migrateAndSanitizeMetaSave({
-        ash: 150,
-        totalAshEarned: 150,
+        ash: 140,
+        totalAshEarned: 140,
         unlockedTurretIds: ['ashrain'],
         selectedTurretId: 'ashrain',
       }),
@@ -6604,9 +6720,9 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     const tabA = new MetaProgressionStore(trackedStorage);
     const tabB = new MetaProgressionStore(trackedStorage);
 
-    // Tab B buys ridgebreaker (-80 Ash -> 70 Ash left; mawbore costs 120, recoil-bulwark costs 75)
+    // Tab B buys ridgebreaker (-80 Ash -> 60 Ash left; mawbore costs 120, recoil-bulwark costs 75)
     expect(tabB.purchaseTurret('ridgebreaker').ok).toBe(true);
-    expect(tabB.getState().ash).toBe(70);
+    expect(tabB.getState().ash).toBe(60);
     const primaryAfterB = backing.getItem(META_SAVE_KEY);
     const backupAfterB = backing.getItem(META_SAVE_BACKUP_KEY);
 
@@ -6615,31 +6731,31 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     expect(buyMawbore.ok).toBe(false);
     expect(buyMawbore.reason).toBe('insufficient_ash');
     expect(buyMawbore.costSpent).toBe(0);
-    expect(buyMawbore.newAshBalance).toBe(70);
+    expect(buyMawbore.newAshBalance).toBe(60);
     expect(setItemCalls).toBe(0);
     expect(backing.getItem(META_SAVE_KEY)).toBe(primaryAfterB);
     expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(backupAfterB);
 
-    const buyCard = tabA.purchaseCard('survival-recoil-bulwark'); // cost 75 > 70
+    const buyCard = tabA.purchaseCard('survival-recoil-bulwark'); // cost 75 > 60
     expect(buyCard.ok).toBe(false);
     expect(buyCard.reason).toBe('insufficient_ash');
     expect(setItemCalls).toBe(0);
 
-    // Tab B spends another 65 on hull_reinforce (-20) + cooling_manifold (-20) + ash_salvage (-25) -> 5 Ash left (< 22 barrel_calibration)
+    // Tab B spends another 50 on hull_reinforce (-15) + cooling_manifold (-15) + ash_salvage (-20) -> 10 Ash left (< 17 barrel_calibration)
     expect(tabB.purchaseBonus('hull_reinforce').ok).toBe(true);
     expect(tabB.purchaseBonus('cooling_manifold').ok).toBe(true);
     expect(tabB.purchaseBonus('ash_salvage').ok).toBe(true);
     const primaryAfterBonus = backing.getItem(META_SAVE_KEY);
     setItemCalls = 0;
-    const buyBonus = tabA.purchaseBonus('barrel_calibration'); // cost 22 > 5
+    const buyBonus = tabA.purchaseBonus('barrel_calibration'); // cost 17 > 10
     expect(buyBonus.ok).toBe(false);
     expect(buyBonus.reason).toBe('insufficient_ash');
-    expect(buyBonus.newAshBalance).toBe(5);
+    expect(buyBonus.newAshBalance).toBe(10);
     expect(setItemCalls).toBe(0);
     expect(backing.getItem(META_SAVE_KEY)).toBe(primaryAfterBonus);
 
     const reloaded = loadMetaSave(backing).data;
-    expect(reloaded.ash).toBe(5);
+    expect(reloaded.ash).toBe(10);
     expect(reloaded.unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
     expect(reloaded.bonusLevels.hull_reinforce).toBe(1);
     expect(reloaded.bonusLevels.cooling_manifold).toBe(1);
@@ -6981,12 +7097,12 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     expect(buyCard.ok).toBe(true);
     expect(tabA.getLastSaveResult().ok).toBe(false);
 
-    // Tab B buys hull_reinforce Lv.1 (-20 -> disk ash=50, leaving < 65)
+    // Tab B buys hull_reinforce Lv.1 (-15 -> disk ash=55, leaving < 65)
     expect(tabB.purchaseBonus('hull_reinforce').ok).toBe(true);
-    expect(tabB.getState().ash).toBe(50);
+    expect(tabB.getState().ash).toBe(55);
 
     expect(tabA.syncFromStorage()).toBe(true);
-    expect(tabA.getState().ash).toBe(50);
+    expect(tabA.getState().ash).toBe(55);
     expect(tabA.getState().bonusLevels.hull_reinforce).toBe(1);
     expect(tabA.getState().unlockedCardIds).not.toContain('chassis-cold-bore-chamber');
   });
@@ -7304,8 +7420,8 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     };
 
     const initialSave = migrateAndSanitizeMetaSave({
-      ash: 20,
-      totalAshEarned: 20,
+      ash: 10,
+      totalAshEarned: 10,
       selectedTurretId: 'ashrain',
       unlockedTurretIds: ['ashrain'],
       bonusLevels: { hull_reinforce: 5, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
@@ -8240,13 +8356,13 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
 
     const buyAfterSync = syncStore.purchaseBonus('hull_reinforce');
     expect(buyAfterSync.ok).toBe(true);
-    expect(buyAfterSync.costSpent).toBe(20);
+    expect(buyAfterSync.costSpent).toBe(15);
     expect(syncStore.getLastSaveResult()).toEqual({
       ok: true,
       primarySaved: true,
       backupSaved: true,
     });
-    expect(loadMetaSave(backing).data.ash).toBe(130);
+    expect(loadMetaSave(backing).data.ash).toBe(135);
     expect(loadMetaSave(backing).data.bonusLevels.hull_reinforce).toBe(1);
 
     // Subcase B2: direct purchaseBonus() immediately after future.bak recovers (without calling syncFromStorage() first)
@@ -8264,7 +8380,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     const reloaded = new MetaProgressionStore(backing);
     expect(reloaded.getState().bonusLevels.hull_reinforce).toBe(1);
     expect(reloaded.getState().bonusLevels.barrel_calibration).toBe(1);
-    expect(reloaded.getState().ash).toBe(130 - buyDirect.costSpent);
+    expect(reloaded.getState().ash).toBe(135 - buyDirect.costSpent);
   });
 
   it('Wave-7 BUG-3 [Test C]: transient boot getItem throw with v99 future save on disk transitions to future_version_conflict with 0 writes and preserves v99 verbatim', () => {
@@ -8547,9 +8663,9 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     expect(roEmptyStore.syncFromStorage()).toBe(false);
     expect(roEmptyStore.getState().ash).toBe(20);
     expect(roEmptyStore.getState().stats.runsCompleted).toBe(1);
-    const roBuy = roEmptyStore.purchaseBonus('hull_reinforce'); // cost 20
+    const roBuy = roEmptyStore.purchaseBonus('hull_reinforce'); // cost 15
     expect(roBuy.ok).toBe(true);
-    expect(roEmptyStore.getState().ash).toBe(0);
+    expect(roEmptyStore.getState().ash).toBe(5);
     expect(roEmptyStore.getState().bonusLevels.hull_reinforce).toBe(1);
     expect(emptyRoSetCalls).toBe(0);
 
@@ -8634,10 +8750,10 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     };
     const storeV99Archive = new MetaProgressionStore(storageV99Archive);
     blockV99Archive = false;
-    const bonusAfterArchiveRecover = storeV99Archive.purchaseBonus('hull_reinforce'); // -20 -> 80
+    const bonusAfterArchiveRecover = storeV99Archive.purchaseBonus('hull_reinforce'); // -15 -> 85
     expect(bonusAfterArchiveRecover.ok).toBe(true);
     expect(storeV99Archive.getLastSaveResult().ok).toBe(true);
-    expect(storeV99Archive.getState().ash).toBe(80);
+    expect(storeV99Archive.getState().ash).toBe(85);
     expect(backingV99Archive.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99ArchiveRaw);
   });
 
@@ -9721,7 +9837,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       primarySaved: true,
       backupSaved: true,
     });
-    const bonusRes = idleStore.purchaseBonus('hull_reinforce'); // cost 20 -> 100
+    const bonusRes = idleStore.purchaseBonus('hull_reinforce'); // cost 15 -> 105
     expect(bonusRes.ok).toBe(true);
     expect(idleStore.getLastSaveResult()).toEqual({
       ok: true,
@@ -9730,7 +9846,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     });
     const reloadedIdle = loadMetaSave(backingIdle, { readOnly: true });
     expect(reloadedIdle.status).toBe('ok');
-    expect(reloadedIdle.data.ash).toBe(100);
+    expect(reloadedIdle.data.ash).toBe(105);
     expect(reloadedIdle.data.bonusLevels.hull_reinforce).toBe(1);
     expect(backingIdle.getItem(META_SAVE_BACKUP_KEY)).toBe(backingIdle.getItem(META_SAVE_KEY));
 
@@ -9758,7 +9874,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     // Queue mutations while blocked by future_version_conflict -> 0 disk writes
     queuedWrites = 0;
     queuedStore.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 -> 120
-    const queuedBonus = queuedStore.purchaseBonus('hull_reinforce'); // -20 -> 100, lv 1
+    const queuedBonus = queuedStore.purchaseBonus('hull_reinforce'); // -15 -> 105, lv 1
     expect(queuedBonus.ok).toBe(true);
     expect(queuedWrites).toBe(0);
     expect(queuedStore.getLastSaveResult().ok).toBe(false);
@@ -9785,7 +9901,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     expect(queuedNotifs).toEqual([{ ok: true, error: undefined }]);
     const reloadedQueued = loadMetaSave(backingQueued, { readOnly: true });
     expect(reloadedQueued.status).toBe('ok');
-    expect(reloadedQueued.data.ash).toBe(100);
+    expect(reloadedQueued.data.ash).toBe(105);
     expect(reloadedQueued.data.bonusLevels.hull_reinforce).toBe(1);
     expect(reloadedQueued.data.stats.runsCompleted).toBe(1);
     expect(backingQueued.getItem(META_SAVE_BACKUP_KEY)).toBe(
@@ -10261,7 +10377,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     });
 
     blockBackupWrite = true;
-    const buy = tabA.purchaseBonus('hull_reinforce'); // -20 Ash -> 80 Ash; primary succeeds, .bak throws
+    const buy = tabA.purchaseBonus('hull_reinforce'); // -15 Ash -> 85 Ash; primary succeeds, .bak throws
     expect(buy.ok).toBe(true);
     expect(tabA.getLastSaveResult().ok).toBe(false);
     expect(tabA.getLastSaveResult().primarySaved).toBe(true);
@@ -10280,17 +10396,17 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
 
     // 1b. Second .bak-only failure -> Tab B settles new run (healthy primary + .bak) -> clears error & syncs state with 0 writes!
     blockBackupWrite = true;
-    expect(tabA.purchaseBonus('barrel_calibration').ok).toBe(true); // -22 Ash -> 58 Ash
+    expect(tabA.purchaseBonus('barrel_calibration').ok).toBe(true); // -17 Ash -> 68 Ash
     expect(tabA.getLastSaveResult().ok).toBe(false);
     expect(tabA.getLastSaveResult().primarySaved).toBe(true);
     expect(tabA.getLastSaveResult().backupSaved).toBe(false);
     blockBackupWrite = false;
     const tabB = new MetaProgressionStore(backing);
-    tabB.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 Ash -> 78 Ash (writes healthy primary + .bak)
+    tabB.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 Ash -> 88 Ash (writes healthy primary + .bak)
     const writesBeforeTabBSync = storeWriteCount;
     const callsBeforeTabBSync = listenerCalls;
     expect(tabA.syncFromStorage()).toBe(true);
-    expect(tabA.getState().ash).toBe(78);
+    expect(tabA.getState().ash).toBe(88);
     expect(tabA.getLastSaveResult().ok).toBe(true);
     expect(storeWriteCount).toBe(writesBeforeTabBSync);
     expect(listenerCalls).toBe(callsBeforeTabBSync + 1);
@@ -10989,11 +11105,11 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       backing.setItem(META_SAVE_BACKUP_KEY, tamperedRaw);
 
       blockBackupRead = false;
-      const buyRes = store.purchaseBonus('hull_reinforce'); // cost 20 -> 400
+      const buyRes = store.purchaseBonus('hull_reinforce'); // cost 15 -> 405
       expect(buyRes.ok).toBe(true);
-      expect(buyRes.costSpent).toBe(20);
-      expect(buyRes.newAshBalance).toBe(400);
-      expect(store.getState().ash).toBe(400);
+      expect(buyRes.costSpent).toBe(15);
+      expect(buyRes.newAshBalance).toBe(405);
+      expect(store.getState().ash).toBe(405);
       expect(store.getState().selectedTurretId).toBe('ridgebreaker');
       expect(store.getState().bonusLevels.hull_reinforce).toBe(1);
       expect(store.getState().unlockedTurretIds).toContain('ridgebreaker');
@@ -11003,7 +11119,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
 
       const reloaded = loadMetaSave(backing, { readOnly: true });
       expect(reloaded.status).toBe('ok');
-      expect(reloaded.data.ash).toBe(400);
+      expect(reloaded.data.ash).toBe(405);
       expect(reloaded.data.selectedTurretId).toBe('ridgebreaker');
       expect(reloaded.data.bonusLevels.hull_reinforce).toBe(1);
       expect(reloaded.data.unlockedTurretIds).toContain('cinderlob');
@@ -11030,9 +11146,9 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       expect(store.getLoadStatus()).toBe('ok');
 
       // Queue 4 distinct mutations while readError is active (0 disk writes)
-      const bonusRes = store.purchaseBonus('hull_reinforce'); // -20 -> 400
+      const bonusRes = store.purchaseBonus('hull_reinforce'); // -15 -> 405
       expect(bonusRes.ok).toBe(true);
-      const turretRes = store.purchaseTurret('mawbore'); // -120 -> 280, selects mawbore
+      const turretRes = store.purchaseTurret('mawbore'); // -120 -> 285, selects mawbore
       expect(turretRes.ok).toBe(true);
       const selectRes = store.selectTurret('ridgebreaker'); // switches back to ridgebreaker
       expect(selectRes.ok).toBe(true);
@@ -11040,7 +11156,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       expect(store.getLastSaveResult().ok).toBe(false);
       expect(store.getLastSaveResult().error).toContain('SecurityError');
 
-      const expectedAsh = 420 - 20 - 120 + runSettlement.totalAshEarned;
+      const expectedAsh = 420 - 15 - 120 + runSettlement.totalAshEarned;
       expect(store.getState().ash).toBe(expectedAsh);
       expect(store.getState().selectedTurretId).toBe('ridgebreaker');
 
@@ -11154,7 +11270,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       expect(store.getLoadStatus()).toBe('repaired_corrupt');
       expect(store.getState().ash).toBe(150);
       expect(store.getState().selectedTurretId).toBe('ridgebreaker');
-      expect(store.purchaseBonus('hull_reinforce').ok).toBe(true); // queued: -20 -> 130
+      expect(store.purchaseBonus('hull_reinforce').ok).toBe(true); // queued: -15 -> 135
 
       // Replace primary with partial tampered payload lacking ash & selectedTurretId; .bak is garbage
       backing.setItem(
@@ -11165,7 +11281,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
 
       blockBackupRead = false;
       expect(store.syncFromStorage()).toBe(true);
-      expect(store.getState().ash).toBe(130);
+      expect(store.getState().ash).toBe(135);
       expect(store.getState().selectedTurretId).toBe('ridgebreaker');
       expect(store.getState().bonusLevels.hull_reinforce).toBe(1);
       expect(store.getState().stats.runsCompleted).toBe(7);
@@ -11258,13 +11374,13 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       // Offline mutations queued while full readError is active
       const offlineRun = store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 Ash -> 20
       expect(offlineRun.totalAshEarned).toBeGreaterThanOrEqual(20);
-      const offlineBuy = store.purchaseBonus('hull_reinforce'); // -20 Ash -> 0, hull_reinforce: 1
+      const offlineBuy = store.purchaseBonus('hull_reinforce'); // -15 Ash -> 5, hull_reinforce: 1
       expect(offlineBuy.ok).toBe(true);
 
       // Reads clear onto corrupted disk while writes still fail with QuotaExceededError
       blockReads = false;
       expect(store.syncFromStorage()).toBe(true);
-      const expectedAsh = 100 + offlineRun.totalAshEarned - 20;
+      const expectedAsh = 100 + offlineRun.totalAshEarned - 15;
       expect(store.getState().ash).toBe(expectedAsh);
       expect(store.getState().selectedTurretId).toBe('ridgebreaker');
       expect(store.getState().bonusLevels.hull_reinforce).toBe(1);
@@ -11477,13 +11593,13 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     // (b) External tab update while already completed -> completeOnboarding() syncs Tab B's changes & notifies (0 spurious writes)
     const tabB = new MetaProgressionStore(backing);
     tabB.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 -> 70
-    expect(tabB.purchaseBonus('hull_reinforce').ok).toBe(true); // -20 -> 50, lv 1
+    expect(tabB.purchaseBonus('hull_reinforce').ok).toBe(true); // -15 -> 55, lv 1
 
     const revBeforeExt = store.getRevision();
     const callsBeforeExt = listenerCalls;
     const writesBeforeExt = writes;
     const syncedState = store.completeOnboarding();
-    expect(syncedState.ash).toBe(50);
+    expect(syncedState.ash).toBe(55);
     expect(syncedState.totalAshEarned).toBe(70);
     expect(syncedState.bonusLevels.hull_reinforce).toBe(1);
     expect(syncedState.stats.runsCompleted).toBe(1);
@@ -11493,16 +11609,16 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
 
     // (c) Queued pendingMutations while already completed -> quota clears -> completeOnboarding() flushes to disk!
     blockWrites = true;
-    store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 -> 70 (queued)
+    store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 -> 75 (queued)
     expect(store.getLastSaveResult().ok).toBe(false);
-    expect(store.getState().ash).toBe(70);
+    expect(store.getState().ash).toBe(75);
 
     blockWrites = false;
     const revBeforeFlush = store.getRevision();
     const callsBeforeFlush = listenerCalls;
     const writesBeforeFlush = writes;
     const flushedState = store.completeOnboarding();
-    expect(flushedState.ash).toBe(70);
+    expect(flushedState.ash).toBe(75);
     expect(store.getLastSaveResult()).toEqual({
       ok: true,
       primarySaved: true,
@@ -11511,7 +11627,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     expect(store.getRevision()).toBe(revBeforeFlush + 1);
     expect(listenerCalls).toBe(callsBeforeFlush + 1);
     expect(writes).toBe(writesBeforeFlush + 2);
-    expect(loadMetaSave(backing, { readOnly: true }).data.ash).toBe(70);
+    expect(loadMetaSave(backing, { readOnly: true }).data.ash).toBe(75);
 
     // (d) Queued pendingStorageHeal (boot v1 migration under QuotaExceededError) with onboarding already completed -> completeOnboarding() heals disk!
     const v1Payload = {
@@ -11676,18 +11792,18 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       expect(env.tabA.selectTurret('ridgebreaker').ok).toBe(true);
       expect(env.tabA.purchaseTurret('mawbore').ok).toBe(true); // cost 120
 
-      // Tab B spends 152 Ash (20 + 22 + 20 + 25 + 65), leaving 48 Ash (< 120) and selectedTurretId='ashrain'
+      // Tab B spends 132 Ash (15 + 17 + 15 + 20 + 65), leaving 68 Ash (< 120) and selectedTurretId='ashrain'
       expect(env.tabB.purchaseBonus('hull_reinforce').ok).toBe(true);
       expect(env.tabB.purchaseBonus('barrel_calibration').ok).toBe(true);
       expect(env.tabB.purchaseBonus('cooling_manifold').ok).toBe(true);
       expect(env.tabB.purchaseBonus('ash_salvage').ok).toBe(true);
       expect(env.tabB.purchaseCard('chassis-cold-bore-chamber').ok).toBe(true);
-      expect(env.tabB.getState().ash).toBe(48);
+      expect(env.tabB.getState().ash).toBe(68);
 
       env.setBlock(false);
       env.tabA.syncFromStorage();
       expect(env.tabA.getState().unlockedTurretIds).not.toContain('mawbore');
-      expect(env.tabA.getState().ash).toBe(48);
+      expect(env.tabA.getState().ash).toBe(68);
       expect(env.tabA.getState().selectedTurretId).toBe('ridgebreaker');
       expect(env.tabA.getLastSaveResult().ok).toBe(true);
       expect(loadMetaSave(env.backing, { readOnly: true }).data.selectedTurretId).toBe(
@@ -11793,14 +11909,14 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
         removeItem: (k) => backing.removeItem(k),
       };
       const store = new MetaProgressionStore(storage);
-      expect(store.purchaseBonus('hull_reinforce').ok).toBe(true); // cost 20 -> 80, queued
+      expect(store.purchaseBonus('hull_reinforce').ok).toBe(true); // cost 15 -> 85, queued
       expect(store.getLastSaveResult().ok).toBe(false);
       blockWrites = false;
       return { backing, store, getWrites: () => writes };
     };
 
     const purchasedState = migrateAndSanitizeMetaSave({
-      ash: 80,
+      ash: 85,
       totalAshEarned: 100,
       bonusLevels: {
         hull_reinforce: 1,
@@ -11825,7 +11941,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
 
       store.syncFromStorage();
       expect(store.getState().bonusLevels.hull_reinforce).toBe(1);
-      expect(store.getState().ash).toBe(80);
+      expect(store.getState().ash).toBe(85);
       expect(store.getLastSaveResult().ok).toBe(false);
       expect(store.getLastSaveResult().error).toContain('QuotaExceededError');
     }

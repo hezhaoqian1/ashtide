@@ -1220,7 +1220,7 @@ describe('Pure settlement presentation contract (src/game/settlementFlow.ts)', (
       durationMs: SETTLEMENT_ROLL_DURATION_MS,
     };
 
-    // 1. Complete roll: cross-tab spend down to 6 (e.g. -20 on 壁垒补强 Lv.1 + partial)
+    // 1. Complete roll: cross-tab spend down to 6 (e.g. -15 on 壁垒补强 Lv.1 + partial)
     const spentTo6 = buildRunSettlementViewState({
       ...baseInput,
       elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
@@ -3939,7 +3939,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
   });
 
   it('20. [Settlement 1-Tap Quick Restart + Defect #1 Visual Hierarchy] Primary amber follows hasAffordableUnlock (Run-1 amber Quick Restart + slate Armory CTA; affordable amber Armory CTA + slate Quick Restart; WCAG >= 3.0:1 / >= 4.5:1, 0 earcut, 0 post-roll redraws), enforces endCooldownMs, restarts cleanly on desktop click, and hides in stress/dev-jump modes', () => {
-    // 20a. Early Run-1 defeat (+17 Ash -> 17 < 20 cheapest -> affordableCount === 0): amber Quick Restart primary + calm slate Armory CTA + extended 430px card + overlayHint y=688
+    // 20a. Early Run-1 Tide-2 defeat (+10 Ash -> 10 < 15 cheapest -> affordableCount === 0): amber Quick Restart primary + calm slate Armory CTA + extended 430px card + overlayHint y=688
     const scene = new AshtideScene();
     scene.getMetaStore().resetForTesting({ ash: 0 });
     scene.create();
@@ -3947,10 +3947,10 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
 
     s.sim.phase = 'defeat';
     s.consumeSimEvents([
-      // tide 4 defeat: tideAsh = 3*4 + 4 = 16; kills 25 -> killAsh = 1; total = 17 -> bal = 17 (< 20 cheapest)
-      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
+      // tide 2 defeat: tideAsh = 1*4 + 4 = 8; kills 50 -> killAsh = 2; total = 10 -> bal = 10 (< 15 cheapest)
+      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 2, kills: 50, score: 500 },
     ]);
-    expect(scene.getMetaStore().getState().ash).toBe(17);
+    expect(scene.getMetaStore().getState().ash).toBe(10);
     expect(s.endCooldownMs).toBe(300);
 
     // Geometry & visual check on Run 1 defeat (hasAffordableUnlock === false)
@@ -4347,11 +4347,11 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
 
     // 3. Rule card unlock leaving 0 affordable (card 0 costs 65; grant 80 Ash -> 15 Ash left < 40) -> desktop 点「出击」开战
     scene.getMetaStore().resetForTesting({
-      ash: 80,
+      ash: 75,
       unlockedTurretIds: ['ashrain', 'ridgebreaker'],
       selectedTurretId: 'ridgebreaker',
     });
-    leftClick(s, 147, 464); // card slot 0 (cost 65 -> 15 Ash left)
+    leftClick(s, 147, 464); // card slot 0 (cost 65 -> 10 Ash left < 15 cheapest)
     s.renderOverlays();
     expect(scene.getMetaStore().getCatalogSnapshot().milestones.affordableCount).toBe(0);
     expect(s.armoryNoticeLabel.text).toContain('已解锁规则卡');
@@ -4359,8 +4359,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
     expect(noticeWrap.callback!(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
 
-    // 4. Bonus tuning upgrade leaving 0 affordable in touch mode (35 - 20 = 15 < 20 cheapest) -> touch 轻点「出击」开战
-    scene.getMetaStore().resetForTesting({ ash: 35 });
+    // 4. Bonus tuning upgrade leaving 0 affordable in touch mode (25 - 15 = 10 < 15 cheapest) -> touch 轻点「出击」开战
+    scene.getMetaStore().resetForTesting({ ash: 25 });
     s.input.emit('pointerdown', {
       x: 120,
       y: 640,
@@ -4381,7 +4381,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     });
     s.renderOverlays();
     expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
-    expect(scene.getMetaStore().getState().ash).toBe(15);
+    expect(scene.getMetaStore().getState().ash).toBe(10);
     expect(scene.getMetaStore().getCatalogSnapshot().milestones.affordableCount).toBe(0);
     expect(s.armoryNoticeLabel.text).toContain('已强化 壁垒补强 至 Lv.1');
     expect(s.armoryNoticeLabel.text).toContain(' · 轻点「出击」开战');
@@ -4650,59 +4650,59 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
           r.h === SETTLEMENT_QUICK_RESTART_BTN.h,
       );
 
-    // --- 29a. Unaffordable run (0 -> 17 vs cheapest 20 壁垒补强) ---
+    // --- 29a. Unaffordable run (0 -> 13 vs cheapest 15 壁垒补强) ---
     {
       const scene = new AshtideScene();
       scene.getMetaStore().resetForTesting({ ash: 0 });
       scene.create();
       const s = scene as unknown as SceneTestAccess;
 
-      // defeat tide 3 + 125 kills => tideAsh = 2*4 + 4 = 12, killAsh = floor(125*0.04) = 5 => total = 17
+      // defeat tide 3 + 25 kills => tideAsh = 2*4 + 4 = 12, killAsh = floor(25*0.04) = 1 => total = 13 (< 15 cheapest)
       s.sim.phase = 'defeat';
       s.consumeSimEvents([
-        { type: 'run_end', tick: 320, outcome: 'defeat', finalTide: 3, kills: 125, score: 900 },
+        { type: 'run_end', tick: 320, outcome: 'defeat', finalTide: 3, kills: 25, score: 900 },
       ]);
 
       s.renderOverlays();
       const clears0 = s.overlayGfx.clearCalls;
       expect(s.settlementMilestoneLabel.visible).toBe(true);
-      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 20 灰烬');
+      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 15 灰烬');
       expect(findMilestoneFill(s)).toBeUndefined();
       expect(findMilestoneTopBorder(s)?.color).toBe(0x67b8e8);
       expect(findPrimaryCtaFill(s)?.color).toBe(0x1a202c);
       expect(findQuickRestartFill(s)?.color).toBe(0xf59e0b);
 
-      // t = 200ms -> eased = 32/81, ashBalance = floor(17 * 32/81) = 6 -> 6/20, 还差 14
+      // t = 200ms -> eased = 32/81, ashBalance = floor(13 * 32/81) = 5 -> 5/15, 还差 10
       advanceMs(scene, 200, 50);
       const clears200 = s.overlayGfx.clearCalls;
       const fill200 = findMilestoneFill(s);
       expect(clears200).toBeGreaterThan(clears0);
-      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 14 灰烬');
+      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 10 灰烬');
       expect(fill200).toBeDefined();
       expect(fill200!.color).toBe(0x38bdf8);
-      expect(fill200!.w).toBeCloseTo(maxMilestoneInnerW * (6 / 20), 4);
+      expect(fill200!.w).toBeCloseTo(maxMilestoneInnerW * (5 / 15), 4);
       expect(findMilestoneTopBorder(s)?.color).toBe(0x67b8e8);
 
-      // t = 450ms -> eased = 0.75, ashBalance = floor(17 * 0.75) = 12 -> 12/20, 还差 8
+      // t = 450ms -> eased = 0.75, ashBalance = floor(13 * 0.75) = 9 -> 9/15, 还差 6
       advanceMs(scene, 250, 50);
       const clears450 = s.overlayGfx.clearCalls;
       const fill450 = findMilestoneFill(s);
       expect(clears450).toBeGreaterThan(clears200);
-      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 8 灰烬');
+      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 6 灰烬');
       expect(fill450).toBeDefined();
       expect(fill450!.color).toBe(0x38bdf8);
-      expect(fill450!.w).toBeCloseTo(maxMilestoneInnerW * (12 / 20), 4);
+      expect(fill450!.w).toBeCloseTo(maxMilestoneInnerW * (9 / 15), 4);
       expect(fill450!.w).toBeGreaterThan(fill200!.w);
 
-      // t = 900ms -> roll complete, ashBalance = 17 -> 17/20, 还差 3
+      // t = 900ms -> roll complete, ashBalance = 13 -> 13/15, 还差 2
       advanceMs(scene, 450, 50);
       const clears900 = s.overlayGfx.clearCalls;
       const fill900 = findMilestoneFill(s);
       expect(clears900).toBeGreaterThan(clears450);
-      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 3 灰烬');
+      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 2 灰烬');
       expect(fill900).toBeDefined();
       expect(fill900!.color).toBe(0x38bdf8);
-      expect(fill900!.w).toBeCloseTo(maxMilestoneInnerW * (17 / 20), 4);
+      expect(fill900!.w).toBeCloseTo(maxMilestoneInnerW * (13 / 15), 4);
       expect(fill900!.w).toBeGreaterThan(fill450!.w);
       expect(findMilestoneTopBorder(s)?.color).toBe(0x67b8e8);
       expect(s.overlayGfx.strokeRectCalls).toBe(0);
@@ -4721,57 +4721,57 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       s.events.emit('shutdown');
     }
 
-    // --- 29b. Threshold-crossing run (0 -> 22 vs cheapest 20 壁垒补强) ---
+    // --- 29b. Threshold-crossing run (0 -> 16 vs cheapest 15 壁垒补强, Run-1 Tide-3 defeat) ---
     {
       const scene = new AshtideScene();
       scene.getMetaStore().resetForTesting({ ash: 0 });
       scene.create();
       const s = scene as unknown as SceneTestAccess;
 
-      // defeat tide 4 + 150 kills => tideAsh = 3*4 + 4 = 16, killAsh = floor(150*0.04) = 6 => total = 22 (3 Lv.1 unlocks: 20/20/22)
+      // defeat tide 3 + 100 kills => tideAsh = 2*4 + 4 = 12, killAsh = floor(100*0.04) = 4 => total = 16 (2 Lv.1 unlocks: 15/15)
       s.sim.phase = 'defeat';
       s.consumeSimEvents([
-        { type: 'run_end', tick: 420, outcome: 'defeat', finalTide: 4, kills: 150, score: 1300 },
+        { type: 'run_end', tick: 420, outcome: 'defeat', finalTide: 3, kills: 100, score: 1100 },
       ]);
 
-      // t = 0ms: roll.ashBalance = 0 < 20 -> cyan border, countdown label, primary CTA ALREADY amber with zero flicker
+      // t = 0ms: roll.ashBalance = 0 < 15 -> cyan border, countdown label, primary CTA ALREADY amber with zero flicker
       s.renderOverlays();
-      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 20 灰烬');
+      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 15 灰烬');
       expect(findMilestoneFill(s)).toBeUndefined();
       expect(findMilestoneTopBorder(s)?.color).toBe(0x67b8e8);
       expect(findPrimaryCtaFill(s)?.color).toBe(0xf59e0b);
       expect(findQuickRestartFill(s)?.color).toBe(0x1a202c);
 
-      // t = 250ms: eased = 155/324, ashBalance = floor(22 * 155/324) = 10 < 20 -> cyan fill (0x38bdf8), cyan border, CTA still amber
+      // t = 250ms: eased = 155/324, ashBalance = floor(16 * 155/324) = 7 < 15 -> cyan fill (0x38bdf8), cyan border, CTA still amber
       advanceMs(scene, 250, 50);
       const fill250 = findMilestoneFill(s);
-      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 10 灰烬');
+      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 8 灰烬');
       expect(fill250).toBeDefined();
       expect(fill250!.color).toBe(0x38bdf8);
-      expect(fill250!.w).toBeCloseTo(maxMilestoneInnerW * (10 / 20), 4);
+      expect(fill250!.w).toBeCloseTo(maxMilestoneInnerW * (7 / 15), 4);
       expect(findMilestoneTopBorder(s)?.color).toBe(0x67b8e8);
       expect(findPrimaryCtaFill(s)?.color).toBe(0xf59e0b);
       expect(findQuickRestartFill(s)?.color).toBe(0x1a202c);
 
-      // t = 500ms: eased = 65/81, ashBalance = floor(22 * 65/81) = 17 < 20 -> still cyan fill (0x38bdf8), growing wider, CTA still amber
+      // t = 500ms: eased = 65/81, ashBalance = floor(16 * 65/81) = 12 < 15 -> still cyan fill (0x38bdf8), growing wider, CTA still amber
       advanceMs(scene, 250, 50);
       const fill500 = findMilestoneFill(s);
       expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 3 灰烬');
       expect(fill500).toBeDefined();
       expect(fill500!.color).toBe(0x38bdf8);
-      expect(fill500!.w).toBeCloseTo(maxMilestoneInnerW * (17 / 20), 4);
+      expect(fill500!.w).toBeCloseTo(maxMilestoneInnerW * (12 / 15), 4);
       expect(fill500!.w).toBeGreaterThan(fill250!.w);
       expect(findMilestoneTopBorder(s)?.color).toBe(0x67b8e8);
       expect(findPrimaryCtaFill(s)?.color).toBe(0xf59e0b);
 
-      // t = 700ms: eased = 77/81, ashBalance = floor(22 * 77/81) = 20 >= 20 -> crosses threshold mid-roll!
+      // t = 700ms: eased = 77/81, ashBalance = floor(16 * 77/81) = 15 >= 15 -> crosses threshold mid-roll!
       // Bar flips to celebratory green (0x22c55e) at 100% width + gold border, label flips to 可解锁, CTA stays amber!
       advanceMs(scene, 200, 50);
       const viewCrossed = scene.getRunSettlementViewState()!;
       expect(viewCrossed.roll.complete).toBe(false);
-      expect(viewCrossed.roll.ashBalance).toBe(20);
+      expect(viewCrossed.roll.ashBalance).toBe(15);
       expect(s.settlementMilestoneLabel.text).toContain('可解锁');
-      expect(s.settlementMilestoneLabel.text).toBe('军械库有 3 项新武装可解锁！');
+      expect(s.settlementMilestoneLabel.text).toBe('军械库有 2 项新武装可解锁！');
       const fill700 = findMilestoneFill(s);
       expect(fill700).toBeDefined();
       expect(fill700!.color).toBe(0x22c55e);
@@ -4783,12 +4783,12 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(findPrimaryCtaFill(s)?.color).toBe(0xf59e0b);
       expect(findQuickRestartFill(s)?.color).toBe(0x1a202c);
 
-      // t = 900ms: roll complete at 22 Ash -> stays green 100% + celebratory label + amber CTA
+      // t = 900ms: roll complete at 16 Ash -> stays green 100% + celebratory label + amber CTA
       advanceMs(scene, 200, 50);
       const viewFinal = scene.getRunSettlementViewState()!;
       expect(viewFinal.roll.complete).toBe(true);
-      expect(viewFinal.roll.ashBalance).toBe(22);
-      expect(s.settlementMilestoneLabel.text).toBe('军械库有 3 项新武装可解锁！');
+      expect(viewFinal.roll.ashBalance).toBe(16);
+      expect(s.settlementMilestoneLabel.text).toBe('军械库有 2 项新武装可解锁！');
       const fill900 = findMilestoneFill(s);
       expect(fill900).toBeDefined();
       expect(fill900!.color).toBe(0x22c55e);
@@ -4810,7 +4810,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       s.events.emit('shutdown');
     }
 
-    // --- 29c. Already-affordable before run (30 -> 52 vs cheapest 20): green + gold immediately at t = 0ms ---
+    // --- 29c. Already-affordable before run (30 -> 52 vs cheapest 15): green + gold immediately at t = 0ms ---
     {
       const scene = new AshtideScene();
       scene.getMetaStore().resetForTesting({ ash: 30 });
@@ -5252,7 +5252,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     }
 
     // --- 32b. Open Armory with stale snapshot while backing storage mutates behind it ---
-    // 32b-1: hull_reinforce Lv.0 -> external Lv.1 + ash=180 -> handleArmoryBonusAction says Lv.2 & -85 灰烬 (NOT Lv.1)
+    // 32b-1: hull_reinforce Lv.0 -> external Lv.1 + ash=180 -> handleArmoryBonusAction says Lv.2 & -90 灰烬 (NOT Lv.1)
     {
       const storage = createMemoryStorage();
       win.localStorage = storage;
@@ -5265,7 +5265,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       const staleBonusEntry = scene.getMetaStore().getCatalogSnapshot().bonuses[0]!;
       expect(staleBonusEntry.id).toBe('hull_reinforce');
       expect(staleBonusEntry.level).toBe(0);
-      expect(staleBonusEntry.nextCost).toBe(20);
+      expect(staleBonusEntry.nextCost).toBe(15);
 
       const base = createDefaultMetaSaveData();
       saveMetaSave(storage, {
@@ -5277,15 +5277,15 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
 
       s.handleArmoryBonusAction(staleBonusEntry, 0);
       expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(2);
-      expect(scene.getMetaStore().getState().ash).toBe(95);
+      expect(scene.getMetaStore().getState().ash).toBe(90);
       expect(s.armoryNotice).toContain('Lv.2');
-      expect(s.armoryNotice).toContain('-85 灰烬');
+      expect(s.armoryNotice).toContain('-90 灰烬');
       expect(s.armoryNotice).not.toContain('Lv.1');
 
       s.events.emit('shutdown');
     }
 
-    // 32b-2: hull_reinforce Lv.0 -> external Lv.1 + ash=50 -> handleArmoryBonusAction says 需要 85 灰烬 (NOT 需要 20 灰烬)
+    // 32b-2: hull_reinforce Lv.0 -> external Lv.1 + ash=50 -> handleArmoryBonusAction says 需要 90 灰烬 (NOT 需要 15 灰烬)
     {
       const storage = createMemoryStorage();
       win.localStorage = storage;
@@ -5297,7 +5297,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
 
       const staleBonusEntry = scene.getMetaStore().getCatalogSnapshot().bonuses[0]!;
       expect(staleBonusEntry.level).toBe(0);
-      expect(staleBonusEntry.nextCost).toBe(20);
+      expect(staleBonusEntry.nextCost).toBe(15);
 
       const base = createDefaultMetaSaveData();
       saveMetaSave(storage, {
@@ -5309,8 +5309,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
 
       s.handleArmoryBonusAction(staleBonusEntry, 0);
       expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
-      expect(s.armoryNotice).toContain('需要 85 灰烬');
-      expect(s.armoryNotice).not.toContain('需要 20 灰烬');
+      expect(s.armoryNotice).toContain('需要 90 灰烬');
+      expect(s.armoryNotice).not.toContain('需要 15 灰烬');
 
       s.events.emit('shutdown');
     }
@@ -5459,7 +5459,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       s.handleArmoryClick(147, 662, false);
       expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(2);
       expect(s.armoryNotice).toContain('Lv.2');
-      expect(s.armoryNotice).toContain('-85 灰烬');
+      expect(s.armoryNotice).toContain('-90 灰烬');
 
       s.events.emit('shutdown');
     }
@@ -5749,7 +5749,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     }
   });
 
-  it('34. [Direction #1 Live Armory Spotlight] Run-1 defeat (20 Ash) touch spotlight -> 20->0 Ash purchase clears gold to sole 出击 CTA -> 100 Ash all-section spotlight -> ?cards=all suppression -> strict WCAG & 0 idle redraws', () => {
+  it('34. [Direction #1 Live Armory Spotlight] Run-1 Tide-3 defeat (15 Ash) touch spotlight -> 15->0 Ash purchase clears gold to sole 出击 CTA -> 100 Ash all-section spotlight -> ?cards=all suppression -> strict WCAG & 0 idle redraws', () => {
     type GuidanceSceneAccess = SceneTestAccess & {
       armoryNotice: string;
       armorySectionTurrets: { x: number; text: string; visible: boolean; style: { color: string } };
@@ -5825,7 +5825,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       });
     };
 
-    // --- Part A: Run-1 T4 defeat yielding exact 20 Ash (16 tide + 4 kill) in touch mode ---
+    // --- Part A: Run-1 T3 defeat yielding exact 15 Ash (12 tide + 3 kill) in touch mode ---
     const scene = new AshtideScene();
     scene.getMetaStore().resetForTesting({ ash: 0 });
     scene.create();
@@ -5836,10 +5836,10 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
 
     s.sim.phase = 'defeat';
     s.consumeSimEvents([
-      // tide 4 defeat: rawTideAsh = (4-1)*4 + 4 = 16; kills 100 -> killAsh = 4 -> exact 20 Ash
-      { type: 'run_end', tick: 420, outcome: 'defeat', finalTide: 4, kills: 100, score: 1100 },
+      // tide 3 defeat: rawTideAsh = (3-1)*4 + 4 = 12; kills 75 -> killAsh = 3 -> exact 15 Ash
+      { type: 'run_end', tick: 420, outcome: 'defeat', finalTide: 3, kills: 75, score: 850 },
     ]);
-    expect(scene.getMetaStore().getState().ash).toBe(20);
+    expect(scene.getMetaStore().getState().ash).toBe(15);
     advanceMs(scene, 950, 50);
 
     // Tap Settlement primary CTA ("前往军械库") -> opens Armory with 240ms lock
@@ -5859,7 +5859,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.armorySectionBonuses.text).toBe('▼ 永久改装 · 可解锁 2 项（轻点金框）');
     expect(s.armorySectionBonuses.style.color).toBe('#fbbf24');
 
-    // Exact 2 affordable Lv.1 bonuses (slot 0 壁垒补强 20 Ash, slot 2 散热歧管 20 Ash) spotlighted in warm amber + 2px border + 3px left accent bar
+    // Exact 2 affordable Lv.1 bonuses (slot 0 壁垒补强 15 Ash, slot 2 散热歧管 15 Ash) spotlighted in warm amber + 2px border + 3px left accent bar
     for (const idx of [0, 2]) {
       const rect = s.getArmoryBonusSlotRect(idx);
       expect(hasWarmAmberTile(s.overlayGfx, rect), `bonus slot ${idx} has warm amber spotlight`).toBe(true);
@@ -5868,7 +5868,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(s.armoryBonusSlots[idx]!.subText.style.color).toBe('#fbbf24');
     }
 
-    // 2 unaffordable bonuses (slot 1 膛线定标 22 Ash, slot 3 灰烬收集器 25 Ash), 4 locked cards, & 5 locked turrets recessed to #94a3b8
+    // 2 unaffordable bonuses (slot 1 膛线定标 17 Ash, slot 3 灰烬收集器 20 Ash), 4 locked cards, & 5 locked turrets recessed to #94a3b8
     for (const idx of [1, 3]) {
       const rect = s.getArmoryBonusSlotRect(idx);
       expect(hasWarmAmberTile(s.overlayGfx, rect), `unaffordable bonus ${idx} not amber`).toBe(false);
@@ -5909,7 +5909,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     }
     expect(s.overlayGfx.clearCalls).toBe(idleClearsBefore);
 
-    // --- Part B: Purchasing 壁垒补强 Lv.1 (20 -> 0 Ash) clears all gold tile accents & restores calm headers so 出击 is the sole gold CTA ---
+    // --- Part B: Purchasing 壁垒补强 Lv.1 (15 -> 0 Ash) clears all gold tile accents & restores calm headers so 出击 is the sole gold CTA ---
     const bonus0Rect = s.getArmoryBonusSlotRect(0);
     touchTap(s, bonus0Rect.x + bonus0Rect.w * 0.5, bonus0Rect.y + bonus0Rect.h * 0.5, 3);
     expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
