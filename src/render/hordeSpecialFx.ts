@@ -1612,11 +1612,10 @@ export class HordeSpecialFxController {
         0,
         HORDE_THROTTLED_PEAK_ALPHA,
       );
-      slot.impactAlpha = clamp(
-        HORDE_THROTTLED_PEAK_ALPHA * impactEnvelope,
-        0,
-        HORDE_THROTTLED_PEAK_ALPHA,
-      );
+      const throttledImpactPeak = isHeat
+        ? HEAT_SPIT_THROTTLED_IMPACT_PEAK
+        : HORDE_THROTTLED_PEAK_ALPHA;
+      slot.impactAlpha = clamp(throttledImpactPeak * impactEnvelope, 0, throttledImpactPeak);
       return;
     }
 

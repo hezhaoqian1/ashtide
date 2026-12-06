@@ -517,10 +517,15 @@ export class FeedbackPipeline {
             event.abilityKind === 'shield_tether' &&
             !(Number.isFinite(event.value) && (event.value ?? 0) > 0) &&
             event.counterplayBreak !== true;
+          const isCounterplayHeatFlareVent =
+            event.abilityKind === 'heat_flare' &&
+            event.counterplayBreak === true &&
+            !(typeof event.value === 'number' && event.value > 0);
           if (
             event.phase === 'trigger' &&
             event.abilityKind !== 'summon' &&
-            !isNonCounterplayTetherBreak
+            !isNonCounterplayTetherBreak &&
+            !isCounterplayHeatFlareVent
           ) {
             this.pushNormalTrauma(0.32, 0, 1);
           }
