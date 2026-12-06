@@ -6442,7 +6442,8 @@ describe('Batch 3B procedural battlefield renderers (#25, #32, #45, #46, #53)', 
     drawSlagContagionLinkBurst(g45Empty, { x: 270, y: 420, radiusPx: 110, progress: 0.3, targets: [], flashEnabled: false, flashIntensity: 0, seed: 45, bounds: HIGHWAY_CLIP_BOUNDS });
     drawSlagContagionLinkBurst(g45Omit, { x: 270, y: 420, radiusPx: 110, progress: 0.3, flashEnabled: false, flashIntensity: 0, seed: 45, bounds: HIGHWAY_CLIP_BOUNDS });
     expect(g45Flat.ops).toEqual(g45Arr.ops);
-    expect(g45Empty.ops).toEqual(g45Omit.ops);
+    expect(g45Empty.ops.length).toBe(0);
+    expect(g45Omit.ops.length).toBeGreaterThan(0);
     expect(g45Arr.ops.length).toBeGreaterThan(g45One.ops.length);
 
     // #46 shredRatio 0.1 -> 0.5 -> 0.9 increases armor-shred diamond ticks & ops
@@ -6704,5 +6705,36 @@ describe('4. Commit Q4 Contrast Fixes (R71-F1 #43 Pain Shackle & R71-F2 #56/#42)
       }
       expect(scores[scores.length - 1]!.weightedSum).toBeGreaterThan(scores[0]!.weightedSum);
     }
+  });
+
+  it('[Q5] renders #38 0-stack cooldown anchor as dark-backed >=3.0:1 contour (0 charge arcs) and returns 0 ops for #45 explicit empty targets', () => {
+    const g0Off = new RecordingMockGraphics(true);
+    const g0On = new RecordingMockGraphics(true);
+    const g1Off = new RecordingMockGraphics(true);
+    drawResonanceCraterFx(g0Off, { x: 270, y: 420, radiusPx: 60, mode: 'anchor', stacks: 0, progress: 0, flashEnabled: false, flashIntensity: 0, bounds: HIGHWAY_CLIP_BOUNDS });
+    drawResonanceCraterFx(g0On, { x: 270, y: 420, radiusPx: 60, mode: 'anchor', stacks: 0, progress: 0, flashEnabled: true, flashIntensity: 1, bounds: HIGHWAY_CLIP_BOUNDS });
+    drawResonanceCraterFx(g1Off, { x: 270, y: 420, radiusPx: 60, mode: 'anchor', stacks: 1, progress: 0, flashEnabled: false, flashIntensity: 0, bounds: HIGHWAY_CLIP_BOUNDS });
+    assertAllVerticesFinite(g0Off);
+    assertVerticesInsideBounds(g0Off, HIGHWAY_CLIP_BOUNDS.minX, HIGHWAY_CLIP_BOUNDS.maxX, HIGHWAY_CLIP_BOUNDS.minY, HIGHWAY_CLIP_BOUNDS.maxY);
+    const backOps = g0Off.ops.filter((o) => o.color === 0x0d1015);
+    const fgOps = g0Off.ops.filter((o) => o.color !== 0x0d1015);
+    expect(backOps.length).toBeGreaterThan(0);
+    expect(fgOps.length).toBeGreaterThan(0);
+    expect(g0Off.ops.indexOf(fgOps[0]!)).toBeGreaterThan(g0Off.ops.lastIndexOf(backOps[backOps.length - 1]!));
+    expect(g0Off.ops.length, '0 inner charge arcs -> strictly fewer ops than stacks=1').toBeLessThan(g1Off.ops.length);
+    expect(fgOps[0]!.color).not.toBe(0xf89094);
+    expect(computeRelativeLuminance(fgOps[0]!.color)).toBeLessThan(0.55);
+    expect(computeContrastRatio(compositeColorOverBg(fgOps[0]!.color, fgOps[0]!.alpha, 0x22262e), 0x22262e)).toBeGreaterThanOrEqual(3.0);
+    expect(measureEffectiveBrightness(g0On).weightedSum).toBeGreaterThanOrEqual(measureEffectiveBrightness(g0Off).weightedSum);
+
+    const gEmptyArr = new RecordingMockGraphics(true);
+    const gZeroCount = new RecordingMockGraphics(true);
+    const gOmit = new RecordingMockGraphics(true);
+    drawSlagContagionLinkBurst(gEmptyArr, { x: 270, y: 420, radiusPx: 110, progress: 0.3, targets: [], flashEnabled: false, flashIntensity: 0, seed: 45, bounds: HIGHWAY_CLIP_BOUNDS });
+    drawSlagContagionLinkBurst(gZeroCount, { x: 270, y: 420, radiusPx: 110, progress: 0.3, targetCount: 0, flashEnabled: false, flashIntensity: 0, seed: 45, bounds: HIGHWAY_CLIP_BOUNDS });
+    drawSlagContagionLinkBurst(gOmit, { x: 270, y: 420, radiusPx: 110, progress: 0.3, flashEnabled: false, flashIntensity: 0, seed: 45, bounds: HIGHWAY_CLIP_BOUNDS });
+    expect(gEmptyArr.ops.length).toBe(0);
+    expect(gZeroCount.ops.length).toBe(0);
+    expect(gOmit.ops.length).toBeGreaterThan(0);
   });
 });

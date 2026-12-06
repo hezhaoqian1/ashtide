@@ -1503,7 +1503,7 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     const eff31 = card31.ruleHook.effects[0]!;
     expect(eff31.kind).toBe('casing_bypass_core');
     if (eff31.kind === 'casing_bypass_core') {
-      expect(eff31.shieldBypassRatio).toBeCloseTo(0.62, 6);
+      expect(eff31.shieldBypassRatio).toBeCloseTo(0.48, 6);
       expect(eff31.unshieldedDamageMultiplier).toBeCloseTo(0.9, 6);
     }
 
@@ -1549,16 +1549,16 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
       expect(h2.damage, `tier ${tier} pierced hit activates stance -> 0.90x`).toBeCloseTo(90, 2);
     }
 
-    // C. Copy & docs drop vacuous "禁用碎盾联动" / "禁碎盾联动" and note #17 mutual exclusion + 62%
+    // C. Copy & docs drop vacuous "禁用碎盾联动" / "禁碎盾联动" and note #17 mutual exclusion + 48%
     const meta31 = getCardVisualMeta('ballistics-casing-bypass')!;
     expect(card31.oneLiner).not.toContain('碎盾联动');
-    expect(card31.oneLiner).toContain('62%');
+    expect(card31.oneLiner).toContain('48%');
     expect(card31.oneLiner.length).toBeLessThanOrEqual(28);
     expect(meta31.cardSummary).not.toContain('碎盾联动');
     expect(meta31.cardSummary.length).toBeLessThanOrEqual(28);
     expect(/\d/.test(meta31.cardSummary)).toBe(false);
     expect(meta31.detailSummary).not.toContain('碎盾联动');
-    expect(meta31.detailSummary).toContain('62%');
+    expect(meta31.detailSummary).toContain('48%');
     expect(meta31.detailSummary).toContain('与破甲熔炉互斥');
     expect(card31.ruleHook.ruleChangeSummary).not.toContain('碎盾联动');
     expect(card31.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
@@ -1566,7 +1566,7 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
     const doc31Block = doc.slice(doc.indexOf('#### #31 `ballistics-casing-bypass`'), doc.indexOf('#### #32 `chassis-choke-bore-sabot`'));
     expect(doc31Block).not.toContain('碎盾联动');
-    expect(doc31Block).toContain('62%');
+    expect(doc31Block).toContain('48%');
   });
 
   it('[6Cat-4 | P1] #22 redline-governor fixes all 3 copy/doc mismatches (no false burn-zone claim, warns #8/#10 heat-on-hit alongside Boss heat_flare, removes excluded ridgebreaker from synergy table)', () => {
@@ -3008,8 +3008,8 @@ describe('Strict 6-Cat Audit (2477f4bf · Batch 2B + c40df5e) 6-Defect Red-to-Gr
     if (eff24.kind === 'furnace_overpressure_chamber') {
       expect(eff24.heatPerStack).toBe(10);
       expect(eff24.blastRadiusRoadUnits).toBe(155);
-      expect(eff24.blastDamagePerStack).toBe(60);
-      expect(eff24.blastDamageCap).toBe(300);
+      expect(eff24.blastDamagePerStack).toBe(56);
+      expect(eff24.blastDamageCap).toBe(280);
       expect(eff24.tier3SpreadAddDeg).toBe(3);
     }
 
@@ -3622,7 +3622,7 @@ describe('6-Category Systemic Audit (8e133531) F-01..F-09 Red-to-Green Fix Suite
     s.ashers = [makeTestAsher({ id: 88511, x: TURRET_X, y: 450, hp: 5000, maxHp: 5000 })];
     const fb = stepAndCollect(s, 30, (t) => ({ aimX: TURRET_X, aimY: 450, holdFire: t === 0 }))
       .find((e) => e.type === 'furnace_blast');
-    expect(fb && 'damage' in fb ? fb.damage : 0).toBeCloseTo(300 * 1.3, 1);
+    expect(fb && 'damage' in fb ? fb.damage : 0).toBeCloseTo(280 * 1.3, 1);
 
     // 2. >=3 stacks accelerates overheat unlock by 4/3x (-25% lock duration) vs 2 stacks (1x normal lock)
     const measureOverheatUnlockTicks = (stacks: number): number => {
@@ -4060,8 +4060,11 @@ describe('6-Category Systemic Audit (8e133531) F-01..F-09 Red-to-Green Fix Suite
     s.expansionMods!.overkillVolleyIds![0] = savedVid;
     expect(hashSimState(createSimState(96001, { enableUpgrades: false, includeExpansionCards: false }))).toBe(baseHash);
 
-    // Next volley (new volleyId) CAN trigger a fresh overkill_blast!
-    s.ashers.push(makeTestAsher({ id: 96017, x: TURRET_X, y: 620, hp: 5, maxHp: 5, radius: 14, speed: 0, vy: 0 }));
+    // Next volley (new volleyId) CAN trigger a fresh overkill_blast (with target inside cone)!
+    s.ashers.push(
+      makeTestAsher({ id: 96017, x: TURRET_X, y: 620, hp: 5, maxHp: 5, radius: 14, speed: 0, vy: 0 }),
+      makeTestAsher({ id: 96018, x: TURRET_X + 18, y: 590, hp: 5000, maxHp: 5000, radius: 14, speed: 0, vy: 0 }),
+    );
     s.turret.fireCooldown = 0;
     const v2Evs = stepAndCollect(s, 25, (t) => ({ aimX: TURRET_X, aimY: 400, holdFire: t === 0 }));
     expect(v2Evs.filter((e) => e.type === 'overkill_blast').length, 'fresh volleyId must trigger a new overkill_blast').toBe(1);
@@ -5613,7 +5616,7 @@ describe('Audit (5950881f) Q2 Balance & Anti-Trap Regression Suite', () => {
     const eff31 = card31.ruleHook.effects[0]!;
     expect(eff31.kind).toBe('casing_bypass_core');
     if (eff31.kind === 'casing_bypass_core') {
-      expect(eff31.shieldBypassRatio).toBeCloseTo(0.62, 6);
+      expect(eff31.shieldBypassRatio).toBeCloseTo(0.48, 6);
       expect(eff31.unshieldedDamageMultiplier).toBeCloseTo(0.9, 6);
     }
 
@@ -5661,10 +5664,10 @@ describe('Audit (5950881f) Q2 Balance & Anti-Trap Regression Suite', () => {
     expect(card31.oneLiner.length).toBeLessThanOrEqual(28);
     expect(card31.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
     expect(/\d/.test(meta31.cardSummary)).toBe(false);
-    expect(meta31.detailSummary).toContain('62%');
+    expect(meta31.detailSummary).toContain('48%');
     expect(meta31.detailSummary).toContain('90%');
     const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
-    expect(doc).toMatch(/#### #31 `ballistics-casing-bypass`[\s\S]{0,600}62%[\s\S]{0,300}90%/);
+    expect(doc).toMatch(/#### #31 `ballistics-casing-bypass`[\s\S]{0,600}48%[\s\S]{0,300}90%/);
   });
 
   it('[P1-9 · Cat 4+2] #29 trims to 1.01/0.76/1.08 (keeping +1 pierce/+5% shred) and #57 trims to 84/28 with 78..108px lateral offset preventing ashrain center-lane accidental pops', () => {
@@ -5925,10 +5928,11 @@ describe('Audit (6eb7ff97) Q3 Sim, Balance, Copy & Bot-Loop Regression Suite', (
     expect(card38.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
     expect(meta38.detailSummary.length).toBeLessThanOrEqual(160);
     expect(readDoc()).toMatch(/#### #38 `ballistics-resonance-crater`[\s\S]{0,650}冷却 1\.35 秒内不叠层/);
-    // [Q3 R2 P1-1] Active 0-stack anchor remains visible via dimmed contour (alphaScale=0.24) & detonate resets alphaScale=1
+    // [Q3 R2 P1-1 / Q5] Active 0-stack anchor remains visible via dark-backed cooldown contour (stacks=0, alphaScale=1) & inclusive >= final tick
     const scene38 = readFileSync(resolve(process.cwd(), 'src/game/AshtideScene.ts'), 'utf8');
     expect(scene38).not.toContain('(resEm.resonanceAnchorStacks ?? 0) >= 1 &&');
-    expect(scene38).toContain('this.resonanceOptScratch.alphaScale = rawStacks >= 1 ? 1 : 0.24;');
+    expect(scene38).toContain('(resEm.resonanceAnchorExpireTick ?? -1) >= this.sim.tick &&');
+    expect(scene38).toContain('this.resonanceOptScratch.alphaScale = 1;');
     expect(scene38).toMatch(/resonanceOptScratch\.mode = 'detonate';[\s\S]{0,120}resonanceOptScratch\.alphaScale = 1;/);
   });
 
@@ -6044,7 +6048,7 @@ describe('Audit (6eb7ff97) Q3 Sim, Balance, Copy & Bot-Loop Regression Suite', (
     expect(eff31.kind).toBe('casing_bypass_core');
     if (eff31.kind === 'casing_bypass_core') {
       expect(eff31.unshieldedDamageMultiplier).toBeCloseTo(0.9, 6);
-      expect(eff31.shieldBypassRatio).toBeCloseTo(0.62, 6);
+      expect(eff31.shieldBypassRatio).toBeCloseTo(0.48, 6);
       expect(eff31.heavyArmorShredBonus).toBeCloseTo(0.25, 6);
     }
 
@@ -6272,5 +6276,43 @@ describe('Audit (6eb7ff97) Q3 Sim, Balance, Copy & Bot-Loop Regression Suite', (
     expect(doc).toContain('overkillTransferRatio: 0.55');
     expect(doc).toContain('directDamageMultiplier: 0.9');
     expect(doc.slice(doc.indexOf('#### [B1-06] #36'), doc.indexOf('#### [B1-07] #42'))).toContain('getUninflatedVolleyBaseDamage');
+  });
+
+  it('[Q5] preserves #35 overkill trigger on isolated empty-cone kill & tunes #24 (56/280) and #31 (0.48)', () => {
+    const iso = makeQ3Sim(650001, { damage: 200, projectileSpeed: 1200, pierce: 4, knockback: 0 });
+    expect(applyUpgradeCard(iso, 'ballistics-overkill-concussion')).toBe(true);
+    iso.ashers = [makeTestAsher({ id: 65001, x: TURRET_X, y: 660, hp: 5, maxHp: 5, radius: 14 })];
+    const isoEvs = stepAndCollect(iso, 20, (t) => ({ aimX: TURRET_X, aimY: 300, holdFire: t === 0 }));
+    expect(isoEvs.filter((e) => e.type === 'overkill_blast')).toHaveLength(0);
+    expect(iso.expansionMods!.overkillVolleyIds?.length ?? 0).toBe(0);
+
+    // Same piercing shot kills isolated front target A (empty cone), then kills target B with neighbor C behind B -> fires on B!
+    const chain = makeQ3Sim(650002, { damage: 200, projectileSpeed: 12_000, pierce: 4, knockback: 0 });
+    expect(applyUpgradeCard(chain, 'ballistics-overkill-concussion')).toBe(true);
+    const frontA = makeTestAsher({ id: 65011, x: TURRET_X, y: 700, hp: 5, maxHp: 5, radius: 14 });
+    const midB = makeTestAsher({ id: 65012, x: TURRET_X, y: 500, hp: 5, maxHp: 5, radius: 14 });
+    const behindC = makeTestAsher({ id: 65013, x: TURRET_X + 18, y: 470, hp: 500, maxHp: 500, radius: 14 });
+    chain.ashers = [frontA, midB, behindC];
+    const chainEvs = stepAndCollect(chain, 10, (t) => ({ aimX: TURRET_X, aimY: 300, holdFire: t === 0 }));
+    const blasts = chainEvs.filter((e): e is OverkillBlastEvent => e.type === 'overkill_blast');
+    expect(blasts).toHaveLength(1);
+    expect(blasts[0]!.y).toBeCloseTo(500, 1);
+    expect(blasts[0]!.hitCount).toBe(1);
+    expect(behindC.hp).toBeLessThan(500);
+
+    const eff24 = EXPANSION_CARD_BY_ID['chassis-furnace-overpressure']!.ruleHook.effects[0]!;
+    expect(eff24.kind === 'furnace_overpressure_chamber' && eff24.blastDamagePerStack === 56 && eff24.blastDamageCap === 280).toBe(true);
+    const eff31 = EXPANSION_CARD_BY_ID['ballistics-casing-bypass']!.ruleHook.effects[0]!;
+    expect(eff31.kind === 'casing_bypass_core' && eff31.shieldBypassRatio === 0.48).toBe(true);
+    // [Q5 R2 P2-1] Non-finite / missing runtime casingBypassRatio falls back to 0.48 (not stale 0.62)
+    const fb31 = makeQ3Sim(650003, { damage: 100, pierce: 0, knockback: 0 });
+    fb31.tide = 5;
+    expect(applyUpgradeCard(fb31, 'ballistics-casing-bypass')).toBe(true);
+    fb31.expansionMods!.casingBypassRatio = Number.NaN;
+    fb31.turret.throttleTier = 2;
+    const sh = makeTestAsher({ id: 65021, x: TURRET_X, y: 500, hp: 500, maxHp: 500, shield: 500, maxShield: 500, shieldDamageReduction: 0, radius: 16 });
+    fb31.ashers = [sh];
+    stepAndCollect(fb31, 20, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0 }));
+    expect(500 - sh.hp).toBeCloseTo(48, 1);
   });
 });

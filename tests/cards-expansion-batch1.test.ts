@@ -4170,7 +4170,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('exclusiveGroup: corridor_geometry');
     expect(doc).not.toContain('corridor_geometry_override');
     expect(doc).toContain('exclusiveGroup: overheat_stance');
-    expect(doc).toContain("excludedTurrets: ['cinderlob', 'ashrain']");
+    expect(doc).toContain("excludedTurrets: ['cinderlob', 'ashrain', 'mawbore']");
     expect(doc).toContain('炮壁挂件');
     expect(doc).toContain('公路工事');
   });

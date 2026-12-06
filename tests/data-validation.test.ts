@@ -8082,13 +8082,28 @@ describe('Ashtide game data validation', () => {
 
     // 2. [R26-D1 / R27-P1-1] #24 furnace_overpressure_chamber Q2 3-tier lock cut (2->0.80x, 3-4->0.75x, >=5->0.70x) + 5x rifling warning
     const tier5BypassBundle = cloneBundle();
+    const legacy300FurnaceCards = EXPANSION_UPGRADE_CARDS.map((c) =>
+      c.id === 'chassis-furnace-overpressure'
+        ? {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) =>
+                e.kind === 'furnace_overpressure_chamber'
+                  ? { ...e, blastDamagePerStack: 60, blastDamageCap: 300 }
+                  : e,
+              ),
+            },
+          }
+        : c,
+    );
     const tier5BypassRes = validateGameData({
       ...tier5BypassBundle,
       turrets: tier5BypassBundle.turrets.map((t) =>
         t.id === 'ashlance' ? { ...t, stats: { ...t.stats, overheatLockSec: 4.0 } } : t,
       ),
       tunings: FIELD_TUNINGS,
-      expansionCards: EXPANSION_UPGRADE_CARDS,
+      expansionCards: legacy300FurnaceCards,
     });
     expect(
       tier5BypassRes.errors.some(
@@ -8126,12 +8141,21 @@ describe('Ashtide game data validation', () => {
       ),
       '[R26-D1] must reject 2-stack furnace lock=2.15s when Q2 0.80x lock cut yields 79.91 > 72 AoE DPS (1.0x falsely gave 69.90)',
     ).toBe(true);
+    const riflingWarnRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: legacy300FurnaceCards,
+    });
     expect(
-      liveWith3ARes.warnings.some(
+      riflingWarnRes.warnings.some(
         (w) => w.includes('furnace_overpressure_chamber') && w.includes('ashlance') && w.includes('rifling'),
       ),
-      '[R27-P1-1] must warn when 5x barrel-rifling pushes live #24 5-stack AoE DPS above 72 on ashlance',
+      '[R27-P1-1] must warn when 5x barrel-rifling pushes 60/300 #24 5-stack AoE DPS above 72 on ashlance',
     ).toBe(true);
+    expect(
+      liveWith3ARes.warnings.some((w) => w.includes('furnace_overpressure_chamber') && w.includes('rifling')),
+      '[Q5 / R27-P1-1] live #24 (56/280) clears 5x barrel-rifling 60Hz AoE DPS warning across all eligible turrets',
+    ).toBe(false);
 
     // 3. [R26-D5] #31 eliteVariants TTK collapse (slag-aegis-bastion), independent #16+#50 barrier warning, and #59 full partner per-tide caps
     expect(
@@ -8214,19 +8238,59 @@ describe('Ashtide game data validation', () => {
       '[R26-D5] #59 monitor must include #49 maxShieldForgedPerTide (18 + 12 + 12 = 42 > 36, not 18 + 12 = 30)',
     ).toBe(true);
 
-    // 4. [R27-P1-4 / P1-5] Live Batch 3A non-blocking monitors (#59 vs #12/#21 crit wipe, #52 wall coverage < 50%, #33 single-target EV < 0.90)
+    // 4. [R27-P1-4 / P1-5 / Q5] Live Batch 3A clears #59 vs #12/#21 & #52 <50% coverage warnings while synthetic pre-Q5 fixtures still trigger both monitors
+    const legacy3AMonitorRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [
+        ...EXPANSION_UPGRADE_CARDS,
+        ...BATCH3A_EXPANSION_CARDS.map((c) => {
+          if (c.id === 'survival-weld-drone-bay') {
+            return {
+              ...c,
+              draftPolicy: {
+                ...c.draftPolicy,
+                conflictsWithCardIds: (c.draftPolicy.conflictsWithCardIds ?? []).filter(
+                  (id) => id !== 'ballistics-sniper-horizon' && id !== 'chassis-gearshift-surge',
+                ),
+              },
+            };
+          }
+          if (c.id === 'survival-trench-baffle') {
+            return {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'trench_baffle_thorns' ? { ...e, spikeRadiusRoadUnits: 120 } : e,
+                ),
+              },
+            };
+          }
+          return c;
+        }),
+      ],
+    });
     expect(
-      liveWith3ARes.warnings.some(
+      legacy3AMonitorRes.warnings.some(
         (w) => w.includes('survival-weld-drone-bay') && w.includes('ballistics-sniper-horizon'),
       ),
-      '[R27-P1-4] must warn that #59 critChanceOverride=0 silently nullifies co-draftable #12 far crit bonus',
+      '[R27-P1-4] monitor warns when #59 critChanceOverride=0 lacks conflict with #12 far crit bonus',
     ).toBe(true);
     expect(
-      liveWith3ARes.warnings.some(
+      liveWith3ARes.warnings.some((w) => w.includes('survival-weld-drone-bay') && w.includes('nullifies bonus crit')),
+      '[Q5 / R27-P1-4] live #59 conflicts with #12 and #21, clearing both silent-crit-wipe warnings',
+    ).toBe(false);
+    expect(
+      legacy3AMonitorRes.warnings.some(
         (w) => w.includes('survival-trench-baffle') && w.includes('coverage'),
       ),
-      '[R27-P1-5] must warn that #52 turret-center semicircle radius (90px) covers < 50% of 440px defense line',
+      '[R27-P1-5] monitor warns when #52 semicircle radius (90px) covers < 50% of 440px defense line',
     ).toBe(true);
+    expect(
+      liveWith3ARes.warnings.some((w) => w.includes('survival-trench-baffle') && w.includes('coverage')),
+      '[Q5 / R27-P1-5] live #52 (160u = 120px) clears < 50% defense-line coverage warning',
+    ).toBe(false);
     expect(
       liveWith3ARes.warnings.some(
         (w) => w.includes('ballistics-terminal-execution') && w.includes('ridgebreaker'),

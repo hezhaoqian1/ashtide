@@ -521,6 +521,8 @@ const RESONANCE_CFG = readBatch2BEffect('ballistics-resonance-crater', 'resonanc
 const CAPACITOR_CFG = readBatch2BEffect('ballistics-capacitor-strike', 'capacitor_five_hit_strike');
 const SLAG_MINE_CFG = readBatch2BEffect('ballistics-slag-mine-stake', 'slag_mine_stake_deploy');
 const trenchSpikeTargetsScratch: Asher[] = [];
+const cinderletOverlapIdsScratch: number[] = [];
+const cinderletOverlapCountsScratch: number[] = [];
 const CRYO_FIRE_RATE_MULT_FLOOR = 0.46;
 const WELD_DRONE_LEFT_X = 96;
 const WELD_DRONE_RIGHT_X = 444;
@@ -1694,7 +1696,7 @@ export function applyExpansionCardEffect(
     case 'casing_bypass_core': {
       em.hasCasingBypass = true;
       em.casingBypassRatio = round4(
-        clamp(sanitizeFinite(effect.shieldBypassRatio, 0.62, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.shieldBypassRatio, 0.48, 0, 1), 0, 1),
       );
       em.casingHeavyArmorShredBonus = round4(
         clamp(sanitizeFinite(effect.heavyArmorShredBonus, 0.25, 0, 1), 0, 1),
@@ -3807,7 +3809,8 @@ export function applyExpansionConditionalDamageSoftCap(
       em.hasGearshiftSurge === true ||
       em.hasRedlineGovernor === true ||
       em.hasFurnaceOverpressure === true ||
-      em.hasVacuumSlipstream === true);
+      em.hasVacuumSlipstream === true ||
+      em.hasTerminalExecution === true);
   const ruptureBonus =
     (asher.ruptureMarkTicksLeft ?? 0) > 0
       ? clamp(sanitizeFinite(asher.ruptureBonusRatio ?? 0, 0, 0, 10), 0, 10)
@@ -5495,9 +5498,20 @@ export function onMainHitAsherExpansion(
       if (em.hasResonanceCrater === true) handleResonanceCraterHit(state, asher, sourceProjectile, impactX, impactY, volleyId, events, callbacks);
       if (em.hasCapacitorStrike === true) handleCapacitorStrikeHit(state, asher, sourceProjectile, impactX, impactY, volleyId, piercedBeforeHit, events, callbacks);
     }
-    // #39 集束裂渣子雷: non-ricochet main-gun crit spawns delayed cinderlet mines (cooldown 0.40s)
+    // #39 集束裂渣子雷: non-ricochet main-gun crit spawns delayed cinderlet mines (cooldown 0.40s; breach_scatter applies distance falloff)
     if (em.hasClusterCinderlets === true && isCrit === true && state.phase === 'combat' && (em.cinderletCooldownTicks ?? 0) <= 0) {
-      spawnClusterCinderlets(state, impactX, impactY);
+      const cinderletFalloff =
+        sourceProjectile !== undefined &&
+        (sourceProjectile.delivery ?? state.turret.spec.delivery) === 'breach_scatter'
+          ? computeProjectileRangeFalloffMult(
+              sourceProjectile,
+              sourceProjectile.originX ?? state.turret.x,
+              sourceProjectile.originY ?? state.turret.y,
+              impactX,
+              impactY,
+            )
+          : 1;
+      spawnClusterCinderlets(state, impactX, impactY, cinderletFalloff);
     }
     // #46 蚀甲共鸣链: non-ricochet main hit on shielded/hard-shelled target fires shred-scaled resonance arcs
     if (em.hasShredResonance === true && state.phase === 'combat' && (em.shredResonanceCooldownTicks ?? 0) <= 0) {
@@ -5622,26 +5636,6 @@ export function onAsherKilledExpansion(
           : specDmg * maxCapMult;
     const blastDmg = Math.min(preCritOverkill * multiPelletOverkillScale * transferRatio, blastCap);
     if (blastDmg > 0) {
-      em.overkillTriggersThisTick = triggersSoFar + 1;
-      if (volleyId > 0) {
-        const ids = Array.isArray(em.overkillVolleyIds)
-          ? em.overkillVolleyIds
-          : (em.overkillVolleyIds = []);
-        if (ids.length < 8) {
-          ids.push(volleyId);
-        } else {
-          let oldestIdx = 0;
-          let oldestId = Number.MAX_SAFE_INTEGER;
-          for (let i = 0; i < ids.length; i += 1) {
-            const id = ids[i] ?? -1;
-            if (id < oldestId) {
-              oldestId = id;
-              oldestIdx = i;
-            }
-          }
-          ids[oldestIdx] = volleyId;
-        }
-      }
       const coneAngle = hitAngle;
       const halfAngleRad =
         (clamp(sanitizeFinite(em.overkillConeHalfAngleDeg ?? 45, 45, 5, 180), 5, 180) * Math.PI) /
@@ -5687,6 +5681,29 @@ export function onAsherKilledExpansion(
             continue;
           }
           overkillTargetsScratch.push(other);
+        }
+        if (overkillTargetsScratch.length === 0) {
+          return;
+        }
+        em.overkillTriggersThisTick = triggersSoFar + 1;
+        if (volleyId > 0) {
+          const ids = Array.isArray(em.overkillVolleyIds)
+            ? em.overkillVolleyIds
+            : (em.overkillVolleyIds = []);
+          if (ids.length < 8) {
+            ids.push(volleyId);
+          } else {
+            let oldestIdx = 0;
+            let oldestId = Number.MAX_SAFE_INTEGER;
+            for (let i = 0; i < ids.length; i += 1) {
+              const id = ids[i] ?? -1;
+              if (id < oldestId) {
+                oldestId = id;
+                oldestIdx = i;
+              }
+            }
+            ids[oldestIdx] = volleyId;
+          }
         }
         if (overkillTargetsScratch.length > 1) {
           overkillTargetsScratch.sort(compareAshersById);
@@ -6729,6 +6746,7 @@ function resetBatch2BCombatState(em: ExpansionCardModifiers, resetCooldowns: boo
 function applyCircularExpansionBlast(
   state: SimState, cx: number, cy: number, radiusPx: number, rawDamage: number, armorShred: number,
   knockbackPx: number, damageSource: ExpansionDamageSource, events: SimEvent[], callbacks: ExpansionDamageCallbacks,
+  overlapIds?: number[], overlapCounts?: number[],
 ): { readonly hitCount: number; readonly anyKilled: boolean } {
   batch2bBlastTargetsScratch.length = 0; batch2bBlastSurvivedScratch.length = 0;
   let hitCount = 0; let anyKilled = false;
@@ -6744,9 +6762,22 @@ function applyCircularExpansionBlast(
     for (let i = 0; i < batch2bBlastTargetsScratch.length; i += 1) {
       const target = batch2bBlastTargetsScratch[i]!;
       if (!isAsherEngageable(target, state.tick)) continue;
+      let effectiveDamage = rawDamage;
+      if (overlapIds !== undefined && overlapCounts !== undefined) {
+        let slot = -1;
+        for (let oi = 0; oi < overlapIds.length; oi += 1) {
+          if (overlapIds[oi] === target.id) { slot = oi; break; }
+        }
+        const prevHits = slot >= 0 ? overlapCounts[slot]! : 0;
+        if (slot >= 0) overlapCounts[slot] = prevHits + 1;
+        else { overlapIds.push(target.id); overlapCounts.push(1); }
+        if (prevHits === 1) effectiveDamage = rawDamage * 0.5;
+        else if (prevHits === 2) effectiveDamage = rawDamage * 0.25;
+        else if (prevHits >= 3) continue;
+      }
       const dx = target.x - cx; const dy = target.y - cy;
       const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
-      invokeExpansionApplyDamage(callbacks, state, target, rawDamage, armorShred, target.x, target.y, angle, damageSource, events, 2);
+      invokeExpansionApplyDamage(callbacks, state, target, effectiveDamage, armorShred, target.x, target.y, angle, damageSource, events, 2);
       hitCount += 1;
       if (target.hp <= 0) { anyKilled = true; callbacks.markAsherKilled?.(); }
       else if (knockbackPx > 0) {
@@ -7559,7 +7590,7 @@ export function tryRefundTerminalPierceExpansion(state: SimState, proj: Projecti
   return true;
 }
 
-function spawnClusterCinderlets(state: SimState, originX: number, originY: number): void {
+function spawnClusterCinderlets(state: SimState, originX: number, originY: number, falloffMult = 1): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasClusterCinderlets !== true) return;
   const count = Math.max(1, Math.trunc(em.cinderletCount ?? CINDERLET_CFG.cinderletCount));
@@ -7573,7 +7604,8 @@ function spawnClusterCinderlets(state: SimState, originX: number, originY: numbe
   const shred = clamp(sanitizeFinite(em.cinderletArmorShred ?? CINDERLET_CFG.armorShred, CINDERLET_CFG.armorShred, 0, 1), 0, 1);
   const maxGlobal = Math.max(1, Math.trunc(em.cinderletMaxGlobal ?? CINDERLET_CFG.maxGlobalCinderlets));
   const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
-  const mineDmg = round2(Math.min(dmgCap, flatDmg + getUninflatedVolleyBaseDamage(state) * scale) * tuningMult);
+  const safeFalloff = clamp(sanitizeFinite(falloffMult, 1, 0.05, 1), 0.05, 1);
+  const mineDmg = round2(Math.min(dmgCap, flatDmg + getUninflatedVolleyBaseDamage(state) * scale) * safeFalloff * tuningMult);
   const minX = state.world.roadLeft + 18; const maxX = state.world.roadRight - 18;
   const minY = TOP_ENGAGE_Y + 12; const maxY = state.world.defenseLineY - 12;
   if (!Array.isArray(state.cinderlets)) state.cinderlets = [];
@@ -7595,17 +7627,27 @@ function stepCinderletsExpansion(state: SimState, events: SimEvent[], callbacks:
   const cinderlets = state.cinderlets;
   if (!Array.isArray(cinderlets) || cinderlets.length === 0) return;
   let anyKilled = false; let write = 0;
-  for (let i = 0; i < cinderlets.length; i += 1) {
-    const mine = cinderlets[i]!;
-    if (mine.createdAtTick !== state.tick) mine.fuseTicksLeft = Math.max(0, Math.trunc(mine.fuseTicksLeft) - 1);
-    if (mine.fuseTicksLeft <= 0) {
-      const eventsStart = events.length;
-      const res = applyCircularExpansionBlast(state, mine.x, mine.y, mine.blastRadiusPx, mine.damage, mine.armorShred, 0, 'cinderlet_blast', events, callbacks);
-      if (res.anyKilled) anyKilled = true;
-      events.push({ type: 'cinderlet_detonate', tick: state.tick, mineId: mine.id, x: mine.x, y: mine.y, radiusPx: mine.blastRadiusPx, damage: mine.damage, hitCount: res.hitCount, eventSpan: events.length - eventsStart });
-      continue;
+  cinderletOverlapIdsScratch.length = 0;
+  cinderletOverlapCountsScratch.length = 0;
+  try {
+    for (let i = 0; i < cinderlets.length; i += 1) {
+      const mine = cinderlets[i]!;
+      if (mine.createdAtTick !== state.tick) mine.fuseTicksLeft = Math.max(0, Math.trunc(mine.fuseTicksLeft) - 1);
+      if (mine.fuseTicksLeft <= 0) {
+        const eventsStart = events.length;
+        const res = applyCircularExpansionBlast(
+          state, mine.x, mine.y, mine.blastRadiusPx, mine.damage, mine.armorShred, 0, 'cinderlet_blast', events, callbacks,
+          cinderletOverlapIdsScratch, cinderletOverlapCountsScratch,
+        );
+        if (res.anyKilled) anyKilled = true;
+        events.push({ type: 'cinderlet_detonate', tick: state.tick, mineId: mine.id, x: mine.x, y: mine.y, radiusPx: mine.blastRadiusPx, damage: mine.damage, hitCount: res.hitCount, eventSpan: events.length - eventsStart });
+        continue;
+      }
+      cinderlets[write] = mine; write += 1;
     }
-    cinderlets[write] = mine; write += 1;
+  } finally {
+    cinderletOverlapIdsScratch.length = 0;
+    cinderletOverlapCountsScratch.length = 0;
   }
   cinderlets.length = write;
   if (anyKilled) { compactDeadAshersInPlace(state); pruneDeadPainShackles(state); }
@@ -7619,33 +7661,38 @@ export function getTrenchBaffleIncomingMultExpansion(state: SimState, isMelee: b
   return 1;
 }
 
-export function triggerTrenchBaffleSpikesExpansion(state: SimState, events: SimEvent[], callbacks: ExpansionDamageCallbacks): boolean {
+export function triggerTrenchBaffleSpikesExpansion(state: SimState, events: SimEvent[], callbacks: ExpansionDamageCallbacks, attackerX?: number): boolean {
   const em = state.expansionMods;
   if (em === undefined || em.hasTrenchBaffle !== true || state.phase !== 'combat' || (em.trenchSpikeCooldownTicks ?? 0) > 0) return false;
-  em.trenchSpikeCooldownTicks = Math.max(1, Math.trunc(em.trenchSpikeCooldownResetTicks ?? Math.round(TRENCH_CFG.spikeCooldownSec * TICK_RATE)));
   const radiusPx = sanitizeFinite(em.trenchSpikeRadiusRoadUnits ?? TRENCH_CFG.spikeRadiusRoadUnits, TRENCH_CFG.spikeRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
-  const spikeDmg = round2(sanitizeFinite(em.trenchSpikeDamage ?? TRENCH_CFG.spikeDamage, TRENCH_CFG.spikeDamage, 0, 1_000_000) * (1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100))));
-  const shred = clamp(sanitizeFinite(em.trenchSpikeArmorShred ?? TRENCH_CFG.spikeArmorShred, TRENCH_CFG.spikeArmorShred, 0, 1), 0, 1);
-  const originX = state.turret.x; const originY = state.world.defenseLineY; const eventsStart = events.length;
-  let hitCount = 0; trenchSpikeTargetsScratch.length = 0;
+  const minCenterX = state.world.roadLeft + 30;
+  const maxCenterX = state.world.roadRight - 30;
+  const rawCenterX = attackerX !== undefined && Number.isFinite(attackerX) ? attackerX : state.turret.x;
+  const centerX = minCenterX <= maxCenterX ? round2(clamp(rawCenterX, minCenterX, maxCenterX)) : state.turret.x;
+  const originY = state.world.defenseLineY; const eventsStart = events.length;
+  let spikeDmg = 0; let hitCount = 0; trenchSpikeTargetsScratch.length = 0;
   try {
     for (let i = 0; i < state.ashers.length; i += 1) {
       const a = state.ashers[i]!;
       if (!isAsherEngageable(a, state.tick) || a.y > originY + 1e-9) continue;
-      const dx = a.x - originX; const dy = a.y - originY; const reach = radiusPx + a.radius;
+      const dx = a.x - centerX; const dy = a.y - originY; const reach = radiusPx + a.radius;
       if (dx * dx + dy * dy <= reach * reach + 1e-9) trenchSpikeTargetsScratch.push(a);
     }
+    if (trenchSpikeTargetsScratch.length === 0) return false;
+    em.trenchSpikeCooldownTicks = Math.max(1, Math.trunc(em.trenchSpikeCooldownResetTicks ?? Math.round(TRENCH_CFG.spikeCooldownSec * TICK_RATE)));
+    spikeDmg = round2(sanitizeFinite(em.trenchSpikeDamage ?? TRENCH_CFG.spikeDamage, TRENCH_CFG.spikeDamage, 0, 1_000_000) * (1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100))));
+    const shred = clamp(sanitizeFinite(em.trenchSpikeArmorShred ?? TRENCH_CFG.spikeArmorShred, TRENCH_CFG.spikeArmorShred, 0, 1), 0, 1);
     if (trenchSpikeTargetsScratch.length > 1) trenchSpikeTargetsScratch.sort(compareAshersById);
     for (let i = 0; i < trenchSpikeTargetsScratch.length; i += 1) {
       const target = trenchSpikeTargetsScratch[i]!;
       if (!isAsherEngageable(target, state.tick)) continue;
-      const dx = target.x - originX; const dy = target.y - originY;
+      const dx = target.x - centerX; const dy = target.y - originY;
       invokeExpansionApplyDamage(callbacks, state, target, spikeDmg, shred, target.x, target.y, dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2, 'trench_spike', events, 2);
       hitCount += 1; if (target.hp <= 0) callbacks.markAsherKilled?.();
     }
   } finally { trenchSpikeTargetsScratch.length = 0; }
   pruneDeadPainShackles(state);
-  events.push({ type: 'trench_spike', tick: state.tick, x: originX, y: originY, radiusPx, damage: spikeDmg, hitCount, eventSpan: events.length - eventsStart });
+  events.push({ type: 'trench_spike', tick: state.tick, x: centerX, y: originY, radiusPx, damage: spikeDmg, hitCount, eventSpan: events.length - eventsStart });
   return true;
 }
 
