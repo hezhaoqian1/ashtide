@@ -786,6 +786,8 @@ export function resolveExpansionEliteSpawnGroups(
   const validEliteSpecs: AsherSpec[] = [];
   const remainingReduce = Object.create(null) as Record<string, number>;
   const matchingGroupCounts = Object.create(null) as Record<string, number>;
+  const targetSlotsById = Object.create(null) as Record<string, number[]>;
+  const EXACT_SLOT_MATCH_TICKS = Math.round(0.35 * TICK_RATE);
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i]!;
     if (
@@ -822,6 +824,22 @@ export function resolveExpansionEliteSpawnGroups(
       if (dec > 0) {
         remainingReduce[entry.ashlingId] = (remainingReduce[entry.ashlingId] ?? 0) + dec;
         matchingGroupCounts[entry.ashlingId] = 0;
+        if (Number.isFinite(entry.startDelaySec)) {
+          const safeDelayTicks = Math.max(
+            0,
+            Math.round(sanitizeFinite(entry.startDelaySec, 0, 0, 600) * TICK_RATE),
+          );
+          const hasFiniteInterval = Number.isFinite(entry.intervalSec);
+          const safeIntervalTicks = Math.max(
+            3,
+            Math.round(sanitizeFinite(entry.intervalSec, 1, 0.05, 60) * TICK_RATE),
+          );
+          const targetSlots = targetSlotsById[entry.ashlingId] ?? (targetSlotsById[entry.ashlingId] = []);
+          const slotMatches = hasFiniteInterval ? Math.min(clampedCount, dec) : 1;
+          for (let k = 0; k < slotMatches; k += 1) {
+            targetSlots.push(safeDelayTicks + k * safeIntervalTicks);
+          }
+        }
       }
     }
   }
@@ -862,10 +880,103 @@ export function resolveExpansionEliteSpawnGroups(
       matchingGroupCounts[id] = remainingMatches - 1;
       const nextCount = safeCount - deducted;
       if (nextCount > 0) {
-        resolved.push({
-          ...grp,
-          count: nextCount,
-        });
+        const targetSlots = targetSlotsById[id];
+        if (targetSlots !== undefined && targetSlots.length > 0) {
+          const grpStart = Math.max(
+            0,
+            Math.trunc(sanitizeFinite(grp.startDelayTicks ?? 0, 0, 0, 1_000_000)),
+          );
+          const grpInterval = Math.max(
+            1,
+            Math.trunc(sanitizeFinite(grp.spawnIntervalTicks, 1, 1, 1_000_000)),
+          );
+          const removed = new Uint8Array(safeCount);
+          let removedCount = 0;
+          // Phase A: Replace exact/near-colliding (< 0.35s) base slot(s) matched to elite spawn timestamps
+          for (let ti = 0; ti < targetSlots.length && removedCount < deducted; ti += 1) {
+            const targetTick = targetSlots[ti]!;
+            if (targetTick < 0) {
+              continue;
+            }
+            let bestSIdx = -1;
+            let bestDist = EXACT_SLOT_MATCH_TICKS;
+            for (let sIdx = 0; sIdx < safeCount; sIdx += 1) {
+              if (removed[sIdx] !== 0) {
+                continue;
+              }
+              const dist = Math.abs(grpStart + sIdx * grpInterval - targetTick);
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestSIdx = sIdx;
+              }
+            }
+            if (bestSIdx >= 0) {
+              removed[bestSIdx] = 1;
+              removedCount += 1;
+              targetSlots[ti] = -1;
+            }
+          }
+          // Phase B: Deduct any remaining replacement quota from tail slots
+          for (let sIdx = safeCount - 1; sIdx >= 0 && removedCount < deducted; sIdx -= 1) {
+            if (removed[sIdx] === 0) {
+              removed[sIdx] = 1;
+              removedCount += 1;
+            }
+          }
+          // Fast path: if only tail slots were removed, emit the exact single truncated group
+          let pureTailRemoval = true;
+          for (let sIdx = 0; sIdx < nextCount; sIdx += 1) {
+            if (removed[sIdx] !== 0) {
+              pureTailRemoval = false;
+              break;
+            }
+          }
+          if (pureTailRemoval) {
+            resolved.push({
+              ...grp,
+              count: nextCount,
+            });
+          } else {
+            // Split around removed interior/leading slot(s), preserving exact timestamps and per-slot laneX
+            const srcLaneX = grp.laneX && grp.laneX.length > 0 ? grp.laneX : undefined;
+            let sIdx = 0;
+            while (sIdx < safeCount) {
+              if (removed[sIdx] !== 0) {
+                sIdx += 1;
+                continue;
+              }
+              const runStart = sIdx;
+              while (sIdx < safeCount && removed[sIdx] === 0) {
+                sIdx += 1;
+              }
+              const runLen = sIdx - runStart;
+              const runDelay = grpStart + runStart * grpInterval;
+              if (srcLaneX !== undefined) {
+                const runLaneX: number[] = [];
+                for (let k = 0; k < runLen; k += 1) {
+                  runLaneX.push(srcLaneX[(runStart + k) % srcLaneX.length]!);
+                }
+                resolved.push({
+                  ...grp,
+                  count: runLen,
+                  startDelayTicks: runDelay,
+                  laneX: runLaneX,
+                });
+              } else {
+                resolved.push({
+                  ...grp,
+                  count: runLen,
+                  startDelayTicks: runDelay,
+                });
+              }
+            }
+          }
+        } else {
+          resolved.push({
+            ...grp,
+            count: nextCount,
+          });
+        }
       }
     } else {
       resolved.push(grp);

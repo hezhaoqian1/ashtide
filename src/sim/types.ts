@@ -308,6 +308,7 @@ export interface Asher {
   lastPainShackleSourceTick?: number;
   stunTicksLeft?: number;
   lastStunAppliedTick?: number;
+  lastStunWakeTick?: number;
   offscreenStaged?: boolean;
   eliteAffix?: AshlingEliteAffixId;
 }
@@ -932,6 +933,7 @@ export interface TurretHitEvent {
   readonly attackKind?: 'breach' | 'melee' | 'spit' | 'barrage';
   readonly isSelfBurn?: boolean;
   readonly blockedByAegis?: boolean;
+  readonly appliedHeat?: number;
 }
 
 export interface TideStartEvent {

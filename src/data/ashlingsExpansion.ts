@@ -24,8 +24,6 @@ export interface AshlingDebutMeta {
   readonly cue: string;
   readonly accentHex: number;
   readonly steadyAccentHex: number;
-  readonly sigilAccentHex?: number;
-  readonly sigilSteadyAccentHex?: number;
 }
 
 export interface ExpansionAshlingDef extends AshlingDef {
@@ -949,7 +947,7 @@ const AFFIX_SURGE: AshlingEliteAffixDef = {
   name: '疾袭',
   cue: '行进提速22%且击退抗性保底35% · 优先截停',
   minTide: ASHLING_ELITE_DEBUT_TIDE,
-  hpMultiplier: 1.1,
+  hpMultiplier: 1.35,
   speedMultiplier: 1.22,
   kbResistFloor: 0.35,
   accentHex: 0xfb7185,
@@ -987,7 +985,7 @@ const AFFIX_FISSION: AshlingEliteAffixDef = {
 const AFFIX_SCORCH_WAKE: AshlingEliteAffixDef = {
   id: 'scorch-wake',
   name: '灼尾',
-  cue: '行进提速8% · 触线额外+12炮热（盾壁可挡）',
+  cue: '行进提速8% · 触线额外+12炮热（剥蚀护板可挡）',
   minTide: ASHLING_ELITE_DEBUT_TIDE,
   hpMultiplier: 1.15,
   speedMultiplier: 1.08,
@@ -1191,7 +1189,7 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       ashlingId: 'fissure-husk',
       affixId: 'surge',
       count: 1,
-      startDelaySec: 7.95,
+      startDelaySec: 2.7,
       intervalSec: 1.05,
       replaceBaseCount: 1,
     },
@@ -1259,7 +1257,7 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       ashlingId: 'fissure-husk',
       affixId: 'surge',
       count: 1,
-      startDelaySec: 6.0,
+      startDelaySec: 2.0,
       intervalSec: 1.0,
       replaceBaseCount: 1,
     },
@@ -1277,7 +1275,7 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       ashlingId: 'slag-aegis',
       affixId: 'bastion',
       count: 1,
-      startDelaySec: 1.1,
+      startDelaySec: 1.0,
       intervalSec: 4.6,
       replaceBaseCount: 1,
     },
@@ -1361,7 +1359,7 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       ashlingId: 'fissure-husk',
       affixId: 'surge',
       count: 1,
-      startDelaySec: 5.5,
+      startDelaySec: 1.9,
       intervalSec: 0.9,
       replaceBaseCount: 1,
     },
@@ -1395,7 +1393,7 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       ashlingId: 'fissure-husk',
       affixId: 'surge',
       count: 2,
-      startDelaySec: 4.52,
+      startDelaySec: 1.88,
       intervalSec: 0.88,
       replaceBaseCount: 2,
     },

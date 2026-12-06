@@ -582,8 +582,8 @@ export function isEliteAffixAllowedOnTide(
  * - Enforces `'bastion'` real `armorShred`-interactive shield DR (1.3x shield on shielded species,
  *   preserving `#7 slag-aegis` `isGlassCoreHeavyShield`; ablative plating shield `max(16, 35% HP)`
  *   with `35%` DR on unshielded species) and strictly non-downgrading hardness (`base >= 0.85` kept).
- * - Leaves `turretHeatOnHit` untouched on the spec so `'scorch-wake'` applies `+5` strictly on
- *   contact breach (never double-dipping ranged spit heat even on synthetic fixtures).
+ * - Leaves `turretHeatOnHit` untouched on the spec so `'scorch-wake'` applies SSOT `breachHeatBonus`
+ *   (`+12`) strictly on contact breach (never double-dipping ranged spit heat even on synthetic fixtures).
  */
 export function applyEliteAffixToSpec(
   spec: AsherSpec,
