@@ -20,6 +20,7 @@ import {
   TICK_RATE,
   TURRET_X,
   createSimState,
+  stepSim,
   turretDefToCreateSimOptions,
   type AsherSpec,
   type SimState,
@@ -2043,6 +2044,382 @@ describe('Core Tactile Feel #3 — Diegetic r=10 Reticle Thermal Arc & Redline S
       scene.events.emit('shutdown');
       expect(s.wasInThermalBrink).toBe(false);
       expect(s.thermalBrinkAudioCooldownMs).toBe(0);
+    } finally {
+      scene.events.emit('shutdown');
+    }
+  });
+
+  it('9. mirrors sim #24 chassis-furnace-overpressure Redline suppression, honors custom redlineMaxRatio, preserves Brink safety cues, sanitizes non-finite inputs, and keeps Canvas2D parity', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+
+    try {
+      s.sim = makeCombatSim('ashrain', 9109);
+      s.aimX = 270;
+      s.aimY = 360;
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+      s.prefersReducedMotion = false;
+      s.fxGfx.recordTriangles = true;
+
+      const maxHeat = s.sim.turret.spec.maxHeat;
+      expect(maxHeat).toBeGreaterThan(0);
+      const em = (s.sim.expansionMods ??
+        (s.sim.expansionMods = {} as NonNullable<SimState['expansionMods']>)) as NonNullable<
+        SimState['expansionMods']
+      >;
+
+      // 9a. #24 chassis-furnace-overpressure in Tier 3 (70%–87% heat):
+      // sim.turret.inRedlineZone === false -> arc stays below-redline (0xe0be8a Flash-ON / 0xc8a472 Flash-OFF), 0 Redline ticks
+      em.hasFurnaceOverpressure = true;
+      em.furnaceOverpressureArmed = false;
+      em.furnaceStacks = 0;
+      s.sim.turret.throttleTier = 3;
+      s.sim.turret.heat = maxHeat * 0.78;
+      stepSim(s.sim, { aimX: s.aimX, aimY: s.aimY, holdFire: false, throttleTier: 3 });
+      expect(s.sim.turret.throttleTier).toBe(3);
+      expect(s.sim.turret.heat / maxHeat).toBeGreaterThanOrEqual(0.7);
+      expect(s.sim.turret.heat / maxHeat).toBeLessThan(0.88);
+      expect(s.sim.turret.inRedlineZone).toBe(false);
+
+      for (const heatFrac of [0.72, 0.78, 0.87] as const) {
+        s.sim.turret.heat = maxHeat * heatFrac;
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        expect(s.fxGfx.strokePathCalls).toBe(0);
+        expect(s.fxGfx.fillPathCalls).toBe(0);
+        expect(s.fxGfx.arcCalls).toBe(0);
+        let c = classifyReticleRingTris(
+          s.fxGfx.triangles,
+          s.lastReticleX,
+          s.lastReticleY,
+          s.lastReticleColor,
+        );
+        expect(c.thermalArc.length, `#24 T3 heat=${heatFrac}: arc rendered`).toBeGreaterThan(0);
+        expect(c.thermalArc[0]!.color, `#24 T3 heat=${heatFrac}: below-redline ON color`).toBe(
+          0xe0be8a,
+        );
+        expect(c.redlineTick, `#24 T3 heat=${heatFrac}: 0 Redline ticks`).toHaveLength(0);
+
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        c = classifyReticleRingTris(
+          s.fxGfx.triangles,
+          s.lastReticleX,
+          s.lastReticleY,
+          s.lastReticleColor,
+        );
+        expect(c.thermalArc[0]!.color, `#24 T3 heat=${heatFrac}: below-redline OFF color`).toBe(
+          0xc8a472,
+        );
+        expect(c.redlineTick, `#24 T3 Flash-OFF heat=${heatFrac}: 0 Redline ticks`).toHaveLength(0);
+      }
+
+      // 9b. #24 in Tier 1 & Tier 2 with furnaceOverpressureArmed = true && furnaceStacks > 0 -> Redline suppressed
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+      for (const tier of [1, 2] as const) {
+        s.sim.turret.throttleTier = tier;
+        em.furnaceOverpressureArmed = true;
+        em.furnaceStacks = 2;
+        s.sim.turret.heat = maxHeat * 0.78;
+        stepSim(s.sim, { aimX: s.aimX, aimY: s.aimY, holdFire: false, throttleTier: tier });
+        expect(s.sim.turret.inRedlineZone, `#24 T${tier} armed sim inRedlineZone`).toBe(false);
+
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        const c = classifyReticleRingTris(
+          s.fxGfx.triangles,
+          s.lastReticleX,
+          s.lastReticleY,
+          s.lastReticleColor,
+        );
+        expect(c.thermalArc.length).toBeGreaterThan(0);
+        expect(c.thermalArc[0]!.color, `#24 T${tier} armed: below-redline color`).toBe(0xe0be8a);
+        expect(c.redlineTick, `#24 T${tier} armed: 0 Redline ticks`).toHaveLength(0);
+      }
+
+      // 9c. #24 in Tier 1/2 with furnaceOverpressureArmed = false OR furnaceStacks = 0 -> native Redline works normally
+      for (const cfg of [
+        { label: 'T2 unarmed', tier: 2 as const, armed: false, stacks: 0 },
+        { label: 'T1 armed-zero-stacks', tier: 1 as const, armed: true, stacks: 0 },
+      ]) {
+        s.sim.turret.throttleTier = cfg.tier;
+        em.furnaceOverpressureArmed = cfg.armed;
+        em.furnaceStacks = cfg.stacks;
+        s.sim.turret.heat = maxHeat * 0.78;
+        stepSim(s.sim, { aimX: s.aimX, aimY: s.aimY, holdFire: false, throttleTier: cfg.tier });
+        expect(s.sim.turret.inRedlineZone, `#24 ${cfg.label} sim inRedlineZone`).toBe(true);
+
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        const c = classifyReticleRingTris(
+          s.fxGfx.triangles,
+          s.lastReticleX,
+          s.lastReticleY,
+          s.lastReticleColor,
+        );
+        expect(c.thermalArc[0]!.color, `#24 ${cfg.label}: native Redline gold`).toBe(0xf5be58);
+        expect(c.redlineTick, `#24 ${cfg.label}: 2 Redline ticks`).toHaveLength(2);
+        expect(c.redlineTick[0]!.color, `#24 ${cfg.label}: hot cream tick`).toBe(0xfef3c7);
+      }
+
+      // 9d. #24 at Brink (>= 88% heat): Brink crimson arc + playThermalBrinkTick() STILL fire normally
+      const brinkSpy = vi.spyOn(s.soundEngine, 'playThermalBrinkTick');
+      s.pointerDownLeft = true;
+      s.wasInThermalBrink = false;
+      s.thermalBrinkAudioCooldownMs = 0;
+
+      // Tier 3 suppressed at 90% heat -> Brink crimson arc, 0 Redline ticks, Brink audio fires once
+      s.sim.turret.throttleTier = 3;
+      em.furnaceOverpressureArmed = false;
+      em.furnaceStacks = 0;
+      s.sim.turret.heat = maxHeat * 0.9;
+      s.updateVisualEffects(16, 16, 0, 16);
+      expect(brinkSpy).toHaveBeenCalledTimes(1);
+      expect(s.wasInThermalBrink).toBe(true);
+
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      let brinkC = classifyReticleRingTris(
+        s.fxGfx.triangles,
+        s.lastReticleX,
+        s.lastReticleY,
+        s.lastReticleColor,
+      );
+      expect(brinkC.thermalArc[0]!.color).toBe(0xf27d5f);
+      expect(brinkC.redlineTick).toHaveLength(0);
+
+      // Cool below exit hysteresis & let cooldown expire, then verify Tier 1 armed Brink also fires
+      s.sim.turret.throttleTier = 1;
+      em.furnaceOverpressureArmed = true;
+      em.furnaceStacks = 2;
+      s.sim.turret.heat = maxHeat * 0.7;
+      s.updateVisualEffects(900, 900, 0, 900);
+      expect(s.wasInThermalBrink).toBe(false);
+      expect(s.thermalBrinkAudioCooldownMs).toBe(0);
+
+      s.sim.turret.heat = maxHeat * 0.9;
+      s.updateVisualEffects(16, 16, 0, 16);
+      expect(brinkSpy).toHaveBeenCalledTimes(2);
+      expect(s.wasInThermalBrink).toBe(true);
+
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      brinkC = classifyReticleRingTris(
+        s.fxGfx.triangles,
+        s.lastReticleX,
+        s.lastReticleY,
+        s.lastReticleColor,
+      );
+      expect(brinkC.thermalArc[0]!.color).toBe(0xf27d5f);
+      expect(brinkC.redlineTick).toHaveLength(0);
+      s.pointerDownLeft = false;
+
+      // 9e. Custom redlineMaxRatio < 0.88 (0.80) at 75% vs 84% vs 88% heat, plus inverted redlineMaxRatio < redlineMinRatio
+      em.hasFurnaceOverpressure = false;
+      em.furnaceOverpressureArmed = false;
+      em.furnaceStacks = 0;
+      s.sim.turret.throttleTier = 1;
+      s.sim.turret.redlineMinRatio = 0.7;
+      s.sim.turret.redlineMaxRatio = 0.8;
+
+      // 75% inside [70%, 80%] -> Redline gold arc + hot cream tick
+      s.sim.turret.heat = maxHeat * 0.75;
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      let customC = classifyReticleRingTris(
+        s.fxGfx.triangles,
+        s.lastReticleX,
+        s.lastReticleY,
+        s.lastReticleColor,
+      );
+      expect(customC.thermalArc[0]!.color).toBe(0xf5be58);
+      expect(customC.redlineTick).toHaveLength(2);
+      expect(customC.redlineTick[0]!.color).toBe(0xfef3c7);
+
+      // 84% above redlineMax (80%) and below Brink (88%) -> below-redline arc + tickHot = false (0xf5be58 ON / 0xd4a458 OFF)
+      s.sim.turret.heat = maxHeat * 0.84;
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      customC = classifyReticleRingTris(
+        s.fxGfx.triangles,
+        s.lastReticleX,
+        s.lastReticleY,
+        s.lastReticleColor,
+      );
+      expect(customC.thermalArc[0]!.color).toBe(0xe0be8a);
+      expect(customC.redlineTick).toHaveLength(2);
+      expect(customC.redlineTick[0]!.color).toBe(0xf5be58);
+
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      customC = classifyReticleRingTris(
+        s.fxGfx.triangles,
+        s.lastReticleX,
+        s.lastReticleY,
+        s.lastReticleColor,
+      );
+      expect(customC.thermalArc[0]!.color).toBe(0xc8a472);
+      expect(customC.redlineTick).toHaveLength(2);
+      expect(customC.redlineTick[0]!.color).toBe(0xd4a458);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+
+      // 88% at Brink -> Brink crimson arc
+      s.sim.turret.heat = maxHeat * 0.88;
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      customC = classifyReticleRingTris(
+        s.fxGfx.triangles,
+        s.lastReticleX,
+        s.lastReticleY,
+        s.lastReticleColor,
+      );
+      expect(customC.thermalArc[0]!.color).toBe(0xf27d5f);
+
+      // Inverted range redlineMaxRatio (0.60) < redlineMinRatio (0.70) -> below-redline arc + 0 Redline ticks
+      s.sim.turret.redlineMaxRatio = 0.6;
+      s.sim.turret.heat = maxHeat * 0.75;
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      customC = classifyReticleRingTris(
+        s.fxGfx.triangles,
+        s.lastReticleX,
+        s.lastReticleY,
+        s.lastReticleColor,
+      );
+      expect(customC.thermalArc[0]!.color).toBe(0xe0be8a);
+      expect(customC.redlineTick).toHaveLength(0);
+
+      // 9f. Non-finite / invalid furnaceStacks, throttleTier & redlineMaxRatio sanitization guards + Canvas2D fallback parity
+      s.sim.turret.redlineMinRatio = 0.7;
+      s.sim.turret.redlineMaxRatio = 0.9;
+      s.sim.turret.heat = maxHeat * 0.78;
+      em.hasFurnaceOverpressure = true;
+      em.furnaceOverpressureArmed = true;
+      s.sim.turret.throttleTier = 1;
+      for (const badStacks of [Number.NaN, Number.POSITIVE_INFINITY, -2] as const) {
+        em.furnaceStacks = badStacks;
+        s.fxGfx.clear();
+        expect(() => s.renderWorld(1)).not.toThrow();
+        const c = classifyReticleRingTris(
+          s.fxGfx.triangles,
+          s.lastReticleX,
+          s.lastReticleY,
+          s.lastReticleColor,
+        );
+        expect(c.thermalArc[0]!.color, `bad furnaceStacks=${badStacks}: native Redline`).toBe(
+          0xf5be58,
+        );
+        expect(c.redlineTick, `bad furnaceStacks=${badStacks}: 2 ticks`).toHaveLength(2);
+      }
+
+      // Non-finite throttleTier with #24 unarmed falls back via clampThrottleTier to Tier 1 (not suppressed)
+      em.furnaceOverpressureArmed = false;
+      em.furnaceStacks = 0;
+      (s.sim.turret as { throttleTier: number }).throttleTier = Number.NaN;
+      s.fxGfx.clear();
+      expect(() => s.renderWorld(1)).not.toThrow();
+      let sanC = classifyReticleRingTris(
+        s.fxGfx.triangles,
+        s.lastReticleX,
+        s.lastReticleY,
+        s.lastReticleColor,
+      );
+      expect(sanC.thermalArc[0]!.color).toBe(0xf5be58);
+      expect(sanC.redlineTick).toHaveLength(2);
+
+      // Non-finite / <= 0 / > 1 redlineMaxRatio sanitization
+      em.hasFurnaceOverpressure = false;
+      s.sim.turret.throttleTier = 1;
+      for (const badMax of [
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+        0,
+        -0.5,
+        1.5,
+      ] as const) {
+        s.sim.turret.redlineMaxRatio = badMax;
+        s.sim.turret.heat = maxHeat * 0.78;
+        s.fxGfx.clear();
+        expect(() => s.renderWorld(1)).not.toThrow();
+        for (const t of s.fxGfx.triangles) {
+          expect(Number.isFinite(t.x0) && Number.isFinite(t.y0)).toBe(true);
+          expect(Number.isFinite(t.x1) && Number.isFinite(t.y1)).toBe(true);
+          expect(Number.isFinite(t.x2) && Number.isFinite(t.y2)).toBe(true);
+        }
+        sanC = classifyReticleRingTris(
+          s.fxGfx.triangles,
+          s.lastReticleX,
+          s.lastReticleY,
+          s.lastReticleColor,
+        );
+        expect(sanC.thermalArc[0]!.color, `bad redlineMaxRatio=${badMax}: sanitized Redline`).toBe(
+          0xf5be58,
+        );
+        expect(sanC.redlineTick, `bad redlineMaxRatio=${badMax}: 2 ticks`).toHaveLength(2);
+      }
+
+      // Canvas2D fallback parity (fillTriangle = undefined)
+      const origFillTriangle = s.fxGfx.fillTriangle;
+      (s.fxGfx as unknown as { fillTriangle: unknown }).fillTriangle = undefined;
+      s.fxGfx.recordTriangles = false;
+      s.fxGfx.recordPaths = true;
+
+      // Canvas2D: #24 Tier 3 suppressed at 78% heat -> below-redline arc (0xe0be8a), 0 Redline ticks (w = 1.2)
+      em.hasFurnaceOverpressure = true;
+      em.furnaceOverpressureArmed = false;
+      em.furnaceStacks = 0;
+      s.sim.turret.throttleTier = 3;
+      s.sim.turret.redlineMaxRatio = 0.9;
+      s.sim.turret.heat = maxHeat * 0.78;
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      expect(
+        s.fxGfx.strokedPaths.find((p) => Math.abs(p.width - 2.0) < 1e-4 && p.color === 0xe0be8a),
+        'Canvas2D #24 T3: below-redline w=2.0 arc',
+      ).toBeDefined();
+      expect(
+        s.fxGfx.strokedPaths.filter((p) => Math.abs(p.width - 1.2) < 1e-4),
+        'Canvas2D #24 T3: 0 Redline tick paths',
+      ).toHaveLength(0);
+
+      // Canvas2D: #24 Tier 1 armed suppressed at 78% heat -> below-redline arc (0xe0be8a), 0 Redline ticks
+      s.sim.turret.throttleTier = 1;
+      em.furnaceOverpressureArmed = true;
+      em.furnaceStacks = 2;
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      expect(
+        s.fxGfx.strokedPaths.find((p) => Math.abs(p.width - 2.0) < 1e-4 && p.color === 0xe0be8a),
+        'Canvas2D #24 T1 armed: below-redline w=2.0 arc',
+      ).toBeDefined();
+      expect(
+        s.fxGfx.strokedPaths.filter((p) => Math.abs(p.width - 1.2) < 1e-4),
+        'Canvas2D #24 T1 armed: 0 Redline tick paths',
+      ).toHaveLength(0);
+
+      // Canvas2D: custom redlineMaxRatio = 0.80 at 84% heat -> below-redline arc (0xe0be8a) + non-hot tick (0xf5be58)
+      em.hasFurnaceOverpressure = false;
+      em.furnaceOverpressureArmed = false;
+      em.furnaceStacks = 0;
+      s.sim.turret.redlineMaxRatio = 0.8;
+      s.sim.turret.heat = maxHeat * 0.84;
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      expect(
+        s.fxGfx.strokedPaths.find((p) => Math.abs(p.width - 2.0) < 1e-4 && p.color === 0xe0be8a),
+        'Canvas2D redlineMax=0.80 @ 84%: below-redline w=2.0 arc',
+      ).toBeDefined();
+      const c2dTick = s.fxGfx.strokedPaths.find((p) => Math.abs(p.width - 1.2) < 1e-4);
+      expect(c2dTick, 'Canvas2D redlineMax=0.80 @ 84%: Redline tick present').toBeDefined();
+      expect(c2dTick!.color, 'Canvas2D redlineMax=0.80 @ 84%: tickHot=false color').toBe(0xf5be58);
+
+      s.fxGfx.fillTriangle = origFillTriangle;
+      s.fxGfx.recordPaths = false;
     } finally {
       scene.events.emit('shutdown');
     }
