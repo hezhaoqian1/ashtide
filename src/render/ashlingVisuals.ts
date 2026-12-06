@@ -1441,7 +1441,7 @@ export function fillThickLineFast(
   alpha: number,
   clipBounds?: TurretClipBounds,
   skipFillStyle = false,
-): void {
+): boolean {
   if (
     !Number.isFinite(x0) ||
     !Number.isFinite(y0) ||
@@ -1452,16 +1452,16 @@ export function fillThickLineFast(
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
-    return;
+    return false;
   }
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
+    return false;
   }
   const dx = x1 - x0;
   const dy = y1 - y0;
   const lenSq = dx * dx + dy * dy;
   if (!(lenSq > 1e-9)) {
-    return;
+    return false;
   }
   if (isFastTriangleGraphics(g)) {
     const invLen = (width * 0.5) / Math.sqrt(lenSq);
@@ -1479,13 +1479,13 @@ export function fillThickLineFast(
       g.fillStyle(color, alpha);
     }
     fillQuadFast(g, ax, ay, bx, by, cx, cy, ex, ey, clipBounds);
-    return;
+    return true;
   }
   if (clipBounds !== undefined) {
     const invLen = (width * 0.5) / Math.sqrt(lenSq);
     const nx = -dy * invLen;
     const ny = dx * invLen;
-    fillClippedStyledQuadCanvas2D(
+    return fillClippedStyledQuadCanvas2D(
       g,
       x0 + nx,
       y0 + ny,
@@ -1503,13 +1503,13 @@ export function fillThickLineFast(
       alpha,
       skipFillStyle,
     );
-    return;
   }
   g.lineStyle(width, color, alpha);
   g.beginPath();
   g.moveTo(x0, y0);
   g.lineTo(x1, y1);
   g.strokePath();
+  return true;
 }
 
 function drawBarricadeStripFast(
@@ -2476,19 +2476,28 @@ export function drawSlagAegisDetailOverlay(
   g.fillStyle(coreInnerColor, coreInnerAlpha);
   fillDiskFast(g, cx, cy - r * 0.04, coreR * 0.52, CORE_DISK_UNIT_8, clipBounds);
 
-  // Bilateral jagged armor-shatter fracture lines along exposed flanks (batched fillStyle: 4 -> 1)
+  // Bilateral jagged armor-shatter fracture lines along exposed flanks (batched fillStyle: 4 -> 1; lazy Canvas2D 0 phantom fillStyle)
   const crackColor =
     effFlash > 0
       ? lerpColorHex(SLAG_AEGIS_CORE_STEADY_OUTER, SLAG_AEGIS_CORE_FLASH_OUTER, effFlash)
       : SLAG_AEGIS_CORE_STEADY_OUTER;
   const crackAlpha = clamp(0.88 + 0.08 * effFlash, 0, 0.96);
-  g.fillStyle(crackColor, crackAlpha);
+  let crackStyled = isFastTriangleGraphics(g);
+  if (crackStyled) {
+    g.fillStyle(crackColor, crackAlpha);
+  }
   // Left jagged fracture
-  fillThickLineFast(g, cx - r * 0.62, cy - r * 0.24, cx - r * 0.38, cy - r * 0.04, 1.8, crackColor, crackAlpha, clipBounds, true);
-  fillThickLineFast(g, cx - r * 0.38, cy - r * 0.04, cx - r * 0.54, cy + r * 0.24, 1.8, crackColor, crackAlpha, clipBounds, true);
+  crackStyled =
+    fillThickLineFast(g, cx - r * 0.62, cy - r * 0.24, cx - r * 0.38, cy - r * 0.04, 1.8, crackColor, crackAlpha, clipBounds, crackStyled) ||
+    crackStyled;
+  crackStyled =
+    fillThickLineFast(g, cx - r * 0.38, cy - r * 0.04, cx - r * 0.54, cy + r * 0.24, 1.8, crackColor, crackAlpha, clipBounds, crackStyled) ||
+    crackStyled;
   // Right jagged fracture
-  fillThickLineFast(g, cx + r * 0.62, cy - r * 0.24, cx + r * 0.38, cy - r * 0.04, 1.8, crackColor, crackAlpha, clipBounds, true);
-  fillThickLineFast(g, cx + r * 0.38, cy - r * 0.04, cx + r * 0.54, cy + r * 0.24, 1.8, crackColor, crackAlpha, clipBounds, true);
+  crackStyled =
+    fillThickLineFast(g, cx + r * 0.62, cy - r * 0.24, cx + r * 0.38, cy - r * 0.04, 1.8, crackColor, crackAlpha, clipBounds, crackStyled) ||
+    crackStyled;
+  fillThickLineFast(g, cx + r * 0.38, cy - r * 0.04, cx + r * 0.54, cy + r * 0.24, 1.8, crackColor, crackAlpha, clipBounds, crackStyled);
 
   // Slender exposed Flash-modulated warm-gold twin ocular slits (matching swarm_lod 0xd99226 -> 0xfde68a)
   g.fillStyle(crackColor, 1);
@@ -2701,31 +2710,37 @@ export function drawScorchHexerDetailOverlay(
   const centerProngW = 1.9 + 0.6 * charge;
   const sideProngAlpha = 0.88 + 0.1 * effFlash;
   const centerProngAlpha = 0.92 + 0.06 * effFlash;
-  g.fillStyle(0x0d1015, 0.84);
-  fillThickLineFast(
-    g,
-    cx - r * 0.48 + 0.07,
-    cy + r * 0.36 - 0.8,
-    cx - r * 0.54 - 0.09,
-    cy + r * 1.04 + 1.0,
-    sideProngW + 2.2,
-    0x0d1015,
-    0.84,
-    clipBounds,
-    true,
-  );
-  fillThickLineFast(
-    g,
-    cx + r * 0.48 - 0.07,
-    cy + r * 0.36 - 0.8,
-    cx + r * 0.54 + 0.09,
-    cy + r * 1.04 + 1.0,
-    sideProngW + 2.2,
-    0x0d1015,
-    0.84,
-    clipBounds,
-    true,
-  );
+  const hexerFastTri = isFastTriangleGraphics(g);
+  let prongBackStyled = hexerFastTri;
+  if (prongBackStyled) {
+    g.fillStyle(0x0d1015, 0.84);
+  }
+  prongBackStyled =
+    fillThickLineFast(
+      g,
+      cx - r * 0.48 + 0.07,
+      cy + r * 0.36 - 0.8,
+      cx - r * 0.54 - 0.09,
+      cy + r * 1.04 + 1.0,
+      sideProngW + 2.2,
+      0x0d1015,
+      0.84,
+      clipBounds,
+      prongBackStyled,
+    ) || prongBackStyled;
+  prongBackStyled =
+    fillThickLineFast(
+      g,
+      cx + r * 0.48 - 0.07,
+      cy + r * 0.36 - 0.8,
+      cx + r * 0.54 + 0.09,
+      cy + r * 1.04 + 1.0,
+      sideProngW + 2.2,
+      0x0d1015,
+      0.84,
+      clipBounds,
+      prongBackStyled,
+    ) || prongBackStyled;
   fillThickLineFast(
     g,
     cx,
@@ -2736,21 +2751,25 @@ export function drawScorchHexerDetailOverlay(
     0x0d1015,
     0.84,
     clipBounds,
-    true,
+    prongBackStyled,
   );
-  g.fillStyle(outerColor, sideProngAlpha);
-  fillThickLineFast(
-    g,
-    cx - r * 0.48,
-    cy + r * 0.36,
-    cx - r * 0.54,
-    cy + r * 1.04,
-    sideProngW,
-    outerColor,
-    sideProngAlpha,
-    clipBounds,
-    true,
-  );
+  let sideProngStyled = hexerFastTri;
+  if (sideProngStyled) {
+    g.fillStyle(outerColor, sideProngAlpha);
+  }
+  sideProngStyled =
+    fillThickLineFast(
+      g,
+      cx - r * 0.48,
+      cy + r * 0.36,
+      cx - r * 0.54,
+      cy + r * 1.04,
+      sideProngW,
+      outerColor,
+      sideProngAlpha,
+      clipBounds,
+      sideProngStyled,
+    ) || sideProngStyled;
   fillThickLineFast(
     g,
     cx + r * 0.48,
@@ -2761,7 +2780,7 @@ export function drawScorchHexerDetailOverlay(
     outerColor,
     sideProngAlpha,
     clipBounds,
-    true,
+    sideProngStyled,
   );
   fillThickLineFast(
     g,
@@ -3584,46 +3603,53 @@ export function drawAshWarderDetailOverlay(
     clipBounds,
   );
 
-  // Glowing teal outer wing antenna blades & horizontal conduits (batched fillStyle: 4 -> 1; 8 tris)
-  g.fillStyle(wingTealColor, wingTealAlpha);
-  fillThickLineFast(
-    g,
-    cx + r * 1.26,
-    cy - r * 0.2 + wingSway,
-    cx + r * 1.16,
-    cy + r * 0.24 + wingSway,
-    2.2,
-    wingTealColor,
-    wingTealAlpha,
-    clipBounds,
-    true,
-  );
-  fillThickLineFast(
-    g,
-    cx - r * 1.26,
-    cy - r * 0.2 - wingSway,
-    cx - r * 1.16,
-    cy + r * 0.24 - wingSway,
-    2.2,
-    wingTealColor,
-    wingTealAlpha,
-    clipBounds,
-    true,
-  );
+  // Glowing teal outer wing antenna blades & horizontal conduits (batched fillStyle: 4 -> 1; lazy Canvas2D 0 phantom fillStyle; 8 tris)
+  const warderFastTri = isFastTriangleGraphics(g);
+  let wingTealStyled = warderFastTri;
+  if (wingTealStyled) {
+    g.fillStyle(wingTealColor, wingTealAlpha);
+  }
+  wingTealStyled =
+    fillThickLineFast(
+      g,
+      cx + r * 1.26,
+      cy - r * 0.2 + wingSway,
+      cx + r * 1.16,
+      cy + r * 0.24 + wingSway,
+      2.2,
+      wingTealColor,
+      wingTealAlpha,
+      clipBounds,
+      wingTealStyled,
+    ) || wingTealStyled;
+  wingTealStyled =
+    fillThickLineFast(
+      g,
+      cx - r * 1.26,
+      cy - r * 0.2 - wingSway,
+      cx - r * 1.16,
+      cy + r * 0.24 - wingSway,
+      2.2,
+      wingTealColor,
+      wingTealAlpha,
+      clipBounds,
+      wingTealStyled,
+    ) || wingTealStyled;
 
   // Horizontal antenna conduits linking wings to central altar core (4 tris)
-  fillThickLineFast(
-    g,
-    cx + r * 0.42,
-    cy - r * 0.14,
-    cx + r * 1.18,
-    cy - r * 0.06 + wingSway,
-    1.8,
-    wingTealColor,
-    wingTealAlpha,
-    clipBounds,
-    true,
-  );
+  wingTealStyled =
+    fillThickLineFast(
+      g,
+      cx + r * 0.42,
+      cy - r * 0.14,
+      cx + r * 1.18,
+      cy - r * 0.06 + wingSway,
+      1.8,
+      wingTealColor,
+      wingTealAlpha,
+      clipBounds,
+      wingTealStyled,
+    ) || wingTealStyled;
   fillThickLineFast(
     g,
     cx - r * 0.42,
@@ -3634,7 +3660,7 @@ export function drawAshWarderDetailOverlay(
     wingTealColor,
     wingTealAlpha,
     clipBounds,
-    true,
+    wingTealStyled,
   );
 
   // Glowing wing-tip emitter diamonds at ±1.24r (4 tris)
@@ -3696,20 +3722,24 @@ export function drawAshWarderDetailOverlay(
     clipBounds,
   );
 
-  // 4. Lower prow altar chevron ribs (batched fillStyle: 2 -> 1; 4 tris)
-  g.fillStyle(wingTealColor, wingTealAlpha);
-  fillThickLineFast(
-    g,
-    cx - r * 0.64,
-    cy + r * 0.46,
-    cx,
-    cy + r * 0.88,
-    1.8,
-    wingTealColor,
-    wingTealAlpha,
-    clipBounds,
-    true,
-  );
+  // 4. Lower prow altar chevron ribs (batched fillStyle: 2 -> 1; lazy Canvas2D 0 phantom fillStyle; 4 tris)
+  let prowRibStyled = warderFastTri;
+  if (prowRibStyled) {
+    g.fillStyle(wingTealColor, wingTealAlpha);
+  }
+  prowRibStyled =
+    fillThickLineFast(
+      g,
+      cx - r * 0.64,
+      cy + r * 0.46,
+      cx,
+      cy + r * 0.88,
+      1.8,
+      wingTealColor,
+      wingTealAlpha,
+      clipBounds,
+      prowRibStyled,
+    ) || prowRibStyled;
   fillThickLineFast(
     g,
     cx + r * 0.64,
@@ -3720,7 +3750,7 @@ export function drawAshWarderDetailOverlay(
     wingTealColor,
     wingTealAlpha,
     clipBounds,
-    true,
+    prowRibStyled,
   );
 
   // 5. Clipped twin teal ocular visors (4 clipped rects / 0 tris; WCAG >= 3.0:1 vs hull & asphalt)
@@ -4089,6 +4119,7 @@ export function drawFlareSkitterDetailOverlay(
   flashIntensity: number,
   visualTimeMs: number,
   clipBounds?: TurretClipBounds,
+  compactRearVent = false,
 ): void {
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
     return;
@@ -4163,14 +4194,19 @@ export function drawFlareSkitterDetailOverlay(
   fillClippedRectFast(g, cx + r * 0.66, cy + r * 0.04, r * 0.36, ribH, clipBounds);
 
   // 2. Short rear tail ignition vent strictly at y < cy - 0.72r (0-tri dark backing + housing + 2-tri vent)
-  const ventTipY = cy - r * (1.02 + 0.08 * effFlash);
+  // [AUD2-C2-01] When an active Bulwark / Law-2 top protection crown sits above the dorsal edge (`compactRearVent`),
+  // tuck the ignition vent & its dark backing cleanly inside cy - r * 0.98 - 1.25 so it clears the crown inner arc with 0 SAT overlap.
+  const ventTipY = compactRearVent
+    ? cy - r * (0.94 + 0.04 * effFlash)
+    : cy - r * (1.02 + 0.08 * effFlash);
+  const ventBackTopPad = compactRearVent ? 1.25 : 1.6;
   g.fillStyle(0x0d1015, 0.84);
   fillClippedRectFast(
     g,
     cx - r * 0.3 - 1.2,
-    ventTipY - 1.6,
+    ventTipY - ventBackTopPad,
     r * 0.6 + 2.4,
-    cy - r * 0.74 - ventTipY + 2.2,
+    cy - r * 0.74 - ventTipY + ventBackTopPad + 0.6,
     clipBounds,
   );
   g.fillStyle(0x1b1f27, 0.98);
