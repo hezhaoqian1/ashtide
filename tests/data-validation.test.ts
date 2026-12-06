@@ -16,6 +16,8 @@ import {
 import { TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES } from '../src/data/tidebringers.ts';
 import {
   ALL_UPGRADE_CARDS,
+  BATCH3A_EXPANSION_CARDS,
+  BATCH3A_VISUAL_META_BY_ID,
   CARD_VISUAL_META_BY_ID,
   EXPANSION_UPGRADE_CARDS,
 } from '../src/data/cardsExpansion.ts';
@@ -7086,8 +7088,8 @@ describe('Ashtide game data validation', () => {
     ).toBe(true);
     expect(
       liveEliteRes.warnings.some((w) => w.includes('redline_governor_valve') && w.includes('tuning-cooling-fins')),
-      '[R23-2b] must surface #22 redline_governor_valve x 5x cooling-fins infinite Tier-1 Redline warning',
-    ).toBe(true);
+      '[R23-2b / R26-D3] Commit Q1 neutralizes tuningCoolRateBonus inside #22 Redline (no stale tidereel warning)',
+    ).toBe(false);
     expect(
       liveEliteRes.warnings.some((w) => w.includes('overheat_blast') && w.includes('80.93')),
       '[R23-5] #22+#04 check must account for live engine.ts 0.72x damper (no stale 80.93 warning)',
@@ -7744,7 +7746,7 @@ describe('Ashtide game data validation', () => {
       '[Commit 5F P2-1] barrier stacking warning must NOT sum mutually exclusive #49 + #55 together',
     ).toBe(false);
 
-    // [Commit 5F P2-1] Non-false-positive check: mutually exclusive #49 (12) & #55 (10) with #59 (cap 24, per-tide 18, conflicting #16) must stay <= 30 <= 36 (no warning)
+    // [Commit 5F P2-1 / R26-D5] Non-false-positive check: mutually exclusive #49 (12+0 forged) & #50 (10+12 rebuild=22) with #59 (cap 24, per-tide 14, conflicting #16) must stay <= 36 (no warning)
     const cleanWeldBarrierRes = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
@@ -7756,7 +7758,9 @@ describe('Ashtide game data validation', () => {
               ruleHook: {
                 ...c.ruleHook,
                 effects: c.ruleHook.effects.map((e) =>
-                  e.kind === 'aegis_shield_discharge' ? { ...e, minMaxBarrier: 36, tideStartShield: 12 } : e,
+                  e.kind === 'aegis_shield_discharge'
+                    ? { ...e, minMaxBarrier: 36, tideStartShield: 12, maxShieldForgedPerTide: 0 }
+                    : e,
                 ),
               },
             };
@@ -7787,7 +7791,7 @@ describe('Ashtide game data validation', () => {
                 activeFireSpanSec: 2.8,
                 barrierGrant: 4,
                 barrierCap: 24,
-                maxBarrierPerTide: 18,
+                maxBarrierPerTide: 14,
                 hullRepairAmount: 2,
                 maxHullRepairPerTide: 10,
                 tideRepairMultiplier: 0.6,
@@ -7812,7 +7816,7 @@ describe('Ashtide game data validation', () => {
       cleanWeldBarrierRes.warnings.some(
         (w) => w.includes('survival-weld-drone-bay') && w.includes('barrier stacking'),
       ),
-      '[Commit 5F P2-1] must NOT emit false-positive barrier stacking warning when reachable builds (18+12=30, 18+10=28) are all <= 36',
+      '[Commit 5F P2-1] must NOT emit false-positive barrier stacking warning when reachable builds (14+12=26, 14+22=36) are all <= 36',
     ).toBe(false);
   });
 
@@ -8029,5 +8033,218 @@ describe('Ashtide game data validation', () => {
       ),
       '[R25-D3] must reject #24 furnace_overpressure_chamber when live -25% lock cut drives 60Hz AoE DPS > 72 (ashlance lock=3.25s -> ~80.4 > 72)',
     ).toBe(true);
+  });
+
+  it('[Commit 5H / R26-D1/D3/D5 & R27-P1-1/4/5] syncs #24 3-tier Q2 lock cut + rifling monitor, #22 Q1 Redline neutralization, #31 elite TTK, #16+#50 & #59 full per-tide budgets, and live Batch 3A checks', () => {
+    // 1. Live bundle including staged BATCH3A_EXPANSION_CARDS must validate with 0 errors and accurate warnings
+    const liveWith3ARes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [...EXPANSION_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS],
+      cardVisualMeta: { ...CARD_VISUAL_META_BY_ID, ...BATCH3A_VISUAL_META_BY_ID },
+      expansionAshlings: EXPANSION_ASHLINGS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      tidebringerExpansionSummonOverrides: TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES,
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteVariants: EXPANSION_ELITE_VARIANTS,
+      eliteSchedule: EXPANSION_ELITE_SCHEDULE,
+    });
+    expect(liveWith3ARes.ok, `live bundle + Batch 3A errors: ${liveWith3ARes.errors.join(' | ')}`).toBe(true);
+
+    // [R26-D3] Commit Q1 neutralizes tuningCoolRateBonus inside #22 Redline -> ZERO false-positive tidereel cooling-fins warnings
+    expect(
+      liveWith3ARes.warnings.some((w) => w.includes('redline_governor_valve') && w.includes('tuning-cooling-fins')),
+      '[R26-D3] must NOT emit stale #22 x cooling-fins warning once Q1 neutralizes tuning cooling inside Redline',
+    ).toBe(false);
+    // [R26-D3] Genuine 0-tuning infinite Tier-1 Redline sustain (redlineHeatMultiplier=0.80 -> tidereel -1.115/s <= 0) must be a HARD ERROR
+    const infiniteRedlineRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-redline-governor'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'redline_governor_valve' ? { ...e, redlineHeatMultiplier: 0.8 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      infiniteRedlineRes.errors.some((e) => e.includes('redline_governor_valve') && e.includes('tidereel')),
+      '[R26-D3] must reject genuine 0-tuning infinite Tier-1 Redline sustain (redlineHeatMultiplier=0.80 -> netHeat <= 0)',
+    ).toBe(true);
+
+    // 2. [R26-D1 / R27-P1-1] #24 furnace_overpressure_chamber Q2 3-tier lock cut (2->0.80x, 3-4->0.75x, >=5->0.70x) + 5x rifling warning
+    const tier5BypassBundle = cloneBundle();
+    const tier5BypassRes = validateGameData({
+      ...tier5BypassBundle,
+      turrets: tier5BypassBundle.turrets.map((t) =>
+        t.id === 'ashlance' ? { ...t, stats: { ...t.stats, overheatLockSec: 4.0 } } : t,
+      ),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+    });
+    expect(
+      tier5BypassRes.errors.some(
+        (e) => e.includes('furnace_overpressure_chamber') && e.includes('ashlance') && e.includes('72'),
+      ),
+      '[R26-D1] must reject ashlance lock=4.00s when 5-stack Q2 0.70x lock cut yields 73.47 > 72 AoE DPS (0.75x falsely gave 70.04)',
+    ).toBe(true);
+
+    const tier2BypassBundle = cloneBundle();
+    const tier2BypassRes = validateGameData({
+      ...tier2BypassBundle,
+      turrets: tier2BypassBundle.turrets.map((t) =>
+        t.id === 'ashlance' ? { ...t, stats: { ...t.stats, overheatLockSec: 2.15 } } : t,
+      ),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-furnace-overpressure'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'furnace_overpressure_chamber'
+                    ? { ...e, heatPerStack: 35, maxStacks: 2, blastDamagePerStack: 120, blastDamageCap: 240 }
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      tier2BypassRes.errors.some(
+        (e) => e.includes('furnace_overpressure_chamber') && e.includes('ashlance') && e.includes('72'),
+      ),
+      '[R26-D1] must reject 2-stack furnace lock=2.15s when Q2 0.80x lock cut yields 79.91 > 72 AoE DPS (1.0x falsely gave 69.90)',
+    ).toBe(true);
+    expect(
+      liveWith3ARes.warnings.some(
+        (w) => w.includes('furnace_overpressure_chamber') && w.includes('ashlance') && w.includes('rifling'),
+      ),
+      '[R27-P1-1] must warn when 5x barrel-rifling pushes live #24 5-stack AoE DPS above 72 on ashlance',
+    ).toBe(true);
+
+    // 3. [R26-D5] #31 eliteVariants TTK collapse (slag-aegis-bastion), independent #16+#50 barrier warning, and #59 full partner per-tide caps
+    expect(
+      liveWith3ARes.warnings.some(
+        (w) => w.includes('casing_bypass_core') && w.includes('slag-aegis-bastion'),
+      ),
+      '[R26-D5] #31 casing_bypass_core TTK-collapse monitor must scan resolved eliteVariants (slag-aegis-bastion)',
+    ).toBe(true);
+    expect(
+      liveWith3ARes.warnings.some(
+        (w) =>
+          w.includes('cross-card barrier stacking') &&
+          w.includes('survival-emergency-purge-shield') &&
+          w.includes('survival-kinetic-bulwark-slam'),
+      ),
+      '[R26-D5] #16 + #50 barrier stacking (cap=48 > 36) must be warned independently of #49 mutual exclusion',
+    ).toBe(true);
+
+    const weldAegisFullBudgetRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [
+        ...EXPANSION_UPGRADE_CARDS.map((c) =>
+          c.id === 'survival-aegis-discharge'
+            ? {
+                ...c,
+                draftPolicy: { ...c.draftPolicy, exclusiveGroup: undefined },
+                ruleHook: {
+                  ...c.ruleHook,
+                  effects: c.ruleHook.effects.map((e) =>
+                    e.kind === 'aegis_shield_discharge'
+                      ? { ...e, minMaxBarrier: 36, tideStartShield: 12, maxShieldForgedPerTide: 12 }
+                      : e,
+                  ),
+                },
+              }
+            : c,
+        ),
+        {
+          ...BATCH3A_EXPANSION_CARDS.find((c) => c.id === 'survival-weld-drone-bay')!,
+          draftPolicy: {
+            minTide: 1,
+            maxStacks: 1,
+            powerBudget: 6,
+            conflictsWithCardIds: [
+              'survival-emergency-purge-shield',
+              'survival-kinetic-bulwark-slam',
+              'ballistics-capacitor-strike',
+              'ballistics-cluster-cinderlets',
+              'ballistics-terminal-execution',
+              'tide-split-harvest',
+            ],
+          },
+          ruleHook: {
+            ...BATCH3A_EXPANSION_CARDS.find((c) => c.id === 'survival-weld-drone-bay')!.ruleHook,
+            effects: [
+              {
+                kind: 'weld_drone_bay',
+                droneCount: 2,
+                intervalSec: 4,
+                tier0SpeedMultiplier: 1.5,
+                activeFireSpanSec: 2.8,
+                barrierGrant: 4,
+                barrierCap: 24,
+                maxBarrierPerTide: 18,
+                hullRepairAmount: 2,
+                maxHullRepairPerTide: 10,
+                tideRepairMultiplier: 0.6,
+                critChanceOverride: 0,
+              },
+            ],
+          },
+        } as unknown as ExpansionUpgradeCardDef,
+      ],
+    });
+    expect(
+      weldAegisFullBudgetRes.warnings.some(
+        (w) => w.includes('survival-weld-drone-bay') && w.includes('per-tide barrier=42 > 36'),
+      ),
+      '[R26-D5] #59 monitor must include #49 maxShieldForgedPerTide (18 + 12 + 12 = 42 > 36, not 18 + 12 = 30)',
+    ).toBe(true);
+
+    // 4. [R27-P1-4 / P1-5] Live Batch 3A non-blocking monitors (#59 vs #12/#21 crit wipe, #52 wall coverage < 50%, #33 single-target EV < 0.90)
+    expect(
+      liveWith3ARes.warnings.some(
+        (w) => w.includes('survival-weld-drone-bay') && w.includes('ballistics-sniper-horizon'),
+      ),
+      '[R27-P1-4] must warn that #59 critChanceOverride=0 silently nullifies co-draftable #12 far crit bonus',
+    ).toBe(true);
+    expect(
+      liveWith3ARes.warnings.some(
+        (w) => w.includes('survival-trench-baffle') && w.includes('coverage'),
+      ),
+      '[R27-P1-5] must warn that #52 turret-center semicircle radius (90px) covers < 50% of 440px defense line',
+    ).toBe(true);
+    expect(
+      liveWith3ARes.warnings.some(
+        (w) => w.includes('ballistics-terminal-execution') && w.includes('ridgebreaker'),
+      ),
+      '[R27-P1-5] must warn that #33 single-target EV on ridgebreaker drops below 0.90x',
+    ).toBe(true);
+
+    // 5. [R26-D6 / R27-P1-7] docs/CODEX.md elite affix & #24 Q2 parity
+    const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codex, '[R26-D6] CODEX.md surge elite hpMultiplier must match live 1.35×').toContain(
+      '| `surge` **疾袭** | T10 | `1.35×` |',
+    );
+    expect(codex, '[R26-D6 / R27-P1-7] CODEX.md scorch-wake must document live 1.08× speed & +12 heat').toContain(
+      '移速 `1.08×`',
+    );
+    expect(codex, '[R26-D6 / R27-P1-7] CODEX.md scorch-wake must document live +12 heat').toContain('+12');
+    expect(codex, '[R26-D6] CODEX.md must reflect Q2 #24 2/3–4/5-stack lock cut (-20%/25%/30%)').toContain(
+      '-20%/25%/30%',
+    );
   });
 });
