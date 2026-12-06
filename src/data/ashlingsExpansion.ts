@@ -24,6 +24,8 @@ export interface AshlingDebutMeta {
   readonly cue: string;
   readonly accentHex: number;
   readonly steadyAccentHex: number;
+  readonly sigilAccentHex?: number;
+  readonly sigilSteadyAccentHex?: number;
 }
 
 export interface ExpansionAshlingDef extends AshlingDef {
@@ -938,6 +940,8 @@ export interface AshlingEliteAffixDef {
   readonly breachHeatBonus?: number;
   readonly accentHex: number;
   readonly steadyAccentHex: number;
+  readonly sigilAccentHex?: number;
+  readonly sigilSteadyAccentHex?: number;
 }
 
 const AFFIX_SURGE: AshlingEliteAffixDef = {
@@ -983,12 +987,15 @@ const AFFIX_FISSION: AshlingEliteAffixDef = {
 const AFFIX_SCORCH_WAKE: AshlingEliteAffixDef = {
   id: 'scorch-wake',
   name: '灼尾',
-  cue: '触线撞击额外附加+5炮热（盾壁可挡） · 禁近身',
+  cue: '行进提速8% · 触线额外+12炮热（盾壁可挡）',
   minTide: ASHLING_ELITE_DEBUT_TIDE,
   hpMultiplier: 1.15,
-  breachHeatBonus: 5,
+  speedMultiplier: 1.08,
+  breachHeatBonus: 12,
   accentHex: 0xfba83c,
   steadyAccentHex: 0xd99226,
+  sigilAccentHex: 0xff734e,
+  sigilSteadyAccentHex: 0xff623e,
 };
 
 export const ASHLING_ELITE_AFFIXES: readonly AshlingEliteAffixDef[] = [
@@ -1067,7 +1074,7 @@ const KILN_RAM_SCORCH_WAKE_VARIANT: AshlingEliteVariantDef = {
   affixId: 'scorch-wake',
   name: '灼尾·焦炉撞角',
   debutTide: 13,
-  cue: '半血2.2×狂暴冲线 · 触线+5炮热，集火收尾禁近身',
+  cue: '提速8%半血2.2×狂暴 · 触线+12炮热，禁近身',
 };
 
 const SCORCH_HEXER_BASTION: AshlingEliteVariantDef = {
@@ -1079,6 +1086,24 @@ const SCORCH_HEXER_BASTION: AshlingEliteVariantDef = {
   cue: '附生35%减伤磐甲盾护+9炮热远吐 · 破盾抢杀止热',
 };
 
+const FISSURE_HUSK_SURGE_VARIANT: AshlingEliteVariantDef = {
+  id: 'fissure-husk-surge',
+  baseAshlingId: 'fissure-husk',
+  affixId: 'surge',
+  name: '疾袭·裂腔母灰',
+  debutTide: 11,
+  cue: '提速22%且35%抗击退 · 上半路先拦防贴脸爆3幼体',
+};
+
+const SLAG_CARAPACE_SURGE_VARIANT: AshlingEliteVariantDef = {
+  id: 'slag-carapace-surge',
+  baseAshlingId: 'slag-carapace',
+  affixId: 'surge',
+  name: '疾袭·熔甲重灰',
+  debutTide: 12,
+  cue: '提速22%重甲厚盾抢线强压 · 持续破甲集火勿放近',
+};
+
 /**
  * Registered T10+ Ashling elite variants (incrementally populated 1 species per commit, E1..E12).
  * - Commit E1: #11 cinder-brood (`cinder-brood-fission`, fission T12+)
@@ -1087,6 +1112,8 @@ const SCORCH_HEXER_BASTION: AshlingEliteVariantDef = {
  * - Commit E4: #9 ash-warder (`ash-warder-surge`, surge T12+)
  * - Commit E5: #12 kiln-ram (`kiln-ram-scorch-wake`, scorch-wake T13+)
  * - Commit E6: #8 scorch-hexer (`scorch-hexer-bastion`, bastion T12+)
+ * - Commit E7: #6 fissure-husk (`fissure-husk-surge`, surge T11+)
+ * - Commit E8: #3 slag-carapace (`slag-carapace-surge`, surge T12+)
  */
 export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [
   CINDER_BROOD_FISSION_VARIANT,
@@ -1095,6 +1122,8 @@ export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [
   ASH_WARDER_SURGE,
   KILN_RAM_SCORCH_WAKE_VARIANT,
   SCORCH_HEXER_BASTION,
+  FISSURE_HUSK_SURGE_VARIANT,
+  SLAG_CARAPACE_SURGE_VARIANT,
 ];
 
 export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
@@ -1106,6 +1135,8 @@ export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
   [ASH_WARDER_SURGE.id]: ASH_WARDER_SURGE,
   [KILN_RAM_SCORCH_WAKE_VARIANT.id]: KILN_RAM_SCORCH_WAKE_VARIANT,
   [SCORCH_HEXER_BASTION.id]: SCORCH_HEXER_BASTION,
+  [FISSURE_HUSK_SURGE_VARIANT.id]: FISSURE_HUSK_SURGE_VARIANT,
+  [SLAG_CARAPACE_SURGE_VARIANT.id]: SLAG_CARAPACE_SURGE_VARIANT,
 };
 
 /**
@@ -1133,6 +1164,8 @@ export function resolveExpansionEliteVariant(
  * - Commit E4: #9 ash-warder (`surge`) on T12/T14/T17/T18
  * - Commit E5: #12 kiln-ram (`scorch-wake`) on T13/T16/T18/T19
  * - Commit E6: #8 scorch-hexer (`bastion`) on T12/T13/T17/T19
+ * - Commit E7: #6 fissure-husk (`surge`) on T11/T13/T17/T18
+ * - Commit E8: #3 slag-carapace (`surge`) on T12/T14/T16/T19
  */
 export const EXPANSION_ELITE_SCHEDULE: Readonly<
   Record<number, readonly AshlingEliteTideSchedule[]>
@@ -1152,6 +1185,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       count: 1,
       startDelaySec: 5.9,
       intervalSec: 1.35,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'fissure-husk',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 7.95,
+      intervalSec: 1.05,
       replaceBaseCount: 1,
     },
   ],
@@ -1180,6 +1221,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       intervalSec: 1.5,
       replaceBaseCount: 1,
     },
+    {
+      ashlingId: 'slag-carapace',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 0.4,
+      intervalSec: 3.5,
+      replaceBaseCount: 1,
+    },
   ],
   13: [
     {
@@ -1194,7 +1243,7 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       ashlingId: 'kiln-ram',
       affixId: 'scorch-wake',
       count: 1,
-      startDelaySec: 8.6,
+      startDelaySec: 3.4,
       intervalSec: 4.0,
       replaceBaseCount: 1,
     },
@@ -1204,6 +1253,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       count: 1,
       startDelaySec: 3.5,
       intervalSec: 2.1,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'fissure-husk',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 6.0,
+      intervalSec: 1.0,
       replaceBaseCount: 1,
     },
   ],
@@ -1232,6 +1289,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       intervalSec: 4.8,
       replaceBaseCount: 1,
     },
+    {
+      ashlingId: 'slag-carapace',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 0.8,
+      intervalSec: 4.2,
+      replaceBaseCount: 1,
+    },
   ],
   16: [
     {
@@ -1254,8 +1319,16 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       ashlingId: 'kiln-ram',
       affixId: 'scorch-wake',
       count: 1,
-      startDelaySec: 9.4,
+      startDelaySec: 3.8,
       intervalSec: 4.2,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'slag-carapace',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 0.6,
+      intervalSec: 3.4,
       replaceBaseCount: 1,
     },
   ],
@@ -1284,6 +1357,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       intervalSec: 2.0,
       replaceBaseCount: 1,
     },
+    {
+      ashlingId: 'fissure-husk',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 5.5,
+      intervalSec: 0.9,
+      replaceBaseCount: 1,
+    },
   ],
   18: [
     {
@@ -1306,9 +1387,17 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       ashlingId: 'kiln-ram',
       affixId: 'scorch-wake',
       count: 1,
-      startDelaySec: 8.6,
+      startDelaySec: 3.6,
       intervalSec: 3.9,
       replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'fissure-husk',
+      affixId: 'surge',
+      count: 2,
+      startDelaySec: 4.52,
+      intervalSec: 0.88,
+      replaceBaseCount: 2,
     },
   ],
   19: [
@@ -1332,7 +1421,7 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       ashlingId: 'kiln-ram',
       affixId: 'scorch-wake',
       count: 1,
-      startDelaySec: 11.3,
+      startDelaySec: 4.5,
       intervalSec: 3.5,
       replaceBaseCount: 1,
     },
@@ -1342,6 +1431,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       count: 1,
       startDelaySec: 5.1,
       intervalSec: 1.9,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'slag-carapace',
+      affixId: 'surge',
+      count: 1,
+      startDelaySec: 0.4,
+      intervalSec: 2.4,
       replaceBaseCount: 1,
     },
   ],

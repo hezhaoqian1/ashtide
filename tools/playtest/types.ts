@@ -88,7 +88,7 @@ export interface TelemetrySnapshot {
   };
   readonly ashers: readonly TelemetryAsherSnapshot[];
   readonly projectilesCount: number;
-  readonly stressTargetCount: number;
+  readonly stressTargetCount?: number;
   readonly damageNumbers: readonly unknown[];
   readonly pendingDamageNumbers: number;
   readonly damageOverlaps: number;
@@ -116,6 +116,7 @@ export interface TelemetrySnapshot {
     readonly deathFxActive: boolean;
   };
   readonly turret: {
+    readonly id?: string;
     readonly heat: number;
     readonly maxHeat: number;
     readonly overheated: boolean;
@@ -298,6 +299,7 @@ export interface PlaytestGameplayMetrics {
   readonly outcome: PlaytestOutcome;
   readonly turretId: TurretId;
   readonly simTurretId: string;
+  readonly stressTargetCount?: number | null;
   readonly policy: BotPolicyName;
   readonly requestedSeed: number;
   readonly seed: number | null;
@@ -474,6 +476,8 @@ export interface HarnessResultPayload {
   readonly renderedFrames: number;
   readonly warmupFrames: number;
   readonly measuredFrames: number;
+  readonly simTurretId?: string | null;
+  readonly stressTargetCount?: number | null;
   readonly reportedSeed: number | null;
   readonly reportedStartTide: number | null;
   readonly finalTide: number;

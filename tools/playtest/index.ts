@@ -1,15 +1,21 @@
 export {
+  buildCardConflictMap,
   createBotPolicyRuntime,
   type BotAimDecision,
+  type BotCardConstants,
+  type BotCardConstantsInput,
+  type BotColdBoreCardConstants,
   type BotControllerState,
   type BotPolicyRuntime,
   type BotThrottleDecision,
   type BotThrottleInput,
   type BotUpgradeContext,
+  type CardConflictCatalogEntry,
 } from './bot-policy.ts';
 export {
   buildBrowserHarnessScript,
   computeVirtualNowMs,
+  readLiveBotCardConstants,
   type BrowserHarnessConfig,
 } from './browser-harness.ts';
 export {
