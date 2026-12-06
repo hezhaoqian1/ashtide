@@ -14,6 +14,7 @@ import {
   checkProjectilePylonRelayExpansion,
   checkProjectileSlagMineDetonationExpansion,
   commitGuardrailBounce,
+  computeExpansionPassiveCoolMult,
   computeExpansionShotMods,
   computeExpansionThrottleFireRateMult,
   computeExpansionUpshiftHeatMult,
@@ -5325,6 +5326,11 @@ function fireTurretVolley(
           : {}),
         ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
         ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
+        ...(state.expansionMods?.hasPainShackle === true &&
+        count > 1 &&
+        i !== Math.floor(count / 2)
+          ? { isSplitSideBeam: true }
+          : {}),
         ...(stampedGearshiftCrit > 0 ? { gearshiftBonusCrit: stampedGearshiftCrit } : {}),
         ...(expansionShotModsScratch.furnaceBlastStacks > 0
           ? { furnaceBlastStacks: expansionShotModsScratch.furnaceBlastStacks, furnaceBlastShotSeq: expansionShotModsScratch.furnaceBlastShotSeq }
@@ -5456,6 +5462,11 @@ function fireTurretVolley(
           : {}),
         ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
         ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
+        ...(state.expansionMods?.hasPainShackle === true &&
+        count > 1 &&
+        i !== Math.floor(count / 2)
+          ? { isSplitSideBeam: true }
+          : {}),
         ...(stampedGearshiftCrit > 0 ? { gearshiftBonusCrit: stampedGearshiftCrit } : {}),
         ...(expansionShotModsScratch.furnaceBlastStacks > 0
           ? { furnaceBlastStacks: expansionShotModsScratch.furnaceBlastStacks, furnaceBlastShotSeq: expansionShotModsScratch.furnaceBlastShotSeq }
@@ -5513,6 +5524,11 @@ function fireTurretVolley(
         : {}),
       ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
       ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
+      ...(state.expansionMods?.hasPainShackle === true &&
+      count > 1 &&
+      i !== Math.floor(count / 2)
+        ? { isSplitSideBeam: true }
+        : {}),
       ...(stampedGearshiftCrit > 0 ? { gearshiftBonusCrit: stampedGearshiftCrit } : {}),
       ...(expansionShotModsScratch.furnaceBlastStacks > 0
         ? { furnaceBlastStacks: expansionShotModsScratch.furnaceBlastStacks, furnaceBlastShotSeq: expansionShotModsScratch.furnaceBlastShotSeq }
@@ -5719,9 +5735,10 @@ function stepTurret(
       coolLaw?.kind === 'thermal_suppression'
         ? clamp(sanitizeFinite(coolLaw.coolRateMultiplier, 1, 0.05, 1), 0.05, 1)
         : 1;
+    const expCoolMult = computeExpansionPassiveCoolMult(state);
     turret.heat = Math.max(
       0,
-      currentHeat - coolRate * tuningCoolMult * coolMult * lawCoolMult * FIXED_DT,
+      currentHeat - coolRate * tuningCoolMult * coolMult * lawCoolMult * expCoolMult * FIXED_DT,
     );
   }
 
@@ -6450,6 +6467,7 @@ function resolveProjectileImpact(
   hitX?: number,
   hitY?: number,
   volleyId = 0,
+  isReturningBladeReturn = false,
 ): void {
   let dmg = baseRawDamage;
   let crit = baseIsCrit;
@@ -6482,7 +6500,14 @@ function resolveProjectileImpact(
     }
   }
   if (hitX !== undefined && hitY !== undefined) {
-    dmg *= computeResonanceDirectDamageMult(state, hitX, hitY, volleyId, isRicochetShot);
+    dmg *= computeResonanceDirectDamageMult(
+      state,
+      hitX,
+      hitY,
+      volleyId,
+      isRicochetShot,
+      isReturningBladeReturn,
+    );
   }
   dmg *= computeVacuumBossDamageMult(state, asher, isRicochetShot, _piercedCount);
 
@@ -7470,6 +7495,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 asher.x,
                 asher.y,
                 proj.volleyId ?? 0,
+                proj.bladePhase === 'return',
               );
               const shieldBeforeHit = asher.shield;
               const preHitX = asher.x;
@@ -7914,6 +7940,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 asher.x,
                 asher.y,
                 proj.volleyId ?? 0,
+                proj.bladePhase === 'return',
               );
               const preHitX = asher.x;
               const preHitY = asher.y;
@@ -17657,7 +17684,7 @@ export function stepSim(
         : 0;
     const newlyDraftedBulwarkBonus =
       !hadBulwarkBeforePick && state.expansionMods?.hasBulwarkSlam === true
-        ? sanitizeFinite(state.expansionMods.bulwarkTideStartShield ?? 10, 10, 0, 1_000_000)
+        ? sanitizeFinite(state.expansionMods.bulwarkTideStartShield ?? 14, 14, 0, 1_000_000)
         : 0;
     const newlyDraftedBarrierBonus = newlyDraftedAegisBonus + newlyDraftedBulwarkBonus;
     if (newlyDraftedBarrierBonus > 0) {

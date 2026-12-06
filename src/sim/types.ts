@@ -376,6 +376,8 @@ export interface Projectile {
   emberVolleyId?: number;
   /** Shot volley identifier (shotsFired+1) stamped while #43/#38/#44 is active for single-volley caps & non-self-transfer. */
   volleyId?: number;
+  /** True on non-center #01 split side beams when #43 pain-shackle is active so outer beams never sever existing shackles. */
+  isSplitSideBeam?: boolean;
   furnaceBlastStacks?: number;
   furnaceBlastShotSeq?: number;
   furnaceOutboundMult?: number;
@@ -730,6 +732,8 @@ export interface ExpansionCardModifiers {
   lastShackleTargetId: number;
   lastShackleHitTick: number;
   lastShackleVolleyId: number;
+  /** Bounded 8-slot ring buffer of volleyIds that already consumed #01 splitInv restoration for #43 (at most 1 beam/volley; conditionally hashed when non-empty). */
+  shackleSplitBoostVolleyIds?: number[];
   hasBulwarkSlam: boolean;
   bulwarkTideStartShield: number;
   bulwarkMinMaxBarrier: number;

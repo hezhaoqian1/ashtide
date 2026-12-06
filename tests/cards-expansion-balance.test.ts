@@ -1873,6 +1873,26 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(linkedFocusInput.aimX).toBe(nearSquishy.x);
     expect(linkedFocusInput.aimY).toBe(nearSquishy.y);
 
+    // #43 must NOT abandon an active spitter or near-wall threat just to chase a linked pair
+    const liveSpitter = makeAsher({
+      id: 439,
+      archetype: 'spitter',
+      x: TURRET_X + 120,
+      y: 360,
+      vy: 0,
+      hp: 70,
+      maxHp: 70,
+      shield: 0,
+    });
+    shackleState.ashers = [tankAsher, nearSquishy, liveSpitter];
+    const spitterGuardInput = chooseExpansionBotInput(
+      shackleState,
+      'ashrain',
+      createExpansionBotState(),
+    );
+    expect(spitterGuardInput.aimX).toBe(liveSpitter.x);
+    expect(spitterGuardInput.aimY).toBe(liveSpitter.y);
+
     // Telemetry: #43 + #42 co-owned -> pure shackle arc_chain credits ONLY #43, NEVER #42
     // Uses ashlance (0 spread, eligible for both #42 and #43 since #43 excludes cinderlob & ridgebreaker)
     const dualArcState = makeBotTestState('ashlance', [
