@@ -2267,6 +2267,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         broodSpecials.push(a);
       }
     }
+    const eliteTieRank = (u: TelemetryAsherSnapshot): number =>
+      isScorchWakeEliteAsher(u) ? 2 : isFissionEliteAsher(u) ? 1 : 0;
     const pickHighPriority = (pool: readonly TelemetryAsherSnapshot[]): TelemetryAsherSnapshot => {
       let best = pool[0]!;
       let bestDistSq = (best.simX - TURRET_X) ** 2 + (best.simY - TURRET_Y) ** 2;
@@ -2274,21 +2276,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         const cand = pool[i]!;
         const distSq = (cand.simX - TURRET_X) ** 2 + (cand.simY - TURRET_Y) ** 2;
         const equalDist = Math.abs(distSq - bestDistSq) <= 1e-9;
-        const sameKindScorchBreak =
-          equalDist &&
-          cand.kind === best.kind &&
-          isScorchWakeEliteAsher(cand) &&
-          !isScorchWakeEliteAsher(best);
-        const sameKindScorchKeep =
-          equalDist &&
-          cand.kind === best.kind &&
-          !isScorchWakeEliteAsher(cand) &&
-          isScorchWakeEliteAsher(best);
+        const sameKindRankDiff =
+          equalDist && cand.kind === best.kind ? eliteTieRank(cand) - eliteTieRank(best) : 0;
         if (
           distSq < bestDistSq - 1e-9 ||
-          sameKindScorchBreak ||
+          sameKindRankDiff > 0 ||
           (equalDist &&
-            !sameKindScorchKeep &&
+            sameKindRankDiff === 0 &&
             (cand.simY > best.simY || (cand.simY === best.simY && cand.id < best.id)))
         ) {
           best = cand;
@@ -2299,7 +2293,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     };
     const target =
       rangedCasters.length > 0
-        ? pickNearestTarget(rangedCasters)
+        ? pickHighPriority(rangedCasters)
         : highPrioritySpecials.length > 0
           ? pickHighPriority(highPrioritySpecials)
           : fissionSpecials.length > 0
@@ -3047,9 +3041,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       const extraCoolRatio = canCompensateMultiTickCool
         ? coolPerTickForDetect * (tickDelta - 1)
         : 0;
-      // [R50-6] Subtract expected external heat from near-zone scorch-wake elites that vanished
-      // since the previous tick (+8 near-death, or +12 if prev simY >= 720 breach) so delayed/blade
-      // kills never falsely advance detectedShotCount, lastShotTick, or #21 gearshiftSurgeShotsUsed.
+      // [R50-6 / R50-A R2] Subtract expected external heat from near-zone scorch-wake elites that vanished
+      // since the previous tick (+8 near-death, or +12 when prev simY could reach DEFENSE_LINE_Y = 820)
+      // so delayed/blade kills never falsely advance detectedShotCount, lastShotTick, or #21 gearshiftSurgeShotsUsed.
       let vanishedScorchHeatRatio = 0;
       const prevScorchIds = Array.isArray(controller.prevNearScorchWakeIds)
         ? controller.prevNearScorchWakeIds
@@ -3059,6 +3053,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         : [];
       if (prevScorchIds.length > 0 && tickDelta > 0) {
         const minReachY = SCORCH_WAKE_NEAR_DEATH_MIN_Y - Math.min(10, 3 * tickDelta);
+        const breachReachY =
+          820 - Math.min(24, Math.max(4, Math.ceil(3 * SCORCH_WAKE_SPEED_MULT)) * tickDelta);
         for (let si = 0; si < prevScorchIds.length; si += 1) {
           const pid = prevScorchIds[si]!;
           const py = prevScorchYs[si] ?? 0;
@@ -3077,7 +3073,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           }
           if (!stillAlive) {
             const expectedHeat =
-              py >= 720 ? SCORCH_WAKE_BREACH_HEAT : SCORCH_WAKE_NEAR_DEATH_HEAT;
+              py >= breachReachY ? SCORCH_WAKE_BREACH_HEAT : SCORCH_WAKE_NEAR_DEATH_HEAT;
             vanishedScorchHeatRatio += expectedHeat / maxHeatSafe;
           }
         }
@@ -3391,8 +3387,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       !turret.overheated &&
       !(
         typeof turret.shotsFired === 'number' &&
-        Number.isFinite(turret.shotsFired) &&
-        turret.shotsFired <= 0
+        (!Number.isFinite(turret.shotsFired) || turret.shotsFired <= 0)
       ) &&
       Number.isFinite(turret.heat) &&
       turret.heat >= 0 &&

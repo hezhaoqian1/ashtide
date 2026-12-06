@@ -20350,6 +20350,59 @@ describe('Playtest Harness Regression Suite', () => {
         sniperAim.aimX,
         'ashrain + #12 sniper-horizon must intercept fission elite@480 instead of far dragger@180',
       ).toBeGreaterThan(TURRET_X + 40);
+
+      // [R50-A R2 / BLK-2] Commit E10 裂核·余烬远吐 (ember-spitter-fission) beats equidistant plain ember-spitter
+      // (lower id) at simY=325 and simY=480 across ALL 6 turrets, incl. ashrain with & without #52 survival-trench-baffle
+      for (const simY of [325, 480] as const) {
+        const plainSpitter = makeAsher({
+          id: 5034,
+          kind: 'ember-spitter',
+          name: '余烬远吐',
+          simX: TURRET_X - 95,
+          simY,
+          hp: 36,
+          maxHp: 36,
+          radius: 12,
+        });
+        const namedFissionSpitter = makeAsher({
+          id: 5035,
+          kind: 'ember-spitter',
+          name: '裂核·余烬远吐',
+          simX: TURRET_X + 95,
+          simY,
+          hp: 45,
+          maxHp: 45,
+          radius: 12,
+        });
+        const affixFissionSpitter: TelemetryAsherSnapshot & { readonly eliteAffix: string } = {
+          ...makeAsher({
+            id: 5036,
+            kind: 'ember-spitter',
+            name: '余烬远吐',
+            simX: TURRET_X + 95,
+            simY,
+            hp: 45,
+            maxHp: 45,
+            radius: 12,
+          }),
+          eliteAffix: 'fission',
+        };
+        for (const tid of ALL_SIX_TURRETS) {
+          const cardSets: ReadonlyArray<readonly string[]> =
+            tid === 'ashrain' ? [[], ['survival-trench-baffle']] : [[]];
+          for (const cards of cardSets) {
+            const labelSuffix = cards.length > 0 ? `+${cards.join('+')}` : '';
+            expect(
+              bot.decideAim('tactical', tid, [plainSpitter, namedFissionSpitter], cards).aimX,
+              `${tid}${labelSuffix} must prioritize named 裂核·余烬远吐 over equidistant plain ember-spitter at simY=${simY}`,
+            ).toBeGreaterThan(TURRET_X + 20);
+            expect(
+              bot.decideAim('tactical', tid, [plainSpitter, affixFissionSpitter], cards).aimX,
+              `${tid}${labelSuffix} must prioritize eliteAffix="fission" ember-spitter over plain ember-spitter at simY=${simY}`,
+            ).toBeGreaterThan(TURRET_X + 20);
+          }
+        }
+      }
     });
 
     it('[R50-6] suppresses phantom detectedBarrelShot when tidereel + #21 returning blade kills kiln-ram-scorch-wake at y=612 without a barrel fire event', () => {
@@ -20539,11 +20592,82 @@ describe('Playtest Harness Regression Suite', () => {
       );
       expect(simCtrl.detectedShotCount, 'real shot coinciding with +8 near-death heat must still be detected').toBe(1);
 
-      // +12 breach heat at prev simY >= 720 is also suppressed, and prevNearScorchWakeIds resets on tide change / backward tick / overheat
+      // [R50-A R2 / BLK-1] Near-wall scorch-wake kills at simY=750 & 800 emit +8 near-death heat (NOT +12 breach,
+      // which triggers strictly at DEFENSE_LINE_Y=820); simultaneous real barrel shots (shotsFired omitted) MUST register.
+      const nearWallCases: ReadonlyArray<readonly [TurretId, 0 | 1]> = [
+        ['ashrain', 1],
+        ['ashlance', 0],
+        ['ridgebreaker', 0],
+        ['tidereel', 0],
+        ['mawbore', 0],
+      ];
+      for (const killSimY of [750, 800] as const) {
+        for (const [tid, tier] of nearWallCases) {
+          const nwCtrl = bot.createControllerState();
+          nwCtrl.lastShotTick = 10;
+          nwCtrl.lastShotTier = tier;
+          const nearWallRam = makeAsher({
+            id: 5045,
+            kind: 'kiln-ram',
+            name: '灼尾·焦炉撞角',
+            simY: killSimY,
+            hp: 10,
+            maxHp: 268,
+          });
+          bot.decideThrottleAction(
+            'tactical',
+            tid,
+            {
+              tick: 100,
+              tide: 13,
+              hitstopMs: 0,
+              hp: 116,
+              maxHp: 116,
+              hasEngageable: true,
+              ashers: [aliveAnchor, nearWallRam],
+              turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: tier, inRedlineZone: false },
+            },
+            nwCtrl,
+            [],
+          );
+          nwCtrl.lastHoldFire = false;
+          const baseHeat = bot.BASE_HEAT_PER_SHOT[tid] ?? 8;
+          const tierMult = bot.TIER_HEAT_MULT[tier] ?? 1;
+          const coolTick = (bot.BASE_COOL_RATE[tid] ?? 20) / 60;
+          bot.decideThrottleAction(
+            'tactical',
+            tid,
+            {
+              tick: 101,
+              tide: 13,
+              hitstopMs: 0,
+              hp: 116,
+              maxHp: 116,
+              hasEngageable: true,
+              ashers: [aliveAnchor],
+              turret: {
+                heat: 30 + baseHeat * tierMult + 8 - coolTick,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: tier,
+                inRedlineZone: false,
+              },
+            },
+            nwCtrl,
+            [],
+          );
+          expect(
+            nwCtrl.detectedShotCount,
+            `${tid} T${tier} simultaneous real shot + near-wall scorch-wake kill at simY=${killSimY} (+8 heat) must register 1 shot`,
+          ).toBe(1);
+        }
+      }
+
+      // +12 breach heat at DEFENSE_LINE_Y=820 reachability (prev simY=819) is also suppressed, and prevNearScorchWakeIds resets on tide change / backward tick / overheat
       const breachCtrl = bot.createControllerState();
       breachCtrl.lastShotTick = 10;
       breachCtrl.lastShotTier = 1;
-      const breachingRam = makeAsher({ id: 5042, kind: 'kiln-ram', name: '灼尾·焦炉撞角', simY: 790, hp: 200, maxHp: 268 });
+      const breachingRam = makeAsher({ id: 5042, kind: 'kiln-ram', name: '灼尾·焦炉撞角', simY: 819, hp: 200, maxHp: 268 });
       bot.decideThrottleAction(
         'tactical',
         'ashlance',
@@ -20578,7 +20702,7 @@ describe('Playtest Harness Regression Suite', () => {
         breachCtrl,
         [],
       );
-      expect(breachCtrl.detectedShotCount, '+12 scorch-wake breach heat at prev simY>=720 must NOT register as a barrel shot').toBe(0);
+      expect(breachCtrl.detectedShotCount, '+12 scorch-wake breach heat at prev simY=819 (DEFENSE_LINE_Y=820 reach) must NOT register as a barrel shot').toBe(0);
 
       // Reset verification: tide transition, backward tick, and overheat all clear prevNearScorchWakeIds
       const resetCtrl = bot.createControllerState();
@@ -20689,6 +20813,58 @@ describe('Playtest Harness Regression Suite', () => {
         );
         expect(dec.holdFire, `#79B heat=${testHeat} with shotsFired=12 must holdFire to vent-deflect`).toBe(true);
       }
+
+      // [R50-A R2 / NB-2] Non-finite (NaN / +-Infinity) or <=0 numeric shotsFired must reject vent-deflect,
+      // while omitted (undefined) shotsFired stays compatible with live Chrome telemetry
+      for (const badShots of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -1]) {
+        const decBad = bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 200,
+            tide: 5,
+            hitstopMs: 0,
+            hp: 116,
+            maxHp: 116,
+            hasEngageable: true,
+            ashers: [flareBoss],
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: badShots,
+            },
+          },
+          bot.createControllerState(),
+          [],
+        );
+        expect(decBad.holdFire, `shotsFired=${String(badShots)} must reject heat_flare vent-deflect`).toBe(false);
+      }
+      const decOmitted = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 200,
+          tide: 5,
+          hitstopMs: 0,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: [flareBoss],
+          turret: {
+            heat: 20,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+          },
+        },
+        bot.createControllerState(),
+        [],
+      );
+      expect(decOmitted.holdFire, 'omitted shotsFired (undefined) must stay compatible with vent-deflect').toBe(true);
 
       // Real stepSim confirmation: barrel at heat=0.5 cools to 0 during heat_flare telegraph and triggers counterplayBreak=true
       const sim = createSimState(20261207, {
