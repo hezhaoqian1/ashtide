@@ -24,6 +24,8 @@ import {
   DEFAULT_ASHER_SPEC,
   DEFAULT_TURRET_SPEC,
   FIXED_DT,
+  HEAT_FLARE_VENT_BACKWASH_SNARE_MULT,
+  HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS,
   HIGHWAY_LANES,
   REDLINE_DAMAGE_BONUS,
   ROAD_LEFT,
@@ -31,6 +33,7 @@ import {
   ROAD_TO_WORLD_SCALE,
   TICK_RATE,
   TURRET_X,
+  applyHeatFlareVentBackwashSnare,
   createSimState,
   computeHeatFlareVentCoolAmount,
   getActiveTidebringerRuleOverride,
@@ -48,6 +51,7 @@ import {
   spawnAsherFromSpec,
   spawnTidebringerSummons,
   stepSim,
+  stepTidebringerAbilities,
   turretDefToSimSpec,
   type Asher,
   type BossAbilityEvent,
@@ -3047,5 +3051,437 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     const hRt = runDeterminism(true);
     expect(hA).toEqual(hB);
     expect(hRt).toEqual(hA);
+  });
+
+  it('20. [Commit #82A] applies Coolant-Backwash Chill Pulse snare (78t @ 0.58x) to living non-Boss ashers strictly on heat_flare vent-deflect across T20 P1 / T5 P2 / T15 P2, merges non-weakeningly, guards negative paths, decays cleanly, and stays deterministic', () => {
+    // 1. Exported SSOT constants
+    expect(HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS).toBe(78);
+    expect(HEAT_FLARE_VENT_BACKWASH_SNARE_MULT).toBe(0.58);
+
+    const makeUnit = (id: number, overrides: Partial<Asher> = {}): Asher => ({
+      id,
+      kind: 'ash-dragger',
+      name: '拖行灰者',
+      archetype: 'crawler',
+      x: 160 + (id % 5) * 45,
+      y: 260,
+      vx: 0,
+      vy: 60,
+      radius: 12,
+      hp: 500,
+      maxHp: 500,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      kbResist: 0,
+      speed: 60,
+      contactDamage: 8,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      ...overrides,
+    });
+
+    // 2. Pure helper applyHeatFlareVentBackwashSnare: targeting filters, non-weakening merge, & fail-closed sanitization
+    {
+      const freshMob = makeUnit(1001);
+      const strongerLonger = makeUnit(1002, { snareTicksLeft: 120, snareSpeedMult: 0.45 });
+      const strongerShorter = makeUnit(1003, { snareTicksLeft: 30, snareSpeedMult: 0.45 });
+      const weakerLonger = makeUnit(1004, { snareTicksLeft: 120, snareSpeedMult: 0.75 });
+      const weakerShorter = makeUnit(1005, { snareTicksLeft: 30, snareSpeedMult: 0.75 });
+      const staleInactive = makeUnit(1006, { snareTicksLeft: 0, snareSpeedMult: 0.2 });
+      const nanTicks = makeUnit(1007, { snareTicksLeft: Number.NaN, snareSpeedMult: 0.2 });
+      const negTicks = makeUnit(1008, { snareTicksLeft: -15, snareSpeedMult: 0.2 });
+      const infTicks = makeUnit(1009, { snareTicksLeft: Number.POSITIVE_INFINITY, snareSpeedMult: 0.2 });
+      const nanMult = makeUnit(1010, { snareTicksLeft: 30, snareSpeedMult: Number.NaN });
+      const negMult = makeUnit(1011, { snareTicksLeft: 30, snareSpeedMult: -0.5 });
+      const zeroMult = makeUnit(1012, { snareTicksLeft: 30, snareSpeedMult: 0 });
+      const hugeMult = makeUnit(1013, { snareTicksLeft: 30, snareSpeedMult: 4.2 });
+      const negMultLongTicks = makeUnit(1014, { snareTicksLeft: 120, snareSpeedMult: -0.25 });
+      const liveBoss = makeUnit(2001, {
+        isBoss: true,
+        tidebringerId: 'tidebringer-ashencrown',
+        formIndex: 1,
+      });
+      const bossFlagOnly = makeUnit(2002, {
+        isBoss: true,
+        snareTicksLeft: 12,
+        snareSpeedMult: 0.9,
+      });
+      const tidebringerIdOnly = makeUnit(2003, {
+        isBoss: false,
+        tidebringerId: 'tidebringer-ironspine',
+      });
+      const deadZeroHp = makeUnit(3001, { hp: 0 });
+      const deadNegHp = makeUnit(3002, { hp: -10, snareTicksLeft: 5, snareSpeedMult: 0.8 });
+      const deadNanHp = makeUnit(3003, { hp: Number.NaN });
+
+      const affected = applyHeatFlareVentBackwashSnare([
+        freshMob,
+        strongerLonger,
+        strongerShorter,
+        weakerLonger,
+        weakerShorter,
+        staleInactive,
+        nanTicks,
+        negTicks,
+        infTicks,
+        nanMult,
+        negMult,
+        zeroMult,
+        hugeMult,
+        negMultLongTicks,
+        liveBoss,
+        bossFlagOnly,
+        tidebringerIdOnly,
+        deadZeroHp,
+        deadNegHp,
+        deadNanHp,
+      ]);
+
+      expect(affected).toBe(14);
+      expect(freshMob.snareTicksLeft).toBe(78);
+      expect(freshMob.snareSpeedMult).toBe(0.58);
+      expect(strongerLonger.snareTicksLeft).toBe(120);
+      expect(strongerLonger.snareSpeedMult).toBe(0.45);
+      expect(strongerShorter.snareTicksLeft).toBe(78);
+      expect(strongerShorter.snareSpeedMult).toBe(0.45);
+      expect(weakerLonger.snareTicksLeft).toBe(120);
+      expect(weakerLonger.snareSpeedMult).toBe(0.58);
+      expect(weakerShorter.snareTicksLeft).toBe(78);
+      expect(weakerShorter.snareSpeedMult).toBe(0.58);
+      expect(staleInactive.snareTicksLeft).toBe(78);
+      expect(staleInactive.snareSpeedMult).toBe(0.58);
+      expect(nanTicks.snareTicksLeft).toBe(78);
+      expect(nanTicks.snareSpeedMult).toBe(0.58);
+      expect(negTicks.snareTicksLeft).toBe(78);
+      expect(negTicks.snareSpeedMult).toBe(0.58);
+      expect(infTicks.snareTicksLeft).toBe(78);
+      expect(infTicks.snareSpeedMult).toBe(0.58);
+      expect(nanMult.snareTicksLeft).toBe(78);
+      expect(nanMult.snareSpeedMult).toBe(0.58);
+      expect(negMult.snareTicksLeft).toBe(78);
+      expect(negMult.snareSpeedMult).toBe(0.58);
+      expect(zeroMult.snareTicksLeft).toBe(78);
+      expect(zeroMult.snareSpeedMult).toBe(0.58);
+      expect(hugeMult.snareTicksLeft).toBe(78);
+      expect(hugeMult.snareSpeedMult).toBe(0.58);
+      expect(negMultLongTicks.snareTicksLeft).toBe(120);
+      expect(negMultLongTicks.snareSpeedMult).toBe(0.58);
+
+      // Bosses & dead ashers MUST remain strictly untouched
+      expect(liveBoss.snareTicksLeft).toBeUndefined();
+      expect(liveBoss.snareSpeedMult).toBeUndefined();
+      expect(bossFlagOnly.snareTicksLeft).toBe(12);
+      expect(bossFlagOnly.snareSpeedMult).toBe(0.9);
+      expect(tidebringerIdOnly.snareTicksLeft).toBeUndefined();
+      expect(tidebringerIdOnly.snareSpeedMult).toBeUndefined();
+      expect(deadZeroHp.snareTicksLeft).toBeUndefined();
+      expect(deadZeroHp.snareSpeedMult).toBeUndefined();
+      expect(deadNegHp.snareTicksLeft).toBe(5);
+      expect(deadNegHp.snareSpeedMult).toBe(0.8);
+      expect(deadNanHp.snareTicksLeft).toBeUndefined();
+      expect(deadNanHp.snareSpeedMult).toBeUndefined();
+    }
+
+    const setupHeatFlareBoss = (
+      seed: number,
+      tideNumber: 5 | 15 | 20,
+      formIndex: 1 | 2,
+      turretOverrides: Partial<TurretSpec> = {},
+    ) => {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({
+          damage: 1,
+          fireRate: 5,
+          heatPerShot: 10,
+          coolRate: 0,
+          maxHeat: 100,
+          ...turretOverrides,
+        }),
+        tideProvider: (tide) => ({
+          tide: tide === 1 ? tideNumber : tide,
+          name: `回流缓速单测T${tideNumber}`,
+          isBossTide: true,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: makeWardenSpec(tideNumber),
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [HIGHWAY_LANES[2]!],
+            },
+          ],
+        }),
+      });
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const boss = findBoss(state);
+      boss.entranceComplete = true;
+      boss.phase1SummonTriggered = true;
+      boss.x = TURRET_X;
+      boss.y = 320;
+      boss.formIndex = formIndex;
+      boss.phaseTransitionTicks = 0;
+      boss.summonCooldownTicks = 9999;
+      boss.pressureCooldownTicks = 9999;
+      state.ashers = [boss];
+      return { state, boss };
+    };
+
+    const noopCallbacks = {
+      applyTurretHeatFlare: () => {},
+      applyRangedBarrageDamage: () => {},
+      summonHelpers: {
+        findBestLateralX: (baseX: number) => baseX,
+        minClearanceToAshers: () => 999,
+      },
+    };
+
+    // 3. Direct stepTidebringerAbilities across T20 P1, T5 P2, and T15 P2:
+    //    exact snareTicksLeft === 78 & snareSpeedMult === 0.58 on living non-Boss ashers,
+    //    Boss & dead ashers untouched, value: 0 & counterplayBreak: true preserved
+    for (const cfg of [
+      { tide: 20 as const, form: 1 as const, expectedCool: 8 },
+      { tide: 5 as const, form: 2 as const, expectedCool: 12 },
+      { tide: 15 as const, form: 2 as const, expectedCool: 12 },
+    ]) {
+      const { state, boss } = setupHeatFlareBoss(82000 + cfg.tide, cfg.tide, cfg.form);
+      const mobFresh = makeUnit(4001, { x: 110, y: 260 });
+      const mobTether = makeUnit(4002, {
+        x: 430,
+        y: 260,
+        snareTicksLeft: 120,
+        snareSpeedMult: 0.45,
+      });
+      const mobWeak = makeUnit(4003, {
+        x: 110,
+        y: 360,
+        snareTicksLeft: 30,
+        snareSpeedMult: 0.75,
+      });
+      const mobDead = makeUnit(4004, { x: 430, y: 360, hp: 0 });
+      state.ashers.push(mobFresh, mobTether, mobWeak, mobDead);
+
+      state.turret.shotsFired = 3;
+      state.turret.heat = 40;
+      state.turret.overheated = false;
+      state.turret.recoil = 0;
+      state.turret.fireCooldown = 0;
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+
+      const evs: SimEvent[] = [];
+      stepTidebringerAbilities(state, evs, noopCallbacks);
+
+      const flareEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+      expect(flareEv, `T${cfg.tide} P${cfg.form} heat_flare trigger event`).toBeDefined();
+      expect(flareEv?.value).toBe(0);
+      expect(flareEv?.counterplayBreak).toBe(true);
+      expect(state.turret.heat).toBeCloseTo(40 - cfg.expectedCool, 5);
+
+      expect(mobFresh.snareTicksLeft, `T${cfg.tide} P${cfg.form} fresh snare ticks`).toBe(78);
+      expect(mobFresh.snareSpeedMult, `T${cfg.tide} P${cfg.form} fresh snare mult`).toBe(0.58);
+      expect(mobTether.snareTicksLeft).toBe(120);
+      expect(mobTether.snareSpeedMult).toBe(0.45);
+      expect(mobWeak.snareTicksLeft).toBe(78);
+      expect(mobWeak.snareSpeedMult).toBe(0.58);
+      expect(mobDead.snareTicksLeft).toBeUndefined();
+      expect(mobDead.snareSpeedMult).toBeUndefined();
+      expect(boss.snareTicksLeft).toBeUndefined();
+      expect(boss.snareSpeedMult).toBeUndefined();
+    }
+
+    // 4. Negative controls: heatFlareVentDeflected === false MUST apply ZERO snare to any asher
+    const negativeCases: ReadonlyArray<{
+      readonly label: string;
+      readonly holdFire: boolean;
+      readonly prepare: (s: SimState) => void;
+    }> = [
+      {
+        label: 'actively firing (holdFire=true)',
+        holdFire: true,
+        prepare: (s) => {
+          s.turret.shotsFired = 3;
+          s.turret.heat = 30;
+          s.turret.overheated = false;
+          s.turret.recoil = 0;
+          s.turret.fireCooldown = 0;
+        },
+      },
+      {
+        label: 'already overheated',
+        holdFire: false,
+        prepare: (s) => {
+          s.turret.shotsFired = 3;
+          s.turret.heat = 80;
+          s.turret.overheated = true;
+          s.turret.recoil = 0;
+          s.turret.fireCooldown = 0;
+        },
+      },
+      {
+        label: 'unfired barrel (shotsFired === 0)',
+        holdFire: false,
+        prepare: (s) => {
+          s.turret.shotsFired = 0;
+          s.turret.heat = 30;
+          s.turret.overheated = false;
+          s.turret.recoil = 0;
+          s.turret.fireCooldown = 0;
+        },
+      },
+      {
+        label: 'exitedOverheatThisTick on exact detonation tick',
+        holdFire: false,
+        prepare: (s) => {
+          // Overheat cools at overheatCoolRate=30/s -> 0.5/tick; at heat=0.2 it exits overheat on this exact tick!
+          s.turret.spec = makePrecisionTurret({
+            damage: 1,
+            coolRate: 0,
+            overheatCoolRate: 30,
+            heatPerShot: 10,
+          });
+          s.turret.shotsFired = 3;
+          s.turret.heat = 0.2;
+          s.turret.overheated = true;
+          s.turret.overheatExtraLockTicks = 0;
+          s.turret.recoil = 0;
+          s.turret.fireCooldown = 0;
+        },
+      },
+    ];
+
+    for (let idx = 0; idx < negativeCases.length; idx += 1) {
+      const nc = negativeCases[idx]!;
+      const { state, boss } = setupHeatFlareBoss(82100 + idx, 20, 1);
+      const mob = makeUnit(5001, { x: 110, y: 260 });
+      state.ashers.push(mob);
+      nc.prepare(state);
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+
+      const evs = stepSim(state, { aimX: 430, aimY: 200, holdFire: nc.holdFire });
+      const flareEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+      expect(flareEv, `${nc.label}: heat_flare trigger fires`).toBeDefined();
+      expect(flareEv?.counterplayBreak, `${nc.label}: must not vent-deflect`).toBe(false);
+      expect(mob.snareTicksLeft, `${nc.label}: non-Boss snareTicksLeft must stay untouched`).toBeUndefined();
+      expect(mob.snareSpeedMult, `${nc.label}: non-Boss snareSpeedMult must stay untouched`).toBeUndefined();
+      expect(boss.snareTicksLeft, `${nc.label}: Boss snareTicksLeft must stay untouched`).toBeUndefined();
+    }
+
+    // 5. Real stepSim movement slowdown, kbResist attenuation, exact 78-tick decay to zero residue, & Boss immunity
+    {
+      const { state, boss } = setupHeatFlareBoss(82200, 20, 1);
+      boss.x = 120;
+      boss.y = 220;
+      const lightMob = makeUnit(6001, { x: 420, y: 200, speed: 60, vy: 60, kbResist: 0 });
+      const heavyMob = makeUnit(6002, { x: 320, y: 200, speed: 60, vy: 60, kbResist: 0.5 });
+      state.ashers.push(lightMob, heavyMob);
+
+      state.turret.shotsFired = 4;
+      state.turret.heat = 40;
+      state.turret.overheated = false;
+      state.turret.recoil = 0;
+      state.turret.fireCooldown = 0;
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+
+      const bossY0 = boss.y;
+      const lightY0 = lightMob.y;
+      const heavyY0 = heavyMob.y;
+
+      // Tick 1 of 78: vent-deflect fires in stepTidebringerAbilities -> sets 78t@0.58 -> same-tick movement uses 0.58 & decrements to 77
+      const trigEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const trigFlare = trigEvs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+      expect(trigFlare?.value).toBe(0);
+      expect(trigFlare?.counterplayBreak).toBe(true);
+      expect(boss.snareTicksLeft).toBeUndefined();
+      expect(boss.y - bossY0).toBeCloseTo(boss.speed * FIXED_DT, 5);
+      expect(lightMob.y - lightY0).toBeCloseTo(60 * 0.58 * FIXED_DT, 5);
+      // kbResist=0.5 naturally attenuates raw 0.58 -> 1 - (1 - 0.58) * (1 - 0.5 * 0.5) = 0.685
+      expect(heavyMob.y - heavyY0).toBeCloseTo(60 * 0.685 * FIXED_DT, 5);
+      expect(lightMob.snareTicksLeft).toBe(77);
+      expect(lightMob.snareSpeedMult).toBe(0.58);
+      expect(heavyMob.snareTicksLeft).toBe(77);
+      expect(heavyMob.snareSpeedMult).toBe(0.58);
+
+      // Next 76 ticks (ticks 2..77): still slowed every tick, ending at snareTicksLeft === 1
+      for (let t = 0; t < 76; t += 1) {
+        const yBefore = lightMob.y;
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        expect(lightMob.y - yBefore).toBeCloseTo(60 * 0.58 * FIXED_DT, 5);
+      }
+      expect(lightMob.snareTicksLeft).toBe(1);
+      expect(lightMob.snareSpeedMult).toBe(0.58);
+
+      // Tick 78 (final snared tick): slowed on this tick, then decays cleanly to snareTicksLeft === 0, snareSpeedMult === 1
+      const yBeforeTick78 = lightMob.y;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(lightMob.y - yBeforeTick78).toBeCloseTo(60 * 0.58 * FIXED_DT, 5);
+      expect(lightMob.snareTicksLeft).toBe(0);
+      expect(lightMob.snareSpeedMult).toBe(1);
+      expect(heavyMob.snareTicksLeft).toBe(0);
+      expect(heavyMob.snareSpeedMult).toBe(1);
+
+      // Tick 79 (post-decay): full 1.0x speed restored with zero state residue
+      const yBeforeTick79 = lightMob.y;
+      const heavyBeforeTick79 = heavyMob.y;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(lightMob.y - yBeforeTick79).toBeCloseTo(60 * FIXED_DT, 5);
+      expect(heavyMob.y - heavyBeforeTick79).toBeCloseTo(60 * FIXED_DT, 5);
+      expect(lightMob.snareTicksLeft).toBe(0);
+      expect(lightMob.snareSpeedMult).toBe(1);
+    }
+
+    // 6. Twin-run + mid-snare JSON round-trip bit-identical determinism
+    const runBackwashDeterminism = (roundTrip: boolean): string[] => {
+      const { state, boss } = setupHeatFlareBoss(82300, 20, 1, { coolRate: 12, heatPerShot: 14 });
+      let s = state;
+      s.ashers.push(
+        makeUnit(7001, { x: 115, y: 200, speed: 55, vy: 55, kbResist: 0 }),
+        makeUnit(7002, { x: 425, y: 210, speed: 65, vy: 65, kbResist: 0.4, snareTicksLeft: 100, snareSpeedMult: 0.5 }),
+        makeUnit(7003, { x: 165, y: 230, speed: 70, vy: 70, kbResist: 0.2, snareTicksLeft: 20, snareSpeedMult: 0.8 }),
+      );
+      const hashes: string[] = [];
+      for (let t = 0; t < 110; t += 1) {
+        const shouldFire = t < 10;
+        if (t === 10) {
+          const b = findBoss(s);
+          b.telegraphKind = 'heat_flare';
+          b.telegraphTicksLeft = 14;
+          b.telegraphTotalTicks = 54;
+        }
+        if (roundTrip && t === 40) {
+          s = JSON.parse(JSON.stringify(s)) as SimState;
+        }
+        stepSim(s, { aimX: boss.x, aimY: boss.y, holdFire: shouldFire });
+        hashes.push(hashSimState(s));
+      }
+      return hashes;
+    };
+
+    const detA = runBackwashDeterminism(false);
+    const detB = runBackwashDeterminism(false);
+    const detRt = runBackwashDeterminism(true);
+    expect(detA).toEqual(detB);
+    expect(detRt).toEqual(detA);
   });
 });

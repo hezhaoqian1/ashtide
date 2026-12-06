@@ -92,6 +92,8 @@ export const TETHER_BREAK_STAGGER_TICKS = 18;
 export const HEAT_FLARE_VENT_COOL_RATIO = 0.75;
 export const HEAT_FLARE_VENT_MIN_COOL = 8;
 export const HEAT_FLARE_CEASE_FIRE_TICKS = 7;
+export const HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS = 78;
+export const HEAT_FLARE_VENT_BACKWASH_SNARE_MULT = 0.58;
 
 const FIRE_COOLDOWN_EPS = 1e-9;
 
@@ -135,6 +137,44 @@ export function computeHeatFlareVentCoolAmount(turretHeatAdd: number): number {
   }
   const safeAdd = Math.min(1_000_000, turretHeatAdd);
   return Math.max(HEAT_FLARE_VENT_MIN_COOL, Math.round(safeAdd * HEAT_FLARE_VENT_COOL_RATIO));
+}
+
+/**
+ * [Commit #82A] Zero-GC Coolant-Backwash Chill Pulse applied strictly on a successful
+ * `heat_flare` cease-fire vent-deflect (`heatFlareVentDeflected === true`).
+ * Slows living non-Boss ashers (78 ticks / 1.30s @ 0.58x raw speed, naturally attenuated
+ * by `kbResist` in `engine.ts:computeEffectiveSnareMult`) via non-weakening merge with any
+ * existing snare, while leaving all Bosses and dead ashers strictly untouched.
+ */
+export function applyHeatFlareVentBackwashSnare(ashers: readonly Asher[]): number {
+  let affected = 0;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const other = ashers[i]!;
+    if (
+      !Number.isFinite(other.hp) ||
+      other.hp <= 0 ||
+      other.isBoss ||
+      other.tidebringerId !== undefined
+    ) {
+      continue;
+    }
+    const curTicks = Math.max(
+      0,
+      Math.trunc(sanitizeFinite(other.snareTicksLeft ?? 0, 0, 0, 1_000_000)),
+    );
+    const rawMult = other.snareSpeedMult;
+    const curMult =
+      curTicks > 0 && rawMult !== undefined && Number.isFinite(rawMult) && rawMult > 0
+        ? clamp(sanitizeFinite(rawMult, 1, 0.01, 1), 0.01, 1)
+        : 1;
+    other.snareTicksLeft = Math.max(curTicks, HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS);
+    other.snareSpeedMult =
+      curTicks > 0
+        ? Math.min(curMult, HEAT_FLARE_VENT_BACKWASH_SNARE_MULT)
+        : HEAT_FLARE_VENT_BACKWASH_SNARE_MULT;
+    affected += 1;
+  }
+  return affected;
 }
 
 function syncTurretRedlineZoneAfterVent(state: SimState): void {
@@ -1973,6 +2013,7 @@ export function stepTidebringerAbilities(
               const ventCool = Math.min(currentHeat, rawVentCool);
               turret.heat = Math.max(0, currentHeat - ventCool);
               syncTurretRedlineZoneAfterVent(state);
+              applyHeatFlareVentBackwashSnare(state.ashers);
               events.push({
                 type: 'boss_ability',
                 tick: state.tick,
