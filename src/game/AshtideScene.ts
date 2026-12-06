@@ -1984,6 +1984,75 @@ function fillQuadFast(
   g.fillPath();
 }
 
+function fillStyledQuadFast(
+  g: Phaser.GameObjects.Graphics,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+  color: number,
+  alpha: number,
+  clipBounds: TurretClipBounds | undefined,
+  alreadyStyled: boolean,
+): boolean {
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2) ||
+    !Number.isFinite(x3) ||
+    !Number.isFinite(y3) ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0
+  ) {
+    return false;
+  }
+  if (typeof g.fillTriangle === 'function') {
+    if (!alreadyStyled) {
+      g.fillStyle(color, alpha);
+    }
+    fillQuadFast(g, x0, y0, x1, y1, x2, y2, x3, y3, clipBounds);
+    return true;
+  }
+  if (clipBounds !== undefined) {
+    return fillClippedStyledQuadCanvas2D(
+      g,
+      x0,
+      y0,
+      x1,
+      y1,
+      x2,
+      y2,
+      x3,
+      y3,
+      clipBounds.minX,
+      clipBounds.maxX,
+      clipBounds.minY,
+      clipBounds.maxY,
+      color,
+      alpha,
+      alreadyStyled,
+    );
+  }
+  if (!alreadyStyled) {
+    g.fillStyle(color, alpha);
+  }
+  g.beginPath();
+  g.moveTo(x0, y0);
+  g.lineTo(x1, y1);
+  g.lineTo(x2, y2);
+  g.lineTo(x3, y3);
+  g.closePath();
+  g.fillPath();
+  return true;
+}
+
 export function fillThickLineFast(
   g: Phaser.GameObjects.Graphics,
   x0: number,
@@ -1995,7 +2064,7 @@ export function fillThickLineFast(
   alpha: number,
   clipBounds?: TurretClipBounds,
   skipFillStyle = false,
-): void {
+): boolean {
   if (
     !Number.isFinite(x0) ||
     !Number.isFinite(y0) ||
@@ -2006,7 +2075,7 @@ export function fillThickLineFast(
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
-    return;
+    return false;
   }
   if (clipBounds !== undefined) {
     if (
@@ -2017,14 +2086,14 @@ export function fillThickLineFast(
       !(clipBounds.minX < clipBounds.maxX) ||
       !(clipBounds.minY < clipBounds.maxY)
     ) {
-      return;
+      return false;
     }
   }
   const dx = x1 - x0;
   const dy = y1 - y0;
   const lenSq = dx * dx + dy * dy;
   if (!(lenSq > 1e-9)) {
-    return;
+    return false;
   }
   if (typeof g.fillTriangle === 'function') {
     const invLen = (width * 0.5) / Math.sqrt(lenSq);
@@ -2064,13 +2133,13 @@ export function fillThickLineFast(
       g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
       g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
     }
-    return;
+    return true;
   }
   if (clipBounds !== undefined) {
     const invLen = (width * 0.5) / Math.sqrt(lenSq);
     const nx = -dy * invLen;
     const ny = dx * invLen;
-    fillClippedStyledQuadCanvas2D(
+    return fillClippedStyledQuadCanvas2D(
       g,
       x0 + nx,
       y0 + ny,
@@ -2088,13 +2157,13 @@ export function fillThickLineFast(
       alpha,
       skipFillStyle,
     );
-    return;
   }
   g.lineStyle(width, color, alpha);
   g.beginPath();
   g.moveTo(x0, y0);
   g.lineTo(x1, y1);
   g.strokePath();
+  return true;
 }
 
 /**
@@ -2260,7 +2329,8 @@ export function drawPrecomputedArcFast(
   color: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
-): void {
+  skipFillStyle = false,
+): boolean {
   const pts = table.length >> 1;
   if (
     pts < 2 ||
@@ -2273,7 +2343,7 @@ export function drawPrecomputedArcFast(
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
-    return;
+    return false;
   }
   const halfW = width * 0.5;
   const innerR = Math.max(0.5, r - halfW);
@@ -2301,7 +2371,7 @@ export function drawPrecomputedArcFast(
       cy + boundR <= minY ||
       cy - boundR >= maxY
     ) {
-      return;
+      return false;
     }
     useClip =
       cx - boundR < minX ||
@@ -2310,7 +2380,9 @@ export function drawPrecomputedArcFast(
       cy + boundR > maxY;
   }
   if (typeof g.fillTriangle === 'function') {
-    g.fillStyle(color, alpha);
+    if (!skipFillStyle) {
+      g.fillStyle(color, alpha);
+    }
     let prevInX = cx + table[0]! * innerR;
     let prevInY = cy + table[1]! * innerR;
     let prevOutX = cx + table[0]! * outerR;
@@ -2330,7 +2402,7 @@ export function drawPrecomputedArcFast(
         prevOutX = outX;
         prevOutY = outY;
       }
-      return;
+      return true;
     }
     for (let i = 1; i < pts; i += 1) {
       const ux = table[i * 2]!;
@@ -2346,14 +2418,14 @@ export function drawPrecomputedArcFast(
       prevOutX = outX;
       prevOutY = outY;
     }
-    return;
+    return true;
   }
   if (clipBounds !== undefined) {
     let prevInX = cx + table[0]! * innerR;
     let prevInY = cy + table[1]! * innerR;
     let prevOutX = cx + table[0]! * outerR;
     let prevOutY = cy + table[1]! * outerR;
-    let styled = false;
+    let styled = skipFillStyle;
     for (let i = 1; i < pts; i += 1) {
       const ux = table[i * 2]!;
       const uy = table[i * 2 + 1]!;
@@ -2388,7 +2460,7 @@ export function drawPrecomputedArcFast(
       prevOutX = outX;
       prevOutY = outY;
     }
-    return;
+    return styled;
   }
   g.lineStyle(width, color, alpha);
   g.beginPath();
@@ -2397,6 +2469,7 @@ export function drawPrecomputedArcFast(
     g.lineTo(cx + table[i * 2]! * r, cy + table[i * 2 + 1]! * r);
   }
   g.strokePath();
+  return true;
 }
 
 const RETICLE_THERMAL_UNIT_ARC_24: Float32Array = (() => {
@@ -16235,8 +16308,10 @@ export class AshtideScene extends Phaser.Scene {
             (ev.shieldDamage > 0 || ev.shieldBroken === true) &&
             this.hasPreShieldedAegisId(ev.targetId)
           ) {
+            const shieldDepletedAfterTick =
+              killedThisTick || (liveAsher !== null && liveAsher.shield <= 0);
             let laterExplicitShieldBreak = false;
-            if (ev.shieldBroken === undefined) {
+            if (ev.shieldBroken === undefined && shieldDepletedAfterTick) {
               for (let j = i + 1; j < events.length; j += 1) {
                 const laterEv = events[j];
                 if (
@@ -16254,7 +16329,7 @@ export class AshtideScene extends Phaser.Scene {
               ev.shieldBroken === true ||
               (ev.shieldBroken !== false &&
                 !laterExplicitShieldBreak &&
-                (killedThisTick || (liveAsher !== null && liveAsher.shield <= 0)));
+                shieldDepletedAfterTick);
             if (shieldNowBroken && this.consumePreShieldedAegisId(ev.targetId)) {
               shieldShatteredThisHit = true;
               this.triggerAshlingShieldShatter(
@@ -27006,7 +27081,8 @@ export class AshtideScene extends Phaser.Scene {
       const lodBulwarkSource = !isWarden ? this.classifyBulwarkProtectionSource(asher) : 0;
       if (lodBulwarkSource !== 0) {
         const bTone = this.bulwarkToneScratch;
-        const outerTopY = cy - (r + 1.8) * 0.82;
+        // [AUD2-C2-03] Anchor swarm_lod top indicators off actual outermost hull top (including dark backing rb & #12 0.86 factor)
+        const outerTopY = cy - (needsHullDarkBacking ? rb : ro) * (isKilnRamLod ? 0.86 : 0.82);
         if (lodBulwarkSource === 2) {
           const crestColor =
             asherFlashIntensity > 0
@@ -27017,35 +27093,46 @@ export class AshtideScene extends Phaser.Scene {
           const pipR = 2.0;
           const wingOffX = 4.2;
           const wingR = 1.25;
-          // Pass-1 dark contour backing (0x0d1015 @ 0.59) before colored triad pips
+          // Pass-1 dark contour backing (0x0d1015 @ 0.59) before colored triad pips (batched WebGL + lazy Canvas2D 0 phantom fillStyle)
           const pipBackR = pipR + 1.0;
           const wingBackR = wingR + 0.9;
-          g.fillStyle(0x0d1015, 0.59);
-          fillQuadFast(
-            g,
-            cx,
-            pipCy - pipBackR,
-            cx + pipBackR,
-            pipCy,
-            cx,
-            pipCy + pipBackR,
-            cx - pipBackR,
-            pipCy,
-            overlayClip,
-          );
-          fillQuadFast(
-            g,
-            cx - wingOffX,
-            pipCy - wingBackR,
-            cx - wingOffX + wingBackR,
-            pipCy,
-            cx - wingOffX,
-            pipCy + wingBackR,
-            cx - wingOffX - wingBackR,
-            pipCy,
-            overlayClip,
-          );
-          fillQuadFast(
+          let pipBackStyled = hasFastTri;
+          if (pipBackStyled) {
+            g.fillStyle(0x0d1015, 0.59);
+          }
+          pipBackStyled =
+            fillStyledQuadFast(
+              g,
+              cx,
+              pipCy - pipBackR,
+              cx + pipBackR,
+              pipCy,
+              cx,
+              pipCy + pipBackR,
+              cx - pipBackR,
+              pipCy,
+              0x0d1015,
+              0.59,
+              overlayClip,
+              pipBackStyled,
+            ) || pipBackStyled;
+          pipBackStyled =
+            fillStyledQuadFast(
+              g,
+              cx - wingOffX,
+              pipCy - wingBackR,
+              cx - wingOffX + wingBackR,
+              pipCy,
+              cx - wingOffX,
+              pipCy + wingBackR,
+              cx - wingOffX - wingBackR,
+              pipCy,
+              0x0d1015,
+              0.59,
+              overlayClip,
+              pipBackStyled,
+            ) || pipBackStyled;
+          fillStyledQuadFast(
             g,
             cx + wingOffX,
             pipCy - wingBackR,
@@ -27055,34 +27142,48 @@ export class AshtideScene extends Phaser.Scene {
             pipCy + wingBackR,
             cx + wingOffX - wingBackR,
             pipCy,
+            0x0d1015,
+            0.59,
             overlayClip,
+            pipBackStyled,
           );
-          g.fillStyle(crestColor, crestAlpha);
-          fillQuadFast(
-            g,
-            cx,
-            pipCy - pipR,
-            cx + pipR,
-            pipCy,
-            cx,
-            pipCy + pipR,
-            cx - pipR,
-            pipCy,
-            overlayClip,
-          );
-          fillQuadFast(
-            g,
-            cx - wingOffX,
-            pipCy - wingR,
-            cx - wingOffX + wingR,
-            pipCy,
-            cx - wingOffX,
-            pipCy + wingR,
-            cx - wingOffX - wingR,
-            pipCy,
-            overlayClip,
-          );
-          fillQuadFast(
+          let pipFgStyled = hasFastTri;
+          if (pipFgStyled) {
+            g.fillStyle(crestColor, crestAlpha);
+          }
+          pipFgStyled =
+            fillStyledQuadFast(
+              g,
+              cx,
+              pipCy - pipR,
+              cx + pipR,
+              pipCy,
+              cx,
+              pipCy + pipR,
+              cx - pipR,
+              pipCy,
+              crestColor,
+              crestAlpha,
+              overlayClip,
+              pipFgStyled,
+            ) || pipFgStyled;
+          pipFgStyled =
+            fillStyledQuadFast(
+              g,
+              cx - wingOffX,
+              pipCy - wingR,
+              cx - wingOffX + wingR,
+              pipCy,
+              cx - wingOffX,
+              pipCy + wingR,
+              cx - wingOffX - wingR,
+              pipCy,
+              crestColor,
+              crestAlpha,
+              overlayClip,
+              pipFgStyled,
+            ) || pipFgStyled;
+          fillStyledQuadFast(
             g,
             cx + wingOffX,
             pipCy - wingR,
@@ -27092,62 +27193,73 @@ export class AshtideScene extends Phaser.Scene {
             pipCy + wingR,
             cx + wingOffX - wingR,
             pipCy,
+            crestColor,
+            crestAlpha,
             overlayClip,
+            pipFgStyled,
           );
         } else {
           const chevW = r * 0.58;
           const chevY = outerTopY - 5.5;
           const chevColor = bTone.memberRimColor;
           const chevAlpha = clamp(0.76 + (bTone.memberRimAlpha - 0.62) * 0.75, 0.76, 0.96);
-          g.fillStyle(0x0d1015, 0.59);
-          fillThickLineFast(
-            g,
-            cx - chevW,
-            chevY + 1.4,
-            cx,
-            chevY - 1.4,
-            3.8,
-            0x0d1015,
-            0.59,
-            overlayClip,
-            true,
-          );
-          fillThickLineFast(
-            g,
-            cx,
-            chevY - 1.4,
-            cx + chevW,
-            chevY + 1.4,
-            3.8,
-            0x0d1015,
-            0.59,
-            overlayClip,
-            true,
-          );
-          g.fillStyle(chevColor, chevAlpha);
-          fillThickLineFast(
-            g,
-            cx - chevW,
-            chevY + 1.4,
-            cx,
-            chevY - 1.4,
-            1.8,
-            chevColor,
-            chevAlpha,
-            overlayClip,
-            true,
-          );
+          let chevBackStyled = hasFastTri;
+          if (chevBackStyled) {
+            g.fillStyle(0x0d1015, 0.59);
+          }
+          chevBackStyled =
+            fillThickLineFast(
+              g,
+              cx - chevW,
+              chevY + 1.4,
+              cx,
+              chevY - 1.4,
+              3.8,
+              0x0d1015,
+              0.59,
+              overlayClip,
+              chevBackStyled,
+            ) || chevBackStyled;
           fillThickLineFast(
             g,
             cx,
             chevY - 1.4,
             cx + chevW,
             chevY + 1.4,
+            3.8,
+            0x0d1015,
+            0.59,
+            overlayClip,
+            chevBackStyled,
+          );
+          let chevFgStyled = hasFastTri;
+          if (chevFgStyled) {
+            g.fillStyle(chevColor, chevAlpha);
+          }
+          chevFgStyled =
+            fillThickLineFast(
+              g,
+              cx - chevW,
+              chevY + 1.4,
+              cx,
+              chevY - 1.4,
+              1.8,
+              chevColor,
+              chevAlpha,
+              overlayClip,
+              chevFgStyled,
+            ) || chevFgStyled;
+          fillThickLineFast(
+            g,
+            cx,
+            chevY - 1.4,
+            cx + chevW,
+            chevY + 1.4,
             1.8,
             chevColor,
             chevAlpha,
             overlayClip,
-            true,
+            chevFgStyled,
           );
         }
       } else if (!isWarden && asher.bulwarkAura === undefined && this.activeLaw2TempoSurge) {
@@ -27160,12 +27272,22 @@ export class AshtideScene extends Phaser.Scene {
         const chevW = Math.max(3.2, r * 0.42);
         const apexY = cy - r - 5.55;
         const baseY = apexY + 1.55;
-        g.fillStyle(0x0d1015, 0.59);
-        fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 3.2, 0x0d1015, 0.59, overlayClip, true);
-        fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 3.2, 0x0d1015, 0.59, overlayClip, true);
-        g.fillStyle(lawColor, lawAlpha);
-        fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 1.6, lawColor, lawAlpha, overlayClip, true);
-        fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 1.6, lawColor, lawAlpha, overlayClip, true);
+        let lawBackStyled = hasFastTri;
+        if (lawBackStyled) {
+          g.fillStyle(0x0d1015, 0.59);
+        }
+        lawBackStyled =
+          fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 3.2, 0x0d1015, 0.59, overlayClip, lawBackStyled) ||
+          lawBackStyled;
+        fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 3.2, 0x0d1015, 0.59, overlayClip, lawBackStyled);
+        let lawFgStyled = hasFastTri;
+        if (lawFgStyled) {
+          g.fillStyle(lawColor, lawAlpha);
+        }
+        lawFgStyled =
+          fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 1.6, lawColor, lawAlpha, overlayClip, lawFgStyled) ||
+          lawFgStyled;
+        fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 1.6, lawColor, lawAlpha, overlayClip, lawFgStyled);
       }
 
       if (!isWarden && asher.eliteAffix !== undefined) {
@@ -27482,67 +27604,77 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
       const wakeBackAlpha = Math.min(0.88, Math.max(0.8, wakeAlpha * 0.92));
-      // Pass 1: 0x0d1015 dark contour backing behind both speed-wake chevrons (batched fillStyle: 4 -> 1; WCAG >= 3.05:1 over #bc8025 & 2x Warder ON)
-      g.fillStyle(0x0d1015, wakeBackAlpha);
+      // Pass 1: 0x0d1015 dark contour backing behind both speed-wake chevrons (batched fillStyle: 4 -> 1; lazy Canvas2D 0 phantom fillStyle; WCAG >= 3.05:1 over #bc8025 & 2x Warder ON)
+      let wakeBackStyled = hasFastTri;
+      if (wakeBackStyled) {
+        g.fillStyle(0x0d1015, wakeBackAlpha);
+      }
       for (let w = 0; w < 2; w += 1) {
         const wy = wakeBaseY - w * 9;
         const wScale = w === 0 ? 1 : 0.76;
         const wBackThick = (w === 0 ? 2.2 : 1.8) + 2.4;
-        fillThickLineFast(
-          g,
-          cx - wakeSpan * wScale,
-          wy - 5.5,
-          cx,
-          wy + 2.5,
-          wBackThick,
-          0x0d1015,
-          wakeBackAlpha,
-          wakeClip,
-          true,
-        );
-        fillThickLineFast(
-          g,
-          cx,
-          wy + 2.5,
-          cx + wakeSpan * wScale,
-          wy - 5.5,
-          wBackThick,
-          0x0d1015,
-          wakeBackAlpha,
-          wakeClip,
-          true,
-        );
+        wakeBackStyled =
+          fillThickLineFast(
+            g,
+            cx - wakeSpan * wScale,
+            wy - 5.5,
+            cx,
+            wy + 2.5,
+            wBackThick,
+            0x0d1015,
+            wakeBackAlpha,
+            wakeClip,
+            wakeBackStyled,
+          ) || wakeBackStyled;
+        wakeBackStyled =
+          fillThickLineFast(
+            g,
+            cx,
+            wy + 2.5,
+            cx + wakeSpan * wScale,
+            wy - 5.5,
+            wBackThick,
+            0x0d1015,
+            wakeBackAlpha,
+            wakeClip,
+            wakeBackStyled,
+          ) || wakeBackStyled;
       }
-      // Pass 2: colored amber/gold speed-wake chevrons (batched fillStyle: 4 -> 1)
-      g.fillStyle(wakeColor, wakeAlpha);
+      // Pass 2: colored amber/gold speed-wake chevrons (batched fillStyle: 4 -> 1; lazy Canvas2D 0 phantom fillStyle)
+      let wakeFgStyled = hasFastTri;
+      if (wakeFgStyled) {
+        g.fillStyle(wakeColor, wakeAlpha);
+      }
       for (let w = 0; w < 2; w += 1) {
         const wy = wakeBaseY - w * 9;
         const wScale = w === 0 ? 1 : 0.76;
         const wThick = w === 0 ? 2.2 : 1.8;
-        fillThickLineFast(
-          g,
-          cx - wakeSpan * wScale,
-          wy - 5.5,
-          cx,
-          wy + 2.5,
-          wThick,
-          wakeColor,
-          wakeAlpha,
-          wakeClip,
-          true,
-        );
-        fillThickLineFast(
-          g,
-          cx,
-          wy + 2.5,
-          cx + wakeSpan * wScale,
-          wy - 5.5,
-          wThick,
-          wakeColor,
-          wakeAlpha,
-          wakeClip,
-          true,
-        );
+        wakeFgStyled =
+          fillThickLineFast(
+            g,
+            cx - wakeSpan * wScale,
+            wy - 5.5,
+            cx,
+            wy + 2.5,
+            wThick,
+            wakeColor,
+            wakeAlpha,
+            wakeClip,
+            wakeFgStyled,
+          ) || wakeFgStyled;
+        wakeFgStyled =
+          fillThickLineFast(
+            g,
+            cx,
+            wy + 2.5,
+            cx + wakeSpan * wScale,
+            wy - 5.5,
+            wThick,
+            wakeColor,
+            wakeAlpha,
+            wakeClip,
+            wakeFgStyled,
+          ) || wakeFgStyled;
       }
     }
 
@@ -27706,12 +27838,23 @@ export class AshtideScene extends Phaser.Scene {
           stride,
           HULL_VERTS_SCRATCH,
         );
-        if (asher.kind === 'scorch-hexer') {
-          // Keep #8 flat top-edge dark contour strictly below BULWARK_CROWN_ARC_UNIT_6 inner arc (-74.7 deg)
-          const minSafeTopY = cy - (r + 2.45) * 0.96;
+        if (
+          asher.kind === 'scorch-hexer' ||
+          asher.kind === 'flare-skitter' ||
+          asher.kind === 'cinder-brood' ||
+          asher.kind === 'kiln-ram'
+        ) {
+          // [AUD2-C2-01] Keep flat top-edge dark contour strictly below BULWARK_CROWN_ARC_UNIT_6 inner backing (r + 1.8 @ -74.7 deg)
+          const minSafeTopY = cy - (r + 1.8) * 0.9645 + 0.08;
           if (HULL_VERTS_SCRATCH[1]! < minSafeTopY) {
             HULL_VERTS_SCRATCH[1] = minSafeTopY;
             HULL_VERTS_SCRATCH[3] = minSafeTopY;
+          }
+        } else if (asher.kind === 'ash-warder') {
+          // [AUD2-C2-01] Keep #9 diamond dorsal peak dark contour strictly below BULWARK_CROWN_ARC_UNIT_6 inner backing center (cy - r - 1.8)
+          const minSafePeakY = cy - (r + 1.8) + 0.12;
+          if (HULL_VERTS_SCRATCH[1]! < minSafePeakY) {
+            HULL_VERTS_SCRATCH[1] = minSafePeakY;
           }
         }
         if (asher.kind === 'flare-skitter') {
@@ -27733,6 +27876,14 @@ export class AshtideScene extends Phaser.Scene {
         stride,
         HULL_VERTS_SCRATCH,
       );
+      if (asher.kind === 'scorch-hexer') {
+        // [AUD2-C2-01] Keep #8 flat top-edge colored hull stroke strictly below its clamped dark backing & crown inner backing
+        const minSafeStrokeTopY = cy - (r + 1.8) * 0.964 + 0.65;
+        if (HULL_VERTS_SCRATCH[1]! < minSafeStrokeTopY) {
+          HULL_VERTS_SCRATCH[1] = minSafeStrokeTopY;
+          HULL_VERTS_SCRATCH[3] = minSafeStrokeTopY;
+        }
+      }
       g.fillStyle(hullStroke, 1);
       if (
         isArmored ||
@@ -29305,6 +29456,7 @@ export class AshtideScene extends Phaser.Scene {
         asherFlashIntensity,
         this.visualTimeMs,
         bodyClip,
+        hasTopProtectionCrown,
       );
     } else if (isSprinter) {
       // Swept inner fuselage diamond (2 triangles, zero earcut)
@@ -29831,9 +29983,9 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Protected Bulwark Aura member crown sheen (Boss escort_bulwark or #9 ash-warder) OR Law-2 swarm_tempo_surge haste/DR rim:
-    // narrow top crown arc ([-105.3°, -74.7°] at r+3.2, w=1.5 -> outer top cy-r-3.95, backing w=3.2 -> strictly >= 0.50px above #3 outer hull)
-    // + separated upper emblem tucked strictly in [cy-r-7.00, cy-r-4.30] (BOTH backing & fg >= 0.50px below non-Boss overhead HP bar rim cy-r-7.50,
-    // zero strokePath, WCAG >= 3.05:1 even over double-aura #333845 & #bc8025):
+    // narrow top crown arc ([-105.3°, -74.7°] at r+3.1, fg w=1.5 -> [r+2.35, r+3.85], backing w=2.6 -> [r+1.80, r+4.40] strictly clearing all 12 species' hulls/vents)
+    // + separated upper emblem strictly below non-Boss overhead HP bar rim cy-r-7.50 (0 SAT overlap vs crown backing/fg & HP bar,
+    // batched fillStyle 6/4 -> 2 calls on WebGL & Canvas2D, 0 phantom Canvas2D fillStyle when clipped, zero strokePath, WCAG >= 3.05:1):
     // - Boss escort_bulwark (source === 1): sky-blue crown arc (12 tris) + sky-blue chevron (4 tris) = 16 tris
     // - #9 ash-warder (source === 2): emerald-teal crown arc (12 tris) + central diamond crest pip (2 tris) + twin flanking wing pips (4 tris) = 18 tris
     if (bulwarkProtectionSource !== 0) {
@@ -29847,51 +29999,59 @@ export class AshtideScene extends Phaser.Scene {
       const rimAlpha = isWarderSource
         ? 0.94 + 0.06 * asherFlashIntensity
         : clamp(0.76 + (bTone.memberRimAlpha - 0.62) * 0.75, 0.76, 0.96);
-      // [R49-X2 / Commit 35H-Vis] Pass-1 batched dark contour backing (0x0d1015 @ 0.59) before colored crown arc & emblem
-      drawPrecomputedArcFast(
+      // [R49-X2 / Commit 35H-Vis / Commit 35L-VisPerf] Pass-1 batched dark contour backing (0x0d1015 @ 0.59, w=2.6 -> [r+1.80, r+4.40])
+      let crownBackStyled = drawPrecomputedArcFast(
         g,
         cx,
         cy,
-        r + 3.2,
+        r + 3.1,
         BULWARK_CROWN_ARC_UNIT_6,
-        3.2,
+        2.6,
         0x0d1015,
         0.59,
         overlayClip,
       );
       if (isWarderSource) {
-        const pipCy = cy - r - 5.4;
-        const pipR = 1.1;
-        const wingOffX = pipR + 2.2;
-        const wingR = 0.8;
-        const pipBackR = pipR + 0.5;
-        const wingBackR = wingR + 0.5;
-        g.fillStyle(0x0d1015, 0.59);
-        fillQuadFast(
-          g,
-          cx,
-          pipCy - pipBackR,
-          cx + pipBackR,
-          pipCy,
-          cx,
-          pipCy + pipBackR,
-          cx - pipBackR,
-          pipCy,
-          overlayClip,
-        );
-        fillQuadFast(
-          g,
-          cx - wingOffX,
-          pipCy - wingBackR,
-          cx - wingOffX + wingBackR,
-          pipCy,
-          cx - wingOffX,
-          pipCy + wingBackR,
-          cx - wingOffX - wingBackR,
-          pipCy,
-          overlayClip,
-        );
-        fillQuadFast(
+        // [AUD2-C2-02] Triad pips strictly in [cy - r - 6.98, cy - r - 4.44]: >= 0.52px below HP rim (7.50), 0 overlap vs crown backing (4.40) & fg (3.85)
+        const pipCy = cy - r - 5.71;
+        const pipR = 0.88;
+        const wingOffX = 3.2;
+        const wingR = 0.72;
+        const pipBackR = 1.27;
+        const wingBackR = 1.11;
+        crownBackStyled =
+          fillStyledQuadFast(
+            g,
+            cx,
+            pipCy - pipBackR,
+            cx + pipBackR,
+            pipCy,
+            cx,
+            pipCy + pipBackR,
+            cx - pipBackR,
+            pipCy,
+            0x0d1015,
+            0.59,
+            overlayClip,
+            crownBackStyled,
+          ) || crownBackStyled;
+        crownBackStyled =
+          fillStyledQuadFast(
+            g,
+            cx - wingOffX,
+            pipCy - wingBackR,
+            cx - wingOffX + wingBackR,
+            pipCy,
+            cx - wingOffX,
+            pipCy + wingBackR,
+            cx - wingOffX - wingBackR,
+            pipCy,
+            0x0d1015,
+            0.59,
+            overlayClip,
+            crownBackStyled,
+          ) || crownBackStyled;
+        fillStyledQuadFast(
           g,
           cx + wingOffX,
           pipCy - wingBackR,
@@ -29901,45 +30061,55 @@ export class AshtideScene extends Phaser.Scene {
           pipCy + wingBackR,
           cx + wingOffX - wingBackR,
           pipCy,
+          0x0d1015,
+          0.59,
           overlayClip,
+          crownBackStyled,
         );
-        drawPrecomputedArcFast(
+        let crownFgStyled = drawPrecomputedArcFast(
           g,
           cx,
           cy,
-          r + 3.2,
+          r + 3.1,
           BULWARK_CROWN_ARC_UNIT_6,
           1.5,
           rimColor,
           rimAlpha,
           overlayClip,
         );
-        g.fillStyle(rimColor, rimAlpha);
-        fillQuadFast(
-          g,
-          cx,
-          pipCy - pipR,
-          cx + pipR,
-          pipCy,
-          cx,
-          pipCy + pipR,
-          cx - pipR,
-          pipCy,
-          overlayClip,
-        );
-        fillQuadFast(
-          g,
-          cx - wingOffX,
-          pipCy - wingR,
-          cx - wingOffX + wingR,
-          pipCy,
-          cx - wingOffX,
-          pipCy + wingR,
-          cx - wingOffX - wingR,
-          pipCy,
-          overlayClip,
-        );
-        fillQuadFast(
+        crownFgStyled =
+          fillStyledQuadFast(
+            g,
+            cx,
+            pipCy - pipR,
+            cx + pipR,
+            pipCy,
+            cx,
+            pipCy + pipR,
+            cx - pipR,
+            pipCy,
+            rimColor,
+            rimAlpha,
+            overlayClip,
+            crownFgStyled,
+          ) || crownFgStyled;
+        crownFgStyled =
+          fillStyledQuadFast(
+            g,
+            cx - wingOffX,
+            pipCy - wingR,
+            cx - wingOffX + wingR,
+            pipCy,
+            cx - wingOffX,
+            pipCy + wingR,
+            cx - wingOffX - wingR,
+            pipCy,
+            rimColor,
+            rimAlpha,
+            overlayClip,
+            crownFgStyled,
+          ) || crownFgStyled;
+        fillStyledQuadFast(
           g,
           cx + wingOffX,
           pipCy - wingR,
@@ -29949,65 +30119,76 @@ export class AshtideScene extends Phaser.Scene {
           pipCy + wingR,
           cx + wingOffX - wingR,
           pipCy,
+          rimColor,
+          rimAlpha,
           overlayClip,
+          crownFgStyled,
         );
       } else {
-        const apexY = cy - r - 6.45;
+        // [AUD2-C2-02 + AUD2-C3-02] Compact Boss escort_bulwark chevron (top >= cy - r - 7.35 strictly clear of HP rim cy - r - 7.50,
+        // wings strictly clear of crown arc backing across r=8..22, batched 6 -> 2 fillStyle calls on WebGL & Canvas2D)
+        const apexY = cy - r - 6.05;
         const chevHalfW = Math.max(3.6, r * 0.28);
-        fillThickLineFast(
-          g,
-          cx - chevHalfW,
-          apexY + 1.45,
-          cx,
-          apexY,
-          3.3,
-          0x0d1015,
-          0.59,
-          overlayClip,
-        );
+        crownBackStyled =
+          fillThickLineFast(
+            g,
+            cx - chevHalfW,
+            apexY + 0.65,
+            cx,
+            apexY,
+            2.6,
+            0x0d1015,
+            0.59,
+            overlayClip,
+            crownBackStyled,
+          ) || crownBackStyled;
         fillThickLineFast(
           g,
           cx,
           apexY,
           cx + chevHalfW,
-          apexY + 1.45,
-          3.3,
+          apexY + 0.65,
+          2.6,
           0x0d1015,
           0.59,
           overlayClip,
+          crownBackStyled,
         );
-        drawPrecomputedArcFast(
+        let crownFgStyled = drawPrecomputedArcFast(
           g,
           cx,
           cy,
-          r + 3.2,
+          r + 3.1,
           BULWARK_CROWN_ARC_UNIT_6,
           1.5,
           rimColor,
           rimAlpha,
           overlayClip,
         );
-        fillThickLineFast(
-          g,
-          cx - chevHalfW,
-          apexY + 1.45,
-          cx,
-          apexY,
-          1.3,
-          rimColor,
-          rimAlpha,
-          overlayClip,
-        );
+        crownFgStyled =
+          fillThickLineFast(
+            g,
+            cx - chevHalfW,
+            apexY + 0.65,
+            cx,
+            apexY,
+            1.3,
+            rimColor,
+            rimAlpha,
+            overlayClip,
+            crownFgStyled,
+          ) || crownFgStyled;
         fillThickLineFast(
           g,
           cx,
           apexY,
           cx + chevHalfW,
-          apexY + 1.45,
+          apexY + 0.65,
           1.3,
           rimColor,
           rimAlpha,
           overlayClip,
+          crownFgStyled,
         );
       }
     } else if (!isWarden && asher.bulwarkAura === undefined && this.activeLaw2TempoSurge) {
@@ -30017,64 +30198,69 @@ export class AshtideScene extends Phaser.Scene {
       const lawAlpha = 0.86 + 0.1 * asherFlashIntensity;
       const apexY = cy - r - 5.95;
       const chevHalfW = Math.max(3.6, r * 0.28);
-      // [Commit #69B / R33-7 + Commit #70 / R34-1] Pass-1 dark contour backing (0x0d1015 @ 0.59) + compact crown:
-      // keeps BOTH dark backing outer edge (top >= cy - r - 7.40) and gold crown ([cy - r - 6.58, cy - r - 4.37])
-      // strictly clear of overhead HP bar bottom (cy - r - 7.5) across all radii while lifting #bc8025 contrast >= 3.0:1.
-      drawPrecomputedArcFast(
+      // [Commit #69B / R33-7 + Commit #70 / R34-1 + Commit 35L-VisPerf] Pass-1 batched dark contour backing (0x0d1015 @ 0.59) + compact crown:
+      // keeps BOTH dark backing outer edge (top >= cy - r - 7.35) and gold crown ([cy - r - 6.58, cy - r - 4.37])
+      // strictly clear of overhead HP bar bottom (cy - r - 7.5) & all 12 species' hulls while batching 6 -> 2 fillStyle calls.
+      let lawBackStyled = drawPrecomputedArcFast(
         g,
         cx,
         cy,
-        r + 3.2,
+        r + 3.1,
         BULWARK_CROWN_ARC_UNIT_6,
-        3.5,
+        2.6,
         0x0d1015,
         0.59,
         overlayClip,
       );
-      fillThickLineFast(
-        g,
-        cx - chevHalfW,
-        apexY + 0.95,
-        cx,
-        apexY,
-        3.0,
-        0x0d1015,
-        0.59,
-        overlayClip,
-      );
+      lawBackStyled =
+        fillThickLineFast(
+          g,
+          cx - chevHalfW,
+          apexY + 0.95,
+          cx,
+          apexY,
+          2.8,
+          0x0d1015,
+          0.59,
+          overlayClip,
+          lawBackStyled,
+        ) || lawBackStyled;
       fillThickLineFast(
         g,
         cx,
         apexY,
         cx + chevHalfW,
         apexY + 0.95,
-        3.0,
+        2.8,
         0x0d1015,
         0.59,
         overlayClip,
+        lawBackStyled,
       );
-      drawPrecomputedArcFast(
+      let lawFgStyled = drawPrecomputedArcFast(
         g,
         cx,
         cy,
-        r + 3.2,
+        r + 3.1,
         BULWARK_CROWN_ARC_UNIT_6,
         1.5,
         lawColor,
         lawAlpha,
         overlayClip,
       );
-      fillThickLineFast(
-        g,
-        cx - chevHalfW,
-        apexY + 0.95,
-        cx,
-        apexY,
-        1.3,
-        lawColor,
-        lawAlpha,
-        overlayClip,
-      );
+      lawFgStyled =
+        fillThickLineFast(
+          g,
+          cx - chevHalfW,
+          apexY + 0.95,
+          cx,
+          apexY,
+          1.3,
+          lawColor,
+          lawAlpha,
+          overlayClip,
+          lawFgStyled,
+        ) || lawFgStyled;
       fillThickLineFast(
         g,
         cx,
@@ -30085,6 +30271,7 @@ export class AshtideScene extends Phaser.Scene {
         lawColor,
         lawAlpha,
         overlayClip,
+        lawFgStyled,
       );
     }
 
