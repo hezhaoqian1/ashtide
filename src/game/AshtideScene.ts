@@ -5235,6 +5235,15 @@ export class AshtideScene extends Phaser.Scene {
   private readonly nonBossFlippedBarRectsScratch = new Float64Array(
     MAX_NON_BOSS_FLIPPED_BARS * 4,
   );
+  private nonBossFlippedBarCacheValid = false;
+  private nonBossFlippedBarCacheAshersRef: readonly Asher[] | null = null;
+  private nonBossFlippedBarCacheTick = -1;
+  private nonBossFlippedBarCacheActiveCount = -1;
+  private nonBossFlippedBarCacheAlpha = Number.NaN;
+  private nonBossFlippedBarCacheOverlayMinY = Number.NaN;
+  private nonBossFlippedBarCachePartingIntensity = Number.NaN;
+  private nonBossFlippedBarCacheCorridorLaneX = Number.NaN;
+  private nonBossFlippedBarCacheCount = 0;
   private damageNumberRenderer!: PhaserDamageNumberRenderer;
   private readonly killClusterer = new KillClusterer();
   private readonly clusterA11yScratch: {
@@ -7120,11 +7129,16 @@ export class AshtideScene extends Phaser.Scene {
     // Sync moving-target popups once after simulation ticks before renderWorld flushes collisions once
     if (effDt > 0 && phaseNow !== 'upgrade' && phaseNow !== 'victory' && phaseNow !== 'defeat') {
       this.syncDamageNumberBossSilhouette(this.currentRenderAlpha);
-      this.syncDamageNumberNonBossFlippedBars(this.currentRenderAlpha);
+      if (
+        this.damageNumberPool.getActiveCount() > 0 ||
+        this.damageNumberPool.getPendingCount() > 0
+      ) {
+        this.syncDamageNumberNonBossFlippedBars(this.currentRenderAlpha);
+      }
       this.damageNumberPool.syncTargetPositions(this.lookupAsherPosition);
     } else if (phaseNow === 'upgrade' || phaseNow === 'defeat' || (phaseNow === 'victory' && !holdingClimaxOutroNow)) {
       this.damageNumberPool?.clearBossSilhouetteExclusion();
-      this.damageNumberPool?.setNonBossFlippedBarExclusions(null, 0);
+      this.clearDamageNumberNonBossFlippedBars();
     }
     const shakeSuspended = hitstopStep.frozen || this.hitstopController.isFrozen;
     this.frameHitstopFrozen = shakeSuspended;
@@ -7326,7 +7340,7 @@ export class AshtideScene extends Phaser.Scene {
     this.capacitorStrikeBrightCooldownMs = 0;
     this.slagMineBlastBrightCooldownMs = 0;
     this.damageNumberPool?.clearBossSilhouetteExclusion();
-    this.damageNumberPool?.setNonBossFlippedBarExclusions(null, 0);
+    this.clearDamageNumberNonBossFlippedBars();
     this.lastReticleValid = false;
     this.lastReticleRecoilKickPx = 0;
     this.overheatMisfireCooldownMs = 0;
@@ -7495,7 +7509,7 @@ export class AshtideScene extends Phaser.Scene {
     this.capacitorStrikeBrightCooldownMs = 0;
     this.slagMineBlastBrightCooldownMs = 0;
     this.damageNumberPool?.clearBossSilhouetteExclusion();
-    this.damageNumberPool?.setNonBossFlippedBarExclusions(null, 0);
+    this.clearDamageNumberNonBossFlippedBars();
     this.lastReticleValid = false;
     this.lastReticleRecoilKickPx = 0;
     this.resetUpgradeOverlayCache();
@@ -11925,7 +11939,7 @@ export class AshtideScene extends Phaser.Scene {
       this.damageAggregator.clear();
       this.damageNumberPool?.clearCorridorExclusion();
       this.damageNumberPool?.clearBossSilhouetteExclusion();
-      this.damageNumberPool?.setNonBossFlippedBarExclusions(null, 0);
+      this.clearDamageNumberNonBossFlippedBars();
       this.bossPresentation.reset();
       this.bossDeathFx.reset();
       this.hordeSpecialFx.reset();
@@ -12521,7 +12535,7 @@ export class AshtideScene extends Phaser.Scene {
     this.capacitorStrikeBrightCooldownMs = 0;
     this.slagMineBlastBrightCooldownMs = 0;
     this.damageNumberPool?.clearBossSilhouetteExclusion();
-    this.damageNumberPool?.setNonBossFlippedBarExclusions(null, 0);
+    this.clearDamageNumberNonBossFlippedBars();
     this.lastReticleValid = false;
     this.lastReticleRecoilKickPx = 0;
     this.prevHeatRatioForRedline = 0;
@@ -20021,6 +20035,9 @@ export class AshtideScene extends Phaser.Scene {
         this.defenseHpTrailHoldMs = 0;
       }
 
+      if (this.damageNumberPool.getActiveCount() > 0) {
+        this.syncDamageNumberNonBossFlippedBars(this.currentRenderAlpha);
+      }
       this.damageNumberPool.update(effDtMs);
 
       // Flush temporal horde damage aggregator (65ms window) only during active combat/intermission
@@ -20507,7 +20524,16 @@ export class AshtideScene extends Phaser.Scene {
       this.damageNumberPool?.clearCorridorExclusion();
       this.damageNumberPool?.clearBossSilhouetteExclusion();
     }
-    this.syncDamageNumberNonBossFlippedBars(this.currentRenderAlpha);
+    // Only clear non-Boss flippedBelow exclusions outside combat/intermission/climax outro;
+    // combat sync stays strictly lazy (effDtMs > 0 active/spawn paths & Pass-2 renderWorld)
+    // so hitstop frames (effDtMs <= 0) perform 0 sim.ashers reads (#77B R37-1) with no dead scan (R75-F6).
+    if (
+      this.sim.phase === 'upgrade' ||
+      this.sim.phase === 'defeat' ||
+      (this.sim.phase === 'victory' && !this.climaxVictoryOutro.isHoldingSettlement())
+    ) {
+      this.clearDamageNumberNonBossFlippedBars();
+    }
 
     // Keep active hordeSpecialFx synced with [B] flash toggles even during hitstop freeze (effDtMs === 0)
     // and continue draining remaining 340ms bright cooldowns after 280ms split / 320ms volatile slots expire.
@@ -22861,10 +22887,31 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
       }
-      this.damageNumberPool?.setNonBossFlippedBarExclusions(
-        this.nonBossFlippedBarRectsScratch,
-        collectFlippedBars ? nonBossFlippedBarCount : 0,
-      );
+      if (collectFlippedBars) {
+        this.damageNumberPool?.setNonBossFlippedBarExclusions(
+          this.nonBossFlippedBarRectsScratch,
+          nonBossFlippedBarCount,
+        );
+        const pass2MaybeParting =
+          bossWarn.warningActive &&
+          bossWarn.warningIntensity > 0.01 &&
+          this.sim.tideState.bossWarningTicksLeft <= 0 &&
+          !this.sim.tideState.bossWarningEmitted &&
+          !bossPres.walkIn.active &&
+          this.sim.tideState.bossWarningName.length === 0;
+        this.recordNonBossFlippedBarCache(
+          this.sim.ashers,
+          this.sim.tick,
+          activeCount,
+          renderAlpha,
+          flippedBarOverlayMinY,
+          pass2MaybeParting ? bossWarn.warningIntensity : 0,
+          pass2MaybeParting ? bossWarn.corridorLaneX : 0,
+          nonBossFlippedBarCount,
+        );
+      } else {
+        this.clearDamageNumberNonBossFlippedBars();
+      }
 
       // Pass 2.5 (Tether Anchor Halos): drawn AFTER all Pass 2 fodder and BEFORE Pass 3 Boss bodies
       try {
@@ -33930,6 +33977,44 @@ export class AshtideScene extends Phaser.Scene {
     this.damageNumberPool.setBossSilhouetteExclusion(pos.x, walkIn.renderY, visualRadius, ext);
   }
 
+  private invalidateNonBossFlippedBarCache(): void {
+    this.nonBossFlippedBarCacheValid = false;
+    this.nonBossFlippedBarCacheAshersRef = null;
+    this.nonBossFlippedBarCacheTick = -1;
+    this.nonBossFlippedBarCacheActiveCount = -1;
+    this.nonBossFlippedBarCacheAlpha = Number.NaN;
+    this.nonBossFlippedBarCacheOverlayMinY = Number.NaN;
+    this.nonBossFlippedBarCachePartingIntensity = Number.NaN;
+    this.nonBossFlippedBarCacheCorridorLaneX = Number.NaN;
+    this.nonBossFlippedBarCacheCount = 0;
+  }
+
+  private clearDamageNumberNonBossFlippedBars(): void {
+    this.invalidateNonBossFlippedBarCache();
+    this.damageNumberPool?.setNonBossFlippedBarExclusions(null, 0);
+  }
+
+  private recordNonBossFlippedBarCache(
+    ashers: readonly Asher[],
+    tick: number,
+    activeCount: number,
+    renderAlpha: number,
+    overlayMinY: number,
+    partingIntensity: number,
+    corridorLaneX: number,
+    rectCount: number,
+  ): void {
+    this.nonBossFlippedBarCacheValid = true;
+    this.nonBossFlippedBarCacheAshersRef = ashers;
+    this.nonBossFlippedBarCacheTick = tick;
+    this.nonBossFlippedBarCacheActiveCount = activeCount;
+    this.nonBossFlippedBarCacheAlpha = renderAlpha;
+    this.nonBossFlippedBarCacheOverlayMinY = overlayMinY;
+    this.nonBossFlippedBarCachePartingIntensity = partingIntensity;
+    this.nonBossFlippedBarCacheCorridorLaneX = corridorLaneX;
+    this.nonBossFlippedBarCacheCount = rectCount;
+  }
+
   private appendNonBossFlippedBarRect(
     a: Asher,
     rx: number,
@@ -33941,6 +34026,15 @@ export class AshtideScene extends Phaser.Scene {
     overlayMinY: number,
     count: number,
   ): number {
+    if (
+      !Number.isFinite(count) ||
+      count < 0 ||
+      count >= MAX_NON_BOSS_FLIPPED_BARS ||
+      !Number.isFinite(rx) ||
+      !Number.isFinite(ry)
+    ) {
+      return count;
+    }
     const r = a.radius;
     if (!Number.isFinite(r) || r <= 0 || !shouldDrawEntityHealthBar(a, lodTier, activeCount)) {
       return count;
@@ -34036,13 +34130,13 @@ export class AshtideScene extends Phaser.Scene {
       phase === 'defeat' ||
       (phase === 'victory' && !holdingClimaxOutro)
     ) {
-      this.damageNumberPool.setNonBossFlippedBarExclusions(this.nonBossFlippedBarRectsScratch, 0);
+      this.clearDamageNumberNonBossFlippedBars();
       return;
     }
     const ashers = this.sim.ashers;
     const activeCount = ashers.length;
     if (activeCount === 0) {
-      this.damageNumberPool.setNonBossFlippedBarExclusions(this.nonBossFlippedBarRectsScratch, 0);
+      this.clearDamageNumberNonBossFlippedBars();
       return;
     }
 
@@ -34053,23 +34147,69 @@ export class AshtideScene extends Phaser.Scene {
       this.bossBarBoundsApplied || (bossBarState.visible && bossBarState.alpha > 0.01);
     const lawBadgeVisible = this.bossLawBadgeVisible;
     const overlayMinY = lawBadgeVisible ? 131 : bossBarHudActive ? 110 : TOP_ENGAGE_Y;
+    const maybeParting =
+      bossWarn.warningActive &&
+      bossWarn.warningIntensity > 0.01 &&
+      this.sim.tideState.bossWarningTicksLeft <= 0 &&
+      !this.sim.tideState.bossWarningEmitted &&
+      !bossState.walkIn.active &&
+      this.sim.tideState.bossWarningName.length === 0;
+    const partingKeyIntensity = maybeParting ? bossWarn.warningIntensity : 0;
+    const partingKeyLaneX = maybeParting ? bossWarn.corridorLaneX : 0;
+    const simTick = this.sim.tick;
+    if (
+      this.nonBossFlippedBarCacheValid &&
+      this.nonBossFlippedBarCacheAshersRef === ashers &&
+      this.nonBossFlippedBarCacheTick === simTick &&
+      this.nonBossFlippedBarCacheActiveCount === activeCount &&
+      this.nonBossFlippedBarCacheAlpha === renderAlpha &&
+      this.nonBossFlippedBarCacheOverlayMinY === overlayMinY &&
+      this.nonBossFlippedBarCachePartingIntensity === partingKeyIntensity &&
+      this.nonBossFlippedBarCacheCorridorLaneX === partingKeyLaneX
+    ) {
+      if (this.nonBossFlippedBarCacheCount > 0) {
+        this.damageNumberPool.setNonBossFlippedBarExclusions(
+          this.nonBossFlippedBarRectsScratch,
+          this.nonBossFlippedBarCacheCount,
+        );
+      }
+      return;
+    }
     // Max possible non-boss flip threshold: overlayMinY + 16 (enraged) + 22.5 (shield overheadTopEdge) = overlayMinY + 38.5
     const quickRejectTopY = overlayMinY + 40;
-    const simPartingActive =
-      this.sim.tideState.bossWarningTicksLeft > 0 ||
-      this.sim.tideState.bossWarningEmitted ||
-      isBossCorridorActive(this.sim) ||
-      bossState.walkIn.active;
     const partingIntensity =
-      !simPartingActive && bossWarn.warningActive ? bossWarn.warningIntensity : 0;
+      maybeParting && !isBossCorridorActive(this.sim) ? bossWarn.warningIntensity : 0;
     const defenseLineY = this.sim.world.defenseLineY;
     const roadLeft = this.sim.world.roadLeft;
     const roadRight = this.sim.world.roadRight;
+    let affixedGruntEliteBudget = activeCount > 60 ? 16 : activeCount;
     let count = 0;
 
     for (let i = 0; i < activeCount; i += 1) {
       const a = ashers[i]!;
-      if (a.hp <= 0 || a.isBoss) {
+      if (a.isBoss) {
+        continue;
+      }
+      const isAffixed = a.eliteAffix !== undefined;
+      let isRoutineGrunt = false;
+      let promotedAffixedRoutine = false;
+      if (isAffixed && activeCount > 60) {
+        isRoutineGrunt =
+          (a.archetype === 'crawler' || a.archetype === 'sprinter') &&
+          a.kind !== 'kiln-ram' &&
+          a.kind !== 'flare-skitter' &&
+          a.enrage === undefined &&
+          a.enraged !== true &&
+          a.selfDestructOnAttack !== true &&
+          a.armor < 12 &&
+          a.maxShield <= 0 &&
+          a.shield <= 0;
+        if (isRoutineGrunt && affixedGruntEliteBudget > 0) {
+          affixedGruntEliteBudget -= 1;
+          promotedAffixedRoutine = true;
+        }
+      }
+      if (a.hp <= 0) {
         continue;
       }
       const r = a.radius;
@@ -34078,17 +34218,34 @@ export class AshtideScene extends Phaser.Scene {
       }
       const pos = this.renderInterp.getAsherPos(a, renderAlpha, this.interpPosScratch);
       const ry = pos.y;
-      if (ry - r > quickRejectTopY) {
+      if (
+        !Number.isFinite(ry) ||
+        ry - r > quickRejectTopY ||
+        (a.archetype !== 'warden' && ry + r * 1.55 + 16 <= WORLD_HIGHWAY_CLIP_BOUNDS.minY)
+      ) {
+        continue;
+      }
+      let rx = pos.x;
+      if (!Number.isFinite(rx)) {
         continue;
       }
       let lodTier: EntityLodTier = classifyHordeEntityLod(a, activeCount, defenseLineY);
-      if (a.archetype !== 'warden' && a.eliteAffix !== undefined) {
-        lodTier = 'elite';
+      if (isAffixed) {
+        if (activeCount <= 60) {
+          lodTier = 'elite';
+        } else if (isRoutineGrunt) {
+          if (promotedAffixedRoutine) {
+            lodTier = 'elite';
+          } else if (lodTier === 'elite') {
+            lodTier = a.y >= defenseLineY - 220 ? 'standard' : 'swarm_lod';
+          }
+        } else if (lodTier !== 'elite') {
+          lodTier = 'elite';
+        }
       }
-      let rx = pos.x;
       if (partingIntensity > 0.01) {
         rx += computePartingVisualOffsetX(
-          pos.x,
+          rx,
           ry,
           false,
           bossWarn.corridorLaneX,
@@ -34114,6 +34271,16 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
     this.damageNumberPool.setNonBossFlippedBarExclusions(this.nonBossFlippedBarRectsScratch, count);
+    this.recordNonBossFlippedBarCache(
+      ashers,
+      simTick,
+      activeCount,
+      renderAlpha,
+      overlayMinY,
+      partingKeyIntensity,
+      partingKeyLaneX,
+      count,
+    );
   }
 
   private hideBossHudLabels(): void {

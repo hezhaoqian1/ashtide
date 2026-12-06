@@ -638,20 +638,58 @@ interface SceneInternals {
   };
   renderInterp: {
     snap: (sim: SimState) => void;
+    getAsherPos: (
+      asher: Asher,
+      alpha: number,
+      out: { x: number; y: number },
+    ) => { x: number; y: number };
   };
   onboardingFlow: {
     syncExternalProgress: (p: { completed: boolean }) => void;
   };
   bossPresentation: {
-    getState: () => { bar: BossPresentationBarState };
+    getState: () => {
+      bar: BossPresentationBarState;
+      warning: {
+        warningActive: boolean;
+        warningIntensity: number;
+        corridorLaneX: number;
+      };
+      walkIn: {
+        active: boolean;
+      };
+    };
   };
+  climaxVictoryOutro: {
+    isHoldingSettlement: () => boolean;
+  };
+  nonBossFlippedBarRectsScratch: Float64Array;
   consumeSimEvents: (events: readonly SimEvent[], overheatedBeforeTick?: boolean) => boolean;
   syncDamageNumberTopBound: (
     bossBarVisible: boolean,
     bossWarningPlateBottomY?: number,
     lawBadgeActive?: boolean,
   ) => void;
-  updateVisualEffects: (effDtMs: number, wallDtMs?: number) => void;
+  syncDamageNumberNonBossFlippedBars: (renderAlpha?: number) => void;
+  appendNonBossFlippedBarRect: (
+    a: Asher,
+    rx: number,
+    ry: number,
+    activeCount: number,
+    lodTier: 'elite' | 'standard' | 'swarm_lod',
+    bossBarHudActive: boolean,
+    lawBadgeVisible: boolean,
+    overlayMinY: number,
+    count: number,
+  ) => number;
+  enterUpgradePhase: () => void;
+  resolveActiveRuleOverrideCached: () => unknown;
+  updateVisualEffects: (
+    rawDtMs: number,
+    effDtMs: number,
+    frozenDtMs: number,
+    strobeCooldownDtMs?: number,
+  ) => void;
   applyCameraShake: (dtMs: number, suspended: boolean) => void;
   sampleThrottleRedlineState: () => ThrottleRedlineState;
   drawTurret: (g: unknown, fx: unknown, renderAngle: number, renderRecoil: number) => void;
@@ -930,7 +968,7 @@ describe('R73 Target 1: AshtideScene non-Boss flippedBelow bar exclusions', () =
 
   it('tracks swarm_lod shielded & law-badge damaged top-edge enemies, skips y < 150 unshielded swarm_lod, and evicts pre-existing overlapping popups on sync/render', () => {
     const { s } = createSceneHarness();
-    // Spawn popup directly onto the swarm_lod shielded bar zone [170.5, 203.5, 98, 111] on an empty road first
+    // Spawn popup directly onto #301's promoted full-detail shielded bar zone [166.5, 207.5, 97, 113] on an empty road first
     s.damageNumberPool.spawn({
       x: 187,
       y: 134,
@@ -950,8 +988,8 @@ describe('R73 Target 1: AshtideScene non-Boss flippedBelow bar exclusions', () =
     slotInternals.snapshotDirty = true;
     const before = s.damageNumberPool.getActiveView()[0]!;
     expect(
-      overlapsRect(before, 170.5, 203.5, 98, 111),
-      'pre-existing popup overlaps bar before shielded swarm_lod unit enters',
+      overlapsRect(before, 166.5, 207.5, 97, 113),
+      'pre-existing popup overlaps bar before shielded crawler enters',
     ).toBe(true);
 
     // Build >60 enemies so non-elite distant units enter swarm_lod
@@ -967,7 +1005,7 @@ describe('R73 Target 1: AshtideScene non-Boss flippedBelow bar exclusions', () =
         maxHp: 60,
       }),
     );
-    // Index 1: top-edge shielded unit in swarm_lod -> HP+shield bar drawn & flippedBelow at [170.5, 203.5, 98, 111]
+    // Index 1: top-edge shielded crawler (maxShield > 0 promotes to elite full-detail) -> HP+shield bar drawn & flippedBelow at [166.5, 207.5, 97, 113]
     swarm.push(
       makeAsher({
         id: 301,
@@ -1136,10 +1174,23 @@ describe('R73 Target 1: AshtideScene non-Boss flippedBelow bar exclusions', () =
       entityY: 134,
       entityRadius: 14,
     });
-    s.updateVisualEffects(120, 120);
+    let flippedBarCountAtSpawnBatch = -1;
+    const origSpawnBatch = s.damageNumberPool.spawnBatch.bind(s.damageNumberPool);
+    const spawnBatchSpy = vi
+      .spyOn(s.damageNumberPool, 'spawnBatch')
+      .mockImplementation((hits, flushNow) => {
+        flippedBarCountAtSpawnBatch = internals.nonBossFlippedBarCount;
+        return origSpawnBatch(hits, flushNow);
+      });
+    s.updateVisualEffects(120, 120, 0);
+    spawnBatchSpy.mockRestore();
     if (s.damageNumberPool.getPendingCount() > 0) {
       s.damageNumberPool.advancePendingReveals(200);
     }
+    expect(
+      flippedBarCountAtSpawnBatch,
+      'delayed flush syncs nonBossFlippedBar exclusions strictly before spawnBatch',
+    ).toBe(1);
     expect(internals.nonBossFlippedBarCount).toBe(1);
     const flushedPopup = s.damageNumberPool.getActiveView().find((item) => item.text === '22');
     expect(flushedPopup).toBeDefined();
@@ -1177,6 +1228,424 @@ describe('R73 Target 1: AshtideScene non-Boss flippedBelow bar exclusions', () =
     const appendBody = extractMethodBody(src, 'private appendNonBossFlippedBarRect(');
     expect(appendBody).not.toMatch(/\bnew\s+(Array|Float64Array|Float32Array|Map|Set|Object)\b/);
     expect(appendBody).not.toMatch(/\.(map|filter|slice|concat|push)\s*\(/);
+  });
+
+  it('[#77B R37-1 · P1] performs 0 non-boss flipped-bar sim.ashers reads during hitstop updateVisualEffects(16, 0, 0)', () => {
+    const makeCountingAsherProxy = (
+      raw: Asher[],
+    ): { proxy: Asher[]; getReads: () => number; resetReads: () => void } => {
+      let reads = 0;
+      const proxy = new Proxy(raw, {
+        get(target, prop, receiver) {
+          if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+            reads += 1;
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      return {
+        proxy,
+        getReads: () => reads,
+        resetReads: () => {
+          reads = 0;
+        },
+      };
+    };
+
+    const { s } = createSceneHarness();
+    const internals = getPoolInternals(s.damageNumberPool);
+    s.sim.phase = 'combat';
+    s.sim.tide = 16;
+    s.sim.tick = 420;
+    const rawAshers: Asher[] = Array.from({ length: 200 }, (_, idx) =>
+      makeAsher({
+        id: 7700 + idx,
+        x: 90 + (idx % 10) * 38,
+        y: 180 + Math.floor(idx / 10) * 26,
+        radius: 12,
+        hp: 30,
+        maxHp: 60,
+      }),
+    );
+    const tracked = makeCountingAsherProxy(rawAshers);
+    s.sim.ashers = tracked.proxy;
+    s.renderInterp.snap(s.sim);
+    s.renderWorld(1);
+
+    // 1) 0-boss combat hitstop frame: 0 calls and 0 sim.ashers reads from flipped-bar sync
+    let flippedBarReads = 0;
+    const origSync = s.syncDamageNumberNonBossFlippedBars.bind(s);
+    const syncSpy = vi.spyOn(s, 'syncDamageNumberNonBossFlippedBars').mockImplementation((alpha) => {
+      const before = tracked.getReads();
+      origSync(alpha);
+      flippedBarReads += tracked.getReads() - before;
+    });
+
+    const hasMainBossCache = 'bossCacheLivingBossCount' in s;
+    if (hasMainBossCache) {
+      s.resolveActiveRuleOverrideCached();
+    }
+    tracked.resetReads();
+    s.updateVisualEffects(16, 0, 0);
+    expect(syncSpy, 'hitstop updateVisualEffects must not invoke flipped-bar sync').toHaveBeenCalledTimes(0);
+    expect(flippedBarReads, 'hitstop flipped-bar reads must be 0').toBe(0);
+    expect(
+      tracked.getReads(),
+      hasMainBossCache
+        ? '0-boss hitstop updateVisualEffects(16, 0, 0) reads 0 sim.ashers elements'
+        : 'pre-#77B branch performs only its single 200-element boss lookup and 0 flipped-bar scans (vs 600 pre-fix)',
+    ).toBe(hasMainBossCache ? 0 : 200);
+
+    // 2) Climax outro hold hitstop (victory + holdingSettlement): 0 total sim.ashers reads on both branches
+    const holdSpy = vi.spyOn(s.climaxVictoryOutro, 'isHoldingSettlement').mockReturnValue(true);
+    s.sim.phase = 'victory';
+    tracked.resetReads();
+    s.updateVisualEffects(16, 0, 0);
+    expect(tracked.getReads(), 'climax outro hold hitstop performs 0 sim.ashers reads').toBe(0);
+    holdSpy.mockRestore();
+
+    // 3) 1 living boss at index 0 + 199 non-bosses during hitstop: <= 1 read (never scans the 199 non-bosses)
+    s.sim.phase = 'combat';
+    s.sim.tick = 421;
+    const boss = makeAsher({
+      id: 7999,
+      kind: 'tidebringer-ironspine',
+      tidebringerId: 'tidebringer-ironspine',
+      archetype: 'warden',
+      isBoss: true,
+      x: 270,
+      y: 260,
+      radius: 36,
+      hp: 800,
+      maxHp: 1200,
+    });
+    (boss as { entranceComplete?: boolean }).entranceComplete = true;
+    const mixed = makeCountingAsherProxy([boss, ...rawAshers.slice(0, 199)]);
+    s.sim.ashers = mixed.proxy;
+    s.renderInterp.snap(s.sim);
+    if (hasMainBossCache) {
+      s.resolveActiveRuleOverrideCached();
+    }
+    mixed.resetReads();
+    s.updateVisualEffects(16, 0, 0);
+    expect(
+      mixed.getReads(),
+      '1-boss hitstop updateVisualEffects(16, 0, 0) must stay O(1) (<= 1 read)',
+    ).toBeLessThanOrEqual(1);
+
+    // 4) Non-combat phase clears stale flipped-bar exclusions with 0 sim.ashers reads
+    const bossBar = s.bossPresentation.getState().bar;
+    bossBar.visible = false;
+    bossBar.alpha = 0;
+    s.bossBarBoundsApplied = false;
+    const topCrawler = makeAsher({ id: 8100, x: 187, y: 72, radius: 11, hp: 30, maxHp: 60 });
+    const clearTracked = makeCountingAsherProxy([topCrawler]);
+    s.sim.ashers = clearTracked.proxy;
+    s.sim.tick = 422;
+    s.renderInterp.snap(s.sim);
+    s.renderWorld(1);
+    expect(internals.nonBossFlippedBarCount).toBe(1);
+    s.sim.phase = 'upgrade';
+    clearTracked.resetReads();
+    s.updateVisualEffects(16, 0, 0);
+    expect(internals.nonBossFlippedBarCount, 'upgrade phase clears stale flipped-bar rects').toBe(0);
+    expect(clearTracked.getReads(), 'upgrade clear performs 0 sim.ashers reads').toBe(0);
+
+    syncSpy.mockRestore();
+  });
+
+  it('[R75-F6 · P1] eliminates redundant sim.ashers full scans via isBossCorridorActive short-circuit, scalar cache & 0-popup update() skip', () => {
+    const makeCountingAsherProxy = (
+      raw: Asher[],
+    ): { proxy: Asher[]; getReads: () => number; resetReads: () => void } => {
+      let reads = 0;
+      const proxy = new Proxy(raw, {
+        get(target, prop, receiver) {
+          if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+            reads += 1;
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      return {
+        proxy,
+        getReads: () => reads,
+        resetReads: () => {
+          reads = 0;
+        },
+      };
+    };
+
+    const { s } = createSceneHarness();
+    const internals = getPoolInternals(s.damageNumberPool);
+    s.sim.phase = 'combat';
+    s.sim.tick = 50;
+    const rawAshers: Asher[] = [
+      makeAsher({ id: 9000, x: 187, y: 72, radius: 11, hp: 25, maxHp: 60, shield: 20, maxShield: 20 }),
+      ...Array.from({ length: 199 }, (_, idx) =>
+        makeAsher({
+          id: 9001 + idx,
+          x: 80 + (idx % 10) * 40,
+          y: 320 + Math.floor(idx / 10) * 20,
+          radius: 11,
+          hp: 60,
+          maxHp: 60,
+        }),
+      ),
+    ];
+    const tracked = makeCountingAsherProxy(rawAshers);
+    s.sim.ashers = tracked.proxy;
+    s.renderInterp.snap(s.sim);
+
+    // Cold sync scans once (200 reads, NOT 400 from eager isBossCorridorActive when warningActive === false)
+    tracked.resetReads();
+    s.syncDamageNumberNonBossFlippedBars(1);
+    expect(tracked.getReads(), 'cold sync with no boss warning scans sim.ashers once (200)').toBe(200);
+    expect(internals.nonBossFlippedBarCount).toBe(1);
+
+    // Same-tick same-alpha same-overlayMinY sync hits scalar cache with 0 reads
+    tracked.resetReads();
+    s.syncDamageNumberNonBossFlippedBars(1);
+    s.syncDamageNumberNonBossFlippedBars(1);
+    expect(tracked.getReads(), 'repeat same-tick syncs read 0 sim.ashers elements').toBe(0);
+
+    // External pool.clear() still restores cached exclusion rects in O(1) with 0 sim.ashers reads
+    s.damageNumberPool.clear();
+    expect(internals.nonBossFlippedBarCount).toBe(0);
+    tracked.resetReads();
+    s.syncDamageNumberNonBossFlippedBars(1);
+    expect(tracked.getReads(), 'cache hit after pool.clear() reads 0 sim.ashers elements').toBe(0);
+    expect(internals.nonBossFlippedBarCount, 'cached flipped-bar rect restored').toBe(1);
+
+    // renderAlpha change invalidates cache
+    tracked.resetReads();
+    s.syncDamageNumberNonBossFlippedBars(0.5);
+    expect(tracked.getReads(), 'renderAlpha change rescans once (200)').toBe(200);
+
+    // overlayMinY change (Law badge toggle) invalidates cache
+    s.bossLawBadgeVisible = true;
+    tracked.resetReads();
+    s.syncDamageNumberNonBossFlippedBars(0.5);
+    expect(tracked.getReads(), 'overlayMinY change rescans once (200)').toBe(200);
+    s.bossLawBadgeVisible = false;
+
+    // renderWorld() Pass 2 refreshes the cache key so post-render syncs read 0 elements
+    s.sim.tick = 51;
+    s.renderWorld(0.75);
+    tracked.resetReads();
+    s.syncDamageNumberNonBossFlippedBars(0.75);
+    expect(tracked.getReads(), 'post-renderWorld same-tick sync hits cache with 0 reads').toBe(0);
+
+    // Active boss warning still hits cache BEFORE calling isBossCorridorActive
+    const warn = s.bossPresentation.getState().warning;
+    warn.warningActive = true;
+    warn.warningIntensity = 0.8;
+    warn.corridorLaneX = 270;
+    s.sim.tick = 52;
+    s.renderWorld(1);
+    tracked.resetReads();
+    s.syncDamageNumberNonBossFlippedBars(1);
+    expect(
+      tracked.getReads(),
+      'same-tick sync during active boss warning hits cache before isBossCorridorActive (0 reads)',
+    ).toBe(0);
+    warn.warningActive = false;
+    warn.warningIntensity = 0;
+
+    // Phase-clear invalidates cache so returning to combat rescans fresh state
+    s.enterUpgradePhase();
+    expect(internals.nonBossFlippedBarCount).toBe(0);
+    s.sim.phase = 'combat';
+    tracked.resetReads();
+    s.syncDamageNumberNonBossFlippedBars(1);
+    expect(tracked.getReads(), 'rescan triggered after enterUpgradePhase cleared cache').toBe(200);
+
+    // update() with 0 active/pending damage numbers skips syncDamageNumberNonBossFlippedBars
+    s.damageNumberPool.clear();
+    s.damageAggregator.clear();
+    const syncSpy = vi.spyOn(s, 'syncDamageNumberNonBossFlippedBars');
+    s.update(1000, 16);
+    expect(
+      syncSpy,
+      '0-popup update() skips syncDamageNumberNonBossFlippedBars (Pass 2 updates for free)',
+    ).toHaveBeenCalledTimes(0);
+    syncSpy.mockRestore();
+  });
+
+  it('[E6B1DDB1] mirrors renderWorld Pass-2 affixedGruntEliteBudget = 16 cap when activeCount > 60', () => {
+    const { s } = createSceneHarness();
+    const internals = getPoolInternals(s.damageNumberPool);
+    s.sim.phase = 'combat';
+    s.sim.tick = 90;
+
+    // 16 mid-road routine affixed crawlers exhaust affixedGruntEliteBudget=16 before the top-edge damaged affixed crawler at y=78
+    const exhausted: Asher[] = [];
+    for (let i = 0; i < 16; i += 1) {
+      exhausted.push(
+        makeAsher({
+          id: 9500 + i,
+          x: 80 + (i % 8) * 48,
+          y: 320 + Math.floor(i / 8) * 28,
+          radius: 11,
+          hp: 60,
+          maxHp: 60,
+          eliteAffix: 'surge',
+        }),
+      );
+    }
+    // Index 16: top-edge (y=78 < SWARM_LOD_HP_BAR_MIN_Y=150) damaged routine affixed crawler -> must remain swarm_lod (no bar drawn)
+    exhausted.push(
+      makeAsher({
+        id: 9550,
+        x: 187,
+        y: 78,
+        radius: 11,
+        hp: 20,
+        maxHp: 60,
+        eliteAffix: 'surge',
+      }),
+    );
+    for (let i = 0; i < 53; i += 1) {
+      exhausted.push(
+        makeAsher({
+          id: 9600 + i,
+          x: 80 + (i % 8) * 48,
+          y: 420 + Math.floor(i / 8) * 20,
+          radius: 11,
+          hp: 60,
+          maxHp: 60,
+        }),
+      );
+    }
+    expect(exhausted.length).toBe(70);
+    s.sim.ashers = exhausted;
+    s.renderInterp.snap(s.sim);
+
+    s.syncDamageNumberNonBossFlippedBars(1);
+    const syncCountExhausted = internals.nonBossFlippedBarCount;
+    s.renderWorld(1);
+    const pass2CountExhausted = internals.nonBossFlippedBarCount;
+    expect(pass2CountExhausted, 'Pass 2 skips 17th affixed routine grunt at y=78').toBe(0);
+    expect(
+      syncCountExhausted,
+      'syncDamageNumberNonBossFlippedBars matches Pass 2 when affixedGruntEliteBudget=16 is exhausted',
+    ).toBe(0);
+
+    // With only 15 earlier mid-road affixed routine crawlers, index 15 at y=78 gets the 16th slot -> promoted to elite -> 1 rect
+    const withinBudget: Asher[] = exhausted.slice(1);
+    withinBudget.push(
+      makeAsher({ id: 9700, x: 200, y: 520, radius: 11, hp: 60, maxHp: 60 }),
+    );
+    expect(withinBudget.length).toBe(70);
+    s.sim.ashers = withinBudget;
+    s.sim.tick = 91;
+    s.renderInterp.snap(s.sim);
+
+    s.syncDamageNumberNonBossFlippedBars(1);
+    expect(
+      internals.nonBossFlippedBarCount,
+      '16th affixed routine grunt promoted to elite and registered',
+    ).toBe(1);
+    const syncRect = [
+      internals.nonBossFlippedBarRects[0],
+      internals.nonBossFlippedBarRects[1],
+      internals.nonBossFlippedBarRects[2],
+      internals.nonBossFlippedBarRects[3],
+    ];
+    s.renderWorld(1);
+    expect(internals.nonBossFlippedBarCount).toBe(1);
+    expect(internals.nonBossFlippedBarRects[0]).toBeCloseTo(syncRect[0]!, 4);
+    expect(internals.nonBossFlippedBarRects[1]).toBeCloseTo(syncRect[1]!, 4);
+    expect(internals.nonBossFlippedBarRects[2]).toBeCloseTo(syncRect[2]!, 4);
+    expect(internals.nonBossFlippedBarRects[3]).toBeCloseTo(syncRect[3]!, 4);
+  });
+
+  it('[E6B1DDB1] guards appendNonBossFlippedBarRect against out-of-range count & non-finite rx/ry without burning slots', () => {
+    const { s } = createSceneHarness();
+    const internals = getPoolInternals(s.damageNumberPool);
+    const validCrawler = makeAsher({ id: 9800, x: 187, y: 72, radius: 11, hp: 25, maxHp: 60 });
+
+    s.nonBossFlippedBarRectsScratch.fill(-999);
+    expect(
+      s.appendNonBossFlippedBarRect(validCrawler, 187, 72, 1, 'standard', false, false, TOP_ENGAGE_Y, -1),
+    ).toBe(-1);
+    expect(
+      s.appendNonBossFlippedBarRect(
+        validCrawler,
+        187,
+        72,
+        1,
+        'standard',
+        false,
+        false,
+        TOP_ENGAGE_Y,
+        MAX_NON_BOSS_FLIPPED_BARS,
+      ),
+    ).toBe(MAX_NON_BOSS_FLIPPED_BARS);
+    expect(
+      s.appendNonBossFlippedBarRect(validCrawler, Number.NaN, 72, 1, 'standard', false, false, TOP_ENGAGE_Y, 0),
+    ).toBe(0);
+    expect(
+      s.appendNonBossFlippedBarRect(validCrawler, 187, Number.NaN, 1, 'standard', false, false, TOP_ENGAGE_Y, 0),
+    ).toBe(0);
+    expect(
+      s.appendNonBossFlippedBarRect(
+        validCrawler,
+        Number.POSITIVE_INFINITY,
+        72,
+        1,
+        'standard',
+        false,
+        false,
+        TOP_ENGAGE_Y,
+        0,
+      ),
+    ).toBe(0);
+    expect(
+      s.appendNonBossFlippedBarRect(
+        validCrawler,
+        187,
+        Number.NEGATIVE_INFINITY,
+        1,
+        'standard',
+        false,
+        false,
+        TOP_ENGAGE_Y,
+        0,
+      ),
+    ).toBe(0);
+    expect(s.nonBossFlippedBarRectsScratch[0], 'scratch slot 0 untouched by rejected calls').toBe(-999);
+
+    // 20 raw NaN-coordinate crawlers (as returned by getAsherPos when !hasSnapshot) before 1 valid top-edge crawler must NOT starve the 16-slot budget
+    const poisonThenValid: Asher[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      poisonThenValid.push(
+        makeAsher({
+          id: 9810 + i,
+          x: i % 2 === 0 ? Number.NaN : 187,
+          y: i % 2 === 0 ? 72 : Number.NaN,
+          radius: 11,
+          hp: 25,
+          maxHp: 60,
+        }),
+      );
+    }
+    poisonThenValid.push(validCrawler);
+    s.sim.phase = 'combat';
+    s.sim.tick = 95;
+    s.sim.ashers = poisonThenValid;
+    const posSpy = vi.spyOn(s.renderInterp, 'getAsherPos').mockImplementation((a, _alpha, out) => {
+      out.x = a.x;
+      out.y = a.y;
+      return out;
+    });
+    s.syncDamageNumberNonBossFlippedBars(1);
+    posSpy.mockRestore();
+    expect(internals.nonBossFlippedBarCount, 'NaN coordinates do not consume exclusion slots').toBe(1);
+    expect(internals.nonBossFlippedBarRects[0]).toBeCloseTo(167.5 - 2, 4);
+    expect(internals.nonBossFlippedBarRects[1]).toBeCloseTo(206.5 + 2, 4);
+    expect(internals.nonBossFlippedBarRects[2]).toBeCloseTo(89.5 - 2, 4);
+    expect(internals.nonBossFlippedBarRects[3]).toBeCloseTo(98.5 + 2, 4);
   });
 });
 
