@@ -6,6 +6,7 @@ import {
   normalizeAudioSettings,
   resolveAudioWeaponKind,
   resolveBossAudioProfile,
+  resolveHitImpactTier,
 } from './types.ts';
 import type {
   AudioBufferLike,
@@ -24,6 +25,7 @@ import type {
   BossWarningEventLike,
   DynamicsCompressorNodeLike,
   GainNodeLike,
+  HitImpactTier,
   MortarDetonateEventLike,
   OscillatorNodeLike,
   PlayHitSoundOptions,
@@ -212,8 +214,13 @@ export const MORTAR_DETONATE_COOLDOWN_MS = 90;
 export const BLADE_PHASE_COOLDOWN_MS = 110;
 
 const HIT_NORMAL_THROTTLE_MS = 35;
+export const HIT_LIGHT_THROTTLE_MS = 28;
+export const HIT_HEAVY_THROTTLE_MS = 50;
 export const HIT_PIERCE_THROTTLE_MS = 18;
 const HIT_ARMORED_THROTTLE_MS = 40;
+export const HIT_SHIELD_ABSORB_THROTTLE_MS = 38;
+export const HIT_SHIELD_BYPASS_THROTTLE_MS = 36;
+export const ENEMY_SHIELD_BREAK_THROTTLE_MS = 70;
 const HIT_CRIT_THROTTLE_MS = 45;
 const MAX_PIERCE_ESCALATION_COUNT = 6;
 const PIERCE_PITCH_STEP = 0.06;
@@ -322,6 +329,11 @@ interface MutablePlayHitSoundOptions {
   armorMitigated: boolean;
   hardness: number | undefined;
   piercedCount: number | undefined;
+  damage: number | undefined;
+  shieldDamage: number | undefined;
+  hpDamage: number | undefined;
+  bypassedShield: boolean | undefined;
+  impactTier: HitImpactTier | undefined;
 }
 
 interface ToneLayerSpec {
@@ -491,6 +503,23 @@ function sanitizePiercedCount(value: number | undefined): number {
   return floored >= MAX_PIERCE_ESCALATION_COUNT ? MAX_PIERCE_ESCALATION_COUNT : floored;
 }
 
+function isPureShieldAbsorbHit(
+  shieldDamage: number | undefined,
+  hpDamage: number | undefined,
+  damage: number | undefined,
+): boolean {
+  if (shieldDamage === undefined || !Number.isFinite(shieldDamage) || shieldDamage <= 0) {
+    return false;
+  }
+  if (hpDamage !== undefined) {
+    return Number.isFinite(hpDamage) && hpDamage <= 0;
+  }
+  if (damage !== undefined && Number.isFinite(damage) && damage > shieldDamage) {
+    return false;
+  }
+  return true;
+}
+
 function dbToGain(db: number): number {
   return Math.pow(10, db / 20);
 }
@@ -599,6 +628,11 @@ export class ProceduralSoundEngine {
     armorMitigated: false,
     hardness: undefined,
     piercedCount: undefined,
+    damage: undefined,
+    shieldDamage: undefined,
+    hpDamage: undefined,
+    bypassedShield: undefined,
+    impactTier: undefined,
   };
   private readonly toneFilterScratchPool: readonly [
     MutableFilterSpec,
@@ -836,6 +870,7 @@ export class ProceduralSoundEngine {
     let piercedHitCount = 0;
     let maxPiercedCount = 0;
     let maxPiercedHardness: number | undefined = undefined;
+    let maxPiercedDamage: number | undefined = undefined;
     let normalKillCount = 0;
     let firstNormalKillKind: string | undefined = undefined;
     let hasCritNormalKill = false;
@@ -871,12 +906,28 @@ export class ProceduralSoundEngine {
           break;
         case 'hit': {
           const isArmored = event.armorMitigated > 0;
-          if (!event.isCrit && !isArmored) {
+          const isShieldBypass = event.bypassedShield === true;
+          const hasShieldAbsorb = isPureShieldAbsorbHit(
+            event.shieldDamage,
+            event.hpDamage,
+            event.damage,
+          );
+          if (!event.isCrit && !isArmored && !isShieldBypass && !hasShieldAbsorb) {
             const pc = sanitizePiercedCount(event.piercedCount);
             if (pc >= 1) {
               if (piercedHitCount === 0 || pc > maxPiercedCount) {
                 maxPiercedCount = pc;
                 maxPiercedHardness = event.hardness;
+                maxPiercedDamage = event.damage;
+              } else if (
+                pc === maxPiercedCount &&
+                Number.isFinite(event.damage) &&
+                (maxPiercedDamage === undefined ||
+                  !Number.isFinite(maxPiercedDamage) ||
+                  event.damage > maxPiercedDamage)
+              ) {
+                maxPiercedHardness = event.hardness;
+                maxPiercedDamage = event.damage;
               }
               piercedHitCount += 1;
               break;
@@ -887,6 +938,11 @@ export class ProceduralSoundEngine {
           hitOpts.armorMitigated = isArmored;
           hitOpts.hardness = event.hardness;
           hitOpts.piercedCount = event.piercedCount;
+          hitOpts.damage = event.damage;
+          hitOpts.shieldDamage = event.shieldDamage;
+          hitOpts.hpDamage = event.hpDamage;
+          hitOpts.bypassedShield = isShieldBypass;
+          hitOpts.impactTier = undefined;
           this.playHit(hitOpts);
           break;
         }
@@ -1068,6 +1124,11 @@ export class ProceduralSoundEngine {
       hitOpts.armorMitigated = false;
       hitOpts.hardness = maxPiercedHardness;
       hitOpts.piercedCount = maxPiercedCount;
+      hitOpts.damage = maxPiercedDamage;
+      hitOpts.shieldDamage = undefined;
+      hitOpts.hpDamage = undefined;
+      hitOpts.bypassedShield = false;
+      hitOpts.impactTier = undefined;
       const beforePlayed = this.playedCount;
       const beforeThrottled = this.throttledCount;
       this.playHit(hitOpts);
@@ -1641,6 +1702,13 @@ export class ProceduralSoundEngine {
       return false;
     }
 
+    const tier = resolveHitImpactTier(opts.damage, opts.impactTier);
+    const isPureShieldAbsorb = isPureShieldAbsorbHit(
+      opts.shieldDamage,
+      opts.hpDamage,
+      opts.damage,
+    );
+
     if (opts.isCrit) {
       const slot = this.prepareVoiceSlot('hit:crit', HIT_CRIT_THROTTLE_MS, 2);
       if (!slot) {
@@ -1648,9 +1716,83 @@ export class ProceduralSoundEngine {
       }
       const pitch = this.nextPitchFactor();
       const base = dbToGain(-5);
+      if (tier === 'heavy') {
+        this.setScratchTone(0, 'sine', 135 * pitch, 48 * pitch, 0.15, 0.001, base * 0.64);
+        this.setScratchTone(1, 'triangle', 1680 * pitch, 2580 * pitch, 0.145, 0.001, base * 0.42);
+        this.setScratchTone(
+          2,
+          'sine',
+          2520 * pitch,
+          3200 * pitch,
+          0.11,
+          0.001,
+          base * 0.2,
+          0.006,
+        );
+        this.setScratchNoise(
+          0,
+          'white',
+          0.042,
+          0.001,
+          base * 0.24,
+          'highpass',
+          3200 * pitch,
+          undefined,
+          1.4,
+        );
+        return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
+      }
       this.setScratchTone(0, 'sine', 160 * pitch, 65 * pitch, 0.135, 0.001, base * 0.85);
       this.setScratchTone(1, 'triangle', 1600 * pitch, 2400 * pitch, 0.135, 0.001, base * 0.65);
       return this.renderVoice(this.tonesViews[2], this.noisesViews[0], slot);
+    }
+
+    if (opts.bypassedShield === true) {
+      const slot = this.prepareVoiceSlot('hit:shield_bypass', HIT_SHIELD_BYPASS_THROTTLE_MS, 2);
+      if (!slot) {
+        return false;
+      }
+      const pitch = this.nextPitchFactor();
+      const base = dbToGain(-7.5);
+      this.setScratchTone(0, 'triangle', 290 * pitch, 120 * pitch, 0.052, 0.001, base * 0.62);
+      this.setScratchTone(1, 'sawtooth', 1960 * pitch, 980 * pitch, 0.068, 0.001, base * 0.36);
+      this.setScratchToneFilter(1, 'bandpass', 2400 * pitch, 1300 * pitch, 3.6);
+      this.setScratchNoise(
+        0,
+        'white',
+        0.044,
+        0.001,
+        base * 0.32,
+        'highpass',
+        3600 * pitch,
+        undefined,
+        1.8,
+      );
+      return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
+    }
+
+    if (isPureShieldAbsorb) {
+      const slot = this.prepareVoiceSlot('hit:shield_absorb', HIT_SHIELD_ABSORB_THROTTLE_MS, 1);
+      if (!slot) {
+        return false;
+      }
+      const pitch = this.nextPitchFactor();
+      const base = dbToGain(-7.5);
+      this.setScratchTone(0, 'sine', 1160 * pitch, 940 * pitch, 0.092, 0.001, base * 0.52);
+      this.setScratchTone(1, 'triangle', 1840 * pitch, 1460 * pitch, 0.088, 0.001, base * 0.4);
+      this.setScratchToneFilter(1, 'bandpass', 2100 * pitch, undefined, 4.6);
+      this.setScratchNoise(
+        0,
+        'white',
+        0.065,
+        0.001,
+        base * 0.36,
+        'bandpass',
+        2900 * pitch,
+        1850 * pitch,
+        4.2,
+      );
+      return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
     }
 
     if (opts.armorMitigated) {
@@ -1678,6 +1820,105 @@ export class ProceduralSoundEngine {
 
     const pierceCount = sanitizePiercedCount(opts.piercedCount);
     const isPiercedHit = pierceCount >= 1;
+
+    if (!isPiercedHit && tier === 'light') {
+      const slot = this.prepareVoiceSlot('hit:light', HIT_LIGHT_THROTTLE_MS, 1);
+      if (!slot) {
+        return false;
+      }
+      const pitch = this.nextPitchFactor();
+      const base = dbToGain(-10.5);
+      const hardness = opts.hardness !== undefined ? clamp01(opts.hardness) : 0.35;
+      this.setScratchTone(0, 'triangle', 390 * pitch, 185 * pitch, 0.03, 0.001, base * 0.72);
+      this.setScratchNoise(
+        0,
+        'white',
+        0.028,
+        0.001,
+        base * (0.42 + hardness * 0.16),
+        'bandpass',
+        2100 * pitch,
+        undefined,
+        2.1,
+      );
+      return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
+    }
+
+    if (tier === 'heavy') {
+      const slot = this.prepareVoiceSlot(
+        isPiercedHit ? 'hit:pierce' : 'hit:heavy',
+        isPiercedHit ? HIT_PIERCE_THROTTLE_MS : HIT_HEAVY_THROTTLE_MS,
+        2,
+      );
+      if (!slot) {
+        return false;
+      }
+      const pierceScale = 1 + pierceCount * PIERCE_PITCH_STEP;
+      const effectivePitch = isPiercedHit ? pierceScale : this.nextPitchFactor();
+      const base = dbToGain(-6.2);
+      const hardness = opts.hardness !== undefined ? clamp01(opts.hardness) : 0.35;
+      const noiseMix = 0.34 + hardness * 0.12;
+      const hasHarmonicPing = pierceCount >= 2;
+
+      this.setScratchTone(
+        0,
+        'sine',
+        128 * effectivePitch,
+        44 * effectivePitch,
+        0.11,
+        0.001,
+        hasHarmonicPing ? base * 0.54 : base * 0.64,
+      );
+      this.setScratchTone(
+        1,
+        'triangle',
+        310 * effectivePitch,
+        115 * effectivePitch,
+        0.082,
+        0.001,
+        hasHarmonicPing ? base * 0.32 : base * 0.38,
+      );
+      this.setScratchToneFilter(
+        1,
+        'lowpass',
+        1150 * effectivePitch,
+        340 * effectivePitch,
+        1.3,
+      );
+
+      if (hasHarmonicPing) {
+        const pingGainFactor = 0.16 + Math.min(4, pierceCount - 2) * 0.025;
+        this.setScratchTone(
+          2,
+          'sine',
+          880 * pierceScale,
+          undefined,
+          0.065,
+          0.001,
+          base * pingGainFactor,
+        );
+        this.setScratchToneFilter(2, 'bandpass', 880 * pierceScale, undefined, 6.0);
+      }
+
+      this.setScratchNoise(
+        0,
+        'white',
+        0.088,
+        0.001,
+        hasHarmonicPing ? base * noiseMix * 0.74 : base * noiseMix,
+        'bandpass',
+        1250 * effectivePitch,
+        380 * effectivePitch,
+        1.2,
+      );
+
+      return this.renderVoice(
+        hasHarmonicPing ? this.tonesViews[3] : this.tonesViews[2],
+        this.noisesViews[1],
+        slot,
+      );
+    }
+
     const slot = this.prepareVoiceSlot(
       isPiercedHit ? 'hit:pierce' : 'hit:normal',
       isPiercedHit ? HIT_PIERCE_THROTTLE_MS : HIT_NORMAL_THROTTLE_MS,
@@ -4032,6 +4273,78 @@ export class ProceduralSoundEngine {
       4.5,
     );
     return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
+  }
+
+  playEnemyShieldBreak(isBoss = false): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const boss = Boolean(isBoss);
+    const slot = this.prepareVoiceSlot(
+      boss ? 'hit:shield_break:boss' : 'hit:shield_break',
+      ENEMY_SHIELD_BREAK_THROTTLE_MS,
+      3,
+      false,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+    const base = dbToGain(boss ? -5.4 : -6.2);
+
+    // Depressurized armor-shield collapse sub-drop
+    this.setScratchTone(
+      0,
+      'sine',
+      (boss ? 118 : 150) * pitch,
+      (boss ? 36 : 48) * pitch,
+      boss ? 0.185 : 0.145,
+      0.001,
+      base * 0.6,
+    );
+    // Shield shatter descending sweep
+    this.setScratchTone(
+      1,
+      'triangle',
+      (boss ? 1680 : 1860) * pitch,
+      (boss ? 520 : 620) * pitch,
+      boss ? 0.16 : 0.13,
+      0.001,
+      base * 0.34,
+    );
+    this.setScratchToneFilter(
+      1,
+      'bandpass',
+      (boss ? 1950 : 2200) * pitch,
+      760 * pitch,
+      3.2,
+    );
+    // Staggered (+14ms) crystalline shard shimmer overtone
+    this.setScratchTone(
+      2,
+      'sine',
+      2640 * pitch,
+      1980 * pitch,
+      0.11,
+      0.001,
+      base * 0.2,
+      0.014,
+    );
+    // High-frequency fracture blast hiss
+    this.setScratchNoise(
+      0,
+      'white',
+      boss ? 0.17 : 0.14,
+      0.001,
+      base * 0.4,
+      'bandpass',
+      3400 * pitch,
+      1100 * pitch,
+      2.0,
+    );
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
   }
 
   playGuardrailBounce(side?: 'left' | 'right'): boolean {

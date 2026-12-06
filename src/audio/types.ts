@@ -118,11 +118,21 @@ export interface AudioContextLike {
   createDynamicsCompressor(): DynamicsCompressorNodeLike;
 }
 
+export type HitImpactTier = 'light' | 'medium' | 'heavy';
+
+export const HIT_LIGHT_DAMAGE_CEILING = 24;
+export const HIT_HEAVY_DAMAGE_THRESHOLD = 50;
+
 export interface PlayHitSoundOptions {
   readonly isCrit: boolean;
   readonly armorMitigated: boolean;
   readonly hardness?: number | undefined;
   readonly piercedCount?: number | undefined;
+  readonly damage?: number | undefined;
+  readonly shieldDamage?: number | undefined;
+  readonly hpDamage?: number | undefined;
+  readonly bypassedShield?: boolean | undefined;
+  readonly impactTier?: HitImpactTier | undefined;
 }
 
 export interface BossWarningEventLike {
@@ -280,6 +290,25 @@ export function resolveAudioWeaponKind(weaponId: string): AudioWeaponKind {
     default:
       return 'autocannon';
   }
+}
+
+export function resolveHitImpactTier(
+  damage?: number,
+  explicitTier?: HitImpactTier,
+): HitImpactTier {
+  if (explicitTier === 'light' || explicitTier === 'medium' || explicitTier === 'heavy') {
+    return explicitTier;
+  }
+  if (damage === undefined || !Number.isFinite(damage) || damage <= 0) {
+    return 'medium';
+  }
+  if (damage < HIT_LIGHT_DAMAGE_CEILING) {
+    return 'light';
+  }
+  if (damage >= HIT_HEAVY_DAMAGE_THRESHOLD) {
+    return 'heavy';
+  }
+  return 'medium';
 }
 
 export function resolveBossAudioProfile(bossHint?: string | number): BossAudioProfile {
