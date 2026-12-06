@@ -51922,4 +51922,587 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     }, 30_000);
   });
+
+  describe('62. Commit 35N-SimVacHash — Audit 3653981f Vacuum O(N)/Stall & Hash Closure (AUD3-C3-01/C4-01/C4-02)', () => {
+    const ALL_CARDS_62 = [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS] as const;
+
+    const makeAshlanceVacArena = (seed: number, withVac: boolean): SimState => {
+      const opts = {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID['ashlance']!),
+        maxHp: 1_000_000,
+      };
+      const st = createSimState(seed, opts);
+      st.hp = 1_000_000;
+      st.tide = 15;
+      st.phase = 'combat';
+      st.tideState.pendingSpawns = [];
+      st.ashers = [];
+      if (withVac) {
+        expect(applyUpgradeCard(st, 'ballistics-vacuum-slipstream', ALL_CARDS_62)).toBe(true);
+      }
+      return st;
+    };
+
+    const extractEngineFnBody = (src: string, fnSignature: string): string => {
+      const start = src.indexOf(fnSignature);
+      expect(start, `${fnSignature} must exist in src/sim/engine.ts`).toBeGreaterThan(-1);
+      const braceStart = src.indexOf('{', src.indexOf('): void', start));
+      expect(braceStart, `${fnSignature} opening brace`).toBeGreaterThan(start);
+      let depth = 0;
+      for (let i = braceStart; i < src.length; i += 1) {
+        const ch = src[i];
+        if (ch === '{') depth += 1;
+        else if (ch === '}') {
+          depth -= 1;
+          if (depth === 0) return src.slice(braceStart, i + 1);
+        }
+      }
+      throw new Error(`unclosed brace for ${fnSignature}`);
+    };
+
+    it('62.1 [AUD3-C3-01 · P1 Perf] replaces O(N^2) dampClosingVacuumPullOverlap inner scan with zero-GC Y-band spatial index & linear delta reads/sqrt scaling', () => {
+      // 1. Deterministic index-read & Math.sqrt delta scaling: N=60 vs N=240 (vac=Y minus vac=N)
+      const draggerSpec = makeDataAsherSpec('ash_dragger', 1);
+      const buildGridState = (count: number, withVac: boolean, withBossStun: boolean): SimState => {
+        const st = makeAshlanceVacArena(62100 + count, withVac);
+        if (withVac) {
+          st.vacuumLanes = [
+            { id: 1, x0: TURRET_X - 90, y0: 40, x1: TURRET_X - 90, y1: 720, halfWidthPx: 140, remainingTicks: 600, maxTicks: 600, createdAtTick: 0 },
+            { id: 2, x0: TURRET_X, y0: 40, x1: TURRET_X, y1: 720, halfWidthPx: 140, remainingTicks: 600, maxTicks: 600, createdAtTick: 0 },
+            { id: 3, x0: TURRET_X + 90, y0: 40, x1: TURRET_X + 90, y1: 720, halfWidthPx: 140, remainingTicks: 600, maxTicks: 600, createdAtTick: 0 },
+          ];
+        }
+        const cols = 8;
+        const xSpan = ROAD_RIGHT - ROAD_LEFT - 60;
+        const yStep = Math.max(20, Math.min(34, (DEFENSE_LINE_Y - 120) / Math.ceil(count / cols)));
+        for (let i = 0; i < count; i += 1) {
+          const col = i % cols;
+          const row = Math.floor(i / cols);
+          const x = ROAD_LEFT + 30 + (col / (cols - 1)) * xSpan;
+          const y = 30 + row * yStep;
+          const a = spawnAsherFromSpec(
+            st,
+            { ...draggerSpec, maxHp: 50_000, kbResist: 0 },
+            x,
+            [],
+            Math.min(y, DEFENSE_LINE_Y - 60),
+          );
+          if (withBossStun && i % 15 === 0) {
+            a.stunTicksLeft = 100;
+            a.lastStunAppliedTick = 0;
+            a.vy = 0;
+          }
+        }
+        if (withBossStun) {
+          const boss = spawnAsherFromSpec(
+            st,
+            { ...draggerSpec, id: 'bench_boss_62', isBoss: true, radius: 42, maxHp: 500_000, speed: 12 },
+            TURRET_X,
+            [],
+            280,
+          );
+          boss.vy = 0;
+        }
+        return st;
+      };
+
+      const measureVacDelta = (count: number): { readonly deltaReads: number; readonly deltaSqrt: number } => {
+        const runMeasured = (withVac: boolean): { readonly reads: number; readonly sqrts: number } => {
+          const st = buildGridState(count, withVac, false);
+          let reads = 0;
+          const backing = st.ashers;
+          st.ashers = new Proxy(backing, {
+            get(target, prop, receiver): unknown {
+              if (typeof prop === 'string' && prop.length > 0 && prop.charCodeAt(0) >= 48 && prop.charCodeAt(0) <= 57) {
+                reads += 1;
+              }
+              return Reflect.get(target, prop, receiver);
+            },
+          });
+          let sqrts = 0;
+          const origSqrt = Math.sqrt;
+          const spy = vi.spyOn(Math, 'sqrt').mockImplementation((v: number) => {
+            sqrts += 1;
+            return origSqrt(v);
+          });
+          try {
+            stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, ALL_CARDS_62);
+          } finally {
+            spy.mockRestore();
+          }
+          return { reads, sqrts };
+        };
+        const noVac = runMeasured(false);
+        const withVac = runMeasured(true);
+        return {
+          deltaReads: withVac.reads - noVac.reads,
+          deltaSqrt: withVac.sqrts - noVac.sqrts,
+        };
+      };
+
+      const m60 = measureVacDelta(60);
+      const m240 = measureVacDelta(240);
+      // Old O(N^2) produces deltaReads(240) ~ 57,600 (16x vs N=60) and thousands of wasted Math.sqrt calls.
+      expect(
+        m240.deltaReads,
+        `AUD3-C3-01: N=240 vac delta ashers[] reads must stay O(N) <= 2880 (got ${m240.deltaReads}; N=60 got ${m60.deltaReads}, ratio=${(m240.deltaReads / Math.max(1, m60.deltaReads)).toFixed(2)}x, deltaSqrt240=${m240.deltaSqrt})`,
+      ).toBeLessThanOrEqual(240 * 12);
+      expect(
+        m240.deltaReads / Math.max(1, m60.deltaReads),
+        `AUD3-C3-01: deltaReads(240)/deltaReads(60) = ${(m240.deltaReads / Math.max(1, m60.deltaReads)).toFixed(2)}x must scale linearly <= 5.5x`,
+      ).toBeLessThanOrEqual(5.5);
+      expect(
+        m240.deltaSqrt,
+        `AUD3-C3-01: N=240 vac delta Math.sqrt calls must skip distant neighbors <= 720 (got ${m240.deltaSqrt})`,
+      ).toBeLessThanOrEqual(240 * 3);
+
+      // 2. Structural zero-GC Y-band guard on dampClosingVacuumPullOverlap
+      const engineSrc = readFileSync(resolve(process.cwd(), 'src/sim/engine.ts'), 'utf8');
+      const fnBody = extractEngineFnBody(engineSrc, 'function dampClosingVacuumPullOverlap(');
+      expect(
+        /for\s*\(\s*let\s+j\s*=\s*0\s*;\s*j\s*<\s*n\b/.test(fnBody),
+        'dampClosingVacuumPullOverlap must NOT contain unindexed O(N^2) for (let j = 0; j < n; ...) loop',
+      ).toBe(false);
+      expect(
+        /\bnew\s+(?:Int32Array|Float64Array|Float32Array|Uint8Array|Array|Map|Set)\b/.test(fnBody),
+        'dampClosingVacuumPullOverlap must perform zero per-tick heap allocations',
+      ).toBe(false);
+      expect(
+        fnBody.includes('ASHER_SEPARATION_RATIO'),
+        'dampClosingVacuumPullOverlap must lock targetDist to ASHER_SEPARATION_RATIO (0.98)',
+      ).toBe(true);
+      expect(
+        /vacYBandHead|movingYBandHead/.test(fnBody),
+        'dampClosingVacuumPullOverlap must traverse a module-scoped Y-band spatial bucket index',
+      ).toBe(true);
+
+      // 3. N=240 mixed Boss+stun twin-run determinism, 0 OOB, 0 backward Y drift & generous perf bound
+      for (let w = 0; w < 5; w += 1) {
+        stepSim(buildGridState(240, true, true), { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, ALL_CARDS_62);
+      }
+      const sA = buildGridState(240, true, true);
+      const sB = buildGridState(240, true, true);
+      const preY = new Map<number, number>(sA.ashers.map((a) => [a.id, a.y]));
+      stepSim(sA, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, ALL_CARDS_62);
+      stepSim(sB, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, ALL_CARDS_62);
+      expect(hashSimState(sA)).toBe(hashSimState(sB));
+      for (const a of sA.ashers) {
+        if (a.hp <= 0) continue;
+        expect(Number.isFinite(a.x) && Number.isFinite(a.y)).toBe(true);
+        expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+        expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+        expect(a.y - preY.get(a.id)!).toBeGreaterThanOrEqual(-1e-6);
+      }
+      const timings: number[] = [];
+      for (let r = 0; r < 9; r += 1) {
+        const s = buildGridState(240, true, true);
+        const t0 = performance.now();
+        stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false }, undefined, ALL_CARDS_62);
+        timings.push(performance.now() - t0);
+      }
+      timings.sort((a, b) => a - b);
+      const medianMs = timings[Math.floor(timings.length / 2)]!;
+      expect(medianMs, `AUD3-C3-01: N=240 vac+Boss+stun median ${medianMs.toFixed(3)}ms < 15ms`).toBeLessThan(15);
+    }, 30_000);
+
+    it('62.2 [AUD3-C4-01 · P1 Stall] locks vacuum targetDist to 0.98*sumR, unlocks same-X opposite-direction separation & preserves 100% open-space pull', () => {
+      const draggerSpec = makeDataAsherSpec('ash_dragger', 1);
+      const r = draggerSpec.radius;
+      const sumR = r * 2;
+      const sepDist = sumR * 0.98;
+      const expectedPullPx = (124 * ROAD_TO_WORLD_SCALE) / 60;
+
+      // (a) [0.90, 0.98) * sumR flank-brake oscillation trap: mover at exact 0.98*sumR with dx = 0.68*sumR (> 0.66 brake floor)
+      // Old 0.90*sumR pulls mover inward past 0.66*sumR into stunned blocker -> triggers traffic brake (dy drops / stalls)!
+      {
+        const st = makeAshlanceVacArena(62201, true);
+        st.vacuumLanes = [
+          { id: 1, x0: TURRET_X, y0: 100, x1: TURRET_X, y1: 600, halfWidthPx: 140, remainingTicks: 180, maxTicks: 180, createdAtTick: 0 },
+        ];
+        const blocker = spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 50_000, kbResist: 0 }, TURRET_X, [], 340);
+        blocker.vy = 0;
+        blocker.stunTicksLeft = 180;
+        blocker.lastStunAppliedTick = 0;
+
+        const startDx = sumR * 0.68;
+        const stepY = draggerSpec.speed / 60;
+        const dyAtCheck = Math.sqrt(sepDist * sepDist - startDx * startDx);
+        const mover = spawnAsherFromSpec(
+          st,
+          { ...draggerSpec, maxHp: 50_000, kbResist: 0 },
+          TURRET_X - startDx,
+          [],
+          340 - dyAtCheck - stepY,
+        );
+        const preX = mover.x;
+        const preY = mover.y;
+        stepSim(st, { aimX: TURRET_X, aimY: 120, holdFire: false }, undefined, ALL_CARDS_62);
+        const postDist = Math.hypot(blocker.x - mover.x, blocker.y - mover.y);
+        expect(
+          mover.x - preX,
+          `AUD3-C4-01(a): mover at exact 0.98*sumR must NOT be pulled inward (dx=${(mover.x - preX).toFixed(4)})`,
+        ).toBeLessThanOrEqual(1e-6);
+        expect(
+          postDist,
+          `AUD3-C4-01(a): post-tick dist must remain >= 0.98*sumR (${sepDist.toFixed(4)}, got ${postDist.toFixed(4)})`,
+        ).toBeGreaterThanOrEqual(sepDist - 1e-6);
+        expect(
+          mover.y - preY,
+          `AUD3-C4-01(a): mover must keep full forward Y progress without traffic-brake stall`,
+        ).toBeGreaterThanOrEqual(stepY - 1e-4);
+      }
+
+      // (b) Exact boundary closing: mover at sepDist + 0.5 closes right up to sepDist (0.98*sumR), never below!
+      {
+        const st = makeAshlanceVacArena(62202, true);
+        st.vacuumLanes = [
+          { id: 1, x0: TURRET_X, y0: 100, x1: TURRET_X, y1: 600, halfWidthPx: 140, remainingTicks: 180, maxTicks: 180, createdAtTick: 0 },
+        ];
+        const blocker = spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 50_000, kbResist: 0 }, TURRET_X, [], 340);
+        blocker.vy = 0;
+        blocker.stunTicksLeft = 180;
+        blocker.lastStunAppliedTick = 0;
+        const stepY = draggerSpec.speed / 60;
+        const gap = 0.5;
+        const mover = spawnAsherFromSpec(
+          st,
+          { ...draggerSpec, maxHp: 50_000, kbResist: 0 },
+          TURRET_X - (sepDist + gap),
+          [],
+          340 - stepY,
+        );
+        const preX = mover.x;
+        stepSim(st, { aimX: TURRET_X, aimY: 120, holdFire: false }, undefined, ALL_CARDS_62);
+        expect(mover.x - preX, 'AUD3-C4-01(b): mover closes exactly available gap up to 0.98*sumR').toBeCloseTo(gap, 5);
+        expect(Math.hypot(blocker.x - mover.x, blocker.y - mover.y)).toBeGreaterThanOrEqual(sepDist - 1e-6);
+      }
+
+      // (c) Positive control: open-space mover & mover pulled AWAY from adjacent neighbor retain 100% full pull
+      {
+        const st = makeAshlanceVacArena(62203, true);
+        st.vacuumLanes = [
+          { id: 1, x0: TURRET_X - 80, y0: 100, x1: TURRET_X - 80, y1: 600, halfWidthPx: 180, remainingTicks: 180, maxTicks: 180, createdAtTick: 0 },
+        ];
+        const solo = spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 50_000, kbResist: 0 }, TURRET_X, [], 200);
+        const wallStun = spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 50_000, kbResist: 0 }, TURRET_X + sepDist, [], 420);
+        wallStun.vy = 0;
+        wallStun.stunTicksLeft = 180;
+        wallStun.lastStunAppliedTick = 0;
+        const awayMover = spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 50_000, kbResist: 0 }, TURRET_X, [], 420);
+        const preSoloX = solo.x;
+        const preAwayX = awayMover.x;
+        stepSim(st, { aimX: TURRET_X, aimY: 120, holdFire: false }, undefined, ALL_CARDS_62);
+        expect(preSoloX - solo.x, 'open-space pull stays 100% full strength').toBeCloseTo(expectedPullPx, 5);
+        expect(preAwayX - awayMover.x, 'pull AWAY from adjacent unit stays 100% full strength').toBeCloseTo(expectedPullPx, 5);
+      }
+
+      // (a2) Two side-by-side movers at exact 0.98*sumR with lane centered on right mover b:
+      // Old 0.90*sumR pulls a into b -> separateMovingAshers shoves unpulled b rightward (b.x > TURRET_X)!
+      // Fixed 0.98*sumR damps a to 0 -> b stays pinned at exact TURRET_X with zero phantom shove!
+      {
+        const st = makeAshlanceVacArena(62205, true);
+        st.vacuumLanes = [
+          { id: 1, x0: TURRET_X, y0: 100, x1: TURRET_X, y1: 600, halfWidthPx: 140, remainingTicks: 180, maxTicks: 180, createdAtTick: 0 },
+        ];
+        const leftA = spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 50_000, kbResist: 0 }, TURRET_X - sepDist, [], 340);
+        const centerB = spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 50_000, kbResist: 0 }, TURRET_X, [], 340);
+        stepSim(st, { aimX: TURRET_X, aimY: 120, holdFire: false }, undefined, ALL_CARDS_62);
+        expect(
+          Math.abs(centerB.x - TURRET_X),
+          `AUD3-C4-01(a2): unpulled mover at lane center must receive 0 spurious push from 0.98*sumR neighbor (got dx=${(centerB.x - TURRET_X).toFixed(4)})`,
+        ).toBeLessThanOrEqual(1e-6);
+        expect(leftA.x).toBeCloseTo(TURRET_X - sepDist, 5);
+      }
+
+      // (d) Same-X (|signedPreDx| <= 1e-6) opposite-direction non-boss pull separates instead of pinning!
+      {
+        const st = makeAshlanceVacArena(62204, true);
+        st.vacuumLanes = [
+          { id: 1, x0: TURRET_X - 60, y0: 120, x1: TURRET_X - 60, y1: 294, halfWidthPx: 100, remainingTicks: 180, maxTicks: 180, createdAtTick: 0 },
+          { id: 2, x0: TURRET_X + 60, y0: 306, x1: TURRET_X + 60, y1: 480, halfWidthPx: 100, remainingTicks: 180, maxTicks: 180, createdAtTick: 0 },
+        ];
+        const a = spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 50_000, kbResist: 0 }, TURRET_X, [], 294);
+        const b = spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 50_000, kbResist: 0 }, TURRET_X, [], 306);
+        expect(Math.abs(b.y - a.y)).toBeLessThan(sumR * 0.9);
+        stepSim(st, { aimX: TURRET_X, aimY: 120, holdFire: false }, undefined, ALL_CARDS_62);
+        expect(a.x, `AUD3-C4-01(d): unit a must pull LEFT away from same-X unit b (got ${a.x.toFixed(4)})`).toBeLessThan(TURRET_X - expectedPullPx * 0.8);
+        expect(b.x, `AUD3-C4-01(d): unit b must pull RIGHT away from same-X unit a (got ${b.x.toFixed(4)})`).toBeGreaterThan(TURRET_X + expectedPullPx * 0.8);
+      }
+    });
+
+    it('62.3 [AUD3-C4-01 · P1 Boss Flank] treats live Boss as immovable obstacle (bClosing=false, Boss untouched) & avoids Boss flank vacuum stall', () => {
+      const draggerSpec = makeDataAsherSpec('ash_dragger', 1);
+      const bossR = 42;
+      const sumR = draggerSpec.radius + bossR;
+      const sepDist = sumR * 0.98;
+      const expectedPullPx = (124 * ROAD_TO_WORLD_SCALE) / 60;
+
+      // (a) Single-tick Boss flank closing: bClosing=false lets mover take FULL 0.6px gap and stop cleanly at 0.98*sumR; Boss X untouched
+      {
+        const st = makeAshlanceVacArena(62301, true);
+        st.vacuumLanes = [
+          { id: 1, x0: TURRET_X, y0: 80, x1: TURRET_X, y1: 680, halfWidthPx: 180, remainingTicks: 240, maxTicks: 240, createdAtTick: 0 },
+        ];
+        const boss = spawnAsherFromSpec(
+          st,
+          { ...draggerSpec, id: 'boss_obstacle_62', isBoss: true, radius: bossR, maxHp: 500_000, speed: 0 },
+          TURRET_X,
+          [],
+          340,
+        );
+        boss.vy = 0;
+        boss.entranceComplete = true;
+        const stepY = draggerSpec.speed / 60;
+        const gap = 0.6;
+        const mover = spawnAsherFromSpec(
+          st,
+          { ...draggerSpec, maxHp: 50_000, kbResist: 0 },
+          TURRET_X - (sepDist + gap),
+          [],
+          340 - stepY,
+        );
+        const preMoverX = mover.x;
+        const preBossX = boss.x;
+        stepSim(st, { aimX: TURRET_X, aimY: 120, holdFire: false }, undefined, ALL_CARDS_62);
+        expect(boss.x, 'Boss X must remain completely untouched').toBe(preBossX);
+        expect(
+          mover.x - preMoverX,
+          `AUD3-C4-01 Boss(a): mover must advance full gap=${gap}px (bClosing=false) and stop at 0.98*sumR (got ${(mover.x - preMoverX).toFixed(4)})`,
+        ).toBeCloseTo(gap, 5);
+        expect(
+          Math.hypot(boss.x - mover.x, boss.y - mover.y),
+          'AUD3-C4-01 Boss(a): post-tick dist to Boss must stay >= 0.98*sumR',
+        ).toBeGreaterThanOrEqual(sepDist - 1e-6);
+
+        // (a2) Two side-by-side movers pressed against Boss left flank at exact 0.98*sumR:
+        // Old b.isBoss skip pulls inner mover into Boss, so separateMovingAshers bounces inner mover back into outer mover, shoving outer mover LEFT!
+        const st2 = makeAshlanceVacArena(62304, true);
+        st2.vacuumLanes = [
+          { id: 1, x0: TURRET_X, y0: 80, x1: TURRET_X, y1: 680, halfWidthPx: 180, remainingTicks: 60, maxTicks: 60, createdAtTick: 0 },
+        ];
+        const boss2 = spawnAsherFromSpec(
+          st2,
+          { ...draggerSpec, id: 'boss_obstacle_62b', isBoss: true, radius: bossR, maxHp: 500_000, speed: 0 },
+          TURRET_X,
+          [],
+          560, // >= BOSS_PARTING_MAX_Y so corridor steering does not interfere
+        );
+        boss2.vy = 0;
+        boss2.entranceComplete = true;
+        const innerM = spawnAsherFromSpec(
+          st2,
+          { ...draggerSpec, maxHp: 50_000, kbResist: 0 },
+          TURRET_X - sepDist,
+          [],
+          560 - stepY,
+        );
+        const outerM = spawnAsherFromSpec(
+          st2,
+          { ...draggerSpec, maxHp: 50_000, kbResist: 0 },
+          TURRET_X - sepDist - draggerSpec.radius * 2 * 0.98,
+          [],
+          560 - stepY,
+        );
+        const outerStartX = outerM.x;
+        const innerStartX = TURRET_X - sepDist;
+        const innerWrites: number[] = [];
+        let innerVal = innerM.x;
+        Object.defineProperty(innerM, 'x', {
+          configurable: true,
+          enumerable: true,
+          get: () => innerVal,
+          set: (v: number) => {
+            innerVal = v;
+            innerWrites.push(v);
+          },
+        });
+        stepSim(st2, { aimX: TURRET_X, aimY: 120, holdFire: false }, undefined, ALL_CARDS_62);
+        expect(boss2.x).toBe(TURRET_X);
+        // Find the vacuum pull write (> innerStartX + 0.5); the very next write MUST be dampClosingVacuumPullOverlap
+        // clamping innerM back to innerStartX against the immovable Boss BEFORE separateMovingAshers runs!
+        const vacPullIdx = innerWrites.findIndex((v) => v > innerStartX + 0.5);
+        expect(vacPullIdx, 'stepVacuumSlipstreamPullExpansion must pull innerM rightward').toBeGreaterThanOrEqual(0);
+        expect(innerWrites.length, 'dampClosingVacuumPullOverlap must write after vacuum pull').toBeGreaterThan(vacPullIdx + 1);
+        expect(
+          innerWrites[vacPullIdx + 1]!,
+          `AUD3-C4-01 Boss(a2): dampClosingVacuumPullOverlap must clamp innerM against Boss back to ${innerStartX.toFixed(3)} (got ${innerWrites[vacPullIdx + 1]!.toFixed(3)})`,
+        ).toBeCloseTo(innerStartX, 5);
+        expect(outerM.x).toBeCloseTo(outerStartX, 5);
+      }
+
+      // (b) Multi-tick Boss flank glide under sustained #30 pull: zero flank stall & zero penetration below 0.98*sumR, plus full pull away
+      {
+        const st = makeAshlanceVacArena(62302, true);
+        st.vacuumLanes = [
+          { id: 1, x0: TURRET_X, y0: 80, x1: TURRET_X, y1: 680, halfWidthPx: 180, remainingTicks: 240, maxTicks: 240, createdAtTick: 0 },
+        ];
+        const boss = spawnAsherFromSpec(
+          st,
+          { ...draggerSpec, id: 'boss_flank_62', isBoss: true, radius: bossR, maxHp: 500_000, speed: 0 },
+          TURRET_X,
+          [],
+          340,
+        );
+        boss.vy = 0;
+        boss.entranceComplete = true;
+        const mover = spawnAsherFromSpec(
+          st,
+          { ...draggerSpec, maxHp: 50_000, kbResist: 0 },
+          TURRET_X - sepDist,
+          [],
+          295,
+        );
+        let maxStall = 0;
+        let streak = 0;
+        let minRatio = Number.POSITIVE_INFINITY;
+        let worstDy = 0;
+        for (let t = 0; t < 120; t += 1) {
+          const py = mover.y;
+          stepSim(st, { aimX: TURRET_X, aimY: 120, holdFire: false }, undefined, ALL_CARDS_62);
+          const dy = mover.y - py;
+          if (dy < worstDy) worstDy = dy;
+          if (Math.abs(dy) < 1e-4) {
+            streak += 1;
+            if (streak > maxStall) maxStall = streak;
+          } else {
+            streak = 0;
+          }
+          const ratio = Math.hypot(boss.x - mover.x, boss.y - mover.y) / sumR;
+          if (ratio < minRatio) minRatio = ratio;
+          expect(mover.x).toBeGreaterThanOrEqual(ROAD_LEFT + mover.radius - 1e-6);
+          expect(mover.x).toBeLessThanOrEqual(ROAD_RIGHT - mover.radius + 1e-6);
+        }
+        expect(boss.x).toBe(TURRET_X);
+        expect(worstDy, 'zero backward Y drift along Boss flank').toBeGreaterThanOrEqual(-1e-6);
+        expect(minRatio, `AUD3-C4-01 Boss(b): never penetrate below 0.975*sumR (got ${minRatio.toFixed(4)})`).toBeGreaterThanOrEqual(0.975);
+        expect(maxStall, `AUD3-C4-01 Boss(b): mover glides past Boss without flank stall (got ${maxStall}t)`).toBeLessThan(15);
+        expect(mover.y, 'mover clears past Boss flank').toBeGreaterThan(360);
+
+        // Pull AWAY from Boss flank stays 100% full speed
+        const stAway = makeAshlanceVacArena(62303, true);
+        stAway.vacuumLanes = [
+          { id: 1, x0: TURRET_X - 150, y0: 80, x1: TURRET_X - 150, y1: 680, halfWidthPx: 200, remainingTicks: 60, maxTicks: 60, createdAtTick: 0 },
+        ];
+        const bAway = spawnAsherFromSpec(
+          stAway,
+          { ...draggerSpec, id: 'boss_away_62', isBoss: true, radius: bossR, maxHp: 500_000, speed: 0 },
+          TURRET_X,
+          [],
+          560, // >= BOSS_PARTING_MAX_Y so corridor steering does not alter dx
+        );
+        bAway.vy = 0;
+        bAway.entranceComplete = true;
+        const mAway = spawnAsherFromSpec(
+          stAway,
+          { ...draggerSpec, maxHp: 50_000, kbResist: 0 },
+          TURRET_X - sepDist,
+          [],
+          560,
+        );
+        const preX = mAway.x;
+        stepSim(stAway, { aimX: TURRET_X, aimY: 120, holdFire: false }, undefined, ALL_CARDS_62);
+        expect(preX - mAway.x, 'pull AWAY from Boss flank retains 100% full strength').toBeCloseTo(expectedPullPx, 5);
+      }
+
+      // (c) Natural T10/T20 (seed=202, ashlance, damage=1, #30 active, 1500t): zero OOB, zero backward Y drift, no prolonged #30 stall
+      for (const tide of [10, 20] as const) {
+        const opts = {
+          ...turretDefToCreateSimOptions(TURRET_BY_ID['ashlance']!),
+          maxHp: 1_000_000,
+        };
+        const st = createSimState(202, opts);
+        st.hp = 1_000_000;
+        fastForwardSimToTide(st, tide);
+        st.turret.spec = { ...st.turret.spec, damage: 1 };
+        expect(applyUpgradeCard(st, 'ballistics-vacuum-slipstream', ALL_CARDS_62)).toBe(true);
+        const prevY = new Map<number, number>();
+        const streak = new Map<number, number>();
+        let maxStall = 0;
+        let worstDy = 0;
+        let vacTicks = 0;
+        for (let t = 0; t < 1500 && st.phase === 'combat'; t += 1) {
+          prevY.clear();
+          for (const a of st.ashers) if (a.hp > 0) prevY.set(a.id, a.y);
+          stepSim(st, { aimX: TURRET_X, aimY: 220, holdFire: true }, undefined, ALL_CARDS_62);
+          if ((st.vacuumLanes?.length ?? 0) > 0) vacTicks += 1;
+          for (const a of st.ashers) {
+            if (a.hp <= 0) continue;
+            expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+            expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+            const py = prevY.get(a.id);
+            if (py === undefined) continue;
+            const dy = a.y - py;
+            if (dy < worstDy) worstDy = dy;
+            if (!a.isBoss && a.vy > 0 && a.y > 0 && a.y < DEFENSE_LINE_Y - a.radius - 2 && (a.stunTicksLeft ?? 0) <= 0 && Math.abs(dy) < 1e-4) {
+              const s = (streak.get(a.id) ?? 0) + 1;
+              streak.set(a.id, s);
+              if (s > maxStall) maxStall = s;
+            } else {
+              streak.set(a.id, 0);
+            }
+          }
+        }
+        expect(vacTicks, `T${tide}: #30 vacuum lanes must actually activate`).toBeGreaterThan(200);
+        expect(worstDy, `T${tide}: zero backward Y drift with #30 (zero KB)`).toBeGreaterThanOrEqual(-1e-6);
+        expect(maxStall, `T${tide}: natural #30 maxStall=${maxStall}t must stay < 60t (1.0s)`).toBeLessThan(60);
+      }
+    }, 30_000);
+
+    it('62.4 [AUD3-C4-02 · P1 Determinism/Hash] hashes Asher.lastStunWakeTick via tag-gated 0x2ba3 without mutating golden hashes', () => {
+      const draggerSpec = makeDataAsherSpec('ash_dragger', 1);
+      const buildWakeState = (wakeTick: number | undefined): SimState => {
+        const st = makeAshlanceVacArena(62401, false);
+        st.tick = 200;
+        const woken = spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 50_000 }, TURRET_X - 4, [], 300);
+        woken.stunTicksLeft = 0;
+        woken.lastStunAppliedTick = 80;
+        if (wakeTick !== undefined) {
+          woken.lastStunWakeTick = wakeTick;
+        }
+        // Tight critical crush (< 0.585 * 0.98 * sumR) so allowStunCrushPolish changes 1-tick trajectory
+        spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 50_000 }, TURRET_X + 4, [], 300);
+        spawnAsherFromSpec(st, { ...draggerSpec, maxHp: 50_000 }, TURRET_X, [], 300);
+        return st;
+      };
+
+      const sOldWake = buildWakeState(100);
+      const sFreshWake = buildWakeState(199);
+      const hOldBefore = hashSimState(sOldWake);
+      const hFreshBefore = hashSimState(sFreshWake);
+
+      // Step 1 tick to prove the two states actually diverge via allowStunCrushPolish
+      stepSim(sOldWake, { aimX: TURRET_X, aimY: 120, holdFire: false }, undefined, ALL_CARDS_62);
+      stepSim(sFreshWake, { aimX: TURRET_X, aimY: 120, holdFire: false }, undefined, ALL_CARDS_62);
+      let maxPosDiff = 0;
+      for (let i = 0; i < sOldWake.ashers.length; i += 1) {
+        const a = sOldWake.ashers[i]!;
+        const b = sFreshWake.ashers[i]!;
+        const d = Math.hypot(a.x - b.x, a.y - b.y);
+        if (d > maxPosDiff) maxPosDiff = d;
+      }
+      expect(maxPosDiff, 'sanity: differing lastStunWakeTick causes real 1-tick trajectory divergence').toBeGreaterThan(0.1);
+      expect(
+        hOldBefore,
+        `AUD3-C4-02: hashSimState MUST distinguish lastStunWakeTick=100 vs 199 (pre-step collision ${hOldBefore}, 1-tick drift=${maxPosDiff.toFixed(3)}px)`,
+      ).not.toBe(hFreshBefore);
+
+      // Tag-gated boundary checks: 0 writes 0x2ba3 (distinct from undefined), -1 writes 0 bytes (same as undefined)
+      const hUndef = hashSimState(buildWakeState(undefined));
+      const hZero = hashSimState(buildWakeState(0));
+      const hNeg = hashSimState(buildWakeState(-1));
+      expect(hZero, 'lastStunWakeTick=0 must differ from undefined').not.toBe(hUndef);
+      expect(hNeg, 'lastStunWakeTick=-1 must remain tag-gated identical to undefined').toBe(hUndef);
+
+      // Verify exact 0x2ba3 tag in src/sim/hash.ts
+      const hashSrc = readFileSync(resolve(process.cwd(), 'src/sim/hash.ts'), 'utf8');
+      expect(hashSrc.includes('0x2ba3'), 'src/sim/hash.ts must use tag 0x2ba3 for lastStunWakeTick').toBe(true);
+
+      // T1 golden hash remains 100% bit-identical
+      const s1 = createSimState(20260401);
+      for (let t = 0; t < 300; t += 1) {
+        stepSim(s1, { aimX: 270, aimY: 260, holdFire: true });
+      }
+      expect(hashSimState(s1)).toBe('7fba545d');
+    });
+  });
 });

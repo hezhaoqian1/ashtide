@@ -288,6 +288,9 @@ export function hashSimState(state: SimState): string {
     if (a.lastStunAppliedTick !== undefined && a.lastStunAppliedTick >= 0) {
       h = hashInt32(hashInt32(h, 0x2ba2), a.lastStunAppliedTick);
     }
+    if (a.lastStunWakeTick !== undefined && a.lastStunWakeTick >= 0) {
+      h = hashInt32(hashInt32(h, 0x2ba3), a.lastStunWakeTick);
+    }
     h = hashTaggedBool(h, 0x5253, a.offscreenStaged === true);
     if (a.eliteAffix !== undefined) {
       h = hashInt32(h, 0x2c01);
