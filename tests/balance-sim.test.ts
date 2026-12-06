@@ -6103,10 +6103,14 @@ describe('Headless balance simulator', () => {
           heatSpreadDeg: 0,
         },
       };
-      // Shot 1 at 0% -> 146 dmg (heat 0->25%); Shot 2 at EXACT 25.0% -> MUST also trigger cold-bore 146 dmg (total 292 >= 290 HP in 2 shots; with strict `< 25` it deals 100 -> 246 < 290 -> needs 3 shots!)
+      const coldEff25 = findCardByEffectKind('cold_bore_burst').ruleHook.effects[0]!;
+      const coldShotDmg25 =
+        coldEff25.kind === 'cold_bore_burst' ? 100 * coldEff25.coldDamageMultiplier : 144;
+      const exact25Hp = Math.floor(coldShotDmg25 * 2) - 2;
+      // Shot 1 at 0% -> 144 dmg (heat 0->25%); Shot 2 at EXACT 25.0% -> MUST also trigger cold-bore 144 dmg (total 288 >= 286 HP in 2 shots; with strict `< 25` it deals 100 -> 244 < 286 -> needs 3 shots!)
       const exact25Target: AshlingDef = {
         ...draggerBase,
-        hp: 290,
+        hp: exact25Hp,
         shield: 0,
         speed: 0.001,
         attackRange: 10,
@@ -6138,7 +6142,10 @@ describe('Headless balance simulator', () => {
       });
       expect(cold25Res.won).toBe(true);
       expect(cold25Res.telemetry.coldBoreShots, '[A2-1] exact 25.0% heat shot must trigger cold-bore').toBe(2);
-      expect(cold25Res.telemetry.shotsFired, '[A2-1] 2x 146=292 >= 290 HP must kill in 2 shots').toBe(2);
+      expect(
+        cold25Res.telemetry.shotsFired,
+        `[A2-1] 2x ${coldShotDmg25}=${coldShotDmg25 * 2} >= ${exact25Hp} HP must kill in 2 shots`,
+      ).toBe(2);
 
       // 4. [A2-2 & A2-3] cinderlob burn zone does NOT inherit #10 corpse_shrapnel >72% tax and does NOT scale by #08 chargeDamageMult (1.61x)
       const burnProbeLob: TurretDef = {
