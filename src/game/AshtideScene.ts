@@ -16730,29 +16730,28 @@ export class AshtideScene extends Phaser.Scene {
               this.considerCustomShake(2.1, breachAngle, 130);
             }
             this.emitKillShatter(ev.sourceX, ev.sourceY, 16, Math.PI / 2, false);
-            const hasRemainingTideThreats =
-              this.sim.ashers.length > 0 || this.sim.tideState.pendingSpawns.length > 0;
-            const scorchWakeAppliedHeat =
-              preSnap !== undefined &&
-              preSnap.eliteAffix === 'scorch-wake' &&
-              ev.blockedByAegis !== true &&
-              hasRemainingTideThreats &&
-              !turretOverheatedForHeatSpike &&
-              ev.remainingHp > 0 &&
-              this.sim.hp > 0 &&
-              this.sim.phase !== 'defeat'
-                ? (ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'].breachHeatBonus ?? 0)
-                : 0;
-            const baseBreachHeat =
-              preSnap !== undefined &&
-              ev.blockedByAegis !== true &&
-              !turretOverheatedForHeatSpike &&
-              ev.remainingHp > 0 &&
-              this.sim.hp > 0 &&
-              this.sim.phase !== 'defeat'
-                ? preSnap.turretHeatOnHit
-                : 0;
-            const detonateHeat = baseBreachHeat + scorchWakeAppliedHeat;
+            let detonateHeat: number;
+            if (ev.appliedHeat !== undefined && Number.isFinite(ev.appliedHeat)) {
+              detonateHeat = Math.max(0, ev.appliedHeat);
+            } else {
+              // Fallback for synthetic test events that omit authoritative ev.appliedHeat
+              const hasRemainingTideThreats =
+                this.sim.ashers.length > 0 || this.sim.tideState.pendingSpawns.length > 0;
+              const canApplyFallbackHeat =
+                preSnap !== undefined &&
+                ev.blockedByAegis !== true &&
+                hasRemainingTideThreats &&
+                !turretOverheatedForHeatSpike &&
+                ev.remainingHp > 0 &&
+                this.sim.hp > 0 &&
+                this.sim.phase !== 'defeat';
+              const scorchWakeAppliedHeat =
+                canApplyFallbackHeat && preSnap.eliteAffix === 'scorch-wake'
+                  ? (ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'].breachHeatBonus ?? 0)
+                  : 0;
+              const baseBreachHeat = canApplyFallbackHeat ? preSnap.turretHeatOnHit : 0;
+              detonateHeat = baseBreachHeat + scorchWakeAppliedHeat;
+            }
             if (
               preSnap !== undefined &&
               (preSnap.selfDestructOnAttack ||
