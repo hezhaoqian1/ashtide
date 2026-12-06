@@ -7204,7 +7204,7 @@ export class AshtideScene extends Phaser.Scene {
       } else {
         this.turretShowcase.decayBrightCooldowns(wallSafeDt);
         if (this.armoryUnlockPulseMs > 0) {
-          this.armoryUnlockPulseMs = Math.max(0, this.armoryUnlockPulseMs - rawDt);
+          this.armoryUnlockPulseMs = Math.max(0, this.armoryUnlockPulseMs - wallSafeDt);
           if (this.armoryUnlockPulseMs <= 0) {
             this.armoryUnlockPulseRect = null;
           }
@@ -12632,6 +12632,7 @@ export class AshtideScene extends Phaser.Scene {
     const doc = typeof document !== 'undefined' ? document : null;
     const handleBlur = (): void => {
       this.resetHeldInputs();
+      this.clearTransientArmoryShowcasePulses();
     };
     const handleWindowStorage = (event?: Event): void => {
       const key = (event as { readonly key?: string | null } | undefined)?.key;
@@ -12651,8 +12652,7 @@ export class AshtideScene extends Phaser.Scene {
     const handleVisibilityChange = (): void => {
       if (doc?.hidden) {
         this.resetHeldInputs();
-        this.showcaseLockedPulseMs = 0;
-        this.clearShowcaseSwitchPulse();
+        this.clearTransientArmoryShowcasePulses();
         return;
       }
       const store = this.getMetaStore();
@@ -40901,6 +40901,14 @@ export class AshtideScene extends Phaser.Scene {
     this.showcaseSwitchPulseDir = 0;
     this.showcaseRenderOptsScratch.switchPulseDir = 0;
     this.showcaseRenderOptsScratch.switchPulseRatio = 0;
+  }
+
+  private clearTransientArmoryShowcasePulses(): void {
+    this.armoryUnlockPulseMs = 0;
+    this.armoryUnlockPulseRect = null;
+    this.clearArmoryLockedPulse();
+    this.showcaseLockedPulseMs = 0;
+    this.clearShowcaseSwitchPulse();
   }
 
   private triggerShowcaseInsufficientFeedback(
