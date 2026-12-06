@@ -655,6 +655,7 @@ const SHOWCASE_INSUFFICIENT_HINT_DURATION_MS = 2200;
 const ARMORY_LOCKED_PULSE_DURATION_MS = 360;
 const ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE = '再点一次确认结束本局并重开（当前进度不结算）';
 const ARMORY_DEV_CARDS_READONLY_NOTICE = '测试卡池模式不可消耗灰烬或改写存档';
+const ARMORY_DEV_TURRET_OVERRIDE_LOCKED_NOTICE = '当前已锁定指定测试炮型，无法切换装配';
 const ARMORY_SAVE_FAIL_SUFFIX = ' · ⚠ 未能写入存档';
 const ARMORY_NOTICE_SINGLE_LINE_MAX_PX = 450;
 const ARMORY_NOTICE_DEFICIT_MAX_WIDTH_PX = 448;
@@ -6235,13 +6236,17 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private getReadOnlySelectedTurretId(): TurretId | null {
-    return this.isMetaPersistenceDisabled() && this.devTurretOverride === null
-      ? this.devCardsSelectedTurretId
+    return this.isMetaPersistenceDisabled()
+      ? (this.devTurretOverride ?? this.devCardsSelectedTurretId)
       : null;
   }
 
   private getSelectedArmoryTurretId(): TurretId {
-    return this.getReadOnlySelectedTurretId() ?? this.getMetaStore().getState().selectedTurretId;
+    return (
+      this.devTurretOverride ??
+      this.getReadOnlySelectedTurretId() ??
+      this.getMetaStore().getState().selectedTurretId
+    );
   }
 
   public getMetaStore(): MetaProgressionStore {
@@ -9650,7 +9655,10 @@ export class AshtideScene extends Phaser.Scene {
           return {
             ash: st.ash,
             totalAshEarned: st.totalAshEarned,
-            selectedTurretId: this.getSelectedArmoryTurretId(),
+            selectedTurretId:
+              this.isMetaPersistenceDisabled() && this.devTurretOverride === null
+                ? (this.devCardsSelectedTurretId ?? st.selectedTurretId)
+                : st.selectedTurretId,
             unlockedTurretCount: st.unlockedTurretIds.length,
             unlockedCardCount: st.unlockedCardIds.length,
             loadStatus: store.getLoadStatus(),
@@ -12694,7 +12702,10 @@ export class AshtideScene extends Phaser.Scene {
       isStressMode || this.isDevJumpMode()
         ? ''
         : formatRunStartLoadoutCue(
-            this.reconcilePendingRunStartLoadoutChanges(this.getMetaStore().getState()),
+            this.reconcilePendingRunStartLoadoutChanges(
+              this.getMetaStore().getState(),
+              launchedTurretId,
+            ),
             { activeTurretId: launchedTurretId },
           );
     this.pendingRunStartLoadoutChanges = [];
@@ -37767,7 +37778,8 @@ export class AshtideScene extends Phaser.Scene {
     }
     const metaState = this.getMetaStore().getState();
     const selectedTurretId = devTurretId ?? metaState.selectedTurretId;
-    const unlocked = metaState.unlockedTurretIds.includes(turretId);
+    const unlocked =
+      metaState.unlockedTurretIds.includes(turretId) || this.devTurretOverride === turretId;
     const cost = META_TURRET_UNLOCK_BY_ID[turretId]?.cost ?? 0;
     const actionState = computeShowcaseActionState({
       mode,
@@ -37942,14 +37954,21 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
       case 'equip_and_launch': {
+        if (this.isMetaPersistenceDisabled() && this.devTurretOverride !== null) {
+          this.clearArmoryRestartConfirm();
+          this.clearArmoryLockedPulse();
+          this.armoryNotice = ARMORY_DEV_TURRET_OVERRIDE_LOCKED_NOTICE;
+          this.showcaseInsufficientHintMs = SHOWCASE_INSUFFICIENT_HINT_DURATION_MS;
+          this.showcaseInsufficientHintText = ARMORY_DEV_TURRET_OVERRIDE_LOCKED_NOTICE;
+          this.resetArmoryOverlayCache();
+          return;
+        }
         if (activeMidRunProgress && !this.armoryMidRunRestartArmed) {
           this.requestArmoryLaunch(fromPointerClick, true);
           return;
         }
         if (this.isMetaPersistenceDisabled()) {
-          if (this.devTurretOverride === null) {
-            this.devCardsSelectedTurretId = turretId;
-          }
+          this.devCardsSelectedTurretId = turretId;
           this.cachedLoadoutSignatureRevision = -1;
           this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
           this.recordPendingRunStartLoadoutChange({
@@ -38296,10 +38315,16 @@ export class AshtideScene extends Phaser.Scene {
 
   private reconcilePendingRunStartLoadoutChanges(
     metaState: MetaSaveData,
+    launchedTurretId?: TurretId,
   ): RunStartLoadoutChange[] {
     if (this.pendingRunStartLoadoutChanges.length === 0) {
       return [];
     }
+    const effectiveSelectedTurretId =
+      this.devTurretOverride ??
+      launchedTurretId ??
+      this.getReadOnlySelectedTurretId() ??
+      metaState.selectedTurretId;
     const reconciled: RunStartLoadoutChange[] = [];
     for (let i = 0; i < this.pendingRunStartLoadoutChanges.length; i += 1) {
       const entry = this.pendingRunStartLoadoutChanges[i]!;
@@ -38339,7 +38364,9 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'equip_turret': {
-          reconciled.push(entry);
+          if (entry.id === effectiveSelectedTurretId) {
+            reconciled.push(entry);
+          }
           break;
         }
       }
@@ -38424,9 +38451,13 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (entry.unlocked) {
       if (this.isMetaPersistenceDisabled()) {
-        if (this.devTurretOverride === null) {
-          this.devCardsSelectedTurretId = entry.id;
+        if (this.devTurretOverride !== null) {
+          this.clearArmoryLockedPulse();
+          this.armoryNotice = ARMORY_DEV_TURRET_OVERRIDE_LOCKED_NOTICE;
+          this.resetArmoryOverlayCache();
+          return;
         }
+        this.devCardsSelectedTurretId = entry.id;
         this.cachedLoadoutSignatureRevision = -1;
         this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
         this.recordPendingRunStartLoadoutChange({
@@ -39034,7 +39065,7 @@ export class AshtideScene extends Phaser.Scene {
         if (entry.id === def.id) {
           activeTurretIndex = i;
         }
-        if (unlockedIds.includes(entry.id)) {
+        if (unlockedIds.includes(entry.id) || entry.id === this.devTurretOverride) {
           unlockedTurretMask |= bit;
           if (entry.id === selectedTurretId) {
             equippedTurretIndex = i;
@@ -39379,7 +39410,8 @@ export class AshtideScene extends Phaser.Scene {
       saveFailed ||
       (activeMidRunProgress && this.armoryMidRunRestartArmed) ||
       this.armoryNotice.startsWith('灰烬不足') ||
-      this.armoryNotice === ARMORY_DEV_CARDS_READONLY_NOTICE;
+      this.armoryNotice === ARMORY_DEV_CARDS_READONLY_NOTICE ||
+      this.armoryNotice === ARMORY_DEV_TURRET_OVERRIDE_LOCKED_NOTICE;
     const isPurchaseConfirmNotice =
       !isErrorOrWarningNotice &&
       (this.armoryNotice.startsWith('已强化 ') ||

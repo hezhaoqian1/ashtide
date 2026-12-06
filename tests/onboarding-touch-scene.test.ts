@@ -10486,4 +10486,235 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       s.events.emit('shutdown');
     }
   });
+
+  it('60. [Wave-24E R9 BUG-R9-01] Read-only modes with explicit ?turret=X override (?cards=all&turret=ashrain & ?tide=5&turret=ashrain) show overridden turret in Armory/Showcase, reject turret switch without fake equip notice or pending loadout change, guard reconcilePendingRunStartLoadoutChanges, and launch overridden turret with 0 fake equip cue', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      __ashtideTelemetry?: () => {
+        turret: { id: string };
+        meta: { selectedTurretId: string };
+      };
+    };
+    const prevSearch = win.location.search;
+    const prevRaw = win.localStorage.getItem(META_SAVE_KEY);
+
+    interface PendingLoadoutChangeView {
+      readonly kind: 'upgrade_bonus' | 'unlock_card' | 'unlock_turret' | 'equip_turret';
+      readonly id: string;
+      readonly label: string;
+      readonly shortLabel: string;
+    }
+
+    interface R901Access extends SceneTestAccess {
+      devCardsSelectedTurretId: string | null;
+      armoryLockedPulseMs: number;
+      bannerSubtitleText: string;
+      pendingRunStartLoadoutChanges: PendingLoadoutChangeView[];
+      showcaseHintLabel: StubTextView;
+      getSelectedArmoryTurretId(): string;
+      getShowcaseActionState(
+        turretId: string,
+        mode: 'unlock' | 'preview',
+        activeMidRunProgress: boolean,
+        restartArmed: boolean,
+      ): { readonly actionKind: string; readonly launchLabel: string };
+      handleArmoryTurretAction(index: number, fromPointer?: boolean): void;
+      handleShowcaseLaunchAction(fromPointerClick: boolean): void;
+      reconcilePendingRunStartLoadoutChanges(
+        metaState: ReturnType<ReturnType<AshtideScene['getMetaStore']>['getState']>,
+        launchedTurretId?: string,
+      ): PendingLoadoutChangeView[];
+      turretShowcase: {
+        open(
+          turretId: string,
+          mode: 'unlock' | 'preview',
+          bonuses?: { damageBonusRatio?: number; coolRateBonusRatio?: number },
+        ): void;
+        isOpen(): boolean;
+        close(): void;
+      };
+      showcaseRenderOptsScratch: {
+        activeTurretIndex: number;
+        equippedTurretIndex: number;
+      };
+    }
+
+    const EXPECTED_LOCKED_NOTICE = '当前已锁定指定测试炮型，无法切换装配';
+    const estimateNoticeWidthPx = (text: string): number => {
+      let width = 0;
+      for (let i = 0; i < text.length; i += 1) {
+        width += text.charCodeAt(i) > 0xff ? 12 : 6.8;
+      }
+      return width;
+    };
+
+    const seedStorage = (unlockedTurretIds: string[], selectedTurretId: string, ash = 300) => {
+      const seeded = migrateAndSanitizeMetaSave({
+        ash,
+        unlockedTurretIds,
+        selectedTurretId,
+        unlockedCardIds: [],
+        bonusLevels: {
+          hull_reinforce: 0,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      saveMetaSave(win.localStorage, seeded);
+    };
+
+    try {
+      // --- Part A: ?cards=all&turret=ashrain while storage has ridgebreaker unlocked & selected ---
+      seedStorage(['ashrain', 'ridgebreaker'], 'ridgebreaker', 300);
+      win.location.search = '?cards=all&turret=ashrain';
+      const setItemSpyA = vi.spyOn(win.localStorage, 'setItem');
+
+      const cardsScene = new AshtideScene();
+      cardsScene.create();
+      const cs = cardsScene as unknown as R901Access;
+
+      try {
+        // 1. Active sim & Armory selection both reflect URL override 'ashrain' (NOT storage 'ridgebreaker')
+        expect(cs.sim.turret.spec.id).toBe('ashrain');
+        expect(cs.getSelectedArmoryTurretId()).toBe('ashrain');
+        expect(win.__ashtideTelemetry?.().turret.id).toBe('ashrain');
+        expect(win.__ashtideTelemetry?.().meta.selectedTurretId).toBe('ridgebreaker');
+
+        // 2. Armory overlay highlights slot 0 (ashrain) as equipped, NOT slot 1 (ridgebreaker)
+        cs.armoryOpen = true;
+        cs.renderOverlays();
+        expect(cs.armoryTurretSlots[0]!.subText.text).toBe('已装配出战');
+        expect(cs.armoryTurretSlots[1]!.subText.text).not.toBe('已装配出战');
+
+        // 3. Showcase action state & roster pips reflect overridden 'ashrain' as equipped
+        expect(cs.getShowcaseActionState('ashrain', 'preview', false, false).actionKind).toBe(
+          'launch',
+        );
+        expect(cs.getShowcaseActionState('ridgebreaker', 'preview', false, false).actionKind).toBe(
+          'equip_and_launch',
+        );
+        cs.turretShowcase.open('ridgebreaker', 'preview', {
+          damageBonusRatio: 0,
+          coolRateBonusRatio: 0,
+        });
+        cs.renderOverlays();
+        expect(cs.showcaseRenderOptsScratch.activeTurretIndex).toBe(1);
+        expect(cs.showcaseRenderOptsScratch.equippedTurretIndex).toBe(0);
+        cs.turretShowcase.close();
+
+        // 4. Armory tile click on unlocked non-override turret (ridgebreaker) shows locked-override notice,
+        //    clears locked pulse, writes ZERO devCardsSelectedTurretId, ZERO pendingRunStartLoadoutChanges, and NO fake "已装配"
+        cs.armoryLockedPulseMs = 200;
+        cs.handleArmoryTurretAction(1, true);
+        expect(cs.devCardsSelectedTurretId).toBeNull();
+        expect(cs.armoryLockedPulseMs).toBe(0);
+        expect(cs.armoryNotice).toBe(EXPECTED_LOCKED_NOTICE);
+        expect(cs.armoryNotice).not.toContain('已装配');
+        expect(estimateNoticeWidthPx(cs.armoryNotice)).toBeLessThanOrEqual(448);
+        expect(cs.pendingRunStartLoadoutChanges).toHaveLength(0);
+        cs.renderOverlays();
+        expect(cs.armoryNoticeLabel.text).toBe(EXPECTED_LOCKED_NOTICE);
+        expect(cs.armoryNoticeLabel.style.color).toBe('#fca5a5');
+
+        // 5. Showcase equip_and_launch on unlocked non-override turret (ridgebreaker) rejects cleanly
+        //    without faking equip, without pending loadout change, and without launching wrong turret
+        cs.armoryNotice = '';
+        cs.armoryLockedPulseMs = 200;
+        cs.turretShowcase.open('ridgebreaker', 'preview', {
+          damageBonusRatio: 0,
+          coolRateBonusRatio: 0,
+        });
+        const prevSeed = cs.sim.seed;
+        cs.handleShowcaseLaunchAction(true);
+        expect(cs.armoryOpen).toBe(true);
+        expect(cs.turretShowcase.isOpen()).toBe(true);
+        expect(cs.sim.seed).toBe(prevSeed);
+        expect(cs.devCardsSelectedTurretId).toBeNull();
+        expect(cs.armoryLockedPulseMs).toBe(0);
+        expect(cs.armoryNotice).toBe(EXPECTED_LOCKED_NOTICE);
+        expect(cs.armoryNotice).not.toContain('已装配');
+        expect(cs.pendingRunStartLoadoutChanges).toHaveLength(0);
+        cs.renderOverlays();
+        expect(cs.showcaseHintLabel.text).toBe(EXPECTED_LOCKED_NOTICE);
+        cs.turretShowcase.close();
+
+        // 6. reconcilePendingRunStartLoadoutChanges defense-in-depth drops non-launched equip_turret entries
+        cs.pendingRunStartLoadoutChanges = [
+          {
+            kind: 'equip_turret',
+            id: 'ridgebreaker',
+            label: '脊破者 · 中程穿甲',
+            shortLabel: '脊破者',
+          },
+        ];
+        expect(
+          cs.reconcilePendingRunStartLoadoutChanges(cardsScene.getMetaStore().getState()),
+        ).toEqual([]);
+
+        // 7. startNewRun() launches overridden 'ashrain' with 0 fake equip cue and 0 storage writes
+        cs.startNewRun(303);
+        expect(cs.sim.turret.spec.id).toBe('ashrain');
+        expect(cs.pendingRunStartLoadoutChanges).toHaveLength(0);
+        expect(cs.bannerSubtitleText).toBe('');
+        expect(setItemSpyA).not.toHaveBeenCalled();
+      } finally {
+        setItemSpyA.mockRestore();
+        cs.events.emit('shutdown');
+      }
+
+      // --- Part B: ?tide=5&turret=ashrain (mid-run active progress) also rejects non-override equip without arming restart or faking equip ---
+      seedStorage(['ashrain', 'ridgebreaker'], 'ridgebreaker', 300);
+      win.location.search = '?tide=5&turret=ashrain';
+      const setItemSpyB = vi.spyOn(win.localStorage, 'setItem');
+
+      const tideScene = new AshtideScene();
+      tideScene.create();
+      const ts = tideScene as unknown as R901Access;
+
+      try {
+        expect(ts.sim.tide).toBe(5);
+        expect(ts.sim.turret.spec.id).toBe('ashrain');
+        expect(ts.getSelectedArmoryTurretId()).toBe('ashrain');
+
+        ts.armoryOpen = true;
+        ts.handleArmoryTurretAction(1, true);
+        expect(ts.devCardsSelectedTurretId).toBeNull();
+        expect(ts.armoryNotice).toBe(EXPECTED_LOCKED_NOTICE);
+        expect(ts.armoryNotice).not.toContain('已装配');
+        expect(ts.pendingRunStartLoadoutChanges).toHaveLength(0);
+
+        ts.armoryNotice = '';
+        ts.turretShowcase.open('ridgebreaker', 'preview', {
+          damageBonusRatio: 0,
+          coolRateBonusRatio: 0,
+        });
+        ts.handleShowcaseLaunchAction(true);
+        expect(ts.armoryMidRunRestartArmed).toBe(false);
+        expect(ts.armoryOpen).toBe(true);
+        expect(ts.turretShowcase.isOpen()).toBe(true);
+        expect(ts.devCardsSelectedTurretId).toBeNull();
+        expect(ts.armoryNotice).toBe(EXPECTED_LOCKED_NOTICE);
+        expect(ts.pendingRunStartLoadoutChanges).toHaveLength(0);
+        ts.turretShowcase.close();
+
+        ts.startNewRun(404);
+        expect(ts.sim.turret.spec.id).toBe('ashrain');
+        expect(ts.bannerSubtitleText).toBe('');
+        expect(setItemSpyB).not.toHaveBeenCalled();
+      } finally {
+        setItemSpyB.mockRestore();
+        ts.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+      if (prevRaw !== null) {
+        win.localStorage.setItem(META_SAVE_KEY, prevRaw);
+      } else {
+        win.localStorage.removeItem(META_SAVE_KEY);
+      }
+    }
+  });
 });
