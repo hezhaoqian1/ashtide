@@ -167,15 +167,18 @@ export const TOUCH_UPGRADE_TAP_MAX_MOVE_PX = 28;
 /**
  * One-handed horizontal swipe band inside Live Turret Showcase in logical 540x960 coordinates.
  * Spans the full modal width (x=32..508) across the lower personality-copy + 2x2 stat-bar area
- * (y=550..748, 198 logical px / ~143 CSS px on 390x844): strictly clears SHOWCASE_LANE_RECT
- * (y=214..540) by 10px above, touch-expanded top switchers (y=133..195) by 355px above,
- * and TOUCH_SHOWCASE_LAUNCH_HIT_RECT / TOUCH_SHOWCASE_CLOSE_HIT_RECT (y=759..821) by 11px below.
+ * plus SHOWCASE_ROSTER_STRIP_RECT (y=749..755) & flanking `<`/`>` chevrons (y=550..757,
+ * 207 logical px / ~150 CSS px on 390x844): strictly clears SHOWCASE_LANE_RECT (y=214..540)
+ * by 10px above, touch-expanded top switchers (y=133..195) by 355px above, and maintains a
+ * strict 2 logical px seam guard above TOUCH_SHOWCASE_LAUNCH_HIT_RECT /
+ * TOUCH_SHOWCASE_CLOSE_HIT_RECT (y=759..821, rectsOverlap === false; swipe still strictly
+ * requires |dx| >= 48 && |dx| >= 1.6 * |dy|, never taps).
  */
 export const SHOWCASE_SWIPE_BAND_RECT: TouchRect = Object.freeze({
   x: 32,
   y: 550,
   w: 476,
-  h: 198,
+  h: 207,
 });
 
 /** Minimum horizontal travel (logical px; ~34.7 CSS px on 390x844) to confirm a Showcase swipe. */

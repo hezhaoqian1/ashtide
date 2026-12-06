@@ -11180,4 +11180,51 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       }
     }
   });
+
+  it('64. [Wave-26D R13-B-3] Desktop onboardingHintLabel and y=762 micro-pill backdrop hide during phase === boss_intro and restore cleanly when returning to phase === combat', () => {
+    interface R13B3Access extends SceneTestAccess {
+      onboardingHintMs: number;
+      updateVisualEffects(rawDtMs: number, effDtMs: number, frozenDtMs: number): void;
+    }
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as R13B3Access;
+
+    const hintBackdropRects = () =>
+      s.hudGfx.fillRects.filter((r) => r.y === 762 && r.h === 20);
+
+    try {
+      // 1. Fresh desktop Tide 1 boot (phase === 'combat') keeps onboardingHintLabel visible + backdrop drawn
+      expect(s.touchTracker.isTouchModeActive()).toBe(false);
+      expect(s.sim.phase).toBe('combat');
+      expect(s.onboardingHintMs).toBeGreaterThan(0);
+      expect(s.onboardingHintLabel.visible).toBe(true);
+      s.renderHud();
+      expect(hintBackdropRects().some((r) => r.color === 0x0d1015)).toBe(true);
+
+      // 2. Entering boss_intro with onboardingHintMs > 0 hides label & omits y=762, h=20 backdrop
+      s.sim.phase = 'boss_intro';
+      s.renderHud();
+      expect(s.onboardingHintLabel.visible).toBe(false);
+      expect(hintBackdropRects()).toHaveLength(0);
+
+      // 3. updateVisualEffects during boss_intro with onboardingHintMs > 0 must not resurrect label
+      expect(s.onboardingHintMs).toBeGreaterThan(0);
+      s.updateVisualEffects(16.67, 16.67, 0);
+      expect(s.onboardingHintLabel.visible).toBe(false);
+      s.renderHud();
+      expect(s.onboardingHintLabel.visible).toBe(false);
+      expect(hintBackdropRects()).toHaveLength(0);
+
+      // 4. Returning to combat with onboardingHintMs > 0 restores label and micro-pill backdrop
+      expect(s.onboardingHintMs).toBeGreaterThan(0);
+      s.sim.phase = 'combat';
+      s.renderHud();
+      expect(s.onboardingHintLabel.visible).toBe(true);
+      expect(hintBackdropRects().some((r) => r.color === 0x0d1015)).toBe(true);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
 });

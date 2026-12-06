@@ -11171,10 +11171,10 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       ).toBe(10);
       expect(
         TOUCH_SHOWCASE_LAUNCH_HIT_RECT.y - (SHOWCASE_SWIPE_BAND_RECT.y + SHOWCASE_SWIPE_BAND_RECT.h),
-      ).toBe(11);
+      ).toBe(2);
       expect(
         TOUCH_SHOWCASE_CLOSE_HIT_RECT.y - (SHOWCASE_SWIPE_BAND_RECT.y + SHOWCASE_SWIPE_BAND_RECT.h),
-      ).toBe(11);
+      ).toBe(2);
 
       // 2. Boot touch scene, open Armory & Live Showcase via touch
       win.location.search = '';
@@ -12406,6 +12406,146 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       ds.events.emit('shutdown');
     } finally {
       perfSpy.mockRestore();
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('62. [Wave-26D] Touch swipe starting on roster strip (270, 752) and </> chevrons (155/385, 752) cycles Showcase turret without firing launch/close, while vertical or short tap on (270, 752) is ignored', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+
+    type Wave26DSceneAccess = SceneTestAccess & {
+      touchTracker: TouchInputTracker;
+      touchShowcaseSwipePointerId: number | null;
+      touchShowcaseAimPointerId: number | null;
+      touchArmoryDownPointerId: number | null;
+      activePointerIds: Set<number>;
+      armoryInputLockMs: number;
+      showcaseInsufficientHintMs: number;
+    };
+
+    const makeTouchPointer = (id: number, x: number, y: number, isDown: boolean) => ({
+      id,
+      x,
+      y,
+      button: 0,
+      wasTouch: true,
+      isDown,
+      wasCanceled: false,
+      leftButtonDown: () => isDown,
+      rightButtonDown: () => false,
+    });
+
+    const emitTouchSwipe = (
+      s: Wave26DSceneAccess,
+      pointerId: number,
+      startX: number,
+      startY: number,
+      endX: number,
+      endY: number,
+    ): void => {
+      const midX = (startX + endX) * 0.5;
+      const midY = (startY + endY) * 0.5;
+      s.input.emit('pointerdown', makeTouchPointer(pointerId, startX, startY, true));
+      s.input.emit('pointermove', makeTouchPointer(pointerId, midX, midY, true));
+      s.input.emit('pointermove', makeTouchPointer(pointerId, endX, endY, true));
+      s.input.emit('pointerup', makeTouchPointer(pointerId, endX, endY, false));
+    };
+
+    const emitTouchTap = (s: Wave26DSceneAccess, pointerId: number, x: number, y: number): void => {
+      s.input.emit('pointerdown', makeTouchPointer(pointerId, x, y, true));
+      s.input.emit('pointerup', makeTouchPointer(pointerId, x, y, false));
+    };
+
+    const assertZeroPointerLeak = (s: Wave26DSceneAccess, label: string): void => {
+      expect(s.touchShowcaseSwipePointerId, `${label}: swipePointerId`).toBeNull();
+      expect(s.touchShowcaseAimPointerId, `${label}: aimPointerId`).toBeNull();
+      expect(s.touchArmoryDownPointerId, `${label}: armoryDownPointerId`).toBeNull();
+      expect(s.touchTracker.hasActiveTouchPointer(), `${label}: hasActiveTouchPointer`).toBe(false);
+      expect(s.activePointerIds.size, `${label}: activePointerIds`).toBe(0);
+    };
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        totalAshEarned: 0,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as Wave26DSceneAccess;
+      try {
+        s.startNewRun(99890);
+        s.openArmory(0);
+
+        emitTouchTap(
+          s,
+          101,
+          ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+          ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+        );
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(scene.getTurretShowcaseState().turretDef?.id).toBe(META_TURRET_UNLOCKS[0]!.id);
+        advanceMs(scene, 240, 60);
+        expect(s.armoryInputLockMs).toBe(0);
+
+        // 1. Swipe LEFT starting directly on roster strip center (270, 752) cycles 0 -> 1 without firing CTAs
+        emitTouchSwipe(s, 102, 270, 752, 190, 752);
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(s.armoryOpen).toBe(true);
+        expect(scene.getTurretShowcaseState().turretDef?.id).toBe(META_TURRET_UNLOCKS[1]!.id);
+        expect(s.showcaseInsufficientHintMs).toBe(0);
+        assertZeroPointerLeak(s, 'roster strip left swipe');
+
+        // 2. Swipe RIGHT starting directly on left `<` chevron (155, 752) cycles 1 -> 0 without firing CTAs
+        emitTouchSwipe(s, 103, 155, 752, 235, 752);
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(s.armoryOpen).toBe(true);
+        expect(scene.getTurretShowcaseState().turretDef?.id).toBe(META_TURRET_UNLOCKS[0]!.id);
+        expect(s.showcaseInsufficientHintMs).toBe(0);
+        assertZeroPointerLeak(s, 'left chevron right swipe');
+
+        // 3. Swipe LEFT starting directly on right `>` chevron (385, 752) cycles 0 -> 1 without firing CTAs
+        emitTouchSwipe(s, 104, 385, 752, 305, 752);
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(s.armoryOpen).toBe(true);
+        expect(scene.getTurretShowcaseState().turretDef?.id).toBe(META_TURRET_UNLOCKS[1]!.id);
+        expect(s.showcaseInsufficientHintMs).toBe(0);
+        assertZeroPointerLeak(s, 'right chevron left swipe');
+
+        // 4. Short tap & sub-threshold jitter on (270, 752) MUST NOT cycle or fire launch/close
+        emitTouchTap(s, 105, 270, 752);
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(s.armoryOpen).toBe(true);
+        expect(scene.getTurretShowcaseState().turretDef?.id).toBe(META_TURRET_UNLOCKS[1]!.id);
+        expect(s.showcaseInsufficientHintMs).toBe(0);
+        assertZeroPointerLeak(s, 'roster strip tap');
+
+        emitTouchSwipe(s, 106, 270, 752, 246, 752);
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(s.armoryOpen).toBe(true);
+        expect(scene.getTurretShowcaseState().turretDef?.id).toBe(META_TURRET_UNLOCKS[1]!.id);
+        expect(s.showcaseInsufficientHintMs).toBe(0);
+        assertZeroPointerLeak(s, 'roster strip short horizontal drag');
+
+        // 5. Vertical drag on (270, 752) MUST NOT cycle or fire launch/close
+        emitTouchSwipe(s, 107, 270, 752, 270, 672);
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(s.armoryOpen).toBe(true);
+        expect(scene.getTurretShowcaseState().turretDef?.id).toBe(META_TURRET_UNLOCKS[1]!.id);
+        expect(s.showcaseInsufficientHintMs).toBe(0);
+        assertZeroPointerLeak(s, 'roster strip vertical drag');
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
       win.location.search = prevSearch;
       win.localStorage = prevStorage;
     }
