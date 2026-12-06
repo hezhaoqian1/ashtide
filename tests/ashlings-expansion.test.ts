@@ -2,6 +2,24 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  ASHLING_SHIELD_SHATTER_THROTTLE_MS,
+  ProceduralSoundEngine,
+  WARDER_COLLAPSE_THROTTLE_MS,
+} from '../src/audio/soundEngine.ts';
+import type {
+  AudioBufferLike,
+  AudioBufferSourceNodeLike,
+  AudioContextLike,
+  AudioContextStateLike,
+  AudioEndedHandler,
+  AudioNodeLike,
+  AudioParamLike,
+  BiquadFilterNodeLike,
+  DynamicsCompressorNodeLike,
+  GainNodeLike,
+  OscillatorNodeLike,
+} from '../src/audio/types.ts';
+import {
   ASHLING_DEBUT_BY_TIDE,
   ASHLING_ELITE_AFFIXES,
   ASHLING_ELITE_AFFIX_BY_ID,
@@ -42845,19 +42863,25 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
 
-    it('51.2 [AUDIT-C2-02 · P1 Class 2] shield-shatter SFX (playWarderBarrierCollapse) fires on #8 scorch-hexer-bastion, #7 slag-aegis, #11 cinder-brood & bastion fallback with per-tick dedup, 0 misfires on non-bastion #3/#9 or already-broken targets, and 0 playShieldBlockClang leakage', () => {
+    it('51.2 [AUDIT-C2-02 · P1 Class 2] shield-shatter SFX (playAshlingShieldShatter) fires on #8 scorch-hexer-bastion, #7 slag-aegis, #11 cinder-brood & bastion fallback with per-tick dedup, 0 misfires on non-bastion #3/#9 or already-broken targets, and 0 playWarderBarrierCollapse / playShieldBlockClang leakage', () => {
       const scene = new AshtideScene();
       scene.create();
       const s = scene as unknown as SceneProbe;
       try {
         let shatterSfxCount = 0;
+        let warderSfxCount = 0;
         let clangCount = 0;
         const soundStub = s.soundEngine as unknown as {
+          playAshlingShieldShatter: () => boolean;
           playWarderBarrierCollapse: () => boolean;
           playShieldBlockClang: () => boolean;
         };
-        soundStub.playWarderBarrierCollapse = () => {
+        soundStub.playAshlingShieldShatter = () => {
           shatterSfxCount += 1;
+          return true;
+        };
+        soundStub.playWarderBarrierCollapse = () => {
+          warderSfxCount += 1;
           return true;
         };
         soundStub.playShieldBlockClang = () => {
@@ -42903,9 +42927,10 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           ...(eliteAffix ? { eliteAffix } : {}),
         });
 
-        // 1. Hit-break on #8 scorch-hexer-bastion -> 1 shard VFX + 1 playWarderBarrierCollapse SFX, 0 playShieldBlockClang
+        // 1. Hit-break on #8 scorch-hexer-bastion -> 1 shard VFX + 1 playAshlingShieldShatter SFX, 0 playWarderBarrierCollapse, 0 playShieldBlockClang
         s.ashlingShatterPool.reset();
         shatterSfxCount = 0;
+        warderSfxCount = 0;
         clangCount = 0;
         const hexBastion = makeUnit(51201, 'scorch-hexer', 36, 'bastion');
         s.sim.ashers = [hexBastion];
@@ -42929,11 +42954,13 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         ]);
         expect(s.ashlingShatterPool.getActiveCount()).toBe(1);
         expect(shatterSfxCount, '#8 scorch-hexer-bastion hit shield-break plays 1 shatter SFX').toBe(1);
+        expect(warderSfxCount, '#8 scorch-hexer-bastion hit shield-break emits 0 warder collapse SFX').toBe(0);
         expect(clangCount, '#8 scorch-hexer-bastion shield-break must not misfire pierce-block clang').toBe(0);
 
-        // 2. Kill-break on #11 cinder-brood (one-shot while shielded) -> 1 shard VFX + 1 playWarderBarrierCollapse SFX
+        // 2. Kill-break on #11 cinder-brood (one-shot while shielded) -> 1 shard VFX + 1 playAshlingShieldShatter SFX, 0 warder collapse, 0 clang
         s.ashlingShatterPool.reset();
         shatterSfxCount = 0;
+        warderSfxCount = 0;
         clangCount = 0;
         const brood = makeUnit(51202, 'cinder-brood', 60);
         s.sim.ashers = [brood];
@@ -42958,11 +42985,13 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         ]);
         expect(s.ashlingShatterPool.getActiveCount()).toBe(1);
         expect(shatterSfxCount, '#11 cinder-brood kill shield-break plays 1 shatter SFX').toBe(1);
+        expect(warderSfxCount, '#11 cinder-brood kill shield-break emits 0 warder collapse SFX').toBe(0);
         expect(clangCount, '#11 cinder-brood kill shield-break emits 0 pierce-block clang').toBe(0);
 
-        // 3. Fallback detectAshlingShieldShatters() on #7 slag-aegis -> 1 shard VFX + 1 playWarderBarrierCollapse SFX
+        // 3. Fallback detectAshlingShieldShatters() on #7 slag-aegis -> 1 shard VFX + 1 playAshlingShieldShatter SFX, 0 warder collapse, 0 clang
         s.ashlingShatterPool.reset();
         shatterSfxCount = 0;
+        warderSfxCount = 0;
         clangCount = 0;
         const aegis = makeUnit(51203, 'slag-aegis', 155);
         s.sim.ashers = [aegis];
@@ -42971,11 +43000,13 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         s.detectAshlingShieldShatters();
         expect(s.ashlingShatterPool.getActiveCount()).toBe(1);
         expect(shatterSfxCount, '#7 slag-aegis fallback shield-break plays 1 shatter SFX').toBe(1);
+        expect(warderSfxCount, '#7 slag-aegis fallback shield-break emits 0 warder collapse SFX').toBe(0);
         expect(clangCount, '#7 slag-aegis fallback shield-break emits 0 pierce-block clang').toBe(0);
 
         // 4. Same-tick dual shield shatter (e.g. AoE breaks 2 bastion targets) -> 2 VFX bursts, deduped to 1 crisp SFX!
         s.ashlingShatterPool.reset();
         shatterSfxCount = 0;
+        warderSfxCount = 0;
         clangCount = 0;
         const ramBastionA = makeUnit(51204, 'kiln-ram', 50, 'bastion');
         const hexBastionB = makeUnit(51205, 'scorch-hexer', 36, 'bastion');
@@ -42986,6 +43017,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         s.detectAshlingShieldShatters();
         expect(s.ashlingShatterPool.getActiveCount()).toBe(2);
         expect(shatterSfxCount, 'same-tick dual shield shatter deduplicates to 1 crisp SFX').toBe(1);
+        expect(warderSfxCount, 'same-tick dual shield shatter emits 0 warder collapse SFX').toBe(0);
         expect(clangCount, 'same-tick dual shield shatter emits 0 pierce-block clang').toBe(0);
 
         // 5. Negative controls: un-affixed #3 slag-carapace, un-affixed #9 ash-warder, and already-broken bastion -> ZERO VFX & ZERO SFX!
@@ -42996,6 +43028,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         ]) {
           s.ashlingShatterPool.reset();
           shatterSfxCount = 0;
+          warderSfxCount = 0;
           clangCount = 0;
           s.sim.ashers = [neg];
           s.capturePreStepAsherSnapshots();
@@ -43003,6 +43036,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           s.detectAshlingShieldShatters();
           expect(s.ashlingShatterPool.getActiveCount(), `${neg.kind}(shield=${neg.shield}) emits 0 shatter VFX`).toBe(0);
           expect(shatterSfxCount, `${neg.kind} negative control emits 0 shatter SFX`).toBe(0);
+          expect(warderSfxCount, `${neg.kind} negative control emits 0 warder collapse SFX`).toBe(0);
           expect(clangCount, `${neg.kind} negative control emits 0 pierce-block clang`).toBe(0);
         }
       } finally {
@@ -44284,6 +44318,999 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       } finally {
         s.bossBarBoundsApplied = false;
         s.bossLawBadgeVisible = false;
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('54. Commit 35I-Audio — Dedicated playAshlingShieldShatter, R66-D3 ev.shieldBroken Parity & Shielded-Elite Coverage', () => {
+    class MiniAudioParam54 implements AudioParamLike {
+      value: number;
+      constructor(initialValue: number) {
+        this.value = initialValue;
+      }
+      setValueAtTime(v: number, _t: number): void {
+        this.value = v;
+      }
+      linearRampToValueAtTime(v: number, _t: number): void {
+        this.value = v;
+      }
+      exponentialRampToValueAtTime(v: number, _t: number): void {
+        this.value = v;
+      }
+      cancelScheduledValues(_t: number): void {}
+    }
+
+    class MiniAudioNode54 implements AudioNodeLike {
+      connect(dest: AudioNodeLike): AudioNodeLike {
+        return dest;
+      }
+      disconnect(): void {}
+    }
+
+    class MiniGainNode54 extends MiniAudioNode54 implements GainNodeLike {
+      readonly gain = new MiniAudioParam54(1);
+    }
+
+    class MiniFilterNode54 extends MiniAudioNode54 implements BiquadFilterNodeLike {
+      type: BiquadFilterType = 'lowpass';
+      readonly frequency = new MiniAudioParam54(350);
+      readonly Q = new MiniAudioParam54(1);
+    }
+
+    class MiniCompressorNode54 extends MiniAudioNode54 implements DynamicsCompressorNodeLike {
+      readonly threshold = new MiniAudioParam54(-24);
+      readonly knee = new MiniAudioParam54(30);
+      readonly ratio = new MiniAudioParam54(12);
+      readonly attack = new MiniAudioParam54(0.003);
+      readonly release = new MiniAudioParam54(0.25);
+    }
+
+    class MiniAudioBuffer54 implements AudioBufferLike {
+      readonly length: number;
+      readonly sampleRate: number;
+      private readonly data: Float32Array;
+      constructor(length: number, sampleRate: number) {
+        this.length = length;
+        this.sampleRate = sampleRate;
+        this.data = new Float32Array(length);
+      }
+      getChannelData(_channel: number): Float32Array {
+        return this.data;
+      }
+    }
+
+    class MiniOscNode54 extends MiniAudioNode54 implements OscillatorNodeLike {
+      type: OscillatorType = 'sine';
+      readonly frequency = new MiniAudioParam54(440);
+      onended: AudioEndedHandler | null = null;
+      start(_when = 0): void {}
+      stop(_when?: number): void {}
+    }
+
+    class MiniBufferSourceNode54 extends MiniAudioNode54 implements AudioBufferSourceNodeLike {
+      buffer: AudioBufferLike | null = null;
+      loop = false;
+      onended: AudioEndedHandler | null = null;
+      start(_when = 0, _offset?: number): void {}
+      stop(_when?: number): void {}
+    }
+
+    class MiniAudioContext54 implements AudioContextLike {
+      state: AudioContextStateLike = 'running';
+      currentTime = 1.0;
+      readonly sampleRate = 44100;
+      readonly destination = new MiniAudioNode54();
+      resume(): Promise<void> {
+        this.state = 'running';
+        return Promise.resolve();
+      }
+      close(): Promise<void> {
+        this.state = 'closed';
+        return Promise.resolve();
+      }
+      createOscillator(): OscillatorNodeLike {
+        return new MiniOscNode54();
+      }
+      createGain(): GainNodeLike {
+        return new MiniGainNode54();
+      }
+      createBiquadFilter(): BiquadFilterNodeLike {
+        return new MiniFilterNode54();
+      }
+      createBuffer(_ch: number, len: number, sr: number): AudioBufferLike {
+        return new MiniAudioBuffer54(len, sr);
+      }
+      createBufferSource(): AudioBufferSourceNodeLike {
+        return new MiniBufferSourceNode54();
+      }
+      createDynamicsCompressor(): DynamicsCompressorNodeLike {
+        return new MiniCompressorNode54();
+      }
+    }
+
+    const makeUnit54 = (
+      id: number,
+      kind:
+        | 'scorch-hexer'
+        | 'slag-aegis'
+        | 'cinder-brood'
+        | 'kiln-ram'
+        | 'slag-carapace'
+        | 'ash-warder'
+        | 'flare-skitter',
+      shield: number,
+      maxShield: number,
+      eliteAffix?: AshlingEliteAffixId,
+      overrides: Partial<Asher> = {},
+    ): Asher => ({
+      id,
+      kind,
+      name: kind,
+      archetype:
+        kind === 'scorch-hexer'
+          ? 'spitter'
+          : kind === 'cinder-brood'
+            ? 'splitter'
+            : kind === 'slag-aegis' || kind === 'slag-carapace' || kind === 'ash-warder'
+              ? 'armored'
+              : 'crawler',
+      x: 270,
+      y: 360,
+      vx: 0,
+      vy: 25,
+      radius: kind === 'slag-aegis' || kind === 'ash-warder' ? 20 : 14,
+      hp: 100,
+      maxHp: 100,
+      shield,
+      maxShield,
+      armor: 0,
+      hardness: 0.5,
+      speed: 25,
+      contactDamage: 10,
+      reward: 20,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      ...(kind === 'slag-aegis' ? { shieldBlocksPierce: true } : {}),
+      ...(eliteAffix !== undefined ? { eliteAffix } : {}),
+      ...overrides,
+    });
+
+    it('54.1 [AUDIT-35FVIS-C2-01 · P1] triggerAshlingShieldShatter routes to dedicated playAshlingShieldShatter (slot fx:ashling_shield_shatter) with 0 playWarderBarrierCollapse / 0 playShieldBlockClang leakage and ZERO 75ms kill:warder contention (same-tick & +10ms)', () => {
+      expect(ASHLING_SHIELD_SHATTER_THROTTLE_MS).toBe(65);
+      expect(WARDER_COLLAPSE_THROTTLE_MS).toBe(75);
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      const ctx = new MiniAudioContext54();
+      const realEngine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        seed: 0x351a01,
+      });
+      realEngine.unlock();
+      (s as unknown as { soundEngine: ProceduralSoundEngine }).soundEngine = realEngine;
+
+      const observedKeys: string[] = [];
+      const renderTarget = realEngine as unknown as {
+        renderVoice: (
+          tones: readonly unknown[],
+          noises: readonly unknown[],
+          slot: { readonly throttleKey: string; readonly throttleMs: number; readonly priority: number },
+        ) => boolean;
+      };
+      const origRenderVoice = renderTarget.renderVoice.bind(realEngine);
+      vi.spyOn(renderTarget, 'renderVoice').mockImplementation((tones, noises, slot) => {
+        observedKeys.push(slot.throttleKey);
+        return origRenderVoice(tones, noises, slot);
+      });
+      const shatterSpy = vi.spyOn(realEngine, 'playAshlingShieldShatter');
+      const warderSpy = vi.spyOn(realEngine, 'playWarderBarrierCollapse');
+      const clangSpy = vi.spyOn(realEngine, 'playShieldBlockClang');
+
+      try {
+        // 1. Isolated shield break on #8 scorch-hexer-bastion -> playAshlingShieldShatter (1x, true), 0 playWarderBarrierCollapse, 0 playShieldBlockClang
+        ctx.currentTime = 1.0;
+        s.ashlingShatterPool.reset();
+        const hexA = makeUnit54(54101, 'scorch-hexer', 36, 36, 'bastion');
+        s.sim.ashers = [hexA];
+        s.capturePreStepAsherSnapshots();
+        hexA.shield = 0;
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 10,
+            targetId: hexA.id,
+            x: 270,
+            y: 360,
+            damage: 40,
+            shieldDamage: 36,
+            hpDamage: 4,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            shieldBroken: true,
+          },
+        ]);
+        expect(s.ashlingShatterPool.getActiveCount()).toBe(1);
+        expect(shatterSpy).toHaveBeenCalledTimes(1);
+        expect(shatterSpy.mock.results[0]?.value).toBe(true);
+        expect(warderSpy).toHaveBeenCalledTimes(0);
+        expect(clangSpy).toHaveBeenCalledTimes(0);
+        expect(observedKeys).toContain('fx:ashling_shield_shatter');
+        expect(observedKeys).not.toContain('kill:warder');
+        expect(observedKeys).not.toContain('hit:shield_block');
+
+        // 2. Same-tick contention (0ms delta): break #8 scorch-hexer-bastion shield AND kill #9 ash-warder in the same tick -> BOTH play!
+        ctx.currentTime = 2.0;
+        observedKeys.length = 0;
+        shatterSpy.mockClear();
+        warderSpy.mockClear();
+        clangSpy.mockClear();
+        s.ashlingShatterPool.reset();
+        const hexB = makeUnit54(54102, 'scorch-hexer', 36, 36, 'bastion');
+        const warderB = makeUnit54(54103, 'ash-warder', 0, 48);
+        s.sim.ashers = [hexB, warderB];
+        s.capturePreStepAsherSnapshots();
+        hexB.shield = 0;
+        s.sim.ashers = [hexB];
+        const throttledBeforeSameTick = realEngine.getTelemetry().throttledCount;
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 20,
+            targetId: hexB.id,
+            x: 270,
+            y: 360,
+            damage: 40,
+            shieldDamage: 36,
+            hpDamage: 4,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            shieldBroken: true,
+          },
+          {
+            type: 'kill',
+            tick: 20,
+            targetId: warderB.id,
+            kind: 'ash-warder',
+            x: 290,
+            y: 350,
+            radius: 20,
+            angle: -Math.PI / 2,
+            overkillDamage: 8,
+            isCrit: false,
+            isBoss: false,
+            isSplit: false,
+            reward: 24,
+          },
+        ]);
+        expect(shatterSpy).toHaveBeenCalledTimes(1);
+        expect(shatterSpy.mock.results[0]?.value).toBe(true);
+        expect(warderSpy).toHaveBeenCalledTimes(1);
+        expect(warderSpy.mock.results[0]?.value).toBe(true);
+        expect(clangSpy).toHaveBeenCalledTimes(0);
+        expect(observedKeys).toContain('fx:ashling_shield_shatter');
+        expect(observedKeys).toContain('kill:warder');
+        expect(realEngine.getTelemetry().throttledCount).toBe(throttledBeforeSameTick);
+
+        // 3. +10ms cross-tick contention (< 75ms WARDER_COLLAPSE_THROTTLE_MS): break #8 shield at t=3.000s, kill #9 ash-warder at t=3.010s -> ZERO dropped #9 kill SFX!
+        ctx.currentTime = 3.0;
+        observedKeys.length = 0;
+        shatterSpy.mockClear();
+        warderSpy.mockClear();
+        clangSpy.mockClear();
+        s.ashlingShatterPool.reset();
+        const hexC = makeUnit54(54104, 'scorch-hexer', 36, 36, 'bastion');
+        const warderC = makeUnit54(54105, 'ash-warder', 0, 48);
+        s.sim.ashers = [hexC, warderC];
+        s.capturePreStepAsherSnapshots();
+        hexC.shield = 0;
+        const throttledBefore10ms = realEngine.getTelemetry().throttledCount;
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 30,
+            targetId: hexC.id,
+            x: 270,
+            y: 360,
+            damage: 40,
+            shieldDamage: 36,
+            hpDamage: 4,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            shieldBroken: true,
+          },
+        ]);
+        expect(shatterSpy).toHaveBeenCalledTimes(1);
+        expect(shatterSpy.mock.results[0]?.value).toBe(true);
+        expect(warderSpy).toHaveBeenCalledTimes(0);
+
+        // +10ms later (< 75ms warder throttle window!)
+        ctx.currentTime = 3.01;
+        s.capturePreStepAsherSnapshots();
+        s.sim.ashers = [hexC];
+        s.consumeSimEvents([
+          {
+            type: 'kill',
+            tick: 31,
+            targetId: warderC.id,
+            kind: 'ash-warder',
+            x: 295,
+            y: 355,
+            radius: 20,
+            angle: -Math.PI / 2,
+            overkillDamage: 6,
+            isCrit: false,
+            isBoss: false,
+            isSplit: false,
+            reward: 24,
+          },
+        ]);
+        expect(warderSpy).toHaveBeenCalledTimes(1);
+        expect(warderSpy.mock.results[0]?.value).toBe(true);
+        expect(clangSpy).toHaveBeenCalledTimes(0);
+        expect(observedKeys).toContain('fx:ashling_shield_shatter');
+        expect(observedKeys).toContain('kill:warder');
+        expect(realEngine.getTelemetry().throttledCount).toBe(throttledBefore10ms);
+
+        // 4. Reverse +10ms order: kill #9 ash-warder at t=4.000s, then break #8 shield at t=4.010s -> BOTH play cleanly!
+        ctx.currentTime = 4.0;
+        observedKeys.length = 0;
+        shatterSpy.mockClear();
+        warderSpy.mockClear();
+        clangSpy.mockClear();
+        s.ashlingShatterPool.reset();
+        const hexD = makeUnit54(54106, 'scorch-hexer', 36, 36, 'bastion');
+        const warderD = makeUnit54(54107, 'ash-warder', 0, 48);
+        s.sim.ashers = [hexD, warderD];
+        s.capturePreStepAsherSnapshots();
+        s.sim.ashers = [hexD];
+        const throttledBeforeRev = realEngine.getTelemetry().throttledCount;
+        s.consumeSimEvents([
+          {
+            type: 'kill',
+            tick: 40,
+            targetId: warderD.id,
+            kind: 'ash-warder',
+            x: 295,
+            y: 355,
+            radius: 20,
+            angle: -Math.PI / 2,
+            overkillDamage: 6,
+            isCrit: false,
+            isBoss: false,
+            isSplit: false,
+            reward: 24,
+          },
+        ]);
+        expect(warderSpy).toHaveBeenCalledTimes(1);
+        expect(warderSpy.mock.results[0]?.value).toBe(true);
+
+        ctx.currentTime = 4.01;
+        s.capturePreStepAsherSnapshots();
+        hexD.shield = 0;
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 41,
+            targetId: hexD.id,
+            x: 270,
+            y: 360,
+            damage: 40,
+            shieldDamage: 36,
+            hpDamage: 4,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            shieldBroken: true,
+          },
+        ]);
+        expect(shatterSpy).toHaveBeenCalledTimes(1);
+        expect(shatterSpy.mock.results[0]?.value).toBe(true);
+        expect(clangSpy).toHaveBeenCalledTimes(0);
+        expect(observedKeys).toContain('kill:warder');
+        expect(observedKeys).toContain('fx:ashling_shield_shatter');
+        expect(realEngine.getTelemetry().throttledCount).toBe(throttledBeforeRev);
+      } finally {
+        realEngine.dispose();
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('54.2 [R66-D3 Parity] multi-pellet burst defers shatter strictly to breaking Pellet 3 (shieldBroken: false/false/true & real-sim undefined/undefined/true), honors zero-damage shieldBroken: true coords, and preserves undefined legacy fallback + per-tick dedup', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        let shatterSfxCount = 0;
+        let hitOrdinal = 0;
+        const timeline: string[] = [];
+        const soundStub = s.soundEngine as unknown as {
+          playAshlingShieldShatter: () => boolean;
+          playWarderBarrierCollapse: () => boolean;
+          playShieldBlockClang: () => boolean;
+        };
+        soundStub.playAshlingShieldShatter = () => {
+          shatterSfxCount += 1;
+          timeline.push(`shatter@hit#${hitOrdinal}`);
+          return true;
+        };
+        soundStub.playWarderBarrierCollapse = () => true;
+        soundStub.playShieldBlockClang = () => true;
+
+        const origFlashTrigger = s.hitFlashController.trigger.bind(s.hitFlashController);
+        vi.spyOn(s.hitFlashController, 'trigger').mockImplementation((targetId, hardness, isHard) => {
+          hitOrdinal += 1;
+          timeline.push(`hit#${hitOrdinal}`);
+          return origFlashTrigger(targetId, hardness, isHard);
+        });
+        const origPoolTrigger = s.ashlingShatterPool.triggerShieldShatter.bind(s.ashlingShatterPool);
+        const poolTriggerSpy = vi
+          .spyOn(s.ashlingShatterPool, 'triggerShieldShatter')
+          .mockImplementation((x, y, radius, variant) => {
+            timeline.push(`vfx@hit#${hitOrdinal}`);
+            return origPoolTrigger(x, y, radius, variant);
+          });
+
+        // 1. Explicit 3-pellet shotgun burst in 1 tick: Pellet 1 (false), Pellet 2 (false), Pellet 3 (true) with liveAsher.shield === 0
+        s.ashlingShatterPool.reset();
+        shatterSfxCount = 0;
+        hitOrdinal = 0;
+        timeline.length = 0;
+        poolTriggerSpy.mockClear();
+        const hexMulti = makeUnit54(54201, 'scorch-hexer', 40, 40, 'bastion');
+        s.sim.ashers = [hexMulti];
+        s.capturePreStepAsherSnapshots();
+        hexMulti.shield = 0;
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 100,
+            targetId: hexMulti.id,
+            x: 252,
+            y: 342,
+            damage: 15,
+            shieldDamage: 15,
+            hpDamage: 0,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            shieldBroken: false,
+          },
+          {
+            type: 'hit',
+            tick: 100,
+            targetId: hexMulti.id,
+            x: 261,
+            y: 351,
+            damage: 15,
+            shieldDamage: 15,
+            hpDamage: 0,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            shieldBroken: false,
+          },
+          {
+            type: 'hit',
+            tick: 100,
+            targetId: hexMulti.id,
+            x: 270,
+            y: 360,
+            damage: 15,
+            shieldDamage: 10,
+            hpDamage: 5,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            shieldBroken: true,
+          },
+        ]);
+        expect(timeline, 'shatter must fire strictly on Pellet 3, NOT Pellet 1').toEqual([
+          'hit#1',
+          'hit#2',
+          'hit#3',
+          'vfx@hit#3',
+          'shatter@hit#3',
+        ]);
+        expect(s.ashlingShatterPool.getActiveCount()).toBe(1);
+        expect(shatterSfxCount).toBe(1);
+        expect(s.hasPreShieldedAegisId(hexMulti.id)).toBe(false);
+
+        // 2. Non-breaking Pellet 1 & 2 alone (shieldBroken: false) keep preShieldedAegis armed even when liveAsher.shield === 0; Pellet 3 triggers once, Pellet 4 deduped
+        s.ashlingShatterPool.reset();
+        shatterSfxCount = 0;
+        hitOrdinal = 0;
+        timeline.length = 0;
+        const hexSplit = makeUnit54(54202, 'scorch-hexer', 40, 40, 'bastion');
+        s.sim.ashers = [hexSplit];
+        s.capturePreStepAsherSnapshots();
+        hexSplit.shield = 0;
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 101,
+            targetId: hexSplit.id,
+            x: 255,
+            y: 345,
+            damage: 15,
+            shieldDamage: 15,
+            hpDamage: 0,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            shieldBroken: false,
+          },
+          {
+            type: 'hit',
+            tick: 101,
+            targetId: hexSplit.id,
+            x: 263,
+            y: 353,
+            damage: 15,
+            shieldDamage: 15,
+            hpDamage: 0,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            shieldBroken: false,
+          },
+        ]);
+        expect(s.ashlingShatterPool.getActiveCount(), 'shieldBroken: false pellets must not prematurely shatter').toBe(0);
+        expect(shatterSfxCount).toBe(0);
+        expect(s.hasPreShieldedAegisId(hexSplit.id)).toBe(true);
+
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 101,
+            targetId: hexSplit.id,
+            x: 270,
+            y: 360,
+            damage: 12,
+            shieldDamage: 10,
+            hpDamage: 2,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            shieldBroken: true,
+          },
+          {
+            type: 'hit',
+            tick: 101,
+            targetId: hexSplit.id,
+            x: 274,
+            y: 364,
+            damage: 10,
+            shieldDamage: 0,
+            hpDamage: 10,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            shieldBroken: true,
+          },
+        ]);
+        expect(s.ashlingShatterPool.getActiveCount()).toBe(1);
+        expect(shatterSfxCount).toBe(1);
+        expect(s.hasPreShieldedAegisId(hexSplit.id)).toBe(false);
+
+        // 3. Real-sim style 3-pellet burst (Pellets 1 & 2 omit shieldBroken, Pellet 3 sets shieldBroken: true) also defers shatter strictly to Pellet 3
+        s.ashlingShatterPool.reset();
+        shatterSfxCount = 0;
+        hitOrdinal = 0;
+        timeline.length = 0;
+        const hexRealSimOrder = makeUnit54(54203, 'scorch-hexer', 40, 40, 'bastion');
+        s.sim.ashers = [hexRealSimOrder];
+        s.capturePreStepAsherSnapshots();
+        hexRealSimOrder.shield = 0;
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 102,
+            targetId: hexRealSimOrder.id,
+            x: 252,
+            y: 342,
+            damage: 15,
+            shieldDamage: 15,
+            hpDamage: 0,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+          },
+          {
+            type: 'hit',
+            tick: 102,
+            targetId: hexRealSimOrder.id,
+            x: 261,
+            y: 351,
+            damage: 15,
+            shieldDamage: 15,
+            hpDamage: 0,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+          },
+          {
+            type: 'hit',
+            tick: 102,
+            targetId: hexRealSimOrder.id,
+            x: 270,
+            y: 360,
+            damage: 15,
+            shieldDamage: 10,
+            hpDamage: 5,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            shieldBroken: true,
+          },
+        ]);
+        expect(timeline, 'real-sim undefined/undefined/true burst also defers shatter strictly to Pellet 3').toEqual([
+          'hit#1',
+          'hit#2',
+          'hit#3',
+          'vfx@hit#3',
+          'shatter@hit#3',
+        ]);
+        expect(s.ashlingShatterPool.getActiveCount()).toBe(1);
+        expect(shatterSfxCount).toBe(1);
+
+        // 4. Zero-reported-damage shieldBroken: true edge case + exact Pellet 3 coordinate fallback when targetAsher absent
+        s.ashlingShatterPool.reset();
+        shatterSfxCount = 0;
+        poolTriggerSpy.mockClear();
+        const surgeZeroDmg = makeUnit54(54204, 'slag-carapace', 30, 30, 'surge');
+        s.sim.ashers = [surgeZeroDmg];
+        s.capturePreStepAsherSnapshots();
+        s.sim.ashers = [];
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 103,
+            targetId: surgeZeroDmg.id,
+            x: 240,
+            y: 310,
+            damage: 15,
+            shieldDamage: 15,
+            hpDamage: 0,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            shieldBroken: false,
+          },
+          {
+            type: 'hit',
+            tick: 103,
+            targetId: surgeZeroDmg.id,
+            x: 288,
+            y: 374,
+            damage: 0,
+            shieldDamage: 0,
+            hpDamage: 0,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            shieldBroken: true,
+          },
+        ]);
+        expect(poolTriggerSpy).toHaveBeenCalledTimes(1);
+        expect(poolTriggerSpy).toHaveBeenCalledWith(288, 374, 17, 'aegis');
+        expect(shatterSfxCount).toBe(1);
+
+        // 5. Legacy synthetic hit omitting shieldBroken everywhere still triggers cleanly + per-tick SFX dedup across 2 targets
+        s.ashlingShatterPool.reset();
+        shatterSfxCount = 0;
+        const legacyA = makeUnit54(54205, 'slag-aegis', 40, 155);
+        const legacyB = makeUnit54(54206, 'slag-carapace', 40, 155, 'surge');
+        s.sim.ashers = [legacyA, legacyB];
+        s.capturePreStepAsherSnapshots();
+        legacyA.shield = 0;
+        legacyB.shield = 0;
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 104,
+            targetId: legacyA.id,
+            x: 260,
+            y: 350,
+            damage: 40,
+            shieldDamage: 40,
+            hpDamage: 0,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+          },
+          {
+            type: 'hit',
+            tick: 104,
+            targetId: legacyA.id,
+            x: 260,
+            y: 350,
+            damage: 20,
+            shieldDamage: 20,
+            hpDamage: 0,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+          },
+          {
+            type: 'hit',
+            tick: 104,
+            targetId: legacyB.id,
+            x: 280,
+            y: 370,
+            damage: 40,
+            shieldDamage: 40,
+            hpDamage: 0,
+            armorMitigated: 0,
+            hardness: 0.5,
+            isCrit: false,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+          },
+        ]);
+        expect(s.ashlingShatterPool.getActiveCount(), '2 distinct targets -> 2 shatter VFX bursts (duplicate hit deduped)').toBe(2);
+        expect(shatterSfxCount, 'same-tick dual shatter dedupes to 1 crisp SFX').toBe(1);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('54.3 [Shielded-Elite Parity] E8 #3 slag-carapace-surge & shielded E4 #9 ash-warder-surge emit cyan shard VFX + playAshlingShieldShatter across hit-break, kill-break & fallback (brood keeps violet), while un-affixed #3/#9, maxShield<=0 & Tidebringer emit 0 VFX & 0 SFX', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.fxGfx = new RecordingWebGLGraphics();
+        let shatterSfxCount = 0;
+        let warderSfxCount = 0;
+        let clangCount = 0;
+        const soundStub = s.soundEngine as unknown as {
+          playAshlingShieldShatter: () => boolean;
+          playWarderBarrierCollapse: () => boolean;
+          playShieldBlockClang: () => boolean;
+        };
+        soundStub.playAshlingShieldShatter = () => {
+          shatterSfxCount += 1;
+          return true;
+        };
+        soundStub.playWarderBarrierCollapse = () => {
+          warderSfxCount += 1;
+          return true;
+        };
+        soundStub.playShieldBlockClang = () => {
+          clangCount += 1;
+          return true;
+        };
+
+        const shieldedElites = [
+          {
+            label: 'E8 #3 slag-carapace-surge',
+            kind: 'slag-carapace' as const,
+            shield: 155,
+            maxShield: 155,
+            affix: 'surge' as const,
+            baseId: 54300,
+          },
+          {
+            label: 'E4 #9 ash-warder-surge (shielded)',
+            kind: 'ash-warder' as const,
+            shield: 48,
+            maxShield: 48,
+            affix: 'surge' as const,
+            baseId: 54310,
+          },
+        ] as const;
+
+        for (const cfg of shieldedElites) {
+          // A. Hit-break
+          s.ashlingShatterPool.reset();
+          shatterSfxCount = 0;
+          warderSfxCount = 0;
+          clangCount = 0;
+          const hitUnit = makeUnit54(cfg.baseId + 1, cfg.kind, cfg.shield, cfg.maxShield, cfg.affix);
+          s.sim.ashers = [hitUnit];
+          s.capturePreStepAsherSnapshots();
+          expect(s.hasPreShieldedAegisId(hitUnit.id), `${cfg.label} enrolled in preShieldedAegis`).toBe(true);
+          hitUnit.shield = 0;
+          s.consumeSimEvents([
+            {
+              type: 'hit',
+              tick: 201,
+              targetId: hitUnit.id,
+              x: 270,
+              y: 360,
+              damage: cfg.shield + 5,
+              shieldDamage: cfg.shield,
+              hpDamage: 5,
+              armorMitigated: 0,
+              hardness: 0.5,
+              isCrit: false,
+              piercedCount: 0,
+              angle: -Math.PI / 2,
+              shieldBroken: true,
+            },
+          ]);
+          expect(s.ashlingShatterPool.getActiveCount(), `${cfg.label} hit-break spawns 1 shard VFX`).toBe(1);
+          s.fxGfx.clear();
+          s.ashlingShatterPool.draw(s.fxGfx, true, 1);
+          expect(s.fxGfx.triangles.some((t) => t.color === 0x67e8f9), `${cfg.label} hit-break uses aegis cyan edge`).toBe(true);
+          expect(shatterSfxCount, `${cfg.label} hit-break plays 1 playAshlingShieldShatter`).toBe(1);
+          expect(warderSfxCount, `${cfg.label} hit-break emits 0 playWarderBarrierCollapse`).toBe(0);
+          expect(clangCount, `${cfg.label} hit-break emits 0 playShieldBlockClang`).toBe(0);
+
+          // B. Kill-break (one-shot while shielded)
+          s.ashlingShatterPool.reset();
+          shatterSfxCount = 0;
+          warderSfxCount = 0;
+          clangCount = 0;
+          const killUnit = makeUnit54(cfg.baseId + 2, cfg.kind, cfg.shield, cfg.maxShield, cfg.affix);
+          s.sim.ashers = [killUnit];
+          s.capturePreStepAsherSnapshots();
+          s.sim.ashers = [];
+          s.consumeSimEvents([
+            {
+              type: 'kill',
+              tick: 202,
+              targetId: killUnit.id,
+              kind: cfg.kind,
+              x: 270,
+              y: 360,
+              radius: killUnit.radius,
+              angle: -Math.PI / 2,
+              overkillDamage: 12,
+              isCrit: false,
+              isBoss: false,
+              isSplit: false,
+              reward: 24,
+            },
+          ]);
+          expect(s.ashlingShatterPool.getActiveCount(), `${cfg.label} kill-break spawns 1 shard VFX`).toBe(1);
+          s.fxGfx.clear();
+          s.ashlingShatterPool.draw(s.fxGfx, true, 1);
+          expect(s.fxGfx.triangles.some((t) => t.color === 0x67e8f9), `${cfg.label} kill-break uses aegis cyan edge`).toBe(true);
+          expect(shatterSfxCount, `${cfg.label} kill-break plays 1 playAshlingShieldShatter`).toBe(1);
+          expect(clangCount, `${cfg.label} kill-break emits 0 playShieldBlockClang`).toBe(0);
+
+          // C. Fallback detectAshlingShieldShatters()
+          s.ashlingShatterPool.reset();
+          shatterSfxCount = 0;
+          warderSfxCount = 0;
+          clangCount = 0;
+          const fbUnit = makeUnit54(cfg.baseId + 3, cfg.kind, cfg.shield, cfg.maxShield, cfg.affix);
+          s.sim.ashers = [fbUnit];
+          s.capturePreStepAsherSnapshots();
+          fbUnit.shield = 0;
+          s.detectAshlingShieldShatters();
+          expect(s.ashlingShatterPool.getActiveCount(), `${cfg.label} fallback spawns 1 shard VFX`).toBe(1);
+          s.fxGfx.clear();
+          s.ashlingShatterPool.draw(s.fxGfx, true, 1);
+          expect(s.fxGfx.triangles.some((t) => t.color === 0x67e8f9), `${cfg.label} fallback uses aegis cyan edge`).toBe(true);
+          expect(shatterSfxCount, `${cfg.label} fallback plays 1 playAshlingShieldShatter`).toBe(1);
+          expect(warderSfxCount, `${cfg.label} fallback emits 0 playWarderBarrierCollapse`).toBe(0);
+          expect(clangCount, `${cfg.label} fallback emits 0 playShieldBlockClang`).toBe(0);
+        }
+
+        // D. #11 cinder-brood-fission preserves metallic-violet 'brood' shard VFX + playAshlingShieldShatter
+        s.ashlingShatterPool.reset();
+        shatterSfxCount = 0;
+        warderSfxCount = 0;
+        clangCount = 0;
+        const broodFission = makeUnit54(54321, 'cinder-brood', 55, 55, 'fission');
+        s.sim.ashers = [broodFission];
+        s.capturePreStepAsherSnapshots();
+        broodFission.shield = 0;
+        s.detectAshlingShieldShatters();
+        expect(s.ashlingShatterPool.getActiveCount()).toBe(1);
+        s.fxGfx.clear();
+        s.ashlingShatterPool.draw(s.fxGfx, true, 1);
+        expect(s.fxGfx.triangles.some((t) => t.color === 0xf5c2ff), '#11 cinder-brood-fission keeps violet brood shards').toBe(true);
+        expect(s.fxGfx.triangles.some((t) => t.color === 0x67e8f9)).toBe(false);
+        expect(shatterSfxCount).toBe(1);
+        expect(warderSfxCount).toBe(0);
+        expect(clangCount).toBe(0);
+
+        // E. Negative controls: un-affixed #3 slag-carapace, un-affixed #9 ash-warder, unshielded elite, maxShield<=0 elite, Tidebringer -> 0 VFX & 0 SFX!
+        const negativeControls: ReadonlyArray<{ readonly label: string; readonly unit: Asher }> = [
+          { label: 'un-affixed #3 slag-carapace', unit: makeUnit54(54331, 'slag-carapace', 155, 155) },
+          { label: 'un-affixed #9 ash-warder', unit: makeUnit54(54332, 'ash-warder', 48, 48) },
+          { label: 'unshielded #10 flare-skitter-surge', unit: makeUnit54(54333, 'flare-skitter', 0, 0, 'surge') },
+          { label: 'zero-maxShield #3 slag-carapace-surge', unit: makeUnit54(54334, 'slag-carapace', 12, 0, 'surge') },
+          {
+            label: 'Tidebringer unit with shield',
+            unit: makeUnit54(54335, 'slag-carapace', 200, 200, 'surge', { isBoss: true }),
+          },
+        ];
+        for (const neg of negativeControls) {
+          // Fallback path
+          s.ashlingShatterPool.reset();
+          shatterSfxCount = 0;
+          warderSfxCount = 0;
+          clangCount = 0;
+          const negFb = { ...neg.unit };
+          s.sim.ashers = [negFb];
+          s.capturePreStepAsherSnapshots();
+          expect(s.hasPreShieldedAegisId(negFb.id), `${neg.label} must NOT enroll in preShieldedAegis`).toBe(false);
+          negFb.shield = 0;
+          s.detectAshlingShieldShatters();
+          expect(s.ashlingShatterPool.getActiveCount(), `${neg.label} fallback emits 0 shatter VFX`).toBe(0);
+          expect(shatterSfxCount, `${neg.label} fallback emits 0 playAshlingShieldShatter`).toBe(0);
+          expect(warderSfxCount, `${neg.label} fallback emits 0 playWarderBarrierCollapse`).toBe(0);
+          expect(clangCount, `${neg.label} fallback emits 0 playShieldBlockClang`).toBe(0);
+
+          // Hit-break path
+          s.ashlingShatterPool.reset();
+          shatterSfxCount = 0;
+          warderSfxCount = 0;
+          clangCount = 0;
+          const negHit = { ...neg.unit, id: neg.unit.id + 100 };
+          s.sim.ashers = [negHit];
+          s.capturePreStepAsherSnapshots();
+          negHit.shield = 0;
+          s.consumeSimEvents([
+            {
+              type: 'hit',
+              tick: 210,
+              targetId: negHit.id,
+              x: 270,
+              y: 360,
+              damage: 60,
+              shieldDamage: Math.max(0, neg.unit.shield),
+              hpDamage: 10,
+              armorMitigated: 0,
+              hardness: 0.5,
+              isCrit: false,
+              piercedCount: 0,
+              angle: -Math.PI / 2,
+              shieldBroken: true,
+            },
+          ]);
+          expect(s.ashlingShatterPool.getActiveCount(), `${neg.label} hit-break emits 0 shatter VFX`).toBe(0);
+          expect(shatterSfxCount, `${neg.label} hit-break emits 0 playAshlingShieldShatter`).toBe(0);
+          expect(warderSfxCount, `${neg.label} hit-break emits 0 playWarderBarrierCollapse`).toBe(0);
+          expect(clangCount, `${neg.label} hit-break emits 0 playShieldBlockClang`).toBe(0);
+        }
+      } finally {
         s.events.emit('shutdown');
       }
     });
