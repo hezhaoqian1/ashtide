@@ -936,6 +936,8 @@ export interface AshlingEliteAffixDef {
   readonly deathSpawnId?: string;
   readonly deathSpawnCount?: number;
   readonly breachHeatBonus?: number;
+  readonly nearDeathHeatBonus?: number;
+  readonly nearDeathMinY?: number;
   readonly accentHex: number;
   readonly steadyAccentHex: number;
   readonly sigilAccentHex?: number;
@@ -973,10 +975,11 @@ const AFFIX_BASTION: AshlingEliteAffixDef = {
 const AFFIX_FISSION: AshlingEliteAffixDef = {
   id: 'fission',
   name: '裂核',
-  cue: '击杀时裂出1只裂灰幼体 · 留余量清尾',
-  minTide: ASHLING_ELITE_DEBUT_TIDE,
-  hpMultiplier: 1.15,
-  deathSpawnId: 'ash-mite',
+  cue: '1.2×护盾 · 击杀再裂1掠灰疾足，留余量清尾',
+  minTide: 11,
+  hpMultiplier: 1.25,
+  shieldMultiplier: 1.2,
+  deathSpawnId: 'cinder-dart',
   deathSpawnCount: 1,
   accentHex: 0xe879f9,
   steadyAccentHex: 0xcf6be0,
@@ -985,11 +988,13 @@ const AFFIX_FISSION: AshlingEliteAffixDef = {
 const AFFIX_SCORCH_WAKE: AshlingEliteAffixDef = {
   id: 'scorch-wake',
   name: '灼尾',
-  cue: '行进提速8% · 触线额外+12炮热（剥蚀护板可挡）',
+  cue: '提速12%·近线杀+8/触线+12炮热(剥蚀护板可挡)',
   minTide: ASHLING_ELITE_DEBUT_TIDE,
-  hpMultiplier: 1.15,
-  speedMultiplier: 1.08,
+  hpMultiplier: 1.22,
+  speedMultiplier: 1.12,
   breachHeatBonus: 12,
+  nearDeathHeatBonus: 8,
+  nearDeathMinY: 560,
   accentHex: 0xfba83c,
   steadyAccentHex: 0xd99226,
   sigilAccentHex: 0xff734e,
@@ -1036,7 +1041,7 @@ const CINDER_BROOD_FISSION_VARIANT: AshlingEliteVariantDef = {
   affixId: 'fission',
   name: '裂核·灰巢重母',
   debutTide: 12,
-  cue: '裂核精英 · 击杀除2掠灰疾足再裂1裂灰幼体，远距清核',
+  cue: '1.2×厚盾裂核 · 击杀爆3只掠灰疾足，远距早清',
 };
 
 const SLAG_AEGIS_BASTION: AshlingEliteVariantDef = {
@@ -1072,7 +1077,7 @@ const KILN_RAM_SCORCH_WAKE_VARIANT: AshlingEliteVariantDef = {
   affixId: 'scorch-wake',
   name: '灼尾·焦炉撞角',
   debutTide: 13,
-  cue: '提速8%半血2.2×狂暴 · 触线+12炮热，禁近身',
+  cue: '提速12%半血2.2×·近线杀+8热/触线+12炮热',
 };
 
 const SCORCH_HEXER_BASTION: AshlingEliteVariantDef = {

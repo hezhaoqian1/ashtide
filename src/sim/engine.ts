@@ -615,6 +615,7 @@ let counterSalvoKbCount = 0;
 let deferKillVentInAsherStep = false;
 let pendingKillVentRemainderScratch = 0;
 let pendingHeatRefundRemainderScratch = 0;
+let pendingScorchWakeDeathHeat = 0;
 const counterSalvoCtxScratch = {
   activeArmorShred: 0,
   ricochetBounces: 0,
@@ -2756,6 +2757,68 @@ function spawnFissionAffixOffspring(
   return spawnOffspringUnits(state, parent, childId, count, events);
 }
 
+function recordScorchWakeNearDeathHeat(asher: Asher): void {
+  if (asher.isBoss || asher.eliteAffix !== 'scorch-wake') {
+    return;
+  }
+  const affix = ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'];
+  const nearHeat = sanitizeFinite(affix.nearDeathHeatBonus ?? 0, 0, 0, 1_000_000);
+  const minY = sanitizeFinite(
+    affix.nearDeathMinY ?? Number.POSITIVE_INFINITY,
+    Number.POSITIVE_INFINITY,
+    0,
+    1_000_000,
+  );
+  if (nearHeat > 0 && Number.isFinite(asher.y) && asher.y >= minY) {
+    pendingScorchWakeDeathHeat += nearHeat;
+  }
+}
+
+function flushScorchWakeNearDeathHeat(state: SimState, events: SimEvent[]): void {
+  const rawHeat = sanitizeFinite(pendingScorchWakeDeathHeat, 0, 0, 1_000_000);
+  pendingScorchWakeDeathHeat = 0;
+  if (rawHeat <= 0 || state.hp <= 0 || state.phase !== 'combat' || state.turret.overheated) {
+    return;
+  }
+  let hasRemainingTideThreats = state.tideState.pendingSpawns.length > 0;
+  const ashers = state.ashers;
+  if (!hasRemainingTideThreats) {
+    for (let i = 0; i < ashers.length; i += 1) {
+      if (ashers[i]!.hp > 0) {
+        hasRemainingTideThreats = true;
+        break;
+      }
+    }
+  }
+  if (!hasRemainingTideThreats) {
+    return;
+  }
+  applyTurretHeatFlare(state, rawHeat, events);
+  pendingScorchWakeDeathHeat = 0;
+  let hasDead = false;
+  for (let i = 0; i < ashers.length; i += 1) {
+    if (ashers[i]!.hp <= 0) {
+      hasDead = true;
+      break;
+    }
+  }
+  if (hasDead) {
+    let aliveWrite = 0;
+    for (let i = 0; i < ashers.length; i += 1) {
+      const a = ashers[i]!;
+      if (a.hp > 0) {
+        ashers[aliveWrite] = a;
+        aliveWrite += 1;
+      } else {
+        releaseAsherEmberCharges(state, a);
+      }
+    }
+    ashers.length = aliveWrite;
+    pruneDeadPainShackles(state);
+    updateTideProgress(state);
+  }
+}
+
 function computeEffectiveHardness(target: Asher): number {
   return computeAshlingEffectiveHardness(target, computeHardness);
 }
@@ -3521,6 +3584,9 @@ function applyDamageToAsher(
       if (fissionSpawned > 0 && !nativeIsSplit) {
         events[killEventIdx] = { ...killEvent, isSplit: true };
       }
+    }
+    if (!asher.isBoss && asher.eliteAffix === 'scorch-wake') {
+      recordScorchWakeNearDeathHeat(asher);
     }
   }
 }
@@ -18447,27 +18513,36 @@ export function stepSim(
     const provider = resolveTideProvider(state, tideProviderOverride);
     let finalizedEarlyVictory = false;
     stepBurnZones(state, events);
+    if (pendingScorchWakeDeathHeat > 0) {
+      flushScorchWakeNearDeathHeat(state, events);
+    }
     if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
       clearStepRuleBossesCache();
       stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
       finalizedEarlyVictory = true;
     }
-    if (!finalizedEarlyVictory) {
+    if (!finalizedEarlyVictory && !isSimDefeated(state)) {
       updateTurretAim(state, input);
       stepTurret(state, input, events, cardPoolOverride);
+      if (pendingScorchWakeDeathHeat > 0) {
+        flushScorchWakeNearDeathHeat(state, events);
+      }
       if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
         clearStepRuleBossesCache();
         stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
         finalizedEarlyVictory = true;
       }
     }
-    if (!finalizedEarlyVictory) {
+    if (!finalizedEarlyVictory && !isSimDefeated(state)) {
       const acquiredDeployableAuras =
         state.ashers.length > 0 ? collectActiveAuraEmitters(state) : false;
       try {
         stepDeployablesExpansion(state, input, events, DEFAULT_EXPANSION_CALLBACKS);
       } finally {
         releaseActiveAuraEmitters(acquiredDeployableAuras);
+      }
+      if (pendingScorchWakeDeathHeat > 0) {
+        flushScorchWakeNearDeathHeat(state, events);
       }
       if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
         clearStepRuleBossesCache();
@@ -18477,6 +18552,9 @@ export function stepSim(
     }
     if (!finalizedEarlyVictory && (state.phase === 'combat' || state.phase === 'intermission')) {
       stepProjectilesAndDamage(state, events);
+      if (pendingScorchWakeDeathHeat > 0) {
+        flushScorchWakeNearDeathHeat(state, events);
+      }
       if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
         clearStepRuleBossesCache();
         stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
@@ -18485,6 +18563,9 @@ export function stepSim(
     }
     if (!finalizedEarlyVictory && state.phase === 'combat') {
       stepAshersAndBreaches(state, events, cardPoolOverride);
+      if (pendingScorchWakeDeathHeat > 0) {
+        flushScorchWakeNearDeathHeat(state, events);
+      }
     }
 
     clearStepRuleBossesCache();
@@ -18504,6 +18585,7 @@ export function stepSim(
     state.lastEvents = events;
     return events;
   } finally {
+    pendingScorchWakeDeathHeat = 0;
     clearStepRuleBossesCache();
     splitChildSpecCache = null;
     splitChildSpecCacheId = '';
