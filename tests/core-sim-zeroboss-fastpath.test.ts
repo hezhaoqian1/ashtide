@@ -420,7 +420,8 @@ describe('Core Sim Zero-Boss Fast-Path (R38-5 / R38-7)', () => {
       {
         tide: 5,
         damage: 120,
-        rolling: '74f1f723',
+        // T5 rolling re-baselined for Commit #79B (c22c245: Ironspine P1 shield-shatter 24t stagger + 20u pushback; final a9374ad5 unchanged)
+        rolling: 'bc73b7e2',
         final: 'a9374ad5',
         expectPhase: 'combat',
         expectWarder: false,
