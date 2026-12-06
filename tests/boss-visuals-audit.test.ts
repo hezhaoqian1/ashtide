@@ -21085,7 +21085,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       }
     });
 
-    it('3. [R39-F3 #3] backs all 3 Boss telegraph progress arcs (heat_flare/lunge_surge/ranged_barrage) and barrage sightline beams & lock-on crossbars with >=0.92 dark backing across t=0..1 (WCAG >= 3.0:1)', () => {
+    it('3. [R39-F3 #3] backs all 3 Boss telegraph progress arcs (heat_flare/lunge_surge/ranged_barrage) and barrage sightline beams & lock-on crossbars with >=0.85/0.92 dark backing across t=0..1 (WCAG >= 3.0:1)', () => {
       const sGl = attachSceneMocks(new AshtideScene(), true);
       const s2d = attachSceneMocks(new AshtideScene(), false);
       sGl.sim.phase = 'combat';
@@ -21760,6 +21760,546 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           `${ctrl.label}: preserves warm amber +heat surge rect on bottom bar`,
         ).toBe(true);
       }
+    });
+  });
+
+  describe('Commit #80B — Boss Counterplay Callouts & Zero-Heat Vent-Ready Closure', () => {
+    it('1. [Commit #80B] resolves all 5 charge_interrupt callout priority routes (齐射反噬! > 裸核反噬! > 齐射打断! > 破甲崩裂! > 冲锋打断!), handles no-preStep synthetic events & Ironspine P3 lunge_surge controls, preserves Core Feel Rank #5 & [B] Flash-ON/OFF CR >= 7:1', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        capturePreStepAsherSnapshots: () => void;
+        preStepAsherById: Map<number, unknown>;
+        sweepCalloutLabel: AuditMockText;
+        sweepCalloutIsBossPriority: boolean;
+        sweepCalloutBossKind: 'interrupt' | 'tether' | 'vent' | null;
+        particles: Array<{ active: boolean; kind: string }>;
+        soundEngine: { playShieldBlockClang: () => void };
+        armReticleCounterplayBreakCue: (kind: 1 | 2) => void;
+      };
+      s.sim.phase = 'combat';
+      const resetState = (flashOn: boolean) => {
+        s.accessibility = {
+          ...DEFAULT_ACCESSIBILITY,
+          flashEnabled: flashOn,
+          flashIntensity: flashOn ? 1 : 0,
+        };
+        internals.preStepAsherById.clear();
+        for (const p of internals.particles) p.active = false;
+        internals.sweepCalloutLabel.setText('');
+        internals.sweepCalloutLabel.setVisible(false);
+        internals.sweepCalloutBossKind = null;
+      };
+
+      const makeInterruptEv = (
+        targetId: number,
+        kind: string,
+        tick: number,
+        extra: Partial<{ backfireShieldDamage: number; counterplayBreak: boolean; value: number }> = {},
+      ): SimEvent =>
+        ({
+          type: 'boss_ability',
+          tick,
+          targetId,
+          kind,
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: 270,
+          y: 380,
+          value: extra.value ?? 180,
+          ...(extra.backfireShieldDamage !== undefined
+            ? { backfireShieldDamage: extra.backfireShieldDamage }
+            : {}),
+          ...(extra.counterplayBreak !== undefined
+            ? { counterplayBreak: extra.counterplayBreak }
+            : {}),
+        }) as SimEvent;
+
+      const reticleSpy = vi.spyOn(internals, 'armReticleCounterplayBreakCue');
+      const clangSpy = vi.spyOn(internals.soundEngine, 'playShieldBlockClang');
+
+      // Route 1: 齐射反噬! wins highest priority even when counterplayBreak === true is also set
+      resetState(true);
+      const crownShield = makeAshencrownAsher({
+        id: 8081,
+        formIndex: 2,
+        x: 270,
+        y: 380,
+        shield: 720,
+        maxShield: 720,
+        entranceComplete: true,
+        telegraphKind: 'ranged_barrage',
+      });
+      s.sim.tide = 20;
+      s.sim.ashers = [crownShield];
+      internals.capturePreStepAsherSnapshots();
+      crownShield.shield = 504;
+      crownShield.telegraphKind = null;
+      s.consumeSimEvents([
+        makeInterruptEv(crownShield.id, crownShield.kind, 2001, {
+          backfireShieldDamage: 216,
+          counterplayBreak: true,
+        }),
+      ]);
+      expect(internals.sweepCalloutLabel.text, 'Route 1: shieldBackfired > bareCoreBackfired').toBe('齐射反噬!');
+      expect(internals.sweepCalloutBossKind).toBe('interrupt');
+      expect(reticleSpy).toHaveBeenLastCalledWith(1);
+      expect(clangSpy).toHaveBeenCalledTimes(1);
+
+      // Route 2a: 裸核反噬! — T20 Ashencrown P2 bare-core overload with preStep captured (0 shield backfire, counterplayBreak: true)
+      clangSpy.mockClear();
+      resetState(true);
+      const crownBare = makeAshencrownAsher({
+        id: 8082,
+        formIndex: 2,
+        x: 270,
+        y: 380,
+        shield: 0,
+        maxShield: 720,
+        entranceComplete: true,
+        telegraphKind: 'ranged_barrage',
+      });
+      s.sim.ashers = [crownBare];
+      internals.capturePreStepAsherSnapshots();
+      crownBare.telegraphKind = null;
+      s.consumeSimEvents([
+        makeInterruptEv(crownBare.id, crownBare.kind, 2002, { counterplayBreak: true }),
+      ]);
+      expect(internals.sweepCalloutLabel.text, 'Route 2a: Ashencrown P2 bare core -> 裸核反噬!').toBe('裸核反噬!');
+      expect(internals.sweepCalloutLabel.style.color).toBe('#fde047');
+      expect(internals.sweepCalloutBossKind).toBe('interrupt');
+      expect(reticleSpy).toHaveBeenLastCalledWith(1);
+      expect(clangSpy, 'bare core backfire plays 0 shield clang').toHaveBeenCalledTimes(0);
+      expect(
+        internals.particles.filter((p) => p.active && p.kind === 'shard').length,
+        'bare core backfire emits 0 shield shatter shards',
+      ).toBe(0);
+
+      // Live [B] Flash-OFF toggle dims 裸核反噬! from #fde047 -> #e0c98a with CR >= 7:1
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 0.5 };
+      s.cycleFlashAccessibility();
+      expect(internals.sweepCalloutLabel.style.color).toBe('#e0c98a');
+
+      // Route 2b: 裸核反噬! — same-tick P2 -> P3 transition preserves ranged_barrage from preStep
+      resetState(false);
+      const crownShift = makeAshencrownAsher({
+        id: 8083,
+        formIndex: 2,
+        x: 270,
+        y: 380,
+        shield: 0,
+        maxShield: 720,
+        entranceComplete: true,
+        telegraphKind: 'ranged_barrage',
+      });
+      s.sim.ashers = [crownShift];
+      internals.capturePreStepAsherSnapshots();
+      crownShift.formIndex = 3;
+      crownShift.telegraphKind = null;
+      s.consumeSimEvents([
+        makeInterruptEv(crownShift.id, crownShift.kind, 2003, { counterplayBreak: true }),
+      ]);
+      expect(internals.sweepCalloutLabel.text, 'Route 2b: same-tick P2->P3 preserves 裸核反噬!').toBe('裸核反噬!');
+      expect(internals.sweepCalloutLabel.style.color).toBe('#e0c98a');
+
+      // Route 2c: 裸核反噬! — synthetic event with NO preStep (falls back to livingBoss P2 pressure.kind)
+      resetState(true);
+      const crownNoPre = makeAshencrownAsher({
+        id: 8084,
+        formIndex: 2,
+        x: 270,
+        y: 380,
+        shield: 0,
+        maxShield: 720,
+        entranceComplete: true,
+        telegraphKind: null,
+      });
+      s.sim.ashers = [crownNoPre];
+      s.consumeSimEvents([
+        makeInterruptEv(crownNoPre.id, crownNoPre.kind, 2004, { counterplayBreak: true }),
+      ]);
+      expect(internals.sweepCalloutLabel.text, 'Route 2c: no-preStep Ashencrown P2 synthetic -> 裸核反噬!').toBe(
+        '裸核反噬!',
+      );
+
+      // Route 3a: 齐射打断! — Ashencrown P2 unshielded ranged_barrage without counterplayBreak (e.g. clamped at minHpFloor)
+      resetState(true);
+      const crownPlain = makeAshencrownAsher({
+        id: 8085,
+        formIndex: 2,
+        x: 270,
+        y: 380,
+        shield: 0,
+        maxShield: 720,
+        entranceComplete: true,
+        telegraphKind: 'ranged_barrage',
+      });
+      s.sim.ashers = [crownPlain];
+      internals.capturePreStepAsherSnapshots();
+      crownPlain.telegraphKind = null;
+      s.consumeSimEvents([makeInterruptEv(crownPlain.id, crownPlain.kind, 2005)]);
+      expect(internals.sweepCalloutLabel.text, 'Route 3a: Ashencrown P2 no counterplayBreak -> 齐射打断!').toBe(
+        '齐射打断!',
+      );
+      expect(reticleSpy).toHaveBeenLastCalledWith(1);
+
+      // Route 3b: 齐射打断! — Veilcaster P2 synthetic no-preStep without counterplayBreak
+      resetState(true);
+      const veilNoPre = makeVeilcasterAsher({
+        id: 8086,
+        formIndex: 2,
+        x: 270,
+        y: 380,
+        shield: 0,
+        maxShield: 600,
+        entranceComplete: true,
+        telegraphKind: null,
+      });
+      s.sim.tide = 10;
+      s.sim.ashers = [veilNoPre];
+      s.consumeSimEvents([
+        makeInterruptEv(veilNoPre.id, veilNoPre.kind, 2006, { counterplayBreak: false }),
+      ]);
+      expect(internals.sweepCalloutLabel.text, 'Route 3b: Veilcaster P2 synthetic -> 齐射打断!').toBe('齐射打断!');
+
+      // Route 4a: 破甲崩裂! — T5 Ironspine P1 shield shatter with preStep captured
+      resetState(true);
+      const ironP1 = makeIronspineAsher({
+        id: 8087,
+        formIndex: 1,
+        x: 270,
+        y: 380,
+        shield: 120,
+        maxShield: 260,
+        entranceComplete: true,
+        telegraphKind: null,
+      });
+      s.sim.tide = 5;
+      s.sim.ashers = [ironP1];
+      internals.capturePreStepAsherSnapshots();
+      ironP1.shield = 0;
+      s.consumeSimEvents([makeInterruptEv(ironP1.id, ironP1.kind, 2007)]);
+      expect(internals.sweepCalloutLabel.text, 'Route 4a: Ironspine P1 shatter -> 破甲崩裂!').toBe('破甲崩裂!');
+      expect(internals.sweepCalloutLabel.style.color).toBe('#fde047');
+      expect(internals.sweepCalloutBossKind).toBe('interrupt');
+      expect(internals.sweepCalloutIsBossPriority).toBe(true);
+      expect(reticleSpy).toHaveBeenLastCalledWith(1);
+
+      // Live [B] Flash-OFF toggle dims 破甲崩裂! from #fde047 -> #e0c98a
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 0.5 };
+      s.cycleFlashAccessibility();
+      expect(internals.sweepCalloutLabel.style.color).toBe('#e0c98a');
+
+      // Route 4b: 破甲崩裂! — same-tick Ironspine P1 -> P2 transition preserves formIndex=1 from preStep
+      resetState(false);
+      const ironP1Shift = makeIronspineAsher({
+        id: 8088,
+        formIndex: 1,
+        x: 270,
+        y: 380,
+        shield: 80,
+        maxShield: 260,
+        entranceComplete: true,
+        telegraphKind: null,
+      });
+      s.sim.ashers = [ironP1Shift];
+      internals.capturePreStepAsherSnapshots();
+      ironP1Shift.formIndex = 2;
+      ironP1Shift.shield = 0;
+      s.consumeSimEvents([makeInterruptEv(ironP1Shift.id, ironP1Shift.kind, 2008)]);
+      expect(internals.sweepCalloutLabel.text, 'Route 4b: Ironspine P1->P2 preserves 破甲崩裂!').toBe('破甲崩裂!');
+      expect(internals.sweepCalloutLabel.style.color).toBe('#e0c98a');
+
+      // Route 4c: 破甲崩裂! — synthetic event with NO preStep and NO livingBoss (ev.kind fallback)
+      resetState(true);
+      s.sim.ashers = [];
+      s.consumeSimEvents([makeInterruptEv(8089, 'tidebringer-ironspine', 2009)]);
+      expect(internals.sweepCalloutLabel.text, 'Route 4c: no-preStep synthetic Ironspine -> 破甲崩裂!').toBe(
+        '破甲崩裂!',
+      );
+
+      // Route 5a: 冲锋打断! — Ironspine P3 lunge_surge with preStep MUST remain 冲锋打断!
+      resetState(true);
+      const ironP3 = makeIronspineAsher({
+        id: 8090,
+        formIndex: 3,
+        x: 270,
+        y: 380,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: true,
+        telegraphKind: 'lunge_surge',
+      });
+      s.sim.ashers = [ironP3];
+      internals.capturePreStepAsherSnapshots();
+      ironP3.telegraphKind = null;
+      s.consumeSimEvents([makeInterruptEv(ironP3.id, ironP3.kind, 2010)]);
+      expect(internals.sweepCalloutLabel.text, 'Route 5a: Ironspine P3 lunge_surge -> 冲锋打断!').toBe('冲锋打断!');
+      expect(reticleSpy).toHaveBeenLastCalledWith(1);
+
+      // Route 5b: 冲锋打断! — Ironspine P3 synthetic NO preStep (livingBoss.formIndex === 3)
+      resetState(true);
+      s.sim.ashers = [ironP3];
+      s.consumeSimEvents([makeInterruptEv(ironP3.id, ironP3.kind, 2011)]);
+      expect(internals.sweepCalloutLabel.text, 'Route 5b: Ironspine P3 no-preStep -> 冲锋打断!').toBe('冲锋打断!');
+
+      // Route 5c: 冲锋打断! — Ironspine P1 with synthetic lunge_surge telegraph blocked by preStep guard
+      resetState(true);
+      const ironP1Lunge = makeIronspineAsher({
+        id: 8091,
+        formIndex: 1,
+        x: 270,
+        y: 380,
+        entranceComplete: true,
+        telegraphKind: 'lunge_surge',
+      });
+      s.sim.ashers = [ironP1Lunge];
+      internals.capturePreStepAsherSnapshots();
+      ironP1Lunge.telegraphKind = null;
+      s.consumeSimEvents([makeInterruptEv(ironP1Lunge.id, ironP1Lunge.kind, 2012)]);
+      expect(internals.sweepCalloutLabel.text, 'Route 5c: Ironspine P1 lunge_surge -> 冲锋打断!').toBe('冲锋打断!');
+
+      // Route 5d: 冲锋打断! — Breachfang P1 lunge_surge even with synthetic counterplayBreak: true
+      resetState(true);
+      const bfP1 = makeBreachfangAsher({
+        id: 8092,
+        formIndex: 1,
+        x: 270,
+        y: 380,
+        entranceComplete: true,
+        telegraphKind: 'lunge_surge',
+      });
+      s.sim.tide = 15;
+      s.sim.ashers = [bfP1];
+      internals.capturePreStepAsherSnapshots();
+      bfP1.telegraphKind = null;
+      s.consumeSimEvents([makeInterruptEv(bfP1.id, bfP1.kind, 2013, { counterplayBreak: true })]);
+      expect(internals.sweepCalloutLabel.text, 'Route 5d: Breachfang P1 lunge_surge -> 冲锋打断!').toBe('冲锋打断!');
+
+      // Route 5e: 冲锋打断! — synthetic event with NO preStep and NO livingBoss (non-Ironspine)
+      resetState(true);
+      s.sim.ashers = [];
+      s.consumeSimEvents([makeInterruptEv(8093, 'tidebringer-breachfang', 2014)]);
+      expect(internals.sweepCalloutLabel.text, 'Route 5e: no-preStep synthetic Breachfang -> 冲锋打断!').toBe(
+        '冲锋打断!',
+      );
+
+      // Contrast >= 7:1 for BOTH Flash-ON (#fde047) & Flash-OFF (#e0c98a) over 4px dark stroke (#0d1015) and highway asphalt (#25282f)
+      expect(wcagContrastRatio(0xfde047, 0x0d1015)).toBeGreaterThanOrEqual(7.0);
+      expect(wcagContrastRatio(0xe0c98a, 0x0d1015)).toBeGreaterThanOrEqual(7.0);
+      expect(wcagContrastRatio(0xfde047, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(7.0);
+      expect(wcagContrastRatio(0xe0c98a, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(7.0);
+      expect(relativeLuminance(0xfde047)).toBeGreaterThan(relativeLuminance(0xe0c98a));
+
+      reticleSpy.mockRestore();
+      clangSpy.mockRestore();
+    });
+
+    it('2. [Commit #80B / #79B + #80A R39-F2] switches Boss heat_flare ring to cool-cyan at zero heat (heat=0, shotsFired=6, overheated=false, recoil=0, fireCooldown=0) with ZERO degenerate [0,0] dark backing dots, ZERO orphan ticks, and ZERO warm surge segments on turret arc & bottom heat bar', () => {
+      const sGl = attachSceneMocks(new AshtideScene(), true);
+      const s2d = attachSceneMocks(new AshtideScene(), false);
+      const glInt = sGl as unknown as {
+        visualTimeMs: number;
+        fxGfx: AuditMockGraphics;
+        drawTurret: (g: AuditMockGraphics, fx: AuditMockGraphics, ang: number, recoil: number) => void;
+        renderHud: () => void;
+      };
+      const d2Int = s2d as unknown as {
+        visualTimeMs: number;
+        fxGfx: AuditMockGraphics;
+        drawTurret: (g: AuditMockGraphics, fx: AuditMockGraphics, ang: number, recoil: number) => void;
+        renderHud: () => void;
+      };
+
+      const isCoolCyan = (hex: number): boolean => {
+        const r = (hex >>> 16) & 0xff;
+        const g = (hex >>> 8) & 0xff;
+        const b = hex & 0xff;
+        return b >= 200 && g >= 160 && b - r >= 65;
+      };
+      const isWarmSurgeOrRed = (hex: number): boolean =>
+        hex === 0xf59e0b ||
+        hex === 0xfbbf24 ||
+        hex === 0xf4685e ||
+        hex === 0xfda4af ||
+        (((hex >>> 16) & 0xff) >= 240 && ((hex >>> 8) & 0xff) <= 195 && (hex & 0xff) <= 115);
+
+      const configureZeroHeatReady = (scene: typeof sGl, boss: Asher, tide: number, flashOn: boolean) => {
+        scene.sim.phase = 'combat';
+        scene.sim.tide = tide;
+        scene.sim.ashers = [boss];
+        scene.sim.turret.spec = { ...scene.sim.turret.spec, maxHeat: 100 };
+        scene.sim.turret.heat = 0;
+        scene.sim.turret.shotsFired = 6;
+        scene.sim.turret.overheated = false;
+        scene.sim.turret.recoil = 0;
+        scene.sim.turret.fireCooldown = 0;
+        scene.accessibility = {
+          ...DEFAULT_ACCESSIBILITY,
+          flashEnabled: flashOn,
+          flashIntensity: flashOn ? 1 : 0,
+        };
+      };
+
+      const bossCases = [
+        {
+          label: 'T5 Ironspine P2',
+          tide: 5,
+          makeBoss: (tele: 'heat_flare' | null) =>
+            makeIronspineAsher({
+              id: 8095,
+              formIndex: 2,
+              x: 270,
+              y: 350,
+              shield: 0,
+              maxShield: 0,
+              entranceComplete: true,
+              telegraphKind: tele,
+              telegraphTicksLeft: tele ? 30 : 0,
+              telegraphTotalTicks: tele ? 54 : 0,
+            }),
+        },
+        {
+          label: 'T15 Breachfang P2',
+          tide: 15,
+          makeBoss: (tele: 'heat_flare' | null) =>
+            makeBreachfangAsher({
+              id: 8096,
+              formIndex: 2,
+              x: 270,
+              y: 350,
+              shield: 0,
+              maxShield: 0,
+              entranceComplete: true,
+              telegraphKind: tele,
+              telegraphTicksLeft: tele ? 30 : 0,
+              telegraphTotalTicks: tele ? 54 : 0,
+            }),
+        },
+      ] as const;
+
+      for (const tc of bossCases) {
+        for (const flashOn of [false, true]) {
+          const bossFlare = tc.makeBoss('heat_flare');
+          const bossIdle = tc.makeBoss(null);
+          configureZeroHeatReady(sGl, bossFlare, tc.tide, flashOn);
+          glInt.visualTimeMs = 150;
+          expect(isTurretHeatFlareVentReady(sGl.sim.turret), `${tc.label} heat=0 vent-ready`).toBe(true);
+
+          // 1. Boss heat_flare shrinking ring (40 tris) + progress arc (36 tris) switch to cool-cyan
+          sGl.worldGfx.clear();
+          sGl.drawAsher(sGl.worldGfx, bossFlare, bossFlare.x, bossFlare.y, 1, 'elite');
+          expect(sGl.worldGfx.strokePathCount).toBe(0);
+          const bossCyanTris = sGl.worldGfx.ops.filter((o) => o.op === 'tri' && isCoolCyan(o.color));
+          expect(
+            bossCyanTris.length,
+            `${tc.label} flash=${flashOn}: Boss heat_flare switches to cool-cyan (>=76 tris)`,
+          ).toBeGreaterThanOrEqual(76);
+
+          // 2. Turret projected arc: ZERO degenerate [0,0] dark backing dot, ZERO orphan ticks, ZERO warm surge (exact match vs idle)
+          sGl.worldGfx.clear();
+          glInt.fxGfx.clear();
+          glInt.drawTurret(sGl.worldGfx, glInt.fxGfx, -Math.PI / 2, 0);
+          const flareTurretOps = [...sGl.worldGfx.ops];
+          expect(sGl.worldGfx.strokePathCount).toBe(0);
+          expect(
+            flareTurretOps.some(
+              (o) =>
+                o.op === 'tri' &&
+                o.color === BOSS_RING_BACKING_COLOR &&
+                Math.abs(o.alpha - BOSS_HIGH_CONTRAST_BACKING_ALPHA) < 1e-4,
+            ),
+            `${tc.label} flash=${flashOn}: turret arc emits 0 degenerate [0,0] dark backing tris`,
+          ).toBe(false);
+          expect(
+            flareTurretOps.some((o) => o.op === 'tri' && isWarmSurgeOrRed(o.color)),
+            `${tc.label} flash=${flashOn}: turret arc emits 0 warm orange/red surge tris`,
+          ).toBe(false);
+
+          sGl.sim.ashers = [bossIdle];
+          sGl.worldGfx.clear();
+          glInt.fxGfx.clear();
+          glInt.drawTurret(sGl.worldGfx, glInt.fxGfx, -Math.PI / 2, 0);
+          expect(
+            flareTurretOps.length,
+            `${tc.label} flash=${flashOn}: turret arc op count identical to idle (0 orphan ticks/dots)`,
+          ).toBe(sGl.worldGfx.ops.length);
+
+          // 3. Bottom heat bar (y=939, h=5): ZERO degenerate [0,0] dark backing rect, ZERO cyan tick, ZERO warm surge rect
+          sGl.sim.ashers = [bossFlare];
+          sGl.hudGfx.clear();
+          glInt.renderHud();
+          expect(sGl.hudGfx.strokeRectCount).toBe(0);
+          const barBandFilter = (o: (typeof sGl.hudGfx.ops)[number]) =>
+            o.op === 'rect' && o.y !== undefined && o.y >= 935 && o.y <= 945;
+          const flareBarOps = sGl.hudGfx.ops.filter(barBandFilter);
+          expect(
+            flareBarOps.some(
+              (o) =>
+                o.color === BOSS_RING_BACKING_COLOR &&
+                Math.abs(o.alpha - BOSS_HIGH_CONTRAST_BACKING_ALPHA) < 1e-4,
+            ),
+            `${tc.label} flash=${flashOn}: bottom heat bar emits 0 degenerate [0,0] dark backing rects`,
+          ).toBe(false);
+          expect(
+            flareBarOps.some((o) => isCoolCyan(o.color)),
+            `${tc.label} flash=${flashOn}: bottom heat bar emits 0 orphan cyan band/tick rects`,
+          ).toBe(false);
+          expect(
+            flareBarOps.some((o) => isWarmSurgeOrRed(o.color)),
+            `${tc.label} flash=${flashOn}: bottom heat bar emits 0 warm orange/red surge rects`,
+          ).toBe(false);
+
+          sGl.sim.ashers = [bossIdle];
+          sGl.hudGfx.clear();
+          glInt.renderHud();
+          const idleBarOps = sGl.hudGfx.ops.filter(barBandFilter);
+          expect(
+            flareBarOps.length,
+            `${tc.label} flash=${flashOn}: bottom heat bar rect count identical to idle`,
+          ).toBe(idleBarOps.length);
+        }
+      }
+
+      // 4. Canvas2D parity on turret arc at heat=0 vent-ready: 0 dark backing lines, 0 cyan arc lines, 0 amber surge lines
+      const bfFlare2d = bossCases[1].makeBoss('heat_flare');
+      const bfIdle2d = bossCases[1].makeBoss(null);
+      configureZeroHeatReady(s2d, bfFlare2d, 15, false);
+      d2Int.visualTimeMs = 150;
+      s2d.worldGfx.clear();
+      d2Int.fxGfx.clear();
+      d2Int.drawTurret(s2d.worldGfx, d2Int.fxGfx, -Math.PI / 2, 0);
+      const flareLineCount = s2d.worldGfx.lineCalls.length;
+      expect(
+        s2d.worldGfx.lineCalls.some((l) => l.color === 0x5ea3cc || isWarmSurgeOrRed(l.color)),
+        'Canvas2D heat=0 vent-ready: zero vent/surge lines',
+      ).toBe(false);
+      s2d.sim.ashers = [bfIdle2d];
+      s2d.worldGfx.clear();
+      d2Int.fxGfx.clear();
+      d2Int.drawTurret(s2d.worldGfx, d2Int.fxGfx, -Math.PI / 2, 0);
+      expect(flareLineCount, 'Canvas2D heat=0 vent-ready matches idle line count').toBe(
+        s2d.worldGfx.lineCalls.length,
+      );
+
+      // 5. Non-ready control at heat=0 (shotsFired=0, unfired barrel): MUST draw warm amber +heat surge on bottom bar
+      const bfCtrl = bossCases[1].makeBoss('heat_flare');
+      configureZeroHeatReady(sGl, bfCtrl, 15, true);
+      sGl.sim.turret.shotsFired = 0;
+      expect(isTurretHeatFlareVentReady(sGl.sim.turret)).toBe(false);
+      sGl.hudGfx.clear();
+      glInt.renderHud();
+      expect(
+        sGl.hudGfx.ops.some(
+          (o) =>
+            o.op === 'rect' &&
+            o.color === 0xfbbf24 &&
+            o.y !== undefined &&
+            Math.abs(o.y - 939) < 0.1 &&
+            o.h !== undefined &&
+            Math.abs(o.h - 5) < 0.1,
+        ),
+        'heat=0 unfired control still previews warm amber +heat surge on bottom bar',
+      ).toBe(true);
     });
   });
 });
