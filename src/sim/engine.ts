@@ -6714,17 +6714,19 @@ function syncProjectileGridAdditions(
   events: readonly SimEvent[],
   currentTick: number,
 ): boolean {
-  // Re-bin in-place if a mid-tick charge_interrupt pushed a Boss across 64px spatial grid rows.
-  let displacedExisting = false;
+  // Re-bin in-place if a mid-tick displacement (charge_interrupt, boss_phase_change recoil,
+  // or immediate expansion knockback) moved existing ashers across 64px spatial grid cells.
+  let displacedExisting = projGridDisplaced;
   let cursor = projGridStateScratch.gridEventCursor;
   const evLen = events.length;
   while (cursor < evLen) {
     const ev = events[cursor]!;
     cursor += 1;
     if (
-      ev.type === 'boss_ability' &&
-      ev.abilityKind === 'charge_interrupt' &&
-      ev.phase === 'trigger'
+      (ev.type === 'boss_ability' &&
+        ev.abilityKind === 'charge_interrupt' &&
+        ev.phase === 'trigger') ||
+      ev.type === 'boss_phase_change'
     ) {
       displacedExisting = true;
     }
@@ -17259,7 +17261,7 @@ function stepAshersAndBreaches(
             asher.snareSpeedMult = 1;
           }
         }
-        const preY = asher.y;
+        let preY = asher.y;
 
         if (
           (asher.phaseTransitionTicks ?? 0) > 0 ||
@@ -17341,19 +17343,25 @@ function stepAshersAndBreaches(
                   'spit',
                   cardPoolOverride,
                 );
+                let refreshedEarlier = false;
                 for (let eIdx = evLenBeforeAttack; eIdx < events.length; eIdx += 1) {
                   const ev = events[eIdx]!;
                   if (
-                    (ev.type === 'boss_ability' &&
+                    !refreshedEarlier &&
+                    ((ev.type === 'boss_ability' &&
                       ev.abilityKind === 'charge_interrupt' &&
                       ev.phase === 'trigger') ||
-                    ev.type === 'bulwark_slam'
+                      ev.type === 'bulwark_slam' ||
+                      ev.type === 'boss_phase_change')
                   ) {
                     for (let k = 0; k < i; k += 1) {
                       preMoveXScratch[k] = ashers[k]!.x;
                       preMoveYScratch[k] = ashers[k]!.y;
                     }
-                    break;
+                    refreshedEarlier = true;
+                  }
+                  if (ev.type === 'boss_phase_change') {
+                    preY = asher.y;
                   }
                 }
                 if (!attackResult.blockedByAegis && heatOnHit > 0 && state.hp > 0) {
@@ -17480,19 +17488,25 @@ function stepAshersAndBreaches(
               asher.isBoss ? 'melee' : 'breach',
               cardPoolOverride,
             );
+            let refreshedEarlier = false;
             for (let eIdx = evLenBeforeAttack; eIdx < events.length; eIdx += 1) {
               const ev = events[eIdx]!;
               if (
-                (ev.type === 'boss_ability' &&
+                !refreshedEarlier &&
+                ((ev.type === 'boss_ability' &&
                   ev.abilityKind === 'charge_interrupt' &&
                   ev.phase === 'trigger') ||
-                ev.type === 'bulwark_slam'
+                  ev.type === 'bulwark_slam' ||
+                  ev.type === 'boss_phase_change')
               ) {
                 for (let k = 0; k < i; k += 1) {
                   preMoveXScratch[k] = ashers[k]!.x;
                   preMoveYScratch[k] = ashers[k]!.y;
                 }
-                break;
+                refreshedEarlier = true;
+              }
+              if (ev.type === 'boss_phase_change' && ev.targetId === asher.id) {
+                preY = asher.y;
               }
             }
             if (!attackResult.blockedByAegis && heatOnHit > 0 && state.hp > 0) {
