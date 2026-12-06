@@ -264,6 +264,7 @@ import {
   drawCapacitorStrikeBolt,
   drawConcussionShockRing,
   drawEmberDetonationBurst,
+  drawExpansionCombatPipStrip,
   drawFuelAirDetonation,
   drawFurnaceOverpressureBlast,
   drawGuardrailBankshotSpark,
@@ -286,6 +287,8 @@ import {
   type ConcussionRingOptions,
   type DeployableDrawOptions,
   type EmberDetonationOptions,
+  type ExpansionCombatPipKind,
+  type ExpansionCombatPipStripOptions,
   type FuelAirDetonationOptions,
   type FurnaceOverpressureBlastOptions,
   type PainShackleTetherOptions,
@@ -6257,6 +6260,31 @@ export class AshtideScene extends Phaser.Scene {
     flashIntensity: 1,
     seed: 0,
     clipBounds: WORLD_HIGHWAY_CLIP_BOUNDS,
+  };
+  private readonly expansionPipHudScratch: {
+    kind: ExpansionCombatPipKind;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    filledCount: number;
+    maxPips: number;
+    armed: boolean;
+    cooling: boolean;
+    flashEnabled: boolean;
+    flashIntensity: number;
+  } = {
+    kind: 'furnace',
+    x: 136,
+    y: 846,
+    width: 74,
+    height: 16,
+    filledCount: 0,
+    maxPips: 5,
+    armed: false,
+    cooling: false,
+    flashEnabled: false,
+    flashIntensity: 0,
   };
   private readonly bankshotOptScratch: {
     alpha: number;
@@ -32850,6 +32878,36 @@ export class AshtideScene extends Phaser.Scene {
       this.turretTagLabel.setVisible(true);
     } else {
       this.turretTagLabel.setVisible(false);
+    }
+
+    // #24 Furnace Overpressure & #44 Capacitor Strike live diegetic 5-pip combat HUD strips
+    // Left bunker apron pocket (x=136..210, y=846..862 & y=868..884): clears defense stripe (826),
+    // Armory pill touch rect (x<=112), turret bunker + shake (x>=220), bottom bar (906), and armoryOpen.
+    if (this.sim.phase === 'combat' && !this.armoryOpen && hudEm !== undefined) {
+      const pipOpts = this.expansionPipHudScratch;
+      pipOpts.flashEnabled = this.accessibility.flashEnabled;
+      pipOpts.flashIntensity = this.accessibility.flashIntensity;
+      if (hudEm.hasFurnaceOverpressure === true) {
+        pipOpts.kind = 'furnace';
+        pipOpts.x = 136;
+        pipOpts.y = 846;
+        pipOpts.filledCount = Number.isFinite(hudEm.furnaceStacks) ? hudEm.furnaceStacks : 0;
+        pipOpts.armed = hudEm.furnaceOverpressureArmed === true;
+        pipOpts.cooling = false;
+        drawExpansionCombatPipStrip(g, pipOpts as ExpansionCombatPipStripOptions);
+      }
+      if (hudEm.hasCapacitorStrike === true) {
+        pipOpts.kind = 'capacitor';
+        pipOpts.x = 136;
+        pipOpts.y = 868;
+        pipOpts.filledCount = Number.isFinite(hudEm.capacitorChargeCount)
+          ? hudEm.capacitorChargeCount
+          : 0;
+        pipOpts.armed = false;
+        pipOpts.cooling =
+          Number.isFinite(hudEm.capacitorCooldownTicks) && hudEm.capacitorCooldownTicks > 0;
+        drawExpansionCombatPipStrip(g, pipOpts as ExpansionCombatPipStripOptions);
+      }
     }
 
     this.drawBottomBarThrottleControls(g, redlineState);

@@ -2028,7 +2028,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         (t) => t.color === 0xc8b842 && nearPylonB(t.x0, t.y0),
       );
       const pylonBCoolingElectrodeTris = s.worldGfx.triangles.filter(
-        (t) => t.color === 0x6e6a46 && nearPylonB(t.x0, t.y0),
+        (t) => t.color === 0x968f60 && nearPylonB(t.x0, t.y0),
       );
       expect(pylonBCoolingTris.length).toBeGreaterThan(0);
       expect(pylonBReadyElectrodeTris.length).toBe(0);
@@ -4344,6 +4344,217 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.sim.turret.inRedlineZone).toBe(true);
       expect(s.redlineBadgeLabel.visible).toBe(true);
       expect(s.redlineBadgeLabel.text).toContain('+45%');
+    });
+
+    it('[6eb7ff97 P1-4] renders #24 Furnace Overpressure & #44 Capacitor Strike live 5-pip diegetic combat HUD strips with Pass-0 0x0d1015@0.85, armed/cooling states, WCAG >= 3.5:1, zero overlap, armory & non-combat suppression, Flash monotonicity & 0 slow-path ops', () => {
+      const scene = mountScene('?cards=expansion');
+      const s = asInternals(scene);
+      s.sim.ashers = [];
+      s.sim.projectiles = [];
+      s.sim.deployables = [];
+      s.sim.phase = 'combat';
+      s.armoryOpen = false;
+      s.accessibility.flashEnabled = false;
+      s.accessibility.flashIntensity = 0;
+
+      const compOver = (fg: number, alpha: number, bg: number): number => {
+        const r = Math.round(((fg >>> 16) & 255) * alpha + ((bg >>> 16) & 255) * (1 - alpha));
+        const g = Math.round(((fg >>> 8) & 255) * alpha + ((bg >>> 8) & 255) * (1 - alpha));
+        const b = Math.round((fg & 255) * alpha + (bg & 255) * (1 - alpha));
+        return (r << 16) | (g << 8) | b;
+      };
+      const contrastRatio = (a: number, b: number): number => {
+        const la = computeRelativeLuminance(a);
+        const lb = computeRelativeLuminance(b);
+        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+      };
+      const rectsOverlap = (
+        a: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+        b: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+      ): boolean => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+      const sumRectLum = (rects: readonly RecordedRect[]): number =>
+        rects.reduce((acc, r) => acc + computeRelativeLuminance(r.color) * r.alpha * r.w * r.h, 0);
+      const flashLevels = [
+        { flashEnabled: false, flashIntensity: 0 },
+        { flashEnabled: true, flashIntensity: 0.5 },
+        { flashEnabled: true, flashIntensity: 1 },
+      ] as const;
+
+      const em = getOrCreateExpansionMods(s.sim);
+      em.hasFurnaceOverpressure = false;
+      em.hasCapacitorStrike = false;
+
+      // Pocket rect bounds for left-of-turret diegetic pip strips (strictly inside bunker apron y=826..906, x=112..226)
+      const inPipPocket = (r: RecordedRect): boolean =>
+        r.x >= 112 && r.x + r.w <= 226 && r.y >= 826 && r.y + r.h <= 906;
+
+      // 1. Baseline: neither #24 nor #44 acquired -> 0 rects in pip pocket
+      s.hudGfx.resetStats();
+      s.renderHud();
+      expect(s.hudGfx.rects.filter(inPipPocket)).toHaveLength(0);
+
+      // 2. Acquire BOTH #24 & #44 (plus #21/#22/#49) simultaneously -> 2 distinct non-overlapping 5-pip strips
+      em.hasFurnaceOverpressure = true;
+      em.furnaceStacks = 3;
+      em.furnaceOverpressureArmed = false;
+      em.hasCapacitorStrike = true;
+      em.capacitorChargeCount = 2;
+      em.capacitorCooldownTicks = 0;
+      em.hasGearshiftSurge = true;
+      em.hasRedlineGovernor = true;
+      em.hasAegisDischarge = true;
+
+      s.hudGfx.resetStats();
+      s.renderHud();
+      expect(s.hudGfx.strokePathCalls).toBe(0);
+      expect(s.hudGfx.fillPathCalls).toBe(0);
+      expect(s.hudGfx.arcCalls).toBe(0);
+      expect(s.hudGfx.fillRoundedRectCalls).toBe(0);
+      expect(s.hudGfx.strokeRoundedRectCalls).toBe(0);
+      expect(s.hudGfx.nanCount).toBe(0);
+
+      const pocketRects = s.hudGfx.rects.filter(inPipPocket);
+      const backPlates = pocketRects.filter(
+        (r) => r.color === 0x0d1015 && Math.abs(r.alpha - 0.85) < 1e-6 && r.w >= 60 && r.h >= 12,
+      );
+      expect(backPlates, 'Both #24 and #44 render Pass-0 0x0d1015 @ 0.85 backing plates').toHaveLength(2);
+      const [furnacePlate, capPlate] = [...backPlates].sort((a, b) => a.y - b.y) as [RecordedRect, RecordedRect];
+
+      // Strict non-overlap between #24, #44, and ALL neighboring HUD / world widgets
+      expect(rectsOverlap(furnacePlate, capPlate), '#24 and #44 strips never overlap').toBe(false);
+      const forbiddenZones = [
+        { name: 'defense-stripe', x: 0, y: 814, w: 540, h: 12 },
+        { name: 'bottom-bar', x: 0, y: 906, w: 540, h: 54 },
+        { name: 'armory-pill-hit', x: 8, y: 851, w: 104, h: 54 },
+        { name: 'turret-bunker-shake', x: 220, y: 816, w: 100, h: 88 },
+        { name: 'turret-tag', x: 318, y: 852, w: 64, h: 20 },
+        { name: 'cool-pad-hit', x: 414, y: 851, w: 118, h: 54 },
+        { name: 'onboarding-hint', x: 100, y: 762, w: 340, h: 20 },
+      ];
+      for (const plate of [furnacePlate, capPlate]) {
+        for (const z of forbiddenZones) {
+          expect(rectsOverlap(plate, z), `plate overlaps ${z.name}`).toBe(false);
+        }
+      }
+
+      // Pass-0 backing precedes ALL foreground pips/rims inside each strip, 5 pips per strip, WCAG >= 3.5:1
+      const plateApronComp = compOver(0x0d1015, 0.85, 0x1d2026);
+      const inspectStripPips = (plate: RecordedRect) => {
+        const plateIdx = s.hudGfx.rects.indexOf(plate);
+        const inside = s.hudGfx.rects.filter(
+          (r) =>
+            r !== plate &&
+            r.x >= plate.x - 1e-6 &&
+            r.x + r.w <= plate.x + plate.w + 1e-6 &&
+            r.y >= plate.y - 1e-6 &&
+            r.y + r.h <= plate.y + plate.h + 1e-6,
+        );
+        for (const r of inside) {
+          expect(s.hudGfx.rects.indexOf(r)).toBeGreaterThan(plateIdx);
+        }
+        const pips = inside.filter((r) => r.w >= 6 && r.w <= 12 && r.h >= 6 && r.h <= 12);
+        expect(pips).toHaveLength(5);
+        for (const p of pips) {
+          const fgComp = compOver(p.color, p.alpha, plateApronComp);
+          expect(
+            contrastRatio(fgComp, plateApronComp),
+            `pip 0x${p.color.toString(16)}@${p.alpha} vs backing >= 3.5:1`,
+          ).toBeGreaterThanOrEqual(3.5);
+        }
+        return { inside, pips };
+      };
+
+      const fUnarmed = inspectStripPips(furnacePlate);
+      const cActive = inspectStripPips(capPlate);
+      // 3 filled amber pips + 2 empty pips for #24; 2 filled cyan pips + 3 empty pips for #44
+      const fFilledColors = fUnarmed.pips.slice(0, 3).map((p) => p.color);
+      const fEmptyColors = fUnarmed.pips.slice(3).map((p) => p.color);
+      expect(new Set(fFilledColors).size).toBe(1);
+      expect(new Set(fEmptyColors).size).toBe(1);
+      expect(fFilledColors[0]).not.toBe(fEmptyColors[0]);
+      const cFilledColors = cActive.pips.slice(0, 2).map((p) => p.color);
+      const cEmptyColors = cActive.pips.slice(2).map((p) => p.color);
+      expect(new Set(cFilledColors).size).toBe(1);
+      expect(new Set(cEmptyColors).size).toBe(1);
+      expect(cFilledColors[0]).not.toBe(cEmptyColors[0]);
+
+      // 3. #24 Armed rim highlight strictly brighter than unarmed; #44 cooling state strictly dimmed vs active
+      const unarmedLum = sumRectLum(fUnarmed.inside);
+      const activeCapLum = sumRectLum(cActive.inside);
+      em.furnaceOverpressureArmed = true;
+      em.capacitorCooldownTicks = 45;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      const [fArmedPlate, cCoolPlate] = s.hudGfx.rects
+        .filter((r) => inPipPocket(r) && r.color === 0x0d1015 && Math.abs(r.alpha - 0.85) < 1e-6 && r.w >= 60)
+        .sort((a, b) => a.y - b.y) as [RecordedRect, RecordedRect];
+      const fArmed = inspectStripPips(fArmedPlate);
+      const cCool = inspectStripPips(cCoolPlate);
+      expect(sumRectLum(fArmed.inside), '#24 armed rim highlight strictly brighter than unarmed').toBeGreaterThan(unarmedLum);
+      expect(sumRectLum(cCool.inside), '#44 cooling state strictly dimmed vs active').toBeLessThan(activeCapLum);
+
+      // 4. Single-card isolation (#24 only vs #44 only) & 0/5 clamped stack boundaries + Flash-OFF steady-state & monotonicity
+      em.hasCapacitorStrike = false;
+      em.furnaceStacks = 9; // clamps to 5
+      s.hudGfx.resetStats();
+      s.renderHud();
+      const onlyFurnacePlates = s.hudGfx.rects.filter(
+        (r) => inPipPocket(r) && r.color === 0x0d1015 && Math.abs(r.alpha - 0.85) < 1e-6 && r.w >= 60,
+      );
+      expect(onlyFurnacePlates).toHaveLength(1);
+      const fullF = inspectStripPips(onlyFurnacePlates[0]!);
+      expect(new Set(fullF.pips.map((p) => p.color)).size).toBe(1); // all 5 filled
+
+      em.hasFurnaceOverpressure = false;
+      em.hasCapacitorStrike = true;
+      em.capacitorChargeCount = -3; // clamps to 0
+      em.capacitorCooldownTicks = 0;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      const onlyCapPlates = s.hudGfx.rects.filter(
+        (r) => inPipPocket(r) && r.color === 0x0d1015 && Math.abs(r.alpha - 0.85) < 1e-6 && r.w >= 60,
+      );
+      expect(onlyCapPlates).toHaveLength(1);
+      const emptyC = inspectStripPips(onlyCapPlates[0]!);
+      expect(new Set(emptyC.pips.map((p) => p.color)).size).toBe(1); // all 5 empty
+
+      // Restore both active for Flash steady-state & monotonicity checks
+      em.hasFurnaceOverpressure = true;
+      em.furnaceStacks = 3;
+      em.capacitorChargeCount = 2;
+      s.visualTimeMs = 100;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      const snapA = s.hudGfx.rects.filter(inPipPocket);
+      s.visualTimeMs = 2475;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      expect(snapA).toEqual(s.hudGfx.rects.filter(inPipPocket));
+
+      const flashLums: number[] = [];
+      for (const lvl of flashLevels) {
+        s.accessibility.flashEnabled = lvl.flashEnabled;
+        s.accessibility.flashIntensity = lvl.flashIntensity;
+        s.hudGfx.resetStats();
+        s.renderHud();
+        expect(s.hudGfx.strokePathCalls + s.hudGfx.fillPathCalls + s.hudGfx.arcCalls + s.hudGfx.fillRoundedRectCalls + s.hudGfx.strokeRoundedRectCalls).toBe(0);
+        flashLums.push(sumRectLum(s.hudGfx.rects.filter(inPipPocket)));
+      }
+      expect(flashLums[1]!).toBeGreaterThanOrEqual(flashLums[0]!);
+      expect(flashLums[2]!).toBeGreaterThan(flashLums[0]!);
+
+      // 5. Strict suppression during armoryOpen & non-combat phases (armory clean-overlay invariant)
+      s.armoryOpen = true;
+      s.hudGfx.resetStats();
+      s.renderHud();
+      expect(s.hudGfx.rects.filter(inPipPocket), 'Suppressed when armoryOpen === true').toHaveLength(0);
+      s.armoryOpen = false;
+      for (const phase of ['intermission', 'upgrade', 'boss_intro', 'victory', 'defeat'] as const) {
+        s.sim.phase = phase;
+        s.hudGfx.resetStats();
+        s.renderHud();
+        expect(s.hudGfx.rects.filter(inPipPocket), `Suppressed during phase=${phase}`).toHaveLength(0);
+      }
     });
   });
 });

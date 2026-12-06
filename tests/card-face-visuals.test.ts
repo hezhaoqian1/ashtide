@@ -3164,9 +3164,9 @@ describe('R34-D1 / R34-D4 / P2 combat renderer invariants', () => {
             },
             { flashEnabled, flashIntensity, visualTimeMs: 200 },
           ),
-        // Life arc, hex outline, struts, insulator rings, ready electrode (excluding dark recessed track & base fill & optional pulse aura)
+        // Life arc, hex outline, struts, insulator rings, ready electrode (excluding Pass-0 backing, dark recessed track & base fill & optional pulse aura)
         selectPrimaryOps: (ops) =>
-          ops.filter((op) => op.color !== 0x2a2f38 && op.color !== 0x252b34 && op.alpha >= 0.78),
+          ops.filter((op) => op.color !== 0x0d1015 && op.color !== 0x2a2f38 && op.color !== 0x252b34 && op.alpha >= 0.78),
       },
       {
         name: '#56 arc_pylon (low life, cooling)',
@@ -3272,7 +3272,7 @@ describe('R34-D1 / R34-D4 / P2 combat renderer invariants', () => {
             { ruptureActive: false, emberCharges: 0, arcAnchorActive: true },
             { flashEnabled, flashIntensity, clipBounds: HIGHWAY_CLIP_BOUNDS },
           ),
-        selectPrimaryOps: (ops) => ops.filter((op) => op.color !== 0x262111),
+        selectPrimaryOps: (ops) => ops.filter((op) => op.color !== 0x262111 && op.color !== 0x0d1015),
       },
       {
         name: '#29 drawGuardrailBankshotSpark',
@@ -3350,7 +3350,7 @@ describe('R34-D1 / R34-D4 / P2 combat renderer invariants', () => {
             flashIntensity,
             clipBounds: HIGHWAY_CLIP_BOUNDS,
           }),
-        selectPrimaryOps: (ops) => ops,
+        selectPrimaryOps: (ops) => ops.filter((op) => op.color !== 0x0d1015),
       },
       {
         name: '#43 drawPainShackleTether (tension=1)',
@@ -3360,7 +3360,7 @@ describe('R34-D1 / R34-D4 / P2 combat renderer invariants', () => {
             flashIntensity,
             clipBounds: HIGHWAY_CLIP_BOUNDS,
           }),
-        selectPrimaryOps: (ops) => ops,
+        selectPrimaryOps: (ops) => ops.filter((op) => op.color !== 0x0d1015),
       },
       {
         name: '#50 drawBulwarkSlamRing (t=0.35)',
@@ -3494,7 +3494,7 @@ describe('R34-D1 / R34-D4 / P2 combat renderer invariants', () => {
       expect(aClippedAnchors).toHaveLength(1);
       expect(aClippedAnchors[0]!).toBeCloseTo(300, 0);
       if (!fastTri) {
-        expect(gAClipped.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(2); // outer + inner at B only
+        expect(gAClipped.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(3); // Pass-0 backing + outer + inner at B only
       }
 
       // 3. Endpoint A inside (ax=220), endpoint B outside right guardrail (bx=530 > 490) => ONLY endpoint A anchor rendered (no false diamond glued onto x=490)
@@ -3515,7 +3515,7 @@ describe('R34-D1 / R34-D4 / P2 combat renderer invariants', () => {
       expect(bClippedAnchors).toHaveLength(1);
       expect(bClippedAnchors[0]!).toBeCloseTo(220, 0);
       if (!fastTri) {
-        expect(gBClipped.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(2); // outer + inner at A only
+        expect(gBClipped.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(3); // Pass-0 backing + outer + inner at A only
       }
 
       // 4. Both endpoints outside (straddling highway x=10..530) => tether renders cleanly with ZERO false anchor diamonds on either guardrail
@@ -6561,6 +6561,148 @@ describe('Batch 3B procedural battlefield renderers (#25, #32, #45, #46, #53)', 
           assertVerticesInsideBounds(g, 60 - 1e-3, 480 + 1e-3, 810 - h - 1e-3, 810 + 1e-3);
         }
       }
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4. Commit Q4 Contrast Fixes (R71-F1 #43 Pain Shackle & R71-F2 #56/#42)
+// ---------------------------------------------------------------------------
+
+describe('4. Commit Q4 Contrast Fixes (R71-F1 #43 Pain Shackle & R71-F2 #56/#42)', () => {
+  const DARK_BACK = 0x0d1015;
+  const bulwarkOn2x = compositeColorOverBg(0x67e8f9, 0.14, compositeColorOverBg(0x67e8f9, 0.14, 0x4e5460));
+  const warderOn2x = compositeColorOverBg(0x2dd4bf, 0.14, compositeColorOverBg(0x2dd4bf, 0.14, 0x4e5460));
+  const R71_SURFACES = [
+    { label: '#22262e', hex: 0x22262e }, { label: '#464b56', hex: 0x464b56 }, { label: '#4e5460', hex: 0x4e5460 },
+    { label: '2xBulwark-ON', hex: bulwarkOn2x }, { label: '2xWarder-ON', hex: warderOn2x },
+    { label: '#bc8025', hex: 0xbc8025 }, { label: '#FFFDF7', hex: 0xfffdf7 },
+  ] as const;
+  const R71_FLASH_9 = [
+    { fe: false, fi: 1 }, { fe: true, fi: 0 }, { fe: true, fi: 0.01 }, { fe: true, fi: 0.05 }, { fe: true, fi: 0.15 },
+    { fe: true, fi: 0.25 }, { fe: true, fi: 0.5 }, { fe: true, fi: 0.75 }, { fe: true, fi: 1 },
+  ] as const;
+
+  it('[R71-F1 · P1] drawPainShackleTether emits Pass-0 +2.0px 0x0d1015 @ baseAlpha*lerp(0.78,0.82,effFlash) strictly before ALL foreground (WebGL & Canvas2D), achieves >= 3.85:1 across all 7 surfaces incl. #FFFDF7, strict clipping & 9-level monotonicity', () => {
+    for (const fastTri of [true, false]) {
+      for (const flashOn of [false, true]) {
+        for (const tension of [0, 0.5, 1]) {
+          const g = new RecordingMockGraphics(fastTri);
+          drawPainShackleTether(g, 140, 310, 390, 470, tension, 0.18, { flashEnabled: flashOn, flashIntensity: flashOn ? 1 : 0, clipBounds: HIGHWAY_CLIP_BOUNDS });
+          assertAllVerticesFinite(g);
+          assertVerticesInsideBounds(g, HIGHWAY_CLIP_BOUNDS.minX, HIGHWAY_CLIP_BOUNDS.maxX, HIGHWAY_CLIP_BOUNDS.minY, HIGHWAY_CLIP_BOUNDS.maxY);
+          expect(g.arcCalls + g.roundedRectCalls).toBe(0);
+          if (fastTri) expect(g.ops.filter((op) => op.kind === 'strokePath' || op.kind === 'fillPath')).toHaveLength(0);
+
+          const expectedBackAlpha = flashOn ? 0.82 : 0.78;
+          const backOps = g.ops.filter((op) => op.color === DARK_BACK);
+          expect(backOps.length, `fast=${fastTri} flash=${flashOn} t=${tension} has Pass-0 backing`).toBeGreaterThan(0);
+          for (const bop of backOps) expect(bop.alpha).toBeCloseTo(expectedBackAlpha, 6);
+
+          const lastBackIdx = g.ops.map((o) => o.color).lastIndexOf(DARK_BACK);
+          const firstFgIdx = g.ops.findIndex((op) => op.color !== DARK_BACK);
+          expect(firstFgIdx, `fast=${fastTri} flash=${flashOn} t=${tension} Pass-0 strictly before ALL fg`).toBeGreaterThan(lastBackIdx);
+
+          const fgOps = g.ops.filter((op) => op.color !== DARK_BACK);
+          expect(fgOps.length).toBeGreaterThan(0);
+          for (const fg of fgOps) {
+            if (!flashOn) expect(computeRelativeLuminance(fg.color)).toBeLessThan(0.55);
+            for (const surf of R71_SURFACES) {
+              const backComp = compositeColorOverBg(DARK_BACK, expectedBackAlpha, surf.hex);
+              expect(
+                computeContrastRatio(compositeColorOverBg(fg.color, fg.alpha, backComp), backComp),
+                `#43 fast=${fastTri} flash=${flashOn} t=${tension} fg=0x${fg.color.toString(16)}@${fg.alpha.toFixed(3)} over ${surf.label} >= 3.85`,
+              ).toBeGreaterThanOrEqual(3.85);
+            }
+          }
+        }
+      }
+
+      // Coincident inside-bounds endpoint also emits Pass-0 backing before foreground anchor diamonds
+      const gCoin = new RecordingMockGraphics(fastTri);
+      drawPainShackleTether(gCoin, 260, 400, 260, 400, 0.5, 0.2, { flashEnabled: false, flashIntensity: 0, clipBounds: HIGHWAY_CLIP_BOUNDS });
+      const coinLastBack = gCoin.ops.map((o) => o.color).lastIndexOf(DARK_BACK);
+      expect(coinLastBack).toBeGreaterThanOrEqual(0);
+      expect(gCoin.ops.findIndex((o) => o.color !== DARK_BACK)).toBeGreaterThan(coinLastBack);
+
+      // 9-level Flash monotonicity on both WebGL and Canvas2D
+      const sums = R71_FLASH_9.map((lvl) => {
+        const gM = new RecordingMockGraphics(fastTri);
+        drawPainShackleTether(gM, 140, 310, 390, 470, 0.7, 0.18, { flashEnabled: lvl.fe, flashIntensity: lvl.fi, clipBounds: HIGHWAY_CLIP_BOUNDS });
+        return measureEffectiveBrightness(gM);
+      });
+      expect(sums[0]!.weightedSum).toBeCloseTo(sums[1]!.weightedSum, 9);
+      for (let i = 1; i < sums.length; i += 1) {
+        expect(sums[i]!.peakColorLum).toBeGreaterThanOrEqual(sums[i - 1]!.peakColorLum - 1e-9);
+        expect(sums[i]!.weightedSum).toBeGreaterThanOrEqual(sums[i - 1]!.weightedSum - 1e-9);
+      }
+      expect(sums[sums.length - 1]!.weightedSum).toBeGreaterThan(sums[0]!.weightedSum);
+    }
+  });
+
+  it('[R71-F2 · P1] #56 arc_pylon backs outer life arc with Pass-0 0x0d1015 & lifts recharge electrode (>= 3.05:1 over 0x252b34, distinct & monotonic), and #42 arc_conductor backs dual antenna prongs strictly before fg & clear of HP bar', () => {
+    const fieldSurfaces = R71_SURFACES.slice(0, 6);
+    const pylonLowCool: WorldDeployableDrawInput = { kind: 'arc_pylon', x: 270, y: 420, radius: 18, side: 0, remainingTicks: 120, maxTicks: 960, relayCooldownTicks: 18 };
+    const pylonReady: WorldDeployableDrawInput = { ...pylonLowCool, remainingTicks: 960, relayCooldownTicks: 0 };
+
+    for (const fastTri of [true, false]) {
+      const gLow = new RecordingMockGraphics(fastTri), gReady = new RecordingMockGraphics(fastTri);
+      drawWorldDeployable(gLow, pylonLowCool, { flashEnabled: false, flashIntensity: 0, visualTimeMs: 120 });
+      drawWorldDeployable(gReady, pylonReady, { flashEnabled: false, flashIntensity: 0, visualTimeMs: 120 });
+      assertAllVerticesFinite(gLow);
+      expect(gLow.arcCalls + gLow.roundedRectCalls).toBe(0);
+      if (fastTri) expect(gLow.ops.filter((op) => op.kind === 'strokePath' || op.kind === 'fillPath')).toHaveLength(0);
+
+      // Pass-0 0x0d1015 outer life-arc backing strictly before low-life 0xd1545c arc
+      const backOps = gLow.ops.filter((op) => op.color === DARK_BACK);
+      expect(backOps.length, `#56 fast=${fastTri} Pass-0 dark backing behind life arc`).toBeGreaterThan(0);
+      const lastBackIdx = gLow.ops.map((o) => o.color).lastIndexOf(DARK_BACK);
+      const firstLowArcIdx = gLow.ops.findIndex((o) => o.color === 0xd1545c);
+      expect(firstLowArcIdx).toBeGreaterThan(lastBackIdx);
+      const backAlpha = backOps[0]!.alpha, lowArcOp = gLow.ops[firstLowArcIdx]!;
+      for (const surf of fieldSurfaces) {
+        const trackComp = compositeColorOverBg(0x2a2f38, 0.68, compositeColorOverBg(DARK_BACK, backAlpha, surf.hex));
+        expect(computeContrastRatio(compositeColorOverBg(lowArcOp.color, lowArcOp.alpha, trackComp), trackComp), `#56 low-life over ${surf.label} >= 3.05`).toBeGreaterThanOrEqual(3.05);
+      }
+
+      // Lifted recharge electrode (replaces dim 0x6e6a46): CR >= 3.05 over 0x252b34 base & distinct from ready 0xc8b842
+      expect(gLow.ops.some((o) => o.color === 0x6e6a46)).toBe(false);
+      const lowElec = gLow.ops[gLow.ops.length - 1]!, readyElec = gReady.ops[gReady.ops.length - 1]!;
+      expect(lowElec.color).not.toBe(readyElec.color);
+      expect(computeRelativeLuminance(lowElec.color)).toBeLessThan(computeRelativeLuminance(readyElec.color) - 0.1);
+      expect(computeContrastRatio(compositeColorOverBg(lowElec.color, lowElec.alpha, 0x252b34), 0x252b34), '#56 recharge electrode vs 0x252b34 >= 3.05').toBeGreaterThanOrEqual(3.05);
+
+      // #42 arc_conductor Pass-0 0x0d1015 antenna prong backing strictly before foreground sulfur-gold prongs & diamond, clear of overhead HP bar
+      const cx = 270, cy = 400, r = 18;
+      const g42 = new RecordingMockGraphics(fastTri);
+      drawAsherExpansionMarkers(g42, cx, cy, r, { ruptureActive: false, emberCharges: 0, arcAnchorActive: true }, { flashEnabled: false, flashIntensity: 0, clipBounds: HIGHWAY_CLIP_BOUNDS });
+      assertAllVerticesFinite(g42);
+      assertVerticesInsideBounds(g42, HIGHWAY_CLIP_BOUNDS.minX, HIGHWAY_CLIP_BOUNDS.maxX, HIGHWAY_CLIP_BOUNDS.minY, HIGHWAY_CLIP_BOUNDS.maxY);
+      const back42Ops = g42.ops.filter((o) => o.color === DARK_BACK);
+      expect(back42Ops.length, `#42 fast=${fastTri} Pass-0 dark backing behind antenna prongs`).toBeGreaterThan(0);
+      const lastBack42 = g42.ops.map((o) => o.color).lastIndexOf(DARK_BACK);
+      const firstFg42 = g42.ops.findIndex((o) => o.color !== DARK_BACK && o.color !== 0x262111);
+      expect(firstFg42).toBeGreaterThan(lastBack42);
+      expect(Math.min(...g42.allVertices.map((v) => v.y))).toBeGreaterThan(cy - r - 8);
+      const fg42Op = g42.ops[firstFg42]!, back42Alpha = back42Ops[0]!.alpha;
+      for (const surf of fieldSurfaces) {
+        const backComp = compositeColorOverBg(DARK_BACK, back42Alpha, surf.hex);
+        expect(computeContrastRatio(compositeColorOverBg(fg42Op.color, fg42Op.alpha, backComp), backComp), `#42 prongs over ${surf.label} >= 3.05`).toBeGreaterThanOrEqual(3.05);
+      }
+    }
+
+    // 9-level Flash monotonicity for recharging #56 arc_pylon & #42 arc_conductor
+    for (const runMono of [
+      (g: RecordingMockGraphics, fe: boolean, fi: number) => drawWorldDeployable(g, pylonLowCool, { flashEnabled: fe, flashIntensity: fi, visualTimeMs: 150 }),
+      (g: RecordingMockGraphics, fe: boolean, fi: number) => drawAsherExpansionMarkers(g, 270, 400, 18, { ruptureActive: false, emberCharges: 0, arcAnchorActive: true }, { flashEnabled: fe, flashIntensity: fi, clipBounds: HIGHWAY_CLIP_BOUNDS }),
+    ]) {
+      const scores = R71_FLASH_9.map((lvl) => { const g = new RecordingMockGraphics(true); runMono(g, lvl.fe, lvl.fi); return measureEffectiveBrightness(g); });
+      expect(scores[0]!.weightedSum).toBeCloseTo(scores[1]!.weightedSum, 9);
+      for (let i = 1; i < scores.length; i += 1) {
+        expect(scores[i]!.peakColorLum).toBeGreaterThanOrEqual(scores[i - 1]!.peakColorLum - 1e-9);
+        expect(scores[i]!.weightedSum).toBeGreaterThanOrEqual(scores[i - 1]!.weightedSum - 1e-9);
+      }
+      expect(scores[scores.length - 1]!.weightedSum).toBeGreaterThan(scores[0]!.weightedSum);
     }
   });
 });
