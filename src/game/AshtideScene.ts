@@ -306,6 +306,7 @@ import {
   EXPANSION_IMPLEMENTED_CARDS,
   FIXED_DT_MS,
   IMPLEMENTED_UPGRADE_CARDS,
+  REDLINE_MAX_RATIO,
   ROAD_LEFT,
   ROAD_RIGHT,
   ROAD_TO_WORLD_SCALE,
@@ -317,6 +318,7 @@ import {
   TURRET_Y,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  clampThrottleTier,
   computeExpansionPassiveCoolMult,
   computeExpansionThrottleFireRateMult,
   computeScorchHexerChargeRatio,
@@ -5356,8 +5358,10 @@ export class AshtideScene extends Phaser.Scene {
     heat: 0,
     effectiveOverheatCap: 0,
     redlineMin: 0,
+    redlineMax: 0,
     heatFrac: 0,
     redlineFrac: RETICLE_THERMAL_DEFAULT_REDLINE_MIN_RATIO,
+    redlineSuppressed: false,
     valid: false,
   };
   private readonly killedEntityPool: Array<{
@@ -6131,11 +6135,14 @@ export class AshtideScene extends Phaser.Scene {
     return this.stressTargetCount > 0 || this.isDevJumpMode() || this.devCardsMode !== null;
   }
 
+  private getReadOnlySelectedTurretId(): TurretId | null {
+    return this.isMetaPersistenceDisabled() && this.devTurretOverride === null
+      ? this.devCardsSelectedTurretId
+      : null;
+  }
+
   private getSelectedArmoryTurretId(): TurretId {
-    if (this.devCardsMode !== null && this.devCardsSelectedTurretId !== null) {
-      return this.devCardsSelectedTurretId;
-    }
-    return this.getMetaStore().getState().selectedTurretId;
+    return this.getReadOnlySelectedTurretId() ?? this.getMetaStore().getState().selectedTurretId;
   }
 
   public getMetaStore(): MetaProgressionStore {
@@ -6245,7 +6252,8 @@ export class AshtideScene extends Phaser.Scene {
     this.unsubscribeMetaStore = store.subscribe((nextState) => {
       this.metaStoreRevision += 1;
       if (
-        this.devCardsMode === null ||
+        !this.isMetaPersistenceDisabled() ||
+        this.devTurretOverride !== null ||
         (this.devCardsSelectedTurretId !== null &&
           !nextState.unlockedTurretIds.includes(this.devCardsSelectedTurretId))
       ) {
@@ -6633,7 +6641,10 @@ export class AshtideScene extends Phaser.Scene {
 
     if (!this.isMetaPersistenceDisabled()) {
       const bannerDeferred =
-        shouldDeferOnboardingBanner(this.bannerTimerMs) || this.getAshlingDebutPlateBottomY() > 0;
+        shouldDeferOnboardingBanner(this.bannerTimerMs) ||
+        this.getAshlingDebutPlateBottomY() > 0 ||
+        this.isBossWarningBannerActive() ||
+        this.sim.phase === 'boss_intro';
       if (this.onboardingFlow.step(rawDt, this.sim.phase, bannerDeferred)) {
         this.flushOnboardingPersistPatch();
       }
@@ -12337,8 +12348,7 @@ export class AshtideScene extends Phaser.Scene {
             ]
           : null;
       const effectiveTurretOverride =
-        this.devTurretOverride ??
-        (this.devCardsMode !== null ? this.devCardsSelectedTurretId : null);
+        this.devTurretOverride ?? this.getReadOnlySelectedTurretId();
       launchedTurretId = effectiveTurretOverride ?? metaOptions.turretId;
       const simOptions: CreateSimOptions = {
         ...metaOptions,
@@ -19529,6 +19539,7 @@ export class AshtideScene extends Phaser.Scene {
       const showOnboarding =
         this.onboardingHintMs > 0 &&
         !this.touchTracker.isTouchModeActive() &&
+        !this.armoryOpen &&
         this.sim.phase !== 'upgrade' &&
         this.sim.phase !== 'victory' &&
         this.sim.phase !== 'defeat';
@@ -24139,7 +24150,11 @@ export class AshtideScene extends Phaser.Scene {
         const safeThermalFi =
           flashVisible && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
         const inBrink = reticleThermal.heatFrac >= RETICLE_THERMAL_BRINK_ENTER_FRAC - 1e-9;
-        const inRedlineBand = !inBrink && reticleThermal.heat >= reticleThermal.redlineMin - 1e-9;
+        const inRedlineBand =
+          !inBrink &&
+          !reticleThermal.redlineSuppressed &&
+          reticleThermal.heat >= reticleThermal.redlineMin - 1e-9 &&
+          reticleThermal.heat <= reticleThermal.redlineMax + 1e-9;
         let arcColor: number;
         let arcAlpha: number;
         if (inBrink) {
@@ -24177,8 +24192,10 @@ export class AshtideScene extends Phaser.Scene {
           arcAlpha,
         );
         if (
+          !reticleThermal.redlineSuppressed &&
           reticleThermal.heatFrac >= RETICLE_THERMAL_REDLINE_TICK_MIN_HEAT_FRAC &&
-          reticleThermal.redlineMin < reticleThermal.effectiveOverheatCap - 1e-9
+          reticleThermal.redlineMin < reticleThermal.effectiveOverheatCap - 1e-9 &&
+          reticleThermal.redlineMin <= reticleThermal.redlineMax + 1e-9
         ) {
           const tickAngle = -Math.PI * 0.5 + reticleThermal.redlineFrac * Math.PI * 2;
           const tickCos = Math.cos(tickAngle);
@@ -24606,7 +24623,9 @@ export class AshtideScene extends Phaser.Scene {
           this.onboardingFlow &&
           !this.onboardingFlow.isDisabled() &&
           typeof this.hudGfx?.fillTriangle === 'function' &&
-          (shouldDeferOnboardingBanner(this.bannerTimerMs) || debutBottom > 0)
+          (shouldDeferOnboardingBanner(this.bannerTimerMs) ||
+            debutBottom > 0 ||
+            bossWarnVisible)
         ) {
           const viewIn = this.onboardingViewInputScratch;
           viewIn.phase = this.sim.phase;
@@ -30628,10 +30647,11 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // First-run-only onboarding micro-pill backdrop above defense line (suppressed in touch mode; clear of turret bunker & upgrade overlay)
+    // First-run-only onboarding micro-pill backdrop above defense line (suppressed in touch mode & Armory; clear of turret bunker & upgrade overlay)
     if (
       this.onboardingHintMs > 0 &&
       !this.touchTracker.isTouchModeActive() &&
+      !this.armoryOpen &&
       this.sim.phase !== 'upgrade' &&
       this.sim.phase !== 'victory' &&
       this.sim.phase !== 'defeat'
@@ -30645,7 +30665,17 @@ export class AshtideScene extends Phaser.Scene {
       g.fillStyle(0x0d1015, 0.86 * hintFade);
       g.fillRect(hintPillX, 762, hintPillW, 20);
       drawRectTrimFast(g, hintPillX, 762, hintPillW, 20, 1, 0x758090, 0.96 * hintFade);
-    } else if (this.touchTracker.isTouchModeActive()) {
+      if (this.onboardingHintLabel) {
+        this.onboardingHintLabel.setAlpha(hintFade);
+        this.onboardingHintLabel.setVisible(true);
+      }
+    } else if (
+      this.touchTracker.isTouchModeActive() ||
+      this.armoryOpen ||
+      this.sim.phase === 'upgrade' ||
+      this.sim.phase === 'victory' ||
+      this.sim.phase === 'defeat'
+    ) {
       this.onboardingHintLabel?.setVisible(false);
     }
 
@@ -31360,6 +31390,11 @@ export class AshtideScene extends Phaser.Scene {
     this.onboardingRoadHintLabel?.setVisible(false);
   }
 
+  private isBossWarningBannerActive(): boolean {
+    const warning = this.bossPresentation.getState().warning;
+    return warning.warningActive && warning.bannerAlpha > 0.02;
+  }
+
   private isBossOnboardingBannerActive(): boolean {
     if (
       !this.bossBarBoundsApplied ||
@@ -31367,12 +31402,19 @@ export class AshtideScene extends Phaser.Scene {
       this.isMetaPersistenceDisabled() ||
       this.onboardingFlow.isDisabled() ||
       shouldDeferOnboardingBanner(this.bannerTimerMs) ||
-      this.getAshlingDebutPlateBottomY() > 0
+      this.getAshlingDebutPlateBottomY() > 0 ||
+      this.isBossWarningBannerActive()
     ) {
       return false;
     }
     const phase = this.sim?.phase;
-    if (phase === undefined || phase === 'upgrade' || phase === 'victory' || phase === 'defeat') {
+    if (
+      phase === undefined ||
+      phase === 'boss_intro' ||
+      phase === 'upgrade' ||
+      phase === 'victory' ||
+      phase === 'defeat'
+    ) {
       return false;
     }
     const viewIn = this.onboardingViewInputScratch;
@@ -31390,6 +31432,7 @@ export class AshtideScene extends Phaser.Scene {
   private renderOnboardingHud(g: Phaser.GameObjects.Graphics, hudFastPath: boolean): void {
     if (
       this.armoryOpen ||
+      this.sim.phase === 'boss_intro' ||
       this.sim.phase === 'victory' ||
       this.sim.phase === 'defeat' ||
       this.isMetaPersistenceDisabled() ||
@@ -31417,7 +31460,9 @@ export class AshtideScene extends Phaser.Scene {
     const bossBarActive = this.bossBarBoundsApplied && this.sim.phase !== 'upgrade';
     const bossLawBadgeActive = bossBarActive && this.bossLawBadgeVisible;
     const deferBanner =
-      shouldDeferOnboardingBanner(this.bannerTimerMs) || this.getAshlingDebutPlateBottomY() > 0;
+      shouldDeferOnboardingBanner(this.bannerTimerMs) ||
+      this.getAshlingDebutPlateBottomY() > 0 ||
+      this.isBossWarningBannerActive();
     const showRoadHint =
       hudFastPath &&
       view.active &&
@@ -31553,8 +31598,7 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     const bossState = this.bossPresentation.getState();
-    const bossWarnTakingTop =
-      bossState.warning.warningActive && bossState.warning.bannerAlpha > 0.02;
+    const bossWarnTakingTop = this.isBossWarningBannerActive();
     const bossBarActive = bossState.bar.visible && bossState.bar.alpha > 0.01;
     const debutView = this.ashlingDebutBanner.getViewState();
     const debutTakingTop =
@@ -32844,8 +32888,10 @@ export class AshtideScene extends Phaser.Scene {
     readonly heat: number;
     readonly effectiveOverheatCap: number;
     readonly redlineMin: number;
+    readonly redlineMax: number;
     readonly heatFrac: number;
     readonly redlineFrac: number;
+    readonly redlineSuppressed: boolean;
     readonly valid: boolean;
   } {
     const out = this.reticleThermalScratch;
@@ -32858,8 +32904,10 @@ export class AshtideScene extends Phaser.Scene {
       out.heat = 0;
       out.effectiveOverheatCap = 0;
       out.redlineMin = 0;
+      out.redlineMax = 0;
       out.heatFrac = 0;
       out.redlineFrac = RETICLE_THERMAL_DEFAULT_REDLINE_MIN_RATIO;
+      out.redlineSuppressed = false;
       out.valid = false;
       return out;
     }
@@ -32883,15 +32931,30 @@ export class AshtideScene extends Phaser.Scene {
       Number.isFinite(rawRedlineRatio) && rawRedlineRatio > 0
         ? clamp(rawRedlineRatio, 0, 1)
         : RETICLE_THERMAL_DEFAULT_REDLINE_MIN_RATIO;
+    const rawRedlineMaxRatio = turret.redlineMaxRatio;
+    const redlineMaxRatio =
+      Number.isFinite(rawRedlineMaxRatio) && rawRedlineMaxRatio > 0
+        ? clamp(rawRedlineMaxRatio, 0, 1)
+        : REDLINE_MAX_RATIO;
     const redlineMin = maxHeat * redlineMinRatio;
+    const redlineMax = Math.min(maxHeat * redlineMaxRatio, effectiveOverheatCap);
+    const effectiveTier = clampThrottleTier(turret.throttleTier);
+    const redlineSuppressed =
+      em?.hasFurnaceOverpressure === true &&
+      (effectiveTier === 3 ||
+        (em.furnaceOverpressureArmed === true &&
+          Number.isFinite(em.furnaceStacks) &&
+          em.furnaceStacks > 0));
     out.heat = heat;
     out.effectiveOverheatCap = effectiveOverheatCap;
     out.redlineMin = redlineMin;
+    out.redlineMax = redlineMax;
     out.heatFrac = effectiveOverheatCap > 0 ? clamp(heat / effectiveOverheatCap, 0, 1) : 0;
     out.redlineFrac =
       effectiveOverheatCap > 0
         ? clamp(redlineMin / effectiveOverheatCap, 0.05, 0.95)
         : RETICLE_THERMAL_DEFAULT_REDLINE_MIN_RATIO;
+    out.redlineSuppressed = redlineSuppressed;
     out.valid = effectiveOverheatCap > 0;
     return out;
   }
@@ -33255,12 +33318,19 @@ export class AshtideScene extends Phaser.Scene {
       !this.onboardingFlow ||
       this.onboardingFlow.isDisabled() ||
       shouldDeferOnboardingBanner(this.bannerTimerMs) ||
-      this.getAshlingDebutPlateBottomY() > 0
+      this.getAshlingDebutPlateBottomY() > 0 ||
+      this.isBossWarningBannerActive()
     ) {
       return 0;
     }
     const phase = this.sim?.phase;
-    if (phase === undefined || phase === 'upgrade' || phase === 'victory' || phase === 'defeat') {
+    if (
+      phase === undefined ||
+      phase === 'boss_intro' ||
+      phase === 'upgrade' ||
+      phase === 'victory' ||
+      phase === 'defeat'
+    ) {
       return 0;
     }
     const viewIn = this.onboardingViewInputScratch;
@@ -36815,7 +36885,7 @@ export class AshtideScene extends Phaser.Scene {
     restartArmed: boolean,
   ): ShowcaseActionState {
     const readOnly = this.isMetaPersistenceDisabled();
-    const devTurretId = this.devCardsMode !== null ? this.devCardsSelectedTurretId : null;
+    const devTurretId = this.getReadOnlySelectedTurretId();
     if (
       this.cachedShowcaseActionState !== null &&
       this.cachedShowcaseActionTurretId === turretId &&
@@ -37009,7 +37079,9 @@ export class AshtideScene extends Phaser.Scene {
           return;
         }
         if (this.isMetaPersistenceDisabled()) {
-          this.devCardsSelectedTurretId = turretId;
+          if (this.devTurretOverride === null) {
+            this.devCardsSelectedTurretId = turretId;
+          }
           this.cachedLoadoutSignatureRevision = -1;
           this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
           this.recordPendingRunStartLoadoutChange({
@@ -37190,6 +37262,7 @@ export class AshtideScene extends Phaser.Scene {
     this.sweepCalloutBossKind = null;
     this.sweepCalloutLabel?.setVisible(false);
     this.hideOnboardingCueLabels();
+    this.onboardingHintLabel?.setVisible(false);
     this.showcaseInsufficientHintText = '';
     this.showcaseInsufficientHintMs = 0;
     this.turretShowcase.close();
@@ -37468,7 +37541,9 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (entry.unlocked) {
       if (this.isMetaPersistenceDisabled()) {
-        this.devCardsSelectedTurretId = entry.id;
+        if (this.devTurretOverride === null) {
+          this.devCardsSelectedTurretId = entry.id;
+        }
         this.cachedLoadoutSignatureRevision = -1;
         this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
         this.recordPendingRunStartLoadoutChange({
@@ -38009,7 +38084,7 @@ export class AshtideScene extends Phaser.Scene {
     );
 
     const devCardsReadOnly = this.isMetaPersistenceDisabled();
-    const devTurretId = this.devCardsMode !== null ? this.devCardsSelectedTurretId : null;
+    const devTurretId = this.getReadOnlySelectedTurretId();
     if (
       this.cachedShowcaseRosterMetaRevision !== this.metaStoreRevision ||
       this.cachedShowcaseRosterReadOnly !== devCardsReadOnly ||

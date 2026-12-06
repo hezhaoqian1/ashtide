@@ -130,6 +130,37 @@ export function computeVirtualNowMs(stepIndex: number, ticksPerFrame: number): n
 }
 
 /**
+ * [R47-C1] Measures real timer granularity (`performance.now`) without letting a single
+ * OS scheduler preemption spike poison the minimum step: requires >= 5 positive steps before
+ * the 5ms wall-time early exit (hard wall cap 25ms, iteration cap 200,000).
+ */
+export function measureTimerResolutionMs(now: () => number): number {
+  let minDelta = Infinity;
+  let positiveSteps = 0;
+  const start = now();
+  let prev = start;
+  for (let i = 0; i < 200000; i += 1) {
+    const cur = now();
+    const diff = cur - prev;
+    if (diff > 0) {
+      positiveSteps += 1;
+      if (diff < minDelta) {
+        minDelta = diff;
+      }
+      prev = cur;
+    }
+    const elapsed = cur - start;
+    if (positiveSteps >= 10 || (elapsed >= 5 && positiveSteps >= 5) || elapsed >= 25) {
+      break;
+    }
+  }
+  if (!Number.isFinite(minDelta)) {
+    return 0;
+  }
+  return Math.round(minDelta * 10000) / 10000;
+}
+
+/**
  * Generates the self-contained browser bootstrap script injected via
  * `Page.addScriptToEvaluateOnNewDocument` so:
  * 1. `localStorage` is seeded with a valid checksummed meta v2 envelope BEFORE Phaser reads it.
@@ -155,6 +186,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   });
 
   const embeddedBotPolicyFactory = createBotPolicyRuntime.toString();
+  const embeddedMeasureTimerResolution = measureTimerResolutionMs.toString();
 
   return `(function initAshtidePlaytestHarness(cfg) {
   if (window.__ashtidePlaytestInstalled) {
@@ -183,31 +215,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
   // Measure real timer granularity & COOP/COEP isolation before boot
   const crossOriginIsolated = Boolean(window.crossOriginIsolated);
-  const timerResolutionMs = (function measureTimerResolutionMs() {
-    let minDelta = Infinity;
-    let positiveSteps = 0;
-    const start = realPerfNow();
-    let prev = start;
-    for (let i = 0; i < 200000; i += 1) {
-      const cur = realPerfNow();
-      const diff = cur - prev;
-      if (diff > 0) {
-        positiveSteps += 1;
-        if (diff < minDelta) {
-          minDelta = diff;
-        }
-        prev = cur;
-      }
-      const elapsed = cur - start;
-      if (positiveSteps >= 10 || (elapsed >= 5 && positiveSteps > 0) || elapsed >= 8) {
-        break;
-      }
-    }
-    if (!Number.isFinite(minDelta)) {
-      return 0;
-    }
-    return Math.round(minDelta * 10000) / 10000;
-  })();
+  const timerResolutionMs = (${embeddedMeasureTimerResolution})(realPerfNow);
 
   // Passive WebGL / Canvas2D renderer detection (per-canvas WeakMap; never creates a conflicting context)
   let rendererType = 'unknown';

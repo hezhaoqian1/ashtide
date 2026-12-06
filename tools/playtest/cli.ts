@@ -17,6 +17,8 @@ import {
   evaluateComparableMultiRunSpread,
   evaluateMultiRunSpread,
   evaluatePolicyPairGate,
+  validateSimActiveCombatFrameWorkMs,
+  validateThrottleAndRedlineConsistency,
   type ComparableMultiRunSpreadResult,
 } from './stats.ts';
 import type {
@@ -442,10 +444,18 @@ export function validateRunReport(
       `[${label}] Sim turret mismatch: expected "${expectedSimTurretId}" for mode="${report.mode}", reported "${String(g.simTurretId)}"`,
     );
   }
-  if (report.mode === 'stress' && g.stressTargetCount !== undefined && g.stressTargetCount !== 200) {
+  if (report.mode === 'stress' && g.stressTargetCount !== 200) {
     errors.push(
       `[${label}] Stress target count mismatch: expected 200 for mode="stress", reported ${String(g.stressTargetCount)}`,
     );
+  }
+  const simActiveIssues = validateSimActiveCombatFrameWorkMs(report, label);
+  for (let i = 0; i < simActiveIssues.length; i += 1) {
+    errors.push(`[${label}] ${simActiveIssues[i]!}`);
+  }
+  const consistencyIssues = validateThrottleAndRedlineConsistency(report, label);
+  for (let i = 0; i < consistencyIssues.length; i += 1) {
+    errors.push(`[${label}] ${consistencyIssues[i]!}`);
   }
   if (g.seed === null || g.seed !== g.requestedSeed) {
     errors.push(

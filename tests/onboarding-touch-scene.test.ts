@@ -9696,4 +9696,411 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     }
     expect({ violations, samples }).toEqual({ violations: 0, samples: [] });
   });
+
+  it('54. [Wave-23C BUG-R7A-2] Read-only persistence modes (?tide=N & ?stress=N) honor unlocked turret equip across Armory UI, Showcase action/roster, storage sync, and next-run launch while preserving ?turret=X override precedence', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+
+    interface R7A2Access extends SceneTestAccess {
+      devCardsSelectedTurretId: string | null;
+      getSelectedArmoryTurretId(): string;
+      getShowcaseActionState(
+        turretId: string,
+        mode: 'unlock' | 'preview',
+        activeMidRunProgress: boolean,
+        restartArmed: boolean,
+      ): { readonly actionKind: string; readonly launchLabel: string };
+      handleArmoryTurretAction(index: number, fromPointer?: boolean): void;
+      handleShowcaseLaunchAction(fromPointerClick: boolean): void;
+      turretShowcase: {
+        open(
+          turretId: string,
+          mode: 'unlock' | 'preview',
+          bonuses?: { damageBonusRatio?: number; coolRateBonusRatio?: number },
+        ): void;
+        isOpen(): boolean;
+        close(): void;
+      };
+      showcaseRenderOptsScratch: {
+        activeTurretIndex: number;
+        equippedTurretIndex: number;
+      };
+    }
+
+    const seedStorage = (unlockedTurretIds: string[], selectedTurretId: string, ash = 300) => {
+      const seeded = migrateAndSanitizeMetaSave({
+        ash,
+        unlockedTurretIds,
+        selectedTurretId,
+        unlockedCardIds: [],
+        bonusLevels: {
+          hull_reinforce: 0,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      saveMetaSave(win.localStorage, seeded);
+    };
+
+    try {
+      // --- Part A: ?tide=5 read-only mode (devCardsMode === null, devTurretOverride === null) ---
+      win.location.search = '?tide=5';
+      seedStorage(['ashrain', 'ridgebreaker'], 'ashrain', 300);
+      const beforeRaw = win.localStorage.getItem(META_SAVE_KEY);
+      const setItemSpy = vi.spyOn(win.localStorage, 'setItem');
+
+      const tideScene = new AshtideScene();
+      tideScene.create();
+      const ts = tideScene as unknown as R7A2Access;
+
+      expect(ts.sim.tide).toBe(5);
+      expect(ts.sim.turret.spec.id).toBe('ashrain');
+      expect(ts.getSelectedArmoryTurretId()).toBe('ashrain');
+
+      // 1. Equip unlocked turret via Armory tile action -> Armory UI, Showcase CTA, Showcase roster all reflect ridgebreaker
+      ts.armoryOpen = true;
+      ts.handleArmoryTurretAction(1, true);
+      expect(ts.getSelectedArmoryTurretId()).toBe('ridgebreaker');
+
+      ts.renderOverlays();
+      expect(ts.armoryTurretSlots[1]!.subText.text).toBe('已装配出战');
+
+      expect(ts.getShowcaseActionState('ridgebreaker', 'preview', false, false).actionKind).toBe(
+        'launch',
+      );
+      expect(ts.getShowcaseActionState('ashrain', 'preview', false, false).actionKind).toBe(
+        'equip_and_launch',
+      );
+
+      ts.turretShowcase.open('ridgebreaker', 'preview', {
+        damageBonusRatio: 0,
+        coolRateBonusRatio: 0,
+      });
+      ts.renderOverlays();
+      expect(ts.showcaseRenderOptsScratch.equippedTurretIndex).toBe(1);
+      ts.turretShowcase.close();
+
+      // 2. External storage sync (ridgebreaker stays unlocked) MUST NOT wipe read-only turret selection
+      setItemSpy.mockRestore();
+      seedStorage(['ashrain', 'ridgebreaker'], 'ashrain', 360);
+      const setItemSpy2 = vi.spyOn(win.localStorage, 'setItem');
+      const revBeforeSync = ts.metaStoreRevision;
+      tideScene.getMetaStore().syncFromStorage();
+      expect(ts.metaStoreRevision).toBeGreaterThan(revBeforeSync);
+      expect(ts.getSelectedArmoryTurretId()).toBe('ridgebreaker');
+
+      // 3. Starting next run in ?tide=5 MUST launch with equipped ridgebreaker (not silently fall back to ashrain!)
+      ts.startNewRun(101);
+      expect(ts.sim.turret.spec.id).toBe('ridgebreaker');
+      expect(ts.sim.tide).toBe(5);
+
+      // 4. Showcase equip_and_launch switches back to ashrain and launches next run with ashrain
+      ts.armoryOpen = true;
+      ts.armoryMidRunRestartArmed = true;
+      ts.turretShowcase.open('ashrain', 'preview', {
+        damageBonusRatio: 0,
+        coolRateBonusRatio: 0,
+      });
+      expect(ts.getShowcaseActionState('ashrain', 'preview', true, true).actionKind).toBe(
+        'equip_and_launch',
+      );
+      ts.handleShowcaseLaunchAction(false);
+      expect(ts.armoryOpen).toBe(false);
+      expect(ts.sim.turret.spec.id).toBe('ashrain');
+
+      // 5. Equip ridgebreaker again, then store reset revokes ridgebreaker -> subscribe cleanly clears read-only selection
+      ts.armoryOpen = true;
+      ts.handleArmoryTurretAction(1, true);
+      expect(ts.getSelectedArmoryTurretId()).toBe('ridgebreaker');
+      tideScene.getMetaStore().resetForTesting({
+        ash: 360,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+      });
+      expect(ts.getSelectedArmoryTurretId()).toBe('ashrain');
+      expect(ts.devCardsSelectedTurretId).toBeNull();
+      expect(setItemSpy2).not.toHaveBeenCalled();
+      setItemSpy2.mockRestore();
+      ts.events.emit('shutdown');
+
+      // Restore original storage for stress & turret-override checks
+      win.localStorage.setItem(META_SAVE_KEY, beforeRaw!);
+
+      // --- Part B: ?stress=50 read-only mode honors unlocked turret equip in Armory/Showcase UI & across storage sync ---
+      win.location.search = '?stress=50';
+      seedStorage(['ashrain', 'ridgebreaker'], 'ashrain', 300);
+      const stressSpy = vi.spyOn(win.localStorage, 'setItem');
+
+      const stressScene = new AshtideScene();
+      stressScene.create();
+      const ss = stressScene as unknown as R7A2Access;
+
+      ss.armoryOpen = true;
+      ss.handleArmoryTurretAction(1, true);
+      expect(ss.getSelectedArmoryTurretId()).toBe('ridgebreaker');
+      expect(ss.getShowcaseActionState('ridgebreaker', 'preview', false, false).actionKind).toBe(
+        'launch',
+      );
+      ss.turretShowcase.open('ridgebreaker', 'preview', {
+        damageBonusRatio: 0,
+        coolRateBonusRatio: 0,
+      });
+      ss.renderOverlays();
+      expect(ss.showcaseRenderOptsScratch.equippedTurretIndex).toBe(1);
+      ss.turretShowcase.close();
+
+      expect(stressSpy).not.toHaveBeenCalled();
+      stressSpy.mockRestore();
+      ss.events.emit('shutdown');
+
+      // --- Part C: Explicit ?turret=ashlance preserves strict devTurretOverride precedence over read-only equip ---
+      win.location.search = '?tide=5&turret=ashlance';
+      seedStorage(['ashrain', 'ridgebreaker', 'ashlance'], 'ashrain', 300);
+      const overrideSpy = vi.spyOn(win.localStorage, 'setItem');
+
+      const overrideScene = new AshtideScene();
+      overrideScene.create();
+      const os = overrideScene as unknown as R7A2Access;
+
+      expect(os.sim.turret.spec.id).toBe('ashlance');
+      os.armoryOpen = true;
+      os.handleArmoryTurretAction(1, true);
+      os.startNewRun(202);
+      expect(os.sim.turret.spec.id).toBe('ashlance');
+      expect(overrideSpy).not.toHaveBeenCalled();
+      overrideSpy.mockRestore();
+      os.events.emit('shutdown');
+    } finally {
+      win.location.search = prevSearch;
+    }
+  });
+
+  it('55. [Wave-23C R7B-02] Onboarding Step 1/2 defers cleanly during Boss warning banner (bossWarnTakingTop) and suppresses all onboarding cues & dead throttle highlight during boss_intro while freezing onboarding timers', () => {
+    interface R7B02Access extends SceneTestAccess {
+      bossPresentation: {
+        getState(): {
+          warning: { warningActive: boolean; bannerAlpha: number };
+        };
+      };
+      updateVisualEffects(rawDtMs: number, effDtMs: number, frozenDtMs: number): void;
+    }
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as R7B02Access;
+
+    // Advance past opening tide banner -> Step 1 top banner visible
+    advanceMs(scene, 1600, 50);
+    expect(s.bannerTimerMs).toBe(0);
+    expect(s.onboardingFlow.getStep()).toBe('aim');
+    expect(s.onboardingStepTagLabel.visible).toBe(true);
+    expect(s.onboardingPromptLabel.visible).toBe(true);
+
+    // --- Part A: Trigger live Boss warning banner (bossWarnTakingTop) during combat ---
+    const triggerBossWarning = () => {
+      s.sim.phase = 'combat';
+      s.sim.tide = 5;
+      s.sim.tideState.tideTick = 90;
+      s.sim.tideState.pendingSpawns = [
+        {
+          spawnAtTick: 180,
+          laneX: 270,
+          spec: {
+            id: 'tidebringer-ironspine',
+            name: '铁脊执潮者',
+            archetype: 'warden',
+            maxHp: 780,
+            maxShield: 240,
+            armor: 18,
+            speed: 38,
+            radius: 44,
+            contactDamage: 50,
+            reward: 120,
+            isBoss: true,
+            formIndex: 1,
+            tidebringerId: 'tidebringer-ironspine',
+          },
+        },
+      ];
+      s.updateVisualEffects(120, 120, 0);
+    };
+
+    triggerBossWarning();
+    const warnState = s.bossPresentation.getState().warning;
+    expect(warnState.warningActive).toBe(true);
+    expect(warnState.bannerAlpha).toBeGreaterThan(0.02);
+
+    // 1. Step 1 top banner defers cleanly while Boss warning banner owns top corridor (0% overlap)
+    s.renderHud();
+    expect(s.onboardingStepTagLabel.visible).toBe(false);
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+    expect(s.isBossOnboardingBannerActive()).toBe(false);
+    expect(s.getCombatOnboardingBannerBottomY(false)).toBe(0);
+    // Deferred Step-1 road hint pill stays clear at y=510 & overheat reticle label dodges it
+    expect(s.onboardingRoadHintLabel!.visible).toBe(true);
+    s.sim.turret.overheated = true;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+    s.aimX = 270;
+    s.aimY = 510;
+    s.renderWorld(1);
+    expect(Math.abs(s.overheatReticleLabel.y - 510)).toBeGreaterThanOrEqual(22);
+    s.sim.turret.overheated = false;
+    s.sim.turret.heat = 0;
+
+    // 2. Complete Step 1 -> enters Step 2 with active ✓ 瞄准就绪 confirm toast; Boss warning defers BOTH banner AND confirm timer!
+    s.onboardingFlow.recordAimMove(180, 420);
+    s.onboardingFlow.recordAimMove(310, 420);
+    s.onboardingFlow.recordHit(1);
+    expect(s.onboardingFlow.getStep()).toBe('throttle_redline');
+    const confirmBeforeWait = s.onboardingFlow.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 0,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(confirmBeforeWait.confirmAlpha).toBe(1);
+
+    // Tick > ONBOARDING_CONFIRM_STEP_MS (1100ms) while Boss warning stays active -> confirm toast stays frozen!
+    for (let i = 0; i < 15; i += 1) {
+      s.sim.tideState.tideTick = 90;
+      s.sim.phase = 'combat';
+      scene.update(2000 + i * 100, 100);
+    }
+    expect(s.bossPresentation.getState().warning.warningActive).toBe(true);
+    expect(s.onboardingStepTagLabel.visible).toBe(false);
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+    const confirmAfterWarnWait = s.onboardingFlow.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 0,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(confirmAfterWarnWait.confirmAlpha).toBe(1);
+
+    // --- Part B: boss_intro phase suppresses ALL onboarding cues (Step 1 & Step 2) and dead throttle highlight ---
+    // Clear Boss warning so only sim.phase === 'boss_intro' is active
+    s.sim.tideState.pendingSpawns = [];
+    s.updateVisualEffects(400, 400, 0);
+    expect(s.bossPresentation.getState().warning.warningActive).toBe(false);
+
+    // 1. Step 2 during boss_intro: zero labels, zero banner, zero pulsing throttle bracket or downward indicator!
+    s.sim.phase = 'boss_intro';
+    s.bannerTimerMs = 0;
+    s.hudGfx.clear();
+    s.renderOnboardingHud(s.hudGfx, true);
+    expect(s.onboardingStepTagLabel.visible).toBe(false);
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+    expect(s.onboardingRoadHintLabel!.visible).toBe(false);
+    expect(s.hudGfx.fillRects).toHaveLength(0);
+    expect(s.hudGfx.fillTriangleCalls).toBe(0);
+    expect(s.isBossOnboardingBannerActive()).toBe(false);
+    expect(s.getCombatOnboardingBannerBottomY(true)).toBe(0);
+
+    // Full renderHud() in boss_intro also leaves all onboarding labels hidden
+    s.renderHud();
+    expect(s.onboardingStepTagLabel.visible).toBe(false);
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+
+    // Confirm timer also stays frozen across boss_intro ticks
+    for (let i = 0; i < 15; i += 1) {
+      s.sim.phase = 'boss_intro';
+      scene.update(4000 + i * 100, 100);
+    }
+    const confirmAfterIntroWait = s.onboardingFlow.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 0,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(confirmAfterIntroWait.confirmAlpha).toBe(1);
+
+    // 2. Returning to combat cleanly resumes Step 2 onboarding banner & throttle highlight
+    s.sim.phase = 'combat';
+    s.hudGfx.clear();
+    s.renderOnboardingHud(s.hudGfx, true);
+    expect(s.onboardingStepTagLabel.visible).toBe(true);
+    expect(s.hudGfx.fillRects.length).toBeGreaterThan(0);
+    expect(s.hudGfx.fillTriangleCalls).toBeGreaterThan(0);
+
+    s.events.emit('shutdown');
+
+    // 3. Fresh Step 1 (aim) during boss_intro also draws zero banners, zero aim chevrons, zero road hint
+    const step1Scene = new AshtideScene();
+    step1Scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    step1Scene.create();
+    const s1 = step1Scene as unknown as R7B02Access;
+    s1.bannerTimerMs = 0;
+    s1.sim.phase = 'boss_intro';
+    s1.hudGfx.clear();
+    s1.renderOnboardingHud(s1.hudGfx, true);
+    expect(s1.onboardingStepTagLabel.visible).toBe(false);
+    expect(s1.onboardingPromptLabel.visible).toBe(false);
+    expect(s1.onboardingRoadHintLabel!.visible).toBe(false);
+    expect(s1.hudGfx.fillRects).toHaveLength(0);
+    expect(s1.hudGfx.fillTriangleCalls).toBe(0);
+    s1.events.emit('shutdown');
+  });
+
+  it('56. [Wave-23C R7B-03] Desktop onboardingHintLabel (y=772) and its micro-pill backdrop hide immediately on openArmory(), stay hidden across updateVisualEffects/renderHud while armoryOpen, and restore cleanly on resume', () => {
+    interface R7B03Access extends SceneTestAccess {
+      onboardingHintMs: number;
+      closeArmoryResumeRun(fromPointerClick?: boolean): void;
+      updateVisualEffects(rawDtMs: number, effDtMs: number, frozenDtMs: number): void;
+    }
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as R7B03Access;
+
+    const hintBackdropRects = () =>
+      s.hudGfx.fillRects.filter((r) => r.y === 762 && r.h === 20 && r.color === 0x0d1015);
+
+    // 1. Fresh desktop boot preserves legacy PC hint & micro-pill backdrop contract
+    expect(s.touchTracker.isTouchModeActive()).toBe(false);
+    expect(s.onboardingHintMs).toBeGreaterThan(0);
+    expect(s.onboardingHintLabel.visible).toBe(true);
+    s.renderHud();
+    expect(hintBackdropRects()).toHaveLength(1);
+
+    // 2. openArmory() immediately hides onboardingHintLabel (zero bleed-through on Armory panel)
+    s.openArmory(0);
+    expect(s.armoryOpen).toBe(true);
+    expect(s.onboardingHintLabel.visible).toBe(false);
+
+    // 3. renderHud() while armoryOpen draws ZERO micro-pill backdrop at y=762 and keeps label hidden
+    s.renderHud();
+    expect(s.onboardingHintLabel.visible).toBe(false);
+    expect(hintBackdropRects()).toHaveLength(0);
+
+    // 4. updateVisualEffects() while armoryOpen with onboardingHintMs > 0 MUST NOT resurrect label
+    expect(s.onboardingHintMs).toBeGreaterThan(0);
+    s.updateVisualEffects(16.67, 16.67, 0);
+    expect(s.onboardingHintLabel.visible).toBe(false);
+
+    // 5. Resuming run via closeArmoryResumeRun() while onboardingHintMs > 0 restores BOTH label and backdrop cleanly
+    s.closeArmoryResumeRun(false);
+    expect(s.armoryOpen).toBe(false);
+    s.renderHud();
+    expect(hintBackdropRects()).toHaveLength(1);
+    expect(s.onboardingHintLabel.visible).toBe(true);
+
+    s.events.emit('shutdown');
+  });
 });
