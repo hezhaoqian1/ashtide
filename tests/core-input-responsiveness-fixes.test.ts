@@ -276,6 +276,7 @@ type SceneProbe = InstanceType<typeof MockSceneBase> & {
     }): void;
     onPointerUp(pointerId: number, nowMs?: number): void;
     isUiPointerCaptured(id: number): boolean;
+    isPointerSuppressed(id: number): boolean;
     isAimPointerActive(): boolean;
     isCoolPadHeld(): boolean;
     getAimPointerId(): number | null;
@@ -287,6 +288,7 @@ type SceneProbe = InstanceType<typeof MockSceneBase> & {
   isManualCoolEngaged(): boolean;
   enterUpgradePhase(): void;
   openArmory(inputLockMs?: number): void;
+  closeArmoryResumeRun(fromPointerClick?: boolean): void;
 };
 
 function makeStaticTideProvider(
@@ -951,6 +953,152 @@ describe('Core Input Responsiveness P1/P2 Fixes', () => {
         s.input.emit('pointerup', makeMousePointer(200, 20, 0, false, false));
         expect(s.touchTracker.isUiPointerCaptured(0)).toBe(false);
         expect(s.pillPointerCaptured).toBe(false);
+        expect(s.activePointerIds.size).toBe(0);
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    });
+
+    it('3d. preserves macOS Ctrl+Click right-click emulation (button=0, leftDown=false, rightDown=true) over Top HUD, [M] pill, and battlefield without toggling UI or claiming desktop aim', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+
+      try {
+        s.sim = makeCombatSim('ashrain', 8223);
+        s.sim.turret.heat = 60;
+        s.input.emit('pointermove', makeMousePointer(270, 380, 0, false, false));
+
+        // macOS Ctrl+Click over Top HUD (y = 20): engages RMB cool-vent without UI capture or aim snap
+        s.fireInputBufferMs = 120;
+        s.input.emit('pointerdown', makeMousePointer(150, 20, 0, false, true));
+        expect(s.pointerDownRight).toBe(true);
+        expect(s.pointerDownLeft).toBe(false);
+        expect(s.fireInputBufferMs).toBe(0);
+        expect(s.heldDesktopAimPointerId).toBeNull();
+        expect(s.touchTracker.isAimPointerActive()).toBe(false);
+        expect(s.touchTracker.isUiPointerCaptured(0)).toBe(false);
+        expect(s.aimX).toBe(270);
+        expect(s.aimY).toBe(380);
+        expect(s.isManualCoolEngaged()).toBe(true);
+        s.input.emit('pointerup', makeMousePointer(150, 20, 0, false, false));
+        expect(s.pointerDownRight).toBe(false);
+        expect(s.activePointerIds.size).toBe(0);
+
+        // macOS Ctrl+Click over [M] accessibility pill (411, 933): MUST NOT toggle mute or capture UI
+        const mutedBefore = s.audioMuted;
+        s.input.emit('pointerdown', makeMousePointer(411, 933, 0, false, true));
+        expect(s.audioMuted).toBe(mutedBefore);
+        expect(s.pointerDownRight).toBe(true);
+        expect(s.pointerDownLeft).toBe(false);
+        expect(s.touchTracker.isUiPointerCaptured(0)).toBe(false);
+        s.input.emit('pointerup', makeMousePointer(411, 933, 0, false, false));
+        expect(s.pointerDownRight).toBe(false);
+
+        // macOS Ctrl+Click on battlefield: engages cool-vent and NEVER claims LMB / desktop aim pointer
+        s.fireInputBufferMs = 120;
+        s.input.emit('pointerdown', makeMousePointer(310, 350, 0, false, true));
+        expect(s.pointerDownRight).toBe(true);
+        expect(s.pointerDownLeft).toBe(false);
+        expect(s.fireInputBufferMs).toBe(0);
+        expect(s.heldDesktopAimPointerId).toBeNull();
+        expect(s.touchTracker.isAimPointerActive()).toBe(false);
+        expect(s.computeHoldFire()).toBe(false);
+        expect(s.isManualCoolEngaged()).toBe(true);
+        s.input.emit('pointerup', makeMousePointer(310, 350, 0, false, false));
+        expect(s.pointerDownRight).toBe(false);
+        expect(s.activePointerIds.size).toBe(0);
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    });
+
+    it('3e. keeps modal-suppressed LMB (isPointerSuppressed(0) after Armory [H]/[ESC] beginModalSession) from flipping pointerDownLeft=true or clearing pillPointerCaptured on chorded RMB release', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+
+      try {
+        s.sim = makeCombatSim('ashrain', 8224);
+
+        // Hold chorded LMB + RMB on battlefield
+        s.input.emit('pointerdown', makeMousePointer(270, 400, 0, true, false));
+        s.input.emit('pointerdown', makeMousePointer(270, 400, 2, true, true));
+        expect(s.touchTracker.getAimPointerId()).toBe(0);
+        expect(s.pointerDownLeft).toBe(true);
+        expect(s.pointerDownRight).toBe(true);
+
+        // Open Armory via [H] and close via [ESC] -> pointer 0 is modal-suppressed until LMB lifts
+        const keyH = s.keysByCode.get(72)!;
+        const keyEsc = s.keysByCode.get(27)!;
+        keyH.emit('down', keyH, { repeat: false });
+        expect(s.armoryOpen).toBe(true);
+        expect(s.touchTracker.isPointerSuppressed(0)).toBe(true);
+        expect(s.pointerDownLeft).toBe(false);
+        expect(s.pointerDownRight).toBe(false);
+        keyEsc.emit('down', keyEsc, { repeat: false });
+        expect(s.armoryOpen).toBe(false);
+        expect(s.touchTracker.isPointerSuppressed(0)).toBe(true);
+        expect(s.pointerDownLeft).toBe(false);
+
+        // Simulate pillPointerCaptured also set (e.g. closeArmoryResumeRun(true)) & release chorded RMB while LMB stays held
+        s.pillPointerCaptured = true;
+        s.input.emit('pointerup', makeMousePointer(270, 400, 2, true, false));
+        expect(s.touchTracker.isPointerSuppressed(0)).toBe(true);
+        expect(s.pointerDownRight).toBe(false);
+        expect(s.pointerDownLeft).toBe(false);
+        expect(s.pillPointerCaptured).toBe(true);
+
+        // Releasing LMB finally clears modal suppression & pillPointerCaptured cleanly
+        s.input.emit('pointerup', makeMousePointer(270, 400, 0, false, false));
+        expect(s.touchTracker.isPointerSuppressed(0)).toBe(false);
+        expect(s.pointerDownLeft).toBe(false);
+        expect(s.pillPointerCaptured).toBe(false);
+        expect(s.activePointerIds.size).toBe(0);
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    });
+
+    it('3f. battlefield LMB+RMB with LMB released first clears pointerDownLeft, calls touchTracker.onPointerUp(0), and preserves pointerDownRight=true until RMB releases', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+
+      try {
+        s.sim = makeCombatSim('ashrain', 8225);
+        s.sim.turret.heat = 55;
+
+        // Hold LMB then chord RMB on battlefield
+        s.input.emit('pointerdown', makeMousePointer(270, 400, 0, true, false));
+        s.input.emit('pointerdown', makeMousePointer(270, 400, 2, true, true));
+        expect(s.touchTracker.getAimPointerId()).toBe(0);
+        expect(s.pointerDownLeft).toBe(true);
+        expect(s.pointerDownRight).toBe(true);
+
+        // Release LMB first while RMB remains held
+        const onUpSpy = vi.spyOn(s.touchTracker, 'onPointerUp');
+        s.input.emit('pointerup', makeMousePointer(270, 400, 0, false, true));
+        expect(onUpSpy).toHaveBeenCalledWith(0, expect.any(Number));
+        expect(s.touchTracker.isAimPointerActive()).toBe(false);
+        expect(s.touchTracker.getAimPointerId()).toBeNull();
+        expect(s.pointerDownLeft).toBe(false);
+        expect(s.heldDesktopAimPointerId).toBeNull();
+        expect(s.pointerDownRight).toBe(true);
+        expect(s.activePointerIds.has(0)).toBe(true);
+        expect(s.isManualCoolEngaged()).toBe(true);
+        onUpSpy.mockRestore();
+
+        // Mouse drag while RMB stays held continues updating aim smoothly
+        s.input.emit('pointermove', makeMousePointer(340, 320, 2, false, true));
+        expect(s.aimX).toBe(340);
+        expect(s.aimY).toBe(320);
+        expect(s.pointerDownRight).toBe(true);
+
+        // Finally release RMB -> clears pointerDownRight & activePointerIds cleanly
+        s.input.emit('pointerup', makeMousePointer(340, 320, 2, false, false));
+        expect(s.pointerDownRight).toBe(false);
+        expect(s.pointerDownLeft).toBe(false);
         expect(s.activePointerIds.size).toBe(0);
       } finally {
         scene.events.emit('shutdown');

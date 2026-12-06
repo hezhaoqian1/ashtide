@@ -10376,8 +10376,10 @@ export class AshtideScene extends Phaser.Scene {
       const useTouchHit = wasTouch || this.touchTracker.isTouchModeActive();
       this.soundEngine.unlock();
       const isRightClick =
-        !wasTouch && (pointer.button === 2 || (pointer.button !== 0 && pointer.rightButtonDown()));
-      const isLeftClick = wasTouch || pointer.button === 0;
+        !wasTouch &&
+        (pointer.button === 2 ||
+          (pointer.rightButtonDown() && (pointer.button !== 0 || !pointer.leftButtonDown())));
+      const isLeftClick = wasTouch || (!isRightClick && pointer.button === 0);
 
       // Accessibility pills remain interactive across all phases (including upgrade/end overlays)
       // without triggering card picks, restart, or interrupting active multi-touch aim.
@@ -11082,7 +11084,10 @@ export class AshtideScene extends Phaser.Scene {
         }
         this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
       } else {
-        const uiStillCaptured = !wasTouch && this.touchTracker.isUiPointerCaptured(pointerId);
+        const uiStillCaptured =
+          !wasTouch &&
+          (this.touchTracker.isUiPointerCaptured(pointerId) ||
+            this.touchTracker.isPointerSuppressed(pointerId));
         if (!uiStillCaptured) {
           this.pillPointerCaptured = false;
         }
