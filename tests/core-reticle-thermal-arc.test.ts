@@ -430,6 +430,8 @@ type SceneProbe = InstanceType<typeof MockSceneBase> & {
   visualTimeMs: number;
   wasInThermalBrink: boolean;
   thermalBrinkAudioCooldownMs: number;
+  reticleThermalVisualBrink: boolean;
+  reticleThermalVisualBrinkCooldownMs: number;
   manualCoolEngageMs: number;
   overheatUnlockReticleMs: number;
   reticleThrottleShiftMs: number;
@@ -1103,6 +1105,9 @@ describe('Core Tactile Feel #3 — Diegetic r=10 Reticle Thermal Arc & Redline S
         (0.7 / 0.9) * Math.PI * 2,
         4,
       );
+
+      // Advance >= 340ms visual Brink anti-strobe re-entry guard while cool (heatFrac = 0.50 < 0.80) before verifying #22 Brink entry
+      s.updateVisualEffects(340, 340, 0, 340);
 
       // With #22 at 79.2% raw heat -> heatFrac = 0.792 / 0.90 = 0.88 -> Overheat Brink!
       s.sim.turret.heat = maxHeat * 0.792;
@@ -2191,11 +2196,12 @@ describe('Core Tactile Feel #3 — Diegetic r=10 Reticle Thermal Arc & Redline S
       expect(brinkC.thermalArc[0]!.color).toBe(0xf27d5f);
       expect(brinkC.redlineTick).toHaveLength(0);
 
-      // Cool below exit hysteresis & let cooldown expire, then verify Tier 1 armed Brink also fires
+      // Cool below exit hysteresis & let both audio (850ms) and visual (340ms) Brink cooldowns expire, then verify Tier 1 armed Brink also fires
       s.sim.turret.throttleTier = 1;
       em.furnaceOverpressureArmed = true;
       em.furnaceStacks = 2;
       s.sim.turret.heat = maxHeat * 0.7;
+      s.updateVisualEffects(16, 16, 0, 16);
       s.updateVisualEffects(900, 900, 0, 900);
       expect(s.wasInThermalBrink).toBe(false);
       expect(s.thermalBrinkAudioCooldownMs).toBe(0);
@@ -2238,6 +2244,9 @@ describe('Core Tactile Feel #3 — Diegetic r=10 Reticle Thermal Arc & Redline S
       expect(customC.thermalArc[0]!.color).toBe(0xf5be58);
       expect(customC.redlineTick).toHaveLength(2);
       expect(customC.redlineTick[0]!.color).toBe(0xfef3c7);
+
+      // Advance >= 340ms visual Brink anti-strobe re-entry guard while below exit threshold (heatFrac = 0.75 < 0.80) before verifying 88% Brink entry
+      s.updateVisualEffects(340, 340, 0, 340);
 
       // 84% above redlineMax (80%) and below Brink (88%) -> below-redline arc + tickHot = false (0xf5be58 ON / 0xd4a458 OFF)
       s.sim.turret.heat = maxHeat * 0.84;
@@ -2422,6 +2431,483 @@ describe('Core Tactile Feel #3 — Diegetic r=10 Reticle Thermal Arc & Redline S
       s.fxGfx.recordPaths = false;
     } finally {
       scene.events.emit('shutdown');
+    }
+  });
+
+  it('10. prevents 8.9 Hz visual Brink strobe via 0.88/0.80 hysteresis + >= 340ms monotonic re-entry guard across vanilla ashrain, #22 hover, synthetic kill-refund spikes, Armory/lifecycle & Canvas2D parity', () => {
+    const fixedDtMs = 1000 / TICK_RATE;
+
+    // 10a. Real stepSim() vanilla ashrain Tier 1 climb across 88% (heat = 85.2 -> 91+):
+    // must produce strictly 1 single OFF -> ON visual Brink transition (0 gold <-> crimson oscillations)
+    // under BOTH Flash-ON and Flash-OFF + reducedMotion.
+    for (const mode of [
+      {
+        label: 'Flash-ON',
+        accessibility: { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0, reducedMotion: false },
+        prefersRM: false,
+        brinkColor: 0xf27d5f,
+      },
+      {
+        label: 'Flash-OFF+reducedMotion',
+        accessibility: { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0, reducedMotion: true },
+        prefersRM: true,
+        brinkColor: 0xe86d50,
+      },
+    ] as const) {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.sim = makeCombatSim('ashrain', 9110);
+        s.sim.ashers[0]!.hp = 100_000;
+        s.sim.ashers[0]!.maxHp = 100_000;
+        s.aimX = TURRET_X;
+        s.aimY = 360;
+        s.accessibility = { ...mode.accessibility };
+        s.prefersReducedMotion = mode.prefersRM;
+        s.fxGfx.recordTriangles = true;
+
+        const maxHeat = s.sim.turret.spec.maxHeat;
+        s.sim.turret.throttleTier = 1;
+        s.sim.turret.heat = maxHeat * 0.852;
+        s.sim.turret.fireCooldown = 0;
+
+        let rawCrossUp = 0;
+        let rawCrossDown = 0;
+        let prevRawBrink = false;
+        let visualOnTransitions = 0;
+        let visualOffTransitions = 0;
+        let prevVisualBrink = false;
+
+        for (let tick = 0; tick < 90 && !s.sim.turret.overheated; tick += 1) {
+          s.updateVisualEffects(fixedDtMs, fixedDtMs, 0, fixedDtMs);
+          stepSim(s.sim, { aimX: s.aimX, aimY: s.aimY, holdFire: true, throttleTier: 1 });
+          if (s.sim.turret.overheated) break;
+          const rawBrink = s.sim.turret.heat / maxHeat >= 0.88 - 1e-9;
+          if (rawBrink && !prevRawBrink) rawCrossUp += 1;
+          if (!rawBrink && prevRawBrink) rawCrossDown += 1;
+          prevRawBrink = rawBrink;
+
+          s.fxGfx.clear();
+          s.renderWorld(1);
+          const c = classifyReticleRingTris(
+            s.fxGfx.triangles,
+            s.lastReticleX,
+            s.lastReticleY,
+            s.lastReticleColor,
+          );
+          expect(c.thermalArc.length, `${mode.label} tick=${tick}: arc rendered`).toBeGreaterThan(0);
+          const isVisualBrink = c.thermalArc[0]!.color === mode.brinkColor;
+          if (isVisualBrink && !prevVisualBrink) visualOnTransitions += 1;
+          if (!isVisualBrink && prevVisualBrink) visualOffTransitions += 1;
+          prevVisualBrink = isVisualBrink;
+          if (s.sim.turret.heat >= maxHeat * 0.925) break;
+        }
+
+        // Confirm real sawtooth genuinely crossed 88% up & down multiple times during climb
+        expect(rawCrossUp, `${mode.label}: real ashrain sawtooth crosses >= 88% multiple times`).toBeGreaterThanOrEqual(3);
+        expect(rawCrossDown, `${mode.label}: real ashrain sawtooth dips < 88% multiple times`).toBeGreaterThanOrEqual(2);
+        // Visual Brink MUST transition OFF -> ON strictly ONCE with 0 gold <-> crimson drop-backs
+        expect(visualOnTransitions, `${mode.label}: strictly 1 OFF -> ON visual Brink entry`).toBe(1);
+        expect(visualOffTransitions, `${mode.label}: 0 ON -> OFF visual Brink strobe drop-backs`).toBe(0);
+
+        s.fxGfx.recordTriangles = false;
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    }
+
+    // 10b. Real stepSim() ashrain Tier 1 + #22 Redline Governor + Armory cooling_manifold Lv5 hover across 79.20:
+    // raw heatFrac oscillates across 0.88 dozens of times at 8.9 Hz, yet visual Brink emits 0 flicker cycles!
+    {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        const sim = createSimState(9111, {
+          ...turretDefToCreateSimOptions(TURRET_BY_ID.ashrain, { coolRateBonusRatio: 0.15 }),
+          tideProvider: makeStaticTideProvider(
+            { ...DEFAULT_ASHER_SPEC, maxHp: 100_000, speed: 0 },
+            { count: 1, startDelayTicks: 9999 },
+          ),
+        });
+        sim.phase = 'combat';
+        sim.ashers = [
+          {
+            id: 952,
+            kind: 'ashling',
+            name: DEFAULT_ASHER_SPEC.name,
+            archetype: DEFAULT_ASHER_SPEC.archetype,
+            x: TURRET_X,
+            y: 360,
+            vx: 0,
+            vy: 0,
+            radius: 17,
+            hp: 100_000,
+            maxHp: 100_000,
+            shield: 0,
+            maxShield: 0,
+            armor: 0,
+            hardness: 0,
+            speed: 0,
+            contactDamage: 10,
+            reward: 5,
+            formIndex: 0,
+            hitFlashMs: 0,
+            isBoss: false,
+          },
+        ];
+        sim.turret.overheated = false;
+        sim.turret.throttleTier = 1;
+        sim.turret.fireCooldown = 0;
+        sim.expansionMods = {
+          ...(sim.expansionMods ?? ({} as NonNullable<SimState['expansionMods']>)),
+          hasRedlineGovernor: true,
+          redlineGovHeatMult: 0.88,
+          redlineGovForcedOverheatRatio: 0.9,
+        };
+        const maxHeat = sim.turret.spec.maxHeat;
+        const govCap = maxHeat * 0.9;
+        sim.turret.heat = maxHeat * 0.764;
+        s.sim = sim;
+        s.aimX = TURRET_X;
+        s.aimY = 360;
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+        s.prefersReducedMotion = false;
+        s.fxGfx.recordTriangles = true;
+
+        let rawCrossUp = 0;
+        let rawCrossDown = 0;
+        let prevRawBrink = false;
+        let visualOnTransitions = 0;
+        let visualOffTransitions = 0;
+        let prevVisualBrink = false;
+
+        for (let tick = 0; tick < 360 && !s.sim.turret.overheated; tick += 1) {
+          s.updateVisualEffects(fixedDtMs, fixedDtMs, 0, fixedDtMs);
+          stepSim(s.sim, { aimX: s.aimX, aimY: s.aimY, holdFire: true, throttleTier: 1 });
+          if (s.sim.turret.overheated) break;
+          const rawBrink = s.sim.turret.heat / govCap >= 0.88 - 1e-9;
+          if (rawBrink && !prevRawBrink) rawCrossUp += 1;
+          if (!rawBrink && prevRawBrink) rawCrossDown += 1;
+          prevRawBrink = rawBrink;
+
+          s.fxGfx.clear();
+          s.renderWorld(1);
+          const c = classifyReticleRingTris(
+            s.fxGfx.triangles,
+            s.lastReticleX,
+            s.lastReticleY,
+            s.lastReticleColor,
+          );
+          const isVisualBrink = c.thermalArc[0]!.color === 0xf27d5f;
+          if (isVisualBrink && !prevVisualBrink) visualOnTransitions += 1;
+          if (!isVisualBrink && prevVisualBrink) visualOffTransitions += 1;
+          prevVisualBrink = isVisualBrink;
+        }
+
+        expect(rawCrossUp, '#22 hover: raw 79.20 upward crossings >= 20').toBeGreaterThanOrEqual(20);
+        expect(rawCrossDown, '#22 hover: raw 79.20 downward crossings >= 20').toBeGreaterThanOrEqual(20);
+        expect(visualOnTransitions, '#22 hover: strictly 1 visual Brink entry').toBe(1);
+        expect(visualOffTransitions, '#22 hover: 0 visual Brink flicker cycles').toBe(0);
+
+        s.fxGfx.recordTriangles = false;
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    }
+
+    // 10c. Clean 0.88 / 0.80 hysteresis band & strict < 0.80 exit
+    {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.sim = makeCombatSim('ashrain', 9112);
+        s.aimX = 270;
+        s.aimY = 360;
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+        s.prefersReducedMotion = false;
+        s.fxGfx.recordTriangles = true;
+        const maxHeat = s.sim.turret.spec.maxHeat;
+
+        // Enter Brink at 0.88 -> arms & holds 340ms anti-strobe guard while active
+        s.sim.turret.heat = maxHeat * 0.88;
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        let c = classifyReticleRingTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY, s.lastReticleColor);
+        expect(c.thermalArc[0]!.color).toBe(0xf27d5f);
+        expect(s.reticleThermalVisualBrink).toBe(true);
+        expect(s.reticleThermalVisualBrinkCooldownMs).toBe(340);
+
+        // Stay latched in [0.80, 0.88) and confirm cooldown does NOT decay while Brink remains active
+        for (const frac of [0.875, 0.84, 0.805, 0.8] as const) {
+          s.sim.turret.heat = maxHeat * frac;
+          s.updateVisualEffects(200, 200, 0, 200);
+          s.fxGfx.clear();
+          s.renderWorld(1);
+          c = classifyReticleRingTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY, s.lastReticleColor);
+          expect(c.thermalArc[0]!.color, `frac=${frac}: stays Brink crimson in hysteresis band`).toBe(0xf27d5f);
+          expect(s.reticleThermalVisualBrink, `frac=${frac}: visualBrink latched true`).toBe(true);
+          expect(s.reticleThermalVisualBrinkCooldownMs, `frac=${frac}: 340ms guard held while active`).toBe(340);
+        }
+
+        // Drop strictly < 0.80 (0.79) -> exits cleanly back to Redline gold & arms 340ms re-entry guard
+        s.sim.turret.heat = maxHeat * 0.79;
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        c = classifyReticleRingTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY, s.lastReticleColor);
+        expect(c.thermalArc[0]!.color).toBe(0xf5be58);
+        expect(s.reticleThermalVisualBrink).toBe(false);
+        expect(s.reticleThermalVisualBrinkCooldownMs).toBe(340);
+
+        // Also stays cleanly Below Redline at 0.50
+        s.sim.turret.heat = maxHeat * 0.5;
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        c = classifyReticleRingTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY, s.lastReticleColor);
+        expect(c.thermalArc[0]!.color).toBe(0xe0be8a);
+        expect(s.reticleThermalVisualBrink).toBe(false);
+
+        s.fxGfx.recordTriangles = false;
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    }
+
+    // 10d. Rapid synthetic kill-refund oscillation (0.90 -> 0.70 -> 0.90 every 50ms over 1500ms)
+    // + monotonic re-entry guard across Armory & backwards clock
+    {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.sim = makeCombatSim('ashrain', 9113);
+        s.aimX = 270;
+        s.aimY = 360;
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+        s.prefersReducedMotion = false;
+        s.fxGfx.recordTriangles = true;
+        const maxHeat = s.sim.turret.spec.maxHeat;
+
+        const transitions: Array<{ readonly t: number; readonly toBrink: boolean }> = [];
+        let prevVisualBrink = false;
+        for (let step = 0; step <= 30; step += 1) {
+          const t = step * 50;
+          const frac = step % 2 === 0 ? 0.9 : 0.7;
+          s.sim.turret.heat = maxHeat * frac;
+          if (step > 0) {
+            s.updateVisualEffects(50, 50, 0, 50);
+          }
+          s.fxGfx.clear();
+          s.renderWorld(1);
+          const c = classifyReticleRingTris(
+            s.fxGfx.triangles,
+            s.lastReticleX,
+            s.lastReticleY,
+            s.lastReticleColor,
+          );
+          const isVisualBrink = c.thermalArc[0]!.color === 0xf27d5f;
+          if (isVisualBrink !== prevVisualBrink) {
+            transitions.push({ t, toBrink: isVisualBrink });
+            prevVisualBrink = isVisualBrink;
+          }
+        }
+
+        // Verify Brink actually re-entered after >= 340ms (not permanently stuck OFF)
+        const onTimes = transitions.filter((tr) => tr.toBrink).map((tr) => tr.t);
+        const offTimes = transitions.filter((tr) => !tr.toBrink).map((tr) => tr.t);
+        expect(onTimes.length).toBeGreaterThanOrEqual(3);
+        expect(offTimes.length).toBeGreaterThanOrEqual(2);
+
+        // Every OFF -> next ON gap must be >= 340ms
+        for (let i = 0; i < offTimes.length; i += 1) {
+          const nextOn = onTimes.find((tOn) => tOn > offTimes[i]!);
+          if (nextOn !== undefined) {
+            expect(
+              nextOn - offTimes[i]!,
+              `OFF@${offTimes[i]} -> ON@${nextOn} gap >= 340ms`,
+            ).toBeGreaterThanOrEqual(340);
+          }
+        }
+
+        // Every 1000ms sliding window [wStart, wStart + 1000] has strictly <= 6 opposing transitions (<= 3 flashes)
+        for (let wStart = 0; wStart <= 500; wStart += 10) {
+          const inWindow = transitions.filter((tr) => tr.t >= wStart && tr.t <= wStart + 1000);
+          expect(
+            inWindow.length,
+            `window [${wStart}, ${wStart + 1000}] opposing transitions <= 6 (<= 3 flashes)`,
+          ).toBeLessThanOrEqual(6);
+        }
+
+        // Monotonic guard across Armory & backwards clock
+        s.sim.turret.heat = maxHeat * 0.7;
+        s.updateVisualEffects(16, 16, 0, 16);
+        s.updateVisualEffects(400, 400, 0, 400);
+        s.sim.turret.heat = maxHeat * 0.92;
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        expect(s.reticleThermalVisualBrink).toBe(true);
+
+        scene.update(2000, fixedDtMs);
+        s.openArmory(0);
+        expect(s.armoryOpen).toBe(true);
+        expect(s.reticleThermalVisualBrink).toBe(false);
+        expect(s.reticleThermalVisualBrinkCooldownMs).toBeCloseTo(340, 3);
+
+        scene.update(2040, 40);
+        expect(s.reticleThermalVisualBrinkCooldownMs).toBeCloseTo(300, 3);
+        // Backwards clock while Armory is open cannot accelerate visual Brink cooldown decay
+        scene.update(2010, 50);
+        expect(s.reticleThermalVisualBrinkCooldownMs).toBeCloseTo(300, 3);
+
+        s.closeArmoryResumeRun(false);
+        s.resetHeldInputs();
+        expect(s.reticleThermalVisualBrinkCooldownMs).toBeCloseTo(300, 3);
+
+        // Immediately resuming combat at 92% heat stays blocked until the remaining 300ms expires
+        s.sim.turret.heat = maxHeat * 0.92;
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        let c = classifyReticleRingTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY, s.lastReticleColor);
+        expect(c.thermalArc[0]!.color).not.toBe(0xf27d5f);
+        expect(s.reticleThermalVisualBrink).toBe(false);
+
+        // 299ms elapsed (< remaining 300ms): still 1ms left, Brink remains blocked
+        s.updateVisualEffects(299, 299, 0, 299);
+        expect(s.reticleThermalVisualBrinkCooldownMs).toBeCloseTo(1, 3);
+        expect(s.reticleThermalVisualBrink).toBe(false);
+
+        // Final +1ms reaches full 340ms guard -> immediately re-enters Brink & re-arms 340ms guard
+        s.updateVisualEffects(1, 1, 0, 1);
+        expect(s.reticleThermalVisualBrink).toBe(true);
+        expect(s.reticleThermalVisualBrinkCooldownMs).toBe(340);
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        c = classifyReticleRingTris(s.fxGfx.triangles, s.lastReticleX, s.lastReticleY, s.lastReticleColor);
+        expect(c.thermalArc[0]!.color).toBe(0xf27d5f);
+        expect(s.reticleThermalVisualBrink).toBe(true);
+
+        s.fxGfx.recordTriangles = false;
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    }
+
+    // 10e. Full lifecycle resets (overheat / non-combat / upgrade / end-phase / startNewRun / shutdown)
+    // + Canvas2D fallback parity
+    {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.sim = makeCombatSim('ashrain', 9114);
+        s.aimX = 270;
+        s.aimY = 360;
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+        s.prefersReducedMotion = false;
+        const maxHeat = s.sim.turret.spec.maxHeat;
+
+        // Overheated clears visual Brink & arms 340ms anti-strobe cooldown
+        s.sim.turret.heat = maxHeat * 0.92;
+        s.renderWorld(1);
+        expect(s.reticleThermalVisualBrink).toBe(true);
+        s.sim.turret.overheated = true;
+        s.renderWorld(1);
+        expect(s.reticleThermalVisualBrink).toBe(false);
+        expect(s.reticleThermalVisualBrinkCooldownMs).toBe(340);
+        s.sim.turret.overheated = false;
+        s.updateVisualEffects(340, 340, 0, 340);
+
+        // Non-combat ('intermission') clears visual Brink & arms 340ms cooldown
+        s.sim.turret.heat = maxHeat * 0.92;
+        s.renderWorld(1);
+        expect(s.reticleThermalVisualBrink).toBe(true);
+        s.sim.phase = 'intermission';
+        s.renderWorld(1);
+        expect(s.reticleThermalVisualBrink).toBe(false);
+        expect(s.reticleThermalVisualBrinkCooldownMs).toBe(340);
+        s.sim.phase = 'combat';
+
+        // Full lifecycle resets clear BOTH visualBrink & cooldown
+        s.reticleThermalVisualBrink = true;
+        s.reticleThermalVisualBrinkCooldownMs = 300;
+        s.enterUpgradePhase();
+        expect(s.reticleThermalVisualBrink).toBe(false);
+        expect(s.reticleThermalVisualBrinkCooldownMs).toBe(0);
+
+        s.reticleThermalVisualBrink = true;
+        s.reticleThermalVisualBrinkCooldownMs = 280;
+        s.freezeEndPhaseVisuals('defeat');
+        expect(s.reticleThermalVisualBrink).toBe(false);
+        expect(s.reticleThermalVisualBrinkCooldownMs).toBe(0);
+
+        s.reticleThermalVisualBrink = true;
+        s.reticleThermalVisualBrinkCooldownMs = 260;
+        s.startNewRun(9115);
+        expect(s.reticleThermalVisualBrink).toBe(false);
+        expect(s.reticleThermalVisualBrinkCooldownMs).toBe(0);
+
+        // Canvas2D fallback parity for hysteresis band, exit & cooldown-gated re-entry
+        s.sim = makeCombatSim('ashrain', 9116);
+        const origFillTriangle = s.fxGfx.fillTriangle;
+        (s.fxGfx as unknown as { fillTriangle: unknown }).fillTriangle = undefined;
+        s.fxGfx.recordTriangles = false;
+        s.fxGfx.recordPaths = true;
+
+        s.sim.turret.heat = maxHeat * 0.89;
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        expect(
+          s.fxGfx.strokedPaths.find((p) => Math.abs(p.width - 2.0) < 1e-4 && p.color === 0xf27d5f),
+          'Canvas2D 89%: enters Brink crimson',
+        ).toBeDefined();
+
+        s.sim.turret.heat = maxHeat * 0.84;
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        expect(
+          s.fxGfx.strokedPaths.find((p) => Math.abs(p.width - 2.0) < 1e-4 && p.color === 0xf27d5f),
+          'Canvas2D 84%: stays latched Brink crimson inside [0.80, 0.88)',
+        ).toBeDefined();
+
+        s.sim.turret.heat = maxHeat * 0.79;
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        expect(
+          s.fxGfx.strokedPaths.find((p) => Math.abs(p.width - 2.0) < 1e-4 && p.color === 0xf5be58),
+          'Canvas2D 79%: exits cleanly to Redline gold',
+        ).toBeDefined();
+
+        // Re-entry blocked within 340ms on Canvas2D fallback too
+        s.sim.turret.heat = maxHeat * 0.9;
+        s.updateVisualEffects(100, 100, 0, 100);
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        expect(
+          s.fxGfx.strokedPaths.find((p) => Math.abs(p.width - 2.0) < 1e-4 && p.color === 0xf27d5f),
+          'Canvas2D 90% @ 100ms: Brink blocked by 340ms guard',
+        ).toBeUndefined();
+
+        s.updateVisualEffects(240, 240, 0, 240);
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        expect(
+          s.fxGfx.strokedPaths.find((p) => Math.abs(p.width - 2.0) < 1e-4 && p.color === 0xf27d5f),
+          'Canvas2D 90% @ 340ms: Brink re-enters cleanly',
+        ).toBeDefined();
+
+        s.fxGfx.fillTriangle = origFillTriangle;
+        s.fxGfx.recordPaths = false;
+
+        s.reticleThermalVisualBrink = true;
+        s.reticleThermalVisualBrinkCooldownMs = 240;
+        scene.events.emit('shutdown');
+        expect(s.reticleThermalVisualBrink).toBe(false);
+        expect(s.reticleThermalVisualBrinkCooldownMs).toBe(0);
+      } finally {
+        scene.events.emit('shutdown');
+      }
     }
   });
 });
