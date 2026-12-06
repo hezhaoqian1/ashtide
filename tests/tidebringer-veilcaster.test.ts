@@ -3046,6 +3046,244 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       expect(isTidebringerBarrageCoreExposed(crownBoss)).toBe(false);
     }
 
+    // 16B-2. [Commit #80B / #79B] Single-link tether backfire shield shatter (prevCount=2 -> nextCount=1)
+    //        in notifySummonedEscortKilled restores barrage core-exposed phase defense stats BEFORE
+    //        invoking onBossShieldBroken without canceling the active ranged_barrage telegraph.
+    {
+      const p2 = TIDEBRINGER_BY_ID['tidebringer-ashencrown'].phases[1]!;
+      const setupDualAnchorCrown = (seed: number, shield: number, telegraphKind: Asher['telegraphKind']) => {
+        const crownState = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 5000,
+          turretSpec: makePrecisionTurret({ damage: 100 }),
+          tideProvider: () => ({
+            tide: 20,
+            name: '终烬执潮者单链破盾还原单测潮',
+            isBossTide: true,
+            intermissionTicks: 0,
+            groups: [
+              {
+                spec: makeWardenSpec(20),
+                count: 1,
+                spawnIntervalTicks: 1,
+                startDelayTicks: 0,
+                laneX: [HIGHWAY_LANES[2]!],
+              },
+              {
+                spec: {
+                  ...DEFAULT_ASHER_SPEC,
+                  id: 'synthetic_single_link_anchor',
+                  maxHp: 100,
+                  speed: 0,
+                  armor: 0,
+                },
+                count: 2,
+                spawnIntervalTicks: 1,
+                startDelayTicks: 0,
+                laneX: [HIGHWAY_LANES[1]!, HIGHWAY_LANES[3]!],
+              },
+            ],
+          }),
+        });
+        stepSim(crownState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        stepSim(crownState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        const crownBoss = findBoss(crownState);
+        const anchors = crownState.ashers.filter((a) => a.kind === 'synthetic_single_link_anchor');
+        expect(anchors.length).toBe(2);
+        const [firstAnchor, secondAnchor] = anchors as [Asher, Asher];
+
+        crownBoss.entranceComplete = true;
+        crownBoss.y = 320;
+        crownBoss.formIndex = 2;
+        crownBoss.phaseTransitionTicks = 0;
+        crownBoss.chargeInterruptStaggerTicks = 0;
+        crownBoss.shieldTetherReduction = 0.45;
+        crownBoss.shieldTetherMaxLinks = 2;
+        crownBoss.activeTetherCount = 2;
+        crownBoss.maxShield = 720;
+        crownBoss.shield = shield;
+        firstAnchor.summonerBossId = crownBoss.id;
+        firstAnchor.y = 420;
+        secondAnchor.summonerBossId = crownBoss.id;
+        secondAnchor.y = 420;
+        crownBoss.telegraphKind = telegraphKind;
+        crownBoss.telegraphTicksLeft = telegraphKind !== null ? 40 : 0;
+        crownBoss.telegraphTotalTicks = telegraphKind !== null ? 75 : 0;
+        return { crownState, crownBoss, firstAnchor, secondAnchor };
+      };
+
+      const makeAnchorKillEvent = (tick: number, anchor: Asher): SimEvent => ({
+        type: 'kill',
+        tick,
+        targetId: anchor.id,
+        kind: anchor.kind,
+        x: anchor.x,
+        y: anchor.y,
+        radius: anchor.radius,
+        angle: -Math.PI / 2,
+        overkillDamage: 5,
+        isCrit: false,
+        isBoss: false,
+        isSplit: false,
+        reward: anchor.reward,
+      });
+
+      const singleBackfire = Math.round(720 * TETHER_SINGLE_LINK_SHIELD_BACKFIRE_RATIO);
+      expect(singleBackfire).toBe(72);
+
+      // Case 1 (Positive + callback ordering): shield === singleBackfire shatters on 1st link kill (nextCount=1),
+      // keeps ranged_barrage active, and restores hardness/baseHardness/shieldDamageReduction BEFORE onBossShieldBroken.
+      {
+        const { crownState, crownBoss, firstAnchor } = setupDualAnchorCrown(
+          80201,
+          singleBackfire,
+          'ranged_barrage',
+        );
+        crownBoss.hardness = BARRAGE_CORE_EXPOSED_HARDNESS;
+        crownBoss.baseHardness = 0.05;
+        crownBoss.shieldDamageReduction = BARRAGE_CORE_EXPOSED_SHIELD_DR;
+        expect(isTidebringerBarrageCoreExposed(crownBoss)).toBe(true);
+
+        firstAnchor.hp = 0;
+        const events: SimEvent[] = [makeAnchorKillEvent(crownState.tick, firstAnchor)];
+        let callbackCalls = 0;
+        let seenInsideCallback: {
+          shield: number;
+          activeTetherCount: number | undefined;
+          telegraphKind: Asher['telegraphKind'];
+          telegraphTicksLeft: number | undefined;
+          hardness: number;
+          baseHardness: number | undefined;
+          shieldDamageReduction: number | undefined;
+          coreExposed: boolean;
+        } | null = null;
+
+        notifySummonedEscortKilled(crownState, firstAnchor, events, (_cbState, cbBoss) => {
+          callbackCalls += 1;
+          seenInsideCallback = {
+            shield: cbBoss.shield,
+            activeTetherCount: cbBoss.activeTetherCount,
+            telegraphKind: cbBoss.telegraphKind,
+            telegraphTicksLeft: cbBoss.telegraphTicksLeft,
+            hardness: cbBoss.hardness,
+            baseHardness: cbBoss.baseHardness,
+            shieldDamageReduction: cbBoss.shieldDamageReduction,
+            coreExposed: isTidebringerBarrageCoreExposed(cbBoss),
+          };
+        });
+
+        expect(callbackCalls).toBe(1);
+        expect(seenInsideCallback).toEqual({
+          shield: 0,
+          activeTetherCount: 1,
+          telegraphKind: 'ranged_barrage',
+          telegraphTicksLeft: 40,
+          hardness: p2.armorHardness,
+          baseHardness: p2.armorHardness,
+          shieldDamageReduction: p2.shieldDamageReduction,
+          coreExposed: false,
+        });
+        expect(crownBoss.shield).toBe(0);
+        expect(crownBoss.activeTetherCount).toBe(1);
+        expect(crownBoss.telegraphKind).toBe('ranged_barrage');
+        expect(crownBoss.telegraphTicksLeft).toBe(40);
+        expect(crownBoss.chargeInterruptStaggerTicks).toBe(0);
+        expect(crownBoss.hardness).toBe(p2.armorHardness);
+        expect(crownBoss.baseHardness).toBe(p2.armorHardness);
+        expect(crownBoss.shieldDamageReduction).toBe(p2.shieldDamageReduction);
+        expect(isTidebringerBarrageCoreExposed(crownBoss)).toBe(false);
+      }
+
+      // Case 2 (Negative Control A — shield survives at singleBackfire + 1): stays core-exposed, 0 callback calls.
+      {
+        const { crownState, crownBoss, firstAnchor } = setupDualAnchorCrown(
+          80202,
+          singleBackfire + 1,
+          'ranged_barrage',
+        );
+        crownBoss.hardness = BARRAGE_CORE_EXPOSED_HARDNESS;
+        crownBoss.baseHardness = p2.armorHardness;
+        crownBoss.shieldDamageReduction = BARRAGE_CORE_EXPOSED_SHIELD_DR;
+        expect(isTidebringerBarrageCoreExposed(crownBoss)).toBe(true);
+
+        firstAnchor.hp = 0;
+        const events: SimEvent[] = [makeAnchorKillEvent(crownState.tick, firstAnchor)];
+        let callbackCalls = 0;
+        notifySummonedEscortKilled(crownState, firstAnchor, events, () => {
+          callbackCalls += 1;
+        });
+
+        expect(callbackCalls).toBe(0);
+        expect(crownBoss.activeTetherCount).toBe(1);
+        expect(crownBoss.shield).toBe(1);
+        expect(crownBoss.telegraphKind).toBe('ranged_barrage');
+        expect(crownBoss.hardness).toBe(BARRAGE_CORE_EXPOSED_HARDNESS);
+        expect(crownBoss.shieldDamageReduction).toBe(BARRAGE_CORE_EXPOSED_SHIELD_DR);
+        expect(isTidebringerBarrageCoreExposed(crownBoss)).toBe(true);
+      }
+
+      // Case 3 (Negative Control B — non-player kill, events = []): shield & core exposure unchanged, 0 callback calls.
+      {
+        const { crownState, crownBoss, firstAnchor } = setupDualAnchorCrown(
+          80203,
+          singleBackfire,
+          'ranged_barrage',
+        );
+        crownBoss.hardness = BARRAGE_CORE_EXPOSED_HARDNESS;
+        crownBoss.baseHardness = p2.armorHardness;
+        crownBoss.shieldDamageReduction = BARRAGE_CORE_EXPOSED_SHIELD_DR;
+        expect(isTidebringerBarrageCoreExposed(crownBoss)).toBe(true);
+
+        firstAnchor.hp = 0;
+        const events: SimEvent[] = [];
+        let callbackCalls = 0;
+        notifySummonedEscortKilled(crownState, firstAnchor, events, () => {
+          callbackCalls += 1;
+        });
+
+        expect(callbackCalls).toBe(0);
+        expect(crownBoss.activeTetherCount).toBe(1);
+        expect(crownBoss.shield).toBe(singleBackfire);
+        expect(crownBoss.telegraphKind).toBe('ranged_barrage');
+        expect(crownBoss.hardness).toBe(BARRAGE_CORE_EXPOSED_HARDNESS);
+        expect(crownBoss.shieldDamageReduction).toBe(BARRAGE_CORE_EXPOSED_SHIELD_DR);
+        expect(isTidebringerBarrageCoreExposed(crownBoss)).toBe(true);
+      }
+
+      // Case 4 (Negative Control C — non-ranged_barrage telegraph): custom hardness preserved, onBossShieldBroken still fires.
+      {
+        const { crownState, crownBoss, firstAnchor } = setupDualAnchorCrown(
+          80204,
+          singleBackfire,
+          'lunge_surge',
+        );
+        const customHardness = 0.19;
+        const customShieldDr = 0.11;
+        crownBoss.hardness = customHardness;
+        crownBoss.baseHardness = customHardness;
+        crownBoss.shieldDamageReduction = customShieldDr;
+
+        firstAnchor.hp = 0;
+        const events: SimEvent[] = [makeAnchorKillEvent(crownState.tick, firstAnchor)];
+        let callbackCalls = 0;
+        let hardnessInCallback = -1;
+        notifySummonedEscortKilled(crownState, firstAnchor, events, (_cbState, cbBoss) => {
+          callbackCalls += 1;
+          hardnessInCallback = cbBoss.hardness;
+        });
+
+        expect(callbackCalls).toBe(1);
+        expect(crownBoss.activeTetherCount).toBe(1);
+        expect(crownBoss.shield).toBe(0);
+        expect(crownBoss.telegraphKind).toBe('lunge_surge');
+        expect(hardnessInCallback).toBe(customHardness);
+        expect(crownBoss.hardness).toBe(customHardness);
+        expect(crownBoss.baseHardness).toBe(customHardness);
+        expect(crownBoss.shieldDamageReduction).toBe(customShieldDr);
+      }
+    }
+
     // 16C. Non-telegraph / non-surge Veilcaster P1 tether break (wasActiveTelegraphOrSurge === false)
     //      preserves vx/vy, kbResist, and pressureCooldownTicks bit-identically (golden hash invariance).
     {

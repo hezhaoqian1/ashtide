@@ -18141,6 +18141,17 @@ export class AshtideScene extends Phaser.Scene {
                 typeof ev.backfireShieldDamage === 'number' &&
                 Number.isFinite(ev.backfireShieldDamage) &&
                 ev.backfireShieldDamage > 0;
+              // [Commit #80B] Zero-sim-change discrimination for T20 P2 bare-core HP backfire & T5 P1 armor-shield shatter
+              const bareCoreBackfired =
+                isBarrageInterrupt && !shieldBackfired && ev.counterplayBreak === true;
+              const isIronspineP1Shatter =
+                !shieldBackfired &&
+                !isBarrageInterrupt &&
+                (bossDef?.id === 'tidebringer-ironspine' ||
+                  ev.kind === 'tidebringer-ironspine') &&
+                resolvedFormIndex === 1 &&
+                preStep?.telegraphKind !== 'lunge_surge' &&
+                preStep?.telegraphKind !== 'ranged_barrage';
               if (shieldBackfired) {
                 // Ranged-barrage 30% shield backfire payoff: shield-shatter outer ring + 8 radial cyan-gold shards + metallic clang SFX
                 this.soundEngine.playShieldBlockClang();
@@ -18259,7 +18270,15 @@ export class AshtideScene extends Phaser.Scene {
                 }
               }
               this.showBossCounterplayCallout(
-                shieldBackfired ? '齐射反噬!' : isBarrageInterrupt ? '齐射打断!' : '冲锋打断!',
+                shieldBackfired
+                  ? '齐射反噬!'
+                  : bareCoreBackfired
+                    ? '裸核反噬!'
+                    : isBarrageInterrupt
+                      ? '齐射打断!'
+                      : isIronspineP1Shatter
+                        ? '破甲崩裂!'
+                        : '冲锋打断!',
                 ev.x,
                 ev.y,
                 flashVisible ? '#fde047' : '#e0c98a',
