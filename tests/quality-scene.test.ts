@@ -2604,6 +2604,9 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     expect(s.hordeSpecialFx.getActiveSpitsView()[0]?.impactAlpha).toBeGreaterThan(0.45);
 
     // Breached (removed) asher emitting turret_hit STILL cleans up state and emits full shatter
+    // [R65-F1]: living ember-spitter droplet sparks on tick 120 arm shared 340ms sparkBrightCooldownMs,
+    // so advance visual cooldowns past 340ms before verifying an isolated breach shatter burst.
+    s.updateVisualEffects(340, 340, 0);
     s.hitFlashController.trigger('888', 60, false);
     s.hpTrailMap.set(888, { ratio: 0.5, holdMs: 220 });
     for (const p of s.particles) {
