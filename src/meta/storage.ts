@@ -154,17 +154,32 @@ function collectValidCards(
 }
 
 function readVersionNumber(value: unknown, fallback: number): number {
+  const safeFallback = fallback === 0 ? 0 : fallback;
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-    return fallback;
+    return safeFallback;
   }
-  return Math.trunc(value);
+  if (value > META_SAVE_SCHEMA_VERSION) {
+    return value;
+  }
+  const truncated = Math.trunc(value);
+  return truncated === 0 ? 0 : truncated;
 }
 
 function readPayloadVersion(obj: Record<string, unknown>, fallback = 0): number {
-  const fromVersion = hasOwn(obj, 'version') ? readVersionNumber(obj.version, fallback) : fallback;
-  return hasOwn(obj, 'schemaVersion')
-    ? readVersionNumber(obj.schemaVersion, fromVersion)
-    : fromVersion;
+  const safeFallback = fallback === 0 ? 0 : fallback;
+  const schemaVer = hasOwn(obj, 'schemaVersion') ? readVersionNumber(obj.schemaVersion, -1) : -1;
+  const legacyVer = hasOwn(obj, 'version') ? readVersionNumber(obj.version, -1) : -1;
+  const maxVer = Math.max(schemaVer, legacyVer);
+  if (maxVer > META_SAVE_SCHEMA_VERSION) {
+    return maxVer;
+  }
+  if (schemaVer >= 0) {
+    return schemaVer;
+  }
+  if (legacyVer >= 0) {
+    return legacyVer;
+  }
+  return safeFallback;
 }
 
 function readBoolean(value: unknown): { readonly value: boolean; readonly valid: boolean } {
@@ -711,6 +726,13 @@ function verifyMetaEnvelope(parsed: unknown): VerifiedEnvelope {
   };
 }
 
+function getEnvelopeEffectiveVersion(env: VerifiedEnvelope): number {
+  if (!env.valid || env.payload === undefined) {
+    return env.version;
+  }
+  return Math.max(env.version, readPayloadVersion(env.payload, 0));
+}
+
 function isEnvelopeShaped(parsed: unknown): boolean {
   if (!isPlainObject(parsed)) {
     return false;
@@ -797,8 +819,11 @@ function inspectFutureSaveRaw(raw: string | null): FutureSaveInfo {
     return NOT_FUTURE_SAVE;
   }
   const env = verifyMetaEnvelope(parsed.value);
-  if (env.valid && env.version > META_SAVE_SCHEMA_VERSION) {
-    return { isFuture: true, version: env.version, enveloped: true };
+  if (env.valid) {
+    const effectiveVersion = getEnvelopeEffectiveVersion(env);
+    if (effectiveVersion > META_SAVE_SCHEMA_VERSION) {
+      return { isFuture: true, version: effectiveVersion, enveloped: true };
+    }
   }
   if (
     isPlainObject(parsed.value) &&
@@ -1158,8 +1183,9 @@ export function inspectExternalMetaSave(
   if (parsedPrimary.ok) {
     const primaryEnv = verifyMetaEnvelope(parsedPrimary.value);
     if (primaryEnv.valid && primaryEnv.payload !== undefined) {
-      if (primaryEnv.version > META_SAVE_SCHEMA_VERSION) {
-        return { status: 'future_version', version: primaryEnv.version };
+      const primaryEffectiveVersion = getEnvelopeEffectiveVersion(primaryEnv);
+      if (primaryEffectiveVersion > META_SAVE_SCHEMA_VERSION) {
+        return { status: 'future_version', version: primaryEffectiveVersion };
       }
       const migrated = inspectAndMigrateMetaSave(primaryEnv.payload, primaryEnv.version);
       const primaryPayloadVersion = readPayloadVersion(primaryEnv.payload, 0);
@@ -1202,8 +1228,9 @@ export function inspectExternalMetaSave(
   if (parsedBackup.ok) {
     const backupEnv = verifyMetaEnvelope(parsedBackup.value);
     if (backupEnv.valid && backupEnv.payload !== undefined) {
-      if (backupEnv.version > META_SAVE_SCHEMA_VERSION) {
-        return { status: 'future_version', version: backupEnv.version };
+      const backupEffectiveVersion = getEnvelopeEffectiveVersion(backupEnv);
+      if (backupEffectiveVersion > META_SAVE_SCHEMA_VERSION) {
+        return { status: 'future_version', version: backupEffectiveVersion };
       }
       const restored = inspectAndMigrateMetaSave(backupEnv.payload, backupEnv.version);
       const backupSourceVersion = Math.min(
@@ -1588,10 +1615,12 @@ export function loadMetaSaveWithRaw(
     if (primaryEnv.valid && primaryEnv.payload !== undefined) {
       const migrated = inspectAndMigrateMetaSave(primaryEnv.payload, primaryEnv.version);
       const primaryPayloadVersion = readPayloadVersion(primaryEnv.payload, 0);
+      const primaryEffectiveVersion = getEnvelopeEffectiveVersion(primaryEnv);
       const needsMigration =
-        primaryEnv.version < META_SAVE_SCHEMA_VERSION ||
-        (primaryEnv.version === META_SAVE_SCHEMA_VERSION &&
-          primaryPayloadVersion < META_SAVE_SCHEMA_VERSION);
+        primaryEffectiveVersion <= META_SAVE_SCHEMA_VERSION &&
+        (primaryEnv.version < META_SAVE_SCHEMA_VERSION ||
+          (primaryEnv.version === META_SAVE_SCHEMA_VERSION &&
+            primaryPayloadVersion < META_SAVE_SCHEMA_VERSION));
       if (needsMigration) {
         const sourceVersion = Math.min(primaryEnv.version, primaryPayloadVersion);
         const {
@@ -1616,10 +1645,10 @@ export function loadMetaSaveWithRaw(
       if (!readOnly && partialReadError === undefined && rawPrimary !== null && rawBackup !== rawPrimary) {
         const backupFuture = inspectFutureSaveRaw(rawBackup);
         const backupIsValidEnvelope = isValidChecksummedEnvelopeRaw(rawBackup);
-        if (primaryEnv.version > META_SAVE_SCHEMA_VERSION) {
+        if (primaryEffectiveVersion > META_SAVE_SCHEMA_VERSION) {
           if (
             shouldMirrorFutureToBackup(
-              { isFuture: true, version: primaryEnv.version, enveloped: true },
+              { isFuture: true, version: primaryEffectiveVersion, enveloped: true },
               backupFuture,
               backupIsValidEnvelope,
             )
@@ -1693,7 +1722,7 @@ export function loadMetaSaveWithRaw(
         loadResult: {
           data: migrated.data,
           status: 'ok',
-          sourceVersion: primaryEnv.version,
+          sourceVersion: primaryEffectiveVersion,
           ...(partialReadError !== undefined ? { readError: partialReadError } : {}),
           ...(healPersistResult !== undefined ? { persistResult: healPersistResult } : {}),
         },
@@ -1780,14 +1809,16 @@ export function loadMetaSaveWithRaw(
     const backupEnv = verifyMetaEnvelope(parsedBackup.value);
     if (backupEnv.valid && backupEnv.payload !== undefined) {
       const restored = inspectAndMigrateMetaSave(backupEnv.payload, backupEnv.version);
+      const backupPayloadVersion = readPayloadVersion(backupEnv.payload, 0);
+      const backupEffectiveVersion = getEnvelopeEffectiveVersion(backupEnv);
       const backupSourceVersion =
-        backupEnv.version <= META_SAVE_SCHEMA_VERSION
-          ? Math.min(backupEnv.version, readPayloadVersion(backupEnv.payload, 0))
-          : backupEnv.version;
+        backupEffectiveVersion <= META_SAVE_SCHEMA_VERSION
+          ? Math.min(backupEnv.version, backupPayloadVersion)
+          : backupEffectiveVersion;
       let persistResult: MetaSaveResult | undefined;
       let nextPrimaryRaw: string | null = rawPrimary;
       let nextBackupRaw: string | null = rawBackup;
-      if (backupEnv.version > META_SAVE_SCHEMA_VERSION) {
+      if (backupEffectiveVersion > META_SAVE_SCHEMA_VERSION) {
         // Preserve future schema fields verbatim without downgrading .bak to v2
         if (!readOnly) {
           if (partialReadError !== undefined) {

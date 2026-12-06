@@ -25,6 +25,7 @@ import {
   computeMetaMilestones,
   createDefaultMetaSaveData,
   createMetaSaveEnvelope,
+  inspectExternalMetaSave,
   isValidMetaCardId,
   loadMetaSave,
   loadMetaSaveWithRaw,
@@ -10376,6 +10377,522 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     pfStore.syncFromStorage(); // quota freed -> flushes queued purchase cleanly!
     expect(pfStore.getLastSaveResult().ok).toBe(true);
     expect(loadMetaSave(primaryFailBacking, { readOnly: true }).data.bonusLevels.hull_reinforce).toBe(1);
+  });
+
+  it('C1b [P1]: enforces future-schema protection across all 5 read/write/sync paths when valid v<=2 envelopes wrap schemaVersion>2 or version>2 payloads', () => {
+    const baseFuturePayload = {
+      schemaVersion: 3,
+      ash: 420,
+      totalAshEarned: 900,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'v3-solar-lance'],
+      bonusLevels: { hull_reinforce: 2, barrel_calibration: 1, cooling_manifold: 0, ash_salvage: 1 },
+      stats: { runsCompleted: 5, victories: 2, bestTide: 16, totalKills: 640 },
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      futureRelics: ['sun-core'],
+    };
+    const v2WrapV3Raw = JSON.stringify({
+      v: 2,
+      checksum: computeMetaChecksum(baseFuturePayload),
+      payload: baseFuturePayload,
+    });
+    const v1WrapV3Raw = JSON.stringify({
+      v: 1,
+      checksum: computeMetaChecksum(baseFuturePayload),
+      payload: baseFuturePayload,
+    });
+    const versionOnlyFuturePayload = {
+      version: 3,
+      ash: 315,
+      totalAshEarned: 700,
+      selectedTurretId: 'ashrain',
+      unlockedTurretIds: ['ashrain'],
+      unlockedCardIds: [...STARTER_CARD_IDS],
+      bonusLevels: { hull_reinforce: 1, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+      stats: { runsCompleted: 3, victories: 1, bestTide: 11, totalKills: 310 },
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      futureRelics: ['sun-core'],
+    };
+    const v2WrapVersion3Raw = JSON.stringify({
+      v: 2,
+      checksum: computeMetaChecksum(versionOnlyFuturePayload),
+      payload: versionOnlyFuturePayload,
+    });
+    const v99Payload = {
+      ...baseFuturePayload,
+      schemaVersion: 99,
+      ash: 999,
+      totalAshEarned: 1500,
+      futureRelics: ['void-prism'],
+    };
+    const v99Raw = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(v99Payload),
+      payload: v99Payload,
+    });
+    const v2WrapV99Raw = JSON.stringify({
+      v: 2,
+      checksum: computeMetaChecksum(v99Payload),
+      payload: v99Payload,
+    });
+
+    // 1. Vector 2a: v: 2 wrapping schemaVersion: 3 (and version: 3) in primary
+    const s2a = createMemoryStorage({
+      [META_SAVE_KEY]: v2WrapV3Raw,
+    });
+    const loaded2a = loadMetaSave(s2a);
+    expect(loaded2a.status).toBe('ok');
+    expect(loaded2a.sourceVersion).toBe(3);
+    expect(loaded2a.data.ash).toBe(420);
+    expect(s2a.getItem(META_SAVE_KEY)).toBe(v2WrapV3Raw);
+    expect(s2a.getItem(META_SAVE_KEY)).toContain('futureRelics');
+    expect(s2a.getItem(META_SAVE_BACKUP_KEY)).toBe(v2WrapV3Raw);
+    expect(inspectExternalMetaSave(s2a)).toEqual({ status: 'future_version', version: 3 });
+
+    // saveMetaSave must archive verbatim v2-wrap-v3 into future.bak before writing v2
+    expect(saveMetaSave(s2a, migrateAndSanitizeMetaSave({ ash: 500, totalAshEarned: 950 }))).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(s2a.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v2WrapV3Raw);
+    expect(s2a.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toContain('futureRelics');
+    expect((JSON.parse(s2a.getItem(META_SAVE_KEY)!) as MetaSaveEnvelope).v).toBe(
+      META_SAVE_SCHEMA_VERSION,
+    );
+
+    // Same protection for legacy `version: 3` (without `schemaVersion`) inside valid v: 2 envelope
+    const s2aVer = createMemoryStorage({
+      [META_SAVE_KEY]: v2WrapVersion3Raw,
+    });
+    const loaded2aVer = loadMetaSave(s2aVer);
+    expect(loaded2aVer.status).toBe('ok');
+    expect(loaded2aVer.sourceVersion).toBe(3);
+    expect(s2aVer.getItem(META_SAVE_KEY)).toBe(v2WrapVersion3Raw);
+    expect(inspectExternalMetaSave(s2aVer)).toEqual({ status: 'future_version', version: 3 });
+    expect(saveMetaSave(s2aVer, migrateAndSanitizeMetaSave({ ash: 330, totalAshEarned: 715 })).ok).toBe(true);
+    expect(s2aVer.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v2WrapVersion3Raw);
+
+    // Cross-tab MetaProgressionStore.syncFromStorage() detects future_version_conflict and refuses to overwrite
+    const s2aSync = createMemoryStorage();
+    saveMetaSave(s2aSync, migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 }));
+    const oldTab = new MetaProgressionStore(s2aSync);
+    s2aSync.setItem(META_SAVE_KEY, v2WrapV3Raw);
+    s2aSync.setItem(META_SAVE_BACKUP_KEY, v2WrapV3Raw);
+    expect(oldTab.syncFromStorage()).toBe(false);
+    expect(oldTab.getLastSaveResult()).toEqual({
+      ok: false,
+      error: 'future_version_conflict: schema v3 > v2',
+      primarySaved: false,
+      backupSaved: false,
+    });
+    expect(oldTab.purchaseBonus('hull_reinforce').ok).toBe(true);
+    expect(oldTab.getLastSaveResult()).toEqual({
+      ok: false,
+      error: 'future_version_conflict: schema v3 > v2',
+      primarySaved: false,
+      backupSaved: false,
+    });
+    expect(s2aSync.getItem(META_SAVE_KEY)).toBe(v2WrapV3Raw);
+    expect(s2aSync.getItem(META_SAVE_BACKUP_KEY)).toBe(v2WrapV3Raw);
+    expect(s2aSync.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+
+    // 2. Vector 2b: v: 1 wrapping schemaVersion: 3 in primary must NOT migrate or downgrade
+    const s2b = createMemoryStorage({
+      [META_SAVE_KEY]: v1WrapV3Raw,
+    });
+    const loaded2b = loadMetaSave(s2b);
+    expect(loaded2b.status).toBe('ok');
+    expect(loaded2b.sourceVersion).toBe(3);
+    expect(loaded2b.data.ash).toBe(420);
+    expect(s2b.getItem(META_SAVE_KEY)).toBe(v1WrapV3Raw);
+    expect(s2b.getItem(META_SAVE_KEY)).toContain('futureRelics');
+    expect(s2b.getItem(META_SAVE_BACKUP_KEY)).toBe(v1WrapV3Raw);
+    expect(s2b.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+    expect(inspectExternalMetaSave(s2b)).toEqual({ status: 'future_version', version: 3 });
+
+    // 3. Vector 2c: corrupt primary + v: 2 (and v: 1) wrapping schemaVersion: 3 in .bak
+    const s2c = createMemoryStorage({
+      [META_SAVE_KEY]: '{corrupt-primary',
+      [META_SAVE_BACKUP_KEY]: v2WrapV3Raw,
+    });
+    expect(inspectExternalMetaSave(s2c)).toEqual({ status: 'future_version', version: 3 });
+    const loaded2c = loadMetaSave(s2c);
+    expect(loaded2c.status).toBe('recovered_from_backup');
+    expect(loaded2c.sourceVersion).toBe(3);
+    expect(loaded2c.data.ash).toBe(420);
+    expect(s2c.getItem(META_SAVE_KEY)).toBe(v2WrapV3Raw);
+    expect(s2c.getItem(META_SAVE_BACKUP_KEY)).toBe(v2WrapV3Raw);
+    expect(s2c.getItem(META_SAVE_KEY)).toContain('futureRelics');
+    expect(s2c.getItem(META_SAVE_BACKUP_KEY)).toContain('futureRelics');
+
+    const s2cV1Bak = createMemoryStorage({
+      [META_SAVE_KEY]: '{corrupt-primary',
+      [META_SAVE_BACKUP_KEY]: v1WrapV3Raw,
+    });
+    expect(inspectExternalMetaSave(s2cV1Bak)).toEqual({ status: 'future_version', version: 3 });
+    const loaded2cV1Bak = loadMetaSave(s2cV1Bak);
+    expect(loaded2cV1Bak.status).toBe('recovered_from_backup');
+    expect(loaded2cV1Bak.sourceVersion).toBe(3);
+    expect(s2cV1Bak.getItem(META_SAVE_KEY)).toBe(v1WrapV3Raw);
+    expect(s2cV1Bak.getItem(META_SAVE_BACKUP_KEY)).toBe(v1WrapV3Raw);
+
+    // Vector 2c quota-failure guard: boot restore failure on corrupt primary + v2-wrap-v3 .bak
+    // must NOT latch pendingStorageHeal and must NOT downgrade .bak to v2 when quota recovers
+    const s2cQuotaBacking = createMemoryStorage({
+      [META_SAVE_KEY]: '{corrupt-primary',
+      [META_SAVE_BACKUP_KEY]: v2WrapV3Raw,
+    });
+    let blockRestoreWrite = true;
+    let quotaWriteAttempts = 0;
+    const s2cQuotaStorage: StorageLike = {
+      getItem: (k) => s2cQuotaBacking.getItem(k),
+      setItem: (k, v) => {
+        quotaWriteAttempts += 1;
+        if (blockRestoreWrite) {
+          throw new Error('QuotaExceededError: boot restore blocked');
+        }
+        s2cQuotaBacking.setItem(k, v);
+      },
+      removeItem: (k) => s2cQuotaBacking.removeItem(k),
+    };
+    const quotaStore = new MetaProgressionStore(s2cQuotaStorage);
+    expect(quotaStore.getLoadStatus()).toBe('recovered_from_backup');
+    expect(quotaStore.getState().ash).toBe(420);
+    expect(quotaStore.getLastSaveResult().ok).toBe(false);
+    expect(quotaStore.getLastSaveResult().primarySaved).toBe(false);
+    expect(quotaStore.getLastSaveResult().backupSaved).toBe(true);
+    expect(s2cQuotaBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v2WrapV3Raw);
+    expect(s2cQuotaBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+
+    blockRestoreWrite = false;
+    const writesBeforeSync = quotaWriteAttempts;
+    expect(quotaStore.syncFromStorage()).toBe(false);
+    expect(quotaWriteAttempts).toBe(writesBeforeSync);
+    expect(s2cQuotaBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v2WrapV3Raw);
+    expect(s2cQuotaBacking.getItem(META_SAVE_BACKUP_KEY)).toContain('futureRelics');
+    expect(s2cQuotaBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+
+    // 4. Vector 2d: valid v: 2 primary + v: 2 wrapping schemaVersion: 3 in .bak
+    const v2PrimaryRaw = JSON.stringify(
+      createMetaSaveEnvelope(migrateAndSanitizeMetaSave({ ash: 150, totalAshEarned: 200 })),
+    );
+    const s2d = createMemoryStorage({
+      [META_SAVE_KEY]: v2PrimaryRaw,
+      [META_SAVE_BACKUP_KEY]: v2WrapV3Raw,
+    });
+    const loaded2d = loadMetaSave(s2d);
+    expect(loaded2d.status).toBe('ok');
+    expect(loaded2d.sourceVersion).toBe(2);
+    expect(s2d.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v2WrapV3Raw);
+    expect(s2d.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toContain('futureRelics');
+    expect(s2d.getItem(META_SAVE_BACKUP_KEY)).toBe(v2PrimaryRaw);
+    expect(s2d.getItem(META_SAVE_KEY)).toBe(v2PrimaryRaw);
+
+    // Vector 2d quota guard: if archiving v2-wrap-v3 .bak fails, .bak must NOT be overwritten
+    const s2dQuotaBacking = createMemoryStorage({
+      [META_SAVE_KEY]: v2PrimaryRaw,
+      [META_SAVE_BACKUP_KEY]: v2WrapV3Raw,
+    });
+    const s2dQuotaStorage: StorageLike = {
+      getItem: (k) => s2dQuotaBacking.getItem(k),
+      setItem: (k, v) => {
+        if (k === META_SAVE_FUTURE_BACKUP_KEY) {
+          throw new Error('QuotaExceededError: future archive full');
+        }
+        s2dQuotaBacking.setItem(k, v);
+      },
+      removeItem: (k) => s2dQuotaBacking.removeItem(k),
+    };
+    const loaded2dQuota = loadMetaSave(s2dQuotaStorage);
+    expect(loaded2dQuota.status).toBe('ok');
+    expect(loaded2dQuota.persistResult?.ok).toBe(false);
+    expect(s2dQuotaBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v2WrapV3Raw);
+    expect(s2dQuotaBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+
+    // 5. Vector 2e: v: 2 wrapping schemaVersion: 3 primary + valid v: 99 (and v2-wrap-v99) .bak
+    const s2e = createMemoryStorage({
+      [META_SAVE_KEY]: v2WrapV3Raw,
+      [META_SAVE_BACKUP_KEY]: v99Raw,
+    });
+    const loaded2e = loadMetaSave(s2e);
+    expect(loaded2e.status).toBe('ok');
+    expect(loaded2e.sourceVersion).toBe(3);
+    expect(s2e.getItem(META_SAVE_KEY)).toBe(v2WrapV3Raw);
+    expect(s2e.getItem(META_SAVE_BACKUP_KEY)).toBe(v99Raw);
+    expect(s2e.getItem(META_SAVE_BACKUP_KEY)).toContain('void-prism');
+
+    const s2eWrappedV99 = createMemoryStorage({
+      [META_SAVE_KEY]: v2WrapV3Raw,
+      [META_SAVE_BACKUP_KEY]: v2WrapV99Raw,
+    });
+    const loaded2eWrapped = loadMetaSave(s2eWrappedV99);
+    expect(loaded2eWrapped.status).toBe('ok');
+    expect(loaded2eWrapped.sourceVersion).toBe(3);
+    expect(s2eWrappedV99.getItem(META_SAVE_BACKUP_KEY)).toBe(v2WrapV99Raw);
+
+    // saveMetaSave on v2-wrap-v3 primary + v99 .bak archives v99 (never downgrades archive to v3)
+    expect(saveMetaSave(s2e, migrateAndSanitizeMetaSave({ ash: 600, totalAshEarned: 1600 })).ok).toBe(true);
+    expect(s2e.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99Raw);
+
+    // 6. Negative / sanity guards: v2-wrap-v1 & v1-wrap-v2 still migrate; v2-wrap-v2 loads as v2; tampered v2-wrap-v3 is rejected as corrupted
+    const v1InV2Payload = {
+      schemaVersion: 1,
+      ash: 85,
+      totalAshEarned: 85,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      unlockedCardIds: [...STARTER_CARD_IDS],
+      bonusLevels: { hull_reinforce: 0, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+      stats: { runsCompleted: 1, victories: 0, bestTide: 3, totalKills: 40 },
+    };
+    const v2WrapV1Raw = JSON.stringify({
+      v: 2,
+      checksum: computeMetaChecksum(v1InV2Payload),
+      payload: v1InV2Payload,
+    });
+    const sV1InV2 = createMemoryStorage({ [META_SAVE_KEY]: v2WrapV1Raw });
+    const extV1InV2 = inspectExternalMetaSave(sV1InV2);
+    expect(extV1InV2.status).toBe('migrated');
+    if (extV1InV2.status === 'migrated') {
+      expect(extV1InV2.sourceVersion).toBe(1);
+    }
+    const loadedV1InV2 = loadMetaSave(sV1InV2);
+    expect(loadedV1InV2.status).toBe('migrated');
+    expect(loadedV1InV2.sourceVersion).toBe(1);
+    expect(loadedV1InV2.data.ash).toBe(85);
+    expect(sV1InV2.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+
+    const v2InV1Payload = migrateAndSanitizeMetaSave({ ash: 120, totalAshEarned: 120 });
+    const v1WrapV2Raw = JSON.stringify({
+      v: 1,
+      checksum: computeMetaChecksum(v2InV1Payload),
+      payload: v2InV1Payload,
+    });
+    const sV2InV1 = createMemoryStorage({ [META_SAVE_KEY]: v1WrapV2Raw });
+    const loadedV2InV1 = loadMetaSave(sV2InV1);
+    expect(loadedV2InV1.status).toBe('migrated');
+    expect(loadedV2InV1.sourceVersion).toBe(1);
+    expect(sV2InV1.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+
+    const sV2InV2 = createMemoryStorage({ [META_SAVE_KEY]: v2PrimaryRaw });
+    const extV2InV2 = inspectExternalMetaSave(sV2InV2);
+    expect(extV2InV2.status).toBe('ok');
+    if (extV2InV2.status === 'ok') {
+      expect(extV2InV2.sourceVersion).toBe(2);
+    }
+    const loadedV2InV2 = loadMetaSave(sV2InV2);
+    expect(loadedV2InV2.status).toBe('ok');
+    expect(loadedV2InV2.sourceVersion).toBe(2);
+    expect(loadedV2InV2.data.ash).toBe(150);
+    expect(sV2InV2.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+
+    const tamperedV2WrapV3Raw = JSON.stringify({
+      v: 2,
+      checksum: '00000000',
+      payload: baseFuturePayload,
+    });
+    const sTampered = createMemoryStorage({ [META_SAVE_KEY]: tamperedV2WrapV3Raw });
+    expect(inspectExternalMetaSave(sTampered)).toEqual({ status: 'corrupted' });
+    expect(saveMetaSave(sTampered, migrateAndSanitizeMetaSave({ ash: 10, totalAshEarned: 10 })).ok).toBe(true);
+    expect(sTampered.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+
+    // 7. Dual-field masking guard: schemaVersion <= 2 MUST NOT mask version > 2, and schemaVersion: 3 MUST NOT mask version: 99
+    for (const lowSchemaVer of [0, 1, 2] as const) {
+      const dualPayload = {
+        ...baseFuturePayload,
+        schemaVersion: lowSchemaVer,
+        version: 3,
+      };
+      const dualRaw = JSON.stringify({
+        v: 2,
+        checksum: computeMetaChecksum(dualPayload),
+        payload: dualPayload,
+      });
+      const sDual = createMemoryStorage({ [META_SAVE_KEY]: dualRaw });
+      const loadedDual = loadMetaSave(sDual);
+      expect(loadedDual.status).toBe('ok');
+      expect(loadedDual.sourceVersion).toBe(3);
+      expect(sDual.getItem(META_SAVE_KEY)).toBe(dualRaw);
+      expect(sDual.getItem(META_SAVE_KEY)).toContain('futureRelics');
+      expect(sDual.getItem(META_SAVE_BACKUP_KEY)).toBe(dualRaw);
+      expect(inspectExternalMetaSave(sDual)).toEqual({ status: 'future_version', version: 3 });
+
+      // Corrupt primary + dual-field .bak must preserve verbatim without downgrading to v2
+      const sDualBak = createMemoryStorage({
+        [META_SAVE_KEY]: '{corrupt-primary',
+        [META_SAVE_BACKUP_KEY]: dualRaw,
+      });
+      const loadedDualBak = loadMetaSave(sDualBak);
+      expect(loadedDualBak.status).toBe('recovered_from_backup');
+      expect(loadedDualBak.sourceVersion).toBe(3);
+      expect(sDualBak.getItem(META_SAVE_KEY)).toBe(dualRaw);
+      expect(sDualBak.getItem(META_SAVE_BACKUP_KEY)).toBe(dualRaw);
+
+      // saveMetaSave must archive dual-field future payload verbatim before writing v2
+      expect(saveMetaSave(sDual, migrateAndSanitizeMetaSave({ ash: 510, totalAshEarned: 960 })).ok).toBe(true);
+      expect(sDual.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(dualRaw);
+    }
+
+    // Un-enveloped { schemaVersion: 0, version: 3 } is also future-protected (no wipe on load)
+    const rawUnenvDual = JSON.stringify({
+      schemaVersion: 0,
+      version: 3,
+      ash: 420,
+      totalAshEarned: 900,
+      futureRelics: ['sun-core'],
+    });
+    const sUnenvDual = createMemoryStorage({ [META_SAVE_KEY]: rawUnenvDual });
+    const loadedUnenvDual = loadMetaSave(sUnenvDual);
+    expect(loadedUnenvDual.status).toBe('ok');
+    expect(loadedUnenvDual.sourceVersion).toBe(3);
+    expect(sUnenvDual.getItem(META_SAVE_KEY)).toBe(rawUnenvDual);
+    expect(inspectExternalMetaSave(sUnenvDual)).toEqual({ status: 'future_version', version: 3 });
+
+    // Dual-field { schemaVersion: 3, version: 99 } retains version 99 precedence against v4 primary
+    const v3Ver99Payload = { ...baseFuturePayload, schemaVersion: 3, version: 99, futureRelics: ['void-prism'] };
+    const v3Ver99Raw = JSON.stringify({
+      v: 2,
+      checksum: computeMetaChecksum(v3Ver99Payload),
+      payload: v3Ver99Payload,
+    });
+    const v4Payload = { ...baseFuturePayload, schemaVersion: 4 };
+    const v4Raw = JSON.stringify({
+      v: 4,
+      checksum: computeMetaChecksum(v4Payload),
+      payload: v4Payload,
+    });
+    const sDualPrec = createMemoryStorage({
+      [META_SAVE_KEY]: v4Raw,
+      [META_SAVE_BACKUP_KEY]: v3Ver99Raw,
+    });
+    expect(loadMetaSave(sDualPrec).sourceVersion).toBe(4);
+    expect(sDualPrec.getItem(META_SAVE_BACKUP_KEY)).toBe(v3Ver99Raw);
+    expect(saveMetaSave(sDualPrec, migrateAndSanitizeMetaSave({ ash: 600, totalAshEarned: 1600 })).ok).toBe(true);
+    expect(sDualPrec.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3Ver99Raw);
+
+    // Sanity guard: { schemaVersion: 1, version: 2 } still migrates to canonical v2 with sourceVersion: 1
+    const v1Ver2Payload = { ...v1InV2Payload, schemaVersion: 1, version: 2 };
+    const v1Ver2Raw = JSON.stringify({
+      v: 2,
+      checksum: computeMetaChecksum(v1Ver2Payload),
+      payload: v1Ver2Payload,
+    });
+    const sV1Ver2 = createMemoryStorage({ [META_SAVE_KEY]: v1Ver2Raw });
+    expect(inspectExternalMetaSave(sV1Ver2)).toMatchObject({ status: 'migrated', sourceVersion: 1 });
+    const loadedV1Ver2 = loadMetaSave(sV1Ver2);
+    expect(loadedV1Ver2.status).toBe('migrated');
+    expect(loadedV1Ver2.sourceVersion).toBe(1);
+    expect(sV1Ver2.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+
+    // 8. Fractional future versions (2.5, 3.1 vs 3.9), -0 normalization, and negative/null version fallback
+    const v25Payload = { ...baseFuturePayload, schemaVersion: 2.5 };
+    const v25Raw = JSON.stringify({
+      v: 2,
+      checksum: computeMetaChecksum(v25Payload),
+      payload: v25Payload,
+    });
+    const sV25 = createMemoryStorage({ [META_SAVE_KEY]: v25Raw });
+    const loadedV25 = loadMetaSave(sV25);
+    expect(loadedV25.status).toBe('ok');
+    expect(loadedV25.sourceVersion).toBe(2.5);
+    expect(sV25.getItem(META_SAVE_KEY)).toBe(v25Raw);
+    expect(inspectExternalMetaSave(sV25)).toEqual({ status: 'future_version', version: 2.5 });
+    expect(saveMetaSave(sV25, migrateAndSanitizeMetaSave({ ash: 250, totalAshEarned: 900 })).ok).toBe(true);
+    expect(sV25.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v25Raw);
+
+    const v31Payload = { ...baseFuturePayload, schemaVersion: 3.1, futureRelics: ['older-3-1'] };
+    const v31Raw = JSON.stringify({
+      v: 2,
+      checksum: computeMetaChecksum(v31Payload),
+      payload: v31Payload,
+    });
+    const v39Payload = { ...baseFuturePayload, schemaVersion: 3.9, futureRelics: ['newer-3-9'] };
+    const v39Raw = JSON.stringify({
+      v: 2,
+      checksum: computeMetaChecksum(v39Payload),
+      payload: v39Payload,
+    });
+    const sFracPrec = createMemoryStorage({
+      [META_SAVE_KEY]: v31Raw,
+      [META_SAVE_BACKUP_KEY]: v39Raw,
+    });
+    const loadedFracPrec = loadMetaSave(sFracPrec);
+    expect(loadedFracPrec.status).toBe('ok');
+    expect(loadedFracPrec.sourceVersion).toBe(3.1);
+    expect(sFracPrec.getItem(META_SAVE_BACKUP_KEY)).toBe(v39Raw);
+    expect(sFracPrec.getItem(META_SAVE_BACKUP_KEY)).toContain('newer-3-9');
+
+    // Negative zero (-0) and negative (-1) schemaVersion normalize cleanly to +0
+    const negZeroRaw = '{"schemaVersion":-0,"ash":10,"totalAshEarned":10}';
+    const sNegZero = createMemoryStorage({ [META_SAVE_KEY]: negZeroRaw });
+    const extNegZero = inspectExternalMetaSave(sNegZero);
+    expect(extNegZero.status).toBe('migrated');
+    if (extNegZero.status === 'migrated') {
+      expect(Object.is(extNegZero.sourceVersion, 0)).toBe(true);
+    }
+    const loadedNegZero = loadMetaSave(sNegZero);
+    expect(loadedNegZero.status).toBe('migrated');
+    expect(Object.is(loadedNegZero.sourceVersion, 0)).toBe(true);
+
+    const negOneRaw = '{"schemaVersion":-1,"version":null,"ash":12,"totalAshEarned":12}';
+    const sNegOne = createMemoryStorage({ [META_SAVE_KEY]: negOneRaw });
+    const loadedNegOne = loadMetaSave(sNegOne);
+    expect(loadedNegOne.status).toBe('migrated');
+    expect(Object.is(loadedNegOne.sourceVersion, 0)).toBe(true);
+
+    // 9. saveMetaSave QuotaExceededError while archiving v2-wrap-v3 primary aborts before overwriting primary
+    const sArchiveQuotaBacking = createMemoryStorage({ [META_SAVE_KEY]: v2WrapV3Raw });
+    const sArchiveQuotaStorage: StorageLike = {
+      getItem: (k) => sArchiveQuotaBacking.getItem(k),
+      setItem: (k, v) => {
+        if (k === META_SAVE_FUTURE_BACKUP_KEY) {
+          throw new Error('QuotaExceededError: cannot archive future save');
+        }
+        sArchiveQuotaBacking.setItem(k, v);
+      },
+      removeItem: (k) => sArchiveQuotaBacking.removeItem(k),
+    };
+    const archiveFail = saveMetaSave(
+      sArchiveQuotaStorage,
+      migrateAndSanitizeMetaSave({ ash: 10, totalAshEarned: 10 }),
+    );
+    expect(archiveFail.ok).toBe(false);
+    expect(archiveFail.primarySaved).toBe(false);
+    expect(archiveFail.backupSaved).toBe(false);
+    expect(sArchiveQuotaBacking.getItem(META_SAVE_KEY)).toBe(v2WrapV3Raw);
+    expect(sArchiveQuotaBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+
+    // 10. MetaProgressionStore boot SecurityError -> recoverFromReadError() on v2-wrap-v3 enters future_version_conflict with 0 writes
+    const sReadErrBacking = createMemoryStorage({ [META_SAVE_KEY]: v2WrapV3Raw });
+    let blockRead = true;
+    let readErrWrites = 0;
+    const sReadErrStorage: StorageLike = {
+      getItem: (k) => {
+        if (blockRead) {
+          throw new Error('SecurityError: storage blocked');
+        }
+        return sReadErrBacking.getItem(k);
+      },
+      setItem: (k, v) => {
+        readErrWrites += 1;
+        sReadErrBacking.setItem(k, v);
+      },
+      removeItem: (k) => sReadErrBacking.removeItem(k),
+    };
+    const readErrStore = new MetaProgressionStore(sReadErrStorage);
+    expect(readErrStore.getLastSaveResult().ok).toBe(false);
+    blockRead = false;
+    expect(readErrStore.syncFromStorage()).toBe(false);
+    expect(readErrStore.getLastSaveResult()).toEqual({
+      ok: false,
+      error: 'future_version_conflict: schema v3 > v2',
+      primarySaved: false,
+      backupSaved: false,
+    });
+    expect(readErrWrites).toBe(0);
+    expect(sReadErrBacking.getItem(META_SAVE_KEY)).toBe(v2WrapV3Raw);
   });
 });
 
