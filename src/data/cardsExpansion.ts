@@ -245,6 +245,16 @@ export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): 
       return `蓄满 ${formatOneLinerNumber(eff.hitsRequired)} 层蓄荷（首击换靶 +2、同靶/贯穿次击 +1，单轮限 ${formatOneLinerNumber(eff.maxHitsPerVolley)} 击，冷却 ${formatOneLinerNumber(eff.cooldownSec)} 秒内不计层，2.0 秒未命中每 1.0 秒衰 1 层）降 1 道落雷并链跳 ${formatOneLinerNumber(eff.maxHops - 1)} 名近邻（共 ${formatOneLinerNumber(eff.maxHops)} 击）：每击 ${formatOneLinerNumber(eff.baseDamage)}+${formatOneLinerPct(eff.baseDamageScale)} 基伤按原暴率与暴伤倍率转化（基础上限 ${formatOneLinerNumber(eff.damageCap)} 随整备增伤缩放、${formatOneLinerPct(eff.armorShred)} 破甲）并麻痹 ${formatOneLinerNumber(eff.stunDurationSec)} 秒（抗性折减，单目标 ${formatOneLinerNumber(eff.stunImmunitySec)} 秒免疫）· 常规暴击归零`;
     case 'slag_mine_stake_deploy':
       return `持续开火每 ${formatOneLinerNumber(eff.spawnIntervalSec)} 秒在侧翼公路埋 1 枚地桩（预热 ${formatOneLinerNumber(eff.armingDelaySec)} 秒，上限 ${formatOneLinerNumber(eff.maxActiveStakes)} 枚）：靠近炸 ${formatOneLinerNumber(eff.proximityDamage)} 伤（${formatOneLinerPct(eff.proximityArmorShred)} 破甲，留半时 1.25 秒焦区）；手打（单弹限爆 1 枚并耗 1 贯穿）扩爆 ${formatOneLinerNumber(eff.empoweredDamage)} 伤（${formatOneLinerPct(eff.empoweredArmorShred)} 破甲、微击退）并留 ${formatOneLinerNumber(eff.burnDurationSec)} 秒 ${formatOneLinerNumber(eff.burnDps)} DPS 宽焦区（爆伤与焦区均随整备增伤缩放）· 主炮直伤 ${formatOneLinerPct(eff.directDamageMultiplier)} · 弹速 ${formatOneLinerPct(eff.projectileSpeedMultiplier)}`;
+    case 'cryo_inversion_redline':
+      return `红线增伤区间移至 ${formatOneLinerPct(eff.lowRedlineMinRatio)}–${formatOneLinerPct(eff.lowRedlineMaxRatio)} · 过热锁死 -${formatOneLinerPct(eff.overheatLockReductionRatio)} · 热量超 ${formatOneLinerPct(eff.hotFireRatePenaltyStartRatio)} 每 +10% 射速 -${formatOneLinerPct(eff.hotFireRatePenaltyPer10Pct)}（最低 46%）· 被动散热 ${formatOneLinerPct(eff.passiveCoolMultiplier)}`;
+    case 'terminal_pierce_execution':
+      return `主炮初始贯穿 ${formatOneLinerNumber(eff.initialPierceDelta)}（最低 1 击）· 非末段贯穿命中暴击归零 · 末段贯穿命中伤害 ${formatOneLinerPct(eff.terminalDamageMultiplier)} 且必暴 · 末段击杀立即返还 +${formatOneLinerNumber(eff.killPierceRefund)} 贯穿继续推进（每弹至多 ${formatOneLinerNumber(eff.maxRefundsPerProjectile)} 次）`;
+    case 'cluster_cinderlets_on_crit':
+      return `主炮暴击（冷却 ${formatOneLinerNumber(eff.triggerCooldownSec)} 秒）于目标周围散落 ${formatOneLinerNumber(eff.cinderletCount)} 枚延时子雷（全屏上限 ${formatOneLinerNumber(eff.maxGlobalCinderlets)} 枚）：${formatOneLinerNumber(eff.fuseSec)} 秒后引爆造成 ${formatOneLinerNumber(eff.flatDamage)}+${formatOneLinerPct(eff.baseDamageScale)} 基伤（基础封顶 ${formatOneLinerNumber(eff.damageCap)}，随整备增伤缩放，${formatOneLinerPct(eff.armorShred)} 破甲）· 全局暴伤封顶 ${formatOneLinerPct(eff.maxCritMultiplierCap)}`;
+    case 'trench_baffle_thorns':
+      return `近战与破防承伤 ${formatOneLinerPct(eff.meleeDamageTakenMultiplier)} · 远程吐射与弹幕承伤 ${formatOneLinerPct(eff.rangedDamageTakenMultiplier)} · 近战受击（冷却 ${formatOneLinerNumber(eff.spikeCooldownSec)} 秒）于防线上方半圆震出反制尖刺造成 ${formatOneLinerNumber(eff.spikeDamage)} 伤（随整备增伤缩放，${formatOneLinerPct(eff.spikeArmorShred)} 破甲）`;
+    case 'weld_drone_bay':
+      return `壁挂 ${formatOneLinerNumber(eff.droneCount)} 架焊修蜂（独立壁挂位）· 非过热且 ${formatOneLinerNumber(eff.activeFireSpanSec)} 秒内交战每 ${formatOneLinerNumber(eff.intervalSec)} 秒（0 档 ${formatOneLinerNumber(eff.tier0SpeedMultiplier)}x）赋 ${formatOneLinerNumber(eff.barrierGrant)} 跨潮盾（上限 ${formatOneLinerNumber(eff.barrierCap)}、单潮限 ${formatOneLinerNumber(eff.maxBarrierPerTide)}），满盾修 ${formatOneLinerNumber(eff.hullRepairAmount)} 耐久（单潮限 ${formatOneLinerNumber(eff.maxHullRepairPerTide)}）· 暴击归零 · 潮间修复 ${formatOneLinerPct(eff.tideRepairMultiplier)}`;
     default: {
       const _exhaustive: never = eff;
       void _exhaustive;
@@ -650,6 +660,40 @@ export type ExpansionCardEffect =
       readonly burnRadiusRoadUnits: number; readonly burnDurationSec: number; readonly burnDps: number;
       readonly directDamageMultiplier: number;
       readonly projectileSpeedMultiplier: number; readonly mortarFuseAddSec: number;
+    }
+  | {
+      readonly kind: 'cryo_inversion_redline';
+      readonly lowRedlineMinRatio: number; readonly lowRedlineMaxRatio: number;
+      readonly hotFireRatePenaltyStartRatio: number; readonly hotFireRatePenaltyPer10Pct: number;
+      readonly overheatLockReductionRatio: number; readonly passiveCoolMultiplier: number;
+    }
+  | {
+      readonly kind: 'terminal_pierce_execution';
+      readonly initialPierceDelta: number; readonly terminalDamageMultiplier: number;
+      readonly terminalGuaranteedCrit: boolean; readonly killPierceRefund: number;
+      readonly maxRefundsPerProjectile: number;
+    }
+  | {
+      readonly kind: 'cluster_cinderlets_on_crit';
+      readonly cinderletCount: number; readonly triggerCooldownSec: number;
+      readonly scatterRadiusRoadUnits: number; readonly blastRadiusRoadUnits: number;
+      readonly fuseSec: number; readonly flatDamage: number; readonly baseDamageScale: number;
+      readonly damageCap: number; readonly armorShred: number;
+      readonly maxCritMultiplierCap: number; readonly maxGlobalCinderlets: number;
+    }
+  | {
+      readonly kind: 'trench_baffle_thorns';
+      readonly meleeDamageTakenMultiplier: number; readonly rangedDamageTakenMultiplier: number;
+      readonly spikeRadiusRoadUnits: number; readonly spikeDamage: number;
+      readonly spikeArmorShred: number; readonly spikeCooldownSec: number;
+    }
+  | {
+      readonly kind: 'weld_drone_bay';
+      readonly droneCount: number; readonly intervalSec: number; readonly tier0SpeedMultiplier: number;
+      readonly activeFireSpanSec: number; readonly barrierGrant: number; readonly barrierCap: number;
+      readonly maxBarrierPerTide: number; readonly hullRepairAmount: number;
+      readonly maxHullRepairPerTide: number; readonly tideRepairMultiplier: number;
+      readonly critChanceOverride: number;
     };
 
 export interface ExpansionRuleHook extends Omit<RuleHook, 'effects'> {
@@ -671,6 +715,8 @@ export interface ExpansionUpgradeCardDef
   readonly ruleHook: ExpansionRuleHook;
   readonly draftPolicy: ExpansionDraftPolicy;
 }
+
+export type ExpansionCardDef = ExpansionUpgradeCardDef;
 
 export type AnyUpgradeCardDef = UpgradeCardDef | ExpansionUpgradeCardDef;
 
@@ -1453,6 +1499,128 @@ export const ALL_CARD_BY_ID: Readonly<Record<string, AnyUpgradeCardDef>> = {
   ...EXPANSION_CARD_BY_ID,
 };
 
+// ---------------------------------------------------------------------------
+// Batch 3A: 5 Staged Rule-Rewriting Cards (#26, #33, #39, #52, #59)
+// Exported separately until Commit 5E validation + bot-policy promotion.
+// ---------------------------------------------------------------------------
+
+// #26 conflicts with #22 (redline window), #07 (cold-bore), and #04/#24 (15% OH lock cut must not boost #04 past 72 AoE DPS cap or stack with #24 lock cut).
+const CRYO_INVERSION_CORE: ExpansionUpgradeCardDef = {
+  id: 'chassis-cryo-inversion-core', name: '逆温淬冷芯', category: 'chassis', archetype: 'thermal', rarity: 'relic',
+  oneLiner: '红线逆移至10%–30%冷区，超35%降速但缩锁15%',
+  tags: ['cryo_redline', 'low_heat_window', 'lock_reduction'],
+  ruleHook: {
+    targetRule: 'heat_cycle', trigger: 'passive_threshold',
+    ruleChangeSummary: '红线增伤区间由 70%–90% 逆移至 10%–30% 低温段，过热锁死时长缩短 15%；但热量超过 35% 后每升 10% 射速降低 9%（最低降至 46%），且被动散热降至 90%（与冷膛首弹、熔芯泄爆、窑压蓄爆膛、红线稳压阀互斥）。',
+    playstyleShift: '彻底颠倒控热方向——先轻点几发将炮膛微温推入 10%–30% 淬冷红线，随后靠低档与点射悬停低温段维持高伤，严防高温失速。',
+    tradeoffSummary: '热量超过 35% 即逐步丢失至多 54% 射速且被动散热下降 10%，连续高档倾泻火力会迅速陷入粘滞泥潭。',
+    effects: [{
+      kind: 'cryo_inversion_redline', lowRedlineMinRatio: 0.1, lowRedlineMaxRatio: 0.3,
+      hotFireRatePenaltyStartRatio: 0.35, hotFireRatePenaltyPer10Pct: 0.09,
+      overheatLockReductionRatio: 0.15, passiveCoolMultiplier: 0.9,
+    }],
+  },
+  draftPolicy: {
+    minTide: 5, maxStacks: 1, powerBudget: 7, excludedTurrets: [],
+    exclusiveGroup: 'redline_window_override',
+    conflictsWithCardIds: ['chassis-redline-governor', 'chassis-cold-bore-chamber', 'chassis-overheat-blast', 'chassis-furnace-overpressure'],
+  },
+};
+
+const TERMINAL_EXECUTION: ExpansionUpgradeCardDef = {
+  id: 'ballistics-terminal-execution', name: '末穿断头刃', category: 'ballistics', archetype: 'pierce', rarity: 'rare',
+  oneLiner: '初始少1穿且非末穿零暴，末穿135%必暴击杀返2穿',
+  tags: ['terminal_pierce', 'guaranteed_crit', 'pierce_refund'],
+  ruleHook: {
+    targetRule: 'damage_scaling_condition', trigger: 'on_hit',
+    ruleChangeSummary: '主炮初始贯穿 -1（最低保底命中 1 名），非末段贯穿命中暴击率归零；弹体最后 1 层贯穿命中（非跳弹）伤害提至 135% 且必定暴击，若该末段命中击杀目标则立即返还 +2 贯穿继续推进（每发弹体至多返还 2 次；排除余烬、骤雨、裂口，与蓄荷五击雷、焊修机蜂坞互斥）。',
+    playstyleShift: '精算纵列排布人数——让前排杂兵恰好耗尽前段贯穿，把 135% 必暴末穿精准落到残血节点上触发连环返穿再斩后排。',
+    tradeoffSummary: '初始少 1 层贯穿且所有非末段命中完全无法暴击，若末段命中未能击杀目标便立即耗尽弹体失去返穿滚雪球。',
+    effects: [{
+      kind: 'terminal_pierce_execution', initialPierceDelta: -1, terminalDamageMultiplier: 1.35,
+      terminalGuaranteedCrit: true, killPierceRefund: 2, maxRefundsPerProjectile: 2,
+    }],
+  },
+  draftPolicy: {
+    minTide: 3, maxStacks: 1, powerBudget: 6,
+    excludedTurrets: ['cinderlob', 'ashrain', 'mawbore'],
+    conflictsWithCardIds: ['ballistics-capacitor-strike', 'survival-weld-drone-bay'],
+  },
+};
+
+const CLUSTER_CINDERLETS: ExpansionUpgradeCardDef = {
+  id: 'ballistics-cluster-cinderlets', name: '集束裂渣子雷', category: 'ballistics', archetype: 'blast', rarity: 'rare',
+  oneLiner: '主炮暴击散3枚延时子雷破甲爆，全局暴伤封顶128%',
+  tags: ['crit_cluster', 'delayed_mines', 'crit_mult_cap'],
+  ruleHook: {
+    targetRule: 'impact_trigger', trigger: 'on_hit',
+    ruleChangeSummary: '主炮非跳弹暴击命中时（冷却 0.40 秒），在目标周围散落 3 枚延时裂渣子雷（全屏上限 18 枚顶旧，换潮清空），0.55 秒后引爆造成至多 28 点范围伤害（随整备增伤缩放，25% 破甲，不暴击不递归）；全局暴击伤害倍率硬封顶为 128%（与蓄荷五击雷、焊修机蜂坞互斥）。',
+    playstyleShift: '把暴击从单体爆发改写为范围布雷——堆高暴击频次在灰潮集群脚下持续撒布子雷阵，借 0.55 秒延时引爆覆盖整片推进路线。',
+    tradeoffSummary: '全局暴击伤害倍率被硬封顶至 128%，大幅削弱重炮与裂殖悬赏的单体高倍暴击斩杀能力。',
+    effects: [{
+      kind: 'cluster_cinderlets_on_crit', cinderletCount: 3, triggerCooldownSec: 0.4,
+      scatterRadiusRoadUnits: 52, blastRadiusRoadUnits: 40, fuseSec: 0.55,
+      flatDamage: 6, baseDamageScale: 0.22, damageCap: 28, armorShred: 0.25,
+      maxCritMultiplierCap: 1.28, maxGlobalCinderlets: 18,
+    }],
+  },
+  draftPolicy: {
+    minTide: 3, maxStacks: 1, powerBudget: 6, excludedTurrets: [],
+    conflictsWithCardIds: ['ballistics-capacitor-strike', 'survival-weld-drone-bay'],
+  },
+};
+
+const TRENCH_BAFFLE: ExpansionUpgradeCardDef = {
+  id: 'survival-trench-baffle', name: '战壕近防闸', category: 'survival', archetype: 'shield', rarity: 'common',
+  oneLiner: '近战承伤62%并反爆破甲尖刺，但远程承伤提至145%',
+  tags: ['melee_mitigation', 'thorns_blast', 'ranged_vulnerability'],
+  ruleHook: {
+    targetRule: 'defense_response', trigger: 'on_player_hit',
+    ruleChangeSummary: '防线承受近战与破防伤害降至 62%，受近战命中时（冷却 0.70 秒）沿防线上方半圆震出反制尖刺，对近线灰者造成 36 点伤害（随整备增伤缩放，58% 破甲，不暴击不递归）；但承受远程吐射与执潮者弹幕伤害提至 145%。',
+    playstyleShift: '改写目标清除优先级——容忍少量贴脸近战换取高破甲尖刺反清近线，但必须第一时间越过前排点杀深后排远吐与执潮者弹幕。',
+    tradeoffSummary: '远程吐射与执潮者弹幕伤害暴涨 45%，一旦漏杀后排烬喉远吐或未打断弹幕蓄力，防线耐久将被迅速打穿。',
+    effects: [{
+      kind: 'trench_baffle_thorns', meleeDamageTakenMultiplier: 0.62, rangedDamageTakenMultiplier: 1.45,
+      spikeRadiusRoadUnits: 120, spikeDamage: 36, spikeArmorShred: 0.58, spikeCooldownSec: 0.7,
+    }],
+  },
+  draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 5, excludedTurrets: [] },
+};
+
+const WELD_DRONE_BAY: ExpansionUpgradeCardDef = {
+  id: 'survival-weld-drone-bay', name: '焊修机蜂坞', category: 'survival', archetype: 'shield', rarity: 'rare',
+  oneLiner: '交战双蜂周期叠盾满盾修甲，0档提速但零暴潮修60%',
+  tags: ['wall_drone', 'barrier_regen', 'hull_weld'],
+  ruleHook: {
+    targetRule: 'defense_response', trigger: 'on_tide_start',
+    ruleChangeSummary: '防线常驻 2 架壁挂焊修蜂（不占公路部署上限）。交战连射期间（2.8 秒内开火且非过热）每 4.0 秒（0 档 1.5 倍速）赋 4 跨潮护罩（上限 32、单潮限 24），满罩改焊修 2 耐久（单潮限 10）；全局暴击归零、潮间修复降至 60%（与泄压罩、蓄盾重轰、破罩反震壁及蓄荷五击雷/集束裂渣子雷/末穿断头刃/裂殖悬赏互斥）。',
+    playstyleShift: '放弃暴击爆发转入稳健阵地战——保持低热持续交战并多用 0 省热档加速双蜂循环，先筑满 32 护罩再把后续周期转化为战时耐久焊修。',
+    tradeoffSummary: '全局主炮暴击率永久归零且潮间自动修复缩水 40%，停火挂机或失手过热均会立即暂停焊修循环。',
+    effects: [{
+      kind: 'weld_drone_bay', droneCount: 2, intervalSec: 4.0, tier0SpeedMultiplier: 1.5,
+      activeFireSpanSec: 2.8, barrierGrant: 4, barrierCap: 32, maxBarrierPerTide: 24,
+      hullRepairAmount: 2.0, maxHullRepairPerTide: 10, tideRepairMultiplier: 0.6, critChanceOverride: 0,
+    }],
+  },
+  draftPolicy: {
+    minTide: 1, maxStacks: 1, powerBudget: 6, excludedTurrets: [],
+    exclusiveGroup: 'barrier_engine',
+    conflictsWithCardIds: [
+      'survival-emergency-purge-shield',
+      'ballistics-capacitor-strike', 'ballistics-cluster-cinderlets',
+      'ballistics-terminal-execution', 'tide-split-harvest',
+    ],
+  },
+};
+
+export const BATCH3A_EXPANSION_CARDS: readonly ExpansionUpgradeCardDef[] = [
+  CRYO_INVERSION_CORE, TERMINAL_EXECUTION, CLUSTER_CINDERLETS, TRENCH_BAFFLE, WELD_DRONE_BAY,
+];
+
+export const BATCH3A_CARD_BY_ID: Readonly<Record<string, ExpansionUpgradeCardDef>> = Object.fromEntries(
+  BATCH3A_EXPANSION_CARDS.map((card) => [card.id, card]),
+);
+
 /**
  * Read-only archetype / visual / synergy metadata for the 20 baseline cards (#01–#20),
  * dynamically deriving every `oneLiner` and `rarity` from `CARD_BY_ID` to stay drift-free
@@ -1831,15 +1999,43 @@ export const CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = 
   ...EXPANSION_VISUAL_META_BY_ID,
 };
 
+export const BATCH3A_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
+  [CRYO_INVERSION_CORE.id]: {
+    archetype: CRYO_INVERSION_CORE.archetype, rarity: CRYO_INVERSION_CORE.rarity, oneLiner: CRYO_INVERSION_CORE.oneLiner,
+    cardSummary: '红线逆移冷区且过热缩锁，高温降射速且散热略降。', detailSummary: buildExpansionCardDetailSummary(CRYO_INVERSION_CORE),
+    synergyPartnerIds: ['chassis-kill-vent', 'chassis-gearshift-surge'],
+  },
+  [TERMINAL_EXECUTION.id]: {
+    archetype: TERMINAL_EXECUTION.archetype, rarity: TERMINAL_EXECUTION.rarity, oneLiner: TERMINAL_EXECUTION.oneLiner,
+    cardSummary: '少一层穿且前段无暴，末穿必暴斩杀可续穿再斩。', detailSummary: buildExpansionCardDetailSummary(TERMINAL_EXECUTION),
+    synergyPartnerIds: ['ballistics-skewer-rupture', 'ballistics-guardrail-bankshot'],
+  },
+  [CLUSTER_CINDERLETS.id]: {
+    archetype: CLUSTER_CINDERLETS.archetype, rarity: CLUSTER_CINDERLETS.rarity, oneLiner: CLUSTER_CINDERLETS.oneLiner,
+    cardSummary: '主炮暴击散落延时破甲子雷引爆，但全局暴伤封顶。', detailSummary: buildExpansionCardDetailSummary(CLUSTER_CINDERLETS),
+    synergyPartnerIds: ['tide-split-harvest', 'chassis-gearshift-surge'],
+  },
+  [TRENCH_BAFFLE.id]: {
+    archetype: TRENCH_BAFFLE.archetype, rarity: TRENCH_BAFFLE.rarity, oneLiner: TRENCH_BAFFLE.oneLiner,
+    cardSummary: '近战承伤大减并反爆破甲尖刺，但远程吐射更痛。', detailSummary: buildExpansionCardDetailSummary(TRENCH_BAFFLE),
+    synergyPartnerIds: ['survival-reactive-counterbarrage', 'survival-kinetic-bulwark-slam'],
+  },
+  [WELD_DRONE_BAY.id]: {
+    archetype: WELD_DRONE_BAY.archetype, rarity: WELD_DRONE_BAY.rarity, oneLiner: WELD_DRONE_BAY.oneLiner,
+    cardSummary: '交战双蜂周期叠盾满盾焊修，低档提速但零暴缩潮修。', detailSummary: buildExpansionCardDetailSummary(WELD_DRONE_BAY),
+    synergyPartnerIds: ['survival-ablative-plates', 'survival-recoil-bulwark'],
+  },
+};
+
 export function getCardVisualMeta(cardId: string): CardVisualMeta | undefined {
-  return CARD_VISUAL_META_BY_ID[cardId];
+  return CARD_VISUAL_META_BY_ID[cardId] ?? BATCH3A_VISUAL_META_BY_ID[cardId];
 }
 
 export function getActiveSynergyPartners(
   cardId: string,
   appliedUpgrades: readonly string[],
 ): readonly string[] {
-  const meta = CARD_VISUAL_META_BY_ID[cardId];
+  const meta = getCardVisualMeta(cardId);
   if (!meta || meta.synergyPartnerIds.length === 0 || appliedUpgrades.length === 0) {
     return [];
   }
