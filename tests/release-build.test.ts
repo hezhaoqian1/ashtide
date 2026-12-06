@@ -1,0 +1,1150 @@
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, parse, resolve } from 'node:path';
+import type { HtmlTagDescriptor, Plugin } from 'vite';
+import { describe, expect, it } from 'vitest';
+import {
+  auditBuiltHtml,
+  collectDirectoryInventory,
+  compareInventories,
+  formatReproReport,
+  parseReproCliArgs,
+  runCleanViteBuild,
+  verifyReproducibleBuild,
+  type ArtifactEntry,
+  type ReproVerificationReport,
+} from '../tools/release/repro.ts';
+import {
+  normalizeReleaseTag,
+  readGitBuildMetadata,
+  readPackageVersion,
+  resolveBuildIdentity,
+  toSafeArtifactSlug,
+  type BuildIdentity,
+} from '../tools/release/version.ts';
+import {
+  CONFIG_ROOT,
+  createAshtideViteConfig,
+  createBuildMetaTags,
+  DEFAULT_BASE_PATH,
+  DEFAULT_SERVER_PORT,
+  resolveBasePath,
+  resolveServerPort,
+} from '../vite.config.ts';
+
+const PROJECT_ROOT = CONFIG_ROOT;
+
+function withTempDir<T>(prefix: string, fn: (tmpDir: string) => T): T {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  try {
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+  }
+}
+
+function runGitIn(repoDir: string, args: readonly string[], extraEnv?: Readonly<Record<string, string>>): string {
+  const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(cleanEnv)) {
+    if (key.toUpperCase().startsWith('GIT_')) {
+      delete cleanEnv[key];
+    }
+  }
+  if (extraEnv !== undefined) {
+    Object.assign(cleanEnv, extraEnv);
+  }
+  const res = spawnSync('git', ['-C', repoDir, ...args], {
+    cwd: repoDir,
+    env: cleanEnv,
+    encoding: 'utf8',
+    stdio: 'pipe',
+    windowsHide: true,
+    timeout: 10_000,
+  });
+  if (res.error !== undefined || res.status !== 0) {
+    throw new Error(
+      `git ${args.join(' ')} failed in ${repoDir}: status=${String(res.status)} stderr=${String(res.stderr ?? '')} error=${String(res.error ?? '')}`,
+    );
+  }
+  return typeof res.stdout === 'string' ? res.stdout.trim() : '';
+}
+
+function initTempGitRepo(
+  repoDir: string,
+  options: { readonly version?: string; readonly commitEpochSec?: number; readonly message?: string } = {},
+): { readonly sha: string; readonly shortSha: string; readonly commitEpochSec: number } {
+  const version = options.version ?? '0.1.0';
+  const commitEpochSec = options.commitEpochSec ?? 1_735_689_600;
+  const message = options.message ?? 'initial commit';
+
+  runGitIn(repoDir, ['init', '-b', 'main']);
+  writeFileSync(
+    join(repoDir, 'package.json'),
+    `${JSON.stringify({ name: 'ashtide-fixture', version }, null, 2)}\n`,
+    'utf8',
+  );
+  writeFileSync(join(repoDir, 'README.md'), '# Ashtide fixture\n', 'utf8');
+  runGitIn(repoDir, ['add', '.']);
+  runGitIn(
+    repoDir,
+    [
+      '-c',
+      'user.name=Ashtide Release Test',
+      '-c',
+      'user.email=release-test@ashtide.local',
+      '-c',
+      'commit.gpgsign=false',
+      'commit',
+      '-m',
+      message,
+    ],
+    {
+      GIT_AUTHOR_DATE: `${commitEpochSec} +0000`,
+      GIT_COMMITTER_DATE: `${commitEpochSec} +0000`,
+    },
+  );
+  const sha = runGitIn(repoDir, ['rev-parse', 'HEAD']).toLowerCase();
+  return { sha, shortSha: sha.slice(0, 7), commitEpochSec };
+}
+
+function invokeMetaPluginTags(plugins: readonly unknown[] | undefined): HtmlTagDescriptor[] {
+  const flat = (plugins ?? []).flat() as readonly Plugin[];
+  const metaPlugin = flat.find((p) => p && typeof p === 'object' && p.name === 'ashtide-build-meta');
+  expect(metaPlugin, 'ashtide-build-meta plugin must be registered').toBeDefined();
+  const hook = metaPlugin!.transformIndexHtml;
+  expect(typeof hook).toBe('function');
+  const result = (hook as () => HtmlTagDescriptor[])();
+  return result;
+}
+
+describe('vite.config.ts build hardening & determinism', () => {
+  const fixedIdentity: BuildIdentity = {
+    packageVersion: '0.1.0',
+    versionTag: 'v0.1.0+00d4db5',
+    artifactSlug: 'ashtide-v0.1.0-00d4db5',
+    buildEpochSec: 1_700_000_000,
+    buildDateIso: '2023-11-14T22:13:20.000Z',
+    sourceDateEpochUsed: true,
+    releaseTagUsed: false,
+    git: {
+      available: true,
+      commitSha: '00d4db5000000000000000000000000000000000',
+      shortSha: '00d4db5',
+      commitEpochSec: 1_700_000_000,
+      commitDateIso: '2023-11-14T22:13:20.000Z',
+      branch: 'main',
+      dirty: false,
+      commitCount: 42,
+    },
+  };
+
+  it('defaults base to "./", falls back on empty/whitespace ASHTIDE_BASE, and honors explicit overrides', () => {
+    expect(resolveBasePath(undefined)).toBe('./');
+    expect(resolveBasePath('')).toBe('./');
+    expect(resolveBasePath('   ')).toBe('./');
+    expect(resolveBasePath('/ashtide/')).toBe('/ashtide/');
+    expect(resolveBasePath('  /games/ashtide/  ')).toBe('/games/ashtide/');
+    expect(() => resolveBasePath('"/evil"')).toThrow(/Invalid ASHTIDE_BASE/);
+    expect(() => resolveBasePath('/a<script>/')).toThrow(/Invalid ASHTIDE_BASE/);
+    expect(() => resolveBasePath('.\\assets\\')).toThrow(/Invalid ASHTIDE_BASE/);
+    expect(() => resolveBasePath('/bad\nline/')).toThrow(/Invalid ASHTIDE_BASE/);
+
+    const defaultCfg = createAshtideViteConfig({ env: {}, identity: fixedIdentity });
+    expect(defaultCfg.base).toBe(DEFAULT_BASE_PATH);
+
+    const emptyBaseCfg = createAshtideViteConfig({
+      env: { ASHTIDE_BASE: '   ' },
+      identity: fixedIdentity,
+    });
+    expect(emptyBaseCfg.base).toBe('./');
+
+    const customBaseCfg = createAshtideViteConfig({
+      env: { ASHTIDE_BASE: '/sub/ashtide/' },
+      identity: fixedIdentity,
+    });
+    expect(customBaseCfg.base).toBe('/sub/ashtide/');
+
+    if (process.platform === 'win32') {
+      const lowercaseEnvCfg = createAshtideViteConfig({
+        env: { ashtide_base: '/win-sub/', port: '18888' },
+        identity: fixedIdentity,
+      });
+      expect(lowercaseEnvCfg.base).toBe('/win-sub/');
+      expect(lowercaseEnvCfg.server?.port).toBe(18888);
+      expect(lowercaseEnvCfg.preview?.port).toBe(18888);
+    }
+  });
+
+  it('resolves server/preview port with strict boundary validation and preserves host/strictPort', () => {
+    expect(resolveServerPort(undefined)).toBe(DEFAULT_SERVER_PORT);
+    expect(resolveServerPort('')).toBe(DEFAULT_SERVER_PORT);
+    expect(resolveServerPort('   ')).toBe(DEFAULT_SERVER_PORT);
+    expect(resolveServerPort('0')).toBe(DEFAULT_SERVER_PORT);
+    expect(resolveServerPort('-1')).toBe(DEFAULT_SERVER_PORT);
+    expect(resolveServerPort('65536')).toBe(DEFAULT_SERVER_PORT);
+    expect(resolveServerPort('8080.5')).toBe(DEFAULT_SERVER_PORT);
+    expect(resolveServerPort('1e4')).toBe(DEFAULT_SERVER_PORT);
+    expect(resolveServerPort('not-a-port')).toBe(DEFAULT_SERVER_PORT);
+    expect(resolveServerPort(0)).toBe(DEFAULT_SERVER_PORT);
+    expect(resolveServerPort(65536)).toBe(DEFAULT_SERVER_PORT);
+    expect(resolveServerPort(Number.NaN)).toBe(DEFAULT_SERVER_PORT);
+
+    expect(resolveServerPort('1')).toBe(1);
+    expect(resolveServerPort('65535')).toBe(65535);
+    expect(resolveServerPort(' 18080 ')).toBe(18080);
+    expect(resolveServerPort(16782)).toBe(16782);
+
+    const cfg = createAshtideViteConfig({
+      env: { PORT: '19001' },
+      identity: fixedIdentity,
+    });
+    expect(cfg.server).toEqual({ host: '127.0.0.1', port: 19001, strictPort: true });
+    expect(cfg.preview).toEqual({ host: '127.0.0.1', port: 19001, strictPort: true });
+
+    const invalidPortCfg = createAshtideViteConfig({
+      env: { PORT: '99999' },
+      identity: fixedIdentity,
+    });
+    expect(invalidPortCfg.server?.port).toBe(16782);
+    expect(invalidPortCfg.preview?.port).toBe(16782);
+  });
+
+  it('sets explicit reproducible build options and injects deterministic HTML head meta tags', () => {
+    const cfg1 = createAshtideViteConfig({ env: {}, identity: fixedIdentity });
+    const cfg2 = createAshtideViteConfig({ env: {}, identity: fixedIdentity });
+
+    expect(cfg1.build).toEqual({
+      outDir: 'dist',
+      target: 'es2022',
+      sourcemap: false,
+      assetsInlineLimit: 0,
+      reportCompressedSize: true,
+    });
+
+    const tags1 = invokeMetaPluginTags(cfg1.plugins);
+    const tags2 = invokeMetaPluginTags(cfg2.plugins);
+    expect(tags1).toEqual(tags2);
+    expect(tags1).toEqual(createBuildMetaTags(fixedIdentity));
+    expect(tags1).toEqual([
+      {
+        tag: 'meta',
+        attrs: { name: 'ashtide-version', content: 'v0.1.0+00d4db5' },
+        injectTo: 'head',
+      },
+      {
+        tag: 'meta',
+        attrs: { name: 'ashtide-commit', content: '00d4db5' },
+        injectTo: 'head',
+      },
+      {
+        tag: 'meta',
+        attrs: { name: 'ashtide-build-epoch', content: '2023-11-14T22:13:20.000Z' },
+        injectTo: 'head',
+      },
+    ]);
+
+    // Exported createBuildMetaTags must HTML-escape special attribute chars on custom identities
+    const escapedTags = createBuildMetaTags({
+      ...fixedIdentity,
+      versionTag: 'v1.0.0" onclick="alert(1)&<x>',
+    });
+    expect(escapedTags[0]?.attrs?.['content']).toBe(
+      'v1.0.0&quot; onclick=&quot;alert(1)&amp;&lt;x&gt;',
+    );
+
+    // CONFIG_ROOT points to repo root containing package.json independent of process.cwd()
+    expect(existsSync(join(CONFIG_ROOT, 'package.json'))).toBe(true);
+  });
+});
+
+describe('tools/release/version.ts deterministic metadata & isolation', () => {
+  it('validates semver package versions and rejects malformed package.json files', () => {
+    expect(readPackageVersion(PROJECT_ROOT)).toMatch(/^\d+\.\d+\.\d+/);
+
+    withTempDir('ashtide-rel-pkg-', (dir) => {
+      expect(() => readPackageVersion(dir)).toThrow(/Failed to read package\.json/);
+
+      writeFileSync(join(dir, 'package.json'), '{ invalid json', 'utf8');
+      expect(() => readPackageVersion(dir)).toThrow(/Failed to parse package\.json/);
+
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x' }), 'utf8');
+      expect(() => readPackageVersion(dir)).toThrow(/missing a "version" field/);
+
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ version: '   ' }), 'utf8');
+      expect(() => readPackageVersion(dir)).toThrow(/Invalid semver version/);
+
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ version: 'v1.0.0' }), 'utf8');
+      expect(() => readPackageVersion(dir)).toThrow(/Invalid semver version/);
+
+      writeFileSync(
+        join(dir, 'package.json'),
+        JSON.stringify({ version: '1.2.3-rc.1+build.9' }),
+        'utf8',
+      );
+      expect(readPackageVersion(dir)).toBe('1.2.3-rc.1+build.9');
+    });
+  });
+
+  it('reads clean, excluded-local, dirty, detached, and SOURCE_DATE_EPOCH git states accurately', () => {
+    withTempDir('ashtide-rel-git-', (repoDir) => {
+      const { sha, shortSha, commitEpochSec } = initTempGitRepo(repoDir, {
+        version: '0.2.5',
+        commitEpochSec: 1_740_000_000,
+      });
+
+      const cleanMeta = readGitBuildMetadata(repoDir, {});
+      expect(cleanMeta).toEqual({
+        available: true,
+        commitSha: sha,
+        shortSha,
+        commitEpochSec,
+        commitDateIso: new Date(commitEpochSec * 1000).toISOString(),
+        branch: 'main',
+        dirty: false,
+        commitCount: 1,
+      });
+
+      const cleanIdentity = resolveBuildIdentity(repoDir, { env: {} });
+      expect(cleanIdentity.packageVersion).toBe('0.2.5');
+      expect(cleanIdentity.versionTag).toBe(`v0.2.5+${shortSha}`);
+      expect(cleanIdentity.artifactSlug).toBe(`ashtide-v0.2.5-${shortSha}`);
+      expect(cleanIdentity.buildEpochSec).toBe(commitEpochSec);
+      expect(cleanIdentity.buildDateIso).toBe(new Date(commitEpochSec * 1000).toISOString());
+      expect(cleanIdentity.sourceDateEpochUsed).toBe(false);
+      expect(cleanIdentity.releaseTagUsed).toBe(false);
+
+      // Local files listed in .git/info/exclude must NOT mark the repo dirty
+      writeFileSync(join(repoDir, '.git', 'info', 'exclude'), 'local-agent-state.json\n', 'utf8');
+      writeFileSync(join(repoDir, 'local-agent-state.json'), '{"ok":true}\n', 'utf8');
+      expect(readGitBuildMetadata(repoDir, {}).dirty).toBe(false);
+
+      // SOURCE_DATE_EPOCH takes deterministic priority over git commit timestamp (including 0)
+      const epochZero = resolveBuildIdentity(repoDir, { env: { SOURCE_DATE_EPOCH: '0' } });
+      expect(epochZero.buildEpochSec).toBe(0);
+      expect(epochZero.buildDateIso).toBe('1970-01-01T00:00:00.000Z');
+      expect(epochZero.sourceDateEpochUsed).toBe(true);
+
+      const epochOverride = resolveBuildIdentity(repoDir, {
+        env: { SOURCE_DATE_EPOCH: '1700000000' },
+      });
+      expect(epochOverride.buildEpochSec).toBe(1_700_000_000);
+      expect(epochOverride.buildDateIso).toBe('2023-11-14T22:13:20.000Z');
+      expect(epochOverride.sourceDateEpochUsed).toBe(true);
+      // Git commit timestamp remains truthful and unclobbered by SOURCE_DATE_EPOCH
+      expect(epochOverride.git.commitEpochSec).toBe(commitEpochSec);
+      expect(epochOverride.git.commitDateIso).toBe(new Date(commitEpochSec * 1000).toISOString());
+
+      // Malformed SOURCE_DATE_EPOCH falls back cleanly without crashing
+      const badEpoch = resolveBuildIdentity(repoDir, { env: { SOURCE_DATE_EPOCH: '-100' } });
+      expect(badEpoch.buildEpochSec).toBe(commitEpochSec);
+      expect(badEpoch.sourceDateEpochUsed).toBe(false);
+
+      // Dirty workspace appends -dirty suffix
+      writeFileSync(join(repoDir, 'README.md'), '# Modified\n', 'utf8');
+      const dirtyIdentity = resolveBuildIdentity(repoDir, { env: {} });
+      expect(dirtyIdentity.git.dirty).toBe(true);
+      expect(dirtyIdentity.versionTag).toBe(`v0.2.5+${shortSha}-dirty`);
+      expect(dirtyIdentity.artifactSlug).toBe(`ashtide-v0.2.5-${shortSha}-dirty`);
+
+      // Explicit release tags normalize and preserve cleanly
+      const envTag = resolveBuildIdentity(repoDir, {
+        env: { ASHTIDE_RELEASE_TAG: '  refs/tags/1.0.0-rc.2  ' },
+      });
+      expect(envTag.versionTag).toBe('v1.0.0-rc.2');
+      expect(envTag.artifactSlug).toBe('ashtide-v1.0.0-rc.2');
+      expect(envTag.releaseTagUsed).toBe(true);
+
+      const overrideTag = resolveBuildIdentity(repoDir, {
+        env: { ASHTIDE_RELEASE_TAG: 'v0.9.0' },
+        releaseTagOverride: 'release/2026.12',
+      });
+      expect(overrideTag.versionTag).toBe('release/2026.12');
+      expect(overrideTag.artifactSlug).toBe('ashtide-release-2026.12');
+
+      // Detached HEAD reports branch='detached' while preserving commit info
+      runGitIn(repoDir, ['checkout', '--detach', 'HEAD']);
+      const detachedMeta = readGitBuildMetadata(repoDir, {});
+      expect(detachedMeta.available).toBe(true);
+      expect(detachedMeta.branch).toBe('detached');
+      expect(detachedMeta.commitSha).toBe(sha);
+    });
+  });
+
+  it('isolates git probes from ambient GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE/GIT_COMMON_DIR pollution', () => {
+    withTempDir('ashtide-rel-iso-', (rootDir) => {
+      const repoA = join(rootDir, 'repo-a');
+      const repoB = join(rootDir, 'repo-b');
+      const nonGit = join(rootDir, 'non-git');
+      mkdirSync(repoA, { recursive: true });
+      mkdirSync(repoB, { recursive: true });
+      mkdirSync(nonGit, { recursive: true });
+
+      const commitA = initTempGitRepo(repoA, { commitEpochSec: 1_710_000_000, message: 'commit A' });
+      const commitB = initTempGitRepo(repoB, { commitEpochSec: 1_720_000_000, message: 'commit B' });
+      expect(commitA.sha).not.toBe(commitB.sha);
+
+      const pollutedEnv: Record<string, string> = {
+        GIT_DIR: join(repoB, '.git'),
+        GIT_WORK_TREE: repoB,
+        GIT_INDEX_FILE: join(repoB, '.git', 'index'),
+        GIT_COMMON_DIR: join(repoB, '.git'),
+        GIT_CONFIG_PARAMETERS: `'core.worktree=${repoB.replace(/\\/g, '/')}' 'status.showUntrackedFiles=no'`,
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: 'status.showUntrackedFiles',
+        GIT_CONFIG_VALUE_0: 'no',
+      };
+
+      // Probing repoA under repoB env pollution MUST still read repoA
+      const metaA = readGitBuildMetadata(repoA, pollutedEnv);
+      expect(metaA.available).toBe(true);
+      expect(metaA.commitSha).toBe(commitA.sha);
+      expect(metaA.shortSha).toBe(commitA.shortSha);
+      expect(metaA.commitEpochSec).toBe(commitA.commitEpochSec);
+
+      // Probing a non-git dir under repoB env pollution MUST NOT leak repoB; must fall back to nogit
+      const metaNonGit = readGitBuildMetadata(nonGit, pollutedEnv);
+      expect(metaNonGit).toEqual({
+        available: false,
+        commitSha: 'unknown',
+        shortSha: 'nogit',
+        commitEpochSec: 0,
+        commitDateIso: '1970-01-01T00:00:00.000Z',
+        branch: 'detached',
+        dirty: false,
+        commitCount: 0,
+      });
+
+      // Ambient process.env mutation (calling readGitBuildMetadata WITHOUT env arg) must also be isolated
+      const prevGitDir = process.env['GIT_DIR'];
+      const prevWorkTree = process.env['GIT_WORK_TREE'];
+      process.env['GIT_DIR'] = join(repoB, '.git');
+      process.env['GIT_WORK_TREE'] = repoB;
+      try {
+        const metaAFromAmbient = readGitBuildMetadata(repoA);
+        expect(metaAFromAmbient.available).toBe(true);
+        expect(metaAFromAmbient.commitSha).toBe(commitA.sha);
+        expect(metaAFromAmbient.shortSha).toBe(commitA.shortSha);
+      } finally {
+        if (prevGitDir === undefined) {
+          delete process.env['GIT_DIR'];
+        } else {
+          process.env['GIT_DIR'] = prevGitDir;
+        }
+        if (prevWorkTree === undefined) {
+          delete process.env['GIT_WORK_TREE'];
+        } else {
+          process.env['GIT_WORK_TREE'] = prevWorkTree;
+        }
+      }
+
+      // When git binary is unavailable on PATH, fallback must be deterministic without throwing
+      // and must not clobber git.commitEpochSec with SOURCE_DATE_EPOCH
+      const noGitPathMeta = readGitBuildMetadata(repoA, {
+        PATH: '',
+        SOURCE_DATE_EPOCH: '1700000000',
+      });
+      expect(noGitPathMeta).toEqual({
+        available: false,
+        commitSha: 'unknown',
+        shortSha: 'nogit',
+        commitEpochSec: 0,
+        commitDateIso: '1970-01-01T00:00:00.000Z',
+        branch: 'detached',
+        dirty: false,
+        commitCount: 0,
+      });
+
+      if (process.platform === 'win32') {
+        const lowerSde = resolveBuildIdentity(repoA, {
+          env: { source_date_epoch: '1700000000', ashtide_release_tag: 'v2.0.0' },
+        });
+        expect(lowerSde.buildEpochSec).toBe(1_700_000_000);
+        expect(lowerSde.versionTag).toBe('v2.0.0');
+      }
+    });
+  });
+
+  it('falls back deterministically in non-git directories and unborn git repos, and sanitizes artifact slugs', () => {
+    withTempDir('ashtide-rel-nogit-', (dir) => {
+      const plainDir = join(dir, 'plain');
+      const unbornDir = join(dir, 'unborn');
+      mkdirSync(plainDir, { recursive: true });
+      mkdirSync(unbornDir, { recursive: true });
+      writeFileSync(join(plainDir, 'package.json'), JSON.stringify({ version: '0.1.0' }), 'utf8');
+      runGitIn(unbornDir, ['init', '-b', 'main']);
+
+      const plainMeta = readGitBuildMetadata(plainDir, {});
+      expect(plainMeta).toEqual({
+        available: false,
+        commitSha: 'unknown',
+        shortSha: 'nogit',
+        commitEpochSec: 0,
+        commitDateIso: '1970-01-01T00:00:00.000Z',
+        branch: 'detached',
+        dirty: false,
+        commitCount: 0,
+      });
+
+      const plainWithEpoch = resolveBuildIdentity(plainDir, {
+        env: { SOURCE_DATE_EPOCH: '1700000000' },
+      });
+      expect(plainWithEpoch.versionTag).toBe('v0.1.0+nogit');
+      expect(plainWithEpoch.artifactSlug).toBe('ashtide-v0.1.0-nogit');
+      expect(plainWithEpoch.buildEpochSec).toBe(1_700_000_000);
+      expect(plainWithEpoch.buildDateIso).toBe('2023-11-14T22:13:20.000Z');
+
+      const unbornMeta = readGitBuildMetadata(unbornDir, {});
+      expect(unbornMeta.available).toBe(false);
+      expect(unbornMeta.shortSha).toBe('nogit');
+
+      const missingDirMeta = readGitBuildMetadata(join(dir, 'does-not-exist'), {});
+      expect(missingDirMeta.available).toBe(false);
+      expect(missingDirMeta.shortSha).toBe('nogit');
+      expect(missingDirMeta.commitSha).toBe('unknown');
+    });
+
+    // Safe slug sanitization & invalid release tag rejection
+    expect(toSafeArtifactSlug('v0.1.0+00d4db5')).toBe('ashtide-v0.1.0-00d4db5');
+    expect(toSafeArtifactSlug('v0.1.0+00d4db5-dirty')).toBe('ashtide-v0.1.0-00d4db5-dirty');
+    expect(toSafeArtifactSlug('release/2026 12+rc.1')).toBe('ashtide-release-2026-12-rc.1');
+    expect(toSafeArtifactSlug('../../etc/passwd')).toBe('ashtide-etc-passwd');
+    expect(toSafeArtifactSlug('v1:2*3?4<5>6|7\\8')).toBe('ashtide-v1-2-3-4-5-6-7-8');
+    expect(toSafeArtifactSlug('...///...')).toBe('ashtide-unknown');
+    expect(toSafeArtifactSlug('../../evil')).not.toContain('..');
+    expect(toSafeArtifactSlug('../../evil')).not.toMatch(/[/\\<>:"|?*\s]/);
+    // Windows reserved device basenames and excessive slug length are sanitized safely
+    expect(toSafeArtifactSlug('CON', '')).toBe('rel-CON');
+    expect(toSafeArtifactSlug('NUL.txt', '')).toBe('rel-NUL.txt');
+    expect(toSafeArtifactSlug('com1', '')).toBe('rel-com1');
+    expect(toSafeArtifactSlug('com0', '')).toBe('rel-com0');
+    expect(toSafeArtifactSlug(`CON.${'a'.repeat(130)}`, '').length).toBeLessThanOrEqual(128);
+    expect(toSafeArtifactSlug(`v${'1'.repeat(200)}`).length).toBeLessThanOrEqual(128);
+
+    expect(normalizeReleaseTag('   ')).toBeNull();
+    expect(normalizeReleaseTag('0.1.0')).toBe('v0.1.0');
+    expect(normalizeReleaseTag('V0.1.0')).toBe('v0.1.0');
+    expect(() => normalizeReleaseTag('../escape')).toThrow(/Invalid release tag/);
+    expect(() => normalizeReleaseTag('v1.0.0<script>')).toThrow(/Invalid release tag/);
+    expect(() => normalizeReleaseTag('v1.0.0 with space')).toThrow(/Invalid release tag/);
+  });
+});
+
+describe('tools/release/repro.ts inventory, HTML audit & reproducible build verification', () => {
+  it('compareInventories detects exact match, additions, removals, byte drift, and SHA-256 drift', () => {
+    const entryHtml: ArtifactEntry = {
+      relativePath: 'index.html',
+      bytes: 100,
+      gzipBytes: 60,
+      sha256: 'a'.repeat(64),
+    };
+    const entryJs: ArtifactEntry = {
+      relativePath: 'assets/index.js',
+      bytes: 500,
+      gzipBytes: 200,
+      sha256: 'b'.repeat(64),
+    };
+    const entryCss: ArtifactEntry = {
+      relativePath: 'assets/style.css',
+      bytes: 250,
+      gzipBytes: 110,
+      sha256: 'c'.repeat(64),
+    };
+
+    // Unsorted identical inputs still compare cleanly
+    const same = compareInventories([entryHtml, entryJs], [entryJs, entryHtml]);
+    expect(same).toEqual({
+      identical: true,
+      onlyInFirst: [],
+      onlyInSecond: [],
+      hashMismatches: [],
+      sizeMismatches: [],
+    });
+
+    // Missing file, extra file, same-size hash drift, and size+hash drift
+    const driftedJs: ArtifactEntry = { ...entryJs, sha256: 'd'.repeat(64) };
+    const resizedHtml: ArtifactEntry = { ...entryHtml, bytes: 104, sha256: 'e'.repeat(64) };
+    const diff = compareInventories(
+      [entryHtml, entryJs, entryCss],
+      [resizedHtml, driftedJs, { relativePath: 'assets/extra.js', bytes: 10, gzipBytes: 10, sha256: 'f'.repeat(64) }],
+    );
+    expect(diff.identical).toBe(false);
+    expect(diff.onlyInFirst).toEqual(['assets/style.css']);
+    expect(diff.onlyInSecond).toEqual(['assets/extra.js']);
+    expect(diff.sizeMismatches).toEqual([
+      { relativePath: 'index.html', firstBytes: 100, secondBytes: 104 },
+    ]);
+    expect(diff.hashMismatches).toEqual([
+      {
+        relativePath: 'assets/index.js',
+        firstSha256: 'b'.repeat(64),
+        secondSha256: 'd'.repeat(64),
+        firstBytes: 500,
+        secondBytes: 500,
+      },
+      {
+        relativePath: 'index.html',
+        firstSha256: 'a'.repeat(64),
+        secondSha256: 'e'.repeat(64),
+        firstBytes: 100,
+        secondBytes: 104,
+      },
+    ]);
+  });
+
+  it('collectDirectoryInventory returns POSIX-sorted entries with exact byte length and sha256', () => {
+    withTempDir('ashtide-rel-inv-', (dir) => {
+      mkdirSync(join(dir, 'assets', 'nested'), { recursive: true });
+      writeFileSync(join(dir, 'index.html'), '<html></html>', 'utf8');
+      writeFileSync(join(dir, 'assets', 'z.js'), 'console.log(1);', 'utf8');
+      writeFileSync(join(dir, 'assets', 'nested', 'a.css'), 'body{}', 'utf8');
+
+      const inv = collectDirectoryInventory(dir);
+      expect(inv.map((e) => e.relativePath)).toEqual([
+        'assets/nested/a.css',
+        'assets/z.js',
+        'index.html',
+      ]);
+      expect(inv[2]?.bytes).toBe(new TextEncoder().encode('<html></html>').byteLength);
+      expect(inv[2]?.sha256).toBe(createHash('sha256').update('<html></html>', 'utf8').digest('hex'));
+      expect(inv[2]?.gzipBytes).toBeGreaterThan(0);
+
+      // Broken symlinks and cyclic directory junctions must be skipped safely without ENOENT/ELOOP crashes
+      try {
+        symlinkSync(join(dir, 'nonexistent-target'), join(dir, 'broken-link'), 'file');
+      } catch {
+        // File symlinks may require elevated privileges on restricted Windows hosts; junction below still tests cycle safety
+      }
+      symlinkSync(
+        dir,
+        join(dir, 'assets', 'nested', 'loop-link'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      const invWithLinks = collectDirectoryInventory(dir);
+      expect(invWithLinks.map((e) => e.relativePath)).toEqual([
+        'assets/nested/a.css',
+        'assets/z.js',
+        'index.html',
+      ]);
+    });
+  });
+
+  it('auditBuiltHtml rejects absolute paths, missing assets, traversal, and missing version meta, and accepts valid relative HTML', () => {
+    withTempDir('ashtide-rel-html-', (rootDir) => {
+      const distDir = join(rootDir, 'dist');
+      mkdirSync(join(distDir, 'assets'), { recursive: true });
+      writeFileSync(join(distDir, 'assets', 'index-abc.js'), 'export {};', 'utf8');
+      writeFileSync(join(distDir, 'assets', 'style-abc.css'), 'body{}', 'utf8');
+      writeFileSync(join(rootDir, 'outside.js'), 'secret();', 'utf8');
+
+      // 1. Missing index.html
+      expect(auditBuiltHtml(distDir)).toEqual([
+        expect.stringContaining('Missing built HTML entrypoint'),
+      ]);
+
+      // 2. Valid subpath-portable HTML passes with zero errors
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html>',
+          '<html><head>',
+          '<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%3E%3C/svg%3E" />',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<link rel="stylesheet" crossorigin href="./assets/style-abc.css" />',
+          '<script type="module" crossorigin src="./assets/index-abc.js"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(auditBuiltHtml(distDir)).toEqual([]);
+
+      // 3. Rejects absolute /assets/foo.js and /src/main.ts
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<script type="module" src="/assets/foo.js"></script>',
+          '<script type="module" src="/src/main.ts"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      const absErrors = auditBuiltHtml(distDir);
+      expect(absErrors.some((e) => e.includes('/assets/foo.js'))).toBe(true);
+      expect(absErrors.some((e) => e.includes('/src/main.ts'))).toBe(true);
+
+      // 4. Rejects missing ./assets/missing.js and ./assets/missing.css
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<link rel="stylesheet" href="./assets/missing.css" />',
+          '<script type="module" src="./assets/missing.js"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      const missingErrors = auditBuiltHtml(distDir);
+      expect(missingErrors.some((e) => e.includes('./assets/missing.js'))).toBe(true);
+      expect(missingErrors.some((e) => e.includes('./assets/missing.css'))).toBe(true);
+
+      // 5. Rejects path traversal escaping distDir even when target exists
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<script type="module" src="../outside.js"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      const escapeErrors = auditBuiltHtml(distDir);
+      expect(escapeErrors.some((e) => e.includes('escapes dist directory'))).toBe(true);
+
+      // 6. Rejects missing ashtide-version meta
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<script type="module" src="./assets/index-abc.js"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      const noMetaErrors = auditBuiltHtml(distDir);
+      expect(noMetaErrors.some((e) => e.includes('ashtide-version'))).toBe(true);
+
+      // 7. Rejects empty ashtide-version meta content
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="   " />',
+          '<script type="module" src="./assets/index-abc.js"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      const emptyMetaErrors = auditBuiltHtml(distDir);
+      expect(emptyMetaErrors.some((e) => e.includes('Empty content attribute'))).toBe(true);
+
+      // 8. Rejects absolute /assets/ references inside inline <script> and <style>
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<style>body { background: url("/assets/bg.png"); }</style>',
+          '<script type="module">import "/assets/leak.js";</script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      const inlineErrors = auditBuiltHtml(distDir);
+      expect(inlineErrors.some((e) => e.includes('/assets/leak.js'))).toBe(true);
+      expect(inlineErrors.some((e) => e.includes('/assets/bg.png'))).toBe(true);
+
+      // 9. Adversarial HTML scanner regression cases:
+      // 9a. Spoofed <meta name="ashtide-version"> inside inline <script> must NOT satisfy real meta requirement
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          `<script>const fake = '<meta name="ashtide-version" content="spoofed">';</script>`,
+          '<script type="module" src="./assets/index-abc.js"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(auditBuiltHtml(distDir)).toEqual([
+        expect.stringContaining('Missing required <meta name="ashtide-version"'),
+      ]);
+
+      // 9b. Literal "<!--" or apostrophes inside <script> must NOT swallow subsequent forbidden tags
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          `<script>const s = "<!-- don't swallow";</script>`,
+          '<script type="module" src="/assets/hidden.js"></script>',
+          '<!-- trailing comment -->',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(auditBuiltHtml(distDir).some((e) => e.includes('/assets/hidden.js'))).toBe(true);
+
+      // 9c. Legitimate HTML-like string inside inline <script> must NOT produce false positives
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          `<script>const tpl = "<a href='/help'>help</a>";</script>`,
+          '<script type="module" src="./assets/index-abc.js?v=1"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(auditBuiltHtml(distDir)).toEqual([]);
+
+      // 9d. Multiple CSS @import & url() violations, srcset, poster, empty stylesheet href, and backslashes
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<link rel="stylesheet" href="" />',
+          '<style>@import "/assets/a.css"; body { background: url(/assets/b.png); } p { background: url("/assets/c.png"); }</style>',
+          '<script type="module">import "/assets/s1.js"; import("/src/s2.ts");</script>',
+          '<script src=".\\assets\\index-abc.js"></script>',
+          '</head><body>',
+          '<img srcset="/assets/hi.png 2x, ./assets/missing.png 1x" />',
+          '<video poster="/assets/poster.jpg"></video>',
+          '</body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      const multiErrors = auditBuiltHtml(distDir);
+      expect(multiErrors.some((e) => e.includes('Empty href attribute'))).toBe(true);
+      expect(multiErrors.some((e) => e.includes('/assets/a.css'))).toBe(true);
+      expect(multiErrors.some((e) => e.includes('/assets/b.png'))).toBe(true);
+      expect(multiErrors.some((e) => e.includes('/assets/c.png'))).toBe(true);
+      expect(multiErrors.some((e) => e.includes('/assets/s1.js'))).toBe(true);
+      expect(multiErrors.some((e) => e.includes('/src/s2.ts'))).toBe(true);
+      expect(multiErrors.some((e) => e.includes('backslash path separator'))).toBe(true);
+      expect(multiErrors.some((e) => e.includes('/assets/hi.png'))).toBe(true);
+      expect(multiErrors.some((e) => e.includes('./assets/missing.png'))).toBe(true);
+      expect(multiErrors.some((e) => e.includes('/assets/poster.jpg'))).toBe(true);
+
+      // 9e. URL-encoded relative asset filename passes when file exists in dist
+      writeFileSync(join(distDir, 'assets', 'my file.js'), 'export {};', 'utf8');
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<script type="module" src="./assets/my%20file.js"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(auditBuiltHtml(distDir)).toEqual([]);
+
+      // 9f. Query-only script src="?v=1" must be rejected as empty asset path
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<script type="module" src="?v=1"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(auditBuiltHtml(distDir).some((e) => e.includes('Empty asset path'))).toBe(true);
+
+      // 9g. Directory symlink/junction inside dist pointing outside dist must be rejected
+      const outsideDir = join(rootDir, 'outside-dir');
+      mkdirSync(outsideDir, { recursive: true });
+      writeFileSync(join(outsideDir, 'escaped.js'), 'console.log("escaped");', 'utf8');
+      symlinkSync(
+        outsideDir,
+        join(distDir, 'assets', 'linked-out'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<script type="module" src="./assets/linked-out/escaped.js"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(auditBuiltHtml(distDir).some((e) => e.includes('escapes dist directory via symlink'))).toBe(
+        true,
+      );
+    });
+  });
+
+  it('refuses unsafe outDir paths (projectRoot, ancestors, files, protected repo dirs, symlinks, verbatim prefixes) and preserves outDir when vite is missing', () => {
+    expect(() => verifyReproducibleBuild(PROJECT_ROOT, { runs: 1, outDir: '.' })).toThrow(
+      /Refusing to clean outDir equal to projectRoot/,
+    );
+    expect(() => verifyReproducibleBuild(PROJECT_ROOT, { runs: 1, outDir: '..' })).toThrow(
+      /Refusing to clean outDir that is an ancestor of projectRoot/,
+    );
+    expect(() => verifyReproducibleBuild(PROJECT_ROOT, { runs: 1, outDir: '   ' })).toThrow(
+      /Build outDir must not be empty/,
+    );
+    expect(() => verifyReproducibleBuild(PROJECT_ROOT, { runs: 1, outDir: 'package.json' })).toThrow(
+      /Refusing to clean non-directory file as outDir/,
+    );
+    expect(() => verifyReproducibleBuild(PROJECT_ROOT, { runs: 1, outDir: '.git' })).toThrow(
+      /Refusing to clean protected repository path/,
+    );
+    expect(() => verifyReproducibleBuild(PROJECT_ROOT, { runs: 1, outDir: 'src' })).toThrow(
+      /Refusing to clean protected repository path/,
+    );
+    expect(() => verifyReproducibleBuild(PROJECT_ROOT, { runs: 1, outDir: 'node_modules' })).toThrow(
+      /Refusing to clean protected repository path/,
+    );
+    expect(() =>
+      verifyReproducibleBuild(PROJECT_ROOT, { runs: 1, outDir: `\\\\?\\${PROJECT_ROOT}` }),
+    ).toThrow(/Refusing Windows device\/verbatim path as outDir/);
+    expect(() =>
+      verifyReproducibleBuild(PROJECT_ROOT, { runs: 1, outDir: parse(PROJECT_ROOT).root }),
+    ).toThrow(/Refusing to clean/);
+
+    withTempDir('ashtide-rel-out-guard-', (dir) => {
+      const existingOut = join(dir, 'existing-dist');
+      mkdirSync(existingOut, { recursive: true });
+      writeFileSync(join(existingOut, 'keep.txt'), 'must survive missing vite', 'utf8');
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ version: '0.1.0' }), 'utf8');
+
+      // Missing vite binary must NOT wipe existing outDir before failing
+      const missingViteRes = runCleanViteBuild(dir, { outDir: existingOut });
+      expect(missingViteRes.exitCode).toBe(1);
+      expect(existsSync(join(existingOut, 'keep.txt'))).toBe(true);
+
+      // Symlink/junction outDir must be refused
+      const linkOut = join(dir, 'link-dist');
+      symlinkSync(existingOut, linkOut, process.platform === 'win32' ? 'junction' : 'dir');
+      expect(() => runCleanViteBuild(dir, { outDir: linkOut })).toThrow(
+        /Refusing to clean symbolic link as outDir/,
+      );
+      expect(existsSync(join(existingOut, 'keep.txt'))).toBe(true);
+    });
+  });
+
+  it('parseReproCliArgs parses flags and rejects invalid combinations', () => {
+    expect(parseReproCliArgs([])).toEqual({
+      help: false,
+      json: false,
+      single: false,
+      runs: 2,
+    });
+    expect(parseReproCliArgs(['--single', '--json', '--out-dir=dist-tmp'])).toEqual({
+      help: false,
+      json: true,
+      single: true,
+      runs: 1,
+      outDir: 'dist-tmp',
+    });
+    expect(parseReproCliArgs(['--runs', '3', '--out-dir', 'dist-tmp/x'])).toEqual({
+      help: false,
+      json: false,
+      single: false,
+      runs: 3,
+      outDir: 'dist-tmp/x',
+    });
+    expect(() => parseReproCliArgs(['--single', '--runs=2'])).toThrow(/Cannot combine/);
+    expect(() => parseReproCliArgs(['--unknown'])).toThrow(/Unknown CLI argument/);
+    expect(() => parseReproCliArgs(['--out-dir', '-h'])).toThrow(/Missing value for flag --out-dir/);
+    expect(() => parseReproCliArgs(['--out-dir', '  --json  '])).toThrow(
+      /Missing value for flag --out-dir/,
+    );
+  });
+
+  it('verifyReproducibleBuild detects real build drift between runs and exits non-zero in text and --json CLI modes', () => {
+    withTempDir('ashtide-rel-drift-', (fixtureRoot) => {
+      writeFileSync(
+        join(fixtureRoot, 'package.json'),
+        JSON.stringify({ name: 'ashtide-drift-fixture', version: '0.1.0', type: 'module' }),
+        'utf8',
+      );
+      const fakeViteDir = join(fixtureRoot, 'node_modules', 'vite', 'bin');
+      mkdirSync(fakeViteDir, { recursive: true });
+      writeFileSync(
+        join(fakeViteDir, 'vite.js'),
+        [
+          "import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';",
+          "import { join, resolve } from 'node:path';",
+          "const args = process.argv.slice(2);",
+          "const outIdx = args.indexOf('--outDir');",
+          "const outDir = outIdx >= 0 && args[outIdx + 1] ? resolve(args[outIdx + 1]) : resolve(process.cwd(), 'dist');",
+          "const counterPath = join(process.cwd(), '.run-counter');",
+          "const runNum = (existsSync(counterPath) ? Number(readFileSync(counterPath, 'utf8').trim()) : 0) + 1;",
+          "writeFileSync(counterPath, String(runNum), 'utf8');",
+          "mkdirSync(join(outDir, 'assets'), { recursive: true });",
+          "writeFileSync(join(outDir, 'assets', 'app.js'), 'console.log(\"run-' + runNum + '\");\\n', 'utf8');",
+          "if (runNum >= 2) { writeFileSync(join(outDir, 'assets', 'extra.js'), 'export const extra = 1;\\n', 'utf8'); }",
+          "writeFileSync(join(outDir, 'index.html'), '<!doctype html><html><head><meta name=\"ashtide-version\" content=\"v0.1.0+nogit\" /><script type=\"module\" src=\"./assets/app.js\"></script></head><body></body></html>', 'utf8');",
+        ].join('\n'),
+        'utf8',
+      );
+
+      const report = verifyReproducibleBuild(fixtureRoot, { runs: 2 });
+      expect(report.ok).toBe(false);
+      expect(report.builds).toHaveLength(2);
+      expect(report.builds[0]?.exitCode).toBe(0);
+      expect(report.builds[1]?.exitCode).toBe(0);
+      expect(report.diffs).toHaveLength(1);
+      expect(report.diffs[0]?.identical).toBe(false);
+      expect(report.diffs[0]?.onlyInSecond).toEqual(['assets/extra.js']);
+      expect(report.diffs[0]?.hashMismatches.map((h) => h.relativePath)).toEqual(['assets/app.js']);
+      expect(report.errors.some((e) => e.includes('SHA-256 drift on assets/app.js'))).toBe(true);
+      expect(report.errors.some((e) => e.includes('unexpected extra file'))).toBe(true);
+
+      const textReport = formatReproReport(report);
+      expect(textReport).toContain('FAIL');
+      expect(textReport).toContain('DRIFT DETECTED');
+      expect(textReport).toContain('assets/app.js');
+
+      // Reset counter and verify CLI exits non-zero in --json mode with accurate structured diff
+      rmSync(join(fixtureRoot, '.run-counter'), { force: true });
+      const cliDrift = spawnSync(
+        process.execPath,
+        [resolve(PROJECT_ROOT, 'tools/release/repro.ts'), '--json'],
+        {
+          cwd: fixtureRoot,
+          encoding: 'utf8',
+          stdio: 'pipe',
+          windowsHide: true,
+          timeout: 30_000,
+        },
+      );
+      expect(cliDrift.error).toBeUndefined();
+      expect(cliDrift.status).toBe(1);
+      const parsedDrift = JSON.parse(String(cliDrift.stdout ?? '')) as ReproVerificationReport;
+      expect(parsedDrift.ok).toBe(false);
+      expect(parsedDrift.diffs[0]?.identical).toBe(false);
+      expect(parsedDrift.diffs[0]?.hashMismatches.map((h) => h.relativePath)).toEqual([
+        'assets/app.js',
+      ]);
+    });
+  });
+
+  it('verifyReproducibleBuild honors explicit undefined env overrides without resurrecting ambient process.env vars', () => {
+    withTempDir('ashtide-rel-env-unset-', (tmpDir) => {
+      const outDir = join(tmpDir, 'dist-unset');
+      const prevBase = process.env['ASHTIDE_BASE'];
+      const prevSde = process.env['SOURCE_DATE_EPOCH'];
+      process.env['ASHTIDE_BASE'] = '/polluted-ambient/';
+      process.env['SOURCE_DATE_EPOCH'] = '12345';
+      try {
+        const report = verifyReproducibleBuild(PROJECT_ROOT, {
+          runs: 1,
+          outDir,
+          env: { ASHTIDE_BASE: undefined, SOURCE_DATE_EPOCH: undefined },
+        });
+        expect(report.ok, formatReproReport(report)).toBe(true);
+        expect(report.identity.sourceDateEpochUsed).toBe(false);
+        const builtHtml = readFileSync(join(outDir, 'index.html'), 'utf8');
+        expect(builtHtml).toContain(
+          `name="ashtide-build-epoch" content="${report.identity.buildDateIso}"`,
+        );
+        expect(builtHtml).not.toContain('/polluted-ambient/');
+      } finally {
+        if (prevBase === undefined) {
+          delete process.env['ASHTIDE_BASE'];
+        } else {
+          process.env['ASHTIDE_BASE'] = prevBase;
+        }
+        if (prevSde === undefined) {
+          delete process.env['SOURCE_DATE_EPOCH'];
+        } else {
+          process.env['SOURCE_DATE_EPOCH'] = prevSde;
+        }
+      }
+    });
+  }, 60_000);
+
+  it('end-to-end verifyReproducibleBuild executes two clean Vite builds with 100% identical SHA-256 and subpath-portable HTML', () => {
+    withTempDir('ashtide-rel-e2e-', (tmpDir) => {
+      const outDir = join(tmpDir, 'dist-repro');
+      // Seed stale file to confirm clean wipe before each build
+      mkdirSync(outDir, { recursive: true });
+      writeFileSync(join(outDir, 'stale.txt'), 'should-be-removed', 'utf8');
+
+      const report = verifyReproducibleBuild(PROJECT_ROOT, {
+        runs: 2,
+        outDir,
+        env: { SOURCE_DATE_EPOCH: '1700000000' },
+      });
+
+      expect(report.ok, formatReproReport(report)).toBe(true);
+      expect(report.errors).toEqual([]);
+      expect(report.builds).toHaveLength(2);
+      expect(report.diffs).toHaveLength(1);
+      expect(report.diffs[0]?.identical).toBe(true);
+
+      const [run1, run2] = report.builds;
+      expect(run1?.exitCode).toBe(0);
+      expect(run2?.exitCode).toBe(0);
+      expect(run1?.htmlAuditErrors).toEqual([]);
+      expect(run2?.htmlAuditErrors).toEqual([]);
+      expect(run1?.inventory.length).toBeGreaterThanOrEqual(2);
+      expect(run1?.manifestSha256).toBe(run2?.manifestSha256);
+      expect(run1?.inventory).toEqual(run2?.inventory);
+      expect(existsSync(join(outDir, 'stale.txt'))).toBe(false);
+
+      // Verify actual built HTML contains deterministic meta tags & only relative asset URLs
+      const builtHtml = readFileSync(join(outDir, 'index.html'), 'utf8');
+      expect(builtHtml).toContain(`name="ashtide-version" content="${report.identity.versionTag}"`);
+      expect(builtHtml).toContain(`name="ashtide-commit" content="${report.identity.git.shortSha}"`);
+      expect(builtHtml).toContain('name="ashtide-build-epoch" content="2023-11-14T22:13:20.000Z"');
+      expect(builtHtml).toMatch(/src="\.\/assets\/[^"]+\.js"/);
+      expect(builtHtml).not.toMatch(/(?:src|href)=["']\/(?:assets|src)\//);
+    });
+  }, 60_000);
+
+  it('end-to-end repro CLI succeeds in --single --json mode and fails non-zero on root-absolute ASHTIDE_BASE', () => {
+    withTempDir('ashtide-rel-cli-e2e-', (tmpDir) => {
+      // Verify native Node 26 CLI execution with --single --json --out-dir
+      const cliOutDir = join(tmpDir, 'dist-cli');
+      const cliRes = spawnSync(
+        process.execPath,
+        [resolve(PROJECT_ROOT, 'tools/release/repro.ts'), '--single', '--json', `--out-dir=${cliOutDir}`],
+        {
+          cwd: PROJECT_ROOT,
+          encoding: 'utf8',
+          stdio: 'pipe',
+          windowsHide: true,
+          timeout: 120_000,
+        },
+      );
+      expect(cliRes.error).toBeUndefined();
+      expect(cliRes.status, `CLI stderr: ${String(cliRes.stderr ?? '')}`).toBe(0);
+      const parsedCliReport = JSON.parse(String(cliRes.stdout ?? '')) as ReproVerificationReport;
+      expect(parsedCliReport.ok).toBe(true);
+      expect(parsedCliReport.runs).toBe(1);
+      expect(parsedCliReport.builds).toHaveLength(1);
+      expect(parsedCliReport.builds[0]?.htmlAuditErrors).toEqual([]);
+
+      // Negative E2E CLI check: root-absolute ASHTIDE_BASE must fail HTML portability audit with non-zero exit
+      const badBaseOutDir = join(tmpDir, 'dist-bad-base');
+      const badCliRes = spawnSync(
+        process.execPath,
+        [resolve(PROJECT_ROOT, 'tools/release/repro.ts'), '--single', `--out-dir=${badBaseOutDir}`],
+        {
+          cwd: PROJECT_ROOT,
+          env: { ...process.env, ASHTIDE_BASE: '/abs-subpath/' },
+          encoding: 'utf8',
+          stdio: 'pipe',
+          windowsHide: true,
+          timeout: 120_000,
+        },
+      );
+      expect(badCliRes.error).toBeUndefined();
+      expect(badCliRes.status).toBe(1);
+      expect(String(badCliRes.stderr ?? '')).toContain('FAIL');
+      expect(String(badCliRes.stderr ?? '')).toContain('/abs-subpath/assets/');
+    });
+  }, 60_000);
+});
