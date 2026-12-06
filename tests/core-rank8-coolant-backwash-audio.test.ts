@@ -25,7 +25,243 @@ import type {
   GainNodeLike,
   OscillatorNodeLike,
 } from '../src/audio/types.ts';
-import type { BossAbilityEvent } from '../src/sim/types.ts';
+import type { BossAbilityEvent, SimEvent, SimState } from '../src/sim/types.ts';
+
+const { MockSceneBase } = vi.hoisted(() => {
+  type Listener = (...args: unknown[]) => void;
+
+  class Emitter {
+    private readonly map = new Map<string, Set<Listener>>();
+    public on(event: string, fn: Listener): this {
+      let set = this.map.get(event);
+      if (!set) {
+        set = new Set();
+        this.map.set(event, set);
+      }
+      set.add(fn);
+      return this;
+    }
+    public once(event: string, fn: Listener): this {
+      const wrapped: Listener = (...args: unknown[]) => {
+        this.off(event, wrapped);
+        fn(...args);
+      };
+      return this.on(event, wrapped);
+    }
+    public off(event: string, fn: Listener): this {
+      this.map.get(event)?.delete(fn);
+      return this;
+    }
+    public emit(event: string, ...args: unknown[]): void {
+      const set = this.map.get(event);
+      if (!set) return;
+      for (const fn of [...set]) {
+        fn(...args);
+      }
+    }
+    public listenerCount(event?: string): number {
+      if (event !== undefined) {
+        return this.map.get(event)?.size ?? 0;
+      }
+      let sum = 0;
+      for (const set of this.map.values()) {
+        sum += set.size;
+      }
+      return sum;
+    }
+  }
+
+  class StubKey extends Emitter {
+    public isDown = false;
+    public readonly code: number;
+    public constructor(code: number) {
+      super();
+      this.code = code;
+    }
+  }
+
+  class StubText {
+    public text: string;
+    public visible = true;
+    public depth = 0;
+    public width = 76;
+    public height = 16;
+    public x: number;
+    public y: number;
+    public alpha = 1;
+    public style: Record<string, unknown>;
+    public constructor(x: number, y: number, text: string, style: Record<string, unknown> = {}) {
+      this.x = x;
+      this.y = y;
+      this.text = text;
+      this.style = { ...style };
+    }
+    public setOrigin(): this { return this; }
+    public setDepth(d: number): this { this.depth = d; return this; }
+    public setScrollFactor(): this { return this; }
+    public setVisible(v: boolean): this { this.visible = v; return this; }
+    public setPosition(x: number, y: number): this { this.x = x; this.y = y; return this; }
+    public setText(t: string): this { this.text = t; return this; }
+    public setColor(): this { return this; }
+    public setAlpha(a = 1): this { this.alpha = a; return this; }
+    public setScale(): this { return this; }
+    public setRotation(): this { return this; }
+    public setResolution(): this { return this; }
+    public setStyle(s: Record<string, unknown>): this { this.style = { ...this.style, ...s }; return this; }
+    public setWordWrapWidth(): this { return this; }
+    public setLineSpacing(): this { return this; }
+    public setFontSize(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class StubImage {
+    public setOrigin(): this { return this; }
+    public setDepth(): this { return this; }
+    public setScrollFactor(): this { return this; }
+    public setVisible(): this { return this; }
+    public setPosition(): this { return this; }
+    public setAlpha(): this { return this; }
+    public setScale(): this { return this; }
+    public setTexture(): this { return this; }
+    public setDisplaySize(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class StubGraphics {
+    public setDepth(): this { return this; }
+    public setScrollFactor(): this { return this; }
+    public clear(): this { return this; }
+    public fillStyle(): this { return this; }
+    public lineStyle(): this { return this; }
+    public fillRect(): this { return this; }
+    public strokeRect(): this { return this; }
+    public fillTriangle(): this { return this; }
+    public arc(): this { return this; }
+    public beginPath(): this { return this; }
+    public moveTo(): this { return this; }
+    public lineTo(): this { return this; }
+    public closePath(): this { return this; }
+    public strokePath(): this { return this; }
+    public fillPath(): this { return this; }
+    public generateTexture(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class MockSceneBase {
+    public readonly events = new Emitter();
+    public readonly keysByCode = new Map<number, StubKey>();
+    public readonly canvasListeners = new Map<string, Set<Listener>>();
+    public readonly game = {
+      canvas: {
+        addEventListener: (type: string, fn: Listener) => {
+          let set = this.canvasListeners.get(type);
+          if (!set) {
+            set = new Set();
+            this.canvasListeners.set(type, set);
+          }
+          set.add(fn);
+        },
+        removeEventListener: (type: string, fn: Listener) => {
+          this.canvasListeners.get(type)?.delete(fn);
+        },
+      },
+    };
+    public readonly scale = {
+      width: 540,
+      height: 960,
+      on: () => {},
+      off: () => {},
+    };
+    public readonly cameras = {
+      main: {
+        scrollX: 0,
+        scrollY: 0,
+        setBackgroundColor: () => {},
+        setViewport: () => {},
+        setOrigin: () => {},
+        setZoom: () => {},
+        setScroll: function (x: number, y: number) {
+          this.scrollX = x;
+          this.scrollY = y;
+        },
+        setRotation: () => {},
+      },
+    };
+    public readonly textures = {
+      exists: () => false,
+      addCanvas: () => null,
+      remove: () => {},
+    };
+    public readonly add = {
+      graphics: () => new StubGraphics(),
+      text: (x: number, y: number, text: string, style?: Record<string, unknown>) =>
+        new StubText(x, y, text, style),
+      image: () => new StubImage(),
+    };
+    private readonly inputEmitter = new Emitter();
+    public readonly input = {
+      activePointer: { x: 270, y: 400, leftButtonDown: () => false, rightButtonDown: () => false },
+      mouse: { disableContextMenu: () => {} },
+      on: (ev: string, fn: Listener) => {
+        this.inputEmitter.on(ev, fn);
+        return this.input;
+      },
+      off: (ev: string, fn: Listener) => {
+        this.inputEmitter.off(ev, fn);
+        return this.input;
+      },
+      emit: (ev: string, ...args: unknown[]) => {
+        this.inputEmitter.emit(ev, ...args);
+      },
+      listenerCount: () => this.inputEmitter.listenerCount(),
+      keyboard: {
+        addKey: (code: number) => {
+          let k = this.keysByCode.get(code);
+          if (!k) {
+            k = new StubKey(code);
+            this.keysByCode.set(code, k);
+          }
+          return k;
+        },
+        resetKeys: () => {
+          for (const k of this.keysByCode.values()) {
+            k.isDown = false;
+          }
+        },
+      },
+    };
+  }
+
+  return { MockSceneBase };
+});
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: MockSceneBase,
+    Input: {
+      Events: { GAME_OUT: 'gameout' },
+      Keyboard: {
+        KeyCodes: {
+          ONE: 49, TWO: 50, THREE: 51, FOUR: 52, FIVE: 53, SIX: 54,
+          NUMPAD_ONE: 97, NUMPAD_TWO: 98, NUMPAD_THREE: 99, NUMPAD_FOUR: 100,
+          NUMPAD_FIVE: 101, NUMPAD_SIX: 102,
+          R: 82, M: 77, V: 86, B: 66, SPACE: 32, Q: 81, E: 69,
+          W: 87, S: 83, UP: 38, DOWN: 40, H: 72, ESC: 27, ENTER: 13,
+        },
+      },
+    },
+    Scale: { Events: { RESIZE: 'resize' } },
+    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+  },
+}));
+
+import { AshtideScene } from '../src/game/AshtideScene.ts';
+
+type LiveSceneAudioProbe = InstanceType<typeof MockSceneBase> & {
+  sim: SimState;
+  soundEngine: ProceduralSoundEngine;
+  consumeSimEvents(events: readonly SimEvent[], overheatedBeforeTick?: boolean): boolean;
+};
 
 type ParamOpKind = 'set' | 'lin' | 'exp' | 'cancel';
 
@@ -1366,5 +1602,177 @@ describe('Core Tactile Feel Rank #8 — #82A Coolant-Backwash Cryo-Snap & #80B B
       /@ts-ignore|@ts-expect-error|eslint-disable|console\.log|Math\.random/,
     );
     expect(source).not.toMatch(/(?:^|[^a-z])waves?(?:[^a-z]|$)|\bzombies?\b|僵尸|丧尸/i);
+  });
+
+  it('6. [P1-1] wires live AshtideScene.consumeSimEvents() to dispatch coalesced #80B shield_shatter, bare_core_backfire, and standard charge_interrupt audio without throttle-locking or double-playback', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as LiveSceneAudioProbe;
+    const { ctx, engine } = createHarness({ seed: 0x82990 });
+    s.soundEngine.dispose();
+    s.soundEngine = engine;
+    s.sim.phase = 'combat';
+
+    try {
+      const abilitySpy = vi.spyOn(engine, 'playBossAbility');
+      const staggerSpy = vi.spyOn(engine, 'playBossInterruptStagger');
+      const consumeAudioSpy = vi.spyOn(engine, 'consumeSimEvents');
+
+      // 6a. Live AshtideScene: shield_shatter (backfireShieldDamage: 140)
+      {
+        ctx.currentTime = 2.0;
+        abilitySpy.mockClear();
+        staggerSpy.mockClear();
+        consumeAudioSpy.mockClear();
+        const oscBefore = ctx.oscs.length;
+        const throttledBefore = engine.getTelemetry().throttledCount;
+
+        s.consumeSimEvents([
+          makeChargeInterruptEvent({
+            value: 185,
+            backfireShieldDamage: 140,
+            counterplayBreak: false,
+          }),
+        ]);
+
+        expect(abilitySpy).toHaveBeenCalledTimes(1);
+        expect(abilitySpy).toHaveBeenCalledWith('charge_interrupt', 'trigger', 185, 140, true);
+        expect(staggerSpy).toHaveBeenCalledTimes(1);
+        expect(staggerSpy).toHaveBeenCalledWith('shield_shatter', 140);
+        expect(engine.getTelemetry().throttledCount).toBe(throttledBefore);
+        const passed = consumeAudioSpy.mock.calls.flatMap((c) => c[0] ?? []);
+        expect(
+          passed.some(
+            (ev) =>
+              ev.type === 'boss_ability' &&
+              ev.abilityKind === 'charge_interrupt' &&
+              ev.phase === 'trigger',
+          ),
+          '6a: dispatchAudioEvents strips charge_interrupt trigger to prevent double-playback',
+        ).toBe(false);
+        // Includes shield_shatter 5 oscs (with square fracture) alongside playShieldBlockClang
+        expect(ctx.oscs.slice(oscBefore).some((o) => o.type === 'square')).toBe(true);
+      }
+
+      // 6b. Live AshtideScene: bare_core_backfire (no backfireShieldDamage, counterplayBreak: true)
+      {
+        ctx.currentTime = 3.0;
+        abilitySpy.mockClear();
+        staggerSpy.mockClear();
+        consumeAudioSpy.mockClear();
+        const oscBefore = ctx.oscs.length;
+        const playedBefore = engine.getTelemetry().playedCount;
+        const throttledBefore = engine.getTelemetry().throttledCount;
+
+        s.consumeSimEvents([
+          makeChargeInterruptEvent({
+            value: 220,
+            counterplayBreak: true,
+          }),
+        ]);
+
+        expect(abilitySpy).toHaveBeenCalledTimes(1);
+        expect(abilitySpy).toHaveBeenCalledWith('charge_interrupt', 'trigger', 220, undefined, true);
+        expect(staggerSpy).toHaveBeenCalledTimes(1);
+        expect(staggerSpy).toHaveBeenCalledWith('bare_core_backfire');
+        expect(engine.getTelemetry().playedCount - playedBefore).toBe(1);
+        expect(engine.getTelemetry().throttledCount).toBe(throttledBefore);
+        const newOscs = ctx.oscs.slice(oscBefore);
+        expect(newOscs).toHaveLength(5);
+        expect(newOscs[0]!.frequency.ops[0]!.value).toBeLessThan(135);
+        expect(newOscs[0]!.frequency.ops[1]!.value).toBeLessThan(36);
+      }
+
+      // 6c. Live AshtideScene: same-tick [standard, shield_shatter(60), shield_shatter(165)] MUST NOT lock throttle on standard!
+      {
+        ctx.currentTime = 4.0;
+        abilitySpy.mockClear();
+        staggerSpy.mockClear();
+        const throttledBefore = engine.getTelemetry().throttledCount;
+
+        s.consumeSimEvents([
+          makeChargeInterruptEvent({ targetId: 1, value: 95 }),
+          makeChargeInterruptEvent({ targetId: 2, value: 140, backfireShieldDamage: 60 }),
+          makeChargeInterruptEvent({ targetId: 3, value: 210, backfireShieldDamage: 165 }),
+        ]);
+
+        expect(abilitySpy).toHaveBeenCalledTimes(1);
+        expect(abilitySpy).toHaveBeenCalledWith('charge_interrupt', 'trigger', 210, 165, true);
+        expect(staggerSpy).toHaveBeenCalledTimes(1);
+        expect(staggerSpy).toHaveBeenCalledWith('shield_shatter', 165);
+        expect(staggerSpy).toHaveReturnedWith(true);
+        // Zero boss:interrupt_stagger self-throttling (standard did not prematurely fire)
+        expect(engine.getTelemetry().throttledCount - throttledBefore).toBeLessThanOrEqual(1);
+      }
+
+      // 6c-2. Live AshtideScene: same-tick [standard, shield_shatter(140)] has strictly 0 throttled voices
+      {
+        ctx.currentTime = 4.5;
+        abilitySpy.mockClear();
+        staggerSpy.mockClear();
+        const throttledBefore = engine.getTelemetry().throttledCount;
+
+        s.consumeSimEvents([
+          makeChargeInterruptEvent({ targetId: 1, value: 95 }),
+          makeChargeInterruptEvent({ targetId: 2, value: 185, backfireShieldDamage: 140 }),
+        ]);
+
+        expect(abilitySpy).toHaveBeenCalledTimes(1);
+        expect(abilitySpy).toHaveBeenCalledWith('charge_interrupt', 'trigger', 185, 140, true);
+        expect(staggerSpy).toHaveBeenCalledTimes(1);
+        expect(staggerSpy).toHaveBeenCalledWith('shield_shatter', 140);
+        expect(staggerSpy).toHaveReturnedWith(true);
+        expect(engine.getTelemetry().throttledCount).toBe(throttledBefore);
+      }
+
+      // 6d. Live AshtideScene: same-tick [standard, bare_core_backfire] upgrades cleanly to bare_core_backfire
+      {
+        ctx.currentTime = 5.0;
+        abilitySpy.mockClear();
+        staggerSpy.mockClear();
+        const playedBefore = engine.getTelemetry().playedCount;
+        const throttledBefore = engine.getTelemetry().throttledCount;
+
+        s.consumeSimEvents([
+          makeChargeInterruptEvent({ targetId: 1, value: 95 }),
+          makeChargeInterruptEvent({ targetId: 2, value: 230, counterplayBreak: true }),
+        ]);
+
+        expect(abilitySpy).toHaveBeenCalledTimes(1);
+        expect(abilitySpy).toHaveBeenCalledWith('charge_interrupt', 'trigger', 230, undefined, true);
+        expect(staggerSpy).toHaveBeenCalledTimes(1);
+        expect(staggerSpy).toHaveBeenCalledWith('bare_core_backfire');
+        expect(engine.getTelemetry().playedCount - playedBefore).toBe(1);
+        expect(engine.getTelemetry().throttledCount).toBe(throttledBefore);
+      }
+
+      // 6e. Live AshtideScene: standard charge_interrupt preserves exact 2-arg playBossAbility('charge_interrupt', 'trigger') call
+      {
+        ctx.currentTime = 6.0;
+        abilitySpy.mockClear();
+        staggerSpy.mockClear();
+        const oscBefore = ctx.oscs.length;
+        const playedBefore = engine.getTelemetry().playedCount;
+        const throttledBefore = engine.getTelemetry().throttledCount;
+
+        s.consumeSimEvents([makeChargeInterruptEvent({ value: 95 })]);
+
+        expect(abilitySpy).toHaveBeenCalledTimes(1);
+        expect(abilitySpy).toHaveBeenCalledWith('charge_interrupt', 'trigger');
+        expect(staggerSpy).toHaveBeenCalledTimes(1);
+        expect(staggerSpy).toHaveBeenCalledWith();
+        expect(engine.getTelemetry().playedCount - playedBefore).toBe(1);
+        expect(engine.getTelemetry().throttledCount).toBe(throttledBefore);
+        expect(ctx.oscs.slice(oscBefore)).toHaveLength(4);
+      }
+    } finally {
+      scene.events.emit('shutdown');
+      engine.dispose();
+    }
+
+    let leakedCanvas = 0;
+    for (const set of s.canvasListeners.values()) leakedCanvas += set.size;
+    expect(leakedCanvas, '0 leaked canvas listeners after shutdown').toBe(0);
+    expect(s.input.listenerCount(), '0 leaked input listeners after shutdown').toBe(0);
   });
 });

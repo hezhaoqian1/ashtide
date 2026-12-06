@@ -16434,6 +16434,9 @@ export class AshtideScene extends Phaser.Scene {
     let triggeredHitstop = false;
     let hasUpgradePicked = false;
     let hasHandledChargeInterruptAudio = false;
+    let chargeInterruptAudioRank: 0 | 1 | 2 | 3 = 0;
+    let chargeInterruptAudioValue: number | undefined = undefined;
+    let chargeInterruptAudioBackfireShield = 0;
     let hasRunEnd = false;
     let hasBossPhaseChangeInBatch = false;
     let triggeredBossDeathThisTick = false;
@@ -18964,7 +18967,6 @@ export class AshtideScene extends Phaser.Scene {
               // Stagger interrupt shock burst: expanding cyan/amber shock rings + WCAG-safe monotonic sparks + pushback drag streaks + callout + hydraulic slam clang SFX
               tickCounterplayBreakKind = 1;
               this.considerCustomShake(3.2, Math.PI / 2, 160);
-              this.soundEngine.playBossAbility('charge_interrupt', 'trigger');
               hasHandledChargeInterruptAudio = true;
               this.spawnImpactRing(
                 ev.x,
@@ -19025,6 +19027,25 @@ export class AshtideScene extends Phaser.Scene {
                 typeof ev.backfireShieldDamage === 'number' &&
                 Number.isFinite(ev.backfireShieldDamage) &&
                 ev.backfireShieldDamage > 0;
+              const chargeAudioRank: 1 | 2 | 3 = shieldBackfired
+                ? 3
+                : ev.counterplayBreak === true
+                  ? 2
+                  : 1;
+              if (chargeAudioRank > chargeInterruptAudioRank) {
+                chargeInterruptAudioRank = chargeAudioRank;
+                chargeInterruptAudioValue = ev.value;
+                if (shieldBackfired) {
+                  chargeInterruptAudioBackfireShield = ev.backfireShieldDamage!;
+                }
+              } else if (
+                chargeAudioRank === 3 &&
+                shieldBackfired &&
+                ev.backfireShieldDamage! > chargeInterruptAudioBackfireShield
+              ) {
+                chargeInterruptAudioBackfireShield = ev.backfireShieldDamage!;
+                chargeInterruptAudioValue = ev.value;
+              }
               // [Commit #80B] Zero-sim-change discrimination for T20 P2 bare-core HP backfire & T5 P1 armor-shield shatter
               const bareCoreBackfired =
                 isBarrageInterrupt && !shieldBackfired && ev.counterplayBreak === true;
@@ -19615,6 +19636,26 @@ export class AshtideScene extends Phaser.Scene {
         this.tickPendingShakeDurationMs,
         false,
       );
+    }
+
+    if (chargeInterruptAudioRank === 3) {
+      this.soundEngine.playBossAbility(
+        'charge_interrupt',
+        'trigger',
+        chargeInterruptAudioValue,
+        chargeInterruptAudioBackfireShield,
+        true,
+      );
+    } else if (chargeInterruptAudioRank === 2) {
+      this.soundEngine.playBossAbility(
+        'charge_interrupt',
+        'trigger',
+        chargeInterruptAudioValue,
+        undefined,
+        true,
+      );
+    } else if (chargeInterruptAudioRank === 1) {
+      this.soundEngine.playBossAbility('charge_interrupt', 'trigger');
     }
 
     this.dispatchAudioEvents(events, hasUpgradePicked, hasHandledChargeInterruptAudio);
