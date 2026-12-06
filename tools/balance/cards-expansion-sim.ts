@@ -1351,13 +1351,19 @@ function selectPrimaryTarget(
     };
   }
 
-  const shackleTarget = findPainShackleTarget(state);
-  if (shackleTarget !== null) {
-    return {
-      target: shackleTarget,
-      hasUrgent: false,
-      targetProtected: isProtected(shackleTarget),
-    };
+  if (
+    bestSpitter === null &&
+    bestSprinter === null &&
+    (closestThreat === null || closestThreat.y < 600)
+  ) {
+    const shackleTarget = findPainShackleTarget(state);
+    if (shackleTarget !== null) {
+      return {
+        target: shackleTarget,
+        hasUrgent: false,
+        targetProtected: isProtected(shackleTarget),
+      };
+    }
   }
 
   const arcTarget = findArcConductorTarget(state);

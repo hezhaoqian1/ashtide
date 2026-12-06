@@ -317,6 +317,7 @@ import {
   TURRET_Y,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  computeExpansionPassiveCoolMult,
   computeExpansionThrottleFireRateMult,
   computeScorchHexerChargeRatio,
   computeShieldTetherReduction,
@@ -517,7 +518,7 @@ const EXPANSION_OWNER_VACUUM = 1 << 6;
 const EXPANSION_OWNER_AEGIS_DISCHARGE = 1 << 7;
 const EXPANSION_OWNER_QUENCH_CONE = 1 << 8;
 const EXPANSION_OWNER_BULWARK_SLAM = 1 << 9;
-const PAIN_SHACKLE_TENSION_MAX_DIST_PX = 195;
+const DEFAULT_PAIN_SHACKLE_BREAK_DIST_ROAD_UNITS = 300;
 const AEGIS_DISCHARGE_FLASH_MS = 220;
 // WCAG 2.1 SC 2.3.1: clamp bright shield-discharge shock rings & Aegis deflected bolts to <= 2.94 Hz (< 3 Hz)
 const AEGIS_DISCHARGE_BRIGHT_COOLDOWN_MS = 340;
@@ -22793,6 +22794,14 @@ export class AshtideScene extends Phaser.Scene {
       const shackleBossClip = this.getBossHudClipBounds(bossBarActive);
       this.shackleOptScratch.flashEnabled = this.accessibility.flashEnabled;
       this.shackleOptScratch.flashIntensity = worldFlashIntensity;
+      const rawBreakDistRoad = this.sim.expansionMods?.shackleBreakDistRoadUnits;
+      const shackleBreakDistPx =
+        Math.max(
+          1,
+          rawBreakDistRoad !== undefined && Number.isFinite(rawBreakDistRoad) && rawBreakDistRoad > 0
+            ? rawBreakDistRoad
+            : DEFAULT_PAIN_SHACKLE_BREAK_DIST_ROAD_UNITS,
+        ) * ROAD_TO_WORLD_SCALE;
       for (let i = 0; i < painShackles.length; i += 1) {
         const link = painShackles[i]!;
         if (link.remainingTicks <= 0 || link.aId === link.bId) {
@@ -22861,7 +22870,7 @@ export class AshtideScene extends Phaser.Scene {
           );
         }
         const tensionRatio = clamp(
-          Math.hypot(bx - ax, by - ay) / PAIN_SHACKLE_TENSION_MAX_DIST_PX,
+          Math.hypot(bx - ax, by - ay) / shackleBreakDistPx,
           0,
           1,
         );
@@ -32786,7 +32795,8 @@ export class AshtideScene extends Phaser.Scene {
       0,
       1_000_000,
     );
-    return effectiveFireRate * effectiveHeatPerShot - baseCoolRate * tuningCoolMult;
+    const expansionCoolMult = computeExpansionPassiveCoolMult(this.sim);
+    return effectiveFireRate * effectiveHeatPerShot - baseCoolRate * tuningCoolMult * expansionCoolMult;
   }
 
   private sampleReticleThermalMetrics(): {
