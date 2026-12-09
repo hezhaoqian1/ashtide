@@ -2536,4 +2536,324 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
       expect(specifier.endsWith('.ts')).toBe(true);
     }
   });
+
+  it('guards #38/#24/#30/#44/#31/#56/#57 aim overrides against y=630 threats, spitters, sprinters, and Boss tether escorts while preserving safe-state targeting', () => {
+    const makeNearLine = (id: number): Asher =>
+      makeAsher({ id, archetype: 'armored', x: TURRET_X - 70, y: 630, vy: 0, hp: 400, maxHp: 400 });
+    const makeSpitter = (id: number): Asher =>
+      makeAsher({
+        id,
+        kind: 'ember-spitter',
+        archetype: 'spitter',
+        x: TURRET_X - 80,
+        y: 340,
+        vy: 0,
+        hp: 80,
+        maxHp: 80,
+      });
+    const makeSprinter = (id: number, kind: 'cinder-dart' | 'flare-skitter' = 'flare-skitter'): Asher =>
+      makeAsher({
+        id,
+        kind,
+        archetype: 'sprinter',
+        x: TURRET_X - 65,
+        y: 520,
+        vy: 0,
+        hp: 60,
+        maxHp: 60,
+      });
+
+    // 1) #38 Resonance Crater: focuses anchor when safe; never overrides y=630, spitter, sprinter, or Boss tether/lunge
+    const resState = makeBotTestState('ashlance', ['ballistics-resonance-crater']);
+    resState.tick = 100;
+    resState.expansionMods!.resonanceAnchorX = TURRET_X + 80;
+    resState.expansionMods!.resonanceAnchorY = 380;
+    resState.expansionMods!.resonanceAnchorStacks = 2;
+    resState.expansionMods!.resonanceAnchorExpireTick = 200;
+    const resAnchorTarget = makeAsher({ id: 9001, x: TURRET_X + 80, y: 380, vy: 0, hp: 300, maxHp: 300 });
+
+    resState.ashers = [makeAsher({ id: 9002, x: TURRET_X - 70, y: 500, vy: 0 }), resAnchorTarget];
+    const resSafe = chooseExpansionBotInput(resState, 'ashlance', createExpansionBotState());
+    expect(resSafe.aimX).toBe(resAnchorTarget.x);
+    expect(resSafe.aimY).toBe(resAnchorTarget.y);
+
+    const resNear = makeNearLine(9003);
+    resState.ashers = [resNear, resAnchorTarget];
+    const resNearInput = chooseExpansionBotInput(resState, 'ashlance', createExpansionBotState());
+    expect(resNearInput.aimX).toBe(resNear.x);
+    expect(resNearInput.aimY).toBe(resNear.y);
+
+    const resSpitter = makeSpitter(9004);
+    resState.ashers = [resSpitter, resAnchorTarget];
+    const resSpitterInput = chooseExpansionBotInput(resState, 'ashlance', createExpansionBotState());
+    expect(resSpitterInput.aimX).toBe(resSpitter.x);
+    expect(resSpitterInput.aimY).toBe(resSpitter.y);
+
+    const resSprinter = makeSprinter(9005, 'flare-skitter');
+    resState.ashers = [resSprinter, resAnchorTarget];
+    const resSprinterInput = chooseExpansionBotInput(resState, 'ashlance', createExpansionBotState());
+    expect(resSprinterInput.aimX).toBe(resSprinter.x);
+    expect(resSprinterInput.aimY).toBe(resSprinter.y);
+
+    const resBoss = makeAsher({
+      id: 9006,
+      isBoss: true,
+      activeTetherCount: 1,
+      x: TURRET_X,
+      y: 300,
+      vy: 0,
+      hp: 2000,
+      maxHp: 2000,
+    });
+    const resEscort = makeAsher({
+      id: 9007,
+      summonerBossId: resBoss.id,
+      x: TURRET_X - 55,
+      y: 430,
+      vy: 0,
+      hp: 160,
+      maxHp: 160,
+    });
+    resState.ashers = [resBoss, resEscort, resAnchorTarget];
+    const resTetherInput = chooseExpansionBotInput(resState, 'ashlance', createExpansionBotState());
+    expect(resTetherInput.aimX).toBe(resEscort.x);
+    expect(resTetherInput.aimY).toBe(resEscort.y);
+
+    // 2) #24 Furnace Overpressure: focuses dense cluster when safe; never overrides y=630, spitter, or sprinter
+    const furnaceState = makeBotTestState('ashlance', ['chassis-furnace-overpressure']);
+    furnaceState.expansionMods!.furnaceOverpressureArmed = true;
+    const furnaceCluster = [
+      makeAsher({ id: 9010, x: TURRET_X + 85, y: 380, vy: 0, hp: 200, maxHp: 200 }),
+      makeAsher({ id: 9011, x: TURRET_X + 95, y: 390, vy: 0, hp: 200, maxHp: 200 }),
+      makeAsher({ id: 9012, x: TURRET_X + 75, y: 395, vy: 0, hp: 200, maxHp: 200 }),
+    ];
+
+    furnaceState.ashers = [makeAsher({ id: 9013, x: TURRET_X - 70, y: 520, vy: 0 }), ...furnaceCluster];
+    const furnaceSafe = chooseExpansionBotInput(furnaceState, 'ashlance', createExpansionBotState());
+    expect(furnaceSafe.aimX).toBeGreaterThanOrEqual(TURRET_X + 75);
+    expect(furnaceSafe.aimY).toBeLessThanOrEqual(395);
+
+    const furnaceNear = makeNearLine(9014);
+    furnaceState.ashers = [furnaceNear, ...furnaceCluster];
+    const furnaceNearInput = chooseExpansionBotInput(furnaceState, 'ashlance', createExpansionBotState());
+    expect(furnaceNearInput.aimX).toBe(furnaceNear.x);
+    expect(furnaceNearInput.aimY).toBe(furnaceNear.y);
+
+    const furnaceSpitter = makeSpitter(9015);
+    furnaceState.ashers = [furnaceSpitter, ...furnaceCluster];
+    const furnaceSpitterInput = chooseExpansionBotInput(furnaceState, 'ashlance', createExpansionBotState());
+    expect(furnaceSpitterInput.aimX).toBe(furnaceSpitter.x);
+    expect(furnaceSpitterInput.aimY).toBe(furnaceSpitter.y);
+
+    const furnaceSprinter = makeSprinter(9016, 'cinder-dart');
+    furnaceState.ashers = [furnaceSprinter, ...furnaceCluster];
+    const furnaceSprinterInput = chooseExpansionBotInput(furnaceState, 'ashlance', createExpansionBotState());
+    expect(furnaceSprinterInput.aimX).toBe(furnaceSprinter.x);
+    expect(furnaceSprinterInput.aimY).toBe(furnaceSprinter.y);
+
+    // 3) #30 Vacuum Slipstream: shoots stacked vacuum lane when safe; yields to y=630 near-line threat
+    const vacuumState = makeBotTestState('ashlance', ['ballistics-vacuum-slipstream']);
+    vacuumState.tick = 100;
+    vacuumState.vacuumLanes = [
+      {
+        id: 1,
+        x0: TURRET_X + 80,
+        y0: 460,
+        x1: TURRET_X + 80,
+        y1: 260,
+        halfWidthPx: 36,
+        remainingTicks: 90,
+        maxTicks: 108,
+        createdAtTick: 82,
+      },
+    ];
+    const vacuumCluster = [
+      makeAsher({ id: 9020, x: TURRET_X + 80, y: 350, vy: 0 }),
+      makeAsher({ id: 9021, x: TURRET_X + 80, y: 385, vy: 0 }),
+      makeAsher({ id: 9022, x: TURRET_X + 80, y: 415, vy: 0 }),
+    ];
+
+    vacuumState.ashers = [makeAsher({ id: 9023, x: TURRET_X - 70, y: 520, vy: 0 }), ...vacuumCluster];
+    const vacuumSafe = chooseExpansionBotInput(vacuumState, 'ashlance', createExpansionBotState());
+    expect(vacuumSafe.aimX).toBe(TURRET_X + 80);
+
+    const vacuumNear = makeNearLine(9024);
+    vacuumState.ashers = [vacuumNear, ...vacuumCluster];
+    const vacuumNearInput = chooseExpansionBotInput(vacuumState, 'ashlance', createExpansionBotState());
+    expect(vacuumNearInput.aimX).toBe(vacuumNear.x);
+    expect(vacuumNearInput.aimY).toBe(vacuumNear.y);
+
+    // 4) #44 Capacitor Strike: weaves to distinct target when safe; never abandons y=630 near-line threat
+    const capState = makeBotTestState('ashlance', ['ballistics-capacitor-strike']);
+    capState.expansionMods!.capacitorCooldownTicks = 0;
+    const capDistinct = makeAsher({ id: 9030, x: TURRET_X + 80, y: 380, vy: 0 });
+    const capSafePrimary = makeAsher({ id: 9031, x: TURRET_X - 70, y: 520, vy: 0 });
+    capState.expansionMods!.capacitorLastTargetId = capSafePrimary.id;
+    capState.ashers = [capSafePrimary, capDistinct];
+    const capSafe = chooseExpansionBotInput(capState, 'ashlance', createExpansionBotState());
+    expect(capSafe.aimX).toBe(capDistinct.x);
+    expect(capSafe.aimY).toBe(capDistinct.y);
+
+    const capNear = makeNearLine(9032);
+    capState.expansionMods!.capacitorLastTargetId = capNear.id;
+    capState.ashers = [capNear, capDistinct];
+    const capNearInput = chooseExpansionBotInput(capState, 'ashlance', createExpansionBotState());
+    expect(capNearInput.aimX).toBe(capNear.x);
+    expect(capNearInput.aimY).toBe(capNear.y);
+
+    // 5) #31 Casing Bypass: prioritizes shielded target when safe; never overrides sprinter in 460 <= y < 580
+    const bypassGuardState = makeBotTestState('ashlance', ['ballistics-casing-bypass']);
+    const shieldedElite = makeAsher({
+      id: 9040,
+      archetype: 'armored',
+      x: TURRET_X + 85,
+      y: 380,
+      vy: 0,
+      hp: 300,
+      maxHp: 300,
+      shield: 200,
+      maxShield: 200,
+    });
+    bypassGuardState.ashers = [makeAsher({ id: 9041, x: TURRET_X - 70, y: 520, vy: 0 }), shieldedElite];
+    const bypassSafe = chooseExpansionBotInput(bypassGuardState, 'ashlance', createExpansionBotState());
+    expect(bypassSafe.aimX).toBe(shieldedElite.x);
+    expect(bypassSafe.aimY).toBe(shieldedElite.y);
+
+    const bypassSprinter = makeSprinter(9042, 'cinder-dart');
+    bypassGuardState.ashers = [bypassSprinter, shieldedElite];
+    const bypassSprinterInput = chooseExpansionBotInput(
+      bypassGuardState,
+      'ashlance',
+      createExpansionBotState(),
+    );
+    expect(bypassSprinterInput.aimX).toBe(bypassSprinter.x);
+    expect(bypassSprinterInput.aimY).toBe(bypassSprinter.y);
+
+    // 6) #56 Arc Pylon & #57 Slag Mine Stake: shoot deployables when safe; never override Boss tether escorts, active spitters, active sprinters, or y=630 threats
+    const pylonState = makeBotTestState('ashlance', ['ballistics-arc-pylon-beacon']);
+    pylonState.tick = 100;
+    const pylonNearCrawler = makeAsher({ id: 9050, x: TURRET_X - 60, y: 400, vy: 0 });
+    pylonState.deployables = [
+      {
+        id: 9501,
+        kind: 'arc_pylon',
+        x: TURRET_X - 95,
+        y: 400,
+        radius: 18,
+        permanent: false,
+        remainingTicks: 400,
+        maxTicks: 600,
+        actionCooldownTicks: 20,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 1,
+        side: 0,
+      },
+    ];
+    pylonState.ashers = [pylonNearCrawler];
+    const pylonSafe = chooseExpansionBotInput(pylonState, 'ashlance', createExpansionBotState());
+    expect(pylonSafe.aimX).toBe(TURRET_X - 95);
+    expect(pylonSafe.aimY).toBe(400);
+
+    const pylonBoss = makeAsher({
+      id: 9051,
+      isBoss: true,
+      activeTetherCount: 1,
+      x: TURRET_X,
+      y: 300,
+      vy: 0,
+      hp: 2000,
+      maxHp: 2000,
+    });
+    const pylonEscort = makeAsher({
+      id: 9052,
+      summonerBossId: pylonBoss.id,
+      x: TURRET_X + 75,
+      y: 430,
+      vy: 0,
+    });
+    pylonState.ashers = [pylonNearCrawler, pylonBoss, pylonEscort];
+    const pylonTetherInput = chooseExpansionBotInput(pylonState, 'ashlance', createExpansionBotState());
+    expect(pylonTetherInput.aimX).toBe(pylonEscort.x);
+    expect(pylonTetherInput.aimY).toBe(pylonEscort.y);
+
+    const pylonSpitter = makeSpitter(9053);
+    pylonState.ashers = [pylonNearCrawler, pylonSpitter];
+    const pylonSpitterInput = chooseExpansionBotInput(pylonState, 'ashlance', createExpansionBotState());
+    expect(pylonSpitterInput.aimX).toBe(pylonSpitter.x);
+    expect(pylonSpitterInput.aimY).toBe(pylonSpitter.y);
+
+    const pylonSprinter = makeSprinter(9054, 'flare-skitter');
+    pylonState.ashers = [pylonNearCrawler, pylonSprinter];
+    const pylonSprinterInput = chooseExpansionBotInput(pylonState, 'ashlance', createExpansionBotState());
+    expect(pylonSprinterInput.aimX).toBe(pylonSprinter.x);
+    expect(pylonSprinterInput.aimY).toBe(pylonSprinter.y);
+
+    const stakeState = makeBotTestState('ashlance', ['ballistics-slag-mine-stake']);
+    stakeState.tick = 100;
+    const stakeNearCrawler = makeAsher({ id: 9060, x: TURRET_X - 60, y: 400, vy: 0 });
+    stakeState.deployables = [
+      {
+        id: 9601,
+        kind: 'slag_mine_stake',
+        x: TURRET_X - 95,
+        y: 400,
+        radius: 14,
+        permanent: false,
+        remainingTicks: 600,
+        maxTicks: 1080,
+        actionCooldownTicks: 0,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 50,
+        side: 0,
+      },
+    ];
+    stakeState.ashers = [stakeNearCrawler];
+    const stakeSafe = chooseExpansionBotInput(stakeState, 'ashlance', createExpansionBotState());
+    expect(stakeSafe.aimX).toBe(TURRET_X - 95);
+    expect(stakeSafe.aimY).toBe(400);
+
+    const stakeNear = makeNearLine(9061);
+    stakeState.ashers = [stakeNearCrawler, stakeNear];
+    const stakeNearInput = chooseExpansionBotInput(stakeState, 'ashlance', createExpansionBotState());
+    expect(stakeNearInput.aimX).toBe(stakeNear.x);
+    expect(stakeNearInput.aimY).toBe(stakeNear.y);
+
+    const stakeBoss = makeAsher({
+      id: 9062,
+      isBoss: true,
+      activeTetherCount: 1,
+      x: TURRET_X,
+      y: 300,
+      vy: 0,
+      hp: 2000,
+      maxHp: 2000,
+    });
+    const stakeEscort = makeAsher({
+      id: 9063,
+      summonerBossId: stakeBoss.id,
+      x: TURRET_X + 75,
+      y: 430,
+      vy: 0,
+    });
+    stakeState.ashers = [stakeNearCrawler, stakeBoss, stakeEscort];
+    const stakeTetherInput = chooseExpansionBotInput(stakeState, 'ashlance', createExpansionBotState());
+    expect(stakeTetherInput.aimX).toBe(stakeEscort.x);
+    expect(stakeTetherInput.aimY).toBe(stakeEscort.y);
+
+    const stakeSpitter = makeSpitter(9064);
+    stakeState.ashers = [stakeNearCrawler, stakeSpitter];
+    const stakeSpitterInput = chooseExpansionBotInput(stakeState, 'ashlance', createExpansionBotState());
+    expect(stakeSpitterInput.aimX).toBe(stakeSpitter.x);
+    expect(stakeSpitterInput.aimY).toBe(stakeSpitter.y);
+
+    const stakeSprinter = makeSprinter(9065, 'cinder-dart');
+    stakeState.ashers = [stakeNearCrawler, stakeSprinter];
+    const stakeSprinterInput = chooseExpansionBotInput(stakeState, 'ashlance', createExpansionBotState());
+    expect(stakeSprinterInput.aimX).toBe(stakeSprinter.x);
+    expect(stakeSprinterInput.aimY).toBe(stakeSprinter.y);
+  });
 });

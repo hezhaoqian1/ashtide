@@ -79,7 +79,6 @@ const QUENCH_DEFAULT_MAX_VENT_HEAT = 22;
 const FUEL_AIR_DEFAULT_ARMING_GRACE_TICKS = 15;
 const SHACKLE_DEFAULT_LINK_TIMEOUT_TICKS = 150;
 const SHACKLE_DEFAULT_LINK_MAX_DIST_ROAD_UNITS = 240;
-const CASING_BYPASS_SPRINTER_OVERRIDE_Y = 580;
 const RESONANCE_ANCHOR_RADIUS_PX = 80 * ROAD_TO_WORLD_SCALE;
 const SLAG_MINE_EMPOWERED_RADIUS_PX = 115 * ROAD_TO_WORLD_SCALE;
 const SLAG_MINE_FLICK_COOLDOWN_TICKS = 16;
@@ -1268,6 +1267,7 @@ function selectPrimaryTarget(
   readonly target: Asher | null;
   readonly hasUrgent: boolean;
   readonly targetProtected: boolean;
+  readonly blockDeployableOverride: boolean;
 } {
   const ashers = state.ashers;
   const em = state.expansionMods;
@@ -1342,6 +1342,7 @@ function selectPrimaryTarget(
       target: engageableBoss,
       hasUrgent: true,
       targetProtected: isProtected(engageableBoss),
+      blockDeployableOverride: true,
     };
   }
 
@@ -1361,6 +1362,7 @@ function selectPrimaryTarget(
         target: bestEscort,
         hasUrgent,
         targetProtected: isProtected(bestEscort),
+        blockDeployableOverride: true,
       };
     }
   }
@@ -1371,14 +1373,15 @@ function selectPrimaryTarget(
       target: bestUrgent,
       hasUrgent: true,
       targetProtected: isProtected(bestUrgent),
+      blockDeployableOverride: true,
     };
   }
 
-  // Priority 4: High-impact card tactical targets (#37 armed burn zone, #43 pain shackle, #42 arc web, #38 resonance anchor, #31 protected bypass/pierce lineup, #28 skewer)
+  // Priority 4: High-impact card tactical targets (#37 armed burn zone, #43 pain shackle, #42 arc web, #38 resonance anchor, #31 protected bypass/pierce lineup, #24 furnace armed cluster, #30 vacuum lane, #44 capacitor weave, #28 skewer)
   if (
     bestSpitter === null &&
     bestSprinter === null &&
-    (closestThreat === null || closestThreat.y < 600)
+    (closestThreat === null || closestThreat.y < PYLON_AIM_DANGER_Y)
   ) {
     const fuelAirTarget = findArmedBurnZoneTarget(state);
     if (fuelAirTarget !== null) {
@@ -1386,6 +1389,7 @@ function selectPrimaryTarget(
         target: fuelAirTarget,
         hasUrgent: false,
         targetProtected: isProtected(fuelAirTarget),
+        blockDeployableOverride: false,
       };
     }
 
@@ -1395,6 +1399,7 @@ function selectPrimaryTarget(
         target: shackleTarget,
         hasUrgent: false,
         targetProtected: isProtected(shackleTarget),
+        blockDeployableOverride: false,
       };
     }
 
@@ -1404,96 +1409,101 @@ function selectPrimaryTarget(
         target: arcTarget,
         hasUrgent: false,
         targetProtected: isProtected(arcTarget),
+        blockDeployableOverride: false,
       };
     }
-  }
 
-  const resonanceTarget = findResonanceAnchorTarget(state);
-  if (resonanceTarget !== null) return { target: resonanceTarget, hasUrgent: false, targetProtected: isProtected(resonanceTarget) };
-
-  if (
-    prioritizeProtected &&
-    bestSpitter === null &&
-    (closestThreat === null || closestThreat.y < 600) &&
-    (bestSprinter === null || bestSprinter.y < CASING_BYPASS_SPRINTER_OVERRIDE_Y)
-  ) {
-    const bypassLineupTarget = findCasingBypassAlignedTarget(state);
-    if (bypassLineupTarget !== null) {
+    const resonanceTarget = findResonanceAnchorTarget(state);
+    if (resonanceTarget !== null) {
       return {
-        target: bypassLineupTarget,
+        target: resonanceTarget,
         hasUrgent: false,
-        targetProtected: true,
+        targetProtected: isProtected(resonanceTarget),
+        blockDeployableOverride: false,
       };
     }
-    if (bestShielded !== null) {
+
+    if (prioritizeProtected) {
+      const bypassLineupTarget = findCasingBypassAlignedTarget(state);
+      if (bypassLineupTarget !== null) {
+        return {
+          target: bypassLineupTarget,
+          hasUrgent: false,
+          targetProtected: true,
+          blockDeployableOverride: false,
+        };
+      }
+      if (bestShielded !== null) {
+        return {
+          target: bestShielded,
+          hasUrgent: false,
+          targetProtected: true,
+          blockDeployableOverride: false,
+        };
+      }
+      if (bestArmored !== null) {
+        return {
+          target: bestArmored,
+          hasUrgent: false,
+          targetProtected: true,
+          blockDeployableOverride: false,
+        };
+      }
+    }
+
+    const furnaceTarget = findFurnaceArmedClusterTarget(state);
+    if (furnaceTarget !== null) {
       return {
-        target: bestShielded,
+        target: furnaceTarget,
         hasUrgent: false,
-        targetProtected: true,
+        targetProtected: isProtected(furnaceTarget),
+        blockDeployableOverride: false,
       };
     }
-    if (bestArmored !== null) {
+
+    const vacuumTarget = findVacuumLaneTarget(state);
+    if (vacuumTarget !== null) {
       return {
-        target: bestArmored,
+        target: vacuumTarget,
         hasUrgent: false,
-        targetProtected: true,
+        targetProtected: isProtected(vacuumTarget),
+        blockDeployableOverride: false,
       };
     }
-  }
 
-  const furnaceTarget = findFurnaceArmedClusterTarget(state);
-  if (furnaceTarget !== null) {
-    return {
-      target: furnaceTarget,
-      hasUrgent: false,
-      targetProtected: isProtected(furnaceTarget),
-    };
-  }
-
-  const vacuumTarget = findVacuumLaneTarget(state);
-  if (vacuumTarget !== null && bestSprinter === null && bestSpitter === null) {
-    return {
-      target: vacuumTarget,
-      hasUrgent: false,
-      targetProtected: isProtected(vacuumTarget),
-    };
-  }
-
-  // #44 蓄荷五击雷: weave to a distinct engageable target for +2 charge (3-hit lightning cadence)
-  if (
-    em?.hasCapacitorStrike === true &&
-    (em.capacitorCooldownTicks ?? 0) <= 0 &&
-    (em.capacitorLastTargetId ?? 0) > 0 &&
-    bestSprinter === null &&
-    bestSpitter === null
-  ) {
-    let bestDistinct: Asher | null = null;
-    for (let i = 0; i < ashers.length; i += 1) {
-      const a = ashers[i]!;
-      if (!isAsherEngageable(state, a) || a.id === em.capacitorLastTargetId) continue;
-      if (bestDistinct === null || compareNearWall(a, bestDistinct) < 0) bestDistinct = a;
+    // #44 蓄荷五击雷: weave to a distinct engageable target for +2 charge (3-hit lightning cadence)
+    if (
+      em?.hasCapacitorStrike === true &&
+      (em.capacitorCooldownTicks ?? 0) <= 0 &&
+      (em.capacitorLastTargetId ?? 0) > 0
+    ) {
+      let bestDistinct: Asher | null = null;
+      for (let i = 0; i < ashers.length; i += 1) {
+        const a = ashers[i]!;
+        if (!isAsherEngageable(state, a) || a.id === em.capacitorLastTargetId) continue;
+        if (bestDistinct === null || compareNearWall(a, bestDistinct) < 0) bestDistinct = a;
+      }
+      if (bestDistinct !== null) {
+        return {
+          target: bestDistinct,
+          hasUrgent: false,
+          targetProtected: isProtected(bestDistinct),
+          blockDeployableOverride: false,
+        };
+      }
     }
-    if (bestDistinct !== null) {
-      return {
-        target: bestDistinct,
-        hasUrgent: false,
-        targetProtected: isProtected(bestDistinct),
-      };
-    }
-  }
 
-  const skewerTarget = findSkewerAlignedTarget(state);
-  if (
-    skewerTarget !== null &&
-    bestSprinter === null &&
-    bestSpitter === null &&
-    (closestThreat === null || closestThreat.y < 560)
-  ) {
-    return {
-      target: skewerTarget,
-      hasUrgent: false,
-      targetProtected: isProtected(skewerTarget),
-    };
+    if (closestThreat === null || closestThreat.y < 560) {
+      const skewerTarget = findSkewerAlignedTarget(state);
+      if (skewerTarget !== null) {
+        return {
+          target: skewerTarget,
+          hasUrgent: false,
+          targetProtected: isProtected(skewerTarget),
+          blockDeployableOverride: false,
+        };
+      }
+    }
   }
 
   // Priority 5: Fast sprinters, ranged spitters, engageable boss, or closest threat
@@ -1502,6 +1512,7 @@ function selectPrimaryTarget(
       target: bestSprinter,
       hasUrgent: false,
       targetProtected: isProtected(bestSprinter),
+      blockDeployableOverride: true,
     };
   }
   if (bestSpitter !== null) {
@@ -1509,6 +1520,7 @@ function selectPrimaryTarget(
       target: bestSpitter,
       hasUrgent: false,
       targetProtected: isProtected(bestSpitter),
+      blockDeployableOverride: true,
     };
   }
   if (engageableBoss !== null) {
@@ -1516,12 +1528,14 @@ function selectPrimaryTarget(
       target: engageableBoss,
       hasUrgent: false,
       targetProtected: isProtected(engageableBoss),
+      blockDeployableOverride: false,
     };
   }
   return {
     target: closestThreat,
     hasUrgent: false,
     targetProtected: isProtected(closestThreat),
+    blockDeployableOverride: false,
   };
 }
 
@@ -1694,6 +1708,7 @@ export function chooseExpansionBotInput(
     const lastStakeTick = botState !== null ? botState.lastSlagMineShotTick : -999;
     const imminentThreat =
       hasUrgent ||
+      selection.blockDeployableOverride ||
       maxEnemyY >= PYLON_AIM_DANGER_Y ||
       (primary !== null && primary.y >= CRITICAL_BREACH_Y);
     const canFireAtPylonSoon =
