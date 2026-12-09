@@ -49,6 +49,27 @@ export { getTideDraftKind } from '../data/draft.ts';
 export const UPGRADE_POOL: readonly UpgradeCardDef[] = UPGRADE_CARDS;
 export const FIELD_TUNING_CATEGORY = '野战整备' as const;
 
+export const ONBOARDING_T1_TEACHING_BUCKETS: readonly (readonly string[])[] = Object.freeze([
+  Object.freeze(['chassis-kill-vent', 'chassis-quench-discharge']),
+  Object.freeze(['ballistics-ricochet-edge', 'ballistics-arc-conductor']),
+  Object.freeze(['survival-ablative-plates', 'chassis-shoulder-autocannon']),
+]);
+
+export const ONBOARDING_T1_TRAP_CARD_IDS: readonly string[] = Object.freeze([
+  'tide-blood-surge',
+  'survival-redline-adrenaline',
+  'chassis-overheat-blast',
+  'survival-emergency-purge-shield',
+  'survival-aegis-discharge',
+  'ballistics-sniper-horizon',
+  'chassis-gearshift-surge',
+  'tide-glass-bounty',
+]);
+
+const ONBOARDING_T1_TRAP_CARD_ID_SET: ReadonlySet<string> = new Set(
+  ONBOARDING_T1_TRAP_CARD_IDS,
+);
+
 const IMPLEMENTED_CARD_EFFECT_KIND_LIST = [
   'split_projectile',
   'kill_heat_vent',
@@ -586,7 +607,62 @@ export function rollUpgradeChoices(
   const take = Math.min(targetCount, eligible.length);
   let ordered: AnyUpgradeCardDef[];
 
-  if (take < eligible.length && poolHasExpansionCards(pool)) {
+  if (
+    state.enableOnboardingT1Draft === true &&
+    state.tide === 1 &&
+    state.appliedUpgrades.length === 0 &&
+    targetCount === 3 &&
+    eligible.length >= 3
+  ) {
+    const picked: AnyUpgradeCardDef[] = [];
+    const pickedIds = new Set<string>();
+    for (let b = 0; b < ONBOARDING_T1_TEACHING_BUCKETS.length && picked.length < take; b += 1) {
+      const bucket = ONBOARDING_T1_TEACHING_BUCKETS[b]!;
+      const matches: AnyUpgradeCardDef[] = [];
+      for (let i = 0; i < eligible.length; i += 1) {
+        const card = eligible[i]!;
+        if (!pickedIds.has(card.id) && bucket.includes(card.id)) {
+          matches.push(card);
+        }
+      }
+      if (matches.length > 0) {
+        const chosen = matches[Math.floor(nextFloat(state) * matches.length)]!;
+        picked.push(chosen);
+        pickedIds.add(chosen.id);
+      }
+    }
+    if (picked.length < take) {
+      const safeRemainder: AnyUpgradeCardDef[] = [];
+      const trapRemainder: AnyUpgradeCardDef[] = [];
+      for (let i = 0; i < eligible.length; i += 1) {
+        const card = eligible[i]!;
+        if (pickedIds.has(card.id)) {
+          continue;
+        }
+        if (ONBOARDING_T1_TRAP_CARD_ID_SET.has(card.id)) {
+          trapRemainder.push(card);
+        } else {
+          safeRemainder.push(card);
+        }
+      }
+      shuffleDeterministic(state, safeRemainder);
+      for (let i = 0; i < safeRemainder.length && picked.length < take; i += 1) {
+        const card = safeRemainder[i]!;
+        picked.push(card);
+        pickedIds.add(card.id);
+      }
+      if (picked.length < take) {
+        shuffleDeterministic(state, trapRemainder);
+        for (let i = 0; i < trapRemainder.length && picked.length < take; i += 1) {
+          const card = trapRemainder[i]!;
+          picked.push(card);
+          pickedIds.add(card.id);
+        }
+      }
+    }
+    shuffleDeterministic(state, picked);
+    ordered = picked;
+  } else if (take < eligible.length && poolHasExpansionCards(pool)) {
     const em = state.expansionMods;
     const recentIds = em !== undefined && Array.isArray(em.lastOfferedRuleCardIds)
       ? em.lastOfferedRuleCardIds

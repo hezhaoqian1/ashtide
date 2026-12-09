@@ -44,7 +44,12 @@ import {
   WORLD_WIDTH,
 } from '../src/sim/constants.ts';
 import { getOrCreateExpansionMods } from '../src/sim/cardsExpansion.ts';
-import type { SimState } from '../src/sim/index.ts';
+import {
+  ONBOARDING_T1_TEACHING_BUCKETS,
+  ONBOARDING_T1_TRAP_CARD_IDS,
+  rollUpgradeChoices,
+  type SimState,
+} from '../src/sim/index.ts';
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -8022,5 +8027,85 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.onboardingConfirmLabel.visible).toBe(true);
     expect(s.onboardingConfirmLabel.text).toBe('控温生效 · 省热档可边打边冷');
     s.events.emit('shutdown');
+  });
+
+  it('44. [R2-A T1 Teaching Draft] AshtideScene enables enableOnboardingT1Draft only on fresh save (completed=false & pickedCard=false), disables once pickedCard/completed is true, and disables in ?cards=all / ?tide= / ?stress= dev modes', () => {
+    const win = window as unknown as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const trapSet = new Set<string>(ONBOARDING_T1_TRAP_CARD_IDS);
+
+    // 1. Fresh save (default empty storage: completed=false, pickedCard=false) -> enabled + T1 rolls 1 per teaching bucket
+    const freshScene = new AshtideScene();
+    freshScene.create();
+    const fresh = freshScene as unknown as SceneTestAccess;
+    expect(fresh.sim.enableOnboardingT1Draft).toBe(true);
+
+    const choices = rollUpgradeChoices(fresh.sim, 3);
+    expect(choices.length).toBe(3);
+    const bucketHits = choices.map((c) =>
+      ONBOARDING_T1_TEACHING_BUCKETS.findIndex((b) => b.includes(c.id)),
+    );
+    expect([...bucketHits].sort((a, b) => a - b)).toEqual([0, 1, 2]);
+    for (const c of choices) {
+      expect(trapSet.has(c.id)).toBe(false);
+    }
+
+    // Picking a card in Run 1 persists pickedCard=true -> subsequent startNewRun disables T1 teaching draft
+    fresh.consumeSimEvents([
+      { type: 'upgrade_picked', tick: 120, tide: 1, cardId: choices[0]!.id, cardName: choices[0]!.name, choiceIndex: 0 },
+    ]);
+    expect(freshScene.getMetaStore().getState().onboarding.pickedCard).toBe(true);
+    fresh.startNewRun(20261209);
+    expect(fresh.sim.enableOnboardingT1Draft).toBeUndefined();
+    expect('enableOnboardingT1Draft' in fresh.sim).toBe(false);
+    fresh.events.emit('shutdown');
+
+    // 2. Existing save with pickedCard: true (even when completed: false) -> disabled
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: true },
+      }),
+    );
+    const pickedScene = new AshtideScene();
+    pickedScene.create();
+    const picked = pickedScene as unknown as SceneTestAccess;
+    expect(picked.sim.enableOnboardingT1Draft).toBeUndefined();
+    expect('enableOnboardingT1Draft' in picked.sim).toBe(false);
+    picked.events.emit('shutdown');
+
+    // 3. Existing save with completed: true -> disabled
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      }),
+    );
+    const completedScene = new AshtideScene();
+    completedScene.create();
+    const completed = completedScene as unknown as SceneTestAccess;
+    expect(completed.sim.enableOnboardingT1Draft).toBeUndefined();
+    expect('enableOnboardingT1Draft' in completed.sim).toBe(false);
+    completed.events.emit('shutdown');
+
+    // 4. Dev / Stress query modes (?cards=all, ?tide=5, ?stress=100) MUST disable even on a fresh save
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const prevSearch = win.location.search;
+    try {
+      for (const query of ['?cards=all', '?tide=5', '?stress=100'] as const) {
+        win.location.search = query;
+        const devScene = new AshtideScene();
+        devScene.create();
+        const dev = devScene as unknown as SceneTestAccess;
+        expect(dev.sim.enableOnboardingT1Draft, `query ${query} must not enable T1 teaching draft`).toBeUndefined();
+        expect('enableOnboardingT1Draft' in dev.sim).toBe(false);
+        dev.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+    }
   });
 });

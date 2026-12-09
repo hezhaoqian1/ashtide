@@ -397,6 +397,9 @@ export function hashSimState(state: SimState): string {
   }
 
   h = hashBool(h, state.enableUpgrades);
+  if (state.enableOnboardingT1Draft === true) {
+    h = hashInt32(h, 0x4f4e4231); // 'ONB1' — zero hash delta when undefined/false
+  }
   h = hashFloat64(h, state.killHeatRefund);
   h = hashFloat64(h, state.clearHealAmount);
   h = hashFloat64(h, state.rewardMultiplier);

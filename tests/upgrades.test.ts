@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
 import type { CardEffect, FieldTuningEffect, UpgradeCardDef } from '../src/data/types.ts';
 import {
+  META_GATED_CARD_IDS,
+  STARTER_CARD_IDS,
+  resolveUnlockedUpgradeCards,
+} from '../src/meta/index.ts';
+import {
+  ALL_CARD_BY_ID,
+  ALL_IMPLEMENTED_UPGRADE_CARDS,
   ARMORED_ASHER_SPEC,
   ARMOR_MITIGATION_SCALE,
   DEFAULT_ASHER_SPEC,
@@ -14,6 +21,8 @@ import {
   HIGHWAY_LANES,
   IMPLEMENTED_UPGRADE_CARDS,
   IMPLEMENTED_UPGRADE_CARD_IDS,
+  ONBOARDING_T1_TEACHING_BUCKETS,
+  ONBOARDING_T1_TRAP_CARD_IDS,
   POST_CLEAR_PAUSE_TICKS,
   ROAD_TO_WORLD_SCALE,
   RULE_CARD_DRAFT_TIDES,
@@ -4570,5 +4579,232 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     stepSim(ulpState, { aimX: TURRET_X, aimY: 200, holdFire: false });
     expect(ulpState.turret.overheated).toBe(false);
     expect(ulpState.turret.heat).toBeLessThanOrEqual(ulpState.turret.spec.maxHeat * 0.28 + 1e-12);
+  });
+});
+
+describe('R2-A: Onboarding Tide-1 teaching draft curve (enableOnboardingT1Draft)', () => {
+  const starterPool = resolveUnlockedUpgradeCards(
+    STARTER_CARD_IDS,
+    ALL_IMPLEMENTED_UPGRADE_CARDS,
+  );
+  const trapSet = new Set<string>(ONBOARDING_T1_TRAP_CARD_IDS);
+
+  it('exports frozen teaching buckets & trap card IDs covering starter-unlocked, minTide 1, ashrain-eligible cards', () => {
+    expect(Object.isFrozen(ONBOARDING_T1_TEACHING_BUCKETS)).toBe(true);
+    expect(Object.isFrozen(ONBOARDING_T1_TRAP_CARD_IDS)).toBe(true);
+    expect(ONBOARDING_T1_TEACHING_BUCKETS).toEqual([
+      ['chassis-kill-vent', 'chassis-quench-discharge'],
+      ['ballistics-ricochet-edge', 'ballistics-arc-conductor'],
+      ['survival-ablative-plates', 'chassis-shoulder-autocannon'],
+    ]);
+    for (const bucket of ONBOARDING_T1_TEACHING_BUCKETS) {
+      expect(Object.isFrozen(bucket)).toBe(true);
+      for (const id of bucket) {
+        const card = ALL_CARD_BY_ID[id];
+        expect(card, `teaching card ${id} must exist`).toBeDefined();
+        expect(META_GATED_CARD_IDS.has(id)).toBe(false);
+        expect(card!.draftPolicy.minTide).toBe(1);
+        expect(card!.draftPolicy.excludedTurrets ?? []).not.toContain('ashrain');
+        expect(trapSet.has(id)).toBe(false);
+      }
+    }
+    expect(ONBOARDING_T1_TRAP_CARD_IDS).toEqual([
+      'tide-blood-surge',
+      'survival-redline-adrenaline',
+      'chassis-overheat-blast',
+      'survival-emergency-purge-shield',
+      'survival-aegis-discharge',
+      'ballistics-sniper-horizon',
+      'chassis-gearshift-surge',
+      'tide-glass-bounty',
+    ]);
+    for (const id of ONBOARDING_T1_TRAP_CARD_IDS) {
+      expect(ALL_CARD_BY_ID[id], `trap card ${id} must exist`).toBeDefined();
+    }
+  });
+
+  it('100-seed sweep guarantees 1 card per archetype bucket, 0 traps, varied slot order, and full determinism + JSON round-trip hash equality', () => {
+    const seenCardIds = new Set<string>();
+    const seenSlotOrders = new Set<string>();
+
+    for (let seed = 1; seed <= 100; seed += 1) {
+      const simA = createSimState(seed, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: true,
+      });
+      const simB = createSimState(seed, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: true,
+      });
+
+      expect(simA.enableOnboardingT1Draft).toBe(true);
+      expect(hashSimState(simA)).toBe(hashSimState(simB));
+
+      // JSON round-trip before roll preserves flag and hash identically
+      const roundTrippedBefore = JSON.parse(JSON.stringify(simA)) as SimState;
+      expect(roundTrippedBefore.enableOnboardingT1Draft).toBe(true);
+      expect(hashSimState(roundTrippedBefore)).toBe(hashSimState(simA));
+
+      const choicesA = rollUpgradeChoices(simA, 3);
+      const choicesB = rollUpgradeChoices(simB, 3);
+
+      expect(choicesA).toEqual(choicesB);
+      expect(hashSimState(simA)).toBe(hashSimState(simB));
+      expect(hashSimState(JSON.parse(JSON.stringify(simA)) as SimState)).toBe(hashSimState(simA));
+
+      expect(choicesA.length).toBe(3);
+      expect(new Set(choicesA.map((c) => c.id)).size).toBe(3);
+
+      const bucketIndices: number[] = [];
+      for (const choice of choicesA) {
+        expect(trapSet.has(choice.id)).toBe(false);
+        seenCardIds.add(choice.id);
+        const bucketIdx = ONBOARDING_T1_TEACHING_BUCKETS.findIndex((b) => b.includes(choice.id));
+        expect(bucketIdx).toBeGreaterThanOrEqual(0);
+        bucketIndices.push(bucketIdx);
+      }
+      // Exactly 1 card from each of the 3 teaching buckets
+      expect([...bucketIndices].sort((a, b) => a - b)).toEqual([0, 1, 2]);
+      seenSlotOrders.add(bucketIndices.join(','));
+    }
+
+    // All 6 teaching cards should appear and slot permutation must vary across 100 seeds
+    for (const bucket of ONBOARDING_T1_TEACHING_BUCKETS) {
+      for (const id of bucket) {
+        expect(seenCardIds.has(id)).toBe(true);
+      }
+    }
+    expect(seenSlotOrders.size).toBeGreaterThanOrEqual(4);
+  });
+
+  it('produces bit-identical hashes & choices when enableOnboardingT1Draft is omitted or false, while differentiating true via sentinel', () => {
+    let sawTrapOrNonTeachingInBaseline = false;
+    const allTeachingIds = new Set<string>(ONBOARDING_T1_TEACHING_BUCKETS.flat());
+
+    for (let seed = 1; seed <= 40; seed += 1) {
+      const baseOmitted = createSimState(seed, { upgradeCards: starterPool });
+      const baseFalse = createSimState(seed, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: false,
+      });
+      const onboardingTrue = createSimState(seed, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: true,
+      });
+
+      expect('enableOnboardingT1Draft' in baseOmitted).toBe(false);
+      expect('enableOnboardingT1Draft' in baseFalse).toBe(false);
+      expect(baseOmitted.enableOnboardingT1Draft).toBeUndefined();
+      expect(baseFalse.enableOnboardingT1Draft).toBeUndefined();
+      expect(hashSimState(baseOmitted)).toBe(hashSimState(baseFalse));
+      expect(hashSimState(onboardingTrue)).not.toBe(hashSimState(baseOmitted));
+
+      const choicesOmitted = rollUpgradeChoices(baseOmitted, 3);
+      const choicesFalse = rollUpgradeChoices(baseFalse, 3);
+      expect(choicesOmitted).toEqual(choicesFalse);
+      expect(hashSimState(baseOmitted)).toBe(hashSimState(baseFalse));
+
+      if (choicesOmitted.some((c) => !allTeachingIds.has(c.id))) {
+        sawTrapOrNonTeachingInBaseline = true;
+      }
+    }
+    expect(sawTrapOrNonTeachingInBaseline).toBe(true);
+  });
+
+  it('reverts to normal pool at Tide 3 or once any upgrade is applied, and keeps rollUpgradeChoices(sim, 99) and countEligibleUpgrades untouched', () => {
+    const allTeachingIds = new Set<string>(ONBOARDING_T1_TEACHING_BUCKETS.flat());
+
+    // 1. rollUpgradeChoices(sim, 99) and countEligibleUpgrades remain full-pool on Tide 1
+    const inspectOnboarding = createSimState(7001, {
+      upgradeCards: starterPool,
+      enableOnboardingT1Draft: true,
+    });
+    const inspectBaseline = createSimState(7001, {
+      upgradeCards: starterPool,
+    });
+    const expectedEligibleCount = countEligibleUpgrades(inspectBaseline);
+    expect(countEligibleUpgrades(inspectOnboarding)).toBe(expectedEligibleCount);
+    expect(expectedEligibleCount).toBeGreaterThan(6);
+    const fullRoll = rollUpgradeChoices(inspectOnboarding, 99);
+    expect(fullRoll.length).toBe(expectedEligibleCount);
+
+    // 2. Tide 3 reverts to normal pool even if appliedUpgrades is empty
+    let sawNonTeachingAtTide3 = false;
+    for (let seed = 1; seed <= 30; seed += 1) {
+      const sim = createSimState(seed, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: true,
+      });
+      sim.tide = 3;
+      const choices = rollUpgradeChoices(sim, 3);
+      expect(choices.length).toBe(3);
+      if (choices.some((c) => !allTeachingIds.has(c.id))) {
+        sawNonTeachingAtTide3 = true;
+      }
+    }
+    expect(sawNonTeachingAtTide3).toBe(true);
+
+    // 3. Tide 1 with appliedUpgrades.length > 0 reverts to normal pool
+    let sawNonTeachingAfterPick = false;
+    for (let seed = 1; seed <= 30; seed += 1) {
+      const sim = createSimState(seed, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: true,
+      });
+      expect(applyUpgradeCard(sim, 'chassis-kill-vent')).toBe(true);
+      const choices = rollUpgradeChoices(sim, 3);
+      expect(choices.length).toBe(3);
+      if (choices.some((c) => !allTeachingIds.has(c.id))) {
+        sawNonTeachingAfterPick = true;
+      }
+    }
+    expect(sawNonTeachingAfterPick).toBe(true);
+  });
+
+  it('falls back gracefully on custom pools by prioritizing non-trap cards before trap cards', () => {
+    // Pool with 1 teaching card + 2 safe non-teaching cards + 4 trap cards -> 0 traps ever picked
+    const customSafePool = [
+      ALL_CARD_BY_ID['chassis-kill-vent']!,
+      ALL_CARD_BY_ID['ballistics-gravity-tether']!,
+      ALL_CARD_BY_ID['chassis-charge-capacitor']!,
+      ALL_CARD_BY_ID['tide-blood-surge']!,
+      ALL_CARD_BY_ID['survival-redline-adrenaline']!,
+      ALL_CARD_BY_ID['chassis-overheat-blast']!,
+      ALL_CARD_BY_ID['survival-emergency-purge-shield']!,
+    ];
+
+    for (let seed = 1; seed <= 50; seed += 1) {
+      const sim = createSimState(seed, {
+        upgradeCards: customSafePool,
+        enableOnboardingT1Draft: true,
+      });
+      const choices = rollUpgradeChoices(sim, 3);
+      expect(choices.length).toBe(3);
+      const ids = choices.map((c) => c.id);
+      expect(ids).toContain('chassis-kill-vent');
+      expect(ids).toContain('ballistics-gravity-tether');
+      expect(ids).toContain('chassis-charge-capacitor');
+      for (const id of ids) {
+        expect(trapSet.has(id)).toBe(false);
+      }
+    }
+
+    // Pool with only 1 teaching + 1 safe + 2 traps -> fills 3rd slot from trap cards instead of under-filling
+    const forcedTrapPool = [
+      ALL_CARD_BY_ID['chassis-kill-vent']!,
+      ALL_CARD_BY_ID['ballistics-gravity-tether']!,
+      ALL_CARD_BY_ID['tide-blood-surge']!,
+      ALL_CARD_BY_ID['survival-redline-adrenaline']!,
+    ];
+    const forcedSim = createSimState(99, {
+      upgradeCards: forcedTrapPool,
+      enableOnboardingT1Draft: true,
+    });
+    const forcedChoices = rollUpgradeChoices(forcedSim, 3);
+    expect(forcedChoices.length).toBe(3);
+    const forcedIds = forcedChoices.map((c) => c.id);
+    expect(forcedIds).toContain('chassis-kill-vent');
+    expect(forcedIds).toContain('ballistics-gravity-tether');
+    expect(forcedIds.filter((id) => trapSet.has(id)).length).toBe(1);
   });
 });

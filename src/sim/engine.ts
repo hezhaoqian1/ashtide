@@ -14152,6 +14152,7 @@ export function createSimState(
     burnZones: [],
     deployables: [],
     enableUpgrades: options.enableUpgrades ?? true,
+    ...(options.enableOnboardingT1Draft === true ? { enableOnboardingT1Draft: true } : {}),
     appliedUpgrades: [],
     ownedTuningCounts: {},
     killHeatRefund: 0,
