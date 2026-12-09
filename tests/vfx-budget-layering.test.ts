@@ -211,10 +211,12 @@ const { MockSceneBase } = vi.hoisted(() => {
   }
 
   class StubImage {
+    public depth = 0;
     public setOrigin(): this {
       return this;
     }
-    public setDepth(): this {
+    public setDepth(d: number): this {
+      this.depth = d;
       return this;
     }
     public setScrollFactor(): this {
@@ -242,10 +244,16 @@ const { MockSceneBase } = vi.hoisted(() => {
   }
 
   class StubGraphics {
-    public setDepth(): this {
+    public depth = 0;
+    public scrollFactorX = 1;
+    public scrollFactorY = 1;
+    public setDepth(d: number): this {
+      this.depth = d;
       return this;
     }
-    public setScrollFactor(): this {
+    public setScrollFactor(x: number, y?: number): this {
+      this.scrollFactorX = x;
+      this.scrollFactorY = y ?? x;
       return this;
     }
     public clear(): this {
@@ -420,7 +428,15 @@ interface SceneInternals {
   };
   worldGfx: LayerRecordingMockGraphics;
   fxGfx: LayerRecordingMockGraphics;
+  reticleGfx: LayerRecordingMockGraphics;
   hudGfx: LayerRecordingMockGraphics;
+  overheatReticleLabel: { depth: number };
+  damageNumberRenderer: {
+    baseGfx: { depth: number };
+    critGfx: { depth: number };
+    mainTexts: Array<{ obj: { depth: number } }>;
+    critBadges: Array<{ obj: { depth: number } }>;
+  };
   particles: MutableSceneParticle[];
   impactRings: Array<{
     active: boolean;
@@ -506,13 +522,48 @@ function createSceneHarness() {
   const scene = new AshtideScene();
   const worldGfx = new LayerRecordingMockGraphics();
   const fxGfx = new LayerRecordingMockGraphics();
+  const reticleGfx = new LayerRecordingMockGraphics();
   const hudGfx = new LayerRecordingMockGraphics();
   scene.create();
   const s = scene as unknown as SceneInternals;
+  const createdDepths = {
+    worldGfx: s.worldGfx.depth,
+    fxGfx: s.fxGfx.depth,
+    damageBaseGfx: s.damageNumberRenderer.baseGfx.depth,
+    damageNormalText: s.damageNumberRenderer.mainTexts[0]!.obj.depth,
+    damageCritGfx: s.damageNumberRenderer.critGfx.depth,
+    damageCritText: s.damageNumberRenderer.critBadges[0]!.obj.depth,
+    reticleGfx: s.reticleGfx.depth,
+    hudGfx: s.hudGfx.depth,
+    overheatReticleLabel: s.overheatReticleLabel.depth,
+  };
+  const reticleScrollFactor = {
+    x: (s.reticleGfx as unknown as { scrollFactorX: number }).scrollFactorX,
+    y: (s.reticleGfx as unknown as { scrollFactorY: number }).scrollFactorY,
+  };
+  const hudScrollFactor = {
+    x: (s.hudGfx as unknown as { scrollFactorX: number }).scrollFactorX,
+    y: (s.hudGfx as unknown as { scrollFactorY: number }).scrollFactorY,
+  };
+  worldGfx.setDepth(createdDepths.worldGfx);
+  fxGfx.setDepth(createdDepths.fxGfx);
+  reticleGfx.setDepth(createdDepths.reticleGfx);
+  hudGfx.setDepth(createdDepths.hudGfx);
   s.worldGfx = worldGfx;
   s.fxGfx = fxGfx;
+  s.reticleGfx = reticleGfx;
   s.hudGfx = hudGfx;
-  return { scene, s, worldGfx, fxGfx };
+  return {
+    scene,
+    s,
+    worldGfx,
+    fxGfx,
+    reticleGfx,
+    hudGfx,
+    createdDepths,
+    reticleScrollFactor,
+    hudScrollFactor,
+  };
 }
 
 function makeAsher(id: number, x: number, y: number, overrides: Partial<Asher> = {}): Asher {
@@ -1040,8 +1091,9 @@ describe('AshtideScene VFX budget enforcement & strict fxGfx layering', () => {
     expect(congested.alpha).toBeCloseTo(sparse.alpha, 6);
   });
 
-  it('orders fxGfx strictly: impactRings < projectiles < player sparks/shards < enemy acid & Boss barrage < reticle', () => {
-    const { s, fxGfx } = createSceneHarness();
+  it('orders fxGfx strictly (impactRings < projectiles < sparks/shards < acid & barrage) and isolates reticle onto world-space reticleGfx above damage popups (depth 39.5 < hudGfx 40)', () => {
+    const { s, fxGfx, reticleGfx, createdDepths, reticleScrollFactor, hudScrollFactor } =
+      createSceneHarness();
     s.sim.phase = 'combat';
     s.sim.ashers = [];
     s.sim.burnZones = [];
@@ -1060,7 +1112,7 @@ describe('AshtideScene VFX budget enforcement & strict fxGfx layering', () => {
     };
 
     // Place each visual element in a non-overlapping vertical/horizontal band on the highway
-    // so every recorded fxGfx triangle maps unambiguously to its exact layer:
+    // so every recorded fxGfx / reticleGfx triangle maps unambiguously to its exact layer:
     // Layer 2: impactRing centered at (150, 260)
     s.spawnImpactRing(150, 260, 12, 24, 0xfbbf24, 240, 0.85, true);
 
@@ -1128,17 +1180,24 @@ describe('AshtideScene VFX budget enforcement & strict fxGfx layering', () => {
     s.spawnBarrageBoltFx(150, 460, 150, 620);
     s.barrageBoltPool[0]!.elapsedMs = 70;
 
-    // Layer 6: Reticle positioned at (270, 660)
+    // Dedicated reticle layer (depth 39.5): Reticle positioned at (270, 660)
     s.aimX = 270;
     s.aimY = 660;
 
     fxGfx.clear();
+    reticleGfx.clear();
     s.renderWorld(1);
 
-    const indicesInBox = (minX: number, maxX: number, minY: number, maxY: number): number[] => {
+    const indicesInBox = (
+      gfx: LayerRecordingMockGraphics,
+      minX: number,
+      maxX: number,
+      minY: number,
+      maxY: number,
+    ): number[] => {
       const out: number[] = [];
-      for (let i = 0; i < fxGfx.triangles.length; i += 1) {
-        const t = fxGfx.triangles[i]!;
+      for (let i = 0; i < gfx.triangles.length; i += 1) {
+        const t = gfx.triangles[i]!;
         const cx = (t.x0 + t.x1 + t.x2) / 3;
         const cy = (t.y0 + t.y1 + t.y2) / 3;
         if (cx >= minX && cx <= maxX && cy >= minY && cy <= maxY) {
@@ -1148,35 +1207,56 @@ describe('AshtideScene VFX budget enforcement & strict fxGfx layering', () => {
       return out;
     };
 
-    const ringIndices = indicesInBox(110, 190, 220, 300);
-    const projIndices = indicesInBox(215, 245, 330, 395);
-    const particleIndices = indicesInBox(305, 385, 335, 385);
-    const acidBoltIndices = indicesInBox(395, 445, 405, 580);
-    const barrageIndices = indicesInBox(120, 180, 445, 640);
-    const reticleIndices = indicesInBox(245, 295, 635, 685);
+    const ringIndices = indicesInBox(fxGfx, 110, 190, 220, 300);
+    const projIndices = indicesInBox(fxGfx, 215, 245, 330, 395);
+    const particleIndices = indicesInBox(fxGfx, 305, 385, 335, 385);
+    const acidBoltIndices = indicesInBox(fxGfx, 395, 445, 405, 580);
+    const barrageIndices = indicesInBox(fxGfx, 120, 180, 445, 640);
+    const fxReticleIndices = indicesInBox(fxGfx, 245, 295, 635, 685);
+    const reticleIndices = indicesInBox(reticleGfx, 245, 295, 635, 685);
 
-    expect(ringIndices.length, 'impactRing triangles rendered').toBeGreaterThan(0);
-    expect(projIndices.length, 'player projectile triangles rendered').toBeGreaterThan(0);
-    expect(particleIndices.length, 'player spark & shard triangles rendered').toBeGreaterThanOrEqual(4);
-    expect(acidBoltIndices.length, 'enemy acid bolt triangles rendered').toBeGreaterThan(0);
-    expect(barrageIndices.length, 'Boss barrage bolt triangles rendered').toBeGreaterThan(0);
-    expect(reticleIndices.length, 'reticle triangles rendered').toBeGreaterThan(0);
+    expect(ringIndices.length, 'impactRing triangles rendered on fxGfx').toBeGreaterThan(0);
+    expect(projIndices.length, 'player projectile triangles rendered on fxGfx').toBeGreaterThan(0);
+    expect(particleIndices.length, 'player spark & shard triangles rendered on fxGfx').toBeGreaterThanOrEqual(4);
+    expect(acidBoltIndices.length, 'enemy acid bolt triangles rendered on fxGfx').toBeGreaterThan(0);
+    expect(barrageIndices.length, 'Boss barrage bolt triangles rendered on fxGfx').toBeGreaterThan(0);
+    expect(fxReticleIndices, 'zero reticle triangles leaked onto fxGfx').toHaveLength(0);
+    expect(reticleIndices.length, 'reticle triangles rendered on dedicated reticleGfx').toBeGreaterThan(0);
 
     const maxIdx = (arr: readonly number[]) => Math.max(...arr);
     const minIdx = (arr: readonly number[]) => Math.min(...arr);
 
-    // Layer 2 (impactRings) < Layer 3 (player projectiles)
+    // Within fxGfx: Layer 2 (impactRings) < Layer 3 (player projectiles)
     expect(maxIdx(ringIndices)).toBeLessThan(minIdx(projIndices));
     // Layer 3 (player projectiles) < Layer 4 (player sparks & shards)
     expect(maxIdx(projIndices)).toBeLessThan(minIdx(particleIndices));
     // Layer 4 (player sparks & shards) < Layer 5 (enemy acid bolt & Boss barrage bolts)
     expect(maxIdx(particleIndices)).toBeLessThan(minIdx(acidBoltIndices));
     expect(maxIdx(particleIndices)).toBeLessThan(minIdx(barrageIndices));
-    // Layer 5 (enemy threats) < Layer 6 (reticle on very top of fxGfx)
-    expect(maxIdx(acidBoltIndices)).toBeLessThan(minIdx(reticleIndices));
-    expect(maxIdx(barrageIndices)).toBeLessThan(minIdx(reticleIndices));
-    // WebGL fast-path compliance: zero strokePath() calls on fxGfx
+    // WebGL fast-path compliance: zero strokePath() calls on fxGfx & reticleGfx
     expect(fxGfx.strokePathCount).toBe(0);
+    expect(reticleGfx.strokePathCount).toBe(0);
+
+    // Strict scene depth Z-order (ART.md §2.2: DamagePopups < Reticle < BattleHUD):
+    // fxGfx (20) < damageNumberRenderer baseGfx (36) < normal text (37) < critGfx (38) < crit text (39) < reticleGfx (39.5) < hudGfx (40) < overheatReticleLabel (47)
+    expect(createdDepths.fxGfx).toBe(20);
+    expect(createdDepths.damageBaseGfx).toBe(36);
+    expect(createdDepths.damageNormalText).toBe(37);
+    expect(createdDepths.damageCritGfx).toBe(38);
+    expect(createdDepths.damageCritText).toBe(39);
+    expect(createdDepths.reticleGfx).toBe(39.5);
+    expect(createdDepths.hudGfx).toBe(40);
+    expect(createdDepths.overheatReticleLabel).toBe(47);
+    expect(createdDepths.fxGfx).toBeLessThan(createdDepths.damageBaseGfx);
+    expect(createdDepths.damageBaseGfx).toBeLessThan(createdDepths.damageCritGfx);
+    expect(createdDepths.damageCritGfx).toBeLessThan(createdDepths.damageCritText);
+    expect(createdDepths.damageCritText).toBeLessThan(createdDepths.reticleGfx);
+    expect(createdDepths.reticleGfx).toBeLessThan(createdDepths.hudGfx);
+    expect(createdDepths.hudGfx).toBeLessThan(createdDepths.overheatReticleLabel);
+
+    // reticleGfx stays world-space (scrollFactor 1,1 — shakes 1:1 with world/damage popups, unlike hudGfx 0,0)
+    expect(reticleScrollFactor).toEqual({ x: 1, y: 1 });
+    expect(hudScrollFactor).toEqual({ x: 0, y: 0 });
   });
 
   it('preserves high-priority sweep cluster shards (hasCrit / isBoss) and tapers mortar_detonate sparks under congestion', () => {

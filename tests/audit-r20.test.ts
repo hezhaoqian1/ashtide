@@ -204,6 +204,7 @@ interface R20SceneAccess {
   aimY: number;
   worldGfx: R20MockGraphics;
   fxGfx: R20MockGraphics;
+  reticleGfx: R20MockGraphics;
   hudGfx: R20MockGraphics;
   bossBarBoundsApplied: boolean;
   overheatReticleLabel: R20MockText;
@@ -579,7 +580,7 @@ describe('R20 Strict 5-Category Quality Audit Regressions', () => {
     expect(batch2[0]!.isRedline).toBe(true);
   });
 
-  it('R20-6 [P1 Cat 4 掉帧]: aim reticle (normal & overheated) emits 0 fxGfx.strokePath and Boss escort aura + surge streaks emit 0 worldGfx.strokePath on WebGL fast path', () => {
+  it('R20-6 [P1 Cat 4 掉帧]: aim reticle (normal & overheated) emits 0 reticleGfx/fxGfx.strokePath and Boss escort aura + surge streaks emit 0 worldGfx.strokePath on WebGL fast path', () => {
     const scene = new AshtideScene();
     const s = attachSceneMocks(scene);
     s.sim = createSimState(2006, { turretSpec: DEFAULT_TURRET_SPEC });
@@ -589,8 +590,11 @@ describe('R20 Strict 5-Category Quality Audit Regressions', () => {
     s.aimX = 270;
     s.aimY = 300;
     s.fxGfx.clear();
+    s.reticleGfx.clear();
     s.renderWorld(1);
     expect(s.fxGfx.strokePathCount).toBe(0);
+    expect(s.reticleGfx.strokePathCount).toBe(0);
+    expect(s.reticleGfx.triangles.length).toBeGreaterThan(0);
 
     // Boss escort aura + active surge streaks on WebGL fast path emit 0 strokePath
     const boss = makeBoss(601, 220, {

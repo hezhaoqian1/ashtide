@@ -678,6 +678,7 @@ interface SceneTestAccess {
   damageNumberPool: DamageNumberPool;
   worldGfx: MockGraphics;
   fxGfx: MockGraphics;
+  reticleGfx: MockGraphics;
   hudGfx: MockGraphics;
   overlayGfx: MockGraphics;
   heatStatusLabel: MockText;
@@ -1686,6 +1687,7 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
       expect(s.killBatchPool.length).toBeGreaterThan(0);
 
       const rendererBeforeShutdown = s.damageNumberRenderer;
+      const reticleBeforeShutdown = s.reticleGfx;
       const pooledMainObjs = rendererBeforeShutdown.mainTexts.map((slot) => slot.obj);
       const pooledBadgeObjs = rendererBeforeShutdown.critBadges.map((slot) => slot.obj);
       expect(pooledMainObjs.length).toBeGreaterThan(0);
@@ -1693,6 +1695,8 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
 
       // Simulate scene.restart() triggering SHUTDOWN
       s.events.emit('shutdown');
+
+      expect(reticleBeforeShutdown.destroyed).toBe(true);
 
       expect(mockWindow.count('blur')).toBe(0);
       expect(mockWindow.count('pointercancel')).toBe(0);
@@ -1740,7 +1744,7 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
     const firstRenderer = s.damageNumberRenderer;
     const firstPooledMain = firstRenderer.mainTexts.map((slot) => slot.obj);
     const firstPooledBadges = firstRenderer.critBadges.map((slot) => slot.obj);
-    const firstGraphicsSnapshot = [s.worldGfx, s.fxGfx, s.hudGfx, s.overlayGfx];
+    const firstGraphicsSnapshot = [s.worldGfx, s.fxGfx, s.reticleGfx, s.hudGfx, s.overlayGfx];
     const firstImageSnapshot = s.createdImages[s.createdImages.length - 1]!;
     const firstTextStartIdx = s.createdTexts.length - (15 + 16 + 128);
     const firstHudTexts = [s.heatStatusLabel, s.overheatReticleLabel, s.audioKeyLabel, s.upgradeHeader, s.upgradeSubHint, s.a11yToastLabel];
@@ -1770,9 +1774,11 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
 
     // Also verify DESTROY path cleans up identically
     const activeRendererBeforeDestroy = s.damageNumberRenderer;
+    const reticleBeforeDestroy = s.reticleGfx;
     const destroyPooledMain = activeRendererBeforeDestroy.mainTexts.map((slot) => slot.obj);
     const destroyPooledBadges = activeRendererBeforeDestroy.critBadges.map((slot) => slot.obj);
     s.events.emit('destroy');
+    expect(reticleBeforeDestroy.destroyed).toBe(true);
     expect(mockWindow.count('blur')).toBe(0);
     expect(mockWindow.count('pointercancel')).toBe(0);
     expect(mockWindow.count('keydown')).toBe(0);

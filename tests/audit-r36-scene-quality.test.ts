@@ -513,6 +513,7 @@ interface R36SceneAccess {
   sim: SimState;
   worldGfx: R36MockGraphics;
   fxGfx: R36MockGraphics;
+  reticleGfx: R36MockGraphics;
   hudGfx: R36MockGraphics;
   cameras: { main: { scrollX: number; scrollY: number; setScroll: (x: number, y: number) => void } };
   accessibility: AccessibilitySettings;
@@ -645,6 +646,7 @@ function createHarness(): {
   readonly s: R36SceneAccess;
   readonly worldGfx: R36MockGraphics;
   readonly fxGfx: R36MockGraphics;
+  readonly reticleGfx: R36MockGraphics;
   readonly hudGfx: R36MockGraphics;
 } {
   const scene = new AshtideScene();
@@ -652,9 +654,11 @@ function createHarness(): {
   const s = scene as unknown as R36SceneAccess;
   const worldGfx = new R36MockGraphics();
   const fxGfx = new R36MockGraphics();
+  const reticleGfx = new R36MockGraphics();
   const hudGfx = new R36MockGraphics();
   s.worldGfx = worldGfx;
   s.fxGfx = fxGfx;
+  s.reticleGfx = reticleGfx;
   s.hudGfx = hudGfx;
   s.sim.phase = 'combat';
   s.sim.ashers = [];
@@ -668,7 +672,7 @@ function createHarness(): {
   s.muzzleFlash.remainingMs = 0;
   s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
   s.renderInterp.snap(s.sim);
-  return { scene, s, worldGfx, fxGfx, hudGfx };
+  return { scene, s, worldGfx, fxGfx, reticleGfx, hudGfx };
 }
 
 function makeTestAsher(overrides: Partial<Asher> = {}): Asher {
@@ -1131,7 +1135,7 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
   });
 
   it('[R37-D2/3a & R38-4 · P1/P2] enforces bare 85/90 top-bar reticle floor, banner/debut clearance for both world & touch reticles, and shared worldAimClipTopY across sightline, aim preview & #29 bankshot', () => {
-    const { s, worldGfx, fxGfx, hudGfx } = createHarness();
+    const { s, worldGfx, fxGfx, reticleGfx, hudGfx } = createHarness();
     const ridgeSpec = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker).turretSpec;
     s.sim.turret.spec = { ...ridgeSpec };
     const em = getOrCreateExpansionMods(s.sim);
@@ -1145,14 +1149,16 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
     s.sim.turret.overheated = false;
     s.renderInterp.snap(s.sim);
     fxGfx.clear();
+    reticleGfx.clear();
     s.renderWorld(1);
-    expect(extractReticleCenter(fxGfx).y).toBeCloseTo(85, 3);
+    expect(extractReticleCenter(reticleGfx).y).toBeCloseTo(85, 3);
 
     s.sim.turret.overheated = true;
     s.sim.turret.heat = s.sim.turret.spec.maxHeat;
     fxGfx.clear();
+    reticleGfx.clear();
     s.renderWorld(1);
-    expect(extractReticleCenter(fxGfx).y).toBeCloseTo(90, 3);
+    expect(extractReticleCenter(reticleGfx).y).toBeCloseTo(90, 3);
 
     // 2. Active routine banner (y=79..113): pushes world reticle & touch tether to >= 113 + 20 = 133 (normal) / 138 (overheated), AND clips sightline/aimPreview/bankshot below 115!
     s.sim.turret.overheated = false;
@@ -1165,8 +1171,9 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
 
     worldGfx.clear();
     fxGfx.clear();
+    reticleGfx.clear();
     s.renderWorld(1);
-    expect(extractReticleCenter(fxGfx).y, 'world reticle clears routine banner bottom 113 + 20 = 133').toBeGreaterThanOrEqual(133);
+    expect(extractReticleCenter(reticleGfx).y, 'world reticle clears routine banner bottom 113 + 20 = 133').toBeGreaterThanOrEqual(133);
 
     // Check sightline + #29 bankshot clip >= 115 (bannerBottom + 2)
     const sightTris = worldGfx.triangles.filter((t) => t.color === 0x60a5fa && Math.abs(t.alpha - 0.72) < 1e-4);

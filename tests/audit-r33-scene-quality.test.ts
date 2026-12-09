@@ -474,6 +474,7 @@ interface R33SceneAccess {
   sim: SimState;
   worldGfx: R33MockGraphics;
   fxGfx: R33MockGraphics;
+  reticleGfx: R33MockGraphics;
   hudGfx: R33MockGraphics;
   accessibility: AccessibilitySettings;
   aimX: number;
@@ -518,6 +519,7 @@ function createHarness(): {
   readonly s: R33SceneAccess;
   readonly worldGfx: R33MockGraphics;
   readonly fxGfx: R33MockGraphics;
+  readonly reticleGfx: R33MockGraphics;
   readonly hudGfx: R33MockGraphics;
 } {
   const scene = new AshtideScene();
@@ -525,9 +527,11 @@ function createHarness(): {
   const s = scene as unknown as R33SceneAccess;
   const worldGfx = new R33MockGraphics();
   const fxGfx = new R33MockGraphics();
+  const reticleGfx = new R33MockGraphics();
   const hudGfx = new R33MockGraphics();
   s.worldGfx = worldGfx;
   s.fxGfx = fxGfx;
+  s.reticleGfx = reticleGfx;
   s.hudGfx = hudGfx;
   s.sim.phase = 'combat';
   s.sim.ashers = [];
@@ -537,7 +541,7 @@ function createHarness(): {
   s.armoryOpen = false;
   s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
   s.renderInterp.snap(s.sim);
-  return { scene, s, worldGfx, fxGfx, hudGfx };
+  return { scene, s, worldGfx, fxGfx, reticleGfx, hudGfx };
 }
 
 function makeTestAsher(overrides: Partial<Asher> = {}): Asher {
@@ -1219,7 +1223,7 @@ describe('R33-A Scene Quality Audit Regressions (R35-1..R35-10)', () => {
   });
 
   it('[R35-8 · P1 · Cat 3] extends aim sightline across full upper highway, keeps reticle clear of Top HUD & Onboarding Banner along renderAimAngle, and renders HUD reticle over Boss Warning plate', () => {
-    const { s, worldGfx, fxGfx, hudGfx } = createHarness();
+    const { s, worldGfx, fxGfx, reticleGfx, hudGfx } = createHarness();
     const ashrainSpec = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain).turretSpec;
     s.sim.turret.spec = { ...ashrainSpec };
     s.sim.turret.overheated = false;
@@ -1266,8 +1270,9 @@ describe('R33-A Scene Quality Audit Regressions (R35-1..R35-10)', () => {
     s.sim.turret.aimAngle = topAimAngle;
     s.renderInterp.snap(s.sim);
     fxGfx.clear();
+    reticleGfx.clear();
     s.renderWorld(1);
-    const topReticle = extractReticleCenter(fxGfx);
+    const topReticle = extractReticleCenter(reticleGfx);
     expect(topReticle.y, 'reticle clears opaque top HUD y=0..66').toBeGreaterThanOrEqual(85);
     expect(perpDistToRay(topReticle.x, topReticle.y, s.sim.turret.x, s.sim.turret.y, topAimAngle)).toBeLessThanOrEqual(1e-4);
 
@@ -1283,8 +1288,9 @@ describe('R33-A Scene Quality Audit Regressions (R35-1..R35-10)', () => {
     s.sim.turret.aimAngle = obAimAngle;
     s.renderInterp.snap(s.sim);
     fxGfx.clear();
+    reticleGfx.clear();
     s.renderWorld(1);
-    const obReticle = extractReticleCenter(fxGfx);
+    const obReticle = extractReticleCenter(reticleGfx);
     expect(obReticle.y, 'reticle clears onboarding banner (y=74..104) at y >= 124').toBeGreaterThanOrEqual(124);
     expect(perpDistToRay(obReticle.x, obReticle.y, s.sim.turret.x, s.sim.turret.y, obAimAngle)).toBeLessThanOrEqual(1e-4);
 

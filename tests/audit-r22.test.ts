@@ -323,6 +323,7 @@ interface R22SceneAccess {
   accessibility: AccessibilitySettings;
   worldGfx: R22MockGraphics;
   fxGfx: R22MockGraphics;
+  reticleGfx: R22MockGraphics;
   hudGfx: R22MockGraphics;
   aimX: number;
   aimY: number;
@@ -340,6 +341,7 @@ function createSceneWithMocks(enableFastTriangle = true): { scene: AshtideScene;
   const s = scene as unknown as R22SceneAccess;
   s.worldGfx = new R22MockGraphics(enableFastTriangle);
   s.fxGfx = new R22MockGraphics(enableFastTriangle);
+  s.reticleGfx = new R22MockGraphics(enableFastTriangle);
   s.hudGfx = new R22MockGraphics(enableFastTriangle);
   return { scene, s };
 }
@@ -551,8 +553,9 @@ describe('R22 Independent Adversarial 5-Category Quality Audit Regressions', () 
       s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled, flashIntensity };
       s.worldGfx.clear();
       s.fxGfx.clear();
+      s.reticleGfx.clear();
       s.renderWorld(1);
-      const crossTris = s.fxGfx.triangles.filter((t) => {
+      const crossTris = s.reticleGfx.triangles.filter((t) => {
         const cx = (t.x0 + t.x1 + t.x2) / 3;
         const cy = (t.y0 + t.y1 + t.y2) / 3;
         return Math.hypot(cx - 270, cy - 400) < 6 && t.color !== 0x090b10;

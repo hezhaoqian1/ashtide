@@ -3265,6 +3265,7 @@ export class AshtideScene extends Phaser.Scene {
   private highwayImage: Phaser.GameObjects.Image | null = null;
   private worldGfx!: Phaser.GameObjects.Graphics;
   private fxGfx!: Phaser.GameObjects.Graphics;
+  private reticleGfx!: Phaser.GameObjects.Graphics;
   private hudGfx!: Phaser.GameObjects.Graphics;
   private a11yPillsGfx!: Phaser.GameObjects.Graphics;
   private lastA11yPillsKey = -1;
@@ -4333,6 +4334,7 @@ export class AshtideScene extends Phaser.Scene {
     this.createStaticHighway();
     this.worldGfx = this.add.graphics().setDepth(10);
     this.fxGfx = this.add.graphics().setDepth(20);
+    this.reticleGfx = this.add.graphics().setDepth(39.5);
     this.hudGfx = this.add.graphics().setDepth(40).setScrollFactor(0);
     this.a11yPillsGfx = this.add.graphics().setDepth(41).setScrollFactor(0);
     this.lastA11yPillsKey = -1;
@@ -8857,6 +8859,7 @@ export class AshtideScene extends Phaser.Scene {
     this.highwayImage = null;
     destroyIfPresent(this.worldGfx);
     destroyIfPresent(this.fxGfx);
+    destroyIfPresent(this.reticleGfx);
     destroyIfPresent(this.hudGfx);
     destroyIfPresent(this.a11yPillsGfx);
     this.lastA11yPillsKey = -1;
@@ -16728,8 +16731,12 @@ export class AshtideScene extends Phaser.Scene {
   private renderWorld(renderAlpha = this.currentRenderAlpha): void {
     const g = this.worldGfx;
     const fx = this.fxGfx;
+    const reticle = this.reticleGfx ?? fx;
     g.clear();
     fx.clear();
+    if (reticle !== fx) {
+      reticle.clear();
+    }
 
     const turret = this.sim.turret;
     const holdFire = this.computeHoldFire();
@@ -18498,7 +18505,7 @@ export class AshtideScene extends Phaser.Scene {
       this.drawBossDeathExplosions(fx, flashVisible);
     }
 
-    // Reticle & real-time overheat cooldown ring (rendered above entities so never occluded; reuses ray-projected reticleX/clampedReticleY)
+    // Reticle & real-time overheat cooldown ring (dedicated world-space reticleGfx @ depth 39.5: DamagePopups 36..39 < Reticle < BattleHUD 40 per ART.md §2.2; reuses ray-projected reticleX/clampedReticleY)
     const overlayActive =
       this.sim.phase === 'upgrade' ||
       this.sim.phase === 'victory' ||
@@ -18515,49 +18522,49 @@ export class AshtideScene extends Phaser.Scene {
     this.lastReticleValid = !overlayActive;
 
     if (!overlayActive) {
-      const fxFastPath = typeof fx.fillTriangle === 'function';
+      const reticleFastPath = typeof reticle.fillTriangle === 'function';
       // Dark outline backing ensures reticle remains >= 3.0:1 even directly over white hit flashes (zero strokePath on WebGL)
-      if (fxFastPath) {
-        drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 10, 20, 3.6, 0x090b10, 0.92);
-        fx.fillStyle(0x090b10, 0.92);
-        fx.fillRect(reticleX - 15.5, clampedReticleY - 1.8, 10, 3.6);
-        fx.fillRect(reticleX + 5.5, clampedReticleY - 1.8, 10, 3.6);
-        fx.fillRect(reticleX - 1.8, clampedReticleY - 15.5, 3.6, 10);
-        fx.fillRect(reticleX - 1.8, clampedReticleY + 5.5, 3.6, 10);
+      if (reticleFastPath) {
+        drawPrecomputedRingFast(reticle, reticleX, clampedReticleY, 10, 20, 3.6, 0x090b10, 0.92);
+        reticle.fillStyle(0x090b10, 0.92);
+        reticle.fillRect(reticleX - 15.5, clampedReticleY - 1.8, 10, 3.6);
+        reticle.fillRect(reticleX + 5.5, clampedReticleY - 1.8, 10, 3.6);
+        reticle.fillRect(reticleX - 1.8, clampedReticleY - 15.5, 3.6, 10);
+        reticle.fillRect(reticleX - 1.8, clampedReticleY + 5.5, 3.6, 10);
 
         const reticleAlpha = turret.overheated ? 0.94 : 0.88;
-        drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 10, 20, 1.6, sightColor, reticleAlpha);
-        fx.fillStyle(sightColor, reticleAlpha);
-        fx.fillRect(reticleX - 15, clampedReticleY - 0.8, 9, 1.6);
-        fx.fillRect(reticleX + 6, clampedReticleY - 0.8, 9, 1.6);
-        fx.fillRect(reticleX - 0.8, clampedReticleY - 15, 1.6, 9);
-        fx.fillRect(reticleX - 0.8, clampedReticleY + 6, 1.6, 9);
+        drawPrecomputedRingFast(reticle, reticleX, clampedReticleY, 10, 20, 1.6, sightColor, reticleAlpha);
+        reticle.fillStyle(sightColor, reticleAlpha);
+        reticle.fillRect(reticleX - 15, clampedReticleY - 0.8, 9, 1.6);
+        reticle.fillRect(reticleX + 6, clampedReticleY - 0.8, 9, 1.6);
+        reticle.fillRect(reticleX - 0.8, clampedReticleY - 15, 1.6, 9);
+        reticle.fillRect(reticleX - 0.8, clampedReticleY + 6, 1.6, 9);
       } else {
-        fx.lineStyle(3.6, 0x090b10, 0.92);
-        strokePolyRing(fx, reticleX, clampedReticleY, 10, 20);
-        fx.beginPath();
-        fx.moveTo(reticleX - 15.5, clampedReticleY);
-        fx.lineTo(reticleX - 5.5, clampedReticleY);
-        fx.moveTo(reticleX + 5.5, clampedReticleY);
-        fx.lineTo(reticleX + 15.5, clampedReticleY);
-        fx.moveTo(reticleX, clampedReticleY - 15.5);
-        fx.lineTo(reticleX, clampedReticleY - 5.5);
-        fx.moveTo(reticleX, clampedReticleY + 5.5);
-        fx.lineTo(reticleX, clampedReticleY + 15.5);
-        fx.strokePath();
+        reticle.lineStyle(3.6, 0x090b10, 0.92);
+        strokePolyRing(reticle, reticleX, clampedReticleY, 10, 20);
+        reticle.beginPath();
+        reticle.moveTo(reticleX - 15.5, clampedReticleY);
+        reticle.lineTo(reticleX - 5.5, clampedReticleY);
+        reticle.moveTo(reticleX + 5.5, clampedReticleY);
+        reticle.lineTo(reticleX + 15.5, clampedReticleY);
+        reticle.moveTo(reticleX, clampedReticleY - 15.5);
+        reticle.lineTo(reticleX, clampedReticleY - 5.5);
+        reticle.moveTo(reticleX, clampedReticleY + 5.5);
+        reticle.lineTo(reticleX, clampedReticleY + 15.5);
+        reticle.strokePath();
 
-        fx.lineStyle(1.6, sightColor, turret.overheated ? 0.94 : 0.88);
-        strokePolyRing(fx, reticleX, clampedReticleY, 10, 20);
-        fx.beginPath();
-        fx.moveTo(reticleX - 15, clampedReticleY);
-        fx.lineTo(reticleX - 6, clampedReticleY);
-        fx.moveTo(reticleX + 6, clampedReticleY);
-        fx.lineTo(reticleX + 15, clampedReticleY);
-        fx.moveTo(reticleX, clampedReticleY - 15);
-        fx.lineTo(reticleX, clampedReticleY - 6);
-        fx.moveTo(reticleX, clampedReticleY + 6);
-        fx.lineTo(reticleX, clampedReticleY + 15);
-        fx.strokePath();
+        reticle.lineStyle(1.6, sightColor, turret.overheated ? 0.94 : 0.88);
+        strokePolyRing(reticle, reticleX, clampedReticleY, 10, 20);
+        reticle.beginPath();
+        reticle.moveTo(reticleX - 15, clampedReticleY);
+        reticle.lineTo(reticleX - 6, clampedReticleY);
+        reticle.moveTo(reticleX + 6, clampedReticleY);
+        reticle.lineTo(reticleX + 15, clampedReticleY);
+        reticle.moveTo(reticleX, clampedReticleY - 15);
+        reticle.lineTo(reticleX, clampedReticleY - 6);
+        reticle.moveTo(reticleX, clampedReticleY + 6);
+        reticle.lineTo(reticleX, clampedReticleY + 15);
+        reticle.strokePath();
       }
 
       if (turret.overheated) {
@@ -18581,15 +18588,15 @@ export class AshtideScene extends Phaser.Scene {
           ? lerpColor(0xe66a6a, 0xff7a7a, flashIntensity)
           : 0xe66a6a;
         const lockCrossAlpha = flashVisible ? 0.86 + 0.12 * flashIntensity : 0.86;
-        if (fxFastPath) {
-          drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 18, 24, 5, 0x090b10, 0.88);
+        if (reticleFastPath) {
+          drawPrecomputedRingFast(reticle, reticleX, clampedReticleY, 18, 24, 5, 0x090b10, 0.88);
           if (coolProgress > 0.004) {
             const arcColor = lerpColor(0xef4444, 0xff8080, pulse * 0.55);
             if (coolProgress >= 0.995) {
-              drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 18, 24, 4, arcColor, 0.98);
+              drawPrecomputedRingFast(reticle, reticleX, clampedReticleY, 18, 24, 4, arcColor, 0.98);
             } else {
               drawPolyArcFast(
-                fx,
+                reticle,
                 reticleX,
                 clampedReticleY,
                 18,
@@ -18603,7 +18610,7 @@ export class AshtideScene extends Phaser.Scene {
             }
           }
           fillThickLineFast(
-            fx,
+            reticle,
             reticleX - 5.5,
             clampedReticleY - 5.5,
             reticleX + 5.5,
@@ -18613,7 +18620,7 @@ export class AshtideScene extends Phaser.Scene {
             0.92,
           );
           fillThickLineFast(
-            fx,
+            reticle,
             reticleX + 5.5,
             clampedReticleY - 5.5,
             reticleX - 5.5,
@@ -18623,7 +18630,7 @@ export class AshtideScene extends Phaser.Scene {
             0.92,
           );
           fillThickLineFast(
-            fx,
+            reticle,
             reticleX - 5,
             clampedReticleY - 5,
             reticleX + 5,
@@ -18633,7 +18640,7 @@ export class AshtideScene extends Phaser.Scene {
             lockCrossAlpha,
           );
           fillThickLineFast(
-            fx,
+            reticle,
             reticleX + 5,
             clampedReticleY - 5,
             reticleX - 5,
@@ -18643,16 +18650,16 @@ export class AshtideScene extends Phaser.Scene {
             lockCrossAlpha,
           );
         } else {
-          fx.lineStyle(5, 0x090b10, 0.88);
-          strokePolyRing(fx, reticleX, clampedReticleY, 18, 24);
+          reticle.lineStyle(5, 0x090b10, 0.88);
+          strokePolyRing(reticle, reticleX, clampedReticleY, 18, 24);
           if (coolProgress > 0.004) {
             const arcColor = lerpColor(0xef4444, 0xff8080, pulse * 0.55);
-            fx.lineStyle(4, arcColor, 0.98);
+            reticle.lineStyle(4, arcColor, 0.98);
             if (coolProgress >= 0.995) {
-              strokePolyRing(fx, reticleX, clampedReticleY, 18, 24);
+              strokePolyRing(reticle, reticleX, clampedReticleY, 18, 24);
             } else {
               strokePolyArc(
-                fx,
+                reticle,
                 reticleX,
                 clampedReticleY,
                 18,
@@ -18662,20 +18669,20 @@ export class AshtideScene extends Phaser.Scene {
               );
             }
           }
-          fx.lineStyle(4, 0x090b10, 0.92);
-          fx.beginPath();
-          fx.moveTo(reticleX - 5.5, clampedReticleY - 5.5);
-          fx.lineTo(reticleX + 5.5, clampedReticleY + 5.5);
-          fx.moveTo(reticleX + 5.5, clampedReticleY - 5.5);
-          fx.lineTo(reticleX - 5.5, clampedReticleY + 5.5);
-          fx.strokePath();
-          fx.lineStyle(2, lockCrossColor, lockCrossAlpha);
-          fx.beginPath();
-          fx.moveTo(reticleX - 5, clampedReticleY - 5);
-          fx.lineTo(reticleX + 5, clampedReticleY + 5);
-          fx.moveTo(reticleX + 5, clampedReticleY - 5);
-          fx.lineTo(reticleX - 5, clampedReticleY + 5);
-          fx.strokePath();
+          reticle.lineStyle(4, 0x090b10, 0.92);
+          reticle.beginPath();
+          reticle.moveTo(reticleX - 5.5, clampedReticleY - 5.5);
+          reticle.lineTo(reticleX + 5.5, clampedReticleY + 5.5);
+          reticle.moveTo(reticleX + 5.5, clampedReticleY - 5.5);
+          reticle.lineTo(reticleX - 5.5, clampedReticleY + 5.5);
+          reticle.strokePath();
+          reticle.lineStyle(2, lockCrossColor, lockCrossAlpha);
+          reticle.beginPath();
+          reticle.moveTo(reticleX - 5, clampedReticleY - 5);
+          reticle.lineTo(reticleX + 5, clampedReticleY + 5);
+          reticle.moveTo(reticleX + 5, clampedReticleY - 5);
+          reticle.lineTo(reticleX - 5, clampedReticleY + 5);
+          reticle.strokePath();
         }
 
         const labelX = clamp(reticleX, 46, WORLD_WIDTH - 46);

@@ -263,6 +263,7 @@ interface R8SceneAccess {
   visualTimeMs: number;
   worldGfx: R8MockGraphics;
   fxGfx: R8MockGraphics;
+  reticleGfx: R8MockGraphics;
   hudGfx: R8MockGraphics;
   consumeSimEvents: (events: readonly SimEvent[]) => void;
   updateVisualEffects: (dtMs: number) => void;
@@ -390,10 +391,10 @@ describe('R8 5-category audit regressions (R8-1 through R8-9)', () => {
     s.visualTimeMs = 136; // near sine peak for OVERHEAT_PULSE_RAD_PER_MS
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 0.5 };
     s.renderWorld(1);
-    const arcHalf = s.fxGfx.lines.find((l) => l.width === 4);
+    const arcHalf = s.reticleGfx.lines.find((l) => l.width === 4);
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
     s.renderWorld(1);
-    const arcFull = s.fxGfx.lines.find((l) => l.width === 4);
+    const arcFull = s.reticleGfx.lines.find((l) => l.width === 4);
     expect(arcHalf).toBeDefined();
     expect(arcFull).toBeDefined();
     expect(arcHalf!.color).not.toBe(arcFull!.color);
@@ -618,11 +619,11 @@ describe('R8 5-category audit regressions (R8-1 through R8-9)', () => {
     scene.create();
     s.renderWorld(1);
     // Reticle draws dark backing stroke (width >= 3, low luminance) immediately before the 1.6px reticle stroke
-    const reticleIdx = s.fxGfx.lines.findIndex(
+    const reticleIdx = s.reticleGfx.lines.findIndex(
       (l) => l.width === 1.6 && (l.color === 0xe2e8f0 || l.color === 0xfde047 || l.color === 0x60a5fa),
     );
     expect(reticleIdx).toBeGreaterThan(0);
-    const backing = s.fxGfx.lines[reticleIdx - 1]!;
+    const backing = s.reticleGfx.lines[reticleIdx - 1]!;
     expect(backing.width).toBeGreaterThanOrEqual(3);
     expect(backing.alpha).toBeGreaterThanOrEqual(0.85);
     const backingComp = compositeHex(numToHex(backing.color), '#fffdf7', backing.alpha);

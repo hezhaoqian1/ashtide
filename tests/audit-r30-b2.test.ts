@@ -444,6 +444,7 @@ interface R30B2SceneAccess {
   sim: SimState;
   worldGfx: R30B2MockGraphics;
   fxGfx: R30B2MockGraphics;
+  reticleGfx: R30B2MockGraphics;
   hudGfx: R30B2MockGraphics;
   accessibility: AccessibilitySettings;
   aimX: number;
@@ -487,6 +488,7 @@ function createSceneHarness(): {
   readonly s: R30B2SceneAccess;
   readonly worldGfx: R30B2MockGraphics;
   readonly fxGfx: R30B2MockGraphics;
+  readonly reticleGfx: R30B2MockGraphics;
   readonly hudGfx: R30B2MockGraphics;
 } {
   const scene = new AshtideScene();
@@ -494,9 +496,11 @@ function createSceneHarness(): {
   const s = scene as unknown as R30B2SceneAccess;
   const worldGfx = new R30B2MockGraphics();
   const fxGfx = new R30B2MockGraphics();
+  const reticleGfx = new R30B2MockGraphics();
   const hudGfx = new R30B2MockGraphics();
   s.worldGfx = worldGfx;
   s.fxGfx = fxGfx;
+  s.reticleGfx = reticleGfx;
   s.hudGfx = hudGfx;
   s.sim.phase = 'combat';
   s.sim.ashers = [];
@@ -510,15 +514,15 @@ function createSceneHarness(): {
   for (const r of s.impactRings) {
     r.active = false;
   }
-  return { scene, s, worldGfx, fxGfx, hudGfx };
+  return { scene, s, worldGfx, fxGfx, reticleGfx, hudGfx };
 }
 
-/** Extracts exact crosshair center from the 4 foreground reticle tick fillRects on fxGfx. */
-function extractReticleCenter(fxGfx: R30B2MockGraphics): { readonly x: number; readonly y: number } {
-  const horiz = fxGfx.fillRects.filter(
+/** Extracts exact crosshair center from the 4 foreground reticle tick fillRects on reticleGfx. */
+function extractReticleCenter(reticleGfx: R30B2MockGraphics): { readonly x: number; readonly y: number } {
+  const horiz = reticleGfx.fillRects.filter(
     (r) => Math.abs(r.w - 9) < 0.05 && Math.abs(r.h - 1.6) < 0.05,
   );
-  const vert = fxGfx.fillRects.filter(
+  const vert = reticleGfx.fillRects.filter(
     (r) => Math.abs(r.w - 1.6) < 0.05 && Math.abs(r.h - 9) < 0.05,
   );
   expect(horiz.length).toBe(2);
@@ -551,7 +555,7 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
   });
 
   it('[R28-A4 · P2] projects top-corner reticle and aimPreviewScratch along renderAimAngle for all 4 ray turrets (<= 1e-4 px ray error), preserves point-targeted raw aim, and keeps normal aiming bit-identical', () => {
-    const { s, worldGfx, fxGfx } = createSceneHarness();
+    const { s, worldGfx, fxGfx, reticleGfx } = createSceneHarness();
     s.bannerTimerMs = 0;
     s.bannerLabel.setVisible(false);
     s.onboardingFlow.syncExternalProgress({ completed: true });
@@ -595,6 +599,7 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
 
           worldGfx.clear();
           fxGfx.clear();
+          reticleGfx.clear();
           s.renderWorld(1);
 
           const ctx = `${delivery} ${corner.label} ${regime.label}`;
@@ -623,8 +628,8 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
             `${ctx}: preview perp dist to firing ray`,
           ).toBeLessThanOrEqual(1e-4);
 
-          // Rendered crosshair reticle on fxGfx aligns to projected ray intersection
-          const center = extractReticleCenter(fxGfx);
+          // Rendered crosshair reticle on reticleGfx aligns to projected ray intersection
+          const center = extractReticleCenter(reticleGfx);
           expect(center.y, `${ctx}: reticle Y`).toBeCloseTo(regime.minY, 3);
           expect(center.x, `${ctx}: reticle X`).toBeCloseTo(expectedReticleX, 3);
           expect(
@@ -657,12 +662,13 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
 
       worldGfx.clear();
       fxGfx.clear();
+      reticleGfx.clear();
       s.renderWorld(1);
 
       expect(s.aimPreviewScratch.aimX, `${delivery}: raw aimX`).toBe(70);
       expect(s.aimPreviewScratch.aimY, `${delivery}: raw aimY`).toBe(70);
       expect(s.aimPreviewScratch.clipTopY, `${delivery}: clipTopY clears Law Badge`).toBeGreaterThanOrEqual(134);
-      const center = extractReticleCenter(fxGfx);
+      const center = extractReticleCenter(reticleGfx);
       expect(center.x, `${delivery}: crosshair X stays at raw aimX`).toBeCloseTo(70, 3);
       expect(center.y, `${delivery}: crosshair Y clears Law Badge`).toBeCloseTo(146, 3);
     }
@@ -679,10 +685,11 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
     s.renderInterp.snap(s.sim);
     worldGfx.clear();
     fxGfx.clear();
+    reticleGfx.clear();
     s.renderWorld(1);
     expect(s.aimPreviewScratch.aimX).toBe(70);
     expect(s.aimPreviewScratch.aimY).toBe(300);
-    expect(extractReticleCenter(fxGfx)).toEqual({ x: 70, y: 300 });
+    expect(extractReticleCenter(reticleGfx)).toEqual({ x: 70, y: 300 });
 
     // 3b. Boss bar hidden (bare highway), aimY = 85 (matching intentional topBarMinReticleY = 85 floor)
     bar.visible = false;
@@ -693,10 +700,11 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
     s.renderInterp.snap(s.sim);
     worldGfx.clear();
     fxGfx.clear();
+    reticleGfx.clear();
     s.renderWorld(1);
     expect(s.aimPreviewScratch.aimX).toBe(70);
     expect(s.aimPreviewScratch.aimY).toBe(85);
-    expect(extractReticleCenter(fxGfx)).toEqual({ x: 70, y: 85 });
+    expect(extractReticleCenter(reticleGfx)).toEqual({ x: 70, y: 85 });
 
     s.events.emit('shutdown');
   });
@@ -1250,7 +1258,7 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
   });
 
   it('[R33-D2] ray-projects touchFingerScratch.aimX in renderHud to match renderWorld reticleX (<= 0.01px) under Boss Bar & Law Badge on ray turrets while preserving exact rawAimX on point-targeted turrets', () => {
-    const { s, worldGfx, fxGfx, hudGfx } = createSceneHarness();
+    const { s, worldGfx, fxGfx, reticleGfx, hudGfx } = createSceneHarness();
     s.bannerTimerMs = 0;
     s.bannerLabel.setVisible(false);
     s.onboardingFlow.syncExternalProgress({ completed: true });
@@ -1313,6 +1321,7 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
 
           worldGfx.clear();
           fxGfx.clear();
+          reticleGfx.clear();
           hudGfx.clear();
           s.renderWorld(1);
           s.renderHud();
@@ -1320,7 +1329,7 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
           const ctx = `${turretId} ${drag.label} ${regime.label}`;
           expect(s.touchFingerScratch, `${ctx}: zero-alloc scratch identity`).toBe(initialScratchRef);
 
-          const reticle = extractReticleCenter(fxGfx);
+          const reticle = extractReticleCenter(reticleGfx);
           // Guard that the test case genuinely exercises non-trivial horizontal ray projection
           expect(Math.abs(reticle.x - rawAim.x), `${ctx}: non-trivial ray projection`).toBeGreaterThan(2);
           expect(reticle.y, `${ctx}: reticle Y at bossBarMinReticleY`).toBeCloseTo(regime.minY, 3);
@@ -1388,12 +1397,13 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
 
           worldGfx.clear();
           fxGfx.clear();
+          reticleGfx.clear();
           hudGfx.clear();
           s.renderWorld(1);
           s.renderHud();
 
           const ctx = `${turretId} ${drag.label} ${regime.label}`;
-          const reticle = extractReticleCenter(fxGfx);
+          const reticle = extractReticleCenter(reticleGfx);
           expect(s.touchFingerScratch.aimX, `${ctx}: preserves exact rawAimX`).toBe(rawAim.x);
           expect(Math.abs(s.touchFingerScratch.aimX - reticle.x), `${ctx}: matches reticleX`).toBeLessThanOrEqual(0.01);
           expect(s.touchFingerScratch.aimY, `${ctx}: clamped aimY`).toBe(regime.minY);
@@ -1454,7 +1464,7 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
   });
 
   it('[R24 Live Playtest Polish] hides combat aim sightline, reticle, and bankshot preview during victory phase (Acts 1-2 holdingClimaxOutro & Act 3) while preserving combat sightline', () => {
-    const { s, worldGfx, fxGfx } = createSceneHarness();
+    const { s, worldGfx, fxGfx, reticleGfx } = createSceneHarness();
     const SIGHT_COOLING_HEX = 0x60a5fa;
     const SIGHT_OVERHEAT_HEX = 0xf87171;
     const BANKSHOT_HEX_OFF = 0x7bb9db;
@@ -1507,11 +1517,12 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
 
     worldGfx.clear();
     fxGfx.clear();
+    reticleGfx.clear();
     s.renderWorld(1);
     const combatSight = countSightlineTris(worldGfx);
     expect(combatSight.backing, 'combat phase emits dashed sightline backing').toBeGreaterThanOrEqual(20);
     expect(combatSight.fg, 'combat phase emits blue dashed sightline foreground').toBeGreaterThanOrEqual(20);
-    expect(countReticleRects(fxGfx), 'combat phase emits 4 crosshair reticle ticks').toBe(4);
+    expect(countReticleRects(reticleGfx), 'combat phase emits 4 crosshair reticle ticks').toBe(4);
 
     // 1b. Combat phase with #29 guardrail bankshot enabled on ridgebreaker emits bankshot reflection dashes
     const ridgeSpec = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker).turretSpec;
@@ -1552,13 +1563,14 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
 
         worldGfx.clear();
         fxGfx.clear();
+        reticleGfx.clear();
         s.renderWorld(1);
 
         const vSight = countSightlineTris(worldGfx);
         const tag = `${label} (overheated=${overheated})`;
         expect(vSight.backing, `${tag}: 0 sightline backing dashes`).toBe(0);
         expect(vSight.fg, `${tag}: 0 sightline foreground dashes`).toBe(0);
-        expect(countReticleRects(fxGfx), `${tag}: 0 reticle ticks`).toBe(0);
+        expect(countReticleRects(reticleGfx), `${tag}: 0 reticle ticks`).toBe(0);
         expect(s.overheatReticleLabel.visible, `${tag}: overheatReticleLabel hidden`).toBe(false);
       }
 
@@ -1570,10 +1582,11 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
       s.renderInterp.snap(s.sim);
       worldGfx.clear();
       fxGfx.clear();
+      reticleGfx.clear();
       s.renderWorld(1);
       expect(countSightlineTris(worldGfx).backing, `${label} angled: 0 sightline backing`).toBe(0);
       expect(countBankshotTris(worldGfx), `${label} angled: 0 bankshot preview dashes`).toBe(0);
-      expect(countReticleRects(fxGfx), `${label} angled: 0 reticle ticks`).toBe(0);
+      expect(countReticleRects(reticleGfx), `${label} angled: 0 reticle ticks`).toBe(0);
     };
 
     // Act 1: detonation (holdingClimaxOutro === true)
