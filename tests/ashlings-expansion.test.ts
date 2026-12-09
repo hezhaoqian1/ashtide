@@ -62933,20 +62933,28 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           }
         }
 
-        // 6. [R2 P2] swarm_lod #10 near-detonation warning bar clipped at bottom edge (cy in [802.4, 820])
-        //    must emit 0 phantom fillStyle calls on WebGL & Canvas2D (identical fillStyle count to non-pounce at same cy)
+        // 6. [Commit 35Z-B / db4083cb #3] swarm_lod #10 near-detonation warning bar stays 100% visible
+        //    at cy in [803, 810, 818, 820] (+2 rects: backing+fg, +2 fillStyles, 0 phantom calls) and emits
+        //    0 extra rects / 0 phantom fillStyle calls when truly off-road (cx = ROAD_LEFT - 40) or past clip (cy = 845)
         s.sim.ashers = [];
         s.activeLaw2TempoSurge = false;
         s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
         const sceneC2d73 = new TraceC2d73();
-        for (const cy of [803, 810, 818, 820] as const) {
+        for (const [cx, cy, expectedExtra] of [
+          [270, 803, 2],
+          [270, 810, 2],
+          [270, 818, 2],
+          [270, 820, 2],
+          [270, 845, 0],
+          [ROAD_LEFT - 40, 810, 0],
+        ] as const) {
           const skSpec = makeDataAsherSpec('flare-skitter', 1);
           const clippedUnit: Asher = {
             id: 73200,
             kind: 'flare-skitter',
             name: '燃爆疾虫',
             archetype: 'sprinter',
-            x: 270,
+            x: cx,
             y: cy,
             vx: 0,
             vy: skSpec.speed,
@@ -62970,23 +62978,23 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
 
           // WebGL
           sceneWgl.clear();
-          s.drawAsher(sceneWgl as unknown as RecordingWebGLGraphics, refNonPounce, 270, cy, 120, 'swarm_lod');
+          s.drawAsher(sceneWgl as unknown as RecordingWebGLGraphics, refNonPounce, cx, cy, 120, 'swarm_lod');
           const refWglFsCount = sceneWgl.fillStyles.length;
           const refWglRectCount = sceneWgl.rects.length;
           sceneWgl.clear();
-          s.drawAsher(sceneWgl as unknown as RecordingWebGLGraphics, clippedUnit, 270, cy, 120, 'swarm_lod');
-          expect(sceneWgl.rects.length, `WGL swarm_lod cy=${cy} warning bar clipped to 0 extra rects`).toBe(refWglRectCount);
-          expect(sceneWgl.fillStyles.length, `WGL swarm_lod cy=${cy} 0 phantom fillStyle calls`).toBe(refWglFsCount);
+          s.drawAsher(sceneWgl as unknown as RecordingWebGLGraphics, clippedUnit, cx, cy, 120, 'swarm_lod');
+          expect(sceneWgl.rects.length, `WGL swarm_lod (${cx},${cy}) warning bar rects`).toBe(refWglRectCount + expectedExtra);
+          expect(sceneWgl.fillStyles.length, `WGL swarm_lod (${cx},${cy}) 0 phantom fillStyle calls`).toBe(refWglFsCount + expectedExtra);
 
           // Canvas2D
           sceneC2d73.clear();
-          s.drawAsher(sceneC2d73 as unknown as RecordingWebGLGraphics, refNonPounce, 270, cy, 120, 'swarm_lod');
+          s.drawAsher(sceneC2d73 as unknown as RecordingWebGLGraphics, refNonPounce, cx, cy, 120, 'swarm_lod');
           const refC2dFsCount = sceneC2d73.fillStyles.length;
           const refC2dRectCount = sceneC2d73.rects.length;
           sceneC2d73.clear();
-          s.drawAsher(sceneC2d73 as unknown as RecordingWebGLGraphics, clippedUnit, 270, cy, 120, 'swarm_lod');
-          expect(sceneC2d73.rects.length, `C2D swarm_lod cy=${cy} warning bar clipped to 0 extra rects`).toBe(refC2dRectCount);
-          expect(sceneC2d73.fillStyles.length, `C2D swarm_lod cy=${cy} 0 phantom fillStyle calls`).toBe(refC2dFsCount);
+          s.drawAsher(sceneC2d73 as unknown as RecordingWebGLGraphics, clippedUnit, cx, cy, 120, 'swarm_lod');
+          expect(sceneC2d73.rects.length, `C2D swarm_lod (${cx},${cy}) warning bar rects`).toBe(refC2dRectCount + expectedExtra);
+          expect(sceneC2d73.fillStyles.length, `C2D swarm_lod (${cx},${cy}) 0 phantom fillStyle calls`).toBe(refC2dFsCount + expectedExtra);
         }
       } finally {
         s.events.emit('shutdown');
@@ -65073,6 +65081,440 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
       expect(hashSimState(sB)).toBe(hashSimState(sA));
       expect(hashSimState(restored)).toBe(hashSimState(sA));
+    });
+  });
+
+  describe('79. Commit 35Z-B — #10 Pounce ReducedMotion & Shielded SAT/LOD Closure', () => {
+    const ROAD_CLIP_79 = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y } as const;
+    const SURFACES_79 = [0x25282f, 0x333845, 0x464b56, 0x2d5c5c, 0xbc8025] as const;
+    const FLASH_TIERS_79 = [
+      [false, 0], [true, 0.01], [true, 0.05], [true, 0.15],
+      [true, 0.25], [true, 0.5], [true, 0.75], [true, 1.0],
+    ] as const;
+
+    type Pt2 = readonly [number, number];
+    type Tri79 = { readonly c: number; readonly a: number; readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number; readonly x2: number; readonly y2: number };
+    type Rect79 = { readonly c: number; readonly a: number; readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+
+    class TraceGfx79 implements AshlingVisualGraphicsLike {
+      readonly useWgl: boolean;
+      fillStyles: Array<readonly [number, number]> = [];
+      wastedFillStyles: string[] = [];
+      triangles: Tri79[] = [];
+      rects: Rect79[] = [];
+      paths: Array<{ readonly c: number; readonly a: number; readonly pts: readonly Pt2[] }> = [];
+      strokePathCount = 0;
+      private c = 0;
+      private a = 1;
+      private pendingFs = false;
+      private curPath: Pt2[] = [];
+      fillTriangle?: (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) => this;
+
+      constructor(useWgl: boolean) {
+        this.useWgl = useWgl;
+        if (useWgl) {
+          this.fillTriangle = (x0, y0, x1, y1, x2, y2) => {
+            this.pendingFs = false;
+            this.triangles.push({ c: this.c, a: this.a, x0, y0, x1, y1, x2, y2 });
+            return this;
+          };
+        }
+      }
+      clear(): void {
+        this.fillStyles = [];
+        this.wastedFillStyles = [];
+        this.triangles = [];
+        this.rects = [];
+        this.paths = [];
+        this.strokePathCount = 0;
+        this.pendingFs = false;
+        this.curPath = [];
+      }
+      finalize(): void {
+        if (this.pendingFs) {
+          this.wastedFillStyles.push(`#end:0x${this.c.toString(16)}@${this.a.toFixed(3)}`);
+          this.pendingFs = false;
+        }
+      }
+      fillStyle(color: number, alpha = 1): this {
+        if (this.pendingFs) {
+          this.wastedFillStyles.push(`#${this.fillStyles.length - 1}:0x${this.c.toString(16)}@${this.a.toFixed(3)}`);
+        }
+        this.fillStyles.push([color, alpha]);
+        this.c = color;
+        this.a = alpha;
+        this.pendingFs = true;
+        return this;
+      }
+      lineStyle(_w: number, _c: number, _a = 1): this { return this; }
+      fillRect(x: number, y: number, w: number, h: number): this {
+        this.pendingFs = false;
+        this.rects.push({ c: this.c, a: this.a, x, y, w, h });
+        return this;
+      }
+      strokeRect(_x: number, _y: number, _w: number, _h: number): this { return this; }
+      beginPath(): this { this.curPath = []; return this; }
+      moveTo(x: number, y: number): this { this.curPath.push([x, y]); return this; }
+      lineTo(x: number, y: number): this { this.curPath.push([x, y]); return this; }
+      closePath(): this { return this; }
+      fillPath(): this {
+        if (this.curPath.length > 0) {
+          this.pendingFs = false;
+          this.paths.push({ c: this.c, a: this.a, pts: this.curPath });
+        }
+        this.curPath = [];
+        return this;
+      }
+      strokePath(): this { this.strokePathCount += 1; this.curPath = []; return this; }
+    }
+
+    const satOverlap79 = (polyA: readonly Pt2[], polyB: readonly Pt2[]): boolean => {
+      for (const poly of [polyA, polyB]) {
+        for (let i = 0; i < poly.length; i += 1) {
+          const a = poly[i]!;
+          const b = poly[(i + 1) % poly.length]!;
+          const nx = -(b[1] - a[1]);
+          const ny = b[0] - a[0];
+          if (nx * nx + ny * ny < 1e-12) continue;
+          let minA = Infinity;
+          let maxA = -Infinity;
+          let minB = Infinity;
+          let maxB = -Infinity;
+          for (const v of polyA) { const d = v[0] * nx + v[1] * ny; if (d < minA) minA = d; if (d > maxA) maxA = d; }
+          for (const v of polyB) { const d = v[0] * nx + v[1] * ny; if (d < minB) minB = d; if (d > maxB) maxB = d; }
+          if (maxA <= minB + 1e-6 || maxB <= minA + 1e-6) return false;
+        }
+      }
+      return true;
+    };
+
+    const drawOverlay79 = drawFlareSkitterDetailOverlay as (
+      g: AshlingVisualGraphicsLike,
+      cx: number,
+      cy: number,
+      r: number,
+      flashEnabled: boolean,
+      flashIntensity: number,
+      visualTimeMs: number,
+      clipBounds?: { minX: number; maxX: number; minY: number; maxY: number },
+      compactRearVent?: boolean,
+      nearDetonation?: boolean,
+      hasShield?: boolean,
+      reducedMotion?: boolean,
+    ) => void;
+
+    const blendCr79 = (fgHex: number, fgA: number, surfHex: number): number => {
+      const rgb = (h: number): readonly [number, number, number] => [(h >>> 16) & 0xff, (h >>> 8) & 0xff, h & 0xff];
+      const blend = (h: number, a: number, bg: readonly [number, number, number]): readonly [number, number, number] => {
+        const f = rgb(h);
+        return [f[0] * a + bg[0] * (1 - a), f[1] * a + bg[1] * (1 - a), f[2] * a + bg[2] * (1 - a)];
+      };
+      const lum = (c: readonly [number, number, number]): number =>
+        0.2126 * srgbToLinear(c[0]) + 0.7152 * srgbToLinear(c[1]) + 0.0722 * srgbToLinear(c[2]);
+      const bk = blend(0x0d1015, 0.84, rgb(surfHex));
+      const fg = blend(fgHex, fgA, bk);
+      const l1 = lum(fg);
+      const l2 = lum(bk);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const mkSkitter79 = (y: number, extra: Partial<Asher> = {}): Asher => {
+      const spec = makeDataAsherSpec('flare-skitter', 1);
+      return {
+        id: 79001, kind: 'flare-skitter', name: '燃爆疾虫', archetype: 'sprinter',
+        x: 270, y, vx: 0, vy: spec.speed, speed: spec.speed, radius: 11,
+        hp: 20, maxHp: 26, armor: 0, shield: 0, maxShield: 0, hardness: 0.12,
+        contactDamage: 14, reward: 19, isBoss: false, formIndex: 0, hitFlashMs: 0,
+        turretHeatOnHit: 10, selfDestructOnAttack: true, ...extra,
+      };
+    };
+
+    it('79.1 [R84-D4 · P2] reducedMotion freezes #10 pounce arc (radius/fuse/alpha) & swarm_lod pounce bar across arbitrary timeMs while preserving WCAG >= 3.05:1 and non-reducedMotion pulse', () => {
+      const peakMs = 1000 / (4 * 1.8);
+      const troughMs = (3 * 1000) / (4 * 1.8);
+      const wgl = new TraceGfx79(true);
+
+      // Direct overlay: reducedMotion=true produces bit-identical geometry & alpha across timeMs (unshielded & shielded)
+      for (const hasShield of [false, true] as const) {
+        wgl.clear();
+        drawOverlay79(wgl, 270, 650, 11, true, 1.0, 0, ROAD_CLIP_79, false, true, hasShield, true);
+        const refTris = [...wgl.triangles];
+        const refRects = [...wgl.rects];
+        for (const tMs of [peakMs, troughMs, 777, 1523] as const) {
+          wgl.clear();
+          drawOverlay79(wgl, 270, 650, 11, true, 1.0, tMs, ROAD_CLIP_79, false, true, hasShield, true);
+          expect(wgl.triangles, `reducedMotion overlay tris frozen (shield=${hasShield} t=${tMs})`).toEqual(refTris);
+          expect(wgl.rects, `reducedMotion overlay rects frozen (shield=${hasShield} t=${tMs})`).toEqual(refRects);
+        }
+        // WCAG >= 3.05:1 across all 5 surfaces x 8 Flash tiers under reducedMotion=true
+        for (const [fOn, fInt] of FLASH_TIERS_79) {
+          wgl.clear();
+          drawOverlay79(wgl, 270, 650, 11, fOn, fInt, peakMs, ROAD_CLIP_79, false, true, hasShield, true);
+          const fgTri = wgl.triangles.slice(30).find((t) => t.c !== 0x0d1015)!;
+          expect(fgTri).toBeDefined();
+          for (const surf of SURFACES_79) {
+            expect(blendCr79(fgTri.c, fgTri.a, surf)).toBeGreaterThanOrEqual(3.05);
+          }
+        }
+      }
+
+      // Live AshtideScene.drawAsher: reducedMotion freezes BOTH full-detail pounce arc/fuse AND swarm_lod pounce bar
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & { prefersReducedMotion: boolean };
+      try {
+        s.sim.ashers = [];
+        const unit = mkSkitter79(660);
+        // 1) swarm_lod reducedMotion=true -> bit-identical across troughMs vs peakMs
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0, reducedMotion: true } as SceneProbe['accessibility'];
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = troughMs;
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, unit, 270, 660, 120, 'swarm_lod');
+        const lodTroughTris = [...wgl.triangles];
+        const lodTroughRects = [...wgl.rects];
+        s.visualTimeMs = peakMs;
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, unit, 270, 660, 120, 'swarm_lod');
+        expect(wgl.triangles, 'swarm_lod reducedMotion tris frozen').toEqual(lodTroughTris);
+        expect(wgl.rects, 'swarm_lod reducedMotion rects frozen').toEqual(lodTroughRects);
+        const pounceRect = wgl.rects.find((rc) => Math.abs(rc.h - 1.6) < 0.05 && rc.c !== 0x0d1015)!;
+        expect(pounceRect).toBeDefined();
+        for (const surf of SURFACES_79) {
+          expect(blendCr79(pounceRect.c, pounceRect.a, surf)).toBeGreaterThanOrEqual(3.05);
+        }
+
+        // 2) Full-detail reducedMotion=true (via prefersReducedMotion) -> fuse tip, arc radius, arc alpha invariant
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0, reducedMotion: false } as SceneProbe['accessibility'];
+        s.prefersReducedMotion = true;
+        s.visualTimeMs = troughMs;
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, unit, 270, 660, 1, 'elite');
+        const fdTroughArc = wgl.triangles.slice(48);
+        const fdTroughFuseMinY = Math.min(...wgl.triangles.slice(18, 48).flatMap((t) => [t.y0, t.y1, t.y2]));
+        const fdTroughArcMaxY = Math.max(...fdTroughArc.flatMap((t) => [t.y0, t.y1, t.y2]));
+        const fdTroughAlpha = fdTroughArc.find((t) => t.c !== 0x0d1015)!.a;
+        s.visualTimeMs = peakMs;
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, unit, 270, 660, 1, 'elite');
+        const fdPeakArc = wgl.triangles.slice(48);
+        const fdPeakFuseMinY = Math.min(...wgl.triangles.slice(18, 48).flatMap((t) => [t.y0, t.y1, t.y2]));
+        const fdPeakArcMaxY = Math.max(...fdPeakArc.flatMap((t) => [t.y0, t.y1, t.y2]));
+        const fdPeakAlpha = fdPeakArc.find((t) => t.c !== 0x0d1015)!.a;
+        expect(fdPeakFuseMinY).toBeCloseTo(fdTroughFuseMinY, 6);
+        expect(fdPeakArcMaxY).toBeCloseTo(fdTroughArcMaxY, 6);
+        expect(fdPeakAlpha).toBeCloseTo(fdTroughAlpha, 6);
+
+        // 3) Non-reducedMotion still oscillates normally at Flash=100%
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = troughMs;
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, unit, 270, 660, 1, 'elite');
+        const normTroughAlpha = wgl.triangles.slice(48).find((t) => t.c !== 0x0d1015)!.a;
+        s.visualTimeMs = peakMs;
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, unit, 270, 660, 1, 'elite');
+        const normPeakAlpha = wgl.triangles.slice(48).find((t) => t.c !== 0x0d1015)!.a;
+        expect(normPeakAlpha).toBeGreaterThan(normTroughAlpha + 0.02);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('79.2 [db4083cb #3 · P1] Shielded #10 (bastion r=11 & r=13) achieves exact 0.000px 2D SAT clearance vs front shield arc, and pounce arc maintains >= 1.0px dark contour margin across r=11..22', () => {
+      const peakMs = 1000 / (4 * 1.8);
+      const wgl = new TraceGfx79(true);
+      const ovRef = new TraceGfx79(true);
+
+      // A. Live AshtideScene shielded bastion #10 (r=11 & r=13, Flash-OFF & Flash-100%): 0 2D SAT overlap
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.sim.ashers = [];
+        s.visualTimeMs = peakMs;
+        const bastionSpec = applyEliteAffixToSpec(
+          makeDataAsherSpec('flare-skitter', getTideHpScale(14)),
+          'bastion',
+          14,
+        );
+        expect(bastionSpec.maxShield).toBeGreaterThan(0);
+
+        for (const r of [11, 13] as const) {
+          for (const [fOn, fInt] of [[false, 0], [true, 1.0]] as const) {
+            s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+            const unit = mkSkitter79(650, {
+              radius: r,
+              hp: Math.max(1, Math.floor(bastionSpec.maxHp * 0.7)),
+              maxHp: bastionSpec.maxHp,
+              shield: bastionSpec.maxShield,
+              maxShield: bastionSpec.maxShield,
+              eliteAffix: 'bastion',
+            });
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, unit, 270, 650, 1, 'elite');
+            expect(wgl.strokePathCount).toBe(0);
+
+            ovRef.clear();
+            drawOverlay79(ovRef, 270, 650, r, fOn, fInt, peakMs, ROAD_CLIP_79, false, true, true, false);
+            const arcCount = ovRef.triangles.length - 30;
+            const arcTris = wgl.triangles.slice(18 + 30, 18 + ovRef.triangles.length);
+            const otherTris = [...wgl.triangles.slice(0, 18 + 30), ...wgl.triangles.slice(18 + ovRef.triangles.length)];
+            expect(arcTris).toHaveLength(arcCount);
+            expect(wgl.triangles.slice(18 + ovRef.triangles.length).length, 'shield + bastion sigil tris present').toBeGreaterThan(20);
+
+            for (const at of arcTris) {
+              const aPoly: Pt2[] = [[at.x0, at.y0], [at.x1, at.y1], [at.x2, at.y2]];
+              for (const ot of otherTris) {
+                expect(
+                  satOverlap79(aPoly, [[ot.x0, ot.y0], [ot.x1, ot.y1], [ot.x2, ot.y2]]),
+                  `shielded r=${r} f=${fOn ? fInt : 0}: pounce arc overlapped tri c=0x${ot.c.toString(16)}`,
+                ).toBe(false);
+              }
+            }
+          }
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+
+      // B. Exact geometric dark contour margin (BACK vs FG) >= 1.0px across r=11..22 (unshielded & shielded)
+      const ptInTri = (px: number, py: number, t: Tri79): boolean => {
+        const d1 = (px - t.x1) * (t.y0 - t.y1) - (t.x0 - t.x1) * (py - t.y1);
+        const d2 = (px - t.x2) * (t.y1 - t.y2) - (t.x1 - t.x2) * (py - t.y2);
+        const d3 = (px - t.x0) * (t.y2 - t.y0) - (t.x2 - t.x0) * (py - t.y0);
+        return !((d1 < -1e-7 || d2 < -1e-7 || d3 < -1e-7) && (d1 > 1e-7 || d2 > 1e-7 || d3 > 1e-7));
+      };
+      const ptSegDist = (px: number, py: number, ax: number, ay: number, bx: number, by: number): number => {
+        const dx = bx - ax;
+        const dy = by - ay;
+        const l2 = dx * dx + dy * dy;
+        const u = l2 > 1e-12 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+        return Math.hypot(px - (ax + u * dx), py - (ay + u * dy));
+      };
+      const edgeKey = (ax: number, ay: number, bx: number, by: number): string => {
+        const p1 = `${Math.round(ax * 1e4)},${Math.round(ay * 1e4)}`;
+        const p2 = `${Math.round(bx * 1e4)},${Math.round(by * 1e4)}`;
+        return p1 < p2 ? `${p1}|${p2}` : `${p2}|${p1}`;
+      };
+
+      for (const r of [11, 13, 16, 20, 22] as const) {
+        for (const hasShield of [false, true] as const) {
+          wgl.clear();
+          drawOverlay79(wgl, 270, 650, r, false, 0, 0, ROAD_CLIP_79, false, true, hasShield, false);
+          const arc = wgl.triangles.slice(30);
+          const backTris = arc.filter((t) => t.c === 0x0d1015);
+          const fgTris = arc.filter((t) => t.c !== 0x0d1015);
+          // Collect exterior boundary edges of backTris (edges appearing exactly once)
+          const edgeMap = new Map<string, readonly [number, number, number, number, number]>();
+          for (const t of backTris) {
+            const edges: ReadonlyArray<readonly [number, number, number, number]> = [
+              [t.x0, t.y0, t.x1, t.y1], [t.x1, t.y1, t.x2, t.y2], [t.x2, t.y2, t.x0, t.y0],
+            ];
+            for (const [ax, ay, bx, by] of edges) {
+              const k = edgeKey(ax, ay, bx, by);
+              const prev = edgeMap.get(k);
+              edgeMap.set(k, prev ? [ax, ay, bx, by, prev[4] + 1] : [ax, ay, bx, by, 1]);
+            }
+          }
+          const outerEdges = [...edgeMap.values()].filter((e) => e[4] === 1);
+          let minMargin = Infinity;
+          for (const ft of fgTris) {
+            const verts: readonly Pt2[] = [[ft.x0, ft.y0], [ft.x1, ft.y1], [ft.x2, ft.y2]];
+            for (let i = 0; i < 3; i += 1) {
+              const a = verts[i]!;
+              const b = verts[(i + 1) % 3]!;
+              for (const sT of [0, 0.5] as const) {
+                const px = a[0] + (b[0] - a[0]) * sT;
+                const py = a[1] + (b[1] - a[1]) * sT;
+                const inside = backTris.some((bt) => ptInTri(px, py, bt));
+                let d = Infinity;
+                for (const [ex0, ey0, ex1, ey1] of outerEdges) {
+                  const dd = ptSegDist(px, py, ex0, ey0, ex1, ey1);
+                  if (dd < d) d = dd;
+                }
+                const signed = inside ? d : -d;
+                if (signed < minMargin) minMargin = signed;
+              }
+            }
+          }
+          expect(minMargin, `contour margin r=${r} shield=${hasShield} must be >= 1.0px`).toBeGreaterThanOrEqual(1.0);
+        }
+      }
+    });
+
+    it('79.3 [db4083cb #3 · P1] swarm_lod pounce warning bar remains 100% visible at cy=801.5..820 with zero clip bleed and zero HP/shield bar overlap', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.sim.ashers = [];
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        const wgl = new TraceGfx79(true);
+        const c2d = new TraceGfx79(false);
+
+        for (const cy of [801.5, 810, 815, 818, 820] as const) {
+          const unit = mkSkitter79(cy, { hp: 14, maxHp: 26, shield: 52, maxShield: 52 });
+          for (const gfx of [wgl, c2d] as const) {
+            gfx.clear();
+            s.drawAsher(gfx as unknown as RecordingWebGLGraphics, unit, 270, cy, 120, 'swarm_lod');
+            expect(gfx.strokePathCount).toBe(0);
+            const backBar = gfx.rects.find((rc) => rc.c === 0x0d1015 && Math.abs(rc.a - 0.84) < 1e-4 && rc.w >= 10 && Math.abs(rc.h - 4.0) < 0.05);
+            const fgBar = gfx.rects.find((rc) => rc.c !== 0x0d1015 && rc.w >= 8 && Math.abs(rc.h - 1.6) < 0.05);
+            expect(backBar, `${gfx.useWgl ? 'WGL' : 'C2D'} cy=${cy} pounce backing bar must stay 100% visible`).toBeDefined();
+            expect(fgBar, `${gfx.useWgl ? 'WGL' : 'C2D'} cy=${cy} pounce foreground bar must stay 100% visible`).toBeDefined();
+            for (const rc of [backBar!, fgBar!]) {
+              expect(rc.x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+              expect(rc.x + rc.w).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+              expect(rc.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+              expect(rc.y + rc.h).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+            }
+            // Zero overlap with HP/shield bars (all overhead at cy <= 820: bar rim bottom = cy - r - 9.5)
+            expect(backBar!.y).toBeGreaterThan(cy - unit.radius - 9.5 + 1.0);
+          }
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('79.4 [db4083cb #3 · P1] Zero wasted fillStyle calls on partial edge clipping at y=818 (bottom clip) and y=90 (top clip) across WebGL & Canvas2D', () => {
+      const wgl = new TraceGfx79(true);
+      const c2d = new TraceGfx79(false);
+
+      // Direct drawFlareSkitterDetailOverlay at y=818 (pounce active) & y=90 (top clip)
+      for (const [cy, pounce] of [[818, true], [90, false]] as const) {
+        for (const hasShield of [false, true] as const) {
+          for (const gfx of [wgl, c2d] as const) {
+            gfx.clear();
+            drawOverlay79(gfx, 270, cy, 11, true, 1.0, 138, ROAD_CLIP_79, false, pounce, hasShield, false);
+            gfx.finalize();
+            expect(gfx.wastedFillStyles, `overlay ${gfx.useWgl ? 'WGL' : 'C2D'} y=${cy} shield=${hasShield} wasted fillStyles`).toEqual([]);
+          }
+        }
+      }
+
+      // Live AshtideScene.drawAsher (full-detail unshielded & shielded, and swarm_lod) at y=818 & y=90
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.sim.ashers = [];
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        for (const cy of [818, 90] as const) {
+          for (const [tier, shield] of [['elite', 0], ['elite', 52], ['swarm_lod', 0]] as const) {
+            const unit = mkSkitter79(cy, { hp: 26, maxHp: 26, shield, maxShield: shield });
+            for (const gfx of [wgl, c2d] as const) {
+              gfx.clear();
+              s.drawAsher(gfx as unknown as RecordingWebGLGraphics, unit, 270, cy, tier === 'swarm_lod' ? 120 : 1, tier);
+              gfx.finalize();
+              expect(gfx.wastedFillStyles, `drawAsher ${gfx.useWgl ? 'WGL' : 'C2D'} ${tier} y=${cy} sh=${shield} wasted fillStyles`).toEqual([]);
+            }
+          }
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
     });
   });
 });
