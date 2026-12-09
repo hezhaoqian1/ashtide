@@ -1448,17 +1448,30 @@ function drawCanvasCritImpactSlash(
   const gdy = drawY - oy;
   const gDist = Math.hypot(gdx, gdy);
 
+  const backAlpha = slashAlpha * 0.88;
   ctx.save();
   if (gDist > 6) {
     const leadLen = Math.min(10, gDist * 0.36);
     const ux = gdx / gDist;
     const uy = gdy / gDist;
-    ctx.globalAlpha = slashAlpha * 0.72;
+    const gx0 = ox + ux * 3;
+    const gy0 = oy + uy * 3;
+    const gx1 = ox + ux * (3 + leadLen);
+    const gy1 = oy + uy * (3 + leadLen);
+    ctx.globalAlpha = backAlpha;
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    ctx.lineWidth = 3.8;
+    ctx.beginPath();
+    ctx.moveTo(gx0, gy0);
+    ctx.lineTo(gx1, gy1);
+    ctx.stroke();
+
+    ctx.globalAlpha = slashAlpha * 0.78;
     ctx.strokeStyle = PALETTE.damageNumber.critAccent;
     ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.moveTo(ox + ux * 3, oy + uy * 3);
-    ctx.lineTo(ox + ux * (3 + leadLen), oy + uy * (3 + leadLen));
+    ctx.moveTo(gx0, gy0);
+    ctx.lineTo(gx1, gy1);
     ctx.stroke();
   }
 
@@ -1466,6 +1479,21 @@ function drawCanvasCritImpactSlash(
   const s1 = Math.sin(-0.58) * 13;
   const c2 = Math.cos(0.92) * 10;
   const s2 = Math.sin(0.92) * 10;
+
+  // Paint both dark backing arms before colored arms so arm 2 backing never cuts across gold arm 1
+  ctx.globalAlpha = backAlpha;
+  ctx.strokeStyle = PALETTE.damageNumber.stroke;
+  ctx.lineWidth = 4.8;
+  ctx.beginPath();
+  ctx.moveTo(ox - c1, oy - s1);
+  ctx.lineTo(ox + c1, oy + s1);
+  ctx.stroke();
+
+  ctx.lineWidth = 4.2;
+  ctx.beginPath();
+  ctx.moveTo(ox - c2, oy - s2);
+  ctx.lineTo(ox + c2, oy + s2);
+  ctx.stroke();
 
   ctx.globalAlpha = slashAlpha * 0.85;
   ctx.strokeStyle = PALETTE.damageNumber.critGold;
@@ -1620,7 +1648,17 @@ function drawDamageNumbers(
       ctx.fillStyle = PALETTE.damageNumber.critAccent;
       ctx.fillRect(-halfW + 2.5, -halfH + 4.5, 2.8, Math.max(4, plateH - 11.5));
 
-      // Crisp 4.5px diagonal corner gleams
+      // Crisp 4.5px diagonal corner gleams with dark backing (WCAG >= 3.0:1 over 1x/2x Bulwark aura)
+      ctx.save();
+      ctx.globalAlpha = 0.88 * drawAlpha;
+      ctx.strokeStyle = PALETTE.damageNumber.stroke;
+      ctx.lineWidth = 3.6;
+      ctx.beginPath();
+      ctx.moveTo(halfW - 3.5, -halfH + 3.5);
+      ctx.lineTo(halfW + 4.5, -halfH - 3);
+      ctx.stroke();
+
+      ctx.globalAlpha = drawAlpha;
       ctx.strokeStyle = PALETTE.damageNumber.critGold;
       ctx.lineWidth = 1.6;
       ctx.beginPath();
@@ -1628,12 +1666,22 @@ function drawDamageNumbers(
       ctx.lineTo(halfW + 4.5, -halfH - 3);
       ctx.stroke();
 
+      ctx.globalAlpha = 0.88 * drawAlpha;
+      ctx.strokeStyle = PALETTE.damageNumber.stroke;
+      ctx.lineWidth = 3.6;
+      ctx.beginPath();
+      ctx.moveTo(-halfW + 3.5, halfH - 3.5);
+      ctx.lineTo(-halfW - 4.5, halfH + 3);
+      ctx.stroke();
+
+      ctx.globalAlpha = drawAlpha;
       ctx.strokeStyle = PALETTE.damageNumber.critAccent;
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.moveTo(-halfW + 3.5, halfH - 3.5);
       ctx.lineTo(-halfW - 4.5, halfH + 3);
       ctx.stroke();
+      ctx.restore();
 
       // Top-left slanted '暴击' orange-red micro-tab (11px dark #120D0A text -> 6.73:1 WCAG AA)
       const tabLeft = -halfW + 3;

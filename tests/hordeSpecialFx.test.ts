@@ -1665,5 +1665,49 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       expect(vSafe.coreAlpha).toBeLessThanOrEqual(0.56);
       expect(eSafe.ventAlpha).toBeLessThanOrEqual(0.56);
     });
+
+    it('[P0-1] reports hasActiveBrightCooldown() === true after splitter (280ms) and volatile (320ms) visuals expire and drains cleanly when idle updates continue', () => {
+      const fx = new HordeSpecialFxController();
+      const a11y = makeA11y({ flashEnabled: true, flashIntensity: 1.0 });
+
+      // 1. Splitter rupture (280ms life < 340ms bright cooldown)
+      fx.triggerSplitterRupture(270, 320, 18, a11y, 3);
+      expect(fx.getActiveSplitsView()[0]?.bright).toBe(true);
+      for (let i = 0; i < 18; i += 1) {
+        fx.update(16, a11y);
+      }
+      expect(fx.isActive()).toBe(false);
+      expect(fx.hasActiveBrightCooldown()).toBe(true);
+
+      // Continue updating while idle for > 1s
+      for (let i = 0; i < 64; i += 1) {
+        fx.update(16, a11y);
+      }
+      expect(fx.hasActiveBrightCooldown()).toBe(false);
+
+      // 2nd isolated splitter rupture gets full bright=true
+      fx.triggerSplitterRupture(270, 320, 18, a11y, 3);
+      expect(fx.getActiveSplitsView()[0]?.bright).toBe(true);
+
+      // 2. Volatile detonation (320ms life < 340ms bright cooldown)
+      fx.reset();
+      fx.triggerVolatileDetonation(250, 360, 18, a11y, 12);
+      expect(fx.getActiveVolatileDetonationsView()[0]?.bright).toBe(true);
+      for (let i = 0; i < 20; i += 1) {
+        fx.update(16, a11y);
+      }
+      expect(fx.isActive()).toBe(false);
+      expect(fx.hasActiveBrightCooldown()).toBe(true);
+
+      // Continue updating while idle for > 1s
+      for (let i = 0; i < 64; i += 1) {
+        fx.update(16, a11y);
+      }
+      expect(fx.hasActiveBrightCooldown()).toBe(false);
+
+      // 2nd isolated volatile detonation gets full bright=true
+      fx.triggerVolatileDetonation(250, 360, 18, a11y, 12);
+      expect(fx.getActiveVolatileDetonationsView()[0]?.bright).toBe(true);
+    });
   });
 });

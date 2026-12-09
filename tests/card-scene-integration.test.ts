@@ -2594,8 +2594,224 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(bossBarGruntMarkerTris.length).toBeGreaterThan(0);
       assertTrisClipped(bossBarGruntMarkerTris, 114, 'bossBar active grunt markers (worldGfx)');
       assertFxClipped(114, 'bossBar active + bottom Boss (fxGfx)');
+
+      // [P2-1] Strengthen R20-3: verify strict draw-order index invariant (gruntMarkerMaxTriIdx < bossHullMinTriIdx)
+      // when a marked non-Boss grunt directly overlaps a Pass 3 Boss on worldGfx
       bossBar.visible = false;
       bossBar.alpha = 0;
+      const overlapUnmarkedGrunt = makeTestAsher({ id: 210, x: 270, y: 360, radius: 17 });
+      const overlapMarkedGrunt = makeTestAsher({
+        id: 210,
+        x: 270,
+        y: 360,
+        radius: 17,
+        emberChargeCount: 4,
+        ruptureMarkTicksLeft: 180,
+        arcAnchorTicksLeft: 180,
+      });
+      const overlapBoss = makeTestAsher({
+        id: 211,
+        kind: 'tidebringer-ironspine',
+        archetype: 'warden',
+        isBoss: true,
+        formIndex: 1,
+        entranceComplete: true,
+        x: 270,
+        y: 360,
+        radius: 32,
+        hp: 900,
+        maxHp: 900,
+      });
+
+      s.sim.ashers = [overlapUnmarkedGrunt, overlapBoss];
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      const unmarkedWithBossTris = s.worldGfx.triangles.slice();
+
+      s.sim.ashers = [overlapMarkedGrunt];
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      const markedGruntOnlyTris = s.worldGfx.triangles.slice();
+
+      s.sim.ashers = [overlapMarkedGrunt, overlapBoss];
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      const combinedWorldTris = s.worldGfx.triangles.slice();
+
+      // In combined render (worldGfx order: Road/Bg -> Pass 1 Boss Ground -> Pass 2 Grunt + Markers -> Pass 3 Boss Body -> Turret):
+      // - Diffing [overlapUnmarkedGrunt, overlapBoss] vs [overlapMarkedGrunt, overlapBoss] isolates the exact
+      //   contiguous slice of Pass 2 grunt expansion marker triangles inserted right before Pass 3 Boss body.
+      // - Diffing [overlapMarkedGrunt] vs [overlapMarkedGrunt, overlapBoss] isolates the exact Pass 3 Boss hull
+      //   triangles before the shared trailing Turret suffix.
+      const markerCount = combinedWorldTris.length - unmarkedWithBossTris.length;
+      const bossTriCount = combinedWorldTris.length - markedGruntOnlyTris.length;
+      expect(markerCount, 'overlapping grunt expansion markers emit > 10 triangles on worldGfx').toBeGreaterThan(10);
+      expect(bossTriCount, 'overlapping Pass 3 Boss emits > 20 hull triangles on worldGfx').toBeGreaterThan(20);
+
+      let markerStartIdx = 0;
+      while (
+        markerStartIdx < unmarkedWithBossTris.length &&
+        triKey(combinedWorldTris[markerStartIdx]!) === triKey(unmarkedWithBossTris[markerStartIdx]!)
+      ) {
+        markerStartIdx += 1;
+      }
+      const gruntMarkerColors = new Set([0x13222a, 0x569bc2, 0x90cbeb, 0x2a1618, 0xe66860, 0xffb8ae, 0x262111, 0xb9a83a, 0xe3d474]);
+      let gruntMarkerMaxTriIdx = -1;
+      for (let idx = markerStartIdx; idx < markerStartIdx + markerCount; idx += 1) {
+        const t = combinedWorldTris[idx]!;
+        if (gruntMarkerColors.has(t.color)) {
+          gruntMarkerMaxTriIdx = idx;
+        }
+      }
+      // Verify suffix after grunt markers matches unmarkedWithBossTris bit-for-bit (zero grunt markers after Pass 2)
+      for (let idx = markerStartIdx; idx < unmarkedWithBossTris.length; idx += 1) {
+        expect(triKey(combinedWorldTris[idx + markerCount]!)).toBe(triKey(unmarkedWithBossTris[idx]!));
+      }
+
+      // First index where Pass 3 Boss triangles diverge from markedGruntOnlyTris (excluding shared trailing Turret)
+      let firstBossDiffIdx = 0;
+      while (
+        firstBossDiffIdx < markedGruntOnlyTris.length &&
+        triKey(combinedWorldTris[firstBossDiffIdx]!) === triKey(markedGruntOnlyTris[firstBossDiffIdx]!)
+      ) {
+        firstBossDiffIdx += 1;
+      }
+      let sharedTurretTailCount = 0;
+      while (
+        sharedTurretTailCount < markedGruntOnlyTris.length &&
+        triKey(combinedWorldTris[combinedWorldTris.length - 1 - sharedTurretTailCount]!) ===
+          triKey(markedGruntOnlyTris[markedGruntOnlyTris.length - 1 - sharedTurretTailCount]!)
+      ) {
+        sharedTurretTailCount += 1;
+      }
+      const bossRegionEnd = combinedWorldTris.length - sharedTurretTailCount;
+      let bossHullMinTriIdx = -1;
+      for (let idx = firstBossDiffIdx; idx < bossRegionEnd; idx += 1) {
+        const t = combinedWorldTris[idx]!;
+        const cx = (t.x0 + t.x1 + t.x2) / 3;
+        const cy = (t.y0 + t.y1 + t.y2) / 3;
+        if (Math.hypot(cx - 270, cy - 360) <= 65) {
+          bossHullMinTriIdx = idx;
+          break;
+        }
+      }
+      expect(gruntMarkerMaxTriIdx, 'overlapping grunt expansion markers rendered in Pass 2').toBe(
+        markerStartIdx + markerCount - 1,
+      );
+      expect(bossHullMinTriIdx, 'overlapping Pass 3 Boss hull triangles rendered after Pass 2').toBeGreaterThanOrEqual(
+        firstBossDiffIdx,
+      );
+      expect(gruntMarkerMaxTriIdx, 'gruntMarkerMaxTriIdx < bossHullMinTriIdx').toBeLessThan(bossHullMinTriIdx);
+
+      // [P2-1] Canvas2D highway clipping parity for expansion markers (no fillTriangle)
+      const origWorldFillTri = s.worldGfx.fillTriangle;
+      const origFxFillTri = s.fxGfx.fillTriangle;
+      (s.worldGfx as unknown as { fillTriangle: undefined }).fillTriangle = undefined;
+      (s.fxGfx as unknown as { fillTriangle: undefined }).fillTriangle = undefined;
+      try {
+        const ptKey = (p: { x: number; y: number }): string => `${p.x.toFixed(3)},${p.y.toFixed(3)}`;
+        const extractAddedPoints = (
+          basePts: ReadonlyArray<{ x: number; y: number }>,
+          markedPts: ReadonlyArray<{ x: number; y: number }>,
+        ): Array<{ x: number; y: number }> => {
+          const counts = new Map<string, number>();
+          for (const p of basePts) {
+            const k = ptKey(p);
+            counts.set(k, (counts.get(k) ?? 0) + 1);
+          }
+          const added: Array<{ x: number; y: number }> = [];
+          for (const p of markedPts) {
+            const k = ptKey(p);
+            const rem = counts.get(k) ?? 0;
+            if (rem > 0) {
+              counts.set(k, rem - 1);
+            } else {
+              added.push(p);
+            }
+          }
+          return added;
+        };
+        const assertPointsClipped = (
+          pts: ReadonlyArray<{ x: number; y: number }>,
+          minY: number,
+          label: string,
+        ): void => {
+          for (const p of pts) {
+            expect(p.x, `${label} Canvas2D x=${p.x}`).toBeGreaterThanOrEqual(ROAD_LEFT - eps);
+            expect(p.x, `${label} Canvas2D x=${p.x}`).toBeLessThanOrEqual(ROAD_RIGHT + eps);
+            expect(p.y, `${label} Canvas2D y=${p.y}`).toBeGreaterThanOrEqual(minY - eps);
+            expect(p.y, `${label} Canvas2D y=${p.y}`).toBeLessThanOrEqual(DEFENSE_LINE_Y + eps);
+          }
+        };
+
+        bossBar.visible = true;
+        bossBar.alpha = 1;
+        s.sim.ashers = [
+          makeTestAsher({
+            id: 214,
+            kind: 'tidebringer-ironspine',
+            archetype: 'warden',
+            isBoss: true,
+            formIndex: 1,
+            entranceComplete: true,
+            x: 270,
+            y: 815,
+            radius: 32,
+            hp: 900,
+            maxHp: 900,
+          }),
+          makeTestAsher({ id: 215, x: ROAD_RIGHT - 17, y: 102, radius: 17 }),
+        ];
+        s.worldGfx.resetStats();
+        s.fxGfx.resetStats();
+        s.renderWorld(1);
+        const c2dBaseWorldPts = s.worldGfx.pathPoints.slice();
+        const c2dBaseFxPts = s.fxGfx.pathPoints.slice();
+
+        s.sim.ashers = [
+          makeTestAsher({
+            id: 214,
+            kind: 'tidebringer-ironspine',
+            archetype: 'warden',
+            isBoss: true,
+            formIndex: 1,
+            entranceComplete: true,
+            x: 270,
+            y: 815,
+            radius: 32,
+            hp: 900,
+            maxHp: 900,
+            emberChargeCount: 4,
+            ruptureMarkTicksLeft: 180,
+            arcAnchorTicksLeft: 180,
+          }),
+          makeTestAsher({
+            id: 215,
+            x: ROAD_RIGHT - 17,
+            y: 102,
+            radius: 17,
+            emberChargeCount: 4,
+            ruptureMarkTicksLeft: 180,
+            arcAnchorTicksLeft: 180,
+          }),
+        ];
+        s.worldGfx.resetStats();
+        s.fxGfx.resetStats();
+        s.renderWorld(1);
+        expect(s.worldGfx.nanCount).toBe(0);
+        expect(s.fxGfx.nanCount).toBe(0);
+        const addedWorldC2dPts = extractAddedPoints(c2dBaseWorldPts, s.worldGfx.pathPoints);
+        const addedFxC2dPts = extractAddedPoints(c2dBaseFxPts, s.fxGfx.pathPoints);
+        expect(addedWorldC2dPts.length, 'Canvas2D boundary grunt markers emit clipped path points').toBeGreaterThan(0);
+        expect(addedFxC2dPts.length, 'Canvas2D boundary Boss markers emit clipped path points').toBeGreaterThan(0);
+        assertPointsClipped(addedWorldC2dPts, 114, 'Canvas2D boundary grunt markers');
+        assertPointsClipped(addedFxC2dPts, 114, 'Canvas2D boundary Boss markers');
+      } finally {
+        s.worldGfx.fillTriangle = origWorldFillTri;
+        s.fxGfx.fillTriangle = origFxFillTri;
+        bossBar.visible = false;
+        bossBar.alpha = 0;
+      }
     });
 
     it('renders #29 guardrail bankshot reflection dashed preview strictly inside highway for legal turrets with 0 strokePath, exact 0.15 slope floor, and excludes cinderlob, tidereel & ashrain', () => {

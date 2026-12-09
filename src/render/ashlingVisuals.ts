@@ -1797,16 +1797,13 @@ export function writeExpansionAshlingHullVerts(
   stride: number,
   out: Float64Array,
 ): number {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    return 0;
+  }
   const safeStride = Number.isFinite(stride) ? stride : 0;
 
   if (asher.kind === 'flare-skitter') {
-    if (
-      !Number.isFinite(cx) ||
-      !Number.isFinite(cy) ||
-      !Number.isFinite(r) ||
-      r <= 0 ||
-      out.length < 16
-    ) {
+    if (out.length < 16) {
       return 0;
     }
     // Flare-Skitter (#10): wide 8-vert strictly convex CW bulbous powder-sac beetle silhouette (2.36r x 1.78r)
@@ -1831,7 +1828,7 @@ export function writeExpansionAshlingHullVerts(
   }
 
   if (asher.kind === 'ash-warder') {
-    if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    if (out.length < 16) {
       return 0;
     }
     // Ash-Warder (#9): tall faceted 8-vert strictly convex CW diamond beacon-altar monolith (1.88r x 2.06r)
@@ -1856,6 +1853,9 @@ export function writeExpansionAshlingHullVerts(
   }
 
   if (asher.kind === 'scorch-hexer') {
+    if (out.length < 22) {
+      return 0;
+    }
     // Scorch-Hexer: narrow elongated triple-prong tuning-fork silhouette (1.44r x 2.16r, 11 star-CW verts)
     out[0] = cx - r * 0.5;
     out[1] = cy - r * 0.96;
@@ -1887,6 +1887,9 @@ export function writeExpansionAshlingHullVerts(
   }
 
   if (asher.shield > 0) {
+    if (out.length < 12) {
+      return 0;
+    }
     // Shielded Slag-Aegis: broad flat-prow hexagonal bastion chassis (width = 2.40r, 6 strictly convex clockwise verts)
     out[0] = cx - r * 0.92;
     out[1] = cy - r * 0.86;
@@ -1903,6 +1906,9 @@ export function writeExpansionAshlingHullVerts(
     return 6;
   }
 
+  if (out.length < 16) {
+    return 0;
+  }
   // Unshielded Slag-Aegis: dramatically contracted fragile inner endoskeleton (8 convex verts)
   out[0] = cx;
   out[1] = cy - r * 0.84;
