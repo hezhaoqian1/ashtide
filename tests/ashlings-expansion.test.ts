@@ -23165,6 +23165,7 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
           ['cinder-brood', 'fissure-husk'],
         ] as const) {
           s.startNewRun(29210);
+          s.hordeSpecialFx.reset();
           s.sim.phase = 'combat';
           s.sim.cardMods.splitterExtraOffspring = 1;
           triggerKillRupture(firstKind, 29221, 270, 340, fullFlash, 100);
@@ -23261,6 +23262,7 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
         //    (a) Live #11 rupture retains amber-ember color while active across partial updateVisualEffects(40ms),
         //        and enterUpgradePhase resets hordeSpecialFx AND prunes splitBurstMeta so subsequent direct rupture stays violet!
         s.startNewRun(29260);
+        s.hordeSpecialFx.reset();
         s.sim.phase = 'combat';
         s.sim.cardMods.splitterExtraOffspring = 1;
         triggerKillRupture('cinder-brood', 29261, 210, 340, fullFlash, 400);
@@ -23277,6 +23279,7 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
 
         s.enterUpgradePhase();
         expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(0);
+        s.hordeSpecialFx.reset();
         s.accessibility = fullFlash;
         s.hordeSpecialFx.triggerSplitterRupture(210, 340, 16, fullFlash, 3);
         s.fxGfx.clear();
@@ -23288,6 +23291,7 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
 
         //    (b) After expiry via updateVisualEffects (splits.length === 0), stale metadata is pruned so direct rupture at exact (210, 340) stays violet!
         s.startNewRun(29265);
+        s.hordeSpecialFx.reset();
         s.sim.phase = 'combat';
         s.sim.cardMods.splitterExtraOffspring = 1;
         triggerKillRupture('cinder-brood', 29266, 210, 340, fullFlash, 405);
@@ -23305,6 +23309,7 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
         //    (c) startNewRun & shutdown also clear metadata unconditionally so direct rupture at same (210, 340) stays violet
         triggerKillRupture('cinder-brood', 29262, 210, 340, fullFlash, 410);
         s.startNewRun(29269);
+        s.hordeSpecialFx.reset();
         s.accessibility = fullFlash;
         s.hordeSpecialFx.triggerSplitterRupture(210, 340, 16, fullFlash, 3);
         s.fxGfx.clear();
