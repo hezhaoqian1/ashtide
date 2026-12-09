@@ -248,7 +248,7 @@ export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): 
     case 'cryo_inversion_redline':
       return `红线增伤区间移至 ${formatOneLinerPct(eff.lowRedlineMinRatio)}–${formatOneLinerPct(eff.lowRedlineMaxRatio)} · 过热锁死 -${formatOneLinerPct(eff.overheatLockReductionRatio)} · 热量超 ${formatOneLinerPct(eff.hotFireRatePenaltyStartRatio)} 每 +10% 射速 -${formatOneLinerPct(eff.hotFireRatePenaltyPer10Pct)}（最低 46%）· 被动散热 ${formatOneLinerPct(eff.passiveCoolMultiplier)}`;
     case 'terminal_pierce_execution':
-      return `主炮初始贯穿 ${formatOneLinerNumber(eff.initialPierceDelta)}（最低 1 击）· 非末段贯穿命中暴击归零 · 末段贯穿命中伤害 ${formatOneLinerPct(eff.terminalDamageMultiplier)} 且必暴 · 末段击杀立即返还 +${formatOneLinerNumber(eff.killPierceRefund)} 贯穿继续推进（每弹至多 ${formatOneLinerNumber(eff.maxRefundsPerProjectile)} 次）`;
+      return `主炮初始贯穿 ${formatOneLinerNumber(eff.initialPierceDelta)}（最低 1 击）· 非末段贯穿命中伤害 ${formatOneLinerPct(eff.nonTerminalDamageMultiplier ?? 1)} 且暴击归零 · 末段贯穿命中伤害 ${formatOneLinerPct(eff.terminalDamageMultiplier)} 且必暴 · 末段击杀立即返还 +${formatOneLinerNumber(eff.killPierceRefund)} 贯穿继续推进（每弹至多 ${formatOneLinerNumber(eff.maxRefundsPerProjectile)} 次）`;
     case 'cluster_cinderlets_on_crit':
       return `主炮暴击（冷 ${formatOneLinerNumber(eff.triggerCooldownSec)} 秒）散 ${formatOneLinerNumber(eff.cinderletCount)} 枚子雷（限 ${formatOneLinerNumber(eff.maxGlobalCinderlets)}）：${formatOneLinerNumber(eff.fuseSec)} 秒后炸 ${formatOneLinerNumber(eff.flatDamage)}+${formatOneLinerPct(eff.baseDamageScale)} 基伤（限 ${formatOneLinerNumber(eff.damageCap)}，随整备/霰炮衰减，叠炸 100/50/25%，${formatOneLinerPct(eff.armorShred)} 破甲）· 暴伤封顶 ${formatOneLinerPct(eff.maxCritMultiplierCap)}`;
     case 'trench_baffle_thorns':
@@ -264,7 +264,7 @@ export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): 
     case 'shred_resonance_arc':
       return `非跳弹命中带盾或硬度≥${formatOneLinerPct(eff.minTargetHardness)}目标，每 ${formatOneLinerPct(eff.shredPerArc)} 破甲拉 1 弧（最多 ${formatOneLinerNumber(eff.maxArcs)} 道、冷 ${formatOneLinerNumber(eff.cooldownSec)} 秒）造成 ${formatOneLinerPct(eff.arcDamageRatio)} 折算伤（封顶 ${formatOneLinerNumber(eff.maxBaseDamageCapMult)}x 基伤）并按乘法削 ${formatOneLinerPct(eff.shieldMitigationReduction)} 护盾减伤（${formatOneLinerNumber(eff.debuffDurationSec)} 秒）· 击非执潮者无盾软壳伤 ${formatOneLinerPct(eff.softTargetDamageMultiplier)}`;
     case 'emergency_bulkhead_last_stand':
-      return `最大耐久永久降至 ${formatOneLinerPct(eff.maxHpMultiplier)} · 每潮 1 次致命伤锁 1 耐久、清零热量与过热，并获 ${formatOneLinerNumber(eff.invulnDurationSec)} 秒无敌与 ${formatOneLinerPct(eff.fireRateBoostMultiplier)} 射速（濒死叠速合并封顶 2.5x）· 触发后本潮剩余时间被动散热降至 ${formatOneLinerPct(eff.postTriggerCoolMultiplier)}`;
+      return `最大耐久永久降至 ${formatOneLinerPct(eff.maxHpMultiplier)} · 每潮 1 次致命伤锁 1 耐久（本潮计损至少 ${formatOneLinerPct(eff.minHullLossRatioOnTrigger ?? 0.1)} 上限）、清零热量与过热，并获 ${formatOneLinerNumber(eff.invulnDurationSec)} 秒无敌与 ${formatOneLinerPct(eff.fireRateBoostMultiplier)} 射速（濒死叠速合并封顶 2.5x）· 触发后本潮剩余时间被动散热降至 ${formatOneLinerPct(eff.postTriggerCoolMultiplier)}`;
     default: {
       const _exhaustive: never = eff;
       void _exhaustive;
@@ -680,6 +680,7 @@ export type ExpansionCardEffect =
   | {
       readonly kind: 'terminal_pierce_execution';
       readonly initialPierceDelta: number; readonly terminalDamageMultiplier: number;
+      readonly nonTerminalDamageMultiplier?: number;
       readonly terminalGuaranteedCrit: boolean; readonly killPierceRefund: number;
       readonly maxRefundsPerProjectile: number;
     }
@@ -736,6 +737,7 @@ export type ExpansionCardEffect =
       readonly kind: 'emergency_bulkhead_last_stand';
       readonly maxHpMultiplier: number; readonly invulnDurationSec: number;
       readonly fireRateBoostMultiplier: number; readonly postTriggerCoolMultiplier: number;
+      readonly minHullLossRatioOnTrigger?: number;
     };
 
 export interface ExpansionRuleHook extends Omit<RuleHook, 'effects'> {
@@ -745,6 +747,8 @@ export interface ExpansionRuleHook extends Omit<RuleHook, 'effects'> {
 export interface ExpansionDraftPolicy extends DraftPolicy {
   /** 为 true 时，仅在炮台固有焦区（burnDurationSec > 0）或已持有焦区生成卡（#36/#57）时允许入池 */
   readonly requiresBurnSource?: boolean;
+  /** 为 true 时，仅在炮台固有异常（如余烬迫炮）或已持有 6 家族异常源卡（#11/#23/#25/#28/#36/#42/#46/#57）时允许入池 */
+  readonly requiresStatusSource?: boolean;
   /** 与指定卡牌 ID 双向互斥（任一方已持有时另一方不可抽取或应用，不修改基线 cards.ts） */
   readonly conflictsWithCardIds?: readonly string[];
 }
@@ -1571,15 +1575,16 @@ const CRYO_INVERSION_CORE: ExpansionUpgradeCardDef = {
 
 const TERMINAL_EXECUTION: ExpansionUpgradeCardDef = {
   id: 'ballistics-terminal-execution', name: '末穿断头刃', category: 'ballistics', archetype: 'pierce', rarity: 'rare',
-  oneLiner: '初始少1穿且非末穿零暴，末穿135%必暴击杀返2穿',
+  oneLiner: '初始少1穿非末穿104%零暴，末穿135%必暴击杀返2穿',
   tags: ['terminal_pierce', 'guaranteed_crit', 'pierce_refund'],
   ruleHook: {
     targetRule: 'damage_scaling_condition', trigger: 'on_hit',
-    ruleChangeSummary: '主炮初始贯穿 -1（最低保底命中 1 名），非末段贯穿命中暴击率归零；弹体最后 1 层贯穿命中（非跳弹）伤害提至 135% 且必定暴击，若该末段命中击杀目标则立即返还 +2 贯穿继续推进（每发弹体至多返还 2 次；排除余烬、骤雨、裂口，与蓄荷五击雷、焊修机蜂坞互斥）。',
+    ruleChangeSummary: '主炮初始贯穿 -1（最低保底命中 1 名），非末段贯穿命中（非跳弹）伤害提至 104% 但暴击率归零；弹体最后 1 层贯穿命中（非跳弹）伤害提至 135% 且必定暴击，若该末段命中击杀目标则立即返还 +2 贯穿继续推进（每发弹体至多返还 2 次；排除余烬、骤雨、裂口，与蓄荷五击雷、焊修机蜂坞互斥）。',
     playstyleShift: '精算纵列排布人数——让前排杂兵恰好耗尽前段贯穿，把 135% 必暴末穿精准落到残血节点上触发连环返穿再斩后排。',
-    tradeoffSummary: '初始少 1 层贯穿且所有非末段命中完全无法暴击，若末段命中未能击杀目标便立即耗尽弹体失去返穿滚雪球。',
+    tradeoffSummary: '初始少 1 层贯穿且所有非末段命中完全无法暴击（104% 补偿仍低于常规暴击期望），若末段命中未能击杀目标便立即耗尽弹体失去返穿滚雪球。',
     effects: [{
       kind: 'terminal_pierce_execution', initialPierceDelta: -1, terminalDamageMultiplier: 1.35,
+      nonTerminalDamageMultiplier: 1.04,
       terminalGuaranteedCrit: true, killPierceRefund: 2, maxRefundsPerProjectile: 2,
     }],
   },
@@ -1726,7 +1731,7 @@ const SLAG_CONTAGION: ExpansionUpgradeCardDef = {
       cleanTargetDamageMultiplier: 0.85,
     }],
   },
-  draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 6, excludedTurrets: [] },
+  draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 6, excludedTurrets: [], requiresStatusSource: true },
 };
 
 const SHRED_RESONANCE: ExpansionUpgradeCardDef = {
@@ -1759,6 +1764,7 @@ const EMERGENCY_BULKHEAD: ExpansionUpgradeCardDef = {
     effects: [{
       kind: 'emergency_bulkhead_last_stand', maxHpMultiplier: 0.85, invulnDurationSec: 2.2,
       fireRateBoostMultiplier: 1.25, postTriggerCoolMultiplier: 0.65,
+      minHullLossRatioOnTrigger: 0.1,
     }],
   },
   draftPolicy: { minTide: 5, maxStacks: 1, powerBudget: 7, excludedTurrets: [] },

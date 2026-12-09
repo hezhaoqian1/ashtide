@@ -10,8 +10,8 @@ import {
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
   ALL_IMPLEMENTED_UPGRADE_CARDS, DEFAULT_ASHER_SPEC, DEFAULT_TURRET_SPEC, DEFENSE_LINE_Y,
-  EXPANSION_IMPLEMENTED_CARDS, TURRET_X, applyFieldTuning, applyUpgradeCard, beginTide,
-  countEligibleUpgrades, createSimState, hashSimState, rollUpgradeChoices, stepSim,
+  EXPANSION_IMPLEMENTED_CARDS, TURRET_X, applyExpansionCardEffect, applyFieldTuning, applyUpgradeCard, beginTide,
+  countEligibleUpgrades, createSimState, hasBuildStatusSource, hashSimState, rollUpgradeChoices, stepSim,
   turretDefToCreateSimOptions,
   type ArcChainEvent, type Asher, type EmergencyBulkheadEvent, type HitEvent, type KillEvent,
   type SimEvent, type SimState, type SlagContagionEvent, type TideConfig, type TurretHitEvent,
@@ -534,16 +534,36 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(inside.hp).toBeLessThan(500);
   });
 
-  it('[Q6-P1-4] #45 gates rollUpgradeChoices & countEligibleUpgrades on status source while keeping applyUpgradeCard permissive', () => {
-    const only45: readonly AnyUpgradeCardDef[] = [BATCH3B_CARD_BY_ID['ballistics-slag-contagion']!];
+  it('[Q6-P1-4] #45 gates rollUpgradeChoices & countEligibleUpgrades on status source via SSOT requiresStatusSource while keeping applyUpgradeCard permissive', () => {
+    const card45 = BATCH3B_CARD_BY_ID['ballistics-slag-contagion']!;
+    expect(card45.draftPolicy.requiresStatusSource).toBe(true);
+    const only45: readonly AnyUpgradeCardDef[] = [card45];
+    const synthStatusGated: AnyUpgradeCardDef = {
+      ...card45,
+      id: 'ballistics-synthetic-status-gated',
+      name: '合成异常前置卡',
+      draftPolicy: { ...card45.draftPolicy, requiresStatusSource: true },
+    };
     const ridge = makeRealTurret(360108, 'ridgebreaker', 3, 5000);
+    expect(hasBuildStatusSource('ridgebreaker', new Map(), FULL_POOL_WITH_3B)).toBe(false);
     expect(countEligibleUpgrades(ridge, only45)).toBe(0);
     expect(rollUpgradeChoices(ridge, 3, only45)).toEqual([]);
+    expect(countEligibleUpgrades(ridge, [synthStatusGated])).toBe(0);
+    expect(rollUpgradeChoices(ridge, 3, [synthStatusGated])).toEqual([]);
+
+    // Direct applyUpgradeCard remains permissive on #45 without pre-installing a status source
+    const directApplySim = makeRealTurret(3601081, 'ridgebreaker', 3, 5000);
+    expect(applyUpgradeCard(directApplySim, 'ballistics-slag-contagion')).toBe(true);
+
     expect(applyUpgradeCard(ridge, 'ballistics-gravity-tether')).toBe(true);
+    expect(hasBuildStatusSource('ridgebreaker', new Map([['ballistics-gravity-tether', 1]]), FULL_POOL_WITH_3B)).toBe(true);
     expect(countEligibleUpgrades(ridge, only45)).toBe(1);
     expect(rollUpgradeChoices(ridge, 3, only45).map((c) => c.id)).toEqual(['ballistics-slag-contagion']);
+    expect(countEligibleUpgrades(ridge, [synthStatusGated])).toBe(1);
+    expect(rollUpgradeChoices(ridge, 3, [synthStatusGated]).map((c) => c.id)).toEqual([synthStatusGated.id]);
 
     const cinder = makeRealTurret(360109, 'cinderlob', 3, 5000);
+    expect(hasBuildStatusSource('cinderlob', new Map(), FULL_POOL_WITH_3B)).toBe(true);
     expect(countEligibleUpgrades(cinder, only45)).toBe(1);
     expect(rollUpgradeChoices(cinder, 3, only45).map((c) => c.id)).toEqual(['ballistics-slag-contagion']);
   });
@@ -653,5 +673,56 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(swSim.turret.heat).toBe(0);
     expect(swHit.appliedHeat ?? 0).toBe(0);
     expect(swSim.cardMods.killHeatRefundBudget).toBeGreaterThanOrEqual(budgetBefore);
+  });
+
+  it('#53 reads SSOT minHullLossRatioOnTrigger (default 0.10) and honors custom values on both breach and overheat self-burn', () => {
+    const eff53 = BATCH3B_CARD_BY_ID['survival-emergency-bulkhead']!.ruleHook.effects[0]!;
+    expect(eff53.kind === 'emergency_bulkhead_last_stand' && eff53.minHullLossRatioOnTrigger).toBe(0.1);
+
+    // Custom 0.15 floor on lethal breach (hp=2, contactDamage=4 -> floor 0.15 * 170 = 25.5)
+    const customBreach = makeSim(360120, { heatPerShot: 0 }, 5, 200);
+    applyExpansionCardEffect(customBreach, {
+      kind: 'emergency_bulkhead_last_stand', maxHpMultiplier: 0.85, invulnDurationSec: 2.2,
+      fireRateBoostMultiplier: 1.25, postTriggerCoolMultiplier: 0.65, minHullLossRatioOnTrigger: 0.15,
+    });
+    expect(customBreach.expansionMods?.bulkheadMinHullLossRatio).toBeCloseTo(0.15, 4);
+    customBreach.hp = 2;
+    customBreach.ashers.push(makeAsher({ id: 701, y: DEFENSE_LINE_Y - 1, vy: 120, speed: 120, contactDamage: 4 }));
+    stepSim(customBreach, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(customBreach.hp).toBe(1);
+    expect(customBreach.tideState.hullLossInTide).toBeCloseTo(customBreach.maxHp * 0.15, 2);
+
+    // Custom 0.20 floor on lethal #16 overheat self-burn
+    const customBurn = makeSim(360121, { heatPerShot: 50, maxHeat: 100 }, 5, 200);
+    expect(applyUpgradeCard(customBurn, 'survival-emergency-purge-shield')).toBe(true);
+    applyExpansionCardEffect(customBurn, {
+      kind: 'emergency_bulkhead_last_stand', maxHpMultiplier: 0.85, invulnDurationSec: 2.2,
+      fireRateBoostMultiplier: 1.25, postTriggerCoolMultiplier: 0.65, minHullLossRatioOnTrigger: 0.2,
+    });
+    customBurn.hp = 2; customBurn.turret.heat = 80;
+    stepSim(customBurn, { aimX: TURRET_X, aimY: 100, holdFire: true });
+    expect(customBurn.hp).toBe(1);
+    expect(customBurn.tideState.hullLossInTide).toBeCloseTo(customBurn.maxHp * 0.2, 2);
+
+    // Custom 0 floor records exact pre-clamp incoming damage without enforcing 10%
+    const zeroFloor = makeSim(360122, { heatPerShot: 0 }, 5, 200);
+    applyExpansionCardEffect(zeroFloor, {
+      kind: 'emergency_bulkhead_last_stand', maxHpMultiplier: 0.85, invulnDurationSec: 2.2,
+      fireRateBoostMultiplier: 1.25, postTriggerCoolMultiplier: 0.65, minHullLossRatioOnTrigger: 0,
+    });
+    expect(zeroFloor.expansionMods?.bulkheadMinHullLossRatio).toBe(0);
+    zeroFloor.hp = 2;
+    zeroFloor.ashers.push(makeAsher({ id: 702, y: DEFENSE_LINE_Y - 1, vy: 120, speed: 120, contactDamage: 4 }));
+    stepSim(zeroFloor, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(zeroFloor.hp).toBe(1);
+    expect(zeroFloor.tideState.hullLossInTide).toBeCloseTo(4, 2);
+
+    // Omitted minHullLossRatioOnTrigger falls back to 0.1
+    const fallbackSim = makeSim(360123, { heatPerShot: 0 }, 5, 200);
+    applyExpansionCardEffect(fallbackSim, {
+      kind: 'emergency_bulkhead_last_stand', maxHpMultiplier: 0.85, invulnDurationSec: 2.2,
+      fireRateBoostMultiplier: 1.25, postTriggerCoolMultiplier: 0.65,
+    });
+    expect(fallbackSim.expansionMods?.bulkheadMinHullLossRatio).toBeCloseTo(0.1, 4);
   });
 });

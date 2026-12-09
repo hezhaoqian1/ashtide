@@ -1985,6 +1985,7 @@ export function applyExpansionCardEffect(
       em.hasTerminalExecution = true;
       em.terminalInitialPierceDelta = Math.trunc(sanitizeFinite(effect.initialPierceDelta, TERMINAL_CFG.initialPierceDelta, -20, 0));
       em.terminalDamageMult = round4(sanitizeFinite(effect.terminalDamageMultiplier, TERMINAL_CFG.terminalDamageMultiplier, 0.1, 10));
+      em.terminalNonTerminalDamageMult = round4(sanitizeFinite(effect.nonTerminalDamageMultiplier ?? 1, 1, 0.5, 2.0));
       em.terminalGuaranteedCrit = effect.terminalGuaranteedCrit !== false;
       em.terminalKillPierceRefund = Math.max(1, Math.trunc(sanitizeFinite(effect.killPierceRefund, TERMINAL_CFG.killPierceRefund, 1, 20)));
       em.terminalMaxRefundsPerProj = Math.max(0, Math.trunc(sanitizeFinite(effect.maxRefundsPerProjectile, TERMINAL_CFG.maxRefundsPerProjectile, 0, 20)));
@@ -2099,6 +2100,7 @@ export function applyExpansionCardEffect(
       em.bulkheadInvulnDurationTicks = Math.max(1, Math.round(sanitizeFinite(effect.invulnDurationSec, BULKHEAD_CFG.invulnDurationSec, 0.05, 60) * TICK_RATE));
       em.bulkheadFireRateBoostMult = round4(sanitizeFinite(effect.fireRateBoostMultiplier, BULKHEAD_CFG.fireRateBoostMultiplier, 0.1, 10));
       em.bulkheadPostTriggerCoolMult = round4(clamp(sanitizeFinite(effect.postTriggerCoolMultiplier, BULKHEAD_CFG.postTriggerCoolMultiplier, 0.05, 10), 0.05, 10));
+      em.bulkheadMinHullLossRatio = round4(clamp(sanitizeFinite(effect.minHullLossRatioOnTrigger ?? 0.1, 0.1, 0, 1), 0, 1));
       const hpMult = sanitizeFinite(effect.maxHpMultiplier, BULKHEAD_CFG.maxHpMultiplier, 0.05, 100);
       cm.maxHpMultiplier = round4(sanitizeFinite(cm.maxHpMultiplier, 1, 0.05, 100) * hpMult);
       const nextMaxHp = Math.max(1, Math.round(sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000) * hpMult));

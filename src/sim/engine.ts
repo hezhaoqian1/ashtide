@@ -1876,8 +1876,13 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
           1_000_000_000,
         );
         const safeMaxHpForLoss = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 0, 1_000_000_000);
+        const bulkheadMinLossRatio = clamp(
+          sanitizeFinite(state.expansionMods?.bulkheadMinHullLossRatio ?? 0.1, 0.1, 0, 1),
+          0,
+          1,
+        );
         state.tideState.hullLossInTide = savedByBulkhead
-          ? round2(Math.max(prevHullLoss + preClampSelfDmg, safeMaxHpForLoss * 0.1))
+          ? round2(Math.max(prevHullLoss + preClampSelfDmg, safeMaxHpForLoss * bulkheadMinLossRatio))
           : round2(prevHullLoss + selfDmg);
         // Self-burn bypasses Aegis plate, but resets recharge timer if the plate is currently recharging
         if (!cm.aegisReady) {
@@ -8073,10 +8078,14 @@ function resolveProjectileImpact(
     }
   }
 
-  if (isTerminalHit && em?.hasTerminalExecution === true && !isRicochetShot) {
-    dmg *= sanitizeFinite(em.terminalDamageMult ?? 1.35, 1.35, 0.1, 10);
-    if (em.terminalGuaranteedCrit !== false && !crit && em.hasCapacitorStrike !== true && !(em.hasWeldDroneBay === true && (em.weldCritChanceOverride ?? 0) <= 0)) {
-      fillEffectiveCritStats(state); crit = true; dmg *= critStatsScratch.critMultiplier;
+  if (em?.hasTerminalExecution === true && !isRicochetShot) {
+    if (isTerminalHit) {
+      dmg *= sanitizeFinite(em.terminalDamageMult ?? 1.35, 1.35, 0.1, 10);
+      if (em.terminalGuaranteedCrit !== false && !crit && em.hasCapacitorStrike !== true && !(em.hasWeldDroneBay === true && (em.weldCritChanceOverride ?? 0) <= 0)) {
+        fillEffectiveCritStats(state); crit = true; dmg *= critStatsScratch.critMultiplier;
+      }
+    } else {
+      dmg *= clamp(sanitizeFinite(em.terminalNonTerminalDamageMult ?? 1, 1, 0.5, 2.0), 0.5, 2.0);
     }
   }
 
@@ -18637,7 +18646,14 @@ function resolveEnemyAttackOnTurret(
       state.tideState.breachedInTide += 1;
       const prevHullLoss = sanitizeFinite(state.tideState.hullLossInTide ?? 0, 0, 0, 1_000_000_000);
       const safeMaxHpForLoss = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 0, 1_000_000_000);
-      state.tideState.hullLossInTide = round2(Math.max(prevHullLoss + preClampIncomingDmg, safeMaxHpForLoss * 0.1));
+      const bulkheadMinLossRatio = clamp(
+        sanitizeFinite(state.expansionMods?.bulkheadMinHullLossRatio ?? 0.1, 0.1, 0, 1),
+        0,
+        1,
+      );
+      state.tideState.hullLossInTide = round2(
+        Math.max(prevHullLoss + preClampIncomingDmg, safeMaxHpForLoss * bulkheadMinLossRatio),
+      );
       hullDamaged = realizedLoss > 0;
     } else {
       state.hp = candidateHp;

@@ -14,6 +14,7 @@ import {
   generateFieldTuningOffer,
   getTideDraftKind,
   hasBuildBurnSource,
+  hasBuildStatusSource,
 } from '../data/draft.ts';
 import { FIELD_TUNINGS } from '../data/tunings.ts';
 import type {
@@ -52,7 +53,12 @@ export {
 } from '../data/cardsExpansion.ts';
 export { FIELD_TUNINGS, FIELD_TUNING_BY_ID } from '../data/tunings.ts';
 export { RULE_CARD_DRAFT_TIDES } from '../data/types.ts';
-export { canDraftCard, getTideDraftKind, hasBuildBurnSource } from '../data/draft.ts';
+export {
+  canDraftCard,
+  getTideDraftKind,
+  hasBuildBurnSource,
+  hasBuildStatusSource,
+} from '../data/draft.ts';
 
 export const UPGRADE_POOL: readonly UpgradeCardDef[] = UPGRADE_CARDS;
 export const FIELD_TUNING_CATEGORY = '野战整备' as const;
@@ -389,43 +395,6 @@ const EXPANSION_CARD_ID_SET: ReadonlySet<string> = new Set(
   EXPANSION_UPGRADE_CARDS.map((card) => card.id),
 );
 
-const SLAG_CONTAGION_STATUS_SOURCE_CARD_IDS: readonly string[] = [
-  'ballistics-gravity-tether',
-  'chassis-quench-discharge',
-  'chassis-slag-bleed-cooler',
-  'ballistics-skewer-rupture',
-  'ballistics-ember-detonator',
-  'ballistics-arc-conductor',
-  'ballistics-shred-resonance',
-  'ballistics-slag-mine-stake',
-];
-
-function hasBuildStatusSource(state: SimState, ctx: SimDraftContext): boolean {
-  if (ctx.turretId === 'cinderlob' || ctx.hasBurnSource) {
-    return true;
-  }
-  const em = state.expansionMods;
-  if (
-    state.cardMods.snareDurationSec > 0 ||
-    em?.hasQuenchDischarge === true ||
-    em?.hasSlagBleedCooler === true ||
-    em?.hasSkewerRupture === true ||
-    em?.hasEmberDetonator === true ||
-    em?.hasArcConductor === true ||
-    em?.hasShredResonance === true ||
-    em?.hasSlagMineStake === true
-  ) {
-    return true;
-  }
-  for (let i = 0; i < SLAG_CONTAGION_STATUS_SOURCE_CARD_IDS.length; i += 1) {
-    const id = SLAG_CONTAGION_STATUS_SOURCE_CARD_IDS[i]!;
-    if (ctx.ownedCardIds.has(id) || (ctx.ownedStacks.get(id) ?? 0) > 0) {
-      return true;
-    }
-  }
-  return false;
-}
-
 interface SimDraftContext {
   readonly turretId: TurretId;
   readonly upcomingTide: number;
@@ -433,6 +402,7 @@ interface SimDraftContext {
   readonly ownedCardIds: Set<string>;
   readonly catalog: readonly AnyUpgradeCardDef[];
   readonly hasBurnSource: boolean;
+  readonly hasStatusSource: boolean;
 }
 
 function buildSimDraftContext(
@@ -495,6 +465,16 @@ function buildSimDraftContext(
     state.expansionMods?.hasEmberDetonator === true ||
     state.expansionMods?.hasSlagMineStake === true ||
     hasBuildBurnSource(turretId, ownedStacks, catalog, ownedCardIds);
+  const em = state.expansionMods;
+  const hasStatusSource =
+    hasBurnSource ||
+    state.cardMods.snareDurationSec > 0 ||
+    em?.hasQuenchDischarge === true ||
+    em?.hasSlagBleedCooler === true ||
+    em?.hasSkewerRupture === true ||
+    em?.hasArcConductor === true ||
+    em?.hasShredResonance === true ||
+    hasBuildStatusSource(turretId, ownedStacks, catalog, ownedCardIds);
 
   return {
     turretId,
@@ -503,6 +483,7 @@ function buildSimDraftContext(
     ownedCardIds,
     catalog,
     hasBurnSource,
+    hasStatusSource,
   };
 }
 
@@ -510,6 +491,7 @@ function isCardEligible(
   state: SimState,
   card: AnyUpgradeCardDef,
   pool: readonly AnyUpgradeCardDef[],
+  options?: { readonly allowMissingStatusSource?: boolean },
 ): boolean {
   if (!isCardImplemented(card)) {
     return false;
@@ -529,6 +511,8 @@ function isCardEligible(
     undefined,
     {
       hasBurnSource: ctx.hasBurnSource,
+      hasStatusSource:
+        options?.allowMissingStatusSource === true ? true : ctx.hasStatusSource,
       ownedCardIds: ctx.ownedCardIds,
       allCards: ctx.catalog,
       canDraftCard: (candidate) => isCardImplemented(candidate as AnyUpgradeCardDef),
@@ -566,10 +550,9 @@ export function countEligibleUpgrades(
     undefined,
     {
       hasBurnSource: ctx.hasBurnSource,
+      hasStatusSource: ctx.hasStatusSource,
       ownedCardIds: ctx.ownedCardIds,
       allCards: ctx.catalog,
-      canDraftCard: (candidate) =>
-        candidate.id !== 'ballistics-slag-contagion' || hasBuildStatusSource(state, ctx),
     },
   ).length;
 }
@@ -697,10 +680,9 @@ export function rollUpgradeChoices(
     offerCount: targetCount,
     rng: { next: () => nextFloat(state) },
     hasBurnSource: ctx.hasBurnSource,
+    hasStatusSource: ctx.hasStatusSource,
     ownedCardIds: ctx.ownedCardIds,
     allCards: ctx.catalog,
-    canDraftCard: (candidate) =>
-      candidate.id !== 'ballistics-slag-contagion' || hasBuildStatusSource(state, ctx),
     recentOfferedCardIds,
     preferredCardIds,
     categoryBalanceMode: 'auto',
@@ -1548,7 +1530,7 @@ export function applyUpgradeCard(
       break;
     }
   }
-  if (!card || !isCardEligible(state, card, pool)) {
+  if (!card || !isCardEligible(state, card, pool, { allowMissingStatusSource: true })) {
     return false;
   }
 

@@ -8269,6 +8269,17 @@ describe('Ashtide game data validation', () => {
               },
             };
           }
+          if (c.id === 'ballistics-terminal-execution') {
+            return {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'terminal_pierce_execution' ? { ...e, nonTerminalDamageMultiplier: 1.0 } : e,
+                ),
+              },
+            };
+          }
           return c;
         }),
       ],
@@ -8294,10 +8305,44 @@ describe('Ashtide game data validation', () => {
       '[Q5 / R27-P1-5] live #52 (160u = 120px) clears < 50% defense-line coverage warning',
     ).toBe(false);
     expect(
-      liveWith3ARes.warnings.some(
+      legacy3AMonitorRes.warnings.some(
         (w) => w.includes('ballistics-terminal-execution') && w.includes('ridgebreaker'),
       ),
-      '[R27-P1-5] must warn that #33 single-target EV on ridgebreaker drops below 0.90x',
+      '[R27-P1-5] monitor warns that legacy #33 (nonTerminalDamageMultiplier=1.0) single-target EV on ridgebreaker drops below 0.90x',
+    ).toBe(true);
+    expect(
+      legacy3AMonitorRes.warnings.some(
+        (w) => w.includes('ballistics-terminal-execution') && w.includes('ashlance'),
+      ),
+      '[R27-P1-5] monitor warns that legacy #33 (nonTerminalDamageMultiplier=1.0) single-target EV on ashlance drops below 0.90x',
+    ).toBe(true);
+    expect(
+      liveWith3ARes.warnings.some((w) => w.includes('ballistics-terminal-execution')),
+      '[Batch3AB-Fix / R27-P1-5] live #33 (nonTerminalDamageMultiplier=1.04) clears ridgebreaker & ashlance single-target EV warnings',
+    ).toBe(false);
+    const badTermNonTermRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [
+        ...EXPANSION_UPGRADE_CARDS,
+        ...BATCH3A_EXPANSION_CARDS.map((c) =>
+          c.id === 'ballistics-terminal-execution'
+            ? {
+                ...c,
+                ruleHook: {
+                  ...c.ruleHook,
+                  effects: c.ruleHook.effects.map((e) =>
+                    e.kind === 'terminal_pierce_execution' ? { ...e, nonTerminalDamageMultiplier: 1.09 } : e,
+                  ),
+                },
+              }
+            : c,
+        ),
+      ],
+    });
+    expect(
+      badTermNonTermRes.errors.some((e) => e.includes('terminal_pierce_execution') && e.includes('nonTerminalDamageMultiplier')),
+      'nonTerminalDamageMultiplier > 1.08 must be rejected',
     ).toBe(true);
 
     // 5. [R26-D6 / R27-P1-7 / R28-D7] docs/CODEX.md elite affix & #24 Q2 parity (synced with live 35F/35L/35P)
@@ -8415,6 +8460,9 @@ describe('Ashtide game data validation', () => {
             },
           };
         }
+        if (c.id === 'ballistics-slag-contagion') {
+          return { ...c, draftPolicy: { ...c.draftPolicy, requiresStatusSource: false } };
+        }
         if (c.id === 'ballistics-shred-resonance') {
           return { ...c, draftPolicy: { ...c.draftPolicy, minTide: 3 } };
         }
@@ -8424,7 +8472,9 @@ describe('Ashtide game data validation', () => {
             ruleHook: {
               ...c.ruleHook,
               effects: c.ruleHook.effects.map((e) =>
-                e.kind === 'emergency_bulkhead_last_stand' ? { ...e, fireRateBoostMultiplier: 1.45 } : e,
+                e.kind === 'emergency_bulkhead_last_stand'
+                  ? { ...e, fireRateBoostMultiplier: 1.45, minHullLossRatioOnTrigger: 0 }
+                  : e,
               ),
             },
           };
@@ -8465,9 +8515,13 @@ describe('Ashtide game data validation', () => {
       '[Q6 / R28-D3] live #32 (1.40x heat) clears all 3 Tier-1 sustain & Redline hover warnings',
     ).toBe(false);
     expect(
-      live50Res.warnings.some((w) => w.includes('ballistics-slag-contagion') && w.includes('status-source')),
-      '[R28-D4] static monitor warns on #45 until validate.ts recognizes broader 6-family runtime status-source gate',
+      legacy3BMonitorRes.warnings.some((w) => w.includes('ballistics-slag-contagion') && w.includes('status-source')),
+      '[R28-D4] static monitor warns on #45 when requiresStatusSource=false leaves cold drafts exposed to -15% debuff',
     ).toBe(true);
+    expect(
+      live50Res.warnings.some((w) => w.includes('ballistics-slag-contagion') && w.includes('status-source')),
+      '[Batch3AB-Fix / R28-D4] live #45 (requiresStatusSource=true) clears status-source warning',
+    ).toBe(false);
     expect(
       legacy3BMonitorRes.warnings.some((w) => w.includes('ballistics-shred-resonance') && w.includes('T4') && w.includes('T5')),
       '[R28-D4] must warn that pre-Q6 #46 minTide=3 drafts into T4 with 0 shielded/hard (>=0.40) targets (earliest T5)',
@@ -8485,8 +8539,46 @@ describe('Ashtide game data validation', () => {
       '[Q6 / R28-D5] live #53 (1.25x FR + 2.50x combined cap) clears #53+#03 fire-rate explosion warning',
     ).toBe(false);
     expect(
+      legacy3BMonitorRes.warnings.some((w) => w.includes('survival-emergency-bulkhead') && w.includes('tide-blood-surge')),
+      '[R28-D5] static monitor warns on #53+#06 when minHullLossRatioOnTrigger=0 <= cleanClearMaxHullLossRatio (0.08)',
+    ).toBe(true);
+    expect(
       live50Res.warnings.some((w) => w.includes('survival-emergency-bulkhead') && w.includes('tide-blood-surge')),
-      '[R28-D5] static monitor notes #53+#06 co-draft (runtime pre-clamp >= 10% maxHp hullLossInTide blocks clean-clear)',
+      '[Batch3AB-Fix / R28-D5] live #53 (minHullLossRatioOnTrigger=0.10 > 0.08) clears #53+#06 clean-clear loophole warning',
+    ).toBe(false);
+    expect(
+      live50Res.warnings.some((w) => w.includes('ballistics-terminal-execution')),
+      '[Batch3AB-Fix] live 50-card bundle also clears #33 ridgebreaker & ashlance EV warnings',
+    ).toBe(false);
+
+    // Unreachable requiresStatusSource=true & out-of-bounds minHullLossRatioOnTrigger must error
+    const unreachableStatusRes = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.filter((c) => c.id !== 'ballistics-gravity-tether'),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [
+        ...BATCH3B_EXPANSION_CARDS.filter((c) => c.id === 'ballistics-slag-contagion').map((c) => ({
+          ...c,
+          draftPolicy: { ...c.draftPolicy, excludedTurrets: ['cinderlob'] as const, requiresStatusSource: true },
+        })),
+        ...BATCH3B_EXPANSION_CARDS.filter((c) => c.id === 'survival-emergency-bulkhead').map((c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: c.ruleHook.effects.map((e) =>
+              e.kind === 'emergency_bulkhead_last_stand' ? { ...e, minHullLossRatioOnTrigger: 0.6 } : e,
+            ),
+          },
+        })),
+      ],
+    });
+    expect(
+      unreachableStatusRes.errors.some((e) => e.includes('requiresStatusSource') && e.includes('unreachable')),
+      'unreachable requiresStatusSource=true must be rejected',
+    ).toBe(true);
+    expect(
+      unreachableStatusRes.errors.some((e) => e.includes('emergency_bulkhead_last_stand') && e.includes('minHullLossRatioOnTrigger')),
+      'minHullLossRatioOnTrigger > 0.50 must be rejected',
     ).toBe(true);
 
     // 3. [R28-D1] Strict typed bounds rejection on invalid Batch 3B mutations
@@ -8589,6 +8681,12 @@ describe('Ashtide game data validation', () => {
           draftPolicy: {
             ...c.draftPolicy,
             excludedTurrets: ['ridgebreaker', 'cinderlob', 'ashlance', 'tidereel'] as const,
+          },
+          ruleHook: {
+            ...c.ruleHook,
+            effects: c.ruleHook.effects.map((e) =>
+              e.kind === 'emergency_bulkhead_last_stand' ? { ...e, minHullLossRatioOnTrigger: 0 } : e,
+            ),
           },
         })),
       ],

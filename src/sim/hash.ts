@@ -925,7 +925,7 @@ export function hashSimState(state: SimState): string {
     // Batch 3A modifiers (conditionally hashed ONLY when active/present -> zero impact on baseline 20-card hashes)
     h = hashTaggedBool(h, 0x3a01, em.hasCryoInversion === true);
     h = hashOptFloat(h, 0x3a02, em.cryoHotPenaltyStartRatio); h = hashOptFloat(h, 0x3a03, em.cryoHotPenaltyPer10Pct); h = hashOptFloat(h, 0x3a04, em.cryoOverheatLockReductionRatio);
-    h = hashTaggedBool(h, 0x3a05, em.hasTerminalExecution === true); h = hashOptInt(h, 0x3a06, em.terminalInitialPierceDelta); h = hashOptFloat(h, 0x3a07, em.terminalDamageMult);
+    h = hashTaggedBool(h, 0x3a05, em.hasTerminalExecution === true); h = hashOptInt(h, 0x3a06, em.terminalInitialPierceDelta); h = hashOptFloat(h, 0x3a07, em.terminalDamageMult); h = hashOptFloat(h, 0x3a30, em.terminalNonTerminalDamageMult);
     if (em.terminalGuaranteedCrit !== undefined) h = hashBool(hashInt32(h, 0x3a08), em.terminalGuaranteedCrit);
     h = hashOptInt(h, 0x3a09, em.terminalKillPierceRefund); h = hashOptInt(h, 0x3a0a, em.terminalMaxRefundsPerProj);
     h = hashTaggedBool(h, 0x3a0b, em.hasClusterCinderlets === true); h = hashOptInt(h, 0x3a0c, em.cinderletCount); h = hashOptInt(h, 0x3a0d, em.cinderletCooldownResetTicks); h = hashTaggedInt(h, 0x3a0e, em.cinderletCooldownTicks ?? 0);
@@ -956,7 +956,7 @@ export function hashSimState(state: SimState): string {
     h = hashOptFloat(h, 0x3b1e, em.shredResonanceMaxBaseCapMult); h = hashOptInt(h, 0x3b1f, em.shredResonanceCooldownResetTicks); h = hashTaggedInt(h, 0x3b20, em.shredResonanceCooldownTicks ?? 0);
     h = hashOptFloat(h, 0x3b21, em.shredResonanceMitigationReduction); h = hashOptInt(h, 0x3b22, em.shredResonanceDebuffTicks); h = hashOptFloat(h, 0x3b23, em.shredResonanceSoftTargetMult);
     h = hashTaggedBool(h, 0x3b24, em.hasEmergencyBulkhead === true); h = hashOptInt(h, 0x3b25, em.bulkheadInvulnDurationTicks); h = hashOptFloat(h, 0x3b26, em.bulkheadFireRateBoostMult);
-    h = hashOptFloat(h, 0x3b27, em.bulkheadPostTriggerCoolMult); h = hashTaggedBool(h, 0x3b28, em.bulkheadUsedThisTide === true); h = hashTaggedInt(h, 0x3b29, em.bulkheadInvulnTicksLeft ?? 0);
+    h = hashOptFloat(h, 0x3b27, em.bulkheadPostTriggerCoolMult); h = hashOptFloat(h, 0x3b2b, em.bulkheadMinHullLossRatio); h = hashTaggedBool(h, 0x3b28, em.bulkheadUsedThisTide === true); h = hashTaggedInt(h, 0x3b29, em.bulkheadInvulnTicksLeft ?? 0);
     h = hashTaggedBool(h, 0x3b2a, em.bulkheadCoolPenaltyActive === true);
   }
   const lastOfferedRuleCardIds = em?.lastOfferedRuleCardIds;

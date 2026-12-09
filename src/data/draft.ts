@@ -32,6 +32,31 @@ const BURN_SOURCE_EFFECT_KINDS: ReadonlySet<string> = new Set([
   'slag_mine_stake_deploy',
 ]);
 
+/**
+ * Canonical 6-family negative status-source card IDs (#11/#23/#25 slow, #28 rupture,
+ * #36/#57 burn/ember charges, #42 arc anchor, #46 shred resonance).
+ */
+export const STATUS_SOURCE_CARD_IDS: readonly string[] = [
+  'ballistics-gravity-tether',
+  'chassis-quench-discharge',
+  'chassis-slag-bleed-cooler',
+  'ballistics-skewer-rupture',
+  'ballistics-ember-detonator',
+  'ballistics-arc-conductor',
+  'ballistics-shred-resonance',
+  'ballistics-slag-mine-stake',
+];
+
+const NON_BURN_STATUS_SOURCE_CARD_IDS: readonly string[] = [
+  'ballistics-gravity-tether',
+  'chassis-quench-discharge',
+  'chassis-slag-bleed-cooler',
+  'ballistics-skewer-rupture',
+  'ballistics-ember-detonator',
+  'ballistics-arc-conductor',
+  'ballistics-shred-resonance',
+];
+
 interface IndexedBudget {
   readonly id: string;
   readonly budget: number;
@@ -39,6 +64,7 @@ interface IndexedBudget {
 
 interface PreparedEligibilityState {
   readonly hasBurnSource: boolean;
+  readonly hasStatusSource: boolean;
   readonly ownedIds: ReadonlySet<string>;
   readonly ownedGroupOwners: ReadonlyMap<string, ReadonlySet<string>>;
   readonly ownedConflictBlockedIds: ReadonlySet<string>;
@@ -225,7 +251,14 @@ function summarizeOffer<TCard extends DraftableCardDef>(
 }
 
 function cardProvidesBurnSource(card: DraftableCardDef): boolean {
-  for (const eff of card.ruleHook.effects) {
+  const effects = card.ruleHook?.effects;
+  if (!Array.isArray(effects)) {
+    return false;
+  }
+  for (const eff of effects) {
+    if (eff === null || eff === undefined || typeof eff !== 'object') {
+      continue;
+    }
     if (!BURN_SOURCE_EFFECT_KINDS.has(eff.kind)) {
       continue;
     }
@@ -244,6 +277,132 @@ function cardProvidesBurnSource(card: DraftableCardDef): boolean {
     }
   }
   return false;
+}
+
+function cardProvidesNonBurnStatusSource(card: DraftableCardDef): boolean {
+  const effects = card.ruleHook?.effects;
+  if (!Array.isArray(effects)) {
+    return false;
+  }
+  for (const eff of effects) {
+    if (eff === null || eff === undefined || typeof eff !== 'object') {
+      continue;
+    }
+    const rec = eff as Readonly<Record<string, unknown>>;
+    switch (eff.kind) {
+      case 'impact_snare_anchor': {
+        const dur = rec['durationSec'];
+        const slow = rec['slowSpeedMultiplier'];
+        if (
+          typeof dur === 'number' &&
+          Number.isFinite(dur) &&
+          dur > 0 &&
+          typeof slow === 'number' &&
+          Number.isFinite(slow) &&
+          slow > 0 &&
+          slow < 1
+        ) {
+          return true;
+        }
+        break;
+      }
+      case 'quench_discharge_cone': {
+        const dur = rec['slowDurationSec'];
+        const slow = rec['slowSpeedMultiplier'];
+        if (
+          typeof dur === 'number' &&
+          Number.isFinite(dur) &&
+          dur > 0 &&
+          typeof slow === 'number' &&
+          Number.isFinite(slow) &&
+          slow > 0 &&
+          slow < 1
+        ) {
+          return true;
+        }
+        break;
+      }
+      case 'slag_bleed_heat_band': {
+        const slow = rec['slowSpeedMultiplier'];
+        if (typeof slow === 'number' && Number.isFinite(slow) && slow > 0 && slow < 1) {
+          return true;
+        }
+        break;
+      }
+      case 'skewer_rupture_ramp': {
+        const dur = rec['ruptureDurationSec'];
+        const bonus = rec['ruptureIncomingBonus'];
+        if (
+          typeof dur === 'number' &&
+          Number.isFinite(dur) &&
+          dur > 0 &&
+          typeof bonus === 'number' &&
+          Number.isFinite(bonus) &&
+          bonus > 0
+        ) {
+          return true;
+        }
+        break;
+      }
+      case 'ember_detonator_charges': {
+        const dur = rec['chargeDurationSec'];
+        const maxCharges = rec['maxChargesPerTarget'];
+        if (
+          typeof dur === 'number' &&
+          Number.isFinite(dur) &&
+          dur > 0 &&
+          typeof maxCharges === 'number' &&
+          Number.isFinite(maxCharges) &&
+          maxCharges > 0
+        ) {
+          return true;
+        }
+        break;
+      }
+      case 'arc_conductor_web': {
+        const dur = rec['anchorDurationSec'];
+        const maxAnchors = rec['maxGlobalAnchors'];
+        if (
+          typeof dur === 'number' &&
+          Number.isFinite(dur) &&
+          dur > 0 &&
+          typeof maxAnchors === 'number' &&
+          Number.isFinite(maxAnchors) &&
+          maxAnchors > 0
+        ) {
+          return true;
+        }
+        break;
+      }
+      case 'shred_resonance_arc': {
+        const dur = rec['debuffDurationSec'];
+        const red = rec['shieldMitigationReduction'];
+        if (
+          typeof dur === 'number' &&
+          Number.isFinite(dur) &&
+          dur > 0 &&
+          typeof red === 'number' &&
+          Number.isFinite(red) &&
+          red > 0
+        ) {
+          return true;
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns whether a single card definition provides any of the 6 negative status families
+ * recognized by `draftPolicy.requiresStatusSource === true` (burn/ember charges, slow/snare,
+ * rupture vulnerability, arc anchor, or shred resonance debuff).
+ */
+export function cardProvidesStatusSource(card: DraftableCardDef): boolean {
+  return cardProvidesBurnSource(card) || cardProvidesNonBurnStatusSource(card);
 }
 
 /**
@@ -275,6 +434,76 @@ export function hasBuildBurnSource(
       if (isOwned && cardProvidesBurnSource(card)) {
         return true;
       }
+    }
+  }
+
+  return false;
+}
+
+function hasBuildNonBurnStatusSource(
+  ownedStacks: ReadonlyMap<string, number>,
+  catalog?: readonly DraftableCardDef[],
+  ownedCardIds?: ReadonlySet<string>,
+): boolean {
+  let catalogIds: Set<string> | undefined;
+  if (catalog !== undefined) {
+    catalogIds = new Set<string>();
+    for (const card of catalog) {
+      catalogIds.add(card.id);
+      const stacks = ownedStacks.get(card.id) ?? 0;
+      const isOwned = (Number.isFinite(stacks) && stacks > 0) || (ownedCardIds?.has(card.id) ?? false);
+      if (isOwned && cardProvidesNonBurnStatusSource(card)) {
+        return true;
+      }
+    }
+  }
+
+  for (const id of NON_BURN_STATUS_SOURCE_CARD_IDS) {
+    if (catalogIds !== undefined && catalogIds.has(id)) {
+      continue;
+    }
+    const stacks = ownedStacks.get(id) ?? 0;
+    if ((Number.isFinite(stacks) && stacks > 0) || (ownedCardIds?.has(id) ?? false)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Returns whether the turret + currently owned cards provide an active negative status source
+ * satisfying `draftPolicy.requiresStatusSource === true` (native burn turret such as cinderlob
+ * or owned 6-family status-source card: #11/#23/#25/#28/#36/#42/#46/#57 or matching effect).
+ */
+export function hasBuildStatusSource(
+  turretId: TurretId,
+  ownedStacks: ReadonlyMap<string, number>,
+  catalog?: readonly DraftableCardDef[],
+  ownedCardIds?: ReadonlySet<string>,
+): boolean {
+  if (
+    hasBuildBurnSource(turretId, ownedStacks, catalog, ownedCardIds) ||
+    hasBuildNonBurnStatusSource(ownedStacks, catalog, ownedCardIds)
+  ) {
+    return true;
+  }
+
+  // Fallback for burn-only status-source card IDs when caller omits `catalog`
+  let catalogIds: Set<string> | undefined;
+  if (catalog !== undefined) {
+    catalogIds = new Set<string>();
+    for (const card of catalog) {
+      catalogIds.add(card.id);
+    }
+  }
+  for (const id of STATUS_SOURCE_CARD_IDS) {
+    if (catalogIds !== undefined && catalogIds.has(id)) {
+      continue;
+    }
+    const stacks = ownedStacks.get(id) ?? 0;
+    if ((Number.isFinite(stacks) && stacks > 0) || (ownedCardIds?.has(id) ?? false)) {
+      return true;
     }
   }
 
@@ -344,9 +573,14 @@ function prepareEligibilityState(
     context?.hasBurnSource !== undefined
       ? context.hasBurnSource
       : hasBuildBurnSource(turretId, ownedStacks, catalog, ownedIds);
+  const hasStatusSource =
+    context?.hasStatusSource !== undefined
+      ? context.hasStatusSource
+      : hasBurnSource || hasBuildNonBurnStatusSource(ownedStacks, catalog, ownedIds);
 
   return {
     hasBurnSource,
+    hasStatusSource,
     ownedIds,
     ownedGroupOwners,
     ownedConflictBlockedIds,
@@ -374,6 +608,9 @@ function evaluateCardEligibility(
     return false;
   }
   if (policy.requiresBurnSource === true && !state.hasBurnSource) {
+    return false;
+  }
+  if (policy.requiresStatusSource === true && !state.hasStatusSource) {
     return false;
   }
   if (state.ownedConflictBlockedIds.has(card.id)) {
@@ -501,11 +738,13 @@ export function generateDraftOffer<TCard extends DraftableCardDef = UpgradeCardD
 
   const eligibilityContext: CardEligibilityContext | undefined =
     options.hasBurnSource !== undefined ||
+    options.hasStatusSource !== undefined ||
     options.ownedCardIds !== undefined ||
     options.allCards !== undefined ||
     options.canDraftCard !== undefined
       ? {
           hasBurnSource: options.hasBurnSource,
+          hasStatusSource: options.hasStatusSource,
           ownedCardIds: options.ownedCardIds,
           allCards: options.allCards,
           canDraftCard:

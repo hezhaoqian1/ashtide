@@ -182,17 +182,26 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(50 - cCryo.turret.heat).toBeCloseTo((50 - cBase.turret.heat) * 0.9, 2);
   });
 
-  it('#33 ballistics-terminal-execution: -1 pierce (min 1), 0% non-terminal crit, 1.35x guaranteed crit terminal, +2 refund (cap 2), tidereel & non-ricochet', () => {
+  it('#33 ballistics-terminal-execution: -1 pierce (min 1), 1.04x non-terminal (0% crit), 1.35x guaranteed crit terminal, +2 refund (cap 2), tidereel & non-ricochet', () => {
+    const card33 = BATCH3A_CARD_BY_ID['ballistics-terminal-execution']!;
+    const eff33 = card33.ruleHook.effects[0]!;
+    expect(eff33.kind === 'terminal_pierce_execution' && eff33.nonTerminalDamageMultiplier).toBe(1.04);
+    expect(card33.oneLiner.trim().length).toBeLessThanOrEqual(28);
+    expect(card33.oneLiner).toContain('104%');
+    expect(card33.ruleHook.ruleChangeSummary).toContain('104%');
+    expect(getCardVisualMeta('ballistics-terminal-execution')!.detailSummary).toContain('104%');
+
     const s = makeRealTurret(3301, 'ridgebreaker', 3);
     s.turret.spec = { ...s.turret.spec, critChance: 1.0, critMultiplier: 2.0, knockback: 0 };
     expect(applyUpgradeCard(s, 'ballistics-terminal-execution')).toBe(true);
+    expect(s.expansionMods?.terminalNonTerminalDamageMult).toBeCloseTo(1.04, 4);
     for (let i = 1; i <= 10; i += 1) s.ashers.push(makeAsher({ id: i, x: TURRET_X, y: 740 - i * 48, hp: 200, maxHp: 200 }));
     const hits = fireOnce(s, TURRET_X, 200, 60).filter((e): e is HitEvent => e.type === 'hit');
     expect(hits.map((h) => h.targetId)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
     for (let idx = 0; idx < hits.length; idx += 1) {
       const isTerm = idx === 4 || idx === 6 || idx === 8;
       expect(hits[idx]!.isCrit).toBe(isTerm);
-      expect(hits[idx]!.damage).toBeCloseTo(isTerm ? 270 : 100, 1);
+      expect(hits[idx]!.damage).toBeCloseTo(isTerm ? 270 : 104, 1);
     }
     expect(s.ashers.find((a) => a.id === 10)?.hp).toBe(200);
 
@@ -203,7 +212,10 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     for (let i = 1; i <= 7; i += 1) noKill.ashers.push(makeAsher({ id: i, x: TURRET_X, y: 740 - i * 48, hp: 1000, maxHp: 1000 }));
     const nkHits = fireOnce(noKill, TURRET_X, 200, 60).filter((e): e is HitEvent => e.type === 'hit');
     expect(nkHits.length).toBe(5);
+    expect(nkHits[0]!.isCrit).toBe(false);
+    expect(nkHits[0]!.damage).toBeCloseTo(104, 1);
     expect(nkHits[4]!.isCrit).toBe(true);
+    expect(nkHits[4]!.damage).toBeCloseTo(270, 1);
 
     const oneHit = makeSim(3303, { damage: 50, pierce: 0, critChance: 0, critMultiplier: 2.0 }, 3);
     applyUpgradeCard(oneHit, 'ballistics-terminal-execution');
@@ -211,9 +223,9 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     const ohHits = fireOnce(oneHit, TURRET_X, 400, 50).filter((e): e is HitEvent => e.type === 'hit');
     expect(ohHits.length).toBe(2);
     expect(ohHits[0]!.isCrit).toBe(true); expect(ohHits[0]!.damage).toBeCloseTo(135, 1);
-    expect(ohHits[1]!.isCrit).toBe(false);
+    expect(ohHits[1]!.isCrit).toBe(false); expect(ohHits[1]!.damage).toBeCloseTo(52, 1);
 
-    // tidereel returning_blade outbound terminal kill refunds +2 pierce; #05 ricochet child is never terminal
+    // tidereel returning_blade outbound terminal kill refunds +2 pierce; #05 ricochet child is never terminal or scaled by nonTerminalDamageMultiplier
     const reel = makeRealTurret(3304, 'tidereel', 3);
     reel.turret.spec = { ...reel.turret.spec, critChance: 1.0, critMultiplier: 2.0, knockback: 0 };
     applyUpgradeCard(reel, 'ballistics-terminal-execution');
@@ -228,8 +240,23 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     applyUpgradeCard(rico, 'ballistics-terminal-execution');
     rico.ashers.push(makeAsher({ id: 1, x: TURRET_X, y: 620, hp: 5000, maxHp: 5000 }), makeAsher({ id: 2, x: TURRET_X + 60, y: 600, hp: 5000, maxHp: 5000 }));
     const rcHits = fireOnce(rico, TURRET_X, 620, 45).filter((e): e is HitEvent => e.type === 'hit');
-    expect(rcHits.find((h) => h.targetId === 1)?.isCrit).toBe(true);
-    expect(rcHits.find((h) => h.targetId === 2)?.isCrit).toBe(false);
+    const rcHit1 = rcHits.find((h) => h.targetId === 1)!;
+    const rcHit2 = rcHits.find((h) => h.targetId === 2)!;
+    expect(rcHit1.isCrit).toBe(true);
+    expect(rcHit2.isCrit).toBe(false);
+    expect(rcHit2.damage).toBeCloseTo(86, 1);
+
+    // Custom omitted nonTerminalDamageMultiplier defaults to 1.0 (sanitized to [0.5, 2.0])
+    const legacySim = makeSim(3307, { damage: 100, pierce: 3, critChance: 1.0, critMultiplier: 2.0, knockback: 0 }, 3);
+    applyExpansionCardEffect(legacySim, {
+      kind: 'terminal_pierce_execution', initialPierceDelta: -1, terminalDamageMultiplier: 1.35,
+      terminalGuaranteedCrit: true, killPierceRefund: 2, maxRefundsPerProjectile: 2,
+    });
+    expect(legacySim.expansionMods?.terminalNonTerminalDamageMult).toBe(1);
+    legacySim.ashers.push(makeAsher({ id: 1, x: TURRET_X, y: 620, hp: 5000, maxHp: 5000 }));
+    const legHit = fireOnce(legacySim, TURRET_X, 620, 45).find((e): e is HitEvent => e.type === 'hit')!;
+    expect(legHit.isCrit).toBe(false);
+    expect(legHit.damage).toBeCloseTo(100, 1);
 
     // [R1 P2-1] tidereel return pass + #05 ricochet: terminal kill must refund pierce BEFORE bounce reservation
     const rr = makeSim(3306, { ...turretDefToCreateSimOptions(TURRET_BY_ID.tidereel).turretSpec, id: 'custom-blade', damage: 100, pierce: 1, critChance: 1.0, critMultiplier: 2.0, knockback: 0, spreadRad: 0, heatSpreadRad: 0 }, 3);
@@ -639,6 +666,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     // 7. docs/CARDS.md sync spot-checks (#26/#33/#38/#39/#52/#59 + synergy rows #5/#8/#9/#10)
     const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
     expect(doc.slice(doc.indexOf('#### #33 `ballistics-terminal-execution`'), doc.indexOf('#### #34'))).toContain('135%');
+    expect(doc.slice(doc.indexOf('#### #33 `ballistics-terminal-execution`'), doc.indexOf('#### #34'))).toContain('104%');
     expect(doc.slice(doc.indexOf('#### #33 `ballistics-terminal-execution`'), doc.indexOf('#### #34'))).not.toContain('210%');
     expect(doc.slice(doc.indexOf('#### #39 `ballistics-cluster-cinderlets`'), doc.indexOf('#### #40'))).toContain('1.28x');
     expect(doc.slice(doc.indexOf('#### #52 `survival-trench-baffle`'), doc.indexOf('#### #53'))).toContain('160');

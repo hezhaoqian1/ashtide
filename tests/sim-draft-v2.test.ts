@@ -2,10 +2,19 @@ import { describe, expect, it } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
 import {
   ALL_CARD_BY_ID,
+  BATCH3B_CARD_BY_ID,
+  BATCH3B_EXPANSION_CARDS,
   EXPANSION_CARD_BY_ID,
   type AnyUpgradeCardDef,
   type ExpansionUpgradeCardDef,
 } from '../src/data/cardsExpansion.ts';
+import {
+  STATUS_SOURCE_CARD_IDS,
+  canDraftCard,
+  filterEligibleCards,
+  generateDraftOffer,
+  hasBuildStatusSource,
+} from '../src/data/draft.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { TurretId, UpgradeCardDef } from '../src/data/types.ts';
 import {
@@ -660,5 +669,118 @@ describe('Core Sim Draft Engine v2 wiring (src/sim/upgrades.ts -> src/data/draft
     expect(fullSlotHits[1]).toBeGreaterThan(0);
     expect(fullSlotHits[2]).toBeGreaterThan(0);
     expect(slot0NonExpansion).toBeGreaterThan(0);
+  });
+
+  it('10. enforces SSOT requiresStatusSource (#45 & synthetic cards) via draft.ts and sim upgrades across all 6 status families', () => {
+    const contagion = BATCH3B_CARD_BY_ID['ballistics-slag-contagion']!;
+    expect(contagion.draftPolicy.requiresStatusSource).toBe(true);
+    const syntheticStatusCard: ExpansionUpgradeCardDef = {
+      ...contagion,
+      id: 'ballistics-synthetic-status-99',
+      name: '合成异常扩音卡',
+      draftPolicy: { ...contagion.draftPolicy, minTide: 3, requiresStatusSource: true },
+    };
+    const poolWithStatus: readonly AnyUpgradeCardDef[] = [
+      ...ALL_IMPLEMENTED_UPGRADE_CARDS,
+      ...BATCH3B_EXPANSION_CARDS,
+      syntheticStatusCard,
+    ];
+
+    // A. Pure draft.ts layer: blocked on non-status turret without status cards, unlocked by explicit override, native cinderlob, or any 6-family status card
+    expect(hasBuildStatusSource('ridgebreaker', new Map(), poolWithStatus)).toBe(false);
+    expect(canDraftCard(contagion, poolWithStatus, 'ridgebreaker', 5, new Map())).toBe(false);
+    expect(canDraftCard(syntheticStatusCard, poolWithStatus, 'ridgebreaker', 5, new Map())).toBe(false);
+    expect(
+      canDraftCard(contagion, poolWithStatus, 'ridgebreaker', 5, new Map(), undefined, { hasStatusSource: true }),
+    ).toBe(true);
+    expect(
+      canDraftCard(contagion, poolWithStatus, 'cinderlob', 5, new Map(), undefined, { hasStatusSource: false }),
+    ).toBe(false);
+    expect(canDraftCard(contagion, poolWithStatus, 'cinderlob', 5, new Map())).toBe(true);
+    // Explicit { hasBurnSource: false } suppresses burn-only sources (cinderlob / #57) while preserving non-burn status sources (#11)
+    expect(
+      canDraftCard(contagion, poolWithStatus, 'cinderlob', 5, new Map(), undefined, { hasBurnSource: false }),
+    ).toBe(false);
+    expect(
+      canDraftCard(
+        contagion,
+        poolWithStatus,
+        'ridgebreaker',
+        5,
+        new Map([['ballistics-slag-mine-stake', 1]]),
+        undefined,
+        { hasBurnSource: false },
+      ),
+    ).toBe(false);
+    expect(
+      canDraftCard(
+        contagion,
+        poolWithStatus,
+        'cinderlob',
+        5,
+        new Map([['ballistics-gravity-tether', 1]]),
+        undefined,
+        { hasBurnSource: false },
+      ),
+    ).toBe(true);
+
+    for (const statusCardId of STATUS_SOURCE_CARD_IDS) {
+      const owned = new Map<string, number>([[statusCardId, 1]]);
+      expect(
+        hasBuildStatusSource('ridgebreaker', owned, poolWithStatus),
+        `status source ${statusCardId} must satisfy hasBuildStatusSource`,
+      ).toBe(true);
+      expect(
+        filterEligibleCards([contagion, syntheticStatusCard], 'ridgebreaker', 5, owned, undefined, {
+          allCards: poolWithStatus,
+        }).map((c) => c.id),
+      ).toEqual([contagion.id, syntheticStatusCard.id]);
+    }
+
+    // generateDraftOffer honors both inferred & explicit hasStatusSource
+    const blockedOffer = generateDraftOffer({
+      cards: [contagion, syntheticStatusCard],
+      turretId: 'ashrain',
+      tideNumber: 5,
+      ownedStacks: new Map(),
+      offerCount: 2,
+      rng: { next: () => 0.1 },
+      allCards: poolWithStatus,
+    });
+    expect(blockedOffer.choices).toEqual([]);
+    const overriddenOffer = generateDraftOffer({
+      cards: [contagion, syntheticStatusCard],
+      turretId: 'ashrain',
+      tideNumber: 5,
+      ownedStacks: new Map(),
+      offerCount: 2,
+      rng: { next: () => 0.1 },
+      hasStatusSource: true,
+      allCards: poolWithStatus,
+    });
+    expect(overriddenOffer.choices.map((c) => c.id).sort()).toEqual([contagion.id, syntheticStatusCard.id].sort());
+
+    // B. Sim upgrades layer: never offered on non-status ashrain across 40 seeds, immediately unlocked once any status card is owned or on cinderlob
+    const ashrainCold = createTurretSim(5201, 'ashrain', { tide: 5, upgradeCards: poolWithStatus });
+    const fullColdProbe = rollUpgradeChoices(ashrainCold, poolWithStatus.length);
+    expect(fullColdProbe.some((c) => c.id === contagion.id)).toBe(false);
+    expect(fullColdProbe.some((c) => c.id === syntheticStatusCard.id)).toBe(false);
+    expect(countEligibleUpgrades(ashrainCold, [contagion, syntheticStatusCard])).toBe(0);
+
+    for (let seed = 5210; seed < 5250; seed += 1) {
+      const s = createTurretSim(seed, 'ashrain', { tide: 5, upgradeCards: poolWithStatus });
+      const choices = rollUpgradeChoices(s, 3);
+      expect(choices.some((c) => c.id === contagion.id || c.id === syntheticStatusCard.id)).toBe(false);
+    }
+
+    const ashrainWithArc = createTurretSim(5260, 'ashrain', { tide: 5, upgradeCards: poolWithStatus });
+    expect(applyUpgradeCard(ashrainWithArc, 'ballistics-arc-conductor')).toBe(true);
+    expect(countEligibleUpgrades(ashrainWithArc, [contagion, syntheticStatusCard])).toBe(2);
+    const unlockedProbe = rollUpgradeChoices(ashrainWithArc, poolWithStatus.length);
+    expect(unlockedProbe.some((c) => c.id === contagion.id)).toBe(true);
+    expect(unlockedProbe.some((c) => c.id === syntheticStatusCard.id)).toBe(true);
+
+    const cinderNative = createTurretSim(5261, 'cinderlob', { tide: 5, upgradeCards: poolWithStatus });
+    expect(countEligibleUpgrades(cinderNative, [contagion, syntheticStatusCard])).toBe(2);
   });
 });

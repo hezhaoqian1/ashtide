@@ -808,6 +808,7 @@ export interface ExpansionCardModifiers {
   hasCryoInversion?: boolean; cryoHotPenaltyStartRatio?: number; cryoHotPenaltyPer10Pct?: number;
   cryoOverheatLockReductionRatio?: number;
   hasTerminalExecution?: boolean; terminalInitialPierceDelta?: number; terminalDamageMult?: number;
+  terminalNonTerminalDamageMult?: number;
   terminalGuaranteedCrit?: boolean; terminalKillPierceRefund?: number; terminalMaxRefundsPerProj?: number;
   hasClusterCinderlets?: boolean; cinderletCount?: number; cinderletCooldownResetTicks?: number;
   cinderletCooldownTicks?: number; cinderletScatterRadiusRoadUnits?: number; cinderletBlastRadiusRoadUnits?: number;
@@ -838,7 +839,7 @@ export interface ExpansionCardModifiers {
   shredResonanceMaxBaseCapMult?: number; shredResonanceCooldownResetTicks?: number; shredResonanceCooldownTicks?: number;
   shredResonanceMitigationReduction?: number; shredResonanceDebuffTicks?: number; shredResonanceSoftTargetMult?: number;
   hasEmergencyBulkhead?: boolean; bulkheadInvulnDurationTicks?: number; bulkheadFireRateBoostMult?: number;
-  bulkheadPostTriggerCoolMult?: number; bulkheadUsedThisTide?: boolean; bulkheadInvulnTicksLeft?: number;
+  bulkheadPostTriggerCoolMult?: number; bulkheadMinHullLossRatio?: number; bulkheadUsedThisTide?: boolean; bulkheadInvulnTicksLeft?: number;
   bulkheadCoolPenaltyActive?: boolean;
   lastOfferedRuleCardIds: string[];
   consecutiveNoExpansionDrafts: number;

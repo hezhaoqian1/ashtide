@@ -26,6 +26,7 @@ import type {
   AshlingArchetype,
   AshlingDef,
   CardEffect,
+  DraftableCardDef,
   FieldTuningDef,
   TidebringerDef,
   TidebringerId,
@@ -34,6 +35,7 @@ import type {
   TurretDef,
   UpgradeCardDef,
 } from '../../src/data/types.ts';
+import { cardProvidesStatusSource } from '../../src/data/draft.ts';
 import { CARD_ARCHETYPES } from '../../src/data/cardsExpansion.ts';
 import type {
   CardVisualMeta,
@@ -1604,6 +1606,45 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       if (!hasNativeBurn && !hasCardBurn) {
         errors.push(
           `${ctx}: draftPolicy.requiresBurnSource=true is unreachable (no eligible native-burn turret or co-draftable burn card)`,
+        );
+      }
+    }
+    if (policy.requiresStatusSource !== undefined && typeof policy.requiresStatusSource !== 'boolean') {
+      errors.push(`${ctx}: draftPolicy.requiresStatusSource must be a boolean when specified`);
+    } else if (policy.requiresStatusSource === true) {
+      const excludedSet = new Set(policy.excludedTurrets ?? []);
+      const eligibleTurrets = bundle.turrets.filter((t) => !excludedSet.has(t.id));
+      const hasNativeStatus = eligibleTurrets.some(
+        (t) =>
+          isFiniteNum(t.stats.burnDurationSec) &&
+          t.stats.burnDurationSec > 0 &&
+          isFiniteNum(t.stats.burnDps) &&
+          t.stats.burnDps > 0,
+      );
+      const forwardConflicts = new Set(policy.conflictsWithCardIds ?? []);
+      const allStatusCandidates: readonly {
+        readonly id: string;
+        readonly draftPolicy: UpgradeCardDef['draftPolicy'];
+        readonly ruleHook: { readonly effects: readonly unknown[] };
+      }[] = [...bundle.cards, ...(bundle.expansionCards ?? [])];
+      const hasCardStatus = allStatusCandidates.some(
+        (other) =>
+          other !== undefined &&
+          other.id !== card.id &&
+          other.draftPolicy.requiresStatusSource !== true &&
+          other.draftPolicy.requiresBurnSource !== true &&
+          !(
+            policy.exclusiveGroup !== undefined &&
+            other.draftPolicy.exclusiveGroup === policy.exclusiveGroup
+          ) &&
+          !forwardConflicts.has(other.id) &&
+          !(other.draftPolicy.conflictsWithCardIds?.includes(card.id) ?? false) &&
+          cardProvidesStatusSource(other as unknown as DraftableCardDef) &&
+          eligibleTurrets.some((t) => !(other.draftPolicy.excludedTurrets ?? []).includes(t.id)),
+      );
+      if (!hasNativeStatus && !hasCardStatus) {
+        errors.push(
+          `${ctx}: draftPolicy.requiresStatusSource=true is unreachable (no eligible native-status turret or co-draftable status-source card)`,
         );
       }
     }
@@ -4836,6 +4877,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       case 'terminal_pierce_execution': {
         const initDelta = effect.initialPierceDelta;
         const termDmg = effect.terminalDamageMultiplier;
+        const nonTermDmg = effect.nonTerminalDamageMultiplier;
         const termCrit = effect.terminalGuaranteedCrit;
         const killRefund = effect.killPierceRefund;
         const maxRefunds = effect.maxRefundsPerProjectile;
@@ -4851,6 +4893,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             `${cardContext}[terminal_pierce_execution]: terminalDamageMultiplier must be in (1.0, 1.50]`,
           );
         }
+        if (
+          nonTermDmg !== undefined &&
+          (!isFiniteNum(nonTermDmg) || nonTermDmg <= 0.85 + 1e-9 || nonTermDmg > 1.08 + 1e-9)
+        ) {
+          errors.push(
+            `${cardContext}[terminal_pierce_execution]: nonTerminalDamageMultiplier must be in (0.85, 1.08] when specified`,
+          );
+        }
         if (typeof termCrit !== 'boolean') {
           errors.push(`${cardContext}[terminal_pierce_execution]: terminalGuaranteedCrit must be a boolean`);
         }
@@ -4863,6 +4913,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           );
         }
         const effDelta = validDelta ? initDelta : -1;
+        const nonTermMult = nonTermDmg !== undefined && isFiniteNum(nonTermDmg) ? nonTermDmg : 1;
         for (const t of bundle.turrets) {
           if (!excludedSet.has(t.id) && isFiniteNum(t.stats.pierce)) {
             if (t.stats.pierce + effDelta < 2) {
@@ -4875,7 +4926,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             ) {
               // [R27-P1-5] Non-blocking monitor: flag severe single-target / non-terminal EV collapse (< 0.90x vs baseline crit EV)
               const baseCritEv = 1 + t.stats.critChance * Math.max(0, t.stats.critMultiplier - 1);
-              const singleTargetEv = baseCritEv > 0 ? 1 / baseCritEv : 1;
+              const singleTargetEv = baseCritEv > 0 ? nonTermMult / baseCritEv : nonTermMult;
               if (singleTargetEv < 0.9 - 1e-9) {
                 warnings.push(
                   `${cardContext}[terminal_pierce_execution]: turret[${t.id}] single-target / non-terminal EV (${singleTargetEv.toFixed(3)}x vs baseline crit EV ${baseCritEv.toFixed(3)}x) < 0.90x (negative-EV trap on sparse/Tidebringer tides)`,
@@ -5310,6 +5361,16 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             `${cardContext}[emergency_bulkhead_last_stand]: postTriggerCoolMultiplier must be in [0.40, 0.85]`,
           );
         }
+        if (
+          effect.minHullLossRatioOnTrigger !== undefined &&
+          (!isFiniteNum(effect.minHullLossRatioOnTrigger) ||
+            effect.minHullLossRatioOnTrigger < 0 - 1e-9 ||
+            effect.minHullLossRatioOnTrigger > 0.5 + 1e-9)
+        ) {
+          errors.push(
+            `${cardContext}[emergency_bulkhead_last_stand]: minHullLossRatioOnTrigger must be in [0, 0.50] when specified`,
+          );
+        }
         return { hasDownside: validHpTax && validCoolTax };
       }
 
@@ -5462,6 +5523,44 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         if (!hasNativeBurn && !hasCardBurn) {
           errors.push(
             `${ctx}: draftPolicy.requiresBurnSource=true is unreachable (no eligible native-burn turret or co-draftable burn card)`,
+          );
+        }
+      }
+      if (policy.requiresStatusSource !== undefined && typeof policy.requiresStatusSource !== 'boolean') {
+        errors.push(`${ctx}: draftPolicy.requiresStatusSource must be a boolean when specified`);
+      } else if (policy.requiresStatusSource === true) {
+        const eligibleTurrets = bundle.turrets.filter((t) => !excludedSet.has(t.id));
+        const hasNativeStatus = eligibleTurrets.some(
+          (t) =>
+            isFiniteNum(t.stats.burnDurationSec) &&
+            t.stats.burnDurationSec > 0 &&
+            isFiniteNum(t.stats.burnDps) &&
+            t.stats.burnDps > 0,
+        );
+        const forwardConflicts = new Set(policy.conflictsWithCardIds ?? []);
+        const allStatusCandidates: readonly {
+          readonly id: string;
+          readonly draftPolicy: UpgradeCardDef['draftPolicy'];
+          readonly ruleHook: { readonly effects: readonly unknown[] };
+        }[] = [...bundle.cards, ...bundle.expansionCards];
+        const hasCardStatus = allStatusCandidates.some(
+          (other) =>
+            other !== undefined &&
+            other.id !== card.id &&
+            other.draftPolicy.requiresStatusSource !== true &&
+            other.draftPolicy.requiresBurnSource !== true &&
+            !(
+              policy.exclusiveGroup !== undefined &&
+              other.draftPolicy.exclusiveGroup === policy.exclusiveGroup
+            ) &&
+            !forwardConflicts.has(other.id) &&
+            !(other.draftPolicy.conflictsWithCardIds?.includes(card.id) ?? false) &&
+            cardProvidesStatusSource(other as unknown as DraftableCardDef) &&
+            eligibleTurrets.some((t) => !(other.draftPolicy.excludedTurrets ?? []).includes(t.id)),
+        );
+        if (!hasNativeStatus && !hasCardStatus) {
+          errors.push(
+            `${ctx}: draftPolicy.requiresStatusSource=true is unreachable (no eligible native-status turret or co-draftable status-source card)`,
           );
         }
       }
@@ -5880,7 +5979,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
 
       // [R28-D4] #45 slag_contagion_spread lacks a status-source prerequisite when cleanTargetDamageMultiplier < 1
       if (eff.kind === 'slag_contagion_spread' && isFiniteNum(eff.cleanTargetDamageMultiplier) && eff.cleanTargetDamageMultiplier < 1 - 1e-9) {
-        const hasStatusGate = expCard.draftPolicy.requiresBurnSource === true;
+        const hasStatusGate =
+          expCard.draftPolicy.requiresBurnSource === true ||
+          expCard.draftPolicy.requiresStatusSource === true;
         const nonNativeCount = bundle.turrets.filter(
           (t) =>
             !expExcl.has(t.id) &&
@@ -5964,11 +6065,13 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             }
           }
           const surgeEff = baseCard.ruleHook.effects.find((e) => e !== null && typeof e === 'object' && e.kind === 'tide_rush_wager');
+          const minTriggerLoss = isFiniteNum(eff.minHullLossRatioOnTrigger) ? eff.minHullLossRatioOnTrigger : 0;
           if (
             surgeEff !== undefined &&
             surgeEff.kind === 'tide_rush_wager' &&
             isFiniteNum(surgeEff.cleanClearMaxHullLossRatio) &&
-            surgeEff.cleanClearMaxHullLossRatio > 0
+            surgeEff.cleanClearMaxHullLossRatio > 0 &&
+            minTriggerLoss <= surgeEff.cleanClearMaxHullLossRatio + 1e-9
           ) {
             warnings.push(
               `expansionCard[${expCard.id}]: lethal 1-HP clamp co-drafts with ${baseCard.id} (clamped hullLossInTide = hpBefore - 1 can grant clean-clear bounty after a lethal breach)`,

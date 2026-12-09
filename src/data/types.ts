@@ -422,6 +422,8 @@ export interface DraftPolicy {
   readonly exclusiveGroup?: string;
   /** When true, card is only eligible if the turret has native burn or owns a burn-source card. */
   readonly requiresBurnSource?: boolean;
+  /** When true, card is only eligible if the build provides an active negative status source (native burn or status-inflicting card). */
+  readonly requiresStatusSource?: boolean;
   /** Bidirectional card-ID exclusions (if either card is owned, neither may be drafted). */
   readonly conflictsWithCardIds?: readonly string[];
 }
@@ -519,6 +521,8 @@ export type DraftCategoryBalanceMode = 'auto' | 'strict' | 'proportional';
 export interface CardEligibilityContext {
   /** Explicit override for whether the build has an active burn source. When omitted, inferred from turret native burn and owned burn-source cards. */
   readonly hasBurnSource?: boolean;
+  /** Explicit override for whether the build has an active negative status source. When omitted, inferred from turret native burn and owned status-source cards. */
+  readonly hasStatusSource?: boolean;
   /** Optional external owned card IDs (in addition to positive entries in ownedStacks) used for bidirectional conflictsWithCardIds and burn-source inference. */
   readonly ownedCardIds?: ReadonlySet<string>;
   /** Optional full card catalog used to resolve reverse conflictsWithCardIds and burn sources when `cards` is a filtered subset. */
@@ -539,6 +543,8 @@ export interface DraftOfferOptions<TCard extends DraftableCardDef = UpgradeCardD
   readonly maxBudgetSpread?: number;
   /** Explicit burn-source override for requiresBurnSource cards (auto-inferred when omitted). */
   readonly hasBurnSource?: boolean;
+  /** Explicit status-source override for requiresStatusSource cards (auto-inferred when omitted). */
+  readonly hasStatusSource?: boolean;
   /** Optional external owned card IDs used alongside ownedStacks for bidirectional conflictsWithCardIds. */
   readonly ownedCardIds?: ReadonlySet<string>;
   /** Optional full catalog for reverse conflict & burn-source resolution when `cards` is a subset. */
