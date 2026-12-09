@@ -2381,4 +2381,216 @@ describe('R38-A Complete Audio Zero-GC & Pierce Coalescing ([R41-J1] & [R41-J2])
 
     engine.dispose();
   });
+
+  it('[Audit-56982f9 · P2-1/P2-2/P3-1] guards commitVoice, stopAllVoices, prepareVoiceSlot, and onEndedHandler against synchronous resetRun()/dispose() re-entrancy', () => {
+    // --- Case A (P2-1): re-entrant resetRun() & dispose() during src.onended setter in commitVoice() ---
+    {
+      const ctx = new CaptureAudioContext(44100);
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        maxVoices: 4,
+        seed: 0x569821,
+      });
+      engine.unlock();
+      ctx.markGraphInitialized();
+      ctx.currentTime = 5.0;
+
+      const origCreateOsc = ctx.createOscillator.bind(ctx);
+      const spyReset = vi.spyOn(ctx, 'createOscillator').mockImplementationOnce(() => {
+        const osc = origCreateOsc();
+        Object.defineProperty(osc, 'onended', {
+          configurable: true,
+          get() {
+            return null;
+          },
+          set() {
+            engine.resetRun();
+          },
+        });
+        return osc;
+      });
+      const playedBefore = engine.getTelemetry().playedCount;
+      expect(engine.playVolatileDetonate()).toBe(false);
+      spyReset.mockRestore();
+      expect(engine.getTelemetry().playedCount).toBe(playedBefore);
+      expect(engine.getTelemetry().activeVoices).toBe(0);
+      expect((Reflect.get(engine, 'lastPlayedMs') as Map<string, number>).size).toBe(0);
+
+      // Re-entrant dispose() during src.onended setter must also return false and not pollute playedCount
+      ctx.currentTime = 6.0;
+      const spyDispose = vi.spyOn(ctx, 'createOscillator').mockImplementationOnce(() => {
+        const osc = origCreateOsc();
+        Object.defineProperty(osc, 'onended', {
+          configurable: true,
+          get() {
+            return null;
+          },
+          set() {
+            engine.dispose();
+          },
+        });
+        return osc;
+      });
+      expect(engine.playVolatileDetonate()).toBe(false);
+      spyDispose.mockRestore();
+      expect(engine.getTelemetry().playedCount).toBe(playedBefore);
+      expect(engine.getTelemetry().activeVoices).toBe(0);
+    }
+
+    // --- Case B (P2-2a): stopAllVoices() with >= 2 active voices must not kill new-run voice spawned via re-entrant resetRun() ---
+    {
+      const ctx = new CaptureAudioContext(44100);
+      let engineRef: ProceduralSoundEngine | null = null;
+      let hookNextStopResetAndReplay = false;
+      const origCreateOsc = ctx.createOscillator.bind(ctx);
+      ctx.createOscillator = () => {
+        const osc = origCreateOsc();
+        if (hookNextStopResetAndReplay) {
+          hookNextStopResetAndReplay = false;
+          const origStop = osc.stop.bind(osc);
+          osc.stop = (when?: number): void => {
+            origStop(when);
+            if (when === undefined && engineRef !== null) {
+              const target = engineRef;
+              engineRef = null;
+              target.resetRun();
+              target.playBossWarningHorn(2);
+            }
+          };
+        }
+        return osc;
+      };
+
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        maxVoices: 4,
+        seed: 0x569822,
+      });
+      engineRef = engine;
+      engine.unlock();
+      ctx.markGraphInitialized();
+      ctx.currentTime = 10.0;
+
+      // V1 at index 0, V2 (hooked) at index 1
+      expect(engine.playOverheatBlast()).toBe(true);
+      hookNextStopResetAndReplay = true;
+      expect(engine.playBossWarningHorn(1)).toBe(true);
+      expect(engine.getTelemetry().activeVoices).toBe(2);
+
+      // Releasing V2 (i=1) triggers resetRun() + spawns new-run V3 at index 0; outer stopAllVoices must break instead of killing V3
+      engine.stopAllVoices();
+      expect(engine.getTelemetry().activeVoices).toBe(1);
+      expect(engine.stopAllVoices()).toBe(1);
+      expect(engine.getTelemetry().activeVoices).toBe(0);
+      engine.dispose();
+    }
+
+    // --- Case C (P2-2b): prepareVoiceSlot() must abort old-run voice if pruneExpiredVoices() re-enters resetRun() ---
+    {
+      const ctx = new CaptureAudioContext(44100);
+      let engineRef: ProceduralSoundEngine | null = null;
+      let hookNextStopReset = false;
+      const origCreateOsc = ctx.createOscillator.bind(ctx);
+      ctx.createOscillator = () => {
+        const osc = origCreateOsc();
+        if (hookNextStopReset) {
+          hookNextStopReset = false;
+          const origStop = osc.stop.bind(osc);
+          osc.stop = (when?: number): void => {
+            origStop(when);
+            if (when === undefined && engineRef !== null) {
+              const target = engineRef;
+              engineRef = null;
+              target.resetRun();
+            }
+          };
+        }
+        return osc;
+      };
+
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        maxVoices: 4,
+        seed: 0x569823,
+      });
+      engineRef = engine;
+      engine.unlock();
+      ctx.markGraphInitialized();
+      ctx.currentTime = 20.0;
+
+      hookNextStopReset = true;
+      expect(engine.playOverheatBlast()).toBe(true);
+      expect(engine.getTelemetry().activeVoices).toBe(1);
+      const playedBefore = engine.getTelemetry().playedCount;
+
+      // Advance clock past V1 expiry so prepareVoiceSlot's pruneExpiredVoices triggers safeStop -> resetRun()
+      ctx.currentTime = 30.0;
+      expect(engine.playVolatileDetonate()).toBe(false);
+      expect(engine.getTelemetry().activeVoices).toBe(0);
+      expect(engine.getTelemetry().playedCount).toBe(playedBefore);
+      expect((Reflect.get(engine, 'lastPlayedMs') as Map<string, number>).size).toBe(0);
+      engine.dispose();
+    }
+
+    // --- Case D (P3-1): onEndedHandler ABA guard when disconnect() re-enters resetRun() + replays into reused FIFO pooled slot ---
+    {
+      const ctx = new CaptureAudioContext(44100);
+      let engineRef: ProceduralSoundEngine | null = null;
+      let capturedFirstOsc: CaptureOscillatorNode | null = null;
+      const origCreateOsc = ctx.createOscillator.bind(ctx);
+      ctx.createOscillator = () => {
+        const osc = origCreateOsc();
+        if (capturedFirstOsc === null) {
+          capturedFirstOsc = osc;
+          const origDisconnect = osc.disconnect.bind(osc);
+          osc.disconnect = (): void => {
+            origDisconnect();
+            if (engineRef !== null) {
+              const target = engineRef;
+              engineRef = null;
+              target.resetRun();
+              // freeVoicePool is a FIFO ring buffer with initial capacity maxVoices + 1 = 2 ([S0, S1]):
+              // after V1 (S0) returns to tail, consume & release S1 once so head advances back to S0,
+              // then V2 genuinely reuses the exact same S0 slot object with a newer generation.
+              expect(target.playOverheatBlast()).toBe(true);
+              expect(target.stopAllVoices()).toBe(1);
+              expect(target.playOverheatLockedClick()).toBe(true);
+            }
+          };
+        }
+        return osc;
+      };
+
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        maxVoices: 1,
+        seed: 0x569824,
+      });
+      engineRef = engine;
+      engine.unlock();
+      ctx.markGraphInitialized();
+      ctx.currentTime = 40.0;
+
+      expect(engine.playOverheatLockedClick()).toBe(true);
+      expect(engine.getTelemetry().activeVoices).toBe(1);
+      expect(capturedFirstOsc).not.toBeNull();
+      const v1Slot = (Reflect.get(engine, 'activeVoiceHandles') as ReadonlyArray<unknown>)[0];
+      expect(v1Slot).toBeDefined();
+
+      // Trigger V1's onended -> safeDisconnect re-enters resetRun(), cycles S1, and replays V2 (2 sources: 1 osc + 1 noise) into the SAME S0 slot;
+      // stale handler must NOT decrement V2's remainingSources (must stay 2, not 1) or release V2
+      const firstOsc = capturedFirstOsc as unknown as CaptureOscillatorNode;
+      firstOsc.triggerEnded();
+      expect(engine.getTelemetry().activeVoices).toBe(1);
+      const activeHandles = Reflect.get(engine, 'activeVoiceHandles') as Array<{
+        remainingSources: number;
+      }>;
+      expect(activeHandles).toHaveLength(1);
+      expect(activeHandles[0]).toBe(v1Slot);
+      expect(activeHandles[0]?.remainingSources).toBe(2);
+      expect(engine.stopAllVoices()).toBe(1);
+      expect(engine.getTelemetry().activeVoices).toBe(0);
+      engine.dispose();
+    }
+  });
 });

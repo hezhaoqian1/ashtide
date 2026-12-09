@@ -338,11 +338,15 @@ function createPooledScheduledSource(slot: PooledVoiceHandle): PooledScheduledSo
           return;
         }
       }
+      const expectedGeneration = entry.generation;
       entry.ended = true;
       const src = entry.source;
       entry.source = null;
       safeClearOnEnded(src);
       safeDisconnect(src);
+      if (!slot.active || slot.generation !== expectedGeneration) {
+        return;
+      }
       slot.remainingSources -= 1;
       if (slot.remainingSources <= 0) {
         slot.release(false);
@@ -983,9 +987,13 @@ export class ProceduralSoundEngine {
     if (this.disposed) {
       return 0;
     }
+    const epochBefore = this.runEpoch;
     const handles = this.activeVoiceHandles;
     let stopped = 0;
     for (let i = handles.length - 1; i >= 0; i -= 1) {
+      if (this.disposed || this.runEpoch !== epochBefore) {
+        break;
+      }
       const handle = handles[i];
       if (handle !== undefined) {
         handle.release(true);
@@ -1000,7 +1008,11 @@ export class ProceduralSoundEngine {
       return;
     }
     this.runEpoch += 1;
+    const myEpoch = this.runEpoch;
     this.stopAllVoices();
+    if (this.disposed || this.runEpoch !== myEpoch) {
+      return;
+    }
     this.lastPlayedMs.clear();
 
     const prepared = this.preparedSlotScratch;
@@ -5110,9 +5122,13 @@ export class ProceduralSoundEngine {
   }
 
   private pruneExpiredVoices(nowSec: number): number {
+    const epochBefore = this.runEpoch;
     const handles = this.activeVoiceHandles;
     let pruned = 0;
     for (let i = handles.length - 1; i >= 0; i -= 1) {
+      if (this.disposed || this.runEpoch !== epochBefore) {
+        break;
+      }
       const handle = handles[i];
       if (handle !== undefined && nowSec >= handle.expiresAtSec) {
         handle.release(true);
@@ -5151,6 +5167,7 @@ export class ProceduralSoundEngine {
     priority: VoicePriority,
     singleVoice = false,
   ): PreparedVoiceSlot | null {
+    const runEpochBefore = this.runEpoch;
     const nowSec = this.getSafeCurrentTime();
     const nowMs = nowSec * 1000;
     if (throttleMs > 0) {
@@ -5162,6 +5179,9 @@ export class ProceduralSoundEngine {
     }
 
     this.pruneExpiredVoices(nowSec);
+    if (this.disposed || this.runEpoch !== runEpochBefore) {
+      return null;
+    }
 
     let preemptCandidate: ActiveVoiceHandle | null = null;
     if (singleVoice) {
@@ -5189,7 +5209,7 @@ export class ProceduralSoundEngine {
     slot.priority = priority;
     slot.nowSec = nowSec;
     slot.nowMs = nowMs;
-    slot.runEpoch = this.runEpoch;
+    slot.runEpoch = runEpochBefore;
     slot.preemptCandidate = preemptCandidate;
     return slot;
   }
@@ -5742,8 +5762,15 @@ export class ProceduralSoundEngine {
       return false;
     }
 
+    if (this.disposed || this.runEpoch !== runEpochBefore) {
+      if (voiceSlot.active && voiceSlot.generation === generation) {
+        this.releaseVoiceSlot(voiceSlot, true);
+      }
+      return false;
+    }
+
     this.playedCount += 1;
-    if (throttleMs > 0 && !this.disposed && this.runEpoch === runEpochBefore) {
+    if (throttleMs > 0) {
       this.lastPlayedMs.set(throttleKey, nowMs);
     }
 
