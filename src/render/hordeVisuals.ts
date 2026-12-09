@@ -19,6 +19,7 @@ export const SWARM_LOD_ACTIVE_THRESHOLD = 36;
 export const NEAR_BREACH_DETAIL_OFFSET_Y = 220;
 export const DENSE_HORDE_HP_BAR_DECLUTTER_THRESHOLD = 12;
 export const STANDARD_FULL_HP_BAR_MAX_ACTIVE = 11;
+export const DENSE_ELITE_HP_BAR_DECLUTTER_THRESHOLD = 24;
 export const SWARM_LOD_HP_BAR_MIN_Y = 150;
 export const ELITE_ARMOR_THRESHOLD = 12;
 
@@ -554,23 +555,31 @@ export function shouldDrawEntityHealthBar(
   lodTier: EntityLodTier,
   activeCount: number,
 ): boolean {
-  if (
-    lodTier === 'elite' ||
-    entity.isBoss ||
-    isEliteArchetype(entity.archetype) ||
-    sanitizeNonNegative(entity.shield) > 0
-  ) {
+  if (entity.isBoss || entity.enraged === true) {
     return true;
   }
 
   const safeMaxHp = sanitizeNonNegative(entity.maxHp);
   const safeHp = sanitizeFinite(entity.hp, safeMaxHp);
+  const safeMaxShield = sanitizeNonNegative(entity.maxShield);
+  const safeShield = sanitizeFinite(entity.shield, safeMaxShield);
   const safeCount = sanitizeNonNegative(activeCount);
 
+  const hpDamaged = safeMaxHp > 0 && safeHp < safeMaxHp;
+  const shieldDamaged = safeMaxShield > 0 && safeShield < safeMaxShield;
+  const isDamaged = hpDamaged || shieldDamaged;
+
+  if (lodTier === 'elite' || isEliteArchetype(entity.archetype) || safeShield > 0) {
+    return isDamaged || safeCount < DENSE_ELITE_HP_BAR_DECLUTTER_THRESHOLD;
+  }
+
   if (lodTier === 'standard') {
-    return safeHp < safeMaxHp || safeCount < DENSE_HORDE_HP_BAR_DECLUTTER_THRESHOLD;
+    return isDamaged || safeCount < DENSE_HORDE_HP_BAR_DECLUTTER_THRESHOLD;
   }
 
   const safeY = sanitizeFinite(entity.y, 0);
-  return safeMaxHp > 0 && safeHp < safeMaxHp * 0.99 && safeY >= SWARM_LOD_HP_BAR_MIN_Y;
+  return (
+    (safeMaxHp > 0 && safeHp < safeMaxHp * 0.99 && safeY >= SWARM_LOD_HP_BAR_MIN_Y) ||
+    shieldDamaged
+  );
 }

@@ -2063,8 +2063,28 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       const flareLod = classifyHordeEntityLod({ ...flareSkitterSnap, y: yPos }, 80, DEFAULT_DEFENSE_LINE_Y);
       expect(kilnLod).toBe('elite');
       expect(flareLod).toBe('elite');
-      expect(shouldDrawEntityHealthBar({ ...kilnRamSnap, y: yPos }, kilnLod, 80)).toBe(true);
-      expect(shouldDrawEntityHealthBar({ ...flareSkitterSnap, y: yPos }, flareLod, 80)).toBe(true);
+      // Sparse/moderate activeCount (< 24): full-HP elite bars remain visible
+      expect(shouldDrawEntityHealthBar({ ...kilnRamSnap, y: yPos }, kilnLod, 12)).toBe(true);
+      expect(shouldDrawEntityHealthBar({ ...flareSkitterSnap, y: yPos }, flareLod, 12)).toBe(true);
+      // Dense activeCount (80 >= 24): untouched elites declutter; damaged or enraged immediately display
+      expect(shouldDrawEntityHealthBar({ ...kilnRamSnap, y: yPos }, kilnLod, 80)).toBe(false);
+      expect(shouldDrawEntityHealthBar({ ...flareSkitterSnap, y: yPos }, flareLod, 80)).toBe(false);
+      expect(
+        shouldDrawEntityHealthBar({ ...kilnRamSnap, y: yPos, hp: kilnRamSnap.maxHp - 5 }, kilnLod, 80),
+      ).toBe(true);
+      expect(
+        shouldDrawEntityHealthBar({ ...kilnRamSnap, y: yPos, enraged: true }, kilnLod, 80),
+      ).toBe(true);
+      expect(
+        shouldDrawEntityHealthBar(
+          { ...flareSkitterSnap, y: yPos, hp: flareSkitterSnap.maxHp - 5 },
+          flareLod,
+          80,
+        ),
+      ).toBe(true);
+      expect(
+        shouldDrawEntityHealthBar({ ...flareSkitterSnap, y: yPos, enraged: true }, flareLod, 80),
+      ).toBe(true);
     }
     // Routine crawler still enters swarm_lod at activeCount = 80, y = 200
     expect(classifyHordeEntityLod(routineDraggerSnap, 80, DEFAULT_DEFENSE_LINE_Y)).toBe('swarm_lod');

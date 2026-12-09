@@ -5,6 +5,7 @@ import {
   DEFAULT_HORIZON_Y,
   DEFAULT_ROAD_LEFT,
   DEFAULT_ROAD_RIGHT,
+  DENSE_ELITE_HP_BAR_DECLUTTER_THRESHOLD,
   DENSE_HORDE_HP_BAR_DECLUTTER_THRESHOLD,
   HORIZON_DUST_COLORS,
   HORIZON_EYE_PULSE_MAX_HZ,
@@ -455,7 +456,7 @@ describe('hordeVisuals: horizon presence, elite clarity, and 200-entity LOD', ()
 
         if (tier === 'elite') {
           eliteCount += 1;
-          expect(drawBar).toBe(true);
+          expect(drawBar).toBe(entity.isBoss);
           if (drawBar) eliteBarsDrawn += 1;
         } else if (tier === 'standard') {
           standardCount += 1;
@@ -474,7 +475,8 @@ describe('hordeVisuals: horizon presence, elite clarity, and 200-entity LOD', ()
       }
 
       expect(eliteCount).toBe(25);
-      expect(eliteBarsDrawn).toBe(25);
+      // At activeCount = 200 (>= 24), only the 1 Boss draws an untouched full-HP bar; the 24 untouched non-Boss elites declutter
+      expect(eliteBarsDrawn).toBe(1);
       expect(standardCount).toBe(40);
       expect(swarmLodCount).toBe(135);
       expect(skippedUndamagedFarBars).toBeGreaterThan(100);
@@ -483,11 +485,12 @@ describe('hordeVisuals: horizon presence, elite clarity, and 200-entity LOD', ()
       const farGrunt = makeEntity({ archetype: 'crawler', y: 120, hp: 60, maxHp: 60 });
       expect(classifyHordeEntityLod(farGrunt, 36, DEFAULT_DEFENSE_LINE_Y)).toBe('standard');
       expect(DENSE_HORDE_HP_BAR_DECLUTTER_THRESHOLD).toBe(12);
+      expect(DENSE_ELITE_HP_BAR_DECLUTTER_THRESHOLD).toBe(24);
       expect(STANDARD_FULL_HP_BAR_MAX_ACTIVE).toBe(11);
       expect(shouldDrawEntityHealthBar(farGrunt, 'standard', 11)).toBe(true);
       expect(shouldDrawEntityHealthBar(farGrunt, 'standard', 12)).toBe(false);
 
-      // Shielded entity always draws its health/shield bar
+      // Shielded entity shows full-shield bar when sparse (< 24), declutters untouched at >= 24, and immediately shows when shield-damaged or broken
       const shieldedGrunt = makeEntity({
         archetype: 'crawler',
         y: 120,
@@ -496,7 +499,23 @@ describe('hordeVisuals: horizon presence, elite clarity, and 200-entity LOD', ()
         shield: 15,
         maxShield: 15,
       });
-      expect(shouldDrawEntityHealthBar(shieldedGrunt, 'swarm_lod', 200)).toBe(true);
+      for (const sparseCount of [1, 12, 23]) {
+        expect(shouldDrawEntityHealthBar(shieldedGrunt, 'elite', sparseCount)).toBe(true);
+        expect(shouldDrawEntityHealthBar(shieldedGrunt, 'swarm_lod', sparseCount)).toBe(true);
+      }
+      for (const denseCount of [24, 30, 80, 200]) {
+        expect(shouldDrawEntityHealthBar(shieldedGrunt, 'elite', denseCount)).toBe(false);
+        expect(shouldDrawEntityHealthBar(shieldedGrunt, 'swarm_lod', denseCount)).toBe(false);
+        expect(
+          shouldDrawEntityHealthBar({ ...shieldedGrunt, shield: 10 }, 'elite', denseCount),
+        ).toBe(true);
+        expect(
+          shouldDrawEntityHealthBar({ ...shieldedGrunt, shield: 0 }, 'elite', denseCount),
+        ).toBe(true);
+        expect(
+          shouldDrawEntityHealthBar({ ...shieldedGrunt, shield: 0 }, 'swarm_lod', denseCount),
+        ).toBe(true);
+      }
     });
 
     it('runs 200 entity classifications + health-bar/marker queries + horizon update in < 2ms', () => {
@@ -599,33 +618,87 @@ describe('hordeVisuals: horizon presence, elite clarity, and 200-entity LOD', ()
           expect(shouldDrawEntityHealthBar(shielded, 'standard', sparseCount)).toBe(true);
         }
 
-        // Dense counts (>= 12) suppress untouched fodder bars while retaining damaged & shielded targets
-        for (const denseCount of [12, 17, 25, 30, 36]) {
-          expect(shouldDrawEntityHealthBar(untouched, 'standard', denseCount)).toBe(false);
-          expect(shouldDrawEntityHealthBar(damaged, 'standard', denseCount)).toBe(true);
-          expect(shouldDrawEntityHealthBar(shielded, 'standard', denseCount)).toBe(true);
+        // Mid-density counts ([12, 23]): suppress untouched fodder bars while keeping damaged & untouched shielded targets visible (< 24)
+        for (const midDenseCount of [12, 17, 23]) {
+          expect(shouldDrawEntityHealthBar(untouched, 'standard', midDenseCount)).toBe(false);
+          expect(shouldDrawEntityHealthBar(damaged, 'standard', midDenseCount)).toBe(true);
+          expect(shouldDrawEntityHealthBar(shielded, 'standard', midDenseCount)).toBe(true);
+        }
+
+        // Dense counts (>= 24): declutter untouched shielded units while immediately showing damaged HP, damaged shield, broken shield, and enraged
+        const shieldDamaged = { ...shielded, shield: 6 };
+        const shieldBroken = { ...shielded, shield: 0 };
+        const enragedFodder = { ...untouched, enraged: true };
+        for (const highDenseCount of [24, 30, 80, 200]) {
+          expect(shouldDrawEntityHealthBar(untouched, 'standard', highDenseCount)).toBe(false);
+          expect(shouldDrawEntityHealthBar(damaged, 'standard', highDenseCount)).toBe(true);
+          expect(shouldDrawEntityHealthBar(shielded, 'standard', highDenseCount)).toBe(false);
+          expect(shouldDrawEntityHealthBar(shieldDamaged, 'standard', highDenseCount)).toBe(true);
+          expect(shouldDrawEntityHealthBar(shieldBroken, 'standard', highDenseCount)).toBe(true);
+          expect(shouldDrawEntityHealthBar(enragedFodder, 'standard', highDenseCount)).toBe(true);
         }
       }
     });
 
-    it('always keeps HP bars visible for Boss, warden, armored, splitter, and spitter even at full HP in dense hordes', () => {
-      const protectedCases: readonly HordeEntitySnapshot[] = [
+    it('declutters untouched non-Boss elites at >= 24 while always keeping Boss, damaged, shield-damaged/broken, and enraged bars visible', () => {
+      const bossCases: readonly HordeEntitySnapshot[] = [
         makeEntity({ archetype: 'warden', isBoss: true, hp: 800, maxHp: 800 }),
-        makeEntity({ archetype: 'warden', isBoss: false, hp: 300, maxHp: 300 }),
         makeEntity({ archetype: 'crawler', isBoss: true, hp: 500, maxHp: 500 }),
-        makeEntity({ archetype: 'armored', isBoss: false, hp: 140, maxHp: 140, armor: 18 }),
+      ];
+      for (const boss of bossCases) {
+        expect(classifyHordeEntityLod(boss, 24, DEFAULT_DEFENSE_LINE_Y)).toBe('elite');
+        for (const count of [1, 12, 23, 24, 30, 80, 200]) {
+          expect(shouldDrawEntityHealthBar(boss, 'elite', count)).toBe(true);
+          expect(shouldDrawEntityHealthBar(boss, 'standard', count)).toBe(true);
+        }
+      }
+
+      const eliteCases: readonly HordeEntitySnapshot[] = [
+        makeEntity({ archetype: 'warden', isBoss: false, hp: 300, maxHp: 300, shield: 80, maxShield: 80 }),
+        makeEntity({ archetype: 'armored', isBoss: false, hp: 140, maxHp: 140, armor: 18, shield: 60, maxShield: 60 }),
         makeEntity({ archetype: 'splitter', isBoss: false, hp: 110, maxHp: 110 }),
         makeEntity({ archetype: 'spitter', isBoss: false, hp: 90, maxHp: 90 }),
       ];
 
-      for (const entity of protectedCases) {
+      for (const entity of eliteCases) {
         const tier = classifyHordeEntityLod(entity, 24, DEFAULT_DEFENSE_LINE_Y);
         expect(tier).toBe('elite');
-        for (const count of [1, 12, 24, 30, 200]) {
+
+        // Sparse/moderate (< 24): untouched elites keep full bars visible
+        for (const count of [1, 12, 23]) {
           expect(shouldDrawEntityHealthBar(entity, 'elite', count)).toBe(true);
           expect(shouldDrawEntityHealthBar(entity, 'standard', count)).toBe(true);
         }
+
+        // Dense (>= 24): untouched elites declutter; HP-damaged, shield-damaged, broken-shield, and enraged immediately show
+        for (const count of [24, 30, 80, 200]) {
+          expect(shouldDrawEntityHealthBar(entity, 'elite', count)).toBe(false);
+          expect(shouldDrawEntityHealthBar(entity, 'standard', count)).toBe(false);
+          expect(shouldDrawEntityHealthBar({ ...entity, hp: entity.maxHp - 1 }, 'elite', count)).toBe(true);
+          expect(shouldDrawEntityHealthBar({ ...entity, enraged: true }, 'elite', count)).toBe(true);
+          if (entity.maxShield > 0) {
+            expect(
+              shouldDrawEntityHealthBar({ ...entity, shield: entity.maxShield - 10 }, 'elite', count),
+            ).toBe(true);
+            expect(
+              shouldDrawEntityHealthBar({ ...entity, shield: 0 }, 'elite', count),
+            ).toBe(true);
+          }
+        }
       }
+
+      // Non-finite safety: malformed HP/shield/activeCount fail-safe to sparse without false positives or crashes
+      const nanElite = makeEntity({
+        archetype: 'armored',
+        hp: Number.NaN,
+        maxHp: 100,
+        shield: Number.NaN,
+        maxShield: 50,
+      });
+      expect(shouldDrawEntityHealthBar(nanElite, 'elite', 80)).toBe(false);
+      expect(shouldDrawEntityHealthBar(nanElite, 'elite', Number.NaN)).toBe(true);
+      expect(shouldDrawEntityHealthBar(nanElite, 'elite', Number.POSITIVE_INFINITY)).toBe(true);
+      expect(shouldDrawEntityHealthBar(nanElite, 'elite', Number.NEGATIVE_INFINITY)).toBe(true);
     });
   });
 

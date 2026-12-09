@@ -104,6 +104,7 @@ import {
   ClimaxVictoryOutroController,
   DEFAULT_ACCESSIBILITY,
   DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+  DENSE_ELITE_HP_BAR_DECLUTTER_THRESHOLD,
   DamageNumberPool,
   DenseDamageAggregator,
   HitFlashController,
@@ -19862,14 +19863,24 @@ export class AshtideScene extends Phaser.Scene {
           barSafeTopY,
         );
         if (barLayout.visible) {
-          const barW = Math.max(28, r * 2);
+          const compactDenseSwarmBar =
+            hasFastTri &&
+            Number.isFinite(activeCount) &&
+            activeCount >= DENSE_ELITE_HP_BAR_DECLUTTER_THRESHOLD;
+          const barW = compactDenseSwarmBar
+            ? Math.max(24, Math.round(r * 1.75))
+            : Math.max(28, r * 2);
           const barH = 4;
           const barX = clamp(renderX - barW * 0.5, ROAD_LEFT + 2, ROAD_RIGHT - barW - 2);
           const barY = barLayout.barY;
           const hpRatio = asher.maxHp > 0 ? clamp(asher.hp / asher.maxHp, 0, 1) : 0;
           if (hasFastTri) {
             g.fillStyle(0x94a3b8, 0.85);
-            g.fillRect(barX - 1.5, barY - 1.5, barW + 3, barH + 3);
+            if (compactDenseSwarmBar) {
+              g.fillRect(barX - 1, barY - 1, barW + 2, barH + 2);
+            } else {
+              g.fillRect(barX - 1.5, barY - 1.5, barW + 3, barH + 3);
+            }
             g.fillStyle(0x06080c, 0.95);
             g.fillRect(barX, barY, barW, barH);
             if (hpRatio > 0) {
@@ -22152,21 +22163,43 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
 
-    const barW = Math.max(36, r * 2.25);
-    const barH = asher.isBoss ? 8 : 6;
+    const compactDenseBar =
+      !asher.isBoss &&
+      Number.isFinite(activeCount) &&
+      activeCount >= DENSE_ELITE_HP_BAR_DECLUTTER_THRESHOLD;
+    const barW = compactDenseBar ? Math.max(28, Math.round(r * 1.8)) : Math.max(36, r * 2.25);
+    const barH = asher.isBoss ? 8 : compactDenseBar ? 4 : 6;
+    const rimPad = compactDenseBar ? 1 : 1.5;
+    const rimAlpha = 0.85;
+    const shH = compactDenseBar ? 3 : 4;
+    const shGap = 2;
     const isGlassCoreHeavyShield =
       !isWarden && asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3;
     const hpW = isGlassCoreHeavyShield ? Math.round(barW * 0.6) : barW;
     const hpX = clamp(renderX - hpW * 0.5, ROAD_LEFT + 2, ROAD_RIGHT - hpW - 2);
-    const barY = barLayout.barY;
+    const shY =
+      hasShield && barLayout.shY !== null
+        ? compactDenseBar
+          ? barLayout.flippedBelow
+            ? barLayout.shY
+            : barLayout.barY + 1 - shH - shGap
+          : barLayout.shY
+        : null;
+    const barY = compactDenseBar
+      ? barLayout.flippedBelow
+        ? hasShield && shY !== null
+          ? shY + shH + shGap
+          : barLayout.barY
+        : barLayout.barY + 1
+      : barLayout.barY;
 
     // Outer WCAG 1.4.11 (>= 3.0:1) light-slate rim + dark trough (zero strokeRect on WebGL fast path)
     if (hasFastTri) {
-      g.fillStyle(0x94a3b8, 0.85);
-      g.fillRect(hpX - 1.5, barY - 1.5, hpW + 3, barH + 3);
+      g.fillStyle(0x94a3b8, rimAlpha);
+      g.fillRect(hpX - rimPad, barY - rimPad, hpW + rimPad * 2, barH + rimPad * 2);
     } else {
       g.fillStyle(0x06080c, 0.92);
-      g.fillRect(hpX - 1.5, barY - 1.5, hpW + 3, barH + 3);
+      g.fillRect(hpX - rimPad, barY - rimPad, hpW + rimPad * 2, barH + rimPad * 2);
     }
     g.fillStyle(0x0c0e13, 1);
     g.fillRect(hpX, barY, hpW, barH);
@@ -22209,17 +22242,15 @@ export class AshtideScene extends Phaser.Scene {
 
     if (!hasFastTri) {
       // Crisp light-slate border (WCAG 1.4.11 >= 3.0:1 over dark backing & asphalt)
-      g.lineStyle(1.5, 0x94a3b8, 0.85);
-      g.strokeRect(hpX - 1.5, barY - 1.5, hpW + 3, barH + 3);
+      g.lineStyle(rimPad, 0x94a3b8, rimAlpha);
+      g.strokeRect(hpX - rimPad, barY - rimPad, hpW + rimPad * 2, barH + rimPad * 2);
     }
-    // Flush 4px bright cyan shield bar directly above HP bar (wider 1.22x proportion cue for glass-core heavy-shield enemies;
+    // Flush bright cyan shield bar directly above HP bar (wider 1.22x proportion cue for glass-core heavy-shield enemies;
     // #9 ash-warder uses its teal-emerald identity palette to distinguish snipeable Bulwark emitters from Boss/Aegis sky-cyan)
-    if (hasShield && barLayout.shY !== null) {
+    if (hasShield && shY !== null) {
       const shRatio = clamp(asher.shield / asher.maxShield, 0, 1);
       const shW = isGlassCoreHeavyShield ? Math.round(barW * 1.22) : barW;
       const shX = clamp(renderX - shW * 0.5, ROAD_LEFT + 2, ROAD_RIGHT - shW - 2);
-      const shH = 4;
-      const shY = barLayout.shY;
       const isAshWarderShieldBar = asher.kind === 'ash-warder';
       const shBorderColor = isAshWarderShieldBar
         ? asherFlashIntensity > 0
@@ -22232,7 +22263,7 @@ export class AshtideScene extends Phaser.Scene {
         ? 0.88 + 0.12 * asherFlashIntensity
         : 0.85 + 0.15 * asherFlashIntensity;
       g.fillStyle(shBorderColor, shBorderAlpha);
-      g.fillRect(shX - 1.5, shY - 1, shW + 3, shH + 2);
+      g.fillRect(shX - rimPad, shY - 1, shW + rimPad * 2, shH + 2);
       g.fillStyle(isAshWarderShieldBar ? 0x0c2422 : 0x0c1f2e, 1);
       g.fillRect(shX, shY, shW, shH);
       g.fillStyle(isAshWarderShieldBar ? 0x2dd4bf : 0x38bdf8, 1);
