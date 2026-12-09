@@ -701,7 +701,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
   it('#29 ballistics-guardrail-bankshot: unbanked 0.80x, 1 mirror bounce preserving hitIds +1 pierce +10% shred 1.25x range 1.12x dmg, max 1 bounce, upward slope anti-loop', () => {
     const eff = getExpansionEffect('ballistics-guardrail-bankshot', 'guardrail_bankshot_ricochet');
     const card = EXPANSION_CARD_BY_ID['ballistics-guardrail-bankshot']!;
-    expect(card.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'tidereel', 'ashrain']);
+    expect(card.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'tidereel', 'ashrain', 'mawbore']);
     expect(eff.bankedDamageMultiplier).toBe(1.01);
     expect(eff.bankedPierceBonus).toBe(1);
     expect(eff.bankedArmorShredBonus).toBe(0);
@@ -3195,7 +3195,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
 
   it('[Audit #3] #29 guardrail-bankshot & global anti-nuke guardrail: ashrain excluded, bounce resets piercedCount, ashlance native ramp capped at 6, mawbore falloff preserved, and stacked expansion mult soft-capped <= 5.5x (baseline untouched)', () => {
     const card29 = EXPANSION_CARD_BY_ID['ballistics-guardrail-bankshot']!;
-    expect(card29.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'tidereel', 'ashrain']);
+    expect(card29.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'tidereel', 'ashrain', 'mawbore']);
 
     // 1. commitGuardrailBounce resets piercedCount = 0 after pre-bounce pierces!
     const lanceOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
@@ -3265,7 +3265,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const mawOpts = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore);
     const mawBankSim = createSimState(10303, {
       ...mawOpts,
-      turretSpec: { ...mawOpts.turretSpec, projectileCount: 1, spreadRad: 0, heatSpreadRad: 0, critChance: 0, knockback: 0 },
+      turretSpec: { ...mawOpts.turretSpec, id: 'custom_falloff_turret', projectileCount: 1, spreadRad: 0, heatSpreadRad: 0, critChance: 0, knockback: 0 },
       enableUpgrades: false,
       tideProvider: makeEmptyTideProvider(),
       includeExpansionCards: true,
@@ -3303,7 +3303,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     // P2-2: Canonical mawbore distance falloff parity — banked shot hitting an arc_pylon at exact same (tx, ty) uses exact same falloff multiplier!
     const mawPylonBankSim = createSimState(10305, {
       ...mawOpts,
-      turretSpec: { ...mawOpts.turretSpec, projectileCount: 1, spreadRad: 0, heatSpreadRad: 0, critChance: 0, knockback: 0 },
+      turretSpec: { ...mawOpts.turretSpec, id: 'custom_falloff_turret', projectileCount: 1, spreadRad: 0, heatSpreadRad: 0, critChance: 0, knockback: 0 },
       enableUpgrades: false,
       tideProvider: makeEmptyTideProvider(),
       includeExpansionCards: true,

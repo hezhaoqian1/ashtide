@@ -21,11 +21,11 @@ import {
   computePierceAndBankshotMult,
   computeProjectileRangeFalloffMult,
   computeResonanceDirectDamageMult,
+  computeSurvivalFireRateMultExpansion,
   computeVacuumBossDamageMult,
   expansionShotModsScratch,
   getCrossTideBarrierRetentionCap,
   getCryoHotFireRateMultExpansion,
-  getEmergencyBulkheadFireRateMultExpansion,
   getGlobalKnockbackMultExpansion,
   getOverheatCoolRateMultExpansion,
   getTrenchBaffleIncomingMultExpansion,
@@ -3591,8 +3591,12 @@ function applyDamageToAsher(
     const effectiveShieldDr =
       debuffedShieldDr > 0 ? clamp(debuffedShieldDr * (1 - armorShred), 0, 0.95) : 0;
     if (applyCasingBypass) {
-      const bypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.48, 0.48, 0, 1), 0, 1);
-      const bypassHpPart = afterArmorDamage * bypassRatio;
+      const baseBypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.48, 0.48, 0, 1), 0, 1);
+      const isTowerShield = asher.shieldBlocksPierce === true;
+      const bypassRatio = isTowerShield ? baseBypassRatio * 0.5 : baseBypassRatio;
+      const bypassHpPart = isTowerShield
+        ? afterArmorDamage * bypassRatio * (1 - effectiveShieldDr)
+        : afterArmorDamage * bypassRatio;
       if (bypassHpPart > 0) {
         bypassedShield = true;
       }
@@ -3613,7 +3617,9 @@ function applyDamageToAsher(
           effectiveShieldDr > 0
             ? shieldPortion * overflowFrac
             : shieldPortion - shieldDamage;
-        hpDamage = bypassHpPart + overflowHp;
+        hpDamage = isTowerShield
+          ? bypassHpPart * (1 - overflowFrac) + afterArmorDamage * overflowFrac
+          : bypassHpPart + overflowHp;
       }
     } else {
       const shieldIncoming =
@@ -6513,9 +6519,8 @@ function updateTurretThrottle(state: SimState, input: SimInput, events: SimEvent
           const prevFireRateMult =
             prevTierFireRateMult *
             tuningFireRateMult *
-            (1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100)) *
-            getCryoHotFireRateMultExpansion(state) *
-            getEmergencyBulkheadFireRateMultExpansion(state);
+            computeSurvivalFireRateMultExpansion(state, missingTenPct) *
+            getCryoHotFireRateMultExpansion(state);
           const prevEffectiveFireRate = sanitizeFinite(
             baseFireRate * prevFireRateMult,
             baseFireRate,
@@ -6708,13 +6713,20 @@ function fireTurretVolley(
     (delivery === 'delayed_mortar' ? expansionShotModsScratch.mortarBlastMult : 1);
 
   fillEffectiveCritStats(state);
-  const effectiveCritChance =
+  const critZeroedByCard =
     state.expansionMods?.hasCapacitorStrike === true ||
-    state.expansionMods?.hasTerminalExecution === true ||
     (state.expansionMods?.hasWeldDroneBay === true &&
-      (state.expansionMods.weldCritChanceOverride ?? 0) <= 0)
-      ? 0
-      : clamp(critStatsScratch.critChance + expansionShotModsScratch.bonusCritChance, 0, 1);
+      (state.expansionMods.weldCritChanceOverride ?? 0) <= 0);
+  const rawCritChance = clamp(
+    critStatsScratch.critChance + expansionShotModsScratch.bonusCritChance,
+    0,
+    1,
+  );
+  const effectiveCritChance = critZeroedByCard
+    ? 0
+    : state.expansionMods?.hasTerminalExecution === true
+      ? rawCritChance * 0.5
+      : rawCritChance;
   const effectiveCritMult = critStatsScratch.critMultiplier;
 
   const emberVolleyId =
@@ -7110,10 +7122,7 @@ function fireTurretVolley(
     turret.throttleTier,
     tierSpec.fireRateMult,
   );
-  const missingHpFireRateMult =
-    1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100);
-  const bulkheadFireRateMult = getEmergencyBulkheadFireRateMultExpansion(state);
-  const survivalFireRateMult = Math.min(2.5, missingHpFireRateMult * bulkheadFireRateMult);
+  const survivalFireRateMult = computeSurvivalFireRateMultExpansion(state, missingTenPct);
   const fireRateMult =
     tierFireRateMult *
     tuningFireRateMult *
@@ -8124,15 +8133,23 @@ function resolveProjectileImpact(
         !crit &&
         projTickModsScratch.longRangeFarCritBonus > 0 &&
         em?.hasCapacitorStrike !== true &&
-        em?.hasTerminalExecution !== true &&
         !(em?.hasWeldDroneBay === true && (em.weldCritChanceOverride ?? 0) <= 0)
       ) {
         fillEffectiveCritStats(state);
         const baseCrit = critStatsScratch.critChance;
-        const farCritCondChance =
-          baseCrit >= 1
-            ? 0
-            : clamp(projTickModsScratch.longRangeFarCritBonus / (1 - baseCrit), 0, 1);
+        let farCritCondChance: number;
+        if (em?.hasTerminalExecution === true) {
+          const effBaseCrit = baseCrit * 0.5;
+          const remainingBonus = Math.max(0, 0.5 - effBaseCrit);
+          const effFarBonus = Math.min(remainingBonus, projTickModsScratch.longRangeFarCritBonus * 0.5);
+          farCritCondChance =
+            effBaseCrit >= 1 ? 0 : clamp(effFarBonus / (1 - effBaseCrit), 0, 1);
+        } else {
+          farCritCondChance =
+            baseCrit >= 1
+              ? 0
+              : clamp(projTickModsScratch.longRangeFarCritBonus / (1 - baseCrit), 0, 1);
+        }
         if (farCritCondChance > 0 && nextFloat(state) < farCritCondChance) {
           crit = true;
           dmg *= critStatsScratch.critMultiplier;
@@ -18218,13 +18235,16 @@ function applyCounterSalvoImpact(
   }
 
   fillEffectiveCritStats(state);
-  const totalCritChance =
+  const critZeroedByCard =
     state.expansionMods?.hasCapacitorStrike === true ||
-    state.expansionMods?.hasTerminalExecution === true ||
     (state.expansionMods?.hasWeldDroneBay === true &&
-      (state.expansionMods.weldCritChanceOverride ?? 0) <= 0)
-      ? 0
-      : clamp(critStatsScratch.critChance + extraCrit, 0, 1);
+      (state.expansionMods.weldCritChanceOverride ?? 0) <= 0);
+  const rawCritChance = clamp(critStatsScratch.critChance + extraCrit, 0, 1);
+  const totalCritChance = critZeroedByCard
+    ? 0
+    : state.expansionMods?.hasTerminalExecution === true
+      ? rawCritChance * 0.5
+      : rawCritChance;
   const isCrit = nextFloat(state) < totalCritChance;
   if (isCrit) {
     dmg *= critStatsScratch.critMultiplier;
@@ -18561,9 +18581,8 @@ function triggerHitCounterSalvo(
       baseFireRate *
         tierFireRateMultNow *
         tuningFireRateMult *
-        (1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100)) *
-        getCryoHotFireRateMultExpansion(state) *
-        getEmergencyBulkheadFireRateMultExpansion(state),
+        computeSurvivalFireRateMultExpansion(state, missingTenPct) *
+        getCryoHotFireRateMultExpansion(state),
       baseFireRate,
       0.01,
       1_000,

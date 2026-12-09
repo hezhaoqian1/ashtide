@@ -6736,5 +6736,27 @@ describe('4. Commit Q4 Contrast Fixes (R71-F1 #43 Pain Shackle & R71-F2 #56/#42)
     expect(gEmptyArr.ops.length).toBe(0);
     expect(gZeroCount.ops.length).toBe(0);
     expect(gOmit.ops.length).toBeGreaterThan(0);
+
+    // [Q7 / R77-D3] Unconditional targetCount<=0 guard, concentric/NaN explicit targets fail-closed (0 ops), and explicit targetCount cap
+    const gTargetWithZeroCount = new RecordingMockGraphics(true);
+    drawSlagContagionLinkBurst(gTargetWithZeroCount, { x: 270, y: 420, radiusPx: 110, progress: 0.3, targets: [{ x: 320, y: 420 }], targetCount: 0, flashEnabled: false, flashIntensity: 0, seed: 45, bounds: HIGHWAY_CLIP_BOUNDS });
+    expect(gTargetWithZeroCount.ops.length, 'targets + targetCount:0 must draw 0 ops').toBe(0);
+
+    const gConcentricNaN = new RecordingMockGraphics(true);
+    drawSlagContagionLinkBurst(gConcentricNaN, { x: 270, y: 420, radiusPx: 110, progress: 0.3, targets: [{ x: 270, y: 420 }, { x: Number.NaN, y: 400 }], flashEnabled: false, flashIntensity: 0, seed: 45, bounds: HIGHWAY_CLIP_BOUNDS });
+    expect(gConcentricNaN.ops.length, 'concentric + NaN explicit targets must draw 0 ops (no placeholder synthesis)').toBe(0);
+
+    const gConcentricThrot = new RecordingMockGraphics(true);
+    drawSlagContagionLinkBurst(gConcentricThrot, { x: 270, y: 420, radiusPx: 110, progress: 0.3, targets: [{ x: 270, y: 420 }, { x: Number.NaN, y: 400 }], flashEnabled: false, flashIntensity: 0, alphaScale: 0.24, seed: 45, bounds: HIGHWAY_CLIP_BOUNDS });
+    expect(gConcentricThrot.ops.length, 'throttled concentric + NaN explicit targets must also draw 0 ops').toBe(0);
+
+    const gCap1 = new RecordingMockGraphics(true);
+    const gOnly1 = new RecordingMockGraphics(true);
+    const gCap2 = new RecordingMockGraphics(true);
+    drawSlagContagionLinkBurst(gCap1, { x: 270, y: 420, radiusPx: 110, progress: 0.3, targets: [{ x: 310, y: 420 }, { x: 230, y: 420 }], targetCount: 1, flashEnabled: false, flashIntensity: 0, seed: 45, bounds: HIGHWAY_CLIP_BOUNDS });
+    drawSlagContagionLinkBurst(gOnly1, { x: 270, y: 420, radiusPx: 110, progress: 0.3, targets: [{ x: 310, y: 420 }], flashEnabled: false, flashIntensity: 0, seed: 45, bounds: HIGHWAY_CLIP_BOUNDS });
+    drawSlagContagionLinkBurst(gCap2, { x: 270, y: 420, radiusPx: 110, progress: 0.3, targets: [{ x: 310, y: 420 }, { x: 230, y: 420 }], targetCount: 2, flashEnabled: false, flashIntensity: 0, seed: 45, bounds: HIGHWAY_CLIP_BOUNDS });
+    expect(gCap1.ops.length, 'explicit targets + targetCount:1 must match single-target op count').toBe(gOnly1.ops.length);
+    expect(gCap1.ops.length, 'targetCount:1 must draw strictly fewer ops than targetCount:2').toBeLessThan(gCap2.ops.length);
   });
 });

@@ -6951,12 +6951,34 @@ export function drawSlagContagionLinkBurst(g: ProceduralGraphicsLike, opts: Slag
 
   const explicitEmptyTargets =
     (opts.targets !== undefined && opts.targets.length === 0) ||
-    (opts.targets === undefined &&
-      opts.targetCount !== undefined &&
+    (opts.targetCount !== undefined &&
       Number.isFinite(opts.targetCount) &&
       Math.floor(opts.targetCount) <= 0);
   if (explicitEmptyTargets) {
     return;
+  }
+
+  // Resolve up to 3 target endpoints into zero-alloc CONTAGION_TARGETS_SCRATCH
+  let tCount = 0;
+  if (opts.targets !== undefined && opts.targets.length > 0) {
+    const maxExplicit =
+      opts.targetCount !== undefined && Number.isFinite(opts.targetCount)
+        ? clamp(Math.floor(opts.targetCount), 0, 3)
+        : 3;
+    for (let i = 0; i < opts.targets.length && tCount < maxExplicit; i += 1) {
+      const pt = opts.targets[i];
+      if (pt !== undefined && Number.isFinite(pt.x) && Number.isFinite(pt.y) && Math.hypot(pt.x - opts.x, pt.y - opts.y) > 1e-3) {
+        CONTAGION_TARGETS_SCRATCH[tCount * 2] = pt.x; CONTAGION_TARGETS_SCRATCH[tCount * 2 + 1] = pt.y; tCount += 1;
+      }
+    }
+    if (tCount === 0) {
+      return;
+    }
+  } else {
+    const maxFlat = opts.targetCount !== undefined && Number.isFinite(opts.targetCount) ? clamp(Math.floor(opts.targetCount), 0, 3) : 3;
+    if (maxFlat >= 1 && opts.t0x !== undefined && opts.t0y !== undefined && Number.isFinite(opts.t0x) && Number.isFinite(opts.t0y) && Math.hypot(opts.t0x - opts.x, opts.t0y - opts.y) > 1e-3) { CONTAGION_TARGETS_SCRATCH[tCount * 2] = opts.t0x; CONTAGION_TARGETS_SCRATCH[tCount * 2 + 1] = opts.t0y; tCount += 1; }
+    if (tCount < maxFlat && opts.t1x !== undefined && opts.t1y !== undefined && Number.isFinite(opts.t1x) && Number.isFinite(opts.t1y) && Math.hypot(opts.t1x - opts.x, opts.t1y - opts.y) > 1e-3) { CONTAGION_TARGETS_SCRATCH[tCount * 2] = opts.t1x; CONTAGION_TARGETS_SCRATCH[tCount * 2 + 1] = opts.t1y; tCount += 1; }
+    if (tCount < maxFlat && opts.t2x !== undefined && opts.t2y !== undefined && Number.isFinite(opts.t2x) && Number.isFinite(opts.t2y) && Math.hypot(opts.t2x - opts.x, opts.t2y - opts.y) > 1e-3) { CONTAGION_TARGETS_SCRATCH[tCount * 2] = opts.t2x; CONTAGION_TARGETS_SCRATCH[tCount * 2 + 1] = opts.t2y; tCount += 1; }
   }
 
   if (alphaScale < 0.99) {
@@ -6965,21 +6987,6 @@ export function drawSlagContagionLinkBurst(g: ProceduralGraphicsLike, opts: Slag
     return;
   }
 
-  // Resolve up to 3 target endpoints into zero-alloc CONTAGION_TARGETS_SCRATCH
-  let tCount = 0;
-  if (opts.targets !== undefined && opts.targets.length > 0) {
-    for (let i = 0; i < opts.targets.length && tCount < 3; i += 1) {
-      const pt = opts.targets[i];
-      if (pt !== undefined && Number.isFinite(pt.x) && Number.isFinite(pt.y) && Math.hypot(pt.x - opts.x, pt.y - opts.y) > 1e-3) {
-        CONTAGION_TARGETS_SCRATCH[tCount * 2] = pt.x; CONTAGION_TARGETS_SCRATCH[tCount * 2 + 1] = pt.y; tCount += 1;
-      }
-    }
-  } else {
-    const maxFlat = opts.targetCount !== undefined && Number.isFinite(opts.targetCount) ? clamp(Math.floor(opts.targetCount), 0, 3) : 3;
-    if (maxFlat >= 1 && opts.t0x !== undefined && opts.t0y !== undefined && Number.isFinite(opts.t0x) && Number.isFinite(opts.t0y) && Math.hypot(opts.t0x - opts.x, opts.t0y - opts.y) > 1e-3) { CONTAGION_TARGETS_SCRATCH[tCount * 2] = opts.t0x; CONTAGION_TARGETS_SCRATCH[tCount * 2 + 1] = opts.t0y; tCount += 1; }
-    if (tCount < maxFlat && opts.t1x !== undefined && opts.t1y !== undefined && Number.isFinite(opts.t1x) && Number.isFinite(opts.t1y) && Math.hypot(opts.t1x - opts.x, opts.t1y - opts.y) > 1e-3) { CONTAGION_TARGETS_SCRATCH[tCount * 2] = opts.t1x; CONTAGION_TARGETS_SCRATCH[tCount * 2 + 1] = opts.t1y; tCount += 1; }
-    if (tCount < maxFlat && opts.t2x !== undefined && opts.t2y !== undefined && Number.isFinite(opts.t2x) && Number.isFinite(opts.t2y) && Math.hypot(opts.t2x - opts.x, opts.t2y - opts.y) > 1e-3) { CONTAGION_TARGETS_SCRATCH[tCount * 2] = opts.t2x; CONTAGION_TARGETS_SCRATCH[tCount * 2 + 1] = opts.t2y; tCount += 1; }
-  }
   if (tCount === 0) {
     const synthN = opts.targetCount !== undefined && Number.isFinite(opts.targetCount) ? clamp(Math.floor(opts.targetCount), 1, 3) : 3;
     const baseA = -Math.PI * 0.5 + (safeSeed !== 0 ? deterministicSignedUnit(safeSeed, 5) * 0.35 : 0);
