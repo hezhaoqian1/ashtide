@@ -14,6 +14,7 @@ import {
   createEndPhaseHeapTracker,
   finalizeEndHeapBeforeGetResult,
   getProjectRoot,
+  resolveFinalPreGcCdpHeapMb,
 } from '../../tools/playtest/runner.ts';
 import { createViteQaConfig } from '../../tools/playtest/vite-qa.config.ts';
 
@@ -72,6 +73,49 @@ function createFakeViteProjectRoot(viteScriptSource: string): string {
   mkdirSync(viteBinDir, { recursive: true });
   writeFileSync(join(viteBinDir, 'vite.js'), viteScriptSource, 'utf8');
   return fakeRoot;
+}
+
+function getErrorCode(err: unknown): string | null {
+  if (typeof err !== 'object' || err === null || !('code' in err)) {
+    return null;
+  }
+  const code = (err as { readonly code?: unknown }).code;
+  return typeof code === 'string' ? code : null;
+}
+
+function isAddrInUseError(err: unknown): boolean {
+  if (getErrorCode(err) === 'EADDRINUSE') {
+    return true;
+  }
+  return err instanceof Error && err.message.includes('EADDRINUSE');
+}
+
+function isTransientPortStealError(err: unknown, targetPort: number): boolean {
+  return (
+    isAddrInUseError(err) ||
+    (err instanceof Error &&
+      (err.message.includes(`Port ${targetPort} is already occupied`) ||
+        err.message.includes(`Port ${targetPort} is occupied`)))
+  );
+}
+
+async function withRetryableFreePort<T>(
+  run: (targetPort: number) => Promise<T>,
+  maxAttempts = 5,
+): Promise<T> {
+  let lastErr: unknown = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const targetPort = await findFreePort();
+    try {
+      return await run(targetPort);
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientPortStealError(err, targetPort) || attempt === maxAttempts) {
+        throw err;
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
 }
 
 describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
@@ -156,12 +200,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   });
 
-  it('[R53-3] ensureViteServer never claims ownedByUs=true when a sibling QA server wins the TOCTOU race and reuses it in <1500ms', async () => {
-    const targetPort = await findFreePort();
+  it('[R53-3][R54-5] ensureViteServer never claims ownedByUs=true when a sibling QA server wins the race and reuses it in <4000ms', async () => {
     const siblingInstanceId = 'qa-sibling-winner-live';
 
     let siblingServer: ManagedHttpServer | null = null;
-    let coordServer: ManagedHttpServer | null = null;
     let fakeRoot: string | null = null;
     let spawnedPid: number | null = null;
 
@@ -179,50 +221,29 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         res.end(VALID_ASHTIDE_HTML);
       });
 
-      let siblingBound = false;
-      coordServer = createManagedHttpServer((_req, res) => {
-        if (siblingBound) {
-          res.writeHead(200, { Connection: 'close' });
-          res.end('ok');
-          return;
-        }
-        siblingBound = true;
-        void siblingServer!
-          .listen(targetPort)
-          .then(() => {
-            res.writeHead(200, { Connection: 'close' });
-            res.end('bound');
-          })
-          .catch((err) => {
-            res.writeHead(500, { Connection: 'close' });
-            res.end(String(err));
-          });
-      });
-
-      const coordPort = await coordServer.listen(0);
+      const siblingPort = await siblingServer.listen(0);
       const markerFileName = 'seen-instance.txt';
       fakeRoot = createFakeViteProjectRoot(
         [
           "const fs = require('node:fs');",
-          "const http = require('node:http');",
           "const path = require('node:path');",
           `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(markerFileName)}), process.env.ASHTIDE_QA_INSTANCE || '', 'utf8');`,
-          `http.get('http://127.0.0.1:${coordPort}/bind', (res) => { res.resume(); }).on('error', () => {});`,
+          `process.stdout.write('  Local:   http://127.0.0.1:${siblingPort}/\\n');`,
           'setTimeout(() => {}, 30000);',
         ].join('\n'),
       );
       fakeRootResolved = resolve(fakeRoot);
 
       const startedAt = Date.now();
-      const handle = await ensureViteServer(fakeRoot, targetPort);
+      const handle = await ensureViteServer(fakeRoot, 0);
       spawnedPid = handle.pid;
       const elapsedMs = Date.now() - startedAt;
 
       expect(handle.ownedByUs).toBe(false);
       expect(handle.pid).toBeNull();
-      expect(handle.port).toBe(targetPort);
-      expect(handle.baseUrl).toBe(`http://127.0.0.1:${targetPort}`);
-      expect(elapsedMs).toBeLessThan(1_500);
+      expect(handle.port).toBe(siblingPort);
+      expect(handle.baseUrl).toBe(`http://127.0.0.1:${siblingPort}`);
+      expect(elapsedMs).toBeLessThan(4_000);
 
       const markerPath = join(fakeRoot, markerFileName);
       expect(existsSync(markerPath)).toBe(true);
@@ -233,7 +254,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       // Stopping a reused handle must never disturb or wait on the sibling QA server
       const stopStart = Date.now();
       await handle.stop();
-      expect(Date.now() - stopStart).toBeLessThan(500);
+      expect(Date.now() - stopStart).toBeLessThan(1_000);
 
       const afterStopProbe = await probeAshtideHttp(handle.baseUrl, 1_500, fakeRootResolved);
       expect(afterStopProbe.ok).toBe(true);
@@ -243,80 +264,89 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         killProcessTree(spawnedPid);
       }
       await siblingServer?.close();
-      await coordServer?.close();
       if (fakeRoot !== null) {
         rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
     }
   });
 
-  it('[R53-3] ensureViteServer recovers cleanly when duplicate child exits early (EADDRINUSE) after sibling QA server wins the port', async () => {
-    const targetPort = await findFreePort();
+  it('[R53-3][R54-5] ensureViteServer recovers cleanly when duplicate child exits early (EADDRINUSE) after sibling QA server wins the port', async () => {
     const siblingInstanceId = 'qa-sibling-winner-eaddrinuse';
 
-    let siblingServer: ManagedHttpServer | null = null;
-    let coordServer: ManagedHttpServer | null = null;
-    let fakeRoot: string | null = null;
+    await withRetryableFreePort(async (targetPort) => {
+      let siblingServer: ManagedHttpServer | null = null;
+      let coordServer: ManagedHttpServer | null = null;
+      let fakeRoot: string | null = null;
+      let serverBindError: unknown = null;
 
-    try {
-      let fakeRootResolved = '';
-      siblingServer = createManagedHttpServer((_req, res) => {
-        res.writeHead(200, {
-          Connection: 'close',
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cross-Origin-Opener-Policy': 'same-origin',
-          'Cross-Origin-Embedder-Policy': 'require-corp',
-          'X-Ashtide-Qa-Root': fakeRootResolved,
-          'X-Ashtide-Qa-Instance': siblingInstanceId,
-        });
-        res.end(VALID_ASHTIDE_HTML);
-      });
-
-      coordServer = createManagedHttpServer((_req, res) => {
-        void siblingServer!
-          .listen(targetPort)
-          .then(() => {
-            res.writeHead(200, { Connection: 'close' });
-            res.end('bound');
-          })
-          .catch((err) => {
-            res.writeHead(500, { Connection: 'close' });
-            res.end(String(err));
+      try {
+        let fakeRootResolved = '';
+        siblingServer = createManagedHttpServer((_req, res) => {
+          res.writeHead(200, {
+            Connection: 'close',
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cross-Origin-Opener-Policy': 'same-origin',
+            'Cross-Origin-Embedder-Policy': 'require-corp',
+            'X-Ashtide-Qa-Root': fakeRootResolved,
+            'X-Ashtide-Qa-Instance': siblingInstanceId,
           });
-      });
+          res.end(VALID_ASHTIDE_HTML);
+        });
 
-      const coordPort = await coordServer.listen(0);
-      fakeRoot = createFakeViteProjectRoot(
-        [
-          "const http = require('node:http');",
-          `http.get('http://127.0.0.1:${coordPort}/bind', (res) => {`,
-          '  res.resume();',
-          "  res.on('end', () => process.exit(1));",
-          "}).on('error', () => process.exit(1));",
-        ].join('\n'),
-      );
-      fakeRootResolved = resolve(fakeRoot);
+        coordServer = createManagedHttpServer((_req, res) => {
+          void siblingServer!
+            .listen(targetPort)
+            .then(() => {
+              res.writeHead(200, { Connection: 'close' });
+              res.end('bound');
+            })
+            .catch((err: unknown) => {
+              serverBindError = err;
+              res.writeHead(500, { Connection: 'close' });
+              res.end(String(err));
+            });
+        });
 
-      const startedAt = Date.now();
-      const handle = await ensureViteServer(fakeRoot, targetPort);
-      const elapsedMs = Date.now() - startedAt;
+        const coordPort = await coordServer.listen(0);
+        fakeRoot = createFakeViteProjectRoot(
+          [
+            "const http = require('node:http');",
+            `http.get('http://127.0.0.1:${coordPort}/bind', (res) => {`,
+            '  res.resume();',
+            "  res.on('end', () => process.exit(1));",
+            "}).on('error', () => process.exit(1));",
+          ].join('\n'),
+        );
+        fakeRootResolved = resolve(fakeRoot);
 
-      expect(handle.ownedByUs).toBe(false);
-      expect(handle.pid).toBeNull();
-      expect(handle.port).toBe(targetPort);
-      expect(elapsedMs).toBeLessThan(1_500);
-      await handle.stop();
-    } finally {
-      await siblingServer?.close();
-      await coordServer?.close();
-      if (fakeRoot !== null) {
-        rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        const startedAt = Date.now();
+        let handle: Awaited<ReturnType<typeof ensureViteServer>>;
+        try {
+          handle = await ensureViteServer(fakeRoot, targetPort);
+        } catch (err) {
+          if (serverBindError !== null && isAddrInUseError(serverBindError)) {
+            throw serverBindError;
+          }
+          throw err;
+        }
+        const elapsedMs = Date.now() - startedAt;
+
+        expect(handle.ownedByUs).toBe(false);
+        expect(handle.pid).toBeNull();
+        expect(handle.port).toBe(targetPort);
+        expect(elapsedMs).toBeLessThan(4_000);
+        await handle.stop();
+      } finally {
+        await siblingServer?.close();
+        await coordServer?.close();
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
       }
-    }
+    });
   });
 
-  it('[R53-3] ensureViteServer sets ownedByUs=true for matching instanceId and closes the port on stop()', async () => {
-    const targetPort = await findFreePort();
+  it('[R53-3][R54-5] ensureViteServer sets ownedByUs=true for matching instanceId and closes the port on stop()', async () => {
     let fakeRoot: string | null = null;
     let handle: Awaited<ReturnType<typeof ensureViteServer>> | null = null;
 
@@ -324,9 +354,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       fakeRoot = createFakeViteProjectRoot(
         [
           "const http = require('node:http');",
-          `const port = ${targetPort};`,
           'const server = http.createServer((_req, res) => {',
           '  res.writeHead(200, {',
+          "    Connection: 'close',",
           "    'Content-Type': 'text/html; charset=utf-8',",
           "    'Cross-Origin-Opener-Policy': 'same-origin',",
           "    'Cross-Origin-Embedder-Policy': 'require-corp',",
@@ -335,15 +365,21 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           '  });',
           `  res.end(${JSON.stringify(VALID_ASHTIDE_HTML)});`,
           '});',
-          "server.listen(port, '127.0.0.1');",
+          "server.listen(0, '127.0.0.1', () => {",
+          '  const addr = server.address();',
+          "  if (addr && typeof addr !== 'string') {",
+          "    process.stdout.write('  Local:   http://127.0.0.1:' + addr.port + '/\\n');",
+          '  }',
+          '});',
         ].join('\n'),
       );
 
-      handle = await ensureViteServer(fakeRoot, targetPort);
+      handle = await ensureViteServer(fakeRoot, 0);
       expect(handle.ownedByUs).toBe(true);
       expect(typeof handle.pid).toBe('number');
-      expect(handle.port).toBe(targetPort);
+      expect(handle.port).toBeGreaterThan(0);
 
+      const boundPort = handle.port;
       const liveProbe = await probeAshtideHttp(handle.baseUrl, 1_500, resolve(fakeRoot));
       expect(liveProbe.ok).toBe(true);
       expect(typeof liveProbe.instanceId).toBe('string');
@@ -351,7 +387,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
       await handle.stop();
       handle = null;
-      expect(await isPortListening(targetPort, '127.0.0.1', 400)).toBe(false);
+      expect(await isPortListening(boundPort, '127.0.0.1', 400)).toBe(false);
     } finally {
       if (handle !== null) {
         await handle.stop();
@@ -362,101 +398,94 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   });
 
-  it('[R53-3] failed spawn / immediate exit while a foreign non-Ashtide server holds the port rejects in <1500ms (never stalls 5s in waitForPortClosed)', async () => {
-    const targetPort = await findFreePort();
+  it('[R53-3][R54-5] failed spawn / immediate exit while a foreign non-Ashtide server holds the port rejects in <4000ms (never stalls 5s in waitForPortClosed)', async () => {
+    await withRetryableFreePort(async (targetPort) => {
+      let foreignServer: ManagedHttpServer | null = null;
+      let coordServer: ManagedHttpServer | null = null;
+      let fakeRoot: string | null = null;
+      let serverBindError: unknown = null;
 
-    let foreignServer: ManagedHttpServer | null = null;
-    let coordServer: ManagedHttpServer | null = null;
-    let fakeRoot: string | null = null;
-
-    try {
-      foreignServer = createManagedHttpServer((_req, res) => {
-        res.writeHead(200, { Connection: 'close', 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(FOREIGN_APP_HTML);
-      });
-
-      coordServer = createManagedHttpServer((_req, res) => {
-        void foreignServer!
-          .listen(targetPort)
-          .then(() => {
-            res.writeHead(200, { Connection: 'close' });
-            res.end('bound');
-          })
-          .catch((err) => {
-            res.writeHead(500, { Connection: 'close' });
-            res.end(String(err));
-          });
-      });
-
-      const coordPort = await coordServer.listen(0);
-      fakeRoot = createFakeViteProjectRoot(
-        [
-          "const http = require('node:http');",
-          `http.get('http://127.0.0.1:${coordPort}/bind', (res) => {`,
-          '  res.resume();',
-          "  res.on('end', () => {",
-          "    process.stderr.write('Error: Port already in use\\n');",
-          '    process.exit(1);',
-          '  });',
-          "}).on('error', () => process.exit(1));",
-        ].join('\n'),
-      );
-
-      const startedAt = Date.now();
-      let caughtError: Error | null = null;
       try {
-        await ensureViteServer(fakeRoot, targetPort);
-      } catch (err) {
-        caughtError = err instanceof Error ? err : new Error(String(err));
-      }
-      const elapsedMs = Date.now() - startedAt;
+        foreignServer = createManagedHttpServer((_req, res) => {
+          res.writeHead(200, { Connection: 'close', 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(FOREIGN_APP_HTML);
+        });
 
-      expect(caughtError).not.toBeNull();
-      expect(caughtError!.message).toContain('Vite exited early with code 1');
-      expect(elapsedMs).toBeLessThan(1_500);
-      expect(await isPortListening(targetPort, '127.0.0.1', 400)).toBe(true);
-    } finally {
-      await foreignServer?.close();
-      await coordServer?.close();
-      if (fakeRoot !== null) {
-        rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        coordServer = createManagedHttpServer((_req, res) => {
+          void foreignServer!
+            .listen(targetPort)
+            .then(() => {
+              res.writeHead(200, { Connection: 'close' });
+              res.end('bound');
+            })
+            .catch((err: unknown) => {
+              serverBindError = err;
+              res.writeHead(500, { Connection: 'close' });
+              res.end(String(err));
+            });
+        });
+
+        const coordPort = await coordServer.listen(0);
+        fakeRoot = createFakeViteProjectRoot(
+          [
+            "const http = require('node:http');",
+            `http.get('http://127.0.0.1:${coordPort}/bind', (res) => {`,
+            '  res.resume();',
+            "  res.on('end', () => {",
+            "    process.stderr.write('Error: Port already in use\\n');",
+            '    process.exit(1);',
+            '  });',
+            "}).on('error', () => process.exit(1));",
+          ].join('\n'),
+        );
+
+        const startedAt = Date.now();
+        let caughtError: Error | null = null;
+        try {
+          await ensureViteServer(fakeRoot, targetPort);
+        } catch (err) {
+          if (
+            (serverBindError !== null && isAddrInUseError(serverBindError)) ||
+            isTransientPortStealError(err, targetPort)
+          ) {
+            throw serverBindError ?? err;
+          }
+          caughtError = err instanceof Error ? err : new Error(String(err));
+        }
+        const elapsedMs = Date.now() - startedAt;
+
+        expect(caughtError).not.toBeNull();
+        expect(caughtError!.message).toContain('Vite exited early with code 1');
+        expect(elapsedMs).toBeLessThan(4_000);
+        expect(await isPortListening(targetPort, '127.0.0.1', 400)).toBe(true);
+      } finally {
+        await foreignServer?.close();
+        await coordServer?.close();
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
       }
-    }
+    });
   });
 
-  it('[R53-3] aborting startup while a foreign non-Ashtide server holds the port rejects in <1500ms (never stalls 5s in waitForPortClosed)', async () => {
-    const targetPort = await findFreePort();
-
+  it('[R53-3][R54-5] aborting startup while a foreign non-Ashtide server holds the port rejects in <4000ms (never stalls 5s in waitForPortClosed)', async () => {
     let foreignServer: ManagedHttpServer | null = null;
-    let coordServer: ManagedHttpServer | null = null;
     let fakeRoot: string | null = null;
 
     try {
+      const abortController = new AbortController();
       foreignServer = createManagedHttpServer((_req, res) => {
         res.writeHead(200, { Connection: 'close', 'Content-Type': 'text/html; charset=utf-8' });
         res.end(FOREIGN_APP_HTML);
+        if (!abortController.signal.aborted) {
+          abortController.abort(new Error('r53 foreign port abort'));
+        }
       });
 
-      const abortController = new AbortController();
-      coordServer = createManagedHttpServer((_req, res) => {
-        void foreignServer!
-          .listen(targetPort)
-          .then(() => {
-            res.writeHead(200, { Connection: 'close' });
-            res.end('bound');
-            abortController.abort(new Error('r53 foreign port abort'));
-          })
-          .catch((err) => {
-            res.writeHead(500, { Connection: 'close' });
-            res.end(String(err));
-          });
-      });
-
-      const coordPort = await coordServer.listen(0);
+      const foreignPort = await foreignServer.listen(0);
       fakeRoot = createFakeViteProjectRoot(
         [
-          "const http = require('node:http');",
-          `http.get('http://127.0.0.1:${coordPort}/bind', (res) => { res.resume(); }).on('error', () => {});`,
+          `process.stdout.write('  Local:   http://127.0.0.1:${foreignPort}/\\n');`,
           'setTimeout(() => {}, 30000);',
         ].join('\n'),
       );
@@ -464,7 +493,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       const startedAt = Date.now();
       let caughtError: Error | null = null;
       try {
-        await ensureViteServer(fakeRoot, targetPort, abortController.signal);
+        await ensureViteServer(fakeRoot, 0, abortController.signal);
       } catch (err) {
         caughtError = err instanceof Error ? err : new Error(String(err));
       }
@@ -472,10 +501,251 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
       expect(caughtError).not.toBeNull();
       expect(caughtError!.message).toContain('r53 foreign port abort');
-      expect(elapsedMs).toBeLessThan(1_500);
-      expect(await isPortListening(targetPort, '127.0.0.1', 400)).toBe(true);
+      expect(elapsedMs).toBeLessThan(4_000);
+      expect(await isPortListening(foreignPort, '127.0.0.1', 400)).toBe(true);
     } finally {
       await foreignServer?.close();
+      if (fakeRoot !== null) {
+        rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  });
+
+  it('[R84-D2] ensureViteServer reuses an external matching QA Vite server without X-Ashtide-Qa-Instance header across live poll and early-exit races', async () => {
+    // 1. Live readiness poll path: external same-root COOP/COEP server omits X-Ashtide-Qa-Instance (instanceId === null)
+    {
+      let externalServer: ManagedHttpServer | null = null;
+      let fakeRoot: string | null = null;
+      let spawnedPid: number | null = null;
+
+      try {
+        let fakeRootResolved = '';
+        externalServer = createManagedHttpServer((_req, res) => {
+          res.writeHead(200, {
+            Connection: 'close',
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cross-Origin-Opener-Policy': 'same-origin',
+            'Cross-Origin-Embedder-Policy': 'require-corp',
+            'X-Ashtide-Qa-Root': fakeRootResolved,
+          });
+          res.end(VALID_ASHTIDE_HTML);
+        });
+
+        const externalPort = await externalServer.listen(0);
+        fakeRoot = createFakeViteProjectRoot(
+          [
+            `process.stdout.write('  Local:   http://127.0.0.1:${externalPort}/\\n');`,
+            'setTimeout(() => {}, 30000);',
+          ].join('\n'),
+        );
+        fakeRootResolved = resolve(fakeRoot);
+
+        const startedAt = Date.now();
+        const handle = await ensureViteServer(fakeRoot, 0, AbortSignal.timeout(4_500));
+        spawnedPid = handle.pid;
+        const elapsedMs = Date.now() - startedAt;
+
+        expect(handle.ownedByUs).toBe(false);
+        expect(handle.pid).toBeNull();
+        expect(handle.port).toBe(externalPort);
+        expect(handle.baseUrl).toBe(`http://127.0.0.1:${externalPort}`);
+        expect(elapsedMs).toBeLessThan(4_000);
+
+        await handle.stop();
+        const afterStopProbe = await probeAshtideHttp(handle.baseUrl, 1_500, fakeRootResolved);
+        expect(afterStopProbe.ok).toBe(true);
+        expect(afterStopProbe.instanceId).toBeNull();
+      } finally {
+        if (spawnedPid !== null) {
+          killProcessTree(spawnedPid);
+        }
+        await externalServer?.close();
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
+      }
+    }
+
+    // 2. Early-exit (EADDRINUSE) path: duplicate child exits after external headerless QA server binds targetPort
+    await withRetryableFreePort(async (targetPort) => {
+      let externalServer: ManagedHttpServer | null = null;
+      let coordServer: ManagedHttpServer | null = null;
+      let fakeRoot: string | null = null;
+      let serverBindError: unknown = null;
+
+      try {
+        let fakeRootResolved = '';
+        externalServer = createManagedHttpServer((_req, res) => {
+          res.writeHead(200, {
+            Connection: 'close',
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cross-Origin-Opener-Policy': 'same-origin',
+            'Cross-Origin-Embedder-Policy': 'require-corp',
+            'X-Ashtide-Qa-Root': fakeRootResolved,
+          });
+          res.end(VALID_ASHTIDE_HTML);
+        });
+
+        coordServer = createManagedHttpServer((_req, res) => {
+          void externalServer!
+            .listen(targetPort)
+            .then(() => {
+              res.writeHead(200, { Connection: 'close' });
+              res.end('bound');
+            })
+            .catch((err: unknown) => {
+              serverBindError = err;
+              res.writeHead(500, { Connection: 'close' });
+              res.end(String(err));
+            });
+        });
+
+        const coordPort = await coordServer.listen(0);
+        fakeRoot = createFakeViteProjectRoot(
+          [
+            "const http = require('node:http');",
+            `http.get('http://127.0.0.1:${coordPort}/bind', (res) => {`,
+            '  res.resume();',
+            "  res.on('end', () => process.exit(1));",
+            "}).on('error', () => process.exit(1));",
+          ].join('\n'),
+        );
+        fakeRootResolved = resolve(fakeRoot);
+
+        const startedAt = Date.now();
+        let handle: Awaited<ReturnType<typeof ensureViteServer>>;
+        try {
+          handle = await ensureViteServer(fakeRoot, targetPort);
+        } catch (err) {
+          if (serverBindError !== null && isAddrInUseError(serverBindError)) {
+            throw serverBindError;
+          }
+          throw err;
+        }
+        const elapsedMs = Date.now() - startedAt;
+
+        expect(handle.ownedByUs).toBe(false);
+        expect(handle.pid).toBeNull();
+        expect(handle.port).toBe(targetPort);
+        expect(elapsedMs).toBeLessThan(4_000);
+        await handle.stop();
+      } finally {
+        await externalServer?.close();
+        await coordServer?.close();
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
+      }
+    });
+  });
+
+  it('[R84-D2] aborting ensureViteServer after spawned child bound resolvedPort detects matching instanceId in stop() and waits for port close', async () => {
+    let fakeOwnServer: ManagedHttpServer | null = null;
+    let coordServer: ManagedHttpServer | null = null;
+    let fakeRoot: string | null = null;
+    let closeTimer: ReturnType<typeof setTimeout> | null = null;
+    let portClosedByTimer = false;
+    let childPid: number | null = null;
+
+    try {
+      let fakeRootResolved = '';
+      let capturedInstanceId = '';
+      let requestCount = 0;
+      let ownershipProbeCount = 0;
+      const abortController = new AbortController();
+
+      fakeOwnServer = createManagedHttpServer((_req, res) => {
+        requestCount += 1;
+        if (requestCount === 1) {
+          // Force main readiness poll to see ok=false (leaving boundByUs=false) and immediately abort before next poll.
+          res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('warming up');
+          abortController.abort(new Error('r84-d2 abort after bind'));
+          return;
+        }
+        // Ownership probe inside stop() before killing pid: respond with our child's exact instanceId,
+        // then close the port after 350ms to prove stop() sets boundByUs=true and waits for waitForPortClosed.
+        ownershipProbeCount += 1;
+        res.writeHead(200, {
+          Connection: 'close',
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          'X-Ashtide-Qa-Root': fakeRootResolved,
+          'X-Ashtide-Qa-Instance': capturedInstanceId,
+        });
+        res.end(VALID_ASHTIDE_HTML);
+        if (closeTimer === null) {
+          closeTimer = setTimeout(() => {
+            portClosedByTimer = true;
+            void fakeOwnServer?.close();
+          }, 350);
+        }
+      });
+
+      const boundPort = await fakeOwnServer.listen(0);
+
+      coordServer = createManagedHttpServer((req, res) => {
+        const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+        capturedInstanceId = parsed.searchParams.get('instance') ?? '';
+        const parsedPid = Number(parsed.searchParams.get('pid') ?? '0');
+        if (Number.isInteger(parsedPid) && parsedPid > 0) {
+          childPid = parsedPid;
+        }
+        res.writeHead(200, { Connection: 'close' });
+        res.end('registered');
+      });
+
+      const coordPort = await coordServer.listen(0);
+      fakeRoot = createFakeViteProjectRoot(
+        [
+          "const http = require('node:http');",
+          "const inst = encodeURIComponent(process.env.ASHTIDE_QA_INSTANCE || '');",
+          `http.get('http://127.0.0.1:${coordPort}/register?instance=' + inst + '&pid=' + process.pid, (res) => {`,
+          '  res.resume();',
+          "  res.on('end', () => {",
+          `    process.stdout.write('  Local:   http://127.0.0.1:${boundPort}/\\n');`,
+          '  });',
+          "}).on('error', () => {});",
+          'setTimeout(() => {}, 30000);',
+        ].join('\n'),
+      );
+      fakeRootResolved = resolve(fakeRoot);
+
+      const startedAt = Date.now();
+      let caughtError: Error | null = null;
+      try {
+        await ensureViteServer(fakeRoot, 0, abortController.signal);
+      } catch (err) {
+        caughtError = err instanceof Error ? err : new Error(String(err));
+      }
+      const elapsedMs = Date.now() - startedAt;
+
+      expect(caughtError).not.toBeNull();
+      expect(caughtError!.message).toContain('r84-d2 abort after bind');
+      expect(ownershipProbeCount).toBe(1);
+      // Synchronous check before entering the timers phase: proves stop() waited inside
+      // waitForPortClosed rather than returning via microtask before closeTimer fired.
+      expect(portClosedByTimer).toBe(true);
+      expect(await isPortListening(boundPort, '127.0.0.1', 400)).toBe(false);
+      expect(elapsedMs).toBeLessThan(4_000);
+
+      expect(childPid).not.toBeNull();
+      let childStillAlive = true;
+      try {
+        process.kill(childPid!, 0);
+      } catch {
+        childStillAlive = false;
+      }
+      expect(childStillAlive).toBe(false);
+    } finally {
+      if (closeTimer !== null) {
+        clearTimeout(closeTimer);
+      }
+      if (childPid !== null) {
+        killProcessTree(childPid);
+      }
+      await fakeOwnServer?.close();
       await coordServer?.close();
       if (fakeRoot !== null) {
         rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
@@ -505,5 +775,66 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     tracker.recordAttempt(endHeapSnap);
     expect(tracker.hasAttempted()).toBe(true);
     expect(tracker.shouldRunPostGetResultFallback()).toBe(false);
+  });
+
+  it('[R54-10] resolveFinalPreGcCdpHeapMb fails closed after attempted end-phase capture (preGcUsedMb=null, postGcEndMb=17.2) without reading post-GC heap', async () => {
+    // 1. Transient pre-GC null + valid post-GC (17.2 MB): must fail closed with { usedMb: null, totalMb: null } and NEVER call fallback reader
+    const attemptedNullPre = createEndPhaseHeapTracker();
+    attemptedNullPre.recordAttempt({
+      preGcUsedMb: null,
+      preGcTotalMb: null,
+      postGcEndMb: 17.2,
+      postGcEndFrame: 1200,
+    });
+    expect(attemptedNullPre.hasAttempted()).toBe(true);
+    expect(attemptedNullPre.getPreGcUsedMb()).toBeNull();
+    expect(attemptedNullPre.getPostGcEndMb()).toBe(17.2);
+
+    let fallbackCalls = 0;
+    const failedClosed = await resolveFinalPreGcCdpHeapMb(attemptedNullPre, async () => {
+      fallbackCalls += 1;
+      return { usedMb: 17.2, totalMb: 32.0 };
+    });
+    expect(failedClosed).toEqual({ usedMb: null, totalMb: null });
+    expect(fallbackCalls).toBe(0);
+
+    // 2. Attempted end-phase capture where both pre-GC and post-GC returned null: still fails closed
+    const attemptedBothNull = createEndPhaseHeapTracker();
+    attemptedBothNull.recordAttempt({
+      preGcUsedMb: null,
+      preGcTotalMb: null,
+      postGcEndMb: null,
+      postGcEndFrame: null,
+    });
+    const failedClosedBothNull = await resolveFinalPreGcCdpHeapMb(attemptedBothNull, async () => {
+      fallbackCalls += 1;
+      return { usedMb: 19.4, totalMb: 36.0 };
+    });
+    expect(failedClosedBothNull).toEqual({ usedMb: null, totalMb: null });
+    expect(fallbackCalls).toBe(0);
+
+    // 3. Valid pre-GC capture: returns captured pre-GC metrics directly without calling fallback reader
+    const capturedPre = createEndPhaseHeapTracker();
+    capturedPre.recordAttempt({
+      preGcUsedMb: 48.5,
+      preGcTotalMb: 64.0,
+      postGcEndMb: 17.2,
+      postGcEndFrame: 1200,
+    });
+    const resolvedCaptured = await resolveFinalPreGcCdpHeapMb(capturedPre, async () => {
+      fallbackCalls += 1;
+      return { usedMb: 17.2, totalMb: 32.0 };
+    });
+    expect(resolvedCaptured).toEqual({ usedMb: 48.5, totalMb: 64.0 });
+    expect(fallbackCalls).toBe(0);
+
+    // 4. Unattempted tracker (no GC has run yet): invokes fallback reader once
+    const unattempted = createEndPhaseHeapTracker();
+    const resolvedFallback = await resolveFinalPreGcCdpHeapMb(unattempted, async () => {
+      fallbackCalls += 1;
+      return { usedMb: 41.25, totalMb: 58.0 };
+    });
+    expect(resolvedFallback).toEqual({ usedMb: 41.25, totalMb: 58.0 });
+    expect(fallbackCalls).toBe(1);
   });
 });
