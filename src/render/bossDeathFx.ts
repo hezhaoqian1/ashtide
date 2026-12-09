@@ -79,6 +79,7 @@ const DEFAULT_ROAD_BOUNDS: BossDeathRoadBounds = {
 const DEFAULT_VISUAL_RADIUS = 36;
 const DEFAULT_PRNG_SEED = 0x9e3779b9;
 const MAX_PHYSICS_SUBSTEP_MS = 16;
+const MAX_SCRAP_UPDATE_SUBSTEPS = Math.ceil(SCRAP_FADE_END_MS / MAX_PHYSICS_SUBSTEP_MS) + 2;
 const SCRAP_MIN_REBOUND_VZ = 42;
 const SCRAP_MAX_BOUNCES = 2;
 const SCRAP_AIR_DRAG_PER_SEC = 0.55;
@@ -971,6 +972,32 @@ export class ScrapDebrisPool {
       return;
     }
 
+    // Fast-path O(60) expiration when dt exceeds maximum scrap lifetime (guards huge finite dt & ULP stall)
+    if (dt >= SCRAP_FADE_END_MS) {
+      this.expireAllActive();
+      return;
+    }
+
+    // For multi-substep dt, skip stepping completely if every active piece would expire within this dt
+    if (dt > MAX_PHYSICS_SUBSTEP_MS) {
+      let maxRemainingLifeMs = 0;
+      for (let i = 0; i < BOSS_DEATH_POOL_SCRAP_CAPACITY; i += 1) {
+        const m = this.meta[i];
+        const slot = this.slots[i];
+        if (!m || !slot || !m.active) {
+          continue;
+        }
+        const rem = slot.lifeMs - slot.elapsedMs;
+        if (rem > maxRemainingLifeMs) {
+          maxRemainingLifeMs = rem;
+        }
+      }
+      if (maxRemainingLifeMs <= 0 || dt >= maxRemainingLifeMs) {
+        this.expireAllActive();
+        return;
+      }
+    }
+
     const minX = this.roadBounds.left + SCRAP_ROAD_MARGIN_X;
     const maxX = this.roadBounds.right - SCRAP_ROAD_MARGIN_X;
     const minY = this.roadBounds.top + SCRAP_ROAD_MARGIN_TOP;
@@ -979,14 +1006,23 @@ export class ScrapDebrisPool {
     const centerY = (this.roadBounds.top + this.roadBounds.bottom) * 0.5;
 
     let remaining = dt;
-    while (remaining > 0) {
+    let substeps = 0;
+    let anyActive = true;
+    while (remaining > 0 && substeps < MAX_SCRAP_UPDATE_SUBSTEPS) {
       const subDtMs = remaining > MAX_PHYSICS_SUBSTEP_MS ? MAX_PHYSICS_SUBSTEP_MS : remaining;
-      remaining -= subDtMs;
+      const nextRemaining = remaining - subDtMs;
+      if (nextRemaining >= remaining) {
+        break;
+      }
+      remaining = nextRemaining;
+      substeps += 1;
+
       const subDtSec = subDtMs * 0.001;
       const airDamp = Math.exp(-SCRAP_AIR_DRAG_PER_SEC * subDtSec);
       const groundDamp = Math.exp(-SCRAP_GROUND_FRICTION_PER_SEC * subDtSec);
       const spinDamp = Math.exp(-SCRAP_SPIN_FRICTION_PER_SEC * subDtSec);
 
+      anyActive = false;
       for (let i = 0; i < BOSS_DEATH_POOL_SCRAP_CAPACITY; i += 1) {
         const m = this.meta[i];
         const slot = this.slots[i];
@@ -1001,6 +1037,8 @@ export class ScrapDebrisPool {
           slot.heatRatio = 0;
           continue;
         }
+
+        anyActive = true;
 
         if (!slot.settled) {
           slot.x += slot.vx * subDtSec;
@@ -1083,8 +1121,33 @@ export class ScrapDebrisPool {
           slot.alpha = Math.pow(1 - fadeProgress, 1.15);
         }
       }
+
+      if (!anyActive) {
+        break;
+      }
     }
 
+    if (remaining > 0 && anyActive) {
+      this.expireAllActive();
+      return;
+    }
+
+    this.rebuildActiveView();
+  }
+
+  private expireAllActive(): void {
+    for (let i = 0; i < BOSS_DEATH_POOL_SCRAP_CAPACITY; i += 1) {
+      const m = this.meta[i];
+      const slot = this.slots[i];
+      if (!m || !slot || !m.active) {
+        continue;
+      }
+      m.active = false;
+      slot.elapsedMs = slot.lifeMs;
+      slot.alpha = 0;
+      slot.heatRatio = 0;
+      slot.settled = true;
+    }
     this.rebuildActiveView();
   }
 

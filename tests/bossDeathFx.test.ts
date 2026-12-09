@@ -12,12 +12,15 @@ import {
   MIN_SCRAP_PIECES,
   MIN_SMOKE_PUFFS,
   SCRAP_BASE_COLORS,
+  SCRAP_FADE_END_MS,
   SCRAP_RIM_COLORS,
   SCRAP_ROAD_MARGIN_BOTTOM,
   SCRAP_ROAD_MARGIN_TOP,
   SCRAP_ROAD_MARGIN_X,
+  ScrapDebrisPool,
   lerpHexColor,
   type BossDeathRoadBounds,
+  type BossDeathStepFeedback,
   type ScrapDebrisKind,
 } from '../src/render/bossDeathFx';
 import { DEFAULT_ACCESSIBILITY, type AccessibilitySettings } from '../src/render/config';
@@ -688,5 +691,262 @@ describe('BossDeathFxController: multi-stage spectacle, bouncing scrap field, an
       );
     }
     expect(sawActiveEmber).toBe(true);
+  });
+
+  function makeScrapTestPrng(seed: number): Parameters<ScrapDebrisPool['launchBurst']>[4] {
+    let state = (seed >>> 0) || 0x9e3779b9;
+    const nextUint32 = (): number => {
+      let x = state;
+      x ^= (x << 13) >>> 0;
+      x ^= x >>> 17;
+      x ^= (x << 5) >>> 0;
+      state = x >>> 0;
+      return state;
+    };
+    const next = (): number => nextUint32() / 4294967296;
+    return {
+      nextUint32,
+      next,
+      range: (min: number, max: number) => min + (max - min) * next(),
+      int: (min: number, max: number) => {
+        const span = max - min + 1;
+        return span <= 1 ? min : min + (nextUint32() % span);
+      },
+    } as unknown as Parameters<ScrapDebrisPool['launchBurst']>[4];
+  }
+
+  function assertFeedbackFinite(fb: BossDeathStepFeedback): void {
+    expect(Number.isFinite(fb.secondaryBlastCount)).toBe(true);
+    expect(Number.isFinite(fb.shakeImpulse)).toBe(true);
+    expect(Number.isFinite(fb.shakeMagnitude)).toBe(true);
+    expect(Number.isFinite(fb.triggeredStageIndex)).toBe(true);
+    expect(Number.isFinite(fb.triggeredBlastX)).toBe(true);
+    expect(Number.isFinite(fb.triggeredBlastY)).toBe(true);
+    expect(Number.isFinite(fb.coreGlowAlpha)).toBe(true);
+    expect(Number.isFinite(fb.coreGlowX)).toBe(true);
+    expect(Number.isFinite(fb.coreGlowY)).toBe(true);
+    expect(Number.isFinite(fb.coreGlowRadius)).toBe(true);
+    expect(Number.isFinite(fb.nonFlashCueAlpha)).toBe(true);
+    expect(Number.isFinite(fb.nonFlashCueColor)).toBe(true);
+    expect(Number.isFinite(fb.nonFlashCueX)).toBe(true);
+    expect(Number.isFinite(fb.nonFlashCueY)).toBe(true);
+    expect(Number.isFinite(fb.nonFlashCueRadius)).toBe(true);
+  }
+
+  it('[Audit P0-1] completes huge finite dtMs=1e9 immediately (< 50ms) with isActive()===false, zero NaN, and zero remnants', () => {
+    const fx = new BossDeathFxController();
+    fx.triggerBossDeath(270, 380, 42, ROAD_BOUNDS, 202604);
+    expect(fx.isActive()).toBe(true);
+    expect(fx.getActiveScrapView().length).toBeGreaterThanOrEqual(MIN_SCRAP_PIECES);
+
+    const t0 = performance.now();
+    const fb = fx.update(1e9, DEFAULT_ACCESSIBILITY);
+    const elapsedMs = performance.now() - t0;
+
+    expect(elapsedMs).toBeLessThan(50);
+    expect(fx.isActive()).toBe(false);
+    expect(fx.getActiveScrapView().length).toBe(0);
+    expect(fx.getActiveExplosionsView().length).toBe(0);
+    expect(fx.getActiveRingsView().length).toBe(0);
+    expect(fx.getActiveSmokeView().length).toBe(0);
+    expect(Number.isFinite(fx.getSequenceElapsedMs())).toBe(true);
+    assertFeedbackFinite(fb);
+
+    // Direct ScrapDebrisPool check
+    const pool = new ScrapDebrisPool();
+    const viewRef = pool.getActiveView();
+    pool.launchBurst(270, 380, 42, ROAD_BOUNDS, makeScrapTestPrng(202604));
+    expect(pool.getActiveCount()).toBeGreaterThanOrEqual(MIN_SCRAP_PIECES);
+
+    const tp0 = performance.now();
+    pool.update(1e9);
+    const poolElapsedMs = performance.now() - tp0;
+
+    expect(poolElapsedMs).toBeLessThan(50);
+    expect(pool.getActiveCount()).toBe(0);
+    expect(pool.getActiveView()).toBe(viewRef);
+    expect(pool.getActiveView().length).toBe(0);
+  }, 2000);
+
+  it('[Audit P0-1] completes extreme ULP-stalling dtMs=1e18 and Number.MAX_VALUE immediately (< 50ms) with isActive()===false, zero NaN, and zero remnants', () => {
+    for (const hugeDt of [1e18, Number.MAX_VALUE]) {
+      const fx = new BossDeathFxController();
+      fx.triggerBossDeath(270, 380, 42, ROAD_BOUNDS, 202604);
+      expect(fx.isActive()).toBe(true);
+      // Advance one normal frame first to ensure non-zero elapsed state also handles huge jump cleanly
+      fx.update(16, DEFAULT_ACCESSIBILITY);
+      expect(fx.isActive()).toBe(true);
+
+      const t0 = performance.now();
+      const fb = fx.update(hugeDt, DEFAULT_ACCESSIBILITY);
+      const elapsedMs = performance.now() - t0;
+
+      expect(elapsedMs).toBeLessThan(50);
+      expect(fx.isActive()).toBe(false);
+      expect(fx.getActiveScrapView().length).toBe(0);
+      expect(fx.getActiveExplosionsView().length).toBe(0);
+      expect(fx.getActiveRingsView().length).toBe(0);
+      expect(fx.getActiveSmokeView().length).toBe(0);
+      expect(Number.isFinite(fx.getSequenceElapsedMs())).toBe(true);
+      assertFeedbackFinite(fb);
+
+      // Direct ScrapDebrisPool check
+      const pool = new ScrapDebrisPool();
+      const viewRef = pool.getActiveView();
+      pool.launchBurst(270, 380, 42, ROAD_BOUNDS, makeScrapTestPrng(202604));
+      expect(pool.getActiveCount()).toBeGreaterThanOrEqual(MIN_SCRAP_PIECES);
+
+      const tp0 = performance.now();
+      pool.update(hugeDt);
+      const poolElapsedMs = performance.now() - tp0;
+
+      expect(poolElapsedMs).toBeLessThan(50);
+      expect(pool.getActiveCount()).toBe(0);
+      expect(pool.getActiveView()).toBe(viewRef);
+      expect(pool.getActiveView().length).toBe(0);
+    }
+  }, 2000);
+
+  it('[Audit P0-1] preserves bit-exact normal-dt (16ms / 33ms / 500ms) scrap trajectories, cooling, fade, and post-linger expiration', () => {
+    const sampleDtStep = (dtMs: number) => {
+      const fx = new BossDeathFxController();
+      fx.triggerBossDeath(270, 380, 42, ROAD_BOUNDS, 202604);
+      const scrapViewRef = fx.getActiveScrapView();
+      fx.update(dtMs, DEFAULT_ACCESSIBILITY);
+      expect(fx.getActiveScrapView()).toBe(scrapViewRef);
+      const active = fx.getActiveScrapView();
+      const first = active[0]!;
+      const last = active[active.length - 1]!;
+      return {
+        count: active.length,
+        first: {
+          x: first.x,
+          y: first.y,
+          vx: first.vx,
+          vy: first.vy,
+          z: first.z,
+          vz: first.vz,
+          angle: first.angle,
+          angularVel: first.angularVel,
+          heatRatio: first.heatRatio,
+          alpha: first.alpha,
+          settled: first.settled,
+          bounceCount: first.bounceCount,
+        },
+        last: {
+          x: last.x,
+          y: last.y,
+          z: last.z,
+          heatRatio: last.heatRatio,
+          alpha: last.alpha,
+          settled: last.settled,
+          bounceCount: last.bounceCount,
+        },
+      };
+    };
+
+    const s16 = sampleDtStep(16);
+    const s33 = sampleDtStep(33);
+    const s500 = sampleDtStep(500);
+
+    // Bit-exact parity against pre-fix physics snapshots for dt = 16ms, 33ms, and 500ms (seed=202604)
+    expect(s16).toEqual({
+      count: 40,
+      first: {
+        x: 286.12963009782175,
+        y: 366.6770546786984,
+        vx: 62.44601542934576,
+        vy: -51.57990877984726,
+        z: 4.590577634466589,
+        vz: 279.55110215416175,
+        angle: 2.886372401628492,
+        angularVel: 5.679320556018502,
+        heatRatio: 0.9822222222222222,
+        alpha: 1,
+        settled: false,
+        bounceCount: 0,
+      },
+      last: {
+        x: 283.6015367264368,
+        y: 364.1428519748649,
+        z: 3.5990962829494477,
+        heatRatio: 0.9822222222222222,
+        alpha: 1,
+        settled: false,
+        bounceCount: 0,
+      },
+    });
+    expect(s33).toEqual({
+      count: 40,
+      first: {
+        x: 287.1906652460176,
+        y: 365.80064814130975,
+        vx: 61.86486629108911,
+        vy: -51.09988424453193,
+        z: 9.210006371087339,
+        vz: 263.9111021541617,
+        angle: 2.9829208510808063,
+        angularVel: 5.679320556018502,
+        heatRatio: 0.9633333333333334,
+        alpha: 1,
+        settled: false,
+        bounceCount: 0,
+      },
+      last: {
+        x: 285.0971472852461,
+        y: 362.3992167889305,
+        z: 7.1650760835832354,
+        heatRatio: 0.9633333333333334,
+        alpha: 1,
+        settled: false,
+        bounceCount: 0,
+      },
+    });
+    expect(s500).toEqual({
+      count: 40,
+      first: {
+        x: 312.7814096269847,
+        y: 344.6628981711432,
+        vx: 47.85149832482415,
+        vy: -39.5249545003564,
+        z: 32.13555107708087,
+        vz: -165.72889784583828,
+        angle: 5.635163550741445,
+        angularVel: 5.679320556018502,
+        heatRatio: 0.4444444444444444,
+        alpha: 1,
+        settled: false,
+        bounceCount: 0,
+      },
+      last: {
+        x: 321.16926758120735,
+        y: 320.3450752152242,
+        z: 1.1517588421702365,
+        heatRatio: 0.4444444444444444,
+        alpha: 1,
+        settled: false,
+        bounceCount: 0,
+      },
+    });
+
+    // Mid-sequence expiration jump exceeding remaining scrap lifetime (e.g. t=2200ms then dt=500ms -> all expire cleanly)
+    const fxExpire = new BossDeathFxController();
+    fxExpire.triggerBossDeath(270, 380, 42, ROAD_BOUNDS, 202604);
+    for (let t = 0; t < 2200; t += 16) {
+      fxExpire.update(16, DEFAULT_ACCESSIBILITY);
+    }
+    expect(fxExpire.getActiveScrapView().length).toBeGreaterThan(0);
+    const fbExpire = fxExpire.update(500, DEFAULT_ACCESSIBILITY);
+    expect(fxExpire.getActiveScrapView().length).toBe(0);
+    expect(fxExpire.isActive()).toBe(false);
+    assertFeedbackFinite(fbExpire);
+
+    // Exact boundary dt === SCRAP_FADE_END_MS expires immediately without stalling
+    const fxBoundary = new BossDeathFxController();
+    fxBoundary.triggerBossDeath(270, 380, 42, ROAD_BOUNDS, 202604);
+    const fbBoundary = fxBoundary.update(SCRAP_FADE_END_MS, DEFAULT_ACCESSIBILITY);
+    expect(fxBoundary.getActiveScrapView().length).toBe(0);
+    expect(fxBoundary.isActive()).toBe(false);
+    assertFeedbackFinite(fbBoundary);
   });
 });
