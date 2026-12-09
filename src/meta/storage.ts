@@ -1885,6 +1885,8 @@ export interface MetaLoadWithRawResult {
   readonly loadResult: MetaLoadResult;
   readonly primaryRaw: string | null;
   readonly backupRaw: string | null;
+  readonly primaryReadOk: boolean;
+  readonly backupReadOk: boolean;
 }
 
 export function loadMetaSaveWithRaw(
@@ -1907,6 +1909,8 @@ export function loadMetaSaveWithRaw(
       },
       primaryRaw: null,
       backupRaw: null,
+      primaryReadOk: primaryRead.ok,
+      backupReadOk: backupRead.ok,
     };
   }
 
@@ -1969,6 +1973,8 @@ export function loadMetaSaveWithRaw(
             },
       primaryRaw: null,
       backupRaw: null,
+      primaryReadOk: primaryRead.ok,
+      backupReadOk: backupRead.ok,
     };
   }
 
@@ -2019,6 +2025,8 @@ export function loadMetaSaveWithRaw(
           },
           primaryRaw: nextPrimaryRaw,
           backupRaw: nextBackupRaw,
+          primaryReadOk: primaryRead.ok,
+          backupReadOk: backupRead.ok,
         };
       }
       let healPersistResult: MetaSaveResult | undefined;
@@ -2117,6 +2125,8 @@ export function loadMetaSaveWithRaw(
         },
         primaryRaw: rawPrimary,
         backupRaw: nextBackupRaw,
+        primaryReadOk: primaryRead.ok,
+        backupReadOk: backupRead.ok,
       };
     }
 
@@ -2176,6 +2186,8 @@ export function loadMetaSaveWithRaw(
             },
             primaryRaw: rawPrimary,
             backupRaw: nextBackupRaw,
+            primaryReadOk: primaryRead.ok,
+            backupReadOk: backupRead.ok,
           };
         }
         const {
@@ -2193,6 +2205,8 @@ export function loadMetaSaveWithRaw(
           },
           primaryRaw: nextPrimaryRaw,
           backupRaw: nextBackupRaw,
+          primaryReadOk: primaryRead.ok,
+          backupReadOk: backupRead.ok,
         };
       }
     }
@@ -2268,6 +2282,8 @@ export function loadMetaSaveWithRaw(
         },
         primaryRaw: nextPrimaryRaw,
         backupRaw: nextBackupRaw,
+        primaryReadOk: primaryRead.ok,
+        backupReadOk: backupRead.ok,
       };
     }
     if (
@@ -2332,6 +2348,8 @@ export function loadMetaSaveWithRaw(
           },
           primaryRaw: nextPrimaryRaw,
           backupRaw: nextBackupRaw,
+          primaryReadOk: primaryRead.ok,
+          backupReadOk: backupRead.ok,
         };
       }
     }
@@ -2357,6 +2375,8 @@ export function loadMetaSaveWithRaw(
     },
     primaryRaw: nextPrimaryRaw,
     backupRaw: nextBackupRaw,
+    primaryReadOk: primaryRead.ok,
+    backupReadOk: backupRead.ok,
   };
 }
 

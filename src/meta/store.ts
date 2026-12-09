@@ -162,6 +162,7 @@ export class MetaProgressionStore {
   private lastSyncedState: MetaSaveData;
   private pendingMutations: PendingMetaMutation[] = [];
   private loadStatus: MetaLoadStatus;
+  private lastRecoveredLoadStatus: MetaLoadStatus | null = null;
   private hasVerifiedBaseline: boolean;
   private readError: string | null;
   private primaryUnverifiedAtBoot: boolean;
@@ -183,22 +184,30 @@ export class MetaProgressionStore {
   public constructor(storage?: StorageLike | null, options?: MetaProgressionStoreOptions) {
     this.storage = storage === undefined ? getBrowserMetaStorage() : storage;
     this.readOnly = options?.readOnly === true;
-    const { loadResult: loaded, primaryRaw, backupRaw } = loadMetaSaveWithRaw(
-      this.storage,
-      this.readOnly ? { readOnly: true } : undefined,
-    );
+    const {
+      loadResult: loaded,
+      primaryRaw,
+      backupRaw,
+      primaryReadOk,
+      backupReadOk,
+    } = loadMetaSaveWithRaw(this.storage, this.readOnly ? { readOnly: true } : undefined);
     this.state = loaded.data;
     this.lastSyncedState = cloneMetaSaveData(loaded.data);
     this.loadStatus = loaded.status;
+    if (
+      loaded.status === 'recovered_from_backup' ||
+      loaded.status === 'repaired_corrupt' ||
+      loaded.status === 'migrated'
+    ) {
+      this.lastRecoveredLoadStatus = loaded.status;
+    }
     this.hasVerifiedBaseline =
       loaded.status === 'ok' ||
       loaded.status === 'migrated' ||
       loaded.status === 'recovered_from_backup';
     this.readError = loaded.readError ?? null;
     this.primaryUnverifiedAtBoot =
-      loaded.readError !== undefined &&
-      loaded.status !== 'ok' &&
-      loaded.status !== 'migrated';
+      !primaryReadOk || (!backupReadOk && loaded.status !== 'ok' && loaded.status !== 'migrated');
     this.lastSyncedRaw = primaryRaw;
     this.lastSyncedBackupRaw = backupRaw;
     if (this.readOnly) {
@@ -263,6 +272,10 @@ export class MetaProgressionStore {
     return this.loadStatus;
   }
 
+  public getLastRecoveredLoadStatus(): MetaLoadStatus | null {
+    return this.lastRecoveredLoadStatus;
+  }
+
   public getLastSaveResult(): MetaSaveResult {
     return { ...this.lastSaveResult };
   }
@@ -272,16 +285,23 @@ export class MetaProgressionStore {
   }
 
   public hasPendingRunSettlementReconciliation(): boolean {
-    return (
-      this.lastRunSettlementSeq > 0 &&
-      this.lastRunSettlementReconciledSeq !== this.lastRunSettlementSeq &&
-      this.pendingMutations.some(
-        (entry) =>
-          entry.kind === 'settle_run' &&
-          entry.rawSummary !== undefined &&
-          entry.settlementSeq === this.lastRunSettlementSeq,
-      )
-    );
+    if (
+      this.lastRunSettlementSeq <= 0 ||
+      this.lastRunSettlementReconciledSeq === this.lastRunSettlementSeq
+    ) {
+      return false;
+    }
+    for (let i = 0; i < this.pendingMutations.length; i += 1) {
+      const entry = this.pendingMutations[i]!;
+      if (
+        entry.kind === 'settle_run' &&
+        entry.rawSummary !== undefined &&
+        entry.settlementSeq === this.lastRunSettlementSeq
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -751,6 +771,7 @@ export class MetaProgressionStore {
     this.lastSyncedState = cloneMetaSaveData(this.state);
     this.pendingMutations = [];
     this.loadStatus = 'fresh';
+    this.lastRecoveredLoadStatus = null;
     this.hasVerifiedBaseline = false;
     if (this.readOnly) {
       this.lastSaveResult = { ok: true };
@@ -1206,12 +1227,16 @@ export class MetaProgressionStore {
       if (this.loadStatus === 'fresh' || this.loadStatus === 'repaired_corrupt') {
         this.loadStatus = inspected.status;
       }
+      if (!isOwnStaleBackup) {
+        this.lastRecoveredLoadStatus = inspected.status;
+      }
       this.hasVerifiedBaseline = true;
       externalData = inspected.data;
     } else if (inspected.status === 'corrupted') {
       if (this.loadStatus === 'fresh') {
         this.loadStatus = 'repaired_corrupt';
       }
+      this.lastRecoveredLoadStatus = 'repaired_corrupt';
       const salvaged = salvageCorruptedMetaSavePair(rawPrimary, rawBackup);
       if (salvaged.salvagedAnyField) {
         externalData = salvaged.data;
@@ -1529,8 +1554,13 @@ export class MetaProgressionStore {
         const prevLoadStatus = this.loadStatus;
         if (inspected.status === 'ok') {
           this.loadStatus = 'ok';
-        } else if (this.loadStatus === 'fresh') {
-          this.loadStatus = inspected.status;
+        } else {
+          if (this.loadStatus === 'fresh') {
+            this.loadStatus = inspected.status;
+          }
+          if (!isOwnStaleBackup) {
+            this.lastRecoveredLoadStatus = inspected.status;
+          }
         }
         this.hasVerifiedBaseline = true;
         const loadStatusChanged = prevLoadStatus !== this.loadStatus;
@@ -1674,6 +1704,10 @@ export class MetaProgressionStore {
     this.isNotifying = true;
     try {
       let passes = 0;
+      let lastBreakIdx = -1;
+      let lastSnapshotListeners: MetaStoreListener[] = [];
+      let seenBreakers: Set<MetaStoreListener> | null = null;
+      let repeatedBreakers: Set<MetaStoreListener> | null = null;
       do {
         this.notifyPending = false;
         passes += 1;
@@ -1681,6 +1715,8 @@ export class MetaProgressionStore {
         const stateSnapshot = this.getState();
         const catalogSnapshot = this.getCatalogSnapshot();
         const snapshotListeners = Array.from(this.listeners);
+        lastSnapshotListeners = snapshotListeners;
+        lastBreakIdx = -1;
         for (let i = 0; i < snapshotListeners.length; i += 1) {
           const listener = snapshotListeners[i]!;
           if (!this.listeners.has(listener)) {
@@ -1693,10 +1729,59 @@ export class MetaProgressionStore {
           }
           if (this.notifyPending || this.stateRevision !== passRevision) {
             this.notifyPending = true;
+            lastBreakIdx = i;
+            if (seenBreakers === null) {
+              seenBreakers = new Set<MetaStoreListener>();
+              seenBreakers.add(listener);
+            } else if (seenBreakers.has(listener)) {
+              if (repeatedBreakers === null) {
+                repeatedBreakers = new Set<MetaStoreListener>();
+              }
+              repeatedBreakers.add(listener);
+            } else {
+              seenBreakers.add(listener);
+            }
             break;
           }
         }
       } while (this.notifyPending && this.listeners.size > 0 && passes < MAX_NOTIFY_PASSES);
+
+      if (
+        this.notifyPending &&
+        passes >= MAX_NOTIFY_PASSES &&
+        this.listeners.size > 0 &&
+        (lastBreakIdx < 0 || lastSnapshotListeners.length > 1)
+      ) {
+        let stateSnapshot: MetaSaveData | null = null;
+        let catalogSnapshot: MetaCatalogSnapshot | null = null;
+        let terminalRevision = -1;
+        for (let j = 0; j < lastSnapshotListeners.length; j += 1) {
+          if (j === lastBreakIdx) {
+            continue;
+          }
+          const listener = lastSnapshotListeners[j]!;
+          if (
+            !this.listeners.has(listener) ||
+            (repeatedBreakers !== null && repeatedBreakers.has(listener))
+          ) {
+            continue;
+          }
+          if (
+            stateSnapshot === null ||
+            catalogSnapshot === null ||
+            this.stateRevision !== terminalRevision
+          ) {
+            stateSnapshot = this.getState();
+            catalogSnapshot = this.getCatalogSnapshot();
+            terminalRevision = this.stateRevision;
+          }
+          try {
+            listener(stateSnapshot, catalogSnapshot);
+          } catch {
+            // Isolate subscriber errors during terminal starvation-guard notification
+          }
+        }
+      }
     } finally {
       this.isNotifying = false;
       this.notifyPending = false;
