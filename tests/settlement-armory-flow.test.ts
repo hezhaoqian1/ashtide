@@ -7,6 +7,7 @@ import {
 } from '../src/data/cardsExpansion.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
+  MAX_SAFE_META_INT,
   createDefaultMetaSaveData,
   saveMetaSave,
   type MetaBonusCatalogEntry,
@@ -27,6 +28,7 @@ import {
   computeSettlementRollDisplay,
   estimateCjk12PxWidth,
   formatArmoryPostPurchaseNotice,
+  formatAshBreakdownText,
   type ArmoryGuidanceInput,
 } from '../src/game/settlementFlow.ts';
 import {
@@ -6799,5 +6801,141 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(sb.armoryNoticeLabel.text).not.toContain('灰烬不足');
       sb.events.emit('shutdown');
     }
+  });
+});
+
+describe('Wave-2 P2-2 hardening: salvageMultiplier clamp, runDurationMs cap, and nextCheapestUnlock nullish safety', () => {
+  const baseSettlement: RunAshSettlement = {
+    outcome: 'defeat',
+    finalTide: 8,
+    kills: 120,
+    tideAsh: 90,
+    killAsh: 18,
+    victoryBonusAsh: 0,
+    salvageLevel: 2,
+    salvageMultiplier: 1.2,
+    totalAshEarned: 130,
+    previousAsh: 50,
+    newAshBalance: 180,
+    isNewBestTide: false,
+    prevBestTide: 10,
+    newBestTide: 10,
+  };
+
+  it('clamps formatAshBreakdownText salvageMultiplier to [0.01, 100] and caps fallback while preserving normal 1.1..1.4 multipliers', () => {
+    expect(
+      formatAshBreakdownText({ ...baseSettlement, salvageMultiplier: 1e25 }),
+    ).toBe('潮次 +90 · 击杀 +18 · 收集器 ×100');
+
+    expect(
+      formatAshBreakdownText({ ...baseSettlement, salvageMultiplier: 0.001 }),
+    ).toBe('潮次 +90 · 击杀 +18 · 收集器 ×0.01');
+
+    expect(
+      formatAshBreakdownText({
+        ...baseSettlement,
+        salvageLevel: 1e25,
+        salvageMultiplier: Number.NaN,
+      }),
+    ).toBe('潮次 +90 · 击杀 +18 · 收集器 ×100');
+
+    for (const [level, mult] of [
+      [1, 1.1],
+      [2, 1.2],
+      [3, 1.3],
+      [4, 1.4],
+    ] as const) {
+      expect(
+        formatAshBreakdownText({
+          ...baseSettlement,
+          salvageLevel: level,
+          salvageMultiplier: mult,
+        }),
+      ).toBe(`潮次 +90 · 击杀 +18 · 收集器 ×${mult}`);
+    }
+  });
+
+  it('clamps runDurationMs to [0, MAX_SAFE_META_INT] and normalizes non-positive/non-finite inputs to +0', () => {
+    const capped = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 8,
+      kills: 120,
+      scrap: 200,
+      score: 1200,
+      runDurationMs: 1e25,
+      settlement: baseSettlement,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+    });
+    expect(capped.runDurationMs).toBe(MAX_SAFE_META_INT);
+
+    for (const bad of [-0, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -250]) {
+      const normalized = buildRunSettlementViewState({
+        active: true,
+        isStressMode: false,
+        outcome: 'defeat',
+        tideReached: 8,
+        kills: 120,
+        scrap: 200,
+        score: 1200,
+        runDurationMs: bad,
+        settlement: baseSettlement,
+        elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      });
+      expect(Object.is(normalized.runDurationMs, 0)).toBe(true);
+    }
+  });
+
+  it('handles nextCheapestUnlock: undefined safely in buildRunSettlementViewState and formatArmoryPostPurchaseNotice without throwing', () => {
+    const milestonesWithUndefinedNext: MetaUnlockMilestones = {
+      affordableCount: 0,
+      newlyAffordableCount: 0,
+      affordableTurretNames: [],
+      nextLockedTurret: null,
+      nextCheapestUnlock: undefined as unknown as null,
+      unlockedTurretCount: 6,
+      totalTurretCount: 6,
+      unlockedCardCount: 4,
+      totalUnlockableCardCount: 4,
+      bonusLevelsEarned: 16,
+      bonusLevelsTotal: 16,
+    };
+
+    const viewMid = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'victory',
+      tideReached: 20,
+      kills: 200,
+      scrap: 500,
+      score: 4000,
+      runDurationMs: 90_000,
+      settlement: { ...baseSettlement, outcome: 'victory' },
+      milestones: milestonesWithUndefinedNext,
+      elapsedMs: 100,
+    });
+    expect(viewMid.unlockTeaserText).toBe('军械库全部武装已满级');
+    expect(viewMid.unlockProgressRatio).toBe(1);
+
+    const viewComplete = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'victory',
+      tideReached: 20,
+      kills: 200,
+      scrap: 500,
+      score: 4000,
+      runDurationMs: 90_000,
+      settlement: { ...baseSettlement, outcome: 'victory' },
+      milestones: milestonesWithUndefinedNext,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+    });
+    expect(viewComplete.unlockTeaserText).toBe('军械库全部武装已满级');
+    expect(viewComplete.unlockProgressRatio).toBe(1);
+
+    expect(
+      formatArmoryPostPurchaseNotice('已解锁 断脊', milestonesWithUndefinedNext),
+    ).toBe('已解锁 断脊');
   });
 });

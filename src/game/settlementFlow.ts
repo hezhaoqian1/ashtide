@@ -252,7 +252,7 @@ export function formatArmoryPostPurchaseNotice(
   let suffix = '';
   if (affordableCount > 0) {
     suffix = ` · 还可解锁 ${affordableCount} 项`;
-  } else if (milestones.nextCheapestUnlock !== null) {
+  } else if (milestones.nextCheapestUnlock != null) {
     suffix = options?.isTouchMode === true ? ' · 轻点「出击」开战' : ' · 点「出击」开战';
   } else {
     return baseText;
@@ -468,8 +468,8 @@ export function formatAshBreakdownText(settlement: RunAshSettlement | null): str
   if (salvageLevel > 0) {
     const rawMultiplier =
       Number.isFinite(settlement.salvageMultiplier) && settlement.salvageMultiplier > 0
-        ? settlement.salvageMultiplier
-        : 1 + salvageLevel * 0.1;
+        ? Math.min(100, Math.max(0.01, settlement.salvageMultiplier))
+        : Math.min(100, 1 + salvageLevel * 0.1);
     const multiplierText = Number(rawMultiplier.toFixed(2)).toString();
     parts.push(`收集器 ×${multiplierText}`);
   }
@@ -604,9 +604,9 @@ export function buildRunSettlementViewState(
   let unlockProgressRatio = 0;
   if (milestones !== null) {
     const nextTarget = milestones.nextCheapestUnlock;
-    const nextCost = nextTarget !== null ? sanitizeNonNegInt(nextTarget.cost) : 0;
+    const nextCost = nextTarget != null ? sanitizeNonNegInt(nextTarget.cost) : 0;
     if (
-      nextTarget !== null &&
+      nextTarget != null &&
       nextCost > 0 &&
       !roll.complete &&
       !hasExternalLiveSync &&
@@ -638,7 +638,7 @@ export function buildRunSettlementViewState(
         unlockTeaserText = `军械库有 ${affordableCount} 项新武装可解锁！`;
       }
       unlockProgressRatio = 1;
-    } else if (nextTarget !== null) {
+    } else if (nextTarget != null) {
       const missingAsh = sanitizeNonNegInt(nextTarget.missingAsh);
       unlockTeaserText = `距「${nextTarget.name}」还差 ${missingAsh} 灰烬`;
       unlockProgressRatio = clampRatio01(nextTarget.progressRatio);
@@ -663,7 +663,10 @@ export function buildRunSettlementViewState(
     outcome: input.outcome,
     elapsedMs,
     durationMs,
-    runDurationMs: Number.isFinite(input.runDurationMs) ? Math.max(0, input.runDurationMs) : 0,
+    runDurationMs:
+      Number.isFinite(input.runDurationMs) && input.runDurationMs > 0
+        ? Math.min(MAX_SAFE_META_INT, input.runDurationMs)
+        : 0,
     scrap: sanitizeNonNegInt(input.scrap),
     score: sanitizeNonNegInt(input.score),
     settlement: input.settlement,
