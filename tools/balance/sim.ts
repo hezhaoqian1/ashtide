@@ -51,10 +51,15 @@ import {
 } from '../../src/sim/tide.ts';
 import {
   BARRAGE_CORE_EXPOSED_SHIELD_DR,
+  BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO,
   DEFAULT_INTERRUPT_STAGGER_TICKS,
+  HEAT_FLARE_CEASE_FIRE_TICKS,
+  IRONSPINE_P1_SHIELD_SHATTER_PUSHBACK_ROAD_UNITS,
+  IRONSPINE_P1_SHIELD_SHATTER_STAGGER_TICKS,
   TETHER_BREAK_SHIELD_BACKFIRE_RATIO,
   TETHER_BREAK_STAGGER_TICKS,
   TETHER_SINGLE_LINK_SHIELD_BACKFIRE_RATIO,
+  computeHeatFlareVentCoolAmount,
 } from '../../src/sim/tidebringer.ts';
 import type { ThrottleTier } from '../../src/sim/types.ts';
 
@@ -69,8 +74,8 @@ const WORLD_LATERAL_SCALE = ((ROAD_RIGHT - ROAD_LEFT) * 0.5) / CORRIDOR_HALF_WID
 export const RAY_HIT_RADIUS = 22;
 /** Slightly tighter lateral swath for pierce_slug (accounts for zero unit separation in 1D sim vs 440px highway). */
 const PIERCE_SLUG_HIT_RADIUS = 11.7;
-/** Tighter lateral swath for escalating_lance (mirrors src/sim narrower 4.5px lance on 440px highway). */
-const LANCE_HIT_RADIUS = 9.3;
+/** Tighter lateral swath for escalating_lance (mirrors src/sim 4.5px lance + 12px fodder radius / 2.0 WORLD_LATERAL_SCALE = 8.25u on 440px highway). */
+const LANCE_HIT_RADIUS = 8.25;
 /** Mirrors src/sim/cardsExpansion.ts ASHLANCE_NATIVE_RAMP_MAX_STACKS = 6. */
 const ASHLANCE_NATIVE_RAMP_MAX_STACKS = 6;
 /** Lateral aspect ratio for delayed_mortar blast & burn zones (mirrors 70px+14px radius across ~400px live spawn span + 0.75x longitudinal packing vs ±95u 1D corridor). */
@@ -141,6 +146,9 @@ export interface RunTelemetry {
   readonly fragilityPactTides: number;
   readonly peakConcurrent: number;
   readonly maxEnemyAbsY: number;
+  readonly heatFlareVentDeflects: number;
+  readonly ironspineP1ShieldShatters: number;
+  readonly bareCoreBackfires: number;
 }
 
 export interface TideRunStats {
@@ -539,6 +547,9 @@ interface MutableTelemetry {
   fragilityPactTides: number;
   peakConcurrent: number;
   maxEnemyAbsY: number;
+  heatFlareVentDeflects: number;
+  ironspineP1ShieldShatters: number;
+  bareCoreBackfires: number;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -1028,7 +1039,7 @@ function scoreCardForAi(
       case 'kill_heat_vent':
         switch (turret.delivery) {
           case 'delayed_mortar':
-            score += 0.02;
+            score -= 0.06;
             break;
           case 'rapid_stream':
             score += 0.05;
@@ -1037,7 +1048,7 @@ function scoreCardForAi(
             score += 0.02;
             break;
           case 'returning_blade':
-            score -= 0.08;
+            score += profile === 'ace' ? -0.3 : -0.1;
             break;
           case 'pierce_slug':
             score -= 0.02;
@@ -1057,22 +1068,22 @@ function scoreCardForAi(
       case 'missing_hp_overdrive':
         switch (turret.delivery) {
           case 'breach_scatter':
-            score += 0.12;
+            score += 0.07;
             break;
           case 'rapid_stream':
-            score += 0.11;
+            score += 0.08;
             break;
           case 'pierce_slug':
-            score += 0.12;
+            score += 0.07;
             break;
           case 'escalating_lance':
-            score += 0.06;
+            score += 0.04;
             break;
           case 'delayed_mortar':
-            score += 0.09;
+            score += profile === 'ace' ? -0.06 : 0.01;
             break;
           case 'returning_blade':
-            score += 0.03;
+            score += profile === 'ace' ? -0.14 : 0.03;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1098,10 +1109,10 @@ function scoreCardForAi(
       case 'ricochet_on_hit':
         switch (turret.delivery) {
           case 'breach_scatter':
-            score += profile === 'ace' ? 0.03 : 0.12;
+            score += profile === 'ace' ? -0.02 : 0.12;
             break;
           case 'rapid_stream':
-            score -= 0.02;
+            score += profile === 'ace' ? 0.01 : -0.02;
             break;
           case 'pierce_slug':
             score -= 0.01;
@@ -1126,21 +1137,21 @@ function scoreCardForAi(
         break;
       case 'tide_rush_wager':
         if (turret.delivery === 'returning_blade') {
-          score -= 0.05;
+          score += profile === 'ace' ? -0.14 : -0.02;
         } else if (turret.delivery === 'rapid_stream') {
-          score += 0.01;
+          score += profile === 'ace' ? -0.07 : -0.02;
         } else if (turret.delivery === 'delayed_mortar') {
-          score += 0.14;
+          score += profile === 'ace' ? 0.03 : 0.14;
         } else if (turret.delivery === 'pierce_slug') {
-          score += 0;
+          score += profile === 'ace' ? -0.04 : 0;
         } else if (turret.delivery === 'breach_scatter') {
           if (profile === 'ace') {
-            score += 0;
+            score -= 0.05;
           } else {
             clashPenalty -= 0.18;
           }
         } else {
-          score += 0.05;
+          score += profile === 'ace' ? -0.05 : 0.05;
         }
         if (
           profile === 'ace' &&
@@ -1162,7 +1173,7 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.05 : 0.06;
             break;
           case 'returning_blade':
-            score += profile === 'ace' ? 0.26 : 0.06;
+            score += profile === 'ace' ? 0.1 : 0.06;
             break;
           case 'breach_scatter':
             score += profile === 'ace' ? -0.05 : 0.02;
@@ -1229,13 +1240,13 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.0 : -0.1;
             break;
           case 'returning_blade':
-            score += 0.0;
+            score += profile === 'ace' ? -0.14 : 0.0;
             break;
           case 'pierce_slug':
             score += 0.14;
             break;
           case 'delayed_mortar':
-            score += 0.0;
+            score += profile === 'ace' ? -0.16 : -0.11;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1255,10 +1266,10 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.0 : 0.08;
             break;
           case 'returning_blade':
-            score -= 0.06;
+            score += profile === 'ace' ? -0.14 : -0.06;
             break;
           case 'pierce_slug':
-            score += 0.1;
+            score += profile === 'ace' ? -0.1 : 0.02;
             break;
           case 'escalating_lance':
             score += 0.11;
@@ -1278,22 +1289,22 @@ function scoreCardForAi(
       case 'impact_snare_anchor':
         switch (turret.delivery) {
           case 'delayed_mortar':
-            score -= 0.05;
+            score -= 0.08;
             break;
           case 'escalating_lance':
             score += 0.03;
             break;
           case 'returning_blade':
-            score -= 0.02;
+            score += profile === 'ace' ? -0.16 : -0.06;
             break;
           case 'rapid_stream':
-            score += 0.06;
+            score += profile === 'ace' ? -0.05 : 0.04;
             break;
           case 'breach_scatter':
             score += profile === 'ace' ? 0.0 : -0.05;
             break;
           case 'pierce_slug':
-            score += 0.06;
+            score += 0.04;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1337,11 +1348,11 @@ function scoreCardForAi(
         }
         break;
       case 'regenerating_aegis_plate':
-        score += profile === 'ace' ? 0.04 : 0.1;
+        score += profile === 'ace' ? -0.05 : 0.1;
         if (turret.delivery === 'escalating_lance') {
           score += 0.02;
         } else if (turret.delivery === 'returning_blade') {
-          score -= 0.16;
+          score += profile === 'ace' ? -0.18 : -0.16;
         }
         if (ownedKinds.has('tide_rush_wager') || ownedKinds.has('mutual_fragility_pact')) {
           score += 0.05;
@@ -1353,19 +1364,19 @@ function scoreCardForAi(
             score += 0.04;
             break;
           case 'pierce_slug':
-            score += 0.1;
+            score += profile === 'ace' ? 0.06 : 0.1;
             break;
           case 'delayed_mortar':
             score += 0.09;
             break;
           case 'escalating_lance':
-            score += 0.1;
+            score += profile === 'ace' ? 0.06 : 0.1;
             break;
           case 'returning_blade':
-            score -= 0.02;
+            score += profile === 'ace' ? -0.1 : -0.02;
             break;
           case 'rapid_stream':
-            score += 0.1;
+            score += profile === 'ace' ? 0.06 : 0.1;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1382,16 +1393,16 @@ function scoreCardForAi(
       case 'hit_triggered_counter_salvo':
         switch (turret.delivery) {
           case 'pierce_slug':
-            score += 0.09;
+            score += profile === 'ace' ? 0.07 : 0.04;
             break;
           case 'breach_scatter':
-            score += 0.06;
+            score += profile === 'ace' ? 0.06 : 0.03;
             break;
           case 'delayed_mortar':
-            score -= 0.05;
+            score += profile === 'ace' ? -0.18 : -0.05;
             break;
           case 'escalating_lance':
-            score += 0.1;
+            score += profile === 'ace' ? 0.1 : 0.07;
             break;
           case 'returning_blade':
             score += 0.1;
@@ -1414,19 +1425,19 @@ function scoreCardForAi(
             score += 0.03;
             break;
           case 'pierce_slug':
-            score += 0.17;
+            score += profile === 'ace' ? 0.1 : 0.17;
             break;
           case 'delayed_mortar':
             score -= 0.1;
             break;
           case 'returning_blade':
-            score += 0.15;
+            score += profile === 'ace' ? 0.04 : 0.15;
             break;
           case 'escalating_lance':
-            score += 0.17;
+            score += profile === 'ace' ? 0.1 : 0.17;
             break;
           case 'rapid_stream':
-            score += 0.16;
+            score += profile === 'ace' ? 0.1 : 0.16;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1452,13 +1463,13 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.05 : 0.14;
             break;
           case 'returning_blade':
-            score -= 0.02;
+            score += profile === 'ace' ? -0.1 : -0.02;
             break;
           case 'delayed_mortar':
-            score += 0.09;
+            score += profile === 'ace' ? -0.22 : 0.05;
             break;
           case 'rapid_stream':
-            score += profile === 'ace' ? 0.06 : 0.1;
+            score += profile === 'ace' ? 0.11 : 0.07;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1501,7 +1512,7 @@ function scoreCardForAi(
       case 'splitter_frenzy_harvest':
         switch (turret.delivery) {
           case 'rapid_stream':
-            score += 0.1;
+            score += profile === 'ace' ? -0.04 : 0.08;
             if (
               profile === 'ace' &&
               !ownedKinds.has('corpse_shrapnel_burst') &&
@@ -1513,19 +1524,19 @@ function scoreCardForAi(
             }
             break;
           case 'delayed_mortar':
-            score += 0.02;
+            score += profile === 'ace' ? -0.18 : 0.02;
             break;
           case 'breach_scatter':
-            score += 0.16;
+            score += 0.1;
             break;
           case 'returning_blade':
-            score -= 0.01;
+            score += profile === 'ace' ? -0.2 : -0.09;
             break;
           case 'escalating_lance':
-            score += 0.16;
+            score += profile === 'ace' ? -0.04 : 0.1;
             break;
           case 'pierce_slug':
-            score += 0.16;
+            score += 0.1;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1543,7 +1554,7 @@ function scoreCardForAi(
             score += 0.03;
             break;
           case 'returning_blade':
-            score -= 0.24;
+            score += profile === 'ace' ? -0.32 : -0.24;
             break;
           case 'breach_scatter':
             score -= 0.05;
@@ -1552,7 +1563,7 @@ function scoreCardForAi(
             score += 0.03;
             break;
           case 'delayed_mortar':
-            score -= 0.16;
+            score += 0.02;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -2656,6 +2667,9 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     fragilityPactTides: 0,
     peakConcurrent: 0,
     maxEnemyAbsY: 0,
+    heatFlareVentDeflects: 0,
+    ironspineP1ShieldShatters: 0,
+    bareCoreBackfires: 0,
   };
 
   const tideStats: TideRunStats[] = [];
@@ -2759,6 +2773,9 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     let throttleTier: ThrottleTier = DEFAULT_THROTTLE_TIER;
     let fireCooldownTier: ThrottleTier = DEFAULT_THROTTLE_TIER;
     let overheatLockTimer = 0;
+    let exitedOverheatLastTick = false;
+    let turretRecoil = 0;
+    let heatFlareCeaseFireSec = 0;
     let lockCutRemainingThisOverheat = 0;
     let inOverheatBlastResolution = false;
     let fireCooldown = 0;
@@ -2961,10 +2978,15 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       if (target.tidebringer?.id !== 'tidebringer-ashencrown') {
         return;
       }
-      target.shieldDamageReduction = Math.min(
-        phase.shieldDamageReduction,
-        BARRAGE_CORE_EXPOSED_SHIELD_DR,
-      );
+      // [Commit #79B] Core exposure amplifies damage strictly while shield > 0 (src/sim/tidebringer.ts:173-210)
+      if (target.shield > 0) {
+        target.shieldDamageReduction = Math.min(
+          phase.shieldDamageReduction,
+          BARRAGE_CORE_EXPOSED_SHIELD_DR,
+        );
+      } else {
+        target.shieldDamageReduction = phase.shieldDamageReduction;
+      }
     };
 
     const restoreTidebringerPhaseDefenseSim = (
@@ -3079,21 +3101,64 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       }
     };
 
-    // [R19-3] Hoisted out of applyDamage to avoid per-hit / per-shield-break closure allocations
+    // [R19-3 / Commit 5K #79B] Hoisted out of applyDamage to avoid per-hit / per-shield-break closure allocations
     const applyBossTelegraphInterruptProgress = (
       boss: ActiveEnemy,
       prevBossShield: number,
       dealtDamage: number,
     ): boolean => {
-      if (
-        boss.tidebringer === undefined ||
-        boss.hp <= 0 ||
-        dealtDamage <= 0 ||
-        boss.tbTelegraphTimer <= 0
-      ) {
+      if (boss.tidebringer === undefined || boss.hp <= 0 || dealtDamage <= 0) {
         return false;
       }
       const tbPhase = boss.tidebringer.phases[boss.tbPhaseIdx];
+      if (boss.tbTelegraphTimer <= 0) {
+        // [Commit #79B / R28-D6] Mirror src/sim/tidebringer.ts:1460-1508: T5 Ironspine P1 carapace shield shatter -> 24t stagger + 20u pushback
+        if (
+          boss.tidebringer.id === 'tidebringer-ironspine' &&
+          boss.tbPhaseIdx === 0 &&
+          boss.tbStaggerTimer <= 0 &&
+          tbPhase !== undefined &&
+          tbPhase.shieldGrantRatio > 0 &&
+          prevBossShield > 0
+        ) {
+          const shieldDealt = Math.max(0, prevBossShield - Math.max(0, boss.shield));
+          if (shieldDealt > 0) {
+            const accumulated = boss.tbTelegraphShieldDamage + shieldDealt;
+            if (boss.shield > 0) {
+              boss.tbTelegraphShieldDamage = accumulated;
+              return false;
+            }
+            const phaseMaxShield = Math.round(boss.maxHp * tbPhase.shieldGrantRatio);
+            const minMeaningfulCarapace = Math.max(10, phaseMaxShield * 0.2);
+            boss.tbTelegraphShieldDamage = 0;
+            if (accumulated >= minMeaningfulCarapace) {
+              boss.tbInterruptStaggerTimer = Math.max(
+                boss.tbInterruptStaggerTimer,
+                IRONSPINE_P1_SHIELD_SHATTER_STAGGER_TICKS / TICK_RATE,
+              );
+              const rawRadiusWorld = Number(
+                (boss.tidebringer.bodyRadius * ROAD_TO_WORLD_SCALE).toFixed(4),
+              );
+              const bossRadiusWorld = Math.max(
+                BOSS_MIN_COLOSSAL_RADIUS,
+                Math.round(rawRadiusWorld * BOSS_COLOSSAL_RADIUS_SCALE),
+              );
+              const minBossY = Math.max(BOSS_ENGAGE_Y, 108 + bossRadiusWorld);
+              const maxSafeRoad = Math.min(
+                ROAD_LENGTH,
+                (DEFENSE_LINE_Y - minBossY) / ROAD_TO_WORLD_SCALE,
+              );
+              const ceilRoad = Math.max(boss.x, maxSafeRoad);
+              boss.x = Math.min(
+                ceilRoad,
+                boss.x + IRONSPINE_P1_SHIELD_SHATTER_PUSHBACK_ROAD_UNITS,
+              );
+              telemetry.ironspineP1ShieldShatters += 1;
+            }
+          }
+        }
+        return false;
+      }
       const pr = tbPhase?.pressure;
       const ci = tbPhase?.chargeInterrupt;
       if (
@@ -3127,16 +3192,44 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           restoreTidebringerPhaseDefenseSim(boss, tbPhase);
         }
         let backfireBrokeShield = false;
-        if (pr.kind === 'ranged_barrage' && boss.shield > 0 && tbPhase.shieldGrantRatio > 0) {
-          const phaseMaxShield = Math.round(boss.maxHp * tbPhase.shieldGrantRatio);
-          const backfireShield = Math.round(
-            phaseMaxShield * BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
-          );
-          if (backfireShield > 0) {
-            const shieldBeforeBackfire = boss.shield;
-            boss.shield = Math.max(0, shieldBeforeBackfire - backfireShield);
-            if (shieldBeforeBackfire > 0 && boss.shield <= 0) {
-              backfireBrokeShield = true;
+        if (pr.kind === 'ranged_barrage') {
+          if (boss.shield > 0 && tbPhase.shieldGrantRatio > 0) {
+            const phaseMaxShield = Math.round(boss.maxHp * tbPhase.shieldGrantRatio);
+            const backfireShield = Math.round(
+              phaseMaxShield * BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
+            );
+            if (backfireShield > 0) {
+              const shieldBeforeBackfire = boss.shield;
+              boss.shield = Math.max(0, shieldBeforeBackfire - backfireShield);
+              if (shieldBeforeBackfire > 0 && boss.shield <= 0) {
+                backfireBrokeShield = true;
+              }
+            }
+          } else if (
+            boss.tidebringer.id === 'tidebringer-ashencrown' &&
+            prevBossShield <= 0 &&
+            boss.shield <= 0
+          ) {
+            // [Commit #79B / R28-D6] Mirror src/sim/tidebringer.ts:1605-1636: phase-gated 3.5% maxHp bare-core overload backfire (requires prevShield <= 0)
+            const rawBackfireHp = Math.round(
+              boss.maxHp * BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO,
+            );
+            if (rawBackfireHp > 0) {
+              const nextPhase = boss.tidebringer.phases[boss.tbPhaseIdx + 1];
+              const minHpFloor =
+                nextPhase !== undefined
+                  ? Math.max(
+                      1,
+                      Math.ceil(boss.maxHp * clamp(nextPhase.hpThresholdRatio, 0, 1)) + 1,
+                    )
+                  : 1;
+              if (boss.hp > minHpFloor) {
+                const nextHp = Math.max(minHpFloor, boss.hp - rawBackfireHp);
+                if (nextHp < boss.hp) {
+                  boss.hp = nextHp;
+                  telemetry.bareCoreBackfires += 1;
+                }
+              }
             }
           }
         }
@@ -3153,6 +3246,9 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         boss.tbPressureTimer = pr.intervalSec;
         boss.knockbackResist = tbPhase.knockbackResist;
         return backfireBrokeShield;
+      }
+      if (pr.kind === 'ranged_barrage' && boss.shield <= 0) {
+        restoreTidebringerPhaseDefenseSim(boss, tbPhase);
       }
       return false;
     };
@@ -3427,6 +3523,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               telemetry.lockSecShavedOnKill += cut;
               if (overheatLockTimer <= 1e-9) {
                 overheatLockTimer = 0;
+                exitedOverheatLastTick = true;
                 heat = effectiveHeatMax * DEFAULT_TURRET_SPEC.overheatUnlockRatio;
                 fireCooldown = 0;
                 fireCooldownTier = throttleTier;
@@ -3526,7 +3623,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         dmg *= mods.corpseHealthyDamageMult;
       }
       if (mods.hasLongRangeAccel) {
-        // [R25-D4] Mirror live src/sim/engine.ts:6535-6536: measure distance from turret origin (TURRET_Y=860, +53.33u behind defense line)
+        // [R25-D4] Mirror live src/sim/engine.ts:7701-7703: measure distance from turret origin (TURRET_Y=860, +53.33u behind defense line)
         const targetDist = Math.hypot(target.x + TURRET_SETBACK_ROAD, target.y);
         if (targetDist > mods.longRangeFarThreshold) {
           dmg *= mods.longRangeFarDamageMult;
@@ -4022,7 +4119,23 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   e.tbTelegraphShieldDamage = 0;
                   if (pr.kind === 'heat_flare') {
                     e.tbPressureTimer = pr.intervalSec;
-                    if (overheatLockTimer <= 0) {
+                    // [Commit #78C/#79B/R73-D1 / R28-D6] Mirror src/sim/tidebringer.ts:105-138, 1965-1990: deliberate cease-fire with settled recoil (recoil <= 0) & (fireCooldown <= 0 || ceaseFireTicks >= 7) cools heat directly (bypasses T20 P1 thermal_suppression)
+                    const rawVentCool = computeHeatFlareVentCoolAmount(pr.turretHeatAdd);
+                    const ceaseFireThresholdSec = HEAT_FLARE_CEASE_FIRE_TICKS / TICK_RATE;
+                    const heatFlareVentDeflected =
+                      rawVentCool > 0 &&
+                      overheatLockTimer <= 0 &&
+                      !exitedOverheatLastTick &&
+                      hasFiredThisTide &&
+                      turretRecoil <= 1e-9 &&
+                      heatFlareCeaseFireSec > 1e-9 &&
+                      (fireCooldown - DT <= 1e-9 ||
+                        heatFlareCeaseFireSec + 1e-9 >= ceaseFireThresholdSec);
+                    if (heatFlareVentDeflected) {
+                      const ventCool = Math.min(heat, rawVentCool);
+                      heat = Math.max(0, heat - ventCool);
+                      telemetry.heatFlareVentDeflects += 1;
+                    } else if (overheatLockTimer <= 0) {
                       heat += pr.turretHeatAdd;
                       if (heat >= effectiveHeatMax) {
                         triggerOverheat();
@@ -4409,11 +4522,15 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       }
 
       // 6. Turret heat, 4-tier throttle shifting & firing (matches src/sim/engine.ts:3435-4186)
+      exitedOverheatLastTick = false;
       if (overheatLockTimer > 0) {
         nonFiringNonOverheatSec = 0;
+        turretRecoil = 0;
+        heatFlareCeaseFireSec = 0;
         overheatLockTimer -= DT;
         if (overheatLockTimer <= 1e-9) {
           overheatLockTimer = 0;
+          exitedOverheatLastTick = true;
           heat = effectiveHeatMax * DEFAULT_TURRET_SPEC.overheatUnlockRatio;
           fireCooldown = 0;
           fireCooldownTier = throttleTier;
@@ -4440,6 +4557,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         let spitterInRange = false;
         let bossChargeInterruptInRange = false;
         let incomingHeatFlareAdd = 0;
+        let minHeatFlareTelegraphSec = Infinity;
         let hasRangedBossThreat = false;
         let enemiesInShockwave = 0;
         let livingCount = 0;
@@ -4482,6 +4600,9 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           }
           if (tbPressure?.kind === 'heat_flare' && e.tbTelegraphTimer > 0) {
             incomingHeatFlareAdd = Math.max(incomingHeatFlareAdd, tbPressure.turretHeatAdd);
+            if (e.tbTelegraphTimer < minHeatFlareTelegraphSec) {
+              minHeatFlareTelegraphSec = e.tbTelegraphTimer;
+            }
           }
           const isStandoffThreat =
             e.def.archetype === 'spitter' ||
@@ -4637,7 +4758,29 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           const burstTiers: readonly ThrottleTier[] =
             profile === 'ace' ? (allowTier3 ? TIERS_3210 : TIERS_210) : TIERS_210;
 
-          const flareBuffer = profile === 'ace' ? incomingHeatFlareAdd : incomingHeatFlareAdd * 0.75;
+          // Mirror live R73-D1 cease-fire window (recoil settles in 1/9s, ceaseFireTicks >= 7/60s = 0.117s -> hold ~4 sim ticks before detonation)
+          const flareHoldLeadSec =
+            Math.max(HEAT_FLARE_CEASE_FIRE_TICKS / TICK_RATE, 1 / 9) + DT * 1.5;
+          const wantsFlareBenefit =
+            profile === 'ace'
+              ? curHeatPct >= 68 || curHeatPct + incomingHeatFlareAdd >= HEAT_MAX - 8
+              : curHeatPct + incomingHeatFlareAdd >= HEAT_MAX - 8;
+          const willDeflectHeatFlare =
+            incomingHeatFlareAdd > 0 &&
+            minHeatFlareTelegraphSec < Infinity &&
+            hasFiredThisTide &&
+            !wantsShockwaveDetonation &&
+            !bossChargeInterruptInRange &&
+            wantsFlareBenefit &&
+            (!emergencyThreat || curHeatPct + incomingHeatFlareAdd >= HEAT_MAX - 5) &&
+            !(attackingNow && hp <= effectiveMaxHp * 0.35);
+          const wantsHeatFlareVentHold =
+            willDeflectHeatFlare && minHeatFlareTelegraphSec <= flareHoldLeadSec;
+          const flareBuffer = willDeflectHeatFlare
+            ? 0
+            : profile === 'ace'
+              ? incomingHeatFlareAdd
+              : incomingHeatFlareAdd * 0.75;
           const overheatSafeLimit = HEAT_MAX - flareBuffer - 1.5;
           const wouldOverheatMinTier = tierPeakBuf[0]! >= overheatSafeLimit;
           const coldCap = coldOnlyMode ? Math.max(36, mods.coldBoreHotThreshold - 2) : HEAT_MAX;
@@ -4656,7 +4799,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   overheatSafeLimit,
                 );
 
-          if (wantsShockwaveDetonation || emergencyThreat) {
+          if (wantsHeatFlareVentHold) {
+            // Preserve current throttleTier while fireCooldown > 0 to avoid mid-cooldown downshift stretch
+            desiredTier =
+              fireCooldown > 0 ? throttleTier : throttleTier > 1 ? 1 : throttleTier;
+            isHoldingFire = true;
+          } else if (wantsShockwaveDetonation || emergencyThreat) {
             isHeatVenting = false;
             isManualVenting = false;
             isColdBoreCooling = false;
@@ -5608,6 +5756,21 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             }
           }
         }
+        // Mirror src/sim/engine.ts:19467 recoil decay (9/s -> settles in ~111ms) & R73-D1 deliberate cease-fire timer (counter-salvo #15 does NOT reset cease-fire)
+        if (overheatLockTimer > 0) {
+          turretRecoil = 0;
+          heatFlareCeaseFireSec = 0;
+        } else if (firedThisTick) {
+          turretRecoil = 1;
+          heatFlareCeaseFireSec = 0;
+        } else {
+          turretRecoil = Math.max(0, turretRecoil - DT * 9);
+          if (isHoldingFire || !hasTargetInRange) {
+            heatFlareCeaseFireSec += DT;
+          } else {
+            heatFlareCeaseFireSec = 0;
+          }
+        }
       }
 
       // 7. Compact dead enemies in-place
@@ -6048,7 +6211,7 @@ export function runBatch(options: RunBatchOptions): BatchSummary {
     }
 
     fingerprintParts.push(
-      `${res.seed}:${res.turretId}:${res.won ? 1 : 0}:${res.tideReached}:${res.tidesCleared}:${res.remainingHp.toFixed(1)}:${res.cardsPicked.join(',')}:${res.telemetry.shotsFired}:${res.telemetry.overheats}:${res.telemetry.totalKills}:${res.telemetry.burnDamage.toFixed(1)}:${res.telemetry.shockwaveHits}:${res.telemetry.ricochetHits}:${res.telemetry.pierceBonusHits}:${res.telemetry.closeRangePelletHits}:${res.telemetry.falloffPelletHits}:${res.telemetry.escalatingPierceBonusDamage.toFixed(1)}:${res.telemetry.returnBladeHits}:${res.telemetry.coldBoreShots}:${res.telemetry.chargedShotsFired}:${res.telemetry.polarityShotsFired}:${res.telemetry.corpseShrapnelHits}:${res.telemetry.snaredHits}:${res.telemetry.longRangeBonusHits}:${res.telemetry.aegisBlocks}:${res.telemetry.fieldRepairHp.toFixed(1)}:${res.telemetry.counterSalvoHits}:${res.telemetry.ventBarriersEarned}:${res.telemetry.armorSalvagePulses}:${res.telemetry.chokepointTides}:${res.telemetry.offspringHarvestStacks}:${res.telemetry.fragilityPactTides}`,
+      `${res.seed}:${res.turretId}:${res.won ? 1 : 0}:${res.tideReached}:${res.tidesCleared}:${res.remainingHp.toFixed(1)}:${res.cardsPicked.join(',')}:${res.telemetry.shotsFired}:${res.telemetry.overheats}:${res.telemetry.totalKills}:${res.telemetry.burnDamage.toFixed(1)}:${res.telemetry.shockwaveHits}:${res.telemetry.ricochetHits}:${res.telemetry.pierceBonusHits}:${res.telemetry.closeRangePelletHits}:${res.telemetry.falloffPelletHits}:${res.telemetry.escalatingPierceBonusDamage.toFixed(1)}:${res.telemetry.returnBladeHits}:${res.telemetry.coldBoreShots}:${res.telemetry.chargedShotsFired}:${res.telemetry.polarityShotsFired}:${res.telemetry.corpseShrapnelHits}:${res.telemetry.snaredHits}:${res.telemetry.longRangeBonusHits}:${res.telemetry.aegisBlocks}:${res.telemetry.fieldRepairHp.toFixed(1)}:${res.telemetry.counterSalvoHits}:${res.telemetry.ventBarriersEarned}:${res.telemetry.armorSalvagePulses}:${res.telemetry.chokepointTides}:${res.telemetry.offspringHarvestStacks}:${res.telemetry.fragilityPactTides}:${res.telemetry.heatFlareVentDeflects}:${res.telemetry.ironspineP1ShieldShatters}:${res.telemetry.bareCoreBackfires}`,
     );
   }
 

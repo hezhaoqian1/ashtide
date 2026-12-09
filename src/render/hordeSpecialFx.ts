@@ -1500,6 +1500,28 @@ export class HordeSpecialFxController {
     );
   }
 
+  /**
+   * [R76-D2] Cross-channel WCAG 2.3.1 anti-strobe bright-gate interlock hook:
+   * monotonically raises the horde-wide bright refractory cooldown (clamped to `[0, 340]ms`,
+   * recovering non-finite existing cooldown fail-closed, ignoring non-finite or `<= 0` inputs,
+   * zero heap allocations).
+   */
+  notifyExternalBrightBurst(cooldownMs = HORDE_BRIGHT_COOLDOWN_MS): void {
+    if (!Number.isFinite(cooldownMs) || cooldownMs <= 0) {
+      return;
+    }
+    const clamped = Math.min(cooldownMs, HORDE_BRIGHT_COOLDOWN_MS);
+    const hadActiveCooldown =
+      Number.isFinite(this.globalBrightCooldownMs) && this.globalBrightCooldownMs > 0;
+    if (!hadActiveCooldown || clamped > this.globalBrightCooldownMs) {
+      this.globalBrightCooldownMs = clamped;
+    }
+    this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
+    if (!hadActiveCooldown) {
+      this.recordBrightOnset();
+    }
+  }
+
   reset(): void {
     for (let i = 0; i < MAX_ACID_SPIT_BOLTS; i += 1) {
       const meta = this.spitMeta[i];

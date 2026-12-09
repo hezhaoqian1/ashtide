@@ -37,9 +37,7 @@ const NON_META_CANONICAL_CARD_COUNT = Object.keys(ALL_CARD_BY_ID).filter(
   (id) => !Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, id),
 ).length;
 
-const RECOGNIZED_SAVE_KEYS: ReadonlySet<string> = new Set([
-  'schemaVersion',
-  'version',
+const RECOGNIZED_SAVE_DATA_KEYS: ReadonlySet<string> = new Set([
   'ash',
   'currency',
   'ashBalance',
@@ -60,6 +58,12 @@ const RECOGNIZED_SAVE_KEYS: ReadonlySet<string> = new Set([
   'totalKills',
   'onboarding',
   'tutorialCompleted',
+]);
+
+const RECOGNIZED_SAVE_KEYS: ReadonlySet<string> = new Set([
+  'schemaVersion',
+  'version',
+  ...RECOGNIZED_SAVE_DATA_KEYS,
 ]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -184,6 +188,16 @@ function hasRecognizedSaveFields(obj: Record<string, unknown>): boolean {
   return false;
 }
 
+function hasRecognizedSaveDataFields(obj: Record<string, unknown>): boolean {
+  const keys = Object.keys(obj);
+  for (let i = 0; i < keys.length; i += 1) {
+    if (RECOGNIZED_SAVE_DATA_KEYS.has(keys[i]!)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Deterministic canonical JSON serialization with recursively sorted object keys.
  * Guarantees stable checksums regardless of property insertion order.
@@ -269,6 +283,12 @@ interface InternalMigrationResult {
   readonly hasExplicitOnboarding: boolean;
   readonly onboardingSynthesizedFromProgress: boolean;
   readonly hasExplicitMonotonicFields: boolean;
+  readonly hasExplicitAshAccounting: boolean;
+  readonly hasValidVictories: boolean;
+  readonly hasValidBestTide: boolean;
+  readonly hasValidTotalKills: boolean;
+  readonly hasExplicitCards: boolean;
+  readonly hasAllBonusLevels: boolean;
 }
 
 function inspectAndMigrateMetaSave(
@@ -286,6 +306,12 @@ function inspectAndMigrateMetaSave(
       hasExplicitOnboarding: false,
       onboardingSynthesizedFromProgress: false,
       hasExplicitMonotonicFields: false,
+      hasExplicitAshAccounting: false,
+      hasValidVictories: false,
+      hasValidBestTide: false,
+      hasValidTotalKills: false,
+      hasExplicitCards: false,
+      hasAllBonusLevels: false,
     };
   }
 
@@ -295,13 +321,15 @@ function inspectAndMigrateMetaSave(
   if (
     hasOwn(raw, 'payload') &&
     isPlainObject(raw.payload) &&
-    (hasOwn(raw, 'v') || hasOwn(raw, 'checksum'))
+    (hasOwn(raw, 'v') ||
+      hasOwn(raw, 'checksum') ||
+      (!hasRecognizedSaveDataFields(raw) && hasRecognizedSaveDataFields(raw.payload)))
   ) {
     src = raw.payload;
     const rawV = hasOwn(raw, 'v') ? raw.v : undefined;
     sourceVersion = readVersionNumber(
       rawV,
-      readVersionNumber(envelopeVersion, readPayloadVersion(src, 0)),
+      readVersionNumber(envelopeVersion, readPayloadVersion(src, readPayloadVersion(raw, 0))),
     );
   } else {
     sourceVersion = readVersionNumber(envelopeVersion, readPayloadVersion(src, 0));
@@ -409,7 +437,7 @@ function inspectAndMigrateMetaSave(
     hasOwn(src, 'bonusLevels') && isPlainObject(src.bonusLevels) ? src.bonusLevels : null;
   const legacyBonuses =
     hasOwn(src, 'bonuses') && isPlainObject(src.bonuses) ? src.bonuses : null;
-  let hasValidBonusLevel = false;
+  let validBonusLevelCount = 0;
   for (let i = 0; i < META_BONUS_IDS.length; i += 1) {
     const bonusId: MetaBonusId = META_BONUS_IDS[i]!;
     const maxLevel = META_BONUS_BY_ID[bonusId].maxLevel;
@@ -426,9 +454,11 @@ function inspectAndMigrateMetaSave(
     bonusLevels[bonusId] = parsed.value;
     if (parsed.valid) {
       salvagedAnyField = true;
-      hasValidBonusLevel = true;
+      validBonusLevelCount += 1;
     }
   }
+  const hasValidBonusLevel = validBonusLevelCount > 0;
+  const hasAllBonusLevels = validBonusLevelCount === META_BONUS_IDS.length;
 
   const nestedStats = hasOwn(src, 'stats') && isPlainObject(src.stats) ? src.stats : null;
   const readStatInt = (
@@ -550,12 +580,9 @@ function inspectAndMigrateMetaSave(
     }
   }
 
+  const hasExplicitAshAccounting = totalAshParsed.valid || runsParsed.valid;
   const hasExplicitMonotonicFields =
-    totalAshParsed.valid ||
-    anyValidTurret ||
-    anyKnownCard ||
-    hasValidBonusLevel ||
-    hasValidStats;
+    hasExplicitAshAccounting || hasValidStats || anyValidTurret || anyKnownCard || hasValidBonusLevel;
 
   return {
     data: {
@@ -582,6 +609,12 @@ function inspectAndMigrateMetaSave(
     hasExplicitOnboarding,
     onboardingSynthesizedFromProgress,
     hasExplicitMonotonicFields,
+    hasExplicitAshAccounting,
+    hasValidVictories: victoriesParsed.valid,
+    hasValidBestTide: bestTideParsed.valid,
+    hasValidTotalKills: totalKillsParsed.valid,
+    hasExplicitCards: anyKnownCard,
+    hasAllBonusLevels,
   };
 }
 
@@ -1510,12 +1543,22 @@ function hasAnyMetaProgress(data: MetaSaveData): boolean {
  * (higher bonus level, new unlocked turret, or new unlocked `META_GATED_CARD_IDS` card — strictly
  * excluding starter cards, non-meta canonical cards, and unknown/corrupted extra card strings).
  */
-function hasStrictlyNewerMetaPurchase(older: MetaSaveData, newer: MetaSaveData): boolean {
+function hasStrictlyNewerMetaPurchase(
+  older: MetaSaveData,
+  newer: MetaSaveData,
+  options?: {
+    readonly checkBonuses?: boolean;
+    readonly checkCards?: boolean;
+  },
+): boolean {
+  const checkBonuses = options?.checkBonuses ?? true;
+  const checkCards = options?.checkCards ?? true;
   if (
-    newer.bonusLevels.hull_reinforce > older.bonusLevels.hull_reinforce ||
-    newer.bonusLevels.barrel_calibration > older.bonusLevels.barrel_calibration ||
-    newer.bonusLevels.cooling_manifold > older.bonusLevels.cooling_manifold ||
-    newer.bonusLevels.ash_salvage > older.bonusLevels.ash_salvage
+    checkBonuses &&
+    (newer.bonusLevels.hull_reinforce > older.bonusLevels.hull_reinforce ||
+      newer.bonusLevels.barrel_calibration > older.bonusLevels.barrel_calibration ||
+      newer.bonusLevels.cooling_manifold > older.bonusLevels.cooling_manifold ||
+      newer.bonusLevels.ash_salvage > older.bonusLevels.ash_salvage)
   ) {
     return true;
   }
@@ -1525,17 +1568,19 @@ function hasStrictlyNewerMetaPurchase(older: MetaSaveData, newer: MetaSaveData):
       return true;
     }
   }
-  const olderGatedCards = new Set<string>();
-  for (let i = 0; i < older.unlockedCardIds.length; i += 1) {
-    const id = older.unlockedCardIds[i]!;
-    if (META_GATED_CARD_IDS.has(id)) {
-      olderGatedCards.add(id);
+  if (checkCards) {
+    const olderGatedCards = new Set<string>();
+    for (let i = 0; i < older.unlockedCardIds.length; i += 1) {
+      const id = older.unlockedCardIds[i]!;
+      if (META_GATED_CARD_IDS.has(id)) {
+        olderGatedCards.add(id);
+      }
     }
-  }
-  for (let i = 0; i < newer.unlockedCardIds.length; i += 1) {
-    const id = newer.unlockedCardIds[i]!;
-    if (META_GATED_CARD_IDS.has(id) && !olderGatedCards.has(id)) {
-      return true;
+    for (let i = 0; i < newer.unlockedCardIds.length; i += 1) {
+      const id = newer.unlockedCardIds[i]!;
+      if (META_GATED_CARD_IDS.has(id) && !olderGatedCards.has(id)) {
+        return true;
+      }
     }
   }
   return false;
@@ -1573,29 +1618,48 @@ export function salvageCorruptedMetaSavePair(
     const backupOnboardingReliable =
       backupCandidate.hasExplicitOnboarding &&
       !backupCandidate.onboardingSynthesizedFromProgress;
-    const backupHasStrictlyNewerPurchase = hasStrictlyNewerMetaPurchase(
-      primaryCandidate.data,
-      backupCandidate.data,
-    );
     const primaryTruncatedSelectedTurret =
       primaryCandidate.rawSelectedTurretId !== null &&
       !primaryCandidate.hasValidSelectedTurret &&
       backupCandidate.data.unlockedTurretIds.includes(primaryCandidate.rawSelectedTurretId);
-    const primaryForStaleCheck: MetaSaveData =
-      primaryTruncatedSelectedTurret && primaryCandidate.rawSelectedTurretId !== null
+    const primaryHasStrictExplicitStatLag =
+      (primaryCandidate.hasValidVictories &&
+        primaryCandidate.data.stats.victories < backupCandidate.data.stats.victories) ||
+      (primaryCandidate.hasValidBestTide &&
+        primaryCandidate.data.stats.bestTide < backupCandidate.data.stats.bestTide) ||
+      (primaryCandidate.hasValidTotalKills &&
+        primaryCandidate.data.stats.totalKills < backupCandidate.data.stats.totalKills);
+    const primaryHasReliableHistory =
+      primaryCandidate.hasExplicitAshAccounting || primaryHasStrictExplicitStatLag;
+    const primaryForStaleCheck: MetaSaveData = primaryTruncatedSelectedTurret
+      ? {
+          ...primaryCandidate.data,
+          unlockedTurretIds:
+            primaryCandidate.data.ash > backupCandidate.data.ash &&
+            primaryHasReliableHistory &&
+            primaryCandidate.rawSelectedTurretId !== null
+              ? Array.from(
+                  new Set([
+                    ...primaryCandidate.data.unlockedTurretIds,
+                    primaryCandidate.rawSelectedTurretId,
+                  ]),
+                )
+              : merged.unlockedTurretIds,
+        }
+      : primaryCandidate.data;
+    const backupHasStrictlyNewerPurchase = hasStrictlyNewerMetaPurchase(
+      primaryForStaleCheck,
+      backupCandidate.data,
+      primaryTruncatedSelectedTurret && !primaryHasReliableHistory
         ? {
-            ...primaryCandidate.data,
-            unlockedTurretIds: [
-              ...primaryCandidate.data.unlockedTurretIds,
-              primaryCandidate.rawSelectedTurretId,
-            ],
+            checkBonuses: primaryCandidate.hasAllBonusLevels,
+            checkCards: primaryCandidate.hasExplicitCards,
           }
-        : primaryCandidate.data;
+        : undefined,
+    );
     const primaryStrictlyStale =
       (primaryCandidate.data.ash <= backupCandidate.data.ash ||
-        (primaryCandidate.hasExplicitMonotonicFields &&
-          backupHasStrictlyNewerPurchase &&
-          !primaryTruncatedSelectedTurret)) &&
+        (primaryCandidate.hasExplicitMonotonicFields && backupHasStrictlyNewerPurchase)) &&
       isStrictlyStaleMetaSnapshot(primaryForStaleCheck, backupCandidate.data, {
         includeOnboarding: primaryOnboardingReliable && backupOnboardingReliable,
         metaGatedCardsOnly: true,

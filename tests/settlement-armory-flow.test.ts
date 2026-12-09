@@ -12550,4 +12550,255 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       win.localStorage = prevStorage;
     }
   });
+
+  it('63. [Wave-28B R15-B-1/2] armoryUnlockPulseMs decays strictly on wallSafeDt (failing closed on NaN/backwards time while armoryInputLockMs stays on rawDt), and both window blur and document visibilitychange(hidden) clear all 4 Armory/Showcase transient pulses without overlay cache staleness', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      addEventListener: (type: string, fn: (event?: Event) => void) => void;
+      removeEventListener: (type: string, fn: (event?: Event) => void) => void;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevWinAdd = win.addEventListener;
+    const prevWinRemove = win.removeEventListener;
+    const prevDoc = (globalThis as Record<string, unknown>).document;
+
+    const winListeners = new Map<string, Set<(event?: Event) => void>>();
+    win.addEventListener = (type: string, fn: (event?: Event) => void) => {
+      let bucket = winListeners.get(type);
+      if (!bucket) {
+        bucket = new Set();
+        winListeners.set(type, bucket);
+      }
+      bucket.add(fn);
+    };
+    win.removeEventListener = (type: string, fn: (event?: Event) => void) => {
+      winListeners.get(type)?.delete(fn);
+    };
+    const emitWinEvent = (type: string): number => {
+      const bucket = winListeners.get(type);
+      if (!bucket) return 0;
+      const snapshot = [...bucket];
+      for (const fn of snapshot) {
+        fn();
+      }
+      return snapshot.length;
+    };
+
+    const docListeners = new Map<string, Set<() => void>>();
+    const mockDoc = {
+      hidden: false,
+      addEventListener: (type: string, fn: () => void) => {
+        let bucket = docListeners.get(type);
+        if (!bucket) {
+          bucket = new Set();
+          docListeners.set(type, bucket);
+        }
+        bucket.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        docListeners.get(type)?.delete(fn);
+      },
+    };
+    const emitDocEvent = (type: string): number => {
+      const bucket = docListeners.get(type);
+      if (!bucket) return 0;
+      const snapshot = [...bucket];
+      for (const fn of snapshot) {
+        fn();
+      }
+      return snapshot.length;
+    };
+
+    type PulseLifecycleSceneAccess = SceneTestAccess & {
+      armoryLockedPulseMs: number;
+      armoryLockedPulseRect: { readonly x: number; readonly y: number; readonly w: number; readonly h: number } | null;
+      showcaseLockedPulseMs: number;
+      showcaseSwitchPulseMs: number;
+      showcaseSwitchPulseDir: -1 | 0 | 1;
+      showcaseRenderOptsScratch: {
+        switchPulseDir: -1 | 0 | 1;
+        switchPulseRatio: number;
+      };
+      lastArmoryOverlayPulseFrame: number;
+      lastArmoryOverlayLockedPulseFrame: number;
+      lastUpdateClockMs: number;
+    };
+
+    const sampleUnlockRect = { x: 40, y: 200, w: 140, h: 72 };
+    const sampleLockedRect = { x: 200, y: 200, w: 140, h: 72 };
+
+    try {
+      (globalThis as Record<string, unknown>).document = mockDoc;
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        totalAshEarned: 0,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as PulseLifecycleSceneAccess;
+
+      try {
+        expect(winListeners.get('blur')?.size ?? 0).toBeGreaterThanOrEqual(1);
+        expect(docListeners.get('visibilitychange')?.size ?? 0).toBeGreaterThanOrEqual(1);
+
+        // 1. R15-B-1: armoryUnlockPulseMs must drain on wallSafeDt (NOT rawDt),
+        // while input debounce (armoryInputLockMs) stays on rawDt.
+        s.openArmory(120);
+        // Seed positive monotonic clock high-water mark at t = 1000ms
+        scene.update(1000, 16);
+        expect(s.lastUpdateClockMs).toBe(1000);
+
+        s.armoryUnlockPulseMs = 420;
+        s.armoryUnlockPulseRect = sampleUnlockRect;
+        s.armoryLockedPulseMs = 360;
+        s.armoryLockedPulseRect = sampleLockedRect;
+        s.armoryInputLockMs = 100;
+
+        // Invalid time (NaN): wallSafeDt === 0 -> visual pulses hold steady, armoryInputLockMs drains by rawDt (16)
+        scene.update(Number.NaN, 16);
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).toBe(sampleUnlockRect);
+        expect(s.armoryLockedPulseMs).toBe(360);
+        expect(s.armoryInputLockMs).toBe(84);
+
+        // Negative time: wallSafeDt === 0 -> visual pulses hold steady
+        scene.update(-50, 30);
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryLockedPulseMs).toBe(360);
+        expect(s.armoryInputLockMs).toBe(54);
+
+        // Backwards time (time < lastUpdateClockMs) with delta = 50: wallSafeDt === 0 -> visual pulses hold steady
+        scene.update(900, 50);
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).toBe(sampleUnlockRect);
+        expect(s.armoryLockedPulseMs).toBe(360);
+        expect(s.armoryInputLockMs).toBe(4);
+
+        // Zero time after positive monotonic clock: wallSafeDt === 0 -> visual pulses hold steady
+        scene.update(0, 50);
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryLockedPulseMs).toBe(360);
+        expect(s.armoryInputLockMs).toBe(0);
+
+        // Monotonic forward time (+50ms wall clock, delta = 50): drains by exact wallSafeDt = 50ms
+        scene.update(1050, 50);
+        expect(s.armoryUnlockPulseMs).toBe(370);
+        expect(s.armoryUnlockPulseRect).toBe(sampleUnlockRect);
+        expect(s.armoryLockedPulseMs).toBe(310);
+
+        // Inflated delta (50) with smaller wall-clock step (+10ms): clamped to wallSafeDt = 10ms
+        scene.update(1060, 50);
+        expect(s.armoryUnlockPulseMs).toBe(360);
+        expect(s.armoryLockedPulseMs).toBe(300);
+
+        // Drain armoryUnlockPulseMs all the way to 0 via monotonic wall time -> rect clears to null
+        let clockMs = 1060;
+        for (let i = 0; i < 8; i += 1) {
+          clockMs += 50;
+          scene.update(clockMs, 50);
+        }
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryUnlockPulseRect).toBeNull();
+        expect(s.armoryLockedPulseMs).toBe(0);
+        expect(s.armoryLockedPulseRect).toBeNull();
+
+        // 2. R15-B-2 (blur): window blur (without document.hidden) clears ALL 4 Armory/Showcase transient pulses
+        s.armoryUnlockPulseMs = 420;
+        s.armoryUnlockPulseRect = sampleUnlockRect;
+        s.armoryLockedPulseMs = 360;
+        s.armoryLockedPulseRect = sampleLockedRect;
+        s.showcaseLockedPulseMs = 360;
+        s.showcaseSwitchPulseMs = 220;
+        s.showcaseSwitchPulseDir = 1;
+        s.showcaseRenderOptsScratch.switchPulseDir = 1;
+        s.showcaseRenderOptsScratch.switchPulseRatio = 0.75;
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayPulseFrame).toBeGreaterThan(0);
+        expect(s.lastArmoryOverlayLockedPulseFrame).toBeGreaterThan(0);
+
+        expect(mockDoc.hidden).toBe(false);
+        expect(emitWinEvent('blur')).toBeGreaterThanOrEqual(1);
+
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryUnlockPulseRect).toBeNull();
+        expect(s.armoryLockedPulseMs).toBe(0);
+        expect(s.armoryLockedPulseRect).toBeNull();
+        expect(s.showcaseLockedPulseMs).toBe(0);
+        expect(s.showcaseSwitchPulseMs).toBe(0);
+        expect(s.showcaseSwitchPulseDir).toBe(0);
+        expect(s.showcaseRenderOptsScratch.switchPulseDir).toBe(0);
+        expect(s.showcaseRenderOptsScratch.switchPulseRatio).toBe(0);
+
+        // Re-rendering after blur cleanly updates Armory overlay pulse cache frames to 0 (no staleness)
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayPulseFrame).toBe(0);
+        expect(s.lastArmoryOverlayLockedPulseFrame).toBe(0);
+
+        // 3. R15-B-2 (visibilitychange -> hidden=true): clears ALL 4 Armory/Showcase transient pulses unconditionally
+        s.armoryUnlockPulseMs = 420;
+        s.armoryUnlockPulseRect = sampleUnlockRect;
+        s.armoryLockedPulseMs = 360;
+        s.armoryLockedPulseRect = sampleLockedRect;
+        s.showcaseLockedPulseMs = 360;
+        s.showcaseSwitchPulseMs = 220;
+        s.showcaseSwitchPulseDir = -1;
+        s.showcaseRenderOptsScratch.switchPulseDir = -1;
+        s.showcaseRenderOptsScratch.switchPulseRatio = 0.65;
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayPulseFrame).toBeGreaterThan(0);
+        expect(s.lastArmoryOverlayLockedPulseFrame).toBeGreaterThan(0);
+
+        // Visible visibilitychange (hidden === false) does NOT clear active pulses
+        mockDoc.hidden = false;
+        expect(emitDocEvent('visibilitychange')).toBeGreaterThanOrEqual(1);
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryLockedPulseMs).toBe(360);
+        expect(s.showcaseLockedPulseMs).toBe(360);
+        expect(s.showcaseSwitchPulseMs).toBe(220);
+
+        const prevHidden = mockDoc.hidden;
+        try {
+          mockDoc.hidden = true;
+          expect(emitDocEvent('visibilitychange')).toBeGreaterThanOrEqual(1);
+          expect(s.armoryUnlockPulseMs).toBe(0);
+          expect(s.armoryUnlockPulseRect).toBeNull();
+          expect(s.armoryLockedPulseMs).toBe(0);
+          expect(s.armoryLockedPulseRect).toBeNull();
+          expect(s.showcaseLockedPulseMs).toBe(0);
+          expect(s.showcaseSwitchPulseMs).toBe(0);
+          expect(s.showcaseSwitchPulseDir).toBe(0);
+          expect(s.showcaseRenderOptsScratch.switchPulseDir).toBe(0);
+          expect(s.showcaseRenderOptsScratch.switchPulseRatio).toBe(0);
+        } finally {
+          mockDoc.hidden = prevHidden;
+        }
+
+        // Re-rendering after visibilitychange(hidden) cleanly updates Armory overlay pulse cache frames to 0
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayPulseFrame).toBe(0);
+        expect(s.lastArmoryOverlayLockedPulseFrame).toBe(0);
+      } finally {
+        s.events.emit('shutdown');
+      }
+
+      expect(winListeners.get('blur')?.size ?? 0).toBe(0);
+      expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(0);
+    } finally {
+      win.addEventListener = prevWinAdd;
+      win.removeEventListener = prevWinRemove;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+      if (prevDoc === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = prevDoc;
+      }
+    }
+  });
 });

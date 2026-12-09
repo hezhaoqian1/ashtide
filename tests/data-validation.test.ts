@@ -18,6 +18,8 @@ import {
   ALL_UPGRADE_CARDS,
   BATCH3A_EXPANSION_CARDS,
   BATCH3A_VISUAL_META_BY_ID,
+  BATCH3B_EXPANSION_CARDS,
+  BATCH3B_VISUAL_META_BY_ID,
   CARD_VISUAL_META_BY_ID,
   EXPANSION_UPGRADE_CARDS,
 } from '../src/data/cardsExpansion.ts';
@@ -7746,7 +7748,7 @@ describe('Ashtide game data validation', () => {
       '[Commit 5F P2-1] barrier stacking warning must NOT sum mutually exclusive #49 + #55 together',
     ).toBe(false);
 
-    // [Commit 5F P2-1 / R26-D5] Non-false-positive check: mutually exclusive #49 (12+0 forged) & #50 (10+12 rebuild=22) with #59 (cap 24, per-tide 14, conflicting #16) must stay <= 36 (no warning)
+    // [Commit 5F P2-1 / R26-D5 / R28-D9] Non-false-positive check: mutually exclusive #49 (12+0 forged) & #50 (10+8 Q3-R2 rebuild=18) with #59 (cap 24, per-tide 14, conflicting #16) must stay <= 36 (no warning)
     const cleanWeldBarrierRes = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
@@ -7816,7 +7818,7 @@ describe('Ashtide game data validation', () => {
       cleanWeldBarrierRes.warnings.some(
         (w) => w.includes('survival-weld-drone-bay') && w.includes('barrier stacking'),
       ),
-      '[Commit 5F P2-1] must NOT emit false-positive barrier stacking warning when reachable builds (14+12=26, 14+22=36) are all <= 36',
+      '[Commit 5F P2-1 / R28-D9] must NOT emit false-positive barrier stacking warning when reachable builds (14+12=26, 14+18=32) are all <= 36',
     ).toBe(false);
   });
 
@@ -8283,9 +8285,9 @@ describe('Ashtide game data validation', () => {
     ).toBe(false);
     expect(
       legacy3AMonitorRes.warnings.some(
-        (w) => w.includes('survival-trench-baffle') && w.includes('coverage'),
+        (w) => w.includes('survival-trench-baffle') && w.includes('attacker-side semicircle') && w.includes('coverage'),
       ),
-      '[R27-P1-5] monitor warns when #52 semicircle radius (90px) covers < 50% of 440px defense line',
+      '[R27-P1-5 / R29-A1] monitor warns with attacker-side semicircle wording when #52 radius (90px) covers < 50% of 440px defense line',
     ).toBe(true);
     expect(
       liveWith3ARes.warnings.some((w) => w.includes('survival-trench-baffle') && w.includes('coverage')),
@@ -8298,13 +8300,13 @@ describe('Ashtide game data validation', () => {
       '[R27-P1-5] must warn that #33 single-target EV on ridgebreaker drops below 0.90x',
     ).toBe(true);
 
-    // 5. [R26-D6 / R27-P1-7] docs/CODEX.md elite affix & #24 Q2 parity
+    // 5. [R26-D6 / R27-P1-7 / R28-D7] docs/CODEX.md elite affix & #24 Q2 parity (synced with live 35F/35L/35P)
     const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
-    expect(codex, '[R26-D6] CODEX.md surge elite hpMultiplier must match live 1.35×').toContain(
-      '| `surge` **疾袭** | T10 | `1.35×` |',
+    expect(codex, '[R26-D6 / R28-D7] CODEX.md surge elite minTide/hpMultiplier must match live T11 / 1.35×').toContain(
+      '| `surge` **疾袭** | T11 | `1.35×` |',
     );
-    expect(codex, '[R26-D6 / R27-P1-7] CODEX.md scorch-wake must document live 1.08× speed & +12 heat').toContain(
-      '移速 `1.08×`',
+    expect(codex, '[R26-D6 / R27-P1-7 / R28-D7] CODEX.md scorch-wake must document live 1.12× speed').toContain(
+      '移速 `1.12×`',
     );
     expect(codex, '[R26-D6 / R27-P1-7] CODEX.md scorch-wake must document live +12 heat').toContain('+12');
     expect(codex, '[R26-D6] CODEX.md must reflect Q2 #24 2/3–4/5-stack lock cut (-20%/25%/30%)').toContain(
@@ -8359,5 +8361,358 @@ describe('Ashtide game data validation', () => {
     expect(codex, '[Commit 5I] CODEX.md #12 row must exclude tidereel').toContain(
       '排除 `mawbore`, `cinderlob`, `tidereel`',
     );
+  });
+
+  it('[Commit 5J / R28-D1/D2/D3/D4/D5/D7/D9] validates all 50 live cards (incl. Batch 3B), emits R28 cross-card monitors, updates #50 rebuildCap=8 & nearDeath bounds, and syncs CODEX.md', () => {
+    // 1. [R28-D1] Full 50-card bundle (20 base + 30 expansion incl. Batch 3A & Batch 3B) passes with 0 errors
+    const seenIds = new Set<string>(EXPANSION_UPGRADE_CARDS.map((c) => c.id));
+    const allExpansion30: ExpansionUpgradeCardDef[] = [...EXPANSION_UPGRADE_CARDS];
+    for (const c of [...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS]) {
+      if (!seenIds.has(c.id)) {
+        seenIds.add(c.id);
+        allExpansion30.push(c);
+      }
+    }
+    expect(allExpansion30.length).toBeGreaterThanOrEqual(30);
+    const allVisualMeta = {
+      ...BATCH3B_VISUAL_META_BY_ID,
+      ...BATCH3A_VISUAL_META_BY_ID,
+      ...CARD_VISUAL_META_BY_ID,
+    };
+    const live50Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30,
+      cardVisualMeta: allVisualMeta,
+      expansionAshlings: EXPANSION_ASHLINGS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      tidebringerExpansionSummonOverrides: TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES,
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteVariants: EXPANSION_ELITE_VARIANTS,
+      eliteSchedule: EXPANSION_ELITE_SCHEDULE,
+    });
+    expect(live50Res.errors, `[R28-D1] 50-card live bundle must pass with 0 errors: ${live50Res.errors.join(' | ')}`).toEqual([]);
+    expect(live50Res.ok).toBe(true);
+
+    // 2. [R28-D2/D3/D4/D5 / Commit Q6] Preserve 100% of R28 cross-card & sustain monitors on synthetic pre-Q6 fixtures
+    // AND assert live Q6 Batch 3B clears all 7 resolved warnings (#25 vs #04/#24, #32 x3, #46 minTide=5, #53+#03).
+    const legacy3BMonitorRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30.map((c) => {
+        if (c.id === 'chassis-slag-bleed-cooler') {
+          return { ...c, draftPolicy: { ...c.draftPolicy, conflictsWithCardIds: undefined } };
+        }
+        if (c.id === 'chassis-choke-bore-sabot') {
+          return {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) =>
+                e.kind === 'choke_bore_sabot' ? { ...e, heatPerShotMultiplier: 1.16 } : e,
+              ),
+            },
+          };
+        }
+        if (c.id === 'ballistics-shred-resonance') {
+          return { ...c, draftPolicy: { ...c.draftPolicy, minTide: 3 } };
+        }
+        if (c.id === 'survival-emergency-bulkhead') {
+          return {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) =>
+                e.kind === 'emergency_bulkhead_last_stand' ? { ...e, fireRateBoostMultiplier: 1.45 } : e,
+              ),
+            },
+          };
+        }
+        return c;
+      }),
+    });
+    expect(
+      legacy3BMonitorRes.warnings.some((w) => w.includes('chassis-slag-bleed-cooler') && w.includes('chassis-overheat-blast') && w.includes('tidereel')),
+      '[R28-D2] must warn that pre-Q6 #25 zero-cooling + #04 breaches 72 AoE DPS on tidereel (80.93)',
+    ).toBe(true);
+    expect(
+      live50Res.warnings.some((w) => w.includes('chassis-slag-bleed-cooler') && w.includes('chassis-overheat-blast')),
+      '[Q6 / R28-D2] live #25 conflicts with #04, clearing zero-cooling AoE DPS warning',
+    ).toBe(false);
+    expect(
+      legacy3BMonitorRes.warnings.some((w) => w.includes('chassis-slag-bleed-cooler') && w.includes('chassis-furnace-overpressure') && w.includes('ashlance')),
+      '[R28-D2] must warn that pre-Q6 #25 zero-cooling + #24 breaches 72 AoE DPS on ashlance (75.40)',
+    ).toBe(true);
+    expect(
+      live50Res.warnings.some((w) => w.includes('chassis-slag-bleed-cooler') && w.includes('chassis-furnace-overpressure')),
+      '[Q6 / R28-D2] live #25 conflicts with #24, clearing zero-cooling AoE DPS warning',
+    ).toBe(false);
+    expect(
+      legacy3BMonitorRes.warnings.some((w) => w.includes('chassis-choke-bore-sabot') && w.includes('mawbore') && w.includes('95.3s')),
+      '[R28-D3] must warn that pre-Q6 #32 (1.16x heat) pushes mawbore 0-tuning T1 overheat to 95.3s (> 38s)',
+    ).toBe(true);
+    expect(
+      legacy3BMonitorRes.warnings.some((w) => w.includes('chassis-choke-bore-sabot') && w.includes('mawbore') && w.includes('3x')),
+      '[R28-D3] must warn that pre-Q6 #32 (1.16x heat) + 3x cooling-fins gives mawbore infinite T1 sustain',
+    ).toBe(true);
+    expect(
+      legacy3BMonitorRes.warnings.some((w) => w.includes('chassis-choke-bore-sabot') && w.includes('chassis-redline-governor') && w.includes('ashrain')),
+      '[R28-D3] must warn that pre-Q6 #32 (1.16x heat) + #22 gives ashrain > 38s Redline hover (105.7s)',
+    ).toBe(true);
+    expect(
+      live50Res.warnings.some((w) => w.includes('chassis-choke-bore-sabot')),
+      '[Q6 / R28-D3] live #32 (1.40x heat) clears all 3 Tier-1 sustain & Redline hover warnings',
+    ).toBe(false);
+    expect(
+      live50Res.warnings.some((w) => w.includes('ballistics-slag-contagion') && w.includes('status-source')),
+      '[R28-D4] static monitor warns on #45 until validate.ts recognizes broader 6-family runtime status-source gate',
+    ).toBe(true);
+    expect(
+      legacy3BMonitorRes.warnings.some((w) => w.includes('ballistics-shred-resonance') && w.includes('T4') && w.includes('T5')),
+      '[R28-D4] must warn that pre-Q6 #46 minTide=3 drafts into T4 with 0 shielded/hard (>=0.40) targets (earliest T5)',
+    ).toBe(true);
+    expect(
+      live50Res.warnings.some((w) => w.includes('ballistics-shred-resonance')),
+      '[Q6 / R28-D4] live #46 minTide=5 clears Tide-4 0-target brick draft warning',
+    ).toBe(false);
+    expect(
+      legacy3BMonitorRes.warnings.some((w) => w.includes('survival-emergency-bulkhead') && w.includes('survival-redline-adrenaline')),
+      '[R28-D5] must warn that pre-Q6 #53 (1.45x FR) stacks with #03 missing_hp_overdrive >= 3.0x T1',
+    ).toBe(true);
+    expect(
+      live50Res.warnings.some((w) => w.includes('survival-emergency-bulkhead') && w.includes('survival-redline-adrenaline')),
+      '[Q6 / R28-D5] live #53 (1.25x FR + 2.50x combined cap) clears #53+#03 fire-rate explosion warning',
+    ).toBe(false);
+    expect(
+      live50Res.warnings.some((w) => w.includes('survival-emergency-bulkhead') && w.includes('tide-blood-surge')),
+      '[R28-D5] static monitor notes #53+#06 co-draft (runtime pre-clamp >= 10% maxHp hullLossInTide blocks clean-clear)',
+    ).toBe(true);
+
+    // 3. [R28-D1] Strict typed bounds rejection on invalid Batch 3B mutations
+    const bad3B = BATCH3B_EXPANSION_CARDS.map((card) => {
+      const e = card.ruleHook.effects[0]!;
+      if (e.kind === 'slag_bleed_heat_band') {
+        return { ...card, ruleHook: { ...card.ruleHook, effects: [{ ...e, maxBandDps: 200, ceaseFireDelaySec: 0 }] } };
+      }
+      if (e.kind === 'choke_bore_sabot') {
+        return { ...card, ruleHook: { ...card.ruleHook, effects: [{ ...e, fireRateMultiplier: 1.0, heatPerShotMultiplier: 1.0 }] } };
+      }
+      if (e.kind === 'slag_contagion_spread') {
+        return { ...card, ruleHook: { ...card.ruleHook, effects: [{ ...e, cleanTargetDamageMultiplier: 1.0, maxChainDepth: 9 }] } };
+      }
+      if (e.kind === 'shred_resonance_arc') {
+        return { ...card, ruleHook: { ...card.ruleHook, effects: [{ ...e, softTargetDamageMultiplier: 1.0, maxArcs: 9 }] } };
+      }
+      if (e.kind === 'emergency_bulkhead_last_stand') {
+        return { ...card, ruleHook: { ...card.ruleHook, effects: [{ ...e, maxHpMultiplier: 1.0, postTriggerCoolMultiplier: 1.0 }] } };
+      }
+      return card;
+    });
+    const bad3BRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [...EXPANSION_UPGRADE_CARDS, ...bad3B],
+    });
+    expect(bad3BRes.errors.some((e) => e.includes('slag_bleed_heat_band') && e.includes('maxBandDps'))).toBe(true);
+    expect(bad3BRes.errors.some((e) => e.includes('slag_bleed_heat_band') && e.includes('ceaseFireDelaySec'))).toBe(true);
+    expect(bad3BRes.errors.some((e) => e.includes('choke_bore_sabot') && e.includes('fireRateMultiplier'))).toBe(true);
+    expect(bad3BRes.errors.some((e) => e.includes('choke_bore_sabot') && e.includes('heatPerShotMultiplier'))).toBe(true);
+    expect(bad3BRes.errors.some((e) => e.includes('slag_contagion_spread') && e.includes('cleanTargetDamageMultiplier'))).toBe(true);
+    expect(bad3BRes.errors.some((e) => e.includes('slag_contagion_spread') && e.includes('maxChainDepth'))).toBe(true);
+    expect(bad3BRes.errors.some((e) => e.includes('shred_resonance_arc') && e.includes('softTargetDamageMultiplier'))).toBe(true);
+    expect(bad3BRes.errors.some((e) => e.includes('shred_resonance_arc') && e.includes('maxArcs'))).toBe(true);
+    expect(bad3BRes.errors.some((e) => e.includes('emergency_bulkhead_last_stand') && e.includes('maxHpMultiplier'))).toBe(true);
+    expect(bad3BRes.errors.some((e) => e.includes('emergency_bulkhead_last_stand') && e.includes('postTriggerCoolMultiplier'))).toBe(true);
+
+    // 3b. [Commit 5J R2] #45 live sim hard-clamp rejection (maxTargets=4, maxChainDepth=3) & #46 upcomingTide minTide=4 off-by-one + #53 disjoint turrets/zero clean-clear
+    const clamped45Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [
+        ...EXPANSION_UPGRADE_CARDS,
+        ...BATCH3B_EXPANSION_CARDS.map((c) => {
+          const e = c.ruleHook.effects[0]!;
+          if (e.kind === 'slag_contagion_spread') {
+            return { ...c, ruleHook: { ...c.ruleHook, effects: [{ ...e, maxTargets: 4, maxChainDepth: 3 }] } };
+          }
+          if (e.kind === 'shred_resonance_arc') {
+            return { ...c, draftPolicy: { ...c.draftPolicy, minTide: 4 } };
+          }
+          return c;
+        }),
+      ],
+    });
+    expect(clamped45Res.errors.some((e) => e.includes('slag_contagion_spread') && e.includes('maxTargets'))).toBe(true);
+    expect(clamped45Res.errors.some((e) => e.includes('slag_contagion_spread') && e.includes('maxChainDepth'))).toBe(true);
+    expect(
+      clamped45Res.warnings.some((w) => w.includes('ballistics-shred-resonance') && w.includes('after T3 into T4')),
+      '[Commit 5J R2] #46 minTide=4 is still drafted after T3 (upcomingTide=4) into heavy-free T4 and MUST warn',
+    ).toBe(true);
+    const clean46Min5 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [
+        ...EXPANSION_UPGRADE_CARDS,
+        ...BATCH3B_EXPANSION_CARDS.filter((c) => c.id === 'ballistics-shred-resonance').map((c) => ({
+          ...c,
+          draftPolicy: { ...c.draftPolicy, minTide: 5 },
+        })),
+      ],
+    });
+    expect(
+      clean46Min5.warnings.some((w) => w.includes('ballistics-shred-resonance') && w.includes('earliest heavy tide')),
+      '[Commit 5J R2] #46 minTide=5 first drafts after T5 into T6 (>= T5 heavy) and must NOT warn',
+    ).toBe(false);
+    const disjoint53Res = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'tide-blood-surge'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'tide_rush_wager' ? { ...e, cleanClearMaxHullLossRatio: 0 } : e,
+                ),
+              },
+            }
+          : c.id === 'survival-redline-adrenaline'
+            ? { ...c, draftPolicy: { ...c.draftPolicy, excludedTurrets: ['ashrain', 'mawbore'] as const } }
+            : c,
+      ),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [
+        ...EXPANSION_UPGRADE_CARDS,
+        ...BATCH3B_EXPANSION_CARDS.filter((c) => c.id === 'survival-emergency-bulkhead').map((c) => ({
+          ...c,
+          draftPolicy: {
+            ...c.draftPolicy,
+            excludedTurrets: ['ridgebreaker', 'cinderlob', 'ashlance', 'tidereel'] as const,
+          },
+        })),
+      ],
+    });
+    expect(
+      disjoint53Res.warnings.some((w) => w.includes('survival-emergency-bulkhead') && w.includes('survival-redline-adrenaline')),
+      '[Commit 5J R2] #53+#03 with disjoint eligible turrets must NOT emit false-positive warning',
+    ).toBe(false);
+    expect(
+      disjoint53Res.warnings.some((w) => w.includes('survival-emergency-bulkhead') && w.includes('tide-blood-surge')),
+      '[Commit 5J R2] #53+#06 with cleanClearMaxHullLossRatio=0 must NOT emit false-positive warning',
+    ).toBe(false);
+
+    // 4. [R28-D9] #50 fallback rebuildCap=8 (Q3 R2 BULWARK_MAX_REBUILD_PER_TIDE=8) boundary check
+    const mkWeldWithBulwark = (weldPerTide: number) =>
+      validateGameData({
+        ...cloneBundle(),
+        tunings: FIELD_TUNINGS,
+        expansionCards: [
+          ...EXPANSION_UPGRADE_CARDS.map((c) => {
+            if (c.id === 'survival-kinetic-bulwark-slam') {
+              return {
+                ...c,
+                ruleHook: {
+                  ...c.ruleHook,
+                  effects: c.ruleHook.effects.map((e) =>
+                    e.kind === 'kinetic_bulwark_slam' ? { ...e, minMaxBarrier: 36, tideStartShield: 10 } : e,
+                  ),
+                },
+              };
+            }
+            return c;
+          }),
+          ...BATCH3A_EXPANSION_CARDS.filter((c) => c.id === 'survival-weld-drone-bay').map((c) => ({
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) =>
+                e.kind === 'weld_drone_bay' ? { ...e, maxBarrierPerTide: weldPerTide } : e,
+              ),
+            },
+            draftPolicy: {
+              ...c.draftPolicy,
+              exclusiveGroup: undefined,
+              conflictsWithCardIds: [
+                ...(c.draftPolicy.conflictsWithCardIds ?? []),
+                'survival-emergency-purge-shield',
+                'survival-aegis-discharge',
+              ],
+            },
+          })),
+        ],
+      });
+    // 18 + (10 + 8) = 36 <= 36 -> clean; 19 + (10 + 8) = 37 > 36 -> warn!
+    expect(
+      mkWeldWithBulwark(18).warnings.some((w) => w.includes('survival-weld-drone-bay') && w.includes('barrier stacking')),
+      '[R28-D9] #59(18) + #50(10 + 8 rebuildCap) = 36 <= 36 must NOT warn',
+    ).toBe(false);
+    expect(
+      mkWeldWithBulwark(19).warnings.some((w) => w.includes('survival-weld-drone-bay') && w.includes('per-tide barrier=37 > 36')),
+      '[R28-D9] #59(19) + #50(10 + 8 rebuildCap) = 37 > 36 MUST warn',
+    ).toBe(true);
+
+    // 5. [R28-D9] Elite affix nearDeathHeatBonus & nearDeathMinY strict bounds + pairing
+    const badNearDeathAffixes = ASHLING_ELITE_AFFIXES.map((a) =>
+      a.id === 'scorch-wake' ? { ...a, nearDeathHeatBonus: 99, nearDeathMinY: 900 } : a,
+    );
+    const badNdRes = validateGameData({
+      ...cloneBundle(),
+      eliteAffixes: badNearDeathAffixes,
+    });
+    expect(badNdRes.errors.some((e) => e.includes('nearDeathHeatBonus'))).toBe(true);
+    expect(badNdRes.errors.some((e) => e.includes('nearDeathMinY'))).toBe(true);
+
+    const unpairedNdAffixes = ASHLING_ELITE_AFFIXES.map((a) =>
+      a.id === 'scorch-wake' ? { ...a, nearDeathHeatBonus: 8, nearDeathMinY: undefined } : a,
+    );
+    const unpairedNdRes = validateGameData({
+      ...cloneBundle(),
+      eliteAffixes: unpairedNdAffixes,
+    });
+    expect(unpairedNdRes.errors.some((e) => e.includes('nearDeathMinY'))).toBe(true);
+
+    const revUnpairedNdRes = validateGameData({
+      ...cloneBundle(),
+      eliteAffixes: ASHLING_ELITE_AFFIXES.map((a) =>
+        a.id === 'scorch-wake' ? { ...a, nearDeathHeatBonus: undefined, nearDeathMinY: 560 } : a,
+      ),
+    });
+    expect(revUnpairedNdRes.errors.some((e) => e.includes('nearDeathHeatBonus'))).toBe(true);
+
+    const lowNdRes = validateGameData({
+      ...cloneBundle(),
+      eliteAffixes: ASHLING_ELITE_AFFIXES.map((a) =>
+        a.id === 'scorch-wake' ? { ...a, nearDeathHeatBonus: 0, nearDeathMinY: 50 } : a,
+      ),
+    });
+    expect(lowNdRes.errors.some((e) => e.includes('nearDeathHeatBonus'))).toBe(true);
+    expect(lowNdRes.errors.some((e) => e.includes('nearDeathMinY'))).toBe(true);
+
+    // 6. [R28-D7] docs/CODEX.md row-scoped parity for 10/10 elites (35F/35L/35P) and Tidebringer #78C/#79B counterplay
+    const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codex.split(/\r?\n/);
+    const surgeRow = codexLines.find((l) => l.startsWith('| `surge` **疾袭** |')) ?? '';
+    const bastionRow = codexLines.find((l) => l.startsWith('| `bastion` **磐甲** |')) ?? '';
+    const fissionRow = codexLines.find((l) => l.startsWith('| `fission` **裂核** |')) ?? '';
+    const scorchRow = codexLines.find((l) => l.startsWith('| `scorch-wake` **灼尾** |')) ?? '';
+    expect(codex, '[R28-D7] CODEX.md must reflect 10/10 elite variants (E0–E10)').toContain('10/10');
+    expect(surgeRow, '[R28-D7] surge row must list T11 / 1.35× / 护盾 1.20×').toContain('| T11 | `1.35×` |');
+    expect(surgeRow).toContain('护盾 `1.20×`');
+    expect(bastionRow, '[R28-D7] bastion row must list max(80% HP, 52) & 50%').toContain('max(80% HP, 52)');
+    expect(bastionRow).toContain('盾减伤保底 `50%`');
+    expect(fissionRow, '[R28-D7] fission row must list T11 / 1.25× / cinder-dart').toContain('| T11 | `1.25×` |');
+    expect(fissionRow).toContain('`cinder-dart`');
+    expect(scorchRow, '[R28-D7] scorch-wake row must list T10 / 1.22× / 1.12× / +8 / y >= 560').toContain('| T10 | `1.22×` |');
+    expect(scorchRow).toContain('移速 `1.12×`');
+    expect(scorchRow).toContain('`y >= 560`');
+    expect(scorchRow).toContain('`+8` 炮热');
+    expect(codex, '[R28-D7] CODEX.md must document #78C/#79B heat_flare cease-fire vent-deflect').toContain('停火泄压');
+    expect(codex, '[R28-D7] CODEX.md must document #79B Ironspine P1 shield shatter (24t / 20u)').toContain('24t');
+    expect(codex, '[R28-D7] CODEX.md must document #79B Ashencrown P2 bare-core 3.5% HP backfire').toContain('3.5%');
+    const codexHeader = codexLines.slice(0, 6).join('\n');
+    expect(codexHeader, '[R29-A6] CODEX.md header must reflect 50-card validation').toContain('50 卡');
+    expect(codexHeader, '[R29-A6] CODEX.md header must reflect 10/10 elites (not stale 8/8)').toContain('10/10');
+    expect(codexHeader, '[R29-A6] CODEX.md header must not contain stale 8/8 elite count').not.toContain('8/8');
   });
 });

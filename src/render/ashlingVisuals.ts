@@ -1785,7 +1785,8 @@ function drawRingFast(
   color: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
-): void {
+  skipFillStyle = false,
+): boolean {
   const count = table.length >> 1;
   if (
     count < 3 ||
@@ -1798,10 +1799,10 @@ function drawRingFast(
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
-    return;
+    return false;
   }
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
+    return false;
   }
   if (isFastTriangleGraphics(g)) {
     const halfW = width * 0.5;
@@ -1823,12 +1824,14 @@ function drawRingFast(
         cy + outerR <= minY ||
         cy - outerR >= maxY
       ) {
-        return;
+        return false;
       }
       useClip =
         cx - outerR < minX || cx + outerR > maxX || cy - outerR < minY || cy + outerR > maxY;
     }
-    g.fillStyle(color, alpha);
+    if (!skipFillStyle) {
+      g.fillStyle(color, alpha);
+    }
     let prevInX = cx + table[0]! * innerR;
     let prevInY = cy + table[1]! * innerR;
     let prevOutX = cx + table[0]! * outerR;
@@ -1854,7 +1857,7 @@ function drawRingFast(
       }
       fillClippedTriangle(g, prevInX, prevInY, prevOutX, prevOutY, firstOutX, firstOutY, minX, maxX, minY, maxY);
       fillClippedTriangle(g, prevInX, prevInY, firstOutX, firstOutY, firstInX, firstInY, minX, maxX, minY, maxY);
-      return;
+      return true;
     }
     for (let i = 1; i < count; i += 1) {
       const ux = table[i * 2]!;
@@ -1872,7 +1875,7 @@ function drawRingFast(
     }
     g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, firstOutX, firstOutY);
     g.fillTriangle(prevInX, prevInY, firstOutX, firstOutY, firstInX, firstInY);
-    return;
+    return true;
   }
   if (clipBounds !== undefined) {
     const halfW = width * 0.5;
@@ -1883,7 +1886,7 @@ function drawRingFast(
     const minY = clipBounds.minY;
     const maxY = clipBounds.maxY;
     if (cx + outerR <= minX || cx - outerR >= maxX || cy + outerR <= minY || cy - outerR >= maxY) {
-      return;
+      return false;
     }
     let prevInX = cx + table[0]! * innerR;
     let prevInY = cy + table[1]! * innerR;
@@ -1893,7 +1896,7 @@ function drawRingFast(
     const firstInY = prevInY;
     const firstOutX = prevOutX;
     const firstOutY = prevOutY;
-    let styled = false;
+    let styled = skipFillStyle;
     for (let i = 1; i < count; i += 1) {
       const ux = table[i * 2]!;
       const uy = table[i * 2 + 1]!;
@@ -1928,25 +1931,29 @@ function drawRingFast(
       prevOutX = outX;
       prevOutY = outY;
     }
-    fillClippedStyledQuadCanvas2D(
-      g,
-      prevInX,
-      prevInY,
-      prevOutX,
-      prevOutY,
-      firstOutX,
-      firstOutY,
-      firstInX,
-      firstInY,
-      minX,
-      maxX,
-      minY,
-      maxY,
-      color,
-      alpha,
-      styled,
-    );
-    return;
+    if (
+      fillClippedStyledQuadCanvas2D(
+        g,
+        prevInX,
+        prevInY,
+        prevOutX,
+        prevOutY,
+        firstOutX,
+        firstOutY,
+        firstInX,
+        firstInY,
+        minX,
+        maxX,
+        minY,
+        maxY,
+        color,
+        alpha,
+        styled,
+      )
+    ) {
+      styled = true;
+    }
+    return styled;
   }
   const halfW = width * 0.5;
   const innerR = Math.max(0.5, r - halfW);
@@ -1959,7 +1966,9 @@ function drawRingFast(
   const firstInY = prevInY;
   const firstOutX = prevOutX;
   const firstOutY = prevOutY;
-  g.fillStyle(color, alpha);
+  if (!skipFillStyle) {
+    g.fillStyle(color, alpha);
+  }
   for (let i = 1; i < count; i += 1) {
     const ux = table[i * 2]!;
     const uy = table[i * 2 + 1]!;
@@ -1986,6 +1995,7 @@ function drawRingFast(
   g.lineTo(firstInX, firstInY);
   g.closePath?.();
   g.fillPath?.();
+  return true;
 }
 
 function fillDiskFast(
@@ -3459,13 +3469,24 @@ export function drawAshWarderBulwarkField(
   const pulse01 =
     effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ASH_WARDER_AURA_PULSE_HZ) : 0;
 
-  // 1a. [R49-X2 / R71-F3] Pass-1 pre-disc dark contour backing (0x0d1015 @ 0.78) for the outer containment
-  //     ring (+2px) & 6 vertex diamonds (+1.4px). Emitted strictly before the soft ground disc so perimeter
-  //     backing sits cleanly beneath the disc edge (preserving post-disc ring order) while lifting outer-halo
-  //     CR >= 4.24:1 over #bc8025 and teal-vs-halo CR >= 4.18:1 across all 5 surfaces & 8 flash tiers.
-  drawRingFast(g, cx, cy, auraR, SHATTER_RING_UNIT_16, 3.5, 0x0d1015, 0.78, clipBounds);
+  // 1a. [R49-X2 / R71-F3 / AUD4-C3-02] Pass-1 pre-disc dark contour backing (0x0d1015 @ 0.78) for the outer
+  //     containment ring (+2px) & 6 vertex diamonds (+1.4px). Emitted strictly before the soft ground disc so
+  //     perimeter backing sits cleanly beneath the disc edge while reusing the ring's active fillStyle.
+  const outerBackStyled = drawRingFast(
+    g,
+    cx,
+    cy,
+    auraR,
+    SHATTER_RING_UNIT_16,
+    3.5,
+    0x0d1015,
+    0.78,
+    clipBounds,
+  );
   const dBackRad = dRad + 1.4;
-  g.fillStyle(0x0d1015, 0.78);
+  if (!outerBackStyled) {
+    g.fillStyle(0x0d1015, 0.78);
+  }
   for (let i = 0; i < 6; i += 1) {
     const vx = cx + HEX_UNIT_6[i * 2]! * auraR;
     const vy = cy + HEX_UNIT_6[i * 2 + 1]! * auraR;
@@ -3505,11 +3526,33 @@ export function drawAshWarderBulwarkField(
       ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, effFlash)
       : ASH_WARDER_STEADY_TEAL_HEX;
   const ringAlpha = clamp(0.94 + (0.03 + 0.03 * pulse01) * effFlash, 0, 1);
-  drawRingFast(g, cx, cy, auraR, SHATTER_RING_UNIT_16, 1.5, ringColor, ringAlpha, clipBounds);
+  const outerRingStyled = drawRingFast(
+    g,
+    cx,
+    cy,
+    auraR,
+    SHATTER_RING_UNIT_16,
+    1.5,
+    ringColor,
+    ringAlpha,
+    clipBounds,
+  );
 
   // 3. Bold 2.4px 6-sided inscribed hex lattice (12 tris, steady alpha >= 0.95 => CR >= 3.28:1 over #bc8025)
   const hexAlpha = clamp(0.95 + (0.025 + 0.025 * pulse01) * effFlash, 0, 1);
-  drawRingFast(g, cx, cy, auraR, HEX_UNIT_6, 2.4, ringColor, hexAlpha, clipBounds);
+  const hexSkipStyle = outerRingStyled && hexAlpha === ringAlpha;
+  const hexRingStyled = drawRingFast(
+    g,
+    cx,
+    cy,
+    auraR,
+    HEX_UNIT_6,
+    2.4,
+    ringColor,
+    hexAlpha,
+    clipBounds,
+    hexSkipStyle,
+  );
 
   // 4. Six vertex diamonds at HEX_UNIT_6 * auraR (12 tris, CR >= 3.71:1 over #bc8025)
   const diamondColor =
@@ -3517,7 +3560,11 @@ export function drawAshWarderBulwarkField(
       ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, effFlash)
       : ASH_WARDER_STEADY_CREST_HEX;
   const diamondAlpha = clamp(0.74 + (0.1 + 0.08 * pulse01) * effFlash, 0, 0.96);
-  g.fillStyle(diamondColor, diamondAlpha);
+  const activeTealStyled = hexRingStyled || outerRingStyled;
+  const activeTealAlpha = hexRingStyled ? hexAlpha : ringAlpha;
+  if (!activeTealStyled || diamondColor !== ringColor || diamondAlpha !== activeTealAlpha) {
+    g.fillStyle(diamondColor, diamondAlpha);
+  }
   for (let i = 0; i < 6; i += 1) {
     const vx = cx + HEX_UNIT_6[i * 2]! * auraR;
     const vy = cy + HEX_UNIT_6[i * 2 + 1]! * auraR;
@@ -4392,7 +4439,9 @@ export function drawFlareSkitterDetailOverlay(
       : FLARE_SKITTER_STEADY_EYE_HEX;
   const eyeAlpha = clamp(0.9 + 0.1 * effFlash, 0.9, 1);
   const eyeSize = Math.max(2.4, r * 0.22);
-  g.fillStyle(eyeColor, eyeAlpha);
+  if (eyeColor !== amberAccentColor || eyeAlpha !== tipAlpha) {
+    g.fillStyle(eyeColor, eyeAlpha);
+  }
   fillClippedRectFast(
     g,
     cx - r * 0.34 - eyeSize * 0.5,
@@ -4412,9 +4461,11 @@ export function drawFlareSkitterDetailOverlay(
 
   // 4. Pulsing volatile dorsal powder-sac core centered at (cx, cy - r * 0.08):
   //    outer hex ring (12 tris) + bulbous outer hex sac (4 tris) + bright inner core diamond (2 tris) = 18 tris
+  //    [AUD4-C3-02] Reuse active (amberAccentColor, outerAlpha) fillStyle from outer hex ring onto outer hex sac.
   const sacCy = cy - r * 0.08;
   const sacR = Math.max(4.0, r * 0.42) * vTone.pulseScale;
-  drawRingFast(
+  const sacSkipStyle = eyeColor === amberAccentColor && eyeAlpha === outerAlpha;
+  const sacRingStyled = drawRingFast(
     g,
     cx,
     sacCy,
@@ -4424,6 +4475,7 @@ export function drawFlareSkitterDetailOverlay(
     amberAccentColor,
     outerAlpha,
     clipBounds,
+    sacSkipStyle,
   );
 
   const hexR = sacR * 0.88;
@@ -4431,11 +4483,15 @@ export function drawFlareSkitterDetailOverlay(
     POLY_SCRATCH[i * 2] = cx + HEX_UNIT_6[i * 2]! * hexR;
     POLY_SCRATCH[i * 2 + 1] = sacCy + HEX_UNIT_6[i * 2 + 1]! * hexR;
   }
-  g.fillStyle(amberAccentColor, outerAlpha);
+  if (!sacRingStyled && !sacSkipStyle) {
+    g.fillStyle(amberAccentColor, outerAlpha);
+  }
   fillConvexPolyFast(g, POLY_SCRATCH, 6, clipBounds);
 
   const innerR = sacR * 0.5;
-  g.fillStyle(vTone.coreColor, coreAlpha);
+  if (vTone.coreColor !== amberAccentColor || coreAlpha !== outerAlpha) {
+    g.fillStyle(vTone.coreColor, coreAlpha);
+  }
   fillQuadFast(
     g,
     cx,
@@ -4604,7 +4660,9 @@ export function drawCinderBroodDetailOverlay(
   }
 
   // Batched bright inner core diamonds (4 tris for 2 pods / 6 tris for 3 pods)
-  g.fillStyle(podCoreColor, podCoreAlpha);
+  if (podCoreColor !== podOuterColor || podCoreAlpha !== podOuterAlpha) {
+    g.fillStyle(podCoreColor, podCoreAlpha);
+  }
   fillQuadFast(
     g,
     leftPodX,
@@ -4646,6 +4704,9 @@ export function drawCinderBroodDetailOverlay(
 
   // 3. Shielded: protruding 4-segment front metallic-violet carapace shield plate (16 tris);
   //    Broken (shield <= 0): vanishes completely, replaced by exposed front prow fissure cracks (4 tris)
+  let lastFillColor = podCoreColor;
+  let lastFillAlpha = podCoreAlpha;
+  let lastFillKnown = true;
   if (hasShield) {
     const shieldRimColor =
       effFlash > 0
@@ -4678,9 +4739,13 @@ export function drawCinderBroodDetailOverlay(
       shieldRimAlpha,
       clipBounds,
     );
+    lastFillKnown = false;
   } else {
+    // [AUD4-C3-02] Batch both prow fracture cracks onto a single fillStyle call (skipFillStyle on 2nd crack).
     const crackAlpha = clamp(0.9 + 0.08 * effFlash, 0.9, 0.98);
-    fillThickLineFast(
+    const crackUsesFill = isFastTriangleGraphics(g) || clipBounds !== undefined;
+    const leftCrackSkip = crackUsesFill && podOuterColor === podCoreColor && crackAlpha === podCoreAlpha;
+    const leftCrackStyled = fillThickLineFast(
       g,
       cx - r * 0.78,
       cy + r * 0.38,
@@ -4690,8 +4755,9 @@ export function drawCinderBroodDetailOverlay(
       podOuterColor,
       crackAlpha,
       clipBounds,
+      leftCrackSkip,
     );
-    fillThickLineFast(
+    const rightCrackStyled = fillThickLineFast(
       g,
       cx + r * 0.78,
       cy + r * 0.38,
@@ -4701,7 +4767,12 @@ export function drawCinderBroodDetailOverlay(
       podOuterColor,
       crackAlpha,
       clipBounds,
+      leftCrackSkip || (crackUsesFill && leftCrackStyled),
     );
+    if (crackUsesFill && (leftCrackStyled || rightCrackStyled)) {
+      lastFillColor = podOuterColor;
+      lastFillAlpha = crackAlpha;
+    }
   }
 
   // 4. Fierce amber-gold twin eyes (clipped rects, 0 tris)
@@ -4712,7 +4783,9 @@ export function drawCinderBroodDetailOverlay(
   const eyeAlpha = clamp(0.9 + 0.1 * effFlash, 0.9, 1);
   const eyeW = Math.max(3.2, r * 0.22);
   const eyeH = Math.max(2.6, r * 0.17);
-  g.fillStyle(eyeColor, eyeAlpha);
+  if (!lastFillKnown || eyeColor !== lastFillColor || eyeAlpha !== lastFillAlpha) {
+    g.fillStyle(eyeColor, eyeAlpha);
+  }
   fillClippedRectFast(
     g,
     cx - r * 0.34 - eyeW * 0.5,
@@ -5975,23 +6048,23 @@ export function drawAshlingEliteAffixSigil(
   }
 
   // 'scorch-wake': Bold, hull-tucked twin swept vermilion flame-crest fins per outer flank
-  // Clears ELITE_BRACKET (1.1328r + 1.9), AEGIS_CLAMP (-0.44r - 1.73), and HP_BAR (-r - 7.5)
-  // across r = 10..24 with >= 2.4px perpendicular altitude on both fangs, >= 1.0px beveled backing,
-  // and outer |dx| <= r * 1.56 (including dark backing) for r >= 18 (#12 kiln-ram).
+  // [AUD4-C2-03] Clears ELITE_BRACKET (1.1328r + 1.9), AEGIS_CLAMP (-0.44r - 1.73), and HP_BAR (-r - 7.5)
+  // with >= 1.21px overhead HP-bar vertical gap across r = 10..24, >= 2.46px perpendicular altitude on
+  // both fangs, >= 1.0px beveled backing, and outer |dx| <= r * 1.56 (including dark backing) for r >= 18.
   const backPad = 1.08;
-  const fgIn = r * 1.1328 + 3.25;
+  const fgIn = r * 1.1328 + 3.25 + Math.max(0, (r - 18) * 0.35);
   const fgOut = Math.max(fgIn + 2.65, r * 1.56 - 2.05);
   const scorchSpan = fgOut - fgIn;
-  const sTopY = cy - r - 5.1;
-  const sBotY = cy - r * 0.44 - 3.35;
+  const sTopY = cy - r - 4.15;
+  const sBotY = cy - r * 0.72 - 0.6;
   const sMidY = (sTopY + sBotY) * 0.5;
   const sHalfH = (sBotY - sTopY) * 0.5;
   const p0y = sBotY;
-  const p1y = sMidY + 0.15;
-  const p2y = sMidY + sHalfH * 0.24;
-  const s0y = sMidY - 0.15;
+  const p1y = sMidY + 0.1;
+  const p2y = sMidY + sHalfH * 0.38;
+  const s0y = sMidY - 0.1;
   const s1y = sTopY;
-  const s2y = sTopY + sHalfH * 0.34;
+  const s2y = sTopY + sHalfH * 0.4;
   const s1OffX = fgIn + scorchSpan * 0.04;
   const s2OffX = fgOut - scorchSpan * 0.04;
   // Pass 1: Outward edge-normal beveled-miter dark contour backing (1 batched fillStyle call)

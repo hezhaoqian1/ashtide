@@ -381,7 +381,7 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
     introducedIds: ['flare-skitter', 'slag-aegis', 'ash-warder', 'scorch-hexer'],
     reduceCounts: {
       'cinder-dart': 8,
-      'ash-dragger': 8,
+      'ash-dragger': 9,
       'slag-carapace': 2,
       'ember-spitter': 2,
     },
@@ -409,6 +409,12 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
         count: 2,
         startDelaySec: 1.4,
         intervalSec: 1.8,
+      },
+      {
+        ashlingId: 'ash-mite',
+        count: 1,
+        startDelaySec: 3.6,
+        intervalSec: 1.0,
       },
     ],
   },
@@ -523,7 +529,7 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
     ],
     reduceCounts: {
       'slag-carapace': 1,
-      'ash-dragger': 22,
+      'ash-dragger': 23,
       'cinder-dart': 4,
       'fissure-husk': 5,
       'ember-spitter': 3,
@@ -564,6 +570,12 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
         count: 3,
         startDelaySec: 1.4,
         intervalSec: 1.9,
+      },
+      {
+        ashlingId: 'ash-mite',
+        count: 1,
+        startDelaySec: 5.52,
+        intervalSec: 1.0,
       },
     ],
   },
@@ -635,7 +647,7 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
     ],
     reduceCounts: {
       'slag-carapace': 2,
-      'ash-dragger': 20,
+      'ash-dragger': 21,
       'cinder-dart': 8,
       'fissure-husk': 3,
       'ember-spitter': 3,
@@ -677,6 +689,12 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
         startDelaySec: 1.3,
         intervalSec: 2.0,
       },
+      {
+        ashlingId: 'ash-mite',
+        count: 1,
+        startDelaySec: 1.27,
+        intervalSec: 1.0,
+      },
     ],
   },
   17: {
@@ -691,7 +709,7 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
     ],
     reduceCounts: {
       'slag-carapace': 2,
-      'ash-dragger': 22,
+      'ash-dragger': 23,
       'cinder-dart': 5,
       'fissure-husk': 3,
       'ember-spitter': 3,
@@ -732,6 +750,12 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
         count: 3,
         startDelaySec: 1.4,
         intervalSec: 2.0,
+      },
+      {
+        ashlingId: 'ash-mite',
+        count: 1,
+        startDelaySec: 7.25,
+        intervalSec: 1.0,
       },
     ],
   },
@@ -926,6 +950,7 @@ export interface AshlingEliteAffixDef {
   readonly cue: string;
   readonly minTide: number;
   readonly hpMultiplier: number;
+  readonly hpFloorAtBaseScale?: number;
   readonly speedMultiplier?: number;
   readonly kbResistFloor?: number;
   readonly hardnessBonus?: number;
@@ -938,6 +963,7 @@ export interface AshlingEliteAffixDef {
   readonly breachHeatBonus?: number;
   readonly nearDeathHeatBonus?: number;
   readonly nearDeathMinY?: number;
+  readonly rewardFloor?: number;
   readonly accentHex: number;
   readonly steadyAccentHex: number;
   readonly sigilAccentHex?: number;
@@ -982,6 +1008,7 @@ const AFFIX_FISSION: AshlingEliteAffixDef = {
   shieldMultiplier: 1.2,
   deathSpawnId: 'cinder-dart',
   deathSpawnCount: 1,
+  rewardFloor: 7,
   accentHex: 0xe879f9,
   steadyAccentHex: 0xcf6be0,
 };
@@ -992,7 +1019,9 @@ const AFFIX_SCORCH_WAKE: AshlingEliteAffixDef = {
   cue: '提速12%·近线杀+8热/触线+12热(护板挡触线)',
   minTide: ASHLING_ELITE_DEBUT_TIDE,
   hpMultiplier: 1.22,
+  hpFloorAtBaseScale: 32,
   speedMultiplier: 1.12,
+  kbResistFloor: 0.25,
   breachHeatBonus: 12,
   nearDeathHeatBonus: 8,
   nearDeathMinY: 560,
@@ -1126,6 +1155,24 @@ const EMBER_SPITTER_FISSION_VARIANT: AshlingEliteVariantDef = {
   cue: '生命+25%远吐·击杀侧裂1只掠灰疾足，留弹补清',
 };
 
+const ASH_DRAGGER_BASTION_VARIANT: AshlingEliteVariantDef = {
+  id: 'ash-dragger-bastion',
+  baseAshlingId: 'ash-dragger',
+  affixId: 'bastion',
+  name: '磐甲·痂灰蠕者',
+  debutTide: 14,
+  cue: '附生52磐甲盾(50%减伤)且75%抗击退·前排破盾',
+};
+
+const ASH_MITE_FISSION_VARIANT: AshlingEliteVariantDef = {
+  id: 'ash-mite-fission',
+  baseAshlingId: 'ash-mite',
+  affixId: 'fission',
+  name: '裂核·裂灰幼体',
+  debutTide: 11,
+  cue: '生命+25%幼体·击杀侧裂1只掠灰疾足，留弹补清',
+};
+
 /**
  * Registered T10+ Ashling elite variants (incrementally populated 1 species per commit, E1..E12).
  * - Commit E1: #11 cinder-brood (`cinder-brood-fission`, fission T12+)
@@ -1138,6 +1185,8 @@ const EMBER_SPITTER_FISSION_VARIANT: AshlingEliteVariantDef = {
  * - Commit E8: #3 slag-carapace (`slag-carapace-surge`, surge T12+)
  * - Commit E9: #5 cinder-dart (`cinder-dart-scorch-wake`, scorch-wake T11+)
  * - Commit E10: #4 ember-spitter (`ember-spitter-fission`, fission T11+)
+ * - Commit E11: #1 ash-dragger (`ash-dragger-bastion`, bastion T14+)
+ * - Commit E12: #2 ash-mite (`ash-mite-fission`, fission T11+)
  */
 export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [
   CINDER_BROOD_FISSION_VARIANT,
@@ -1150,6 +1199,8 @@ export const EXPANSION_ELITE_VARIANTS: readonly AshlingEliteVariantDef[] = [
   SLAG_CARAPACE_SURGE_VARIANT,
   CINDER_DART_SCORCH_WAKE_VARIANT,
   EMBER_SPITTER_FISSION_VARIANT,
+  ASH_DRAGGER_BASTION_VARIANT,
+  ASH_MITE_FISSION_VARIANT,
 ];
 
 export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
@@ -1165,6 +1216,8 @@ export const EXPANSION_ELITE_VARIANT_BY_ID: Readonly<
   [SLAG_CARAPACE_SURGE_VARIANT.id]: SLAG_CARAPACE_SURGE_VARIANT,
   [CINDER_DART_SCORCH_WAKE_VARIANT.id]: CINDER_DART_SCORCH_WAKE_VARIANT,
   [EMBER_SPITTER_FISSION_VARIANT.id]: EMBER_SPITTER_FISSION_VARIANT,
+  [ASH_DRAGGER_BASTION_VARIANT.id]: ASH_DRAGGER_BASTION_VARIANT,
+  [ASH_MITE_FISSION_VARIANT.id]: ASH_MITE_FISSION_VARIANT,
 };
 
 /**
@@ -1196,6 +1249,8 @@ export function resolveExpansionEliteVariant(
  * - Commit E8: #3 slag-carapace (`surge`) on T12/T14/T16/T19
  * - Commit E9: #5 cinder-dart (`scorch-wake`) on T11/T12/T14/T17 (complementary to E5 on T13/T16/T18/T19)
  * - Commit E10: #4 ember-spitter (`fission`) on T11/T13/T17/T18 (complementary to E1 on T12/T14/T16/T19)
+ * - Commit E11: #1 ash-dragger (`bastion`) on T14/T16/T17/T18 (fills zero-bastion T16 & T18; 0 changes on T3/T8/T12/T13/T19)
+ * - Commit E12: #2 ash-mite (`fission`) on T11/T14/T16/T17 (1:1 `replaceBaseCount: 1` on dedicated `ash-mite` slot swapped from 1 `ash-dragger`, `rewardFloor: 7`, 0 drift on `01ae6b67` & T12/T13/T15/T19/T20)
  */
 export const EXPANSION_ELITE_SCHEDULE: Readonly<
   Record<number, readonly AshlingEliteTideSchedule[]>
@@ -1239,6 +1294,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       count: 1,
       startDelaySec: 4.6,
       intervalSec: 0.6,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'ash-mite',
+      affixId: 'fission',
+      count: 1,
+      startDelaySec: 3.6,
+      intervalSec: 1.0,
       replaceBaseCount: 1,
     },
   ],
@@ -1367,6 +1430,22 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       intervalSec: 1.65,
       replaceBaseCount: 2,
     },
+    {
+      ashlingId: 'ash-dragger',
+      affixId: 'bastion',
+      count: 1,
+      startDelaySec: 2.67,
+      intervalSec: 0.064,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'ash-mite',
+      affixId: 'fission',
+      count: 1,
+      startDelaySec: 5.52,
+      intervalSec: 1.0,
+      replaceBaseCount: 1,
+    },
   ],
   16: [
     {
@@ -1399,6 +1478,22 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       count: 1,
       startDelaySec: 0.2,
       intervalSec: 3.4,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'ash-dragger',
+      affixId: 'bastion',
+      count: 1,
+      startDelaySec: 3.45,
+      intervalSec: 0.105,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'ash-mite',
+      affixId: 'fission',
+      count: 1,
+      startDelaySec: 1.27,
+      intervalSec: 1.0,
       replaceBaseCount: 1,
     },
   ],
@@ -1451,6 +1546,22 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       intervalSec: 0.75,
       replaceBaseCount: 1,
     },
+    {
+      ashlingId: 'ash-dragger',
+      affixId: 'bastion',
+      count: 1,
+      startDelaySec: 4.45,
+      intervalSec: 0.098,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'ash-mite',
+      affixId: 'fission',
+      count: 1,
+      startDelaySec: 7.25,
+      intervalSec: 1.0,
+      replaceBaseCount: 1,
+    },
   ],
   18: [
     {
@@ -1491,6 +1602,14 @@ export const EXPANSION_ELITE_SCHEDULE: Readonly<
       count: 1,
       startDelaySec: 5.5,
       intervalSec: 0.75,
+      replaceBaseCount: 1,
+    },
+    {
+      ashlingId: 'ash-dragger',
+      affixId: 'bastion',
+      count: 1,
+      startDelaySec: 0,
+      intervalSec: 0.084,
       replaceBaseCount: 1,
     },
   ],

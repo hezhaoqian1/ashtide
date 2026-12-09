@@ -8082,4 +8082,423 @@ describe('Headless balance simulator', () => {
       ).toBeLessThanOrEqual(0.74);
     }, 30_000);
   });
+
+  describe('[Commit 5K / R28-D6] Live Boss #78C/#79B counterplay parity in headless sim', () => {
+    it('mirrors #78C/#79B heat_flare cease-fire vent-deflect (ace vs novice & T20 P1 thermal_suppression bypass), Ironspine P1 24t/20u shield shatter, and Ashencrown P2 3.5% bare-core HP backfire', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const ironspine = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ironspine')!;
+      const veilcaster = TIDEBRINGERS.find((b) => b.id === 'tidebringer-veilcaster')!;
+      const ashencrown = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ashencrown')!;
+
+      // 1. [#78C/#79B] heat_flare trigger-discipline cease-fire vent-deflect (T5/T15 +16 -> -12 cool; T20 P1 +8 -> -8 cool bypassing thermal_suppression)
+      const flareBoss: TidebringerDef = {
+        ...ironspine,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 2200,
+        contactDamage: 0,
+        phases: [
+          {
+            ...ironspine.phases[1]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1,
+            transitionStaggerSec: 0,
+            stopRange: 440,
+            shieldGrantRatio: 0,
+            shieldDamageReduction: 0,
+            summon: undefined,
+            pressure: {
+              kind: 'heat_flare',
+              intervalSec: 2.0,
+              telegraphSec: 0.9,
+              turretHeatAdd: 16,
+            },
+            ruleOverride: {
+              kind: 'thermal_suppression',
+              label: '熄冷压膛',
+              summary: '被动散热降至50%',
+              coolRateMultiplier: 0.5,
+            },
+          },
+          { ...ironspine.phases[1]!, phaseIndex: 2, hpThresholdRatio: 0.1, summon: undefined },
+          { ...ironspine.phases[2]!, phaseIndex: 3, hpThresholdRatio: 0.05, summon: undefined },
+        ],
+      };
+      const flareTurret: TurretDef = {
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 28,
+          fireRate: 2.5,
+          heatPerShot: 14,
+          coolPerSec: 10,
+          overheatLockSec: 3.0,
+          critChance: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+        },
+      };
+      const flareBundle = {
+        ...DATA,
+        turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? flareTurret : t)),
+        tides: [
+          {
+            tideNumber: 1,
+            label: '第1潮·热涌停火泄压验真',
+            phase: 'onboarding' as const,
+            isEliteTide: true,
+            hpScale: 1,
+            groups: [],
+          },
+        ],
+        tidebringers: [flareBoss],
+      };
+      const aceFlareRes = simulateRun({
+        data: flareBundle,
+        turretId: 'ridgebreaker',
+        seed: 7,
+        profile: 'ace',
+        enableDraft: false,
+      });
+      const novFlareRes = simulateRun({
+        data: flareBundle,
+        turretId: 'ridgebreaker',
+        seed: 7,
+        profile: 'novice',
+        enableDraft: false,
+      });
+      expect(
+        aceFlareRes.telemetry.heatFlareVentDeflects,
+        '[#78C/#79B] ace bot must execute cease-fire vent-deflect against heat_flare',
+      ).toBeGreaterThanOrEqual(2);
+      expect(
+        novFlareRes.telemetry.heatFlareVentDeflects,
+        '[#78C/#79B] novice bot must NOT execute disciplined cease-fire vent-deflect',
+      ).toBe(0);
+      expect(
+        aceFlareRes.telemetry.overheats,
+        '[#78C/#79B] ace vent-deflecting heat_flare (-12 heat) must suffer strictly fewer overheats than novice eating +16 heat',
+      ).toBeLessThan(novFlareRes.telemetry.overheats);
+
+      // 2. [#79B] T5 Ironspine P1 shield shatter -> 24t (0.40s) stagger + 20u pushback (~0.90s extra travel at 40 u/s)
+      const mkP1ShatterBoss = (base: TidebringerDef): TidebringerDef => ({
+        ...base,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 2000,
+        contactDamage: 999,
+        phases: [
+          {
+            ...ironspine.phases[0]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1,
+            transitionStaggerSec: 0,
+            speed: 30,
+            stopRange: 0,
+            shieldGrantRatio: 0.08, // 160 shield
+            shieldDamageReduction: 0,
+            knockbackResist: 1,
+            summon: undefined,
+            pressure: undefined,
+          },
+          { ...ironspine.phases[1]!, phaseIndex: 2, hpThresholdRatio: 0.5, summon: undefined },
+          { ...ironspine.phases[2]!, phaseIndex: 3, hpThresholdRatio: 0.2, summon: undefined },
+        ],
+      });
+      // Range 500px lets Boss march well inside maxSafeRoad (890.67u) before 2 shots (180 >= 160 shield) break shield & trigger 99s overheat lock
+      const shatterProbeTurret: TurretDef = {
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 90,
+          fireRate: 2.0,
+          heatPerShot: 55,
+          coolPerSec: 0,
+          overheatLockSec: 99,
+          critChance: 0,
+          knockback: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          range: 500,
+        },
+      };
+      const runShatterProbe = (boss: TidebringerDef) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? shatterProbeTurret : t)),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·铁脊P1破盾验真',
+                phase: 'onboarding' as const,
+                isEliteTide: true,
+                hpScale: 1,
+                groups: [],
+              },
+            ],
+            tidebringers: [boss],
+          },
+          turretId: 'ridgebreaker',
+          seed: 3,
+          profile: 'novice',
+          enableDraft: false,
+        });
+      const ironShatterRes = runShatterProbe(mkP1ShatterBoss(ironspine));
+      const ctrlShatterRes = runShatterProbe(mkP1ShatterBoss(veilcaster));
+      expect(
+        ironShatterRes.telemetry.ironspineP1ShieldShatters,
+        '[#79B] breaking Ironspine P1 carapace shield must trigger 1 shatter event',
+      ).toBe(1);
+      expect(ctrlShatterRes.telemetry.ironspineP1ShieldShatters).toBe(0);
+      const travelDeltaSec =
+        ironShatterRes.tideStats[0]!.durationSec - ctrlShatterRes.tideStats[0]!.durationSec;
+      expect(
+        travelDeltaSec,
+        `[#79B] Ironspine P1 24t (0.40s) stagger + 20u pushback (0.50s @ 40u/s) must delay wall arrival by ~0.90s (got ${travelDeltaSec.toFixed(2)}s)`,
+      ).toBeGreaterThanOrEqual(0.75);
+      expect(travelDeltaSec).toBeLessThanOrEqual(1.15);
+
+      // 3. [#79B] T20 Ashencrown P2 bare-core 3.5% maxHp overload backfire on unshielded ranged_barrage interrupt
+      const mkBareCoreBoss = (base: TidebringerDef): TidebringerDef => ({
+        ...base,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 2000,
+        contactDamage: 0,
+        phases: [
+          {
+            ...ashencrown.phases[1]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1,
+            transitionStaggerSec: 0,
+            stopRange: 340,
+            shieldGrantRatio: 0,
+            shieldDamageReduction: 0.24,
+            summon: undefined,
+            pressure: {
+              kind: 'ranged_barrage',
+              intervalSec: 0.4,
+              telegraphSec: 1.25,
+              range: 1000,
+              projectileCount: 1,
+              damagePerHit: 0,
+            },
+          },
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 2,
+            hpThresholdRatio: 0.1,
+            shieldGrantRatio: 0,
+            summon: undefined,
+            pressure: undefined,
+            ruleOverride: undefined,
+          },
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 3,
+            hpThresholdRatio: 0.05,
+            shieldGrantRatio: 0,
+            summon: undefined,
+            pressure: undefined,
+            ruleOverride: undefined,
+          },
+        ],
+      });
+      const bareCoreTurret: TurretDef = {
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 35,
+          fireRate: 3.0,
+          heatPerShot: 2,
+          coolPerSec: 30,
+          critChance: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          range: 1200,
+        },
+      };
+      const runBareCore = (boss: TidebringerDef) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? bareCoreTurret : t)),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·终烬裸核反噬验真',
+                phase: 'endgame' as const,
+                isEliteTide: true,
+                hpScale: 1,
+                groups: [],
+              },
+            ],
+            tidebringers: [boss],
+          },
+          turretId: 'ridgebreaker',
+          seed: 5,
+          profile: 'ace',
+          enableDraft: false,
+        });
+      const ashBareRes = runBareCore(mkBareCoreBoss(ashencrown));
+      const ctrlBareRes = runBareCore(mkBareCoreBoss(veilcaster));
+      expect(ashBareRes.won).toBe(true);
+      expect(ctrlBareRes.won).toBe(true);
+      expect(
+        ashBareRes.telemetry.bareCoreBackfires,
+        '[#79B] interrupting unshielded Ashencrown P2 barrage must trigger 3.5% maxHp bare-core backfires',
+      ).toBeGreaterThanOrEqual(2);
+      expect(ctrlBareRes.telemetry.bareCoreBackfires).toBe(0);
+      expect(
+        ashBareRes.telemetry.shotsFired,
+        `[#79B] Ashencrown bare-core 3.5% backfire must require strictly fewer shots (${ashBareRes.telemetry.shotsFired}) than non-Ashencrown control (${ctrlBareRes.telemetry.shotsFired})`,
+      ).toBeLessThan(ctrlBareRes.telemetry.shotsFired - 2);
+
+      // 4. [Commit 5K R2 / P1] Continuously firing novice on fast ashrain across 12 phase offsets MUST get strictly 0 phantom heat_flare vent-deflects
+      const ashrainBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      let phantomNoviceDeflects = 0;
+      for (let off = 0; off < 12; off += 1) {
+        const offsetBoss: TidebringerDef = {
+          ...flareBoss,
+          baseHp: 2500,
+          phases: [
+            {
+              ...flareBoss.phases[0]!,
+              pressure: {
+                kind: 'heat_flare',
+                intervalSec: 1.5 + off * 0.05,
+                telegraphSec: 0.9,
+                turretHeatAdd: 16,
+              },
+              ruleOverride: undefined,
+            },
+            flareBoss.phases[1]!,
+            flareBoss.phases[2]!,
+          ],
+        };
+        const offRes = simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) =>
+              t.id === 'ashrain'
+                ? {
+                    ...ashrainBase,
+                    stats: {
+                      ...ashrainBase.stats,
+                      damage: 10,
+                      heatPerShot: 1,
+                      coolPerSec: 40,
+                      critChance: 0,
+                      spreadDeg: 0,
+                      heatSpreadDeg: 0,
+                    },
+                  }
+                : t,
+            ),
+            tides: flareBundle.tides,
+            tidebringers: [offsetBoss],
+          },
+          turretId: 'ashrain',
+          seed: 11 + off,
+          profile: 'novice',
+          enableDraft: false,
+        });
+        phantomNoviceDeflects += offRes.telemetry.heatFlareVentDeflects;
+      }
+      expect(
+        phantomNoviceDeflects,
+        '[Commit 5K R2 / P1] continuous-firing novice on ashrain must receive 0 phantom heat_flare vent-deflects across all 12 tick offsets',
+      ).toBe(0);
+
+      // 5. [Commit 5K R2 / P2] Breaking Ashencrown P2 shield on the interrupting shot (prevShield > 0 -> 0) must NOT trigger bare-core 3.5% HP backfire (live src/sim/tidebringer.ts:1608 prevShield <= 0)
+      const shieldedBreakBoss: TidebringerDef = {
+        ...ashencrown,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 2000,
+        contactDamage: 0,
+        phases: [
+          {
+            ...ashencrown.phases[1]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1,
+            transitionStaggerSec: 0,
+            stopRange: 340,
+            shieldGrantRatio: 0.01, // 20 shield -> broken on first interrupting shot (prevShield=20 -> 0)
+            shieldDamageReduction: 0,
+            summon: undefined,
+            pressure: {
+              kind: 'ranged_barrage',
+              intervalSec: 0.05,
+              telegraphSec: 1.25,
+              range: 1000,
+              projectileCount: 1,
+              damagePerHit: 0,
+            },
+          },
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 2,
+            hpThresholdRatio: 0.9, // immediate phase switch right after single-shot interrupt
+            shieldGrantRatio: 0,
+            summon: undefined,
+            pressure: undefined,
+            ruleOverride: undefined,
+          },
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 3,
+            hpThresholdRatio: 0.05,
+            shieldGrantRatio: 0,
+            summon: undefined,
+            pressure: undefined,
+            ruleOverride: undefined,
+          },
+        ],
+      };
+      const shieldBreakRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) =>
+            t.id === 'ridgebreaker'
+              ? {
+                  ...ridgeBase,
+                  stats: {
+                    ...ridgeBase.stats,
+                    damage: 120,
+                    fireRate: 1.0,
+                    heatPerShot: 0,
+                    coolPerSec: 30,
+                    critChance: 0,
+                    spreadDeg: 0,
+                    heatSpreadDeg: 0,
+                    range: 1200,
+                  },
+                }
+              : t,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·破盾打断禁裸核反噬验真',
+              phase: 'endgame' as const,
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [shieldedBreakBoss],
+        },
+        turretId: 'ridgebreaker',
+        seed: 9,
+        profile: 'ace',
+        enableDraft: false,
+      });
+      expect(
+        shieldBreakRes.telemetry.bareCoreBackfires,
+        '[Commit 5K R2 / P2] shield-shattering barrage interrupt (prevShield > 0 -> 0) must NOT trigger bare-core HP backfire',
+      ).toBe(0);
+    });
+  });
 });

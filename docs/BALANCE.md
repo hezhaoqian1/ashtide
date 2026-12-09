@@ -835,8 +835,8 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > 范围：在同步最新 `github/main@47c6540`（`validate.ts` 通过全 `8/8` 精英变体，含 `E7 fissure-husk-surge` 与 `E8 slag-carapace-surge`）后，先红后绿闭环独立只读 R25 四类严审全部 6 项遗留真缺陷（`R25-D7` 已在 Commit 5F R2 闭环）：
 > 1. **`tools/balance/validate.ts`（`R25-D1/D2/D3/D6`）**：
 >    - **`R25-D1 [P0]`**：`#26 cryo_inversion_redline` 严禁在 `overheatLockReductionRatio > 0` 时与 `#04 chassis-overheat-blast` 或 `#24 chassis-furnace-overpressure` 同抽（堵死 `82.86–88.05 > 72 AoE DPS` 过热周期绕过），与 `#07` 改走对称 `canCoDraft`，并将 `passiveCoolMultiplier` 上限从 `0.96` 收紧至 **`0.90`**（消除低热红线 + 减半散射 + 防热浪缓冲下的 `0.983×` 纯数值碾压漏洞）；
->    - **`R25-D2 [P0]`**：实机 `#44 capacitor_five_hit_strike` 归零常规暴击（`src/sim/engine.ts:5181`），强制与 `#39 cluster_cinderlets_on_crit`（零烬子且砍 53–59% 暴伤转换自毁）及 `#33 terminal_pierce_execution (terminalGuaranteedCrit)` 互斥（保留 `#19`/`#21` 合法暴击转伤联动）；
->    - **`R25-D3 [P1]`**：`#24 furnace_overpressure_chamber` 离散 60Hz 过热周期校验补齐解锁后首发零热射间隔与锁死缩减（Commit 5H 已同步对齐 Q2 `2/3–4/5` 层 `-20%/25%/30%` 实机 `cardsExpansion.ts:666-675`，正式 `ridgebreaker`/`ashlance` 0 膛线为 `69.82`/`71.03 <= 72`，5× 膛线告警 `74.71`/`76.01`）；
+>    - **`R25-D2 [P0]`**：实机 `#44 capacitor_five_hit_strike` 归零常规暴击（`src/sim/engine.ts:6238-6258, :7650`），强制与 `#39 cluster_cinderlets_on_crit`（零烬子且砍 53–59% 暴伤转换自毁）及 `#33 terminal_pierce_execution (terminalGuaranteedCrit)` 互斥（保留 `#19`/`#21` 合法暴击转伤联动）；
+>    - **`R25-D3 [P1]`**：`#24 furnace_overpressure_chamber` 离散 60Hz 过热周期校验补齐解锁后首发零热射间隔与锁死缩减（Commit 5H 已同步对齐 Q2 `2/3–4/5` 层 `-20%/25%/30%` 实机 `src/sim/cardsExpansion.ts:702-715`，正式 `ridgebreaker`/`ashlance` 0 膛线为 `69.82`/`71.03 <= 72`，5× 膛线告警 `74.71`/`76.01`）；
 >    - **`R25-D6 [P2]`**：`#59 weld_drone_bay` 补齐 `<= 2.5pp` 潮间修复整数舍入守卫（与 `#03`/`#14` 一致，拦截 `0.75 → 8/10 = 80%` 的 `+5.0pp` 隐性漂移）。
 > 2. **`tools/balance/sim.ts`（`R25-D4/D5`）**：
 >    - **`R25-D4 [P1]`**：`#12 远界惯性` 测距与索敌评分统一引入实机炮台后退距 `TURRET_SETBACK_ROAD = (TURRET_Y - DEFENSE_LINE_Y) / ROAD_TO_WORLD_SCALE = 53.33u`（对齐 `src/sim/engine.ts:6498-6499`），彻底消除原 `-6.0pp..-10.3pp` 几何 EV 虚低；
@@ -876,9 +876,9 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 
 > 范围：同步最新 `github/main@46abc27`（含 `@tide-qa R47-D` 动态 `excludedTurrets` 解耦、`@tide-cards` Batch 3A Core `#26/#33/#39/#52/#59`、`@tide-ashlings 35G R2` `surge 1.35×` 与 `@tide-boss Commit #78C` `heat_flare` 停火泄压反制）后，先红后绿闭环 R26 + R27 全部系统侧真缺陷：
 > 1. **`tools/balance/validate.ts`（`R26-D1/D3/D5`、`R27-P1-1/4/5`）**：
->    - **`R26-D1 / R27-P1-1 [P0]`**：`#24 furnace_overpressure_chamber` 60Hz 过热周期硬校验升级为 Q2 实机 3 档锁死缩减（`>=5` 层 `0.70×`、`>=3` 层 `0.75×`、`>=2` 层 `0.80×`，对齐 `src/sim/cardsExpansion.ts:666-675`），堵死 `ashlance lock=4.00s`（`73.47 > 72`）与 2 层炉压 `lock=2.15s`（`79.91 > 72`）两类绕过，并对 `5× tuning-barrel-rifling` 放大后越界（`ridgebreaker 74.71` / `ashlance 76.01 > 72`）输出非阻塞监控告警；
->    - **`R26-D3 [P1]`**：`#22 redline_governor_valve` 对齐 Q1 红线内中和 `tuningCoolRateBonus`（`cardsExpansion.ts:2715-2752`），消除 `tidereel` 过时假阳性告警，并把真实 0 整备无限 Tier-1 红线续航（如 `redlineHeatMultiplier=0.80` → `-1.12/s <= 0`）升级为硬报错；
->    - **`R26-D5 [P2]`**：`#31 casing_bypass_core` TTK 塌缩告警补全解析后的 `bundle.eliteVariants`（命中 `slag-aegis-bastion 5.47×`）；`#16 + #50` 独立评估（不再被 `#49↔#50` 互斥吞没，`combined cap=48 > 36`）；`#59 weld_drone_bay` 互容单潮护罩监控计入伙伴全额单潮预算（`#16 barrierGrant × maxGrantsPerTide`、`#49 tideStartShield + maxShieldForgedPerTide`、`#50 tideStartShield + 12`）；
+>    - **`R26-D1 / R27-P1-1 [P0]`**：`#24 furnace_overpressure_chamber` 60Hz 过热周期硬校验升级为 Q2 实机 3 档锁死缩减（`>=5` 层 `0.70×`、`>=3` 层 `0.75×`、`>=2` 层 `0.80×`，对齐 `src/sim/cardsExpansion.ts:702-715`），堵死 `ashlance lock=4.00s`（`73.47 > 72`）与 2 层炉压 `lock=2.15s`（`79.91 > 72`）两类绕过，并对 `5× tuning-barrel-rifling` 放大后越界（`ridgebreaker 74.71` / `ashlance 76.01 > 72`）输出非阻塞监控告警；
+>    - **`R26-D3 [P1]`**：`#22 redline_governor_valve` 对齐 Q1 红线内中和 `tuningCoolRateBonus`（`src/sim/cardsExpansion.ts:2851-2895`），消除 `tidereel` 过时假阳性告警，并把真实 0 整备无限 Tier-1 红线续航（如 `redlineHeatMultiplier=0.80` → `-1.12/s <= 0`）升级为硬报错；
+>    - **`R26-D5 [P2]`**：`#31 casing_bypass_core` TTK 塌缩告警补全解析后的 `bundle.eliteVariants`（命中 `slag-aegis-bastion 5.47×`）；`#16 + #50` 独立评估（不再被 `#49↔#50` 互斥吞没，`combined cap=48 > 36`）；`#59 weld_drone_bay` 互容单潮护罩监控计入伙伴全额单潮预算（`#16 barrierGrant × maxGrantsPerTide`、`#49 tideStartShield + maxShieldForgedPerTide`、`#50 tideStartShield + 8` [Commit 5J 已同步 Q3 R2]）；
 >    - **`R27-P1-4 / P1-5 [P1]`**：CLI `runCli()` 全量接入 `BATCH3A_EXPANSION_CARDS` + `BATCH3A_VISUAL_META_BY_ID`（45 卡 0 错），并新增 `#59` 静默清零 `#12/#21` 附加暴击告警、`#52` 炮心半圆 `90px < 50%` 防线覆盖率告警与 `#33` 单体 EV `< 0.90×`（`ridgebreaker 0.874×` / `ashlance 0.893×`）告警。
 > 2. **`tools/balance/sim.ts`（`R26-D2/D4/D6`、`R27-P0-2`）**：
 >    - **`R26-D2 / R27-P0-2 [P0/P1]`**：全量射程判据（`isWithinTurretRange` 零 `Math.hypot` 平方世界距离）与 `mawbore` 衰减（`computeDistanceDamageMult`）统一换算至实机世界像素系（`40px` 后退距 + `0.75` 纵向 + `2.0` 横向），消除 `ashrain/tidereel/cinderlob` 远段致盲与 `mawbore` `660u` 处 `-23.6%` 虚弱衰减，并同步将 `breach_scatter` `±95u` 弹片碰撞半径收拢至比例真实的 `11.5 / 13.5 / 16`；
@@ -943,9 +943,55 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 | `ballistics-sniper-horizon` **远界惯性** | 3/6 | +0.0pp / **+0.09T** | **+8.9pp** / -0.09T | +0.0pp / **+0.02T** | -2.2pp / -0.04T | `ashrain` (-0.13T) / `ridgebreaker` (-0.47T) |
 | `chassis-cold-bore-chamber` **冷膛首弹** | 5/6 | +0.0pp / -0.31T | -6.7pp / -0.05T | +0.0pp / -0.57T | -4.0pp / -0.04T | `tidereel` (-1.07T) / `ridgebreaker` (-2.20T) |
 
+---
 
+## 18. Commit 5J：R28 独立严审系统侧收口（50 卡编译期穷举校验、`#50 rebuildCap=8`、`nearDeath` 守卫与图鉴 10/10 精英/`#78C/#79B` 同步）
 
+> 范围：同步 `github/main@1ef494a` 后，独立只读 R28 严审确认 **Commit 5I 零缺陷**，并检出 11 项跨/本组真问题；本提交先红后绿闭环全部校验器与图鉴缺陷（跨组 6 项已同步至 `SYNC.md [23:41]`，`R28-D6` `sim.ts` 首领反制排入下一笔 `Commit 5K`）：
+> 1. **`R28-D1 [P0]`（`tools/balance/validate.ts`）**：将 Batch 3A（`#26/#33/#39/#52/#59`）升格出 `default:` 并新增 Batch 3B 全部 5 种 `ExpansionCardEffect` 强类型分支（`#25 沥渣导热管` `slag_bleed_heat_band`、`#32 缩膛收束套` `choke_bore_sabot`、`#45 灰疫传裂` `slag_contagion_spread`、`#46 蚀甲共鸣链` `shred_resonance_arc`、`#53 绝境铁闸` `emergency_bulkhead_last_stand`），末尾加 `const _exhaustive: never = effect;` 编译期穷举锁（保留运行时 fuzz 报错）；CLI `runCli()` 去重接入 `BATCH3B_EXPANSION_CARDS` + `BATCH3B_VISUAL_META_BY_ID`（**全量 `20+30 = 50` 卡 0 错**）。
+> 2. **`R28-D2/D3/D4/D5` 非阻塞跨卡监控告警**：
+>    - **`#25` 零冷连射**：监控 `#25 + #04`（`tidereel 80.93 > 72`）与 `#25 + #24`（`ashlance 75.50 / 80.79`、`ridgebreaker 5× 膛线 74.71 > 72`）；
+>    - **`#32` 续航风险**：监控 `mawbore` 0 整备 T1 过热 **`95.3s > 38s`**、`3× cooling-fins` 无限续航（`-0.031/s <= 0`）及 `#32 + #22` `ashrain` 红线悬停 **`105.7s > 38s`**；
+>    - **`#45` / `#46` 冷抽退化**：监控 `#45` 缺异常前置（5/6 炮冷抽纯 `-15%`）与 `#46` `minTide=3` 抽入 T4 无护盾/硬壳（`>=0.40`）目标（最早 T5）；
+>    - **`#53` 锁 1 血联动**：监控 `#53 + #03`（T1 `3.32×` / T3 `5.14×` 射速）及 `#53 + #06` 致命钳位 `hullLossInTide = hpBefore - 1` 误赠无伤赏金风险。
+> 3. **`R28-D9 [P2]`**：`#50` 近杀补盾回退上限由旧 `12` 同步为 Q3 R2 实机 **`8`**（`BULWARK_MAX_REBUILD_PER_TIDE = 8`，`src/sim/cardsExpansion.ts:308`、`src/data/cardsExpansion.ts:1362`）；为精英词缀新增 `nearDeathHeatBonus ∈ (0, 30]` 与 `nearDeathMinY ∈ [74, 820]`（`TOP_ENGAGE_Y..DEFENSE_LINE_Y`）成对强校验。
+> 4. **`R28-D7 [P1]` & `R28-D11 [P2]`**：`docs/CODEX.md` 同步 10/10 精英变体（`E1–E10`）、全部 4 条词缀最新实机参数（`surge T11/+20%盾`、`bastion max(80% HP, 52)/50%`、`fission T11/1.25×/cinder-dart`、`scorch-wake 1.22×/1.12×/近线杀+8(y>=560)/触线+12`）及执潮者 `#78C/#79B` 停火泄压（T5/T15 `-12`、T20 P1 `-8`）、T5 P1 `24t/20u` 破盾与 T20 P2 `3.5%` 裸核反噬；刷新 `validate.ts` 与 `docs/BALANCE.md` 过时行号引用。
 
+### 18.1 Post-5I 其余 10 张核心卡模拟器胜率贡献消融（补齐 20/20 全核卡，`15 seeds × 适用炮`，`--seed=20261206`）
 
+| 卡牌 ID / 中文名 | 适用炮 | `tactical` Solo ΔWR / ΔTide | `tactical` Eq10 ΔWR / ΔTide | `ace` Solo ΔWR / ΔTide | `ace` Eq10 ΔWR / ΔTide | 最劣单炮 (Solo ΔTide) |
+|---|---:|---:|---:|---:|---:|---|
+| `chassis-overheat-blast` **熔芯泄爆** | 4/6 | +25.0pp / +0.60T | **+13.3pp** / +0.25T | +25.0pp / -0.47T | **+8.3pp** / +0.08T | `ashrain` (-0.27T) / `ridgebreaker` (-2.07T) |
+| `survival-reactive-counterbarrage` **受创反倾** | 4/6 | +0.0pp / -0.05T | -11.7pp / -0.40T | +1.7pp / -0.05T | **+6.7pp** / -0.20T | `cinderlob` (-3.07T tac) / `ridgebreaker` (-0.93T ace) |
+| `ballistics-gravity-tether` **滞灰锚索** | 6/6 | +1.1pp / +0.20T | -2.2pp / -0.36T | +6.7pp / +0.10T | **+4.4pp** / +0.12T | `cinderlob` (-0.33T) / `ridgebreaker` (-0.20T) |
+| `survival-redline-adrenaline` **濒死狂振** | 5/6 | +0.0pp / **+1.99T** | -9.3pp / -0.12T | +22.7pp / **+1.12T** | **+4.0pp** / +0.08T | `ashlance` (+0.00T) |
+| `tide-armor-salvage-bounty` **破甲熔炉** | 6/6 | +0.0pp / +0.68T | -5.6pp / -0.13T | +6.7pp / +0.39T | **+3.3pp** / +0.13T | `ridgebreaker` (-0.27T) / `ashlance` (+0.00T) |
+| `ballistics-shrapnel-deathburst` **碎壳殉爆** | 5/6 | +1.3pp / +0.39T | **+8.0pp** / -0.05T | +13.3pp / +0.16T | **+2.7pp** / +0.05T | `mawbore` (-1.33T) / `ridgebreaker` (+0.00T) |
+| `chassis-charge-capacitor` **蓄压重发** | 2/6 | +13.3pp / -0.23T | +3.3pp / +0.80T | +16.7pp / +0.50T | +0.0pp / -0.07T | `mawbore` (-2.07T / +0.47T) |
+| `survival-emergency-purge-shield` **紧急泄压罩** | 6/6 | +0.0pp / **+1.59T** | -11.1pp / +0.26T | +8.9pp / **+0.80T** | +0.0pp / +0.19T | `ashrain` (+0.13T) / `ashlance` (+0.00T) |
+| `survival-ablative-plates` **剥蚀护板** | 6/6 | +0.0pp / +0.13T | -10.0pp / -0.24T | +2.2pp / +0.26T | -4.4pp / -0.04T | `ashrain` (+0.00T) / `mawbore` (+0.00T) |
+| `chassis-kill-vent` **杀烬急冷** | 6/6 | +0.0pp / +0.03T | -13.3pp / -0.01T | +5.6pp / +0.11T | -7.8pp / -0.01T | `mawbore` (-1.67T) / `cinderlob` (-0.33T) |
 
+---
+
+## 19. Commit 5K：无头模拟器 `#78C/#79B/R73-D1` 执潮者反制全保真（闭环 `R28-D6`）+ `R29-A1/A6` 收口
+
+> 范围：同步最新 `github/main@458c610`（含卡牌组 `Q5` 告警回落 `27→21`、灰者组 `35O R2`、首领组 `#80B` 与系统组 `5J`）后，先红后绿（`SIM_5K_RED=1 → SIM_5K_GREEN=0`；R2 针对独立审查 P1/P2 再补先红后绿 `SIM_5K_R2_RED=1 [55 vs 0 幻影泄压] → SIM_5K_R2_UNIT=0`）为 `tools/balance/sim.ts` 补齐实机 3 项执潮者反制核心机制，并顺手收口 `R29` 独立严审发现的 `R29-A1/A6`：
+> 1. **`#78C/#79B/R73-D1` `heat_flare` 主动停火泄压（`tools/balance/sim.ts`）**：直引 `src/sim/tidebringer.ts` `HEAT_FLARE_CEASE_FIRE_TICKS`（`7t`）与 `computeHeatFlareVentCoolAmount`（T5/T15 `+16→-12` 热、T20 P1 `+8→-8` 热且绕过 `thermal_suppression`），按实机 `engine.ts:19467` 补齐 `turretRecoil`（`9/s` 衰减归零）与 `heatFlareCeaseFireSec`（仅 `isHoldingFire || !hasTargetInRange` 累进，连续开火机器人严格 `0` 幻影泄压）；`novice` 零主动停火泄压，`tactical` 临近过热才反应式停火，`ace` 在红线（`>=68%`）或临近过热时主动停火泄压（不误停低热爬线期，避免白丢红线增伤）；
+> 2. **`#79B` 铁脊执潮者 P1 破盾崩裂（`tools/balance/sim.ts`）**：直引 `IRONSPINE_P1_SHIELD_SHATTER_STAGGER_TICKS`（`24t = 0.40s`）与 `IRONSPINE_P1_SHIELD_SHATTER_PUSHBACK_ROAD_UNITS`（`20u`），破盾硬直与退回按 `maxSafeRoad` 夹紧与实机一致；
+> 3. **`#79B` 终烬执潮者 P2 裸核 `3.5%` 生命反噬与 `shield > 0` 露核守卫（`tools/balance/sim.ts`）**：齐射暴露核心减伤仅在 `shield > 0` 生效（无盾立即恢复基准），打断齐射施加 `BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO`（`3.5%`）严格要求 `prevBossShield <= 0 && boss.shield <= 0`（对齐 `src/sim/tidebringer.ts:1608`，杜绝破盾同枪双吃）并钳于三态阈值之上（永不跳过三态）；
+> 4. **公路比例校准与 `R29-A1/A6`**：`LANCE_HIT_RADIUS` 由 `9.3` 按 440px 公路比例收准为 `8.25`（`(4.5px + 12px) / 2.0 WORLD_LATERAL_SCALE`，堵死接入免费停火泄压后 `ashlance` 0 卡纯整备越过 `[R5-H1] <35%` 与 `[A1/A2] <45%` 红线）；`validate.ts:4962` 同步 `Q5` `#52` 攻击者侧半圆文案（`R29-A1`）及 `:5155` 实机夹紧行号（`:2074/:7942`, `:2078/:7928`）；`docs/CODEX.md:3-4` 头信息对齐 50 卡 / 10/10 精英（`R29-A6`）。
+
+### 19.1 Commit 5K（R2）360 局全 6 炮三档基准（`baseSeed=20261129`，60 runs/炮）
+
+| 炮台 | `novice` 均潮 / 胜率 | `tactical` 均潮 / 胜率 | `ace` 均潮 / 胜率 | `ace` 单炮最高抓率 (`<=82%`) |
+|---|---:|---:|---:|---:|
+| `ridgebreaker` **断脊** | `15.58T` / `3.3%` | `19.55T` / `35.0%` | `19.95T` / `71.7%` | `80.0%` (`#10`) |
+| `ashrain` **骤雨** | `19.30T` / `41.7%` | `20.00T` / `75.0%` | `20.00T` / `93.3%` | `76.7%` (`#20`) |
+| `cinderlob` **余烬** | `13.97T` / `20.0%` | `18.62T` / `50.0%` | `19.47T` / `88.3%` | `81.4%` (`#19`) |
+| `mawbore` **裂口** | `17.23T` / `26.7%` | `18.22T` / `58.3%` | `20.00T` / `86.7%` | `81.7%` (`#02`) |
+| `ashlance` **贯灰** | `13.93T` / `0.0%` | `19.27T` / `21.7%` | `19.83T` / `53.3%` | `75.4%` (`#15`) |
+| `tidereel` **折潮** | `15.68T` / `18.3%` | `18.78T` / `45.0%` | `19.97T` / `75.0%` | `81.7%` (`#02`) |
+
+> 360 局三档总体胜率：**`novice 18.3%`（`[H4]` 10–22%，指纹 `a1e48e3b`） `< tactical 47.5%`（指纹 `b7274a71`） `< ace 78.1%`（指纹 `3e567821`）**；三档全局单卡最高抓率全部 `<= 74%`（`novice 66.87%` / `tactical 73.30%` / `ace 73.88%`）；全 6 炮严格单调且单炮最高抓率 `75.4%–81.7% <= 82%`。
 

@@ -389,6 +389,43 @@ const EXPANSION_CARD_ID_SET: ReadonlySet<string> = new Set(
   EXPANSION_UPGRADE_CARDS.map((card) => card.id),
 );
 
+const SLAG_CONTAGION_STATUS_SOURCE_CARD_IDS: readonly string[] = [
+  'ballistics-gravity-tether',
+  'chassis-quench-discharge',
+  'chassis-slag-bleed-cooler',
+  'ballistics-skewer-rupture',
+  'ballistics-ember-detonator',
+  'ballistics-arc-conductor',
+  'ballistics-shred-resonance',
+  'ballistics-slag-mine-stake',
+];
+
+function hasBuildStatusSource(state: SimState, ctx: SimDraftContext): boolean {
+  if (ctx.turretId === 'cinderlob' || ctx.hasBurnSource) {
+    return true;
+  }
+  const em = state.expansionMods;
+  if (
+    state.cardMods.snareDurationSec > 0 ||
+    em?.hasQuenchDischarge === true ||
+    em?.hasSlagBleedCooler === true ||
+    em?.hasSkewerRupture === true ||
+    em?.hasEmberDetonator === true ||
+    em?.hasArcConductor === true ||
+    em?.hasShredResonance === true ||
+    em?.hasSlagMineStake === true
+  ) {
+    return true;
+  }
+  for (let i = 0; i < SLAG_CONTAGION_STATUS_SOURCE_CARD_IDS.length; i += 1) {
+    const id = SLAG_CONTAGION_STATUS_SOURCE_CARD_IDS[i]!;
+    if (ctx.ownedCardIds.has(id) || (ctx.ownedStacks.get(id) ?? 0) > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 interface SimDraftContext {
   readonly turretId: TurretId;
   readonly upcomingTide: number;
@@ -531,6 +568,8 @@ export function countEligibleUpgrades(
       hasBurnSource: ctx.hasBurnSource,
       ownedCardIds: ctx.ownedCardIds,
       allCards: ctx.catalog,
+      canDraftCard: (candidate) =>
+        candidate.id !== 'ballistics-slag-contagion' || hasBuildStatusSource(state, ctx),
     },
   ).length;
 }
@@ -660,6 +699,8 @@ export function rollUpgradeChoices(
     hasBurnSource: ctx.hasBurnSource,
     ownedCardIds: ctx.ownedCardIds,
     allCards: ctx.catalog,
+    canDraftCard: (candidate) =>
+      candidate.id !== 'ballistics-slag-contagion' || hasBuildStatusSource(state, ctx),
     recentOfferedCardIds,
     preferredCardIds,
     categoryBalanceMode: 'auto',
