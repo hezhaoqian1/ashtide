@@ -281,6 +281,8 @@ interface GlobalAudioScope {
 
 const INITIAL_POOLED_NODES_PER_VOICE = 8;
 const INITIAL_POOLED_SOURCES_PER_VOICE = 4;
+export const MAX_RETAINED_POOLED_NODES_PER_VOICE = 16;
+export const MAX_RETAINED_POOLED_SOURCES_PER_VOICE = 6;
 const MAX_INITIAL_VOICE_POOL_CAPACITY = 65;
 
 interface PooledScheduledSource {
@@ -339,7 +341,7 @@ function createPooledScheduledSource(slot: PooledVoiceHandle): PooledScheduledSo
       entry.ended = true;
       const src = entry.source;
       entry.source = null;
-      src.onended = null;
+      safeClearOnEnded(src);
       safeDisconnect(src);
       slot.remainingSources -= 1;
       if (slot.remainingSources <= 0) {
@@ -435,6 +437,7 @@ interface MutablePreparedVoiceSlot {
   priority: VoicePriority;
   nowSec: number;
   nowMs: number;
+  runEpoch: number;
   preemptCandidate: ActiveVoiceHandle | null;
 }
 
@@ -444,6 +447,7 @@ interface PreparedVoiceSlot {
   readonly priority: VoicePriority;
   readonly nowSec: number;
   readonly nowMs: number;
+  readonly runEpoch: number;
   readonly preemptCandidate: ActiveVoiceHandle | null;
 }
 
@@ -676,6 +680,19 @@ function safeStop(source: { stop(when?: number): void } | null | undefined): voi
   }
 }
 
+function safeClearOnEnded(
+  source: { onended: AudioEndedHandler | null } | null | undefined,
+): void {
+  if (!source) {
+    return;
+  }
+  try {
+    source.onended = null;
+  } catch {
+    // Ignore hosts that reject clearing onended on closed or faulted sources.
+  }
+}
+
 function defaultContextFactory(): AudioContextLike | null {
   const scope = globalThis as unknown as GlobalAudioScope;
   const Ctor = scope.AudioContext ?? scope.webkitAudioContext;
@@ -710,6 +727,7 @@ export class ProceduralSoundEngine {
 
   private isUnlocked = false;
   private unlockAttemptToken = 0;
+  private runEpoch = 0;
   private disposed = false;
   private playedCount = 0;
   private throttledCount = 0;
@@ -729,6 +747,7 @@ export class ProceduralSoundEngine {
     priority: 1,
     nowSec: 0,
     nowMs: 0,
+    runEpoch: -1,
     preemptCandidate: null,
   };
   private readonly hitOptsScratch: MutablePlayHitSoundOptions = {
@@ -951,6 +970,66 @@ export class ProceduralSoundEngine {
       throttledCount: this.throttledCount,
       settings: this.getSettings(),
     };
+  }
+
+  pruneExpired(): number {
+    if (this.disposed || this.ctx === null) {
+      return 0;
+    }
+    return this.pruneExpiredVoices(this.getSafeCurrentTime());
+  }
+
+  stopAllVoices(): number {
+    if (this.disposed) {
+      return 0;
+    }
+    const handles = this.activeVoiceHandles;
+    let stopped = 0;
+    for (let i = handles.length - 1; i >= 0; i -= 1) {
+      const handle = handles[i];
+      if (handle !== undefined) {
+        handle.release(true);
+        stopped += 1;
+      }
+    }
+    return stopped;
+  }
+
+  resetRun(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.runEpoch += 1;
+    this.stopAllVoices();
+    this.lastPlayedMs.clear();
+
+    const prepared = this.preparedSlotScratch;
+    prepared.throttleKey = '';
+    prepared.throttleMs = 0;
+    prepared.priority = 1;
+    prepared.nowSec = 0;
+    prepared.nowMs = 0;
+    prepared.runEpoch = -1;
+    prepared.preemptCandidate = null;
+
+    const hitOpts = this.hitOptsScratch;
+    hitOpts.isCrit = false;
+    hitOpts.armorMitigated = false;
+    hitOpts.hardness = undefined;
+    hitOpts.piercedCount = undefined;
+
+    for (let i = 0; i < this.toneScratchPool.length; i += 1) {
+      this.toneScratchPool[i]!.filter = undefined;
+    }
+
+    const now = this.getSafeCurrentTime();
+    if (now >= this.lastMasterRampEndTime || now < this.lastMasterRampStartTime) {
+      const effectiveGain = this.effectiveMasterGain();
+      this.lastMasterRampStartTime = now;
+      this.lastMasterRampStartGain = effectiveGain;
+      this.lastMasterRampEndTime = now;
+      this.lastMasterRampEndGain = effectiveGain;
+    }
   }
 
   consumeSimEvents(events: readonly SoundEngineEvent[]): void {
@@ -4773,6 +4852,7 @@ export class ProceduralSoundEngine {
     this.disposed = true;
     this.isUnlocked = false;
     this.unlockAttemptToken += 1;
+    this.runEpoch += 1;
 
     for (let i = this.activeVoiceHandles.length - 1; i >= 0; i -= 1) {
       const handle = this.activeVoiceHandles[i];
@@ -5029,14 +5109,17 @@ export class ProceduralSoundEngine {
     return false;
   }
 
-  private pruneExpiredVoices(nowSec: number): void {
+  private pruneExpiredVoices(nowSec: number): number {
     const handles = this.activeVoiceHandles;
+    let pruned = 0;
     for (let i = handles.length - 1; i >= 0; i -= 1) {
       const handle = handles[i];
       if (handle !== undefined && nowSec >= handle.expiresAtSec) {
-        handle.release(false);
+        handle.release(true);
+        pruned += 1;
       }
     }
+    return pruned;
   }
 
   private findPreemptionCandidate(priority: VoicePriority): ActiveVoiceHandle | null {
@@ -5106,6 +5189,7 @@ export class ProceduralSoundEngine {
     slot.priority = priority;
     slot.nowSec = nowSec;
     slot.nowMs = nowMs;
+    slot.runEpoch = this.runEpoch;
     slot.preemptCandidate = preemptCandidate;
     return slot;
   }
@@ -5304,6 +5388,12 @@ export class ProceduralSoundEngine {
     if (slot.inPool || slot.active) {
       return;
     }
+    if (slot.nodes.length > MAX_RETAINED_POOLED_NODES_PER_VOICE) {
+      slot.nodes.length = MAX_RETAINED_POOLED_NODES_PER_VOICE;
+    }
+    if (slot.sources.length > MAX_RETAINED_POOLED_SOURCES_PER_VOICE) {
+      slot.sources.length = MAX_RETAINED_POOLED_SOURCES_PER_VOICE;
+    }
     let pool = this.freeVoicePool;
     if (this.freeVoicePoolCount >= pool.length) {
       const oldLen = pool.length;
@@ -5347,7 +5437,7 @@ export class ProceduralSoundEngine {
       const src = entry.source;
       entry.source = null;
       if (src !== null) {
-        src.onended = null;
+        safeClearOnEnded(src);
         if (stopSources) {
           safeStop(src);
         }
@@ -5396,7 +5486,7 @@ export class ProceduralSoundEngine {
       const src = entry.source;
       entry.source = null;
       if (src !== null) {
-        src.onended = null;
+        safeClearOnEnded(src);
         if (i < startedCount) {
           safeStop(src);
         }
@@ -5549,11 +5639,17 @@ export class ProceduralSoundEngine {
   }
 
   private commitVoice(voiceSlot: PooledVoiceHandle, slot: PreparedVoiceSlot): boolean {
+    const throttleKey = slot.throttleKey;
+    const throttleMs = slot.throttleMs;
+    const priority = slot.priority;
+    const nowSec = slot.nowSec;
+    const nowMs = slot.nowMs;
+    const runEpochBefore = slot.runEpoch;
     const preemptCandidate = slot.preemptCandidate;
     this.preparedSlotScratch.preemptCandidate = null;
 
     const sourceCount = voiceSlot.sourceCount;
-    if (sourceCount === 0 || this.disposed) {
+    if (sourceCount === 0 || this.disposed || this.runEpoch !== runEpochBefore) {
       this.abortVoiceSlot(voiceSlot, 0);
       return false;
     }
@@ -5561,6 +5657,10 @@ export class ProceduralSoundEngine {
     let startedCount = 0;
     try {
       for (let i = 0; i < sourceCount; i += 1) {
+        if (this.disposed || this.runEpoch !== runEpochBefore) {
+          this.abortVoiceSlot(voiceSlot, startedCount);
+          return false;
+        }
         const entry = voiceSlot.sources[i]!;
         const source = entry.source;
         if (source === null) {
@@ -5579,8 +5679,8 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    if (this.disposed) {
-      this.abortVoiceSlot(voiceSlot, sourceCount);
+    if (this.disposed || this.runEpoch !== runEpochBefore) {
+      this.abortVoiceSlot(voiceSlot, startedCount);
       return false;
     }
 
@@ -5588,8 +5688,8 @@ export class ProceduralSoundEngine {
       preemptCandidate.release(true);
     }
 
-    if (this.disposed) {
-      this.abortVoiceSlot(voiceSlot, sourceCount);
+    if (this.disposed || this.runEpoch !== runEpochBefore) {
+      this.abortVoiceSlot(voiceSlot, startedCount);
       return false;
     }
 
@@ -5609,18 +5709,14 @@ export class ProceduralSoundEngine {
 
     const generation = voiceSlot.generation + 1;
     voiceSlot.generation = generation;
-    voiceSlot.tag = slot.throttleKey;
-    voiceSlot.priority = slot.priority;
-    voiceSlot.startedAtSec = slot.nowSec;
+    voiceSlot.tag = throttleKey;
+    voiceSlot.priority = priority;
+    voiceSlot.startedAtSec = nowSec;
     voiceSlot.expiresAtSec = maxStopTime + VOICE_EXPIRY_MARGIN_SEC;
     voiceSlot.remainingSources = sourceCount;
     voiceSlot.active = true;
 
     this.activeVoiceHandles.push(voiceSlot);
-    this.playedCount += 1;
-    if (slot.throttleMs > 0) {
-      this.lastPlayedMs.set(slot.throttleKey, slot.nowMs);
-    }
 
     for (let i = 0; i < sourceCount; i += 1) {
       const entry = voiceSlot.sources[i]!;
@@ -5628,15 +5724,27 @@ export class ProceduralSoundEngine {
       entry.generation = generation;
     }
 
-    for (let i = 0; i < sourceCount; i += 1) {
-      if (!voiceSlot.active || voiceSlot.generation !== generation) {
-        break;
+    try {
+      for (let i = 0; i < sourceCount; i += 1) {
+        if (!voiceSlot.active || voiceSlot.generation !== generation) {
+          break;
+        }
+        const entry = voiceSlot.sources[i]!;
+        const src = entry.source;
+        if (src !== null) {
+          src.onended = entry.onEndedHandler;
+        }
       }
-      const entry = voiceSlot.sources[i]!;
-      const src = entry.source;
-      if (src !== null) {
-        src.onended = entry.onEndedHandler;
+    } catch {
+      if (voiceSlot.active && voiceSlot.generation === generation) {
+        this.releaseVoiceSlot(voiceSlot, true);
       }
+      return false;
+    }
+
+    this.playedCount += 1;
+    if (throttleMs > 0 && !this.disposed && this.runEpoch === runEpochBefore) {
+      this.lastPlayedMs.set(throttleKey, nowMs);
     }
 
     return true;
