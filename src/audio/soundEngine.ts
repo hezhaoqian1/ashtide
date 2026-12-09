@@ -178,6 +178,8 @@ const STOP_PAD_SEC = 0.005;
 const VOICE_EXPIRY_MARGIN_SEC = 0.02;
 const MUTE_RAMP_SEC = 0.015;
 const NOISE_BUFFER_DURATION_SEC = 1.0;
+const MAX_SAFE_AUDIO_TIME_SEC = 1e9;
+const MAX_SAFE_SCHEDULE_TIME_SEC = MAX_SAFE_AUDIO_TIME_SEC + 60;
 
 const WEAPON_THROTTLE_MS: Readonly<Record<AudioWeaponKind, number>> = {
   heavy_cannon: 80,
@@ -562,6 +564,10 @@ function safeExpValue(value: number): number {
   return value;
 }
 
+function sanitizeAudioTimeSec(raw: number, maxSec: number): number {
+  return Number.isFinite(raw) && raw >= 0 && raw <= maxSec ? raw : 0;
+}
+
 function safeFreqHz(hz: number, maxFreqHz: number): number {
   if (!Number.isFinite(hz)) {
     return MIN_FREQ_HZ;
@@ -734,19 +740,24 @@ export class ProceduralSoundEngine {
   ];
 
   constructor(options: ProceduralSoundEngineOptions = {}) {
-    this.contextFactory = options.contextFactory ?? defaultContextFactory;
-    this.currentSettings = normalizeAudioSettings(options.settings, DEFAULT_AUDIO_SETTINGS);
+    const opts: ProceduralSoundEngineOptions | undefined =
+      options !== null && typeof options === 'object' ? options : undefined;
+    this.contextFactory =
+      opts !== undefined && typeof opts.contextFactory === 'function'
+        ? opts.contextFactory
+        : defaultContextFactory;
+    this.currentSettings = normalizeAudioSettings(opts?.settings, DEFAULT_AUDIO_SETTINGS);
     const initialGain = this.effectiveMasterGain();
     this.lastMasterRampStartGain = initialGain;
     this.lastMasterRampEndGain = initialGain;
 
-    const rawMaxVoices = options.maxVoices;
+    const rawMaxVoices = opts?.maxVoices;
     this.maxVoices =
       rawMaxVoices !== undefined && Number.isFinite(rawMaxVoices) && rawMaxVoices >= 1
         ? Math.floor(rawMaxVoices)
         : MAX_VOICES;
 
-    const rawSeed = options.seed ?? DEFAULT_AUDIO_SEED;
+    const rawSeed = opts?.seed ?? DEFAULT_AUDIO_SEED;
     this.baseSeed = hashSeed(rawSeed);
     this.rngState = this.baseSeed;
   }
@@ -876,7 +887,14 @@ export class ProceduralSoundEngine {
   }
 
   consumeSimEvents(events: readonly SoundEngineEvent[]): void {
-    if (events.length === 0 || !this.canSynthesize()) {
+    if (
+      events === null ||
+      typeof events !== 'object' ||
+      typeof events.length !== 'number' ||
+      !Number.isFinite(events.length) ||
+      events.length <= 0 ||
+      !this.canSynthesize()
+    ) {
       return;
     }
 
@@ -914,7 +932,7 @@ export class ProceduralSoundEngine {
 
     for (let i = 0; i < events.length; i += 1) {
       const event = events[i];
-      if (event === undefined) {
+      if (event === undefined || event === null || typeof event !== 'object') {
         continue;
       }
       switch (event.type) {
@@ -2720,6 +2738,7 @@ export class ProceduralSoundEngine {
 
     const nodes: AudioNodeLike[] = [];
     const scheduledSources: ScheduledSourceEntry[] = [];
+    let pendingSource: AudioNodeLike | null = null;
 
     try {
       const hornFilter = ctx.createBiquadFilter();
@@ -2742,6 +2761,7 @@ export class ProceduralSoundEngine {
       for (let i = 0; i < recipe.chord.length; i += 1) {
         const voice = recipe.chord[i]!;
         const osc = ctx.createOscillator();
+        pendingSource = osc;
         osc.type = voice.shape;
         const clampedHz = safeFreqHz(voice.hz, this.getMaxFreqHz());
         osc.frequency.value = clampedHz;
@@ -2753,6 +2773,7 @@ export class ProceduralSoundEngine {
           startTime: now,
           stopTime: hornEnd + STOP_PAD_SEC,
         });
+        pendingSource = null;
       }
 
       const airFilter = ctx.createBiquadFilter();
@@ -2771,6 +2792,7 @@ export class ProceduralSoundEngine {
       );
 
       const airSource = ctx.createBufferSource();
+      pendingSource = airSource;
       airSource.buffer = pinkBuffer;
       airSource.loop = true;
       airSource.connect(airFilter);
@@ -2784,15 +2806,17 @@ export class ProceduralSoundEngine {
         stopTime: airEnd + STOP_PAD_SEC,
         bufferOffset: this.nextBufferOffset(pinkBuffer),
       });
+      pendingSource = null;
 
       return this.commitVoice(scheduledSources, nodes, slot);
     } catch {
       this.preparedSlotScratch.preemptCandidate = null;
-      for (const entry of scheduledSources) {
-        safeDisconnect(entry.source);
+      safeDisconnect(pendingSource);
+      for (let i = 0; i < scheduledSources.length; i += 1) {
+        safeDisconnect(scheduledSources[i]!.source);
       }
-      for (const node of nodes) {
-        safeDisconnect(node);
+      for (let i = 0; i < nodes.length; i += 1) {
+        safeDisconnect(nodes[i]);
       }
       return false;
     }
@@ -2825,6 +2849,7 @@ export class ProceduralSoundEngine {
 
     const nodes: AudioNodeLike[] = [];
     const scheduledSources: ScheduledSourceEntry[] = [];
+    let pendingSource: AudioNodeLike | null = null;
 
     try {
       const hornFilter = ctx.createBiquadFilter();
@@ -2847,6 +2872,7 @@ export class ProceduralSoundEngine {
       for (let i = 0; i < recipe.freqs.length; i += 1) {
         const hz = recipe.freqs[i]!;
         const osc = ctx.createOscillator();
+        pendingSource = osc;
         osc.type = recipe.shape;
         const clampedHz = safeFreqHz(hz, this.getMaxFreqHz());
         osc.frequency.value = clampedHz;
@@ -2858,6 +2884,7 @@ export class ProceduralSoundEngine {
           startTime: now,
           stopTime: hornEnd + STOP_PAD_SEC,
         });
+        pendingSource = null;
       }
 
       const noiseFilter = ctx.createBiquadFilter();
@@ -2880,6 +2907,7 @@ export class ProceduralSoundEngine {
       );
 
       const noiseSource = ctx.createBufferSource();
+      pendingSource = noiseSource;
       noiseSource.buffer = pinkBuffer;
       noiseSource.loop = true;
       noiseSource.connect(noiseFilter);
@@ -2893,15 +2921,17 @@ export class ProceduralSoundEngine {
         stopTime: noiseEnd + STOP_PAD_SEC,
         bufferOffset: this.nextBufferOffset(pinkBuffer),
       });
+      pendingSource = null;
 
       return this.commitVoice(scheduledSources, nodes, slot);
     } catch {
       this.preparedSlotScratch.preemptCandidate = null;
-      for (const entry of scheduledSources) {
-        safeDisconnect(entry.source);
+      safeDisconnect(pendingSource);
+      for (let i = 0; i < scheduledSources.length; i += 1) {
+        safeDisconnect(scheduledSources[i]!.source);
       }
-      for (const node of nodes) {
-        safeDisconnect(node);
+      for (let i = 0; i < nodes.length; i += 1) {
+        safeDisconnect(nodes[i]);
       }
       return false;
     }
@@ -5816,7 +5846,7 @@ export class ProceduralSoundEngine {
   }
 
   private initializeGraph(ctx: AudioContextLike): void {
-    const now = Number.isFinite(ctx.currentTime) && ctx.currentTime >= 0 ? ctx.currentTime : 0;
+    const now = sanitizeAudioTimeSec(ctx.currentTime, MAX_SAFE_AUDIO_TIME_SEC);
 
     let voiceBus: GainNodeLike | null = null;
     let compressor: DynamicsCompressorNodeLike | null = null;
@@ -5991,8 +6021,7 @@ export class ProceduralSoundEngine {
   }
 
   private getSafeCurrentTime(): number {
-    const raw = this.ctx?.currentTime ?? 0;
-    return Number.isFinite(raw) && raw >= 0 ? raw : 0;
+    return sanitizeAudioTimeSec(this.ctx?.currentTime ?? 0, MAX_SAFE_AUDIO_TIME_SEC);
   }
 
   private getMaxFreqHz(): number {
@@ -6172,7 +6201,7 @@ export class ProceduralSoundEngine {
     totalDurationSec: number,
     sustainSec = 0,
   ): number {
-    const safeStart = Number.isFinite(startTime) && startTime >= 0 ? startTime : 0;
+    const safeStart = sanitizeAudioTimeSec(startTime, MAX_SAFE_SCHEDULE_TIME_SEC);
     const finiteDuration = Number.isFinite(totalDurationSec) ? totalDurationSec : 0.05;
     const safeDuration = Math.max(0.012, finiteDuration);
     const tailSec = Math.min(TAIL_FADE_SEC, safeDuration * 0.25);
@@ -6208,7 +6237,7 @@ export class ProceduralSoundEngine {
     midHz?: number,
     midRatio = 0.5,
   ): void {
-    const safeStart = Number.isFinite(startTime) && startTime >= 0 ? startTime : 0;
+    const safeStart = sanitizeAudioTimeSec(startTime, MAX_SAFE_SCHEDULE_TIME_SEC);
     const maxHz = this.getMaxFreqHz();
     const sHz = safeFreqHz(startHz, maxHz);
     freqParam.value = sHz;
@@ -6245,13 +6274,14 @@ export class ProceduralSoundEngine {
     startTime: number,
     durationSec: number,
   ): void {
+    const safeStart = sanitizeAudioTimeSec(startTime, MAX_SAFE_SCHEDULE_TIME_SEC);
     filter.type = spec.type;
     const safeQ = Number.isFinite(spec.q) && spec.q > 0 ? spec.q : 1.0;
     filter.Q.value = safeQ;
-    filter.Q.setValueAtTime(safeQ, startTime);
+    filter.Q.setValueAtTime(safeQ, safeStart);
     this.scheduleFreqParam(
       filter.frequency,
-      startTime,
+      safeStart,
       durationSec,
       spec.startHz,
       spec.endHz,
@@ -6348,15 +6378,18 @@ export class ProceduralSoundEngine {
     const baseTime = slot.nowSec;
     const nodes: AudioNodeLike[] = [];
     const scheduledSources: ScheduledSourceEntry[] = [];
+    let pendingSource: AudioNodeLike | null = null;
 
     try {
-      for (const tone of tones) {
+      for (let i = 0; i < tones.length; i += 1) {
+        const tone = tones[i]!;
         const offset =
           tone.startOffsetSec !== undefined && Number.isFinite(tone.startOffsetSec)
             ? Math.max(0, tone.startOffsetSec)
             : 0;
         const startTime = baseTime + offset;
         const osc = ctx.createOscillator();
+        pendingSource = osc;
         osc.type = tone.shape;
         this.scheduleFreqParam(osc.frequency, startTime, tone.durationSec, tone.startHz, tone.endHz);
 
@@ -6388,9 +6421,11 @@ export class ProceduralSoundEngine {
           startTime,
           stopTime: endTime + STOP_PAD_SEC,
         });
+        pendingSource = null;
       }
 
-      for (const noise of noises) {
+      for (let i = 0; i < noises.length; i += 1) {
+        const noise = noises[i]!;
         const buffer = noise.color === 'pink' ? this.pinkNoiseBuffer : this.whiteNoiseBuffer;
         if (!buffer) {
           continue;
@@ -6401,6 +6436,7 @@ export class ProceduralSoundEngine {
             : 0;
         const startTime = baseTime + offset;
         const source: AudioBufferSourceNodeLike = ctx.createBufferSource();
+        pendingSource = source;
         source.buffer = buffer;
         source.loop = true;
 
@@ -6430,16 +6466,18 @@ export class ProceduralSoundEngine {
           stopTime: endTime + STOP_PAD_SEC,
           bufferOffset: this.nextBufferOffset(buffer),
         });
+        pendingSource = null;
       }
 
       return this.commitVoice(scheduledSources, nodes, slot);
     } catch {
       this.preparedSlotScratch.preemptCandidate = null;
-      for (const entry of scheduledSources) {
-        safeDisconnect(entry.source);
+      safeDisconnect(pendingSource);
+      for (let i = 0; i < scheduledSources.length; i += 1) {
+        safeDisconnect(scheduledSources[i]!.source);
       }
-      for (const node of nodes) {
-        safeDisconnect(node);
+      for (let i = 0; i < nodes.length; i += 1) {
+        safeDisconnect(nodes[i]);
       }
       return false;
     }
@@ -6454,8 +6492,8 @@ export class ProceduralSoundEngine {
     this.preparedSlotScratch.preemptCandidate = null;
 
     if (scheduledSources.length === 0) {
-      for (const node of nodes) {
-        safeDisconnect(node);
+      for (let i = 0; i < nodes.length; i += 1) {
+        safeDisconnect(nodes[i]);
       }
       return false;
     }
@@ -6495,22 +6533,24 @@ export class ProceduralSoundEngine {
     }
 
     if (this.activeVoiceHandles.length >= this.maxVoices) {
-      for (const entry of scheduledSources) {
+      for (let i = 0; i < scheduledSources.length; i += 1) {
+        const entry = scheduledSources[i]!;
         entry.source.onended = null;
         safeStop(entry.source);
         safeDisconnect(entry.source);
       }
-      for (const node of nodes) {
-        safeDisconnect(node);
+      for (let i = 0; i < nodes.length; i += 1) {
+        safeDisconnect(nodes[i]);
       }
       this.throttledCount += 1;
       return false;
     }
 
     let maxStopTime = 0;
-    for (const entry of scheduledSources) {
-      if (entry.stopTime > maxStopTime) {
-        maxStopTime = entry.stopTime;
+    for (let i = 0; i < scheduledSources.length; i += 1) {
+      const stopTime = scheduledSources[i]!.stopTime;
+      if (stopTime > maxStopTime) {
+        maxStopTime = stopTime;
       }
     }
 
@@ -6528,15 +6568,16 @@ export class ProceduralSoundEngine {
         }
         released = true;
         this.removeActiveVoiceHandle(handle);
-        for (const entry of scheduledSources) {
+        for (let i = 0; i < scheduledSources.length; i += 1) {
+          const entry = scheduledSources[i]!;
           entry.source.onended = null;
           if (stopSources) {
             safeStop(entry.source);
           }
           safeDisconnect(entry.source);
         }
-        for (const node of nodes) {
-          safeDisconnect(node);
+        for (let i = 0; i < nodes.length; i += 1) {
+          safeDisconnect(nodes[i]);
         }
       },
     };
@@ -6547,7 +6588,8 @@ export class ProceduralSoundEngine {
       this.lastPlayedMs.set(slot.throttleKey, slot.nowMs);
     }
 
-    for (const entry of scheduledSources) {
+    for (let i = 0; i < scheduledSources.length; i += 1) {
+      const entry = scheduledSources[i]!;
       let sourceEnded = false;
       entry.source.onended = () => {
         if (sourceEnded || released) {

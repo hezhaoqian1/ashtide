@@ -30,6 +30,7 @@ class AuditAudioParam implements AudioParamLike {
   value: number;
   readonly ops: Array<{ readonly op: string; readonly value: number; readonly time: number }> = [];
   private lastVal: number;
+  private lastTime: number | null = null;
 
   constructor(initial: number) {
     this.value = initial;
@@ -37,35 +38,64 @@ class AuditAudioParam implements AudioParamLike {
   }
 
   setValueAtTime(v: number, t: number): void {
+    if (!Number.isFinite(v) || !Number.isFinite(t) || t < 0) {
+      throw new RangeError(`Invalid setValueAtTime (${v} @ ${t})`);
+    }
     this.value = v;
     this.lastVal = v;
+    this.lastTime = t;
     this.ops.push({ op: 'set', value: v, time: t });
   }
 
   linearRampToValueAtTime(v: number, t: number): void {
+    if (!Number.isFinite(v) || !Number.isFinite(t) || t < 0) {
+      throw new RangeError(`Invalid linearRampToValueAtTime (${v} @ ${t})`);
+    }
     this.value = v;
     this.lastVal = v;
+    this.lastTime = t;
     this.ops.push({ op: 'lin', value: v, time: t });
   }
 
   exponentialRampToValueAtTime(v: number, t: number): void {
-    if (!Number.isFinite(v) || v <= 0 || !Number.isFinite(this.lastVal) || this.lastVal <= 0) {
+    if (
+      !Number.isFinite(v) ||
+      v < 0.0001 ||
+      !Number.isFinite(this.lastVal) ||
+      this.lastVal <= 0 ||
+      !Number.isFinite(t) ||
+      t < 0
+    ) {
       throw new RangeError(`Invalid exponentialRamp (${this.lastVal} -> ${v} @ ${t})`);
+    }
+    if (this.lastTime !== null && t <= this.lastTime) {
+      throw new RangeError(
+        `Non-increasing exponentialRamp time (${this.lastTime} -> ${t}, value ${v})`,
+      );
     }
     this.value = v;
     this.lastVal = v;
+    this.lastTime = t;
     this.ops.push({ op: 'exp', value: v, time: t });
   }
 
   cancelScheduledValues(t: number): void {
+    if (!Number.isFinite(t) || t < 0) {
+      throw new RangeError(`Invalid cancelScheduledValues (${t})`);
+    }
+    this.lastTime = null;
     this.ops.push({ op: 'cancel', value: 0, time: t });
   }
 }
 
 class AuditNode implements AudioNodeLike {
   disconnectCount = 0;
+  throwOnConnect = false;
 
   connect(dest: AudioNodeLike): AudioNodeLike {
+    if (this.throwOnConnect) {
+      throw new Error('Injected connect error');
+    }
     return dest;
   }
 
@@ -164,6 +194,8 @@ class AuditAudioContext implements AudioContextLike {
   readonly allVoiceNodes: AuditNode[] = [];
   onOscCreated?: (osc: AuditOsc, index: number) => void;
   onBufCreated?: (buf: AuditBufSrc, index: number) => void;
+  onGainCreated?: (gain: AuditGain, index: number) => void;
+  onFilterCreated?: (filter: AuditFilter, index: number) => void;
 
   markReady(): void {
     this.allVoiceNodes.length = 0;
@@ -191,6 +223,7 @@ class AuditAudioContext implements AudioContextLike {
     const n = new AuditGain();
     this.gains.push(n);
     this.allVoiceNodes.push(n);
+    this.onGainCreated?.(n, this.gains.length - 1);
     return n;
   }
 
@@ -198,6 +231,7 @@ class AuditAudioContext implements AudioContextLike {
     const n = new AuditFilter();
     this.filters.push(n);
     this.allVoiceNodes.push(n);
+    this.onFilterCreated?.(n, this.filters.length - 1);
     return n;
   }
 
@@ -209,6 +243,7 @@ class AuditAudioContext implements AudioContextLike {
     const n = new AuditBufSrc();
     this.bufs.push(n);
     this.allVoiceNodes.push(n);
+    this.onBufCreated?.(n, this.bufs.length - 1);
     return n;
   }
 
@@ -685,5 +720,329 @@ describe('Quality Audit Regression Reproduction & Fixes (Recent Audio Commits)',
     expect(ctx.oscs.length - oscBeforeInf).toBe(1);
 
     engine.dispose();
+  });
+
+  it('[Deep Audit P1-1] sanitizes huge/non-finite ctx.currentTime (1e9..1e306, NaN, -5, Infinity) to preserve exponential ramp iron law, 5ms tail fade, voice lifetimes, throttling, MAX_VOICES, and clock rollback', () => {
+    const assertVoiceEnvelopesStrict = (gains: readonly AuditGain[], label: string): void => {
+      expect(gains.length, `${label} created voice gains`).toBeGreaterThan(0);
+      for (const g of gains) {
+        const ops = g.gain.ops;
+        expect(ops.length, `${label} envelope ops`).toBeGreaterThanOrEqual(4);
+        for (let i = 1; i < ops.length; i += 1) {
+          expect(ops[i]!.time, `${label} strictly increasing op[${i}]`).toBeGreaterThan(
+            ops[i - 1]!.time,
+          );
+        }
+        const expEnd = ops[ops.length - 2]!;
+        const tailEnd = ops[ops.length - 1]!;
+        expect(expEnd.op, `${label} exp decay`).toBe('exp');
+        expect(expEnd.value, `${label} exp floor`).toBeGreaterThanOrEqual(0.0001);
+        expect(tailEnd.op, `${label} linear tail`).toBe('lin');
+        expect(tailEnd.value, `${label} tail zero`).toBe(0);
+        expect(tailEnd.time - expEnd.time, `${label} exact 5ms tail fade`).toBeCloseTo(0.005, 5);
+      }
+    };
+
+    // 1. Test boundary valid 1e9 and out-of-range huge / invalid timestamps across playGuardrailBounce, playFire, playBossClimaxDeath
+    const extremeTimes = [
+      1e9,
+      1e14,
+      1e15,
+      1e306,
+      Number.NaN,
+      -5,
+      Number.POSITIVE_INFINITY,
+    ] as const;
+
+    for (const ts of extremeTimes) {
+      const cues: ReadonlyArray<{
+        readonly name: string;
+        readonly run: (e: ProceduralSoundEngine) => boolean;
+      }> = [
+        { name: 'playGuardrailBounce', run: (e) => e.playGuardrailBounce('left') },
+        { name: 'playFire', run: (e) => e.playFire('ashlance', 0.4) },
+        { name: 'playBossClimaxDeath', run: (e) => e.playBossClimaxDeath() },
+      ];
+
+      for (const cue of cues) {
+        const { ctx, engine } = createHarness(4);
+        ctx.currentTime = ts;
+        const gainStart = ctx.gains.length;
+        const played = cue.run(engine);
+        expect(played, `${cue.name} @ ${String(ts)} must succeed`).toBe(true);
+        assertVoiceEnvelopesStrict(ctx.gains.slice(gainStart), `${cue.name}@${String(ts)}`);
+        // Voice must NOT self-expire at the same timestamp!
+        expect(engine.getTelemetry().activeVoices, `${cue.name}@${String(ts)} stays alive`).toBe(1);
+        engine.dispose();
+      }
+    }
+
+    // 2. initializeGraph at huge ctx.currentTime = 1e15 seeds safe clock = 0 cleanly
+    const initCtx = new AuditAudioContext();
+    initCtx.currentTime = 1e15;
+    const initEngine = new ProceduralSoundEngine({
+      contextFactory: () => initCtx,
+      seed: 0x77a11,
+    });
+    initEngine.unlock();
+    initCtx.markReady();
+    const initGainStart = initCtx.gains.length;
+    expect(initEngine.playGuardrailBounce('right')).toBe(true);
+    assertVoiceEnvelopesStrict(initCtx.gains.slice(initGainStart), 'init@1e15');
+    expect(initEngine.getTelemetry().activeVoices).toBe(1);
+    initEngine.setSettings({ muted: true });
+    initEngine.dispose();
+
+    // 3. Throttling and MAX_VOICES remain strictly enforced even at ctx.currentTime = 1e306
+    const cap = createHarness(2);
+    cap.ctx.currentTime = 1e306;
+    expect(cap.engine.playGuardrailBounce('left')).toBe(true);
+    const nodesAfterFirst = cap.ctx.allVoiceNodes.length;
+    const throttledBefore = cap.engine.getTelemetry().throttledCount;
+    // Same-timestamp repeat MUST be throttled (not bypassed by Infinity - Infinity = NaN)
+    expect(cap.engine.playGuardrailBounce('left')).toBe(false);
+    expect(cap.ctx.allVoiceNodes.length).toBe(nodesAfterFirst);
+    expect(cap.engine.getTelemetry().throttledCount).toBe(throttledBefore + 1);
+    expect(cap.engine.getTelemetry().activeVoices).toBe(1);
+
+    // Fill 2nd slot with priority-2 voice -> 3rd equal-priority voice MUST be rejected by MAX_VOICES (no self-expiry!)
+    expect(cap.engine.playArcChain(false)).toBe(true);
+    expect(cap.engine.getTelemetry().activeVoices).toBe(2);
+    const nodesAtCap = cap.ctx.allVoiceNodes.length;
+    expect(cap.engine.playPainShackleLink()).toBe(false);
+    expect(cap.ctx.allVoiceNodes.length).toBe(nodesAtCap);
+    expect(cap.engine.getTelemetry().activeVoices).toBe(2);
+    cap.engine.dispose();
+
+    // 4. syncAudioClock smooth rollback transition: normal 10.0 -> huge 1e15 (sanitized to 0) -> 1.0
+    const trans = createHarness(4);
+    trans.ctx.currentTime = 10.0;
+    expect(trans.engine.playBossSpawn()).toBe(true);
+    expect(trans.engine.getTelemetry().activeVoices).toBe(1);
+    const firstBossOsc = trans.ctx.oscs[0]!;
+
+    // Jump to 1e15 -> sanitized to 0 -> triggers rollback cleanup of t=10.0 voice and schedules cleanly at 0
+    trans.ctx.currentTime = 1e15;
+    const gStartAtHuge = trans.ctx.gains.length;
+    expect(trans.engine.playGuardrailBounce('left')).toBe(true);
+    expect(firstBossOsc.stopCalls).toBeGreaterThanOrEqual(2);
+    expect(firstBossOsc.disconnectCount).toBeGreaterThanOrEqual(1);
+    assertVoiceEnvelopesStrict(trans.ctx.gains.slice(gStartAtHuge), 'rollback@1e15');
+    expect(trans.engine.getTelemetry().activeVoices).toBe(1);
+
+    // Jump back to normal 1.0 -> prunes short t=0 guardrail bounce and plays new voice cleanly at 1.0
+    trans.ctx.currentTime = 1.0;
+    const gStartAtOne = trans.ctx.gains.length;
+    expect(trans.engine.playFire('ridgebreaker', 0.2)).toBe(true);
+    assertVoiceEnvelopesStrict(trans.ctx.gains.slice(gStartAtOne), 'recover@1.0');
+    expect(trans.engine.getTelemetry().activeVoices).toBe(1);
+
+    // 5. Direct internal defense-in-depth check: scheduleADREnvelope & scheduleFreqParam sanitize huge startTime > 1e9 + 60
+    const schedInternal = trans.engine as unknown as {
+      scheduleADREnvelope(
+        param: AudioParamLike,
+        startTime: number,
+        peakGain: number,
+        attackSec: number,
+        totalDurationSec: number,
+        sustainSec?: number,
+      ): number;
+      scheduleFreqParam(
+        param: AudioParamLike,
+        startTime: number,
+        durationSec: number,
+        startHz: number,
+        endHz?: number,
+        midHz?: number,
+        midRatio?: number,
+      ): void;
+    };
+    for (const badStart of [1e14, 1e15, 1e306, Number.NaN, -1]) {
+      const testGainParam = new AuditAudioParam(1);
+      const endT = schedInternal.scheduleADREnvelope(testGainParam, badStart, 0.2, 0.002, 0.08, 0.01);
+      expect(endT).toBeCloseTo(0.08, 6);
+      expect(testGainParam.ops[testGainParam.ops.length - 1]!.time - testGainParam.ops[testGainParam.ops.length - 2]!.time).toBeCloseTo(0.005, 5);
+
+      const testFreqParam = new AuditAudioParam(440);
+      schedInternal.scheduleFreqParam(testFreqParam, badStart, 0.08, 880, 220, 440, 0.5);
+      expect(testFreqParam.ops.length).toBe(3);
+      expect(testFreqParam.ops[0]!.time).toBe(0);
+      expect(testFreqParam.ops[1]!.time).toBeCloseTo(0.04, 6);
+      expect(testFreqParam.ops[2]!.time).toBeCloseTo(0.08, 6);
+    }
+
+    trans.engine.dispose();
+  });
+
+  it('[Deep Audit P1-2] guards ProceduralSoundEngine constructor and consumeSimEvents against null, undefined, and non-object inputs without throwing', () => {
+    // Constructor null / undefined / primitive inputs
+    let nullEngine: ProceduralSoundEngine | undefined;
+    expect(() => {
+      nullEngine = new ProceduralSoundEngine(
+        null as unknown as ConstructorParameters<typeof ProceduralSoundEngine>[0],
+      );
+    }).not.toThrow();
+    expect(nullEngine?.getTelemetry().maxVoices).toBeGreaterThan(0);
+    nullEngine?.dispose();
+
+    let primEngine: ProceduralSoundEngine | undefined;
+    expect(() => {
+      primEngine = new ProceduralSoundEngine(
+        123 as unknown as ConstructorParameters<typeof ProceduralSoundEngine>[0],
+      );
+    }).not.toThrow();
+    primEngine?.dispose();
+
+    // consumeSimEvents with null, undefined, primitive, and arrays containing null/undefined/primitives
+    const { ctx, engine } = createHarness(4);
+    const nodesBefore = ctx.allVoiceNodes.length;
+
+    expect(() =>
+      engine.consumeSimEvents(
+        null as unknown as Parameters<ProceduralSoundEngine['consumeSimEvents']>[0],
+      ),
+    ).not.toThrow();
+    expect(() =>
+      engine.consumeSimEvents(
+        undefined as unknown as Parameters<ProceduralSoundEngine['consumeSimEvents']>[0],
+      ),
+    ).not.toThrow();
+    expect(() =>
+      engine.consumeSimEvents(
+        123 as unknown as Parameters<ProceduralSoundEngine['consumeSimEvents']>[0],
+      ),
+    ).not.toThrow();
+    expect(() =>
+      engine.consumeSimEvents(
+        'bad' as unknown as Parameters<ProceduralSoundEngine['consumeSimEvents']>[0],
+      ),
+    ).not.toThrow();
+    expect(() =>
+      engine.consumeSimEvents([
+        null as unknown as Parameters<ProceduralSoundEngine['consumeSimEvents']>[0][number],
+        undefined as unknown as Parameters<ProceduralSoundEngine['consumeSimEvents']>[0][number],
+        123 as unknown as Parameters<ProceduralSoundEngine['consumeSimEvents']>[0][number],
+        'bad' as unknown as Parameters<ProceduralSoundEngine['consumeSimEvents']>[0][number],
+      ]),
+    ).not.toThrow();
+
+    expect(ctx.allVoiceNodes.length).toBe(nodesBefore);
+    expect(engine.getTelemetry().playedCount).toBe(0);
+
+    // Mixed array: malformed entries are skipped and valid event still synthesizes cleanly
+    engine.consumeSimEvents([
+      null as unknown as Parameters<ProceduralSoundEngine['consumeSimEvents']>[0][number],
+      { type: 'guardrail_bounce', tick: 1, x: 50, y: 400, side: 'left' },
+      undefined as unknown as Parameters<ProceduralSoundEngine['consumeSimEvents']>[0][number],
+      42 as unknown as Parameters<ProceduralSoundEngine['consumeSimEvents']>[0][number],
+    ]);
+    expect(engine.getTelemetry().playedCount).toBe(1);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+    engine.dispose();
+  });
+
+  it('[Deep Audit P2-1] disconnects every newly created node on mid-construction .connect() throws and uses indexed loops across renderVoice/commitVoice/boss builders', () => {
+    const scenarios: ReadonlyArray<{
+      readonly label: string;
+      readonly targetKind: 'osc' | 'buf' | 'filter' | 'gain';
+      readonly targetIndex: number;
+      readonly run: (e: ProceduralSoundEngine) => boolean;
+    }> = [
+      // renderVoice filtered tone: filter.connect(gainNode) and gainNode.connect(voiceBus)
+      { label: 'pierce_lance:filter0', targetKind: 'filter', targetIndex: 0, run: (e) => e.playFire('pierce_lance', 0.2) },
+      { label: 'pierce_lance:gain0', targetKind: 'gain', targetIndex: 0, run: (e) => e.playFire('pierce_lance', 0.2) },
+      { label: 'pierce_lance:osc0', targetKind: 'osc', targetIndex: 0, run: (e) => e.playFire('pierce_lance', 0.2) },
+      // renderVoice tone + filtered noise: noise filter.connect & noise gain.connect
+      { label: 'ridgebreaker:toneGain0', targetKind: 'gain', targetIndex: 0, run: (e) => e.playFire('ridgebreaker', 0.2) },
+      { label: 'ridgebreaker:noiseFilter0', targetKind: 'filter', targetIndex: 0, run: (e) => e.playFire('ridgebreaker', 0.2) },
+      { label: 'ridgebreaker:noiseGain1', targetKind: 'gain', targetIndex: 1, run: (e) => e.playFire('ridgebreaker', 0.2) },
+      { label: 'ridgebreaker:buf0', targetKind: 'buf', targetIndex: 0, run: (e) => e.playFire('ridgebreaker', 0.2) },
+      // playBossWarningHorn: chord osc.connect, airFilter.connect, airGain.connect
+      { label: 'bossWarning:osc2', targetKind: 'osc', targetIndex: 2, run: (e) => e.playBossWarningHorn('tidebringer-ironspine') },
+      { label: 'bossWarning:airFilter1', targetKind: 'filter', targetIndex: 1, run: (e) => e.playBossWarningHorn('tidebringer-ironspine') },
+      { label: 'bossWarning:airGain1', targetKind: 'gain', targetIndex: 1, run: (e) => e.playBossWarningHorn('tidebringer-ironspine') },
+      // playBossSpawn: chord osc.connect, noiseFilter.connect, noiseGain.connect
+      { label: 'bossSpawn:osc1', targetKind: 'osc', targetIndex: 1, run: (e) => e.playBossSpawn('tidebringer-ironspine') },
+      { label: 'bossSpawn:noiseFilter1', targetKind: 'filter', targetIndex: 1, run: (e) => e.playBossSpawn('tidebringer-ironspine') },
+      { label: 'bossSpawn:noiseGain1', targetKind: 'gain', targetIndex: 1, run: (e) => e.playBossSpawn('tidebringer-ironspine') },
+    ];
+
+    for (const sc of scenarios) {
+      const { ctx, engine } = createHarness(4);
+      const baseGains = ctx.gains.length;
+      const baseFilters = ctx.filters.length;
+      let injected = false;
+
+      if (sc.targetKind === 'osc') {
+        ctx.onOscCreated = (osc, idx) => {
+          if (idx === sc.targetIndex) {
+            osc.throwOnConnect = true;
+            injected = true;
+          }
+        };
+      } else if (sc.targetKind === 'buf') {
+        ctx.onBufCreated = (buf, idx) => {
+          if (idx === sc.targetIndex) {
+            buf.throwOnConnect = true;
+            injected = true;
+          }
+        };
+      } else if (sc.targetKind === 'filter') {
+        ctx.onFilterCreated = (flt, idx) => {
+          if (idx - baseFilters === sc.targetIndex) {
+            flt.throwOnConnect = true;
+            injected = true;
+          }
+        };
+      } else {
+        ctx.onGainCreated = (g, idx) => {
+          if (idx - baseGains === sc.targetIndex) {
+            g.throwOnConnect = true;
+            injected = true;
+          }
+        };
+      }
+
+      const nodesBefore = ctx.allVoiceNodes.length;
+      const played = sc.run(engine);
+      expect(injected, `${sc.label} must trigger fault injection`).toBe(true);
+      expect(played, `${sc.label} must return false on connect throw`).toBe(false);
+      expect(ctx.allVoiceNodes.length, `${sc.label} created nodes`).toBeGreaterThan(nodesBefore);
+
+      // EVERY created node (osc, bufSrc, filter, gain) MUST have disconnectCount >= 1
+      for (let i = nodesBefore; i < ctx.allVoiceNodes.length; i += 1) {
+        expect(
+          ctx.allVoiceNodes[i]!.disconnectCount,
+          `${sc.label} node[${i - nodesBefore}] disconnected`,
+        ).toBeGreaterThanOrEqual(1);
+      }
+
+      expect(engine.getTelemetry().activeVoices, `${sc.label} activeVoices === 0`).toBe(0);
+      expect(engine.getTelemetry().playedCount, `${sc.label} playedCount === 0`).toBe(0);
+      const internal = engine as unknown as {
+        preparedSlotScratch: { preemptCandidate: unknown };
+      };
+      expect(internal.preparedSlotScratch.preemptCandidate, `${sc.label} preemptCandidate cleared`).toBeNull();
+
+      // Throttle not poisoned: retry after removing fault injection succeeds cleanly
+      ctx.onOscCreated = undefined;
+      ctx.onBufCreated = undefined;
+      ctx.onFilterCreated = undefined;
+      ctx.onGainCreated = undefined;
+      expect(sc.run(engine), `${sc.label} recovery play succeeds`).toBe(true);
+      expect(engine.getTelemetry().activeVoices).toBe(1);
+      engine.dispose();
+    }
+
+    // Static check: zero for..of loops remain in src/audio/soundEngine.ts
+    const source = readFileSync(resolve(process.cwd(), 'src/audio/soundEngine.ts'), 'utf8');
+    const renderIdx = source.indexOf('\n  private renderVoice(');
+    expect(renderIdx).toBeGreaterThan(-1);
+    expect(source.slice(renderIdx)).not.toMatch(/for\s*\([^)]*\bof\b/);
+    const warnIdx = source.indexOf('\n  playBossWarningHorn(');
+    const phaseIdx = source.indexOf('\n  playBossPhaseChange(');
+    expect(warnIdx).toBeGreaterThan(-1);
+    expect(phaseIdx).toBeGreaterThan(warnIdx);
+    expect(source.slice(warnIdx, phaseIdx)).not.toMatch(/for\s*\([^)]*\bof\b/);
   });
 });

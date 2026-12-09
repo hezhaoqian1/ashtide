@@ -76,20 +76,32 @@ class MockAudioParam implements AudioParamLike {
       this.value = value;
       this.lastScheduledValue = value;
       this.lastScheduledTime = time;
+    } else {
+      this.lastScheduledTime = null;
     }
   }
 
   setValueAtTime(value: number, startTime: number): void {
+    if (!Number.isFinite(value) || !Number.isFinite(startTime) || startTime < 0) {
+      throw new RangeError(
+        `setValueAtTime requires finite value and time >= 0, got (${value}, ${startTime})`,
+      );
+    }
     this.record('setValueAtTime', value, startTime);
   }
 
   linearRampToValueAtTime(value: number, endTime: number): void {
+    if (!Number.isFinite(value) || !Number.isFinite(endTime) || endTime < 0) {
+      throw new RangeError(
+        `linearRampToValueAtTime requires finite value and time >= 0, got (${value}, ${endTime})`,
+      );
+    }
     this.record('linearRampToValueAtTime', value, endTime);
   }
 
   exponentialRampToValueAtTime(value: number, endTime: number): void {
-    if (!Number.isFinite(value) || value <= 0) {
-      throw new RangeError(`exponentialRampToValueAtTime target must be > 0, got ${value}`);
+    if (!Number.isFinite(value) || value < 0.0001) {
+      throw new RangeError(`exponentialRampToValueAtTime target must be >= 0.0001, got ${value}`);
     }
     if (!Number.isFinite(this.lastScheduledValue) || this.lastScheduledValue <= 0) {
       throw new RangeError(
@@ -99,10 +111,18 @@ class MockAudioParam implements AudioParamLike {
     if (!Number.isFinite(endTime) || endTime < 0) {
       throw new RangeError(`exponentialRampToValueAtTime time must be >= 0, got ${endTime}`);
     }
+    if (this.lastScheduledTime !== null && endTime <= this.lastScheduledTime) {
+      throw new RangeError(
+        `exponentialRampToValueAtTime endTime (${endTime}) must be > lastScheduledTime (${this.lastScheduledTime})`,
+      );
+    }
     this.record('exponentialRampToValueAtTime', value, endTime);
   }
 
   cancelScheduledValues(cancelTime: number): void {
+    if (!Number.isFinite(cancelTime) || cancelTime < 0) {
+      throw new RangeError(`cancelScheduledValues requires finite time >= 0, got ${cancelTime}`);
+    }
     this.record('cancelScheduledValues', Number.NaN, cancelTime);
   }
 }
@@ -4947,7 +4967,7 @@ describe('ProceduralSoundEngine', () => {
     engine.unlock();
     mockCtx.advanceTime(1.0);
 
-    // 1. Law 1 -> Law 2 -> Law 3 rule_override trigger ascends fundamental frequencies strictly
+    // 1. Law 1 -> Law 2 -> Law 3 rule_override trigger ascends fundamental frequencies strictly (both direct & consumeSimEvents forwarding)
     const roots: number[] = [];
     for (const lawIdx of [1, 2, 3] as const) {
       const oscBefore = mockCtx.oscillators.length;
@@ -4958,13 +4978,67 @@ describe('ProceduralSoundEngine', () => {
       mockCtx.triggerAllEnded();
       mockCtx.advanceTime(0.5);
     }
+    expect(roots[0]!).toBeCloseTo(98, 3);
+    expect(roots[1]!).toBeCloseTo(98 * 1.1225, 3);
+    expect(roots[2]!).toBeCloseTo(98 * 1.2599, 3);
     expect(roots[1]!).toBeGreaterThan(roots[0]!);
     expect(roots[2]!).toBeGreaterThan(roots[1]!);
+
+    // consumeSimEvents forwards event.value for rule_override Laws 1/2/3 AND malformed values fall back to Law 1
+    const simLawRoots: number[] = [];
+    for (const lawIdx of [1, 2, 3] as const) {
+      const oscBefore = mockCtx.oscillators.length;
+      engine.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 2300 + lawIdx,
+          targetId: 2001,
+          kind: 'tidebringer-ashencrown',
+          abilityKind: 'rule_override',
+          phase: 'trigger',
+          x: 270,
+          y: 220,
+          value: lawIdx,
+        },
+      ]);
+      const added = mockCtx.oscillators.slice(oscBefore);
+      expect(added.length).toBe(6);
+      simLawRoots.push(added[0]!.frequency.ops[0]!.value);
+      mockCtx.triggerAllEnded();
+      mockCtx.advanceTime(0.5);
+    }
+    expect(simLawRoots[0]!).toBeCloseTo(roots[0]!, 4);
+    expect(simLawRoots[1]!).toBeCloseTo(roots[1]!, 4);
+    expect(simLawRoots[2]!).toBeCloseTo(roots[2]!, 4);
+
+    for (const badLaw of [Number.NaN, Number.POSITIVE_INFINITY, 0, 4, -1]) {
+      const oscBefore = mockCtx.oscillators.length;
+      engine.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 2350,
+          targetId: 2001,
+          kind: 'tidebringer-ashencrown',
+          abilityKind: 'rule_override',
+          phase: 'trigger',
+          x: 270,
+          y: 220,
+          value: badLaw,
+        },
+      ]);
+      const added = mockCtx.oscillators.slice(oscBefore);
+      expect(added.length).toBe(6);
+      expect(added[0]!.frequency.ops[0]!.value).toBeCloseTo(roots[0]!, 4);
+      expect(added[3]!.frequency.ops[0]!.value).toBeCloseTo(65.4, 3);
+      mockCtx.triggerAllEnded();
+      mockCtx.advanceTime(0.5);
+    }
 
     // 2. consumeSimEvents kill(isBoss: true, kind: 'tidebringer-ashencrown') triggers playBossClimaxDeath with +580ms D-major brass victory triad
     const baseTime = mockCtx.currentTime;
     const oscBefore = mockCtx.oscillators.length;
     const bufBefore = mockCtx.bufferSources.length;
+    const gainBefore = mockCtx.gains.length;
     engine.consumeSimEvents([
       {
         type: 'kill',
@@ -4984,16 +5058,69 @@ describe('ProceduralSoundEngine', () => {
     ]);
     const climaxOscs = mockCtx.oscillators.slice(oscBefore);
     const climaxBufs = mockCtx.bufferSources.slice(bufBefore);
+    const climaxGains = mockCtx.gains.slice(gainBefore);
     expect(climaxOscs.length).toBe(9);
     expect(climaxBufs.length).toBe(4);
+    expect(climaxGains.length).toBe(13);
     // Verify brass victory chord starts at +580ms..+615ms with D3/A3/D4/F#4 frequencies
     const fanfareOscs = climaxOscs.filter((o) => (o.startedAt ?? baseTime) - baseTime >= 0.57);
     expect(fanfareOscs.length).toBe(4);
     const fanfareFreqs = fanfareOscs.map((o) => Math.round(o.frequency.ops[0]!.value));
     expect(fanfareFreqs).toEqual([147, 220, 294, 370]);
 
-    // 3. Muted playBossClimaxDeath allocates zero audio nodes
+    // Verify exact 5ms linear tail fade on ALL 13 voice gains of playBossClimaxDeath()
+    for (const g of climaxGains) {
+      const ops = g.gain.ops;
+      const expDecay = ops[ops.length - 2]!;
+      const tailZero = ops[ops.length - 1]!;
+      expect(expDecay.op).toBe('exponentialRampToValueAtTime');
+      expect(expDecay.value).toBeGreaterThanOrEqual(0.0001);
+      expect(tailZero.op).toBe('linearRampToValueAtTime');
+      expect(tailZero.value).toBe(0);
+      expect(tailZero.time - expDecay.time).toBeCloseTo(0.005, 5);
+    }
+
+    // Verify 180ms cooldown (BOSS_DEATH_THROTTLE_MS) & single-voice replacement on 'kill:boss'
+    const nodesAfterClimax = mockCtx.totalVoiceNodeCount();
+    mockCtx.advanceTime(0.17); // 170ms < 180ms -> throttled, zero nodes allocated
+    expect(engine.playBossClimaxDeath()).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(nodesAfterClimax);
+
+    const firstClimaxOsc = climaxOscs[0]!;
+    const stopsBeforeReplace = firstClimaxOsc.stopCalls;
+    mockCtx.advanceTime(0.02); // 190ms >= 180ms while previous 1.38s climax is still active -> replaces cleanly
+    expect(engine.playBossClimaxDeath()).toBe(true);
+    expect(firstClimaxOsc.stopCalls).toBeGreaterThan(stopsBeforeReplace);
+    expect(firstClimaxOsc.disconnectCount).toBeGreaterThanOrEqual(1);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+
+    // Verify onended cleanup releases all voices and disconnects all 13 sources + 13 gains
     mockCtx.triggerAllEnded();
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+    for (const src of [...climaxOscs, ...climaxBufs]) {
+      expect(src.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
+    for (const g of climaxGains) {
+      expect(g.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
+
+    // Verify priority-4 preemption of playBossClimaxDeath() through a full MAX_VOICES pool of priority-3 voices
+    const capCtx = new MockAudioContext();
+    const capEngine = new ProceduralSoundEngine({
+      contextFactory: () => capCtx,
+      seed: 202613,
+    });
+    capEngine.unlock();
+    capCtx.advanceTime(1.0);
+    for (let i = 0; i < MAX_VOICES; i += 1) {
+      expect(capEngine.playOverheatBlast()).toBe(true);
+    }
+    expect(capEngine.getTelemetry().activeVoices).toBe(MAX_VOICES);
+    expect(capEngine.playBossClimaxDeath()).toBe(true);
+    expect(capEngine.getTelemetry().activeVoices).toBe(MAX_VOICES);
+    capEngine.dispose();
+
+    // 3. Muted playBossClimaxDeath allocates zero audio nodes
     mockCtx.advanceTime(1.0);
     engine.setMuted(true);
     const mutedNodes = mockCtx.totalVoiceNodeCount();

@@ -28,6 +28,7 @@ class CaptureAudioParam implements AudioParamLike {
   value: number;
   readonly ops: CapturedParamOp[] = [];
   private lastScheduledValue: number;
+  private lastScheduledTime: number | null = null;
 
   constructor(initial: number) {
     this.value = initial;
@@ -35,26 +36,30 @@ class CaptureAudioParam implements AudioParamLike {
   }
 
   setValueAtTime(v: number, t: number): void {
-    if (!Number.isFinite(v) || !Number.isFinite(t)) {
-      throw new RangeError(`setValueAtTime requires finite args, got (${v}, ${t})`);
+    if (!Number.isFinite(v) || !Number.isFinite(t) || t < 0) {
+      throw new RangeError(`setValueAtTime requires finite args and time >= 0, got (${v}, ${t})`);
     }
     this.value = v;
     this.lastScheduledValue = v;
+    this.lastScheduledTime = t;
     this.ops.push({ op: 'set', value: v, time: t });
   }
 
   linearRampToValueAtTime(v: number, t: number): void {
-    if (!Number.isFinite(v) || !Number.isFinite(t)) {
-      throw new RangeError(`linearRampToValueAtTime requires finite args, got (${v}, ${t})`);
+    if (!Number.isFinite(v) || !Number.isFinite(t) || t < 0) {
+      throw new RangeError(
+        `linearRampToValueAtTime requires finite args and time >= 0, got (${v}, ${t})`,
+      );
     }
     this.value = v;
     this.lastScheduledValue = v;
+    this.lastScheduledTime = t;
     this.ops.push({ op: 'lin', value: v, time: t });
   }
 
   exponentialRampToValueAtTime(v: number, t: number): void {
-    if (!Number.isFinite(v) || v <= 0) {
-      throw new RangeError(`exponentialRampToValueAtTime target must be > 0, got ${v}`);
+    if (!Number.isFinite(v) || v < 0.0001) {
+      throw new RangeError(`exponentialRampToValueAtTime target must be >= 0.0001, got ${v}`);
     }
     if (!Number.isFinite(this.lastScheduledValue) || this.lastScheduledValue <= 0) {
       throw new RangeError(
@@ -64,12 +69,22 @@ class CaptureAudioParam implements AudioParamLike {
     if (!Number.isFinite(t) || t < 0) {
       throw new RangeError(`exponentialRampToValueAtTime time must be >= 0, got ${t}`);
     }
+    if (this.lastScheduledTime !== null && t <= this.lastScheduledTime) {
+      throw new RangeError(
+        `exponentialRampToValueAtTime time (${t}) must be > lastScheduledTime (${this.lastScheduledTime})`,
+      );
+    }
     this.value = v;
     this.lastScheduledValue = v;
+    this.lastScheduledTime = t;
     this.ops.push({ op: 'exp', value: v, time: t });
   }
 
   cancelScheduledValues(t: number): void {
+    if (!Number.isFinite(t) || t < 0) {
+      throw new RangeError(`cancelScheduledValues requires finite time >= 0, got ${t}`);
+    }
+    this.lastScheduledTime = null;
     this.ops.push({ op: 'cancel', value: 0, time: t });
   }
 }
@@ -400,6 +415,50 @@ function extractMethodBody(source: string, methodSignaturePrefix: string): strin
   throw new Error(`Unclosed method body for: ${methodSignaturePrefix}`);
 }
 
+/**
+ * Extracts top-level argument lists for every `this.renderVoice(...)` call using balanced delimiter scanning,
+ * preventing nested parentheses in argument 0 from hiding an inline array literal in argument 1.
+ */
+function extractRenderVoiceArgLists(body: string): string[][] {
+  const results: string[][] = [];
+  const needle = 'this.renderVoice(';
+  let searchFrom = 0;
+  while (searchFrom < body.length) {
+    const idx = body.indexOf(needle, searchFrom);
+    if (idx === -1) {
+      break;
+    }
+    let i = idx + needle.length;
+    let parenDepth = 1;
+    let bracketDepth = 0;
+    let braceDepth = 0;
+    const args: string[] = [];
+    let argStart = i;
+    while (i < body.length && parenDepth > 0) {
+      const ch = body[i]!;
+      if (ch === '(') parenDepth += 1;
+      else if (ch === ')') {
+        parenDepth -= 1;
+        if (parenDepth === 0) {
+          args.push(body.slice(argStart, i));
+          break;
+        }
+      } else if (ch === '[') bracketDepth += 1;
+      else if (ch === ']') bracketDepth -= 1;
+      else if (ch === '{') braceDepth += 1;
+      else if (ch === '}') braceDepth -= 1;
+      else if (ch === ',' && parenDepth === 1 && bracketDepth === 0 && braceDepth === 0) {
+        args.push(body.slice(argStart, i));
+        argStart = i + 1;
+      }
+      i += 1;
+    }
+    results.push(args);
+    searchFrom = i + 1;
+  }
+  return results;
+}
+
 // Pre-refactor bit-exact SHA-256 golden digests captured from unmodified src/audio/soundEngine.ts @ ae6bca2
 const GOLDEN_ISOLATED_DIGESTS: Readonly<
   Record<string, { readonly sha256: string; readonly oscs: number; readonly noises: number }>
@@ -720,8 +779,10 @@ describe('R37-B Audio Hot-Path Zero-GC Refactor ([R38-5a])', () => {
       const body = extractMethodBody(source, methodSig);
       expect(body, `${methodSig} must call this.renderVoice`).toContain('this.renderVoice(');
 
-      const hasInlineTones = /this\.renderVoice\s*\(\s*\[/.test(body);
-      const hasInlineNoises = /this\.renderVoice\s*\([^)]*,\s*\[/.test(body);
+      const renderVoiceCalls = extractRenderVoiceArgLists(body);
+      expect(renderVoiceCalls.length, `${methodSig} must have parsed renderVoice call`).toBeGreaterThan(0);
+      const hasInlineTones = renderVoiceCalls.some((args) => (args[0]?.trim() ?? '').startsWith('['));
+      const hasInlineNoises = renderVoiceCalls.some((args) => (args[1]?.trim() ?? '').startsWith('['));
       const hasLocalTonesArray = /\bToneLayerSpec\[\]\s*=\s*\[/.test(body);
       const hasInlinePush = /\.push\s*\(\s*\{/.test(body);
       const hasInlineFilterObj = /\bfilter\s*:\s*\{/.test(body);
@@ -806,7 +867,10 @@ describe('R37-B Audio Hot-Path Zero-GC Refactor ([R38-5a])', () => {
     expect(source).not.toMatch(/@ts-ignore|eslint-disable|console\.log|Math\.random/);
     expect(source).not.toMatch(/Set\s*<\s*ActiveVoiceHandle\s*>/);
     expect(source).not.toMatch(/for\s*\([^)]*\bof\s+this\.activeVoiceHandles\b/);
-    expect(source).not.toMatch(/\bwave\b|\bWave\b|\bzombie\b|僵尸|丧尸/);
+    expect(source).not.toMatch(/(?:^|[^a-z])waves?(?:[^a-z]|$)|\bzombies?\b|僵尸|丧尸/i);
+    expect(source).not.toMatch(
+      /\b[wW]aves?(?!Shaper)[A-Z0-9_]|[a-z](?<!Periodic)Waves?(?!Shaper)(?![a-z])/,
+    );
   });
 
   it('preserves 100% bit-exact acoustic parity (oscillators, freqs, filters, Qs, gains, timings, PRNG) across all 48 isolated combat SFX variants', async () => {
@@ -1080,6 +1144,102 @@ describe('R37-B Audio Hot-Path Zero-GC Refactor ([R38-5a])', () => {
     expect(iterSpy).not.toHaveBeenCalled();
     expect(valuesSpy).not.toHaveBeenCalled();
     expect(engine.getTelemetry().playedCount).toBeGreaterThan(80);
+
+    ctx.triggerAllEnded();
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+    for (const node of ctx.allVoiceNodes) {
+      expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
+    engine.dispose();
+  });
+
+  it('prevents scratch bleed across interleaved post-R37 high-frequency combat methods (playHit tiers/shield, playMultiKillSweep 4-slot, playWarderBarrierCollapse, playEnemyShieldBreak, playCinderBroodSplit)', () => {
+    const ctx = new CaptureAudioContext();
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => ctx,
+      maxVoices: 64,
+      seed: 0x37c01,
+    });
+    engine.unlock();
+    ctx.markGraphInitialized();
+
+    const steps: ReadonlyArray<{
+      readonly label: string;
+      readonly run: (e: ProceduralSoundEngine) => boolean;
+    }> = [
+      // Producers that populate tone0.filter, noise midHz/midRatio, and all 4 tone slots
+      { label: 'seed_ashlance', run: (e) => e.playFire('ashlance', 0.5) },
+      { label: 'seed_blade_hover', run: (e) => e.playBladeHoverOrReturn('hover') },
+      { label: 'seed_mortar', run: (e) => e.playMortarDetonate(120) },
+      // Post-R37 methods interleaved with scratch-heavy methods
+      { label: 'multikill_collapse_warder_crit', run: (e) => e.playMultiKillSweep(8, true, true) },
+      { label: 'multikill_sweep_warder_crit', run: (e) => e.playMultiKillSweep(4, true, true) },
+      { label: 'hit_light', run: (e) => e.playHit({ isCrit: false, armorMitigated: false, damage: 10, hpDamage: 10, hardness: 0.3 }) },
+      { label: 'cinder_brood_split', run: (e) => e.playCinderBroodSplit() },
+      { label: 'hit_heavy', run: (e) => e.playHit({ isCrit: false, armorMitigated: false, damage: 72, hpDamage: 72, hardness: 0.6 }) },
+      { label: 'seed_blade_return', run: (e) => e.playBladeHoverOrReturn('return') },
+      { label: 'hit_heavy_crit', run: (e) => e.playHit({ isCrit: true, armorMitigated: false, damage: 72, hpDamage: 72 }) },
+      { label: 'warder_barrier_collapse', run: (e) => e.playWarderBarrierCollapse() },
+      { label: 'hit_shield_absorb', run: (e) => e.playHit({ isCrit: false, armorMitigated: false, damage: 22, shieldDamage: 22, hpDamage: 0 }) },
+      { label: 'enemy_shield_break_normal', run: (e) => e.playEnemyShieldBreak(false) },
+      { label: 'hit_shield_bypass', run: (e) => e.playHit({ isCrit: false, armorMitigated: false, damage: 45, hpDamage: 45, bypassedShield: true }) },
+      { label: 'enemy_shield_break_boss', run: (e) => e.playEnemyShieldBreak(true) },
+      { label: 'multikill_sweep_plain', run: (e) => e.playMultiKillSweep(3, false, false) },
+      { label: 'hit_light_after_boss_break', run: (e) => e.playHit({ isCrit: false, armorMitigated: false, damage: 8, hpDamage: 8 }) },
+    ];
+
+    const structureOf = (snap: VoiceSnapshot) => ({
+      played: snap.played,
+      oscs: snap.oscs.map((o) => ({
+        type: o.type,
+        freqOpCount: o.freqOps.length,
+        filterType: o.filter?.type ?? null,
+        filterFreqOpCount: o.filter?.freqOps.length ?? 0,
+        gainOpCount: o.gainOps?.length ?? 0,
+        offsetMs: Math.round(((o.startedAt ?? 0) - (snap.oscs[0]?.startedAt ?? 0)) * 1000),
+      })),
+      noises: snap.noises.map((n) => ({
+        color: n.color,
+        filterType: n.filter?.type ?? null,
+        filterFreqOpCount: n.filter?.freqOps.length ?? 0,
+        gainOpCount: n.gainOps?.length ?? 0,
+        offsetMs: Math.round(((n.startedAt ?? 0) - (snap.oscs[0]?.startedAt ?? 0)) * 1000),
+      })),
+    });
+
+    const captured: Record<string, VoiceSnapshot> = {};
+    for (const step of steps) {
+      ctx.currentTime += 0.3;
+      const oscStart = ctx.oscs.length;
+      const bufStart = ctx.bufs.length;
+      const played = step.run(engine);
+      const snap = sliceVoiceSnapshot(ctx, played, oscStart, bufStart);
+      captured[step.label] = snap;
+
+      expect(snap.played, `${step.label} must play`).toBe(true);
+      // Structural parity against clean isolated invocation guarantees zero filter/midHz/offset/sustain bleed!
+      const isolated = captureIsolated(step.run);
+      expect(structureOf(snap), `${step.label} structural parity vs isolated`).toEqual(
+        structureOf(isolated),
+      );
+    }
+
+    // Explicit high-risk slot-3 filter bleed assertion:
+    // multikill_collapse_warder_crit filters tone3; multikill_sweep_warder_crit uses 4 tones with tone3 UNFILTERED!
+    expect(captured['multikill_collapse_warder_crit']!.oscs[3]!.filter).not.toBeNull();
+    expect(captured['multikill_sweep_warder_crit']!.oscs.length).toBe(4);
+    expect(captured['multikill_sweep_warder_crit']!.oscs[3]!.filter).toBeNull();
+
+    // cinder_brood_split uses all 4 tone slots [1..3] filtered + 2 noises; hit_heavy after it clears tone0/tone2 and keeps 1 noise
+    expect(captured['cinder_brood_split']!.oscs.length).toBe(4);
+    expect(captured['cinder_brood_split']!.noises.length).toBe(2);
+    expect(captured['hit_heavy']!.oscs.length).toBe(2);
+    expect(captured['hit_heavy']!.oscs[0]!.filter).toBeNull();
+    expect(captured['hit_heavy']!.noises.length).toBe(1);
+
+    // hit_heavy_crit immediately after blade_return (tone0.filter + noise0.midHz) has 3 unfiltered tones + 1 constant highpass noise
+    expect(captured['hit_heavy_crit']!.oscs.map((o) => o.filter !== null)).toEqual([false, false, false]);
+    expect(captured['hit_heavy_crit']!.noises[0]!.filter!.freqOps.length).toBe(1);
 
     ctx.triggerAllEnded();
     expect(engine.getTelemetry().activeVoices).toBe(0);
