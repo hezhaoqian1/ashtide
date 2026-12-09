@@ -482,6 +482,34 @@ function hasActiveSynergyPartner(cardId: string, appliedUpgrades: readonly strin
 
 const CJK_NO_LINE_START = /^[，。、；：！？）》】」%°]$/;
 const CJK_NO_LINE_END = /^[（《【「]$/;
+const CJK_WRAP_TOKEN_RE = /[A-Za-z0-9+\-.%°]+| |./gu;
+const CJK_WRAP_CACHE_MAX_ENTRIES = 256;
+const TEXT_FONT_METRICS_CACHE_MAX_ENTRIES = 64;
+
+interface CjkWrapTextHost {
+  fontSizePx?: number;
+  fontSize?: number | string;
+  readonly cjkWidthScale?: number;
+  readonly cjkLineHeightRatio?: number;
+  readonly style?: {
+    readonly fontSize?: string | number;
+    readonly fontFamily?: string;
+    readonly fontStyle?: string;
+    readonly strokeThickness?: number;
+    readonly testString?: string;
+    readonly setStyle?: (
+      style: Phaser.Types.GameObjects.Text.TextStyle,
+      updateText?: boolean,
+      setDefaults?: boolean,
+    ) => Phaser.GameObjects.Text;
+    readonly syncFont?: (canvas: HTMLCanvasElement, context: CanvasRenderingContext2D) => void;
+  };
+  readonly padding?: {
+    readonly top?: number;
+    readonly bottom?: number;
+  };
+  readonly updateText?: () => Phaser.GameObjects.Text;
+}
 const EMPTY_PENDING_SPAWNS: SimState['tideState']['pendingSpawns'] = [];
 
 interface AshtideTelemetryAsher {
@@ -3360,6 +3388,8 @@ export class AshtideScene extends Phaser.Scene {
   private upgradeDetailBody!: Phaser.GameObjects.Text;
   private upgradeDetailAppliedText = '';
   private upgradeDetailAppliedCompact: boolean | null = null;
+  private readonly cjkWrapCache = new Map<string, string>();
+  private readonly textFontMetricsCache = new Map<string, Phaser.Types.GameObjects.Text.TextMetrics>();
   private upgradeCardSlots: UpgradeCardSlot[] = [];
   private metaStore: MetaProgressionStore | null = null;
   private metaStoreRevision = 0;
@@ -6062,71 +6092,385 @@ export class AshtideScene extends Phaser.Scene {
     return choiceCount >= 4 ? UPGRADE_CARD_LAYOUT_COMPACT : UPGRADE_CARD_LAYOUT_STANDARD;
   }
 
+  private buildPhaserFontString(fontStyle: string, fontSize: string, fontFamily: string): string {
+    return `${fontStyle ? `${fontStyle} ` : ''}${fontSize} ${fontFamily}`.trim();
+  }
+
+  private countWrappedLines(wrapped: string): number {
+    if (wrapped.length === 0) {
+      return 0;
+    }
+    let count = 1;
+    for (let i = 0; i < wrapped.length; i += 1) {
+      const code = wrapped.charCodeAt(i);
+      if (code === 10) {
+        count += 1;
+      } else if (code === 13) {
+        count += 1;
+        if (i + 1 < wrapped.length && wrapped.charCodeAt(i + 1) === 10) {
+          i += 1;
+        }
+      }
+    }
+    return count;
+  }
+
   private wrapCardSummaryText(text: string, textObj: Phaser.GameObjects.Text): string {
     return this.wrapCjkText(text, textObj, UPGRADE_SUMMARY_WRAP_W);
   }
 
   private wrapCjkText(text: string, textObj: Phaser.GameObjects.Text, maxWidth: number): string {
+    return this.wrapCjkTextCore(text, textObj, maxWidth);
+  }
+
+  private wrapCjkTextCore(
+    text: string,
+    textObj: Phaser.GameObjects.Text,
+    maxWidth: number,
+    fontOverride?: string,
+    fontSizeOverride?: string,
+  ): string {
+    if (text.length === 0) {
+      return '';
+    }
     const ctx = textObj?.context;
     if (!ctx || typeof ctx.measureText !== 'function' || !(maxWidth > 0)) {
       return text;
     }
-    const paragraphs = text.split(/\r\n|\r|\n/);
-    const wrappedParagraphs: string[] = [];
-
-    for (let p = 0; p < paragraphs.length; p += 1) {
-      const paragraph = paragraphs[p]!.replace(/ +/g, ' ').trim();
-      if (paragraph.length === 0) {
-        wrappedParagraphs.push('');
-        continue;
+    const host = textObj as unknown as CjkWrapTextHost;
+    const style = host.style;
+    const fontFamilyKey = typeof style?.fontFamily === 'string' ? style.fontFamily : '';
+    const fontStyleKey = typeof style?.fontStyle === 'string' ? style.fontStyle : '';
+    const fontSizeKey =
+      fontSizeOverride !== undefined
+        ? fontSizeOverride
+        : typeof style?.fontSize === 'number'
+          ? `${style.fontSize}px`
+          : typeof style?.fontSize === 'string'
+            ? style.fontSize
+            : typeof host.fontSizePx === 'number'
+              ? `${host.fontSizePx}px`
+              : typeof host.fontSize === 'number'
+                ? `${host.fontSize}px`
+                : typeof host.fontSize === 'string'
+                  ? host.fontSize
+                  : '';
+    const fontKey =
+      fontOverride !== undefined
+        ? fontOverride
+        : fontFamilyKey.length > 0 && fontSizeKey.length > 0
+          ? this.buildPhaserFontString(fontStyleKey, fontSizeKey, fontFamilyKey)
+          : typeof ctx.font === 'string'
+            ? ctx.font
+            : '';
+    const widthScaleKey =
+      typeof host.cjkWidthScale === 'number' && host.cjkWidthScale !== 1
+        ? String(host.cjkWidthScale)
+        : '';
+    const canCache = fontKey.length > 0 || fontSizeKey.length > 0;
+    const cacheKey = canCache
+      ? `${fontKey}|${fontSizeKey}|${fontFamilyKey}|${fontStyleKey}|${widthScaleKey}|${Math.round(maxWidth * 10)}|${text}`
+      : '';
+    if (canCache) {
+      const cached = this.cjkWrapCache.get(cacheKey);
+      if (cached !== undefined) {
+        return cached;
       }
-
-      // Tokenize keeping ASCII runs (e.g. "1.12x", "+30%", "-1", "12°") atomic while allowing CJK wraps
-      const rawTokens = paragraph.match(/[A-Za-z0-9+\-.%°]+| |./g) ?? [paragraph];
-      const tokens: string[] = [];
-      for (let i = 0; i < rawTokens.length; i += 1) {
-        const tok = rawTokens[i]!;
-        if (CJK_NO_LINE_START.test(tok) && tokens.length > 0 && tokens[tokens.length - 1] !== ' ') {
-          tokens[tokens.length - 1] += tok;
-        } else if (CJK_NO_LINE_END.test(tok) && i + 1 < rawTokens.length) {
-          let glued = tok;
-          while (i + 1 < rawTokens.length && CJK_NO_LINE_END.test(rawTokens[i + 1]!)) {
-            i += 1;
-            glued += rawTokens[i]!;
-          }
-          if (i + 1 < rawTokens.length) {
-            i += 1;
-            glued += rawTokens[i]!;
-          }
-          tokens.push(glued);
-        } else {
-          tokens.push(tok);
-        }
-      }
-
-      const lines: string[] = [];
-      let currentLine = '';
-      for (let i = 0; i < tokens.length; i += 1) {
-        const tok = tokens[i]!;
-        if (currentLine.length === 0 && tok === ' ') {
-          continue;
-        }
-        const candidate = currentLine + tok;
-        const measuredWidth = currentLine.length === 0 ? 0 : ctx.measureText(candidate).width;
-        if (currentLine.length === 0 || (Number.isFinite(measuredWidth) && measuredWidth <= maxWidth)) {
-          currentLine = candidate;
-        } else {
-          lines.push(currentLine.trimEnd());
-          currentLine = tok === ' ' ? '' : tok;
-        }
-      }
-      if (currentLine.trimEnd().length > 0) {
-        lines.push(currentLine.trimEnd());
-      }
-      wrappedParagraphs.push(lines.join('\n'));
     }
 
-    return wrappedParagraphs.join('\n');
+    const targetCtxFont =
+      fontOverride !== undefined
+        ? fontOverride
+        : fontFamilyKey.length > 0 && fontSizeKey.length > 0
+          ? fontKey
+          : undefined;
+    let prevCtxFont: string | undefined;
+    if (targetCtxFont !== undefined && typeof ctx.font === 'string' && ctx.font !== targetCtxFont) {
+      prevCtxFont = ctx.font;
+      ctx.font = targetCtxFont;
+    }
+
+    try {
+      const paragraphs = text.split(/\r\n|\r|\n/);
+      const wrappedParagraphs: string[] = [];
+
+      for (let p = 0; p < paragraphs.length; p += 1) {
+        const paragraph = paragraphs[p]!.replace(/ +/g, ' ').trim();
+        if (paragraph.length === 0) {
+          wrappedParagraphs.push('');
+          continue;
+        }
+
+        // Tokenize keeping ASCII runs (e.g. "1.12x", "+30%", "-1", "12°") and surrogate pairs atomic
+        const rawTokens = paragraph.match(CJK_WRAP_TOKEN_RE) ?? [paragraph];
+        const tokens: string[] = [];
+        for (let i = 0; i < rawTokens.length; i += 1) {
+          const tok = rawTokens[i]!;
+          if (CJK_NO_LINE_START.test(tok) && tokens.length > 0 && tokens[tokens.length - 1] !== ' ') {
+            tokens[tokens.length - 1] += tok;
+          } else if (CJK_NO_LINE_END.test(tok) && i + 1 < rawTokens.length) {
+            let glued = tok;
+            while (i + 1 < rawTokens.length && CJK_NO_LINE_END.test(rawTokens[i + 1]!)) {
+              i += 1;
+              glued += rawTokens[i]!;
+            }
+            if (i + 1 < rawTokens.length) {
+              i += 1;
+              glued += rawTokens[i]!;
+            }
+            tokens.push(glued);
+          } else {
+            tokens.push(tok);
+          }
+        }
+
+        const lines: string[] = [];
+        let currentLine = '';
+        for (let i = 0; i < tokens.length; i += 1) {
+          const tok = tokens[i]!;
+          if (currentLine.length === 0 && tok === ' ') {
+            continue;
+          }
+          const candidate = currentLine + tok;
+          const measuredWidth = currentLine.length === 0 ? 0 : ctx.measureText(candidate).width;
+          if (currentLine.length === 0 || (Number.isFinite(measuredWidth) && measuredWidth <= maxWidth)) {
+            currentLine = candidate;
+          } else {
+            lines.push(currentLine.trimEnd());
+            currentLine = tok === ' ' ? '' : tok;
+          }
+        }
+        if (currentLine.trimEnd().length > 0) {
+          lines.push(currentLine.trimEnd());
+        }
+        wrappedParagraphs.push(lines.join('\n'));
+      }
+
+      const wrapped = wrappedParagraphs.join('\n');
+      if (canCache) {
+        if (this.cjkWrapCache.size >= CJK_WRAP_CACHE_MAX_ENTRIES) {
+          const oldestKey = this.cjkWrapCache.keys().next().value;
+          if (oldestKey !== undefined) {
+            this.cjkWrapCache.delete(oldestKey);
+          }
+        }
+        this.cjkWrapCache.set(cacheKey, wrapped);
+      }
+      return wrapped;
+    } finally {
+      if (prevCtxFont !== undefined) {
+        ctx.font = prevCtxFont;
+      }
+    }
+  }
+
+  private resolvePhaserTextMetrics(
+    textObj: Phaser.GameObjects.Text,
+    fontSize: number,
+  ): Phaser.Types.GameObjects.Text.TextMetrics | undefined {
+    const host = textObj as unknown as CjkWrapTextHost;
+    const style = host.style;
+    const ctx = textObj?.context;
+    if (
+      !ctx ||
+      typeof ctx.measureText !== 'function' ||
+      typeof style?.setStyle !== 'function' ||
+      typeof style.fontFamily !== 'string'
+    ) {
+      return undefined;
+    }
+    const fontStr = this.buildPhaserFontString(
+      typeof style.fontStyle === 'string' ? style.fontStyle : '',
+      `${fontSize}px`,
+      style.fontFamily,
+    );
+    const testString =
+      typeof style.testString === 'string' && style.testString.length > 0
+        ? style.testString
+        : '|MÉqgy';
+    const metricsCacheKey = `${fontStr}|${testString}`;
+    const cached = this.textFontMetricsCache.get(metricsCacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const prevFont = ctx.font;
+    const prevBaseline = typeof ctx.textBaseline === 'string' ? ctx.textBaseline : undefined;
+    if (prevFont !== fontStr) {
+      ctx.font = fontStr;
+    }
+    if (prevBaseline !== undefined && prevBaseline !== 'alphabetic') {
+      ctx.textBaseline = 'alphabetic';
+    }
+    try {
+      const measured = ctx.measureText(testString);
+      if (
+        typeof measured.actualBoundingBoxAscent === 'number' &&
+        typeof measured.actualBoundingBoxDescent === 'number' &&
+        Number.isFinite(measured.actualBoundingBoxAscent) &&
+        Number.isFinite(measured.actualBoundingBoxDescent)
+      ) {
+        const metrics: Phaser.Types.GameObjects.Text.TextMetrics = {
+          ascent: measured.actualBoundingBoxAscent,
+          descent: measured.actualBoundingBoxDescent,
+          fontSize: measured.actualBoundingBoxAscent + measured.actualBoundingBoxDescent,
+        };
+        if (this.textFontMetricsCache.size >= TEXT_FONT_METRICS_CACHE_MAX_ENTRIES) {
+          const oldestKey = this.textFontMetricsCache.keys().next().value;
+          if (oldestKey !== undefined) {
+            this.textFontMetricsCache.delete(oldestKey);
+          }
+        }
+        this.textFontMetricsCache.set(metricsCacheKey, metrics);
+        return metrics;
+      }
+    } finally {
+      if (ctx.font !== prevFont) {
+        ctx.font = prevFont;
+      }
+      if (prevBaseline !== undefined && ctx.textBaseline !== prevBaseline) {
+        ctx.textBaseline = prevBaseline;
+      }
+    }
+    return undefined;
+  }
+
+  private measureWrappedTextHeight(
+    textObj: Phaser.GameObjects.Text,
+    text: string,
+    wrapWidth: number,
+    fontSize: number,
+    lineSpacing: number,
+    metrics?: Phaser.Types.GameObjects.Text.TextMetrics,
+  ): number {
+    if (text.length === 0) {
+      return 0;
+    }
+    const host = textObj as unknown as CjkWrapTextHost;
+    const style = host.style;
+    const isPhaserText =
+      typeof style?.setStyle === 'function' && typeof style.fontFamily === 'string';
+
+    let wrapped: string;
+    if (isPhaserText) {
+      const fontSizeStr = `${fontSize}px`;
+      const fontStr = this.buildPhaserFontString(
+        typeof style.fontStyle === 'string' ? style.fontStyle : '',
+        fontSizeStr,
+        style.fontFamily!,
+      );
+      wrapped = this.wrapCjkTextCore(text, textObj, wrapWidth, fontStr, fontSizeStr);
+    } else if (typeof host.fontSizePx === 'number') {
+      const prevFs = host.fontSizePx;
+      host.fontSizePx = fontSize;
+      try {
+        wrapped = this.wrapCjkTextCore(text, textObj, wrapWidth);
+      } finally {
+        host.fontSizePx = prevFs;
+      }
+    } else if (typeof host.fontSize === 'number') {
+      const prevFs = host.fontSize;
+      host.fontSize = fontSize;
+      try {
+        wrapped = this.wrapCjkTextCore(text, textObj, wrapWidth);
+      } finally {
+        host.fontSize = prevFs;
+      }
+    } else {
+      wrapped = this.wrapCjkTextCore(text, textObj, wrapWidth);
+    }
+
+    const lineCount = Math.max(1, this.countWrappedLines(wrapped));
+    const lineHeightRatio =
+      typeof host.cjkLineHeightRatio === 'number' && Number.isFinite(host.cjkLineHeightRatio)
+        ? host.cjkLineHeightRatio
+        : UPGRADE_SUMMARY_CJK_LINE_HEIGHT_RATIO;
+    const strokeThickness =
+      typeof style?.strokeThickness === 'number' && Number.isFinite(style.strokeThickness)
+        ? style.strokeThickness
+        : 0;
+    const lineHeight =
+      metrics !== undefined
+        ? metrics.fontSize + strokeThickness
+        : fontSize * lineHeightRatio + strokeThickness;
+    const padTop =
+      typeof host.padding?.top === 'number' && Number.isFinite(host.padding.top)
+        ? host.padding.top
+        : 0;
+    const padBottom =
+      typeof host.padding?.bottom === 'number' && Number.isFinite(host.padding.bottom)
+        ? host.padding.bottom
+        : 0;
+    const safeLineSpacing = Number.isFinite(lineSpacing) ? lineSpacing : 0;
+    return lineCount * lineHeight + Math.max(0, lineCount - 1) * safeLineSpacing + padTop + padBottom;
+  }
+
+  private applyTextStyleAndContent(
+    textObj: Phaser.GameObjects.Text,
+    text: string,
+    fontSize: number,
+    lineSpacing: number,
+    metrics?: Phaser.Types.GameObjects.Text.TextMetrics,
+    forceUpdate = false,
+  ): void {
+    const host = textObj as unknown as CjkWrapTextHost;
+    const style = host.style;
+    const textChanged = textObj.text !== text;
+
+    if (typeof style?.setStyle === 'function' && typeof host.updateText === 'function') {
+      const fontSizeStr = `${fontSize}px`;
+      const fontChanged = style.fontSize !== fontSizeStr;
+      const lsChanged = textObj.lineSpacing !== lineSpacing;
+      if (lsChanged) {
+        // Update lineSpacing property directly so only the final commit runs updateText()
+        textObj.lineSpacing = lineSpacing;
+      }
+      if (fontChanged) {
+        if (metrics !== undefined) {
+          // Silent style update with pre-measured exact metrics: 0 MeasureText, 0 updateText(), 0 GPU upload
+          style.setStyle({ fontSize: fontSizeStr, metrics }, false);
+        } else {
+          // Legacy fallback without actualBoundingBoxAscent
+          textObj.setFontSize(fontSize);
+          if (textChanged) {
+            textObj.setText(text);
+          }
+          return;
+        }
+      }
+      if (textChanged) {
+        textObj.setText(text);
+      } else if (fontChanged || lsChanged || forceUpdate) {
+        host.updateText.call(textObj);
+      }
+      return;
+    }
+
+    // Minimal test-stub path: update numeric fontSize/lineSpacing silently, then commit once
+    const lsChanged = textObj.lineSpacing !== lineSpacing;
+    textObj.lineSpacing = lineSpacing;
+    let fontChanged = false;
+    if (typeof host.fontSizePx === 'number') {
+      fontChanged = host.fontSizePx !== fontSize;
+      host.fontSizePx = fontSize;
+    } else if (typeof host.fontSize === 'number') {
+      fontChanged = host.fontSize !== fontSize;
+      host.fontSize = fontSize;
+    } else {
+      if (lsChanged && typeof textObj.setLineSpacing === 'function') {
+        textObj.setLineSpacing(lineSpacing);
+      }
+      textObj.setFontSize(fontSize);
+      if (textChanged || forceUpdate) {
+        textObj.setText(text);
+      }
+      return;
+    }
+
+    if (textChanged || forceUpdate) {
+      textObj.setText(text);
+    } else if (fontChanged || lsChanged) {
+      textObj.setFontSize(fontSize);
+    }
   }
 
   private hitTestUpgradeCard(px: number, py: number): number {
@@ -8842,6 +9186,8 @@ export class AshtideScene extends Phaser.Scene {
       this.muzzleFlashBrightCooldownMs = 0;
       this.prevHeatRatioForRedline = 0;
       this.resetUpgradeOverlayCache();
+      this.cjkWrapCache.clear();
+      this.textFontMetricsCache.clear();
       this.resetArmoryOverlayCache();
       this.resetPausedBackdropCache();
       this.lastOverlayHadGraphics = false;
@@ -27114,14 +27460,6 @@ export class AshtideScene extends Phaser.Scene {
       }
       let targetSummaryFs = summaryTiers[pickedTierIdx]![0];
       let targetSummaryLs = summaryTiers[pickedTierIdx]![1];
-      if (slot.summaryFontSizeApplied !== targetSummaryFs) {
-        slot.summaryText.setFontSize(targetSummaryFs);
-        slot.summaryFontSizeApplied = targetSummaryFs;
-      }
-      if (slot.summaryLineSpacingApplied !== targetSummaryLs) {
-        slot.summaryText.setLineSpacing(targetSummaryLs);
-        slot.summaryLineSpacingApplied = targetSummaryLs;
-      }
 
       // Procedural industrial card chrome: chamfered dark-steel surface, 6-archetype vector icon,
       // 3-tier rarity armor frame, rarity & synergy badge pills (zero arc / roundedRect / fillPath).
@@ -27224,9 +27562,48 @@ export class AshtideScene extends Phaser.Scene {
       slot.oneLinerText.setVisible(false);
 
       slot.summaryText.setPosition(bodyTextX, cardY + summaryOffsetY);
-      this.setTextIfChanged(slot.summaryText, cardFaceSummary);
-      // Real Canvas overflow guard: if measured Phaser Text height still exceeds availSummaryH,
-      // step down through smaller remaining font tiers until it fits cleanly inside the card.
+      // Pre-compute fitting tier purely via cached wrap & exact line metrics so we commit ONCE (0 redundant GPU uploads)
+      let summaryMetrics = this.resolvePhaserTextMetrics(slot.summaryText, targetSummaryFs);
+      let estSummaryH = this.measureWrappedTextHeight(
+        slot.summaryText,
+        cardFaceSummary,
+        UPGRADE_SUMMARY_WRAP_W,
+        targetSummaryFs,
+        targetSummaryLs,
+        summaryMetrics,
+      );
+      while (pickedTierIdx + 1 < summaryTiers.length && estSummaryH > availSummaryH) {
+        pickedTierIdx += 1;
+        const nextTier = summaryTiers[pickedTierIdx]!;
+        targetSummaryFs = nextTier[0];
+        targetSummaryLs = nextTier[1];
+        summaryMetrics = this.resolvePhaserTextMetrics(slot.summaryText, targetSummaryFs);
+        estSummaryH = this.measureWrappedTextHeight(
+          slot.summaryText,
+          cardFaceSummary,
+          UPGRADE_SUMMARY_WRAP_W,
+          targetSummaryFs,
+          targetSummaryLs,
+          summaryMetrics,
+        );
+      }
+      if (
+        slot.summaryText.text !== cardFaceSummary ||
+        slot.summaryFontSizeApplied !== targetSummaryFs ||
+        slot.summaryLineSpacingApplied !== targetSummaryLs
+      ) {
+        this.applyTextStyleAndContent(
+          slot.summaryText,
+          cardFaceSummary,
+          targetSummaryFs,
+          targetSummaryLs,
+          summaryMetrics,
+          false,
+        );
+        slot.summaryFontSizeApplied = targetSummaryFs;
+        slot.summaryLineSpacingApplied = targetSummaryLs;
+      }
+      // Defensive fallback guard if legacy Canvas metrics still report height > availSummaryH after commit
       while (
         pickedTierIdx + 1 < summaryTiers.length &&
         typeof slot.summaryText.height === 'number' &&
@@ -27237,11 +27614,17 @@ export class AshtideScene extends Phaser.Scene {
         const nextTier = summaryTiers[pickedTierIdx]!;
         targetSummaryFs = nextTier[0];
         targetSummaryLs = nextTier[1];
-        slot.summaryText.setFontSize(targetSummaryFs);
+        summaryMetrics = this.resolvePhaserTextMetrics(slot.summaryText, targetSummaryFs);
+        this.applyTextStyleAndContent(
+          slot.summaryText,
+          cardFaceSummary,
+          targetSummaryFs,
+          targetSummaryLs,
+          summaryMetrics,
+          false,
+        );
         slot.summaryFontSizeApplied = targetSummaryFs;
-        slot.summaryText.setLineSpacing(targetSummaryLs);
         slot.summaryLineSpacingApplied = targetSummaryLs;
-        slot.summaryText.setText(cardFaceSummary);
       }
       this.setColorIfChanged(slot.summaryText, isHovered ? '#f1f5f9' : '#dce4ee');
       slot.summaryText.setVisible(true);
@@ -27282,9 +27665,74 @@ export class AshtideScene extends Phaser.Scene {
       ) {
         let detailFs = layout.compact ? 11 : 12.5;
         let detailLs = layout.compact ? 1.5 : 3;
-        this.upgradeDetailBody.setFontSize(detailFs);
-        this.upgradeDetailBody.setLineSpacing(detailLs);
-        this.upgradeDetailBody.setText(detailMeta.detailSummary);
+        let detailMetrics = this.resolvePhaserTextMetrics(this.upgradeDetailBody, detailFs);
+        let estDetailH = this.measureWrappedTextHeight(
+          this.upgradeDetailBody,
+          detailMeta.detailSummary,
+          UPGRADE_DETAIL_WRAP_W,
+          detailFs,
+          detailLs,
+          detailMetrics,
+        );
+        while (detailFs > 9 && estDetailH > availDetailH) {
+          detailFs = Math.max(9, detailFs - 0.5);
+          detailLs = detailFs <= 10 ? 1 : Math.max(1, detailLs - 0.5);
+          detailMetrics = this.resolvePhaserTextMetrics(this.upgradeDetailBody, detailFs);
+          estDetailH = this.measureWrappedTextHeight(
+            this.upgradeDetailBody,
+            detailMeta.detailSummary,
+            UPGRADE_DETAIL_WRAP_W,
+            detailFs,
+            detailLs,
+            detailMetrics,
+          );
+        }
+        // Pure binary-search ellipsis clamp at the 9px floor (0 setText / 0 updateText / 0 GPU uploads)
+        let finalDetailText = detailMeta.detailSummary;
+        if (estDetailH > availDetailH) {
+          const raw = detailMeta.detailSummary;
+          let lo = 1;
+          let hi = raw.length - 1;
+          let best = '…';
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            let end = mid;
+            if (end > 0) {
+              const tailCode = raw.charCodeAt(end - 1);
+              if (tailCode >= 0xd800 && tailCode <= 0xdbff) {
+                end -= 1;
+              }
+            }
+            const candidate = `${raw
+              .slice(0, end)
+              .replace(UPGRADE_DETAIL_ELLIPSIS_TRAILING_PUNCT_RE, '')}…`;
+            const candH = this.measureWrappedTextHeight(
+              this.upgradeDetailBody,
+              candidate,
+              UPGRADE_DETAIL_WRAP_W,
+              detailFs,
+              detailLs,
+              detailMetrics,
+            );
+            if (candH <= availDetailH) {
+              best = candidate;
+              lo = mid + 1;
+            } else {
+              hi = mid - 1;
+            }
+          }
+          finalDetailText = best;
+        }
+        // Single commit: silent style + lineSpacing update, then one setText()/updateText() (1 GPU upload)
+        this.applyTextStyleAndContent(
+          this.upgradeDetailBody,
+          finalDetailText,
+          detailFs,
+          detailLs,
+          detailMetrics,
+          true,
+        );
+        // Defensive fallback only if a legacy Canvas lacks actualBoundingBoxAscent and measured height still exceeds box
         while (
           detailFs > 9 &&
           typeof this.upgradeDetailBody.height === 'number' &&
@@ -27293,11 +27741,16 @@ export class AshtideScene extends Phaser.Scene {
         ) {
           detailFs = Math.max(9, detailFs - 0.5);
           detailLs = detailFs <= 10 ? 1 : Math.max(1, detailLs - 0.5);
-          this.upgradeDetailBody.setFontSize(detailFs);
-          this.upgradeDetailBody.setLineSpacing(detailLs);
-          this.upgradeDetailBody.setText(detailMeta.detailSummary);
+          detailMetrics = this.resolvePhaserTextMetrics(this.upgradeDetailBody, detailFs);
+          this.applyTextStyleAndContent(
+            this.upgradeDetailBody,
+            finalDetailText,
+            detailFs,
+            detailLs,
+            detailMetrics,
+            true,
+          );
         }
-        // Defensive overflow ellipsis guard at the 9px floor so ultra-long copy never bleeds past panel bottom
         if (
           typeof this.upgradeDetailBody.height === 'number' &&
           Number.isFinite(this.upgradeDetailBody.height) &&
@@ -27331,7 +27784,9 @@ export class AshtideScene extends Phaser.Scene {
               hi = mid - 1;
             }
           }
-          this.upgradeDetailBody.setText(best);
+          if (this.upgradeDetailBody.text !== best) {
+            this.upgradeDetailBody.setText(best);
+          }
         }
         this.upgradeDetailAppliedText = detailMeta.detailSummary;
         this.upgradeDetailAppliedCompact = layout.compact;

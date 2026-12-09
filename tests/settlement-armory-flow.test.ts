@@ -252,6 +252,10 @@ const { MockSceneBase } = vi.hoisted(() => {
     public cjkWidthScale = 1;
     public cjkLineHeightRatio = 1.32;
     public setTextCalls = 0;
+    public measureTextCalls = 0;
+    public updateTextCalls = 0;
+    public setFontSizeCalls = 0;
+    public setLineSpacingCalls = 0;
     public readonly context: {
       measureText: (s: string) => { width: number };
     };
@@ -295,9 +299,10 @@ const { MockSceneBase } = vi.hoisted(() => {
       }
       this.context = {
         measureText: (s: string) => {
+          this.measureTextCalls += 1;
           let w = 0;
-          for (let i = 0; i < s.length; i += 1) {
-            const code = s.charCodeAt(i);
+          for (const ch of s) {
+            const code = ch.codePointAt(0) ?? 0;
             w +=
               code > 0xff
                 ? this.fontSizePx * this.cjkWidthScale
@@ -312,6 +317,7 @@ const { MockSceneBase } = vi.hoisted(() => {
     }
 
     private recomputeMetrics(): void {
+      this.updateTextCalls += 1;
       if (this.text.length === 0) {
         this.height = 0;
         return;
@@ -363,6 +369,7 @@ const { MockSceneBase } = vi.hoisted(() => {
       return this;
     }
     public setFontSize(size: number | string): this {
+      this.setFontSizeCalls += 1;
       const parsed = typeof size === 'number' ? size : Number.parseFloat(size);
       if (Number.isFinite(parsed)) {
         this.fontSizePx = parsed;
@@ -371,6 +378,7 @@ const { MockSceneBase } = vi.hoisted(() => {
       return this;
     }
     public setLineSpacing(v: number): this {
+      this.setLineSpacingCalls += 1;
       this.lineSpacing = v;
       this.recomputeMetrics();
       return this;
@@ -6048,6 +6056,16 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         cjkWidthScale: number;
         cjkLineHeightRatio: number;
         setTextCalls: number;
+        measureTextCalls: number;
+        updateTextCalls: number;
+        setFontSizeCalls: number;
+        setLineSpacingCalls: number;
+        style: {
+          wordWrap?: {
+            readonly width?: number;
+            readonly callback?: (text: string, textObj: unknown) => string;
+          };
+        };
       };
       upgradeHighlightRectScratch: { x: number; y: number; w: number; h: number };
       getUpgradeCardLayout: (choiceCount: number) => {
@@ -6302,12 +6320,498 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         expect(s.upgradeDetailBody.y + s.upgradeDetailBody.height).toBeLessThanOrEqual(
           panelBottom - 5 + 1e-4,
         );
+        const hasLoneSurrogate = (line: string): boolean => {
+          for (let i = 0; i < line.length; i += 1) {
+            const code = line.charCodeAt(i);
+            if (code >= 0xd800 && code <= 0xdbff) {
+              const next = i + 1 < line.length ? line.charCodeAt(i + 1) : 0;
+              if (next < 0xdc00 || next > 0xdfff) {
+                return true;
+              }
+              i += 1;
+            } else if (code >= 0xdc00 && code <= 0xdfff) {
+              return true;
+            }
+          }
+          return false;
+        };
+        const wrappedSurrogate = s.upgradeDetailBody.style.wordWrap!.callback!(
+          s.upgradeDetailBody.text,
+          s.upgradeDetailBody,
+        );
+        const wrappedSurrogateLines = wrappedSurrogate.split('\n');
+        expect(wrappedSurrogateLines.length).toBeGreaterThanOrEqual(2);
+        for (const wrappedLine of wrappedSurrogateLines) {
+          expect(
+            hasLoneSurrogate(wrappedLine),
+            `wrapped line must not contain lone high/low surrogate: ${JSON.stringify(wrappedLine)}`,
+          ).toBe(false);
+        }
       } finally {
         delete mutableMetaMap[surrogateId];
       }
     } finally {
       delete mutableMetaMap[syntheticId];
     }
+
+    s.events.emit('shutdown');
+  });
+
+  it('36. [Commit A2-1] wrapCjkText keeps UTF-16 surrogate pairs intact across line breaks and CJK punctuation', () => {
+    type A2SurrogateSceneAccess = SceneTestAccess & {
+      upgradeDetailBody: {
+        fontSizePx: number;
+        cjkWidthScale: number;
+      };
+      wrapCjkText: (text: string, textObj: unknown, maxWidth: number) => string;
+    };
+
+    const hasLoneSurrogate = (line: string): boolean => {
+      for (let i = 0; i < line.length; i += 1) {
+        const code = line.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          const next = i + 1 < line.length ? line.charCodeAt(i + 1) : 0;
+          if (next < 0xdc00 || next > 0xdfff) {
+            return true;
+          }
+          i += 1;
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as A2SurrogateSceneAccess;
+
+    // CJK no-line-start punctuation glued after astral emoji ('🔥，') must never tear \uD83D\n\uDD25
+    s.upgradeDetailBody.fontSizePx = 9;
+    s.upgradeDetailBody.cjkWidthScale = 1;
+    const punctSurrogateWrapped = s.wrapCjkText('甲乙🔥，丙', s.upgradeDetailBody, 27);
+    const punctSurrogateLines = punctSurrogateWrapped.split('\n');
+    expect(punctSurrogateLines).toEqual(['甲乙', '🔥，丙']);
+    for (const line of punctSurrogateLines) {
+      expect(hasLoneSurrogate(line)).toBe(false);
+    }
+
+    // Emoji-wider Canvas2D metrics (astral emoji 1.25em vs lone surrogate 0.6em) never split surrogate pairs
+    const emojiWideMock = {
+      context: {
+        font: '9px EmojiTestFont',
+        measureText: (str: string) => {
+          let w = 0;
+          for (const ch of str) {
+            const cp = ch.codePointAt(0) ?? 0;
+            w += cp > 0xffff ? 9 * 1.25 : cp >= 0xd800 && cp <= 0xdfff ? 9 * 0.6 : cp > 0xff ? 9 : 9 * 0.6;
+          }
+          return { width: w };
+        },
+      },
+    };
+    const emojiRepeat = '🔥热浪连锁…'.repeat(8);
+    for (const testW of [45, 46, 47, 48, 49, 50, 51, 52]) {
+      const wrapped = s.wrapCjkText(emojiRepeat, emojiWideMock, testW);
+      for (const line of wrapped.split('\n')) {
+        expect(hasLoneSurrogate(line), `width=${testW} must not tear surrogate: ${JSON.stringify(line)}`).toBe(false);
+      }
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('37. [Commit A2-2] wrapCjkText uses bounded <=256 cache (0 measureText on hit, font-key aware, cleared on shutdown)', () => {
+    type A2CacheSceneAccess = SceneTestAccess & {
+      upgradeDetailBody: {
+        fontSizePx: number;
+        cjkWidthScale: number;
+        measureTextCalls: number;
+      };
+      cjkWrapCache: Map<string, string>;
+      wrapCjkText: (text: string, textObj: unknown, maxWidth: number) => string;
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as A2CacheSceneAccess;
+
+    const cacheSample = '主炮命中预热焦区触发油气爆燃并对半径145%内目标造成灼烧与破甲。';
+    s.upgradeDetailBody.fontSizePx = 12.5;
+    s.upgradeDetailBody.cjkWidthScale = 1;
+    const measureBeforeCold = s.upgradeDetailBody.measureTextCalls;
+    const wrappedCold = s.wrapCjkText(cacheSample, s.upgradeDetailBody, 200);
+    expect(s.upgradeDetailBody.measureTextCalls).toBeGreaterThan(measureBeforeCold);
+
+    // Cache hit must perform 0 ctx.measureText calls
+    const measureBeforeHit = s.upgradeDetailBody.measureTextCalls;
+    const wrappedHit = s.wrapCjkText(cacheSample, s.upgradeDetailBody, 200);
+    expect(wrappedHit).toBe(wrappedCold);
+    expect(s.upgradeDetailBody.measureTextCalls - measureBeforeHit).toBe(0);
+
+    // Font size change must miss cache & re-measure at new width, then hit on repeat
+    s.upgradeDetailBody.fontSizePx = 9;
+    const measureBeforeResize = s.upgradeDetailBody.measureTextCalls;
+    const wrappedSmaller = s.wrapCjkText(cacheSample, s.upgradeDetailBody, 200);
+    expect(s.upgradeDetailBody.measureTextCalls).toBeGreaterThan(measureBeforeResize);
+    expect(wrappedSmaller.split('\n').length).toBeLessThanOrEqual(wrappedCold.split('\n').length);
+    const measureBeforeSecondHit = s.upgradeDetailBody.measureTextCalls;
+    expect(s.wrapCjkText(cacheSample, s.upgradeDetailBody, 200)).toBe(wrappedSmaller);
+    expect(s.upgradeDetailBody.measureTextCalls - measureBeforeSecondHit).toBe(0);
+
+    // Bounded size <= 256 under heavy churn and cleared cleanly on shutdown
+    expect(s.cjkWrapCache).toBeInstanceOf(Map);
+    for (let idx = 0; idx < 300; idx += 1) {
+      s.wrapCjkText(`缓存容量边界校验文本_${idx}_热浪过载`, s.upgradeDetailBody, 180);
+    }
+    expect(s.cjkWrapCache.size).toBeLessThanOrEqual(256);
+    expect(s.cjkWrapCache.size).toBeGreaterThan(0);
+
+    s.events.emit('shutdown');
+    expect(s.cjkWrapCache.size).toBe(0);
+  });
+
+  it('38. [Commit A2-3] upgrade detail panel eliminates 3x updateText and binary-search GPU re-uploads on StubText and Phaser-faithful Text', () => {
+    interface A2StubDetailBody {
+      x: number;
+      y: number;
+      text: string;
+      visible: boolean;
+      height: number;
+      fontSizePx: number;
+      lineSpacing: number;
+      cjkWidthScale: number;
+      cjkLineHeightRatio: number;
+      setTextCalls: number;
+      measureTextCalls: number;
+      updateTextCalls: number;
+      setFontSizeCalls: number;
+      setLineSpacingCalls: number;
+      context: { measureText: (s: string) => { width: number } };
+      style: {
+        color: string;
+        wordWrap?: {
+          readonly width?: number;
+          readonly callback?: (text: string, textObj: unknown) => string;
+        };
+      };
+    }
+
+    type A2DetailSceneAccess = SceneTestAccess & {
+      upgradeInputLockMs: number;
+      upgradeDetailAppliedText: string;
+      upgradeDetailAppliedCompact: boolean | null;
+      upgradeDetailBody: A2StubDetailBody;
+      wrapCjkText: (text: string, textObj: unknown, maxWidth: number) => string;
+      getUpgradeCardLayout: (choiceCount: number) => {
+        readonly compact: boolean;
+        readonly cardH: number;
+        readonly startY: number;
+        readonly gap: number;
+      };
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as A2DetailSceneAccess;
+
+    s.bannerTimerMs = 0;
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.upgradeInputLockMs = 0;
+    const layout = s.getUpgradeCardLayout(4);
+    expect(layout.compact).toBe(true);
+
+    const makeChoice = (id: string, name: string, summary: string) => ({
+      id,
+      name,
+      category: '主炮',
+      summary,
+      kind: 'rule_card' as const,
+    });
+    const realCardA = ALL_IMPLEMENTED_UPGRADE_CARDS[0]!;
+    const realCardB = ALL_IMPLEMENTED_UPGRADE_CARDS[1]!;
+    const realCardC = ALL_IMPLEMENTED_UPGRADE_CARDS[2]!;
+    const overflowId = 'synthetic-a2-detail-spike-stress';
+    const overflowSummary =
+      '开潮保底 14 护罩并跨潮保留（单持上限 24、搭泄压罩上限 36）· 低档每 2 击蓄 4 盾且单潮铸盾封顶 36 · 高档耗 6 盾启 0.4 秒超压重轰并附带 132% 伤、+18% 破甲与强震退 · 命中已预热焦区触发油气爆燃，对半径 145% 内目标造成剩余灼烧 165%+34 伤害与 50% 破甲，同目标受爆间隔 0.25 秒 · 过载连击两怪拴 5 秒痛链传导 50% 直伤，并在吸伤满 14 或护罩碎裂时放出半圆反震波（基础 65 + 1.2×吸伤，吸伤封顶 48，45% 破甲），附加高热卸压急冻锥与双哨近防测试超长文案防溢出保护条款。';
+    const mutableMetaMap = CARD_VISUAL_META_BY_ID as Record<string, CardVisualMeta>;
+    try {
+      mutableMetaMap[overflowId] = {
+        archetype: 'shield',
+        rarity: 'relic',
+        oneLiner: 'A2单次排版验证',
+        cardSummary: 'A2单次排版验证卡片。',
+        detailSummary: overflowSummary,
+        synergyPartnerIds: [],
+      };
+      s.sim.upgradeChoices = [
+        makeChoice(overflowId, '超长详情单次排版压测卡', overflowSummary),
+        makeChoice(realCardA.id, realCardA.name, realCardA.ruleHook.ruleChangeSummary),
+        makeChoice(realCardB.id, realCardB.name, realCardB.ruleHook.ruleChangeSummary),
+        makeChoice(realCardC.id, realCardC.name, realCardC.ruleHook.ruleChangeSummary),
+      ];
+      s.upgradeDetailBody.cjkWidthScale = 1;
+      s.upgradeDetailBody.cjkLineHeightRatio = 1.32;
+      s.upgradeDetailAppliedText = '';
+      s.upgradeDetailAppliedCompact = null;
+
+      // Hover overflow stress card (slot 0): shrinks 11->9 AND runs binary search ellipsis, yet commits ONCE!
+      const beforeOverflowSetText = s.upgradeDetailBody.setTextCalls;
+      const beforeOverflowUpdateText = s.upgradeDetailBody.updateTextCalls;
+      const beforeOverflowSetFs = s.upgradeDetailBody.setFontSizeCalls;
+      const beforeOverflowSetLs = s.upgradeDetailBody.setLineSpacingCalls;
+      s.aimX = 270;
+      s.aimY = layout.startY + layout.cardH * 0.5;
+      s.renderOverlays();
+
+      expect(s.upgradeDetailBody.fontSizePx).toBe(9);
+      expect(s.upgradeDetailBody.text.endsWith('…')).toBe(true);
+      expect(s.upgradeDetailBody.y + s.upgradeDetailBody.height).toBeLessThanOrEqual(815 + 87 - 5 + 1e-4);
+      expect(s.upgradeDetailBody.setTextCalls - beforeOverflowSetText).toBe(1);
+      expect(s.upgradeDetailBody.updateTextCalls - beforeOverflowUpdateText).toBe(1);
+      expect(s.upgradeDetailBody.setFontSizeCalls - beforeOverflowSetFs).toBe(0);
+      expect(s.upgradeDetailBody.setLineSpacingCalls - beforeOverflowSetLs).toBe(0);
+
+      // Hover real card (slot 1), switch away, then hover back to slot 1: warm cache yields 0 measureText calls!
+      s.aimY = layout.startY + (layout.cardH + layout.gap) * 1 + layout.cardH * 0.5;
+      s.renderOverlays();
+      s.aimY = layout.startY + (layout.cardH + layout.gap) * 2 + layout.cardH * 0.5;
+      s.renderOverlays();
+
+      const beforeWarmHoverMeasure = s.upgradeDetailBody.measureTextCalls;
+      const beforeWarmHoverSetText = s.upgradeDetailBody.setTextCalls;
+      const beforeWarmHoverUpdate = s.upgradeDetailBody.updateTextCalls;
+      s.aimY = layout.startY + (layout.cardH + layout.gap) * 1 + layout.cardH * 0.5;
+      s.renderOverlays();
+      expect(s.upgradeDetailBody.setTextCalls - beforeWarmHoverSetText).toBe(1);
+      expect(s.upgradeDetailBody.updateTextCalls - beforeWarmHoverUpdate).toBe(1);
+      expect(s.upgradeDetailBody.measureTextCalls - beforeWarmHoverMeasure).toBe(0);
+
+      // Verify Phaser-faithful TextStyle.setStyle(..., false) + updateText() + actualBoundingBoxAscent contract
+      const phaserMockFontFamily = '"Noto Sans SC", sans-serif';
+      let phaserUpdateTextCount = 0;
+      let phaserSilentSetStyleCount = 0;
+      let phaserEagerSetStyleCount = 0;
+      let phaserSetTextCount = 0;
+      let phaserSetFontSizeCount = 0;
+      let phaserSetLineSpacingCount = 0;
+      const phaserMock = {
+        x: 0,
+        y: 0,
+        text: '',
+        visible: false,
+        height: 0,
+        lineSpacing: 3,
+        padding: { top: 0, bottom: 0, left: 0, right: 0 },
+        canvas: {} as HTMLCanvasElement,
+        context: {
+          font: `12.5px ${phaserMockFontFamily}`,
+          measureText(str: string) {
+            const parsedFs = Number.parseFloat(this.font) || 12.5;
+            if (str === '|MÉqgy') {
+              return {
+                width: parsedFs * 4,
+                actualBoundingBoxAscent: parsedFs * 1.02,
+                actualBoundingBoxDescent: parsedFs * 0.3,
+              };
+            }
+            let w = 0;
+            for (const ch of str) {
+              const cp = ch.codePointAt(0) ?? 0;
+              w += cp > 0xff ? parsedFs : cp === 32 ? parsedFs * 0.34 : parsedFs * 0.6;
+            }
+            return { width: w };
+          },
+        },
+        style: {
+          fontFamily: phaserMockFontFamily,
+          fontSize: '12.5px' as string | number,
+          fontStyle: '',
+          strokeThickness: 0,
+          testString: '|MÉqgy',
+          metrics: { ascent: 12.5 * 1.02, descent: 12.5 * 0.3, fontSize: 12.5 * 1.32 },
+          syncFont(_canvas: HTMLCanvasElement, ctx: { font: string }) {
+            ctx.font = `${this.fontStyle ? `${this.fontStyle} ` : ''}${this.fontSize} ${this.fontFamily}`.trim();
+          },
+          setStyle(
+            next: { fontSize?: string | number; metrics?: { ascent: number; descent: number; fontSize: number } },
+            updateText = true,
+          ) {
+            if (next.fontSize !== undefined) {
+              this.fontSize = typeof next.fontSize === 'number' ? `${next.fontSize}px` : next.fontSize;
+            }
+            if (next.metrics !== undefined) {
+              this.metrics = { ...next.metrics };
+            }
+            if (updateText) {
+              phaserEagerSetStyleCount += 1;
+              phaserMock.updateText();
+            } else {
+              phaserSilentSetStyleCount += 1;
+            }
+            return phaserMock;
+          },
+        },
+        setPosition(x: number, y: number) {
+          this.x = x;
+          this.y = y;
+          return this;
+        },
+        setVisible(v: boolean) {
+          this.visible = v;
+          return this;
+        },
+        setFontSize(size: number | string) {
+          phaserSetFontSizeCount += 1;
+          this.style.setStyle({ fontSize: size }, true);
+          return this;
+        },
+        setLineSpacing(v: number) {
+          phaserSetLineSpacingCount += 1;
+          this.lineSpacing = v;
+          return this.updateText();
+        },
+        setText(t: string) {
+          phaserSetTextCount += 1;
+          if (t !== this.text) {
+            this.text = t;
+            this.updateText();
+          }
+          return this;
+        },
+        updateText() {
+          phaserUpdateTextCount += 1;
+          this.style.syncFont(this.canvas, this.context);
+          if (this.text.length === 0) {
+            this.height = 0;
+            return this;
+          }
+          const wrapped = s.wrapCjkText(this.text, this, 416);
+          const lineCount = wrapped.split('\n').length;
+          this.height =
+            lineCount * (this.style.metrics.fontSize + this.style.strokeThickness) +
+            Math.max(0, lineCount - 1) * this.lineSpacing +
+            this.padding.top +
+            this.padding.bottom;
+          return this;
+        },
+      };
+
+      const originalDetailBody = s.upgradeDetailBody;
+      try {
+        (s as unknown as { upgradeDetailBody: unknown }).upgradeDetailBody = phaserMock;
+        s.upgradeDetailAppliedText = '';
+        s.upgradeDetailAppliedCompact = null;
+
+        // 1) Overflow stress card on Phaser-faithful Text: 1 silent setStyle, 0 eager setStyle, 1 updateText!
+        s.aimY = layout.startY + layout.cardH * 0.5;
+        s.renderOverlays();
+        expect(phaserMock.style.fontSize).toBe('9px');
+        expect(phaserMock.lineSpacing).toBe(1);
+        expect(phaserMock.text.endsWith('…')).toBe(true);
+        expect(phaserMock.y + phaserMock.height).toBeLessThanOrEqual(815 + 87 - 5 + 1e-4);
+        expect(phaserUpdateTextCount).toBe(1);
+        expect(phaserSilentSetStyleCount).toBe(1);
+        expect(phaserEagerSetStyleCount).toBe(0);
+        expect(phaserSetFontSizeCount).toBe(0);
+        expect(phaserSetLineSpacingCount).toBe(0);
+        expect(phaserSetTextCount).toBe(1);
+
+        // 2) Same non-truncated card switching 4-card compact -> 3-card standard (text unchanged, fontSize/ls changed!):
+        //    must still trigger exactly 1 updateText() so real Phaser repaints at the new font size!
+        s.aimY = layout.startY + (layout.cardH + layout.gap) * 1 + layout.cardH * 0.5;
+        s.renderOverlays();
+        const cardAText = phaserMock.text;
+        const updatesBeforeModeSwitch = phaserUpdateTextCount;
+        s.sim.upgradeChoices = [
+          makeChoice(realCardA.id, realCardA.name, realCardA.ruleHook.ruleChangeSummary),
+          makeChoice(realCardB.id, realCardB.name, realCardB.ruleHook.ruleChangeSummary),
+          makeChoice(realCardC.id, realCardC.name, realCardC.ruleHook.ruleChangeSummary),
+        ];
+        const stdLayout = s.getUpgradeCardLayout(3);
+        s.aimY = stdLayout.startY + stdLayout.cardH * 0.5;
+        s.renderOverlays();
+        expect(phaserMock.text).toBe(cardAText);
+        expect(phaserMock.style.fontSize).toBe('12.5px');
+        expect(phaserMock.lineSpacing).toBe(3);
+        expect(phaserUpdateTextCount - updatesBeforeModeSwitch).toBe(1);
+      } finally {
+        (s as unknown as { upgradeDetailBody: unknown }).upgradeDetailBody = originalDetailBody;
+      }
+    } finally {
+      delete mutableMetaMap[overflowId];
+    }
+
+    // 3) Commit A2 hardening: direct wrapCjkText syncs stale ctx.font (including numeric style.fontSize)
+    //    and resolvePhaserTextMetrics enforces 'alphabetic' baseline + separates custom testString keys
+    const measuredFonts: string[] = [];
+    const measuredBaselines: string[] = [];
+    const ctxHardening = {
+      font: '20px sans-serif',
+      textBaseline: 'top',
+      measureText(str: string) {
+        measuredFonts.push(this.font);
+        measuredBaselines.push(this.textBaseline);
+        const pxMatch = /(\d+(?:\.\d+)?)px/.exec(this.font);
+        const px = pxMatch ? Number(pxMatch[1]) : 20;
+        const ascent = this.textBaseline === 'alphabetic' ? px * 0.8 : 0;
+        const descent = this.textBaseline === 'alphabetic' ? px * 0.2 : px;
+        return {
+          width: [...str].length * px,
+          actualBoundingBoxAscent: ascent,
+          actualBoundingBoxDescent: descent,
+        };
+      },
+    };
+    const styleHardening = {
+      fontFamily: 'sans-serif',
+      fontSize: 10 as number | string,
+      fontStyle: '',
+      testString: '|MÉqgy',
+      setStyle: () => undefined,
+    };
+    const hostHardening = {
+      context: ctxHardening,
+      style: styleHardening,
+    } as unknown as Phaser.GameObjects.Text;
+    const wrappedDesync = s.wrapCjkText('甲乙丙丁', hostHardening, 40);
+    // At 10px, 4 chars = 40px -> fits on 1 line; stale 20px would have wrapped into 2 lines!
+    expect(wrappedDesync).toBe('甲乙丙丁');
+    expect(ctxHardening.font).toBe('20px sans-serif');
+    expect(measuredFonts.every((f) => f === '10px sans-serif')).toBe(true);
+
+    const resolveMetrics = (
+      s as unknown as {
+        resolvePhaserTextMetrics: (
+          t: Phaser.GameObjects.Text,
+          fs: number,
+        ) => { ascent: number; descent: number; fontSize: number } | undefined;
+      }
+    ).resolvePhaserTextMetrics.bind(s);
+    measuredBaselines.length = 0;
+    const mDefault = resolveMetrics(hostHardening, 12);
+    expect(mDefault).toBeDefined();
+    expect(mDefault!.ascent).toBeCloseTo(9.6, 5);
+    expect(mDefault!.descent).toBeCloseTo(2.4, 5);
+    expect(ctxHardening.textBaseline).toBe('top');
+    expect(measuredBaselines).toEqual(['alphabetic']);
+
+    // Custom testString must not collide with default '|MÉqgy' cache key
+    styleHardening.testString = 'CUSTOM';
+    const countBeforeCustom = measuredBaselines.length;
+    const mCustom = resolveMetrics(hostHardening, 12);
+    expect(mCustom).toBeDefined();
+    expect(measuredBaselines.length).toBe(countBeforeCustom + 1);
 
     s.events.emit('shutdown');
   });
