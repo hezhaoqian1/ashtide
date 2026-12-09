@@ -23,3 +23,4 @@ export * from './turretAimPreview';
 export * from './ashlingVisuals';
 export * from './ashlingDebut';
 export * from './victoryOutro';
+export * from './knockbackFeedback';

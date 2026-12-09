@@ -106,9 +106,13 @@ import {
   DamageNumberPool,
   DenseDamageAggregator,
   HitFlashController,
+  HitRecoilController,
   HitstopController,
   HordeSpecialFxController,
   KillClusterer,
+  KnockbackAfterimagePool,
+  MIN_BOSS_KNOCKBACK_AFTERIMAGE_PX,
+  MIN_KNOCKBACK_AFTERIMAGE_PX,
   REDLINE_ENTER_FLASH_MS,
   SCRAP_MOLTEN_COLOR,
   THROTTLE_SWITCH_FLASH_MS,
@@ -123,6 +127,7 @@ import {
   countDamageNumberOverlaps,
   createBulwarkAuraToneScratch,
   createEnragedVisualToneScratch,
+  createHitRecoilOffsetScratch,
   createHorizonHordeScratch,
   createThrottleRedlineScratch,
   createVolatileCoreToneScratch,
@@ -176,6 +181,7 @@ import {
   type MutableBossWalkInLayout,
   type MutableEliteMarkerSpec,
   type MutableHitFlashState,
+  type MutableHitRecoilOffset,
   type MutableOptionalSimThrottleFields,
   type MutableThrottleRedlineState,
   type SwarmLodVisualFlags,
@@ -1299,6 +1305,34 @@ function drawAshencrownSpire(
       g.fillStyle(accentColor, accentAlpha);
       g.fillTriangle(mxL, myL, tx, ty, mxR, myR);
     }
+  } else if (clipBounds) {
+    fillClippedTriangleCanvas2D(
+      g,
+      bxL,
+      byL,
+      tx,
+      ty,
+      bxR,
+      byR,
+      clipBounds.minX,
+      clipBounds.maxX,
+      clipBounds.minY,
+      clipBounds.maxY,
+    );
+    g.fillStyle(accentColor, accentAlpha);
+    fillClippedTriangleCanvas2D(
+      g,
+      mxL,
+      myL,
+      tx,
+      ty,
+      mxR,
+      myR,
+      clipBounds.minX,
+      clipBounds.maxX,
+      clipBounds.minY,
+      clipBounds.maxY,
+    );
   } else {
     g.beginPath();
     g.moveTo(bxL, byL);
@@ -3664,6 +3698,36 @@ export class AshtideScene extends Phaser.Scene {
   };
   private readonly ashlingShatterPool = new AshlingShieldShatterPool();
   private readonly ashlingAuraCollapsePool = new AshlingAuraCollapsePool();
+  private readonly knockbackAfterimages = new KnockbackAfterimagePool();
+  private readonly hitRecoilController = new HitRecoilController();
+  private readonly hitRecoilScratch: MutableHitRecoilOffset = createHitRecoilOffsetScratch();
+  private readonly recoilPosScratch = {
+    x: 0,
+    y: 0,
+    squashX: 1,
+    squashY: 1,
+  };
+  private readonly knockbackParamsScratch = {
+    fromX: 0,
+    fromY: 0,
+    toX: 0,
+    toY: 0,
+    radius: 0,
+    isBoss: false,
+    isCrit: false,
+    isRedline: false,
+    tick: 0,
+  };
+  // Per-tick direct-hit & spatial AoE knockback metadata (zero-GC pre-allocated buffers)
+  // bit 0 = crit, bit 1 = redline, bit 2 = directly hit this tick
+  private readonly tickHitKnockbackMeta = new DenseIntKeyMap<number>(64);
+  private readonly tickKnockbackAoEXs = new Float64Array(16);
+  private readonly tickKnockbackAoEYs = new Float64Array(16);
+  private readonly tickKnockbackAoERadii = new Float64Array(16);
+  private tickKnockbackAoECount = 0;
+  private preStepBossCount = 0;
+  private tickHasNonBossDirectHit = false;
+  private tickHasBossKnockbackCandidate = false;
   private readonly ashlingDebutBanner = new AshlingDebutBannerController();
   private pendingDebutFallbackKind = '';
   private bannerSuppressedByDebut = false;
@@ -3759,6 +3823,7 @@ export class AshtideScene extends Phaser.Scene {
   private readonly pruneStaleHpTrailEntry = (_entry: HpTrailEntry, id: number): void => {
     if (!this.aliveIdScratch.has(id)) {
       this.releaseHpTrailEntry(id);
+      this.hitRecoilController.clearTarget(id);
       const cachedKey = this.idStringCache.get(id);
       if (cachedKey !== undefined) {
         this.hitFlashController.clearTarget(cachedKey);
@@ -4638,6 +4703,7 @@ export class AshtideScene extends Phaser.Scene {
                 this.midTickDisplacedCount = 0;
                 this.ashlingShatterPool.reset();
                 this.ashlingAuraCollapsePool.reset();
+                this.resetKnockbackFeedbackState();
                 this.ashlingDebutBanner.dismiss();
                 this.pendingDebutFallbackKind = '';
                 this.bannerSuppressedByDebut = false;
@@ -4859,6 +4925,7 @@ export class AshtideScene extends Phaser.Scene {
             this.leftClickBufferMs = 0;
           }
           const triggeredHitstop = this.consumeSimEvents(events);
+          this.detectKnockbackAfterimages();
           this.detectAshlingShieldShatters();
           this.checkAshlingDebutEmergence();
           this.seedHpTrails();
@@ -5188,6 +5255,18 @@ export class AshtideScene extends Phaser.Scene {
       sweep.active = false;
       sweep.bright = true;
     }
+    this.resetKnockbackFeedbackState();
+  }
+
+  private resetKnockbackFeedbackState(): void {
+    this.knockbackAfterimages.reset();
+    this.hitRecoilController.reset();
+    this.tickHitKnockbackMeta.clear();
+    this.tickKnockbackAoECount = 0;
+    this.preStepBossCount = 0;
+    this.tickHasNonBossDirectHit = false;
+    this.tickHasBossKnockbackCandidate = false;
+    this.asherMarkerClipScratch.minY = TOP_ENGAGE_Y;
   }
 
   private enterUpgradePhase(): void {
@@ -5347,7 +5426,12 @@ export class AshtideScene extends Phaser.Scene {
     this.preShieldedAegisCount = 0;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
+    this.preStepBossCount = 0;
     this.midTickDisplacedCount = 0;
+    this.tickHitKnockbackMeta.clear();
+    this.tickKnockbackAoECount = 0;
+    this.tickHasNonBossDirectHit = false;
+    this.tickHasBossKnockbackCandidate = false;
     const ashers = this.sim.ashers;
     let hasClimaxBoss = false;
     for (let i = 0; i < ashers.length; i += 1) {
@@ -5379,6 +5463,7 @@ export class AshtideScene extends Phaser.Scene {
         this.recordPrePierceBlockShieldId(a.id, a.x, a.y);
       }
       if (a.isBoss) {
+        this.preStepBossCount += 1;
         const tbKey = a.tidebringerId ?? a.kind;
         const tbDef = Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, tbKey)
           ? TIDEBRINGER_BY_ID[tbKey as TidebringerId]
@@ -5913,6 +5998,207 @@ export class AshtideScene extends Phaser.Scene {
     this.liveTickProjMinNextIds[count] = projId;
     this.liveTickProjMinNextVals[count] = minNext;
     this.liveTickProjMinNextCount = count + 1;
+  }
+
+  private recordTickHitKnockbackMeta(
+    id: number,
+    isCrit: boolean,
+    isRedline: boolean,
+    isBoss: boolean,
+  ): void {
+    const mask = 4 | (isCrit ? 1 : 0) | (isRedline ? 2 : 0);
+    const prev = this.tickHitKnockbackMeta.get(id) ?? 0;
+    this.tickHitKnockbackMeta.set(id, prev | mask);
+    if (isBoss) {
+      this.tickHasBossKnockbackCandidate = true;
+    } else {
+      this.tickHasNonBossDirectHit = true;
+    }
+  }
+
+  private recordTickKnockbackAoEZone(x: number, y: number, radius: number, hitCount: number): void {
+    if (
+      hitCount <= 0 ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(radius) ||
+      radius <= 0
+    ) {
+      return;
+    }
+    const idx = this.tickKnockbackAoECount;
+    if (idx < this.tickKnockbackAoEXs.length) {
+      this.tickKnockbackAoEXs[idx] = x;
+      this.tickKnockbackAoEYs[idx] = y;
+      this.tickKnockbackAoERadii[idx] = radius;
+      this.tickKnockbackAoECount = idx + 1;
+    }
+    if (this.preStepBossCount > 0) {
+      this.tickHasBossKnockbackCandidate = true;
+    }
+  }
+
+  private detectKnockbackAfterimages(): void {
+    const aoeCount = this.tickKnockbackAoECount;
+    const hasNonBossCandidate = this.tickHasNonBossDirectHit || aoeCount > 0;
+    const hasBossCandidate = this.tickHasBossKnockbackCandidate && this.preStepBossCount > 0;
+    if (
+      (!hasNonBossCandidate && !hasBossCandidate) ||
+      this.sim.phase === 'victory' ||
+      this.sim.phase === 'defeat'
+    ) {
+      this.tickHitKnockbackMeta.clear();
+      this.tickKnockbackAoECount = 0;
+      this.tickHasNonBossDirectHit = false;
+      this.tickHasBossKnockbackCandidate = false;
+      return;
+    }
+
+    const params = this.knockbackParamsScratch;
+    params.tick = this.sim.tick;
+    const nonBossCount = this.preStepNonBossCount;
+    if (hasNonBossCandidate && nonBossCount > 0) {
+      const ids = this.preStepNonBossIds;
+      const xs = this.preStepNonBossXs;
+      const ys = this.preStepNonBossYs;
+      const aoeXs = this.tickKnockbackAoEXs;
+      const aoeYs = this.tickKnockbackAoEYs;
+      const aoeRs = this.tickKnockbackAoERadii;
+      const minNonBossDy = MIN_KNOCKBACK_AFTERIMAGE_PX * 0.5;
+      for (let j = 0; j < nonBossCount; j += 1) {
+        const id = ids[j]!;
+        const flags = this.tickHitKnockbackMeta.get(id) ?? 0;
+        const directHit = (flags & 4) !== 0;
+        if (!directHit && aoeCount === 0) {
+          continue;
+        }
+        const live = this.findAsherById(id);
+        if (live === null || live.isBoss || live.hp <= 0 || live.y + live.radius <= TOP_ENGAGE_Y) {
+          continue;
+        }
+        const preY = ys[j]!;
+        if (preY - live.y < minNonBossDy) {
+          continue;
+        }
+        const preX = xs[j]!;
+        if (!directHit) {
+          // Spatially match pre-knockback position against recorded AoE blast zones so same-tick
+          // far-away AoEs never disable the Boss charge_interrupt bystander guard.
+          let insideAoE = false;
+          for (let k = 0; k < aoeCount; k += 1) {
+            const dx = preX - aoeXs[k]!;
+            const dy = preY - aoeYs[k]!;
+            const reach = aoeRs[k]! + live.radius + 4;
+            if (dx * dx + dy * dy <= reach * reach) {
+              insideAoE = true;
+              break;
+            }
+          }
+          if (!insideAoE) {
+            continue;
+          }
+        }
+        params.fromX = preX;
+        params.fromY = preY;
+        params.toX = live.x;
+        params.toY = live.y;
+        params.radius = live.radius;
+        params.isBoss = false;
+        params.isCrit = (flags & 1) !== 0;
+        params.isRedline = (flags & 2) !== 0;
+        if (this.knockbackAfterimages.recordKnockback(params)) {
+          this.hitRecoilController.ensureUpwardDirection(id);
+        }
+      }
+    }
+
+    if (hasBossCandidate) {
+      const ashers = this.sim.ashers;
+      const minBossDy = MIN_BOSS_KNOCKBACK_AFTERIMAGE_PX * 0.5;
+      for (let i = 0; i < ashers.length; i += 1) {
+        const a = ashers[i]!;
+        if (!a.isBoss || a.hp <= 0 || isBossEntering(a)) {
+          continue;
+        }
+        const preBoss = this.preStepAsherById.get(a.id);
+        if (preBoss === undefined || preBoss.y - a.y < minBossDy) {
+          continue;
+        }
+        const flags = this.tickHitKnockbackMeta.get(a.id) ?? 0;
+        params.fromX = preBoss.x;
+        params.fromY = preBoss.y;
+        params.toX = a.x;
+        params.toY = a.y;
+        params.radius = computeBossVisualRadius(a.radius);
+        params.isBoss = true;
+        params.isCrit = (flags & 1) !== 0;
+        params.isRedline = (flags & 2) !== 0;
+        if (this.knockbackAfterimages.recordKnockback(params)) {
+          this.hitRecoilController.ensureUpwardDirection(a.id);
+        }
+      }
+    }
+
+    this.tickHitKnockbackMeta.clear();
+    this.tickKnockbackAoECount = 0;
+    this.tickHasNonBossDirectHit = false;
+    this.tickHasBossKnockbackCandidate = false;
+  }
+
+  private resolveEntityHitRecoilInto(
+    asher: Asher,
+    baseX: number,
+    baseY: number,
+    out: { x: number; y: number; squashX: number; squashY: number },
+  ): void {
+    const safeBaseX = Number.isFinite(baseX) ? baseX : 0;
+    const safeBaseY = Number.isFinite(baseY) ? baseY : 0;
+    out.x = safeBaseX;
+    out.y = safeBaseY;
+    out.squashX = 1;
+    out.squashY = 1;
+    if (
+      !Number.isFinite(baseX) ||
+      !Number.isFinite(baseY) ||
+      this.hitRecoilController.activeCount <= 0 ||
+      (asher.isBoss && isBossEntering(asher))
+    ) {
+      return;
+    }
+    const recoil = this.hitRecoilController.sampleInto(asher.id, this.hitRecoilScratch);
+    if (!recoil.active) {
+      return;
+    }
+    const rawR = asher.isBoss ? computeBossVisualRadius(asher.radius) : asher.radius;
+    const baseR = Number.isFinite(rawR) && rawR > 0 ? rawR : 0;
+    const effRX = baseR * recoil.squashX;
+    const minX = Math.min(baseX, this.sim.world.roadLeft + effRX);
+    const maxX = Math.max(baseX, this.sim.world.roadRight - effRX);
+    const markerMinY =
+      Number.isFinite(this.asherMarkerClipScratch.minY) && this.asherMarkerClipScratch.minY > 0
+        ? this.asherMarkerClipScratch.minY
+        : TOP_ENGAGE_Y;
+    // Account for un-squashed top ornaments (elite top chevrons reach 1.28r + 1.9px;
+    // Flash-OFF nonFlashCue reaches (r + 2.5) + 1.6px) so recoil never pushes any part into Boss HUD / Law Badge.
+    const hasNonBossEliteTop =
+      !asher.isBoss &&
+      (asher.archetype === 'armored' ||
+        asher.archetype === 'splitter' ||
+        asher.archetype === 'spitter' ||
+        asher.archetype === 'warden');
+    const topClearancePad = asher.isBoss
+      ? baseR * 1.08 + 3.0
+      : hasNonBossEliteTop
+        ? Math.max(baseR * 1.3 + 2.5, baseR + 5.0)
+        : baseR + 5.0;
+    const minY = asher.isBoss
+      ? Math.min(baseY, (hasTidebringerRuleOverride(asher) ? 130 : 108) + topClearancePad)
+      : Math.min(baseY, markerMinY + topClearancePad);
+    const maxY = Math.max(baseY, this.sim.world.defenseLineY - 1);
+    out.x = clamp(baseX + recoil.offsetX, minX, maxX);
+    out.y = clamp(baseY + recoil.offsetY, minY, maxY);
+    out.squashX = recoil.squashX;
+    out.squashY = recoil.squashY;
   }
 
   private detectAshlingShieldShatters(): void {
@@ -8752,6 +9038,7 @@ export class AshtideScene extends Phaser.Scene {
       this.hordeSpecialFx.reset();
       this.ashlingShatterPool.reset();
       this.ashlingAuraCollapsePool.reset();
+      this.resetKnockbackFeedbackState();
       this.ashlingDebutBanner.reset();
       this.pendingDebutFallbackKind = '';
       this.bannerSuppressedByDebut = false;
@@ -11448,9 +11735,14 @@ export class AshtideScene extends Phaser.Scene {
           triggeredHitstop = true;
         }
       } else if (ev.type === 'mortar_detonate') {
+        this.recordTickKnockbackAoEZone(ev.x, ev.y, ev.radius, ev.hitCount);
         if (ev.hitCount >= 3 && this.hitstopController.trigger('kill')) {
           triggeredHitstop = true;
         }
+      } else if (ev.type === 'overheat_blast') {
+        this.recordTickKnockbackAoEZone(ev.x, ev.y, ev.radius, ev.hitCount);
+      } else if (ev.type === 'bulwark_slam' || ev.type === 'overkill_blast') {
+        this.recordTickKnockbackAoEZone(ev.x, ev.y, ev.radiusPx, ev.hitCount);
       } else if (ev.type === 'upgrade_picked') {
         hasUpgradePicked = true;
       } else if (ev.type === 'boss_phase_change') {
@@ -11462,6 +11754,7 @@ export class AshtideScene extends Phaser.Scene {
         ev.abilityKind === 'charge_interrupt' &&
         ev.phase === 'trigger'
       ) {
+        this.tickHasBossKnockbackCandidate = true;
         if (this.hitstopController.trigger('crit')) {
           triggeredHitstop = true;
         }
@@ -11628,6 +11921,15 @@ export class AshtideScene extends Phaser.Scene {
               ev.hardness,
               ev.armorMitigated > 0,
             );
+            if (liveAsher !== null) {
+              this.hitRecoilController.trigger(
+                ev.targetId,
+                ev.angle,
+                ev.hardness,
+                ev.isCrit,
+                liveAsher.isBoss === true,
+              );
+            }
             if (ev.hpDamage > 0) {
               const trail = this.hpTrailMap.get(ev.targetId);
               if (trail !== undefined) {
@@ -11707,6 +12009,14 @@ export class AshtideScene extends Phaser.Scene {
                     ? hasRedlineFireThisTick
                     : (this.sim.turret.inRedlineZone && !this.sim.turret.overheated) ||
                       this.hadRedlineProjectileInFlight;
+          if (!killedThisTick && liveAsher !== null) {
+            this.recordTickHitKnockbackMeta(
+              ev.targetId,
+              ev.isCrit,
+              isRedlineHit,
+              liveAsher.isBoss === true,
+            );
+          }
 
           const hitIdx = this.hitBatchView.length;
           let hitSlot = this.hitBatchPool[hitIdx];
@@ -11824,6 +12134,7 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'kill': {
           this.hitFlashController.clearTarget(this.getEntityIdKey(ev.targetId));
+          this.hitRecoilController.clearTarget(ev.targetId);
           this.idStringCache.delete(ev.targetId);
           this.releaseHpTrailEntry(ev.targetId);
           if (this.consumePreShieldedAegisId(ev.targetId)) {
@@ -12019,6 +12330,7 @@ export class AshtideScene extends Phaser.Scene {
           if (!isSelfBurn && (isBreachAttack || livingAttacker === null)) {
             // Breached or self-destructed enemy was removed from sim: clean up per-entity render state
             this.hitFlashController.clearTarget(this.getEntityIdKey(ev.targetId));
+            this.hitRecoilController.clearTarget(ev.targetId);
             this.idStringCache.delete(ev.targetId);
             this.releaseHpTrailEntry(ev.targetId);
           }
@@ -12738,6 +13050,7 @@ export class AshtideScene extends Phaser.Scene {
           this.killClusterer.reset();
           this.ashlingShatterPool.reset();
           this.ashlingAuraCollapsePool.reset();
+          this.resetKnockbackFeedbackState();
           this.ashlingDebutBanner.dismiss();
           this.hideAshlingDebutLabels();
           this.pendingDebutFallbackKind = '';
@@ -14549,6 +14862,7 @@ export class AshtideScene extends Phaser.Scene {
         this.aegisDischargeBrightCooldownMs - rawDtMs,
       );
     }
+    this.knockbackAfterimages.tickBrightCooldown(rawDtMs);
     if (this.overheatMisfireCooldownMs > 0 && effDtMs > 0) {
       this.overheatMisfireCooldownMs = Math.max(0, this.overheatMisfireCooldownMs - effDtMs);
     }
@@ -15103,6 +15417,12 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (this.ashlingAuraCollapsePool.isActive() && effDtMs > 0) {
       this.ashlingAuraCollapsePool.update(effDtMs);
+    }
+    if (this.knockbackAfterimages.activeCount > 0 && effDtMs > 0) {
+      this.knockbackAfterimages.update(effDtMs, false);
+    }
+    if (this.hitRecoilController.activeCount > 0 && effDtMs > 0) {
+      this.hitRecoilController.update(effDtMs);
     }
   }
 
@@ -16968,6 +17288,19 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
+    // Shared highway + active Boss HUD / Law Badge clearance clip bounds (used by Bulwark Aura, Pass 1/1.5/2/3 recoil & markers)
+    this.asherMarkerClipScratch.minX = this.sim.world.roadLeft;
+    this.asherMarkerClipScratch.maxX = this.sim.world.roadRight;
+    this.asherMarkerClipScratch.minY = bossBarActive
+      ? Math.max(TOP_ENGAGE_Y, lawBadgeActive ? 134 : 114)
+      : this.bossLawBadgeVisible
+        ? Math.max(TOP_ENGAGE_Y, 131)
+        : TOP_ENGAGE_Y;
+    this.asherMarkerClipScratch.maxY = this.sim.world.defenseLineY;
+    this.asherMarkerOptScratch.flashEnabled = this.accessibility.flashEnabled;
+    this.asherMarkerOptScratch.flashIntensity = worldFlashIntensity;
+    this.asherMarkerOptScratch.clipBounds = this.asherMarkerClipScratch;
+
     // Non-Boss ash-warder Bulwark Aura ground projection rings (strictly under ashers & damage numbers,
     // honoring ff69087 TOP_ENGAGE_Y sim guard, zero strokePath, zero per-frame allocations)
     const simPartingActive =
@@ -17027,7 +17360,7 @@ export class AshtideScene extends Phaser.Scene {
       const clampedWarderDr = clamp(auraDr, 0, 0.75);
       const pos = this.renderInterp.getAsherPos(asher, renderAlpha, this.interpPosScratch);
       let emDrawX = pos.x;
-      const emDrawY = pos.y;
+      let emDrawY = pos.y;
       if (partingIntensity > 0.01) {
         emDrawX += computePartingVisualOffsetX(
           pos.x,
@@ -17040,6 +17373,9 @@ export class AshtideScene extends Phaser.Scene {
           asher.radius,
         );
       }
+      this.resolveEntityHitRecoilInto(asher, emDrawX, emDrawY, this.recoilPosScratch);
+      emDrawX = this.recoilPosScratch.x;
+      emDrawY = this.recoilPosScratch.y;
       let slot = this.bulwarkEmitterPool[emitterCount];
       if (slot === undefined) {
         slot = {
@@ -17118,11 +17454,14 @@ export class AshtideScene extends Phaser.Scene {
         hasTidebringerRuleOverride(asher) ? 130 : undefined,
         this.bossWalkInScratch,
       );
+      this.resolveEntityHitRecoilInto(asher, pos.x, walkIn.renderY, this.recoilPosScratch);
+      const bossGroundX = this.recoilPosScratch.x;
+      const bossGroundY = this.recoilPosScratch.y;
       this.drawBossGroundLayer(
         g,
         asher,
-        pos.x,
-        walkIn.renderY,
+        bossGroundX,
+        bossGroundY,
         flashVisible,
         renderAlpha,
         bossWarn.corridorLaneX,
@@ -17133,18 +17472,11 @@ export class AshtideScene extends Phaser.Scene {
     this.bossInputScratch.tide = this.sim.tide;
     this.bossCacheAshersRef = this.sim.ashers;
 
+    // Pass 1.5 (Knockback Afterimages & Asphalt Skid Streaks): behind live ashers & Bosses, strictly clipped to highway + below Boss HUD, zero strokePath
+    if (this.knockbackAfterimages.activeCount > 0) {
+      this.knockbackAfterimages.render(g, this.asherMarkerClipScratch, this.accessibility);
+    }
     // Pass 2 (Non-Boss Ashers; collect tethered escorts into reusable scratch arrays so halos draw AFTER all fodder)
-    this.asherMarkerClipScratch.minX = this.sim.world.roadLeft;
-    this.asherMarkerClipScratch.maxX = this.sim.world.roadRight;
-    this.asherMarkerClipScratch.minY = bossBarActive
-      ? Math.max(TOP_ENGAGE_Y, lawBadgeActive ? 134 : 114)
-      : this.bossLawBadgeVisible
-        ? Math.max(TOP_ENGAGE_Y, 131)
-        : TOP_ENGAGE_Y;
-    this.asherMarkerClipScratch.maxY = this.sim.world.defenseLineY;
-    this.asherMarkerOptScratch.flashEnabled = this.accessibility.flashEnabled;
-    this.asherMarkerOptScratch.flashIntensity = worldFlashIntensity;
-    this.asherMarkerOptScratch.clipBounds = this.asherMarkerClipScratch;
     this.tetheredEscortScratch.length = 0;
     this.tetheredEscortDrawXScratch.length = 0;
     this.tetheredEscortDrawYScratch.length = 0;
@@ -17155,7 +17487,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       const pos = this.renderInterp.getAsherPos(asher, renderAlpha, this.interpPosScratch);
       let drawX = pos.x;
-      const drawY = pos.y;
+      let drawY = pos.y;
       if (partingIntensity > 0.01) {
         drawX += computePartingVisualOffsetX(
           pos.x,
@@ -17168,6 +17500,11 @@ export class AshtideScene extends Phaser.Scene {
           asher.radius,
         );
       }
+      this.resolveEntityHitRecoilInto(asher, drawX, drawY, this.recoilPosScratch);
+      drawX = this.recoilPosScratch.x;
+      drawY = this.recoilPosScratch.y;
+      const drawSquashX = this.recoilPosScratch.squashX;
+      const drawSquashY = this.recoilPosScratch.squashY;
       let lodTier = classifyHordeEntityLod(asher, activeCount, this.sim.world.defenseLineY);
       // Prevent 200-entity near-breach LOD cliff: keep at most 24 grunts full-detail when >60 active
       if (lodTier === 'standard' && activeCount > 60) {
@@ -17182,7 +17519,7 @@ export class AshtideScene extends Phaser.Scene {
       } else if (lodTier === 'elite') {
         eliteCount += 1;
       }
-      this.drawAsher(g, asher, drawX, drawY, activeCount, lodTier);
+      this.drawAsher(g, asher, drawX, drawY, activeCount, lodTier, false, drawSquashX, drawSquashY);
 
       if (asher.hp > 0 && asher.y + asher.radius > TOP_ENGAGE_Y) {
         const emberCharges = asher.emberChargeCount ?? 0;
@@ -17252,19 +17589,36 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
       const pos = this.renderInterp.getAsherPos(asher, renderAlpha, this.interpPosScratch);
+      const bossVisR = computeBossVisualRadius(asher.radius);
+      const bossHasRuleOverride = hasTidebringerRuleOverride(asher);
       const walkIn = computeBossWalkInRenderY(
         pos.y,
-        computeBossVisualRadius(asher.radius),
-        hasTidebringerRuleOverride(asher) ? 130 : undefined,
+        bossVisR,
+        bossHasRuleOverride ? 130 : undefined,
         this.bossWalkInScratch,
       );
+      this.resolveEntityHitRecoilInto(asher, pos.x, walkIn.renderY, this.recoilPosScratch);
+      const bossDrawX = this.recoilPosScratch.x;
+      const bossDrawY = this.recoilPosScratch.y;
+      const bossSquashX = this.recoilPosScratch.squashX;
+      const bossSquashY = this.recoilPosScratch.squashY;
       const lodTier = classifyHordeEntityLod(asher, activeCount, this.sim.world.defenseLineY);
       if (lodTier === 'swarm_lod') {
         swarmLodCount += 1;
       } else if (lodTier === 'elite') {
         eliteCount += 1;
       }
-      this.drawAsher(g, asher, pos.x, walkIn.renderY, activeCount, lodTier, true);
+      this.drawAsher(
+        g,
+        asher,
+        bossDrawX,
+        bossDrawY,
+        activeCount,
+        lodTier,
+        true,
+        bossSquashX,
+        bossSquashY,
+      );
 
       if (
         asher.hp > 0 &&
@@ -17282,9 +17636,9 @@ export class AshtideScene extends Phaser.Scene {
           this.asherMarkerOptScratch.flashIntensity = worldFlashIntensity;
           drawAsherExpansionMarkers(
             fx,
-            pos.x,
-            walkIn.renderY,
-            computeBossVisualRadius(asher.radius),
+            bossDrawX,
+            bossDrawY,
+            bossVisR,
             this.asherMarkerScratch as AsherExpansionMarkersInput,
             this.asherMarkerOptScratch as AsherMarkerDrawOptions,
           );
@@ -17324,7 +17678,7 @@ export class AshtideScene extends Phaser.Scene {
           ay = computeBossWalkInRenderY(
             posA.y,
             computeBossVisualRadius(asherA.radius),
-            undefined,
+            hasTidebringerRuleOverride(asherA) ? 130 : undefined,
             this.bossWalkInScratch,
           ).renderY;
         } else if (partingIntensity > 0.01) {
@@ -17339,6 +17693,9 @@ export class AshtideScene extends Phaser.Scene {
             asherA.radius,
           );
         }
+        this.resolveEntityHitRecoilInto(asherA, ax, ay, this.recoilPosScratch);
+        ax = this.recoilPosScratch.x;
+        ay = this.recoilPosScratch.y;
         const posB = this.renderInterp.getAsherPos(asherB, renderAlpha, this.interpPosScratch);
         let bx = posB.x;
         let by = posB.y;
@@ -17346,7 +17703,7 @@ export class AshtideScene extends Phaser.Scene {
           by = computeBossWalkInRenderY(
             posB.y,
             computeBossVisualRadius(asherB.radius),
-            undefined,
+            hasTidebringerRuleOverride(asherB) ? 130 : undefined,
             this.bossWalkInScratch,
           ).renderY;
         } else if (partingIntensity > 0.01) {
@@ -17361,6 +17718,9 @@ export class AshtideScene extends Phaser.Scene {
             asherB.radius,
           );
         }
+        this.resolveEntityHitRecoilInto(asherB, bx, by, this.recoilPosScratch);
+        bx = this.recoilPosScratch.x;
+        by = this.recoilPosScratch.y;
         const tensionRatio = clamp(
           Math.hypot(bx - ax, by - ay) / PAIN_SHACKLE_TENSION_MAX_DIST_PX,
           0,
@@ -19053,7 +19413,7 @@ export class AshtideScene extends Phaser.Scene {
             this.interpPosScratch,
           );
           let ex = escortPos.x;
-          const ey = escortPos.y;
+          let ey = escortPos.y;
           if (partingIntensity > 0.01) {
             ex += computePartingVisualOffsetX(
               escortPos.x,
@@ -19066,6 +19426,9 @@ export class AshtideScene extends Phaser.Scene {
               escort.radius,
             );
           }
+          this.resolveEntityHitRecoilInto(escort, ex, ey, this.recoilPosScratch);
+          ex = this.recoilPosScratch.x;
+          ey = this.recoilPosScratch.y;
           const side = ex < cx ? -1 : 1;
           const startX = cx + side * r * 0.84;
           const startY = cy + r * 0.08;
@@ -19158,9 +19521,14 @@ export class AshtideScene extends Phaser.Scene {
       this.sim.world.defenseLineY,
     ),
     skipGroundAura = false,
+    squashX = 1,
+    squashY = 1,
   ): void {
     // Render Tidebringer Boss at >= 2.5x colossal scale (44px vs 17px normal crawler)
     const r = asher.isBoss ? computeBossVisualRadius(asher.radius) : asher.radius;
+    const sx = Number.isFinite(squashX) && squashX > 0 ? squashX : 1;
+    const sy = Number.isFinite(squashY) && squashY > 0 ? squashY : 1;
+    const hasSquash = sx !== 1 || sy !== 1;
     const isWarden = asher.isBoss || asher.archetype === 'warden';
     const isIronspine = asher.kind === 'tidebringer-ironspine';
     const isVeilcaster =
@@ -19301,29 +19669,33 @@ export class AshtideScene extends Phaser.Scene {
       const cx = renderX;
       const cy = renderY;
       const ro = r + 1.8;
-      HULL_VERTS_SCRATCH[0] = cx - ro * 0.72;
-      HULL_VERTS_SCRATCH[1] = cy - ro * 0.82;
-      HULL_VERTS_SCRATCH[2] = cx + ro * 0.72;
-      HULL_VERTS_SCRATCH[3] = cy - ro * 0.82;
-      HULL_VERTS_SCRATCH[4] = cx + ro * 0.96;
-      HULL_VERTS_SCRATCH[5] = cy + ro * 0.14;
+      const roX = ro * sx;
+      const roY = ro * sy;
+      HULL_VERTS_SCRATCH[0] = cx - roX * 0.72;
+      HULL_VERTS_SCRATCH[1] = cy - roY * 0.82;
+      HULL_VERTS_SCRATCH[2] = cx + roX * 0.72;
+      HULL_VERTS_SCRATCH[3] = cy - roY * 0.82;
+      HULL_VERTS_SCRATCH[4] = cx + roX * 0.96;
+      HULL_VERTS_SCRATCH[5] = cy + roY * 0.14;
       HULL_VERTS_SCRATCH[6] = cx;
-      HULL_VERTS_SCRATCH[7] = cy + ro * 1.14;
-      HULL_VERTS_SCRATCH[8] = cx - ro * 0.96;
-      HULL_VERTS_SCRATCH[9] = cy + ro * 0.14;
+      HULL_VERTS_SCRATCH[7] = cy + roY * 1.14;
+      HULL_VERTS_SCRATCH[8] = cx - roX * 0.96;
+      HULL_VERTS_SCRATCH[9] = cy + roY * 0.14;
       g.fillStyle(hullStroke, 1);
       fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
 
-      HULL_VERTS_SCRATCH[0] = cx - r * 0.72;
-      HULL_VERTS_SCRATCH[1] = cy - r * 0.82;
-      HULL_VERTS_SCRATCH[2] = cx + r * 0.72;
-      HULL_VERTS_SCRATCH[3] = cy - r * 0.82;
-      HULL_VERTS_SCRATCH[4] = cx + r * 0.96;
-      HULL_VERTS_SCRATCH[5] = cy + r * 0.14;
+      const rX = r * sx;
+      const rY = r * sy;
+      HULL_VERTS_SCRATCH[0] = cx - rX * 0.72;
+      HULL_VERTS_SCRATCH[1] = cy - rY * 0.82;
+      HULL_VERTS_SCRATCH[2] = cx + rX * 0.72;
+      HULL_VERTS_SCRATCH[3] = cy - rY * 0.82;
+      HULL_VERTS_SCRATCH[4] = cx + rX * 0.96;
+      HULL_VERTS_SCRATCH[5] = cy + rY * 0.14;
       HULL_VERTS_SCRATCH[6] = cx;
-      HULL_VERTS_SCRATCH[7] = cy + r * 1.14;
-      HULL_VERTS_SCRATCH[8] = cx - r * 0.96;
-      HULL_VERTS_SCRATCH[9] = cy + r * 0.14;
+      HULL_VERTS_SCRATCH[7] = cy + rY * 1.14;
+      HULL_VERTS_SCRATCH[8] = cx - rX * 0.96;
+      HULL_VERTS_SCRATCH[9] = cy + rY * 0.14;
       g.fillStyle(hullFill, 1);
       fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
 
@@ -19814,12 +20186,16 @@ export class AshtideScene extends Phaser.Scene {
 
     // Crisp hull outline + inner hull fill (zero strokePath/batchLine/earcut on WebGL and clipped Canvas2D non-Bosses / wall-hugging Bosses)
     let vCount: number;
+    // Boss hull vertices reach up to ~1.18r (Ironspine/Breachfang/Ashencrown) + stride + stroke width;
+    // use conservative 1.25x + 3px envelope so Canvas2D never enters the unclipped fillPath/strokePath branch near edges.
+    const bossHullExtentX = (r * 1.25 + hullStrokeWidth + 3) * sx;
+    const bossHullExtentY = (r * 1.25 + hullStrokeWidth + 3) * sy;
     const bossHullNeedsClip =
       isWarden &&
-      (cx - (r + hullStrokeWidth) < WORLD_HIGHWAY_CLIP_BOUNDS.minX ||
-        cx + (r + hullStrokeWidth) > WORLD_HIGHWAY_CLIP_BOUNDS.maxX ||
-        cy - (r + hullStrokeWidth) < WORLD_HIGHWAY_CLIP_BOUNDS.minY ||
-        cy + (r + hullStrokeWidth) > WORLD_HIGHWAY_CLIP_BOUNDS.maxY);
+      (cx - bossHullExtentX < WORLD_HIGHWAY_CLIP_BOUNDS.minX ||
+        cx + bossHullExtentX > WORLD_HIGHWAY_CLIP_BOUNDS.maxX ||
+        cy - bossHullExtentY < WORLD_HIGHWAY_CLIP_BOUNDS.minY ||
+        cy + bossHullExtentY > WORLD_HIGHWAY_CLIP_BOUNDS.maxY);
     if (hasFastTri || !isWarden || bossHullNeedsClip) {
       vCount = this.writeAsherHullVerts(
         asher,
@@ -19829,6 +20205,13 @@ export class AshtideScene extends Phaser.Scene {
         stride,
         HULL_VERTS_SCRATCH,
       );
+      if (hasSquash) {
+        for (let vi = 0; vi < vCount; vi += 1) {
+          const xi = vi * 2;
+          HULL_VERTS_SCRATCH[xi] = cx + (HULL_VERTS_SCRATCH[xi]! - cx) * sx;
+          HULL_VERTS_SCRATCH[xi + 1] = cy + (HULL_VERTS_SCRATCH[xi + 1]! - cy) * sy;
+        }
+      }
       const hullClipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
       g.fillStyle(hullStroke, 1);
       if (isArmored || asher.kind === 'ash-warder') {
@@ -19840,6 +20223,13 @@ export class AshtideScene extends Phaser.Scene {
       }
       // Keep inner hull vertices cached in HULL_VERTS_SCRATCH for optional hit-flash overlay below
       vCount = this.writeAsherHullVerts(asher, cx, cy, r, stride, HULL_VERTS_SCRATCH);
+      if (hasSquash) {
+        for (let vi = 0; vi < vCount; vi += 1) {
+          const xi = vi * 2;
+          HULL_VERTS_SCRATCH[xi] = cx + (HULL_VERTS_SCRATCH[xi]! - cx) * sx;
+          HULL_VERTS_SCRATCH[xi + 1] = cy + (HULL_VERTS_SCRATCH[xi + 1]! - cy) * sy;
+        }
+      }
       g.fillStyle(hullFill, 1);
       if (isArmored || asher.kind === 'ash-warder') {
         fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
@@ -19850,6 +20240,13 @@ export class AshtideScene extends Phaser.Scene {
       }
     } else {
       vCount = this.writeAsherHullVerts(asher, cx, cy, r, stride, HULL_VERTS_SCRATCH);
+      if (hasSquash) {
+        for (let vi = 0; vi < vCount; vi += 1) {
+          const xi = vi * 2;
+          HULL_VERTS_SCRATCH[xi] = cx + (HULL_VERTS_SCRATCH[xi]! - cx) * sx;
+          HULL_VERTS_SCRATCH[xi + 1] = cy + (HULL_VERTS_SCRATCH[xi + 1]! - cy) * sy;
+        }
+      }
       g.fillStyle(hullFill, 1);
       g.lineStyle(hullStrokeWidth, hullStroke, 1);
       g.beginPath();
@@ -20155,12 +20552,33 @@ export class AshtideScene extends Phaser.Scene {
               WORLD_HIGHWAY_CLIP_BOUNDS.maxY,
             );
           } else {
-            g.beginPath();
-            g.moveTo(bx1, by1);
-            g.lineTo(tx, ty);
-            g.lineTo(bx2, by2);
-            g.closePath();
-            g.fillPath();
+            fillClippedTriangleCanvas2D(
+              g,
+              bx1,
+              by1,
+              tx,
+              ty,
+              bx2,
+              by2,
+              WORLD_HIGHWAY_CLIP_BOUNDS.minX,
+              WORLD_HIGHWAY_CLIP_BOUNDS.maxX,
+              WORLD_HIGHWAY_CLIP_BOUNDS.minY,
+              WORLD_HIGHWAY_CLIP_BOUNDS.maxY,
+            );
+            g.fillStyle(fangInnerColor, 0.88);
+            fillClippedTriangleCanvas2D(
+              g,
+              cx + side * r * ((fangFlare + fangTipSpread) * 0.5),
+              cy + r * 0.72,
+              tx,
+              ty,
+              bx2,
+              by2,
+              WORLD_HIGHWAY_CLIP_BOUNDS.minX,
+              WORLD_HIGHWAY_CLIP_BOUNDS.maxX,
+              WORLD_HIGHWAY_CLIP_BOUNDS.minY,
+              WORLD_HIGHWAY_CLIP_BOUNDS.maxY,
+            );
           }
           fillThickLineFast(g, bx1, by1, tx, ty, 2.0, rimColor, 0.94, WORLD_HIGHWAY_CLIP_BOUNDS);
         }
@@ -21808,6 +22226,13 @@ export class AshtideScene extends Phaser.Scene {
             stride,
             HULL_VERTS_SCRATCH,
           );
+          if (hasSquash) {
+            for (let vi = 0; vi < cueCount; vi += 1) {
+              const xi = vi * 2;
+              HULL_VERTS_SCRATCH[xi] = cx + (HULL_VERTS_SCRATCH[xi]! - cx) * sx;
+              HULL_VERTS_SCRATCH[xi + 1] = cy + (HULL_VERTS_SCRATCH[xi + 1]! - cy) * sy;
+            }
+          }
           strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, cueCount, 3.2, 0x0d1015, cueAlpha * 0.72, WORLD_HIGHWAY_CLIP_BOUNDS);
           strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, cueCount, 2, cueColor, cueAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
           if (isArmored && asher.kind === 'slag-aegis' && asher.shield > 0) {
