@@ -12,6 +12,7 @@ import {
   selectCombatParticleSlot,
   type CombatParticlePriority,
   type CongestedSparkStyle,
+  type KillClusterOutput,
   type ParticleSlotLike,
 } from '../src/render/index.ts';
 import type { Asher, Projectile, SimEvent } from '../src/sim/types.ts';
@@ -25,6 +26,188 @@ interface RecordedTri {
   y2: number;
   color: number;
   alpha: number;
+}
+
+interface RecordedCanvas2DDraw {
+  kind: 'fillPath' | 'strokePath' | 'fillRect' | 'strokeRect' | 'fillCircle' | 'strokeCircle';
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  cx: number;
+  cy: number;
+  color: number;
+  alpha: number;
+  lineWidth: number;
+}
+
+class Canvas2DLayerRecordingMockGraphics {
+  fillColor = 0xffffff;
+  fillAlpha = 1;
+  lineColor = 0xffffff;
+  lineAlpha = 1;
+  lineWidth = 1;
+  depth = 0;
+  draws: RecordedCanvas2DDraw[] = [];
+  private pathXs: number[] = [];
+  private pathYs: number[] = [];
+
+  clear(): this {
+    this.draws.length = 0;
+    this.pathXs.length = 0;
+    this.pathYs.length = 0;
+    return this;
+  }
+  setDepth(d: number): this {
+    this.depth = d;
+    return this;
+  }
+  setScrollFactor(): this {
+    return this;
+  }
+  fillStyle(color: number, alpha = 1): this {
+    this.fillColor = color;
+    this.fillAlpha = alpha;
+    return this;
+  }
+  lineStyle(width: number, color: number, alpha = 1): this {
+    this.lineWidth = width;
+    this.lineColor = color;
+    this.lineAlpha = alpha;
+    return this;
+  }
+  fillRect(x: number, y: number, w: number, h: number): this {
+    const minX = Math.min(x, x + w);
+    const maxX = Math.max(x, x + w);
+    const minY = Math.min(y, y + h);
+    const maxY = Math.max(y, y + h);
+    this.draws.push({
+      kind: 'fillRect',
+      minX,
+      maxX,
+      minY,
+      maxY,
+      cx: (minX + maxX) * 0.5,
+      cy: (minY + maxY) * 0.5,
+      color: this.fillColor,
+      alpha: this.fillAlpha,
+      lineWidth: 0,
+    });
+    return this;
+  }
+  strokeRect(x: number, y: number, w: number, h: number): this {
+    const minX = Math.min(x, x + w);
+    const maxX = Math.max(x, x + w);
+    const minY = Math.min(y, y + h);
+    const maxY = Math.max(y, y + h);
+    this.draws.push({
+      kind: 'strokeRect',
+      minX,
+      maxX,
+      minY,
+      maxY,
+      cx: (minX + maxX) * 0.5,
+      cy: (minY + maxY) * 0.5,
+      color: this.lineColor,
+      alpha: this.lineAlpha,
+      lineWidth: this.lineWidth,
+    });
+    return this;
+  }
+  fillCircle(x: number, y: number, r: number): this {
+    this.draws.push({
+      kind: 'fillCircle',
+      minX: x - r,
+      maxX: x + r,
+      minY: y - r,
+      maxY: y + r,
+      cx: x,
+      cy: y,
+      color: this.fillColor,
+      alpha: this.fillAlpha,
+      lineWidth: 0,
+    });
+    return this;
+  }
+  strokeCircle(x: number, y: number, r: number): this {
+    this.draws.push({
+      kind: 'strokeCircle',
+      minX: x - r,
+      maxX: x + r,
+      minY: y - r,
+      maxY: y + r,
+      cx: x,
+      cy: y,
+      color: this.lineColor,
+      alpha: this.lineAlpha,
+      lineWidth: this.lineWidth,
+    });
+    return this;
+  }
+  beginPath(): this {
+    this.pathXs.length = 0;
+    this.pathYs.length = 0;
+    return this;
+  }
+  moveTo(x: number, y: number): this {
+    this.pathXs.push(x);
+    this.pathYs.push(y);
+    return this;
+  }
+  lineTo(x: number, y: number): this {
+    this.pathXs.push(x);
+    this.pathYs.push(y);
+    return this;
+  }
+  closePath(): this {
+    return this;
+  }
+  fillPath(): this {
+    if (this.pathXs.length > 0) {
+      const minX = Math.min(...this.pathXs);
+      const maxX = Math.max(...this.pathXs);
+      const minY = Math.min(...this.pathYs);
+      const maxY = Math.max(...this.pathYs);
+      this.draws.push({
+        kind: 'fillPath',
+        minX,
+        maxX,
+        minY,
+        maxY,
+        cx: (minX + maxX) * 0.5,
+        cy: (minY + maxY) * 0.5,
+        color: this.fillColor,
+        alpha: this.fillAlpha,
+        lineWidth: 0,
+      });
+    }
+    return this;
+  }
+  strokePath(): this {
+    if (this.pathXs.length > 0) {
+      const minX = Math.min(...this.pathXs);
+      const maxX = Math.max(...this.pathXs);
+      const minY = Math.min(...this.pathYs);
+      const maxY = Math.max(...this.pathYs);
+      this.draws.push({
+        kind: 'strokePath',
+        minX,
+        maxX,
+        minY,
+        maxY,
+        cx: (minX + maxX) * 0.5,
+        cy: (minY + maxY) * 0.5,
+        color: this.lineColor,
+        alpha: this.lineAlpha,
+        lineWidth: this.lineWidth,
+      });
+    }
+    return this;
+  }
+  generateTexture(): this {
+    return this;
+  }
+  destroy(): void {}
 }
 
 class LayerRecordingMockGraphics {
@@ -426,10 +609,10 @@ interface SceneInternals {
     flashEnabled: boolean;
     flashIntensity: number;
   };
-  worldGfx: LayerRecordingMockGraphics;
-  fxGfx: LayerRecordingMockGraphics;
-  reticleGfx: LayerRecordingMockGraphics;
-  hudGfx: LayerRecordingMockGraphics;
+  worldGfx: LayerRecordingMockGraphics | Canvas2DLayerRecordingMockGraphics;
+  fxGfx: LayerRecordingMockGraphics | Canvas2DLayerRecordingMockGraphics;
+  reticleGfx: LayerRecordingMockGraphics | Canvas2DLayerRecordingMockGraphics;
+  hudGfx: LayerRecordingMockGraphics | Canvas2DLayerRecordingMockGraphics;
   overheatReticleLabel: { depth: number };
   damageNumberRenderer: {
     baseGfx: { depth: number };
@@ -447,10 +630,19 @@ interface SceneInternals {
     color: number;
     alpha: number;
     bright: boolean;
+    highPriority: boolean;
     elapsedMs: number;
     lifeMs: number;
   }>;
-  blastBands: Array<{ active: boolean }>;
+  blastBands: Array<{
+    active: boolean;
+    leftX: number;
+    rightX: number;
+    startY: number;
+    endY: number;
+    elapsedMs: number;
+    lifeMs: number;
+  }>;
   chainSweeps: Array<{ active: boolean }>;
   barrageBoltPool: Array<{
     active: boolean;
@@ -482,29 +674,24 @@ interface SceneInternals {
   aimX: number;
   aimY: number;
   consumeSimEvents: (events: readonly SimEvent[]) => boolean;
+  updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
   renderWorld: (renderAlpha?: number) => void;
+  countActiveCombatParticles: () => number;
+  spawnParticle: (
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    size: number,
+    color: number,
+    lifeMs: number,
+    kind: 'spark' | 'shard' | 'steam',
+    clipToHighway?: boolean,
+    priority?: CombatParticlePriority,
+    knownActiveCombatCount?: number,
+  ) => boolean;
   emitOverheatSteamBurst: () => void;
-  emitAshCollapsePlume: (
-    cluster: {
-      x: number;
-      y: number;
-      spanRadius: number;
-      ringRadius: number;
-      ringAlpha: number;
-      ringCount: number;
-      shakePower: number;
-      angle: number;
-      count: number;
-      hasCrit: boolean;
-      isBoss: boolean;
-      tier: 'single' | 'sweep' | 'collapse';
-      particleBudget: number;
-      pointCount: number;
-      xs: number[];
-      ys: number[];
-    },
-    flashVisible: boolean,
-  ) => void;
+  emitAshCollapsePlume: (cluster: KillClusterOutput, flashVisible: boolean) => void;
   spawnImpactRing: (
     x: number,
     y: number,
@@ -514,6 +701,14 @@ interface SceneInternals {
     lifeMs: number,
     alpha?: number,
     bright?: boolean,
+    highPriority?: boolean,
+  ) => void;
+  spawnBlastBand: (
+    leftX: number,
+    rightX: number,
+    startY: number,
+    endY: number,
+    lifeMs: number,
   ) => void;
   spawnBarrageBoltFx: (sx: number, sy: number, ex: number, ey: number) => void;
 }
@@ -787,6 +982,130 @@ describe('vfxBudget pure logic (ART.md §5.2 80 hard cap & congestion taper)', (
     fillCongestedSparkStyle(Number.POSITIVE_INFINITY, scratch);
     expect(scratch.lengthScale).toBeCloseTo(0.62, 6);
     expect(scratch.widthPx).toBeCloseTo(1.5, 6);
+  });
+
+  it('hardens selectCombatParticleSlot and resolveMultiHitSparkCount against NaN, ±Infinity, and zero/negative caps/lifetimes (P1-1, P1-2, P1-3, P2-2)', () => {
+    // P2-2: resolveMultiHitSparkCount allows +Infinity remainingTickSparkBudget (treats as base) while rejecting NaN / -Infinity
+    expect(resolveMultiHitSparkCount(6, 0, 0, Number.POSITIVE_INFINITY, false)).toBe(6);
+    expect(resolveMultiHitSparkCount(10, 1, 10, Number.POSITIVE_INFINITY, true)).toBe(6);
+    expect(resolveMultiHitSparkCount(10, 0, 80, Number.POSITIVE_INFINITY, true)).toBe(2);
+    expect(resolveMultiHitSparkCount(6, 0, 0, Number.NEGATIVE_INFINITY, false)).toBe(0);
+    expect(resolveMultiHitSparkCount(6, 0, 0, Number.NaN, false)).toBe(0);
+
+    // P1-1: combatHardCap <= 0 and -Infinity MUST return -1 for combat particles (never evict active slots!)
+    const activePool: ParticleSlotLike[] = [
+      { active: true, kind: 'spark', priority: 1, elapsedMs: 100, lifeMs: 200 },
+      { active: false, kind: 'spark', priority: 1, elapsedMs: 0, lifeMs: 200 },
+    ];
+    expect(selectCombatParticleSlot(activePool, 0, 1, false, 1, 0)).toBe(-1);
+    expect(selectCombatParticleSlot(activePool, 0, 3, false, 1, 0)).toBe(-1);
+    expect(selectCombatParticleSlot(activePool, 0, 3, false, 0, -5)).toBe(-1);
+    expect(selectCombatParticleSlot(activePool, 0, 3, false, 0, 0.5)).toBe(-1);
+    expect(selectCombatParticleSlot(activePool, 0, 3, false, 0, Number.NEGATIVE_INFINITY)).toBe(-1);
+    // Steam bypasses combatHardCap <= 0 / -Infinity and still acquires idle slot 1
+    expect(selectCombatParticleSlot(activePool, 0, 3, true, 1, 0)).toBe(1);
+    expect(selectCombatParticleSlot(activePool, 0, 3, true, 1, Number.NEGATIVE_INFINITY)).toBe(1);
+
+    // P1-1: combatHardCap = +Infinity allows acquiring idle slots beyond default 80 up to len
+    const largePool: ParticleSlotLike[] = Array.from({ length: 100 }, (_, i) => ({
+      active: i < 85,
+      kind: 'spark',
+      priority: 1,
+      elapsedMs: i,
+      lifeMs: 200,
+    }));
+    expect(selectCombatParticleSlot(largePool, 0, 1, false, 85, Number.POSITIVE_INFINITY)).toBe(85);
+    // combatHardCap = NaN falls back to default 80 (evicts oldest active slot 84 instead of taking idle slot 85)
+    expect(selectCombatParticleSlot(largePool, 0, 1, false, 85, Number.NaN)).toBe(84);
+
+    // P1-2: invalid incomingPriority (NaN, 0, -1, ±Infinity) MUST return -1 and NEVER evict priority-3 slots
+    const p3Pool: ParticleSlotLike[] = [
+      { active: true, kind: 'spark', priority: 3, elapsedMs: 180, lifeMs: 200 },
+      { active: true, kind: 'steam', priority: 3, elapsedMs: 180, lifeMs: 200 },
+    ];
+    for (const badPrio of [Number.NaN, 0, -1, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(
+        selectCombatParticleSlot(p3Pool, 0, badPrio as CombatParticlePriority, false, 80, 80),
+      ).toBe(-1);
+      expect(
+        selectCombatParticleSlot(p3Pool, 0, badPrio as CombatParticlePriority, true, 80, 80),
+      ).toBe(-1);
+    }
+
+    // P1-2: corrupted NaN / ±Infinity slot.priority is sanitized to lowest priority 1 (never poisons eviction scan)
+    const poisonedCombatPool: ParticleSlotLike[] = [
+      { active: true, kind: 'spark', priority: Number.NaN as CombatParticlePriority, elapsedMs: 10, lifeMs: 200 },
+      { active: true, kind: 'spark', priority: 2, elapsedMs: 190, lifeMs: 200 },
+      { active: true, kind: 'spark', priority: 3, elapsedMs: 199, lifeMs: 200 },
+    ];
+    // Priority-1 caller evicts corrupted NaN-priority slot (sanitized to 1) and NEVER touches priority-2/3
+    expect(selectCombatParticleSlot(poisonedCombatPool, 0, 1, false, 3, 3)).toBe(0);
+    // Priority-3 caller still evicts corrupted slot (sanitized to 1) ahead of priority-2/3
+    expect(selectCombatParticleSlot(poisonedCombatPool, 0, 3, false, 3, 3)).toBe(0);
+    // Steam-full eviction loop also sanitizes NaN slot.priority to 1 without poisoning scan
+    const poisonedSteamPool: ParticleSlotLike[] = [
+      { active: true, kind: 'steam', priority: Number.NaN as CombatParticlePriority, elapsedMs: 10, lifeMs: 200 },
+      { active: true, kind: 'spark', priority: 3, elapsedMs: 199, lifeMs: 200 },
+    ];
+    expect(selectCombatParticleSlot(poisonedSteamPool, 0, 1, true, 2, 80)).toBe(0);
+    expect(selectCombatParticleSlot(poisonedSteamPool, 0, 2, true, 2, 80)).toBe(0);
+
+    // P1-3: resolveSlotProgress lifetime edge cases
+    // 1. lifeMs <= 0 or NaN or -Infinity -> evicted FIRST (+Infinity progress) ahead of nearly-expired finite slots
+    const zeroLifePool: ParticleSlotLike[] = [
+      { active: true, kind: 'spark', priority: 1, elapsedMs: 199, lifeMs: 200 },
+      { active: true, kind: 'spark', priority: 1, elapsedMs: 0, lifeMs: 0 },
+    ];
+    expect(selectCombatParticleSlot(zeroLifePool, 0, 1, false, 2, 2)).toBe(1);
+
+    const negLifePool: ParticleSlotLike[] = [
+      { active: true, kind: 'spark', priority: 1, elapsedMs: 199, lifeMs: 200 },
+      { active: true, kind: 'spark', priority: 1, elapsedMs: 0, lifeMs: -50 },
+    ];
+    expect(selectCombatParticleSlot(negLifePool, 0, 1, false, 2, 2)).toBe(1);
+
+    const nanLifePool: ParticleSlotLike[] = [
+      { active: true, kind: 'spark', priority: 1, elapsedMs: 199, lifeMs: 200 },
+      { active: true, kind: 'spark', priority: 1, elapsedMs: 0, lifeMs: Number.NaN },
+    ];
+    expect(selectCombatParticleSlot(nanLifePool, 0, 1, false, 2, 2)).toBe(1);
+
+    // 2. lifeMs = +Infinity with finite elapsedMs -> progress 0 (newest, never evicted before finite expiring slots)
+    const infLifePool: ParticleSlotLike[] = [
+      { active: true, kind: 'spark', priority: 1, elapsedMs: 500, lifeMs: Number.POSITIVE_INFINITY },
+      { active: true, kind: 'spark', priority: 1, elapsedMs: 10, lifeMs: 200 },
+    ];
+    expect(selectCombatParticleSlot(infLifePool, 0, 1, false, 2, 2)).toBe(1);
+
+    // 3. elapsedMs = +Infinity -> progress +Infinity (evicted FIRST even if lifeMs is +Infinity)
+    const infElapsedPool: ParticleSlotLike[] = [
+      { active: true, kind: 'spark', priority: 1, elapsedMs: 199, lifeMs: 200 },
+      { active: true, kind: 'spark', priority: 1, elapsedMs: Number.POSITIVE_INFINITY, lifeMs: Number.POSITIVE_INFINITY },
+    ];
+    expect(selectCombatParticleSlot(infElapsedPool, 0, 1, false, 2, 2)).toBe(1);
+
+    // 4. cursor = NaN / ±Infinity falls back safely to 0
+    const cursorPool: ParticleSlotLike[] = [
+      { active: false, kind: 'spark', priority: 1, elapsedMs: 0, lifeMs: 200 },
+      { active: false, kind: 'spark', priority: 1, elapsedMs: 0, lifeMs: 200 },
+    ];
+    expect(selectCombatParticleSlot(cursorPool, Number.NaN, 1, false, 0, 80)).toBe(0);
+    expect(selectCombatParticleSlot(cursorPool, Number.POSITIVE_INFINITY, 1, false, 0, 80)).toBe(0);
+    expect(selectCombatParticleSlot(cursorPool, Number.NEGATIVE_INFINITY, 1, false, 0, 80)).toBe(0);
+
+    // P2-2: activeCombatParticles = NaN (or +Infinity) is treated conservatively as hardCap (never activates idle slots past hardCap)
+    const mixedPool: ParticleSlotLike[] = [
+      { active: true, kind: 'spark', priority: 1, elapsedMs: 120, lifeMs: 200 },
+      { active: false, kind: 'spark', priority: 1, elapsedMs: 0, lifeMs: 200 },
+    ];
+    expect(selectCombatParticleSlot(mixedPool, 1, 1, false, Number.NaN, 80)).toBe(0);
+    expect(selectCombatParticleSlot(mixedPool, 1, 1, false, Number.POSITIVE_INFINITY, 80)).toBe(0);
+    // And when all active slots are higher priority and activeCombatParticles is NaN, returns -1 instead of taking idle slot!
+    const protectedWithIdle: ParticleSlotLike[] = [
+      { active: true, kind: 'spark', priority: 3, elapsedMs: 120, lifeMs: 200 },
+      { active: false, kind: 'spark', priority: 1, elapsedMs: 0, lifeMs: 200 },
+    ];
+    expect(selectCombatParticleSlot(protectedWithIdle, 1, 1, false, Number.NaN, 80)).toBe(-1);
   });
 });
 
@@ -1301,9 +1620,11 @@ describe('AshtideScene VFX budget enforcement & strict fxGfx layering', () => {
         isBoss: true,
         tier: 'sweep',
         particleBudget: 12,
-        pointCount: 3,
-        xs: [250, 270, 290],
-        ys: [330, 340, 350],
+        chainPointCount: 3,
+        chainPointsX: [250, 270, 290],
+        chainPointsY: [330, 340, 350],
+        calloutText: null,
+        colorHex: 0xfbbf24,
       },
       true,
     );
@@ -1329,9 +1650,11 @@ describe('AshtideScene VFX budget enforcement & strict fxGfx layering', () => {
         isBoss: false,
         tier: 'sweep',
         particleBudget: 10,
-        pointCount: 2,
-        xs: [260, 280],
-        ys: [355, 365],
+        chainPointCount: 2,
+        chainPointsX: [260, 280],
+        chainPointsY: [355, 365],
+        calloutText: null,
+        colorHex: 0xfbbf24,
       },
       true,
     );
@@ -1496,5 +1819,797 @@ describe('AshtideScene VFX budget enforcement & strict fxGfx layering', () => {
     // Both hits received full burstIdx=0 redline base count (10 sparks), NOT tapered 5 or capped to remaining 6!
     expect(requestedCounts).toEqual([10, 10]);
     expect(s.particles.filter((p) => p.active && p.kind === 'spark').length).toBe(10);
+  });
+
+  it('rejects non-positive/NaN lifeMs in spawnParticle and clears NaN-corrupted lifetimes in updateVisualEffects (P1-3)', () => {
+    const { s } = createSceneHarness();
+    s.sim.phase = 'combat';
+    for (const p of s.particles) {
+      p.active = false;
+    }
+
+    for (const badLife of [0, -100, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(s.spawnParticle(270, 360, 10, -10, 3, 0xffb347, badLife, 'spark', false, 1)).toBe(false);
+    }
+    expect(s.particles.some((p) => p.active)).toBe(false);
+
+    // Synthetically corrupt lifeMs / elapsedMs with NaN -> updateVisualEffects must immediately deactivate them
+    const p0 = s.particles[0]!;
+    p0.active = true;
+    p0.kind = 'spark';
+    p0.elapsedMs = 10;
+    p0.lifeMs = Number.NaN;
+
+    const p1 = s.particles[1]!;
+    p1.active = true;
+    p1.kind = 'shard';
+    p1.elapsedMs = Number.NaN;
+    p1.lifeMs = 200;
+
+    const p2 = s.particles[2]!;
+    p2.active = true;
+    p2.kind = 'spark';
+    p2.elapsedMs = 10;
+    p2.lifeMs = 200;
+
+    s.updateVisualEffects(16, 16, 0);
+    expect(p0.active).toBe(false);
+    expect(p1.active).toBe(false);
+    expect(p2.active).toBe(true);
+  });
+
+  it('preserves real unmocked burstIdx=0 crit budget at 80 priority-2 slots, scans countActiveCombatParticles <= 1x per 24-hit tick, and early-breaks rejected burst loops (P1-4, P2-4)', () => {
+    const { s } = createSceneHarness();
+    s.sim.phase = 'combat';
+    s.sim.projectiles = [];
+    s.sim.burnZones = [];
+    const target = makeAsher(9951, 270, 340);
+    s.sim.ashers = [target];
+
+    // 1. Real (unmocked!) budget-preservation test: pre-fill 80 priority-2 slots with elapsedMs = 100
+    for (let i = 0; i < s.particles.length; i += 1) {
+      const p = s.particles[i]!;
+      p.active = i < COMBAT_PARTICLE_HARD_CAP;
+      p.kind = 'spark';
+      p.priority = 2;
+      p.x = 200;
+      p.y = 300;
+      p.vx = 10;
+      p.vy = -10;
+      p.size = 3;
+      p.color = 0x112233;
+      p.alpha = 1;
+      p.elapsedMs = 100;
+      p.lifeMs = 240;
+    }
+
+    // Send a priority-1 normal hit followed by a priority-2 crit hit on the same tick WITHOUT mocking emitHitSparks:
+    // the normal hit drops cleanly at cap 80 without burning burstIdx=0, so the crit hit receives full burstIdx=0 (2 fresh sparks)
+    const countSpy1 = vi.spyOn(s, 'countActiveCombatParticles');
+    s.consumeSimEvents([
+      {
+        type: 'hit',
+        tick: 210,
+        targetId: target.id,
+        damage: 14,
+        hpDamage: 14,
+        shieldDamage: 0,
+        armorMitigated: 0,
+        isCrit: false,
+        hardness: 0.2,
+        flashMs: 80,
+        x: target.x,
+        y: target.y,
+        angle: -Math.PI / 2,
+        piercedCount: 0,
+      },
+      {
+        type: 'hit',
+        tick: 210,
+        targetId: target.id,
+        damage: 28,
+        hpDamage: 28,
+        shieldDamage: 0,
+        armorMitigated: 0,
+        isCrit: true,
+        hardness: 0.2,
+        flashMs: 80,
+        x: target.x,
+        y: target.y,
+        angle: -Math.PI / 2,
+        piercedCount: 0,
+      },
+    ]);
+    const freshlySpawned = s.particles.filter((p) => p.active && p.elapsedMs === 0);
+    expect(freshlySpawned.length).toBe(2);
+    expect(countSpy1.mock.calls.length).toBeLessThanOrEqual(1);
+    countSpy1.mockRestore();
+
+    // 2. Zero O(H*N) repeat scan across 24 hits in one consumeSimEvents (both at cap 80 and sparse)
+    const twentyFourHits: SimEvent[] = Array.from({ length: 24 }, (_, i) => ({
+      type: 'hit',
+      tick: 211,
+      targetId: target.id,
+      damage: 14,
+      hpDamage: 14,
+      shieldDamage: 0,
+      armorMitigated: 0,
+      isCrit: i === 23,
+      hardness: 0.2,
+      flashMs: 80,
+      x: target.x,
+      y: target.y,
+      angle: -Math.PI / 2,
+      piercedCount: i,
+    }));
+
+    const capScanSpy = vi.spyOn(s, 'countActiveCombatParticles');
+    s.consumeSimEvents(twentyFourHits);
+    expect(capScanSpy.mock.calls.length).toBeLessThanOrEqual(1);
+    capScanSpy.mockRestore();
+
+    for (const p of s.particles) {
+      p.active = false;
+    }
+    const sparseScanSpy = vi.spyOn(s, 'countActiveCombatParticles');
+    s.consumeSimEvents(twentyFourHits);
+    expect(sparseScanSpy.mock.calls.length).toBeLessThanOrEqual(1);
+    sparseScanSpy.mockRestore();
+
+    // 3. Early-break on rejected spawnParticle in burst loops (80 priority-3 pool rejects priority-2 mortar burst on 1st attempt)
+    for (let i = 0; i < s.particles.length; i += 1) {
+      const p = s.particles[i]!;
+      p.active = i < COMBAT_PARTICLE_HARD_CAP;
+      p.kind = 'spark';
+      p.priority = 3;
+      p.elapsedMs = 10;
+      p.lifeMs = 240;
+    }
+    const spawnSpy = vi.spyOn(s, 'spawnParticle');
+    s.consumeSimEvents([
+      {
+        type: 'mortar_detonate',
+        tick: 212,
+        x: 270,
+        y: 350,
+        radius: 68,
+        damage: 45,
+        hitCount: 3,
+        burnDurationTicks: 120,
+      },
+    ]);
+    expect(spawnSpy.mock.calls.length).toBe(1);
+    spawnSpy.mockClear();
+
+    // Real unmocked emitHitSparks on 80 priority-3 pool also early-breaks on 1st rejected spawnParticle (instead of looping 2x)
+    s.consumeSimEvents([
+      {
+        type: 'hit',
+        tick: 213,
+        targetId: target.id,
+        damage: 30,
+        hpDamage: 30,
+        shieldDamage: 0,
+        armorMitigated: 0,
+        isCrit: true,
+        hardness: 0.2,
+        flashMs: 80,
+        x: target.x,
+        y: target.y,
+        angle: -Math.PI / 2,
+        piercedCount: 0,
+      },
+    ]);
+    expect(spawnSpy.mock.calls.length).toBe(1);
+    spawnSpy.mockRestore();
+  });
+
+  it('draws high-priority tactical/Boss impactRings in Layer 5 ABOVE blastBands/projectiles/sparks while keeping routine impactRings in Layer 2 (P1-5)', () => {
+    const { s, fxGfx, reticleGfx } = createSceneHarness();
+    s.sim.phase = 'combat';
+    s.sim.projectiles = [];
+    s.sim.burnZones = [];
+    s.muzzleFlash.remainingMs = 0;
+    s.hordeSpecialFx.reset();
+    for (const r of s.impactRings) r.active = false;
+    for (const b of s.blastBands) b.active = false;
+    for (const c of s.chainSweeps) c.active = false;
+    for (const b of s.barrageBoltPool) b.active = false;
+    for (const p of s.particles) p.active = false;
+    s.accessibility = {
+      shakeEnabled: true,
+      shakeIntensity: 1,
+      flashEnabled: true,
+      flashIntensity: 1,
+    };
+
+    const boss = makeAsher(9501, 270, 320, {
+      kind: 'tidebringer-ironspine',
+      isBoss: true,
+      radius: 44,
+    });
+    s.sim.ashers = [boss];
+
+    // Verify event-driven semantic classification of highPriority impactRings
+    s.consumeSimEvents([
+      {
+        type: 'mortar_detonate',
+        tick: 220,
+        x: 150,
+        y: 260,
+        radius: 40,
+        damage: 30,
+        hitCount: 1,
+        burnDurationTicks: 60,
+      },
+      {
+        type: 'boss_ability',
+        tick: 220,
+        targetId: boss.id,
+        kind: 'tidebringer-ironspine',
+        abilityKind: 'heat_flare',
+        phase: 'trigger',
+        x: 390,
+        y: 260,
+        value: 20,
+      },
+      {
+        type: 'turret_hit',
+        tick: 220,
+        targetId: boss.id,
+        damage: 0,
+        remainingHp: s.sim.hp,
+        sourceX: 390,
+        sourceY: s.sim.world.defenseLineY,
+        attackKind: 'melee',
+      },
+    ]);
+    const mortarRing = s.impactRings.find((r) => r.active && Math.abs(r.x - 150) < 1);
+    const heatFlareBossRing = s.impactRings.find((r) => r.active && Math.abs(r.x - 390) < 1 && Math.abs(r.y - 260) < 1);
+    const heatFlareTurretRing = s.impactRings.find(
+      (r) => r.active && Math.abs(r.x - s.sim.turret.x) < 1 && Math.abs(r.y - s.sim.turret.y) < 1,
+    );
+    const bossMeleeRing = s.impactRings.find(
+      (r) => r.active && Math.abs(r.x - 390) < 1 && Math.abs(r.y - s.sim.world.defenseLineY) < 1 && r.endRadius === 74,
+    );
+    const deflectRing = s.impactRings.find(
+      (r) => r.active && Math.abs(r.x - 390) < 1 && Math.abs(r.y - s.sim.world.defenseLineY) < 1 && r.endRadius === 44,
+    );
+    expect(mortarRing?.highPriority).toBe(false);
+    expect(heatFlareBossRing?.highPriority).toBe(true);
+    expect(heatFlareTurretRing?.highPriority).toBe(true);
+    expect(bossMeleeRing?.highPriority).toBe(true);
+    expect(deflectRing?.highPriority).toBe(true);
+
+    // Also verify ranged_barrage defense-line impacts, lunge_surge, shield_tether, charge_interrupt, rule_override, and overheat unlock rings are highPriority=true
+    for (const r of s.impactRings) r.active = false;
+    s.consumeSimEvents([
+      {
+        type: 'turret_hit',
+        tick: 221,
+        targetId: boss.id,
+        damage: 10,
+        remainingHp: Math.max(1, s.sim.hp - 10),
+        sourceX: 270,
+        sourceY: s.sim.world.defenseLineY,
+        attackKind: 'barrage',
+      },
+      {
+        type: 'boss_ability',
+        tick: 221,
+        targetId: boss.id,
+        kind: 'tidebringer-ironspine',
+        abilityKind: 'lunge_surge',
+        phase: 'trigger',
+        x: 220,
+        y: 300,
+        value: 1,
+      },
+      {
+        type: 'boss_ability',
+        tick: 221,
+        targetId: boss.id,
+        kind: 'tidebringer-ironspine',
+        abilityKind: 'shield_tether',
+        phase: 'trigger',
+        x: 260,
+        y: 300,
+        value: 0,
+      },
+      {
+        type: 'boss_ability',
+        tick: 221,
+        targetId: boss.id,
+        kind: 'tidebringer-ironspine',
+        abilityKind: 'charge_interrupt',
+        phase: 'trigger',
+        x: 300,
+        y: 300,
+        value: 0,
+        backfireShieldDamage: 120,
+      },
+      {
+        type: 'boss_ability',
+        tick: 221,
+        targetId: boss.id,
+        kind: 'tidebringer-ashencrown',
+        abilityKind: 'rule_override',
+        phase: 'trigger',
+        x: 340,
+        y: 300,
+        value: 3,
+      },
+      {
+        type: 'overheat',
+        tick: 221,
+        entered: false,
+      },
+    ]);
+    const tacticalActiveRings = s.impactRings.filter((r) => r.active);
+    expect(tacticalActiveRings.length).toBeGreaterThanOrEqual(8);
+    expect(tacticalActiveRings.every((r) => r.highPriority === true)).toBe(true);
+
+    // Routine single kill ring stays highPriority=false (Layer 2)
+    for (const r of s.impactRings) r.active = false;
+    s.consumeSimEvents([
+      {
+        type: 'kill',
+        tick: 222,
+        targetId: 9599,
+        x: 200,
+        y: 300,
+        radius: 14,
+        kind: 'ash-husk',
+        isBoss: false,
+        isSplit: false,
+        reward: 5,
+        overkillDamage: 4,
+        angle: -Math.PI / 2,
+        isCrit: false,
+      },
+    ]);
+    const killActiveRings = s.impactRings.filter((r) => r.active);
+    expect(killActiveRings.length).toBeGreaterThan(0);
+    expect(killActiveRings.every((r) => r.highPriority === false)).toBe(true);
+
+    // Clear and set up an unambiguous spatial layering probe across Layers 2 -> 6
+    for (const r of s.impactRings) r.active = false;
+    for (const b of s.blastBands) b.active = false;
+    for (const p of s.particles) p.active = false;
+    s.sim.ashers = [];
+
+    // Layer 2a: routine low-priority impactRing at (150, 260)
+    s.spawnImpactRing(150, 260, 12, 24, 0xff6b2b, 240, 0.85, true, false);
+    // Layer 2b: blastBand sweeping around y = 310
+    s.spawnBlastBand(100, 440, 300, 330, 340);
+    s.blastBands[0]!.elapsedMs = 100;
+    // Layer 3: player projectile at (230, 380)
+    s.sim.projectiles = [
+      {
+        id: 9502,
+        x: 230,
+        y: 380,
+        prevX: 230,
+        prevY: 395,
+        vx: 0,
+        vy: -900,
+        radius: 4,
+        damage: 14,
+        baseDamage: 14,
+        isCrit: false,
+        pierceLeft: 0,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        lifeTicks: 30,
+        hitIds: [],
+        weaponId: 'vulcan',
+        delivery: 'rapid_stream',
+      },
+    ];
+    // Layer 4: player spark at (330, 440)
+    const sp = s.particles[0]!;
+    sp.active = true;
+    sp.kind = 'spark';
+    sp.priority = 1;
+    sp.x = 330;
+    sp.y = 440;
+    sp.vx = 120;
+    sp.vy = 0;
+    sp.size = 4;
+    sp.color = 0xffb347;
+    sp.alpha = 1;
+    sp.elapsedMs = 0;
+    sp.lifeMs = 240;
+    sp.clipToHighway = true;
+    // Layer 5: high-priority Boss/tactical impactRing at (390, 520)
+    s.spawnImpactRing(390, 520, 14, 28, 0xf87171, 240, 0.9, true, true);
+    // Dedicated reticleGfx (depth 39.5 > fxGfx 20): reticle at (270, 660)
+    s.aimX = 270;
+    s.aimY = 660;
+
+    fxGfx.clear();
+    reticleGfx.clear();
+    s.renderWorld(1);
+
+    const indicesInBox = (
+      gfx: LayerRecordingMockGraphics,
+      minX: number,
+      maxX: number,
+      minY: number,
+      maxY: number,
+    ): number[] => {
+      const out: number[] = [];
+      for (let i = 0; i < gfx.triangles.length; i += 1) {
+        const t = gfx.triangles[i]!;
+        const cx = (t.x0 + t.x1 + t.x2) / 3;
+        const cy = (t.y0 + t.y1 + t.y2) / 3;
+        if (cx >= minX && cx <= maxX && cy >= minY && cy <= maxY) {
+          out.push(i);
+        }
+      }
+      return out;
+    };
+
+    const lowRingIdx = indicesInBox(fxGfx, 110, 190, 220, 295);
+    const blastBandIdx = indicesInBox(fxGfx, 100, 440, 296, 345);
+    const projIdx = indicesInBox(fxGfx, 215, 245, 355, 410);
+    const sparkIdx = indicesInBox(fxGfx, 300, 350, 425, 455);
+    const highRingIdx = indicesInBox(fxGfx, 350, 430, 480, 560);
+    const reticleOnFxIdx = indicesInBox(fxGfx, 245, 295, 635, 685);
+    const reticleIdx = indicesInBox(reticleGfx, 245, 295, 635, 685);
+
+    expect(lowRingIdx.length).toBeGreaterThan(0);
+    expect(blastBandIdx.length).toBeGreaterThan(0);
+    expect(projIdx.length).toBeGreaterThan(0);
+    expect(sparkIdx.length).toBeGreaterThan(0);
+    expect(highRingIdx.length).toBeGreaterThan(0);
+    expect(reticleOnFxIdx.length).toBe(0);
+    expect(reticleIdx.length).toBeGreaterThan(0);
+
+    expect(Math.max(...lowRingIdx)).toBeLessThan(Math.min(...blastBandIdx));
+    expect(Math.max(...blastBandIdx)).toBeLessThan(Math.min(...projIdx));
+    expect(Math.max(...projIdx)).toBeLessThan(Math.min(...sparkIdx));
+    expect(Math.max(...sparkIdx)).toBeLessThan(Math.min(...highRingIdx));
+    expect(reticleGfx.depth).toBeGreaterThan(fxGfx.depth);
+    expect(fxGfx.strokePathCount).toBe(0);
+    expect(reticleGfx.strokePathCount).toBe(0);
+  });
+
+  it('exempts priority-3 sparks from congestion slimming and enforces the 4px minimum length floor under Flash-ON and Flash-OFF (P2-1)', () => {
+    const { s, fxGfx } = createSceneHarness();
+    s.sim.phase = 'combat';
+    s.sim.ashers = [];
+    s.sim.projectiles = [];
+    s.sim.burnZones = [];
+    s.muzzleFlash.remainingMs = 0;
+    s.hordeSpecialFx.reset();
+    for (const r of s.impactRings) r.active = false;
+    for (const b of s.blastBands) b.active = false;
+    for (const c of s.chainSweeps) c.active = false;
+    for (const p of s.particles) p.active = false;
+    s.aimX = 270;
+    s.aimY = 760;
+
+    // Probe 0: small priority-1 spark (size = 2.2) at (220, 320) -> congested 2.2*2.4*0.62 = 3.2736 MUST clamp to 4px floor
+    const smallP1 = s.particles[0]!;
+    smallP1.active = true;
+    smallP1.kind = 'spark';
+    smallP1.priority = 1;
+    smallP1.x = 220;
+    smallP1.y = 320;
+    smallP1.vx = 100;
+    smallP1.vy = 0;
+    smallP1.size = 2.2;
+    smallP1.color = 0xffb347;
+    smallP1.alpha = 1;
+    smallP1.elapsedMs = 0;
+    smallP1.lifeMs = 240;
+    smallP1.clipToHighway = true;
+
+    // Probe 1: small priority-3 spark (size = 2.2) at (340, 320) -> exempt from slimming: length = 5.28, width = 2.0
+    const p3Spark = s.particles[1]!;
+    p3Spark.active = true;
+    p3Spark.kind = 'spark';
+    p3Spark.priority = 3;
+    p3Spark.x = 340;
+    p3Spark.y = 320;
+    p3Spark.vx = 100;
+    p3Spark.vy = 0;
+    p3Spark.size = 2.2;
+    p3Spark.color = 0x7dd3fc;
+    p3Spark.alpha = 1;
+    p3Spark.elapsedMs = 0;
+    p3Spark.lifeMs = 240;
+    p3Spark.clipToHighway = true;
+
+    // Congestion crowd: 68 total active sparks (>= 64)
+    for (let i = 2; i < 68; i += 1) {
+      const p = s.particles[i]!;
+      p.active = true;
+      p.kind = 'spark';
+      p.priority = 1;
+      p.x = 120 + (i % 5) * 20;
+      p.y = 520 + Math.floor(i / 5) * 4;
+      p.vx = 0;
+      p.vy = -100;
+      p.size = 3;
+      p.color = 0xfde047;
+      p.alpha = 1;
+      p.elapsedMs = 0;
+      p.lifeMs = 240;
+      p.clipToHighway = true;
+    }
+
+    const measureBox = (minX: number, maxX: number, centerY: number) => {
+      const tris = fxGfx.triangles.filter((t) => {
+        const cx = (t.x0 + t.x1 + t.x2) / 3;
+        const cy = (t.y0 + t.y1 + t.y2) / 3;
+        return cx >= minX && cx <= maxX && Math.abs(cy - centerY) <= 6;
+      });
+      expect(tris.length).toBe(2);
+      const xs = tris.flatMap((t) => [t.x0, t.x1, t.x2]);
+      const ys = tris.flatMap((t) => [t.y0, t.y1, t.y2]);
+      return {
+        length: Math.max(...xs) - Math.min(...xs),
+        width: Math.max(...ys) - Math.min(...ys),
+      };
+    };
+
+    for (const flashEnabled of [true, false]) {
+      s.accessibility = {
+        shakeEnabled: true,
+        shakeIntensity: 1,
+        flashEnabled,
+        flashIntensity: flashEnabled ? 1 : 0,
+      };
+      fxGfx.clear();
+      s.renderWorld(1);
+
+      const p1Dims = measureBox(200, 225, 320);
+      expect(p1Dims.length).toBeCloseTo(4, 3);
+      expect(p1Dims.width).toBeCloseTo(1.5, 3);
+
+      const p3Dims = measureBox(320, 345, 320);
+      expect(p3Dims.length).toBeCloseTo(2.2 * 2.4, 3);
+      expect(p3Dims.width).toBeCloseTo(2, 3);
+    }
+  });
+
+  it('maintains Canvas2D (!hasFastTri) layering order and spark slimming parity including 4px floor and priority-3 exemption (P1-5, P2-1, P2-4)', () => {
+    const { s } = createSceneHarness();
+    const worldCanvas = new Canvas2DLayerRecordingMockGraphics();
+    const fxCanvas = new Canvas2DLayerRecordingMockGraphics();
+    const reticleCanvas = new Canvas2DLayerRecordingMockGraphics();
+    const hudCanvas = new Canvas2DLayerRecordingMockGraphics();
+    worldCanvas.setDepth(s.worldGfx.depth);
+    fxCanvas.setDepth(s.fxGfx.depth);
+    reticleCanvas.setDepth(s.reticleGfx.depth);
+    hudCanvas.setDepth(s.hudGfx.depth);
+    s.worldGfx = worldCanvas;
+    s.fxGfx = fxCanvas;
+    s.reticleGfx = reticleCanvas;
+    s.hudGfx = hudCanvas;
+    s.sim.phase = 'combat';
+    s.sim.ashers = [];
+    s.sim.burnZones = [];
+    s.muzzleFlash.remainingMs = 0;
+    s.hordeSpecialFx.reset();
+    for (const r of s.impactRings) r.active = false;
+    for (const b of s.blastBands) b.active = false;
+    for (const c of s.chainSweeps) c.active = false;
+    for (const b of s.barrageBoltPool) b.active = false;
+    for (const p of s.particles) p.active = false;
+    s.accessibility = {
+      shakeEnabled: true,
+      shakeIntensity: 1,
+      flashEnabled: true,
+      flashIntensity: 1,
+    };
+
+    // 1. Canvas2D Layering parity: low impactRing < projectile < spark < high impactRing & barrage bolt < reticle
+    s.spawnImpactRing(150, 260, 12, 24, 0xfbbf24, 240, 0.85, true, false);
+    s.sim.projectiles = [
+      {
+        id: 9601,
+        x: 230,
+        y: 360,
+        prevX: 230,
+        prevY: 375,
+        vx: 0,
+        vy: -900,
+        radius: 4,
+        damage: 14,
+        baseDamage: 14,
+        isCrit: false,
+        pierceLeft: 0,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        lifeTicks: 30,
+        hitIds: [],
+        weaponId: 'vulcan',
+        delivery: 'rapid_stream',
+      },
+    ];
+    const sp = s.particles[0]!;
+    sp.active = true;
+    sp.kind = 'spark';
+    sp.priority = 1;
+    sp.x = 330;
+    sp.y = 400;
+    sp.vx = 100;
+    sp.vy = 0;
+    sp.size = 5;
+    sp.color = 0xffb347;
+    sp.alpha = 1;
+    sp.elapsedMs = 0;
+    sp.lifeMs = 240;
+    sp.clipToHighway = true;
+
+    s.spawnImpactRing(390, 480, 14, 28, 0xf87171, 240, 0.9, true, true);
+    s.spawnBarrageBoltFx(150, 460, 150, 600);
+    s.barrageBoltPool[0]!.elapsedMs = 70;
+    s.aimX = 270;
+    s.aimY = 660;
+
+    fxCanvas.clear();
+    reticleCanvas.clear();
+    s.renderWorld(1);
+
+    const drawIndicesInBox = (
+      canvas: Canvas2DLayerRecordingMockGraphics,
+      minX: number,
+      maxX: number,
+      minY: number,
+      maxY: number,
+    ): number[] => {
+      const out: number[] = [];
+      for (let i = 0; i < canvas.draws.length; i += 1) {
+        const d = canvas.draws[i]!;
+        if (d.cx >= minX && d.cx <= maxX && d.cy >= minY && d.cy <= maxY) {
+          out.push(i);
+        }
+      }
+      return out;
+    };
+
+    const lowRingDraws = drawIndicesInBox(fxCanvas, 110, 190, 220, 300);
+    const projDraws = drawIndicesInBox(fxCanvas, 215, 245, 330, 395);
+    const sparkDraws = drawIndicesInBox(fxCanvas, 305, 345, 390, 410);
+    const highRingDraws = drawIndicesInBox(fxCanvas, 350, 430, 440, 520);
+    const barrageDraws = drawIndicesInBox(fxCanvas, 120, 180, 445, 620);
+    const reticleOnFxDraws = drawIndicesInBox(fxCanvas, 245, 295, 635, 685);
+    const reticleDraws = drawIndicesInBox(reticleCanvas, 245, 295, 635, 685);
+
+    expect(lowRingDraws.length).toBeGreaterThan(0);
+    expect(projDraws.length).toBeGreaterThan(0);
+    expect(sparkDraws.length).toBeGreaterThan(0);
+    expect(highRingDraws.length).toBeGreaterThan(0);
+    expect(barrageDraws.length).toBeGreaterThan(0);
+    expect(reticleOnFxDraws.length).toBe(0);
+    expect(reticleDraws.length).toBeGreaterThan(0);
+
+    expect(Math.max(...lowRingDraws)).toBeLessThan(Math.min(...projDraws));
+    expect(Math.max(...projDraws)).toBeLessThan(Math.min(...sparkDraws));
+    expect(Math.max(...sparkDraws)).toBeLessThan(Math.min(...highRingDraws));
+    expect(Math.max(...sparkDraws)).toBeLessThan(Math.min(...barrageDraws));
+    expect(reticleCanvas.depth).toBeGreaterThan(fxCanvas.depth);
+    expect(reticleCanvas.depth).toBeLessThan(hudCanvas.depth);
+
+    // 2. Canvas2D spark slimming parity (4px floor + priority-3 exemption under >= 64 sparks)
+    for (const r of s.impactRings) r.active = false;
+    for (const b of s.barrageBoltPool) b.active = false;
+    s.sim.projectiles = [];
+    for (const p of s.particles) p.active = false;
+
+    const cSmallP1 = s.particles[0]!;
+    cSmallP1.active = true;
+    cSmallP1.kind = 'spark';
+    cSmallP1.priority = 1;
+    cSmallP1.x = 220;
+    cSmallP1.y = 320;
+    cSmallP1.vx = 100;
+    cSmallP1.vy = 0;
+    cSmallP1.size = 2.2;
+    cSmallP1.color = 0xffb347;
+    cSmallP1.alpha = 1;
+    cSmallP1.elapsedMs = 0;
+    cSmallP1.lifeMs = 240;
+    cSmallP1.clipToHighway = true;
+
+    const cP3 = s.particles[1]!;
+    cP3.active = true;
+    cP3.kind = 'spark';
+    cP3.priority = 3;
+    cP3.x = 340;
+    cP3.y = 320;
+    cP3.vx = 100;
+    cP3.vy = 0;
+    cP3.size = 2.2;
+    cP3.color = 0x7dd3fc;
+    cP3.alpha = 1;
+    cP3.elapsedMs = 0;
+    cP3.lifeMs = 240;
+    cP3.clipToHighway = true;
+
+    for (let i = 2; i < 68; i += 1) {
+      const p = s.particles[i]!;
+      p.active = true;
+      p.kind = 'spark';
+      p.priority = 1;
+      p.x = 120 + (i % 5) * 20;
+      p.y = 520 + Math.floor(i / 5) * 4;
+      p.vx = 0;
+      p.vy = -100;
+      p.size = 3;
+      p.color = 0xfde047;
+      p.alpha = 1;
+      p.elapsedMs = 0;
+      p.lifeMs = 240;
+      p.clipToHighway = true;
+    }
+
+    fxCanvas.clear();
+    s.renderWorld(1);
+
+    const p1CanvasQuad = fxCanvas.draws.find(
+      (d) => d.kind === 'fillPath' && d.cx >= 200 && d.cx <= 225 && Math.abs(d.cy - 320) <= 6,
+    );
+    const p3CanvasQuad = fxCanvas.draws.find(
+      (d) => d.kind === 'fillPath' && d.cx >= 320 && d.cx <= 345 && Math.abs(d.cy - 320) <= 6,
+    );
+    expect(p1CanvasQuad).toBeDefined();
+    expect(p3CanvasQuad).toBeDefined();
+    expect(p1CanvasQuad!.maxX - p1CanvasQuad!.minX).toBeCloseTo(4, 3);
+    expect(p1CanvasQuad!.maxY - p1CanvasQuad!.minY).toBeCloseTo(1.5, 3);
+    expect(p3CanvasQuad!.maxX - p3CanvasQuad!.minX).toBeCloseTo(2.2 * 2.4, 3);
+    expect(p3CanvasQuad!.maxY - p3CanvasQuad!.minY).toBeCloseTo(2, 3);
+  });
+
+  it('gives defense-line breach shatter priority=3 so breach debris survives an 80 priority-2 pool (P2-3)', () => {
+    const { s } = createSceneHarness();
+    s.sim.phase = 'combat';
+    s.sim.ashers = [];
+    s.sim.projectiles = [];
+    s.sim.burnZones = [];
+
+    // Pre-fill 80 priority-2 combat sparks
+    for (let i = 0; i < s.particles.length; i += 1) {
+      const p = s.particles[i]!;
+      p.active = i < COMBAT_PARTICLE_HARD_CAP;
+      p.kind = 'spark';
+      p.priority = 2;
+      p.x = 270;
+      p.y = 360;
+      p.vx = 50;
+      p.vy = -50;
+      p.size = 3;
+      p.color = 0xffdf5a;
+      p.alpha = 1;
+      p.elapsedMs = 100;
+      p.lifeMs = 240;
+    }
+
+    s.consumeSimEvents([
+      {
+        type: 'turret_hit',
+        tick: 240,
+        targetId: 7777,
+        damage: 12,
+        remainingHp: Math.max(1, s.sim.hp - 12),
+        sourceX: 270,
+        sourceY: s.sim.world.defenseLineY,
+        attackKind: 'breach',
+      },
+    ]);
+
+    const breachShards = s.particles.filter(
+      (p) => p.active && p.kind === 'shard' && p.priority === 3,
+    );
+    expect(breachShards.length).toBeGreaterThanOrEqual(4);
+    expect(s.particles.filter((p) => p.active && p.kind !== 'steam').length).toBeLessThanOrEqual(
+      COMBAT_PARTICLE_HARD_CAP,
+    );
   });
 });

@@ -41,9 +41,17 @@ function sanitizeActiveCount(value: number): number {
 }
 
 function resolveSlotProgress(slot: ParticleSlotLike): number {
-  const denom = Number.isFinite(slot.lifeMs) ? Math.max(1, slot.lifeMs) : 1;
-  const elapsed = Number.isFinite(slot.elapsedMs) ? slot.elapsedMs : 0;
-  return elapsed / denom;
+  if (slot.elapsedMs === Number.POSITIVE_INFINITY) {
+    return Number.POSITIVE_INFINITY;
+  }
+  if (slot.lifeMs === Number.POSITIVE_INFINITY) {
+    return 0;
+  }
+  if (!Number.isFinite(slot.lifeMs) || slot.lifeMs <= 0) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const elapsed = Number.isFinite(slot.elapsedMs) ? Math.max(0, slot.elapsedMs) : 0;
+  return elapsed / slot.lifeMs;
 }
 
 /**
@@ -62,13 +70,15 @@ export function resolveMultiHitSparkCount(
   if (
     !Number.isFinite(baseCount) ||
     baseCount <= 0 ||
-    !Number.isFinite(remainingTickSparkBudget) ||
+    Number.isNaN(remainingTickSparkBudget) ||
     remainingTickSparkBudget <= 0
   ) {
     return 0;
   }
   const base = Math.floor(baseCount);
-  const budget = Math.floor(remainingTickSparkBudget);
+  const budget = Number.isFinite(remainingTickSparkBudget)
+    ? Math.floor(remainingTickSparkBudget)
+    : base;
   if (base <= 0 || budget <= 0) {
     return 0;
   }
@@ -181,6 +191,9 @@ export function selectCombatParticleSlot(
   if (len === 0) {
     return -1;
   }
+  if (!Number.isFinite(incomingPriority) || incomingPriority < 1) {
+    return -1;
+  }
   const start = Number.isFinite(cursor) ? ((Math.trunc(cursor) % len) + len) % len : 0;
 
   // Steam puffs are excluded from activeCombatParticles and bypass combatHardCap into idle slots.
@@ -201,8 +214,9 @@ export function selectCombatParticleSlot(
       if (slot === undefined || !slot.active) {
         continue;
       }
-      const slotPriority = slot.priority ?? (slot.kind === 'steam' ? 3 : 1);
-      if (slotPriority > incomingPriority) {
+      const rawPriority = slot.priority ?? (slot.kind === 'steam' ? 3 : 1);
+      const slotPriority = Number.isFinite(rawPriority) ? rawPriority : 1;
+      if (!(slotPriority <= incomingPriority)) {
         continue;
       }
       const progress = resolveSlotProgress(slot);
@@ -221,8 +235,21 @@ export function selectCombatParticleSlot(
 
   const hardCap = Number.isFinite(combatHardCap)
     ? Math.max(0, Math.floor(combatHardCap))
-    : COMBAT_PARTICLE_HARD_CAP;
-  const activeCombat = sanitizeActiveCount(activeCombatParticles);
+    : combatHardCap === Number.NEGATIVE_INFINITY
+      ? 0
+      : combatHardCap === Number.POSITIVE_INFINITY
+        ? len
+        : COMBAT_PARTICLE_HARD_CAP;
+  if (hardCap <= 0) {
+    return -1;
+  }
+  const activeCombat = Number.isNaN(activeCombatParticles)
+    ? hardCap
+    : Number.isFinite(activeCombatParticles)
+      ? Math.max(0, Math.floor(activeCombatParticles))
+      : activeCombatParticles === Number.POSITIVE_INFINITY
+        ? hardCap
+        : 0;
 
   if (activeCombat < hardCap) {
     // Probes cursor + first 8 slots naturally, continuing full-pool scan on the same zero-GC pass.
@@ -246,8 +273,9 @@ export function selectCombatParticleSlot(
     if (slot === undefined || !slot.active || slot.kind === 'steam') {
       continue;
     }
-    const slotPriority = slot.priority ?? 1;
-    if (slotPriority > incomingPriority) {
+    const rawPriority = slot.priority ?? 1;
+    const slotPriority = Number.isFinite(rawPriority) ? rawPriority : 1;
+    if (!(slotPriority <= incomingPriority)) {
       continue;
     }
     const progress = resolveSlotProgress(slot);
