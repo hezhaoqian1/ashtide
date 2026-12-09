@@ -211,12 +211,23 @@ function normalizeComparablePath(pathValue: string): string {
   return process.platform === 'win32' ? resolvedPath.toLowerCase() : resolvedPath;
 }
 
+let viteInstanceSeq = 0;
+
+function generateViteInstanceId(): string {
+  viteInstanceSeq += 1;
+  const randomPart = Math.floor(Math.random() * 1_000_000_000)
+    .toString(36)
+    .padStart(6, '0');
+  return `qa-${process.pid}-${Date.now()}-${viteInstanceSeq}-${randomPart}`;
+}
+
 export interface AshtideHttpProbeResult {
   readonly ok: boolean;
   readonly isAshtide: boolean;
   readonly hasCrossOriginIsolation: boolean;
   readonly qaRoot: string | null;
   readonly matchesQaRoot: boolean;
+  readonly instanceId: string | null;
   readonly status: number;
 }
 
@@ -234,6 +245,7 @@ export async function probeAshtideHttp(
         hasCrossOriginIsolation: false,
         qaRoot: null,
         matchesQaRoot: false,
+        instanceId: null,
         status: res.status,
       };
     }
@@ -250,12 +262,15 @@ export async function probeAshtideHttp(
         ? qaRoot !== null
         : qaRoot !== null &&
           normalizeComparablePath(qaRoot) === normalizeComparablePath(expectedQaRoot);
+    const rawInstanceId = res.headers.get('x-ashtide-qa-instance')?.trim() ?? '';
+    const instanceId = rawInstanceId.length > 0 ? rawInstanceId : null;
     return {
       ok: true,
       isAshtide,
       hasCrossOriginIsolation,
       qaRoot,
       matchesQaRoot,
+      instanceId,
       status: res.status,
     };
   } catch {
@@ -265,6 +280,7 @@ export async function probeAshtideHttp(
       hasCrossOriginIsolation: false,
       qaRoot: null,
       matchesQaRoot: false,
+      instanceId: null,
       status: 0,
     };
   }
@@ -323,12 +339,14 @@ export async function ensureViteServer(
   }
   viteArgs.push('--port', String(port));
 
+  const instanceId = generateViteInstanceId();
   const child: ChildProcess = spawn(process.execPath, viteArgs, {
     cwd: projectRoot,
     env: {
       ...process.env,
       ASHTIDE_QA_PORT: String(port),
       ASHTIDE_QA_ROOT: normalizedProjectRoot,
+      ASHTIDE_QA_INSTANCE: instanceId,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
@@ -364,18 +382,37 @@ export async function ensureViteServer(
   });
 
   const pid = child.pid ?? null;
+  let boundByUs = false;
   let stopped = false;
   const stop = async (): Promise<void> => {
     if (stopped) {
       return;
     }
     stopped = true;
-    if (pid !== null) {
+    if (pid !== null && !exited) {
       killProcessTree(pid);
     }
-    if (resolvedPort > 0) {
+    if (boundByUs && resolvedPort > 0) {
       await waitForPortClosed(resolvedPort, 5_000);
     }
+  };
+
+  const reuseSiblingServer = async (
+    siblingPort: number,
+    siblingBaseUrl: string,
+  ): Promise<ViteServerHandle> => {
+    // [R53-3] Terminate our duplicate child; boundByUs stays false so stop() never stalls 5s
+    // waiting for the sibling QA server's port to close.
+    await stop();
+    return {
+      port: siblingPort,
+      baseUrl: siblingBaseUrl,
+      ownedByUs: false,
+      pid: null,
+      stop: async () => {
+        // Do not terminate a sibling QA Vite server that won the port race
+      },
+    };
   };
 
   const deadline = Date.now() + 20_000;
@@ -388,6 +425,25 @@ export async function ensureViteServer(
         throw spawnError;
       }
       if (exited) {
+        // If our duplicate child exited early (e.g. EADDRINUSE) because a sibling QA server
+        // won the port race, cleanly reuse that verified sibling instead of failing.
+        if (resolvedPort > 0) {
+          const siblingBaseUrl = `http://127.0.0.1:${resolvedPort}`;
+          const siblingProbe = await probeAshtideHttp(siblingBaseUrl, 1_000, normalizedProjectRoot);
+          if (signal?.aborted) {
+            throw createAbortError(signal);
+          }
+          if (
+            siblingProbe.ok &&
+            siblingProbe.isAshtide &&
+            siblingProbe.hasCrossOriginIsolation &&
+            siblingProbe.matchesQaRoot &&
+            siblingProbe.instanceId !== null &&
+            siblingProbe.instanceId !== instanceId
+          ) {
+            return await reuseSiblingServer(resolvedPort, siblingBaseUrl);
+          }
+        }
         throw new Error(
           `Vite exited early with code ${exitCode} while starting on port ${port}.\n${logs.join('')}`,
         );
@@ -396,13 +452,25 @@ export async function ensureViteServer(
         const candidateBaseUrl = `http://127.0.0.1:${resolvedPort}`;
         const probe = await probeAshtideHttp(candidateBaseUrl, 1_500, normalizedProjectRoot);
         if (probe.ok && probe.isAshtide && probe.hasCrossOriginIsolation && probe.matchesQaRoot) {
-          return {
-            port: resolvedPort,
-            baseUrl: candidateBaseUrl,
-            ownedByUs: true,
-            pid,
-            stop,
-          };
+          if (probe.instanceId === instanceId) {
+            boundByUs = true;
+            if (signal?.aborted) {
+              throw createAbortError(signal);
+            }
+            return {
+              port: resolvedPort,
+              baseUrl: candidateBaseUrl,
+              ownedByUs: true,
+              pid,
+              stop,
+            };
+          }
+          if (probe.instanceId !== null && probe.instanceId !== instanceId) {
+            if (signal?.aborted) {
+              throw createAbortError(signal);
+            }
+            return await reuseSiblingServer(resolvedPort, candidateBaseUrl);
+          }
         }
       }
       await sleep(150, signal);
