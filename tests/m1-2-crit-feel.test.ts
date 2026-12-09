@@ -435,8 +435,10 @@ interface SceneAccess {
   hitImpactRingBrightBurstState: boolean;
   preStepProjectileCount: number;
   hadRedlineProjectileInFlight: boolean;
+  throttleCacheTier: number | undefined;
   events: { emit: (ev: string, ...args: unknown[]) => void };
   startNewRun: (seed?: number) => void;
+  resetHeatTrendTracker: () => void;
   consumeSimEvents: (events: readonly SimEvent[]) => boolean;
   updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
   applyCameraShake: (dtMs: number, suspended: boolean) => void;
@@ -919,7 +921,93 @@ describe('M1-2: Crit Impact Punch & Turret-Calibrated Hitstop', () => {
       expect(hs.trigger('crit', 999)).toBe(true);
       expect(hs.remainingMs).toBe(60);
 
+      // P1-1: Same-tick crit (36ms) followed by boss_phase_change / charge_interrupt MUST escalate to 48ms under ashrain
+      s.sim.turret.spec = turretDefToSimSpec(TURRET_BY_ID.ashrain);
+      s.hitstopController.reset();
+      s.consumeSimEvents([
+        makeHitEvent({ targetId: 201, tick: 70, isCrit: true }),
+        {
+          type: 'boss_phase_change',
+          tick: 70,
+          targetId: 901,
+          kind: 'tidebringer-ironspine',
+          name: '铁脊',
+          fromForm: 1,
+          toForm: 2,
+          phaseName: '裂脊召潮',
+        } as SimEvent,
+      ]);
+      expect(
+        s.hitstopController.remainingMs,
+        'same-tick ashrain crit (36ms) + boss_phase_change escalates to 48ms',
+      ).toBe(48);
+
+      s.hitstopController.reset();
+      s.consumeSimEvents([
+        makeHitEvent({ targetId: 201, tick: 71, isCrit: true }),
+        {
+          type: 'boss_ability',
+          tick: 71,
+          targetId: 901,
+          kind: 'tidebringer-breachfang',
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: 270,
+          y: 300,
+        } as SimEvent,
+      ]);
+      expect(
+        s.hitstopController.remainingMs,
+        'same-tick ashrain crit (36ms) + charge_interrupt escalates to 48ms',
+      ).toBe(48);
+
+      // P2-3: resetHeatTrendTracker clears throttleCacheTier so cross-run restarts never retain prior tier cache
+      s.throttleCacheTier = 2;
+      s.resetHeatTrendTracker();
+      expect(s.throttleCacheTier).toBeUndefined();
+
       s.events.emit('shutdown');
+    });
+
+    it('P1-1: HitstopController escalates same-rank override non-additively (same-frame & mid-freeze) and defends invalid overrides', () => {
+      // 1. Same-frame escalation: 36ms crit -> 48ms override upgrades cleanly to 48ms; repeat does not stack
+      const hsSame = new HitstopController({ minMs: 30, maxMs: 60, critMs: 36 });
+      expect(hsSame.trigger('crit')).toBe(true);
+      expect(hsSame.remainingMs).toBe(36);
+      expect(hsSame.trigger('crit', 48)).toBe(true);
+      expect(hsSame.remainingMs).toBe(48);
+      expect(hsSame.trigger('crit', 48)).toBe(false);
+      expect(hsSame.remainingMs).toBe(48);
+
+      // 2. Mid-freeze escalation: 36ms crit -> advance 16ms (20ms left) -> 48ms override tops up to 32ms (total 48ms, never 64ms)
+      const hsMid = new HitstopController({ minMs: 30, maxMs: 60, critMs: 36 });
+      expect(hsMid.trigger('crit')).toBe(true);
+      const step = hsMid.advance(16);
+      expect(step.frozen).toBe(true);
+      expect(hsMid.remainingMs).toBe(20);
+      expect(hsMid.trigger('crit', 48)).toBe(true);
+      expect(hsMid.remainingMs).toBe(32);
+      expect(hsMid.trigger('crit', 48)).toBe(false);
+      expect(hsMid.remainingMs).toBe(32);
+
+      // 3. Invalid overrides (NaN / ±Infinity / 0 / -10) fall back to config.critMs (36ms) and never escalate/corrupt
+      const badOverrides = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -10];
+      for (const bad of badOverrides) {
+        const hsBad = new HitstopController({ minMs: 30, maxMs: 60, critMs: 36 });
+        expect(hsBad.trigger('crit', bad)).toBe(true);
+        expect(hsBad.remainingMs).toBe(36);
+        expect(hsBad.trigger('crit', bad)).toBe(false);
+        expect(hsBad.remainingMs).toBe(36);
+      }
+
+      // 4. Small positive override (10ms) clamps to minMs (30ms) on fresh trigger and never downgrades active 36ms freeze
+      const hsSmall = new HitstopController({ minMs: 30, maxMs: 60, critMs: 36 });
+      expect(hsSmall.trigger('crit', 10)).toBe(true);
+      expect(hsSmall.remainingMs).toBe(30);
+      const hsNoDowngrade = new HitstopController({ minMs: 30, maxMs: 60, critMs: 36 });
+      expect(hsNoDowngrade.trigger('crit')).toBe(true);
+      expect(hsNoDowngrade.trigger('crit', 10)).toBe(false);
+      expect(hsNoDowngrade.remainingMs).toBe(36);
     });
   });
 
@@ -1076,6 +1164,19 @@ describe('M1-2: Crit Impact Punch & Turret-Calibrated Hitstop', () => {
       for (let i = 0; i < slotRefsBefore.length; i += 1) {
         expect(s.impactRings[i]).toBe(slotRefsBefore[i]);
       }
+
+      // P2-2: 5 preceding non-crit hits MUST NOT starve a 6th ordinary crit hit from emitting its 0xffe14d ring
+      for (const r of s.impactRings) r.active = false;
+      const mixedEvents: HitEvent[] = [];
+      for (let i = 0; i < 5; i += 1) {
+        mixedEvents.push(
+          makeHitEvent({ tick: 95, targetId: 300 + i, x: 180 + i * 18, y: 400, isCrit: false }),
+        );
+      }
+      mixedEvents.push(makeHitEvent({ tick: 95, targetId: 305, x: 270, y: 400, isCrit: true }));
+      s.consumeSimEvents(mixedEvents);
+      const unstarvedCritRings = s.impactRings.filter((r) => r.active && r.color === 0xffe14d);
+      expect(unstarvedCritRings.length, '6th hit ordinary crit after 5 non-crits still spawns 0xffe14d ring').toBe(1);
 
       s.events.emit('shutdown');
     });

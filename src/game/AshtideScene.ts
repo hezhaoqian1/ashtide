@@ -12153,7 +12153,7 @@ export class AshtideScene extends Phaser.Scene {
                 isLaw3BossCounterHit,
                 activeRecoilTier,
               );
-              if (sparkBurstsThisTick < 5 && (isLaw3BossCounterHit || isRedlineHit || ev.isCrit)) {
+              if (sparkBurstsThisTick < 5 && (isLaw3BossCounterHit || isRedlineHit)) {
                 const critRadiusBonus =
                   activeRecoilTier === 'heavy' ? 4 : activeRecoilTier === 'medium' ? 2 : 0;
                 if (isLaw3BossCounterHit) {
@@ -12180,28 +12180,33 @@ export class AshtideScene extends Phaser.Scene {
                     0.72,
                     hitRingBright,
                   );
-                } else if (critImpactRingsThisTick < 3) {
-                  critImpactRingsThisTick += 1;
-                  const hitRingBright = this.acquireHitImpactRingBright(ev.tick);
-                  const startR =
-                    activeRecoilTier === 'heavy' ? 6 : activeRecoilTier === 'medium' ? 5 : 4;
-                  const endR =
-                    activeRecoilTier === 'heavy' ? 27 : activeRecoilTier === 'medium' ? 22 : 18;
-                  const lifeMs =
-                    activeRecoilTier === 'heavy' ? 155 : activeRecoilTier === 'medium' ? 140 : 125;
-                  const ringAlpha =
-                    activeRecoilTier === 'heavy' ? 0.8 : activeRecoilTier === 'medium' ? 0.74 : 0.68;
-                  this.spawnImpactRing(
-                    ev.x,
-                    ev.y,
-                    startR,
-                    endR,
-                    0xffe14d,
-                    lifeMs,
-                    ringAlpha,
-                    hitRingBright,
-                  );
                 }
+              } else if (
+                ev.isCrit &&
+                !isLaw3BossCounterHit &&
+                !isRedlineHit &&
+                critImpactRingsThisTick < 3
+              ) {
+                critImpactRingsThisTick += 1;
+                const hitRingBright = this.acquireHitImpactRingBright(ev.tick);
+                const startR =
+                  activeRecoilTier === 'heavy' ? 6 : activeRecoilTier === 'medium' ? 5 : 4;
+                const endR =
+                  activeRecoilTier === 'heavy' ? 27 : activeRecoilTier === 'medium' ? 22 : 18;
+                const lifeMs =
+                  activeRecoilTier === 'heavy' ? 155 : activeRecoilTier === 'medium' ? 140 : 125;
+                const ringAlpha =
+                  activeRecoilTier === 'heavy' ? 0.8 : activeRecoilTier === 'medium' ? 0.74 : 0.68;
+                this.spawnImpactRing(
+                  ev.x,
+                  ev.y,
+                  startR,
+                  endR,
+                  0xffe14d,
+                  lifeMs,
+                  ringAlpha,
+                  hitRingBright,
+                );
               }
             }
             sparkBurstsThisTick += 1;
@@ -24803,6 +24808,7 @@ export class AshtideScene extends Phaser.Scene {
     this.heatDeltaRingSum = 0;
     this.wasActivelyCooling = false;
     this.throttleCacheHeatDelta = Number.NaN;
+    this.throttleCacheTier = undefined;
   }
 
   private recordSimHeatStep(

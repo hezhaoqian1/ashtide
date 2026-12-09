@@ -183,9 +183,17 @@ export class HitstopController {
     const rank = priorityFor(kind);
 
     if (this.freezeRemainingMs > 0) {
-      // Same-frame or in-freeze higher-priority escalation: never stack additively past durationMs
+      // Same-frame or in-freeze higher-priority escalation (or same-priority explicit positive override):
+      // never stack additively past durationMs
+      const hasValidOverride =
+        durationOverrideMs !== undefined &&
+        Number.isFinite(durationOverrideMs) &&
+        durationOverrideMs > 0;
       const maxRemaining = Math.max(0, durationMs - this.activeFreezeElapsedMs);
-      if (rank > this.activePriority && maxRemaining > this.freezeRemainingMs) {
+      if (
+        (rank > this.activePriority || (rank === this.activePriority && hasValidOverride)) &&
+        maxRemaining > this.freezeRemainingMs
+      ) {
         const deltaMs = maxRemaining - this.freezeRemainingMs;
         if (rank < 4 && this.budgetRemainingMs < deltaMs) {
           return false;
