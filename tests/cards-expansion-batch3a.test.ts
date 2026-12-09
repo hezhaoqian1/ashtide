@@ -7,7 +7,10 @@ import {
   EXPANSION_CARD_BY_ID, EXPANSION_UPGRADE_CARDS, getCardVisualMeta, type AnyUpgradeCardDef,
 } from '../src/data/cardsExpansion.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
-import { applyExpansionConditionalDamageSoftCap } from '../src/sim/cardsExpansion.ts';
+import {
+  applyExpansionConditionalDamageSoftCap,
+  onMainHitAsherExpansion,
+} from '../src/sim/cardsExpansion.ts';
 import {
   ALL_IMPLEMENTED_UPGRADE_CARDS, ARMOR_MITIGATION_SCALE, DEFAULT_ASHER_SPEC, DEFAULT_TURRET_SPEC,
   DEFENSE_LINE_Y, EXPANSION_IMPLEMENTED_CARDS, EXPANSION_MAX_BURN_ZONES, MAX_DEPLOYABLES,
@@ -675,5 +678,68 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(syn8).not.toContain('#50'); expect(syn8).not.toContain('#49');
     const syn9 = doc.split(/\r?\n/).find((l) => l.includes('绝境冷膛窑压炮')) ?? '';
     expect(syn9).toContain('+35% 破甲');
+  });
+
+  it('[AUD-3 + Q-AUD-4] gates #39 cinderlets on post-hit-invuln / 0-applied-damage phase-clamped Boss hits, and sanitizes NaN/Infinity #52 spike cooldown', () => {
+    // 1. [AUD-3] Real stepSim crit crossing a Boss phase gate (bossInvulnPostHit === true) must NOT spawn cinderlets or spend cooldown
+    const phaseBossSim = makeRealTurret(39011, 'ridgebreaker', 10);
+    phaseBossSim.turret.spec = { ...phaseBossSim.turret.spec, critChance: 1.0, critMultiplier: 1.85, knockback: 0 };
+    expect(applyUpgradeCard(phaseBossSim, 'ballistics-cluster-cinderlets')).toBe(true);
+    const boss = makeAsher({
+      id: 901, kind: 'tidebringer-veilcaster', name: '灰幕铸潮者', archetype: 'warden',
+      isBoss: true, tidebringerId: 'tidebringer-veilcaster', formIndex: 1, entranceComplete: true,
+      x: TURRET_X, y: 460, radius: 36, hp: 1310, maxHp: 2000,
+    });
+    phaseBossSim.ashers.push(boss);
+    const phaseEvs = fireOnce(phaseBossSim, TURRET_X, 460, 25);
+    expect(phaseEvs.some((e) => e.type === 'boss_phase_change')).toBe(true);
+    expect(boss.phaseTransitionTicks ?? 0).toBeGreaterThan(0);
+    expect(phaseBossSim.cinderlets?.length ?? 0).toBe(0);
+    expect(phaseBossSim.expansionMods!.cinderletCooldownTicks).toBe(0);
+
+    // 2. [AUD-3] Direct 0-applied-damage phase-clamped crit (clampedAppliedDamage === 0, even while boss remains engageable) must NOT spawn cinderlets or spend cooldown
+    const zeroAppliedSim = makeSim(39012, { damage: 100, critChance: 1.0, critMultiplier: 1.8 }, 10);
+    expect(applyUpgradeCard(zeroAppliedSim, 'ballistics-cluster-cinderlets')).toBe(true);
+    const clampedBoss = makeAsher({
+      id: 902, kind: 'tidebringer-veilcaster', name: '灰幕铸潮者', archetype: 'warden',
+      isBoss: true, tidebringerId: 'tidebringer-veilcaster', formIndex: 1, entranceComplete: true,
+      x: TURRET_X, y: 460, radius: 36, hp: 1300, maxHp: 2000,
+    });
+    zeroAppliedSim.ashers.push(clampedBoss);
+    onMainHitAsherExpansion(
+      zeroAppliedSim, clampedBoss, false, 128, 0, false, [],
+      { applyDamage() {} }, 0, false, true, false, true, undefined, TURRET_X, 460, 0,
+    );
+    expect(zeroAppliedSim.cinderlets?.length ?? 0).toBe(0);
+    expect(zeroAppliedSim.expansionMods!.cinderletCooldownTicks).toBe(0);
+
+    // 3. [Q-AUD-4] #52 trenchSpikeCooldownResetTicks = NaN must fall back to canonical 42t CD (never 0-CD infinite spikes)
+    const nanSpikeSim = makeSim(52011, { damage: 10 }, 3);
+    expect(applyUpgradeCard(nanSpikeSim, 'survival-trench-baffle')).toBe(true);
+    nanSpikeSim.expansionMods!.trenchSpikeCooldownResetTicks = Number.NaN;
+    const nearby1 = makeAsher({ id: 911, x: TURRET_X + 35, y: DEFENSE_LINE_Y - 40, hp: 500, maxHp: 500 });
+    nanSpikeSim.ashers.push(
+      makeAsher({ id: 910, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 40 }),
+      nearby1,
+    );
+    const nanEv1 = stepSim(nanSpikeSim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(nanEv1.filter((e) => e.type === 'trench_spike')).toHaveLength(1);
+    expect(nanSpikeSim.expansionMods!.trenchSpikeCooldownTicks).toBe(42);
+    nanSpikeSim.ashers.push(makeAsher({ id: 912, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 40 }));
+    const nanEv2 = stepSim(nanSpikeSim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(nanEv2.filter((e) => e.type === 'trench_spike')).toHaveLength(0);
+
+    // 4. [Q-AUD-4] #52 trenchSpikeCooldownResetTicks = Infinity must clamp to finite upper bound (never permanent lockout)
+    const infSpikeSim = makeSim(52012, { damage: 10 }, 3);
+    expect(applyUpgradeCard(infSpikeSim, 'survival-trench-baffle')).toBe(true);
+    infSpikeSim.expansionMods!.trenchSpikeCooldownResetTicks = Number.POSITIVE_INFINITY;
+    infSpikeSim.ashers.push(
+      makeAsher({ id: 913, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 40 }),
+      makeAsher({ id: 914, x: TURRET_X + 35, y: DEFENSE_LINE_Y - 40, hp: 500, maxHp: 500 }),
+    );
+    stepSim(infSpikeSim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(Number.isFinite(infSpikeSim.expansionMods!.trenchSpikeCooldownTicks)).toBe(true);
+    expect(infSpikeSim.expansionMods!.trenchSpikeCooldownTicks).toBeGreaterThanOrEqual(1);
+    expect(infSpikeSim.expansionMods!.trenchSpikeCooldownTicks).toBeLessThanOrEqual(3600);
   });
 });

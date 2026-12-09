@@ -997,15 +997,13 @@ export function getChargeReleaseCooldownProcNorm(
   const safeHp = sanitizeFinite(state.hp, safeMaxHp, 0, safeMaxHp);
   const missingTenPct =
     safeMaxHp > 0 ? clamp(((safeMaxHp - safeHp) / safeMaxHp) * 10, 0, 10) : 0;
-  const missingHpMult =
-    1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100);
+  const survivalFireRateMult = computeSurvivalFireRateMult(state, missingTenPct);
   const post08FireRate = sanitizeFinite(
     baseFireRate *
       tierFireRateMult *
       tuningFireRateMult *
-      missingHpMult *
-      getCryoHotFireRateMultExpansion(state) *
-      getEmergencyBulkheadFireRateMultExpansion(state),
+      survivalFireRateMult *
+      getCryoHotFireRateMultExpansion(state),
     baseFireRate,
     0.01,
     1_000,
@@ -2852,6 +2850,14 @@ export function shouldTriggerOverheatExpansion(
  * redlineHeatMultiplier = 0.88, 0x-tuning bot parity, and full cooling-fins value below Redline.
  * Pure baseline runs return 1.
  */
+function resolveSlagBleedDelayTicks(em: ExpansionCardModifiers): number {
+  const defaultTicks = Math.max(1, Math.round(SLAG_BLEED_CFG.ceaseFireDelaySec * TICK_RATE));
+  return Math.max(
+    1,
+    Math.trunc(sanitizeFinite(em.slagBleedDelayTicks ?? defaultTicks, defaultTicks, 1, 30 * TICK_RATE)),
+  );
+}
+
 export function computeExpansionPassiveCoolMult(state: SimState): number {
   const em = state.expansionMods;
   if (em === undefined || state.turret.overheated) {
@@ -2860,7 +2866,7 @@ export function computeExpansionPassiveCoolMult(state: SimState): number {
   if (
     state.phase === 'combat' &&
     em.hasSlagBleedCooler === true &&
-    (em.slagBleedCeaseTicks ?? 0) < Math.max(1, Math.trunc(em.slagBleedDelayTicks ?? Math.round(SLAG_BLEED_CFG.ceaseFireDelaySec * TICK_RATE)))
+    sanitizeFinite(em.slagBleedCeaseTicks ?? 0, 0, 0, 60_000) < resolveSlagBleedDelayTicks(em)
   ) {
     return 0;
   }
@@ -5503,21 +5509,27 @@ export function onMainHitAsherExpansion(
       if (em.hasVacuumSlipstream === true && isLinearOrBlade && sourceProjectile !== undefined) handleVacuumSlipstreamHit(state, sourceProjectile, asher.id, asher.isBoss, impactX, impactY);
       if (em.hasResonanceCrater === true) handleResonanceCraterHit(state, asher, sourceProjectile, impactX, impactY, volleyId, events, callbacks);
       if (em.hasCapacitorStrike === true) handleCapacitorStrikeHit(state, asher, sourceProjectile, impactX, impactY, volleyId, piercedBeforeHit, events, callbacks);
-    }
-    // #39 集束裂渣子雷: non-ricochet main-gun crit spawns delayed cinderlet mines (cooldown 0.40s; breach_scatter applies distance falloff)
-    if (em.hasClusterCinderlets === true && isCrit === true && state.phase === 'combat' && (em.cinderletCooldownTicks ?? 0) <= 0) {
-      const cinderletFalloff =
-        sourceProjectile !== undefined &&
-        (sourceProjectile.delivery ?? state.turret.spec.delivery) === 'breach_scatter'
-          ? computeProjectileRangeFalloffMult(
-              sourceProjectile,
-              sourceProjectile.originX ?? state.turret.x,
-              sourceProjectile.originY ?? state.turret.y,
-              impactX,
-              impactY,
-            )
-          : 1;
-      spawnClusterCinderlets(state, impactX, impactY, cinderletFalloff);
+      // #39 集束裂渣子雷: non-ricochet main-gun crit spawns delayed cinderlet mines (cooldown 0.40s; breach_scatter applies distance falloff)
+      if (
+        em.hasClusterCinderlets === true &&
+        isCrit === true &&
+        state.phase === 'combat' &&
+        (em.cinderletCooldownTicks ?? 0) <= 0 &&
+        (clampedAppliedDamage === undefined || clampedAppliedDamage > 0)
+      ) {
+        const cinderletFalloff =
+          sourceProjectile !== undefined &&
+          (sourceProjectile.delivery ?? state.turret.spec.delivery) === 'breach_scatter'
+            ? computeProjectileRangeFalloffMult(
+                sourceProjectile,
+                sourceProjectile.originX ?? state.turret.x,
+                sourceProjectile.originY ?? state.turret.y,
+                impactX,
+                impactY,
+              )
+            : 1;
+        spawnClusterCinderlets(state, impactX, impactY, cinderletFalloff);
+      }
     }
     // #46 蚀甲共鸣链: non-ricochet main hit on shielded/hard-shelled target fires shred-scaled resonance arcs
     if (em.hasShredResonance === true && state.phase === 'combat' && (em.shredResonanceCooldownTicks ?? 0) <= 0) {
@@ -5788,7 +5800,7 @@ function collectNearestAshersInRadius(
 ): void {
   outAshers.length = 0;
   outDistSq.length = 0;
-  if (maxTargets <= 0 || !(radiusPx > 0)) {
+  if (!Number.isFinite(maxTargets) || maxTargets <= 0 || !(radiusPx > 0)) {
     return;
   }
   const ashers = state.ashers;
@@ -7685,7 +7697,11 @@ export function triggerTrenchBaffleSpikesExpansion(state: SimState, events: SimE
       if (dx * dx + dy * dy <= reach * reach + 1e-9) trenchSpikeTargetsScratch.push(a);
     }
     if (trenchSpikeTargetsScratch.length === 0) return false;
-    em.trenchSpikeCooldownTicks = Math.max(1, Math.trunc(em.trenchSpikeCooldownResetTicks ?? Math.round(TRENCH_CFG.spikeCooldownSec * TICK_RATE)));
+    const defaultSpikeCdTicks = Math.max(1, Math.round(TRENCH_CFG.spikeCooldownSec * TICK_RATE));
+    em.trenchSpikeCooldownTicks = Math.max(
+      1,
+      Math.trunc(sanitizeFinite(em.trenchSpikeCooldownResetTicks ?? defaultSpikeCdTicks, defaultSpikeCdTicks, 1, 60 * TICK_RATE)),
+    );
     spikeDmg = round2(sanitizeFinite(em.trenchSpikeDamage ?? TRENCH_CFG.spikeDamage, TRENCH_CFG.spikeDamage, 0, 1_000_000) * (1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100))));
     const shred = clamp(sanitizeFinite(em.trenchSpikeArmorShred ?? TRENCH_CFG.spikeArmorShred, TRENCH_CFG.spikeArmorShred, 0, 1), 0, 1);
     if (trenchSpikeTargetsScratch.length > 1) trenchSpikeTargetsScratch.sort(compareAshersById);
@@ -7807,9 +7823,9 @@ function stepSlagBleedHeatBand(
   events: SimEvent[], callbacks: ExpansionDamageCallbacks,
 ): void {
   const turret = state.turret;
-  const delayTicks = Math.max(1, Math.trunc(em.slagBleedDelayTicks ?? Math.round(SLAG_BLEED_CFG.ceaseFireDelaySec * TICK_RATE)));
+  const delayTicks = resolveSlagBleedDelayTicks(em);
   const canDeploy = state.phase === 'combat' && !turret.overheated && !overheatedBeforeThrottle && !firedThisTick && !wantsFire
-    && (em.slagBleedCeaseTicks ?? 0) >= delayTicks && heatBeforePassiveCool > 0 && effectivePassiveCoolRate > 0;
+    && sanitizeFinite(em.slagBleedCeaseTicks ?? 0, 0, 0, 60_000) >= delayTicks && heatBeforePassiveCool > 0 && effectivePassiveCoolRate > 0;
   if (!canDeploy) { em.slagBleedActive = false; em.slagBleedHeatRatio = 0; em.slagBleedCurrentDps = 0; return; }
   const dpsPerCool = sanitizeFinite(em.slagBleedDpsPerCoolRate ?? SLAG_BLEED_CFG.dpsPerCoolRate, SLAG_BLEED_CFG.dpsPerCoolRate, 0, 100);
   const maxDps = sanitizeFinite(em.slagBleedMaxBandDps ?? SLAG_BLEED_CFG.maxBandDps, SLAG_BLEED_CFG.maxBandDps, 0, 10_000);
@@ -7884,7 +7900,7 @@ export function stepAsherScorchBurnsExpansion(state: SimState, events: SimEvent[
       const inZone = queryBestActiveBurnZoneAtAsher(state, a);
       const effectiveDps = Math.max(0, dps - (inZone ? burnZoneQueryDpsScratch : 0));
       if (effectiveDps > 0) invokeExpansionApplyDamage(callbacks, state, a, effectiveDps * FIXED_DT, clamp(sanitizeFinite(a.scorchBurnArmorShred ?? 0.35, 0.35, 0, 1), 0, 1), a.x, a.y, -Math.PI / 2, 'slag_contagion', events, 2, undefined, true);
-      if (a.hp <= 0) anyKilled = true;
+      if (a.hp <= 0) { anyKilled = true; callbacks.markAsherKilled?.(); }
       else {
         const nextTicks = Math.max(0, Math.trunc(a.scorchBurnTicksLeft!) - 1);
         a.scorchBurnTicksLeft = nextTicks;
@@ -7933,9 +7949,9 @@ function handleSlagContagionOnKill(
 ): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasSlagContagion !== true) return;
-  const maxDepth = Math.max(1, Math.min(2, Math.trunc(em.slagContagionMaxChainDepth ?? CONTAGION_CFG.maxChainDepth)));
-  const maxPerTick = Math.max(1, Math.trunc(em.slagContagionMaxTriggersPerTick ?? CONTAGION_CFG.maxTriggersPerTick));
-  const triggersSoFar = Math.max(0, Math.trunc(em.slagContagionTriggersThisTick ?? 0));
+  const maxDepth = Math.max(1, Math.min(2, Math.trunc(sanitizeFinite(em.slagContagionMaxChainDepth ?? CONTAGION_CFG.maxChainDepth, CONTAGION_CFG.maxChainDepth, 1, 2))));
+  const maxPerTick = Math.max(1, Math.trunc(sanitizeFinite(em.slagContagionMaxTriggersPerTick ?? CONTAGION_CFG.maxTriggersPerTick, CONTAGION_CFG.maxTriggersPerTick, 1, 10)));
+  const triggersSoFar = Math.max(0, Math.trunc(sanitizeFinite(em.slagContagionTriggersThisTick ?? 0, 0, 0, 10_000)));
   if (slagContagionChainDepth >= maxDepth || triggersSoFar >= maxPerTick) return;
   const hasSnare = (deadAsher.snareTicksLeft ?? 0) > 0; const hasQuench = (deadAsher.quenchSlowTicksLeft ?? 0) > 0;
   const hasSlagSlow = (deadAsher.slagBleedSlowTicksLeft ?? 0) > 0; const hasRupture = (deadAsher.ruptureMarkTicksLeft ?? 0) > 0;
@@ -7947,7 +7963,7 @@ function handleSlagContagionOnKill(
   const targets = contagionTargetsScratch[depthIdx]!; const distSqBuf = contagionDistSqScratch[depthIdx]!;
   const txBuf = contagionTxScratch[depthIdx]!; const tyBuf = contagionTyScratch[depthIdx]!;
   const radiusPx = sanitizeFinite(em.slagContagionRadiusRoadUnits ?? CONTAGION_CFG.radiusRoadUnits, CONTAGION_CFG.radiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
-  const maxTargets = Math.max(1, Math.min(3, Math.trunc(em.slagContagionMaxTargets ?? CONTAGION_CFG.maxTargets)));
+  const maxTargets = Math.max(1, Math.min(3, Math.trunc(sanitizeFinite(em.slagContagionMaxTargets ?? CONTAGION_CFG.maxTargets, CONTAGION_CFG.maxTargets, 1, 3))));
   const cm = state.cardMods;
   const snareDur = hasSnare ? Math.max(Math.trunc(deadAsher.snareTicksLeft ?? 0), cm.snareDurationSec > 0 ? Math.round(cm.snareDurationSec * TICK_RATE) : 120) : 0;
   const snareMult = hasSnare ? clamp(sanitizeFinite(deadAsher.snareSpeedMult ?? cm.snareSlowSpeedMult, 0.7, 0.05, 1), 0.05, 1) : 1;
@@ -8068,11 +8084,23 @@ export function getEmergencyBulkheadFireRateMultExpansion(state: SimState): numb
   return sanitizeFinite(em.bulkheadFireRateBoostMult ?? BULKHEAD_CFG.fireRateBoostMultiplier, BULKHEAD_CFG.fireRateBoostMultiplier, 0.1, 10);
 }
 
+export function computeSurvivalFireRateMult(state: SimState, missingTenPct: number): number {
+  const safeMissingTenPct = clamp(sanitizeFinite(missingTenPct, 0, 0, 10), 0, 10);
+  const missingHpFireRateMult =
+    1 + safeMissingTenPct * sanitizeFinite(state.cardMods.missingHpFireRatePer10Pct, 0, 0, 100);
+  const bulkheadFireRateMult = getEmergencyBulkheadFireRateMultExpansion(state);
+  return Math.min(2.5, missingHpFireRateMult * bulkheadFireRateMult);
+}
+
 export function tryTriggerEmergencyBulkheadExpansion(state: SimState, events: SimEvent[], preserveCooldown = false): boolean {
   const em = state.expansionMods;
   if (em === undefined || em.hasEmergencyBulkhead !== true || em.bulkheadUsedThisTide === true || (state.phase !== 'combat' && state.phase !== 'intermission')) return false;
   em.bulkheadUsedThisTide = true;
-  const invulnTicks = Math.max(1, Math.trunc(em.bulkheadInvulnDurationTicks ?? Math.round(BULKHEAD_CFG.invulnDurationSec * TICK_RATE)));
+  const defaultInvulnTicks = Math.max(1, Math.round(BULKHEAD_CFG.invulnDurationSec * TICK_RATE));
+  const invulnTicks = Math.max(
+    1,
+    Math.trunc(sanitizeFinite(em.bulkheadInvulnDurationTicks ?? defaultInvulnTicks, defaultInvulnTicks, 1, 60 * TICK_RATE)),
+  );
   const appliedInvulnTicks = state.phase === 'combat' ? invulnTicks : 0;
   em.bulkheadInvulnTicksLeft = appliedInvulnTicks; em.bulkheadCoolPenaltyActive = true;
   state.hp = Math.min(sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000), 1);

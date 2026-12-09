@@ -21,11 +21,11 @@ import {
   computePierceAndBankshotMult,
   computeProjectileRangeFalloffMult,
   computeResonanceDirectDamageMult,
+  computeSurvivalFireRateMult,
   computeVacuumBossDamageMult,
   expansionShotModsScratch,
   getCrossTideBarrierRetentionCap,
   getCryoHotFireRateMultExpansion,
-  getEmergencyBulkheadFireRateMultExpansion,
   getGlobalKnockbackMultExpansion,
   getOverheatCoolRateMultExpansion,
   getTrenchBaffleIncomingMultExpansion,
@@ -6448,9 +6448,8 @@ function updateTurretThrottle(state: SimState, input: SimInput, events: SimEvent
           const prevFireRateMult =
             prevTierFireRateMult *
             tuningFireRateMult *
-            (1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100)) *
-            getCryoHotFireRateMultExpansion(state) *
-            getEmergencyBulkheadFireRateMultExpansion(state);
+            computeSurvivalFireRateMult(state, missingTenPct) *
+            getCryoHotFireRateMultExpansion(state);
           const prevEffectiveFireRate = sanitizeFinite(
             baseFireRate * prevFireRateMult,
             baseFireRate,
@@ -7045,10 +7044,7 @@ function fireTurretVolley(
     turret.throttleTier,
     tierSpec.fireRateMult,
   );
-  const missingHpFireRateMult =
-    1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100);
-  const bulkheadFireRateMult = getEmergencyBulkheadFireRateMultExpansion(state);
-  const survivalFireRateMult = Math.min(2.5, missingHpFireRateMult * bulkheadFireRateMult);
+  const survivalFireRateMult = computeSurvivalFireRateMult(state, missingTenPct);
   const fireRateMult =
     tierFireRateMult *
     tuningFireRateMult *
@@ -18500,9 +18496,8 @@ function triggerHitCounterSalvo(
       baseFireRate *
         tierFireRateMultNow *
         tuningFireRateMult *
-        (1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100)) *
-        getCryoHotFireRateMultExpansion(state) *
-        getEmergencyBulkheadFireRateMultExpansion(state),
+        computeSurvivalFireRateMult(state, missingTenPct) *
+        getCryoHotFireRateMultExpansion(state),
       baseFireRate,
       0.01,
       1_000,
@@ -18636,6 +18631,7 @@ function resolveEnemyAttackOnTurret(
   }
 
   let hullDamaged = false;
+  let bulkheadTriggered = false;
   if (remainingDmg > 0) {
     const hpBefore = sanitizeFinite(state.hp, 0, 0, 1_000_000_000);
     const preClampIncomingDmg = remainingDmg;
@@ -18654,7 +18650,8 @@ function resolveEnemyAttackOnTurret(
       state.tideState.hullLossInTide = round2(
         Math.max(prevHullLoss + preClampIncomingDmg, safeMaxHpForLoss * bulkheadMinLossRatio),
       );
-      hullDamaged = realizedLoss > 0;
+      bulkheadTriggered = true;
+      hullDamaged = true;
     } else {
       state.hp = candidateHp;
       state.tideState.breachedInTide += 1;
@@ -18674,6 +18671,7 @@ function resolveEnemyAttackOnTurret(
   if (
     remainingDmg > 0 ||
     barrierAbsorbed > 0 ||
+    bulkheadTriggered ||
     (safeRawDamage === 0 && isMeleeBreach) ||
     attacker.selfDestructOnAttack === true ||
     (attacker.turretHeatOnHit ?? 0) > 0 ||
@@ -18710,7 +18708,7 @@ function resolveEnemyAttackOnTurret(
     }
   }
 
-  if ((remainingDmg > 0 || barrierAbsorbed > 0) && state.hp > 0 && isMeleeAttack && state.expansionMods?.hasTrenchBaffle === true) {
+  if ((remainingDmg > 0 || barrierAbsorbed > 0 || bulkheadTriggered) && state.hp > 0 && isMeleeAttack && state.expansionMods?.hasTrenchBaffle === true) {
     const acquiredTrenchAuras = state.ashers.length > 0 ? collectActiveAuraEmitters(state) : false;
     try { triggerTrenchBaffleSpikesExpansion(state, events, DEFAULT_EXPANSION_CALLBACKS, attacker.x); } finally { releaseActiveAuraEmitters(acquiredTrenchAuras); }
   }
@@ -19940,11 +19938,11 @@ export function stepSim(
     const provider = resolveTideProvider(state, tideProviderOverride);
     let finalizedEarlyVictory = false;
     beginDeferredKillVentPhase();
-    stepBurnZones(state, events);
     if (state.expansionMods?.hasSlagContagion === true && state.phase === 'combat' && state.ashers.length > 0) {
       const acquiredScorchAuras = collectActiveAuraEmitters(state);
       try { stepAsherScorchBurnsExpansion(state, events, DEFAULT_EXPANSION_CALLBACKS); } finally { releaseActiveAuraEmitters(acquiredScorchAuras); }
     }
+    stepBurnZones(state, events);
     finishDeferredKillVentPhase(state, events);
     if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
       clearStepRuleBossesCache();

@@ -9,12 +9,16 @@ import {
 } from '../src/data/cardsExpansion.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
+  stepAsherScorchBurnsExpansion,
+  type ExpansionDamageCallbacks,
+} from '../src/sim/cardsExpansion.ts';
+import {
   ALL_IMPLEMENTED_UPGRADE_CARDS, DEFAULT_ASHER_SPEC, DEFAULT_TURRET_SPEC, DEFENSE_LINE_Y,
   EXPANSION_IMPLEMENTED_CARDS, TURRET_X, applyExpansionCardEffect, applyFieldTuning, applyUpgradeCard, beginTide,
   countEligibleUpgrades, createSimState, hasBuildStatusSource, hashSimState, rollUpgradeChoices, stepSim,
   turretDefToCreateSimOptions,
   type ArcChainEvent, type Asher, type EmergencyBulkheadEvent, type HitEvent, type KillEvent,
-  type SimEvent, type SimState, type SlagContagionEvent, type TideConfig, type TurretHitEvent,
+  type SimEvent, type SimState, type SlagContagionEvent, type TideConfig, type TrenchSpikeEvent, type TurretHitEvent,
 } from '../src/sim/index.ts';
 
 const BATCH3B_IDS = [
@@ -724,5 +728,199 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
       fireRateBoostMultiplier: 1.25, postTriggerCoolMultiplier: 0.65,
     });
     expect(fallbackSim.expansionMods?.bulkheadMinHullLossRatio).toBeCloseTo(0.1, 4);
+  });
+
+  it('[Q-AUD-1] caps #03+#53 survival fireRate mult at 2.5x in updateTurretThrottle (exact parity with fireTurretVolley, no inflated remFrac/overheat) and #15 stagger', () => {
+    const s = makeSim(360201, { fireRate: 2.0, heatPerShot: 20, maxHeat: 100, coolRate: 0 }, 5, 200);
+    expect(applyUpgradeCard(s, 'survival-redline-adrenaline')).toBe(true);
+    expect(applyUpgradeCard(s, 'survival-emergency-bulkhead')).toBe(true);
+    s.hp = 1;
+    s.expansionMods!.bulkheadInvulnTicksLeft = 100;
+    s.turret.heat = 0;
+    s.turret.fireCooldown = 0;
+
+    // Fire at Tier 1 -> fireCooldown = 1 / (2.0 * 2.5) = 0.2s (12 ticks)
+    stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: true, throttleTier: 1 });
+    expect(s.turret.fireCooldown).toBeCloseTo(0.2, 4);
+
+    // Wait 6 ticks -> cdBeforeRescale = 0.1s (exact remFrac = 0.50 at capped 2.5x vs 0.573 uncapped)
+    for (let t = 0; t < 6; t += 1) {
+      stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 1 });
+    }
+    expect(s.turret.fireCooldown).toBeCloseTo(0.1, 4);
+
+    const missingTenPct = ((s.maxHp - s.hp) / s.maxHp) * 10;
+    const missingHpHeatMult = 1 + missingTenPct * s.cardMods.missingHpHeatPer10Pct;
+    const expectedUpshiftDelta = (1.9 - 1.0) * 20 * missingHpHeatMult * 0.5;
+    s.turret.heat = 83;
+    // Upshift 1 -> 3 mid-cooldown: capped 2.5x adds ~16.16 heat (99.16 < 100, no overheat);
+    // uncapped bug inflates remFrac by +14.6% (+18.52 heat -> false overheat at 100!)
+    stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 3 });
+    expect(s.turret.overheated).toBe(false);
+    expect(s.turret.heat).toBeCloseTo(83 + expectedUpshiftDelta, 3);
+    expect(s.turret.fireCooldown).toBeCloseTo(0.1 / 1.55 - 1 / 60, 4);
+
+    // #15 counter-salvo stagger cap must also use capped 2.5x survival mult
+    const stagSim = makeSim(360202, { fireRate: 2.0, heatPerShot: 0, coolRate: 0 }, 5, 200);
+    expect(applyUpgradeCard(stagSim, 'survival-redline-adrenaline')).toBe(true);
+    expect(applyUpgradeCard(stagSim, 'survival-emergency-bulkhead')).toBe(true);
+    expect(applyUpgradeCard(stagSim, 'survival-reactive-counterbarrage')).toBe(true);
+    stagSim.hp = 1;
+    stagSim.turret.fireCooldown = 0.21;
+    stagSim.ashers.push(
+      makeAsher({ id: 720, y: DEFENSE_LINE_Y - 1, vy: 120, speed: 120, contactDamage: 40 }),
+      makeAsher({ id: 721, x: TURRET_X, y: 600, hp: 5000, maxHp: 5000 }),
+    );
+    // Step 1: fireCooldown ticks down to ~0.1933, then lethal hit triggers #53 (bulkhead invuln active) + #15 stagger
+    // Capped 2.5x: currentShotInterval = 0.20, staggerCap = 0.20 + 0.48 = 0.68 -> cd = min(max(0.1933, 0.68), 0.1933 + 0.48) = 0.6733
+    // Uncapped 2.865x: currentShotInterval = 0.1745, staggerCap = 0.6545 -> cd truncated to 0.6545!
+    stepSim(stagSim, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 1 });
+    expect(stagSim.turret.fireCooldown).toBeCloseTo(0.21 - 1 / 60 + 0.48, 3);
+  });
+
+  it('[Q-AUD-4] sanitizes NaN and Infinity on #45 contagion depth/triggers/targets, #53 bulkhead invuln, and #25 bleed delay', () => {
+    // 1. #45 contagion NaN on depth/triggers/targets/triggersThisTick must NOT crash and stays bounded <= 2 depth / <= 2 triggers
+    const contSim = makeSim(360203, { damage: 100, pierce: 0 }, 3);
+    expect(applyUpgradeCard(contSim, 'ballistics-slag-contagion')).toBe(true);
+    contSim.expansionMods!.slagContagionMaxChainDepth = Number.NaN;
+    contSim.expansionMods!.slagContagionMaxTriggersPerTick = Number.NaN;
+    contSim.expansionMods!.slagContagionMaxTargets = Number.NaN;
+    contSim.expansionMods!.slagContagionTriggersThisTick = Number.NaN;
+    for (let i = 0; i < 6; i += 1) {
+      contSim.ashers.push(makeAsher({
+        id: 730 + i, x: TURRET_X, y: 620 - i * 65, hp: 15, maxHp: 100,
+        ...(i === 0 ? { snareTicksLeft: 120, snareSpeedMult: 0.7 } : {}),
+      }));
+    }
+    const contEvs = fireOnce(contSim, TURRET_X, 620, 35).filter((e): e is SlagContagionEvent => e.type === 'slag_contagion');
+    expect(contEvs.length).toBeGreaterThanOrEqual(1);
+    expect(contEvs.length).toBeLessThanOrEqual(2);
+    expect(Math.max(...contEvs.map((e) => e.chainDepth))).toBeLessThanOrEqual(2);
+    expect(Math.max(...contEvs.map((e) => e.targetCount))).toBeLessThanOrEqual(3);
+
+    // 2. #53 bulkheadInvulnDurationTicks = NaN -> canonical 132 ticks; Infinity -> bounded finite (never infinite god-mode)
+    const bhNan = makeSim(360204, { heatPerShot: 0 }, 5, 200);
+    expect(applyUpgradeCard(bhNan, 'survival-emergency-bulkhead')).toBe(true);
+    bhNan.expansionMods!.bulkheadInvulnDurationTicks = Number.NaN;
+    bhNan.hp = 5;
+    bhNan.ashers.push(makeAsher({ id: 740, y: DEFENSE_LINE_Y - 1, vy: 120, speed: 120, contactDamage: 40 }));
+    const bhNanEvs = stepSim(bhNan, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(bhNan.expansionMods!.bulkheadInvulnTicksLeft).toBe(132);
+    expect(bhNanEvs.find((e): e is EmergencyBulkheadEvent => e.type === 'emergency_bulkhead')?.invulnTicks).toBe(132);
+
+    const bhInf = makeSim(360205, { heatPerShot: 0 }, 5, 200);
+    expect(applyUpgradeCard(bhInf, 'survival-emergency-bulkhead')).toBe(true);
+    bhInf.expansionMods!.bulkheadInvulnDurationTicks = Number.POSITIVE_INFINITY;
+    bhInf.hp = 5;
+    bhInf.ashers.push(makeAsher({ id: 741, y: DEFENSE_LINE_Y - 1, vy: 120, speed: 120, contactDamage: 40 }));
+    const bhInfEvs = stepSim(bhInf, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(Number.isFinite(bhInf.expansionMods!.bulkheadInvulnTicksLeft)).toBe(true);
+    expect(bhInf.expansionMods!.bulkheadInvulnTicksLeft).toBeGreaterThanOrEqual(1);
+    expect(bhInf.expansionMods!.bulkheadInvulnTicksLeft).toBeLessThanOrEqual(3600);
+    expect(bhInfEvs.find((e): e is EmergencyBulkheadEvent => e.type === 'emergency_bulkhead')?.invulnTicks).toBe(bhInf.expansionMods!.bulkheadInvulnTicksLeft);
+
+    // 3. #25 slagBleedDelayTicks = NaN must STILL enforce the 15-tick (0.25s) cooling pause and deploy band on tick 15
+    const bleedNan = makeSim(360206, { coolRate: 24, heatPerShot: 10, fireRate: 2 }, 5);
+    expect(applyUpgradeCard(bleedNan, 'chassis-slag-bleed-cooler')).toBe(true);
+    bleedNan.expansionMods!.slagBleedDelayTicks = Number.NaN;
+    const victim = makeAsher({ id: 742, y: DEFENSE_LINE_Y - 80, hp: 500, maxHp: 500 });
+    bleedNan.ashers.push(victim);
+    bleedNan.turret.heat = 40;
+    bleedNan.turret.fireCooldown = 0;
+    for (let t = 0; t < 14; t += 1) {
+      stepSim(bleedNan, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    }
+    expect(bleedNan.turret.heat).toBe(40);
+    expect(bleedNan.expansionMods!.slagBleedActive).toBe(false);
+    stepSim(bleedNan, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(bleedNan.turret.heat).toBeLessThan(40);
+    expect(bleedNan.expansionMods!.slagBleedActive).toBe(true);
+    expect(victim.hp).toBeLessThan(500);
+  });
+
+  it('[AUD-4] invokes markAsherKilled on #45 scorchBurn DoT kill and prevents double-burn on BurnZone final tick (remainingTicks === 1)', () => {
+    // 1. Direct stepAsherScorchBurnsExpansion kill fires callbacks.markAsherKilled
+    const dotSim = makeSim(360207, {}, 5);
+    expect(applyUpgradeCard(dotSim, 'ballistics-slag-contagion')).toBe(true);
+    dotSim.ashers.push(makeAsher({
+      id: 750, x: TURRET_X, y: 500, hp: 0.2, maxHp: 100,
+      scorchBurnTicksLeft: 10, scorchBurnDps: 60, scorchBurnArmorShred: 0.35,
+    }));
+    let markedKilledCalls = 0;
+    const cb: ExpansionDamageCallbacks = {
+      applyDamage(_st, asher, params) {
+        asher.hp = Math.max(0, asher.hp - params.rawDamage);
+      },
+      markAsherKilled() {
+        markedKilledCalls += 1;
+      },
+    };
+    stepAsherScorchBurnsExpansion(dotSim, [], cb);
+    expect(markedKilledCalls).toBe(1);
+    expect(dotSim.ashers.length).toBe(0);
+
+    // 2. Final-tick BurnZone (remainingTicks === 1) + #45 scorchBurn must NOT double-burn (1.0 dmg, NOT 2.0)
+    const finalTickSim = makeSim(360208, {}, 5);
+    expect(applyUpgradeCard(finalTickSim, 'ballistics-slag-contagion')).toBe(true);
+    const scorched = makeAsher({
+      id: 751, x: TURRET_X, y: 500, hp: 500, maxHp: 500,
+      scorchBurnTicksLeft: 10, scorchBurnDps: 60, scorchBurnArmorShred: 0.35,
+    });
+    finalTickSim.ashers.push(scorched);
+    finalTickSim.burnZones.push({
+      id: 9201, x: TURRET_X, y: 500, radius: 50, dps: 60, armorShred: 0.35, remainingTicks: 1, maxTicks: 30,
+    });
+    stepSim(finalTickSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(500 - scorched.hp).toBeCloseTo(1.0, 4);
+    expect(scorched.scorchBurnTicksLeft).toBe(9);
+    expect(finalTickSim.burnZones.length).toBe(0);
+  });
+
+  it('[AUD-5] emits turret_hit and triggers #52 trench spikes & #15 counter-salvo when #53 intercepts a lethal hit at hp === 1', () => {
+    // 1. Melee breach at hp === 1 with #53 + #52 + #15
+    const s = makeSim(360209, { damage: 100, heatPerShot: 0 }, 5, 200);
+    expect(applyUpgradeCard(s, 'survival-emergency-bulkhead')).toBe(true);
+    expect(applyUpgradeCard(s, 'survival-reactive-counterbarrage')).toBe(true);
+    applyExpansionCardEffect(s, BATCH3A_CARD_BY_ID['survival-trench-baffle']!.ruleHook.effects[0]!);
+    s.hp = 1;
+    const spikeTarget = makeAsher({ id: 761, x: TURRET_X + 35, y: DEFENSE_LINE_Y - 40, hp: 500, maxHp: 500 });
+    const salvoTarget = makeAsher({ id: 762, x: TURRET_X, y: 520, hp: 500, maxHp: 500 });
+    s.ashers.push(
+      makeAsher({ id: 760, x: TURRET_X, y: DEFENSE_LINE_Y - 1, vy: 120, speed: 120, contactDamage: 40 }),
+      spikeTarget,
+      salvoTarget,
+    );
+    const evs = stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(s.phase).toBe('combat');
+    expect(s.hp).toBe(1);
+    expect(s.expansionMods!.bulkheadUsedThisTide).toBe(true);
+    expect(evs.some((e): e is EmergencyBulkheadEvent => e.type === 'emergency_bulkhead')).toBe(true);
+    const hitEv = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === 760);
+    expect(hitEv).toBeDefined();
+    expect(hitEv!.damage).toBe(0);
+    expect(hitEv!.remainingHp).toBe(1);
+    const spikes = evs.filter((e): e is TrenchSpikeEvent => e.type === 'trench_spike');
+    expect(spikes).toHaveLength(1);
+    expect(spikeTarget.hp).toBeLessThan(500);
+    expect(evs.some((e): e is HitEvent => e.type === 'hit' && (e.targetId === 761 || e.targetId === 762))).toBe(true);
+    expect(s.cardMods.counterSalvoCooldownTicks).toBeGreaterThan(0);
+
+    // 2. Boss ranged barrage at hp === 1 with #53 + #15 also emits turret_hit and fires #15 counter-salvo
+    const bSim = makeSim(360210, { damage: 100, heatPerShot: 0 }, 10, 200);
+    expect(applyUpgradeCard(bSim, 'survival-emergency-bulkhead')).toBe(true);
+    expect(applyUpgradeCard(bSim, 'survival-reactive-counterbarrage')).toBe(true);
+    bSim.hp = 1;
+    bSim.ashers.push(makeAsher({
+      id: 765, kind: 'tidebringer-veilcaster', name: '灰幕铸潮者', archetype: 'warden', isBoss: true, formIndex: 2,
+      tidebringerId: 'tidebringer-veilcaster', entranceComplete: true, y: 450, radius: 42, hp: 2000, maxHp: 2000,
+      contactDamage: 35, telegraphKind: 'ranged_barrage', telegraphTicksLeft: 1, telegraphTotalTicks: 57,
+    }));
+    const bEvs = stepSim(bSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(bSim.hp).toBe(1);
+    const bHit = bEvs.find((e): e is TurretHitEvent => e.type === 'turret_hit' && e.attackKind === 'barrage');
+    expect(bHit).toBeDefined();
+    expect(bHit!.damage).toBe(0);
+    expect(bHit!.remainingHp).toBe(1);
+    expect(bSim.cardMods.counterSalvoCooldownTicks).toBeGreaterThan(0);
   });
 });
