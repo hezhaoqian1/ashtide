@@ -914,7 +914,19 @@ describe('[R55-F1 · P0] Unified Cross-Expansion 340ms Gate, High-Stack !bright 
     ]).toEqual([true, true, true, true, true]);
     expect(s.expansionBrightCooldownMs).toBe(340);
 
-    // 6. All 5 lifecycle hooks clear shared expansion cooldown + burst tick/state cleanly
+    // 6. Live transitions preserve active 340ms cooldown ([R68-P1-1]) while clearing burst tick/state & vacuum tracking;
+    //    direct resetExpansionFxPools() & shutdown zero all shared expansion bright state cleanly.
+    const assertLiveTransition = (hookName: string): void => {
+      expect(
+        [
+          s.expansionBrightCooldownMs,
+          s.expansionBrightBurstTick,
+          s.expansionBrightBurstState,
+          s.vacuumLaneBrightCount,
+        ],
+        `${hookName} must preserve active 340ms expansion cooldown while clearing burst tick/state & vacuum tracking`,
+      ).toEqual([340, -1, false, 0]);
+    };
     const assertCleared = (hookName: string): void => {
       expect(
         [
@@ -928,17 +940,18 @@ describe('[R55-F1 · P0] Unified Cross-Expansion 340ms Gate, High-Stack !bright 
     };
 
     s.enterUpgradePhase();
-    assertCleared('enterUpgradePhase');
+    assertLiveTransition('enterUpgradePhase');
 
+    s.resetExpansionFxPools();
     s.consumeSimEvents(sameTickMixed);
     s.freezeEndPhaseVisuals('victory');
-    assertCleared('freezeEndPhaseVisuals');
+    assertLiveTransition('freezeEndPhaseVisuals');
 
+    s.resetExpansionFxPools();
     s.consumeSimEvents(sameTickMixed);
     s.startNewRun(2026055);
-    assertCleared('startNewRun');
+    assertLiveTransition('startNewRun');
 
-    s.consumeSimEvents(sameTickMixed);
     s.resetExpansionFxPools();
     assertCleared('resetExpansionFxPools');
 

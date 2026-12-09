@@ -995,19 +995,19 @@ describe('R39-C R42 Strobe & Contrast Closure (R42-J1..J8 & Core R42-D1/D2)', ()
       ).toBeLessThan(MAX_THROTTLED_DELTA_L);
     }
 
-    // Lifecycle resets clear chainSweepBrightCooldownMs on ALL 5 hooks
+    // [R68-P1-1] Direct reset & shutdown clear chainSweepBrightCooldownMs; live transitions preserve it
     s.chainSweepBrightCooldownMs = 200;
     s.resetTransientWorldFxPools();
     expect(s.chainSweepBrightCooldownMs).toBe(0);
     s.chainSweepBrightCooldownMs = 200;
     s.enterUpgradePhase();
-    expect(s.chainSweepBrightCooldownMs).toBe(0);
+    expect(s.chainSweepBrightCooldownMs).toBe(200);
     s.chainSweepBrightCooldownMs = 200;
     s.freezeEndPhaseVisuals('victory');
-    expect(s.chainSweepBrightCooldownMs).toBe(0);
+    expect(s.chainSweepBrightCooldownMs).toBe(200);
     s.chainSweepBrightCooldownMs = 200;
     s.startNewRun(4242);
-    expect(s.chainSweepBrightCooldownMs).toBe(0);
+    expect(s.chainSweepBrightCooldownMs).toBe(200);
     s.chainSweepBrightCooldownMs = 200;
     s.events.emit('shutdown');
     expect(s.chainSweepBrightCooldownMs).toBe(0);

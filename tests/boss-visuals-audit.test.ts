@@ -11310,14 +11310,14 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.updateVisualEffects(324, 324, 0);
       expect(internals.bossLawSweepBrightCooldownMs).toBe(0);
 
-      // startNewRun() clears all 4 fields cleanly
+      // [R68-P1-1] startNewRun() clears active sweep render state while preserving active anti-strobe cooldown
       internals.bossLawSweepMs = 300;
       internals.bossLawSweepBrightCooldownMs = 200;
       internals.bossLawSweepBright = true;
       internals.bossLawSweepLawKind = 3;
       s.startNewRun(12345);
       expect(internals.bossLawSweepMs).toBe(0);
-      expect(internals.bossLawSweepBrightCooldownMs).toBe(0);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(200);
       expect(internals.bossLawSweepBright).toBe(false);
       expect(internals.bossLawSweepLawKind).toBe(1);
 
@@ -24169,12 +24169,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(internals.coolantBackwashSweepBright, 'completed bright flag clears to false').toBe(false);
       expect(sampleCrestRect(), 'completed sweep renders zero crest rects').toBeUndefined();
 
-      // 2D. Full run resets (resetCoolantBackwashSweepState) clear timer, total, bright, AND 340ms cooldown to 0
+      // 2D. Direct pool resets (resetCoolantBackwashSweepState default) clear timer, total, bright, AND 340ms cooldown to 0
       const fullResetChecks: ReadonlyArray<{ readonly label: string; readonly run: () => void }> = [
-        { label: 'enterUpgradePhase', run: () => s.enterUpgradePhase() },
-        { label: 'freezeEndPhaseVisuals(defeat)', run: () => s.freezeEndPhaseVisuals('defeat') },
-        { label: 'freezeEndPhaseVisuals(victory)', run: () => s.freezeEndPhaseVisuals('victory') },
-        { label: 'startNewRun', run: () => s.startNewRun(82001) },
         { label: 'resetExpansionFxPools', run: () => internals.resetExpansionFxPools() },
         { label: 'resetTransientWorldFxPools', run: () => internals.resetTransientWorldFxPools() },
       ];
@@ -24192,8 +24188,16 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(internals.coolantBackwashSweepBrightCooldownMs, `${rc.label}: cooldown reset to 0`).toBe(0);
       }
 
-      // 2E. Live modal & mid-combat transitions (clearCoolantBackwashSweep) clear active sweep while PRESERVING 340ms cooldown (R76-D2 / R68-P1-1 parity)
-      const preserveCooldownChecks: ReadonlyArray<{ readonly label: string; readonly run: () => void }> = [
+      // 2E. Live transitions & modals clear active sweep while PRESERVING 340ms cooldown (R76-D2 / R68-P1-1 parity; non-combat updateVisualEffects decays on wall-clock)
+      const preserveCooldownChecks: ReadonlyArray<{
+        readonly label: string;
+        readonly run: () => void;
+        readonly expectedCooldownMs?: number;
+      }> = [
+        { label: 'enterUpgradePhase', run: () => s.enterUpgradePhase() },
+        { label: 'freezeEndPhaseVisuals(defeat)', run: () => s.freezeEndPhaseVisuals('defeat') },
+        { label: 'freezeEndPhaseVisuals(victory)', run: () => s.freezeEndPhaseVisuals('victory') },
+        { label: 'startNewRun', run: () => s.startNewRun(82001) },
         {
           label: 'openArmory (pausable mid-run modal)',
           run: () => {
@@ -24224,6 +24228,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         },
         {
           label: 'non-combat phase=upgrade in updateVisualEffects',
+          expectedCooldownMs: 224,
           run: () => {
             s.sim.phase = 'upgrade';
             s.updateVisualEffects(16, 0, 0);
@@ -24238,6 +24243,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         },
         {
           label: 'non-combat phase=defeat in updateVisualEffects',
+          expectedCooldownMs: 224,
           run: () => {
             s.sim.phase = 'defeat';
             s.updateVisualEffects(16, 0, 0);
@@ -24245,6 +24251,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         },
         {
           label: 'non-combat phase=victory (!holdingClimaxOutro) in updateVisualEffects',
+          expectedCooldownMs: 224,
           run: () => {
             s.sim.phase = 'victory';
             s.climaxVictoryOutro.reset();
@@ -24281,8 +24288,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(internals.coolantBackwashSweepBright, `${pc.label}: bright cleared to false`).toBe(false);
         expect(
           internals.coolantBackwashSweepBrightCooldownMs,
-          `${pc.label}: preserves anti-strobe bright cooldown across mid-combat transition`,
-        ).toBe(240);
+          `${pc.label}: preserves anti-strobe bright cooldown across live transition`,
+        ).toBe(pc.expectedCooldownMs ?? 240);
       }
 
       // Teardown cleanup clears active sweep + cooldown cleanly

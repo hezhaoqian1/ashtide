@@ -679,22 +679,24 @@ describe('R33-A Scene Quality Audit Regressions (R35-1..R35-10)', () => {
     expect(s.arcChainFxPool).toBe(initialPoolRef);
     expect(s.arcChainFxPool.length).toBe(initialPoolLen);
 
-    // 4. Lifecycle resets clear cooldown & burst state cleanly
+    // 4. [R68-P1-1] Live transitions preserve active cooldown while clearing burst state; shutdown clears both
     s.enterUpgradePhase();
-    expect(s.arcChainBrightCooldownMs).toBe(0);
+    expect(s.arcChainBrightCooldownMs).toBe(340);
     expect(s.arcChainBrightBurstTick).toBe(-1);
     expect(s.arcChainBrightBurstState).toBe(false);
 
     s.sim.phase = 'combat';
+    s.arcChainBrightCooldownMs = 0;
     s.consumeSimEvents([{ type: 'arc_chain', tick: 40, fromX: 200, fromY: 400, toX: 300, toY: 360, viaPylon: false, damage: 10 }]);
     s.freezeEndPhaseVisuals('victory');
-    expect(s.arcChainBrightCooldownMs).toBe(0);
+    expect(s.arcChainBrightCooldownMs).toBe(340);
     expect(s.arcChainBrightBurstTick).toBe(-1);
 
     s.sim.phase = 'combat';
+    s.arcChainBrightCooldownMs = 0;
     s.consumeSimEvents([{ type: 'arc_chain', tick: 45, fromX: 200, fromY: 400, toX: 300, toY: 360, viaPylon: false, damage: 10 }]);
     s.startNewRun(777);
-    expect(s.arcChainBrightCooldownMs).toBe(0);
+    expect(s.arcChainBrightCooldownMs).toBe(340);
     expect(s.arcChainBrightBurstTick).toBe(-1);
 
     s.sim.phase = 'combat';
@@ -746,21 +748,23 @@ describe('R33-A Scene Quality Audit Regressions (R35-1..R35-10)', () => {
     s.consumeSimEvents([{ type: 'shield_discharge', tick: 34, shieldSpent: 6, shieldRemaining: 6 }]);
     expect(s.aegisDischargeFlashBright).toBe(true);
 
-    // 4. Lifecycle resets
+    // 4. [R68-P1-1] Live transitions preserve active cooldown while clearing active flash; shutdown zeroes both
     s.enterUpgradePhase();
-    expect(s.aegisDischargeBrightCooldownMs).toBe(0);
+    expect(s.aegisDischargeBrightCooldownMs).toBe(340);
     expect(s.aegisDischargeFlashBright).toBe(false);
 
     s.sim.phase = 'combat';
+    s.aegisDischargeBrightCooldownMs = 0;
     s.consumeSimEvents([{ type: 'shield_discharge', tick: 40, shieldSpent: 6, shieldRemaining: 6 }]);
     s.freezeEndPhaseVisuals('defeat');
-    expect(s.aegisDischargeBrightCooldownMs).toBe(0);
+    expect(s.aegisDischargeBrightCooldownMs).toBe(340);
     expect(s.aegisDischargeFlashBright).toBe(false);
 
     s.sim.phase = 'combat';
+    s.aegisDischargeBrightCooldownMs = 0;
     s.consumeSimEvents([{ type: 'shield_discharge', tick: 45, shieldSpent: 6, shieldRemaining: 6 }]);
     s.startNewRun(999);
-    expect(s.aegisDischargeBrightCooldownMs).toBe(0);
+    expect(s.aegisDischargeBrightCooldownMs).toBe(340);
     expect(s.aegisDischargeFlashBright).toBe(false);
 
     s.sim.phase = 'combat';

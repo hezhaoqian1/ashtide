@@ -1557,7 +1557,7 @@ export class HordeSpecialFxController {
     }
   }
 
-  reset(): void {
+  reset(preserveCooldown = false): void {
     for (let i = 0; i < MAX_ACID_SPIT_BOLTS; i += 1) {
       const meta = this.spitMeta[i];
       const slot = this.spitSlots[i];
@@ -1582,7 +1582,10 @@ export class HordeSpecialFxController {
     this.activeSpitCount = 0;
     this.activeSpitsView.length = 0;
     this.nextSpitSeq = 0;
-    this.spitBrightCdMs = 0;
+    this.spitBrightCdMs =
+      preserveCooldown && Number.isFinite(this.spitBrightCdMs) && this.spitBrightCdMs > 0
+        ? Math.min(this.spitBrightCdMs, HORDE_BRIGHT_COOLDOWN_MS)
+        : 0;
 
     for (let i = 0; i < MAX_SPLIT_POD_BURSTS; i += 1) {
       const meta = this.splitMeta[i];
@@ -1603,7 +1606,10 @@ export class HordeSpecialFxController {
     this.activeSplitCount = 0;
     this.activeSplitsView.length = 0;
     this.nextSplitSeq = 0;
-    this.splitBrightCdMs = 0;
+    this.splitBrightCdMs =
+      preserveCooldown && Number.isFinite(this.splitBrightCdMs) && this.splitBrightCdMs > 0
+        ? Math.min(this.splitBrightCdMs, HORDE_BRIGHT_COOLDOWN_MS)
+        : 0;
     this.lastTriggeredSplitBurst = null;
 
     for (let i = 0; i < MAX_VOLATILE_DETONATIONS; i += 1) {
@@ -1626,7 +1632,10 @@ export class HordeSpecialFxController {
     this.activeVolatileCount = 0;
     this.activeVolatilesView.length = 0;
     this.nextVolatileSeq = 0;
-    this.volatileBrightCdMs = 0;
+    this.volatileBrightCdMs =
+      preserveCooldown && Number.isFinite(this.volatileBrightCdMs) && this.volatileBrightCdMs > 0
+        ? Math.min(this.volatileBrightCdMs, HORDE_BRIGHT_COOLDOWN_MS)
+        : 0;
 
     for (let i = 0; i < MAX_ENRAGE_IGNITIONS; i += 1) {
       const meta = this.enrageMeta[i];
@@ -1646,11 +1655,23 @@ export class HordeSpecialFxController {
     this.activeEnrageCount = 0;
     this.activeEnragesView.length = 0;
     this.nextEnrageSeq = 0;
-    this.enrageBrightCdMs = 0;
-    this.clockMs = 0;
-    this.globalBrightCooldownMs = 0;
-    this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
-    this.brightOnsetTimesMs.fill(BRIGHT_ONSET_INIT_MS);
+    if (preserveCooldown) {
+      this.enrageBrightCdMs =
+        Number.isFinite(this.enrageBrightCdMs) && this.enrageBrightCdMs > 0
+          ? Math.min(this.enrageBrightCdMs, HORDE_BRIGHT_COOLDOWN_MS)
+          : 0;
+      this.globalBrightCooldownMs =
+        Number.isFinite(this.globalBrightCooldownMs) && this.globalBrightCooldownMs > 0
+          ? Math.min(this.globalBrightCooldownMs, HORDE_BRIGHT_COOLDOWN_MS)
+          : 0;
+      this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
+    } else {
+      this.enrageBrightCdMs = 0;
+      this.clockMs = 0;
+      this.globalBrightCooldownMs = 0;
+      this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
+      this.brightOnsetTimesMs.fill(BRIGHT_ONSET_INIT_MS);
+    }
   }
 
   private syncSpitSlot(

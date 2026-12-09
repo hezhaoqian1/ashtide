@@ -1051,10 +1051,13 @@ describe('[R61-Scene-Feel-Strobe-BatchA] 6-item strobe closure, Flash-OFF contra
       ).toBeLessThan(MAX_THROTTLED_DELTA_L);
     }
 
-    // 2F. Lifecycle resets clear cooldowns & bright flags cleanly
+    // 2F. [R68-P1-1] Live enterUpgradePhase preserves active cooldowns while direct resetExpansionFxPools clears them
     s.quenchConeBrightCooldownMs = 200;
     s.bulwarkSlamBrightCooldownMs = 200;
     s.enterUpgradePhase();
+    expect(s.quenchConeBrightCooldownMs).toBe(200);
+    expect(s.bulwarkSlamBrightCooldownMs).toBe(200);
+    s.resetExpansionFxPools();
     expect(s.quenchConeBrightCooldownMs).toBe(0);
     expect(s.bulwarkSlamBrightCooldownMs).toBe(0);
   });
@@ -1750,11 +1753,13 @@ describe('[R61-Scene-Feel-Strobe-BatchA] 6-item strobe closure, Flash-OFF contra
     expect(clearSpy, 'run restart invokes damageNumberRenderer.clear()').toHaveBeenCalledTimes(1);
     expect(renderSpy, 'run restart must not invoke render([]) instead of clear()').not.toHaveBeenCalled();
     expect(s.frameDamageNumberStrobeDtMs, 'frameDamageNumberStrobeDtMs resets to 0').toBe(0);
-    expect(s.damageNumberRenderer.globalBrightCdMs, 'globalBrightCdMs resets to 0 across run restart').toBe(0);
+    expect(s.damageNumberRenderer.globalBrightCdMs, '[R68-P1-1] globalBrightCdMs preserved across run restart').toBe(340);
     expect(
       Number.isNaN(s.damageNumberRenderer.lastSceneTimeNow),
       'lastSceneTimeNow resets to NaN so stale high-water clock never leaks into next run',
     ).toBe(true);
+    s.damageNumberRenderer.clear();
+    expect(s.damageNumberRenderer.globalBrightCdMs, 'direct clear() zeroes globalBrightCdMs').toBe(0);
 
     clearSpy.mockRestore();
     renderSpy.mockRestore();

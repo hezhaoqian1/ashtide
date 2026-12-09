@@ -523,6 +523,7 @@ type SceneProbe = InstanceType<typeof MockSceneBase> & {
   closeArmoryResumeRun(fromPointerClick?: boolean): void;
   freezeEndPhaseVisuals(endPhase: 'victory' | 'defeat'): void;
   startNewRun(seed: number): void;
+  resetReticleChamberState(preserveVisualCooldown?: boolean, preserveAudioCooldown?: boolean): void;
   resetHeldInputs(): void;
 };
 
@@ -1812,6 +1813,7 @@ describe('Core Tactile Feel Rank #4 — Diegetic Inner-Bore Heavy-Shot Chamber R
       //     (<= 3 full flashes) in EVERY 1000ms sliding window, while keeping rhythmic firing & <=75ms ready-pip re-fire seamless!
       for (const oscStepMs of [1000 / TICK_RATE, 50] as const) {
         s.startNewRun(9417);
+        s.reticleChamberBackingCooldownMs = 0;
         s.sim = makeCombatSim('ashlance', 9417);
         s.aimX = 270;
         s.aimY = 360;
@@ -1884,6 +1886,7 @@ describe('Core Tactile Feel Rank #4 — Diegetic Inner-Bore Heavy-Shot Chamber R
 
       // 5e-2. Rhythmic firing on ridgebreaker T1: chambering -> 75ms ready-pip -> click-fire within 75ms -> next chambering cycle has ZERO suppression!
       s.startNewRun(9418);
+      s.reticleChamberBackingCooldownMs = 0;
       s.sim = makeCombatSim('ridgebreaker', 9418, false);
       s.aimX = 270;
       s.aimY = 360;
@@ -2252,13 +2255,14 @@ describe('Core Tactile Feel Rank #4 — Diegetic Inner-Bore Heavy-Shot Chamber R
       expect(s.reticleChamberReadyMs).toBe(0);
       expect(clickSpy).toHaveBeenCalledTimes(1);
 
-      // 8g. Full lifecycle resets across enterUpgradePhase, freezeEndPhaseVisuals, startNewRun, and shutdown
-      for (const resetAction of [
-        () => s.enterUpgradePhase(),
-        () => s.freezeEndPhaseVisuals('defeat'),
-        () => s.startNewRun(9423),
-        () => scene.events.emit('shutdown'),
-      ]) {
+      // 8g. Full lifecycle resets: live transitions clear active visual state & audio-only cooldown
+      //     while preserving the 340ms visual backing anti-strobe cooldown; direct resetReticleChamberState()
+      //     and shutdown zero every field including reticleChamberBackingCooldownMs.
+      for (const [label, resetAction] of [
+        ['enterUpgradePhase', () => s.enterUpgradePhase()],
+        ['freezeEndPhaseVisuals(defeat)', () => s.freezeEndPhaseVisuals('defeat')],
+        ['startNewRun', () => s.startNewRun(9423)],
+      ] as const) {
         s.wasChamberingHeavyShot = true;
         s.reticleChamberReadyMs = 70;
         s.chamberReadyAudioCooldownMs = 240;
@@ -2266,12 +2270,33 @@ describe('Core Tactile Feel Rank #4 — Diegetic Inner-Bore Heavy-Shot Chamber R
         s.reticleChamberBackingCooldownMs = 310;
         s.reticleChamberVisualActive = true;
         resetAction();
-        expect(s.wasChamberingHeavyShot).toBe(false);
-        expect(s.reticleChamberReadyMs).toBe(0);
-        expect(s.chamberReadyAudioCooldownMs).toBe(0);
-        expect(s.lastChamberShotIntervalSec).toBe(0);
-        expect(s.reticleChamberBackingCooldownMs).toBe(0);
-        expect(s.reticleChamberVisualActive).toBe(false);
+        expect(s.wasChamberingHeavyShot, `${label}: wasChamberingHeavyShot`).toBe(false);
+        expect(s.reticleChamberReadyMs, `${label}: reticleChamberReadyMs`).toBe(0);
+        expect(s.chamberReadyAudioCooldownMs, `${label}: audio-only cooldown zeroed`).toBe(0);
+        expect(s.lastChamberShotIntervalSec, `${label}: lastChamberShotIntervalSec`).toBe(0);
+        expect(
+          s.reticleChamberBackingCooldownMs,
+          `${label}: visual strobe cooldown preserved across live transition`,
+        ).toBe(310);
+        expect(s.reticleChamberVisualActive, `${label}: reticleChamberVisualActive`).toBe(false);
+      }
+      for (const [label, hardResetAction] of [
+        ['resetReticleChamberState()', () => s.resetReticleChamberState()],
+        ['shutdown', () => scene.events.emit('shutdown')],
+      ] as const) {
+        s.wasChamberingHeavyShot = true;
+        s.reticleChamberReadyMs = 70;
+        s.chamberReadyAudioCooldownMs = 240;
+        s.lastChamberShotIntervalSec = 0.617;
+        s.reticleChamberBackingCooldownMs = 310;
+        s.reticleChamberVisualActive = true;
+        hardResetAction();
+        expect(s.wasChamberingHeavyShot, `${label}: wasChamberingHeavyShot`).toBe(false);
+        expect(s.reticleChamberReadyMs, `${label}: reticleChamberReadyMs`).toBe(0);
+        expect(s.chamberReadyAudioCooldownMs, `${label}: chamberReadyAudioCooldownMs`).toBe(0);
+        expect(s.lastChamberShotIntervalSec, `${label}: lastChamberShotIntervalSec`).toBe(0);
+        expect(s.reticleChamberBackingCooldownMs, `${label}: visual cooldown zeroed`).toBe(0);
+        expect(s.reticleChamberVisualActive, `${label}: reticleChamberVisualActive`).toBe(false);
       }
     } finally {
       scene.events.emit('shutdown');
@@ -2334,6 +2359,7 @@ describe('Core Tactile Feel Rank #4 — Diegetic Inner-Bore Heavy-Shot Chamber R
 
       // 9b. Continuous LMB hold across 2 full cycles (ticks 1..80): ZERO blank-off frames on tick 37 or tick 74!
       s.startNewRun(9426);
+      s.reticleChamberBackingCooldownMs = 0;
       s.sim = makeCombatSim('ridgebreaker', 9426, false);
       s.aimX = 270;
       s.aimY = 360;

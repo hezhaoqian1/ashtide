@@ -4255,6 +4255,8 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       s.consumeSimEvents(batch2bEvents);
       s.startNewRun(2026);
       expect(s.furnaceBlastFxPool.some((e) => e.active)).toBe(false);
+      expect(s.furnaceBlastBrightCooldownMs).toBe(340);
+      s.resetExpansionFxPools();
       expect(s.furnaceBlastBrightCooldownMs).toBe(0);
 
       // 4. #30 Vacuum Slipstream +12% heatPerShot parity without double-counting (eligible ashlance; ridgebreaker excluded)
@@ -5001,6 +5003,8 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.cinderletDetonateFxPool.length).toBe(16);
       s.enterUpgradePhase();
       expect([s.terminalExecutionFxPool, s.cinderletDetonateFxPool, s.trenchSpikeFxPool].some((p) => p.some((e) => e.active))).toBe(false);
+      // [R68-P1-1] enterUpgradePhase preserves active strobe cooldown; reset pool cleanly to probe fresh [P2-6] hitCount===0 skip
+      s.resetExpansionFxPools();
       s.sim.phase = 'combat'; em.hasTerminalExecution = true;
       // [P2-6] hitCount === 0 trench_spike is skipped cleanly without burning 340ms bright lock
       s.consumeSimEvents([{ type: 'trench_spike', tick: 499, x: TURRET_X, y: DEFENSE_LINE_Y, radiusPx: 96, damage: 50, hitCount: 0 }]);
@@ -5011,12 +5015,14 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.trenchSpikeFxPool[0]!.active && s.trenchSpikeFxPool[0]!.bright).toBe(true);
       s.freezeEndPhaseVisuals('victory');
       expect(s.trenchSpikeFxPool.some((e) => e.active)).toBe(false);
+      expect(s.trenchSpikeBrightCooldownMs).toBe(340);
       s.sim.phase = 'combat'; s.weldDroneLeftPulseMs = 300; s.weldDroneRightPulseMs = 200; s.cryoInversionHaloRatio = 0.8;
       s.consumeSimEvents([{ type: 'cinderlet_detonate', tick: 501, mineId: 999, x: 250, y: 350, radiusPx: 48, damage: 30, hitCount: 0 }]);
       s.startNewRun(3030);
       expect([s.terminalExecutionFxPool, s.cinderletDetonateFxPool, s.trenchSpikeFxPool].some((p) => p.some((e) => e.active))).toBe(false);
-      expect([s.terminalExecutionBrightCooldownMs, s.cinderletDetonateBrightCooldownMs, s.trenchSpikeBrightCooldownMs, s.cryoInversionHaloRatio, s.weldDroneLeftPulseMs, s.weldDroneRightPulseMs]).toEqual([0, 0, 0, 0, 0, 0]);
+      expect([s.terminalExecutionBrightCooldownMs, s.cinderletDetonateBrightCooldownMs, s.trenchSpikeBrightCooldownMs, s.cryoInversionHaloRatio, s.weldDroneLeftPulseMs, s.weldDroneRightPulseMs]).toEqual([0, 0, 340, 0, 0, 0]);
       scene.events.emit('shutdown');
+      expect([s.terminalExecutionBrightCooldownMs, s.cinderletDetonateBrightCooldownMs, s.trenchSpikeBrightCooldownMs]).toEqual([0, 0, 0]);
       expect([s.terminalExecutionFxPool.length, s.cinderletDetonateFxPool.length, s.trenchSpikeFxPool.length]).toEqual([0, 0, 0]);
     });
 
@@ -5497,18 +5503,23 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       s.slagBleedBandRatio = 0.8; s.slagBleedBandStepped = true;
       s.enterUpgradePhase();
       expect([s.slagContagionFxPool, s.shredResonanceFxPool, s.emergencyBulkheadFxPool].some((p) => p.some((e) => e.active))).toBe(false);
-      expect([s.slagContagionBrightCooldownMs, s.shredResonanceBrightCooldownMs, s.emergencyBulkheadBrightCooldownMs, s.slagBleedBandRatio]).toEqual([0, 0, 0, 0]);
+      // [R68-P1-1] enterUpgradePhase preserves active 340ms strobe cooldown while clearing slagBleedBandRatio & active FX entries
+      expect([s.slagContagionBrightCooldownMs, s.shredResonanceBrightCooldownMs, s.emergencyBulkheadBrightCooldownMs, s.slagBleedBandRatio]).toEqual([340, 0, 0, 0]);
+      s.resetExpansionFxPools();
+      expect([s.slagContagionBrightCooldownMs, s.shredResonanceBrightCooldownMs, s.emergencyBulkheadBrightCooldownMs]).toEqual([0, 0, 0]);
       s.sim.phase = 'combat'; s.slagBleedBandRatio = 0.6;
       s.consumeSimEvents([{ type: 'arc_chain', tick: 510, fromX: 240, fromY: 360, toX: 300, toY: 360, damage: 20, viaPylon: false, arcSource: 'shred_resonance', shredRatio: 0.6 }]);
       s.freezeEndPhaseVisuals('victory');
       expect(s.shredResonanceFxPool.some((e) => e.active)).toBe(false);
-      expect([s.shredResonanceBrightCooldownMs, s.slagBleedBandRatio]).toEqual([0, 0]);
+      expect([s.shredResonanceBrightCooldownMs, s.slagBleedBandRatio]).toEqual([340, 0]);
+      s.resetExpansionFxPools();
       s.sim.phase = 'combat'; s.slagBleedBandRatio = 0.7;
       s.consumeSimEvents([{ type: 'emergency_bulkhead', tick: 520, invulnTicks: 132, remainingHp: 1 }]);
       s.startNewRun(4040);
       expect([s.slagContagionFxPool, s.shredResonanceFxPool, s.emergencyBulkheadFxPool].some((p) => p.some((e) => e.active))).toBe(false);
-      expect([s.slagContagionBrightCooldownMs, s.shredResonanceBrightCooldownMs, s.emergencyBulkheadBrightCooldownMs, s.slagBleedBandRatio]).toEqual([0, 0, 0, 0]);
+      expect([s.slagContagionBrightCooldownMs, s.shredResonanceBrightCooldownMs, s.emergencyBulkheadBrightCooldownMs, s.slagBleedBandRatio]).toEqual([0, 0, 340, 0]);
       scene.events.emit('shutdown');
+      expect([s.slagContagionBrightCooldownMs, s.shredResonanceBrightCooldownMs, s.emergencyBulkheadBrightCooldownMs]).toEqual([0, 0, 0]);
       expect([s.slagContagionFxPool.length, s.shredResonanceFxPool.length, s.emergencyBulkheadFxPool.length]).toEqual([0, 0, 0]);
     });
 
