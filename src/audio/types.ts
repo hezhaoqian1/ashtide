@@ -24,6 +24,8 @@ export type AudioWeaponKind =
 
 export type BladeAudioPhase = 'hover' | 'return';
 
+export type TurretHitAudioVariant = 'breach' | 'self_burn' | 'boss_melee' | 'boss_barrage';
+
 export type BossAudioProfile =
   | 'ironspine_horn'
   | 'molten_siren'

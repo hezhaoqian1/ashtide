@@ -3642,6 +3642,14 @@ export class AshtideScene extends Phaser.Scene {
   private preStepAsherCount = 0;
   private preShieldedAegisIds = new Int32Array(64);
   private preShieldedAegisCount = 0;
+  private preShieldedEntityIds = new Int32Array(64);
+  private preShieldedEntityIsBoss = new Uint8Array(64);
+  private preShieldedEntityShield = new Float32Array(64);
+  private preShieldedEntityBypassHit = new Uint8Array(64);
+  private preShieldedEntityCount = 0;
+  private bossPhaseChangedThisTick = false;
+  private pouncedSkitterIds = new Int32Array(64);
+  private pouncedSkitterCount = 0;
   private prePierceBlockShieldIds = new Int32Array(64);
   private prePierceBlockShieldXs = new Float32Array(64);
   private prePierceBlockShieldYs = new Float32Array(64);
@@ -4633,6 +4641,9 @@ export class AshtideScene extends Phaser.Scene {
                 this.preStepAsherById.releaseReferences();
                 this.preStepAsherCount = 0;
                 this.preShieldedAegisCount = 0;
+                this.preShieldedEntityCount = 0;
+                this.bossPhaseChangedThisTick = false;
+                this.pouncedSkitterCount = 0;
                 this.prePierceBlockShieldCount = 0;
                 this.preStepNonBossCount = 0;
                 this.midTickDisplacedCount = 0;
@@ -4823,6 +4834,7 @@ export class AshtideScene extends Phaser.Scene {
           this.capturePreStepAsherSnapshots();
           const events = stepSim(this.sim, simInput);
           this.detectAsherEnrageTransitions();
+          this.detectFlareSkitterPounces();
           this.syncRedlineProjectiles(inRedlineBeforeTick, true, law3HotBeforeTick);
           if (isStressMode) {
             replenishStressAshers(this.sim, this.stressTargetCount);
@@ -5100,6 +5112,9 @@ export class AshtideScene extends Phaser.Scene {
     this.bannerSuppressedByDebut = false;
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
+    this.preShieldedEntityCount = 0;
+    this.bossPhaseChangedThisTick = false;
+    this.pouncedSkitterCount = 0;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.midTickDisplacedCount = 0;
@@ -5230,6 +5245,9 @@ export class AshtideScene extends Phaser.Scene {
     this.bannerSuppressedByDebut = false;
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
+    this.preShieldedEntityCount = 0;
+    this.bossPhaseChangedThisTick = false;
+    this.pouncedSkitterCount = 0;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.midTickDisplacedCount = 0;
@@ -5345,6 +5363,7 @@ export class AshtideScene extends Phaser.Scene {
       this.preStepAsherById.clear();
     }
     this.preShieldedAegisCount = 0;
+    this.preShieldedEntityCount = 0;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.midTickDisplacedCount = 0;
@@ -5377,6 +5396,9 @@ export class AshtideScene extends Phaser.Scene {
       }
       if (a.shieldBlocksPierce === true && a.shield > 0) {
         this.recordPrePierceBlockShieldId(a.id, a.x, a.y);
+      }
+      if (Number.isFinite(a.shield) && a.shield > 0) {
+        this.recordPreShieldedEntity(a.id, a.isBoss, a.shield);
       }
       if (a.isBoss) {
         const tbKey = a.tidebringerId ?? a.kind;
@@ -5532,6 +5554,70 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
+  private hasPouncedSkitterId(id: number): boolean {
+    if (!Number.isFinite(id)) {
+      return false;
+    }
+    const ids = this.pouncedSkitterIds;
+    const count = this.pouncedSkitterCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private recordPouncedSkitterId(id: number): void {
+    if (!Number.isFinite(id)) {
+      return;
+    }
+    if (this.hasPouncedSkitterId(id)) {
+      return;
+    }
+    if (this.pouncedSkitterCount >= this.pouncedSkitterIds.length) {
+      const next = new Int32Array(this.pouncedSkitterIds.length * 2);
+      next.set(this.pouncedSkitterIds);
+      this.pouncedSkitterIds = next;
+    }
+    this.pouncedSkitterIds[this.pouncedSkitterCount] = id;
+    this.pouncedSkitterCount += 1;
+  }
+
+  private removePouncedSkitterId(id: number): void {
+    if (!Number.isFinite(id)) {
+      return;
+    }
+    const ids = this.pouncedSkitterIds;
+    const count = this.pouncedSkitterCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        const lastIdx = count - 1;
+        ids[i] = ids[lastIdx]!;
+        this.pouncedSkitterCount = lastIdx;
+        return;
+      }
+    }
+  }
+
+  private detectFlareSkitterPounces(): void {
+    if (this.sim.phase !== 'combat') {
+      return;
+    }
+    const ashers = this.sim.ashers;
+    const pounceThresholdY = this.sim.world.defenseLineY - 170;
+    for (let i = 0; i < ashers.length; i += 1) {
+      const a = ashers[i];
+      if (!a || !Number.isFinite(a.id) || a.isBoss || a.hp <= 0 || a.kind !== 'flare-skitter') {
+        continue;
+      }
+      if (a.y >= pounceThresholdY && !this.hasPouncedSkitterId(a.id)) {
+        this.recordPouncedSkitterId(a.id);
+        this.soundEngine.playFlareSkitterPounce();
+      }
+    }
+  }
+
   private recordPreShieldedAegisId(id: number): void {
     if (this.hasPreShieldedAegisId(id)) {
       return;
@@ -5568,6 +5654,86 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
     return false;
+  }
+
+  private recordPreShieldedEntity(id: number, isBoss: boolean, shield: number): void {
+    if (!Number.isFinite(id)) {
+      return;
+    }
+    const safeShield = Number.isFinite(shield) ? Math.max(0, shield) : 0;
+    if (safeShield <= 0) {
+      return;
+    }
+    const ids = this.preShieldedEntityIds;
+    const count = this.preShieldedEntityCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        if (isBoss) {
+          this.preShieldedEntityIsBoss[i] = 1;
+        }
+        this.preShieldedEntityShield[i] = safeShield;
+        this.preShieldedEntityBypassHit[i] = 0;
+        return;
+      }
+    }
+    if (count >= ids.length) {
+      const nextCap = ids.length * 2;
+      const nextIds = new Int32Array(nextCap);
+      const nextIsBoss = new Uint8Array(nextCap);
+      const nextShield = new Float32Array(nextCap);
+      const nextBypassHit = new Uint8Array(nextCap);
+      nextIds.set(ids);
+      nextIsBoss.set(this.preShieldedEntityIsBoss);
+      nextShield.set(this.preShieldedEntityShield);
+      nextBypassHit.set(this.preShieldedEntityBypassHit);
+      this.preShieldedEntityIds = nextIds;
+      this.preShieldedEntityIsBoss = nextIsBoss;
+      this.preShieldedEntityShield = nextShield;
+      this.preShieldedEntityBypassHit = nextBypassHit;
+    }
+    this.preShieldedEntityIds[count] = id;
+    this.preShieldedEntityIsBoss[count] = isBoss ? 1 : 0;
+    this.preShieldedEntityShield[count] = safeShield;
+    this.preShieldedEntityBypassHit[count] = 0;
+    this.preShieldedEntityCount = count + 1;
+  }
+
+  private findPreShieldedEntityIndex(id: number): number {
+    if (!Number.isFinite(id)) {
+      return -1;
+    }
+    const ids = this.preShieldedEntityIds;
+    const count = this.preShieldedEntityCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private removePreShieldedEntityAt(idx: number): void {
+    const lastIdx = this.preShieldedEntityCount - 1;
+    if (idx < 0 || idx > lastIdx) {
+      return;
+    }
+    if (idx !== lastIdx) {
+      this.preShieldedEntityIds[idx] = this.preShieldedEntityIds[lastIdx]!;
+      this.preShieldedEntityIsBoss[idx] = this.preShieldedEntityIsBoss[lastIdx]!;
+      this.preShieldedEntityShield[idx] = this.preShieldedEntityShield[lastIdx]!;
+      this.preShieldedEntityBypassHit[idx] = this.preShieldedEntityBypassHit[lastIdx]!;
+    }
+    this.preShieldedEntityCount = lastIdx;
+  }
+
+  private consumePreShieldedEntity(id: number): 0 | 1 | 2 {
+    const idx = this.findPreShieldedEntityIndex(id);
+    if (idx < 0) {
+      return 0;
+    }
+    const flag: 1 | 2 = this.preShieldedEntityIsBoss[idx] === 1 ? 2 : 1;
+    this.removePreShieldedEntityAt(idx);
+    return flag;
   }
 
   private recordPrePierceBlockShieldId(id: number, x: number, y: number): void {
@@ -5917,20 +6083,32 @@ export class AshtideScene extends Phaser.Scene {
 
   private detectAshlingShieldShatters(): void {
     if (
-      this.preShieldedAegisCount === 0 ||
+      (this.preShieldedAegisCount === 0 && this.preShieldedEntityCount === 0) ||
       this.sim.phase === 'victory' ||
       this.sim.phase === 'defeat'
     ) {
       return;
     }
     const ashers = this.sim.ashers;
-    for (let i = 0; i < ashers.length && this.preShieldedAegisCount > 0; i += 1) {
+    for (
+      let i = 0;
+      i < ashers.length && (this.preShieldedAegisCount > 0 || this.preShieldedEntityCount > 0);
+      i += 1
+    ) {
       const a = ashers[i];
-      if (!a || a.isBoss || a.kind !== 'slag-aegis' || a.shield > 0) {
+      if (!a || a.shield > 0) {
         continue;
       }
-      if (this.consumePreShieldedAegisId(a.id)) {
-        this.ashlingShatterPool.triggerShieldShatter(a.x, a.y, a.radius);
+      if (this.preShieldedAegisCount > 0 && !a.isBoss && a.kind === 'slag-aegis') {
+        if (this.consumePreShieldedAegisId(a.id)) {
+          this.ashlingShatterPool.triggerShieldShatter(a.x, a.y, a.radius);
+        }
+      }
+      if (this.preShieldedEntityCount > 0 && (!a.isBoss || !this.bossPhaseChangedThisTick)) {
+        const brokeKind = this.consumePreShieldedEntity(a.id);
+        if (brokeKind !== 0) {
+          this.soundEngine.playEnemyShieldBreak(brokeKind === 2);
+        }
       }
     }
   }
@@ -8756,6 +8934,9 @@ export class AshtideScene extends Phaser.Scene {
       this.pendingDebutFallbackKind = '';
       this.bannerSuppressedByDebut = false;
       this.preShieldedAegisCount = 0;
+      this.preShieldedEntityCount = 0;
+      this.bossPhaseChangedThisTick = false;
+      this.pouncedSkitterCount = 0;
       this.prePierceBlockShieldCount = 0;
       this.preStepNonBossCount = 0;
       this.midTickDisplacedCount = 0;
@@ -9204,6 +9385,9 @@ export class AshtideScene extends Phaser.Scene {
     this.bannerSuppressedByDebut = false;
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
+    this.preShieldedEntityCount = 0;
+    this.bossPhaseChangedThisTick = false;
+    this.pouncedSkitterCount = 0;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.midTickDisplacedCount = 0;
@@ -10524,6 +10708,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private consumeSimEvents(events: readonly SimEvent[]): boolean {
+    this.bossPhaseChangedThisTick = false;
     if (events.length === 0) {
       this.clearPreStepProjectiles(false);
       this.sameTickFireRayCount = 0;
@@ -11454,6 +11639,7 @@ export class AshtideScene extends Phaser.Scene {
       } else if (ev.type === 'upgrade_picked') {
         hasUpgradePicked = true;
       } else if (ev.type === 'boss_phase_change') {
+        this.bossPhaseChangedThisTick = true;
         if (this.hitstopController.trigger('crit')) {
           triggeredHitstop = true;
         }
@@ -11666,6 +11852,25 @@ export class AshtideScene extends Phaser.Scene {
               this.ashlingShatterPool.triggerShieldShatter(entityX, entityY, entityRadius);
             }
           }
+          if (this.preShieldedEntityCount > 0) {
+            const shieldIdx = this.findPreShieldedEntityIndex(ev.targetId);
+            if (shieldIdx >= 0) {
+              if (ev.bypassedShield === true) {
+                this.preShieldedEntityBypassHit[shieldIdx] = 1;
+              }
+              const shieldDmg =
+                Number.isFinite(ev.shieldDamage) && ev.shieldDamage > 0 ? ev.shieldDamage : 0;
+              if (shieldDmg > 0) {
+                const remainingShield = this.preShieldedEntityShield[shieldIdx]! - shieldDmg;
+                this.preShieldedEntityShield[shieldIdx] = remainingShield;
+                if (remainingShield <= 1e-3) {
+                  const isBossShield = this.preShieldedEntityIsBoss[shieldIdx] === 1;
+                  this.removePreShieldedEntityAt(shieldIdx);
+                  this.soundEngine.playEnemyShieldBreak(isBossShield);
+                }
+              }
+            }
+          }
           const handoffIn = this.handoffInputScratch;
           handoffIn.hitstopMs = activeHitstopMs;
           handoffIn.flashDurationMs = flashDurationMs;
@@ -11829,6 +12034,20 @@ export class AshtideScene extends Phaser.Scene {
           if (this.consumePreShieldedAegisId(ev.targetId)) {
             this.ashlingShatterPool.triggerShieldShatter(ev.x, ev.y, ev.radius);
           }
+          if (this.preShieldedEntityCount > 0) {
+            const shieldIdx = this.findPreShieldedEntityIndex(ev.targetId);
+            if (shieldIdx >= 0) {
+              const isBossShield = this.preShieldedEntityIsBoss[shieldIdx] === 1;
+              const hadBypassHit = this.preShieldedEntityBypassHit[shieldIdx] === 1;
+              this.removePreShieldedEntityAt(shieldIdx);
+              if (!hadBypassHit) {
+                this.soundEngine.playEnemyShieldBreak(isBossShield);
+              }
+            }
+          }
+          if (ev.kind === 'flare-skitter' && this.pouncedSkitterCount > 0) {
+            this.removePouncedSkitterId(ev.targetId);
+          }
           const killIdx = this.killBatchView.length;
           let killSlot = this.killBatchPool[killIdx];
           if (killSlot === undefined) {
@@ -11919,7 +12138,11 @@ export class AshtideScene extends Phaser.Scene {
                 this.accessibility,
                 splitCount,
               );
-              this.soundEngine.playSplitterRupture();
+              if (ev.kind === 'cinder-brood') {
+                this.soundEngine.playCinderBroodSplit();
+              } else {
+                this.soundEngine.playSplitterRupture();
+              }
             }
             if (
               preSnap !== undefined &&
@@ -12021,6 +12244,9 @@ export class AshtideScene extends Phaser.Scene {
             this.hitFlashController.clearTarget(this.getEntityIdKey(ev.targetId));
             this.idStringCache.delete(ev.targetId);
             this.releaseHpTrailEntry(ev.targetId);
+            if (this.pouncedSkitterCount > 0) {
+              this.removePouncedSkitterId(ev.targetId);
+            }
           }
           const dealtHullDamage = Number.isFinite(ev.damage) && ev.damage > 0;
           let handledTurretHitAudio = false;
@@ -12049,6 +12275,11 @@ export class AshtideScene extends Phaser.Scene {
           );
           if (isSelfBurn) {
             this.considerCustomShake(2.2, -Math.PI / 2, 130);
+            if (dealtHullDamage) {
+              this.soundEngine.playTurretHit('self_burn');
+              this.handledTurretHitAudioEventsScratch.push(ev);
+              handledTurretHitAudio = true;
+            }
           } else if (!isRangedAttacker) {
             if (dealtHullDamage) {
               this.considerShake('turret_hit', breachAngle);
@@ -12068,7 +12299,12 @@ export class AshtideScene extends Phaser.Scene {
                 this.accessibility,
                 ev.blockedByAegis === true ? 0 : preSnap.turretHeatOnHit,
               );
-              this.soundEngine.playVolatileDetonate();
+              if (preSnap.kind === 'flare-skitter') {
+                const hasHeatSpike = ev.blockedByAegis !== true && preSnap.turretHeatOnHit > 0;
+                this.soundEngine.playFlareSkitterDetonate(hasHeatSpike);
+              } else {
+                this.soundEngine.playVolatileDetonate();
+              }
               this.handledTurretHitAudioEventsScratch.push(ev);
               handledTurretHitAudio = true;
             }
@@ -12081,6 +12317,9 @@ export class AshtideScene extends Phaser.Scene {
               // Boss heavy melee strike at defense wall
               if (dealtHullDamage) {
                 this.considerShake('turret_hit', breachAngle);
+                this.soundEngine.playTurretHit('boss_melee');
+                this.handledTurretHitAudioEventsScratch.push(ev);
+                handledTurretHitAudio = true;
               } else {
                 this.considerCustomShake(2.1, breachAngle, 130);
               }
@@ -12111,6 +12350,9 @@ export class AshtideScene extends Phaser.Scene {
               // Boss ranged_barrage impact along defenseLineY (never triggers spitter acid FX/SFX)
               if (dealtHullDamage) {
                 this.considerCustomShake(2.8, breachAngle, 150);
+                this.soundEngine.playTurretHit('boss_barrage');
+                this.handledTurretHitAudioEventsScratch.push(ev);
+                handledTurretHitAudio = true;
               } else {
                 this.considerCustomShake(1.8, breachAngle, 130);
               }
@@ -12227,6 +12469,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'tide_start': {
+          this.pouncedSkitterCount = 0;
           this.ashlingDebutBanner.dismiss();
           this.hideAshlingDebutLabels();
           this.bannerSuppressedByDebut = false;
@@ -12243,6 +12486,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'tide_clear': {
+          this.pouncedSkitterCount = 0;
           if (this.ashlingDebutBanner.getViewState().active) {
             this.ashlingDebutBanner.dismiss();
             this.hideAshlingDebutLabels();
@@ -12278,6 +12522,13 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'boss_phase_change': {
           hasBossPhaseChangeInBatch = true;
+          this.bossPhaseChangedThisTick = true;
+          if (this.preShieldedEntityCount > 0) {
+            const shieldIdx = this.findPreShieldedEntityIndex(ev.targetId);
+            if (shieldIdx >= 0) {
+              this.removePreShieldedEntityAt(shieldIdx);
+            }
+          }
           const formCn = ev.toForm === 2 ? '二' : ev.toForm === 3 ? '三' : String(ev.toForm);
           this.bossPresentation.onPhaseChange(
             ev.fromForm,
@@ -12743,6 +12994,9 @@ export class AshtideScene extends Phaser.Scene {
           this.pendingDebutFallbackKind = '';
           this.bannerSuppressedByDebut = false;
           this.preShieldedAegisCount = 0;
+          this.preShieldedEntityCount = 0;
+          this.bossPhaseChangedThisTick = false;
+          this.pouncedSkitterCount = 0;
           this.prePierceBlockShieldCount = 0;
           this.preStepNonBossCount = 0;
           this.midTickDisplacedCount = 0;

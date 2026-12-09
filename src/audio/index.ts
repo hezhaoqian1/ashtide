@@ -44,6 +44,7 @@ export type {
   AudioScheduledSourceNodeLike,
   ThrottleChangeEventLike,
   TurretDelivery,
+  TurretHitAudioVariant,
 } from './types.ts';
 export {
   ARMORY_ACTION_THROTTLE_MS,

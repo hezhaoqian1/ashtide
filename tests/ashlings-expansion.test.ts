@@ -610,6 +610,8 @@ interface SceneProbe {
   soundEngine: {
     playTurretHit: () => void;
     playVolatileDetonate: () => void;
+    playFlareSkitterDetonate: (hasHeatSpike?: boolean) => void;
+    playFlareSkitterPounce: () => void;
     playHeatHexBolt: () => void;
   };
   hordeSpecialFx: {
@@ -3400,7 +3402,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
     // C1-2 AshtideScene end-to-end: damage=0 turret_hit (flare-skitter on aegisReady & scorch-hexer on ventBarrierHp)
     // plays dedicated FX/SFX and cleans entity caches WITHOUT firing breachFlashMs / defenseHpTrailHoldMs / playTurretHit()
     const playTurretHitSpy = vi.spyOn(s.soundEngine, 'playTurretHit');
-    const playVolatileSpy = vi.spyOn(s.soundEngine, 'playVolatileDetonate');
+    const playFlareDetonateSpy = vi.spyOn(s.soundEngine, 'playFlareSkitterDetonate');
     const playHeatHexSpy = vi.spyOn(s.soundEngine, 'playHeatHexBolt');
 
     // (a) flare-skitter vs aegisReady
@@ -3442,14 +3444,15 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
     liveFlare.y = s.sim.world.defenseLineY - 0.5;
     liveFlare.vy = 120;
     playTurretHitSpy.mockClear();
-    playVolatileSpy.mockClear();
+    playFlareDetonateSpy.mockClear();
     s.breachFlashMs = 0;
     s.defenseHpTrailHoldMs = 0;
     scene.update(120, FIXED_DT_MS);
     expect(s.sim.cardMods.aegisReady).toBe(false);
     expect(s.breachFlashMs).toBe(0);
     expect(s.defenseHpTrailHoldMs).toBe(0);
-    expect(playVolatileSpy).toHaveBeenCalledTimes(1);
+    expect(playFlareDetonateSpy).toHaveBeenCalledTimes(1);
+    expect(playFlareDetonateSpy).toHaveBeenCalledWith(false);
     expect(playTurretHitSpy).not.toHaveBeenCalled();
     expect(s.hpTrailMap.has(liveFlare.id)).toBe(false);
     expect(s.idStringCache.has(liveFlare.id)).toBe(false);
@@ -3502,7 +3505,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
     expect(s.hordeSpecialFx.getActiveSpitsView().length).toBeGreaterThan(0);
 
     playTurretHitSpy.mockRestore();
-    playVolatileSpy.mockRestore();
+    playFlareDetonateSpy.mockRestore();
     playHeatHexSpy.mockRestore();
 
     // Shield break + one-shot kill cycles keep the exact same Int32Array backing reference (zero GC reallocation)
@@ -12484,7 +12487,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         sA.fxGfx = new RecordingWebGLGraphics();
         sA.hudGfx = new RecordingWebGLGraphics();
         const detFxSpyA = vi.spyOn(sA.hordeSpecialFx, 'triggerVolatileDetonation');
-        const detAudioSpyA = vi.spyOn(sA.soundEngine, 'playVolatileDetonate');
+        const detAudioSpyA = vi.spyOn(sA.soundEngine, 'playFlareSkitterDetonate');
         sA.sim = createSimState(20202, {
           totalTides: 1,
           enableUpgrades: false,
@@ -12614,7 +12617,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       expect(breachSim.hp).toBe(437);
       expect(breachSim.tideState.breachedInTide).toBe(4);
 
-      // Scene-level Outcome B: breach calls triggerVolatileDetonation(..., 10) & playVolatileDetonate() once
+      // Scene-level Outcome B: breach calls triggerVolatileDetonation(..., 10) & playFlareSkitterDetonate(true) once
       const sceneB = new AshtideScene();
       sceneB.create();
       const sB = sceneB as unknown as SceneProbe;
@@ -12623,7 +12626,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         sB.fxGfx = new RecordingWebGLGraphics();
         sB.hudGfx = new RecordingWebGLGraphics();
         const detFxSpyB = vi.spyOn(sB.hordeSpecialFx, 'triggerVolatileDetonation');
-        const detAudioSpyB = vi.spyOn(sB.soundEngine, 'playVolatileDetonate');
+        const detAudioSpyB = vi.spyOn(sB.soundEngine, 'playFlareSkitterDetonate');
         sB.sim = createSimState(20204, {
           totalTides: 1,
           enableUpgrades: false,
@@ -12653,6 +12656,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         expect(detFxSpyB).toHaveBeenCalledTimes(1);
         expect(detFxSpyB.mock.calls[0]![4]).toBe(10);
         expect(detAudioSpyB).toHaveBeenCalledTimes(1);
+        expect(detAudioSpyB).toHaveBeenCalledWith(true);
         expect(sB.sim.hp).toBe(486);
         expect(sB.sim.turret.heat).toBe(10);
         expect(sB.sim.tideState.breachedInTide).toBe(1);

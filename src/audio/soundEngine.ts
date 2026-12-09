@@ -37,6 +37,7 @@ import type {
   RunEndAudioOutcome,
   ThrottleChangeEventLike,
   TurretDelivery,
+  TurretHitAudioVariant,
 } from './types.ts';
 
 export type SoundEngineEvent =
@@ -1031,9 +1032,18 @@ export class ProceduralSoundEngine {
         case 'overheat_blast':
           this.playOverheatBlast();
           break;
-        case 'turret_hit':
-          this.playTurretHit();
+        case 'turret_hit': {
+          const hitVariant: TurretHitAudioVariant | undefined =
+            event.isSelfBurn === true || event.targetId <= 0
+              ? 'self_burn'
+              : event.attackKind === 'melee'
+                ? 'boss_melee'
+                : event.attackKind === 'barrage'
+                  ? 'boss_barrage'
+                  : undefined;
+          this.playTurretHit(hitVariant);
           break;
+        }
         case 'boss_warning': {
           const primaryName =
             typeof event.name === 'string' && event.name.trim().length > 0
@@ -2693,14 +2703,97 @@ export class ProceduralSoundEngine {
     return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
   }
 
-  playTurretHit(): boolean {
+  playTurretHit(variant?: TurretHitAudioVariant): boolean {
     if (!this.canSynthesize()) {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot('turret_hit', TURRET_HIT_THROTTLE_MS, 3);
+    const throttleKey =
+      variant === 'self_burn'
+        ? 'turret_hit:self_burn'
+        : variant === 'boss_melee'
+          ? 'turret_hit:boss_melee'
+          : variant === 'boss_barrage'
+            ? 'turret_hit:boss_barrage'
+            : 'turret_hit';
+    const slot = this.prepareVoiceSlot(throttleKey, TURRET_HIT_THROTTLE_MS, 3);
     if (!slot) {
       return false;
+    }
+
+    if (variant === 'self_burn') {
+      const pitch = this.nextPitchFactor();
+      const base = dbToGain(-6.5);
+      // Internal thermal scorch thump (sine 126Hz -> 46Hz, 165ms)
+      this.setScratchTone(0, 'sine', 126 * pitch, 46 * pitch, 0.165, 0.002, base * 0.58, 0);
+      // Scorched metallic heat-stress buzz (bandpass sawtooth 680Hz -> 290Hz, +6ms, 115ms)
+      this.setScratchTone(1, 'sawtooth', 680 * pitch, 290 * pitch, 0.115, 0.002, base * 0.34, 0.006);
+      this.setScratchToneFilter(1, 'bandpass', 1450 * pitch, 620 * pitch, 2.4);
+      // High-mid thermal hiss/crackle (white noise bandpass 3300Hz -> 1250Hz, Q = 2.2, 190ms)
+      this.setScratchNoise(
+        0,
+        'white',
+        0.19,
+        0.003,
+        base * 0.54,
+        'bandpass',
+        3300 * pitch,
+        1250 * pitch,
+        2.2,
+        0.004,
+      );
+      return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
+    }
+
+    if (variant === 'boss_melee') {
+      const pitch = this.nextPitchFactor();
+      const base = dbToGain(-5.2);
+      // Seismic heavy defense-line slam sub drop (sine 74Hz -> 28Hz, 320ms)
+      this.setScratchTone(0, 'sine', 74 * pitch, 28 * pitch, 0.32, 0.002, base * 0.58, 0);
+      // Stressed iron plate crunch (lowpass sawtooth 210Hz -> 64Hz, 185ms)
+      this.setScratchTone(1, 'sawtooth', 210 * pitch, 64 * pitch, 0.185, 0.001, base * 0.32, 0);
+      this.setScratchToneFilter(1, 'lowpass', 820 * pitch, 190 * pitch, 1.8);
+      // Hull-frame metallic stress groan (+18ms bandpass triangle 340Hz -> 132Hz, 140ms)
+      this.setScratchTone(2, 'triangle', 340 * pitch, 132 * pitch, 0.14, 0.002, base * 0.14, 0.018);
+      this.setScratchToneFilter(2, 'bandpass', 620 * pitch, 280 * pitch, 2.6);
+      // Low-mid seismic impact rumble (pink noise lowpass 950Hz -> 180Hz, 250ms)
+      this.setScratchNoise(
+        0,
+        'pink',
+        0.25,
+        0.002,
+        base * 0.34,
+        'lowpass',
+        950 * pitch,
+        180 * pitch,
+        1.2,
+        0,
+      );
+      return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
+    }
+
+    if (variant === 'boss_barrage') {
+      const pitch = this.nextPitchFactor();
+      const base = dbToGain(-5.8);
+      // Punchy artillery impact drop (sine 150Hz -> 55Hz, 175ms)
+      this.setScratchTone(0, 'sine', 150 * pitch, 55 * pitch, 0.175, 0.001, base * 0.58, 0);
+      // Sharp midrange shell-crack transient (bandpass triangle 920Hz -> 260Hz, 68ms)
+      this.setScratchTone(1, 'triangle', 920 * pitch, 260 * pitch, 0.068, 0.001, base * 0.36, 0);
+      this.setScratchToneFilter(1, 'bandpass', 1350 * pitch, 520 * pitch, 2.0);
+      // Crisp artillery blast noise (white noise bandpass 2200Hz -> 540Hz, Q = 1.6, 160ms)
+      this.setScratchNoise(
+        0,
+        'white',
+        0.16,
+        0.001,
+        base * 0.46,
+        'bandpass',
+        2200 * pitch,
+        540 * pitch,
+        1.6,
+        0,
+      );
+      return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
     }
 
     const base = dbToGain(-5.5);

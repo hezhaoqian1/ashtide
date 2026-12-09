@@ -383,7 +383,7 @@ describe('R28 Feel & Audio Polish — Mix Ducking (R28-3) & 6->12 / 6-Turret Hit
     const turretHitSpy = vi.spyOn(s.soundEngine, 'playTurretHit');
     const acidSpy = vi.spyOn(s.soundEngine, 'playSpitterAcidSpit');
     const heatSpy = vi.spyOn(s.soundEngine, 'playHeatHexBolt');
-    const volatileSpy = vi.spyOn(s.soundEngine, 'playVolatileDetonate');
+    const flareDetonateSpy = vi.spyOn(s.soundEngine, 'playFlareSkitterDetonate');
 
     // 1. Living ember-spitter ranged spit -> playSpitterAcidSpit ONLY (0 playTurretHit, exactly +1 synthesized voice)
     const playedBeforeAcid = liveEngine.getTelemetry().playedCount;
@@ -435,10 +435,10 @@ describe('R28 Feel & Audio Polish — Mix Ducking (R28-3) & 6->12 / 6-Turret Hit
     expect(turretHitSpy, 'scorch-hexer must not double-trigger generic playTurretHit').toHaveBeenCalledTimes(0);
     expect(liveEngine.getTelemetry().playedCount - playedBeforeHex, 'only 1 voice synthesized for heat-hex bolt').toBe(1);
 
-    // 3. Flare-skitter volatile self-destruct breach -> playVolatileDetonate ONLY (0 playTurretHit, +1 voice)
+    // 3. Flare-skitter volatile self-destruct breach -> playFlareSkitterDetonate(true) ONLY (0 playTurretHit, +1 voice)
     spyCtx.triggerAllEnded();
     spyCtx.currentTime += 0.5;
-    volatileSpy.mockClear();
+    flareDetonateSpy.mockClear();
     turretHitSpy.mockClear();
     const playedBeforeVol = liveEngine.getTelemetry().playedCount;
     const skitter = makeAsher(103, 'flare-skitter', {
@@ -462,14 +462,15 @@ describe('R28 Feel & Audio Polish — Mix Ducking (R28-3) & 6->12 / 6-Turret Hit
         sourceY: skitter.y,
       },
     ]);
-    expect(volatileSpy).toHaveBeenCalledTimes(1);
+    expect(flareDetonateSpy).toHaveBeenCalledTimes(1);
+    expect(flareDetonateSpy).toHaveBeenCalledWith(true);
     expect(turretHitSpy, 'flare-skitter volatile detonation must not double-boom with playTurretHit').toHaveBeenCalledTimes(0);
-    expect(liveEngine.getTelemetry().playedCount - playedBeforeVol, 'only 1 voice synthesized for volatile detonate').toBe(1);
+    expect(liveEngine.getTelemetry().playedCount - playedBeforeVol, 'only 1 voice synthesized for flare-skitter detonate').toBe(1);
 
-    // 4. Same-tick mixed breach: flare-skitter (bespoke) + ash-dragger (normal melee) -> 1 volatile + 1 playTurretHit (+2 voices)
+    // 4. Same-tick mixed breach: flare-skitter (bespoke) + ash-dragger (normal melee) -> 1 flare-skitter detonate + 1 playTurretHit (+2 voices)
     spyCtx.triggerAllEnded();
     spyCtx.currentTime += 0.5;
-    volatileSpy.mockClear();
+    flareDetonateSpy.mockClear();
     turretHitSpy.mockClear();
     const playedBeforeMix = liveEngine.getTelemetry().playedCount;
     const skitter2 = makeAsher(104, 'flare-skitter', {
@@ -503,7 +504,8 @@ describe('R28 Feel & Audio Polish — Mix Ducking (R28-3) & 6->12 / 6-Turret Hit
         sourceY: dragger.y,
       },
     ]);
-    expect(volatileSpy).toHaveBeenCalledTimes(1);
+    expect(flareDetonateSpy).toHaveBeenCalledTimes(1);
+    expect(flareDetonateSpy).toHaveBeenCalledWith(true);
     expect(turretHitSpy, 'sibling melee breach in same tick still fires playTurretHit').toHaveBeenCalledTimes(1);
     expect(liveEngine.getTelemetry().playedCount - playedBeforeMix, 'mixed tick synthesizes exactly 2 distinct voices').toBe(2);
 

@@ -1064,7 +1064,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
       s.sim.ashers = [skitter];
 
       const barrierSpy = vi.spyOn(s.soundEngine, 'playBarrierDeflect');
-      const volatileSpy = vi.spyOn(s.soundEngine, 'playVolatileDetonate');
+      const flareDetonateSpy = vi.spyOn(s.soundEngine, 'playFlareSkitterDetonate');
       const turretHitSpy = vi.spyOn(s.soundEngine, 'playTurretHit');
 
       s.capturePreStepAsherSnapshots();
@@ -1077,7 +1077,8 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
       s.consumeSimEvents(events);
 
       expect(barrierSpy).toHaveBeenCalledTimes(1);
-      expect(volatileSpy).toHaveBeenCalledTimes(1);
+      expect(flareDetonateSpy).toHaveBeenCalledTimes(1);
+      expect(flareDetonateSpy).toHaveBeenCalledWith(false);
       expect(turretHitSpy).not.toHaveBeenCalled();
       expect(s.breachFlashMs).toBe(0);
       expect(s.tickPendingShakeMag).toBeLessThanOrEqual(2.2);
