@@ -1538,6 +1538,11 @@ function hasHitId(hitIds: readonly number[], id: number): boolean {
   return false;
 }
 
+function isFissionExempt(proj: Projectile, id: number): boolean {
+  const exempt = proj.fissionExemptIds;
+  return exempt !== undefined && hasHitId(exempt, id);
+}
+
 const cardPoolRegistry = new WeakMap<SimState, readonly AnyUpgradeCardDef[]>();
 
 function computeSplitProjectileMods(
@@ -3133,8 +3138,9 @@ function spawnFissionAffixOffspring(
     // clears across r=10..20 even under spreadRad & steep corner angles, and smoothly scales for r>20).
     // When killed by a projectile, prefer ejecting away from projX / horizontal velocity vx if curb
     // & obstacle room permit (falling back to wider road side otherwise) and register the spawned
-    // child's id on killingProjectile.hitIds so the same piercing/returning pass never free-kills it
-    // on tick+1..tick+2 (even under dense-crowd fallback).
+    // child's id on killingProjectile.fissionExemptIds (isolated from hitIds so #08 ricochet &
+    // #43 guardrail bankshot never ghost through unhit offspring, while tidereel hover->return
+    // keeps dt=1..5 grace via fissionExemptUntilTick).
     const baseRadius = sanitizeFinite(parent.radius, 12, 4, 64);
     const lateralOffset = Math.max(28, baseRadius + 8);
     const roadMidX = (state.world.roadLeft + state.world.roadRight) * 0.5;
@@ -3196,10 +3202,23 @@ function spawnFissionAffixOffspring(
       parent.x = origX;
     }
     if (killingProjectile !== undefined && spawnedCount > 0) {
+      let exempt = killingProjectile.fissionExemptIds;
       for (let i = preSpawnLen; i < state.ashers.length; i += 1) {
         const child = state.ashers[i]!;
-        if (!hasHitId(killingProjectile.hitIds, child.id)) {
-          killingProjectile.hitIds.push(child.id);
+        if (exempt === undefined) {
+          exempt = [child.id];
+          killingProjectile.fissionExemptIds = exempt;
+        } else if (!hasHitId(exempt, child.id)) {
+          exempt.push(child.id);
+        }
+      }
+      if (killingProjectile.delivery === 'returning_blade') {
+        const guardUntil = state.tick + 5;
+        if (
+          killingProjectile.fissionExemptUntilTick === undefined ||
+          killingProjectile.fissionExemptUntilTick < guardUntil
+        ) {
+          killingProjectile.fissionExemptUntilTick = guardUntil;
         }
       }
     }
@@ -7865,7 +7884,8 @@ function collectReservedPierceIds(
           other.hp <= 0 ||
           isAsherProtectedFromDamage(other, state.tick) ||
           other.y + other.radius <= TOP_ENGAGE_Y ||
-          hasHitId(proj.hitIds, other.id)
+          hasHitId(proj.hitIds, other.id) ||
+          isFissionExempt(proj, other.id)
         ) {
           continue;
         }
@@ -8651,7 +8671,8 @@ function collectSweptProjectileCandidates(
         if (
           asher.hp > 0 &&
           !isAsherProtectedFromDamage(asher, currentTick) &&
-          !hasHitId(proj.hitIds, asher.id)
+          !hasHitId(proj.hitIds, asher.id) &&
+          !isFissionExempt(proj, asher.id)
         ) {
           const combinedR = proj.radius + asher.radius;
           if (
@@ -9466,7 +9487,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     a.hp > 0 &&
                     !isAsherProtectedFromDamage(a, state.tick) &&
                     a.y + a.radius > TOP_ENGAGE_Y &&
-                    !hasHitId(proj.hitIds, a.id)
+                    !hasHitId(proj.hitIds, a.id) &&
+                    !isFissionExempt(proj, a.id)
                   ) {
                     const dx = a.x - proj.x;
                     const dy = a.y - proj.y;
@@ -9626,6 +9648,14 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           const retMult = sanitizeFinite(proj.returnDamageMult ?? 1.34, 1.34, 0.1, 10);
           proj.bladePhase = 'return';
           proj.hitIds = [];
+          if (
+            proj.fissionExemptIds !== undefined &&
+            (proj.fissionExemptUntilTick === undefined ||
+              state.tick >= proj.fissionExemptUntilTick)
+          ) {
+            proj.fissionExemptIds = undefined;
+            proj.fissionExemptUntilTick = undefined;
+          }
           if (proj.furnaceOutboundMult !== undefined && proj.furnaceOutboundMult > 1) {
             proj.damage /= proj.furnaceOutboundMult;
             proj.baseDamage /= proj.furnaceOutboundMult;
@@ -9684,6 +9714,14 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         proj.x = nextX;
         proj.y = nextY;
 
+        if (
+          proj.fissionExemptIds !== undefined &&
+          proj.fissionExemptUntilTick !== undefined &&
+          state.tick > proj.fissionExemptUntilTick
+        ) {
+          proj.fissionExemptIds = undefined;
+          proj.fissionExemptUntilTick = undefined;
+        }
         if (proj.pierceLeft >= 0) {
           let candCount = collectSweptProjectileCandidates(ashers, proj, state.tick);
           if (candCount > 0) {
@@ -10289,6 +10327,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               );
             }
             proj.hasWallBounced = false;
+            proj.fissionExemptIds = undefined;
+            proj.fissionExemptUntilTick = undefined;
             proj.ricochetTargetId = bounceTarget.id;
             proj.baseDamage = sanitizeFinite(proj.baseDamage, proj.damage, 0) * distMult;
             proj.damage = proj.baseDamage * ricochetBouncedMult;
@@ -10335,6 +10375,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
 
     if (!consumed && proj.bouncedCount === 0 && wallContactSide !== null) {
       commitGuardrailBounce(state, proj, wallContactSide, events);
+      proj.fissionExemptIds = undefined;
+      proj.fissionExemptUntilTick = undefined;
       if (
         proj.maxRange !== undefined &&
         proj.maxRange > 0 &&

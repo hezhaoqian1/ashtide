@@ -398,6 +398,19 @@ export interface Projectile {
   hasDetonatedSlagMine?: boolean;
   /** Count of #33 terminal-pierce kill refunds already used by this projectile (conditionally hashed when > 0). */
   terminalRefundsUsed?: number;
+  /**
+   * Offspring entity IDs spawned by lone non-native fission kills from this projectile
+   * that are exempt from being hit by this same straight-line/hover pass (never copied into
+   * #08 ricochet children, cleared on #43 guardrail bounce & in-place #08 ricochet, and
+   * tick-guarded across tidereel hover->return). Conditionally allocated on lone-fission kill only.
+   */
+  fissionExemptIds?: number[];
+  /**
+   * Inclusive tick guard on returning_blade projectiles so a lone-fission kill during the
+   * final hover ticks survives immediate hover->return (blocking dt=1..5 free-kill) and
+   * clears cleanly once state.tick > fissionExemptUntilTick.
+   */
+  fissionExemptUntilTick?: number;
   /** Transient intra-tick flag stamped immediately when stepProjectilesAndDamageBody retires a projectile before end-of-loop compaction. */
   consumed?: boolean;
 }

@@ -63244,7 +63244,9 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
                 spawnedChildId = kid.id;
                 childXAtSpawn = kid.x;
                 childYAtSpawn = kid.y;
-                childInProjHitIdsAtSpawn = sim.projectiles.some((p) => p.hitIds.includes(kid.id));
+                childInProjHitIdsAtSpawn = sim.projectiles.some(
+                  (p) => (p.fissionExemptIds?.includes(kid.id) ?? false) && !p.hitIds.includes(kid.id),
+                );
               }
             }
             if (spawnedChildId > 0 && e.type === 'hit' && e.targetId === spawnedChildId) {
@@ -63284,7 +63286,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         expect(res.parentKillTick, 'tidereel center-shot must kill #4').toBeGreaterThan(0);
         expect(res.child, 'tidereel center-shot on #4 must spawn cinder-dart').not.toBeNull();
         expect(Math.abs(res.childXAtSpawn - TURRET_X), '#4 center-shot lateral offset must be 28px').toBeCloseTo(28, 4);
-        expect(res.childInProjHitIdsAtSpawn, 'killing tidereel blade must register child.id in hitIds').toBe(true);
+        expect(res.childInProjHitIdsAtSpawn, 'killing tidereel blade must register child.id in fissionExemptIds (not hitIds)').toBe(true);
         expect(res.childHitTicks, 'tidereel center-shot must NOT hit child on tick+1..+5').toEqual([]);
         expect(res.childKillTick, 'tidereel center-shot must NOT free-kill child on tick+1..+5').toBe(-1);
         expect(res.child!.hp).toBe(res.child!.maxHp);
@@ -63627,7 +63629,11 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
               const kid = crowdSim.ashers.find((a) => a.hp > 0 && a.isOffspring === true);
               if (kid) {
                 cid = kid.id;
-                expect(crowdSim.projectiles.some((p) => p.hitIds.includes(kid.id))).toBe(true);
+                expect(
+                  crowdSim.projectiles.some(
+                    (p) => (p.fissionExemptIds?.includes(kid.id) ?? false) && !p.hitIds.includes(kid.id),
+                  ),
+                ).toBe(true);
                 expect(kid.x).toBeGreaterThanOrEqual(ROAD_LEFT + kid.radius - 1e-6);
                 expect(kid.x).toBeLessThanOrEqual(ROAD_RIGHT - kid.radius + 1e-6);
                 for (const b of blockers) {
@@ -63952,9 +63958,10 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         const kids = sim.ashers.filter((a) => a.hp > 0 && a.isOffspring === true);
         expect(kids, 'E1 #11 brood must still spawn 3x cinder-dart untouched').toHaveLength(3);
         expect(kids.every((k) => k.kind === 'cinder-dart')).toBe(true);
-        // E1 #11 multi-offspring branch must remain 100% untouched (no extra child IDs pushed to proj.hitIds)
+        // E1 #11 multi-offspring branch must remain 100% untouched (no extra child IDs pushed to hitIds or fissionExemptIds)
         expect(sim.projectiles.length).toBeGreaterThan(0);
         expect(sim.projectiles[0]!.hitIds).toEqual([brood.id]);
+        expect(sim.projectiles[0]!.fissionExemptIds).toBeUndefined();
       }
     }, 30_000);
   });
@@ -64853,4 +64860,219 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
     });
   });
 
+  describe('80. Commit 35AA-FissionExemptGuard — Close e7fa6dfb Defects #1 & #2', () => {
+    const getFissionSpec = (kind: 'ember-spitter' | 'ash-mite'): AsherSpec =>
+      getDefaultTideConfig(11).groups.find(
+        (g) => g.spec.id === kind && g.spec.eliteAffix === 'fission',
+      )!.spec;
+
+    const makeCombatArena = (seed: number, turretSpec: TurretSpec, pendingSpawnCount = 1): SimState => {
+      const sim = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 50_000,
+        turretSpec,
+        tideProvider: makeSoloTide([], 11),
+      });
+      sim.phase = 'combat';
+      sim.tide = 11;
+      sim.tideState.pendingSpawns = [];
+      sim.ashers = [];
+      sim.tideState.totalToSpawn = pendingSpawnCount;
+      sim.tideState.spawnedCount = 0;
+      return sim;
+    };
+
+    const advanceTidereelToLastHover = (sim: SimState): void => {
+      // Keep tide alive with a far-corner anchor while the blade flies outbound & reaches hoverTicksLeft===1
+      const anchor = spawnAsherFromSpec(
+        sim,
+        { ...makeDataAsherSpec('ash-dragger', 11), speed: 0, maxHp: 50_000 },
+        ROAD_RIGHT - 18,
+        [],
+        120,
+      );
+      anchor.vy = 0;
+      let fired = false;
+      for (let t = 1; t <= 90; t += 1) {
+        const evs = stepSim(sim, { aimX: TURRET_X, aimY: 340, holdFire: !fired });
+        if (evs.some((e) => e.type === 'fire')) fired = true;
+        const b = sim.projectiles[0];
+        if (b?.bladePhase === 'hover' && b.hoverTicksLeft === 1) break;
+      }
+    };
+
+    it('80.1 [e7fa6dfb #1 · P1] tidereel hoverTicksLeft===1 kill on E10 & E12 blocks dt=1..5 return free-kill while follow-up kills cleanly', () => {
+      const td = turretDefToCreateSimOptions(TURRET_BY_ID.tidereel);
+      const spec: TurretSpec = { ...td.turretSpec, damage: 500, spreadRad: 0, critChance: 0, heatPerShot: 0, knockback: 0 };
+      for (const [idx, kind] of (['ember-spitter', 'ash-mite'] as const).entries()) {
+        const sim = makeCombatArena(80100 + idx, spec, 2);
+        advanceTidereelToLastHover(sim);
+        const blade = sim.projectiles[0]!;
+        expect(blade.bladePhase, `${kind} reaches hover`).toBe('hover');
+        expect(blade.hoverTicksLeft, `${kind} at hoverTicksLeft===1`).toBe(1);
+
+        const parent = spawnAsherFromSpec(sim, { ...getFissionSpec(kind), speed: 0, maxHp: 40, maxShield: 0 }, TURRET_X, [], 365);
+        parent.vy = 0;
+        sim.tideState.spawnedCount = 2;
+        // Aim return flank directly toward child's +28/-28 ejection side
+        blade.returnFlankSign = (parent.id & 1) === 0 ? -1 : 1;
+
+        const killEvs = stepSim(sim, { aimX: TURRET_X, aimY: 340, holdFire: false });
+        expect(killEvs.some((e) => e.type === 'kill' && e.targetId === parent.id)).toBe(true);
+        const child = sim.ashers.find((a) => a.hp > 0 && a.isOffspring === true)!;
+        expect(child, `${kind} spawns fission cinder-dart`).toBeDefined();
+        expect(blade.bladePhase).toBe('return');
+        expect(blade.hitIds).toEqual([]);
+
+        const childHitTicks: number[] = [];
+        let childKilled = false;
+        for (let dt = 1; dt <= 5; dt += 1) {
+          const evs = stepSim(sim, { aimX: TURRET_X, aimY: 340, holdFire: false });
+          if (evs.some((e) => e.type === 'hit' && e.targetId === child.id)) childHitTicks.push(dt);
+          if (evs.some((e) => e.type === 'kill' && e.targetId === child.id)) childKilled = true;
+        }
+        expect(childHitTicks, `${kind} return blade must NOT hit child on dt=1..5`).toEqual([]);
+        expect(childKilled, `${kind} return blade must NOT free-kill child on dt=1..5`).toBe(false);
+        expect(child.hp).toBe(child.maxHp);
+
+        let followUpKilled = false;
+        for (let t = 0; t < 80 && !followUpKilled; t += 1) {
+          const live = sim.ashers.find((a) => a.id === child.id && a.hp > 0);
+          if (!live) break;
+          if (stepSim(sim, { aimX: live.x, aimY: live.y, holdFire: true }).some((e) => e.type === 'kill' && e.targetId === child.id)) {
+            followUpKilled = true;
+          }
+        }
+        expect(followUpKilled, `${kind} distinct follow-up shot must still kill child`).toBe(true);
+      }
+    });
+
+    it('80.2 [e7fa6dfb #2A · P1] #43 Guardrail Bankshot clears fissionExemptIds on wall bounce and hits unhit fission cinder-dart post-bounce', () => {
+      const rb = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
+      const sim = makeCombatArena(80200, { ...rb.turretSpec, damage: 400, pierce: 2, spreadRad: 0, critChance: 0, heatPerShot: 0, knockback: 0 }, 1);
+      expect(applyUpgradeCard(sim, 'ballistics-guardrail-bankshot', ALL_UPGRADE_CARDS)).toBe(true);
+      const parent = spawnAsherFromSpec(sim, { ...getFissionSpec('ember-spitter'), speed: 0, maxHp: 40, maxShield: 0 }, ROAD_LEFT + 18, [], 762);
+      parent.vy = 0;
+      sim.tideState.spawnedCount = 1;
+
+      let fired = false;
+      let bounced = false;
+      let childId = -1;
+      let postBounceDamage = 0;
+      let childInHitIds = false;
+      let exemptAfterBounce = false;
+      for (let t = 1; t <= 40; t += 1) {
+        const evs = stepSim(sim, { aimX: ROAD_LEFT + 6, aimY: 770, holdFire: !fired });
+        for (const e of evs) {
+          if (e.type === 'fire') fired = true;
+          if (e.type === 'kill' && e.targetId === parent.id) {
+            const kid = sim.ashers.find((a) => a.hp > 0 && a.isOffspring === true);
+            if (kid) {
+              childId = kid.id;
+              kid.speed = 0;
+              kid.vy = 0;
+              childInHitIds = sim.projectiles.some((p) => p.hitIds.includes(kid.id));
+            }
+          }
+          if (e.type === 'guardrail_bounce') {
+            bounced = true;
+            exemptAfterBounce = sim.projectiles.some((p) => p.fissionExemptIds !== undefined);
+          }
+          if (childId > 0 && bounced && e.type === 'hit' && e.targetId === childId) postBounceDamage += e.damage;
+        }
+      }
+      expect(childId).toBeGreaterThan(0);
+      expect(bounced, '#43 shot must bank off left guardrail').toBe(true);
+      expect(postBounceDamage, 'post-bounce #43 bankshot MUST hit unhit fission cinder-dart').toBeGreaterThan(0);
+      expect(childInHitIds, 'unhit child must NOT be in proj.hitIds').toBe(false);
+      expect(exemptAfterBounce, 'wall bounce must clear fissionExemptIds').toBe(false);
+    });
+
+    it('80.3 [e7fa6dfb #2B · P1] #08 Ricochet (piercing childProj & terminal in-place bounce) hits unhit fission cinder-dart', () => {
+      const rb = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
+      const scenarios = [
+        { label: 'piercing-childProj', seed: 80301, kind: 'ember-spitter' as const, spec: { ...rb.turretSpec, damage: 400, pierce: 2, spreadRad: 0, critChance: 0, heatPerShot: 0, knockback: 0 } },
+        { label: 'terminal-inplace', seed: 80302, kind: 'ash-mite' as const, spec: makePrecisionTurret({ damage: 400, pierce: 0, projectileSpeed: 1200, heatPerShot: 0, coolRate: 0, knockback: 0 }) },
+      ];
+      for (const sc of scenarios) {
+        const sim = makeCombatArena(sc.seed, sc.spec, 2);
+        expect(applyUpgradeCard(sim, 'ballistics-ricochet-edge', ALL_UPGRADE_CARDS)).toBe(true);
+        const parent = spawnAsherFromSpec(sim, { ...getFissionSpec(sc.kind), speed: 0, maxHp: 40, maxShield: 0 }, TURRET_X, [], 420);
+        parent.vy = 0;
+        const ejectSign = (parent.id & 1) === 0 ? 1 : -1;
+        const decoy = spawnAsherFromSpec(sim, { ...makeDataAsherSpec('ash-dragger', 11), speed: 0, maxHp: 50_000 }, TURRET_X + ejectSign * 70, [], 416);
+        decoy.vy = 0;
+        sim.tideState.spawnedCount = 2;
+
+        let fired = false;
+        let childId = -1;
+        let childDamage = 0;
+        let ricExcludedChild = false;
+        let ricHadStaleExempt = false;
+        for (let t = 1; t <= 45; t += 1) {
+          const evs = stepSim(sim, { aimX: TURRET_X, aimY: 160, holdFire: !fired });
+          for (const e of evs) {
+            if (e.type === 'fire') fired = true;
+            if (e.type === 'kill' && e.targetId === parent.id) {
+              const kid = sim.ashers.find((a) => a.hp > 0 && a.isOffspring === true);
+              if (kid) {
+                childId = kid.id;
+                kid.speed = 0;
+                kid.vy = 0;
+                const ric = sim.projectiles.find((p) => p.isRicochetShot === true);
+                expect(ric, `${sc.label} must spawn/bounce active ricochet projectile`).toBeDefined();
+                if (ric!.hitIds.includes(kid.id)) ricExcludedChild = true;
+                if (ric!.fissionExemptIds !== undefined) ricHadStaleExempt = true;
+              }
+            }
+            if (childId > 0 && e.type === 'hit' && e.targetId === childId) childDamage += e.damage;
+          }
+        }
+        expect(childId, `${sc.label} spawned child`).toBeGreaterThan(0);
+        expect(childDamage, `${sc.label} ricochet MUST hit unhit fission cinder-dart`).toBeGreaterThan(0);
+        expect(ricExcludedChild, `${sc.label} ricochet hitIds must NOT exclude unhit child`).toBe(false);
+        expect(ricHadStaleExempt, `${sc.label} ricochet must NOT keep stale fissionExemptIds`).toBe(false);
+      }
+    });
+
+    it('80.4 Determinism: twin replay, mid-combat JSON save/load with active fissionExemptIds/UntilTick & hash sensitivity', () => {
+      const td = turretDefToCreateSimOptions(TURRET_BY_ID.tidereel);
+      const spec: TurretSpec = { ...td.turretSpec, damage: 500, spreadRad: 0, critChance: 0, heatPerShot: 0, knockback: 0 };
+      const sA = makeCombatArena(80400, spec, 2);
+      const sB = makeCombatArena(80400, spec, 2);
+      advanceTidereelToLastHover(sA);
+      advanceTidereelToLastHover(sB);
+      for (const s of [sA, sB]) {
+        const p = spawnAsherFromSpec(s, { ...getFissionSpec('ember-spitter'), speed: 0, maxHp: 40, maxShield: 0 }, TURRET_X, [], 365);
+        p.vy = 0;
+        s.tideState.spawnedCount = 2;
+        s.projectiles[0]!.returnFlankSign = (p.id & 1) === 0 ? -1 : 1;
+      }
+      stepSim(sA, { aimX: TURRET_X, aimY: 340, holdFire: false });
+      stepSim(sB, { aimX: TURRET_X, aimY: 340, holdFire: false });
+      expect(sA.projectiles[0]?.fissionExemptIds?.length).toBeGreaterThan(0);
+      expect(sA.projectiles[0]?.fissionExemptUntilTick).toBeGreaterThan(sA.tick);
+
+      const restored = JSON.parse(JSON.stringify(sA)) as SimState;
+      const snapHash = hashSimState(sA);
+      expect(hashSimState(sB)).toBe(snapHash);
+      expect(hashSimState(restored)).toBe(snapHash);
+
+      const tamperIds = JSON.parse(JSON.stringify(sA)) as SimState;
+      tamperIds.projectiles[0]!.fissionExemptIds = [999_999];
+      expect(hashSimState(tamperIds)).not.toBe(snapHash);
+      const tamperTick = JSON.parse(JSON.stringify(sA)) as SimState;
+      tamperTick.projectiles[0]!.fissionExemptUntilTick = sA.tick + 99;
+      expect(hashSimState(tamperTick)).not.toBe(snapHash);
+
+      for (let t = 0; t < 35; t += 1) {
+        stepSim(sA, { aimX: TURRET_X, aimY: 340, holdFire: false });
+        stepSim(sB, { aimX: TURRET_X, aimY: 340, holdFire: false });
+        stepSim(restored, { aimX: TURRET_X, aimY: 340, holdFire: false });
+      }
+      expect(hashSimState(sB)).toBe(hashSimState(sA));
+      expect(hashSimState(restored)).toBe(hashSimState(sA));
+    });
+  });
 });
