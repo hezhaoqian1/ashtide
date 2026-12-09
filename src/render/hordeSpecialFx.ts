@@ -71,23 +71,17 @@ const ACID_SPIT_IMPACT_END_RADIUS = 34;
 
 const ACID_SPIT_NON_FLASH_TRAIL_PEAK = 0.64;
 const HEAT_SPIT_NON_FLASH_TRAIL_PEAK = 0.72;
-const HEAT_SPIT_FLASH_TRAIL_BASE = 0.74;
 const ACID_SPIT_FLASH_TRAIL_MAX = 0.92;
 const ACID_SPIT_FLASH_CORE_MAX = 0.85;
 const ACID_SPIT_NON_FLASH_MUZZLE_PEAK = 0.66;
 const HEAT_SPIT_NON_FLASH_MUZZLE_PEAK = 0.78;
-const ACID_SPIT_FLASH_MUZZLE_BASE = 0.68;
-const HEAT_SPIT_FLASH_MUZZLE_BASE = 0.8;
 const ACID_SPIT_FLASH_MUZZLE_MAX = 0.9;
 const ACID_SPIT_NON_FLASH_IMPACT_PEAK = 0.62;
 const HEAT_SPIT_NON_FLASH_IMPACT_PEAK = 0.72;
-const ACID_SPIT_FLASH_IMPACT_BASE = 0.64;
-const HEAT_SPIT_FLASH_IMPACT_BASE = 0.74;
 const ACID_SPIT_FLASH_IMPACT_MAX = 0.9;
 
 const SPLIT_POD_DEFAULT_RADIUS = 15;
 const SPLIT_POD_NON_FLASH_ALPHA_PEAK = 0.72;
-const SPLIT_POD_FLASH_ALPHA_BASE = 0.8;
 const SPLIT_POD_FLASH_ALPHA_MAX = 0.96;
 const SPLIT_POD_MAX_CORE_ALPHA = 0.55;
 
@@ -101,22 +95,19 @@ const SPLIT_FAN_TWO_COS = Math.cos(SPLIT_FAN_TWO_ANGLE_RAD);
 
 const VOLATILE_DETONATE_DEFAULT_RADIUS = 16;
 const VOLATILE_DETONATE_NON_FLASH_ALPHA_PEAK = 0.72;
-const VOLATILE_DETONATE_FLASH_ALPHA_BASE = 0.76;
 const VOLATILE_DETONATE_FLASH_ALPHA_MAX = 0.96;
 const VOLATILE_DETONATE_NON_FLASH_HEAT_ALPHA_PEAK = 0.63;
-const VOLATILE_DETONATE_FLASH_HEAT_ALPHA_BASE = 0.72;
 const VOLATILE_DETONATE_FLASH_HEAT_ALPHA_MAX = 0.94;
 const VOLATILE_DETONATE_MAX_CORE_ALPHA = 0.54;
 
 const ENRAGE_IGNITION_DEFAULT_RADIUS = 18;
 const ENRAGE_IGNITION_NON_FLASH_ALPHA_PEAK = 0.87;
-const ENRAGE_IGNITION_FLASH_ALPHA_BASE = 0.88;
 const ENRAGE_IGNITION_FLASH_ALPHA_MAX = 0.96;
 const ENRAGE_IGNITION_MAX_CORE_ALPHA = 0.52;
 
 /** Calm peak alpha cap for cooldown-throttled (!bright) rapid repeats (single & 2x-stacked |ΔL| < 0.09 over #181c23..#4e5460 + 0/1/2x Bulwark/Warder auras + #bc8025). */
 export const HORDE_THROTTLED_PEAK_ALPHA = 0.14;
-/** Calm peak alpha cap for sliding-window-throttled heat impacts (stays |ΔL| < 0.09 even after scene heat boost). */
+/** Calm peak alpha cap for cooldown-throttled (`!slot.bright`) and sliding-window-throttled (`!impactBright`) heat spit impacts (stays |ΔL| < 0.09 even after scene heat boost). */
 const HEAT_SPIT_THROTTLED_IMPACT_PEAK = 0.12;
 const BRIGHT_WINDOW_MS = 1000;
 const BRIGHT_WINDOW_EPS_MS = 1e-6;
@@ -701,6 +692,12 @@ function resolveEffectiveFlash(flashVisible: boolean, flashIntensity: number): n
 
 function lerpColorHex(a: number, b: number, t: number): number {
   const k = clamp01(t);
+  if (k <= 0) {
+    return a >>> 0;
+  }
+  if (k >= 1) {
+    return b >>> 0;
+  }
   const r1 = (a >>> 16) & 0xff;
   const g1 = (a >>> 8) & 0xff;
   const b1 = a & 0xff;
@@ -711,6 +708,59 @@ function lerpColorHex(a: number, b: number, t: number): number {
   const g = Math.round(g1 + (g2 - g1) * k);
   const bl = Math.round(b1 + (b2 - b1) * k);
   return ((r << 16) | (g << 8) | bl) >>> 0;
+}
+
+/**
+ * Monotonic integer color interpolation for HordeSpecialFx flash ramps:
+ * - Preserves exact `a` at `t <= 0` and exact `b` at `t >= 1`.
+ * - Delays decreasing channels across the low tier (`k <= 0.06`), completes their drop by
+ *   `k = 0.90`, and reserves the final 1 LSB on strictly increasing channels for `k = 1`
+ *   so opposite-sign hue shifts (e.g. acid bolt blue `163 -> 53`) and warm ambers over cool
+ *   2x Bulwark cyan fills never suffer float or 8-bit luminance inversions across `0%..99%..100%`.
+ */
+function lerpColorHexMonotonic(a: number, b: number, t: number): number {
+  const k = clamp01(t);
+  if (k <= 0) {
+    return a >>> 0;
+  }
+  if (k >= 1) {
+    return b >>> 0;
+  }
+  const uDec = clamp01(k / 0.9);
+  const kDec = uDec * uDec;
+  const r1 = (a >>> 16) & 0xff;
+  const g1 = (a >>> 8) & 0xff;
+  const b1 = a & 0xff;
+  const r2 = (b >>> 16) & 0xff;
+  const g2 = (b >>> 8) & 0xff;
+  const b2 = b & 0xff;
+  const r =
+    r2 > r1
+      ? Math.min(r2 - 1, Math.ceil(r1 + (r2 - r1) * k))
+      : r2 < r1
+        ? Math.round(r1 + (r2 - r1) * kDec)
+        : r1;
+  const g =
+    g2 > g1
+      ? Math.min(g2 - 1, Math.ceil(g1 + (g2 - g1) * k))
+      : g2 < g1
+        ? Math.round(g1 + (g2 - g1) * kDec)
+        : g1;
+  const bl =
+    b2 > b1
+      ? Math.min(b2 - 1, Math.ceil(b1 + (b2 - b1) * k))
+      : b2 < b1
+        ? Math.round(b1 + (b2 - b1) * kDec)
+        : b1;
+  return ((r << 16) | (g << 8) | bl) >>> 0;
+}
+
+/**
+ * Smooth C-infinity curve with exact endpoints `0 -> 0` and `1 -> 1` and slight low-tier lift
+ * (`+0.05 * t * (1 - t)`) preventing 1-LSB 8-bit rounding dips of warm amber/gold alphas over 2x cyan auras.
+ */
+function smoothFlashRamp(effFlash: number): number {
+  return effFlash + 0.05 * effFlash * (1 - effFlash);
 }
 
 function sanitizeSplitCount(splitCount: number): 2 | 3 {
@@ -1641,64 +1691,47 @@ export class HordeSpecialFxController {
       return;
     }
 
-    if (flashVisible) {
-      slot.boltColor = isHeat ? HEAT_SPIT_FLASH_BOLT_COLOR : ACID_SPIT_FLASH_BOLT_COLOR;
-      slot.coreColor = isHeat ? HEAT_SPIT_FLASH_CORE_COLOR : ACID_SPIT_FLASH_CORE_COLOR;
-      const flashTrailBase = isHeat ? HEAT_SPIT_FLASH_TRAIL_BASE : ACID_SPIT_NON_FLASH_TRAIL_PEAK;
-      slot.trailAlpha = clamp(
-        lerp(flashTrailBase, ACID_SPIT_FLASH_TRAIL_MAX, flashIntensity) *
-          trailEnvelope,
-        0,
-        ACID_SPIT_FLASH_TRAIL_MAX,
-      );
-      slot.coreAlpha = clamp(
-        ACID_SPIT_FLASH_CORE_MAX * flashIntensity * trailEnvelope,
-        0,
-        ACID_SPIT_FLASH_CORE_MAX,
-      );
-      const flashMuzzleBase = isHeat ? HEAT_SPIT_FLASH_MUZZLE_BASE : ACID_SPIT_FLASH_MUZZLE_BASE;
-      slot.muzzleAlpha = clamp(
-        lerp(flashMuzzleBase, ACID_SPIT_FLASH_MUZZLE_MAX, flashIntensity) * muzzleEnvelope,
-        0,
-        ACID_SPIT_FLASH_MUZZLE_MAX,
-      );
-      const flashImpactBase = isHeat ? HEAT_SPIT_FLASH_IMPACT_BASE : ACID_SPIT_FLASH_IMPACT_BASE;
-      if (effectiveImpactBright) {
-        slot.impactAlpha = clamp(
-          lerp(flashImpactBase, ACID_SPIT_FLASH_IMPACT_MAX, flashIntensity) *
-            impactEnvelope,
-          0,
-          ACID_SPIT_FLASH_IMPACT_MAX,
-        );
-      } else {
-        const throttledImpactPeak = isHeat
-          ? HEAT_SPIT_THROTTLED_IMPACT_PEAK
-          : HORDE_THROTTLED_PEAK_ALPHA;
-        slot.impactAlpha = clamp(throttledImpactPeak * impactEnvelope, 0, throttledImpactPeak);
-      }
-    } else {
-      slot.boltColor = isHeat ? HEAT_SPIT_NON_FLASH_BOLT_COLOR : ACID_SPIT_NON_FLASH_BOLT_COLOR;
-      slot.coreColor = isHeat ? HEAT_SPIT_NON_FLASH_CORE_COLOR : ACID_SPIT_NON_FLASH_CORE_COLOR;
-      const nonFlashTrailPeak = isHeat
-        ? HEAT_SPIT_NON_FLASH_TRAIL_PEAK
-        : ACID_SPIT_NON_FLASH_TRAIL_PEAK;
-      slot.trailAlpha = clamp(nonFlashTrailPeak * trailEnvelope, 0, 0.72);
-      slot.coreAlpha = 0;
-      const nonFlashMuzzlePeak = isHeat
-        ? HEAT_SPIT_NON_FLASH_MUZZLE_PEAK
-        : ACID_SPIT_NON_FLASH_MUZZLE_PEAK;
-      slot.muzzleAlpha = clamp(nonFlashMuzzlePeak * muzzleEnvelope, 0, nonFlashMuzzlePeak);
+    const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+    slot.boltColor = isHeat
+      ? lerpColorHex(HEAT_SPIT_NON_FLASH_BOLT_COLOR, HEAT_SPIT_FLASH_BOLT_COLOR, effFlash)
+      : lerpColorHexMonotonic(ACID_SPIT_NON_FLASH_BOLT_COLOR, ACID_SPIT_FLASH_BOLT_COLOR, effFlash);
+    slot.coreColor = isHeat
+      ? lerpColorHex(HEAT_SPIT_NON_FLASH_CORE_COLOR, HEAT_SPIT_FLASH_CORE_COLOR, effFlash)
+      : lerpColorHex(ACID_SPIT_NON_FLASH_CORE_COLOR, ACID_SPIT_FLASH_CORE_COLOR, effFlash);
+    const nonFlashTrailPeak = isHeat
+      ? HEAT_SPIT_NON_FLASH_TRAIL_PEAK
+      : ACID_SPIT_NON_FLASH_TRAIL_PEAK;
+    slot.trailAlpha = clamp(
+      lerp(nonFlashTrailPeak, ACID_SPIT_FLASH_TRAIL_MAX, effFlash) * trailEnvelope,
+      0,
+      ACID_SPIT_FLASH_TRAIL_MAX,
+    );
+    slot.coreAlpha =
+      effFlash > 0
+        ? clamp(ACID_SPIT_FLASH_CORE_MAX * effFlash * trailEnvelope, 0, ACID_SPIT_FLASH_CORE_MAX)
+        : 0;
+    const nonFlashMuzzlePeak = isHeat
+      ? HEAT_SPIT_NON_FLASH_MUZZLE_PEAK
+      : ACID_SPIT_NON_FLASH_MUZZLE_PEAK;
+    slot.muzzleAlpha = clamp(
+      lerp(nonFlashMuzzlePeak, ACID_SPIT_FLASH_MUZZLE_MAX, effFlash) * muzzleEnvelope,
+      0,
+      ACID_SPIT_FLASH_MUZZLE_MAX,
+    );
+    if (effectiveImpactBright) {
       const nonFlashImpactPeak = isHeat
         ? HEAT_SPIT_NON_FLASH_IMPACT_PEAK
         : ACID_SPIT_NON_FLASH_IMPACT_PEAK;
-      if (effectiveImpactBright) {
-        slot.impactAlpha = clamp(nonFlashImpactPeak * impactEnvelope, 0, 0.72);
-      } else {
-        const throttledImpactPeak = isHeat
-          ? HEAT_SPIT_THROTTLED_IMPACT_PEAK
-          : HORDE_THROTTLED_PEAK_ALPHA;
-        slot.impactAlpha = clamp(throttledImpactPeak * impactEnvelope, 0, throttledImpactPeak);
-      }
+      slot.impactAlpha = clamp(
+        lerp(nonFlashImpactPeak, ACID_SPIT_FLASH_IMPACT_MAX, effFlash) * impactEnvelope,
+        0,
+        ACID_SPIT_FLASH_IMPACT_MAX,
+      );
+    } else {
+      const throttledImpactPeak = isHeat
+        ? HEAT_SPIT_THROTTLED_IMPACT_PEAK
+        : HORDE_THROTTLED_PEAK_ALPHA;
+      slot.impactAlpha = clamp(throttledImpactPeak * impactEnvelope, 0, throttledImpactPeak);
     }
   }
 
@@ -1739,26 +1772,24 @@ export class HordeSpecialFxController {
       return;
     }
 
-    if (flashVisible) {
-      slot.ringColor = SPLIT_POD_FLASH_RING_COLOR;
-      slot.filamentColor = SPLIT_POD_FLASH_FILAMENT_COLOR;
-      const peakAlpha = lerp(
-        SPLIT_POD_FLASH_ALPHA_BASE,
-        SPLIT_POD_FLASH_ALPHA_MAX,
-        flashIntensity,
-      );
-      slot.alpha = clamp(peakAlpha * Math.pow(1 - progress, 1.1), 0, 1);
-      slot.coreAlpha = clamp(
-        SPLIT_POD_MAX_CORE_ALPHA * flashIntensity * Math.pow(1 - progress, 1.55),
-        0,
-        SPLIT_POD_MAX_CORE_ALPHA * flashIntensity,
-      );
-    } else {
-      slot.ringColor = SPLIT_POD_NON_FLASH_RING_COLOR;
-      slot.filamentColor = SPLIT_POD_NON_FLASH_FILAMENT_COLOR;
-      slot.alpha = clamp(SPLIT_POD_NON_FLASH_ALPHA_PEAK * Math.pow(1 - progress, 1.15), 0, 1);
-      slot.coreAlpha = 0;
-    }
+    const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+    slot.ringColor = lerpColorHex(SPLIT_POD_NON_FLASH_RING_COLOR, SPLIT_POD_FLASH_RING_COLOR, effFlash);
+    slot.filamentColor = lerpColorHex(
+      SPLIT_POD_NON_FLASH_FILAMENT_COLOR,
+      SPLIT_POD_FLASH_FILAMENT_COLOR,
+      effFlash,
+    );
+    const peakAlpha = lerp(SPLIT_POD_NON_FLASH_ALPHA_PEAK, SPLIT_POD_FLASH_ALPHA_MAX, effFlash);
+    const decayExp = lerp(1.15, 1.1, effFlash);
+    slot.alpha = clamp(peakAlpha * Math.pow(1 - progress, decayExp), 0, 1);
+    slot.coreAlpha =
+      effFlash > 0
+        ? clamp(
+            SPLIT_POD_MAX_CORE_ALPHA * effFlash * Math.pow(1 - progress, 1.55),
+            0,
+            SPLIT_POD_MAX_CORE_ALPHA * effFlash,
+          )
+        : 0;
   }
 
   private syncVolatileSlot(
@@ -1788,42 +1819,42 @@ export class HordeSpecialFxController {
       return;
     }
 
-    if (flashVisible) {
-      slot.ringColor = VOLATILE_DETONATE_FLASH_RING_COLOR;
-      slot.heatRingColor = VOLATILE_DETONATE_FLASH_HEAT_RING_COLOR;
-      const peakAlpha = lerp(
-        VOLATILE_DETONATE_FLASH_ALPHA_BASE,
-        VOLATILE_DETONATE_FLASH_ALPHA_MAX,
-        flashIntensity,
-      );
-      slot.alpha = clamp(peakAlpha * Math.pow(1 - progress, 1.1), 0, 1);
-      slot.coreAlpha = clamp(
-        VOLATILE_DETONATE_MAX_CORE_ALPHA * flashIntensity * Math.pow(1 - progress, 1.55),
-        0,
-        VOLATILE_DETONATE_MAX_CORE_ALPHA * flashIntensity,
-      );
-      if (slot.hasHeatSpike) {
-        const peakHeatAlpha = lerp(
-          VOLATILE_DETONATE_FLASH_HEAT_ALPHA_BASE,
-          VOLATILE_DETONATE_FLASH_HEAT_ALPHA_MAX,
-          flashIntensity,
-        );
-        slot.heatAlpha = clamp(peakHeatAlpha * Math.pow(1 - progress, 1.15), 0, 1);
-      } else {
-        slot.heatAlpha = 0;
-      }
-    } else {
-      slot.ringColor = VOLATILE_DETONATE_NON_FLASH_RING_COLOR;
-      slot.heatRingColor = VOLATILE_DETONATE_NON_FLASH_HEAT_RING_COLOR;
-      slot.alpha = clamp(
-        VOLATILE_DETONATE_NON_FLASH_ALPHA_PEAK * Math.pow(1 - progress, 1.15),
-        0,
-        1,
-      );
-      slot.coreAlpha = 0;
-      slot.heatAlpha = slot.hasHeatSpike
-        ? clamp(VOLATILE_DETONATE_NON_FLASH_HEAT_ALPHA_PEAK * Math.pow(1 - progress, 1.15), 0, 1)
+    const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+    const rampFlash = smoothFlashRamp(effFlash);
+    slot.ringColor = lerpColorHexMonotonic(
+      VOLATILE_DETONATE_NON_FLASH_RING_COLOR,
+      VOLATILE_DETONATE_FLASH_RING_COLOR,
+      rampFlash,
+    );
+    slot.heatRingColor = lerpColorHexMonotonic(
+      VOLATILE_DETONATE_NON_FLASH_HEAT_RING_COLOR,
+      VOLATILE_DETONATE_FLASH_HEAT_RING_COLOR,
+      rampFlash,
+    );
+    const peakAlpha = lerp(
+      VOLATILE_DETONATE_NON_FLASH_ALPHA_PEAK,
+      VOLATILE_DETONATE_FLASH_ALPHA_MAX,
+      rampFlash,
+    );
+    const decayExp = lerp(1.15, 1.1, rampFlash);
+    slot.alpha = clamp(peakAlpha * Math.pow(1 - progress, decayExp), 0, 1);
+    slot.coreAlpha =
+      effFlash > 0
+        ? clamp(
+            VOLATILE_DETONATE_MAX_CORE_ALPHA * effFlash * Math.pow(1 - progress, 1.55),
+            0,
+            VOLATILE_DETONATE_MAX_CORE_ALPHA * effFlash,
+          )
         : 0;
+    if (slot.hasHeatSpike) {
+      const peakHeatAlpha = lerp(
+        VOLATILE_DETONATE_NON_FLASH_HEAT_ALPHA_PEAK,
+        VOLATILE_DETONATE_FLASH_HEAT_ALPHA_MAX,
+        rampFlash,
+      );
+      slot.heatAlpha = clamp(peakHeatAlpha * Math.pow(1 - progress, 1.15), 0, 1);
+    } else {
+      slot.heatAlpha = 0;
     }
   }
 
@@ -1852,30 +1883,33 @@ export class HordeSpecialFxController {
       return;
     }
 
-    if (flashVisible) {
-      slot.ringColor = ENRAGE_IGNITION_FLASH_RING_COLOR;
-      slot.sparkColor = ENRAGE_IGNITION_FLASH_SPARK_COLOR;
-      const peakAlpha = lerp(
-        ENRAGE_IGNITION_FLASH_ALPHA_BASE,
-        ENRAGE_IGNITION_FLASH_ALPHA_MAX,
-        flashIntensity,
-      );
-      slot.alpha = clamp(peakAlpha * Math.pow(1 - progress, 1.1), 0, 1);
-      slot.coreAlpha = clamp(
-        ENRAGE_IGNITION_MAX_CORE_ALPHA * flashIntensity * Math.pow(1 - progress, 1.55),
-        0,
-        ENRAGE_IGNITION_MAX_CORE_ALPHA * flashIntensity,
-      );
-    } else {
-      slot.ringColor = ENRAGE_IGNITION_NON_FLASH_RING_COLOR;
-      slot.sparkColor = ENRAGE_IGNITION_NON_FLASH_SPARK_COLOR;
-      slot.alpha = clamp(
-        ENRAGE_IGNITION_NON_FLASH_ALPHA_PEAK * Math.pow(1 - progress, 1.15),
-        0,
-        1,
-      );
-      slot.coreAlpha = 0;
-    }
+    const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+    const rampFlash = smoothFlashRamp(effFlash);
+    slot.ringColor = lerpColorHexMonotonic(
+      ENRAGE_IGNITION_NON_FLASH_RING_COLOR,
+      ENRAGE_IGNITION_FLASH_RING_COLOR,
+      rampFlash,
+    );
+    slot.sparkColor = lerpColorHexMonotonic(
+      ENRAGE_IGNITION_NON_FLASH_SPARK_COLOR,
+      ENRAGE_IGNITION_FLASH_SPARK_COLOR,
+      rampFlash,
+    );
+    const peakAlpha = lerp(
+      ENRAGE_IGNITION_NON_FLASH_ALPHA_PEAK,
+      ENRAGE_IGNITION_FLASH_ALPHA_MAX,
+      rampFlash,
+    );
+    const decayExp = lerp(1.15, 1.1, rampFlash);
+    slot.alpha = clamp(peakAlpha * Math.pow(1 - progress, decayExp), 0, 1);
+    slot.coreAlpha =
+      effFlash > 0
+        ? clamp(
+            ENRAGE_IGNITION_MAX_CORE_ALPHA * effFlash * Math.pow(1 - progress, 1.55),
+            0,
+            ENRAGE_IGNITION_MAX_CORE_ALPHA * effFlash,
+          )
+        : 0;
   }
 
   private rebuildSpitView(): void {

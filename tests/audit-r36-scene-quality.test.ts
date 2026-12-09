@@ -1618,11 +1618,16 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
         fxGfx.clear();
         s.drawTurret(worldGfx, fxGfx, -Math.PI / 2, 0);
         const redlineFlashHex =
-          (((Math.round(0xf0 + (0xff - 0xf0) * tier.flashIntensity) << 16) |
+          (((Math.round(0xe8 + (0xff - 0xe8) * tier.flashIntensity) << 16) |
             (Math.round(0x7a + (0x8c - 0x7a) * tier.flashIntensity) << 8) |
             Math.round(0x38 + (0x3a - 0x38) * tier.flashIntensity)) >>>
           0);
-        const expected = tier.flashEnabled ? (inRedline ? redlineFlashHex : 0xf59e0b) : (inRedline ? 0xe87a38 : 0xd99226);
+        const normalFlashHex =
+          (((Math.round(0xd9 + (0xf5 - 0xd9) * tier.flashIntensity) << 16) |
+            (Math.round(0x92 + (0x9e - 0x92) * tier.flashIntensity) << 8) |
+            Math.round(0x26 + (0x0b - 0x26) * tier.flashIntensity)) >>>
+          0);
+        const expected = tier.flashEnabled ? (inRedline ? redlineFlashHex : normalFlashHex) : (inRedline ? 0xe87a38 : 0xd99226);
         const tri = fxGfx.triangles.find((t) => t.color === expected)!;
         expect(tri, `muzzleFlash redline=${inRedline} @ ${tier.label}`).toBeDefined();
         mSamples.push({ label: tier.label, color: tri.color, alpha: tri.alpha });

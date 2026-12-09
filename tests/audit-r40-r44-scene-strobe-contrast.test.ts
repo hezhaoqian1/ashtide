@@ -1176,13 +1176,13 @@ describe('R40-D Closure: AshtideScene R44 Strobe & Contrast Verification (7 Item
 
         const darkTris = fxGfx.triangles.filter((t) => t.color === 0x0d1015);
         expect(darkTris.length, `bright muzzle redline=${inRedline} @ ${tier.label} draws 0x0d1015 backing`).toBeGreaterThanOrEqual(2);
-        const expectedBackAlpha = tier.flashEnabled ? 0.9 : 0.88;
+        const expectedBackAlpha = tier.flashEnabled ? 0.88 + 0.02 * tier.flashIntensity : 0.88;
         expect(darkTris[0]!.alpha).toBeCloseTo(expectedBackAlpha, 5);
 
         const expectedFgColor = tier.flashEnabled
           ? inRedline
-            ? lerpHex(0xf07a38, 0xff8c3a, tier.flashIntensity)
-            : 0xf59e0b
+            ? lerpHex(0xe87a38, 0xff8c3a, tier.flashIntensity)
+            : lerpHex(0xd99226, 0xf59e0b, tier.flashIntensity)
           : inRedline
             ? 0xe87a38
             : 0xd99226;
@@ -1278,7 +1278,7 @@ describe('R40-D Closure: AshtideScene R44 Strobe & Contrast Verification (7 Item
         const emberCol = inRedline ? 0xe87a38 : 0xd99226;
         const emberTris = fxGfx.triangles.filter((t) => t.color === emberCol);
         expect(emberTris.length, '10-gon convex fan ember disk = 8 tris').toBe(8);
-        expect(emberTris[0]!.alpha).toBeCloseTo(0.35, 5);
+        expect(emberTris[0]!.alpha).toBeCloseTo(0.14, 5);
         for (const bgSurf of turretStrobeBgs) {
           const dlF = Math.abs(rgbLum(blendFloat(unpackHex(emberCol), emberTris[0]!.alpha, bgSurf.f)) - rgbLum(bgSurf.f));
           const dl8 = Math.abs(rgbLum(blend8Bit(unpackHex(emberCol), emberTris[0]!.alpha, bgSurf.b8)) - rgbLum(bgSurf.b8));
