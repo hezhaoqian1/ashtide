@@ -41,7 +41,7 @@ import {
   type ArmoryGuidanceInput,
   type ArmoryHeaderStatusView,
 } from '../src/game/settlementFlow.ts';
-import type { createSimState } from '../src/sim/index.ts';
+import type { SimEvent, createSimState } from '../src/sim/index.ts';
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -633,6 +633,7 @@ describe('U1a Settlement & Armory UX Polish Pure Helpers (src/game/settlementFlo
       });
 
       // Verify all possible labels (including error overrides) fit <= 6 chars alongside max Ash display
+      // scaled to actual armoryHeaderAsh 14px bold font against the 275px right-header slot budget
       const allLabels = [
         ...directCases.map(([, v]) => v.label),
         formatArmoryHeaderStatus('ok', { futureVersionConflict: true }).label,
@@ -640,7 +641,9 @@ describe('U1a Settlement & Armory UX Polish Pure Helpers (src/game/settlementFlo
       ];
       for (const label of allLabels) {
         expect(label.length).toBeLessThanOrEqual(6);
-        expect(estimateCjk12PxWidth(`灰烬 1,000,000,000 · ${label}`)).toBeLessThanOrEqual(240);
+        expect(
+          estimateCjk12PxWidth(`灰烬 1,000,000,000 · ${label}`) * (14 / 12) * 1.06,
+        ).toBeLessThanOrEqual(275);
       }
     });
   });
@@ -896,13 +899,20 @@ type U1bSceneAccess = InstanceType<typeof MockSceneBase> & {
   turretShowcase: {
     isOpen: () => boolean;
   };
-  a11yToastLabel: { text: string; visible: boolean; y: number; alpha: number };
+  a11yToastLabel: {
+    text: string;
+    visible: boolean;
+    y: number;
+    alpha: number;
+    setVisible: (v: boolean) => unknown;
+  };
   armoryHeaderAsh: { text: string; visible: boolean; style: { color: string } };
   armoryNoticeLabel: { text: string; visible: boolean; style: { color: string } };
   armoryProgressLabel: { text: string; visible: boolean; style: { color: string } };
   settlementBreakdownLabel: { text: string; visible: boolean; style: { color: string } };
   showcaseHintLabel: { text: string; visible: boolean; style: { color: string } };
   recordOnboardingAim: (aimX: number, aimY: number) => void;
+  consumeSimEvents: (events: readonly SimEvent[]) => boolean;
   settleRunOnce: (summary: { outcome: 'victory' | 'defeat'; finalTide: number; kills: number }) => RunAshSettlement | null;
   openArmory: (inputLockMs?: number) => void;
   closeArmoryResumeRun: (fromPointerClick?: boolean) => void;
@@ -1360,8 +1370,13 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
     expect(backing.getItem(META_SAVE_KEY)).toBe(v99Raw);
 
-    // [U1b R2a P1-1 resurrection check] Because selectTurret was blocked under v99 (0 pendingMutations),
-    // clearing backing storage + firing pagehide MUST NOT resurrect Tab A's save back onto disk!
+    // [U1b R2a P1-1 resurrection check] Directly exercise selectTurret under active v99 conflict:
+    // because selectTurret is blocked under v99 (0 pendingMutations), clearing backing storage +
+    // firing pagehide MUST NOT resurrect Tab A's save back onto disk!
+    s.handleArmoryTurretAction(1, true);
+    expect(scene.getMetaStore().getState()).toEqual(stateBeforeDirect);
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
     backing.removeItem(META_SAVE_KEY);
     backing.removeItem(META_SAVE_BACKUP_KEY);
     for (const fn of winListeners.get('pagehide') ?? []) {
@@ -1396,6 +1411,53 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     s.renderOverlays();
     expect(s.armoryNoticeLabel.text).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
     expect(s.armoryNoticeLabel.text).not.toContain('未能写入存档');
+
+    // [U1b NIT-1] Top-of-method store.syncFromStorage() in handleArmoryCardAction & handleArmoryBonusAction:
+    // even already-unlocked cards / maxed bonuses detect a fresh v99 write without explicit prior syncFromStorage!
+    saveMetaSave(backing, {
+      ...base,
+      ash: 400,
+      totalAshEarned: 400,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+      unlockedCardIds: [lockedCard.id],
+      bonusLevels: { ...base.bonusLevels, hull_reinforce: 5 },
+    });
+    scene.getMetaStore().syncFromStorage();
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+    const unlockedCardEntry = scene
+      .getMetaStore()
+      .getCatalogSnapshot()
+      .cards.find((c) => c.id === lockedCard.id)!;
+    const maxedBonusEntry = scene.getMetaStore().getCatalogSnapshot().bonuses[0]!;
+    expect(unlockedCardEntry.unlocked).toBe(true);
+    expect(maxedBonusEntry.isMaxed).toBe(true);
+
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    s.handleArmoryCardAction(unlockedCardEntry, 0);
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+    expect(isFutureVersionConflictError(scene.getMetaStore().getLastSaveResult().error)).toBe(true);
+    expect(s.armoryNotice).toContain('高版本只读');
+
+    saveMetaSave(backing, {
+      ...base,
+      ash: 400,
+      totalAshEarned: 400,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+      unlockedCardIds: [lockedCard.id],
+      bonusLevels: { ...base.bonusLevels, hull_reinforce: 5 },
+    });
+    scene.getMetaStore().syncFromStorage();
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    s.handleArmoryBonusAction(maxedBonusEntry, 0);
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+    expect(isFutureVersionConflictError(scene.getMetaStore().getLastSaveResult().error)).toBe(true);
+    expect(s.armoryNotice).toContain('高版本只读');
 
     s.events.emit('shutdown');
   });
@@ -1541,5 +1603,283 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     s.events.emit('shutdown');
     expect(winListeners.get('pagehide')?.size ?? 0).toBe(0);
     expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(0);
+  });
+
+  it('5. Fires delayed readError boot recovery toast & Armory badge exactly once via getLastRecoveredLoadStatus(), never re-latches after Armory close, and clears pre-create resetForTesting() latch', () => {
+    // 5a. Boot under transient SecurityError while disk has corrupt primary + valid .bak
+    {
+      const backing = createMemoryStorage();
+      const validBackup = JSON.stringify(
+        createMetaSaveEnvelope(
+          migrateAndSanitizeMetaSave({
+            ash: 140,
+            totalAshEarned: 140,
+            unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+            selectedTurretId: 'ashrain',
+          }),
+        ),
+      );
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary_json');
+      backing.setItem(META_SAVE_BACKUP_KEY, validBackup);
+
+      let blockReadsWithSecurityError = true;
+      mockWin.localStorage = {
+        getItem: (k) => {
+          if (blockReadsWithSecurityError) {
+            throw new DOMException('Blocked by sandbox', 'SecurityError');
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => {
+          if (blockReadsWithSecurityError) {
+            throw new DOMException('Blocked by sandbox', 'SecurityError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess;
+
+      // Under initial SecurityError: no recovery toast yet
+      expect(s.a11yToastLabel.visible).toBe(false);
+      expect(s.a11yToastMs).toBe(0);
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+
+      // Clear SecurityError -> syncFromStorage() recovers from .bak and heals disk -> live loadStatus becomes 'ok'!
+      blockReadsWithSecurityError = false;
+      scene.getMetaStore().syncFromStorage();
+      expect(scene.getMetaStore().getLoadStatus()).toBe('ok');
+      expect(scene.getMetaStore().getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(scene.getMetaStore().getState().ash).toBe(140);
+
+      // Recovery toast fired immediately via sticky getLastRecoveredLoadStatus()
+      expect(s.a11yToastLabel.visible).toBe(true);
+      expect(s.a11yToastLabel.text).toContain('已从备份自动恢复进度');
+      expect(s.a11yToastMs).toBeGreaterThan(0);
+
+      // Armory header displays latched '已从备份恢复' until Armory closes
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('已从备份恢复');
+      expect(s.armoryHeaderAsh.style.color).toBe('#fbbf24');
+
+      // Subsequent syncFromStorage() while toast already dismissed MUST NOT double-toast
+      s.a11yToastMs = 0;
+      s.a11yToastLabel.setVisible(false);
+      saveMetaSave(backing, {
+        ...migrateAndSanitizeMetaSave(scene.getMetaStore().getState()),
+        ash: 165,
+        totalAshEarned: 165,
+      });
+      scene.getMetaStore().syncFromStorage();
+      expect(s.a11yToastLabel.visible).toBe(false);
+      expect(s.a11yToastMs).toBe(0);
+
+      // Closing Armory acknowledges & clears latch permanently for this scene
+      s.closeArmoryResumeRun(true);
+
+      // Another syncFromStorage() with external change (triggering store.subscribe) MUST NOT re-latch or double-toast!
+      saveMetaSave(backing, {
+        ...migrateAndSanitizeMetaSave(scene.getMetaStore().getState()),
+        ash: 210,
+        totalAshEarned: 210,
+      });
+      scene.getMetaStore().syncFromStorage();
+      expect(scene.getMetaStore().getState().ash).toBe(210);
+      expect(s.a11yToastLabel.visible).toBe(false);
+      expect(s.a11yToastMs).toBe(0);
+
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('存档已载入');
+      expect(s.armoryHeaderAsh.text).not.toContain('已从备份恢复');
+
+      s.events.emit('shutdown');
+    }
+
+    // 5b. [U1b NIT-2] Pre-create() getMetaStore() + resetForTesting({ ash: 50 }) clears stale latchedBootSaveStatus
+    {
+      const storage = createMemoryStorage();
+      storage.setItem(META_SAVE_KEY, '{corrupt_primary');
+      storage.setItem(
+        META_SAVE_BACKUP_KEY,
+        JSON.stringify(createMetaSaveEnvelope(migrateAndSanitizeMetaSave({ ash: 90, totalAshEarned: 90 }))),
+      );
+      mockWin.localStorage = storage;
+
+      const scene = new AshtideScene();
+      const store = scene.getMetaStore();
+      expect(store.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+
+      store.resetForTesting({ ash: 50, totalAshEarned: 50 });
+      expect(store.getLastRecoveredLoadStatus()).toBeNull();
+      expect(store.getLoadStatus()).toBe('ok');
+
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess;
+      expect(s.a11yToastLabel.visible).toBe(false);
+      expect(s.a11yToastMs).toBe(0);
+
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('存档已载入');
+      expect(s.armoryHeaderAsh.text).not.toContain('已从备份恢复');
+
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('6. Isolates throwing syncFromStorage inside pagehide / visibilitychange and survives SSR/Node undefined window & document', () => {
+    // 6a. Throwing syncFromStorage during pagehide / visibilitychange(hidden & visible) must never throw
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, { ...createDefaultMetaSaveData(), ash: 100, totalAshEarned: 100 });
+      let blockWrites = true;
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) {
+            throw new DOMException('Quota full', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess;
+
+      // Put store into saveFailed state so pagehide & hidden visibilitychange attempt last-chance flush
+      scene.getMetaStore().purchaseBonus('hull_reinforce');
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+
+      const syncSpy = vi
+        .spyOn(scene.getMetaStore(), 'syncFromStorage')
+        .mockImplementation(() => {
+          throw new Error('unexpected storage failure during unload');
+        });
+
+      s.pointerDownLeft = true;
+      for (const fn of winListeners.get('pagehide') ?? []) {
+        expect(() => fn()).not.toThrow();
+      }
+      expect(s.pointerDownLeft).toBe(false);
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+
+      s.pointerDownLeft = true;
+      mockDoc.hidden = true;
+      for (const fn of docListeners.get('visibilitychange') ?? []) {
+        expect(() => fn()).not.toThrow();
+      }
+      expect(s.pointerDownLeft).toBe(false);
+      expect(syncSpy).toHaveBeenCalledTimes(2);
+
+      mockDoc.hidden = false;
+      for (const fn of docListeners.get('visibilitychange') ?? []) {
+        expect(() => fn()).not.toThrow();
+      }
+      expect(syncSpy).toHaveBeenCalledTimes(3);
+
+      blockWrites = false;
+      syncSpy.mockRestore();
+      s.events.emit('shutdown');
+    }
+
+    // 6b. SSR/Node environment with window & document undefined must construct, create, and shutdown cleanly
+    {
+      delete (globalThis as Record<string, unknown>).window;
+      delete (globalThis as Record<string, unknown>).document;
+
+      const ssrScene = new AshtideScene();
+      expect(() => ssrScene.create()).not.toThrow();
+      const s = ssrScene as unknown as U1bSceneAccess;
+      expect(() => s.events.emit('shutdown')).not.toThrow();
+    }
+  });
+
+  it('7. Makes 0 calls to hasPendingRunSettlementReconciliation() across 60 steady post-roll Settlement frames under persistent SecurityError', () => {
+    const backing = createMemoryStorage();
+    saveMetaSave(backing, {
+      ...createDefaultMetaSaveData(),
+      ash: 200,
+      totalAshEarned: 200,
+      bonusLevels: {
+        hull_reinforce: 0,
+        barrel_calibration: 0,
+        cooling_manifold: 0,
+        ash_salvage: 2,
+      },
+    });
+
+    let blockReads = true;
+    mockWin.localStorage = {
+      getItem: (k) => {
+        if (blockReads) {
+          throw new DOMException('Blocked by sandbox', 'SecurityError');
+        }
+        return backing.getItem(k);
+      },
+      setItem: (k, v) => {
+        if (blockReads) {
+          throw new DOMException('Blocked by sandbox', 'SecurityError');
+        }
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess;
+
+    // Trigger defeat + run_end under persistent SecurityError -> pending reconciliation queued
+    s.sim.phase = 'defeat';
+    s.sim.tide = 4;
+    s.sim.kills = 45;
+    s.sim.summary = {
+      outcome: 'defeat',
+      finalTide: 4,
+      kills: 45,
+      scrap: 90,
+      score: 750,
+      elapsedMs: 32_000,
+    };
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 420, outcome: 'defeat', finalTide: 4, kills: 45, score: 750 },
+    ]);
+    expect(scene.getMetaStore().hasPendingRunSettlementReconciliation()).toBe(true);
+
+    // Advance past SETTLEMENT_ROLL_DURATION_MS so Settlement enters steady post-roll state
+    let t = 1_000;
+    while (s.settlementRollMs < SETTLEMENT_ROLL_DURATION_MS) {
+      t += 50;
+      scene.update(t, 50);
+    }
+    // One extra frame so steady post-roll cache is warmed
+    t += 16.67;
+    scene.update(t, 16.67);
+
+    const reconcileSpy = vi.spyOn(
+      scene.getMetaStore(),
+      'hasPendingRunSettlementReconciliation',
+    );
+    for (let f = 0; f < 60; f += 1) {
+      t += 16.67;
+      scene.update(t, 16.67);
+    }
+    expect(reconcileSpy).toHaveBeenCalledTimes(0);
+
+    // Sanity check: clearing SecurityError & syncing still reconciles Settlement cleanly
+    reconcileSpy.mockRestore();
+    blockReads = false;
+    scene.getMetaStore().syncFromStorage();
+    expect(scene.getMetaStore().hasPendingRunSettlementReconciliation()).toBe(false);
+    expect(scene.getRunSettlementViewState()?.roll.ashBalance).toBeGreaterThan(200);
+
+    s.events.emit('shutdown');
   });
 });

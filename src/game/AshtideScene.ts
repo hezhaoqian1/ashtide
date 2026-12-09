@@ -3329,6 +3329,7 @@ export class AshtideScene extends Phaser.Scene {
   private cachedMetaFutureVersionConflictRevision = -1;
   private latchedBootSaveStatus: MetaLoadStatus | null = null;
   private bootRecoveryToastShown = false;
+  private bootRecoveryStatusAcknowledged = false;
   private activeRunLoadoutSignature = '';
   private armoryOpen = false;
   private armoryInputLockMs = 0;
@@ -3359,6 +3360,7 @@ export class AshtideScene extends Phaser.Scene {
   private hasSettledCurrentRun = false;
   private lastRunSettlement: RunAshSettlement | null = null;
   private lastRunSettlementNeedsReconcile = false;
+  private lastRunSettlementReconcileCheckedRevision = -1;
   private settlementRollMs = 0;
   private settlementRollTickMs = 0;
   private settlementRollChimePlayed = false;
@@ -4201,10 +4203,12 @@ export class AshtideScene extends Phaser.Scene {
         undefined,
         this.isMetaPersistenceDisabled() ? { readOnly: true } : undefined,
       );
+      this.bootRecoveryStatusAcknowledged = false;
       if (!this.isMetaPersistenceDisabled()) {
-        const bootStatus = this.metaStore.getLoadStatus();
-        if (formatBootSaveRecoveryNotice(bootStatus) !== null) {
-          this.latchedBootSaveStatus = bootStatus;
+        const candidate =
+          this.metaStore.getLastRecoveredLoadStatus() ?? this.metaStore.getLoadStatus();
+        if (formatBootSaveRecoveryNotice(candidate) !== null) {
+          this.latchedBootSaveStatus = candidate;
         }
       }
     }
@@ -4226,14 +4230,19 @@ export class AshtideScene extends Phaser.Scene {
       }
       this.lastRunSettlementNeedsReconcile = false;
     }
+    this.lastRunSettlementReconcileCheckedRevision = this.metaStoreRevision;
   }
 
   private resolveLiveRunSettlement(): RunAshSettlement | null {
     if (this.lastRunSettlement === null) {
       return null;
     }
-    if (this.lastRunSettlementNeedsReconcile) {
+    if (
+      this.lastRunSettlementNeedsReconcile &&
+      this.lastRunSettlementReconcileCheckedRevision !== this.metaStoreRevision
+    ) {
       this.syncReconciledRunSettlement(this.getMetaStore());
+      this.lastRunSettlementReconcileCheckedRevision = this.metaStoreRevision;
     }
     return this.lastRunSettlement;
   }
@@ -4316,17 +4325,24 @@ export class AshtideScene extends Phaser.Scene {
       this.metaStore = null;
       this.latchedBootSaveStatus = null;
       this.bootRecoveryToastShown = false;
+      this.bootRecoveryStatusAcknowledged = false;
       this.a11yToastMs = 0;
     }
     const store = this.getMetaStore();
-    if (
-      !this.isMetaPersistenceDisabled() &&
-      this.latchedBootSaveStatus === null &&
-      !this.bootRecoveryToastShown
-    ) {
-      const bootStatus = store.getLoadStatus();
-      if (formatBootSaveRecoveryNotice(bootStatus) !== null) {
-        this.latchedBootSaveStatus = bootStatus;
+    if (!this.isMetaPersistenceDisabled()) {
+      const recoveredStatus = store.getLastRecoveredLoadStatus();
+      const liveStatus = store.getLoadStatus();
+      if (recoveredStatus === null && formatBootSaveRecoveryNotice(liveStatus) === null) {
+        this.latchedBootSaveStatus = null;
+      } else if (
+        !this.bootRecoveryStatusAcknowledged &&
+        this.latchedBootSaveStatus === null &&
+        !this.bootRecoveryToastShown
+      ) {
+        const candidate = recoveredStatus ?? liveStatus;
+        if (formatBootSaveRecoveryNotice(candidate) !== null) {
+          this.latchedBootSaveStatus = candidate;
+        }
       }
     }
     this.unsubscribeMetaStore?.();
@@ -4345,12 +4361,13 @@ export class AshtideScene extends Phaser.Scene {
       this.lastObservedMetaAsh = nextState.ash;
       if (
         !this.isMetaPersistenceDisabled() &&
-        !this.bootRecoveryToastShown &&
+        !this.bootRecoveryStatusAcknowledged &&
         this.latchedBootSaveStatus === null
       ) {
-        const nextLoadStatus = store.getLoadStatus();
-        if (formatBootSaveRecoveryNotice(nextLoadStatus) !== null) {
-          this.latchedBootSaveStatus = nextLoadStatus;
+        const candidate = store.getLastRecoveredLoadStatus() ?? store.getLoadStatus();
+        if (formatBootSaveRecoveryNotice(candidate) !== null) {
+          this.latchedBootSaveStatus = candidate;
+          this.resetArmoryOverlayCache();
           this.maybeShowBootSaveRecoveryToast();
         }
       }
@@ -4415,6 +4432,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hasSettledCurrentRun = false;
     this.lastRunSettlement = null;
     this.lastRunSettlementNeedsReconcile = false;
+    this.lastRunSettlementReconcileCheckedRevision = -1;
     this.settlementRollMs = 0;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
@@ -6846,12 +6864,17 @@ export class AshtideScene extends Phaser.Scene {
       };
     };
 
-    window.__ashtideTelemetry = readTelemetry;
-    this.cleanupTelemetry = () => {
-      if (window.__ashtideTelemetry === readTelemetry) {
-        delete window.__ashtideTelemetry;
-      }
-    };
+    const win = typeof window !== 'undefined' ? window : null;
+    if (win !== null) {
+      win.__ashtideTelemetry = readTelemetry;
+      this.cleanupTelemetry = () => {
+        if (win.__ashtideTelemetry === readTelemetry) {
+          delete win.__ashtideTelemetry;
+        }
+      };
+    } else {
+      this.cleanupTelemetry = null;
+    }
   }
 
   private bindInput(): void {
@@ -8650,20 +8673,34 @@ export class AshtideScene extends Phaser.Scene {
       }
       this.getMetaStore().syncFromStorage();
     };
+    const win = typeof window !== 'undefined' ? window : null;
+    const doc = typeof document !== 'undefined' ? document : null;
     const handleVisibilityChange = (): void => {
-      if (document.hidden) {
+      if (doc?.hidden === true) {
         this.resetHeldInputs();
         if (!this.isMetaPersistenceDisabled() && this.isMetaSaveFailed()) {
-          this.getMetaStore().syncFromStorage();
+          try {
+            this.getMetaStore().syncFromStorage();
+          } catch {
+            /* best-effort unload flush */
+          }
         }
         return;
       }
-      this.getMetaStore().syncFromStorage();
+      try {
+        this.getMetaStore().syncFromStorage();
+      } catch {
+        /* best-effort unload flush */
+      }
     };
     const handlePageHide = (): void => {
       this.resetHeldInputs();
       if (!this.isMetaPersistenceDisabled() && this.isMetaSaveFailed()) {
-        this.getMetaStore().syncFromStorage();
+        try {
+          this.getMetaStore().syncFromStorage();
+        } catch {
+          /* best-effort unload flush */
+        }
       }
     };
     const handleAudioUnlock = (event?: Event): void => {
@@ -8709,24 +8746,24 @@ export class AshtideScene extends Phaser.Scene {
       }
     };
     const canvas = this.game?.canvas ?? null;
-    window.addEventListener('blur', handleBlur);
-    window.addEventListener('pagehide', handlePageHide);
-    window.addEventListener('storage', handleWindowStorage);
-    window.addEventListener('pointercancel', handleWindowPointerCancel);
-    window.addEventListener('touchcancel', handleWindowTouchCancel);
-    window.addEventListener('keydown', handleAudioUnlock);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+    win?.addEventListener('blur', handleBlur);
+    win?.addEventListener('pagehide', handlePageHide);
+    win?.addEventListener('storage', handleWindowStorage);
+    win?.addEventListener('pointercancel', handleWindowPointerCancel);
+    win?.addEventListener('touchcancel', handleWindowTouchCancel);
+    win?.addEventListener('keydown', handleAudioUnlock);
+    doc?.addEventListener('visibilitychange', handleVisibilityChange);
     canvas?.addEventListener('contextmenu', handleContextMenu);
     canvas?.addEventListener('wheel', handleWheel, { passive: false });
 
     this.cleanupInputListeners = () => {
-      window.removeEventListener('blur', handleBlur);
-      window.removeEventListener('pagehide', handlePageHide);
-      window.removeEventListener('storage', handleWindowStorage);
-      window.removeEventListener('pointercancel', handleWindowPointerCancel);
-      window.removeEventListener('touchcancel', handleWindowTouchCancel);
-      window.removeEventListener('keydown', handleAudioUnlock);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      win?.removeEventListener('blur', handleBlur);
+      win?.removeEventListener('pagehide', handlePageHide);
+      win?.removeEventListener('storage', handleWindowStorage);
+      win?.removeEventListener('pointercancel', handleWindowPointerCancel);
+      win?.removeEventListener('touchcancel', handleWindowTouchCancel);
+      win?.removeEventListener('keydown', handleAudioUnlock);
+      doc?.removeEventListener('visibilitychange', handleVisibilityChange);
       canvas?.removeEventListener('contextmenu', handleContextMenu);
       canvas?.removeEventListener('wheel', handleWheel);
 
@@ -8801,6 +8838,7 @@ export class AshtideScene extends Phaser.Scene {
       this.cachedMetaFutureVersionConflictRevision = -1;
       this.latchedBootSaveStatus = null;
       this.bootRecoveryToastShown = false;
+      this.bootRecoveryStatusAcknowledged = false;
       this.a11yToastMs = 0;
       this.activeRunLoadoutSignature = '';
       this.armoryOpen = false;
@@ -8814,6 +8852,7 @@ export class AshtideScene extends Phaser.Scene {
       this.hasSettledCurrentRun = false;
       this.lastRunSettlement = null;
       this.lastRunSettlementNeedsReconcile = false;
+      this.lastRunSettlementReconcileCheckedRevision = -1;
       this.settlementRollMs = 0;
       this.settlementRollTickMs = 0;
       this.settlementRollChimePlayed = false;
@@ -9152,6 +9191,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hasSettledCurrentRun = false;
     this.lastRunSettlement = null;
     this.lastRunSettlementNeedsReconcile = false;
+    this.lastRunSettlementReconcileCheckedRevision = -1;
     this.settlementRollMs = 0;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
@@ -27857,6 +27897,7 @@ export class AshtideScene extends Phaser.Scene {
     const store = this.getMetaStore();
     this.lastRunSettlement = store.settleRun(summary);
     this.lastRunSettlementNeedsReconcile = store.hasPendingRunSettlementReconciliation();
+    this.lastRunSettlementReconcileCheckedRevision = -1;
     return this.lastRunSettlement;
   }
 
@@ -28179,6 +28220,7 @@ export class AshtideScene extends Phaser.Scene {
     this.turretShowcase.close();
     if (this.armoryOpen && this.latchedBootSaveStatus !== null) {
       this.latchedBootSaveStatus = null;
+      this.bootRecoveryStatusAcknowledged = true;
     }
     this.armoryOpen = false;
     this.armoryInputLockMs = 0;
@@ -28254,6 +28296,7 @@ export class AshtideScene extends Phaser.Scene {
     this.turretShowcase.close();
     if (this.armoryOpen && this.latchedBootSaveStatus !== null) {
       this.latchedBootSaveStatus = null;
+      this.bootRecoveryStatusAcknowledged = true;
     }
     this.armoryOpen = false;
     this.armoryInputLockMs = 0;
@@ -28405,6 +28448,8 @@ export class AshtideScene extends Phaser.Scene {
 
   private handleArmoryCardAction(entry: MetaCardCatalogEntry, slotIndex: number): void {
     this.clearArmoryRestartConfirm();
+    const store = this.getMetaStore();
+    store.syncFromStorage();
     const cardSummaryText = getCardVisualMeta(entry.id)?.cardSummary ?? entry.summary;
     const exclusionTag = this.formatCardExclusionTag(entry);
     const exclusionSuffix = exclusionTag.length > 0 ? `（${exclusionTag}）` : '';
@@ -28423,8 +28468,6 @@ export class AshtideScene extends Phaser.Scene {
       this.resetArmoryOverlayCache();
       return;
     }
-    const store = this.getMetaStore();
-    store.syncFromStorage();
     if (this.isMetaFutureVersionConflict()) {
       this.armoryMidRunRestartArmed = false;
       this.armoryInsufficientAshTarget = null;
@@ -28460,6 +28503,8 @@ export class AshtideScene extends Phaser.Scene {
 
   private handleArmoryBonusAction(entry: MetaBonusCatalogEntry, slotIndex: number): void {
     this.clearArmoryRestartConfirm();
+    const store = this.getMetaStore();
+    store.syncFromStorage();
     if (entry.isMaxed || entry.nextCost === null) {
       this.armoryInsufficientAshTarget = null;
       this.armoryNotice = `${entry.name} 已达最高等级`;
@@ -28473,8 +28518,6 @@ export class AshtideScene extends Phaser.Scene {
       this.resetArmoryOverlayCache();
       return;
     }
-    const store = this.getMetaStore();
-    store.syncFromStorage();
     if (this.isMetaFutureVersionConflict()) {
       this.armoryMidRunRestartArmed = false;
       this.armoryInsufficientAshTarget = null;
