@@ -717,6 +717,7 @@ export interface ExpansionCardModifiers {
   lastOfferedRuleCardIds: string[];
   consecutiveNoExpansionDrafts: number;
   poolCardIds: string[];
+  emptyCardPool: boolean;
 }
 
 export interface UpgradeChoiceView {

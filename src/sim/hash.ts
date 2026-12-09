@@ -749,6 +749,9 @@ export function hashSimState(state: SimState): string {
       h = hashString(h, poolCardIds[i] ?? '');
     }
   }
+  if (em?.emptyCardPool === true) {
+    h = hashInt32(h, 0x504f4f4c);
+  }
 
   h = hashString(h, state.activeDraftKind ?? '');
 

@@ -225,6 +225,7 @@ export function createDefaultExpansionCardModifiers(): ExpansionCardModifiers {
     lastOfferedRuleCardIds: [],
     consecutiveNoExpansionDrafts: 0,
     poolCardIds: [],
+    emptyCardPool: false,
   };
 }
 

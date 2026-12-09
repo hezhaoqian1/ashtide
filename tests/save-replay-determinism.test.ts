@@ -1,0 +1,1456 @@
+import { describe, expect, it } from 'vitest';
+import { TURRETS, type TurretId } from '../src/data/index.ts';
+import {
+  META_BONUS_BY_ID,
+  META_GATED_CARD_IDS,
+  META_SAVE_BACKUP_KEY,
+  META_SAVE_KEY,
+  MetaProgressionStore,
+  STARTER_CARD_IDS,
+  computeMetaChecksum,
+  type MetaBonusId,
+  type ResolvedMetaSimOptions,
+  type StorageLike,
+} from '../src/meta/index.ts';
+import {
+  ALL_CARD_BY_ID,
+  ALL_IMPLEMENTED_UPGRADE_CARDS,
+  EXPANSION_IMPLEMENTED_CARDS,
+  IMPLEMENTED_UPGRADE_CARDS,
+  ROAD_LEFT,
+  ROAD_RIGHT,
+  UPGRADE_CARDS,
+  applyUpgradeCard,
+  countEligibleUpgrades,
+  createSimState,
+  hashSimState,
+  registerUpgradeCards,
+  resolveDraftOfferKind,
+  resolveRegisteredCardPool,
+  rollUpgradeChoices,
+  stepSim,
+  type CreateSimOptions,
+  type SimInput,
+  type SimState,
+  type ThrottleTier,
+} from '../src/sim/index.ts';
+
+interface MemoryStorage extends StorageLike {
+  readonly data: Map<string, string>;
+  clone(): MemoryStorage;
+}
+
+function createMemoryStorage(initialEntries?: Iterable<[string, string]>): MemoryStorage {
+  const data = new Map<string, string>(initialEntries);
+  return {
+    data,
+    getItem(key: string): string | null {
+      return data.has(key) ? (data.get(key) ?? null) : null;
+    },
+    setItem(key: string, value: string): void {
+      data.set(key, String(value));
+    },
+    removeItem(key: string): void {
+      data.delete(key);
+    },
+    clone(): MemoryStorage {
+      return createMemoryStorage(data.entries());
+    },
+  };
+}
+
+const CANONICAL_TURRET_IDS: readonly TurretId[] = [
+  'ashrain',
+  'ridgebreaker',
+  'mawbore',
+  'ashlance',
+  'cinderlob',
+  'tidereel',
+];
+
+const GATED_CARD_LIST: readonly string[] = Array.from(META_GATED_CARD_IDS);
+
+function scriptedInputForState(state: SimState, tick: number): SimInput {
+  const roadMid = (ROAD_LEFT + ROAD_RIGHT) / 2;
+  const sweepSpan = (ROAD_RIGHT - ROAD_LEFT) * 0.36;
+
+  // Deterministically aim at the furthest-downrange living asher (closest to defense line) when present;
+  // otherwise sweep across the highway.
+  let targetX = roadMid + Math.sin(tick * 0.05) * sweepSpan;
+  let targetY = 300 + Math.cos(tick * 0.03) * 110;
+  let bestY = -Infinity;
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    const a = state.ashers[i]!;
+    if (a.hp > 0 && a.y > bestY) {
+      bestY = a.y;
+      targetX = a.x;
+      targetY = a.y;
+    }
+  }
+
+  // Exercise all 4 throttle tiers & cooling pauses deterministically without long Tier-0 stalls.
+  const throttleCycle: readonly ThrottleTier[] = [2, 3, 1, 2, 0];
+  const throttleTier: ThrottleTier | undefined =
+    tick % 90 === 0 ? throttleCycle[Math.floor(tick / 90) % throttleCycle.length] : undefined;
+  const holdFire = tick % 180 < 158;
+
+  if (state.phase === 'upgrade' && state.upgradeChoices.length > 0) {
+    return {
+      aimX: targetX,
+      aimY: targetY,
+      holdFire,
+      ...(throttleTier !== undefined ? { throttleTier } : {}),
+      selectedCardIndex: tick % state.upgradeChoices.length,
+    };
+  }
+
+  return {
+    aimX: targetX,
+    aimY: targetY,
+    holdFire,
+    ...(throttleTier !== undefined ? { throttleTier } : {}),
+  };
+}
+
+interface ReplayTrace {
+  readonly state: SimState;
+  readonly hashes: string[];
+  readonly fireCount: number;
+  readonly hitCount: number;
+  readonly killCount: number;
+  readonly ruleCardDraftCount: number;
+  readonly fieldTuningDraftCount: number;
+  readonly offeredRuleCardIds: string[];
+}
+
+function runReplayFromOptions(
+  seed: number,
+  metaOptions: ResolvedMetaSimOptions,
+  maxTicks: number,
+  extraOptions?: Partial<CreateSimOptions>,
+  stopAfterPostDraftTicks?: number,
+): ReplayTrace {
+  const state = createSimState(seed, { ...metaOptions, ...extraOptions });
+  const hashes: string[] = [hashSimState(state)];
+  let fireCount = 0;
+  let hitCount = 0;
+  let killCount = 0;
+  let ruleCardDraftCount = 0;
+  let fieldTuningDraftCount = 0;
+  let postDraftTicks = 0;
+  const offeredRuleCardIds: string[] = [];
+
+  for (let t = 0; t < maxTicks; t += 1) {
+    if (state.phase === 'upgrade' && state.upgradeChoices.length > 0) {
+      if (state.activeDraftKind === 'rule_card') {
+        ruleCardDraftCount += 1;
+        for (const c of state.upgradeChoices) {
+          offeredRuleCardIds.push(c.id);
+        }
+      } else if (state.activeDraftKind === 'field_tuning') {
+        fieldTuningDraftCount += 1;
+      }
+    }
+
+    const input = scriptedInputForState(state, t);
+    const events = stepSim(state, input);
+    hashes.push(hashSimState(state));
+
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i]!;
+      if (ev.type === 'fire') {
+        fireCount += 1;
+      } else if (ev.type === 'hit') {
+        hitCount += 1;
+      } else if (ev.type === 'kill') {
+        killCount += 1;
+      }
+    }
+
+    if (state.phase === 'victory' || state.phase === 'defeat') {
+      break;
+    }
+    if (
+      stopAfterPostDraftTicks !== undefined &&
+      ruleCardDraftCount > 0 &&
+      state.phase === 'combat'
+    ) {
+      postDraftTicks += 1;
+      if (postDraftTicks >= stopAfterPostDraftTicks) {
+        break;
+      }
+    }
+  }
+
+  return {
+    state,
+    hashes,
+    fireCount,
+    hitCount,
+    killCount,
+    ruleCardDraftCount,
+    fieldTuningDraftCount,
+    offeredRuleCardIds,
+  };
+}
+
+function assertTracesBitIdentical(actual: ReplayTrace, expected: ReplayTrace, label: string): void {
+  expect(actual.hashes.length, `${label}: trace length mismatch`).toBe(expected.hashes.length);
+  for (let i = 0; i < expected.hashes.length; i += 1) {
+    if (actual.hashes[i] !== expected.hashes[i]) {
+      expect(actual.hashes[i], `${label}: hash diverged at tick ${i}`).toBe(expected.hashes[i]);
+    }
+  }
+  expect(actual.fireCount, `${label}: fireCount`).toBe(expected.fireCount);
+  expect(actual.hitCount, `${label}: hitCount`).toBe(expected.hitCount);
+  expect(actual.killCount, `${label}: killCount`).toBe(expected.killCount);
+  expect(actual.ruleCardDraftCount, `${label}: ruleCardDraftCount`).toBe(
+    expected.ruleCardDraftCount,
+  );
+  expect(actual.offeredRuleCardIds, `${label}: offeredRuleCardIds`).toEqual(
+    expected.offeredRuleCardIds,
+  );
+  expect(actual.state.summary, `${label}: RunSummary`).toEqual(expected.state.summary);
+  expect(actual.state.appliedUpgrades, `${label}: appliedUpgrades`).toEqual(
+    expected.state.appliedUpgrades,
+  );
+  expect(actual.state.ownedTuningCounts, `${label}: ownedTuningCounts`).toEqual(
+    expected.state.ownedTuningCounts,
+  );
+  expect(actual.state.kills, `${label}: kills`).toBe(expected.state.kills);
+  expect(actual.state.score, `${label}: score`).toBe(expected.state.score);
+  expect(actual.state.scrap, `${label}: scrap`).toBe(expected.state.scrap);
+  expect(actual.state.hp, `${label}: hp`).toBe(expected.state.hp);
+}
+
+function purchaseBonusToLevel(
+  store: MetaProgressionStore,
+  bonusId: MetaBonusId,
+  targetLevel: number,
+): void {
+  for (let lv = 0; lv < targetLevel; lv += 1) {
+    const res = store.purchaseBonus(bonusId);
+    expect(res.ok, `purchaseBonus(${bonusId}) step ${lv + 1}`).toBe(true);
+  }
+}
+
+describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () => {
+  it('1. Save/Reload round-trip across all 6 canonical turrets + mixed/maxed bonuses produces bit-identical tick-by-tick hashes and RunSummary', () => {
+    expect(TURRETS.map((t) => t.id).sort()).toEqual([...CANONICAL_TURRET_IDS].sort());
+
+    const bonusConfigs: Readonly<Record<TurretId, Readonly<Record<MetaBonusId, number>>>> = {
+      ashrain: { hull_reinforce: 2, barrel_calibration: 1, cooling_manifold: 3, ash_salvage: 1 },
+      ridgebreaker: { hull_reinforce: 3, barrel_calibration: 4, cooling_manifold: 2, ash_salvage: 2 },
+      mawbore: { hull_reinforce: 1, barrel_calibration: 3, cooling_manifold: 4, ash_salvage: 0 },
+      ashlance: { hull_reinforce: 4, barrel_calibration: 2, cooling_manifold: 1, ash_salvage: 3 },
+      cinderlob: { hull_reinforce: 2, barrel_calibration: 5, cooling_manifold: 3, ash_salvage: 2 },
+      // Maxed all 4 bonuses (5 / 5 / 5 / 4)
+      tidereel: {
+        hull_reinforce: META_BONUS_BY_ID.hull_reinforce.maxLevel,
+        barrel_calibration: META_BONUS_BY_ID.barrel_calibration.maxLevel,
+        cooling_manifold: META_BONUS_BY_ID.cooling_manifold.maxLevel,
+        ash_salvage: META_BONUS_BY_ID.ash_salvage.maxLevel,
+      },
+    };
+
+    const cardUnlockCounts: Readonly<Record<TurretId, number>> = {
+      ashrain: 0,
+      ridgebreaker: 1,
+      mawbore: 2,
+      ashlance: 3,
+      cinderlob: 2,
+      tidereel: 4,
+    };
+
+    for (let idx = 0; idx < CANONICAL_TURRET_IDS.length; idx += 1) {
+      const turretId = CANONICAL_TURRET_IDS[idx]!;
+      const storage = createMemoryStorage();
+      const writer = new MetaProgressionStore(storage);
+      writer.resetForTesting({ ash: 10_000 });
+
+      if (turretId !== 'ashrain') {
+        expect(writer.purchaseTurret(turretId).ok).toBe(true);
+      }
+      expect(writer.selectTurret(turretId).ok).toBe(true);
+
+      const unlockCount = cardUnlockCounts[turretId];
+      for (let c = 0; c < unlockCount; c += 1) {
+        expect(writer.purchaseCard(GATED_CARD_LIST[c]!).ok).toBe(true);
+      }
+
+      const bonuses = bonusConfigs[turretId];
+      purchaseBonusToLevel(writer, 'hull_reinforce', bonuses.hull_reinforce);
+      purchaseBonusToLevel(writer, 'barrel_calibration', bonuses.barrel_calibration);
+      purchaseBonusToLevel(writer, 'cooling_manifold', bonuses.cooling_manifold);
+      purchaseBonusToLevel(writer, 'ash_salvage', bonuses.ash_salvage);
+
+      const reloaded = new MetaProgressionStore(storage);
+      expect(reloaded.getLoadStatus()).toBe('ok');
+      expect(reloaded.getState()).toEqual(writer.getState());
+
+      const optsWriter = writer.buildSimOptions();
+      const optsReloaded = reloaded.buildSimOptions();
+      expect(optsReloaded).toEqual(optsWriter);
+
+      const seed = 20261001 + idx * 97;
+      // 2-tide run: Tide 1 clears -> rule_card draft -> Tide 2 combat -> RunSummary
+      const runWriter = runReplayFromOptions(seed, optsWriter, 3200, { totalTides: 2 });
+      const runReloaded = runReplayFromOptions(seed, optsReloaded, 3200, { totalTides: 2 });
+
+      assertTracesBitIdentical(runReloaded, runWriter, `turret=${turretId}`);
+
+      // Guard against vacuous no-op runs
+      expect(runWriter.fireCount, `${turretId} must fire`).toBeGreaterThan(10);
+      expect(runWriter.hitCount, `${turretId} must hit`).toBeGreaterThan(5);
+      expect(runWriter.killCount, `${turretId} must kill`).toBeGreaterThan(5);
+      expect(runWriter.ruleCardDraftCount, `${turretId} must hit rule_card draft`).toBeGreaterThanOrEqual(1);
+      expect(runWriter.state.summary, `${turretId} must produce non-null RunSummary`).not.toBeNull();
+    }
+  });
+
+  it('2. Unlock-order & extra-metadata invariance: forward vs reverse unlock order + extra ash/stats/onboarding produce identical buildSimOptions() and bit-identical replay hashes', () => {
+    const storageForward = createMemoryStorage();
+    const storeForward = new MetaProgressionStore(storageForward);
+    storeForward.resetForTesting({ ash: 10_000 });
+
+    const unlockTurretsForward: readonly TurretId[] = [
+      'ridgebreaker',
+      'mawbore',
+      'ashlance',
+      'cinderlob',
+      'tidereel',
+    ];
+    for (const tid of unlockTurretsForward) {
+      expect(storeForward.purchaseTurret(tid).ok).toBe(true);
+    }
+    const cardsToUnlock = [
+      'chassis-cold-bore-chamber',
+      'survival-recoil-bulwark',
+      'ballistics-shrapnel-deathburst',
+    ] as const;
+    for (const cid of cardsToUnlock) {
+      expect(storeForward.purchaseCard(cid).ok).toBe(true);
+    }
+    purchaseBonusToLevel(storeForward, 'hull_reinforce', 2);
+    purchaseBonusToLevel(storeForward, 'barrel_calibration', 3);
+    purchaseBonusToLevel(storeForward, 'cooling_manifold', 1);
+    purchaseBonusToLevel(storeForward, 'ash_salvage', 2);
+    expect(storeForward.selectTurret('ashlance').ok).toBe(true);
+
+    // Reverse unlock order + extra runs changing ash/totalAshEarned/stats + onboarding completed
+    const storageReverse = createMemoryStorage();
+    const storeReverse = new MetaProgressionStore(storageReverse);
+    storeReverse.resetForTesting({ ash: 12_500 });
+
+    for (const tid of [...unlockTurretsForward].reverse()) {
+      expect(storeReverse.purchaseTurret(tid).ok).toBe(true);
+    }
+    for (const cid of [...cardsToUnlock].reverse()) {
+      expect(storeReverse.purchaseCard(cid).ok).toBe(true);
+    }
+    purchaseBonusToLevel(storeReverse, 'ash_salvage', 2);
+    purchaseBonusToLevel(storeReverse, 'cooling_manifold', 1);
+    purchaseBonusToLevel(storeReverse, 'barrel_calibration', 3);
+    purchaseBonusToLevel(storeReverse, 'hull_reinforce', 2);
+    expect(storeReverse.selectTurret('ashlance').ok).toBe(true);
+
+    // Mutate non-combat metadata: extra settled runs & onboarding milestones
+    storeReverse.settleRun({ outcome: 'victory', finalTide: 12, kills: 640 });
+    storeReverse.settleRun({ outcome: 'defeat', finalTide: 7, kills: 215 });
+    storeReverse.markOnboardingProgress({
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+
+    // Confirm metadata genuinely differs between saves
+    const stateA = storeForward.getState();
+    const stateB = storeReverse.getState();
+    expect(stateA.ash).not.toBe(stateB.ash);
+    expect(stateA.stats.runsCompleted).not.toBe(stateB.stats.runsCompleted);
+    expect(stateA.onboarding.completed).not.toBe(stateB.onboarding.completed);
+    expect(stateA.unlockedTurretIds).not.toEqual(stateB.unlockedTurretIds);
+    expect(stateA.unlockedCardIds).not.toEqual(stateB.unlockedCardIds);
+
+    // Reload both from storage and assert identical SimOptions + bit-identical replay
+    const reloadedForward = new MetaProgressionStore(storageForward);
+    const reloadedReverse = new MetaProgressionStore(storageReverse);
+
+    const optsForward = reloadedForward.buildSimOptions();
+    const optsReverse = reloadedReverse.buildSimOptions();
+    expect(optsReverse).toEqual(optsForward);
+
+    const runForward = runReplayFromOptions(20262002, optsForward, 2400, { totalTides: 2 }, 180);
+    const runReverse = runReplayFromOptions(20262002, optsReverse, 2400, { totalTides: 2 }, 180);
+    assertTracesBitIdentical(runReverse, runForward, 'unlock-order-invariance');
+    expect(runForward.ruleCardDraftCount).toBeGreaterThanOrEqual(1);
+    expect(runForward.killCount).toBeGreaterThan(5);
+  });
+
+  it('3. Legacy v0 migration -> replay parity against equivalent native v2 save', () => {
+    const storageLegacy = createMemoryStorage();
+    const legacyV0Payload = {
+      currency: 320,
+      lifetimeAsh: 950,
+      selectedTurret: 'mawbore',
+      unlockedTurrets: ['ashrain', 'mawbore', 'ridgebreaker', 'not_a_real_turret'],
+      unlockedCards: [
+        '  chassis-cold-bore-chamber  ',
+        'survival-recoil-bulwark',
+        'chassis-cold-bore-chamber',
+        'legacy-unknown-card-99',
+        '   ',
+        'invalid card id!',
+      ],
+      bonuses: {
+        hull_reinforce: 2,
+        barrel_calibration: 3,
+        cooling_manifold: 1,
+        ash_salvage: 2,
+      },
+      tutorialCompleted: true,
+    };
+    storageLegacy.setItem(META_SAVE_KEY, JSON.stringify(legacyV0Payload));
+
+    const migratedStore = new MetaProgressionStore(storageLegacy);
+    expect(migratedStore.getLoadStatus()).toBe('migrated');
+    expect(migratedStore.getState().selectedTurretId).toBe('mawbore');
+    expect(migratedStore.getState().onboarding.completed).toBe(true);
+
+    // Reloading the migrated save must report 'ok'
+    const migratedReloaded = new MetaProgressionStore(storageLegacy);
+    expect(migratedReloaded.getLoadStatus()).toBe('ok');
+
+    // Equivalent native v2 store
+    const storageNative = createMemoryStorage();
+    const nativeStore = new MetaProgressionStore(storageNative);
+    nativeStore.resetForTesting({ ash: 10_000 });
+    expect(nativeStore.purchaseTurret('ridgebreaker').ok).toBe(true);
+    expect(nativeStore.purchaseTurret('mawbore').ok).toBe(true);
+    expect(nativeStore.purchaseCard('chassis-cold-bore-chamber').ok).toBe(true);
+    expect(nativeStore.purchaseCard('survival-recoil-bulwark').ok).toBe(true);
+    purchaseBonusToLevel(nativeStore, 'hull_reinforce', 2);
+    purchaseBonusToLevel(nativeStore, 'barrel_calibration', 3);
+    purchaseBonusToLevel(nativeStore, 'cooling_manifold', 1);
+    purchaseBonusToLevel(nativeStore, 'ash_salvage', 2);
+    expect(nativeStore.selectTurret('mawbore').ok).toBe(true);
+    nativeStore.completeOnboarding();
+
+    expect(migratedStore.buildSimOptions()).toEqual(nativeStore.buildSimOptions());
+    expect(migratedReloaded.buildSimOptions()).toEqual(nativeStore.buildSimOptions());
+
+    const seed = 20263003;
+    const runMigrated = runReplayFromOptions(
+      seed,
+      migratedStore.buildSimOptions(),
+      2400,
+      { totalTides: 2 },
+      180,
+    );
+    const runMigratedReloaded = runReplayFromOptions(
+      seed,
+      migratedReloaded.buildSimOptions(),
+      2400,
+      { totalTides: 2 },
+      180,
+    );
+    const runNative = runReplayFromOptions(
+      seed,
+      nativeStore.buildSimOptions(),
+      2400,
+      { totalTides: 2 },
+      180,
+    );
+
+    assertTracesBitIdentical(runMigrated, runNative, 'legacy-v0-vs-native-v2');
+    assertTracesBitIdentical(runMigratedReloaded, runNative, 'legacy-v0-reloaded-vs-native-v2');
+    expect(runNative.ruleCardDraftCount).toBeGreaterThanOrEqual(1);
+    expect(runNative.killCount).toBeGreaterThan(5);
+  });
+
+  it('4. Backup failover (recovered_from_backup) -> replay parity vs pre-corruption run', () => {
+    const storage = createMemoryStorage();
+    const originalStore = new MetaProgressionStore(storage);
+    originalStore.resetForTesting({ ash: 10_000 });
+    expect(originalStore.purchaseTurret('ridgebreaker').ok).toBe(true);
+    expect(originalStore.purchaseCard('chassis-cold-bore-chamber').ok).toBe(true);
+    expect(originalStore.purchaseCard('tide-glass-bounty').ok).toBe(true);
+    purchaseBonusToLevel(originalStore, 'hull_reinforce', 3);
+    purchaseBonusToLevel(originalStore, 'barrel_calibration', 2);
+    purchaseBonusToLevel(originalStore, 'cooling_manifold', 2);
+    purchaseBonusToLevel(originalStore, 'ash_salvage', 1);
+    expect(originalStore.selectTurret('ridgebreaker').ok).toBe(true);
+
+    const seed = 20264004;
+    const preCorruptRun = runReplayFromOptions(
+      seed,
+      originalStore.buildSimOptions(),
+      2400,
+      { totalTides: 2 },
+      180,
+    );
+
+    const rawBackupBefore = storage.getItem(META_SAVE_BACKUP_KEY);
+    expect(rawBackupBefore).not.toBeNull();
+
+    // Tamper primary key checksum & payload while leaving valid .bak intact
+    const primaryParsed = JSON.parse(storage.getItem(META_SAVE_KEY)!) as {
+      v: number;
+      checksum: string;
+      payload: Record<string, unknown>;
+    };
+    const tamperedPrimary = JSON.stringify({
+      ...primaryParsed,
+      payload: {
+        ...primaryParsed.payload,
+        ash: 999_999,
+        selectedTurretId: 'ashrain',
+      },
+      // stale checksum -> tampered!
+    });
+    storage.setItem(META_SAVE_KEY, tamperedPrimary);
+
+    const recoveredStore = new MetaProgressionStore(storage);
+    expect(recoveredStore.getLoadStatus()).toBe('recovered_from_backup');
+    expect(recoveredStore.getState()).toEqual(originalStore.getState());
+
+    const recoveredRun = runReplayFromOptions(
+      seed,
+      recoveredStore.buildSimOptions(),
+      2400,
+      { totalTides: 2 },
+      180,
+    );
+    assertTracesBitIdentical(recoveredRun, preCorruptRun, 'recovered-from-backup');
+
+    // Subsequent reload after healing reports 'ok' and stays bit-identical
+    const healedStore = new MetaProgressionStore(storage);
+    expect(healedStore.getLoadStatus()).toBe('ok');
+    const healedRun = runReplayFromOptions(
+      seed,
+      healedStore.buildSimOptions(),
+      2400,
+      { totalTides: 2 },
+      180,
+    );
+    assertTracesBitIdentical(healedRun, preCorruptRun, 'post-heal-ok');
+    expect(preCorruptRun.ruleCardDraftCount).toBeGreaterThanOrEqual(1);
+    expect(preCorruptRun.killCount).toBeGreaterThan(5);
+  });
+
+  it('5. Corrupt-repair (repaired_corrupt) idempotency -> repaired in-memory === reloaded ok === readOnly: true', () => {
+    const corruptPayload = {
+      schemaVersion: 2,
+      ash: 420.8,
+      totalAshEarned: 150, // lower than ash -> repaired to >= ash
+      selectedTurretId: 'cinderlob',
+      unlockedTurretIds: ['ashrain', 'cinderlob', 'bogus_turret'],
+      unlockedCardIds: [
+        '  ballistics-shrapnel-deathburst ',
+        'ballistics-shrapnel-deathburst',
+        42,
+        null,
+        'invalid card with spaces!',
+      ],
+      bonusLevels: {
+        hull_reinforce: 2.9, // float -> truncated to 2
+        barrel_calibration: -4, // negative -> fallback 0
+        cooling_manifold: 99, // over-cap -> clamped to 5
+        ash_salvage: 1.7, // float -> truncated to 1
+      },
+      stats: {
+        runsCompleted: 3,
+        victories: 5, // victories > runsCompleted -> repaired
+        bestTide: 8,
+        totalKills: 120,
+      },
+      onboarding: {
+        completed: 'not-a-bool',
+      },
+    };
+    const brokenPrimary = JSON.stringify({
+      v: 2,
+      checksum: 'deadbeef',
+      payload: corruptPayload,
+    });
+    const brokenBackup = '{truncated-json-backup';
+
+    const storageWritable = createMemoryStorage([
+      [META_SAVE_KEY, brokenPrimary],
+      [META_SAVE_BACKUP_KEY, brokenBackup],
+    ]);
+    const storageReadOnly = storageWritable.clone();
+
+    // 1. readOnly: true repairs in memory without modifying storage
+    const readOnlyStore = new MetaProgressionStore(storageReadOnly, { readOnly: true });
+    expect(readOnlyStore.getLoadStatus()).toBe('repaired_corrupt');
+    expect(storageReadOnly.getItem(META_SAVE_KEY)).toBe(brokenPrimary);
+    expect(storageReadOnly.getItem(META_SAVE_BACKUP_KEY)).toBe(brokenBackup);
+
+    // 2. Writable store repairs in memory and persists repaired v2 envelope
+    const repairedStore = new MetaProgressionStore(storageWritable);
+    expect(repairedStore.getLoadStatus()).toBe('repaired_corrupt');
+    expect(repairedStore.getState().selectedTurretId).toBe('cinderlob');
+    expect(repairedStore.getState().bonusLevels).toEqual({
+      hull_reinforce: 2,
+      barrel_calibration: 0,
+      cooling_manifold: 5,
+      ash_salvage: 1,
+    });
+
+    // 3. Reloading persisted repaired save reports 'ok'
+    const reloadedStore = new MetaProgressionStore(storageWritable);
+    expect(reloadedStore.getLoadStatus()).toBe('ok');
+    expect(reloadedStore.getState()).toEqual(repairedStore.getState());
+    expect(readOnlyStore.getState()).toEqual(repairedStore.getState());
+
+    const seed = 20265005;
+    const runRepaired = runReplayFromOptions(
+      seed,
+      repairedStore.buildSimOptions(),
+      2400,
+      { totalTides: 2 },
+      180,
+    );
+    const runReloaded = runReplayFromOptions(
+      seed,
+      reloadedStore.buildSimOptions(),
+      2400,
+      { totalTides: 2 },
+      180,
+    );
+    const runReadOnly = runReplayFromOptions(
+      seed,
+      readOnlyStore.buildSimOptions(),
+      2400,
+      { totalTides: 2 },
+      180,
+    );
+
+    assertTracesBitIdentical(runReloaded, runRepaired, 'repaired-vs-reloaded-ok');
+    assertTracesBitIdentical(runReadOnly, runRepaired, 'repaired-vs-readOnly');
+    expect(runRepaired.ruleCardDraftCount).toBeGreaterThanOrEqual(1);
+    expect(runRepaired.killCount).toBeGreaterThan(5);
+  });
+
+  it('6. Future-schema v: 3 & v: 2-wrapped-schemaVersion: 3 saves preserve raw future save and match native v2 replay hashes', () => {
+    // Native v2 reference store
+    const storageNative = createMemoryStorage();
+    const nativeStore = new MetaProgressionStore(storageNative);
+    nativeStore.resetForTesting({ ash: 10_000 });
+    expect(nativeStore.purchaseTurret('tidereel').ok).toBe(true);
+    expect(nativeStore.purchaseCard('chassis-cold-bore-chamber').ok).toBe(true);
+    expect(nativeStore.purchaseCard('tide-glass-bounty').ok).toBe(true);
+    purchaseBonusToLevel(nativeStore, 'hull_reinforce', 4);
+    purchaseBonusToLevel(nativeStore, 'barrel_calibration', 2);
+    purchaseBonusToLevel(nativeStore, 'cooling_manifold', 3);
+    purchaseBonusToLevel(nativeStore, 'ash_salvage', 2);
+    expect(nativeStore.selectTurret('tidereel').ok).toBe(true);
+
+    const futurePayload = {
+      schemaVersion: 3,
+      ash: 615,
+      totalAshEarned: 2400,
+      selectedTurretId: 'tidereel',
+      unlockedTurretIds: ['ashrain', 'tidereel', 'future_rail_titan'],
+      unlockedCardIds: [
+        ...STARTER_CARD_IDS,
+        'chassis-cold-bore-chamber',
+        'tide-glass-bounty',
+        'future-orbital-beam-v3',
+        'future-plasma-halo-v3',
+      ],
+      bonusLevels: {
+        hull_reinforce: 4,
+        barrel_calibration: 2,
+        cooling_manifold: 3,
+        ash_salvage: 2,
+        future_overclock_core: 3,
+      },
+      stats: {
+        runsCompleted: 9,
+        victories: 4,
+        bestTide: 18,
+        totalKills: 1820,
+      },
+      onboarding: {
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      },
+      futureSeasonMeta: {
+        seasonId: 's3-emberfall',
+        prestigeRank: 7,
+      },
+    };
+    const futureChecksum = computeMetaChecksum(futurePayload);
+
+    // 6A: Envelope v: 3
+    const rawEnvelopeV3 = JSON.stringify({
+      v: 3,
+      checksum: futureChecksum,
+      payload: futurePayload,
+    });
+    const storageV3 = createMemoryStorage([[META_SAVE_KEY, rawEnvelopeV3]]);
+    const storeV3 = new MetaProgressionStore(storageV3);
+    expect(storeV3.getLoadStatus()).toBe('ok');
+    expect(storageV3.getItem(META_SAVE_KEY)).toBe(rawEnvelopeV3);
+    expect(storageV3.getItem(META_SAVE_BACKUP_KEY)).toBe(rawEnvelopeV3);
+
+    // 6B: Envelope v: 2 wrapping schemaVersion: 3 payload
+    const rawEnvelopeV2WrappedV3 = JSON.stringify({
+      v: 2,
+      checksum: futureChecksum,
+      payload: futurePayload,
+    });
+    const storageV2WrappedV3 = createMemoryStorage([[META_SAVE_KEY, rawEnvelopeV2WrappedV3]]);
+    const storeV2WrappedV3 = new MetaProgressionStore(storageV2WrappedV3);
+    expect(storeV2WrappedV3.getLoadStatus()).toBe('ok');
+    expect(storageV2WrappedV3.getItem(META_SAVE_KEY)).toBe(rawEnvelopeV2WrappedV3);
+    expect(storageV2WrappedV3.getItem(META_SAVE_BACKUP_KEY)).toBe(rawEnvelopeV2WrappedV3);
+
+    expect(storeV3.buildSimOptions()).toEqual(nativeStore.buildSimOptions());
+    expect(storeV2WrappedV3.buildSimOptions()).toEqual(nativeStore.buildSimOptions());
+
+    const seed = 20266006;
+    const runNative = runReplayFromOptions(
+      seed,
+      nativeStore.buildSimOptions(),
+      2400,
+      { totalTides: 2 },
+      180,
+    );
+    const runV3 = runReplayFromOptions(
+      seed,
+      storeV3.buildSimOptions(),
+      2400,
+      { totalTides: 2 },
+      180,
+    );
+    const runV2WrappedV3 = runReplayFromOptions(
+      seed,
+      storeV2WrappedV3.buildSimOptions(),
+      2400,
+      { totalTides: 2 },
+      180,
+    );
+
+    assertTracesBitIdentical(runV3, runNative, 'future-v3-vs-native-v2');
+    assertTracesBitIdentical(runV2WrappedV3, runNative, 'future-v2-wrapped-v3-vs-native-v2');
+    expect(runNative.ruleCardDraftCount).toBeGreaterThanOrEqual(1);
+    expect(runNative.killCount).toBeGreaterThan(5);
+  });
+
+  it('7. Cross-tab syncFromStorage() -> Tab A, Tab B, and fresh Tab C produce bit-identical replay hashes', () => {
+    const sharedStorage = createMemoryStorage();
+    const tabA = new MetaProgressionStore(sharedStorage);
+    tabA.resetForTesting({ ash: 3_000 });
+
+    const tabB = new MetaProgressionStore(sharedStorage);
+    expect(tabB.getLoadStatus()).toBe('ok');
+
+    // Tab B mutates shared storage with turret, card, and bonus purchases
+    expect(tabB.purchaseTurret('cinderlob').ok).toBe(true);
+    expect(tabB.purchaseCard('survival-recoil-bulwark').ok).toBe(true);
+    purchaseBonusToLevel(tabB, 'hull_reinforce', 2);
+    purchaseBonusToLevel(tabB, 'barrel_calibration', 2);
+    purchaseBonusToLevel(tabB, 'cooling_manifold', 1);
+    expect(tabB.selectTurret('cinderlob').ok).toBe(true);
+
+    // Tab A is stale until syncFromStorage()
+    expect(tabA.getState().selectedTurretId).toBe('ashrain');
+    expect(tabA.syncFromStorage()).toBe(true);
+    expect(tabA.getState()).toEqual(tabB.getState());
+
+    // Fresh Tab C boots directly from shared storage
+    const tabC = new MetaProgressionStore(sharedStorage);
+    expect(tabC.getLoadStatus()).toBe('ok');
+    expect(tabC.getState()).toEqual(tabB.getState());
+
+    const seed = 20267007;
+    const runA = runReplayFromOptions(seed, tabA.buildSimOptions(), 2400, { totalTides: 2 }, 180);
+    const runB = runReplayFromOptions(seed, tabB.buildSimOptions(), 2400, { totalTides: 2 }, 180);
+    const runC = runReplayFromOptions(seed, tabC.buildSimOptions(), 2400, { totalTides: 2 }, 180);
+
+    assertTracesBitIdentical(runA, runB, 'tabA-vs-tabB');
+    assertTracesBitIdentical(runC, runB, 'tabC-vs-tabB');
+    expect(runB.ruleCardDraftCount).toBeGreaterThanOrEqual(1);
+    expect(runB.killCount).toBeGreaterThan(5);
+  });
+
+  it('8. Mid-run JSON/structuredClone snapshot replay under buildSimOptions() for cinderlob & tidereel (Boss, burnZones, deployables, upgradeChoices) continues bit-identically for 300+ ticks with zero leaked gated cards', () => {
+    const unlockedGatedId = 'chassis-cold-bore-chamber';
+    const stillLockedGatedIds = GATED_CARD_LIST.filter((id) => id !== unlockedGatedId);
+    expect(stillLockedGatedIds.length).toBe(3);
+
+    for (const turretId of ['cinderlob', 'tidereel'] as const) {
+      const storage = createMemoryStorage();
+      const store = new MetaProgressionStore(storage);
+      store.resetForTesting({ ash: 10_000 });
+      expect(store.purchaseTurret(turretId).ok).toBe(true);
+      expect(store.purchaseCard(unlockedGatedId).ok).toBe(true);
+      purchaseBonusToLevel(store, 'hull_reinforce', 3);
+      purchaseBonusToLevel(store, 'barrel_calibration', 3);
+      purchaseBonusToLevel(store, 'cooling_manifold', 2);
+      expect(store.selectTurret(turretId).ok).toBe(true);
+
+      const opts = store.buildSimOptions();
+      // 8A. Mid-combat Boss snapshot (startTide: 5 hits Tidebringer Boss + expansionMods.poolCardIds)
+      const combatSim = createSimState(turretId === 'cinderlob' ? 20268001 : 20268002, {
+        ...opts,
+        startTide: 5,
+        totalTides: 6,
+      });
+
+      // Ensure arc-pylon expansion card is active so firing naturally spawns deployables in combat
+      if (!combatSim.appliedUpgrades.includes('ballistics-arc-pylon-beacon')) {
+        expect(
+          applyUpgradeCard(combatSim, 'ballistics-arc-pylon-beacon', opts.upgradeCards),
+        ).toBe(true);
+      }
+
+      // Advance Boss combat until Boss is live, deployables are active, and (for cinderlob) burnZones exist
+      let snapshotTick = -1;
+      for (let t = 0; t < 900; t += 1) {
+        const input: SimInput = {
+          ...scriptedInputForState(combatSim, t),
+          holdFire: true,
+          throttleTier: t % 60 === 0 ? 3 : undefined,
+        };
+        stepSim(combatSim, input);
+
+        const hasBoss = combatSim.ashers.some((a) => a.isBoss === true && a.hp > 0);
+        const hasDeployable = combatSim.deployables.length > 0;
+        const hasBurnZone = combatSim.burnZones.length > 0;
+        if (
+          combatSim.phase === 'combat' &&
+          hasBoss &&
+          hasDeployable &&
+          (turretId !== 'cinderlob' || hasBurnZone)
+        ) {
+          snapshotTick = t;
+          break;
+        }
+      }
+
+      expect(snapshotTick, `${turretId}: must reach rich Boss + deployable state`).toBeGreaterThan(
+        0,
+      );
+      expect(combatSim.ashers.some((a) => a.isBoss === true && a.hp > 0)).toBe(true);
+      expect(combatSim.deployables.length).toBeGreaterThan(0);
+      if (turretId === 'cinderlob') {
+        expect(combatSim.burnZones.length).toBeGreaterThan(0);
+      }
+
+      const hashAtSnapshot = hashSimState(combatSim);
+      const combatSnapshotSimTick = combatSim.tick;
+      const jsonClone = JSON.parse(JSON.stringify(combatSim)) as SimState;
+      const structClone = structuredClone(combatSim);
+
+      expect(hashSimState(jsonClone)).toBe(hashAtSnapshot);
+      expect(hashSimState(structClone)).toBe(hashAtSnapshot);
+
+      // Step original, JSON clone, and structuredClone identically for 320 ticks (> 300 ticks)
+      const CONTINUE_TICKS = 320;
+      for (let k = 0; k < CONTINUE_TICKS; k += 1) {
+        const t = snapshotTick + 1 + k;
+        const input = scriptedInputForState(combatSim, t);
+        stepSim(combatSim, input);
+        stepSim(jsonClone, input);
+        stepSim(structClone, input);
+        const expectedHash = hashSimState(combatSim);
+        expect(hashSimState(jsonClone), `${turretId} jsonClone tick +${k}`).toBe(expectedHash);
+        expect(hashSimState(structClone), `${turretId} structClone tick +${k}`).toBe(expectedHash);
+      }
+      expect(
+        combatSim.tick - combatSnapshotSimTick,
+        `${turretId}: 8A must actively advance >= 300 ticks past snapshot`,
+      ).toBeGreaterThanOrEqual(300);
+      expect(combatSim.phase, `${turretId}: 8A must not stall in victory`).not.toBe('victory');
+      expect(combatSim.phase, `${turretId}: 8A must not stall in defeat`).not.toBe('defeat');
+
+      // Verify zero locked META_GATED_CARD_IDS leak on clones across repeated rolls
+      for (const clone of [jsonClone, structClone]) {
+        const reconstructedIds = new Set(resolveRegisteredCardPool(clone).map((c) => c.id));
+        expect(reconstructedIds.size).toBe(opts.upgradeCards.length);
+        for (const lockedId of stillLockedGatedIds) {
+          expect(reconstructedIds.has(lockedId)).toBe(false);
+        }
+        const probe = structuredClone(clone);
+        probe.tide = 10;
+        for (let trial = 0; trial < 20; trial += 1) {
+          const choices = rollUpgradeChoices(probe, 3);
+          for (const choice of choices) {
+            expect(stillLockedGatedIds).not.toContain(choice.id);
+          }
+        }
+      }
+
+      // 8B. Mid-draft upgradeChoices snapshot -> pick card -> continue 320 ticks
+      const draftSim = createSimState(turretId === 'cinderlob' ? 20268101 : 20268102, {
+        ...opts,
+        totalTides: 4,
+      });
+      let reachedRuleDraft = false;
+      let draftTick = 0;
+      for (let t = 0; t < 2400; t += 1) {
+        if (
+          draftSim.phase === 'upgrade' &&
+          draftSim.activeDraftKind === 'rule_card' &&
+          draftSim.upgradeChoices.length > 0
+        ) {
+          reachedRuleDraft = true;
+          draftTick = t;
+          break;
+        }
+        stepSim(draftSim, scriptedInputForState(draftSim, t));
+      }
+      expect(reachedRuleDraft, `${turretId}: must reach rule_card upgradeChoices`).toBe(true);
+      expect(draftSim.upgradeChoices.length).toBeGreaterThanOrEqual(3);
+      for (const choice of draftSim.upgradeChoices) {
+        expect(stillLockedGatedIds).not.toContain(choice.id);
+      }
+
+      const draftSnapshotSimTick = draftSim.tick;
+      const draftJsonClone = JSON.parse(JSON.stringify(draftSim)) as SimState;
+      const draftStructClone = structuredClone(draftSim);
+      expect(hashSimState(draftJsonClone)).toBe(hashSimState(draftSim));
+      expect(hashSimState(draftStructClone)).toBe(hashSimState(draftSim));
+
+      // Pick choice[draftTick % state.upgradeChoices.length] on all three and continue stepping 320 ticks
+      for (let k = 0; k < CONTINUE_TICKS; k += 1) {
+        const t = draftTick + k;
+        const input = scriptedInputForState(draftSim, t);
+        stepSim(draftSim, input);
+        stepSim(draftJsonClone, input);
+        stepSim(draftStructClone, input);
+        const expectedHash = hashSimState(draftSim);
+        expect(hashSimState(draftJsonClone), `${turretId} draft jsonClone +${k}`).toBe(
+          expectedHash,
+        );
+        expect(hashSimState(draftStructClone), `${turretId} draft structClone +${k}`).toBe(
+          expectedHash,
+        );
+        if (draftJsonClone.phase === 'upgrade' && draftJsonClone.activeDraftKind === 'rule_card') {
+          for (const choice of draftJsonClone.upgradeChoices) {
+            expect(stillLockedGatedIds).not.toContain(choice.id);
+          }
+        }
+      }
+      expect(
+        draftSim.tick - draftSnapshotSimTick,
+        `${turretId}: 8B must actively advance >= 300 ticks past draft snapshot`,
+      ).toBeGreaterThanOrEqual(300);
+      expect(draftSim.phase, `${turretId}: 8B must not stall in victory`).not.toBe('victory');
+      expect(draftSim.phase, `${turretId}: 8B must not stall in defeat`).not.toBe('defeat');
+      expect(
+        draftSim.appliedUpgrades.length,
+        `${turretId}: 8B must apply at least 1 rule_card upgrade`,
+      ).toBeGreaterThanOrEqual(1);
+      expect(
+        draftSim.tide,
+        `${turretId}: 8B must advance to Tide >= 2 after picking draft`,
+      ).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  it('9. Interleaved multi-store / multi-turret execution (cinderlob + tidereel) matches sequential execution with zero scratch-buffer cross-contamination', () => {
+    const storage1 = createMemoryStorage();
+    const store1 = new MetaProgressionStore(storage1);
+    store1.resetForTesting({ ash: 10_000 });
+    expect(store1.purchaseTurret('cinderlob').ok).toBe(true);
+    expect(store1.purchaseCard('chassis-cold-bore-chamber').ok).toBe(true);
+    expect(store1.purchaseCard('ballistics-shrapnel-deathburst').ok).toBe(true);
+    purchaseBonusToLevel(store1, 'hull_reinforce', 3);
+    purchaseBonusToLevel(store1, 'barrel_calibration', 2);
+    purchaseBonusToLevel(store1, 'cooling_manifold', 2);
+    expect(store1.selectTurret('cinderlob').ok).toBe(true);
+
+    const storage2 = createMemoryStorage();
+    const store2 = new MetaProgressionStore(storage2);
+    store2.resetForTesting({ ash: 10_000 });
+    expect(store2.purchaseTurret('tidereel').ok).toBe(true);
+    expect(store2.purchaseCard('survival-recoil-bulwark').ok).toBe(true);
+    purchaseBonusToLevel(store2, 'hull_reinforce', 1);
+    purchaseBonusToLevel(store2, 'barrel_calibration', 4);
+    purchaseBonusToLevel(store2, 'cooling_manifold', 3);
+    expect(store2.selectTurret('tidereel').ok).toBe(true);
+
+    const opts1 = store1.buildSimOptions();
+    const opts2 = store2.buildSimOptions();
+    const TICKS = 540;
+    const SEED_1 = 20269001;
+    const SEED_2 = 20269002;
+
+    // Sequential baseline (using startTide: 5 so both hit Boss + expansion mechanics & scratch buffers)
+    const seq1 = createSimState(SEED_1, { ...opts1, startTide: 5, totalTides: 6 });
+    const seq2 = createSimState(SEED_2, { ...opts2, startTide: 5, totalTides: 6 });
+    const seqHashes1: string[] = [hashSimState(seq1)];
+    const seqHashes2: string[] = [hashSimState(seq2)];
+    let fires1 = 0;
+    let fires2 = 0;
+    let hits1 = 0;
+    let hits2 = 0;
+
+    for (let t = 0; t < TICKS; t += 1) {
+      const evs = stepSim(seq1, scriptedInputForState(seq1, t));
+      seqHashes1.push(hashSimState(seq1));
+      for (const ev of evs) {
+        if (ev.type === 'fire') fires1 += 1;
+        else if (ev.type === 'hit') hits1 += 1;
+      }
+    }
+    for (let t = 0; t < TICKS; t += 1) {
+      const evs = stepSim(seq2, scriptedInputForState(seq2, t));
+      seqHashes2.push(hashSimState(seq2));
+      for (const ev of evs) {
+        if (ev.type === 'fire') fires2 += 1;
+        else if (ev.type === 'hit') hits2 += 1;
+      }
+    }
+
+    // Interleaved execution: alternate stepping sim1 and sim2 every single tick
+    const int1 = createSimState(SEED_1, { ...opts1, startTide: 5, totalTides: 6 });
+    const int2 = createSimState(SEED_2, { ...opts2, startTide: 5, totalTides: 6 });
+    expect(hashSimState(int1)).toBe(seqHashes1[0]);
+    expect(hashSimState(int2)).toBe(seqHashes2[0]);
+
+    for (let t = 0; t < TICKS; t += 1) {
+      stepSim(int1, scriptedInputForState(int1, t));
+      stepSim(int2, scriptedInputForState(int2, t));
+      expect(hashSimState(int1), `interleaved cinderlob tick ${t + 1}`).toBe(seqHashes1[t + 1]);
+      expect(hashSimState(int2), `interleaved tidereel tick ${t + 1}`).toBe(seqHashes2[t + 1]);
+    }
+
+    // Non-vacuous guard (cinderlob is a slow-cadence AoE mortar; tidereel is boomerang)
+    expect(fires1).toBeGreaterThanOrEqual(5);
+    expect(hits1).toBeGreaterThan(5);
+    expect(fires2).toBeGreaterThanOrEqual(10);
+    expect(hits2).toBeGreaterThan(5);
+  });
+
+  it('10. [Finding #1 Regression] Base-only buildSimOptions(IMPLEMENTED_UPGRADE_CARDS) produces distinct tick-0 hashes for locked (16) vs unlocked (20) stores and never leaks 4 META_GATED_CARD_IDS across structuredClone/JSON round-trip', () => {
+    // Verify baseline default createSimState(seed) & explicit UPGRADE_CARDS / IMPLEMENTED_UPGRADE_CARDS keep expansionMods undefined & identical hashes
+    const SEED = 20261010;
+    const defaultSim = createSimState(SEED);
+    const explicitUpgradeCardsSim = createSimState(SEED, { upgradeCards: UPGRADE_CARDS });
+    const explicitImplBaseSim = createSimState(SEED, {
+      upgradeCards: IMPLEMENTED_UPGRADE_CARDS,
+    });
+    expect(defaultSim.expansionMods).toBeUndefined();
+    expect(explicitUpgradeCardsSim.expansionMods).toBeUndefined();
+    expect(explicitImplBaseSim.expansionMods).toBeUndefined();
+    expect(hashSimState(explicitUpgradeCardsSim)).toBe(hashSimState(defaultSim));
+    expect(hashSimState(explicitImplBaseSim)).toBe(hashSimState(defaultSim));
+
+    // Locked fresh store -> 16 starter base cards only
+    const lockedStore = new MetaProgressionStore(createMemoryStorage());
+    const lockedBaseOpts = lockedStore.buildSimOptions(IMPLEMENTED_UPGRADE_CARDS);
+    expect(lockedBaseOpts.upgradeCards.length).toBe(16);
+    const expectedLockedIds = lockedBaseOpts.upgradeCards.map((c) => c.id);
+    for (const gatedId of META_GATED_CARD_IDS) {
+      expect(expectedLockedIds).not.toContain(gatedId);
+    }
+    for (const expCard of EXPANSION_IMPLEMENTED_CARDS) {
+      expect(expectedLockedIds).not.toContain(expCard.id);
+    }
+
+    // Unlocked store with identical turret/bonuses -> all 20 base cards
+    const unlockedStore = new MetaProgressionStore(createMemoryStorage());
+    unlockedStore.resetForTesting({ ash: 5_000 });
+    for (const gatedId of GATED_CARD_LIST) {
+      expect(unlockedStore.purchaseCard(gatedId).ok).toBe(true);
+    }
+    const unlockedBaseOpts = unlockedStore.buildSimOptions(IMPLEMENTED_UPGRADE_CARDS);
+    expect(unlockedBaseOpts.upgradeCards.length).toBe(20);
+    expect(unlockedBaseOpts.turretSpec).toEqual(lockedBaseOpts.turretSpec);
+    expect(unlockedBaseOpts.maxHp).toBe(lockedBaseOpts.maxHp);
+
+    const lockedSim = createSimState(SEED, lockedBaseOpts);
+    const unlockedSim = createSimState(SEED, unlockedBaseOpts);
+
+    // 10A. Locked (16) vs unlocked (20) MUST NOT collide at tick 0!
+    expect(hashSimState(lockedSim)).not.toBe(hashSimState(unlockedSim));
+    // Unlocked full 20-card base pool matches default UPGRADE_CARDS -> expansionMods remains undefined
+    expect(unlockedSim.expansionMods).toBeUndefined();
+    // Locked 16-card filtered base pool persists poolCardIds
+    expect(lockedSim.expansionMods?.poolCardIds).toEqual(expectedLockedIds);
+
+    // 10B. structuredClone & JSON round-trip preserve exact 16-card locked pool with ZERO leakage of the 4 gated cards
+    const structCloned = structuredClone(lockedSim);
+    const jsonCloned = JSON.parse(JSON.stringify(lockedSim)) as SimState;
+
+    expect(hashSimState(structCloned)).toBe(hashSimState(lockedSim));
+    expect(hashSimState(jsonCloned)).toBe(hashSimState(lockedSim));
+
+    expect(resolveRegisteredCardPool(structCloned).map((c) => c.id)).toEqual(expectedLockedIds);
+    expect(resolveRegisteredCardPool(jsonCloned).map((c) => c.id)).toEqual(expectedLockedIds);
+
+    // Exhaustive roll at high tide on clones MUST NOT emit any of the 4 META_GATED_CARD_IDS
+    for (const clone of [structuredClone(structCloned), structuredClone(jsonCloned)]) {
+      clone.tide = 10;
+      const allRolled = rollUpgradeChoices(clone, ALL_IMPLEMENTED_UPGRADE_CARDS.length);
+      const rolledIds = new Set(allRolled.map((c) => c.id));
+      for (const gatedId of META_GATED_CARD_IDS) {
+        expect(rolledIds.has(gatedId), `leaked gated card ${gatedId} after clone`).toBe(false);
+      }
+      for (const expCard of EXPANSION_IMPLEMENTED_CARDS) {
+        expect(rolledIds.has(expCard.id), `leaked expansion card ${expCard.id} after clone`).toBe(
+          false,
+        );
+      }
+      // Repeat 30 random 3-card drafts as well
+      for (let trial = 0; trial < 30; trial += 1) {
+        const draft = rollUpgradeChoices(clone, 3);
+        for (const choice of draft) {
+          expect(META_GATED_CARD_IDS.has(choice.id)).toBe(false);
+        }
+      }
+    }
+
+    // 10C. Full multi-tide replay through Tide-1 rule_card draft -> Tide-2 stays bit-identical across original, structuredClone, and JSON clone
+    const replayOrig = createSimState(SEED, { ...lockedBaseOpts, totalTides: 2 });
+    const replayStruct = structuredClone(replayOrig);
+    const replayJson = JSON.parse(JSON.stringify(replayOrig)) as SimState;
+    let sawRuleDraft = false;
+    let postDraftTicks = 0;
+
+    for (let t = 0; t < 2400; t += 1) {
+      if (replayOrig.phase === 'upgrade' && replayOrig.activeDraftKind === 'rule_card') {
+        sawRuleDraft = true;
+        for (const c of replayOrig.upgradeChoices) {
+          expect(META_GATED_CARD_IDS.has(c.id)).toBe(false);
+        }
+        for (const c of replayStruct.upgradeChoices) {
+          expect(META_GATED_CARD_IDS.has(c.id)).toBe(false);
+        }
+        for (const c of replayJson.upgradeChoices) {
+          expect(META_GATED_CARD_IDS.has(c.id)).toBe(false);
+        }
+      }
+
+      const input = scriptedInputForState(replayOrig, t);
+      stepSim(replayOrig, input);
+      stepSim(replayStruct, input);
+      stepSim(replayJson, input);
+
+      const expectedHash = hashSimState(replayOrig);
+      expect(hashSimState(replayStruct), `base-only structClone tick ${t + 1}`).toBe(expectedHash);
+      expect(hashSimState(replayJson), `base-only jsonClone tick ${t + 1}`).toBe(expectedHash);
+
+      if (replayOrig.phase === 'victory' || replayOrig.phase === 'defeat') {
+        break;
+      }
+      if (sawRuleDraft && replayOrig.phase === 'combat') {
+        postDraftTicks += 1;
+        if (postDraftTicks >= 240) {
+          break;
+        }
+      }
+    }
+    expect(sawRuleDraft).toBe(true);
+  });
+
+  it('11. [P1 Regression] Explicit empty card pool (upgradeCards: [], registerUpgradeCards(state, []), and lockedStore.buildSimOptions(onlyLockedGatedCards)) hashes distinctly, survives structuredClone/JSON round-trip, falls back to field_tuning on Tide 1 clear, and leaks zero gated cards', () => {
+    const SEED = 20261111;
+    const defaultSim = createSimState(SEED);
+    const defaultHash = hashSimState(defaultSim);
+
+    // 11A. createSimState(seed, { upgradeCards: [] })
+    const emptyOptsSim = createSimState(SEED, { upgradeCards: [] });
+    expect(emptyOptsSim.expansionMods?.emptyCardPool).toBe(true);
+    expect(emptyOptsSim.expansionMods?.poolCardIds).toEqual([]);
+    expect(hashSimState(emptyOptsSim)).not.toBe(defaultHash);
+    expect(resolveRegisteredCardPool(emptyOptsSim)).toEqual([]);
+    expect(countEligibleUpgrades(emptyOptsSim)).toBe(0);
+    expect(rollUpgradeChoices(emptyOptsSim, 3)).toEqual([]);
+    expect(resolveDraftOfferKind(emptyOptsSim)).toBe('field_tuning');
+
+    // 11B. Direct registerUpgradeCards(state, []) matches createSimState(seed, { upgradeCards: [] })
+    const directEmptySim = createSimState(SEED);
+    registerUpgradeCards(directEmptySim, []);
+    expect(directEmptySim.expansionMods?.emptyCardPool).toBe(true);
+    expect(directEmptySim.expansionMods?.poolCardIds).toEqual([]);
+    expect(hashSimState(directEmptySim)).toBe(hashSimState(emptyOptsSim));
+    expect(hashSimState(directEmptySim)).not.toBe(defaultHash);
+
+    // Clones of both preserve explicit empty card pool
+    for (const src of [emptyOptsSim, directEmptySim]) {
+      const structClone = structuredClone(src);
+      const jsonClone = JSON.parse(JSON.stringify(src)) as SimState;
+      for (const clone of [structClone, jsonClone]) {
+        expect(hashSimState(clone)).toBe(hashSimState(src));
+        expect(resolveRegisteredCardPool(clone)).toEqual([]);
+        expect(countEligibleUpgrades(clone)).toBe(0);
+        expect(resolveDraftOfferKind(clone)).toBe('field_tuning');
+        const highTideProbe = structuredClone(clone);
+        highTideProbe.tide = 10;
+        expect(rollUpgradeChoices(highTideProbe, 3)).toEqual([]);
+      }
+    }
+
+    // Also handle non-empty array whose entries all lack valid string IDs
+    const invalidOnlySim = createSimState(SEED);
+    registerUpgradeCards(invalidOnlySim, [
+      {} as unknown as (typeof UPGRADE_CARDS)[number],
+      null as unknown as (typeof UPGRADE_CARDS)[number],
+    ]);
+    expect(invalidOnlySim.expansionMods?.emptyCardPool).toBe(true);
+    expect(resolveRegisteredCardPool(invalidOnlySim)).toEqual([]);
+    expect(resolveRegisteredCardPool(structuredClone(invalidOnlySim))).toEqual([]);
+
+    // 11C. Locked store + onlyLockedGatedCards -> buildSimOptions() produces upgradeCards: []
+    const onlyLockedGatedCards = UPGRADE_CARDS.filter((c) => META_GATED_CARD_IDS.has(c.id));
+    expect(onlyLockedGatedCards.length).toBe(META_GATED_CARD_IDS.size);
+
+    const lockedStore = new MetaProgressionStore(createMemoryStorage());
+    const lockedEmptyOpts = lockedStore.buildSimOptions(onlyLockedGatedCards);
+    expect(lockedEmptyOpts.upgradeCards).toEqual([]);
+
+    const orig = createSimState(SEED, { ...lockedEmptyOpts, totalTides: 2 });
+    const unlockedBaseline = createSimState(SEED, {
+      ...lockedEmptyOpts,
+      upgradeCards: UPGRADE_CARDS,
+      totalTides: 2,
+    });
+    expect(hashSimState(orig)).not.toBe(hashSimState(unlockedBaseline));
+
+    const structReplay = structuredClone(orig);
+    const jsonReplay = JSON.parse(JSON.stringify(orig)) as SimState;
+    expect(hashSimState(structReplay)).toBe(hashSimState(orig));
+    expect(hashSimState(jsonReplay)).toBe(hashSimState(orig));
+    expect(resolveRegisteredCardPool(structReplay)).toEqual([]);
+    expect(resolveRegisteredCardPool(jsonReplay)).toEqual([]);
+
+    // Step through Tide 1 clear -> MUST fall back to field_tuning with zero leaked gated cards & bit-identical hashes
+    let sawFieldTuningFallback = false;
+    let sawRuleCardDraft = false;
+    let postDraftTicks = 0;
+
+    for (let t = 0; t < 2400; t += 1) {
+      if (orig.phase === 'upgrade') {
+        if (orig.activeDraftKind === 'rule_card') {
+          sawRuleCardDraft = true;
+        }
+        if (orig.activeDraftKind === 'field_tuning') {
+          sawFieldTuningFallback = true;
+        }
+        for (const sim of [orig, structReplay, jsonReplay]) {
+          expect(sim.activeDraftKind).toBe('field_tuning');
+          expect(sim.upgradeChoices.length).toBeGreaterThan(0);
+          for (const choice of sim.upgradeChoices) {
+            expect(choice.kind).toBe('field_tuning');
+            expect(META_GATED_CARD_IDS.has(choice.id)).toBe(false);
+          }
+        }
+      }
+
+      const input = scriptedInputForState(orig, t);
+      stepSim(orig, input);
+      stepSim(structReplay, input);
+      stepSim(jsonReplay, input);
+
+      const expectedHash = hashSimState(orig);
+      expect(hashSimState(structReplay), `empty-pool structReplay tick ${t + 1}`).toBe(
+        expectedHash,
+      );
+      expect(hashSimState(jsonReplay), `empty-pool jsonReplay tick ${t + 1}`).toBe(expectedHash);
+
+      if (orig.phase === 'victory' || orig.phase === 'defeat') {
+        break;
+      }
+      if (sawFieldTuningFallback && orig.phase === 'combat') {
+        postDraftTicks += 1;
+        if (postDraftTicks >= 240) {
+          break;
+        }
+      }
+    }
+
+    expect(sawRuleCardDraft).toBe(false);
+    expect(sawFieldTuningFallback).toBe(true);
+    expect(orig.appliedUpgrades.length).toBeGreaterThanOrEqual(1);
+    for (const appliedId of orig.appliedUpgrades) {
+      expect(Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, appliedId)).toBe(false);
+      expect(META_GATED_CARD_IDS.has(appliedId)).toBe(false);
+    }
+    expect(Object.keys(orig.ownedTuningCounts).length).toBeGreaterThanOrEqual(1);
+    expect(orig.tide).toBeGreaterThanOrEqual(2);
+  });
+
+  it('12. [P2 Regression] Re-registration transitions (filtered->UPGRADE_CARDS, empty->UPGRADE_CARDS, expansion->filtered) and legacy missing/non-array poolCardIds clear cleanly without throwing or corrupting hashes', () => {
+    const SEED = 20261212;
+    const defaultSim = createSimState(SEED);
+    const defaultHash = hashSimState(defaultSim);
+    const defaultIds = UPGRADE_CARDS.map((c) => c.id);
+    const filteredBase = UPGRADE_CARDS.filter((c) => !META_GATED_CARD_IDS.has(c.id));
+    const filteredIds = filteredBase.map((c) => c.id);
+
+    // 12A. filtered base -> UPGRADE_CARDS returns bit-identical hash to fresh createSimState(seed)
+    const filteredToDefault = createSimState(SEED, { upgradeCards: filteredBase });
+    expect(hashSimState(filteredToDefault)).not.toBe(defaultHash);
+    expect(filteredToDefault.expansionMods?.poolCardIds).toEqual(filteredIds);
+    registerUpgradeCards(filteredToDefault, UPGRADE_CARDS);
+    expect(filteredToDefault.expansionMods?.poolCardIds).toEqual([]);
+    expect(filteredToDefault.expansionMods?.emptyCardPool).toBe(false);
+    expect(hashSimState(filteredToDefault)).toBe(defaultHash);
+    expect(resolveRegisteredCardPool(structuredClone(filteredToDefault)).map((c) => c.id)).toEqual(
+      defaultIds,
+    );
+
+    // 12B. empty -> UPGRADE_CARDS clears emptyCardPool and returns bit-identical hash to fresh createSimState(seed)
+    const emptyToDefault = createSimState(SEED, { upgradeCards: [] });
+    expect(emptyToDefault.expansionMods?.emptyCardPool).toBe(true);
+    expect(hashSimState(emptyToDefault)).not.toBe(defaultHash);
+    registerUpgradeCards(emptyToDefault, UPGRADE_CARDS);
+    expect(emptyToDefault.expansionMods?.emptyCardPool).toBe(false);
+    expect(emptyToDefault.expansionMods?.poolCardIds).toEqual([]);
+    expect(hashSimState(emptyToDefault)).toBe(defaultHash);
+    expect(resolveRegisteredCardPool(structuredClone(emptyToDefault)).map((c) => c.id)).toEqual(
+      defaultIds,
+    );
+    expect(
+      resolveRegisteredCardPool(JSON.parse(JSON.stringify(emptyToDefault)) as SimState).map(
+        (c) => c.id,
+      ),
+    ).toEqual(defaultIds);
+
+    // 12C. expansion -> filtered base -> UPGRADE_CARDS preserves unrelated active expansionMods fields
+    const expToFiltered = createSimState(SEED, { upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS });
+    expToFiltered.expansionMods!.consecutiveNoExpansionDrafts = 2;
+    registerUpgradeCards(expToFiltered, filteredBase);
+    expect(expToFiltered.expansionMods?.poolCardIds).toEqual(filteredIds);
+    expect(expToFiltered.expansionMods?.emptyCardPool).toBe(false);
+    expect(expToFiltered.expansionMods?.consecutiveNoExpansionDrafts).toBe(2);
+    expect(resolveRegisteredCardPool(structuredClone(expToFiltered)).map((c) => c.id)).toEqual(
+      filteredIds,
+    );
+
+    registerUpgradeCards(expToFiltered, UPGRADE_CARDS);
+    expect(expToFiltered.expansionMods).toBeDefined();
+    expect(expToFiltered.expansionMods?.poolCardIds).toEqual([]);
+    expect(expToFiltered.expansionMods?.emptyCardPool).toBe(false);
+    expect(expToFiltered.expansionMods?.consecutiveNoExpansionDrafts).toBe(2);
+    expect(resolveRegisteredCardPool(structuredClone(expToFiltered)).map((c) => c.id)).toEqual(
+      defaultIds,
+    );
+
+    // 12D. Deserialized/legacy expansionMods with missing or non-array poolCardIds does NOT throw TypeError
+    const legacyMissing = structuredClone(createSimState(SEED, { upgradeCards: filteredBase }));
+    delete (legacyMissing.expansionMods as { poolCardIds?: string[] }).poolCardIds;
+    legacyMissing.expansionMods!.emptyCardPool = true;
+    expect(() => registerUpgradeCards(legacyMissing, UPGRADE_CARDS)).not.toThrow();
+    expect(legacyMissing.expansionMods?.poolCardIds).toEqual([]);
+    expect(legacyMissing.expansionMods?.emptyCardPool).toBe(false);
+    expect(hashSimState(legacyMissing)).toBe(defaultHash);
+
+    const legacyNull = structuredClone(createSimState(SEED, { upgradeCards: filteredBase }));
+    (legacyNull.expansionMods as unknown as { poolCardIds: unknown }).poolCardIds = null;
+    legacyNull.expansionMods!.emptyCardPool = true;
+    expect(() => registerUpgradeCards(legacyNull, UPGRADE_CARDS)).not.toThrow();
+    expect(legacyNull.expansionMods?.poolCardIds).toEqual([]);
+    expect(legacyNull.expansionMods?.emptyCardPool).toBe(false);
+    expect(hashSimState(legacyNull)).toBe(defaultHash);
+
+    // Also test non-reference-equal default pool against non-array poolCardIds
+    const legacyCorruptCopy = structuredClone(
+      createSimState(SEED, { upgradeCards: filteredBase }),
+    );
+    (legacyCorruptCopy.expansionMods as unknown as { poolCardIds: unknown }).poolCardIds =
+      'corrupt';
+    legacyCorruptCopy.expansionMods!.emptyCardPool = true;
+    expect(() => registerUpgradeCards(legacyCorruptCopy, [...UPGRADE_CARDS])).not.toThrow();
+    expect(legacyCorruptCopy.expansionMods?.poolCardIds).toEqual([]);
+    expect(legacyCorruptCopy.expansionMods?.emptyCardPool).toBe(false);
+    expect(hashSimState(legacyCorruptCopy)).toBe(defaultHash);
+  });
+
+  it('13. [P2 Regression] Duplicate-ID base pool matches default UPGRADE_CARDS (undefined expansionMods & idempotent clone->re-register), while reordered base pool persists order & distinct hash', () => {
+    const SEED = 20261313;
+    const defaultSim = createSimState(SEED);
+    const defaultHash = hashSimState(defaultSim);
+    const defaultIds = UPGRADE_CARDS.map((c) => c.id);
+
+    // 13A. Duplicate-ID base pool [...UPGRADE_CARDS, UPGRADE_CARDS[0]!]
+    const dupBasePool = [...UPGRADE_CARDS, UPGRADE_CARDS[0]!];
+    const dupSim = createSimState(SEED, { upgradeCards: dupBasePool });
+    expect(dupSim.expansionMods).toBeUndefined();
+    expect(hashSimState(dupSim)).toBe(defaultHash);
+
+    // Idempotent across structuredClone -> re-register
+    const dupClone = structuredClone(dupSim);
+    expect(dupClone.expansionMods).toBeUndefined();
+    expect(hashSimState(dupClone)).toBe(defaultHash);
+    registerUpgradeCards(dupClone, dupBasePool);
+    expect(dupClone.expansionMods).toBeUndefined();
+    expect(hashSimState(dupClone)).toBe(defaultHash);
+    expect(resolveRegisteredCardPool(structuredClone(dupClone)).map((c) => c.id)).toEqual(
+      defaultIds,
+    );
+
+    // 13B. Reordered base pool [...UPGRADE_CARDS].reverse() persists exact order & distinct tick-0 hash
+    const reversedBasePool = [...UPGRADE_CARDS].reverse();
+    const reversedIds = reversedBasePool.map((c) => c.id);
+    const revSim = createSimState(SEED, { upgradeCards: reversedBasePool });
+    expect(revSim.expansionMods).toBeDefined();
+    expect(revSim.expansionMods?.poolCardIds).toEqual(reversedIds);
+    expect(revSim.expansionMods?.emptyCardPool).toBe(false);
+    expect(hashSimState(revSim)).not.toBe(defaultHash);
+
+    const revStructClone = structuredClone(revSim);
+    const revJsonClone = JSON.parse(JSON.stringify(revSim)) as SimState;
+    expect(hashSimState(revStructClone)).toBe(hashSimState(revSim));
+    expect(hashSimState(revJsonClone)).toBe(hashSimState(revSim));
+    expect(resolveRegisteredCardPool(revStructClone).map((c) => c.id)).toEqual(reversedIds);
+    expect(resolveRegisteredCardPool(revJsonClone).map((c) => c.id)).toEqual(reversedIds);
+  });
+
+  it('14. [Hardening] Prototype/corrupted poolCardIds entries in deserialized snapshots are safely filtered without throwing or leaking prototype properties', () => {
+    const SEED = 20261414;
+    const baseWithMods = createSimState(SEED, { upgradeCards: [UPGRADE_CARDS[0]!] });
+
+    // Deserialized clone (not in WeakMap) with prototype keys + non-strings + valid ID
+    const mixedCorrupt = structuredClone(baseWithMods);
+    (mixedCorrupt.expansionMods as unknown as { poolCardIds: unknown[] }).poolCardIds = [
+      '__proto__',
+      'toString',
+      'constructor',
+      'valueOf',
+      'hasOwnProperty',
+      null,
+      undefined,
+      42,
+      {},
+      'non-existent-card-id',
+      'ballistics-trifurcate-prism',
+      'ballistics-trifurcate-prism',
+    ];
+
+    let resolvedMixed: ReturnType<typeof resolveRegisteredCardPool> = [];
+    expect(() => {
+      resolvedMixed = resolveRegisteredCardPool(mixedCorrupt);
+    }).not.toThrow();
+    expect(resolvedMixed.map((c) => c.id)).toEqual(['ballistics-trifurcate-prism']);
+    expect(resolvedMixed[0]).toBe(ALL_CARD_BY_ID['ballistics-trifurcate-prism']);
+    expect(countEligibleUpgrades(mixedCorrupt)).toBe(1);
+    expect(rollUpgradeChoices(mixedCorrupt, 3).map((c) => c.id)).toEqual([
+      'ballistics-trifurcate-prism',
+    ]);
+
+    // Deserialized clone with ONLY prototype/corrupted entries safely falls back to UPGRADE_CARDS
+    const allCorrupt = structuredClone(baseWithMods);
+    (allCorrupt.expansionMods as unknown as { poolCardIds: unknown[] }).poolCardIds = [
+      '__proto__',
+      'toString',
+      'constructor',
+      null,
+      42,
+    ];
+    let resolvedFallback: ReturnType<typeof resolveRegisteredCardPool> = [];
+    expect(() => {
+      resolvedFallback = resolveRegisteredCardPool(allCorrupt);
+    }).not.toThrow();
+    expect(resolvedFallback.map((c) => c.id)).toEqual(UPGRADE_CARDS.map((c) => c.id));
+  });
+});

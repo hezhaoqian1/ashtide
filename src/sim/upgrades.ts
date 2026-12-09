@@ -269,23 +269,75 @@ export function createDefaultCardModifiers(): CardModifiers {
   };
 }
 
+function isDefaultBaseCardIds(ids: readonly string[]): boolean {
+  if (ids.length !== UPGRADE_CARDS.length) {
+    return false;
+  }
+  for (let i = 0; i < ids.length; i += 1) {
+    if (ids[i] !== UPGRADE_CARDS[i]!.id) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function clearStoredCardPool(state: SimState): void {
+  const em = state.expansionMods;
+  if (em !== undefined) {
+    if (!Array.isArray(em.poolCardIds) || em.poolCardIds.length > 0) {
+      em.poolCardIds = [];
+    }
+    em.emptyCardPool = false;
+  }
+}
+
 export function registerUpgradeCards(
   state: SimState,
   cards: readonly AnyUpgradeCardDef[],
 ): void {
-  upgradeCardsRegistry.set(state, cards);
-  if (poolHasExpansionCards(cards)) {
-    const seen = new Set<string>();
-    const uniqueIds: string[] = [];
-    for (let i = 0; i < cards.length; i += 1) {
-      const id = cards[i]!.id;
-      if (!seen.has(id)) {
-        seen.add(id);
-        uniqueIds.push(id);
-      }
-    }
-    getOrCreateExpansionMods(state).poolCardIds = uniqueIds;
+  if (cards === UPGRADE_CARDS) {
+    upgradeCardsRegistry.set(state, cards);
+    clearStoredCardPool(state);
+    return;
   }
+
+  if (cards.length === 0) {
+    const empty: readonly AnyUpgradeCardDef[] = [];
+    upgradeCardsRegistry.set(state, empty);
+    const em = getOrCreateExpansionMods(state);
+    em.poolCardIds = [];
+    em.emptyCardPool = true;
+    return;
+  }
+
+  const seen = new Set<string>();
+  const uniqueIds: string[] = [];
+  for (let i = 0; i < cards.length; i += 1) {
+    const id = cards[i]?.id;
+    if (typeof id === 'string' && !seen.has(id)) {
+      seen.add(id);
+      uniqueIds.push(id);
+    }
+  }
+
+  if (uniqueIds.length === 0) {
+    const empty: readonly AnyUpgradeCardDef[] = [];
+    upgradeCardsRegistry.set(state, empty);
+    const em = getOrCreateExpansionMods(state);
+    em.poolCardIds = [];
+    em.emptyCardPool = true;
+    return;
+  }
+
+  upgradeCardsRegistry.set(state, cards);
+  if (isDefaultBaseCardIds(uniqueIds)) {
+    clearStoredCardPool(state);
+    return;
+  }
+
+  const em = getOrCreateExpansionMods(state);
+  em.poolCardIds = uniqueIds;
+  em.emptyCardPool = false;
 }
 
 export function registerFieldTunings(
@@ -306,19 +358,26 @@ export function resolveRegisteredCardPool(
   if (cached !== undefined) {
     return cached;
   }
+  if (state.expansionMods?.emptyCardPool === true) {
+    const empty: readonly AnyUpgradeCardDef[] = [];
+    upgradeCardsRegistry.set(state, empty);
+    return empty;
+  }
   const storedIds = state.expansionMods?.poolCardIds;
   if (Array.isArray(storedIds) && storedIds.length > 0) {
     const reconstructed: AnyUpgradeCardDef[] = [];
     const seen = new Set<string>();
     for (let i = 0; i < storedIds.length; i += 1) {
-      const id = storedIds[i]!;
-      if (seen.has(id)) {
+      const id = storedIds[i];
+      if (typeof id !== 'string' || seen.has(id)) {
         continue;
       }
-      const def = ALL_CARD_BY_ID[id];
-      if (def !== undefined) {
-        seen.add(id);
-        reconstructed.push(def);
+      if (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id)) {
+        const def = ALL_CARD_BY_ID[id];
+        if (def !== undefined) {
+          seen.add(id);
+          reconstructed.push(def);
+        }
       }
     }
     if (reconstructed.length > 0) {
