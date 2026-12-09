@@ -226,7 +226,7 @@ class CaptureAudioParam implements AudioParamLike {
   value: number;
   readonly ops: CapturedParamOp[] = [];
   private lastScheduledValue: number;
-  private lastScheduledTime = -1;
+  private lastScheduledTime: number | null = null;
 
   constructor(initial: number) {
     this.value = initial;
@@ -234,8 +234,8 @@ class CaptureAudioParam implements AudioParamLike {
   }
 
   setValueAtTime(v: number, t: number): void {
-    if (!Number.isFinite(v) || !Number.isFinite(t)) {
-      throw new RangeError(`setValueAtTime requires finite args, got (${v}, ${t})`);
+    if (!Number.isFinite(v) || !Number.isFinite(t) || t < 0) {
+      throw new RangeError(`setValueAtTime requires finite args and time >= 0, got (${v}, ${t})`);
     }
     this.value = v;
     this.lastScheduledValue = v;
@@ -244,8 +244,10 @@ class CaptureAudioParam implements AudioParamLike {
   }
 
   linearRampToValueAtTime(v: number, t: number): void {
-    if (!Number.isFinite(v) || !Number.isFinite(t)) {
-      throw new RangeError(`linearRampToValueAtTime requires finite args, got (${v}, ${t})`);
+    if (!Number.isFinite(v) || !Number.isFinite(t) || t < 0) {
+      throw new RangeError(
+        `linearRampToValueAtTime requires finite args and time >= 0, got (${v}, ${t})`,
+      );
     }
     this.value = v;
     this.lastScheduledValue = v;
@@ -262,7 +264,10 @@ class CaptureAudioParam implements AudioParamLike {
         `exponentialRampToValueAtTime start must be > 0, got ${this.lastScheduledValue}`,
       );
     }
-    if (!Number.isFinite(t) || t <= this.lastScheduledTime) {
+    if (!Number.isFinite(t) || t < 0) {
+      throw new RangeError(`exponentialRampToValueAtTime time must be >= 0, got ${t}`);
+    }
+    if (this.lastScheduledTime !== null && t <= this.lastScheduledTime) {
       throw new RangeError(
         `exponentialRampToValueAtTime endTime (${t}) must be > startTime (${this.lastScheduledTime})`,
       );
@@ -274,6 +279,10 @@ class CaptureAudioParam implements AudioParamLike {
   }
 
   cancelScheduledValues(t: number): void {
+    if (!Number.isFinite(t) || t < 0) {
+      throw new RangeError(`cancelScheduledValues requires finite time >= 0, got ${t}`);
+    }
+    this.lastScheduledTime = null;
     this.ops.push({ op: 'cancel', value: 0, time: t });
   }
 }
@@ -345,11 +354,27 @@ class CaptureOscillatorNode
   private endedFired = false;
 
   start(when = 0): void {
+    if (this.startedAt !== null) {
+      throw new Error('OscillatorNode.start() cannot be called more than once');
+    }
+    if (!Number.isFinite(when) || when < 0) {
+      throw new RangeError(`OscillatorNode.start requires finite when >= 0, got ${when}`);
+    }
     this.startedAt = when;
   }
 
-  stop(when = 0): void {
-    this.stoppedAt = when;
+  stop(when?: number): void {
+    if (when !== undefined) {
+      if (!Number.isFinite(when) || when < 0) {
+        throw new RangeError(`OscillatorNode.stop requires finite when >= 0, got ${when}`);
+      }
+      if (this.startedAt !== null && when < this.startedAt) {
+        throw new RangeError(
+          `OscillatorNode.stop (${when}) cannot precede start (${this.startedAt})`,
+        );
+      }
+      this.stoppedAt = when;
+    }
   }
 
   triggerEnded(): void {
@@ -373,12 +398,49 @@ class CaptureBufferSourceNode
   private endedFired = false;
 
   start(when = 0, offset?: number): void {
+    if (this.startedAt !== null) {
+      throw new Error('AudioBufferSourceNode.start() cannot be called more than once');
+    }
+    if (!Number.isFinite(when) || when < 0) {
+      throw new RangeError(`AudioBufferSourceNode.start requires finite when >= 0, got ${when}`);
+    }
+    if (offset !== undefined) {
+      if (!Number.isFinite(offset) || offset < 0) {
+        throw new RangeError(
+          `AudioBufferSourceNode.start requires finite offset >= 0, got ${offset}`,
+        );
+      }
+      if (this.buffer !== null) {
+        const bufferDuration = this.buffer.length / this.buffer.sampleRate;
+        if (Number.isFinite(bufferDuration) && bufferDuration > 0) {
+          if (offset >= bufferDuration) {
+            throw new RangeError(
+              `AudioBufferSourceNode.start offset (${offset}) must be < bufferDuration (${bufferDuration})`,
+            );
+          }
+        } else if (offset !== 0) {
+          throw new RangeError(
+            `AudioBufferSourceNode.start offset (${offset}) must be 0 for degenerate buffer`,
+          );
+        }
+      }
+    }
     this.startedAt = when;
     this.startedOffset = offset;
   }
 
-  stop(when = 0): void {
-    this.stoppedAt = when;
+  stop(when?: number): void {
+    if (when !== undefined) {
+      if (!Number.isFinite(when) || when < 0) {
+        throw new RangeError(`AudioBufferSourceNode.stop requires finite when >= 0, got ${when}`);
+      }
+      if (this.startedAt !== null && when < this.startedAt) {
+        throw new RangeError(
+          `AudioBufferSourceNode.stop (${when}) cannot precede start (${this.startedAt})`,
+        );
+      }
+      this.stoppedAt = when;
+    }
   }
 
   triggerEnded(): void {
@@ -616,7 +678,9 @@ interface M1SceneAccess {
   preShieldedEntityShield?: Float32Array;
   preShieldedEntityBypassHit?: Uint8Array;
   preShieldedEntityCount: number;
-  bossPhaseChangedThisTick: boolean;
+  bossPhaseChangedIds: Int32Array;
+  bossPhaseChangedCount: number;
+  hasBossPhaseChangedId(id: number): boolean;
   pouncedSkitterIds: Int32Array;
   pouncedSkitterCount: number;
   events: { emit: (ev: string, ...args: unknown[]) => void };
@@ -796,8 +860,9 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
       expect(a).toEqual(b);
     }
 
-    // Priority 3 preemption: boss_melee / self_burn / boss_barrage preempt P2 when voice cap is full
-    for (const v of ['self_burn', 'boss_melee', 'boss_barrage'] as const) {
+    // Priority 3 preemption: all playTurretHit variants preempt REAL P2 voices under maxVoices = 1,
+    // and P3 does NOT preempt active P3 voices (both directions).
+    for (const v of ['breach', 'self_burn', 'boss_melee', 'boss_barrage'] as const) {
       const capCtx = new CaptureAudioContext(44100);
       const capEng = new ProceduralSoundEngine({
         contextFactory: () => capCtx,
@@ -805,15 +870,50 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
         seed: 0x55b02,
       });
       capEng.unlock();
-      expect(capEng.playHit({ isCrit: false, armorMitigated: false, damage: 20 })).toBe(true); // P1
-      expect(capEng.playTurretHit(v)).toBe(true); // P3 preempts P1
+      // Real P2 voice #1: playKill(false, 'crawler')
+      expect(capEng.playKill(false, 'crawler')).toBe(true); // P2
+      expect(capEng.playTurretHit(v)).toBe(true); // P3 preempts P2
+      capCtx.triggerAllEnded();
+      capCtx.currentTime += 0.25;
+      // Real P2 voice #2: playGuardrailBounce('left')
+      expect(capEng.playGuardrailBounce('left')).toBe(true); // P2
+      expect(capEng.playTurretHit(v)).toBe(true); // P3 preempts P2
       capEng.dispose();
     }
 
-    // Zero-GC static check on playTurretHit + hygiene across src/audio/
+    // P3 vs P3: playTurretHit('boss_melee') MUST NOT preempt active P3 playOverheat(true) and vice versa
+    {
+      const capCtxA = new CaptureAudioContext(44100);
+      const capEngA = new ProceduralSoundEngine({
+        contextFactory: () => capCtxA,
+        maxVoices: 1,
+        seed: 0x55b03,
+      });
+      capEngA.unlock();
+      expect(capEngA.playOverheat(true)).toBe(true); // P3
+      expect(capEngA.playTurretHit('boss_melee')).toBe(false); // P3 cannot preempt P3
+      capEngA.dispose();
+
+      const capCtxB = new CaptureAudioContext(44100);
+      const capEngB = new ProceduralSoundEngine({
+        contextFactory: () => capCtxB,
+        maxVoices: 1,
+        seed: 0x55b04,
+      });
+      capEngB.unlock();
+      expect(capEngB.playTurretHit('boss_melee')).toBe(true); // P3
+      expect(capEngB.playOverheat(true)).toBe(false); // P3 cannot preempt P3
+      capEngB.dispose();
+    }
+
+    // Zero-GC static check on playTurretHit + strict hygiene across src/audio/
     const soundEngineSrc = readFileSync(resolve(process.cwd(), 'src/audio/soundEngine.ts'), 'utf8');
+    const forbiddenStandaloneOrZombie = /(?:^|[^a-z])waves?(?:[^a-z]|$)|\bzombies?\b|僵尸|丧尸/i;
+    const forbiddenCamelWave =
+      /\b[wW]aves?(?!Shaper)[A-Z0-9_]|[a-z](?<!Periodic)Waves?(?!Shaper)(?![a-z])/;
     expect(soundEngineSrc).not.toMatch(/\bany\b/);
-    expect(soundEngineSrc).not.toMatch(/\bwave\b|\bWave\b|\bzombie\b|僵尸|丧尸/);
+    expect(forbiddenStandaloneOrZombie.test(soundEngineSrc)).toBe(false);
+    expect(forbiddenCamelWave.test(soundEngineSrc)).toBe(false);
   });
 
   it('routes consumeSimEvents(turret_hit) to self_burn / boss_melee / boss_barrage / legacy breach without allocations', () => {
@@ -1505,7 +1605,8 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
           shieldGranted: 0,
         },
       ]);
-      expect(s.bossPhaseChangedThisTick).toBe(true);
+      expect(s.bossPhaseChangedCount).toBe(1);
+      expect(s.hasBossPhaseChangedId(900)).toBe(true);
       s.detectAshlingShieldShatters();
       expect(shieldBreakSpy).not.toHaveBeenCalled();
 
@@ -1556,8 +1657,9 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
       s.sim.ashers = [boss];
       s.capturePreStepAsherSnapshots();
       boss.shield = 0;
-      s.consumeSimEvents([]); // Clears bossPhaseChangedThisTick even on empty batch
-      expect(s.bossPhaseChangedThisTick).toBe(false);
+      s.consumeSimEvents([]); // Clears bossPhaseChangedIds even on empty batch
+      expect(s.bossPhaseChangedCount).toBe(0);
+      expect(s.hasBossPhaseChangedId(900)).toBe(false);
       s.detectAshlingShieldShatters();
       expect(shieldBreakSpy).toHaveBeenCalledTimes(1);
       expect(shieldBreakSpy).toHaveBeenCalledWith(true);
@@ -1599,7 +1701,7 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
 
       s.enterUpgradePhase();
       expect(s.preShieldedEntityCount).toBe(0);
-      expect(s.bossPhaseChangedThisTick).toBe(false);
+      expect(s.bossPhaseChangedCount).toBe(0);
 
       s.sim.phase = 'combat';
       s.sim.ashers = [makeAsher(1101, 'slag-carapace', { shield: 50, maxShield: 50 })];
@@ -1977,7 +2079,8 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
       expect(shieldBreakSpy).toHaveBeenCalledTimes(1);
       expect(shieldBreakSpy).toHaveBeenCalledWith(true);
 
-      // Bonus regression (clean tick without hitstop): #31 bypass triggers P2->P3 WITHOUT breaking P2 shield, followed by a same-tick P3 chip hit -> ZERO false shield break!
+      // Bonus regression A (real scene.update()): #31 bypass triggers P2->P3 WITHOUT breaking P2 shield;
+      // P3 invulnerability (phaseTransitionTicks > 0) protects the newly granted 76 shield from same-tick Hit #2 -> ZERO false shield break!
       const wired2 = createWiredScene(0x1101d);
       const shieldBreakSpy2 = vi.spyOn(wired2.engine, 'playEnemyShieldBreak');
       try {
@@ -2004,13 +2107,13 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
         });
         wired2.s.sim.ashers = [veilcaster2];
         wired2.s.sim.projectiles = [
-          // Hit #1 (#31 bypass): ~9 shield dmg (41 unbroken P2 shield left) + ~11 HP dmg -> crosses P3 threshold, replacing shield with 76
+          // Hit #1 (#31 bypass): ~9 shield dmg (41 unbroken P2 shield left) + ~11 HP dmg -> crosses P3 threshold, replacing shield with 76 & granting phaseTransitionTicks > 0
           makeDirectProjectile(9202, TURRET_X, 300, {
             damage: 20,
             baseDamage: 20,
             isHighThrottleShot: true,
           }),
-          // Hit #2 (same tick, non-bypass): deals 45 damage to P3's brand-new 76 shield (31 left, NOT broken!)
+          // Hit #2 (same tick, non-bypass): blocked by P3 phase-transition invulnerability window
           makeDirectProjectile(9203, TURRET_X, 300, {
             damage: 45,
             baseDamage: 45,
@@ -2021,13 +2124,204 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
         wired2.scene.update(16, FIXED_DT_MS);
 
         expect(veilcaster2.formIndex).toBe(3);
-        expect(veilcaster2.shield).toBeGreaterThan(0);
+        expect(veilcaster2.phaseTransitionTicks).toBeGreaterThan(0);
+        expect(veilcaster2.shield).toBe(76);
+        expect(shieldBreakSpy2).not.toHaveBeenCalled();
+
+        // Bonus regression B (direct consumeSimEvents batch): proves case 'boss_phase_change' removes targetId from preShieldedEntityIds;
+        // without that removal, Hit #1 (9) + Hit #2 (45) = 54 >= 50 would falsely fire playEnemyShieldBreak(true)!
+        shieldBreakSpy2.mockClear();
+        wired2.s.preShieldedEntityCount = 0;
+        wired2.s.recordPreShieldedEntity(1602, true, 50);
+        wired2.s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 70,
+            targetId: 1602,
+            x: TURRET_X,
+            y: 300,
+            damage: 20,
+            isCrit: false,
+            shieldDamage: 9,
+            hpDamage: 11,
+            armorMitigated: 0,
+            hardness: 0.7,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 65,
+            bypassedShield: true,
+          },
+          {
+            type: 'boss_phase_change',
+            tick: 70,
+            targetId: 1602,
+            kind: 'tidebringer-veilcaster',
+            name: '幕影执潮者',
+            fromForm: 2,
+            toForm: 3,
+            phaseName: '幽幕终潮',
+            shieldGranted: 76,
+          },
+          {
+            type: 'hit',
+            tick: 70,
+            targetId: 1602,
+            x: TURRET_X,
+            y: 300,
+            damage: 45,
+            isCrit: false,
+            shieldDamage: 45,
+            hpDamage: 0,
+            armorMitigated: 0,
+            hardness: 0.7,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 65,
+            bypassedShield: false,
+          },
+        ]);
+        wired2.s.detectAshlingShieldShatters();
         expect(shieldBreakSpy2).not.toHaveBeenCalled();
       } finally {
         wired2.s.events.emit('shutdown');
       }
     } finally {
       s.events.emit('shutdown');
+    }
+  });
+
+  it('[P1-3A] real stepSim()/scene.update(): BurnZone DoT pre-chip + same-tick non-bypass Boss shield break with phase transition fires playEnemyShieldBreak(true)', () => {
+    // BurnZone DoT strips 10 shield (50 -> 40) silently, then same-tick non-bypass projectile breaks shield (shieldDamage=40, hpDamage=15) & triggers P1->P2 (shield=95)
+    const wiredA = createWiredScene(0x1103a);
+    const shieldBreakSpyA = vi.spyOn(wiredA.engine, 'playEnemyShieldBreak');
+    try {
+      wiredA.s.sim.tide = 8;
+      wiredA.s.sim.tideState.pendingSpawns = [];
+      const veilcaster = makeAsher(1610, 'tidebringer-veilcaster', {
+        tidebringerId: 'tidebringer-veilcaster',
+        isBoss: true,
+        archetype: 'warden',
+        formIndex: 1,
+        entranceComplete: true,
+        x: TURRET_X,
+        y: 300,
+        radius: 44,
+        hp: 625, // P1->P2 threshold = 0.65 * 950 = 617.5; P2 grants 95 new shield
+        maxHp: 950,
+        shield: 50,
+        maxShield: 152,
+        armor: 0,
+        hardness: 0.7,
+        speed: 0,
+        vy: 0,
+      });
+      wiredA.s.sim.ashers = [veilcaster];
+      wiredA.s.sim.burnZones = [
+        {
+          id: 7001,
+          x: TURRET_X,
+          y: 300,
+          radius: 90,
+          dps: 600, // 600 * (1/60) = 10 silent DoT shield damage -> shield drops 50 -> 40
+          remainingTicks: 30,
+          maxTicks: 30,
+        },
+      ];
+      wiredA.s.sim.projectiles = [
+        makeDirectProjectile(9301, TURRET_X, 300, {
+          damage: 55, // 40 breaks remaining shield + 15 overflow HP crosses P1->P2 gate (625 - 15 = 610 <= 617.5)
+          baseDamage: 55,
+        }),
+      ];
+
+      wiredA.scene.update(16, FIXED_DT_MS);
+
+      expect(veilcaster.formIndex).toBe(2);
+      expect(veilcaster.shield).toBe(95);
+      expect(shieldBreakSpyA).toHaveBeenCalledTimes(1);
+      expect(shieldBreakSpyA).toHaveBeenCalledWith(true);
+    } finally {
+      wiredA.s.events.emit('shutdown');
+    }
+  });
+
+  it('[P1-3B] real stepSim()/scene.update(): multi-boss phase change on Boss #1 never suppresses genuine BurnZone DoT shield break on Boss #2 in the same tick', () => {
+    // Multi-boss same tick: Boss #1 transitions P1->P2 via #31 bypass (unbroken shield cleared by phase gate),
+    // while Boss #2 loses its entire shield silently to BurnZone DoT -> Boss #2's playEnemyShieldBreak(true) MUST still fire!
+    const wiredB = createWiredScene(0x1103b);
+    const shieldBreakSpyB = vi.spyOn(wiredB.engine, 'playEnemyShieldBreak');
+    try {
+      wiredB.s.sim.tide = 8;
+      wiredB.s.sim.tideState.pendingSpawns = [];
+      expect(applyUpgradeCard(wiredB.s.sim, 'ballistics-casing-bypass')).toBe(true);
+      const boss1 = makeAsher(1611, 'tidebringer-ironspine', {
+        tidebringerId: 'tidebringer-ironspine',
+        isBoss: true,
+        archetype: 'warden',
+        formIndex: 1,
+        entranceComplete: true,
+        x: TURRET_X,
+        y: 300,
+        radius: 44,
+        hp: 365, // P1->P2 gate at 0.65 * 560 = 364; shieldGrantRatio = 0
+        maxHp: 560,
+        shield: 80,
+        maxShield: 157,
+        armor: 0,
+        hardness: 0.85,
+        speed: 0,
+        vy: 0,
+      });
+      const boss2 = makeAsher(1612, 'tidebringer-veilcaster', {
+        tidebringerId: 'tidebringer-veilcaster',
+        isBoss: true,
+        archetype: 'warden',
+        formIndex: 1,
+        entranceComplete: true,
+        x: TURRET_X + 160,
+        y: 300,
+        radius: 44,
+        hp: 900, // Well above P1->P2 gate (617.5)
+        maxHp: 950,
+        shield: 5, // BurnZone DoT strips all 5 shield silently without emitting a 'hit' event
+        maxShield: 152,
+        armor: 0,
+        hardness: 0.7,
+        speed: 0,
+        vy: 0,
+      });
+      wiredB.s.sim.ashers = [boss1, boss2];
+      wiredB.s.sim.burnZones = [
+        {
+          id: 7002,
+          x: TURRET_X + 160,
+          y: 300,
+          radius: 70,
+          dps: 600, // 10 DoT damage -> shatters Boss #2's 5 shield + 5 HP
+          remainingTicks: 30,
+          maxTicks: 30,
+        },
+      ];
+      wiredB.s.sim.projectiles = [
+        makeDirectProjectile(9302, TURRET_X, 300, {
+          damage: 18,
+          baseDamage: 18,
+          isHighThrottleShot: true, // #31 bypass triggers Boss #1 P1->P2 without breaking Boss #1's 80 shield
+        }),
+      ];
+
+      wiredB.scene.update(16, FIXED_DT_MS);
+
+      expect(boss1.formIndex).toBe(2);
+      expect(boss1.shield).toBe(0);
+      expect(boss2.formIndex).toBe(1);
+      expect(boss2.shield).toBe(0);
+      expect(shieldBreakSpyB).toHaveBeenCalledTimes(1);
+      expect(shieldBreakSpyB).toHaveBeenCalledWith(true);
+      expect(wiredB.s.hasBossPhaseChangedId(1611)).toBe(true);
+      expect(wiredB.s.hasBossPhaseChangedId(1612)).toBe(false);
+    } finally {
+      wiredB.s.events.emit('shutdown');
     }
   });
 
@@ -2134,12 +2428,21 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
     }
   });
 
-  it('[R1 P2-5] non-finite entity IDs and shields never grow pouncedSkitterIds or preShieldedEntity typed arrays unboundedly', () => {
-    const { s } = createWiredScene(0x1105a);
+  it('[R1 P2-5 / P1-1] non-Int32 entity IDs (non-finite, fractional, out-of-range) and non-finite shields never grow pouncedSkitterIds or preShieldedEntity typed arrays or spam pounce SFX', () => {
+    const { s, engine } = createWiredScene(0x1105a);
+    const pounceSpy = vi.spyOn(engine, 'playFlareSkitterPounce');
     try {
       const initialSkitterCap = s.pouncedSkitterIds.length;
       const initialShieldCap = s.preShieldedEntityIds.length;
-      const badIds = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+      const badIds = [
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+        1.5,
+        -0.5,
+        2147483648,
+        -2147483649,
+      ];
 
       for (let i = 0; i < 200; i += 1) {
         const badId = badIds[i % badIds.length]!;
@@ -2157,11 +2460,12 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
       expect(s.preShieldedEntityCount).toBe(0);
       expect(s.preShieldedEntityIds.length).toBe(initialShieldCap);
 
-      // Also verify through detectFlareSkitterPounces / capturePreStepAsherSnapshots
+      // Also verify through detectFlareSkitterPounces / capturePreStepAsherSnapshots across ALL badIds
       const thresholdY = s.sim.world.defenseLineY - 170;
       s.sim.ashers = [
-        makeAsher(Number.NaN, 'flare-skitter', { y: thresholdY + 10, shield: 40, maxShield: 40 }),
-        makeAsher(Number.POSITIVE_INFINITY, 'slag-aegis', { shield: 80, maxShield: 80 }),
+        ...badIds.map((badId) =>
+          makeAsher(badId, 'flare-skitter', { y: thresholdY + 10, shield: 40, maxShield: 40 }),
+        ),
         makeAsher(2004, 'slag-carapace', { shield: Number.POSITIVE_INFINITY, maxShield: 80 }),
       ];
       for (let i = 0; i < 100; i += 1) {
@@ -2172,6 +2476,20 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
       expect(s.pouncedSkitterIds.length).toBe(initialSkitterCap);
       expect(s.preShieldedEntityCount).toBe(0);
       expect(s.preShieldedEntityIds.length).toBe(initialShieldCap);
+      expect(pounceSpy).not.toHaveBeenCalled();
+
+      // Valid signed-Int32 boundary IDs still deduplicate cleanly and play pounce SFX once each
+      s.sim.ashers = [
+        makeAsher(2147483647, 'flare-skitter', { y: thresholdY + 10, shield: 40, maxShield: 40 }),
+        makeAsher(-2147483648, 'flare-skitter', { y: thresholdY + 10, shield: 40, maxShield: 40 }),
+      ];
+      for (let i = 0; i < 10; i += 1) {
+        s.capturePreStepAsherSnapshots();
+        s.detectFlareSkitterPounces();
+      }
+      expect(s.pouncedSkitterCount).toBe(2);
+      expect(s.preShieldedEntityCount).toBe(2);
+      expect(pounceSpy).toHaveBeenCalledTimes(2);
     } finally {
       s.events.emit('shutdown');
     }

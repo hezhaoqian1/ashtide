@@ -802,13 +802,11 @@ export class ProceduralMusicEngine {
       return;
     }
 
-    if (ctx.state === 'closed' || (this.ctx !== null && this.ctx.state === 'closed')) {
-      this.playing = false;
-      this.nextStepTime = -1;
+    if (this.ctx !== null && this.ctx.state === 'closed') {
       this.teardownGraphImmediate();
-      if (ctx.state === 'closed') {
-        return;
-      }
+    }
+    if (ctx.state === 'closed') {
+      return;
     }
 
     const safeNow = this.sanitizeUpdateTime(nowSec, ctx);
@@ -1143,18 +1141,9 @@ export class ProceduralMusicEngine {
       this.musicBus !== null;
 
     // Tear down previous subgraph and null all context/buffer refs BEFORE the try block
-    // so a throwing re-attach leaves zero stale references.
+    // so a throwing re-attach leaves zero stale references or polluted trackers.
     if (isContextSwitch) {
-      this.playing = false;
       this.teardownGraphImmediate();
-      this.nextStepTime = -1;
-      this.lastUpdateNowSec = safeNow;
-      this.lastCtxTime =
-        Number.isFinite(ctx.currentTime) && ctx.currentTime >= 0
-          ? Math.min(ctx.currentTime, MAX_SAFE_INPUT_TIME_SEC)
-          : safeNow;
-      this.resetDuckTracker(safeNow);
-      this.resetRampTrackers(safeNow, clamp01(initialBusGain), 1200, 1.0);
     }
 
     let filter: BiquadFilterNodeLike | null = null;
@@ -2524,6 +2513,7 @@ export class ProceduralMusicEngine {
     this.musicDuckGain = null;
     this.musicBus = null;
     this.playing = false;
+    this.suspended = false;
     this.currentMode = 'silent';
     this.currentClimaxAct = 'idle';
     this.currentBossId = null;

@@ -2689,6 +2689,171 @@ describe('ProceduralMusicEngine', () => {
         lowerSpy.mockRestore();
       }
     });
+
+    it('[P1-2A] update(closedCtx) on fresh unattached engine preserves pre-init triggerDuck for subsequent attachGraphIfNeeded(goodCtx)', () => {
+      const closedH = createHarness();
+      closedH.ctx.state = 'closed';
+      const goodH = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      engine.triggerDuck(0.25, 0.05, 0.2, 0.4, 0);
+      engine.update(
+        closedH.ctx,
+        closedH.masterGain,
+        closedH.whiteBuf,
+        closedH.pinkBuf,
+        makeState({ phase: 'combat', tide: 3, combatIntensity: 0.7 }),
+        0.02,
+      );
+      expect(engine.isGraphInitialized()).toBe(false);
+
+      goodH.ctx.currentTime = 0;
+      expect(
+        engine.attachGraphIfNeeded(goodH.ctx, goodH.masterGain, goodH.whiteBuf, goodH.pinkBuf, 0),
+      ).toBe(true);
+      const goodDuckOps = goodH.ctx.gains[0]!.gain.ops;
+      expect(
+        goodDuckOps.some(
+          (op) =>
+            op.op === 'linearRampToValueAtTime' &&
+            Math.abs(op.value - 0.25) < 1e-6 &&
+            Math.abs(op.time - 0.05) < 1e-6,
+        ),
+      ).toBe(true);
+      expect(
+        goodDuckOps.some(
+          (op) =>
+            op.op === 'linearRampToValueAtTime' &&
+            Math.abs(op.value - 1.0) < 1e-6 &&
+            Math.abs(op.time - 0.65) < 1e-6,
+        ),
+      ).toBe(true);
+    });
+
+    it('[P1-2B] update(closedCtx2) while playing on healthy ctx1 leaves ctx1 graph and voices alive and untouched', () => {
+      const h1 = createHarness();
+      const hClosed2 = createHarness();
+      hClosed2.ctx.state = 'closed';
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      stepSimulation(
+        engine,
+        h1.ctx,
+        h1.masterGain,
+        h1.whiteBuf,
+        h1.pinkBuf,
+        makeState({ phase: 'combat', tide: 6, combatIntensity: 0.85 }),
+        0,
+        0.35,
+        0.02,
+      );
+      const voicesBefore = engine.getTelemetry().activeMusicVoices;
+      expect(engine.isGraphInitialized()).toBe(true);
+      expect(voicesBefore).toBeGreaterThan(0);
+
+      const oscDisconnectsBefore = h1.ctx.oscillators.map((o) => o.disconnectCount);
+      const gainDisconnectsBefore = h1.ctx.gains.map((g) => g.disconnectCount);
+      const filterDisconnectsBefore = h1.ctx.filters.map((f) => f.disconnectCount);
+
+      engine.update(
+        hClosed2.ctx,
+        hClosed2.masterGain,
+        hClosed2.whiteBuf,
+        hClosed2.pinkBuf,
+        makeState({ phase: 'combat', tide: 6, combatIntensity: 0.85 }),
+        0.37,
+      );
+
+      expect(engine.isGraphInitialized()).toBe(true);
+      expect(engine.getTelemetry().playing).toBe(true);
+      expect(engine.getTelemetry().activeMusicVoices).toBe(voicesBefore);
+      expect(h1.ctx.oscillators.map((o) => o.disconnectCount)).toEqual(oscDisconnectsBefore);
+      expect(h1.ctx.gains.map((g) => g.disconnectCount)).toEqual(gainDisconnectsBefore);
+      expect(h1.ctx.filters.map((f) => f.disconnectCount)).toEqual(filterDisconnectsBefore);
+    });
+
+    it('[P2-5A] failed context switch to throwing ctx2 never pollutes time/duck trackers before attachGraphIfNeeded(ctx3)', () => {
+      const h1 = createHarness();
+      const h2 = createHarness();
+      const h3 = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      h1.ctx.currentTime = 1.0;
+      expect(engine.attachGraphIfNeeded(h1.ctx, h1.masterGain, h1.whiteBuf, h1.pinkBuf, 1.0)).toBe(
+        true,
+      );
+
+      h2.ctx.currentTime = 50.0;
+      h2.ctx.createBiquadFilter = () => {
+        throw new Error('simulated ctx2 createBiquadFilter failure');
+      };
+      expect(engine.attachGraphIfNeeded(h2.ctx, h2.masterGain, h2.whiteBuf, h2.pinkBuf, 50.0)).toBe(
+        false,
+      );
+      expect(engine.isGraphInitialized()).toBe(false);
+
+      engine.triggerDuck(0.25, 0.05, 0.2, 0.4, Number.NaN);
+
+      h3.ctx.currentTime = 0;
+      expect(engine.attachGraphIfNeeded(h3.ctx, h3.masterGain, h3.whiteBuf, h3.pinkBuf, 0)).toBe(
+        true,
+      );
+      const h3DuckOps = h3.ctx.gains[0]!.gain.ops;
+      expect(
+        h3DuckOps.some(
+          (op) =>
+            op.op === 'linearRampToValueAtTime' &&
+            Math.abs(op.value - 0.25) < 1e-6 &&
+            Math.abs(op.time - 0.05) < 1e-6,
+        ),
+      ).toBe(true);
+      expect(
+        h3DuckOps.some(
+          (op) =>
+            op.op === 'linearRampToValueAtTime' &&
+            Math.abs(op.value - 1.0) < 1e-6 &&
+            Math.abs(op.time - 0.65) < 1e-6,
+        ),
+      ).toBe(true);
+      expect(h3DuckOps.every((op) => op.time < 10)).toBe(true);
+    });
+
+    it('[P2-5B] suspend() -> ctx1 closed -> getTelemetry() teardown resets suspended so setVolume() ramps cleanly on ctx2', () => {
+      const h1 = createHarness();
+      const h2 = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      stepSimulation(
+        engine,
+        h1.ctx,
+        h1.masterGain,
+        h1.whiteBuf,
+        h1.pinkBuf,
+        makeState({ phase: 'combat', tide: 4, combatIntensity: 0.8 }),
+        0,
+        0.3,
+        0.02,
+      );
+      expect(engine.getTelemetry().playing).toBe(true);
+
+      h1.ctx.currentTime = 1.0;
+      engine.suspend(1.0);
+      h1.ctx.state = 'closed';
+      expect(engine.getTelemetry().initialized).toBe(false);
+
+      h2.ctx.currentTime = 0;
+      expect(engine.attachGraphIfNeeded(h2.ctx, h2.masterGain, h2.whiteBuf, h2.pinkBuf, 0)).toBe(
+        true,
+      );
+      const busGain = h2.ctx.gains[1]!.gain;
+      const opsBeforeVol = busGain.ops.length;
+      expect(engine.setVolume(0.9)).toBeCloseTo(0.9, 6);
+      const volOps = busGain.ops.slice(opsBeforeVol);
+      expect(volOps.length).toBe(3);
+      expect(volOps[0]!.op).toBe('cancelScheduledValues');
+      expect(volOps[1]!.op).toBe('setValueAtTime');
+      expect(volOps[2]!.op).toBe('linearRampToValueAtTime');
+    });
   });
 
   describe('static hygiene invariants on src/audio/musicEngine.ts', () => {

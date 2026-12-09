@@ -3647,7 +3647,8 @@ export class AshtideScene extends Phaser.Scene {
   private preShieldedEntityShield = new Float32Array(64);
   private preShieldedEntityBypassHit = new Uint8Array(64);
   private preShieldedEntityCount = 0;
-  private bossPhaseChangedThisTick = false;
+  private bossPhaseChangedIds = new Int32Array(8);
+  private bossPhaseChangedCount = 0;
   private pouncedSkitterIds = new Int32Array(64);
   private pouncedSkitterCount = 0;
   private prePierceBlockShieldIds = new Int32Array(64);
@@ -4642,7 +4643,7 @@ export class AshtideScene extends Phaser.Scene {
                 this.preStepAsherCount = 0;
                 this.preShieldedAegisCount = 0;
                 this.preShieldedEntityCount = 0;
-                this.bossPhaseChangedThisTick = false;
+                this.bossPhaseChangedCount = 0;
                 this.pouncedSkitterCount = 0;
                 this.prePierceBlockShieldCount = 0;
                 this.preStepNonBossCount = 0;
@@ -5113,7 +5114,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.preShieldedEntityCount = 0;
-    this.bossPhaseChangedThisTick = false;
+    this.bossPhaseChangedCount = 0;
     this.pouncedSkitterCount = 0;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
@@ -5246,7 +5247,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.preShieldedEntityCount = 0;
-    this.bossPhaseChangedThisTick = false;
+    this.bossPhaseChangedCount = 0;
     this.pouncedSkitterCount = 0;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
@@ -5364,6 +5365,7 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.preShieldedAegisCount = 0;
     this.preShieldedEntityCount = 0;
+    this.bossPhaseChangedCount = 0;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.midTickDisplacedCount = 0;
@@ -5555,7 +5557,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private hasPouncedSkitterId(id: number): boolean {
-    if (!Number.isFinite(id)) {
+    if (typeof id !== 'number' || (id | 0) !== id) {
       return false;
     }
     const ids = this.pouncedSkitterIds;
@@ -5569,7 +5571,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private recordPouncedSkitterId(id: number): void {
-    if (!Number.isFinite(id)) {
+    if (typeof id !== 'number' || (id | 0) !== id) {
       return;
     }
     if (this.hasPouncedSkitterId(id)) {
@@ -5585,7 +5587,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private removePouncedSkitterId(id: number): void {
-    if (!Number.isFinite(id)) {
+    if (typeof id !== 'number' || (id | 0) !== id) {
       return;
     }
     const ids = this.pouncedSkitterIds;
@@ -5608,7 +5610,14 @@ export class AshtideScene extends Phaser.Scene {
     const pounceThresholdY = this.sim.world.defenseLineY - 170;
     for (let i = 0; i < ashers.length; i += 1) {
       const a = ashers[i];
-      if (!a || !Number.isFinite(a.id) || a.isBoss || a.hp <= 0 || a.kind !== 'flare-skitter') {
+      if (
+        !a ||
+        typeof a.id !== 'number' ||
+        (a.id | 0) !== a.id ||
+        a.isBoss ||
+        a.hp <= 0 ||
+        a.kind !== 'flare-skitter'
+      ) {
         continue;
       }
       if (a.y >= pounceThresholdY && !this.hasPouncedSkitterId(a.id)) {
@@ -5657,7 +5666,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private recordPreShieldedEntity(id: number, isBoss: boolean, shield: number): void {
-    if (!Number.isFinite(id)) {
+    if (typeof id !== 'number' || (id | 0) !== id) {
       return;
     }
     const safeShield = Number.isFinite(shield) ? Math.max(0, shield) : 0;
@@ -5699,7 +5708,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private findPreShieldedEntityIndex(id: number): number {
-    if (!Number.isFinite(id)) {
+    if (typeof id !== 'number' || (id | 0) !== id) {
       return -1;
     }
     const ids = this.preShieldedEntityIds;
@@ -5734,6 +5743,36 @@ export class AshtideScene extends Phaser.Scene {
     const flag: 1 | 2 = this.preShieldedEntityIsBoss[idx] === 1 ? 2 : 1;
     this.removePreShieldedEntityAt(idx);
     return flag;
+  }
+
+  private hasBossPhaseChangedId(id: number): boolean {
+    if (typeof id !== 'number' || (id | 0) !== id) {
+      return false;
+    }
+    const ids = this.bossPhaseChangedIds;
+    const count = this.bossPhaseChangedCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private recordBossPhaseChangedId(id: number): void {
+    if (typeof id !== 'number' || (id | 0) !== id) {
+      return;
+    }
+    if (this.hasBossPhaseChangedId(id)) {
+      return;
+    }
+    if (this.bossPhaseChangedCount >= this.bossPhaseChangedIds.length) {
+      const next = new Int32Array(this.bossPhaseChangedIds.length * 2);
+      next.set(this.bossPhaseChangedIds);
+      this.bossPhaseChangedIds = next;
+    }
+    this.bossPhaseChangedIds[this.bossPhaseChangedCount] = id;
+    this.bossPhaseChangedCount += 1;
   }
 
   private recordPrePierceBlockShieldId(id: number, x: number, y: number): void {
@@ -6104,7 +6143,7 @@ export class AshtideScene extends Phaser.Scene {
           this.ashlingShatterPool.triggerShieldShatter(a.x, a.y, a.radius);
         }
       }
-      if (this.preShieldedEntityCount > 0 && (!a.isBoss || !this.bossPhaseChangedThisTick)) {
+      if (this.preShieldedEntityCount > 0 && (!a.isBoss || !this.hasBossPhaseChangedId(a.id))) {
         const brokeKind = this.consumePreShieldedEntity(a.id);
         if (brokeKind !== 0) {
           this.soundEngine.playEnemyShieldBreak(brokeKind === 2);
@@ -8935,7 +8974,7 @@ export class AshtideScene extends Phaser.Scene {
       this.bannerSuppressedByDebut = false;
       this.preShieldedAegisCount = 0;
       this.preShieldedEntityCount = 0;
-      this.bossPhaseChangedThisTick = false;
+      this.bossPhaseChangedCount = 0;
       this.pouncedSkitterCount = 0;
       this.prePierceBlockShieldCount = 0;
       this.preStepNonBossCount = 0;
@@ -9386,7 +9425,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.preShieldedEntityCount = 0;
-    this.bossPhaseChangedThisTick = false;
+    this.bossPhaseChangedCount = 0;
     this.pouncedSkitterCount = 0;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
@@ -10708,7 +10747,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private consumeSimEvents(events: readonly SimEvent[]): boolean {
-    this.bossPhaseChangedThisTick = false;
+    this.bossPhaseChangedCount = 0;
     if (events.length === 0) {
       this.clearPreStepProjectiles(false);
       this.sameTickFireRayCount = 0;
@@ -11639,7 +11678,7 @@ export class AshtideScene extends Phaser.Scene {
       } else if (ev.type === 'upgrade_picked') {
         hasUpgradePicked = true;
       } else if (ev.type === 'boss_phase_change') {
-        this.bossPhaseChangedThisTick = true;
+        this.recordBossPhaseChangedId(ev.targetId);
         if (this.hitstopController.trigger('crit')) {
           triggeredHitstop = true;
         }
@@ -11863,7 +11902,9 @@ export class AshtideScene extends Phaser.Scene {
               if (shieldDmg > 0) {
                 const remainingShield = this.preShieldedEntityShield[shieldIdx]! - shieldDmg;
                 this.preShieldedEntityShield[shieldIdx] = remainingShield;
-                if (remainingShield <= 1e-3) {
+                const overflowedThroughShield =
+                  ev.bypassedShield !== true && Number.isFinite(ev.hpDamage) && ev.hpDamage > 0;
+                if (remainingShield <= 1e-3 || overflowedThroughShield) {
                   const isBossShield = this.preShieldedEntityIsBoss[shieldIdx] === 1;
                   this.removePreShieldedEntityAt(shieldIdx);
                   this.soundEngine.playEnemyShieldBreak(isBossShield);
@@ -12522,7 +12563,7 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'boss_phase_change': {
           hasBossPhaseChangeInBatch = true;
-          this.bossPhaseChangedThisTick = true;
+          this.recordBossPhaseChangedId(ev.targetId);
           if (this.preShieldedEntityCount > 0) {
             const shieldIdx = this.findPreShieldedEntityIndex(ev.targetId);
             if (shieldIdx >= 0) {
@@ -12995,7 +13036,7 @@ export class AshtideScene extends Phaser.Scene {
           this.bannerSuppressedByDebut = false;
           this.preShieldedAegisCount = 0;
           this.preShieldedEntityCount = 0;
-          this.bossPhaseChangedThisTick = false;
+          this.bossPhaseChangedCount = 0;
           this.pouncedSkitterCount = 0;
           this.prePierceBlockShieldCount = 0;
           this.preStepNonBossCount = 0;

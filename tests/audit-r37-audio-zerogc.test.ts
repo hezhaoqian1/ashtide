@@ -763,6 +763,7 @@ const ZERO_GC_COMBAT_METHODS = [
   'playFuelAirBlast(',
   'playBulwarkSlam(',
   'playPainShackleLink(',
+  'playTurretHit(',
 ] as const;
 
 afterEach(() => {
@@ -770,7 +771,7 @@ afterEach(() => {
 });
 
 describe('R37-B Audio Hot-Path Zero-GC Refactor ([R38-5a])', () => {
-  it('enforces zero inline tones[]/noises[]/filter object allocations across all 19 combat SFX methods', () => {
+  it('enforces zero inline tones[]/noises[]/filter object allocations across all 20 combat SFX methods', () => {
     const sourcePath = resolve(process.cwd(), 'src/audio/soundEngine.ts');
     const source = readFileSync(sourcePath, 'utf8');
 
