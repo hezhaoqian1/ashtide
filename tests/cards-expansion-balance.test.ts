@@ -2688,7 +2688,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(clusterInp.aimX).toBeGreaterThan(TURRET_X);
 
     // #45 Slag Contagion: prioritizes low-HP status-afflicted carrier near clean neighbors
-    const contState = makeB3State('ridgebreaker', ['ballistics-slag-contagion']);
+    const contState = makeB3State('ridgebreaker', ['chassis-quench-discharge', 'ballistics-slag-contagion']);
     contState.ashers = [
       makeAsher({ id: 450, x: TURRET_X - 110, y: 560, hp: 120, maxHp: 120 }),
       makeAsher({ id: 451, x: TURRET_X + 80, y: 410, hp: 24, maxHp: 120, snareTicksLeft: 90 }),
@@ -2759,8 +2759,8 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     ]);
     // 4a) slag_contagion + shred_resonance + cinderlet_detonate via live combat shots
     const combatTel = makeB3State('ridgebreaker', [
-      'ballistics-slag-contagion',
       'ballistics-shred-resonance',
+      'ballistics-slag-contagion',
       'ballistics-cluster-cinderlets',
     ]);
     combatTel.turret.spec = { ...combatTel.turret.spec, critChance: 1, spreadRad: 0, heatSpreadRad: 0 };
@@ -2888,7 +2888,10 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(shredHexerInp.aimY).toBe(260);
 
     // 1b) #45 Slag Contagion: Boss with active status + backline scorch-hexer -> aims at hexer, never starved on Boss
-    const contBossSpitterState = makeB3R2State('ridgebreaker', ['ballistics-slag-contagion']);
+    const contBossSpitterState = makeB3R2State('ridgebreaker', [
+      'chassis-quench-discharge',
+      'ballistics-slag-contagion',
+    ]);
     contBossSpitterState.ashers = [
       makeAsher({
         id: 6450,
@@ -2934,7 +2937,10 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(nearLineShredInp.aimX).toBe(TURRET_X - 90);
     expect(nearLineShredInp.aimY).toBe(620);
 
-    const nearLineContState = makeB3R2State('ridgebreaker', ['ballistics-slag-contagion']);
+    const nearLineContState = makeB3R2State('ridgebreaker', [
+      'chassis-quench-discharge',
+      'ballistics-slag-contagion',
+    ]);
     nearLineContState.ashers = [
       makeAsher({ id: 6453, x: TURRET_X - 90, y: 620, hp: 100, maxHp: 100 }),
       makeAsher({ id: 6454, x: TURRET_X + 90, y: 380, hp: 30, maxHp: 120, snareTicksLeft: 90 }),

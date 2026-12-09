@@ -1381,7 +1381,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     keepCombatOpen(sim);
     sim.tide = 2;
     expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam')).toBe(true);
-    expect(sim.cardMods.ventBarrierMax).toBe(48);
+    expect(sim.cardMods.ventBarrierMax).toBe(36);
     expect(sim.cardMods.ventBarrierHp).toBe(10);
     expect(sim.turret.spec.knockback).toBeCloseTo(10, 4); // 20 * 0.50
     expect(sim.expansionMods!.bulwarkDirectDamageMult).toBeCloseTo(0.92, 4);
@@ -1427,7 +1427,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(orderA.cardMods.ventBarrierMax).toBe(orderB.cardMods.ventBarrierMax);
 
     // 2. Trigger on >= 25 accumulated absorption + true Euclidean semicircle hitbox check!
-    sim.cardMods.ventBarrierHp = 48;
+    sim.cardMods.ventBarrierHp = 36;
     sim.expansionMods!.bulwarkAbsorbedAccum = 0;
     sim.expansionMods!.bulwarkCooldownTicks = 0;
     const victimNoResist = makeTestAsher({
@@ -1472,10 +1472,10 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     });
     sim.ashers.push(victimNoResist, victimHighResist, outOfRange, cornerOutsideSemicircle, breacher1);
 
-    // 1st breach absorbs 12 (< 15, barrier remains 36 > 0) -> NO slam yet
+    // 1st breach absorbs 12 (< 14, barrier remains 24 > 0) -> NO slam yet
     const evsFirst = stepSim(sim, { aimX: TURRET_X, aimY: 400, holdFire: false });
     expect(evsFirst.filter((e) => e.type === 'bulwark_slam').length).toBe(0);
-    expect(sim.cardMods.ventBarrierHp).toBeCloseTo(36, 2);
+    expect(sim.cardMods.ventBarrierHp).toBeCloseTo(24, 2);
     expect(sim.expansionMods!.bulwarkAbsorbedAccum).toBeCloseTo(12, 2);
 
     // 2nd breach absorbs 18 (total 30 >= 15, barrier remains 18) -> TRIGGERS bulwark_slam!
