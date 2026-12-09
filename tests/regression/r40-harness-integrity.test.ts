@@ -7287,17 +7287,24 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           makeHitstopStress(1.52, { finalTick: 1021 }),
         ]).comparable,
       ).toBe(false);
-      // ticksPerFrame = 2 boundaries: [1800, 2040] accepted, 1799 and 2041 rejected
+      // ticksPerFrame = 2 hitstop bounds: lower=max(0, measured-frozen)=900 (each non-frozen frame advances >= 1 tick),
+      // upper=(warmup+measured-frozen)*2=2040. Realistic partial-hitstop finalTick=1792 passes; 899 and 2041 rejected.
       expect(
         evaluateComparableMultiRunSpread([
-          makeHitstopStress(1.5, { ticksPerFrame: 2, finalTick: 1799 }),
-          makeHitstopStress(1.52, { ticksPerFrame: 2, finalTick: 1799 }),
+          makeHitstopStress(1.5, { ticksPerFrame: 2, finalTick: 899 }),
+          makeHitstopStress(1.52, { ticksPerFrame: 2, finalTick: 899 }),
         ]).comparable,
       ).toBe(false);
       expect(
         evaluateComparableMultiRunSpread([
-          makeHitstopStress(1.5, { ticksPerFrame: 2, finalTick: 1800 }),
-          makeHitstopStress(1.52, { ticksPerFrame: 2, finalTick: 1800 }),
+          makeHitstopStress(1.5, { ticksPerFrame: 2, finalTick: 900 }),
+          makeHitstopStress(1.52, { ticksPerFrame: 2, finalTick: 900 }),
+        ]).comparable,
+      ).toBe(true);
+      expect(
+        evaluateComparableMultiRunSpread([
+          makeHitstopStress(1.5, { ticksPerFrame: 2, finalTick: 1792 }),
+          makeHitstopStress(1.52, { ticksPerFrame: 2, finalTick: 1792 }),
         ]).comparable,
       ).toBe(true);
       expect(
@@ -7310,6 +7317,25 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         evaluateComparableMultiRunSpread([
           makeHitstopStress(1.5, { ticksPerFrame: 2, finalTick: 2041 }),
           makeHitstopStress(1.52, { ticksPerFrame: 2, finalTick: 2041 }),
+        ]).comparable,
+      ).toBe(false);
+      // ticksPerFrame = 3 hitstop bounds with frozen=0: [1000, 3360]; partial-hitstop 2500 passes, 999 and 3361 rejected.
+      expect(
+        evaluateComparableMultiRunSpread([
+          makeHitstopStress(1.5, { ticksPerFrame: 3, hitstopFrozenFrames: 0, finalTick: 2500 }),
+          makeHitstopStress(1.52, { ticksPerFrame: 3, hitstopFrozenFrames: 0, finalTick: 2500 }),
+        ]).comparable,
+      ).toBe(true);
+      expect(
+        evaluateComparableMultiRunSpread([
+          makeHitstopStress(1.5, { ticksPerFrame: 3, hitstopFrozenFrames: 0, finalTick: 999 }),
+          makeHitstopStress(1.52, { ticksPerFrame: 3, hitstopFrozenFrames: 0, finalTick: 999 }),
+        ]).comparable,
+      ).toBe(false);
+      expect(
+        evaluateComparableMultiRunSpread([
+          makeHitstopStress(1.5, { ticksPerFrame: 3, hitstopFrozenFrames: 0, finalTick: 3361 }),
+          makeHitstopStress(1.52, { ticksPerFrame: 3, hitstopFrozenFrames: 0, finalTick: 3361 }),
         ]).comparable,
       ).toBe(false);
       // All measured frames frozen: warmup=120 allows [1, 120] and rejects 121; warmup=0 rejects finalTick=1 (> 0)
@@ -7509,7 +7535,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
   });
 
   describe('[R52-B] Stress hitstop bounds, comparability/perf/heap/report parity, exported honesty validator & null-safe guards (R52-3, R52-4, R52-9, R52-10)', () => {
-    it('[R52-3] enforces stress noHitstop=false finalTick lower=(measured-frozen)*tpf and upper=(warmup+measured-frozen)*tpf bounds', () => {
+    it('[R52-3] enforces stress noHitstop=false finalTick lower=max(0,measured-frozen) and upper=(warmup+measured-frozen)*tpf bounds', () => {
       const makeStressHitstopReport = (
         p50: number,
         finalTick: number,
@@ -7610,11 +7636,11 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(aboveUpper.comparable).toBe(false);
       expect(aboveUpper.issues.some((e) => e.includes('finalTick=651'))).toBe(true);
 
-      // ticksPerFrame=2 => valid range [1060, 1300]
+      // ticksPerFrame=2 => valid range [530, 1300] (partial hitstop trigger/unfreeze frames advance 1 tick)
       expect(
         evaluateComparableMultiRunSpread([
-          makeStressHitstopReport(1.5, 1060, { ticksPerFrame: 2 }),
-          makeStressHitstopReport(1.52, 1060, { ticksPerFrame: 2 }),
+          makeStressHitstopReport(1.5, 530, { ticksPerFrame: 2 }),
+          makeStressHitstopReport(1.52, 530, { ticksPerFrame: 2 }),
         ]).comparable,
       ).toBe(true);
       expect(
@@ -7622,11 +7648,56 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           makeStressHitstopReport(1.5, 1059, { ticksPerFrame: 2 }),
           makeStressHitstopReport(1.52, 1059, { ticksPerFrame: 2 }),
         ]).comparable,
+      ).toBe(true);
+      expect(
+        evaluateComparableMultiRunSpread([
+          makeStressHitstopReport(1.5, 529, { ticksPerFrame: 2 }),
+          makeStressHitstopReport(1.52, 529, { ticksPerFrame: 2 }),
+        ]).comparable,
       ).toBe(false);
+      expect(
+        evaluateComparableMultiRunSpread([
+          makeStressHitstopReport(1.5, 1300, { ticksPerFrame: 2 }),
+          makeStressHitstopReport(1.52, 1300, { ticksPerFrame: 2 }),
+        ]).comparable,
+      ).toBe(true);
       expect(
         evaluateComparableMultiRunSpread([
           makeStressHitstopReport(1.5, 1301, { ticksPerFrame: 2 }),
           makeStressHitstopReport(1.52, 1301, { ticksPerFrame: 2 }),
+        ]).comparable,
+      ).toBe(false);
+      // ticksPerFrame=3, warmup=120, measured=1000, frozen=0 => valid range [1000, 3360]
+      expect(
+        evaluateComparableMultiRunSpread([
+          makeStressHitstopReport(1.5, 2500, {
+            ticksPerFrame: 3,
+            warmupFrames: 120,
+            measuredFrames: 1000,
+            hitstopFrozenFrames: 0,
+          }),
+          makeStressHitstopReport(1.52, 2500, {
+            ticksPerFrame: 3,
+            warmupFrames: 120,
+            measuredFrames: 1000,
+            hitstopFrozenFrames: 0,
+          }),
+        ]).comparable,
+      ).toBe(true);
+      expect(
+        evaluateComparableMultiRunSpread([
+          makeStressHitstopReport(1.5, 999, {
+            ticksPerFrame: 3,
+            warmupFrames: 120,
+            measuredFrames: 1000,
+            hitstopFrozenFrames: 0,
+          }),
+          makeStressHitstopReport(1.52, 999, {
+            ticksPerFrame: 3,
+            warmupFrames: 120,
+            measuredFrames: 1000,
+            hitstopFrozenFrames: 0,
+          }),
         ]).comparable,
       ).toBe(false);
     });
@@ -8128,9 +8199,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         expect(pairRes.alarms.some((a) => a.code === 'pair_provenance_mismatch')).toBe(true);
 
         expect(() => compareDeterminism(badRep, badRep), `compareDeterminism(${name})`).not.toThrow();
-        if (name !== 'empty-sections') {
-          expect(compareDeterminism(badRep, badRep).length).toBeGreaterThan(0);
-        }
+        expect(compareDeterminism(badRep, badRep).length, `compareDeterminism(${name}) must fail closed`).toBeGreaterThan(0);
 
         expect(() => formatRunSummary(name, badRep), `formatRunSummary(${name})`).not.toThrow();
         expect(formatRunSummary(name, badRep)).toContain(`[${name}]`);
@@ -8564,6 +8633,484 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       });
       expect(validateCoreSingleRunProvenance(zeroKillT1, 'ZeroKillT1')).toEqual([]);
       expect(validateRunReport('ZeroKillT1', zeroKillT1).ok).toBe(true);
+    });
+
+    it('[R52-B R4 / BLK-2] compareDeterminism sibling helpers fail closed on dual/mixed corrupt, sparse, non-plain, and Object.prototype-poisoned inputs', () => {
+      const baseReport = makeSampleRunReport();
+      const makeWithGameplay = (gOverride: Partial<PlaytestRunReport['gameplay']>): PlaytestRunReport => ({
+        ...baseReport,
+        gameplay: {
+          ...baseReport.gameplay,
+          ...gOverride,
+        },
+      });
+
+      const validDeathCtx: NonNullable<PlaytestRunReport['gameplay']['deathContext']> = {
+        tick: 9000,
+        tide: 8,
+        turretOverheated: false,
+        turretHeatRatio: 0.72,
+        throttleTier: 1,
+        activeAsherCount: 12,
+        reserveCount: 4,
+        activeByKind: { 'ash-dragger': 8, 'cinder-dart': 4 },
+        nearDefenseLineTop5: [
+          { kind: 'ash-dragger', simX: 250, simY: 780, hp: 20, shield: 0 },
+        ],
+        bossAlive: false,
+        bossDisplayName: null,
+        bossFormIndex: 0,
+        bossHpRatio: null,
+      };
+      // Positive controls: null deathContext and identical valid full deathContext pass cleanly
+      expect(compareDeterminism(makeWithGameplay({ deathContext: null }), makeWithGameplay({ deathContext: null }))).toEqual([]);
+      expect(
+        compareDeterminism(
+          makeWithGameplay({ deathContext: validDeathCtx }),
+          makeWithGameplay({ deathContext: { ...validDeathCtx, activeByKind: { ...validDeathCtx.activeByKind }, nearDefenseLineTop5: [{ ...validDeathCtx.nearDefenseLineTop5[0]! }] } }),
+        ),
+      ).toEqual([]);
+
+      const sparseArr1 = new Array<unknown>(1);
+      const sparseArr4 = new Array<unknown>(4);
+      const failClosedPairs: readonly [string, Partial<PlaytestRunReport['gameplay']>, Partial<PlaytestRunReport['gameplay']>][] = [
+        ['upgradesPicked-dual-null', { upgradesPicked: null as unknown as PlaytestRunReport['gameplay']['upgradesPicked'] }, { upgradesPicked: null as unknown as PlaytestRunReport['gameplay']['upgradesPicked'] }],
+        ['upgradesPicked-dual-undef', { upgradesPicked: undefined as unknown as PlaytestRunReport['gameplay']['upgradesPicked'] }, { upgradesPicked: undefined as unknown as PlaytestRunReport['gameplay']['upgradesPicked'] }],
+        ['upgradesPicked-dual-sparse', { upgradesPicked: sparseArr1 as PlaytestRunReport['gameplay']['upgradesPicked'] }, { upgradesPicked: sparseArr1 as PlaytestRunReport['gameplay']['upgradesPicked'] }],
+        ['upgradesPicked-dual-null-elem', { upgradesPicked: [null] as unknown as PlaytestRunReport['gameplay']['upgradesPicked'] }, { upgradesPicked: [null] as unknown as PlaytestRunReport['gameplay']['upgradesPicked'] }],
+        ['upgradesPicked-dual-empty-obj', { upgradesPicked: [{}] as unknown as PlaytestRunReport['gameplay']['upgradesPicked'] }, { upgradesPicked: [{}] as unknown as PlaytestRunReport['gameplay']['upgradesPicked'] }],
+        ['seenAshlingKinds-dual-null', { seenAshlingKinds: null as unknown as Record<string, number> }, { seenAshlingKinds: null as unknown as Record<string, number> }],
+        ['seenAshlingKinds-dual-undef', { seenAshlingKinds: undefined as unknown as Record<string, number> }, { seenAshlingKinds: undefined as unknown as Record<string, number> }],
+        ['offeredCardIds-dual-null', { offeredCardIds: null as unknown as Record<string, number> }, { offeredCardIds: null as unknown as Record<string, number> }],
+        ['offeredCardIds-dual-undef', { offeredCardIds: undefined as unknown as Record<string, number> }, { offeredCardIds: undefined as unknown as Record<string, number> }],
+        ['peakConcurrentByTide-dual-null', { peakConcurrentByTide: null as unknown as Record<string, number> }, { peakConcurrentByTide: null as unknown as Record<string, number> }],
+        ['numberMap-dual-null-val', { seenAshlingKinds: { 'ash-dragger': null as unknown as number } }, { seenAshlingKinds: { 'ash-dragger': null as unknown as number } }],
+        ['numberMap-dual-inf-val', { offeredCardIds: { card1: Number.POSITIVE_INFINITY } }, { offeredCardIds: { card1: Number.POSITIVE_INFINITY } }],
+        ['numberMap-dual-str-val', { peakConcurrentByTide: { '1': '12' as unknown as number } }, { peakConcurrentByTide: { '1': '12' as unknown as number } }],
+        ['bossEncounters-dual-null', { bossEncounters: null as unknown as PlaytestRunReport['gameplay']['bossEncounters'] }, { bossEncounters: null as unknown as PlaytestRunReport['gameplay']['bossEncounters'] }],
+        ['bossEncounters-dual-sparse', { bossEncounters: sparseArr1 as PlaytestRunReport['gameplay']['bossEncounters'] }, { bossEncounters: sparseArr1 as PlaytestRunReport['gameplay']['bossEncounters'] }],
+        ['bossEncounters-dual-null-elem', { bossEncounters: [null] as unknown as PlaytestRunReport['gameplay']['bossEncounters'] }, { bossEncounters: [null] as unknown as PlaytestRunReport['gameplay']['bossEncounters'] }],
+        ['tideTimeline-dual-null', { tideTimeline: null as unknown as PlaytestRunReport['gameplay']['tideTimeline'] }, { tideTimeline: null as unknown as PlaytestRunReport['gameplay']['tideTimeline'] }],
+        ['tideTimeline-dual-sparse', { tideTimeline: sparseArr1 as PlaytestRunReport['gameplay']['tideTimeline'] }, { tideTimeline: sparseArr1 as PlaytestRunReport['gameplay']['tideTimeline'] }],
+        ['tideTimeline-dual-null-elem', { tideTimeline: [null] as unknown as PlaytestRunReport['gameplay']['tideTimeline'] }, { tideTimeline: [null] as unknown as PlaytestRunReport['gameplay']['tideTimeline'] }],
+        ['tideTimeline-dual-bad-tiers', { tideTimeline: [{ ...makeSampleRunReport().gameplay.tideTimeline[0]!, throttleTierFrames: [1, null, 0, 0] as unknown as readonly [number, number, number, number] }] }, { tideTimeline: [{ ...makeSampleRunReport().gameplay.tideTimeline[0]!, throttleTierFrames: [1, null, 0, 0] as unknown as readonly [number, number, number, number] }] }],
+        ['throttleTierFrames-dual-null', { throttleTierFrames: null as unknown as readonly [number, number, number, number] }, { throttleTierFrames: null as unknown as readonly [number, number, number, number] }],
+        ['throttleTierFrames-dual-len3', { throttleTierFrames: [100, 200, 300] as unknown as readonly [number, number, number, number] }, { throttleTierFrames: [100, 200, 300] as unknown as readonly [number, number, number, number] }],
+        ['throttleTierFrames-dual-sparse', { throttleTierFrames: sparseArr4 as unknown as readonly [number, number, number, number] }, { throttleTierFrames: sparseArr4 as unknown as readonly [number, number, number, number] }],
+        ['throttleTierFrames-null-vs-zero', { throttleTierFrames: [0, null, 0, 0] as unknown as readonly [number, number, number, number] }, { throttleTierFrames: [0, 0, 0, 0] }],
+        ['throttleTierFrames-dual-null-slot', { throttleTierFrames: [0, null, 0, 0] as unknown as readonly [number, number, number, number] }, { throttleTierFrames: [0, null, 0, 0] as unknown as readonly [number, number, number, number] }],
+        ['throttleTierFrames-dual-neg', { throttleTierFrames: [-1, 0, 0, 0] }, { throttleTierFrames: [-1, 0, 0, 0] }],
+        ['throttleTierFrames-dual-float', { throttleTierFrames: [1.5, 0, 0, 0] }, { throttleTierFrames: [1.5, 0, 0, 0] }],
+        ['deathContext-dual-undef', { deathContext: undefined as unknown as null }, { deathContext: undefined as unknown as null }],
+        ['deathContext-dual-array', { deathContext: [] as unknown as null }, { deathContext: [] as unknown as null }],
+        ['deathContext-top5-dual-null', { deathContext: { ...validDeathCtx, nearDefenseLineTop5: null as unknown as readonly [] } }, { deathContext: { ...validDeathCtx, nearDefenseLineTop5: null as unknown as readonly [] } }],
+        ['deathContext-top5-dual-sparse', { deathContext: { ...validDeathCtx, nearDefenseLineTop5: sparseArr1 as PlaytestRunReport['gameplay']['deathContext'] extends infer D ? D extends { readonly nearDefenseLineTop5: infer T } ? T : never : never } }, { deathContext: { ...validDeathCtx, nearDefenseLineTop5: sparseArr1 as PlaytestRunReport['gameplay']['deathContext'] extends infer D ? D extends { readonly nearDefenseLineTop5: infer T } ? T : never : never } }],
+        ['deathContext-top5-dual-null-elem', { deathContext: { ...validDeathCtx, nearDefenseLineTop5: [null] as unknown as readonly [] } }, { deathContext: { ...validDeathCtx, nearDefenseLineTop5: [null] as unknown as readonly [] } }],
+        ['deathContext-activeByKind-dual-null', { deathContext: { ...validDeathCtx, activeByKind: null as unknown as Record<string, number> } }, { deathContext: { ...validDeathCtx, activeByKind: null as unknown as Record<string, number> } }],
+      ];
+
+      for (const [name, gA, gB] of failClosedPairs) {
+        let diffs: ReturnType<typeof compareDeterminism> = [];
+        expect(() => {
+          diffs = compareDeterminism(makeWithGameplay(gA), makeWithGameplay(gB));
+        }, `compareDeterminism(${name}) must not throw`).not.toThrow();
+        expect(
+          diffs.length,
+          `compareDeterminism(${name}) must fail closed with >=1 mismatch`,
+        ).toBeGreaterThan(0);
+      }
+
+      // empty-sections must fail closed across every sibling helper, not just appliedUpgrades
+      const emptySections = { gameplay: {}, performance: {}, environment: {} } as unknown as PlaytestRunReport;
+      const emptyDetFields = new Set(compareDeterminism(emptySections, emptySections).map((m) => m.field));
+      for (const requiredField of [
+        'throttleTierFrames',
+        'upgradesPicked',
+        'appliedUpgrades',
+        'preAppliedUpgrades',
+        'seenAshlingKinds',
+        'offeredCardIds',
+        'unrecognizedAshlingKinds',
+        'unrecognizedOfferedCardIds',
+        'peakConcurrentByTide',
+        'bossEncounters',
+        'tideTimeline',
+        'deathContext',
+      ]) {
+        expect(
+          emptyDetFields.has(requiredField),
+          `empty-sections compareDeterminism must report ${requiredField}`,
+        ).toBe(true);
+      }
+
+      // Prototype-poisoning checks across sparse arrays & missing record properties
+      const objProto = Object.prototype as Record<string, unknown>;
+      try {
+        Object.defineProperty(objProto, '0', {
+          value: 0,
+          configurable: true,
+          writable: true,
+        });
+        Object.defineProperty(objProto, 'cardId', {
+          value: 'poisoned-card',
+          configurable: true,
+          writable: true,
+        });
+        Object.defineProperty(objProto, 'throttleTierFrames', {
+          value: [100, 700, 200, 100],
+          configurable: true,
+          writable: true,
+        });
+        const sparseTiers = [1, 2, 3, 4] as unknown as [number, number, number, number];
+        delete (sparseTiers as unknown as Record<number, unknown>)[0];
+        expect(
+          compareDeterminism(
+            makeWithGameplay({ throttleTierFrames: sparseTiers }),
+            makeWithGameplay({ throttleTierFrames: [0, 2, 3, 4] }),
+          ).length,
+          'sparse throttleTierFrames[0] must not inherit Object.prototype["0"]',
+        ).toBeGreaterThan(0);
+
+        const missingCardIdPick = {
+          frame: 100,
+          tick: 100,
+          tide: 1,
+          slotIndex: 0,
+          draftKind: 'rule_card',
+          cardName: 'Test',
+        };
+        const fullPick = { ...missingCardIdPick, cardId: 'poisoned-card' };
+        expect(
+          compareDeterminism(
+            makeWithGameplay({ upgradesPicked: [missingCardIdPick] as unknown as PlaytestRunReport['gameplay']['upgradesPicked'] }),
+            makeWithGameplay({ upgradesPicked: [fullPick] as unknown as PlaytestRunReport['gameplay']['upgradesPicked'] }),
+          ).length,
+          'missing own cardId must not inherit Object.prototype.cardId',
+        ).toBeGreaterThan(0);
+
+        const { throttleTierFrames: _omitTiers, ...timelineWithoutTiers } =
+          makeSampleRunReport().gameplay.tideTimeline[0]!;
+        expect(
+          compareDeterminism(
+            makeWithGameplay({
+              tideTimeline: [timelineWithoutTiers] as unknown as PlaytestRunReport['gameplay']['tideTimeline'],
+            }),
+            makeWithGameplay({}),
+          ).length,
+          'missing own tideTimeline[0].throttleTierFrames must not inherit Object.prototype.throttleTierFrames',
+        ).toBeGreaterThan(0);
+      } finally {
+        delete objProto['0'];
+        delete objProto['cardId'];
+        delete objProto['throttleTierFrames'];
+      }
+    });
+
+    it('[R52-B R4 / BLK-3] validates performance.heapSummarySource strictly across all 5 validators and rejects raw undefined vs null mismatch', () => {
+      const validSources = ['performance_memory', 'cdp_timeline', 'none'] as const;
+      for (const src of validSources) {
+        const rep = makeSampleRunReport({ performance: { heapSummarySource: src } });
+        expect(validateCoreSingleRunProvenance(rep, `Src-${src}`)).toEqual([]);
+        expect(validateRunProvenance(rep, `Src-${src}`)).toEqual([]);
+        expect(validateRunReport(`Src-${src}`, rep).ok).toBe(true);
+        expect(evaluateComparableMultiRunSpread([rep, rep]).comparable).toBe(true);
+      }
+
+      const invalidSources: readonly [string, unknown][] = [
+        ['null', null],
+        ['undefined', undefined],
+        ['bogus-string', 'bogus'],
+        ['empty-string', ''],
+        ['number', 42],
+        ['null-proto', Object.create(null)],
+      ];
+      const baseDumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: { outcome: 'defeat', finalHp: 0, finalTide: 10 },
+      });
+      for (const [label, badSrc] of invalidSources) {
+        const rep = makeSampleRunReport({
+          performance: {
+            heapSummarySource: badSrc as PlaytestRunReport['performance']['heapSummarySource'],
+          },
+        });
+        expect(() => validateCoreSingleRunProvenance(rep, label)).not.toThrow();
+        expect(
+          validateCoreSingleRunProvenance(rep, label).some((e) => e.includes('heapSummarySource')),
+          `validateCoreSingleRunProvenance must reject heapSummarySource=${label}`,
+        ).toBe(true);
+        expect(
+          validateRunProvenance(rep, label).some((e) => e.includes('heapSummarySource')),
+          `validateRunProvenance must reject heapSummarySource=${label}`,
+        ).toBe(true);
+        const rr = validateRunReport(label, rep);
+        expect(rr.ok, `validateRunReport must reject heapSummarySource=${label}`).toBe(false);
+        expect(rr.errors.some((e) => e.includes('heapSummarySource'))).toBe(true);
+        const pairRes = evaluatePolicyPairGate(baseDumb, rep);
+        expect(pairRes.passed, `evaluatePolicyPairGate must reject heapSummarySource=${label}`).toBe(false);
+        expect(pairRes.alarms.some((a) => a.code === 'pair_provenance_mismatch')).toBe(true);
+        const sp = evaluateComparableMultiRunSpread([rep, rep]);
+        expect(sp.comparable, `evaluateComparableMultiRunSpread must reject dual heapSummarySource=${label}`).toBe(false);
+        expect(sp.issues.some((e) => e.includes('heapSummarySource'))).toBe(true);
+      }
+
+      // Raw undefined vs null must ALSO produce a mismatch line (no ?? null coalescing)
+      const undefRep = makeSampleRunReport({
+        performance: { heapSummarySource: undefined as unknown as PlaytestRunReport['performance']['heapSummarySource'] },
+      });
+      const nullRep = makeSampleRunReport({
+        performance: { heapSummarySource: null as unknown as PlaytestRunReport['performance']['heapSummarySource'] },
+      });
+      const rawMismatch = evaluateComparableMultiRunSpread([undefRep, nullRep]);
+      expect(rawMismatch.comparable).toBe(false);
+      expect(
+        rawMismatch.issues.some((e) => e.includes('performance.heapSummarySource mismatch')),
+        'undefined vs null must not coalesce via ?? null',
+      ).toBe(true);
+    });
+
+    it('[R52-B R4 / BLK-4] validatePlaytestDocHonesty never throws on non-string/null/malformed inputs or directory image targets (EISDIR)', () => {
+      const tmpRoot = mkdtempSync(join(tmpdir(), 'ashtide-r52-r4-honesty-'));
+      try {
+        const screensDir = join(tmpRoot, 'screens');
+        const docsDir = join(tmpRoot, 'docs');
+        const outsideDir = join(tmpRoot, 'outside-dir');
+        mkdirSync(screensDir, { recursive: true });
+        mkdirSync(docsDir, { recursive: true });
+        mkdirSync(outsideDir, { recursive: true });
+        // Directory disguised with .png suffix inside screensDir
+        mkdirSync(join(screensDir, '9bb4899-fake-dir.png'), { recursive: true });
+
+        const validPng = makeValidSyntheticPng(12_000);
+        for (let i = 1; i <= 7; i += 1) {
+          writeFileSync(join(screensDir, `9bb4899-shot-${i}.png`), validPng);
+        }
+
+        // 1. Non-string markdown
+        for (const badMd of [null, undefined, 123, {}, Object.create(null)] as unknown[]) {
+          let res: PlaytestDocHonestyResult | null = null;
+          expect(() => {
+            res = validatePlaytestDocHonesty(badMd as string, screensDir);
+          }).not.toThrow();
+          expect(res!.ok).toBe(false);
+          expect(res!.errors.length).toBeGreaterThan(0);
+        }
+
+        const totalCards = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+        const activeCards = totalCards - META_GATED_CARD_IDS.size;
+        const baseHeader = [
+          '# 灰潮报告（`github/main@9bb4899`）',
+          `> \`unlockAllCards=false\`（\`${activeCards}/${totalCards}\` 实时卡池），\`#10 燃爆疾虫\`、\`#11 灰巢重母\`、\`#12 焦炉撞角\`，\`spreadRatio = 4.2%\`。`,
+        ].join('\n\n');
+
+        // 2. Non-string / empty screensDir
+        for (const badDir of [null, undefined, '', '   ', 42, Object.create(null)] as unknown[]) {
+          let res: PlaytestDocHonestyResult | null = null;
+          expect(() => {
+            res = validatePlaytestDocHonesty(baseHeader, badDir as string);
+          }).not.toThrow();
+          expect(res!.ok).toBe(false);
+          expect(res!.errors.some((e) => e.includes('screensDir'))).toBe(true);
+        }
+
+        // 3. Non-plain options, non-string expectedMainCommit, invalid docDir
+        for (const badOpt of [null, [], 123] as unknown[]) {
+          let res: PlaytestDocHonestyResult | null = null;
+          expect(() => {
+            res = validatePlaytestDocHonesty(baseHeader, screensDir, badOpt as PlaytestDocHonestyOptions);
+          }).not.toThrow();
+          expect(res!.ok).toBe(false);
+          expect(res!.errors.some((e) => e.includes('options'))).toBe(true);
+        }
+
+        for (const badCommit of [null, 123, Object.create(null)] as unknown[]) {
+          let res: PlaytestDocHonestyResult | null = null;
+          expect(() => {
+            res = validatePlaytestDocHonesty(baseHeader, screensDir, {
+              expectedMainCommit: badCommit as string,
+            });
+          }).not.toThrow();
+          expect(res!.ok).toBe(false);
+          expect(res!.errors.some((e) => e.includes('expectedMainCommit'))).toBe(true);
+        }
+
+        for (const badDocDir of [null, '', '   ', 123, Object.create(null)] as unknown[]) {
+          let res: PlaytestDocHonestyResult | null = null;
+          expect(() => {
+            res = validatePlaytestDocHonesty(baseHeader, screensDir, {
+              docDir: badDocDir as string,
+            });
+          }).not.toThrow();
+          expect(res!.ok).toBe(false);
+          expect(res!.errors.some((e) => e.includes('docDir'))).toBe(true);
+        }
+
+        // 4. Directory image target BOTH inside screensDir AND outside screensDir (no EISDIR throw)
+        const dirImgMarkdown = [
+          baseHeader,
+          ...Array.from({ length: 7 }, (_, i) => `![shot ${i + 1}](../screens/9bb4899-shot-${i + 1}.png)`),
+          '![dir inside screens](../screens/9bb4899-fake-dir.png)',
+          '![dir outside screens](../outside-dir)',
+        ].join('\n\n');
+        let dirRes: PlaytestDocHonestyResult | null = null;
+        expect(() => {
+          dirRes = validatePlaytestDocHonesty(dirImgMarkdown, screensDir, {
+            docDir: docsDir,
+            requireFullExpansionRoster: true,
+          });
+        }).not.toThrow();
+        expect(dirRes!.ok).toBe(false);
+        expect(dirRes!.errors.some((e) => e.includes('9bb4899-fake-dir.png'))).toBe(true);
+        expect(dirRes!.errors.some((e) => e.includes('../outside-dir'))).toBe(true);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R52-B R4 / Polish 1-4] guards formatComparableMultiRunSpreadSummary, null-proto functions in arrays, strict perfByTide slices, and source-escaped FORBIDDEN_LEGACY_NAMES', () => {
+      // Polish 1: formatComparableMultiRunSpreadSummary null/malformed guards + bit-identical valid output
+      for (const badRes of [
+        null,
+        undefined,
+        [],
+        123,
+        {},
+        { comparable: null, spread: null, issues: null, simActiveSpread: null },
+        {
+          comparable: Object.create(null),
+          spread: {
+            count: Object.create(null),
+            min: Object.create(null),
+            median: Object.create(null),
+            max: Object.create(null),
+            spreadRatio: Number.NaN,
+            highVarianceWarning: Object.create(null),
+          },
+          issues: Object.create(null),
+          simActiveSpread: { count: 2, spreadRatio: Object.create(null) },
+        },
+      ] as unknown[]) {
+        let out = '';
+        expect(() => {
+          out = formatComparableMultiRunSpreadSummary(badRes as ComparableMultiRunSpreadResult);
+        }).not.toThrow();
+        expect(out).toContain('[MultiRunSpread]');
+      }
+
+      const validSpreadSummary = formatComparableMultiRunSpreadSummary({
+        comparable: true,
+        issues: [],
+        spread: {
+          count: 3,
+          min: 1.5,
+          median: 1.52,
+          max: 1.55,
+          spreadRatio: 0.0329,
+          highVarianceWarning: false,
+        },
+        simActiveSpread: {
+          count: 3,
+          min: 1.5,
+          median: 1.52,
+          max: 1.55,
+          spreadRatio: 0.0329,
+          highVarianceWarning: false,
+        },
+      });
+      expect(validSpreadSummary).toBe(
+        '[MultiRunSpread] comparable=true count=3 metric=combatFrameWorkMs.p50 min=1.5ms median=1.52ms max=1.55ms spreadRatio=3.3% highVarianceWarning=false issues=0 simActiveSpreadRatio=3.3%',
+      );
+
+      // Polish 2: formatSafeValue array preview handles null-prototype functions without throwing TypeError
+      const nullProtoFn = Object.setPrototypeOf(() => {}, null);
+      const fnArrayRep = makeSampleRunReport({
+        gameplay: {
+          throttleTierFrames: [nullProtoFn, 0, 0, 0] as unknown as readonly [number, number, number, number],
+        },
+      });
+      let throttleIssues: string[] = [];
+      expect(() => {
+        throttleIssues = validateThrottleAndRedlineConsistency(fnArrayRep, 'FnArray');
+      }).not.toThrow();
+      expect(throttleIssues.some((e) => e.includes('[function]'))).toBe(true);
+
+      // Polish 3: perfByTide validates tideKey (/^[1-9]\d*$/), peakConcurrent, simActiveCombatFrames <= combatFrames, simActiveFrameWorkMs
+      const makePerfTideBase = (
+        perfByTide: PlaytestRunReport['performance']['perfByTide'],
+      ): PlaytestRunReport =>
+        makeSampleRunReport({
+          gameplay: {
+            combatFrames: 1000,
+            measuredFrames: 1000,
+            redlineFrames: 750,
+            redlineFrameRatio: 0.75,
+            throttleTierFrames: [200, 600, 150, 50],
+          },
+          performance: {
+            measuredFrames: 1000,
+            frameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+            combatFrameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+            simActiveCombatFrameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+            perfByTide,
+          },
+        });
+
+      const validSlice = {
+        combatFrames: 1000,
+        frameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+        simActiveCombatFrames: 1000,
+        simActiveFrameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+        peakConcurrent: 25,
+      };
+      // Positive control: 100%-frozen tide slice (simActiveCombatFrames === 0 with zero stats) passes cleanly
+      const frozenSlice = makePerfTideBase({
+        '1': {
+          ...validSlice,
+          simActiveCombatFrames: 0,
+          simActiveFrameWorkMs: { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 },
+        },
+      });
+      expect(validateCoreSingleRunProvenance(frozenSlice, 'FrozenSliceOk')).toEqual([]);
+
+      const badPerfByTideCases: readonly [string, PlaytestRunReport['performance']['perfByTide'], string][] = [
+        ['key-zero', { '0': validSlice }, 'perfByTide key'],
+        ['key-leading-zero', { '01': validSlice }, 'perfByTide key'],
+        ['key-negative', { '-1': validSlice }, 'perfByTide key'],
+        ['key-non-numeric', { foo: validSlice }, 'perfByTide key'],
+        ['peak-neg', { '1': { ...validSlice, peakConcurrent: -1 } }, 'peakConcurrent'],
+        ['peak-float', { '1': { ...validSlice, peakConcurrent: 12.5 } }, 'peakConcurrent'],
+        ['peak-missing', { '1': { ...validSlice, peakConcurrent: undefined as unknown as number } }, 'peakConcurrent'],
+        ['simActiveFrames-gt-combat', { '1': { ...validSlice, simActiveCombatFrames: 1001, simActiveFrameWorkMs: { ...validSlice.simActiveFrameWorkMs, count: 1001 } } }, 'simActiveCombatFrames'],
+        ['simActiveFrames-missing', { '1': { ...validSlice, simActiveCombatFrames: undefined as unknown as number } }, 'simActiveCombatFrames'],
+        ['simActiveFw-count-mismatch', { '1': { ...validSlice, simActiveFrameWorkMs: { ...validSlice.simActiveFrameWorkMs, count: 999 } } }, 'simActiveFrameWorkMs'],
+        ['simActiveFw-missing', { '1': { ...validSlice, simActiveFrameWorkMs: undefined as unknown as PlaytestRunReport['performance']['frameWorkMs'] } }, 'simActiveFrameWorkMs'],
+      ];
+      for (const [name, pbt, expectedSub] of badPerfByTideCases) {
+        const rep = makePerfTideBase(pbt);
+        const issues = validateCoreSingleRunProvenance(rep, name);
+        expect(
+          issues.some((e) => e.includes(expectedSub)),
+          `perfByTide(${name}) must flag "${expectedSub}" (got: ${issues.join(' | ')})`,
+        ).toBe(true);
+        expect(validateRunReport(name, rep).ok, `validateRunReport(${name}) must reject`).toBe(false);
+      }
+
+      // Polish 4: tools/playtest/stats.ts source never embeds ANY deprecated legacy name verbatim
+      const statsSrc = readFileSync(join(getProjectRoot(), 'tools', 'playtest', 'stats.ts'), 'utf8');
+      const escapedLegacyNames = [
+        '\u7206\u70ed\u6f5c\u86db',
+        '\u6f5c\u86db',
+        '\u88c2\u6838\u70ec\u5de2\u6bcd\u866b',
+        '\u88c2\u6838\u00b7\u70ec\u5de2\u6bcd\u866b',
+        '\u70ec\u5de2\u6bcd\u866b',
+        '\u78d0\u7532\u7194\u6e23\u76fe\u536b',
+        '\u78d0\u7532\u00b7\u7194\u6e23\u76fe\u536b',
+        '\u7194\u6e23\u76fe\u536b',
+        '\u4f59\u70ec\u8fdc\u5410',
+      ];
+      for (const legacy of escapedLegacyNames) {
+        expect(statsSrc.includes(legacy), `stats.ts must not embed legacy name verbatim`).toBe(false);
+      }
     });
   });
 });

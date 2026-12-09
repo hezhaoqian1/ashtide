@@ -982,18 +982,45 @@ export function formatMultiRunSpreadSummary(
   return `[MultiRunSpread] count=${spread.count} metric=combatFrameWorkMs.p50 min=${spread.min}ms median=${spread.median}ms max=${spread.max}ms spreadRatio=${spreadPct} highVarianceWarning=${String(spread.highVarianceWarning)}`;
 }
 
+function formatSpreadRatioPct(raw: unknown): string {
+  if (typeof raw !== 'number') {
+    return 'n/a';
+  }
+  if (Number.isFinite(raw)) {
+    return `${(raw * 100).toFixed(1)}%`;
+  }
+  return Number.isNaN(raw) ? 'n/a' : String(raw);
+}
+
 export function formatComparableMultiRunSpreadSummary(
   result: ComparableMultiRunSpreadResult,
 ): string {
-  const { spread, simActiveSpread } = result;
-  const spreadPct = Number.isFinite(spread.spreadRatio)
-    ? `${(spread.spreadRatio * 100).toFixed(1)}%`
-    : 'Infinity';
+  if (!isPlainRecord(result)) {
+    const kind = result === null ? 'null' : Array.isArray(result) ? 'array' : typeof result;
+    return `[MultiRunSpread] <invalid result: ${kind}>`;
+  }
+  const spread = isPlainRecord(result['spread']) ? result['spread'] : null;
+  const simActiveSpread = isPlainRecord(result['simActiveSpread'])
+    ? result['simActiveSpread']
+    : null;
+  const rawIssues = result['issues'];
+  const issuesCount = Array.isArray(rawIssues) ? String(rawIssues.length) : 'n/a';
+  const countLabel = spread !== null ? safeScalarString(spread['count'] ?? 'n/a') : 'n/a';
+  const minLabel = spread !== null ? safeScalarString(spread['min'] ?? 'n/a') : 'n/a';
+  const medianLabel = spread !== null ? safeScalarString(spread['median'] ?? 'n/a') : 'n/a';
+  const maxLabel = spread !== null ? safeScalarString(spread['max'] ?? 'n/a') : 'n/a';
+  const spreadPct = spread !== null ? formatSpreadRatioPct(spread['spreadRatio']) : 'n/a';
+  const highVarLabel =
+    spread !== null ? safeScalarString(spread['highVarianceWarning'] ?? 'n/a') : 'n/a';
+  const simActiveCount = simActiveSpread !== null ? simActiveSpread['count'] : undefined;
   const simActiveNote =
-    simActiveSpread !== undefined && simActiveSpread.count >= 2
-      ? ` simActiveSpreadRatio=${Number.isFinite(simActiveSpread.spreadRatio) ? `${(simActiveSpread.spreadRatio * 100).toFixed(1)}%` : 'Infinity'}`
+    simActiveSpread !== null &&
+    typeof simActiveCount === 'number' &&
+    Number.isFinite(simActiveCount) &&
+    simActiveCount >= 2
+      ? ` simActiveSpreadRatio=${formatSpreadRatioPct(simActiveSpread['spreadRatio'])}`
       : '';
-  return `[MultiRunSpread] comparable=${String(result.comparable)} count=${spread.count} metric=combatFrameWorkMs.p50 min=${spread.min}ms median=${spread.median}ms max=${spread.max}ms spreadRatio=${spreadPct} highVarianceWarning=${String(spread.highVarianceWarning)} issues=${result.issues.length}${simActiveNote}`;
+  return `[MultiRunSpread] comparable=${safeScalarString(result['comparable'])} count=${countLabel} metric=combatFrameWorkMs.p50 min=${minLabel}ms median=${medianLabel}ms max=${maxLabel}ms spreadRatio=${spreadPct} highVarianceWarning=${highVarLabel} issues=${issuesCount}${simActiveNote}`;
 }
 
 function writeJsonReport(outPath: string, data: PlaytestRunReport | DeterminismVerificationReport): void {

@@ -1,5 +1,5 @@
 /// <reference path="./node-env.d.ts" />
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -383,9 +383,11 @@ function formatSafeValue(value: unknown): string {
               ? 'undefined'
               : typeof entry === 'symbol'
                 ? entry.toString()
-                : typeof entry === 'object'
-                  ? '[object]'
-                  : String(entry),
+                : typeof entry === 'function'
+                  ? '[function]'
+                  : typeof entry === 'object'
+                    ? '[object]'
+                    : String(entry),
         );
       }
     }
@@ -1147,6 +1149,11 @@ export function validateCoreSingleRunProvenance(
     let allSliceCountsValid = true;
     for (let ti = 0; ti < tideKeys.length; ti += 1) {
       const tideKey = tideKeys[ti]!;
+      if (!/^[1-9]\d*$/.test(tideKey)) {
+        issues.push(
+          `${label}: performance.perfByTide key "${tideKey}" is invalid (must be canonical positive-integer string /^[1-9]\\d*$/)`,
+        );
+      }
       const slice: unknown = rawPerfByTide[tideKey];
       if (!isPlainObject(slice)) {
         issues.push(
@@ -1155,7 +1162,9 @@ export function validateCoreSingleRunProvenance(
         allSliceCountsValid = false;
         continue;
       }
-      const sliceCombatFrames = slice['combatFrames'];
+      const readSliceOwn = (key: string): unknown =>
+        Object.prototype.hasOwnProperty.call(slice, key) ? slice[key] : undefined;
+      const sliceCombatFrames = readSliceOwn('combatFrames');
       const validSliceCombatFrames = isValidNonNegativeInt(sliceCombatFrames);
       if (!validSliceCombatFrames) {
         issues.push(
@@ -1167,11 +1176,38 @@ export function validateCoreSingleRunProvenance(
       }
       issues.push(
         ...validateFrameWorkStats(
-          slice['frameWorkMs'] as PercentileStats | null | undefined,
+          readSliceOwn('frameWorkMs') as PercentileStats | null | undefined,
           `${label}: performance.perfByTide[${tideKey}].frameWorkMs`,
           {
             requirePositiveCount: validSliceCombatFrames && sliceCombatFrames > 0,
             ...(validSliceCombatFrames ? { expectedCount: sliceCombatFrames } : {}),
+          },
+        ),
+      );
+      const slicePeakConcurrent = readSliceOwn('peakConcurrent');
+      if (!isValidNonNegativeInt(slicePeakConcurrent)) {
+        issues.push(
+          `${label}: performance.perfByTide[${tideKey}].peakConcurrent=${formatSafeValue(slicePeakConcurrent)} (must be finite non-negative integer)`,
+        );
+      }
+      const sliceSimActiveFrames = readSliceOwn('simActiveCombatFrames');
+      const validSliceSimActiveFrames = isValidNonNegativeInt(sliceSimActiveFrames);
+      if (!validSliceSimActiveFrames) {
+        issues.push(
+          `${label}: performance.perfByTide[${tideKey}].simActiveCombatFrames=${formatSafeValue(sliceSimActiveFrames)} (must be finite non-negative integer)`,
+        );
+      } else if (validSliceCombatFrames && sliceSimActiveFrames > sliceCombatFrames) {
+        issues.push(
+          `${label}: performance.perfByTide[${tideKey}].simActiveCombatFrames=${sliceSimActiveFrames} exceeds combatFrames=${sliceCombatFrames}`,
+        );
+      }
+      issues.push(
+        ...validateFrameWorkStats(
+          readSliceOwn('simActiveFrameWorkMs') as PercentileStats | null | undefined,
+          `${label}: performance.perfByTide[${tideKey}].simActiveFrameWorkMs`,
+          {
+            requirePositiveCount: validSliceSimActiveFrames && sliceSimActiveFrames > 0,
+            ...(validSliceSimActiveFrames ? { expectedCount: sliceSimActiveFrames } : {}),
           },
         ),
       );
@@ -1227,6 +1263,16 @@ export function validateCoreSingleRunProvenance(
   } else if (hasFiniteDelta) {
     issues.push(
       `${label}: performance.cdpRetainedDeltaMb=${retainedDelta} must be null when cdpPostGcStartMb=${formatSafeValue(postGcStart)} or cdpPostGcEndMb=${formatSafeValue(postGcEnd)} is missing`,
+    );
+  }
+
+  if (
+    p.heapSummarySource !== 'performance_memory' &&
+    p.heapSummarySource !== 'cdp_timeline' &&
+    p.heapSummarySource !== 'none'
+  ) {
+    issues.push(
+      `${label}: performance.heapSummarySource=${formatSafeValue(p.heapSummarySource)} (must be performance_memory, cdp_timeline, or none)`,
     );
   }
 
@@ -1575,9 +1621,10 @@ export function evaluateComparableMultiRunSpread(
         Number.isInteger(r.ticksPerFrame) &&
         r.ticksPerFrame >= 1
       ) {
-        const minExpectedTick =
-          Math.max(0, r.performance.measuredFrames - r.performance.hitstopFrozenFrames) *
-          r.ticksPerFrame;
+        const minExpectedTick = Math.max(
+          0,
+          r.performance.measuredFrames - r.performance.hitstopFrozenFrames,
+        );
         const maxExpectedTick =
           Math.max(
             0,
@@ -1587,7 +1634,7 @@ export function evaluateComparableMultiRunSpread(
           ) * r.ticksPerFrame;
         if (r.gameplay.finalTick < minExpectedTick) {
           issues.push(
-            `run[${i}]: gameplay.finalTick=${r.gameplay.finalTick} (< ${minExpectedTick} = max(0, measuredFrames=${r.performance.measuredFrames} - hitstopFrozenFrames=${r.performance.hitstopFrozenFrames}) * ticksPerFrame=${r.ticksPerFrame} in stress hitstop mode)`,
+            `run[${i}]: gameplay.finalTick=${r.gameplay.finalTick} (< ${minExpectedTick} = max(0, measuredFrames=${r.performance.measuredFrames} - hitstopFrozenFrames=${r.performance.hitstopFrozenFrames}) in stress hitstop mode; each non-frozen combat frame advances >= 1 tick)`,
           );
         } else if (r.gameplay.finalTick > maxExpectedTick) {
           issues.push(
@@ -1764,8 +1811,8 @@ export function evaluateComparableMultiRunSpread(
       );
       checkField(
         'performance.heapSummarySource',
-        base.performance.heapSummarySource ?? null,
-        cur.performance.heapSummarySource ?? null,
+        base.performance.heapSummarySource,
+        cur.performance.heapSummarySource,
       );
       if (base.noHitstop === false && cur.noHitstop === false) {
         checkField(
@@ -1929,6 +1976,113 @@ export function computeHeapSummary(
   };
 }
 
+function isValidDeterminismScalar(value: unknown): boolean {
+  return (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    (typeof value === 'number' && Number.isFinite(value))
+  );
+}
+
+function compareOwnScalarField(
+  mismatches: DeterminismMismatch[],
+  path: string,
+  left: Record<string, unknown>,
+  right: Record<string, unknown>,
+  key: string,
+): void {
+  const leftHasOwn = Object.prototype.hasOwnProperty.call(left, key);
+  const rightHasOwn = Object.prototype.hasOwnProperty.call(right, key);
+  if (!leftHasOwn || !rightHasOwn) {
+    mismatches.push({
+      field: `${path}.${key}`,
+      run1: leftHasOwn ? left[key] : '<missing>',
+      run2: rightHasOwn ? right[key] : '<missing>',
+    });
+    return;
+  }
+  const lv = left[key];
+  const rv = right[key];
+  const lValid = isValidDeterminismScalar(lv);
+  const rValid = isValidDeterminismScalar(rv);
+  if (!lValid || !rValid) {
+    mismatches.push({
+      field: `${path}.${key}`,
+      run1: lValid ? lv : `<invalid:${formatSafeValue(lv)}>`,
+      run2: rValid ? rv : `<invalid:${formatSafeValue(rv)}>`,
+    });
+    return;
+  }
+  if (lv !== rv) {
+    mismatches.push({
+      field: `${path}.${key}`,
+      run1: lv,
+      run2: rv,
+    });
+  }
+}
+
+function compareThrottleTierFrames(
+  field: string,
+  a: unknown,
+  b: unknown,
+): readonly DeterminismMismatch[] {
+  const aIsArr = Array.isArray(a);
+  const bIsArr = Array.isArray(b);
+  if (!aIsArr || !bIsArr) {
+    return [
+      {
+        field,
+        run1: aIsArr ? a : `<non-array:${formatSafeValue(a)}>`,
+        run2: bIsArr ? b : `<non-array:${formatSafeValue(b)}>`,
+      },
+    ];
+  }
+  if (a.length !== 4 || b.length !== 4) {
+    return [
+      {
+        field: `${field}.length`,
+        run1: a.length,
+        run2: b.length,
+      },
+    ];
+  }
+  const mismatches: DeterminismMismatch[] = [];
+  for (let t = 0; t < 4; t += 1) {
+    const aHasOwn = Object.prototype.hasOwnProperty.call(a, t);
+    const bHasOwn = Object.prototype.hasOwnProperty.call(b, t);
+    if (!aHasOwn || !bHasOwn) {
+      mismatches.push({
+        field: `${field}[${t}]`,
+        run1: aHasOwn ? formatSafeValue(a[t]) : '<sparse-hole>',
+        run2: bHasOwn ? formatSafeValue(b[t]) : '<sparse-hole>',
+      });
+      continue;
+    }
+    const v1: unknown = a[t];
+    const v2: unknown = b[t];
+    const v1Valid = isValidNonNegativeInt(v1);
+    const v2Valid = isValidNonNegativeInt(v2);
+    if (!v1Valid || !v2Valid) {
+      mismatches.push({
+        field: `${field}[${t}]`,
+        run1: v1Valid ? v1 : `<invalid:${formatSafeValue(v1)}>`,
+        run2: v2Valid ? v2 : `<invalid:${formatSafeValue(v2)}>`,
+      });
+      continue;
+    }
+    if (v1 !== v2) {
+      mismatches.push({
+        field: `${field}[${t}]`,
+        run1: v1,
+        run2: v2,
+      });
+    }
+  }
+  return mismatches;
+}
+
 function compareUpgradePicks(
   a: readonly UpgradePickRecord[] | null | undefined,
   b: readonly UpgradePickRecord[] | null | undefined,
@@ -1936,7 +2090,13 @@ function compareUpgradePicks(
   const aIsArr = Array.isArray(a);
   const bIsArr = Array.isArray(b);
   if (!aIsArr || !bIsArr) {
-    return aIsArr === bIsArr ? [] : [{ field: 'upgradesPicked', run1: a ?? null, run2: b ?? null }];
+    return [
+      {
+        field: 'upgradesPicked',
+        run1: aIsArr ? a : `<non-array:${formatSafeValue(a)}>`,
+        run2: bIsArr ? b : `<non-array:${formatSafeValue(b)}>`,
+      },
+    ];
   }
   const mismatches: DeterminismMismatch[] = [];
   if (a.length !== b.length) {
@@ -1947,33 +2107,38 @@ function compareUpgradePicks(
     });
     return mismatches;
   }
+  const fields: readonly (keyof UpgradePickRecord)[] = [
+    'frame',
+    'tick',
+    'tide',
+    'slotIndex',
+    'draftKind',
+    'cardId',
+    'cardName',
+  ];
   for (let i = 0; i < a.length; i += 1) {
-    const left: unknown = Object.prototype.hasOwnProperty.call(a, i) ? a[i] : undefined;
-    const right: unknown = Object.prototype.hasOwnProperty.call(b, i) ? b[i] : undefined;
-    if (!isPlainObject(left) || !isPlainObject(right)) {
-      if (left !== right) {
-        mismatches.push({ field: `upgradesPicked[${i}]`, run1: left ?? null, run2: right ?? null });
-      }
+    const aHasOwn = Object.prototype.hasOwnProperty.call(a, i);
+    const bHasOwn = Object.prototype.hasOwnProperty.call(b, i);
+    if (!aHasOwn || !bHasOwn) {
+      mismatches.push({
+        field: `upgradesPicked[${i}]`,
+        run1: aHasOwn ? formatSafeValue(a[i]) : '<sparse-hole>',
+        run2: bHasOwn ? formatSafeValue(b[i]) : '<sparse-hole>',
+      });
       continue;
     }
-    const fields: readonly (keyof UpgradePickRecord)[] = [
-      'frame',
-      'tick',
-      'tide',
-      'slotIndex',
-      'draftKind',
-      'cardId',
-      'cardName',
-    ];
+    const left: unknown = a[i];
+    const right: unknown = b[i];
+    if (!isPlainObject(left) || !isPlainObject(right)) {
+      mismatches.push({
+        field: `upgradesPicked[${i}]`,
+        run1: isPlainObject(left) ? left : `<non-object:${formatSafeValue(left)}>`,
+        run2: isPlainObject(right) ? right : `<non-object:${formatSafeValue(right)}>`,
+      });
+      continue;
+    }
     for (let f = 0; f < fields.length; f += 1) {
-      const key = fields[f]!;
-      if (left[key] !== right[key]) {
-        mismatches.push({
-          field: `upgradesPicked[${i}].${key}`,
-          run1: left[key],
-          run2: right[key],
-        });
-      }
+      compareOwnScalarField(mismatches, `upgradesPicked[${i}]`, left, right, fields[f]!);
     }
   }
   return mismatches;
@@ -1987,7 +2152,13 @@ function compareNumberMap(
   const aObj = isPlainObject(a) ? a : null;
   const bObj = isPlainObject(b) ? b : null;
   if (aObj === null || bObj === null) {
-    return aObj === bObj ? [] : [{ field: prefix, run1: a ?? null, run2: b ?? null }];
+    return [
+      {
+        field: prefix,
+        run1: aObj !== null ? aObj : `<non-object:${formatSafeValue(a)}>`,
+        run2: bObj !== null ? bObj : `<non-object:${formatSafeValue(b)}>`,
+      },
+    ];
   }
   const mismatches: DeterminismMismatch[] = [];
   const allKeys = Array.from(new Set([...Object.keys(aObj), ...Object.keys(bObj)])).sort((x, y) => {
@@ -2000,13 +2171,33 @@ function compareNumberMap(
   });
   for (let i = 0; i < allKeys.length; i += 1) {
     const key = allKeys[i]!;
-    const aVal = Object.prototype.hasOwnProperty.call(aObj, key) ? aObj[key] : undefined;
-    const bVal = Object.prototype.hasOwnProperty.call(bObj, key) ? bObj[key] : undefined;
+    const aHasOwn = Object.prototype.hasOwnProperty.call(aObj, key);
+    const bHasOwn = Object.prototype.hasOwnProperty.call(bObj, key);
+    const aVal: unknown = aHasOwn ? aObj[key] : undefined;
+    const bVal: unknown = bHasOwn ? bObj[key] : undefined;
+    const aValid = aHasOwn && typeof aVal === 'number' && Number.isFinite(aVal);
+    const bValid = bHasOwn && typeof bVal === 'number' && Number.isFinite(bVal);
+    if (!aHasOwn || !bHasOwn) {
+      mismatches.push({
+        field: `${prefix}.${key}`,
+        run1: aHasOwn ? (aValid ? aVal : `<invalid:${formatSafeValue(aVal)}>`) : null,
+        run2: bHasOwn ? (bValid ? bVal : `<invalid:${formatSafeValue(bVal)}>`) : null,
+      });
+      continue;
+    }
+    if (!aValid || !bValid) {
+      mismatches.push({
+        field: `${prefix}.${key}`,
+        run1: aValid ? aVal : `<invalid:${formatSafeValue(aVal)}>`,
+        run2: bValid ? bVal : `<invalid:${formatSafeValue(bVal)}>`,
+      });
+      continue;
+    }
     if (aVal !== bVal) {
       mismatches.push({
         field: `${prefix}.${key}`,
-        run1: aVal ?? null,
-        run2: bVal ?? null,
+        run1: aVal,
+        run2: bVal,
       });
     }
   }
@@ -2020,7 +2211,13 @@ function compareBossEncounters(
   const aIsArr = Array.isArray(a);
   const bIsArr = Array.isArray(b);
   if (!aIsArr || !bIsArr) {
-    return aIsArr === bIsArr ? [] : [{ field: 'bossEncounters', run1: a ?? null, run2: b ?? null }];
+    return [
+      {
+        field: 'bossEncounters',
+        run1: aIsArr ? a : `<non-array:${formatSafeValue(a)}>`,
+        run2: bIsArr ? b : `<non-array:${formatSafeValue(b)}>`,
+      },
+    ];
   }
   const mismatches: DeterminismMismatch[] = [];
   if (a.length !== b.length) {
@@ -2041,23 +2238,28 @@ function compareBossEncounters(
     'maxFormSeen',
   ];
   for (let i = 0; i < a.length; i += 1) {
-    const left: unknown = Object.prototype.hasOwnProperty.call(a, i) ? a[i] : undefined;
-    const right: unknown = Object.prototype.hasOwnProperty.call(b, i) ? b[i] : undefined;
+    const aHasOwn = Object.prototype.hasOwnProperty.call(a, i);
+    const bHasOwn = Object.prototype.hasOwnProperty.call(b, i);
+    if (!aHasOwn || !bHasOwn) {
+      mismatches.push({
+        field: `bossEncounters[${i}]`,
+        run1: aHasOwn ? formatSafeValue(a[i]) : '<sparse-hole>',
+        run2: bHasOwn ? formatSafeValue(b[i]) : '<sparse-hole>',
+      });
+      continue;
+    }
+    const left: unknown = a[i];
+    const right: unknown = b[i];
     if (!isPlainObject(left) || !isPlainObject(right)) {
-      if (left !== right) {
-        mismatches.push({ field: `bossEncounters[${i}]`, run1: left ?? null, run2: right ?? null });
-      }
+      mismatches.push({
+        field: `bossEncounters[${i}]`,
+        run1: isPlainObject(left) ? left : `<non-object:${formatSafeValue(left)}>`,
+        run2: isPlainObject(right) ? right : `<non-object:${formatSafeValue(right)}>`,
+      });
       continue;
     }
     for (let f = 0; f < fields.length; f += 1) {
-      const key = fields[f]!;
-      if (left[key] !== right[key]) {
-        mismatches.push({
-          field: `bossEncounters[${i}].${key}`,
-          run1: left[key],
-          run2: right[key],
-        });
-      }
+      compareOwnScalarField(mismatches, `bossEncounters[${i}]`, left, right, fields[f]!);
     }
   }
   return mismatches;
@@ -2070,7 +2272,13 @@ function compareTideTimeline(
   const aIsArr = Array.isArray(a);
   const bIsArr = Array.isArray(b);
   if (!aIsArr || !bIsArr) {
-    return aIsArr === bIsArr ? [] : [{ field: 'tideTimeline', run1: a ?? null, run2: b ?? null }];
+    return [
+      {
+        field: 'tideTimeline',
+        run1: aIsArr ? a : `<non-array:${formatSafeValue(a)}>`,
+        run2: bIsArr ? b : `<non-array:${formatSafeValue(b)}>`,
+      },
+    ];
   }
   const mismatches: DeterminismMismatch[] = [];
   if (a.length !== b.length) {
@@ -2096,38 +2304,45 @@ function compareTideTimeline(
     'overheatedFrames',
   ];
   for (let i = 0; i < a.length; i += 1) {
-    const left: unknown = Object.prototype.hasOwnProperty.call(a, i) ? a[i] : undefined;
-    const right: unknown = Object.prototype.hasOwnProperty.call(b, i) ? b[i] : undefined;
+    const aHasOwn = Object.prototype.hasOwnProperty.call(a, i);
+    const bHasOwn = Object.prototype.hasOwnProperty.call(b, i);
+    if (!aHasOwn || !bHasOwn) {
+      mismatches.push({
+        field: `tideTimeline[${i}]`,
+        run1: aHasOwn ? formatSafeValue(a[i]) : '<sparse-hole>',
+        run2: bHasOwn ? formatSafeValue(b[i]) : '<sparse-hole>',
+      });
+      continue;
+    }
+    const left: unknown = a[i];
+    const right: unknown = b[i];
     if (!isPlainObject(left) || !isPlainObject(right)) {
-      if (left !== right) {
-        mismatches.push({ field: `tideTimeline[${i}]`, run1: left ?? null, run2: right ?? null });
-      }
+      mismatches.push({
+        field: `tideTimeline[${i}]`,
+        run1: isPlainObject(left) ? left : `<non-object:${formatSafeValue(left)}>`,
+        run2: isPlainObject(right) ? right : `<non-object:${formatSafeValue(right)}>`,
+      });
       continue;
     }
     for (let f = 0; f < scalarFields.length; f += 1) {
-      const key = scalarFields[f]!;
-      if (left[key] !== right[key]) {
-        mismatches.push({
-          field: `tideTimeline[${i}].${key}`,
-          run1: left[key],
-          run2: right[key],
-        });
-      }
+      compareOwnScalarField(mismatches, `tideTimeline[${i}]`, left, right, scalarFields[f]!);
     }
-    const leftTiers = Array.isArray(left['throttleTierFrames']) ? left['throttleTierFrames'] : null;
-    const rightTiers = Array.isArray(right['throttleTierFrames'])
-      ? right['throttleTierFrames']
-      : null;
-    for (let t = 0; t < 4; t += 1) {
-      const lv = leftTiers !== null ? leftTiers[t] : undefined;
-      const rv = rightTiers !== null ? rightTiers[t] : undefined;
-      if (lv !== rv) {
-        mismatches.push({
-          field: `tideTimeline[${i}].throttleTierFrames[${t}]`,
-          run1: lv,
-          run2: rv,
-        });
-      }
+    const leftHasTiers = Object.prototype.hasOwnProperty.call(left, 'throttleTierFrames');
+    const rightHasTiers = Object.prototype.hasOwnProperty.call(right, 'throttleTierFrames');
+    if (!leftHasTiers || !rightHasTiers) {
+      mismatches.push({
+        field: `tideTimeline[${i}].throttleTierFrames`,
+        run1: leftHasTiers ? formatSafeValue(left['throttleTierFrames']) : '<missing>',
+        run2: rightHasTiers ? formatSafeValue(right['throttleTierFrames']) : '<missing>',
+      });
+    } else {
+      mismatches.push(
+        ...compareThrottleTierFrames(
+          `tideTimeline[${i}].throttleTierFrames`,
+          left['throttleTierFrames'],
+          right['throttleTierFrames'],
+        ),
+      );
     }
   }
   return mismatches;
@@ -2137,13 +2352,17 @@ function compareDeathContext(
   a: PlaytestDeathContext | null | undefined,
   b: PlaytestDeathContext | null | undefined,
 ): readonly DeterminismMismatch[] {
-  const aNullish = a === null || a === undefined;
-  const bNullish = b === null || b === undefined;
-  if (aNullish && bNullish) {
+  if (a === null && b === null) {
     return [];
   }
-  if (aNullish || bNullish || !isPlainObject(a) || !isPlainObject(b)) {
-    return [{ field: 'deathContext', run1: a ?? null, run2: b ?? null }];
+  if (!isPlainObject(a) || !isPlainObject(b)) {
+    return [
+      {
+        field: 'deathContext',
+        run1: a === null ? null : isPlainObject(a) ? a : `<non-object:${formatSafeValue(a)}>`,
+        run2: b === null ? null : isPlainObject(b) ? b : `<non-object:${formatSafeValue(b)}>`,
+      },
+    ];
   }
   const mismatches: DeterminismMismatch[] = [];
   const scalarFields: readonly Exclude<
@@ -2163,33 +2382,44 @@ function compareDeathContext(
     'bossHpRatio',
   ];
   for (let i = 0; i < scalarFields.length; i += 1) {
-    const key = scalarFields[i]!;
-    if (a[key] !== b[key]) {
-      mismatches.push({
-        field: `deathContext.${key}`,
-        run1: a[key],
-        run2: b[key],
-      });
-    }
+    compareOwnScalarField(mismatches, 'deathContext', a, b, scalarFields[i]!);
   }
-  mismatches.push(
-    ...compareNumberMap(
-      'deathContext.activeByKind',
-      a['activeByKind'] as Readonly<Record<string, number>> | null | undefined,
-      b['activeByKind'] as Readonly<Record<string, number>> | null | undefined,
-    ),
-  );
+  const aHasActiveByKind = Object.prototype.hasOwnProperty.call(a, 'activeByKind');
+  const bHasActiveByKind = Object.prototype.hasOwnProperty.call(b, 'activeByKind');
+  if (!aHasActiveByKind || !bHasActiveByKind) {
+    mismatches.push({
+      field: 'deathContext.activeByKind',
+      run1: aHasActiveByKind ? formatSafeValue(a['activeByKind']) : '<missing>',
+      run2: bHasActiveByKind ? formatSafeValue(b['activeByKind']) : '<missing>',
+    });
+  } else {
+    mismatches.push(
+      ...compareNumberMap(
+        'deathContext.activeByKind',
+        a['activeByKind'] as Readonly<Record<string, number>> | null | undefined,
+        b['activeByKind'] as Readonly<Record<string, number>> | null | undefined,
+      ),
+    );
+  }
 
-  const aTop5 = a['nearDefenseLineTop5'];
-  const bTop5 = b['nearDefenseLineTop5'];
+  const aHasTop5 = Object.prototype.hasOwnProperty.call(a, 'nearDefenseLineTop5');
+  const bHasTop5 = Object.prototype.hasOwnProperty.call(b, 'nearDefenseLineTop5');
+  if (!aHasTop5 || !bHasTop5) {
+    mismatches.push({
+      field: 'deathContext.nearDefenseLineTop5',
+      run1: aHasTop5 ? formatSafeValue(a['nearDefenseLineTop5']) : '<missing>',
+      run2: bHasTop5 ? formatSafeValue(b['nearDefenseLineTop5']) : '<missing>',
+    });
+    return mismatches;
+  }
+  const aTop5: unknown = a['nearDefenseLineTop5'];
+  const bTop5: unknown = b['nearDefenseLineTop5'];
   if (!Array.isArray(aTop5) || !Array.isArray(bTop5)) {
-    if (aTop5 !== bTop5) {
-      mismatches.push({
-        field: 'deathContext.nearDefenseLineTop5',
-        run1: aTop5 ?? null,
-        run2: bTop5 ?? null,
-      });
-    }
+    mismatches.push({
+      field: 'deathContext.nearDefenseLineTop5',
+      run1: Array.isArray(aTop5) ? aTop5 : `<non-array:${formatSafeValue(aTop5)}>`,
+      run2: Array.isArray(bTop5) ? bTop5 : `<non-array:${formatSafeValue(bTop5)}>`,
+    });
     return mismatches;
   }
 
@@ -2208,27 +2438,34 @@ function compareDeathContext(
       'shield',
     ];
     for (let i = 0; i < aTop5.length; i += 1) {
-      const left: unknown = Object.prototype.hasOwnProperty.call(aTop5, i) ? aTop5[i] : undefined;
-      const right: unknown = Object.prototype.hasOwnProperty.call(bTop5, i) ? bTop5[i] : undefined;
+      const aHasOwn = Object.prototype.hasOwnProperty.call(aTop5, i);
+      const bHasOwn = Object.prototype.hasOwnProperty.call(bTop5, i);
+      if (!aHasOwn || !bHasOwn) {
+        mismatches.push({
+          field: `deathContext.nearDefenseLineTop5[${i}]`,
+          run1: aHasOwn ? formatSafeValue(aTop5[i]) : '<sparse-hole>',
+          run2: bHasOwn ? formatSafeValue(bTop5[i]) : '<sparse-hole>',
+        });
+        continue;
+      }
+      const left: unknown = aTop5[i];
+      const right: unknown = bTop5[i];
       if (!isPlainObject(left) || !isPlainObject(right)) {
-        if (left !== right) {
-          mismatches.push({
-            field: `deathContext.nearDefenseLineTop5[${i}]`,
-            run1: left ?? null,
-            run2: right ?? null,
-          });
-        }
+        mismatches.push({
+          field: `deathContext.nearDefenseLineTop5[${i}]`,
+          run1: isPlainObject(left) ? left : `<non-object:${formatSafeValue(left)}>`,
+          run2: isPlainObject(right) ? right : `<non-object:${formatSafeValue(right)}>`,
+        });
         continue;
       }
       for (let f = 0; f < itemFields.length; f += 1) {
-        const key = itemFields[f]!;
-        if (left[key] !== right[key]) {
-          mismatches.push({
-            field: `deathContext.nearDefenseLineTop5[${i}].${key}`,
-            run1: left[key],
-            run2: right[key],
-          });
-        }
+        compareOwnScalarField(
+          mismatches,
+          `deathContext.nearDefenseLineTop5[${i}]`,
+          left,
+          right,
+          itemFields[f]!,
+        );
       }
     }
   }
@@ -2366,19 +2603,9 @@ export function compareDeterminism(
     }
   }
 
-  const t1Arr = Array.isArray(g1.throttleTierFrames) ? g1.throttleTierFrames : null;
-  const t2Arr = Array.isArray(g2.throttleTierFrames) ? g2.throttleTierFrames : null;
-  for (let t = 0; t < 4; t += 1) {
-    const v1 = t1Arr !== null ? (t1Arr[t] ?? 0) : undefined;
-    const v2 = t2Arr !== null ? (t2Arr[t] ?? 0) : undefined;
-    if (v1 !== v2) {
-      mismatches.push({
-        field: `throttleTierFrames[${t}]`,
-        run1: v1,
-        run2: v2,
-      });
-    }
-  }
+  mismatches.push(
+    ...compareThrottleTierFrames('throttleTierFrames', g1.throttleTierFrames, g2.throttleTierFrames),
+  );
 
   mismatches.push(...compareUpgradePicks(g1.upgradesPicked, g2.upgradesPicked));
   mismatches.push(
@@ -2388,10 +2615,10 @@ export function compareDeterminism(
     ...compareStringList('preAppliedUpgrades', g1.preAppliedUpgrades, g2.preAppliedUpgrades),
   );
   mismatches.push(
-    ...compareNumberMap('seenAshlingKinds', g1.seenAshlingKinds ?? {}, g2.seenAshlingKinds ?? {}),
+    ...compareNumberMap('seenAshlingKinds', g1.seenAshlingKinds, g2.seenAshlingKinds),
   );
   mismatches.push(
-    ...compareNumberMap('offeredCardIds', g1.offeredCardIds ?? {}, g2.offeredCardIds ?? {}),
+    ...compareNumberMap('offeredCardIds', g1.offeredCardIds, g2.offeredCardIds),
   );
   mismatches.push(
     ...compareStringList(
@@ -3000,14 +3227,30 @@ const PNG_MAGIC_AND_IHDR_HEADER = [
 const FORBIDDEN_LEGACY_NAMES: readonly string[] = [
   '\u7206\u70ed\u6f5c\u86db',
   '\u6f5c\u86db',
-  '裂核烬巢母虫',
-  '裂核·烬巢母虫',
-  '烬巢母虫',
-  '磐甲熔渣盾卫',
-  '磐甲·熔渣盾卫',
-  '熔渣盾卫',
-  '余烬远吐',
+  '\u88c2\u6838\u70ec\u5de2\u6bcd\u866b',
+  '\u88c2\u6838\u00b7\u70ec\u5de2\u6bcd\u866b',
+  '\u70ec\u5de2\u6bcd\u866b',
+  '\u78d0\u7532\u7194\u6e23\u76fe\u536b',
+  '\u78d0\u7532\u00b7\u7194\u6e23\u76fe\u536b',
+  '\u7194\u6e23\u76fe\u536b',
+  '\u4f59\u70ec\u8fdc\u5410',
 ];
+
+function readRegularFileBytesSafe(filePath: string): {
+  readonly bytes: Uint8Array | null;
+  readonly reason: string | null;
+} {
+  try {
+    const st = statSync(filePath);
+    if (st.isDirectory()) {
+      return { bytes: null, reason: 'target is a directory (not a regular file)' };
+    }
+    return { bytes: readFileSync(filePath), reason: null };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : formatSafeValue(err);
+    return { bytes: null, reason: msg };
+  }
+}
 
 function hasValidPngMagicHeader(bytes: Uint8Array): boolean {
   if (bytes.byteLength < PNG_MAGIC_AND_IHDR_HEADER.length) {
@@ -3091,6 +3334,24 @@ export function validatePlaytestDocHonesty(
   options?: PlaytestDocHonestyOptions,
 ): PlaytestDocHonestyResult {
   const errors: string[] = [];
+  if (typeof markdown !== 'string') {
+    errors.push(`Invalid markdown input: expected string (got ${formatSafeValue(markdown)})`);
+    return {
+      ok: false,
+      errors,
+      cardPoolRatio: null,
+      linkedPngs: [],
+      maxCitedSpreadPct: null,
+    };
+  }
+  let validOptions: PlaytestDocHonestyOptions | undefined;
+  if (options !== undefined) {
+    if (!isPlainObject(options)) {
+      errors.push(`Invalid options input: expected plain object (got ${formatSafeValue(options)})`);
+    } else {
+      validOptions = options;
+    }
+  }
   const plainMarkdown = stripInlineMarkdownFormatting(markdown);
 
   const canonical10 = `#10 ${EXPANSION_ASHLING_BY_ID['flare-skitter']!.name}`;
@@ -3100,7 +3361,7 @@ export function validatePlaytestDocHonesty(
   if (!plainMarkdown.includes(canonical10)) {
     errors.push(`Missing canonical ${canonical10} reference`);
   }
-  if (options?.requireFullExpansionRoster) {
+  if (validOptions?.requireFullExpansionRoster) {
     if (!plainMarkdown.includes(canonical11)) {
       errors.push(`Missing canonical ${canonical11} reference`);
     }
@@ -3136,13 +3397,13 @@ export function validatePlaytestDocHonesty(
     if (!Number.isInteger(active) || !Number.isInteger(total) || active <= 0 || total <= 0 || active > total) {
       errors.push(`Invalid live card pool ratio "${match[0]}": expected 0 < X <= Y`);
     } else if (
-      options?.exactCardTotal !== undefined
-        ? total !== options.exactCardTotal
+      validOptions?.exactCardTotal !== undefined
+        ? total !== validOptions.exactCardTotal
         : total < 20 || total > liveCardTotal
     ) {
       errors.push(
-        options?.exactCardTotal !== undefined
-          ? `Card pool total mismatch in "${match[0]}": expected exact SSOT total ${options.exactCardTotal}, got ${total}`
+        validOptions?.exactCardTotal !== undefined
+          ? `Card pool total mismatch in "${match[0]}": expected exact SSOT total ${formatSafeValue(validOptions.exactCardTotal)}, got ${total}`
           : `Card pool total out of live SSOT bounds [20, ${liveCardTotal}] in "${match[0]}": got ${total}`,
       );
     } else if (declaresUnlockAllFalse && total - active !== META_GATED_CARD_IDS.size) {
@@ -3191,81 +3452,120 @@ export function validatePlaytestDocHonesty(
       }
     }
   }
-  if (options?.expectedMainCommit !== undefined) {
-    const trimmedExpected = options.expectedMainCommit.trim();
-    if (!/^[0-9a-f]{7,40}$/i.test(trimmedExpected)) {
+  if (validOptions?.expectedMainCommit !== undefined) {
+    if (typeof validOptions.expectedMainCommit !== 'string') {
       errors.push(
-        `Invalid expectedMainCommit option "${options.expectedMainCommit}": expected 7..40 hex chars`,
+        `Invalid expectedMainCommit option (${formatSafeValue(validOptions.expectedMainCommit)}): expected 7..40 hex chars`,
       );
     } else {
-      const expectedPrefix = trimmedExpected.slice(0, 7).toLowerCase();
-      if (declaredMainPrefix !== null && declaredMainPrefix !== expectedPrefix) {
+      const trimmedExpected = validOptions.expectedMainCommit.trim();
+      if (!/^[0-9a-f]{7,40}$/i.test(trimmedExpected)) {
         errors.push(
-          `Declared github/main@${declaredMainPrefix} does not match expectedMainCommit github/main@${expectedPrefix}`,
+          `Invalid expectedMainCommit option "${validOptions.expectedMainCommit}": expected 7..40 hex chars`,
         );
+      } else {
+        const expectedPrefix = trimmedExpected.slice(0, 7).toLowerCase();
+        if (declaredMainPrefix !== null && declaredMainPrefix !== expectedPrefix) {
+          errors.push(
+            `Declared github/main@${declaredMainPrefix} does not match expectedMainCommit github/main@${expectedPrefix}`,
+          );
+        }
       }
     }
   }
 
   // Verify ALL local markdown image links via canonical path resolution relative to docDir
   const defaultDocsDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..', 'docs');
-  const docDir = options?.docDir ?? defaultDocsDir;
-  const screensDirResolved = resolve(screensDir);
-  const projectScreensDirResolved = resolve(docDir, '../tools/playtest/screens');
-  const allMarkdownImgPattern = /!\[[^\]]*\]\(([^)]*)\)/g;
-  const uniquePngs = new Set<string>();
-  for (const imgMatch of markdown.matchAll(allMarkdownImgPattern)) {
-    const rawTarget = imgMatch[1]?.trim() ?? '';
-    if (rawTarget.length === 0) {
-      errors.push(`Invalid empty markdown image link target: ${imgMatch[0]}`);
-      continue;
-    }
-    if (/^https?:\/\//i.test(rawTarget)) {
-      continue;
-    }
-    const resolvedPath = resolve(docDir, rawTarget);
-    const relActualScreens = relativeIfInsideDir(resolvedPath, screensDirResolved);
-    const relProjectScreens = relativeIfInsideDir(resolvedPath, projectScreensDirResolved);
-    const relScreenPath = relActualScreens ?? relProjectScreens;
-    if (relScreenPath !== null) {
-      if (!/^[A-Za-z0-9._-]+\.png$/.test(relScreenPath) || relScreenPath.includes('..')) {
-        errors.push(`Invalid screenshot link target: ${rawTarget}`);
-        continue;
-      }
-      uniquePngs.add(relScreenPath);
+  const screensDirValid = typeof screensDir === 'string' && screensDir.trim().length > 0;
+  if (!screensDirValid) {
+    errors.push(
+      `Invalid screensDir input: expected non-empty string (got ${formatSafeValue(screensDir)})`,
+    );
+  }
+  let docDir: string | null = defaultDocsDir;
+  if (validOptions?.docDir !== undefined) {
+    if (typeof validOptions.docDir !== 'string' || validOptions.docDir.trim().length === 0) {
+      errors.push(
+        `Invalid docDir option: expected non-empty string (got ${formatSafeValue(validOptions.docDir)})`,
+      );
+      docDir = null;
     } else {
-      if (!existsSync(resolvedPath)) {
-        errors.push(`Broken local markdown image link outside screens/: ${rawTarget}`);
+      docDir = validOptions.docDir;
+    }
+  }
+
+  const uniquePngs = new Set<string>();
+  if (screensDirValid && docDir !== null) {
+    const screensDirResolved = resolve(screensDir);
+    const projectScreensDirResolved = resolve(docDir, '../tools/playtest/screens');
+    const allMarkdownImgPattern = /!\[[^\]]*\]\(([^)]*)\)/g;
+    for (const imgMatch of markdown.matchAll(allMarkdownImgPattern)) {
+      const rawTarget = imgMatch[1]?.trim() ?? '';
+      if (rawTarget.length === 0) {
+        errors.push(`Invalid empty markdown image link target: ${imgMatch[0]}`);
         continue;
       }
-      const rawBytes = readFileSync(resolvedPath);
-      if (rawBytes.byteLength <= 10_000 || !hasValidPngMagicHeader(rawBytes)) {
-        errors.push(`Invalid local markdown image (size/PNG IHDR check failed): ${rawTarget}`);
+      if (/^https?:\/\//i.test(rawTarget)) {
+        continue;
+      }
+      const resolvedPath = resolve(docDir, rawTarget);
+      const relActualScreens = relativeIfInsideDir(resolvedPath, screensDirResolved);
+      const relProjectScreens = relativeIfInsideDir(resolvedPath, projectScreensDirResolved);
+      const relScreenPath = relActualScreens ?? relProjectScreens;
+      if (relScreenPath !== null) {
+        if (!/^[A-Za-z0-9._-]+\.png$/.test(relScreenPath) || relScreenPath.includes('..')) {
+          errors.push(`Invalid screenshot link target: ${rawTarget}`);
+          continue;
+        }
+        uniquePngs.add(relScreenPath);
+      } else {
+        if (!existsSync(resolvedPath)) {
+          errors.push(`Broken local markdown image link outside screens/: ${rawTarget}`);
+          continue;
+        }
+        const readRes = readRegularFileBytesSafe(resolvedPath);
+        if (readRes.bytes === null) {
+          errors.push(
+            `Invalid local markdown image outside screens/ (${readRes.reason ?? 'unreadable'}): ${rawTarget}`,
+          );
+          continue;
+        }
+        if (readRes.bytes.byteLength <= 10_000 || !hasValidPngMagicHeader(readRes.bytes)) {
+          errors.push(`Invalid local markdown image (size/PNG IHDR check failed): ${rawTarget}`);
+        }
       }
     }
   }
   const linkedPngs = Array.from(uniquePngs);
-  if (linkedPngs.length < 8) {
-    errors.push(`Expected >= 8 unique linked screenshots under ../tools/playtest/screens/, found ${linkedPngs.length}`);
-  }
-  for (let i = 0; i < linkedPngs.length; i += 1) {
-    const fileName = linkedPngs[i]!;
-    if (declaredMainPrefix !== null && !fileName.toLowerCase().startsWith(`${declaredMainPrefix}-`)) {
-      errors.push(
-        `Screenshot filename prefix mismatch: "${fileName}" does not match declared github/main@${declaredMainPrefix}`,
-      );
+  if (screensDirValid && docDir !== null) {
+    if (linkedPngs.length < 8) {
+      errors.push(`Expected >= 8 unique linked screenshots under ../tools/playtest/screens/, found ${linkedPngs.length}`);
     }
-    const fullPath = join(screensDir, fileName);
-    if (!existsSync(fullPath)) {
-      errors.push(`Linked screenshot missing on disk: ${fileName}`);
-      continue;
-    }
-    const rawBytes = readFileSync(fullPath);
-    if (rawBytes.byteLength <= 10_000) {
-      errors.push(`Linked screenshot undersized (${rawBytes.byteLength} bytes <= 10000): ${fileName}`);
-    }
-    if (!hasValidPngMagicHeader(rawBytes)) {
-      errors.push(`Linked screenshot failed PNG magic / IHDR signature check: ${fileName}`);
+    for (let i = 0; i < linkedPngs.length; i += 1) {
+      const fileName = linkedPngs[i]!;
+      if (declaredMainPrefix !== null && !fileName.toLowerCase().startsWith(`${declaredMainPrefix}-`)) {
+        errors.push(
+          `Screenshot filename prefix mismatch: "${fileName}" does not match declared github/main@${declaredMainPrefix}`,
+        );
+      }
+      const fullPath = join(screensDir, fileName);
+      if (!existsSync(fullPath)) {
+        errors.push(`Linked screenshot missing on disk: ${fileName}`);
+        continue;
+      }
+      const readRes = readRegularFileBytesSafe(fullPath);
+      if (readRes.bytes === null) {
+        errors.push(
+          `Linked screenshot unreadable (${readRes.reason ?? 'not a regular file'}): ${fileName}`,
+        );
+        continue;
+      }
+      if (readRes.bytes.byteLength <= 10_000) {
+        errors.push(`Linked screenshot undersized (${readRes.bytes.byteLength} bytes <= 10000): ${fileName}`);
+      }
+      if (!hasValidPngMagicHeader(readRes.bytes)) {
+        errors.push(`Linked screenshot failed PNG magic / IHDR signature check: ${fileName}`);
+      }
     }
   }
 
