@@ -6759,4 +6759,56 @@ describe('4. Commit Q4 Contrast Fixes (R71-F1 #43 Pain Shackle & R71-F2 #56/#42)
     expect(gCap1.ops.length, 'explicit targets + targetCount:1 must match single-target op count').toBe(gOnly1.ops.length);
     expect(gCap1.ops.length, 'targetCount:1 must draw strictly fewer ops than targetCount:2').toBeLessThan(gCap2.ops.length);
   });
+
+  it('[Q9 · AUD8-04] clears #7/E2 shield slab & E6 shield arc with shieldOuterBottomOffsetPx (0 overlap across 3/4 charges, 0 slow paths, unshielded unchanged)', () => {
+    const cx = 270;
+    const cy = 400;
+
+    // 1. Unshielded baseline vs shieldOuterBottomOffsetPx=0 must produce bit-for-bit identical vertices
+    const gBase = new RecordingMockGraphics(true);
+    const gZero = new RecordingMockGraphics(true);
+    drawAsherExpansionMarkers(gBase, cx, cy, 20, { ruptureActive: false, emberCharges: 4, arcAnchorActive: false }, { flashEnabled: false, flashIntensity: 0, clipBounds: HIGHWAY_CLIP_BOUNDS });
+    drawAsherExpansionMarkers(gZero, cx, cy, 20, { ruptureActive: false, emberCharges: 4, arcAnchorActive: false, shieldOuterBottomOffsetPx: 0 }, { flashEnabled: false, flashIntensity: 0, clipBounds: HIGHWAY_CLIP_BOUNDS });
+    expect(gZero.allVertices).toEqual(gBase.allVertices);
+
+    // 2. #7/E2 slag-aegis (r=20, shieldOuterBottomOffsetPx=36.18) & E6 scorch-hexer (r=14, shieldOuterBottomOffsetPx=26.32)
+    //    across emberCharges = 3 & 4: radial clearance > shieldOuterBottomOffsetPx + 1.0, center/inner pip topY clear, zero slow paths
+    const shieldCases = [
+      { label: '#7/E2 slag-aegis', r: 20, offset: Math.hypot(20 * 1.36 + 5.32, 20 * 0.58 + 4.26), flatBottomY: 20 * 1.12 + 6.8 },
+      { label: 'E6 scorch-hexer', r: 14, offset: 14 * 0.08 + (14 * 1.35 + 4.0) + 2.3, flatBottomY: 14 * 0.08 + (14 * 1.35 + 4.0) + 2.3 },
+    ] as const;
+
+    for (const sc of shieldCases) {
+      for (const count of [3, 4] as const) {
+        const gShield = new RecordingMockGraphics(true);
+        drawAsherExpansionMarkers(
+          gShield,
+          cx,
+          cy,
+          sc.r,
+          { ruptureActive: false, emberCharges: count, arcAnchorActive: false, shieldOuterBottomOffsetPx: sc.offset },
+          { flashEnabled: true, flashIntensity: 1, clipBounds: HIGHWAY_CLIP_BOUNDS },
+        );
+        assertAllVerticesFinite(gShield);
+        assertVerticesInsideBounds(gShield, HIGHWAY_CLIP_BOUNDS.minX, HIGHWAY_CLIP_BOUNDS.maxX, HIGHWAY_CLIP_BOUNDS.minY, HIGHWAY_CLIP_BOUNDS.maxY);
+        expect(gShield.ops.filter((op) => op.kind === 'fillPath' || op.kind === 'strokePath')).toHaveLength(0);
+        expect(gShield.arcCalls).toBe(0);
+        expect(gShield.roundedRectCalls).toBe(0);
+        // Every drawn pip vertex stays strictly outside the shield outer radius by > 1.0px (0.00px overlap!)
+        const minRadialDist = Math.min(...gShield.allVertices.map((v) => Math.hypot(v.x - cx, v.y - cy)));
+        expect(minRadialDist, `${sc.label} count=${count} radial clearance`).toBeGreaterThan(sc.offset + 1.0);
+        // For count=3, center pip (|x - cx| < 1) topY is strictly > cy + sc.offset + 1.0;
+        // for count=4, inner bottom pair (|x - cx| < orbitR*0.5) topY clears the front flat bottom by > 1.0px (for #7/E2) and radial clearance > 1.0px
+        if (count === 3) {
+          const centerVerts = gShield.allVertices.filter((v) => Math.abs(v.x - cx) < 4.5);
+          const centerMinY = Math.min(...centerVerts.map((v) => v.y));
+          expect(centerMinY, `${sc.label} count=3 center pip topY`).toBeGreaterThan(cy + sc.offset + 1.0);
+        } else if (sc.label === '#7/E2 slag-aegis') {
+          const innerPairVerts = gShield.allVertices.filter((v) => Math.abs(v.x - cx) < 20);
+          const innerMinY = Math.min(...innerPairVerts.map((v) => v.y));
+          expect(innerMinY, `${sc.label} count=4 inner pip pair topY vs barricade flat front`).toBeGreaterThan(cy + sc.flatBottomY + 1.0);
+        }
+      }
+    }
+  });
 });
