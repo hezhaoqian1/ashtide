@@ -3413,7 +3413,14 @@ function plantArcAnchorOnAsher(state: SimState, target: Asher): void {
   }
 }
 
-function findArcTransferTarget(state: SimState, deadAsher: Asher): Asher | null {
+function findArcTransferTarget(
+  state: SimState,
+  deadAsher: Asher,
+  originX = deadAsher.x,
+  originY = deadAsher.y,
+): Asher | null {
+  const srcX = Number.isFinite(originX) ? originX : deadAsher.x;
+  const srcY = Number.isFinite(originY) ? originY : deadAsher.y;
   let bestUnanchored: Asher | null = null;
   let bestUnanchoredDistSq = Number.POSITIVE_INFINITY;
   let bestAny: Asher | null = null;
@@ -3424,8 +3431,8 @@ function findArcTransferTarget(state: SimState, deadAsher: Asher): Asher | null 
     if (a.id === deadAsher.id || !isAsherEngageable(a, state.tick)) {
       continue;
     }
-    const dx = a.x - deadAsher.x;
-    const dy = a.y - deadAsher.y;
+    const dx = a.x - srcX;
+    const dy = a.y - srcY;
     const distSq = dx * dx + dy * dy;
     const reach = ARC_TRANSFER_RADIUS_PX + a.radius;
     if (distSq <= reach * reach) {
@@ -3614,7 +3621,13 @@ function triggerFuelAirForCircleOverlap(
     if (dx * dx + dy * dy <= reach * reach) {
       if (
         requireEngageableTarget &&
-        !hasEngageableAsherInRadius(state, z.x, z.y, Math.min(maxRadiusPx, z.radius * radiusMult))
+        !hasEngageableAsherInRadius(
+          state,
+          z.x,
+          z.y,
+          Math.min(maxRadiusPx, z.radius * radiusMult),
+          true,
+        )
       ) {
         continue;
       }
@@ -3648,12 +3661,16 @@ function handlePainShackleMainHit(
   isCrit: boolean,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  preHitX = target.x,
+  preHitY = target.y,
 ): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasPainShackle !== true) {
     return;
   }
 
+  const sourceX = Number.isFinite(preHitX) ? preHitX : target.x;
+  const sourceY = Number.isFinite(preHitY) ? preHitY : target.y;
   const linkTimeout = Math.max(1, Math.trunc(em.shackleLinkTimeoutTicks ?? 150));
   const linkMaxDistPx =
     sanitizeFinite(em.shackleLinkMaxDistRoadUnits ?? 210, 210, 1, 10_000) * ROAD_TO_WORLD_SCALE;
@@ -3672,8 +3689,8 @@ function handlePainShackleMainHit(
     ) {
       const prevAsher = findLiveAsherById(state, prevId);
       if (prevAsher !== null && isAsherEngageable(prevAsher, state.tick)) {
-        const dx = target.x - prevAsher.x;
-        const dy = target.y - prevAsher.y;
+        const dx = sourceX - prevAsher.x;
+        const dy = sourceY - prevAsher.y;
         if (dx * dx + dy * dy <= linkMaxDistPx * linkMaxDistPx + 1e-9) {
           const shackles = getOrInitPainShackles(state);
           let existing: PainShackleLink | null = null;
@@ -3825,8 +3842,6 @@ function handlePainShackleMainHit(
         sourceLastSend !== undefined &&
         sourceLastSend >= 0 &&
         state.tick - sourceLastSend < PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS;
-      const sourceX = target.x;
-      const sourceY = target.y;
       for (let i = 0; i < shacklePartnerIdsScratch.length; i += 1) {
         if (sourceOnCooldown) {
           break;
@@ -4098,11 +4113,15 @@ export function onMainHitAsherExpansion(
   isRicochetShot = false,
   hadPriorHit = false,
   sourceProjectile?: Projectile,
+  preHitX = asher.x,
+  preHitY = asher.y,
 ): void {
   const em = state.expansionMods;
   if (em === undefined) {
     return;
   }
+  const hitX = Number.isFinite(preHitX) ? preHitX : asher.x;
+  const hitY = Number.isFinite(preHitY) ? preHitY : asher.y;
 
   // #55 路肩自律哨炮: track priority target hit by main turret
   if (em.hasShoulderAutocannon === true) {
@@ -4205,8 +4224,8 @@ export function onMainHitAsherExpansion(
         const preCritTriggerDmg = ownTaxMult < 1 ? rawPreCrit / ownTaxMult : rawPreCrit;
         triggerArcConductorChain(
           state,
-          asher.x,
-          asher.y,
+          hitX,
+          hitY,
           asher,
           preCritTriggerDmg,
           events,
@@ -4216,7 +4235,7 @@ export function onMainHitAsherExpansion(
     } else if (asher.hp > 0) {
       plantArcAnchorOnAsher(state, asher);
     } else {
-      const transferTarget = findArcTransferTarget(state, asher);
+      const transferTarget = findArcTransferTarget(state, asher, hitX, hitY);
       if (transferTarget !== null) {
         plantArcAnchorOnAsher(state, transferTarget);
       }
@@ -4225,12 +4244,12 @@ export function onMainHitAsherExpansion(
 
   // #37 焦域油气爆: main non-ricochet direct/blade hit on asher inside armed BurnZone triggers fuel-air detonation
   if (em.hasScorchFuelAir === true && isLinearOrBlade && !isRicochetShot) {
-    triggerFuelAirForCircleOverlap(state, asher.x, asher.y, asher.radius, events, callbacks);
+    triggerFuelAirForCircleOverlap(state, hitX, hitY, asher.radius, events, callbacks);
   }
 
   // #43 痛觉铁链: main non-ricochet direct/blade hit forms/refreshes shackles and propagates 50% (25% vs boss) pre-crit direct damage
   if (em.hasPainShackle === true && isLinearOrBlade && !isRicochetShot) {
-    handlePainShackleMainHit(state, asher, rawHitDamage, isCrit, events, callbacks);
+    handlePainShackleMainHit(state, asher, rawHitDamage, isCrit, events, callbacks, hitX, hitY);
   }
 }
 
@@ -4863,6 +4882,7 @@ function hasEngageableAsherInRadius(
   cx: number,
   cy: number,
   radiusPx: number,
+  excludeFuelAirIcd = false,
 ): boolean {
   if (!(radiusPx > 0)) {
     return false;
@@ -4872,6 +4892,16 @@ function hasEngageableAsherInRadius(
     const a = ashers[i]!;
     if (!isAsherEngageable(a, state.tick)) {
       continue;
+    }
+    if (excludeFuelAirIcd) {
+      const lastHit = a.lastFuelAirHitTick;
+      if (
+        lastHit !== undefined &&
+        lastHit >= 0 &&
+        state.tick - lastHit < FUEL_AIR_TARGET_COOLDOWN_TICKS
+      ) {
+        continue;
+      }
     }
     const dx = a.x - cx;
     const dy = a.y - cy;

@@ -5321,7 +5321,8 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
       });
 
       // Sub-case A: Hot Redline/Law-3 cinderlob mortar kills victim (spawning #06 shrapnel on Ashencrown) + hits Ashencrown
-      // (on fuel-air cooldown -> 0-hit fuel_air_blast) -> mortar hit on Ashencrown MUST keep Law-3 golden ring & isRedline=true!
+      // (on fuel-air cooldown) while an off-ICD bystander inside #37 fuel-air reach (outside mortar & #06 shrapnel reach)
+      // triggers a live 1-hit fuel_air_blast -> mortar hit on Ashencrown MUST keep Law-3 golden ring & isRedline=true!
       {
         const { s } = createSceneHarness('cinderlob');
         s.accessibility = makeA11y(true, 1.0);
@@ -5347,7 +5348,17 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
           kbResist: 1,
         };
         const crown = { ...makeAshencrownLaw3(1741, 270, 385), lastFuelAirHitTick: 39 };
-        s.sim.ashers = [victim, crown];
+        // Off-ICD bystander at (270, 535): dist=115 > mortar(90+14=104) and > #06 shrapnel(36+14=50),
+        // <= #37 fuel-air blast reach(75*1.45+14=122.75) so mortar legally detonates the armed burn zone (hitCount=1).
+        const fuelAirBystander = {
+          ...makeSlagAegis(1742, 270, 535, 0, 300),
+          radius: 14,
+          speed: 0,
+          vy: 0,
+          armor: 0,
+          kbResist: 1,
+        };
+        s.sim.ashers = [victim, crown, fuelAirBystander];
         s.sim.burnZones = [
           {
             id: 9106,
@@ -5419,13 +5430,154 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         expect(crownEnq.length).toBe(2);
         expect(
           crownEnq[1]!.isRedline,
-          'Sub-case A: mortar primary hit on Ashencrown must NOT be stolen by 0-hit fuel_air_blast (must retain isRedline=true)',
+          'Sub-case A: mortar primary hit on Ashencrown must NOT be stolen by fuel_air_blast (must retain isRedline=true)',
         ).toBe(true);
+        const bystanderEnq = enqueuedHits.filter((h) => h.targetId === String(fuelAirBystander.id));
+        expect(bystanderEnq.length, 'Sub-case A: bystander received only the 1 fuel_air_blast hit').toBe(1);
+        expect(bystanderEnq[0]!.isRedline, 'Sub-case A: fuel_air_blast hit on bystander stays isRedline=false').toBe(false);
         expect(
           s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
           'Sub-case A: mortar primary hit on Law-3 Ashencrown must retain its golden Law-3 ring (0xdcb93a)',
         ).toBe(true);
-        expect((faEv as { readonly hitCount?: number } | undefined)?.hitCount).toBe(0);
+        expect((faEv as { readonly hitCount?: number } | undefined)?.hitCount).toBe(1);
+      }
+
+      // Sub-case A2 (Synthetic 0-hit fuel_air_blast guard — both explicit eventSpan=0 and omitted eventSpan):
+      // Preserves AshtideScene Pass 1/Pass 2 coverage ensuring a 0-hit fuel_air_blast following #06 shrapnel + mortar hit
+      // never steals Ashencrown's Redline/Law-3 mortar attribution.
+      for (const withEventSpan of [true, false] as const) {
+        const { s } = createSceneHarness('cinderlob');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        s.sim.tick = 41;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.heat = 82;
+        s.sim.turret.inRedlineZone = true;
+        s.sim.turret.fireCooldown = 10;
+        s.sim.turret.overheated = false;
+        s.sim.cardMods.corpseShrapnelMaxHpRatio = 0.145;
+        s.sim.cardMods.corpseShrapnelRadius = 48;
+        s.sim.cardMods.corpseShrapnelArmorShred = 0.45;
+        const crown = makeAshencrownLaw3(1743, 270, 385);
+        const victim = { ...makeSlagAegis(1744, 270, 420, 0, 5), maxHp: 200, radius: 16, kbResist: 1 };
+        s.sim.ashers = [victim, crown];
+        s.sim.projectiles = [];
+        s.capturePreStepAsherSnapshots();
+        const internals = s as unknown as {
+          preStepProjectileCount: number;
+          hitSecondaryFlagsScratch: Uint8Array;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        internals.preStepProjectileCount = 0;
+        // Simulate victim removed after sim step
+        s.sim.ashers = [crown];
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        const label = withEventSpan ? 'eventSpan=0' : 'eventSpan=undefined';
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 41,
+            targetId: victim.id,
+            x: 270,
+            y: 420,
+            damage: 55,
+            isCrit: false,
+            shieldDamage: 0,
+            hpDamage: 55,
+            armorMitigated: 0,
+            hardness: 0.62,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 65,
+          },
+          {
+            type: 'kill',
+            tick: 41,
+            targetId: victim.id,
+            kind: victim.kind,
+            x: 270,
+            y: 420,
+            radius: victim.radius,
+            angle: -Math.PI / 2,
+            overkillDamage: 50,
+            isCrit: false,
+            isBoss: false,
+            isSplit: false,
+            reward: 14,
+          },
+          {
+            type: 'hit',
+            tick: 41,
+            targetId: crown.id,
+            x: 270,
+            y: 385,
+            damage: 29,
+            isCrit: false,
+            shieldDamage: 0,
+            hpDamage: 29,
+            armorMitigated: 0,
+            hardness: 0.65,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 65,
+          },
+          {
+            type: 'hit',
+            tick: 41,
+            targetId: crown.id,
+            x: 270,
+            y: 385,
+            damage: 55,
+            isCrit: false,
+            shieldDamage: 0,
+            hpDamage: 55,
+            armorMitigated: 0,
+            hardness: 0.65,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 65,
+          },
+          {
+            type: 'fuel_air_blast',
+            tick: 41,
+            x: 270,
+            y: 420,
+            radiusPx: 108.75,
+            damage: 50,
+            hitCount: 0,
+            ...(withEventSpan ? { eventSpan: 0 } : {}),
+          },
+          {
+            type: 'mortar_detonate',
+            tick: 41,
+            x: 270,
+            y: 420,
+            radius: 90,
+            damage: 55,
+            burnDurationTicks: 0,
+            hitCount: 2,
+          },
+        ]);
+        expect(
+          internals.hitSecondaryFlagsScratch[3],
+          `Sub-case A2 (${label}): mortar primary hit on Ashencrown must keep mortar flag (2)`,
+        ).toBe(2);
+        const crownEnq = enqueuedHits.filter((h) => h.targetId === String(crown.id));
+        expect(crownEnq.length, `Sub-case A2 (${label}): Ashencrown received shrapnel + mortar hits`).toBe(2);
+        expect(
+          crownEnq[1]!.isRedline,
+          `Sub-case A2 (${label}): mortar primary hit on Ashencrown must NOT be stolen by 0-hit fuel_air_blast`,
+        ).toBe(true);
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+          `Sub-case A2 (${label}): mortar primary hit on Law-3 Ashencrown must retain golden Law-3 ring (0xdcb93a)`,
+        ).toBe(true);
       }
 
       // Sub-case B: Draft-legal cinderlob + #55 shoulder_autocannon shot hitting bystander inside mortarReach earlier in the same tick,
@@ -7732,6 +7884,463 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         s.impactRings.some((r) => r.active && r.color === 0xff6b2b && r.startRadius === 4),
         'Pass 2: 0 false Redline hit rings from #56 relay -> #42 linkage',
       ).toBe(false);
+    });
+
+    it('[Batch #5A · P1] direct linear main hit on anchored charging Boss (#42): snapshots pre-hit coords before charge_interrupt pushback so critical-range anchored target still chains and arc_chain.fromY matches pre-hit Y', () => {
+      const { s } = createSceneHarness('ridgebreaker');
+      s.accessibility = makeA11y(true, 1.0);
+      expect(applyUpgradeCard(s.sim, 'ballistics-arc-conductor', ALL_UPGRADE_CARDS)).toBe(true);
+      s.sim.tick = 40;
+      s.sim.tide = 5;
+      s.sim.phase = 'combat';
+      s.sim.tideState.tideTick = 300;
+      s.sim.turret.heat = 82;
+      s.sim.turret.fireCooldown = 10;
+      s.sim.turret.overheated = false;
+      s.pointerDownLeft = false;
+
+      // Anchored Boss (2700) at (270, 500) is directly hit by a linear main shot -> charge_interrupt
+      // pushes Boss -67.5px to (270, 432.5).
+      // Anchored downstream (2701) at (370, 560) (radius 21, #42 reach = 123.75 + 21 = 144.75):
+      // - dist from pre-hit Boss (270, 500) = hypot(100, 60) = 116.62 <= 144.75 (REACHABLE!)
+      // - dist from post-pushback Boss (270, 432.5) = hypot(100, 127.5) = 162.04 > 144.75 (SWALLOWED -> 0 hops!)
+      const bossStartX = 270;
+      const bossStartY = 500;
+      const boss = makeIronspineLungeBoss(2700, bossStartX, bossStartY, {
+        arcAnchorTicksLeft: 180,
+      });
+      const downstream: Asher = {
+        ...makeSlagAegis(2701, 370, 560, 0, 400),
+        speed: 0,
+        vy: 0,
+        armor: 0,
+        kbResist: 1,
+        arcAnchorTicksLeft: 180,
+      };
+      s.sim.ashers = [boss, downstream];
+      const linearShot: Projectile = {
+        ...makeLinearProjectile(2710, 270, 545, -1200, 0, 'ridgebreaker', 'pierce_slug'),
+        damage: 60,
+        baseDamage: 60,
+        inRedline: true,
+      };
+      s.sim.projectiles = [linearShot];
+
+      const internals = s as unknown as {
+        hitSecondaryFlagsScratch: Uint8Array;
+        syncRedlineProjectiles: (redlineBoostNow: boolean, emitBladeAudio?: boolean, law3HotNow?: boolean) => void;
+        damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+      };
+      const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+      const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+      vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+        enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+        origEnqueue(hit);
+      });
+      internals.syncRedlineProjectiles(true, false, false);
+
+      s.update(100, 17);
+
+      const evs = s.sim.lastEvents;
+      const ciEv = evs.find(
+        (e): e is Extract<SimEvent, { type: 'boss_ability' }> =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'charge_interrupt' &&
+          e.phase === 'trigger' &&
+          e.targetId === boss.id,
+      );
+      expect(ciEv, 'precondition: direct linear shot triggered Boss charge_interrupt').toBeDefined();
+      expect(ciEv!.y).toBeCloseTo(bossStartY - 67.5, 4);
+
+      const conductorArcs = evs.filter(
+        (e): e is Extract<SimEvent, { type: 'arc_chain' }> =>
+          e.type === 'arc_chain' && e.arcSource === 'conductor',
+      );
+      expect(
+        conductorArcs.length,
+        '#42 conductor arc must not be swallowed when Boss is pushed back by charge_interrupt',
+      ).toBe(1);
+      expect(Math.abs(conductorArcs[0]!.fromX - bossStartX)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(conductorArcs[0]!.fromY - bossStartY)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(conductorArcs[0]!.toX - 370)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(conductorArcs[0]!.toY - 560)).toBeLessThanOrEqual(1e-6);
+      expect(downstream.hp, 'downstream anchored target must take real #42 arc damage').toBeLessThan(400);
+
+      const bossHitIdx = evs.findIndex((e) => e.type === 'hit' && e.targetId === boss.id);
+      const downstreamHitIdx = evs.findIndex((e) => e.type === 'hit' && e.targetId === downstream.id);
+      expect(internals.hitSecondaryFlagsScratch[bossHitIdx]).toBe(0);
+      expect(internals.hitSecondaryFlagsScratch[downstreamHitIdx]).toBe(1);
+      expect(enqueuedHits.find((h) => h.targetId === String(boss.id))?.isRedline).toBe(true);
+      expect(enqueuedHits.find((h) => h.targetId === String(downstream.id))?.isRedline).toBe(false);
+    });
+
+    it('[Batch #5A · P1] direct linear main hit on charging Boss (#43 pain shackle): passes linkMaxDistPx using pre-hit coords and emits arc_chain.fromY at pre-hit Y', () => {
+      const { s } = createSceneHarness('ashrain');
+      s.accessibility = makeA11y(true, 1.0);
+      expect(applyUpgradeCard(s.sim, 'ballistics-pain-shackle', ALL_UPGRADE_CARDS)).toBe(true);
+      s.sim.tick = 40;
+      s.sim.tide = 5;
+      s.sim.phase = 'combat';
+      s.sim.tideState.tideTick = 300;
+      s.sim.turret.heat = 50;
+      s.sim.turret.fireCooldown = 10;
+      s.sim.turret.overheated = false;
+      s.pointerDownLeft = false;
+
+      // prevAsher (2801) at (270, 620) was hit on tick 39.
+      // Charging Boss (2800) at (270, 500) is directly hit on tick 41 -> charge_interrupt pushes Boss to (270, 432.5).
+      // linkMaxDistPx = 210 * 0.75 = 157.5:
+      // - pre-hit dist = 120 <= 157.5 (PASSES -> forms shackle & transfers damage immediately!)
+      // - post-pushback dist = 187.5 > 157.5 (FAILS without pre-hit snapshot!)
+      const bossStartX = 270;
+      const bossStartY = 500;
+      const boss = makeIronspineLungeBoss(2800, bossStartX, bossStartY);
+      const prevAsher: Asher = {
+        ...makeSlagAegis(2801, 270, 620, 0, 500),
+        speed: 0,
+        vy: 0,
+        armor: 0,
+        kbResist: 1,
+      };
+      s.sim.ashers = [boss, prevAsher];
+      s.sim.expansionMods!.lastShackleTargetId = prevAsher.id;
+      s.sim.expansionMods!.lastShackleHitTick = s.sim.tick - 1;
+      const linearShot: Projectile = {
+        ...makeLinearProjectile(2810, 270, 545, -1200, 0, 'ashrain', 'rapid_stream'),
+        damage: 60,
+        baseDamage: 60,
+      };
+      s.sim.projectiles = [linearShot];
+
+      s.update(100, 17);
+
+      const evs = s.sim.lastEvents;
+      const ciEv = evs.find(
+        (e): e is Extract<SimEvent, { type: 'boss_ability' }> =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'charge_interrupt' &&
+          e.phase === 'trigger' &&
+          e.targetId === boss.id,
+      );
+      expect(ciEv, 'precondition: direct shot triggered Boss charge_interrupt').toBeDefined();
+      expect(ciEv!.y).toBeCloseTo(bossStartY - 67.5, 4);
+
+      expect(
+        s.sim.painShackles?.length,
+        '#43 must form pain shackle using pre-hit Boss distance (120 <= 157.5px)',
+      ).toBe(1);
+      const shackleArcs = evs.filter(
+        (e): e is Extract<SimEvent, { type: 'arc_chain' }> =>
+          e.type === 'arc_chain' && e.arcSource === 'shackle',
+      );
+      expect(shackleArcs.length, '#43 must propagate shackle transfer immediately on cross-tick form').toBe(1);
+      expect(Math.abs(shackleArcs[0]!.fromX - bossStartX)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(shackleArcs[0]!.fromY - bossStartY)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(shackleArcs[0]!.toX - 270)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(shackleArcs[0]!.toY - 620)).toBeLessThanOrEqual(1e-6);
+      expect(prevAsher.hp, 'shackled prevAsher must receive transferred damage').toBeLessThan(500);
+    });
+
+    it('[Batch #5A · P1] #42 + #37 + #43 combo on normal asher G displaced by #42->Boss clearance: preserves pre-hit coords for #37 burn-zone overlap detonation and #43 shackle fromX/fromY', () => {
+      const { s } = createSceneHarness('ashrain');
+      s.accessibility = makeA11y(true, 1.0);
+      s.sim.tide = 5;
+      expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+      expect(applyUpgradeCard(s.sim, 'ballistics-arc-conductor', ALL_UPGRADE_CARDS)).toBe(true);
+      expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
+      expect(applyUpgradeCard(s.sim, 'ballistics-pain-shackle', ALL_UPGRADE_CARDS)).toBe(true);
+      s.sim.tick = 40;
+      s.sim.phase = 'combat';
+      s.sim.tideState.tideTick = 300;
+      s.sim.turret.heat = 50;
+      s.sim.turret.fireCooldown = 10;
+      s.sim.turret.overheated = false;
+      s.pointerDownLeft = false;
+
+      // Horizontal main shot hits anchored normal asher G (2901) at (270, 420):
+      // 1) #42 chains G -> anchored charging Boss (2900) at (270, 487.5) -> charge_interrupt pushes Boss
+      //    EXACTLY to (270, 420), causing resolveChargeInterruptPushbackClearance to relocate G > 36px away!
+      // 2) Armed BurnZone (9901) sits at (270, 420) with radius 15 (overlap reach = 15 + 21 = 36px):
+      //    #37 MUST still detonate BurnZone using G's pre-hit (270, 420) rather than displaced G.x/G.y!
+      // 3) #43 shackle G <-> partner (2902) at (150, 420) MUST emit arc_chain.fromX/fromY at pre-hit (270, 420)!
+      const gStartX = 270;
+      const gStartY = 420;
+      const gTarget: Asher = {
+        ...makeSlagAegis(2901, gStartX, gStartY, 0, 500),
+        speed: 0,
+        vy: 0,
+        armor: 0,
+        kbResist: 1,
+        arcAnchorTicksLeft: 180,
+      };
+      const boss = makeIronspineLungeBoss(2900, 270, 487.5, { arcAnchorTicksLeft: 180 });
+      const shacklePartner: Asher = {
+        ...makeSlagAegis(2902, 150, 420, 0, 500),
+        radius: 14,
+        speed: 0,
+        vy: 0,
+        armor: 0,
+        kbResist: 1,
+        arcAnchorTicksLeft: 0,
+      };
+      s.sim.ashers = [gTarget, boss, shacklePartner];
+      s.sim.burnZones = [
+        {
+          id: 9901,
+          x: gStartX,
+          y: gStartY,
+          radius: 15,
+          dps: 80,
+          remainingTicks: 240,
+          maxTicks: 240,
+          createdAtTick: 0,
+        },
+      ];
+      s.sim.painShackles = [
+        {
+          id: 9902,
+          aId: gTarget.id,
+          bId: shacklePartner.id,
+          remainingTicks: 240,
+          maxTicks: 240,
+          cooldownTicksLeft: 0,
+        },
+      ];
+      const horizShot: Projectile = {
+        ...makeLinearProjectile(2910, 240, gStartY, 0, 0, 'ashrain', 'rapid_stream'),
+        vx: 1200,
+        vy: 0,
+        damage: 60,
+        baseDamage: 60,
+      };
+      s.sim.projectiles = [horizShot];
+
+      s.update(100, 17);
+
+      const evs = s.sim.lastEvents;
+      const ciEv = evs.find(
+        (e): e is Extract<SimEvent, { type: 'boss_ability' }> =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'charge_interrupt' &&
+          e.phase === 'trigger' &&
+          e.targetId === boss.id,
+      );
+      expect(ciEv, 'precondition: #42 arc triggered Boss charge_interrupt').toBeDefined();
+      expect(ciEv!.y).toBeCloseTo(gStartY, 4);
+      expect(
+        Math.hypot(gTarget.x - gStartX, gTarget.y - gStartY),
+        'precondition: clearance displaced G outside the 36px burn-zone overlap reach',
+      ).toBeGreaterThan(36);
+
+      const fuelAirEvs = evs.filter(
+        (e): e is Extract<SimEvent, { type: 'fuel_air_blast' }> => e.type === 'fuel_air_blast',
+      );
+      expect(
+        fuelAirEvs.length,
+        '#37 must still detonate armed BurnZone using pre-hit G coords despite clearance displacement',
+      ).toBe(1);
+      expect(fuelAirEvs[0]!.x).toBeCloseTo(gStartX, 6);
+      expect(fuelAirEvs[0]!.y).toBeCloseTo(gStartY, 6);
+      expect(s.sim.burnZones.length).toBe(0);
+
+      const shackleArc = evs.find(
+        (e): e is Extract<SimEvent, { type: 'arc_chain' }> =>
+          e.type === 'arc_chain' && e.arcSource === 'shackle',
+      );
+      expect(shackleArc, '#43 must still propagate shackle transfer').toBeDefined();
+      expect(
+        Math.abs(shackleArc!.fromX - gStartX),
+        '#43 arc_chain.fromX must stay at pre-hit G.x (not displaced G.x)',
+      ).toBeLessThanOrEqual(1e-6);
+      expect(
+        Math.abs(shackleArc!.fromY - gStartY),
+        '#43 arc_chain.fromY must stay at pre-hit G.y (not displaced G.y)',
+      ).toBeLessThanOrEqual(1e-6);
+      expect(shacklePartner.hp).toBeLessThan(500);
+    });
+
+    it('[Batch #5A · P1] mortar and returning_blade (outbound/hover/return) main hits on anchored charging Boss (#42): all 4 non-linear entry sites snapshot pre-hit coords before charge_interrupt', () => {
+      // 1. delayed_mortar (cinderlob)
+      {
+        const { s } = createSceneHarness('cinderlob');
+        s.accessibility = makeA11y(true, 1.0);
+        expect(applyUpgradeCard(s.sim, 'ballistics-arc-conductor', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.tick = 40;
+        s.sim.tide = 5;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.fireCooldown = 10;
+        s.pointerDownLeft = false;
+
+        const bossStartX = 270;
+        const bossStartY = 500;
+        const boss = makeIronspineLungeBoss(3000, bossStartX, bossStartY, {
+          arcAnchorTicksLeft: 180,
+        });
+        const downstream: Asher = {
+          ...makeSlagAegis(3001, 370, 560, 0, 400),
+          speed: 0,
+          vy: 0,
+          armor: 0,
+          kbResist: 1,
+          arcAnchorTicksLeft: 180,
+        };
+        s.sim.ashers = [boss, downstream];
+        const mortarProj: Projectile = {
+          id: 3010,
+          weaponId: 'cinderlob',
+          delivery: 'delayed_mortar',
+          x: 270,
+          y: 500,
+          prevX: 270,
+          prevY: 500,
+          vx: 0,
+          vy: 0,
+          radius: 10,
+          damage: 80,
+          baseDamage: 80,
+          isCrit: false,
+          pierceLeft: 0,
+          piercedCount: 0,
+          bouncesLeft: 0,
+          bouncedCount: 0,
+          armorShredBonus: 0,
+          hitIds: [],
+          lifeTicks: 10,
+          targetX: 270,
+          targetY: 500,
+          fuseRemainingTicks: 1,
+          fuseTicks: 10,
+          blastRadius: 50,
+          burnDurationTicks: 0,
+          burnDps: 0,
+        };
+        s.sim.projectiles = [mortarProj];
+
+        s.update(100, 17);
+
+        const evs = s.sim.lastEvents;
+        const ciEv = evs.find(
+          (e): e is Extract<SimEvent, { type: 'boss_ability' }> =>
+            e.type === 'boss_ability' &&
+            e.abilityKind === 'charge_interrupt' &&
+            e.phase === 'trigger' &&
+            e.targetId === boss.id,
+        );
+        expect(ciEv, 'mortar: Boss charge_interrupt precondition').toBeDefined();
+        expect(ciEv!.y).toBeCloseTo(bossStartY - 67.5, 4);
+
+        const arcs = evs.filter(
+          (e): e is Extract<SimEvent, { type: 'arc_chain' }> =>
+            e.type === 'arc_chain' && e.arcSource === 'conductor',
+        );
+        expect(arcs.length, 'mortar: #42 must chain from pre-hit Boss coords').toBe(1);
+        expect(Math.abs(arcs[0]!.fromX - bossStartX)).toBeLessThanOrEqual(1e-6);
+        expect(Math.abs(arcs[0]!.fromY - bossStartY)).toBeLessThanOrEqual(1e-6);
+        expect(downstream.hp, 'mortar: downstream target takes #42 arc damage').toBeLessThan(400);
+      }
+
+      // 2. returning_blade (tidereel): outbound, hover, and return phases
+      const bladePhases = ['outbound', 'hover', 'return'] as const;
+      for (let i = 0; i < bladePhases.length; i += 1) {
+        const bladePhase = bladePhases[i]!;
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        expect(applyUpgradeCard(s.sim, 'ballistics-arc-conductor', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.tick = 40;
+        s.sim.tide = 5;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.fireCooldown = 10;
+        s.pointerDownLeft = false;
+
+        const bossStartX = 270;
+        const bossStartY = 500;
+        const boss = makeIronspineLungeBoss(3100 + i * 10, bossStartX, bossStartY, {
+          arcAnchorTicksLeft: 180,
+        });
+        const downstream: Asher = {
+          ...makeSlagAegis(3101 + i * 10, 370, 560, 0, 400),
+          speed: 0,
+          vy: 0,
+          armor: 0,
+          kbResist: 1,
+          arcAnchorTicksLeft: 180,
+        };
+        s.sim.ashers = [boss, downstream];
+
+        const baseBlade: Projectile = {
+          id: 3110 + i * 10,
+          weaponId: 'tidereel',
+          delivery: 'returning_blade',
+          bladePhase,
+          x: 270,
+          y: 500,
+          prevX: 270,
+          prevY: 500,
+          vx: 0,
+          vy: 0,
+          radius: 10,
+          damage: 60,
+          baseDamage: 60,
+          isCrit: false,
+          pierceLeft: 0,
+          piercedCount: 0,
+          bouncesLeft: 0,
+          bouncedCount: 0,
+          armorShredBonus: 0,
+          hitIds: [],
+          lifeTicks: 1,
+        };
+        if (bladePhase === 'outbound') {
+          baseBlade.y = 545;
+          baseBlade.prevY = 545;
+          baseBlade.vy = -1200;
+          baseBlade.targetX = 270;
+          baseBlade.targetY = 400;
+        } else if (bladePhase === 'hover') {
+          baseBlade.blastRadius = 24;
+          baseBlade.hoverTicksLeft = 5;
+        } else {
+          baseBlade.y = 455;
+          baseBlade.prevY = 455;
+          baseBlade.returnStartX = 270;
+          baseBlade.returnStartY = 455;
+          baseBlade.returnProgress = 0;
+          baseBlade.returnTotalTicks = 10;
+          baseBlade.returnFlankSign = 1;
+          baseBlade.blastRadius = 0;
+        }
+        s.sim.projectiles = [baseBlade];
+
+        s.update(100, 17);
+
+        const evs = s.sim.lastEvents;
+        const ciEv = evs.find(
+          (e): e is Extract<SimEvent, { type: 'boss_ability' }> =>
+            e.type === 'boss_ability' &&
+            e.abilityKind === 'charge_interrupt' &&
+            e.phase === 'trigger' &&
+            e.targetId === boss.id,
+        );
+        expect(ciEv, `returning_blade(${bladePhase}): Boss charge_interrupt precondition`).toBeDefined();
+        expect(ciEv!.y).toBeCloseTo(bossStartY - 67.5, 4);
+
+        const arcs = evs.filter(
+          (e): e is Extract<SimEvent, { type: 'arc_chain' }> =>
+            e.type === 'arc_chain' && e.arcSource === 'conductor',
+        );
+        expect(
+          arcs.length,
+          `returning_blade(${bladePhase}): #42 must chain from pre-hit Boss coords`,
+        ).toBe(1);
+        expect(Math.abs(arcs[0]!.fromX - bossStartX)).toBeLessThanOrEqual(1e-6);
+        expect(Math.abs(arcs[0]!.fromY - bossStartY)).toBeLessThanOrEqual(1e-6);
+        expect(
+          downstream.hp,
+          `returning_blade(${bladePhase}): downstream target takes #42 arc damage`,
+        ).toBeLessThan(400);
+      }
     });
   });
 });

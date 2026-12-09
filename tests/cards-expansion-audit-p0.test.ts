@@ -9,6 +9,7 @@ import {
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
   applyUpgradeCard,
+  checkMortarFuelAirDetonationExpansion,
   countEligibleUpgrades,
   createDefaultCardModifiers,
   createSimState,
@@ -31,6 +32,8 @@ import {
   type EmberDetonateEvent,
   type FuelAirBlastEvent,
   type HitEvent,
+  type MortarDetonateEvent,
+  type Projectile,
   type SimEvent,
   type SimInput,
   type SimState,
@@ -1245,5 +1248,178 @@ describe('Post-4G Audit (da8e6dfe) 5-Fix Red-to-Green Suite', () => {
     const swapEvs = stepAndCollect(swapSim, 25, (t) => ({ aimX: sB.x, aimY: sB.y, holdFire: t === 0 }));
     expect(swapSim.painShackles?.length).toBe(1);
     expect(swapEvs.filter((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'shackle').length).toBe(1);
+  });
+
+  it('[Batch #5A · P2] #37 mortar empty-zone guard respects 15-tick lastFuelAirHitTick ICD (preserves Zone B & spawns new zone when all targets are in ICD; detonates once ICD expires or an off-ICD target exists)', () => {
+    const cinderOpts = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);
+    const makeMortarShell = (id: number, tx: number, ty: number): Projectile => ({
+      id,
+      weaponId: 'cinderlob',
+      delivery: 'delayed_mortar',
+      x: tx,
+      y: ty,
+      prevX: tx,
+      prevY: ty,
+      vx: 0,
+      vy: 0,
+      radius: 10,
+      damage: 40,
+      baseDamage: 40,
+      isCrit: false,
+      pierceLeft: 0,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      armorShredBonus: 0,
+      hitIds: [],
+      lifeTicks: 10,
+      targetX: tx,
+      targetY: ty,
+      fuseRemainingTicks: 1,
+      fuseTicks: 10,
+      blastRadius: 68,
+      burnDurationTicks: 180,
+      burnDps: 30,
+    });
+
+    // Scenario A: Overlapping armed BurnZones A (id 99101) & B (id 99102); enemy e1 stands inside both.
+    const sim = createSimState(9851, {
+      ...cinderOpts,
+      turretSpec: { ...cinderOpts.turretSpec, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 },
+      enableUpgrades: false,
+      tideProvider: makeTideProvider(0),
+      includeExpansionCards: true,
+    });
+    keepCombatOpen(sim);
+    sim.tide = 3;
+    expect(applyUpgradeCard(sim, 'ballistics-scorch-fuel-air')).toBe(true);
+
+    sim.burnZones.push(
+      {
+        id: 99101,
+        x: TURRET_X - 20,
+        y: 460,
+        radius: 55,
+        dps: 30,
+        remainingTicks: 300,
+        maxTicks: 300,
+        createdAtTick: 0,
+      },
+      {
+        id: 99102,
+        x: TURRET_X + 20,
+        y: 460,
+        radius: 55,
+        dps: 30,
+        remainingTicks: 300,
+        maxTicks: 300,
+        createdAtTick: 0,
+      },
+    );
+    const e1 = makeTestAsher({ id: 9911, x: TURRET_X, y: 460, hp: 5000, maxHp: 5000 });
+    sim.ashers.push(e1);
+    sim.tick = 19; // next stepSim runs at tick T = 20
+
+    // Tick T = 20: Mortar 1 detonates Zone A (99101), stamping e1.lastFuelAirHitTick = 20
+    sim.projectiles.push(makeMortarShell(99151, TURRET_X - 20, 460));
+    const evs1 = stepSim(sim, { aimX: TURRET_X, aimY: 460, holdFire: false });
+    const fa1 = evs1.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast');
+    expect(fa1.length).toBe(1);
+    expect(fa1[0]!.hitCount).toBe(1);
+    expect(e1.lastFuelAirHitTick).toBe(20);
+    expect(sim.burnZones.map((z) => z.id)).toEqual([99102]);
+
+    // Advance to tick T + 13 = 33 -> next stepSim runs at tick T + 14 = 34 (still inside 15-tick ICD!)
+    stepAndCollect(sim, 13, { aimX: TURRET_X, aimY: 460, holdFire: false });
+    expect(sim.tick).toBe(33);
+
+    // Direct API guard check at tick 33 (33 - 20 = 13 < 15): MUST return false and preserve Zone B
+    const directEvs: SimEvent[] = [];
+    const directDetonated = checkMortarFuelAirDetonationExpansion(
+      sim,
+      TURRET_X + 20,
+      460,
+      68,
+      directEvs,
+      { applyDamage: () => {} },
+    );
+    expect(directDetonated).toBe(false);
+    expect(directEvs.length).toBe(0);
+    expect(sim.burnZones.some((z) => z.id === 99102)).toBe(true);
+
+    // Tick T + 14 = 34 (exact last tick of 15-tick ICD): Mortar 2 lands over Zone B ->
+    // MUST NOT waste Zone B on a 0-damage blank blast AND MUST allow Mortar 2 to spawn its new burn zone!
+    sim.projectiles.push(makeMortarShell(99152, TURRET_X + 20, 460));
+    const evs2 = stepSim(sim, { aimX: TURRET_X, aimY: 460, holdFire: false });
+    expect(sim.tick).toBe(34);
+    expect(evs2.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast').length).toBe(0);
+    const mortarEv2 = evs2.find((e): e is MortarDetonateEvent => e.type === 'mortar_detonate')!;
+    expect(mortarEv2.burnDurationTicks).toBe(180);
+    expect(sim.burnZones.some((z) => z.id === 99102)).toBe(true);
+    expect(sim.burnZones.length).toBe(2);
+
+    // Tick T + 15 = 35 (exact ICD expiry: 35 - 20 = 15 >= 15): Mortar 3 lands over Zone B ->
+    // Zone B MUST now detonate with real damage!
+    const hpBeforeExpiry = e1.hp;
+    sim.projectiles.push(makeMortarShell(99153, TURRET_X + 20, 460));
+    const evs3 = stepSim(sim, { aimX: TURRET_X, aimY: 460, holdFire: false });
+    expect(sim.tick).toBe(35);
+    const fa3 = evs3.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast');
+    expect(fa3.length).toBe(1);
+    expect(fa3[0]!.hitCount).toBe(1);
+    expect(sim.burnZones.some((z) => z.id === 99102)).toBe(false);
+    expect(e1.lastFuelAirHitTick).toBe(35);
+    expect(evs3.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === e1.id).length).toBe(2);
+    expect(hpBeforeExpiry - e1.hp).toBeGreaterThan(40);
+
+    // Scenario B: Mixed ICD — eInIcd is in ICD while eReady is NOT in ICD -> Zone B MUST detonate and damage eReady!
+    const simMixed = createSimState(9852, {
+      ...cinderOpts,
+      turretSpec: { ...cinderOpts.turretSpec, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 },
+      enableUpgrades: false,
+      tideProvider: makeTideProvider(0),
+      includeExpansionCards: true,
+    });
+    keepCombatOpen(simMixed);
+    simMixed.tide = 3;
+    expect(applyUpgradeCard(simMixed, 'ballistics-scorch-fuel-air')).toBe(true);
+    simMixed.burnZones.push({
+      id: 99202,
+      x: TURRET_X,
+      y: 460,
+      radius: 55,
+      dps: 30,
+      remainingTicks: 300,
+      maxTicks: 300,
+      createdAtTick: 0,
+    });
+    const eInIcd = makeTestAsher({
+      id: 9921,
+      x: TURRET_X - 12,
+      y: 460,
+      hp: 5000,
+      maxHp: 5000,
+      lastFuelAirHitTick: 35,
+    });
+    const eReady = makeTestAsher({
+      id: 9922,
+      x: TURRET_X + 12,
+      y: 460,
+      hp: 5000,
+      maxHp: 5000,
+    });
+    simMixed.ashers.push(eInIcd, eReady);
+    simMixed.tick = 40; // stepSim runs at tick 41: eInIcd age 6 < 15 (ICD), eReady off-ICD
+    simMixed.projectiles.push(makeMortarShell(99251, TURRET_X, 460));
+    const evsMixed = stepSim(simMixed, { aimX: TURRET_X, aimY: 460, holdFire: false });
+    const faMixed = evsMixed.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast');
+    expect(faMixed.length).toBe(1);
+    expect(faMixed[0]!.hitCount).toBe(1);
+    expect(simMixed.burnZones.some((z) => z.id === 99202)).toBe(false);
+    expect(eInIcd.lastFuelAirHitTick).toBe(35);
+    expect(eReady.lastFuelAirHitTick).toBe(41);
+    expect(evsMixed.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === eInIcd.id).length).toBe(1);
+    expect(evsMixed.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === eReady.id).length).toBe(2);
+    expect(5000 - eReady.hp).toBeGreaterThan(5000 - eInIcd.hp);
   });
 });
