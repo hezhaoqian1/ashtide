@@ -1257,25 +1257,25 @@ describe('Defect #3 (Scene integration): No shake on fire/non-crit hit, zero sha
         flashMs: 36,
       },
     ]);
-    // Hit triggered 32ms normal hitstop (HitstopController) and hitFlashController flash
-    expect(s.hitstopController.remainingMs).toBe(32);
+    // Hit triggered 30ms ashrain normal hitstop (M1-2 turret-calibrated HitstopController) and hitFlashController flash
+    expect(s.hitstopController.remainingMs).toBe(30);
     expect(s.hitFlashController.getFlashState('42').active).toBe(true);
     expect(s.hitFlashController.getFlashState('42').progress).toBe(0);
 
-    // Advance two frames during hitstop (16ms + 16ms = 32ms): flash MUST remain 100% frozen (progress === 0) and camera scroll MUST be (0,0)
-    scene.update(16, 16);
+    // Advance two frames during hitstop (15ms + 15ms = 30ms): flash MUST remain 100% frozen (progress === 0) and camera scroll MUST be (0,0)
+    scene.update(15, 15);
     expect(s.hitFlashController.getFlashState('42').progress).toBe(0);
     expect(s.scrollX).toBe(0);
     expect(s.scrollY).toBe(0);
 
-    scene.update(32, 16);
+    scene.update(30, 15);
     expect(s.hitstopController.remainingMs).toBe(0);
     expect(s.hitFlashController.getFlashState('42').progress).toBe(0);
     expect(s.scrollX).toBe(0);
     expect(s.scrollY).toBe(0);
 
     // Next frame after hitstop ends: flash begins decaying cleanly
-    scene.update(48, 16);
+    scene.update(46, 16);
     const afterUnfreeze = s.hitFlashController.getFlashState('42');
     expect(afterUnfreeze.active).toBe(true);
     expect(afterUnfreeze.progress).toBeGreaterThan(0);
@@ -1444,7 +1444,7 @@ describe('Defect #3 (Scene integration): No shake on fire/non-crit hit, zero sha
     scene.update(112, 48); // elapsedMs = 96 (29ms remaining on 125ms pulse1)
     expect(s.cameraShake.getActivePulseCount()).toBe(1);
 
-    // Now a kill triggers 56ms hitstop + fresh pulse2 (145ms)
+    // Now a kill triggers 42ms ashrain kill hitstop (M1-2 calibrated) + fresh pulse2 (145ms)
     s.consumeSimEvents([
       {
         type: 'kill',
@@ -1462,10 +1462,10 @@ describe('Defect #3 (Scene integration): No shake on fire/non-crit hit, zero sha
         reward: 10,
       },
     ]);
-    expect(s.hitstopController.remainingMs).toBe(56);
+    expect(s.hitstopController.remainingMs).toBe(42);
     expect(s.cameraShake.getActivePulseCount()).toBe(2);
 
-    // Step 2 frozen frames (20ms + 20ms = 40ms > 29ms remaining on pulse1, while still frozen with 16ms left)
+    // Step 2 frozen frames (20ms + 20ms = 40ms > 29ms remaining on pulse1, while still frozen with 2ms left)
     scene.update(132, 20);
     expect(s.scrollX).toBe(0);
     expect(s.scrollY).toBe(0);
@@ -1476,7 +1476,7 @@ describe('Defect #3 (Scene integration): No shake on fire/non-crit hit, zero sha
     // pulse1 MUST already have expired during freeze (only fresh pulse2 remains poised!)
     expect(s.cameraShake.getActivePulseCount()).toBe(1);
 
-    // Final unfreeze frame (20ms -> 16ms freeze + 4ms live) delivers pulse2 cleanly
+    // Final unfreeze frame (20ms -> 2ms freeze + 18ms live) delivers pulse2 cleanly
     scene.update(172, 20);
     expect(s.hitstopController.isFrozen).toBe(false);
     expect(Math.hypot(s.scrollX, s.scrollY)).toBeGreaterThan(1.5);
@@ -1890,7 +1890,7 @@ describe('Fixed-timestep render interpolation & zero accumulator truncation', ()
     expect(beforeFreeze.simY).toBeCloseTo(201, 4);
     expect(beforeFreeze.y).toBeCloseTo(200.5, 3);
 
-    // Trigger 32ms hitstop and advance two 14ms frozen frames: rendered y MUST stay strictly frozen at 200.5
+    // Trigger 30ms ashrain normal hitstop (M1-2 calibrated) and advance two 14ms frozen frames: rendered y MUST stay strictly frozen at 200.5
     s.hitstopController.trigger('normal');
     scene.update(39, 14);
     const frozen1 = telemetryFn().ashers.find((a) => a.id === 1)!;
@@ -1900,10 +1900,10 @@ describe('Fixed-timestep render interpolation & zero accumulator truncation', ()
     const frozen2 = telemetryFn().ashers.find((a) => a.id === 1)!;
     expect(frozen2.y).toBeCloseTo(beforeFreeze.y, 6);
 
-    // Unfreeze with 14ms frame (4ms left of freeze -> 10ms effDt): advances proportionally by 60 * 0.010 = +0.6px to 201.1
+    // Unfreeze with 14ms frame (2ms left of freeze -> 12ms effDt): advances proportionally by 60 * 0.012 = +0.72px to 201.22
     scene.update(67, 14);
     const afterUnfreeze = telemetryFn().ashers.find((a) => a.id === 1)!;
-    expect(afterUnfreeze.y).toBeCloseTo(beforeFreeze.y + 60 * 0.01, 3);
+    expect(afterUnfreeze.y).toBeCloseTo(beforeFreeze.y + 60 * 0.012, 3);
 
     // Restart run via startNewRun: renderInterp.snap() clears old ID #1 (y=201) so new ID #1 never trails from prior run
     s.startNewRun(20261130);

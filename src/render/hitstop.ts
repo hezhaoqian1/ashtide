@@ -139,7 +139,10 @@ export class HitstopController {
         rawMs = this.config.armoredMs;
         break;
       case 'crit':
-        rawMs = this.config.critMs;
+        rawMs =
+          durationOverrideMs !== undefined && Number.isFinite(durationOverrideMs) && durationOverrideMs > 0
+            ? durationOverrideMs
+            : this.config.critMs;
         break;
       case 'kill':
         rawMs = this.config.killMs;

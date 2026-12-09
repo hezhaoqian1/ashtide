@@ -127,6 +127,20 @@ export interface TurretFeelProfile {
   readonly cameraShake: TurretCameraShakePreset;
 }
 
+export interface TurretHitstopTimings {
+  readonly normalMs: number;
+  readonly armoredMs: number;
+  readonly critMs: number;
+  readonly killMs: number;
+}
+
+export interface MutableTurretHitstopTimings {
+  normalMs: number;
+  armoredMs: number;
+  critMs: number;
+  killMs: number;
+}
+
 /** Anti-motion-sickness and tactile budget ceilings aligned with src/render/config.ts. */
 export const TURRET_FEEL_SAFETY_CAPS = Object.freeze({
   maxRecoilImpulsePx: 14,
@@ -1059,6 +1073,47 @@ export function resolveBurnZoneVisualTone(
  */
 export function getTurretFeelProfile(delivery: TurretDelivery): TurretFeelProfile {
   return TURRET_FEEL_PROFILES[delivery] ?? TURRET_FEEL_PROFILES.rapid_stream;
+}
+
+/**
+ * Resolves turret-calibrated hitstop durations (`armoredMs <= normalMs < critMs < killMs`,
+ * strictly bounded within `[30..60]ms`) from optional `spec.feel.hitstopMs` with fallback
+ * to `getTurretFeelProfile(delivery).targetHitstopMs`. Accepts an optional caller-owned
+ * `out` scratch object for zero-GC synchronization.
+ */
+export function resolveTurretHitstopTimings(
+  hitstopMs: number | undefined,
+  delivery: TurretDelivery,
+  out?: MutableTurretHitstopTimings,
+): TurretHitstopTimings {
+  const resolvedHitstopMs =
+    hitstopMs !== undefined && Number.isFinite(hitstopMs) && hitstopMs > 0
+      ? hitstopMs
+      : getTurretFeelProfile(delivery).targetHitstopMs;
+  const base = clamp(
+    Math.round(resolvedHitstopMs),
+    TURRET_FEEL_SAFETY_CAPS.minHitstopMs,
+    TURRET_FEEL_SAFETY_CAPS.maxHitstopMs,
+  );
+  const normalMs = clamp(Math.round(base * 0.8), 30, 48);
+  const armoredMs = clamp(normalMs - 2, 30, 46);
+  const critMs = clamp(Math.round(base + 2), 36, 56);
+  const killMs = clamp(critMs + 4, 42, 60);
+
+  if (out !== undefined) {
+    out.normalMs = normalMs;
+    out.armoredMs = armoredMs;
+    out.critMs = critMs;
+    out.killMs = killMs;
+    return out;
+  }
+
+  return {
+    normalMs,
+    armoredMs,
+    critMs,
+    killMs,
+  };
 }
 
 /**

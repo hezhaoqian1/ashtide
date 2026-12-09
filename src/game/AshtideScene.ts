@@ -3,7 +3,7 @@ import { ProceduralSoundEngine, type AudioTelemetrySnapshot } from '../audio/ind
 import { EXPANSION_CARD_BY_ID } from '../data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
-import type { TidebringerId, TurretId } from '../data/types.ts';
+import type { RecoilTier, TidebringerId, TurretId } from '../data/types.ts';
 import {
   META_SAVE_BACKUP_KEY,
   META_SAVE_KEY,
@@ -163,6 +163,7 @@ import {
   resolveHordeKillHitstopKind,
   resolveSwarmLodStyle,
   resolveThrottleRedlineState,
+  resolveTurretHitstopTimings,
   shouldDrawEntityHealthBar,
   writeExpansionAshlingHullVerts,
   type AccessibilitySettings,
@@ -184,6 +185,7 @@ import {
   type MutableHitRecoilOffset,
   type MutableOptionalSimThrottleFields,
   type MutableThrottleRedlineState,
+  type MutableTurretHitstopTimings,
   type SwarmLodVisualFlags,
   type ThrottleRedlineState,
   type TurretAimPreviewInput,
@@ -268,6 +270,7 @@ import {
   type BladePhase,
   type TideDraftKind,
   type TurretDelivery,
+  type TurretSpec,
   type UpgradeChoiceView,
 } from '../sim/index.ts';
 import {
@@ -318,6 +321,7 @@ const OVERKILL_BRIGHT_COOLDOWN_MS = 340;
 const EMBER_BURST_BRIGHT_COOLDOWN_MS = 340;
 const FUEL_AIR_BRIGHT_COOLDOWN_MS = 340;
 const HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS = 340;
+const BOSS_MILESTONE_HITSTOP_MS = 48;
 const CHAIN_SWEEP_BRIGHT_COOLDOWN_MS = 340;
 const MAX_BANKSHOT_SPARK_FX = 12;
 const BANKSHOT_SPARK_FX_LIFE_MS = 200;
@@ -3666,6 +3670,25 @@ export class AshtideScene extends Phaser.Scene {
     freezeRemainingMs: 0,
     effectiveDtMs: 0,
   };
+  private readonly hitstopTimingsScratch: MutableTurretHitstopTimings = {
+    normalMs: 30,
+    armoredMs: 30,
+    critMs: 36,
+    killMs: 42,
+  };
+  private readonly hitstopConfigPatchScratch: {
+    enabled?: boolean;
+    normalMs: number;
+    armoredMs: number;
+    critMs: number;
+    killMs: number;
+  } = {
+    normalMs: 30,
+    armoredMs: 30,
+    critMs: 36,
+    killMs: 42,
+  };
+  private lastSyncedTurretSpecRef: TurretSpec | null = null;
   private readonly preStepProjectiles: PreStepProjectileSnap[] = [];
   private readonly preStepProjById = new Map<number, PreStepProjectileSnap>();
   private preStepProjectileCount = 0;
@@ -8927,6 +8950,7 @@ export class AshtideScene extends Phaser.Scene {
       this.resetHudThrottleCache();
 
       this.hitstopController.reset();
+      this.lastSyncedTurretSpecRef = null;
       this.hitFlashController.reset();
       this.cameraShake.reset();
       this.renderInterp.clear();
@@ -9286,6 +9310,35 @@ export class AshtideScene extends Phaser.Scene {
     return rawId === 'tidebringer-ashencrown' ? 2 : 3;
   }
 
+  private resolveActiveTurretRecoilTier(): RecoilTier {
+    const spec = this.sim.turret.spec;
+    const rawTier = spec.feel?.recoilTier;
+    if (rawTier === 'light' || rawTier === 'medium' || rawTier === 'heavy') {
+      return rawTier;
+    }
+    return getTurretFeelProfile(spec.delivery ?? 'rapid_stream').recoilTier;
+  }
+
+  private syncTurretHitstopConfig(force = false): void {
+    const spec = this.sim.turret.spec;
+    if (!force && spec === this.lastSyncedTurretSpecRef) {
+      return;
+    }
+    this.lastSyncedTurretSpecRef = spec;
+    const timings = resolveTurretHitstopTimings(
+      spec.feel?.hitstopMs,
+      spec.delivery ?? 'rapid_stream',
+      this.hitstopTimingsScratch,
+    );
+    const patch = this.hitstopConfigPatchScratch;
+    patch.enabled = force ? !(this.stressTargetCount > 0 && this.stressDisableHitstop) : undefined;
+    patch.normalMs = timings.normalMs;
+    patch.armoredMs = timings.armoredMs;
+    patch.critMs = timings.critMs;
+    patch.killMs = timings.killMs;
+    this.hitstopController.setConfig(patch);
+  }
+
   private startNewRun(seed: number, preserveSuppressedPointers = false): void {
     const isStressMode = this.stressTargetCount > 0;
     this.hasSettledCurrentRun = false;
@@ -9363,16 +9416,7 @@ export class AshtideScene extends Phaser.Scene {
     this.syncA11yToastPosition();
     this.accumulatorMs = 0;
     this.currentRenderAlpha = 1;
-    const turretHitstopBaseMs = getTurretFeelProfile(
-      this.sim.turret.spec.delivery ?? 'rapid_stream',
-    ).targetHitstopMs;
-    this.hitstopController.setConfig({
-      enabled: !isStressMode || !this.stressDisableHitstop,
-      normalMs: turretHitstopBaseMs,
-      armoredMs: Math.max(30, turretHitstopBaseMs - 2),
-      critMs: Math.min(60, Math.max(48, turretHitstopBaseMs)),
-      killMs: Math.min(60, Math.max(56, turretHitstopBaseMs)),
-    });
+    this.syncTurretHitstopConfig(true);
     this.hitstopController.reset();
     this.hitFlashController.reset();
     this.cameraShake.reset();
@@ -10647,6 +10691,7 @@ export class AshtideScene extends Phaser.Scene {
     _flashVisible: boolean,
     isRedline = false,
     isLawCounter = false,
+    recoilTier: RecoilTier = 'medium',
   ): void {
     const count = isLawCounter
       ? isRedline
@@ -10661,7 +10706,11 @@ export class AshtideScene extends Phaser.Scene {
           ? 14
           : 10
         : isCrit
-          ? 10
+          ? recoilTier === 'heavy'
+            ? 12
+            : recoilTier === 'light'
+              ? 8
+              : 10
           : 6;
     const speedScale = isLawCounter ? (isRedline ? 1.38 : 1.24) : isRedline ? 1.32 : 1;
     const sparkSize = isLawCounter
@@ -10677,7 +10726,11 @@ export class AshtideScene extends Phaser.Scene {
           ? 5.8
           : 4.4
         : isCrit
-          ? 4.2
+          ? recoilTier === 'heavy'
+            ? 4.8
+            : recoilTier === 'light'
+              ? 3.8
+              : 4.2
           : 2.8;
     const baseBack = angle + Math.PI;
     for (let i = 0; i < count; i += 1) {
@@ -10811,6 +10864,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private consumeSimEvents(events: readonly SimEvent[]): boolean {
+    this.syncTurretHitstopConfig();
     if (events.length === 0) {
       this.clearPreStepProjectiles(false);
       this.sameTickFireRayCount = 0;
@@ -10839,7 +10893,9 @@ export class AshtideScene extends Phaser.Scene {
     const activeRuleOverride = getActiveTidebringerRuleOverride(this.sim);
     const activeRuleOverrideKind = activeRuleOverride?.kind;
     let sparkBurstsThisTick = 0;
+    let critImpactRingsThisTick = 0;
     let barrierDeflectBurstsThisTick = 0;
+    const activeRecoilTier = this.resolveActiveTurretRecoilTier();
     this.tickPendingShakeMag = 0;
     this.tickPendingShakeAngle = Math.PI / 2;
     this.tickPendingShakeDurationMs = 150;
@@ -11746,7 +11802,8 @@ export class AshtideScene extends Phaser.Scene {
       } else if (ev.type === 'upgrade_picked') {
         hasUpgradePicked = true;
       } else if (ev.type === 'boss_phase_change') {
-        if (this.hitstopController.trigger('crit')) {
+        const milestoneMs = Math.max(BOSS_MILESTONE_HITSTOP_MS, this.hitstopTimingsScratch.critMs);
+        if (this.hitstopController.trigger('crit', milestoneMs)) {
           triggeredHitstop = true;
         }
       } else if (
@@ -11755,7 +11812,8 @@ export class AshtideScene extends Phaser.Scene {
         ev.phase === 'trigger'
       ) {
         this.tickHasBossKnockbackCandidate = true;
-        if (this.hitstopController.trigger('crit')) {
+        const milestoneMs = Math.max(BOSS_MILESTONE_HITSTOP_MS, this.hitstopTimingsScratch.critMs);
+        if (this.hitstopController.trigger('crit', milestoneMs)) {
           triggeredHitstop = true;
         }
       } else if (
@@ -12093,29 +12151,54 @@ export class AshtideScene extends Phaser.Scene {
                 flashVisible,
                 isRedlineHit,
                 isLaw3BossCounterHit,
+                activeRecoilTier,
               );
-              if (sparkBurstsThisTick < 5 && (isLaw3BossCounterHit || isRedlineHit)) {
-                const hitRingBright = this.acquireHitImpactRingBright(ev.tick);
+              if (sparkBurstsThisTick < 5 && (isLaw3BossCounterHit || isRedlineHit || ev.isCrit)) {
+                const critRadiusBonus =
+                  activeRecoilTier === 'heavy' ? 4 : activeRecoilTier === 'medium' ? 2 : 0;
                 if (isLaw3BossCounterHit) {
+                  const hitRingBright = this.acquireHitImpactRingBright(ev.tick);
                   this.spawnImpactRing(
                     ev.x,
                     ev.y,
                     6,
-                    ev.isCrit ? 30 : 23,
+                    ev.isCrit ? 30 + critRadiusBonus : 23,
                     0xdcb93a,
                     165,
                     0.84,
                     hitRingBright,
                   );
                 } else if (isRedlineHit) {
+                  const hitRingBright = this.acquireHitImpactRingBright(ev.tick);
                   this.spawnImpactRing(
                     ev.x,
                     ev.y,
                     4,
-                    ev.isCrit ? 26 : 19,
+                    ev.isCrit ? 26 + critRadiusBonus : 19,
                     0xff6b2b,
                     150,
                     0.72,
+                    hitRingBright,
+                  );
+                } else if (critImpactRingsThisTick < 3) {
+                  critImpactRingsThisTick += 1;
+                  const hitRingBright = this.acquireHitImpactRingBright(ev.tick);
+                  const startR =
+                    activeRecoilTier === 'heavy' ? 6 : activeRecoilTier === 'medium' ? 5 : 4;
+                  const endR =
+                    activeRecoilTier === 'heavy' ? 27 : activeRecoilTier === 'medium' ? 22 : 18;
+                  const lifeMs =
+                    activeRecoilTier === 'heavy' ? 155 : activeRecoilTier === 'medium' ? 140 : 125;
+                  const ringAlpha =
+                    activeRecoilTier === 'heavy' ? 0.8 : activeRecoilTier === 'medium' ? 0.74 : 0.68;
+                  this.spawnImpactRing(
+                    ev.x,
+                    ev.y,
+                    startR,
+                    endR,
+                    0xffe14d,
+                    lifeMs,
+                    ringAlpha,
                     hitRingBright,
                   );
                 }
@@ -12128,7 +12211,13 @@ export class AshtideScene extends Phaser.Scene {
             this.handledHitAudioEventsScratch.push(ev);
           }
           if (ev.isCrit && !killedAsher?.isBoss) {
-            this.considerShake('crit', ev.angle);
+            if (activeRecoilTier === 'light') {
+              this.considerCustomShake(1.45, ev.angle, 100);
+            } else if (activeRecoilTier === 'heavy') {
+              this.considerCustomShake(2.85, ev.angle, 140);
+            } else {
+              this.considerCustomShake(2.2, ev.angle, 125);
+            }
           }
           break;
         }
@@ -24957,6 +25046,16 @@ export class AshtideScene extends Phaser.Scene {
     const flashIntensity = this.accessibility.flashIntensity;
     const shakeEnabled = this.accessibility.shakeEnabled;
     const shakeIntensity = this.accessibility.shakeIntensity;
+    if (
+      this.throttleCacheTier !== undefined &&
+      tier !== this.throttleCacheTier &&
+      this.sim.phase === 'combat' &&
+      !turret.overheated &&
+      this.heatDeltaRingCount === 0 &&
+      this.computeHoldFire()
+    ) {
+      this.smoothedHeatDeltaPerSec = this.computeEffectiveNetHeatPerSec();
+    }
     const quantizedHeatDelta = Math.round(this.smoothedHeatDeltaPerSec * 2) * 0.5;
     if (
       this.throttleCacheVisualTimeMs === this.visualTimeMs &&
