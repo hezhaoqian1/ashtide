@@ -514,7 +514,7 @@ function isPureShieldAbsorbHit(
   if (hpDamage !== undefined) {
     return Number.isFinite(hpDamage) && hpDamage <= 0;
   }
-  if (damage !== undefined && Number.isFinite(damage) && damage > shieldDamage) {
+  if (damage !== undefined && (!Number.isFinite(damage) || damage > shieldDamage)) {
     return false;
   }
   return true;
@@ -599,6 +599,7 @@ export class ProceduralSoundEngine {
   private lastMasterRampStartGain: number;
   private lastMasterRampEndTime = 0;
   private lastMasterRampEndGain: number;
+  private lastObservedTimeSec = 0;
 
   private ctx: AudioContextLike | null = null;
   private voiceBus: GainNodeLike | null = null;
@@ -827,7 +828,9 @@ export class ProceduralSoundEngine {
 
   getTelemetry(): AudioTelemetrySnapshot {
     if (this.ctx !== null) {
-      this.pruneExpiredVoices(this.getSafeCurrentTime());
+      const nowSec = this.getSafeCurrentTime();
+      this.syncAudioClock(nowSec);
+      this.pruneExpiredVoices(nowSec);
     }
     const unlocked = this.isUnlocked && !this.disposed && this.ctx !== null && this.ctx.state === 'running';
     return {
@@ -871,6 +874,7 @@ export class ProceduralSoundEngine {
     let maxPiercedCount = 0;
     let maxPiercedHardness: number | undefined = undefined;
     let maxPiercedDamage: number | undefined = undefined;
+    let maxPiercedDamageAtMaxCount: number | undefined = undefined;
     let normalKillCount = 0;
     let firstNormalKillKind: string | undefined = undefined;
     let hasCritNormalKill = false;
@@ -918,15 +922,24 @@ export class ProceduralSoundEngine {
               if (piercedHitCount === 0 || pc > maxPiercedCount) {
                 maxPiercedCount = pc;
                 maxPiercedHardness = event.hardness;
-                maxPiercedDamage = event.damage;
+                maxPiercedDamageAtMaxCount = Number.isFinite(event.damage)
+                  ? event.damage
+                  : undefined;
               } else if (
                 pc === maxPiercedCount &&
+                Number.isFinite(event.damage) &&
+                (maxPiercedDamageAtMaxCount === undefined ||
+                  event.damage > maxPiercedDamageAtMaxCount)
+              ) {
+                maxPiercedHardness = event.hardness;
+                maxPiercedDamageAtMaxCount = event.damage;
+              }
+              if (
                 Number.isFinite(event.damage) &&
                 (maxPiercedDamage === undefined ||
                   !Number.isFinite(maxPiercedDamage) ||
                   event.damage > maxPiercedDamage)
               ) {
-                maxPiercedHardness = event.hardness;
                 maxPiercedDamage = event.damage;
               }
               piercedHitCount += 1;
@@ -971,11 +984,21 @@ export class ProceduralSoundEngine {
         case 'turret_hit':
           this.playTurretHit();
           break;
-        case 'boss_warning':
-          this.playBossWarningHorn(
-            event.name ?? ('bossName' in event ? event.bossName : undefined) ?? event.tide,
-          );
+        case 'boss_warning': {
+          const primaryName =
+            typeof event.name === 'string' && event.name.trim().length > 0
+              ? event.name
+              : undefined;
+          const fallbackName =
+            primaryName === undefined &&
+            'bossName' in event &&
+            typeof event.bossName === 'string' &&
+            event.bossName.trim().length > 0
+              ? event.bossName
+              : undefined;
+          this.playBossWarningHorn(primaryName ?? fallbackName ?? event.tide);
           break;
+        }
         case 'boss_spawn':
           this.playBossSpawn(event.name);
           break;
@@ -1096,7 +1119,14 @@ export class ProceduralSoundEngine {
     }
     if (normalKillCount > 0 && this.canSynthesize()) {
       if (normalKillCount >= 3) {
-        this.playMultiKillSweep(normalKillCount, hasCritNormalKill, hasWarderKill);
+        const playedSweep = this.playMultiKillSweep(
+          normalKillCount,
+          hasCritNormalKill,
+          hasWarderKill,
+        );
+        if (!playedSweep && hasWarderKill) {
+          this.playWarderBarrierCollapse();
+        }
       } else if (hasWarderKill) {
         this.playWarderBarrierCollapse();
       } else {
@@ -1701,6 +1731,9 @@ export class ProceduralSoundEngine {
     if (!this.canSynthesize()) {
       return false;
     }
+    if (opts === null || typeof opts !== 'object') {
+      return false;
+    }
 
     const tier = resolveHitImpactTier(opts.damage, opts.impactTier);
     const isPureShieldAbsorb = isPureShieldAbsorbHit(
@@ -1971,7 +2004,7 @@ export class ProceduralSoundEngine {
 
   playKill(isBoss = false, kind?: string): boolean {
     if (isBoss) {
-      if (kind === 'tidebringer-ashencrown') {
+      if (resolveBossAudioProfile(kind) === 'finale_brass_choir') {
         return this.playBossClimaxDeath();
       }
       return this.playBossDeathExplosion(kind);
@@ -2068,11 +2101,15 @@ export class ProceduralSoundEngine {
         340 * pitch,
         0.9,
       );
-      return this.renderVoice(
+      const playedCollapse = this.renderVoice(
         hasWarder ? this.tonesViews[4] : this.tonesViews[3],
         this.noisesViews[1],
         slot,
       );
+      if (playedCollapse && hasWarder) {
+        this.lastPlayedMs.set('kill:warder', slot.nowMs);
+      }
+      return playedCollapse;
     }
 
     const slot = this.prepareVoiceSlot('kill:sweep', MULTI_KILL_SWEEP_THROTTLE_MS, 2);
@@ -2131,7 +2168,11 @@ export class ProceduralSoundEngine {
       400 * pitch,
       1.0,
     );
-    return this.renderVoice(this.tonesViews[toneCount], this.noisesViews[1], slot);
+    const playedSweep = this.renderVoice(this.tonesViews[toneCount], this.noisesViews[1], slot);
+    if (playedSweep && hasWarder) {
+      this.lastPlayedMs.set('kill:warder', slot.nowMs);
+    }
+    return playedSweep;
   }
 
   playWarderBarrierCollapse(): boolean {
@@ -2182,22 +2223,23 @@ export class ProceduralSoundEngine {
 
     const base = dbToGain(-4.5);
     const profile = resolveBossAudioProfile(bossKind);
+    const isFinale = profile === 'finale_brass_choir';
     const isHeavy = profile === 'molten_siren';
     const isAbyssal = profile === 'abyss_drone';
-    const subStart = isAbyssal ? 58 : isHeavy ? 74 : 68;
-    const subEnd = isAbyssal ? 22 : isHeavy ? 28 : 26;
-    const tailStart = isAbyssal ? 48 : isHeavy ? 62 : 56;
-    const tailEnd = isAbyssal ? 20 : 24;
-    const coreStart = isAbyssal ? 122 : isHeavy ? 185 : 145;
-    const coreEnd = isAbyssal ? 32 : isHeavy ? 48 : 38;
-    const coreLpStart = isAbyssal ? 640 : isHeavy ? 960 : 780;
-    const coreLpEnd = isAbyssal ? 125 : isHeavy ? 190 : 150;
-    const d1Start = isAbyssal ? 1280 : isHeavy ? 2240 : 1720;
-    const d1End = isAbyssal ? 880 : isHeavy ? 1620 : 1280;
-    const d2Start = isAbyssal ? 1820 : isHeavy ? 2960 : 2380;
-    const d2End = isAbyssal ? 1260 : isHeavy ? 2180 : 1760;
-    const d3Start = isAbyssal ? 1120 : isHeavy ? 1880 : 1490;
-    const d3End = isAbyssal ? 740 : isHeavy ? 1320 : 1080;
+    const subStart = isFinale ? 50 : isAbyssal ? 58 : isHeavy ? 74 : 68;
+    const subEnd = isFinale ? 20 : isAbyssal ? 22 : isHeavy ? 28 : 26;
+    const tailStart = isFinale ? 42 : isAbyssal ? 48 : isHeavy ? 62 : 56;
+    const tailEnd = isFinale ? 20 : isAbyssal ? 20 : 24;
+    const coreStart = isFinale ? 110 : isAbyssal ? 122 : isHeavy ? 185 : 145;
+    const coreEnd = isFinale ? 28 : isAbyssal ? 32 : isHeavy ? 48 : 38;
+    const coreLpStart = isFinale ? 580 : isAbyssal ? 640 : isHeavy ? 960 : 780;
+    const coreLpEnd = isFinale ? 115 : isAbyssal ? 125 : isHeavy ? 190 : 150;
+    const d1Start = isFinale ? 1480 : isAbyssal ? 1280 : isHeavy ? 2240 : 1720;
+    const d1End = isFinale ? 980 : isAbyssal ? 880 : isHeavy ? 1620 : 1280;
+    const d2Start = isFinale ? 2080 : isAbyssal ? 1820 : isHeavy ? 2960 : 2380;
+    const d2End = isFinale ? 1380 : isAbyssal ? 1260 : isHeavy ? 2180 : 1760;
+    const d3Start = isFinale ? 1240 : isAbyssal ? 1120 : isHeavy ? 1880 : 1490;
+    const d3End = isFinale ? 820 : isAbyssal ? 740 : isHeavy ? 1320 : 1080;
 
     return this.renderVoice(
       [
@@ -2249,7 +2291,7 @@ export class ProceduralSoundEngine {
           peakGain: base * 0.18,
           filter: {
             type: 'highpass',
-            startHz: isAbyssal ? 820 : isHeavy ? 1350 : 1100,
+            startHz: isFinale ? 920 : isAbyssal ? 820 : isHeavy ? 1350 : 1100,
             q: 1.6,
           },
         },
@@ -2263,7 +2305,7 @@ export class ProceduralSoundEngine {
           peakGain: base * 0.13,
           filter: {
             type: 'highpass',
-            startHz: isAbyssal ? 1150 : isHeavy ? 1850 : 1500,
+            startHz: isFinale ? 1300 : isAbyssal ? 1150 : isHeavy ? 1850 : 1500,
             q: 2.0,
           },
         },
@@ -2277,7 +2319,7 @@ export class ProceduralSoundEngine {
           peakGain: base * 0.15,
           filter: {
             type: 'highpass',
-            startHz: isAbyssal ? 760 : isHeavy ? 1250 : 1000,
+            startHz: isFinale ? 780 : isAbyssal ? 760 : isHeavy ? 1250 : 1000,
             q: 1.8,
           },
         },
@@ -2983,7 +3025,12 @@ export class ProceduralSoundEngine {
     phase: BossAbilityPhase,
     value?: number,
   ): boolean {
-    if (!this.canSynthesize()) {
+    if (
+      !this.canSynthesize() ||
+      typeof abilityKind !== 'string' ||
+      !Object.prototype.hasOwnProperty.call(BOSS_ABILITY_COOLDOWN_MS, abilityKind) ||
+      (phase !== 'telegraph' && phase !== 'trigger')
+    ) {
       return false;
     }
 
@@ -3723,6 +3770,11 @@ export class ProceduralSoundEngine {
           [],
           slot,
         );
+      }
+
+      default: {
+        this.preparedSlotScratch.preemptCandidate = null;
+        return false;
       }
     }
   }
@@ -5025,6 +5077,7 @@ export class ProceduralSoundEngine {
       this.lastMasterRampStartGain = initialGain;
       this.lastMasterRampEndTime = now;
       this.lastMasterRampEndGain = initialGain;
+      this.lastObservedTimeSec = now;
 
       voiceBus.connect(compressor);
       compressor.connect(masterGain);
@@ -5062,6 +5115,7 @@ export class ProceduralSoundEngine {
     this.masterGain = null;
     this.whiteNoiseBuffer = null;
     this.pinkNoiseBuffer = null;
+    this.lastObservedTimeSec = 0;
   }
 
   private populateNoiseBuffers(
@@ -5133,6 +5187,7 @@ export class ProceduralSoundEngine {
       return;
     }
     const now = this.getSafeCurrentTime();
+    this.syncAudioClock(now);
     const target = this.effectiveMasterGain();
     const current = this.sampleCurrentMasterGain(now);
     const rampEnd = now + MUTE_RAMP_SEC;
@@ -5222,11 +5277,27 @@ export class ProceduralSoundEngine {
     return false;
   }
 
+  private syncAudioClock(nowSec: number): void {
+    if (nowSec < this.lastObservedTimeSec) {
+      this.lastPlayedMs.clear();
+      this.lastMasterRampStartTime = nowSec;
+      this.lastMasterRampEndTime = nowSec;
+      this.lastMasterRampStartGain = this.lastMasterRampEndGain;
+      this.pruneExpiredVoices(nowSec);
+    }
+    this.lastObservedTimeSec = nowSec;
+  }
+
   private pruneExpiredVoices(nowSec: number): void {
     const handles = this.activeVoiceHandles;
     for (let i = handles.length - 1; i >= 0; i -= 1) {
       const handle = handles[i];
-      if (handle !== undefined && nowSec >= handle.expiresAtSec) {
+      if (handle === undefined) {
+        continue;
+      }
+      if (nowSec < handle.startedAtSec) {
+        handle.release(true);
+      } else if (nowSec >= handle.expiresAtSec) {
         handle.release(false);
       }
     }
@@ -5262,6 +5333,7 @@ export class ProceduralSoundEngine {
     singleVoice = false,
   ): PreparedVoiceSlot | null {
     const nowSec = this.getSafeCurrentTime();
+    this.syncAudioClock(nowSec);
     const nowMs = nowSec * 1000;
     if (throttleMs > 0) {
       const prevMs = this.lastPlayedMs.get(throttleKey);
@@ -5599,29 +5671,32 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const startedSources: ScheduledSourceEntry[] = [];
+    let startedCount = 0;
     try {
-      for (const entry of scheduledSources) {
+      for (let i = 0; i < scheduledSources.length; i += 1) {
+        const entry = scheduledSources[i]!;
         if (entry.kind === 'buffer') {
           entry.source.start(entry.startTime, entry.bufferOffset);
         } else {
           entry.source.start(entry.startTime);
         }
-        startedSources.push(entry);
+        startedCount = i + 1;
         entry.source.stop(entry.stopTime);
       }
     } catch {
-      for (const entry of startedSources) {
+      for (let i = 0; i < startedCount; i += 1) {
+        const entry = scheduledSources[i]!;
         entry.source.onended = null;
         safeStop(entry.source);
         safeDisconnect(entry.source);
       }
-      for (const entry of scheduledSources) {
+      for (let i = startedCount; i < scheduledSources.length; i += 1) {
+        const entry = scheduledSources[i]!;
         entry.source.onended = null;
         safeDisconnect(entry.source);
       }
-      for (const node of nodes) {
-        safeDisconnect(node);
+      for (let i = 0; i < nodes.length; i += 1) {
+        safeDisconnect(nodes[i]);
       }
       return false;
     }

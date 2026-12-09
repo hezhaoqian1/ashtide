@@ -227,6 +227,9 @@ export function isTurretDelivery(value: unknown): value is TurretDelivery {
 }
 
 export function resolveTurretDelivery(weaponOrDelivery: string): TurretDelivery {
+  if (typeof weaponOrDelivery !== 'string') {
+    return 'rapid_stream';
+  }
   const normalized = weaponOrDelivery.trim().toLowerCase();
   switch (normalized) {
     case 'pierce_slug':
@@ -260,6 +263,9 @@ export function resolveTurretDelivery(weaponOrDelivery: string): TurretDelivery 
 }
 
 export function resolveAudioWeaponKind(weaponId: string): AudioWeaponKind {
+  if (typeof weaponId !== 'string') {
+    return 'autocannon';
+  }
   const normalized = weaponId.trim().toLowerCase();
   switch (normalized) {
     case 'ridgebreaker':
@@ -330,7 +336,9 @@ export function resolveBossAudioProfile(bossHint?: string | number): BossAudioPr
       normalized === 'finale_brass_choir' ||
       normalized === 'tidebringer-ashencrown' ||
       normalized === 'tidebringer-sovereign' ||
-      normalized.includes('终烬')
+      normalized === 'ash_warden_4' ||
+      normalized.includes('终烬') ||
+      normalized.includes('烬渊')
     ) {
       return 'finale_brass_choir';
     }
@@ -338,7 +346,9 @@ export function resolveBossAudioProfile(bossHint?: string | number): BossAudioPr
       normalized === 'abyss_drone' ||
       normalized === 'tidebringer-breachfang' ||
       normalized === 'tidebringer-abyssal' ||
-      normalized.includes('蚀壁')
+      normalized === 'ash_warden_3' ||
+      normalized.includes('蚀壁') ||
+      normalized.includes('蚀骨')
     ) {
       return 'abyss_drone';
     }
@@ -346,7 +356,9 @@ export function resolveBossAudioProfile(bossHint?: string | number): BossAudioPr
       normalized === 'molten_siren' ||
       normalized === 'tidebringer-veilcaster' ||
       normalized === 'tidebringer-slagcore' ||
-      normalized.includes('灰幕')
+      normalized === 'ash_warden_2' ||
+      normalized.includes('灰幕') ||
+      normalized.includes('焦铁')
     ) {
       return 'molten_siren';
     }

@@ -42,6 +42,7 @@ class CaptureAudioParam implements AudioParamLike {
   value: number;
   readonly ops: CapturedParamOp[] = [];
   private lastScheduledValue: number;
+  private lastScheduledTime = Number.NEGATIVE_INFINITY;
 
   constructor(initial: number) {
     this.value = initial;
@@ -54,6 +55,7 @@ class CaptureAudioParam implements AudioParamLike {
     }
     this.value = v;
     this.lastScheduledValue = v;
+    this.lastScheduledTime = t;
     this.ops.push({ op: 'set', value: v, time: t });
   }
 
@@ -63,6 +65,7 @@ class CaptureAudioParam implements AudioParamLike {
     }
     this.value = v;
     this.lastScheduledValue = v;
+    this.lastScheduledTime = t;
     this.ops.push({ op: 'lin', value: v, time: t });
   }
 
@@ -78,8 +81,14 @@ class CaptureAudioParam implements AudioParamLike {
     if (!Number.isFinite(t) || t < 0) {
       throw new RangeError(`exponentialRampToValueAtTime time must be >= 0, got ${t}`);
     }
+    if (t <= this.lastScheduledTime) {
+      throw new RangeError(
+        `exponentialRampToValueAtTime time must strictly increase (${this.lastScheduledTime} -> ${t})`,
+      );
+    }
     this.value = v;
     this.lastScheduledValue = v;
+    this.lastScheduledTime = t;
     this.ops.push({ op: 'exp', value: v, time: t });
   }
 
@@ -550,6 +559,11 @@ function assertADREnvelopeLaw(snap: VoiceSnapshot, label: string): void {
     expect(last.op, `${layerLabel} ends with linear ramp to 0`).toBe('lin');
     expect(last.value, `${layerLabel} ends at 0`).toBe(0);
     expect(last.time - prev.time, `${layerLabel} has 5ms tail fade`).toBeCloseTo(0.005, 5);
+    for (let k = 1; k < list.length; k += 1) {
+      expect(list[k]!.time, `${layerLabel} strictly monotonic time at op[${k}]`).toBeGreaterThan(
+        list[k - 1]!.time,
+      );
+    }
   };
 
   for (let i = 0; i < snap.oscs.length; i += 1) {
@@ -1396,6 +1410,7 @@ describe('M1 Hit Impact Layering & Shield Audio Engine', () => {
       const viaDirect = createHarness({ seed, maxVoices: 32 });
       const clangSpy = vi.spyOn(viaEvents.engine, 'playShieldBlockClang');
 
+      const stepSnaps = new Map<string, VoiceSnapshot>();
       for (const step of sequence) {
         viaEvents.ctx.advanceTime(0.2);
         viaDirect.ctx.advanceTime(0.2);
@@ -1411,7 +1426,21 @@ describe('M1 Hit Impact Layering & Shield Audio Engine', () => {
         const dirSnap = sliceVoiceSnapshot(viaDirect.ctx, dirPlayed, dirOscStart, dirBufStart);
 
         expect(evSnap, `consumeSimEvents parity for ${step.label}`).toEqual(dirSnap);
+        stepSnaps.set(step.label, evSnap);
       }
+
+      // Assert distinct acoustic layer counts/types so this test cannot pass vacuously on pre-M1.2 engines
+      expect(stepSnaps.get('heavy')!.oscs.length).toBe(2);
+      expect(stepSnaps.get('heavy')!.oscs[0]!.type).toBe('sine');
+      expect(stepSnaps.get('light')!.oscs.length).toBe(1);
+      expect(stepSnaps.get('light')!.oscs[0]!.freqOps[0]!.value).toBeGreaterThan(330);
+      expect(stepSnaps.get('shield_absorb')!.oscs.length).toBe(2);
+      expect(stepSnaps.get('shield_absorb')!.oscs[1]!.type).toBe('triangle');
+      expect(stepSnaps.get('shield_bypass_realistic_with_armor_and_shield_dmg')!.oscs[1]!.type).toBe(
+        'sawtooth',
+      );
+      expect(stepSnaps.get('heavy_crit')!.oscs.length).toBe(3);
+      expect(stepSnaps.get('pierce_heavy')!.oscs.length).toBe(3);
 
       // shieldDamage > 0 MUST NEVER route to playShieldBlockClang inside consumeSimEvents
       expect(clangSpy).not.toHaveBeenCalled();
@@ -1633,7 +1662,75 @@ describe('M1 Hit Impact Layering & Shield Audio Engine', () => {
         expect(src, `${name} forbidden wave/zombie terms`).not.toMatch(
           /(?:^|[^a-z])waves?(?:[^a-z]|$)|\bzombies?\b|僵尸|丧尸/i,
         );
+        const strippedAllowedWave = src.replace(/\b(?:WaveShaper\w*|PeriodicWave)\b/g, '');
+        expect(strippedAllowedWave, `${name} forbidden camelCase Wave identifier`).not.toMatch(
+          /[a-z]Wave[A-Z0-9_]|[A-Z]Wave(?![a-z])/,
+        );
       }
+    });
+
+    it('handles extreme boundary inputs, clock=0, closed context, maxVoices=0|1, and non-boolean isBoss without crashing', () => {
+      const { ctx, engine } = createHarness({ seed: 0x99b01, maxVoices: 16 });
+      ctx.currentTime = 0;
+
+      // Malformed / non-finite hit options
+      expect(engine.playHit(null as unknown as PlayHitSoundOptions)).toBe(false);
+      expect(engine.playHit(undefined as unknown as PlayHitSoundOptions)).toBe(false);
+      expect(
+        engine.playHit({
+          isCrit: false,
+          armorMitigated: false,
+          damage: 90,
+          hardness: Number.NaN,
+          piercedCount: -5,
+        }),
+      ).toBe(true);
+      ctx.advanceTime(0.1);
+      expect(
+        engine.playHit({
+          isCrit: false,
+          armorMitigated: false,
+          damage: 12,
+          hardness: Number.POSITIVE_INFINITY,
+          piercedCount: 1001,
+        }),
+      ).toBe(true);
+      ctx.advanceTime(0.1);
+      expect(
+        engine.playHit({
+          isCrit: false,
+          armorMitigated: false,
+          damage: 10,
+          hardness: -5,
+          piercedCount: Number.NaN,
+        }),
+      ).toBe(true);
+      ctx.advanceTime(0.1);
+      expect(engine.playEnemyShieldBreak('yes' as unknown as boolean)).toBe(true);
+      ctx.advanceTime(0.1);
+      expect(engine.playEnemyShieldBreak(0 as unknown as boolean)).toBe(true);
+
+      // Closed context returns false cleanly
+      ctx.state = 'closed';
+      expect(engine.playHit({ isCrit: false, armorMitigated: false, damage: 90 })).toBe(false);
+      expect(engine.playEnemyShieldBreak(true)).toBe(false);
+      engine.dispose();
+
+      // maxVoices = 0 falls back safely to default MAX_AUDIO_VOICES (16); maxVoices = 1 enforces strict preemption
+      const hZero = createHarness({ seed: 0x99b02, maxVoices: 0 });
+      expect(hZero.engine.getTelemetry().maxVoices).toBe(16);
+      expect(hZero.engine.playHit({ isCrit: false, armorMitigated: false, damage: 90 })).toBe(true);
+      expect(hZero.engine.playEnemyShieldBreak(true)).toBe(true);
+      expect(hZero.engine.getTelemetry().activeVoices).toBe(2);
+      hZero.engine.dispose();
+
+      const hOne = createHarness({ seed: 0x99b03, maxVoices: 1 });
+      expect(hOne.engine.getTelemetry().maxVoices).toBe(1);
+      expect(hOne.engine.playHit({ isCrit: false, armorMitigated: false, damage: 90 })).toBe(true);
+      expect(hOne.engine.getTelemetry().activeVoices).toBe(1);
+      expect(hOne.engine.playEnemyShieldBreak(true)).toBe(true);
+      expect(hOne.engine.getTelemetry().activeVoices).toBe(1);
+      hOne.engine.dispose();
     });
   });
 });
