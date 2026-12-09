@@ -23663,7 +23663,7 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
           const dimOnColorTris = s.fxGfx.triangles.filter((t) => t.color !== 0x0d1015);
           expect(dimOnColorTris.length).toBe(dimOffColorTris.length);
           expect(dimOnColorTris.some((t) => t.color === baseBolt.coreColor)).toBe(false);
-          expect(dimOnColorTris.every((t) => t.color === 0xfba83c)).toBe(true);
+          expect(dimOnColorTris.every((t) => t.color === 0xd99226)).toBe(true);
           expect(dimOnColorTris.every((t) => Math.abs(t.alpha - throttledAlpha) < 1e-6)).toBe(true);
 
           const bgLum = hexRelLum(ASPHALT_HEX);
@@ -23671,7 +23671,7 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
           const dimOnLum = hexRelLum(blendOverBg(dimOnColorTris[0]!.color, dimOnColorTris[0]!.alpha, ASPHALT_HEX));
           expect(dimOffLum - bgLum).toBeLessThan(0.09);
           expect(dimOnLum - bgLum).toBeLessThan(0.09);
-          expect(dimOnLum).toBeGreaterThan(dimOffLum);
+          expect(dimOnLum).toBeCloseTo(dimOffLum, 6);
 
           // 2. bright: true restores boosted alpha + 0x0d1015 impact diamond backing (+8 dark backing tris)
           //    + 0xeab34c Flash-OFF diamond + 0xfef08a Flash-ON trail/head/diamond cores
@@ -24019,7 +24019,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           const ringLumF1 = hexRelLum(blendOverBg(throttledRingF1.color, throttledRingF1.alpha, bg));
           const ringLumF0 = hexRelLum(blendOverBg(throttledRingF0.color, throttledRingF0.alpha, bg));
           expect(ringLumF1 - bgLum, `throttled !bright ring delta-L < 0.09 over #${bg.toString(16)}`).toBeLessThan(0.09);
-          expect(ringLumF1, `throttled !bright ring L(f=1) > L(f=0) over #${bg.toString(16)}`).toBeGreaterThan(ringLumF0);
+          expect(ringLumF1, `throttled !bright ring keeps steady non-flash hue L(f=1) === L(f=0) over #${bg.toString(16)}`).toBeCloseTo(ringLumF0, 6);
         }
         delete activePulse.bright;
 
