@@ -10205,8 +10205,8 @@ function partStationarySpittersForPocketedMovers(
     const sCount = collectSortedYBands(
       statYBandHead,
       statYBandNext,
-      yBandIdx(a.y - maxUMinDist * 0.25),
-      yBandIdx(a.y + maxUMinDist * 0.88),
+      yBandIdx(a.y - maxUMinDist * 0.25 - 1e-9),
+      yBandIdx(a.y + maxUMinDist * 0.88 + 1e-9),
       statBandScratch,
     );
     for (let si = 0; si < sCount; si += 1) {

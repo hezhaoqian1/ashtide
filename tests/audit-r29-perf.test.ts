@@ -2535,4 +2535,127 @@ describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressi
       4.0,
     );
   }, 30_000);
+
+  it('[Retro-R3 · P2] partStationarySpittersForPocketedMovers includes ±1e-9 Y-band ULP margin across power-of-2 Y-band 7/8 boundary y=256', () => {
+    const spSpec = makeDataAsherSpec('ember-spitter', 15);
+    const drSpec = makeDataAsherSpec('ash-dragger', 15);
+    const state = createSimState(7099, {
+      totalTides: 1,
+      maxHp: 1_000_000,
+      enableUpgrades: false,
+      tideProvider: (tide) => ({
+        tide,
+        name: 'UlpPocketRepro',
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: { ...spSpec, maxHp: 500_000 },
+            count: 1,
+            spawnIntervalTicks: 999_999,
+            startDelayTicks: 999_999,
+            laneX: [TURRET_X],
+          },
+        ],
+      }),
+    });
+
+    // Exact IEEE-754 counterexample across power-of-2 Y-band 7/8 boundary y = -128 + 8*48 = 256:
+    // uL sits stationary in Y-band 7 at 255.99999999999994; mover (r=15) lands at a.y = 263.34999999999997 (speed=60 -> +1.0/tick).
+    // With r=15, uMinDist = 30 * 0.98 = 29.4, d = 7.35:
+    //   fl(uL.y + 7.35) === 263.34999999999997 === a.y (native O(N^2) includes uL),
+    //   fl(a.y - 7.35) === 256.0 -> Math.floor((256 - (-128)) * (1/48)) === 8 (skips band 7 unless -1e-9 ULP margin is present!).
+    const uLY = 255.99999999999994;
+    const uRY = 260;
+    const moverEndY = uLY + 30 * 0.98 * 0.25;
+    expect(Math.floor((uLY - -128) * (1 / 48))).toBe(7);
+    expect(Math.floor((moverEndY - 30 * 0.98 * 0.25 - -128) * (1 / 48))).toBe(8);
+    expect(Math.floor((moverEndY - 30 * 0.98 * 0.25 - 1e-9 - -128) * (1 / 48))).toBe(7);
+
+    state.ashers.push(
+      {
+        id: 1,
+        kind: 'ember-spitter',
+        name: spSpec.name,
+        archetype: spSpec.archetype,
+        x: 240,
+        y: uLY,
+        vx: 0,
+        vy: 0,
+        radius: 15,
+        hp: 500_000,
+        maxHp: 500_000,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: spSpec.speed,
+        contactDamage: 0,
+        reward: 1,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        stopRange: DEFENSE_LINE_Y - uLY + 5,
+        rangedAttackIntervalTicks: 999_999,
+        rangedCooldownTicks: 999_999,
+      },
+      {
+        id: 2,
+        kind: 'ember-spitter',
+        name: spSpec.name,
+        archetype: spSpec.archetype,
+        x: 300,
+        y: uRY,
+        vx: 0,
+        vy: 0,
+        radius: 15,
+        hp: 500_000,
+        maxHp: 500_000,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: spSpec.speed,
+        contactDamage: 0,
+        reward: 1,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        stopRange: DEFENSE_LINE_Y - uRY + 5,
+        rangedAttackIntervalTicks: 999_999,
+        rangedCooldownTicks: 999_999,
+      },
+      {
+        id: 3,
+        kind: drSpec.id,
+        name: drSpec.name,
+        archetype: drSpec.archetype,
+        x: 270,
+        y: moverEndY - 1,
+        vx: 0,
+        vy: 60,
+        radius: 15,
+        hp: 500_000,
+        maxHp: 500_000,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 60,
+        contactDamage: 0,
+        reward: 1,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+    );
+    state.nextEntityId = 4;
+
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const leftAfter = state.ashers.find((a) => a.id === 1)!;
+    const rightAfter = state.ashers.find((a) => a.id === 2)!;
+    // dx=30 > uMinDist=29.4 (0 direct overlap), span=60 < reqSpan+1.5=60.3 -> ONLY partStationarySpittersForPocketedMovers parts uL & uR!
+    expect(leftAfter.x, 'left spitter uL in Y-band 7 must be parted left').toBeLessThan(240);
+    expect(rightAfter.x, 'right spitter uR in Y-band 8 must be parted right').toBeGreaterThan(300);
+  });
 });
