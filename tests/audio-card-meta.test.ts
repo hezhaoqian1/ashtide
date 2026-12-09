@@ -83,22 +83,22 @@ class MockAudioParam implements AudioParamLike {
   }
 
   setValueAtTime(value: number, startTime: number): void {
-    if (!Number.isFinite(value) || !Number.isFinite(startTime)) {
-      throw new RangeError(`setValueAtTime requires finite args, got (${value}, ${startTime})`);
+    if (!Number.isFinite(value) || !Number.isFinite(startTime) || startTime < 0) {
+      throw new RangeError(`setValueAtTime requires finite value and time >= 0, got (${value}, ${startTime})`);
     }
     this.record('setValueAtTime', value, startTime);
   }
 
   linearRampToValueAtTime(value: number, endTime: number): void {
-    if (!Number.isFinite(value) || !Number.isFinite(endTime)) {
-      throw new RangeError(`linearRampToValueAtTime requires finite args, got (${value}, ${endTime})`);
+    if (!Number.isFinite(value) || !Number.isFinite(endTime) || endTime < 0) {
+      throw new RangeError(`linearRampToValueAtTime requires finite value and time >= 0, got (${value}, ${endTime})`);
     }
     this.record('linearRampToValueAtTime', value, endTime);
   }
 
   exponentialRampToValueAtTime(value: number, endTime: number): void {
-    if (!Number.isFinite(value) || value <= 0) {
-      throw new RangeError(`exponentialRampToValueAtTime target must be > 0, got ${value}`);
+    if (!Number.isFinite(value) || value < 0.0001) {
+      throw new RangeError(`exponentialRampToValueAtTime target must be >= 0.0001, got ${value}`);
     }
     if (!Number.isFinite(this.lastScheduledValue) || this.lastScheduledValue <= 0) {
       throw new RangeError(
@@ -117,6 +117,10 @@ class MockAudioParam implements AudioParamLike {
   }
 
   cancelScheduledValues(cancelTime: number): void {
+    if (!Number.isFinite(cancelTime) || cancelTime < 0) {
+      throw new RangeError(`cancelScheduledValues requires finite time >= 0, got ${cancelTime}`);
+    }
+    this.lastScheduledTime = null;
     this.record('cancelScheduledValues', Number.NaN, cancelTime);
   }
 }
@@ -227,18 +231,31 @@ class MockOscillatorNode
   }
 
   start(when = 0): void {
+    if (!Number.isFinite(when) || when < 0) {
+      throw new RangeError(`Invalid MockOscillatorNode.start(${when})`);
+    }
     if (this.throwOnStart) {
       throw new Error('simulated oscillator start failure');
     }
     this.startedAt = when;
   }
 
-  stop(when = 0): void {
+  stop(when?: number): void {
     this.stopCalls += 1;
     if (this.throwOnStop) {
       throw new Error('simulated oscillator stop failure');
     }
-    this.stoppedAt = when;
+    if (when !== undefined) {
+      if (!Number.isFinite(when) || when < 0) {
+        throw new RangeError(`Invalid MockOscillatorNode.stop(${when})`);
+      }
+      if (this.startedAt !== null && when < this.startedAt) {
+        throw new RangeError(
+          `MockOscillatorNode.stop(${when}) cannot precede start(${this.startedAt})`,
+        );
+      }
+      this.stoppedAt = when;
+    }
   }
 
   triggerEnded(): void {
@@ -269,6 +286,28 @@ class MockAudioBufferSourceNode
   private endedFired = false;
 
   start(when = 0, offset?: number, _duration?: number): void {
+    if (!Number.isFinite(when) || when < 0) {
+      throw new RangeError(`Invalid MockAudioBufferSourceNode.start(${when})`);
+    }
+    if (offset !== undefined) {
+      if (!Number.isFinite(offset) || offset < 0) {
+        throw new RangeError(`Invalid MockAudioBufferSourceNode offset(${offset})`);
+      }
+      if (this.buffer !== null) {
+        const bufferDuration = this.buffer.length / this.buffer.sampleRate;
+        if (Number.isFinite(bufferDuration) && bufferDuration > 0) {
+          if (offset >= bufferDuration) {
+            throw new RangeError(
+              `MockAudioBufferSourceNode offset (${offset}) must be < bufferDuration (${bufferDuration})`,
+            );
+          }
+        } else if (offset !== 0) {
+          throw new RangeError(
+            `MockAudioBufferSourceNode offset (${offset}) must be 0 for degenerate buffer`,
+          );
+        }
+      }
+    }
     if (this.throwOnStart) {
       throw new Error('simulated buffer source start failure');
     }
@@ -276,12 +315,22 @@ class MockAudioBufferSourceNode
     this.startedOffset = offset;
   }
 
-  stop(when = 0): void {
+  stop(when?: number): void {
     this.stopCalls += 1;
     if (this.throwOnStop) {
       throw new Error('simulated buffer source stop failure');
     }
-    this.stoppedAt = when;
+    if (when !== undefined) {
+      if (!Number.isFinite(when) || when < 0) {
+        throw new RangeError(`Invalid MockAudioBufferSourceNode.stop(${when})`);
+      }
+      if (this.startedAt !== null && when < this.startedAt) {
+        throw new RangeError(
+          `MockAudioBufferSourceNode.stop(${when}) cannot precede start(${this.startedAt})`,
+        );
+      }
+      this.stoppedAt = when;
+    }
   }
 
   triggerEnded(): void {
@@ -1904,5 +1953,90 @@ describe('M2 Card Deal, Hover, Rarity/Category Pick, Armory & Run-End Procedural
     };
     expect(preInternal.preparedSlotScratch.preemptCandidate).toBeNull();
     preH.engine.dispose();
+  });
+
+  it('[Ruthless Audit #6 | P2] remains Nyquist-safe and strictly valid across extreme sample rates (8000, 96000, 192000 Hz) for all M2 cues', () => {
+    const sampleRates = [8000, 96000, 192000] as const;
+    const cues: ReadonlyArray<{
+      readonly name: string;
+      readonly run: (engine: ProceduralSoundEngine) => boolean;
+    }> = [
+      {
+        name: 'playCardDeal(rule_card, relic)',
+        run: (e) => e.playCardDeal({ draftKind: 'rule_card', choiceCount: 4, highestRarity: 'relic' }),
+      },
+      {
+        name: 'playCardDeal(field_tuning, rare)',
+        run: (e) => e.playCardDeal({ draftKind: 'field_tuning', choiceCount: 3, highestRarity: 'rare' }),
+      },
+      {
+        name: 'playCardHover(relic)',
+        run: (e) => e.playCardHover(2, 'relic'),
+      },
+      {
+        name: 'playUpgradeSelect(relic, 炮体改造)',
+        run: (e) => e.playUpgradeSelect({ draftKind: 'rule_card', rarity: 'relic', category: '炮体改造' }),
+      },
+      {
+        name: 'playUpgradeSelect(field_tuning, 野战整备)',
+        run: (e) => e.playUpgradeSelect({ draftKind: 'field_tuning', rarity: 'rare', category: '野战整备' }),
+      },
+      {
+        name: 'playArmoryAction(unlock_card)',
+        run: (e) => e.playArmoryAction('unlock_card'),
+      },
+      {
+        name: 'playArmoryAction(unlock_bonus)',
+        run: (e) => e.playArmoryAction('unlock_bonus'),
+      },
+      {
+        name: 'playArmoryAction(reject)',
+        run: (e) => e.playArmoryAction('reject'),
+      },
+      {
+        name: 'playArmoryAction(arm_restart)',
+        run: (e) => e.playArmoryAction('arm_restart'),
+      },
+      {
+        name: 'playRunEnd(victory)',
+        run: (e) => e.playRunEnd('victory'),
+      },
+      {
+        name: 'playRunEnd(defeat)',
+        run: (e) => e.playRunEnd('defeat'),
+      },
+    ];
+
+    for (const sampleRate of sampleRates) {
+      const nyquistCeiling = sampleRate * 0.45 + 1e-6;
+      for (const cue of cues) {
+        const { ctx, engine } = createUnlockedHarness({ sampleRate, seed: 0x2026f01 });
+        const baseTimeSec = ctx.currentTime;
+        expect(cue.run(engine), `${cue.name} @ ${sampleRate}Hz`).toBe(true);
+        assertVoiceHygiene(ctx, 0, 0, 0, baseTimeSec);
+
+        for (const osc of ctx.oscillators) {
+          for (const op of osc.frequency.ops) {
+            expect(op.value, `${cue.name}@${sampleRate}Hz osc freq <= nyquist`).toBeLessThanOrEqual(
+              nyquistCeiling,
+            );
+          }
+        }
+        for (const flt of ctx.filters) {
+          for (const op of flt.frequency.ops) {
+            expect(op.value, `${cue.name}@${sampleRate}Hz filter freq <= nyquist`).toBeLessThanOrEqual(
+              nyquistCeiling,
+            );
+          }
+        }
+
+        ctx.triggerAllEnded();
+        expect(engine.getTelemetry().activeVoices).toBe(0);
+        for (const node of ctx.allVoiceNodes) {
+          expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
+        }
+        engine.dispose();
+      }
+    }
   });
 });

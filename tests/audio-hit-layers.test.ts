@@ -50,8 +50,8 @@ class CaptureAudioParam implements AudioParamLike {
   }
 
   setValueAtTime(v: number, t: number): void {
-    if (!Number.isFinite(v) || !Number.isFinite(t)) {
-      throw new RangeError(`setValueAtTime requires finite args, got (${v}, ${t})`);
+    if (!Number.isFinite(v) || !Number.isFinite(t) || t < 0) {
+      throw new RangeError(`setValueAtTime requires finite value and time >= 0, got (${v}, ${t})`);
     }
     this.value = v;
     this.lastScheduledValue = v;
@@ -60,8 +60,10 @@ class CaptureAudioParam implements AudioParamLike {
   }
 
   linearRampToValueAtTime(v: number, t: number): void {
-    if (!Number.isFinite(v) || !Number.isFinite(t)) {
-      throw new RangeError(`linearRampToValueAtTime requires finite args, got (${v}, ${t})`);
+    if (!Number.isFinite(v) || !Number.isFinite(t) || t < 0) {
+      throw new RangeError(
+        `linearRampToValueAtTime requires finite value and time >= 0, got (${v}, ${t})`,
+      );
     }
     this.value = v;
     this.lastScheduledValue = v;
@@ -70,8 +72,8 @@ class CaptureAudioParam implements AudioParamLike {
   }
 
   exponentialRampToValueAtTime(v: number, t: number): void {
-    if (!Number.isFinite(v) || v <= 0) {
-      throw new RangeError(`exponentialRampToValueAtTime target must be > 0, got ${v}`);
+    if (!Number.isFinite(v) || v < 0.0001) {
+      throw new RangeError(`exponentialRampToValueAtTime target must be >= 0.0001, got ${v}`);
     }
     if (!Number.isFinite(this.lastScheduledValue) || this.lastScheduledValue <= 0) {
       throw new RangeError(
@@ -93,6 +95,10 @@ class CaptureAudioParam implements AudioParamLike {
   }
 
   cancelScheduledValues(t: number): void {
+    if (!Number.isFinite(t) || t < 0) {
+      throw new RangeError(`cancelScheduledValues requires finite time >= 0, got ${t}`);
+    }
+    this.lastScheduledTime = Number.NEGATIVE_INFINITY;
     this.ops.push({ op: 'cancel', value: 0, time: t });
   }
 }
@@ -166,12 +172,25 @@ class CaptureOscillatorNode
   private endedFired = false;
 
   start(when = 0): void {
+    if (!Number.isFinite(when) || when < 0) {
+      throw new RangeError(`Invalid CaptureOscillatorNode.start(${when})`);
+    }
     this.startedAt = when;
   }
 
-  stop(when = 0): void {
+  stop(when?: number): void {
     this.stopCalls += 1;
-    this.stoppedAt = when;
+    if (when !== undefined) {
+      if (!Number.isFinite(when) || when < 0) {
+        throw new RangeError(`Invalid CaptureOscillatorNode.stop(${when})`);
+      }
+      if (this.startedAt !== null && when < this.startedAt) {
+        throw new RangeError(
+          `CaptureOscillatorNode.stop(${when}) cannot precede start(${this.startedAt})`,
+        );
+      }
+      this.stoppedAt = when;
+    }
   }
 
   triggerEnded(): void {
@@ -200,13 +219,45 @@ class CaptureBufferSourceNode
   private endedFired = false;
 
   start(when = 0, offset?: number): void {
+    if (!Number.isFinite(when) || when < 0) {
+      throw new RangeError(`Invalid CaptureBufferSourceNode.start(${when})`);
+    }
+    if (offset !== undefined) {
+      if (!Number.isFinite(offset) || offset < 0) {
+        throw new RangeError(`Invalid CaptureBufferSourceNode offset(${offset})`);
+      }
+      if (this.buffer !== null) {
+        const bufferDuration = this.buffer.length / this.buffer.sampleRate;
+        if (Number.isFinite(bufferDuration) && bufferDuration > 0) {
+          if (offset >= bufferDuration) {
+            throw new RangeError(
+              `CaptureBufferSourceNode offset (${offset}) must be < bufferDuration (${bufferDuration})`,
+            );
+          }
+        } else if (offset !== 0) {
+          throw new RangeError(
+            `CaptureBufferSourceNode offset (${offset}) must be 0 for degenerate buffer`,
+          );
+        }
+      }
+    }
     this.startedAt = when;
     this.startedOffset = offset;
   }
 
-  stop(when = 0): void {
+  stop(when?: number): void {
     this.stopCalls += 1;
-    this.stoppedAt = when;
+    if (when !== undefined) {
+      if (!Number.isFinite(when) || when < 0) {
+        throw new RangeError(`Invalid CaptureBufferSourceNode.stop(${when})`);
+      }
+      if (this.startedAt !== null && when < this.startedAt) {
+        throw new RangeError(
+          `CaptureBufferSourceNode.stop(${when}) cannot precede start(${this.startedAt})`,
+        );
+      }
+      this.stoppedAt = when;
+    }
   }
 
   triggerEnded(): void {

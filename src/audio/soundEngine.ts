@@ -5988,7 +5988,7 @@ export class ProceduralSoundEngine {
       return;
     }
     const now = this.getSafeCurrentTime();
-    this.syncAudioClock(now);
+    this.syncAudioClock(now, false);
     const target = this.effectiveMasterGain();
     const current = this.sampleCurrentMasterGain(now);
     const rampEnd = now + MUTE_RAMP_SEC;
@@ -6095,12 +6095,27 @@ export class ProceduralSoundEngine {
     return false;
   }
 
-  private syncAudioClock(nowSec: number): void {
+  private syncAudioClock(nowSec: number, reanchorMasterGain = true): void {
     if (nowSec < this.lastObservedTimeSec) {
       this.lastPlayedMs.clear();
       this.lastMasterRampStartTime = nowSec;
       this.lastMasterRampEndTime = nowSec;
-      this.lastMasterRampStartGain = this.lastMasterRampEndGain;
+      if (reanchorMasterGain) {
+        const settledGain = this.effectiveMasterGain();
+        this.lastMasterRampStartGain = settledGain;
+        this.lastMasterRampEndGain = settledGain;
+        if (this.masterGain !== null && this.ctx !== null && this.ctx.state !== 'closed') {
+          try {
+            this.masterGain.gain.cancelScheduledValues(nowSec);
+            this.masterGain.gain.setValueAtTime(settledGain, nowSec);
+            this.masterGain.gain.value = settledGain;
+          } catch {
+            // Ignore scheduling errors on closed or invalid audio context state.
+          }
+        }
+      } else {
+        this.lastMasterRampStartGain = this.lastMasterRampEndGain;
+      }
       this.pruneExpiredVoices(nowSec);
     }
     this.lastObservedTimeSec = nowSec;

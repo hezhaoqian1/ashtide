@@ -334,8 +334,16 @@ function hashSeed(seed: number): number {
 }
 
 function sanitizeBossId(id: TidebringerId | string | null | undefined): TidebringerId | null {
-  if (typeof id !== 'string') {
+  if (typeof id !== 'string' || id.length === 0) {
     return null;
+  }
+  if (
+    id === 'tidebringer-ironspine' ||
+    id === 'tidebringer-veilcaster' ||
+    id === 'tidebringer-breachfang' ||
+    id === 'tidebringer-ashencrown'
+  ) {
+    return id;
   }
   const normalized = id.trim().toLowerCase();
   if (normalized.length === 0) {
@@ -473,6 +481,7 @@ export class ProceduralMusicEngine {
   // Flat active & fading voice arrays managed with swap-pop pruning
   private readonly activeVoices: ActiveMusicVoice[] = [];
   private readonly fadingVoices: ActiveMusicVoice[] = [];
+  private pendingPreemptVictim: ActiveMusicVoice | null = null;
 
   // Musical state
   private currentMode: MusicMode = 'silent';
@@ -529,15 +538,16 @@ export class ProceduralMusicEngine {
   private duckReleaseEndTime = 0;
 
   constructor(options?: ProceduralMusicEngineOptions) {
-    this.baseSeed = hashSeed(options?.seed ?? DEFAULT_MUSIC_SEED);
+    const opts = options !== null && typeof options === 'object' ? options : undefined;
+    this.baseSeed = hashSeed(opts?.seed ?? DEFAULT_MUSIC_SEED);
     this.rngState = this.baseSeed;
     this.musicVolume = clampFinite(
-      options?.musicVolume ?? DEFAULT_MUSIC_VOLUME,
+      opts?.musicVolume ?? DEFAULT_MUSIC_VOLUME,
       0,
       1,
       DEFAULT_MUSIC_VOLUME,
     );
-    this.musicEnabled = options?.musicEnabled ?? true;
+    this.musicEnabled = Boolean(opts?.musicEnabled ?? true);
   }
 
   isGraphInitialized(): boolean {
@@ -633,6 +643,7 @@ export class ProceduralMusicEngine {
   suspend(nowSec: number): void {
     const safeNow = this.sanitizeTime(nowSec);
     this.observeTimeline(safeNow);
+    const alreadySuspended = this.suspended;
     this.suspended = true;
     this.playing = false;
     this.currentMode = 'silent';
@@ -642,8 +653,9 @@ export class ProceduralMusicEngine {
     this.currentModeMixGain = 0;
     this.nextStepTime = -1;
     if (this.isGraphInitialized()) {
+      this.pruneExpiredVoices(safeNow);
       this.stopAllVoicesWithFade(safeNow);
-      this.rampBusGain(0, 0.025, safeNow, true);
+      this.rampBusGain(0, 0.025, safeNow, !alreadySuspended);
     } else {
       this.stopAllVoicesImmediate();
     }
@@ -778,7 +790,15 @@ export class ProceduralMusicEngine {
     state: MusicStateInput,
     nowSec: number,
   ): void {
-    if (this.disposed) {
+    if (
+      this.disposed ||
+      !ctx ||
+      typeof ctx !== 'object' ||
+      !masterGain ||
+      typeof masterGain !== 'object' ||
+      !state ||
+      typeof state !== 'object'
+    ) {
       return;
     }
 
@@ -1081,8 +1101,17 @@ export class ProceduralMusicEngine {
     initialFilterHz: number,
     initialFilterQ: number,
   ): boolean {
-    if (this.disposed || ctx.state === 'closed') {
-      if (ctx.state === 'closed' && this.ctx === ctx) {
+    if (
+      this.disposed ||
+      !ctx ||
+      typeof ctx !== 'object' ||
+      !masterGain ||
+      typeof masterGain !== 'object'
+    ) {
+      return false;
+    }
+    if (ctx.state === 'closed') {
+      if (this.ctx === ctx) {
         this.teardownGraphImmediate();
       }
       return false;
@@ -1965,13 +1994,16 @@ export class ProceduralMusicEngine {
     if (ctx === null || dest === null || ctx.state !== 'running') {
       return;
     }
-    if (!this.ensureVoiceSlot(priority)) {
+    if (!this.checkVoiceSlot(priority)) {
       return;
     }
+    const victim = this.pendingPreemptVictim;
+    this.pendingPreemptVictim = null;
 
     const safeStart = sanitizeVoiceStartTime(startTime);
     let osc: OscillatorNodeLike | null = null;
     let gainNode: GainNodeLike | null = null;
+    let started = false;
 
     try {
       const maxHz = getContextMaxFreqHz(ctx);
@@ -1994,13 +2026,19 @@ export class ProceduralMusicEngine {
 
       const stopTime = endTime + STOP_PAD_SEC;
       osc.start(safeStart);
+      started = true;
       osc.stop(stopTime);
 
+      if (victim !== null) {
+        this.fadeOutVoice(victim, safeStart);
+      }
       this.registerActiveVoice(osc, null, gainNode, priority, safeStart, stopTime);
     } catch {
       if (osc !== null) {
         osc.onended = null;
-        safeStop(osc);
+        if (started) {
+          safeStop(osc);
+        }
         safeDisconnect(osc);
       }
       safeDisconnect(gainNode);
@@ -2027,14 +2065,17 @@ export class ProceduralMusicEngine {
     if (ctx === null || dest === null || ctx.state !== 'running') {
       return;
     }
-    if (!this.ensureVoiceSlot(priority)) {
+    if (!this.checkVoiceSlot(priority)) {
       return;
     }
+    const victim = this.pendingPreemptVictim;
+    this.pendingPreemptVictim = null;
 
     const safeStart = sanitizeVoiceStartTime(startTime);
     let osc: OscillatorNodeLike | null = null;
     let filter: BiquadFilterNodeLike | null = null;
     let gainNode: GainNodeLike | null = null;
+    let started = false;
 
     try {
       const maxHz = getContextMaxFreqHz(ctx);
@@ -2065,13 +2106,19 @@ export class ProceduralMusicEngine {
 
       const stopTime = endTime + STOP_PAD_SEC;
       osc.start(safeStart);
+      started = true;
       osc.stop(stopTime);
 
+      if (victim !== null) {
+        this.fadeOutVoice(victim, safeStart);
+      }
       this.registerActiveVoice(osc, filter, gainNode, priority, safeStart, stopTime);
     } catch {
       if (osc !== null) {
         osc.onended = null;
-        safeStop(osc);
+        if (started) {
+          safeStop(osc);
+        }
         safeDisconnect(osc);
       }
       safeDisconnect(filter);
@@ -2097,14 +2144,17 @@ export class ProceduralMusicEngine {
     if (ctx === null || dest === null || buffer === null || ctx.state !== 'running') {
       return;
     }
-    if (!this.ensureVoiceSlot(priority)) {
+    if (!this.checkVoiceSlot(priority)) {
       return;
     }
+    const victim = this.pendingPreemptVictim;
+    this.pendingPreemptVictim = null;
 
     const safeStart = sanitizeVoiceStartTime(startTime);
     let source: AudioBufferSourceNodeLike | null = null;
     let filter: BiquadFilterNodeLike | null = null;
     let gainNode: GainNodeLike | null = null;
+    let started = false;
 
     try {
       const maxHz = getContextMaxFreqHz(ctx);
@@ -2136,13 +2186,19 @@ export class ProceduralMusicEngine {
       const stopTime = endTime + STOP_PAD_SEC;
       const offset = this.nextBufferOffset(buffer);
       source.start(safeStart, offset);
+      started = true;
       source.stop(stopTime);
 
+      if (victim !== null) {
+        this.fadeOutVoice(victim, safeStart);
+      }
       this.registerActiveVoice(source, filter, gainNode, priority, safeStart, stopTime);
     } catch {
       if (source !== null) {
         source.onended = null;
-        safeStop(source);
+        if (started) {
+          safeStop(source);
+        }
         safeDisconnect(source);
       }
       safeDisconnect(filter);
@@ -2210,7 +2266,8 @@ export class ProceduralMusicEngine {
     }
   }
 
-  private ensureVoiceSlot(priority: MusicVoicePriority): boolean {
+  private checkVoiceSlot(priority: MusicVoicePriority): boolean {
+    this.pendingPreemptVictim = null;
     if (this.activeVoices.length < MAX_MUSIC_VOICES) {
       return true;
     }
@@ -2233,8 +2290,8 @@ export class ProceduralMusicEngine {
     if (candidate === null) {
       return false;
     }
-    this.fadeOutVoice(candidate, this.resolveNowSec());
-    return this.activeVoices.length < MAX_MUSIC_VOICES;
+    this.pendingPreemptVictim = candidate;
+    return true;
   }
 
   private registerActiveVoice(
@@ -2330,15 +2387,27 @@ export class ProceduralMusicEngine {
   }
 
   private pushFadingVoice(voice: ActiveMusicVoice): void {
-    while (this.fadingVoices.length >= MAX_FADING_VOICES) {
-      const oldest = this.fadingVoices[0];
+    const fading = this.fadingVoices;
+    while (fading.length >= MAX_FADING_VOICES) {
+      let oldest: ActiveMusicVoice | undefined = undefined;
+      for (let i = 0; i < fading.length; i += 1) {
+        const candidate = fading[i];
+        if (candidate === undefined) {
+          continue;
+        }
+        if (oldest === undefined || candidate.expiresAtSec < oldest.expiresAtSec) {
+          oldest = candidate;
+        }
+      }
       if (oldest !== undefined) {
+        oldest.source.onended = null;
+        safeStop(oldest.source);
         this.finalizeFadingVoice(oldest);
       } else {
-        this.fadingVoices.shift();
+        fading.pop();
       }
     }
-    this.fadingVoices.push(voice);
+    fading.push(voice);
   }
 
   private finalizeFadingVoice(voice: ActiveMusicVoice): void {
@@ -2442,6 +2511,7 @@ export class ProceduralMusicEngine {
   }
 
   private teardownGraphImmediate(): void {
+    this.pendingPreemptVictim = null;
     this.stopAllVoicesImmediate();
     safeDisconnect(this.musicFilter);
     safeDisconnect(this.musicDuckGain);
@@ -2453,6 +2523,21 @@ export class ProceduralMusicEngine {
     this.musicFilter = null;
     this.musicDuckGain = null;
     this.musicBus = null;
+    this.playing = false;
+    this.currentMode = 'silent';
+    this.currentClimaxAct = 'idle';
+    this.currentBossId = null;
+    this.currentBossForm = 1;
+    this.currentBpm = 0;
+    this.currentModeMixGain = 0;
+    this.defeatPadTriggered = false;
+    this.nextStepTime = -1;
+    this.stepIndex = 0;
+    this.barIndex = 0;
+    this.lastUpdateNowSec = 0;
+    this.lastCtxTime = 0;
+    this.resetDuckTracker(0);
+    this.resetRampTrackers(0, 0, 1200, 1.0);
   }
 
   private resetDuckTracker(nowSec: number): void {

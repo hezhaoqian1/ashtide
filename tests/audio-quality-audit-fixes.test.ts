@@ -142,20 +142,35 @@ class AuditOsc extends AuditNode implements OscillatorNodeLike {
   type: OscillatorType = 'sine';
   readonly frequency = new AuditAudioParam(440);
   onended: (() => unknown) | null = null;
+  startedAt: number | null = null;
+  stoppedAt: number | null = null;
   stopCalls = 0;
   throwOnStart = false;
   throwOnStop = false;
 
-  start(): void {
+  start(when = 0): void {
+    if (!Number.isFinite(when) || when < 0) {
+      throw new RangeError(`Invalid AuditOsc.start(${when})`);
+    }
     if (this.throwOnStart) {
       throw new Error('Injected osc start error');
     }
+    this.startedAt = when;
   }
 
-  stop(): void {
+  stop(when?: number): void {
     this.stopCalls += 1;
     if (this.throwOnStop) {
       throw new Error('Injected osc stop error');
+    }
+    if (when !== undefined) {
+      if (!Number.isFinite(when) || when < 0) {
+        throw new RangeError(`Invalid AuditOsc.stop(${when})`);
+      }
+      if (this.startedAt !== null && when < this.startedAt) {
+        throw new RangeError(`AuditOsc.stop(${when}) cannot precede start(${this.startedAt})`);
+      }
+      this.stoppedAt = when;
     }
   }
 }
@@ -164,20 +179,54 @@ class AuditBufSrc extends AuditNode implements AudioBufferSourceNodeLike {
   buffer: AudioBufferLike | null = null;
   loop = false;
   onended: (() => unknown) | null = null;
+  startedAt: number | null = null;
+  startOffset: number | null = null;
+  stoppedAt: number | null = null;
   stopCalls = 0;
   throwOnStart = false;
   throwOnStop = false;
 
-  start(): void {
+  start(when = 0, offset?: number): void {
+    if (!Number.isFinite(when) || when < 0) {
+      throw new RangeError(`Invalid AuditBufSrc.start(${when})`);
+    }
+    if (offset !== undefined) {
+      if (!Number.isFinite(offset) || offset < 0) {
+        throw new RangeError(`Invalid AuditBufSrc offset(${offset})`);
+      }
+      if (this.buffer !== null) {
+        const bufferDuration = this.buffer.length / this.buffer.sampleRate;
+        if (Number.isFinite(bufferDuration) && bufferDuration > 0) {
+          if (offset >= bufferDuration) {
+            throw new RangeError(
+              `AuditBufSrc offset (${offset}) must be < bufferDuration (${bufferDuration})`,
+            );
+          }
+        } else if (offset !== 0) {
+          throw new RangeError(`AuditBufSrc offset (${offset}) must be 0 for degenerate buffer`);
+        }
+      }
+    }
     if (this.throwOnStart) {
       throw new Error('Injected buf start error');
     }
+    this.startedAt = when;
+    this.startOffset = offset ?? null;
   }
 
-  stop(): void {
+  stop(when?: number): void {
     this.stopCalls += 1;
     if (this.throwOnStop) {
       throw new Error('Injected buf stop error');
+    }
+    if (when !== undefined) {
+      if (!Number.isFinite(when) || when < 0) {
+        throw new RangeError(`Invalid AuditBufSrc.stop(${when})`);
+      }
+      if (this.startedAt !== null && when < this.startedAt) {
+        throw new RangeError(`AuditBufSrc.stop(${when}) cannot precede start(${this.startedAt})`);
+      }
+      this.stoppedAt = when;
     }
   }
 }
@@ -1044,5 +1093,81 @@ describe('Quality Audit Regression Reproduction & Fixes (Recent Audio Commits)',
     expect(warnIdx).toBeGreaterThan(-1);
     expect(phaseIdx).toBeGreaterThan(warnIdx);
     expect(source.slice(warnIdx, phaseIdx)).not.toMatch(/for\s*\([^)]*\bof\b/);
+  });
+
+  it('[Ruthless Audit #3 | P1] cancels and re-anchors orphaned future masterGain.gain automation events on backwards clock reset', () => {
+    // Path A: rollback triggered via playFire('ashrain')
+    {
+      const { ctx, engine } = createHarness(4);
+      const masterGain = ctx.gains[1]!;
+      ctx.currentTime = 5.0;
+      engine.setMasterVolume(0.2);
+      const opsAfterVol = masterGain.gain.ops.length;
+      expect(masterGain.gain.ops[opsAfterVol - 1]!.time).toBeGreaterThan(5.0);
+
+      // Clock resets backwards to 0.0 -> orphaned t=5.0..5.015 automation must be cancelled & anchored at 0.0
+      ctx.currentTime = 0.0;
+      expect(engine.playFire('ashrain', 0.2)).toBe(true);
+
+      const added = masterGain.gain.ops.slice(opsAfterVol);
+      expect(added.length).toBeGreaterThanOrEqual(2);
+      const tailCancel = added[added.length - 2]!;
+      const tailSet = added[added.length - 1]!;
+      expect(tailCancel.op).toBe('cancel');
+      expect(tailCancel.time).toBe(0);
+      expect(tailSet.op).toBe('set');
+      expect(tailSet.value).toBeCloseTo(0.2, 6);
+      expect(tailSet.time).toBe(0);
+      expect(masterGain.gain.value).toBeCloseTo(0.2, 6);
+      engine.dispose();
+    }
+
+    // Path B: rollback triggered via getTelemetry()
+    {
+      const { ctx, engine } = createHarness(4);
+      const masterGain = ctx.gains[1]!;
+      ctx.currentTime = 5.0;
+      engine.setMasterVolume(0.2);
+      const opsAfterVol = masterGain.gain.ops.length;
+
+      ctx.currentTime = 0.0;
+      engine.getTelemetry();
+
+      const added = masterGain.gain.ops.slice(opsAfterVol);
+      expect(added.length).toBeGreaterThanOrEqual(2);
+      const tailCancel = added[added.length - 2]!;
+      const tailSet = added[added.length - 1]!;
+      expect(tailCancel.op).toBe('cancel');
+      expect(tailCancel.time).toBe(0);
+      expect(tailSet.op).toBe('set');
+      expect(tailSet.value).toBeCloseTo(0.2, 6);
+      expect(tailSet.time).toBe(0);
+      expect(masterGain.gain.value).toBeCloseTo(0.2, 6);
+      engine.dispose();
+    }
+
+    // Path C: rollback directly followed by setMasterVolume(0.8) smoothly ramps 0.2 -> 0.8 at t=0.0
+    {
+      const { ctx, engine } = createHarness(4);
+      const masterGain = ctx.gains[1]!;
+      ctx.currentTime = 5.0;
+      engine.setMasterVolume(0.2);
+      const opsAfterVol = masterGain.gain.ops.length;
+
+      ctx.currentTime = 0.0;
+      engine.setMasterVolume(0.8);
+
+      const added = masterGain.gain.ops.slice(opsAfterVol);
+      expect(added.length).toBe(3);
+      expect(added[0]!.op).toBe('cancel');
+      expect(added[0]!.time).toBe(0);
+      expect(added[1]!.op).toBe('set');
+      expect(added[1]!.value).toBeCloseTo(0.2, 6);
+      expect(added[1]!.time).toBe(0);
+      expect(added[2]!.op).toBe('lin');
+      expect(added[2]!.value).toBeCloseTo(0.8, 6);
+      expect(added[2]!.time).toBeCloseTo(0.015, 6);
+      engine.dispose();
+    }
   });
 });
