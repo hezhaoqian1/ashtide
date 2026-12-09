@@ -8466,6 +8466,105 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         ).toBe(false);
       }
     });
+
+    it('[R52-B R3 / BLK-2-R2] compareStringList & evaluateComparableMultiRunSpread reject dual null/blank/non-string/null-proto/Symbol elements and dual undefined without throwing', () => {
+      const makeWithApplied = (applied: unknown): PlaytestRunReport =>
+        makeSampleRunReport({
+          mode: 'normal',
+          gameplay: {
+            appliedUpgrades: applied as readonly string[],
+          },
+        });
+
+      const dualNullElem = makeWithApplied(['x', null]);
+      const literalSentinel = makeWithApplied(['x', '<non-string:null>']);
+      const dualBlank = makeWithApplied(['x', '  ']);
+      const dualUndefined = makeWithApplied(undefined);
+      const dualNullProto = makeWithApplied(['x', Object.create(null)]);
+      const dualSymbol = makeWithApplied(['x', Symbol('s')]);
+
+      const cases: readonly [string, PlaytestRunReport, PlaytestRunReport][] = [
+        ['dual-null-elem', dualNullElem, dualNullElem],
+        ['null-vs-literal-sentinel', dualNullElem, literalSentinel],
+        ['dual-blank', dualBlank, dualBlank],
+        ['dual-undefined', dualUndefined, dualUndefined],
+        ['dual-null-proto', dualNullProto, dualNullProto],
+        ['dual-symbol', dualSymbol, dualSymbol],
+      ];
+
+      for (const [name, a, b] of cases) {
+        let detMismatches: ReturnType<typeof compareDeterminism> = [];
+        expect(() => {
+          detMismatches = compareDeterminism(a, b);
+        }, `compareDeterminism(${name}) must not throw`).not.toThrow();
+        expect(
+          detMismatches.length,
+          `compareDeterminism(${name}) must fail closed with non-empty mismatches`,
+        ).toBeGreaterThan(0);
+
+        let spreadRes: ComparableMultiRunSpreadResult | null = null;
+        expect(() => {
+          spreadRes = evaluateComparableMultiRunSpread([a, b]);
+        }, `evaluateComparableMultiRunSpread(${name}) must not throw`).not.toThrow();
+        expect(spreadRes!.comparable, `evaluateComparableMultiRunSpread(${name}) must fail`).toBe(false);
+        expect(
+          spreadRes!.issues.some((e) => e.includes('appliedUpgrades')),
+          `evaluateComparableMultiRunSpread(${name}) must flag appliedUpgrades`,
+        ).toBe(true);
+      }
+
+      // Positive control: identical valid dense string lists pass both compareDeterminism and spread
+      const validA = makeWithApplied(['chassis-kill-vent', 'chassis-cold-bore-chamber']);
+      const validB = makeWithApplied(['chassis-kill-vent', 'chassis-cold-bore-chamber']);
+      expect(compareDeterminism(validA, validB)).toEqual([]);
+      expect(evaluateComparableMultiRunSpread([validA, validB]).comparable).toBe(true);
+    });
+
+    it('[R52-B R3 / NB-2] validateCoreSingleRunProvenance enforces non-negative int gameplay.kills and >=1 int gameplay.finalTide safely across all single-run gates', () => {
+      const badCases: readonly [string, Partial<PlaytestRunReport['gameplay']>, string][] = [
+        ['kills-neg', { kills: -1 }, 'gameplay.kills'],
+        ['kills-float', { kills: 12.5 }, 'gameplay.kills'],
+        ['kills-nan', { kills: Number.NaN }, 'gameplay.kills'],
+        ['kills-null-proto', { kills: Object.create(null) as unknown as number }, 'gameplay.kills'],
+        ['finalTide-zero', { finalTide: 0 }, 'gameplay.finalTide'],
+        ['finalTide-neg', { finalTide: -2 }, 'gameplay.finalTide'],
+        ['finalTide-float', { finalTide: 1.5 }, 'gameplay.finalTide'],
+        ['finalTide-null-proto', { finalTide: Object.create(null) as unknown as number }, 'gameplay.finalTide'],
+      ];
+
+      for (const [name, gOverride, expectedSub] of badCases) {
+        const base = makeSampleRunReport();
+        const rep: PlaytestRunReport = {
+          ...base,
+          gameplay: {
+            ...base.gameplay,
+            ...gOverride,
+          },
+        };
+        let coreIssues: string[] = [];
+        expect(() => {
+          coreIssues = validateCoreSingleRunProvenance(rep, name);
+        }, `validateCoreSingleRunProvenance(${name}) must not throw`).not.toThrow();
+        expect(
+          coreIssues.some((e) => e.includes(expectedSub)),
+          `validateCoreSingleRunProvenance(${name}) must flag ${expectedSub} (got: ${coreIssues.join(' | ')})`,
+        ).toBe(true);
+        expect(
+          validateRunProvenance(rep, name).some((e) => e.includes(expectedSub)),
+          `validateRunProvenance(${name}) must flag ${expectedSub}`,
+        ).toBe(true);
+        const rr = validateRunReport(name, rep);
+        expect(rr.ok, `validateRunReport(${name}) must reject`).toBe(false);
+        expect(rr.errors.some((e) => e.includes(expectedSub))).toBe(true);
+      }
+
+      // Positive control: kills === 0 with finalTide === 1 passes normal mode
+      const zeroKillT1 = makeSampleRunReport({
+        gameplay: { kills: 0, finalTide: 1 },
+      });
+      expect(validateCoreSingleRunProvenance(zeroKillT1, 'ZeroKillT1')).toEqual([]);
+      expect(validateRunReport('ZeroKillT1', zeroKillT1).ok).toBe(true);
+    });
   });
 });
 

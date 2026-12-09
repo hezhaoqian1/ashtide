@@ -971,6 +971,17 @@ export function validateCoreSingleRunProvenance(
     issues.push(`${label}: gameplay.combatFrames=0 (must be > 0 for outcome=${g.outcome})`);
   }
 
+  if (!isValidNonNegativeInt(g.kills)) {
+    issues.push(
+      `${label}: gameplay.kills=${formatSafeValue(g.kills)} (must be finite non-negative integer)`,
+    );
+  }
+  if (!isValidNonNegativeInt(g.finalTide) || g.finalTide < 1) {
+    issues.push(
+      `${label}: gameplay.finalTide=${formatSafeValue(g.finalTide)} (must be finite integer >= 1)`,
+    );
+  }
+
   if (validMode) {
     if (r.mode === 'stress' && g.stressTargetCount !== 200) {
       issues.push(
@@ -2232,10 +2243,13 @@ function compareStringList(
   const aIsArr = Array.isArray(a);
   const bIsArr = Array.isArray(b);
   if (!aIsArr || !bIsArr) {
-    if (a === undefined && b === undefined) {
-      return [];
-    }
-    return [{ field, run1: a ?? null, run2: b ?? null }];
+    return [
+      {
+        field,
+        run1: aIsArr ? a : `<non-array:${formatSafeValue(a)}>`,
+        run2: bIsArr ? b : `<non-array:${formatSafeValue(b)}>`,
+      },
+    ];
   }
   if (a.length !== b.length) {
     return [{ field, run1: a, run2: b }];
@@ -2247,12 +2261,25 @@ function compareStringList(
       return [
         {
           field: `${field}[${i}]`,
-          run1: aHasOwn ? a[i] : '<sparse-hole>',
-          run2: bHasOwn ? b[i] : '<sparse-hole>',
+          run1: aHasOwn ? formatSafeValue(a[i]) : '<sparse-hole>',
+          run2: bHasOwn ? formatSafeValue(b[i]) : '<sparse-hole>',
         },
       ];
     }
-    if (a[i] !== b[i]) {
+    const aVal: unknown = a[i];
+    const bVal: unknown = b[i];
+    const aValid = typeof aVal === 'string' && aVal.trim().length > 0;
+    const bValid = typeof bVal === 'string' && bVal.trim().length > 0;
+    if (!aValid || !bValid) {
+      return [
+        {
+          field: `${field}[${i}]`,
+          run1: aValid ? aVal : `<invalid:${formatSafeValue(aVal)}>`,
+          run2: bValid ? bVal : `<invalid:${formatSafeValue(bVal)}>`,
+        },
+      ];
+    }
+    if (aVal !== bVal) {
       return [{ field, run1: a, run2: b }];
     }
   }
