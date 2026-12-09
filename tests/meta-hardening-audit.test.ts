@@ -1331,3 +1331,328 @@ describe('Commit C1e: Batch-2A Pure-Card Salvage, Duplicate Parse/Verify Elimina
     });
   });
 });
+
+describe('Commit C1f: Fractional Future-Schema Envelope Verification & Mirrored Corrupt Salvage Fast-Path', () => {
+  describe('1. [P1-2] verifyMetaEnvelope accepts finite fractional future versions (> current schema) and enforces own-property / legacy-integer checks', () => {
+    it('recognizes, preserves verbatim, mirrors, and archives checksummed fractional future envelopes (v2.5 & v3.1) without entering VERIFIED_CURRENT_SCHEMA_RAWS', () => {
+      const v25Payload = {
+        schemaVersion: 2.5,
+        ash: 500,
+        totalAshEarned: 500,
+        futureRelics: ['sun-core'],
+      };
+      const v25Raw = JSON.stringify({
+        v: 2.5,
+        checksum: computeMetaChecksum(v25Payload),
+        payload: v25Payload,
+      });
+
+      const v31Payload = {
+        schemaVersion: 3.1,
+        ash: 720,
+        totalAshEarned: 720,
+        futureRelics: ['void-lens'],
+      };
+      const v31Raw = JSON.stringify({
+        v: 3.1,
+        checksum: computeMetaChecksum(v31Payload),
+        payload: v31Payload,
+      });
+
+      // Envelope v: 2.5 wrapping integer schemaVersion: 2 payload also classifies as future 2.5
+      const v25HeaderOnlyPayload = {
+        schemaVersion: META_SAVE_SCHEMA_VERSION,
+        ash: 410,
+        totalAshEarned: 410,
+        futureRelics: ['ember-prism'],
+      };
+      const v25HeaderOnlyRaw = JSON.stringify({
+        v: 2.5,
+        checksum: computeMetaChecksum(v25HeaderOnlyPayload),
+        payload: v25HeaderOnlyPayload,
+      });
+
+      const nextV2Save = migrateAndSanitizeMetaSave({ ash: 180, totalAshEarned: 180 });
+
+      for (const { version, ash, relic, raw } of [
+        { version: 2.5, ash: 500, relic: 'sun-core', raw: v25Raw },
+        { version: 3.1, ash: 720, relic: 'void-lens', raw: v31Raw },
+        { version: 2.5, ash: 410, relic: 'ember-prism', raw: v25HeaderOnlyRaw },
+      ]) {
+        // 1. inspectExternalMetaSave classifies as future_version (primary & backup-only)
+        const sInspect = createMemoryStorage({ [META_SAVE_KEY]: raw });
+        expect(inspectExternalMetaSave(sInspect)).toEqual({
+          status: 'future_version',
+          version,
+        });
+        const sInspectBak = createMemoryStorage({ [META_SAVE_BACKUP_KEY]: raw });
+        expect(inspectExternalMetaSave(sInspectBak)).toEqual({
+          status: 'future_version',
+          version,
+        });
+
+        // 2. loadMetaSave returns ok + exact fractional sourceVersion, preserves primary verbatim, mirrors to .bak verbatim
+        const sLoad = createMemoryStorage({ [META_SAVE_KEY]: raw });
+        const loaded = loadMetaSave(sLoad);
+        expect(loaded.status).toBe('ok');
+        expect(loaded.sourceVersion).toBe(version);
+        expect(loaded.data.ash).toBe(ash);
+        expect(sLoad.getItem(META_SAVE_KEY)).toBe(raw);
+        expect(sLoad.getItem(META_SAVE_KEY)).toContain(relic);
+        expect(sLoad.getItem(META_SAVE_BACKUP_KEY)).toBe(raw);
+
+        // 3. saveMetaSave archives fractional future save verbatim to META_SAVE_FUTURE_BACKUP_KEY before writing v2
+        const saved = saveMetaSave(sLoad, nextV2Save);
+        expect(saved.ok).toBe(true);
+        expect(sLoad.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(raw);
+        expect(sLoad.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toContain(relic);
+
+        // 4. saveMetaSaveWithRaw(..., { knownCurrentRaw: futureRaw }) MUST NEVER skip archiving
+        const sKnown = createMemoryStorage({
+          [META_SAVE_KEY]: raw,
+          [META_SAVE_BACKUP_KEY]: raw,
+        });
+        expect(inspectExternalMetaSave(sKnown)).toEqual({ status: 'future_version', version });
+        expect(loadMetaSaveWithRaw(sKnown, { readOnly: true }).loadResult.status).toBe('ok');
+
+        const parseSpy = vi.spyOn(JSON, 'parse');
+        const knownSaveRes = saveMetaSaveWithRaw(sKnown, nextV2Save, { knownCurrentRaw: raw });
+        expect(knownSaveRes.result.ok).toBe(true);
+        expect(parseSpy).toHaveBeenCalled();
+        expect(sKnown.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(raw);
+        parseSpy.mockRestore();
+      }
+
+      // 5. Failover from corrupt primary to valid v2.5 .bak restores v2.5 verbatim without downgrading
+      const sFailover = createMemoryStorage({
+        [META_SAVE_KEY]: '{corrupt-primary',
+        [META_SAVE_BACKUP_KEY]: v25Raw,
+      });
+      const failoverLoaded = loadMetaSave(sFailover);
+      expect(failoverLoaded.status).toBe('recovered_from_backup');
+      expect(failoverLoaded.sourceVersion).toBe(2.5);
+      expect(sFailover.getItem(META_SAVE_KEY)).toBe(v25Raw);
+      expect(sFailover.getItem(META_SAVE_BACKUP_KEY)).toBe(v25Raw);
+
+      // 6. Precedence between fractional future versions: v3.1 beats v2.5 in mirroring and archiving
+      const sPrec = createMemoryStorage({
+        [META_SAVE_KEY]: v25Raw,
+        [META_SAVE_BACKUP_KEY]: v31Raw,
+      });
+      const precLoaded = loadMetaSave(sPrec);
+      expect(precLoaded.status).toBe('ok');
+      expect(precLoaded.sourceVersion).toBe(2.5);
+      expect(sPrec.getItem(META_SAVE_BACKUP_KEY)).toBe(v31Raw);
+      expect(saveMetaSave(sPrec, nextV2Save).ok).toBe(true);
+      expect(sPrec.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v31Raw);
+
+      // 7. Healthy v2 primary + valid v2.5 .bak archives v2.5 .bak before healing .bak to v2
+      const v2Raw = JSON.stringify(createMetaSaveEnvelope(nextV2Save));
+      const sHeal = createMemoryStorage({
+        [META_SAVE_KEY]: v2Raw,
+        [META_SAVE_BACKUP_KEY]: v25Raw,
+      });
+      const healLoaded = loadMetaSave(sHeal);
+      expect(healLoaded.status).toBe('ok');
+      expect(healLoaded.sourceVersion).toBe(META_SAVE_SCHEMA_VERSION);
+      expect(sHeal.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v25Raw);
+      expect(sHeal.getItem(META_SAVE_BACKUP_KEY)).toBe(v2Raw);
+    });
+
+    it('strictly rejects malformed fractional/non-positive/non-finite envelope versions, tampered v2.5, and prototype-inherited envelopes', () => {
+      const payload = { schemaVersion: 1, ash: 150, totalAshEarned: 150 };
+      const checksum = computeMetaChecksum(payload);
+      const nextV2Save = migrateAndSanitizeMetaSave({ ash: 90, totalAshEarned: 90 });
+
+      // 1. Malformed JSON-serializable versions (<= META_SAVE_SCHEMA_VERSION non-integers or < 1)
+      for (const badVersion of [0.5, 1.5, 0, -1, -2.5]) {
+        const raw = JSON.stringify({ v: badVersion, checksum, payload });
+        const s = createMemoryStorage({ [META_SAVE_KEY]: raw });
+        expect(inspectExternalMetaSave(s)).toEqual({ status: 'corrupted' });
+        const loaded = loadMetaSave(s, { readOnly: true });
+        expect(loaded.status).toBe('repaired_corrupt');
+        expect(saveMetaSave(s, nextV2Save).ok).toBe(true);
+        expect(s.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+      }
+
+      // 2. Non-finite envelope versions (NaN, +Infinity, -Infinity) via parsed objects
+      for (const nonFiniteV of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        vi.spyOn(JSON, 'parse').mockReturnValue({
+          v: nonFiniteV,
+          checksum,
+          payload,
+        });
+        const s = createMemoryStorage({ [META_SAVE_KEY]: '{"placeholder":true}' });
+        expect(inspectExternalMetaSave(s)).toEqual({ status: 'corrupted' });
+        const loaded = loadMetaSave(s, { readOnly: true });
+        expect(loaded.status).toBe('repaired_corrupt');
+        expect(saveMetaSave(s, nextV2Save).ok).toBe(true);
+        expect(s.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+        vi.restoreAllMocks();
+      }
+
+      // 3. Tampered checksum on fractional future v2.5 envelope is rejected & NOT archived
+      const tamperedV25Raw = JSON.stringify({
+        v: 2.5,
+        checksum: 'deadbeef',
+        payload: { schemaVersion: 2.5, ash: 500, futureRelics: ['sun-core'] },
+      });
+      const sTampered = createMemoryStorage({ [META_SAVE_KEY]: tamperedV25Raw });
+      expect(inspectExternalMetaSave(sTampered)).toEqual({ status: 'corrupted' });
+      const loadedTampered = loadMetaSave(sTampered, { readOnly: true });
+      expect(loadedTampered.status).toBe('repaired_corrupt');
+      expect(loadedTampered.data.ash).toBe(500);
+      expect(saveMetaSave(sTampered, nextV2Save).ok).toBe(true);
+      expect(sTampered.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+
+      // 4. Prototype-inherited envelopes ({ __proto__: { v, checksum, payload } } & partial inheritance)
+      const v2Payload = { ...createDefaultMetaSaveData(), ash: 333, totalAshEarned: 333 };
+      const v2Checksum = computeMetaChecksum(v2Payload);
+      const v25Payload = { schemaVersion: 2.5, ash: 555, totalAshEarned: 555 };
+      const v25Checksum = computeMetaChecksum(v25Payload);
+
+      const protoCases: ReadonlyArray<{ readonly envelope: unknown; readonly expectedAsh: number }> =
+        [
+          {
+            envelope: Object.create({
+              v: META_SAVE_SCHEMA_VERSION,
+              checksum: v2Checksum,
+              payload: v2Payload,
+            }),
+            expectedAsh: 0,
+          },
+          {
+            envelope: Object.create({
+              v: 2.5,
+              checksum: v25Checksum,
+              payload: v25Payload,
+            }),
+            expectedAsh: 0,
+          },
+          {
+            envelope: Object.assign(Object.create({ checksum: v2Checksum, payload: v2Payload }), {
+              v: META_SAVE_SCHEMA_VERSION,
+            }),
+            expectedAsh: 0,
+          },
+          {
+            envelope: Object.assign(Object.create({ v: META_SAVE_SCHEMA_VERSION }), {
+              checksum: v2Checksum,
+              payload: v2Payload,
+            }),
+            expectedAsh: 333,
+          },
+        ];
+      for (const { envelope: protoEnvelope, expectedAsh } of protoCases) {
+        vi.spyOn(JSON, 'parse').mockReturnValue(protoEnvelope);
+        const s = createMemoryStorage({ [META_SAVE_KEY]: '{"placeholder":true}' });
+        expect(inspectExternalMetaSave(s)).toEqual({ status: 'corrupted' });
+        const loaded = loadMetaSave(s, { readOnly: true });
+        expect(loaded.status).toBe('repaired_corrupt');
+        expect(loaded.data.ash).toBe(expectedAsh);
+        expect(saveMetaSave(s, nextV2Save).ok).toBe(true);
+        expect(s.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+        vi.restoreAllMocks();
+      }
+    });
+  });
+
+  describe('2. [P2-3] Mirrored corrupt save fast-path skips redundant mergeMonotonicMetaSave & JSON.parse', () => {
+    it('loads mirrored tampered envelope (primary === backup) in 1 JSON.parse and 1 migration pass without redundant mergeMonotonicMetaSave', () => {
+      const tamperedRaw = JSON.stringify({
+        v: META_SAVE_SCHEMA_VERSION,
+        checksum: 'deadbeef',
+        payload: { ash: 120, schemaVersion: META_SAVE_SCHEMA_VERSION },
+      });
+      const storage = createMemoryStorage({
+        [META_SAVE_KEY]: tamperedRaw,
+        [META_SAVE_BACKUP_KEY]: tamperedRaw,
+      });
+
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      const arrayFromSpy = vi.spyOn(Array, 'from');
+      const loaded = loadMetaSave(storage, { readOnly: true });
+      const parseCalls = parseSpy.mock.calls.length;
+      const arrayFromCalls = arrayFromSpy.mock.calls.length;
+      parseSpy.mockRestore();
+      arrayFromSpy.mockRestore();
+
+      expect(loaded.status).toBe('repaired_corrupt');
+      expect(loaded.sourceVersion).toBe(META_SAVE_SCHEMA_VERSION);
+      expect(loaded.data.ash).toBe(120);
+      expect(loaded.data.totalAshEarned).toBe(120);
+      expect(parseCalls).toBe(1);
+      // Single inspectAndMigrateMetaSave calls Array.from 2 times (turrets + cards);
+      // redundant mergeMonotonicMetaSave would invoke 3 extra migrations + turret union (9 calls total).
+      expect(arrayFromCalls).toBe(2);
+
+      // Direct salvageCorruptedMetaSavePair(raw, raw) also deduplicates parse & skips mergeMonotonicMetaSave
+      const directParseSpy = vi.spyOn(JSON, 'parse');
+      const directArrayFromSpy = vi.spyOn(Array, 'from');
+      const directMirrored = salvageCorruptedMetaSavePair(tamperedRaw, tamperedRaw);
+      const directParseCalls = directParseSpy.mock.calls.length;
+      const directArrayFromCalls = directArrayFromSpy.mock.calls.length;
+      directParseSpy.mockRestore();
+      directArrayFromSpy.mockRestore();
+
+      const singleSide = salvageCorruptedMetaSavePair(tamperedRaw, null);
+      expect(directMirrored).toEqual(singleSide);
+      expect(directParseCalls).toBe(1);
+      expect(directArrayFromCalls).toBe(2);
+    });
+
+    it('handles mirrored unsalvageable corrupt saves in 1 parse and preserves monotonic merge for distinct tampered primary & backup', () => {
+      const unsalvageableRaw = JSON.stringify({
+        v: META_SAVE_SCHEMA_VERSION,
+        checksum: 'deadbeef',
+        payload: { unknownOnly: true },
+      });
+      const sUnsalvageable = createMemoryStorage({
+        [META_SAVE_KEY]: unsalvageableRaw,
+        [META_SAVE_BACKUP_KEY]: unsalvageableRaw,
+      });
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      const loadedUnsalvageable = loadMetaSave(sUnsalvageable, { readOnly: true });
+      const parseCalls = parseSpy.mock.calls.length;
+      parseSpy.mockRestore();
+
+      expect(loadedUnsalvageable.status).toBe('repaired_corrupt');
+      expect(loadedUnsalvageable.sourceVersion).toBe(0);
+      expect(loadedUnsalvageable.data).toEqual(createDefaultMetaSaveData());
+      expect(parseCalls).toBe(1);
+
+      // Distinct tampered primary & backup MUST still monotonically merge both sides
+      const tamperedPrimary = JSON.stringify({
+        v: META_SAVE_SCHEMA_VERSION,
+        checksum: 'deadbeef',
+        payload: {
+          schemaVersion: META_SAVE_SCHEMA_VERSION,
+          ash: 120,
+          totalAshEarned: 120,
+          unlockedTurretIds: ['ashrain'],
+        },
+      });
+      const tamperedBackup = JSON.stringify({
+        v: META_SAVE_SCHEMA_VERSION,
+        checksum: 'badc0ffe',
+        payload: {
+          schemaVersion: META_SAVE_SCHEMA_VERSION,
+          ash: 90,
+          totalAshEarned: 450,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          stats: { runsCompleted: 5, victories: 2, bestTide: 11, totalKills: 300 },
+        },
+      });
+      const sDistinct = createMemoryStorage({
+        [META_SAVE_KEY]: tamperedPrimary,
+        [META_SAVE_BACKUP_KEY]: tamperedBackup,
+      });
+      const mergedLoaded = loadMetaSave(sDistinct, { readOnly: true });
+      expect(mergedLoaded.status).toBe('repaired_corrupt');
+      expect(mergedLoaded.data.ash).toBe(120);
+      expect(mergedLoaded.data.totalAshEarned).toBe(450);
+      expect(mergedLoaded.data.unlockedTurretIds).toContain('ridgebreaker');
+      expect(mergedLoaded.data.stats.bestTide).toBe(11);
+    });
+  });
+});

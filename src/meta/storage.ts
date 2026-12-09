@@ -865,31 +865,46 @@ interface VerifiedEnvelope {
 }
 
 function verifyMetaEnvelope(parsed: unknown): VerifiedEnvelope {
-  if (!isPlainObject(parsed)) {
+  if (
+    !isPlainObject(parsed) ||
+    !hasOwn(parsed, 'v') ||
+    !hasOwn(parsed, 'checksum') ||
+    !hasOwn(parsed, 'payload')
+  ) {
+    return { valid: false, version: 0 };
+  }
+  let version: unknown;
+  let checksum: unknown;
+  let payload: unknown;
+  try {
+    version = parsed.v;
+    checksum = parsed.checksum;
+    payload = parsed.payload;
+  } catch {
     return { valid: false, version: 0 };
   }
   if (
-    typeof parsed.v !== 'number' ||
-    !Number.isInteger(parsed.v) ||
-    parsed.v < 1 ||
-    typeof parsed.checksum !== 'string' ||
-    !isPlainObject(parsed.payload)
+    typeof version !== 'number' ||
+    !Number.isFinite(version) ||
+    (version <= META_SAVE_SCHEMA_VERSION && (!Number.isInteger(version) || version < 1)) ||
+    typeof checksum !== 'string' ||
+    !isPlainObject(payload)
   ) {
     return { valid: false, version: 0 };
   }
   let expectedChecksum: string;
   try {
-    expectedChecksum = computeMetaChecksum(parsed.payload);
+    expectedChecksum = computeMetaChecksum(payload);
   } catch {
-    return { valid: false, version: parsed.v };
+    return { valid: false, version };
   }
-  if (parsed.checksum !== expectedChecksum) {
-    return { valid: false, version: parsed.v };
+  if (checksum !== expectedChecksum) {
+    return { valid: false, version };
   }
   return {
     valid: true,
-    version: parsed.v,
-    payload: parsed.payload,
+    version,
+    payload,
   };
 }
 
@@ -1553,12 +1568,30 @@ function salvageCorruptedMetaSavePairParsed(
     parsedPrimary.ok && isPlainObject(parsedPrimary.value)
       ? inspectAndMigrateMetaSave(parsedPrimary.value)
       : null;
+
+  if (parsedBackup === parsedPrimary) {
+    if (primaryCandidate !== null && primaryCandidate.salvagedAnyField) {
+      return {
+        data: primaryCandidate.data,
+        sourceVersion: primaryCandidate.sourceVersion,
+        salvagedAnyField: true,
+        hasValidAsh: primaryCandidate.hasValidAsh,
+        hasValidSelectedTurret: primaryCandidate.hasValidSelectedTurret,
+      };
+    }
+    return {
+      data: createDefaultMetaSaveData(),
+      sourceVersion: 0,
+      salvagedAnyField: false,
+      hasValidAsh: false,
+      hasValidSelectedTurret: false,
+    };
+  }
+
   const backupCandidate =
-    parsedBackup === parsedPrimary
-      ? primaryCandidate
-      : parsedBackup.ok && isPlainObject(parsedBackup.value)
-        ? inspectAndMigrateMetaSave(parsedBackup.value)
-        : null;
+    parsedBackup.ok && isPlainObject(parsedBackup.value)
+      ? inspectAndMigrateMetaSave(parsedBackup.value)
+      : null;
 
   const hasPrimary = primaryCandidate !== null && primaryCandidate.salvagedAnyField;
   const hasBackup = backupCandidate !== null && backupCandidate.salvagedAnyField;
