@@ -32,14 +32,21 @@ import {
   type Rect,
 } from './armoryShowcaseRenderer.ts';
 import {
+  ARMORY_FUTURE_VERSION_READONLY_NOTICE,
   CLIMAX_VICTORY_SUBTITLE_TEXT,
   CLIMAX_VICTORY_TITLE_TEXT,
+  SETTLEMENT_FUTURE_VERSION_NOTICE,
   SETTLEMENT_ROLL_DURATION_MS,
   buildRunSettlementViewState,
   computeArmoryGuidanceView,
   computeSettlementRollDisplay,
   formatArmoryCardTileSubtext,
+  formatArmoryHeaderStatus,
+  formatArmoryMidRunEquippedNotice,
   formatArmoryPostPurchaseNotice,
+  formatArmoryPreviewActionHint,
+  formatBootSaveRecoveryNotice,
+  isFutureVersionConflictError,
   type RunSettlementViewState,
 } from './settlementFlow.ts';
 import {
@@ -342,6 +349,7 @@ const ONBOARDING_FADE_MS = 800;
 const ONBOARDING_HINT_TEXT_NORMAL = '瞄准 · Q/E换档 · 空格停火 · [H] 军械库';
 const ONBOARDING_HINT_TEXT_NO_ARMORY = '瞄准 · Q/E换档 · 空格停火';
 const A11Y_TOAST_MS = 1100;
+const BOOT_SAVE_RECOVERY_TOAST_MS = 4200;
 const BOTTOM_BAR_TOP_Y = 906;
 const WORLD_HIGHWAY_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
   minX: ROAD_LEFT,
@@ -387,6 +395,7 @@ const ARMORY_POINTER_INPUT_LOCK_MS = 180;
 const ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE = '再点一次确认结束本局并重开（当前进度不结算）';
 const ARMORY_DEV_CARDS_READONLY_NOTICE = '测试卡池模式不可消耗灰烬或改写存档';
 const ARMORY_SAVE_FAIL_SUFFIX = ' · ⚠ 未能写入存档';
+const ARMORY_FUTURE_VERSION_SUFFIX = ' · ⚠ 高版本只读';
 const ARMORY_NOTICE_SINGLE_LINE_MAX_PX = 450;
 const ARMORY_PANEL = { x: 18, y: 78, w: 504, h: 804 } as const;
 const ARMORY_TURRET_GRID = { x: 30, y: 190, colW: 234, colGap: 12, rowH: 68, rowGap: 8 } as const;
@@ -3316,6 +3325,10 @@ export class AshtideScene extends Phaser.Scene {
   private cachedLoadoutSignatureRevision = -1;
   private cachedMetaSaveFailed = false;
   private cachedMetaSaveFailedRevision = -1;
+  private cachedMetaFutureVersionConflict = false;
+  private cachedMetaFutureVersionConflictRevision = -1;
+  private latchedBootSaveStatus: MetaLoadStatus | null = null;
+  private bootRecoveryToastShown = false;
   private activeRunLoadoutSignature = '';
   private armoryOpen = false;
   private armoryInputLockMs = 0;
@@ -3364,6 +3377,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastSettlementElapsedTenths = -1;
   private lastSettlementRollComplete: boolean | null = null;
   private lastSettlementSaveFailed: boolean | null = null;
+  private lastSettlementFutureVersionConflict: boolean | null = null;
   private lastSettlementTouchMode: boolean | null = null;
   private lastSettlementClimaxVictory: boolean | null = null;
   private lastSettlementPressedTargetId: 'cta' | 'restart' | null = null;
@@ -3621,6 +3635,8 @@ export class AshtideScene extends Phaser.Scene {
   private lastArmoryOverlayActiveMidRun: boolean | null = null;
   private lastArmoryOverlayRestartArmed: boolean | null = null;
   private lastArmoryOverlaySaveFailed: boolean | null = null;
+  private lastArmoryOverlayFutureVersionConflict: boolean | null = null;
+  private lastArmoryOverlayLatchedBootStatus: MetaLoadStatus | null | undefined = undefined;
   private lastArmoryOverlayFlashKey = -1;
   private lastArmoryOverlayTouchMode: boolean | null = null;
   private lastArmoryOverlayPressedTargetId: string | null = null;
@@ -4185,6 +4201,12 @@ export class AshtideScene extends Phaser.Scene {
         undefined,
         this.isMetaPersistenceDisabled() ? { readOnly: true } : undefined,
       );
+      if (!this.isMetaPersistenceDisabled()) {
+        const bootStatus = this.metaStore.getLoadStatus();
+        if (formatBootSaveRecoveryNotice(bootStatus) !== null) {
+          this.latchedBootSaveStatus = bootStatus;
+        }
+      }
     }
     return this.metaStore;
   }
@@ -4292,8 +4314,21 @@ export class AshtideScene extends Phaser.Scene {
       this.unsubscribeMetaStore?.();
       this.unsubscribeMetaStore = null;
       this.metaStore = null;
+      this.latchedBootSaveStatus = null;
+      this.bootRecoveryToastShown = false;
+      this.a11yToastMs = 0;
     }
     const store = this.getMetaStore();
+    if (
+      !this.isMetaPersistenceDisabled() &&
+      this.latchedBootSaveStatus === null &&
+      !this.bootRecoveryToastShown
+    ) {
+      const bootStatus = store.getLoadStatus();
+      if (formatBootSaveRecoveryNotice(bootStatus) !== null) {
+        this.latchedBootSaveStatus = bootStatus;
+      }
+    }
     this.unsubscribeMetaStore?.();
     this.metaStoreRevision = 0;
     this.devCardsSelectedTurretId = null;
@@ -4301,11 +4336,24 @@ export class AshtideScene extends Phaser.Scene {
     this.cachedLoadoutSignatureRevision = -1;
     this.cachedMetaSaveFailed = false;
     this.cachedMetaSaveFailedRevision = -1;
+    this.cachedMetaFutureVersionConflict = false;
+    this.cachedMetaFutureVersionConflictRevision = -1;
     this.lastObservedMetaAsh = store.getState().ash;
     this.unsubscribeMetaStore = store.subscribe((nextState) => {
       this.metaStoreRevision += 1;
       const prevAsh = this.lastObservedMetaAsh;
       this.lastObservedMetaAsh = nextState.ash;
+      if (
+        !this.isMetaPersistenceDisabled() &&
+        !this.bootRecoveryToastShown &&
+        this.latchedBootSaveStatus === null
+      ) {
+        const nextLoadStatus = store.getLoadStatus();
+        if (formatBootSaveRecoveryNotice(nextLoadStatus) !== null) {
+          this.latchedBootSaveStatus = nextLoadStatus;
+          this.maybeShowBootSaveRecoveryToast();
+        }
+      }
       this.syncReconciledRunSettlement(store);
       const insufficientTarget = this.armoryInsufficientAshTarget;
       const isInsufficientAshTargetResolved =
@@ -4320,7 +4368,14 @@ export class AshtideScene extends Phaser.Scene {
         this.armoryNotice.length > 0 &&
         ((this.armoryNotice.includes('灰烬不足') &&
           (nextState.ash > prevAsh || isInsufficientAshTargetResolved)) ||
-          (this.armoryNotice.includes('未能写入存档') && !this.isMetaSaveFailed()))
+          (this.armoryNotice.includes('未能写入存档') && !this.isMetaSaveFailed()) ||
+          ((this.armoryNotice === ARMORY_FUTURE_VERSION_READONLY_NOTICE ||
+            this.armoryNotice.includes('高版本只读')) &&
+            !this.isMetaFutureVersionConflict()) ||
+          (this.isMetaFutureVersionConflict() &&
+            !this.armoryNotice.startsWith(ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE) &&
+            this.armoryNotice !== ARMORY_FUTURE_VERSION_READONLY_NOTICE &&
+            !this.armoryNotice.includes('高版本只读')))
       ) {
         this.armoryNotice = '';
         this.armoryInsufficientAshTarget = null;
@@ -4410,6 +4465,7 @@ export class AshtideScene extends Phaser.Scene {
     });
 
     this.startNewRun(this.runSeed);
+    this.maybeShowBootSaveRecoveryToast();
     this.mountReadonlyTelemetry();
   }
 
@@ -6445,12 +6501,29 @@ export class AshtideScene extends Phaser.Scene {
     this.a11yToastLabel?.setPosition(WORLD_WIDTH - 14, toastY);
   }
 
-  private showA11yToast(message: string): void {
+  private showA11yToast(message: string, durationMs = A11Y_TOAST_MS): void {
     this.syncA11yToastPosition();
     this.setTextIfChanged(this.a11yToastLabel, message);
     this.a11yToastLabel.setAlpha(1);
     this.a11yToastLabel.setVisible(true);
-    this.a11yToastMs = A11Y_TOAST_MS;
+    this.a11yToastMs = durationMs;
+  }
+
+  private maybeShowBootSaveRecoveryToast(): void {
+    if (
+      this.bootRecoveryToastShown ||
+      this.latchedBootSaveStatus === null ||
+      this.isMetaPersistenceDisabled() ||
+      !this.a11yToastLabel
+    ) {
+      return;
+    }
+    const notice = formatBootSaveRecoveryNotice(this.latchedBootSaveStatus);
+    if (notice === null) {
+      return;
+    }
+    this.bootRecoveryToastShown = true;
+    this.showA11yToast(notice, BOOT_SAVE_RECOVERY_TOAST_MS);
   }
 
   private isPointInRect(
@@ -8580,9 +8653,18 @@ export class AshtideScene extends Phaser.Scene {
     const handleVisibilityChange = (): void => {
       if (document.hidden) {
         this.resetHeldInputs();
+        if (!this.isMetaPersistenceDisabled() && this.isMetaSaveFailed()) {
+          this.getMetaStore().syncFromStorage();
+        }
         return;
       }
       this.getMetaStore().syncFromStorage();
+    };
+    const handlePageHide = (): void => {
+      this.resetHeldInputs();
+      if (!this.isMetaPersistenceDisabled() && this.isMetaSaveFailed()) {
+        this.getMetaStore().syncFromStorage();
+      }
     };
     const handleAudioUnlock = (event?: Event): void => {
       if ((event as { readonly repeat?: boolean } | undefined)?.repeat === true) {
@@ -8628,6 +8710,7 @@ export class AshtideScene extends Phaser.Scene {
     };
     const canvas = this.game?.canvas ?? null;
     window.addEventListener('blur', handleBlur);
+    window.addEventListener('pagehide', handlePageHide);
     window.addEventListener('storage', handleWindowStorage);
     window.addEventListener('pointercancel', handleWindowPointerCancel);
     window.addEventListener('touchcancel', handleWindowTouchCancel);
@@ -8638,6 +8721,7 @@ export class AshtideScene extends Phaser.Scene {
 
     this.cleanupInputListeners = () => {
       window.removeEventListener('blur', handleBlur);
+      window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('storage', handleWindowStorage);
       window.removeEventListener('pointercancel', handleWindowPointerCancel);
       window.removeEventListener('touchcancel', handleWindowTouchCancel);
@@ -8713,6 +8797,11 @@ export class AshtideScene extends Phaser.Scene {
       this.cachedLoadoutSignatureRevision = -1;
       this.cachedMetaSaveFailed = false;
       this.cachedMetaSaveFailedRevision = -1;
+      this.cachedMetaFutureVersionConflict = false;
+      this.cachedMetaFutureVersionConflictRevision = -1;
+      this.latchedBootSaveStatus = null;
+      this.bootRecoveryToastShown = false;
+      this.a11yToastMs = 0;
       this.activeRunLoadoutSignature = '';
       this.armoryOpen = false;
       this.armoryInputLockMs = 0;
@@ -9081,6 +9170,8 @@ export class AshtideScene extends Phaser.Scene {
     this.cachedLoadoutSignatureRevision = -1;
     this.cachedMetaSaveFailed = false;
     this.cachedMetaSaveFailedRevision = -1;
+    this.cachedMetaFutureVersionConflict = false;
+    this.cachedMetaFutureVersionConflictRevision = -1;
     this.activeRunLoadoutSignature =
       isStressMode || this.isDevJumpMode() ? '' : this.computeCurrentLoadoutSignature();
     if (isStressMode) {
@@ -26367,6 +26458,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastSettlementElapsedTenths = -1;
     this.lastSettlementRollComplete = null;
     this.lastSettlementSaveFailed = null;
+    this.lastSettlementFutureVersionConflict = null;
     this.lastSettlementTouchMode = null;
     this.lastSettlementClimaxVictory = null;
     this.lastSettlementPressedTargetId = null;
@@ -26392,6 +26484,7 @@ export class AshtideScene extends Phaser.Scene {
     view: RunSettlementViewState,
     elapsedTenths: number,
     saveFailed: boolean,
+    futureVersionConflict: boolean,
     isTouchMode: boolean,
     isClimaxVictory: boolean,
     pressedTargetId: 'cta' | 'restart' | null,
@@ -26411,6 +26504,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastSettlementElapsedTenths = elapsedTenths;
     this.lastSettlementRollComplete = roll.complete;
     this.lastSettlementSaveFailed = saveFailed;
+    this.lastSettlementFutureVersionConflict = futureVersionConflict;
     this.lastSettlementTouchMode = isTouchMode;
     this.lastSettlementClimaxVictory = isClimaxVictory;
     this.lastSettlementPressedTargetId = pressedTargetId;
@@ -26463,18 +26557,39 @@ export class AshtideScene extends Phaser.Scene {
     this.lastArmoryOverlayActiveMidRun = null;
     this.lastArmoryOverlayRestartArmed = null;
     this.lastArmoryOverlaySaveFailed = null;
+    this.lastArmoryOverlayFutureVersionConflict = null;
+    this.lastArmoryOverlayLatchedBootStatus = undefined;
     this.lastArmoryOverlayFlashKey = -1;
     this.lastArmoryOverlayTouchMode = null;
     this.lastArmoryOverlayPressedTargetId = null;
     this.lastArmoryOverlayReadOnly = null;
   }
 
-  private isMetaSaveFailed(): boolean {
-    if (this.cachedMetaSaveFailedRevision !== this.metaStoreRevision) {
-      this.cachedMetaSaveFailed = !this.getMetaStore().getLastSaveResult().ok;
-      this.cachedMetaSaveFailedRevision = this.metaStoreRevision;
+  private syncMetaSaveResultCache(): void {
+    if (
+      this.cachedMetaSaveFailedRevision === this.metaStoreRevision &&
+      this.cachedMetaFutureVersionConflictRevision === this.metaStoreRevision
+    ) {
+      return;
     }
+    const lastSave = this.getMetaStore().getLastSaveResult();
+    this.cachedMetaSaveFailed = !lastSave.ok;
+    this.cachedMetaSaveFailedRevision = this.metaStoreRevision;
+    this.cachedMetaFutureVersionConflict = isFutureVersionConflictError(lastSave.error);
+    this.cachedMetaFutureVersionConflictRevision = this.metaStoreRevision;
+  }
+
+  private isMetaSaveFailed(): boolean {
+    this.syncMetaSaveResultCache();
     return this.cachedMetaSaveFailed;
+  }
+
+  private isMetaFutureVersionConflict(): boolean {
+    if (this.isMetaPersistenceDisabled()) {
+      return false;
+    }
+    this.syncMetaSaveResultCache();
+    return this.cachedMetaFutureVersionConflict;
   }
 
   private resetPausedBackdropCache(): void {
@@ -26505,6 +26620,8 @@ export class AshtideScene extends Phaser.Scene {
         const midRunChanged = this.hasMidRunLoadoutChanged();
         const activeMidRunProgress = this.isActiveMidRunProgress();
         const saveFailed = this.isMetaSaveFailed();
+        const futureVersionConflict = this.isMetaFutureVersionConflict();
+        const latchedBootStatus = this.latchedBootSaveStatus;
         const devCardsReadOnly = this.isMetaPersistenceDisabled();
         const pressedTargetId =
           isTouchMode && this.armoryInputLockMs <= 0 ? this.touchArmoryPressedTargetId : null;
@@ -26520,6 +26637,8 @@ export class AshtideScene extends Phaser.Scene {
           this.lastArmoryOverlayActiveMidRun === activeMidRunProgress &&
           this.lastArmoryOverlayRestartArmed === this.armoryMidRunRestartArmed &&
           this.lastArmoryOverlaySaveFailed === saveFailed &&
+          this.lastArmoryOverlayFutureVersionConflict === futureVersionConflict &&
+          this.lastArmoryOverlayLatchedBootStatus === latchedBootStatus &&
           this.lastArmoryOverlayFlashKey === flashKey &&
           this.lastArmoryOverlayTouchMode === isTouchMode &&
           this.lastArmoryOverlayPressedTargetId === pressedTargetId &&
@@ -26537,6 +26656,8 @@ export class AshtideScene extends Phaser.Scene {
         this.lastArmoryOverlayActiveMidRun = activeMidRunProgress;
         this.lastArmoryOverlayRestartArmed = this.armoryMidRunRestartArmed;
         this.lastArmoryOverlaySaveFailed = saveFailed;
+        this.lastArmoryOverlayFutureVersionConflict = futureVersionConflict;
+        this.lastArmoryOverlayLatchedBootStatus = latchedBootStatus;
         this.lastArmoryOverlayFlashKey = flashKey;
         this.lastArmoryOverlayTouchMode = isTouchMode;
         this.lastArmoryOverlayPressedTargetId = pressedTargetId;
@@ -26787,6 +26908,7 @@ export class AshtideScene extends Phaser.Scene {
         : 0;
       const settlement = isMetaDisabled ? null : this.resolveLiveRunSettlement();
       const saveFailed = !isMetaDisabled && this.isMetaSaveFailed();
+      const futureVersionConflict = !isMetaDisabled && this.isMetaFutureVersionConflict();
       const isClimaxVictory =
         !isMetaDisabled &&
         this.sim.phase === 'victory' &&
@@ -26806,6 +26928,7 @@ export class AshtideScene extends Phaser.Scene {
         this.lastSettlementMetaRevision === this.metaStoreRevision &&
         this.lastSettlementRef === settlement &&
         this.lastSettlementSaveFailed === saveFailed &&
+        this.lastSettlementFutureVersionConflict === futureVersionConflict &&
         this.lastSettlementTouchMode === isTouchMode &&
         this.lastSettlementClimaxVictory === isClimaxVictory &&
         this.lastSettlementPressedTargetId === pressedSettlementTargetId &&
@@ -26818,7 +26941,13 @@ export class AshtideScene extends Phaser.Scene {
         if (isClimaxAct3Active) {
           if (this.lastSettlementViewRef !== null) {
             g.clear();
-            this.renderEndOverlay(g, this.lastSettlementViewRef, saveFailed);
+            this.renderEndOverlay(
+              g,
+              this.lastSettlementViewRef,
+              saveFailed,
+              pressedSettlementTargetId,
+              futureVersionConflict,
+            );
             return;
           }
         } else {
@@ -26841,6 +26970,7 @@ export class AshtideScene extends Phaser.Scene {
         this.lastSettlementMetaRevision === this.metaStoreRevision &&
         this.lastSettlementRef === settlement &&
         this.lastSettlementSaveFailed === saveFailed &&
+        this.lastSettlementFutureVersionConflict === futureVersionConflict &&
         this.lastSettlementTouchMode === isTouchMode &&
         this.lastSettlementClimaxVictory === isClimaxVictory &&
         this.lastSettlementPressedTargetId === pressedSettlementTargetId &&
@@ -26860,7 +26990,13 @@ export class AshtideScene extends Phaser.Scene {
         if (isClimaxAct3Active) {
           if (this.lastSettlementViewRef !== null) {
             g.clear();
-            this.renderEndOverlay(g, this.lastSettlementViewRef, saveFailed);
+            this.renderEndOverlay(
+              g,
+              this.lastSettlementViewRef,
+              saveFailed,
+              pressedSettlementTargetId,
+              futureVersionConflict,
+            );
             return;
           }
         } else {
@@ -26895,7 +27031,7 @@ export class AshtideScene extends Phaser.Scene {
       const roll = view.roll;
       const hasNewBest = !isMetaDisabled && view.newBestBadgeText.length > 0 ? 1 : 0;
       const progressPct = Math.round(view.unlockProgressRatio * 100);
-      const endKey = `${this.sim.phase}|${isMetaDisabled ? 1 : 0}|${view.isClimaxVictory ? 1 : 0}|${roll.tideReached}|${roll.kills}|${roll.ashEarned}|${roll.ashBalance}|${roll.complete ? 1 : 0}|${scrap}|${score}|${elapsedTenths}|${hasNewBest}|${view.ashBreakdownText}|${view.unlockTeaserText}|${view.hasAffordableUnlock ? 1 : 0}|${progressPct}|${flashKey}|${saveFailed ? 1 : 0}|${isTouchMode ? 1 : 0}|${pressedSettlementTargetId ?? ''}`;
+      const endKey = `${this.sim.phase}|${isMetaDisabled ? 1 : 0}|${view.isClimaxVictory ? 1 : 0}|${roll.tideReached}|${roll.kills}|${roll.ashEarned}|${roll.ashBalance}|${roll.complete ? 1 : 0}|${scrap}|${score}|${elapsedTenths}|${hasNewBest}|${view.ashBreakdownText}|${view.unlockTeaserText}|${view.hasAffordableUnlock ? 1 : 0}|${progressPct}|${flashKey}|${saveFailed ? 1 : 0}|${futureVersionConflict ? 1 : 0}|${isTouchMode ? 1 : 0}|${pressedSettlementTargetId ?? ''}`;
       if (!isClimaxAct3Active && this.lastOverlayHadGraphics && endKey === this.lastEndOverlayKey) {
         this.syncSettlementOverlayCache(
           isMetaDisabled,
@@ -26904,6 +27040,7 @@ export class AshtideScene extends Phaser.Scene {
           view,
           elapsedTenths,
           saveFailed,
+          futureVersionConflict,
           isTouchMode,
           isClimaxVictory,
           pressedSettlementTargetId,
@@ -26913,7 +27050,13 @@ export class AshtideScene extends Phaser.Scene {
       this.lastEndOverlayKey = endKey;
       this.lastOverlayHadGraphics = true;
       g.clear();
-      this.renderEndOverlay(g, view, saveFailed, pressedSettlementTargetId);
+      this.renderEndOverlay(
+        g,
+        view,
+        saveFailed,
+        pressedSettlementTargetId,
+        futureVersionConflict,
+      );
       this.syncSettlementOverlayCache(
         isMetaDisabled,
         flashKey,
@@ -26921,6 +27064,7 @@ export class AshtideScene extends Phaser.Scene {
         view,
         elapsedTenths,
         saveFailed,
+        futureVersionConflict,
         isTouchMode,
         isClimaxVictory,
         pressedSettlementTargetId,
@@ -27343,6 +27487,7 @@ export class AshtideScene extends Phaser.Scene {
     precomputedView?: RunSettlementViewState | null,
     precomputedSaveFailed?: boolean,
     precomputedPressedTargetId?: 'cta' | 'restart' | null,
+    precomputedFutureVersionConflict?: boolean,
   ): void {
     const view = precomputedView ?? this.getRunSettlementViewState();
     if (!view) {
@@ -27354,6 +27499,9 @@ export class AshtideScene extends Phaser.Scene {
     const saveFailed =
       precomputedSaveFailed ??
       (!isMetaDisabled && this.isMetaSaveFailed());
+    const futureVersionConflict =
+      precomputedFutureVersionConflict ??
+      (!isMetaDisabled && this.isMetaFutureVersionConflict());
     const pressedTargetId =
       precomputedPressedTargetId !== undefined
         ? precomputedPressedTargetId
@@ -27596,7 +27744,14 @@ export class AshtideScene extends Phaser.Scene {
     this.setTextIfChanged(this.overlayStats, this.lastSettlementStatsText);
     this.overlayStats.setAlpha(fadeAlpha);
 
-    if (!isMetaDisabled && saveFailed) {
+    if (!isMetaDisabled && futureVersionConflict) {
+      this.setTextIfChanged(
+        this.settlementBreakdownLabel,
+        SETTLEMENT_FUTURE_VERSION_NOTICE,
+      );
+      this.setColorIfChanged(this.settlementBreakdownLabel, '#fca5a5');
+      this.settlementBreakdownLabel.setAlpha(fadeAlpha).setVisible(true);
+    } else if (!isMetaDisabled && saveFailed) {
       this.setTextIfChanged(
         this.settlementBreakdownLabel,
         '⚠ 存档写入失败：本局灰烬仅留当前会话',
@@ -27766,10 +27921,25 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private appendSaveFailureNoticeIfNeeded(): void {
-    if (!this.isMetaSaveFailed() || this.armoryNotice.length === 0 || this.armoryNotice.includes('未能写入存档')) {
+    if (this.armoryNotice.length === 0) {
       return;
     }
-    const suffixWidth = this.estimateArmoryNoticeWidthPx(ARMORY_SAVE_FAIL_SUFFIX);
+    const isFutureConflict = this.isMetaFutureVersionConflict();
+    if (!isFutureConflict && !this.isMetaSaveFailed()) {
+      return;
+    }
+    if (
+      isFutureConflict &&
+      (this.armoryNotice === ARMORY_FUTURE_VERSION_READONLY_NOTICE ||
+        this.armoryNotice.includes('高版本只读'))
+    ) {
+      return;
+    }
+    if (!isFutureConflict && this.armoryNotice.includes('未能写入存档')) {
+      return;
+    }
+    const suffix = isFutureConflict ? ARMORY_FUTURE_VERSION_SUFFIX : ARMORY_SAVE_FAIL_SUFFIX;
+    const suffixWidth = this.estimateArmoryNoticeWidthPx(suffix);
     const maxBasePx = ARMORY_NOTICE_SINGLE_LINE_MAX_PX - suffixWidth;
     let base = this.armoryNotice.trimEnd();
 
@@ -27799,7 +27969,7 @@ export class AshtideScene extends Phaser.Scene {
       base = `${cleaned.length > 0 ? cleaned : base.slice(0, 1)}…`;
     }
 
-    this.armoryNotice = `${base}${ARMORY_SAVE_FAIL_SUFFIX}`;
+    this.armoryNotice = `${base}${suffix}`;
   }
 
   private getArmoryTurretSlotRect(index: number): Rect {
@@ -28007,6 +28177,9 @@ export class AshtideScene extends Phaser.Scene {
     this.clearPendingTouchA11yPillTap();
     this.clearPendingTouchThrottleTap();
     this.turretShowcase.close();
+    if (this.armoryOpen && this.latchedBootSaveStatus !== null) {
+      this.latchedBootSaveStatus = null;
+    }
     this.armoryOpen = false;
     this.armoryInputLockMs = 0;
     this.armoryLoadoutChanged = false;
@@ -28079,6 +28252,9 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryPressedTargetId = null;
     this.touchShowcaseAimPointerId = null;
     this.turretShowcase.close();
+    if (this.armoryOpen && this.latchedBootSaveStatus !== null) {
+      this.latchedBootSaveStatus = null;
+    }
     this.armoryOpen = false;
     this.armoryInputLockMs = 0;
     this.armoryLoadoutChanged = false;
@@ -28114,10 +28290,11 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     const isMidRun = this.canResumeMidRunFromArmory();
+    const isTouchMode = this.touchTracker.isTouchModeActive();
     const selectedTurretId = this.getSelectedArmoryTurretId();
     if (entry.id === selectedTurretId) {
       this.armoryInsufficientAshTarget = null;
-      this.armoryNotice = `${entry.name}（${this.summarizeArmoryCopy(entry.personality, 16)}）· 点「试射当前炮」试射`;
+      this.armoryNotice = `${entry.name}（${this.summarizeArmoryCopy(entry.personality, 16)}）· ${formatArmoryPreviewActionHint(isTouchMode)}`;
       this.appendSaveFailureNoticeIfNeeded();
       return;
     }
@@ -28131,8 +28308,15 @@ export class AshtideScene extends Phaser.Scene {
         this.armoryInsufficientAshTarget = null;
         this.armoryNotice =
           isMidRun && this.armoryLoadoutChanged
-            ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗`
+            ? formatArmoryMidRunEquippedNotice(entry.name, isTouchMode)
             : `已装配 ${entry.name}（${entry.subtitle}）· ${this.summarizeArmoryCopy(entry.personality, 18)}`;
+        return;
+      }
+      if (this.isMetaFutureVersionConflict()) {
+        this.armoryMidRunRestartArmed = false;
+        this.armoryInsufficientAshTarget = null;
+        this.armoryNotice = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
+        this.resetArmoryOverlayCache();
         return;
       }
       const res = store.selectTurret(entry.id);
@@ -28143,7 +28327,7 @@ export class AshtideScene extends Phaser.Scene {
         this.armoryInsufficientAshTarget = null;
         this.armoryNotice =
           isMidRun && this.armoryLoadoutChanged
-            ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗`
+            ? formatArmoryMidRunEquippedNotice(entry.name, isTouchMode)
             : `已装配 ${entry.name}（${entry.subtitle}）· ${this.summarizeArmoryCopy(entry.personality, 18)}`;
       }
       this.appendSaveFailureNoticeIfNeeded();
@@ -28153,6 +28337,13 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryMidRunRestartArmed = false;
       this.armoryInsufficientAshTarget = null;
       this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
+      this.resetArmoryOverlayCache();
+      return;
+    }
+    if (this.isMetaFutureVersionConflict()) {
+      this.armoryMidRunRestartArmed = false;
+      this.armoryInsufficientAshTarget = null;
+      this.armoryNotice = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
       this.resetArmoryOverlayCache();
       return;
     }
@@ -28178,7 +28369,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryNotice = isMidRun
         ? `已解锁并装配 ${entry.name}（-${res.costSpent} 灰烬）· 新装备/改装将于下局生效`
         : this.formatPostSettlementPurchaseNotice(
-            `已解锁并装配 ${entry.name}（-${res.costSpent} 灰烬）· 点「试射当前炮」试射`,
+            `已解锁并装配 ${entry.name}（-${res.costSpent} 灰烬）· ${formatArmoryPreviewActionHint(isTouchMode)}`,
             res.state,
           );
     } else if (res.reason === 'already_unlocked') {
@@ -28187,7 +28378,13 @@ export class AshtideScene extends Phaser.Scene {
       if (res.state.selectedTurretId === entry.id) {
         this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
         this.armoryInsufficientAshTarget = null;
-        this.armoryNotice = `${entry.name} 已装配 · 点「试射当前炮」试射`;
+        this.armoryNotice = `${entry.name} 已装配 · ${formatArmoryPreviewActionHint(isTouchMode)}`;
+      } else if (this.isMetaFutureVersionConflict()) {
+        this.armoryMidRunRestartArmed = false;
+        this.armoryInsufficientAshTarget = null;
+        this.armoryNotice = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
+        this.resetArmoryOverlayCache();
+        return;
       } else {
         const selectRes = store.selectTurret(entry.id);
         if (selectRes.ok) {
@@ -28195,7 +28392,7 @@ export class AshtideScene extends Phaser.Scene {
           this.armoryInsufficientAshTarget = null;
           this.armoryNotice =
             isMidRun && this.armoryLoadoutChanged
-              ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗`
+              ? formatArmoryMidRunEquippedNotice(entry.name, isTouchMode)
               : `已装配 ${entry.name}（${entry.subtitle}）· ${this.summarizeArmoryCopy(entry.personality, 18)}`;
         }
       }
@@ -28226,7 +28423,16 @@ export class AshtideScene extends Phaser.Scene {
       this.resetArmoryOverlayCache();
       return;
     }
-    const res = this.getMetaStore().purchaseCard(entry.id);
+    const store = this.getMetaStore();
+    store.syncFromStorage();
+    if (this.isMetaFutureVersionConflict()) {
+      this.armoryMidRunRestartArmed = false;
+      this.armoryInsufficientAshTarget = null;
+      this.armoryNotice = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
+      this.resetArmoryOverlayCache();
+      return;
+    }
+    const res = store.purchaseCard(entry.id);
     if (res.ok) {
       this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
       this.soundEngine.playUpgradeSelect();
@@ -28267,8 +28473,17 @@ export class AshtideScene extends Phaser.Scene {
       this.resetArmoryOverlayCache();
       return;
     }
+    const store = this.getMetaStore();
+    store.syncFromStorage();
+    if (this.isMetaFutureVersionConflict()) {
+      this.armoryMidRunRestartArmed = false;
+      this.armoryInsufficientAshTarget = null;
+      this.armoryNotice = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
+      this.resetArmoryOverlayCache();
+      return;
+    }
     const isMidRun = this.canResumeMidRunFromArmory();
-    const res = this.getMetaStore().purchaseBonus(entry.id);
+    const res = store.purchaseBonus(entry.id);
     if (res.ok) {
       const nextLevel = res.state.bonusLevels[entry.id];
       this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
@@ -28412,21 +28627,6 @@ export class AshtideScene extends Phaser.Scene {
         this.handleArmoryBonusAction(snapshot.bonuses[i]!, i);
         return;
       }
-    }
-  }
-
-  private formatMetaLoadStatus(status: MetaLoadStatus): string {
-    switch (status) {
-      case 'ok':
-        return '存档已载入';
-      case 'fresh':
-        return '新档';
-      case 'migrated':
-        return '旧档已迁移';
-      case 'recovered_from_backup':
-        return '备份已恢复';
-      case 'repaired_corrupt':
-        return '损坏已修复';
     }
   }
 
@@ -28601,18 +28801,21 @@ export class AshtideScene extends Phaser.Scene {
     this.setTextIfChanged(this.showcaseDeliveryLabel, state.deliveryBadgeText);
     this.showcaseDeliveryLabel.setVisible(true);
 
-    const saveFailedWarning = !restartArmed && this.isMetaSaveFailed();
+    const futureVersionWarning = !restartArmed && this.isMetaFutureVersionConflict();
+    const saveFailedWarning = !restartArmed && !futureVersionWarning && this.isMetaSaveFailed();
     this.setTextIfChanged(
       this.showcaseHintLabel,
       restartArmed
         ? ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE
-        : saveFailedWarning
-          ? '⚠ 存档写入失败：本次解锁仅留当前会话'
-          : '拖动或点击靶道实弹瞄准 · 观察弹道与控温表现',
+        : futureVersionWarning
+          ? ARMORY_FUTURE_VERSION_READONLY_NOTICE
+          : saveFailedWarning
+            ? '⚠ 存档写入失败：本次解锁仅留当前会话'
+            : '拖动或点击靶道实弹瞄准 · 观察弹道与控温表现',
     );
     this.setColorIfChanged(
       this.showcaseHintLabel,
-      restartArmed || saveFailedWarning ? '#fca5a5' : '#cbd5e1',
+      restartArmed || futureVersionWarning || saveFailedWarning ? '#fca5a5' : '#cbd5e1',
     );
     this.showcaseHintLabel.setVisible(true);
 
@@ -28765,16 +28968,16 @@ export class AshtideScene extends Phaser.Scene {
     const store = this.getMetaStore();
     const snapshot = store.getCatalogSnapshot();
     const saveFailed = this.isMetaSaveFailed();
-    const statusLabel = this.formatMetaLoadStatus(snapshot.loadStatus);
+    const futureVersionConflict = this.isMetaFutureVersionConflict();
+    const headerStatus = formatArmoryHeaderStatus(snapshot.loadStatus, {
+      saveFailed,
+      futureVersionConflict,
+      latchedBootStatus: this.latchedBootSaveStatus,
+    });
 
     this.armoryHeaderTitle.setVisible(true);
-    if (saveFailed) {
-      this.setTextIfChanged(this.armoryHeaderAsh, `灰烬 ${snapshot.ash} · 保存失败`);
-      this.setColorIfChanged(this.armoryHeaderAsh, '#fca5a5');
-    } else {
-      this.setTextIfChanged(this.armoryHeaderAsh, `灰烬 ${snapshot.ash} · ${statusLabel}`);
-      this.setColorIfChanged(this.armoryHeaderAsh, '#fbbf24');
-    }
+    this.setTextIfChanged(this.armoryHeaderAsh, `灰烬 ${snapshot.ash} · ${headerStatus.label}`);
+    this.setColorIfChanged(this.armoryHeaderAsh, headerStatus.color);
     this.armoryHeaderAsh.setVisible(true);
 
     const isFromEndScreen =
@@ -28783,6 +28986,7 @@ export class AshtideScene extends Phaser.Scene {
     const activeMidRunProgress = this.isActiveMidRunProgress();
     const isTouchMode = this.touchTracker.isTouchModeActive();
     const devCardsReadOnly = this.isMetaPersistenceDisabled();
+    const purchaseReadOnly = devCardsReadOnly || futureVersionConflict;
 
     let affordableTurrets = 0;
     for (let i = 0; i < snapshot.turrets.length; i += 1) {
@@ -28820,6 +29024,7 @@ export class AshtideScene extends Phaser.Scene {
       activeMidRunProgress,
       saveFailed,
       devCardsReadOnly,
+      futureVersionConflict,
     });
 
     this.setTextIfChanged(
@@ -28827,10 +29032,12 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryNotice.length > 0 ? this.armoryNotice : guidance.defaultNotice,
     );
     const isErrorOrWarningNotice =
+      futureVersionConflict ||
       saveFailed ||
       (activeMidRunProgress && this.armoryMidRunRestartArmed) ||
       this.armoryNotice.startsWith('灰烬不足') ||
-      this.armoryNotice === ARMORY_DEV_CARDS_READONLY_NOTICE;
+      this.armoryNotice === ARMORY_DEV_CARDS_READONLY_NOTICE ||
+      this.armoryNotice === ARMORY_FUTURE_VERSION_READONLY_NOTICE;
     this.setColorIfChanged(
       this.armoryNoticeLabel,
       isErrorOrWarningNotice
@@ -28866,7 +29073,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       const rect = this.getArmoryTurretSlotRect(i);
       const isSelected = entry.id === selectedTurretId;
-      const isAffordableLocked = !devCardsReadOnly && !entry.unlocked && entry.canAfford;
+      const isAffordableLocked = !purchaseReadOnly && !entry.unlocked && entry.canAfford;
 
       const bgColor = isSelected
         ? 0x1d293a
@@ -28946,7 +29153,7 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
       const rect = this.getArmoryCardSlotRect(i);
-      const isAffordableLocked = !devCardsReadOnly && !entry.unlocked && entry.canAfford;
+      const isAffordableLocked = !purchaseReadOnly && !entry.unlocked && entry.canAfford;
 
       g.fillStyle(
         entry.unlocked ? 0x17212a : isAffordableLocked ? 0x221b11 : 0x131720,
@@ -29011,7 +29218,7 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
       const rect = this.getArmoryBonusSlotRect(i);
-      const isAffordable = !devCardsReadOnly && !entry.isMaxed && entry.canAfford;
+      const isAffordable = !purchaseReadOnly && !entry.isMaxed && entry.canAfford;
 
       g.fillStyle(entry.isMaxed ? 0x18241d : isAffordable ? 0x221b11 : 0x141922, 0.98);
       g.fillRect(rect.x, rect.y, rect.w, rect.h);
@@ -29117,7 +29324,7 @@ export class AshtideScene extends Phaser.Scene {
     // R3.2 Armory Collection Progress Summary at y=766 (symmetric 22px clearance between bonus grid 744 and CTA 788)
     const m = snapshot.milestones;
     const progressBase = `武装进度：炮型 ${m.unlockedTurretCount}/${m.totalTurretCount} · 规则卡 ${m.unlockedCardCount}/${m.totalUnlockableCardCount} · 改装 ${m.bonusLevelsEarned}/${m.bonusLevelsTotal}`;
-    const showAffordableProgress = !devCardsReadOnly && m.affordableCount > 0;
+    const showAffordableProgress = !purchaseReadOnly && m.affordableCount > 0;
     const progressText = showAffordableProgress
       ? `${progressBase} · 可解锁 ${m.affordableCount} 项`
       : m.nextCheapestUnlock === null

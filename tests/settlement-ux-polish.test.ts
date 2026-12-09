@@ -1,11 +1,26 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TURRETS } from '../src/data/turrets.ts';
+import {
+  META_SAVE_BACKUP_KEY,
+  META_SAVE_KEY,
+  computeMetaChecksum,
+  createDefaultMetaSaveData,
+  createMetaSaveEnvelope,
+  loadMetaSave,
+  migrateAndSanitizeMetaSave,
+  saveMetaSave,
+  type MetaBonusCatalogEntry,
+  type MetaCardCatalogEntry,
+  type StorageLike,
+} from '../src/meta/index.ts';
 import {
   MAX_SAFE_META_INT,
   type MetaLoadStatus,
   type MetaUnlockMilestones,
   type RunAshSettlement,
 } from '../src/meta/types.ts';
+import { ARMORY_PREVIEW_BTN } from '../src/game/armoryShowcaseRenderer.ts';
+import { COMBAT_A11Y_TOAST_Y } from '../src/game/onboardingTouchRenderer.ts';
 import {
   ARMORY_FUTURE_VERSION_READONLY_NOTICE,
   ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX,
@@ -26,6 +41,395 @@ import {
   type ArmoryGuidanceInput,
   type ArmoryHeaderStatusView,
 } from '../src/game/settlementFlow.ts';
+import type { createSimState } from '../src/sim/index.ts';
+
+function createMemoryStorage(): StorageLike {
+  const map = new Map<string, string>();
+  return {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      map.set(k, v);
+    },
+    removeItem: (k: string) => {
+      map.delete(k);
+    },
+  };
+}
+
+// Lightweight headless Phaser mock matching tests/settlement-armory-flow.test.ts
+const { MockSceneBase } = vi.hoisted(() => {
+  type Listener = (...args: unknown[]) => void;
+
+  class Emitter {
+    private readonly map = new Map<string, Set<Listener>>();
+
+    public on(event: string, fn: Listener): this {
+      let set = this.map.get(event);
+      if (!set) {
+        set = new Set();
+        this.map.set(event, set);
+      }
+      set.add(fn);
+      return this;
+    }
+
+    public once(event: string, fn: Listener): this {
+      const wrapped: Listener = (...args: unknown[]) => {
+        this.off(event, wrapped);
+        fn(...args);
+      };
+      return this.on(event, wrapped);
+    }
+
+    public off(event: string, fn: Listener): this {
+      this.map.get(event)?.delete(fn);
+      return this;
+    }
+
+    public emit(event: string, ...args: unknown[]): void {
+      const set = this.map.get(event);
+      if (!set) {
+        return;
+      }
+      for (const fn of [...set]) {
+        fn(...args);
+      }
+    }
+  }
+
+  class StubKey extends Emitter {
+    public isDown = false;
+  }
+
+  class StubGraphics {
+    public setDepth(): this {
+      return this;
+    }
+    public setScrollFactor(): this {
+      return this;
+    }
+    public clear(): this {
+      return this;
+    }
+    public fillStyle(): this {
+      return this;
+    }
+    public lineStyle(): this {
+      return this;
+    }
+    public fillRect(): this {
+      return this;
+    }
+    public fillTriangle(): this {
+      return this;
+    }
+    public strokeRect(): this {
+      return this;
+    }
+    public fillRoundedRect(): this {
+      return this;
+    }
+    public strokeRoundedRect(): this {
+      return this;
+    }
+    public fillCircle(): this {
+      return this;
+    }
+    public strokeCircle(): this {
+      return this;
+    }
+    public arc(): this {
+      return this;
+    }
+    public fillEllipse(): this {
+      return this;
+    }
+    public lineBetween(): this {
+      return this;
+    }
+    public beginPath(): this {
+      return this;
+    }
+    public moveTo(): this {
+      return this;
+    }
+    public lineTo(): this {
+      return this;
+    }
+    public closePath(): this {
+      return this;
+    }
+    public fillPath(): this {
+      return this;
+    }
+    public strokePath(): this {
+      return this;
+    }
+    public fillPoints(): this {
+      return this;
+    }
+    public strokePoints(): this {
+      return this;
+    }
+    public setScale(): this {
+      return this;
+    }
+    public generateTexture(): this {
+      return this;
+    }
+    public destroy(): void {}
+  }
+
+  class StubImage {
+    public setOrigin(): this {
+      return this;
+    }
+    public setDepth(): this {
+      return this;
+    }
+    public setDisplaySize(): this {
+      return this;
+    }
+    public destroy(): void {}
+  }
+
+  class StubText {
+    public x: number;
+    public y: number;
+    public text: string;
+    public visible = true;
+    public alpha = 1;
+    public depth = 0;
+    public width = 80;
+    public height = 18;
+    public fontSizePx = 14;
+    public lineSpacing = 0;
+    public readonly context: { measureText: (s: string) => { width: number } };
+    public readonly style: {
+      color: string;
+      wordWrap?: {
+        readonly width?: number;
+        readonly callback?: (text: string, textObj: unknown) => string;
+      };
+    };
+
+    public constructor(
+      x: number,
+      y: number,
+      text: string,
+      style?: {
+        color?: string;
+        fontSize?: string;
+        lineSpacing?: number;
+        wordWrap?: {
+          readonly width?: number;
+          readonly callback?: (text: string, textObj: unknown) => string;
+        };
+      },
+    ) {
+      this.x = x;
+      this.y = y;
+      this.text = text;
+      this.style = {
+        color: style?.color ?? '#ffffff',
+        wordWrap: style?.wordWrap,
+      };
+      if (style?.fontSize) {
+        const parsed = Number.parseFloat(style.fontSize);
+        if (Number.isFinite(parsed)) {
+          this.fontSizePx = parsed;
+        }
+      }
+      if (typeof style?.lineSpacing === 'number') {
+        this.lineSpacing = style.lineSpacing;
+      }
+      this.context = {
+        measureText: (s: string) => {
+          let w = 0;
+          for (let i = 0; i < s.length; i += 1) {
+            const code = s.charCodeAt(i);
+            w +=
+              code > 0xff
+                ? this.fontSizePx
+                : code === 32
+                  ? this.fontSizePx * 0.34
+                  : this.fontSizePx * 0.6;
+          }
+          return { width: w };
+        },
+      };
+    }
+
+    public setOrigin(): this {
+      return this;
+    }
+    public setDepth(d: number): this {
+      this.depth = d;
+      return this;
+    }
+    public setScrollFactor(): this {
+      return this;
+    }
+    public setResolution(): this {
+      return this;
+    }
+    public setVisible(v: boolean): this {
+      this.visible = v;
+      return this;
+    }
+    public setAlpha(a: number): this {
+      this.alpha = a;
+      return this;
+    }
+    public setText(t: string): this {
+      this.text = t;
+      return this;
+    }
+    public setColor(c: string): this {
+      this.style.color = c;
+      return this;
+    }
+    public setPosition(x: number, y: number): this {
+      this.x = x;
+      this.y = y;
+      return this;
+    }
+    public setFontSize(size: number | string): this {
+      const parsed = typeof size === 'number' ? size : Number.parseFloat(size);
+      if (Number.isFinite(parsed)) {
+        this.fontSizePx = parsed;
+      }
+      return this;
+    }
+    public setLineSpacing(v: number): this {
+      this.lineSpacing = v;
+      return this;
+    }
+    public setScale(): this {
+      return this;
+    }
+    public setStroke(): this {
+      return this;
+    }
+    public setRotation(): this {
+      return this;
+    }
+    public setStyle(next?: { color?: string }): this {
+      if (next?.color) {
+        this.style.color = next.color;
+      }
+      return this;
+    }
+    public destroy(): void {}
+  }
+
+  class BaseScene {
+    public readonly events = new Emitter();
+    public readonly keysByCode = new Map<number, StubKey>();
+    public readonly scale = Object.assign(new Emitter(), {
+      width: 540,
+      height: 960,
+      displaySize: { width: 540, height: 960 },
+      parentSize: { width: 540, height: 960 },
+      canvasBounds: { width: 540, height: 960 },
+    });
+    public readonly textures = {
+      exists: () => false,
+      remove: () => {},
+    };
+    public readonly cameras = {
+      main: {
+        width: 540,
+        height: 960,
+        setBackgroundColor: () => {},
+        setViewport: () => {},
+        setOrigin: () => {},
+        setZoom: () => {},
+        centerOn: () => {},
+        setScroll: () => {},
+      },
+    };
+    public readonly add = {
+      graphics: () => new StubGraphics(),
+      image: () => new StubImage(),
+      text: (
+        x: number,
+        y: number,
+        text: string,
+        style?: {
+          color?: string;
+          fontSize?: string;
+          lineSpacing?: number;
+          wordWrap?: {
+            readonly width?: number;
+            readonly callback?: (text: string, textObj: unknown) => string;
+          };
+        },
+      ) => new StubText(x, y, text, style),
+    };
+    public readonly input = Object.assign(new Emitter(), {
+      mouse: { disableContextMenu: () => {} },
+      keyboard: {
+        addKey: (code: number): StubKey => {
+          const k = new StubKey();
+          this.keysByCode.set(code, k);
+          return k;
+        },
+        resetKeys: () => {},
+      },
+    });
+    public readonly game = {
+      canvas: {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+    };
+
+    public constructor(_key: string) {}
+    public update(_time: number, _delta: number): void {}
+  }
+
+  return { MockSceneBase: BaseScene };
+});
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: MockSceneBase,
+    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+    Scale: { Events: { RESIZE: 'resize' } },
+    Input: {
+      Events: { GAME_OUT: 'gameout' },
+      Keyboard: {
+        KeyCodes: {
+          SPACE: 32,
+          R: 82,
+          M: 77,
+          V: 86,
+          B: 66,
+          H: 72,
+          Q: 81,
+          E: 69,
+          ESC: 27,
+          ENTER: 13,
+          ONE: 49,
+          TWO: 50,
+          THREE: 51,
+          FOUR: 52,
+          FIVE: 53,
+          SIX: 54,
+          NUMPAD_ONE: 97,
+          NUMPAD_TWO: 98,
+          NUMPAD_THREE: 99,
+          NUMPAD_FOUR: 100,
+          NUMPAD_FIVE: 101,
+          NUMPAD_SIX: 102,
+        },
+      },
+    },
+  },
+}));
+
+import { AshtideScene } from '../src/game/AshtideScene.ts';
 
 describe('U1a Settlement & Armory UX Polish Pure Helpers (src/game/settlementFlow.ts)', () => {
   describe('Future-version conflict detection & read-only constants', () => {
@@ -468,5 +872,674 @@ describe('U1a Settlement & Armory UX Polish Pure Helpers (src/game/settlementFlo
       expect(floored.cardsHeaderText).toContain('1 项');
       expect(floored.bonusesHeaderText).toContain('2 项');
     });
+  });
+});
+
+type U1bSceneAccess = InstanceType<typeof MockSceneBase> & {
+  sim: ReturnType<typeof createSimState>;
+  metaStoreRevision: number;
+  armoryOpen: boolean;
+  armoryNotice: string;
+  armoryMidRunRestartArmed: boolean;
+  a11yToastMs: number;
+  pointerDownLeft: boolean;
+  settlementRollMs: number;
+  touchTracker: {
+    onPointerDown: (ev: { pointerId: number; x: number; y: number; wasTouch: boolean; nowMs?: number }) => unknown;
+    onPointerUp: (pointerId: number, nowMs?: number) => unknown;
+    exitTouchModeOnMouse: (nowMs: number, minQuietMs?: number) => boolean;
+    isTouchModeActive: () => boolean;
+  };
+  onboardingFlow: {
+    recordHit: (kills?: number) => unknown;
+  };
+  turretShowcase: {
+    isOpen: () => boolean;
+  };
+  a11yToastLabel: { text: string; visible: boolean; y: number; alpha: number };
+  armoryHeaderAsh: { text: string; visible: boolean; style: { color: string } };
+  armoryNoticeLabel: { text: string; visible: boolean; style: { color: string } };
+  armoryProgressLabel: { text: string; visible: boolean; style: { color: string } };
+  settlementBreakdownLabel: { text: string; visible: boolean; style: { color: string } };
+  showcaseHintLabel: { text: string; visible: boolean; style: { color: string } };
+  recordOnboardingAim: (aimX: number, aimY: number) => void;
+  settleRunOnce: (summary: { outcome: 'victory' | 'defeat'; finalTide: number; kills: number }) => RunAshSettlement | null;
+  openArmory: (inputLockMs?: number) => void;
+  closeArmoryResumeRun: (fromPointerClick?: boolean) => void;
+  closeArmoryAndLaunch: (fromPointerClick?: boolean) => void;
+  requestArmoryLaunch: (fromPointerClick?: boolean) => void;
+  handleArmoryTurretAction: (index: number, fromPointer?: boolean) => void;
+  handleArmoryCardAction: (entry: MetaCardCatalogEntry, slotIndex: number) => void;
+  handleArmoryBonusAction: (entry: MetaBonusCatalogEntry, slotIndex: number) => void;
+  handleArmoryClick: (px: number, py: number, isTouch?: boolean) => void;
+  renderOverlays: () => void;
+};
+
+describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
+  const origWindow = (globalThis as Record<string, unknown>).window;
+  const origDocument = (globalThis as Record<string, unknown>).document;
+  let winListeners: Map<string, Set<(...args: unknown[]) => void>>;
+  let docListeners: Map<string, Set<(...args: unknown[]) => void>>;
+  let mockDoc: {
+    hidden: boolean;
+    addEventListener: (event: string, fn: (...args: unknown[]) => void) => void;
+    removeEventListener: (event: string, fn: (...args: unknown[]) => void) => void;
+  };
+  let mockWin: {
+    location: { search: string };
+    localStorage: StorageLike;
+    addEventListener: (event: string, fn: (...args: unknown[]) => void) => void;
+    removeEventListener: (event: string, fn: (...args: unknown[]) => void) => void;
+  };
+
+  function makeV99Raw(ash: number): string {
+    const payload = {
+      ...migrateAndSanitizeMetaSave({ ash, unlockedTurretIds: ['ashrain'] }),
+      schemaVersion: 99,
+      futureRelics: ['tide-prism'],
+    };
+    return JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(payload),
+      payload,
+    });
+  }
+
+  function makeV1Raw(ash: number): string {
+    const payload = {
+      schemaVersion: 1,
+      ash,
+      totalAshEarned: ash,
+      selectedTurretId: 'ashrain',
+      unlockedTurretIds: ['ashrain'],
+      unlockedCardIds: [],
+      bonusLevels: {
+        hull_reinforce: 0,
+        barrel_calibration: 0,
+        cooling_manifold: 0,
+        ash_salvage: 0,
+      },
+      stats: {
+        runsCompleted: 1,
+        victories: 0,
+        bestTide: 3,
+        totalKills: 40,
+      },
+    };
+    return JSON.stringify({
+      v: 1,
+      checksum: computeMetaChecksum(payload),
+      payload,
+    });
+  }
+
+  beforeEach(() => {
+    winListeners = new Map();
+    docListeners = new Map();
+    const memStorage = createMemoryStorage();
+    mockWin = {
+      location: { search: '' },
+      localStorage: memStorage,
+      addEventListener: (event, fn) => {
+        let set = winListeners.get(event);
+        if (!set) {
+          set = new Set();
+          winListeners.set(event, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (event, fn) => {
+        winListeners.get(event)?.delete(fn);
+      },
+    };
+    mockDoc = {
+      hidden: false,
+      addEventListener: (event, fn) => {
+        let set = docListeners.get(event);
+        if (!set) {
+          set = new Set();
+          docListeners.set(event, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (event, fn) => {
+        docListeners.get(event)?.delete(fn);
+      },
+    };
+    (globalThis as Record<string, unknown>).window = mockWin;
+    (globalThis as Record<string, unknown>).document = mockDoc;
+  });
+
+  afterEach(() => {
+    if (origWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = origWindow;
+    }
+    if (origDocument === undefined) {
+      delete (globalThis as Record<string, unknown>).document;
+    } else {
+      (globalThis as Record<string, unknown>).document = origDocument;
+    }
+  });
+
+  it('1. Latches boot recovered_from_backup / repaired_corrupt / migrated across frame-1 writes & Settlement, fires non-blocking boot toast, and clears only after Armory close', () => {
+    // 1a. recovered_from_backup (corrupt primary + valid .bak)
+    {
+      const storage = createMemoryStorage();
+      const validBackup = JSON.stringify(
+        createMetaSaveEnvelope(
+          migrateAndSanitizeMetaSave({
+            ash: 140,
+            totalAshEarned: 140,
+            unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+            selectedTurretId: 'ashrain',
+            onboarding: {
+              completed: false,
+              aimed: false,
+              shiftedThrottle: false,
+              pickedCard: false,
+            },
+          }),
+        ),
+      );
+      storage.setItem(META_SAVE_KEY, '{corrupt_primary_json');
+      storage.setItem(META_SAVE_BACKUP_KEY, validBackup);
+      mockWin.localStorage = storage;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess;
+
+      // Boot recovery toast fired immediately on a11yToastLabel (non-blocking, combat toast Y)
+      expect(s.a11yToastLabel.visible).toBe(true);
+      expect(s.a11yToastLabel.text).toBe(formatBootSaveRecoveryNotice('recovered_from_backup'));
+      expect(s.a11yToastLabel.y).toBe(COMBAT_A11Y_TOAST_Y);
+      expect(s.a11yToastMs).toBeGreaterThan(0);
+
+      // Frame-1 onboarding aim + first hit write overwrites live store.getLoadStatus() -> 'ok'
+      s.onboardingFlow.recordHit();
+      s.recordOnboardingAim(200, 300);
+      s.recordOnboardingAim(340, 260);
+      expect(scene.getMetaStore().getState().onboarding.aimed).toBe(true);
+      expect(scene.getMetaStore().getLoadStatus()).toBe('ok');
+
+      // Also settle Run 1 -> live loadStatus remains 'ok'
+      s.sim.kills = 35;
+      s.sim.tide = 4;
+      s.settleRunOnce({ outcome: 'defeat', finalTide: 4, kills: 35 });
+      expect(scene.getMetaStore().getLoadStatus()).toBe('ok');
+
+      // Open Armory mid-run first: latched recovery status MUST still surface in header!
+      s.sim.phase = 'combat';
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('已从备份恢复');
+      expect(s.armoryHeaderAsh.style.color).toBe('#fbbf24');
+
+      // Arming mid-run restart (first requestArmoryLaunch keeps Armory open) MUST NOT clear latch prematurely
+      s.requestArmoryLaunch(true);
+      expect(s.armoryOpen).toBe(true);
+      expect(s.armoryMidRunRestartArmed).toBe(true);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('已从备份恢复');
+
+      // Closing Armory acknowledges & clears latch; re-opening shows live '存档已载入'
+      s.closeArmoryResumeRun(true);
+      expect(s.armoryOpen).toBe(false);
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('存档已载入');
+      expect(s.armoryHeaderAsh.text).not.toContain('已从备份恢复');
+
+      s.events.emit('shutdown');
+    }
+
+    // 1b. repaired_corrupt (tampered/corrupt primary + corrupt backup)
+    {
+      const storage = createMemoryStorage();
+      const tampered = JSON.stringify({
+        v: 2,
+        checksum: 'deadbeef',
+        payload: migrateAndSanitizeMetaSave({
+          ash: 220,
+          totalAshEarned: 220,
+          onboarding: {
+            completed: false,
+            aimed: false,
+            shiftedThrottle: false,
+            pickedCard: false,
+          },
+        }),
+      });
+      storage.setItem(META_SAVE_KEY, tampered);
+      storage.setItem(META_SAVE_BACKUP_KEY, '{broken_bak');
+      mockWin.localStorage = storage;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess;
+
+      expect(s.a11yToastLabel.visible).toBe(true);
+      expect(s.a11yToastLabel.text).toBe(formatBootSaveRecoveryNotice('repaired_corrupt'));
+      // Write turns live loadStatus -> 'ok'
+      scene.getMetaStore().markOnboardingProgress({ aimed: true });
+      expect(scene.getMetaStore().getLoadStatus()).toBe('ok');
+
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('坏档已修复');
+      expect(s.armoryHeaderAsh.style.color).toBe('#fdba74');
+
+      // Closing via closeArmoryAndLaunch acknowledges latch
+      s.closeArmoryAndLaunch(false);
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('存档已载入');
+      expect(s.armoryHeaderAsh.text).not.toContain('坏档已修复');
+
+      s.events.emit('shutdown');
+    }
+
+    // 1c. migrated (v1 envelope -> v2 migration)
+    {
+      const storage = createMemoryStorage();
+      storage.setItem(META_SAVE_KEY, makeV1Raw(95));
+      mockWin.localStorage = storage;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess;
+
+      expect(s.a11yToastLabel.visible).toBe(true);
+      expect(s.a11yToastLabel.text).toBe(formatBootSaveRecoveryNotice('migrated'));
+      // Any write (e.g., settleRun) turns live loadStatus -> 'ok' while latch keeps Armory badge visible
+      scene.getMetaStore().settleRun({ outcome: 'defeat', finalTide: 3, kills: 20 });
+      expect(scene.getMetaStore().getLoadStatus()).toBe('ok');
+
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('存档已升级');
+      expect(s.armoryHeaderAsh.style.color).toBe('#93c5fd');
+
+      s.closeArmoryResumeRun(false);
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('存档已载入');
+      expect(s.armoryHeaderAsh.text).not.toContain('存档已升级');
+
+      s.events.emit('shutdown');
+    }
+
+    // 1d. Normal 'fresh' / 'ok' and read-only stress mode emit ZERO boot recovery toast
+    {
+      mockWin.localStorage = createMemoryStorage();
+      const freshScene = new AshtideScene();
+      freshScene.create();
+      const sf = freshScene as unknown as U1bSceneAccess;
+      expect(sf.a11yToastLabel.visible).toBe(false);
+      expect(sf.a11yToastMs).toBe(0);
+      sf.events.emit('shutdown');
+
+      const okStorage = createMemoryStorage();
+      saveMetaSave(okStorage, { ...createDefaultMetaSaveData(), ash: 50, totalAshEarned: 50 });
+      mockWin.localStorage = okStorage;
+      const okScene = new AshtideScene();
+      okScene.create();
+      const so = okScene as unknown as U1bSceneAccess;
+      expect(so.a11yToastLabel.visible).toBe(false);
+      expect(so.a11yToastMs).toBe(0);
+      so.events.emit('shutdown');
+
+      const stressStorage = createMemoryStorage();
+      stressStorage.setItem(META_SAVE_KEY, '{corrupt');
+      stressStorage.setItem(
+        META_SAVE_BACKUP_KEY,
+        JSON.stringify(createMetaSaveEnvelope(createDefaultMetaSaveData())),
+      );
+      mockWin.localStorage = stressStorage;
+      mockWin.location.search = '?stress=50';
+      const stressScene = new AshtideScene();
+      stressScene.create();
+      const ss = stressScene as unknown as U1bSceneAccess;
+      expect(ss.a11yToastLabel.visible).toBe(false);
+      expect(ss.a11yToastMs).toBe(0);
+      ss.events.emit('shutdown');
+      mockWin.location.search = '';
+    }
+  });
+
+  it('2. Differentiates cross-tab future_version_conflict in Settlement & Armory and blocks phantom Ash spend on locked turrets/cards/bonuses', () => {
+    const backing = createMemoryStorage();
+    const base = createDefaultMetaSaveData();
+    saveMetaSave(backing, {
+      ...base,
+      ash: 400,
+      totalAshEarned: 400,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+
+    let blockWritesWithQuota = false;
+    mockWin.localStorage = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        if (blockWritesWithQuota) {
+          throw new DOMException('Quota full', 'QuotaExceededError');
+        }
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess;
+
+    // First verify Settlement cache transitions cleanly from QuotaExceeded saveFailed -> futureVersionConflict
+    blockWritesWithQuota = true;
+    s.sim.phase = 'defeat';
+    s.sim.tide = 6;
+    s.sim.kills = 80;
+    s.sim.summary = {
+      outcome: 'defeat',
+      finalTide: 6,
+      kills: 80,
+      scrap: 120,
+      score: 900,
+      elapsedMs: 45_000,
+    };
+    s.settleRunOnce({ outcome: 'defeat', finalTide: 6, kills: 80 });
+    s.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
+    s.renderOverlays();
+    expect(s.settlementBreakdownLabel.visible).toBe(true);
+    expect(s.settlementBreakdownLabel.text).toBe('⚠ 存档写入失败：本局灰烬仅留当前会话');
+    expect(s.settlementBreakdownLabel.style.color).toBe('#fca5a5');
+
+    // Now Tab B upgrades schema to v99 while Quota is resolved
+    blockWritesWithQuota = false;
+    const v99Raw = makeV99Raw(999);
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    scene.getMetaStore().syncFromStorage();
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+    expect(isFutureVersionConflictError(scene.getMetaStore().getLastSaveResult().error)).toBe(true);
+
+    // Settlement MUST invalidate cache and switch to SETTLEMENT_FUTURE_VERSION_NOTICE!
+    s.renderOverlays();
+    expect(s.settlementBreakdownLabel.visible).toBe(true);
+    expect(s.settlementBreakdownLabel.text).toBe(SETTLEMENT_FUTURE_VERSION_NOTICE);
+    expect(s.settlementBreakdownLabel.style.color).toBe('#fca5a5');
+    expect(s.settlementBreakdownLabel.text).not.toContain('存档写入失败');
+
+    // Open Armory -> Header shows 高版本只读, guidance shows ARMORY_FUTURE_VERSION_READONLY_NOTICE (NOT 无痕模式)
+    s.openArmory();
+    s.renderOverlays();
+    expect(s.armoryHeaderAsh.text).toContain('高版本只读');
+    expect(s.armoryHeaderAsh.style.color).toBe('#fca5a5');
+    expect(s.armoryNoticeLabel.text).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+    expect(s.armoryNoticeLabel.text).not.toContain('无痕模式');
+    expect(s.armoryNoticeLabel.style.color).toBe('#fca5a5');
+    expect(s.armoryProgressLabel.text).not.toContain('可解锁');
+
+    // Snapshot store state before attempting locked purchases (Ash >= 400 so every item is nominally affordable!)
+    const stateBefore = scene.getMetaStore().getState();
+    expect(stateBefore.ash).toBeGreaterThanOrEqual(400);
+
+    // Locked turret purchase (index 2 = mawbore, cost 120) -> BLOCKED, 0 Ash spent, 0 state mutation, 0 Showcase open
+    s.handleArmoryTurretAction(2, true);
+    s.renderOverlays();
+    expect(scene.getMetaStore().getState()).toEqual(stateBefore);
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+    expect(s.armoryNoticeLabel.text).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+    expect(s.turretShowcase.isOpen()).toBe(false);
+
+    // Locked card purchase -> BLOCKED, 0 Ash spent, 0 state mutation
+    const lockedCard = scene
+      .getMetaStore()
+      .getCatalogSnapshot()
+      .cards.find((c) => !c.starter && !c.unlocked)!;
+    expect(lockedCard).toBeDefined();
+    s.handleArmoryCardAction(lockedCard, 0);
+    s.renderOverlays();
+    expect(scene.getMetaStore().getState()).toEqual(stateBefore);
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+
+    // Bonus upgrade purchase -> BLOCKED, 0 Ash spent, 0 state mutation
+    const hullBonus = scene.getMetaStore().getCatalogSnapshot().bonuses[0]!;
+    expect(hullBonus.canAfford).toBe(true);
+    s.handleArmoryBonusAction(hullBonus, 0);
+    s.renderOverlays();
+    expect(scene.getMetaStore().getState()).toEqual(stateBefore);
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+
+    // [U1b R2a P1-1] Unlocked non-selected turret (index 1 = ridgebreaker) -> BLOCKED under future_version_conflict!
+    // Must NOT mutate selectedTurretId or queue select_turret in pendingMutations!
+    s.handleArmoryTurretAction(1, true);
+    s.renderOverlays();
+    expect(scene.getMetaStore().getState()).toEqual(stateBefore);
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+
+    // Already-selected turret info + preview Showcase remain cleanly usable without generic 未能写入存档 copy
+    s.handleArmoryTurretAction(0, true);
+    expect(s.armoryNotice).not.toContain('未能写入存档');
+    expect(s.armoryNotice).toContain('高版本只读');
+    s.handleArmoryClick(
+      ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+      ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+      false,
+    );
+    expect(s.turretShowcase.isOpen()).toBe(true);
+    s.renderOverlays();
+    expect(s.showcaseHintLabel.text).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+
+    // Backing v99 save remains untouched verbatim
+    expect(backing.getItem(META_SAVE_KEY)).toBe(v99Raw);
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99Raw);
+
+    // When v99 clears back to valid v2, stale 高版本只读 notice clears & header recovers cleanly
+    saveMetaSave(backing, {
+      ...base,
+      ash: 400,
+      totalAshEarned: 400,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+    scene.getMetaStore().syncFromStorage();
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+    expect(s.armoryNotice).toBe('');
+
+    // Direct handleArmoryBonusAction call right after a fresh v99 write (WITHOUT explicit prior syncFromStorage) STILL blocks!
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    const stateBeforeDirect = scene.getMetaStore().getState();
+    const freshHullBonus = scene.getMetaStore().getCatalogSnapshot().bonuses[0]!;
+    s.handleArmoryBonusAction(freshHullBonus, 0);
+    expect(scene.getMetaStore().getState()).toEqual(stateBeforeDirect);
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+    expect(backing.getItem(META_SAVE_KEY)).toBe(v99Raw);
+
+    // [U1b R2a P1-1 resurrection check] Because selectTurret was blocked under v99 (0 pendingMutations),
+    // clearing backing storage + firing pagehide MUST NOT resurrect Tab A's save back onto disk!
+    backing.removeItem(META_SAVE_KEY);
+    backing.removeItem(META_SAVE_BACKUP_KEY);
+    for (const fn of winListeners.get('pagehide') ?? []) {
+      fn();
+    }
+    expect(backing.getItem(META_SAVE_KEY)).toBeNull();
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+
+    // [U1b R2a P1-2] Transitioning from open Armory QuotaExceededError ('未能写入存档') -> v99 clears stale notice immediately
+    saveMetaSave(backing, {
+      ...base,
+      ash: 400,
+      totalAshEarned: 400,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+    scene.getMetaStore().syncFromStorage();
+    s.openArmory();
+    blockWritesWithQuota = true;
+    const bonusForQuota = scene.getMetaStore().getCatalogSnapshot().bonuses[0]!;
+    s.handleArmoryBonusAction(bonusForQuota, 0);
+    s.renderOverlays();
+    expect(s.armoryNotice).toContain('未能写入存档');
+    expect(s.armoryNoticeLabel.text).toContain('未能写入存档');
+
+    // Tab B now writes v99 while Armory is ALREADY open -> stale 未能写入存档 notice clears & read-only guidance surfaces!
+    blockWritesWithQuota = false;
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    scene.getMetaStore().syncFromStorage();
+    expect(s.armoryNotice).toBe('');
+    s.renderOverlays();
+    expect(s.armoryNoticeLabel.text).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+    expect(s.armoryNoticeLabel.text).not.toContain('未能写入存档');
+
+    s.events.emit('shutdown');
+  });
+
+  it('3. Eliminates touch-mode [Esc], [H], and bare 点「 leaks in Armory turret action notices while keeping desktop copy identical', () => {
+    const storage = createMemoryStorage();
+    const base = createDefaultMetaSaveData();
+    saveMetaSave(storage, {
+      ...base,
+      ash: 300,
+      totalAshEarned: 300,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+    mockWin.localStorage = storage;
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess;
+
+    // Enter active mid-run combat and activate touch mode
+    s.sim.phase = 'combat';
+    s.sim.kills = 12;
+    s.touchTracker.onPointerDown({ pointerId: 1, x: 260, y: 400, wasTouch: true, nowMs: 1_000 });
+    s.touchTracker.onPointerUp(1, 1_050);
+    expect(s.touchTracker.isTouchModeActive()).toBe(true);
+    s.openArmory();
+
+    // Tap already-selected turret (ashrain) in touch mode -> '轻点「试射当前炮」试射', zero bare 点「 / [Esc] / [H]
+    s.handleArmoryTurretAction(0, true);
+    expect(s.armoryNotice).toContain(formatArmoryPreviewActionHint(true));
+    expect(s.armoryNotice).not.toMatch(/\[Esc\]|\[H\]|(?<!轻)点「/);
+
+    // Tap unlocked ridgebreaker mid-run in touch mode -> '轻点返回战斗', zero [Esc] / [H] / bare 点「
+    s.handleArmoryTurretAction(1, true);
+    expect(s.armoryNotice).toBe(formatArmoryMidRunEquippedNotice('断脊', true));
+    expect(s.armoryNotice).not.toMatch(/\[Esc\]|\[H\]|(?<!轻)点「/);
+
+    // Post-settlement non-pointer turret purchase in touch mode -> zero bare 点「
+    s.sim.phase = 'defeat';
+    s.handleArmoryTurretAction(2, false); // mawbore (cost 120)
+    expect(s.armoryNotice).not.toMatch(/\[Esc\]|\[H\]|(?<!轻)点「/);
+
+    // Switch back to desktop mode -> exact desktop strings preserved
+    s.sim.phase = 'combat';
+    s.sim.kills = 12;
+    expect(s.touchTracker.exitTouchModeOnMouse(20_000)).toBe(true);
+    expect(s.touchTracker.isTouchModeActive()).toBe(false);
+    s.openArmory();
+
+    // Already-selected turret (mawbore, index 2) in desktop mode -> '点「试射当前炮」试射'
+    s.handleArmoryTurretAction(2, false);
+    expect(s.armoryNotice).toContain(formatArmoryPreviewActionHint(false));
+    expect(s.armoryNotice).not.toContain('轻点「试射当前炮」试射');
+
+    // Mid-run equip unlocked ridgebreaker in desktop mode -> '[Esc] / [H] 返回战斗'
+    s.handleArmoryTurretAction(1, false);
+    expect(s.armoryNotice).toBe(formatArmoryMidRunEquippedNotice('断脊', false));
+
+    s.events.emit('shutdown');
+  });
+
+  it('4. Flushes queued mutations on visibilitychange(hidden) and pagehide after transient QuotaExceededError and removes pagehide listener on shutdown', () => {
+    const backing = createMemoryStorage();
+    const base = createDefaultMetaSaveData();
+    saveMetaSave(backing, {
+      ...base,
+      ash: 200,
+      totalAshEarned: 200,
+    });
+
+    let blockWrites = true;
+    let setItemCalls = 0;
+    mockWin.localStorage = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        setItemCalls += 1;
+        if (blockWrites) {
+          throw new DOMException('Quota full', 'QuotaExceededError');
+        }
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess;
+
+    // Listener registered on window
+    expect(winListeners.get('pagehide')?.size ?? 0).toBe(1);
+    expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(1);
+
+    // 4a. Queue a mutation under QuotaExceededError -> recover quota -> visibilitychange(hidden) flushes cleanly!
+    const hullRes = scene.getMetaStore().purchaseBonus('hull_reinforce'); // -15 -> 185 in RAM
+    expect(hullRes.ok).toBe(true);
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+    expect(loadMetaSave(backing).data.bonusLevels.hull_reinforce).toBe(0);
+    expect(loadMetaSave(backing).data.ash).toBe(200);
+
+    blockWrites = false;
+    s.pointerDownLeft = true;
+    mockDoc.hidden = true;
+    for (const fn of docListeners.get('visibilitychange') ?? []) {
+      fn();
+    }
+    expect(s.pointerDownLeft).toBe(false);
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+    expect(loadMetaSave(backing).data.bonusLevels.hull_reinforce).toBe(1);
+    expect(loadMetaSave(backing).data.ash).toBe(185);
+
+    // 4b. Queue another mutation under QuotaExceededError -> recover quota -> pagehide flushes cleanly!
+    blockWrites = true;
+    const barrelRes = scene.getMetaStore().purchaseBonus('barrel_calibration');
+    expect(barrelRes.ok).toBe(true);
+    expect(barrelRes.costSpent).toBeGreaterThan(0);
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+    expect(loadMetaSave(backing).data.bonusLevels.barrel_calibration).toBe(0);
+    expect(loadMetaSave(backing).data.ash).toBe(185);
+
+    blockWrites = false;
+    s.pointerDownLeft = true;
+    for (const fn of winListeners.get('pagehide') ?? []) {
+      fn();
+    }
+    expect(s.pointerDownLeft).toBe(false);
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+    expect(loadMetaSave(backing).data.bonusLevels.barrel_calibration).toBe(1);
+    expect(loadMetaSave(backing).data.ash).toBe(185 - barrelRes.costSpent);
+
+    // 4c. Healthy state (isMetaSaveFailed() === false): pagehide resets held inputs with ZERO disk writes & 0 revision bumps
+    const revHealthy = s.metaStoreRevision;
+    const writesBeforeHealthyHide = setItemCalls;
+    s.pointerDownLeft = true;
+    for (const fn of winListeners.get('pagehide') ?? []) {
+      fn();
+    }
+    expect(s.pointerDownLeft).toBe(false);
+    expect(s.metaStoreRevision).toBe(revHealthy);
+    expect(setItemCalls).toBe(writesBeforeHealthyHide);
+
+    // 4d. Shutdown cleans up pagehide & visibilitychange listeners with zero leaks
+    s.events.emit('shutdown');
+    expect(winListeners.get('pagehide')?.size ?? 0).toBe(0);
+    expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(0);
   });
 });
