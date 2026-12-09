@@ -2,9 +2,14 @@ import Phaser from 'phaser';
 import {
   ProceduralSoundEngine,
   type AudioTelemetrySnapshot,
+  type CardAudioCategory,
+  type CardAudioRarity,
   type ClimaxOutroAct,
   type MusicTelemetrySnapshot,
+  type PlayUpgradeSelectOptions,
+  type RunEndAudioOutcome,
 } from '../audio/index.ts';
+import { CARD_BY_ID } from '../data/cards.ts';
 import { EXPANSION_CARD_BY_ID } from '../data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
@@ -229,6 +234,7 @@ import {
   DEFENSE_LINE_Y,
   EXPANSION_HEAT_MULT_FLOOR,
   EXPANSION_IMPLEMENTED_CARDS,
+  FIELD_TUNING_BY_ID,
   FIXED_DT_MS,
   IMPLEMENTED_UPGRADE_CARDS,
   ROAD_LEFT,
@@ -253,6 +259,7 @@ import {
   hasTidebringerRuleOverride,
   isBossCorridorActive,
   isBossEntering,
+  mapCardCategory,
   replenishStressAshers,
   resolveAshlingDebutForTide,
   stepSim,
@@ -268,6 +275,7 @@ import {
   type TideDraftKind,
   type TurretDelivery,
   type UpgradeChoiceView,
+  type UpgradePickedEvent,
 } from '../sim/index.ts';
 import {
   CameraShakeController,
@@ -3469,6 +3477,11 @@ export class AshtideScene extends Phaser.Scene {
   private upgradeInputLockMs = 0;
   private pendingCardIndex: number | null = null;
   private hoveredUpgradeIndex = -1;
+  private lastHoveredCardAudioIndex = -1;
+  private keyboardFocusedUpgradeIndex = -1;
+  private pendingPickedUpgradeChoice: UpgradeChoiceView | null = null;
+  private pendingPickedUpgradeDraftKind: TideDraftKind | null = null;
+  private runEndAudioPlayed = false;
   private accessibility: AccessibilitySettings = { ...DEFAULT_ACCESSIBILITY };
   private lastHeatSpecName = '';
   private lastHeatMode = '';
@@ -4354,6 +4367,11 @@ export class AshtideScene extends Phaser.Scene {
     this.settlementRollMs = 0;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
+    this.runEndAudioPlayed = false;
+    this.lastHoveredCardAudioIndex = -1;
+    this.keyboardFocusedUpgradeIndex = -1;
+    this.pendingPickedUpgradeChoice = null;
+    this.pendingPickedUpgradeDraftKind = null;
     this.resetSettlementOverlayCache();
     this.resetArmoryOverlayCache();
     this.resetPausedBackdropCache();
@@ -4656,16 +4674,23 @@ export class AshtideScene extends Phaser.Scene {
           const picked =
             chosenIdx >= 0 && chosenIdx < choices.length ? choices[chosenIdx] : undefined;
           if (picked !== undefined) {
-            this.capturePreStepAsherSnapshots();
-            const events = stepSim(this.sim, {
-              aimX: this.aimX,
-              aimY: this.aimY,
-              holdFire: false,
-              selectedCardIndex: chosenIdx,
-            });
-            this.ensureAsherByIdIndex();
-            this.renderInterp.snap(this.sim);
-            this.consumeSimEvents(events);
+            try {
+              this.pendingPickedUpgradeChoice = picked;
+              this.pendingPickedUpgradeDraftKind = this.sim.activeDraftKind;
+              this.capturePreStepAsherSnapshots();
+              const events = stepSim(this.sim, {
+                aimX: this.aimX,
+                aimY: this.aimY,
+                holdFire: false,
+                selectedCardIndex: chosenIdx,
+              });
+              this.ensureAsherByIdIndex();
+              this.renderInterp.snap(this.sim);
+              this.consumeSimEvents(events);
+            } finally {
+              this.pendingPickedUpgradeChoice = null;
+              this.pendingPickedUpgradeDraftKind = null;
+            }
             this.seedHpTrails();
             this.resetHeatTrendTracker();
             this.accumulatorMs = 0;
@@ -4673,6 +4698,9 @@ export class AshtideScene extends Phaser.Scene {
             if (phaseAfterPick === 'upgrade') {
               this.enterUpgradePhase();
             } else {
+              this.hoveredUpgradeIndex = -1;
+              this.lastHoveredCardAudioIndex = -1;
+              this.keyboardFocusedUpgradeIndex = -1;
               this.clearPendingTouchModalTaps();
               this.syncA11yToastPosition();
               if (phaseAfterPick === 'victory' || phaseAfterPick === 'defeat') {
@@ -5465,7 +5493,192 @@ export class AshtideScene extends Phaser.Scene {
     this.hoveredUpgradeIndex = this.touchTracker.isTouchModeActive()
       ? -1
       : this.hitTestUpgradeCard(this.aimX, this.aimY);
+    this.lastHoveredCardAudioIndex = -1;
+    this.keyboardFocusedUpgradeIndex = -1;
     this.prevPhase = 'upgrade';
+    this.emitCardDealAudio();
+  }
+
+  private emitCardDealAudio(): void {
+    const choices = this.sim?.upgradeChoices;
+    const displayCount = choices ? Math.min(UPGRADE_CARD_COUNT, choices.length) : 0;
+    if (displayCount <= 0 || !choices) {
+      return;
+    }
+    const isFieldTuning =
+      this.sim.activeDraftKind === 'field_tuning' || choices[0]?.kind === 'field_tuning';
+    if (isFieldTuning) {
+      this.soundEngine.playCardDeal({
+        choiceCount: displayCount,
+        draftKind: 'field_tuning',
+      });
+      return;
+    }
+    let rank = 0;
+    for (let i = 0; i < displayCount; i += 1) {
+      const choice = choices[i];
+      if (!choice) {
+        continue;
+      }
+      const rarity = this.resolveUpgradeChoiceRarity(choice, false);
+      if (rarity === 'relic') {
+        rank = 2;
+        break;
+      }
+      if (rarity === 'rare' && rank < 1) {
+        rank = 1;
+      }
+    }
+    const highestRarity: CardAudioRarity =
+      rank === 2 ? 'relic' : rank === 1 ? 'rare' : 'common';
+    this.soundEngine.playCardDeal({
+      choiceCount: displayCount,
+      draftKind: 'rule_card',
+      highestRarity,
+    });
+  }
+
+  private syncCardHoverAudio(nextHoverIdx: number): void {
+    const choices = this.sim?.upgradeChoices;
+    const displayCount = choices ? Math.min(UPGRADE_CARD_COUNT, choices.length) : 0;
+    const clampedIdx =
+      nextHoverIdx >= 0 && nextHoverIdx < displayCount ? nextHoverIdx : -1;
+    if (clampedIdx === this.lastHoveredCardAudioIndex) {
+      return;
+    }
+    this.lastHoveredCardAudioIndex = clampedIdx;
+    if (clampedIdx < 0 || !choices) {
+      return;
+    }
+    const choice = choices[clampedIdx];
+    if (!choice) {
+      return;
+    }
+    const isFieldTuning =
+      this.sim.activeDraftKind === 'field_tuning' ||
+      choices[0]?.kind === 'field_tuning' ||
+      choice.kind === 'field_tuning';
+    const rarity: CardAudioRarity | undefined = isFieldTuning
+      ? undefined
+      : this.resolveUpgradeChoiceRarity(choice, false);
+    this.soundEngine.playCardHover(clampedIdx, rarity);
+  }
+
+  private moveUpgradeKeyboardFocus(delta: -1 | 1): void {
+    if (this.armoryOpen || this.sim?.phase !== 'upgrade') {
+      return;
+    }
+    const displayCount = Math.min(UPGRADE_CARD_COUNT, this.sim.upgradeChoices.length);
+    if (displayCount <= 0) {
+      return;
+    }
+    const baseIdx =
+      this.keyboardFocusedUpgradeIndex >= 0 && this.keyboardFocusedUpgradeIndex < displayCount
+        ? this.keyboardFocusedUpgradeIndex
+        : this.hoveredUpgradeIndex >= 0 && this.hoveredUpgradeIndex < displayCount
+          ? this.hoveredUpgradeIndex
+          : -1;
+    const nextIdx =
+      baseIdx === -1
+        ? delta > 0
+          ? 0
+          : displayCount - 1
+        : (baseIdx + delta + displayCount) % displayCount;
+    this.touchUpgradeDetailIndex = -1;
+    this.touchUpgradeLongPressTriggered = false;
+    this.keyboardFocusedUpgradeIndex = nextIdx;
+    this.hoveredUpgradeIndex = nextIdx;
+    this.syncCardHoverAudio(nextIdx);
+  }
+
+  private resolveActiveHoveredUpgradeIndex(displayCount: number, isTouchMode: boolean): number {
+    if (displayCount <= 0) {
+      return -1;
+    }
+    if (
+      this.keyboardFocusedUpgradeIndex >= 0 &&
+      this.keyboardFocusedUpgradeIndex < displayCount
+    ) {
+      return this.keyboardFocusedUpgradeIndex;
+    }
+    if (isTouchMode) {
+      return -1;
+    }
+    return this.hitTestUpgradeCard(this.aimX, this.aimY);
+  }
+
+  private resolveCardAudioCategory(rawCategory: string | undefined): CardAudioCategory | undefined {
+    if (!rawCategory) {
+      return undefined;
+    }
+    const trimmed = rawCategory.trim();
+    switch (trimmed) {
+      case '炮体改造':
+      case 'chassis':
+        return '炮体改造';
+      case '弹道附加':
+      case 'ballistics':
+        return '弹道附加';
+      case '生存':
+      case 'survival':
+        return '生存';
+      case '潮汐':
+      case 'tide':
+        return '潮汐';
+      case '野战整备':
+      case 'field_tuning':
+        return '野战整备';
+      default:
+        return undefined;
+    }
+  }
+
+  private resolveUpgradeSelectAudioOptions(ev: UpgradePickedEvent): PlayUpgradeSelectOptions {
+    let captured: UpgradeChoiceView | undefined =
+      this.pendingPickedUpgradeChoice !== null && this.pendingPickedUpgradeChoice.id === ev.cardId
+        ? this.pendingPickedUpgradeChoice
+        : undefined;
+    if (captured === undefined && this.sim !== undefined) {
+      const choices = this.sim.upgradeChoices;
+      for (let i = 0; i < choices.length; i += 1) {
+        const c = choices[i];
+        if (c !== undefined && c.id === ev.cardId) {
+          captured = c;
+          break;
+        }
+      }
+    }
+    const isFieldTuning =
+      ev.draftKind === 'field_tuning' ||
+      captured?.kind === 'field_tuning' ||
+      (ev.draftKind !== 'rule_card' && this.pendingPickedUpgradeDraftKind === 'field_tuning') ||
+      captured?.category === '野战整备' ||
+      Object.prototype.hasOwnProperty.call(FIELD_TUNING_BY_ID, ev.cardId);
+
+    if (isFieldTuning) {
+      return {
+        draftKind: 'field_tuning',
+        category: '野战整备',
+      };
+    }
+
+    const visualMeta = getCardVisualMeta(ev.cardId);
+    const cardDef = Object.prototype.hasOwnProperty.call(CARD_BY_ID, ev.cardId)
+      ? CARD_BY_ID[ev.cardId]
+      : Object.prototype.hasOwnProperty.call(EXPANSION_CARD_BY_ID, ev.cardId)
+        ? EXPANSION_CARD_BY_ID[ev.cardId]
+        : undefined;
+
+    const rawRarity = captured?.rarity ?? visualMeta?.rarity ?? cardDef?.rarity;
+    const rarity: CardAudioRarity =
+      rawRarity === 'relic' ? 'relic' : rawRarity === 'rare' ? 'rare' : 'common';
+    const category =
+      this.resolveCardAudioCategory(captured?.category) ??
+      (cardDef !== undefined ? mapCardCategory(cardDef.category) : undefined);
+
+    return category !== undefined
+      ? { draftKind: 'rule_card', rarity, category }
+      : { draftKind: 'rule_card', rarity };
   }
 
   private clearPreStepProjectiles(clearAllSlots = false): void {
@@ -6572,7 +6785,9 @@ export class AshtideScene extends Phaser.Scene {
       this.touchUpgradeLongPressTriggered = false;
       return -1;
     }
-    if (!isTouchMode) {
+    const hasKeyboardFocus =
+      this.keyboardFocusedUpgradeIndex >= 0 && this.keyboardFocusedUpgradeIndex < displayCount;
+    if (!isTouchMode || hasKeyboardFocus) {
       this.touchUpgradeDetailIndex = -1;
       this.touchUpgradeLongPressTriggered = false;
       if (this.upgradeInputLockMs > 0) {
@@ -7234,6 +7449,14 @@ export class AshtideScene extends Phaser.Scene {
           return;
         }
         if (
+          this.sim?.phase === 'upgrade' &&
+          this.keyboardFocusedUpgradeIndex >= 0
+        ) {
+          this.soundEngine.unlock();
+          this.tryQueueUpgradeCard(this.keyboardFocusedUpgradeIndex);
+          return;
+        }
+        if (
           this.sim?.phase === 'victory' &&
           this.climaxVictoryOutro.isHoldingSettlement()
         ) {
@@ -7276,6 +7499,51 @@ export class AshtideScene extends Phaser.Scene {
         armoryEnterKey.off('down', onEnterKeyDown);
         this.spaceKey?.off('down', onSpaceKeyDown);
       });
+
+      // Upgrade card keyboard focus navigation (registered before Q/E so E remains last key in bindInput;
+      // enableCapture=false avoids global WCAG 2.1.2 keyboard traps outside upgrade phase)
+      const upgradeNavBindings: ReadonlyArray<{
+        readonly code: number;
+        readonly delta: -1 | 1;
+        readonly isTab?: boolean;
+        readonly preventDefaultInUpgrade?: boolean;
+      }> = [
+        { code: keyCodes.UP ?? 38, delta: -1, preventDefaultInUpgrade: true },
+        { code: keyCodes.LEFT ?? 37, delta: -1, preventDefaultInUpgrade: true },
+        { code: keyCodes.W ?? 87, delta: -1 },
+        { code: keyCodes.A ?? 65, delta: -1 },
+        { code: keyCodes.DOWN ?? 40, delta: 1, preventDefaultInUpgrade: true },
+        { code: keyCodes.RIGHT ?? 39, delta: 1, preventDefaultInUpgrade: true },
+        { code: keyCodes.S ?? 83, delta: 1 },
+        { code: keyCodes.D ?? 68, delta: 1 },
+        { code: keyCodes.TAB ?? 9, delta: 1, isTab: true, preventDefaultInUpgrade: true },
+      ];
+      for (let i = 0; i < upgradeNavBindings.length; i += 1) {
+        const nav = upgradeNavBindings[i]!;
+        const key = keyboard.addKey(nav.code, false);
+        const onUpgradeNavDown = (
+          _key?: unknown,
+          event?: {
+            readonly repeat?: boolean;
+            readonly shiftKey?: boolean;
+            readonly preventDefault?: () => void;
+          },
+        ): void => {
+          if (event?.repeat === true || this.armoryOpen || this.sim?.phase !== 'upgrade') {
+            return;
+          }
+          if (nav.preventDefaultInUpgrade) {
+            event?.preventDefault?.();
+          }
+          this.soundEngine.unlock();
+          const step: -1 | 1 = nav.isTab && event?.shiftKey === true ? -1 : nav.delta;
+          this.moveUpgradeKeyboardFocus(step);
+        };
+        key.on('down', onUpgradeNavDown);
+        keyDownCleanups.push(() => {
+          key.off('down', onUpgradeNavDown);
+        });
+      }
 
       // PC Q (-1) / E (+1) manual fire-rate throttle tier bindings
       const throttleDownKey = keyboard.addKey(keyCodes.Q ?? 81);
@@ -7501,9 +7769,14 @@ export class AshtideScene extends Phaser.Scene {
         if (!wasTouch && !this.touchTracker.isTouchModeActive()) {
           this.aimX = lx;
           this.aimY = ly;
-          this.hoveredUpgradeIndex = this.hitTestUpgradeCard(lx, ly);
+          this.keyboardFocusedUpgradeIndex = -1;
+          const nextHoverIdx = this.hitTestUpgradeCard(lx, ly);
+          this.hoveredUpgradeIndex = nextHoverIdx;
+          this.syncCardHoverAudio(nextHoverIdx);
         } else {
+          this.keyboardFocusedUpgradeIndex = -1;
           this.hoveredUpgradeIndex = -1;
+          this.lastHoveredCardAudioIndex = -1;
           if (
             wasTouch &&
             this.touchUpgradeDownPointerId === pointerId &&
@@ -7972,7 +8245,9 @@ export class AshtideScene extends Phaser.Scene {
           this.leftClickBuffered = false;
           const cardIdx = this.hitTestUpgradeCard(lx, ly);
           if (useTouchHit) {
+            this.keyboardFocusedUpgradeIndex = -1;
             this.hoveredUpgradeIndex = -1;
+            this.lastHoveredCardAudioIndex = -1;
             if (
               this.touchUpgradeDownPointerId !== null &&
               this.touchUpgradeDownPointerId !== pointerId
@@ -7998,9 +8273,17 @@ export class AshtideScene extends Phaser.Scene {
           } else {
             this.aimX = lx;
             this.aimY = ly;
+            this.keyboardFocusedUpgradeIndex = -1;
             this.hoveredUpgradeIndex = cardIdx;
             if (cardIdx !== -1) {
-              this.tryQueueUpgradeCard(cardIdx);
+              if (this.upgradeInputLockMs > 0) {
+                this.syncCardHoverAudio(cardIdx);
+              } else {
+                this.lastHoveredCardAudioIndex = cardIdx;
+                this.tryQueueUpgradeCard(cardIdx);
+              }
+            } else {
+              this.syncCardHoverAudio(-1);
             }
           }
         }
@@ -8555,6 +8838,14 @@ export class AshtideScene extends Phaser.Scene {
         this.pillPointerCaptured = false;
         this.suppressLeftFireUntilRelease = false;
       }
+      if (
+        !this.armoryOpen &&
+        this.sim?.phase === 'upgrade' &&
+        this.keyboardFocusedUpgradeIndex < 0
+      ) {
+        this.hoveredUpgradeIndex = -1;
+        this.lastHoveredCardAudioIndex = -1;
+      }
     };
     const handleWindowTouchCancel = (event?: Event): void => {
       const nowMs = this.getMonotonicNowMs();
@@ -9068,6 +9359,11 @@ export class AshtideScene extends Phaser.Scene {
       this.settlementRollMs = 0;
       this.settlementRollTickMs = 0;
       this.settlementRollChimePlayed = false;
+      this.runEndAudioPlayed = false;
+      this.lastHoveredCardAudioIndex = -1;
+      this.keyboardFocusedUpgradeIndex = -1;
+      this.pendingPickedUpgradeChoice = null;
+      this.pendingPickedUpgradeDraftKind = null;
       this.resetSettlementOverlayCache();
       this.particles.length = 0;
       this.impactRings.length = 0;
@@ -9409,6 +9705,11 @@ export class AshtideScene extends Phaser.Scene {
     this.settlementRollMs = 0;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
+    this.runEndAudioPlayed = false;
+    this.lastHoveredCardAudioIndex = -1;
+    this.keyboardFocusedUpgradeIndex = -1;
+    this.pendingPickedUpgradeChoice = null;
+    this.pendingPickedUpgradeDraftKind = null;
     this.resetSettlementOverlayCache();
     this.armoryOpen = false;
     this.armoryInputLockMs = 0;
@@ -10953,8 +11254,10 @@ export class AshtideScene extends Phaser.Scene {
     this.handledHitAudioEventsScratch.length = 0;
     let triggeredHitstop = false;
     let hasUpgradePicked = false;
+    let hasHandledUpgradePickedAudio = false;
     let hasHandledChargeInterruptAudio = false;
     let hasRunEnd = false;
+    let runEndOutcome: RunEndAudioOutcome | null = null;
     let hasBossPhaseChangeInBatch = false;
     let triggeredBossDeathThisTick = false;
     const activeRuleOverride = getActiveTidebringerRuleOverride(this.sim);
@@ -12738,6 +13041,8 @@ export class AshtideScene extends Phaser.Scene {
           if (this.sim.phase !== 'victory' && this.sim.phase !== 'defeat') {
             this.showBanner(`已装配 · ${ev.cardName} · 第 ${this.sim.tide} 潮`, 1500);
           }
+          this.soundEngine.playUpgradeSelect(this.resolveUpgradeSelectAudioOptions(ev));
+          hasHandledUpgradePickedAudio = true;
           break;
         }
         case 'boss_spawn': {
@@ -13167,6 +13472,7 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'run_end': {
           hasRunEnd = true;
+          runEndOutcome = ev.outcome;
           this.touchTracker.beginModalSession(this.getMonotonicNowMs());
           this.clearPendingTouchModalTaps();
           this.armoryPillLabel?.setVisible(false);
@@ -13405,7 +13711,16 @@ export class AshtideScene extends Phaser.Scene {
       );
     }
 
-    this.dispatchAudioEvents(events, hasUpgradePicked, hasHandledChargeInterruptAudio);
+    this.dispatchAudioEvents(
+      events,
+      hasUpgradePicked,
+      hasHandledChargeInterruptAudio,
+      hasHandledUpgradePickedAudio,
+    );
+    if (runEndOutcome !== null && !this.runEndAudioPlayed) {
+      this.runEndAudioPlayed = true;
+      this.soundEngine.playRunEnd(runEndOutcome);
+    }
     this.clearPreStepProjectiles(false);
     if (this.freshHpTrailIdsScratch.size > 0) {
       this.freshHpTrailIdsScratch.clear();
@@ -14471,6 +14786,7 @@ export class AshtideScene extends Phaser.Scene {
     events: readonly SimEvent[],
     hasUpgradePicked: boolean,
     hasHandledChargeInterruptAudio = false,
+    hasHandledUpgradePickedAudio = false,
   ): void {
     const filtered = this.filteredAudioEventsScratch;
     if (filtered.length > 0) {
@@ -14483,13 +14799,14 @@ export class AshtideScene extends Phaser.Scene {
     if (
       !hasUpgradePicked &&
       !hasHandledChargeInterruptAudio &&
+      !hasHandledUpgradePickedAudio &&
       !hasSuppressedTurretHits &&
       !hasSuppressedHits
     ) {
       this.soundEngine.consumeSimEvents(events);
       return;
     }
-    // Suppress simultaneous tide_start chime on card pick, avoid double-triggering charge_interrupt SFX,
+    // Suppress simultaneous tide_start chime on card pick, avoid double-triggering upgrade_picked & charge_interrupt SFX,
     // skip generic playTurretHit() for events handled by bespoke barrier/spitter/heat-hex/volatile cues,
     // and skip generic playHit() for pierce-blocked tower-shield impacts handled by playShieldBlockClang().
     for (let i = 0; i < events.length; i += 1) {
@@ -14498,6 +14815,9 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
       if (hasUpgradePicked && ev.type === 'tide_start') {
+        continue;
+      }
+      if (hasHandledUpgradePickedAudio && ev.type === 'upgrade_picked') {
         continue;
       }
       if (
@@ -26911,6 +27231,8 @@ export class AshtideScene extends Phaser.Scene {
     const isTouchMode = this.touchTracker.isTouchModeActive();
 
     if (this.armoryOpen) {
+      this.lastHoveredCardAudioIndex = -1;
+      this.keyboardFocusedUpgradeIndex = -1;
       this.resetUpgradeOverlayCache();
       this.invalidateSettlementOverlayCacheIfDirty();
       const showcaseOpen = this.turretShowcase.isOpen();
@@ -26988,7 +27310,7 @@ export class AshtideScene extends Phaser.Scene {
       this.hideClimaxBannerLabels();
       const choices = this.sim.upgradeChoices;
       const displayCount = Math.min(UPGRADE_CARD_COUNT, choices.length);
-      const hovered = isTouchMode ? -1 : this.hitTestUpgradeCard(this.aimX, this.aimY);
+      const hovered = this.resolveActiveHoveredUpgradeIndex(displayCount, isTouchMode);
       const locked = this.upgradeInputLockMs > 0 ? 1 : 0;
       const isOnboardingDisabled = this.isMetaPersistenceDisabled();
       let obBannerVisible = false;
@@ -27138,6 +27460,8 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
 
+    this.lastHoveredCardAudioIndex = -1;
+    this.keyboardFocusedUpgradeIndex = -1;
     this.resetUpgradeOverlayCache();
     this.hideUpgradeOverlayTexts();
 
@@ -27391,12 +27715,15 @@ export class AshtideScene extends Phaser.Scene {
     this.upgradeSubHint.setAlpha(this.upgradeInputLockMs > 0 ? 0.55 : 0.95);
     this.upgradeSubHint.setVisible(true);
 
-    this.hoveredUpgradeIndex = isTouchMode ? -1 : this.hitTestUpgradeCard(this.aimX, this.aimY);
-    const activeHighlightIdx = isTouchMode
-      ? this.upgradeInputLockMs <= 0
-        ? this.touchUpgradePressedCardIdx
-        : -1
-      : this.hoveredUpgradeIndex;
+    this.hoveredUpgradeIndex = this.resolveActiveHoveredUpgradeIndex(displayCount, isTouchMode);
+    const hasKeyboardFocus =
+      this.keyboardFocusedUpgradeIndex >= 0 && this.keyboardFocusedUpgradeIndex < displayCount;
+    const activeHighlightIdx =
+      isTouchMode && !hasKeyboardFocus
+        ? this.upgradeInputLockMs <= 0
+          ? this.touchUpgradePressedCardIdx
+          : -1
+        : this.hoveredUpgradeIndex;
     const detailIdx = this.resolveUpgradeDetailIndex(
       displayCount,
       this.hoveredUpgradeIndex,
@@ -28299,6 +28626,7 @@ export class AshtideScene extends Phaser.Scene {
     if (this.stressTargetCount > 0 || this.isDevJumpMode()) {
       return;
     }
+    const wasShowcaseOpen = this.turretShowcase.isOpen();
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
@@ -28309,9 +28637,13 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.turretShowcase.open(turretId, mode);
     this.resetArmoryOverlayCache();
+    if (!wasShowcaseOpen && this.turretShowcase.isOpen()) {
+      this.soundEngine.playArmoryAction('showcase_open');
+    }
   }
 
   private closeTurretShowcase(): void {
+    const wasShowcaseOpen = this.turretShowcase.isOpen();
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
@@ -28324,6 +28656,9 @@ export class AshtideScene extends Phaser.Scene {
     this.turretShowcase.close();
     this.hideShowcaseOverlayTexts();
     this.resetArmoryOverlayCache();
+    if (wasShowcaseOpen) {
+      this.soundEngine.playArmoryAction('showcase_close');
+    }
   }
 
   private openArmoryFromSettlement(): void {
@@ -28393,6 +28728,7 @@ export class AshtideScene extends Phaser.Scene {
     this.resetSettlementOverlayCache();
     this.resetArmoryOverlayCache();
     this.resetPausedBackdropCache();
+    const wasOpen = this.armoryOpen;
     this.breachFlashMs = 0;
     this.armoryOpen = true;
     this.armoryInputLockMs = inputLockMs;
@@ -28410,9 +28746,13 @@ export class AshtideScene extends Phaser.Scene {
     this.hitstopController.reset();
     this.cameraShake.reset();
     this.cameras.main.setScroll(0, 0);
+    if (!wasOpen) {
+      this.soundEngine.playArmoryAction('open');
+    }
   }
 
   private closeArmoryResumeRun(fromPointerClick = false): void {
+    const wasOpen = this.armoryOpen;
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
@@ -28440,6 +28780,9 @@ export class AshtideScene extends Phaser.Scene {
       this.suppressLeftFireUntilRelease = true;
       this.pillPointerCaptured = true;
     }
+    if (wasOpen) {
+      this.soundEngine.playArmoryAction('close');
+    }
   }
 
   private requestArmoryLaunch(fromPointerClick = false): void {
@@ -28452,6 +28795,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryInputLockMs = ARMORY_POINTER_INPUT_LOCK_MS;
       this.armoryNotice = ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE;
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('arm_restart');
       return;
     }
     this.closeArmoryAndLaunch(fromPointerClick);
@@ -28485,6 +28829,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private closeArmoryAndLaunch(fromPointerClick = false): void {
+    const wasOpen = this.armoryOpen;
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
@@ -28503,6 +28848,9 @@ export class AshtideScene extends Phaser.Scene {
     this.syncA11yToastPosition();
     this.hideArmoryOverlayTexts();
     this.hideShowcaseOverlayTexts();
+    if (wasOpen) {
+      this.soundEngine.playArmoryAction('close');
+    }
     if (fromPointerClick) {
       this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     }
@@ -28537,6 +28885,7 @@ export class AshtideScene extends Phaser.Scene {
         this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
         this.resetArmoryOverlayCache();
         this.resetPausedBackdropCache();
+        this.soundEngine.playArmoryAction('equip');
         this.armoryNotice =
           isMidRun && this.armoryLoadoutChanged
             ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗`
@@ -28548,6 +28897,7 @@ export class AshtideScene extends Phaser.Scene {
         this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
         this.resetArmoryOverlayCache();
         this.resetPausedBackdropCache();
+        this.soundEngine.playArmoryAction('equip');
         this.armoryNotice =
           isMidRun && this.armoryLoadoutChanged
             ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗`
@@ -28560,6 +28910,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryMidRunRestartArmed = false;
       this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('reject');
       return;
     }
     const res = store.purchaseTurret(entry.id);
@@ -28580,6 +28931,7 @@ export class AshtideScene extends Phaser.Scene {
         this.openTurretShowcase(entry.id, 'unlock');
         return;
       }
+      this.soundEngine.playArmoryAction('equip');
       this.armoryNotice = isMidRun
         ? `已解锁并装配 ${entry.name}（-${res.costSpent} 灰烬）· 新装备/改装将于下局生效`
         : this.formatPostSettlementPurchaseNotice(
@@ -28596,6 +28948,7 @@ export class AshtideScene extends Phaser.Scene {
         const selectRes = store.selectTurret(entry.id);
         if (selectRes.ok) {
           this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+          this.soundEngine.playArmoryAction('equip');
           this.armoryNotice =
             isMidRun && this.armoryLoadoutChanged
               ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗`
@@ -28603,6 +28956,7 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
     } else if (res.reason === 'insufficient_ash') {
+      this.soundEngine.playArmoryAction('reject');
       this.armoryNotice = `灰烬不足（需 ${entry.cost}）：解锁 ${entry.name} · ${this.summarizeArmoryCopy(entry.personality, 16)}`;
     }
     this.appendSaveFailureNoticeIfNeeded();
@@ -28624,12 +28978,13 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryMidRunRestartArmed = false;
       this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('reject');
       return;
     }
     const res = this.getMetaStore().purchaseCard(entry.id);
     if (res.ok) {
       this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
-      this.soundEngine.playUpgradeSelect();
+      this.soundEngine.playArmoryAction('unlock_card');
       this.armoryUnlockPulseRect = this.getArmoryCardSlotRect(slotIndex);
       this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
       this.armoryNotice = isMidRun
@@ -28643,6 +28998,7 @@ export class AshtideScene extends Phaser.Scene {
       this.resetArmoryOverlayCache();
       this.armoryNotice = `${entry.name} 已解锁并加入抽卡池`;
     } else if (res.reason === 'insufficient_ash') {
+      this.soundEngine.playArmoryAction('reject');
       const summaryMax = Math.max(6, 17 - exclusionSuffix.length);
       this.armoryNotice = `灰烬不足（需 ${entry.cost}）：「${entry.name}」${exclusionSuffix} · ${this.summarizeArmoryCopy(cardSummaryText, summaryMax)}`;
     }
@@ -28653,6 +29009,7 @@ export class AshtideScene extends Phaser.Scene {
     this.clearArmoryRestartConfirm();
     if (entry.isMaxed || entry.nextCost === null) {
       this.armoryNotice = `${entry.name} 已达最高等级`;
+      this.soundEngine.playArmoryAction('reject');
       this.appendSaveFailureNoticeIfNeeded();
       return;
     }
@@ -28660,6 +29017,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryMidRunRestartArmed = false;
       this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('reject');
       return;
     }
     const isMidRun = this.canResumeMidRunFromArmory();
@@ -28667,7 +29025,7 @@ export class AshtideScene extends Phaser.Scene {
     if (res.ok) {
       const nextLevel = res.state.bonusLevels[entry.id];
       this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
-      this.soundEngine.playUpgradeSelect();
+      this.soundEngine.playArmoryAction('unlock_bonus');
       this.armoryUnlockPulseRect = this.getArmoryBonusSlotRect(slotIndex);
       this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
       if (isMidRun && entry.id === 'ash_salvage') {
@@ -28682,9 +29040,11 @@ export class AshtideScene extends Phaser.Scene {
       }
     } else if (res.reason === 'max_level') {
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('reject');
       this.armoryNotice = `${entry.name} 已达最高等级`;
     } else if (res.reason === 'insufficient_ash') {
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('reject');
       const liveCost = getMetaBonusNextCost(entry.id, res.state.bonusLevels[entry.id]);
       this.armoryNotice =
         liveCost === null
