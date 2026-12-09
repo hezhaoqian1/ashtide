@@ -425,7 +425,7 @@ export type ExpansionCardEffect =
       readonly kind: 'aegis_shield_discharge';
       /** 每潮开局自动铸造（或保底补足）的临时护罩，默认 14 */
       readonly tideStartShield: number;
-      /** 共享全局临时护罩保底上限，默认 48 */
+      /** 共享全局临时护罩保底上限，默认 36 */
       readonly minMaxBarrier: number;
       /** 仅 0 省热档每累计 N 次主炮命中补铸一次护罩，默认 2 */
       readonly hitsPerShieldRefill: number;
@@ -604,7 +604,7 @@ export type ExpansionCardEffect =
       readonly kind: 'kinetic_bulwark_slam';
       /** 选卡与每潮开局保底补足的临时护罩，默认 10 */
       readonly tideStartShield: number;
-      /** 共享全局临时护罩保底上限（<= 48），默认 48 */
+      /** 共享全局临时护罩保底上限（<= 36），默认 36 */
       readonly minMaxBarrier: number;
       /** 护罩累计吸收此伤害量即触发全额反震，默认 14 */
       readonly absorbTriggerThreshold: number;
@@ -612,7 +612,7 @@ export type ExpansionCardEffect =
       readonly minShatterAbsorb: number;
       /** 触发反震后的内置冷却（秒，168 ticks），默认 2.80 */
       readonly cooldownSec: number;
-      /** 反震伤害封顶计入的周期吸收量上限，默认 48 */
+      /** 反震伤害封顶计入的周期吸收量上限，默认 36 */
       readonly maxCycleAbsorbCap: number;
       /** 反震半径（路距单位，225 * 0.75 = 168.75px），默认 225 */
       readonly slamRadiusRoadUnits: number;
@@ -1061,7 +1061,7 @@ const AEGIS_DISCHARGE: ExpansionUpgradeCardDef = {
     targetRule: 'defense_response',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '选卡叠铸 14 盾、每潮保底补至 14 并跨潮保留（单持限 24，搭泄压罩限 36，池上限 ≥ 48，过热清罩，与破罩反震壁互斥）。0 档每 2 击补 4 盾（0.45 秒冷却、单潮铸盾上限 36）；2/3 档耗 4 盾启 0.40 秒重轰（1–4 发，132% 伤、+18% 破甲、强击退）。未强化直伤 95%，无盾受击 116%。',
+      '选卡叠铸 14 盾、每潮保底补至 14 并跨潮保留（单持限 24，搭泄压罩限 36，池上限 ≥ 36，过热清罩，与破罩反震壁互斥）。0 档每 2 击补 4 盾（0.45 秒冷却、单潮铸盾上限 36）；2/3 档耗 4 盾启 0.40 秒重轰（1–4 发，132% 伤、+18% 破甲、强击退）。未强化直伤 95%，无盾受击 116%。',
     playstyleShift:
       '把节流阀四档改造成「0 档蓄盾、1 档过渡、2/3 档烧盾」的攻防节奏——开潮 14 盾可供 3 轮重轰，0 省热档每 2 击补 4 盾即续一轮，遇重甲波峰或执潮者破防窗切 2/3 档倾泻 132% 破甲重轰。',
     tradeoffSummary:
@@ -1070,7 +1070,7 @@ const AEGIS_DISCHARGE: ExpansionUpgradeCardDef = {
       {
         kind: 'aegis_shield_discharge',
         tideStartShield: 14,
-        minMaxBarrier: 48,
+        minMaxBarrier: 36,
         hitsPerShieldRefill: 2,
         shieldRefillAmount: 4,
         forgeCooldownSec: 0.45,
@@ -1359,7 +1359,7 @@ const KINETIC_BULWARK_SLAM: ExpansionUpgradeCardDef = {
     targetRule: 'defense_response',
     trigger: 'on_player_hit',
     ruleChangeSummary:
-      '选卡叠铸 10 盾、每潮保底补至 10 并跨潮保留（单持限 24，搭泄压罩限 36，池上限 ≥ 48，过热清罩，与蓄盾重轰互斥）；近防 160 距非反震击杀补 2 盾（单潮上限 8）。吸伤 ≥ 14 或 ≥ 10 碎裂（2.80 秒冷却，未触震碎裂保留蓄伤）放半圆反震（40+1.2×吸伤，吸伤封顶 48，未满按比例折算、45% 破甲）并震退；直伤 92%、普攻击退减半。',
+      '选卡叠铸 10 盾、每潮保底补至 10 并跨潮保留（单持限 24，搭泄压罩限 36，池上限 ≥ 36，过热清罩，与蓄盾重轰互斥）；近防 160 距非反震击杀补 2 盾（单潮上限 8）。吸伤 ≥ 14 或 ≥ 10 碎裂（2.80 秒冷却，未触震碎裂保留蓄伤）放半圆反震（40+1.2×吸伤，吸伤封顶 36，未满按比例折算、45% 破甲）并震退；直伤 92%、普攻击退减半。',
     playstyleShift:
       '从「寸步不让死防贴脸」变成「近防击杀续盾并刻意用护罩吃满 14 伤引爆半圆大反震把前排掀回中场」的自循环盾反流。',
     tradeoffSummary:
@@ -1368,11 +1368,11 @@ const KINETIC_BULWARK_SLAM: ExpansionUpgradeCardDef = {
       {
         kind: 'kinetic_bulwark_slam',
         tideStartShield: 10,
-        minMaxBarrier: 48,
+        minMaxBarrier: 36,
         absorbTriggerThreshold: 14,
         minShatterAbsorb: 10,
         cooldownSec: 2.8,
-        maxCycleAbsorbCap: 48,
+        maxCycleAbsorbCap: 36,
         slamRadiusRoadUnits: 225,
         baseDamage: 40,
         damagePerAbsorbed: 1.2,

@@ -667,9 +667,9 @@ interface SceneInternals {
   slagContagionBrightCooldownMs: number;
   shredResonanceBrightCooldownMs: number;
   emergencyBulkheadBrightCooldownMs: number;
-  slagContagionOptScratch: { alphaScale: number };
-  shredResonanceOptScratch: { alphaScale: number };
-  emergencyBulkheadOptScratch: { alphaScale: number; remainingRatio: number };
+  slagContagionOptScratch: { alphaScale: number; flashEnabled: boolean; flashIntensity: number };
+  shredResonanceOptScratch: { alphaScale: number; flashEnabled: boolean; flashIntensity: number };
+  emergencyBulkheadOptScratch: { alphaScale: number; remainingRatio: number; flashEnabled: boolean; flashIntensity: number };
   chokeBoreOptScratch: { aimAngle: number; halfAngleRad: number; rangePx: number; flashEnabled: boolean; timeSec: number };
   cryoInversionOptScratch: { flashEnabled: boolean; flashIntensity: number; timeSec: number };
   weldDroneOptScratch: { flashEnabled: boolean; flashIntensity: number; timeSec: number; weldPulse: number };
@@ -5765,6 +5765,62 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(hs.sampleReticleChamberMetrics().effectiveFireRate, 'Q7 R2 #4: reticle must cap #53+#03 at 2.50x').toBeCloseTo(expectedCapFr, 6);
       expect(hs.computeEffectiveNetHeatPerSec(), 'Q7 R2 #4: HUD heat trend must cap #53+#03 at 2.50x').toBeCloseTo(expectedCapFr * expectedCapHps - expectedCapCool, 6);
       hudScene.events.emit('shutdown');
+    });
+
+    it('[Q8 · R81-D4] gates Batch 3B transient pools on !reducedMotion and keeps throttled #53 dim across 480ms slam->steady handoff', () => {
+      const scene = mountScene('?cards=expansion&turret=ridgebreaker');
+      const s = asInternals(scene);
+      s.sim.ashers = []; s.sim.projectiles = []; s.sim.deployables = []; s.sim.burnZones = []; s.sim.cinderlets = [];
+      s.sim.tideState.totalToSpawn = 999; s.sim.tideState.pendingSpawns = keepAliveSpawn();
+      s.sim.phase = 'combat'; s.sim.tick = 600; s.sim.turret.overheated = false; s.sim.turret.heat = 0; s.sim.turret.fireCooldown = 999;
+
+      // 1. Under reducedMotion=true + flashEnabled=true, bright entries in all 3 Batch 3B transient pools must suppress bright flash
+      s.resetExpansionFxPools();
+      s.consumeSimEvents([
+        { type: 'slag_contagion', tick: 601, x: 250, y: 380, radiusPx: 96, damage: 26, targetCount: 1, chainDepth: 1, t0x: 310, t0y: 380 },
+        { type: 'arc_chain', tick: 601, fromX: 250, fromY: 380, toX: 320, toY: 420, damage: 24, viaPylon: false, arcSource: 'shred_resonance', shredRatio: 0.7 },
+        { type: 'emergency_bulkhead', tick: 601, invulnTicks: 132, remainingHp: 1 },
+      ]);
+      expect([s.slagContagionFxPool[0]!.bright, s.shredResonanceFxPool[0]!.bright, s.emergencyBulkheadFxPool[0]!.bright]).toEqual([true, true, true]);
+      s.prefersReducedMotion = true; s.accessibility.flashEnabled = true; s.accessibility.flashIntensity = 1;
+      s.fxGfx.resetStats(); s.renderWorld(1); expectZeroSlowPath(s.fxGfx);
+      expect(s.slagContagionOptScratch.flashEnabled).toBe(false);
+      expect(s.slagContagionOptScratch.flashIntensity).toBe(0);
+      expect(s.shredResonanceOptScratch.flashEnabled).toBe(false);
+      expect(s.shredResonanceOptScratch.flashIntensity).toBe(0);
+      expect(s.emergencyBulkheadOptScratch.flashEnabled).toBe(false);
+      expect(s.emergencyBulkheadOptScratch.flashIntensity).toBe(0);
+      s.prefersReducedMotion = false;
+
+      // 2. Throttled #53 (spawned under active 340ms bright lock) hands off at t >= 480ms to steady worldGfx with flashEnabled=false & alphaScale=0.24
+      s.resetExpansionFxPools();
+      applyB3B(s.sim, 'survival-emergency-bulkhead');
+      s.sim.expansionMods!.bulkheadInvulnTicksLeft = 132;
+      s.sim.expansionMods!.bulkheadInvulnDurationTicks = 132;
+      s.accessibility.flashEnabled = true; s.accessibility.flashIntensity = 1;
+      // Open global 340ms strobe lock via #45, then trigger #53 on next tick -> #53 slam is throttled (bright === false)
+      s.consumeSimEvents([{ type: 'slag_contagion', tick: 610, x: 250, y: 380, radiusPx: 96, damage: 26, targetCount: 1, chainDepth: 1, t0x: 310, t0y: 380 }]);
+      s.consumeSimEvents([{ type: 'emergency_bulkhead', tick: 611, invulnTicks: 132, remainingHp: 1 }]);
+      expect(s.emergencyBulkheadFxPool[0]!.active && !s.emergencyBulkheadFxPool[0]!.bright).toBe(true);
+      // Advance > 480ms via scene.update while bulkhead invuln stays active -> slam expires, steady worldGfx takes over
+      for (let i = 0; i < 35; i += 1) {
+        s.sim.expansionMods!.bulkheadInvulnTicksLeft = 80;
+        scene.update(1000 + i * 16, 16);
+      }
+      expect(s.emergencyBulkheadFxPool.some((e) => e.active)).toBe(false);
+      s.worldGfx.resetStats(); s.fxGfx.resetStats(); s.renderWorld(1); expectZeroSlowPath(s.worldGfx);
+      expect(s.emergencyBulkheadOptScratch.flashEnabled).toBe(false);
+      expect(s.emergencyBulkheadOptScratch.flashIntensity).toBe(0);
+      expect(s.emergencyBulkheadOptScratch.alphaScale).toBeCloseTo(0.24, 6);
+
+      // 3. Once bulkheadInvulnTicksLeft hits 0, steady bright resets cleanly to true for future unthrottled/direct-sim steady rendering
+      s.sim.expansionMods!.bulkheadInvulnTicksLeft = 0;
+      scene.update(2000, 16);
+      s.sim.expansionMods!.bulkheadInvulnTicksLeft = 66;
+      s.worldGfx.resetStats(); s.renderWorld(1);
+      expect(s.emergencyBulkheadOptScratch.flashEnabled).toBe(true);
+      expect(s.emergencyBulkheadOptScratch.alphaScale).toBeCloseTo(1, 6);
+      scene.events.emit('shutdown');
     });
   });
 });

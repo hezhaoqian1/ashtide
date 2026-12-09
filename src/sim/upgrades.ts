@@ -519,6 +519,9 @@ function isCardEligible(
   if (!Number.isFinite(ctx.upcomingTide)) {
     return false;
   }
+  if (card.id === 'ballistics-slag-contagion' && !hasBuildStatusSource(state, ctx)) {
+    return false;
+  }
 
   return canDraftCard(
     card,
@@ -531,7 +534,9 @@ function isCardEligible(
       hasBurnSource: ctx.hasBurnSource,
       ownedCardIds: ctx.ownedCardIds,
       allCards: ctx.catalog,
-      canDraftCard: (candidate) => isCardImplemented(candidate as AnyUpgradeCardDef),
+      canDraftCard: (candidate) =>
+        isCardImplemented(candidate as AnyUpgradeCardDef) &&
+        (candidate.id !== 'ballistics-slag-contagion' || hasBuildStatusSource(state, ctx)),
     },
   );
 }

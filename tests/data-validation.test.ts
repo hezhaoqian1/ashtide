@@ -6455,7 +6455,7 @@ describe('Ashtide game data validation', () => {
       '[R19-A1] must reject out-of-bounds flankOffset in tidebringerExpansionSummonOverrides',
     ).toBe(true);
 
-    // 7. [A1-7 -> Commit 5L R30-A4] Live cooling-fins stays <= 38s on all 6 turrets (0 warnings/errors), while legacy 0.017/+4 hard-errors; ungrouped barrier stacking still warns
+    // 7. [A1-7 -> Commit 5L R30-A4 / Q8 R30-B1] Live cooling-fins stays <= 38s (legacy 0.017/+4 hard-errors); ungrouped barrier stacking warns on synthetic pre-Q8 cap=48 while live Q8 cap=36 clears it
     expect(
       liveWithOverrides.warnings.some((w) => w.includes('tuning-cooling-fins')),
       '[R19-A1 / R30-A4] live 5x cooling-fins stays <= 38s on all 6 turrets with 0 warnings',
@@ -6472,10 +6472,31 @@ describe('Ashtide game data validation', () => {
       legacyOverTunedFins.errors.some((e) => e.includes('tuning-cooling-fins') && e.includes('cinderlob') && e.includes('> 38s')),
       '[R19-A1 / R30-A4] legacy 0.017/+4 5x cooling-fins hard-errors for cinderlob Tier-1 sustain (>38s)',
     ).toBe(true);
+    const legacy48BarrierRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'survival-aegis-discharge'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'aegis_shield_discharge' ? { ...e, minMaxBarrier: 48 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      legacy48BarrierRes.warnings.some((w) => w.includes('barrier') && w.includes('survival-aegis-discharge')),
+      '[R19-A1] must surface non-blocking warning for ungrouped cross-card barrier stacking (cap=48 > 36)',
+    ).toBe(true);
     expect(
       liveWithOverrides.warnings.some((w) => w.includes('barrier') && w.includes('survival-aegis-discharge')),
-      '[R19-A1] must surface non-blocking warning for ungrouped cross-card barrier stacking',
-    ).toBe(true);
+      '[Q8 / R30-B1] live #49 (minMaxBarrier=36) clears cross-card barrier stacking warning',
+    ).toBe(false);
 
     // 8. [A4/A5] #13 ablative-plates tide-start reset copy & CODEX §4 / §5.3 parity
     const ablative = UPGRADE_CARDS.find((c) => c.id === 'survival-ablative-plates')!;
@@ -8180,8 +8201,25 @@ describe('Ashtide game data validation', () => {
       ),
       '[R26-D5] #31 casing_bypass_core TTK-collapse monitor must scan resolved eliteVariants (slag-aegis-bastion)',
     ).toBe(true);
+    const legacy48BulwarkRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'survival-kinetic-bulwark-slam'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'kinetic_bulwark_slam' ? { ...e, minMaxBarrier: 48 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
     expect(
-      liveWith3ARes.warnings.some(
+      legacy48BulwarkRes.warnings.some(
         (w) =>
           w.includes('cross-card barrier stacking') &&
           w.includes('survival-emergency-purge-shield') &&
@@ -8189,6 +8227,15 @@ describe('Ashtide game data validation', () => {
       ),
       '[R26-D5] #16 + #50 barrier stacking (cap=48 > 36) must be warned independently of #49 mutual exclusion',
     ).toBe(true);
+    expect(
+      liveWith3ARes.warnings.some(
+        (w) =>
+          w.includes('cross-card barrier stacking') &&
+          w.includes('survival-emergency-purge-shield') &&
+          w.includes('survival-kinetic-bulwark-slam'),
+      ),
+      '[Q8 / R30-B1] live #50 (minMaxBarrier=36) clears cross-card barrier stacking warning',
+    ).toBe(false);
 
     const weldAegisFullBudgetRes = validateGameData({
       ...cloneBundle(),
