@@ -8285,9 +8285,9 @@ describe('Ashtide game data validation', () => {
     ).toBe(false);
     expect(
       legacy3AMonitorRes.warnings.some(
-        (w) => w.includes('survival-trench-baffle') && w.includes('coverage'),
+        (w) => w.includes('survival-trench-baffle') && w.includes('attacker-side semicircle') && w.includes('coverage'),
       ),
-      '[R27-P1-5] monitor warns when #52 semicircle radius (90px) covers < 50% of 440px defense line',
+      '[R27-P1-5 / R29-A1] monitor warns with attacker-side semicircle wording when #52 radius (90px) covers < 50% of 440px defense line',
     ).toBe(true);
     expect(
       liveWith3ARes.warnings.some((w) => w.includes('survival-trench-baffle') && w.includes('coverage')),
@@ -8710,5 +8710,9 @@ describe('Ashtide game data validation', () => {
     expect(codex, '[R28-D7] CODEX.md must document #78C/#79B heat_flare cease-fire vent-deflect').toContain('停火泄压');
     expect(codex, '[R28-D7] CODEX.md must document #79B Ironspine P1 shield shatter (24t / 20u)').toContain('24t');
     expect(codex, '[R28-D7] CODEX.md must document #79B Ashencrown P2 bare-core 3.5% HP backfire').toContain('3.5%');
+    const codexHeader = codexLines.slice(0, 6).join('\n');
+    expect(codexHeader, '[R29-A6] CODEX.md header must reflect 50-card validation').toContain('50 卡');
+    expect(codexHeader, '[R29-A6] CODEX.md header must reflect 10/10 elites (not stale 8/8)').toContain('10/10');
+    expect(codexHeader, '[R29-A6] CODEX.md header must not contain stale 8/8 elite count').not.toContain('8/8');
   });
 });

@@ -4960,9 +4960,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         if (!isFiniteNum(radius) || radius < 50 - 1e-9 || radius > 200 + 1e-9) {
           errors.push(`${cardContext}[trench_baffle_thorns]: spikeRadiusRoadUnits must be in [50, 200]`);
         } else if (radius * ROAD_TO_WORLD_SCALE < WORLD_ROAD_HALF_WIDTH_PX * 0.5 - 1e-9) {
-          // [R27-P1-5] Non-blocking monitor: turret-center semicircle leaves >50% of 440px defense line uncovered
+          // [R27-P1-5 / R29-A1] Non-blocking monitor: attacker-centered clamped semicircle (clamp(attackerX, 80, 460), src/sim/cardsExpansion.ts:7668-7671) covers < 50% of 440px highway when radius < 110px
           warnings.push(
-            `${cardContext}[trench_baffle_thorns]: turret-center semicircle radius ${(radius * ROAD_TO_WORLD_SCALE).toFixed(1)}px gives < 50% defense-line coverage across ${WORLD_ROAD_HALF_WIDTH_PX * 2}px highway`,
+            `${cardContext}[trench_baffle_thorns]: attacker-side semicircle radius ${(radius * ROAD_TO_WORLD_SCALE).toFixed(1)}px gives < 50% defense-line coverage across ${WORLD_ROAD_HALF_WIDTH_PX * 2}px highway`,
           );
         }
         if (!isFiniteNum(dmg) || dmg < 8 - 1e-9 || dmg > 80 + 1e-9) {
@@ -5152,7 +5152,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         ) {
           errors.push(`${cardContext}[slag_contagion_spread]: radiusRoadUnits must be in [60, 260]`);
         }
-        // Align upper bounds with live sim hard clamps (src/sim/cardsExpansion.ts:2072, :7881 maxTargets<=3; :2076, :7895 maxChainDepth<=2)
+        // Align upper bounds with live sim hard clamps (src/sim/cardsExpansion.ts:2074, :7942 maxTargets<=3; :2078, :7928 maxChainDepth<=2)
         if (
           !isFiniteNum(effect.maxTargets) ||
           !Number.isInteger(effect.maxTargets) ||
