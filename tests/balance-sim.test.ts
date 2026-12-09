@@ -8501,4 +8501,276 @@ describe('Headless balance simulator', () => {
       ).toBe(0);
     });
   });
+
+  describe('[Commit 5L / R30-A1] Boss #82A/#83 Coolant-Backwash Chill Pulse & #81C rounded bare-core backfire', () => {
+    it('slows living non-Boss escorts on heat_flare vent-deflect (0.58x @ 78t, non-weakening vs #11 0.35x) without slowing Boss, and suppresses <0.5 HP float-dust bare-core backfires', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const ironspine = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ironspine')!;
+      const ashencrown = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ashencrown')!;
+      const crawlerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+
+      // 1. [#82A/#83] Escort crawler advances strictly slower when ace deflects heat_flare vs novice who never deflects
+      const backwashBoss: TidebringerDef = {
+        ...ironspine,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 20000,
+        contactDamage: 0,
+        phases: [
+          {
+            ...ironspine.phases[1]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1,
+            transitionStaggerSec: 0,
+            speed: 0,
+            stopRange: 440,
+            shieldGrantRatio: 0,
+            summon: undefined,
+            pressure: {
+              kind: 'heat_flare',
+              intervalSec: 0.4,
+              telegraphSec: 0.9,
+              turretHeatAdd: 16,
+            },
+            ruleOverride: undefined,
+          },
+          { ...ironspine.phases[1]!, phaseIndex: 2, hpThresholdRatio: 0.5, summon: undefined, pressure: undefined },
+          { ...ironspine.phases[2]!, phaseIndex: 3, hpThresholdRatio: 0.2, summon: undefined, pressure: undefined },
+        ],
+      };
+      const marathonRunner: AshlingDef = {
+        ...crawlerBase,
+        id: 'ash-dragger',
+        hp: 99999,
+        shield: 0,
+        speed: 120,
+        contactDamage: 1000, // 1-hit kill on wall reach so tideDurationSec measures exact escort transit time!
+        attackCooldownSec: 0.05,
+        knockbackResist: 0,
+      };
+      const mkBackwashBundle = () => ({
+        ...DATA,
+        turrets: TURRETS.map((t) =>
+          t.id === 'ridgebreaker'
+            ? {
+                ...ridgeBase,
+                stats: {
+                  ...ridgeBase.stats,
+                  damage: 1,
+                  fireRate: 2.0,
+                  heatPerShot: 30, // reaches >=68% heat quickly so ace intentionally deflects heat_flare!
+                  coolPerSec: 12,
+                  knockback: 0,
+                  critChance: 0,
+                  spreadDeg: 0,
+                  heatSpreadDeg: 0,
+                  range: 1200,
+                },
+              }
+            : t,
+        ),
+        ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? marathonRunner : a)),
+        tides: [
+          {
+            tideNumber: 1,
+            label: '第1潮·急冷回流验真',
+            phase: 'onboarding' as const,
+            isEliteTide: true,
+            hpScale: 1,
+            groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0.5, intervalSec: 1 }],
+          },
+        ],
+        tidebringers: [backwashBoss],
+      });
+      const aceBackwash = simulateRun({
+        data: mkBackwashBundle(),
+        turretId: 'ridgebreaker',
+        seed: 7,
+        profile: 'ace',
+        enableDraft: false,
+      });
+      const novNoBackwash = simulateRun({
+        data: mkBackwashBundle(),
+        turretId: 'ridgebreaker',
+        seed: 7,
+        profile: 'novice',
+        enableDraft: false,
+      });
+      expect(aceBackwash.telemetry.heatFlareVentDeflects).toBeGreaterThanOrEqual(2);
+      expect(novNoBackwash.telemetry.heatFlareVentDeflects).toBe(0);
+      expect(
+        aceBackwash.tideStats[0]!.durationSec,
+        `[#82A/#83] backwash chill pulse (0.58x @ 1.30s) must delay escort wall reach (ace=${aceBackwash.tideStats[0]!.durationSec.toFixed(2)}s vs nov=${novNoBackwash.tideStats[0]!.durationSec.toFixed(2)}s)`,
+      ).toBeGreaterThan(novNoBackwash.tideStats[0]!.durationSec + 0.8);
+
+      // 1b. [#82A/#83 Boss immunity] A moving Boss (speed=120, stopRange=0, 1-hit contact) MUST NOT be slowed by heat_flare backwash chill pulse
+      const movingBackwashBoss: TidebringerDef = {
+        ...backwashBoss,
+        contactDamage: 1000,
+        attackCooldownSec: 0.05,
+        phases: [
+          {
+            ...backwashBoss.phases[0]!,
+            speed: 120,
+            stopRange: 0,
+            knockbackResist: 1,
+          },
+          backwashBoss.phases[1]!,
+          backwashBoss.phases[2]!,
+        ],
+      };
+      const mkMovingBossBundle = () => ({
+        ...mkBackwashBundle(),
+        tides: [
+          {
+            tideNumber: 1,
+            label: '第1潮·执潮免疫缓速验真',
+            phase: 'onboarding' as const,
+            isEliteTide: true,
+            hpScale: 1,
+            groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 99, intervalSec: 1 }],
+          },
+        ],
+        tidebringers: [movingBackwashBoss],
+      });
+      const aceMovingBoss = simulateRun({
+        data: mkMovingBossBundle(),
+        turretId: 'ridgebreaker',
+        seed: 7,
+        profile: 'ace',
+        enableDraft: false,
+      });
+      const novMovingBoss = simulateRun({
+        data: mkMovingBossBundle(),
+        turretId: 'ridgebreaker',
+        seed: 7,
+        profile: 'novice',
+        enableDraft: false,
+      });
+      expect(aceMovingBoss.telemetry.heatFlareVentDeflects).toBeGreaterThanOrEqual(2);
+      expect(novMovingBoss.telemetry.heatFlareVentDeflects).toBe(0);
+      expect(
+        Math.abs(aceMovingBoss.tideStats[0]!.durationSec - novMovingBoss.tideStats[0]!.durationSec),
+        `[#82A/#83] Boss must be immune to backwash chill pulse (ace=${aceMovingBoss.tideStats[0]!.durationSec.toFixed(2)}s vs nov=${novMovingBoss.tideStats[0]!.durationSec.toFixed(2)}s)`,
+      ).toBeLessThanOrEqual(0.05);
+
+      // 2. [#82A non-weakening merge] Adding heat_flare backwash (0.58x) on top of #11 gravity-tether (0.35x) must NEVER speed up a snared escort
+      const aceSnaredBackwash = simulateRun({
+        data: mkBackwashBundle(),
+        turretId: 'ridgebreaker',
+        seed: 7,
+        profile: 'ace',
+        enableDraft: false,
+        startingCardIds: ['ballistics-gravity-tether'],
+      });
+      const novSnaredControl = simulateRun({
+        data: mkBackwashBundle(),
+        turretId: 'ridgebreaker',
+        seed: 7,
+        profile: 'novice',
+        enableDraft: false,
+        startingCardIds: ['ballistics-gravity-tether'],
+      });
+      expect(aceSnaredBackwash.telemetry.heatFlareVentDeflects).toBeGreaterThanOrEqual(1);
+      expect(
+        aceSnaredBackwash.tideStats[0]!.durationSec,
+        `[#82A] non-weakening snare merge must keep #11 0.35x intact (ace=${aceSnaredBackwash.tideStats[0]!.durationSec.toFixed(2)}s vs nov=${novSnaredControl.tideStats[0]!.durationSec.toFixed(2)}s)`,
+      ).toBeGreaterThanOrEqual(novSnaredControl.tideStats[0]!.durationSec - 0.15);
+
+      // 3. [#81C] Float-dust < 0.5 HP above minHpFloor must NOT count as bareCoreBackfires (live src/sim/tidebringer.ts:1728 Math.round(actual) > 0)
+      // Base HP = 1000, Phase 2 threshold = 0.66 -> minHpFloor = ceil(660) + 1 = 661.
+      // Shot 1 deals 338.7 damage -> boss.hp = 661.3 (0.3 above minHpFloor, > 3% interrupt threshold = 30 -> interrupts!).
+      // Actual backfire delta = 661.3 - 661 = 0.3 -> Math.round(0.3) === 0 -> MUST NOT increment bareCoreBackfires!
+      const dustBoss: TidebringerDef = {
+        ...ashencrown,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 1000,
+        contactDamage: 0,
+        phases: [
+          {
+            ...ashencrown.phases[1]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1,
+            transitionStaggerSec: 0,
+            stopRange: 340,
+            shieldGrantRatio: 0,
+            armorHardness: 0,
+            summon: undefined,
+            pressure: {
+              kind: 'ranged_barrage',
+              intervalSec: 0.05,
+              telegraphSec: 1.25,
+              range: 1000,
+              projectileCount: 1,
+              damagePerHit: 0,
+            },
+          },
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 2,
+            hpThresholdRatio: 0.66, // minHpFloor = 661
+            shieldGrantRatio: 0,
+            armorHardness: 0,
+            summon: undefined,
+            pressure: undefined,
+            ruleOverride: undefined,
+          },
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 3,
+            hpThresholdRatio: 0.05,
+            shieldGrantRatio: 0,
+            armorHardness: 0,
+            summon: undefined,
+            pressure: undefined,
+            ruleOverride: undefined,
+          },
+        ],
+      };
+      const dustRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) =>
+            t.id === 'ridgebreaker'
+              ? {
+                  ...ridgeBase,
+                  stats: {
+                    ...ridgeBase.stats,
+                    damage: 338.7,
+                    fireRate: 1.0,
+                    heatPerShot: 0,
+                    coolPerSec: 30,
+                    critChance: 0,
+                    spreadDeg: 0,
+                    heatSpreadDeg: 0,
+                    range: 1200,
+                  },
+                }
+              : t,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·81C浮尘反噬验真',
+              phase: 'endgame' as const,
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [dustBoss],
+        },
+        turretId: 'ridgebreaker',
+        seed: 13,
+        profile: 'ace',
+        enableDraft: false,
+      });
+      expect(dustRes.won).toBe(true);
+      expect(
+        dustRes.telemetry.bareCoreBackfires,
+        '[#81C] < 0.5 HP float-dust delta above minHpFloor must NOT increment bareCoreBackfires',
+      ).toBe(0);
+    });
+  });
 });

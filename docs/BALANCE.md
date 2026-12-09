@@ -995,3 +995,49 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 
 > 360 局三档总体胜率：**`novice 18.3%`（`[H4]` 10–22%，指纹 `a1e48e3b`） `< tactical 47.5%`（指纹 `b7274a71`） `< ace 78.1%`（指纹 `3e567821`）**；三档全局单卡最高抓率全部 `<= 74%`（`novice 66.87%` / `tactical 73.30%` / `ace 73.88%`）；全 6 炮严格单调且单炮最高抓率 `75.4%–81.7% <= 82%`。
 
+---
+
+## 20. Commit 5L：R30 独立严审 6 项缺陷全闭环（`R30-A1..A6`）+ 主动泄热双卡（`#02`/`#15`）机制优先救援
+
+> 范围：合并最新 `github/main@bf2b39c`（含卡牌组 `Q6`、首领组 `#81C/#82A/#83`、灰者组 `E11/E12` 12/12 精英与 `35S`）后，开展独立只读 **R30 四类严审**（实锤 6 项系统组真缺陷 `R30-A1..A6` + 5 项跨组发现已发 `SYNC.md [00:46]`）与 **Post-5K 10 卡模拟器胜率消融**，并严格先红后绿（`DV_5L_RED=1`、`SIM_5L_RED=1 [8.95s vs >9.75s]` → 全绿）闭环全部 6 项系统缺陷：
+> 1. **`[R30-A5 / R29-A3]` 主动泄热双卡机制救援（`src/data/cards.ts`）**：
+>    - **`#02 杀烬急冷`（`chassis-kill-vent`）**：`heatRefund: 4.4 → 5.8`、`maxHeatRefundPerSec: 10.0 → 10.5`、`overheatLockCutSec: 0.14 → 0.15`（守住 `upgrades.test.ts:4577` 9t/杀边界与全 6 炮 `baseMaxCool < Tier-1 gross`），保留 `passiveCoolMultiplier: 0.66` 与 `maxLockCutRatio: 0.50`；
+>    - **`#15 受创反倾`（`survival-reactive-counterbarrage`）**：`heatRefundOnHit: 2 → 3.0`（守住 `ashlings-expansion` Suite 31 偶联红线 `3.0 + 5.8 = 8.8 < 9.0`）、`fireStaggerSec: 0.48 → 0.36`，并精确文案为「基线命中特效」「重置静默自修停火计时」（`160` 字严守 `[135, 160]` UI 字数预算）。
+> 2. **`[R30-A4]` `tuning-cooling-fins` 反纯数值碾压收紧 + 合并池硬报错（`src/data/tunings.ts`, `tools/balance/validate.ts`）**：保持 `maxStacks: 5` 零破坏跨组测试，调优为 `coolRateBonusRatio: 0.007`（满叠 `+3.5%`）、`heatCapacityBonus: 2`（满叠 `+10`），全 6 炮 1 档连射过热全数回落 `<= 38s`（`tidereel 61.9s → 37.3s`、`cinderlob 45.0s → 29.4s`、`mawbore 41.1s → 27.7s`），并将 `validate.ts` 合并池 `> 38s` 升格为硬 `[ERR]`。
+> 3. **`[R30-A3]` Batch 3B 4 项反越线升格硬报错 + 清除过时误报（`tools/balance/validate.ts`）**：Q6 已清零全部 4 项 Batch 3B 越线（`#25×#04/#24 > 72 AoE DPS`、`#32` T1/散热鳍/红线悬停、`#46` 首发无重甲潮、`#53+#03 >= 3.0×` 射速）全部由 `[WARN]` 升格硬 `[ERR]`；`#53+#06` 仅在 `cleanClearMaxHullLossRatio >= 0.10` 告警（对齐 Q6 实机 `>= 10% maxHp` 下界），全量 50 卡校验告警降至 `10` 条（系统组自有告警 `0` 条）。
+> 4. **`[R30-A2]` 12/12 精英强校验与 `CODEX.md` 全对齐（`tools/balance/validate.ts`, `docs/CODEX.md`）**：新增 `hpFloorAtBaseScale ∈ (0, 200]` 与整数 `rewardFloor ∈ [1, 100]` 强校验，CLI 输出 `eliteVariants=12`；`docs/CODEX.md` 同步 `12/12` 精英（`E1–E12` 含 `E11`/`E12`）、`35S` `hpFloorAtBaseScale=32` / `kbResistFloor=0.25`、`fission` `rewardFloor=7`、`#7` 折潮「弧线背切」与 `#82A/#83` `78t / 1.30s @ 0.58×` 急冷回流。
+> 5. **`[R30-A1]` `tools/balance/sim.ts` 对齐 `#82A/#83` 急冷回流、`#81C` 裸核取整与 `draftRng` 解耦**：停火泄压同步对屏内非执潮灰者施加 `78t (1.30s) @ 0.58×` 非削弱缓速（`#11` 同步改 `Math.min` 非削弱）；终烬 P2 裸核反噬按 `Math.round(actualBackfireHp) > 0` 屏蔽 `< 0.5` 浮尘；接入免费急冷回流后按实机杂兵均径 `11.4px` 将 `LANCE_HIT_RADIUS` 校准至 `7.95`（`(4.5+11.4)/2.0`，守住 `[R5-H1] < 35%`）；引入独立确定性 `draftRng`（CRN 解耦战斗随机数，永久消除战斗微调引发的抓率随机漂移）。
+> 6. **`[R30-A6]` 声明式 `DraftPolicy.requiresStatusSource`（`src/data/types.ts`, `src/data/draft.ts`, `tools/balance/validate.ts`）**：为 `DraftPolicy` 与 `draft.ts` 补齐 `requiresStatusSource` 与 `hasBuildStatusSource`（对齐 `src/sim/upgrades.ts:392-427`）及校验器可达性守卫。
+
+### 20.1 Post-5K 10 张核心卡模拟器胜率贡献消融（`15 seeds × 适用炮`，`--seed=20261206`）与 Commit 5L 救援跃升
+
+| 卡牌 ID / 中文名 | 适用炮 | `tactical` Solo ΔWR / ΔTide | `tactical` Eq10 ΔWR / ΔTide | `ace` Solo ΔWR / ΔTide | `ace` Eq10 ΔWR / ΔTide | 最劣单炮 (Solo ΔTide) | 结论 |
+|---|---:|---:|---:|---:|---:|---|---|
+| `ballistics-ricochet-edge` **路障跳弹** | 3/6 | +0.0pp / **+4.33T** | **+37.8pp** / +0.71T | +2.2pp / **+0.64T** | -6.7pp / +0.09T | `ashrain` (+1.60T / +0.33T) | 高价值对照锚 |
+| `survival-emergency-purge-shield` **紧急泄压罩** | 6/6 | +0.0pp / **+1.93T** | -7.8pp / +0.31T | +2.2pp / **+0.47T** | -1.1pp / +0.00T | `ashrain` (+0.27T) / `ashlance` (+0.00T) | 健康稳健防线 |
+| `survival-ablative-plates` **剥蚀护板** | 6/6 | +0.0pp / +0.14T | -1.1pp / -0.22T | +1.1pp / +0.09T | -2.2pp / -0.07T | `ridgebreaker` (+0.00T) / `ashrain` (+0.00T) | 稳健容错（0 负炮） |
+| `survival-recoil-bulwark` **静默自修** | 6/6 | +0.0pp / +0.66T | +0.0pp / +0.18T | +0.0pp / -0.07T | -5.6pp / +0.01T | `ridgebreaker` (-0.07T) / `cinderlob` (-0.73T) | 中性续航工具 |
+| `chassis-charge-capacitor` **蓄压重发** | 2/6 | **+23.3pp** / +0.37T | -20.0pp / +0.00T | **+20.0pp** / +0.43T | -10.0pp / -0.07T | `mawbore` (-0.93T) / `ashrain` (+0.33T) | 单卡强但 T1 抢位换协同 |
+| `tide-blood-surge` **催潮赌注** | 6/6 | +0.0pp / -0.47T | -15.6pp / -1.29T | +0.0pp / -0.84T | -1.1pp / -0.08T | `ridgebreaker` (-2.07T / -2.40T) | 高波动赌注（高操近中性） |
+| `ballistics-sniper-horizon` **远界惯性** | 3/6 | +0.0pp / -0.04T | -8.9pp / +0.00T | -2.2pp / -0.22T | **-15.6pp** / +0.27T | `ashlance` (-0.20T) / `ridgebreaker` (-0.73T) | Post-5K 偏弱（待后续机制增强） |
+| `survival-reactive-counterbarrage` **受创反倾** *(Pre-5L)* | 4/6 | +0.0pp / +1.15T | -6.7pp / +0.10T | -1.7pp / +0.08T | **-8.3pp** / -0.03T | `cinderlob` (-0.67T) / `ridgebreaker` (-1.13T) | **明显偏弱 → 5L 已救** |
+| `chassis-kill-vent` **杀烬急冷** *(Pre-5L)* | 6/6 | +0.0pp / +0.57T | **-16.7pp** / +0.28T | +1.1pp / +0.00T | **-11.1pp** / -0.16T | `mawbore` (-0.13T) / `cinderlob` (-0.67T) | **明显偏弱 → 5L 已救** |
+| `chassis-cold-bore-chamber` **冷膛首弹** | 5/6 | +0.0pp / -0.25T | **-24.0pp** / -1.21T | -1.3pp / **-0.75T** | **-26.7pp** / -0.13T | `ridgebreaker` (-0.73T / **-2.53T**) | **Post-5K 最弱死卡（待解耦 `coldThreshold=25` 后下轮重点救）** |
+
+- **Commit 5L 主动泄热双卡救援实测跃升（同 15 种子 CRN 复测）**：
+  - **`#02 杀烬急冷`**：`tactical Solo +0.57T → +0.67T`、`tactical Eq10 -16.7pp → -5.6pp (+11.1pp)`、`ace Solo +1.1pp/+0.00T → +5.6pp/+0.07T (+4.5pp)`、`ace Eq10 -11.1pp → -6.7pp (+4.4pp)`；
+  - **`#15 受创反倾`**：`tactical Solo +1.15T → +1.52T (+0.37T)`、`tactical Eq10 -6.7pp → -5.0pp / +0.22T`、`ace Solo -1.7pp → +1.7pp (+3.4pp，最劣断脊 -1.13T → -0.40T)`、`ace Eq10 -8.3pp → +0.0pp (+8.3pp)`。
+
+### 20.2 Commit 5L 360 局全 6 炮三档基准（`baseSeed=20261129`，60 runs/炮，`draftRng` CRN 解耦）
+
+| 炮台 | `novice` 均潮 / 胜率 | `tactical` 均潮 / 胜率 | `ace` 均潮 / 胜率 | `ace` 单炮最高抓率 (`<=82%`) |
+|---|---:|---:|---:|---:|
+| `ridgebreaker` **断脊** | `15.15T` / `1.7%` | `19.22T` / `36.7%` | `19.87T` / `70.0%` | `80.0%` (`#13`) |
+| `ashrain` **骤雨** | `19.47T` / `43.3%` | `19.98T` / `71.7%` | `20.00T` / `75.0%` | `78.0%` (`#10`) |
+| `cinderlob` **余烬** | `15.43T` / `31.7%` | `19.13T` / `63.3%` | `19.62T` / `95.0%` | `81.7%` (`#09`) |
+| `mawbore` **裂口** | `16.82T` / `21.7%` | `18.55T` / `75.0%` | `20.00T` / `81.7%` | `78.3%` (`#16`) |
+| `ashlance` **贯灰** | `13.17T` / `1.7%` | `19.32T` / `26.7%` | `19.82T` / `50.0%` | `73.3%` (`#10`) |
+| `tidereel` **折潮** | `15.58T` / `20.0%` | `19.48T` / `53.3%` | `20.00T` / `85.0%` | `81.7%` (`#13`) |
+
+> 360 局三档总体胜率：**`novice 20.0%`（`[H4]` 10–22%，指纹 `68b77bc8`） `< tactical 54.4%`（指纹 `e167170b`） `< ace 76.1%`（指纹 `90eda77b`）**；三档全局单卡最高抓率全部 `<= 74%`（`novice 73.45%` / `tactical 72.39%` / `ace 73.52%`）；全 6 炮严格单调且单炮最高抓率 `73.3%–81.7% <= 82%`。
+
