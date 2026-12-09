@@ -972,10 +972,26 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 | `survival-ablative-plates` **剥蚀护板** | 6/6 | +0.0pp / +0.13T | -10.0pp / -0.24T | +2.2pp / +0.26T | -4.4pp / -0.04T | `ashrain` (+0.00T) / `mawbore` (+0.00T) |
 | `chassis-kill-vent` **杀烬急冷** | 6/6 | +0.0pp / +0.03T | -13.3pp / -0.01T | +5.6pp / +0.11T | -7.8pp / -0.01T | `mawbore` (-1.67T) / `cinderlob` (-0.33T) |
 
+---
 
+## 19. Commit 5K：无头模拟器 `#78C/#79B/R73-D1` 执潮者反制全保真（闭环 `R28-D6`）+ `R29-A1/A6` 收口
 
+> 范围：同步最新 `github/main@458c610`（含卡牌组 `Q5` 告警回落 `27→21`、灰者组 `35O R2`、首领组 `#80B` 与系统组 `5J`）后，先红后绿（`SIM_5K_RED=1 → SIM_5K_GREEN=0`；R2 针对独立审查 P1/P2 再补先红后绿 `SIM_5K_R2_RED=1 [55 vs 0 幻影泄压] → SIM_5K_R2_UNIT=0`）为 `tools/balance/sim.ts` 补齐实机 3 项执潮者反制核心机制，并顺手收口 `R29` 独立严审发现的 `R29-A1/A6`：
+> 1. **`#78C/#79B/R73-D1` `heat_flare` 主动停火泄压（`tools/balance/sim.ts`）**：直引 `src/sim/tidebringer.ts` `HEAT_FLARE_CEASE_FIRE_TICKS`（`7t`）与 `computeHeatFlareVentCoolAmount`（T5/T15 `+16→-12` 热、T20 P1 `+8→-8` 热且绕过 `thermal_suppression`），按实机 `engine.ts:19467` 补齐 `turretRecoil`（`9/s` 衰减归零）与 `heatFlareCeaseFireSec`（仅 `isHoldingFire || !hasTargetInRange` 累进，连续开火机器人严格 `0` 幻影泄压）；`novice` 零主动停火泄压，`tactical` 临近过热才反应式停火，`ace` 在红线（`>=68%`）或临近过热时主动停火泄压（不误停低热爬线期，避免白丢红线增伤）；
+> 2. **`#79B` 铁脊执潮者 P1 破盾崩裂（`tools/balance/sim.ts`）**：直引 `IRONSPINE_P1_SHIELD_SHATTER_STAGGER_TICKS`（`24t = 0.40s`）与 `IRONSPINE_P1_SHIELD_SHATTER_PUSHBACK_ROAD_UNITS`（`20u`），破盾硬直与退回按 `maxSafeRoad` 夹紧与实机一致；
+> 3. **`#79B` 终烬执潮者 P2 裸核 `3.5%` 生命反噬与 `shield > 0` 露核守卫（`tools/balance/sim.ts`）**：齐射暴露核心减伤仅在 `shield > 0` 生效（无盾立即恢复基准），打断齐射施加 `BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO`（`3.5%`）严格要求 `prevBossShield <= 0 && boss.shield <= 0`（对齐 `src/sim/tidebringer.ts:1608`，杜绝破盾同枪双吃）并钳于三态阈值之上（永不跳过三态）；
+> 4. **公路比例校准与 `R29-A1/A6`**：`LANCE_HIT_RADIUS` 由 `9.3` 按 440px 公路比例收准为 `8.25`（`(4.5px + 12px) / 2.0 WORLD_LATERAL_SCALE`，堵死接入免费停火泄压后 `ashlance` 0 卡纯整备越过 `[R5-H1] <35%` 与 `[A1/A2] <45%` 红线）；`validate.ts:4962` 同步 `Q5` `#52` 攻击者侧半圆文案（`R29-A1`）及 `:5155` 实机夹紧行号（`:2074/:7942`, `:2078/:7928`）；`docs/CODEX.md:3-4` 头信息对齐 50 卡 / 10/10 精英（`R29-A6`）。
 
+### 19.1 Commit 5K（R2）360 局全 6 炮三档基准（`baseSeed=20261129`，60 runs/炮）
 
+| 炮台 | `novice` 均潮 / 胜率 | `tactical` 均潮 / 胜率 | `ace` 均潮 / 胜率 | `ace` 单炮最高抓率 (`<=82%`) |
+|---|---:|---:|---:|---:|
+| `ridgebreaker` **断脊** | `15.58T` / `3.3%` | `19.55T` / `35.0%` | `19.95T` / `71.7%` | `80.0%` (`#10`) |
+| `ashrain` **骤雨** | `19.30T` / `41.7%` | `20.00T` / `75.0%` | `20.00T` / `93.3%` | `76.7%` (`#20`) |
+| `cinderlob` **余烬** | `13.97T` / `20.0%` | `18.62T` / `50.0%` | `19.47T` / `88.3%` | `81.4%` (`#19`) |
+| `mawbore` **裂口** | `17.23T` / `26.7%` | `18.22T` / `58.3%` | `20.00T` / `86.7%` | `81.7%` (`#02`) |
+| `ashlance` **贯灰** | `13.93T` / `0.0%` | `19.27T` / `21.7%` | `19.83T` / `53.3%` | `75.4%` (`#15`) |
+| `tidereel` **折潮** | `15.68T` / `18.3%` | `18.78T` / `45.0%` | `19.97T` / `75.0%` | `81.7%` (`#02`) |
 
-
+> 360 局三档总体胜率：**`novice 18.3%`（`[H4]` 10–22%，指纹 `a1e48e3b`） `< tactical 47.5%`（指纹 `b7274a71`） `< ace 78.1%`（指纹 `3e567821`）**；三档全局单卡最高抓率全部 `<= 74%`（`novice 66.87%` / `tactical 73.30%` / `ace 73.88%`）；全 6 炮严格单调且单炮最高抓率 `75.4%–81.7% <= 82%`。
 
