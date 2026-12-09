@@ -7,6 +7,7 @@ import type {
   AudioBufferSourceNodeLike,
   AudioContextLike,
   AudioContextStateLike,
+  AudioEndedHandler,
   AudioNodeLike,
   AudioParamLike,
   BiquadFilterNodeLike,
@@ -126,6 +127,8 @@ class CaptureAudioBuffer implements AudioBufferLike {
 
 interface TriggerableCaptureSource {
   readonly disconnectCount: number;
+  readonly stopCalls: number;
+  onended: AudioEndedHandler | null;
   triggerEnded(): void;
 }
 
@@ -135,16 +138,43 @@ class CaptureOscillatorNode
 {
   type: OscillatorType = 'sine';
   readonly frequency = new CaptureAudioParam(440);
-  onended: (() => unknown) | null = null;
   startedAt: number | null = null;
   stoppedAt: number | null = null;
+  stopCalls = 0;
+  throwOnStart = false;
+  throwOnStop = false;
+  private onEndedHandler: AudioEndedHandler | null = null;
+  private readonly onEndedObserver: ((fn: AudioEndedHandler) => void) | undefined;
   private endedFired = false;
 
+  constructor(onEndedObserver?: (fn: AudioEndedHandler) => void) {
+    super();
+    this.onEndedObserver = onEndedObserver;
+  }
+
+  get onended(): AudioEndedHandler | null {
+    return this.onEndedHandler;
+  }
+
+  set onended(fn: AudioEndedHandler | null) {
+    this.onEndedHandler = fn;
+    if (fn !== null && this.onEndedObserver !== undefined) {
+      this.onEndedObserver(fn);
+    }
+  }
+
   start(when = 0): void {
+    if (this.throwOnStart) {
+      throw new Error('simulated oscillator start failure');
+    }
     this.startedAt = when;
   }
 
   stop(when = 0): void {
+    this.stopCalls += 1;
+    if (this.throwOnStop) {
+      throw new Error('simulated oscillator stop failure');
+    }
     this.stoppedAt = when;
   }
 
@@ -153,9 +183,9 @@ class CaptureOscillatorNode
       return;
     }
     this.endedFired = true;
-    const handler = this.onended;
+    const handler = this.onEndedHandler;
     if (handler !== null) {
-      handler();
+      Reflect.apply(handler, undefined, []);
     }
   }
 }
@@ -166,18 +196,45 @@ class CaptureBufferSourceNode
 {
   buffer: AudioBufferLike | null = null;
   loop = false;
-  onended: (() => unknown) | null = null;
   startedAt: number | null = null;
   startedOffset: number | undefined = undefined;
   stoppedAt: number | null = null;
+  stopCalls = 0;
+  throwOnStart = false;
+  throwOnStop = false;
+  private onEndedHandler: AudioEndedHandler | null = null;
+  private readonly onEndedObserver: ((fn: AudioEndedHandler) => void) | undefined;
   private endedFired = false;
 
+  constructor(onEndedObserver?: (fn: AudioEndedHandler) => void) {
+    super();
+    this.onEndedObserver = onEndedObserver;
+  }
+
+  get onended(): AudioEndedHandler | null {
+    return this.onEndedHandler;
+  }
+
+  set onended(fn: AudioEndedHandler | null) {
+    this.onEndedHandler = fn;
+    if (fn !== null && this.onEndedObserver !== undefined) {
+      this.onEndedObserver(fn);
+    }
+  }
+
   start(when = 0, offset?: number): void {
+    if (this.throwOnStart) {
+      throw new Error('simulated buffer source start failure');
+    }
     this.startedAt = when;
     this.startedOffset = offset;
   }
 
   stop(when = 0): void {
+    this.stopCalls += 1;
+    if (this.throwOnStop) {
+      throw new Error('simulated buffer source stop failure');
+    }
     this.stoppedAt = when;
   }
 
@@ -186,9 +243,9 @@ class CaptureBufferSourceNode
       return;
     }
     this.endedFired = true;
-    const handler = this.onended;
+    const handler = this.onEndedHandler;
     if (handler !== null) {
-      handler();
+      Reflect.apply(handler, undefined, []);
     }
   }
 }
@@ -203,6 +260,12 @@ class CaptureAudioContext implements AudioContextLike {
   readonly createdBuffers: CaptureAudioBuffer[] = [];
   readonly allSources: TriggerableCaptureSource[] = [];
   readonly allVoiceNodes: CaptureAudioNode[] = [];
+  readonly uniqueOnEndedHandlers = new Set<AudioEndedHandler>();
+  onEndedAssignCount = 0;
+  private readonly observeOnEnded = (fn: AudioEndedHandler): void => {
+    this.uniqueOnEndedHandlers.add(fn);
+    this.onEndedAssignCount += 1;
+  };
 
   constructor(sampleRate = 44100) {
     this.sampleRate = sampleRate;
@@ -229,7 +292,7 @@ class CaptureAudioContext implements AudioContextLike {
   }
 
   createOscillator(): CaptureOscillatorNode {
-    const n = new CaptureOscillatorNode();
+    const n = new CaptureOscillatorNode(this.observeOnEnded);
     this.oscs.push(n);
     this.allSources.push(n);
     this.allVoiceNodes.push(n);
@@ -256,7 +319,7 @@ class CaptureAudioContext implements AudioContextLike {
   }
 
   createBufferSource(): CaptureBufferSourceNode {
-    const n = new CaptureBufferSourceNode();
+    const n = new CaptureBufferSourceNode(this.observeOnEnded);
     this.bufs.push(n);
     this.allSources.push(n);
     this.allVoiceNodes.push(n);
@@ -1170,5 +1233,514 @@ describe('R38-A Complete Audio Zero-GC & Pierce Coalescing ([R41-J1] & [R41-J2])
       expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
     }
     engine.dispose();
+  });
+
+  it('pools voice handles and onended callbacks across 200 multi-layer voices with bounded callback cardinality, preemption, start/stop fault rollback, zero node retention, and clean dispose', () => {
+    const maxVoices = 4;
+    const maxLayersPerVoice = 6; // playCinderBroodSplit uses 4 tones + 2 noises = 6 layers
+    const ctx = new CaptureAudioContext(44100);
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => ctx,
+      maxVoices,
+      seed: 0x41e01,
+    });
+    engine.unlock();
+    ctx.markGraphInitialized();
+
+    const origCreateOsc = ctx.createOscillator.bind(ctx);
+    let sourceCursor = 0;
+
+    for (let i = 0; i < 200; i += 1) {
+      // Inject start() failure on 2nd oscillator at iteration 30
+      if (i === 30) {
+        ctx.currentTime += 0.3;
+        const nodesBefore = ctx.allVoiceNodes.length;
+        const oscsBefore = ctx.oscs.length;
+        let oscCreatedInFault = 0;
+        const oscSpy = vi.spyOn(ctx, 'createOscillator').mockImplementation(() => {
+          const osc = origCreateOsc();
+          oscCreatedInFault += 1;
+          if (oscCreatedInFault === 2) {
+            osc.throwOnStart = true;
+          }
+          return osc;
+        });
+        const played = engine.playVolatileDetonate();
+        oscSpy.mockRestore();
+
+        expect(played).toBe(false);
+        expect(ctx.oscs.length - oscsBefore).toBe(2);
+        // First oscillator started before 2nd threw -> must be stopped & disconnected
+        expect(ctx.oscs[oscsBefore]!.stopCalls).toBeGreaterThanOrEqual(2);
+        expect(ctx.oscs[oscsBefore]!.onended).toBeNull();
+        // Second oscillator never started -> must NOT have stop called, must be disconnected
+        expect(ctx.oscs[oscsBefore + 1]!.stopCalls).toBe(0);
+        for (let n = nodesBefore; n < ctx.allVoiceNodes.length; n += 1) {
+          expect(ctx.allVoiceNodes[n]!.disconnectCount).toBeGreaterThanOrEqual(1);
+        }
+        sourceCursor = ctx.allSources.length;
+        continue;
+      }
+
+      // Inject stop() failure on 1st oscillator at iteration 60
+      if (i === 60) {
+        ctx.currentTime += 0.3;
+        const nodesBefore = ctx.allVoiceNodes.length;
+        const oscsBefore = ctx.oscs.length;
+        const oscSpy = vi.spyOn(ctx, 'createOscillator').mockImplementationOnce(() => {
+          const osc = origCreateOsc();
+          osc.throwOnStop = true;
+          return osc;
+        });
+        const played = engine.playOverheat(true);
+        oscSpy.mockRestore();
+
+        expect(played).toBe(false);
+        // 1st osc started then threw on stop() -> rollback calls safeStop() + disconnect()
+        expect(ctx.oscs[oscsBefore]!.stopCalls).toBeGreaterThanOrEqual(2);
+        expect(ctx.oscs[oscsBefore]!.onended).toBeNull();
+        for (let n = nodesBefore; n < ctx.allVoiceNodes.length; n += 1) {
+          expect(ctx.allVoiceNodes[n]!.disconnectCount).toBeGreaterThanOrEqual(1);
+        }
+        sourceCursor = ctx.allSources.length;
+        continue;
+      }
+
+      // Exercise natural onended reclamation periodically
+      if (i % 7 === 0) {
+        for (let s = sourceCursor; s < ctx.allSources.length; s += 1) {
+          ctx.allSources[s]?.triggerEnded();
+        }
+        sourceCursor = ctx.allSources.length;
+      }
+
+      // Exercise full-capacity preemption bursts every 11 iterations (same timestamp, P1/P2 -> P3/P4)
+      if (i % 11 === 0) {
+        ctx.currentTime += 1.2;
+        engine.playHit({ isCrit: false, armorMitigated: false, piercedCount: 0 });
+        engine.playHit({ isCrit: false, armorMitigated: true, piercedCount: 0 });
+        engine.playHit({ isCrit: true, armorMitigated: false, piercedCount: 0 });
+        engine.playFlareSkitterPounce();
+        expect(engine.getTelemetry().activeVoices).toBe(maxVoices);
+        // P3/P4 voices preempt lowest-priority active voices
+        expect(engine.playCinderBroodSplit()).toBe(true);
+        expect(engine.getTelemetry().activeVoices).toBe(maxVoices);
+        expect(engine.playBossWarningHorn(i)).toBe(true);
+        expect(engine.getTelemetry().activeVoices).toBe(maxVoices);
+        continue;
+      }
+
+      // Regular multi-layer voices spaced past individual cooldowns
+      ctx.currentTime += 0.2;
+      const variant = i % 7;
+      if (variant === 0) {
+        engine.playCinderBroodSplit(); // 4 tones + 2 noises = 6 layers
+      } else if (variant === 1) {
+        engine.playFlareSkitterDetonate(true); // 3 tones + 2 noises = 5 layers
+      } else if (variant === 2) {
+        engine.playVolatileDetonate(); // 2 tones + 1 noise = 3 layers
+      } else if (variant === 3) {
+        engine.playOverheat(true); // 2 tones + 1 noise = 3 layers
+      } else if (variant === 4) {
+        engine.playFlareSkitterPounce(); // 2 tones + 1 noise = 3 layers
+      } else if (variant === 5) {
+        engine.playBossSpawn(i); // 2 tones + 1 noise = 3 layers
+      } else {
+        engine.playHit({ isCrit: false, armorMitigated: false, piercedCount: 3, hardness: 0.6 }); // 2 tones + 1 noise = 3 layers
+      }
+
+      expect(engine.getTelemetry().activeVoices).toBeLessThanOrEqual(maxVoices);
+    }
+
+    const telemetry = engine.getTelemetry();
+    expect(telemetry.playedCount).toBeGreaterThanOrEqual(180);
+    expect(ctx.onEndedAssignCount).toBeGreaterThanOrEqual(400);
+    // Pooled onended handler reuse: strictly bounded cardinality <= (maxVoices + 2) * maxLayersPerVoice
+    expect(ctx.uniqueOnEndedHandlers.size).toBeLessThanOrEqual(
+      (maxVoices + 2) * maxLayersPerVoice,
+    );
+
+    // Static check: renderVoice, commitVoice, playBossWarningHorn, playBossSpawn allocate zero per-voice temp arrays or per-source closures
+    const sourcePath = resolve(process.cwd(), 'src/audio/soundEngine.ts');
+    const source = readFileSync(sourcePath, 'utf8');
+    for (const methodSig of [
+      'private renderVoice(',
+      'private commitVoice(',
+      'playBossWarningHorn(',
+      'playBossSpawn(',
+    ] as const) {
+      const body = extractMethodBody(source, methodSig);
+      expect(body, `${methodSig} must not allocate per-voice nodes[]`).not.toMatch(
+        /const\s+nodes\s*:\s*AudioNodeLike\[\]\s*=\s*\[\]/,
+      );
+      expect(body, `${methodSig} must not allocate per-voice scheduledSources[]`).not.toMatch(
+        /const\s+scheduledSources\b[^=]*=\s*\[\]/,
+      );
+      expect(body, `${methodSig} must not allocate per-voice startedSources[]`).not.toMatch(
+        /const\s+startedSources\b[^=]*=\s*\[\]/,
+      );
+      expect(body, `${methodSig} must not create per-source onended arrow closures`).not.toMatch(
+        /\.onended\s*=\s*\(\s*\)\s*=>/,
+      );
+    }
+
+    // Trigger natural onended on all remaining sources -> zero active voices, all nodes disconnected
+    ctx.triggerAllEnded();
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+    for (let i = 0; i < ctx.allVoiceNodes.length; i += 1) {
+      expect(ctx.allVoiceNodes[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
+    for (let i = 0; i < ctx.allSources.length; i += 1) {
+      expect(ctx.allSources[i]!.onended).toBeNull();
+    }
+
+    // Verify pooled slots retain ZERO strong references to released AudioNodes or sources
+    const freePool = Reflect.get(engine, 'freeVoicePool') as ReadonlyArray<{
+      readonly active: boolean;
+      readonly nodeCount: number;
+      readonly sourceCount: number;
+      readonly nodes: ReadonlyArray<AudioNodeLike | null>;
+      readonly sources: ReadonlyArray<{
+        readonly source: AudioNodeLike | null;
+        readonly ended: boolean;
+      }>;
+    } | null>;
+    expect(Array.isArray(freePool)).toBe(true);
+    let inspectedSlots = 0;
+    for (let i = 0; i < freePool.length; i += 1) {
+      const slot = freePool[i];
+      if (slot === null || slot === undefined) {
+        continue;
+      }
+      inspectedSlots += 1;
+      expect(slot.active).toBe(false);
+      expect(slot.nodeCount).toBe(0);
+      expect(slot.sourceCount).toBe(0);
+      for (let n = 0; n < slot.nodes.length; n += 1) {
+        expect(slot.nodes[n]).toBeNull();
+      }
+      for (let s = 0; s < slot.sources.length; s += 1) {
+        expect(slot.sources[s]!.source).toBeNull();
+        expect(slot.sources[s]!.ended).toBe(true);
+      }
+    }
+    expect(inspectedSlots).toBeGreaterThanOrEqual(maxVoices + 1);
+
+    // Spawn an active voice then dispose(): active voice released, pool cleared, subsequent calls safe
+    ctx.currentTime += 1.0;
+    expect(engine.playCinderBroodSplit()).toBe(true);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+    engine.dispose();
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+    expect(freePool.length).toBe(0);
+    for (let i = 0; i < ctx.allVoiceNodes.length; i += 1) {
+      expect(ctx.allVoiceNodes[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
+    for (let i = 0; i < ctx.allSources.length; i += 1) {
+      expect(ctx.allSources[i]!.onended).toBeNull();
+    }
+    // Idempotent second dispose & post-dispose play no-op
+    expect(() => engine.dispose()).not.toThrow();
+    expect(engine.playCinderBroodSplit()).toBe(false);
+  });
+
+  it('guards reused pooled voice slots with generation & source identity checks so delayed stale onended invocations cannot release a newer active voice', () => {
+    const ctx = new CaptureAudioContext(44100);
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => ctx,
+      maxVoices: 1,
+      seed: 0x41e02,
+    });
+    engine.unlock();
+    ctx.markGraphInitialized();
+
+    // 1. Voice A (5 layers: 3 osc + 2 noise, priority 3)
+    expect(engine.playFlareSkitterDetonate(true)).toBe(true);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+    const voiceASources = ctx.allSources.slice();
+    expect(voiceASources.length).toBe(5);
+    const staleBindings = voiceASources.map((src) => ({
+      src,
+      handler: src.onended!,
+    }));
+    for (const binding of staleBindings) {
+      expect(typeof binding.handler).toBe('function');
+    }
+
+    // 2. Voice B (priority 4) preempts Voice A -> Voice A sources detached & onended nulled
+    const voiceBSourceStart = ctx.allSources.length;
+    const voiceBNodeStart = ctx.allVoiceNodes.length;
+    expect(engine.playBossWarningHorn(1)).toBe(true);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+
+    for (const binding of staleBindings) {
+      expect(binding.src.onended).toBeNull();
+      expect(binding.src.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(binding.src.stopCalls).toBeGreaterThanOrEqual(2);
+      // Calling triggerEnded on preempted old source must be a no-op
+      binding.src.triggerEnded();
+    }
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+    for (let i = voiceBNodeStart; i < ctx.allVoiceNodes.length; i += 1) {
+      expect(ctx.allVoiceNodes[i]!.disconnectCount).toBe(0);
+    }
+
+    // 3. Finish Voice B naturally, then play 1-layer Voice C so Voice A's original pooled slot is reused!
+    for (let i = voiceBSourceStart; i < ctx.allSources.length; i += 1) {
+      ctx.allSources[i]!.triggerEnded();
+    }
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+
+    ctx.currentTime += 1.0;
+    const voiceCSourceStart = ctx.allSources.length;
+    const voiceCNodeStart = ctx.allVoiceNodes.length;
+    expect(engine.playOverheat(false)).toBe(true); // 1 osc, 0 noise
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+    const voiceCSources = ctx.allSources.slice(voiceCSourceStart);
+    expect(voiceCSources.length).toBe(1);
+    const voiceCOsc = voiceCSources[0]!;
+    // Confirm the exact pooled slot from Voice A was reused (same layer-0 handler reference)
+    expect(voiceCOsc.onended).toBe(staleBindings[0]!.handler);
+    const voiceCHandler = voiceCOsc.onended!;
+
+    // 4. Fire delayed stale onended callbacks from Voice A AFTER its slot was reused by Voice C:
+    //    (a) Browser-style `this === oldSrc` + `{ target: oldSrc, currentTarget: oldSrc }`
+    //    (b) Event-target-only `{ target: oldSrc }`
+    //    (c) Bare no-arg calls on stale extra layers [1..4] not used by 1-layer Voice C
+    for (let i = 0; i < staleBindings.length; i += 1) {
+      const { src: oldSrc, handler } = staleBindings[i]!;
+      Reflect.apply(handler, oldSrc, [{ target: oldSrc, currentTarget: oldSrc }]);
+      Reflect.apply(handler, undefined, [{ target: oldSrc }]);
+      if (i >= 1) {
+        Reflect.apply(handler, undefined, []);
+      }
+    }
+
+    // Voice C must remain 100% intact and active!
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+    for (let i = voiceCNodeStart; i < ctx.allVoiceNodes.length; i += 1) {
+      expect(ctx.allVoiceNodes[i]!.disconnectCount).toBe(0);
+    }
+
+    // 5. Natural end of Voice C releases it cleanly
+    voiceCOsc.triggerEnded();
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+    for (let i = voiceCNodeStart; i < ctx.allVoiceNodes.length; i += 1) {
+      expect(ctx.allVoiceNodes[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
+
+    // 6. Late bare call on Voice C's handler while slot is idle in pool must be an idempotent no-op
+    const poolCountBefore = Reflect.get(engine, 'freeVoicePoolCount') as number;
+    Reflect.apply(voiceCHandler, undefined, []);
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+    expect(Reflect.get(engine, 'freeVoicePoolCount')).toBe(poolCountBefore);
+
+    engine.dispose();
+  });
+
+  it('caps initial voice pool pre-allocation for huge maxVoices and preserves exact FIFO order on ring-buffer growth when head !== 0', () => {
+    const ctx = new CaptureAudioContext(44100);
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => ctx,
+      maxVoices: 100_000,
+      seed: 0x41e03,
+    });
+    engine.unlock();
+    ctx.markGraphInitialized();
+
+    const initialPool = Reflect.get(engine, 'freeVoicePool') as unknown[];
+    expect(initialPool.length).toBeLessThanOrEqual(65);
+    expect(Reflect.get(engine, 'freeVoicePoolCount')).toBe(initialPool.length);
+
+    // Advance ring-buffer head to a non-zero offset (head = 12)
+    for (let i = 0; i < 12; i += 1) {
+      const startIdx = ctx.allSources.length;
+      expect(engine.playOverheat(false)).toBe(true);
+      for (let s = startIdx; s < ctx.allSources.length; s += 1) {
+        ctx.allSources[s]!.triggerEnded();
+      }
+    }
+    expect(Reflect.get(engine, 'freeVoicePoolHead')).toBe(12);
+    expect(Reflect.get(engine, 'freeVoicePoolTail')).toBe(12);
+    expect(Reflect.get(engine, 'freeVoicePoolCount')).toBe(initialPool.length);
+
+    // Allocate 72 concurrent voices (> 65 pre-warmed slots -> triggers lazy acquireVoiceSlot)
+    // playOverheatBlast() uses throttleMs=0 and replaceSameTag=false so all 72 stay concurrently active.
+    const concurrentCount = 72;
+    const voiceSourceRanges: Array<{ start: number; end: number }> = [];
+    for (let i = 0; i < concurrentCount; i += 1) {
+      const start = ctx.allSources.length;
+      expect(engine.playOverheatBlast()).toBe(true);
+      voiceSourceRanges.push({ start, end: ctx.allSources.length });
+    }
+    expect(engine.getTelemetry().activeVoices).toBe(concurrentCount);
+    expect(Reflect.get(engine, 'freeVoicePoolCount')).toBe(0);
+    expect(Reflect.get(engine, 'freeVoicePoolHead')).toBe(12);
+
+    // Snapshot active slot handles in exact release order before triggering end on all 72
+    const activeHandles = (Reflect.get(engine, 'activeVoiceHandles') as unknown[]).slice();
+    expect(activeHandles.length).toBe(concurrentCount);
+
+    // End voices in order 0..71: returns 0..64 wrap around index 12..64..11, return 65 triggers grow while head === 12 !== 0
+    for (let i = 0; i < concurrentCount; i += 1) {
+      const range = voiceSourceRanges[i]!;
+      for (let s = range.start; s < range.end; s += 1) {
+        ctx.allSources[s]!.triggerEnded();
+      }
+    }
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+
+    const grownPool = Reflect.get(engine, 'freeVoicePool') as unknown[];
+    const grownHead = Reflect.get(engine, 'freeVoicePoolHead') as number;
+    const grownTail = Reflect.get(engine, 'freeVoicePoolTail') as number;
+    const grownCount = Reflect.get(engine, 'freeVoicePoolCount') as number;
+
+    expect(grownPool.length).toBeGreaterThanOrEqual(concurrentCount);
+    expect(grownCount).toBe(concurrentCount);
+    expect(grownHead).toBe(0);
+    expect(grownTail).toBe(concurrentCount);
+
+    // Verify exact FIFO order, zero null holes in active range, all nulls outside, zero duplicates
+    const seen = new Set<unknown>();
+    for (let i = 0; i < grownPool.length; i += 1) {
+      const entry = grownPool[i];
+      if (i < concurrentCount) {
+        expect(entry).toBe(activeHandles[i]);
+        expect(seen.has(entry)).toBe(false);
+        seen.add(entry);
+      } else {
+        expect(entry).toBeNull();
+      }
+    }
+
+    // Re-acquiring 72 voices must reuse the exact same handles in FIFO order with 0 new closures
+    const uniqueBeforeReuse = ctx.uniqueOnEndedHandlers.size;
+    for (let i = 0; i < concurrentCount; i += 1) {
+      expect(engine.playOverheatBlast()).toBe(true);
+    }
+    const reacquiredHandles = Reflect.get(engine, 'activeVoiceHandles') as unknown[];
+    expect(reacquiredHandles.length).toBe(concurrentCount);
+    for (let i = 0; i < concurrentCount; i += 1) {
+      expect(reacquiredHandles[i]).toBe(activeHandles[i]);
+    }
+    expect(ctx.uniqueOnEndedHandlers.size).toBe(uniqueBeforeReuse);
+
+    engine.dispose();
+  });
+
+  it('releases legitimate voices under browser-style onended calls, method calls, and null-target Event objects, and ignores post-dispose delayed callbacks', () => {
+    const ctx = new CaptureAudioContext(44100);
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => ctx,
+      maxVoices: 4,
+      seed: 0x41e04,
+    });
+    engine.unlock();
+    ctx.markGraphInitialized();
+
+    // 1. Browser-style dispatch: `this === src` and `ev = { target: src, currentTarget: src }`
+    let srcStart = ctx.allSources.length;
+    let nodeStart = ctx.allVoiceNodes.length;
+    expect(engine.playOverheat(false)).toBe(true);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+    for (let i = srcStart; i < ctx.allSources.length; i += 1) {
+      const src = ctx.allSources[i]!;
+      const handler = src.onended!;
+      expect(typeof handler).toBe('function');
+      Reflect.apply(handler, src, [{ target: src, currentTarget: src }]);
+    }
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+    for (let i = nodeStart; i < ctx.allVoiceNodes.length; i += 1) {
+      expect(ctx.allVoiceNodes[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
+
+    // 2. Method-style invocation: `this === src`, `ev === undefined`
+    srcStart = ctx.allSources.length;
+    nodeStart = ctx.allVoiceNodes.length;
+    expect(engine.playOverheat(false)).toBe(true);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+    for (let i = srcStart; i < ctx.allSources.length; i += 1) {
+      const src = ctx.allSources[i]!;
+      expect(typeof src.onended).toBe('function');
+      Reflect.apply(src.onended!, src, []);
+    }
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+    for (let i = nodeStart; i < ctx.allVoiceNodes.length; i += 1) {
+      expect(ctx.allVoiceNodes[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
+
+    // 3. Undispatched Event object: `{ target: null, currentTarget: null }`
+    srcStart = ctx.allSources.length;
+    nodeStart = ctx.allVoiceNodes.length;
+    expect(engine.playOverheat(false)).toBe(true);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+    for (let i = srcStart; i < ctx.allSources.length; i += 1) {
+      const src = ctx.allSources[i]!;
+      const handler = src.onended!;
+      Reflect.apply(handler, undefined, [{ target: null, currentTarget: null }]);
+    }
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+    for (let i = nodeStart; i < ctx.allVoiceNodes.length; i += 1) {
+      expect(ctx.allVoiceNodes[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
+
+    // 4. Delayed stale onended callbacks fired AFTER dispose() must not throw or repopulate pool/activeVoices
+    srcStart = ctx.allSources.length;
+    expect(engine.playFlareSkitterDetonate(true)).toBe(true);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+    const cachedBeforeDispose = ctx.allSources.slice(srcStart).map((src) => ({
+      src,
+      handler: src.onended!,
+    }));
+    expect(cachedBeforeDispose.length).toBeGreaterThan(0);
+
+    engine.dispose();
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+    expect((Reflect.get(engine, 'freeVoicePool') as unknown[]).length).toBe(0);
+    expect(Reflect.get(engine, 'freeVoicePoolCount')).toBe(0);
+
+    for (const { src, handler } of cachedBeforeDispose) {
+      expect(() =>
+        Reflect.apply(handler, src, [{ target: src, currentTarget: src }]),
+      ).not.toThrow();
+      expect(() => Reflect.apply(handler, undefined, [])).not.toThrow();
+    }
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+    expect((Reflect.get(engine, 'freeVoicePool') as unknown[]).length).toBe(0);
+    expect(Reflect.get(engine, 'freeVoicePoolCount')).toBe(0);
+  });
+
+  it('aborts cleanly without leaking an orphan active voice if dispose() is re-entrantly invoked during source.start()', () => {
+    const ctx = new CaptureAudioContext(44100);
+    let engineRef: ProceduralSoundEngine | null = null;
+    let disposeArmed = false;
+    const origCreateOsc = ctx.createOscillator.bind(ctx);
+    ctx.createOscillator = () => {
+      const osc = origCreateOsc();
+      const origStart = osc.start.bind(osc);
+      osc.start = (when?: number): void => {
+        origStart(when);
+        if (disposeArmed && engineRef !== null) {
+          disposeArmed = false;
+          engineRef.dispose();
+        }
+      };
+      return osc;
+    };
+
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => ctx,
+      maxVoices: 4,
+      seed: 0x41e05,
+    });
+    engineRef = engine;
+    engine.unlock();
+    ctx.markGraphInitialized();
+
+    disposeArmed = true;
+    expect(engine.playOverheat(false)).toBe(false);
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+    expect((Reflect.get(engine, 'freeVoicePool') as unknown[]).length).toBe(0);
+    expect(Reflect.get(engine, 'freeVoicePoolCount')).toBe(0);
   });
 });

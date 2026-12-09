@@ -11,6 +11,7 @@ import type {
   AudioBufferLike,
   AudioBufferSourceNodeLike,
   AudioContextLike,
+  AudioEndedHandler,
   AudioNodeLike,
   AudioParamLike,
   AudioSettings,
@@ -130,7 +131,11 @@ interface BossSpawnAudioRecipe {
     readonly endHz: number;
     readonly q: number;
   };
-  readonly noiseStartHz: number;
+  readonly noiseFilter: {
+    readonly type: BiquadFilterType;
+    readonly startHz: number;
+    readonly q: number;
+  };
 }
 
 const BOSS_SPAWN_RECIPES: Readonly<Record<BossAudioProfile, BossSpawnAudioRecipe>> = {
@@ -138,25 +143,25 @@ const BOSS_SPAWN_RECIPES: Readonly<Record<BossAudioProfile, BossSpawnAudioRecipe
     shape: 'sawtooth',
     freqs: [55, 55.8],
     hornFilter: { type: 'lowpass', startHz: 240, midHz: 620, midRatio: 0.32, endHz: 200, q: 2.0 },
-    noiseStartHz: 320,
+    noiseFilter: { type: 'lowpass', startHz: 320, q: 1.0 },
   },
   molten_siren: {
     shape: 'triangle',
     freqs: [73.4, 74.3],
     hornFilter: { type: 'lowpass', startHz: 320, midHz: 860, midRatio: 0.34, endHz: 260, q: 2.2 },
-    noiseStartHz: 420,
+    noiseFilter: { type: 'lowpass', startHz: 420, q: 1.0 },
   },
   abyss_drone: {
     shape: 'sawtooth',
     freqs: [46, 46.8],
     hornFilter: { type: 'lowpass', startHz: 190, midHz: 520, midRatio: 0.3, endHz: 155, q: 2.4 },
-    noiseStartHz: 260,
+    noiseFilter: { type: 'lowpass', startHz: 260, q: 1.0 },
   },
   finale_brass_choir: {
     shape: 'sawtooth',
     freqs: [36.7, 73.4],
     hornFilter: { type: 'lowpass', startHz: 280, midHz: 780, midRatio: 0.32, endHz: 220, q: 2.1 },
-    noiseStartHz: 360,
+    noiseFilter: { type: 'lowpass', startHz: 360, q: 1.0 },
   },
 };
 
@@ -274,20 +279,20 @@ interface GlobalAudioScope {
   readonly webkitAudioContext?: AudioContextConstructorLike;
 }
 
-type ScheduledSourceEntry =
-  | {
-      readonly kind: 'oscillator';
-      readonly source: OscillatorNodeLike;
-      readonly startTime: number;
-      readonly stopTime: number;
-    }
-  | {
-      readonly kind: 'buffer';
-      readonly source: AudioBufferSourceNodeLike;
-      readonly startTime: number;
-      readonly stopTime: number;
-      readonly bufferOffset: number;
-    };
+const INITIAL_POOLED_NODES_PER_VOICE = 8;
+const INITIAL_POOLED_SOURCES_PER_VOICE = 4;
+const MAX_INITIAL_VOICE_POOL_CAPACITY = 65;
+
+interface PooledScheduledSource {
+  kind: 'oscillator' | 'buffer';
+  source: OscillatorNodeLike | AudioBufferSourceNodeLike | null;
+  startTime: number;
+  stopTime: number;
+  bufferOffset: number;
+  ended: boolean;
+  generation: number;
+  readonly onEndedHandler: AudioEndedHandler;
+}
 
 type VoicePriority = 1 | 2 | 3 | 4;
 
@@ -297,6 +302,131 @@ interface ActiveVoiceHandle {
   readonly startedAtSec: number;
   readonly expiresAtSec: number;
   release(stopSources?: boolean): void;
+}
+
+function createPooledScheduledSource(slot: PooledVoiceHandle): PooledScheduledSource {
+  const entry: PooledScheduledSource = {
+    kind: 'oscillator',
+    source: null,
+    startTime: 0,
+    stopTime: 0,
+    bufferOffset: 0,
+    ended: true,
+    generation: 0,
+    onEndedHandler(this: unknown, ev?: unknown): void {
+      if (
+        !slot.active ||
+        entry.ended ||
+        entry.source === null ||
+        entry.generation !== slot.generation
+      ) {
+        return;
+      }
+      if (this !== undefined && this !== null && this !== entry.source) {
+        return;
+      }
+      if (ev !== undefined && ev !== null && typeof ev === 'object') {
+        const evObj = ev as { readonly target?: unknown; readonly currentTarget?: unknown };
+        if (
+          (evObj.target !== undefined && evObj.target !== null && evObj.target !== entry.source) ||
+          (evObj.currentTarget !== undefined &&
+            evObj.currentTarget !== null &&
+            evObj.currentTarget !== entry.source)
+        ) {
+          return;
+        }
+      }
+      entry.ended = true;
+      const src = entry.source;
+      entry.source = null;
+      src.onended = null;
+      safeDisconnect(src);
+      slot.remainingSources -= 1;
+      if (slot.remainingSources <= 0) {
+        slot.release(false);
+      }
+    },
+  };
+  return entry;
+}
+
+class PooledVoiceHandle implements ActiveVoiceHandle {
+  tag = '';
+  priority: VoicePriority = 1;
+  startedAtSec = 0;
+  expiresAtSec = 0;
+  active = false;
+  inPool = false;
+  generation = 0;
+  remainingSources = 0;
+  nodeCount = 0;
+  sourceCount = 0;
+  readonly nodes: (AudioNodeLike | null)[] = [];
+  readonly sources: PooledScheduledSource[] = [];
+  readonly release: (stopSources?: boolean) => void;
+
+  constructor(onRelease: (slot: PooledVoiceHandle, stopSources: boolean) => void) {
+    for (let i = 0; i < INITIAL_POOLED_NODES_PER_VOICE; i += 1) {
+      this.nodes.push(null);
+    }
+    for (let i = 0; i < INITIAL_POOLED_SOURCES_PER_VOICE; i += 1) {
+      this.sources.push(createPooledScheduledSource(this));
+    }
+    this.release = (stopSources = false): void => {
+      onRelease(this, stopSources);
+    };
+  }
+
+  addNode(node: AudioNodeLike): void {
+    const idx = this.nodeCount;
+    if (idx < this.nodes.length) {
+      this.nodes[idx] = node;
+    } else {
+      this.nodes.push(node);
+    }
+    this.nodeCount = idx + 1;
+  }
+
+  addOscillatorSource(source: OscillatorNodeLike, startTime: number, stopTime: number): void {
+    const idx = this.sourceCount;
+    let entry: PooledScheduledSource;
+    if (idx < this.sources.length) {
+      entry = this.sources[idx]!;
+    } else {
+      entry = createPooledScheduledSource(this);
+      this.sources.push(entry);
+    }
+    entry.kind = 'oscillator';
+    entry.source = source;
+    entry.startTime = startTime;
+    entry.stopTime = stopTime;
+    entry.bufferOffset = 0;
+    entry.ended = true;
+    this.sourceCount = idx + 1;
+  }
+
+  addBufferSource(
+    source: AudioBufferSourceNodeLike,
+    startTime: number,
+    stopTime: number,
+    bufferOffset: number,
+  ): void {
+    const idx = this.sourceCount;
+    let entry: PooledScheduledSource;
+    if (idx < this.sources.length) {
+      entry = this.sources[idx]!;
+    } else {
+      entry = createPooledScheduledSource(this);
+      this.sources.push(entry);
+    }
+    entry.kind = 'buffer';
+    entry.source = source;
+    entry.startTime = startTime;
+    entry.stopTime = stopTime;
+    entry.bufferOffset = bufferOffset;
+    entry.ended = true;
+    this.sourceCount = idx + 1;
+  }
 }
 
 interface MutablePreparedVoiceSlot {
@@ -585,6 +715,13 @@ export class ProceduralSoundEngine {
   private throttledCount = 0;
 
   private readonly activeVoiceHandles: ActiveVoiceHandle[] = [];
+  private freeVoicePool: (PooledVoiceHandle | null)[] = [];
+  private freeVoicePoolHead = 0;
+  private freeVoicePoolTail = 0;
+  private freeVoicePoolCount = 0;
+  private readonly onVoiceSlotRelease = (slot: PooledVoiceHandle, stopSources: boolean): void => {
+    this.releaseVoiceSlot(slot, stopSources);
+  };
   private readonly lastPlayedMs = new Map<string, number>();
   private readonly preparedSlotScratch: MutablePreparedVoiceSlot = {
     throttleKey: '',
@@ -682,6 +819,16 @@ export class ProceduralSoundEngine {
     const rawSeed = options.seed ?? DEFAULT_AUDIO_SEED;
     this.baseSeed = hashSeed(rawSeed);
     this.rngState = this.baseSeed;
+
+    const initialPoolCapacity = Math.min(this.maxVoices + 1, MAX_INITIAL_VOICE_POOL_CAPACITY);
+    for (let i = 0; i < initialPoolCapacity; i += 1) {
+      const slot = new PooledVoiceHandle(this.onVoiceSlotRelease);
+      slot.inPool = true;
+      this.freeVoicePool.push(slot);
+    }
+    this.freeVoicePoolHead = 0;
+    this.freeVoicePoolTail = 0;
+    this.freeVoicePoolCount = initialPoolCapacity;
   }
 
   get settings(): AudioSettings {
@@ -2397,16 +2544,15 @@ export class ProceduralSoundEngine {
     const durationSec = recipe.durationSec;
     const attackSec = recipe.attackSec;
 
-    const nodes: AudioNodeLike[] = [];
-    const scheduledSources: ScheduledSourceEntry[] = [];
+    const voiceSlot = this.acquireVoiceSlot();
 
     try {
       const hornFilter = ctx.createBiquadFilter();
-      nodes.push(hornFilter);
+      voiceSlot.addNode(hornFilter);
       this.configureFilter(hornFilter, recipe.hornFilter, now, durationSec);
 
       const hornGain = ctx.createGain();
-      nodes.push(hornGain);
+      voiceSlot.addNode(hornGain);
       const hornEnd = this.scheduleADREnvelope(
         hornGain.gain,
         now,
@@ -2426,20 +2572,15 @@ export class ProceduralSoundEngine {
         osc.frequency.value = clampedHz;
         osc.frequency.setValueAtTime(clampedHz, now);
         osc.connect(hornFilter);
-        scheduledSources.push({
-          kind: 'oscillator',
-          source: osc,
-          startTime: now,
-          stopTime: hornEnd + STOP_PAD_SEC,
-        });
+        voiceSlot.addOscillatorSource(osc, now, hornEnd + STOP_PAD_SEC);
       }
 
       const airFilter = ctx.createBiquadFilter();
-      nodes.push(airFilter);
+      voiceSlot.addNode(airFilter);
       this.configureFilter(airFilter, recipe.airFilter, now, durationSec);
 
       const airGain = ctx.createGain();
-      nodes.push(airGain);
+      voiceSlot.addNode(airGain);
       const airEnd = this.scheduleADREnvelope(
         airGain.gain,
         now,
@@ -2456,23 +2597,17 @@ export class ProceduralSoundEngine {
       airFilter.connect(airGain);
       airGain.connect(voiceBus);
 
-      scheduledSources.push({
-        kind: 'buffer',
-        source: airSource,
-        startTime: now,
-        stopTime: airEnd + STOP_PAD_SEC,
-        bufferOffset: this.nextBufferOffset(pinkBuffer),
-      });
+      voiceSlot.addBufferSource(
+        airSource,
+        now,
+        airEnd + STOP_PAD_SEC,
+        this.nextBufferOffset(pinkBuffer),
+      );
 
-      return this.commitVoice(scheduledSources, nodes, slot);
+      return this.commitVoice(voiceSlot, slot);
     } catch {
       this.preparedSlotScratch.preemptCandidate = null;
-      for (const entry of scheduledSources) {
-        safeDisconnect(entry.source);
-      }
-      for (const node of nodes) {
-        safeDisconnect(node);
-      }
+      this.abortVoiceSlot(voiceSlot, 0);
       return false;
     }
   }
@@ -2502,16 +2637,15 @@ export class ProceduralSoundEngine {
     const attackSec = 0.22;
     const sustainSec = 0.9;
 
-    const nodes: AudioNodeLike[] = [];
-    const scheduledSources: ScheduledSourceEntry[] = [];
+    const voiceSlot = this.acquireVoiceSlot();
 
     try {
       const hornFilter = ctx.createBiquadFilter();
-      nodes.push(hornFilter);
+      voiceSlot.addNode(hornFilter);
       this.configureFilter(hornFilter, recipe.hornFilter, now, durationSec);
 
       const hornGain = ctx.createGain();
-      nodes.push(hornGain);
+      voiceSlot.addNode(hornGain);
       const hornEnd = this.scheduleADREnvelope(
         hornGain.gain,
         now,
@@ -2531,24 +2665,15 @@ export class ProceduralSoundEngine {
         osc.frequency.value = clampedHz;
         osc.frequency.setValueAtTime(clampedHz, now);
         osc.connect(hornFilter);
-        scheduledSources.push({
-          kind: 'oscillator',
-          source: osc,
-          startTime: now,
-          stopTime: hornEnd + STOP_PAD_SEC,
-        });
+        voiceSlot.addOscillatorSource(osc, now, hornEnd + STOP_PAD_SEC);
       }
 
       const noiseFilter = ctx.createBiquadFilter();
-      nodes.push(noiseFilter);
-      this.configureFilter(noiseFilter, {
-        type: 'lowpass',
-        startHz: recipe.noiseStartHz,
-        q: 1.0,
-      }, now, durationSec);
+      voiceSlot.addNode(noiseFilter);
+      this.configureFilter(noiseFilter, recipe.noiseFilter, now, durationSec);
 
       const noiseGain = ctx.createGain();
-      nodes.push(noiseGain);
+      voiceSlot.addNode(noiseGain);
       const noiseEnd = this.scheduleADREnvelope(
         noiseGain.gain,
         now,
@@ -2565,23 +2690,17 @@ export class ProceduralSoundEngine {
       noiseFilter.connect(noiseGain);
       noiseGain.connect(voiceBus);
 
-      scheduledSources.push({
-        kind: 'buffer',
-        source: noiseSource,
-        startTime: now,
-        stopTime: noiseEnd + STOP_PAD_SEC,
-        bufferOffset: this.nextBufferOffset(pinkBuffer),
-      });
+      voiceSlot.addBufferSource(
+        noiseSource,
+        now,
+        noiseEnd + STOP_PAD_SEC,
+        this.nextBufferOffset(pinkBuffer),
+      );
 
-      return this.commitVoice(scheduledSources, nodes, slot);
+      return this.commitVoice(voiceSlot, slot);
     } catch {
       this.preparedSlotScratch.preemptCandidate = null;
-      for (const entry of scheduledSources) {
-        safeDisconnect(entry.source);
-      }
-      for (const node of nodes) {
-        safeDisconnect(node);
-      }
+      this.abortVoiceSlot(voiceSlot, 0);
       return false;
     }
   }
@@ -4663,6 +4782,7 @@ export class ProceduralSoundEngine {
     }
     this.activeVoiceHandles.length = 0;
     this.preparedSlotScratch.preemptCandidate = null;
+    this.clearVoicePool();
     this.lastPlayedMs.clear();
 
     const ctxToClose = this.ctx;
@@ -5159,6 +5279,173 @@ export class ProceduralSoundEngine {
     flt.q = filterQ;
   }
 
+  private acquireVoiceSlot(): PooledVoiceHandle {
+    if (this.freeVoicePoolCount > 0) {
+      const pool = this.freeVoicePool;
+      const slot = pool[this.freeVoicePoolHead]!;
+      pool[this.freeVoicePoolHead] = null;
+      this.freeVoicePoolHead += 1;
+      if (this.freeVoicePoolHead >= pool.length) {
+        this.freeVoicePoolHead = 0;
+      }
+      this.freeVoicePoolCount -= 1;
+      slot.inPool = false;
+      slot.active = false;
+      slot.nodeCount = 0;
+      slot.sourceCount = 0;
+      slot.remainingSources = 0;
+      slot.tag = '';
+      return slot;
+    }
+    return new PooledVoiceHandle(this.onVoiceSlotRelease);
+  }
+
+  private returnVoiceSlotToPool(slot: PooledVoiceHandle): void {
+    if (slot.inPool || slot.active) {
+      return;
+    }
+    let pool = this.freeVoicePool;
+    if (this.freeVoicePoolCount >= pool.length) {
+      const oldLen = pool.length;
+      const newLen = Math.max(2, oldLen * 2);
+      const nextPool: (PooledVoiceHandle | null)[] = [];
+      for (let i = 0; i < this.freeVoicePoolCount; i += 1) {
+        const idx = (this.freeVoicePoolHead + i) % oldLen;
+        nextPool.push(pool[idx] ?? null);
+      }
+      for (let i = this.freeVoicePoolCount; i < newLen; i += 1) {
+        nextPool.push(null);
+      }
+      this.freeVoicePool = nextPool;
+      this.freeVoicePoolHead = 0;
+      this.freeVoicePoolTail = this.freeVoicePoolCount;
+      pool = nextPool;
+    }
+    slot.inPool = true;
+    pool[this.freeVoicePoolTail] = slot;
+    this.freeVoicePoolTail += 1;
+    if (this.freeVoicePoolTail >= pool.length) {
+      this.freeVoicePoolTail = 0;
+    }
+    this.freeVoicePoolCount += 1;
+  }
+
+  private releaseVoiceSlot(slot: PooledVoiceHandle, stopSources: boolean): void {
+    if (!slot.active) {
+      return;
+    }
+    slot.active = false;
+    slot.generation += 1;
+    slot.remainingSources = 0;
+    this.removeActiveVoiceHandle(slot);
+
+    const sourceCount = slot.sourceCount;
+    const sources = slot.sources;
+    for (let i = 0; i < sourceCount; i += 1) {
+      const entry = sources[i]!;
+      entry.ended = true;
+      const src = entry.source;
+      entry.source = null;
+      if (src !== null) {
+        src.onended = null;
+        if (stopSources) {
+          safeStop(src);
+        }
+        safeDisconnect(src);
+      }
+    }
+    slot.sourceCount = 0;
+
+    const nodeCount = slot.nodeCount;
+    const nodes = slot.nodes;
+    for (let i = 0; i < nodeCount; i += 1) {
+      const node = nodes[i];
+      nodes[i] = null;
+      if (node !== null && node !== undefined) {
+        safeDisconnect(node);
+      }
+    }
+    slot.nodeCount = 0;
+    slot.tag = '';
+
+    if (this.disposed) {
+      slot.nodes.length = 0;
+      slot.sources.length = 0;
+    } else {
+      this.returnVoiceSlotToPool(slot);
+    }
+  }
+
+  private abortVoiceSlot(slot: PooledVoiceHandle, startedCount: number): void {
+    if (slot.inPool) {
+      return;
+    }
+    if (slot.active) {
+      this.releaseVoiceSlot(slot, true);
+      return;
+    }
+
+    slot.generation += 1;
+    slot.remainingSources = 0;
+
+    const sourceCount = slot.sourceCount;
+    const sources = slot.sources;
+    for (let i = 0; i < sourceCount; i += 1) {
+      const entry = sources[i]!;
+      entry.ended = true;
+      const src = entry.source;
+      entry.source = null;
+      if (src !== null) {
+        src.onended = null;
+        if (i < startedCount) {
+          safeStop(src);
+        }
+        safeDisconnect(src);
+      }
+    }
+    slot.sourceCount = 0;
+
+    const nodeCount = slot.nodeCount;
+    const nodes = slot.nodes;
+    for (let i = 0; i < nodeCount; i += 1) {
+      const node = nodes[i];
+      nodes[i] = null;
+      if (node !== null && node !== undefined) {
+        safeDisconnect(node);
+      }
+    }
+    slot.nodeCount = 0;
+    slot.tag = '';
+
+    if (this.disposed) {
+      slot.nodes.length = 0;
+      slot.sources.length = 0;
+    } else {
+      this.returnVoiceSlotToPool(slot);
+    }
+  }
+
+  private clearVoicePool(): void {
+    const pool = this.freeVoicePool;
+    for (let i = 0; i < pool.length; i += 1) {
+      const slot = pool[i];
+      if (slot !== null && slot !== undefined) {
+        slot.inPool = false;
+        slot.active = false;
+        slot.nodeCount = 0;
+        slot.sourceCount = 0;
+        slot.remainingSources = 0;
+        slot.nodes.length = 0;
+        slot.sources.length = 0;
+        pool[i] = null;
+      }
+    }
+    pool.length = 0;
+    this.freeVoicePoolHead = 0;
+    this.freeVoicePoolTail = 0;
+    this.freeVoicePoolCount = 0;
+  }
+
   private renderVoice(
     tones: readonly ToneLayerSpec[],
     noises: readonly NoiseLayerSpec[],
@@ -5172,11 +5459,11 @@ export class ProceduralSoundEngine {
     }
 
     const baseTime = slot.nowSec;
-    const nodes: AudioNodeLike[] = [];
-    const scheduledSources: ScheduledSourceEntry[] = [];
+    const voiceSlot = this.acquireVoiceSlot();
 
     try {
-      for (const tone of tones) {
+      for (let i = 0; i < tones.length; i += 1) {
+        const tone = tones[i]!;
         const offset =
           tone.startOffsetSec !== undefined && Number.isFinite(tone.startOffsetSec)
             ? Math.max(0, tone.startOffsetSec)
@@ -5187,7 +5474,7 @@ export class ProceduralSoundEngine {
         this.scheduleFreqParam(osc.frequency, startTime, tone.durationSec, tone.startHz, tone.endHz);
 
         const gainNode = ctx.createGain();
-        nodes.push(gainNode);
+        voiceSlot.addNode(gainNode);
         const endTime = this.scheduleADREnvelope(
           gainNode.gain,
           startTime,
@@ -5199,7 +5486,7 @@ export class ProceduralSoundEngine {
 
         if (tone.filter) {
           const filter = ctx.createBiquadFilter();
-          nodes.push(filter);
+          voiceSlot.addNode(filter);
           this.configureFilter(filter, tone.filter, startTime, tone.durationSec);
           osc.connect(filter);
           filter.connect(gainNode);
@@ -5208,15 +5495,11 @@ export class ProceduralSoundEngine {
         }
 
         gainNode.connect(voiceBus);
-        scheduledSources.push({
-          kind: 'oscillator',
-          source: osc,
-          startTime,
-          stopTime: endTime + STOP_PAD_SEC,
-        });
+        voiceSlot.addOscillatorSource(osc, startTime, endTime + STOP_PAD_SEC);
       }
 
-      for (const noise of noises) {
+      for (let i = 0; i < noises.length; i += 1) {
+        const noise = noises[i]!;
         const buffer = noise.color === 'pink' ? this.pinkNoiseBuffer : this.whiteNoiseBuffer;
         if (!buffer) {
           continue;
@@ -5231,11 +5514,11 @@ export class ProceduralSoundEngine {
         source.loop = true;
 
         const filter = ctx.createBiquadFilter();
-        nodes.push(filter);
+        voiceSlot.addNode(filter);
         this.configureFilter(filter, noise.filter, startTime, noise.durationSec);
 
         const gainNode = ctx.createGain();
-        nodes.push(gainNode);
+        voiceSlot.addNode(gainNode);
         const endTime = this.scheduleADREnvelope(
           gainNode.gain,
           startTime,
@@ -5249,67 +5532,55 @@ export class ProceduralSoundEngine {
         filter.connect(gainNode);
         gainNode.connect(voiceBus);
 
-        scheduledSources.push({
-          kind: 'buffer',
+        voiceSlot.addBufferSource(
           source,
           startTime,
-          stopTime: endTime + STOP_PAD_SEC,
-          bufferOffset: this.nextBufferOffset(buffer),
-        });
+          endTime + STOP_PAD_SEC,
+          this.nextBufferOffset(buffer),
+        );
       }
 
-      return this.commitVoice(scheduledSources, nodes, slot);
+      return this.commitVoice(voiceSlot, slot);
     } catch {
       this.preparedSlotScratch.preemptCandidate = null;
-      for (const entry of scheduledSources) {
-        safeDisconnect(entry.source);
-      }
-      for (const node of nodes) {
-        safeDisconnect(node);
-      }
+      this.abortVoiceSlot(voiceSlot, 0);
       return false;
     }
   }
 
-  private commitVoice(
-    scheduledSources: readonly ScheduledSourceEntry[],
-    nodes: readonly AudioNodeLike[],
-    slot: PreparedVoiceSlot,
-  ): boolean {
+  private commitVoice(voiceSlot: PooledVoiceHandle, slot: PreparedVoiceSlot): boolean {
     const preemptCandidate = slot.preemptCandidate;
     this.preparedSlotScratch.preemptCandidate = null;
 
-    if (scheduledSources.length === 0) {
-      for (const node of nodes) {
-        safeDisconnect(node);
-      }
+    const sourceCount = voiceSlot.sourceCount;
+    if (sourceCount === 0 || this.disposed) {
+      this.abortVoiceSlot(voiceSlot, 0);
       return false;
     }
 
-    const startedSources: ScheduledSourceEntry[] = [];
+    let startedCount = 0;
     try {
-      for (const entry of scheduledSources) {
-        if (entry.kind === 'buffer') {
-          entry.source.start(entry.startTime, entry.bufferOffset);
-        } else {
-          entry.source.start(entry.startTime);
+      for (let i = 0; i < sourceCount; i += 1) {
+        const entry = voiceSlot.sources[i]!;
+        const source = entry.source;
+        if (source === null) {
+          continue;
         }
-        startedSources.push(entry);
-        entry.source.stop(entry.stopTime);
+        if (entry.kind === 'buffer') {
+          (source as AudioBufferSourceNodeLike).start(entry.startTime, entry.bufferOffset);
+        } else {
+          source.start(entry.startTime);
+        }
+        startedCount = i + 1;
+        source.stop(entry.stopTime);
       }
     } catch {
-      for (const entry of startedSources) {
-        entry.source.onended = null;
-        safeStop(entry.source);
-        safeDisconnect(entry.source);
-      }
-      for (const entry of scheduledSources) {
-        entry.source.onended = null;
-        safeDisconnect(entry.source);
-      }
-      for (const node of nodes) {
-        safeDisconnect(node);
-      }
+      this.abortVoiceSlot(voiceSlot, startedCount);
+      return false;
+    }
+
+    if (this.disposed) {
+      this.abortVoiceSlot(voiceSlot, sourceCount);
       return false;
     }
 
@@ -5317,73 +5588,55 @@ export class ProceduralSoundEngine {
       preemptCandidate.release(true);
     }
 
+    if (this.disposed) {
+      this.abortVoiceSlot(voiceSlot, sourceCount);
+      return false;
+    }
+
     if (this.activeVoiceHandles.length >= this.maxVoices) {
-      for (const entry of scheduledSources) {
-        entry.source.onended = null;
-        safeStop(entry.source);
-        safeDisconnect(entry.source);
-      }
-      for (const node of nodes) {
-        safeDisconnect(node);
-      }
+      this.abortVoiceSlot(voiceSlot, sourceCount);
       this.throttledCount += 1;
       return false;
     }
 
     let maxStopTime = 0;
-    for (const entry of scheduledSources) {
-      if (entry.stopTime > maxStopTime) {
-        maxStopTime = entry.stopTime;
+    for (let i = 0; i < sourceCount; i += 1) {
+      const stopTime = voiceSlot.sources[i]!.stopTime;
+      if (stopTime > maxStopTime) {
+        maxStopTime = stopTime;
       }
     }
 
-    let released = false;
-    let remainingSources = scheduledSources.length;
+    const generation = voiceSlot.generation + 1;
+    voiceSlot.generation = generation;
+    voiceSlot.tag = slot.throttleKey;
+    voiceSlot.priority = slot.priority;
+    voiceSlot.startedAtSec = slot.nowSec;
+    voiceSlot.expiresAtSec = maxStopTime + VOICE_EXPIRY_MARGIN_SEC;
+    voiceSlot.remainingSources = sourceCount;
+    voiceSlot.active = true;
 
-    const handle: ActiveVoiceHandle = {
-      tag: slot.throttleKey,
-      priority: slot.priority,
-      startedAtSec: slot.nowSec,
-      expiresAtSec: maxStopTime + VOICE_EXPIRY_MARGIN_SEC,
-      release: (stopSources = false) => {
-        if (released) {
-          return;
-        }
-        released = true;
-        this.removeActiveVoiceHandle(handle);
-        for (const entry of scheduledSources) {
-          entry.source.onended = null;
-          if (stopSources) {
-            safeStop(entry.source);
-          }
-          safeDisconnect(entry.source);
-        }
-        for (const node of nodes) {
-          safeDisconnect(node);
-        }
-      },
-    };
-
-    this.activeVoiceHandles.push(handle);
+    this.activeVoiceHandles.push(voiceSlot);
     this.playedCount += 1;
     if (slot.throttleMs > 0) {
       this.lastPlayedMs.set(slot.throttleKey, slot.nowMs);
     }
 
-    for (const entry of scheduledSources) {
-      let sourceEnded = false;
-      entry.source.onended = () => {
-        if (sourceEnded || released) {
-          return;
-        }
-        sourceEnded = true;
-        entry.source.onended = null;
-        safeDisconnect(entry.source);
-        remainingSources -= 1;
-        if (remainingSources <= 0) {
-          handle.release(false);
-        }
-      };
+    for (let i = 0; i < sourceCount; i += 1) {
+      const entry = voiceSlot.sources[i]!;
+      entry.ended = false;
+      entry.generation = generation;
+    }
+
+    for (let i = 0; i < sourceCount; i += 1) {
+      if (!voiceSlot.active || voiceSlot.generation !== generation) {
+        break;
+      }
+      const entry = voiceSlot.sources[i]!;
+      const src = entry.source;
+      if (src !== null) {
+        src.onended = entry.onEndedHandler;
+      }
     }
 
     return true;
