@@ -28,6 +28,7 @@ import {
   discoverReleaseGateTestFiles,
   formatReleasePipelineReport,
   parseReleaseCliArgs,
+  runReleaseCli,
   runReleasePipeline,
 } from '../tools/release/cli.ts';
 import {
@@ -44,6 +45,7 @@ import {
 import { computeInventoryManifestSha256 } from '../tools/release/repro.ts';
 import { resolveBuildIdentity } from '../tools/release/version.ts';
 import {
+  createChromeStderrTracker,
   findLatestReleaseZip,
   isExpectedJsBundleUrl,
   isLeakedSameOriginSubpathRequest,
@@ -894,6 +896,26 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       expect(() => readZipEntries(sneakyBuf)).toThrow(
         /Failed to inflate ZIP directory entry|Invalid non-empty directory entry/,
       );
+
+      // Directory-mode entry missing trailing "/" and trailing "/" carrying regular-file UNIX mode must be rejected
+      const dirModeNoSlash = new Uint8Array(buf);
+      const dirNoSlashDv = new DataView(dirModeNoSlash.buffer);
+      // Entry 2 ("assets/app.js") given UNIX directory mode 0o040755 without trailing "/"
+      dirNoSlashDv.setUint32(cdOffset + cd1Len + 38, (0o040755 << 16) >>> 0, true);
+      expect(() => readZipEntries(dirModeNoSlash)).toThrow(/directory-mode entry.*missing trailing/);
+
+      const dirPathRegMode = new Uint8Array(buf);
+      const dirRegDv = new DataView(dirPathRegMode.buffer);
+      // Entry 1 ("assets/") given UNIX regular-file mode 0o100644
+      dirRegDv.setUint32(cdOffset + 38, (0o100644 << 16) >>> 0, true);
+      expect(() => readZipEntries(dirPathRegMode)).toThrow(/directory path.*regular-file UNIX mode/);
+
+      // Entry 2 ("assets/app.js") given Windows/NTFS DOS directory attr 0x10 (hostOs=10) without trailing "/"
+      const dosDirNoSlash = new Uint8Array(buf);
+      const dosDirDv = new DataView(dosDirNoSlash.buffer);
+      dosDirDv.setUint16(cdOffset + cd1Len + 4, (10 << 8) | 20, true);
+      dosDirDv.setUint32(cdOffset + cd1Len + 38, 0x10, true);
+      expect(() => readZipEntries(dosDirNoSlash)).toThrow(/directory-mode entry.*missing trailing/);
     }
 
     // [DEF-12c] extractZipSafe must not create destDir when archive validation fails
@@ -1082,13 +1104,25 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         }),
       ).toThrow(/symlinks or special files/);
 
-      // [DEF-03] Symlinked CHECKSUMS.sha256 pointing outside package directory is rejected
+      // [DEF-03] Symlink/junction CHECKSUMS.sha256 pointing outside package directory is unconditionally rejected (works unprivileged on Windows via junction)
       const linkedManifestDir = join(repoDir, 'pkg-linked-checksums');
       mkdirSync(linkedManifestDir, { recursive: true });
       writeFileSync(join(linkedManifestDir, 'index.html'), '<html></html>', 'utf8');
-      const externalManifest = join(repoDir, 'external-checksums.sha256');
+      symlinkSync(
+        outsideSecret,
+        join(linkedManifestDir, CHECKSUMS_FILENAME),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      const junctionManifestRes = verifyDirectoryChecksums(linkedManifestDir);
+      expect(junctionManifestRes.ok).toBe(false);
+      expect(junctionManifestRes.errors.some((e) => e.includes('Unsafe symlink'))).toBe(true);
+
+      // Case-mismatched checksum manifest filename (e.g. lowercase checksums.sha256 on Windows NTFS) must fail deterministically
+      const wrongCaseManifestDir = join(repoDir, 'pkg-lowercase-checksums');
+      mkdirSync(wrongCaseManifestDir, { recursive: true });
+      writeFileSync(join(wrongCaseManifestDir, 'index.html'), '<html></html>', 'utf8');
       writeFileSync(
-        externalManifest,
+        join(wrongCaseManifestDir, CHECKSUMS_FILENAME.toLowerCase()),
         formatChecksumsFile([
           {
             relativePath: 'index.html',
@@ -1097,21 +1131,27 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         ]),
         'utf8',
       );
-      let fileSymlinkCreated = false;
-      try {
-        symlinkSync(externalManifest, join(linkedManifestDir, CHECKSUMS_FILENAME), 'file');
-        fileSymlinkCreated = true;
-      } catch {
-        // File symlinks may require elevated privileges on restricted Windows hosts
-      }
-      if (fileSymlinkCreated) {
-        const symlinkManifestRes = verifyDirectoryChecksums(linkedManifestDir);
-        expect(symlinkManifestRes.ok).toBe(false);
-        expect(symlinkManifestRes.errors.some((e) => e.includes('Unsafe symlink'))).toBe(true);
-      }
+      const wrongCaseRes = verifyDirectoryChecksums(wrongCaseManifestDir);
+      expect(wrongCaseRes.ok).toBe(false);
+      expect(wrongCaseRes.errors.some((e) => e.includes('Missing checksum manifest'))).toBe(true);
 
-      // Invalid checksumsFileName values must be rejected deterministically
-      for (const badName of ['', '.', '..', '../CHECKSUMS.sha256', 'sub/CHECKSUMS.sha256']) {
+      // parseChecksumsFile rejects Windows drive prefixes and ASCII control chars
+      expect(() => parseChecksumsFile(`${'a'.repeat(64)}  C:/Windows/win.ini\n`)).toThrow(
+        /Unsafe path in CHECKSUMS\.sha256/,
+      );
+      expect(() => parseChecksumsFile(`${'a'.repeat(64)}  bad\x07path.js\n`)).toThrow(
+        /Unsafe path in CHECKSUMS\.sha256/,
+      );
+
+      // Invalid checksumsFileName values (including drive-relative Windows paths) must be rejected deterministically
+      for (const badName of [
+        '',
+        '.',
+        '..',
+        '../CHECKSUMS.sha256',
+        'sub/CHECKSUMS.sha256',
+        'C:CHECKSUMS.sha256',
+      ]) {
         const badNameRes = verifyDirectoryChecksums(pkg.stageDir, badName);
         expect(badNameRes.ok).toBe(false);
         expect(badNameRes.errors.some((e) => e.includes('Invalid checksum manifest filename'))).toBe(
@@ -1119,7 +1159,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         );
       }
 
-      // [DEF-10 & DEF-13a] Pure URL prefix / origin / DevTools endpoint helpers
+      // [DEF-10 & DEF-13a] Pure URL prefix / origin / port-80 normalization / >16 KiB Chrome stderr DevTools endpoint tracker
       expect(
         isExpectedJsBundleUrl(
           'http://127.0.0.1:16819/assets/index-abc.js?v=1',
@@ -1128,8 +1168,8 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       ).toBe(true);
       expect(
         isExpectedJsBundleUrl(
-          'http://127.0.0.1:16819/ashtide-playtest/assets/chunk.mjs',
-          'http://127.0.0.1:16819/ashtide-playtest/assets/',
+          'http://127.0.0.1/ashtide-playtest/assets/chunk.mjs',
+          'http://127.0.0.1:80/ashtide-playtest/assets/',
         ),
       ).toBe(true);
       expect(
@@ -1147,6 +1187,20 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       ).toBe(true);
       expect(
         isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1/ashtide-playtest/assets/app.js',
+          'http://127.0.0.1:80',
+          'http://127.0.0.1:80/ashtide-playtest/',
+        ),
+      ).toBe(false);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1/assets/leak-port80.js',
+          'http://127.0.0.1:80',
+          'http://127.0.0.1:80/ashtide-playtest/',
+        ),
+      ).toBe(true);
+      expect(
+        isLeakedSameOriginSubpathRequest(
           'http://127.0.0.1:16819/assets/other.js',
           'http://127.0.0.1:1681',
           'http://127.0.0.1:1681/ashtide-playtest/',
@@ -1159,6 +1213,46 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         parseDevToolsEndpoint('DevTools listening on ws://127.0.0.1:45123/devtools/browser/abc'),
       ).toEqual({ host: '127.0.0.1', port: 45123 });
       expect(parseDevToolsEndpoint('unrelated stderr output')).toBeNull();
+
+      // Chrome stderr tracker finds DevTools endpoint even after >24 KiB noise and split across chunk boundaries
+      const tracker = createChromeStderrTracker(16_384);
+      expect(tracker.push('X'.repeat(24_000))).toBeNull();
+      expect(tracker.push('DevTools listening on ws://127.0.0.1:')).toBeNull();
+      expect(tracker.push('51234/devtools/browser/xyz\n')).toEqual({
+        host: '127.0.0.1',
+        port: 51234,
+      });
+      expect(tracker.getTail().length).toBeLessThanOrEqual(16_384);
+
+      // runVerifyCli --json emits valid structured JSON for BOTH passing ZIP and corrupt ZIP (exit 1)
+      const corruptZipPath = join(repoDir, 'corrupt-playable.zip');
+      writeFileSync(corruptZipPath, new Uint8Array([1, 2, 3, 4]), 'utf8');
+      const capturedLogs: string[] = [];
+      const origConsoleLog = console.log;
+      console.log = (...args: unknown[]) => {
+        capturedLogs.push(args.map(String).join(' '));
+      };
+      let okVerifyExit = 1;
+      let corruptVerifyExit = 0;
+      try {
+        okVerifyExit = await runVerifyCli([`--zip=${pkg.zipPath}`, '--skip-browser', '--json'], repoDir);
+        const okParsed = JSON.parse(capturedLogs.join('\n')) as { readonly ok: boolean; readonly checksumsOk: boolean };
+        expect(okParsed.ok).toBe(true);
+        expect(okParsed.checksumsOk).toBe(true);
+
+        capturedLogs.length = 0;
+        corruptVerifyExit = await runVerifyCli([`--zip=${corruptZipPath}`, '--skip-browser', '--json'], repoDir);
+      } finally {
+        console.log = origConsoleLog;
+      }
+      expect(okVerifyExit).toBe(0);
+      expect(corruptVerifyExit).toBe(1);
+      const corruptParsed = JSON.parse(capturedLogs.join('\n')) as {
+        readonly ok: boolean;
+        readonly errors: readonly string[];
+      };
+      expect(corruptParsed.ok).toBe(false);
+      expect(corruptParsed.errors.some((e) => e.includes('ZIP extraction failed'))).toBe(true);
 
       // [DEF-04b] Offline verifyReleaseArtifact catches index.html meta drift vs build-info.json
       const metaDriftDir = join(repoDir, 'pkg-meta-drift');
@@ -1299,6 +1393,35 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       });
       expect(caseMismatchVerify.ok).toBe(false);
       expect(caseMismatchVerify.errors.some((e) => e.includes('case mismatch'))).toBe(true);
+
+      // build-info.json drive-prefix path & lowercase BUILD-INFO.JSON without CHECKSUMS.sha256 must fail deterministically
+      const drivePathDir = join(repoDir, 'pkg-drive-path');
+      mkdirSync(drivePathDir, { recursive: true });
+      writeFileSync(join(drivePathDir, 'index.html'), cleanHtml, 'utf8');
+      writeFileSync(
+        join(drivePathDir, BUILD_INFO_FILENAME),
+        JSON.stringify({
+          ...pkg.buildInfo,
+          files: [{ path: 'C:/Windows/win.ini', bytes: 1, gzipBytes: 0, sha256: 'a'.repeat(64) }],
+        }),
+        'utf8',
+      );
+      const drivePathVerify = await verifyReleaseArtifact({ dirPath: drivePathDir, skipBrowser: true });
+      expect(drivePathVerify.ok).toBe(false);
+      expect(drivePathVerify.errors.some((e) => e.includes('unsafe file path'))).toBe(true);
+
+      const upperBuildInfoDir = join(repoDir, 'pkg-upper-build-info');
+      mkdirSync(upperBuildInfoDir, { recursive: true });
+      writeFileSync(join(upperBuildInfoDir, 'index.html'), cleanHtml, 'utf8');
+      writeFileSync(join(upperBuildInfoDir, 'BUILD-INFO.JSON'), partialBuildInfoText, 'utf8');
+      const upperBuildInfoVerify = await verifyReleaseArtifact({
+        dirPath: upperBuildInfoDir,
+        skipBrowser: true,
+      });
+      expect(upperBuildInfoVerify.ok).toBe(false);
+      expect(
+        upperBuildInfoVerify.errors.some((e) => e.includes(`Missing ${BUILD_INFO_FILENAME}`)),
+      ).toBe(true);
     });
   });
 
@@ -1339,9 +1462,29 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       };
       expect(parsedBadJson.ok).toBe(false);
       expect(parsedBadJson.errors.some((e) => e.includes('protected repository path'))).toBe(true);
+
+      // runReleaseCli --json catches argument parse errors & emits structured JSON on stdout
+      const cliArgLogs: string[] = [];
+      const origCliLog = console.log;
+      console.log = (...args: unknown[]) => {
+        cliArgLogs.push(args.map(String).join(' '));
+      };
+      let badPortExit = 0;
+      try {
+        badPortExit = await runReleaseCli(['--port=0', '--json'], repoDir);
+      } finally {
+        console.log = origCliLog;
+      }
+      expect(badPortExit).toBe(1);
+      const parsedBadPort = JSON.parse(cliArgLogs.join('\n')) as {
+        readonly ok: boolean;
+        readonly errors: readonly string[];
+      };
+      expect(parsedBadPort.ok).toBe(false);
+      expect(parsedBadPort.errors.some((e) => e.includes('Invalid --port'))).toBe(true);
     });
 
-    // [DEF-07] Raw wire-level HTTP check (bypassing WHATWG fetch URL normalization) asserts exact 403, HEAD 200, malformed URI 400, subpath index 200
+    // [DEF-07] Raw wire-level HTTP check (bypassing WHATWG fetch URL normalization) asserts exact 403, HEAD 200 + content-length, malformed URI 400, subpath index 200
     await withTempDirAsync('ashtide-rel-http-raw-', async (rootDir) => {
       const pkgDir = join(rootDir, 'pkg');
       mkdirSync(join(pkgDir, 'assets'), { recursive: true });
@@ -1352,7 +1495,11 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         port: number,
         method: string,
         rawPath: string,
-      ): Promise<{ readonly statusCode: number; readonly body: string }> =>
+      ): Promise<{
+        readonly statusCode: number;
+        readonly headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+        readonly body: string;
+      }> =>
         new Promise((resolveReq, rejectReq) => {
           const req = httpRequest(
             { host: '127.0.0.1', port, method, path: rawPath },
@@ -1361,7 +1508,9 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
               res.on('data', (chunk) => {
                 body += typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk);
               });
-              res.once('end', () => resolveReq({ statusCode: res.statusCode ?? 0, body }));
+              res.once('end', () =>
+                resolveReq({ statusCode: res.statusCode ?? 0, headers: res.headers, body }),
+              );
               res.once('error', rejectReq);
             },
           );
@@ -1381,6 +1530,13 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         const headRoot = await rawReq(server.port, 'HEAD', '/');
         expect(headRoot.statusCode).toBe(200);
         expect(headRoot.body).toBe('');
+        expect(headRoot.headers['content-length']).toBe(
+          String(TEXT_ENCODER.encode('<h1>Ashtide</h1>').byteLength),
+        );
+
+        const headMissing = await rawReq(server.port, 'HEAD', '/does-not-exist.js');
+        expect(headMissing.statusCode).toBe(404);
+        expect(headMissing.body).toBe('');
 
         const subIndex = await rawReq(server.port, 'GET', '/ashtide-playtest/');
         expect(subIndex.statusCode).toBe(200);

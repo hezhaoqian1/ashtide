@@ -37,11 +37,51 @@ export const DEFAULT_VERIFY_SUBPATH = '/ashtide-playtest/';
 const DEVTOOLS_ENDPOINT_REGEX =
   /DevTools listening on ws:\/\/(127\.0\.0\.1|localhost|\[::1\]):(\d+)\//;
 const MAX_CHROME_STDERR_CHARS = 16_384;
+const DEVTOOLS_SCAN_WINDOW_CHARS = 2_048;
 const SAFE_SUBPATH_REGEX = /^\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\/$/;
 
 export interface DevToolsEndpoint {
   readonly host: string;
   readonly port: number;
+}
+
+export interface ChromeStderrTracker {
+  push(chunkText: string): DevToolsEndpoint | null;
+  getTail(): string;
+}
+
+export function createChromeStderrTracker(
+  maxTailChars = MAX_CHROME_STDERR_CHARS,
+): ChromeStderrTracker {
+  const effectiveMax = Math.max(256, maxTailChars);
+  let tail = '';
+  let scanWindow = '';
+
+  return {
+    push(chunkText: string): DevToolsEndpoint | null {
+      if (chunkText.length === 0) {
+        return null;
+      }
+      if (chunkText.length >= effectiveMax) {
+        tail = chunkText.slice(-effectiveMax);
+      } else {
+        tail += chunkText;
+        if (tail.length > effectiveMax) {
+          tail = tail.slice(-effectiveMax);
+        }
+      }
+      const combinedScan = scanWindow + chunkText;
+      const endpoint = parseDevToolsEndpoint(combinedScan);
+      scanWindow =
+        combinedScan.length > DEVTOOLS_SCAN_WINDOW_CHARS
+          ? combinedScan.slice(-DEVTOOLS_SCAN_WINDOW_CHARS)
+          : combinedScan;
+      return endpoint;
+    },
+    getTail(): string {
+      return tail;
+    },
+  };
 }
 
 export function parseDevToolsEndpoint(stderrText: string): DevToolsEndpoint | null {
@@ -57,12 +97,13 @@ export function parseDevToolsEndpoint(stderrText: string): DevToolsEndpoint | nu
 }
 
 export function isExpectedJsBundleUrl(url: string, expectedAssetPrefix: string): boolean {
-  if (!url.startsWith(expectedAssetPrefix)) {
-    return false;
-  }
   try {
-    const parsed = new URL(url);
-    const lowerPath = parsed.pathname.toLowerCase();
+    const parsedUrl = new URL(url);
+    const parsedPrefix = new URL(expectedAssetPrefix);
+    if (!parsedUrl.href.startsWith(parsedPrefix.href)) {
+      return false;
+    }
+    const lowerPath = parsedUrl.pathname.toLowerCase();
     return lowerPath.endsWith('.js') || lowerPath.endsWith('.mjs');
   } catch {
     return false;
@@ -75,8 +116,10 @@ export function isLeakedSameOriginSubpathRequest(
   expectedRoutePrefix: string,
 ): boolean {
   try {
-    const parsed = new URL(reqUrl);
-    return parsed.origin === routeOrigin && !reqUrl.startsWith(expectedRoutePrefix);
+    const parsedReq = new URL(reqUrl);
+    const parsedPrefix = new URL(expectedRoutePrefix);
+    const normalizedOrigin = new URL(routeOrigin).origin;
+    return parsedReq.origin === normalizedOrigin && !parsedReq.href.startsWith(parsedPrefix.href);
   } catch {
     return false;
   }
@@ -194,8 +237,9 @@ export function resolveStaticRequestFile(
   rootDir: string,
   requestUrl: string,
   subpath: string,
+  cachedRealRoot?: string,
 ):
-  | { readonly status: 200; readonly filePath: string }
+  | { readonly status: 200; readonly filePath: string; readonly size: number }
   | { readonly status: 301; readonly location: string }
   | { readonly status: 400 | 403 | 404 } {
   const queryIdx = requestUrl.indexOf('?');
@@ -238,7 +282,7 @@ export function resolveStaticRequestFile(
     return { status: 403 };
   }
 
-  const realRoot = realpathSync(resolve(rootDir));
+  const realRoot = cachedRealRoot ?? realpathSync(resolve(rootDir));
   const candidatePath = resolve(realRoot, relativeFile);
   if (!isInsideStrict(realRoot, candidatePath)) {
     return { status: 403 };
@@ -259,7 +303,7 @@ export function resolveStaticRequestFile(
     return { status: 403 };
   }
 
-  return { status: 200, filePath: realCandidate };
+  return { status: 200, filePath: realCandidate, size: lstat.size };
 }
 
 export async function startStaticReleaseServer(
@@ -269,10 +313,11 @@ export async function startStaticReleaseServer(
 ): Promise<StaticReleaseServerHandle> {
   const normalizedSubpath = normalizeVerifySubpath(subpath);
   const resolvedRoot = resolve(rootDir);
+  const realRoot = realpathSync(resolvedRoot);
 
   const server: HttpServer = createServer((req, res) => {
+    const method = (req.method ?? 'GET').toUpperCase();
     try {
-      const method = (req.method ?? 'GET').toUpperCase();
       if (method !== 'GET' && method !== 'HEAD') {
         res.writeHead(405, {
           'content-type': 'text/plain; charset=utf-8',
@@ -282,7 +327,12 @@ export async function startStaticReleaseServer(
         return;
       }
 
-      const resolved = resolveStaticRequestFile(resolvedRoot, req.url ?? '/', normalizedSubpath);
+      const resolved = resolveStaticRequestFile(
+        resolvedRoot,
+        req.url ?? '/',
+        normalizedSubpath,
+        realRoot,
+      );
       if (resolved.status === 301) {
         res.writeHead(301, {
           location: resolved.location,
@@ -305,9 +355,21 @@ export async function startStaticReleaseServer(
         return;
       }
 
-      const body = readFileSync(resolved.filePath);
       const ext = extname(resolved.filePath).toLowerCase();
       const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
+      if (method === 'HEAD') {
+        res.writeHead(200, {
+          'content-type': contentType,
+          'content-length': resolved.size,
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          connection: 'close',
+        });
+        res.end();
+        return;
+      }
+
+      const body = readFileSync(resolved.filePath);
       res.writeHead(200, {
         'content-type': contentType,
         'content-length': body.byteLength,
@@ -315,18 +377,18 @@ export async function startStaticReleaseServer(
         'x-content-type-options': 'nosniff',
         connection: 'close',
       });
-      if (method === 'HEAD') {
-        res.end();
-      } else {
-        res.end(body);
-      }
+      res.end(body);
     } catch {
       try {
         res.writeHead(500, {
           'content-type': 'text/plain; charset=utf-8',
           connection: 'close',
         });
-        res.end('Internal Server Error');
+        if (method === 'HEAD') {
+          res.end();
+        } else {
+          res.end('Internal Server Error');
+        }
       } catch {
         // Response already committed or socket closed
       }
@@ -699,13 +761,15 @@ async function runSingleBrowserRouteCheck(params: {
   };
 
   const decoder = new TextDecoder('utf-8');
-  let stderrText = '';
+  const stderrTracker = createChromeStderrTracker(MAX_CHROME_STDERR_CHARS);
   const debugEndpointPromise = new Promise<DevToolsEndpoint>((resolveEndpoint, rejectEndpoint) => {
     let settled = false;
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
-        rejectEndpoint(new Error(`Timed out waiting for Chrome DevTools port. stderr=${stderrText}`));
+        rejectEndpoint(
+          new Error(`Timed out waiting for Chrome DevTools port. stderr=${stderrTracker.getTail()}`),
+        );
       }
     }, params.timeoutMs);
 
@@ -714,10 +778,7 @@ async function runSingleBrowserRouteCheck(params: {
         return;
       }
       const chunkText = typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
-      if (stderrText.length < MAX_CHROME_STDERR_CHARS) {
-        stderrText += chunkText.slice(0, MAX_CHROME_STDERR_CHARS - stderrText.length);
-      }
-      const endpoint = parseDevToolsEndpoint(stderrText);
+      const endpoint = stderrTracker.push(chunkText);
       if (endpoint !== null) {
         settled = true;
         clearTimeout(timer);
@@ -729,7 +790,9 @@ async function runSingleBrowserRouteCheck(params: {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
-        rejectEndpoint(new Error(`Chrome exited early (code ${String(code)}): ${stderrText}`));
+        rejectEndpoint(
+          new Error(`Chrome exited early (code ${String(code)}): ${stderrTracker.getTail()}`),
+        );
       }
     });
 
@@ -817,7 +880,7 @@ async function runSingleBrowserRouteCheck(params: {
       while (Date.now() < routeDeadline) {
         const evalTimeout = Math.max(100, routeDeadline - Date.now());
         try {
-          probe = await cdp.evaluate<DomProbeResult>(
+          const nextProbe = await cdp.evaluate<DomProbeResult | undefined>(
             `(() => {
             const canvas = document.querySelector('#app canvas');
             const metaTags = {};
@@ -839,12 +902,20 @@ async function runSingleBrowserRouteCheck(params: {
           })()`,
             evalTimeout,
           );
-          if (probe.canvasReady) {
-            break;
+          if (nextProbe !== undefined && nextProbe !== null && typeof nextProbe === 'object') {
+            probe = nextProbe;
+            if (probe.canvasReady) {
+              break;
+            }
           }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          if (!/Execution context was destroyed|Cannot find context/i.test(msg)) {
+          if (/Execution context was destroyed|Cannot find context/i.test(msg)) {
+            // Transient navigation context swap; keep polling until deadline
+          } else if (/timed out/i.test(msg)) {
+            routeErrors.push(`${params.label}: DOM probe timed out (${msg})`);
+            break;
+          } else {
             throw err;
           }
         }
@@ -977,6 +1048,17 @@ function validateBuildInfoAgainstDir(
 ): BuildInfoDocument | null {
   const realPkgDir = realpathSync(resolve(packageDir));
   const buildInfoPath = join(realPkgDir, BUILD_INFO_FILENAME);
+  let rootEntries: readonly string[];
+  try {
+    rootEntries = readdirSync(realPkgDir);
+  } catch {
+    errors.push(`Missing ${BUILD_INFO_FILENAME} in package directory`);
+    return null;
+  }
+  if (!rootEntries.includes(BUILD_INFO_FILENAME)) {
+    errors.push(`Missing ${BUILD_INFO_FILENAME} in package directory`);
+    return null;
+  }
   let buildInfoStat: ReturnType<typeof lstatSync>;
   try {
     buildInfoStat = lstatSync(buildInfoPath);
@@ -1110,8 +1192,9 @@ function validateBuildInfoAgainstDir(
     }
     if (
       filePath.includes('\\') ||
-      filePath.includes('\0') ||
       filePath.startsWith('/') ||
+      /^[A-Za-z]:/.test(filePath) ||
+      /[\x00-\x1f\x7f]/.test(filePath) ||
       filePath.split('/').some((seg) => seg.length === 0 || seg === '.' || seg === '..')
     ) {
       errors.push(`${BUILD_INFO_FILENAME} contains unsafe file path: "${filePath}"`);
@@ -1256,125 +1339,190 @@ export async function verifyReleaseArtifact(
   const errors: string[] = [];
   let zipSha256Verified: boolean | null = null;
   let tempExtractDir: string | null = null;
+  let checksumsOk = false;
+  let verifiedFileCount = 0;
+  let htmlAuditErrors: readonly string[] = [];
+  let buildInfo: BuildInfoDocument | null = null;
+  const browserRoutes: BrowserRouteCheckResult[] = [];
 
   try {
-    let targetDir: string;
+    let targetDir: string | null = null;
     if (sourceKind === 'zip') {
       if (!existsSync(sourcePath) || !statSync(sourcePath).isFile()) {
-        throw new Error(`Release ZIP archive not found: ${sourcePath}`);
-      }
-      const zipData = readFileSync(sourcePath);
+        errors.push(`Release ZIP archive not found: ${sourcePath}`);
+      } else {
+        let zipData: Uint8Array | null = null;
+        try {
+          zipData = readFileSync(sourcePath);
+        } catch (err) {
+          errors.push(
+            `Failed to read release ZIP archive ${sourcePath}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
 
-      const sidecarPath = `${sourcePath}.sha256`;
-      let sidecarStat: ReturnType<typeof lstatSync> | null = null;
-      try {
-        sidecarStat = lstatSync(sidecarPath);
-      } catch {
-        sidecarStat = null;
-      }
-      if (sidecarStat !== null) {
-        if (sidecarStat.isSymbolicLink() || !sidecarStat.isFile()) {
-          zipSha256Verified = false;
-          errors.push(`Refusing symlink or non-regular ZIP sidecar checksum: ${sidecarPath}`);
-        } else {
-          const sidecarText = readFileSync(sidecarPath, 'utf8').trim();
-          const match = /^([0-9a-fA-F]{64})  (.+)$/.exec(sidecarText);
-          if (match === null || match[1] === undefined || match[2] === undefined) {
-            zipSha256Verified = false;
-            errors.push(`Invalid ZIP sidecar checksum format: ${sidecarPath}`);
-          } else {
-            const listedFileName = match[2].trim();
-            const expectedFileName = basename(sourcePath);
-            const actualZipSha = createHash('sha256').update(zipData).digest('hex');
-            if (listedFileName !== expectedFileName) {
+        if (zipData !== null) {
+          const sidecarPath = `${sourcePath}.sha256`;
+          let sidecarStat: ReturnType<typeof lstatSync> | null = null;
+          try {
+            sidecarStat = lstatSync(sidecarPath);
+          } catch {
+            sidecarStat = null;
+          }
+          if (sidecarStat !== null) {
+            if (sidecarStat.isSymbolicLink() || !sidecarStat.isFile()) {
               zipSha256Verified = false;
-              errors.push(
-                `ZIP sidecar filename mismatch in ${basename(sidecarPath)}: expected "${expectedFileName}", got "${listedFileName}"`,
-              );
-            } else if (actualZipSha !== match[1].toLowerCase()) {
-              zipSha256Verified = false;
-              errors.push(
-                `ZIP SHA-256 mismatch against ${basename(sidecarPath)}: expected ${match[1]}, got ${actualZipSha}`,
-              );
+              errors.push(`Refusing symlink or non-regular ZIP sidecar checksum: ${sidecarPath}`);
             } else {
-              zipSha256Verified = true;
+              let sidecarText: string | null = null;
+              try {
+                sidecarText = readFileSync(sidecarPath, 'utf8').trim();
+              } catch (err) {
+                zipSha256Verified = false;
+                errors.push(
+                  `Failed to read ZIP sidecar checksum ${sidecarPath}: ${err instanceof Error ? err.message : String(err)}`,
+                );
+              }
+              if (sidecarText !== null) {
+                const match = /^([0-9a-fA-F]{64})  (.+)$/.exec(sidecarText);
+                if (match === null || match[1] === undefined || match[2] === undefined) {
+                  zipSha256Verified = false;
+                  errors.push(`Invalid ZIP sidecar checksum format: ${sidecarPath}`);
+                } else {
+                  const listedFileName = match[2].trim();
+                  const expectedFileName = basename(sourcePath);
+                  const actualZipSha = createHash('sha256').update(zipData).digest('hex');
+                  if (listedFileName !== expectedFileName) {
+                    zipSha256Verified = false;
+                    errors.push(
+                      `ZIP sidecar filename mismatch in ${basename(sidecarPath)}: expected "${expectedFileName}", got "${listedFileName}"`,
+                    );
+                  } else if (actualZipSha !== match[1].toLowerCase()) {
+                    zipSha256Verified = false;
+                    errors.push(
+                      `ZIP SHA-256 mismatch against ${basename(sidecarPath)}: expected ${match[1]}, got ${actualZipSha}`,
+                    );
+                  } else {
+                    zipSha256Verified = true;
+                  }
+                }
+              }
             }
+          }
+
+          try {
+            tempExtractDir = mkdtempSync(join(tmpdir(), 'ashtide-rel-extract-'));
+            extractZipSafe(zipData, tempExtractDir);
+            targetDir = tempExtractDir;
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            errors.push(`ZIP extraction failed: ${message}`);
           }
         }
       }
-
-      tempExtractDir = mkdtempSync(join(tmpdir(), 'ashtide-rel-extract-'));
-      extractZipSafe(zipData, tempExtractDir);
-      targetDir = tempExtractDir;
     } else {
       if (!existsSync(sourcePath) || !statSync(sourcePath).isDirectory()) {
-        throw new Error(`Release package directory not found: ${sourcePath}`);
-      }
-      targetDir = sourcePath;
-    }
-
-    const { result: checksumResult, actualFiles } = verifyDirectoryChecksumsWithInventory(
-      targetDir,
-      CHECKSUMS_FILENAME,
-    );
-    if (!checksumResult.ok) {
-      for (let i = 0; i < checksumResult.errors.length; i += 1) {
-        errors.push(`Checksum: ${checksumResult.errors[i]!}`);
+        errors.push(`Release package directory not found: ${sourcePath}`);
+      } else {
+        targetDir = sourcePath;
       }
     }
 
-    const buildInfo = validateBuildInfoAgainstDir(targetDir, errors, actualFiles);
-    const htmlAuditErrors = auditBuiltHtml(targetDir);
-    for (let i = 0; i < htmlAuditErrors.length; i += 1) {
-      errors.push(`HTML audit: ${htmlAuditErrors[i]!}`);
-    }
-    if (buildInfo !== null) {
-      const htmlIdentityErrors = validateHtmlIdentityMeta(targetDir, {
-        versionTag: buildInfo.versionTag,
-        shortSha: buildInfo.git.shortSha,
-        buildDateIso: buildInfo.buildDateIso,
-      });
-      for (let i = 0; i < htmlIdentityErrors.length; i += 1) {
-        errors.push(`HTML identity: ${htmlIdentityErrors[i]!}`);
+    if (targetDir !== null) {
+      const { result: checksumResult, actualFiles } = verifyDirectoryChecksumsWithInventory(
+        targetDir,
+        CHECKSUMS_FILENAME,
+      );
+      checksumsOk = checksumResult.ok;
+      verifiedFileCount = checksumResult.verifiedCount;
+      if (!checksumResult.ok) {
+        for (let i = 0; i < checksumResult.errors.length; i += 1) {
+          errors.push(`Checksum: ${checksumResult.errors[i]!}`);
+        }
       }
-    }
 
-    const browserRoutes: BrowserRouteCheckResult[] = [];
-    if (!skipBrowser) {
-      const chromeExecutable = resolveChromeExecutable(options.chromePath);
-      const server = await startStaticReleaseServer(targetDir, port, subpath);
-      try {
-        const rootUrl = `http://127.0.0.1:${server.port}/?seed=20261207`;
-        const subpathUrl = `http://127.0.0.1:${server.port}${subpath}?seed=20261207`;
-
-        const rootRoute = await runSingleBrowserRouteCheck({
-          label: 'root',
-          url: rootUrl,
-          expectedAssetPrefix: `http://127.0.0.1:${server.port}/assets/`,
-          chromeExecutable,
-          buildInfo,
-          timeoutMs,
+      buildInfo = validateBuildInfoAgainstDir(targetDir, errors, actualFiles);
+      htmlAuditErrors = auditBuiltHtml(targetDir);
+      for (let i = 0; i < htmlAuditErrors.length; i += 1) {
+        errors.push(`HTML audit: ${htmlAuditErrors[i]!}`);
+      }
+      if (buildInfo !== null) {
+        const htmlIdentityErrors = validateHtmlIdentityMeta(targetDir, {
+          versionTag: buildInfo.versionTag,
+          shortSha: buildInfo.git.shortSha,
+          buildDateIso: buildInfo.buildDateIso,
         });
-        browserRoutes.push(rootRoute);
-        for (let i = 0; i < rootRoute.errors.length; i += 1) {
-          errors.push(`Browser (${rootRoute.label}): ${rootRoute.errors[i]!}`);
+        for (let i = 0; i < htmlIdentityErrors.length; i += 1) {
+          errors.push(`HTML identity: ${htmlIdentityErrors[i]!}`);
+        }
+      }
+
+      if (!skipBrowser) {
+        let chromeExecutable: string | null = null;
+        try {
+          chromeExecutable = resolveChromeExecutable(options.chromePath);
+        } catch (err) {
+          errors.push(`Browser setup failed: ${err instanceof Error ? err.message : String(err)}`);
         }
 
-        const subRoute = await runSingleBrowserRouteCheck({
-          label: 'subpath',
-          url: subpathUrl,
-          expectedAssetPrefix: `http://127.0.0.1:${server.port}${subpath}assets/`,
-          expectedRoutePrefix: `http://127.0.0.1:${server.port}${subpath}`,
-          chromeExecutable,
-          buildInfo,
-          timeoutMs,
-        });
-        browserRoutes.push(subRoute);
-        for (let i = 0; i < subRoute.errors.length; i += 1) {
-          errors.push(`Browser (${subRoute.label}): ${subRoute.errors[i]!}`);
+        if (chromeExecutable !== null) {
+          let server: StaticReleaseServerHandle | null = null;
+          try {
+            server = await startStaticReleaseServer(targetDir, port, subpath);
+          } catch (err) {
+            errors.push(
+              `Static verification server failed on port ${port}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+
+          if (server !== null) {
+            try {
+              const origin = new URL(`http://127.0.0.1:${server.port}`).origin;
+              const rootUrl = `${origin}/?seed=20261207`;
+              const subpathUrl = `${origin}${subpath}?seed=20261207`;
+
+              try {
+                const rootRoute = await runSingleBrowserRouteCheck({
+                  label: 'root',
+                  url: rootUrl,
+                  expectedAssetPrefix: `${origin}/assets/`,
+                  chromeExecutable,
+                  buildInfo,
+                  timeoutMs,
+                });
+                browserRoutes.push(rootRoute);
+                for (let i = 0; i < rootRoute.errors.length; i += 1) {
+                  errors.push(`Browser (${rootRoute.label}): ${rootRoute.errors[i]!}`);
+                }
+              } catch (err) {
+                errors.push(
+                  `Browser (root): ${err instanceof Error ? err.message : String(err)}`,
+                );
+              }
+
+              try {
+                const subRoute = await runSingleBrowserRouteCheck({
+                  label: 'subpath',
+                  url: subpathUrl,
+                  expectedAssetPrefix: `${origin}${subpath}assets/`,
+                  expectedRoutePrefix: `${origin}${subpath}`,
+                  chromeExecutable,
+                  buildInfo,
+                  timeoutMs,
+                });
+                browserRoutes.push(subRoute);
+                for (let i = 0; i < subRoute.errors.length; i += 1) {
+                  errors.push(`Browser (${subRoute.label}): ${subRoute.errors[i]!}`);
+                }
+              } catch (err) {
+                errors.push(
+                  `Browser (subpath): ${err instanceof Error ? err.message : String(err)}`,
+                );
+              }
+            } finally {
+              await server.close();
+            }
+          }
         }
-      } finally {
-        await server.close();
       }
     }
 
@@ -1383,8 +1531,8 @@ export async function verifyReleaseArtifact(
       sourceKind,
       sourcePath,
       zipSha256Verified,
-      checksumsOk: checksumResult.ok,
-      verifiedFileCount: checksumResult.verifiedCount,
+      checksumsOk,
+      verifiedFileCount,
       htmlAuditErrors,
       buildInfo,
       browserSkipped: skipBrowser,
@@ -1563,7 +1711,18 @@ export async function runVerifyCli(
   argv: readonly string[],
   projectRoot = process.cwd(),
 ): Promise<number> {
-  const args = parseVerifyCliArgs(argv);
+  const wantsJson = argv.includes('--json');
+  let args: ParsedVerifyCliArgs;
+  try {
+    args = parseVerifyCliArgs(argv);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (wantsJson) {
+      console.log(JSON.stringify({ ok: false, errors: [message] }, null, 2));
+      return 1;
+    }
+    throw err;
+  }
   if (args.help) {
     console.log(formatVerifyCliUsage());
     return 0;
@@ -1573,21 +1732,34 @@ export async function runVerifyCli(
   if (resolvedZipPath === undefined && args.dirPath === undefined) {
     const discovered = findLatestReleaseZip(join(resolve(projectRoot), 'release'));
     if (discovered === null) {
-      throw new Error(
-        `No playable .zip archive found in ${join(resolve(projectRoot), 'release')}. Run "npm run release" first or pass --zip=<path>.`,
-      );
+      const message = `No playable .zip archive found in ${join(resolve(projectRoot), 'release')}. Run "npm run release" first or pass --zip=<path>.`;
+      if (args.json) {
+        console.log(JSON.stringify({ ok: false, errors: [message] }, null, 2));
+        return 1;
+      }
+      throw new Error(message);
     }
     resolvedZipPath = discovered;
   }
 
-  const report = await verifyReleaseArtifact({
-    ...(resolvedZipPath !== undefined ? { zipPath: resolve(projectRoot, resolvedZipPath) } : {}),
-    ...(args.dirPath !== undefined ? { dirPath: resolve(projectRoot, args.dirPath) } : {}),
-    port: args.port,
-    subpath: args.subpath,
-    skipBrowser: args.skipBrowser,
-    ...(args.chromePath !== undefined ? { chromePath: args.chromePath } : {}),
-  });
+  let report: ReleaseVerificationReport;
+  try {
+    report = await verifyReleaseArtifact({
+      ...(resolvedZipPath !== undefined ? { zipPath: resolve(projectRoot, resolvedZipPath) } : {}),
+      ...(args.dirPath !== undefined ? { dirPath: resolve(projectRoot, args.dirPath) } : {}),
+      port: args.port,
+      subpath: args.subpath,
+      skipBrowser: args.skipBrowser,
+      ...(args.chromePath !== undefined ? { chromePath: args.chromePath } : {}),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (args.json) {
+      console.log(JSON.stringify({ ok: false, errors: [message] }, null, 2));
+      return 1;
+    }
+    throw err;
+  }
 
   if (args.json) {
     console.log(JSON.stringify(report, null, 2));

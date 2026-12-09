@@ -5,6 +5,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -126,6 +127,7 @@ export interface AssembleReleasePackageOptions {
   readonly maxCommits?: number;
   readonly includeMerges?: boolean;
   readonly compressionLevel?: number;
+  readonly reuseGzipFrom?: ReadonlyMap<string, number>;
 }
 
 export interface ReleasePackageResult {
@@ -244,7 +246,8 @@ export function parseChecksumsFile(content: string): readonly ChecksumEntry[] {
     if (
       relativePath.includes('\\') ||
       relativePath.startsWith('/') ||
-      relativePath.includes('\0') ||
+      /^[A-Za-z]:/.test(relativePath) ||
+      /[\x00-\x1f\x7f]/.test(relativePath) ||
       relativePath.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
     ) {
       throw new Error(`Unsafe path in CHECKSUMS.sha256 line ${i + 1}: "${relativePath}"`);
@@ -259,14 +262,20 @@ export function parseChecksumsFile(content: string): readonly ChecksumEntry[] {
   return entries;
 }
 
+export interface VerifyDirectoryChecksumsOptions {
+  readonly retainBuffers?: boolean;
+}
+
 export interface ChecksumVerificationWithInventoryResult {
   readonly result: ChecksumVerificationResult;
   readonly actualFiles: readonly ArtifactEntry[] | null;
+  readonly fileContents?: ReadonlyMap<string, Uint8Array>;
 }
 
 export function verifyDirectoryChecksumsWithInventory(
   packageDir: string,
   checksumsFileName = CHECKSUMS_FILENAME,
+  options: VerifyDirectoryChecksumsOptions = {},
 ): ChecksumVerificationWithInventoryResult {
   const emptyFail = (errorMsg: string): ChecksumVerificationWithInventoryResult => ({
     result: {
@@ -287,7 +296,8 @@ export function verifyDirectoryChecksumsWithInventory(
     checksumsFileName === '..' ||
     checksumsFileName.includes('/') ||
     checksumsFileName.includes('\\') ||
-    checksumsFileName.includes('\0')
+    /^[A-Za-z]:/.test(checksumsFileName) ||
+    /[\x00-\x1f\x7f]/.test(checksumsFileName)
   ) {
     return emptyFail(`Invalid checksum manifest filename: ${JSON.stringify(checksumsFileName)}`);
   }
@@ -299,6 +309,12 @@ export function verifyDirectoryChecksumsWithInventory(
   const realDir = realpathSync(resolvedDir);
   const checksumPath = join(realDir, checksumsFileName);
   const errors: string[] = [];
+
+  // Enforce exact filename casing across case-insensitive Windows NTFS and POSIX
+  const rootEntries = readdirSync(realDir);
+  if (!rootEntries.includes(checksumsFileName)) {
+    return emptyFail(`Missing checksum manifest: ${checksumPath}`);
+  }
 
   let checksumStat: ReturnType<typeof lstatSync>;
   try {
@@ -322,8 +338,16 @@ export function verifyDirectoryChecksumsWithInventory(
     return emptyFail(message);
   }
 
+  const retainedBuffers = options.retainBuffers === true ? new Map<string, Uint8Array>() : undefined;
   const fullInventory = collectDirectoryInventory(realDir, {
     computeGzip: false,
+    ...(retainedBuffers !== undefined
+      ? {
+          onFileContent: (relativePath: string, content: Uint8Array) => {
+            retainedBuffers.set(relativePath, content);
+          },
+        }
+      : {}),
     onUnsupportedEntry: (relativePath, kind) => {
       errors.push(`Forbidden ${kind} entry in package directory: ${relativePath}`);
     },
@@ -408,6 +432,7 @@ export function verifyDirectoryChecksumsWithInventory(
       errors,
     },
     actualFiles: fullInventory,
+    ...(retainedBuffers !== undefined ? { fileContents: retainedBuffers } : {}),
   };
 }
 
@@ -555,6 +580,7 @@ export function assembleReleasePackage(
   const unsupportedDistEntries: string[] = [];
   const distInventory = collectDirectoryInventory(resolvedDistDir, {
     computeGzip: true,
+    ...(options.reuseGzipFrom !== undefined ? { reuseGzipFrom: options.reuseGzipFrom } : {}),
     onUnsupportedEntry: (relativePath, kind) => {
       unsupportedDistEntries.push(`${kind}: ${relativePath}`);
     },
@@ -696,18 +722,24 @@ export function assembleReleasePackage(
   const checksumsText = formatChecksumsFile(checksumEntries);
   writeFileSync(join(stageDir, CHECKSUMS_FILENAME), checksumsText, 'utf8');
 
-  // Verify staged directory checksums immediately (single read pass, no redundant gzip)
-  const { result: stageCheck, actualFiles: fullStageInventory } =
-    verifyDirectoryChecksumsWithInventory(stageDir);
-  if (!stageCheck.ok || fullStageInventory === null) {
+  // Verify staged directory checksums immediately (single read pass, retaining buffers for ZIP)
+  const {
+    result: stageCheck,
+    actualFiles: fullStageInventory,
+    fileContents: stageFileContents,
+  } = verifyDirectoryChecksumsWithInventory(stageDir, CHECKSUMS_FILENAME, { retainBuffers: true });
+  if (!stageCheck.ok || fullStageInventory === null || stageFileContents === undefined) {
     throw new Error(`Staged package checksum self-check failed: ${stageCheck.errors.join('; ')}`);
   }
 
-  // Create deterministic ZIP with index.html at archive root (itch.io & local unzip ready)
-  const zipInputs = fullStageInventory.map((entry) => ({
-    path: entry.relativePath,
-    data: readFileSync(join(stageDir, entry.relativePath)),
-  }));
+  // Create deterministic ZIP with index.html at archive root (reusing already-verified buffers)
+  const zipInputs = fullStageInventory.map((entry) => {
+    const buf = stageFileContents.get(entry.relativePath);
+    if (buf === undefined) {
+      throw new Error(`Missing buffered content for staged file: ${entry.relativePath}`);
+    }
+    return { path: entry.relativePath, data: buf };
+  });
   const zipBytesData = createDeterministicZip(zipInputs, {
     mtimeEpochSec: identity.buildEpochSec,
     ...(options.compressionLevel !== undefined

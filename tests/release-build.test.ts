@@ -15,12 +15,17 @@ import type { HtmlTagDescriptor, Plugin } from 'vite';
 import { describe, expect, it } from 'vitest';
 import {
   auditBuiltHtml,
+  buildGzipCacheFromInventory,
+  buildGzipCacheKey,
   collectDirectoryInventory,
   compareInventories,
   extractBuiltHtmlMetaTags,
   formatReproReport,
   parseReproCliArgs,
+  parseSrcsetUrls,
+  resolveOutDirSafe,
   runCleanViteBuild,
+  runReproCli,
   validateHtmlIdentityMeta,
   verifyReproducibleBuild,
   type ArtifactEntry,
@@ -639,12 +644,15 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(inv[2]?.sha256).toBe(createHash('sha256').update('<html></html>', 'utf8').digest('hex'));
       expect(inv[2]?.gzipBytes).toBeGreaterThan(0);
 
-      // Broken symlinks and cyclic directory junctions must be skipped safely without ENOENT/ELOOP crashes
-      try {
-        symlinkSync(join(dir, 'nonexistent-target'), join(dir, 'broken-link'), 'file');
-      } catch {
-        // File symlinks may require elevated privileges on restricted Windows hosts; junction below still tests cycle safety
-      }
+      // Broken symlinks (dangling junction works unprivileged on Windows) and cyclic directory junctions must be skipped safely without ENOENT/ELOOP crashes
+      const danglingTarget = join(dir, 'ephemeral-target');
+      mkdirSync(danglingTarget, { recursive: true });
+      symlinkSync(
+        danglingTarget,
+        join(dir, 'broken-link'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      rmSync(danglingTarget, { recursive: true, force: true });
       symlinkSync(
         dir,
         join(dir, 'assets', 'nested', 'loop-link'),
@@ -657,7 +665,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         'index.html',
       ]);
 
-      // [DEF-03 & DEF-06] computeGzip: false skips gzip while preserving exact bytes/sha256, and onUnsupportedEntry reports symlinks
+      // [DEF-03 & DEF-06] computeGzip: false skips gzip while preserving exact bytes/sha256, reuseGzipFrom reuses cached gzip, and onUnsupportedEntry reports both broken & cyclic links
       const seenUnsupported: string[] = [];
       const invNoGzip = collectDirectoryInventory(dir, {
         computeGzip: false,
@@ -669,7 +677,31 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         invWithLinks.map((e) => ({ p: e.relativePath, b: e.bytes, s: e.sha256 })),
       );
       expect(invNoGzip.every((e) => e.gzipBytes === 0)).toBe(true);
+      expect(seenUnsupported).toContain('symlink:broken-link');
       expect(seenUnsupported).toContain('symlink:assets/nested/loop-link');
+
+      // Non-vacuous reuseGzipFrom test: zero-gzip entries excluded, sentinel hit honored, SHA-mismatch recomputes
+      expect(buildGzipCacheFromInventory(invNoGzip).size).toBe(0);
+      const indexEntry = invWithLinks.find((e) => e.relativePath === 'index.html')!;
+      const sentinelCache = new Map<string, number>([
+        [buildGzipCacheKey('index.html', indexEntry.sha256), 12345],
+        [buildGzipCacheKey('assets/z.js', '0'.repeat(64)), 99999],
+      ]);
+      const invWithSentinel = collectDirectoryInventory(dir, {
+        computeGzip: true,
+        reuseGzipFrom: sentinelCache,
+      });
+      expect(invWithSentinel.find((e) => e.relativePath === 'index.html')?.gzipBytes).toBe(12345);
+      expect(invWithSentinel.find((e) => e.relativePath === 'assets/z.js')?.gzipBytes).toBe(
+        invWithLinks.find((e) => e.relativePath === 'assets/z.js')?.gzipBytes,
+      );
+
+      const gzipCache = buildGzipCacheFromInventory(invWithLinks);
+      const invReused = collectDirectoryInventory(dir, {
+        computeGzip: true,
+        reuseGzipFrom: gzipCache,
+      });
+      expect(invReused).toEqual(invWithLinks);
     });
   });
 
@@ -922,7 +954,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         [
           '<!doctype html><html><head>',
           '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
-          `<script>const a = getFrom("/assets/bg.png"); const b = reimport("/src/main.ts"); const c = from("/assets/c.js");</script>`,
+          `<script>const a = "getFrom '/assets/bg.png' reimport '/src/main.ts'"; const b = getFrom("/assets/bg.png"); const c = from("/assets/c.js");</script>`,
           `<script>import${' '.repeat(40_000)};</script>`,
           '<script type="module" src="./assets/index-abc.js"></script>',
           '</head><body></body></html>',
@@ -1019,6 +1051,47 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
           buildDateIso: '2026-12-07T00:00:00.000Z',
         }).some((e) => e.includes('Conflicting duplicate')),
       ).toBe(true);
+
+      // 9j. parseSrcsetUrls handles descriptor-less non-data URLs without trailing commas, preserves candidates after data: URI, and inline <style> catches both url() & @import ../ escapes
+      expect(
+        parseSrcsetUrls('./assets/index-abc.js, ./assets/style-abc.css 2x'),
+      ).toEqual(['./assets/index-abc.js', './assets/style-abc.css']);
+      expect(
+        parseSrcsetUrls('./assets/index-abc.js,./assets/style-abc.css'),
+      ).toEqual(['./assets/index-abc.js', './assets/style-abc.css']);
+      expect(
+        parseSrcsetUrls('data:image/png;base64,iVBORw0KGgo=, /assets/leak.png 2x'),
+      ).toEqual(['data:image/png;base64,iVBORw0KGgo=', '/assets/leak.png']);
+      expect(
+        parseSrcsetUrls('data:image/png;base64,iVBORw0KGgo= 1x, ./assets/index-abc.js 2x'),
+      ).toEqual(['data:image/png;base64,iVBORw0KGgo=', './assets/index-abc.js']);
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<script type="module" src="./assets/index-abc.js"></script>',
+          '</head><body><img srcset="./assets/index-abc.js, ./assets/style-abc.css 2x" /></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(auditBuiltHtml(distDir)).toEqual([]);
+
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<style>body { background: url("../outside.js"); } @import "../missing-import.css";</style>',
+          '<script type="module" src="./assets/index-abc.js"></script>',
+          '</head><body><img srcset="data:image/png;base64,iVBORw0KGgo=, /assets/leak.png 2x" /></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      const srcsetAndStyleErrors = auditBuiltHtml(distDir);
+      expect(srcsetAndStyleErrors.some((e) => e.includes('/assets/leak.png'))).toBe(true);
+      expect(srcsetAndStyleErrors.some((e) => e.includes('../outside.js'))).toBe(true);
+      expect(srcsetAndStyleErrors.some((e) => e.includes('../missing-import.css'))).toBe(true);
     });
   });
 
@@ -1062,13 +1135,64 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(missingViteRes.exitCode).toBe(1);
       expect(existsSync(join(existingOut, 'keep.txt'))).toBe(true);
 
-      // Symlink/junction outDir must be refused
+      // Symlink/junction outDir (both existing leaf and non-existent nested leaf under symlink to protected dir) must be refused
       const linkOut = join(dir, 'link-dist');
       symlinkSync(existingOut, linkOut, process.platform === 'win32' ? 'junction' : 'dir');
       expect(() => runCleanViteBuild(dir, { outDir: linkOut })).toThrow(
         /Refusing to clean symbolic link as outDir/,
       );
       expect(existsSync(join(existingOut, 'keep.txt'))).toBe(true);
+
+      mkdirSync(join(dir, 'src'), { recursive: true });
+      const linkToSrc = join(dir, 'tmp-src-link');
+      symlinkSync(join(dir, 'src'), linkToSrc, process.platform === 'win32' ? 'junction' : 'dir');
+      expect(() => resolveOutDirSafe(dir, 'tmp-src-link/nonexistent-sub')).toThrow(
+        /traversing symbolic link inside projectRoot|protected repository path/,
+      );
+      // External symlink outside projectRoot pointing back into dir/src with non-existent leaf exercises canonicalOutDir check
+      withTempDir('ashtide-rel-ext-link-', (extDir) => {
+        const extLink = join(extDir, 'ext-to-src');
+        symlinkSync(join(dir, 'src'), extLink, process.platform === 'win32' ? 'junction' : 'dir');
+        expect(() => resolveOutDirSafe(dir, join(extLink, 'nonexistent-sub'))).toThrow(
+          /protected repository path/,
+        );
+      });
+      expect(() => resolveOutDirSafe(dir, 'package.json/nonexistent-sub')).toThrow(
+        /non-directory path/,
+      );
+
+      // Invalid ASHTIDE_RELEASE_TAG must fail BEFORE wiping existing outDir even when vite binary exists
+      const fakeViteBin = join(dir, 'node_modules', 'vite', 'bin');
+      mkdirSync(fakeViteBin, { recursive: true });
+      writeFileSync(join(fakeViteBin, 'vite.js'), 'process.exit(0);', 'utf8');
+      expect(() =>
+        verifyReproducibleBuild(dir, {
+          runs: 1,
+          outDir: existingOut,
+          env: { ASHTIDE_RELEASE_TAG: 'bad..tag' },
+        }),
+      ).toThrow(/Invalid release tag/);
+      expect(existsSync(join(existingOut, 'keep.txt'))).toBe(true);
+
+      // runReproCli --json emits structured JSON to stdout and returns 1 on unsafe --out-dir=src
+      const logs: string[] = [];
+      const origLog = console.log;
+      console.log = (...args: unknown[]) => {
+        logs.push(args.map(String).join(' '));
+      };
+      let reproJsonExit = 0;
+      try {
+        reproJsonExit = runReproCli(['--out-dir=src', '--json'], dir);
+      } finally {
+        console.log = origLog;
+      }
+      expect(reproJsonExit).toBe(1);
+      const parsedReproErr = JSON.parse(logs.join('\n')) as {
+        readonly ok: boolean;
+        readonly errors: readonly string[];
+      };
+      expect(parsedReproErr.ok).toBe(false);
+      expect(parsedReproErr.errors.some((e) => e.includes('protected repository path'))).toBe(true);
     });
   });
 

@@ -5,7 +5,12 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateGitRef } from './changelog.ts';
 import { assembleReleasePackage, type ReleasePackageResult } from './package.ts';
-import { compareCodePoint, verifyReproducibleBuild, type ReproVerificationReport } from './repro.ts';
+import {
+  buildGzipCacheFromInventory,
+  compareCodePoint,
+  verifyReproducibleBuild,
+  type ReproVerificationReport,
+} from './repro.ts';
 import { normalizeReleaseTag } from './version.ts';
 import {
   DEFAULT_VERIFY_PORT,
@@ -259,10 +264,16 @@ export async function runReleasePipeline(
   const pkgStarted = performance.now();
   let packageResult: ReleasePackageResult;
   try {
+    const firstBuild = reproReport.builds[0];
+    const reuseGzipFrom =
+      firstBuild !== undefined && firstBuild.inventory.length > 0
+        ? buildGzipCacheFromInventory(firstBuild.inventory)
+        : undefined;
     packageResult = assembleReleasePackage(resolvedRoot, {
       distDir: reproReport.outDir,
       ...(args.releaseDir !== undefined ? { releaseDir: args.releaseDir } : {}),
       identity: reproReport.identity,
+      ...(reuseGzipFrom !== undefined ? { reuseGzipFrom } : {}),
       ...(args.fromRef !== undefined ? { fromRef: args.fromRef } : {}),
       ...(args.toRef !== undefined ? { toRef: args.toRef } : {}),
       ...(args.maxCommits !== undefined ? { maxCommits: args.maxCommits } : {}),
@@ -552,13 +563,34 @@ export async function runReleaseCli(
   argv: readonly string[],
   projectRoot = process.cwd(),
 ): Promise<number> {
-  const args = parseReleaseCliArgs(argv);
+  const wantsJson = argv.includes('--json');
+  let args: ParsedReleaseCliArgs;
+  try {
+    args = parseReleaseCliArgs(argv);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (wantsJson) {
+      console.log(JSON.stringify({ ok: false, errors: [message] }, null, 2));
+      return 1;
+    }
+    throw err;
+  }
   if (args.help) {
     console.log(formatReleasePipelineUsage());
     return 0;
   }
 
-  const report = await runReleasePipeline(projectRoot, args);
+  let report: ReleasePipelineReport;
+  try {
+    report = await runReleasePipeline(projectRoot, args);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (args.json) {
+      console.log(JSON.stringify({ ok: false, errors: [message] }, null, 2));
+      return 1;
+    }
+    throw err;
+  }
   if (args.json) {
     console.log(JSON.stringify(report, null, 2));
   } else {

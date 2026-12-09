@@ -169,6 +169,7 @@ export function runIsolatedGit(
       stdio: 'pipe',
       windowsHide: true,
       timeout: 5_000,
+      maxBuffer: 16 * 1024 * 1024,
     });
     if (res.error !== undefined || res.status !== 0 || typeof res.stdout !== 'string') {
       return null;

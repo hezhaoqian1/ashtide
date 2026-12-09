@@ -70,6 +70,7 @@ export interface CleanBuildOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly timeoutMs?: number;
   readonly runIndex?: number;
+  readonly reuseGzipFrom?: ReadonlyMap<string, number>;
 }
 
 export interface CleanBuildResult {
@@ -171,7 +172,26 @@ export function computeInventoryManifestSha256(inventory: readonly ArtifactEntry
 
 export interface CollectDirectoryInventoryOptions {
   readonly computeGzip?: boolean;
+  readonly reuseGzipFrom?: ReadonlyMap<string, number>;
+  readonly onFileContent?: (relativePath: string, content: Uint8Array) => void;
   readonly onUnsupportedEntry?: (relativePath: string, kind: 'symlink' | 'special') => void;
+}
+
+export function buildGzipCacheKey(relativePath: string, sha256: string): string {
+  return `${relativePath}\0${sha256}`;
+}
+
+export function buildGzipCacheFromInventory(
+  inventory: readonly ArtifactEntry[],
+): Map<string, number> {
+  const map = new Map<string, number>();
+  for (let i = 0; i < inventory.length; i += 1) {
+    const entry = inventory[i]!;
+    if (entry.gzipBytes > 0) {
+      map.set(buildGzipCacheKey(entry.relativePath, entry.sha256), entry.gzipBytes);
+    }
+  }
+  return map;
 }
 
 export function collectDirectoryInventory(
@@ -188,6 +208,7 @@ export function collectDirectoryInventory(
   }
 
   const computeGzip = options.computeGzip ?? true;
+  const reuseGzipFrom = options.reuseGzipFrom;
   const entries: ArtifactEntry[] = [];
 
   const walk = (currentDir: string): void => {
@@ -206,7 +227,13 @@ export function collectDirectoryInventory(
       } else if (stat.isFile()) {
         const content = readFileSync(fullPath);
         const sha256 = createHash('sha256').update(content).digest('hex');
-        const gzipBytes = computeGzip ? gzipSync(content, { level: 9 }).byteLength : 0;
+        let gzipBytes = 0;
+        if (computeGzip) {
+          const cachedGzip = reuseGzipFrom?.get(buildGzipCacheKey(relativePath, sha256));
+          gzipBytes =
+            cachedGzip !== undefined ? cachedGzip : gzipSync(content, { level: 9 }).byteLength;
+        }
+        options.onFileContent?.(relativePath, content);
         entries.push({
           relativePath,
           bytes: content.byteLength,
@@ -331,7 +358,7 @@ function consumeRawTextElement(
   };
 }
 
-function parseSrcsetUrls(rawSrcset: string): readonly string[] {
+export function parseSrcsetUrls(rawSrcset: string): readonly string[] {
   const urls: string[] = [];
   const len = rawSrcset.length;
   let i = 0;
@@ -346,26 +373,42 @@ function parseSrcsetUrls(rawSrcset: string): readonly string[] {
 
     const urlStart = i;
     const isDataUri = /^data:/i.test(rawSrcset.slice(i, i + 5));
+    let candidateEnded = false;
+    let urlEnd = i;
     if (isDataUri) {
       while (i < len && !isAsciiWhitespace(rawSrcset[i]!)) {
         i += 1;
       }
+      urlEnd = i;
     } else {
       while (i < len && !isAsciiWhitespace(rawSrcset[i]!) && rawSrcset[i] !== ',') {
         i += 1;
       }
+      urlEnd = i;
+      if (i < len && rawSrcset[i] === ',') {
+        i += 1;
+        candidateEnded = true;
+      }
     }
 
-    const url = rawSrcset.slice(urlStart, i).trim();
+    let url = rawSrcset.slice(urlStart, urlEnd).trim();
+    if (isDataUri && url.endsWith(',')) {
+      while (url.endsWith(',')) {
+        url = url.slice(0, -1);
+      }
+      candidateEnded = true;
+    }
     if (url.length > 0) {
       urls.push(url);
     }
 
-    while (i < len && rawSrcset[i] !== ',') {
-      i += 1;
-    }
-    if (i < len && rawSrcset[i] === ',') {
-      i += 1;
+    if (!candidateEnded) {
+      while (i < len && rawSrcset[i] !== ',') {
+        i += 1;
+      }
+      if (i < len && rawSrcset[i] === ',') {
+        i += 1;
+      }
     }
   }
 
@@ -531,9 +574,7 @@ function auditInlineStyleBody(body: string, resolvedDist: string, errors: string
       );
       return;
     }
-    if (trimmed.startsWith('./assets/') || trimmed.startsWith('assets/')) {
-      verifyRelativeDistFile(trimmed, resolvedDist, errors);
-    }
+    verifyRelativeDistFile(trimmed, resolvedDist, errors);
   };
 
   const urlRegex = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^'")\s]+))\s*\)/gi;
@@ -953,12 +994,31 @@ export function resolveOutDirSafe(projectRoot: string, outDirOption?: string): s
   }
   assertNotProtectedRepoPath(resolvedRoot, resolvedOutDir);
 
+  const realRoot = existsSync(resolvedRoot) ? realpathSync(resolvedRoot) : resolvedRoot;
+  const assertCanonicalSafe = (candidatePath: string): void => {
+    if (normalizeKey(candidatePath) === normalizeKey(realRoot)) {
+      throw new Error(`Refusing to clean outDir equal to projectRoot: ${resolvedOutDir}`);
+    }
+    if (isPathInsideDir(candidatePath, realRoot)) {
+      throw new Error(
+        `Refusing to clean outDir that is an ancestor of projectRoot: ${resolvedOutDir}`,
+      );
+    }
+    if (normalizeKey(dirname(candidatePath)) === normalizeKey(candidatePath)) {
+      throw new Error(`Refusing to clean filesystem root as outDir: ${resolvedOutDir}`);
+    }
+    assertNotProtectedRepoPath(realRoot, candidatePath);
+  };
+
   let existingStat: ReturnType<typeof lstatSync> | null = null;
   try {
     existingStat = lstatSync(resolvedOutDir);
   } catch {
     existingStat = null;
   }
+
+  const isInsideAnyRoot = (candidate: string): boolean =>
+    isPathInsideDir(resolvedRoot, candidate) || isPathInsideDir(realRoot, candidate);
 
   if (existingStat !== null) {
     if (existingStat.isSymbolicLink()) {
@@ -968,20 +1028,78 @@ export function resolveOutDirSafe(projectRoot: string, outDirOption?: string): s
       throw new Error(`Refusing to clean non-directory file as outDir: ${resolvedOutDir}`);
     }
 
-    const realRoot = existsSync(resolvedRoot) ? realpathSync(resolvedRoot) : resolvedRoot;
-    const realOutDir = realpathSync(resolvedOutDir);
-    if (normalizeKey(realOutDir) === normalizeKey(realRoot)) {
-      throw new Error(`Refusing to clean outDir equal to projectRoot: ${resolvedOutDir}`);
+    // Reject if any intermediate path component inside projectRoot is a symlink
+    if (isInsideAnyRoot(resolvedOutDir)) {
+      let cur = dirname(resolvedOutDir);
+      while (isInsideAnyRoot(cur)) {
+        const curStat = lstatSync(cur);
+        if (curStat.isSymbolicLink()) {
+          throw new Error(`Refusing outDir traversing symbolic link inside projectRoot: ${resolvedOutDir}`);
+        }
+        const parent = dirname(cur);
+        if (normalizeKey(parent) === normalizeKey(cur)) {
+          break;
+        }
+        cur = parent;
+      }
     }
-    if (isPathInsideDir(realOutDir, realRoot)) {
-      throw new Error(
-        `Refusing to clean outDir that is an ancestor of projectRoot: ${resolvedOutDir}`,
-      );
+
+    assertCanonicalSafe(realpathSync(resolvedOutDir));
+  } else {
+    // Walk up to nearest existing ancestor to catch symlinks/junctions & protected paths under non-existent leaf
+    const tailSegments: string[] = [];
+    let probePath = resolvedOutDir;
+    let ancestorStat: ReturnType<typeof lstatSync> | null = null;
+    while (true) {
+      const parent = dirname(probePath);
+      const seg = relative(parent, probePath);
+      if (seg.length > 0 && seg !== '.') {
+        tailSegments.push(seg);
+      }
+      if (normalizeKey(parent) === normalizeKey(probePath)) {
+        break;
+      }
+      probePath = parent;
+      try {
+        ancestorStat = lstatSync(probePath);
+        break;
+      } catch {
+        // Keep walking upward
+      }
     }
-    if (normalizeKey(dirname(realOutDir)) === normalizeKey(realOutDir)) {
-      throw new Error(`Refusing to clean filesystem root as outDir: ${resolvedOutDir}`);
+
+    if (ancestorStat !== null) {
+      if (ancestorStat.isSymbolicLink()) {
+        if (isInsideAnyRoot(probePath)) {
+          throw new Error(`Refusing outDir traversing symbolic link inside projectRoot: ${resolvedOutDir}`);
+        }
+      } else if (!ancestorStat.isDirectory()) {
+        throw new Error(`Refusing outDir under non-directory path: ${resolvedOutDir}`);
+      }
+
+      if (isInsideAnyRoot(probePath)) {
+        let cur = probePath;
+        while (isInsideAnyRoot(cur)) {
+          const curStat = lstatSync(cur);
+          if (curStat.isSymbolicLink()) {
+            throw new Error(`Refusing outDir traversing symbolic link inside projectRoot: ${resolvedOutDir}`);
+          }
+          const parent = dirname(cur);
+          if (normalizeKey(parent) === normalizeKey(cur)) {
+            break;
+          }
+          cur = parent;
+        }
+      }
+
+      const realAncestor = realpathSync(probePath);
+      const realAncestorStat = statSync(realAncestor);
+      if (!realAncestorStat.isDirectory()) {
+        throw new Error(`Refusing outDir under non-directory path: ${resolvedOutDir}`);
+      }
+      const canonicalOutDir = resolve(realAncestor, ...tailSegments.reverse());
+      assertCanonicalSafe(canonicalOutDir);
     }
-    assertNotProtectedRepoPath(realRoot, realOutDir);
   }
 
   return resolvedOutDir;
@@ -1045,7 +1163,10 @@ export function runCleanViteBuild(
 
   if (exitCode === 0) {
     if (existsSync(resolvedOutDir) && statSync(resolvedOutDir).isDirectory()) {
-      inventory = collectDirectoryInventory(resolvedOutDir);
+      inventory = collectDirectoryInventory(resolvedOutDir, {
+        computeGzip: true,
+        ...(options.reuseGzipFrom !== undefined ? { reuseGzipFrom: options.reuseGzipFrom } : {}),
+      });
       htmlAuditErrors = auditBuiltHtml(resolvedOutDir);
     } else {
       htmlAuditErrors = [`Build exited 0 but outDir was not created: ${resolvedOutDir}`];
@@ -1086,27 +1207,36 @@ export function verifyReproducibleBuild(
 
   const resolvedRoot = resolve(projectRoot);
   const resolvedOutDir = resolveOutDirSafe(resolvedRoot, options.outDir);
+  const effectiveEnv = options.env !== undefined ? mergeProcessEnv(options.env) : undefined;
+  // Validate package.json & release env vars BEFORE cleaning resolvedOutDir
+  let identity = resolveBuildIdentity(resolvedRoot, {
+    ...(effectiveEnv !== undefined ? { env: effectiveEnv } : {}),
+  });
   const viteBin = join(resolvedRoot, 'node_modules', 'vite', 'bin', 'vite.js');
   if (existsSync(viteBin) && existsSync(resolvedOutDir)) {
     rmSync(resolvedOutDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
+    identity = resolveBuildIdentity(resolvedRoot, {
+      ...(effectiveEnv !== undefined ? { env: effectiveEnv } : {}),
+    });
   }
-  const effectiveEnv = options.env !== undefined ? mergeProcessEnv(options.env) : undefined;
-  const identity = resolveBuildIdentity(resolvedRoot, {
-    ...(effectiveEnv !== undefined ? { env: effectiveEnv } : {}),
-  });
 
   const builds: CleanBuildResult[] = [];
   const diffs: ReproDiffResult[] = [];
   const errors: string[] = [];
+  let sharedGzipCache: Map<string, number> | undefined;
 
   for (let i = 1; i <= runs; i += 1) {
     const result = runCleanViteBuild(resolvedRoot, {
       ...(options.outDir !== undefined ? { outDir: options.outDir } : {}),
       ...(options.env !== undefined ? { env: options.env } : {}),
       ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      ...(sharedGzipCache !== undefined ? { reuseGzipFrom: sharedGzipCache } : {}),
       runIndex: i,
     });
     builds.push(result);
+    if (sharedGzipCache === undefined && result.exitCode === 0 && result.inventory.length > 0) {
+      sharedGzipCache = buildGzipCacheFromInventory(result.inventory);
+    }
 
     if (result.exitCode !== 0) {
       const detail = result.stderr.trim() || result.stdout.trim() || 'no output';
@@ -1314,16 +1444,37 @@ export function parseReproCliArgs(argv: readonly string[]): ParsedReproCliArgs {
 }
 
 export function runReproCli(argv: readonly string[], projectRoot = process.cwd()): number {
-  const args = parseReproCliArgs(argv);
+  const wantsJson = argv.includes('--json');
+  let args: ParsedReproCliArgs;
+  try {
+    args = parseReproCliArgs(argv);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (wantsJson) {
+      console.log(JSON.stringify({ ok: false, errors: [message] }, null, 2));
+      return 1;
+    }
+    throw err;
+  }
   if (args.help) {
     console.log(formatReproCliUsage());
     return 0;
   }
 
-  const report = verifyReproducibleBuild(projectRoot, {
-    runs: args.runs,
-    ...(args.outDir !== undefined ? { outDir: args.outDir } : {}),
-  });
+  let report: ReproVerificationReport;
+  try {
+    report = verifyReproducibleBuild(projectRoot, {
+      runs: args.runs,
+      ...(args.outDir !== undefined ? { outDir: args.outDir } : {}),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (args.json) {
+      console.log(JSON.stringify({ ok: false, errors: [message] }, null, 2));
+      return 1;
+    }
+    throw err;
+  }
 
   if (args.json) {
     console.log(JSON.stringify(report, null, 2));

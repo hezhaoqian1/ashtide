@@ -471,6 +471,19 @@ export function readZipEntries(
     if ((hostOs === 0 || hostOs === 10 || hostOs === 11) && (externalAttrs & ZIP_WINDOWS_REPARSE_ATTR) !== 0) {
       throw new Error(`Forbidden Windows reparse-point/symlink entry inside ZIP archive: "${rawName}"`);
     }
+    const isDosDirAttr =
+      (hostOs === 0 || hostOs === 10 || hostOs === 11) && (externalAttrs & 0x10) !== 0;
+    const hasDirMetadata = unixMode === ZIP_UNIX_TYPE_DIR || isDosDirAttr;
+    if (rawName.endsWith('/') && unixMode === ZIP_UNIX_TYPE_REG) {
+      throw new Error(
+        `Corrupt ZIP archive: directory path "${rawName}" carries regular-file UNIX mode`,
+      );
+    }
+    if (!rawName.endsWith('/') && hasDirMetadata) {
+      throw new Error(
+        `Corrupt ZIP archive: directory-mode entry "${rawName}" is missing trailing "/"`,
+      );
+    }
 
     // Validate & skip explicit directory entries from external archives
     if (rawName.endsWith('/')) {
@@ -606,7 +619,7 @@ export function readZipEntries(
       try {
         const inflateCap = Math.max(1, Math.min(remainingBudget, uncompressedSize));
         const inflated = inflateRawSync(compressedSlice, { maxOutputLength: inflateCap });
-        data = new Uint8Array(inflated);
+        data = new Uint8Array(inflated.buffer, inflated.byteOffset, inflated.byteLength);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         throw new Error(`Failed to inflate ZIP entry "${safePath}": ${message}`);
