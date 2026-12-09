@@ -184,6 +184,7 @@ import {
   type TurretClipBounds,
   type VolatileCoreTone,
 } from '../render/index.ts';
+import { installFastWebGLGraphicsBatch } from '../render/fastGraphicsBatch.ts';
 import { PhaserDamageNumberRenderer } from '../render/phaserDamageNumbers.ts';
 import { getTidebringerVisualBundle } from '../render/tidebringerRegistry.ts';
 import {
@@ -4387,6 +4388,7 @@ export class AshtideScene extends Phaser.Scene {
     this.a11yPillsGfx = this.add.graphics().setDepth(41).setScrollFactor(0);
     this.lastA11yPillsKey = -1;
     this.overlayGfx = this.add.graphics().setDepth(60).setScrollFactor(0);
+    this.installFastGraphicsOnWebGL();
 
     this.createHud();
     this.damageNumberPool = new DamageNumberPool(undefined, 0x5a17c3d1, {
@@ -15198,6 +15200,21 @@ export class AshtideScene extends Phaser.Scene {
     const offset = this.cameraShake.sample(dtMs, suspended, this.shakeOffsetScratch);
     const scale = this.accessibility.shakeIntensity;
     this.cameras.main.setScroll(offset.x * scale, offset.y * scale);
+  }
+
+  private installFastGraphicsOnWebGL(): number {
+    const rendererType = this.game?.renderer?.type;
+    const webglType = typeof Phaser.WEBGL === 'number' ? Phaser.WEBGL : 2;
+    if (typeof rendererType !== 'number' || rendererType !== webglType) {
+      return 0;
+    }
+    // Install on the 4 dynamic per-frame WebGL layers (skip static 3-pill a11yPillsGfx).
+    let installed = 0;
+    if (installFastWebGLGraphicsBatch(this.worldGfx)) installed += 1;
+    if (installFastWebGLGraphicsBatch(this.fxGfx)) installed += 1;
+    if (installFastWebGLGraphicsBatch(this.hudGfx)) installed += 1;
+    if (installFastWebGLGraphicsBatch(this.overlayGfx)) installed += 1;
+    return installed;
   }
 
   private createStaticHighway(): void {
