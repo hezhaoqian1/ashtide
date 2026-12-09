@@ -64774,4 +64774,83 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       expect(docForbiddenPattern.test(docText), 'docs/ASHLINGS.md must contain zero forbidden terms').toBe(false);
     }, 30_000);
   });
+
+  describe('78. Commit 35Y-E12YieldToSSOT — Close AUD8-05 Full-SSOT Yield Parity & Scrap Clarification', () => {
+    it('78.1 [AUD8-05 · P2] resolveExpansionTideSpawnGroups yields by exact reference (sameRef=true, 0 double-deduction) across ALL replacement tides incl. T11/T14/T16/T17 once all introducedIds are merged into SSOT', () => {
+      for (const tide of [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]) {
+        const rule = EXPANSION_TIDE_REPLACEMENTS[tide];
+        if (!rule) continue;
+        const base = TIDES.find((t) => t.tideNumber === tide)!;
+        const merged = [
+          ...base.groups,
+          ...rule.addGroups.filter((g) => rule.introducedIds.includes(g.ashlingId)),
+        ];
+        const resolved = resolveExpansionTideSpawnGroups(tide, merged);
+        expect(resolved, `T${tide} must yield by exact reference when all introducedIds exist in SSOT`).toBe(merged);
+      }
+    });
+
+    it('78.2 Live unmerged T11/T14/T16/T17 behavior & partial SSOT merge stay 100% intact (E12 ash-mite:1 slot preserved, 0 reward/count drift, partial merge adds remaining expansion species)', () => {
+      for (const tide of [11, 14, 16, 17] as const) {
+        const base = TIDES.find((t) => t.tideNumber === tide)!;
+        const resolved = resolveExpansionTideSpawnGroups(tide, base.groups);
+        expect(resolved).not.toBe(base.groups);
+        const miteCount = resolved
+          .filter((g) => g.ashlingId === 'ash-mite')
+          .reduce((acc, g) => acc + g.count, 0);
+        expect(miteCount, `T${tide} unmerged must keep dedicated E12 ash-mite:1 slot`).toBe(1);
+
+        // Partial SSOT merge (only first introducedId merged) must NOT early-yield
+        const rule = EXPANSION_TIDE_REPLACEMENTS[tide]!;
+        const firstId = rule.introducedIds[0]!;
+        const partial = [
+          ...base.groups,
+          ...rule.addGroups.filter((g) => g.ashlingId === firstId),
+        ];
+        const partialResolved = resolveExpansionTideSpawnGroups(tide, partial);
+        expect(partialResolved, `T${tide} partial SSOT merge must still inject remaining unmerged species`).not.toBe(partial);
+        for (const id of rule.introducedIds) {
+          expect(
+            partialResolved.some((g) => g.ashlingId === id && g.count > 0),
+            `T${tide} partial merge must include ${id}`,
+          ).toBe(true);
+        }
+        expect(
+          partialResolved.filter((g) => g.ashlingId === firstId),
+          `T${tide} partial merge must not duplicate already-present ${firstId}`,
+        ).toHaveLength(1);
+        expect(
+          partialResolved
+            .filter((g) => g.ashlingId === 'ash-mite')
+            .reduce((acc, g) => acc + g.count, 0),
+          `T${tide} partial merge must retain E12 ash-mite:1 host slot`,
+        ).toBe(1);
+      }
+
+      // Non-expansion-only rule (totalExpansionAddGroups === 0) must still inject missing base helper slot
+      const syntheticHelperOnlyTide = 96;
+      Reflect.set(EXPANSION_TIDE_REPLACEMENTS, syntheticHelperOnlyTide, {
+        tideNumber: syntheticHelperOnlyTide,
+        introducedIds: [],
+        addGroups: [{ ashlingId: 'ash-mite', count: 1, startDelaySec: 2.0, intervalSec: 1.0 }],
+      });
+      try {
+        const baseOnly = [
+          { ashlingId: 'ash-dragger', count: 6, startDelaySec: 0, intervalSec: 0.4 },
+        ] as const;
+        const resolvedHelper = resolveExpansionTideSpawnGroups(syntheticHelperOnlyTide, baseOnly);
+        expect(resolvedHelper).not.toBe(baseOnly);
+        expect(resolvedHelper.some((g) => g.ashlingId === 'ash-mite' && g.count === 1)).toBe(true);
+      } finally {
+        Reflect.deleteProperty(EXPANSION_TIDE_REPLACEMENTS, syntheticHelperOnlyTide);
+      }
+
+      // E12 scrap clarification & E10 28px fission doc parity without forbidden terms
+      const docText = readFileSync(resolve(process.cwd(), 'docs/ASHLINGS.md'), 'utf8');
+      expect(docText).toContain('fastForwardSimToTide');
+      expect(docText).toContain('常规召唤子体独立计赏');
+      expect(docText).not.toContain('（`20px`，与 E1');
+    });
+  });
+
 });
