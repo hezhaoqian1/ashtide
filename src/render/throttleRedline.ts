@@ -383,6 +383,25 @@ function sanitizeFinite(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) ? value : fallback;
 }
 
+function lerpHexColor(steadyHex: number, flashHex: number, t: number): number {
+  if (t <= 0) {
+    return steadyHex;
+  }
+  if (t >= 1) {
+    return flashHex;
+  }
+  const sr = (steadyHex >>> 16) & 0xff;
+  const sg = (steadyHex >>> 8) & 0xff;
+  const sb = steadyHex & 0xff;
+  const fr = (flashHex >>> 16) & 0xff;
+  const fg = (flashHex >>> 8) & 0xff;
+  const fb = flashHex & 0xff;
+  const r = Math.round(sr + (fr - sr) * t) & 0xff;
+  const g = Math.round(sg + (fg - sg) * t) & 0xff;
+  const b = Math.round(sb + (fb - sb) * t) & 0xff;
+  return (r << 16) | (g << 8) | b;
+}
+
 function toThrottleTier(value: number): ThrottleTier {
   const rounded = Math.round(clamp(value, 0, 3));
   if (rounded <= 0) {
@@ -514,6 +533,7 @@ export function resolveThrottleRedlineState(
 
   const flashIntensity = clamp01(sanitizeFinite(accessibility.flashIntensity, 1));
   const flashVisible = Boolean(accessibility.flashEnabled) && flashIntensity > 0;
+  const effFlash = flashVisible ? flashIntensity : 0;
   const timeSec = sanitizeFinite(input.visualTimeMs, 0) * 0.001;
 
   const barFillColor = resolveBarFillColor(zone);
@@ -521,7 +541,11 @@ export function resolveThrottleRedlineState(
   let redlineBracketColor: number;
   let redlineBracketAlpha: number;
   if (inRedlineZone) {
-    redlineBracketColor = flashVisible ? BRACKET_COLOR_ACTIVE_FLASH : BRACKET_COLOR_ACTIVE_STEADY;
+    redlineBracketColor = lerpHexColor(
+      BRACKET_COLOR_ACTIVE_STEADY,
+      BRACKET_COLOR_ACTIVE_FLASH,
+      effFlash,
+    );
     redlineBracketAlpha = 0.96;
   } else if (inCriticalZone) {
     redlineBracketColor = BRACKET_COLOR_INACTIVE;
@@ -539,14 +563,15 @@ export function resolveThrottleRedlineState(
   let redlineGlowAlpha = 0;
   if (inRedlineZone && flashVisible) {
     redlineGlowAlpha = clamp(
-      (REDLINE_GLOW_BASE_ALPHA + REDLINE_GLOW_SWING_ALPHA * redlinePulse) * flashIntensity,
+      (REDLINE_GLOW_BASE_ALPHA + REDLINE_GLOW_SWING_ALPHA * redlinePulse) * effFlash,
       0,
       REDLINE_GLOW_MAX_ALPHA,
     );
   }
 
-  const redlineSteadyBorderAlpha =
-    inRedlineZone && !flashVisible ? REDLINE_STEADY_BORDER_ALPHA : 0;
+  const redlineSteadyBorderAlpha = inRedlineZone
+    ? REDLINE_STEADY_BORDER_ALPHA * (1 - effFlash)
+    : 0;
 
   let redlineBadgeText = '';
   let redlineBadgeColorCss = BADGE_COLOR_INACTIVE_CSS;
@@ -580,16 +605,15 @@ export function resolveThrottleRedlineState(
     switchElapsed >= 0 &&
     switchElapsed < THROTTLE_SWITCH_FLASH_MS
   ) {
-    if (flashVisible) {
+    if (effFlash > 0) {
       const linearDecay = 1 - switchElapsed / THROTTLE_SWITCH_FLASH_MS;
       switchFlashAlpha = clamp(
-        SWITCH_FLASH_MAX_ALPHA * linearDecay * flashIntensity,
+        SWITCH_FLASH_MAX_ALPHA * linearDecay * effFlash,
         0,
         SWITCH_FLASH_MAX_ALPHA,
       );
-    } else {
-      switchSteadyRimAlpha = SWITCH_STEADY_RIM_ALPHA;
     }
+    switchSteadyRimAlpha = SWITCH_STEADY_RIM_ALPHA * (1 - effFlash);
   }
 
   let redlineEnterFlashAlpha = 0;
@@ -607,15 +631,14 @@ export function resolveThrottleRedlineState(
     const easeOutQuad = 1 - invProgress * invProgress;
     redlineEnterRingScale =
       REDLINE_ENTER_RING_START_SCALE + REDLINE_ENTER_RING_SCALE_SPAN * easeOutQuad;
-    if (flashVisible) {
+    if (effFlash > 0) {
       redlineEnterFlashAlpha = clamp(
-        REDLINE_ENTER_FLASH_MAX_ALPHA * invProgress * invProgress * flashIntensity,
+        REDLINE_ENTER_FLASH_MAX_ALPHA * invProgress * invProgress * effFlash,
         0,
         REDLINE_ENTER_FLASH_MAX_ALPHA,
       );
-    } else {
-      redlineEnterSteadyRingAlpha = REDLINE_ENTER_STEADY_RING_ALPHA;
     }
+    redlineEnterSteadyRingAlpha = REDLINE_ENTER_STEADY_RING_ALPHA * (1 - effFlash);
   }
 
   const projectileRedlineBoost = inRedlineZone && !overheated;
@@ -695,21 +718,29 @@ export function resolveThrottleRedlineState(
 
   let barrelGlowColor: number;
   if (overheated) {
-    barrelGlowColor = flashVisible
-      ? BARREL_GLOW_COLOR_OVERHEAT_FLASH
-      : BARREL_GLOW_COLOR_OVERHEAT_STEADY;
+    barrelGlowColor = lerpHexColor(
+      BARREL_GLOW_COLOR_OVERHEAT_STEADY,
+      BARREL_GLOW_COLOR_OVERHEAT_FLASH,
+      effFlash,
+    );
   } else if (inDangerZone) {
-    barrelGlowColor = flashVisible
-      ? BARREL_GLOW_COLOR_DANGER_FLASH
-      : BARREL_GLOW_COLOR_DANGER_STEADY;
+    barrelGlowColor = lerpHexColor(
+      BARREL_GLOW_COLOR_DANGER_STEADY,
+      BARREL_GLOW_COLOR_DANGER_FLASH,
+      effFlash,
+    );
   } else if (inRedlineZone) {
-    barrelGlowColor = flashVisible
-      ? BARREL_GLOW_COLOR_REDLINE_FLASH
-      : BARREL_GLOW_COLOR_REDLINE_STEADY;
+    barrelGlowColor = lerpHexColor(
+      BARREL_GLOW_COLOR_REDLINE_STEADY,
+      BARREL_GLOW_COLOR_REDLINE_FLASH,
+      effFlash,
+    );
   } else {
-    barrelGlowColor = flashVisible
-      ? BARREL_GLOW_COLOR_WARM_FLASH
-      : BARREL_GLOW_COLOR_WARM_STEADY;
+    barrelGlowColor = lerpHexColor(
+      BARREL_GLOW_COLOR_WARM_STEADY,
+      BARREL_GLOW_COLOR_WARM_FLASH,
+      effFlash,
+    );
   }
 
   let barrelGlowAlpha = 0;
@@ -759,12 +790,18 @@ export function resolveThrottleRedlineState(
     }
   }
 
-  let dangerBorderColor = flashVisible ? DANGER_BORDER_COLOR_FLASH : DANGER_BORDER_COLOR_STEADY;
+  let dangerBorderColor = lerpHexColor(
+    DANGER_BORDER_COLOR_STEADY,
+    DANGER_BORDER_COLOR_FLASH,
+    effFlash,
+  );
   let dangerBorderAlpha = 0;
   if (overheated) {
-    dangerBorderColor = flashVisible
-      ? DANGER_BORDER_OVERHEAT_COLOR_FLASH
-      : DANGER_BORDER_OVERHEAT_COLOR_STEADY;
+    dangerBorderColor = lerpHexColor(
+      DANGER_BORDER_OVERHEAT_COLOR_STEADY,
+      DANGER_BORDER_OVERHEAT_COLOR_FLASH,
+      effFlash,
+    );
     dangerBorderAlpha = flashVisible
       ? clamp(
           DANGER_BORDER_OVERHEAT_STEADY_ALPHA +
@@ -838,17 +875,23 @@ export function resolveThrottleRedlineState(
 
   let turretLedColor: number;
   if (overheated) {
-    turretLedColor = flashVisible
-      ? TURRET_LED_COLOR_OVERHEAT_FLASH
-      : TURRET_LED_COLOR_OVERHEAT_STEADY;
+    turretLedColor = lerpHexColor(
+      TURRET_LED_COLOR_OVERHEAT_STEADY,
+      TURRET_LED_COLOR_OVERHEAT_FLASH,
+      effFlash,
+    );
   } else if (inDangerZone || inCriticalZone) {
-    turretLedColor = flashVisible
-      ? TURRET_LED_COLOR_DANGER_FLASH
-      : TURRET_LED_COLOR_DANGER_STEADY;
+    turretLedColor = lerpHexColor(
+      TURRET_LED_COLOR_DANGER_STEADY,
+      TURRET_LED_COLOR_DANGER_FLASH,
+      effFlash,
+    );
   } else if (inRedlineZone) {
-    turretLedColor = flashVisible
-      ? TURRET_LED_COLOR_REDLINE_FLASH
-      : TURRET_LED_COLOR_REDLINE_STEADY;
+    turretLedColor = lerpHexColor(
+      TURRET_LED_COLOR_REDLINE_STEADY,
+      TURRET_LED_COLOR_REDLINE_FLASH,
+      effFlash,
+    );
   } else if (heatRatio >= WARM_HEAT_THRESHOLD) {
     turretLedColor = TURRET_LED_COLOR_WARM;
   } else {

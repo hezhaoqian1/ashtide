@@ -21,11 +21,11 @@ import {
   computePierceAndBankshotMult,
   computeProjectileRangeFalloffMult,
   computeResonanceDirectDamageMult,
+  computeSurvivalFireRateMultExpansion,
   computeVacuumBossDamageMult,
   expansionShotModsScratch,
   getCrossTideBarrierRetentionCap,
   getCryoHotFireRateMultExpansion,
-  getEmergencyBulkheadFireRateMultExpansion,
   getGlobalKnockbackMultExpansion,
   getOverheatCoolRateMultExpansion,
   getTrenchBaffleIncomingMultExpansion,
@@ -164,6 +164,54 @@ import type {
 } from './types.ts';
 
 export const MAX_BURN_ZONES = 16;
+export const FLARE_SKITTER_POUNCE_MIN_Y = 600;
+export const FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR = 0.6;
+export const FLARE_SKITTER_POUNCE_BASE_SPEED_MULT = 1.05;
+export const FLARE_SKITTER_POUNCE_SPEED_MULT = 1.35;
+
+/**
+ * Pure stateless predicate for `#10 flare-skitter` (and E3 `flare-skitter-surge`) red-zone pounce:
+ * active strictly for non-Boss self-destruct units once `y >= FLARE_SKITTER_POUNCE_MIN_Y` (600).
+ * Zero persisted fields, zero base-stat or marginal-EHP change.
+ */
+export function isFlareSkitterPounceActive(
+  asher: Pick<Asher, 'isBoss' | 'selfDestructOnAttack' | 'y'>,
+): boolean {
+  return (
+    !asher.isBoss &&
+    asher.selfDestructOnAttack === true &&
+    Number.isFinite(asher.y) &&
+    asher.y >= FLARE_SKITTER_POUNCE_MIN_Y
+  );
+}
+
+/**
+ * Progressive red-zone fuse-ignition sprint multiplier for `#10 flare-skitter` (and E3 surge):
+ * `1.00×` while `y < 600`, then accelerates smoothly from `1.05×` at `y = 600` to `1.35×` peak at `defenseLineY`.
+ */
+export function computeFlareSkitterPounceSpeedMult(
+  asher: Pick<Asher, 'isBoss' | 'selfDestructOnAttack' | 'y'>,
+  defenseLineY: number,
+): number {
+  if (!isFlareSkitterPounceActive(asher)) {
+    return 1;
+  }
+  const span = Math.max(1, defenseLineY - FLARE_SKITTER_POUNCE_MIN_Y);
+  const progress = clamp((asher.y - FLARE_SKITTER_POUNCE_MIN_Y) / span, 0, 1);
+  return (
+    FLARE_SKITTER_POUNCE_BASE_SPEED_MULT +
+    (FLARE_SKITTER_POUNCE_SPEED_MULT - FLARE_SKITTER_POUNCE_BASE_SPEED_MULT) * progress
+  );
+}
+
+function resolveEffectiveKnockbackResist(
+  asher: Pick<Asher, 'kbResist' | 'isBoss' | 'selfDestructOnAttack' | 'y'>,
+): number {
+  const baseResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
+  return isFlareSkitterPounceActive(asher)
+    ? Math.max(baseResist, FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR)
+    : baseResist;
+}
 
 const FIRE_COOLDOWN_EPS = 1e-9;
 const MAX_SHOTS_PER_TICK = 4;
@@ -2117,7 +2165,7 @@ function applyImmediateExpansionKnockback(
     if (asher.hp <= 0 || isAsherInvulnerable(asher)) {
       continue;
     }
-    const kbResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
+    const kbResist = resolveEffectiveKnockbackResist(asher);
     const effectivePush = rawKnockbackPx * (1 - kbResist);
     if (effectivePush > 0) {
       let slot = expansionImmediateKbPool[kbCount];
@@ -2149,20 +2197,40 @@ function applyImmediateCustomExpansionKnockback(
   clampBehindWallEdge = false,
 ): void {
   let kbCount = 0;
+  const resistBypass = clamp(
+    sanitizeFinite(state.expansionMods?.bulwarkKbResistBypassRatio ?? 0.5, 0.5, 0, 1),
+    0,
+    1,
+  );
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i]!;
     const asher = entry.asher;
     if (asher.hp <= 0 || isAsherInvulnerable(asher) || !(entry.pushPx > 0)) {
       continue;
     }
+    let pushPx = entry.pushPx;
+    if (isFlareSkitterPounceActive(asher)) {
+      const baseKbResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
+      const effKbResist = Math.max(baseKbResist, FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR);
+      if (effKbResist > baseKbResist) {
+        const baseFactor = 1 - (1 - resistBypass) * baseKbResist;
+        if (baseFactor > 1e-9) {
+          const effFactor = 1 - (1 - resistBypass) * effKbResist;
+          pushPx = entry.pushPx * (effFactor / baseFactor);
+        }
+      }
+    }
+    if (!(pushPx > 0)) {
+      continue;
+    }
     let slot = expansionImmediateKbPool[kbCount];
     if (slot === undefined) {
-      slot = { asher, originalY: asher.y, push: entry.pushPx };
+      slot = { asher, originalY: asher.y, push: pushPx };
       expansionImmediateKbPool.push(slot);
     } else {
       slot.asher = asher;
       slot.originalY = asher.y;
-      slot.push = entry.pushPx;
+      slot.push = pushPx;
     }
     kbCount += 1;
   }
@@ -3523,8 +3591,12 @@ function applyDamageToAsher(
     const effectiveShieldDr =
       debuffedShieldDr > 0 ? clamp(debuffedShieldDr * (1 - armorShred), 0, 0.95) : 0;
     if (applyCasingBypass) {
-      const bypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.48, 0.48, 0, 1), 0, 1);
-      const bypassHpPart = afterArmorDamage * bypassRatio;
+      const baseBypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.48, 0.48, 0, 1), 0, 1);
+      const isTowerShield = asher.shieldBlocksPierce === true;
+      const bypassRatio = isTowerShield ? baseBypassRatio * 0.5 : baseBypassRatio;
+      const bypassHpPart = isTowerShield
+        ? afterArmorDamage * bypassRatio * (1 - effectiveShieldDr)
+        : afterArmorDamage * bypassRatio;
       if (bypassHpPart > 0) {
         bypassedShield = true;
       }
@@ -3545,7 +3617,9 @@ function applyDamageToAsher(
           effectiveShieldDr > 0
             ? shieldPortion * overflowFrac
             : shieldPortion - shieldDamage;
-        hpDamage = bypassHpPart + overflowHp;
+        hpDamage = isTowerShield
+          ? bypassHpPart * (1 - overflowFrac) + afterArmorDamage * overflowFrac
+          : bypassHpPart + overflowHp;
       }
     } else {
       const shieldIncoming =
@@ -5311,9 +5385,7 @@ function resolveKnockbackPlacement(
 
   const useCoarseStride = batchSize >= KB_LARGE_BATCH_STRIDE_THRESHOLD;
   const rowStrideY = useCoarseStride ? stepY * 2 : stepY;
-  let lastCoarseY = -1;
   for (let candY = alignedStartY; candY < maxY - 1e-6; candY += rowStrideY) {
-    lastCoarseY = candY;
     const alreadyChecked = checkFirstVert && candY === alignedStartY && !hasMidRow;
     const candX = probeKnockbackRowX(
       candY,
@@ -5361,11 +5433,13 @@ function resolveKnockbackPlacement(
       return kbPlacedScratch;
     }
   }
-  if (useCoarseStride && lastCoarseY >= 0) {
-    const tailY = lastCoarseY + stepY;
-    if (tailY < maxY - 1e-6) {
-      const tailX = probeKnockbackRowX(
-        tailY,
+  if (useCoarseStride) {
+    // [AUD6-02] Only when every coarse-stride even row fails, sweep skipped odd rows
+    // (alignedStartY + stepY, +3*stepY, ... < maxY, including any trailing odd row)
+    // in descending-knockback order so narrow odd-row corridors are never swallowed to 0px.
+    for (let oddY = alignedStartY + stepY; oddY < maxY - 1e-6; oddY += rowStrideY) {
+      const oddX = probeKnockbackRowX(
+        oddY,
         false,
         hasExplicitLat,
         clampedBaseX,
@@ -5380,9 +5454,9 @@ function resolveKnockbackPlacement(
         boundedMinX,
         boundedMaxX,
       );
-      if (tailX !== null) {
-        kbPlacedScratch.x = tailX;
-        kbPlacedScratch.y = tailY;
+      if (oddX !== null) {
+        kbPlacedScratch.x = oddX;
+        kbPlacedScratch.y = oddY;
         return kbPlacedScratch;
       }
     }
@@ -6266,7 +6340,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
           !isAsherProtectedFromDamage(asher, state.tick) &&
           !isHeatRangedChargingBraced(asher, blastOriginY)
         ) {
-          const kbResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
+          const kbResist = resolveEffectiveKnockbackResist(asher);
           const effectivePush = worldKnockback * (1 - kbResist);
           if (effectivePush > 0) {
             let entry = overheatBlastKbPool[kbCount];
@@ -6445,9 +6519,8 @@ function updateTurretThrottle(state: SimState, input: SimInput, events: SimEvent
           const prevFireRateMult =
             prevTierFireRateMult *
             tuningFireRateMult *
-            (1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100)) *
-            getCryoHotFireRateMultExpansion(state) *
-            getEmergencyBulkheadFireRateMultExpansion(state);
+            computeSurvivalFireRateMultExpansion(state, missingTenPct) *
+            getCryoHotFireRateMultExpansion(state);
           const prevEffectiveFireRate = sanitizeFinite(
             baseFireRate * prevFireRateMult,
             baseFireRate,
@@ -6640,13 +6713,20 @@ function fireTurretVolley(
     (delivery === 'delayed_mortar' ? expansionShotModsScratch.mortarBlastMult : 1);
 
   fillEffectiveCritStats(state);
-  const effectiveCritChance =
+  const critZeroedByCard =
     state.expansionMods?.hasCapacitorStrike === true ||
-    state.expansionMods?.hasTerminalExecution === true ||
     (state.expansionMods?.hasWeldDroneBay === true &&
-      (state.expansionMods.weldCritChanceOverride ?? 0) <= 0)
-      ? 0
-      : clamp(critStatsScratch.critChance + expansionShotModsScratch.bonusCritChance, 0, 1);
+      (state.expansionMods.weldCritChanceOverride ?? 0) <= 0);
+  const rawCritChance = clamp(
+    critStatsScratch.critChance + expansionShotModsScratch.bonusCritChance,
+    0,
+    1,
+  );
+  const effectiveCritChance = critZeroedByCard
+    ? 0
+    : state.expansionMods?.hasTerminalExecution === true
+      ? rawCritChance * 0.5
+      : rawCritChance;
   const effectiveCritMult = critStatsScratch.critMultiplier;
 
   const emberVolleyId =
@@ -7042,10 +7122,7 @@ function fireTurretVolley(
     turret.throttleTier,
     tierSpec.fireRateMult,
   );
-  const missingHpFireRateMult =
-    1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100);
-  const bulkheadFireRateMult = getEmergencyBulkheadFireRateMultExpansion(state);
-  const survivalFireRateMult = Math.min(2.5, missingHpFireRateMult * bulkheadFireRateMult);
+  const survivalFireRateMult = computeSurvivalFireRateMultExpansion(state, missingTenPct);
   const fireRateMult =
     tierFireRateMult *
     tuningFireRateMult *
@@ -8056,15 +8133,23 @@ function resolveProjectileImpact(
         !crit &&
         projTickModsScratch.longRangeFarCritBonus > 0 &&
         em?.hasCapacitorStrike !== true &&
-        em?.hasTerminalExecution !== true &&
         !(em?.hasWeldDroneBay === true && (em.weldCritChanceOverride ?? 0) <= 0)
       ) {
         fillEffectiveCritStats(state);
         const baseCrit = critStatsScratch.critChance;
-        const farCritCondChance =
-          baseCrit >= 1
-            ? 0
-            : clamp(projTickModsScratch.longRangeFarCritBonus / (1 - baseCrit), 0, 1);
+        let farCritCondChance: number;
+        if (em?.hasTerminalExecution === true) {
+          const effBaseCrit = baseCrit * 0.5;
+          const remainingBonus = Math.max(0, 0.5 - effBaseCrit);
+          const effFarBonus = Math.min(remainingBonus, projTickModsScratch.longRangeFarCritBonus * 0.5);
+          farCritCondChance =
+            effBaseCrit >= 1 ? 0 : clamp(effFarBonus / (1 - effBaseCrit), 0, 1);
+        } else {
+          farCritCondChance =
+            baseCrit >= 1
+              ? 0
+              : clamp(projTickModsScratch.longRangeFarCritBonus / (1 - baseCrit), 0, 1);
+        }
         if (farCritCondChance > 0 && nextFloat(state) < farCritCondChance) {
           crit = true;
           dmg *= critStatsScratch.critMultiplier;
@@ -8333,7 +8418,7 @@ function queueProjectileKnockback(
   ) {
     return;
   }
-  const kbResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
+  const kbResist = resolveEffectiveKnockbackResist(asher);
   const effectivePush = rawKnockback * (1 - kbResist);
   if (!(effectivePush > 0)) {
     return;
@@ -18150,13 +18235,16 @@ function applyCounterSalvoImpact(
   }
 
   fillEffectiveCritStats(state);
-  const totalCritChance =
+  const critZeroedByCard =
     state.expansionMods?.hasCapacitorStrike === true ||
-    state.expansionMods?.hasTerminalExecution === true ||
     (state.expansionMods?.hasWeldDroneBay === true &&
-      (state.expansionMods.weldCritChanceOverride ?? 0) <= 0)
-      ? 0
-      : clamp(critStatsScratch.critChance + extraCrit, 0, 1);
+      (state.expansionMods.weldCritChanceOverride ?? 0) <= 0);
+  const rawCritChance = clamp(critStatsScratch.critChance + extraCrit, 0, 1);
+  const totalCritChance = critZeroedByCard
+    ? 0
+    : state.expansionMods?.hasTerminalExecution === true
+      ? rawCritChance * 0.5
+      : rawCritChance;
   const isCrit = nextFloat(state) < totalCritChance;
   if (isCrit) {
     dmg *= critStatsScratch.critMultiplier;
@@ -18187,7 +18275,7 @@ function applyCounterSalvoImpact(
     !isAsherProtectedFromDamage(hitTarget, state.tick) &&
     !isHeatRangedChargingBraced(hitTarget, state.world.defenseLineY)
   ) {
-    const kbResist = clamp(sanitizeFinite(hitTarget.kbResist ?? 0, 0, 0, 1), 0, 1);
+    const kbResist = resolveEffectiveKnockbackResist(hitTarget);
     const effectivePush = ctx.counterKb * (1 - kbResist);
     if (effectivePush > 0) {
       let merged = false;
@@ -18493,9 +18581,8 @@ function triggerHitCounterSalvo(
       baseFireRate *
         tierFireRateMultNow *
         tuningFireRateMult *
-        (1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100)) *
-        getCryoHotFireRateMultExpansion(state) *
-        getEmergencyBulkheadFireRateMultExpansion(state),
+        computeSurvivalFireRateMultExpansion(state, missingTenPct) *
+        getCryoHotFireRateMultExpansion(state),
       baseFireRate,
       0.01,
       1_000,
@@ -18986,7 +19073,10 @@ function stepAshersAndBreaches(
         const isBoss = hasStepBoss && asher.isBoss;
         maybeTriggerAsherEnrage(asher);
         const snareMult = computeEffectiveSnareMult(asher);
-        const effectiveMoveMult = isBoss ? snareMult : snareMult * lawNonBossSpeedMult;
+        const pounceSpeedMult = computeFlareSkitterPounceSpeedMult(asher, state.world.defenseLineY);
+        const effectiveMoveMult = isBoss
+          ? snareMult
+          : snareMult * lawNonBossSpeedMult * pounceSpeedMult;
         const snareTicks = Math.max(
           0,
           Math.trunc(sanitizeFinite(asher.snareTicksLeft ?? 0, 0, 0, 1_000_000)),
@@ -19162,7 +19252,11 @@ function stepAshersAndBreaches(
             asher.vy = asher.speed;
           }
           asher.x += asher.vx * FIXED_DT;
-          asher.y += asher.vy * effectiveMoveMult * FIXED_DT;
+          const nextY = asher.y + asher.vy * effectiveMoveMult * FIXED_DT;
+          asher.y =
+            pounceSpeedMult > 1 && nextY > state.world.defenseLineY
+              ? state.world.defenseLineY
+              : nextY;
         }
 
         if (asher.y >= state.world.defenseLineY) {
@@ -19329,17 +19423,18 @@ function stepAshersAndBreaches(
         }
         const hasRemainingTideThreats =
           ashers.length > 0 || state.tideState.pendingSpawns.length > 0;
+        const maxHeatForFlare = sanitizeFinite(
+          state.turret.spec.maxHeat,
+          DEFAULT_TURRET_SPEC.maxHeat,
+          0,
+          1_000_000,
+        );
         const canReceiveHeatFlare =
           state.hp > 0 &&
           hasRemainingTideThreats &&
           !state.turret.overheated &&
           !isBulkheadInvulnerableExpansion(state) &&
-          sanitizeFinite(
-            state.turret.spec.maxHeat,
-            DEFAULT_TURRET_SPEC.maxHeat,
-            0,
-            1_000_000,
-          ) > 0;
+          maxHeatForFlare > 0;
         const netHeatOnHit = canReceiveHeatFlare
           ? consumeDeferredHeatRefundsInAsherStep(state, pendingHeatOnHit)
           : 0;
@@ -19347,12 +19442,24 @@ function stepAshersAndBreaches(
         const canApplyHeatFlare = netHeatOnHit > 0 && canReceiveHeatFlare;
         if (canApplyHeatFlare) {
           if (pendingHeatHitCount > 0) {
+            const prevHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
+            const headroomRaw = Math.max(
+              0,
+              Math.min(maxHeatForFlare, prevHeat + netHeatOnHit) - prevHeat,
+            );
+            let remainingHeadroom = headroomRaw > 0 ? Math.max(0.01, round2(headroomRaw)) : 0;
             let refundLeft = Math.max(0, pendingHeatOnHit - netHeatOnHit);
             for (let hi = 0; hi < pendingHeatHitCount; hi += 1) {
               const rawH = pendingHeatHitRawScratch[hi]!;
               const absorbed = Math.min(rawH, refundLeft);
               refundLeft -= absorbed;
-              pendingHeatHitEventsScratch[hi]!.appliedHeat = round2(Math.max(0, rawH - absorbed));
+              const afterRefund = Math.max(0, rawH - absorbed);
+              const shareRaw = Math.min(afterRefund, remainingHeadroom);
+              const share = shareRaw > 0 ? Math.max(0.01, round2(shareRaw)) : 0;
+              pendingHeatHitEventsScratch[hi]!.appliedHeat = share;
+              if (share > 0) {
+                remainingHeadroom = round2(Math.max(0, remainingHeadroom - share));
+              }
             }
           }
           applyTurretHeatFlare(state, netHeatOnHit, events);

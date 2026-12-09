@@ -1246,17 +1246,17 @@ describe('R39-C R42 Strobe & Contrast Closure (R42-J1..J8 & Core R42-D1/D2)', ()
       expect(det).toBeDefined();
       const expectedBackAlpha = Math.min(0.95, Math.max(0, det.alpha * 1.32));
 
+      // [R75-F2] VolatileDetonation smoothly interpolates ringColor & heatRingColor across 0%..100% while preserving exact 0%/100% endpoints
+      if (tier.flashIntensity <= 0) {
+        expect(det.ringColor).toBe(VOLATILE_DETONATE_NON_FLASH_RING_COLOR);
+        expect(det.heatRingColor).toBe(VOLATILE_DETONATE_NON_FLASH_HEAT_RING_COLOR);
+      } else if (tier.flashIntensity >= 1) {
+        expect(det.ringColor).toBe(VOLATILE_DETONATE_FLASH_RING_COLOR);
+        expect(det.heatRingColor).toBe(VOLATILE_DETONATE_FLASH_HEAT_RING_COLOR);
+      }
       const darkTris = fxGfx.triangles.filter((t) => t.color === 0x0d1015);
-      const ringFgTris = fxGfx.triangles.filter(
-        (t) =>
-          t.color === VOLATILE_DETONATE_NON_FLASH_RING_COLOR ||
-          t.color === VOLATILE_DETONATE_FLASH_RING_COLOR,
-      );
-      const heatFgTris = fxGfx.triangles.filter(
-        (t) =>
-          t.color === VOLATILE_DETONATE_NON_FLASH_HEAT_RING_COLOR ||
-          t.color === VOLATILE_DETONATE_FLASH_HEAT_RING_COLOR,
-      );
+      const ringFgTris = fxGfx.triangles.filter((t) => t.color === det.ringColor);
+      const heatFgTris = fxGfx.triangles.filter((t) => t.color === det.heatRingColor);
 
       // Outer ring backing + heat ring backing + 6 shard backings (2 tris each = 12) => well over 40 dark tris
       expect(darkTris.length, `VolatileDetonation dark backing tris @ ${tier.label}`).toBeGreaterThanOrEqual(40);

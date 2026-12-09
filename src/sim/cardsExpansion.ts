@@ -997,15 +997,12 @@ export function getChargeReleaseCooldownProcNorm(
   const safeHp = sanitizeFinite(state.hp, safeMaxHp, 0, safeMaxHp);
   const missingTenPct =
     safeMaxHp > 0 ? clamp(((safeMaxHp - safeHp) / safeMaxHp) * 10, 0, 10) : 0;
-  const missingHpMult =
-    1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100);
   const post08FireRate = sanitizeFinite(
     baseFireRate *
       tierFireRateMult *
       tuningFireRateMult *
-      missingHpMult *
-      getCryoHotFireRateMultExpansion(state) *
-      getEmergencyBulkheadFireRateMultExpansion(state),
+      computeSurvivalFireRateMultExpansion(state, missingTenPct) *
+      getCryoHotFireRateMultExpansion(state),
     baseFireRate,
     0.01,
     1_000,
@@ -8060,10 +8057,22 @@ export function isBulkheadInvulnerableExpansion(state: SimState): boolean {
   return em !== undefined && em.hasEmergencyBulkhead === true && (em.bulkheadInvulnTicksLeft ?? 0) > 0;
 }
 
+export const SURVIVAL_FIRE_RATE_MULT_CAP = 2.5;
+
 export function getEmergencyBulkheadFireRateMultExpansion(state: SimState): number {
   const em = state.expansionMods;
   if (em === undefined || em.hasEmergencyBulkhead !== true || (em.bulkheadInvulnTicksLeft ?? 0) <= 0) return 1;
   return sanitizeFinite(em.bulkheadFireRateBoostMult ?? BULKHEAD_CFG.fireRateBoostMultiplier, BULKHEAD_CFG.fireRateBoostMultiplier, 0.1, 10);
+}
+
+export function computeSurvivalFireRateMultExpansion(
+  state: SimState,
+  missingTenPct: number,
+): number {
+  const missingHpFireRateMult =
+    1 + missingTenPct * sanitizeFinite(state.cardMods?.missingHpFireRatePer10Pct, 0, 0, 100);
+  const bulkheadFireRateMult = getEmergencyBulkheadFireRateMultExpansion(state);
+  return Math.min(SURVIVAL_FIRE_RATE_MULT_CAP, missingHpFireRateMult * bulkheadFireRateMult);
 }
 
 export function tryTriggerEmergencyBulkheadExpansion(state: SimState, events: SimEvent[], preserveCooldown = false): boolean {

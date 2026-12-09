@@ -596,8 +596,13 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
         expect(bOff.coreAlpha).toBe(0);
         expect(bOff.trailAlpha).toBeLessThanOrEqual(0.72 + 1e-9);
 
-        expect(b50.boltColor).toBe(ACID_SPIT_FLASH_BOLT_COLOR);
-        expect(b50.coreColor).toBe(ACID_SPIT_FLASH_CORE_COLOR);
+        // [R75-F2] 50% smoothly interpolates between NON_FLASH (0%) and FLASH (100%); 100% preserves exact FLASH endpoints
+        expect(b50.boltColor).not.toBe(ACID_SPIT_NON_FLASH_BOLT_COLOR);
+        expect(b50.boltColor).not.toBe(ACID_SPIT_FLASH_BOLT_COLOR);
+        expect(b50.coreColor).not.toBe(ACID_SPIT_NON_FLASH_CORE_COLOR);
+        expect(b50.coreColor).not.toBe(ACID_SPIT_FLASH_CORE_COLOR);
+        expect(b100.boltColor).toBe(ACID_SPIT_FLASH_BOLT_COLOR);
+        expect(b100.coreColor).toBe(ACID_SPIT_FLASH_CORE_COLOR);
         expect(b100.trailAlpha).toBeLessThanOrEqual(0.92 + 1e-9);
         expect(b50.coreAlpha).toBeLessThanOrEqual(b100.coreAlpha + 1e-9);
 
@@ -629,8 +634,13 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
           expect(sOff.filamentColor).toBe(SPLIT_POD_NON_FLASH_FILAMENT_COLOR);
           expect(sOff.coreAlpha).toBe(0);
 
-          expect(s50.ringColor).toBe(SPLIT_POD_FLASH_RING_COLOR);
-          expect(s50.filamentColor).toBe(SPLIT_POD_FLASH_FILAMENT_COLOR);
+          // [R75-F2] 50% smoothly interpolates between NON_FLASH (0%) and FLASH (100%); 100% preserves exact FLASH endpoints
+          expect(s50.ringColor).not.toBe(SPLIT_POD_NON_FLASH_RING_COLOR);
+          expect(s50.ringColor).not.toBe(SPLIT_POD_FLASH_RING_COLOR);
+          expect(s50.filamentColor).not.toBe(SPLIT_POD_NON_FLASH_FILAMENT_COLOR);
+          expect(s50.filamentColor).not.toBe(SPLIT_POD_FLASH_FILAMENT_COLOR);
+          expect(s100.ringColor).toBe(SPLIT_POD_FLASH_RING_COLOR);
+          expect(s100.filamentColor).toBe(SPLIT_POD_FLASH_FILAMENT_COLOR);
           expect(s50.coreAlpha).toBeLessThanOrEqual(0.55 * 0.5 + 1e-9);
           expect(s100.coreAlpha).toBeLessThanOrEqual(0.55 + 1e-9);
 

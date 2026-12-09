@@ -819,17 +819,19 @@ export class PhaserDamageNumberRenderer {
     const guideDx = cx - ox;
     const guideDy = cy - oy;
     const guideDist = Math.hypot(guideDx, guideDy);
-    const backAlpha = slashAlpha * 0.88;
-    if (guideDist > 6) {
+    const hasGuide = guideDist > 6;
+    let gx0 = 0;
+    let gy0 = 0;
+    let gx1 = 0;
+    let gy1 = 0;
+    if (hasGuide) {
       const leadLen = Math.min(10, guideDist * 0.38);
       const ux = guideDx / guideDist;
       const uy = guideDy / guideDist;
-      const gx0 = ox + ux * 3;
-      const gy0 = oy + uy * 3;
-      const gx1 = ox + ux * (3 + leadLen);
-      const gy1 = oy + uy * (3 + leadLen);
-      fillThickSegment(g, gx0, gy0, gx1, gy1, 3.8, COLOR_STROKE, backAlpha);
-      fillThickSegment(g, gx0, gy0, gx1, gy1, 1.8, COLOR_CRIT_ACCENT, slashAlpha * 0.78);
+      gx0 = ox + ux * 3;
+      gy0 = oy + uy * 3;
+      gx1 = ox + ux * (3 + leadLen);
+      gy1 = oy + uy * (3 + leadLen);
     }
 
     // Compact diagonal X-fracture at struck entity edge (precomputed trig constants)
@@ -838,9 +840,20 @@ export class PhaserDamageNumberRenderer {
     const c2 = 6.0582; // cos(0.92) * 10
     const s2 = 7.956; // sin(0.92) * 10
 
-    // Paint both dark backing arms before colored arms so arm 2 backing never cuts across gold arm 1
+    const backAlpha = slashAlpha * 0.88;
+
+    // Pass 1: Paint ALL dark COLOR_STROKE backings (optional lead-in guide + both X-slash arms)
+    // strictly before ANY bright foreground so arm backings never slice over the orange guide line
+    if (hasGuide) {
+      fillThickSegment(g, gx0, gy0, gx1, gy1, 3.8, COLOR_STROKE, backAlpha);
+    }
     fillThickSegment(g, ox - c1, oy - s1, ox + c1, oy + s1, 4.8, COLOR_STROKE, backAlpha);
     fillThickSegment(g, ox - c2, oy - s2, ox + c2, oy + s2, 4.4, COLOR_STROKE, backAlpha);
+
+    // Pass 2: Paint ALL bright foregrounds (optional lead-in guide + gold arm 1 + accent arm 2 + optional spark cores)
+    if (hasGuide) {
+      fillThickSegment(g, gx0, gy0, gx1, gy1, 1.8, COLOR_CRIT_ACCENT, slashAlpha * 0.78);
+    }
     fillThickSegment(g, ox - c1, oy - s1, ox + c1, oy + s1, 2.8, COLOR_CRIT_GOLD, slashAlpha * 0.85);
     fillThickSegment(g, ox - c2, oy - s2, ox + c2, oy + s2, 2.4, COLOR_CRIT_ACCENT, slashAlpha * 0.82);
     const safeFlash = clamp01(flashIntensity);
