@@ -746,8 +746,8 @@ const ARMORY_SETTLEMENT_INPUT_LOCK_MS = 240;
 const ARMORY_POINTER_INPUT_LOCK_MS = 180;
 const SHOWCASE_INSUFFICIENT_HINT_DURATION_MS = 2200;
 const ARMORY_LOCKED_PULSE_DURATION_MS = 360;
-const SHOWCASE_LOCKED_PULSE_REDUCED_ALPHA = 0.55;
-const SHOWCASE_SWITCH_PULSE_REDUCED_RATIO = 0.4;
+// WCAG 2.1 SC 2.3.1 (<= 2.94 Hz < 3 Hz): refractory cooldown gating Showcase switch cyan & locked-CTA amber pulses
+const SHOWCASE_PULSE_REFRACTORY_MS = 340;
 const ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE = '再点一次确认结束本局并重开（当前进度不结算）';
 const ARMORY_DEV_CARDS_READONLY_NOTICE = '测试卡池模式不可消耗灰烬或改写存档';
 const ARMORY_DEV_TURRET_OVERRIDE_LOCKED_NOTICE = '当前已锁定指定测试炮型，无法切换装配';
@@ -5642,7 +5642,9 @@ export class AshtideScene extends Phaser.Scene {
   private showcaseInsufficientHintText = '';
   private showcaseInsufficientHintMs = 0;
   private showcaseLockedPulseMs = 0;
+  private showcaseLockedPulseCooldownMs = 0;
   private showcaseSwitchPulseMs = 0;
+  private showcaseSwitchPulseCooldownMs = 0;
   private showcaseSwitchPulseDir: -1 | 0 | 1 = 0;
   private cleanupShowcaseKeyboardListeners: (() => void) | null = null;
   private cachedShowcaseActionState: ShowcaseActionState | null = null;
@@ -7092,6 +7094,8 @@ export class AshtideScene extends Phaser.Scene {
     this.lastShowcaseTitleTurretId = null;
     this.clearShowcaseInsufficientFeedback();
     this.clearShowcaseSwitchPulse();
+    this.showcaseLockedPulseCooldownMs = 0;
+    this.showcaseSwitchPulseCooldownMs = 0;
     this.resetShowcaseActionCache();
     this.hasSettledCurrentRun = false;
     this.lastRunSettlement = null;
@@ -7309,6 +7313,30 @@ export class AshtideScene extends Phaser.Scene {
     if (!this.armoryOpen) {
       this.visualTimeMs += wallSafeDt;
       this.turretShowcase.decayBrightCooldowns(wallSafeDt);
+    }
+    const safeShowcaseCooldownDecayMs =
+      Number.isFinite(wallSafeDt) && wallSafeDt > 0 ? wallSafeDt : 0;
+    if (
+      !Number.isFinite(this.showcaseLockedPulseCooldownMs) ||
+      this.showcaseLockedPulseCooldownMs < 0
+    ) {
+      this.showcaseLockedPulseCooldownMs = 0;
+    } else if (this.showcaseLockedPulseCooldownMs > 0) {
+      this.showcaseLockedPulseCooldownMs = Math.max(
+        0,
+        this.showcaseLockedPulseCooldownMs - safeShowcaseCooldownDecayMs,
+      );
+    }
+    if (
+      !Number.isFinite(this.showcaseSwitchPulseCooldownMs) ||
+      this.showcaseSwitchPulseCooldownMs < 0
+    ) {
+      this.showcaseSwitchPulseCooldownMs = 0;
+    } else if (this.showcaseSwitchPulseCooldownMs > 0) {
+      this.showcaseSwitchPulseCooldownMs = Math.max(
+        0,
+        this.showcaseSwitchPulseCooldownMs - safeShowcaseCooldownDecayMs,
+      );
     }
 
     if (this.endCooldownMs > 0) {
@@ -13120,6 +13148,8 @@ export class AshtideScene extends Phaser.Scene {
       this.lastShowcaseTitleTurretId = null;
       this.clearShowcaseInsufficientFeedback();
       this.clearShowcaseSwitchPulse();
+      this.showcaseLockedPulseCooldownMs = 0;
+      this.showcaseSwitchPulseCooldownMs = 0;
       this.resetShowcaseActionCache();
       this.damageNumberRenderer?.destroy();
       this.hideAshlingDebutLabels();
@@ -41853,7 +41883,10 @@ export class AshtideScene extends Phaser.Scene {
     const missingAsh = Math.max(1, cost - metaState.ash);
     const affordableCount = computeMetaMilestones(metaState).affordableCount;
     this.showcaseInsufficientHintMs = SHOWCASE_INSUFFICIENT_HINT_DURATION_MS;
-    this.showcaseLockedPulseMs = ARMORY_LOCKED_PULSE_DURATION_MS;
+    if (this.showcaseLockedPulseCooldownMs <= 0) {
+      this.showcaseLockedPulseMs = ARMORY_LOCKED_PULSE_DURATION_MS;
+      this.showcaseLockedPulseCooldownMs = SHOWCASE_PULSE_REFRACTORY_MS;
+    }
     this.showcaseInsufficientHintText =
       affordableCount > 0
         ? `还差 ${missingAsh} 灰烬 · 返回军械库可先强化 ${affordableCount} 项`
@@ -42157,9 +42190,10 @@ export class AshtideScene extends Phaser.Scene {
     const nextEntry = META_TURRET_UNLOCKS[(baseIdx + delta + len) % len]!;
     this.clearArmoryRestartConfirm();
     this.openTurretShowcase(nextEntry.id, 'preview', false);
-    if (len > 1 && this.turretShowcase.isOpen()) {
+    if (len > 1 && this.turretShowcase.isOpen() && this.showcaseSwitchPulseCooldownMs <= 0) {
       this.showcaseSwitchPulseDir = delta;
       this.showcaseSwitchPulseMs = SHOWCASE_SWITCH_PULSE_DURATION_MS;
+      this.showcaseSwitchPulseCooldownMs = SHOWCASE_PULSE_REFRACTORY_MS;
     }
   }
 
@@ -43393,13 +43427,16 @@ export class AshtideScene extends Phaser.Scene {
 
     const isTouchMode = this.touchTracker.isTouchModeActive();
     const reducedMotion = this.isReducedMotionActive();
+    const rawFlashIntensity = Number.isFinite(this.accessibility.flashIntensity)
+      ? clamp(this.accessibility.flashIntensity, 0, 1)
+      : 0;
     const effFlash =
-      !reducedMotion && this.accessibility.flashEnabled
-        ? clamp(this.accessibility.flashIntensity, 0, 1)
-        : 0;
-    const switchPulseActive = this.showcaseSwitchPulseMs > 0 && this.showcaseSwitchPulseDir !== 0;
-    this.showcaseRenderOptsScratch.flashEnabled = this.accessibility.flashEnabled;
-    this.showcaseRenderOptsScratch.flashIntensity = this.accessibility.flashIntensity;
+      !reducedMotion && this.accessibility.flashEnabled ? rawFlashIntensity : 0;
+    const showcaseFlashEnabled = !reducedMotion && this.accessibility.flashEnabled && effFlash > 0;
+    const switchPulseActive =
+      this.showcaseSwitchPulseMs > 0 && this.showcaseSwitchPulseDir !== 0 && effFlash > 0;
+    this.showcaseRenderOptsScratch.flashEnabled = showcaseFlashEnabled;
+    this.showcaseRenderOptsScratch.flashIntensity = effFlash;
     this.showcaseRenderOptsScratch.visualTimeMs = state.elapsedMs;
     this.showcaseRenderOptsScratch.launchButtonTone = actionState.launchTone;
     this.showcaseRenderOptsScratch.showTurretSwitchers = true;
@@ -43408,28 +43445,26 @@ export class AshtideScene extends Phaser.Scene {
       ? this.showcaseSwitchPulseDir
       : 0;
     this.showcaseRenderOptsScratch.switchPulseRatio = switchPulseActive
-      ? reducedMotion
-        ? SHOWCASE_SWITCH_PULSE_REDUCED_RATIO
-        : clamp(this.showcaseSwitchPulseMs / SHOWCASE_SWITCH_PULSE_DURATION_MS, 0, 1)
+      ? clamp(this.showcaseSwitchPulseMs / SHOWCASE_SWITCH_PULSE_DURATION_MS, 0, 1) * effFlash
       : 0;
     drawTurretShowcaseModal(g, state, this.showcaseRenderOptsScratch);
 
-    // Calm monotonic 360ms amber feedback rim on Showcase locked CTA (0 earcut, 0 strobe, 0 alloc)
-    if (this.showcaseLockedPulseMs > 0) {
+    // Calm monotonic 360ms amber feedback rim on Showcase locked CTA (0 earcut, 0 strobe, 0 alloc, <= 2.94 Hz)
+    if (this.showcaseLockedPulseMs > 0 && effFlash > 0) {
       const ratio01 = clamp(this.showcaseLockedPulseMs / ARMORY_LOCKED_PULSE_DURATION_MS, 0, 1);
-      const lockedPulseAlpha = reducedMotion
-        ? SHOWCASE_LOCKED_PULSE_REDUCED_ALPHA
-        : (0.65 + 0.2 * effFlash) * ratio01;
-      drawRectTrimFast(
-        g,
-        SHOWCASE_LAUNCH_BTN.x,
-        SHOWCASE_LAUNCH_BTN.y,
-        SHOWCASE_LAUNCH_BTN.w,
-        SHOWCASE_LAUNCH_BTN.h,
-        2,
-        0xfbbf24,
-        lockedPulseAlpha,
-      );
+      const lockedPulseAlpha = 0.85 * effFlash * ratio01;
+      if (lockedPulseAlpha > 0) {
+        drawRectTrimFast(
+          g,
+          SHOWCASE_LAUNCH_BTN.x,
+          SHOWCASE_LAUNCH_BTN.y,
+          SHOWCASE_LAUNCH_BTN.w,
+          SHOWCASE_LAUNCH_BTN.h,
+          2,
+          0xfbbf24,
+          lockedPulseAlpha,
+        );
+      }
     }
 
     // Touch tactile press feedback on Showcase buttons (0 earcut, 0 alloc, WCAG >= 3.0:1 UI & >= 4.5:1 text)
