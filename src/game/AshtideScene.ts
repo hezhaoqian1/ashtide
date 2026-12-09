@@ -6067,6 +6067,7 @@ export class AshtideScene extends Phaser.Scene {
   private preStepAsherCount = 0;
   private preShieldedAegisIds = new Int32Array(64);
   private preShieldedAegisVariants = new Uint8Array(64);
+  private preShieldedAegisShields = new Float64Array(64);
   private preShieldedAegisCount = 0;
   private shieldShatterSfxPlayedThisTick = false;
   private prePierceBlockShieldIds = new Int32Array(64);
@@ -8797,15 +8798,15 @@ export class AshtideScene extends Phaser.Scene {
       this.recordPreStepNonBossSnap(a.id, a.x, a.y, a.radius);
       if (a.shield > 0 && a.maxShield > 0) {
         if (a.kind === 'cinder-brood') {
-          this.recordPreShieldedAegisId(a.id, 1, true);
+          this.recordPreShieldedAegisId(a.id, 1, true, a.shield);
         } else if (a.kind === 'ash-warder') {
-          this.recordPreShieldedAegisId(a.id, 2, true);
+          this.recordPreShieldedAegisId(a.id, 2, true, a.shield);
         } else if (
           a.kind === 'slag-aegis' ||
           a.kind === 'slag-carapace' ||
           a.eliteAffix !== undefined
         ) {
-          this.recordPreShieldedAegisId(a.id, 0, true);
+          this.recordPreShieldedAegisId(a.id, 0, true, a.shield);
         }
       }
       const isSpecialAsher =
@@ -8922,14 +8923,18 @@ export class AshtideScene extends Phaser.Scene {
     id: number,
     variantCode: 0 | 1 | 2 = 0,
     skipDedupe = false,
+    shield = 0,
   ): void {
+    const safeShield = Number.isFinite(shield) && shield > 0 ? shield : 0;
     const ids = this.preShieldedAegisIds;
     const variants = this.preShieldedAegisVariants;
+    const shields = this.preShieldedAegisShields;
     const count = this.preShieldedAegisCount;
     if (!skipDedupe) {
       for (let i = 0; i < count; i += 1) {
         if (ids[i] === id) {
           variants[i] = variantCode;
+          shields[i] = safeShield;
           return;
         }
       }
@@ -8941,10 +8946,25 @@ export class AshtideScene extends Phaser.Scene {
       const nextVariants = new Uint8Array(variants.length * 2);
       nextVariants.set(variants);
       this.preShieldedAegisVariants = nextVariants;
+      const nextShields = new Float64Array(shields.length * 2);
+      nextShields.set(shields);
+      this.preShieldedAegisShields = nextShields;
     }
     this.preShieldedAegisIds[count] = id;
     this.preShieldedAegisVariants[count] = variantCode;
+    this.preShieldedAegisShields[count] = safeShield;
     this.preShieldedAegisCount = count + 1;
+  }
+
+  private getPreShieldedAegisShield(id: number): number {
+    const ids = this.preShieldedAegisIds;
+    const count = this.preShieldedAegisCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        return this.preShieldedAegisShields[i]!;
+      }
+    }
+    return 0;
   }
 
   private hasPreShieldedAegisId(id: number): boolean {
@@ -8961,6 +8981,7 @@ export class AshtideScene extends Phaser.Scene {
   private consumePreShieldedAegisId(id: number): boolean {
     const ids = this.preShieldedAegisIds;
     const variants = this.preShieldedAegisVariants;
+    const shields = this.preShieldedAegisShields;
     const count = this.preShieldedAegisCount;
     for (let i = 0; i < count; i += 1) {
       if (ids[i] === id) {
@@ -8970,6 +8991,7 @@ export class AshtideScene extends Phaser.Scene {
         const lastIdx = count - 1;
         ids[i] = ids[lastIdx]!;
         variants[i] = variants[lastIdx]!;
+        shields[i] = shields[lastIdx]!;
         this.preShieldedAegisCount = lastIdx;
         return true;
       }
@@ -17848,13 +17870,70 @@ export class AshtideScene extends Phaser.Scene {
             ev.shieldDamage > 0 &&
             (this.hasPrePierceBlockShieldId(ev.targetId) ||
               (liveAsher !== null && liveAsher.shieldBlocksPierce === true));
-          let shieldShatteredThisHit = false;
+          const hasConfirmableShieldDamage =
+            Number.isFinite(ev.shieldDamage) && ev.shieldDamage > 0;
+          const hasConfirmableHpDamage = Number.isFinite(ev.hpDamage) && ev.hpDamage > 0;
+          const explicitShieldBroken = ev.shieldBroken === true;
+          const explicitShieldNotBroken = ev.shieldBroken === false;
+          const isPreShieldedAegis = this.hasPreShieldedAegisId(ev.targetId);
+          let hasTrackedShield = false;
+          let brokeTrackedShield = false;
+          let trackedShieldAfterHit: number | undefined;
           if (
-            (ev.shieldDamage > 0 || ev.shieldBroken === true) &&
-            this.hasPreShieldedAegisId(ev.targetId)
+            hasConfirmableShieldDamage ||
+            explicitShieldBroken ||
+            (isPreShieldedAegis && ev.bypassedShield === true)
           ) {
+            let trackedShield = this.tickShieldRemainByTargetScratch.get(ev.targetId);
+            if (trackedShield === undefined) {
+              const preSnap = this.preStepAsherById.get(ev.targetId);
+              if (preSnap !== undefined) {
+                trackedShield = preSnap.shield;
+              } else if (isPreShieldedAegis) {
+                const preAegisShield = this.getPreShieldedAegisShield(ev.targetId);
+                if (preAegisShield > 0) {
+                  trackedShield = preAegisShield;
+                }
+              }
+            }
+            if (trackedShield !== undefined) {
+              hasTrackedShield = true;
+              if (explicitShieldBroken) {
+                trackedShieldAfterHit = 0;
+                this.tickShieldRemainByTargetScratch.set(ev.targetId, 0);
+              } else {
+                const appliedShieldDmg = hasConfirmableShieldDamage ? ev.shieldDamage : 0;
+                const nextShield = Math.max(0, trackedShield - appliedShieldDmg);
+                trackedShieldAfterHit = nextShield;
+                this.tickShieldRemainByTargetScratch.set(ev.targetId, nextShield);
+                if (
+                  !explicitShieldNotBroken &&
+                  hasConfirmableShieldDamage &&
+                  trackedShield > 1e-6 &&
+                  nextShield <= 1e-6
+                ) {
+                  brokeTrackedShield = true;
+                }
+              }
+            } else if (explicitShieldBroken) {
+              trackedShieldAfterHit = 0;
+              this.tickShieldRemainByTargetScratch.set(ev.targetId, 0);
+            } else if (ev.bypassedShield === true) {
+              trackedShieldAfterHit = 1;
+              this.tickShieldRemainByTargetScratch.set(ev.targetId, 1);
+            }
+          }
+          let shieldShatteredThisHit = false;
+          if ((hasConfirmableShieldDamage || explicitShieldBroken) && isPreShieldedAegis) {
+            const shieldStillIntactOnHit =
+              !explicitShieldBroken &&
+              (ev.bypassedShield === true ||
+                (killedThisTick &&
+                  trackedShieldAfterHit !== undefined &&
+                  trackedShieldAfterHit > 1e-6));
             const shieldDepletedAfterTick =
-              killedThisTick || (liveAsher !== null && liveAsher.shield <= 0);
+              !shieldStillIntactOnHit &&
+              (killedThisTick || (liveAsher !== null && liveAsher.shield <= 0));
             let laterExplicitShieldBreak = false;
             if (ev.shieldBroken === undefined && shieldDepletedAfterTick) {
               for (let j = i + 1; j < events.length; j += 1) {
@@ -17871,8 +17950,8 @@ export class AshtideScene extends Phaser.Scene {
               }
             }
             const shieldNowBroken =
-              ev.shieldBroken === true ||
-              (ev.shieldBroken !== false &&
+              explicitShieldBroken ||
+              (!explicitShieldNotBroken &&
                 !laterExplicitShieldBreak &&
                 shieldDepletedAfterTick);
             if (shieldNowBroken && this.consumePreShieldedAegisId(ev.targetId)) {
@@ -17926,36 +18005,6 @@ export class AshtideScene extends Phaser.Scene {
                     ? hasRedlineFireThisTick
                     : (this.sim.turret.inRedlineZone && !this.sim.turret.overheated) ||
                       this.hadRedlineProjectileInFlight;
-          const hasConfirmableShieldDamage =
-            Number.isFinite(ev.shieldDamage) && ev.shieldDamage > 0;
-          const hasConfirmableHpDamage = Number.isFinite(ev.hpDamage) && ev.hpDamage > 0;
-          const explicitShieldBroken = ev.shieldBroken === true;
-          const explicitShieldNotBroken = ev.shieldBroken === false;
-          let hasTrackedShield = false;
-          let brokeTrackedShield = false;
-          if (hasConfirmableShieldDamage || explicitShieldBroken) {
-            let trackedShield = this.tickShieldRemainByTargetScratch.get(ev.targetId);
-            if (trackedShield === undefined) {
-              const preSnap = this.preStepAsherById.get(ev.targetId);
-              if (preSnap !== undefined) {
-                trackedShield = preSnap.shield;
-              }
-            }
-            if (trackedShield !== undefined) {
-              hasTrackedShield = true;
-              if (explicitShieldBroken) {
-                this.tickShieldRemainByTargetScratch.set(ev.targetId, 0);
-              } else {
-                const nextShield = Math.max(0, trackedShield - ev.shieldDamage);
-                this.tickShieldRemainByTargetScratch.set(ev.targetId, nextShield);
-                if (!explicitShieldNotBroken && trackedShield > 1e-6 && nextShield <= 1e-6) {
-                  brokeTrackedShield = true;
-                }
-              }
-            } else if (explicitShieldBroken) {
-              this.tickShieldRemainByTargetScratch.set(ev.targetId, 0);
-            }
-          }
           const dealtConfirmableHit =
             (Number.isFinite(ev.damage) && ev.damage > 0) ||
             hasConfirmableShieldDamage ||
@@ -18128,12 +18177,17 @@ export class AshtideScene extends Phaser.Scene {
           this.idStringCache.delete(ev.targetId);
           this.releaseHpTrailEntry(ev.targetId);
           if (this.consumePreShieldedAegisId(ev.targetId)) {
-            this.triggerAshlingShieldShatter(
-              ev.x,
-              ev.y,
-              ev.radius,
-              this.lastConsumedShieldShatterVariant,
-            );
+            const trackedRemainShield = this.tickShieldRemainByTargetScratch.get(ev.targetId);
+            const killedWithShieldIntact =
+              trackedRemainShield !== undefined && trackedRemainShield > 1e-6;
+            if (!killedWithShieldIntact) {
+              this.triggerAshlingShieldShatter(
+                ev.x,
+                ev.y,
+                ev.radius,
+                this.lastConsumedShieldShatterVariant,
+              );
+            }
           }
           const killIdx = this.killBatchView.length;
           let killSlot = this.killBatchPool[killIdx];
@@ -18203,11 +18257,12 @@ export class AshtideScene extends Phaser.Scene {
                 ? Math.trunc(preSnap.splitCount)
                 : 0;
             const isNativeSplitterKill =
-              ev.kind === 'fissure-husk' ||
-              ev.kind === 'cinder-brood' ||
-              (preSnap !== undefined &&
-                preSnap.splitIntoId !== undefined &&
-                preSnapSplitCount > 0);
+              ev.isSplit !== false &&
+              (ev.kind === 'fissure-husk' ||
+                ev.kind === 'cinder-brood' ||
+                (preSnap !== undefined &&
+                  preSnap.splitIntoId !== undefined &&
+                  preSnapSplitCount > 0));
             const isFissionAffixSplitKill = !isNativeSplitterKill && ev.isSplit === true;
             const isSplitterKill = isNativeSplitterKill || isFissionAffixSplitKill;
             if (isSplitterKill) {

@@ -5311,9 +5311,7 @@ function resolveKnockbackPlacement(
 
   const useCoarseStride = batchSize >= KB_LARGE_BATCH_STRIDE_THRESHOLD;
   const rowStrideY = useCoarseStride ? stepY * 2 : stepY;
-  let lastCoarseY = -1;
   for (let candY = alignedStartY; candY < maxY - 1e-6; candY += rowStrideY) {
-    lastCoarseY = candY;
     const alreadyChecked = checkFirstVert && candY === alignedStartY && !hasMidRow;
     const candX = probeKnockbackRowX(
       candY,
@@ -5361,11 +5359,13 @@ function resolveKnockbackPlacement(
       return kbPlacedScratch;
     }
   }
-  if (useCoarseStride && lastCoarseY >= 0) {
-    const tailY = lastCoarseY + stepY;
-    if (tailY < maxY - 1e-6) {
-      const tailX = probeKnockbackRowX(
-        tailY,
+  if (useCoarseStride) {
+    // [AUD6-02] Only when every coarse-stride even row fails, sweep skipped odd rows
+    // (alignedStartY + stepY, +3*stepY, ... < maxY, including any trailing odd row)
+    // in descending-knockback order so narrow odd-row corridors are never swallowed to 0px.
+    for (let oddY = alignedStartY + stepY; oddY < maxY - 1e-6; oddY += rowStrideY) {
+      const oddX = probeKnockbackRowX(
+        oddY,
         false,
         hasExplicitLat,
         clampedBaseX,
@@ -5380,9 +5380,9 @@ function resolveKnockbackPlacement(
         boundedMinX,
         boundedMaxX,
       );
-      if (tailX !== null) {
-        kbPlacedScratch.x = tailX;
-        kbPlacedScratch.y = tailY;
+      if (oddX !== null) {
+        kbPlacedScratch.x = oddX;
+        kbPlacedScratch.y = oddY;
         return kbPlacedScratch;
       }
     }
@@ -19329,17 +19329,18 @@ function stepAshersAndBreaches(
         }
         const hasRemainingTideThreats =
           ashers.length > 0 || state.tideState.pendingSpawns.length > 0;
+        const maxHeatForFlare = sanitizeFinite(
+          state.turret.spec.maxHeat,
+          DEFAULT_TURRET_SPEC.maxHeat,
+          0,
+          1_000_000,
+        );
         const canReceiveHeatFlare =
           state.hp > 0 &&
           hasRemainingTideThreats &&
           !state.turret.overheated &&
           !isBulkheadInvulnerableExpansion(state) &&
-          sanitizeFinite(
-            state.turret.spec.maxHeat,
-            DEFAULT_TURRET_SPEC.maxHeat,
-            0,
-            1_000_000,
-          ) > 0;
+          maxHeatForFlare > 0;
         const netHeatOnHit = canReceiveHeatFlare
           ? consumeDeferredHeatRefundsInAsherStep(state, pendingHeatOnHit)
           : 0;
@@ -19347,12 +19348,24 @@ function stepAshersAndBreaches(
         const canApplyHeatFlare = netHeatOnHit > 0 && canReceiveHeatFlare;
         if (canApplyHeatFlare) {
           if (pendingHeatHitCount > 0) {
+            const prevHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
+            const headroomRaw = Math.max(
+              0,
+              Math.min(maxHeatForFlare, prevHeat + netHeatOnHit) - prevHeat,
+            );
+            let remainingHeadroom = headroomRaw > 0 ? Math.max(0.01, round2(headroomRaw)) : 0;
             let refundLeft = Math.max(0, pendingHeatOnHit - netHeatOnHit);
             for (let hi = 0; hi < pendingHeatHitCount; hi += 1) {
               const rawH = pendingHeatHitRawScratch[hi]!;
               const absorbed = Math.min(rawH, refundLeft);
               refundLeft -= absorbed;
-              pendingHeatHitEventsScratch[hi]!.appliedHeat = round2(Math.max(0, rawH - absorbed));
+              const afterRefund = Math.max(0, rawH - absorbed);
+              const shareRaw = Math.min(afterRefund, remainingHeadroom);
+              const share = shareRaw > 0 ? Math.max(0.01, round2(shareRaw)) : 0;
+              pendingHeatHitEventsScratch[hi]!.appliedHeat = share;
+              if (share > 0) {
+                remainingHeadroom = round2(Math.max(0, remainingHeadroom - share));
+              }
             }
           }
           applyTurretHeatFlare(state, netHeatOnHit, events);
