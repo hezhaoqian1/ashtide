@@ -631,11 +631,30 @@ export function assembleReleasePackage(
       `Release stage directory "${stageDir}" escapes releaseDir "${resolvedReleaseDir}"`,
     );
   }
-  if (
-    normKey(stageDir) === normKey(resolvedDistDir) ||
-    isInsideStrict(stageDir, resolvedDistDir) ||
-    isInsideStrict(resolvedDistDir, stageDir)
-  ) {
+  const resolveCanonicalCandidate = (targetPath: string): string => {
+    if (existsSync(targetPath)) {
+      return realpathSync(targetPath);
+    }
+    const tail: string[] = [];
+    let cur = targetPath;
+    while (!existsSync(cur)) {
+      const parent = dirname(cur);
+      const seg = relative(parent, cur);
+      if (seg.length > 0 && seg !== '.') {
+        tail.push(seg);
+      }
+      if (normKey(parent) === normKey(cur)) {
+        return targetPath;
+      }
+      cur = parent;
+    }
+    return resolve(realpathSync(cur), ...tail.reverse());
+  };
+  const realDistDir = realpathSync(resolvedDistDir);
+  const realStageDir = resolveCanonicalCandidate(stageDir);
+  const pathsOverlap = (a: string, b: string): boolean =>
+    normKey(a) === normKey(b) || isInsideStrict(a, b) || isInsideStrict(b, a);
+  if (pathsOverlap(stageDir, resolvedDistDir) || pathsOverlap(realStageDir, realDistDir)) {
     throw new Error(
       `Release stage directory "${stageDir}" must not overlap dist directory "${resolvedDistDir}"`,
     );

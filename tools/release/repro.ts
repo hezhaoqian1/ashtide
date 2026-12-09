@@ -270,7 +270,7 @@ function parseOpenTag(html: string, startPos: number): ParsedOpenTag | null {
 
   const nameStart = i;
   i += 1;
-  while (i < len && /[A-Za-z0-9:-]/.test(html[i]!)) {
+  while (i < len && !isAsciiWhitespace(html[i]!) && html[i] !== '/' && html[i] !== '>') {
     i += 1;
   }
   const tagName = html.slice(nameStart, i).toLowerCase();
@@ -492,7 +492,16 @@ function auditHtmlAttributeUrl(
   }
 
   const isAssetTag =
-    (tagName === 'script' && attrName === 'src') ||
+    attrName === 'poster' ||
+    attrName === 'srcset' ||
+    (attrName === 'src' &&
+      (tagName === 'script' ||
+        tagName === 'img' ||
+        tagName === 'source' ||
+        tagName === 'video' ||
+        tagName === 'audio' ||
+        tagName === 'iframe' ||
+        tagName === 'embed')) ||
     (tagName === 'link' && attrName === 'href');
   const isRelativeAssetsPath =
     rawRef.startsWith('./assets/') ||
@@ -1092,8 +1101,16 @@ export function resolveOutDirSafe(projectRoot: string, outDirOption?: string): s
         }
       }
 
-      const realAncestor = realpathSync(probePath);
-      const realAncestorStat = statSync(realAncestor);
+      let realAncestor: string;
+      let realAncestorStat: ReturnType<typeof statSync>;
+      try {
+        realAncestor = realpathSync(probePath);
+        realAncestorStat = statSync(realAncestor);
+      } catch {
+        throw new Error(
+          `Refusing outDir traversing broken or unreadable symbolic link: ${resolvedOutDir}`,
+        );
+      }
       if (!realAncestorStat.isDirectory()) {
         throw new Error(`Refusing outDir under non-directory path: ${resolvedOutDir}`);
       }
@@ -1208,12 +1225,20 @@ export function verifyReproducibleBuild(
   const resolvedRoot = resolve(projectRoot);
   const resolvedOutDir = resolveOutDirSafe(resolvedRoot, options.outDir);
   const effectiveEnv = options.env !== undefined ? mergeProcessEnv(options.env) : undefined;
-  // Validate package.json & release env vars BEFORE cleaning resolvedOutDir
+  // Validate package.json & release env vars BEFORE cleaning resolvedOutDir.
+  // Only pre-clean & re-probe git identity when a dirty inside-repo outDir could have caused dirty=true.
   let identity = resolveBuildIdentity(resolvedRoot, {
     ...(effectiveEnv !== undefined ? { env: effectiveEnv } : {}),
   });
   const viteBin = join(resolvedRoot, 'node_modules', 'vite', 'bin', 'vite.js');
-  if (existsSync(viteBin) && existsSync(resolvedOutDir)) {
+  if (
+    existsSync(viteBin) &&
+    existsSync(resolvedOutDir) &&
+    identity.git.available &&
+    identity.git.dirty &&
+    (isPathInsideDir(resolvedRoot, resolvedOutDir) ||
+      isPathInsideDir(realpathSync(resolvedRoot), realpathSync(resolvedOutDir)))
+  ) {
     rmSync(resolvedOutDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
     identity = resolveBuildIdentity(resolvedRoot, {
       ...(effectiveEnv !== undefined ? { env: effectiveEnv } : {}),

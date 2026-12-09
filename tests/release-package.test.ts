@@ -1039,6 +1039,28 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         }),
       ).toThrow(/collides with reserved release metadata/);
 
+      // [DEF-08b] Canonical symlink/junction overlap between stageDir and distDir must be rejected BEFORE wiping distDir
+      withTempDir('ashtide-rel-canon-overlap-', (extRoot) => {
+        const realRelBase = join(extRoot, 'real-root', 'work', 'release');
+        const realOverlapDist = join(realRelBase, identity.artifactSlug);
+        makeFakeDist(realOverlapDist, identity.versionTag, identity.git.shortSha, identity.buildDateIso);
+        const linkRoot = join(extRoot, 'link-root');
+        symlinkSync(
+          join(extRoot, 'real-root'),
+          linkRoot,
+          process.platform === 'win32' ? 'junction' : 'dir',
+        );
+        expect(() =>
+          assembleReleasePackage(repoDir, {
+            distDir: realOverlapDist,
+            releaseDir: join(linkRoot, 'work', 'release'),
+            identity,
+          }),
+        ).toThrow(/must not overlap dist directory/);
+        // distDir files must remain intact (not wiped!)
+        expect(existsSync(join(realOverlapDist, 'index.html'))).toBe(true);
+      });
+
       // [DEF-04a] assembleReleasePackage rejects index.html meta mismatch vs identity/releaseTagOverride
       expect(() =>
         assembleReleasePackage(repoDir, {
@@ -1178,6 +1200,34 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
           'http://127.0.0.1:16819/assets/',
         ),
       ).toBe(false);
+      // Finding #1 parity: non-trailing-slash prefix must NOT match sibling directory, and blob:/opaque origins must NOT false-positive
+      expect(
+        isExpectedJsBundleUrl(
+          'http://127.0.0.1:16819/assets-evil/app.js',
+          'http://127.0.0.1:16819/assets',
+        ),
+      ).toBe(false);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'blob:http://127.0.0.1:16819/550e8400-e29b-41d4-a716-446655440000',
+          'http://127.0.0.1:16819',
+          'http://127.0.0.1:16819/ashtide-playtest/',
+        ),
+      ).toBe(false);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'data:text/plain,hi',
+          'about:blank',
+          'about:blank',
+        ),
+      ).toBe(false);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1:16819/ashtide-playtest-other/app.js',
+          'http://127.0.0.1:16819',
+          'http://127.0.0.1:16819/ashtide-playtest',
+        ),
+      ).toBe(true);
       expect(
         isLeakedSameOriginSubpathRequest(
           'http://127.0.0.1:16819/assets/leak.js',
@@ -1214,15 +1264,30 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       ).toEqual({ host: '127.0.0.1', port: 45123 });
       expect(parseDevToolsEndpoint('unrelated stderr output')).toBeNull();
 
-      // Chrome stderr tracker finds DevTools endpoint even after >24 KiB noise and split across chunk boundaries
+      // Chrome stderr tracker finds DevTools endpoint even after >24 KiB noise, invalid-port poisoning (99999), and split across chunk boundaries
       const tracker = createChromeStderrTracker(16_384);
       expect(tracker.push('X'.repeat(24_000))).toBeNull();
+      expect(tracker.push('DevTools listening on ws://127.0.0.1:99999/devtools/browser/bad\n')).toBeNull();
       expect(tracker.push('DevTools listening on ws://127.0.0.1:')).toBeNull();
       expect(tracker.push('51234/devtools/browser/xyz\n')).toEqual({
         host: '127.0.0.1',
         port: 51234,
       });
       expect(tracker.getTail().length).toBeLessThanOrEqual(16_384);
+
+      // Finding #8: resolveStaticRequestFile strips #fragment before ?query, rejects CRLF query with 400, and normalizes subpath without trailing slash
+      expect(
+        resolveStaticRequestFile(pkg.stageDir, '/ashtide-playtest#frag?injected=1', '/ashtide-playtest/'),
+      ).toEqual({ status: 301, location: '/ashtide-playtest/' });
+      expect(
+        resolveStaticRequestFile(pkg.stageDir, '/ashtide-playtest?x=1\r\nSet-Cookie: a=1', '/ashtide-playtest/'),
+      ).toEqual({ status: 400 });
+      expect(
+        resolveStaticRequestFile(pkg.stageDir, '/ashtide-playtes', '/ashtide-playtest'),
+      ).toEqual({ status: 404 });
+      expect(
+        resolveStaticRequestFile(pkg.stageDir, '/ashtide-playtest-other/index.html', '/ashtide-playtest'),
+      ).toEqual({ status: 404 });
 
       // runVerifyCli --json emits valid structured JSON for BOTH passing ZIP and corrupt ZIP (exit 1)
       const corruptZipPath = join(repoDir, 'corrupt-playable.zip');

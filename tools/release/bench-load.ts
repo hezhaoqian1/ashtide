@@ -530,11 +530,17 @@ export class BenchCdpClient {
       });
 
       ws.addEventListener('close', () => {
-        this.ws = null;
+        const isCurrent = this.ws === ws;
+        if (isCurrent) {
+          this.ws = null;
+        }
         if (!settled) {
           settled = true;
           clearTimeout(timer);
           rejectConnect(new Error(`CDP WebSocket closed before opening (${wsUrl})`));
+          return;
+        }
+        if (!isCurrent) {
           return;
         }
         for (const [id, entry] of this.pending) {
@@ -545,6 +551,9 @@ export class BenchCdpClient {
       });
 
       ws.addEventListener('message', (ev: MessageEvent) => {
+        if (this.ws !== ws) {
+          return;
+        }
         const raw = typeof ev.data === 'string' ? ev.data : String(ev.data);
         let parsed: CdpMessage;
         try {
@@ -807,7 +816,6 @@ export const BOOT_SHELL_DISMISSED_SNIPPET = `
     const style = window.getComputedStyle(loader);
     const opacity = Number.parseFloat(style.opacity);
     bootShellDismissed = Boolean(
-      loader.hidden ||
       style.display === 'none' ||
       style.visibility === 'hidden' ||
       (Number.isFinite(opacity) && opacity <= 0.01) ||
@@ -939,6 +947,27 @@ async function runSingleBenchRun(params: {
   let collectingEvents = true;
 
   const profileDir = mkdtempSync(join(tmpdir(), 'ashtide-rel-bench-chrome-'));
+  const runDeadline = Date.now() + params.timeoutMs;
+  const remainingMs = (stage: string): number => {
+    const left = runDeadline - Date.now();
+    if (left <= 0) {
+      throw new Error(`Timed out (${params.timeoutMs}ms) during benchmark stage: ${stage}`);
+    }
+    return left;
+  };
+  const appendSubpathLeakErrors = (): void => {
+    if (params.route === 'subpath' && params.expectedRoutePrefix !== undefined) {
+      for (const observedUrl of observedHttpUrls) {
+        if (isLeakedSameOriginSubpathRequest(observedUrl, params.expectedRoutePrefix)) {
+          runErrors.push(
+            `run #${params.runIndex}: leaked same-origin request outside subpath "${params.expectedRoutePrefix}": ${observedUrl}`,
+          );
+        }
+      }
+    }
+  };
+  let subpathLeaksChecked = false;
+
   try {
     const chromeArgs = [
       '--headless=new',
@@ -954,6 +983,7 @@ async function runSingleBenchRun(params: {
     }
     chromeArgs.push('about:blank');
 
+    const launchTimeoutMs = remainingMs('launchChrome');
     const spawnedChrome = spawn(params.chromeExecutable, chromeArgs, {
       stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
@@ -974,7 +1004,7 @@ async function runSingleBenchRun(params: {
               ),
             );
           }
-        }, Math.min(params.timeoutMs, 20_000));
+        }, launchTimeoutMs);
 
         spawnedChrome.stderr?.on('data', (chunk) => {
           if (settled) {
@@ -990,11 +1020,20 @@ async function runSingleBenchRun(params: {
           }
         });
 
-        spawnedChrome.once('exit', (code) => {
+        spawnedChrome.once('close', (code) => {
           if (!settled) {
+            const tailFlush = decoder.decode();
+            if (tailFlush.length > 0) {
+              const flushedEndpoint = stderrTracker.push(tailFlush);
+              if (flushedEndpoint !== null) {
+                settled = true;
+                clearTimeout(timer);
+                resolveEndpoint(flushedEndpoint);
+                return;
+              }
+            }
             settled = true;
             clearTimeout(timer);
-            stderrTracker.push(decoder.decode());
             rejectEndpoint(
               new Error(
                 `Chrome exited early (code ${String(code)}): ${stderrTracker.getStderrTail()}`,
@@ -1013,18 +1052,21 @@ async function runSingleBenchRun(params: {
       },
     );
 
-    const setupTimeoutMs = Math.min(params.timeoutMs, 15_000);
     const debugEndpoint = await debugEndpointPromise;
     const wsUrl = await waitForDevToolsWsUrl(
       debugEndpoint,
-      setupTimeoutMs,
+      remainingMs('waitForDevToolsWsUrl'),
       () => spawnedChrome.exitCode !== null || spawnedChrome.signalCode !== null,
     );
-    await cdp.connect(wsUrl, setupTimeoutMs);
-    await cdp.send('Page.enable', undefined, setupTimeoutMs);
-    await cdp.send('Runtime.enable', undefined, setupTimeoutMs);
-    await cdp.send('Network.enable', undefined, setupTimeoutMs);
-    await cdp.send('Network.setCacheDisabled', { cacheDisabled: true }, setupTimeoutMs);
+    await cdp.connect(wsUrl, remainingMs('cdp.connect'));
+    await cdp.send('Page.enable', undefined, remainingMs('Page.enable'));
+    await cdp.send('Runtime.enable', undefined, remainingMs('Runtime.enable'));
+    await cdp.send('Network.enable', undefined, remainingMs('Network.enable'));
+    await cdp.send(
+      'Network.setCacheDisabled',
+      { cacheDisabled: true },
+      remainingMs('Network.setCacheDisabled'),
+    );
 
     if (params.throttle.cdpConditions !== null) {
       await cdp.send(
@@ -1035,7 +1077,7 @@ async function runSingleBenchRun(params: {
           downloadThroughput: params.throttle.cdpConditions.downloadThroughput,
           uploadThroughput: params.throttle.cdpConditions.uploadThroughput,
         },
-        setupTimeoutMs,
+        remainingMs('Network.emulateNetworkConditions'),
       );
     }
 
@@ -1164,7 +1206,11 @@ async function runSingleBenchRun(params: {
     });
 
     const navStartMs = performance.now();
-    const navRes = await cdp.send('Page.navigate', { url: params.url }, params.timeoutMs);
+    const navRes = await cdp.send(
+      'Page.navigate',
+      { url: params.url },
+      remainingMs('Page.navigate'),
+    );
     const navErrorText = typeof navRes['errorText'] === 'string' ? navRes['errorText'] : '';
     if (navErrorText.length > 0) {
       failedRequests.push(`navigationFailed: ${navErrorText}`);
@@ -1173,13 +1219,12 @@ async function runSingleBenchRun(params: {
 
     let canvasReady = false;
     let canvasReadyMs = 0;
-    const deadline = Date.now() + params.timeoutMs;
 
-    while (Date.now() < deadline) {
+    while (Date.now() < runDeadline) {
       try {
         const poll = await cdp.evaluate<CanvasPollSnapshot>(
           CANVAS_POLL_EXPRESSION,
-          Math.max(100, deadline - Date.now()),
+          Math.max(100, runDeadline - Date.now()),
         );
         if (poll != null && typeof poll === 'object' && poll.canvasReady === true) {
           canvasReady = true;
@@ -1188,11 +1233,19 @@ async function runSingleBenchRun(params: {
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (!/Execution context was destroyed|Cannot find context/i.test(msg)) {
+        if (/Execution context was destroyed|Cannot find context/i.test(msg)) {
+          // Transient navigation swap; keep polling
+        } else if (/timed out/i.test(msg)) {
+          runErrors.push(`run #${params.runIndex}: canvas poll timed out (${msg})`);
+          break;
+        } else {
           throw err;
         }
       }
-      await new Promise<void>((r) => setTimeout(r, 30));
+      const pollSleepMs = Math.min(30, Math.max(0, runDeadline - Date.now()));
+      if (pollSleepMs > 0) {
+        await new Promise<void>((r) => setTimeout(r, pollSleepMs));
+      }
     }
 
     if (!canvasReady) {
@@ -1200,7 +1253,7 @@ async function runSingleBenchRun(params: {
     }
 
     // Wait briefly for loadEventEnd and any #boot-loader fade-out without inflating canvasReadyMs
-    const settleDeadline = Math.min(deadline, Date.now() + 2_000);
+    const settleDeadline = Math.min(runDeadline, Date.now() + 2_000);
     let cdpClosed = false;
     while (Date.now() < settleDeadline) {
       try {
@@ -1224,7 +1277,10 @@ async function runSingleBenchRun(params: {
         }
         // Retry briefly during transient context transitions
       }
-      await new Promise<void>((r) => setTimeout(r, 50));
+      const settleSleepMs = Math.min(50, Math.max(0, settleDeadline - Date.now()));
+      if (settleSleepMs > 0) {
+        await new Promise<void>((r) => setTimeout(r, settleSleepMs));
+      }
     }
 
     if (!cdpClosed) {
@@ -1232,7 +1288,7 @@ async function runSingleBenchRun(params: {
       await new Promise<void>((r) => setTimeout(r, 250));
     }
 
-    const finalMetricsTimeoutMs = Math.min(params.timeoutMs, 10_000);
+    const finalMetricsTimeoutMs = Math.max(250, Math.min(runDeadline - Date.now(), 10_000));
     let metrics: FinalMetricsSnapshot | undefined;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
@@ -1254,7 +1310,9 @@ async function runSingleBenchRun(params: {
           throw err;
         }
       }
-      await new Promise<void>((r) => setTimeout(r, 100));
+      if (attempt < 2) {
+        await new Promise<void>((r) => setTimeout(r, 100));
+      }
     }
     if (metrics === undefined) {
       throw new Error('Runtime.evaluate returned empty final metrics snapshot');
@@ -1277,15 +1335,8 @@ async function runSingleBenchRun(params: {
       }
     }
 
-    if (params.route === 'subpath' && params.expectedRoutePrefix !== undefined) {
-      for (const observedUrl of observedHttpUrls) {
-        if (isLeakedSameOriginSubpathRequest(observedUrl, params.expectedRoutePrefix)) {
-          runErrors.push(
-            `run #${params.runIndex}: leaked same-origin request outside subpath "${params.expectedRoutePrefix}": ${observedUrl}`,
-          );
-        }
-      }
-    }
+    subpathLeaksChecked = true;
+    appendSubpathLeakErrors();
 
     const perfRequestCount =
       typeof metrics.perfRequestCount === 'number' && Number.isFinite(metrics.perfRequestCount)
@@ -1405,6 +1456,10 @@ async function runSingleBenchRun(params: {
     };
   } catch (err) {
     collectingEvents = false;
+    if (!subpathLeaksChecked) {
+      subpathLeaksChecked = true;
+      appendSubpathLeakErrors();
+    }
     const message = err instanceof Error ? err.message : String(err);
     runErrors.push(`run #${params.runIndex}: ${message}`);
     return {
@@ -1876,38 +1931,122 @@ function emitBenchCliError(
   }
 }
 
-export function assertSafeOutputFilePath(resolvedOut: string): void {
-  if (resolvedOut.trim().length === 0) {
+function isSameOrAncestorPath(candidate: string, target: string): boolean {
+  const norm = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const c = norm(resolve(candidate));
+  const t = norm(resolve(target));
+  if (c === t) {
+    return true;
+  }
+  const withSep = c.endsWith('\\') || c.endsWith('/') ? c : `${c}${process.platform === 'win32' ? '\\' : '/'}`;
+  return t.startsWith(withSep);
+}
+
+export function assertSafeOutputFilePath(
+  resolvedOut: string,
+  ambientBaseDir?: string,
+): void {
+  const trimmed = resolvedOut.trim();
+  if (trimmed.length === 0) {
     throw new Error('Invalid --out path: expected a non-empty file path');
   }
-  let st: ReturnType<typeof lstatSync>;
-  try {
-    st = lstatSync(resolvedOut);
-  } catch (err) {
-    const code = (err as { readonly code?: unknown } | null)?.code;
-    if (code === 'ENOENT') {
-      return;
-    }
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`Invalid --out path "${resolvedOut}": ${msg}`);
+  if (trimmed.endsWith('/') || trimmed.endsWith('\\')) {
+    throw new Error(`Invalid --out path "${resolvedOut}": path must refer to a file, not a directory`);
   }
-  if (st.isSymbolicLink() || !st.isFile()) {
-    const kind = st.isSymbolicLink()
-      ? 'symbolic link'
-      : st.isDirectory()
-        ? 'directory'
-        : 'non-regular file';
-    throw new Error(
-      `Invalid --out path "${resolvedOut}": target is an existing ${kind}, expected a regular file path`,
+
+  const normalizedOut = resolve(trimmed);
+  try {
+    const st = lstatSync(normalizedOut);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      const kind = st.isSymbolicLink()
+        ? 'symbolic link'
+        : st.isDirectory()
+          ? 'directory'
+          : 'non-regular file';
+      throw new Error(
+        `Invalid --out path "${resolvedOut}": target is an existing ${kind}, expected a regular file path`,
+      );
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Invalid --out path')) {
+      throw err;
+    }
+    const code = (err as { readonly code?: unknown } | null)?.code;
+    if (code !== 'ENOENT') {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Invalid --out path "${resolvedOut}": ${msg}`);
+    }
+  }
+
+  // Walk upward through existing ancestors to block symlink/junction traversal and file-as-parent on Windows & POSIX
+  const sysTmp = resolve(tmpdir());
+  const cwdPath = resolve(process.cwd());
+  const resolvedAmbientBase =
+    ambientBaseDir !== undefined && ambientBaseDir.trim().length > 0
+      ? resolve(ambientBaseDir)
+      : undefined;
+  const darwinSystemLinks =
+    process.platform === 'darwin' ? new Set(['/tmp', '/var', '/etc']) : null;
+  const isAmbientSystemPrefix = (p: string): boolean => {
+    if (darwinSystemLinks !== null && darwinSystemLinks.has(p)) {
+      return true;
+    }
+    return (
+      isSameOrAncestorPath(p, sysTmp) ||
+      isSameOrAncestorPath(p, cwdPath) ||
+      (resolvedAmbientBase !== undefined && isSameOrAncestorPath(p, resolvedAmbientBase))
     );
+  };
+
+  let probe = dirname(normalizedOut);
+  const normKey = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
+  while (true) {
+    let st: ReturnType<typeof lstatSync> | null = null;
+    try {
+      st = lstatSync(probe);
+    } catch (err) {
+      const code = (err as { readonly code?: unknown } | null)?.code;
+      if (code !== 'ENOENT') {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`Invalid --out path "${resolvedOut}": ${msg}`);
+      }
+    }
+
+    if (st !== null) {
+      if (st.isSymbolicLink()) {
+        if (!isAmbientSystemPrefix(probe)) {
+          throw new Error(
+            `Invalid --out path "${resolvedOut}": parent traverses symbolic link "${probe}"`,
+          );
+        }
+      } else if (!st.isDirectory()) {
+        throw new Error(
+          `Invalid --out path "${resolvedOut}": parent path "${probe}" is not a directory`,
+        );
+      }
+      if (isAmbientSystemPrefix(probe)) {
+        break;
+      }
+    }
+
+    const parent = dirname(probe);
+    if (normKey(parent) === normKey(probe)) {
+      break;
+    }
+    probe = parent;
   }
 }
 
-export function writeBenchJsonFileSafe(resolvedOut: string, payload: unknown): void {
-  assertSafeOutputFilePath(resolvedOut);
-  mkdirSync(dirname(resolvedOut), { recursive: true });
-  assertSafeOutputFilePath(resolvedOut);
-  writeFileSync(resolvedOut, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+export function writeBenchJsonFileSafe(
+  resolvedOut: string,
+  payload: unknown,
+  ambientBaseDir?: string,
+): void {
+  assertSafeOutputFilePath(resolvedOut, ambientBaseDir);
+  const targetPath = resolve(resolvedOut.trim());
+  mkdirSync(dirname(targetPath), { recursive: true });
+  assertSafeOutputFilePath(targetPath, ambientBaseDir);
+  writeFileSync(targetPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
 }
 
 export async function runBenchCli(
@@ -1929,14 +2068,21 @@ export async function runBenchCli(
     return 0;
   }
 
+  const resolvedProjectRoot = resolve(projectRoot);
   let resolvedOutPath: string | undefined;
   let skipFailureOutWrite = false;
 
   try {
     if (args.outPath !== undefined) {
-      resolvedOutPath = resolve(projectRoot, args.outPath);
+      if (args.outPath.endsWith('/') || args.outPath.endsWith('\\')) {
+        skipFailureOutWrite = true;
+        throw new Error(
+          `Invalid --out path "${args.outPath}": path must refer to a file, not a directory`,
+        );
+      }
+      resolvedOutPath = resolve(resolvedProjectRoot, args.outPath);
       try {
-        assertSafeOutputFilePath(resolvedOutPath);
+        assertSafeOutputFilePath(resolvedOutPath, resolvedProjectRoot);
       } catch (outErr) {
         skipFailureOutWrite = true;
         throw outErr;
@@ -1976,7 +2122,7 @@ export async function runBenchCli(
 
     if (resolvedOutPath !== undefined) {
       try {
-        writeBenchJsonFileSafe(resolvedOutPath, report);
+        writeBenchJsonFileSafe(resolvedOutPath, report, resolvedProjectRoot);
       } catch (writeErr) {
         skipFailureOutWrite = true;
         throw writeErr;
@@ -2000,7 +2146,7 @@ export async function runBenchCli(
     const errorPayload = buildBenchCliErrorPayload(message);
     if (resolvedOutPath !== undefined && !skipFailureOutWrite) {
       try {
-        writeBenchJsonFileSafe(resolvedOutPath, errorPayload);
+        writeBenchJsonFileSafe(resolvedOutPath, errorPayload, resolvedProjectRoot);
       } catch {
         // Best-effort failure report write
       }

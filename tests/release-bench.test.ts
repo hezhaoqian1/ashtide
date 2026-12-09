@@ -917,9 +917,17 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         }),
       ).toBe(false);
 
-      // Visual dismissal signals
+      // Finding #4: HTML hidden attribute overridden by author CSS display:flex with non-empty rects is STILL visually blocking!
       expect(
         evalDismissed({ hidden: true, style: visibleStyle, rects: nonEmptyRects }),
+      ).toBe(false);
+      // Visual dismissal signals (only when actually hidden visually)
+      expect(
+        evalDismissed({
+          hidden: true,
+          style: { display: 'none', visibility: 'visible', opacity: '1' },
+          rects: [],
+        }),
       ).toBe(true);
       expect(
         evalDismissed({
@@ -969,8 +977,10 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
   describe('BenchCdpClient.connect late open cleanup (P3 #1)', () => {
     it('closes the WebSocket if open fires after connect has already settled via timeout or error', async () => {
       interface FakeSocket {
+        readyState: number;
         closeCalls: number;
-        emit(event: string): void;
+        sentMessages: string[];
+        emit(event: string, payload?: unknown): void;
       }
       const createdSockets: FakeSocket[] = [];
 
@@ -978,23 +988,28 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         public static readonly OPEN = 1;
         public readyState = 0;
         public closeCalls = 0;
-        private readonly handlers = new Map<string, (() => void)[]>();
+        public sentMessages: string[] = [];
+        private readonly handlers = new Map<string, ((ev?: unknown) => void)[]>();
 
         public constructor(_url: string) {
           createdSockets.push(this);
         }
 
-        public addEventListener(event: string, fn: () => void): void {
+        public addEventListener(event: string, fn: (ev?: unknown) => void): void {
           const list = this.handlers.get(event) ?? [];
           list.push(fn);
           this.handlers.set(event, list);
         }
 
-        public emit(event: string): void {
+        public emit(event: string, payload?: unknown): void {
           const list = this.handlers.get(event) ?? [];
           for (let i = 0; i < list.length; i += 1) {
-            list[i]!();
+            list[i]!(payload);
           }
+        }
+
+        public send(data: string): void {
+          this.sentMessages.push(data);
         }
 
         public close(): void {
@@ -1023,6 +1038,28 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         expect(ws2.closeCalls).toBe(1);
         ws2.emit('open');
         expect(ws2.closeCalls).toBe(2);
+
+        // Case 3: stale wsA late close/message after client reconnects wsB must NOT reject wsB's pending send()
+        const client3 = new BenchCdpClient();
+        const pA = client3.connect('ws://127.0.0.1:9222/devtools/page/a', 15);
+        const wsA = createdSockets[2]!;
+        await expect(pA).rejects.toThrow(/Timed out connecting to CDP WebSocket/);
+
+        const pB = client3.connect('ws://127.0.0.1:9222/devtools/page/b', 1_000);
+        const wsB = createdSockets[3]!;
+        wsB.readyState = MockWebSocket.OPEN;
+        wsB.emit('open');
+        await pB;
+
+        const cmdPromise = client3.send('Page.enable', undefined, 1_000);
+        const sent = JSON.parse(wsB.sentMessages[0]!) as { id: number };
+        // Stale socket emits close & forged message -> must be ignored!
+        wsA.emit('close');
+        wsA.emit('message', { data: JSON.stringify({ id: sent.id, error: { message: 'spoofed' } }) });
+        // Active wsB responds cleanly -> cmdPromise resolves!
+        wsB.emit('message', { data: JSON.stringify({ id: sent.id, result: { ok: true } }) });
+        await expect(cmdPromise).resolves.toEqual({ ok: true });
+        client3.close();
       } finally {
         (globalThis as unknown as { WebSocket: unknown }).WebSocket = originalWebSocket;
       }
@@ -1044,6 +1081,21 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         expect(() => assertSafeOutputFilePath(linkPath)).toThrow(/Invalid --out path/i);
         expect(() => writeBenchJsonFileSafe(existingDir, { ok: true })).toThrow(/Invalid --out path/i);
         expect(() => writeBenchJsonFileSafe(linkPath, { ok: true })).toThrow(/Invalid --out path/i);
+
+        // Finding #5: nested leaf under symlink/junction parent, regular-file parent, or trailing slash must fail fast
+        const existingFile = join(rootDir, 'plain-file.txt');
+        writeFileSync(existingFile, 'hello', 'utf8');
+        expect(() => assertSafeOutputFilePath(join(linkPath, 'report.json'))).toThrow(
+          /Invalid --out path/i,
+        );
+        expect(() => assertSafeOutputFilePath(join(existingFile, 'report.json'))).toThrow(
+          /Invalid --out path/i,
+        );
+        expect(() => assertSafeOutputFilePath(`${existingDir}/`)).toThrow(/Invalid --out path/i);
+        expect(() => writeBenchJsonFileSafe(join(linkPath, 'report.json'), { ok: true })).toThrow(
+          /Invalid --out path/i,
+        );
+        expect(existsSync(join(targetDir, 'report.json'))).toBe(false);
 
         const nestedFile = join(rootDir, 'nested', 'report.json');
         expect(() => assertSafeOutputFilePath(nestedFile)).not.toThrow();
@@ -1300,6 +1352,38 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
           expect(linkOutParsed.errors).toHaveLength(1);
           expect(linkOutParsed.errors[0]).toMatch(/Invalid --out path/i);
           expect(linkOutParsed.errors[0]).toMatch(/symbolic link|directory|non-regular/i);
+
+          // Raw trailing slash --out=nonexistent-dir/ must fail fast without creating directory
+          stdoutLines.length = 0;
+          stderrLines.length = 0;
+          const trailingSlashCode = await runBenchCli(
+            ['--dir=does-not-exist', '--json', '--out=nonexistent-dir/'],
+            rootDir,
+          );
+          expect(trailingSlashCode).toBe(1);
+          expect(stdoutLines).toHaveLength(1);
+          expect(stderrLines).toHaveLength(0);
+          expect(existsSync(join(rootDir, 'nonexistent-dir'))).toBe(false);
+          const trailingParsed = JSON.parse(stdoutLines[0]!) as { ok: boolean; errors: string[] };
+          expect(trailingParsed.ok).toBe(false);
+          expect(trailingParsed.errors[0]).toMatch(/Invalid --out path/i);
+
+          // Regular file as parent --out=plain-file.txt/report.json must fail fast on Windows & POSIX
+          const plainFile = join(rootDir, 'plain-file.txt');
+          writeFileSync(plainFile, 'data', 'utf8');
+          stdoutLines.length = 0;
+          stderrLines.length = 0;
+          const fileParentCode = await runBenchCli(
+            ['--dir=does-not-exist', '--json', '--out=plain-file.txt/report.json'],
+            rootDir,
+          );
+          expect(fileParentCode).toBe(1);
+          expect(stdoutLines).toHaveLength(1);
+          expect(stderrLines).toHaveLength(0);
+          const fileParentParsed = JSON.parse(stdoutLines[0]!) as { ok: boolean; errors: string[] };
+          expect(fileParentParsed.ok).toBe(false);
+          expect(fileParentParsed.errors[0]).toMatch(/Invalid --out path/i);
+          expect(fileParentParsed.errors[0]).toMatch(/not a directory/i);
         } finally {
           logSpy.mockRestore();
           errSpy.mockRestore();

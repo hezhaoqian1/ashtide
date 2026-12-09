@@ -35,7 +35,7 @@ export const DEFAULT_VERIFY_PORT = 16819;
 export const DEFAULT_VERIFY_SUBPATH = '/ashtide-playtest/';
 
 const DEVTOOLS_ENDPOINT_REGEX =
-  /DevTools listening on ws:\/\/(127\.0\.0\.1|localhost|\[::1\]):(\d+)\//;
+  /DevTools listening on ws:\/\/(127\.0\.0\.1|localhost|\[::1\]):(\d+)\//g;
 const MAX_CHROME_STDERR_CHARS = 16_384;
 const DEVTOOLS_SCAN_WINDOW_CHARS = 2_048;
 const SAFE_SUBPATH_REGEX = /^\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\/$/;
@@ -85,22 +85,42 @@ export function createChromeStderrTracker(
 }
 
 export function parseDevToolsEndpoint(stderrText: string): DevToolsEndpoint | null {
-  const match = DEVTOOLS_ENDPOINT_REGEX.exec(stderrText);
-  if (match === null || match[1] === undefined || match[2] === undefined) {
-    return null;
+  DEVTOOLS_ENDPOINT_REGEX.lastIndex = 0;
+  let match: RegExpExecArray | null = DEVTOOLS_ENDPOINT_REGEX.exec(stderrText);
+  while (match !== null) {
+    const host = match[1];
+    const portStr = match[2];
+    if (host !== undefined && portStr !== undefined) {
+      const port = Number(portStr);
+      if (Number.isInteger(port) && port >= 1 && port <= 65_535) {
+        return { host, port };
+      }
+    }
+    match = DEVTOOLS_ENDPOINT_REGEX.exec(stderrText);
   }
-  const port = Number(match[2]);
-  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
-    return null;
-  }
-  return { host: match[1], port };
+  return null;
+}
+
+function isHttpProtocol(protocol: string): boolean {
+  return protocol === 'http:' || protocol === 'https:';
+}
+
+function ensureTrailingSlashPath(pathname: string): string {
+  return pathname.endsWith('/') ? pathname : `${pathname}/`;
 }
 
 export function isExpectedJsBundleUrl(url: string, expectedAssetPrefix: string): boolean {
   try {
     const parsedUrl = new URL(url);
     const parsedPrefix = new URL(expectedAssetPrefix);
-    if (!parsedUrl.href.startsWith(parsedPrefix.href)) {
+    if (!isHttpProtocol(parsedUrl.protocol) || !isHttpProtocol(parsedPrefix.protocol)) {
+      return false;
+    }
+    if (parsedUrl.origin !== parsedPrefix.origin) {
+      return false;
+    }
+    const normalizedPrefixPath = ensureTrailingSlashPath(parsedPrefix.pathname);
+    if (!parsedUrl.pathname.startsWith(normalizedPrefixPath)) {
       return false;
     }
     const lowerPath = parsedUrl.pathname.toLowerCase();
@@ -118,8 +138,19 @@ export function isLeakedSameOriginSubpathRequest(
   try {
     const parsedReq = new URL(reqUrl);
     const parsedPrefix = new URL(expectedRoutePrefix);
-    const normalizedOrigin = new URL(routeOrigin).origin;
-    return parsedReq.origin === normalizedOrigin && !parsedReq.href.startsWith(parsedPrefix.href);
+    const parsedOrigin = new URL(routeOrigin);
+    if (
+      !isHttpProtocol(parsedReq.protocol) ||
+      !isHttpProtocol(parsedPrefix.protocol) ||
+      !isHttpProtocol(parsedOrigin.protocol)
+    ) {
+      return false;
+    }
+    if (parsedReq.origin !== parsedOrigin.origin) {
+      return false;
+    }
+    const normalizedPrefixPath = ensureTrailingSlashPath(parsedPrefix.pathname);
+    return !parsedReq.pathname.startsWith(normalizedPrefixPath);
   } catch {
     return false;
   }
@@ -242,9 +273,14 @@ export function resolveStaticRequestFile(
   | { readonly status: 200; readonly filePath: string; readonly size: number }
   | { readonly status: 301; readonly location: string }
   | { readonly status: 400 | 403 | 404 } {
-  const queryIdx = requestUrl.indexOf('?');
-  const rawPathname = (queryIdx >= 0 ? requestUrl.slice(0, queryIdx) : requestUrl).split('#', 1)[0] ?? '/';
-  const rawQuery = queryIdx >= 0 ? requestUrl.slice(queryIdx).split('#', 1)[0] ?? '' : '';
+  const normalizedSubpath = normalizeVerifySubpath(subpath);
+  const withoutHash = requestUrl.split('#', 1)[0] ?? '/';
+  const queryIdx = withoutHash.indexOf('?');
+  const rawPathname = queryIdx >= 0 ? withoutHash.slice(0, queryIdx) : withoutHash;
+  const rawQuery = queryIdx >= 0 ? withoutHash.slice(queryIdx) : '';
+  if (/[\x00-\x1f\x7f]/.test(rawQuery)) {
+    return { status: 400 };
+  }
   let decodedPath: string;
   try {
     decodedPath = decodeURIComponent(rawPathname);
@@ -256,18 +292,18 @@ export function resolveStaticRequestFile(
     return { status: 403 };
   }
 
-  const subpathNoSlash = subpath.slice(0, -1);
+  const subpathNoSlash = normalizedSubpath.slice(0, -1);
   if (decodedPath === subpathNoSlash) {
-    return { status: 301, location: `${subpath}${rawQuery}` };
+    return { status: 301, location: `${normalizedSubpath}${rawQuery}` };
   }
 
   let relativeFile: string;
   if (decodedPath === '/' || decodedPath === '/index.html') {
     relativeFile = 'index.html';
-  } else if (decodedPath === subpath) {
+  } else if (decodedPath === normalizedSubpath) {
     relativeFile = 'index.html';
-  } else if (decodedPath.startsWith(subpath)) {
-    const rest = decodedPath.slice(subpath.length);
+  } else if (decodedPath.startsWith(normalizedSubpath)) {
+    const rest = decodedPath.slice(normalizedSubpath.length);
     relativeFile = rest.length === 0 ? 'index.html' : rest;
   } else if (decodedPath.startsWith('/')) {
     relativeFile = decodedPath.slice(1);
@@ -530,6 +566,11 @@ class MinimalCdpClient {
 
       ws.addEventListener('open', () => {
         if (settled) {
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
           return;
         }
         settled = true;
@@ -547,11 +588,17 @@ class MinimalCdpClient {
       });
 
       ws.addEventListener('close', () => {
-        this.ws = null;
+        const isCurrent = this.ws === ws;
+        if (isCurrent) {
+          this.ws = null;
+        }
         if (!settled) {
           settled = true;
           clearTimeout(timer);
           rejectConnect(new Error(`CDP WebSocket closed before opening (${wsUrl})`));
+          return;
+        }
+        if (!isCurrent) {
           return;
         }
         for (const [id, entry] of this.pending) {
@@ -562,6 +609,9 @@ class MinimalCdpClient {
       });
 
       ws.addEventListener('message', (ev: MessageEvent) => {
+        if (this.ws !== ws) {
+          return;
+        }
         const raw = typeof ev.data === 'string' ? ev.data : String(ev.data);
         let parsed: CdpMessage;
         try {
@@ -733,91 +783,105 @@ async function runSingleBrowserRouteCheck(params: {
   readonly timeoutMs: number;
 }): Promise<BrowserRouteCheckResult> {
   const profileDir = mkdtempSync(join(tmpdir(), 'ashtide-rel-verify-chrome-'));
-  const chrome = spawn(
-    params.chromeExecutable,
-    [
-      '--headless=new',
-      '--disable-gpu-sandbox',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--remote-debugging-port=0',
-      `--user-data-dir=${profileDir}`,
-      '--window-size=1280,720',
-      'about:blank',
-    ],
-    {
-      stdio: ['ignore', 'ignore', 'pipe'],
-      windowsHide: true,
-    },
-  );
-
-  const routeDeadline = Date.now() + params.timeoutMs;
-  const remainingMs = (stage: string): number => {
-    const left = routeDeadline - Date.now();
-    if (left <= 0) {
-      throw new Error(`Timed out (${params.timeoutMs}ms) during browser verification stage: ${stage}`);
-    }
-    return left;
-  };
-
-  const decoder = new TextDecoder('utf-8');
-  const stderrTracker = createChromeStderrTracker(MAX_CHROME_STDERR_CHARS);
-  const debugEndpointPromise = new Promise<DevToolsEndpoint>((resolveEndpoint, rejectEndpoint) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        rejectEndpoint(
-          new Error(`Timed out waiting for Chrome DevTools port. stderr=${stderrTracker.getTail()}`),
-        );
-      }
-    }, params.timeoutMs);
-
-    chrome.stderr?.on('data', (chunk) => {
-      if (settled) {
-        return;
-      }
-      const chunkText = typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
-      const endpoint = stderrTracker.push(chunkText);
-      if (endpoint !== null) {
-        settled = true;
-        clearTimeout(timer);
-        resolveEndpoint(endpoint);
-      }
-    });
-
-    chrome.once('exit', (code) => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        rejectEndpoint(
-          new Error(`Chrome exited early (code ${String(code)}): ${stderrTracker.getTail()}`),
-        );
-      }
-    });
-
-    chrome.once('error', (err) => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        rejectEndpoint(err);
-      }
-    });
-  });
-
+  let chrome: ReturnType<typeof spawn> | null = null;
   const cdp = new MinimalCdpClient();
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
   const failedRequests: string[] = [];
   const loadedUrls: { readonly url: string; readonly status: number }[] = [];
+  const observedHttpUrls = new Set<string>();
+  const requestUrlById = new Map<string, string>();
   const routeErrors: string[] = [];
 
   try {
+    const routeDeadline = Date.now() + params.timeoutMs;
+    const remainingMs = (stage: string): number => {
+      const left = routeDeadline - Date.now();
+      if (left <= 0) {
+        throw new Error(`Timed out (${params.timeoutMs}ms) during browser verification stage: ${stage}`);
+      }
+      return left;
+    };
+
+    const spawned = spawn(
+      params.chromeExecutable,
+      [
+        '--headless=new',
+        '--disable-gpu-sandbox',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--remote-debugging-port=0',
+        `--user-data-dir=${profileDir}`,
+        '--window-size=1280,720',
+        'about:blank',
+      ],
+      {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        windowsHide: true,
+      },
+    );
+    chrome = spawned;
+
+    const decoder = new TextDecoder('utf-8');
+    const stderrTracker = createChromeStderrTracker(MAX_CHROME_STDERR_CHARS);
+    const debugEndpointPromise = new Promise<DevToolsEndpoint>((resolveEndpoint, rejectEndpoint) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          rejectEndpoint(
+            new Error(`Timed out waiting for Chrome DevTools port. stderr=${stderrTracker.getTail()}`),
+          );
+        }
+      }, params.timeoutMs);
+
+      spawned.stderr?.on('data', (chunk) => {
+        if (settled) {
+          return;
+        }
+        const chunkText = typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+        const endpoint = stderrTracker.push(chunkText);
+        if (endpoint !== null) {
+          settled = true;
+          clearTimeout(timer);
+          resolveEndpoint(endpoint);
+        }
+      });
+
+      spawned.once('close', (code) => {
+        if (!settled) {
+          const tailFlush = decoder.decode();
+          if (tailFlush.length > 0) {
+            const flushedEndpoint = stderrTracker.push(tailFlush);
+            if (flushedEndpoint !== null) {
+              settled = true;
+              clearTimeout(timer);
+              resolveEndpoint(flushedEndpoint);
+              return;
+            }
+          }
+          settled = true;
+          clearTimeout(timer);
+          rejectEndpoint(
+            new Error(`Chrome exited early (code ${String(code)}): ${stderrTracker.getTail()}`),
+          );
+        }
+      });
+
+      spawned.once('error', (err) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          rejectEndpoint(err);
+        }
+      });
+    });
+
     const debugEndpoint = await debugEndpointPromise;
     const wsUrl = await waitForDevToolsWsUrl(
       debugEndpoint,
       remainingMs('waitForDevToolsWsUrl'),
-      () => chrome.exitCode !== null || chrome.signalCode !== null,
+      () => spawned.exitCode !== null || spawned.signalCode !== null,
     );
     await cdp.connect(wsUrl, remainingMs('cdp.connect'));
     await cdp.send('Page.enable', undefined, remainingMs('Page.enable'));
@@ -829,6 +893,12 @@ async function runSingleBrowserRouteCheck(params: {
       remainingMs('Network.setCacheDisabled'),
     );
 
+    const recordHttpUrl = (rawUrl: unknown): void => {
+      if (typeof rawUrl === 'string' && /^https?:\/\//i.test(rawUrl)) {
+        observedHttpUrls.add(rawUrl);
+      }
+    };
+
     cdp.on('Runtime.consoleAPICalled', (ev) => {
       if (ev['type'] === 'error') {
         consoleErrors.push(JSON.stringify(ev['args'] ?? []));
@@ -837,18 +907,33 @@ async function runSingleBrowserRouteCheck(params: {
     cdp.on('Runtime.exceptionThrown', (ev) => {
       pageErrors.push(JSON.stringify(ev['exceptionDetails'] ?? ev));
     });
+    cdp.on('Network.requestWillBeSent', (ev) => {
+      const requestId = typeof ev['requestId'] === 'string' ? ev['requestId'] : '';
+      const reqObj = ev['request'] as { readonly url?: unknown } | undefined;
+      const redirectResp = ev['redirectResponse'] as { readonly url?: unknown } | undefined;
+      recordHttpUrl(reqObj?.url);
+      recordHttpUrl(redirectResp?.url);
+      if (requestId.length > 0 && typeof reqObj?.url === 'string') {
+        requestUrlById.set(requestId, reqObj.url);
+      }
+    });
     cdp.on('Network.responseReceived', (ev) => {
       const response = ev['response'] as { readonly url?: unknown; readonly status?: unknown } | undefined;
       const respUrl = typeof response?.url === 'string' ? response.url : '';
       const status = typeof response?.status === 'number' ? response.status : 0;
       loadedUrls.push({ url: respUrl, status });
+      recordHttpUrl(respUrl);
       if (status >= 400) {
         failedRequests.push(`HTTP ${status} ${respUrl}`);
       }
     });
     cdp.on('Network.loadingFailed', (ev) => {
+      const requestId = typeof ev['requestId'] === 'string' ? ev['requestId'] : '';
       const errText = typeof ev['errorText'] === 'string' ? ev['errorText'] : 'unknown';
-      failedRequests.push(`loadingFailed: ${errText}`);
+      const failedUrl = requestId.length > 0 ? requestUrlById.get(requestId) : undefined;
+      failedRequests.push(
+        failedUrl !== undefined ? `loadingFailed: ${errText} (${failedUrl})` : `loadingFailed: ${errText}`,
+      );
     });
 
     const navRes = await cdp.send('Page.navigate', { url: params.url }, remainingMs('Page.navigate'));
@@ -935,8 +1020,7 @@ async function runSingleBrowserRouteCheck(params: {
 
     if (params.label === 'subpath' && params.expectedRoutePrefix !== undefined) {
       const routeOrigin = new URL(params.url).origin;
-      for (let i = 0; i < loadedUrls.length; i += 1) {
-        const reqUrl = loadedUrls[i]!.url;
+      for (const reqUrl of observedHttpUrls) {
         if (isLeakedSameOriginSubpathRequest(reqUrl, routeOrigin, params.expectedRoutePrefix)) {
           routeErrors.push(
             `${params.label}: leaked same-origin request outside subpath "${params.expectedRoutePrefix}": ${reqUrl}`,
@@ -1028,7 +1112,9 @@ async function runSingleBrowserRouteCheck(params: {
     };
   } finally {
     cdp.close();
-    killProcessTree(chrome.pid);
+    if (chrome !== null) {
+      killProcessTree(chrome.pid);
+    }
     try {
       rmSync(profileDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     } catch {

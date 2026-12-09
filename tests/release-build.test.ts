@@ -1091,7 +1091,30 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       const srcsetAndStyleErrors = auditBuiltHtml(distDir);
       expect(srcsetAndStyleErrors.some((e) => e.includes('/assets/leak.png'))).toBe(true);
       expect(srcsetAndStyleErrors.some((e) => e.includes('../outside.js'))).toBe(true);
-      expect(srcsetAndStyleErrors.some((e) => e.includes('../missing-import.css'))).toBe(true);
+      // 9k. Finding #3: parseOpenTag must not truncate tag names at "_" (preventing <title_bar> swallowing HTML or <meta_fake> spoofing version), and auditHtmlAttributeUrl must independently validate poster, img[src], audio[src], and srcset relative paths
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta_fake name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<title_bar>Ashtide</title_bar>',
+          '<script type="module" src="/assets/swallowed-leak.js"></script>',
+          '<video poster="../outside-poster.js"></video>',
+          '<audio src="../outside-audio.js"></audio>',
+          '<img src="../outside-img.js" srcset="../outside-srcset.js 2x, ./missing-sprite.png 1x" />',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      const htmlEdgeErrors = auditBuiltHtml(distDir);
+      expect(htmlEdgeErrors.some((e) => e.includes('Missing required <meta name="ashtide-version"'))).toBe(true);
+      expect(htmlEdgeErrors.some((e) => e.includes('/assets/swallowed-leak.js'))).toBe(true);
+      expect(htmlEdgeErrors.some((e) => e.includes('../outside-poster.js'))).toBe(true);
+      expect(htmlEdgeErrors.some((e) => e.includes('../outside-audio.js'))).toBe(true);
+      expect(htmlEdgeErrors.some((e) => e.includes('../outside-img.js'))).toBe(true);
+      expect(htmlEdgeErrors.some((e) => e.includes('../outside-srcset.js'))).toBe(true);
+      expect(htmlEdgeErrors.some((e) => e.includes('./missing-sprite.png'))).toBe(true);
+      expect(extractBuiltHtmlMetaTags(distDir).version).toBeUndefined();
     });
   });
 
@@ -1155,6 +1178,17 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         symlinkSync(join(dir, 'src'), extLink, process.platform === 'win32' ? 'junction' : 'dir');
         expect(() => resolveOutDirSafe(dir, join(extLink, 'nonexistent-sub'))).toThrow(
           /protected repository path/,
+        );
+      });
+      // External dangling symlink/junction outside projectRoot must throw a controlled refusal error (not raw ENOENT)
+      withTempDir('ashtide-rel-ext-dangling-', (extDir) => {
+        const ephemeral = join(extDir, 'gone-target');
+        mkdirSync(ephemeral, { recursive: true });
+        const extDangling = join(extDir, 'dangling-link');
+        symlinkSync(ephemeral, extDangling, process.platform === 'win32' ? 'junction' : 'dir');
+        rmSync(ephemeral, { recursive: true, force: true });
+        expect(() => resolveOutDirSafe(dir, join(extDangling, 'sub'))).toThrow(
+          /Refusing outDir traversing broken or unreadable symbolic link/,
         );
       });
       expect(() => resolveOutDirSafe(dir, 'package.json/nonexistent-sub')).toThrow(

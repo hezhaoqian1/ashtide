@@ -46,6 +46,7 @@ declare module 'node:child_process' {
     readonly stdout: ChildReadable | null;
     readonly stderr: ChildReadable | null;
     once(event: 'exit', listener: (code: number | null, signal: string | null) => void): this;
+    once(event: 'close', listener: (code: number | null, signal: string | null) => void): this;
     once(event: 'error', listener: (err: Error) => void): this;
     kill(signal?: string): boolean;
   }
