@@ -1030,19 +1030,19 @@ describe('R50 Scene Anti-Strobe Closure (R48-J1, R49-J1, R49-J2, R50-J1, R50-J2)
       expect(s.aegisDeflectedBoltBrightCooldownMs).toBe(340);
       expect(s.aegisDeflectedBolts.find((b) => b.active)?.bright).toBe(true);
 
-      // 2D. ALL 5 lifecycle hooks clear aegisDeflectedBoltBrightCooldownMs
+      // 2D. [R68-P1-1] Direct reset & shutdown zero cooldown; live transitions preserve active cooldown
       s.aegisDeflectedBoltBrightCooldownMs = 200;
       s.resetTransientWorldFxPools();
       expect(s.aegisDeflectedBoltBrightCooldownMs, 'resetTransientWorldFxPools clears cooldown').toBe(0);
       s.aegisDeflectedBoltBrightCooldownMs = 200;
       s.enterUpgradePhase();
-      expect(s.aegisDeflectedBoltBrightCooldownMs, 'enterUpgradePhase clears cooldown').toBe(0);
+      expect(s.aegisDeflectedBoltBrightCooldownMs, 'enterUpgradePhase preserves cooldown').toBe(200);
       s.aegisDeflectedBoltBrightCooldownMs = 200;
       s.freezeEndPhaseVisuals('victory');
-      expect(s.aegisDeflectedBoltBrightCooldownMs, 'freezeEndPhaseVisuals clears cooldown').toBe(0);
+      expect(s.aegisDeflectedBoltBrightCooldownMs, 'freezeEndPhaseVisuals preserves cooldown').toBe(200);
       s.aegisDeflectedBoltBrightCooldownMs = 200;
       s.startNewRun(5050);
-      expect(s.aegisDeflectedBoltBrightCooldownMs, 'startNewRun clears cooldown').toBe(0);
+      expect(s.aegisDeflectedBoltBrightCooldownMs, 'startNewRun preserves cooldown').toBe(200);
       s.aegisDeflectedBoltBrightCooldownMs = 200;
       s.events.emit('shutdown');
       expect(s.aegisDeflectedBoltBrightCooldownMs, 'shutdown clears cooldown').toBe(0);

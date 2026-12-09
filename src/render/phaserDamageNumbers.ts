@@ -1579,17 +1579,71 @@ export class PhaserDamageNumberRenderer {
     return this.globalBrightBurstOpenedThisFrame;
   }
 
-  clear(): void {
+  /**
+   * Drains active bright refractory timers by a validated wall-clock dt without
+   * issuing any draw calls (used when non-combat steady settlement frames skip render()).
+   */
+  decayBrightCooldowns(dtMs: number): void {
+    if (this.destroyed || !Number.isFinite(dtMs) || dtMs <= 0) {
+      return;
+    }
+    const safePending =
+      Number.isFinite(this.pendingExternalBrightCdMs) && this.pendingExternalBrightCdMs > 0
+        ? this.pendingExternalBrightCdMs
+        : 0;
+    if (!Number.isFinite(this.globalBrightCdMs) || safePending > this.globalBrightCdMs) {
+      this.globalBrightCdMs = safePending;
+    }
+    this.pendingExternalBrightCdMs = 0;
+    if (this.globalBrightCdMs > 0) {
+      this.globalBrightCdMs = Math.max(0, this.globalBrightCdMs - dtMs);
+    } else if (this.globalBrightCdMs < 0) {
+      this.globalBrightCdMs = 0;
+    }
+    if (!Number.isFinite(this.critSlashBrightCdMs) || this.critSlashBrightCdMs < 0) {
+      this.critSlashBrightCdMs = 0;
+    } else if (this.critSlashBrightCdMs > 0) {
+      this.critSlashBrightCdMs = Math.max(0, this.critSlashBrightCdMs - dtMs);
+    }
+    if (!Number.isFinite(this.normalBaselineBrightCdMs) || this.normalBaselineBrightCdMs < 0) {
+      this.normalBaselineBrightCdMs = 0;
+    } else if (this.normalBaselineBrightCdMs > 0) {
+      this.normalBaselineBrightCdMs = Math.max(0, this.normalBaselineBrightCdMs - dtMs);
+    }
+  }
+
+  clear(preserveCooldown = false): void {
     if (this.destroyed) {
       return;
     }
     this.baseGfx.clear();
     this.critGfx.clear();
-    this.globalBrightCdMs = 0;
-    this.pendingExternalBrightCdMs = 0;
+    if (preserveCooldown) {
+      const mergedGlobal = Math.max(
+        Number.isFinite(this.globalBrightCdMs) && this.globalBrightCdMs > 0
+          ? this.globalBrightCdMs
+          : 0,
+        Number.isFinite(this.pendingExternalBrightCdMs) && this.pendingExternalBrightCdMs > 0
+          ? this.pendingExternalBrightCdMs
+          : 0,
+      );
+      this.globalBrightCdMs = Math.min(mergedGlobal, DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      this.pendingExternalBrightCdMs = 0;
+      this.critSlashBrightCdMs =
+        Number.isFinite(this.critSlashBrightCdMs) && this.critSlashBrightCdMs > 0
+          ? Math.min(this.critSlashBrightCdMs, DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS)
+          : 0;
+      this.normalBaselineBrightCdMs =
+        Number.isFinite(this.normalBaselineBrightCdMs) && this.normalBaselineBrightCdMs > 0
+          ? Math.min(this.normalBaselineBrightCdMs, DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS)
+          : 0;
+    } else {
+      this.globalBrightCdMs = 0;
+      this.pendingExternalBrightCdMs = 0;
+      this.critSlashBrightCdMs = 0;
+      this.normalBaselineBrightCdMs = 0;
+    }
     this.globalBrightBurstOpenedThisFrame = false;
-    this.critSlashBrightCdMs = 0;
-    this.normalBaselineBrightCdMs = 0;
     this.lastSceneTimeNow = Number.NaN;
     this.renderFrameGen = 0;
     this.slashDecisionIds.fill(-1);

@@ -774,7 +774,22 @@ describe('R51 Batch 2B Scene Strobe, #57 Contrast & Intermission HUD Zero-GC Aud
       s.slagMineBlastBrightCooldownMs,
     ]).toEqual([340, 340, 340, 340, 340]);
 
-    // 6. All 5 lifecycle hooks clear shared cooldown + burst state + 4 per-pool cooldowns
+    // 6. [R68-P1-1] Live transitions preserve active 340ms cooldowns while clearing burst state;
+    //    direct resetExpansionFxPools() & shutdown zero all Batch 2B strobe state cleanly.
+    const assertLiveTransition = (hookName: string): void => {
+      expect(
+        [
+          s.batch2bBrightCooldownMs,
+          s.batch2bBrightBurstTick,
+          s.batch2bBrightBurstState,
+          s.furnaceBlastBrightCooldownMs,
+          s.resonanceCraterBrightCooldownMs,
+          s.capacitorStrikeBrightCooldownMs,
+          s.slagMineBlastBrightCooldownMs,
+        ],
+        `${hookName} must preserve active 340ms Batch 2B cooldowns while clearing burst state`,
+      ).toEqual([340, -1, false, 340, 340, 340, 340]);
+    };
     const assertCleared = (hookName: string): void => {
       expect(
         [
@@ -791,17 +806,18 @@ describe('R51 Batch 2B Scene Strobe, #57 Contrast & Intermission HUD Zero-GC Aud
     };
 
     s.enterUpgradePhase();
-    assertCleared('enterUpgradePhase');
+    assertLiveTransition('enterUpgradePhase');
 
+    s.resetExpansionFxPools();
     s.consumeSimEvents(sameTickEvents);
     s.freezeEndPhaseVisuals('victory');
-    assertCleared('freezeEndPhaseVisuals');
+    assertLiveTransition('freezeEndPhaseVisuals');
 
+    s.resetExpansionFxPools();
     s.consumeSimEvents(sameTickEvents);
     s.startNewRun(2026051);
-    assertCleared('startNewRun');
+    assertLiveTransition('startNewRun');
 
-    s.consumeSimEvents(sameTickEvents);
     s.resetExpansionFxPools();
     assertCleared('resetExpansionFxPools');
 

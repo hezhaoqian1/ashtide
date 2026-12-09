@@ -3583,7 +3583,7 @@ export class AshlingShieldShatterPool {
     }
   }
 
-  public reset(): void {
+  public reset(preserveCooldown = false): void {
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       slot.active = false;
@@ -3593,7 +3593,10 @@ export class AshlingShieldShatterPool {
       slot.spawnSeq = 0;
     }
     this.activeCount = 0;
-    this.brightCooldownMs = 0;
+    this.brightCooldownMs =
+      preserveCooldown && Number.isFinite(this.brightCooldownMs) && this.brightCooldownMs > 0
+        ? Math.min(this.brightCooldownMs, ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS)
+        : 0;
   }
 
   /**
@@ -4429,7 +4432,7 @@ export class AshlingAuraCollapsePool {
     }
   }
 
-  public reset(): void {
+  public reset(preserveCooldown = false): void {
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       slot.active = false;
@@ -4438,7 +4441,10 @@ export class AshlingAuraCollapsePool {
       slot.spawnSeq = 0;
     }
     this.activeCount = 0;
-    this.brightCooldownMs = 0;
+    this.brightCooldownMs =
+      preserveCooldown && Number.isFinite(this.brightCooldownMs) && this.brightCooldownMs > 0
+        ? Math.min(this.brightCooldownMs, ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS)
+        : 0;
   }
 
   /**

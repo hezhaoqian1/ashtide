@@ -2829,26 +2829,27 @@ describe('Core Tactile Feel #3 — Diegetic r=10 Reticle Thermal Arc & Redline S
         expect(s.reticleThermalVisualBrinkCooldownMs).toBe(340);
         s.sim.phase = 'combat';
 
-        // Full lifecycle resets clear BOTH visualBrink & cooldown
+        // Live lifecycle transitions clear active visualBrink while preserving the 340ms anti-strobe cooldown
         s.reticleThermalVisualBrink = true;
         s.reticleThermalVisualBrinkCooldownMs = 300;
         s.enterUpgradePhase();
         expect(s.reticleThermalVisualBrink).toBe(false);
-        expect(s.reticleThermalVisualBrinkCooldownMs).toBe(0);
+        expect(s.reticleThermalVisualBrinkCooldownMs).toBe(300);
 
         s.reticleThermalVisualBrink = true;
         s.reticleThermalVisualBrinkCooldownMs = 280;
         s.freezeEndPhaseVisuals('defeat');
         expect(s.reticleThermalVisualBrink).toBe(false);
-        expect(s.reticleThermalVisualBrinkCooldownMs).toBe(0);
+        expect(s.reticleThermalVisualBrinkCooldownMs).toBe(280);
 
         s.reticleThermalVisualBrink = true;
         s.reticleThermalVisualBrinkCooldownMs = 260;
         s.startNewRun(9115);
         expect(s.reticleThermalVisualBrink).toBe(false);
-        expect(s.reticleThermalVisualBrinkCooldownMs).toBe(0);
+        expect(s.reticleThermalVisualBrinkCooldownMs).toBe(260);
 
-        // Canvas2D fallback parity for hysteresis band, exit & cooldown-gated re-entry
+        // Canvas2D fallback parity for hysteresis band, exit & cooldown-gated re-entry (fresh onset probe)
+        s.reticleThermalVisualBrinkCooldownMs = 0;
         s.sim = makeCombatSim('ashrain', 9116);
         const origFillTriangle = s.fxGfx.fillTriangle;
         (s.fxGfx as unknown as { fillTriangle: unknown }).fillTriangle = undefined;
