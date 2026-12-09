@@ -9675,18 +9675,53 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
 
         const coreRimColor = fi > 0 ? 0xfbbf24 : 0xd4a56a;
         const rayColor = fi > 0 ? 0xfde047 : 0xd4a56a;
-        const coreRimOp = s.fxGfx.ops.find(
+        const coreRimIdx = s.fxGfx.ops.findIndex(
           (o) =>
             o.op === 'tri' &&
             o.color === coreRimColor &&
             (o.alpha ?? 0) >= (fi > 0 ? 0.65 : 0.61) &&
             (fi > 0 || (o.alpha ?? 0) <= 0.63),
         );
+        const coreRimOp = coreRimIdx >= 0 ? s.fxGfx.ops[coreRimIdx] : undefined;
         expect(coreRimOp, `fi=${fi} core silhouette rim drawn cleanly`).toBeDefined();
-        const coreRimBg = fi === 0 ? blendOverBg(0x0d1015, 0.8, laneDashHex) : laneDashHex;
+
+        let coreRimBg = laneDashHex;
+        if (fi === 0) {
+          // Verify Stage 1 dark 0x0d1015 backing ring (12 segs = 24 tris, width 4.2 at r = blast.radius * 0.48)
+          // is actually drawn STRICTLY BEFORE coreRimOp, and compute contrast using its real rendered alpha.
+          const blast = s.bossDeathFx.getActiveExplosionsView()[0]!;
+          expect(blast, 'fi=0 Stage 1 active blast exists').toBeDefined();
+          const expectedCoreR = blast.radius * 0.48;
+          const expectedOuterR = expectedCoreR + 2.1;
+          const expectedInnerR = Math.max(0.5, expectedCoreR - 2.1);
+          const preCoreBackingOps = s.fxGfx.ops
+            .slice(0, coreRimIdx)
+            .filter((o) => o.op === 'tri' && o.color === 0x0d1015);
+          expect(
+            preCoreBackingOps.length,
+            'fi=0 Stage 1 coreRim dark 0x0d1015 backing ring (12 segs = 24 tris) must precede coreRimOp',
+          ).toBe(24);
+          const firstBackingAlpha = preCoreBackingOps[0]!.alpha;
+          expect(firstBackingAlpha, 'fi=0 Stage 1 coreRim backing alpha >= 0.7').toBeGreaterThanOrEqual(0.7);
+          for (const op of preCoreBackingOps) {
+            expect(op.alpha).toBeCloseTo(firstBackingAlpha, 6);
+            for (const [vx, vy] of [
+              [op.x, op.y],
+              [op.x1, op.y1],
+              [op.x2, op.y2],
+            ] as const) {
+              const dist = Math.hypot((vx ?? 0) - blast.x, (vy ?? 0) - blast.y);
+              expect(
+                Math.abs(dist - expectedInnerR) < 0.05 || Math.abs(dist - expectedOuterR) < 0.05,
+                `fi=0 Stage 1 coreRim backing vertex radius ${dist.toFixed(2)} matches inner ${expectedInnerR.toFixed(2)} or outer ${expectedOuterR.toFixed(2)}`,
+              ).toBe(true);
+            }
+          }
+          coreRimBg = blendOverBg(0x0d1015, firstBackingAlpha, laneDashHex);
+        }
         expect(
           blendedContrastRatio(coreRimOp!.color, coreRimOp!.alpha, coreRimBg),
-          `fi=${fi} core rim CR >= 3.40:1 vs ${fi === 0 ? 'backed ' : ''}#333845`,
+          `fi=${fi} core rim CR >= 3.40:1 vs ${fi === 0 ? 'actual Stage 1 backed ' : ''}#333845`,
         ).toBeGreaterThanOrEqual(3.4);
         const coreRimLum = relativeLuminance(blendOverBg(coreRimOp!.color, coreRimOp!.alpha, BOSS_ASPHALT_HEX));
         expect(coreRimLum).toBeGreaterThanOrEqual(prevCoreRimLum - 1e-6);
@@ -9707,9 +9742,24 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         prevRayLum = rayLum;
 
         if (fi === 0) {
-          // Dark backing ring (0x0d1015) behind 0xd4a56a nonFlashCue lifts contrast over #333845 & #685434 centerline while keeping 0xd4a56a alpha <= 0.62
-          const backingOp = s.fxGfx.ops.find((o) => o.op === 'tri' && o.color === 0x0d1015 && (o.alpha ?? 0) >= 0.5);
-          expect(backingOp, 'Flash-OFF nonFlashCue renders dark 0x0d1015 backing ring').toBeDefined();
+          // Stage 3 dark backing ring (0x0d1015, 18 segs = 36 tris) strictly AFTER Stage 1 coreRimOp and BEFORE Stage 3 nonFlashCue ring
+          const postCoreOps = s.fxGfx.ops.slice(coreRimIdx + 1);
+          const stage3BackingOps = postCoreOps.filter(
+            (o) => o.op === 'tri' && o.color === 0x0d1015 && (o.alpha ?? 0) >= 0.5,
+          );
+          expect(
+            stage3BackingOps.length,
+            'Flash-OFF Stage 3 nonFlashCue renders distinct 18-seg (36 tri) dark 0x0d1015 backing ring',
+          ).toBe(36);
+          const firstStage3BackingIdx = postCoreOps.findIndex(
+            (o) => o.op === 'tri' && o.color === 0x0d1015 && (o.alpha ?? 0) >= 0.5,
+          );
+          const stage3CueIdx = postCoreOps.findIndex(
+            (o, idx) => idx > firstStage3BackingIdx && o.op === 'tri' && o.color === 0xd4a56a && (o.alpha ?? 0) <= 0.63,
+          );
+          expect(stage3CueIdx, 'Stage 3 nonFlashCue ring follows its dark backing ring').toBeGreaterThan(
+            firstStage3BackingIdx,
+          );
         }
       }
     });
