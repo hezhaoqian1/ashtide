@@ -12404,6 +12404,740 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       }
     }
   });
+
+  it('R3.2-A [P1]: Bug 1 — stale .bak failover after .bak-only QuotaExceededError preserves in-memory Ash & heals primary + .bak without breaking multi-tab spend conservation', () => {
+    // (1a) Run 1 (50 Ash, healthy) -> Run 2 (+50 -> 100 Ash, .bak-only QuotaExceededError) ->
+    //      primary corrupted externally -> syncFromStorage() preserves 100 Ash & heals primary + .bak!
+    {
+      const backing = createMemoryStorage();
+      let blockBackupWrite = false;
+      const flakyStorage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBackupWrite && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+      const store = new MetaProgressionStore(flakyStorage);
+      const run1 = store.settleRun({ outcome: 'defeat', finalTide: 11, kills: 150 }); // 44 + 6 = 50 Ash
+      expect(run1.totalAshEarned).toBe(50);
+      expect(store.getState().ash).toBe(50);
+      expect(store.getLastSaveResult().ok).toBe(true);
+
+      blockBackupWrite = true;
+      const run2 = store.settleRun({ outcome: 'defeat', finalTide: 11, kills: 150 }); // +50 -> 100 Ash
+      expect(run2.totalAshEarned).toBe(50);
+      expect(store.getState().ash).toBe(100);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+
+      // Corrupt primary externally while .bak still holds our own stale 50-Ash snapshot,
+      // and .bak is STILL quota-blocked -> heals primary back to 100 Ash while keeping ok:false!
+      backing.setItem(META_SAVE_KEY, '{corrupt-while-bak-full');
+      store.syncFromStorage();
+      expect(store.getState().ash).toBe(100);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      expect(loadMetaSave(backing, { readOnly: true }).data.ash).toBe(100);
+
+      // Corrupt primary again after .bak quota clears -> heals BOTH primary & .bak cleanly!
+      backing.setItem(META_SAVE_KEY, '{corrupt');
+      blockBackupWrite = false;
+
+      let notifs = 0;
+      store.subscribe(() => {
+        notifs += 1;
+      });
+      store.syncFromStorage();
+      expect(store.getState().ash).toBe(100);
+      expect(store.getState().totalAshEarned).toBe(100);
+      expect(store.getState().stats.runsCompleted).toBe(2);
+      expect(store.getLastSaveResult()).toEqual({
+        ok: true,
+        primarySaved: true,
+        backupSaved: true,
+      });
+      expect(notifs).toBe(1);
+
+      const reloaded = loadMetaSave(backing, { readOnly: true });
+      expect(reloaded.status).toBe('ok');
+      expect(reloaded.data.ash).toBe(100);
+      expect(reloaded.data.stats.runsCompleted).toBe(2);
+      expect(backing.getItem(META_SAVE_KEY)).toBe(backing.getItem(META_SAVE_BACKUP_KEY));
+    }
+
+    // (1b) Run 2 (.bak-only quota) -> Run 3 (all writes quota-blocked, queued in pendingMutations) ->
+    //      primary corrupted repeatedly while quota still full -> keeps 120 Ash & ok:false, then heals once quota clears!
+    {
+      const backing = createMemoryStorage();
+      let blockBackupWrite = false;
+      let blockAllWrites = false;
+      const flakyStorage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockAllWrites || (blockBackupWrite && k === META_SAVE_BACKUP_KEY)) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+      const store = new MetaProgressionStore(flakyStorage);
+      store.settleRun({ outcome: 'defeat', finalTide: 11, kills: 150 }); // 50 Ash
+      blockBackupWrite = true;
+      store.settleRun({ outcome: 'defeat', finalTide: 11, kills: 150 }); // 100 Ash (primary ok, .bak stale 50)
+      blockAllWrites = true;
+      store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 -> 120 Ash (queued)
+      expect(store.getState().ash).toBe(120);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(false);
+
+      backing.setItem(META_SAVE_KEY, '{corrupt-1');
+      store.syncFromStorage();
+      expect(store.getState().ash).toBe(120);
+      expect(store.getLastSaveResult().ok).toBe(false);
+
+      backing.setItem(META_SAVE_KEY, '{corrupt-2');
+      store.syncFromStorage();
+      expect(store.getState().ash).toBe(120);
+      expect(store.getLastSaveResult().ok).toBe(false);
+
+      blockBackupWrite = false;
+      blockAllWrites = false;
+      store.syncFromStorage();
+      expect(store.getState().ash).toBe(120);
+      expect(store.getLastSaveResult().ok).toBe(true);
+      const reloaded = loadMetaSave(backing, { readOnly: true });
+      expect(reloaded.status).toBe('ok');
+      expect(reloaded.data.ash).toBe(120);
+      expect(reloaded.data.stats.runsCompleted).toBe(3);
+    }
+
+    // (1c) Negative guard: when .bak was written by ANOTHER tab (rawBackup !== lastSyncedBackupRaw),
+    //      external .bak stays authoritative to preserve multi-tab spend conservation!
+    {
+      const backing = createMemoryStorage();
+      let blockBackupWrite = false;
+      const tabAStorage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBackupWrite && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+      const tabA = new MetaProgressionStore(tabAStorage);
+      tabA.settleRun({ outcome: 'defeat', finalTide: 11, kills: 150 }); // 50 Ash
+      blockBackupWrite = true;
+      tabA.settleRun({ outcome: 'defeat', finalTide: 11, kills: 150 }); // 100 Ash (primary=100, .bak=50)
+      blockBackupWrite = false;
+
+      // Tab B loads 100 Ash from primary, buys ridgebreaker (-80 -> 20 Ash), writes both primary & .bak
+      const tabB = new MetaProgressionStore(backing);
+      expect(tabB.purchaseTurret('ridgebreaker').ok).toBe(true);
+      expect(tabB.getState().ash).toBe(20);
+
+      // Corrupt primary -> .bak now holds Tab B's 20-Ash save (NOT Tab A's stale 50-Ash backup)
+      backing.setItem(META_SAVE_KEY, '{corrupt');
+      expect(tabA.syncFromStorage()).toBe(true);
+      expect(tabA.getState().ash).toBe(20);
+      expect(tabA.getState().selectedTurretId).toBe('ridgebreaker');
+      expect(tabA.getState().unlockedTurretIds).toContain('ridgebreaker');
+    }
+  });
+
+  it('R3.2-A [P2]: Bug 4 — boot readError deferred settleRun recalculates with recovered ash_salvage on first recovery and never retroactively inflates on later multi-tab upgrades', () => {
+    // (4a) Multiple runs settled during full boot readError recalculate against recovered ash_salvage: 2 (+20%)
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 100,
+          totalAshEarned: 300,
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 2,
+          },
+          stats: { runsCompleted: 5, victories: 0, bestTide: 12, totalKills: 400 },
+        }),
+      );
+      let blockReads = true;
+      const storage: StorageLike = {
+        getItem: (k) => {
+          if (blockReads) {
+            throw new DOMException('Storage read blocked', 'SecurityError');
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => backing.setItem(k, v),
+        removeItem: (k) => backing.removeItem(k),
+      };
+      const store = new MetaProgressionStore(storage);
+      expect(store.getState().ash).toBe(0);
+      expect(store.getState().bonusLevels.ash_salvage).toBe(0);
+
+      // Offline runs calculated against synthetic salvageLevel=0
+      const runA = store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // base 20
+      const runB = store.settleRun({ outcome: 'victory', finalTide: 20, kills: 500 }); // base 195
+      expect(runA.totalAshEarned).toBe(20);
+      expect(runB.totalAshEarned).toBe(195);
+
+      // Reads recover -> real disk save has ash_salvage: 2 (1.2x): runA=24, runB=234 -> 100+24+234 = 358
+      blockReads = false;
+      expect(store.syncFromStorage()).toBe(true);
+      const st = store.getState();
+      expect(st.bonusLevels.ash_salvage).toBe(2);
+      expect(st.ash).toBe(358);
+      expect(st.totalAshEarned).toBe(558);
+      expect(st.stats).toEqual({
+        runsCompleted: 7,
+        victories: 1,
+        bestTide: 20,
+        totalKills: 1000,
+      });
+      expect(store.getLastSaveResult().ok).toBe(true);
+      expect(loadMetaSave(backing, { readOnly: true }).data.ash).toBe(358);
+    }
+
+    // (4b) First recovery under QuotaExceededError strips rawSummary so a later Tab B ash_salvage upgrade NEVER retroactively inflates!
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 200,
+          totalAshEarned: 200,
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 1,
+          },
+          stats: { runsCompleted: 2, victories: 0, bestTide: 8, totalKills: 150 },
+        }),
+      );
+      let blockReads = true;
+      let blockWrites = true;
+      const storage: StorageLike = {
+        getItem: (k) => {
+          if (blockReads) {
+            throw new DOMException('Read blocked', 'SecurityError');
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => {
+          if (blockWrites) {
+            throw new DOMException('Quota full', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+      const store = new MetaProgressionStore(storage);
+      store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // offline 20
+
+      // First recovery (reads open, writes still quota-blocked): recalculates at Lv.1 -> +22 Ash (222 total)
+      blockReads = false;
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getState().ash).toBe(222);
+      expect(store.getLastSaveResult().ok).toBe(false);
+
+      // Later, Tab B upgrades ash_salvage Lv.1 -> Lv.2 (-120 -> 80 Ash on disk)
+      const tabB = new MetaProgressionStore(backing);
+      expect(tabB.purchaseBonus('ash_salvage').ok).toBe(true);
+      expect(tabB.getState().ash).toBe(80);
+      expect(tabB.getState().bonusLevels.ash_salvage).toBe(2);
+
+      // Quota clears in Tab A -> replays fixed +22 (NOT +24 from Tab B's later Lv.2 upgrade!)
+      blockWrites = false;
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getState().bonusLevels.ash_salvage).toBe(2);
+      expect(store.getState().ash).toBe(102); // 80 + 22, NOT 80 + 24!
+      expect(store.getLastSaveResult().ok).toBe(true);
+    }
+
+    // (4c) Offline purchase of ash_salvage Lv.1 between two runs when disk ALREADY owned Lv.1
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 100,
+          totalAshEarned: 120,
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 1,
+          },
+          stats: { runsCompleted: 3, victories: 0, bestTide: 6, totalKills: 200 },
+        }),
+      );
+      let blockReads = true;
+      const storage: StorageLike = {
+        getItem: (k) => {
+          if (blockReads) {
+            throw new DOMException('Read blocked', 'SecurityError');
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => backing.setItem(k, v),
+        removeItem: (k) => backing.removeItem(k),
+      };
+      const store = new MetaProgressionStore(storage);
+      store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // offline +20 -> 20
+      expect(store.purchaseBonus('ash_salvage').ok).toBe(true); // offline Lv.1, -20 -> 0
+      store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // offline +22 -> 22
+
+      blockReads = false;
+      expect(store.syncFromStorage()).toBe(true);
+      // Both runs recalculate at Lv.1 (+22 each) and duplicate Lv.1 purchase is skipped -> 100 + 22 + 22 = 144
+      expect(store.getState().ash).toBe(144);
+      expect(store.getState().bonusLevels.ash_salvage).toBe(1);
+    }
+  });
+
+  it('R3.2-A R2 [P1]: tracks diverged stale .bak across syncExternalStorage, boot migrated/readOnly, and recoverFromReadError to prevent Ash duplication and Ash wipe', () => {
+    // (a) Multi-tab .bak-only quota spend: Tab A buys hull_reinforce (-15 -> 85); Tab B buys ridgebreaker (-80 -> 5);
+    //     Tab A syncs -> primary corrupts -> Tab A syncs: MUST NOT duplicate +95 Ash (stays 5 Ash, preserves unlocks)!
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 100,
+          totalAshEarned: 100,
+        }),
+      );
+      let blockBackupWrite = false;
+      const flakyStorage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBackupWrite && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const tabA = new MetaProgressionStore(flakyStorage);
+      const tabB = new MetaProgressionStore(flakyStorage);
+      expect(tabA.getState().ash).toBe(100);
+      expect(tabB.getState().ash).toBe(100);
+
+      blockBackupWrite = true;
+      expect(tabA.purchaseBonus('hull_reinforce').ok).toBe(true); // -15 -> 85
+      expect(tabA.getState().ash).toBe(85);
+      expect(tabA.getLastSaveResult().primarySaved).toBe(true);
+      expect(tabA.getLastSaveResult().backupSaved).toBe(false);
+
+      expect(tabB.purchaseTurret('ridgebreaker').ok).toBe(true); // syncs 85, -80 -> 5
+      expect(tabB.getState().ash).toBe(5);
+      expect(tabB.getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(tabB.getState().unlockedTurretIds).toContain('ridgebreaker');
+
+      // Tab A syncs Tab B's 5-Ash primary while .bak is STILL stale 100-Ash
+      expect(tabA.syncFromStorage()).toBe(true);
+      expect(tabA.getState().ash).toBe(5);
+      expect(tabA.getState().unlockedTurretIds).toContain('ridgebreaker');
+      expect(tabA.getState().selectedTurretId).toBe('ridgebreaker');
+
+      // Primary corrupts while .bak still has stale 100-Ash -> Tab A MUST NOT duplicate +95 Ash!
+      backing.setItem(META_SAVE_KEY, '{corrupt-after-multi-tab-spend');
+      tabA.syncFromStorage();
+      expect(tabA.getState().ash).toBe(5);
+      expect(tabA.getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(tabA.getState().unlockedTurretIds).toContain('ridgebreaker');
+      expect(tabA.getState().selectedTurretId).toBe('ridgebreaker');
+      expect(loadMetaSave(backing, { readOnly: true }).data.ash).toBe(5);
+
+      // Once .bak quota clears, a subsequent corruption heals BOTH primary and .bak to 5 Ash
+      backing.setItem(META_SAVE_KEY, '{corrupt-again');
+      blockBackupWrite = false;
+      tabA.syncFromStorage();
+      expect(tabA.getState().ash).toBe(5);
+      expect(tabA.getLastSaveResult().ok).toBe(true);
+      expect(backing.getItem(META_SAVE_KEY)).toBe(backing.getItem(META_SAVE_BACKUP_KEY));
+      expect(loadMetaSave(backing, { readOnly: true }).data.ash).toBe(5);
+    }
+
+    // (b) Multi-tab .bak-only quota earn: Tab B settles +50 -> 100; Tab A syncs -> primary corrupts -> Tab A syncs:
+    //     MUST NOT wipe 100 Ash back to 50 Ash!
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 50,
+          totalAshEarned: 50,
+          stats: { runsCompleted: 1, victories: 0, bestTide: 11, totalKills: 150 },
+        }),
+      );
+      let blockBackupWrite = false;
+      const flakyStorage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBackupWrite && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const tabA = new MetaProgressionStore(flakyStorage);
+      const tabB = new MetaProgressionStore(flakyStorage);
+      blockBackupWrite = true;
+
+      const settled = tabB.settleRun({ outcome: 'defeat', finalTide: 11, kills: 150 }); // +50 -> 100
+      expect(settled.totalAshEarned).toBe(50);
+      expect(tabB.getState().ash).toBe(100);
+
+      // Tab A observes verified 100-Ash primary with diverged stale 50-Ash .bak
+      expect(tabA.syncFromStorage()).toBe(true);
+      expect(tabA.getState().ash).toBe(100);
+
+      // Primary corrupts -> Tab A MUST keep 100 Ash (NOT wipe back to 50!) & heal primary + .bak once quota clears
+      backing.setItem(META_SAVE_KEY, '{corrupt-after-multi-tab-earn');
+      blockBackupWrite = false;
+      tabA.syncFromStorage();
+      expect(tabA.getState().ash).toBe(100);
+      expect(tabA.getState().totalAshEarned).toBe(100);
+      expect(tabA.getLastSaveResult().ok).toBe(true);
+      expect(backing.getItem(META_SAVE_KEY)).toBe(backing.getItem(META_SAVE_BACKUP_KEY));
+      expect(loadMetaSave(backing, { readOnly: true }).data.ash).toBe(100);
+    }
+
+    // (c) Single-tab spend under .bak-only quota + primary corrupt (both post-boot spend & readOnly diverged boot):
+    //     MUST NOT restore spent Ash!
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 100,
+          totalAshEarned: 100,
+        }),
+      );
+      let blockBackupWrite = false;
+      const flakyStorage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBackupWrite && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const store = new MetaProgressionStore(flakyStorage);
+      blockBackupWrite = true;
+      expect(store.purchaseTurret('ridgebreaker').ok).toBe(true); // -80 -> 20 Ash, .bak still 100 Ash
+      expect(store.getState().ash).toBe(20);
+
+      // Also boot a readOnly observer while primary=20 and .bak=100
+      const readOnlyObserver = new MetaProgressionStore(backing, { readOnly: true });
+      expect(readOnlyObserver.getState().ash).toBe(20);
+
+      // Corrupt primary -> neither store nor readOnlyObserver may revert 20 Ash back to 100 Ash!
+      backing.setItem(META_SAVE_KEY, '{corrupt-single-tab-spend');
+      readOnlyObserver.syncFromStorage();
+      expect(readOnlyObserver.getState().ash).toBe(20);
+      expect(readOnlyObserver.getState().selectedTurretId).toBe('ridgebreaker');
+
+      blockBackupWrite = false;
+      store.syncFromStorage();
+      expect(store.getState().ash).toBe(20);
+      expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+      expect(store.getState().unlockedTurretIds).toContain('ridgebreaker');
+      expect(store.getLastSaveResult().ok).toBe(true);
+      expect(backing.getItem(META_SAVE_KEY)).toBe(backing.getItem(META_SAVE_BACKUP_KEY));
+      expect(loadMetaSave(backing, { readOnly: true }).data.ash).toBe(20);
+    }
+
+    // (d) Boot 'migrated' under full quota & recoverFromReadError under full quota with diverged stale .bak +
+    //     subsequent primary corruption: MUST NOT duplicate or wipe Ash!
+    {
+      // (d1) Boot 'migrated' (v1 primary = 20 Ash after spend, diverged v2 .bak = 100 Ash) under full quota
+      const backingMig = createMemoryStorage();
+      const v1Payload = {
+        schemaVersion: 1,
+        ash: 20,
+        totalAshEarned: 100,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        unlockedCardIds: [...STARTER_CARD_IDS],
+        bonusLevels: {
+          hull_reinforce: 0,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        stats: { runsCompleted: 2, victories: 0, bestTide: 8, totalKills: 180 },
+      };
+      const v1PrimaryRaw = JSON.stringify({
+        v: 1,
+        checksum: computeMetaChecksum(v1Payload),
+        payload: v1Payload,
+      });
+      const staleBackupRaw = JSON.stringify(
+        createMetaSaveEnvelope(
+          migrateAndSanitizeMetaSave({
+            ash: 100,
+            totalAshEarned: 100,
+            stats: { runsCompleted: 2, victories: 0, bestTide: 8, totalKills: 180 },
+          }),
+        ),
+      );
+      backingMig.setItem(META_SAVE_KEY, v1PrimaryRaw);
+      backingMig.setItem(META_SAVE_BACKUP_KEY, staleBackupRaw);
+
+      let blockAllWrites = true;
+      const quotaMigStorage: StorageLike = {
+        getItem: (k) => backingMig.getItem(k),
+        setItem: (k, v) => {
+          if (blockAllWrites) {
+            throw new DOMException('Quota full', 'QuotaExceededError');
+          }
+          backingMig.setItem(k, v);
+        },
+        removeItem: (k) => backingMig.removeItem(k),
+      };
+
+      const migStore = new MetaProgressionStore(quotaMigStorage);
+      expect(migStore.getLoadStatus()).toBe('migrated');
+      expect(migStore.getState().ash).toBe(20);
+      expect(migStore.getLastSaveResult().ok).toBe(false);
+      expect(migStore.getLastSaveResult().primarySaved).toBe(false);
+
+      // Corrupt primary while full quota is STILL active -> MUST stay 20 Ash (no +80 duplication!)
+      backingMig.setItem(META_SAVE_KEY, '{corrupt-migrated-primary');
+      migStore.syncFromStorage();
+      expect(migStore.getState().ash).toBe(20);
+      expect(migStore.getState().selectedTurretId).toBe('ridgebreaker');
+      expect(migStore.getLastSaveResult().ok).toBe(false);
+
+      // Clear quota -> heals primary & .bak cleanly to 20 Ash
+      blockAllWrites = false;
+      migStore.syncFromStorage();
+      expect(migStore.getState().ash).toBe(20);
+      expect(migStore.getLastSaveResult().ok).toBe(true);
+      expect(backingMig.getItem(META_SAVE_KEY)).toBe(backingMig.getItem(META_SAVE_BACKUP_KEY));
+      expect(loadMetaSave(backingMig, { readOnly: true }).data.ash).toBe(20);
+
+      // (d2) recoverFromReadError under full quota (verified v2 primary = 100 Ash vs diverged stale .bak = 50 Ash,
+      //      plus spend variant: primary = 20 Ash vs diverged stale .bak = 100 Ash)
+      for (const scenario of [
+        {
+          primary: { ash: 100, totalAshEarned: 100, selectedTurretId: 'ashrain' as TurretId, unlockedTurretIds: ['ashrain'] as TurretId[] },
+          backup: { ash: 50, totalAshEarned: 50, selectedTurretId: 'ashrain' as TurretId, unlockedTurretIds: ['ashrain'] as TurretId[] },
+          expectedAsh: 100,
+        },
+        {
+          primary: { ash: 20, totalAshEarned: 100, selectedTurretId: 'ridgebreaker' as TurretId, unlockedTurretIds: ['ashrain', 'ridgebreaker'] as TurretId[] },
+          backup: { ash: 100, totalAshEarned: 100, selectedTurretId: 'ashrain' as TurretId, unlockedTurretIds: ['ashrain'] as TurretId[] },
+          expectedAsh: 20,
+        },
+      ]) {
+        const backingRec = createMemoryStorage();
+        backingRec.setItem(
+          META_SAVE_KEY,
+          JSON.stringify(createMetaSaveEnvelope(migrateAndSanitizeMetaSave(scenario.primary))),
+        );
+        backingRec.setItem(
+          META_SAVE_BACKUP_KEY,
+          JSON.stringify(createMetaSaveEnvelope(migrateAndSanitizeMetaSave(scenario.backup))),
+        );
+
+        let blockReads = true;
+        let blockWrites = true;
+        const flakyRecStorage: StorageLike = {
+          getItem: (k) => {
+            if (blockReads) {
+              throw new DOMException('Read blocked', 'SecurityError');
+            }
+            return backingRec.getItem(k);
+          },
+          setItem: (k, v) => {
+            if (blockWrites) {
+              throw new DOMException('Quota full', 'QuotaExceededError');
+            }
+            backingRec.setItem(k, v);
+          },
+          removeItem: (k) => backingRec.removeItem(k),
+        };
+
+        const recStore = new MetaProgressionStore(flakyRecStorage);
+        expect(recStore.getState().ash).toBe(0);
+
+        // Reads recover while full quota STILL blocks writes -> must record diverged .bak as staleBackupRaw
+        blockReads = false;
+        expect(recStore.syncFromStorage()).toBe(true);
+        expect(recStore.getState().ash).toBe(scenario.expectedAsh);
+        expect(recStore.getLastSaveResult().ok).toBe(false);
+        expect(recStore.getLastSaveResult().primarySaved).toBe(false);
+
+        // Primary corrupts while quota is STILL full -> MUST NOT wipe/duplicate Ash!
+        backingRec.setItem(META_SAVE_KEY, '{corrupt-after-read-recovery');
+        recStore.syncFromStorage();
+        expect(recStore.getState().ash).toBe(scenario.expectedAsh);
+        expect(recStore.getState().selectedTurretId).toBe(scenario.primary.selectedTurretId);
+
+        // Quota clears -> heals primary + .bak to expectedAsh
+        blockWrites = false;
+        recStore.syncFromStorage();
+        expect(recStore.getState().ash).toBe(scenario.expectedAsh);
+        expect(recStore.getLastSaveResult().ok).toBe(true);
+        expect(backingRec.getItem(META_SAVE_KEY)).toBe(backingRec.getItem(META_SAVE_BACKUP_KEY));
+        expect(loadMetaSave(backingRec, { readOnly: true }).data.ash).toBe(scenario.expectedAsh);
+      }
+    }
+  });
+
+  it('R3.2-A R2 [P2]: partial boot readError on .bak/future.bak with verified primary does not retroactively inflate settleRun Ash from a later Tab B upgrade', () => {
+    for (const blockedKeys of [
+      [META_SAVE_BACKUP_KEY],
+      [META_SAVE_FUTURE_BACKUP_KEY],
+      [META_SAVE_BACKUP_KEY, META_SAVE_FUTURE_BACKUP_KEY],
+    ]) {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 100,
+          totalAshEarned: 300,
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 2,
+          },
+          stats: { runsCompleted: 5, victories: 0, bestTide: 12, totalKills: 400 },
+        }),
+      );
+
+      let blockSecondaryReads = true;
+      const tabAStorage: StorageLike = {
+        getItem: (k) => {
+          if (blockSecondaryReads && blockedKeys.includes(k)) {
+            throw new DOMException(`Blocked read for ${k}`, 'SecurityError');
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => backing.setItem(k, v),
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const tabA = new MetaProgressionStore(tabAStorage);
+      expect(tabA.getLoadStatus()).toBe('ok');
+      expect(tabA.getState().ash).toBe(100);
+      expect(tabA.getState().bonusLevels.ash_salvage).toBe(2);
+      expect(tabA.getState().stats.bestTide).toBe(12);
+      expect(tabA.getLastSaveResult().ok).toBe(false);
+
+      // Run 1 settled against ALREADY-VERIFIED primary (ash_salvage: 2 -> 1.2x -> +24 Ash)
+      const run1 = tabA.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 });
+      expect(run1.salvageLevel).toBe(2);
+      expect(run1.totalAshEarned).toBe(24);
+      expect(tabA.getState().ash).toBe(124);
+
+      // Tab B earns enough Ash (+96 -> 196) and upgrades ash_salvage Lv.2 -> Lv.3 (-185 -> 11 Ash)
+      const tabB = new MetaProgressionStore(backing);
+      const tabBRun = tabB.settleRun({ outcome: 'defeat', finalTide: 19, kills: 100 }); // base 80 * 1.2 = 96
+      expect(tabBRun.totalAshEarned).toBe(96);
+      expect(tabB.getState().ash).toBe(196);
+      expect(tabB.purchaseBonus('ash_salvage').ok).toBe(true); // -185 -> 11 Ash, Lv.3
+      expect(tabB.getState().ash).toBe(11);
+      expect(tabB.getState().bonusLevels.ash_salvage).toBe(3);
+
+      // Tab A recovers reads -> Run 1 MUST stay +24 Ash (11 + 24 = 35, NOT inflated to +26 = 37!)
+      blockSecondaryReads = false;
+      expect(tabA.syncFromStorage()).toBe(true);
+      expect(tabA.getState().bonusLevels.ash_salvage).toBe(3);
+      expect(tabA.getState().ash).toBe(35);
+      expect(tabA.getState().totalAshEarned).toBe(300 + 96 + 24);
+      expect(tabA.getLastSaveResult().ok).toBe(true);
+      expect(loadMetaSave(backing, { readOnly: true }).data.ash).toBe(35);
+    }
+
+    // Positive control: primary-only boot readError (falls back to stale .bak with ash_salvage: 0 while primary has ash_salvage: 2)
+    // STILL recalculates Run 1 from +20 to +24 on read recovery!
+    {
+      const backing = createMemoryStorage();
+      backing.setItem(
+        META_SAVE_KEY,
+        JSON.stringify(
+          createMetaSaveEnvelope(
+            migrateAndSanitizeMetaSave({
+              ash: 100,
+              totalAshEarned: 300,
+              bonusLevels: {
+                hull_reinforce: 0,
+                barrel_calibration: 0,
+                cooling_manifold: 0,
+                ash_salvage: 2,
+              },
+              stats: { runsCompleted: 5, victories: 0, bestTide: 12, totalKills: 400 },
+            }),
+          ),
+        ),
+      );
+      backing.setItem(
+        META_SAVE_BACKUP_KEY,
+        JSON.stringify(
+          createMetaSaveEnvelope(
+            migrateAndSanitizeMetaSave({
+              ash: 40,
+              totalAshEarned: 40,
+              bonusLevels: {
+                hull_reinforce: 0,
+                barrel_calibration: 0,
+                cooling_manifold: 0,
+                ash_salvage: 0,
+              },
+              stats: { runsCompleted: 1, victories: 0, bestTide: 4, totalKills: 100 },
+            }),
+          ),
+        ),
+      );
+
+      let blockPrimaryRead = true;
+      const primaryBlockedStorage: StorageLike = {
+        getItem: (k) => {
+          if (blockPrimaryRead && k === META_SAVE_KEY) {
+            throw new DOMException('Primary read blocked', 'SecurityError');
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => backing.setItem(k, v),
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const store = new MetaProgressionStore(primaryBlockedStorage);
+      expect(store.getLoadStatus()).toBe('recovered_from_backup');
+      expect(store.getState().bonusLevels.ash_salvage).toBe(0);
+
+      const offlineRun = store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 });
+      expect(offlineRun.totalAshEarned).toBe(20);
+
+      blockPrimaryRead = false;
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getState().bonusLevels.ash_salvage).toBe(2);
+      expect(store.getState().ash).toBe(124); // 100 + 24 (recalculated!)
+    }
+  });
 });
 
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID

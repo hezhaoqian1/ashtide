@@ -6311,4 +6311,493 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
 
     s.events.emit('shutdown');
   });
+
+  it('36. [R3.2-A] Bug 4 UI: Reconciles stale 新纪录！ badge after readError recovery on Settlement screen while preserving genuine new best tide', () => {
+    type R32SettlementAccess = SceneTestAccess & {
+      settleRunOnce: (summary: {
+        readonly outcome: 'victory' | 'defeat';
+        readonly finalTide: number;
+        readonly kills: number;
+      }) => RunAshSettlement | null;
+    };
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      localStorage: StorageLike;
+    };
+
+    // --- 36a. Bug #4 UI: boot readError -> Tide 4 defeat shows 新纪录！ -> syncFromStorage() recovers bestTide:12 & ash_salvage:2 -> clears stale 新纪录！ badge ---
+    {
+      const backing = createMemoryStorage();
+      const diskBase = createDefaultMetaSaveData();
+      saveMetaSave(backing, {
+        ...diskBase,
+        ash: 100,
+        totalAshEarned: 300,
+        bonusLevels: { ...diskBase.bonusLevels, ash_salvage: 2 },
+        stats: { runsCompleted: 5, victories: 0, bestTide: 12, totalKills: 400 },
+      });
+
+      let blockReads = true;
+      const flakyStorage: StorageLike = {
+        getItem: (k) => {
+          if (blockReads) {
+            throw new DOMException('Boot read blocked', 'SecurityError');
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => backing.setItem(k, v),
+        removeItem: (k) => backing.removeItem(k),
+      };
+      win.localStorage = flakyStorage;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as R32SettlementAccess;
+
+      s.sim.phase = 'defeat';
+      s.sim.tide = 4;
+      s.sim.kills = 100;
+      s.sim.summary = {
+        outcome: 'defeat',
+        finalTide: 4,
+        kills: 100,
+        scrap: 120,
+        score: 800,
+        elapsedMs: 45_000,
+      };
+      const offlineSettlement = s.settleRunOnce({ outcome: 'defeat', finalTide: 4, kills: 100 });
+      expect(offlineSettlement?.isNewBestTide).toBe(true);
+      s.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
+      s.renderOverlays();
+
+      const viewBefore = scene.getRunSettlementViewState()!;
+      expect(viewBefore.newBestBadgeText).toBe('新纪录！');
+      expect(s.settlementNewBestLabel.visible).toBe(true);
+
+      // Reads recover while still on Settlement screen: bestTide=12 > finalTide=4 -> stale 新纪录！ must clear!
+      blockReads = false;
+      expect(scene.getMetaStore().syncFromStorage()).toBe(true);
+      s.renderOverlays();
+
+      const viewAfter = scene.getRunSettlementViewState()!;
+      expect(viewAfter.newBestBadgeText).toBe('');
+      expect(viewAfter.settlement?.isNewBestTide).toBe(false);
+      expect(viewAfter.settlement?.prevBestTide).toBe(12);
+      expect(viewAfter.settlement?.newBestTide).toBe(12);
+      expect(viewAfter.settlement?.totalAshEarned).toBe(24);
+      expect(viewAfter.settlement?.salvageLevel).toBe(2);
+      expect(viewAfter.settlement?.salvageMultiplier).toBeCloseTo(1.2, 4);
+      expect(viewAfter.settlement?.previousAsh).toBe(100);
+      expect(viewAfter.settlement?.newAshBalance).toBe(124);
+      expect(viewAfter.roll.targetAshEarned).toBe(24);
+      expect(viewAfter.roll.targetAshBalance).toBe(124);
+      expect(viewAfter.ashBreakdownText).toContain('收集器 ×1.2');
+      expect(s.settlementBreakdownLabel.text).toContain('收集器 ×1.2');
+      expect(s.overlayStats.text).toContain('+24（累计 124）');
+      expect(s.settlementNewBestLabel.visible).toBe(false);
+      expect(scene.getMetaStore().getState().ash).toBe(124); // 100 + round(20 * 1.2)
+
+      s.events.emit('shutdown');
+
+      // --- 36b. Tie case under boot readError: disk.bestTide === 4, run finalTide === 4 -> NOT a new best tide after recovery ---
+      {
+        const backingTie = createMemoryStorage();
+        saveMetaSave(backingTie, {
+          ...diskBase,
+          ash: 50,
+          totalAshEarned: 150,
+          stats: { runsCompleted: 3, victories: 0, bestTide: 4, totalKills: 180 },
+        });
+        let blockReadsTie = true;
+        win.localStorage = {
+          getItem: (k) => {
+            if (blockReadsTie) {
+              throw new DOMException('Boot read blocked', 'SecurityError');
+            }
+            return backingTie.getItem(k);
+          },
+          setItem: (k, v) => backingTie.setItem(k, v),
+          removeItem: (k) => backingTie.removeItem(k),
+        };
+
+        const sceneTie = new AshtideScene();
+        sceneTie.create();
+        const stie = sceneTie as unknown as R32SettlementAccess;
+        stie.sim.phase = 'defeat';
+        stie.sim.tide = 4;
+        stie.sim.kills = 100;
+        stie.sim.summary = {
+          outcome: 'defeat',
+          finalTide: 4,
+          kills: 100,
+          scrap: 120,
+          score: 800,
+          elapsedMs: 45_000,
+        };
+        const offlineTie = stie.settleRunOnce({ outcome: 'defeat', finalTide: 4, kills: 100 });
+        expect(offlineTie?.isNewBestTide).toBe(true);
+        stie.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
+        stie.renderOverlays();
+        expect(sceneTie.getRunSettlementViewState()!.newBestBadgeText).toBe('新纪录！');
+        expect(stie.settlementNewBestLabel.visible).toBe(true);
+
+        blockReadsTie = false;
+        expect(sceneTie.getMetaStore().syncFromStorage()).toBe(true);
+        stie.renderOverlays();
+
+        const tieAfter = sceneTie.getRunSettlementViewState()!;
+        expect(tieAfter.settlement?.isNewBestTide).toBe(false);
+        expect(tieAfter.settlement?.prevBestTide).toBe(4);
+        expect(tieAfter.settlement?.newBestTide).toBe(4);
+        expect(tieAfter.settlement?.totalAshEarned).toBe(20);
+        expect(tieAfter.settlement?.previousAsh).toBe(50);
+        expect(tieAfter.settlement?.newAshBalance).toBe(70);
+        expect(tieAfter.newBestBadgeText).toBe('');
+        expect(stie.settlementNewBestLabel.visible).toBe(false);
+        expect(stie.overlayStats.text).toContain('+20（累计 70）');
+        stie.events.emit('shutdown');
+      }
+
+      // --- 36c. Negative guard (normal non-readError run): Tab A beats bestTide (5 -> 8) and KEEPS 新纪录！ even if Tab B later reaches Tide 12 ---
+      {
+        const backingNormal = createMemoryStorage();
+        saveMetaSave(backingNormal, {
+          ...diskBase,
+          ash: 60,
+          totalAshEarned: 120,
+          stats: { runsCompleted: 2, victories: 0, bestTide: 5, totalKills: 150 },
+        });
+        win.localStorage = backingNormal;
+
+        const sceneNormal = new AshtideScene();
+        sceneNormal.create();
+        const snorm = sceneNormal as unknown as R32SettlementAccess;
+        snorm.sim.phase = 'defeat';
+        snorm.sim.tide = 8;
+        snorm.sim.kills = 120;
+        snorm.sim.summary = {
+          outcome: 'defeat',
+          finalTide: 8,
+          kills: 120,
+          scrap: 200,
+          score: 1600,
+          elapsedMs: 60_000,
+        };
+        const normalSettled = snorm.settleRunOnce({ outcome: 'defeat', finalTide: 8, kills: 120 });
+        expect(normalSettled?.isNewBestTide).toBe(true);
+        expect(normalSettled?.prevBestTide).toBe(5);
+        expect(normalSettled?.newBestTide).toBe(8);
+        snorm.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
+        snorm.renderOverlays();
+        expect(sceneNormal.getRunSettlementViewState()!.newBestBadgeText).toBe('新纪录！');
+        expect(snorm.settlementNewBestLabel.visible).toBe(true);
+
+        // Tab B later finishes a Tide 12 run and writes bestTide=12 to disk
+        saveMetaSave(backingNormal, {
+          ...sceneNormal.getMetaStore().getState(),
+          stats: {
+            ...sceneNormal.getMetaStore().getState().stats,
+            runsCompleted: 4,
+            bestTide: 12,
+          },
+        });
+        expect(sceneNormal.getMetaStore().syncFromStorage()).toBe(true);
+        snorm.renderOverlays();
+
+        const normalAfter = sceneNormal.getRunSettlementViewState()!;
+        expect(normalAfter.settlement?.isNewBestTide).toBe(true);
+        expect(normalAfter.settlement?.prevBestTide).toBe(5);
+        expect(normalAfter.settlement?.newBestTide).toBe(8);
+        expect(normalAfter.newBestBadgeText).toBe('新纪录！');
+        expect(snorm.settlementNewBestLabel.visible).toBe(true);
+        snorm.events.emit('shutdown');
+      }
+
+      // Negative guard: genuine new best tide (Tide 15 > prior disk bestTide 12) keeps 新纪录！
+      const backingNewBest = createMemoryStorage();
+      saveMetaSave(backingNewBest, {
+        ...diskBase,
+        ash: 100,
+        totalAshEarned: 300,
+        stats: { runsCompleted: 5, victories: 0, bestTide: 12, totalKills: 400 },
+      });
+      let blockReadsNewBest = true;
+      win.localStorage = {
+        getItem: (k) => {
+          if (blockReadsNewBest) {
+            throw new DOMException('Boot read blocked', 'SecurityError');
+          }
+          return backingNewBest.getItem(k);
+        },
+        setItem: (k, v) => backingNewBest.setItem(k, v),
+        removeItem: (k) => backingNewBest.removeItem(k),
+      };
+      const sceneNewBest = new AshtideScene();
+      sceneNewBest.create();
+      const snb = sceneNewBest as unknown as R32SettlementAccess;
+      snb.sim.phase = 'defeat';
+      snb.sim.tide = 15;
+      snb.sim.kills = 250;
+      snb.sim.summary = {
+        outcome: 'defeat',
+        finalTide: 15,
+        kills: 250,
+        scrap: 400,
+        score: 3000,
+        elapsedMs: 120_000,
+      };
+      snb.settleRunOnce({ outcome: 'defeat', finalTide: 15, kills: 250 });
+      snb.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
+      snb.renderOverlays();
+      blockReadsNewBest = false;
+      sceneNewBest.getMetaStore().syncFromStorage();
+      snb.renderOverlays();
+      expect(sceneNewBest.getRunSettlementViewState()!.newBestBadgeText).toBe('新纪录！');
+      expect(snb.settlementNewBestLabel.visible).toBe(true);
+      snb.events.emit('shutdown');
+    }
+  });
+
+  it('37. [R3.2-A] Bug 6: Clears stale Armory 灰烬不足 & 未能写入存档 notices on external sync/recovery while preserving local click notices', () => {
+    type R32ArmoryAccess = SceneTestAccess & {
+      armoryNotice: string;
+      openArmory: (inputLockMs?: number) => void;
+      handleArmoryTurretAction: (index: number, fromPointer?: boolean) => void;
+      handleArmoryCardAction: (entry: MetaCardCatalogEntry, slotIndex: number) => void;
+      handleArmoryBonusAction: (entry: MetaBonusCatalogEntry, slotIndex: number) => void;
+      handleArmoryClick: (px: number, py: number, isTouch?: boolean) => void;
+    };
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      localStorage: StorageLike;
+    };
+
+    // --- 37a. Stale Armory '灰烬不足' notice clears on cross-tab Ash increase, while local unaffordable click keeps notice ---
+    {
+      const storage = createMemoryStorage();
+      win.localStorage = storage;
+      const base = createDefaultMetaSaveData();
+      saveMetaSave(storage, { ...base, ash: 10, totalAshEarned: 10 });
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as R32ArmoryAccess;
+      s.openArmory();
+
+      // Local click on locked turret (ridgebreaker, cost 80) -> sets 灰烬不足 notice
+      s.handleArmoryTurretAction(1, false);
+      s.renderOverlays();
+      expect(s.armoryNotice).toContain('灰烬不足');
+      expect(s.armoryNoticeLabel.text).toContain('灰烬不足');
+
+      // Cross-tab sync without Ash increase (still 10 Ash, unlocked a card) keeps 灰烬不足 notice
+      saveMetaSave(storage, {
+        ...base,
+        ash: 10,
+        totalAshEarned: 75,
+        unlockedCardIds: [...base.unlockedCardIds, 'chassis-cold-bore-chamber'],
+      });
+      expect(scene.getMetaStore().syncFromStorage()).toBe(true);
+      expect(s.armoryNotice).toContain('灰烬不足');
+
+      // Cross-tab sync WITH Ash increase (10 -> 120) clears stale 灰烬不足 notice!
+      saveMetaSave(storage, {
+        ...base,
+        ash: 120,
+        totalAshEarned: 185,
+        unlockedCardIds: [...base.unlockedCardIds, 'chassis-cold-bore-chamber'],
+      });
+      expect(scene.getMetaStore().syncFromStorage()).toBe(true);
+      expect(s.armoryNotice).toBe('');
+      s.renderOverlays();
+      expect(s.armoryNoticeLabel.text).not.toContain('灰烬不足');
+
+      // Subsequent local click on an unaffordable turret (tidereel, cost 260 > 120) preserves fresh 灰烬不足 notice!
+      s.handleArmoryTurretAction(5, false);
+      s.renderOverlays();
+      expect(s.armoryNotice).toContain('灰烬不足');
+      expect(s.armoryNoticeLabel.text).toContain('灰烬不足');
+
+      s.events.emit('shutdown');
+    }
+
+    // --- 37b. Stale Armory '未能写入存档' notice clears once save failure recovers, while local failed/succeeded writes preserve notices ---
+    {
+      const backing = createMemoryStorage();
+      const base = createDefaultMetaSaveData();
+      saveMetaSave(backing, { ...base, ash: 100, totalAshEarned: 100 });
+
+      let blockWrites = true;
+      win.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) {
+            throw new DOMException('Quota full', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as R32ArmoryAccess;
+      s.openArmory();
+
+      // Local bonus purchase fails to persist -> sets notice with 未能写入存档
+      const hullEntry = scene.getMetaStore().getCatalogSnapshot().bonuses[0]!;
+      s.handleArmoryBonusAction(hullEntry, 0);
+      s.renderOverlays();
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+      expect(s.armoryNotice).toContain('未能写入存档');
+      expect(s.armoryNoticeLabel.text).toContain('未能写入存档');
+      expect(s.armoryHeaderAsh.text).toContain('保存失败');
+
+      // Sync while quota STILL blocked must NOT clear 未能写入存档
+      scene.getMetaStore().syncFromStorage();
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+      expect(s.armoryNotice).toContain('未能写入存档');
+
+      // Quota clears -> syncFromStorage() heals pending write -> stale 未能写入存档 notice clears!
+      blockWrites = false;
+      scene.getMetaStore().syncFromStorage();
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+      expect(s.armoryNotice).toBe('');
+      s.renderOverlays();
+      expect(s.armoryNoticeLabel.text).not.toContain('未能写入存档');
+      expect(s.armoryHeaderAsh.text).not.toContain('保存失败');
+
+      // Local purchase after recovery preserves its fresh success notice!
+      const barrelEntry = scene.getMetaStore().getCatalogSnapshot().bonuses[1]!;
+      s.handleArmoryBonusAction(barrelEntry, 1);
+      s.renderOverlays();
+      expect(s.armoryNotice).toContain('已强化');
+      expect(s.armoryNotice).not.toContain('未能写入存档');
+      expect(s.armoryNoticeLabel.text).toContain('已强化');
+
+      s.events.emit('shutdown');
+    }
+
+    // --- 37c. [R3.2-A R2] Stale '灰烬不足' clears when Tab B unlocks/upgrades the exact target item while Ash drops <= prevAsh ---
+    {
+      // 1) Turret target: Tab A (70 Ash) clicks ridgebreaker (cost 80) -> 灰烬不足; Tab B unlocks ridgebreaker leaving 10 Ash <= 70 -> clears!
+      const storageTurret = createMemoryStorage();
+      win.localStorage = storageTurret;
+      const base = createDefaultMetaSaveData();
+      saveMetaSave(storageTurret, { ...base, ash: 70, totalAshEarned: 70 });
+
+      const sceneTurret = new AshtideScene();
+      sceneTurret.create();
+      const st = sceneTurret as unknown as R32ArmoryAccess;
+      st.openArmory();
+
+      st.handleArmoryTurretAction(1, false); // ridgebreaker, cost 80
+      st.renderOverlays();
+      expect(st.armoryNotice).toContain('灰烬不足');
+      expect(st.armoryNoticeLabel.text).toContain('灰烬不足');
+
+      // Tab B earns +20 and buys ridgebreaker (-80) -> 10 Ash (<= 70)
+      saveMetaSave(storageTurret, {
+        ...base,
+        ash: 10,
+        totalAshEarned: 90,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      });
+      expect(sceneTurret.getMetaStore().syncFromStorage()).toBe(true);
+      expect(st.armoryNotice).toBe('');
+      st.renderOverlays();
+      expect(st.armoryNoticeLabel.text).not.toContain('灰烬不足');
+      st.events.emit('shutdown');
+
+      // 2) Card target: Tab A (50 Ash) clicks locked card chassis-cold-bore-chamber (cost 65) -> 灰烬不足; Tab B unlocks it leaving 10 Ash <= 50 -> clears!
+      const storageCard = createMemoryStorage();
+      win.localStorage = storageCard;
+      saveMetaSave(storageCard, { ...base, ash: 50, totalAshEarned: 50 });
+
+      const sceneCard = new AshtideScene();
+      sceneCard.create();
+      const sc = sceneCard as unknown as R32ArmoryAccess;
+      sc.openArmory();
+
+      const lockedCard = sceneCard
+        .getMetaStore()
+        .getCatalogSnapshot()
+        .cards.find((c) => c.id === 'chassis-cold-bore-chamber')!;
+      expect(lockedCard.unlocked).toBe(false);
+      sc.handleArmoryCardAction(lockedCard, 0);
+      sc.renderOverlays();
+      expect(sc.armoryNotice).toContain('灰烬不足');
+
+      // Unrelated turret unlock with Ash dropping (50 -> 45) MUST preserve card's 灰烬不足 notice
+      saveMetaSave(storageCard, {
+        ...base,
+        ash: 45,
+        totalAshEarned: 125,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      });
+      expect(sceneCard.getMetaStore().syncFromStorage()).toBe(true);
+      expect(sc.armoryNotice).toContain('灰烬不足');
+
+      // Tab B unlocks the exact target card leaving 10 Ash (<= 45) -> clears!
+      saveMetaSave(storageCard, {
+        ...base,
+        ash: 10,
+        totalAshEarned: 155,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        unlockedCardIds: [...base.unlockedCardIds, 'chassis-cold-bore-chamber'],
+      });
+      expect(sceneCard.getMetaStore().syncFromStorage()).toBe(true);
+      expect(sc.armoryNotice).toBe('');
+      sc.renderOverlays();
+      expect(sc.armoryNoticeLabel.text).not.toContain('灰烬不足');
+      sc.events.emit('shutdown');
+
+      // 3) Bonus target: Tab A (80 Ash, hull_reinforce Lv.1, next Lv.2 costs 90) clicks hull_reinforce -> 灰烬不足;
+      //    Tab B upgrades hull_reinforce to Lv.2 leaving 10 Ash <= 80 -> clears!
+      const storageBonus = createMemoryStorage();
+      win.localStorage = storageBonus;
+      saveMetaSave(storageBonus, {
+        ...base,
+        ash: 80,
+        totalAshEarned: 95,
+        bonusLevels: { ...base.bonusLevels, hull_reinforce: 1 },
+      });
+
+      const sceneBonus = new AshtideScene();
+      sceneBonus.create();
+      const sb = sceneBonus as unknown as R32ArmoryAccess;
+      sb.openArmory();
+
+      const hullEntry = sceneBonus.getMetaStore().getCatalogSnapshot().bonuses[0]!;
+      expect(hullEntry.id).toBe('hull_reinforce');
+      expect(hullEntry.level).toBe(1);
+      sb.handleArmoryBonusAction(hullEntry, 0);
+      sb.renderOverlays();
+      expect(sb.armoryNotice).toContain('灰烬不足');
+
+      // Tab B upgrades an UNRELATED bonus (cooling_manifold Lv.0 -> Lv.1) leaving 65 Ash (<= 80) -> preserves hull_reinforce notice
+      saveMetaSave(storageBonus, {
+        ...base,
+        ash: 65,
+        totalAshEarned: 95,
+        bonusLevels: { ...base.bonusLevels, hull_reinforce: 1, cooling_manifold: 1 },
+      });
+      expect(sceneBonus.getMetaStore().syncFromStorage()).toBe(true);
+      expect(sb.armoryNotice).toContain('灰烬不足');
+
+      // Tab B upgrades hull_reinforce Lv.1 -> Lv.2 leaving 10 Ash (<= 65) -> clears!
+      saveMetaSave(storageBonus, {
+        ...base,
+        ash: 10,
+        totalAshEarned: 130,
+        bonusLevels: { ...base.bonusLevels, hull_reinforce: 2, cooling_manifold: 1 },
+      });
+      expect(sceneBonus.getMetaStore().syncFromStorage()).toBe(true);
+      expect(sb.armoryNotice).toBe('');
+      sb.renderOverlays();
+      expect(sb.armoryNoticeLabel.text).not.toContain('灰烬不足');
+      sb.events.emit('shutdown');
+    }
+  });
 });

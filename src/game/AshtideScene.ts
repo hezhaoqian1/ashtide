@@ -11,6 +11,7 @@ import {
   computeMetaMilestones,
   getMetaBonusNextCost,
   type MetaBonusCatalogEntry,
+  type MetaBonusId,
   type MetaCardCatalogEntry,
   type MetaLoadStatus,
   type MetaSaveData,
@@ -3308,6 +3309,7 @@ export class AshtideScene extends Phaser.Scene {
   private upgradeCardSlots: UpgradeCardSlot[] = [];
   private metaStore: MetaProgressionStore | null = null;
   private metaStoreRevision = 0;
+  private lastObservedMetaAsh = 0;
   private unsubscribeMetaStore: (() => void) | null = null;
   private stressQueryConfigRead = false;
   private cachedLoadoutSignature = '';
@@ -3320,6 +3322,11 @@ export class AshtideScene extends Phaser.Scene {
   private armoryLoadoutChanged = false;
   private armoryMidRunRestartArmed = false;
   private armoryNotice = '';
+  private armoryInsufficientAshTarget:
+    | { readonly kind: 'turret'; readonly id: TurretId }
+    | { readonly kind: 'card'; readonly id: string }
+    | { readonly kind: 'bonus'; readonly id: MetaBonusId; readonly level: number }
+    | null = null;
   private armoryUnlockPulseMs = 0;
   private armoryUnlockPulseRect: Rect | null = null;
   private readonly turretShowcase = new TurretShowcaseController();
@@ -3338,6 +3345,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastShowcaseTitleTurretId: TurretId | null = null;
   private hasSettledCurrentRun = false;
   private lastRunSettlement: RunAshSettlement | null = null;
+  private lastRunSettlementNeedsReconcile = false;
   private settlementRollMs = 0;
   private settlementRollTickMs = 0;
   private settlementRollChimePlayed = false;
@@ -4185,6 +4193,29 @@ export class AshtideScene extends Phaser.Scene {
     return this.turretShowcase.getRenderState();
   }
 
+  private syncReconciledRunSettlement(store: MetaProgressionStore): void {
+    if (!this.lastRunSettlementNeedsReconcile || this.lastRunSettlement === null) {
+      return;
+    }
+    if (!store.hasPendingRunSettlementReconciliation()) {
+      const reconciled = store.getLastRunSettlement();
+      if (reconciled !== null) {
+        this.lastRunSettlement = reconciled;
+      }
+      this.lastRunSettlementNeedsReconcile = false;
+    }
+  }
+
+  private resolveLiveRunSettlement(): RunAshSettlement | null {
+    if (this.lastRunSettlement === null) {
+      return null;
+    }
+    if (this.lastRunSettlementNeedsReconcile) {
+      this.syncReconciledRunSettlement(this.getMetaStore());
+    }
+    return this.lastRunSettlement;
+  }
+
   /**
    * Read-only presentation contract for the end-of-run Settlement screen.
    * Returns null outside victory/defeat so `tide-juice` can reskin cleanly
@@ -4199,9 +4230,10 @@ export class AshtideScene extends Phaser.Scene {
     const finalTide = summary?.finalTide ?? this.lastRunSettlement?.finalTide ?? this.sim.tide;
     const finalKills = summary?.kills ?? this.lastRunSettlement?.kills ?? this.sim.kills;
     const metaState = isMetaDisabled ? null : this.getMetaStore().getState();
+    const settlement = isMetaDisabled ? null : this.resolveLiveRunSettlement();
     const milestones =
       metaState !== null
-        ? computeMetaMilestones(metaState, this.lastRunSettlement?.previousAsh)
+        ? computeMetaMilestones(metaState, settlement?.previousAsh)
         : null;
     const holdingClimaxOutro =
       this.sim.phase === 'victory' && this.climaxVictoryOutro.isHoldingSettlement();
@@ -4218,7 +4250,7 @@ export class AshtideScene extends Phaser.Scene {
       scrap: summary?.scrap ?? this.sim.scrap,
       score: summary?.score ?? this.sim.score,
       runDurationMs: summary?.elapsedMs ?? this.sim.elapsedMs,
-      settlement: isMetaDisabled ? null : this.lastRunSettlement,
+      settlement,
       milestones,
       fallbackAshBalance: metaState !== null ? metaState.ash : 0,
       liveAshBalance: metaState !== null ? metaState.ash : undefined,
@@ -4269,8 +4301,31 @@ export class AshtideScene extends Phaser.Scene {
     this.cachedLoadoutSignatureRevision = -1;
     this.cachedMetaSaveFailed = false;
     this.cachedMetaSaveFailedRevision = -1;
+    this.lastObservedMetaAsh = store.getState().ash;
     this.unsubscribeMetaStore = store.subscribe((nextState) => {
       this.metaStoreRevision += 1;
+      const prevAsh = this.lastObservedMetaAsh;
+      this.lastObservedMetaAsh = nextState.ash;
+      this.syncReconciledRunSettlement(store);
+      const insufficientTarget = this.armoryInsufficientAshTarget;
+      const isInsufficientAshTargetResolved =
+        insufficientTarget !== null &&
+        (insufficientTarget.kind === 'turret'
+          ? nextState.unlockedTurretIds.includes(insufficientTarget.id)
+          : insufficientTarget.kind === 'card'
+            ? nextState.unlockedCardIds.includes(insufficientTarget.id)
+            : nextState.bonusLevels[insufficientTarget.id] > insufficientTarget.level);
+      if (
+        this.armoryOpen &&
+        this.armoryNotice.length > 0 &&
+        ((this.armoryNotice.includes('灰烬不足') &&
+          (nextState.ash > prevAsh || isInsufficientAshTargetResolved)) ||
+          (this.armoryNotice.includes('未能写入存档') && !this.isMetaSaveFailed()))
+      ) {
+        this.armoryNotice = '';
+        this.armoryInsufficientAshTarget = null;
+        this.resetArmoryOverlayCache();
+      }
       if (
         this.devCardsMode === null ||
         (this.devCardsSelectedTurretId !== null &&
@@ -4296,6 +4351,7 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryLoadoutChanged = false;
     this.armoryMidRunRestartArmed = false;
     this.armoryNotice = '';
+    this.armoryInsufficientAshTarget = null;
     this.armoryUnlockPulseMs = 0;
     this.armoryUnlockPulseRect = null;
     this.turretShowcase.close();
@@ -4303,6 +4359,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastShowcaseTitleTurretId = null;
     this.hasSettledCurrentRun = false;
     this.lastRunSettlement = null;
+    this.lastRunSettlementNeedsReconcile = false;
     this.settlementRollMs = 0;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
@@ -8662,10 +8719,12 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryLoadoutChanged = false;
       this.armoryMidRunRestartArmed = false;
       this.armoryNotice = '';
+      this.armoryInsufficientAshTarget = null;
       this.armoryUnlockPulseMs = 0;
       this.armoryUnlockPulseRect = null;
       this.hasSettledCurrentRun = false;
       this.lastRunSettlement = null;
+      this.lastRunSettlementNeedsReconcile = false;
       this.settlementRollMs = 0;
       this.settlementRollTickMs = 0;
       this.settlementRollChimePlayed = false;
@@ -9003,6 +9062,7 @@ export class AshtideScene extends Phaser.Scene {
     const isStressMode = this.stressTargetCount > 0;
     this.hasSettledCurrentRun = false;
     this.lastRunSettlement = null;
+    this.lastRunSettlementNeedsReconcile = false;
     this.settlementRollMs = 0;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
@@ -9012,6 +9072,7 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryLoadoutChanged = false;
     this.armoryMidRunRestartArmed = false;
     this.armoryNotice = '';
+    this.armoryInsufficientAshTarget = null;
     this.armoryUnlockPulseMs = 0;
     this.armoryUnlockPulseRect = null;
     this.turretShowcase.close();
@@ -26724,7 +26785,7 @@ export class AshtideScene extends Phaser.Scene {
       const flashKey = this.accessibility.flashEnabled
         ? Math.round(this.accessibility.flashIntensity * 100)
         : 0;
-      const settlement = isMetaDisabled ? null : this.lastRunSettlement;
+      const settlement = isMetaDisabled ? null : this.resolveLiveRunSettlement();
       const saveFailed = !isMetaDisabled && this.isMetaSaveFailed();
       const isClimaxVictory =
         !isMetaDisabled &&
@@ -26808,9 +26869,10 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       const metaState = isMetaDisabled ? null : this.getMetaStore().getState();
+      const liveSettlement = settlement;
       const milestones =
         metaState !== null
-          ? computeMetaMilestones(metaState, settlement?.previousAsh)
+          ? computeMetaMilestones(metaState, liveSettlement?.previousAsh)
           : null;
       const view = buildRunSettlementViewState({
         active: true,
@@ -26822,7 +26884,7 @@ export class AshtideScene extends Phaser.Scene {
         scrap,
         score,
         runDurationMs: summary?.elapsedMs ?? this.sim.elapsedMs,
-        settlement,
+        settlement: liveSettlement,
         milestones,
         fallbackAshBalance: metaState !== null ? metaState.ash : 0,
         liveAshBalance: metaState !== null ? metaState.ash : undefined,
@@ -26838,7 +26900,7 @@ export class AshtideScene extends Phaser.Scene {
         this.syncSettlementOverlayCache(
           isMetaDisabled,
           flashKey,
-          settlement,
+          liveSettlement,
           view,
           elapsedTenths,
           saveFailed,
@@ -26855,7 +26917,7 @@ export class AshtideScene extends Phaser.Scene {
       this.syncSettlementOverlayCache(
         isMetaDisabled,
         flashKey,
-        settlement,
+        liveSettlement,
         view,
         elapsedTenths,
         saveFailed,
@@ -27637,7 +27699,9 @@ export class AshtideScene extends Phaser.Scene {
     this.hasSettledCurrentRun = true;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
-    this.lastRunSettlement = this.getMetaStore().settleRun(summary);
+    const store = this.getMetaStore();
+    this.lastRunSettlement = store.settleRun(summary);
+    this.lastRunSettlementNeedsReconcile = store.hasPendingRunSettlementReconciliation();
     return this.lastRunSettlement;
   }
 
@@ -27687,6 +27751,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryMidRunRestartArmed = false;
       if (this.armoryNotice.startsWith(ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE)) {
         this.armoryNotice = '';
+        this.armoryInsufficientAshTarget = null;
       }
       this.resetArmoryOverlayCache();
     }
@@ -27920,6 +27985,7 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
     this.armoryMidRunRestartArmed = false;
     this.armoryNotice = '';
+    this.armoryInsufficientAshTarget = null;
     this.armoryUnlockPulseMs = 0;
     this.armoryUnlockPulseRect = null;
     this.syncA11yToastPosition();
@@ -27948,6 +28014,7 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryUnlockPulseMs = 0;
     this.armoryUnlockPulseRect = null;
     this.armoryNotice = '';
+    this.armoryInsufficientAshTarget = null;
     this.resetArmoryOverlayCache();
     this.resetPausedBackdropCache();
     this.syncA11yToastPosition();
@@ -27971,6 +28038,7 @@ export class AshtideScene extends Phaser.Scene {
       this.touchShowcaseAimPointerId = null;
       this.armoryMidRunRestartArmed = true;
       this.armoryInputLockMs = ARMORY_POINTER_INPUT_LOCK_MS;
+      this.armoryInsufficientAshTarget = null;
       this.armoryNotice = ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE;
       this.resetArmoryOverlayCache();
       return;
@@ -28018,6 +28086,7 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryUnlockPulseMs = 0;
     this.armoryUnlockPulseRect = null;
     this.armoryNotice = '';
+    this.armoryInsufficientAshTarget = null;
     this.resetArmoryOverlayCache();
     this.resetPausedBackdropCache();
     this.resetSettlementOverlayCache();
@@ -28047,6 +28116,7 @@ export class AshtideScene extends Phaser.Scene {
     const isMidRun = this.canResumeMidRunFromArmory();
     const selectedTurretId = this.getSelectedArmoryTurretId();
     if (entry.id === selectedTurretId) {
+      this.armoryInsufficientAshTarget = null;
       this.armoryNotice = `${entry.name}（${this.summarizeArmoryCopy(entry.personality, 16)}）· 点「试射当前炮」试射`;
       this.appendSaveFailureNoticeIfNeeded();
       return;
@@ -28058,6 +28128,7 @@ export class AshtideScene extends Phaser.Scene {
         this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
         this.resetArmoryOverlayCache();
         this.resetPausedBackdropCache();
+        this.armoryInsufficientAshTarget = null;
         this.armoryNotice =
           isMidRun && this.armoryLoadoutChanged
             ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗`
@@ -28069,6 +28140,7 @@ export class AshtideScene extends Phaser.Scene {
         this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
         this.resetArmoryOverlayCache();
         this.resetPausedBackdropCache();
+        this.armoryInsufficientAshTarget = null;
         this.armoryNotice =
           isMidRun && this.armoryLoadoutChanged
             ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗`
@@ -28079,6 +28151,7 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (this.isMetaPersistenceDisabled()) {
       this.armoryMidRunRestartArmed = false;
+      this.armoryInsufficientAshTarget = null;
       this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
       this.resetArmoryOverlayCache();
       return;
@@ -28090,6 +28163,7 @@ export class AshtideScene extends Phaser.Scene {
       this.soundEngine.playTideChime();
       this.armoryUnlockPulseRect = this.getArmoryTurretSlotRect(index);
       this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
+      this.armoryInsufficientAshTarget = null;
       if (fromPointer) {
         this.armoryNotice = isMidRun
           ? `已解锁并装配 ${entry.name}（-${res.costSpent} 灰烬）· 新装备/改装将于下局生效`
@@ -28112,11 +28186,13 @@ export class AshtideScene extends Phaser.Scene {
       this.resetPausedBackdropCache();
       if (res.state.selectedTurretId === entry.id) {
         this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+        this.armoryInsufficientAshTarget = null;
         this.armoryNotice = `${entry.name} 已装配 · 点「试射当前炮」试射`;
       } else {
         const selectRes = store.selectTurret(entry.id);
         if (selectRes.ok) {
           this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+          this.armoryInsufficientAshTarget = null;
           this.armoryNotice =
             isMidRun && this.armoryLoadoutChanged
               ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗`
@@ -28124,6 +28200,7 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
     } else if (res.reason === 'insufficient_ash') {
+      this.armoryInsufficientAshTarget = { kind: 'turret', id: entry.id };
       this.armoryNotice = `灰烬不足（需 ${entry.cost}）：解锁 ${entry.name} · ${this.summarizeArmoryCopy(entry.personality, 16)}`;
     }
     this.appendSaveFailureNoticeIfNeeded();
@@ -28137,12 +28214,14 @@ export class AshtideScene extends Phaser.Scene {
     const isMidRun = this.canResumeMidRunFromArmory();
     if (entry.unlocked) {
       const summaryMax = Math.max(8, 22 - exclusionSuffix.length);
+      this.armoryInsufficientAshTarget = null;
       this.armoryNotice = `「${entry.name}」已入池${exclusionSuffix}：${this.summarizeArmoryCopy(cardSummaryText, summaryMax)}`;
       this.appendSaveFailureNoticeIfNeeded();
       return;
     }
     if (this.isMetaPersistenceDisabled()) {
       this.armoryMidRunRestartArmed = false;
+      this.armoryInsufficientAshTarget = null;
       this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
       this.resetArmoryOverlayCache();
       return;
@@ -28153,6 +28232,7 @@ export class AshtideScene extends Phaser.Scene {
       this.soundEngine.playUpgradeSelect();
       this.armoryUnlockPulseRect = this.getArmoryCardSlotRect(slotIndex);
       this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
+      this.armoryInsufficientAshTarget = null;
       this.armoryNotice = isMidRun
         ? `已解锁规则卡「${entry.name}」（-${res.costSpent} 灰烬）${exclusionSuffix} · 下局生效`
         : this.formatPostSettlementPurchaseNotice(
@@ -28162,9 +28242,11 @@ export class AshtideScene extends Phaser.Scene {
     } else if (res.reason === 'already_unlocked') {
       this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
       this.resetArmoryOverlayCache();
+      this.armoryInsufficientAshTarget = null;
       this.armoryNotice = `${entry.name} 已解锁并加入抽卡池`;
     } else if (res.reason === 'insufficient_ash') {
       const summaryMax = Math.max(6, 17 - exclusionSuffix.length);
+      this.armoryInsufficientAshTarget = { kind: 'card', id: entry.id };
       this.armoryNotice = `灰烬不足（需 ${entry.cost}）：「${entry.name}」${exclusionSuffix} · ${this.summarizeArmoryCopy(cardSummaryText, summaryMax)}`;
     }
     this.appendSaveFailureNoticeIfNeeded();
@@ -28173,12 +28255,14 @@ export class AshtideScene extends Phaser.Scene {
   private handleArmoryBonusAction(entry: MetaBonusCatalogEntry, slotIndex: number): void {
     this.clearArmoryRestartConfirm();
     if (entry.isMaxed || entry.nextCost === null) {
+      this.armoryInsufficientAshTarget = null;
       this.armoryNotice = `${entry.name} 已达最高等级`;
       this.appendSaveFailureNoticeIfNeeded();
       return;
     }
     if (this.isMetaPersistenceDisabled()) {
       this.armoryMidRunRestartArmed = false;
+      this.armoryInsufficientAshTarget = null;
       this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
       this.resetArmoryOverlayCache();
       return;
@@ -28191,6 +28275,7 @@ export class AshtideScene extends Phaser.Scene {
       this.soundEngine.playUpgradeSelect();
       this.armoryUnlockPulseRect = this.getArmoryBonusSlotRect(slotIndex);
       this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
+      this.armoryInsufficientAshTarget = null;
       if (isMidRun && entry.id === 'ash_salvage') {
         this.armoryNotice = `已强化 ${entry.name} 至 Lv.${nextLevel}（-${res.costSpent} 灰烬，本局结算生效）`;
       } else if (isMidRun) {
@@ -28203,14 +28288,19 @@ export class AshtideScene extends Phaser.Scene {
       }
     } else if (res.reason === 'max_level') {
       this.resetArmoryOverlayCache();
+      this.armoryInsufficientAshTarget = null;
       this.armoryNotice = `${entry.name} 已达最高等级`;
     } else if (res.reason === 'insufficient_ash') {
       this.resetArmoryOverlayCache();
-      const liveCost = getMetaBonusNextCost(entry.id, res.state.bonusLevels[entry.id]);
-      this.armoryNotice =
-        liveCost === null
-          ? `${entry.name} 已达最高等级`
-          : `灰烬不足：升级 ${entry.name} 需要 ${liveCost} 灰烬`;
+      const liveLevel = res.state.bonusLevels[entry.id];
+      const liveCost = getMetaBonusNextCost(entry.id, liveLevel);
+      if (liveCost === null) {
+        this.armoryInsufficientAshTarget = null;
+        this.armoryNotice = `${entry.name} 已达最高等级`;
+      } else {
+        this.armoryInsufficientAshTarget = { kind: 'bonus', id: entry.id, level: liveLevel };
+        this.armoryNotice = `灰烬不足：升级 ${entry.name} 需要 ${liveCost} 灰烬`;
+      }
     }
     this.appendSaveFailureNoticeIfNeeded();
   }
