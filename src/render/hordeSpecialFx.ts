@@ -713,10 +713,14 @@ function lerpColorHex(a: number, b: number, t: number): number {
 /**
  * Monotonic integer color interpolation for HordeSpecialFx flash ramps:
  * - Preserves exact `a` at `t <= 0` and exact `b` at `t >= 1`.
- * - Delays decreasing channels across the low tier (`k <= 0.06`), completes their drop by
- *   `k = 0.90`, and reserves the final 1 LSB on strictly increasing channels for `k = 1`
- *   so opposite-sign hue shifts (e.g. acid bolt blue `163 -> 53`) and warm ambers over cool
- *   2x Bulwark cyan fills never suffer float or 8-bit luminance inversions across `0%..99%..100%`.
+ * - When all channels are non-decreasing, reserves the final 1 LSB on strictly increasing channels
+ *   for `k = 1`.
+ * - When green decreases (e.g. split pod `0xccb2e6 -> 0xf0abfc`, G `178 -> 171`), quantizes the
+ *   trajectory into `g1 - g2` synchronized macro-steps so every `-1` green drop is paired with its
+ *   full proportional share of `+R` and `+B` (zero raw & float luminance inversions at 1% steps).
+ * - When R or B decreases while G increases (e.g. acid bolt B `163 -> 53`, volatile heat B `74 -> 71`),
+ *   locks decreasing channels to integer steps of increasing green so raw & blended float luminance
+ *   never dip at 1% steps.
  */
 function lerpColorHexMonotonic(a: number, b: number, t: number): number {
   const k = clamp01(t);
@@ -726,31 +730,39 @@ function lerpColorHexMonotonic(a: number, b: number, t: number): number {
   if (k >= 1) {
     return b >>> 0;
   }
-  const uDec = clamp01(k / 0.9);
-  const kDec = uDec * uDec;
   const r1 = (a >>> 16) & 0xff;
   const g1 = (a >>> 8) & 0xff;
   const b1 = a & 0xff;
   const r2 = (b >>> 16) & 0xff;
   const g2 = (b >>> 8) & 0xff;
   const b2 = b & 0xff;
+  const dr = r2 - r1;
+  const dg = g2 - g1;
+  const db = b2 - b1;
+  if (dg < 0) {
+    const steps = -dg;
+    const stepIdx = Math.min(steps - 1, Math.floor(k * steps));
+    const frac = stepIdx / steps;
+    const r = Math.round(r1 + dr * frac);
+    const g = g1 - stepIdx;
+    const bl = Math.round(b1 + db * frac);
+    return ((r << 16) | (g << 8) | bl) >>> 0;
+  }
+  const gStep = dg > 0 ? Math.min(dg - 1, Math.ceil(dg * k)) : 0;
+  const uDec = dg > 0 ? gStep / dg : k;
+  const kDec = uDec * uDec;
   const r =
-    r2 > r1
-      ? Math.min(r2 - 1, Math.ceil(r1 + (r2 - r1) * k))
-      : r2 < r1
-        ? Math.round(r1 + (r2 - r1) * kDec)
+    dr > 0
+      ? Math.min(r2 - 1, Math.ceil(r1 + dr * k))
+      : dr < 0
+        ? Math.round(r1 + dr * kDec)
         : r1;
-  const g =
-    g2 > g1
-      ? Math.min(g2 - 1, Math.ceil(g1 + (g2 - g1) * k))
-      : g2 < g1
-        ? Math.round(g1 + (g2 - g1) * kDec)
-        : g1;
+  const g = dg > 0 ? g1 + gStep : g1;
   const bl =
-    b2 > b1
-      ? Math.min(b2 - 1, Math.ceil(b1 + (b2 - b1) * k))
-      : b2 < b1
-        ? Math.round(b1 + (b2 - b1) * kDec)
+    db > 0
+      ? Math.min(b2 - 1, Math.ceil(b1 + db * k))
+      : db < 0
+        ? Math.round(b1 + db * kDec)
         : b1;
   return ((r << 16) | (g << 8) | bl) >>> 0;
 }
@@ -761,6 +773,29 @@ function lerpColorHexMonotonic(a: number, b: number, t: number): number {
  */
 function smoothFlashRamp(effFlash: number): number {
   return effFlash + 0.05 * effFlash * (1 - effFlash);
+}
+
+const SPLIT_POD_GREEN_STEPS =
+  ((SPLIT_POD_NON_FLASH_RING_COLOR >>> 8) & 0xff) - ((SPLIT_POD_FLASH_RING_COLOR >>> 8) & 0xff);
+
+/**
+ * Synchronized monotonic alpha ramp for split pod bursts (`0 -> 0`, `1 -> 1`):
+ * combines 35% continuous linear rise (`0% -> 1%` smooth |ΔL| < 0.001) with 65% step-locked lift
+ * on the exact `SPLIT_POD_GREEN_STEPS` boundaries of `lerpColorHexMonotonic` so blended R, G, and B
+ * stay simultaneously non-decreasing (zero float & 8-bit inversions across all surfaces & elapsed times).
+ */
+function syncSplitFlashRamp(effFlash: number): number {
+  const k = clamp01(effFlash);
+  if (k <= 0) {
+    return 0;
+  }
+  if (k >= 1) {
+    return 1;
+  }
+  const stepFrac =
+    Math.min(SPLIT_POD_GREEN_STEPS - 1, Math.floor(k * SPLIT_POD_GREEN_STEPS)) /
+    SPLIT_POD_GREEN_STEPS;
+  return 0.35 * k + 0.65 * stepFrac;
 }
 
 function sanitizeSplitCount(splitCount: number): 2 | 3 {
@@ -1693,7 +1728,7 @@ export class HordeSpecialFxController {
 
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
     slot.boltColor = isHeat
-      ? lerpColorHex(HEAT_SPIT_NON_FLASH_BOLT_COLOR, HEAT_SPIT_FLASH_BOLT_COLOR, effFlash)
+      ? lerpColorHexMonotonic(HEAT_SPIT_NON_FLASH_BOLT_COLOR, HEAT_SPIT_FLASH_BOLT_COLOR, effFlash)
       : lerpColorHexMonotonic(ACID_SPIT_NON_FLASH_BOLT_COLOR, ACID_SPIT_FLASH_BOLT_COLOR, effFlash);
     slot.coreColor = isHeat
       ? lerpColorHex(HEAT_SPIT_NON_FLASH_CORE_COLOR, HEAT_SPIT_FLASH_CORE_COLOR, effFlash)
@@ -1773,14 +1808,19 @@ export class HordeSpecialFxController {
     }
 
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-    slot.ringColor = lerpColorHex(SPLIT_POD_NON_FLASH_RING_COLOR, SPLIT_POD_FLASH_RING_COLOR, effFlash);
-    slot.filamentColor = lerpColorHex(
+    const rampFlash = syncSplitFlashRamp(effFlash);
+    slot.ringColor = lerpColorHexMonotonic(
+      SPLIT_POD_NON_FLASH_RING_COLOR,
+      SPLIT_POD_FLASH_RING_COLOR,
+      effFlash,
+    );
+    slot.filamentColor = lerpColorHexMonotonic(
       SPLIT_POD_NON_FLASH_FILAMENT_COLOR,
       SPLIT_POD_FLASH_FILAMENT_COLOR,
       effFlash,
     );
-    const peakAlpha = lerp(SPLIT_POD_NON_FLASH_ALPHA_PEAK, SPLIT_POD_FLASH_ALPHA_MAX, effFlash);
-    const decayExp = lerp(1.15, 1.1, effFlash);
+    const peakAlpha = lerp(SPLIT_POD_NON_FLASH_ALPHA_PEAK, SPLIT_POD_FLASH_ALPHA_MAX, rampFlash);
+    const decayExp = lerp(1.15, 1.1, rampFlash);
     slot.alpha = clamp(peakAlpha * Math.pow(1 - progress, decayExp), 0, 1);
     slot.coreAlpha =
       effFlash > 0
