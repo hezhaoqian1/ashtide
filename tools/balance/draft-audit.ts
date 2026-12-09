@@ -10,6 +10,7 @@ import {
   filterEligibleCards,
   generateDraftOffer,
   hasBuildBurnSource,
+  hasBuildStatusSource,
 } from '../../src/data/draft.ts';
 import { RULE_CARD_DRAFT_TIDES } from '../../src/data/types.ts';
 import type { CardCategory, DraftableCardDef, TurretId } from '../../src/data/types.ts';
@@ -18,7 +19,7 @@ import type { GameDataBundle } from './validate.ts';
 
 export interface DraftAuditOptions {
   readonly data: GameDataBundle;
-  /** Optional card catalog override (e.g. full 40-card ALL_UPGRADE_CARDS pool). Defaults to data.cards. */
+  /** Optional card catalog override (e.g. full 50-card pool). Defaults to data.cards. */
   readonly cards?: readonly DraftableCardDef[];
   /** Number of draft offers simulated per turret. Default 500. */
   readonly offersPerTurret?: number;
@@ -70,6 +71,7 @@ export interface DraftAuditReport {
   readonly categorySkewRatio: number;
   readonly maxSlotCategorySkewRatio: number;
   readonly deadBurnSourceOffers: number;
+  readonly deadStatusSourceOffers: number;
   readonly conflictOffers: number;
   readonly zeroOfferCardIds: readonly string[];
   readonly byTurret: readonly TurretDraftAuditStats[];
@@ -116,6 +118,7 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
   let totalDistinctRuleTargetsGe2 = 0;
   let totalCardSlotsOffered = 0;
   let deadBurnSourceOffers = 0;
+  let deadStatusSourceOffers = 0;
   let conflictOffers = 0;
   const slotCategoryCounts = new Map<CardCategory, [number, number, number]>();
 
@@ -171,7 +174,9 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
 
       totalOffers += 1;
       const buildHasBurn = hasBuildBurnSource(turret.id, ownedStacks, auditCards);
+      const buildHasStatus = hasBuildStatusSource(turret.id, ownedStacks, auditCards);
       let offerHasDeadBurn = false;
+      let offerHasDeadStatus = false;
       let offerHasConflict = false;
       for (let ci = 0; ci < offer.choices.length; ci++) {
         const choice = offer.choices[ci]!;
@@ -179,6 +184,9 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
         totalCardSlotsOffered += 1;
         if (choice.draftPolicy.requiresBurnSource === true && !buildHasBurn) {
           offerHasDeadBurn = true;
+        }
+        if (choice.draftPolicy.requiresStatusSource === true && !buildHasStatus) {
+          offerHasDeadStatus = true;
         }
         for (const [ownedId, count] of ownedStacks.entries()) {
           if (count <= 0 || ownedId === choice.id) continue;
@@ -202,6 +210,9 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
       }
       if (offerHasDeadBurn) {
         deadBurnSourceOffers += 1;
+      }
+      if (offerHasDeadStatus) {
+        deadStatusSourceOffers += 1;
       }
       if (offerHasConflict) {
         conflictOffers += 1;
@@ -362,6 +373,7 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
     categorySkewRatio,
     maxSlotCategorySkewRatio,
     deadBurnSourceOffers,
+    deadStatusSourceOffers,
     conflictOffers,
     zeroOfferCardIds,
     byTurret,
@@ -389,7 +401,7 @@ export function formatDraftAuditMarkdown(report: DraftAuditReport, elapsedMs?: n
     `- **Offer Diversity**: distinctCategories >= 2: **${fmtPct(report.distinctCategoriesGe2Rate)}** | distinctRuleTargets >= 2: **${fmtPct(report.distinctRuleTargetsGe2Rate)}** (target >= 95.0%)`,
   );
   lines.push(
-    `- **Card Fairness**: min offers = **${report.minCardOffers}**, max offers = **${report.maxCardOffers}** (ratio **${report.maxToMinOfferRatio.toFixed(2)}x**), category skew = **${report.categorySkewRatio.toFixed(2)}x**, slot skew = **${report.maxSlotCategorySkewRatio.toFixed(2)}x**, dead burn leaks = **${report.deadBurnSourceOffers}**, conflict leaks = **${report.conflictOffers}**, zero-offer cards = **${report.zeroOfferCardIds.length}**`,
+    `- **Card Fairness**: min offers = **${report.minCardOffers}**, max offers = **${report.maxCardOffers}** (ratio **${report.maxToMinOfferRatio.toFixed(2)}x**), category skew = **${report.categorySkewRatio.toFixed(2)}x**, slot skew = **${report.maxSlotCategorySkewRatio.toFixed(2)}x**, dead burn leaks = **${report.deadBurnSourceOffers}**, dead status leaks = **${report.deadStatusSourceOffers}**, conflict leaks = **${report.conflictOffers}**, zero-offer cards = **${report.zeroOfferCardIds.length}**`,
   );
   lines.push('');
   lines.push('### Per-Turret Draft Quality');
@@ -459,10 +471,28 @@ async function runCli(): Promise<void> {
     tides: dataModule.TIDES,
   };
 
+  let allCards: readonly DraftableCardDef[] | undefined;
+  if (cardsModule !== undefined) {
+    const seenIds = new Set<string>();
+    const deduped: DraftableCardDef[] = [];
+    for (const card of [
+      ...cardsModule.ALL_UPGRADE_CARDS,
+      ...cardsModule.BATCH3A_EXPANSION_CARDS,
+      ...cardsModule.BATCH3B_EXPANSION_CARDS,
+    ]) {
+      if (seenIds.has(card.id)) {
+        continue;
+      }
+      seenIds.add(card.id);
+      deduped.push(card);
+    }
+    allCards = deduped;
+  }
+
   const t0 = performance.now();
   const report = runDraftAudit({
     data,
-    cards: cardsModule?.ALL_UPGRADE_CARDS,
+    cards: allCards,
     offersPerTurret: args.offers,
     baseSeed: args.seed,
   });

@@ -576,7 +576,9 @@ function prepareEligibilityState(
   const hasStatusSource =
     context?.hasStatusSource !== undefined
       ? context.hasStatusSource
-      : hasBurnSource || hasBuildNonBurnStatusSource(ownedStacks, catalog, ownedIds);
+      : context?.hasBurnSource === undefined
+        ? hasBurnSource || hasBuildStatusSource(turretId, ownedStacks, catalog, ownedIds)
+        : hasBurnSource || hasBuildNonBurnStatusSource(ownedStacks, catalog, ownedIds);
 
   return {
     hasBurnSource,

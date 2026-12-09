@@ -923,4 +923,105 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(bHit!.remainingHp).toBe(1);
     expect(bSim.cardMods.counterSalvoCooldownTicks).toBeGreaterThan(0);
   });
+
+  it('[AUD-Q3] #53 Emergency Bulkhead disarms #16 ventBarrierArmed when clearing heat=0 so subsequent holdFire:false cannot grant free shield', () => {
+    const s = makeSim(360211, { fireRate: 2.0, heatPerShot: 10, maxHeat: 100, coolRate: 20 }, 5, 200);
+    expect(applyUpgradeCard(s, 'survival-emergency-purge-shield')).toBe(true);
+    expect(applyUpgradeCard(s, 'survival-emergency-bulkhead')).toBe(true);
+    s.hp = 5;
+    s.turret.heat = 82;
+    s.cardMods.ventBarrierArmed = true;
+    s.cardMods.ventBarrierHp = 0;
+    s.ashers.push(makeAsher({ id: 770, y: DEFENSE_LINE_Y - 1, vy: 120, speed: 120, contactDamage: 40 }));
+
+    const triggerEvs = stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(triggerEvs.some((e): e is EmergencyBulkheadEvent => e.type === 'emergency_bulkhead')).toBe(true);
+    expect(s.hp).toBe(1);
+    expect(s.turret.heat).toBe(0);
+    expect(s.cardMods.ventBarrierArmed, '#53 heat reset must disarm #16 ventBarrierArmed immediately').toBe(false);
+    expect(s.cardMods.ventBarrierHp).toBe(0);
+
+    // Subsequent passive cooling tick (holdFire:false) must NOT award free #16 shield
+    stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(s.cardMods.ventBarrierHp, 'no free #16 shield after #53 heat clear').toBe(0);
+  });
+
+  it('[AUD-Q7 + P2-1] #55 stops leading stunned non-boss ashers, #56 resets pylonHeatAccumulator on beginTide, and collectNearestAshersInRadius rejects NaN coords', () => {
+    // 1) #55 Shoulder Autocannon lead intercept: stunned non-boss enemy must be aimed directly at (x, y), not led ahead;
+    // stun-immune Boss with stunTicksLeft > 0 must still be led normally
+    const sStun = makeSim(360212, { damage: 25, heatPerShot: 1 }, 5);
+    expect(applyUpgradeCard(sStun, 'chassis-shoulder-autocannon')).toBe(true);
+    sStun.expansionMods!.shoulderAmmoCharges = 3;
+    for (const d of sStun.deployables) {
+      if (d.kind === 'shoulder_autocannon') d.actionCooldownTicks = 0;
+    }
+    const stunned = makeAsher({
+      id: 780, x: TURRET_X, y: 660, vx: 80, vy: 220, speed: 220, hp: 500, maxHp: 500, stunTicksLeft: 30,
+    });
+    sStun.ashers.push(stunned);
+    const stunEvs = stepSim(sStun, { aimX: TURRET_X, aimY: 660, holdFire: false, throttleTier: 0 });
+    const stunFire = stunEvs.find((e) => e.type === 'deployable_fire' && e.kind === 'shoulder_autocannon');
+    expect(stunFire).toBeDefined();
+    if (stunFire?.type === 'deployable_fire') {
+      expect(stunFire.targetX).toBeCloseTo(stunned.x, 4);
+      expect(stunFire.targetY).toBeCloseTo(stunned.y, 4);
+    }
+
+    const sBoss = makeSim(360213, { damage: 25, heatPerShot: 1 }, 5);
+    expect(applyUpgradeCard(sBoss, 'chassis-shoulder-autocannon')).toBe(true);
+    sBoss.expansionMods!.shoulderAmmoCharges = 3;
+    for (const d of sBoss.deployables) {
+      if (d.kind === 'shoulder_autocannon') d.actionCooldownTicks = 0;
+    }
+    const boss = makeAsher({
+      id: 781, x: TURRET_X, y: 660, vx: 0, vy: 220, speed: 220, hp: 5000, maxHp: 5000,
+      isBoss: true, entranceComplete: true, stunTicksLeft: 30,
+    });
+    sBoss.ashers.push(boss);
+    const bossEvs = stepSim(sBoss, { aimX: TURRET_X, aimY: 660, holdFire: false, throttleTier: 0 });
+    const bossFire = bossEvs.find((e) => e.type === 'deployable_fire' && e.kind === 'shoulder_autocannon');
+    expect(bossFire).toBeDefined();
+    if (bossFire?.type === 'deployable_fire') {
+      expect(bossFire.targetY).toBeGreaterThan(boss.y + 5);
+    }
+
+    // 2) #56 pylonHeatAccumulator resets to 0 on beginTide (matching #55 & #50)
+    const sPylon = makeSim(360214, { heatPerShot: 50, coolRate: 0, maxHeat: 500 }, 5);
+    expect(applyUpgradeCard(sPylon, 'ballistics-arc-pylon-beacon')).toBe(true);
+    sPylon.expansionMods!.pylonHeatAccumulator = 110;
+    beginTide(sPylon, 6, [], emptyTideProvider);
+    expect(sPylon.expansionMods!.pylonHeatAccumulator).toBe(0);
+
+    // 3) [P2-1] collectNearestAshersInRadius NaN guard: NaN pylon origin or NaN asher coords must never produce arcs/hits
+    const sNanOrigin = makeSim(360215, { heatPerShot: 0 }, 5);
+    expect(applyUpgradeCard(sNanOrigin, 'ballistics-arc-pylon-beacon')).toBe(true);
+    const validTarget = makeAsher({ id: 782, x: TURRET_X, y: 450, hp: 500, maxHp: 500 });
+    sNanOrigin.ashers.push(validTarget);
+    sNanOrigin.deployables.push({
+      id: 783, kind: 'arc_pylon', x: Number.NaN, y: 450, radius: 18, permanent: false,
+      remainingTicks: 300, maxTicks: 600, actionCooldownTicks: 1, relayCooldownTicks: 0,
+      hp: 0, maxHp: 0, createdAtTick: -5, side: 0,
+    });
+    const nanOriginEvs = stepSim(sNanOrigin, { aimX: TURRET_X, aimY: 450, holdFire: false });
+    expect(nanOriginEvs.filter((e) => e.type === 'arc_chain')).toHaveLength(0);
+    expect(validTarget.hp).toBe(500);
+
+    const sNanTarget = makeSim(360216, { heatPerShot: 0 }, 5);
+    expect(applyUpgradeCard(sNanTarget, 'ballistics-arc-pylon-beacon')).toBe(true);
+    const nanAsher = makeAsher({ id: 784, x: Number.NaN, y: 450, hp: 500, maxHp: 500 });
+    const finiteAsher = makeAsher({ id: 785, x: TURRET_X + 30, y: 450, hp: 500, maxHp: 500 });
+    sNanTarget.ashers.push(nanAsher, finiteAsher);
+    sNanTarget.deployables.push({
+      id: 786, kind: 'arc_pylon', x: TURRET_X, y: 450, radius: 18, permanent: false,
+      remainingTicks: 300, maxTicks: 600, actionCooldownTicks: 1, relayCooldownTicks: 0,
+      hp: 0, maxHp: 0, createdAtTick: -5, side: 0,
+    });
+    const nanTargetEvs = stepSim(sNanTarget, { aimX: TURRET_X, aimY: 450, holdFire: false });
+    const arcs = nanTargetEvs.filter((e): e is ArcChainEvent => e.type === 'arc_chain');
+    expect(arcs).toHaveLength(1);
+    expect(Number.isFinite(arcs[0]!.toX)).toBe(true);
+    expect(arcs[0]!.toX).toBe(finiteAsher.x);
+    expect(nanAsher.hp).toBe(500);
+    expect(finiteAsher.hp).toBeLessThan(500);
+  });
 });

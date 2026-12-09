@@ -1796,13 +1796,17 @@ export function chooseExpansionBotInput(
     }
 
     if (botState !== null) {
-      botState.lastRecalcTick = state.tick;
       botState.cachedAimX = aimX;
       botState.cachedAimY = aimY;
       botState.cachedHasTarget = hasTarget;
       botState.cachedHasUrgent = hasUrgent;
       botState.cachedTargetProtected = targetProtected;
       botState.deployableAimShotsFired = -1;
+      // Do not lock 5-tick cache onto a #56/#57 deployable unless holdFire stays true at exit;
+      // if a downstream heat/pause guard returns holdFire:false, next tick recalculates fresh.
+      botState.lastRecalcTick = aimedAtPylon
+        ? state.tick - BOT_RECALC_INTERVAL_TICKS
+        : state.tick;
     }
   }
 
@@ -2179,10 +2183,12 @@ export function chooseExpansionBotInput(
   }
 
   if (holdFire && aimedAtPylonThisTick && botState !== null) {
+    botState.lastRecalcTick = state.tick;
     botState.lastPylonShotTick = state.tick;
     botState.deployableAimShotsFired = turret.shotsFired;
   }
   if (holdFire && aimedAtStakeThisTick && botState !== null) {
+    botState.lastRecalcTick = state.tick;
     botState.lastSlagMineShotTick = state.tick;
     botState.deployableAimShotsFired = turret.shotsFired;
   }

@@ -3296,4 +3296,149 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(stakePost103.aimX).toBe(safeCrawler.x);
     expect(stakePostShotBot.lastRecalcTick).toBe(102);
   });
+
+  it('[AUD-Q1] #55/#22 holdFire:false on deployable recalc tick does not poison 5-tick cache for #57 stake or #56 pylon', () => {
+    // 1) #55 + #57: tick 100 hits #55 pause (holdFire:false) while aiming at stake (180,400);
+    // tick 101 resumes firing (holdFire:true); tick 102 (shotsFired=11, deployables=[]) MUST snap to crawler (210,400)!
+    const stakeState = makeBotTestState('ashlance', [
+      'chassis-shoulder-autocannon',
+      'ballistics-slag-mine-stake',
+    ]);
+    const crawler = makeAsher({ id: 9701, x: 210, y: 400, vy: 0 });
+    stakeState.tick = 100;
+    stakeState.turret.heat = 86;
+    stakeState.turret.shotsFired = 10;
+    stakeState.turret.fireCooldown = 0;
+    stakeState.ashers = [crawler];
+    stakeState.deployables = [
+      {
+        id: 9702,
+        kind: 'slag_mine_stake',
+        x: 180,
+        y: 400,
+        radius: 14,
+        permanent: false,
+        remainingTicks: 600,
+        maxTicks: 1080,
+        actionCooldownTicks: 0,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 50,
+        side: 0,
+      },
+    ];
+    const stakeBot = createExpansionBotState();
+    const initStakeShotTick = stakeBot.lastSlagMineShotTick;
+    const t100 = chooseExpansionBotInput(stakeState, 'ashlance', stakeBot);
+    expect(t100.holdFire).toBe(false);
+    expect(stakeBot.lastSlagMineShotTick).toBe(initStakeShotTick);
+
+    stakeState.tick = 101;
+    stakeState.turret.heat = 70;
+    const t101 = chooseExpansionBotInput(stakeState, 'ashlance', stakeBot);
+    expect(t101.holdFire).toBe(true);
+    expect(t101.aimX).toBe(180);
+    expect(t101.aimY).toBe(400);
+
+    stakeState.tick = 102;
+    stakeState.turret.shotsFired = 11;
+    stakeState.deployables = [];
+    const t102 = chooseExpansionBotInput(stakeState, 'ashlance', stakeBot);
+    expect(t102.aimX, '#55+#57 tick 102 must snap back to crawler, not stale stake coord').toBe(210);
+    expect(t102.aimY).toBe(400);
+
+    // 2) #55 + #56 pylon: tick 100 hits #55 pause (holdFire:false), tick 101 fires at pylon,
+    // tick 102 (shotsFired=11, pylon still alive mid-flight with relayCooldownTicks=0) MUST snap to crawler (210,400)!
+    const pylonState = makeBotTestState('ashlance', [
+      'chassis-shoulder-autocannon',
+      'ballistics-arc-pylon-beacon',
+    ]);
+    pylonState.tick = 100;
+    pylonState.turret.heat = 86;
+    pylonState.turret.shotsFired = 10;
+    pylonState.turret.fireCooldown = 0;
+    pylonState.ashers = [crawler];
+    pylonState.deployables = [
+      {
+        id: 9703,
+        kind: 'arc_pylon',
+        x: 180,
+        y: 400,
+        radius: 18,
+        permanent: false,
+        remainingTicks: 400,
+        maxTicks: 600,
+        actionCooldownTicks: 20,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 50,
+        side: 0,
+      },
+    ];
+    const pylonBot = createExpansionBotState();
+    const initPylonShotTick = pylonBot.lastPylonShotTick;
+    const p100 = chooseExpansionBotInput(pylonState, 'ashlance', pylonBot);
+    expect(p100.holdFire).toBe(false);
+    expect(pylonBot.lastPylonShotTick).toBe(initPylonShotTick);
+
+    pylonState.tick = 101;
+    pylonState.turret.heat = 70;
+    const p101 = chooseExpansionBotInput(pylonState, 'ashlance', pylonBot);
+    expect(p101.holdFire).toBe(true);
+    expect(p101.aimX).toBe(180);
+    expect(p101.aimY).toBe(400);
+
+    pylonState.tick = 102;
+    pylonState.turret.shotsFired = 11;
+    const p102 = chooseExpansionBotInput(pylonState, 'ashlance', pylonBot);
+    expect(p102.aimX, '#55+#56 tick 102 must snap back to crawler while shot is in flight').toBe(210);
+    expect(p102.aimY).toBe(400);
+
+    // 3) #22 overheat guard (holdFire:false via L2165-2168) + #57 stake: same non-poisoned cache guarantee
+    const govStakeState = makeBotTestState('ashlance', [
+      'chassis-redline-governor',
+      'ballistics-slag-mine-stake',
+    ]);
+    govStakeState.tick = 100;
+    govStakeState.turret.heat = 88;
+    govStakeState.turret.shotsFired = 10;
+    govStakeState.turret.fireCooldown = 0;
+    govStakeState.ashers = [crawler];
+    govStakeState.deployables = [
+      {
+        id: 9704,
+        kind: 'slag_mine_stake',
+        x: 180,
+        y: 400,
+        radius: 14,
+        permanent: false,
+        remainingTicks: 600,
+        maxTicks: 1080,
+        actionCooldownTicks: 0,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 50,
+        side: 0,
+      },
+    ];
+    const govBot = createExpansionBotState();
+    const g100 = chooseExpansionBotInput(govStakeState, 'ashlance', govBot);
+    expect(g100.holdFire).toBe(false);
+
+    govStakeState.tick = 101;
+    govStakeState.turret.heat = 70;
+    const g101 = chooseExpansionBotInput(govStakeState, 'ashlance', govBot);
+    expect(g101.holdFire).toBe(true);
+    expect(g101.aimX).toBe(180);
+
+    govStakeState.tick = 102;
+    govStakeState.turret.shotsFired = 11;
+    govStakeState.deployables = [];
+    const g102 = chooseExpansionBotInput(govStakeState, 'ashlance', govBot);
+    expect(g102.aimX, '#22+#57 tick 102 must snap back to crawler').toBe(210);
+    expect(g102.aimY).toBe(400);
+  });
 });

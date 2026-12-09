@@ -41,7 +41,7 @@ import {
   getTideDraftKind,
   hasBuildBurnSource,
 } from '../src/data/draft.ts';
-import { runDraftAudit } from '../tools/balance/draft-audit.ts';
+import { formatDraftAuditMarkdown, runDraftAudit } from '../tools/balance/draft-audit.ts';
 import type {
   AshlingDef,
   CardEffect,
@@ -8808,5 +8808,73 @@ describe('Ashtide game data validation', () => {
     expect(codex, '[R28-D7] CODEX.md must document #78C/#79B heat_flare cease-fire vent-deflect').toContain('停火泄压');
     expect(codex, '[R28-D7] CODEX.md must document #79B Ironspine P1 shield shatter (24t / 20u)').toContain('24t');
     expect(codex, '[R28-D7] CODEX.md must document #79B Ashencrown P2 bare-core 3.5% HP backfire').toContain('3.5%');
+  });
+
+  it('[AUD-Q5] draft-audit tracks deadStatusSourceOffers across full 50-card pool, detects synthetic status-source leaks, and aligns --pool=all with validate.ts', () => {
+    const seen = new Set<string>();
+    const full50Cards = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS].filter((c) => {
+      if (seen.has(c.id)) return false;
+      seen.add(c.id);
+      return true;
+    });
+    expect(full50Cards.length).toBe(50);
+
+    const audit50 = runDraftAudit({
+      data: cloneBundle(),
+      cards: full50Cards,
+      offersPerTurret: 250,
+      baseSeed: 20261209,
+    });
+    expect(audit50.byCard.length).toBe(50);
+    expect(audit50.deadBurnSourceOffers).toBe(0);
+    expect(
+      (audit50 as { deadStatusSourceOffers?: number }).deadStatusSourceOffers,
+      '[AUD-Q5] 50-card draft audit must track and report deadStatusSourceOffers === 0',
+    ).toBe(0);
+    expect(audit50.conflictOffers).toBe(0);
+    const md50 = formatDraftAuditMarkdown(audit50);
+    expect(md50, '[AUD-Q5] markdown report must include dead status leaks counter').toContain(
+      'dead status leaks = **0**',
+    );
+
+    // Synthetic leaked offer check: pass a non-status turret with a deliberately leaking status-gated card
+    // where draftPolicy.requiresStatusSource toggles false during generateDraftOffer and true during audit verification
+    const contagion = BATCH3B_EXPANSION_CARDS.find((c) => c.id === 'ballistics-slag-contagion')!;
+    let policyReads = 0;
+    const leakingStatusCard: ExpansionUpgradeCardDef = {
+      ...contagion,
+      id: 'ballistics-synthetic-leaking-status',
+      draftPolicy: {
+        ...contagion.draftPolicy,
+        minTide: 1,
+        get requiresStatusSource(): boolean {
+          policyReads += 1;
+          // generateDraftOffer reads requiresStatusSource while evaluating eligibility (returns false -> leaks into offer),
+          // then runDraftAudit inspects choice.draftPolicy.requiresStatusSource on the offered card (returns true -> leak detected!)
+          return policyReads % 2 === 0;
+        },
+      },
+    };
+    const ridgeOnly = TURRETS.filter((t) => t.id === 'ridgebreaker');
+    const cleanNonStatusCards = UPGRADE_CARDS.filter((c) => c.id !== 'ballistics-gravity-tether').slice(0, 3);
+    const leakAudit = runDraftAudit({
+      data: { ...cloneBundle(), turrets: ridgeOnly },
+      cards: [...cleanNonStatusCards, leakingStatusCard],
+      offersPerTurret: 20,
+      baseSeed: 20261210,
+    });
+    expect(
+      (leakAudit as { deadStatusSourceOffers?: number }).deadStatusSourceOffers ?? 0,
+      '[AUD-Q5] synthetic leaked requiresStatusSource card on non-status turret must increment deadStatusSourceOffers',
+    ).toBeGreaterThan(0);
+
+    // Verify CLI --pool=all in tools/balance/draft-audit.ts aligns with validate.ts (includes BATCH3A + BATCH3B)
+    const draftAuditSource = readFileSync(resolve(process.cwd(), 'tools/balance/draft-audit.ts'), 'utf8');
+    expect(draftAuditSource, '[AUD-Q5] draft-audit --pool=all must include BATCH3A_EXPANSION_CARDS').toContain(
+      'BATCH3A_EXPANSION_CARDS',
+    );
+    expect(draftAuditSource, '[AUD-Q5] draft-audit --pool=all must include BATCH3B_EXPANSION_CARDS').toContain(
+      'BATCH3B_EXPANSION_CARDS',
+    );
   });
 });

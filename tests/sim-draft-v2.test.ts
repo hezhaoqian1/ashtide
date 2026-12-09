@@ -783,4 +783,64 @@ describe('Core Sim Draft Engine v2 wiring (src/sim/upgrades.ts -> src/data/draft
     const cinderNative = createTurretSim(5261, 'cinderlob', { tide: 5, upgradeCards: poolWithStatus });
     expect(countEligibleUpgrades(cinderNative, [contagion, syntheticStatusCard])).toBe(2);
   });
+
+  it('11. [AUD-Q2] preserves 1:1 parity with hasBuildStatusSource on subset catalog [contagion] without allCards across all STATUS_SOURCE_CARD_IDS while honoring { hasBurnSource: false }', () => {
+    const contagion = BATCH3B_CARD_BY_ID['ballistics-slag-contagion']!;
+    const subsetCatalog: readonly AnyUpgradeCardDef[] = [contagion];
+
+    for (const statusCardId of STATUS_SOURCE_CARD_IDS) {
+      const owned = new Map<string, number>([[statusCardId, 1]]);
+      expect(
+        hasBuildStatusSource('ridgebreaker', owned, subsetCatalog),
+        `hasBuildStatusSource must recognize ${statusCardId} on subset catalog [contagion]`,
+      ).toBe(true);
+      expect(
+        canDraftCard(contagion, subsetCatalog, 'ridgebreaker', 5, owned),
+        `canDraftCard must allow #45 when owning ${statusCardId} on subset catalog [contagion] without allCards`,
+      ).toBe(true);
+      expect(
+        filterEligibleCards(subsetCatalog, 'ridgebreaker', 5, owned).map((c) => c.id),
+        `filterEligibleCards must include #45 when owning ${statusCardId} on subset catalog [contagion] without allCards`,
+      ).toEqual([contagion.id]);
+    }
+
+    // Explicit { hasBurnSource: false } must STILL suppress burn-only #57 & cinderlob while allowing non-burn #11
+    expect(
+      canDraftCard(
+        contagion,
+        subsetCatalog,
+        'ridgebreaker',
+        5,
+        new Map([['ballistics-slag-mine-stake', 1]]),
+        undefined,
+        { hasBurnSource: false },
+      ),
+    ).toBe(false);
+    expect(
+      canDraftCard(contagion, subsetCatalog, 'cinderlob', 5, new Map(), undefined, {
+        hasBurnSource: false,
+      }),
+    ).toBe(false);
+    expect(
+      filterEligibleCards(
+        subsetCatalog,
+        'ridgebreaker',
+        5,
+        new Map([['ballistics-slag-mine-stake', 1]]),
+        undefined,
+        { hasBurnSource: false },
+      ),
+    ).toEqual([]);
+    expect(
+      canDraftCard(
+        contagion,
+        subsetCatalog,
+        'ridgebreaker',
+        5,
+        new Map([['ballistics-gravity-tether', 1]]),
+        undefined,
+        { hasBurnSource: false },
+      ),
+    ).toBe(true);
+  });
 });

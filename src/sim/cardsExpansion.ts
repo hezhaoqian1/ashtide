@@ -2196,6 +2196,7 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
   }
   if (em.hasArcPylon === true) {
     em.pylonGlobalRelayCooldownTicks = 0;
+    em.pylonHeatAccumulator = 0;
   }
   if (em.hasQuenchDischarge === true) {
     em.quenchCooldownTicks = 0;
@@ -2291,6 +2292,7 @@ export function onLeaveCombatExpansion(state: SimState): void {
   }
   if (em.hasArcPylon === true) {
     em.pylonGlobalRelayCooldownTicks = 0;
+    em.pylonHeatAccumulator = 0;
   }
   if (em.hasQuenchDischarge === true) {
     em.quenchRecoveryTicks = 0;
@@ -5800,7 +5802,17 @@ function collectNearestAshersInRadius(
 ): void {
   outAshers.length = 0;
   outDistSq.length = 0;
-  if (!Number.isFinite(maxTargets) || maxTargets <= 0 || !(radiusPx > 0)) {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(maxTargets) ||
+    maxTargets <= 0 ||
+    !(radiusPx > 0)
+  ) {
+    return;
+  }
+  const safeMaxTargets = Math.trunc(maxTargets);
+  if (safeMaxTargets <= 0) {
     return;
   }
   const ashers = state.ashers;
@@ -5809,11 +5821,14 @@ function collectNearestAshersInRadius(
     if ((excludeAsherId !== undefined && a.id === excludeAsherId) || !isAsherEngageable(a, state.tick)) {
       continue;
     }
+    if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(a.radius)) {
+      continue;
+    }
     const dx = a.x - cx;
     const dy = a.y - cy;
     const distSq = dx * dx + dy * dy;
     const reach = radiusPx + a.radius;
-    if (distSq > reach * reach) {
+    if (!(distSq <= reach * reach)) {
       continue;
     }
     // Insertion into top-K sorted by (distSq asc, id asc)
@@ -5830,19 +5845,19 @@ function collectNearestAshersInRadius(
         break;
       }
     }
-    if (insertPos >= maxTargets) {
+    if (insertPos >= safeMaxTargets) {
       continue;
     }
-    const limit = Math.min(outAshers.length, maxTargets - 1);
+    const limit = Math.min(outAshers.length, safeMaxTargets - 1);
     for (let j = limit; j > insertPos; j -= 1) {
       outAshers[j] = outAshers[j - 1]!;
       outDistSq[j] = outDistSq[j - 1]!;
     }
     outAshers[insertPos] = a;
     outDistSq[insertPos] = distSq;
-    if (outAshers.length > maxTargets) {
-      outAshers.length = maxTargets;
-      outDistSq.length = maxTargets;
+    if (outAshers.length > safeMaxTargets) {
+      outAshers.length = safeMaxTargets;
+      outDistSq.length = safeMaxTargets;
     }
   }
 }
@@ -5888,7 +5903,9 @@ function computeShoulderLeadIntercept(
   const rx = target.x - originX;
   const ry = target.y - originY;
   const isStopped =
-    (target.phaseTransitionTicks ?? 0) > 0 || (target.chargeInterruptStaggerTicks ?? 0) > 0;
+    (target.phaseTransitionTicks ?? 0) > 0 ||
+    (target.chargeInterruptStaggerTicks ?? 0) > 0 ||
+    (!target.isBoss && (target.stunTicksLeft ?? 0) > 0);
   const tvx = isStopped ? 0 : sanitizeFinite(target.vx, 0, -5_000, 5_000);
   const tvy = isStopped
     ? 0
@@ -8107,6 +8124,7 @@ export function tryTriggerEmergencyBulkheadExpansion(state: SimState, events: Si
   const turret = state.turret; const wasOverheated = turret.overheated;
   turret.heat = 0; turret.overheated = false; turret.overheatExtraLockTicks = 0;
   turret.overheatCycleInitialLockSec = 0; turret.overheatCycleLockCutUsedSec = 0; turret.inRedlineZone = false;
+  state.cardMods.ventBarrierArmed = false;
   if (wasOverheated) {
     if (!preserveCooldown) turret.fireCooldown = 0;
     turret.fireCooldownTier = clampThrottleTier(turret.throttleTier);
