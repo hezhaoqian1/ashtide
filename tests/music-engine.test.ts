@@ -1,0 +1,2193 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_MUSIC_VOLUME,
+  MAX_MUSIC_VOICES,
+  MUSIC_CATCHUP_CLAMP_SEC,
+  MUSIC_LOOKAHEAD_SEC,
+  ProceduralMusicEngine,
+} from '../src/audio/musicEngine.ts';
+import type { MusicMode, MusicStateInput } from '../src/audio/musicEngine.ts';
+import type {
+  AudioBufferLike,
+  AudioBufferSourceNodeLike,
+  AudioContextLike,
+  AudioContextStateLike,
+  AudioEndedHandler,
+  AudioNodeLike,
+  AudioParamLike,
+  BiquadFilterNodeLike,
+  DynamicsCompressorNodeLike,
+  GainNodeLike,
+  OscillatorNodeLike,
+} from '../src/audio/types.ts';
+import type { TidebringerId } from '../src/sim/types.ts';
+
+type ParamOpKind =
+  | 'setValueAtTime'
+  | 'linearRampToValueAtTime'
+  | 'exponentialRampToValueAtTime'
+  | 'cancelScheduledValues';
+
+interface ParamOpRecord {
+  readonly paramName: string;
+  readonly op: ParamOpKind;
+  readonly value: number;
+  readonly time: number;
+  readonly previousValue: number;
+  readonly previousTime: number | null;
+}
+
+class MockAudioParam implements AudioParamLike {
+  value: number;
+  readonly ops: ParamOpRecord[] = [];
+  private lastScheduledValue: number;
+  private lastScheduledTime: number | null = null;
+  private readonly paramName: string;
+  private readonly sink: ParamOpRecord[];
+
+  constructor(paramName: string, initialValue: number, sink: ParamOpRecord[]) {
+    this.paramName = paramName;
+    this.value = initialValue;
+    this.lastScheduledValue = initialValue;
+    this.sink = sink;
+  }
+
+  private record(op: ParamOpKind, value: number, time: number): void {
+    const entry: ParamOpRecord = {
+      paramName: this.paramName,
+      op,
+      value,
+      time,
+      previousValue: this.lastScheduledValue,
+      previousTime: this.lastScheduledTime,
+    };
+    this.ops.push(entry);
+    this.sink.push(entry);
+    if (op !== 'cancelScheduledValues') {
+      this.value = value;
+      this.lastScheduledValue = value;
+      this.lastScheduledTime = time;
+    }
+  }
+
+  setValueAtTime(value: number, startTime: number): void {
+    if (!Number.isFinite(value) || !Number.isFinite(startTime) || startTime < 0) {
+      throw new RangeError(`Invalid setValueAtTime(${value}, ${startTime})`);
+    }
+    this.record('setValueAtTime', value, startTime);
+  }
+
+  linearRampToValueAtTime(value: number, endTime: number): void {
+    if (!Number.isFinite(value) || !Number.isFinite(endTime) || endTime < 0) {
+      throw new RangeError(`Invalid linearRampToValueAtTime(${value}, ${endTime})`);
+    }
+    this.record('linearRampToValueAtTime', value, endTime);
+  }
+
+  exponentialRampToValueAtTime(value: number, endTime: number): void {
+    if (!Number.isFinite(value) || value < 0.0001) {
+      throw new RangeError(`exponentialRampToValueAtTime target must be >= 0.0001, got ${value}`);
+    }
+    if (!Number.isFinite(this.lastScheduledValue) || this.lastScheduledValue <= 0) {
+      throw new RangeError(
+        `exponentialRampToValueAtTime start must be > 0, got ${this.lastScheduledValue}`,
+      );
+    }
+    if (!Number.isFinite(endTime) || endTime < 0) {
+      throw new RangeError(`exponentialRampToValueAtTime time must be >= 0, got ${endTime}`);
+    }
+    if (this.lastScheduledTime !== null && endTime <= this.lastScheduledTime) {
+      throw new RangeError(
+        `exponentialRampToValueAtTime endTime (${endTime}) must be > startTime (${this.lastScheduledTime})`,
+      );
+    }
+    this.record('exponentialRampToValueAtTime', value, endTime);
+  }
+
+  cancelScheduledValues(cancelTime: number): void {
+    if (!Number.isFinite(cancelTime) || cancelTime < 0) {
+      throw new RangeError(`Invalid cancelScheduledValues(${cancelTime})`);
+    }
+    this.record('cancelScheduledValues', Number.NaN, cancelTime);
+  }
+}
+
+class MockAudioNode implements AudioNodeLike {
+  readonly connections: AudioNodeLike[] = [];
+  disconnectCount = 0;
+
+  connect(destination: AudioNodeLike): AudioNodeLike {
+    this.connections.push(destination);
+    return destination;
+  }
+
+  disconnect(): void {
+    this.disconnectCount += 1;
+  }
+}
+
+class MockGainNode extends MockAudioNode implements GainNodeLike {
+  readonly label: string;
+  readonly gain: MockAudioParam;
+
+  constructor(label: string, sink: ParamOpRecord[]) {
+    super();
+    this.label = label;
+    this.gain = new MockAudioParam(`${label}.gain`, 1, sink);
+  }
+}
+
+class MockBiquadFilterNode extends MockAudioNode implements BiquadFilterNodeLike {
+  readonly label: string;
+  type: BiquadFilterType = 'lowpass';
+  readonly frequency: MockAudioParam;
+  readonly Q: MockAudioParam;
+
+  constructor(label: string, sink: ParamOpRecord[]) {
+    super();
+    this.label = label;
+    this.frequency = new MockAudioParam(`${label}.frequency`, 350, sink);
+    this.Q = new MockAudioParam(`${label}.Q`, 1, sink);
+  }
+}
+
+class MockAudioBuffer implements AudioBufferLike {
+  readonly length: number;
+  readonly sampleRate: number;
+  private readonly channels: Float32Array[];
+
+  constructor(numberOfChannels: number, length: number, sampleRate: number) {
+    this.length = length;
+    this.sampleRate = sampleRate;
+    this.channels = [];
+    const count = Math.max(1, numberOfChannels);
+    for (let i = 0; i < count; i += 1) {
+      this.channels.push(new Float32Array(length));
+    }
+  }
+
+  getChannelData(channel: number): Float32Array {
+    const data = this.channels[channel];
+    if (!data) {
+      throw new RangeError(`Invalid channel ${channel}`);
+    }
+    return data;
+  }
+}
+
+class MockOscillatorNode extends MockAudioNode implements OscillatorNodeLike {
+  type: OscillatorType = 'sine';
+  readonly frequency: MockAudioParam;
+  onended: AudioEndedHandler | null = null;
+  startedAt: number | null = null;
+  stoppedAt: number | null = null;
+  stopCalls = 0;
+
+  constructor(label: string, sink: ParamOpRecord[]) {
+    super();
+    this.frequency = new MockAudioParam(`${label}.frequency`, 440, sink);
+  }
+
+  start(when = 0): void {
+    if (!Number.isFinite(when) || when < 0) {
+      throw new RangeError(`Invalid OscillatorNode.start(${when})`);
+    }
+    this.startedAt = when;
+  }
+
+  stop(when?: number): void {
+    this.stopCalls += 1;
+    if (when !== undefined) {
+      if (!Number.isFinite(when) || when < 0) {
+        throw new RangeError(`Invalid OscillatorNode.stop(${when})`);
+      }
+      if (this.startedAt !== null && when < this.startedAt) {
+        throw new RangeError(
+          `OscillatorNode.stop(${when}) cannot precede start(${this.startedAt})`,
+        );
+      }
+      this.stoppedAt = when;
+    }
+  }
+
+  triggerEnded(): void {
+    const cb = this.onended;
+    if (cb) {
+      (cb as unknown as () => void)();
+    }
+  }
+}
+
+class MockBufferSourceNode extends MockAudioNode implements AudioBufferSourceNodeLike {
+  buffer: AudioBufferLike | null = null;
+  loop = false;
+  onended: AudioEndedHandler | null = null;
+  startedAt: number | null = null;
+  startOffset: number | null = null;
+  stoppedAt: number | null = null;
+  stopCalls = 0;
+
+  start(when = 0, offset?: number): void {
+    if (!Number.isFinite(when) || when < 0) {
+      throw new RangeError(`Invalid AudioBufferSourceNode.start(${when})`);
+    }
+    if (offset !== undefined) {
+      if (!Number.isFinite(offset) || offset < 0) {
+        throw new RangeError(`Invalid AudioBufferSourceNode startOffset(${offset})`);
+      }
+      if (this.buffer !== null) {
+        const bufferDuration = this.buffer.length / this.buffer.sampleRate;
+        if (Number.isFinite(bufferDuration) && bufferDuration > 0) {
+          if (offset >= bufferDuration) {
+            throw new RangeError(
+              `AudioBufferSourceNode startOffset (${offset}) must be < bufferDuration (${bufferDuration})`,
+            );
+          }
+        } else if (offset !== 0) {
+          throw new RangeError(
+            `AudioBufferSourceNode startOffset (${offset}) must be 0 for degenerate buffer`,
+          );
+        }
+      }
+    }
+    this.startedAt = when;
+    this.startOffset = offset ?? null;
+  }
+
+  stop(when?: number): void {
+    this.stopCalls += 1;
+    if (when !== undefined) {
+      if (!Number.isFinite(when) || when < 0) {
+        throw new RangeError(`Invalid AudioBufferSourceNode.stop(${when})`);
+      }
+      if (this.startedAt !== null && when < this.startedAt) {
+        throw new RangeError(
+          `AudioBufferSourceNode.stop(${when}) cannot precede start(${this.startedAt})`,
+        );
+      }
+      this.stoppedAt = when;
+    }
+  }
+
+  triggerEnded(): void {
+    const cb = this.onended;
+    if (cb) {
+      (cb as unknown as () => void)();
+    }
+  }
+}
+
+class MockAudioContext implements AudioContextLike {
+  state: AudioContextStateLike;
+  currentTime = 0;
+  readonly sampleRate: number;
+  readonly destination: MockAudioNode = new MockAudioNode();
+
+  readonly oscillators: MockOscillatorNode[] = [];
+  readonly bufferSources: MockBufferSourceNode[] = [];
+  readonly gains: MockGainNode[] = [];
+  readonly filters: MockBiquadFilterNode[] = [];
+  readonly paramOps: ParamOpRecord[] = [];
+  createBufferCalls = 0;
+
+  constructor(sampleRate = 48000, state: AudioContextStateLike = 'running') {
+    this.sampleRate = sampleRate;
+    this.state = state;
+  }
+
+  totalCreatedNodes(): number {
+    return (
+      this.oscillators.length +
+      this.bufferSources.length +
+      this.gains.length +
+      this.filters.length
+    );
+  }
+
+  async resume(): Promise<void> {
+    if (this.state !== 'closed') {
+      this.state = 'running';
+    }
+  }
+
+  async close(): Promise<void> {
+    this.state = 'closed';
+  }
+
+  createOscillator(): OscillatorNodeLike {
+    const node = new MockOscillatorNode(`osc#${this.oscillators.length}`, this.paramOps);
+    this.oscillators.push(node);
+    return node;
+  }
+
+  createGain(): GainNodeLike {
+    const node = new MockGainNode(`gain#${this.gains.length}`, this.paramOps);
+    this.gains.push(node);
+    return node;
+  }
+
+  createBiquadFilter(): BiquadFilterNodeLike {
+    const node = new MockBiquadFilterNode(`filter#${this.filters.length}`, this.paramOps);
+    this.filters.push(node);
+    return node;
+  }
+
+  createBuffer(numberOfChannels: number, length: number, sampleRate: number): AudioBufferLike {
+    this.createBufferCalls += 1;
+    return new MockAudioBuffer(numberOfChannels, length, sampleRate);
+  }
+
+  createBufferSource(): AudioBufferSourceNodeLike {
+    const node = new MockBufferSourceNode();
+    this.bufferSources.push(node);
+    return node;
+  }
+
+  createDynamicsCompressor(): DynamicsCompressorNodeLike {
+    throw new Error('MusicEngine must not create DynamicsCompressorNode');
+  }
+}
+
+function makeState(overrides: Partial<MusicStateInput> = {}): MusicStateInput {
+  return {
+    phase: 'combat',
+    tide: 1,
+    armoryOpen: false,
+    showcaseOpen: false,
+    bossWarningActive: false,
+    bossWarningProgress: 0,
+    activeBossId: null,
+    activeBossForm: 1,
+    activeBossHpRatio: 1,
+    combatIntensity: 0.2,
+    turretOverheated: false,
+    climaxOutroAct: 'idle',
+    tabHidden: false,
+    ...overrides,
+  };
+}
+
+function createHarness(sampleRate = 48000, state: AudioContextStateLike = 'running') {
+  const ctx = new MockAudioContext(sampleRate, state);
+  const masterGain = new MockGainNode('master', ctx.paramOps);
+  const whiteBuf = new MockAudioBuffer(1, sampleRate, sampleRate);
+  const pinkBuf = new MockAudioBuffer(1, sampleRate, sampleRate);
+  return { ctx, masterGain, whiteBuf, pinkBuf };
+}
+
+function stepSimulation(
+  engine: ProceduralMusicEngine,
+  ctx: MockAudioContext,
+  masterGain: AudioNodeLike,
+  whiteBuf: AudioBufferLike | null,
+  pinkBuf: AudioBufferLike | null,
+  state: MusicStateInput,
+  startSec: number,
+  durationSec: number,
+  dtSec = 0.04,
+): number {
+  let t = startSec;
+  const end = startSec + durationSec;
+  while (t <= end + 1e-9) {
+    ctx.currentTime = t;
+    engine.update(ctx, masterGain, whiteBuf, pinkBuf, state, t);
+    t += dtSec;
+  }
+  return t;
+}
+
+function getLastScheduledValue(param: MockAudioParam): number {
+  for (let i = param.ops.length - 1; i >= 0; i -= 1) {
+    const op = param.ops[i];
+    if (op && op.op !== 'cancelScheduledValues') {
+      return op.value;
+    }
+  }
+  return param.value;
+}
+
+function findVoiceGainNode(source: MockAudioNode): MockGainNode | null {
+  for (const dest of source.connections) {
+    if (dest instanceof MockGainNode) {
+      return dest;
+    }
+    if (dest instanceof MockBiquadFilterNode) {
+      for (const filterDest of dest.connections) {
+        if (filterDest instanceof MockGainNode) {
+          return filterDest;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function assertAllVoiceEnvelopesValid(ctx: MockAudioContext): void {
+  // First 2 gain nodes created by MusicEngine are musicDuckGain (gains[0]) and musicBus (gains[1]).
+  // Every subsequent gain node belongs to a scheduled music voice.
+  const voiceGains = ctx.gains.slice(2);
+  expect(voiceGains.length).toBeGreaterThan(0);
+
+  for (const g of voiceGains) {
+    const ops = g.gain.ops;
+    expect(ops.length).toBeGreaterThanOrEqual(4);
+    expect(ops[0]?.op).toBe('setValueAtTime');
+    expect(ops[0]?.value).toBe(0);
+
+    expect(ops[1]?.op).toBe('linearRampToValueAtTime');
+    expect(ops[1]?.value).toBeGreaterThanOrEqual(0.0001);
+    expect(ops[1]?.value).toBeLessThanOrEqual(0.14 + 1e-9);
+
+    // Optional sustain hold at ops[2] before exponential decay + 5ms linear tail
+    const expIdx = ops[2]?.op === 'setValueAtTime' ? 3 : 2;
+    const expOp = ops[expIdx];
+    const tailOp = ops[expIdx + 1];
+    expect(expOp?.op).toBe('exponentialRampToValueAtTime');
+    expect(expOp?.value).toBeGreaterThanOrEqual(0.0001);
+    expect(tailOp?.op).toBe('linearRampToValueAtTime');
+    expect(tailOp?.value).toBe(0);
+
+    if (expOp && tailOp) {
+      expect(tailOp.time - expOp.time).toBeCloseTo(0.005, 5);
+    }
+
+    // Optional graceful fade-out tail (cancel -> setValueAtTime -> 5ms linearRamp to 0)
+    const remaining = ops.slice(expIdx + 2);
+    if (remaining.length > 0) {
+      expect(remaining.length).toBe(3);
+      expect(remaining[0]?.op).toBe('cancelScheduledValues');
+      expect(remaining[1]?.op).toBe('setValueAtTime');
+      expect(remaining[1]?.value).toBeGreaterThanOrEqual(0);
+      expect(remaining[1]?.value).toBeLessThanOrEqual(0.14 + 1e-9);
+      expect(remaining[2]?.op).toBe('linearRampToValueAtTime');
+      expect(remaining[2]?.value).toBe(0);
+      expect((remaining[2]?.time ?? 0) - (remaining[1]?.time ?? 0)).toBeCloseTo(0.005, 5);
+    }
+  }
+
+  for (const osc of ctx.oscillators) {
+    expect(osc.startedAt).not.toBeNull();
+    expect(osc.stoppedAt).not.toBeNull();
+    expect(Number.isFinite(osc.startedAt!)).toBe(true);
+    expect(osc.startedAt!).toBeGreaterThanOrEqual(0);
+    expect(osc.stoppedAt!).toBeGreaterThanOrEqual(osc.startedAt!);
+
+    const voiceGain = findVoiceGainNode(osc);
+    expect(voiceGain).not.toBeNull();
+    expect(voiceGain!.gain.ops[0]?.time).toBe(osc.startedAt);
+    expect(osc.frequency.ops[0]?.time).toBe(osc.startedAt);
+  }
+
+  for (const src of ctx.bufferSources) {
+    expect(src.startedAt).not.toBeNull();
+    expect(src.stoppedAt).not.toBeNull();
+    expect(Number.isFinite(src.startedAt!)).toBe(true);
+    expect(src.startedAt!).toBeGreaterThanOrEqual(0);
+    expect(src.stoppedAt!).toBeGreaterThanOrEqual(src.startedAt!);
+    if (src.buffer !== null && src.startOffset !== null) {
+      const dur = src.buffer.length / src.buffer.sampleRate;
+      if (Number.isFinite(dur) && dur > 0) {
+        expect(src.startOffset).toBeGreaterThanOrEqual(0);
+        expect(src.startOffset).toBeLessThan(dur);
+      } else {
+        expect(src.startOffset).toBe(0);
+      }
+    }
+
+    const voiceGain = findVoiceGainNode(src);
+    expect(voiceGain).not.toBeNull();
+    expect(voiceGain!.gain.ops[0]?.time).toBe(src.startedAt);
+  }
+
+  for (const op of ctx.paramOps) {
+    if (op.op === 'exponentialRampToValueAtTime') {
+      expect(Number.isFinite(op.previousValue)).toBe(true);
+      expect(op.previousValue).toBeGreaterThan(0);
+      expect(Number.isFinite(op.value)).toBe(true);
+      expect(op.value).toBeGreaterThanOrEqual(0.0001);
+      expect(Number.isFinite(op.time)).toBe(true);
+      if (op.previousTime !== null) {
+        expect(op.time).toBeGreaterThan(op.previousTime);
+      }
+    }
+  }
+}
+
+describe('ProceduralMusicEngine', () => {
+  describe('lazy initialization, subgraph topology & zero buffer creation', () => {
+    it('exports required constants with exact values', () => {
+      expect(MAX_MUSIC_VOICES).toBe(8);
+      expect(DEFAULT_MUSIC_VOLUME).toBe(0.36);
+      expect(MUSIC_LOOKAHEAD_SEC).toBe(0.12);
+      expect(MUSIC_CATCHUP_CLAMP_SEC).toBe(0.25);
+    });
+
+    it('allocates zero audio nodes in constructor and before first active update', () => {
+      const { ctx } = createHarness();
+      const engine = new ProceduralMusicEngine();
+
+      expect(engine.isGraphInitialized()).toBe(false);
+      expect(engine.getVolume()).toBe(DEFAULT_MUSIC_VOLUME);
+      expect(engine.isEnabled()).toBe(true);
+      expect(ctx.totalCreatedNodes()).toBe(0);
+      expect(ctx.createBufferCalls).toBe(0);
+
+      const tel = engine.getTelemetry();
+      expect(tel).toEqual({
+        initialized: false,
+        playing: false,
+        mode: 'silent',
+        bossId: null,
+        bossForm: 1,
+        bpm: 0,
+        musicVolume: DEFAULT_MUSIC_VOLUME,
+        musicEnabled: true,
+        activeMusicVoices: 0,
+        duckGain: 1,
+      });
+    });
+
+    it('lazily creates musicFilter -> musicDuckGain -> musicBus -> masterGain on first active update and never calls createBuffer', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ combatIntensity: 0.1 }), 0);
+
+      expect(engine.isGraphInitialized()).toBe(true);
+      expect(ctx.createBufferCalls).toBe(0);
+
+      const musicFilter = ctx.filters[0];
+      const musicDuckGain = ctx.gains[0];
+      const musicBus = ctx.gains[1];
+
+      expect(musicFilter).toBeDefined();
+      expect(musicDuckGain).toBeDefined();
+      expect(musicBus).toBeDefined();
+
+      expect(musicFilter?.type).toBe('lowpass');
+      expect(musicFilter?.connections).toContain(musicDuckGain);
+      expect(musicDuckGain?.connections).toContain(musicBus);
+      expect(musicBus?.connections).toContain(masterGain);
+
+      expect(musicDuckGain?.gain.ops[0]?.value).toBeCloseTo(1.0, 5);
+      // Combat mode mix gain at intensity 0.1 = 0.84 + 0.1 * 0.12 = 0.852 -> musicBus init = 0.5 * 0.852
+      expect(musicBus?.gain.ops[0]?.value).toBeCloseTo(0.5 * (0.84 + 0.1 * 0.12), 4);
+    });
+
+    it('supports explicit idempotent attachGraphIfNeeded without duplicating bus nodes', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.4 });
+
+      expect(engine.attachGraphIfNeeded(ctx, masterGain, whiteBuf, pinkBuf, 0)).toBe(true);
+      expect(engine.isGraphInitialized()).toBe(true);
+      expect(ctx.filters.length).toBe(1);
+      expect(ctx.gains.length).toBe(2);
+
+      expect(engine.attachGraphIfNeeded(ctx, masterGain, whiteBuf, pinkBuf, 0.5)).toBe(true);
+      expect(ctx.filters.length).toBe(1);
+      expect(ctx.gains.length).toBe(2);
+      expect(ctx.createBufferCalls).toBe(0);
+    });
+  });
+
+  describe('zero allocation guards', () => {
+    it('allocates zero nodes when disabled, volume=0, non-running context, tabHidden, or disposed', () => {
+      const scenarios: ReadonlyArray<{
+        readonly name: string;
+        readonly setup: () => { engine: ProceduralMusicEngine; ctx: MockAudioContext; state: MusicStateInput };
+      }> = [
+        {
+          name: 'disabled',
+          setup: () => ({
+            engine: new ProceduralMusicEngine({ musicEnabled: false }),
+            ctx: createHarness().ctx,
+            state: makeState(),
+          }),
+        },
+        {
+          name: 'volume=0',
+          setup: () => ({
+            engine: new ProceduralMusicEngine({ musicVolume: 0 }),
+            ctx: createHarness().ctx,
+            state: makeState(),
+          }),
+        },
+        {
+          name: 'ctx suspended',
+          setup: () => ({
+            engine: new ProceduralMusicEngine(),
+            ctx: createHarness(48000, 'suspended').ctx,
+            state: makeState(),
+          }),
+        },
+        {
+          name: 'ctx interrupted',
+          setup: () => ({
+            engine: new ProceduralMusicEngine(),
+            ctx: createHarness(48000, 'interrupted').ctx,
+            state: makeState(),
+          }),
+        },
+        {
+          name: 'ctx closed',
+          setup: () => ({
+            engine: new ProceduralMusicEngine(),
+            ctx: createHarness(48000, 'closed').ctx,
+            state: makeState(),
+          }),
+        },
+        {
+          name: 'tabHidden',
+          setup: () => ({
+            engine: new ProceduralMusicEngine(),
+            ctx: createHarness().ctx,
+            state: makeState({ tabHidden: true }),
+          }),
+        },
+        {
+          name: 'disposed',
+          setup: () => {
+            const engine = new ProceduralMusicEngine();
+            engine.dispose();
+            return {
+              engine,
+              ctx: createHarness().ctx,
+              state: makeState(),
+            };
+          },
+        },
+      ];
+
+      for (const scenario of scenarios) {
+        const { engine, ctx, state } = scenario.setup();
+        const masterGain = new MockGainNode('master', ctx.paramOps);
+        const whiteBuf = new MockAudioBuffer(1, 48000, 48000);
+        const pinkBuf = new MockAudioBuffer(1, 48000, 48000);
+
+        stepSimulation(engine, ctx, masterGain, whiteBuf, pinkBuf, state, 0, 0.5);
+
+        expect(ctx.totalCreatedNodes(), `scenario: ${scenario.name}`).toBe(0);
+        expect(ctx.createBufferCalls, `scenario: ${scenario.name}`).toBe(0);
+        expect(engine.isGraphInitialized(), `scenario: ${scenario.name}`).toBe(false);
+        expect(engine.getTelemetry().playing, `scenario: ${scenario.name}`).toBe(false);
+      }
+    });
+  });
+
+  describe('all 9 MusicMode transitions & priority resolution', () => {
+    it('transitions cleanly across all 9 MusicModes and enforces mode priority order', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+      const seenModes = new Set<MusicMode>();
+
+      seenModes.add(engine.getTelemetry().mode); // 'silent'
+
+      let t = 0;
+      const runMode = (state: MusicStateInput, expected: MusicMode, dur = 0.2) => {
+        t = stepSimulation(engine, ctx, masterGain, whiteBuf, pinkBuf, state, t, dur);
+        const tel = engine.getTelemetry();
+        expect(tel.mode).toBe(expected);
+        seenModes.add(tel.mode);
+        return tel;
+      };
+
+      runMode(makeState({ armoryOpen: true }), 'armory');
+      runMode(makeState({ phase: 'intermission' }), 'intermission');
+      runMode(makeState({ phase: 'upgrade' }), 'intermission');
+      runMode(makeState({ phase: 'combat', tide: 3, combatIntensity: 0.4 }), 'combat');
+      runMode(makeState({ phase: 'boss_intro', tide: 5, bossWarningActive: true, bossWarningProgress: 0.5 }), 'boss_warning');
+      runMode(makeState({ phase: 'combat', tide: 5, activeBossId: 'tidebringer-ironspine', activeBossForm: 2 }), 'boss');
+      const detTel = runMode(makeState({ phase: 'combat', tide: 20, activeBossId: 'tidebringer-ashencrown', climaxOutroAct: 'detonation' }), 'climax_outro');
+      expect(detTel.playing).toBe(false);
+      expect(detTel.bpm).toBe(0);
+      const recedeTel = runMode(makeState({ phase: 'victory', tide: 20, climaxOutroAct: 'tide_recede' }), 'climax_outro', 0.4);
+      expect(recedeTel.playing).toBe(true);
+      runMode(makeState({ phase: 'victory', tide: 20, climaxOutroAct: 'settlement' }), 'victory');
+      runMode(makeState({ phase: 'defeat', tide: 8 }), 'defeat');
+
+      // Priority check: armoryOpen overrides boss & victory; tabHidden overrides armoryOpen
+      runMode(makeState({ armoryOpen: true, activeBossId: 'tidebringer-ashencrown', phase: 'victory' }), 'armory');
+      const hiddenTel = runMode(makeState({ armoryOpen: true, tabHidden: true }), 'silent', 0.08);
+      expect(hiddenTel.playing).toBe(false);
+
+      expect(seenModes).toEqual(
+        new Set<MusicMode>([
+          'silent',
+          'armory',
+          'intermission',
+          'combat',
+          'boss_warning',
+          'boss',
+          'climax_outro',
+          'victory',
+          'defeat',
+        ]),
+      );
+    });
+
+    it('attenuates armory mix from ~0.42x to ~0.08x when showcaseOpen is true', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ armoryOpen: true, showcaseOpen: false }), 0);
+      const musicFilter = ctx.filters[0];
+      const musicBus = ctx.gains[1];
+      expect(musicFilter).toBeDefined();
+      expect(musicBus).toBeDefined();
+
+      expect(getLastScheduledValue(musicFilter!.frequency)).toBeCloseTo(420, 0);
+      expect(getLastScheduledValue(musicBus!.gain)).toBeCloseTo(0.5 * 0.42, 3);
+
+      ctx.currentTime = 0.2;
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ armoryOpen: true, showcaseOpen: true }), 0.2);
+      expect(engine.getTelemetry().mode).toBe('armory');
+      expect(getLastScheduledValue(musicBus!.gain)).toBeCloseTo(0.5 * 0.08, 3);
+      expect(getLastScheduledValue(musicFilter!.frequency)).toBeLessThan(420);
+    });
+
+    it('strips percussion in intermission and upgrade phases with ~520Hz LP and ~0.55x mix', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      stepSimulation(engine, ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'intermission' }), 0, 2.0);
+      expect(engine.getTelemetry().mode).toBe('intermission');
+      expect(ctx.bufferSources.length).toBe(0);
+      expect(ctx.oscillators.length).toBeGreaterThan(0);
+
+      const musicFilter = ctx.filters[0]!;
+      const musicBus = ctx.gains[1]!;
+      expect(getLastScheduledValue(musicFilter.frequency)).toBeCloseTo(520, 0);
+      expect(getLastScheduledValue(musicBus.gain)).toBeCloseTo(0.5 * 0.55, 3);
+
+      // Verify upgrade phase also stays percussion-free
+      const beforeNoise = ctx.bufferSources.length;
+      stepSimulation(engine, ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'upgrade' }), 2.04, 1.5);
+      expect(engine.getTelemetry().mode).toBe('intermission');
+      expect(ctx.bufferSources.length).toBe(beforeNoise);
+    });
+
+    it('scales combat BPM (108..124), filter (650..2200Hz), layers with intensity, and dips filter to 480Hz on overheat', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.4 });
+
+      // Tide 1, low intensity -> 108 BPM, 650Hz LP
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ tide: 1, combatIntensity: 0 }), 0);
+      const musicFilter = ctx.filters[0]!;
+      expect(engine.getTelemetry().bpm).toBeCloseTo(108, 2);
+      expect(getLastScheduledValue(musicFilter.frequency)).toBeCloseTo(650, 0);
+
+      // Tide 20, max intensity -> 124 BPM, 2200Hz LP
+      ctx.currentTime = 0.25;
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ tide: 20, combatIntensity: 1 }), 0.25);
+      expect(engine.getTelemetry().bpm).toBeCloseTo(124, 2);
+      expect(getLastScheduledValue(musicFilter.frequency)).toBeCloseTo(2200, 0);
+
+      // Turret overheated -> LP dips to 480Hz
+      ctx.currentTime = 0.5;
+      engine.update(
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ tide: 20, combatIntensity: 1, turretOverheated: true }),
+        0.5,
+      );
+      expect(getLastScheduledValue(musicFilter.frequency)).toBeCloseTo(480, 0);
+
+      // Measure voice density across intensity tiers (Layer 1 < Layer 1+2 < Layer 1+2+3)
+      const countVoicesForIntensity = (intensity: number) => {
+        const h = createHarness();
+        const e = new ProceduralMusicEngine({ musicVolume: 0.4 });
+        stepSimulation(
+          e,
+          h.ctx,
+          h.masterGain,
+          h.whiteBuf,
+          h.pinkBuf,
+          makeState({ tide: 1, combatIntensity: intensity }),
+          0,
+          2.2,
+          0.03,
+        );
+        return h.ctx.oscillators.length + h.ctx.bufferSources.length;
+      };
+
+      const l1 = countVoicesForIntensity(0.1);
+      const l2 = countVoicesForIntensity(0.45);
+      const l3 = countVoicesForIntensity(0.85);
+      expect(l1).toBeGreaterThan(0);
+      expect(l2).toBeGreaterThan(l1);
+      expect(l3).toBeGreaterThan(l2);
+
+      // Layer 2 also activates at tide >= 6 even when combatIntensity < 0.35
+      const hTide6 = createHarness();
+      const eTide6 = new ProceduralMusicEngine({ musicVolume: 0.4 });
+      stepSimulation(
+        eTide6,
+        hTide6.ctx,
+        hTide6.masterGain,
+        hTide6.whiteBuf,
+        hTide6.pinkBuf,
+        makeState({ tide: 6, combatIntensity: 0.1 }),
+        0,
+        2.2,
+        0.03,
+      );
+      expect(hTide6.ctx.oscillators.length + hTide6.ctx.bufferSources.length).toBeGreaterThan(l1);
+    });
+
+    it('keys boss_warning root Hz to approaching Tidebringer tide (T5/T10/T15/T20) and accelerates with progress', () => {
+      const expectedRoots: ReadonlyArray<{ readonly tide: number; readonly rootHz: number }> = [
+        { tide: 5, rootHz: 55.0 },
+        { tide: 10, rootHz: 73.4 },
+        { tide: 15, rootHz: 46.25 },
+        { tide: 20, rootHz: 36.7 },
+      ];
+
+      for (const entry of expectedRoots) {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.4 });
+
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ tide: entry.tide, bossWarningActive: true, bossWarningProgress: 0.1 }),
+          0,
+        );
+        const lowBpm = engine.getTelemetry().bpm;
+        const lowFilter = getLastScheduledValue(ctx.filters[0]!.frequency);
+
+        const sawFreqs = ctx.oscillators
+          .filter((o) => o.type === 'sawtooth')
+          .map((o) => o.frequency.ops[0]?.value ?? 0);
+        expect(sawFreqs.some((hz) => Math.abs(hz - entry.rootHz) < 0.15)).toBe(true);
+
+        ctx.currentTime = 0.25;
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ tide: entry.tide, bossWarningActive: true, bossWarningProgress: 0.9 }),
+          0.25,
+        );
+        const highBpm = engine.getTelemetry().bpm;
+        const highFilter = getLastScheduledValue(ctx.filters[0]!.frequency);
+
+        expect(highBpm).toBeGreaterThan(lowBpm);
+        expect(highFilter).toBeGreaterThan(lowFilter);
+      }
+    });
+
+    it('renders climax_outro detonation duck (0.05x, 0 new voices) and tide_recede D-major dawn pad (146.83/220/293.66/369.99Hz)', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      // Start in Ashencrown boss combat
+      let t = stepSimulation(
+        engine,
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ tide: 20, activeBossId: 'tidebringer-ashencrown', activeBossForm: 3 }),
+        0,
+        0.5,
+      );
+
+      // Enter climax detonation
+      const oscBeforeDet = ctx.oscillators.length;
+      const bufBeforeDet = ctx.bufferSources.length;
+      t = stepSimulation(
+        engine,
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ tide: 20, climaxOutroAct: 'detonation' }),
+        t,
+        0.4,
+      );
+      expect(engine.getTelemetry().mode).toBe('climax_outro');
+      expect(engine.getTelemetry().playing).toBe(false);
+      expect(engine.getTelemetry().activeMusicVoices).toBe(0);
+      expect(ctx.oscillators.length).toBe(oscBeforeDet);
+      expect(ctx.bufferSources.length).toBe(bufBeforeDet);
+      expect(getLastScheduledValue(ctx.gains[1]!.gain)).toBeCloseTo(0.5 * 0.05, 3);
+
+      // Transition into tide_recede dawn harmonic pad
+      const oscBeforeRecede = ctx.oscillators.length;
+      stepSimulation(
+        engine,
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ tide: 20, climaxOutroAct: 'tide_recede' }),
+        t,
+        3.5,
+      );
+      expect(engine.getTelemetry().mode).toBe('climax_outro');
+      expect(engine.getTelemetry().playing).toBe(true);
+
+      const dawnFreqs = ctx.oscillators
+        .slice(oscBeforeRecede)
+        .map((o) => o.frequency.ops[0]?.value ?? 0);
+      for (const expectedHz of [146.83, 220.0, 293.66, 369.99]) {
+        expect(
+          dawnFreqs.some((hz) => Math.abs(hz - expectedHz) < 0.2),
+          `Expected dawn harmonic ${expectedHz}Hz in [${dawnFreqs.join(', ')}]`,
+        ).toBe(true);
+      }
+    });
+
+    it('renders defeat mode with stopped rhythm, lowpass ~380Hz, and descending D-minor decay pad', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.4 });
+
+      stepSimulation(engine, ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'defeat' }), 0, 0.5);
+
+      expect(engine.getTelemetry().mode).toBe('defeat');
+      expect(engine.getTelemetry().bpm).toBe(0);
+      expect(ctx.bufferSources.length).toBe(0);
+      expect(getLastScheduledValue(ctx.filters[0]!.frequency)).toBeCloseTo(380, 0);
+
+      const padFreqs = ctx.oscillators.map((o) => o.frequency.ops[0]?.value ?? 0);
+      expect(padFreqs.length).toBe(5);
+      for (let i = 1; i < padFreqs.length; i += 1) {
+        expect(padFreqs[i]!).toBeLessThan(padFreqs[i - 1]!);
+      }
+      // Verify D minor pitches present (F3 174.61 -> D2 73.42)
+      expect(padFreqs[0]).toBeCloseTo(174.61, 1);
+      expect(padFreqs[padFreqs.length - 1]).toBeCloseTo(73.42, 1);
+
+      // No additional rhythmic notes scheduled while remaining in defeat
+      const countAfterEntry = ctx.oscillators.length;
+      stepSimulation(engine, ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'defeat' }), 0.6, 2.0);
+      expect(ctx.oscillators.length).toBe(countAfterEntry);
+    });
+  });
+
+  describe('4 bespoke Tidebringer boss themes across forms 1 -> 2 -> 3', () => {
+    const bossSpecs: ReadonlyArray<{
+      readonly id: TidebringerId;
+      readonly tide: number;
+      readonly rootHz: number;
+      readonly bpms: readonly [number, number, number];
+    }> = [
+      { id: 'tidebringer-ironspine', tide: 5, rootHz: 55.0, bpms: [118, 124, 132] },
+      { id: 'tidebringer-veilcaster', tide: 10, rootHz: 73.4, bpms: [122, 128, 136] },
+      { id: 'tidebringer-breachfang', tide: 15, rootHz: 46.25, bpms: [132, 140, 148] },
+      { id: 'tidebringer-ashencrown', tide: 20, rootHz: 36.7, bpms: [126, 136, 146] },
+    ];
+
+    it('gives each of the 4 Tidebringers distinct root pitch, exact form BPMs, and monotonically escalating filter & note density from Form 1 -> 2 -> 3', () => {
+      let ashenForm3FilterHz = 0;
+      let maxOtherBossFilterHz = 0;
+
+      for (const boss of bossSpecs) {
+        const densities: number[] = [];
+        const filters: number[] = [];
+
+        for (const form of [1, 2, 3] as const) {
+          const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+          const engine = new ProceduralMusicEngine({ musicVolume: 0.45 });
+
+          // Run 2.4 seconds (~1+ full bar at every boss BPM)
+          stepSimulation(
+            engine,
+            ctx,
+            masterGain,
+            whiteBuf,
+            pinkBuf,
+            makeState({
+              phase: 'combat',
+              tide: boss.tide,
+              activeBossId: boss.id,
+              activeBossForm: form,
+              activeBossHpRatio: 1,
+            }),
+            0,
+            2.4,
+            0.03,
+          );
+
+          const tel = engine.getTelemetry();
+          expect(tel.mode).toBe('boss');
+          expect(tel.bossId).toBe(boss.id);
+          expect(tel.bossForm).toBe(form);
+          expect(tel.bpm).toBe(boss.bpms[form - 1]);
+
+          const filterHz = getLastScheduledValue(ctx.filters[0]!.frequency);
+          filters.push(filterHz);
+
+          const totalNotes = ctx.oscillators.length + ctx.bufferSources.length;
+          densities.push(totalNotes);
+
+          // Confirm boss pitch root appears in oscillator output
+          const oscStartFreqs = ctx.oscillators.map((o) => o.frequency.ops[0]?.value ?? 0);
+          expect(
+            oscStartFreqs.some((hz) => Math.abs(hz - boss.rootHz) < 0.2),
+            `${boss.id} form ${form} should contain root ${boss.rootHz}Hz`,
+          ).toBe(true);
+
+          if (boss.id === 'tidebringer-ashencrown' && form === 3) {
+            ashenForm3FilterHz = filterHz;
+          } else if (filterHz > maxOtherBossFilterHz) {
+            maxOtherBossFilterHz = filterHz;
+          }
+        }
+
+        // Strict monotonic escalation across Form 1 -> 2 -> 3
+        expect(filters[1]!, `${boss.id} filter F2 > F1`).toBeGreaterThan(filters[0]!);
+        expect(filters[2]!, `${boss.id} filter F3 > F2`).toBeGreaterThan(filters[1]!);
+
+        expect(densities[1]!, `${boss.id} density F2 > F1`).toBeGreaterThan(densities[0]!);
+        expect(densities[2]!, `${boss.id} density F3 > F2`).toBeGreaterThan(densities[1]!);
+      }
+
+      // Ashencrown Law 3 reaches widest filter (3200Hz) across all bosses
+      expect(ashenForm3FilterHz).toBeCloseTo(3200, 0);
+      expect(ashenForm3FilterHz).toBeGreaterThan(maxOtherBossFilterHz);
+    });
+
+    it('escalates seamlessly in-place from Form 1 -> Form 2 -> Form 3 on a single live engine instance', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.45 });
+
+      let t = stepSimulation(
+        engine,
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ tide: 5, activeBossId: 'tidebringer-ironspine', activeBossForm: 1 }),
+        0,
+        0.4,
+      );
+      const f1Filter = getLastScheduledValue(ctx.filters[0]!.frequency);
+      expect(engine.getTelemetry().bpm).toBe(118);
+
+      t = stepSimulation(
+        engine,
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ tide: 5, activeBossId: 'tidebringer-ironspine', activeBossForm: 2 }),
+        t,
+        0.4,
+      );
+      const f2Filter = getLastScheduledValue(ctx.filters[0]!.frequency);
+      expect(engine.getTelemetry().bpm).toBe(124);
+      expect(f2Filter).toBeGreaterThan(f1Filter);
+
+      stepSimulation(
+        engine,
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ tide: 5, activeBossId: 'tidebringer-ironspine', activeBossForm: 3 }),
+        t,
+        0.4,
+      );
+      const f3Filter = getLastScheduledValue(ctx.filters[0]!.frequency);
+      expect(engine.getTelemetry().bpm).toBe(132);
+      expect(f3Filter).toBeGreaterThan(f2Filter);
+    });
+  });
+
+  describe('triggerDuck, piecewise-linear transitions, suspend & catchup clamp', () => {
+    it('executes triggerDuck using only AudioParamLike methods with smooth attack, hold, and recovery', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.4 });
+
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState(), 1.0);
+      const duckGainNode = ctx.gains[0]!;
+
+      engine.triggerDuck(0.25, 0.05, 0.2, 0.5, 1.0);
+
+      // Verify exact AudioParamLike op sequence
+      const ops = duckGainNode.gain.ops;
+      const cancelIdx = ops.findIndex((o) => o.op === 'cancelScheduledValues');
+      expect(cancelIdx).toBeGreaterThanOrEqual(0);
+      expect(ops[cancelIdx + 1]).toMatchObject({ op: 'setValueAtTime', value: 1, time: 1.0 });
+      expect(ops[cancelIdx + 2]).toMatchObject({ op: 'linearRampToValueAtTime', value: 0.25, time: 1.05 });
+      expect(ops[cancelIdx + 3]).toMatchObject({ op: 'setValueAtTime', value: 0.25, time: 1.25 });
+      expect(ops[cancelIdx + 4]).toMatchObject({ op: 'linearRampToValueAtTime', value: 1.0, time: 1.75 });
+
+      // Sample telemetry through attack -> hold -> mid-release
+      ctx.currentTime = 1.025;
+      expect(engine.getTelemetry().duckGain).toBeCloseTo(0.625, 3);
+
+      ctx.currentTime = 1.15;
+      expect(engine.getTelemetry().duckGain).toBeCloseTo(0.25, 3);
+
+      ctx.currentTime = 1.5;
+      expect(engine.getTelemetry().duckGain).toBeCloseTo(0.625, 3);
+
+      // Overlapping re-duck mid-release starts smoothly from sampled 0.625 (no click jump to 1.0)
+      const opsBeforeReduck = duckGainNode.gain.ops.length;
+      engine.triggerDuck(0.2, 0.04, 0.1, 0.2, 1.5);
+      const reduckOps = duckGainNode.gain.ops.slice(opsBeforeReduck);
+      expect(reduckOps[0]).toMatchObject({ op: 'cancelScheduledValues', time: 1.5 });
+      expect(reduckOps[1]?.op).toBe('setValueAtTime');
+      expect(reduckOps[1]?.value).toBeCloseTo(0.625, 3);
+      expect(reduckOps[2]).toMatchObject({ op: 'linearRampToValueAtTime', value: 0.2, time: 1.54 });
+
+      ctx.currentTime = 1.54;
+      expect(engine.getTelemetry().duckGain).toBeCloseTo(0.2, 3);
+
+      ctx.currentTime = 1.9;
+      expect(engine.getTelemetry().duckGain).toBeCloseTo(1.0, 3);
+    });
+
+    it('supports pre-initialization triggerDuck and runtime setEnabled / setVolume toggling', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      // Trigger duck before graph is lazily created
+      engine.triggerDuck(0.3, 0.05, 0.2, 0.4, 0);
+      expect(engine.isGraphInitialized()).toBe(false);
+
+      ctx.currentTime = 0.05;
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState(), 0.05);
+      expect(engine.isGraphInitialized()).toBe(true);
+      expect(engine.getTelemetry().duckGain).toBeCloseTo(0.3, 3);
+
+      // Disable mid-playback -> stops voices, ramps bus to 0, allocates 0 nodes while disabled
+      engine.setEnabled(false);
+      expect(engine.isEnabled()).toBe(false);
+      expect(engine.getTelemetry().activeMusicVoices).toBe(0);
+      expect(getLastScheduledValue(ctx.gains[1]!.gain)).toBe(0);
+      const countWhileDisabled = ctx.totalCreatedNodes();
+      stepSimulation(engine, ctx, masterGain, whiteBuf, pinkBuf, makeState(), 0.2, 0.3);
+      expect(ctx.totalCreatedNodes()).toBe(countWhileDisabled);
+
+      // Re-enable -> smoothly resumes playback
+      engine.setEnabled(true);
+      expect(engine.isEnabled()).toBe(true);
+      stepSimulation(engine, ctx, masterGain, whiteBuf, pinkBuf, makeState(), 0.6, 0.25);
+      expect(engine.getTelemetry().playing).toBe(true);
+      expect(ctx.totalCreatedNodes()).toBeGreaterThan(countWhileDisabled);
+
+      // Volume=0 silences; raising volume resumes cleanly
+      engine.setVolume(0);
+      expect(engine.getTelemetry().playing).toBe(false);
+      expect(engine.getTelemetry().activeMusicVoices).toBe(0);
+      const countAtZeroVol = ctx.totalCreatedNodes();
+      stepSimulation(engine, ctx, masterGain, whiteBuf, pinkBuf, makeState(), 1.0, 0.2);
+      expect(ctx.totalCreatedNodes()).toBe(countAtZeroVol);
+
+      engine.setVolume(0.4);
+      stepSimulation(engine, ctx, masterGain, whiteBuf, pinkBuf, makeState(), 1.3, 0.25);
+      expect(engine.getTelemetry().playing).toBe(true);
+      expect(ctx.totalCreatedNodes()).toBeGreaterThan(countAtZeroVol);
+    });
+
+    it('suspends cleanly on tabHidden and clamps 30s time jumps without a note storm', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.45 });
+      const bossState = makeState({
+        tide: 15,
+        activeBossId: 'tidebringer-breachfang',
+        activeBossForm: 3,
+      });
+
+      stepSimulation(engine, ctx, masterGain, whiteBuf, pinkBuf, bossState, 0, 0.4);
+      expect(engine.getTelemetry().playing).toBe(true);
+
+      // 1) 30-second frame stall while active -> catchup clamp prevents note storm!
+      const nodesBeforeStall = ctx.oscillators.length + ctx.bufferSources.length;
+      ctx.currentTime = 30.5;
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, bossState, 30.5);
+      const nodesAfterStall = ctx.oscillators.length + ctx.bufferSources.length;
+      const spawnedOnJump = nodesAfterStall - nodesBeforeStall;
+      // At most 1-2 steps (<= 6 voices), NEVER ~300 steps (~800 voices)
+      expect(spawnedOnJump).toBeGreaterThan(0);
+      expect(spawnedOnJump).toBeLessThanOrEqual(8);
+
+      // 2) Tab hidden -> suspends, stops active voices, ramps bus gain to 0, spawns 0 new voices
+      const nodesBeforeHide = ctx.oscillators.length + ctx.bufferSources.length;
+      ctx.currentTime = 30.6;
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ ...bossState, tabHidden: true }), 30.6);
+      expect(engine.getTelemetry().playing).toBe(false);
+      expect(engine.getTelemetry().activeMusicVoices).toBe(0);
+      expect(getLastScheduledValue(ctx.gains[1]!.gain)).toBe(0);
+      expect(ctx.oscillators.length + ctx.bufferSources.length).toBe(nodesBeforeHide);
+
+      // 3) Tab returns 30 seconds later -> resumes cleanly with no note storm
+      ctx.currentTime = 60.6;
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, bossState, 60.6);
+      expect(engine.getTelemetry().playing).toBe(true);
+      const spawnedOnResume = ctx.oscillators.length + ctx.bufferSources.length - nodesBeforeHide;
+      expect(spawnedOnResume).toBeGreaterThan(0);
+      expect(spawnedOnResume).toBeLessThanOrEqual(8);
+    });
+  });
+
+  describe('voice cap (MAX_MUSIC_VOICES = 8), onended cleanup, reset & dispose', () => {
+    it('enforces MAX_MUSIC_VOICES = 8 hard cap at all times and cleans up all nodes on onended', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      const heavyState = makeState({
+        tide: 20,
+        activeBossId: 'tidebringer-ashencrown',
+        activeBossForm: 3,
+      });
+
+      let peakActive = 0;
+      let t = 0;
+      while (t <= 3.0) {
+        ctx.currentTime = t;
+        engine.update(ctx, masterGain, whiteBuf, pinkBuf, heavyState, t);
+        const active = engine.getTelemetry().activeMusicVoices;
+        if (active > peakActive) {
+          peakActive = active;
+        }
+        expect(active).toBeLessThanOrEqual(MAX_MUSIC_VOICES);
+        t += 0.025;
+      }
+      expect(peakActive).toBeGreaterThan(0);
+      expect(peakActive).toBeLessThanOrEqual(MAX_MUSIC_VOICES);
+
+      // Fire onended on every created source and verify full node disconnection
+      for (const osc of ctx.oscillators) {
+        osc.triggerEnded();
+      }
+      for (const src of ctx.bufferSources) {
+        src.triggerEnded();
+      }
+      expect(engine.getTelemetry().activeMusicVoices).toBe(0);
+
+      for (const osc of ctx.oscillators) {
+        expect(osc.disconnectCount).toBeGreaterThanOrEqual(1);
+        expect(osc.onended).toBeNull();
+      }
+      for (const src of ctx.bufferSources) {
+        expect(src.disconnectCount).toBeGreaterThanOrEqual(1);
+        expect(src.onended).toBeNull();
+      }
+      // Every voice gain node (gains[2..]) and voice filter node (filters[1..]) disconnected
+      for (const g of ctx.gains.slice(2)) {
+        expect(g.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+      for (const f of ctx.filters.slice(1)) {
+        expect(f.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+    });
+
+    it('reset() clears voices & sequencer state without tearing down bus graph, while dispose() stops and disconnects everything', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.45 });
+
+      stepSimulation(
+        engine,
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ tide: 10, activeBossId: 'tidebringer-veilcaster', activeBossForm: 2 }),
+        0,
+        0.4,
+      );
+      engine.triggerDuck(0.2, 0.02, 0.5, 0.5, 0.4);
+      expect(engine.getTelemetry().activeMusicVoices).toBeGreaterThan(0);
+
+      engine.reset();
+      expect(engine.isGraphInitialized()).toBe(true);
+      expect(engine.getTelemetry().activeMusicVoices).toBe(0);
+      expect(engine.getTelemetry().mode).toBe('silent');
+      expect(engine.getTelemetry().duckGain).toBe(1);
+
+      // Resume playing after reset
+      stepSimulation(engine, ctx, masterGain, whiteBuf, pinkBuf, makeState({ combatIntensity: 0.8 }), 1.0, 0.3);
+      expect(engine.getTelemetry().activeMusicVoices).toBeGreaterThan(0);
+
+      const musicFilter = ctx.filters[0]!;
+      const musicDuckGain = ctx.gains[0]!;
+      const musicBus = ctx.gains[1]!;
+
+      engine.dispose();
+      // Idempotent second dispose
+      engine.dispose();
+
+      expect(engine.isGraphInitialized()).toBe(false);
+      expect(engine.getTelemetry().playing).toBe(false);
+      expect(engine.getTelemetry().activeMusicVoices).toBe(0);
+
+      expect(musicFilter.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(musicDuckGain.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(musicBus.disconnectCount).toBeGreaterThanOrEqual(1);
+
+      for (const osc of ctx.oscillators) {
+        expect(osc.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+      for (const src of ctx.bufferSources) {
+        expect(src.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+
+      // Post-dispose updates allocate 0 nodes
+      const totalAfterDispose = ctx.totalCreatedNodes();
+      stepSimulation(engine, ctx, masterGain, whiteBuf, pinkBuf, makeState(), 2.0, 0.4);
+      expect(ctx.totalCreatedNodes()).toBe(totalAfterDispose);
+    });
+  });
+
+  describe('ADR exponential ramp iron law, malformed inputs & extreme sample rates', () => {
+    it('strictly obeys ADR exponential ramp iron law and peakGain <= 0.14 across every mode & boss form', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      const states: readonly MusicStateInput[] = [
+        makeState({ armoryOpen: true }),
+        makeState({ phase: 'intermission' }),
+        makeState({ phase: 'combat', tide: 1, combatIntensity: 0.1 }),
+        makeState({ phase: 'combat', tide: 8, combatIntensity: 0.5 }),
+        makeState({ phase: 'combat', tide: 16, combatIntensity: 0.9, turretOverheated: true }),
+        makeState({ phase: 'boss_intro', tide: 5, bossWarningActive: true, bossWarningProgress: 0.8 }),
+        makeState({ tide: 5, activeBossId: 'tidebringer-ironspine', activeBossForm: 1 }),
+        makeState({ tide: 5, activeBossId: 'tidebringer-ironspine', activeBossForm: 2 }),
+        makeState({ tide: 5, activeBossId: 'tidebringer-ironspine', activeBossForm: 3 }),
+        makeState({ tide: 10, activeBossId: 'tidebringer-veilcaster', activeBossForm: 1 }),
+        makeState({ tide: 10, activeBossId: 'tidebringer-veilcaster', activeBossForm: 2 }),
+        makeState({ tide: 10, activeBossId: 'tidebringer-veilcaster', activeBossForm: 3 }),
+        makeState({ tide: 15, activeBossId: 'tidebringer-breachfang', activeBossForm: 1 }),
+        makeState({ tide: 15, activeBossId: 'tidebringer-breachfang', activeBossForm: 2 }),
+        makeState({ tide: 15, activeBossId: 'tidebringer-breachfang', activeBossForm: 3 }),
+        makeState({ tide: 20, activeBossId: 'tidebringer-ashencrown', activeBossForm: 1 }),
+        makeState({ tide: 20, activeBossId: 'tidebringer-ashencrown', activeBossForm: 2 }),
+        makeState({ tide: 20, activeBossId: 'tidebringer-ashencrown', activeBossForm: 3 }),
+        makeState({ tide: 20, climaxOutroAct: 'detonation' }),
+        makeState({ tide: 20, climaxOutroAct: 'tide_recede' }),
+        makeState({ phase: 'victory', tide: 20, climaxOutroAct: 'settlement' }),
+        makeState({ phase: 'defeat', tide: 12 }),
+      ];
+
+      let t = 0;
+      for (const s of states) {
+        t = stepSimulation(engine, ctx, masterGain, whiteBuf, pinkBuf, s, t, 0.35, 0.04);
+      }
+
+      assertAllVoiceEnvelopesValid(ctx);
+      expect(ctx.createBufferCalls).toBe(0);
+    });
+
+    it('handles NaN, Infinity, negative values, real & null buffers, extreme sample rates (8000 / 96000), and normal playback recovery after nowSec = 1e18', () => {
+      for (const sampleRate of [8000, 96000]) {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness(sampleRate);
+        const engine = new ProceduralMusicEngine({
+          musicVolume: Number.NaN,
+          seed: Number.POSITIVE_INFINITY,
+        });
+
+        expect(engine.getVolume()).toBe(DEFAULT_MUSIC_VOLUME);
+        expect(engine.setVolume(Number.NaN)).toBe(DEFAULT_MUSIC_VOLUME);
+        expect(engine.setVolume(-2)).toBe(0);
+        expect(engine.setVolume(5)).toBe(1);
+        expect(engine.setVolume(0.5)).toBe(0.5);
+
+        const malformedState = {
+          phase: 'combat' as const,
+          tide: Number.NaN,
+          armoryOpen: false,
+          showcaseOpen: false,
+          bossWarningActive: false,
+          bossWarningProgress: Number.POSITIVE_INFINITY,
+          activeBossId: 'tidebringer-ashencrown' as TidebringerId,
+          activeBossForm: 99 as unknown as 1 | 2 | 3,
+          activeBossHpRatio: -10,
+          combatIntensity: Number.NEGATIVE_INFINITY,
+          turretOverheated: false,
+          climaxOutroAct: 'idle' as const,
+          tabHidden: false,
+        };
+
+        // Pass null buffers + real whiteBuf/pinkBuf + extreme/malformed timestamps
+        engine.update(ctx, masterGain, null, null, malformedState, Number.NaN);
+        engine.update(ctx, masterGain, whiteBuf, pinkBuf, malformedState, -100);
+        engine.update(ctx, masterGain, whiteBuf, pinkBuf, malformedState, Number.POSITIVE_INFINITY);
+        engine.update(ctx, masterGain, whiteBuf, pinkBuf, malformedState, 1e18);
+        engine.triggerDuck(Number.NaN, -5, Number.POSITIVE_INFINITY, 0, Number.NaN);
+
+        // Verify normal playback and getTelemetry() recover completely after nowSec = 1e18
+        const oscBeforeRecover = ctx.oscillators.length;
+        ctx.currentTime = 2.0;
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 10, combatIntensity: 0.9 }),
+          2.0,
+        );
+        ctx.currentTime = 2.04;
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 10, combatIntensity: 0.9 }),
+          2.04,
+        );
+
+        const tel = engine.getTelemetry();
+        expect(tel.playing).toBe(true);
+        expect(tel.mode).toBe('combat');
+        expect(tel.activeMusicVoices).toBeGreaterThan(0);
+        expect(tel.duckGain).toBeCloseTo(1.0, 3);
+        expect(ctx.oscillators.length).toBeGreaterThan(oscBeforeRecover);
+
+        // Ensure setVolume after 1e18 recovery schedules at current ~2.04s timeline, not 1 year ahead
+        engine.setVolume(0.6);
+        const lastBusOp = ctx.gains[1]!.gain.ops[ctx.gains[1]!.gain.ops.length - 1]!;
+        expect(lastBusOp.time).toBeLessThan(10);
+
+        const maxAllowedHz = Math.min(20000, sampleRate * 0.45);
+        for (const osc of ctx.oscillators) {
+          for (const op of osc.frequency.ops) {
+            expect(Number.isFinite(op.value)).toBe(true);
+            expect(op.value).toBeGreaterThanOrEqual(20);
+            expect(op.value).toBeLessThanOrEqual(maxAllowedHz + 1e-6);
+          }
+        }
+        for (const flt of ctx.filters) {
+          for (const op of flt.frequency.ops) {
+            if (op.op !== 'cancelScheduledValues') {
+              expect(Number.isFinite(op.value)).toBe(true);
+              expect(op.value).toBeGreaterThanOrEqual(20);
+              expect(op.value).toBeLessThanOrEqual(maxAllowedHz + 1e-6);
+            }
+          }
+        }
+
+        expect(ctx.bufferSources.length).toBeGreaterThan(0);
+        assertAllVoiceEnvelopesValid(ctx);
+      }
+    });
+
+    it('produces deterministic buffer offsets and schedules for identical seeds', () => {
+      const runWithSeed = (seed: number) => {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ seed, musicVolume: 0.4 });
+        stepSimulation(
+          engine,
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ tide: 12, combatIntensity: 0.9 }),
+          0,
+          1.2,
+          0.03,
+        );
+        return {
+          offsets: ctx.bufferSources.map((s) => s.startOffset),
+          freqs: ctx.oscillators.map((o) => o.frequency.ops[0]?.value),
+        };
+      };
+
+      const a = runWithSeed(1337);
+      const b = runWithSeed(1337);
+      expect(a.offsets.length).toBeGreaterThan(0);
+      expect(a).toEqual(b);
+    });
+
+    it('degrades gracefully without leaking nodes when oscillator start throws', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const origCreateOsc = ctx.createOscillator.bind(ctx);
+      ctx.createOscillator = () => {
+        const osc = origCreateOsc() as MockOscillatorNode;
+        osc.start = () => {
+          throw new Error('simulated Web Audio start failure');
+        };
+        return osc;
+      };
+
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.4 });
+      expect(() => {
+        engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'intermission' }), 0);
+      }).not.toThrow();
+
+      expect(engine.getTelemetry().activeMusicVoices).toBe(0);
+      for (const osc of ctx.oscillators) {
+        expect(osc.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+      for (const g of ctx.gains.slice(2)) {
+        expect(g.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+    });
+  });
+
+  describe('Red-Team R1 regression & edge coverage (P1-1..P2-3)', () => {
+    it('[P1-1] recovers cleanly from backwards clock resets in update(), getTelemetry(), setVolume(), and reset()', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      // Advance normally to t = 50s with active duck
+      stepSimulation(engine, ctx, masterGain, whiteBuf, pinkBuf, makeState({ combatIntensity: 0.7 }), 50.0, 0.4);
+      engine.triggerDuck(0.25, 0.05, 1.0, 1.0, 50.4);
+      expect(engine.getTelemetry().activeMusicVoices).toBeGreaterThan(0);
+
+      // Clock jumps backwards from ~50.4s -> 1.0s
+      const oscCountBeforeReset = ctx.oscillators.length;
+      ctx.currentTime = 1.0;
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ combatIntensity: 0.7 }), 1.0);
+
+      // New voices should be scheduled around t = 1.0s, and getTelemetry() must NOT kill them
+      const newOscs = ctx.oscillators.slice(oscCountBeforeReset);
+      expect(newOscs.length).toBeGreaterThan(0);
+      expect(newOscs[0]!.startedAt).toBeGreaterThanOrEqual(1.0);
+      expect(newOscs[0]!.startedAt).toBeLessThan(2.0);
+
+      const tel = engine.getTelemetry();
+      expect(tel.playing).toBe(true);
+      expect(tel.activeMusicVoices).toBeGreaterThan(0);
+      expect(tel.duckGain).toBeCloseTo(1.0, 3);
+
+      // setVolume() must schedule ramps at ~1.0s, NOT latched at 50.4s
+      const opsBeforeVol = ctx.gains[1]!.gain.ops.length;
+      engine.setVolume(0.7);
+      const volOps = ctx.gains[1]!.gain.ops.slice(opsBeforeVol);
+      expect(volOps.length).toBeGreaterThan(0);
+      for (const op of volOps) {
+        expect(op.time).toBeLessThan(2.0);
+      }
+
+      // reset() resets lastUpdateNowSec to sanitized ctx.currentTime (or 0 when unattached)
+      ctx.currentTime = 0.25;
+      engine.reset();
+      engine.setVolume(0.5);
+      const resetVolOp = ctx.gains[1]!.gain.ops[ctx.gains[1]!.gain.ops.length - 1]!;
+      expect(resetVolOp.time).toBeLessThan(1.0);
+
+      // Unattached engine reset resets clock to 0
+      const unattached = new ProceduralMusicEngine({ musicVolume: 0.5 });
+      unattached.triggerDuck(0.3, 0.05, 0.5, 0.5, 100);
+      unattached.reset();
+      expect(unattached.getTelemetry().duckGain).toBe(1);
+    });
+
+    it('[P1-1] switches audio contexts cleanly (ctx1 -> ctx2) and rolls back with zero stale refs when re-attach throws', () => {
+      const h1 = createHarness();
+      const h2 = createHarness();
+      const hFail = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      // Run on ctx1 up to t = 40s with active duck
+      stepSimulation(engine, h1.ctx, h1.masterGain, h1.whiteBuf, h1.pinkBuf, makeState({ combatIntensity: 0.8 }), 40.0, 0.3);
+      engine.triggerDuck(0.2, 0.05, 2.0, 2.0, 40.3);
+      expect(engine.isGraphInitialized()).toBe(true);
+      const ctx1Filter = h1.ctx.filters[0]!;
+      const ctx1Duck = h1.ctx.gains[0]!;
+      const ctx1Bus = h1.ctx.gains[1]!;
+
+      // Switch to ctx2 starting at t = 0.0s
+      h2.ctx.currentTime = 0;
+      stepSimulation(engine, h2.ctx, h2.masterGain, h2.whiteBuf, h2.pinkBuf, makeState({ combatIntensity: 0.8 }), 0, 0.25);
+
+      // Old ctx1 nodes must be disconnected and old voices stopped
+      expect(ctx1Filter.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(ctx1Duck.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(ctx1Bus.disconnectCount).toBeGreaterThanOrEqual(1);
+      for (const osc of h1.ctx.oscillators) {
+        expect(osc.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+
+      // New ctx2 must be playing with fresh duckGain = 1 and timestamps near 0s (no leaked 40s state)
+      expect(engine.isGraphInitialized()).toBe(true);
+      const tel2 = engine.getTelemetry();
+      expect(tel2.playing).toBe(true);
+      expect(tel2.activeMusicVoices).toBeGreaterThan(0);
+      expect(tel2.duckGain).toBeCloseTo(1.0, 3);
+      expect(h2.ctx.oscillators.length).toBeGreaterThan(0);
+      expect(h2.ctx.oscillators[0]!.startedAt).toBeLessThan(1.0);
+
+      // Failing re-attach (ctx2 -> hFail where createGain throws on bus creation) must leave zero stale refs
+      let gainCalls = 0;
+      const origCreateGain = hFail.ctx.createGain.bind(hFail.ctx);
+      hFail.ctx.createGain = () => {
+        gainCalls += 1;
+        if (gainCalls === 2) {
+          throw new Error('simulated bus gain creation failure');
+        }
+        return origCreateGain();
+      };
+
+      const ctx2Filter = h2.ctx.filters[0]!;
+      const ctx2Bus = h2.ctx.gains[1]!;
+      expect(engine.attachGraphIfNeeded(hFail.ctx, hFail.masterGain, hFail.whiteBuf, hFail.pinkBuf, 0)).toBe(false);
+
+      // Old ctx2 graph torn down, partial hFail nodes rolled back, zero stale refs
+      expect(ctx2Filter.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(ctx2Bus.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(hFail.ctx.filters[0]?.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(hFail.ctx.gains[0]?.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(engine.isGraphInitialized()).toBe(false);
+      expect(engine.getTelemetry().playing).toBe(false);
+      expect(engine.getTelemetry().activeMusicVoices).toBe(0);
+
+      // Subsequent setVolume must NOT touch old ctx2 bus (zero stale ctx/bus reference)
+      const ctx2BusOpsBefore = ctx2Bus.gain.ops.length;
+      engine.setVolume(0.2);
+      expect(ctx2Bus.gain.ops.length).toBe(ctx2BusOpsBefore);
+    });
+
+    it('[P1-2] preserves stopTime > endTime > safeStart and gain/source start alignment at extreme timestamps (1e18)', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      // Armory step 0 spawns tone + pink noise; combat step 0 spawns tone + filtered tone
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ armoryOpen: true }), 1e18);
+      engine.update(
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ phase: 'combat', tide: 16, combatIntensity: 0.95 }),
+        1e18,
+      );
+
+      expect(ctx.oscillators.length).toBeGreaterThan(0);
+      expect(ctx.bufferSources.length).toBeGreaterThan(0);
+      expect(ctx.filters.length).toBeGreaterThan(1);
+      for (const osc of ctx.oscillators) {
+        expect(osc.stoppedAt!).toBeGreaterThan(osc.startedAt!);
+        const g = findVoiceGainNode(osc)!;
+        expect(g.gain.ops[0]!.time).toBe(osc.startedAt);
+        const tailTime = g.gain.ops[g.gain.ops.length - 1]!.time;
+        expect(tailTime).toBeGreaterThan(osc.startedAt!);
+        expect(osc.stoppedAt!).toBeGreaterThan(tailTime);
+      }
+      for (const src of ctx.bufferSources) {
+        expect(src.stoppedAt!).toBeGreaterThan(src.startedAt!);
+        const g = findVoiceGainNode(src)!;
+        expect(g.gain.ops[0]!.time).toBe(src.startedAt);
+        const tailTime = g.gain.ops[g.gain.ops.length - 1]!.time;
+        expect(tailTime).toBeGreaterThan(src.startedAt!);
+        expect(src.stoppedAt!).toBeGreaterThan(tailTime);
+      }
+      assertAllVoiceEnvelopesValid(ctx);
+    });
+
+    it('[P1-3] maps endless Warden IDs/names, Chinese canonical names, and legacy aliases, rejects unknown strings, and honors activeBossId in boss_warning', () => {
+      const aliasCases: ReadonlyArray<{
+        readonly input: string;
+        readonly expectedId: TidebringerId;
+        readonly expectedRootHz: number;
+      }> = [
+        { input: 'ash_warden_1', expectedId: 'tidebringer-ironspine', expectedRootHz: 55.0 },
+        { input: '裂灰执潮者', expectedId: 'tidebringer-ironspine', expectedRootHz: 55.0 },
+        { input: '执潮者 · 铁脊', expectedId: 'tidebringer-ironspine', expectedRootHz: 55.0 },
+        { input: 'ash_warden_2', expectedId: 'tidebringer-veilcaster', expectedRootHz: 73.4 },
+        { input: '焦铁执潮者', expectedId: 'tidebringer-veilcaster', expectedRootHz: 73.4 },
+        { input: '执潮者 · 灰幕', expectedId: 'tidebringer-veilcaster', expectedRootHz: 73.4 },
+        { input: 'tidebringer-slagcore', expectedId: 'tidebringer-veilcaster', expectedRootHz: 73.4 },
+        { input: 'ash_warden_3', expectedId: 'tidebringer-breachfang', expectedRootHz: 46.25 },
+        { input: '蚀骨执潮者', expectedId: 'tidebringer-breachfang', expectedRootHz: 46.25 },
+        { input: '执潮者 · 蚀壁', expectedId: 'tidebringer-breachfang', expectedRootHz: 46.25 },
+        { input: 'tidebringer-abyssal', expectedId: 'tidebringer-breachfang', expectedRootHz: 46.25 },
+        { input: 'ash_warden_4', expectedId: 'tidebringer-ashencrown', expectedRootHz: 36.7 },
+        { input: '烬渊执潮者', expectedId: 'tidebringer-ashencrown', expectedRootHz: 36.7 },
+        { input: '执潮者 · 终烬', expectedId: 'tidebringer-ashencrown', expectedRootHz: 36.7 },
+        { input: 'tidebringer-sovereign', expectedId: 'tidebringer-ashencrown', expectedRootHz: 36.7 },
+      ];
+
+      for (const tc of aliasCases) {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.45 });
+        stepSimulation(
+          engine,
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 25, activeBossId: tc.input, activeBossForm: 1 }),
+          0,
+          0.6,
+        );
+        const tel = engine.getTelemetry();
+        expect(tel.mode, `alias ${tc.input}`).toBe('boss');
+        expect(tel.bossId, `alias ${tc.input}`).toBe(tc.expectedId);
+
+        const freqs = ctx.oscillators.map((o) => o.frequency.ops[0]?.value ?? 0);
+        expect(
+          freqs.some((hz) => Math.abs(hz - tc.expectedRootHz) < 0.2),
+          `alias ${tc.input} should play root ${tc.expectedRootHz}Hz`,
+        ).toBe(true);
+      }
+
+      // Empty or unrecognized strings MUST return null (stay in combat, NEVER default to Ironspine)
+      for (const unknownId of ['', '   ', 'unknown-enemy', 'ash_warden_99', 'random-mob']) {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.45 });
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 5, activeBossId: unknownId }),
+          0,
+        );
+        const tel = engine.getTelemetry();
+        expect(tel.mode, `unknown "${unknownId}"`).toBe('combat');
+        expect(tel.bossId, `unknown "${unknownId}"`).toBeNull();
+      }
+
+      // boss_warning / boss_intro MUST honor explicit activeBossId BEFORE tide bucketing
+      // e.g. tide=5 (normally Ironspine 55Hz) with activeBossId='tidebringer-breachfang' -> 46.25Hz!
+      // and tide=25 (normally Ashencrown 36.7Hz) with activeBossId='ash_warden_1' -> 55.0Hz!
+      const warningOverrides: ReadonlyArray<{
+        readonly tide: number;
+        readonly activeBossId: string;
+        readonly expectedRootHz: number;
+      }> = [
+        { tide: 5, activeBossId: 'tidebringer-breachfang', expectedRootHz: 46.25 },
+        { tide: 5, activeBossId: '烬渊执潮者', expectedRootHz: 36.7 },
+        { tide: 25, activeBossId: 'ash_warden_1', expectedRootHz: 55.0 },
+        { tide: 20, activeBossId: '焦铁执潮者', expectedRootHz: 73.4 },
+      ];
+
+      for (const wo of warningOverrides) {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.45 });
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({
+            phase: 'boss_intro',
+            tide: wo.tide,
+            bossWarningActive: true,
+            bossWarningProgress: 0.3,
+            activeBossId: wo.activeBossId,
+          }),
+          0,
+        );
+        expect(engine.getTelemetry().mode).toBe('boss_warning');
+        const sawFreqs = ctx.oscillators
+          .filter((o) => o.type === 'sawtooth')
+          .map((o) => o.frequency.ops[0]?.value ?? 0);
+        expect(
+          sawFreqs.some((hz) => Math.abs(hz - wo.expectedRootHz) < 0.15),
+          `boss_warning override (${wo.tide}, ${wo.activeBossId}) expected ${wo.expectedRootHz}Hz in [${sawFreqs.join(', ')}]`,
+        ).toBe(true);
+      }
+    });
+
+    it('[P2-1] prevents step stacking on 240ms frame hitches so at most one catch-up step triggers at safeNow', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.45 });
+      // Breachfang F3 = 148 BPM -> stepDurationSec ≈ 0.10135s
+      const state = makeState({
+        phase: 'combat',
+        tide: 15,
+        activeBossId: 'tidebringer-breachfang',
+        activeBossForm: 3,
+      });
+      const stepDur = 60 / 148 / 4;
+
+      // Steady start up to t = 0.50s
+      stepSimulation(engine, ctx, masterGain, whiteBuf, pinkBuf, state, 0, 0.5, 0.025);
+      const oscBeforeHitch = ctx.oscillators.length;
+
+      // Simulate a 240ms hitch (< MUSIC_CATCHUP_CLAMP_SEC = 0.25s, > 2x stepDurationSec)
+      const hitchNow = 0.74;
+      ctx.currentTime = hitchNow;
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, state, hitchNow);
+
+      const hitchedOscs = ctx.oscillators.slice(oscBeforeHitch);
+      expect(hitchedOscs.length).toBeGreaterThan(0);
+
+      // Extract unique step timestamps scheduled during the hitch recovery
+      const uniqueTimes = Array.from(
+        new Set(hitchedOscs.map((o) => Number((o.startedAt ?? -1).toFixed(5)))),
+      ).sort((a, b) => a - b);
+
+      // Check voices at hitchNow: at most 1 step's worth of oscillators (<= 3 per step in Breachfang F3),
+      // NEVER 2 or 3 stacked steps (which would be 6+ oscillators all starting at exact hitchNow).
+      const oscsAtHitchNow = hitchedOscs.filter(
+        (o) => Math.abs((o.startedAt ?? -1) - hitchNow) < 1e-4,
+      );
+      expect(oscsAtHitchNow.length).toBeLessThanOrEqual(3);
+
+      // Subsequent scheduled steps must be spaced by ~stepDurationSec
+      for (let i = 1; i < uniqueTimes.length; i += 1) {
+        expect(uniqueTimes[i]! - uniqueTimes[i - 1]!).toBeCloseTo(stepDur, 3);
+      }
+    });
+
+    it('[P2-2] fades live voices smoothly over 5ms on mute/disable/suspend/detonation/preemption and cleans up closed contexts', () => {
+      const verifySmoothFade = (
+        label: string,
+        triggerStop: (
+          engine: ProceduralMusicEngine,
+          ctx: MockAudioContext,
+          masterGain: MockGainNode,
+          whiteBuf: MockAudioBuffer,
+          pinkBuf: MockAudioBuffer,
+          now: number,
+        ) => void,
+      ) => {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+        stepSimulation(
+          engine,
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 5, activeBossId: 'tidebringer-ironspine', activeBossForm: 1 }),
+          0,
+          0.2,
+          0.02,
+        );
+        expect(engine.getTelemetry().activeMusicVoices, label).toBeGreaterThan(0);
+
+        const stopNow = 0.22;
+        ctx.currentTime = stopNow;
+        triggerStop(engine, ctx, masterGain, whiteBuf, pinkBuf, stopNow);
+
+        // Synchronous activeMusicVoices accounting drops immediately to 0
+        expect(engine.getTelemetry().activeMusicVoices, `${label} sync count`).toBe(0);
+
+        // At least one previously live voice must have a 5ms linear fade to 0 and stop at stopNow + 0.008
+        const fadedGains = ctx.gains.slice(2).filter((g) => {
+          const ops = g.gain.ops;
+          const last = ops[ops.length - 1];
+          const prev = ops[ops.length - 2];
+          const cancel = ops[ops.length - 3];
+          return (
+            cancel?.op === 'cancelScheduledValues' &&
+            prev?.op === 'setValueAtTime' &&
+            last?.op === 'linearRampToValueAtTime' &&
+            last.value === 0 &&
+            Math.abs(last.time - prev.time - 0.005) < 1e-5
+          );
+        });
+        expect(fadedGains.length, `${label} should schedule 5ms linear fade-out`).toBeGreaterThan(0);
+        const stoppedWithPad = ctx.oscillators.some(
+          (o) => o.stoppedAt !== null && Math.abs(o.stoppedAt - (stopNow + 0.008)) < 1e-5,
+        );
+        expect(stoppedWithPad, `${label} should schedule source.stop(now + 0.008)`).toBe(true);
+
+        // Firing onended disconnects fading voices cleanly
+        for (const osc of ctx.oscillators) {
+          osc.triggerEnded();
+        }
+        for (const src of ctx.bufferSources) {
+          src.triggerEnded();
+        }
+        for (const g of ctx.gains.slice(2)) {
+          expect(g.disconnectCount, `${label} gain disconnect`).toBeGreaterThanOrEqual(1);
+        }
+        assertAllVoiceEnvelopesValid(ctx);
+      };
+
+      verifySmoothFade('setVolume(0)', (engine) => engine.setVolume(0));
+      verifySmoothFade('setEnabled(false)', (engine) => engine.setEnabled(false));
+      verifySmoothFade('suspend()', (engine, _ctx, _m, _w, _p, now) => engine.suspend(now));
+      verifySmoothFade('climax_outro detonation', (engine, ctx, m, w, p, now) =>
+        engine.update(ctx, m, w, p, makeState({ tide: 20, climaxOutroAct: 'detonation' }), now),
+      );
+
+      // Voice preemption in ensureVoiceSlot() also uses 5ms fade-out
+      {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+        stepSimulation(
+          engine,
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ tide: 20, activeBossId: 'tidebringer-ashencrown', activeBossForm: 3 }),
+          0,
+          1.2,
+          0.02,
+        );
+        const preemptedFades = ctx.gains.slice(2).filter((g) =>
+          g.gain.ops.some((op) => op.op === 'cancelScheduledValues'),
+        );
+        expect(preemptedFades.length).toBeGreaterThan(0);
+        assertAllVoiceEnvelopesValid(ctx);
+      }
+
+      // Closed context: isGraphInitialized() returns false & update() releases stale activeVoices immediately
+      {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+        stepSimulation(engine, ctx, masterGain, whiteBuf, pinkBuf, makeState({ combatIntensity: 0.8 }), 0, 0.25);
+        expect(engine.isGraphInitialized()).toBe(true);
+        expect(engine.getTelemetry().activeMusicVoices).toBeGreaterThan(0);
+
+        ctx.state = 'closed';
+        expect(engine.isGraphInitialized()).toBe(false);
+
+        engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ combatIntensity: 0.8 }), 0.3);
+        expect(engine.getTelemetry().initialized).toBe(false);
+        expect(engine.getTelemetry().playing).toBe(false);
+        expect(engine.getTelemetry().activeMusicVoices).toBe(0);
+        for (const osc of ctx.oscillators) {
+          expect(osc.disconnectCount).toBeGreaterThanOrEqual(1);
+        }
+      }
+
+      // nextBufferOffset handles overflowing length / sampleRate === Infinity cleanly (offset === 0)
+      {
+        const { ctx, masterGain } = createHarness();
+        const overflowBuf: AudioBufferLike = {
+          length: 1e308,
+          sampleRate: 1e-10,
+          getChannelData: () => new Float32Array(1),
+        };
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+        stepSimulation(
+          engine,
+          ctx,
+          masterGain,
+          overflowBuf,
+          overflowBuf,
+          makeState({ combatIntensity: 0.9 }),
+          0,
+          0.5,
+          0.03,
+        );
+        expect(ctx.bufferSources.length).toBeGreaterThan(0);
+        for (const src of ctx.bufferSources) {
+          expect(src.startOffset).toBe(0);
+        }
+      }
+    });
+
+    it('[P2-3] rolls back cleanly when spawnFilteredToneVoice or spawnNoiseVoice start()/stop() throws', () => {
+      // Filtered tone voice: start() throws & stop() throws
+      for (const failOn of ['start', 'stop'] as const) {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const origCreateOsc = ctx.createOscillator.bind(ctx);
+        ctx.createOscillator = () => {
+          const osc = origCreateOsc() as MockOscillatorNode;
+          if (failOn === 'start') {
+            osc.start = () => {
+              throw new Error('simulated filtered osc start failure');
+            };
+          } else {
+            osc.stop = () => {
+              throw new Error('simulated filtered osc stop failure');
+            };
+          }
+          return osc;
+        };
+
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+        expect(() => {
+          // Veilcaster F1 spawns filtered tone arpeggio + plain tone sub
+          stepSimulation(
+            engine,
+            ctx,
+            masterGain,
+            whiteBuf,
+            pinkBuf,
+            makeState({ tide: 10, activeBossId: 'tidebringer-veilcaster', activeBossForm: 1 }),
+            0,
+            0.25,
+          );
+        }).not.toThrow();
+
+        expect(engine.getTelemetry().activeMusicVoices).toBe(0);
+        expect(ctx.filters.length).toBeGreaterThan(1);
+        for (const osc of ctx.oscillators) {
+          expect(osc.disconnectCount).toBeGreaterThanOrEqual(1);
+        }
+        for (const flt of ctx.filters.slice(1)) {
+          expect(flt.disconnectCount).toBeGreaterThanOrEqual(1);
+        }
+        for (const g of ctx.gains.slice(2)) {
+          expect(g.disconnectCount).toBeGreaterThanOrEqual(1);
+        }
+      }
+
+      // Noise voice: start() throws & stop() throws
+      for (const failOn of ['start', 'stop'] as const) {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const origCreateBufSrc = ctx.createBufferSource.bind(ctx);
+        ctx.createBufferSource = () => {
+          const src = origCreateBufSrc() as MockBufferSourceNode;
+          if (failOn === 'start') {
+            src.start = () => {
+              throw new Error('simulated noise start failure');
+            };
+          } else {
+            src.stop = () => {
+              throw new Error('simulated noise stop failure');
+            };
+          }
+          return src;
+        };
+
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+        expect(() => {
+          stepSimulation(
+            engine,
+            ctx,
+            masterGain,
+            whiteBuf,
+            pinkBuf,
+            makeState({ phase: 'armory' as unknown as MusicStateInput['phase'], armoryOpen: true }),
+            0,
+            0.25,
+          );
+        }).not.toThrow();
+
+        expect(ctx.bufferSources.length).toBeGreaterThan(0);
+        for (const src of ctx.bufferSources) {
+          expect(src.disconnectCount).toBeGreaterThanOrEqual(1);
+          expect(src.onended).toBeNull();
+        }
+        // Voice filter attached to failed noise source must be disconnected
+        for (const flt of ctx.filters.slice(1)) {
+          expect(flt.disconnectCount).toBeGreaterThanOrEqual(1);
+        }
+      }
+    });
+
+    it('[P2-3] covers showcaseOpen && !armoryOpen, turretOverheated in boss mode, and activeBossHpRatio filter boost', () => {
+      // 1) showcaseOpen && !armoryOpen multiplies modeMixGain by 0.1x
+      {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 1, combatIntensity: 0, armoryOpen: false, showcaseOpen: false }),
+          0,
+        );
+        const normalGain = getLastScheduledValue(ctx.gains[1]!.gain);
+        expect(normalGain).toBeCloseTo(0.5 * 0.84, 3);
+
+        ctx.currentTime = 0.2;
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 1, combatIntensity: 0, armoryOpen: false, showcaseOpen: true }),
+          0.2,
+        );
+        const showcaseGain = getLastScheduledValue(ctx.gains[1]!.gain);
+        expect(showcaseGain).toBeCloseTo(normalGain * 0.1, 4);
+      }
+
+      // 2) turretOverheated in boss mode applies 0.85x filter dip, and activeBossHpRatio boosts filter by (1 - hpRatio) * 100Hz
+      {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({
+            phase: 'combat',
+            tide: 5,
+            activeBossId: 'tidebringer-ironspine',
+            activeBossForm: 1,
+            activeBossHpRatio: 1.0,
+            turretOverheated: false,
+          }),
+          0,
+        );
+        const fullHpHz = getLastScheduledValue(ctx.filters[0]!.frequency);
+        expect(fullHpHz).toBeCloseTo(950, 0);
+
+        // Low HP (0.2) -> +80Hz boost (950 + 80 = 1030Hz)
+        ctx.currentTime = 0.25;
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({
+            phase: 'combat',
+            tide: 5,
+            activeBossId: 'tidebringer-ironspine',
+            activeBossForm: 1,
+            activeBossHpRatio: 0.2,
+            turretOverheated: false,
+          }),
+          0.25,
+        );
+        const lowHpHz = getLastScheduledValue(ctx.filters[0]!.frequency);
+        expect(lowHpHz).toBeCloseTo(1030, 0);
+
+        // Turret overheated in boss mode -> 1030 * 0.85 = 875.5Hz
+        ctx.currentTime = 0.5;
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({
+            phase: 'combat',
+            tide: 5,
+            activeBossId: 'tidebringer-ironspine',
+            activeBossForm: 1,
+            activeBossHpRatio: 0.2,
+            turretOverheated: true,
+          }),
+          0.5,
+        );
+        const overheatedBossHz = getLastScheduledValue(ctx.filters[0]!.frequency);
+        expect(overheatedBossHz).toBeCloseTo(1030 * 0.85, 0);
+
+        // Ashencrown Law 3 stays pinned at 3200Hz regardless of HP ratio (no extra boost past 3200Hz)
+        ctx.currentTime = 0.75;
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({
+            phase: 'combat',
+            tide: 20,
+            activeBossId: 'tidebringer-ashencrown',
+            activeBossForm: 3,
+            activeBossHpRatio: 0.1,
+            turretOverheated: false,
+          }),
+          0.75,
+        );
+        expect(getLastScheduledValue(ctx.filters[0]!.frequency)).toBeCloseTo(3200, 0);
+      }
+    });
+  });
+
+  describe('static hygiene invariants on src/audio/musicEngine.ts', () => {
+    const source = readFileSync(resolve(process.cwd(), 'src/audio/musicEngine.ts'), 'utf8');
+
+    it('forbids wave/zombie terminology, explicit any, Math.random, setTargetAtTime, createBuffer, and lint suppressions', () => {
+      const forbiddenStandaloneOrZombie = /(?:^|[^a-z])waves?(?:[^a-z]|$)|\bzombies?\b|僵尸|丧尸/i;
+      const forbiddenCamelWave =
+        /\b[wW]aves?(?!Shaper)[A-Z0-9_]|[a-z](?<!Periodic)Waves?(?!Shaper)(?![a-z])/;
+
+      expect(forbiddenStandaloneOrZombie.test(source)).toBe(false);
+      expect(forbiddenCamelWave.test(source)).toBe(false);
+      expect(/\bany\b/.test(source)).toBe(false);
+      expect(/\bMath\s*\.\s*random\b/.test(source)).toBe(false);
+      expect(/\bsetTargetAtTime\b/.test(source)).toBe(false);
+      expect(/\.createBuffer\s*\(/.test(source)).toBe(false);
+      expect(/@ts-ignore/.test(source)).toBe(false);
+      expect(/eslint-disable/.test(source)).toBe(false);
+      expect(/\bconsole\s*\.\s*log\b/.test(source)).toBe(false);
+    });
+  });
+});
