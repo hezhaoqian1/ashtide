@@ -70,3 +70,17 @@ export {
   VOLATILE_DETONATE_THROTTLE_MS,
 } from './soundEngine.ts';
 export type { SoundEngineEvent } from './soundEngine.ts';
+export {
+  DEFAULT_MUSIC_VOLUME,
+  MAX_MUSIC_VOICES,
+  MUSIC_CATCHUP_CLAMP_SEC,
+  MUSIC_LOOKAHEAD_SEC,
+  ProceduralMusicEngine,
+} from './musicEngine.ts';
+export type {
+  ClimaxOutroAct,
+  MusicMode,
+  MusicStateInput,
+  MusicTelemetrySnapshot,
+  ProceduralMusicEngineOptions,
+} from './musicEngine.ts';

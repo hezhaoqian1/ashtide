@@ -1,5 +1,10 @@
 import Phaser from 'phaser';
-import { ProceduralSoundEngine, type AudioTelemetrySnapshot } from '../audio/index.ts';
+import {
+  ProceduralSoundEngine,
+  type AudioTelemetrySnapshot,
+  type ClimaxOutroAct,
+  type MusicTelemetrySnapshot,
+} from '../audio/index.ts';
 import { EXPANSION_CARD_BY_ID } from '../data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
@@ -529,6 +534,7 @@ interface AshtidePresentationTelemetry {
   readonly renderAlpha: number;
   readonly audioMuted: boolean;
   readonly audio: AudioTelemetrySnapshot;
+  readonly music?: MusicTelemetrySnapshot | undefined;
   readonly viewport: {
     readonly backingWidth: number;
     readonly backingHeight: number;
@@ -598,6 +604,22 @@ declare global {
   interface Window {
     __ashtideTelemetry?: (() => AshtidePresentationTelemetry) | undefined;
   }
+}
+
+interface MutableMusicStateScratch {
+  phase: SimPhase;
+  tide: number;
+  armoryOpen: boolean;
+  showcaseOpen: boolean;
+  bossWarningActive: boolean;
+  bossWarningProgress: number;
+  activeBossId: TidebringerId | string | null;
+  activeBossForm: 1 | 2 | 3;
+  activeBossHpRatio: number;
+  combatIntensity: number;
+  turretOverheated: boolean;
+  climaxOutroAct: ClimaxOutroAct;
+  tabHidden: boolean;
 }
 
 interface UpgradeCardLayout {
@@ -3121,6 +3143,22 @@ export class AshtideScene extends Phaser.Scene {
   private soundEngine = new ProceduralSoundEngine();
   private soundEngineDisposed = false;
   private audioMuted = false;
+  private windowBlurred = false;
+  private readonly musicStateScratch: MutableMusicStateScratch = {
+    phase: 'combat',
+    tide: 1,
+    armoryOpen: false,
+    showcaseOpen: false,
+    bossWarningActive: false,
+    bossWarningProgress: 0,
+    activeBossId: null,
+    activeBossForm: 1,
+    activeBossHpRatio: 1,
+    combatIntensity: 0,
+    turretOverheated: false,
+    climaxOutroAct: 'idle',
+    tabHidden: false,
+  };
   private viewportZoomX = 1;
   private viewportZoomY = 1;
   private textResolution = 2;
@@ -4259,6 +4297,7 @@ export class AshtideScene extends Phaser.Scene {
       this.soundEngine = new ProceduralSoundEngine();
       this.soundEngineDisposed = false;
     }
+    this.windowBlurred = false;
     this.soundEngine.setMuted(this.audioMuted);
     this.readStressQueryConfig();
     this.stressQueryConfigRead = true;
@@ -4563,6 +4602,7 @@ export class AshtideScene extends Phaser.Scene {
         this.renderHud();
       }
       this.renderOverlays();
+      this.syncAdaptiveMusic();
       return;
     }
 
@@ -5027,6 +5067,128 @@ export class AshtideScene extends Phaser.Scene {
       this.renderHud();
     }
     this.renderOverlays();
+    this.syncAdaptiveMusic();
+  }
+
+  private syncAdaptiveMusic(): void {
+    const engine = this.soundEngine;
+    if (!this.sim || !engine || typeof engine.updateMusic !== 'function') {
+      return;
+    }
+
+    const sim = this.sim;
+    const scratch = this.musicStateScratch;
+    const tabHidden =
+      typeof document !== 'undefined' && document !== null && document.hidden === true;
+
+    let activeBoss: Asher | null = null;
+    let aliveCount = 0;
+    let closestThreat = 0;
+    const spanY = Math.max(1, DEFENSE_LINE_Y - TOP_ENGAGE_Y);
+    const ashers = sim.ashers;
+    for (let i = 0; i < ashers.length; i += 1) {
+      const a = ashers[i]!;
+      if (a.hp <= 0) {
+        continue;
+      }
+      aliveCount += 1;
+      if (activeBoss === null && a.isBoss) {
+        activeBoss = a;
+      }
+      const prox = clamp((a.y - TOP_ENGAGE_Y) / spanY, 0, 1);
+      if (prox > closestThreat) {
+        closestThreat = prox;
+      }
+    }
+
+    const bossWarn = this.bossPresentation.getState().warning;
+    const simWarnTicksLeft = sim.tideState.bossWarningTicksLeft;
+    const pendingBossWarn = bossWarn.warningActive && bossWarn.ticksUntilSpawn > 0;
+    const bossWarningActive =
+      activeBoss === null && (pendingBossWarn || simWarnTicksLeft > 0);
+    let bossWarningProgress = 0;
+    if (bossWarningActive) {
+      if (pendingBossWarn && Number.isFinite(bossWarn.warningProgress)) {
+        bossWarningProgress = clamp(bossWarn.warningProgress, 0, 1);
+      } else if (Number.isFinite(simWarnTicksLeft) && simWarnTicksLeft > 0) {
+        bossWarningProgress = clamp(1 - simWarnTicksLeft / 120, 0, 1);
+      }
+    }
+
+    let activeBossId: TidebringerId | string | null = null;
+    let activeBossForm: 1 | 2 | 3 = 1;
+    let activeBossHpRatio = 1;
+
+    if (activeBoss !== null) {
+      if (activeBoss.tidebringerId !== undefined) {
+        activeBossId = activeBoss.tidebringerId;
+      } else if (
+        activeBoss.kind.startsWith('tidebringer-') ||
+        activeBoss.kind.startsWith('ash_warden_')
+      ) {
+        activeBossId = activeBoss.kind;
+      } else if (activeBoss.name.length > 0) {
+        activeBossId = activeBoss.name;
+      } else if (activeBoss.kind.length > 0) {
+        activeBossId = activeBoss.kind;
+      }
+      const rawForm = activeBoss.formIndex;
+      activeBossForm = !Number.isFinite(rawForm) || rawForm <= 1 ? 1 : rawForm >= 3 ? 3 : 2;
+      activeBossHpRatio = activeBoss.maxHp > 0 ? clamp(activeBoss.hp / activeBoss.maxHp, 0, 1) : 0;
+    } else if (bossWarningActive || sim.phase === 'boss_intro') {
+      const pending = sim.tideState.pendingSpawns;
+      for (let i = 0; i < pending.length; i += 1) {
+        const sp = pending[i]!.spec;
+        if (sp.isBoss) {
+          if (sp.tidebringerId !== undefined) {
+            activeBossId = sp.tidebringerId;
+          } else if (
+            sp.id.startsWith('tidebringer-') ||
+            sp.id.startsWith('ash_warden_')
+          ) {
+            activeBossId = sp.id;
+          } else if (sp.name.length > 0) {
+            activeBossId = sp.name;
+          } else if (sp.id.length > 0) {
+            activeBossId = sp.id;
+          }
+          break;
+        }
+      }
+      if (activeBossId === null && sim.tideState.bossWarningName.length > 0) {
+        activeBossId = sim.tideState.bossWarningName;
+      }
+    }
+
+    const crowdScore = clamp(aliveCount / 22, 0, 1);
+    const heatRatio =
+      sim.turret.spec.maxHeat > 0 ? clamp(sim.turret.heat / sim.turret.spec.maxHeat, 0, 1) : 0;
+    const hpDanger = sim.maxHp > 0 ? clamp(1 - sim.hp / sim.maxHp, 0, 1) : 0;
+    const combatIntensity = clamp(
+      crowdScore * 0.45 + closestThreat * 0.28 + heatRatio * 0.17 + hpDanger * 0.22,
+      0,
+      1,
+    );
+
+    const outroSnap = this.climaxVictoryOutro.getSnapshot();
+    const climaxOutroAct: ClimaxOutroAct =
+      sim.phase === 'victory' && outroSnap.active ? outroSnap.act : 'idle';
+
+    scratch.phase = sim.phase;
+    scratch.tide = sim.tide;
+    scratch.armoryOpen = this.armoryOpen;
+    scratch.showcaseOpen = this.turretShowcase.isOpen();
+    scratch.bossWarningActive = bossWarningActive;
+    scratch.bossWarningProgress = bossWarningProgress;
+    scratch.activeBossId = activeBossId;
+    scratch.activeBossForm = activeBossForm;
+    scratch.activeBossHpRatio = activeBossHpRatio;
+    scratch.combatIntensity = combatIntensity;
+    scratch.turretOverheated = sim.turret.overheated;
+    scratch.climaxOutroAct = climaxOutroAct;
+    scratch.tabHidden = tabHidden || this.windowBlurred;
+
+    engine.updateMusic(scratch);
   }
 
   private getSimPhase(): SimPhase {
@@ -6657,6 +6819,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private toggleAudioMute(): void {
+    this.windowBlurred = false;
     this.audioMuted = !this.audioMuted;
     if (!this.audioMuted) {
       this.soundEngine.unlock();
@@ -6859,6 +7022,7 @@ export class AshtideScene extends Phaser.Scene {
         renderAlpha: this.currentRenderAlpha,
         audioMuted: this.audioMuted,
         audio: this.soundEngine.getTelemetry(),
+        music: this.soundEngine.getMusicTelemetry?.(),
         viewport: {
           backingWidth: Math.round(WORLD_WIDTH * this.viewportZoomX),
           backingHeight: Math.round(WORLD_HEIGHT * this.viewportZoomY),
@@ -7614,6 +7778,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       this.pendingWindowCancelDedupeCount = 0;
       const useTouchHit = wasTouch || this.touchTracker.isTouchModeActive();
+      this.windowBlurred = false;
       this.soundEngine.unlock();
       const isRightClick = !wasTouch && (pointer.rightButtonDown() || pointer.button === 2);
       const isLeftClick = !isRightClick && (pointer.button === 0 || wasTouch);
@@ -8723,7 +8888,12 @@ export class AshtideScene extends Phaser.Scene {
     this.flashToggleKey.on('down', handleFlashToggleDown);
 
     const handleBlur = (): void => {
+      this.windowBlurred = true;
       this.resetHeldInputs();
+      this.soundEngine?.suspendMusic?.();
+    };
+    const handleFocus = (): void => {
+      this.windowBlurred = false;
     };
     const handleWindowStorage = (event?: Event): void => {
       const key = (event as { readonly key?: string | null } | undefined)?.key;
@@ -8740,14 +8910,21 @@ export class AshtideScene extends Phaser.Scene {
     const handleVisibilityChange = (): void => {
       if (document.hidden) {
         this.resetHeldInputs();
+        this.soundEngine?.suspendMusic?.();
         return;
       }
       this.getMetaStore().syncFromStorage();
     };
+    const handleScenePause = (): void => {
+      this.resetHeldInputs();
+      this.soundEngine?.suspendMusic?.();
+    };
+    const pauseEvent = Phaser.Scenes.Events.PAUSE || 'pause';
     const handleAudioUnlock = (event?: Event): void => {
       if ((event as { readonly repeat?: boolean } | undefined)?.repeat === true) {
         return;
       }
+      this.windowBlurred = false;
       this.soundEngine.unlock();
     };
     const handleContextMenu = (event: Event): void => {
@@ -8766,6 +8943,7 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
       wheelEvent.preventDefault();
+      this.windowBlurred = false;
       this.soundEngine.unlock();
       // Normalize line/page wheel units so notched mice fire immediately while fine trackpads accumulate cleanly
       const scale = wheelEvent.deltaMode === 1 ? 36 : wheelEvent.deltaMode === 2 ? 120 : 1;
@@ -8788,6 +8966,7 @@ export class AshtideScene extends Phaser.Scene {
     };
     const canvas = this.game?.canvas ?? null;
     window.addEventListener('blur', handleBlur);
+    window.addEventListener('focus', handleFocus);
     window.addEventListener('storage', handleWindowStorage);
     window.addEventListener('pointercancel', handleWindowPointerCancel);
     window.addEventListener('touchcancel', handleWindowTouchCancel);
@@ -8798,6 +8977,7 @@ export class AshtideScene extends Phaser.Scene {
 
     this.cleanupInputListeners = () => {
       window.removeEventListener('blur', handleBlur);
+      window.removeEventListener('focus', handleFocus);
       window.removeEventListener('storage', handleWindowStorage);
       window.removeEventListener('pointercancel', handleWindowPointerCancel);
       window.removeEventListener('touchcancel', handleWindowTouchCancel);
@@ -8823,6 +9003,7 @@ export class AshtideScene extends Phaser.Scene {
     };
 
     const handleSceneCleanup = (): void => {
+      this.events.off(pauseEvent, handleScenePause);
       this.events.off(Phaser.Scenes.Events.SHUTDOWN, handleSceneCleanup);
       this.events.off(Phaser.Scenes.Events.DESTROY, handleSceneCleanup);
       this.cleanupSceneLifecycle = null;
@@ -8843,6 +9024,7 @@ export class AshtideScene extends Phaser.Scene {
       this.destroySceneDisplayObjects();
       this.soundEngine.dispose();
       this.soundEngineDisposed = true;
+      this.windowBlurred = false;
 
       this.pointerDownLeft = false;
       this.pointerDownRight = false;
@@ -9025,6 +9207,7 @@ export class AshtideScene extends Phaser.Scene {
     };
 
     this.cleanupSceneLifecycle = handleSceneCleanup;
+    this.events.on(pauseEvent, handleScenePause);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, handleSceneCleanup);
     this.events.once(Phaser.Scenes.Events.DESTROY, handleSceneCleanup);
   }
@@ -9340,6 +9523,7 @@ export class AshtideScene extends Phaser.Scene {
     this.bossPresentation.reset();
     this.bossDeathFx.reset();
     this.resetClimaxVictoryOutroState();
+    this.soundEngine?.resetMusic?.();
     this.hordeSpecialFx.reset();
     this.preStepAsherById.releaseReferences();
     this.preStepAsherCount = 0;
