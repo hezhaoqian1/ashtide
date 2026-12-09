@@ -604,8 +604,10 @@ export function isEliteAffixAllowedOnTide(
  *   with `50%` DR on unshielded species) and strictly non-downgrading hardness (`base >= 0.85` kept).
  * - Scales existing shields cleanly whenever an affix sets `shieldMultiplier` (`'bastion'` 1.3x,
  *   `'surge'` 1.2x, `'fission'` 1.2x on shielded species while leaving unshielded units at 0 shield).
- * - Applies non-downgrading `kbResistFloor` (`'scorch-wake'` 0.25, `'surge'` 0.35, `'bastion'` 0.75)
- *   and optional tide-scaled `hpFloorAtBaseScale` (`'scorch-wake'` 32, leaving heavy units untouched).
+ * - Applies non-downgrading `kbResistFloor` (`'scorch-wake'` 0.25, `'surge'` 0.35, `'bastion'` 0.75),
+ *   optional tide-scaled `hpFloorAtBaseScale` (`'scorch-wake'` 32, leaving heavy units untouched),
+ *   and optional `rewardFloor` (`'fission'` 7, lifting `#2 ash-mite` `3 -> 7` for exact 1:1 scrap parity
+ *   while leaving higher-reward hosts like `#11 cinder-brood` and `#4 ember-spitter` untouched).
  * - Leaves `turretHeatOnHit` untouched on the spec so `'scorch-wake'` applies SSOT `breachHeatBonus`
  *   (`+12`) strictly on contact breach and `nearDeathHeatBonus` (`+8`) on near-zone combat kills
  *   (`y >= nearDeathMinY`) without ever double-dipping ranged spit heat on synthetic fixtures.
@@ -687,7 +689,13 @@ export function applyEliteAffixToSpec(
     Number.isFinite(spec.radius) && spec.radius > 0 ? Math.min(200, Math.max(1, spec.radius)) : 12;
   const contactDamage =
     Number.isFinite(spec.contactDamage) && spec.contactDamage >= 0 ? spec.contactDamage : 0;
-  const reward = Number.isFinite(spec.reward) && spec.reward >= 0 ? Math.trunc(spec.reward) : 0;
+  const baseReward = Number.isFinite(spec.reward) && spec.reward >= 0 ? Math.trunc(spec.reward) : 0;
+  const reward =
+    affix.rewardFloor !== undefined &&
+    Number.isFinite(affix.rewardFloor) &&
+    affix.rewardFloor > 0
+      ? Math.max(baseReward, Math.min(1_000_000, Math.round(affix.rewardFloor)))
+      : baseReward;
 
   let speed = Number.isFinite(spec.speed) && spec.speed >= 0 ? spec.speed : 0;
   if (

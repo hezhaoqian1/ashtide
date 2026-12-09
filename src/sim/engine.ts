@@ -3008,8 +3008,10 @@ function spawnFissionAffixOffspring(
     Number.isFinite(parent.x)
   ) {
     // Eject lone non-native fission offspring laterally toward the wider side of the highway
-    // so piercing shots cannot free-kill it on the very next tick behind the dead parent.
-    const lateralOffset = sanitizeFinite(parent.radius, 12, 4, 64) + 6;
+    // so piercing shots (incl. tidereel 14.3px outbound blade + 11px cinder-dart = 25.3px)
+    // cannot free-kill it on the very next tick behind the dead parent.
+    const baseRadius = sanitizeFinite(parent.radius, 12, 4, 64);
+    const lateralOffset = baseRadius < 14 ? 26 : baseRadius + 6;
     const roadMidX = (state.world.roadLeft + state.world.roadRight) * 0.5;
     const deltaFromMid = parent.x - roadMidX;
     const dir =
