@@ -9,6 +9,7 @@ import {
   resolveHitImpactTier,
 } from './types.ts';
 import type {
+  ArmoryAudioAction,
   AudioBufferLike,
   AudioBufferSourceNodeLike,
   AudioContextLike,
@@ -23,13 +24,17 @@ import type {
   BladePhaseEventLike,
   BossAudioProfile,
   BossWarningEventLike,
+  CardAudioRarity,
   DynamicsCompressorNodeLike,
   GainNodeLike,
   HitImpactTier,
   MortarDetonateEventLike,
   OscillatorNodeLike,
+  PlayCardDealOptions,
   PlayHitSoundOptions,
+  PlayUpgradeSelectOptions,
   ProceduralSoundEngineOptions,
+  RunEndAudioOutcome,
   ThrottleChangeEventLike,
   TurretDelivery,
 } from './types.ts';
@@ -270,6 +275,10 @@ export const QUENCH_CONE_THROTTLE_MS = 120;
 export const FUEL_AIR_BLAST_THROTTLE_MS = 95;
 export const BULWARK_SLAM_THROTTLE_MS = 130;
 export const PAIN_SHACKLE_LINK_THROTTLE_MS = 85;
+export const CARD_DEAL_THROTTLE_MS = 120;
+export const CARD_HOVER_THROTTLE_MS = 45;
+export const ARMORY_ACTION_THROTTLE_MS = 55;
+export const RUN_END_THROTTLE_MS = 220;
 const THROTTLE_TIER_PITCH_HZ: readonly [number, number, number, number] = [380, 510, 660, 840];
 
 interface AudioContextConstructorLike {
@@ -503,6 +512,28 @@ function sanitizePiercedCount(value: number | undefined): number {
   return floored >= MAX_PIERCE_ESCALATION_COUNT ? MAX_PIERCE_ESCALATION_COUNT : floored;
 }
 
+function sanitizeCardChoiceCount(value: number | undefined): number {
+  return Math.round(clampFiniteRange(value, 1, 4, 3));
+}
+
+function sanitizeCardHoverIndex(value: number | undefined): number {
+  return Math.floor(clampFiniteRange(value, 0, 3, 0));
+}
+
+function isArmoryAudioAction(value: unknown): value is ArmoryAudioAction {
+  return (
+    value === 'open' ||
+    value === 'close' ||
+    value === 'equip' ||
+    value === 'unlock_card' ||
+    value === 'unlock_bonus' ||
+    value === 'reject' ||
+    value === 'arm_restart' ||
+    value === 'showcase_open' ||
+    value === 'showcase_close'
+  );
+}
+
 function isPureShieldAbsorbHit(
   shieldDamage: number | undefined,
   hpDamage: number | undefined,
@@ -615,6 +646,7 @@ export class ProceduralSoundEngine {
   private throttledCount = 0;
 
   private readonly activeVoiceHandles: ActiveVoiceHandle[] = [];
+  private activeBossClimaxHandle: ActiveVoiceHandle | null = null;
   private readonly lastPlayedMs = new Map<string, number>();
   private readonly preparedSlotScratch: MutablePreparedVoiceSlot = {
     throttleKey: '',
@@ -2391,7 +2423,7 @@ export class ProceduralSoundEngine {
 
     const base = dbToGain(-4.2);
 
-    return this.renderVoice(
+    const played = this.renderVoice(
       [
         // Stage 1 (0ms): Colossal primary core implosion drop (64 Hz -> 22 Hz)
         {
@@ -2593,6 +2625,12 @@ export class ProceduralSoundEngine {
       ],
       slot,
     );
+    if (played) {
+      const latest = this.activeVoiceHandles[this.activeVoiceHandles.length - 1];
+      this.activeBossClimaxHandle =
+        latest !== undefined && latest.tag === 'kill:boss' ? latest : null;
+    }
+    return played;
   }
 
   playOverheat(entered: boolean): boolean {
@@ -3812,31 +3850,762 @@ export class ProceduralSoundEngine {
     );
   }
 
-  playUpgradeSelect(): boolean {
+  playUpgradeSelect(opts?: PlayUpgradeSelectOptions): boolean {
     if (!this.canSynthesize()) {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot('upgrade_select', 0, 2, true);
+    const isLegacyCall = opts === undefined || opts === null || typeof opts !== 'object';
+    const slot = this.prepareVoiceSlot('upgrade_select', 0, isLegacyCall ? 2 : 3, true);
     if (!slot) {
       return false;
     }
 
-    const base = dbToGain(-8);
+    if (isLegacyCall) {
+      const base = dbToGain(-8);
+      this.setScratchTone(0, 'triangle', 520, 780, 0.09, 0.001, base * 0.85);
+      return this.renderVoice(this.tonesViews[1], this.noisesViews[0], slot);
+    }
+
+    const pitch = this.nextPitchFactor();
+    const isFieldTuning = opts.draftKind === 'field_tuning' || opts.category === '野战整备';
+    if (isFieldTuning) {
+      // Industrial pneumatic torque-wrench seat + crisp latch-pin snap (84ms total)
+      this.setScratchTone(0, 'triangle', 320 * pitch, 480 * pitch, 0.072, 0.001, 0.21, 0);
+      this.setScratchToneFilter(0, 'bandpass', 950 * pitch, 1450 * pitch, 2.2);
+      this.setScratchTone(1, 'square', 1180 * pitch, 880 * pitch, 0.058, 0.001, 0.12, 0.026);
+      this.setScratchToneFilter(1, 'bandpass', 1900 * pitch, 1400 * pitch, 3.4);
+      this.setScratchNoise(
+        0,
+        'white',
+        0.068,
+        0.001,
+        0.13,
+        'bandpass',
+        2900 * pitch,
+        1500 * pitch,
+        2.6,
+        0,
+      );
+      return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
+    }
+
+    const rarity: CardAudioRarity =
+      opts.rarity === 'relic' ? 'relic' : opts.rarity === 'rare' ? 'rare' : 'common';
+
+    // Subtle category timbre tint without overriding rarity hierarchy
+    let bodyPitchMult = 1.0;
+    let transientFilterHz = 2600;
+    let ringQ = 2.2;
+    let subGainBonus = 0;
+    let transientGainBonus = 0;
+    let ringGainBonus = 0;
+    let durBonusSec = 0;
+    switch (opts.category) {
+      case '炮体改造':
+        bodyPitchMult = 0.88;
+        transientFilterHz = 2100;
+        subGainBonus = 0.025;
+        break;
+      case '弹道附加':
+        bodyPitchMult = 1.06;
+        transientFilterHz = 3600;
+        transientGainBonus = 0.035;
+        break;
+      case '生存':
+        transientFilterHz = 2500;
+        ringQ = 4.6;
+        ringGainBonus = 0.025;
+        break;
+      case '潮汐':
+        bodyPitchMult = 0.84;
+        transientFilterHz = 1850;
+        ringQ = 2.6;
+        subGainBonus = 0.045;
+        durBonusSec = 0.02;
+        break;
+      default:
+        break;
+    }
+
+    if (rarity === 'relic') {
+      // Sovereign seal thump + shimmering D-major / fifth brass-bell chord (4 tones + 1 noise, headroom < 0.80)
+      this.setScratchTone(
+        0,
+        'sine',
+        146.83 * bodyPitchMult * pitch,
+        73.42 * bodyPitchMult * pitch,
+        0.26 + durBonusSec,
+        0.002,
+        0.21 + subGainBonus,
+        0,
+      );
+      this.setScratchTone(
+        1,
+        'sawtooth',
+        293.66 * pitch,
+        undefined,
+        0.42 + durBonusSec,
+        0.016,
+        0.15,
+        0.016,
+        0.07,
+      );
+      this.setScratchToneFilter(
+        1,
+        'lowpass',
+        620 * pitch,
+        950 * pitch,
+        2.0,
+        2100 * pitch,
+        0.35,
+      );
+      this.setScratchTone(
+        2,
+        'triangle',
+        440 * pitch,
+        587.33 * pitch,
+        0.41 + durBonusSec,
+        0.012,
+        0.135 + ringGainBonus,
+        0.048,
+        0.05,
+      );
+      this.setScratchToneFilter(2, 'bandpass', 1350 * pitch, 2350 * pitch, ringQ + 0.4);
+      this.setScratchTone(
+        3,
+        'sine',
+        1174.66 * pitch,
+        1760 * pitch,
+        0.42 + durBonusSec,
+        0.014,
+        0.11,
+        0.088,
+        0.04,
+      );
+      this.setScratchToneFilter(3, 'highpass', 1400 * pitch, undefined, 1.6);
+      this.setScratchNoise(
+        0,
+        'white',
+        0.052,
+        0.001,
+        0.1 + transientGainBonus,
+        'bandpass',
+        (transientFilterHz + 500) * pitch,
+        1200 * pitch,
+        2.6,
+        0,
+      );
+      return this.renderVoice(this.tonesViews[4], this.noisesViews[1], slot);
+    }
+
+    if (rarity === 'rare') {
+      // Richer resonant metallic triad shimmer + tighter bright transient
+      this.setScratchTone(
+        0,
+        'triangle',
+        293.66 * bodyPitchMult * pitch,
+        undefined,
+        0.24 + durBonusSec,
+        0.002,
+        0.2 + subGainBonus,
+        0,
+        0.02,
+      );
+      this.setScratchToneFilter(0, 'lowpass', 1650 * pitch, 2600 * pitch, 1.7);
+      this.setScratchTone(
+        1,
+        'triangle',
+        369.99 * pitch,
+        440 * pitch,
+        0.25 + durBonusSec,
+        0.004,
+        0.14 + ringGainBonus,
+        0.024,
+      );
+      this.setScratchToneFilter(1, 'bandpass', 1400 * pitch, 2400 * pitch, ringQ + 0.6);
+      this.setScratchTone(
+        2,
+        'sine',
+        880 * pitch,
+        1174.66 * pitch,
+        0.26 + durBonusSec,
+        0.006,
+        0.125,
+        0.052,
+      );
+      this.setScratchToneFilter(2, 'highpass', 1200 * pitch, undefined, 1.8);
+      this.setScratchNoise(
+        0,
+        'white',
+        0.032,
+        0.001,
+        0.11 + transientGainBonus,
+        'bandpass',
+        (transientFilterHz + 650) * pitch,
+        1800 * pitch,
+        3.2,
+        0,
+      );
+      return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
+    }
+
+    // Common rule card: decisive card snap + warm rising fifth confirmation (D4 -> A4 / A4 -> D5)
+    this.setScratchTone(
+      0,
+      'triangle',
+      293.66 * bodyPitchMult * pitch,
+      440 * bodyPitchMult * pitch,
+      0.155 + durBonusSec,
+      0.002,
+      0.22 + subGainBonus,
+      0,
+    );
+    this.setScratchToneFilter(0, 'lowpass', 1450 * pitch, 2200 * pitch, 1.4);
+    this.setScratchTone(
+      1,
+      'sine',
+      440 * pitch,
+      587.33 * pitch,
+      0.165 + durBonusSec,
+      0.004,
+      0.145 + ringGainBonus,
+      0.032,
+    );
+    this.setScratchToneFilter(1, 'bandpass', 1200 * pitch, 1750 * pitch, ringQ);
+    this.setScratchNoise(
+      0,
+      'white',
+      0.036,
+      0.001,
+      0.105 + transientGainBonus,
+      'highpass',
+      transientFilterHz * pitch,
+      undefined,
+      1.4,
+      0,
+    );
+    return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
+  }
+
+  playCardDeal(opts?: PlayCardDealOptions): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot('ui:card_deal', CARD_DEAL_THROTTLE_MS, 2, true);
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+    const safeOpts = opts !== null && typeof opts === 'object' ? opts : undefined;
+    const draftKind = safeOpts?.draftKind === 'field_tuning' ? 'field_tuning' : 'rule_card';
+    if (draftKind === 'field_tuning') {
+      // Crisp pneumatic tray slide + 2 short staggered mechanical rail ticks
+      this.setScratchTone(0, 'triangle', 620 * pitch, 460 * pitch, 0.036, 0.001, 0.13, 0.022);
+      this.setScratchToneFilter(0, 'bandpass', 1200 * pitch, 850 * pitch, 2.4);
+      this.setScratchTone(1, 'triangle', 840 * pitch, 980 * pitch, 0.045, 0.001, 0.15, 0.072);
+      this.setScratchToneFilter(1, 'bandpass', 1650 * pitch, 1950 * pitch, 2.6);
+      this.setScratchNoise(
+        0,
+        'white',
+        0.14,
+        0.008,
+        0.11,
+        'bandpass',
+        920 * pitch,
+        2650 * pitch,
+        2.2,
+        0,
+      );
+      return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
+    }
+
+    const choiceCount = sanitizeCardChoiceCount(safeOpts?.choiceCount);
+    const highestRarity: CardAudioRarity =
+      safeOpts?.highestRarity === 'relic'
+        ? 'relic'
+        : safeOpts?.highestRarity === 'rare'
+          ? 'rare'
+          : 'common';
+    const countScale = (choiceCount - 1) / 3;
+    const pingStepSec = 0.042 + (1 - countScale) * 0.008;
+    const hasThirdPing = choiceCount >= 3;
+    const countLiftHz = countScale * 28;
+    const rarityBright = highestRarity === 'rare' ? 1.12 : 1.0;
+
+    // Staggered tactile card-fan pings (2..3 pings scaled with choiceCount)
+    // Relic stays in true D-major (D5/F#5/A5) to align harmonically with the D6->A6 shimmer tail
+    const p0Hz = (highestRarity === 'relic' ? 587.33 : 540 + countLiftHz) * rarityBright * pitch;
+    const p1Hz = (highestRarity === 'relic' ? 739.99 : 660 + countLiftHz) * rarityBright * pitch;
+    const p2Hz = (highestRarity === 'relic' ? 880 : 790 + countLiftHz) * rarityBright * pitch;
+    const pingFilterStart =
+      (highestRarity === 'relic' ? 2300 : highestRarity === 'rare' ? 2100 : 1550) * pitch;
+    const pingFilterEnd =
+      (highestRarity === 'relic' ? 1680 : highestRarity === 'rare' ? 1550 : 1120) * pitch;
+
+    this.setScratchTone(0, 'triangle', p0Hz, p0Hz * 1.08, 0.052, 0.001, 0.125, 0);
+    this.setScratchToneFilter(0, 'bandpass', pingFilterStart, pingFilterEnd, 2.0);
+    this.setScratchTone(1, 'triangle', p1Hz, p1Hz * 1.08, 0.052, 0.001, 0.135, pingStepSec);
+    this.setScratchToneFilter(1, 'bandpass', pingFilterStart * 1.1, pingFilterEnd * 1.1, 2.0);
+    if (hasThirdPing) {
+      this.setScratchTone(2, 'triangle', p2Hz, p2Hz * 1.08, 0.056, 0.001, 0.145, pingStepSec * 2);
+      this.setScratchToneFilter(2, 'bandpass', pingFilterStart * 1.2, pingFilterEnd * 1.2, 2.1);
+    }
+
+    // Soft paper/metal air-fan brush scaling with choiceCount
+    this.setScratchNoise(
+      0,
+      'white',
+      0.115 + countScale * 0.055,
+      0.006,
+      0.095,
+      'bandpass',
+      (highestRarity === 'rare' ? 2150 : 1850) * pitch,
+      (highestRarity === 'rare' ? 3750 : 3200) * pitch,
+      1.6,
+      0,
+    );
+
+    const lastPingOffset = hasThirdPing ? pingStepSec * 2 : pingStepSec;
+    if (highestRarity === 'relic') {
+      // Shimmering high crystalline/brass overtone tail
+      const shimmerIdx: 2 | 3 = hasThirdPing ? 3 : 2;
+      this.setScratchTone(
+        shimmerIdx,
+        'sine',
+        1174.66 * pitch,
+        1760 * pitch,
+        0.34,
+        0.014,
+        0.145,
+        lastPingOffset + 0.022,
+        0.05,
+      );
+      this.setScratchToneFilter(shimmerIdx, 'bandpass', 1800 * pitch, 3100 * pitch, 2.2);
+      this.setScratchNoise(
+        1,
+        'pink',
+        0.24,
+        0.018,
+        0.075,
+        'bandpass',
+        2400 * pitch,
+        4200 * pitch,
+        2.6,
+        0.03,
+      );
+      return this.renderVoice(
+        hasThirdPing ? this.tonesViews[4] : this.tonesViews[3],
+        this.noisesViews[2],
+        slot,
+      );
+    }
+
+    if (highestRarity === 'rare') {
+      // Brighter upper harmonic glint for rare draft offer
+      const shimmerIdx: 2 | 3 = hasThirdPing ? 3 : 2;
+      this.setScratchTone(
+        shimmerIdx,
+        'sine',
+        1760 * pitch,
+        2217 * pitch,
+        0.16,
+        0.008,
+        0.105,
+        lastPingOffset + 0.018,
+      );
+      this.setScratchToneFilter(shimmerIdx, 'highpass', 1350 * pitch, undefined, 1.8);
+      return this.renderVoice(
+        hasThirdPing ? this.tonesViews[4] : this.tonesViews[3],
+        this.noisesViews[1],
+        slot,
+      );
+    }
+
     return this.renderVoice(
-      [
-        {
-          shape: 'triangle',
-          startHz: 520,
-          endHz: 780,
-          durationSec: 0.09,
-          attackSec: 0.001,
-          peakGain: base * 0.85,
-        },
-      ],
-      [],
+      hasThirdPing ? this.tonesViews[3] : this.tonesViews[2],
+      this.noisesViews[1],
       slot,
     );
+  }
+
+  playCardHover(index?: number, rarity?: CardAudioRarity): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot('ui:card_hover', CARD_HOVER_THROTTLE_MS, 1, true);
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+    const idx = sanitizeCardHoverIndex(index);
+    // Tight micro-detune (+-0.8%) preserves strict monotonic index ascent (step +4.5%) across consecutive draws
+    const microDetune = 1 + (pitch - 1) * 0.16;
+    const indexPitch = (1 + idx * 0.045) * microDetune;
+
+    // Low-fatigue metallic detent (32ms, peakGain 0.072)
+    this.setScratchTone(0, 'triangle', 940 * indexPitch, 1180 * indexPitch, 0.032, 0.001, 0.072, 0);
+    this.setScratchToneFilter(0, 'bandpass', 1550 * indexPitch, 1850 * indexPitch, 2.6);
+
+    if (rarity === 'relic') {
+      // Delicate high crystalline shimmer (total span 46ms <= 48ms, combined peak 0.128 <= 0.14)
+      this.setScratchTone(
+        1,
+        'sine',
+        2349.3 * indexPitch,
+        2637 * indexPitch,
+        0.04,
+        0.002,
+        0.056,
+        0.006,
+      );
+      this.setScratchToneFilter(1, 'highpass', 1800 * indexPitch, undefined, 2.0);
+      return this.renderVoice(this.tonesViews[2], this.noisesViews[0], slot);
+    }
+
+    if (rarity === 'rare') {
+      // Soft metallic harmonic glint (total span 44ms <= 48ms, combined peak 0.114 <= 0.14)
+      this.setScratchTone(
+        1,
+        'sine',
+        1880 * indexPitch,
+        2120 * indexPitch,
+        0.038,
+        0.002,
+        0.042,
+        0.006,
+      );
+      this.setScratchToneFilter(1, 'highpass', 1500 * indexPitch, undefined, 1.8);
+      return this.renderVoice(this.tonesViews[2], this.noisesViews[0], slot);
+    }
+
+    return this.renderVoice(this.tonesViews[1], this.noisesViews[0], slot);
+  }
+
+  playArmoryAction(action: ArmoryAudioAction): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+    if (!isArmoryAudioAction(action)) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot('ui:armory', ARMORY_ACTION_THROTTLE_MS, 2, true);
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+
+    switch (action) {
+      case 'open': {
+        // Heavy blast-door slide opening (ascending filter + hydraulic rail + latch release)
+        this.setScratchTone(0, 'sawtooth', 92 * pitch, 148 * pitch, 0.19, 0.015, 0.14, 0);
+        this.setScratchToneFilter(0, 'lowpass', 280 * pitch, 880 * pitch, 1.9);
+        this.setScratchTone(1, 'triangle', 640 * pitch, 920 * pitch, 0.055, 0.002, 0.11, 0.025);
+        this.setScratchToneFilter(1, 'bandpass', 1350 * pitch, 1850 * pitch, 2.5);
+        this.setScratchNoise(
+          0,
+          'pink',
+          0.21,
+          0.012,
+          0.19,
+          'bandpass',
+          260 * pitch,
+          1180 * pitch,
+          1.8,
+          0,
+        );
+        return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
+      }
+
+      case 'close': {
+        // Heavy blast-door slide closing (descending lowpass settle + damped bolt thud)
+        this.setScratchTone(0, 'sawtooth', 142 * pitch, 78 * pitch, 0.18, 0.006, 0.15, 0);
+        this.setScratchToneFilter(0, 'lowpass', 820 * pitch, 210 * pitch, 1.8);
+        this.setScratchTone(1, 'sine', 115 * pitch, 54 * pitch, 0.095, 0.002, 0.19, 0.095);
+        this.setScratchNoise(
+          0,
+          'pink',
+          0.19,
+          0.006,
+          0.18,
+          'lowpass',
+          1250 * pitch,
+          220 * pitch,
+          1.5,
+          0,
+        );
+        return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
+      }
+
+      case 'equip': {
+        // Weighty mechanical breech-lock clack (low housing seat + metallic bolt snap)
+        this.setScratchTone(0, 'sine', 175 * pitch, 84 * pitch, 0.115, 0.001, 0.24, 0);
+        this.setScratchTone(1, 'triangle', 760 * pitch, 1120 * pitch, 0.068, 0.001, 0.16, 0.022);
+        this.setScratchToneFilter(1, 'bandpass', 1600 * pitch, 2150 * pitch, 3.0);
+        this.setScratchNoise(
+          0,
+          'white',
+          0.044,
+          0.001,
+          0.15,
+          'bandpass',
+          3200 * pitch,
+          1650 * pitch,
+          2.8,
+          0.02,
+        );
+        return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
+      }
+
+      case 'unlock_card': {
+        // Forged vault unlock thump + ascending metallic triad + steel release clink
+        this.setScratchTone(0, 'sine', 146.83 * pitch, 73.42 * pitch, 0.14, 0.002, 0.18, 0);
+        this.setScratchTone(1, 'triangle', 440 * pitch, undefined, 0.17, 0.003, 0.145, 0.02);
+        this.setScratchToneFilter(1, 'bandpass', 1200 * pitch, 1700 * pitch, 2.2);
+        this.setScratchTone(2, 'triangle', 554.37 * pitch, undefined, 0.18, 0.003, 0.145, 0.068);
+        this.setScratchToneFilter(2, 'bandpass', 1500 * pitch, 2100 * pitch, 2.2);
+        this.setScratchTone(3, 'sine', 659.25 * pitch, 880 * pitch, 0.24, 0.005, 0.14, 0.116);
+        this.setScratchToneFilter(3, 'highpass', 1100 * pitch, undefined, 1.5);
+        this.setScratchNoise(
+          0,
+          'white',
+          0.042,
+          0.001,
+          0.1,
+          'bandpass',
+          2900 * pitch,
+          1700 * pitch,
+          3.4,
+          0,
+        );
+        return this.renderVoice(this.tonesViews[4], this.noisesViews[1], slot);
+      }
+
+      case 'unlock_bonus': {
+        // Hydraulic calibration step-up + chime confirmation
+        this.setScratchTone(0, 'sawtooth', 240 * pitch, 520 * pitch, 0.135, 0.006, 0.14, 0);
+        this.setScratchToneFilter(0, 'lowpass', 760 * pitch, 1950 * pitch, 2.1);
+        this.setScratchTone(1, 'sine', 783.99 * pitch, 1046.5 * pitch, 0.21, 0.004, 0.165, 0.082);
+        this.setScratchToneFilter(1, 'bandpass', 1600 * pitch, 2200 * pitch, 2.0);
+        this.setScratchTone(2, 'sine', 1568 * pitch, undefined, 0.17, 0.005, 0.085, 0.088);
+        this.setScratchNoise(
+          0,
+          'white',
+          0.125,
+          0.006,
+          0.12,
+          'bandpass',
+          1100 * pitch,
+          2850 * pitch,
+          2.4,
+          0,
+        );
+        return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
+      }
+
+      case 'reject': {
+        // Dull double-tap mechanical lockout thud (low descending damped square + triangle)
+        this.setScratchTone(0, 'square', 195 * pitch, 142 * pitch, 0.068, 0.002, 0.17, 0);
+        this.setScratchToneFilter(0, 'lowpass', 560 * pitch, 260 * pitch, 1.6);
+        this.setScratchTone(1, 'triangle', 158 * pitch, 108 * pitch, 0.095, 0.002, 0.21, 0.074);
+        this.setScratchToneFilter(1, 'lowpass', 460 * pitch, 190 * pitch, 1.5);
+        this.setScratchNoise(
+          0,
+          'pink',
+          0.036,
+          0.001,
+          0.09,
+          'lowpass',
+          680 * pitch,
+          260 * pitch,
+          1.2,
+          0,
+        );
+        return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
+      }
+
+      case 'arm_restart': {
+        // Cautious double-pulse safety switch click
+        this.setScratchTone(0, 'triangle', 680 * pitch, 590 * pitch, 0.044, 0.001, 0.15, 0);
+        this.setScratchToneFilter(0, 'bandpass', 1350 * pitch, 1150 * pitch, 3.0);
+        this.setScratchTone(1, 'triangle', 860 * pitch, 940 * pitch, 0.052, 0.001, 0.165, 0.072);
+        this.setScratchToneFilter(1, 'bandpass', 1750 * pitch, 1950 * pitch, 3.2);
+        this.setScratchNoise(
+          0,
+          'white',
+          0.022,
+          0.001,
+          0.095,
+          'highpass',
+          2400 * pitch,
+          undefined,
+          1.8,
+          0,
+        );
+        this.setScratchNoise(
+          1,
+          'white',
+          0.024,
+          0.001,
+          0.105,
+          'highpass',
+          2800 * pitch,
+          undefined,
+          1.8,
+          0.072,
+        );
+        return this.renderVoice(this.tonesViews[2], this.noisesViews[2], slot);
+      }
+
+      case 'showcase_open': {
+        // Crisp bright ascending range-shutter click
+        this.setScratchTone(0, 'triangle', 880 * pitch, 1280 * pitch, 0.052, 0.001, 0.14, 0);
+        this.setScratchToneFilter(0, 'bandpass', 1700 * pitch, 2550 * pitch, 2.6);
+        this.setScratchTone(1, 'sine', 1760 * pitch, 2093 * pitch, 0.064, 0.002, 0.09, 0.018);
+        this.setScratchToneFilter(1, 'highpass', 1400 * pitch, undefined, 1.5);
+        this.setScratchNoise(
+          0,
+          'white',
+          0.055,
+          0.001,
+          0.11,
+          'highpass',
+          2600 * pitch,
+          3600 * pitch,
+          1.6,
+          0,
+        );
+        return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
+      }
+
+      case 'showcase_close': {
+        // Crisp damped descending range-shutter click
+        this.setScratchTone(0, 'triangle', 780 * pitch, 460 * pitch, 0.056, 0.001, 0.14, 0);
+        this.setScratchToneFilter(0, 'lowpass', 1650 * pitch, 680 * pitch, 2.0);
+        this.setScratchNoise(
+          0,
+          'white',
+          0.046,
+          0.001,
+          0.1,
+          'bandpass',
+          2100 * pitch,
+          950 * pitch,
+          2.4,
+          0,
+        );
+        return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
+      }
+    }
+  }
+
+  playRunEnd(outcome: RunEndAudioOutcome): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+    if (outcome !== 'victory' && outcome !== 'defeat') {
+      return false;
+    }
+    if (outcome === 'victory' && this.isBossClimaxActive()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot('run_end', RUN_END_THROTTLE_MS, 4, true);
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+    // Gentle musical pitch variance (+-1.25%) keeps D-major resolution & minor drop richly in tune
+    const detune = 1 + (pitch - 1) * 0.25;
+
+    if (outcome === 'victory') {
+      // Triumphant staggered D-major brass fanfare (D3 foundation -> F#4 -> A4 -> D5, 560ms, headroom < 0.78)
+      this.setScratchTone(0, 'sawtooth', 146.83 * detune, undefined, 0.56, 0.022, 0.21, 0, 0.14);
+      this.setScratchToneFilter(
+        0,
+        'lowpass',
+        380 * detune,
+        680 * detune,
+        1.7,
+        1480 * detune,
+        0.35,
+      );
+      this.setScratchTone(
+        1,
+        'triangle',
+        369.99 * detune,
+        undefined,
+        0.515,
+        0.018,
+        0.16,
+        0.045,
+        0.12,
+      );
+      this.setScratchToneFilter(1, 'lowpass', 1450 * detune, 2200 * detune, 1.4);
+      this.setScratchTone(2, 'triangle', 440 * detune, undefined, 0.47, 0.016, 0.16, 0.09, 0.1);
+      this.setScratchToneFilter(2, 'bandpass', 1550 * detune, 2400 * detune, 1.8);
+      this.setScratchTone(
+        3,
+        'sine',
+        587.33 * detune,
+        undefined,
+        0.425,
+        0.018,
+        0.16,
+        0.135,
+        0.09,
+      );
+      this.setScratchToneFilter(3, 'highpass', 520 * detune, undefined, 1.2);
+      this.setScratchNoise(
+        0,
+        'white',
+        0.24,
+        0.02,
+        0.06,
+        'bandpass',
+        3400 * detune,
+        2100 * detune,
+        2.2,
+        0.12,
+      );
+      return this.renderVoice(this.tonesViews[4], this.noisesViews[1], slot);
+    }
+
+    // Somber furnace power-down / depressurization (sub-bass drop + muted minor third drop + dying steam hiss, 520ms, headroom < 0.72)
+    this.setScratchTone(0, 'sine', 110 * detune, 46.25 * detune, 0.52, 0.012, 0.24, 0, 0.04);
+    this.setScratchTone(1, 'triangle', 220 * detune, 185 * detune, 0.26, 0.012, 0.15, 0);
+    this.setScratchToneFilter(1, 'lowpass', 640 * detune, 280 * detune, 1.4);
+    this.setScratchTone(
+      2,
+      'triangle',
+      174.61 * detune,
+      146.83 * detune,
+      0.385,
+      0.016,
+      0.15,
+      0.135,
+    );
+    this.setScratchToneFilter(2, 'lowpass', 520 * detune, 190 * detune, 1.5);
+    this.setScratchNoise(
+      0,
+      'pink',
+      0.48,
+      0.024,
+      0.14,
+      'lowpass',
+      1450 * detune,
+      180 * detune,
+      1.1,
+      0.02,
+    );
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
   }
 
   playThrottleChange(tier: number, prevTier?: number): boolean {
@@ -5027,6 +5796,7 @@ export class ProceduralSoundEngine {
       }
     }
     this.activeVoiceHandles.length = 0;
+    this.activeBossClimaxHandle = null;
     this.preparedSlotScratch.preemptCandidate = null;
     this.lastPlayedMs.clear();
 
@@ -5115,6 +5885,7 @@ export class ProceduralSoundEngine {
     this.masterGain = null;
     this.whiteNoiseBuffer = null;
     this.pinkNoiseBuffer = null;
+    this.activeBossClimaxHandle = null;
     this.lastObservedTimeSec = 0;
   }
 
@@ -5263,7 +6034,25 @@ export class ProceduralSoundEngine {
     return false;
   }
 
+  private isBossClimaxActive(): boolean {
+    const climaxHandle = this.activeBossClimaxHandle;
+    if (climaxHandle === null) {
+      return false;
+    }
+    const nowSec = this.getSafeCurrentTime();
+    this.syncAudioClock(nowSec);
+    this.pruneExpiredVoices(nowSec);
+    if (this.activeBossClimaxHandle === null || !this.hasActiveVoiceHandle(climaxHandle)) {
+      this.activeBossClimaxHandle = null;
+      return false;
+    }
+    return true;
+  }
+
   private removeActiveVoiceHandle(handle: ActiveVoiceHandle): boolean {
+    if (this.activeBossClimaxHandle === handle) {
+      this.activeBossClimaxHandle = null;
+    }
     const handles = this.activeVoiceHandles;
     for (let i = 0; i < handles.length; i += 1) {
       if (handles[i] === handle) {

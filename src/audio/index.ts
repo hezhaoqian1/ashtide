@@ -11,6 +11,7 @@ export {
   resolveTurretDelivery,
 } from './types.ts';
 export type {
+  ArmoryAudioAction,
   AudioBufferLike,
   AudioBufferSourceNodeLike,
   AudioContextLike,
@@ -27,21 +28,30 @@ export type {
   BladePhaseEventLike,
   BossAudioProfile,
   BossWarningEventLike,
+  CardAudioCategory,
+  CardAudioDraftKind,
+  CardAudioRarity,
   DynamicsCompressorNodeLike,
   GainNodeLike,
   HitImpactTier,
   MortarDetonateEventLike,
   OscillatorNodeLike,
+  PlayCardDealOptions,
   PlayHitSoundOptions,
+  PlayUpgradeSelectOptions,
   ProceduralSoundEngineOptions,
+  RunEndAudioOutcome,
   AudioScheduledSourceNodeLike,
   ThrottleChangeEventLike,
   TurretDelivery,
 } from './types.ts';
 export {
+  ARMORY_ACTION_THROTTLE_MS,
   ASHER_ENRAGE_THROTTLE_MS,
   BLADE_PHASE_COOLDOWN_MS,
   BOSS_ABILITY_COOLDOWN_MS,
+  CARD_DEAL_THROTTLE_MS,
+  CARD_HOVER_THROTTLE_MS,
   ENEMY_SHIELD_BREAK_THROTTLE_MS,
   HEAT_HEX_BOLT_THROTTLE_MS,
   HEAT_VENT_COOLDOWN_MS,
@@ -55,6 +65,7 @@ export {
   OVERHEAT_MISFIRE_COOLDOWN_MS,
   ProceduralSoundEngine,
   REDLINE_WARN_COOLDOWN_MS,
+  RUN_END_THROTTLE_MS,
   VOLATILE_DETONATE_THROTTLE_MS,
 } from './soundEngine.ts';
 export type { SoundEngineEvent } from './soundEngine.ts';

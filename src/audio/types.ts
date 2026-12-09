@@ -135,6 +135,37 @@ export interface PlayHitSoundOptions {
   readonly impactTier?: HitImpactTier | undefined;
 }
 
+export type CardAudioRarity = 'common' | 'rare' | 'relic';
+
+export type CardAudioDraftKind = 'rule_card' | 'field_tuning';
+
+export type CardAudioCategory = '炮体改造' | '弹道附加' | '生存' | '潮汐' | '野战整备';
+
+export interface PlayCardDealOptions {
+  readonly choiceCount?: number | undefined;
+  readonly draftKind?: CardAudioDraftKind | undefined;
+  readonly highestRarity?: CardAudioRarity | undefined;
+}
+
+export interface PlayUpgradeSelectOptions {
+  readonly draftKind?: CardAudioDraftKind | undefined;
+  readonly rarity?: CardAudioRarity | undefined;
+  readonly category?: CardAudioCategory | undefined;
+}
+
+export type ArmoryAudioAction =
+  | 'open'
+  | 'close'
+  | 'equip'
+  | 'unlock_card'
+  | 'unlock_bonus'
+  | 'reject'
+  | 'arm_restart'
+  | 'showcase_open'
+  | 'showcase_close';
+
+export type RunEndAudioOutcome = 'victory' | 'defeat';
+
 export interface BossWarningEventLike {
   readonly type: 'boss_warning';
   readonly tick?: number | undefined;
