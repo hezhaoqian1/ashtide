@@ -105,6 +105,7 @@ import {
   DEFAULT_THROTTLE_CONTROLS_LAYOUT,
   DamageNumberPool,
   DenseDamageAggregator,
+  EARLY_TIDE_ASHLING_DEBUTS,
   HitFlashController,
   HitstopController,
   HordeSpecialFxController,
@@ -154,6 +155,7 @@ import {
   hitTestThrottleControl,
   lerpHexColor,
   readOptionalTurretThrottle,
+  resolveEarlyAshlingDebutMaskBit,
   resolveHordeHitHitstopKind,
   resolveHordeKillHitstopKind,
   resolveSwarmLodStyle,
@@ -3678,6 +3680,7 @@ export class AshtideScene extends Phaser.Scene {
   private readonly ashlingAuraCollapsePool = new AshlingAuraCollapsePool();
   private readonly ashlingDebutBanner = new AshlingDebutBannerController();
   private pendingDebutFallbackKind = '';
+  private pendingEarlyDebutFallbackMask = 0;
   private bannerSuppressedByDebut = false;
   private readonly bulwarkEmitterPool: ActiveBulwarkEmitter[] = [];
   private activeBulwarkEmitterCount = 0;
@@ -4652,6 +4655,7 @@ export class AshtideScene extends Phaser.Scene {
                 this.ashlingAuraCollapsePool.reset();
                 this.ashlingDebutBanner.dismiss();
                 this.pendingDebutFallbackKind = '';
+                this.pendingEarlyDebutFallbackMask = 0;
                 this.bannerSuppressedByDebut = false;
                 this.hideAshlingDebutLabels();
                 this.activeBulwarkEmitterCount = 0;
@@ -5109,6 +5113,7 @@ export class AshtideScene extends Phaser.Scene {
     this.ashlingAuraCollapsePool.reset();
     this.ashlingDebutBanner.dismiss();
     this.pendingDebutFallbackKind = '';
+    this.pendingEarlyDebutFallbackMask = 0;
     this.bannerSuppressedByDebut = false;
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
@@ -5239,6 +5244,7 @@ export class AshtideScene extends Phaser.Scene {
     this.ashlingAuraCollapsePool.reset();
     this.ashlingDebutBanner.dismiss();
     this.pendingDebutFallbackKind = '';
+    this.pendingEarlyDebutFallbackMask = 0;
     this.bannerSuppressedByDebut = false;
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
@@ -8778,6 +8784,7 @@ export class AshtideScene extends Phaser.Scene {
       this.ashlingAuraCollapsePool.reset();
       this.ashlingDebutBanner.reset();
       this.pendingDebutFallbackKind = '';
+      this.pendingEarlyDebutFallbackMask = 0;
       this.bannerSuppressedByDebut = false;
       this.preShieldedAegisCount = 0;
       this.prePierceBlockShieldCount = 0;
@@ -9231,6 +9238,7 @@ export class AshtideScene extends Phaser.Scene {
     this.ashlingAuraCollapsePool.reset();
     this.ashlingDebutBanner.reset();
     this.pendingDebutFallbackKind = '';
+    this.pendingEarlyDebutFallbackMask = 0;
     this.bannerSuppressedByDebut = false;
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
@@ -11966,6 +11974,10 @@ export class AshtideScene extends Phaser.Scene {
             if (debutMeta !== null && ev.kind === debutMeta.ashlingId) {
               this.pendingDebutFallbackKind = ev.kind;
             }
+            const earlyBit = resolveEarlyAshlingDebutMaskBit(this.sim.tide, ev.kind);
+            if (earlyBit !== 0) {
+              this.pendingEarlyDebutFallbackMask |= earlyBit;
+            }
           }
           break;
         }
@@ -12275,6 +12287,7 @@ export class AshtideScene extends Phaser.Scene {
           this.hideAshlingDebutLabels();
           this.bannerSuppressedByDebut = false;
           this.pendingDebutFallbackKind = '';
+          this.pendingEarlyDebutFallbackMask = 0;
           if (ev.tide > 1) {
             this.bossDeathFx.reset();
             this.lastBossDeathFeedback = null;
@@ -12785,6 +12798,7 @@ export class AshtideScene extends Phaser.Scene {
           this.ashlingDebutBanner.dismiss();
           this.hideAshlingDebutLabels();
           this.pendingDebutFallbackKind = '';
+          this.pendingEarlyDebutFallbackMask = 0;
           this.bannerSuppressedByDebut = false;
           this.preShieldedAegisCount = 0;
           this.prePierceBlockShieldCount = 0;
@@ -24940,6 +24954,33 @@ export class AshtideScene extends Phaser.Scene {
     return rect.y + rect.h;
   }
 
+  private hasActiveCombatOnboardingBanner(): boolean {
+    if (
+      this.armoryOpen ||
+      this.isMetaPersistenceDisabled() ||
+      !this.onboardingFlow ||
+      this.onboardingFlow.isDisabled()
+    ) {
+      return false;
+    }
+    const phase = this.sim?.phase;
+    if (phase === undefined || phase === 'upgrade' || phase === 'victory' || phase === 'defeat') {
+      return false;
+    }
+    if (this.onboardingFlow.isThermalRescueActive()) {
+      return true;
+    }
+    const viewIn = this.onboardingViewInputScratch;
+    viewIn.phase = phase;
+    viewIn.isTouchMode = this.touchTracker.isTouchModeActive();
+    viewIn.visualTimeMs = this.visualTimeMs;
+    viewIn.flashEnabled = this.accessibility.flashEnabled;
+    viewIn.flashIntensity = this.accessibility.flashIntensity;
+    const view = this.onboardingFlow.getViewState(viewIn, this.onboardingViewScratch);
+    const confirmAlpha = clamp(Number.isFinite(view.confirmAlpha) ? view.confirmAlpha : 0, 0, 1);
+    return view.bannerVisible || (confirmAlpha > 0.01 && view.confirmText.length > 0);
+  }
+
   private checkAshlingDebutEmergence(): void {
     if (this.sim.phase !== 'combat' || this.bannerTimerMs > 0) {
       return;
@@ -24960,6 +25001,53 @@ export class AshtideScene extends Phaser.Scene {
       this.pendingDebutFallbackKind = '';
     } else if (triggered) {
       this.pendingDebutFallbackKind = '';
+    }
+    if (
+      !triggered &&
+      !this.ashlingDebutBanner.getViewState().active &&
+      !this.bossBarBoundsApplied &&
+      this.bossWarningPlateBottomY <= 0 &&
+      !this.hasActiveCombatOnboardingBanner()
+    ) {
+      const currentTide = Math.trunc(this.sim.tide);
+      triggered = this.ashlingDebutBanner.onEarlySpeciesEmerged(
+        this.sim.tide,
+        this.sim.ashers,
+        ASHLING_DEBUT_CLEAR_Y,
+        isStress,
+      );
+      if (triggered) {
+        const triggeredBit = resolveEarlyAshlingDebutMaskBit(
+          this.sim.tide,
+          this.ashlingDebutBanner.getViewState().ashlingId,
+        );
+        if (triggeredBit !== 0) {
+          this.pendingEarlyDebutFallbackMask &= ~triggeredBit;
+        }
+      } else if (this.pendingEarlyDebutFallbackMask !== 0 && Number.isFinite(currentTide)) {
+        for (let i = 0; i < EARLY_TIDE_ASHLING_DEBUTS.length; i += 1) {
+          const meta = EARLY_TIDE_ASHLING_DEBUTS[i]!;
+          if ((this.pendingEarlyDebutFallbackMask & meta.maskBit) === 0) {
+            continue;
+          }
+          if (currentTide > meta.maxTide) {
+            this.pendingEarlyDebutFallbackMask &= ~meta.maskBit;
+            continue;
+          }
+          if (currentTide < meta.minTide) {
+            continue;
+          }
+          this.pendingEarlyDebutFallbackMask &= ~meta.maskBit;
+          triggered = this.ashlingDebutBanner.onEarlySpeciesEngaged(
+            this.sim.tide,
+            meta.ashlingId,
+            isStress,
+          );
+          if (triggered) {
+            break;
+          }
+        }
+      }
     }
     if (triggered) {
       this.syncDamageNumberTopBound(this.bossBarBoundsApplied);

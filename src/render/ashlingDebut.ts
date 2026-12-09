@@ -25,6 +25,76 @@ export interface AshlingDebutGraphicsLike {
   fillRect(x: number, y: number, width: number, height: number): unknown;
 }
 
+export interface AshlingDebutPresence {
+  readonly kind: string;
+  readonly hp: number;
+  readonly y: number;
+  readonly radius: number;
+}
+
+export interface EarlyTideAshlingDebutMeta extends AshlingDebutMeta {
+  readonly minTide: number;
+  readonly maxTide: number;
+  readonly maskBit: number;
+}
+
+/**
+ * Early-tide (T1-T3) high-threat Ashling micro-cues in strict display priority order.
+ * Kept isolated from `ASHLING_DEBUT_BY_TIDE` so T1-T5 expansion SSOT invariants remain untouched.
+ */
+export const EARLY_TIDE_ASHLING_DEBUTS: readonly EarlyTideAshlingDebutMeta[] = Object.freeze([
+  Object.freeze({
+    ashlingId: 'ember-spitter',
+    name: '烬喉远吐',
+    debutTide: 3,
+    minTide: 3,
+    maxTide: 3,
+    maskBit: 1,
+    title: '危险灰者 · 烬喉远吐',
+    cue: '停步高地远程吐酸 · 越过前排优先点杀',
+    steadyAccentHex: 0x84cc16,
+    accentHex: 0xa3e635,
+  }),
+  Object.freeze({
+    ashlingId: 'fissure-husk',
+    name: '裂腔母灰',
+    debutTide: 3,
+    minTide: 3,
+    maxTide: 3,
+    maskBit: 2,
+    title: '危险灰者 · 裂腔母灰',
+    cue: '击杀分裂3只高速幼体 · 留余热扫尾清群',
+    steadyAccentHex: 0xd99226,
+    accentHex: 0xfb923c,
+  }),
+  Object.freeze({
+    ashlingId: 'cinder-dart',
+    name: '掠灰疾足',
+    debutTide: 1,
+    minTide: 1,
+    maxTide: 2,
+    maskBit: 4,
+    title: '危险灰者 · 掠灰疾足',
+    cue: '高速突袭血薄无甲 · 抢先点杀防偷线',
+    steadyAccentHex: 0xd99226,
+    accentHex: 0xfbbf24,
+  }),
+]);
+
+export function resolveEarlyAshlingDebutMaskBit(tideNumber: number, ashlingId: string): number {
+  if (!Number.isFinite(tideNumber) || ashlingId.length === 0) {
+    return 0;
+  }
+  const tide = Math.trunc(tideNumber);
+  for (let i = 0; i < EARLY_TIDE_ASHLING_DEBUTS.length; i += 1) {
+    const meta = EARLY_TIDE_ASHLING_DEBUTS[i]!;
+    if (meta.ashlingId === ashlingId && tide >= meta.minTide && tide <= meta.maxTide) {
+      return meta.maskBit;
+    }
+  }
+  return 0;
+}
+
 export interface AshlingDebutBannerViewState {
   readonly active: boolean;
   readonly alpha: number;
@@ -174,6 +244,84 @@ export class AshlingDebutBannerController {
     }
     this.activateMeta(meta);
     return true;
+  }
+
+  /**
+   * Early-tide (T1-T3) arrival-synced danger micro-cue trigger.
+   * Never clobbers an active banner; scans `EARLY_TIDE_ASHLING_DEBUTS` in priority order
+   * and activates the first eligible unshown species that cleared below `clearY`.
+   */
+  public onEarlySpeciesEmerged(
+    tideNumber: number,
+    ashers: readonly AshlingDebutPresence[],
+    clearY: number,
+    isStressMode: boolean,
+  ): boolean {
+    if (
+      this.active ||
+      isStressMode ||
+      !Number.isFinite(tideNumber) ||
+      !Number.isFinite(clearY)
+    ) {
+      return false;
+    }
+    const tide = Math.trunc(tideNumber);
+    for (let m = 0; m < EARLY_TIDE_ASHLING_DEBUTS.length; m += 1) {
+      const meta = EARLY_TIDE_ASHLING_DEBUTS[m]!;
+      if (
+        tide < meta.minTide ||
+        tide > meta.maxTide ||
+        this.shownAshlingIds.has(meta.ashlingId)
+      ) {
+        continue;
+      }
+      for (let i = 0; i < ashers.length; i += 1) {
+        const asher = ashers[i]!;
+        if (
+          asher.hp > 0 &&
+          asher.kind === meta.ashlingId &&
+          Number.isFinite(asher.y) &&
+          Number.isFinite(asher.radius) &&
+          asher.radius >= 0 &&
+          asher.y - asher.radius >= clearY
+        ) {
+          this.activateMeta(meta);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Early-tide (T1-T3) upper-zone kill fallback trigger.
+   * Never clobbers an active banner and deduplicates once per run via `shownAshlingIds`.
+   */
+  public onEarlySpeciesEngaged(
+    tideNumber: number,
+    ashlingId: string,
+    isStressMode: boolean,
+  ): boolean {
+    if (
+      this.active ||
+      isStressMode ||
+      !Number.isFinite(tideNumber) ||
+      ashlingId.length === 0
+    ) {
+      return false;
+    }
+    const tide = Math.trunc(tideNumber);
+    for (let i = 0; i < EARLY_TIDE_ASHLING_DEBUTS.length; i += 1) {
+      const meta = EARLY_TIDE_ASHLING_DEBUTS[i]!;
+      if (meta.ashlingId === ashlingId && tide >= meta.minTide && tide <= meta.maxTide) {
+        if (this.shownAshlingIds.has(meta.ashlingId)) {
+          return false;
+        }
+        this.activateMeta(meta);
+        return true;
+      }
+    }
+    return false;
   }
 
   private activateMeta(meta: AshlingDebutMeta): void {
