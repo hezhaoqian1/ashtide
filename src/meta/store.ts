@@ -190,6 +190,7 @@ export class MetaProgressionStore {
       backupRaw,
       primaryReadOk,
       backupReadOk,
+      primaryEnvelopeVerified,
     } = loadMetaSaveWithRaw(this.storage, this.readOnly ? { readOnly: true } : undefined);
     this.state = loaded.data;
     this.lastSyncedState = cloneMetaSaveData(loaded.data);
@@ -207,7 +208,7 @@ export class MetaProgressionStore {
       loaded.status === 'recovered_from_backup';
     this.readError = loaded.readError ?? null;
     this.primaryUnverifiedAtBoot =
-      !primaryReadOk || (!backupReadOk && loaded.status !== 'ok' && loaded.status !== 'migrated');
+      !primaryReadOk || (!backupReadOk && !primaryEnvelopeVerified);
     this.lastSyncedRaw = primaryRaw;
     this.lastSyncedBackupRaw = backupRaw;
     if (this.readOnly) {
@@ -311,9 +312,10 @@ export class MetaProgressionStore {
    * Returns `true` when external storage updated this store's state (bumping `revision`
    * and notifying subscribers), or `false` on the O(1) steady-state no-op fast path
    * or when storage is unchanged, empty, corrupted, future-schema, or unreadable.
-   * Also bumps `revision` and notifies subscribers whenever `getLastSaveResult().ok`
-   * or `getLoadStatus()` changes (e.g. entering or clearing a `future_version_conflict`,
-   * or transitioning `fresh` -> `repaired_corrupt` upon `readError` recovery).
+   * Also bumps `revision` and notifies subscribers whenever `getLastSaveResult().ok`,
+   * `getLoadStatus()`, or `getLastRecoveredLoadStatus()` changes (e.g. entering or clearing
+   * a `future_version_conflict`, transitioning `fresh` -> `repaired_corrupt` upon `readError`
+   * recovery, or recording an external `recovered_from_backup` status).
    */
   public syncFromStorage(): boolean {
     const sync = this.syncExternalStorage();
@@ -1132,6 +1134,7 @@ export class MetaProgressionStore {
     const prevLastSaveOk = this.lastSaveResult.ok;
     const prevLastSaveError = this.lastSaveResult.error;
     const prevLoadStatus = this.loadStatus;
+    const prevRecoveredLoadStatus = this.lastRecoveredLoadStatus;
     const rawTriple = readMetaSaveRawTriple(this.storage, !this.readOnly);
     if (!rawTriple.ok) {
       const nextError = rawTriple.error ?? this.readError;
@@ -1337,7 +1340,9 @@ export class MetaProgressionStore {
       saveStatusChanged:
         prevLastSaveOk !== this.lastSaveResult.ok ||
         prevLastSaveError !== this.lastSaveResult.error,
-      loadStatusChanged: prevLoadStatus !== this.loadStatus,
+      loadStatusChanged:
+        prevLoadStatus !== this.loadStatus ||
+        prevRecoveredLoadStatus !== this.lastRecoveredLoadStatus,
       settlementReconciled,
       recoveredFromReadError: true,
     };
@@ -1552,6 +1557,7 @@ export class MetaProgressionStore {
           this.lastSaveResult = { ok: true };
         }
         const prevLoadStatus = this.loadStatus;
+        const prevRecoveredLoadStatus = this.lastRecoveredLoadStatus;
         if (inspected.status === 'ok') {
           this.loadStatus = 'ok';
         } else {
@@ -1563,7 +1569,9 @@ export class MetaProgressionStore {
           }
         }
         this.hasVerifiedBaseline = true;
-        const loadStatusChanged = prevLoadStatus !== this.loadStatus;
+        const loadStatusChanged =
+          prevLoadStatus !== this.loadStatus ||
+          prevRecoveredLoadStatus !== this.lastRecoveredLoadStatus;
         if (this.pendingMutations.length === 0) {
           const saveStatusChanged =
             prevLastSaveOk !== this.lastSaveResult.ok ||
@@ -1755,16 +1763,13 @@ export class MetaProgressionStore {
         let stateSnapshot: MetaSaveData | null = null;
         let catalogSnapshot: MetaCatalogSnapshot | null = null;
         let terminalRevision = -1;
-        for (let j = 0; j < lastSnapshotListeners.length; j += 1) {
-          if (j === lastBreakIdx) {
-            continue;
-          }
-          const listener = lastSnapshotListeners[j]!;
+        const deliverTerminal = (index: number): void => {
+          const listener = lastSnapshotListeners[index]!;
           if (
             !this.listeners.has(listener) ||
             (repeatedBreakers !== null && repeatedBreakers.has(listener))
           ) {
-            continue;
+            return;
           }
           if (
             stateSnapshot === null ||
@@ -1779,6 +1784,14 @@ export class MetaProgressionStore {
             listener(stateSnapshot, catalogSnapshot);
           } catch {
             // Isolate subscriber errors during terminal starvation-guard notification
+          }
+        };
+        for (let j = lastBreakIdx + 1; j < lastSnapshotListeners.length; j += 1) {
+          deliverTerminal(j);
+        }
+        if (lastBreakIdx > 0) {
+          for (let j = 0; j < lastBreakIdx; j += 1) {
+            deliverTerminal(j);
           }
         }
       }

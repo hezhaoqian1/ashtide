@@ -14129,6 +14129,352 @@ describe('Wave2-Meta-Fix: boot read-flag isolation, MAX_NOTIFY_PASSES fairness &
   });
 });
 
+describe('Wave3-Meta-Fix: lastRecoveredLoadStatus reactivity, upstream terminal pass refresh & un-enveloped primary boot verification', () => {
+  it('P1-2: bumps revision and notifies subscribers when lastRecoveredLoadStatus changes without state/loadStatus/saveStatus changes', () => {
+    // (a) syncExternalStorage(): valid v2 boot ('ok', ash: 45) -> corrupt primary only while .bak holds identical v2 (ash: 45)
+    {
+      const storage = createMemoryStorage();
+      saveMetaSave(
+        storage,
+        migrateAndSanitizeMetaSave({
+          ash: 45,
+          totalAshEarned: 45,
+        }),
+      );
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getLastRecoveredLoadStatus()).toBeNull();
+      expect(store.getRevision()).toBe(0);
+
+      const observed: Array<{
+        revision: number;
+        loadStatus: string;
+        lastRecovered: string | null;
+        ash: number;
+      }> = [];
+      store.subscribe((state) => {
+        observed.push({
+          revision: store.getRevision(),
+          loadStatus: store.getLoadStatus(),
+          lastRecovered: store.getLastRecoveredLoadStatus(),
+          ash: state.ash,
+        });
+      });
+
+      storage.setItem(META_SAVE_KEY, '{corrupt-primary');
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(store.getRevision()).toBe(1);
+      expect(observed).toEqual([
+        {
+          revision: 1,
+          loadStatus: 'ok',
+          lastRecovered: 'recovered_from_backup',
+          ash: 45,
+        },
+      ]);
+    }
+
+    // (b1) recoverFromReadError() on readOnly: true store: boot under .bak SecurityError with valid v2 primary (ash: 45),
+    //      then corrupt primary while .bak holds identical v2 (ash: 45) and clear SecurityError
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 45,
+          totalAshEarned: 45,
+        }),
+      );
+      let blockBackupRead = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockBackupRead && key === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Blocked backup read', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(storage, { readOnly: true });
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getLastSaveResult().ok).toBe(true);
+      expect(store.getLastRecoveredLoadStatus()).toBeNull();
+      expect(store.getRevision()).toBe(0);
+
+      const observed: Array<{ revision: number; lastRecovered: string | null }> = [];
+      store.subscribe(() => {
+        observed.push({
+          revision: store.getRevision(),
+          lastRecovered: store.getLastRecoveredLoadStatus(),
+        });
+      });
+
+      backing.setItem(META_SAVE_KEY, '{corrupt-primary');
+      blockBackupRead = false;
+
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getLastSaveResult().ok).toBe(true);
+      expect(store.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(store.getRevision()).toBe(1);
+      expect(observed).toEqual([{ revision: 1, lastRecovered: 'recovered_from_backup' }]);
+    }
+
+    // (b2) recoverFromReadError() on writable store with failed heal yielding identical save error
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 45,
+          totalAshEarned: 45,
+        }),
+      );
+      let blockBackupRead = true;
+      let failWrites = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockBackupRead && key === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Blocked storage', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => {
+          if (failWrites) {
+            throw new DOMException('Blocked storage', 'SecurityError');
+          }
+          backing.setItem(key, value);
+        },
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastRecoveredLoadStatus()).toBeNull();
+      expect(store.getRevision()).toBe(0);
+
+      let notifyCount = 0;
+      store.subscribe(() => {
+        notifyCount += 1;
+      });
+
+      backing.setItem(META_SAVE_KEY, '{corrupt-primary');
+      blockBackupRead = false;
+
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(store.getRevision()).toBe(1);
+      expect(notifyCount).toBe(1);
+      failWrites = false;
+    }
+  });
+
+  it('P1-3: notifies upstream observers with fresh final state after starved downstream reactive listener mutates in terminal pass', () => {
+    const storage = createMemoryStorage();
+    saveMetaSave(
+      storage,
+      migrateAndSanitizeMetaSave({
+        ash: 50,
+        totalAshEarned: 50,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      }),
+    );
+    const store = new MetaProgressionStore(storage);
+
+    // Register [L0(HUD), L1(loop), L2(reactive)]
+    const hudSnapshots: Array<{ turret: TurretId; aimed: boolean; ash: number; hullLevel: number }> = [];
+    store.subscribe((state, catalog) => {
+      const hull = catalog.bonuses.find((b) => b.id === 'hull_reinforce')!;
+      hudSnapshots.push({
+        turret: state.selectedTurretId,
+        aimed: state.onboarding.aimed,
+        ash: state.ash,
+        hullLevel: hull.level,
+      });
+    });
+
+    let loopCalls = 0;
+    const unsubLoop = store.subscribe((state) => {
+      loopCalls += 1;
+      store.selectTurret(state.selectedTurretId === 'ashrain' ? 'ridgebreaker' : 'ashrain');
+    });
+
+    let reactiveCalls = 0;
+    store.subscribe((state) => {
+      reactiveCalls += 1;
+      if (!state.onboarding.aimed) {
+        store.markOnboardingProgress({ aimed: true });
+        store.purchaseBonus('hull_reinforce'); // 50 -> 35 Ash
+      }
+    });
+
+    expect(store.selectTurret('ridgebreaker').ok).toBe(true);
+    expect(loopCalls).toBe(32);
+    expect(reactiveCalls).toBe(1);
+
+    const finalState = store.getState();
+    expect(finalState.onboarding.aimed).toBe(true);
+    expect(finalState.ash).toBe(35);
+    expect(finalState.bonusLevels.hull_reinforce).toBe(1);
+
+    // L0(HUD)'s LAST received snapshot MUST reflect L2(reactive)'s terminal mutations
+    expect(hudSnapshots.length).toBeGreaterThan(0);
+    expect(hudSnapshots[hudSnapshots.length - 1]).toEqual({
+      turret: finalState.selectedTurretId,
+      aimed: true,
+      ash: 35,
+      hullLevel: 1,
+    });
+
+    unsubLoop();
+  });
+
+  it('P2-1: marks primaryUnverifiedAtBoot when .bak throws SecurityError alongside un-enveloped v0 or future primary, while preserving verified v2 envelope fast path', () => {
+    const richBackupSave = migrateAndSanitizeMetaSave({
+      ash: 500,
+      totalAshEarned: 500,
+      bonusLevels: {
+        hull_reinforce: 0,
+        barrel_calibration: 0,
+        cooling_manifold: 0,
+        ash_salvage: 4,
+      },
+      stats: {
+        runsCompleted: 10,
+        victories: 2,
+        bestTide: 20,
+        totalKills: 1500,
+      },
+    });
+
+    // (a) Un-enveloped v0 primary + valid v2 envelope .bak throwing SecurityError at boot
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, richBackupSave);
+      backing.setItem(META_SAVE_KEY, JSON.stringify({ ash: 10 }));
+
+      let blockBackupRead = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockBackupRead && key === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Blocked backup read', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLoadStatus()).toBe('migrated');
+      expect(store.getState().ash).toBe(10);
+
+      const settled = store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 });
+      expect(settled.totalAshEarned).toBe(20);
+      expect(settled.isNewBestTide).toBe(true);
+      expect(store.hasPendingRunSettlementReconciliation()).toBe(true);
+
+      blockBackupRead = false;
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getLastSaveResult().ok).toBe(true);
+      expect(store.hasPendingRunSettlementReconciliation()).toBe(false);
+      // Recalculated with ash_salvage Lv.4 (+40% => 28 Ash instead of 20 => 500 + 28 = 528 Ash)
+      expect(store.getState().ash).toBe(528);
+      expect(store.getState().totalAshEarned).toBe(528);
+      expect(store.getLastRunSettlement()!.totalAshEarned).toBe(28);
+      expect(store.getLastRunSettlement()!.isNewBestTide).toBe(false);
+    }
+
+    // (b) Un-enveloped future primary + valid v2 envelope .bak throwing SecurityError at boot
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, richBackupSave);
+      backing.setItem(META_SAVE_KEY, JSON.stringify({ schemaVersion: 99, ash: 10 }));
+
+      let blockBackupRead = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockBackupRead && key === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Blocked backup read', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getState().ash).toBe(10);
+
+      const settled = store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 });
+      expect(settled.totalAshEarned).toBe(20);
+      expect(settled.isNewBestTide).toBe(true);
+      expect(store.hasPendingRunSettlementReconciliation()).toBe(true);
+
+      blockBackupRead = false;
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getLastSaveResult().ok).toBe(true);
+      expect(store.hasPendingRunSettlementReconciliation()).toBe(false);
+      expect(store.getState().ash).toBe(528);
+      expect(store.getState().totalAshEarned).toBe(528);
+      expect(store.getLastRunSettlement()!.totalAshEarned).toBe(28);
+      expect(store.getLastRunSettlement()!.isNewBestTide).toBe(false);
+    }
+
+    // (c) Verified v2 envelope primary + .bak SecurityError MUST still keep primaryUnverifiedAtBoot === false
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 10,
+          totalAshEarned: 10,
+        }),
+      );
+
+      let blockBackupRead = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockBackupRead && key === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Blocked backup read', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getState().ash).toBe(10);
+
+      const settled = store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 });
+      expect(settled.totalAshEarned).toBe(20);
+      expect(settled.isNewBestTide).toBe(true);
+      expect(store.hasPendingRunSettlementReconciliation()).toBe(false);
+
+      // Even if another tab saves richBackupSave before .bak recovers, Run 1 is NOT retroactively recalculated
+      saveMetaSave(backing, richBackupSave);
+      blockBackupRead = false;
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getLastSaveResult().ok).toBe(true);
+      expect(store.getState().ash).toBe(520);
+      expect(store.getLastRunSettlement()!.totalAshEarned).toBe(20);
+      expect(store.getLastRunSettlement()!.isNewBestTide).toBe(true);
+    }
+  });
+});
+
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
 const _bonusCoverageCheck: readonly MetaBonusId[] = [
   'hull_reinforce',

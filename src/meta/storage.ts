@@ -1887,6 +1887,7 @@ export interface MetaLoadWithRawResult {
   readonly backupRaw: string | null;
   readonly primaryReadOk: boolean;
   readonly backupReadOk: boolean;
+  readonly primaryEnvelopeVerified: boolean;
 }
 
 export function loadMetaSaveWithRaw(
@@ -1911,6 +1912,7 @@ export function loadMetaSaveWithRaw(
       backupRaw: null,
       primaryReadOk: primaryRead.ok,
       backupReadOk: backupRead.ok,
+      primaryEnvelopeVerified: false,
     };
   }
 
@@ -1975,6 +1977,7 @@ export function loadMetaSaveWithRaw(
       backupRaw: null,
       primaryReadOk: primaryRead.ok,
       backupReadOk: backupRead.ok,
+      primaryEnvelopeVerified: false,
     };
   }
 
@@ -2027,6 +2030,7 @@ export function loadMetaSaveWithRaw(
           backupRaw: nextBackupRaw,
           primaryReadOk: primaryRead.ok,
           backupReadOk: backupRead.ok,
+          primaryEnvelopeVerified: true,
         };
       }
       let healPersistResult: MetaSaveResult | undefined;
@@ -2127,6 +2131,7 @@ export function loadMetaSaveWithRaw(
         backupRaw: nextBackupRaw,
         primaryReadOk: primaryRead.ok,
         backupReadOk: backupRead.ok,
+        primaryEnvelopeVerified: true,
       };
     }
 
@@ -2188,6 +2193,7 @@ export function loadMetaSaveWithRaw(
             backupRaw: nextBackupRaw,
             primaryReadOk: primaryRead.ok,
             backupReadOk: backupRead.ok,
+            primaryEnvelopeVerified: false,
           };
         }
         const {
@@ -2207,6 +2213,7 @@ export function loadMetaSaveWithRaw(
           backupRaw: nextBackupRaw,
           primaryReadOk: primaryRead.ok,
           backupReadOk: backupRead.ok,
+          primaryEnvelopeVerified: false,
         };
       }
     }
@@ -2284,6 +2291,7 @@ export function loadMetaSaveWithRaw(
         backupRaw: nextBackupRaw,
         primaryReadOk: primaryRead.ok,
         backupReadOk: backupRead.ok,
+        primaryEnvelopeVerified: false,
       };
     }
     if (
@@ -2350,6 +2358,7 @@ export function loadMetaSaveWithRaw(
           backupRaw: nextBackupRaw,
           primaryReadOk: primaryRead.ok,
           backupReadOk: backupRead.ok,
+          primaryEnvelopeVerified: false,
         };
       }
     }
@@ -2377,6 +2386,7 @@ export function loadMetaSaveWithRaw(
     backupRaw: nextBackupRaw,
     primaryReadOk: primaryRead.ok,
     backupReadOk: backupRead.ok,
+    primaryEnvelopeVerified: false,
   };
 }
 
