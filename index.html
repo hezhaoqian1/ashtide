@@ -64,10 +64,352 @@
         -webkit-user-drag: none;
         box-shadow: 0 0 42px rgba(0, 0, 0, 0.72);
       }
+
+      #boot-loader {
+        position: fixed;
+        inset: 0;
+        z-index: 20;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background:
+          radial-gradient(circle at 50% 42%, rgba(245, 158, 11, 0.14), transparent 52%),
+          #0e1013;
+        opacity: 1;
+        visibility: visible;
+        transition: opacity 220ms ease-out, visibility 0s linear 220ms;
+      }
+
+      #boot-loader.is-dismissed {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+      }
+
+      .boot-card {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 14px;
+        width: min(320px, 88vw);
+        padding: 24px 22px 20px;
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        border-radius: 10px;
+        background: rgba(20, 22, 26, 0.92);
+        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.56);
+        text-align: center;
+      }
+
+      .boot-mark {
+        width: 40px;
+        height: 40px;
+      }
+
+      .boot-title {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: 0.14em;
+        color: #f8fafc;
+      }
+
+      .boot-sub {
+        margin: -8px 0 0;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.28em;
+        color: #f59e0b;
+      }
+
+      .boot-bar {
+        position: relative;
+        width: 100%;
+        height: 4px;
+        overflow: hidden;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.2);
+      }
+
+      .boot-bar-fill {
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 42%;
+        border-radius: inherit;
+        background: linear-gradient(90deg, #d97706, #fbbf24, #d97706);
+        animation: boot-sweep 1.25s ease-in-out infinite;
+      }
+
+      .boot-status {
+        margin: 0;
+        font-size: 12px;
+        line-height: 1.5;
+        color: #94a3b8;
+      }
+
+      #boot-loader.is-file-protocol .boot-bar,
+      #boot-loader.is-error .boot-bar {
+        display: none;
+      }
+
+      #boot-loader.is-file-protocol .boot-status {
+        color: #fbbf24;
+      }
+
+      #boot-loader.is-error .boot-status {
+        color: #fca5a5;
+      }
+
+      .boot-retry {
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 7px 18px;
+        border: 1px solid rgba(245, 158, 11, 0.55);
+        border-radius: 6px;
+        background: rgba(245, 158, 11, 0.16);
+        color: #fde68a;
+        font: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      #boot-loader.is-error .boot-retry {
+        display: inline-flex;
+      }
+
+      @keyframes boot-sweep {
+        0% {
+          transform: translateX(-110%);
+        }
+        100% {
+          transform: translateX(260%);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        #boot-loader {
+          transition: none;
+        }
+        .boot-bar-fill {
+          animation: none;
+          width: 60%;
+          transform: translateX(33%);
+        }
+      }
     </style>
   </head>
   <body>
     <div id="viewport-shell"><div id="app"></div></div>
+    <div id="boot-loader" role="status" aria-live="polite">
+      <div class="boot-card">
+        <svg class="boot-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="6" fill="#14161a" stroke="#334155" stroke-width="1.2" />
+          <circle cx="16" cy="18" r="8" fill="#64748b" />
+          <rect x="13" y="4" width="6" height="14" rx="2" fill="#f59e0b" />
+        </svg>
+        <p class="boot-title">灰潮</p>
+        <p class="boot-sub">ASHTIDE</p>
+        <div class="boot-bar" aria-hidden="true"><div class="boot-bar-fill"></div></div>
+        <p id="boot-status" class="boot-status">正在点燃炉心，加载渲染引擎…</p>
+        <button type="button" id="boot-retry" class="boot-retry">重新加载</button>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var loader = document.getElementById('boot-loader');
+        var app = document.getElementById('app');
+        if (!loader || !app) return;
+
+        var statusEl = document.getElementById('boot-status');
+        var retryBtn = document.getElementById('boot-retry');
+
+        if (window.location && window.location.protocol === 'file:') {
+          loader.classList.add('is-file-protocol');
+          if (statusEl) {
+            statusEl.textContent = '检测到以本地文件方式打开，请通过本地 HTTP 服务启动（如 python -m http.server 或 npx serve .）';
+          }
+          return;
+        }
+
+        var BOOT_WATCHDOG_MS = 15000;
+        var reducedMotion =
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        var dismissed = false;
+        var errored = false;
+        var canvasMounted = false;
+        var rafScheduled = false;
+        var raf1 = 0;
+        var raf2 = 0;
+        var fallbackTimer = 0;
+        var watchdogTimer = 0;
+        var removeTimer = 0;
+        var observer = null;
+
+        function teardownWatchers() {
+          if (observer) {
+            observer.disconnect();
+            observer = null;
+          }
+          if (watchdogTimer) {
+            window.clearTimeout(watchdogTimer);
+            watchdogTimer = 0;
+          }
+          if (fallbackTimer) {
+            window.clearTimeout(fallbackTimer);
+            fallbackTimer = 0;
+          }
+          if (raf1) {
+            window.cancelAnimationFrame(raf1);
+            raf1 = 0;
+          }
+          if (raf2) {
+            window.cancelAnimationFrame(raf2);
+            raf2 = 0;
+          }
+          window.removeEventListener('error', onBootError, true);
+          window.removeEventListener('unhandledrejection', onBootError);
+          window.removeEventListener('ashtide:ready', onAppReady);
+          document.removeEventListener('visibilitychange', onVisibilityChange);
+        }
+
+        function removeLoader() {
+          if (removeTimer) {
+            window.clearTimeout(removeTimer);
+            removeTimer = 0;
+          }
+          if (loader.isConnected) {
+            loader.remove();
+          }
+        }
+
+        function showError(message) {
+          if (dismissed || errored) return;
+          errored = true;
+          teardownWatchers();
+          loader.classList.add('is-error');
+          if (statusEl) {
+            statusEl.textContent = message || '渲染引擎启动失败，请检查网络或刷新页面重试。';
+          }
+          if (retryBtn) {
+            retryBtn.addEventListener('click', function () {
+              if (window.location && typeof window.location.reload === 'function') {
+                window.location.reload();
+              }
+            });
+          }
+        }
+
+        function onBootError() {
+          showError('渲染引擎启动异常，请刷新页面重试。');
+        }
+
+        function dismiss() {
+          if (dismissed || errored) return;
+          dismissed = true;
+          teardownWatchers();
+          loader.classList.add('is-dismissed');
+          if (reducedMotion) {
+            removeLoader();
+            return;
+          }
+          loader.addEventListener(
+            'transitionend',
+            function onEnd(ev) {
+              if (ev.target === loader && ev.propertyName === 'opacity') {
+                loader.removeEventListener('transitionend', onEnd);
+                removeLoader();
+              }
+            },
+          );
+          removeTimer = window.setTimeout(removeLoader, 280);
+        }
+
+        function isCanvasReady() {
+          var canvas = app.querySelector('canvas');
+          if (!canvas || !canvas.isConnected || canvas.width <= 0 || canvas.height <= 0) {
+            return false;
+          }
+          if (typeof canvas.getBoundingClientRect === 'function') {
+            var rect = canvas.getBoundingClientRect();
+            if (rect && (rect.width <= 0 || rect.height <= 0)) {
+              return false;
+            }
+          }
+          return true;
+        }
+
+        function scheduleDismiss() {
+          if (dismissed || errored || rafScheduled) return;
+          canvasMounted = true;
+          if (observer) {
+            observer.disconnect();
+            observer = null;
+          }
+          if (watchdogTimer) {
+            window.clearTimeout(watchdogTimer);
+            watchdogTimer = 0;
+          }
+          if (document.hidden) {
+            return;
+          }
+          rafScheduled = true;
+          if (typeof window.requestAnimationFrame === 'function') {
+            raf1 = window.requestAnimationFrame(function () {
+              raf1 = 0;
+              raf2 = window.requestAnimationFrame(function () {
+                raf2 = 0;
+                dismiss();
+              });
+            });
+          } else {
+            fallbackTimer = window.setTimeout(dismiss, 50);
+          }
+        }
+
+        function onVisibilityChange() {
+          if (!document.hidden && (canvasMounted || isCanvasReady())) {
+            scheduleDismiss();
+          }
+        }
+
+        function onAppReady() {
+          scheduleDismiss();
+        }
+
+        window.addEventListener('error', onBootError, true);
+        window.addEventListener('unhandledrejection', onBootError);
+        window.addEventListener('ashtide:ready', onAppReady);
+        document.addEventListener('visibilitychange', onVisibilityChange);
+
+        if (isCanvasReady()) {
+          scheduleDismiss();
+          return;
+        }
+
+        watchdogTimer = window.setTimeout(function () {
+          if (!canvasMounted && !isCanvasReady()) {
+            showError('渲染引擎加载超时，请检查网络后刷新重试。');
+          }
+        }, BOOT_WATCHDOG_MS);
+
+        if (typeof MutationObserver === 'function') {
+          observer = new MutationObserver(function () {
+            if (isCanvasReady()) {
+              scheduleDismiss();
+            }
+          });
+          observer.observe(app, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['width', 'height'],
+          });
+        }
+      })();
+    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

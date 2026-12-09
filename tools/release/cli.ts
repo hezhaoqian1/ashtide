@@ -317,7 +317,9 @@ export async function runReleasePipeline(
         port: args.port,
         subpath: args.subpath,
         skipBrowser: false,
-        ...(args.chromePath !== undefined ? { chromePath: args.chromePath } : {}),
+        ...(args.chromePath !== undefined
+          ? { chromePath: resolve(resolvedRoot, args.chromePath) }
+          : {}),
       });
     } catch (err) {
       const smokeDuration = Math.max(0, Math.round(performance.now() - smokeStarted));

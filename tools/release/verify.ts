@@ -15,6 +15,7 @@ import { createServer, type HttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import {
   BUILD_INFO_FILENAME,
   CHECKSUMS_FILENAME,
@@ -33,6 +34,38 @@ import { extractZipSafe } from './zip.ts';
 
 export const DEFAULT_VERIFY_PORT = 16819;
 export const DEFAULT_VERIFY_SUBPATH = '/ashtide-playtest/';
+
+/**
+ * Shared DOM snippet verifying that any optional `#boot-loader` overlay is visually dismissed
+ * (either absent from DOM, display:none, visibility:hidden, opacity<=0.01, or zero layout rects).
+ * Intentionally does NOT trust `loader.hidden` because CSS `display: flex` overrides `[hidden]`.
+ */
+export const BOOT_SHELL_DISMISSED_SNIPPET = `
+  const loader = document.getElementById('boot-loader');
+  let bootShellDismissed = true;
+  if (loader) {
+    const style = window.getComputedStyle(loader);
+    const opacity = Number.parseFloat(style.opacity);
+    bootShellDismissed = Boolean(
+      style.display === 'none' ||
+      style.visibility === 'hidden' ||
+      (Number.isFinite(opacity) && opacity <= 0.01) ||
+      loader.getClientRects().length === 0
+    );
+  }`;
+
+const COMPRESSIBLE_EXTENSIONS = new Set<string>([
+  '.html',
+  '.js',
+  '.mjs',
+  '.css',
+  '.json',
+  '.svg',
+  '.txt',
+  '.map',
+  '.xml',
+]);
+const MAX_STATIC_CACHE_ENTRIES = 256;
 
 const DEVTOOLS_ENDPOINT_REGEX =
   /DevTools listening on ws:\/\/(127\.0\.0\.1|localhost|\[::1\]):(\d+)\//g;
@@ -179,6 +212,7 @@ export interface BrowserRouteCheckResult {
   readonly expectedAssetPrefix: string;
   readonly ok: boolean;
   readonly canvasReady: boolean;
+  readonly bootShellDismissed: boolean;
   readonly canvasWidth: number;
   readonly canvasHeight: number;
   readonly jsLoadedFromExpectedPrefix: boolean;
@@ -264,13 +298,68 @@ export interface StaticReleaseServerHandle {
   readonly close: () => Promise<void>;
 }
 
+export interface StaticReleaseServerOptions {
+  readonly enableGzip?: boolean;
+}
+
+export function clientAcceptsGzip(
+  acceptEncodingHeader: string | readonly string[] | undefined,
+): boolean {
+  if (acceptEncodingHeader === undefined) {
+    return false;
+  }
+  const raw =
+    typeof acceptEncodingHeader === 'string'
+      ? acceptEncodingHeader
+      : acceptEncodingHeader.join(',');
+  let explicitGzipQ: number | null = null;
+  let wildcardQ: number | null = null;
+
+  for (const part of raw.split(',')) {
+    const tokens = part
+      .split(';')
+      .map((t) => t.trim().toLowerCase())
+      .filter((t) => t.length > 0);
+    if (tokens.length === 0) {
+      continue;
+    }
+    const coding = tokens[0]!;
+    let q = 1;
+    let invalidQ = false;
+    for (let i = 1; i < tokens.length; i += 1) {
+      const param = tokens[i]!;
+      if (param.startsWith('q=')) {
+        const parsed = Number(param.slice(2));
+        if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+          invalidQ = true;
+          break;
+        }
+        q = parsed;
+      }
+    }
+    if (invalidQ) {
+      continue;
+    }
+    if (coding === 'gzip' || coding === 'x-gzip') {
+      explicitGzipQ = explicitGzipQ === null ? q : Math.max(explicitGzipQ, q);
+    } else if (coding === '*') {
+      wildcardQ = wildcardQ === null ? q : Math.max(wildcardQ, q);
+    }
+  }
+
+  if (explicitGzipQ !== null) {
+    return explicitGzipQ > 0;
+  }
+  return wildcardQ !== null && wildcardQ > 0;
+}
+
 export function resolveStaticRequestFile(
   rootDir: string,
   requestUrl: string,
   subpath: string,
   cachedRealRoot?: string,
 ):
-  | { readonly status: 200; readonly filePath: string; readonly size: number }
+  | { readonly status: 200; readonly filePath: string; readonly size: number; readonly mtimeMs: number }
   | { readonly status: 301; readonly location: string }
   | { readonly status: 400 | 403 | 404 } {
   const normalizedSubpath = normalizeVerifySubpath(subpath);
@@ -339,17 +428,44 @@ export function resolveStaticRequestFile(
     return { status: 403 };
   }
 
-  return { status: 200, filePath: realCandidate, size: lstat.size };
+  return { status: 200, filePath: realCandidate, size: lstat.size, mtimeMs: lstat.mtimeMs };
 }
 
 export async function startStaticReleaseServer(
   rootDir: string,
   port: number,
   subpath = DEFAULT_VERIFY_SUBPATH,
+  options: StaticReleaseServerOptions = {},
 ): Promise<StaticReleaseServerHandle> {
   const normalizedSubpath = normalizeVerifySubpath(subpath);
   const resolvedRoot = resolve(rootDir);
   const realRoot = realpathSync(resolvedRoot);
+  const enableGzip = options.enableGzip ?? false;
+  const assetCache = new Map<string, { readonly raw: Uint8Array; gzip?: Uint8Array }>();
+
+  const loadCachedAsset = (
+    filePath: string,
+    size: number,
+    mtimeMs: number,
+    wantGzip: boolean,
+  ): Uint8Array => {
+    const cacheKey = `${filePath}:${size}:${mtimeMs}`;
+    let entry = assetCache.get(cacheKey);
+    if (entry === undefined) {
+      if (assetCache.size >= MAX_STATIC_CACHE_ENTRIES) {
+        assetCache.clear();
+      }
+      entry = { raw: readFileSync(filePath) };
+      assetCache.set(cacheKey, entry);
+    }
+    if (!wantGzip) {
+      return entry.raw;
+    }
+    if (entry.gzip === undefined) {
+      entry.gzip = gzipSync(entry.raw, { level: 6 });
+    }
+    return entry.gzip;
+  };
 
   const server: HttpServer = createServer((req, res) => {
     const method = (req.method ?? 'GET').toUpperCase();
@@ -373,7 +489,6 @@ export async function startStaticReleaseServer(
         res.writeHead(301, {
           location: resolved.location,
           'cache-control': 'no-store',
-          connection: 'close',
         });
         res.end();
         return;
@@ -381,7 +496,6 @@ export async function startStaticReleaseServer(
       if (resolved.status !== 200) {
         res.writeHead(resolved.status, {
           'content-type': 'text/plain; charset=utf-8',
-          connection: 'close',
         });
         if (method === 'HEAD') {
           res.end();
@@ -393,27 +507,35 @@ export async function startStaticReleaseServer(
 
       const ext = extname(resolved.filePath).toLowerCase();
       const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
-      if (method === 'HEAD') {
+      const isCompressible = enableGzip && COMPRESSIBLE_EXTENSIONS.has(ext);
+      const useGzip = isCompressible && clientAcceptsGzip(req.headers['accept-encoding']);
+
+      if (method === 'HEAD' && !useGzip) {
         res.writeHead(200, {
           'content-type': contentType,
           'content-length': resolved.size,
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
-          connection: 'close',
+          ...(isCompressible ? { vary: 'accept-encoding' } : {}),
         });
         res.end();
         return;
       }
 
-      const body = readFileSync(resolved.filePath);
+      const body = loadCachedAsset(resolved.filePath, resolved.size, resolved.mtimeMs, useGzip);
       res.writeHead(200, {
         'content-type': contentType,
         'content-length': body.byteLength,
         'cache-control': 'no-store',
         'x-content-type-options': 'nosniff',
-        connection: 'close',
+        ...(isCompressible ? { vary: 'accept-encoding' } : {}),
+        ...(useGzip ? { 'content-encoding': 'gzip' } : {}),
       });
-      res.end(body);
+      if (method === 'HEAD') {
+        res.end();
+      } else {
+        res.end(body);
+      }
     } catch {
       try {
         res.writeHead(500, {
@@ -941,6 +1063,7 @@ async function runSingleBrowserRouteCheck(params: {
 
     interface DomProbeResult {
       readonly canvasReady: boolean;
+      readonly bootShellDismissed: boolean;
       readonly canvasWidth: number;
       readonly canvasHeight: number;
       readonly metaTags: Record<string, string>;
@@ -951,6 +1074,7 @@ async function runSingleBrowserRouteCheck(params: {
 
     let probe: DomProbeResult = {
       canvasReady: false,
+      bootShellDismissed: false,
       canvasWidth: 0,
       canvasHeight: 0,
       metaTags: {},
@@ -967,7 +1091,7 @@ async function runSingleBrowserRouteCheck(params: {
         try {
           const nextProbe = await cdp.evaluate<DomProbeResult | undefined>(
             `(() => {
-            const canvas = document.querySelector('#app canvas');
+            const canvas = document.querySelector('#app canvas');${BOOT_SHELL_DISMISSED_SNIPPET}
             const metaTags = {};
             for (const el of document.querySelectorAll('meta[name^="ashtide-"]')) {
               const name = el.getAttribute('name');
@@ -977,6 +1101,7 @@ async function runSingleBrowserRouteCheck(params: {
             const desc = Object.getOwnPropertyDescriptor(window, '__ASHTIDE_BUILD__');
             return {
               canvasReady: Boolean(canvas && canvas.width > 0 && canvas.height > 0),
+              bootShellDismissed,
               canvasWidth: canvas ? canvas.width : 0,
               canvasHeight: canvas ? canvas.height : 0,
               metaTags,
@@ -989,7 +1114,7 @@ async function runSingleBrowserRouteCheck(params: {
           );
           if (nextProbe !== undefined && nextProbe !== null && typeof nextProbe === 'object') {
             probe = nextProbe;
-            if (probe.canvasReady) {
+            if (probe.canvasReady && probe.bootShellDismissed) {
               break;
             }
           }
@@ -1031,6 +1156,9 @@ async function runSingleBrowserRouteCheck(params: {
 
     if (!probe.canvasReady) {
       routeErrors.push(`${params.label}: #app canvas did not mount with positive dimensions`);
+    }
+    if (!probe.bootShellDismissed) {
+      routeErrors.push(`${params.label}: #boot-loader remained visible after canvas mount`);
     }
     if (!jsLoadedFromExpectedPrefix) {
       routeErrors.push(
@@ -1098,6 +1226,7 @@ async function runSingleBrowserRouteCheck(params: {
       expectedAssetPrefix: params.expectedAssetPrefix,
       ok: routeErrors.length === 0,
       canvasReady: probe.canvasReady,
+      bootShellDismissed: probe.bootShellDismissed,
       canvasWidth: probe.canvasWidth,
       canvasHeight: probe.canvasHeight,
       jsLoadedFromExpectedPrefix,
@@ -1414,11 +1543,23 @@ export async function verifyReleaseArtifact(
   if (options.zipPath !== undefined && options.dirPath !== undefined) {
     throw new Error('Cannot specify both zipPath and dirPath');
   }
+  if (options.dirPath !== undefined && options.dirPath.trim().length === 0) {
+    throw new Error('Invalid dirPath: expected a non-empty directory path');
+  }
+  if (options.zipPath !== undefined && options.zipPath.trim().length === 0) {
+    throw new Error('Invalid zipPath: expected a non-empty ZIP archive path');
+  }
 
   const subpath = normalizeVerifySubpath(options.subpath ?? DEFAULT_VERIFY_SUBPATH);
   const port = options.port ?? DEFAULT_VERIFY_PORT;
+  if (!Number.isInteger(port) || port < 0 || port > 65_535) {
+    throw new Error(`Invalid port=${String(port)}: expected integer in [0, 65535]`);
+  }
   const skipBrowser = options.skipBrowser ?? false;
   const timeoutMs = options.browserTimeoutMs ?? 20_000;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error(`Invalid browserTimeoutMs=${String(timeoutMs)}: expected positive number`);
+  }
 
   const sourceKind: 'zip' | 'dir' = options.zipPath !== undefined ? 'zip' : 'dir';
   const sourcePath = resolve(options.zipPath ?? options.dirPath!);
@@ -1627,7 +1768,11 @@ export async function verifyReleaseArtifact(
     };
   } finally {
     if (tempExtractDir !== null) {
-      rmSync(tempExtractDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+      try {
+        rmSync(tempExtractDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+      } catch {
+        // Best-effort temp extract dir cleanup so cleanup errors cannot mask primary report/errors
+      }
     }
   }
 }
@@ -1672,7 +1817,7 @@ export function formatVerifyReport(report: ReleaseVerificationReport): string {
     for (let i = 0; i < report.browserRoutes.length; i += 1) {
       const route = report.browserRoutes[i]!;
       lines.push(
-        `  browser[${route.label}]: ${route.ok ? 'PASS' : 'FAIL'} url=${route.url} canvas=${route.canvasWidth}x${route.canvasHeight} jsPrefixOk=${String(route.jsLoadedFromExpectedPrefix)} frozenBuild=${String(route.runtimeBuildFrozen)} errs=${route.consoleErrors.length}/${route.pageErrors.length}/${route.failedRequests.length}`,
+        `  browser[${route.label}]: ${route.ok ? 'PASS' : 'FAIL'} url=${route.url} canvas=${route.canvasWidth}x${route.canvasHeight} bootDismissed=${String(route.bootShellDismissed)} jsPrefixOk=${String(route.jsLoadedFromExpectedPrefix)} frozenBuild=${String(route.runtimeBuildFrozen)} errs=${route.consoleErrors.length}/${route.pageErrors.length}/${route.failedRequests.length}`,
       );
     }
   }
@@ -1814,11 +1959,12 @@ export async function runVerifyCli(
     return 0;
   }
 
+  const resolvedRoot = resolve(projectRoot);
   let resolvedZipPath = args.zipPath;
   if (resolvedZipPath === undefined && args.dirPath === undefined) {
-    const discovered = findLatestReleaseZip(join(resolve(projectRoot), 'release'));
+    const discovered = findLatestReleaseZip(join(resolvedRoot, 'release'));
     if (discovered === null) {
-      const message = `No playable .zip archive found in ${join(resolve(projectRoot), 'release')}. Run "npm run release" first or pass --zip=<path>.`;
+      const message = `No playable .zip archive found in ${join(resolvedRoot, 'release')}. Run "npm run release" first or pass --zip=<path>.`;
       if (args.json) {
         console.log(JSON.stringify({ ok: false, errors: [message] }, null, 2));
         return 1;
@@ -1831,12 +1977,14 @@ export async function runVerifyCli(
   let report: ReleaseVerificationReport;
   try {
     report = await verifyReleaseArtifact({
-      ...(resolvedZipPath !== undefined ? { zipPath: resolve(projectRoot, resolvedZipPath) } : {}),
-      ...(args.dirPath !== undefined ? { dirPath: resolve(projectRoot, args.dirPath) } : {}),
+      ...(resolvedZipPath !== undefined ? { zipPath: resolve(resolvedRoot, resolvedZipPath) } : {}),
+      ...(args.dirPath !== undefined ? { dirPath: resolve(resolvedRoot, args.dirPath) } : {}),
       port: args.port,
       subpath: args.subpath,
       skipBrowser: args.skipBrowser,
-      ...(args.chromePath !== undefined ? { chromePath: args.chromePath } : {}),
+      ...(args.chromePath !== undefined
+        ? { chromePath: resolve(resolvedRoot, args.chromePath) }
+        : {}),
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

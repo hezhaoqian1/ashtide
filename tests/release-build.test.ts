@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, parse, resolve } from 'node:path';
+import { createContext, runInContext } from 'node:vm';
 import type { HtmlTagDescriptor, Plugin } from 'vite';
 import { describe, expect, it } from 'vitest';
 import {
@@ -45,8 +46,12 @@ import {
   createBuildMetaTags,
   createBuildRuntimeScriptTag,
   DEFAULT_BASE_PATH,
+  DEFAULT_PHASER_MODE,
   DEFAULT_SERVER_PORT,
+  PHASER_SLIM_DEFINES,
+  PHASER_SLIM_ENTRY,
   resolveBasePath,
+  resolvePhaserMode,
   resolveServerPort,
 } from '../vite.config.ts';
 
@@ -231,13 +236,59 @@ describe('vite.config.ts build hardening & determinism', () => {
     const cfg1 = createAshtideViteConfig({ env: {}, identity: fixedIdentity });
     const cfg2 = createAshtideViteConfig({ env: {}, identity: fixedIdentity });
 
-    expect(cfg1.build).toEqual({
+    expect(Object.keys(cfg1.build ?? {}).sort()).toEqual([
+      'assetsInlineLimit',
+      'chunkSizeWarningLimit',
+      'outDir',
+      'reportCompressedSize',
+      'rolldownOptions',
+      'sourcemap',
+      'target',
+    ]);
+    expect(cfg1.build).toMatchObject({
       outDir: 'dist',
       target: 'es2022',
       sourcemap: false,
       assetsInlineLimit: 0,
       reportCompressedSize: true,
+      chunkSizeWarningLimit: 600,
     });
+    expect(cfg1.build).toEqual(cfg2.build);
+
+    const codeSplitting = cfg1.build?.rolldownOptions?.output;
+    expect(codeSplitting && !Array.isArray(codeSplitting)).toBe(true);
+    const groups =
+      codeSplitting && !Array.isArray(codeSplitting) && typeof codeSplitting.codeSplitting === 'object'
+        ? codeSplitting.codeSplitting.groups
+        : undefined;
+    expect(groups?.map((g) => g.name)).toEqual(['phaser-engine', 'game-sim', 'game-render']);
+    const phaserGroup = groups?.[0];
+    const simGroup = groups?.[1];
+    const renderGroup = groups?.[2];
+    expect((phaserGroup?.priority ?? 0) > (simGroup?.priority ?? 0)).toBe(true);
+    expect((simGroup?.priority ?? 0) > (renderGroup?.priority ?? 0)).toBe(true);
+    expect(phaserGroup?.test instanceof RegExp).toBe(true);
+    expect(simGroup?.test instanceof RegExp).toBe(true);
+    expect(renderGroup?.test instanceof RegExp).toBe(true);
+    if (phaserGroup?.test instanceof RegExp) {
+      expect(phaserGroup.test.test('/repo/node_modules/phaser/src/core/Game.js')).toBe(true);
+      expect(phaserGroup.test.test('D:\\repo\\node_modules\\eventemitter3\\index.js')).toBe(true);
+      expect(phaserGroup.test.test('D:\\repo\\tools\\release\\phaser-slim.js')).toBe(true);
+      expect(phaserGroup.test.test('/repo/tools/release/phaser-slim.js?commonjs-entry')).toBe(true);
+      expect(phaserGroup.test.test('/repo/src/game/AshtideScene.ts')).toBe(false);
+    }
+    if (simGroup?.test instanceof RegExp) {
+      expect(simGroup.test.test('/repo/src/sim/engine.ts')).toBe(true);
+      expect(simGroup.test.test('D:\\repo\\src\\data\\cardsExpansion.ts')).toBe(true);
+      expect(simGroup.test.test('/repo/src/audio/soundEngine.ts')).toBe(true);
+      expect(simGroup.test.test('/repo/src/meta/store.ts')).toBe(true);
+      expect(simGroup.test.test('/repo/src/render/damageNumbers.ts')).toBe(false);
+    }
+    if (renderGroup?.test instanceof RegExp) {
+      expect(renderGroup.test.test('/repo/src/render/damageNumbers.ts')).toBe(true);
+      expect(renderGroup.test.test('D:\\repo\\src\\render\\bossDeathFx.ts')).toBe(true);
+      expect(renderGroup.test.test('/repo/src/game/AshtideScene.ts')).toBe(false);
+    }
 
     const tags1 = invokeMetaPluginTags(cfg1.plugins);
     const tags2 = invokeMetaPluginTags(cfg2.plugins);
@@ -290,6 +341,374 @@ describe('vite.config.ts build hardening & determinism', () => {
 
     // CONFIG_ROOT points to repo root containing package.json independent of process.cwd()
     expect(existsSync(join(CONFIG_ROOT, 'package.json'))).toBe(true);
+  });
+
+  it('resolves ASHTIDE_PHASER_MODE slim/full cleanly, configures slim alias/defines, and ships boot shell HTML', () => {
+    expect(DEFAULT_PHASER_MODE).toBe('slim');
+    expect(resolvePhaserMode(undefined)).toBe('slim');
+    expect(resolvePhaserMode('')).toBe('slim');
+    expect(resolvePhaserMode('   ')).toBe('slim');
+    expect(resolvePhaserMode('slim')).toBe('slim');
+    expect(resolvePhaserMode(' SLIM ')).toBe('slim');
+    expect(resolvePhaserMode('full')).toBe('full');
+    expect(resolvePhaserMode(' FULL ')).toBe('full');
+    expect(() => resolvePhaserMode('minimal')).toThrow(/Invalid ASHTIDE_PHASER_MODE/);
+    expect(() => resolvePhaserMode('none')).toThrow(/Invalid ASHTIDE_PHASER_MODE/);
+
+    const slimCfg = createAshtideViteConfig({ env: {}, identity: fixedIdentity });
+    expect(slimCfg.define).toEqual(PHASER_SLIM_DEFINES);
+    expect(slimCfg.define?.['typeof CANVAS_RENDERER']).toBe('true');
+    expect(slimCfg.define?.['typeof WEBGL_RENDERER']).toBe('true');
+    expect(slimCfg.define?.['typeof FEATURE_SOUND']).toBe('false');
+    expect(Array.isArray(slimCfg.resolve?.alias)).toBe(true);
+    const slimAliases = slimCfg.resolve?.alias as ReadonlyArray<{
+      find: string | RegExp;
+      replacement: string;
+    }>;
+    expect(slimAliases).toHaveLength(1);
+    expect(slimAliases[0]?.find instanceof RegExp && slimAliases[0].find.test('phaser')).toBe(true);
+    expect(slimAliases[0]?.find instanceof RegExp && slimAliases[0].find.test('phaser/src/const.js')).toBe(false);
+    expect(slimAliases[0]?.replacement).toBe(PHASER_SLIM_ENTRY);
+    expect(existsSync(PHASER_SLIM_ENTRY)).toBe(true);
+
+    // Custom projectRoot must resolve slim entry relative to projectRoot
+    const customRootCfg = createAshtideViteConfig({
+      env: {},
+      projectRoot: resolve(CONFIG_ROOT, 'custom-root-fixture'),
+      identity: fixedIdentity,
+    });
+    const customAliases = customRootCfg.resolve?.alias as ReadonlyArray<{ replacement: string }>;
+    expect(customAliases[0]?.replacement).toBe(
+      resolve(CONFIG_ROOT, 'custom-root-fixture', 'tools/release/phaser-slim.js'),
+    );
+
+    // Full fallback mode omits slim alias and defines while preserving codeSplitting
+    const fullCfg = createAshtideViteConfig({
+      env: { ASHTIDE_PHASER_MODE: 'full' },
+      identity: fixedIdentity,
+    });
+    expect(fullCfg.resolve).toBeUndefined();
+    expect(fullCfg.define).toBeUndefined();
+    expect(fullCfg.build?.rolldownOptions?.output).toBeDefined();
+
+    if (process.platform === 'win32') {
+      const lowerModeCfg = createAshtideViteConfig({
+        env: { ashtide_phaser_mode: 'FULL' },
+        identity: fixedIdentity,
+      });
+      expect(lowerModeCfg.resolve).toBeUndefined();
+      expect(lowerModeCfg.define).toBeUndefined();
+    }
+
+    // Slim entry file must avoid browser-breaking global.Phaser assignment, register all required plugins/factories, and export every Phaser.* symbol used in src/
+    const slimSource = readFileSync(PHASER_SLIM_ENTRY, 'utf8');
+    expect(slimSource).toContain('export default Phaser;');
+    expect(slimSource).not.toContain('global.Phaser');
+    for (const requiredImport of [
+      'phaser/src/const.js',
+      'phaser/src/core/Game.js',
+      'phaser/src/core/events/index.js',
+      'phaser/src/scene/Scene.js',
+      'phaser/src/scene/events/index.js',
+      'phaser/src/scene/ScenePlugin.js',
+      'phaser/src/cameras/2d/CameraManager.js',
+      'phaser/src/gameobjects/DisplayList.js',
+      'phaser/src/gameobjects/UpdateList.js',
+      'phaser/src/gameobjects/GameObjectFactory.js',
+      'phaser/src/gameobjects/graphics/Graphics.js',
+      'phaser/src/gameobjects/image/Image.js',
+      'phaser/src/gameobjects/text/Text.js',
+      'phaser/src/gameobjects/graphics/GraphicsFactory.js',
+      'phaser/src/gameobjects/image/ImageFactory.js',
+      'phaser/src/gameobjects/text/TextFactory.js',
+      'phaser/src/input/InputManager.js',
+      'phaser/src/input/InputPlugin.js',
+      'phaser/src/input/keyboard/KeyboardPlugin.js',
+      'phaser/src/input/keyboard/keys/KeyCodes.js',
+      'phaser/src/scale/index.js',
+      'phaser/src/textures/index.js',
+    ]) {
+      expect(slimSource, `phaser-slim.js must import ${requiredImport}`).toContain(requiredImport);
+    }
+
+    // Cross-check runtime Phaser.* namespaces used in src/main.ts and src/game/AshtideScene.ts
+    const srcPhaserFiles = [
+      join(CONFIG_ROOT, 'src/main.ts'),
+      join(CONFIG_ROOT, 'src/game/AshtideScene.ts'),
+    ];
+    const usedTopNamespaces = new Set<string>();
+    for (const filePath of srcPhaserFiles) {
+      const content = readFileSync(filePath, 'utf8');
+      for (const m of content.matchAll(/\bPhaser\.([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+        const sym = m[1]!;
+        if (sym !== 'Types' && sym !== 'AUTO' && sym !== 'WEBGL' && sym !== 'CANVAS') {
+          usedTopNamespaces.add(sym);
+        }
+      }
+    }
+    expect(usedTopNamespaces.size).toBeGreaterThan(0);
+    for (const ns of usedTopNamespaces) {
+      expect(slimSource, `phaser-slim.js must export Phaser.${ns}`).toMatch(
+        new RegExp(`\\b${ns}\\b`),
+      );
+    }
+
+    // Source index.html must include instant inline FCP boot shell with clean dismissal, error fallback, and file:// hint
+    const indexHtml = readFileSync(join(CONFIG_ROOT, 'index.html'), 'utf8');
+    expect(indexHtml).toContain('id="boot-loader"');
+    expect(indexHtml).toContain('#boot-loader.is-dismissed');
+    expect(indexHtml).toContain('prefers-reduced-motion');
+    expect(indexHtml).toContain("window.location.protocol === 'file:'");
+    expect(indexHtml).toContain('MutationObserver');
+    expect(indexHtml).not.toContain('/assets/');
+  });
+
+  it('executes index.html inline #boot-loader script across file://, error/watchdog, background-tab, and reduced-motion lifecycles', () => {
+    const indexHtml = readFileSync(join(CONFIG_ROOT, 'index.html'), 'utf8');
+    const scriptMatches = [...indexHtml.matchAll(/<script(?:\s+[^>]*)?>([\s\S]*?)<\/script>/gi)].filter(
+      (m) => m[1] !== undefined && m[1].trim().length > 0,
+    );
+    expect(scriptMatches.length).toBeGreaterThanOrEqual(1);
+    const bootScript = scriptMatches[0]![1]!;
+
+    interface MockHarnessOptions {
+      readonly protocol?: string;
+      readonly reducedMotion?: boolean;
+      readonly hidden?: boolean;
+      readonly initialCanvas?: boolean;
+    }
+
+    const createHarness = (opts: MockHarnessOptions = {}) => {
+      const classes = new Set<string>();
+      const windowListeners = new Map<string, Set<(ev: unknown) => void>>();
+      const docListeners = new Map<string, Set<(ev: unknown) => void>>();
+      const loaderListeners = new Map<string, Set<(ev: unknown) => void>>();
+      const retryListeners = new Map<string, Set<(ev: unknown) => void>>();
+      let nextTimerId = 1;
+      const timers = new Map<number, { fn: () => void; delay: number }>();
+      let nextRafId = 1;
+      const rafs = new Map<number, () => void>();
+      let observerCallbacks: Array<() => void> = [];
+      let observerDisconnects = 0;
+      let observerCreates = 0;
+      let reloadCount = 0;
+      let hasCanvas = opts.initialCanvas ?? false;
+      let canvasWidth = hasCanvas ? 540 : 0;
+      let canvasHeight = hasCanvas ? 960 : 0;
+      let docHidden = opts.hidden ?? false;
+
+      const addMapListener = (
+        map: Map<string, Set<(ev: unknown) => void>>,
+        type: string,
+        fn: (ev: unknown) => void,
+      ) => {
+        const set = map.get(type) ?? new Set();
+        set.add(fn);
+        map.set(type, set);
+      };
+      const removeMapListener = (
+        map: Map<string, Set<(ev: unknown) => void>>,
+        type: string,
+        fn: (ev: unknown) => void,
+      ) => {
+        map.get(type)?.delete(fn);
+      };
+
+      const statusEl = { textContent: '正在点燃炉心，加载渲染引擎…' };
+      const retryBtn = {
+        addEventListener: (t: string, fn: (ev: unknown) => void) => addMapListener(retryListeners, t, fn),
+        removeEventListener: (t: string, fn: (ev: unknown) => void) => removeMapListener(retryListeners, t, fn),
+      };
+      const loader = {
+        isConnected: true,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        addEventListener: (t: string, fn: (ev: unknown) => void) => addMapListener(loaderListeners, t, fn),
+        removeEventListener: (t: string, fn: (ev: unknown) => void) => removeMapListener(loaderListeners, t, fn),
+        remove: () => {
+          loader.isConnected = false;
+        },
+      };
+      const app = {
+        querySelector: (sel: string) => {
+          if (sel !== 'canvas' || !hasCanvas) return null;
+          return {
+            isConnected: true,
+            width: canvasWidth,
+            height: canvasHeight,
+            getBoundingClientRect: () => ({ width: canvasWidth, height: canvasHeight }),
+          };
+        },
+      };
+
+      class MockMutationObserver {
+        private readonly cb: () => void;
+        constructor(cb: () => void) {
+          this.cb = cb;
+          observerCreates += 1;
+          observerCallbacks.push(cb);
+        }
+        observe(): void {}
+        disconnect(): void {
+          observerDisconnects += 1;
+          observerCallbacks = observerCallbacks.filter((c) => c !== this.cb);
+        }
+      }
+
+      const documentStub = {
+        get hidden() {
+          return docHidden;
+        },
+        getElementById: (id: string) => {
+          if (id === 'boot-loader') return loader;
+          if (id === 'app') return app;
+          if (id === 'boot-status') return statusEl;
+          if (id === 'boot-retry') return retryBtn;
+          return null;
+        },
+        addEventListener: (t: string, fn: (ev: unknown) => void) => addMapListener(docListeners, t, fn),
+        removeEventListener: (t: string, fn: (ev: unknown) => void) => removeMapListener(docListeners, t, fn),
+      };
+
+      const windowStub: Record<string, unknown> = {
+        location: {
+          protocol: opts.protocol ?? 'http:',
+          reload: () => {
+            reloadCount += 1;
+          },
+        },
+        matchMedia: (q: string) => ({
+          matches: q.includes('prefers-reduced-motion') ? Boolean(opts.reducedMotion) : false,
+        }),
+        addEventListener: (t: string, fn: (ev: unknown) => void) => addMapListener(windowListeners, t, fn),
+        removeEventListener: (t: string, fn: (ev: unknown) => void) => removeMapListener(windowListeners, t, fn),
+        setTimeout: (fn: () => void, delay = 0) => {
+          const id = nextTimerId++;
+          timers.set(id, { fn, delay });
+          return id;
+        },
+        clearTimeout: (id: number) => {
+          timers.delete(id);
+        },
+        requestAnimationFrame: (fn: () => void) => {
+          const id = nextRafId++;
+          rafs.set(id, fn);
+          return id;
+        },
+        cancelAnimationFrame: (id: number) => {
+          rafs.delete(id);
+        },
+      };
+
+      const sandbox = createContext({
+        window: windowStub,
+        document: documentStub,
+        MutationObserver: MockMutationObserver,
+        setTimeout: windowStub['setTimeout'],
+        clearTimeout: windowStub['clearTimeout'],
+      });
+      runInContext(bootScript, sandbox);
+
+      return {
+        classes,
+        loader,
+        statusEl,
+        timers,
+        rafs,
+        windowListeners,
+        docListeners,
+        getObserverCreates: () => observerCreates,
+        getObserverDisconnects: () => observerDisconnects,
+        getReloadCount: () => reloadCount,
+        mountCanvas: (w = 540, h = 960) => {
+          hasCanvas = true;
+          canvasWidth = w;
+          canvasHeight = h;
+          for (const cb of [...observerCallbacks]) cb();
+        },
+        setHidden: (next: boolean) => {
+          docHidden = next;
+          for (const fn of [...(docListeners.get('visibilitychange') ?? [])]) fn({});
+        },
+        emitWindow: (type: string, ev: unknown) => {
+          for (const fn of [...(windowListeners.get(type) ?? [])]) fn(ev);
+        },
+        clickRetry: () => {
+          for (const fn of [...(retryListeners.get('click') ?? [])]) fn({});
+        },
+        flushRafs: () => {
+          const batch = [...rafs.entries()];
+          rafs.clear();
+          for (const [, fn] of batch) fn();
+        },
+        flushTimersUpTo: (maxDelayMs: number) => {
+          for (const [id, entry] of [...timers.entries()]) {
+            if (entry.delay <= maxDelayMs) {
+              timers.delete(id);
+              entry.fn();
+            }
+          }
+        },
+        activeWindowListenerCount: () =>
+          [...windowListeners.values()].reduce((sum, s) => sum + s.size, 0),
+        activeDocListenerCount: () =>
+          [...docListeners.values()].reduce((sum, s) => sum + s.size, 0),
+      };
+    };
+
+    // 1. file:// protocol shows helpful message without creating MutationObserver or timers
+    const fileCase = createHarness({ protocol: 'file:' });
+    expect(fileCase.classes.has('is-file-protocol')).toBe(true);
+    expect(fileCase.statusEl.textContent).toContain('HTTP');
+    expect(fileCase.getObserverCreates()).toBe(0);
+    expect(fileCase.timers.size).toBe(0);
+
+    // 2. Runtime/module error before canvas mount MUST transition to .is-error, disconnect observer, NOT preventDefault, and wire retry button
+    const errCase = createHarness();
+    let prevented = false;
+    errCase.emitWindow('error', {
+      message: 'Failed to load chunk',
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    expect(prevented).toBe(false);
+    expect(errCase.classes.has('is-error')).toBe(true);
+    expect(errCase.getObserverDisconnects()).toBe(1);
+    errCase.clickRetry();
+    expect(errCase.getReloadCount()).toBe(1);
+
+    // 3. Boot watchdog timeout when canvas never mounts MUST enter .is-error and disconnect observer
+    const watchdogCase = createHarness();
+    watchdogCase.flushTimersUpTo(20_000);
+    expect(watchdogCase.classes.has('is-error')).toBe(true);
+    expect(watchdogCase.getObserverDisconnects()).toBe(1);
+
+    // 4. Background tab (document.hidden === true) MUST NOT dismiss prematurely after 200ms before becoming visible & painting rAF frames
+    const bgCase = createHarness({ hidden: true });
+    bgCase.mountCanvas(540, 960);
+    bgCase.flushTimersUpTo(500);
+    expect(bgCase.classes.has('is-dismissed')).toBe(false);
+    expect(bgCase.loader.isConnected).toBe(true);
+    bgCase.setHidden(false);
+    bgCase.flushRafs();
+    bgCase.flushRafs();
+    expect(bgCase.classes.has('is-dismissed')).toBe(true);
+    expect(bgCase.activeWindowListenerCount()).toBe(0);
+    expect(bgCase.activeDocListenerCount()).toBe(0);
+
+    // 5. Foreground reduced-motion dismisses & removes #boot-loader immediately after rAFs and cleans all listeners
+    const fgReduced = createHarness({ reducedMotion: true });
+    fgReduced.mountCanvas(540, 960);
+    fgReduced.flushRafs();
+    fgReduced.flushRafs();
+    expect(fgReduced.classes.has('is-dismissed')).toBe(true);
+    expect(fgReduced.loader.isConnected).toBe(false);
+    expect(fgReduced.activeWindowListenerCount()).toBe(0);
+    expect(fgReduced.activeDocListenerCount()).toBe(0);
   });
 });
 
@@ -1387,10 +1806,40 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(run2?.exitCode).toBe(0);
       expect(run1?.htmlAuditErrors).toEqual([]);
       expect(run2?.htmlAuditErrors).toEqual([]);
-      expect(run1?.inventory.length).toBeGreaterThanOrEqual(2);
+      expect(run1?.inventory.length).toBeGreaterThanOrEqual(5);
       expect(run1?.manifestSha256).toBe(run2?.manifestSha256);
       expect(run1?.inventory).toEqual(run2?.inventory);
       expect(existsSync(join(outDir, 'stale.txt'))).toBe(false);
+
+      // Verify Milestone R3 4-chunk architectural split & <600 kB per-chunk regression ceiling
+      const invPaths = (run1?.inventory ?? []).map((e) => e.relativePath);
+      expect(invPaths).toContain('index.html');
+      const phaserChunk = run1?.inventory.find((e) => /^assets\/phaser-engine-[^/]+\.js$/.test(e.relativePath));
+      const simChunk = run1?.inventory.find((e) => /^assets\/game-sim-[^/]+\.js$/.test(e.relativePath));
+      const renderChunk = run1?.inventory.find((e) => /^assets\/game-render-[^/]+\.js$/.test(e.relativePath));
+      const indexChunk = run1?.inventory.find((e) => /^assets\/index-[^/]+\.js$/.test(e.relativePath));
+      expect(phaserChunk, `missing phaser-engine chunk in ${invPaths.join(', ')}`).toBeDefined();
+      expect(simChunk, `missing game-sim chunk in ${invPaths.join(', ')}`).toBeDefined();
+      expect(renderChunk, `missing game-render chunk in ${invPaths.join(', ')}`).toBeDefined();
+      expect(indexChunk, `missing index chunk in ${invPaths.join(', ')}`).toBeDefined();
+      for (const chunk of [phaserChunk!, simChunk!, renderChunk!, indexChunk!]) {
+        expect(chunk.bytes, `chunk ${chunk.relativePath} exceeded 600 KiB ceiling`).toBeLessThan(600 * 1024);
+      }
+
+      // Verify ASHTIDE_PHASER_MODE=full escape hatch builds cleanly with larger stock Phaser engine chunk
+      const fullOutDir = join(tmpDir, 'dist-full-fallback');
+      const fullRun = runCleanViteBuild(PROJECT_ROOT, {
+        outDir: fullOutDir,
+        env: { SOURCE_DATE_EPOCH: '1700000000', ASHTIDE_PHASER_MODE: 'full' },
+      });
+      expect(fullRun.exitCode).toBe(0);
+      expect(fullRun.htmlAuditErrors).toEqual([]);
+      const fullPhaserChunk = fullRun.inventory.find((e) =>
+        /^assets\/phaser-engine-[^/]+\.js$/.test(e.relativePath),
+      );
+      expect(fullPhaserChunk).toBeDefined();
+      expect(fullPhaserChunk!.bytes).toBeGreaterThan(1_000_000);
+      expect(fullPhaserChunk!.bytes).toBeGreaterThan(phaserChunk!.bytes * 1.8);
 
       // Verify actual built HTML contains deterministic meta tags & only relative asset URLs
       const builtHtml = readFileSync(join(outDir, 'index.html'), 'utf8');

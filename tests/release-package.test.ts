@@ -9,7 +9,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { request as httpRequest } from 'node:http';
+import { Agent as HttpAgent, request as httpRequest } from 'node:http';
+import { gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
@@ -1606,9 +1607,227 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         const subIndex = await rawReq(server.port, 'GET', '/ashtide-playtest/');
         expect(subIndex.statusCode).toBe(200);
         expect(subIndex.body).toBe('<h1>Ashtide</h1>');
+        // Finding #3a: 200 responses must NOT hardcode connection: close so keep-alive / multi-chunk benchmarks reuse sockets
+        expect(subIndex.headers['connection']).not.toBe('close');
+
+        const keepAliveAgent = new HttpAgent({ keepAlive: true, maxSockets: 1 });
+        try {
+          const kaReq = (path: string) =>
+            new Promise<{ status: number; connHeader: string | undefined; reusedSocket: boolean }>(
+              (resKa, rejKa) => {
+                const r = httpRequest(
+                  { host: '127.0.0.1', port: server.port, method: 'GET', path, agent: keepAliveAgent },
+                  (resp) => {
+                    resp.resume();
+                    resp.once('end', () =>
+                      resKa({
+                        status: resp.statusCode ?? 0,
+                        connHeader:
+                          typeof resp.headers['connection'] === 'string'
+                            ? resp.headers['connection']
+                            : undefined,
+                        reusedSocket: r.reusedSocket,
+                      }),
+                    );
+                    resp.once('error', rejKa);
+                  },
+                );
+                r.once('error', rejKa);
+                r.end();
+              },
+            );
+          const firstKa = await kaReq('/');
+          const secondKa = await kaReq('/ashtide-playtest/');
+          expect(firstKa.status).toBe(200);
+          expect(secondKa.status).toBe(200);
+          expect(firstKa.connHeader).not.toBe('close');
+          expect(secondKa.reusedSocket).toBe(true);
+        } finally {
+          keepAliveAgent.destroy();
+        }
       } finally {
         await server.close();
       }
+
+      // Finding #3b: optional gzip compression compresses JS/HTML when Accept-Encoding allows gzip, honors gzip;q=0, and serves accurate HEAD content-length
+      const largeJs = `export const payload = ${JSON.stringify('ashtide-compressible-'.repeat(400))};\n`;
+      writeFileSync(join(pkgDir, 'assets', 'bundle.js'), largeJs, 'utf8');
+      const gzipServer = await (
+        startStaticReleaseServer as (
+          dir: string,
+          port: number,
+          subpath: string,
+          opts?: { readonly enableGzip?: boolean },
+        ) => ReturnType<typeof startStaticReleaseServer>
+      )(pkgDir, 0, '/ashtide-playtest/', { enableGzip: true });
+      try {
+        const rawBufReq = (method: string, path: string, acceptEncoding?: string) =>
+          new Promise<{
+            statusCode: number;
+            headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+            buf: Uint8Array;
+          }>((resBuf, rejBuf) => {
+            const headers: Record<string, string> = {};
+            if (acceptEncoding !== undefined) {
+              headers['accept-encoding'] = acceptEncoding;
+            }
+            const req = httpRequest(
+              { host: '127.0.0.1', port: gzipServer.port, method, path, headers },
+              (res) => {
+                const chunks: Uint8Array[] = [];
+                res.on('data', (c: Uint8Array | string) =>
+                  chunks.push(typeof c === 'string' ? TEXT_ENCODER.encode(c) : new Uint8Array(c)),
+                );
+                res.once('end', () => {
+                  const totalLen = chunks.reduce((s, ch) => s + ch.byteLength, 0);
+                  const merged = new Uint8Array(totalLen);
+                  let offset = 0;
+                  for (const ch of chunks) {
+                    merged.set(ch, offset);
+                    offset += ch.byteLength;
+                  }
+                  resBuf({
+                    statusCode: res.statusCode ?? 0,
+                    headers: res.headers,
+                    buf: merged,
+                  });
+                });
+                res.once('error', rejBuf);
+              },
+            );
+            req.once('error', rejBuf);
+            req.end();
+          });
+
+        const gzGet = await rawBufReq('GET', '/assets/bundle.js', 'gzip, deflate, br');
+        expect(gzGet.statusCode).toBe(200);
+        expect(gzGet.headers['content-encoding']).toBe('gzip');
+        expect(String(gzGet.headers['vary'] ?? '').toLowerCase()).toContain('accept-encoding');
+        expect(gzGet.buf.byteLength).toBeLessThan(TEXT_ENCODER.encode(largeJs).byteLength / 3);
+        expect(new TextDecoder().decode(gunzipSync(gzGet.buf))).toBe(largeJs);
+
+        const gzHead = await rawBufReq('HEAD', '/assets/bundle.js', 'gzip');
+        expect(gzHead.statusCode).toBe(200);
+        expect(gzHead.headers['content-encoding']).toBe('gzip');
+        expect(gzHead.headers['content-length']).toBe(String(gzGet.buf.byteLength));
+        expect(gzHead.buf.byteLength).toBe(0);
+
+        const qZeroGet = await rawBufReq('GET', '/assets/bundle.js', 'gzip;q=0, identity');
+        expect(qZeroGet.statusCode).toBe(200);
+        expect(qZeroGet.headers['content-encoding']).toBeUndefined();
+        expect(new TextDecoder().decode(qZeroGet.buf)).toBe(largeJs);
+      } finally {
+        await gzipServer.close();
+      }
+    });
+
+    // Finding #6: verifyReleaseArtifact rejects empty/whitespace dirPath/zipPath, invalid port/browserTimeoutMs, and runVerifyCli resolves relative --chrome-path against projectRoot
+    await withTempDirAsync('ashtide-rel-verify-validate-', async (rootDir) => {
+      await expect(verifyReleaseArtifact({ dirPath: '', skipBrowser: true })).rejects.toThrow(
+        /Invalid dirPath/i,
+      );
+      await expect(verifyReleaseArtifact({ dirPath: '   ', skipBrowser: true })).rejects.toThrow(
+        /Invalid dirPath/i,
+      );
+      await expect(verifyReleaseArtifact({ zipPath: ' \t ', skipBrowser: true })).rejects.toThrow(
+        /Invalid zipPath/i,
+      );
+      await expect(
+        verifyReleaseArtifact({ dirPath: rootDir, port: -1, skipBrowser: true }),
+      ).rejects.toThrow(/Invalid port/i);
+      await expect(
+        verifyReleaseArtifact({ dirPath: rootDir, port: 70_000, skipBrowser: true }),
+      ).rejects.toThrow(/Invalid port/i);
+      await expect(
+        verifyReleaseArtifact({ dirPath: rootDir, browserTimeoutMs: 0, skipBrowser: true }),
+      ).rejects.toThrow(/Invalid browserTimeoutMs/i);
+      await expect(
+        verifyReleaseArtifact({ dirPath: rootDir, browserTimeoutMs: Number.NaN, skipBrowser: true }),
+      ).rejects.toThrow(/Invalid browserTimeoutMs/i);
+
+      const pkgDir = join(rootDir, 'pkg');
+      mkdirSync(join(pkgDir, 'assets'), { recursive: true });
+      const html = '<!doctype html><html><head><meta name="ashtide-version" content="v0.1.0+abc1234"></head><body></body></html>';
+      writeFileSync(join(pkgDir, 'index.html'), html, 'utf8');
+      const captured: string[] = [];
+      const origLog = console.log;
+      console.log = (...a: unknown[]) => captured.push(a.map(String).join(' '));
+      let code = 0;
+      try {
+        code = await runVerifyCli(
+          ['--dir=pkg', '--chrome-path=./bin/missing-chrome', '--json'],
+          rootDir,
+        );
+      } finally {
+        console.log = origLog;
+      }
+      expect(code).toBe(1);
+      const parsed = JSON.parse(captured.join('\n')) as { errors: string[] };
+      const expectedChrome = resolve(rootDir, './bin/missing-chrome');
+      expect(parsed.errors.some((e) => e.includes(expectedChrome))).toBe(true);
     });
   });
+
+  // Finding #2: release browser smoke gate MUST fail if #boot-loader remains visible over a mounted #app canvas
+  it('verifyReleaseArtifact fails browser smoke check when #boot-loader stays visible over mounted #app canvas', async () => {
+    await withTempDirAsync('ashtide-rel-stuck-loader-', async (repoDir) => {
+      writeFileSync(
+        join(repoDir, 'package.json'),
+        JSON.stringify({ name: 'ashtide', version: '0.1.0' }),
+        'utf8',
+      );
+      const identity = resolveBuildIdentity(repoDir, {
+        env: { SOURCE_DATE_EPOCH: '1740000000' },
+      });
+      const distDir = join(repoDir, 'dist');
+      mkdirSync(join(distDir, 'assets'), { recursive: true });
+
+      const buildPayload = JSON.stringify({
+        version: identity.versionTag,
+        packageVersion: identity.packageVersion,
+        commit: identity.git.commitSha,
+        shortCommit: identity.git.shortSha,
+        branch: identity.git.branch,
+        dirty: identity.git.dirty,
+        buildEpoch: identity.buildDateIso,
+      });
+      const jsBody = [
+        'const app = document.getElementById("app");',
+        'const c = document.createElement("canvas");',
+        'c.width = 540; c.height = 960;',
+        'app.appendChild(c);',
+      ].join('\n');
+      const htmlBody = [
+        '<!doctype html><html><head>',
+        `<meta name="ashtide-version" content="${identity.versionTag}">`,
+        `<meta name="ashtide-commit" content="${identity.git.shortSha}">`,
+        `<meta name="ashtide-build-epoch" content="${identity.buildDateIso}">`,
+        `<script>Object.defineProperty(window,"__ASHTIDE_BUILD__",{value:Object.freeze(${buildPayload}),writable:false,configurable:false,enumerable:true});</script>`,
+        '<script type="module" src="./assets/index-stuck.js"></script>',
+        '</head><body>',
+        '<div id="app"></div>',
+        '<div id="boot-loader" style="position:fixed;inset:0;z-index:20;opacity:1;display:flex">STUCK</div>',
+        '</body></html>',
+      ].join('\n');
+      writeFileSync(join(distDir, 'index.html'), htmlBody, 'utf8');
+      writeFileSync(join(distDir, 'assets', 'index-stuck.js'), jsBody, 'utf8');
+
+      const pkg = assembleReleasePackage(repoDir, {
+        distDir,
+        releaseDir: join(repoDir, 'release'),
+        identity,
+      });
+
+      const report = await verifyReleaseArtifact({
+        dirPath: pkg.stageDir,
+        port: 0,
+        skipBrowser: false,
+        browserTimeoutMs: 2_500,
+      });
+      expect(report.ok).toBe(false);
+      expect(report.browserRoutes.length).toBeGreaterThanOrEqual(1);
+      expect(report.browserRoutes[0]?.canvasReady).toBe(true);
+      expect(report.errors.some((e) => e.includes('#boot-loader'))).toBe(true);
+    });
+  }, 45_000);
 });

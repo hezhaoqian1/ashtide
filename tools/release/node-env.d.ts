@@ -132,9 +132,16 @@ declare module 'node:http' {
     on(event: 'data', listener: (chunk: Uint8Array | string) => void): this;
     once(event: 'end', listener: () => void): this;
     once(event: 'error', listener: (err: Error) => void): this;
+    resume(): this;
+  }
+
+  export class Agent {
+    constructor(options?: { readonly keepAlive?: boolean; readonly maxSockets?: number });
+    destroy(): void;
   }
 
   export interface ClientRequest {
+    readonly reusedSocket: boolean;
     once(event: 'error', listener: (err: Error) => void): this;
     end(): this;
   }
@@ -146,6 +153,7 @@ declare module 'node:http' {
     readonly method?: string;
     readonly path?: string;
     readonly headers?: Readonly<Record<string, string | number>>;
+    readonly agent?: Agent | boolean;
   }
 
   export interface ServerResponse {
@@ -197,6 +205,15 @@ declare module 'node:url' {
   export function fileURLToPath(url: string | URL): string;
 }
 
+declare module 'node:vm' {
+  export interface Context {
+    [key: string]: unknown;
+  }
+
+  export function createContext(contextObject?: Record<string, unknown>): Context;
+  export function runInContext(code: string, contextifiedObject: Context): unknown;
+}
+
 declare module 'node:zlib' {
   export interface ZlibOptions {
     level?: number;
@@ -204,6 +221,7 @@ declare module 'node:zlib' {
   }
 
   export function deflateRawSync(buf: Uint8Array | string, options?: ZlibOptions): Uint8Array;
+  export function gunzipSync(buf: Uint8Array, options?: ZlibOptions): Uint8Array;
   export function gzipSync(buf: Uint8Array | string, options?: ZlibOptions): Uint8Array;
   export function inflateRawSync(buf: Uint8Array, options?: ZlibOptions): Uint8Array;
 }

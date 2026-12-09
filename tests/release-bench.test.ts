@@ -15,9 +15,12 @@ import {
   BENCH_VIEWPORT_HEIGHT,
   BENCH_VIEWPORT_WIDTH,
   BenchCdpClient,
+  BenchNetworkTracker,
   BOOT_SHELL_DISMISSED_SNIPPET,
   ChromeStderrDevToolsTracker,
   computeNumericSummary,
+  decideBenchPostCanvasStep,
+  DEFAULT_BENCH_COMPRESSION,
   DEFAULT_BENCH_DIR,
   DEFAULT_BENCH_PORT,
   DEFAULT_BENCH_RENDERER,
@@ -394,6 +397,7 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         subpath: DEFAULT_BENCH_SUBPATH,
         throttle: DEFAULT_BENCH_THROTTLE,
         renderer: DEFAULT_BENCH_RENDERER,
+        compression: DEFAULT_BENCH_COMPRESSION,
       });
     });
 
@@ -407,6 +411,7 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
           '--subpath=playtest-sub',
           '--throttle=4G',
           '--renderer=CANVAS',
+          '--compression=NONE',
           '--chrome-path=/opt/browser/chrome',
           '--out=reports/bench.json',
           '--json',
@@ -422,6 +427,7 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         subpath: '/playtest-sub/',
         throttle: '4g',
         renderer: 'canvas',
+        compression: 'none',
         chromePath: '/opt/browser/chrome',
         outPath: 'reports/bench.json',
       });
@@ -441,6 +447,8 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         'fast3g',
         '--renderer',
         'auto',
+        '--compression',
+        'gzip',
         '--chrome-path',
         '/usr/bin/chromium',
         '--out',
@@ -457,10 +465,12 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         subpath: '/nested/app/',
         throttle: 'fast3g',
         renderer: 'auto',
+        compression: 'gzip',
         chromePath: '/usr/bin/chromium',
         outPath: 'out/summary.json',
       });
       expect(spaceParsed.dirPath).toBeUndefined();
+      expect(() => parseBenchCliArgs(['--compression=brotli'])).toThrow(/Invalid --compression/i);
     });
 
     it('rejects mutually exclusive --zip and --dir, invalid values, missing values, and unknown flags', () => {
@@ -524,6 +534,7 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         url: 'http://127.0.0.1:17000/?seed=20261207',
         throttle: getThrottlePreset('4g'),
         renderer: 'auto',
+        compression: 'gzip',
         viewport: { width: BENCH_VIEWPORT_WIDTH, height: BENCH_VIEWPORT_HEIGHT },
         chromeExecutable: '/mock/chrome',
         runs: [passRun],
@@ -559,6 +570,7 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         url: 'http://127.0.0.1:17000/ashtide-playtest/?seed=20261207',
         throttle: getThrottlePreset('fast3g'),
         renderer: 'canvas',
+        compression: 'none',
         viewport: { width: BENCH_VIEWPORT_WIDTH, height: BENCH_VIEWPORT_HEIGHT },
         chromeExecutable: '/mock/chrome',
         runs: [],
@@ -1384,10 +1396,147 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
           expect(fileParentParsed.ok).toBe(false);
           expect(fileParentParsed.errors[0]).toMatch(/Invalid --out path/i);
           expect(fileParentParsed.errors[0]).toMatch(/not a directory/i);
+
+          // Finding #6: relative --chrome-path must resolve against projectRoot (not process.cwd())
+          const distFixture = join(rootDir, 'dist-fixture');
+          mkdirSync(distFixture, { recursive: true });
+          writeFileSync(join(distFixture, 'index.html'), '<!doctype html><html></html>', 'utf8');
+          stdoutLines.length = 0;
+          stderrLines.length = 0;
+          const relChromeCode = await runBenchCli(
+            ['--dir=dist-fixture', '--chrome-path=./bin/missing-chrome', '--json'],
+            rootDir,
+          );
+          expect(relChromeCode).toBe(1);
+          const relChromeParsed = JSON.parse(stdoutLines[0]!) as { ok: boolean; errors: string[] };
+          expect(relChromeParsed.ok).toBe(false);
+          expect(relChromeParsed.errors[0]).toContain(join(rootDir, 'bin', 'missing-chrome'));
         } finally {
           logSpy.mockRestore();
           errSpy.mockRestore();
         }
+      });
+    });
+  });
+
+  describe('BenchNetworkTracker redirect accounting & post-canvas control flow (Finding #4)', () => {
+    it('preserves HTTP redirect hops and transfer bytes when CDP reuses requestId', () => {
+      const tracker = new BenchNetworkTracker();
+      const failed: string[] = [];
+
+      // Initial request to /ashtide-playtest -> 301 redirect to /ashtide-playtest/
+      tracker.onRequestWillBeSent({
+        requestId: 'req-1',
+        type: 'Document',
+        request: { url: 'http://127.0.0.1:16819/ashtide-playtest' },
+      });
+      tracker.onRequestWillBeSent({
+        requestId: 'req-1',
+        type: 'Document',
+        request: { url: 'http://127.0.0.1:16819/ashtide-playtest/' },
+        redirectResponse: {
+          url: 'http://127.0.0.1:16819/ashtide-playtest',
+          status: 301,
+          mimeType: 'text/plain',
+          encodedDataLength: 180,
+        },
+      });
+      tracker.onResponseReceived(
+        {
+          requestId: 'req-1',
+          type: 'Document',
+          response: {
+            url: 'http://127.0.0.1:16819/ashtide-playtest/',
+            status: 200,
+            mimeType: 'text/html',
+            encodedDataLength: 240,
+          },
+        },
+        failed,
+      );
+      tracker.onLoadingFinished({ requestId: 'req-1', encodedDataLength: 3_200 });
+
+      // Script chunk request
+      tracker.onRequestWillBeSent({
+        requestId: 'req-2',
+        type: 'Script',
+        request: { url: 'http://127.0.0.1:16819/ashtide-playtest/assets/index.js' },
+      });
+      tracker.onResponseReceived(
+        {
+          requestId: 'req-2',
+          type: 'Script',
+          response: {
+            url: 'http://127.0.0.1:16819/ashtide-playtest/assets/index.js',
+            status: 200,
+            mimeType: 'application/javascript',
+            encodedDataLength: 500,
+          },
+        },
+        failed,
+      );
+      tracker.onLoadingFinished({ requestId: 'req-2', encodedDataLength: 140_000 });
+
+      expect(failed).toEqual([]);
+      expect(tracker.getTotals()).toEqual({
+        requestCount: 3, // 301 redirect hop + 200 document + 200 script
+        jsRequestCount: 1,
+        transferBytes: 143_380, // 180 + 3200 + 140000
+      });
+    });
+
+    it('skips settle/sleep/final-metrics on canvas timeout, closed CDP socket, or expired deadline', () => {
+      // Closed CDP socket -> must NOT run settle or FINAL_METRICS_EXPRESSION
+      expect(
+        decideBenchPostCanvasStep({ canvasReady: true, cdpClosed: true, remainingBudgetMs: 5_000 }),
+      ).toEqual({
+        runSettleLoop: false,
+        runPostLoadSleep: false,
+        evaluateFinalMetrics: false,
+        finalMetricsTimeoutMs: 0,
+        abortReason: 'CDP WebSocket closed before final metrics collection',
+      });
+
+      // Canvas never mounted -> skip settle loop & post-load sleep, no extra abortReason duplicate
+      expect(
+        decideBenchPostCanvasStep({ canvasReady: false, cdpClosed: false, remainingBudgetMs: 5_000 }),
+      ).toEqual({
+        runSettleLoop: false,
+        runPostLoadSleep: false,
+        evaluateFinalMetrics: false,
+        finalMetricsTimeoutMs: 0,
+        abortReason: null,
+      });
+
+      // Expired deadline (<= 0) -> zero overrun (must NOT inflate to 250ms)
+      expect(
+        decideBenchPostCanvasStep({ canvasReady: true, cdpClosed: false, remainingBudgetMs: 0 }),
+      ).toEqual({
+        runSettleLoop: false,
+        runPostLoadSleep: false,
+        evaluateFinalMetrics: false,
+        finalMetricsTimeoutMs: 0,
+        abortReason: 'benchmark deadline expired before final metrics collection',
+      });
+      expect(
+        decideBenchPostCanvasStep({ canvasReady: true, cdpClosed: false, remainingBudgetMs: -250 }),
+      ).toEqual({
+        runSettleLoop: false,
+        runPostLoadSleep: false,
+        evaluateFinalMetrics: false,
+        finalMetricsTimeoutMs: 0,
+        abortReason: 'benchmark deadline expired before final metrics collection',
+      });
+
+      // Healthy remaining budget -> runs settle, sleep, and caps finalMetricsTimeoutMs at 10s
+      expect(
+        decideBenchPostCanvasStep({ canvasReady: true, cdpClosed: false, remainingBudgetMs: 25_000 }),
+      ).toEqual({
+        runSettleLoop: true,
+        runPostLoadSleep: true,
+        evaluateFinalMetrics: true,
+        finalMetricsTimeoutMs: 10_000,
+        abortReason: null,
       });
     });
   });

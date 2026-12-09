@@ -1,4 +1,4 @@
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type HtmlTagDescriptor, type Plugin, type UserConfig } from 'vite';
 import {
@@ -9,8 +9,22 @@ import {
 
 export const DEFAULT_SERVER_PORT = 16782;
 export const DEFAULT_BASE_PATH = './';
+export const DEFAULT_PHASER_MODE = 'slim' as const;
+export type PhaserBuildMode = 'slim' | 'full';
 export const CONFIG_ROOT = dirname(fileURLToPath(import.meta.url));
+export const PHASER_SLIM_ENTRY = resolve(CONFIG_ROOT, 'tools/release/phaser-slim.js');
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
+
+export const PHASER_SLIM_DEFINES: Readonly<Record<string, string>> = Object.freeze({
+  'typeof CANVAS_RENDERER': 'true',
+  'typeof WEBGL_RENDERER': 'true',
+  'typeof WEBGL_DEBUG': 'false',
+  'typeof EXPERIMENTAL': 'false',
+  'typeof PLUGIN_3D': 'false',
+  'typeof PLUGIN_CAMERA3D': 'false',
+  'typeof PLUGIN_FBINSTANT': 'false',
+  'typeof FEATURE_SOUND': 'false',
+});
 
 export interface CreateAshtideViteConfigOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -51,6 +65,22 @@ export function resolveBasePath(rawBase: string | undefined): string {
     );
   }
   return trimmed;
+}
+
+export function resolvePhaserMode(rawMode: string | undefined): PhaserBuildMode {
+  if (typeof rawMode !== 'string') {
+    return DEFAULT_PHASER_MODE;
+  }
+  const normalized = rawMode.trim().toLowerCase();
+  if (normalized.length === 0) {
+    return DEFAULT_PHASER_MODE;
+  }
+  if (normalized === 'slim' || normalized === 'full') {
+    return normalized;
+  }
+  throw new Error(
+    `Invalid ASHTIDE_PHASER_MODE "${rawMode}": expected "slim" or "full"`,
+  );
 }
 
 function escapeHtmlAttrValue(raw: string): string {
@@ -138,10 +168,23 @@ export function createAshtideViteConfig(
   const projectRoot = options.projectRoot ?? CONFIG_ROOT;
   const base = resolveBasePath(readEnvCaseAware(env, 'ASHTIDE_BASE'));
   const port = resolveServerPort(readEnvCaseAware(env, 'PORT'));
+  const phaserMode = resolvePhaserMode(readEnvCaseAware(env, 'ASHTIDE_PHASER_MODE'));
   const identity = options.identity ?? resolveBuildIdentity(projectRoot, { env });
+
+  const slimEntry = resolve(projectRoot, 'tools/release/phaser-slim.js');
+  const slimConfig: Pick<UserConfig, 'resolve' | 'define'> =
+    phaserMode === 'slim'
+      ? {
+          resolve: {
+            alias: [{ find: /^phaser$/, replacement: slimEntry }],
+          },
+          define: { ...PHASER_SLIM_DEFINES },
+        }
+      : {};
 
   return {
     base,
+    ...slimConfig,
     plugins: [createBuildMetaPlugin(identity)],
     build: {
       outDir: 'dist',
@@ -149,6 +192,32 @@ export function createAshtideViteConfig(
       sourcemap: false,
       assetsInlineLimit: 0,
       reportCompressedSize: true,
+      // Slim Phaser (WebGL+Canvas2D) is ~528 kB and AshtideScene is ~539 kB; 600 kB keeps a tight regression ceiling
+      // (stock full Phaser ~1.23 MB or collapsed chunks >1 MB will still trigger the warning).
+      chunkSizeWarningLimit: 600,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'phaser-engine',
+                test: /[\\/](?:node_modules[\\/](?:phaser|eventemitter3)[\\/]|tools[\\/]release[\\/]phaser-slim\.js(?:$|\?))/,
+                priority: 30,
+              },
+              {
+                name: 'game-sim',
+                test: /[\\/]src[\\/](?:sim|data|meta|audio)[\\/]/,
+                priority: 20,
+              },
+              {
+                name: 'game-render',
+                test: /[\\/]src[\\/]render[\\/]/,
+                priority: 10,
+              },
+            ],
+          },
+        },
+      },
     },
     server: {
       host: '127.0.0.1',
