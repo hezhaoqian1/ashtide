@@ -3070,6 +3070,18 @@ export const BOSS_RING_BACKING_ALPHA = 0.85;
 export const BOSS_RING_BACKING_EXTRA_W = 2.2;
 /** [@tide-juice R70-F3 · P1] Elevated dark backing opacity (0.92) guaranteeing WCAG >= 3.0:1 even over #FFFDF7 Flash-ON white. */
 export const BOSS_HIGH_CONTRAST_BACKING_ALPHA = 0.92;
+/** [Commit #82B] Coolant-Backwash upward ground sweep duration (420ms, smooth sin(p*PI) fade, WCAG 2.3.1 340ms anti-strobe). */
+export const COOLANT_BACKWASH_SWEEP_MS = 420;
+const COOLANT_BACKWASH_SWEEP_BRIGHT_COOLDOWN_MS = 340;
+const COOLANT_BACKWASH_SWEEP_FLASH_OFF_HEX = 0x5ea3cc;
+const COOLANT_BACKWASH_SWEEP_FLASH_ON_HEX = 0x7dd3fc;
+const COOLANT_BACKWASH_SWEEP_THROTTLED_ALPHA = 0.09;
+const COOLANT_BACKWASH_SWEEP_CHEVRON_COUNT = 5;
+const COOLANT_BACKWASH_SWEEP_BACK_H = 7.5;
+const COOLANT_BACKWASH_SWEEP_CREST_H = 3.0;
+const COOLANT_BACKWASH_SWEEP_BACK_STROKE_W = 4.6;
+const COOLANT_BACKWASH_SWEEP_CREST_STROKE_W = 2.2;
+const COOLANT_BACKWASH_SWEEP_TOP_INSET_PX = 12;
 
 /**
  * Computes dark backing alpha synchronized with the foreground ring's visibility:
@@ -6460,6 +6472,21 @@ export class AshtideScene extends Phaser.Scene {
   private trenchSpikeBrightCooldownMs = 0;
   private cryoInversionHaloRatio = 0;
   private cryoInversionHaloStepped = false;
+  private coolantBackwashSweepTimerMs = 0;
+  private coolantBackwashSweepTotalMs = 0;
+  private coolantBackwashSweepBright = false;
+  private coolantBackwashSweepBrightCooldownMs = 0;
+  private readonly coolantBackwashSweepClipScratch: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  } = {
+    minX: ROAD_LEFT,
+    maxX: ROAD_RIGHT,
+    minY: TOP_ENGAGE_Y,
+    maxY: DEFENSE_LINE_Y,
+  };
   private weldDroneLeftPulseMs = 0;
   private weldDroneRightPulseMs = 0;
   private slagContagionFxPool: SlagContagionFxEntry[] = [];
@@ -8336,6 +8363,7 @@ export class AshtideScene extends Phaser.Scene {
     this.slagMineBlastBrightCooldownMs = 0;
     this.terminalExecutionBrightCooldownMs = 0; this.cinderletDetonateBrightCooldownMs = 0; this.trenchSpikeBrightCooldownMs = 0;
     this.cryoInversionHaloRatio = 0; this.cryoInversionHaloStepped = false;
+    this.resetCoolantBackwashSweepState();
     this.weldDroneLeftPulseMs = 0; this.weldDroneRightPulseMs = 0;
     this.slagContagionBrightCooldownMs = 0; this.shredResonanceBrightCooldownMs = 0; this.emergencyBulkheadBrightCooldownMs = 0;
     this.slagBleedBandRatio = 0; this.slagBleedBandStepped = false;
@@ -8390,6 +8418,7 @@ export class AshtideScene extends Phaser.Scene {
     this.externalExpansionBrightLockMs = 0;
     this.prePendingBrightSpitRefsScratch.fill(null);
     this.clearHeatFlareHudTagHold();
+    this.resetCoolantBackwashSweepState();
     this.hitImpactRingBrightCooldownMs = 0;
     this.hitImpactRingBrightBurstTick = -1;
     this.hitImpactRingBrightBurstState = false;
@@ -8521,6 +8550,7 @@ export class AshtideScene extends Phaser.Scene {
     this.slagMineBlastBrightCooldownMs = 0;
     this.terminalExecutionBrightCooldownMs = 0; this.cinderletDetonateBrightCooldownMs = 0; this.trenchSpikeBrightCooldownMs = 0;
     this.cryoInversionHaloRatio = 0; this.cryoInversionHaloStepped = false;
+    this.resetCoolantBackwashSweepState();
     this.weldDroneLeftPulseMs = 0; this.weldDroneRightPulseMs = 0;
     this.slagContagionBrightCooldownMs = 0; this.shredResonanceBrightCooldownMs = 0; this.emergencyBulkheadBrightCooldownMs = 0;
     this.slagBleedBandRatio = 0; this.slagBleedBandStepped = false;
@@ -8583,6 +8613,7 @@ export class AshtideScene extends Phaser.Scene {
     this.discardPendingThrottleDelta();
     this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     this.clearPendingTouchModalTaps();
+    this.clearCoolantBackwashSweep();
     this.coolPadLabel?.setVisible(false);
     this.leftClickBuffered = false;
     this.pointerDownLeft = false;
@@ -13333,6 +13364,7 @@ export class AshtideScene extends Phaser.Scene {
       this.cinderletDetonateFxPool.length = 0; this.cinderletDetonateFxCursor = 0; this.cinderletDetonateBrightCooldownMs = 0;
       this.trenchSpikeFxPool.length = 0; this.trenchSpikeFxCursor = 0; this.trenchSpikeBrightCooldownMs = 0;
       this.cryoInversionHaloRatio = 0; this.cryoInversionHaloStepped = false;
+      this.resetCoolantBackwashSweepState();
       this.weldDroneLeftPulseMs = 0; this.weldDroneRightPulseMs = 0;
       this.slagContagionFxPool.length = 0; this.slagContagionFxCursor = 0; this.slagContagionBrightCooldownMs = 0;
       this.shredResonanceFxPool.length = 0; this.shredResonanceFxCursor = 0; this.shredResonanceBrightCooldownMs = 0;
@@ -13673,6 +13705,18 @@ export class AshtideScene extends Phaser.Scene {
     this.heatFlareHudTagHoldCode = 0;
     this.heatFlareHudTagHoldMs = 0;
     this.heatFlareHudTagBossId = -1;
+  }
+
+  /** Clears active Coolant-Backwash sweep while preserving its 340ms anti-strobe bright cooldown across mid-combat transitions. */
+  private clearCoolantBackwashSweep(): void {
+    this.coolantBackwashSweepTimerMs = 0;
+    this.coolantBackwashSweepTotalMs = 0;
+    this.coolantBackwashSweepBright = false;
+  }
+
+  private resetCoolantBackwashSweepState(): void {
+    this.clearCoolantBackwashSweep();
+    this.coolantBackwashSweepBrightCooldownMs = 0;
   }
 
   private resetBossHudCache(): void {
@@ -14041,6 +14085,7 @@ export class AshtideScene extends Phaser.Scene {
     this.slagMineBlastBrightCooldownMs = 0;
     this.terminalExecutionBrightCooldownMs = 0; this.cinderletDetonateBrightCooldownMs = 0; this.trenchSpikeBrightCooldownMs = 0;
     this.cryoInversionHaloRatio = 0; this.cryoInversionHaloStepped = false;
+    this.resetCoolantBackwashSweepState();
     this.weldDroneLeftPulseMs = 0; this.weldDroneRightPulseMs = 0;
     this.slagContagionBrightCooldownMs = 0; this.shredResonanceBrightCooldownMs = 0; this.emergencyBulkheadBrightCooldownMs = 0;
     this.slagBleedBandRatio = 0; this.slagBleedBandStepped = false;
@@ -14468,6 +14513,7 @@ export class AshtideScene extends Phaser.Scene {
 
     this.terminalExecutionBrightCooldownMs = 0; this.cinderletDetonateBrightCooldownMs = 0; this.trenchSpikeBrightCooldownMs = 0;
     this.cryoInversionHaloRatio = 0; this.cryoInversionHaloStepped = false;
+    this.resetCoolantBackwashSweepState();
     this.weldDroneLeftPulseMs = 0; this.weldDroneRightPulseMs = 0;
     this.terminalExecutionFxPool = []; this.terminalExecutionFxCursor = 0;
     for (let i = 0; i < MAX_TERMINAL_EXECUTION_FX; i += 1) {
@@ -14680,6 +14726,7 @@ export class AshtideScene extends Phaser.Scene {
     this.trenchSpikeFxCursor = 0; this.trenchSpikeBrightCooldownMs = 0;
     for (let i = 0; i < this.trenchSpikeFxPool.length; i += 1) { const e = this.trenchSpikeFxPool[i]!; e.active = false; e.bright = false; e.remainingMs = 0; }
     this.cryoInversionHaloRatio = 0; this.cryoInversionHaloStepped = false;
+    this.resetCoolantBackwashSweepState();
     this.weldDroneLeftPulseMs = 0; this.weldDroneRightPulseMs = 0;
     this.slagContagionFxCursor = 0; this.slagContagionBrightCooldownMs = 0;
     for (let i = 0; i < this.slagContagionFxPool.length; i += 1) { const e = this.slagContagionFxPool[i]!; e.active = false; e.targetCount = 0; e.t0x = Number.NaN; e.t0y = Number.NaN; e.t1x = Number.NaN; e.t1y = Number.NaN; e.t2x = Number.NaN; e.t2y = Number.NaN; e.bright = false; e.remainingMs = 0; }
@@ -18784,6 +18831,7 @@ export class AshtideScene extends Phaser.Scene {
             this.bossDeathFx.reset();
             this.lastBossDeathFeedback = null;
             this.clearBossInterruptRecoilTrails();
+            this.clearCoolantBackwashSweep();
           }
           if (this.sim.tick > 0 && !hasUpgradePicked) {
             this.showBanner(`第 ${ev.tide} 潮 来袭`, 1400);
@@ -18896,6 +18944,16 @@ export class AshtideScene extends Phaser.Scene {
                 // while preserving Kind 1 (charge_interrupt Imperial Gold) priority on the same tick.
                 if (tickCounterplayBreakKind !== 1) {
                   tickCounterplayBreakKind = 2;
+                }
+                // [Commit #82B] Arm battlefield-wide Coolant-Backwash upward ground sweep (420ms, zero-GC, WCAG 2.3.1 340ms anti-strobe + R76-D2 lockstep)
+                this.coolantBackwashSweepTimerMs = COOLANT_BACKWASH_SWEEP_MS;
+                this.coolantBackwashSweepTotalMs = COOLANT_BACKWASH_SWEEP_MS;
+                if (this.coolantBackwashSweepBrightCooldownMs <= 0) {
+                  this.coolantBackwashSweepBright = true;
+                  this.coolantBackwashSweepBrightCooldownMs = COOLANT_BACKWASH_SWEEP_BRIGHT_COOLDOWN_MS;
+                  this.sceneBrightOpenedThisFrame = true;
+                } else {
+                  this.coolantBackwashSweepBright = false;
                 }
                 const reliefCyan = flashVisible ? 0x7dd3fc : 0x5ea3cc;
                 const ventCoreCyan = flashVisible ? 0xbae6fd : 0x8ec5df;
@@ -19582,10 +19640,12 @@ export class AshtideScene extends Phaser.Scene {
             this.bossPresentation.reset();
             this.hideBossHudLabels();
             this.syncDamageNumberTopBound(false, 0);
+            this.clearCoolantBackwashSweep();
           }
           if (ev.outcome === 'defeat') {
             this.bossDeathFx.reset();
             this.lastBossDeathFeedback = null;
+            this.clearCoolantBackwashSweep();
           }
           this.sweepCalloutTimerMs = 0;
           this.sweepCalloutIsBossPriority = false;
@@ -22234,12 +22294,21 @@ export class AshtideScene extends Phaser.Scene {
           this.bossLawSweepBrightCooldownMs - controllerStrobeDtMs,
         );
       }
+      if (this.coolantBackwashSweepBrightCooldownMs > 0 && Number.isFinite(this.coolantBackwashSweepBrightCooldownMs)) {
+        this.coolantBackwashSweepBrightCooldownMs = Math.max(
+          0,
+          this.coolantBackwashSweepBrightCooldownMs - controllerStrobeDtMs,
+        );
+      }
       if (this.overheatUnlockBrightCooldownMs > 0) {
         this.overheatUnlockBrightCooldownMs = Math.max(
           0,
           this.overheatUnlockBrightCooldownMs - controllerStrobeDtMs,
         );
       }
+    }
+    if (!Number.isFinite(this.coolantBackwashSweepBrightCooldownMs)) {
+      this.coolantBackwashSweepBrightCooldownMs = COOLANT_BACKWASH_SWEEP_BRIGHT_COOLDOWN_MS;
     }
     if (this.hitImpactRingBrightCooldownMs > 0) {
       this.hitImpactRingBrightCooldownMs = Math.max(
@@ -22618,6 +22687,22 @@ export class AshtideScene extends Phaser.Scene {
       this.slagBleedBandRatio = 0;
     }
 
+    const phaseForCoolantSweep = this.sim.phase;
+    const holdingClimaxForCoolantSweep =
+      phaseForCoolantSweep === 'victory' && this.climaxVictoryOutro.isHoldingSettlement();
+    if (
+      phaseForCoolantSweep === 'upgrade' ||
+      phaseForCoolantSweep === 'boss_intro' ||
+      phaseForCoolantSweep === 'defeat' ||
+      (phaseForCoolantSweep === 'victory' && !holdingClimaxForCoolantSweep) ||
+      !Number.isFinite(this.coolantBackwashSweepTimerMs) ||
+      !Number.isFinite(this.coolantBackwashSweepTotalMs) ||
+      this.coolantBackwashSweepTimerMs <= 0 ||
+      this.coolantBackwashSweepTotalMs <= 0
+    ) {
+      this.clearCoolantBackwashSweep();
+    }
+
     if (effDtMs > 0) {
       this.hitFlashController.update(controllerStrobeDtMs);
 
@@ -22988,6 +23073,16 @@ export class AshtideScene extends Phaser.Scene {
         this.bossLawSweepMs = Math.max(0, this.bossLawSweepMs - effDtMs);
         if (this.bossLawSweepMs <= 0) {
           this.bossLawSweepBright = false;
+        }
+      }
+      if (this.coolantBackwashSweepTimerMs > 0) {
+        this.coolantBackwashSweepTimerMs = Math.max(
+          0,
+          this.coolantBackwashSweepTimerMs - effDtMs,
+        );
+        if (this.coolantBackwashSweepTimerMs <= 0) {
+          this.coolantBackwashSweepTotalMs = 0;
+          this.coolantBackwashSweepBright = false;
         }
       }
 
@@ -25011,6 +25106,26 @@ export class AshtideScene extends Phaser.Scene {
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       }
+    }
+
+    // [Commit #82B] Coolant-Backwash upward ground sweep (strictly AFTER burnZones & BEFORE Pass 2/3 entities)
+    const phaseForCoolantSweepRender = this.sim.phase;
+    const holdingClimaxForCoolantSweepRender =
+      phaseForCoolantSweepRender === 'victory' &&
+      this.climaxVictoryOutro.isHoldingSettlement();
+    if (
+      phaseForCoolantSweepRender === 'upgrade' ||
+      phaseForCoolantSweepRender === 'boss_intro' ||
+      phaseForCoolantSweepRender === 'defeat' ||
+      (phaseForCoolantSweepRender === 'victory' && !holdingClimaxForCoolantSweepRender)
+    ) {
+      this.clearCoolantBackwashSweep();
+    } else if (
+      !this.armoryOpen &&
+      this.coolantBackwashSweepTimerMs > 0 &&
+      this.coolantBackwashSweepTotalMs > 0
+    ) {
+      this.renderCoolantBackwashSweep(g, flashVisible, worldFlashIntensity, bossBarActive);
     }
 
     // Batch 2B ground overlays (#30 vacuum slipstream lanes & #38 live resonance anchor reticle)
@@ -28152,6 +28267,9 @@ export class AshtideScene extends Phaser.Scene {
         this.bossLawSweepBrightCooldownMs = raiseBrightCooldownMs(
           this.bossLawSweepBrightCooldownMs,
         );
+        this.coolantBackwashSweepBrightCooldownMs = raiseBrightCooldownMs(
+          this.coolantBackwashSweepBrightCooldownMs,
+        );
         this.aegisDeflectedBoltBrightCooldownMs = raiseBrightCooldownMs(
           this.aegisDeflectedBoltBrightCooldownMs,
         );
@@ -28352,6 +28470,195 @@ export class AshtideScene extends Phaser.Scene {
     out[16] = cx - r * 0.98;
     out[17] = cy - r * 0.16 - stride * 0.45;
     return 9;
+  }
+
+  /**
+   * [Commit #82B] Renders the battlefield-wide Coolant-Backwash upward ground sweep
+   * triggered by heat_flare cease-fire vent-deflect (counterplayBreak === true).
+   * Strictly zero-GC, dynamically clipped to [ROAD_LEFT, ROAD_RIGHT] x [resolveBossHudClipMinY(bossBarActive), DEFENSE_LINE_Y],
+   * reduced-motion stationary fallback near defense line, WCAG 2.3.1 340ms anti-strobe throttling + R76-D2 lockstep,
+   * Pass-1 0x0d1015 dark trough & chevron backings before Pass-2 ice-cyan crest & ribs,
+   * WCAG >= 3.5:1 across #25282f/#bc8025/#FFFDF7 and strictly 8-tier Flash-monotonic.
+   */
+  private renderCoolantBackwashSweep(
+    g: Phaser.GameObjects.Graphics,
+    flashVisible: boolean,
+    flashIntensity: number,
+    bossBarActive = false,
+  ): void {
+    const timerMs = this.coolantBackwashSweepTimerMs;
+    const totalMs = this.coolantBackwashSweepTotalMs;
+    if (
+      !Number.isFinite(timerMs) ||
+      !Number.isFinite(totalMs) ||
+      timerMs <= 0 ||
+      totalMs <= 0
+    ) {
+      return;
+    }
+    const progress = clamp(1 - timerMs / totalMs, 0, 1);
+    const env = Math.sin(progress * Math.PI);
+    if (!(env > 0.004)) {
+      return;
+    }
+    const roadLeft = this.sim.world.roadLeft;
+    const roadRight = this.sim.world.roadRight;
+    const defY = this.sim.world.defenseLineY;
+    const roadW = roadRight - roadLeft;
+    const topClipY = this.resolveBossHudClipMinY(bossBarActive);
+    const topTargetY = Math.min(defY, topClipY + COOLANT_BACKWASH_SWEEP_TOP_INSET_PX);
+    if (
+      !Number.isFinite(roadLeft) ||
+      !Number.isFinite(roadRight) ||
+      !Number.isFinite(defY) ||
+      !Number.isFinite(topClipY) ||
+      roadW <= 12 ||
+      defY <= topTargetY
+    ) {
+      return;
+    }
+
+    const reducedMotion = this.isReducedMotionActive();
+    const bright = this.coolantBackwashSweepBright === true;
+    const invP = 1 - progress;
+    const eased = 1 - invP * invP;
+    const sweepY = reducedMotion
+      ? clamp(
+          Math.max(topTargetY, defY - COOLANT_BACKWASH_SWEEP_TOP_INSET_PX),
+          topClipY,
+          defY,
+        )
+      : clamp(defY - eased * (defY - topTargetY), topClipY, defY);
+
+    const fi =
+      flashVisible && !reducedMotion && Number.isFinite(flashIntensity)
+        ? clamp(flashIntensity, 0, 1)
+        : 0;
+    const crestColor =
+      bright && fi > 0
+        ? lerpColor(
+            COOLANT_BACKWASH_SWEEP_FLASH_OFF_HEX,
+            COOLANT_BACKWASH_SWEEP_FLASH_ON_HEX,
+            fi,
+          )
+        : COOLANT_BACKWASH_SWEEP_FLASH_OFF_HEX;
+    const crestAlpha = bright
+      ? clamp((0.8 + 0.14 * fi) * env, 0, 0.94)
+      : clamp(
+          COOLANT_BACKWASH_SWEEP_THROTTLED_ALPHA * env,
+          0,
+          COOLANT_BACKWASH_SWEEP_THROTTLED_ALPHA,
+        );
+    const backAlpha = bright
+      ? computeBossRingBackingAlpha(env, BOSS_HIGH_CONTRAST_BACKING_ALPHA)
+      : 0;
+    if (!(crestAlpha > 0.004) || (bright && !(backAlpha > 0.004))) {
+      return;
+    }
+
+    const clip = this.coolantBackwashSweepClipScratch;
+    clip.minX = roadLeft;
+    clip.maxX = roadRight;
+    clip.minY = topClipY;
+    clip.maxY = defY;
+
+    if (!bright) {
+      // WCAG 2.3.1 anti-strobe throttled repeat: unbacked calm leading bar (|ΔL| < 0.085 < 0.09 over #25282f/#bc8025/#FFFDF7)
+      g.fillStyle(COOLANT_BACKWASH_SWEEP_FLASH_OFF_HEX, crestAlpha);
+      fillClippedRectFast(
+        g,
+        roadLeft + 4,
+        sweepY - COOLANT_BACKWASH_SWEEP_CREST_H * 0.5,
+        roadW - 8,
+        COOLANT_BACKWASH_SWEEP_CREST_H,
+        clip,
+      );
+      return;
+    }
+
+    const chevHalfW = 14;
+    const wingY = sweepY - COOLANT_BACKWASH_SWEEP_CREST_H * 0.5;
+    const apexY = wingY - 10;
+    const armDy = apexY - wingY;
+    const armLen = Math.hypot(chevHalfW, armDy);
+    const padX = (chevHalfW / armLen) * 1.1;
+    const padY = (armDy / armLen) * 1.1;
+
+    // Pass 1: dark 0x0d1015 trough band + 5 upward frost chevron backings (WebGL fillTriangle / Canvas2D clipped fillPath)
+    g.fillStyle(BOSS_RING_BACKING_COLOR, backAlpha);
+    fillClippedRectFast(
+      g,
+      roadLeft + 2,
+      sweepY - COOLANT_BACKWASH_SWEEP_BACK_H * 0.5,
+      roadW - 4,
+      COOLANT_BACKWASH_SWEEP_BACK_H,
+      clip,
+    );
+    for (let i = 0; i < COOLANT_BACKWASH_SWEEP_CHEVRON_COUNT; i += 1) {
+      const cx = roadLeft + ((i + 0.5) / COOLANT_BACKWASH_SWEEP_CHEVRON_COUNT) * roadW;
+      fillThickLineFast(
+        g,
+        cx - chevHalfW - padX,
+        wingY - padY,
+        cx + padX,
+        apexY + padY,
+        COOLANT_BACKWASH_SWEEP_BACK_STROKE_W,
+        BOSS_RING_BACKING_COLOR,
+        backAlpha,
+        clip,
+        true,
+      );
+      fillThickLineFast(
+        g,
+        cx - padX,
+        apexY + padY,
+        cx + chevHalfW + padX,
+        wingY - padY,
+        COOLANT_BACKWASH_SWEEP_BACK_STROKE_W,
+        BOSS_RING_BACKING_COLOR,
+        backAlpha,
+        clip,
+        true,
+      );
+    }
+
+    // Pass 2: crisp ice-cyan horizontal crest bar + 5 upward frost chevron ribs
+    g.fillStyle(crestColor, crestAlpha);
+    fillClippedRectFast(
+      g,
+      roadLeft + 4,
+      sweepY - COOLANT_BACKWASH_SWEEP_CREST_H * 0.5,
+      roadW - 8,
+      COOLANT_BACKWASH_SWEEP_CREST_H,
+      clip,
+    );
+    for (let i = 0; i < COOLANT_BACKWASH_SWEEP_CHEVRON_COUNT; i += 1) {
+      const cx = roadLeft + ((i + 0.5) / COOLANT_BACKWASH_SWEEP_CHEVRON_COUNT) * roadW;
+      fillThickLineFast(
+        g,
+        cx - chevHalfW,
+        wingY,
+        cx,
+        apexY,
+        COOLANT_BACKWASH_SWEEP_CREST_STROKE_W,
+        crestColor,
+        crestAlpha,
+        clip,
+        true,
+      );
+      fillThickLineFast(
+        g,
+        cx,
+        apexY,
+        cx + chevHalfW,
+        wingY,
+        COOLANT_BACKWASH_SWEEP_CREST_STROKE_W,
+        crestColor,
+        crestAlpha,
+        clip,
+        true,
+      );
+    }
   }
 
   private drawHorizonHordePresence(
@@ -42598,6 +42905,7 @@ export class AshtideScene extends Phaser.Scene {
     this.clearPendingTouchModalTaps();
     this.bossDeathFx.reset();
     this.lastBossDeathFeedback = null;
+    this.clearCoolantBackwashSweep();
     this.clearBanishedAsherPhantoms();
     this.coolPadLabel?.setVisible(false);
     this.sweepCalloutTimerMs = 0;
