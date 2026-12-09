@@ -35,13 +35,13 @@ const CONGESTED_SPARK_MIN_WIDTH_PX = 1.5;
 
 function sanitizeActiveCount(value: number): number {
   if (Number.isNaN(value)) {
-    return 0;
+    return COMBAT_PARTICLE_HARD_CAP;
   }
   return value < 0 ? 0 : value;
 }
 
 function resolveSlotProgress(slot: ParticleSlotLike): number {
-  if (slot.elapsedMs === Number.POSITIVE_INFINITY) {
+  if (Number.isNaN(slot.elapsedMs) || slot.elapsedMs === Number.POSITIVE_INFINITY) {
     return Number.POSITIVE_INFINITY;
   }
   if (slot.lifeMs === Number.POSITIVE_INFINITY) {
@@ -86,7 +86,7 @@ export function resolveMultiHitSparkCount(
   const active = sanitizeActiveCount(activeCombatParticles);
   const burstIdx = Number.isFinite(burstIndexInTick)
     ? Math.floor(burstIndexInTick)
-    : burstIndexInTick === Number.POSITIVE_INFINITY
+    : Number.isNaN(burstIndexInTick) || burstIndexInTick === Number.POSITIVE_INFINITY
       ? MAX_HIT_SPARK_BURSTS_PER_TICK
       : 0;
 

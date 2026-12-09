@@ -10192,7 +10192,16 @@ export class AshtideScene extends Phaser.Scene {
     highPriority = false,
   ): void {
     const len = this.impactRings.length;
-    if (len === 0) {
+    if (
+      len === 0 ||
+      !Number.isFinite(lifeMs) ||
+      lifeMs <= 0 ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(startRadius) ||
+      !Number.isFinite(endRadius) ||
+      !Number.isFinite(color)
+    ) {
       return;
     }
     let target: ImpactRing | null = null;
@@ -10206,16 +10215,52 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
     if (target === null) {
-      target = this.impactRings[this.impactRingCursor]!;
-      this.impactRingCursor = (this.impactRingCursor + 1) % len;
+      let routineVictimIdx = -1;
+      let routineMaxProgress = Number.NEGATIVE_INFINITY;
+      let highVictimIdx = -1;
+      let highMaxProgress = Number.NEGATIVE_INFINITY;
+      for (let step = 0; step < len; step += 1) {
+        const idx = (this.impactRingCursor + step) % len;
+        const r = this.impactRings[idx]!;
+        let progress: number;
+        if (
+          Number.isNaN(r.elapsedMs) ||
+          r.elapsedMs === Number.POSITIVE_INFINITY ||
+          !Number.isFinite(r.lifeMs) ||
+          r.lifeMs <= 0
+        ) {
+          progress = Number.POSITIVE_INFINITY;
+        } else {
+          progress = (r.elapsedMs > 0 ? r.elapsedMs : 0) / r.lifeMs;
+        }
+        if (!r.highPriority) {
+          if (routineVictimIdx === -1 || progress > routineMaxProgress) {
+            routineVictimIdx = idx;
+            routineMaxProgress = progress;
+          }
+        } else if (highPriority && (highVictimIdx === -1 || progress > highMaxProgress)) {
+          highVictimIdx = idx;
+          highMaxProgress = progress;
+        }
+      }
+      if (routineVictimIdx >= 0) {
+        target = this.impactRings[routineVictimIdx]!;
+        this.impactRingCursor = (routineVictimIdx + 1) % len;
+      } else if (highPriority && highVictimIdx >= 0) {
+        target = this.impactRings[highVictimIdx]!;
+        this.impactRingCursor = (highVictimIdx + 1) % len;
+      } else {
+        return;
+      }
     }
+    const safeAlpha = Number.isFinite(alpha) ? alpha : 0.72;
     target.active = true;
     target.x = x;
     target.y = y;
-    target.startRadius = startRadius;
-    target.endRadius = endRadius;
+    target.startRadius = Math.max(0, startRadius);
+    target.endRadius = Math.max(0, endRadius);
     target.color = color;
-    target.alpha = clamp(alpha, 0.1, 0.9);
+    target.alpha = clamp(safeAlpha, 0.1, 0.9);
     target.bright = bright;
     target.highPriority = highPriority;
     target.elapsedMs = 0;
@@ -10271,7 +10316,18 @@ export class AshtideScene extends Phaser.Scene {
     this.lastSpawnActivatedNewCombatSlot = false;
     this.lastSpawnCombatCountDelta = 0;
     const len = this.particles.length;
-    if (len === 0 || !Number.isFinite(lifeMs) || lifeMs <= 0) {
+    if (
+      len === 0 ||
+      !Number.isFinite(lifeMs) ||
+      lifeMs <= 0 ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(vx) ||
+      !Number.isFinite(vy) ||
+      !Number.isFinite(size) ||
+      size <= 0 ||
+      !Number.isFinite(color)
+    ) {
       return false;
     }
     const isSteam = kind === 'steam';
@@ -14440,6 +14496,7 @@ export class AshtideScene extends Phaser.Scene {
             clusterCritOrBoss ? 175 : 140,
             cluster.ringAlpha,
             singleRingBright,
+            cluster.isBoss,
           );
         }
         if (cluster.shakePower > 0) {
@@ -14470,6 +14527,7 @@ export class AshtideScene extends Phaser.Scene {
             cluster.tier === 'collapse' ? 240 : 185,
             cluster.ringAlpha,
             clusterRingBright,
+            cluster.isBoss,
           );
         }
         this.spawnChainSweep(cluster);
@@ -14565,7 +14623,18 @@ export class AshtideScene extends Phaser.Scene {
   ): void {
     for (let i = 0; i < this.impactRings.length; i += 1) {
       const ring = this.impactRings[i]!;
-      if (!ring.active || Boolean(ring.highPriority) !== highPriorityOnly) {
+      if (
+        !ring.active ||
+        Boolean(ring.highPriority) !== highPriorityOnly ||
+        !Number.isFinite(ring.lifeMs) ||
+        ring.lifeMs <= 0 ||
+        !Number.isFinite(ring.elapsedMs) ||
+        !Number.isFinite(ring.x) ||
+        !Number.isFinite(ring.y) ||
+        !Number.isFinite(ring.startRadius) ||
+        !Number.isFinite(ring.endRadius) ||
+        !Number.isFinite(ring.alpha)
+      ) {
         continue;
       }
       const t = clamp(ring.elapsedMs / Math.max(1, ring.lifeMs), 0, 1);
