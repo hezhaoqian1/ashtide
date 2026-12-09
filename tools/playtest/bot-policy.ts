@@ -37,6 +37,8 @@ export interface BotControllerState {
   aegisForgedInTide: number;
   aegisBarrierBudget: number;
   aegisDischargeCooldownUntilTick: number;
+  aegisEmpoweredEndTick: number;
+  aegisEmpoweredShotsLeft: number;
 }
 
 export interface BotCardConstants {
@@ -421,6 +423,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       aegisForgedInTide: 0,
       aegisBarrierBudget: 14,
       aegisDischargeCooldownUntilTick: -1000,
+      aegisEmpoweredEndTick: -1000,
+      aegisEmpoweredShotsLeft: 0,
     };
   }
 
@@ -1647,30 +1651,39 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const prevObservedTier = controller.lastObservedTier;
     const prevHadHeatFlare = controller.hadHeatFlarePrevTick;
     const isHitstopNow = Number.isFinite(snapshot.hitstopMs) && snapshot.hitstopMs > 0;
+    const prevLastSeenTick = controller.lastSeenTick;
     const tickDelta =
-      controller.lastSeenTick < 0
+      prevLastSeenTick < 0
         ? isHitstopNow
           ? 0
           : 1
-        : tick > controller.lastSeenTick
-          ? Math.min(tick - controller.lastSeenTick, 12)
+        : tick > prevLastSeenTick
+          ? Math.min(tick - prevLastSeenTick, 12)
           : 0;
     controller.lastSeenTick = tick;
     const hasGearshiftSurge = hasCard(appliedCardIds, 'chassis-gearshift-surge');
     const hasQuenchDischarge = hasCard(appliedCardIds, 'chassis-quench-discharge');
     const hasAegisDischarge = hasCard(appliedCardIds, 'survival-aegis-discharge');
 
-    // [R39-2] Mirror LIVE-1 (a17258d) #49 survival-aegis-discharge: tideStartShield=14, 0.45s (27t) forge
-    // cooldown, maxShieldForgedPerTide=36, shieldCostPerTrigger=6, 0.30s (18t) discharge interval, and zero out
-    // barrier budget if hull HP drops on the same tide so unempowered T2 upshifts stop once budget runs dry.
+    // [R39-2 / Retro-R3-P2-1] Mirror src/sim/cardsExpansion.ts:1514-1530, 2245-2285, 4133-4161 #49 survival-aegis-discharge:
+    // tideStartShield=14, in-tide aegisMinMaxBarrier=48, cross-tide retention cap 24 (36 with #16 purge-shield),
+    // 0.45s (27t) forge cooldown, maxShieldForgedPerTide=36, shieldCostPerTrigger=6, 0.30s (18t) discharge interval,
+    // 0.40s (24t) / 4-shot free empowered window, and zero out barrier budget if hull HP drops on the same tide.
     if (hasAegisDischarge) {
       if (currentTide !== null && controller.aegisTide !== currentTide) {
+        const prevAegisTide = controller.aegisTide;
         controller.aegisTide = currentTide;
         controller.aegisForgedShots = 0;
         controller.aegisForgeCooldownUntilTick = -1000;
         controller.aegisForgedInTide = 0;
-        controller.aegisBarrierBudget = 14;
+        const retentionCap = hasCard(appliedCardIds, 'survival-emergency-purge-shield') ? 36 : 24;
+        controller.aegisBarrierBudget =
+          prevAegisTide < 0
+            ? 14
+            : Math.min(48, Math.min(Math.max(controller.aegisBarrierBudget, 14), retentionCap));
         controller.aegisDischargeCooldownUntilTick = -1000;
+        controller.aegisEmpoweredEndTick = -1000;
+        controller.aegisEmpoweredShotsLeft = 0;
         controller.lastObservedHp =
           typeof snapshot.hp === 'number' && Number.isFinite(snapshot.hp) ? snapshot.hp : -1;
       } else if (typeof snapshot.hp === 'number' && Number.isFinite(snapshot.hp)) {
@@ -1685,6 +1698,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.aegisForgedInTide = 0;
       controller.aegisBarrierBudget = 14;
       controller.aegisDischargeCooldownUntilTick = -1000;
+      controller.aegisEmpoweredEndTick = -1000;
+      controller.aegisEmpoweredShotsLeft = 0;
     }
 
     // [R33-2 / R34-1B / R36-5] Track #23 chassis-quench-discharge cooldown (4.0s / 240t) & 0.70s (42t) 0.55x fire-rate recovery;
@@ -1719,9 +1734,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         ? QUENCH_COOL_FR_MULT
         : (TIER_RATE_MULT[tier] ?? 1.0);
 
-    // [R31-2 / R33-6 / R39-1] Mirror src/sim/cardsExpansion.ts:2598-2607 #21 chassis-gearshift-surge timers
+    // [R31-2 / R33-6 / R39-1 / Retro-R3-P1] Mirror src/sim/cardsExpansion.ts:2593-2627 #21 chassis-gearshift-surge timers
     // (156t cooldown, 48t surge window, 132t sameTierFiringTicks stale-tier tax with 30t hold-release decay)
-    // WITHOUT gating on snapshot.hasEngageable so auto-fire during Boss entry never underestimates 1.30x stale tax.
+    // WITHOUT gating on snapshot.hasEngageable and WITHOUT wall-clock fallback that false-triggers after <=30t pauses.
     if (hasGearshiftSurge) {
       const isNewGearshiftTide = currentTide !== null && controller.gearshiftTide !== currentTide;
       if (isNewGearshiftTide) {
@@ -1740,6 +1755,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.gearshiftSameTierFireTicks = 0;
         controller.gearshiftHoldReleaseTicks = 0;
       } else if (
+        !isNewGearshiftTide &&
         prevHeatRatio >= 0 &&
         currentTier !== prevObservedTier &&
         tick >= controller.gearshiftCooldownUntilTick
@@ -1750,6 +1766,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.gearshiftStaleStartTick = tick;
         controller.gearshiftSameTierFireTicks = 0;
         controller.gearshiftHoldReleaseTicks = 0;
+      } else if (
+        prevLastSeenTick < 0 &&
+        !isNewGearshiftTide &&
+        controller.gearshiftStaleStartTick >= 0 &&
+        controller.gearshiftSameTierFireTicks === 0 &&
+        tick > controller.gearshiftStaleStartTick
+      ) {
+        // Synthetic single-tick state bootstrap when caller seeded gearshiftStaleStartTick directly without stepping
+        controller.gearshiftSameTierFireTicks = tick - controller.gearshiftStaleStartTick;
       } else if (tickDelta > 0) {
         // Frozen hitstop frames have tickDelta === 0 (advance 0), while hitstop-trigger frames executed
         // stepSim and advanced sim.tick (+1) + em.sameTierFiringTicks (+1), so counting tickDelta > 0
@@ -1762,13 +1787,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         } else {
           controller.gearshiftHoldReleaseTicks += gsTickDelta;
           if (controller.gearshiftHoldReleaseTicks > 30) {
+            const decayTicks = Math.min(gsTickDelta, controller.gearshiftHoldReleaseTicks - 30);
             controller.gearshiftSameTierFireTicks = Math.max(
               0,
-              controller.gearshiftSameTierFireTicks - 2 * gsTickDelta,
+              controller.gearshiftSameTierFireTicks - 2 * decayTicks,
             );
-            if (controller.gearshiftSameTierFireTicks < 110) {
-              controller.gearshiftStaleStartTick = -1;
-            }
           }
         }
       }
@@ -1781,9 +1804,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.gearshiftHoldReleaseTicks = 0;
     }
 
-    const isGearshiftStale =
-      controller.gearshiftSameTierFireTicks >= 124 ||
-      (controller.gearshiftStaleStartTick >= 0 && tick - controller.gearshiftStaleStartTick >= 124);
+    const isGearshiftStale = controller.gearshiftSameTierFireTicks >= 124;
     const activeGearshiftMult = !hasGearshiftSurge
       ? 1.0
       : tick <= controller.gearshiftSurgeEndTick - 6 && controller.gearshiftSurgeShotsUsed < 4
@@ -1888,29 +1909,41 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       if (hasAegisDischarge) {
         if (currentTier === 0) {
-          if (controller.aegisForgedInTide < 36 && tick >= controller.aegisForgeCooldownUntilTick) {
+          if (
+            snapshot.hasEngageable &&
+            controller.aegisForgedInTide < 36 &&
+            tick >= controller.aegisForgeCooldownUntilTick
+          ) {
             controller.aegisForgedShots += 1;
             if (controller.aegisForgedShots >= 2 && controller.aegisForgedShots % 2 === 0) {
-              const refill = Math.min(4, 36 - controller.aegisForgedInTide);
-              const barrierCap = hasCard(appliedCardIds, 'survival-emergency-purge-shield')
-                ? 36
-                : 24;
-              controller.aegisForgedInTide += refill;
-              controller.aegisBarrierBudget = Math.min(
-                barrierCap,
-                controller.aegisBarrierBudget + refill,
-              );
+              const allowedGrant = Math.min(4, 36 - controller.aegisForgedInTide);
+              const nextBudget = Math.min(48, controller.aegisBarrierBudget + allowedGrant);
+              const realized = Math.max(0, nextBudget - controller.aegisBarrierBudget);
+              controller.aegisBarrierBudget = nextBudget;
+              if (realized > 0) {
+                controller.aegisForgedInTide += realized;
+              }
               controller.aegisForgeCooldownUntilTick = tick + 27;
             }
           }
         } else if (currentTier >= 2) {
           controller.aegisForgedShots = 0;
           if (
+            tick < controller.aegisEmpoweredEndTick &&
+            controller.aegisEmpoweredShotsLeft > 0
+          ) {
+            controller.aegisEmpoweredShotsLeft -= 1;
+            if (controller.aegisEmpoweredShotsLeft <= 0) {
+              controller.aegisEmpoweredEndTick = -1000;
+            }
+          } else if (
             tick >= controller.aegisDischargeCooldownUntilTick &&
             controller.aegisBarrierBudget >= 6
           ) {
             controller.aegisBarrierBudget = Math.max(0, controller.aegisBarrierBudget - 6);
             controller.aegisDischargeCooldownUntilTick = tick + 18;
+            controller.aegisEmpoweredEndTick = tick + 24;
+            controller.aegisEmpoweredShotsLeft = 3;
           }
         }
       }
@@ -2457,9 +2490,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       remFrac * lastReloadTicks * (curRateMult / effectiveTierRateMult(2)),
     );
     const wantProactiveGearshiftBeat =
-      (controller.gearshiftStaleStartTick < 0 && controller.gearshiftSameTierFireTicks === 0) ||
-      controller.gearshiftSameTierFireTicks >= 110 ||
-      (controller.gearshiftStaleStartTick >= 0 && tick - controller.gearshiftStaleStartTick >= 110);
+      controller.gearshiftStaleStartTick < 0 || controller.gearshiftSameTierFireTicks >= 110;
     if (
       hasGearshiftSurge &&
       !inSafeMidReload &&

@@ -4765,6 +4765,100 @@ describe('Playtest Harness Regression Suite', () => {
       const sumWork = res.combatFrameWorkMs.reduce((a: number, b: number) => a + b, 0);
       expect(sumWork).toBeLessThanOrEqual(res.combatWallDurationMs + 0.01);
     });
+
+    it('[Retro-R3-P2] pauses Phaser rAF immediately upon done when screenshotsEnabled=false (and after final resume when screenshotsEnabled=true)', () => {
+      // Case A: screenshotsEnabled=false -> finalizeEndHeapBeforeGetResult runs after `done` without Phaser rAF spinning
+      const noShotBox = createHarnessSandbox({
+        mode: 'stress',
+        maxFrames: 5,
+        warmupFrames: 0,
+        screenshotsEnabled: false,
+      });
+      let noShotLoopCalls = 0;
+      noShotBox.setTelemetry(makeTelemetrySnapshot({ tick: 0, tide: 1, phase: 'combat' }));
+      const noShotLoop = (): void => {
+        noShotLoopCalls += 1;
+        noShotBox.advanceWallMs(2);
+        noShotBox.setTelemetry(makeTelemetrySnapshot({ tick: noShotLoopCalls, tide: 1, phase: 'combat' }));
+        noShotBox.registerGameRaf(noShotLoop);
+      };
+      noShotBox.registerGameRaf(noShotLoop);
+
+      let warmupResumed = false;
+      for (let i = 0; i < 20; i += 1) {
+        if (!noShotBox.pumpOneNativeRaf()) break;
+        if (!warmupResumed && noShotBox.notifications.some((n) => n['type'] === 'warmup-complete')) {
+          warmupResumed = true;
+          noShotBox.resumeFromScreenshot();
+        }
+        if (noShotBox.notifications.some((n) => n['type'] === 'done')) break;
+      }
+      expect(noShotBox.notifications.some((n) => n['type'] === 'done')).toBe(true);
+      const callsAtDone = noShotLoopCalls;
+      expect(callsAtDone).toBe(5);
+
+      // Simulate post-done window during finalizeEndHeapBeforeGetResult (heap read + forced GC before __playtestGetResult):
+      // Phaser rAF must NOT run even if native rAF ticks fire or another rAF callback is registered.
+      for (let i = 0; i < 5; i += 1) {
+        expect(
+          noShotBox.pumpOneNativeRaf(),
+          `[Retro-R3-P2] screenshotsEnabled=false must leave no active native rAF queued after done (pump #${i + 1})`,
+        ).toBe(false);
+      }
+      noShotBox.registerGameRaf(noShotLoop);
+      expect(noShotBox.pumpOneNativeRaf()).toBe(false);
+      expect(
+        noShotLoopCalls,
+        `[Retro-R3-P2] Phaser rAF callback must stay frozen at ${callsAtDone} after done (got ${noShotLoopCalls})`,
+      ).toBe(callsAtDone);
+
+      const noShotRes = noShotBox.getResult();
+      expect(noShotRes.finished).toBe(true);
+      expect(noShotRes.outcome).toBe('stress_complete');
+      expect(noShotRes.measuredFrames).toBe(5);
+
+      // Case B: screenshotsEnabled=true -> still delivers 'final' screenshot, resumes to 'done', and stays frozen after 'done'
+      const shotBox = createHarnessSandbox({
+        mode: 'stress',
+        maxFrames: 5,
+        warmupFrames: 0,
+        screenshotsEnabled: true,
+      });
+      let shotLoopCalls = 0;
+      shotBox.setTelemetry(makeTelemetrySnapshot({ tick: 0, tide: 1, phase: 'combat' }));
+      const shotLoop = (): void => {
+        shotLoopCalls += 1;
+        shotBox.advanceWallMs(2);
+        shotBox.setTelemetry(makeTelemetrySnapshot({ tick: shotLoopCalls, tide: 1, phase: 'combat' }));
+        shotBox.registerGameRaf(shotLoop);
+      };
+      shotBox.registerGameRaf(shotLoop);
+
+      let noteCursor = 0;
+      let sawFinalShot = false;
+      for (let i = 0; i < 25; i += 1) {
+        if (!shotBox.pumpOneNativeRaf()) break;
+        while (noteCursor < shotBox.notifications.length) {
+          const n = shotBox.notifications[noteCursor]!;
+          noteCursor += 1;
+          if (n['type'] === 'warmup-complete') {
+            shotBox.resumeFromScreenshot();
+          } else if (n['type'] === 'screenshot') {
+            if (n['key'] === 'final') {
+              sawFinalShot = true;
+            }
+            shotBox.resumeFromScreenshot();
+          }
+        }
+        if (shotBox.notifications.some((n) => n['type'] === 'done')) break;
+      }
+      expect(sawFinalShot).toBe(true);
+      expect(shotBox.notifications.some((n) => n['type'] === 'done')).toBe(true);
+      expect(shotLoopCalls).toBe(5);
+      shotBox.registerGameRaf(shotLoop);
+      expect(shotBox.pumpOneNativeRaf()).toBe(false);
+      expect(shotLoopCalls).toBe(5);
+    });
   });
 
   describe('10. Deep Bot Policy, Node Type-Stripping, In-Flight Abort & B3 Cleanup', () => {
@@ -11523,6 +11617,461 @@ describe('Playtest Harness Regression Suite', () => {
       });
       expect(skipped.endHeapSnap).toBeNull();
       expect(skipOrder).toEqual(['getResult']);
+    });
+  });
+
+  describe('29. Retro-R3 Red-Team Audit Regression Tests (#21 Opening Beat & Short Pause, #49 Barrier Parity)', () => {
+    it('[Retro-R3-P1-1] triggers #21 chassis-gearshift-surge opening proactive beat on new tide frame 1 and after delayed engagement', () => {
+      const bot = createBotPolicyRuntime(readLiveBotCardConstants());
+      const cards = ['chassis-gearshift-surge'];
+      const target = makeAsher({ id: 9101, kind: 'slag-carapace', simX: 270, simY: 320 });
+
+      // (a) Transition Tide 1 -> Tide 2 at Redline heat (72 >= climbThreshold 68):
+      // Fast-Climb does NOT run here, so only proactive opening gearshift beat can trigger T1->T2 surge!
+      const ctrl = bot.createControllerState();
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 100,
+          tide: 1,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        ctrl,
+        cards,
+      );
+      ctrl.gearshiftStaleStartTick = 40;
+      ctrl.gearshiftCooldownUntilTick = 196;
+      ctrl.gearshiftSameTierFireTicks = 60;
+
+      const tide2Frame1 = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 280,
+          tide: 2,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        ctrl,
+        cards,
+      );
+      expect(
+        ctrl.gearshiftSameTierFireTicks,
+        'new tide frame 1 must still count 1 fire tick for R39-1 parity',
+      ).toBe(1);
+      expect(
+        tide2Frame1.action,
+        '[Retro-R3-P1-1] new tide frame 1 must trigger opening proactive #21 gearshift beat (T1->T2)',
+      ).toBe('up');
+
+      // (b) New tide starts with 15 non-engageable ticks before enemies enter engage zone:
+      // opening surge beat must remain armed until the first engageable tick, then disarm once shift lands.
+      for (let step = 1; step <= 15; step += 1) {
+        const waitDec = bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 500 + step,
+            tide: 3,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: false,
+            ashers: [],
+            turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+          },
+          ctrl,
+          cards,
+        );
+        expect(waitDec.action).toBe('none');
+      }
+      expect(ctrl.gearshiftSameTierFireTicks).toBe(15);
+      const engageDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 516,
+          tide: 3,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        ctrl,
+        cards,
+      );
+      expect(
+        engageDec.action,
+        '[Retro-R3-P1-1] delayed first engageable tick of a new tide must still trigger opening #21 surge',
+      ).toBe('up');
+
+      // Once sim acknowledges Tier 2, cooldown & staleStartTick arm cleanly
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 517,
+          tide: 3,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 73, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: true },
+        },
+        ctrl,
+        cards,
+      );
+      expect(ctrl.gearshiftStaleStartTick).toBe(517);
+      expect(ctrl.gearshiftCooldownUntilTick).toBe(517 + 156);
+      expect(ctrl.gearshiftSameTierFireTicks).toBe(0);
+    });
+
+    it('[Retro-R3-P1-2] does not false-trigger #21 stale tax or premature proactive shift via wall-clock after <=30t holdFire pauses', () => {
+      const bot = createBotPolicyRuntime(readLiveBotCardConstants());
+      const cards = ['chassis-redline-governor', 'chassis-gearshift-surge'];
+      const target = makeAsher({ id: 9102, kind: 'slag-carapace', simX: 270, simY: 320 });
+
+      // Trigger a real #21 surge at tick 100 (T0 -> T1)
+      const ctrl = bot.createControllerState();
+      bot.decideThrottleAction(
+        'tactical',
+        'ridgebreaker',
+        {
+          tick: 99,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: false,
+          ashers: [],
+          turret: { heat: 40, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        ctrl,
+        cards,
+      );
+      bot.decideThrottleAction(
+        'tactical',
+        'ridgebreaker',
+        {
+          tick: 100,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: false,
+          ashers: [],
+          turret: { heat: 40, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        ctrl,
+        cards,
+      );
+      expect(ctrl.gearshiftStaleStartTick).toBe(100);
+      expect(ctrl.gearshiftCooldownUntilTick).toBe(256);
+      expect(ctrl.gearshiftSameTierFireTicks).toBe(0);
+
+      // Simulate 130 wall-clock ticks with short <=30t holdFire pauses:
+      // fire 45t, hold 25t (<=30t), fire 20t, hold 20t (<=30t), fire 20t -> 85 real fire ticks (< 124) at tick 230!
+      const segments: ReadonlyArray<{ readonly ticks: number; readonly hold: boolean }> = [
+        { ticks: 45, hold: false },
+        { ticks: 25, hold: true },
+        { ticks: 20, hold: false },
+        { ticks: 20, hold: true },
+        { ticks: 20, hold: false },
+      ];
+      let curTick = 100;
+      for (const seg of segments) {
+        for (let i = 0; i < seg.ticks; i += 1) {
+          curTick += 1;
+          ctrl.lastHoldFire = seg.hold;
+          bot.decideThrottleAction(
+            'tactical',
+            'ridgebreaker',
+            {
+              tick: curTick,
+              tide: 10,
+              hitstopMs: 0,
+              hp: 100,
+              maxHp: 100,
+              hasEngageable: false,
+              ashers: [],
+              turret: { heat: 50, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+            },
+            ctrl,
+            cards,
+          );
+        }
+      }
+      expect(curTick).toBe(230);
+      expect(ctrl.gearshiftSameTierFireTicks).toBe(85);
+
+      // At tick 230 (wall-clock 130 >= 124, real fire ticks 85 < 124):
+      // At heat=68.5, 1.0x safeCeiling is 0.708 (stay in T1), whereas false 1.30x stale drops safeCeiling to 0.654 (downshift)!
+      ctrl.lastHoldFire = true; // keep fire count paused at 85 on probe tick
+      ctrl.lastShotTick = 190;
+      const probeNoStale = bot.decideThrottleAction(
+        'tactical',
+        'ridgebreaker',
+        {
+          tick: 231,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: false,
+          ashers: [],
+          turret: { heat: 68.5, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        ctrl,
+        cards,
+      );
+      expect(ctrl.gearshiftSameTierFireTicks).toBe(85);
+      expect(
+        probeNoStale.safeCeiling,
+        '[Retro-R3-P1-2] 85 real fire ticks at wall-clock 131t must NOT trigger 1.30x stale tax',
+      ).toBeCloseTo(0.708, 3);
+      expect(probeNoStale.action).toBe('none');
+
+      // Advance 28 more paused ticks (29 total so probe at tick 260 is exact 30t boundary <=30t)
+      // past cooldown 256 (wall-clock 160 >= 110) with real fire ticks STILL 85 (< 110):
+      // proactive beat must NOT fire early on ashrain at heat 72!
+      for (let i = 0; i < 28; i += 1) {
+        curTick = 231 + i + 1;
+        ctrl.lastHoldFire = true;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: curTick,
+            tide: 10,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: false,
+            ashers: [],
+            turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+          },
+          ctrl,
+          ['chassis-gearshift-surge'],
+        );
+      }
+      expect(curTick).toBe(259);
+      expect(ctrl.gearshiftSameTierFireTicks).toBe(85);
+      ctrl.lastHoldFire = true;
+      const probeNoPrematureShift = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 260,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        ctrl,
+        ['chassis-gearshift-surge'],
+      );
+      expect(ctrl.gearshiftHoldReleaseTicks).toBe(30);
+      expect(ctrl.gearshiftSameTierFireTicks).toBe(85);
+      expect(
+        probeNoPrematureShift.action,
+        '[Retro-R3-P1-2] 85 real fire ticks off cooldown (wall-clock 160t) must NOT trigger premature proactive shift',
+      ).toBe('none');
+
+      // Positive boundary: firing 25 more ticks reaches 110 real fire ticks -> MUST now trigger proactive beat!
+      let beatAction: 'up' | 'down' | 'none' = 'none';
+      for (let i = 1; i <= 25; i += 1) {
+        ctrl.lastHoldFire = false;
+        const d = bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 260 + i,
+            tide: 10,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: [target],
+            turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+          },
+          ctrl,
+          ['chassis-gearshift-surge'],
+        );
+        beatAction = d.action;
+      }
+      expect(ctrl.gearshiftSameTierFireTicks).toBe(110);
+      expect(beatAction, 'reaching 110 real fire ticks off cooldown must trigger proactive shift').toBe('up');
+    });
+
+    it('[Retro-R3-P2-1] aligns #49 survival-aegis-discharge barrier budget with sim (48 in-tide cap, 24/36 cross-tide cap, hasEngageable forge guard, 24t/4-shot empowered window)', () => {
+      const bot = createBotPolicyRuntime(readLiveBotCardConstants());
+      const target = makeAsher({ id: 9103, kind: 'slag-carapace', simX: 270, simY: 320 });
+
+      const stepBarrelShot = (
+        ctrl: ReturnType<typeof bot.createControllerState>,
+        turretId: TurretId,
+        tick: number,
+        tide: number,
+        tier: 0 | 1 | 2 | 3,
+        baseHeat: number,
+        shotHeatJump: number,
+        hasEngageable: boolean,
+        cards: readonly string[],
+      ): void => {
+        ctrl.lastHoldFire = false;
+        bot.decideThrottleAction(
+          'tactical',
+          turretId,
+          {
+            tick: tick - 1,
+            tide,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable,
+            ashers: hasEngageable ? [target] : [],
+            turret: { heat: baseHeat, maxHeat: 100, overheated: false, throttleTier: tier, inRedlineZone: baseHeat >= 70 },
+          },
+          ctrl,
+          cards,
+        );
+        ctrl.lastHoldFire = false;
+        bot.decideThrottleAction(
+          'tactical',
+          turretId,
+          {
+            tick,
+            tide,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable,
+            ashers: hasEngageable ? [target] : [],
+            turret: {
+              heat: baseHeat + shotHeatJump,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: tier,
+              inRedlineZone: baseHeat + shotHeatJump >= 70,
+            },
+          },
+          ctrl,
+          cards,
+        );
+      };
+
+      // (1) Drift 2: Tier-0 empty-air shots (hasEngageable=false) must NOT forge shield or consume 36/tide quota
+      const forgeCtrl = bot.createControllerState();
+      stepBarrelShot(forgeCtrl, 'ashrain', 20, 10, 0, 40, 1.51, false, ['survival-aegis-discharge']);
+      stepBarrelShot(forgeCtrl, 'ashrain', 32, 10, 0, 40, 1.51, false, ['survival-aegis-discharge']);
+      expect(forgeCtrl.aegisForgedShots, 'empty-air T0 shots must not increment aegisForgedShots').toBe(0);
+      expect(forgeCtrl.aegisForgedInTide, 'empty-air T0 shots must not consume 36/tide forge quota').toBe(0);
+      expect(forgeCtrl.aegisBarrierBudget, 'empty-air T0 shots must not raise barrier budget').toBe(14);
+
+      // (2) Drift 1: In-tide T0 forging reaches aegisMinMaxBarrier=48 (not 24!), and tracks realized grant;
+      //     transitioning to next tide clamps carried barrier to cross-tide retention cap (24 without #16, 36 with #16).
+      let tForge = 100;
+      for (let pair = 0; pair < 9; pair += 1) {
+        stepBarrelShot(forgeCtrl, 'ashrain', tForge, 10, 0, 40, 1.51, true, ['survival-aegis-discharge']);
+        stepBarrelShot(forgeCtrl, 'ashrain', tForge + 12, 10, 0, 40, 1.51, true, ['survival-aegis-discharge']);
+        tForge += 45; // > 27t forge cooldown
+      }
+      expect(
+        forgeCtrl.aegisBarrierBudget,
+        '[Retro-R3-P2-1] in-tide #49 barrier budget must forge up to aegisMinMaxBarrier=48 (not clamp at 24)',
+      ).toBe(48);
+      expect(
+        forgeCtrl.aegisForgedInTide,
+        '[Retro-R3-P2-1] 9th forge pair (46->48) realizes +2 so aegisForgedInTide=34',
+      ).toBe(34);
+
+      // Cross-tide transition Tide 10 -> Tide 11 WITHOUT #16 purge-shield clamps 48 -> 24
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: tForge + 60,
+          tide: 11,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 40, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        forgeCtrl,
+        ['survival-aegis-discharge'],
+      );
+      expect(forgeCtrl.aegisBarrierBudget, 'cross-tide retention without #16 clamps to 24').toBe(24);
+
+      // Cross-tide transition Tide 10 -> Tide 11 WITH #16 purge-shield clamps 48 -> 36
+      const purgeCtrl = bot.createControllerState();
+      purgeCtrl.aegisTide = 10;
+      purgeCtrl.aegisBarrierBudget = 48;
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 600,
+          tide: 11,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 40, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        purgeCtrl,
+        ['survival-aegis-discharge', 'survival-emergency-purge-shield'],
+      );
+      expect(purgeCtrl.aegisBarrierBudget, 'cross-tide retention with #16 clamps to 36').toBe(36);
+
+      // (3) Drift 3: Tier-2/3 24t / 4-shot free empowered window
+      // (3a) ashlance (T2 reload = 18t): Shot 1 @ t=100 spends 6 (14->8), Shot 2 @ t=118 is INSIDE 24t window -> FREE (stays 8!),
+      //      Shot 3 @ t=136 is AFTER 24t window (136 >= 124) -> spends 6 (8->2).
+      const lanceCtrl = bot.createControllerState();
+      stepBarrelShot(lanceCtrl, 'ashlance', 100, 10, 2, 50, 14.4, true, ['survival-aegis-discharge']);
+      expect(lanceCtrl.aegisBarrierBudget).toBe(8);
+      stepBarrelShot(lanceCtrl, 'ashlance', 118, 10, 2, 50, 14.4, true, ['survival-aegis-discharge']);
+      expect(
+        lanceCtrl.aegisBarrierBudget,
+        '[Retro-R3-P2-1] ashlance Shot 2 at +18t (<24t window) must NOT double-deduct 6 shield',
+      ).toBe(8);
+      stepBarrelShot(lanceCtrl, 'ashlance', 136, 10, 2, 50, 14.4, true, ['survival-aegis-discharge']);
+      expect(
+        lanceCtrl.aegisBarrierBudget,
+        '[Retro-R3-P2-1] ashlance Shot 3 at +36t (>=24t window expiry) must deduct 6 shield (8->2)',
+      ).toBe(2);
+
+      // (3b) ashrain (T2 reload = 5t): 4-shot cap consumes free window after 3 follow-up shots (shots 2,3,4 free, shot 5 @ +20t spends 6)
+      const rainCtrl = bot.createControllerState();
+      stepBarrelShot(rainCtrl, 'ashrain', 200, 10, 2, 40, 4.03, true, ['survival-aegis-discharge']);
+      expect(rainCtrl.aegisBarrierBudget).toBe(8);
+      stepBarrelShot(rainCtrl, 'ashrain', 205, 10, 2, 40, 4.03, true, ['survival-aegis-discharge']);
+      stepBarrelShot(rainCtrl, 'ashrain', 210, 10, 2, 40, 4.03, true, ['survival-aegis-discharge']);
+      stepBarrelShot(rainCtrl, 'ashrain', 215, 10, 2, 40, 4.03, true, ['survival-aegis-discharge']);
+      expect(rainCtrl.aegisBarrierBudget, 'shots 2..4 inside 24t window must stay free (budget=8)').toBe(8);
+      stepBarrelShot(rainCtrl, 'ashrain', 220, 10, 2, 40, 4.03, true, ['survival-aegis-discharge']);
+      expect(
+        rainCtrl.aegisBarrierBudget,
+        'shot 5 at +20t (after 4-shot cap & 18t cooldown) must start a new discharge and deduct 6 (8->2)',
+      ).toBe(2);
     });
   });
 });

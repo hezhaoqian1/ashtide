@@ -1313,10 +1313,16 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         }
         cachedCanvasResizeObserver = null;
       }
+      if (rafScheduled && nativeRafHandle !== 0) {
+        realCaf(nativeRafHandle);
+        nativeRafHandle = 0;
+        rafScheduled = false;
+      }
       if (cfg.screenshotsEnabled && !capturedScreenshots.final) {
         capturedScreenshots.final = true;
         requestScreenshotPause('final', t);
       } else {
+        pausedForScreenshot = 'done';
         notifyHost({
           type: 'done',
           outcome,
@@ -1461,7 +1467,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let nativeRafHandle = 0;
 
   function scheduleNativeRafIfNeeded() {
-    if (!rafScheduled && pausedForScreenshot === null && pendingCallbacks.size > 0) {
+    if (!rafScheduled && !finished && pausedForScreenshot === null && pendingCallbacks.size > 0) {
       rafScheduled = true;
       nativeRafHandle = realRaf(onRealRaf);
     }
@@ -1470,7 +1476,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   function onRealRaf() {
     rafScheduled = false;
     nativeRafHandle = 0;
-    if (pausedForScreenshot !== null) {
+    if (pausedForScreenshot !== null || finished) {
       return;
     }
 
@@ -1483,15 +1489,6 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       if (batch.length === 0) {
         return;
       }
-      for (let i = 0; i < batch.length; i += 1) {
-        batch[i](virtualNowMs);
-      }
-      return;
-    }
-
-    if (finished) {
-      const batch = Array.from(pendingCallbacks.values());
-      pendingCallbacks.clear();
       for (let i = 0; i < batch.length; i += 1) {
         batch[i](virtualNowMs);
       }
