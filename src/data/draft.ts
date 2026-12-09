@@ -32,6 +32,17 @@ const BURN_SOURCE_EFFECT_KINDS: ReadonlySet<string> = new Set([
   'slag_mine_stake_deploy',
 ]);
 
+const STATUS_SOURCE_EFFECT_KINDS: ReadonlySet<string> = new Set([
+  'impact_snare_anchor',
+  'quench_discharge_cone',
+  'slag_bleed_heat_band',
+  'skewer_rupture_ramp',
+  'ember_detonator_charges',
+  'arc_conductor_web',
+  'shred_resonance_arc',
+  'slag_mine_stake_deploy',
+]);
+
 interface IndexedBudget {
   readonly id: string;
   readonly budget: number;
@@ -39,6 +50,7 @@ interface IndexedBudget {
 
 interface PreparedEligibilityState {
   readonly hasBurnSource: boolean;
+  readonly hasStatusSource: boolean;
   readonly ownedIds: ReadonlySet<string>;
   readonly ownedGroupOwners: ReadonlyMap<string, ReadonlySet<string>>;
   readonly ownedConflictBlockedIds: ReadonlySet<string>;
@@ -281,6 +293,45 @@ export function hasBuildBurnSource(
   return false;
 }
 
+function cardProvidesStatusSource(card: DraftableCardDef): boolean {
+  if (cardProvidesBurnSource(card)) {
+    return true;
+  }
+  for (const eff of card.ruleHook.effects) {
+    if (STATUS_SOURCE_EFFECT_KINDS.has(eff.kind)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns whether the turret + currently owned cards provide an active negative-status source
+ * satisfying `draftPolicy.requiresStatusSource === true` (mirrors src/sim/upgrades.ts:392-427).
+ */
+export function hasBuildStatusSource(
+  turretId: TurretId,
+  ownedStacks: ReadonlyMap<string, number>,
+  catalog?: readonly DraftableCardDef[],
+  ownedCardIds?: ReadonlySet<string>,
+): boolean {
+  if (hasBuildBurnSource(turretId, ownedStacks, catalog, ownedCardIds)) {
+    return true;
+  }
+
+  if (catalog !== undefined) {
+    for (const card of catalog) {
+      const stacks = ownedStacks.get(card.id) ?? 0;
+      const isOwned = (Number.isFinite(stacks) && stacks > 0) || (ownedCardIds?.has(card.id) ?? false);
+      if (isOwned && cardProvidesStatusSource(card)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 function cardsConflictBidirectionally(a: DraftableCardDef, b: DraftableCardDef): boolean {
   if (a.id === b.id) {
     return false;
@@ -345,8 +396,14 @@ function prepareEligibilityState(
       ? context.hasBurnSource
       : hasBuildBurnSource(turretId, ownedStacks, catalog, ownedIds);
 
+  const hasStatusSource =
+    context?.hasStatusSource !== undefined
+      ? context.hasStatusSource
+      : hasBurnSource || hasBuildStatusSource(turretId, ownedStacks, catalog, ownedIds);
+
   return {
     hasBurnSource,
+    hasStatusSource,
     ownedIds,
     ownedGroupOwners,
     ownedConflictBlockedIds,
@@ -374,6 +431,9 @@ function evaluateCardEligibility(
     return false;
   }
   if (policy.requiresBurnSource === true && !state.hasBurnSource) {
+    return false;
+  }
+  if (policy.requiresStatusSource === true && !state.hasStatusSource) {
     return false;
   }
   if (state.ownedConflictBlockedIds.has(card.id)) {
@@ -501,11 +561,13 @@ export function generateDraftOffer<TCard extends DraftableCardDef = UpgradeCardD
 
   const eligibilityContext: CardEligibilityContext | undefined =
     options.hasBurnSource !== undefined ||
+    options.hasStatusSource !== undefined ||
     options.ownedCardIds !== undefined ||
     options.allCards !== undefined ||
     options.canDraftCard !== undefined
       ? {
           hasBurnSource: options.hasBurnSource,
+          hasStatusSource: options.hasStatusSource,
           ownedCardIds: options.ownedCardIds,
           allCards: options.allCards,
           canDraftCard:

@@ -54,6 +54,8 @@ import {
   BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO,
   DEFAULT_INTERRUPT_STAGGER_TICKS,
   HEAT_FLARE_CEASE_FIRE_TICKS,
+  HEAT_FLARE_VENT_BACKWASH_SNARE_MULT,
+  HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS,
   IRONSPINE_P1_SHIELD_SHATTER_PUSHBACK_ROAD_UNITS,
   IRONSPINE_P1_SHIELD_SHATTER_STAGGER_TICKS,
   TETHER_BREAK_SHIELD_BACKFIRE_RATIO,
@@ -74,8 +76,8 @@ const WORLD_LATERAL_SCALE = ((ROAD_RIGHT - ROAD_LEFT) * 0.5) / CORRIDOR_HALF_WID
 export const RAY_HIT_RADIUS = 22;
 /** Slightly tighter lateral swath for pierce_slug (accounts for zero unit separation in 1D sim vs 440px highway). */
 const PIERCE_SLUG_HIT_RADIUS = 11.7;
-/** Tighter lateral swath for escalating_lance (mirrors src/sim 4.5px lance + 12px fodder radius / 2.0 WORLD_LATERAL_SCALE = 8.25u on 440px highway). */
-const LANCE_HIT_RADIUS = 8.25;
+/** Tighter lateral swath for escalating_lance (mirrors src/sim 4.5px lance + 11.4px fodder mean radius / 2.0 WORLD_LATERAL_SCALE = 7.95u on 440px highway). */
+const LANCE_HIT_RADIUS = 7.95;
 /** Mirrors src/sim/cardsExpansion.ts ASHLANCE_NATIVE_RAMP_MAX_STACKS = 6. */
 const ASHLANCE_NATIVE_RAMP_MAX_STACKS = 6;
 /** Lateral aspect ratio for delayed_mortar blast & burn zones (mirrors 70px+14px radius across ~400px live spawn span + 0.75x longitudinal packing vs ±95u 1D corridor). */
@@ -1201,10 +1203,10 @@ function scoreCardForAi(
       case 'charge_release_cadence':
         switch (turret.delivery) {
           case 'rapid_stream':
-            score -= 0.03;
+            score += profile === 'ace' ? -0.03 : -0.07;
             break;
           case 'breach_scatter':
-            score -= 0.03;
+            score += profile === 'ace' ? -0.03 : -0.07;
             break;
           case 'pierce_slug':
             score += 0.14;
@@ -1289,7 +1291,7 @@ function scoreCardForAi(
       case 'impact_snare_anchor':
         switch (turret.delivery) {
           case 'delayed_mortar':
-            score -= 0.08;
+            score += profile === 'ace' ? -0.15 : -0.08;
             break;
           case 'escalating_lance':
             score += 0.03;
@@ -1298,13 +1300,13 @@ function scoreCardForAi(
             score += profile === 'ace' ? -0.16 : -0.06;
             break;
           case 'rapid_stream':
-            score += profile === 'ace' ? -0.05 : 0.04;
+            score += profile === 'ace' ? -0.05 : 0.0;
             break;
           case 'breach_scatter':
             score += profile === 'ace' ? 0.0 : -0.05;
             break;
           case 'pierce_slug':
-            score += 0.04;
+            score += profile === 'ace' ? 0.04 : 0.0;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1348,7 +1350,7 @@ function scoreCardForAi(
         }
         break;
       case 'regenerating_aegis_plate':
-        score += profile === 'ace' ? -0.05 : 0.1;
+        score += profile === 'ace' ? -0.05 : 0.04;
         if (turret.delivery === 'escalating_lance') {
           score += 0.02;
         } else if (turret.delivery === 'returning_blade') {
@@ -1367,7 +1369,7 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.06 : 0.1;
             break;
           case 'delayed_mortar':
-            score += 0.09;
+            score += profile === 'ace' ? -0.06 : 0.09;
             break;
           case 'escalating_lance':
             score += profile === 'ace' ? 0.06 : 0.1;
@@ -1393,7 +1395,7 @@ function scoreCardForAi(
       case 'hit_triggered_counter_salvo':
         switch (turret.delivery) {
           case 'pierce_slug':
-            score += profile === 'ace' ? 0.07 : 0.04;
+            score += profile === 'ace' ? -0.06 : 0.04;
             break;
           case 'breach_scatter':
             score += profile === 'ace' ? 0.06 : 0.03;
@@ -1428,7 +1430,7 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.1 : 0.17;
             break;
           case 'delayed_mortar':
-            score -= 0.1;
+            score += profile === 'ace' ? -0.18 : -0.1;
             break;
           case 'returning_blade':
             score += profile === 'ace' ? 0.04 : 0.15;
@@ -1483,13 +1485,13 @@ function scoreCardForAi(
       case 'corridor_chokepoint_compression':
         switch (turret.delivery) {
           case 'escalating_lance':
-            score += 0.19;
+            score += profile === 'ace' ? 0.12 : 0.19;
             break;
           case 'pierce_slug':
-            score += 0.15;
+            score += profile === 'ace' ? 0.1 : 0.15;
             break;
           case 'delayed_mortar':
-            score += 0.01;
+            score += profile === 'ace' ? -0.04 : 0.01;
             break;
           case 'returning_blade':
             score += 0.17;
@@ -2580,6 +2582,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
   }
 
   const rng = createRng(seed);
+  // Dedicated deterministic draft RNG decoupled from combat RNG (CRN stability across combat/card tweaks)
+  const draftRng = createRng((seed ^ 0x5bf03635) >>> 0);
 
   const ownedCards: UpgradeCardDef[] = [];
   const ownedStacks = new Map<string, number>();
@@ -3225,9 +3229,13 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   : 1;
               if (boss.hp > minHpFloor) {
                 const nextHp = Math.max(minHpFloor, boss.hp - rawBackfireHp);
-                if (nextHp < boss.hp) {
+                const actualBackfireHp = boss.hp - nextHp;
+                if (actualBackfireHp > 0) {
                   boss.hp = nextHp;
-                  telemetry.bareCoreBackfires += 1;
+                  // [Commit #81C / R30-A1] Mirror src/sim/tidebringer.ts:1728, 1740: suppress < 0.5 float dust
+                  if (Math.round(actualBackfireHp) > 0) {
+                    telemetry.bareCoreBackfires += 1;
+                  }
                 }
               }
             }
@@ -3615,8 +3623,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         if (isDirectHit) {
           dmg *= mods.snareDirectDamageMult;
         }
+        const hadSnare = target.snareTimer > 0;
         target.snareTimer = Math.max(target.snareTimer, mods.snareDurationSec);
-        target.snareSpeedMult = mods.snareSpeedMult;
+        target.snareSpeedMult = hadSnare
+          ? Math.min(target.snareSpeedMult, mods.snareSpeedMult)
+          : mods.snareSpeedMult;
         telemetry.snaredHits += 1;
       }
       if (isDirectHit && mods.hasCorpseShrapnel && target.hp / target.maxHp > mods.corpseHealthyThreshold) {
@@ -4119,7 +4130,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   e.tbTelegraphShieldDamage = 0;
                   if (pr.kind === 'heat_flare') {
                     e.tbPressureTimer = pr.intervalSec;
-                    // [Commit #78C/#79B/R73-D1 / R28-D6] Mirror src/sim/tidebringer.ts:105-138, 1965-1990: deliberate cease-fire with settled recoil (recoil <= 0) & (fireCooldown <= 0 || ceaseFireTicks >= 7) cools heat directly (bypasses T20 P1 thermal_suppression)
+                    // [Commit #78C/#79B/R73-D1 / R28-D6] Mirror src/sim/tidebringer.ts:105-138, 1965-1990: deliberate cease-fire with settled recoil (recoil <= 0) & (fireCooldown <= 0 || ceaseFireTicks >= 7) cools heat directly (bypasses T20 P1 thermal_suppression).
+                    // Note: heatFlareCeaseFireSec > 1e-9 bridges Step-2-before-Step-6 order so continuous-firing bots cannot deflect on the tick they are about to fire in Step 6.
                     const rawVentCool = computeHeatFlareVentCoolAmount(pr.turretHeatAdd);
                     const ceaseFireThresholdSec = HEAT_FLARE_CEASE_FIRE_TICKS / TICK_RATE;
                     const heatFlareVentDeflected =
@@ -4135,6 +4147,19 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                       const ventCool = Math.min(heat, rawVentCool);
                       heat = Math.max(0, heat - ventCool);
                       telemetry.heatFlareVentDeflects += 1;
+                      // [Commit #82A/#83 / R30-A1] Mirror src/sim/tidebringer.ts:151-183, 2021: Coolant-Backwash Chill Pulse (78t / 1.30s @ 0.58x non-weakening snare on living non-Boss ashers)
+                      const backwashDurSec = HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS / TICK_RATE;
+                      for (let bi = 0; bi < enemies.length; bi += 1) {
+                        const other = enemies[bi];
+                        if (other === undefined || !other.alive || other.tidebringer !== undefined) {
+                          continue;
+                        }
+                        const hadSnare = other.snareTimer > 0;
+                        other.snareTimer = Math.max(other.snareTimer, backwashDurSec);
+                        other.snareSpeedMult = hadSnare
+                          ? Math.min(other.snareSpeedMult, HEAT_FLARE_VENT_BACKWASH_SNARE_MULT)
+                          : HEAT_FLARE_VENT_BACKWASH_SNARE_MULT;
+                      }
                     } else if (overheatLockTimer <= 0) {
                       heat += pr.turretHeatAdd;
                       if (heat >= effectiveHeatMax) {
@@ -5884,7 +5909,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               ownedStacks,
               ownedExclusiveGroups,
               offerCount,
-              rng,
+              rng: draftRng,
             });
 
             if (offer.choices.length > 0 && bonusSlots > 0) {
@@ -5895,7 +5920,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             let bestScore = -Infinity;
             for (const candidate of offer.choices) {
               cardsOfferedSet.add(candidate.id);
-              const score = scoreCardForAi(candidate, turret, ownedCards, profile, rng);
+              const score = scoreCardForAi(candidate, turret, ownedCards, profile, draftRng);
               if (score > bestScore) {
                 bestScore = score;
                 chosen = candidate;
@@ -5922,7 +5947,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           const tuningChoices = generateFieldTuningOffer({
             tunings: availableTunings,
             offerCount,
-            rng,
+            rng: draftRng,
             tideNumber: nextTideNum,
             currentHp: hp,
             maxHp: effectiveMaxHp,
@@ -5945,7 +5970,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               currentEffectiveShred,
               nextTideNum,
               profile,
-              rng,
+              draftRng,
             );
             if (score > bestScore) {
               bestScore = score;
