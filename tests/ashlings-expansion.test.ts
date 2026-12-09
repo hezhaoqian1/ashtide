@@ -61485,14 +61485,15 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             label: 'base #7 slag-aegis (155 shield / 42 hp)',
             seed: 74301,
             tide: 6,
-            damage: 110,
+            // Q7 R2 halved #31 bypass on tower shields (48%->24% * (1-effShieldDr)); scale fixture damage so shield stays intact (<145) while bypass kills 42 HP
+            damage: 440,
             spec: { ...makeDataAsherSpec('slag-aegis', 1), speed: 0 },
           },
           {
             label: 'E2 #7 slag-aegis-bastion (high shield / low hp)',
             seed: 74302,
             tide: 11,
-            damage: 140,
+            damage: 440,
             spec: {
               ...applyEliteAffixToSpec(makeDataAsherSpec('slag-aegis', getTideHpScale(11)), 'bastion', 11),
               hp: 42,
