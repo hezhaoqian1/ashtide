@@ -7733,5 +7733,417 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         'Pass 2: 0 false Redline hit rings from #56 relay -> #42 linkage',
       ).toBe(false);
     });
+
+    it('[Audit P1-1] all 5 main-hit paths (direct_projectile, mortar_direct, returning_blade outbound/hover/return) snapshot pre-hit Boss coords before charge_interrupt for #42 arc conductor', () => {
+      const modes = [
+        'direct_projectile',
+        'mortar_direct',
+        'blade_outbound',
+        'blade_hover',
+        'blade_return',
+      ] as const;
+
+      for (const mode of modes) {
+        const turretId =
+          mode === 'mortar_direct'
+            ? 'cinderlob'
+            : mode === 'direct_projectile'
+              ? 'ridgebreaker'
+              : 'tidereel';
+        const { s } = createSceneHarness(turretId);
+        s.accessibility = makeA11y(true, 1.0);
+        expect(applyUpgradeCard(s.sim, 'ballistics-arc-conductor', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.tick = 40;
+        s.sim.tide = 5;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.heat = 0;
+        s.sim.turret.fireCooldown = 10;
+        s.sim.turret.overheated = false;
+        s.pointerDownLeft = false;
+
+        // Anchored Boss at (270, 500) -> charge_interrupt pushes Boss 67.5px up to (270, 432.5).
+        // Downstream anchored hopTarget at (350, 580):
+        //   dist from pre-hit Boss (270, 500) = hypot(80, 80) = 113.14 <= 123.75 + 21 = 144.75 (REACHABLE)
+        //   dist from post-pushback Boss (270, 432.5) = hypot(80, 147.5) = 167.8 > 144.75 (MISSED if not snapshotted)
+        const bossStartX = 270;
+        const bossStartY = 500;
+        const boss = makeIronspineLungeBoss(3100, bossStartX, bossStartY, {
+          arcAnchorTicksLeft: 180,
+          kbResist: 1,
+        });
+        const hopTarget = {
+          ...makeSlagAegis(3101, 350, 580, 0, 400),
+          armor: 0,
+          kbResist: 1,
+          arcAnchorTicksLeft: 180,
+        };
+        s.sim.ashers = [boss, hopTarget];
+
+        let proj: Projectile;
+        if (mode === 'direct_projectile') {
+          proj = {
+            ...makeLinearProjectile(3110, 270, 540, -1200, 0, 'ridgebreaker', 'pierce_slug'),
+            damage: 60,
+            baseDamage: 60,
+          };
+        } else if (mode === 'mortar_direct') {
+          proj = {
+            id: 3110,
+            weaponId: 'cinderlob',
+            delivery: 'delayed_mortar',
+            x: 270,
+            y: 500,
+            prevX: 270,
+            prevY: 500,
+            vx: 0,
+            vy: 0,
+            radius: 10,
+            damage: 80,
+            baseDamage: 80,
+            isCrit: false,
+            pierceLeft: 0,
+            piercedCount: 0,
+            bouncesLeft: 0,
+            bouncedCount: 0,
+            armorShredBonus: 0,
+            hitIds: [],
+            lifeTicks: 10,
+            targetX: 270,
+            targetY: 500,
+            fuseRemainingTicks: 1,
+            fuseTicks: 10,
+            blastRadius: 60,
+            burnDurationTicks: 0,
+            burnDps: 0,
+          };
+        } else if (mode === 'blade_outbound') {
+          proj = {
+            id: 3110,
+            weaponId: 'tidereel',
+            delivery: 'returning_blade',
+            x: 270,
+            y: 542,
+            prevX: 270,
+            prevY: 542,
+            vx: 0,
+            vy: -900,
+            radius: 10,
+            damage: 60,
+            baseDamage: 60,
+            isCrit: false,
+            pierceLeft: 1,
+            piercedCount: 0,
+            bouncesLeft: 0,
+            bouncedCount: 0,
+            armorShredBonus: 0,
+            hitIds: [],
+            lifeTicks: 1,
+            targetX: 270,
+            targetY: 300,
+            bladePhase: 'outbound',
+            hoverTicksLeft: 10,
+            returnTotalTicks: 20,
+          };
+        } else if (mode === 'blade_hover') {
+          proj = {
+            id: 3110,
+            weaponId: 'tidereel',
+            delivery: 'returning_blade',
+            x: 270,
+            y: 500,
+            prevX: 270,
+            prevY: 500,
+            vx: 0,
+            vy: 0,
+            radius: 12,
+            blastRadius: 30,
+            damage: 60,
+            baseDamage: 60,
+            isCrit: false,
+            pierceLeft: 1,
+            piercedCount: 0,
+            bouncesLeft: 0,
+            bouncedCount: 0,
+            armorShredBonus: 0,
+            hitIds: [],
+            lifeTicks: 5,
+            targetX: 270,
+            targetY: 500,
+            bladePhase: 'hover',
+            hoverTicksLeft: 5,
+            returnTotalTicks: 20,
+          };
+        } else {
+          // blade_return: straight vertical chord along x=270 from y=440 down to turret.y
+          const chordY = s.sim.turret.y - 440;
+          const prevProg = Math.max(0, (465 - 440) / chordY);
+          proj = {
+            id: 3110,
+            weaponId: 'tidereel',
+            delivery: 'returning_blade',
+            x: 270,
+            y: 465,
+            prevX: 270,
+            prevY: 465,
+            vx: 0,
+            vy: 1200,
+            radius: 10,
+            blastRadius: 0,
+            damage: 60,
+            baseDamage: 60,
+            isCrit: false,
+            pierceLeft: 1,
+            piercedCount: 0,
+            bouncesLeft: 0,
+            bouncedCount: 0,
+            armorShredBonus: 0,
+            hitIds: [],
+            lifeTicks: 15,
+            targetX: 270,
+            targetY: 440,
+            bladePhase: 'return',
+            returnStartX: 270,
+            returnStartY: 440,
+            returnProgress: prevProg,
+            returnTotalTicks: 8,
+            returnFlankSign: 1,
+          };
+        }
+        s.sim.projectiles = [proj];
+
+        s.update(100, 17);
+
+        const evs = s.sim.lastEvents;
+        const ciEv = evs.find(
+          (e): e is Extract<SimEvent, { type: 'boss_ability' }> =>
+            e.type === 'boss_ability' &&
+            e.abilityKind === 'charge_interrupt' &&
+            e.phase === 'trigger' &&
+            e.targetId === boss.id,
+        );
+        expect(ciEv, `${mode}: precondition Boss charge_interrupt fired`).toBeDefined();
+        expect(ciEv!.y, `${mode}: precondition Boss pushed back 67.5px`).toBeCloseTo(
+          bossStartY - 67.5,
+          4,
+        );
+
+        const conductorArcs = evs.filter(
+          (e): e is Extract<SimEvent, { type: 'arc_chain' }> =>
+            e.type === 'arc_chain' && e.arcSource === 'conductor',
+        );
+        expect(
+          conductorArcs.length,
+          `${mode}: #42 arc must start from pre-hit Boss coords to reach downstream hopTarget`,
+        ).toBe(1);
+        expect(
+          Math.abs(conductorArcs[0]!.fromX - bossStartX),
+          `${mode}: #42 arc_chain.fromX must equal pre-hit Boss X`,
+        ).toBeLessThanOrEqual(1e-6);
+        expect(
+          Math.abs(conductorArcs[0]!.fromY - bossStartY),
+          `${mode}: #42 arc_chain.fromY must equal pre-hit Boss Y (not pushed-back y=432.5)`,
+        ).toBeLessThanOrEqual(1e-6);
+        expect(hopTarget.hp, `${mode}: downstream anchored target took #42 arc damage`).toBeLessThan(
+          hopTarget.maxHp,
+        );
+      }
+    });
+
+    it('[Audit P1-1] #37 scorch fuel-air blast detects BurnZone under Boss pre-hit footprint even when main hit triggers charge_interrupt pushback', () => {
+      const { s } = createSceneHarness('ridgebreaker');
+      s.accessibility = makeA11y(true, 1.0);
+      s.sim.tide = 5;
+      expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+      expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
+      s.sim.expansionMods!.hasEmberDetonator = false; // isolate #37 fuel_air_blast
+      s.sim.tick = 40;
+      s.sim.phase = 'combat';
+      s.sim.tideState.tideTick = 300;
+      s.sim.turret.heat = 0;
+      s.sim.turret.fireCooldown = 10;
+      s.sim.turret.overheated = false;
+      s.pointerDownLeft = false;
+
+      // Boss (radius=38) stands at (270, 500) over armed BurnZone at (270, 558) with radius=30:
+      //   pre-hit dist = 58 <= 38 + 30 = 68 (OVERLAPPING!)
+      //   post-pushback dist at y=432.5 = 125.5 > 68 (MISSED without pre-hit snapshot!)
+      const bossStartX = 270;
+      const bossStartY = 500;
+      const boss = makeIronspineLungeBoss(3200, bossStartX, bossStartY, { kbResist: 1 });
+      s.sim.ashers = [boss];
+      s.sim.burnZones = [
+        {
+          id: 9701,
+          x: 270,
+          y: 558,
+          radius: 30,
+          dps: 40,
+          remainingTicks: 120,
+          maxTicks: 180,
+          createdAtTick: 10,
+        },
+      ];
+      s.sim.projectiles = [
+        {
+          ...makeLinearProjectile(3210, 270, 540, -1200, 0, 'ridgebreaker', 'pierce_slug'),
+          damage: 60,
+          baseDamage: 60,
+        },
+      ];
+
+      s.update(100, 17);
+
+      const evs = s.sim.lastEvents;
+      const ciEv = evs.find(
+        (e): e is Extract<SimEvent, { type: 'boss_ability' }> =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'charge_interrupt' &&
+          e.phase === 'trigger' &&
+          e.targetId === boss.id,
+      );
+      expect(ciEv, 'precondition: main hit triggered Boss charge_interrupt').toBeDefined();
+      expect(ciEv!.y).toBeCloseTo(bossStartY - 67.5, 4);
+
+      const fuelAirEv = evs.find((e) => e.type === 'fuel_air_blast');
+      expect(
+        fuelAirEv,
+        '#37 fuel_air_blast must trigger from pre-hit Boss overlap with armed BurnZone under its feet',
+      ).toBeDefined();
+      expect(s.sim.burnZones.length, 'detonated BurnZone must be consumed').toBe(0);
+    });
+
+    it('[Audit P1-1] #43 pain shackle uses pre-hit Boss coords for both shackle link formation distance and arc_chain origin (leaving unmoved partner intact)', () => {
+      // Case A: link formation distance check when prevAsher is 140px below Boss (<= 157.5px pre-hit, 207.5px > 157.5px post-pushback)
+      {
+        const { s } = createSceneHarness('ashrain');
+        s.accessibility = makeA11y(true, 1.0);
+        expect(applyUpgradeCard(s.sim, 'ballistics-pain-shackle', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.tick = 40;
+        s.sim.tide = 5;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.heat = 0;
+        s.sim.turret.fireCooldown = 10;
+        s.sim.turret.overheated = false;
+        s.pointerDownLeft = false;
+
+        const bossStartX = 270;
+        const bossStartY = 500;
+        const boss = makeIronspineLungeBoss(3300, bossStartX, bossStartY, { kbResist: 1 });
+        const prevAsher = {
+          ...makeSlagAegis(3301, 270, 640, 0, 500),
+          armor: 0,
+          kbResist: 1,
+        };
+        s.sim.ashers = [boss, prevAsher];
+        s.sim.expansionMods!.lastShackleTargetId = prevAsher.id;
+        s.sim.expansionMods!.lastShackleHitTick = 39;
+        s.sim.projectiles = [
+          {
+            ...makeLinearProjectile(3310, 270, 540, -1200, 0, 'ashrain', 'rapid_stream'),
+            damage: 60,
+            baseDamage: 60,
+          },
+        ];
+
+        s.update(100, 17);
+
+        const evs = s.sim.lastEvents;
+        const ciEv = evs.find(
+          (e): e is Extract<SimEvent, { type: 'boss_ability' }> =>
+            e.type === 'boss_ability' &&
+            e.abilityKind === 'charge_interrupt' &&
+            e.phase === 'trigger' &&
+            e.targetId === boss.id,
+        );
+        expect(ciEv, 'Case A precondition: Boss charge_interrupt fired').toBeDefined();
+        expect(ciEv!.y).toBeCloseTo(bossStartY - 67.5, 4);
+
+        const formed = (s.sim.painShackles ?? []).find(
+          (l) =>
+            (l.aId === prevAsher.id && l.bId === boss.id) ||
+            (l.aId === boss.id && l.bId === prevAsher.id),
+        );
+        expect(
+          formed,
+          '#43 shackle must form using pre-hit Boss distance (140px <= 157.5px) rather than post-pushback (207.5px)',
+        ).toBeDefined();
+      }
+
+      // Case B: existing shackle damage propagation emits arc_chain from pre-hit Boss origin to unmoved partner
+      {
+        const { s } = createSceneHarness('ashrain');
+        s.accessibility = makeA11y(true, 1.0);
+        expect(applyUpgradeCard(s.sim, 'ballistics-pain-shackle', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.tick = 40;
+        s.sim.tide = 5;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.heat = 0;
+        s.sim.turret.fireCooldown = 10;
+        s.sim.turret.overheated = false;
+        s.pointerDownLeft = false;
+
+        const bossStartX = 270;
+        const bossStartY = 500;
+        const partnerX = 360;
+        const partnerY = 500;
+        const boss = makeIronspineLungeBoss(3400, bossStartX, bossStartY, { kbResist: 1 });
+        const partner = {
+          ...makeSlagAegis(3401, partnerX, partnerY, 0, 500),
+          armor: 0,
+          kbResist: 1,
+        };
+        s.sim.ashers = [boss, partner];
+        s.sim.painShackles = [
+          {
+            id: 9801,
+            aId: boss.id,
+            bId: partner.id,
+            remainingTicks: 240,
+            maxTicks: 240,
+            cooldownTicksLeft: 0,
+          },
+        ];
+        s.sim.projectiles = [
+          {
+            ...makeLinearProjectile(3410, 270, 540, -1200, 0, 'ashrain', 'rapid_stream'),
+            damage: 60,
+            baseDamage: 60,
+          },
+        ];
+
+        s.update(100, 17);
+
+        const evs = s.sim.lastEvents;
+        const ciEv = evs.find(
+          (e): e is Extract<SimEvent, { type: 'boss_ability' }> =>
+            e.type === 'boss_ability' &&
+            e.abilityKind === 'charge_interrupt' &&
+            e.phase === 'trigger' &&
+            e.targetId === boss.id,
+        );
+        expect(ciEv, 'Case B precondition: Boss charge_interrupt fired').toBeDefined();
+        expect(ciEv!.y).toBeCloseTo(bossStartY - 67.5, 4);
+
+        const shackleArc = evs.find(
+          (e): e is Extract<SimEvent, { type: 'arc_chain' }> =>
+            e.type === 'arc_chain' && e.arcSource === 'shackle',
+        );
+        expect(shackleArc, 'Case B: #43 shackle arc_chain emitted').toBeDefined();
+        expect(
+          Math.abs(shackleArc!.fromX - bossStartX),
+          '#43 shackle arc_chain.fromX must stay at pre-hit Boss X',
+        ).toBeLessThanOrEqual(1e-6);
+        expect(
+          Math.abs(shackleArc!.fromY - bossStartY),
+          '#43 shackle arc_chain.fromY must stay at pre-hit Boss Y (not pushed-back y=432.5)',
+        ).toBeLessThanOrEqual(1e-6);
+        expect(Math.abs(shackleArc!.toX - partnerX)).toBeLessThanOrEqual(1e-6);
+        expect(Math.abs(shackleArc!.toY - partnerY)).toBeLessThanOrEqual(1e-6);
+        expect(partner.hp).toBeLessThan(partner.maxHp);
+      }
+    });
   });
 });

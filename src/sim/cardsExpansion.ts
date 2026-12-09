@@ -3648,6 +3648,8 @@ function handlePainShackleMainHit(
   isCrit: boolean,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  impactX = target.x,
+  impactY = target.y,
 ): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasPainShackle !== true) {
@@ -3672,8 +3674,8 @@ function handlePainShackleMainHit(
     ) {
       const prevAsher = findLiveAsherById(state, prevId);
       if (prevAsher !== null && isAsherEngageable(prevAsher, state.tick)) {
-        const dx = target.x - prevAsher.x;
-        const dy = target.y - prevAsher.y;
+        const dx = impactX - prevAsher.x;
+        const dy = impactY - prevAsher.y;
         if (dx * dx + dy * dy <= linkMaxDistPx * linkMaxDistPx + 1e-9) {
           const shackles = getOrInitPainShackles(state);
           let existing: PainShackleLink | null = null;
@@ -3825,8 +3827,8 @@ function handlePainShackleMainHit(
         sourceLastSend !== undefined &&
         sourceLastSend >= 0 &&
         state.tick - sourceLastSend < PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS;
-      const sourceX = target.x;
-      const sourceY = target.y;
+      const sourceX = impactX;
+      const sourceY = impactY;
       for (let i = 0; i < shacklePartnerIdsScratch.length; i += 1) {
         if (sourceOnCooldown) {
           break;
@@ -4098,6 +4100,8 @@ export function onMainHitAsherExpansion(
   isRicochetShot = false,
   hadPriorHit = false,
   sourceProjectile?: Projectile,
+  impactX = asher.x,
+  impactY = asher.y,
 ): void {
   const em = state.expansionMods;
   if (em === undefined) {
@@ -4205,8 +4209,8 @@ export function onMainHitAsherExpansion(
         const preCritTriggerDmg = ownTaxMult < 1 ? rawPreCrit / ownTaxMult : rawPreCrit;
         triggerArcConductorChain(
           state,
-          asher.x,
-          asher.y,
+          impactX,
+          impactY,
           asher,
           preCritTriggerDmg,
           events,
@@ -4225,12 +4229,21 @@ export function onMainHitAsherExpansion(
 
   // #37 焦域油气爆: main non-ricochet direct/blade hit on asher inside armed BurnZone triggers fuel-air detonation
   if (em.hasScorchFuelAir === true && isLinearOrBlade && !isRicochetShot) {
-    triggerFuelAirForCircleOverlap(state, asher.x, asher.y, asher.radius, events, callbacks);
+    triggerFuelAirForCircleOverlap(state, impactX, impactY, asher.radius, events, callbacks);
   }
 
   // #43 痛觉铁链: main non-ricochet direct/blade hit forms/refreshes shackles and propagates 50% (25% vs boss) pre-crit direct damage
   if (em.hasPainShackle === true && isLinearOrBlade && !isRicochetShot) {
-    handlePainShackleMainHit(state, asher, rawHitDamage, isCrit, events, callbacks);
+    handlePainShackleMainHit(
+      state,
+      asher,
+      rawHitDamage,
+      isCrit,
+      events,
+      callbacks,
+      impactX,
+      impactY,
+    );
   }
 }
 

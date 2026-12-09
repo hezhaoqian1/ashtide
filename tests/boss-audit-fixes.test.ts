@@ -5033,4 +5033,83 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       expect(b.y - b.radius).toBeGreaterThanOrEqual(tideNumber === 20 ? 130 : 108);
     }
   });
+
+  it('[Audit P1-2a] tidebringer.ts charge_interrupt pushback floor delegates to getBossEngageY and prevents NaN boss.y when boss.radius is NaN', () => {
+    for (const tideNumber of [5, 20]) {
+      const intrState = createSimState(9300 + tideNumber, {
+        maxHp: 500,
+        enableUpgrades: false,
+        tideProvider: makeEmptyHoldProvider(),
+      });
+      const intrBoss = spawnAsherFromSpec(intrState, makeWardenSpec(tideNumber), TURRET_X, [], 185);
+      intrBoss.entranceComplete = true;
+      intrBoss.phase1SummonTriggered = true;
+      intrBoss.telegraphKind = 'lunge_surge';
+      intrBoss.telegraphTicksLeft = 30;
+      intrBoss.telegraphTotalTicks = 60;
+      intrBoss.telegraphDamageTaken = 0;
+      intrBoss.chargeInterruptPushbackPx = 90;
+      intrBoss.radius = Number.NaN;
+
+      const intrEvs: SimEvent[] = [];
+      const triggered = maybeTriggerTidebringerChargeInterrupt(
+        intrState,
+        intrBoss,
+        intrBoss.shield,
+        intrBoss.maxHp,
+        intrEvs,
+      );
+      expect(triggered).toBe(true);
+      expect(Number.isFinite(intrBoss.y)).toBe(true);
+      expect(intrBoss.y).toBe(getBossEngageY(intrBoss));
+      expect(intrBoss.y).toBe(BOSS_ENGAGE_Y);
+    }
+  });
+
+  it('[Audit P1-2b] engine.ts applySafeKnockbackBatch floor delegates to getBossEngageY and prevents NaN boss.y when boss.radius is NaN', () => {
+    for (const tideNumber of [5, 20]) {
+      const kbState = createSimState(9350 + tideNumber, {
+        maxHp: 500,
+        enableUpgrades: false,
+        tideProvider: makeEmptyHoldProvider(),
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          damage: 10,
+          critChance: 0,
+          knockback: 260,
+          range: 0,
+        },
+      });
+      kbState.cardMods.counterSalvoShots = 1;
+      kbState.cardMods.counterSalvoDamageMult = 1;
+      const kbBoss = spawnAsherFromSpec(
+        kbState,
+        { ...makeWardenSpec(tideNumber), speed: 0 },
+        TURRET_X,
+        [],
+        185,
+      );
+      kbBoss.entranceComplete = true;
+      kbBoss.phase1SummonTriggered = true;
+      kbBoss.kbResist = 0;
+      kbBoss.radius = Number.NaN;
+
+      // Spawn a single fodder breacher on the defense line to trigger counter-salvo knockback onto kbBoss
+      const breacher = spawnAsherFromSpec(
+        kbState,
+        { ...DEFAULT_ASHER_SPEC, maxHp: 50, speed: 60, contactDamage: 1 },
+        TURRET_X,
+        [],
+        DEFENSE_LINE_Y - 0.1,
+      );
+      expect(breacher.hp).toBeGreaterThan(0);
+
+      const kbEvs = stepSim(kbState, IDLE_INPUT);
+      expect(kbEvs.some((e) => e.type === 'hit' && e.targetId === kbBoss.id)).toBe(true);
+      expect(Number.isFinite(kbBoss.y)).toBe(true);
+      expect(Number.isFinite(kbBoss.x)).toBe(true);
+      expect(kbBoss.y).toBe(getBossEngageY(kbBoss));
+      expect(kbBoss.y).toBe(BOSS_ENGAGE_Y);
+    }
+  });
 });

@@ -6,7 +6,6 @@ import type {
   TidebringerSummonDef,
 } from '../data/types.ts';
 import {
-  BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
   MIN_BOSS_ENTRANCE_SPEED,
   MIN_MOVING_ASHER_SPEED,
@@ -16,6 +15,7 @@ import {
 } from './constants.ts';
 import {
   BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
+  getBossEngageY,
   getTideHpScale,
   hasTidebringerRuleOverride,
   isBossEntering,
@@ -840,8 +840,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
         : 0;
   const pushPx = sanitizeFinite(rawPushPx, 0, 0, maxPushPx);
   if (pushPx > 0) {
-    const bossHudBottom = hasTidebringerRuleOverride(asher) ? 130 : 108;
-    const minBossY = Math.max(BOSS_ENGAGE_Y, bossHudBottom + asher.radius);
+    const minBossY = getBossEngageY(asher);
     const floorY = Math.min(asher.y, minBossY);
     asher.y = Math.max(floorY, asher.y - pushPx);
     onPushback?.(state, asher);

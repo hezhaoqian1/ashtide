@@ -41,7 +41,6 @@ import {
   AIM_Y_MIN_OFFSET,
   ARMOR_MITIGATION_SCALE,
   BOSS_CORRIDOR_HALF_WIDTH,
-  BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
   DEFAULT_AIM_ANGLE,
   DEFAULT_MAX_HP,
@@ -3489,9 +3488,8 @@ function applySafeKnockbackBatch(
       const baseY = asher.y;
       kbPreXScratch[i] = asher.x;
       kbPreYScratch[i] = baseY;
-      const bossHudBottom = asher.isBoss && hasTidebringerRuleOverride(asher) ? 130 : 108;
       const minKnockbackY = asher.isBoss
-        ? Math.max(BOSS_ENGAGE_Y, bossHudBottom + asher.radius)
+        ? getBossEngageY(asher)
         : TOP_ENGAGE_Y + asher.radius;
       const targetY = Math.min(baseY, Math.max(minKnockbackY, baseY - entry.push));
       const placed = resolveKnockbackPlacement(
@@ -6188,13 +6186,15 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         const blastAngle = distSq > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
         const wasAnchoredBeforeHit = (asher.arcAnchorTicksLeft ?? 0) > 0;
         const emberChargesBeforeHit = Math.max(0, Math.trunc(asher.emberChargeCount ?? 0));
+        const preHitAsherX = asher.x;
+        const preHitAsherY = asher.y;
 
         applyProjectileHitDamage(
           state,
           asher,
           detArmorShred,
-          asher.x,
-          asher.y,
+          preHitAsherX,
+          preHitAsherY,
           blastAngle,
           0,
           events,
@@ -6218,6 +6218,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           isMortarRicochet,
           false,
           proj,
+          preHitAsherX,
+          preHitAsherY,
         );
         hitCount += 1;
         blastHitIdsScratch.push(asher.id);
@@ -6457,6 +6459,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 isBladeHighThrottle,
               );
               const shieldBeforeHit = asher.shield;
+              const preHitAsherX = asher.x;
+              const preHitAsherY = asher.y;
               applyProjectileHitDamage(
                 state,
                 asher,
@@ -6486,6 +6490,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 isBladeRicochet,
                 !isBladeRicochet && priorHitCount > 0,
                 proj,
+                preHitAsherX,
+                preHitAsherY,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -6684,12 +6690,14 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             );
             const sliceAngle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
             const shieldBeforeHit = asher.shield;
+            const preHitAsherX = asher.x;
+            const preHitAsherY = asher.y;
             applyProjectileHitDamage(
               state,
               asher,
               hitArmorShred,
-              asher.x,
-              asher.y,
+              preHitAsherX,
+              preHitAsherY,
               sliceAngle,
               piercedSoFar,
               events,
@@ -6713,6 +6721,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               isHoverRicochet,
               !isHoverRicochet && priorHitCount > 0,
               proj,
+              preHitAsherX,
+              preHitAsherY,
             );
             proj.piercedCount += 1;
             if (asher.hp <= 0) {
@@ -6870,6 +6880,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 isBladeRicochet,
                 isBladeHighThrottle,
               );
+              const preHitAsherX = asher.x;
+              const preHitAsherY = asher.y;
               applyProjectileHitDamage(
                 state,
                 asher,
@@ -6899,6 +6911,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 isBladeRicochet,
                 !isBladeRicochet && priorHitCount > 0,
                 proj,
+                preHitAsherX,
+                preHitAsherY,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -7176,6 +7190,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           : 0;
 
         const shieldBeforeHit = asher.shield;
+        const preHitAsherX = asher.x;
+        const preHitAsherY = asher.y;
         applyProjectileHitDamage(
           state,
           asher,
@@ -7206,6 +7222,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             isLinearRicochet,
             !isLinearRicochet && priorHitCount > 0,
             proj,
+            preHitAsherX,
+            preHitAsherY,
           );
         }
         if (asher.hp <= 0) {
