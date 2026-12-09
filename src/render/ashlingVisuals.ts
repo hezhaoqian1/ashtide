@@ -54,8 +54,8 @@ export const SCORCH_HEXER_FLASH_CORE_HEX = 0xfef08a;
 
 export const ASH_WARDER_AURA_PULSE_HZ = 1.35;
 export const ASH_WARDER_AURA_MAX_FILL_ALPHA = 0.14;
-export const ASH_WARDER_STEADY_TEAL_HEX = 0x38a89d;
-export const ASH_WARDER_FLASH_TEAL_HEX = 0x2dd4bf;
+export const ASH_WARDER_STEADY_TEAL_HEX = 0x3ed8c6;
+export const ASH_WARDER_FLASH_TEAL_HEX = 0x40ecd8;
 export const ASH_WARDER_STEADY_CREST_HEX = 0x74cfc4;
 export const ASH_WARDER_FLASH_CREST_HEX = 0xccfbf1;
 export const MAX_AURA_COLLAPSE_BURSTS = 6;
@@ -2688,9 +2688,9 @@ export class AshlingShieldShatterPool {
 /**
  * Draws the dual-layer teal-emerald hexagonal bulwark field projected under `#9 ash-warder`:
  * 1. 24-seg soft teal ground disc (`alpha <= 0.14`, 24 tris)
- * 2. Thin `1.5px` 16-seg outer containment ring (`0x38a89d -> 0x2dd4bf`, `alpha >= 0.88`, CR >= 3.01:1 vs double-aura `#333845`, 32 tris)
- * 3. Bold `2.4px` 6-sided inscribed hex lattice (`HEX_UNIT_6`, `alpha >= 0.90`, CR >= 3.08:1 vs double-aura `#333845`, 12 tris)
- * 4. Six bright mint-teal vertex diamonds at `HEX_UNIT_6 * auraR` (`0x74cfc4 -> 0xccfbf1`, `alpha >= 0.74`, CR >= 3.75:1 vs double-aura `#333845`, 12 tris)
+ * 2. Thin `1.5px` 16-seg outer containment ring (`0x3ed8c6 -> 0x40ecd8`, `alpha >= 0.88`, CR >= 3.50:1 vs `#685434` & double-aura `#333845`, 32 tris)
+ * 3. Bold `2.4px` 6-sided inscribed hex lattice (`HEX_UNIT_6`, `alpha >= 0.90`, CR >= 3.59:1 vs `#685434` & double-aura `#333845`, 12 tris)
+ * 4. Six bright mint-teal vertex diamonds at `HEX_UNIT_6 * auraR` (`0x74cfc4 -> 0xccfbf1`, `alpha >= 0.84`, CR >= 3.24:1 vs `#685434` & double-aura `#333845`, 12 tris)
  * Zero WebGL strokePath, zero per-call allocations, WCAG >= 3.0:1 vs asphalt & road lines, < 2.0 Hz pulse, strictly monotonic 0/25/50/100%.
  */
 export function drawAshWarderBulwarkField(
@@ -2750,12 +2750,12 @@ export function drawAshWarderBulwarkField(
   const hexAlpha = clamp(0.9 + (0.04 + 0.04 * pulse01) * effFlash, 0, 0.98);
   drawRingFast(g, cx, cy, auraR, HEX_UNIT_6, 2.4, ringColor, hexAlpha, clipBounds);
 
-  // 4. Six vertex diamonds at HEX_UNIT_6 * auraR (12 tris, CR >= 3.75:1 even over double-aura #333845)
+  // 4. Six vertex diamonds at HEX_UNIT_6 * auraR (12 tris, CR >= 3.24:1 over #685434 centerline & double-aura #333845)
   const diamondColor =
     effFlash > 0
       ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, effFlash)
       : ASH_WARDER_STEADY_CREST_HEX;
-  const diamondAlpha = clamp(0.74 + (0.1 + 0.08 * pulse01) * effFlash, 0, 0.96);
+  const diamondAlpha = clamp(0.84 + (0.06 + 0.06 * pulse01) * effFlash, 0, 0.96);
   g.fillStyle(diamondColor, diamondAlpha);
   for (let i = 0; i < 6; i += 1) {
     const vx = cx + HEX_UNIT_6[i * 2]! * auraR;

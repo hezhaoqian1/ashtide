@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  ASH_WARDER_FLASH_TEAL_HEX,
+  ASH_WARDER_STEADY_TEAL_HEX,
   DEFAULT_ACCESSIBILITY,
   DENSE_ELITE_HP_BAR_DECLUTTER_THRESHOLD,
   shouldDrawEntityHealthBar,
@@ -655,9 +657,9 @@ describe('Pain Point #2 — Dense-horde healthbar declutter & compact bar profil
         shield: 50,
         maxShield: 60,
         troughColor: 0x0c2422,
-        offColor: 0x38a89d,
+        offColor: ASH_WARDER_STEADY_TEAL_HEX,
         offAlpha: 0.88,
-        onColor: 0x2dd4bf,
+        onColor: ASH_WARDER_FLASH_TEAL_HEX,
         onAlpha: 1.0,
         expectedShW: Math.max(28, Math.round(18 * 1.8)),
         expectedHpW: Math.max(28, Math.round(18 * 1.8)),

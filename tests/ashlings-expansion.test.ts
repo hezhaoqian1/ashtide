@@ -10418,9 +10418,9 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
           s.drawAsher(s.worldGfx, { ...warder, y: entryY }, 270, entryY, 1, 'elite');
           expect(s.worldGfx.strokePathCount).toBe(0);
 
-          // #9 ash-warder shield bar uses teal-emerald palette (NOT Boss/Aegis sky-cyan; flash-scaled 0x38a89d->0x2dd4bf)
+          // #9 ash-warder shield bar uses teal-emerald palette (NOT Boss/Aegis sky-cyan; flash-scaled steady->flash teal)
           const shRim = s.worldGfx.rects.find(
-            (rc) => rc.color === 0x2dd4bf && rc.alpha >= 0.88 && rc.h === 6,
+            (rc) => rc.color === ASH_WARDER_FLASH_TEAL_HEX && rc.alpha >= 0.88 && rc.h === 6,
           );
           const shTrough = s.worldGfx.rects.find((rc) => rc.color === 0x0c2422 && rc.h === 4);
           const shFill = s.worldGfx.rects.find((rc) => rc.color === 0x2dd4bf && rc.h === 4);
@@ -10442,7 +10442,9 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
           // Lower teal shield arc bottom edge vs flipped-below shield bar
           const shieldArcTris = s.worldGfx.triangles.filter(
             (t) =>
-              (t.color === 0x2ea89a || t.color === 0x2dd4bf || t.color === 0x38a89d) &&
+              (t.color === 0x2ea89a ||
+                t.color === ASH_WARDER_FLASH_TEAL_HEX ||
+                t.color === ASH_WARDER_STEADY_TEAL_HEX) &&
               Math.max(t.y0, t.y1, t.y2) > entryY + 18,
           );
           expect(shieldArcTris.length).toBeGreaterThanOrEqual(8);
@@ -10457,10 +10459,10 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         }
 
         // WCAG >= 3.0:1 for teal-emerald rim & fill over asphalt (#25282f), road lines (#333845), and trough (#0c2422)
-        expect(contrastRatioHex(0x38a89d, 0.85, 0x25282f)).toBeGreaterThanOrEqual(3.4);
-        expect(contrastRatioHex(0x38a89d, 0.85, 0x333845)).toBeGreaterThanOrEqual(3.3);
-        expect(contrastRatioHex(0x2dd4bf, 1.0, 0x25282f)).toBeGreaterThanOrEqual(7.9);
-        expect(contrastRatioHex(0x2dd4bf, 1.0, 0x333845)).toBeGreaterThanOrEqual(6.2);
+        expect(contrastRatioHex(ASH_WARDER_STEADY_TEAL_HEX, 0.85, 0x25282f)).toBeGreaterThanOrEqual(3.4);
+        expect(contrastRatioHex(ASH_WARDER_STEADY_TEAL_HEX, 0.85, 0x333845)).toBeGreaterThanOrEqual(3.3);
+        expect(contrastRatioHex(ASH_WARDER_FLASH_TEAL_HEX, 1.0, 0x25282f)).toBeGreaterThanOrEqual(7.9);
+        expect(contrastRatioHex(ASH_WARDER_FLASH_TEAL_HEX, 1.0, 0x333845)).toBeGreaterThanOrEqual(6.2);
         expect(contrastRatioHex(0x2dd4bf, 1.0, 0x0c2422)).toBeGreaterThanOrEqual(8.0);
 
         // Part B: Overhead position (y=360) and edge clamping (x=70, x=470) keep teal-emerald bar inside [50, 490]
@@ -10469,7 +10471,10 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
           s.drawAsher(s.worldGfx, { ...warder, x: edgeX, y: 360 }, edgeX, 360, 1, 'elite');
           const shRects = s.worldGfx.rects.filter(
             (rc) =>
-              (rc.color === 0x38a89d || rc.color === 0x0c2422 || rc.color === 0x2dd4bf) &&
+              (rc.color === ASH_WARDER_STEADY_TEAL_HEX ||
+                rc.color === 0x0c2422 ||
+                rc.color === ASH_WARDER_FLASH_TEAL_HEX ||
+                rc.color === 0x2dd4bf) &&
               rc.y < 360 - 20 &&
               rc.w >= 40,
           );
@@ -11900,7 +11905,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         // #9 shield bar rim rect at Flash-OFF
         s.worldGfx.clear();
         s.drawAsher(s.worldGfx, warder, warder.x, warder.y, 1, 'elite');
-        const shRim = s.worldGfx.rects.find((rc) => rc.color === 0x38a89d && rc.h === 6);
+        const shRim = s.worldGfx.rects.find((rc) => rc.color === ASH_WARDER_STEADY_TEAL_HEX && rc.h === 6);
         expect(shRim).toBeDefined();
         expect(shRim!.alpha).toBeGreaterThanOrEqual(0.88 - 1e-6);
         for (const bg of auraBgs) {
@@ -14526,15 +14531,16 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
             expect(shRim, `${unit.kind} shield bar border rect @ flash=${effFlash}`).toBeDefined();
 
             if (effFlash === 0) {
-              expect(shRim!.color).toBe(isWarder ? 0x38a89d : 0x5ea3cc);
+              expect(shRim!.color).toBe(isWarder ? ASH_WARDER_STEADY_TEAL_HEX : 0x5ea3cc);
               expect(shRim!.alpha).toBeCloseTo(isWarder ? 0.88 : 0.85, 5);
             } else if (effFlash === 1) {
-              expect(shRim!.color).toBe(isWarder ? 0x2dd4bf : 0x7dd3fc);
+              expect(shRim!.color).toBe(isWarder ? ASH_WARDER_FLASH_TEAL_HEX : 0x7dd3fc);
               expect(shRim!.alpha).toBeCloseTo(1.0, 5);
             }
 
             // Tier-matched peak #9 aura disc fill at this exact flash intensity (matches drawAshWarderBulwarkField)
-            const auraColor = effFlash > 0 ? lerpHexColor(0x2ea89a, 0x2dd4bf, effFlash) : 0x2ea89a;
+            const auraColor =
+              effFlash > 0 ? lerpHexColor(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, effFlash) : 0x2ea89a;
             const auraAlpha = Math.min(0.14, 0.06 + 0.08 * effFlash);
 
             for (const baseBg of baseSurfaces) {

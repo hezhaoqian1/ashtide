@@ -52,40 +52,40 @@ const BLADE_MAX_FLANK_ARC = 24;
 const BREACH_SCATTER_BASE_HALF_RAD = (19 * Math.PI) / 360;
 const RAPID_STREAM_BASE_HALF_RAD = (1.4 * Math.PI) / 360;
 
-// WCAG 1.4.11 (>= 3.0:1 over #25282f) and channel-wise monotonic (steady <= flash) color pairs
-const COLOR_MORTAR_STEADY = 0xf5a646;
+// WCAG 1.4.11 (>= 3.05:1 over #25282f, #685434, #33485a & #416674) and channel-wise monotonic (steady <= flash) color pairs
+const COLOR_MORTAR_STEADY = 0xf9c447;
 const COLOR_MORTAR_FLASH = 0xfde047;
 
-const COLOR_SCATTER_STEADY = 0xf2a84b;
+const COLOR_SCATTER_STEADY = 0xf9c452;
 const COLOR_SCATTER_FLASH = 0xfde05c;
-const COLOR_SCATTER_ARC_STEADY = 0xf2a84b;
+const COLOR_SCATTER_ARC_STEADY = 0xf9c44c;
 const COLOR_SCATTER_ARC_FLASH = 0xfccf4d;
 
-const COLOR_BLADE_OUT_STEADY = 0x82c4e8;
+const COLOR_BLADE_OUT_STEADY = 0x92d0f0;
 const COLOR_BLADE_OUT_FLASH = 0xc2ecff;
-const COLOR_BLADE_RET_STEADY = 0xf2a33c;
+const COLOR_BLADE_RET_STEADY = 0xfccf58;
 const COLOR_BLADE_RET_FLASH = 0xfef08a;
 
-const COLOR_LANCE_COOL_STEADY = 0x62c4f2;
+const COLOR_LANCE_COOL_STEADY = 0x7cd6fa;
 const COLOR_LANCE_COOL_FLASH = 0xa8ebff;
-const COLOR_LANCE_GOLD_STEADY = 0xf2a63d;
+const COLOR_LANCE_GOLD_STEADY = 0xf9c447;
 const COLOR_LANCE_GOLD_FLASH = 0xfde047;
 const COLOR_LANCE_CORE_GOLD_STEADY = 0xfae29c;
 const COLOR_LANCE_CORE_GOLD_FLASH = 0xfffbeb;
 
 const COLOR_SLUG_STEEL_STEADY = 0xd9cbb5;
 const COLOR_SLUG_STEEL_FLASH = 0xfff7e6;
-const COLOR_SLUG_GOLD_STEADY = 0xf0a848;
+const COLOR_SLUG_GOLD_STEADY = 0xf9c450;
 const COLOR_SLUG_GOLD_FLASH = 0xfde058;
 
-const COLOR_RAPID_COOL_STEADY = 0x72c2f0;
+const COLOR_RAPID_COOL_STEADY = 0x88d6fa;
 const COLOR_RAPID_COOL_FLASH = 0xb0e8ff;
-const COLOR_RAPID_WARM_STEADY = 0xf2a84b;
+const COLOR_RAPID_WARM_STEADY = 0xf9c44c;
 const COLOR_RAPID_WARM_FLASH = 0xfccf4d;
 
-const COLOR_REDLINE_STEADY = 0xf2a33c;
+const COLOR_REDLINE_STEADY = 0xfac847;
 const COLOR_REDLINE_FLASH = 0xfde047;
-const COLOR_OVERHEAT_STEADY = 0xfca474;
+const COLOR_OVERHEAT_STEADY = 0xfeb288;
 const COLOR_OVERHEAT_FLASH = 0xffb48a;
 
 function buildUnitCircleTable(segs: number): Float32Array {
@@ -755,8 +755,8 @@ function drawDelayedMortarPreview(
     : inRedline
       ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
       : lerpColorHex(COLOR_MORTAR_STEADY, COLOR_MORTAR_FLASH, effFlash);
-  const ringAlpha = computePulseAlpha(0.86, 0.06, 0.06, effFlash, pulse01);
-  const tickAlpha = computePulseAlpha(0.88, 0.06, 0.04, effFlash, pulse01);
+  const ringAlpha = computePulseAlpha(0.88, 0.04, 0.04, effFlash, pulse01);
+  const tickAlpha = computePulseAlpha(0.9, 0.04, 0.04, effFlash, pulse01);
 
   // 1. Dashed blast-radius landing preview ring (exact blastRadius, clipped cleanly to highway rect)
   if (hasClipRect) {
@@ -913,8 +913,8 @@ function drawBreachScatterPreview(
     ? coneColor
     : lerpColorHex(COLOR_SCATTER_ARC_STEADY, COLOR_SCATTER_ARC_FLASH, effFlash);
 
-  const coneAlpha = computePulseAlpha(0.8, 0.08, 0.06, effFlash, pulse01);
-  const arcAlpha = computePulseAlpha(0.84, 0.08, 0.06, effFlash, pulse01);
+  const coneAlpha = computePulseAlpha(0.88, 0.04, 0.04, effFlash, pulse01);
+  const arcAlpha = computePulseAlpha(0.9, 0.04, 0.04, effFlash, pulse01);
 
   const clampedAimAngle = clamp(aimAngle, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
   const leftAngle = Math.max(MIN_AIM_ANGLE, clampedAimAngle - coneHalfRad);
@@ -1047,8 +1047,8 @@ function drawReturningBladePreview(
     ? outColor
     : lerpColorHex(COLOR_BLADE_RET_STEADY, COLOR_BLADE_RET_FLASH, effFlash);
 
-  const outAlpha = computePulseAlpha(0.78, 0.08, 0.06, effFlash, pulse01);
-  const retAlpha = computePulseAlpha(0.82, 0.08, 0.08, effFlash, pulse01);
+  const outAlpha = computePulseAlpha(0.88, 0.04, 0.04, effFlash, pulse01);
+  const retAlpha = computePulseAlpha(0.9, 0.04, 0.04, effFlash, pulse01);
 
   // 1. Apex turnaround diamond bracket centered on clamped apex (clears r=10px reticle >=11.8px & r=18px overheat ring >=20.5px)
   const d = overheated ? 31 : 21;
@@ -1313,8 +1313,8 @@ function drawEscalatingLancePreview(
       ? lerpColorHex(COLOR_LANCE_CORE_GOLD_STEADY, COLOR_LANCE_CORE_GOLD_FLASH, effFlash)
       : railColor;
 
-  const railAlpha = computePulseAlpha(0.8, 0.08, 0.08, effFlash, pulse01);
-  const coreAlpha = computePulseAlpha(0.84, 0.08, 0.06, effFlash, pulse01);
+  const railAlpha = computePulseAlpha(0.88, 0.04, 0.04, effFlash, pulse01);
+  const coreAlpha = computePulseAlpha(0.9, 0.04, 0.04, effFlash, pulse01);
 
   clampPointWithinBounds(rawAimX, rawAimY, turretX, turretY, range, minX, maxX, minY, maxCursorY);
   const cursorX = clampedAimX;
@@ -1490,8 +1490,8 @@ function drawPierceSlugPreview(
     ? bracketColor
     : lerpColorHex(COLOR_SLUG_GOLD_STEADY, COLOR_SLUG_GOLD_FLASH, effFlash);
 
-  const bracketAlpha = computePulseAlpha(0.82, 0.08, 0.06, effFlash, pulse01);
-  const chevronAlpha = computePulseAlpha(0.84, 0.08, 0.06, effFlash, pulse01);
+  const bracketAlpha = computePulseAlpha(0.88, 0.04, 0.04, effFlash, pulse01);
+  const chevronAlpha = computePulseAlpha(0.9, 0.04, 0.04, effFlash, pulse01);
 
   // 1. Heavy railgun twin bracket reticle ([ ]) clear of r=10px crosshair & r=18px overheat cooldown ring
   const lateral = overheated ? 25 : 19;
@@ -1730,7 +1730,7 @@ function drawRapidStreamPreview(
   }
 
   const color = lerpColorHex(steadyColor, flashColor, effFlash);
-  const alpha = computePulseAlpha(0.78, 0.1, 0.08, effFlash, pulse01);
+  const alpha = computePulseAlpha(0.88, 0.04, 0.04, effFlash, pulse01);
 
   // Left & right dynamic bloom bracket ticks (clamped inside road guardrails with 11px vertex pad so zero stroke
   // pixel protrudes past guardrails, and suppressed on the clipped wall side whenever clamping would enter the

@@ -89,6 +89,8 @@ import {
 } from './turretShowcase.ts';
 import {
   ASHLING_DEBUT_CLEAR_Y,
+  ASH_WARDER_FLASH_TEAL_HEX,
+  ASH_WARDER_STEADY_TEAL_HEX,
   AshlingAuraCollapsePool,
   AshlingDebutBannerController,
   AshlingShieldShatterPool,
@@ -3260,6 +3262,7 @@ export class AshtideScene extends Phaser.Scene {
   private touchSettlementPressedTargetId: 'cta' | 'restart' | null = null;
   private readonly armoryPressedRectScratch = { x: 0, y: 0, w: 0, h: 0 };
   private readonly activePointerIds = new Set<number>();
+  private readonly activeDomPointerIds = new Set<number>();
   private readonly touchIdentifierToPointerId = new Map<number, number>();
   private pendingWindowCancelDedupeCount = 0;
   private lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
@@ -6107,7 +6110,7 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       // Tokenize keeping ASCII runs (e.g. "1.12x", "+30%", "-1", "12°") atomic while allowing CJK wraps
-      const rawTokens = paragraph.match(/[A-Za-z0-9+\-.%°]+| |./g) ?? [paragraph];
+      const rawTokens = paragraph.match(/[A-Za-z0-9+\-.%°]+| |./gu) ?? [paragraph];
       const tokens: string[] = [];
       for (let i = 0; i < rawTokens.length; i += 1) {
         const tok = rawTokens[i]!;
@@ -6446,6 +6449,7 @@ export class AshtideScene extends Phaser.Scene {
     this.pillPointerCaptured = false;
     this.clearPendingTouchModalTaps();
     this.activePointerIds.clear();
+    this.activeDomPointerIds.clear();
     this.touchIdentifierToPointerId.clear();
     this.pendingWindowCancelDedupeCount = 0;
     this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
@@ -7161,6 +7165,7 @@ export class AshtideScene extends Phaser.Scene {
               } else if (
                 !isTouchTapWithinThreshold(this.touchArmoryDownX, this.touchArmoryDownY, lx, ly)
               ) {
+                this.touchArmoryDownPointerId = null;
                 this.touchArmoryDownTargetId = null;
                 this.touchArmoryPressedTargetId = null;
               } else {
@@ -7188,6 +7193,7 @@ export class AshtideScene extends Phaser.Scene {
           } else if (
             !isTouchTapWithinThreshold(this.touchArmoryDownX, this.touchArmoryDownY, lx, ly)
           ) {
+            this.touchArmoryDownPointerId = null;
             this.touchArmoryDownTargetId = null;
             this.touchArmoryPressedTargetId = null;
           } else {
@@ -7480,6 +7486,15 @@ export class AshtideScene extends Phaser.Scene {
         this.activePointerIds.clear();
       }
       this.activePointerIds.add(pointerId);
+      if (!wasTouch) {
+        const domPid = (pointer.event as { readonly pointerId?: number } | undefined)?.pointerId;
+        if (typeof domPid === 'number' && Number.isFinite(domPid)) {
+          if (this.activeDomPointerIds.size >= 32) {
+            this.activeDomPointerIds.clear();
+          }
+          this.activeDomPointerIds.add(domPid);
+        }
+      }
       if (wasTouch && touchId !== null) {
         this.removeTouchIdentifierMapping(pointerId, null);
         if (this.touchIdentifierToPointerId.size >= 32) {
@@ -7891,6 +7906,12 @@ export class AshtideScene extends Phaser.Scene {
       if (!wasTouch && isTouchOwnedPointerId(pointerId)) {
         return;
       }
+      if (!wasTouch) {
+        const domPid = (pointer.event as { readonly pointerId?: number } | undefined)?.pointerId;
+        if (typeof domPid === 'number' && Number.isFinite(domPid)) {
+          this.activeDomPointerIds.delete(domPid);
+        }
+      }
       const wasKnownActive = this.activePointerIds.delete(pointerId);
       if (
         !wasTouch &&
@@ -8167,6 +8188,12 @@ export class AshtideScene extends Phaser.Scene {
       if (!wasTouch && isTouchOwnedPointerId(pointerId)) {
         return;
       }
+      if (!wasTouch) {
+        const domPid = (pointer.event as { readonly pointerId?: number } | undefined)?.pointerId;
+        if (typeof domPid === 'number' && Number.isFinite(domPid)) {
+          this.activeDomPointerIds.delete(domPid);
+        }
+      }
       const wasKnownActive = this.activePointerIds.delete(pointerId);
       if (!wasTouch && this.touchTracker.isTouchModeActive() && !wasKnownActive && !wasSuppressed) {
         return;
@@ -8226,6 +8253,7 @@ export class AshtideScene extends Phaser.Scene {
       this.suppressLeftFireUntilRelease = false;
       this.clearPendingTouchModalTaps();
       this.activePointerIds.clear();
+      this.activeDomPointerIds.clear();
       this.touchIdentifierToPointerId.clear();
       this.pendingWindowCancelDedupeCount = 0;
       this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
@@ -8264,6 +8292,7 @@ export class AshtideScene extends Phaser.Scene {
         this.leftClickBuffered = false;
         this.pillPointerCaptured = false;
         this.suppressLeftFireUntilRelease = false;
+        this.activeDomPointerIds.clear();
       }
     };
     const handleWindowTouchCancel = (event?: Event): void => {
@@ -8417,15 +8446,21 @@ export class AshtideScene extends Phaser.Scene {
         if ((pType === 'mouse' || pType === 'pen') && isTouchOwnedPointerId(rawId)) {
           return;
         }
+        const matchedDomId =
+          pType === 'mouse' || pType === 'pen' ? this.activeDomPointerIds.delete(rawId) : false;
         if (
           (pType === 'mouse' || pType === 'pen') &&
+          !matchedDomId &&
           !this.activePointerIds.has(rawId) &&
           !isTouchOwnedPointerId(rawId) &&
           !this.touchTracker.isPointerSuppressed(rawId) &&
           !this.touchTracker.isUiPointerCaptured(rawId) &&
           this.touchTracker.getAimPointerId() !== rawId &&
           this.touchTracker.getCoolPointerId() !== rawId &&
-          (this.touchTracker.isTouchModeActive() || hasPendingTouchTap())
+          (this.touchTracker.isTouchModeActive() ||
+            hasPendingTouchTap() ||
+            this.activeDomPointerIds.size > 0 ||
+            (pType === 'pen' && this.activePointerIds.size > 0))
         ) {
           return;
         }
@@ -8490,9 +8525,17 @@ export class AshtideScene extends Phaser.Scene {
           matchedSettlement ||
           matchedTracker ||
           trackerChanged ||
-          wasKnownActive
+          wasKnownActive ||
+          matchedDomId
         ) {
           this.removeTouchIdentifierMapping(rawId, null);
+          if (matchedDomId && !wasKnownActive && this.activeDomPointerIds.size > 0) {
+            return;
+          }
+          if (matchedDomId && !wasKnownActive && !isTouchOwnedPointerId(0)) {
+            this.activePointerIds.delete(0);
+            this.touchTracker.onPointerCancel(0, nowMs);
+          }
           if (this.touchTracker.isAimPointerActive()) {
             const pt = this.touchTracker.getLastAimPoint();
             this.aimX = pt.x;
@@ -8661,23 +8704,46 @@ export class AshtideScene extends Phaser.Scene {
         this.wheelDeltaAccum = 0;
       }
     };
+    const handleCanvasDomPointerDown = (event: Event): void => {
+      const pe = event as { readonly pointerType?: string; readonly pointerId?: number };
+      if (
+        (pe.pointerType === 'mouse' || pe.pointerType === 'pen') &&
+        typeof pe.pointerId === 'number' &&
+        Number.isFinite(pe.pointerId)
+      ) {
+        if (this.activeDomPointerIds.size >= 32) {
+          this.activeDomPointerIds.clear();
+        }
+        this.activeDomPointerIds.add(pe.pointerId);
+      }
+    };
+    const handleWindowDomPointerUp = (event: Event): void => {
+      const pe = event as { readonly pointerId?: number };
+      if (typeof pe.pointerId === 'number' && Number.isFinite(pe.pointerId)) {
+        this.activeDomPointerIds.delete(pe.pointerId);
+      }
+    };
     const canvas = this.game?.canvas ?? null;
     window.addEventListener('blur', handleBlur);
     window.addEventListener('storage', handleWindowStorage);
+    window.addEventListener('pointerup', handleWindowDomPointerUp, { passive: true });
     window.addEventListener('pointercancel', handleWindowPointerCancel);
     window.addEventListener('touchcancel', handleWindowTouchCancel);
     window.addEventListener('keydown', handleAudioUnlock);
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    canvas?.addEventListener('pointerdown', handleCanvasDomPointerDown, { passive: true });
     canvas?.addEventListener('contextmenu', handleContextMenu);
     canvas?.addEventListener('wheel', handleWheel, { passive: false });
 
     this.cleanupInputListeners = () => {
       window.removeEventListener('blur', handleBlur);
       window.removeEventListener('storage', handleWindowStorage);
+      window.removeEventListener('pointerup', handleWindowDomPointerUp);
       window.removeEventListener('pointercancel', handleWindowPointerCancel);
       window.removeEventListener('touchcancel', handleWindowTouchCancel);
       window.removeEventListener('keydown', handleAudioUnlock);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      canvas?.removeEventListener('pointerdown', handleCanvasDomPointerDown);
       canvas?.removeEventListener('contextmenu', handleContextMenu);
       canvas?.removeEventListener('wheel', handleWheel);
 
@@ -8726,6 +8792,7 @@ export class AshtideScene extends Phaser.Scene {
       this.pillPointerCaptured = false;
       this.clearPendingTouchModalTaps();
       this.activePointerIds.clear();
+      this.activeDomPointerIds.clear();
       this.touchIdentifierToPointerId.clear();
       this.pendingWindowCancelDedupeCount = 0;
       this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
@@ -9324,6 +9391,7 @@ export class AshtideScene extends Phaser.Scene {
     this.clearPendingTouchModalTaps();
     if (!preserveSuppressedPointers) {
       this.activePointerIds.clear();
+      this.activeDomPointerIds.clear();
       this.touchIdentifierToPointerId.clear();
       this.pendingWindowCancelDedupeCount = 0;
       this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
@@ -20120,8 +20188,8 @@ export class AshtideScene extends Phaser.Scene {
           ? 0x94a3b8
           : asher.kind === 'ash-warder'
             ? asherFlashIntensity > 0
-              ? lerpColor(0x38a89d, 0x2dd4bf, asherFlashIntensity)
-              : 0x38a89d
+              ? lerpColor(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, asherFlashIntensity)
+              : ASH_WARDER_STEADY_TEAL_HEX
             : asher.kind === 'scorch-hexer'
             ? asherFlashIntensity > 0
               ? lerpColor(0xd99226, 0xfb923c, asherFlashIntensity)
@@ -20200,8 +20268,8 @@ export class AshtideScene extends Phaser.Scene {
         if (isAshWarderLod && lodStyle.isBulwark) {
           const emitColor =
             asherFlashIntensity > 0
-              ? lerpColor(0x38a89d, 0x2dd4bf, asherFlashIntensity)
-              : 0x38a89d;
+              ? lerpColor(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, asherFlashIntensity)
+              : ASH_WARDER_STEADY_TEAL_HEX;
           const emitAlpha = 0.85 + 0.12 * asherFlashIntensity;
           const emitR = Math.max(2.6, r * 0.24);
           const emitCy = cy - r * 0.16;
@@ -20320,8 +20388,8 @@ export class AshtideScene extends Phaser.Scene {
         const chevY = cy - (r + 1.8) * 0.82 - 5.5;
         const chevColor = isWarderSource
           ? asherFlashIntensity > 0
-            ? lerpColor(0x38a89d, 0x2dd4bf, asherFlashIntensity)
-            : 0x38a89d
+            ? lerpColor(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, asherFlashIntensity)
+            : ASH_WARDER_STEADY_TEAL_HEX
           : bTone.memberRimColor;
         const chevAlpha = isWarderSource
           ? 0.88 + 0.12 * asherFlashIntensity
@@ -22451,7 +22519,7 @@ export class AshtideScene extends Phaser.Scene {
         const isAshWarder = asher.kind === 'ash-warder';
         const shieldGlowColor = isAshWarder
           ? asherFlashIntensity > 0
-            ? lerpColor(0x2ea89a, 0x2dd4bf, asherFlashIntensity)
+            ? lerpColor(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, asherFlashIntensity)
             : 0x2ea89a
           : 0x38bdf8;
         const shieldGlowAlpha = isAshWarder
@@ -22461,8 +22529,8 @@ export class AshtideScene extends Phaser.Scene {
             : 0.3;
         const shieldRimColor = isAshWarder
           ? asherFlashIntensity > 0
-            ? lerpColor(0x38a89d, 0x2dd4bf, asherFlashIntensity)
-            : 0x38a89d
+            ? lerpColor(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, asherFlashIntensity)
+            : ASH_WARDER_STEADY_TEAL_HEX
           : !flashVisible
             ? 0x5ea3cc
             : 0x7dd3fc;
@@ -22509,8 +22577,8 @@ export class AshtideScene extends Phaser.Scene {
       const isWarderSource = bulwarkProtectionSource === 2;
       const rimColor = isWarderSource
         ? asherFlashIntensity > 0
-          ? lerpColor(0x38a89d, 0x2dd4bf, asherFlashIntensity)
-          : 0x38a89d
+          ? lerpColor(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, asherFlashIntensity)
+          : ASH_WARDER_STEADY_TEAL_HEX
         : bTone.memberRimColor;
       const rimAlpha = isWarderSource
         ? 0.88 + 0.12 * asherFlashIntensity
@@ -22810,8 +22878,8 @@ export class AshtideScene extends Phaser.Scene {
       const isAshWarderShieldBar = asher.kind === 'ash-warder';
       const shBorderColor = isAshWarderShieldBar
         ? asherFlashIntensity > 0
-          ? lerpColor(0x38a89d, 0x2dd4bf, asherFlashIntensity)
-          : 0x38a89d
+          ? lerpColor(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, asherFlashIntensity)
+          : ASH_WARDER_STEADY_TEAL_HEX
         : asherFlashIntensity > 0
           ? lerpColor(0x5ea3cc, 0x7dd3fc, asherFlashIntensity)
           : 0x5ea3cc;

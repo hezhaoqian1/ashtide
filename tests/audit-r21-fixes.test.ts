@@ -266,9 +266,9 @@ describe('R21 Read-Only 5-Class Audit Fixes (RED -> GREEN)', () => {
     const gShot1 = new BoundsRecorder();
     drawTurretAimPreview(gShot1, { ...baseBladeInput, shotsFired: 1 });
 
-    // Hot return-flank color in steady state is 0xf2a33c
-    const ret0 = gShot0.boundsForColor(0xf2a33c);
-    const ret1 = gShot1.boundsForColor(0xf2a33c);
+    // Hot return-flank color in steady state is 0xfccf58
+    const ret0 = gShot0.boundsForColor(0xfccf58);
+    const ret1 = gShot1.boundsForColor(0xfccf58);
     expect(ret0.count).toBeGreaterThan(0);
     expect(ret1.count).toBeGreaterThan(0);
     // Shot 0 bows LEFT (perpX = -chordY/chordLen = -1, flankSign = +1 -> x < 270)
@@ -277,8 +277,8 @@ describe('R21 Read-Only 5-Class Audit Fixes (RED -> GREEN)', () => {
     expect(ret1.centerX).toBeGreaterThan(276);
 
     // Exact sim curvature: peakArc = Math.min(26 * 0.85, 24) = 22.1 (NOT 26 * 0.95 = 24.7)
-    // Dash i=3 (t0=0.434, t1=0.502) is triangles [6, 7] of the 0xf2a33c return-flank color (before chevron wings)
-    const ret0Tris = gShot0.triangles.filter((t) => t.color === 0xf2a33c);
+    // Dash i=3 (t0=0.434, t1=0.502) is triangles [6, 7] of the 0xfccf58 return-flank color (before chevron wings)
+    const ret0Tris = gShot0.triangles.filter((t) => t.color === 0xfccf58);
     const midDashX =
       (ret0Tris[6]!.x0 + ret0Tris[6]!.x1 + ret0Tris[6]!.x2 + ret0Tris[7]!.x0 + ret0Tris[7]!.x1 + ret0Tris[7]!.x2) / 6;
     const expectedPeakArc = Math.min((bladeSpec.blastRadius ?? 26) * 0.85, 24);
@@ -294,7 +294,7 @@ describe('R21 Read-Only 5-Class Audit Fixes (RED -> GREEN)', () => {
       aimY: 400,
       shotsFired: 0,
     });
-    const edgeTris = gEdge.triangles.filter((t) => t.color === 0xf2a33c);
+    const edgeTris = gEdge.triangles.filter((t) => t.color === 0xfccf58);
     const edgeMidDashX =
       (edgeTris[6]!.x0 + edgeTris[6]!.x1 + edgeTris[6]!.x2 + edgeTris[7]!.x0 + edgeTris[7]!.x1 + edgeTris[7]!.x2) / 6;
     expect(edgeMidDashX).toBeGreaterThanOrEqual(50 + 14.3 - 0.5);

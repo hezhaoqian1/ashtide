@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ONBOARDING_PROGRESS, OnboardingFlowController } from '../src/game/onboardingFlow.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
+  ASH_WARDER_FLASH_TEAL_HEX,
+  ASH_WARDER_STEADY_TEAL_HEX,
   DEFAULT_ACCESSIBILITY,
   HEAT_SPIT_FLASH_BOLT_COLOR,
   HEAT_SPIT_NON_FLASH_BOLT_COLOR,
@@ -1470,8 +1472,8 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
         t.color === 0x67e8f9 ||
         t.color === 0x38bdf8 ||
         t.color === 0x5ea3cc ||
-        t.color === 0x38a89d ||
-        t.color === 0x2dd4bf,
+        t.color === ASH_WARDER_STEADY_TEAL_HEX ||
+        t.color === ASH_WARDER_FLASH_TEAL_HEX,
     );
     expect(bulwarkTris.length, 'swarm_lod bulwark chevron rendered').toBeGreaterThan(0);
     for (const tri of bulwarkTris) {

@@ -6,12 +6,24 @@ import { TURRET_DELIVERIES, type TurretDelivery } from '../src/data/types.ts';
 import {
   TURRET_AIM_PREVIEW_PULSE_HZ,
   TURRET_VISUALS_ASPHALT_HEX,
+  drawBurnZone,
+  drawDeliveryProjectile,
   drawTurretAimPreview,
+  resolveBurnZoneVisualTone,
   type GraphicsLike,
   type TurretAimPreviewInput,
 } from '../src/render/index.ts';
 
 const ASPHALT_HEX = TURRET_VISUALS_ASPHALT_HEX; // 0x25282f
+const CENTERLINE_HEX = 0x685434;
+const BULWARK_2X_OFF_HEX = 0x33485a;
+const BULWARK_2X_ON_HEX = 0x416674;
+const UNBACKED_AUDIT_SURFACES = [
+  { label: '#25282f', hex: ASPHALT_HEX },
+  { label: '#685434', hex: CENTERLINE_HEX },
+  { label: '#33485a', hex: BULWARK_2X_OFF_HEX },
+  { label: '#416674', hex: BULWARK_2X_ON_HEX },
+] as const;
 
 // ---------------------------------------------------------------------------
 // WCAG 1.4.11 & Relative Luminance Helpers
@@ -55,6 +67,19 @@ function blendedLuminance(fgHex: number, alpha: number, bgHex = ASPHALT_HEX): nu
 
 function blendedContrastRatio(fgHex: number, alpha: number, bgHex = ASPHALT_HEX): number {
   return wcagContrastRatio(blendOverBg(fgHex, alpha, bgHex), bgHex);
+}
+
+function blendedContrastRatioFloat(fgHex: number, alpha: number, bgHex = ASPHALT_HEX): number {
+  const a = Math.max(0, Math.min(1, alpha));
+  const fr = ((fgHex >>> 16) & 0xff) * a + ((bgHex >>> 16) & 0xff) * (1 - a);
+  const fg = ((fgHex >>> 8) & 0xff) * a + ((bgHex >>> 8) & 0xff) * (1 - a);
+  const fb = (fgHex & 0xff) * a + (bgHex & 0xff) * (1 - a);
+  const lFg =
+    0.2126 * srgbChannelToLinear(fr) +
+    0.7152 * srgbChannelToLinear(fg) +
+    0.0722 * srgbChannelToLinear(fb);
+  const lBg = relativeLuminance(bgHex);
+  return (Math.max(lFg, lBg) + 0.05) / (Math.min(lFg, lBg) + 0.05);
 }
 
 // ---------------------------------------------------------------------------
@@ -316,12 +341,29 @@ describe('Turret Aim Preview & Reticle Feel Renderer', () => {
             expect(g.triangles.length).toBeGreaterThanOrEqual(4);
             g.assertAllFinite();
 
-            // Every single drawn fillStyle & triangle MUST satisfy WCAG 1.4.11 (>= 3.0:1 over #25282f)
-            for (const fs of g.fillStyles) {
-              expect(blendedContrastRatio(fs.color, fs.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
-            }
-            for (const tri of g.triangles) {
-              expect(blendedContrastRatio(tri.color, tri.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+            // Every single drawn fillStyle & triangle MUST satisfy WCAG 1.4.11 (>= 3.05:1 float & 8-bit)
+            // over asphalt #25282f, highway centerline #685434, 2x Bulwark OFF #33485a, and 2x Bulwark ON #416674.
+            for (const surf of UNBACKED_AUDIT_SURFACES) {
+              for (const fs of g.fillStyles) {
+                expect(
+                  blendedContrastRatioFloat(fs.color, fs.alpha, surf.hex),
+                  `${delivery} fillStyle 0x${fs.color.toString(16)}@${fs.alpha} over ${surf.label} (float)`,
+                ).toBeGreaterThanOrEqual(3.05);
+                expect(
+                  blendedContrastRatio(fs.color, fs.alpha, surf.hex),
+                  `${delivery} fillStyle 0x${fs.color.toString(16)}@${fs.alpha} over ${surf.label} (8-bit)`,
+                ).toBeGreaterThanOrEqual(3.05);
+              }
+              for (const tri of g.triangles) {
+                expect(
+                  blendedContrastRatioFloat(tri.color, tri.alpha, surf.hex),
+                  `${delivery} tri 0x${tri.color.toString(16)}@${tri.alpha} over ${surf.label} (float)`,
+                ).toBeGreaterThanOrEqual(3.05);
+                expect(
+                  blendedContrastRatio(tri.color, tri.alpha, surf.hex),
+                  `${delivery} tri 0x${tri.color.toString(16)}@${tri.alpha} over ${surf.label} (8-bit)`,
+                ).toBeGreaterThanOrEqual(3.05);
+              }
             }
           }
 
@@ -337,6 +379,102 @@ describe('Turret Aim Preview & Reticle Feel Renderer', () => {
           expect(s50.max).toBeLessThanOrEqual(s100.max + 1e-6);
         }
       }
+    }
+  });
+
+  it('satisfies WCAG 1.4.11 (>= 3.05:1 float & 8-bit) over #685434, #33485a, and #416674 for all unbacked steady projectile wakes, mortar reticles & burn-zone rim/flecks', () => {
+    const wakeCases = [
+      {
+        label: 'escalating_lance (piercedCount=0)',
+        proj: { x: 270, y: 420, vx: 0, vy: -960, radius: 5, delivery: 'escalating_lance' as const, piercedCount: 0 },
+      },
+      {
+        label: 'escalating_lance (piercedCount=2)',
+        proj: { x: 270, y: 420, vx: 0, vy: -960, radius: 5, delivery: 'escalating_lance' as const, piercedCount: 2 },
+      },
+      {
+        label: 'escalating_lance (piercedCount=5)',
+        proj: { x: 270, y: 420, vx: 0, vy: -960, radius: 5, delivery: 'escalating_lance' as const, piercedCount: 5 },
+      },
+      {
+        label: 'returning_blade (outbound)',
+        proj: { x: 270, y: 420, vx: 0, vy: -420, radius: 10, delivery: 'returning_blade' as const, bladePhase: 'outbound' as const },
+      },
+      {
+        label: 'returning_blade (hover)',
+        proj: { x: 270, y: 420, vx: 0, vy: 0, radius: 10, delivery: 'returning_blade' as const, bladePhase: 'hover' as const },
+      },
+      {
+        label: 'returning_blade (return)',
+        proj: { x: 270, y: 420, vx: 0, vy: 420, radius: 10, delivery: 'returning_blade' as const, bladePhase: 'return' as const },
+      },
+      {
+        label: 'breach_scatter (buckshot wake)',
+        proj: { x: 270, y: 420, vx: 0, vy: -760, radius: 5, delivery: 'breach_scatter' as const },
+      },
+      {
+        label: 'rapid_stream (normal)',
+        proj: { x: 270, y: 420, vx: 0, vy: -880, radius: 4, delivery: 'rapid_stream' as const, inRedline: false },
+      },
+      {
+        label: 'rapid_stream (redline)',
+        proj: { x: 270, y: 420, vx: 0, vy: -880, radius: 4, delivery: 'rapid_stream' as const, inRedline: true },
+      },
+      {
+        label: 'pierce_slug (molten wake)',
+        proj: { x: 270, y: 420, vx: 0, vy: -920, radius: 6, delivery: 'pierce_slug' as const },
+      },
+      {
+        label: 'delayed_mortar (reticles)',
+        proj: {
+          x: 270,
+          y: 420,
+          vx: 0,
+          vy: -300,
+          radius: 7,
+          delivery: 'delayed_mortar' as const,
+          targetX: 270,
+          targetY: 340,
+          blastRadius: 68,
+          fuseProgress: 0.4,
+        },
+      },
+    ] as const;
+
+    for (const c of wakeCases) {
+      const g = new RecordingGraphics();
+      drawDeliveryProjectile(g, c.proj, false, 0, 250);
+      expect(g.forbiddenCalls).toEqual([]);
+      expect(g.strokePathCalls).toBe(0);
+      expect(g.triangles.length).toBeGreaterThan(0);
+
+      const styles =
+        c.proj.delivery === 'delayed_mortar' ? [g.fillStyles[0]!, g.fillStyles[1]!] : [g.triangles[0]!];
+      for (const st of styles) {
+        for (const surf of UNBACKED_AUDIT_SURFACES) {
+          expect(
+            blendedContrastRatioFloat(st.color, st.alpha, surf.hex),
+            `${c.label} 0x${st.color.toString(16)}@${st.alpha} over ${surf.label} (float)`,
+          ).toBeGreaterThanOrEqual(3.05);
+          expect(
+            blendedContrastRatio(st.color, st.alpha, surf.hex),
+            `${c.label} 0x${st.color.toString(16)}@${st.alpha} over ${surf.label} (8-bit)`,
+          ).toBeGreaterThanOrEqual(3.05);
+        }
+      }
+    }
+
+    // drawBurnZone rim & rising flecks steady contrast
+    const burnTone = resolveBurnZoneVisualTone(100, 156, false, 0, 0);
+    const gBurn = new RecordingGraphics();
+    drawBurnZone(gBurn, { x: 270, y: 380, radius: 70, remainingTicks: 100, maxTicks: 156 }, false, 0, 0);
+    expect(gBurn.forbiddenCalls).toEqual([]);
+    expect(gBurn.strokePathCalls).toBe(0);
+    for (const surf of UNBACKED_AUDIT_SURFACES) {
+      expect(blendedContrastRatioFloat(burnTone.rimColor, burnTone.rimAlpha, surf.hex)).toBeGreaterThanOrEqual(3.05);
+      expect(blendedContrastRatio(burnTone.rimColor, burnTone.rimAlpha, surf.hex)).toBeGreaterThanOrEqual(3.05);
+      expect(blendedContrastRatioFloat(burnTone.fleckColor, burnTone.fleckAlpha, surf.hex)).toBeGreaterThanOrEqual(3.05);
+      expect(blendedContrastRatio(burnTone.fleckColor, burnTone.fleckAlpha, surf.hex)).toBeGreaterThanOrEqual(3.05);
     }
   });
 
