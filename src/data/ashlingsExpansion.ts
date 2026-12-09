@@ -1002,10 +1002,14 @@ const AFFIX_BASTION: AshlingEliteAffixDef = {
 const AFFIX_FISSION: AshlingEliteAffixDef = {
   id: 'fission',
   name: '裂核',
-  cue: '1.2×护盾 · 击杀再裂1掠灰疾足，留余量清尾',
+  cue: '1.2×护盾/附生薄盾(30%减伤)·击杀裂1掠灰疾足',
   minTide: 11,
   hpMultiplier: 1.25,
   shieldMultiplier: 1.2,
+  grantShieldHpRatio: 0.45,
+  grantShieldMin: 14,
+  shieldDamageReductionFloor: 0.3,
+  kbResistFloor: 0.35,
   deathSpawnId: 'cinder-dart',
   deathSpawnCount: 1,
   rewardFloor: 7,
@@ -1089,7 +1093,7 @@ const FLARE_SKITTER_SURGE_VARIANT: AshlingEliteVariantDef = {
   affixId: 'surge',
   name: '疾袭·燃爆疾虫',
   debutTide: 11,
-  cue: '疾袭精英 · 提速22%且35%抗击退，触线自爆+10炮热，优先拦截',
+  cue: '提速22%且35%抗击退·触线自爆+10炮热，优先拦截',
 };
 
 const ASH_WARDER_SURGE: AshlingEliteVariantDef = {
@@ -1152,7 +1156,7 @@ const EMBER_SPITTER_FISSION_VARIANT: AshlingEliteVariantDef = {
   affixId: 'fission',
   name: '裂核·烬喉远吐',
   debutTide: 11,
-  cue: '生命+25%远吐·击杀侧裂1只掠灰疾足，留弹补清',
+  cue: '附生30%减伤薄盾且35%抗击退·击杀侧裂1掠灰疾足',
 };
 
 const ASH_DRAGGER_BASTION_VARIANT: AshlingEliteVariantDef = {
@@ -1170,7 +1174,7 @@ const ASH_MITE_FISSION_VARIANT: AshlingEliteVariantDef = {
   affixId: 'fission',
   name: '裂核·裂灰幼体',
   debutTide: 11,
-  cue: '生命+25%幼体·击杀侧裂1只掠灰疾足，留弹补清',
+  cue: '附生30%减伤14薄盾且35%抗击退·击杀侧裂1掠灰疾足',
 };
 
 /**
