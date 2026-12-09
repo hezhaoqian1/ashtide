@@ -1,0 +1,2037 @@
+/// <reference path="./node-env.d.ts" />
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  DEFAULT_VERIFY_PORT,
+  DEFAULT_VERIFY_SUBPATH,
+  findLatestReleaseZip,
+  normalizeVerifySubpath,
+  resolveChromeExecutable,
+  startStaticReleaseServer,
+} from './verify.ts';
+import { extractZipSafe } from './zip.ts';
+
+export const DEFAULT_BENCH_DIR = 'dist';
+export const DEFAULT_BENCH_RUNS = 5;
+export const MIN_BENCH_RUNS = 1;
+export const MAX_BENCH_RUNS = 15;
+export const DEFAULT_BENCH_PORT = DEFAULT_VERIFY_PORT;
+export const DEFAULT_BENCH_SUBPATH = DEFAULT_VERIFY_SUBPATH;
+export const DEFAULT_BENCH_ROUTE: BenchRouteKind = 'root';
+export const DEFAULT_BENCH_THROTTLE: ThrottlePresetName = 'none';
+export const DEFAULT_BENCH_RENDERER: BenchRendererMode = 'auto';
+export const BENCH_VIEWPORT_WIDTH = 1280;
+export const BENCH_VIEWPORT_HEIGHT = 720;
+
+const DEVTOOLS_ENDPOINT_REGEX =
+  /DevTools listening on ws:\/\/(127\.0\.0\.1|localhost|\[::1\]):(\d+)\//;
+export const MAX_CHROME_STDERR_CHARS = 16_384;
+export const DEVTOOLS_SCAN_WINDOW_CHARS = 2_048;
+const BENCH_SEED_QUERY = '?seed=20261207';
+
+export interface BenchDevToolsEndpoint {
+  readonly host: string;
+  readonly port: number;
+}
+
+export interface BenchCliErrorPayload {
+  readonly schemaVersion: 1;
+  readonly ok: false;
+  readonly timestampIso: string;
+  readonly errors: readonly string[];
+}
+
+export function parseBenchDevToolsEndpoint(text: string): BenchDevToolsEndpoint | null {
+  const re = new RegExp(DEVTOOLS_ENDPOINT_REGEX.source, 'g');
+  let match = re.exec(text);
+  while (match !== null) {
+    if (match[1] !== undefined && match[2] !== undefined) {
+      const port = Number(match[2]);
+      if (Number.isInteger(port) && port >= 1 && port <= 65_535) {
+        return { host: match[1], port };
+      }
+    }
+    match = re.exec(text);
+  }
+  return null;
+}
+
+export class ChromeStderrDevToolsTracker {
+  private readonly maxStderrChars: number;
+  private readonly scanWindowChars: number;
+  private stderrTail = '';
+  private scanWindow = '';
+  private detectedEndpoint: BenchDevToolsEndpoint | null = null;
+
+  public constructor(
+    maxStderrChars = MAX_CHROME_STDERR_CHARS,
+    scanWindowChars = DEVTOOLS_SCAN_WINDOW_CHARS,
+  ) {
+    if (!Number.isInteger(maxStderrChars) || maxStderrChars < 1) {
+      throw new Error(
+        `Invalid maxStderrChars=${String(maxStderrChars)}: expected positive integer`,
+      );
+    }
+    if (!Number.isInteger(scanWindowChars) || scanWindowChars < 64) {
+      throw new Error(
+        `Invalid scanWindowChars=${String(scanWindowChars)}: expected integer >= 64`,
+      );
+    }
+    this.maxStderrChars = maxStderrChars;
+    this.scanWindowChars = scanWindowChars;
+  }
+
+  public push(chunkText: string): BenchDevToolsEndpoint | null {
+    if (chunkText.length === 0) {
+      return this.detectedEndpoint;
+    }
+
+    if (chunkText.length >= this.maxStderrChars) {
+      this.stderrTail = chunkText.slice(-this.maxStderrChars);
+    } else {
+      const combinedTail = this.stderrTail + chunkText;
+      this.stderrTail =
+        combinedTail.length > this.maxStderrChars
+          ? combinedTail.slice(-this.maxStderrChars)
+          : combinedTail;
+    }
+
+    if (this.detectedEndpoint === null) {
+      const scanCandidate = this.scanWindow + chunkText;
+      const endpoint = parseBenchDevToolsEndpoint(scanCandidate);
+      if (endpoint !== null) {
+        this.detectedEndpoint = endpoint;
+        this.scanWindow = '';
+      } else {
+        this.scanWindow =
+          scanCandidate.length > this.scanWindowChars
+            ? scanCandidate.slice(-this.scanWindowChars)
+            : scanCandidate;
+      }
+    }
+
+    return this.detectedEndpoint;
+  }
+
+  public getEndpoint(): BenchDevToolsEndpoint | null {
+    return this.detectedEndpoint;
+  }
+
+  public getStderrTail(): string {
+    return this.stderrTail;
+  }
+}
+
+export function isLeakedSameOriginSubpathRequest(
+  reqUrl: string,
+  expectedRoutePrefix: string,
+): boolean {
+  let parsedReq: URL;
+  let parsedExpected: URL;
+  try {
+    parsedReq = new URL(reqUrl);
+    parsedExpected = new URL(expectedRoutePrefix);
+  } catch {
+    return false;
+  }
+  if (
+    (parsedReq.protocol !== 'http:' && parsedReq.protocol !== 'https:') ||
+    (parsedExpected.protocol !== 'http:' && parsedExpected.protocol !== 'https:')
+  ) {
+    return false;
+  }
+  if (parsedReq.origin !== parsedExpected.origin) {
+    return false;
+  }
+  const normalizedPrefixPath = parsedExpected.pathname.endsWith('/')
+    ? parsedExpected.pathname
+    : `${parsedExpected.pathname}/`;
+  return !parsedReq.pathname.startsWith(normalizedPrefixPath);
+}
+
+export type BenchRouteKind = 'root' | 'subpath';
+export type ThrottlePresetName = 'none' | '4g' | 'fast3g';
+export type BenchRendererMode = 'auto' | 'canvas';
+export type BenchRendererKind = 'webgl' | 'canvas' | 'unknown';
+
+export interface CdpNetworkConditions {
+  readonly offline: boolean;
+  readonly latency: number;
+  readonly downloadThroughput: number;
+  readonly uploadThroughput: number;
+}
+
+export interface ThrottlePreset {
+  readonly name: ThrottlePresetName;
+  readonly label: string;
+  readonly cdpConditions: CdpNetworkConditions | null;
+}
+
+const THROTTLE_PRESETS: Readonly<Record<ThrottlePresetName, ThrottlePreset>> = {
+  none: {
+    name: 'none',
+    label: 'None (Unthrottled Local)',
+    cdpConditions: null,
+  },
+  '4g': {
+    name: '4g',
+    label: 'Regular 4G (~10 Mbps, 40ms RTT)',
+    cdpConditions: {
+      offline: false,
+      latency: 40,
+      downloadThroughput: Math.floor((10 * 1024 * 1024) / 8),
+      uploadThroughput: Math.floor((3 * 1024 * 1024) / 8),
+    },
+  },
+  fast3g: {
+    name: 'fast3g',
+    label: 'Fast 3G (1.6 Mbps, 150ms RTT)',
+    cdpConditions: {
+      offline: false,
+      latency: 150,
+      downloadThroughput: Math.floor((1.6 * 1024 * 1024) / 8),
+      uploadThroughput: Math.floor((750 * 1024) / 8),
+    },
+  },
+};
+
+export interface NumericSummary {
+  readonly count: number;
+  readonly median: number;
+  readonly min: number;
+  readonly max: number;
+  readonly mean: number;
+}
+
+export interface BenchRunResult {
+  readonly runIndex: number;
+  readonly ok: boolean;
+  readonly firstPaintMs: number | null;
+  readonly fcpMs: number | null;
+  readonly domInteractiveMs: number;
+  readonly domContentLoadedMs: number;
+  readonly loadEventEndMs: number;
+  readonly canvasReadyMs: number;
+  readonly bootShellDismissed: boolean;
+  readonly canvasWidth: number;
+  readonly canvasHeight: number;
+  readonly rendererKind: BenchRendererKind;
+  readonly requestCount: number;
+  readonly jsRequestCount: number;
+  readonly transferBytes: number;
+  readonly encodedBodyBytes: number;
+  readonly decodedBodyBytes: number;
+  readonly consoleErrors: readonly string[];
+  readonly pageErrors: readonly string[];
+  readonly failedRequests: readonly string[];
+  readonly errors: readonly string[];
+}
+
+export interface BenchSummary {
+  readonly totalRuns: number;
+  readonly passedRuns: number;
+  readonly failedRuns: number;
+  readonly firstPaintMs: NumericSummary | null;
+  readonly fcpMs: NumericSummary | null;
+  readonly domInteractiveMs: NumericSummary | null;
+  readonly domContentLoadedMs: NumericSummary | null;
+  readonly loadEventEndMs: NumericSummary | null;
+  readonly canvasReadyMs: NumericSummary | null;
+  readonly requestCount: NumericSummary | null;
+  readonly jsRequestCount: NumericSummary | null;
+  readonly transferBytes: NumericSummary | null;
+  readonly encodedBodyBytes: NumericSummary | null;
+  readonly decodedBodyBytes: NumericSummary | null;
+  readonly totalConsoleErrors: number;
+  readonly totalPageErrors: number;
+  readonly totalFailedRequests: number;
+  readonly bootShellDismissedCount: number;
+  readonly rendererKinds: readonly BenchRendererKind[];
+}
+
+export interface BenchLoadOptions {
+  readonly dirPath?: string;
+  readonly zipPath?: string;
+  readonly runs?: number;
+  readonly port?: number;
+  readonly route?: BenchRouteKind;
+  readonly subpath?: string;
+  readonly throttle?: ThrottlePresetName;
+  readonly renderer?: BenchRendererMode;
+  readonly chromePath?: string;
+  readonly browserTimeoutMs?: number;
+}
+
+export interface BenchLoadReport {
+  readonly schemaVersion: 1;
+  readonly ok: boolean;
+  readonly timestampIso: string;
+  readonly sourceKind: 'dir' | 'zip';
+  readonly sourcePath: string;
+  readonly route: BenchRouteKind;
+  readonly subpath: string;
+  readonly url: string;
+  readonly throttle: ThrottlePreset;
+  readonly renderer: BenchRendererMode;
+  readonly viewport: { readonly width: number; readonly height: number };
+  readonly chromeExecutable: string;
+  readonly runs: readonly BenchRunResult[];
+  readonly summary: BenchSummary;
+  readonly errors: readonly string[];
+}
+
+export interface ParsedBenchCliArgs {
+  readonly help: boolean;
+  readonly json: boolean;
+  readonly dirPath?: string;
+  readonly zipPath?: string;
+  readonly runs: number;
+  readonly port: number;
+  readonly route: BenchRouteKind;
+  readonly subpath: string;
+  readonly throttle: ThrottlePresetName;
+  readonly renderer: BenchRendererMode;
+  readonly chromePath?: string;
+  readonly outPath?: string;
+}
+
+function roundToDecimals(value: number, decimals: number): number {
+  if (decimals <= 0) {
+    const rounded = Math.round(value);
+    return rounded === 0 ? 0 : rounded;
+  }
+  const factor = 10 ** decimals;
+  const rounded = Math.round(value * factor) / factor;
+  return rounded === 0 ? 0 : rounded;
+}
+
+export function computeNumericSummary(
+  values: readonly number[],
+  decimals = 1,
+): NumericSummary | null {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 6) {
+    throw new Error(`Invalid decimals=${String(decimals)}: expected integer in [0, 6]`);
+  }
+
+  const finite: number[] = [];
+  for (let i = 0; i < values.length; i += 1) {
+    const val = values[i]!;
+    if (Number.isFinite(val)) {
+      finite.push(val);
+    }
+  }
+  if (finite.length === 0) {
+    return null;
+  }
+
+  finite.sort((a, b) => a - b);
+
+  const count = finite.length;
+  const minVal = finite[0]!;
+  const maxVal = finite[count - 1]!;
+  const mid = Math.floor(count / 2);
+  const medianVal =
+    count % 2 === 1 ? finite[mid]! : (finite[mid - 1]! + finite[mid]!) / 2;
+
+  let sum = 0;
+  for (let i = 0; i < count; i += 1) {
+    sum += finite[i]!;
+  }
+  const meanVal = sum / count;
+
+  return {
+    count,
+    median: roundToDecimals(medianVal, decimals),
+    min: roundToDecimals(minVal, decimals),
+    max: roundToDecimals(maxVal, decimals),
+    mean: roundToDecimals(meanVal, decimals),
+  };
+}
+
+export function getThrottlePreset(rawName: string): ThrottlePreset {
+  const normalized = rawName.trim().toLowerCase();
+  switch (normalized) {
+    case 'none':
+      return THROTTLE_PRESETS.none;
+    case '4g':
+      return THROTTLE_PRESETS['4g'];
+    case 'fast3g':
+      return THROTTLE_PRESETS.fast3g;
+    default:
+      throw new Error(
+        `Invalid --throttle="${rawName}": expected one of none, 4g, fast3g`,
+      );
+  }
+}
+
+export function summarizeBenchRuns(runs: readonly BenchRunResult[]): BenchSummary {
+  const passed = runs.filter((r) => r.ok);
+  const sample = passed.length > 0 ? passed : runs;
+
+  const fpValues: number[] = [];
+  const fcpValues: number[] = [];
+  const domInteractiveValues: number[] = [];
+  const domContentLoadedValues: number[] = [];
+  const loadEventEndValues: number[] = [];
+  const canvasReadyValues: number[] = [];
+  const requestCountValues: number[] = [];
+  const jsRequestCountValues: number[] = [];
+  const transferBytesValues: number[] = [];
+  const encodedBodyBytesValues: number[] = [];
+  const decodedBodyBytesValues: number[] = [];
+
+  for (let i = 0; i < sample.length; i += 1) {
+    const run = sample[i]!;
+    if (run.firstPaintMs !== null) {
+      fpValues.push(run.firstPaintMs);
+    }
+    if (run.fcpMs !== null) {
+      fcpValues.push(run.fcpMs);
+    }
+    domInteractiveValues.push(run.domInteractiveMs);
+    domContentLoadedValues.push(run.domContentLoadedMs);
+    loadEventEndValues.push(run.loadEventEndMs);
+    canvasReadyValues.push(run.canvasReadyMs);
+    requestCountValues.push(run.requestCount);
+    jsRequestCountValues.push(run.jsRequestCount);
+    transferBytesValues.push(run.transferBytes);
+    encodedBodyBytesValues.push(run.encodedBodyBytes);
+    decodedBodyBytesValues.push(run.decodedBodyBytes);
+  }
+
+  let totalConsoleErrors = 0;
+  let totalPageErrors = 0;
+  let totalFailedRequests = 0;
+  let bootShellDismissedCount = 0;
+  const rendererKindsSet = new Set<BenchRendererKind>();
+
+  for (let i = 0; i < runs.length; i += 1) {
+    const run = runs[i]!;
+    totalConsoleErrors += run.consoleErrors.length;
+    totalPageErrors += run.pageErrors.length;
+    totalFailedRequests += run.failedRequests.length;
+    if (run.bootShellDismissed) {
+      bootShellDismissedCount += 1;
+    }
+    rendererKindsSet.add(run.rendererKind);
+  }
+
+  return {
+    totalRuns: runs.length,
+    passedRuns: passed.length,
+    failedRuns: runs.length - passed.length,
+    firstPaintMs: computeNumericSummary(fpValues, 1),
+    fcpMs: computeNumericSummary(fcpValues, 1),
+    domInteractiveMs: computeNumericSummary(domInteractiveValues, 1),
+    domContentLoadedMs: computeNumericSummary(domContentLoadedValues, 1),
+    loadEventEndMs: computeNumericSummary(loadEventEndValues, 1),
+    canvasReadyMs: computeNumericSummary(canvasReadyValues, 1),
+    requestCount: computeNumericSummary(requestCountValues, 0),
+    jsRequestCount: computeNumericSummary(jsRequestCountValues, 0),
+    transferBytes: computeNumericSummary(transferBytesValues, 0),
+    encodedBodyBytes: computeNumericSummary(encodedBodyBytesValues, 0),
+    decodedBodyBytes: computeNumericSummary(decodedBodyBytesValues, 0),
+    totalConsoleErrors,
+    totalPageErrors,
+    totalFailedRequests,
+    bootShellDismissedCount,
+    rendererKinds: Array.from(rendererKindsSet),
+  };
+}
+
+function killProcessTree(pid: number | undefined): void {
+  if (pid === undefined || !Number.isInteger(pid) || pid <= 0) {
+    return;
+  }
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 10_000,
+    });
+  }
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // Process already exited
+  }
+}
+
+interface CdpMessage {
+  readonly id?: number;
+  readonly result?: Record<string, unknown>;
+  readonly error?: { readonly message?: string; readonly code?: number };
+  readonly method?: string;
+  readonly params?: Record<string, unknown>;
+}
+
+export class BenchCdpClient {
+  private ws: WebSocket | null = null;
+  private nextId = 1;
+  private readonly pending = new Map<
+    number,
+    {
+      readonly resolve: (value: Record<string, unknown>) => void;
+      readonly reject: (err: Error) => void;
+      readonly timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  private readonly listeners = new Map<string, Set<(params: Record<string, unknown>) => void>>();
+
+  public async connect(wsUrl: string, timeoutMs = 10_000): Promise<void> {
+    await new Promise<void>((resolveConnect, rejectConnect) => {
+      const ws = new WebSocket(wsUrl);
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+          rejectConnect(new Error(`Timed out connecting to CDP WebSocket ${wsUrl}`));
+        }
+      }, timeoutMs);
+
+      ws.addEventListener('open', () => {
+        if (settled) {
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        this.ws = ws;
+        resolveConnect();
+      });
+
+      ws.addEventListener('error', () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          rejectConnect(new Error(`CDP WebSocket error connecting to ${wsUrl}`));
+        }
+      });
+
+      ws.addEventListener('close', () => {
+        this.ws = null;
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          rejectConnect(new Error(`CDP WebSocket closed before opening (${wsUrl})`));
+          return;
+        }
+        for (const [id, entry] of this.pending) {
+          clearTimeout(entry.timer);
+          this.pending.delete(id);
+          entry.reject(new Error('CDP WebSocket closed'));
+        }
+      });
+
+      ws.addEventListener('message', (ev: MessageEvent) => {
+        const raw = typeof ev.data === 'string' ? ev.data : String(ev.data);
+        let parsed: CdpMessage;
+        try {
+          parsed = JSON.parse(raw) as CdpMessage;
+        } catch {
+          return;
+        }
+        if (typeof parsed.id === 'number') {
+          const entry = this.pending.get(parsed.id);
+          if (entry === undefined) {
+            return;
+          }
+          this.pending.delete(parsed.id);
+          clearTimeout(entry.timer);
+          if (parsed.error !== undefined) {
+            entry.reject(new Error(parsed.error.message ?? 'Unknown CDP error'));
+          } else {
+            entry.resolve(parsed.result ?? {});
+          }
+          return;
+        }
+        if (typeof parsed.method === 'string') {
+          const set = this.listeners.get(parsed.method);
+          if (set !== undefined) {
+            const params = parsed.params ?? {};
+            for (const fn of set) {
+              fn(params);
+            }
+          }
+        }
+      });
+    });
+  }
+
+  public on(method: string, fn: (params: Record<string, unknown>) => void): void {
+    let set = this.listeners.get(method);
+    if (set === undefined) {
+      set = new Set();
+      this.listeners.set(method, set);
+    }
+    set.add(fn);
+  }
+
+  public send(
+    method: string,
+    params?: Record<string, unknown>,
+    timeoutMs = 15_000,
+  ): Promise<Record<string, unknown>> {
+    const ws = this.ws;
+    if (ws === null || ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error(`CDP socket not open for "${method}"`));
+    }
+    const id = this.nextId;
+    this.nextId += 1;
+
+    return new Promise((resolveCmd, rejectCmd) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        rejectCmd(new Error(`CDP command "${method}" timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+
+      this.pending.set(id, { resolve: resolveCmd, reject: rejectCmd, timer });
+      const payload = params === undefined ? { id, method } : { id, method, params };
+      try {
+        ws.send(JSON.stringify(payload));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        rejectCmd(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  public async evaluate<T>(expression: string, timeoutMs = 15_000): Promise<T | undefined> {
+    const res = await this.send(
+      'Runtime.evaluate',
+      { expression, returnByValue: true, awaitPromise: false },
+      timeoutMs,
+    );
+    if (res['exceptionDetails'] !== undefined) {
+      throw new Error(`Runtime.evaluate exception: ${JSON.stringify(res['exceptionDetails'])}`);
+    }
+    const resultObj = res['result'] as { readonly value?: unknown } | undefined;
+    return resultObj?.value as T | undefined;
+  }
+
+  public close(): void {
+    const ws = this.ws;
+    this.ws = null;
+    for (const [id, entry] of this.pending) {
+      clearTimeout(entry.timer);
+      this.pending.delete(id);
+      entry.reject(new Error('CDP client closed'));
+    }
+    if (ws !== null) {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+async function waitForDevToolsWsUrl(
+  endpoint: BenchDevToolsEndpoint,
+  timeoutMs: number,
+  isProcessExited?: () => boolean,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  const listUrl = `http://${endpoint.host}:${endpoint.port}/json/list`;
+  let lastErr = 'no page target';
+
+  while (Date.now() < deadline) {
+    if (isProcessExited?.() === true) {
+      throw new Error(
+        `Chrome exited before DevTools page target became ready on ${endpoint.host}:${endpoint.port}`,
+      );
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      break;
+    }
+    try {
+      const res = await fetch(listUrl, {
+        signal: AbortSignal.timeout(Math.max(100, Math.min(2_000, remaining))),
+      });
+      if (res.ok) {
+        const targets = (await res.json()) as unknown;
+        if (Array.isArray(targets)) {
+          for (let i = 0; i < targets.length; i += 1) {
+            const candidate = targets[i] as {
+              readonly type?: unknown;
+              readonly webSocketDebuggerUrl?: unknown;
+            };
+            if (
+              candidate?.type === 'page' &&
+              typeof candidate.webSocketDebuggerUrl === 'string' &&
+              candidate.webSocketDebuggerUrl.length > 0
+            ) {
+              return candidate.webSocketDebuggerUrl;
+            }
+          }
+        }
+      } else {
+        lastErr = `HTTP ${res.status}`;
+      }
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : String(err);
+    }
+    const sleepMs = Math.min(100, Math.max(0, deadline - Date.now()));
+    if (sleepMs > 0) {
+      await new Promise<void>((r) => setTimeout(r, sleepMs));
+    }
+  }
+
+  throw new Error(
+    `Timed out waiting for Chrome DevTools page target on ${endpoint.host}:${endpoint.port}: ${lastErr}`,
+  );
+}
+
+function isHttpUrl(url: string): boolean {
+  return /^https?:\/\//i.test(url);
+}
+
+export function recordObservedCdpHttpUrls(
+  eventMethod: 'Network.requestWillBeSent' | 'Network.responseReceived',
+  ev: Record<string, unknown>,
+  observedHttpUrls: Set<string>,
+): void {
+  if (eventMethod === 'Network.requestWillBeSent') {
+    const reqObj = ev['request'] as { readonly url?: unknown } | undefined;
+    const reqUrl = typeof reqObj?.url === 'string' ? reqObj.url : '';
+    if (isHttpUrl(reqUrl)) {
+      observedHttpUrls.add(reqUrl);
+    }
+    const redirectResponse = ev['redirectResponse'] as { readonly url?: unknown } | undefined;
+    const redirectUrl = typeof redirectResponse?.url === 'string' ? redirectResponse.url : '';
+    if (isHttpUrl(redirectUrl)) {
+      observedHttpUrls.add(redirectUrl);
+    }
+    return;
+  }
+  const response = ev['response'] as { readonly url?: unknown } | undefined;
+  const respUrl = typeof response?.url === 'string' ? response.url : '';
+  if (isHttpUrl(respUrl)) {
+    observedHttpUrls.add(respUrl);
+  }
+}
+
+function isJsRequestUrl(url: string): boolean {
+  try {
+    const pathname = new URL(url).pathname.toLowerCase();
+    return pathname.endsWith('.js') || pathname.endsWith('.mjs');
+  } catch {
+    return false;
+  }
+}
+
+function resolveDefaultTimeoutMs(throttle: ThrottlePresetName): number {
+  switch (throttle) {
+    case 'fast3g':
+      return 60_000;
+    case '4g':
+      return 35_000;
+    case 'none':
+      return 25_000;
+  }
+}
+
+interface TrackedNetworkRequest {
+  url: string;
+  status: number;
+  resourceType: string;
+  mimeType: string;
+  encodedDataLength: number;
+}
+
+interface CanvasPollSnapshot {
+  readonly canvasReady: boolean;
+  readonly canvasWidth: number;
+  readonly canvasHeight: number;
+}
+
+interface SettlePollSnapshot {
+  readonly loadComplete: boolean;
+  readonly bootShellDismissed: boolean;
+}
+
+interface FinalMetricsSnapshot {
+  readonly canvasWidth: number;
+  readonly canvasHeight: number;
+  readonly rendererKind: BenchRendererKind;
+  readonly bootShellDismissed: boolean;
+  readonly firstPaintMs: number | null;
+  readonly fcpMs: number | null;
+  readonly domInteractiveMs: number;
+  readonly domContentLoadedMs: number;
+  readonly loadEventEndMs: number;
+  readonly perfRequestCount: number;
+  readonly perfJsRequestCount: number;
+  readonly transferBytes: number;
+  readonly encodedBodyBytes: number;
+  readonly decodedBodyBytes: number;
+}
+
+const CANVAS_POLL_EXPRESSION = `(() => {
+  const canvas = document.querySelector('#app canvas');
+  return {
+    canvasReady: Boolean(canvas && canvas.width > 0 && canvas.height > 0),
+    canvasWidth: canvas ? canvas.width : 0,
+    canvasHeight: canvas ? canvas.height : 0,
+  };
+})()`;
+
+export const BOOT_SHELL_DISMISSED_SNIPPET = `
+  const loader = document.getElementById('boot-loader');
+  let bootShellDismissed = true;
+  if (loader) {
+    const style = window.getComputedStyle(loader);
+    const opacity = Number.parseFloat(style.opacity);
+    bootShellDismissed = Boolean(
+      loader.hidden ||
+      style.display === 'none' ||
+      style.visibility === 'hidden' ||
+      (Number.isFinite(opacity) && opacity <= 0.01) ||
+      loader.getClientRects().length === 0
+    );
+  }`;
+
+const SETTLE_POLL_EXPRESSION = `(() => {
+  const navEntries = performance.getEntriesByType('navigation');
+  const nav = navEntries.length > 0 ? navEntries[0] : null;${BOOT_SHELL_DISMISSED_SNIPPET}
+  return {
+    loadComplete: document.readyState === 'complete' && Boolean(nav && nav.loadEventEnd > 0),
+    bootShellDismissed,
+  };
+})()`;
+
+const FINAL_METRICS_EXPRESSION = `(() => {
+  const canvas = document.querySelector('#app canvas');
+  const canvasWidth = canvas ? canvas.width : 0;
+  const canvasHeight = canvas ? canvas.height : 0;
+
+  let rendererKind = 'unknown';
+  if (canvas) {
+    try {
+      const gl2 = canvas.getContext('webgl2');
+      const gl1 = gl2 ? null : canvas.getContext('webgl');
+      const glExp = gl2 || gl1 ? null : canvas.getContext('experimental-webgl');
+      if (gl2 || gl1 || glExp) {
+        rendererKind = 'webgl';
+      } else if (canvas.getContext('2d')) {
+        rendererKind = 'canvas';
+      }
+    } catch {
+      rendererKind = 'unknown';
+    }
+  }${BOOT_SHELL_DISMISSED_SNIPPET}
+
+  const paintEntries = performance.getEntriesByType('paint');
+  let firstPaintMs = null;
+  let fcpMs = null;
+  for (let i = 0; i < paintEntries.length; i += 1) {
+    const entry = paintEntries[i];
+    if (entry.name === 'first-paint' && Number.isFinite(entry.startTime)) {
+      firstPaintMs = entry.startTime;
+    } else if (entry.name === 'first-contentful-paint' && Number.isFinite(entry.startTime)) {
+      fcpMs = entry.startTime;
+    }
+  }
+
+  const navEntries = performance.getEntriesByType('navigation');
+  const nav = navEntries.length > 0 ? navEntries[0] : null;
+  const domInteractiveMs = nav && Number.isFinite(nav.domInteractive) ? nav.domInteractive : 0;
+  const domContentLoadedMs =
+    nav && Number.isFinite(nav.domContentLoadedEventEnd) ? nav.domContentLoadedEventEnd : 0;
+  const loadEventEndMs = nav && Number.isFinite(nav.loadEventEnd) ? nav.loadEventEnd : 0;
+
+  let perfRequestCount = 0;
+  let perfJsRequestCount = 0;
+  let transferBytes = 0;
+  let encodedBodyBytes = 0;
+  let decodedBodyBytes = 0;
+
+  const isHttp = (u) => typeof u === 'string' && (u.startsWith('http://') || u.startsWith('https://'));
+  const isJs = (u) => {
+    try {
+      const p = new URL(u).pathname.toLowerCase();
+      return p.endsWith('.js') || p.endsWith('.mjs');
+    } catch {
+      return false;
+    }
+  };
+
+  if (nav && isHttp(nav.name)) {
+    perfRequestCount += 1;
+    if (Number.isFinite(nav.transferSize) && nav.transferSize > 0) transferBytes += nav.transferSize;
+    if (Number.isFinite(nav.encodedBodySize) && nav.encodedBodySize > 0) encodedBodyBytes += nav.encodedBodySize;
+    if (Number.isFinite(nav.decodedBodySize) && nav.decodedBodySize > 0) decodedBodyBytes += nav.decodedBodySize;
+  }
+
+  const resEntries = performance.getEntriesByType('resource');
+  for (let i = 0; i < resEntries.length; i += 1) {
+    const r = resEntries[i];
+    if (!isHttp(r.name)) continue;
+    perfRequestCount += 1;
+    if (r.initiatorType === 'script' || isJs(r.name)) {
+      perfJsRequestCount += 1;
+    }
+    if (Number.isFinite(r.transferSize) && r.transferSize > 0) transferBytes += r.transferSize;
+    if (Number.isFinite(r.encodedBodySize) && r.encodedBodySize > 0) encodedBodyBytes += r.encodedBodySize;
+    if (Number.isFinite(r.decodedBodySize) && r.decodedBodySize > 0) decodedBodyBytes += r.decodedBodySize;
+  }
+
+  return {
+    canvasWidth,
+    canvasHeight,
+    rendererKind,
+    bootShellDismissed,
+    firstPaintMs,
+    fcpMs,
+    domInteractiveMs,
+    domContentLoadedMs,
+    loadEventEndMs,
+    perfRequestCount,
+    perfJsRequestCount,
+    transferBytes,
+    encodedBodyBytes,
+    decodedBodyBytes,
+  };
+})()`;
+
+async function runSingleBenchRun(params: {
+  readonly runIndex: number;
+  readonly url: string;
+  readonly route: BenchRouteKind;
+  readonly expectedRoutePrefix?: string;
+  readonly chromeExecutable: string;
+  readonly throttle: ThrottlePreset;
+  readonly renderer: BenchRendererMode;
+  readonly timeoutMs: number;
+}): Promise<BenchRunResult> {
+  let chrome: ReturnType<typeof spawn> | null = null;
+  const cdp = new BenchCdpClient();
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  const failedRequests: string[] = [];
+  const runErrors: string[] = [];
+  const requestsById = new Map<string, TrackedNetworkRequest>();
+  const observedHttpUrls = new Set<string>();
+  let collectingEvents = true;
+
+  const profileDir = mkdtempSync(join(tmpdir(), 'ashtide-rel-bench-chrome-'));
+  try {
+    const chromeArgs = [
+      '--headless=new',
+      '--disable-gpu-sandbox',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${profileDir}`,
+      `--window-size=${BENCH_VIEWPORT_WIDTH},${BENCH_VIEWPORT_HEIGHT}`,
+    ];
+    if (params.renderer === 'canvas') {
+      chromeArgs.push('--disable-webgl', '--disable-webgl2');
+    }
+    chromeArgs.push('about:blank');
+
+    const spawnedChrome = spawn(params.chromeExecutable, chromeArgs, {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
+    });
+    chrome = spawnedChrome;
+
+    const decoder = new TextDecoder('utf-8');
+    const stderrTracker = new ChromeStderrDevToolsTracker();
+    const debugEndpointPromise = new Promise<BenchDevToolsEndpoint>(
+      (resolveEndpoint, rejectEndpoint) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            rejectEndpoint(
+              new Error(
+                `Timed out waiting for Chrome DevTools endpoint. stderr=${stderrTracker.getStderrTail()}`,
+              ),
+            );
+          }
+        }, Math.min(params.timeoutMs, 20_000));
+
+        spawnedChrome.stderr?.on('data', (chunk) => {
+          if (settled) {
+            return;
+          }
+          const chunkText =
+            typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+          const endpoint = stderrTracker.push(chunkText);
+          if (endpoint !== null) {
+            settled = true;
+            clearTimeout(timer);
+            resolveEndpoint(endpoint);
+          }
+        });
+
+        spawnedChrome.once('exit', (code) => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            stderrTracker.push(decoder.decode());
+            rejectEndpoint(
+              new Error(
+                `Chrome exited early (code ${String(code)}): ${stderrTracker.getStderrTail()}`,
+              ),
+            );
+          }
+        });
+
+        spawnedChrome.once('error', (err) => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            rejectEndpoint(err);
+          }
+        });
+      },
+    );
+
+    const setupTimeoutMs = Math.min(params.timeoutMs, 15_000);
+    const debugEndpoint = await debugEndpointPromise;
+    const wsUrl = await waitForDevToolsWsUrl(
+      debugEndpoint,
+      setupTimeoutMs,
+      () => spawnedChrome.exitCode !== null || spawnedChrome.signalCode !== null,
+    );
+    await cdp.connect(wsUrl, setupTimeoutMs);
+    await cdp.send('Page.enable', undefined, setupTimeoutMs);
+    await cdp.send('Runtime.enable', undefined, setupTimeoutMs);
+    await cdp.send('Network.enable', undefined, setupTimeoutMs);
+    await cdp.send('Network.setCacheDisabled', { cacheDisabled: true }, setupTimeoutMs);
+
+    if (params.throttle.cdpConditions !== null) {
+      await cdp.send(
+        'Network.emulateNetworkConditions',
+        {
+          offline: params.throttle.cdpConditions.offline,
+          latency: params.throttle.cdpConditions.latency,
+          downloadThroughput: params.throttle.cdpConditions.downloadThroughput,
+          uploadThroughput: params.throttle.cdpConditions.uploadThroughput,
+        },
+        setupTimeoutMs,
+      );
+    }
+
+    cdp.on('Runtime.consoleAPICalled', (ev) => {
+      if (!collectingEvents) {
+        return;
+      }
+      if (ev['type'] === 'error') {
+        consoleErrors.push(JSON.stringify(ev['args'] ?? []));
+      }
+    });
+
+    cdp.on('Runtime.exceptionThrown', (ev) => {
+      if (!collectingEvents) {
+        return;
+      }
+      pageErrors.push(JSON.stringify(ev['exceptionDetails'] ?? ev));
+    });
+
+    cdp.on('Network.requestWillBeSent', (ev) => {
+      if (!collectingEvents) {
+        return;
+      }
+      recordObservedCdpHttpUrls('Network.requestWillBeSent', ev, observedHttpUrls);
+      const requestId = typeof ev['requestId'] === 'string' ? ev['requestId'] : '';
+      const reqObj = ev['request'] as { readonly url?: unknown } | undefined;
+      const reqUrl = typeof reqObj?.url === 'string' ? reqObj.url : '';
+      const resourceType = typeof ev['type'] === 'string' ? ev['type'] : '';
+      if (requestId.length === 0 || !isHttpUrl(reqUrl)) {
+        return;
+      }
+      const existing = requestsById.get(requestId);
+      if (existing !== undefined) {
+        existing.url = reqUrl;
+        if (resourceType.length > 0) {
+          existing.resourceType = resourceType;
+        }
+      } else {
+        requestsById.set(requestId, {
+          url: reqUrl,
+          status: 0,
+          resourceType,
+          mimeType: '',
+          encodedDataLength: 0,
+        });
+      }
+    });
+
+    cdp.on('Network.responseReceived', (ev) => {
+      if (!collectingEvents) {
+        return;
+      }
+      recordObservedCdpHttpUrls('Network.responseReceived', ev, observedHttpUrls);
+      const requestId = typeof ev['requestId'] === 'string' ? ev['requestId'] : '';
+      const response = ev['response'] as
+        | {
+            readonly url?: unknown;
+            readonly status?: unknown;
+            readonly mimeType?: unknown;
+            readonly encodedDataLength?: unknown;
+          }
+        | undefined;
+      const respUrl = typeof response?.url === 'string' ? response.url : '';
+      const status = typeof response?.status === 'number' ? response.status : 0;
+      const mimeType = typeof response?.mimeType === 'string' ? response.mimeType : '';
+      const encodedLen =
+        typeof response?.encodedDataLength === 'number' && Number.isFinite(response.encodedDataLength)
+          ? Math.max(0, response.encodedDataLength)
+          : 0;
+      const resourceType = typeof ev['type'] === 'string' ? ev['type'] : '';
+
+      if (isHttpUrl(respUrl)) {
+        const key = requestId.length > 0 ? requestId : `resp:${requestsById.size}:${respUrl}`;
+        const existing = requestsById.get(key);
+        if (existing !== undefined) {
+          existing.url = respUrl;
+          existing.status = status;
+          existing.mimeType = mimeType;
+          if (resourceType.length > 0) {
+            existing.resourceType = resourceType;
+          }
+          if (encodedLen > existing.encodedDataLength) {
+            existing.encodedDataLength = encodedLen;
+          }
+        } else {
+          requestsById.set(key, {
+            url: respUrl,
+            status,
+            resourceType,
+            mimeType,
+            encodedDataLength: encodedLen,
+          });
+        }
+      }
+      if (status >= 400) {
+        failedRequests.push(`HTTP ${status} ${respUrl}`);
+      }
+    });
+
+    cdp.on('Network.loadingFinished', (ev) => {
+      if (!collectingEvents) {
+        return;
+      }
+      const requestId = typeof ev['requestId'] === 'string' ? ev['requestId'] : '';
+      const encodedLen =
+        typeof ev['encodedDataLength'] === 'number' && Number.isFinite(ev['encodedDataLength'])
+          ? Math.max(0, ev['encodedDataLength'])
+          : 0;
+      if (requestId.length > 0) {
+        const existing = requestsById.get(requestId);
+        if (existing !== undefined && encodedLen > 0) {
+          existing.encodedDataLength = encodedLen;
+        }
+      }
+    });
+
+    cdp.on('Network.loadingFailed', (ev) => {
+      if (!collectingEvents) {
+        return;
+      }
+      const requestId = typeof ev['requestId'] === 'string' ? ev['requestId'] : '';
+      const errText = typeof ev['errorText'] === 'string' ? ev['errorText'] : 'unknown';
+      const tracked = requestId.length > 0 ? requestsById.get(requestId) : undefined;
+      const suffix = tracked !== undefined ? ` (${tracked.url})` : '';
+      failedRequests.push(`loadingFailed: ${errText}${suffix}`);
+    });
+
+    const navStartMs = performance.now();
+    const navRes = await cdp.send('Page.navigate', { url: params.url }, params.timeoutMs);
+    const navErrorText = typeof navRes['errorText'] === 'string' ? navRes['errorText'] : '';
+    if (navErrorText.length > 0) {
+      failedRequests.push(`navigationFailed: ${navErrorText}`);
+      throw new Error(`Page.navigate failed: ${navErrorText}`);
+    }
+
+    let canvasReady = false;
+    let canvasReadyMs = 0;
+    const deadline = Date.now() + params.timeoutMs;
+
+    while (Date.now() < deadline) {
+      try {
+        const poll = await cdp.evaluate<CanvasPollSnapshot>(
+          CANVAS_POLL_EXPRESSION,
+          Math.max(100, deadline - Date.now()),
+        );
+        if (poll != null && typeof poll === 'object' && poll.canvasReady === true) {
+          canvasReady = true;
+          canvasReadyMs = roundToDecimals(performance.now() - navStartMs, 1);
+          break;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!/Execution context was destroyed|Cannot find context/i.test(msg)) {
+          throw err;
+        }
+      }
+      await new Promise<void>((r) => setTimeout(r, 30));
+    }
+
+    if (!canvasReady) {
+      canvasReadyMs = roundToDecimals(performance.now() - navStartMs, 1);
+    }
+
+    // Wait briefly for loadEventEnd and any #boot-loader fade-out without inflating canvasReadyMs
+    const settleDeadline = Math.min(deadline, Date.now() + 2_000);
+    let cdpClosed = false;
+    while (Date.now() < settleDeadline) {
+      try {
+        const settle = await cdp.evaluate<SettlePollSnapshot>(
+          SETTLE_POLL_EXPRESSION,
+          Math.max(100, settleDeadline - Date.now()),
+        );
+        if (
+          settle != null &&
+          typeof settle === 'object' &&
+          settle.loadComplete === true &&
+          settle.bootShellDismissed === true
+        ) {
+          break;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/CDP socket not open|CDP WebSocket closed/i.test(msg)) {
+          cdpClosed = true;
+          break;
+        }
+        // Retry briefly during transient context transitions
+      }
+      await new Promise<void>((r) => setTimeout(r, 50));
+    }
+
+    if (!cdpClosed) {
+      // Brief post-load settle window to catch deferred runtime errors or late network failures
+      await new Promise<void>((r) => setTimeout(r, 250));
+    }
+
+    const finalMetricsTimeoutMs = Math.min(params.timeoutMs, 10_000);
+    let metrics: FinalMetricsSnapshot | undefined;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const candidate = await cdp.evaluate<FinalMetricsSnapshot>(
+          FINAL_METRICS_EXPRESSION,
+          finalMetricsTimeoutMs,
+        );
+        if (candidate != null && typeof candidate === 'object') {
+          metrics = candidate;
+          break;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (
+          attempt === 2 ||
+          /CDP socket not open|CDP WebSocket closed/i.test(msg) ||
+          !/Execution context was destroyed|Cannot find context/i.test(msg)
+        ) {
+          throw err;
+        }
+      }
+      await new Promise<void>((r) => setTimeout(r, 100));
+    }
+    if (metrics === undefined) {
+      throw new Error('Runtime.evaluate returned empty final metrics snapshot');
+    }
+    collectingEvents = false;
+
+    let cdpRequestCount = 0;
+    let cdpJsRequestCount = 0;
+    let cdpTransferBytes = 0;
+
+    for (const req of requestsById.values()) {
+      cdpRequestCount += 1;
+      cdpTransferBytes += req.encodedDataLength;
+      if (
+        req.resourceType === 'Script' ||
+        req.mimeType.toLowerCase().includes('javascript') ||
+        isJsRequestUrl(req.url)
+      ) {
+        cdpJsRequestCount += 1;
+      }
+    }
+
+    if (params.route === 'subpath' && params.expectedRoutePrefix !== undefined) {
+      for (const observedUrl of observedHttpUrls) {
+        if (isLeakedSameOriginSubpathRequest(observedUrl, params.expectedRoutePrefix)) {
+          runErrors.push(
+            `run #${params.runIndex}: leaked same-origin request outside subpath "${params.expectedRoutePrefix}": ${observedUrl}`,
+          );
+        }
+      }
+    }
+
+    const perfRequestCount =
+      typeof metrics.perfRequestCount === 'number' && Number.isFinite(metrics.perfRequestCount)
+        ? metrics.perfRequestCount
+        : 0;
+    const perfJsRequestCount =
+      typeof metrics.perfJsRequestCount === 'number' && Number.isFinite(metrics.perfJsRequestCount)
+        ? metrics.perfJsRequestCount
+        : 0;
+    const perfTransferBytes =
+      typeof metrics.transferBytes === 'number' && Number.isFinite(metrics.transferBytes)
+        ? metrics.transferBytes
+        : 0;
+    const perfEncodedBodyBytes =
+      typeof metrics.encodedBodyBytes === 'number' && Number.isFinite(metrics.encodedBodyBytes)
+        ? metrics.encodedBodyBytes
+        : 0;
+    const perfDecodedBodyBytes =
+      typeof metrics.decodedBodyBytes === 'number' && Number.isFinite(metrics.decodedBodyBytes)
+        ? metrics.decodedBodyBytes
+        : 0;
+    const canvasWidth =
+      typeof metrics.canvasWidth === 'number' && Number.isFinite(metrics.canvasWidth)
+        ? metrics.canvasWidth
+        : 0;
+    const canvasHeight =
+      typeof metrics.canvasHeight === 'number' && Number.isFinite(metrics.canvasHeight)
+        ? metrics.canvasHeight
+        : 0;
+    const bootShellDismissed = metrics.bootShellDismissed === true;
+    const firstPaintMs =
+      typeof metrics.firstPaintMs === 'number' && Number.isFinite(metrics.firstPaintMs)
+        ? roundToDecimals(metrics.firstPaintMs, 1)
+        : null;
+    const fcpMs =
+      typeof metrics.fcpMs === 'number' && Number.isFinite(metrics.fcpMs)
+        ? roundToDecimals(metrics.fcpMs, 1)
+        : null;
+    const domInteractiveMs =
+      typeof metrics.domInteractiveMs === 'number' && Number.isFinite(metrics.domInteractiveMs)
+        ? roundToDecimals(metrics.domInteractiveMs, 1)
+        : 0;
+    const domContentLoadedMs =
+      typeof metrics.domContentLoadedMs === 'number' && Number.isFinite(metrics.domContentLoadedMs)
+        ? roundToDecimals(metrics.domContentLoadedMs, 1)
+        : 0;
+    const loadEventEndMs =
+      typeof metrics.loadEventEndMs === 'number' && Number.isFinite(metrics.loadEventEndMs)
+        ? roundToDecimals(metrics.loadEventEndMs, 1)
+        : 0;
+
+    const requestCount = Math.max(cdpRequestCount, perfRequestCount);
+    const jsRequestCount = Math.max(cdpJsRequestCount, perfJsRequestCount);
+    const transferBytes = Math.round(perfTransferBytes > 0 ? perfTransferBytes : cdpTransferBytes);
+    const encodedBodyBytes = Math.round(
+      perfEncodedBodyBytes > 0 ? perfEncodedBodyBytes : cdpTransferBytes,
+    );
+    const decodedBodyBytes = Math.round(
+      perfDecodedBodyBytes > 0 ? perfDecodedBodyBytes : encodedBodyBytes,
+    );
+
+    const rendererKind: BenchRendererKind =
+      metrics.rendererKind === 'webgl' || metrics.rendererKind === 'canvas'
+        ? metrics.rendererKind
+        : 'unknown';
+
+    if (!canvasReady || canvasWidth <= 0 || canvasHeight <= 0) {
+      runErrors.push(
+        `run #${params.runIndex}: #app canvas did not mount with positive dimensions within ${params.timeoutMs}ms`,
+      );
+    }
+    if (!bootShellDismissed) {
+      runErrors.push(`run #${params.runIndex}: #boot-loader remained visible after load`);
+    }
+    if (jsRequestCount <= 0) {
+      runErrors.push(`run #${params.runIndex}: no JS bundle request observed`);
+    }
+    if (params.renderer === 'canvas' && rendererKind !== 'canvas') {
+      runErrors.push(
+        `run #${params.runIndex}: expected Canvas2D fallback renderer ("canvas"), got "${rendererKind}"`,
+      );
+    }
+    if (consoleErrors.length > 0) {
+      runErrors.push(`run #${params.runIndex}: ${consoleErrors.length} console error(s)`);
+    }
+    if (pageErrors.length > 0) {
+      runErrors.push(`run #${params.runIndex}: ${pageErrors.length} uncaught page exception(s)`);
+    }
+    if (failedRequests.length > 0) {
+      runErrors.push(
+        `run #${params.runIndex}: failed requests: ${failedRequests.join(', ')}`,
+      );
+    }
+
+    return {
+      runIndex: params.runIndex,
+      ok: runErrors.length === 0,
+      firstPaintMs,
+      fcpMs,
+      domInteractiveMs,
+      domContentLoadedMs,
+      loadEventEndMs,
+      canvasReadyMs,
+      bootShellDismissed,
+      canvasWidth,
+      canvasHeight,
+      rendererKind,
+      requestCount,
+      jsRequestCount,
+      transferBytes,
+      encodedBodyBytes,
+      decodedBodyBytes,
+      consoleErrors,
+      pageErrors,
+      failedRequests,
+      errors: runErrors,
+    };
+  } catch (err) {
+    collectingEvents = false;
+    const message = err instanceof Error ? err.message : String(err);
+    runErrors.push(`run #${params.runIndex}: ${message}`);
+    return {
+      runIndex: params.runIndex,
+      ok: false,
+      firstPaintMs: null,
+      fcpMs: null,
+      domInteractiveMs: 0,
+      domContentLoadedMs: 0,
+      loadEventEndMs: 0,
+      canvasReadyMs: 0,
+      bootShellDismissed: false,
+      canvasWidth: 0,
+      canvasHeight: 0,
+      rendererKind: 'unknown',
+      requestCount: requestsById.size,
+      jsRequestCount: 0,
+      transferBytes: 0,
+      encodedBodyBytes: 0,
+      decodedBodyBytes: 0,
+      consoleErrors,
+      pageErrors,
+      failedRequests,
+      errors: runErrors,
+    };
+  } finally {
+    collectingEvents = false;
+    cdp.close();
+    if (chrome !== null) {
+      killProcessTree(chrome.pid);
+    }
+    try {
+      rmSync(profileDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    } catch {
+      // Best-effort temp profile cleanup on Windows AV/Crashpad transient locks
+    }
+  }
+}
+
+export async function runLoadBenchmark(options: BenchLoadOptions): Promise<BenchLoadReport> {
+  if (options.dirPath !== undefined && options.zipPath !== undefined) {
+    throw new Error('Cannot specify both dirPath and zipPath');
+  }
+  if (options.dirPath === undefined && options.zipPath === undefined) {
+    throw new Error('Either dirPath or zipPath must be provided to runLoadBenchmark');
+  }
+  if (options.dirPath !== undefined && options.dirPath.trim().length === 0) {
+    throw new Error('Invalid dirPath: expected a non-empty directory path');
+  }
+  if (options.zipPath !== undefined && options.zipPath.trim().length === 0) {
+    throw new Error('Invalid zipPath: expected a non-empty ZIP archive path');
+  }
+
+  const runs = options.runs ?? DEFAULT_BENCH_RUNS;
+  if (!Number.isInteger(runs) || runs < MIN_BENCH_RUNS || runs > MAX_BENCH_RUNS) {
+    throw new Error(
+      `Invalid runs=${String(runs)}: expected integer in [${MIN_BENCH_RUNS}, ${MAX_BENCH_RUNS}]`,
+    );
+  }
+
+  const port = options.port ?? DEFAULT_BENCH_PORT;
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new Error(`Invalid port=${String(port)}: expected integer in [1, 65535]`);
+  }
+
+  const route: BenchRouteKind = options.route ?? DEFAULT_BENCH_ROUTE;
+  if (route !== 'root' && route !== 'subpath') {
+    throw new Error(`Invalid route="${String(route)}": expected "root" or "subpath"`);
+  }
+  const subpath = normalizeVerifySubpath(options.subpath ?? DEFAULT_BENCH_SUBPATH);
+  const throttle = getThrottlePreset(options.throttle ?? DEFAULT_BENCH_THROTTLE);
+  const renderer: BenchRendererMode = options.renderer ?? DEFAULT_BENCH_RENDERER;
+  if (renderer !== 'auto' && renderer !== 'canvas') {
+    throw new Error(`Invalid renderer="${String(renderer)}": expected "auto" or "canvas"`);
+  }
+  const timeoutMs = options.browserTimeoutMs ?? resolveDefaultTimeoutMs(throttle.name);
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error(`Invalid browserTimeoutMs=${String(timeoutMs)}: expected positive number`);
+  }
+
+  const sourceKind: 'dir' | 'zip' = options.zipPath !== undefined ? 'zip' : 'dir';
+  const sourcePath = resolve(options.zipPath ?? options.dirPath!);
+
+  let tempExtractDir: string | null = null;
+
+  try {
+    let targetDir: string;
+    if (sourceKind === 'zip') {
+      if (!existsSync(sourcePath) || !statSync(sourcePath).isFile()) {
+        throw new Error(`Benchmark ZIP archive not found: ${sourcePath}`);
+      }
+      const zipData = readFileSync(sourcePath);
+      tempExtractDir = mkdtempSync(join(tmpdir(), 'ashtide-rel-bench-extract-'));
+      extractZipSafe(zipData, tempExtractDir);
+      targetDir = tempExtractDir;
+    } else {
+      if (!existsSync(sourcePath) || !statSync(sourcePath).isDirectory()) {
+        throw new Error(`Benchmark target directory not found: ${sourcePath}`);
+      }
+      targetDir = sourcePath;
+    }
+
+    const indexHtmlPath = join(targetDir, 'index.html');
+    if (!existsSync(indexHtmlPath) || !statSync(indexHtmlPath).isFile()) {
+      throw new Error(`Benchmark target does not contain index.html: ${targetDir}`);
+    }
+
+    const chromeExecutable = resolveChromeExecutable(options.chromePath);
+
+    const server = await startStaticReleaseServer(targetDir, port, subpath);
+    try {
+      const baseOrigin = new URL(`http://127.0.0.1:${server.port}/`).origin;
+      const targetUrl =
+        route === 'subpath'
+          ? `${baseOrigin}${subpath}${BENCH_SEED_QUERY}`
+          : `${baseOrigin}/${BENCH_SEED_QUERY}`;
+      const expectedRoutePrefix = route === 'subpath' ? `${baseOrigin}${subpath}` : undefined;
+
+      const runResults: BenchRunResult[] = [];
+      const allErrors: string[] = [];
+
+      for (let i = 1; i <= runs; i += 1) {
+        const result = await runSingleBenchRun({
+          runIndex: i,
+          url: targetUrl,
+          route,
+          ...(expectedRoutePrefix !== undefined ? { expectedRoutePrefix } : {}),
+          chromeExecutable,
+          throttle,
+          renderer,
+          timeoutMs,
+        });
+        runResults.push(result);
+        for (let e = 0; e < result.errors.length; e += 1) {
+          allErrors.push(result.errors[e]!);
+        }
+      }
+
+      const summary = summarizeBenchRuns(runResults);
+      return {
+        schemaVersion: 1,
+        ok: allErrors.length === 0 && summary.passedRuns === runs,
+        timestampIso: new Date().toISOString(),
+        sourceKind,
+        sourcePath,
+        route,
+        subpath,
+        url: targetUrl,
+        throttle,
+        renderer,
+        viewport: { width: BENCH_VIEWPORT_WIDTH, height: BENCH_VIEWPORT_HEIGHT },
+        chromeExecutable,
+        runs: runResults,
+        summary,
+        errors: allErrors,
+      };
+    } finally {
+      await server.close();
+    }
+  } finally {
+    if (tempExtractDir !== null) {
+      try {
+        rmSync(tempExtractDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+      } catch {
+        // Best-effort temp extract dir cleanup so cleanup errors cannot mask primary errors
+      }
+    }
+  }
+}
+
+function formatInteger(value: number): string {
+  const rounded = Math.round(value);
+  const sign = rounded < 0 ? '-' : '';
+  const digits = Math.abs(rounded).toString();
+  return `${sign}${digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`;
+}
+
+function formatHumanBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+  }
+  if (bytes >= 1024) {
+    return `${(bytes / 1024).toFixed(1)} KiB`;
+  }
+  return `${Math.round(bytes)} B`;
+}
+
+function formatMsCell(value: number): string {
+  return `${value.toFixed(1)} ms`;
+}
+
+function formatByteCell(value: number): string {
+  return `${formatInteger(value)} B`;
+}
+
+function formatCountCell(value: number): string {
+  return formatInteger(value);
+}
+
+function formatSummaryRow(
+  label: string,
+  summary: NumericSummary | null,
+  formatter: (val: number) => string,
+  suffix = '',
+): string {
+  const colLabel = label.padEnd(30);
+  if (summary === null) {
+    return `  ${colLabel} ${'N/A'.padStart(12)} ${'N/A'.padStart(12)} ${'N/A'.padStart(12)} ${'N/A'.padStart(12)}`;
+  }
+  const med = formatter(summary.median).padStart(12);
+  const min = formatter(summary.min).padStart(12);
+  const max = formatter(summary.max).padStart(12);
+  const mean = formatter(summary.mean).padStart(12);
+  return `  ${colLabel} ${med} ${min} ${max} ${mean}${suffix}`;
+}
+
+export function formatBenchReport(report: BenchLoadReport): string {
+  const lines: string[] = [];
+  const detectedRenderers =
+    report.summary.rendererKinds.length > 0 ? report.summary.rendererKinds.join(', ') : 'unknown';
+
+  lines.push(`[灰潮 · Ashtide First-Load Benchmark] ${report.ok ? 'PASS' : 'FAIL'}`);
+  lines.push(`  目标 / Source:   ${report.sourceKind} -> ${report.sourcePath}`);
+  lines.push(`  路由 / Route:    ${report.route} (${report.url})`);
+  lines.push(`  网络 / Throttle: ${report.throttle.label} [${report.throttle.name}]`);
+  lines.push(
+    `  渲染 / Renderer: ${report.renderer} (detected: ${detectedRenderers}) | Viewport: ${report.viewport.width}x${report.viewport.height}`,
+  );
+  lines.push(
+    `  轮次 / Runs:     ${report.summary.passedRuns}/${report.summary.totalRuns} passed (bootShell dismissed: ${report.summary.bootShellDismissedCount}/${report.summary.totalRuns})`,
+  );
+  lines.push('');
+  lines.push(
+    `  ${'指标 / Metric'.padEnd(28)} ${'Median'.padStart(12)} ${'Min'.padStart(12)} ${'Max'.padStart(12)} ${'Mean'.padStart(12)}`,
+  );
+  lines.push(`  ${'-'.repeat(82)}`);
+  lines.push(formatSummaryRow('First Paint (FP)', report.summary.firstPaintMs, formatMsCell));
+  lines.push(formatSummaryRow('First Contentful Paint (FCP)', report.summary.fcpMs, formatMsCell));
+  lines.push(formatSummaryRow('DOM Interactive', report.summary.domInteractiveMs, formatMsCell));
+  lines.push(formatSummaryRow('DOMContentLoaded', report.summary.domContentLoadedMs, formatMsCell));
+  lines.push(formatSummaryRow('Load Event End', report.summary.loadEventEndMs, formatMsCell));
+  lines.push(
+    formatSummaryRow('Canvas Ready (#app canvas)', report.summary.canvasReadyMs, formatMsCell),
+  );
+  lines.push(formatSummaryRow('HTTP Requests', report.summary.requestCount, formatCountCell));
+  lines.push(formatSummaryRow('JS Requests', report.summary.jsRequestCount, formatCountCell));
+
+  const transferHint =
+    report.summary.transferBytes !== null
+      ? ` (${formatHumanBytes(report.summary.transferBytes.median)})`
+      : '';
+  const encodedHint =
+    report.summary.encodedBodyBytes !== null
+      ? ` (${formatHumanBytes(report.summary.encodedBodyBytes.median)})`
+      : '';
+  const decodedHint =
+    report.summary.decodedBodyBytes !== null
+      ? ` (${formatHumanBytes(report.summary.decodedBodyBytes.median)})`
+      : '';
+
+  lines.push(
+    formatSummaryRow('Transfer Bytes', report.summary.transferBytes, formatByteCell, transferHint),
+  );
+  lines.push(
+    formatSummaryRow(
+      'Encoded Body Bytes',
+      report.summary.encodedBodyBytes,
+      formatByteCell,
+      encodedHint,
+    ),
+  );
+  lines.push(
+    formatSummaryRow(
+      'Decoded Body Bytes',
+      report.summary.decodedBodyBytes,
+      formatByteCell,
+      decodedHint,
+    ),
+  );
+  lines.push('');
+  lines.push(
+    `  错误汇总 / Errors: console=${report.summary.totalConsoleErrors}, page=${report.summary.totalPageErrors}, failedRequests=${report.summary.totalFailedRequests}`,
+  );
+
+  if (report.errors.length > 0) {
+    lines.push(`  失败详情 / Failures (${report.errors.length}):`);
+    for (let i = 0; i < report.errors.length; i += 1) {
+      lines.push(`    ! ${report.errors[i]!}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+export function formatBenchCliUsage(): string {
+  return [
+    'Ashtide Real-Browser First-Load & Network-Throttled Benchmark CLI',
+    '',
+    'Usage:',
+    '  node tools/release/bench-load.ts [options]',
+    '',
+    'Options:',
+    `  --dir=<path>              Built dist/ or unpacked release directory (default: ${DEFAULT_BENCH_DIR})`,
+    '  --zip=<path|latest>       Playable .zip archive (mutually exclusive with --dir; "latest" auto-detects release/)',
+    `  --runs=<N>                Cold browser runs in [${MIN_BENCH_RUNS}, ${MAX_BENCH_RUNS}] (default: ${DEFAULT_BENCH_RUNS})`,
+    `  --port=<N>                Local HTTP server port in [1, 65535] (default: ${DEFAULT_BENCH_PORT})`,
+    `  --route=root|subpath      Benchmark route (default: ${DEFAULT_BENCH_ROUTE})`,
+    `  --subpath=<path>          Subpath mount when --route=subpath (default: ${DEFAULT_BENCH_SUBPATH})`,
+    `  --throttle=none|4g|fast3g CDP network throttle preset (default: ${DEFAULT_BENCH_THROTTLE})`,
+    `  --renderer=auto|canvas    Renderer mode; "canvas" disables WebGL/WebGL2 (default: ${DEFAULT_BENCH_RENDERER})`,
+    '  --chrome-path=<path>      Explicit Chrome/Edge executable path',
+    '  --out=<path>              Write full structured JSON benchmark report to file',
+    '  --json                    Emit structured JSON report to stdout',
+    '  --help, -h                Show this message',
+  ].join('\n');
+}
+
+export function parseBenchCliArgs(argv: readonly string[]): ParsedBenchCliArgs {
+  let help = false;
+  let json = false;
+  let dirPath: string | undefined;
+  let zipPath: string | undefined;
+  let runs = DEFAULT_BENCH_RUNS;
+  let port = DEFAULT_BENCH_PORT;
+  let route: BenchRouteKind = DEFAULT_BENCH_ROUTE;
+  let subpath = DEFAULT_BENCH_SUBPATH;
+  let throttle: ThrottlePresetName = DEFAULT_BENCH_THROTTLE;
+  let renderer: BenchRendererMode = DEFAULT_BENCH_RENDERER;
+  let chromePath: string | undefined;
+  let outPath: string | undefined;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    if (arg === '--help' || arg === '-h') {
+      help = true;
+      continue;
+    }
+    if (arg === '--json') {
+      json = true;
+      continue;
+    }
+
+    const eqIdx = arg.indexOf('=');
+    const flag = eqIdx >= 0 ? arg.slice(0, eqIdx) : arg;
+    const rawValue = eqIdx >= 0 ? arg.slice(eqIdx + 1) : argv[i + 1];
+
+    const consumeValue = (): string => {
+      const trimmed = rawValue?.trim() ?? '';
+      if (trimmed.length === 0) {
+        throw new Error(`Missing value for flag ${flag}`);
+      }
+      if (eqIdx < 0) {
+        if (trimmed.startsWith('--') || trimmed === '-h') {
+          throw new Error(`Missing value for flag ${flag} (got next flag "${trimmed}")`);
+        }
+        i += 1;
+      }
+      return trimmed;
+    };
+
+    switch (flag) {
+      case '--dir':
+        dirPath = consumeValue();
+        break;
+      case '--zip':
+        zipPath = consumeValue();
+        break;
+      case '--runs': {
+        const val = consumeValue();
+        if (!/^\d+$/.test(val)) {
+          throw new Error(
+            `Invalid --runs="${val}": expected integer in [${MIN_BENCH_RUNS}, ${MAX_BENCH_RUNS}]`,
+          );
+        }
+        const parsed = Number(val);
+        if (!Number.isInteger(parsed) || parsed < MIN_BENCH_RUNS || parsed > MAX_BENCH_RUNS) {
+          throw new Error(
+            `Invalid --runs="${val}": expected integer in [${MIN_BENCH_RUNS}, ${MAX_BENCH_RUNS}]`,
+          );
+        }
+        runs = parsed;
+        break;
+      }
+      case '--port': {
+        const val = consumeValue();
+        if (!/^\d+$/.test(val)) {
+          throw new Error(`Invalid --port="${val}": expected integer in [1, 65535]`);
+        }
+        const parsed = Number(val);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65_535) {
+          throw new Error(`Invalid --port="${val}": expected integer in [1, 65535]`);
+        }
+        port = parsed;
+        break;
+      }
+      case '--route': {
+        const val = consumeValue().toLowerCase();
+        if (val !== 'root' && val !== 'subpath') {
+          throw new Error(`Invalid --route="${val}": expected "root" or "subpath"`);
+        }
+        route = val;
+        break;
+      }
+      case '--subpath':
+        subpath = normalizeVerifySubpath(consumeValue());
+        break;
+      case '--throttle':
+        throttle = getThrottlePreset(consumeValue()).name;
+        break;
+      case '--renderer': {
+        const val = consumeValue().toLowerCase();
+        if (val !== 'auto' && val !== 'canvas') {
+          throw new Error(`Invalid --renderer="${val}": expected "auto" or "canvas"`);
+        }
+        renderer = val;
+        break;
+      }
+      case '--chrome-path':
+        chromePath = consumeValue();
+        break;
+      case '--out':
+        outPath = consumeValue();
+        break;
+      default:
+        throw new Error(`Unknown CLI argument: ${arg}`);
+    }
+  }
+
+  if (dirPath !== undefined && zipPath !== undefined) {
+    throw new Error('Cannot combine --zip and --dir');
+  }
+
+  const effectiveDirPath = zipPath === undefined ? (dirPath ?? DEFAULT_BENCH_DIR) : undefined;
+
+  return {
+    help,
+    json,
+    runs,
+    port,
+    route,
+    subpath,
+    throttle,
+    renderer,
+    ...(effectiveDirPath !== undefined ? { dirPath: effectiveDirPath } : {}),
+    ...(zipPath !== undefined ? { zipPath } : {}),
+    ...(chromePath !== undefined ? { chromePath } : {}),
+    ...(outPath !== undefined ? { outPath } : {}),
+  };
+}
+
+function buildBenchCliErrorPayload(message: string): BenchCliErrorPayload {
+  return {
+    schemaVersion: 1,
+    ok: false,
+    timestampIso: new Date().toISOString(),
+    errors: [message],
+  };
+}
+
+function emitBenchCliError(
+  message: string,
+  jsonMode: boolean,
+  payload = buildBenchCliErrorPayload(message),
+): void {
+  if (jsonMode) {
+    console.log(JSON.stringify(payload, null, 2));
+  } else {
+    console.error(`[灰潮 · Ashtide First-Load Benchmark] FAIL\n  ! ${message}`);
+  }
+}
+
+export function assertSafeOutputFilePath(resolvedOut: string): void {
+  if (resolvedOut.trim().length === 0) {
+    throw new Error('Invalid --out path: expected a non-empty file path');
+  }
+  let st: ReturnType<typeof lstatSync>;
+  try {
+    st = lstatSync(resolvedOut);
+  } catch (err) {
+    const code = (err as { readonly code?: unknown } | null)?.code;
+    if (code === 'ENOENT') {
+      return;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid --out path "${resolvedOut}": ${msg}`);
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    const kind = st.isSymbolicLink()
+      ? 'symbolic link'
+      : st.isDirectory()
+        ? 'directory'
+        : 'non-regular file';
+    throw new Error(
+      `Invalid --out path "${resolvedOut}": target is an existing ${kind}, expected a regular file path`,
+    );
+  }
+}
+
+export function writeBenchJsonFileSafe(resolvedOut: string, payload: unknown): void {
+  assertSafeOutputFilePath(resolvedOut);
+  mkdirSync(dirname(resolvedOut), { recursive: true });
+  assertSafeOutputFilePath(resolvedOut);
+  writeFileSync(resolvedOut, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+}
+
+export async function runBenchCli(
+  argv: readonly string[],
+  projectRoot = process.cwd(),
+): Promise<number> {
+  const wantsJson = argv.includes('--json');
+  let args: ParsedBenchCliArgs;
+  try {
+    args = parseBenchCliArgs(argv);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    emitBenchCliError(message, wantsJson);
+    return 1;
+  }
+
+  if (args.help) {
+    console.log(formatBenchCliUsage());
+    return 0;
+  }
+
+  let resolvedOutPath: string | undefined;
+  let skipFailureOutWrite = false;
+
+  try {
+    if (args.outPath !== undefined) {
+      resolvedOutPath = resolve(projectRoot, args.outPath);
+      try {
+        assertSafeOutputFilePath(resolvedOutPath);
+      } catch (outErr) {
+        skipFailureOutWrite = true;
+        throw outErr;
+      }
+    }
+
+    let resolvedZipPath: string | undefined;
+    let resolvedDirPath: string | undefined;
+
+    if (args.zipPath !== undefined) {
+      if (args.zipPath.toLowerCase() === 'latest') {
+        const discovered = findLatestReleaseZip(join(resolve(projectRoot), 'release'));
+        if (discovered === null) {
+          throw new Error(
+            `No playable .zip archive found in ${join(resolve(projectRoot), 'release')}. Run "npm run release" first or pass --zip=<path>.`,
+          );
+        }
+        resolvedZipPath = discovered;
+      } else {
+        resolvedZipPath = resolve(projectRoot, args.zipPath);
+      }
+    } else {
+      resolvedDirPath = resolve(projectRoot, args.dirPath ?? DEFAULT_BENCH_DIR);
+    }
+
+    const report = await runLoadBenchmark({
+      ...(resolvedDirPath !== undefined ? { dirPath: resolvedDirPath } : {}),
+      ...(resolvedZipPath !== undefined ? { zipPath: resolvedZipPath } : {}),
+      runs: args.runs,
+      port: args.port,
+      route: args.route,
+      subpath: args.subpath,
+      throttle: args.throttle,
+      renderer: args.renderer,
+      ...(args.chromePath !== undefined ? { chromePath: args.chromePath } : {}),
+    });
+
+    if (resolvedOutPath !== undefined) {
+      try {
+        writeBenchJsonFileSafe(resolvedOutPath, report);
+      } catch (writeErr) {
+        skipFailureOutWrite = true;
+        throw writeErr;
+      }
+    }
+
+    if (args.json) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      const formatted = formatBenchReport(report);
+      if (report.ok) {
+        console.log(formatted);
+      } else {
+        console.error(formatted);
+      }
+    }
+
+    return report.ok ? 0 : 1;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const errorPayload = buildBenchCliErrorPayload(message);
+    if (resolvedOutPath !== undefined && !skipFailureOutWrite) {
+      try {
+        writeBenchJsonFileSafe(resolvedOutPath, errorPayload);
+      } catch {
+        // Best-effort failure report write
+      }
+    }
+    emitBenchCliError(message, args.json, errorPayload);
+    return 1;
+  }
+}
+
+function isExecutedDirectly(metaUrl: string): boolean {
+  const entryArg = process.argv[1];
+  if (entryArg === undefined) {
+    return false;
+  }
+  const modulePath = resolve(fileURLToPath(metaUrl));
+  const invokedPath = resolve(entryArg);
+  if (process.platform === 'win32') {
+    return modulePath.toLowerCase() === invokedPath.toLowerCase();
+  }
+  return modulePath === invokedPath;
+}
+
+if (isExecutedDirectly(import.meta.url)) {
+  const cliArgv = process.argv.slice(2);
+  runBenchCli(cliArgv)
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((err) => {
+      const message = err instanceof Error ? err.message : String(err);
+      emitBenchCliError(message, cliArgv.includes('--json'));
+      process.exitCode = 1;
+    });
+}
