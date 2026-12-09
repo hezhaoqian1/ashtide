@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  MAX_UNLOCKED_CARDS,
   META_BONUSES,
+  META_GATED_CARD_IDS,
   META_SAVE_BACKUP_KEY,
   META_SAVE_FUTURE_BACKUP_KEY,
   META_SAVE_KEY,
   META_SAVE_SCHEMA_VERSION,
   MetaProgressionStore,
+  STARTER_CARD_IDS,
   canonicalStringify,
   computeMetaChecksum,
   createDefaultMetaSaveData,
@@ -15,6 +18,7 @@ import {
   loadMetaSave,
   loadMetaSaveWithRaw,
   migrateAndSanitizeMetaSave,
+  salvageCorruptedMetaSavePair,
   saveMetaSave,
   saveMetaSaveWithRaw,
   type MetaBonusId,
@@ -700,6 +704,630 @@ describe('Commit C1d: Storage Hardening, Catalog Guard & Save-Path Parse Optimiz
         backupRaw: null,
       });
       expect(storage.getItem(META_SAVE_KEY)).toBe(existingRaw);
+    });
+  });
+});
+
+describe('Commit C1e: Batch-2A Pure-Card Salvage, Duplicate Parse/Verify Elimination & DAG OOM Guard', () => {
+  describe('1. Pure Batch-2A companion extra-card salvage & anti-spoof boundary', () => {
+    it('salvages pure Batch-2A extra cards from either side of a both-corrupt pair when the companion side has valid salvaged fields', () => {
+      const corruptPrimaryCardsOnly = JSON.stringify({
+        v: 2,
+        checksum: 'bad00001',
+        payload: {
+          unlockedCardIds: ['batch2a-slag-mortar'],
+        },
+      });
+      const corruptBackupAshOnly = JSON.stringify({
+        v: 2,
+        checksum: 'bad00002',
+        payload: {
+          ash: 100,
+        },
+      });
+
+      // Direction 1: primary has pure Batch-2A card + corrupt .bak has ash: 100
+      const pairSalvage = salvageCorruptedMetaSavePair(
+        corruptPrimaryCardsOnly,
+        corruptBackupAshOnly,
+      );
+      expect(pairSalvage.salvagedAnyField).toBe(true);
+      expect(pairSalvage.data.ash).toBe(100);
+      expect(pairSalvage.data.totalAshEarned).toBe(100);
+      expect(pairSalvage.data.unlockedCardIds).toContain('batch2a-slag-mortar');
+      for (const starterId of STARTER_CARD_IDS) {
+        expect(pairSalvage.data.unlockedCardIds).toContain(starterId);
+      }
+
+      const storage1 = createMemoryStorage({
+        [META_SAVE_KEY]: corruptPrimaryCardsOnly,
+        [META_SAVE_BACKUP_KEY]: corruptBackupAshOnly,
+      });
+      const loaded1 = loadMetaSave(storage1);
+      expect(loaded1.status).toBe('repaired_corrupt');
+      expect(loaded1.data.ash).toBe(100);
+      expect(loaded1.data.unlockedCardIds).toContain('batch2a-slag-mortar');
+
+      // Direction 2 (reverse order): primary has ash: 100 + corrupt .bak has pure Batch-2A card
+      const corruptBackupCardsOnly = JSON.stringify({
+        v: 2,
+        checksum: 'bad00003',
+        payload: {
+          unlockedCardIds: ['batch2a-thermal-siphon'],
+        },
+      });
+      const reverseSalvage = salvageCorruptedMetaSavePair(
+        corruptBackupAshOnly,
+        corruptBackupCardsOnly,
+      );
+      expect(reverseSalvage.salvagedAnyField).toBe(true);
+      expect(reverseSalvage.data.ash).toBe(100);
+      expect(reverseSalvage.data.unlockedCardIds).toContain('batch2a-thermal-siphon');
+
+      const storage2 = createMemoryStorage({
+        [META_SAVE_KEY]: corruptBackupAshOnly,
+        [META_SAVE_BACKUP_KEY]: corruptBackupCardsOnly,
+      });
+      const loaded2 = loadMetaSave(storage2);
+      expect(loaded2.status).toBe('repaired_corrupt');
+      expect(loaded2.data.ash).toBe(100);
+      expect(loaded2.data.unlockedCardIds).toContain('batch2a-thermal-siphon');
+
+      // Legacy unlockedCards alias on companion side is also salvaged
+      const legacyCompanion = JSON.stringify({
+        v: 2,
+        checksum: 'bad00004',
+        payload: {
+          unlockedCards: ['batch2a-slag-mortar'],
+        },
+      });
+      const legacyPair = salvageCorruptedMetaSavePair(legacyCompanion, corruptBackupAshOnly);
+      expect(legacyPair.salvagedAnyField).toBe(true);
+      expect(legacyPair.data.ash).toBe(100);
+      expect(legacyPair.data.unlockedCardIds).toContain('batch2a-slag-mortar');
+    });
+
+    it('enforces MAX_UNLOCKED_CARDS and known -> canonical -> extra priority order when merging saturated companion extra cards', () => {
+      const saturatedExtras = Array.from({ length: 300 }, (_, i) => `batch2a-extra-${i}`);
+      const corruptPrimarySaturated = JSON.stringify({
+        v: 2,
+        checksum: 'bad00010',
+        payload: {
+          unlockedCardIds: saturatedExtras,
+        },
+      });
+      const corruptBackupKnownAndCanonical = JSON.stringify({
+        v: 2,
+        checksum: 'bad00011',
+        payload: {
+          ash: 220,
+          unlockedCardIds: [...Array.from(META_GATED_CARD_IDS), 'chassis-charge-capacitor'],
+        },
+      });
+
+      const merged = salvageCorruptedMetaSavePair(
+        corruptPrimarySaturated,
+        corruptBackupKnownAndCanonical,
+      );
+      expect(merged.salvagedAnyField).toBe(true);
+      expect(merged.data.ash).toBe(220);
+      expect(merged.data.unlockedCardIds.length).toBe(MAX_UNLOCKED_CARDS);
+
+      // Starter, meta-gated, and canonical cards all survive and precede companion extra cards
+      const firstExtraIndex = merged.data.unlockedCardIds.indexOf('batch2a-extra-0');
+      expect(firstExtraIndex).toBeGreaterThan(0);
+      for (const id of [...STARTER_CARD_IDS, ...Array.from(META_GATED_CARD_IDS)]) {
+        const idx = merged.data.unlockedCardIds.indexOf(id);
+        expect(idx).toBeGreaterThanOrEqual(0);
+        expect(idx).toBeLessThan(firstExtraIndex);
+      }
+      const canonicalIdx = merged.data.unlockedCardIds.indexOf('chassis-charge-capacitor');
+      expect(canonicalIdx).toBeGreaterThanOrEqual(0);
+      expect(canonicalIdx).toBeLessThan(firstExtraIndex);
+    });
+
+    it('preserves primary-over-backup extra-card precedence in both !hasPrimary && hasBackup and hasPrimary && !hasBackup salvage pairs', () => {
+      // Subcase A: !hasPrimary && hasBackup where .bak is saturated at 256 cards (known + canonical + 250 old extras)
+      // and primary holds a fresh Batch-2A extra card -> known/canonical survive AND primary extra survives ahead of .bak extras
+      const oldBakExtras = Array.from({ length: 250 }, (_, i) => `old-bak-extra-${i}`);
+      const corruptPrimaryBatch2a = JSON.stringify({
+        v: 2,
+        checksum: 'bad00020',
+        payload: {
+          unlockedCardIds: ['batch2a-slag-mortar'],
+        },
+      });
+      const corruptSaturatedBackup = JSON.stringify({
+        v: 2,
+        checksum: 'bad00021',
+        payload: {
+          ash: 100,
+          unlockedCardIds: [
+            ...Array.from(META_GATED_CARD_IDS),
+            'chassis-charge-capacitor',
+            ...oldBakExtras,
+          ],
+        },
+      });
+
+      const salvageA = salvageCorruptedMetaSavePair(corruptPrimaryBatch2a, corruptSaturatedBackup);
+      expect(salvageA.salvagedAnyField).toBe(true);
+      expect(salvageA.data.ash).toBe(100);
+      expect(salvageA.data.unlockedCardIds.length).toBeLessThanOrEqual(MAX_UNLOCKED_CARDS);
+      expect(salvageA.data.unlockedCardIds.length).toBe(MAX_UNLOCKED_CARDS);
+      expect(salvageA.data.unlockedCardIds).toContain('batch2a-slag-mortar');
+      const batch2aIdx = salvageA.data.unlockedCardIds.indexOf('batch2a-slag-mortar');
+      const oldBak0Idx = salvageA.data.unlockedCardIds.indexOf('old-bak-extra-0');
+      expect(oldBak0Idx).toBeGreaterThan(batch2aIdx);
+      for (const id of [
+        ...STARTER_CARD_IDS,
+        ...Array.from(META_GATED_CARD_IDS),
+        'chassis-charge-capacitor',
+      ]) {
+        const idx = salvageA.data.unlockedCardIds.indexOf(id);
+        expect(idx).toBeGreaterThanOrEqual(0);
+        expect(idx).toBeLessThan(batch2aIdx);
+      }
+
+      // Subcase B: hasPrimary && !hasBackup where primary has known + canonical + extra and .bak has 300 extras
+      const bakBloatExtras = Array.from({ length: 300 }, (_, i) => `bak-bloat-extra-${i}`);
+      const corruptPrimaryRich = JSON.stringify({
+        v: 2,
+        checksum: 'bad00022',
+        payload: {
+          ash: 150,
+          unlockedCardIds: [
+            ...Array.from(META_GATED_CARD_IDS),
+            'chassis-charge-capacitor',
+            'primary-extra-0',
+          ],
+        },
+      });
+      const corruptBackupBloatOnly = JSON.stringify({
+        v: 2,
+        checksum: 'bad00023',
+        payload: {
+          unlockedCardIds: bakBloatExtras,
+        },
+      });
+
+      const salvageB = salvageCorruptedMetaSavePair(corruptPrimaryRich, corruptBackupBloatOnly);
+      expect(salvageB.salvagedAnyField).toBe(true);
+      expect(salvageB.data.ash).toBe(150);
+      expect(salvageB.data.unlockedCardIds.length).toBeLessThanOrEqual(MAX_UNLOCKED_CARDS);
+      expect(salvageB.data.unlockedCardIds.length).toBe(MAX_UNLOCKED_CARDS);
+      const primaryExtraIdx = salvageB.data.unlockedCardIds.indexOf('primary-extra-0');
+      const bakBloat0Idx = salvageB.data.unlockedCardIds.indexOf('bak-bloat-extra-0');
+      expect(primaryExtraIdx).toBeGreaterThan(0);
+      expect(bakBloat0Idx).toBeGreaterThan(primaryExtraIdx);
+      for (const id of [
+        ...STARTER_CARD_IDS,
+        ...Array.from(META_GATED_CARD_IDS),
+        'chassis-charge-capacitor',
+      ]) {
+        const idx = salvageB.data.unlockedCardIds.indexOf(id);
+        expect(idx).toBeGreaterThanOrEqual(0);
+        expect(idx).toBeLessThan(primaryExtraIdx);
+      }
+    });
+
+    it('preserves NEW-1.1 / NEW-2.1 / DEFECT-3b anti-spoof boundary for solo unknown-card-only saves and unlockedCardIds fallback precedence', () => {
+      // Anti-spoof contract: a solo un-enveloped payload containing ONLY unknown card IDs
+      // (zero ash/known/canonical fields) MUST NOT bypass repaired_corrupt or pollute future.bak
+      for (const spoofPayload of [
+        { unlockedCardIds: ['batch2a-slag-mortar'] },
+        { unlockedCardIds: ['bogus'] },
+        { unlockedCards: ['old-removed-card'] },
+        { schemaVersion: 99, unlockedCardIds: ['corrupt'] },
+      ]) {
+        const raw = JSON.stringify(spoofPayload);
+        expect(salvageCorruptedMetaSavePair(raw, null).salvagedAnyField).toBe(false);
+        const sLoad = createMemoryStorage({ [META_SAVE_KEY]: raw });
+        const loaded = loadMetaSave(sLoad);
+        expect(loaded.status).toBe('repaired_corrupt');
+        expect(loaded.data.onboarding.completed).toBe(false);
+        expect(loaded.data.unlockedCardIds).toEqual([...STARTER_CARD_IDS]);
+        expect(sLoad.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+      }
+
+      // Primary has only extra card, legacy unlockedCards has known card -> legacy replaces stale primary extra
+      const fallbackWins = migrateAndSanitizeMetaSave({
+        unlockedCardIds: ['batch2a-slag-mortar'],
+        unlockedCards: ['tide-glass-bounty'],
+      });
+      expect(fallbackWins.unlockedCardIds).toContain('tide-glass-bounty');
+      expect(fallbackWins.unlockedCardIds).not.toContain('batch2a-slag-mortar');
+
+      // Valid save with ash + extra card + invalid legacy unlockedCards -> primary extra card is preserved
+      const primaryExtraKept = loadMetaSave(
+        createMemoryStorage({
+          [META_SAVE_KEY]: JSON.stringify({
+            ash: 50,
+            unlockedCardIds: ['batch2a-slag-mortar'],
+            unlockedCards: ['not valid!'],
+          }),
+        }),
+      );
+      expect(primaryExtraKept.status).toBe('migrated');
+      expect(primaryExtraKept.data.unlockedCardIds).toContain('batch2a-slag-mortar');
+    });
+  });
+
+  describe('2. Eliminate redundant JSON.parse & verifyMetaEnvelope passes in storage paths', () => {
+    it('parses and verifies each distinct raw string at most once inside selectFutureArchivePayload during saveMetaSaveWithRaw', () => {
+      const nextSave = migrateAndSanitizeMetaSave({ ash: 300, totalAshEarned: 300 });
+      const v2Raw = JSON.stringify(
+        createMetaSaveEnvelope(migrateAndSanitizeMetaSave({ ash: 200, totalAshEarned: 200 })),
+      );
+      const v0Raw = JSON.stringify({ version: 0, ash: 50 });
+      const v98Unenv = JSON.stringify({ schemaVersion: 98, ash: 880 });
+      const v99Unenv = JSON.stringify({ schemaVersion: 99, ash: 990 });
+
+      // Case A: un-enveloped future primary + valid v2 .bak -> must NOT re-parse .bak via isValidChecksummedEnvelopeRaw
+      {
+        const s = createMemoryStorage({
+          [META_SAVE_KEY]: v99Unenv,
+          [META_SAVE_BACKUP_KEY]: v2Raw,
+        });
+        const parseSpy = vi.spyOn(JSON, 'parse');
+        const res = saveMetaSaveWithRaw(s, nextSave);
+        expect(res.result.ok).toBe(true);
+        expect(s.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+        expect(parseSpy).toHaveBeenCalledTimes(2);
+        parseSpy.mockRestore();
+      }
+
+      // Case B: authoritative v2 primary + un-enveloped future .bak -> must NOT re-parse primary via isAuthoritativePrimaryRaw
+      {
+        const s = createMemoryStorage({
+          [META_SAVE_KEY]: v2Raw,
+          [META_SAVE_BACKUP_KEY]: v99Unenv,
+        });
+        const parseSpy = vi.spyOn(JSON, 'parse');
+        const res = saveMetaSaveWithRaw(s, nextSave);
+        expect(res.result.ok).toBe(true);
+        expect(s.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+        expect(parseSpy).toHaveBeenCalledTimes(2);
+        parseSpy.mockRestore();
+      }
+
+      // Case C: authoritative v0 primary + un-enveloped future .bak -> must NOT re-parse primary
+      {
+        const s = createMemoryStorage({
+          [META_SAVE_KEY]: v0Raw,
+          [META_SAVE_BACKUP_KEY]: v99Unenv,
+        });
+        const parseSpy = vi.spyOn(JSON, 'parse');
+        const res = saveMetaSaveWithRaw(s, nextSave);
+        expect(res.result.ok).toBe(true);
+        expect(s.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+        expect(parseSpy).toHaveBeenCalledTimes(2);
+        parseSpy.mockRestore();
+      }
+
+      // Case D: distinct un-enveloped v98 primary + un-enveloped v99 .bak -> 2 parses total (not 4), archives v99
+      {
+        const s = createMemoryStorage({
+          [META_SAVE_KEY]: v98Unenv,
+          [META_SAVE_BACKUP_KEY]: v99Unenv,
+        });
+        const parseSpy = vi.spyOn(JSON, 'parse');
+        const res = saveMetaSaveWithRaw(s, nextSave);
+        expect(res.result.ok).toBe(true);
+        expect(s.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99Unenv);
+        expect(parseSpy).toHaveBeenCalledTimes(2);
+        parseSpy.mockRestore();
+      }
+    });
+
+    it('verifies backup envelope at most once in loadMetaSaveWithRaw when mirroring future primary or failing over from un-enveloped v0', () => {
+      const realJsonParse = JSON.parse;
+      const futurePayload = { schemaVersion: 99, ash: 900, totalAshEarned: 900 };
+      const futurePrimaryRaw = JSON.stringify({
+        v: 99,
+        checksum: computeMetaChecksum(futurePayload),
+        payload: futurePayload,
+      });
+
+      const backupPayload = {
+        ...createDefaultMetaSaveData(),
+        ash: 120,
+        totalAshEarned: 120,
+        verifyProbe: 1,
+      };
+      const backupRaw = JSON.stringify({
+        v: META_SAVE_SCHEMA_VERSION,
+        checksum: computeMetaChecksum(backupPayload),
+        payload: backupPayload,
+      });
+
+      // Subcase 1: enveloped future primary + valid v2 .bak -> .bak verifyMetaEnvelope called ONLY ONCE
+      {
+        let backupVerifyCount = 0;
+        const parseSpy = vi.spyOn(JSON, 'parse').mockImplementation((text: string) => {
+          const parsed: unknown = realJsonParse(text);
+          if (text === backupRaw && typeof parsed === 'object' && parsed !== null) {
+            const payload = (parsed as { payload: Record<string, unknown> }).payload;
+            Object.defineProperty(payload, 'verifyProbe', {
+              enumerable: true,
+              configurable: true,
+              get() {
+                backupVerifyCount += 1;
+                return 1;
+              },
+            });
+          }
+          return parsed;
+        });
+
+        const storage = createMemoryStorage({
+          [META_SAVE_KEY]: futurePrimaryRaw,
+          [META_SAVE_BACKUP_KEY]: backupRaw,
+        });
+        const loaded = loadMetaSaveWithRaw(storage);
+        expect(loaded.loadResult.status).toBe('ok');
+        expect(loaded.loadResult.sourceVersion).toBe(99);
+        expect(storage.getItem(META_SAVE_BACKUP_KEY)).toBe(futurePrimaryRaw);
+        expect(parseSpy).toHaveBeenCalledTimes(2);
+        expect(backupVerifyCount).toBe(1);
+        parseSpy.mockRestore();
+      }
+
+      // Subcase 2: un-enveloped v0 primary + valid v2 .bak -> branch 1b falls through to branch 2 with ONLY 1 verifyMetaEnvelope on .bak
+      {
+        let backupVerifyCount = 0;
+        const v0PrimaryRaw = JSON.stringify({ version: 0, ash: 50 });
+        const parseSpy = vi.spyOn(JSON, 'parse').mockImplementation((text: string) => {
+          const parsed: unknown = realJsonParse(text);
+          if (text === backupRaw && typeof parsed === 'object' && parsed !== null) {
+            const payload = (parsed as { payload: Record<string, unknown> }).payload;
+            Object.defineProperty(payload, 'verifyProbe', {
+              enumerable: true,
+              configurable: true,
+              get() {
+                backupVerifyCount += 1;
+                return 1;
+              },
+            });
+          }
+          return parsed;
+        });
+
+        const storage = createMemoryStorage({
+          [META_SAVE_KEY]: v0PrimaryRaw,
+          [META_SAVE_BACKUP_KEY]: backupRaw,
+        });
+        const loaded = loadMetaSaveWithRaw(storage, { readOnly: true });
+        expect(loaded.loadResult.status).toBe('recovered_from_backup');
+        expect(loaded.loadResult.data.ash).toBe(120);
+        expect(parseSpy).toHaveBeenCalledTimes(2);
+        expect(backupVerifyCount).toBe(1);
+        parseSpy.mockRestore();
+      }
+    });
+
+    it('skips future-archive parsing completely in saveMetaSaveWithRaw when knownCurrentRaw matches primary & .bak and future.bak is null', () => {
+      const storage = createMemoryStorage();
+      const initial = migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 });
+      const firstSave = saveMetaSaveWithRaw(storage, initial);
+      expect(firstSave.result.ok).toBe(true);
+      const knownCurrentRaw = firstSave.encoded;
+
+      // Fast path: 0 JSON.parse calls when primary === .bak === knownCurrentRaw and future.bak === null
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      const updated = migrateAndSanitizeMetaSave({ ash: 175, totalAshEarned: 175 });
+      const fastSave = saveMetaSaveWithRaw(storage, updated, { knownCurrentRaw });
+      expect(fastSave.result.ok).toBe(true);
+      expect(fastSave.result.primarySaved).toBe(true);
+      expect(fastSave.result.backupSaved).toBe(true);
+      expect(parseSpy).toHaveBeenCalledTimes(0);
+      expect(storage.getItem(META_SAVE_KEY)).toBe(fastSave.encoded);
+      expect(storage.getItem(META_SAVE_BACKUP_KEY)).toBe(fastSave.encoded);
+
+      // Safety fallback: if another tab wrote a v99 future save to primary, fast path MUST NOT trigger
+      const futurePayload = { schemaVersion: 99, ash: 999, totalAshEarned: 999 };
+      const v99Env = JSON.stringify({
+        v: 99,
+        checksum: computeMetaChecksum(futurePayload),
+        payload: futurePayload,
+      });
+      storage.setItem(META_SAVE_KEY, v99Env);
+      parseSpy.mockClear();
+
+      const afterExternal = saveMetaSaveWithRaw(
+        storage,
+        migrateAndSanitizeMetaSave({ ash: 200, totalAshEarned: 200 }),
+        { knownCurrentRaw: fastSave.encoded },
+      );
+      expect(afterExternal.result.ok).toBe(true);
+      expect(storage.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99Env);
+      expect(parseSpy).toHaveBeenCalled();
+
+      // Safety fallback: empty / null knownCurrentRaw does NOT trigger fast path
+      const sEmptyOpt = createMemoryStorage({
+        [META_SAVE_KEY]: v99Env,
+        [META_SAVE_BACKUP_KEY]: v99Env,
+      });
+      const resNullOpt = saveMetaSaveWithRaw(sEmptyOpt, updated, { knownCurrentRaw: null });
+      expect(resNullOpt.result.ok).toBe(true);
+      expect(sEmptyOpt.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99Env);
+
+      const sBlankOpt = createMemoryStorage({
+        [META_SAVE_KEY]: v99Env,
+        [META_SAVE_BACKUP_KEY]: v99Env,
+      });
+      const resBlankOpt = saveMetaSaveWithRaw(sBlankOpt, updated, { knownCurrentRaw: '' });
+      expect(resBlankOpt.result.ok).toBe(true);
+      expect(sBlankOpt.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99Env);
+    });
+
+    it('rejects unverified/forged future-schema knownCurrentRaw values and still archives future saves verbatim', () => {
+      const nextSave = migrateAndSanitizeMetaSave({ ash: 250, totalAshEarned: 250 });
+
+      const v99Payload = { schemaVersion: 99, ash: 999, totalAshEarned: 999 };
+      const v99Env = JSON.stringify({
+        v: 99,
+        checksum: computeMetaChecksum(v99Payload),
+        payload: v99Payload,
+      });
+
+      const v3Payload = { schemaVersion: 3, ash: 333, totalAshEarned: 333 };
+      const v2WrapV3Raw = JSON.stringify({
+        v: META_SAVE_SCHEMA_VERSION,
+        checksum: computeMetaChecksum(v3Payload),
+        payload: v3Payload,
+      });
+
+      const unenvV99Raw = JSON.stringify({ schemaVersion: 99, ash: 888 });
+
+      // Even if loadMetaSaveWithRaw / inspectExternalMetaSave has seen these future saves,
+      // they MUST NEVER enter the verified current-schema fast-path set
+      for (const futureRaw of [v99Env, v2WrapV3Raw, unenvV99Raw]) {
+        const storage = createMemoryStorage({
+          [META_SAVE_KEY]: futureRaw,
+          [META_SAVE_BACKUP_KEY]: futureRaw,
+        });
+        expect(inspectExternalMetaSave(storage)).toMatchObject({ status: 'future_version' });
+        expect(loadMetaSaveWithRaw(storage, { readOnly: true }).loadResult.status).toBe('ok');
+
+        const parseSpy = vi.spyOn(JSON, 'parse');
+        const res = saveMetaSaveWithRaw(storage, nextSave, { knownCurrentRaw: futureRaw });
+        expect(res.result.ok).toBe(true);
+        expect(parseSpy).toHaveBeenCalled();
+        expect(storage.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(futureRaw);
+        parseSpy.mockRestore();
+      }
+
+      // Conversely, a valid current-schema v2 save verified by loadMetaSaveWithRaw DOES enable the 0-parse fast path
+      const manualV2Raw = JSON.stringify(
+        createMetaSaveEnvelope(migrateAndSanitizeMetaSave({ ash: 140, totalAshEarned: 140 })),
+      );
+      const loadedStorage = createMemoryStorage({
+        [META_SAVE_KEY]: manualV2Raw,
+        [META_SAVE_BACKUP_KEY]: manualV2Raw,
+      });
+      const loaded = loadMetaSaveWithRaw(loadedStorage);
+      expect(loaded.loadResult.status).toBe('ok');
+      expect(loaded.primaryRaw).toBe(manualV2Raw);
+
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      const fastAfterLoad = saveMetaSaveWithRaw(loadedStorage, nextSave, {
+        knownCurrentRaw: loaded.primaryRaw,
+      });
+      expect(fastAfterLoad.result.ok).toBe(true);
+      expect(parseSpy).toHaveBeenCalledTimes(0);
+    });
+  });
+
+  describe('3. canonicalStringify() shared-reference DAG exponential explosion & char budget guard', () => {
+    it('throws RangeError fast when a shared-reference DAG exceeds the node cap or char cap', () => {
+      // Depth-18 binary DAG has 2^18 = 262,144 leaf visits (> 100,000 node budget)
+      let dag18: Record<string, unknown> = { leaf: 1 };
+      for (let i = 0; i < 18; i += 1) {
+        dag18 = { a: dag18, b: dag18 };
+      }
+      expect(() => canonicalStringify(dag18)).toThrow(RangeError);
+      expect(() => canonicalStringify(dag18)).toThrow('canonical_stringify_budget_exceeded');
+
+      // Low-node-count array of repeated huge strings exceeding 4,000,000 emitted chars
+      const bigChunk = 'x'.repeat(100_000);
+      const hugeCharPayload = Array.from({ length: 50 }, () => bigChunk);
+      expect(() => canonicalStringify(hugeCharPayload)).toThrow(RangeError);
+      expect(() => canonicalStringify(hugeCharPayload)).toThrow(
+        'canonical_stringify_budget_exceeded',
+      );
+    });
+
+    it('guards depth-30 branching object and array DAGs against OOM and returns invalid cleanly in verifyMetaEnvelope', () => {
+      let objDag30: Record<string, unknown> = { leaf: 1 };
+      for (let i = 0; i < 30; i += 1) {
+        objDag30 = { a: objDag30, b: objDag30 };
+      }
+      let arrDag30: unknown[] = [1];
+      for (let i = 0; i < 30; i += 1) {
+        arrDag30 = [arrDag30, arrDag30];
+      }
+
+      const startMs = Date.now();
+      expect(() => canonicalStringify(objDag30)).toThrow(RangeError);
+      expect(() => canonicalStringify(arrDag30)).toThrow(RangeError);
+      expect(() => computeMetaChecksum(objDag30)).toThrow(RangeError);
+      expect(Date.now() - startMs).toBeLessThan(1000);
+
+      // verifyMetaEnvelope catches the RangeError cleanly (inspectExternalMetaSave -> corrupted, loadMetaSave -> repaired_corrupt salvaging valid ash)
+      const hostileEnvelope = {
+        v: META_SAVE_SCHEMA_VERSION,
+        checksum: '00000000',
+        payload: {
+          schemaVersion: META_SAVE_SCHEMA_VERSION,
+          ash: 77,
+          totalAshEarned: 77,
+          bomb: objDag30,
+        },
+      };
+      vi.spyOn(JSON, 'parse').mockReturnValue(hostileEnvelope);
+
+      const storage = createMemoryStorage({ [META_SAVE_KEY]: '{"placeholder":true}' });
+      expect(() => inspectExternalMetaSave(storage)).not.toThrow();
+      expect(inspectExternalMetaSave(storage).status).toBe('corrupted');
+
+      const loaded = loadMetaSave(storage, { readOnly: true });
+      expect(loaded.status).toBe('repaired_corrupt');
+      expect(loaded.data.ash).toBe(77);
+    });
+
+    it('guards sparse arrays, wide objects (>100k keys), oversized primitive strings (>4M chars), and hostile DAG inputs in saveMetaSaveWithRaw', () => {
+      // Sparse array exceeding node budget
+      const sparseArray = new Array<unknown>(1_000_000);
+      expect(() => canonicalStringify(sparseArray)).toThrow(RangeError);
+      expect(() => canonicalStringify(sparseArray)).toThrow('canonical_stringify_budget_exceeded');
+
+      // Wide object with >100,000 keys
+      const wideObj: Record<string, number> = {};
+      for (let i = 0; i < 100_001; i += 1) {
+        wideObj[`k${i}`] = 1;
+      }
+      expect(() => canonicalStringify(wideObj)).toThrow(RangeError);
+      expect(() => canonicalStringify(wideObj)).toThrow('canonical_stringify_budget_exceeded');
+
+      // Single >4,000,000-char primitive string fails fast before calling JSON.stringify
+      const giantStr = 'a'.repeat(4_000_001);
+      const stringifySpy = vi.spyOn(JSON, 'stringify');
+      expect(() => canonicalStringify(giantStr)).toThrow(RangeError);
+      expect(() => canonicalStringify({ payload: giantStr })).toThrow(RangeError);
+      expect(stringifySpy).not.toHaveBeenCalledWith(giantStr);
+      stringifySpy.mockRestore();
+
+      // saveMetaSaveWithRaw handles hostile DAG input & serialization budget RangeError cleanly (no throw, existing storage intact)
+      let objDag30: Record<string, unknown> = { leaf: 1 };
+      for (let i = 0; i < 30; i += 1) {
+        objDag30 = { a: objDag30, b: objDag30 };
+      }
+      const existingRaw = JSON.stringify(
+        createMetaSaveEnvelope(migrateAndSanitizeMetaSave({ ash: 420, totalAshEarned: 420 })),
+      );
+      const storage = createMemoryStorage({
+        [META_SAVE_KEY]: existingRaw,
+        [META_SAVE_BACKUP_KEY]: existingRaw,
+      });
+
+      // Hostile DAG with a getter that triggers canonicalStringify(objDag30) during serialization -> returns ok: false cleanly
+      const hostileDagData = {};
+      Object.defineProperty(hostileDagData, 'ash', {
+        enumerable: true,
+        get() {
+          canonicalStringify(objDag30);
+          return 1;
+        },
+      });
+      const dagSaveRes = saveMetaSaveWithRaw(storage, hostileDagData as unknown as MetaSaveData);
+      expect(dagSaveRes.result.ok).toBe(false);
+      expect(dagSaveRes.result.primarySaved).toBe(false);
+      expect(dagSaveRes.result.backupSaved).toBe(false);
+      expect(dagSaveRes.result.error).toContain('canonical_stringify_budget_exceeded');
+      expect(dagSaveRes.encoded).toBe('');
+      expect(storage.getItem(META_SAVE_KEY)).toBe(existingRaw);
+      expect(storage.getItem(META_SAVE_BACKUP_KEY)).toBe(existingRaw);
     });
   });
 });
