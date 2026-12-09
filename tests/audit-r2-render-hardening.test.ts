@@ -1,0 +1,206 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_ACCESSIBILITY,
+  DamageNumberPool,
+  HitFlashController,
+  HordeSpecialFxController,
+  ScreenShakeController,
+  writeExpansionAshlingHullVerts,
+} from '../src/render/index';
+
+describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
+  it('[R2-P1-2a] ScreenShakeController stays strictly finite after Number.MAX_VALUE and 1e18 dtMs updates', () => {
+    const ctrl = new ScreenShakeController();
+    ctrl.addTrauma(0.6, 0, 1, false);
+    for (let i = 0; i < 30; i += 1) {
+      ctrl.update(Number.MAX_VALUE);
+    }
+    ctrl.addTrauma(0.8, 0.3, -0.95, true);
+    const sample1 = ctrl.sample(DEFAULT_ACCESSIBILITY);
+    expect(Number.isFinite(sample1.offsetX)).toBe(true);
+    expect(Number.isFinite(sample1.offsetY)).toBe(true);
+    expect(Number.isFinite(sample1.rotationRad)).toBe(true);
+
+    ctrl.update(1e18);
+    ctrl.addTrauma(0.7, -0.5, 0.5, false);
+    const sample2 = ctrl.sample(DEFAULT_ACCESSIBILITY);
+    expect(Number.isFinite(sample2.offsetX)).toBe(true);
+    expect(Number.isFinite(sample2.offsetY)).toBe(true);
+    expect(Number.isFinite(sample2.rotationRad)).toBe(true);
+  });
+
+  it('[R2-P1-2b] HitFlashController keeps 340ms strobe gate active and prunes Maps after 1e18 and double Number.MAX_VALUE dtMs', () => {
+    const ctrl = new HitFlashController();
+
+    // Case 1: 1e18 ULP stall would previously make (clockMs + 16 === clockMs) => permanent isSameFrame bypass
+    ctrl.update(1e18);
+    ctrl.trigger('e1', 0.2, false);
+    const sFirst = ctrl.getFlashState('e1', DEFAULT_ACCESSIBILITY);
+    expect(sFirst.active).toBe(true);
+    expect(sFirst.alpha).toBeGreaterThan(0.5);
+
+    ctrl.update(16);
+    ctrl.trigger('e1', 0.2, false);
+    const sRepeat = ctrl.getFlashState('e1', DEFAULT_ACCESSIBILITY);
+    expect(sRepeat.active).toBe(true);
+    // Repeat within 16ms < 340ms MUST be suppressed (low alpha + nonFlashCueAlpha > 0)
+    expect(sRepeat.alpha).toBeLessThan(0.45);
+    expect(sRepeat.nonFlashCueAlpha).toBeGreaterThan(0);
+
+    // Case 2: double Number.MAX_VALUE would previously overflow clockMs to Infinity => NaN comparison bypass
+    ctrl.update(Number.MAX_VALUE);
+    ctrl.update(Number.MAX_VALUE);
+    ctrl.trigger('e2', 0.2, false);
+    ctrl.update(32);
+    ctrl.trigger('e2', 0.2, false);
+    const sAfterMax = ctrl.getFlashState('e2', DEFAULT_ACCESSIBILITY);
+    expect(sAfterMax.active).toBe(true);
+    expect(sAfterMax.alpha).toBeLessThan(0.45);
+    expect(sAfterMax.nonFlashCueAlpha).toBeGreaterThan(0);
+
+    // Case 3: Maps prune cleanly after huge dtMs without leaking old target keys
+    for (let i = 0; i < 64; i += 1) {
+      ctrl.trigger(`leak-${i}`, 0.2, false);
+    }
+    ctrl.update(1e18);
+    const internal = ctrl as unknown as {
+      entries: Map<string, unknown>;
+      lastTriggerMs: Map<string, number>;
+      lastBrightFlashMs: Map<string, number>;
+    };
+    expect(internal.entries.size).toBe(0);
+    expect(internal.lastTriggerMs.size).toBe(0);
+    expect(internal.lastBrightFlashMs.size).toBe(0);
+  });
+
+  it('[R2-P1-2c] DamageNumberPool preserves target combo stacking and purges stale combo entries after double Number.MAX_VALUE dtMs', () => {
+    const pool = new DamageNumberPool();
+    pool.spawn({ x: 200, y: 300, damage: 45, isCrit: false, armorMitigated: false, targetId: 'old-target' });
+    pool.update(Number.MAX_VALUE);
+    pool.update(Number.MAX_VALUE);
+
+    expect(pool.getActiveView().length).toBe(0);
+    const internal = pool as unknown as { targetComboMap: Map<string, { count: number }> };
+    expect(internal.targetComboMap.size).toBe(0);
+
+    // Subsequent rapid hits on same targetId MUST still increment combo count cleanly
+    pool.spawn({ x: 240, y: 340, damage: 50, isCrit: false, armorMitigated: false, targetId: 'boss-1' });
+    pool.update(16);
+    pool.spawn({ x: 240, y: 340, damage: 55, isCrit: false, armorMitigated: false, targetId: 'boss-1' });
+    pool.update(16);
+    pool.spawn({ x: 240, y: 340, damage: 60, isCrit: false, armorMitigated: false, targetId: 'boss-1' });
+
+    expect(internal.targetComboMap.get('boss-1')?.count).toBe(3);
+    for (const active of pool.getActiveView()) {
+      expect(Number.isFinite(active.x)).toBe(true);
+      expect(Number.isFinite(active.y)).toBe(true);
+      expect(Number.isFinite(active.alpha)).toBe(true);
+    }
+  });
+
+  it('[R2-P1-4] writeExpansionAshlingHullVerts guards non-finite coords/radius and undersized output buffers across all expansion kinds', () => {
+    const bigBuf = new Float64Array(32);
+    const small16 = new Float64Array(16);
+    const small14 = new Float64Array(14);
+    const small10 = new Float64Array(10);
+
+    // Undersized buffer rejections
+    expect(
+      writeExpansionAshlingHullVerts(
+        { kind: 'scorch-hexer', shield: 0, maxShield: 0 },
+        200,
+        300,
+        14,
+        0,
+        small16,
+      ),
+    ).toBe(0);
+    expect(
+      writeExpansionAshlingHullVerts(
+        { kind: 'ash-warder', shield: 0, maxShield: 0 },
+        200,
+        300,
+        14,
+        0,
+        small14,
+      ),
+    ).toBe(0);
+    expect(
+      writeExpansionAshlingHullVerts(
+        { kind: 'slag-aegis', shield: 100, maxShield: 100 },
+        200,
+        300,
+        18,
+        0,
+        small10,
+      ),
+    ).toBe(0);
+    expect(
+      writeExpansionAshlingHullVerts(
+        { kind: 'slag-aegis', shield: 0, maxShield: 100 },
+        200,
+        300,
+        18,
+        0,
+        small14,
+      ),
+    ).toBe(0);
+
+    // Non-finite cx/cy/r and r <= 0 rejections
+    const kinds = [
+      { kind: 'flare-skitter', shield: 0, maxShield: 0 },
+      { kind: 'ash-warder', shield: 0, maxShield: 0 },
+      { kind: 'scorch-hexer', shield: 0, maxShield: 0 },
+      { kind: 'slag-aegis', shield: 50, maxShield: 100 },
+      { kind: 'slag-aegis', shield: 0, maxShield: 100 },
+    ] as const;
+    for (const asher of kinds) {
+      expect(writeExpansionAshlingHullVerts(asher, Number.NaN, 300, 16, 0, bigBuf)).toBe(0);
+      expect(writeExpansionAshlingHullVerts(asher, 200, Number.POSITIVE_INFINITY, 16, 0, bigBuf)).toBe(0);
+      expect(writeExpansionAshlingHullVerts(asher, 200, 300, 0, 0, bigBuf)).toBe(0);
+      expect(writeExpansionAshlingHullVerts(asher, 200, 300, -5, 0, bigBuf)).toBe(0);
+    }
+
+    // Valid calls still return exact vertex counts with all finite outputs
+    expect(
+      writeExpansionAshlingHullVerts(
+        { kind: 'scorch-hexer', shield: 0, maxShield: 0 },
+        200,
+        300,
+        14,
+        0,
+        bigBuf,
+      ),
+    ).toBe(11);
+    expect(
+      writeExpansionAshlingHullVerts(
+        { kind: 'slag-aegis', shield: 50, maxShield: 100 },
+        200,
+        300,
+        18,
+        0,
+        bigBuf,
+      ),
+    ).toBe(6);
+  });
+
+  it('[R2-P2-2] HordeSpecialFxController fails closed to steady (0 flash) when flashIntensity is NaN', () => {
+    const fxNan = new HordeSpecialFxController();
+    const fxOff = new HordeSpecialFxController();
+    const accNan = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: Number.NaN };
+    const accOff = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+
+    fxNan.triggerSplitterRupture(240, 360, 16, accNan, 3);
+    fxOff.triggerSplitterRupture(240, 360, 16, accOff, 3);
+    fxNan.update(16, accNan);
+    fxOff.update(16, accOff);
+
+    const viewNan = fxNan.getActiveSplitsView();
+    const viewOff = fxOff.getActiveSplitsView();
+    expect(viewNan.length).toBe(1);
+    expect(viewOff.length).toBe(1);
+    expect(viewNan[0]!.filamentColor).toBe(viewOff[0]!.filamentColor);
+    expect(viewNan[0]!.ringColor).toBe(viewOff[0]!.ringColor);
+    expect(viewNan[0]!.alpha).toBeCloseTo(viewOff[0]!.alpha, 6);
+  });
+});

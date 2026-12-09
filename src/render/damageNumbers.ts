@@ -1448,6 +1448,12 @@ export class DamageNumberPool {
     }
   };
 
+  private pendingComboRebaseShiftMs = 0;
+
+  private readonly rebaseComboEntry = (entry: TargetComboEntry): void => {
+    entry.lastSpawnTimeMs -= this.pendingComboRebaseShiftMs;
+  };
+
   private readonly recycleComboEntry = (entry: TargetComboEntry): void => {
     if (this.comboEntryPool.length < MAX_COMBO_ENTRIES) {
       this.comboEntryPool.push(entry);
@@ -5250,8 +5256,18 @@ export class DamageNumberPool {
       return;
     }
 
-    this.clockMs += dt;
+    // Cap per-step clock advance to 60_000ms (>> 520ms COMBO_WINDOW_MS) and rebase at 1e9
+    // so huge finite dtMs can never overflow clockMs to Infinity or break combo tracking.
+    const clockStep = dt > 60_000 ? 60_000 : dt;
+    this.clockMs += clockStep;
     this.purgeStaleCombos();
+    if (this.clockMs >= 1e9) {
+      this.pendingComboRebaseShiftMs = this.clockMs;
+      this.clockMs = 0;
+      if (this.targetComboMap.size > 0) {
+        this.targetComboMap.forEach(this.rebaseComboEntry);
+      }
+    }
 
     const baseFadeStart = clamp01(this.config.fadeOutStartRatio);
     const critFadeStart =

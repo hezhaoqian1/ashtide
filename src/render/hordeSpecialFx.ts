@@ -671,7 +671,7 @@ function resolveFlashIntensity(accessibility: AccessibilitySettings): number {
   }
   const raw = accessibility.flashIntensity;
   if (!Number.isFinite(raw)) {
-    return DEFAULT_ACCESSIBILITY.flashIntensity;
+    return 0;
   }
   return clamp01(raw);
 }

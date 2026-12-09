@@ -62,6 +62,15 @@ export class HitFlashController {
   private brightActiveCount = 0;
   private activeUpdateDt = 0;
   private clockMs = 0;
+  private pendingRebaseShiftMs = 0;
+
+  private readonly rebaseLastTrigger = (triggerTime: number, targetId: string): void => {
+    this.lastTriggerMs.set(targetId, triggerTime - this.pendingRebaseShiftMs);
+  };
+
+  private readonly rebaseLastBright = (brightTime: number, targetId: string): void => {
+    this.lastBrightFlashMs.set(targetId, brightTime - this.pendingRebaseShiftMs);
+  };
 
   private readonly advanceEntry = (entry: HitFlashEntry, targetId: string): void => {
     entry.elapsedMs += this.activeUpdateDt;
@@ -216,7 +225,10 @@ export class HitFlashController {
     if (dt === 0) {
       return;
     }
-    this.clockMs += dt;
+    // Cap per-step clock advance to 60_000ms (>> 340ms strobe window) so huge finite dtMs
+    // can never cause float64 ULP stall or Infinity overflow while entries still age by full dt.
+    const clockStep = dt > 60_000 ? 60_000 : dt;
+    this.clockMs += clockStep;
     this.activeUpdateDt = dt;
     if (this.entries.size > 0) {
       this.entries.forEach(this.advanceEntry);
@@ -226,6 +238,21 @@ export class HitFlashController {
     }
     if (this.lastBrightFlashMs.size > 0) {
       this.lastBrightFlashMs.forEach(this.pruneLastBright);
+    }
+    if (this.clockMs >= 1e9) {
+      const shift = this.clockMs;
+      this.pendingRebaseShiftMs = shift;
+      this.clockMs = 0;
+      if (this.lastTriggerMs.size > 0) {
+        this.lastTriggerMs.forEach(this.rebaseLastTrigger);
+      }
+      if (this.lastBrightFlashMs.size > 0) {
+        this.lastBrightFlashMs.forEach(this.rebaseLastBright);
+      }
+      for (let i = 0; i < MAX_CONCURRENT_BRIGHT_FLASHES; i += 1) {
+        const shifted = this.globalBrightTimes[i]! - shift;
+        this.globalBrightTimes[i] = shifted < -1e9 ? -1e9 : shifted;
+      }
     }
   }
 
