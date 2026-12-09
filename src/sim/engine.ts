@@ -164,6 +164,54 @@ import type {
 } from './types.ts';
 
 export const MAX_BURN_ZONES = 16;
+export const FLARE_SKITTER_POUNCE_MIN_Y = 600;
+export const FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR = 0.6;
+export const FLARE_SKITTER_POUNCE_BASE_SPEED_MULT = 1.05;
+export const FLARE_SKITTER_POUNCE_SPEED_MULT = 1.35;
+
+/**
+ * Pure stateless predicate for `#10 flare-skitter` (and E3 `flare-skitter-surge`) red-zone pounce:
+ * active strictly for non-Boss self-destruct units once `y >= FLARE_SKITTER_POUNCE_MIN_Y` (600).
+ * Zero persisted fields, zero base-stat or marginal-EHP change.
+ */
+export function isFlareSkitterPounceActive(
+  asher: Pick<Asher, 'isBoss' | 'selfDestructOnAttack' | 'y'>,
+): boolean {
+  return (
+    !asher.isBoss &&
+    asher.selfDestructOnAttack === true &&
+    Number.isFinite(asher.y) &&
+    asher.y >= FLARE_SKITTER_POUNCE_MIN_Y
+  );
+}
+
+/**
+ * Progressive red-zone fuse-ignition sprint multiplier for `#10 flare-skitter` (and E3 surge):
+ * `1.00×` while `y < 600`, then accelerates smoothly from `1.05×` at `y = 600` to `1.35×` peak at `defenseLineY`.
+ */
+export function computeFlareSkitterPounceSpeedMult(
+  asher: Pick<Asher, 'isBoss' | 'selfDestructOnAttack' | 'y'>,
+  defenseLineY: number,
+): number {
+  if (!isFlareSkitterPounceActive(asher)) {
+    return 1;
+  }
+  const span = Math.max(1, defenseLineY - FLARE_SKITTER_POUNCE_MIN_Y);
+  const progress = clamp((asher.y - FLARE_SKITTER_POUNCE_MIN_Y) / span, 0, 1);
+  return (
+    FLARE_SKITTER_POUNCE_BASE_SPEED_MULT +
+    (FLARE_SKITTER_POUNCE_SPEED_MULT - FLARE_SKITTER_POUNCE_BASE_SPEED_MULT) * progress
+  );
+}
+
+function resolveEffectiveKnockbackResist(
+  asher: Pick<Asher, 'kbResist' | 'isBoss' | 'selfDestructOnAttack' | 'y'>,
+): number {
+  const baseResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
+  return isFlareSkitterPounceActive(asher)
+    ? Math.max(baseResist, FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR)
+    : baseResist;
+}
 
 const FIRE_COOLDOWN_EPS = 1e-9;
 const MAX_SHOTS_PER_TICK = 4;
@@ -2117,7 +2165,7 @@ function applyImmediateExpansionKnockback(
     if (asher.hp <= 0 || isAsherInvulnerable(asher)) {
       continue;
     }
-    const kbResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
+    const kbResist = resolveEffectiveKnockbackResist(asher);
     const effectivePush = rawKnockbackPx * (1 - kbResist);
     if (effectivePush > 0) {
       let slot = expansionImmediateKbPool[kbCount];
@@ -2149,20 +2197,40 @@ function applyImmediateCustomExpansionKnockback(
   clampBehindWallEdge = false,
 ): void {
   let kbCount = 0;
+  const resistBypass = clamp(
+    sanitizeFinite(state.expansionMods?.bulwarkKbResistBypassRatio ?? 0.5, 0.5, 0, 1),
+    0,
+    1,
+  );
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i]!;
     const asher = entry.asher;
     if (asher.hp <= 0 || isAsherInvulnerable(asher) || !(entry.pushPx > 0)) {
       continue;
     }
+    let pushPx = entry.pushPx;
+    if (isFlareSkitterPounceActive(asher)) {
+      const baseKbResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
+      const effKbResist = Math.max(baseKbResist, FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR);
+      if (effKbResist > baseKbResist) {
+        const baseFactor = 1 - (1 - resistBypass) * baseKbResist;
+        if (baseFactor > 1e-9) {
+          const effFactor = 1 - (1 - resistBypass) * effKbResist;
+          pushPx = entry.pushPx * (effFactor / baseFactor);
+        }
+      }
+    }
+    if (!(pushPx > 0)) {
+      continue;
+    }
     let slot = expansionImmediateKbPool[kbCount];
     if (slot === undefined) {
-      slot = { asher, originalY: asher.y, push: entry.pushPx };
+      slot = { asher, originalY: asher.y, push: pushPx };
       expansionImmediateKbPool.push(slot);
     } else {
       slot.asher = asher;
       slot.originalY = asher.y;
-      slot.push = entry.pushPx;
+      slot.push = pushPx;
     }
     kbCount += 1;
   }
@@ -6266,7 +6334,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
           !isAsherProtectedFromDamage(asher, state.tick) &&
           !isHeatRangedChargingBraced(asher, blastOriginY)
         ) {
-          const kbResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
+          const kbResist = resolveEffectiveKnockbackResist(asher);
           const effectivePush = worldKnockback * (1 - kbResist);
           if (effectivePush > 0) {
             let entry = overheatBlastKbPool[kbCount];
@@ -8333,7 +8401,7 @@ function queueProjectileKnockback(
   ) {
     return;
   }
-  const kbResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
+  const kbResist = resolveEffectiveKnockbackResist(asher);
   const effectivePush = rawKnockback * (1 - kbResist);
   if (!(effectivePush > 0)) {
     return;
@@ -18187,7 +18255,7 @@ function applyCounterSalvoImpact(
     !isAsherProtectedFromDamage(hitTarget, state.tick) &&
     !isHeatRangedChargingBraced(hitTarget, state.world.defenseLineY)
   ) {
-    const kbResist = clamp(sanitizeFinite(hitTarget.kbResist ?? 0, 0, 0, 1), 0, 1);
+    const kbResist = resolveEffectiveKnockbackResist(hitTarget);
     const effectivePush = ctx.counterKb * (1 - kbResist);
     if (effectivePush > 0) {
       let merged = false;
@@ -18986,7 +19054,10 @@ function stepAshersAndBreaches(
         const isBoss = hasStepBoss && asher.isBoss;
         maybeTriggerAsherEnrage(asher);
         const snareMult = computeEffectiveSnareMult(asher);
-        const effectiveMoveMult = isBoss ? snareMult : snareMult * lawNonBossSpeedMult;
+        const pounceSpeedMult = computeFlareSkitterPounceSpeedMult(asher, state.world.defenseLineY);
+        const effectiveMoveMult = isBoss
+          ? snareMult
+          : snareMult * lawNonBossSpeedMult * pounceSpeedMult;
         const snareTicks = Math.max(
           0,
           Math.trunc(sanitizeFinite(asher.snareTicksLeft ?? 0, 0, 0, 1_000_000)),
@@ -19162,7 +19233,11 @@ function stepAshersAndBreaches(
             asher.vy = asher.speed;
           }
           asher.x += asher.vx * FIXED_DT;
-          asher.y += asher.vy * effectiveMoveMult * FIXED_DT;
+          const nextY = asher.y + asher.vy * effectiveMoveMult * FIXED_DT;
+          asher.y =
+            pounceSpeedMult > 1 && nextY > state.world.defenseLineY
+              ? state.world.defenseLineY
+              : nextY;
         }
 
         if (asher.y >= state.world.defenseLineY) {

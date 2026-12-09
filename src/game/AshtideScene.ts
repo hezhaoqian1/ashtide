@@ -139,6 +139,9 @@ import {
   DEFAULT_THROTTLE_CONTROLS_LAYOUT,
   DamageNumberPool,
   DenseDamageAggregator,
+  FLARE_SKITTER_POUNCE_BACKING_ALPHA,
+  FLARE_SKITTER_POUNCE_BACKING_HEX,
+  FLARE_SKITTER_POUNCE_PULSE_HZ,
   HitFlashController,
   HitstopController,
   HordeSpecialFxController,
@@ -341,6 +344,7 @@ import {
   EXPANSION_HEAT_MULT_FLOOR,
   EXPANSION_IMPLEMENTED_CARDS,
   FIXED_DT_MS,
+  FLARE_SKITTER_POUNCE_MIN_Y,
   IMPLEMENTED_UPGRADE_CARDS,
   IRONSPINE_P1_SHIELD_SHATTER_STAGGER_TICKS,
   REDLINE_MAX_RATIO,
@@ -373,6 +377,7 @@ import {
   hasTidebringerRuleOverride,
   isBossCorridorActive,
   isBossEntering,
+  isFlareSkitterPounceActive,
   isTurretHeatFlareVentReady,
   replenishStressAshers,
   resolveAshlingDebutForTide,
@@ -8894,27 +8899,46 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private detectAsherEnrageTransitions(): void {
-    if (this.sim.phase === 'victory' || this.sim.phase === 'defeat') {
+    if (
+      this.sim.phase === 'victory' ||
+      this.sim.phase === 'defeat' ||
+      this.preStepAsherById.size === 0
+    ) {
       return;
     }
+    const isCombat = this.sim.phase === 'combat';
     const ashers = this.sim.ashers;
+    let pounceSfxPlayedThisTick = false;
     for (let i = 0; i < ashers.length; i += 1) {
       const a = ashers[i];
-      if (!a || a.isBoss || a.hp <= 0 || a.enraged !== true) {
+      if (!a || a.isBoss || a.hp <= 0) {
         continue;
       }
-      const preSnap = this.preStepAsherById.get(a.id);
-      if (preSnap !== undefined && !preSnap.enraged) {
-        this.hordeSpecialFx.triggerEnrageIgnition(a.x, a.y, a.radius, this.accessibility);
-        const enrages = this.hordeSpecialFx.getActiveEnrageIgnitionsView();
-        for (let ei = 0; ei < enrages.length; ei += 1) {
-          const en = enrages[ei];
-          if (en !== undefined && en.bright && en.progress === 0 && en.x === a.x && en.y === a.y) {
-            this.sceneBrightOpenedThisFrame = true;
-            break;
+      if (a.enraged === true) {
+        const preSnap = this.preStepAsherById.get(a.id);
+        if (preSnap !== undefined && !preSnap.enraged) {
+          this.hordeSpecialFx.triggerEnrageIgnition(a.x, a.y, a.radius, this.accessibility);
+          const enrages = this.hordeSpecialFx.getActiveEnrageIgnitionsView();
+          for (let ei = 0; ei < enrages.length; ei += 1) {
+            const en = enrages[ei];
+            if (en !== undefined && en.bright && en.progress === 0 && en.x === a.x && en.y === a.y) {
+              this.sceneBrightOpenedThisFrame = true;
+              break;
+            }
           }
+          this.soundEngine.playAsherEnrage();
         }
-        this.soundEngine.playAsherEnrage();
+      }
+      if (isCombat && !pounceSfxPlayedThisTick && isFlareSkitterPounceActive(a)) {
+        const preSnap = this.preStepAsherById.get(a.id);
+        if (
+          preSnap !== undefined &&
+          Number.isFinite(preSnap.y) &&
+          preSnap.y < FLARE_SKITTER_POUNCE_MIN_Y
+        ) {
+          this.soundEngine.playFlareSkitterPounce();
+          pounceSfxPlayedThisTick = true;
+        }
       }
     }
   }
@@ -29807,6 +29831,48 @@ export class AshtideScene extends Phaser.Scene {
             sacCy,
             bodyClip,
           );
+          if (isFlareSkitterPounceActive(asher)) {
+            const pouncePulse01 =
+              asherFlashIntensity > 0
+                ? 0.5 +
+                  0.5 *
+                    Math.sin(
+                      (Number.isFinite(this.visualTimeMs) ? this.visualTimeMs * 0.001 : 0) *
+                        Math.PI *
+                        2 *
+                        FLARE_SKITTER_POUNCE_PULSE_HZ,
+                    )
+                : 0;
+            const pounceBarAlpha = clamp(
+              0.9 + (0.04 + 0.03 * pouncePulse01) * asherFlashIntensity,
+              0.9,
+              0.97,
+            );
+            const barW = Math.max(8, r * 1.1);
+            const barY = cy + rb * 1.14 + 2.4;
+            const backX = cx - barW * 0.5 - 1.2;
+            const backY = barY - 1.2;
+            const backW = barW + 2.4;
+            if (
+              backX + backW > bodyClip.minX &&
+              backX < bodyClip.maxX &&
+              backY + 4.0 > bodyClip.minY &&
+              backY < bodyClip.maxY
+            ) {
+              g.fillStyle(FLARE_SKITTER_POUNCE_BACKING_HEX, FLARE_SKITTER_POUNCE_BACKING_ALPHA);
+              fillClippedRectFast(g, backX, backY, backW, 4.0, bodyClip);
+            }
+            const fgX = cx - barW * 0.5;
+            if (
+              fgX + barW > bodyClip.minX &&
+              fgX < bodyClip.maxX &&
+              barY + 1.6 > bodyClip.minY &&
+              barY < bodyClip.maxY
+            ) {
+              g.fillStyle(sacOuterColor, pounceBarAlpha);
+              fillClippedRectFast(g, fgX, barY, barW, 1.6, bodyClip);
+            }
+          }
         } else if (isCinderBroodLod) {
           if (asher.shield > 0) {
             const broodShieldAccent =
@@ -32716,6 +32782,7 @@ export class AshtideScene extends Phaser.Scene {
         this.visualTimeMs,
         bodyClip,
         hasTopProtectionCrown,
+        isFlareSkitterPounceActive(asher),
       );
     } else if (isSprinter) {
       // Swept inner fuselage diamond (2 triangles, zero earcut)
