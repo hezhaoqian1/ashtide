@@ -4720,7 +4720,14 @@ function stepTurret(
   const hadEntitiesBeforeThrottle =
     state.ashers.length > 0 || state.tideState.pendingSpawns.length > 0;
   const hadEntitiesBeforeTurret = hadEntitiesAtTickStart || hadEntitiesBeforeThrottle;
-  updateTurretThrottle(state, input, events);
+  const tideClearedBeforeThrottle =
+    hadEntitiesAtTickStart &&
+    !hadEntitiesBeforeThrottle &&
+    state.phase === 'combat' &&
+    state.hp > 0;
+  if (!tideClearedBeforeThrottle) {
+    updateTurretThrottle(state, input, events);
+  }
   if (isStepTurretHalted(state, hadEntitiesBeforeTurret)) {
     return;
   }

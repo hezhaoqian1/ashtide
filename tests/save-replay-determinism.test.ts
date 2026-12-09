@@ -24,6 +24,8 @@ import {
   applyUpgradeCard,
   countEligibleUpgrades,
   createSimState,
+  getActiveSynergyPartners,
+  getCardVisualMeta,
   getEffectiveTurretBlastRadius,
   hashSimState,
   registerUpgradeCards,
@@ -1556,5 +1558,39 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
 
     expect(fireEventsOrig).toBeGreaterThan(2);
     expect(fireEventsClone).toBe(fireEventsOrig);
+  });
+
+  it('17. [Wave-2 P1-3 Regression] Prototype keys do not leak from CARD_VISUAL_META_BY_ID in getCardVisualMeta, getActiveSynergyPartners, or rollUpgradeChoices', () => {
+    expect(getCardVisualMeta('toString')).toBeUndefined();
+    expect(getCardVisualMeta('constructor')).toBeUndefined();
+    expect(getCardVisualMeta('__proto__')).toBeUndefined();
+    expect(getCardVisualMeta('valueOf')).toBeUndefined();
+    expect(getCardVisualMeta('chassis-kill-vent')).toBeDefined();
+
+    expect(() => getActiveSynergyPartners('toString', ['chassis-kill-vent'])).not.toThrow();
+    expect(getActiveSynergyPartners('toString', ['chassis-kill-vent'])).toEqual([]);
+    expect(getActiveSynergyPartners('constructor', ['chassis-kill-vent'])).toEqual([]);
+    expect(getActiveSynergyPartners('__proto__', ['chassis-kill-vent'])).toEqual([]);
+
+    const baseExpCard = EXPANSION_IMPLEMENTED_CARDS[0]!;
+    const customProtoIdCard = {
+      ...baseExpCard,
+      id: 'toString',
+      rarity: 'rare' as const,
+      archetype: 'blast' as const,
+      oneLiner: 'x',
+      draftPolicy: {
+        ...baseExpCard.draftPolicy,
+        minTide: 1,
+      },
+    };
+
+    const sim = createSimState(20261717, { upgradeCards: [customProtoIdCard] });
+    const choices = rollUpgradeChoices(sim, 3, [customProtoIdCard]);
+    expect(choices).toHaveLength(1);
+    expect(choices[0]!.id).toBe('toString');
+    expect(choices[0]!.rarity).toBe('rare');
+    expect(choices[0]!.archetype).toBe('blast');
+    expect(choices[0]!.oneLiner).toBe('x');
   });
 });

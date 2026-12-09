@@ -1645,6 +1645,12 @@ export const CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = 
 };
 
 export function getCardVisualMeta(cardId: string): CardVisualMeta | undefined {
+  if (
+    typeof cardId !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(CARD_VISUAL_META_BY_ID, cardId)
+  ) {
+    return undefined;
+  }
   return CARD_VISUAL_META_BY_ID[cardId];
 }
 
@@ -1652,7 +1658,7 @@ export function getActiveSynergyPartners(
   cardId: string,
   appliedUpgrades: readonly string[],
 ): readonly string[] {
-  const meta = CARD_VISUAL_META_BY_ID[cardId];
+  const meta = getCardVisualMeta(cardId);
   if (!meta || meta.synergyPartnerIds.length === 0 || appliedUpgrades.length === 0) {
     return [];
   }

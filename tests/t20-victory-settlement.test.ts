@@ -562,4 +562,135 @@ describe('T20 victory settlement after quench discharge boss kill (R3.2-B)', () 
     expect(state.phase).toBe('upgrade');
     expect(state.upgradeChoices.length).toBeGreaterThan(0);
   });
+
+  it('[Wave-2 P1-1 Path A] skips throttle upshift heat/overheat self-burn when stepBurnZones already cleared non-final Tide 1', () => {
+    const provider = makeClearedAfterDirectSpawnProvider(10);
+    const state = createSimState(93208, {
+      totalTides: 2,
+      maxHp: 100,
+      enableUpgrades: true,
+      includeExpansionCards: true,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        maxHeat: 100,
+        coolRate: 0,
+      },
+      tideProvider: provider,
+    });
+
+    beginTide(state, 1, [], provider);
+    expect(state.tide).toBe(1);
+    expect(state.tideState.pendingSpawns).toHaveLength(0);
+    expect(applyUpgradeCard(state, 'survival-emergency-purge-shield')).toBe(true);
+    expect(state.cardMods.hasManualVentBarrier).toBe(true);
+    expect(state.cardMods.ventBarrierOverheatSelfDamage).toBeGreaterThan(0);
+
+    state.hp = 5;
+    state.turret.heat = 99;
+    state.turret.throttleTier = 1;
+    state.turret.fireCooldownTier = 1;
+    state.turret.fireCooldown = 0.4;
+
+    const target = spawnAsherFromSpec(
+      state,
+      makeDataAsherSpec('cinder-dart', 1),
+      TURRET_X,
+      [],
+      TURRET_Y - 180,
+    );
+    target.hp = 1;
+    target.shield = 0;
+    target.speed = 0;
+
+    state.burnZones.push({
+      id: 1,
+      x: target.x,
+      y: target.y,
+      radius: 80,
+      dps: 120,
+      remainingTicks: 30,
+      maxTicks: 30,
+      createdAtTick: state.tick,
+    });
+
+    const events = stepSim(
+      state,
+      { aimX: target.x, aimY: target.y, holdFire: true, throttleTier: 3 },
+      provider,
+    );
+
+    expect(events.some((e) => e.type === 'kill')).toBe(true);
+    expect(events.some((e) => e.type === 'tide_clear' && e.tide === 1)).toBe(true);
+    expect(events.filter((e) => e.type === 'run_end')).toHaveLength(0);
+    expect(events.filter((e) => e.type === 'overheat')).toHaveLength(0);
+    expect(events.filter((e) => e.type === 'throttle_change')).toHaveLength(0);
+    expect(events.filter((e) => e.type === 'turret_hit')).toHaveLength(0);
+
+    expect(state.phase).toBe('intermission');
+    expect(state.turret.overheated).toBe(false);
+    expect(state.turret.throttleTier).toBe(1);
+    expect(state.hp).toBe(5 + DEFAULT_TIDE_CLEAR_REPAIR);
+  });
+
+  it('[Wave-2 P1-1 Path B] skips phantom quench_cone and preserves ventBarrierArmed when stepBurnZones already cleared non-final Tide 1', () => {
+    const provider = makeClearedAfterDirectSpawnProvider(10);
+    const state = createSimState(93209, {
+      totalTides: 2,
+      maxHp: 100,
+      enableUpgrades: true,
+      includeExpansionCards: true,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        maxHeat: 100,
+        coolRate: 0,
+      },
+      tideProvider: provider,
+    });
+
+    beginTide(state, 1, [], provider);
+    expect(state.tide).toBe(1);
+    expect(state.tideState.pendingSpawns).toHaveLength(0);
+    expect(applyUpgradeCard(state, 'chassis-quench-discharge')).toBe(true);
+    expect(applyUpgradeCard(state, 'survival-emergency-purge-shield')).toBe(true);
+
+    state.turret.heat = 80;
+    state.turret.throttleTier = 2;
+    state.cardMods.ventBarrierArmed = true;
+
+    const target = spawnAsherFromSpec(
+      state,
+      makeDataAsherSpec('cinder-dart', 1),
+      TURRET_X,
+      [],
+      TURRET_Y - 180,
+    );
+    target.hp = 1;
+    target.shield = 0;
+    target.speed = 0;
+
+    state.burnZones.push({
+      id: 1,
+      x: target.x,
+      y: target.y,
+      radius: 80,
+      dps: 120,
+      remainingTicks: 30,
+      maxTicks: 30,
+      createdAtTick: state.tick,
+    });
+
+    const events = stepSim(
+      state,
+      { aimX: target.x, aimY: target.y, holdFire: true, throttleTier: 0 },
+      provider,
+    );
+
+    expect(events.some((e) => e.type === 'kill')).toBe(true);
+    expect(events.some((e) => e.type === 'tide_clear' && e.tide === 1)).toBe(true);
+    expect(events.filter((e) => e.type === 'quench_cone')).toHaveLength(0);
+    expect(events.filter((e) => e.type === 'throttle_change')).toHaveLength(0);
+    expect(state.phase).toBe('intermission');
+    expect(state.turret.throttleTier).toBe(2);
+    expect(state.cardMods.ventBarrierArmed).toBe(true);
+  });
 });
