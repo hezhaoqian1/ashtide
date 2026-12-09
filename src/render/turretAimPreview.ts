@@ -1443,10 +1443,9 @@ function drawFlankingSpreadTicks(
   maxSegLen: number,
   segRatio: number,
   thickness: number,
-  color: number,
-  alpha: number,
+  pass: 'backing' | 'foreground',
 ): void {
-  if (!(spreadRad > 1e-4) || !(thickness > 0) || !(alpha > 0) || segmentCount < 1) {
+  if (!(spreadRad > 1e-4) || !(thickness > 0) || segmentCount < 1) {
     return;
   }
   const vx = cursorX - turretX;
@@ -1455,91 +1454,83 @@ function drawFlankingSpreadTicks(
   const exclRadius = clearR + backThickness * 0.6;
   const exclRadiusSq = exclRadius * exclRadius;
   const startD = 58;
-
+  const drawWidth = pass === 'backing' ? backThickness : thickness;
   const clampedAim = clamp(aimAngle, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
-  // Two-pass fillStyle batching: pass 0 = 0x0d1015 dark backing (+2.0px), pass 1 = foreground color
-  for (let pass = 0; pass < 2; pass += 1) {
-    const drawWidth = pass === 0 ? backThickness : thickness;
-    if (pass === 0) {
-      g.fillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
-    } else {
-      g.fillStyle(color, alpha);
+
+  for (let side = -1; side <= 1; side += 2) {
+    const flankAngle = clamp(clampedAim + side * spreadRad, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
+    if (Math.abs(flankAngle - clampedAim) < 1e-4) {
+      continue;
     }
-    for (let side = -1; side <= 1; side += 2) {
-      const flankAngle = clamp(clampedAim + side * spreadRad, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
-      if (Math.abs(flankAngle - clampedAim) < 1e-4) {
-        continue;
-      }
-      const fCos = Math.cos(flankAngle);
-      const fSin = Math.sin(flankAngle);
-      const clippedDist = computeClippedRayDistance(
-        turretX,
-        turretY,
-        fCos,
-        fSin,
-        range,
-        minX,
-        maxX,
-        minY,
-        maxRayY,
-      );
-      if (clippedDist <= startD + 14) {
-        continue;
-      }
-      const spanD = clippedDist - startD;
-      const stepD = spanD / segmentCount;
-      const segLen = Math.min(maxSegLen, stepD * segRatio);
-      if (segLen < 4) {
-        continue;
-      }
+    const fCos = Math.cos(flankAngle);
+    const fSin = Math.sin(flankAngle);
+    const clippedDist = computeClippedRayDistance(
+      turretX,
+      turretY,
+      fCos,
+      fSin,
+      range,
+      minX,
+      maxX,
+      minY,
+      maxRayY,
+    );
+    if (clippedDist <= startD + 14) {
+      continue;
+    }
+    const spanD = clippedDist - startD;
+    const stepD = spanD / segmentCount;
+    const segLen = Math.min(maxSegLen, stepD * segRatio);
+    if (segLen < 4) {
+      continue;
+    }
 
-      const fCursorDist = vx * fCos + vy * fSin;
-      const fCursorPerp = Math.abs(-vx * fSin + vy * fCos);
-      const hasExcl = fCursorPerp < exclRadius;
-      const halfChord = hasExcl
-        ? Math.sqrt(Math.max(0, exclRadiusSq - fCursorPerp * fCursorPerp))
-        : 0;
-      const exclMin = fCursorDist - halfChord;
-      const exclMax = fCursorDist + halfChord;
+    const fCursorDist = vx * fCos + vy * fSin;
+    const fCursorPerp = Math.abs(-vx * fSin + vy * fCos);
+    const hasExcl = fCursorPerp < exclRadius;
+    const halfChord = hasExcl
+      ? Math.sqrt(Math.max(0, exclRadiusSq - fCursorPerp * fCursorPerp))
+      : 0;
+    const exclMin = fCursorDist - halfChord;
+    const exclMax = fCursorDist + halfChord;
 
-      for (let i = 0; i < segmentCount; i += 1) {
-        const d0 = startD + i * stepD;
-        const d1 = Math.min(clippedDist, d0 + segLen);
-        if (d1 - d0 < 4) {
-          continue;
-        }
-        if (!hasExcl || d1 <= exclMin || d0 >= exclMax) {
+    for (let i = 0; i < segmentCount; i += 1) {
+      const d0 = startD + i * stepD;
+      const d1 = Math.min(clippedDist, d0 + segLen);
+      if (d1 - d0 < 4) {
+        continue;
+      }
+      if (!hasExcl || d1 <= exclMin || d0 >= exclMax) {
+        fillThickLineStyled(
+          g,
+          turretX + fCos * d0,
+          turretY + fSin * d0,
+          turretX + fCos * d1,
+          turretY + fSin * d1,
+          drawWidth,
+        );
+      } else {
+        const leftEnd = Math.min(d1, exclMin);
+        if (leftEnd - d0 >= 4) {
           fillThickLineStyled(
             g,
             turretX + fCos * d0,
             turretY + fSin * d0,
+            turretX + fCos * leftEnd,
+            turretY + fSin * leftEnd,
+            drawWidth,
+          );
+        }
+        const rightStart = Math.max(d0, exclMax);
+        if (d1 - rightStart >= 4) {
+          fillThickLineStyled(
+            g,
+            turretX + fCos * rightStart,
+            turretY + fSin * rightStart,
             turretX + fCos * d1,
             turretY + fSin * d1,
             drawWidth,
           );
-        } else {
-          const leftEnd = Math.min(d1, exclMin);
-          if (leftEnd - d0 >= 4) {
-            fillThickLineStyled(
-              g,
-              turretX + fCos * d0,
-              turretY + fSin * d0,
-              turretX + fCos * leftEnd,
-              turretY + fSin * leftEnd,
-              drawWidth,
-            );
-          }
-          const rightStart = Math.max(d0, exclMax);
-          if (d1 - rightStart >= 4) {
-            fillThickLineStyled(
-              g,
-              turretX + fCos * rightStart,
-              turretY + fSin * rightStart,
-              turretX + fCos * d1,
-              turretY + fSin * d1,
-              drawWidth,
-            );
-          }
         }
       }
     }
@@ -1686,8 +1677,30 @@ function drawEscalatingLancePreview(
     6,
     2.2 + AIM_PREVIEW_BACKING_PAD_PX,
   );
+  if (spreadRad > 1e-4 && railAlpha > 0) {
+    drawFlankingSpreadTicks(
+      g,
+      turretX,
+      turretY,
+      cursorX,
+      cursorY,
+      aimAngle,
+      spreadRad,
+      minX,
+      maxX,
+      minY,
+      maxCursorY + CURSOR_DEFENSE_MARGIN,
+      range,
+      clearR,
+      5,
+      22,
+      0.45,
+      1.8,
+      'backing',
+    );
+  }
 
-  // Pass 2: Foreground rail ticks, capacitor hash ticks & cursor spearhead chevron
+  // Pass 2: Foreground rail ticks, flanking spread ticks, capacitor hash ticks & cursor spearhead chevron
   g.fillStyle(railColor, railAlpha);
   for (let i = 0; i < segmentCount; i += 1) {
     const d0 = startD + i * stepD;
@@ -1726,6 +1739,28 @@ function drawEscalatingLancePreview(
       }
     }
   }
+  if (spreadRad > 1e-4 && railAlpha > 0) {
+    drawFlankingSpreadTicks(
+      g,
+      turretX,
+      turretY,
+      cursorX,
+      cursorY,
+      aimAngle,
+      spreadRad,
+      minX,
+      maxX,
+      minY,
+      maxCursorY + CURSOR_DEFENSE_MARGIN,
+      range,
+      clearR,
+      5,
+      22,
+      0.45,
+      1.8,
+      'foreground',
+    );
+  }
   g.fillStyle(coreColor, coreAlpha);
   for (let i = 1; i < segmentCount; i += 2) {
     const d0 = startD + i * stepD;
@@ -1757,31 +1792,6 @@ function drawEscalatingLancePreview(
     6,
     2.2,
   );
-
-  // 3. Twin flanking spread-fan guide ticks when upgrades (e.g. Trifurcate Prism) add angular spread
-  if (spreadRad > 1e-4) {
-    drawFlankingSpreadTicks(
-      g,
-      turretX,
-      turretY,
-      cursorX,
-      cursorY,
-      aimAngle,
-      spreadRad,
-      minX,
-      maxX,
-      minY,
-      maxCursorY + CURSOR_DEFENSE_MARGIN,
-      range,
-      clearR,
-      5,
-      22,
-      0.45,
-      1.8,
-      railColor,
-      railAlpha,
-    );
-  }
 }
 
 function drawPierceSlugPreview(
@@ -1898,8 +1908,30 @@ function drawPierceSlugPreview(
     8.5,
     2.6 + AIM_PREVIEW_BACKING_PAD_PX,
   );
+  if (spreadRad > 1e-4 && bracketAlpha > 0) {
+    drawFlankingSpreadTicks(
+      g,
+      turretX,
+      turretY,
+      cx,
+      cy,
+      aimAngle,
+      spreadRad,
+      minX,
+      maxX,
+      minY,
+      maxCursorY + CURSOR_DEFENSE_MARGIN,
+      range,
+      overheated ? 23 : 14,
+      4,
+      22,
+      0.42,
+      2.0,
+      'backing',
+    );
+  }
 
-  // Pass 2: Foreground heavy rail brackets + lead-in ticks + forward knockback chevron
+  // Pass 2: Foreground heavy rail brackets + lead-in ticks + flanking spread ticks + forward knockback chevron
   g.fillStyle(bracketColor, bracketAlpha);
 
   // Left heavy rail bracket
@@ -1958,24 +1990,8 @@ function drawPierceSlugPreview(
     2.0,
   );
 
-  // 2. Crisp forward knockback chevron tick ahead of reticle (clears r=18px overheat ring)
-  fillChevron(
-    g,
-    cx + cos * chevronOffset,
-    cy + sin * chevronOffset,
-    cos,
-    sin,
-    perpX,
-    perpY,
-    8.5,
-    8.5,
-    2.6,
-    chevronColor,
-    chevronAlpha,
-  );
-
-  // 3. Twin flanking spread-fan guide ticks when upgrades (e.g. Trifurcate Prism) add angular spread
-  if (spreadRad > 1e-4) {
+  // Twin flanking spread-fan guide ticks when upgrades (e.g. Trifurcate Prism) add angular spread
+  if (spreadRad > 1e-4 && bracketAlpha > 0) {
     drawFlankingSpreadTicks(
       g,
       turretX,
@@ -1994,10 +2010,25 @@ function drawPierceSlugPreview(
       22,
       0.42,
       2.0,
-      bracketColor,
-      bracketAlpha,
+      'foreground',
     );
   }
+
+  // 2. Crisp forward knockback chevron tick ahead of reticle (clears r=18px overheat ring)
+  fillChevron(
+    g,
+    cx + cos * chevronOffset,
+    cy + sin * chevronOffset,
+    cos,
+    sin,
+    perpX,
+    perpY,
+    8.5,
+    8.5,
+    2.6,
+    chevronColor,
+    chevronAlpha,
+  );
 }
 
 function pointToSegDistSq(

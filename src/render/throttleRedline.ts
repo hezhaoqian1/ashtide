@@ -263,14 +263,15 @@ const TURRET_JITTER_Y_FREQ_B_HZ = 19;
 
 // Peripheral turret barrel thermal glow & imminent-overheat collar palette.
 // Every flash & steady tone meets blended WCAG 1.4.11 >= 3.0:1 over BOTH the dark turret body (0x1c212b)
-// and the recessed 0x11151d thermal vent slot across warm, redline, danger, and overheat with strict luminance
-// monotonicity lum(0%) <= lum(25%) <= lum(50%) <= lum(100%).
-const BARREL_GLOW_COLOR_WARM_FLASH = 0xf59e0b;
+// and the recessed 0x11151d thermal vent slot across warm, redline, danger, and overheat with strict
+// channel-wise non-decreasing ramps (dR >= 0, dG >= 0, dB >= 0) so float & 8-bit blended luminance stay
+// monotonic across all 101 flash steps (0%..100%).
+const BARREL_GLOW_COLOR_WARM_FLASH = 0xf59e2f;
 const BARREL_GLOW_COLOR_WARM_STEADY = 0xd99226;
 const BARREL_GLOW_COLOR_REDLINE_FLASH = 0xff7c48;
-const BARREL_GLOW_COLOR_REDLINE_STEADY = 0xf77f4e;
+const BARREL_GLOW_COLOR_REDLINE_STEADY = 0xfc7c48;
 const BARREL_GLOW_COLOR_DANGER_FLASH = 0xfb923c;
-const BARREL_GLOW_COLOR_DANGER_STEADY = 0xf58c42;
+const BARREL_GLOW_COLOR_DANGER_STEADY = 0xf58c3c;
 const BARREL_GLOW_COLOR_OVERHEAT_FLASH = 0xff8484;
 const BARREL_GLOW_COLOR_OVERHEAT_STEADY = 0xf27a7a;
 

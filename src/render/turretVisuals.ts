@@ -1607,7 +1607,7 @@ export function drawDeliveryProjectile(
         // Crisp rapid autocannon tracer bolt
         const tailLen = (isRedline ? 30 : 22) + (isCrit ? 6 : 0);
         const outerColor = isRedline
-          ? lerpColorHex(THERMAL_CRITICAL_STEADY, THERMAL_REDLINE_FLASH, effFlash)
+          ? lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash)
           : lerpColorHex(THERMAL_WARM_STEADY, THERMAL_WARM_FLASH, effFlash);
         const outerAlpha = lerp(0.84, 0.94, effFlash);
         const coreColor = lerpColorHex(0xf4e3b8, 0xfffbeb, effFlash);

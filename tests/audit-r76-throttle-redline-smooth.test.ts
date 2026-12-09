@@ -354,18 +354,18 @@ describe('[R76-F4 Part 1 · P1] throttleRedline 0%->1% smooth interpolation & st
         label: 'warm',
         input: makeInput({ heatRatio: 0.55 }),
         steadyHex: 0xd99226,
-        flashHex: 0xf59e0b,
+        flashHex: 0xf59e2f,
       },
       {
         label: 'redline',
         input: makeInput({ heatRatio: 0.8 }),
-        steadyHex: 0xf77f4e,
+        steadyHex: 0xfc7c48,
         flashHex: 0xff7c48,
       },
       {
         label: 'danger',
         input: makeInput({ heatRatio: 0.95 }),
-        steadyHex: 0xf58c42,
+        steadyHex: 0xf58c3c,
         flashHex: 0xfb923c,
       },
       {
