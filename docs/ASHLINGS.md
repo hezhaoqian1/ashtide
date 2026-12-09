@@ -531,7 +531,7 @@
 
 | 模块路径 | 层级 | 核心职责与导出契约 | 依赖与隔离硬规 |
 |---|---|---|---|
-| `src/data/ashlingsExpansion.ts` | 纯数据 | 导出 `EXPANSION_ASHLING_IDS`、`EXPANSION_ASHLINGS`、`EXPANSION_ASHLING_BY_ID`、`ASHLING_DEBUT_BY_TIDE`、`EXPANSION_TIDE_REPLACEMENTS`（随各切片增量注册至全 6 只扩展灰者与 T6–T20 置换表） | 纯可擦除 TypeScript，零外部依赖，通过 `--erasableSyntaxOnly` 与原创词校验 |
+| `src/data/ashlingsExpansion.ts` | 纯数据 | 导出 `EXPANSION_ASHLING_IDS`、`EXPANSION_ASHLINGS`、`EXPANSION_ASHLING_BY_ID`、`ASHLING_DEBUT_BY_TIDE`、`EXPANSION_TIDE_REPLACEMENTS`，以及 T10+ 精英底座 `ASHLING_ELITE_AFFIXES`（4 词缀）、`EXPANSION_ELITE_VARIANTS`（全 12/12 精英变体 `E1..E12`）与 `EXPANSION_ELITE_SCHEDULE`（T11–T19 1:1 排期） | 纯可擦除 TypeScript，零外部依赖，通过 `--erasableSyntaxOnly` 与原创词校验 |
 | `src/sim/ashlings.ts` | 纯模拟 | 1) `resolveAshlingDefById(id)`（优先 `ASHLING_BY_ID`，回退 `EXPANSION_ASHLING_BY_ID`）；<br>2) `resolveExpansionTideSpawnGroups(tideNumber, baseGroups)`（Yield-to-SSOT 确定性置换层，T6 `slag-aegis` & T7 `scorch-hexer` 已上线）；<br>3) `resolveUnshieldedHardness(def)` 与 `computeAshlingEffectiveHardness(target, computeBaseHardness)`（`slag-aegis` 破盾骤降至 `0.15`）；<br>4) `resolveShieldBlocksPierce(def)` 与 `shouldShieldBlockPierce(asher, shieldBeforeHit)`（`slag-aegis` 持盾阻断直线贯穿与旋刃去程穿透）；<br>5) `resolveAshlingDebutForTide(tideNumber)`、`clampRangedReentryCooldown(...)`（`>= 39 ticks` 蓄力保底，`y < stopY` 分支无条件护航防绕过）与 `computeScorchHexerChargeRatio(asher)`（`0.65s / 39 ticks` 只读蓄力查询，T7 已上线）；<br>6) 后续切片依次补齐 `#9–#12` 与 150 只全 12 物种混合压测状态生成器 | 严守 `tests/architecture.test.ts`：零 `phaser`/`window`/`document`/`Canvas`/`Math.random`/`Date.now`/`performance.now`；全状态可 JSON 序列化与 `hashSimState` 位一致 |
 | `src/render/ashlingVisuals.ts` | 纯表现 | 1) `writeExpansionAshlingHullVerts(...)` 与 `fillStarPolyFast(...)`（零 GC 逐三角裁切星形多边形扇，供 `scorch-hexer` 11 顶点凹面三叉音叉轮廓与受击闪白使用）；<br>2) `drawSlagAegisDetailOverlay`（平切倒角 `2.72r` 防壁 `30` 三角形）、`drawSlagAegisShieldHitFlash`（持盾前防壁 `0xfffdf7` 裁切闪白）与 `drawScorchHexerDetailOverlay`（双铸铁烟囱 + 音叉热导流 + 膨胀热炉囊 + 蓄力收束环，`21` 闲置 / `33 <= 34` 蓄力三角形，严格护栏裁切）；<br>3) `AshlingShieldShatterPool`（8 槽 × 4 碎板零 GC 按色批处理碎盾池，支持 `TurretClipBounds` 护栏裁切）；<br>4) 零分配预计算几何常量表与无障碍单调色彩工具 | WebGL **`strokePath === 0`**；零每帧 `new` 分配；不修改任何模拟状态；严守既有 `horde-6to12-presentation.test.ts` 全部断言 |
 | `src/render/ashlingDebut.ts` | 纯表现 | `AshlingDebutBannerController`（零 GC 状态机：`onSpeciesEmerged` / `onSpeciesEngaged` / `onTideEntered` / `update(rawDtMs)` / `dismiss` / `reset` / `getViewState`）与 `drawAshlingDebutBannerPlate`（紧凑 `h=46` 纯 `fillRect`、`strokePath === 0`、单调亮度） | 仅消费只读潮次与无障碍设置；无障碍 Flash-OFF 稳态零闪烁 |
@@ -566,3 +566,57 @@
      - `docs/screens/YYYYMMDD-HHMM-<species>-death.png`（清晰展示本体当帧清零与专属死亡/分裂/自爆/崩幕反馈）
 3. **终局全 12 物种压测验收（R7 阶段）**：
    - 无头 Chrome CDP 在 `16790` 实跑 `150` 只混合 12 灰者压测（`?stress=150&mix=12`），采集同机 `combatFrameWorkMs` 的 `avg / p95 / p99`、控制台错误数、伤害数字重叠数，确保 **`p99 <= 17.0ms`、`consoleErrors === 0`、`damageOverlaps === 0`**。
+
+---
+
+## 7. T10+ 共享精英词缀与全 12/12 物种精英变体图鉴（Commit E0–E12 + 35V）
+
+自第 10 潮起，全 12 种灰者共享 4 套机制型精英词缀（`ASHLING_ELITE_AFFIXES`），并已完成全 **12/12 物种精英变体（`E1..E12`，`EXPANSION_ELITE_VARIANTS`）** 注册与 T11–T19 1:1 `replaceBaseCount` 排期（`EXPANSION_ELITE_SCHEDULE`）。全部数据驻留于 `src/data/ashlingsExpansion.ts`，由 `src/sim/ashlings.ts`（`applyEliteAffixToSpec` / `resolveExpansionEliteSpawnGroups`）纯确定性解析，由 `tools/balance/validate.ts` 统一守门，并由 `src/render/ashlingVisuals.ts`（`drawAshlingEliteAffixSigil`）在 WebGL 与 Canvas2D 双端以 `strokePath === 0`、2D SAT 零重叠与 WCAG `>= 3.05:1` 标准绘制。
+
+### 7.1 四大精英词缀参数与不变量（`ASHLING_ELITE_AFFIXES`）
+
+> **全局硬不变量**：`ASHLING_ELITE_DEBUT_TIDE = 10`；`ASHLING_ELITE_HARDNESS_CAP = 0.85`；所有涉及护盾倍率或附生护盾的词缀（`surge`、`bastion`、`fission`）强制 `minTide = 11`（严守 T10 零重甲/零赋盾红线）；所有精英提示文案（`cue`）严格 `<= 28` 字、100% 诚实反映数值且零禁用借词；**T1–T10、T15 与 T20 严格 0 精英**（锁定 T1 金标哈希 `7fba545d` 与自然 T20 金标哈希 `01ae6b67` 100% 位一致）。
+
+| 词缀 ID / 中文名 | 最早潮 (`minTide`) | 生命倍率 | 护盾与抗性规则 | 专属机制与赏金保底 | 徽标色板（Flash-ON / 稳态） | 词缀提示文案（`cue`） |
+|---|---:|---:|---|---|---|---|
+| `surge`<br>**疾袭** | T11 | `1.35×` | 原生护盾 `1.20×`；抗击退保底 `0.35` | 移速 **`1.22×`**，抢线压缩反应窗口 | `#FB7185` / `#E05D72` | `提速22%·+35%血/+20%盾·35%抗击退` |
+| `bastion`<br>**磐甲** | **T11**<br>*(严禁 T10)* | `1.20×` | 有盾 `1.30×`；无盾附生 `max(52, round(maxHp × 0.80))` 盾且盾减伤保底 **`50%`**；抗击退保底 **`0.75`** | 硬度 **`+0.18`**（封顶 `0.85`），强化破甲与破盾反制 | `#F5C451` / `#D9A838` | `护盾加固/附生磐甲盾(50%减伤)且75%抗击退 · 破甲集火` |
+| `fission`<br>**裂核**<br>*(Commit 35V B4)* | T11 | `1.25×` | 有盾保持 `1.20×`（`E1 #11` 位一致不受影响）；无盾附生裂核薄盾 **`grantShieldHpRatio: 0.45`**、**`grantShieldMin: 14`**、盾减伤保底 **`30%`**（`0.30`）、抗击退保底 **`35%`**（`0.35`） | 击杀额外裂出 **`1` 只 `cinder-dart`**（非原生分裂体向宽侧确定性横向弹出防贯穿免费双杀：`E10`/`E12` 均 `28px` 且同弹 `hitIds` 免顺杀）；**`rewardFloor: 7`** 保障小体置换赏金零漂移 | `#E879F9` / `#CF6BE0` | `1.2×护盾/附生薄盾(30%减伤)·击杀裂1掠灰疾足` |
+| `scorch-wake`<br>**灼尾** | T10 | `1.22×`<br>*(基线保底 `32`)* | 抗击退保底 `0.25`（禁配远程 `stopRange > 0`） | 移速 **`1.12×`**；近线击杀（`y >= 560`）向炮台附加 **`+8` 炮热**，触线撞击附加 **`+12` 炮热**（剥蚀护板仅挡触线、不挡近线击杀） | `#FBA83C` / `#D99226`<br>*(徽标 `#FF734E` / `#FF623E`)* | `提速12%·近线杀+8热/触线+12热(护板挡触线)` |
+
+> **Commit 35V (`B4`) 裂核薄盾联动说明**：`src/sim/ashlings.ts` 原生支持 `grantShieldHpRatio` / `grantShieldMin` / `shieldDamageReductionFloor` / `kbResistFloor`，`AshtideScene.ts` 对任何 `eliteAffix !== undefined && shield > 0` 自动挂载冰青前盾弧、顶置护盾条、`AshlingShieldShatterPool` 碎盾特效与 `playAshlingShieldShatter` 音效，并全链路联通 `on_armor_break`（`破甲熔炉`）、`#31 破壳穿芯弹`（`ballistics-casing-bypass` 48% 穿芯）与 `#46 蚀甲共鸣链`（`ballistics-shred-resonance` 拉弧削盾）。`E1 #11 cinder-brood-fission`（原生 60 盾 / 42% DR / 50% KBR）在 B4 下 **100% 位一致**；`E10 #4 ember-spitter-fission` 在 T11/13/17/18 获得 `21/23/25/26` 薄盾 @ `30%` DR + `35%` KBR（真机 `y=325` 6 炮本体 STK 抬升由 `3/24 → 12/24`、T13 由 `0/6 → 3/6`，本体边际 EHP `<= +0.557% < +0.6%`）；`E12 #2 ash-mite-fission`（`r=10`）在 T11/14/16/17 稳定获得 `14` 薄盾 @ `30%` DR + `35%` KBR（保持轻脆手感、6/6 炮补枪、28px 侧裂、本体边际 EHP `<= +0.557% < +0.6%`，且在全 4 种头冠模式下与裂核肩翼、前盾弧及顶置盾条保持 2D SAT 0 重叠）。
+
+### 7.2 全 12/12 物种精英变体权威名录（`EXPANSION_ELITE_VARIANTS`，E1–E12）
+
+| 批次 | 精英变体 ID | 基础灰者 | 词缀 | 中文规范名 | 首登潮 | 排期潮次（每潮只数） | 核心体格与机制特征 | 诚实提示文案（`<= 28` 字） |
+|---:|---|---|---|---|---:|---|---|---|
+| **E1** | `cinder-brood-fission` | `cinder-brood` 灰巢重母 | `fission` | **裂核·灰巢重母** | T12 | T12(1), T14(1), T16(1), T19(2) | `1.25×` 血 / `1.20×` 原生盾（`42%` DR、`0.50` KBR）；死后爆裂 **`3` 只 `cinder-dart`** | `1.2×厚盾裂核 · 击杀爆3只掠灰疾足，远距早清` *(25字)* |
+| **E2** | `slag-aegis-bastion` | `slag-aegis` 炉盾前卫 | `bastion` | **磐甲·炉盾前卫** | T11 | T11(1), T14(1), T17(1), T19(1) | `1.20×` 血 / `1.30×` 阻穿厚盾（`78%` DR）/ `0.75` KBR；破盾仍瞬降为 `0.15` 脆核 | `1.3×阻穿厚盾且75%抗击退 · 破甲碎盾即现脆核` *(26字)* |
+| **E3** | `flare-skitter-surge` | `flare-skitter` 燃爆疾虫 | `surge` | **疾袭·燃爆疾虫** | T11 | T11(1), T13(1), T16(2), T18(2) | `1.35×` 血 / `1.22×` 速 / `0.35` KBR；触线自爆 `14` 伤 `+10` 炮热 | `提速22%且35%抗击退·触线自爆+10炮热，优先拦截` *(27字)* |
+| **E4** | `ash-warder-surge` | `ash-warder` 灰幕护卫 | `surge` | **疾袭·灰幕护卫** | T12 | T12(1), T14(1), T17(1), T18(1) | `1.35×` 血 / `1.20×` 盾（`38%` DR）/ `1.22×` 速；紧跟前排撑开 `32%` 群体护幕 | `提速22%紧跟前排撑开32%减伤灰幕 · 先狙断幕` *(25字)* |
+| **E5** | `kiln-ram-scorch-wake` | `kiln-ram` 焦炉撞角 | `scorch-wake` | **灼尾·焦炉撞角** | T13 | T13(1), T16(1), T18(1), T19(1) | `1.22×` 血 / `1.12×` 速（半血叠 `2.2×` 狂暴）/ `0.92` KBR；近线杀 `+8` 热、触线 `+12` 热 | `提速12%半血2.2×·近线杀+8热/触线+12炮热` *(26字)* |
+| **E6** | `scorch-hexer-bastion` | `scorch-hexer` 炙喉热蚀 | `bastion` | **磐甲·炙喉热蚀** | T12 | T12(1), T13(1), T17(1), T19(1) | `1.20×` 血 / 附生 `max(52, 80% HP)` 磐甲盾（`50%` DR）/ `0.75` KBR / 硬度 `+0.18`；远距 `+9` 炮热 | `附生50%减伤磐甲盾护+9炮热远吐 · 破盾抢杀止热` *(26字)* |
+| **E7** | `fissure-husk-surge` | `fissure-husk` 裂腔母灰 | `surge` | **疾袭·裂腔母灰** | T11 | T11(1), T13(1), T17(1), T18(2) | `1.35×` 血 / `1.22×` 速 / `0.35` KBR；高速压进防贴脸裂出 `3` 只 `ash-mite` | `提速22%且35%抗击退 · 上半路先拦防贴脸爆3幼体` *(27字)* |
+| **E8** | `slag-carapace-surge` | `slag-carapace` 熔甲重灰 | `surge` | **疾袭·熔甲重灰** | T12 | T12(1), T14(1), T16(1), T19(1) | `1.35×` 血 / `1.20×` 厚盾（`62%` DR）/ `1.22×` 速 / `0.80` KBR；重甲高速强压 | `提速22%重甲厚盾抢线强压 · 持续破甲集火勿放近` *(25字)* |
+| **E9** | `cinder-dart-scorch-wake` | `cinder-dart` 掠灰疾足 | `scorch-wake` | **灼尾·掠灰疾足** | T11 | T11(1), T12(2), T14(2), T17(2) | `max(1.22×, 32×hpScale)` 血 / `1.12×` 速 / `0.25` KBR；高位抢杀止热（与 E5 互补覆盖 T11–T19） | `提速12%疾冲·高位抢杀止热（过线杀+8/触线+12热）` *(28字)* |
+| **E10** | `ember-spitter-fission` | `ember-spitter` 烬喉远吐 | `fission` | **裂核·烬喉远吐** | T11 | T11(1), T13(1), T17(1), T18(1) | `1.25×` 血 + B4 `21/23/25/26` 裂核薄盾（`30%` DR）+ `35%` KBR；击杀侧裂 `1` 只 `cinder-dart`（`20px`，与 E1 互补覆盖 T11–T19） | `附生30%减伤薄盾且35%抗击退·击杀侧裂1掠灰疾足` *(26字)* |
+| **E11** | `ash-dragger-bastion` | `ash-dragger` 痂灰蠕者 | `bastion` | **磐甲·痂灰蠕者** | T14 | T14(1), T16(1), T17(1), T18(1) | `1.20×` 血 + 附生 `52` 磐甲盾（`50%` DR）+ `0.75` KBR + 硬度 `+0.18`（填补 T16/T18 零磐甲空白） | `附生52磐甲盾(50%减伤)且75%抗击退·前排破盾` *(26字)* |
+| **E12** | `ash-mite-fission` | `ash-mite` 裂灰幼体 | `fission` | **裂核·裂灰幼体** | T11 | T11(1), T14(1), T16(1), T17(1) | `1.25×` 血（`19/20/21/23`）+ B4 `14` 裂核薄盾（`30%` DR）+ `35%` KBR + **`rewardFloor: 7`**；击杀侧裂 `1` 只 `cinder-dart`（`28px`） | `附生30%减伤14薄盾且35%抗击退·击杀侧裂1掠灰疾足` *(28字)* |
+
+### 7.3 T11–T19 逐潮精英 1:1 排期总表（`EXPANSION_ELITE_SCHEDULE`）
+
+> 所有排期条目均采用 `replaceBaseCount === count` 严格 1:1 置换（总怪数不变）；T11/T14/T16/T17 在 `EXPANSION_TIDE_REPLACEMENTS` 中额外将 `1` 只 `ash-dragger`（赏金 `7`）等额置换成 `1` 个 `ash-mite` 专属槽位并由 E12 升格为 `ash-mite-fission`（`rewardFloor: 7`），确保总实体数与总赏金均 **0 漂移**；所有跨精英同潮出怪间隔 `>= 25 ticks`，零同帧碰撞。
+
+| 潮次 | 精英条目 / 总只数 | 当潮精英配置清单（`id × 数量 @ 起始秒`） | 词缀分布（疾袭 / 磐甲 / 裂核 / 灼尾） |
+|---:|---:|---|---|
+| **T1–T10** | `0 / 0` | 严格 0 精英（保护新手学习期与 T10 执潮者零重甲红线） | `0 / 0 / 0 / 0` |
+| **T11** | `6 / 6` | `slag-aegis-bastion` ×1@0.5s、`flare-skitter-surge` ×1@2.55s、`fissure-husk-surge` ×1@2.7s、`cinder-dart-scorch-wake` ×1@1.82s、`ember-spitter-fission` ×1@4.6s、`ash-mite-fission` ×1@3.6s | `2 / 1 / 2 / 1` |
+| **T12** | `5 / 6` | `cinder-brood-fission` ×1@3.5s、`ash-warder-surge` ×1@1.3s、`scorch-hexer-bastion` ×1@4.2s、`slag-carapace-surge` ×1@0.17s、`cinder-dart-scorch-wake` ×2@1.95s | `2 / 1 / 1 / 2` |
+| **T13** | `5 / 5` | `flare-skitter-surge` ×1@3.2s、`kiln-ram-scorch-wake` ×1@4.6s、`scorch-hexer-bastion` ×1@3.5s、`fissure-husk-surge` ×1@2.0s、`ember-spitter-fission` ×1@2.42s | `2 / 1 / 1 / 1` |
+| **T14** | `7 / 8` | `cinder-brood-fission` ×1@3.2s、`slag-aegis-bastion` ×1@0.5s、`ash-warder-surge` ×1@1.5s、`slag-carapace-surge` ×1@0.2s、`cinder-dart-scorch-wake` ×2@2.05s、`ash-dragger-bastion` ×1@2.67s、`ash-mite-fission` ×1@5.52s | `2 / 2 / 2 / 2` |
+| **T15** | `0 / 0` | 严格 0 精英（保护蚀壁冲潮者主场与冲锋破招节奏） | `0 / 0 / 0 / 0` |
+| **T16** | `6 / 7` | `cinder-brood-fission` ×1@4.6s、`flare-skitter-surge` ×2@2.35s、`kiln-ram-scorch-wake` ×1@5.5s、`slag-carapace-surge` ×1@0.2s、`ash-dragger-bastion` ×1@3.45s、`ash-mite-fission` ×1@1.27s | `3 / 1 / 2 / 1` |
+| **T17** | `8 / 9` | `slag-aegis-bastion` ×1@0.25s、`ash-warder-surge` ×1@1.4s、`scorch-hexer-bastion` ×1@5.4s、`fissure-husk-surge` ×1@1.9s、`cinder-dart-scorch-wake` ×2@2.5s、`ember-spitter-fission` ×1@6.25s、`ash-dragger-bastion` ×1@4.45s、`ash-mite-fission` ×1@7.25s | `2 / 3 / 2 / 2` |
+| **T18** | `6 / 8` | `flare-skitter-surge` ×2@3.0s、`ash-warder-surge` ×1@1.3s、`kiln-ram-scorch-wake` ×1@4.85s、`fissure-husk-surge` ×2@1.88s、`ember-spitter-fission` ×1@5.5s、`ash-dragger-bastion` ×1@0s | `5 / 1 / 1 / 1` |
+| **T19** | `5 / 6` | `cinder-brood-fission` ×2@4.2s、`slag-aegis-bastion` ×1@0.4s、`kiln-ram-scorch-wake` ×1@4.5s、`scorch-hexer-bastion` ×1@5.1s、`slag-carapace-surge` ×1@0.17s | `1 / 2 / 2 / 1` |
+| **T20** | `0 / 0` | 严格 0 精英（保护终烬执潮者三律主场与自然 T20 金标哈希 `01ae6b67`） | `0 / 0 / 0 / 0` |
