@@ -565,4 +565,248 @@ describe('DenseDamageAggregator', () => {
     expect(a.config.maxEmitPerFlush).toBe(MAX_BUCKETS);
     expect(a.config.windowMs).toBe(DEFAULT_DAMAGE_AGGREGATOR_CONFIG.windowMs);
   });
+
+  it('[Audit P0-3] separates Boss hits from nearby escort mob hits in spatial clustering and prefers same-Boss-class Pass 3 overflow folding', () => {
+    const aggregator = new DenseDamageAggregator({
+      burstThreshold: 4,
+      clusterRadiusPx: 72,
+      maxEmitPerFlush: 6,
+    });
+
+    // Boss at (270, 220, r=42) and 4 escort mobs within 35px of the Boss (all same tier = normal)
+    const hits: readonly DamageNumberSpawnParams[] = [
+      makeHit({
+        x: 270,
+        y: 220,
+        damage: 90,
+        targetId: 'boss-1',
+        entityX: 270,
+        entityY: 220,
+        entityRadius: 42,
+      }),
+      makeHit({
+        x: 274,
+        y: 224,
+        damage: 110,
+        targetId: 'boss-1',
+        entityX: 270,
+        entityY: 220,
+        entityRadius: 42,
+      }),
+      makeHit({
+        x: 288,
+        y: 230,
+        damage: 25,
+        targetId: 'mob-1',
+        entityX: 288,
+        entityY: 230,
+        entityRadius: 12,
+      }),
+      makeHit({
+        x: 252,
+        y: 236,
+        damage: 30,
+        targetId: 'mob-2',
+        entityX: 252,
+        entityY: 236,
+        entityRadius: 12,
+      }),
+      makeHit({
+        x: 266,
+        y: 244,
+        damage: 35,
+        targetId: 'mob-3',
+        entityX: 266,
+        entityY: 244,
+        entityRadius: 12,
+      }),
+    ];
+
+    const emitted = aggregator.aggregateBatch(hits, 0);
+    // Boss hits (200 dmg, x2) and mob hits (90 dmg, x3) must stay in 2 separate clusters!
+    expect(emitted).toHaveLength(2);
+    const bossSpawn = emitted.find((s) => s.damage === 200);
+    const mobSpawn = emitted.find((s) => s.damage === 90);
+    expect(bossSpawn).toBeDefined();
+    expect(mobSpawn).toBeDefined();
+    expect(bossSpawn?.hitCount).toBe(2);
+    expect(bossSpawn?.targetId).toBe('boss-1');
+    expect(bossSpawn?.entityX).toBe(270);
+    expect(bossSpawn?.entityY).toBe(220);
+    expect(bossSpawn?.entityRadius).toBe(42);
+    expect(mobSpawn?.hitCount).toBe(3);
+    expect(mobSpawn?.targetId).toBeUndefined();
+    expect(mobSpawn?.entityRadius).toBeUndefined();
+
+    // Pass 3 overflow folding: cap=2 with 1 Boss cluster + 2 mob clusters (all normal).
+    // Even if mob cluster B is spatially closer to the Boss than to mob cluster A,
+    // Pass 3 must prefer folding mob cluster B into mob cluster A (non-Boss with non-Boss)!
+    const cappedAgg = new DenseDamageAggregator({
+      burstThreshold: 3,
+      clusterRadiusPx: 40,
+      maxEmitPerFlush: 2,
+    });
+    const capHits: readonly DamageNumberSpawnParams[] = [
+      // Boss cluster at x=270 (highest dmg -> kept)
+      makeHit({
+        x: 270,
+        y: 220,
+        damage: 150,
+        targetId: 'boss-1',
+        entityX: 270,
+        entityY: 220,
+        entityRadius: 42,
+      }),
+      // Mob cluster A at x=120 (second highest dmg -> kept)
+      makeHit({
+        x: 120,
+        y: 220,
+        damage: 100,
+        targetId: 'mob-a',
+        entityX: 120,
+        entityY: 220,
+        entityRadius: 12,
+      }),
+      // Mob cluster B at x=255 (closer to Boss x=270 than mob A x=120, lowest dmg -> overflow)
+      makeHit({
+        x: 255,
+        y: 220,
+        damage: 40,
+        targetId: 'mob-b',
+        entityX: 255,
+        entityY: 220,
+        entityRadius: 12,
+      }),
+    ];
+    const capEmitted = cappedAgg.aggregateBatch(capHits, 0);
+    expect(capEmitted).toHaveLength(2);
+    const keptBoss = capEmitted.find((s) => s.entityRadius === 42);
+    const keptMob = capEmitted.find((s) => s.entityRadius === undefined);
+    expect(keptBoss?.damage).toBe(150);
+    expect(keptBoss?.hitCount).toBe(1);
+    expect(keptMob?.damage).toBe(140);
+    expect(keptMob?.hitCount).toBe(2);
+  });
+
+  it('[Audit P0-3] retains Boss (entityX, entityY, entityRadius) across forced mixed-target merge within range, wipes when far, and tie-breaks dual Bosses by larger radius then closer centroid', () => {
+    // Force cap=1 so Boss + nearby mob normal buckets MUST merge in Pass 3
+    const cap1Agg = new DenseDamageAggregator({
+      burstThreshold: 2,
+      clusterRadiusPx: 72,
+      maxEmitPerFlush: 1,
+    });
+
+    // 1. Mixed Boss + nearby mob merge: targetId MUST become undefined, Boss anchor MUST survive!
+    const nearMixed: readonly DamageNumberSpawnParams[] = [
+      makeHit({
+        x: 270,
+        y: 220,
+        damage: 120,
+        targetId: 'boss-near',
+        entityX: 270,
+        entityY: 220,
+        entityRadius: 42,
+      }),
+      makeHit({
+        x: 310,
+        y: 235,
+        damage: 80,
+        targetId: 'mob-near',
+        entityX: 310,
+        entityY: 235,
+        entityRadius: 12,
+      }),
+    ];
+    const mergedNear = cap1Agg.aggregateBatch(nearMixed, 0);
+    expect(mergedNear).toHaveLength(1);
+    expect(mergedNear[0]?.damage).toBe(200);
+    expect(mergedNear[0]?.hitCount).toBe(2);
+    expect(mergedNear[0]?.targetId).toBeUndefined();
+    expect(mergedNear[0]?.entityX).toBe(270);
+    expect(mergedNear[0]?.entityY).toBe(220);
+    expect(mergedNear[0]?.entityRadius).toBe(42);
+
+    // 2. Mixed Boss + very far heavy mob merge: resulting centroid > (bossR + clusterRadiusPx + 40) = 154px away -> wipe Boss anchor!
+    const farMixed: readonly DamageNumberSpawnParams[] = [
+      makeHit({
+        x: 100,
+        y: 200,
+        damage: 20,
+        targetId: 'boss-far',
+        entityX: 100,
+        entityY: 200,
+        entityRadius: 42,
+      }),
+      makeHit({
+        x: 460,
+        y: 620,
+        damage: 500,
+        targetId: 'mob-far',
+        entityX: 460,
+        entityY: 620,
+        entityRadius: 12,
+      }),
+    ];
+    const mergedFar = cap1Agg.aggregateBatch(farMixed, 0);
+    expect(mergedFar).toHaveLength(1);
+    expect(mergedFar[0]?.damage).toBe(520);
+    expect(mergedFar[0]?.targetId).toBeUndefined();
+    expect(mergedFar[0]?.entityX).toBeUndefined();
+    expect(mergedFar[0]?.entityY).toBeUndefined();
+    expect(mergedFar[0]?.entityRadius).toBeUndefined();
+
+    // 3. Dual Bosses within range: larger entityRadius wins
+    const dualDiffRadius: readonly DamageNumberSpawnParams[] = [
+      makeHit({
+        x: 240,
+        y: 220,
+        damage: 100,
+        targetId: 'boss-small',
+        entityX: 240,
+        entityY: 220,
+        entityRadius: 36,
+      }),
+      makeHit({
+        x: 300,
+        y: 220,
+        damage: 100,
+        targetId: 'boss-big',
+        entityX: 300,
+        entityY: 220,
+        entityRadius: 48,
+      }),
+    ];
+    const mergedDualR = cap1Agg.aggregateBatch(dualDiffRadius, 0);
+    expect(mergedDualR).toHaveLength(1);
+    expect(mergedDualR[0]?.targetId).toBeUndefined();
+    expect(mergedDualR[0]?.entityX).toBe(300);
+    expect(mergedDualR[0]?.entityRadius).toBe(48);
+
+    // 4. Dual Bosses equal entityRadius within range: closer squared distance to updated centroid wins
+    const dualTieRadius: readonly DamageNumberSpawnParams[] = [
+      makeHit({
+        x: 230,
+        y: 220,
+        damage: 60,
+        targetId: 'boss-left',
+        entityX: 230,
+        entityY: 220,
+        entityRadius: 44,
+      }),
+      makeHit({
+        x: 310,
+        y: 220,
+        damage: 180,
+        targetId: 'boss-right',
+        entityX: 310,
+        entityY: 220,
+        entityRadius: 44,
+      }),
+    ];
+    const mergedDualTie = cap1Agg.aggregateBatch(dualTieRadius, 0);
+    expect(mergedDualTie).toHaveLength(1);
+    expect(mergedDualTie[0]?.targetId).toBeUndefined();
+    expect(mergedDualTie[0]?.entityX).toBe(310);
+    expect(mergedDualTie[0]?.entityRadius).toBe(44);
+  });
 });

@@ -6,6 +6,7 @@ export const MAX_BUCKETS = 32;
 
 const MAX_RAW_STAGING = 32;
 const BADGE_CACHE_LIMIT = 64;
+const LARGE_ENTITY_RADIUS_PX = 30;
 // Sustained-horde saturation backpressure: keeps <= ~16 popups & <= ~6 crit plates on screen
 // so the 200-entity horde behind them stays clearly readable with zero overlaps & 100% damage conservation.
 const SATURATED_ACTIVE_THRESHOLD = 19;
@@ -102,6 +103,7 @@ interface ClusterBucket {
   redlineDamageSum: number;
   firstOrder: number;
   kept: boolean;
+  hasBossHit: boolean;
 }
 
 const BADGE_CACHE: readonly string[] = (() => {
@@ -253,6 +255,7 @@ function createEmptyBucket(): ClusterBucket {
     redlineDamageSum: 0,
     firstOrder: 0,
     kept: false,
+    hasBossHit: false,
   };
 }
 
@@ -277,6 +280,7 @@ function clearBucket(bucket: ClusterBucket): void {
   bucket.redlineDamageSum = 0;
   bucket.firstOrder = 0;
   bucket.kept = false;
+  bucket.hasBossHit = false;
 }
 
 function clearRawHit(raw: MutableRawHit): void {
@@ -330,6 +334,68 @@ function initBucketFromHit(
   bucket.redlineDamageSum = isRedline ? damage : 0;
   bucket.firstOrder = order;
   bucket.kept = false;
+  bucket.hasBossHit = entityRadius !== undefined && entityRadius >= LARGE_ENTITY_RADIUS_PX;
+}
+
+function retainMixedTargetBossAnchor(
+  bucket: ClusterBucket,
+  otherX: number | undefined,
+  otherY: number | undefined,
+  otherRadius: number | undefined,
+  clusterRadiusPx: number,
+): void {
+  bucket.targetId = undefined;
+  const cx = bucket.centroidX;
+  const cy = bucket.centroidY;
+
+  const ax = bucket.entityX;
+  const ay = bucket.entityY;
+  const ar = bucket.entityRadius;
+  let aInRange = false;
+  let aDistSq = Number.POSITIVE_INFINITY;
+  if (ax !== undefined && ay !== undefined && ar !== undefined && ar >= LARGE_ENTITY_RADIUS_PX) {
+    const dx = cx - ax;
+    const dy = cy - ay;
+    aDistSq = dx * dx + dy * dy;
+    const maxDist = ar + clusterRadiusPx + 40;
+    aInRange = aDistSq <= maxDist * maxDist;
+  }
+
+  let bInRange = false;
+  let bDistSq = Number.POSITIVE_INFINITY;
+  if (
+    otherX !== undefined &&
+    otherY !== undefined &&
+    otherRadius !== undefined &&
+    otherRadius >= LARGE_ENTITY_RADIUS_PX
+  ) {
+    const dx = cx - otherX;
+    const dy = cy - otherY;
+    bDistSq = dx * dx + dy * dy;
+    const maxDist = otherRadius + clusterRadiusPx + 40;
+    bInRange = bDistSq <= maxDist * maxDist;
+  }
+
+  if (aInRange && bInRange) {
+    if (otherRadius! > ar! || (otherRadius! === ar! && bDistSq < aDistSq)) {
+      bucket.entityX = otherX;
+      bucket.entityY = otherY;
+      bucket.entityRadius = otherRadius;
+    }
+    return;
+  }
+  if (aInRange) {
+    return;
+  }
+  if (bInRange) {
+    bucket.entityX = otherX;
+    bucket.entityY = otherY;
+    bucket.entityRadius = otherRadius;
+    return;
+  }
+  bucket.entityX = undefined;
+  bucket.entityY = undefined;
+  bucket.entityRadius = undefined;
 }
 
 function addHitToBucket(
@@ -344,6 +410,7 @@ function addHitToBucket(
   entityRadius: number | undefined,
   bounds: RenderRoadBounds | null | undefined,
   revealDelayMs: number | undefined,
+  clusterRadiusPx: number,
 ): void {
   if (isRedline) {
     bucket.redlineDamageSum += damage;
@@ -369,18 +436,20 @@ function addHitToBucket(
   }
 
   bucket.hitCount += 1;
+  if (entityRadius !== undefined && entityRadius >= LARGE_ENTITY_RADIUS_PX) {
+    bucket.hasBossHit = true;
+  }
 
   if (bucket.targetId !== undefined && bucket.targetId === targetId) {
     if (entityX !== undefined && entityY !== undefined) {
       bucket.entityX = entityX;
       bucket.entityY = entityY;
-      bucket.entityRadius = entityRadius;
+      if (entityRadius !== undefined) {
+        bucket.entityRadius = entityRadius;
+      }
     }
   } else {
-    bucket.targetId = undefined;
-    bucket.entityX = undefined;
-    bucket.entityY = undefined;
-    bucket.entityRadius = undefined;
+    retainMixedTargetBossAnchor(bucket, entityX, entityY, entityRadius, clusterRadiusPx);
   }
 
   if (bucket.bounds === undefined && bounds !== undefined) {
@@ -399,7 +468,11 @@ function addHitToBucket(
   }
 }
 
-function mergeBucketInto(target: ClusterBucket, source: ClusterBucket): void {
+function mergeBucketInto(
+  target: ClusterBucket,
+  source: ClusterBucket,
+  clusterRadiusPx: number,
+): void {
   const prevDamage = target.damageSum;
   const nextDamage = prevDamage + source.damageSum;
   const nextWeightedX = target.weightedX + source.weightedX;
@@ -422,12 +495,24 @@ function mergeBucketInto(target: ClusterBucket, source: ClusterBucket): void {
   target.hitCount += source.hitCount;
   target.redlineDamageSum += source.redlineDamageSum;
   target.isRedline = target.redlineDamageSum >= nextDamage * 0.5;
+  target.hasBossHit = target.hasBossHit || source.hasBossHit;
 
   if (target.targetId === undefined || target.targetId !== source.targetId) {
-    target.targetId = undefined;
-    target.entityX = undefined;
-    target.entityY = undefined;
-    target.entityRadius = undefined;
+    retainMixedTargetBossAnchor(
+      target,
+      source.entityX,
+      source.entityY,
+      source.entityRadius,
+      clusterRadiusPx,
+    );
+  } else if (
+    target.entityX === undefined &&
+    source.entityX !== undefined &&
+    source.entityY !== undefined
+  ) {
+    target.entityX = source.entityX;
+    target.entityY = source.entityY;
+    target.entityRadius = source.entityRadius;
   }
 
   if (target.bounds === undefined && source.bounds !== undefined) {
@@ -991,8 +1076,12 @@ export class DenseDamageAggregator {
     radiusSq: number,
   ): number {
     const tier = resolveTier(isCrit, armorMitigated);
+    const isBossHit = entityRadius !== undefined && entityRadius >= LARGE_ENTITY_RADIUS_PX;
+    const clusterRadiusPx = this.currentConfig.clusterRadiusPx;
     let bestInRadiusIdx = -1;
     let bestInRadiusDistSq = Number.POSITIVE_INFINITY;
+    let bestSameTierSameBossIdx = -1;
+    let bestSameTierSameBossDistSq = Number.POSITIVE_INFINITY;
     let bestSameTierIdx = -1;
     let bestSameTierDistSq = Number.POSITIVE_INFINITY;
 
@@ -1004,11 +1093,16 @@ export class DenseDamageAggregator {
       const dx = x - bucket.centroidX;
       const dy = y - bucket.centroidY;
       const distSq = dx * dx + dy * dy;
+      const sameBoss = bucket.hasBossHit === isBossHit;
       if (distSq < bestSameTierDistSq) {
         bestSameTierDistSq = distSq;
         bestSameTierIdx = i;
       }
-      if (distSq <= radiusSq && distSq < bestInRadiusDistSq) {
+      if (sameBoss && distSq < bestSameTierSameBossDistSq) {
+        bestSameTierSameBossDistSq = distSq;
+        bestSameTierSameBossIdx = i;
+      }
+      if (sameBoss && distSq <= radiusSq && distSq < bestInRadiusDistSq) {
         bestInRadiusDistSq = distSq;
         bestInRadiusIdx = i;
       }
@@ -1029,6 +1123,7 @@ export class DenseDamageAggregator {
           entityRadius,
           bounds,
           revealDelayMs,
+          clusterRadiusPx,
         );
       }
       return bucketCount;
@@ -1057,9 +1152,11 @@ export class DenseDamageAggregator {
       }
     }
 
-    // Pool is full (MAX_BUCKETS): fold into nearest same-tier bucket if one exists.
-    if (bestSameTierIdx !== -1) {
-      const target = buckets[bestSameTierIdx];
+    // Pool is full (MAX_BUCKETS): fold into nearest same-tier bucket (preferring same Boss class).
+    const fullTargetIdx =
+      bestSameTierSameBossIdx !== -1 ? bestSameTierSameBossIdx : bestSameTierIdx;
+    if (fullTargetIdx !== -1) {
+      const target = buckets[fullTargetIdx];
       if (target) {
         addHitToBucket(
           target,
@@ -1073,6 +1170,7 @@ export class DenseDamageAggregator {
           entityRadius,
           bounds,
           revealDelayMs,
+          clusterRadiusPx,
         );
       }
       return bucketCount;
@@ -1106,6 +1204,9 @@ export class DenseDamageAggregator {
   }
 
   private compactClosestSameTierPair(buckets: ClusterBucket[], bucketCount: number): number {
+    let bestNonCritSameBossA = -1;
+    let bestNonCritSameBossB = -1;
+    let bestNonCritSameBossDistSq = Number.POSITIVE_INFINITY;
     let bestNonCritA = -1;
     let bestNonCritB = -1;
     let bestNonCritDistSq = Number.POSITIVE_INFINITY;
@@ -1131,16 +1232,33 @@ export class DenseDamageAggregator {
           bestAnyA = i;
           bestAnyB = j;
         }
-        if (a.tier !== TIER_CRIT && distSq < bestNonCritDistSq) {
-          bestNonCritDistSq = distSq;
-          bestNonCritA = i;
-          bestNonCritB = j;
+        if (a.tier !== TIER_CRIT) {
+          if (distSq < bestNonCritDistSq) {
+            bestNonCritDistSq = distSq;
+            bestNonCritA = i;
+            bestNonCritB = j;
+          }
+          if (a.hasBossHit === b.hasBossHit && distSq < bestNonCritSameBossDistSq) {
+            bestNonCritSameBossDistSq = distSq;
+            bestNonCritSameBossA = i;
+            bestNonCritSameBossB = j;
+          }
         }
       }
     }
 
-    const keepIdx = bestNonCritA !== -1 ? bestNonCritA : bestAnyA;
-    const dropIdx = bestNonCritB !== -1 ? bestNonCritB : bestAnyB;
+    const keepIdx =
+      bestNonCritSameBossA !== -1
+        ? bestNonCritSameBossA
+        : bestNonCritA !== -1
+          ? bestNonCritA
+          : bestAnyA;
+    const dropIdx =
+      bestNonCritSameBossB !== -1
+        ? bestNonCritSameBossB
+        : bestNonCritB !== -1
+          ? bestNonCritB
+          : bestAnyB;
     if (keepIdx === -1 || dropIdx === -1) {
       return -1;
     }
@@ -1149,7 +1267,7 @@ export class DenseDamageAggregator {
     if (!keepBucket || !dropBucket) {
       return -1;
     }
-    mergeBucketInto(keepBucket, dropBucket);
+    mergeBucketInto(keepBucket, dropBucket, this.currentConfig.clusterRadiusPx);
     clearBucket(dropBucket);
     return dropIdx;
   }
@@ -1278,12 +1396,15 @@ export class DenseDamageAggregator {
     }
 
     // Pass 3: fold overflow buckets into the nearest kept bucket of the same tier
-    // (100% damage conservation, deterministic tie-breaking).
+    // (preferring same Boss class first; 100% damage conservation, deterministic tie-breaking).
+    const clusterRadiusPx = this.currentConfig.clusterRadiusPx;
     for (let i = 0; i < bucketCount; i += 1) {
       const overflow = buckets[i];
       if (!overflow || !overflow.active || overflow.kept) {
         continue;
       }
+      let bestSameTierSameBossIdx = -1;
+      let bestSameTierSameBossDistSq = Number.POSITIVE_INFINITY;
       let bestSameTierIdx = -1;
       let bestSameTierDistSq = Number.POSITIVE_INFINITY;
       let bestNonCritFallbackIdx = -1;
@@ -1304,9 +1425,15 @@ export class DenseDamageAggregator {
         const dy = overflow.centroidY - kept.centroidY;
         const distSq = dx * dx + dy * dy;
 
-        if (kept.tier === overflow.tier && distSq < bestSameTierDistSq) {
-          bestSameTierDistSq = distSq;
-          bestSameTierIdx = keptIdx;
+        if (kept.tier === overflow.tier) {
+          if (kept.hasBossHit === overflow.hasBossHit && distSq < bestSameTierSameBossDistSq) {
+            bestSameTierSameBossDistSq = distSq;
+            bestSameTierSameBossIdx = keptIdx;
+          }
+          if (distSq < bestSameTierDistSq) {
+            bestSameTierDistSq = distSq;
+            bestSameTierIdx = keptIdx;
+          }
         }
         if (kept.tier !== TIER_CRIT && distSq < bestNonCritFallbackDistSq) {
           bestNonCritFallbackDistSq = distSq;
@@ -1319,14 +1446,16 @@ export class DenseDamageAggregator {
       }
 
       const targetIdx =
-        bestSameTierIdx !== -1
-          ? bestSameTierIdx
-          : bestNonCritFallbackIdx !== -1
-            ? bestNonCritFallbackIdx
-            : bestAnyFallbackIdx;
+        bestSameTierSameBossIdx !== -1
+          ? bestSameTierSameBossIdx
+          : bestSameTierIdx !== -1
+            ? bestSameTierIdx
+            : bestNonCritFallbackIdx !== -1
+              ? bestNonCritFallbackIdx
+              : bestAnyFallbackIdx;
       const target = targetIdx !== -1 ? buckets[targetIdx] : undefined;
       if (target) {
-        mergeBucketInto(target, overflow);
+        mergeBucketInto(target, overflow, clusterRadiusPx);
       }
       overflow.active = false;
     }

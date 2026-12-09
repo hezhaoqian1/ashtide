@@ -65,6 +65,7 @@ const SHOULDER_CLEAR_GAP_X = 10;
 const SHOULDER_TIGHT_GAP_X = 4;
 const BOSS_SHOULDER_CORRIDOR_NUDGE_PX = 20;
 const LARGE_ENTITY_WALL_HUG_RADIUS_PX = 30;
+const MAX_BOSS_EXCLUSIONS = 4;
 const BELOW_FEET_GAP_Y = 4;
 const BELOW_FEET_MAX_RISE_PX = 2;
 const OVERLAP_GAP_X = 6;
@@ -579,8 +580,14 @@ export class DamageNumberPool {
   private relocatedThisFrame: Uint8Array;
   private relocBackoffFrames: Uint8Array;
   private corridorBackoffFrames: Uint8Array;
+  private bossExclBackoffFrames: Uint8Array;
   private relocAttemptsUsed = 0;
   private relocFailedUsed = 0;
+  private bossExclCount = 0;
+  private readonly bossExclX = new Float64Array(MAX_BOSS_EXCLUSIONS);
+  private readonly bossExclY = new Float64Array(MAX_BOSS_EXCLUSIONS);
+  private readonly bossExclR = new Float64Array(MAX_BOSS_EXCLUSIONS);
+  private readonly bossExclAnchorScratch: MutableEntityAnchor = { x: 0, y: 0, radius: 0 };
   private readonly activeViewPool: MutableDamageNumberItem[] = [];
   private readonly activeViewScratch: DamageNumberItem[] = [];
   private readonly pendingSlashPool: MutablePendingImpactSlash[] = [];
@@ -657,6 +664,7 @@ export class DamageNumberPool {
     this.relocatedThisFrame = new Uint8Array(cap);
     this.relocBackoffFrames = new Uint8Array(cap);
     this.corridorBackoffFrames = new Uint8Array(cap);
+    this.bossExclBackoffFrames = new Uint8Array(cap);
     this.roadBounds = fillNormalizedRoadBounds(bounds, this.roadBoundsScratch);
     this.prngState = (seed >>> 0) || 0x9e3779b9;
   }
@@ -790,11 +798,11 @@ export class DamageNumberPool {
           movedAny = true;
         }
 
-        if (slot.hasEntityAnchor && (baseTargetY > origY || baseX !== origX)) {
+        if (baseTargetY > origY || baseX !== origX) {
           const halfW = slot.boxWidth * 0.5;
           const halfH = slot.boxHeight * 0.5;
-          const er = slot.entityRadius;
-          if (
+          const hitsOwnEntity =
+            slot.hasEntityAnchor &&
             this.overlapsEntityBody(
               slot.x,
               slot.y,
@@ -802,9 +810,12 @@ export class DamageNumberPool {
               halfH,
               slot.lastTargetX,
               slot.lastTargetY,
-              er,
-            )
-          ) {
+              slot.entityRadius,
+            );
+          const hitsBossExcl =
+            this.bossExclCount > 0 &&
+            this.overlapsAnyBossExclusion(slot.x, slot.y, halfW, halfH);
+          if (hitsOwnEntity || hitsBossExcl) {
             needsDodge[k] = 1;
             dodgeCount += 1;
             if (slot.revealDelayMs > 0) {
@@ -839,10 +850,31 @@ export class DamageNumberPool {
             const maxY = colMaxY[k]!;
             const halfW = slot.boxWidth * 0.5;
             const halfH = slot.boxHeight * 0.5;
-            const ex = slot.lastTargetX;
-            const ey = slot.lastTargetY;
-            const er = slot.entityRadius;
-            const isLargeBoss = er >= LARGE_ENTITY_WALL_HUG_RADIUS_PX;
+            const hitsOwnEntity =
+              slot.hasEntityAnchor &&
+              this.overlapsEntityBody(
+                curX,
+                curY,
+                halfW,
+                halfH,
+                slot.lastTargetX,
+                slot.lastTargetY,
+                slot.entityRadius,
+              );
+            const hitBossIdx =
+              this.bossExclCount > 0
+                ? this.findOverlappingBossExclusion(curX, curY, halfW, halfH)
+                : -1;
+            const useBossExcl =
+              hitBossIdx !== -1 &&
+              (!hitsOwnEntity || slot.entityRadius < LARGE_ENTITY_WALL_HUG_RADIUS_PX);
+            if (!hitsOwnEntity && !useBossExcl) {
+              continue;
+            }
+            const ex = useBossExcl ? this.bossExclX[hitBossIdx]! : slot.lastTargetX;
+            const ey = useBossExcl ? this.bossExclY[hitBossIdx]! : slot.lastTargetY;
+            const er = useBossExcl ? this.bossExclR[hitBossIdx]! : slot.entityRadius;
+            const isLargeBoss = useBossExcl || er >= LARGE_ENTITY_WALL_HUG_RADIUS_PX;
             const coreR = er * ENTITY_BODY_CORE_RATIO;
             const bodyHalfX = isLargeBoss ? er * BOSS_CROWN_WIDTH_RATIO : coreR;
             const roadMidX = (minX + maxX) * 0.5;
@@ -988,6 +1020,27 @@ export class DamageNumberPool {
                   continue;
                 }
                 if (
+                  slot.hasEntityAnchor &&
+                  useBossExcl &&
+                  this.overlapsEntityBody(
+                    candX,
+                    candY,
+                    halfW,
+                    halfH,
+                    slot.lastTargetX,
+                    slot.lastTargetY,
+                    slot.entityRadius,
+                  )
+                ) {
+                  continue;
+                }
+                if (
+                  this.bossExclCount > 0 &&
+                  this.overlapsAnyBossExclusion(candX, candY, halfW, halfH)
+                ) {
+                  continue;
+                }
+                if (
                   !this.overlapsOtherRevealed(
                     activeLen,
                     k,
@@ -1026,7 +1079,7 @@ export class DamageNumberPool {
                 slot.startY -= (slot.risePx - BELOW_FEET_MAX_RISE_PX) * easedRise;
                 slot.risePx = BELOW_FEET_MAX_RISE_PX;
               }
-              if (isLargeBoss) {
+              if (isLargeBoss || this.bossExclCount > 0) {
                 this.alignDriftAwayFromBoss(slot);
               }
               if (this.corridorActive) {
@@ -1099,6 +1152,7 @@ export class DamageNumberPool {
     if (movedAny) {
       this.relocBackoffFrames.fill(0);
       this.corridorBackoffFrames.fill(0);
+      this.bossExclBackoffFrames.fill(0);
       this.collisionsDirty = true;
       this.snapshotDirty = true;
     }
@@ -1143,6 +1197,7 @@ export class DamageNumberPool {
     this.corridorMaxY = nextMaxY;
     this.relocBackoffFrames.fill(0);
     this.corridorBackoffFrames.fill(0);
+    this.bossExclBackoffFrames.fill(0);
     if (this.hasActiveSlot()) {
       if (!wasCorridorActive) {
         this.corridorJustActivated = true;
@@ -1168,10 +1223,184 @@ export class DamageNumberPool {
     this.corridorMaxY = Number.POSITIVE_INFINITY;
     this.relocBackoffFrames.fill(0);
     this.corridorBackoffFrames.fill(0);
+    this.bossExclBackoffFrames.fill(0);
     if (this.hasActiveSlot()) {
       this.collisionsDirty = true;
       this.snapshotDirty = true;
     }
+  }
+
+  /**
+   * Configures a single active Boss body exclusion zone `(x, y, radius)` so ALL popups
+   * (including mob-only and unanchored aggregated popups) stay clear of the Boss crown/body.
+   * Dirty-checked (ignores |Δ| <= 0.25) and zero-GC; persists across `clear()`.
+   */
+  setBossExclusion(x: number, y: number, radius: number): void {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(radius) || radius <= 0) {
+      this.clearBossExclusions();
+      return;
+    }
+    if (
+      this.bossExclCount === 1 &&
+      Math.abs(this.bossExclX[0]! - x) <= 0.25 &&
+      Math.abs(this.bossExclY[0]! - y) <= 0.25 &&
+      Math.abs(this.bossExclR[0]! - radius) <= 0.25
+    ) {
+      return;
+    }
+    const prevCount = this.bossExclCount;
+    this.bossExclCount = 1;
+    this.bossExclX[0] = x;
+    this.bossExclY[0] = y;
+    this.bossExclR[0] = radius;
+    if (prevCount === 0) {
+      this.bossExclBackoffFrames.fill(0);
+    }
+    if (this.hasActiveSlotOverlappingBossExclusion()) {
+      this.collisionsDirty = true;
+      this.snapshotDirty = true;
+    }
+  }
+
+  /**
+   * Configures up to `MAX_BOSS_EXCLUSIONS` (4) active Boss body exclusion zones from pre-allocated
+   * coordinate buffers. Dirty-checked (`count` same & all |Δ| <= 0.25 -> no-op) and zero-GC;
+   * persists across `clear()` until `clearBossExclusions()`.
+   */
+  setBossExclusions(
+    xs: ArrayLike<number>,
+    ys: ArrayLike<number>,
+    radii: ArrayLike<number>,
+    count: number,
+  ): void {
+    const rawLimit = Number.isFinite(count)
+      ? Math.min(xs.length, ys.length, radii.length, Math.max(0, Math.floor(count)))
+      : 0;
+    if (rawLimit <= 0) {
+      this.clearBossExclusions();
+      return;
+    }
+    let validCount = 0;
+    let changed = false;
+    for (let i = 0; i < rawLimit && validCount < MAX_BOSS_EXCLUSIONS; i += 1) {
+      const bx = xs[i]!;
+      const by = ys[i]!;
+      const br = radii[i]!;
+      if (!Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(br) || br <= 0) {
+        continue;
+      }
+      if (
+        validCount >= this.bossExclCount ||
+        Math.abs(this.bossExclX[validCount]! - bx) > 0.25 ||
+        Math.abs(this.bossExclY[validCount]! - by) > 0.25 ||
+        Math.abs(this.bossExclR[validCount]! - br) > 0.25
+      ) {
+        changed = true;
+      }
+      validCount += 1;
+    }
+    if (validCount === 0) {
+      this.clearBossExclusions();
+      return;
+    }
+    if (!changed && validCount === this.bossExclCount) {
+      return;
+    }
+    const prevCount = this.bossExclCount;
+    let outIdx = 0;
+    for (let i = 0; i < rawLimit && outIdx < MAX_BOSS_EXCLUSIONS; i += 1) {
+      const bx = xs[i]!;
+      const by = ys[i]!;
+      const br = radii[i]!;
+      if (!Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(br) || br <= 0) {
+        continue;
+      }
+      this.bossExclX[outIdx] = bx;
+      this.bossExclY[outIdx] = by;
+      this.bossExclR[outIdx] = br;
+      outIdx += 1;
+    }
+    this.bossExclCount = outIdx;
+    if (prevCount === 0) {
+      this.bossExclBackoffFrames.fill(0);
+    }
+    if (this.hasActiveSlotOverlappingBossExclusion()) {
+      this.collisionsDirty = true;
+      this.snapshotDirty = true;
+    }
+  }
+
+  /**
+   * Explicitly clears all active Boss body exclusion zones. Dirty-checked and zero-GC.
+   */
+  clearBossExclusions(): void {
+    if (this.bossExclCount === 0) {
+      return;
+    }
+    this.bossExclCount = 0;
+    this.bossExclBackoffFrames.fill(0);
+  }
+
+  private overlapsBossExclusionBox(
+    cx: number,
+    cy: number,
+    halfW: number,
+    halfH: number,
+    bx: number,
+    by: number,
+    br: number,
+  ): boolean {
+    const dx = cx - bx;
+    return (
+      (dx < 0 ? -dx : dx) < halfW + br * BOSS_CROWN_WIDTH_RATIO &&
+      cy + halfH > by - br &&
+      cy - halfH < by + br * ENTITY_BODY_CORE_RATIO
+    );
+  }
+
+  private findOverlappingBossExclusion(
+    cx: number,
+    cy: number,
+    halfW: number,
+    halfH: number,
+  ): number {
+    const count = this.bossExclCount;
+    const xs = this.bossExclX;
+    const ys = this.bossExclY;
+    const rs = this.bossExclR;
+    for (let i = 0; i < count; i += 1) {
+      if (this.overlapsBossExclusionBox(cx, cy, halfW, halfH, xs[i]!, ys[i]!, rs[i]!)) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private overlapsAnyBossExclusion(
+    cx: number,
+    cy: number,
+    halfW: number,
+    halfH: number,
+  ): boolean {
+    return this.findOverlappingBossExclusion(cx, cy, halfW, halfH) !== -1;
+  }
+
+  private hasActiveSlotOverlappingBossExclusion(): boolean {
+    if (this.bossExclCount === 0) {
+      return false;
+    }
+    for (let i = 0; i < this.slots.length; i += 1) {
+      const slot = this.slots[i];
+      if (!slot || !slot.active || slot.revealDelayMs > 0) {
+        continue;
+      }
+      if (
+        this.overlapsAnyBossExclusion(slot.x, slot.y, slot.boxWidth * 0.5, slot.boxHeight * 0.5)
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private overlapsCorridor(x: number, y: number, halfW: number, halfH: number): boolean {
@@ -1243,24 +1472,23 @@ export class DamageNumberPool {
     return tieDirX < 0 ? leftEdge : rightEdge;
   }
 
-  private alignDriftAwayFromBoss(slot: DamageNumberSlot): void {
-    if (
-      !slot.hasEntityAnchor ||
-      slot.entityRadius < LARGE_ENTITY_WALL_HUG_RADIUS_PX ||
-      slot.driftVx === 0
-    ) {
-      return;
+  private alignDriftAwayFromBossBox(
+    slot: DamageNumberSlot,
+    bx: number,
+    by: number,
+    br: number,
+  ): boolean {
+    if (slot.driftVx === 0) {
+      return false;
     }
     const halfW = slot.boxWidth * 0.5;
     const halfH = slot.boxHeight * 0.5;
-    const er = slot.entityRadius;
-    const ey = slot.lastTargetY;
-    if (slot.y + halfH <= ey - er + 1e-4 || slot.y - halfH >= ey + er * ENTITY_BODY_CORE_RATIO - 1e-4) {
-      return;
+    if (slot.y + halfH <= by - br + 1e-4 || slot.y - halfH >= by + br * ENTITY_BODY_CORE_RATIO - 1e-4) {
+      return false;
     }
-    const bossHalfX = halfW + er * BOSS_CROWN_WIDTH_RATIO;
-    const onLeft = slot.x <= slot.lastTargetX - bossHalfX + 1e-4;
-    const onRight = slot.x >= slot.lastTargetX + bossHalfX - 1e-4;
+    const bossHalfX = halfW + br * BOSS_CROWN_WIDTH_RATIO;
+    const onLeft = slot.x <= bx - bossHalfX + 1e-4;
+    const onRight = slot.x >= bx + bossHalfX - 1e-4;
     if ((onLeft && slot.driftVx > 0) || (onRight && slot.driftVx < 0)) {
       const progress = slot.lifetimeMs > 0 ? clamp01(slot.ageMs / slot.lifetimeMs) : 0;
       const easedRise = 1 - Math.pow(1 - progress, 4);
@@ -1269,6 +1497,34 @@ export class DamageNumberPool {
       slot.driftVx = -slot.driftVx;
       const nextDrift = slot.driftVx * factor;
       slot.sepOffsetX += prevDrift - nextDrift;
+      return true;
+    }
+    return false;
+  }
+
+  private alignDriftAwayFromBoss(slot: DamageNumberSlot): void {
+    if (slot.driftVx === 0) {
+      return;
+    }
+    if (slot.hasEntityAnchor && slot.entityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX) {
+      if (
+        this.alignDriftAwayFromBossBox(slot, slot.lastTargetX, slot.lastTargetY, slot.entityRadius)
+      ) {
+        return;
+      }
+    }
+    const count = this.bossExclCount;
+    for (let i = 0; i < count; i += 1) {
+      if (
+        this.alignDriftAwayFromBossBox(
+          slot,
+          this.bossExclX[i]!,
+          this.bossExclY[i]!,
+          this.bossExclR[i]!,
+        )
+      ) {
+        return;
+      }
     }
   }
 
@@ -1378,6 +1634,7 @@ export class DamageNumberPool {
       this.relocatedThisFrame = new Uint8Array(nextCapacity);
       this.relocBackoffFrames = new Uint8Array(nextCapacity);
       this.corridorBackoffFrames = new Uint8Array(nextCapacity);
+      this.bossExclBackoffFrames = new Uint8Array(nextCapacity);
       this.collisionsDirty = true;
       this.snapshotDirty = true;
     }
@@ -1914,6 +2171,9 @@ export class DamageNumberPool {
         if (this.overlapsEntityBody(px, py, halfW, halfH, ex, ey, er)) {
           continue;
         }
+        if (this.bossExclCount > 0 && this.overlapsAnyBossExclusion(px, py, halfW, halfH)) {
+          continue;
+        }
         if (this.hasPackedOverlapFast(px, py)) {
           continue;
         }
@@ -1936,6 +2196,7 @@ export class DamageNumberPool {
             signedCandDist >= minShoulderDist &&
             !(avoidCorridor && this.overlapsCorridor(candX, candY, halfW, halfH)) &&
             !this.overlapsEntityBody(candX, candY, halfW, halfH, ex, ey, er) &&
+            !(this.bossExclCount > 0 && this.overlapsAnyBossExclusion(candX, candY, halfW, halfH)) &&
             !this.hasPackedOverlapFast(candX, candY)
           ) {
             finalX = candX;
@@ -1975,6 +2236,7 @@ export class DamageNumberPool {
         py <= maxY &&
         !(avoidCorridor && this.overlapsCorridor(px, py, halfW, halfH)) &&
         !this.overlapsEntityBody(px, py, halfW, halfH, ex, ey, er) &&
+        !(this.bossExclCount > 0 && this.overlapsAnyBossExclusion(px, py, halfW, halfH)) &&
         !this.hasPackedOverlapFast(px, py)
       ) {
         let finalX = px;
@@ -1986,6 +2248,7 @@ export class DamageNumberPool {
           if (
             !(avoidCorridor && this.overlapsCorridor(candX, candY, halfW, halfH)) &&
             !this.overlapsEntityBody(candX, candY, halfW, halfH, ex, ey, er) &&
+            !(this.bossExclCount > 0 && this.overlapsAnyBossExclusion(candX, candY, halfW, halfH)) &&
             !this.hasPackedOverlapFast(candX, candY)
           ) {
             finalX = candX;
@@ -2315,6 +2578,16 @@ export class DamageNumberPool {
     ) {
       initialY = anchorY;
     }
+    if (
+      chainedFrom === null &&
+      this.bossExclCount > 0 &&
+      initialY > anchorY &&
+      !(avoidCorridor && this.overlapsCorridor(initialX, anchorY, halfW, halfH)) &&
+      !this.overlapsAnyBossExclusion(initialX, anchorY, halfW, halfH) &&
+      this.overlapsAnyBossExclusion(initialX, initialY, halfW, halfH)
+    ) {
+      initialY = anchorY;
+    }
     const initialOverlapsEntity =
       avoidEntityBody &&
       entityAnchor !== null &&
@@ -2327,6 +2600,11 @@ export class DamageNumberPool {
         entityAnchor.y,
         entityAnchor.radius,
       );
+    const initialBossExclIdx =
+      this.bossExclCount > 0
+        ? this.findOverlappingBossExclusion(initialX, initialY, halfW, halfH)
+        : -1;
+    const initialOverlapsBossExcl = initialBossExclIdx !== -1;
     if (
       !triedEntityDodge &&
       avoidEntityBody &&
@@ -2354,8 +2632,42 @@ export class DamageNumberPool {
         return this.resolvePosScratch;
       }
     }
+    if (initialOverlapsBossExcl && safeRect !== null) {
+      const bx = this.bossExclX[initialBossExclIdx]!;
+      const by = this.bossExclY[initialBossExclIdx]!;
+      const br = this.bossExclR[initialBossExclIdx]!;
+      const alreadyTriedSameBoss =
+        triedEntityDodge &&
+        entityAnchor !== null &&
+        entityAnchor.x === bx &&
+        entityAnchor.y === by &&
+        entityAnchor.radius === br;
+      if (!alreadyTriedSameBoss) {
+        this.bossExclAnchorScratch.x = bx;
+        this.bossExclAnchorScratch.y = by;
+        this.bossExclAnchorScratch.radius = br;
+        if (
+          this.tryPickEntityDodgePocket(
+            this.bossExclAnchorScratch,
+            safeRect,
+            resolvedDirX,
+            halfW,
+            halfH,
+            risePx,
+            jx,
+            jy,
+            avoidCorridor,
+            canFitFlank,
+            canFitBelow,
+            belowCorridorY,
+          )
+        ) {
+          return this.resolvePosScratch;
+        }
+      }
+    }
 
-    if (packedCount === 0 && !initialOverlapsEntity) {
+    if (packedCount === 0 && !initialOverlapsEntity && !initialOverlapsBossExcl) {
       this.resolvePosScratch.x = initialX;
       this.resolvePosScratch.y = initialY;
       this.resolvePosScratch.resolvedDirX = resolvedDirX;
@@ -2367,7 +2679,11 @@ export class DamageNumberPool {
       return this.resolvePosScratch;
     }
 
-    if (!initialOverlapsEntity && !this.hasPackedOverlapFast(initialX, initialY)) {
+    if (
+      !initialOverlapsEntity &&
+      !initialOverlapsBossExcl &&
+      !this.hasPackedOverlapFast(initialX, initialY)
+    ) {
       this.resolvePosScratch.x = initialX;
       this.resolvePosScratch.y = initialY;
       this.resolvePosScratch.resolvedDirX = resolvedDirX;
@@ -2444,6 +2760,9 @@ export class DamageNumberPool {
             entityAnchor.radius,
           )
         ) {
+          continue;
+        }
+        if (this.bossExclCount > 0 && this.overlapsAnyBossExclusion(tx, ty, halfW, halfH)) {
           continue;
         }
         if (!this.hasPackedOverlapFast(tx, ty)) {
@@ -2548,7 +2867,10 @@ export class DamageNumberPool {
     let hasEntityOverlapFallback = false;
     let entityFallbackX = initialX;
     let entityFallbackY = initialY;
-    if (initialOverlapsEntity && !this.hasPackedOverlapFast(initialX, initialY)) {
+    if (
+      (initialOverlapsEntity || initialOverlapsBossExcl) &&
+      !this.hasPackedOverlapFast(initialX, initialY)
+    ) {
       hasEntityOverlapFallback = true;
       entityFallbackX = initialX;
       entityFallbackY = initialY;
@@ -2571,17 +2893,19 @@ export class DamageNumberPool {
             ) {
               if (!this.hasPackedOverlapFast(ringBaseX, ty)) {
                 if (
-                  avoidEntityBody &&
-                  entityAnchor !== null &&
-                  this.overlapsEntityBody(
-                    ringBaseX,
-                    ty,
-                    halfW,
-                    halfH,
-                    entityAnchor.x,
-                    entityAnchor.y,
-                    entityAnchor.radius,
-                  )
+                  (avoidEntityBody &&
+                    entityAnchor !== null &&
+                    this.overlapsEntityBody(
+                      ringBaseX,
+                      ty,
+                      halfW,
+                      halfH,
+                      entityAnchor.x,
+                      entityAnchor.y,
+                      entityAnchor.radius,
+                    )) ||
+                  (this.bossExclCount > 0 &&
+                    this.overlapsAnyBossExclusion(ringBaseX, ty, halfW, halfH))
                 ) {
                   if (!hasEntityOverlapFallback) {
                     hasEntityOverlapFallback = true;
@@ -2612,17 +2936,19 @@ export class DamageNumberPool {
             ) {
               if (!this.hasPackedOverlapFast(tx1, ty)) {
                 if (
-                  avoidEntityBody &&
-                  entityAnchor !== null &&
-                  this.overlapsEntityBody(
-                    tx1,
-                    ty,
-                    halfW,
-                    halfH,
-                    entityAnchor.x,
-                    entityAnchor.y,
-                    entityAnchor.radius,
-                  )
+                  (avoidEntityBody &&
+                    entityAnchor !== null &&
+                    this.overlapsEntityBody(
+                      tx1,
+                      ty,
+                      halfW,
+                      halfH,
+                      entityAnchor.x,
+                      entityAnchor.y,
+                      entityAnchor.radius,
+                    )) ||
+                  (this.bossExclCount > 0 &&
+                    this.overlapsAnyBossExclusion(tx1, ty, halfW, halfH))
                 ) {
                   if (!hasEntityOverlapFallback) {
                     hasEntityOverlapFallback = true;
@@ -2651,17 +2977,19 @@ export class DamageNumberPool {
             ) {
               if (!this.hasPackedOverlapFast(tx2, ty)) {
                 if (
-                  avoidEntityBody &&
-                  entityAnchor !== null &&
-                  this.overlapsEntityBody(
-                    tx2,
-                    ty,
-                    halfW,
-                    halfH,
-                    entityAnchor.x,
-                    entityAnchor.y,
-                    entityAnchor.radius,
-                  )
+                  (avoidEntityBody &&
+                    entityAnchor !== null &&
+                    this.overlapsEntityBody(
+                      tx2,
+                      ty,
+                      halfW,
+                      halfH,
+                      entityAnchor.x,
+                      entityAnchor.y,
+                      entityAnchor.radius,
+                    )) ||
+                  (this.bossExclCount > 0 &&
+                    this.overlapsAnyBossExclusion(tx2, ty, halfW, halfH))
                 ) {
                   if (!hasEntityOverlapFallback) {
                     hasEntityOverlapFallback = true;
@@ -2739,17 +3067,18 @@ export class DamageNumberPool {
           const distSq = ddx * ddx + ddySq;
           if (distSq < fineBestDistSq && !this.hasPackedOverlapFast(tx, ty)) {
             if (
-              avoidEntityBody &&
-              entityAnchor !== null &&
-              this.overlapsEntityBody(
-                tx,
-                ty,
-                halfW,
-                halfH,
-                entityAnchor.x,
-                entityAnchor.y,
-                entityAnchor.radius,
-              )
+              (avoidEntityBody &&
+                entityAnchor !== null &&
+                this.overlapsEntityBody(
+                  tx,
+                  ty,
+                  halfW,
+                  halfH,
+                  entityAnchor.x,
+                  entityAnchor.y,
+                  entityAnchor.radius,
+                )) ||
+              (this.bossExclCount > 0 && this.overlapsAnyBossExclusion(tx, ty, halfW, halfH))
             ) {
               if (!hasEntityOverlapFallback) {
                 hasEntityOverlapFallback = true;
@@ -3157,7 +3486,10 @@ export class DamageNumberPool {
     slot.comboIndex = comboIndex;
     slot.boxWidth = boxWidth;
     slot.boxHeight = boxHeight;
-    if (hasEntityAnchor && safeEntityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX) {
+    if (
+      (hasEntityAnchor && safeEntityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX) ||
+      this.bossExclCount > 0
+    ) {
       this.alignDriftAwayFromBoss(slot);
       if (this.corridorActive) {
         this.alignDriftAwayFromCorridor(slot);
@@ -3181,6 +3513,7 @@ export class DamageNumberPool {
     }
     this.relocBackoffFrames[slotIndex] = 0;
     this.corridorBackoffFrames[slotIndex] = 0;
+    this.bossExclBackoffFrames[slotIndex] = 0;
 
     if (safeRevealDelayMs <= 0 && pos.hadOverlap) {
       this.collisionsDirty = true;
@@ -3201,7 +3534,10 @@ export class DamageNumberPool {
         continue;
       }
       const isPending = slot.revealDelayMs > 0;
-      if (!isPending && slot.ageMs >= ENTITY_FOLLOW_MS) {
+      const isLargeBossAnchor =
+        slot.hasEntityAnchor && slot.entityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX;
+      const pastFollowWindow = !isPending && slot.ageMs >= ENTITY_FOLLOW_MS;
+      if (pastFollowWindow && !isLargeBossAnchor) {
         continue;
       }
       const pos = lookup(slot.targetId);
@@ -3218,33 +3554,33 @@ export class DamageNumberPool {
         continue;
       }
 
-      // Pending popups stay 100% locked to moving enemies during the brief freeze/flash handoff
-      const followRatio = isPending ? 1 : ENTITY_FOLLOW_RATIO;
-      const followDx = dx * followRatio;
-      const followDy = dy * followRatio;
+      // Pending popups stay 100% locked to moving enemies during the brief freeze/flash handoff;
+      // large Boss anchors past ENTITY_FOLLOW_MS stop artificial dragging (followRatio = 0) while
+      // still tracking live Boss coordinates so encroaching Bosses hold popups clear ([P2-2]).
+      const followRatio = isPending ? 1 : pastFollowWindow ? 0 : ENTITY_FOLLOW_RATIO;
       const rect = this.fillSlotFlightRect(slot, this.flightRectScratchA);
       const prevX = slot.x;
       const prevY = slot.y;
 
-      slot.originX += followDx;
-      slot.originY += followDy;
-      slot.startX += followDx;
-      slot.startY += followDy;
-      slot.x += followDx;
-      slot.y += followDy;
+      if (followRatio > 0) {
+        const followDx = dx * followRatio;
+        const followDy = dy * followRatio;
+        slot.originX += followDx;
+        slot.originY += followDy;
+        slot.startX += followDx;
+        slot.startY += followDy;
+        slot.x += followDx;
+        slot.y += followDy;
 
-      if (rect) {
-        slot.startX = clamp(slot.startX, rect.minX, rect.maxX);
-        slot.startY = clamp(slot.startY, rect.minY, rect.maxY);
-        slot.x = clamp(slot.x, rect.minX, rect.maxX);
-        slot.y = clamp(slot.y, rect.minY, rect.maxY);
+        if (rect) {
+          slot.startX = clamp(slot.startX, rect.minX, rect.maxX);
+          slot.startY = clamp(slot.startY, rect.minY, rect.maxY);
+          slot.x = clamp(slot.x, rect.minX, rect.maxX);
+          slot.y = clamp(slot.y, rect.minY, rect.maxY);
+        }
       }
 
-      if (
-        !isPending &&
-        slot.hasEntityAnchor &&
-        slot.entityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX
-      ) {
+      if (!isPending && isLargeBossAnchor) {
         const beforeHoldX = slot.x;
         const beforeHoldY = slot.y;
         this.holdSlotOutsideBossCrown(slot, prevX, prevY, prevTargetX, prevTargetY, rect);
@@ -3256,8 +3592,9 @@ export class DamageNumberPool {
         }
       }
 
-      if (!isPending) {
+      if (!isPending && (followRatio > 0 || slot.x !== prevX || slot.y !== prevY)) {
         this.corridorBackoffFrames[slotIdx] = 0;
+        this.bossExclBackoffFrames[slotIdx] = 0;
         changedRevealed = true;
       }
     }
@@ -3632,6 +3969,9 @@ export class DamageNumberPool {
         ) {
           continue;
         }
+        if (this.bossExclCount > 0 && this.overlapsAnyBossExclusion(tx, ty, halfW, halfH)) {
+          continue;
+        }
         if (
           !this.overlapsOtherRevealed(
             activeLen,
@@ -3700,6 +4040,20 @@ export class DamageNumberPool {
       if (
         floorY <= rMaxY &&
         dyFloor * dyFloor <= MAX_CORRIDOR_EVICT_DIST_SQ &&
+        !(
+          m.hasEntityAnchor &&
+          m.entityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX &&
+          this.overlapsEntityBody(
+            origX,
+            floorY,
+            halfW,
+            halfH,
+            m.lastTargetX,
+            m.lastTargetY,
+            m.entityRadius,
+          )
+        ) &&
+        !(this.bossExclCount > 0 && this.overlapsAnyBossExclusion(origX, floorY, halfW, halfH)) &&
         !this.overlapsOtherRevealed(activeLen, slotOrderIdx, origX, floorY, m.boxWidth, m.boxHeight, minX, minY)
       ) {
         m.sepOffsetY += dyFloor;
@@ -3815,6 +4169,10 @@ export class DamageNumberPool {
             m.lastTargetY,
             m.entityRadius,
           )
+        ) &&
+        !(
+          this.bossExclCount > 0 &&
+          this.overlapsAnyBossExclusion(primEdge, clampedOrigY, halfW, halfH)
         )
       ) {
         primFastTested = true;
@@ -3834,7 +4192,7 @@ export class DamageNumberPool {
           m.sepOffsetY += clampedOrigY - origY;
           m.x = primEdge;
           m.y = clampedOrigY;
-          if (avoidBossBody) {
+          if (avoidBossBody || this.bossExclCount > 0) {
             this.alignDriftAwayFromBoss(m);
           }
           this.alignDriftAwayFromCorridor(m);
@@ -3941,6 +4299,9 @@ export class DamageNumberPool {
         ) {
           continue;
         }
+        if (this.bossExclCount > 0 && this.overlapsAnyBossExclusion(tx, ty, halfW, halfH)) {
+          continue;
+        }
         if (
           !this.overlapsOtherRevealed(
             activeLen,
@@ -3965,7 +4326,7 @@ export class DamageNumberPool {
       m.sepOffsetY += bestY - origY;
       m.x = bestX;
       m.y = bestY;
-      if (avoidBossBody) {
+      if (avoidBossBody || this.bossExclCount > 0) {
         this.alignDriftAwayFromBoss(m);
       }
       this.alignDriftAwayFromCorridor(m);
@@ -4106,19 +4467,16 @@ export class DamageNumberPool {
     return out;
   }
 
-  private applyBossCrownBoundsToRect(
+  private applySingleBossBoxBoundsToRect(
     slot: DamageNumberSlot,
+    ex: number,
+    ey: number,
+    er: number,
     baseRect: SafeRect | null,
     out: MutableSafeRect,
   ): SafeRect | null {
-    if (!slot.hasEntityAnchor || slot.entityRadius < LARGE_ENTITY_WALL_HUG_RADIUS_PX) {
-      return baseRect;
-    }
     const halfW = slot.boxWidth * 0.5;
     const halfH = slot.boxHeight * 0.5;
-    const ex = slot.lastTargetX;
-    const ey = slot.lastTargetY;
-    const er = slot.entityRadius;
     const bossHalfX = halfW + er * BOSS_CROWN_WIDTH_RATIO;
     const bossLeftX = ex - bossHalfX;
     const bossRightX = ex + bossHalfX;
@@ -4218,22 +4576,49 @@ export class DamageNumberPool {
     return out;
   }
 
-  private holdSlotOutsideBossCrown(
+  private applyBossCrownBoundsToRect(
+    slot: DamageNumberSlot,
+    baseRect: SafeRect | null,
+    out: MutableSafeRect,
+  ): SafeRect | null {
+    let rect = baseRect;
+    if (slot.hasEntityAnchor && slot.entityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX) {
+      rect = this.applySingleBossBoxBoundsToRect(
+        slot,
+        slot.lastTargetX,
+        slot.lastTargetY,
+        slot.entityRadius,
+        rect,
+        out,
+      );
+    }
+    const count = this.bossExclCount;
+    for (let i = 0; i < count; i += 1) {
+      rect = this.applySingleBossBoxBoundsToRect(
+        slot,
+        this.bossExclX[i]!,
+        this.bossExclY[i]!,
+        this.bossExclR[i]!,
+        rect,
+        out,
+      );
+    }
+    return rect;
+  }
+
+  private holdSlotOutsideBossBox(
     slot: DamageNumberSlot,
     prevX: number,
     prevY: number,
+    ex: number,
+    ey: number,
+    er: number,
     prevTargetX: number,
     prevTargetY: number,
     rect: SafeRect | null,
   ): void {
-    if (!slot.hasEntityAnchor || slot.entityRadius < LARGE_ENTITY_WALL_HUG_RADIUS_PX) {
-      return;
-    }
     const halfW = slot.boxWidth * 0.5;
     const halfH = slot.boxHeight * 0.5;
-    const ex = slot.lastTargetX;
-    const ey = slot.lastTargetY;
-    const er = slot.entityRadius;
     const bossHalfX = halfW + er * BOSS_CROWN_WIDTH_RATIO;
     const bossLeftX = ex - bossHalfX;
     const bossRightX = ex + bossHalfX;
@@ -4252,7 +4637,7 @@ export class DamageNumberPool {
       slot.y < paddedBotY;
     if (
       !entersPaddedBossCrown &&
-      !this.overlapsEntityBody(slot.x, slot.y, halfW, halfH, ex, ey, er)
+      !this.overlapsBossExclusionBox(slot.x, slot.y, halfW, halfH, ex, ey, er)
     ) {
       return;
     }
@@ -4323,6 +4708,30 @@ export class DamageNumberPool {
     }
   }
 
+  private holdSlotOutsideBossCrown(
+    slot: DamageNumberSlot,
+    prevX: number,
+    prevY: number,
+    prevTargetX: number,
+    prevTargetY: number,
+    rect: SafeRect | null,
+  ): void {
+    if (!slot.hasEntityAnchor || slot.entityRadius < LARGE_ENTITY_WALL_HUG_RADIUS_PX) {
+      return;
+    }
+    this.holdSlotOutsideBossBox(
+      slot,
+      prevX,
+      prevY,
+      slot.lastTargetX,
+      slot.lastTargetY,
+      slot.entityRadius,
+      prevTargetX,
+      prevTargetY,
+      rect,
+    );
+  }
+
   private tryRelocateOverlappingSlot(
     activeLen: number,
     slotOrderIdx: number,
@@ -4352,6 +4761,7 @@ export class DamageNumberPool {
       respectBossCrown &&
       m.hasEntityAnchor &&
       m.entityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX;
+    const avoidBossExcl = respectBossCrown && this.bossExclCount > 0;
     const canFitFlank =
       respectCorridor &&
       this.corridorActive &&
@@ -4420,8 +4830,9 @@ export class DamageNumberPool {
         continue;
       }
       if (
-        avoidBossBody &&
-        this.overlapsEntityBody(tx, ty, halfW, halfH, bossEx, bossEy, bossEr)
+        (avoidBossBody &&
+          this.overlapsEntityBody(tx, ty, halfW, halfH, bossEx, bossEy, bossEr)) ||
+        (avoidBossExcl && this.overlapsAnyBossExclusion(tx, ty, halfW, halfH))
       ) {
         continue;
       }
@@ -4489,8 +4900,9 @@ export class DamageNumberPool {
               continue;
             }
             if (
-              avoidBossBody &&
-              this.overlapsEntityBody(tx, ty, halfW, halfH, bossEx, bossEy, bossEr)
+              (avoidBossBody &&
+                this.overlapsEntityBody(tx, ty, halfW, halfH, bossEx, bossEy, bossEr)) ||
+              (avoidBossExcl && this.overlapsAnyBossExclusion(tx, ty, halfW, halfH))
             ) {
               continue;
             }
@@ -4544,8 +4956,9 @@ export class DamageNumberPool {
               continue;
             }
             if (
-              avoidBossBody &&
-              this.overlapsEntityBody(oppX, ty, halfW, halfH, bossEx, bossEy, bossEr)
+              (avoidBossBody &&
+                this.overlapsEntityBody(oppX, ty, halfW, halfH, bossEx, bossEy, bossEr)) ||
+              (avoidBossExcl && this.overlapsAnyBossExclusion(oppX, ty, halfW, halfH))
             ) {
               continue;
             }
@@ -4576,7 +4989,7 @@ export class DamageNumberPool {
       m.sepOffsetY += bestY - origY;
       m.x = bestX;
       m.y = bestY;
-      if (avoidBossBody) {
+      if (avoidBossBody || avoidBossExcl) {
         this.alignDriftAwayFromBoss(m);
       }
       if (avoidCorridor) {
@@ -4819,6 +5232,213 @@ export class DamageNumberPool {
     }
   }
 
+  private tryRelocateSlotOutOfBossExclusion(
+    activeLen: number,
+    slotOrderIdx: number,
+    bossIdx: number,
+    minX: number,
+    minY: number,
+    respectCorridor: boolean,
+  ): boolean {
+    const activeIndices = this.activeIndicesScratch;
+    const m = this.slots[activeIndices[slotOrderIdx]!]!;
+    const halfW = m.boxWidth * 0.5;
+    const halfH = m.boxHeight * 0.5;
+    const hasRect = this.colHasRect[slotOrderIdx] === 1;
+    const rMinX = hasRect ? this.colMinX[slotOrderIdx]! : Number.NEGATIVE_INFINITY;
+    const rMaxX = hasRect ? this.colMaxX[slotOrderIdx]! : Number.POSITIVE_INFINITY;
+    const rMinY = hasRect ? this.colMinY[slotOrderIdx]! : Number.NEGATIVE_INFINITY;
+    const rMaxY = hasRect ? this.colMaxY[slotOrderIdx]! : Number.POSITIVE_INFINITY;
+    const origX = m.x;
+    const origY = m.y;
+    const frameOrigX = this.colStartX[slotOrderIdx]!;
+    const frameOrigY = this.colStartY[slotOrderIdx]!;
+
+    const bx = this.bossExclX[bossIdx]!;
+    const by = this.bossExclY[bossIdx]!;
+    const br = this.bossExclR[bossIdx]!;
+    const avoidOwnBoss =
+      m.hasEntityAnchor && m.entityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX;
+    const canFitFlank =
+      respectCorridor &&
+      this.corridorActive &&
+      this.canFitOutsideCorridor(halfW, rMinX, rMaxX);
+    const canFitBelow =
+      respectCorridor &&
+      this.corridorActive &&
+      this.canFitBelowCorridor(halfH, rMaxY);
+    const avoidCorridor = canFitFlank || canFitBelow;
+
+    const bossHalfX = halfW + br * BOSS_CROWN_WIDTH_RATIO + BOSS_CROWN_CLAMP_PAD_PX;
+    const leftEdge = bx - bossHalfX;
+    const rightEdge = bx + bossHalfX;
+    const shoulderOffX = br + halfW + SHOULDER_TIGHT_GAP_X;
+    const shoulderLeftX = bx - shoulderOffX;
+    const shoulderRightX = bx + shoulderOffX;
+    const topEdgeY = by - br - halfH - BOSS_CROWN_CLEAR_GAP_Y;
+    const botEdgeY = by + br * ENTITY_BODY_CORE_RATIO + halfH + BOSS_CROWN_CLAMP_PAD_PX;
+    const belowFeetY = by + br + halfH + BELOW_FEET_GAP_Y;
+    const shoulderY = by - (halfH > 28 ? halfH * 0.5 : br * 0.35);
+    const stepX = Math.max(minX, Math.ceil(m.boxWidth + OVERLAP_GAP_X));
+    const stepY = Math.max(minY, Math.ceil(m.boxHeight + OVERLAP_GAP_Y));
+
+    let bestX = origX;
+    let bestY = origY;
+    let bestDistSq = Number.POSITIVE_INFINITY;
+
+    for (let c = 0; c < 28; c += 1) {
+      let rawTx = origX;
+      let rawTy = origY;
+      switch (c) {
+        case 0: rawTy = topEdgeY; break;
+        case 1: rawTy = botEdgeY; break;
+        case 2: rawTx = leftEdge; break;
+        case 3: rawTx = rightEdge; break;
+        case 4: rawTx = shoulderLeftX; break;
+        case 5: rawTx = shoulderRightX; break;
+        case 6: rawTx = shoulderLeftX; rawTy = shoulderY; break;
+        case 7: rawTx = shoulderRightX; rawTy = shoulderY; break;
+        case 8: rawTx = leftEdge; rawTy = shoulderY; break;
+        case 9: rawTx = rightEdge; rawTy = shoulderY; break;
+        case 10: rawTx = bx; rawTy = topEdgeY; break;
+        case 11: rawTx = bx; rawTy = botEdgeY; break;
+        case 12: rawTx = bx; rawTy = belowFeetY; break;
+        case 13: rawTx = leftEdge; rawTy = topEdgeY; break;
+        case 14: rawTx = rightEdge; rawTy = topEdgeY; break;
+        case 15: rawTx = leftEdge; rawTy = botEdgeY; break;
+        case 16: rawTx = rightEdge; rawTy = botEdgeY; break;
+        case 17: rawTx = leftEdge; rawTy = origY - stepY; break;
+        case 18: rawTx = leftEdge; rawTy = origY + stepY; break;
+        case 19: rawTx = rightEdge; rawTy = origY - stepY; break;
+        case 20: rawTx = rightEdge; rawTy = origY + stepY; break;
+        case 21: rawTx = origX - stepX; rawTy = topEdgeY; break;
+        case 22: rawTx = origX + stepX; rawTy = topEdgeY; break;
+        case 23: rawTx = origX - stepX; rawTy = botEdgeY; break;
+        case 24: rawTx = origX + stepX; rawTy = botEdgeY; break;
+        case 25: rawTx = leftEdge; rawTy = origY - stepY * 2; break;
+        case 26: rawTx = rightEdge; rawTy = origY - stepY * 2; break;
+        default: rawTx = origX; rawTy = belowFeetY; break;
+      }
+      const tx = hasRect ? clamp(rawTx, rMinX, rMaxX) : rawTx;
+      const ty = hasRect ? clamp(rawTy, rMinY, rMaxY) : rawTy;
+      const fdx = tx - frameOrigX;
+      const fdy = ty - frameOrigY;
+      const frameDistSq = fdx * fdx + fdy * fdy;
+      if (frameDistSq > MAX_STD_FRAME_DISP_SQ || frameDistSq >= bestDistSq) {
+        continue;
+      }
+      if (avoidCorridor && this.overlapsCorridor(tx, ty, halfW, halfH)) {
+        continue;
+      }
+      if (
+        avoidOwnBoss &&
+        this.overlapsEntityBody(tx, ty, halfW, halfH, m.lastTargetX, m.lastTargetY, m.entityRadius)
+      ) {
+        continue;
+      }
+      if (this.overlapsAnyBossExclusion(tx, ty, halfW, halfH)) {
+        continue;
+      }
+      if (
+        !this.overlapsOtherRevealed(
+          activeLen,
+          slotOrderIdx,
+          tx,
+          ty,
+          m.boxWidth,
+          m.boxHeight,
+          minX,
+          minY,
+        )
+      ) {
+        bestDistSq = frameDistSq;
+        bestX = tx;
+        bestY = ty;
+      }
+    }
+
+    if (bestDistSq < Number.POSITIVE_INFINITY) {
+      m.sepOffsetX += bestX - origX;
+      m.sepOffsetY += bestY - origY;
+      m.x = bestX;
+      m.y = bestY;
+      this.alignDriftAwayFromBoss(m);
+      if (avoidCorridor) {
+        this.alignDriftAwayFromCorridor(m);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private evictSlotsFromBossExclusions(
+    activeLen: number,
+    minX: number,
+    minY: number,
+    respectCorridor: boolean,
+  ): void {
+    if (this.bossExclCount === 0) {
+      return;
+    }
+    const activeIndices = this.activeIndicesScratch;
+    const bossBackoff = this.bossExclBackoffFrames;
+    let bossEvictFails = 0;
+    const maxBossEvictFails = 6;
+    for (let k = 0; k < activeLen && bossEvictFails < maxBossEvictFails; k += 1) {
+      const slotIdx = activeIndices[k]!;
+      if (bossBackoff[slotIdx]! > 0 || this.relocatedThisFrame[slotIdx] === 1) {
+        continue;
+      }
+      const slot = this.slots[slotIdx]!;
+      const bossIdx = this.findOverlappingBossExclusion(
+        slot.x,
+        slot.y,
+        slot.boxWidth * 0.5,
+        slot.boxHeight * 0.5,
+      );
+      if (bossIdx === -1) {
+        continue;
+      }
+      if (
+        this.tryRelocateSlotOutOfBossExclusion(
+          activeLen,
+          k,
+          bossIdx,
+          minX,
+          minY,
+          respectCorridor,
+        )
+      ) {
+        this.relocatedThisFrame[slotIdx] = 1;
+      } else {
+        bossBackoff[slotIdx] = 12;
+        bossEvictFails += 1;
+      }
+    }
+  }
+
+  private stampBossExclBackoffForOverlappingSlots(activeLen: number): void {
+    const activeIndices = this.activeIndicesScratch;
+    const bossBackoff = this.bossExclBackoffFrames;
+    for (let k = 0; k < activeLen; k += 1) {
+      const slotIdx = activeIndices[k]!;
+      if (bossBackoff[slotIdx]! > 0) {
+        continue;
+      }
+      const slot = this.slots[slotIdx]!;
+      if (
+        this.overlapsAnyBossExclusion(
+          slot.x,
+          slot.y,
+          slot.boxWidth * 0.5,
+          slot.boxHeight * 0.5,
+        )
+      ) {
+        bossBackoff[slotIdx] = 12;
+      }
+    }
+  }
+
   private resolveActiveCollisions(): void {
     const activeIndices = this.activeIndicesScratch;
     activeIndices.length = 0;
@@ -4831,7 +5451,10 @@ export class DamageNumberPool {
     const corridorJustActivated = this.corridorJustActivated;
     this.corridorJustActivated = false;
     const activeLen = activeIndices.length;
-    if (activeLen === 0 || (activeLen < 2 && !this.corridorActive)) {
+    if (
+      activeLen === 0 ||
+      (activeLen < 2 && !this.corridorActive && this.bossExclCount === 0)
+    ) {
       return;
     }
 
@@ -4845,7 +5468,7 @@ export class DamageNumberPool {
     const colHasRect = this.colHasRect;
     const scratchA = this.flightRectScratchA;
     let anyCanFitOutsideCorridor = false;
-    let anyBossAnchor = false;
+    let anyBossAnchor = this.bossExclCount > 0;
 
     for (let k = 0; k < activeLen; k += 1) {
       const slot = this.slots[activeIndices[k]!]!;
@@ -4905,6 +5528,7 @@ export class DamageNumberPool {
     this.relocatedThisFrame.fill(0);
 
     if (!useCorridor) {
+      this.evictSlotsFromBossExclusions(activeLen, minX, minY, false);
       if (activeLen < 2) {
         return;
       }
@@ -4931,6 +5555,9 @@ export class DamageNumberPool {
             this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14, false);
             if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
               this.runPairwiseSeparation(activeLen, minX, minY, 32, false, false, false);
+            }
+            if (this.bossExclCount > 0) {
+              this.stampBossExclBackoffForOverlappingSlots(activeLen);
             }
           }
         } else {
@@ -4978,6 +5605,7 @@ export class DamageNumberPool {
         corridorEvictFails += 1;
       }
     }
+    this.evictSlotsFromBossExclusions(activeLen, minX, minY, true);
     if (activeLen < 2) {
       return;
     }
@@ -5019,6 +5647,9 @@ export class DamageNumberPool {
         this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14, false);
         if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
           this.runPairwiseSeparation(activeLen, minX, minY, 32, false, false, false);
+        }
+        if (this.bossExclCount > 0) {
+          this.stampBossExclBackoffForOverlappingSlots(activeLen);
         }
       }
       for (let k = 0; k < activeLen; k += 1) {
@@ -5263,6 +5894,7 @@ export class DamageNumberPool {
     let expiredAny = false;
     const backoff = this.relocBackoffFrames;
     const corridorBackoff = this.corridorBackoffFrames;
+    const bossExclBackoff = this.bossExclBackoffFrames;
 
     for (let slotIdx = 0; slotIdx < this.slots.length; slotIdx += 1) {
       const slot = this.slots[slotIdx]!;
@@ -5274,6 +5906,9 @@ export class DamageNumberPool {
       }
       if (corridorBackoff[slotIdx]! > 0) {
         corridorBackoff[slotIdx] = corridorBackoff[slotIdx]! - 1;
+      }
+      if (bossExclBackoff[slotIdx]! > 0) {
+        bossExclBackoff[slotIdx] = bossExclBackoff[slotIdx]! - 1;
       }
 
       let activeDt = dt;
@@ -5302,6 +5937,7 @@ export class DamageNumberPool {
         slot.active = false;
         backoff[slotIdx] = 0;
         corridorBackoff[slotIdx] = 0;
+        bossExclBackoff[slotIdx] = 0;
         expiredAny = true;
         continue;
       }
@@ -5318,9 +5954,15 @@ export class DamageNumberPool {
       const rect = this.fillSlotFlightRect(slot, this.flightRectScratchA);
       slot.x = rect ? clamp(rawX, rect.minX, rect.maxX) : rawX;
       slot.y = rect ? clamp(rawY, rect.minY, rect.maxY) : rawY;
-      // Hold already-clear Boss-anchored popups outside the padded Boss crown/forehead rim so
-      // upward risePx, lateral driftVx, or downward sepOffsetY rebound never drags a popup across the Boss.
+      // Hold already-clear Boss-anchored & Boss-excluded popups outside the padded Boss crown/forehead rim so
+      // upward risePx, lateral driftVx, or downward sepOffsetY rebound never drags a popup across any Boss.
       this.holdSlotOutsideBossCrown(slot, prevX, prevY, slot.lastTargetX, slot.lastTargetY, rect);
+      for (let bi = 0; bi < this.bossExclCount; bi += 1) {
+        const bx = this.bossExclX[bi]!;
+        const by = this.bossExclY[bi]!;
+        const br = this.bossExclR[bi]!;
+        this.holdSlotOutsideBossBox(slot, prevX, prevY, bx, by, br, bx, by, rect);
+      }
       // Hold already-below-corridor slots at >= corridorMaxY + halfH so upward risePx never drags
       // wide crits or lower popups back into the Boss entrance corridor (triggering eviction jumps/backoff).
       if (this.corridorActive && Number.isFinite(this.corridorMaxY)) {
@@ -5393,6 +6035,7 @@ export class DamageNumberPool {
     if (expiredAny) {
       backoff.fill(0);
       corridorBackoff.fill(0);
+      bossExclBackoff.fill(0);
       if (!this.hasActiveSlot()) {
         this.corridorJustActivated = false;
       }
@@ -5535,8 +6178,8 @@ export class DamageNumberPool {
 
   /**
    * Clears active popup slots and transient combo/collision state.
-   * Preserves geometry configuration (`roadBounds` and corridor exclusion) — call
-   * `clearCorridorExclusion()` explicitly to disable an active corridor exclusion zone.
+   * Preserves geometry configuration (`roadBounds`, corridor exclusion, and Boss body exclusions) —
+   * call `clearCorridorExclusion()` / `clearBossExclusions()` explicitly to disable exclusions.
    */
   clear(): void {
     for (const slot of this.slots) {
@@ -5555,6 +6198,7 @@ export class DamageNumberPool {
     this.relocatedThisFrame.fill(0);
     this.relocBackoffFrames.fill(0);
     this.corridorBackoffFrames.fill(0);
+    this.bossExclBackoffFrames.fill(0);
     this.clockMs = 0;
     this.collisionsDirty = false;
     this.cachedSnapshot = [];

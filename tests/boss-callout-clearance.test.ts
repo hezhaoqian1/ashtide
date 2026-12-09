@@ -1,0 +1,1013 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DamageNumberPool,
+  DenseDamageAggregator,
+  computeBossVisualRadius,
+  countDamageNumberOverlaps,
+  type DamageNumberItem,
+  type DamageNumberSpawnParams,
+  type RenderRoadBounds,
+} from '../src/render/index.ts';
+import { DEFENSE_LINE_Y, ROAD_LEFT, ROAD_RIGHT, WORLD_HEIGHT, WORLD_WIDTH } from '../src/sim/constants.ts';
+import type { Asher, SimEvent, SimState } from '../src/sim/types.ts';
+
+const { MockSceneBase } = vi.hoisted(() => {
+  type Listener = (...args: unknown[]) => void;
+
+  class Emitter {
+    private readonly map = new Map<string, Set<Listener>>();
+    public on(event: string, fn: Listener): this {
+      let set = this.map.get(event);
+      if (!set) {
+        set = new Set();
+        this.map.set(event, set);
+      }
+      set.add(fn);
+      return this;
+    }
+    public once(event: string, fn: Listener): this {
+      const wrapped: Listener = (...args: unknown[]) => {
+        this.off(event, wrapped);
+        fn(...args);
+      };
+      return this.on(event, wrapped);
+    }
+    public off(event: string, fn?: Listener): this {
+      if (!fn) {
+        this.map.delete(event);
+      } else {
+        this.map.get(event)?.delete(fn);
+      }
+      return this;
+    }
+    public emit(event: string, ...args: unknown[]): void {
+      const set = this.map.get(event);
+      if (!set) return;
+      for (const fn of [...set]) {
+        fn(...args);
+      }
+    }
+  }
+
+  class StubKey extends Emitter {
+    public isDown = false;
+  }
+
+  class StubText {
+    public x: number;
+    public y: number;
+    public text: string;
+    public visible = true;
+    public alpha = 1;
+    public width = 0;
+    public depth = 0;
+    public style: Record<string, unknown>;
+    public constructor(x: number, y: number, text: string, style: Record<string, unknown> = {}) {
+      this.x = x;
+      this.y = y;
+      this.text = text;
+      this.style = { ...style };
+    }
+    public setOrigin(): this { return this; }
+    public setDepth(d: number): this { this.depth = d; return this; }
+    public setScrollFactor(): this { return this; }
+    public setVisible(v: boolean): this { this.visible = v; return this; }
+    public setAlpha(a: number): this { this.alpha = a; return this; }
+    public setPosition(x: number, y: number): this { this.x = x; this.y = y; return this; }
+    public setY(y: number): this { this.y = y; return this; }
+    public setText(next: string): this { this.text = next; return this; }
+    public setColor(c: string): this { this.style.color = c; return this; }
+    public setFontSize(): this { return this; }
+    public setLineSpacing(): this { return this; }
+    public setResolution(): this { return this; }
+    public setScale(): this { return this; }
+    public setRotation(): this { return this; }
+    public setStroke(): this { return this; }
+    public setStyle(s: Record<string, unknown>): this { this.style = { ...this.style, ...s }; return this; }
+    public setWordWrapWidth(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class StubGraphics {
+    public setDepth(): this { return this; }
+    public setScrollFactor(): this { return this; }
+    public setScale(): this { return this; }
+    public clear(): this { return this; }
+    public fillStyle(): this { return this; }
+    public lineStyle(): this { return this; }
+    public fillRect(): this { return this; }
+    public strokeRect(): this { return this; }
+    public fillRoundedRect(): this { return this; }
+    public strokeRoundedRect(): this { return this; }
+    public fillTriangle(): this { return this; }
+    public fillCircle(): this { return this; }
+    public strokeCircle(): this { return this; }
+    public arc(): this { return this; }
+    public fillEllipse(): this { return this; }
+    public lineBetween(): this { return this; }
+    public beginPath(): this { return this; }
+    public moveTo(): this { return this; }
+    public lineTo(): this { return this; }
+    public closePath(): this { return this; }
+    public fillPath(): this { return this; }
+    public strokePath(): this { return this; }
+    public fillPoints(): this { return this; }
+    public strokePoints(): this { return this; }
+    public generateTexture(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class StubImage {
+    public setOrigin(): this { return this; }
+    public setDepth(): this { return this; }
+    public setScrollFactor(): this { return this; }
+    public setVisible(): this { return this; }
+    public setPosition(): this { return this; }
+    public setAlpha(): this { return this; }
+    public setScale(): this { return this; }
+    public setRotation(): this { return this; }
+    public setTexture(): this { return this; }
+    public setDisplaySize(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class MockSceneBase {
+    public readonly events = new Emitter();
+    public readonly scale = Object.assign(new Emitter(), { width: WORLD_WIDTH, height: WORLD_HEIGHT });
+    public readonly keysByCode = new Map<number, StubKey>();
+    public readonly cameras = {
+      main: {
+        scrollX: 0,
+        scrollY: 0,
+        setBackgroundColor(): void {},
+        setViewport(): void {},
+        setOrigin(): void {},
+        setZoom(): void {},
+        setScroll(x: number, y: number): void {
+          this.scrollX = x;
+          this.scrollY = y;
+        },
+        setRotation(): void {},
+      },
+    };
+    public readonly textures = { exists: () => false, addCanvas: () => null, remove: () => {} };
+    public readonly add = {
+      graphics: () => new StubGraphics(),
+      text: (x: number, y: number, text: string, style?: Record<string, unknown>) =>
+        new StubText(x, y, text, style),
+      image: () => new StubImage(),
+    };
+    public readonly input = Object.assign(new Emitter(), {
+      activePointer: { x: 270, y: 400, leftButtonDown: () => false, rightButtonDown: () => false },
+      mouse: { disableContextMenu: () => {} },
+      keyboard: {
+        addKey: (code: number) => {
+          let key = this.keysByCode.get(code);
+          if (!key) {
+            key = new StubKey();
+            this.keysByCode.set(code, key);
+          }
+          return key;
+        },
+        resetKeys: () => {},
+      },
+    });
+    public readonly game = { canvas: null };
+    public constructor(_key?: string) {}
+  }
+
+  return { MockSceneBase };
+});
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: MockSceneBase,
+    Input: {
+      Events: { GAME_OUT: 'gameout' },
+      Keyboard: {
+        KeyCodes: {
+          ONE: 49, TWO: 50, THREE: 51, FOUR: 52, FIVE: 53, SIX: 54,
+          R: 82, M: 77, V: 86, B: 66, SPACE: 32, Q: 81, E: 69, H: 72,
+          ESC: 27, ENTER: 13,
+        },
+      },
+    },
+    Scale: { Events: { RESIZE: 'resize' } },
+    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+  },
+}));
+
+import { AshtideScene } from '../src/game/AshtideScene.ts';
+
+const TOP_114_BOUNDS: RenderRoadBounds = {
+  left: 50,
+  right: 490,
+  top: 114,
+  bottom: 820,
+  orientation: 'vertical',
+};
+
+const TOP_66_BOUNDS: RenderRoadBounds = {
+  left: 50,
+  right: 490,
+  top: 66,
+  bottom: 820,
+  orientation: 'vertical',
+};
+
+const TOP_140_BOUNDS: RenderRoadBounds = {
+  left: 50,
+  right: 490,
+  top: 140,
+  bottom: 820,
+  orientation: 'vertical',
+};
+
+const BOSS_CROWN_WIDTH_RATIO = 0.9;
+const ENTITY_BODY_CORE_RATIO = 0.72;
+const SWEEP_CALLOUT_HALF_H = 14;
+const SWEEP_CALLOUT_BOSS_GAP_PX = 4;
+const SWEEP_CALLOUT_BOSS_WIDTH_RATIO = 0.92;
+const SWEEP_CALLOUT_BOSS_BOT_RATIO = 0.85;
+const SWEEP_CALLOUT_POPUP_GAP_PX = 2;
+
+function overlapsBossCrown(
+  item: DamageNumberItem,
+  bx: number,
+  by: number,
+  br: number,
+): boolean {
+  const halfW = item.boxWidth * 0.5;
+  const halfH = item.boxHeight * 0.5;
+  return (
+    Math.abs(item.x - bx) < halfW + br * BOSS_CROWN_WIDTH_RATIO - 1e-4 &&
+    item.y + halfH > by - br + 1e-4 &&
+    item.y - halfH < by + br * ENTITY_BODY_CORE_RATIO - 1e-4
+  );
+}
+
+function overlapsCalloutBoss(
+  cx: number,
+  cy: number,
+  calloutHalfW: number,
+  bx: number,
+  by: number,
+  br: number,
+): boolean {
+  const reqX = calloutHalfW + br * SWEEP_CALLOUT_BOSS_WIDTH_RATIO + SWEEP_CALLOUT_BOSS_GAP_PX;
+  const topEdge = by - br - SWEEP_CALLOUT_HALF_H - SWEEP_CALLOUT_BOSS_GAP_PX;
+  const botEdge = by + br * SWEEP_CALLOUT_BOSS_BOT_RATIO + SWEEP_CALLOUT_HALF_H + SWEEP_CALLOUT_BOSS_GAP_PX;
+  return Math.abs(cx - bx) < reqX - 1e-4 && cy > topEdge + 1e-4 && cy < botEdge - 1e-4;
+}
+
+function countCalloutPopupOverlaps(
+  cx: number,
+  cy: number,
+  calloutHalfW: number,
+  popups: readonly DamageNumberItem[],
+): number {
+  let count = 0;
+  for (const p of popups) {
+    if (p.alpha <= 0.02) continue;
+    const reqX = calloutHalfW + p.boxWidth * 0.5 + SWEEP_CALLOUT_POPUP_GAP_PX;
+    const reqY = SWEEP_CALLOUT_HALF_H + p.boxHeight * 0.5 + SWEEP_CALLOUT_POPUP_GAP_PX;
+    if (Math.abs(cx - p.x) < reqX && Math.abs(cy - p.y) < reqY) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function makeBossAsher(overrides: Partial<Asher> = {}): Asher {
+  return {
+    id: 9001,
+    kind: 'tidebringer-ironspine',
+    name: '铁脊执潮者',
+    archetype: 'warden',
+    x: 270,
+    y: 260,
+    vx: 0,
+    vy: 0,
+    radius: 32,
+    hp: 900,
+    maxHp: 1000,
+    shield: 0,
+    maxShield: 0,
+    armor: 4,
+    hardness: 2,
+    speed: 20,
+    contactDamage: 20,
+    reward: 10,
+    isBoss: true,
+    formIndex: 1,
+    hitFlashMs: 0,
+    entranceComplete: true,
+    tidebringerId: 'tidebringer-ironspine',
+    ...overrides,
+  };
+}
+
+interface SceneAccess {
+  sim: SimState;
+  damageNumberPool: DamageNumberPool;
+  sweepCalloutLabel: {
+    x: number;
+    y: number;
+    text: string;
+    visible: boolean;
+    alpha: number;
+    width: number;
+    setPosition(x: number, y: number): unknown;
+    setVisible(v: boolean): unknown;
+    setAlpha(a: number): unknown;
+    setText(t: string): unknown;
+  };
+  sweepCalloutTimerMs: number;
+  bossPresentation: {
+    getState(): {
+      warning: {
+        warningActive: boolean;
+        bannerAlpha: number;
+        bannerSlideOffsetY: number;
+        corridorAlpha: number;
+        corridorLaneX: number;
+      };
+    };
+  };
+  getSweepCalloutHalfW(): number;
+  relocateSweepCalloutFromPopups(popups: readonly DamageNumberItem[]): void;
+  showBossCounterplayCallout(
+    text: string,
+    worldX: number,
+    worldY: number,
+    colorCss: string,
+    durationMs: number,
+    bossKind: 'interrupt' | 'tether',
+  ): void;
+  dispatchKillClusters(
+    clusters: readonly unknown[],
+    flashVisible: boolean,
+    suppressShake: boolean,
+    coalesceIntoTick: boolean,
+  ): void;
+  consumeSimEvents(events: readonly SimEvent[]): boolean;
+  renderWorld(alpha?: number): void;
+  events: { emit(ev: string): void };
+}
+
+function createSceneHarness(): { scene: AshtideScene; s: SceneAccess } {
+  const scene = new AshtideScene();
+  scene.getMetaStore().resetForTesting({
+    onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+  });
+  scene.create();
+  const s = scene as unknown as SceneAccess;
+  s.sim.ashers = [];
+  s.damageNumberPool.clear();
+  return { scene, s };
+}
+
+describe('Boss Body Exclusion, P2-2 Moving Boss Follow-Clearance & Sweep Callout Boss Avoidance', () => {
+  beforeEach(() => {
+    vi.stubGlobal('window', {
+      devicePixelRatio: 1,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    vi.stubGlobal('document', {
+      hidden: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('[P0-3 End-to-End] mixed Boss + escort mob AoE bursts through DenseDamageAggregator -> DamageNumberPool yield 0 Boss forehead overlaps & 100% damage conservation', () => {
+    const agg = new DenseDamageAggregator();
+    const pool = new DamageNumberPool({ handoffEnabled: false }, 20264201, TOP_114_BOUNDS);
+    const bx = 270;
+    const by = 210;
+    const br = 44;
+    pool.setBossExclusion(bx, by, br);
+
+    const hits: DamageNumberSpawnParams[] = [
+      { x: bx, y: by, damage: 85, isCrit: true, armorMitigated: false, targetId: 'boss-1', entityX: bx, entityY: by, entityRadius: br },
+      { x: bx + 6, y: by + 4, damage: 45, isCrit: false, armorMitigated: false, targetId: 'boss-1', entityX: bx, entityY: by, entityRadius: br },
+      { x: bx - 14, y: by + 10, damage: 22, isCrit: false, armorMitigated: false, targetId: 'mob-1', entityX: bx - 14, entityY: by + 10, entityRadius: 12 },
+      { x: bx + 18, y: by - 8, damage: 24, isCrit: false, armorMitigated: false, targetId: 'mob-2', entityX: bx + 18, entityY: by - 8, entityRadius: 12 },
+      { x: bx + 2, y: by + 16, damage: 26, isCrit: false, armorMitigated: false, targetId: 'mob-3', entityX: bx + 2, entityY: by + 16, entityRadius: 12 },
+      { x: bx - 10, y: by - 14, damage: 18, isCrit: false, armorMitigated: true, targetId: 'mob-4', entityX: bx - 10, entityY: by - 14, entityRadius: 12 },
+    ];
+    const expectedTotal = hits.reduce((sum, h) => sum + h.damage, 0);
+    const batch = agg.aggregateBatch(hits, 0);
+    expect(batch.reduce((sum, s) => sum + s.damage, 0)).toBe(expectedTotal);
+
+    pool.spawnBatch(batch);
+    const view = pool.getActiveView();
+    expect(view.length).toBeGreaterThanOrEqual(2);
+    expect(countDamageNumberOverlaps(view)).toBe(0);
+    for (const item of view) {
+      expect(
+        overlapsBossCrown(item, bx, by, br),
+        `popup "${item.text}" at (${item.x.toFixed(1)}, ${item.y.toFixed(1)}) overlapped Boss (${bx},${by},r=${br})`,
+      ).toBe(false);
+    }
+  });
+
+  it('[Audit P2-2] Boss-anchored popup after ageMs > 120ms stops artificial dragging when Boss moves away, yet holds outside Boss crown when moving Boss encroaches', () => {
+    const pool = new DamageNumberPool({ handoffEnabled: false, jitterX: 0, jitterY: 0 }, 20264202, TOP_66_BOUNDS);
+    let bossX = 270;
+    let bossY = 260;
+    const bossR = 44;
+
+    const spawned = pool.spawn({
+      x: bossX,
+      y: bossY,
+      damage: 140,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'boss-p2',
+      entityX: bossX,
+      entityY: bossY,
+      entityRadius: bossR,
+    });
+    expect(spawned.y).toBeLessThan(bossY - bossR);
+
+    // Advance past ENTITY_FOLLOW_MS (120ms)
+    pool.update(150);
+    const after150 = pool.getActiveView()[0]!;
+    expect(after150.ageMs).toBeGreaterThanOrEqual(120);
+    const yBeforeMoveAway = after150.y;
+
+    // 1. Boss moves AWAY downward by 40px -> followRatio MUST be 0 (no artificial downward drag)
+    bossY = 300;
+    pool.syncTargetPositions((id) => (id === 'boss-p2' ? { x: bossX, y: bossY } : null));
+    const afterMoveAway = pool.getActiveView()[0]!;
+    expect(afterMoveAway.y).toBeCloseTo(yBeforeMoveAway, 5);
+
+    // 2. Boss now surges UPWARD (knockback/push) directly onto the popup's Y -> must hold outside Boss crown!
+    const popupY = afterMoveAway.y;
+    bossY = popupY + bossR * 0.5;
+    pool.syncTargetPositions((id) => (id === 'boss-p2' ? { x: bossX, y: bossY } : null));
+    const afterEncroach = pool.getActiveView()[0]!;
+    expect(
+      overlapsBossCrown(afterEncroach, bossX, bossY, bossR),
+      `popup at (${afterEncroach.x.toFixed(1)}, ${afterEncroach.y.toFixed(1)}) must hold clear of encroaching Boss at (${bossX}, ${bossY}, r=${bossR})`,
+    ).toBe(false);
+
+    // Next update frame must keep holding outside the live Boss position (not snap back to stale pre-120ms anchor)
+    pool.update(16.67);
+    const afterNextFrame = pool.getActiveView()[0]!;
+    expect(overlapsBossCrown(afterNextFrame, bossX, bossY, bossR)).toBe(false);
+  });
+
+  it('[Pain Point #3] mob-only & unanchored aggregated popups avoid single & dual Boss exclusions on spawn, rising update, setBounds lift, and moving-Boss active eviction with <= 145px jump cap & 0 GC', () => {
+    const pool = new DamageNumberPool({ handoffEnabled: false }, 20264203, TOP_66_BOUNDS);
+    const bossXs = new Float64Array([195, 345, 0, 0]);
+    const bossYs = new Float64Array([240, 260, 0, 0]);
+    const bossRs = new Float64Array([44, 46, 0, 0]);
+    pool.setBossExclusions(bossXs, bossYs, bossRs, 2);
+
+    // 1. Spawn mob-only & unanchored aggregated popups directly on top of BOTH Bosses + just below Boss feet
+    const spawns: DamageNumberSpawnParams[] = [
+      { x: 195, y: 240, damage: 48, badgeSuffix: '×3', isCrit: false, armorMitigated: false },
+      { x: 345, y: 260, damage: 112, badgeSuffix: '×4', isCrit: true, armorMitigated: false },
+      { x: 195, y: 235, damage: 32, isCrit: false, armorMitigated: false, targetId: 'mob-a', entityX: 195, entityY: 235, entityRadius: 12 },
+      { x: 345, y: 255, damage: 28, isCrit: false, armorMitigated: true, targetId: 'mob-b', entityX: 345, entityY: 255, entityRadius: 12 },
+      // Mob popup right below Boss 0 feet so upward rise tests holdSlotOutsideBossBox
+      { x: 195, y: 295, damage: 29, isCrit: false, armorMitigated: false },
+    ];
+    pool.spawnBatch(spawns);
+
+    let view = pool.getActiveView();
+    expect(view).toHaveLength(spawns.length);
+    expect(countDamageNumberOverlaps(view)).toBe(0);
+    for (const item of view) {
+      expect(overlapsBossCrown(item, 195, 240, 44), `initial "${item.text}" overlapped Boss 0`).toBe(false);
+      expect(overlapsBossCrown(item, 345, 260, 46), `initial "${item.text}" overlapped Boss 1`).toBe(false);
+    }
+
+    // 2. Advance frames: rising mob popups never float onto either Boss's face; zero Array.prototype GC!
+    const filterSpy = vi.spyOn(Array.prototype, 'filter');
+    const mapSpy = vi.spyOn(Array.prototype, 'map');
+    const sliceSpy = vi.spyOn(Array.prototype, 'slice');
+    const sortSpy = vi.spyOn(Array.prototype, 'sort');
+
+    const viewRef = pool.getActiveView();
+    for (let f = 0; f < 10; f += 1) {
+      // No-op sub-0.25px jitter update must stay dirty-checked & zero-GC
+      bossXs[0] = 195 + (f % 2 === 0 ? 0.1 : -0.1);
+      pool.setBossExclusions(bossXs, bossYs, bossRs, 2);
+      pool.update(16.67);
+      const nextView = pool.getActiveView();
+      expect(nextView).toBe(viewRef);
+      expect(countDamageNumberOverlaps(nextView)).toBe(0);
+      for (const item of nextView) {
+        expect(overlapsBossCrown(item, 195, 240, 44)).toBe(false);
+        expect(overlapsBossCrown(item, 345, 260, 46)).toBe(false);
+      }
+    }
+
+    // 3. setBounds top-lift (66 -> 140) pushes high popups down without dropping them onto Bosses
+    pool.setBounds(TOP_140_BOUNDS);
+    view = pool.getActiveView();
+    expect(countDamageNumberOverlaps(view)).toBe(0);
+    for (const item of view) {
+      expect(overlapsBossCrown(item, 195, 240, 44)).toBe(false);
+      expect(overlapsBossCrown(item, 345, 260, 46)).toBe(false);
+    }
+
+    expect(filterSpy).toHaveBeenCalledTimes(0);
+    expect(mapSpy).toHaveBeenCalledTimes(0);
+    expect(sliceSpy).toHaveBeenCalledTimes(0);
+    expect(sortSpy).toHaveBeenCalledTimes(0);
+
+    // 4. Moving-Boss active eviction: spawn a mob popup in open road, then move Boss onto it!
+    pool.clear(); // Boss exclusions persist across clear()!
+    const resolveSpy = vi.spyOn(
+      pool as unknown as { resolveActiveCollisions: () => void },
+      'resolveActiveCollisions',
+    );
+    pool.setBossExclusion(270, 220, 44);
+    const mobItem = pool.spawn({
+      x: 270,
+      y: 420,
+      damage: 55,
+      isCrit: false,
+      armorMitigated: false,
+    });
+    expect(mobItem.y).toBeGreaterThan(380);
+    resolveSpy.mockClear();
+
+    // Calm frame: Boss moves far away from popup (220 -> 240) -> MUST NOT dirty collisions!
+    pool.setBossExclusion(270, 240, 44);
+    pool.getActiveView();
+    expect(resolveSpy).toHaveBeenCalledTimes(0);
+
+    // Encroaching frame: Boss moves directly onto the mob popup at (270, 420) -> MUST evict within <= 145px!
+    const beforeEvict = pool.getActiveView()[0]!;
+    const prevX = beforeEvict.x;
+    const prevY = beforeEvict.y;
+    pool.setBossExclusion(prevX, prevY, 44);
+    const afterEvict = pool.getActiveView()[0]!;
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    expect(overlapsBossCrown(afterEvict, prevX, prevY, 44)).toBe(false);
+    const jumpDist = Math.hypot(afterEvict.x - prevX, afterEvict.y - prevY);
+    expect(jumpDist).toBeLessThanOrEqual(145);
+
+    // clearBossExclusions allows subsequent spawns right on that coordinate
+    pool.clearBossExclusions();
+    pool.clear();
+    const freeItem = pool.spawn({ x: 270, y: 240, damage: 33, isCrit: false, armorMitigated: false });
+    expect(Math.abs(freeItem.x - 270)).toBeLessThan(20);
+    expect(Math.abs(freeItem.y - 240)).toBeLessThan(20);
+  });
+
+  it('[Pain Point #3 · Scene] sweepCalloutLabel avoids single/dual Bosses with both empty & dense popups, never regresses 0 popup overlaps, clears Boss Warning, and runs <= 1x/frame with 0 GC', () => {
+    const { scene, s } = createSceneHarness();
+    const boss = makeBossAsher({ id: 9101, x: 270, y: 320, radius: 32 }); // visualR = 50
+    const bossVisR = computeBossVisualRadius(boss.radius);
+    s.sim.ashers = [boss];
+
+    // 1. Empty popups: sweepCalloutLabel placed directly on Boss center MUST relocate clear of Boss!
+    s.sweepCalloutLabel.setText('扫倒 ×5');
+    s.sweepCalloutLabel.setPosition(270, 320);
+    s.sweepCalloutLabel.setAlpha(1);
+    s.sweepCalloutLabel.setVisible(true);
+    s.sweepCalloutTimerMs = 620;
+    s.relocateSweepCalloutFromPopups([]);
+
+    const halfW = s.getSweepCalloutHalfW();
+    expect(
+      overlapsCalloutBoss(s.sweepCalloutLabel.x, s.sweepCalloutLabel.y, halfW, boss.x, boss.y, bossVisR),
+      `empty-popups callout at (${s.sweepCalloutLabel.x.toFixed(1)}, ${s.sweepCalloutLabel.y.toFixed(1)}) still overlapped Boss`,
+    ).toBe(false);
+    expect(s.sweepCalloutLabel.x - halfW).toBeGreaterThanOrEqual(ROAD_LEFT);
+    expect(s.sweepCalloutLabel.x + halfW).toBeLessThanOrEqual(ROAD_RIGHT);
+    expect(s.sweepCalloutLabel.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - 22);
+
+    // 2. Dense popups + dual Bosses: sweepCalloutLabel finds (0 popup overlaps, 0 Boss overlaps)
+    const bossL = makeBossAsher({ id: 9102, x: 190, y: 340, radius: 32 });
+    const bossR = makeBossAsher({ id: 9103, x: 350, y: 340, radius: 32 });
+    const visL = computeBossVisualRadius(bossL.radius);
+    const visR = computeBossVisualRadius(bossR.radius);
+    s.sim.ashers = [bossL, bossR];
+    s.damageNumberPool.clear();
+    s.damageNumberPool.setBossExclusions(
+      new Float64Array([bossL.x, bossR.x]),
+      new Float64Array([bossL.y, bossR.y]),
+      new Float64Array([visL, visR]),
+      2,
+    );
+    // Block top & bottom above bossL with damage popups
+    for (let i = 0; i < 6; i += 1) {
+      s.damageNumberPool.spawn({
+        x: 150 + i * 48,
+        y: 265,
+        damage: 45 + i * 10,
+        isCrit: false,
+        armorMitigated: false,
+      });
+    }
+    const popups = s.damageNumberPool.getActiveView();
+    s.sweepCalloutLabel.setText('扫倒 ×7');
+    s.sweepCalloutLabel.setPosition(190, 340);
+    s.sweepCalloutLabel.setVisible(true);
+    s.sweepCalloutTimerMs = 620;
+
+    const filterSpy = vi.spyOn(Array.prototype, 'filter');
+    const mapSpy = vi.spyOn(Array.prototype, 'map');
+    const sliceSpy = vi.spyOn(Array.prototype, 'slice');
+    const sortSpy = vi.spyOn(Array.prototype, 'sort');
+
+    s.relocateSweepCalloutFromPopups(popups);
+
+    expect(filterSpy).toHaveBeenCalledTimes(0);
+    expect(mapSpy).toHaveBeenCalledTimes(0);
+    expect(sliceSpy).toHaveBeenCalledTimes(0);
+    expect(sortSpy).toHaveBeenCalledTimes(0);
+
+    const calloutHalfW = s.getSweepCalloutHalfW();
+    expect(countCalloutPopupOverlaps(s.sweepCalloutLabel.x, s.sweepCalloutLabel.y, calloutHalfW, popups)).toBe(0);
+    expect(overlapsCalloutBoss(s.sweepCalloutLabel.x, s.sweepCalloutLabel.y, calloutHalfW, bossL.x, bossL.y, visL)).toBe(false);
+    expect(overlapsCalloutBoss(s.sweepCalloutLabel.x, s.sweepCalloutLabel.y, calloutHalfW, bossR.x, bossR.y, visR)).toBe(false);
+
+    // 3. Boss counterplay callout clears Boss crown cleanly
+    s.sim.ashers = [boss];
+    s.damageNumberPool.clear();
+    s.showBossCounterplayCallout('冲锋打断!', boss.x, boss.y, '#fde047', 780, 'interrupt');
+    const counterHalfW = s.getSweepCalloutHalfW();
+    expect(
+      overlapsCalloutBoss(s.sweepCalloutLabel.x, s.sweepCalloutLabel.y, counterHalfW, boss.x, boss.y, bossVisR),
+      `counterplay callout at (${s.sweepCalloutLabel.x.toFixed(1)}, ${s.sweepCalloutLabel.y.toFixed(1)}) overlapped Boss`,
+    ).toBe(false);
+
+    // 3b. Boss Warning plate (y=216..284) + Boss directly below: callout clears BOTH Boss Warning (y >= 298) AND Boss!
+    const warn = s.bossPresentation.getState().warning;
+    warn.warningActive = true;
+    warn.bannerAlpha = 1;
+    warn.bannerSlideOffsetY = 0;
+    s.sweepCalloutLabel.setText('扫倒 ×6');
+    s.sweepCalloutLabel.setPosition(boss.x, 260);
+    s.sweepCalloutLabel.setVisible(true);
+    s.sweepCalloutTimerMs = 620;
+    s.relocateSweepCalloutFromPopups([]);
+    const warnHalfW = s.getSweepCalloutHalfW();
+    expect(s.sweepCalloutLabel.y).toBeGreaterThanOrEqual(298);
+    expect(
+      overlapsCalloutBoss(s.sweepCalloutLabel.x, s.sweepCalloutLabel.y, warnHalfW, boss.x, boss.y, bossVisR),
+      `boss-warning callout at (${s.sweepCalloutLabel.x.toFixed(1)}, ${s.sweepCalloutLabel.y.toFixed(1)}) overlapped Boss`,
+    ).toBe(false);
+    warn.warningActive = false;
+    warn.bannerAlpha = 0;
+
+    // 4. Scene.update() runs resolveActiveCollisions === 1x (non-vacuous with real active popups near Boss)
+    //    and relocateSweepCalloutFromPopups === 1x per frame
+    s.sim.ashers = [boss];
+    s.damageNumberPool.clear();
+    s.damageNumberPool.clearBossExclusions();
+    s.damageNumberPool.spawn({
+      x: boss.x,
+      y: boss.y,
+      damage: 64,
+      isCrit: false,
+      armorMitigated: false,
+      revealDelayMs: 0,
+    });
+    s.damageNumberPool.spawn({
+      x: boss.x + 6,
+      y: boss.y + 4,
+      damage: 88,
+      isCrit: true,
+      armorMitigated: false,
+      revealDelayMs: 0,
+    });
+    s.sweepCalloutLabel.setText('扫倒 ×5');
+    s.sweepCalloutLabel.setPosition(boss.x, boss.y);
+    s.sweepCalloutLabel.setVisible(true);
+    s.sweepCalloutTimerMs = 620;
+    const resolveSpy = vi.spyOn(
+      s.damageNumberPool as unknown as { resolveActiveCollisions: () => void },
+      'resolveActiveCollisions',
+    );
+    const relocateSpy = vi.spyOn(
+      s as unknown as { relocateSweepCalloutFromPopups: (p: readonly DamageNumberItem[], alpha?: number) => void },
+      'relocateSweepCalloutFromPopups',
+    );
+    scene.update(100, 16.67);
+    expect(resolveSpy.mock.calls.length).toBe(1);
+    expect(relocateSpy.mock.calls.length).toBe(1);
+    const framePopups = s.damageNumberPool.getActiveView();
+    expect(framePopups.length).toBeGreaterThanOrEqual(2);
+    expect(countDamageNumberOverlaps(framePopups)).toBe(0);
+    for (const p of framePopups) {
+      expect(overlapsBossCrown(p, boss.x, boss.y, bossVisR)).toBe(false);
+    }
+    const frameHalfW = s.getSweepCalloutHalfW();
+    expect(overlapsCalloutBoss(s.sweepCalloutLabel.x, s.sweepCalloutLabel.y, frameHalfW, boss.x, boss.y, bossVisR)).toBe(false);
+    expect(countCalloutPopupOverlaps(s.sweepCalloutLabel.x, s.sweepCalloutLabel.y, frameHalfW, framePopups)).toBe(0);
+    resolveSpy.mockRestore();
+    relocateSpy.mockRestore();
+
+    // 5. Scene syncDamageNumberBossExclusions automatically excludes living Bosses during hit spawn + renderWorld
+    s.sim.ashers = [boss];
+    s.damageNumberPool.clear();
+    s.damageNumberPool.clearBossExclusions();
+    s.consumeSimEvents([
+      {
+        type: 'hit',
+        tick: 200,
+        targetId: 5001,
+        x: boss.x,
+        y: boss.y,
+        damage: 42,
+        isCrit: false,
+        shieldDamage: 0,
+        hpDamage: 42,
+        armorMitigated: 0,
+        hardness: 0,
+        piercedCount: 0,
+        angle: -Math.PI / 2,
+        flashMs: 60,
+      },
+    ]);
+    s.damageNumberPool.update(80);
+    s.renderWorld(1);
+    const scenePopups = s.damageNumberPool.getActiveView();
+    expect(scenePopups.length).toBeGreaterThanOrEqual(1);
+    for (const p of scenePopups) {
+      expect(
+        overlapsBossCrown(p, boss.x, boss.y, bossVisR),
+        `scene mob popup at (${p.x.toFixed(1)}, ${p.y.toFixed(1)}) overlapped Boss (${boss.x}, ${boss.y}, r=${bossVisR})`,
+      ).toBe(false);
+    }
+
+    // 6. [P2-2] Non-combat phases (defeat) clear Boss exclusions cleanly instead of toggling 0 -> 1 -> 0,
+    //    NaN Boss coords are ignored, and renderWorld(alpha) passes renderAlpha into relocateSweepCalloutFromPopups
+    const setExclSpy = vi.spyOn(s.damageNumberPool, 'setBossExclusions');
+    const clearExclSpy = vi.spyOn(s.damageNumberPool, 'clearBossExclusions');
+    s.sim.phase = 'defeat';
+    s.sim.ashers = [boss];
+    s.renderWorld(1);
+    expect(setExclSpy).toHaveBeenCalledTimes(0);
+    expect(clearExclSpy).toHaveBeenCalled();
+
+    s.sim.phase = 'combat';
+    setExclSpy.mockClear();
+    clearExclSpy.mockClear();
+    s.sim.ashers = [makeBossAsher({ id: 9199, x: Number.NaN, y: 260, radius: 32 })];
+    s.renderWorld(1);
+    expect(setExclSpy).toHaveBeenCalledTimes(0);
+    expect(clearExclSpy).toHaveBeenCalled();
+
+    s.sim.ashers = [boss];
+    s.sweepCalloutLabel.setPosition(boss.x, boss.y);
+    s.sweepCalloutLabel.setVisible(true);
+    s.sweepCalloutTimerMs = 600;
+    const alphaRelocSpy = vi.spyOn(
+      s as unknown as { relocateSweepCalloutFromPopups: (p: readonly DamageNumberItem[], alpha?: number) => void },
+      'relocateSweepCalloutFromPopups',
+    );
+    s.renderWorld(0.5);
+    expect(alphaRelocSpy).toHaveBeenCalledTimes(1);
+    expect(alphaRelocSpy.mock.calls[0]?.[1]).toBe(0.5);
+
+    s.events.emit('shutdown');
+  });
+
+  it('[R1 P1-1] saturation fallback (respectBossCrown=false) stamps bossExclBackoffFrames=12 in both non-corridor & corridor modes so Frame N+1 does not ping-pong re-evict', () => {
+    interface PoolInternals {
+      slots: Array<{
+        active: boolean;
+        revealDelayMs: number;
+        x: number;
+        y: number;
+        boxWidth: number;
+        boxHeight: number;
+      }>;
+      bossExclBackoffFrames: Uint8Array;
+      tryRelocateSlotOutOfBossExclusion: (
+        activeLen: number,
+        k: number,
+        bossIdx: number,
+        minX: number,
+        minY: number,
+        respectCorridor: boolean,
+      ) => boolean;
+    }
+
+    const tightBounds: RenderRoadBounds = {
+      left: 175,
+      right: 365,
+      top: 160,
+      bottom: 300,
+      orientation: 'vertical',
+    };
+    const bx = 270;
+    const by = 230;
+    const br = 44;
+
+    for (const withCorridor of [false, true]) {
+      const pool = new DamageNumberPool(
+        { handoffEnabled: false, maxActive: 32, jitterX: 0, jitterY: 0 },
+        20264211 + (withCorridor ? 100 : 0),
+        tightBounds,
+      );
+      if (withCorridor) {
+        pool.setCorridorExclusion(245, 295, 300);
+      }
+      pool.setBossExclusion(bx, by, br);
+
+      const batch: DamageNumberSpawnParams[] = [];
+      for (let i = 0; i < 20; i += 1) {
+        batch.push({
+          x: bx + ((i % 5) - 2) * 14,
+          y: by + (Math.floor(i / 5) - 2) * 12,
+          damage: 120 + i * 7,
+          isCrit: i % 4 === 0,
+          armorMitigated: false,
+        });
+      }
+      pool.spawnBatch(batch, true);
+      const viewN = pool.getActiveView();
+      expect(viewN.length).toBe(20);
+
+      const internals = pool as unknown as PoolInternals;
+      let overlappingSlotCount = 0;
+      for (let idx = 0; idx < internals.slots.length; idx += 1) {
+        const slot = internals.slots[idx]!;
+        if (!slot.active || slot.revealDelayMs > 0) continue;
+        const asItem = {
+          x: slot.x,
+          y: slot.y,
+          boxWidth: slot.boxWidth,
+          boxHeight: slot.boxHeight,
+        } as DamageNumberItem;
+        if (overlapsBossCrown(asItem, bx, by, br)) {
+          overlappingSlotCount += 1;
+          expect(
+            internals.bossExclBackoffFrames[idx],
+            `withCorridor=${withCorridor}: slot ${idx} pushed into Boss by saturation fallback must get bossExclBackoffFrames=12`,
+          ).toBe(12);
+        }
+      }
+      expect(
+        overlappingSlotCount,
+        `withCorridor=${withCorridor}: tight saturated road must force at least 1 slot into Boss fallback`,
+      ).toBeGreaterThanOrEqual(1);
+
+      // Frame N+1: backed-off slots must NOT trigger tryRelocateSlotOutOfBossExclusion ping-pong!
+      const evictSpy = vi.spyOn(internals, 'tryRelocateSlotOutOfBossExclusion');
+      pool.update(16.67);
+      pool.getActiveView();
+      expect(
+        evictSpy.mock.calls.length,
+        `withCorridor=${withCorridor}: Frame N+1 must not ping-pong re-evict backed-off slots`,
+      ).toBe(0);
+      evictSpy.mockRestore();
+    }
+  });
+
+  it('[R1 P1-2] setBounds(topLift) dodges Boss exclusion even when a small escort mob popup also overlaps its own mob (both revealed & pending revealDelayMs > 0)', () => {
+    interface PoolSlotView {
+      active: boolean;
+      revealDelayMs: number;
+      x: number;
+      y: number;
+      boxWidth: number;
+      boxHeight: number;
+    }
+
+    const pool = new DamageNumberPool(
+      { handoffEnabled: true, jitterX: 0, jitterY: 0 },
+      20264212,
+      TOP_66_BOUNDS,
+    );
+    const bx = 270;
+    const by = 210;
+    const br = 44;
+    pool.setBossExclusion(bx, by, br);
+
+    // Small escort mob (r=12) standing directly at the Boss's forehead (270, 182)
+    // Spawn 1 revealed + 1 pending popup above Boss crown (y < 166 - halfH) anchored to that small mob
+    pool.spawn({
+      x: 270,
+      y: 138,
+      damage: 36,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'mob-escort',
+      entityX: 270,
+      entityY: 182,
+      entityRadius: 12,
+      revealDelayMs: 0,
+    });
+    pool.spawn({
+      x: 270,
+      y: 138,
+      damage: 44,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'mob-escort',
+      entityX: 270,
+      entityY: 182,
+      entityRadius: 12,
+      revealDelayMs: 45,
+    });
+
+    const slots = (pool as unknown as { slots: PoolSlotView[] }).slots;
+    const activeBefore = slots.filter((s) => s.active);
+    expect(activeBefore).toHaveLength(2);
+    expect(activeBefore.some((s) => s.revealDelayMs > 0)).toBe(true);
+
+    // Top-lift bounds so minY = 158 + 24 = 182 pushes BOTH popups straight onto mob (270, 182, r=12) + Boss (270, 210, r=44)!
+    pool.setBounds({
+      left: 50,
+      right: 490,
+      top: 158,
+      bottom: 820,
+      orientation: 'vertical',
+    });
+
+    // Immediately after setBounds (BEFORE resolveActiveCollisions), BOTH revealed & pending slots must clear Boss exclusion!
+    for (const s of slots) {
+      if (!s.active) continue;
+      expect(
+        overlapsBossCrown(s as unknown as DamageNumberItem, bx, by, br),
+        `slot (pending=${s.revealDelayMs > 0}) at (${s.x.toFixed(1)}, ${s.y.toFixed(1)}) still overlapped Boss after setBounds`,
+      ).toBe(false);
+    }
+
+    // After reveal handoff completes, both active popups remain clear of Boss and each other
+    pool.update(60);
+    const view = pool.getActiveView();
+    expect(view).toHaveLength(2);
+    expect(countDamageNumberOverlaps(view)).toBe(0);
+    for (const item of view) {
+      expect(overlapsBossCrown(item, bx, by, br)).toBe(false);
+    }
+  });
+
+  it('[R1 P2-1 / P2-3] handles setBossExclusions edge inputs, resizes bossExclBackoffFrames in setConfig, and resets bossExclBackoffFrames in clearCorridorExclusion', () => {
+    interface PoolEdgeInternals {
+      bossExclCount: number;
+      bossExclBackoffFrames: Uint8Array;
+    }
+
+    const pool = new DamageNumberPool({ handoffEnabled: false, maxActive: 24 }, 20264213, TOP_66_BOUNDS);
+    const internals = pool as unknown as PoolEdgeInternals;
+
+    // 1. count > 4 clamps cleanly to MAX_BOSS_EXCLUSIONS (4)
+    pool.setBossExclusions(
+      [120, 200, 280, 360, 420, 460],
+      [220, 240, 260, 280, 300, 320],
+      [44, 44, 44, 44, 44, 44],
+      6,
+    );
+    expect(internals.bossExclCount).toBe(4);
+
+    // 2. count < 0 clears cleanly
+    pool.setBossExclusions([270], [240], [44], -2);
+    expect(internals.bossExclCount).toBe(0);
+
+    // 3. Mixed NaN / Infinity / radius <= 0 entries skip invalid rows and retain only valid Bosses
+    pool.setBossExclusions(
+      [Number.NaN, 270, Number.POSITIVE_INFINITY, 350, 180],
+      [240, 240, 260, Number.NaN, 260],
+      [44, 44, 44, 44, 0],
+      5,
+    );
+    expect(internals.bossExclCount).toBe(1);
+
+    // 4. All-invalid entries or count = NaN clears cleanly
+    pool.setBossExclusions([270], [240], [-10], 1);
+    expect(internals.bossExclCount).toBe(0);
+    pool.setBossExclusion(270, 240, 44);
+    expect(internals.bossExclCount).toBe(1);
+    pool.setBossExclusions([270], [240], [44], Number.NaN);
+    expect(internals.bossExclCount).toBe(0);
+    pool.setBossExclusion(Number.NaN, 240, 44);
+    expect(internals.bossExclCount).toBe(0);
+    pool.setBossExclusion(270, 240, 0);
+    expect(internals.bossExclCount).toBe(0);
+
+    // 5. setConfig({ maxActive }) resizes bossExclBackoffFrames cleanly (grow & shrink)
+    expect(internals.bossExclBackoffFrames.length).toBe(24);
+    pool.setConfig({ maxActive: 48 });
+    expect(internals.bossExclBackoffFrames.length).toBe(48);
+    pool.setConfig({ maxActive: 16 });
+    expect(internals.bossExclBackoffFrames.length).toBe(16);
+
+    // 6. [P2-3] clearCorridorExclusion() resets bossExclBackoffFrames alongside corridor/reloc backoff
+    pool.setCorridorExclusion(220, 320, 600);
+    internals.bossExclBackoffFrames.fill(9);
+    pool.clearCorridorExclusion();
+    for (let i = 0; i < internals.bossExclBackoffFrames.length; i += 1) {
+      expect(internals.bossExclBackoffFrames[i]).toBe(0);
+    }
+  });
+});
