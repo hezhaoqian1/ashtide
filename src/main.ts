@@ -28,6 +28,9 @@ const config: Phaser.Types.Core.GameConfig = {
   width: initialMetrics.backingWidth,
   height: initialMetrics.backingHeight,
   backgroundColor: '#181a1f',
+  audio: {
+    noAudio: true,
+  },
   input: {
     // Enable multi-touch (3 active pointers) for simultaneous thumb aiming + throttle/cool-pad input.
     activePointers: 3,
