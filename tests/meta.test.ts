@@ -13140,6 +13140,407 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
   });
 });
 
+describe('Store-P1-3: Re-entrant subscriber protection, Ash conservation & knownCurrentRaw fast path', () => {
+  it('conserves outer purchaseBonus Ash balance and delivers monotonic final snapshot to later listeners under re-entrant purchaseBonus', () => {
+    const storage = createMemoryStorage();
+    saveMetaSave(storage, migrateAndSanitizeMetaSave({ ash: 50, totalAshEarned: 50 }));
+    const store = new MetaProgressionStore(storage);
+
+    let innerRes: ReturnType<MetaProgressionStore['purchaseBonus']> | null = null;
+    const listenerBObservedAsh: number[] = [];
+    const listenerBObservedCatalogAsh: number[] = [];
+    const listenerBObservedBonuses: Array<{ hull: number; barrel: number }> = [];
+
+    store.subscribe((state) => {
+      if (state.bonusLevels.hull_reinforce === 1 && state.bonusLevels.barrel_calibration === 0) {
+        innerRes = store.purchaseBonus('barrel_calibration');
+      }
+    });
+
+    store.subscribe((state, catalog) => {
+      listenerBObservedAsh.push(state.ash);
+      listenerBObservedCatalogAsh.push(catalog.ash);
+      listenerBObservedBonuses.push({
+        hull: state.bonusLevels.hull_reinforce,
+        barrel: state.bonusLevels.barrel_calibration,
+      });
+    });
+
+    const outerRes = store.purchaseBonus('hull_reinforce');
+
+    expect(outerRes.ok).toBe(true);
+    expect(outerRes.costSpent).toBe(15);
+    expect(outerRes.newAshBalance).toBe(50 - outerRes.costSpent);
+    expect(outerRes.newAshBalance).toBe(35);
+    expect(outerRes.state.ash).toBe(35);
+    expect(outerRes.state.bonusLevels.hull_reinforce).toBe(1);
+    expect(outerRes.state.bonusLevels.barrel_calibration).toBe(0);
+
+    expect(innerRes).not.toBeNull();
+    expect(innerRes!.ok).toBe(true);
+    expect(innerRes!.costSpent).toBe(17);
+    expect(innerRes!.newAshBalance).toBe(18);
+    expect(innerRes!.state.ash).toBe(18);
+    expect(innerRes!.state.bonusLevels.hull_reinforce).toBe(1);
+    expect(innerRes!.state.bonusLevels.barrel_calibration).toBe(1);
+
+    expect(store.getState().ash).toBe(18);
+    expect(store.getState().bonusLevels.hull_reinforce).toBe(1);
+    expect(store.getState().bonusLevels.barrel_calibration).toBe(1);
+
+    expect(listenerBObservedAsh).toEqual([18]);
+    expect(listenerBObservedCatalogAsh).toEqual([18]);
+    expect(listenerBObservedBonuses).toEqual([{ hull: 1, barrel: 1 }]);
+    expect(loadMetaSave(storage, { readOnly: true }).data.ash).toBe(18);
+  });
+
+  it('returns atomic committed newAshBalance/state for selectTurret, purchaseTurret, purchaseCard, and markOnboardingProgress when subscribers mutate re-entrantly', () => {
+    // 1. selectTurret (active mutation + early no-op sync path)
+    {
+      const storage = createMemoryStorage();
+      saveMetaSave(
+        storage,
+        migrateAndSanitizeMetaSave({
+          ash: 50,
+          totalAshEarned: 50,
+          selectedTurretId: 'ashrain',
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        }),
+      );
+      const store = new MetaProgressionStore(storage);
+      let triggered = false;
+      store.subscribe((state) => {
+        if (!triggered && state.selectedTurretId === 'ridgebreaker') {
+          triggered = true;
+          store.purchaseBonus('hull_reinforce'); // -15 -> 35
+          store.selectTurret('ashrain');
+        }
+      });
+
+      const selectRes = store.selectTurret('ridgebreaker');
+      expect(selectRes.ok).toBe(true);
+      expect(selectRes.costSpent).toBe(0);
+      expect(selectRes.newAshBalance).toBe(50);
+      expect(selectRes.state.ash).toBe(50);
+      expect(selectRes.state.selectedTurretId).toBe('ridgebreaker');
+      expect(selectRes.state.bonusLevels.hull_reinforce).toBe(0);
+      expect(store.getState().ash).toBe(35);
+      expect(store.getState().selectedTurretId).toBe('ashrain');
+
+      // Early no-op selectTurret after external storage update triggers finishEarlySync -> notify()
+      saveMetaSave(
+        storage,
+        migrateAndSanitizeMetaSave({
+          ash: 60,
+          totalAshEarned: 75,
+          selectedTurretId: 'ashrain',
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          bonusLevels: {
+            hull_reinforce: 1,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+        }),
+      );
+      let noopTriggered = false;
+      store.subscribe((state) => {
+        if (!noopTriggered && state.ash === 60) {
+          noopTriggered = true;
+          store.purchaseBonus('barrel_calibration'); // -17 -> 43
+        }
+      });
+      const noopRes = store.selectTurret('ashrain');
+      expect(noopRes.ok).toBe(true);
+      expect(noopRes.costSpent).toBe(0);
+      expect(noopRes.newAshBalance).toBe(60);
+      expect(noopRes.state.ash).toBe(60);
+      expect(noopRes.state.bonusLevels.barrel_calibration).toBe(0);
+      expect(store.getState().ash).toBe(43);
+      expect(store.getState().bonusLevels.barrel_calibration).toBe(1);
+    }
+
+    // 2. purchaseTurret
+    {
+      const storage = createMemoryStorage();
+      saveMetaSave(storage, migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 }));
+      const store = new MetaProgressionStore(storage);
+      store.subscribe((state) => {
+        if (
+          state.unlockedTurretIds.includes('ridgebreaker') &&
+          state.bonusLevels.hull_reinforce === 0
+        ) {
+          store.purchaseBonus('hull_reinforce'); // -15 -> 5
+        }
+      });
+
+      const turretRes = store.purchaseTurret('ridgebreaker'); // -80 -> 20
+      expect(turretRes.ok).toBe(true);
+      expect(turretRes.costSpent).toBe(80);
+      expect(turretRes.newAshBalance).toBe(20);
+      expect(turretRes.state.ash).toBe(20);
+      expect(turretRes.state.selectedTurretId).toBe('ridgebreaker');
+      expect(turretRes.state.unlockedTurretIds).toContain('ridgebreaker');
+      expect(turretRes.state.bonusLevels.hull_reinforce).toBe(0);
+      expect(store.getState().ash).toBe(5);
+      expect(store.getState().bonusLevels.hull_reinforce).toBe(1);
+    }
+
+    // 3. purchaseCard
+    {
+      const storage = createMemoryStorage();
+      saveMetaSave(storage, migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 }));
+      const store = new MetaProgressionStore(storage);
+      store.subscribe((state) => {
+        if (
+          state.unlockedCardIds.includes('chassis-cold-bore-chamber') &&
+          state.bonusLevels.hull_reinforce === 0
+        ) {
+          store.purchaseBonus('hull_reinforce'); // -15 -> 20
+        }
+      });
+
+      const cardRes = store.purchaseCard('chassis-cold-bore-chamber'); // -65 -> 35
+      expect(cardRes.ok).toBe(true);
+      expect(cardRes.costSpent).toBe(65);
+      expect(cardRes.newAshBalance).toBe(35);
+      expect(cardRes.state.ash).toBe(35);
+      expect(cardRes.state.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+      expect(cardRes.state.bonusLevels.hull_reinforce).toBe(0);
+      expect(store.getState().ash).toBe(20);
+      expect(store.getState().bonusLevels.hull_reinforce).toBe(1);
+    }
+
+    // 4. markOnboardingProgress
+    {
+      const storage = createMemoryStorage();
+      saveMetaSave(
+        storage,
+        migrateAndSanitizeMetaSave({
+          ash: 50,
+          totalAshEarned: 50,
+          onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+        }),
+      );
+      const store = new MetaProgressionStore(storage);
+      store.subscribe((state) => {
+        if (state.onboarding.aimed && state.bonusLevels.hull_reinforce === 0) {
+          store.purchaseBonus('hull_reinforce'); // -15 -> 35
+        }
+      });
+
+      const onboardingState = store.markOnboardingProgress({ aimed: true });
+      expect(onboardingState.onboarding.aimed).toBe(true);
+      expect(onboardingState.ash).toBe(50);
+      expect(onboardingState.bonusLevels.hull_reinforce).toBe(0);
+      expect(store.getState().ash).toBe(35);
+      expect(store.getState().bonusLevels.hull_reinforce).toBe(1);
+    }
+  });
+
+  it('skips listeners unsubscribed mid-notify, does not spuriously fire newly added listeners, and isolates throwing re-entrant listeners', () => {
+    const storage = createMemoryStorage();
+    saveMetaSave(
+      storage,
+      migrateAndSanitizeMetaSave({
+        ash: 50,
+        totalAshEarned: 50,
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      }),
+    );
+    const store = new MetaProgressionStore(storage);
+
+    let aCalls = 0;
+    let bCalls = 0;
+    let cCalls = 0;
+    let unsubB: () => void = () => {};
+    let unsubC: () => void = () => {};
+
+    const unsubA = store.subscribe(() => {
+      aCalls += 1;
+      if (aCalls === 1) {
+        unsubB();
+        unsubC = store.subscribe(() => {
+          cCalls += 1;
+        });
+      }
+    });
+    unsubB = store.subscribe(() => {
+      bCalls += 1;
+    });
+
+    store.markOnboardingProgress({ aimed: true });
+    expect(aCalls).toBe(1);
+    expect(bCalls).toBe(0);
+    expect(cCalls).toBe(0);
+
+    // Subsequent mutation fires active listeners (A and C), still never B
+    store.markOnboardingProgress({ shiftedThrottle: true });
+    expect(aCalls).toBe(2);
+    expect(bCalls).toBe(0);
+    expect(cCalls).toBe(1);
+
+    unsubA();
+    unsubC();
+
+    // Error isolation combined with re-entrant mutation
+    const observedBySurvivor: number[] = [];
+    store.subscribe((state) => {
+      if (state.bonusLevels.hull_reinforce === 1 && state.bonusLevels.barrel_calibration === 0) {
+        store.purchaseBonus('barrel_calibration'); // -17 -> 18
+        throw new Error('subscriber crash after re-entrant spend');
+      }
+    });
+    store.subscribe((state) => {
+      observedBySurvivor.push(state.ash);
+    });
+
+    expect(() => store.purchaseBonus('hull_reinforce')).not.toThrow();
+    expect(store.getState().ash).toBe(18);
+    expect(observedBySurvivor).toEqual([18]);
+  });
+
+  it('caps infinite re-entrant subscriber feedback loops cleanly without stack overflow or hang and remains usable afterward', () => {
+    const storage = createMemoryStorage();
+    saveMetaSave(
+      storage,
+      migrateAndSanitizeMetaSave({
+        ash: 50,
+        totalAshEarned: 50,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      }),
+    );
+    const store = new MetaProgressionStore(storage);
+
+    let toggleCalls = 0;
+    const unsubToggle = store.subscribe((state) => {
+      toggleCalls += 1;
+      store.selectTurret(state.selectedTurretId === 'ashrain' ? 'ridgebreaker' : 'ashrain');
+    });
+
+    const res = store.selectTurret('ridgebreaker');
+    expect(res.ok).toBe(true);
+    expect(res.state.selectedTurretId).toBe('ridgebreaker');
+    expect(toggleCalls).toBe(32);
+
+    // Unsubscribe pathological loop and confirm store notifications still work cleanly
+    unsubToggle();
+    const afterObserved: boolean[] = [];
+    store.subscribe((state) => {
+      afterObserved.push(state.onboarding.aimed);
+    });
+    store.markOnboardingProgress({ aimed: true });
+    expect(afterObserved).toEqual([true]);
+  });
+
+  it('uses knownCurrentRaw 0-parse fast path on steady-state v2 saves while still archiving booted v99 saves verbatim on first mutation', () => {
+    // 1. Steady-state healthy v2 store: purchaseBonus, markOnboardingProgress, and queued flush call JSON.parse 0 times
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 100,
+          totalAshEarned: 100,
+          onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+        }),
+      );
+
+      let failWrites = false;
+      const storage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (failWrites) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLoadStatus()).toBe('ok');
+
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      try {
+        expect(store.purchaseBonus('hull_reinforce').ok).toBe(true);
+        expect(parseSpy).toHaveBeenCalledTimes(0);
+
+        const afterOnboarding = store.markOnboardingProgress({ aimed: true });
+        expect(afterOnboarding.onboarding.aimed).toBe(true);
+        expect(parseSpy).toHaveBeenCalledTimes(0);
+
+        expect(store.purchaseBonus('barrel_calibration').ok).toBe(true);
+        expect(parseSpy).toHaveBeenCalledTimes(0);
+
+        // Queue a pending mutation under transient QuotaExceededError, then flush via syncFromStorage()
+        failWrites = true;
+        expect(store.purchaseBonus('cooling_manifold').ok).toBe(true);
+        expect(store.getLastSaveResult().ok).toBe(false);
+        expect(parseSpy).toHaveBeenCalledTimes(0);
+
+        failWrites = false;
+        store.syncFromStorage();
+        expect(store.getLastSaveResult().ok).toBe(true);
+        expect(parseSpy).toHaveBeenCalledTimes(0);
+      } finally {
+        parseSpy.mockRestore();
+      }
+
+      const persisted = loadMetaSave(backing, { readOnly: true });
+      expect(persisted.status).toBe('ok');
+      expect(persisted.data.ash).toBe(100 - 15 - 17 - 15);
+      expect(persisted.data.bonusLevels.hull_reinforce).toBe(1);
+      expect(persisted.data.bonusLevels.barrel_calibration).toBe(1);
+      expect(persisted.data.bonusLevels.cooling_manifold).toBe(1);
+      expect(persisted.data.onboarding.aimed).toBe(true);
+    }
+
+    // 2. Booted v99 future-schema store: first mutation MUST still archive v99 raw payload verbatim into META_SAVE_FUTURE_BACKUP_KEY
+    {
+      const v99Storage = createMemoryStorage();
+      const v99Payload = {
+        ...migrateAndSanitizeMetaSave({
+          ash: 100,
+          totalAshEarned: 100,
+          onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+        }),
+        schemaVersion: 99,
+        futureRelicSlot: 'solar-core-v99',
+      };
+      const v99Envelope = {
+        v: 99,
+        checksum: computeMetaChecksum(v99Payload),
+        payload: v99Payload,
+      };
+      const v99Raw = JSON.stringify(v99Envelope);
+      v99Storage.setItem(META_SAVE_KEY, v99Raw);
+      v99Storage.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+
+      const v99Store = new MetaProgressionStore(v99Storage);
+      expect(v99Store.getLoadStatus()).toBe('ok');
+      expect(v99Store.getState().ash).toBe(100);
+      expect(v99Storage.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+
+      const firstMutation = v99Store.purchaseBonus('hull_reinforce');
+      expect(firstMutation.ok).toBe(true);
+      expect(v99Store.getLastSaveResult().ok).toBe(true);
+      expect(v99Storage.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99Raw);
+
+      const persistedAfter = loadMetaSave(v99Storage, { readOnly: true });
+      expect(persistedAfter.status).toBe('ok');
+      expect(persistedAfter.data.ash).toBe(85);
+      expect(persistedAfter.data.bonusLevels.hull_reinforce).toBe(1);
+
+      // Subsequent mutation keeps v99 archive verbatim
+      expect(v99Store.markOnboardingProgress({ aimed: true }).onboarding.aimed).toBe(true);
+      expect(v99Storage.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99Raw);
+    }
+  });
+});
+
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
 const _bonusCoverageCheck: readonly MetaBonusId[] = [
   'hull_reinforce',

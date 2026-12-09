@@ -153,6 +153,8 @@ export interface MetaProgressionStoreOptions {
   readonly readOnly?: boolean;
 }
 
+const MAX_NOTIFY_PASSES = 32;
+
 export class MetaProgressionStore {
   private readonly storage: StorageLike | null;
   private readonly readOnly: boolean;
@@ -175,6 +177,8 @@ export class MetaProgressionStore {
   private lastRunSettlementReconciledSeq = 0;
   private stateRevision = 0;
   private readonly listeners = new Set<MetaStoreListener>();
+  private isNotifying = false;
+  private notifyPending = false;
 
   public constructor(storage?: StorageLike | null, options?: MetaProgressionStoreOptions) {
     this.storage = storage === undefined ? getBrowserMetaStorage() : storage;
@@ -381,16 +385,19 @@ export class MetaProgressionStore {
     }
     const sync = this.syncExternalStorage();
     if (!this.state.unlockedTurretIds.includes(turretId)) {
+      const failure = this.fail('not_unlocked');
       this.finishEarlySync(sync);
-      return this.fail('not_unlocked');
+      return failure;
     }
     if (this.state.selectedTurretId === turretId) {
+      const committedAsh = this.state.ash;
+      const committedState = this.getState();
       this.finishEarlySync(sync);
       return {
         ok: true,
         costSpent: 0,
-        newAshBalance: this.state.ash,
-        state: this.getState(),
+        newAshBalance: committedAsh,
+        state: committedState,
       };
     }
 
@@ -398,12 +405,14 @@ export class MetaProgressionStore {
       ...this.state,
       selectedTurretId: turretId,
     };
+    const committedAsh = this.state.ash;
+    const committedState = this.getState();
     this.persistAndNotify(sync.storageError, { kind: 'select_turret', turretId });
     return {
       ok: true,
       costSpent: 0,
-      newAshBalance: this.state.ash,
-      state: this.getState(),
+      newAshBalance: committedAsh,
+      state: committedState,
     };
   }
 
@@ -414,12 +423,14 @@ export class MetaProgressionStore {
     const sync = this.syncExternalStorage();
     const unlockDef = META_TURRET_UNLOCK_BY_ID[turretId];
     if (this.state.unlockedTurretIds.includes(turretId)) {
+      const failure = this.fail('already_unlocked');
       this.finishEarlySync(sync);
-      return this.fail('already_unlocked');
+      return failure;
     }
     if (this.state.ash < unlockDef.cost) {
+      const failure = this.fail('insufficient_ash');
       this.finishEarlySync(sync);
-      return this.fail('insufficient_ash');
+      return failure;
     }
 
     this.state = {
@@ -428,12 +439,14 @@ export class MetaProgressionStore {
       selectedTurretId: turretId,
       unlockedTurretIds: [...this.state.unlockedTurretIds, turretId],
     };
+    const committedAsh = this.state.ash;
+    const committedState = this.getState();
     this.persistAndNotify(sync.storageError, { kind: 'purchase_turret', turretId });
     return {
       ok: true,
       costSpent: unlockDef.cost,
-      newAshBalance: this.state.ash,
-      state: this.getState(),
+      newAshBalance: committedAsh,
+      state: committedState,
     };
   }
 
@@ -446,12 +459,14 @@ export class MetaProgressionStore {
     }
     const sync = this.syncExternalStorage();
     if (this.state.unlockedCardIds.includes(cardId)) {
+      const failure = this.fail('already_unlocked');
       this.finishEarlySync(sync);
-      return this.fail('already_unlocked');
+      return failure;
     }
     if (this.state.ash < unlockDef.cost) {
+      const failure = this.fail('insufficient_ash');
       this.finishEarlySync(sync);
-      return this.fail('insufficient_ash');
+      return failure;
     }
 
     const nextState: MetaSaveData = {
@@ -460,12 +475,14 @@ export class MetaProgressionStore {
       unlockedCardIds: [...this.state.unlockedCardIds, cardId],
     };
     this.state = migrateAndSanitizeMetaSave(nextState);
+    const committedAsh = this.state.ash;
+    const committedState = this.getState();
     this.persistAndNotify(sync.storageError, { kind: 'purchase_card', cardId });
     return {
       ok: true,
       costSpent: unlockDef.cost,
-      newAshBalance: this.state.ash,
-      state: this.getState(),
+      newAshBalance: committedAsh,
+      state: committedState,
     };
   }
 
@@ -480,12 +497,14 @@ export class MetaProgressionStore {
     const currentLevel = this.state.bonusLevels[bonusId];
     const nextCost = getMetaBonusNextCost(bonusId, currentLevel);
     if (nextCost === null) {
+      const failure = this.fail('max_level');
       this.finishEarlySync(sync);
-      return this.fail('max_level');
+      return failure;
     }
     if (this.state.ash < nextCost) {
+      const failure = this.fail('insufficient_ash');
       this.finishEarlySync(sync);
-      return this.fail('insufficient_ash');
+      return failure;
     }
 
     const targetLevel = currentLevel + 1;
@@ -497,6 +516,8 @@ export class MetaProgressionStore {
         [bonusId]: targetLevel,
       },
     };
+    const committedAsh = this.state.ash;
+    const committedState = this.getState();
     this.persistAndNotify(sync.storageError, {
       kind: 'purchase_bonus',
       bonusId,
@@ -505,8 +526,8 @@ export class MetaProgressionStore {
     return {
       ok: true,
       costSpent: nextCost,
-      newAshBalance: this.state.ash,
-      state: this.getState(),
+      newAshBalance: committedAsh,
+      state: committedState,
     };
   }
 
@@ -542,8 +563,9 @@ export class MetaProgressionStore {
       pickedCard === prev.pickedCard &&
       completed === prev.completed
     ) {
+      const committedState = this.getState();
       this.finishEarlySync(sync);
-      return this.getState();
+      return committedState;
     }
 
     this.state = {
@@ -555,6 +577,7 @@ export class MetaProgressionStore {
         pickedCard,
       },
     };
+    const committedState = this.getState();
     this.persistAndNotify(sync.storageError, {
       kind: 'onboarding',
       completed,
@@ -562,7 +585,7 @@ export class MetaProgressionStore {
       shiftedThrottle,
       pickedCard,
     });
-    return this.getState();
+    return committedState;
   }
 
   public completeOnboarding(): MetaSaveData {
@@ -754,9 +777,10 @@ export class MetaProgressionStore {
         }
       }
     }
+    const committedState = this.getState();
     this.stateRevision += 1;
     this.notify();
-    return this.getState();
+    return committedState;
   }
 
   private appendCoalescedSettleRun(
@@ -1312,7 +1336,9 @@ export class MetaProgressionStore {
     const prevLastSaveError = this.lastSaveResult.error;
     const prevPrimarySaved = this.lastSaveResult.primarySaved;
     const prevLoadStatus = this.loadStatus;
-    const { result, encoded, backupRaw } = saveMetaSaveWithRaw(this.storage, this.state);
+    const { result, encoded, backupRaw } = saveMetaSaveWithRaw(this.storage, this.state, {
+      knownCurrentRaw: this.lastSyncedRaw,
+    });
     this.lastSaveResult = result;
     if (result.ok || result.primarySaved === true) {
       this.loadStatus = 'ok';
@@ -1615,7 +1641,9 @@ export class MetaProgressionStore {
       this.notify();
       return;
     }
-    const { result, encoded, backupRaw } = saveMetaSaveWithRaw(this.storage, this.state);
+    const { result, encoded, backupRaw } = saveMetaSaveWithRaw(this.storage, this.state, {
+      knownCurrentRaw: this.lastSyncedRaw,
+    });
     this.lastSaveResult = result;
     if (result.ok || result.primarySaved === true) {
       this.loadStatus = 'ok';
@@ -1636,18 +1664,42 @@ export class MetaProgressionStore {
   }
 
   private notify(): void {
+    if (this.isNotifying) {
+      this.notifyPending = true;
+      return;
+    }
     if (this.listeners.size === 0) {
       return;
     }
-    const stateSnapshot = this.getState();
-    const catalogSnapshot = this.getCatalogSnapshot();
-    const snapshotListeners = Array.from(this.listeners);
-    for (let i = 0; i < snapshotListeners.length; i += 1) {
-      try {
-        snapshotListeners[i]!(stateSnapshot, catalogSnapshot);
-      } catch {
-        // Isolate subscriber errors so remaining listeners and run_end cleanup never abort
-      }
+    this.isNotifying = true;
+    try {
+      let passes = 0;
+      do {
+        this.notifyPending = false;
+        passes += 1;
+        const passRevision = this.stateRevision;
+        const stateSnapshot = this.getState();
+        const catalogSnapshot = this.getCatalogSnapshot();
+        const snapshotListeners = Array.from(this.listeners);
+        for (let i = 0; i < snapshotListeners.length; i += 1) {
+          const listener = snapshotListeners[i]!;
+          if (!this.listeners.has(listener)) {
+            continue;
+          }
+          try {
+            listener(stateSnapshot, catalogSnapshot);
+          } catch {
+            // Isolate subscriber errors so remaining listeners and run_end cleanup never abort
+          }
+          if (this.notifyPending || this.stateRevision !== passRevision) {
+            this.notifyPending = true;
+            break;
+          }
+        }
+      } while (this.notifyPending && this.listeners.size > 0 && passes < MAX_NOTIFY_PASSES);
+    } finally {
+      this.isNotifying = false;
+      this.notifyPending = false;
     }
   }
 }
