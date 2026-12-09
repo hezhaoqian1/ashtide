@@ -8678,7 +8678,11 @@ export class AshtideScene extends Phaser.Scene {
     const handleVisibilityChange = (): void => {
       if (doc?.hidden === true) {
         this.resetHeldInputs();
-        if (!this.isMetaPersistenceDisabled() && this.isMetaSaveFailed()) {
+        if (
+          !this.isMetaPersistenceDisabled() &&
+          this.isMetaSaveFailed() &&
+          !this.isMetaFutureVersionConflict()
+        ) {
           try {
             this.getMetaStore().syncFromStorage();
           } catch {
@@ -8695,7 +8699,11 @@ export class AshtideScene extends Phaser.Scene {
     };
     const handlePageHide = (): void => {
       this.resetHeldInputs();
-      if (!this.isMetaPersistenceDisabled() && this.isMetaSaveFailed()) {
+      if (
+        !this.isMetaPersistenceDisabled() &&
+        this.isMetaSaveFailed() &&
+        !this.isMetaFutureVersionConflict()
+      ) {
         try {
           this.getMetaStore().syncFromStorage();
         } catch {
@@ -28218,7 +28226,12 @@ export class AshtideScene extends Phaser.Scene {
     this.clearPendingTouchA11yPillTap();
     this.clearPendingTouchThrottleTap();
     this.turretShowcase.close();
-    if (this.armoryOpen && this.latchedBootSaveStatus !== null) {
+    if (
+      this.armoryOpen &&
+      this.latchedBootSaveStatus !== null &&
+      !this.isMetaFutureVersionConflict() &&
+      !this.isMetaSaveFailed()
+    ) {
       this.latchedBootSaveStatus = null;
       this.bootRecoveryStatusAcknowledged = true;
     }
@@ -28294,7 +28307,12 @@ export class AshtideScene extends Phaser.Scene {
     this.touchArmoryPressedTargetId = null;
     this.touchShowcaseAimPointerId = null;
     this.turretShowcase.close();
-    if (this.armoryOpen && this.latchedBootSaveStatus !== null) {
+    if (
+      this.armoryOpen &&
+      this.latchedBootSaveStatus !== null &&
+      !this.isMetaFutureVersionConflict() &&
+      !this.isMetaSaveFailed()
+    ) {
       this.latchedBootSaveStatus = null;
       this.bootRecoveryStatusAcknowledged = true;
     }
@@ -29165,9 +29183,11 @@ export class AshtideScene extends Phaser.Scene {
       const subStr = isSelected
         ? '已装配出战'
         : entry.unlocked
-          ? isTouchMode
-            ? '已解锁 · 轻点装配'
-            : '已解锁 · 点击装配'
+          ? futureVersionConflict
+            ? '已解锁 · 高版本只读'
+            : isTouchMode
+              ? '已解锁 · 轻点装配'
+              : '已解锁 · 点击装配'
           : `未解锁 · ${entry.cost} 灰烬`;
       this.setTextIfChanged(slot.subText, subStr);
       this.setColorIfChanged(
@@ -29175,7 +29195,9 @@ export class AshtideScene extends Phaser.Scene {
         isSelected
           ? '#4ade80'
           : entry.unlocked
-            ? '#93c5fd'
+            ? futureVersionConflict
+              ? '#94a3b8'
+              : '#93c5fd'
             : isAffordableLocked
               ? '#fbbf24'
               : '#94a3b8',

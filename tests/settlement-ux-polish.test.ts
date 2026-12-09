@@ -881,6 +881,8 @@ describe('U1a Settlement & Armory UX Polish Pure Helpers (src/game/settlementFlo
 type U1bSceneAccess = InstanceType<typeof MockSceneBase> & {
   sim: ReturnType<typeof createSimState>;
   metaStoreRevision: number;
+  latchedBootSaveStatus: MetaLoadStatus | null;
+  bootRecoveryStatusAcknowledged: boolean;
   armoryOpen: boolean;
   armoryNotice: string;
   armoryMidRunRestartArmed: boolean;
@@ -909,6 +911,10 @@ type U1bSceneAccess = InstanceType<typeof MockSceneBase> & {
   armoryHeaderAsh: { text: string; visible: boolean; style: { color: string } };
   armoryNoticeLabel: { text: string; visible: boolean; style: { color: string } };
   armoryProgressLabel: { text: string; visible: boolean; style: { color: string } };
+  armoryTurretSlots: Array<{
+    titleText: { text: string; visible: boolean; style: { color: string } };
+    subText: { text: string; visible: boolean; style: { color: string } };
+  }>;
   settlementBreakdownLabel: { text: string; visible: boolean; style: { color: string } };
   showcaseHintLabel: { text: string; visible: boolean; style: { color: string } };
   recordOnboardingAim: (aimX: number, aimY: number) => void;
@@ -1496,9 +1502,11 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     expect(s.armoryNotice).toBe(formatArmoryMidRunEquippedNotice('断脊', true));
     expect(s.armoryNotice).not.toMatch(/\[Esc\]|\[H\]|(?<!轻)点「/);
 
-    // Post-settlement non-pointer turret purchase in touch mode -> zero bare 点「
+    // Post-settlement non-pointer turret purchase in touch mode -> positive unlock+preview hints, zero bare 点「
     s.sim.phase = 'defeat';
-    s.handleArmoryTurretAction(2, false); // mawbore (cost 120)
+    s.handleArmoryTurretAction(2, false); // mawbore (cost 120 -> 180 Ash left, affordableCount > 0)
+    expect(s.armoryNotice).toContain('已解锁并装配');
+    expect(s.armoryNotice).toContain(formatArmoryPreviewActionHint(true));
     expect(s.armoryNotice).not.toMatch(/\[Esc\]|\[H\]|(?<!轻)点「/);
 
     // Switch back to desktop mode -> exact desktop strings preserved
@@ -1518,6 +1526,63 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     expect(s.armoryNotice).toBe(formatArmoryMidRunEquippedNotice('断脊', false));
 
     s.events.emit('shutdown');
+
+    // Exact-cost post-settlement touch purchases (0 Ash left, affordableCount === 0) -> ' · 轻点「出击」开战'
+    {
+      const exactBonusStorage = createMemoryStorage();
+      saveMetaSave(exactBonusStorage, {
+        ...base,
+        ash: 15, // exact cost of hull_reinforce Lv.1 -> leaves 0 Ash (affordableCount === 0)
+        totalAshEarned: 15,
+      });
+      mockWin.localStorage = exactBonusStorage;
+
+      const exactBonusScene = new AshtideScene();
+      exactBonusScene.create();
+      const sb = exactBonusScene as unknown as U1bSceneAccess;
+      sb.sim.phase = 'defeat';
+      sb.touchTracker.onPointerDown({ pointerId: 2, x: 260, y: 400, wasTouch: true, nowMs: 1_000 });
+      sb.touchTracker.onPointerUp(2, 1_050);
+      expect(sb.touchTracker.isTouchModeActive()).toBe(true);
+      sb.openArmory();
+
+      const hullEntry = exactBonusScene.getMetaStore().getCatalogSnapshot().bonuses[0]!;
+      expect(hullEntry.nextCost).toBe(15);
+      sb.handleArmoryBonusAction(hullEntry, 0);
+      expect(exactBonusScene.getMetaStore().getState().ash).toBe(0);
+      expect(sb.armoryNotice).toContain('已强化');
+      expect(sb.armoryNotice).toContain(' · 轻点「出击」开战');
+      expect(sb.armoryNotice).not.toMatch(/\[Esc\]|\[H\]|(?<!轻)点「/);
+      sb.events.emit('shutdown');
+    }
+
+    {
+      const exactTurretStorage = createMemoryStorage();
+      saveMetaSave(exactTurretStorage, {
+        ...base,
+        ash: 120, // exact cost of mawbore -> leaves 0 Ash (affordableCount === 0)
+        totalAshEarned: 120,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+      });
+      mockWin.localStorage = exactTurretStorage;
+
+      const exactTurretScene = new AshtideScene();
+      exactTurretScene.create();
+      const st = exactTurretScene as unknown as U1bSceneAccess;
+      st.sim.phase = 'defeat';
+      st.touchTracker.onPointerDown({ pointerId: 3, x: 260, y: 400, wasTouch: true, nowMs: 1_000 });
+      st.touchTracker.onPointerUp(3, 1_050);
+      expect(st.touchTracker.isTouchModeActive()).toBe(true);
+      st.openArmory();
+
+      st.handleArmoryTurretAction(2, true); // mawbore (cost 120, touch tap)
+      expect(exactTurretScene.getMetaStore().getState().ash).toBe(0);
+      expect(st.armoryNotice).toContain('已解锁并装配');
+      expect(st.armoryNotice).toContain(' · 轻点「出击」开战');
+      expect(st.armoryNotice).not.toMatch(/\[Esc\]|\[H\]|(?<!轻)点「/);
+      st.events.emit('shutdown');
+    }
   });
 
   it('4. Flushes queued mutations on visibilitychange(hidden) and pagehide after transient QuotaExceededError and removes pagehide listener on shutdown', () => {
@@ -1881,5 +1946,304 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     expect(scene.getRunSettlementViewState()?.roll.ashBalance).toBeGreaterThan(200);
 
     s.events.emit('shutdown');
+  });
+
+  it('8. Blocks visibilitychange(hidden) and pagehide unload flushes under active future_version_conflict even when pendingMutations is non-empty (zero save resurrection)', () => {
+    const backing = createMemoryStorage();
+    const base = createDefaultMetaSaveData();
+    saveMetaSave(backing, {
+      ...base,
+      ash: 400,
+      totalAshEarned: 400,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+    mockWin.localStorage = backing;
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess;
+
+    // Tab B upgrades disk to v99 -> Tab A enters future_version_conflict
+    const v99Raw = makeV99Raw(999);
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    scene.getMetaStore().syncFromStorage();
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+    expect(isFutureVersionConflictError(scene.getMetaStore().getLastSaveResult().error)).toBe(true);
+
+    // Queue pendingMutations under active future_version_conflict via settleRunOnce + markOnboardingProgress
+    s.sim.phase = 'defeat';
+    s.sim.tide = 5;
+    s.sim.kills = 40;
+    s.sim.summary = {
+      outcome: 'defeat',
+      finalTide: 5,
+      kills: 40,
+      scrap: 80,
+      score: 650,
+      elapsedMs: 30_000,
+    };
+    const settlement = s.settleRunOnce({ outcome: 'defeat', finalTide: 5, kills: 40 });
+    expect(settlement).not.toBeNull();
+    scene.getMetaStore().markOnboardingProgress({ aimed: true });
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+    expect(isFutureVersionConflictError(scene.getMetaStore().getLastSaveResult().error)).toBe(true);
+    expect(backing.getItem(META_SAVE_KEY)).toBe(v99Raw);
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99Raw);
+
+    // User/Tab B clears both keys WITHOUT any intermediate v2 flush
+    backing.removeItem(META_SAVE_KEY);
+    backing.removeItem(META_SAVE_BACKUP_KEY);
+
+    // visibilitychange(hidden) MUST reset held inputs WITHOUT resurrecting cleared storage
+    s.pointerDownLeft = true;
+    mockDoc.hidden = true;
+    for (const fn of docListeners.get('visibilitychange') ?? []) {
+      fn();
+    }
+    expect(s.pointerDownLeft).toBe(false);
+    expect(backing.getItem(META_SAVE_KEY)).toBeNull();
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+
+    // pagehide MUST also reset held inputs WITHOUT resurrecting cleared storage
+    s.pointerDownLeft = true;
+    for (const fn of winListeners.get('pagehide') ?? []) {
+      fn();
+    }
+    expect(s.pointerDownLeft).toBe(false);
+    expect(backing.getItem(META_SAVE_KEY)).toBeNull();
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+
+    // Returning to foreground tab (visibilitychange with hidden=false) STILL calls syncFromStorage()
+    const syncSpy = vi.spyOn(scene.getMetaStore(), 'syncFromStorage');
+    mockDoc.hidden = false;
+    for (const fn of docListeners.get('visibilitychange') ?? []) {
+      fn();
+    }
+    expect(syncSpy).toHaveBeenCalledTimes(1);
+    syncSpy.mockRestore();
+
+    s.events.emit('shutdown');
+  });
+
+  it('9. Mutes unlocked non-selected turret slot copy & color under future_version_conflict on desktop & touch while keeping normal and devCardsReadOnly copy unchanged', () => {
+    const backing = createMemoryStorage();
+    const base = createDefaultMetaSaveData();
+    saveMetaSave(backing, {
+      ...base,
+      ash: 400,
+      totalAshEarned: 400,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+    mockWin.localStorage = backing;
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess;
+
+    // Trigger v99 future_version_conflict
+    const v99Raw = makeV99Raw(999);
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    scene.getMetaStore().syncFromStorage();
+    expect(isFutureVersionConflictError(scene.getMetaStore().getLastSaveResult().error)).toBe(true);
+
+    // Desktop under v99: selected slot 0 stays active green; unlocked non-selected slot 1 is muted read-only
+    s.openArmory();
+    s.renderOverlays();
+    expect(s.armoryTurretSlots[0]!.subText.text).toBe('已装配出战');
+    expect(s.armoryTurretSlots[0]!.subText.style.color).toBe('#4ade80');
+    expect(s.armoryTurretSlots[1]!.subText.text).toBe('已解锁 · 高版本只读');
+    expect(s.armoryTurretSlots[1]!.subText.style.color).toBe('#94a3b8');
+
+    // Touch under v99: slot 1 STILL shows muted read-only copy
+    s.touchTracker.onPointerDown({ pointerId: 1, x: 260, y: 400, wasTouch: true, nowMs: 1_000 });
+    s.touchTracker.onPointerUp(1, 1_050);
+    expect(s.touchTracker.isTouchModeActive()).toBe(true);
+    s.renderOverlays();
+    expect(s.armoryTurretSlots[1]!.subText.text).toBe('已解锁 · 高版本只读');
+    expect(s.armoryTurretSlots[1]!.subText.style.color).toBe('#94a3b8');
+
+    // Clear v99 back to valid v2 -> slot 1 restores active blue copy for both touch & desktop
+    saveMetaSave(backing, {
+      ...base,
+      ash: 400,
+      totalAshEarned: 400,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+    scene.getMetaStore().syncFromStorage();
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+
+    s.renderOverlays();
+    expect(s.armoryTurretSlots[1]!.subText.text).toBe('已解锁 · 轻点装配');
+    expect(s.armoryTurretSlots[1]!.subText.style.color).toBe('#93c5fd');
+
+    expect(s.touchTracker.exitTouchModeOnMouse(20_000)).toBe(true);
+    s.renderOverlays();
+    expect(s.armoryTurretSlots[1]!.subText.text).toBe('已解锁 · 点击装配');
+    expect(s.armoryTurretSlots[1]!.subText.style.color).toBe('#93c5fd');
+
+    s.events.emit('shutdown');
+
+    // devCardsReadOnly (?cards=all) keeps unlocked non-selected turrets active blue since equipping stays allowed
+    mockWin.location.search = '?cards=all';
+    const devScene = new AshtideScene();
+    devScene.create();
+    const sd = devScene as unknown as U1bSceneAccess;
+    sd.openArmory();
+    sd.renderOverlays();
+    expect(sd.armoryTurretSlots[1]!.subText.text).toBe('已解锁 · 点击装配');
+    expect(sd.armoryTurretSlots[1]!.subText.style.color).toBe('#93c5fd');
+    sd.touchTracker.onPointerDown({ pointerId: 2, x: 260, y: 400, wasTouch: true, nowMs: 1_000 });
+    sd.touchTracker.onPointerUp(2, 1_050);
+    sd.renderOverlays();
+    expect(sd.armoryTurretSlots[1]!.subText.text).toBe('已解锁 · 轻点装配');
+    expect(sd.armoryTurretSlots[1]!.subText.style.color).toBe('#93c5fd');
+    sd.events.emit('shutdown');
+    mockWin.location.search = '';
+  });
+
+  it('10. Preserves latchedBootSaveStatus when Armory closes while header is occluded by future_version_conflict or saveFailed, and acknowledges it once visible', () => {
+    // 10a. Occluded by cross-tab v99 future_version_conflict
+    {
+      const backing = createMemoryStorage();
+      const recoveredData = migrateAndSanitizeMetaSave({
+        ash: 140,
+        totalAshEarned: 140,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+      });
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary_json');
+      backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(recoveredData)));
+      mockWin.localStorage = backing;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess;
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+
+      // Cross-tab v99 conflict occludes Armory header with '高版本只读'
+      const v99Raw = makeV99Raw(999);
+      backing.setItem(META_SAVE_KEY, v99Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+      scene.getMetaStore().syncFromStorage();
+      expect(isFutureVersionConflictError(scene.getMetaStore().getLastSaveResult().error)).toBe(
+        true,
+      );
+
+      // Open & close via closeArmoryResumeRun while occluded -> latch MUST be preserved
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('高版本只读');
+      expect(s.armoryHeaderAsh.text).not.toContain('已从备份恢复');
+      s.closeArmoryResumeRun(false);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+
+      // Open & close via closeArmoryAndLaunch while still occluded -> latch MUST STILL be preserved
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('高版本只读');
+      s.closeArmoryAndLaunch(false);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+
+      // Clear v99 back to valid v2 -> re-opening Armory surfaces '已从备份恢复', and closing now acknowledges it!
+      saveMetaSave(backing, recoveredData);
+      scene.getMetaStore().syncFromStorage();
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('已从备份恢复');
+      expect(s.armoryHeaderAsh.style.color).toBe('#fbbf24');
+
+      s.closeArmoryResumeRun(false);
+      expect(s.latchedBootSaveStatus).toBeNull();
+      expect(s.bootRecoveryStatusAcknowledged).toBe(true);
+
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('存档已载入');
+      expect(s.armoryHeaderAsh.text).not.toContain('已从备份恢复');
+      s.events.emit('shutdown');
+    }
+
+    // 10b. Occluded by saveFailed (QuotaExceededError)
+    {
+      const backing = createMemoryStorage();
+      const recoveredData = migrateAndSanitizeMetaSave({
+        ash: 140,
+        totalAshEarned: 140,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+      });
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary_json');
+      backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(recoveredData)));
+
+      let blockWrites = false;
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) {
+            throw new DOMException('Quota full', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess;
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+
+      // Trigger QuotaExceededError so header is occluded by '保存失败'
+      blockWrites = true;
+      scene.getMetaStore().purchaseBonus('hull_reinforce');
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+      expect(isFutureVersionConflictError(scene.getMetaStore().getLastSaveResult().error)).toBe(
+        false,
+      );
+
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('保存失败');
+      expect(s.armoryHeaderAsh.text).not.toContain('已从备份恢复');
+      s.closeArmoryResumeRun(false);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('保存失败');
+      s.closeArmoryAndLaunch(false);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+
+      // Recover writes -> Armory shows '已从备份恢复', and closeArmoryAndLaunch acknowledges it!
+      blockWrites = false;
+      scene.getMetaStore().syncFromStorage();
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('已从备份恢复');
+      expect(s.armoryHeaderAsh.style.color).toBe('#fbbf24');
+
+      s.closeArmoryAndLaunch(false);
+      expect(s.latchedBootSaveStatus).toBeNull();
+      expect(s.bootRecoveryStatusAcknowledged).toBe(true);
+
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('存档已载入');
+      expect(s.armoryHeaderAsh.text).not.toContain('已从备份恢复');
+      s.events.emit('shutdown');
+    }
   });
 });
