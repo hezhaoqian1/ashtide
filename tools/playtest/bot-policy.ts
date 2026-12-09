@@ -364,6 +364,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   ];
 
   function clamp(value: number, min: number, max: number): number {
+    if (Number.isNaN(value)) {
+      return min;
+    }
     if (value < min) {
       return min;
     }
@@ -447,7 +450,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   }
 
   function isEngageableAsher(a: TelemetryAsherSnapshot | null | undefined): boolean {
-    if (a == null || !(a.hp > 0)) {
+    if (
+      a == null ||
+      !(a.hp > 0) ||
+      !Number.isFinite(a.simX) ||
+      !Number.isFinite(a.simY)
+    ) {
       return false;
     }
     if (a.invulnerable === true) {
@@ -1104,7 +1112,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       const rx = a.simX - TURRET_X;
       const ry = a.simY - TURRET_Y;
       const len = Math.hypot(rx, ry);
-      if (len <= 1e-6) {
+      if (!(len > 1e-6)) {
         continue;
       }
       const dx = rx / len;
@@ -1185,12 +1193,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
 
     const apexDist = Math.min(MAX_APEX_DIST, bestMaxAlong + 32);
     const clamped = clampPointAlongRay(bestDx, bestDy, apexDist, TOP_ENGAGE_Y + 16, MAX_AIM_Y);
-    return {
-      aimX: clamped.x,
-      aimY: clamped.y,
-      hasEngageable: true,
-      holdFire: false,
-    };
+    return clampAimResult(clamped.x, clamped.y, true, false);
   }
 
   function decidePiercingRayAim(
@@ -1271,7 +1274,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       const rx = a.simX - TURRET_X;
       const ry = a.simY - TURRET_Y;
       const len = Math.hypot(rx, ry);
-      if (len <= 1e-6) {
+      if (!(len > 1e-6)) {
         continue;
       }
       const dx = rx / len;
@@ -1533,7 +1536,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
 
     const currentTier = clampTier(turret.throttleTier);
     const maxHeatSafe = turret.maxHeat > 0 && Number.isFinite(turret.maxHeat) ? turret.maxHeat : 100;
-    const heatRatio = clamp(turret.heat / maxHeatSafe, 0, 1.5);
+    const safeHeat = Number.isFinite(turret.heat) ? turret.heat : maxHeatSafe;
+    const heatRatio = clamp(safeHeat / maxHeatSafe, 0, 1.5);
     const tick = Number.isFinite(snapshot.tick) ? snapshot.tick : 0;
     const currentTide =
       typeof snapshot.tide === 'number' && Number.isFinite(snapshot.tide)
