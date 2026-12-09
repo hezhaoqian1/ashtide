@@ -66,7 +66,10 @@ function createMemoryStorage(): StorageLike {
 }
 
 // ---- Lightweight Phaser mock tracking fillRect, fillTriangle, earcut, setText & pointer listeners ----
-const { MockSceneBase } = vi.hoisted(() => {
+const { MockSceneBase, stepSimHookRef } = vi.hoisted(() => {
+  const stepSimHookRef: {
+    afterStep: ((state: SimState) => void) | null;
+  } = { afterStep: null };
   type Listener = (...args: unknown[]) => void;
 
   class Emitter {
@@ -451,7 +454,19 @@ const { MockSceneBase } = vi.hoisted(() => {
     };
   }
 
-  return { MockSceneBase };
+  return { MockSceneBase, stepSimHookRef };
+});
+
+vi.mock('../src/sim/index.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/sim/index.ts')>();
+  return {
+    ...actual,
+    stepSim: (...args: Parameters<typeof actual.stepSim>): ReturnType<typeof actual.stepSim> => {
+      const events = actual.stepSim(...args);
+      stepSimHookRef.afterStep?.(args[0]);
+      return events;
+    },
+  };
 });
 
 vi.mock('phaser', () => ({
@@ -545,8 +560,11 @@ interface StubGfxView {
 
 interface SceneTestAccess {
   sim: SimState;
+  prevPhase: string;
   aimX: number;
   aimY: number;
+  hasPreUpgradeAim: boolean;
+  heldDesktopAimPointerId: number | null;
   pointerDownLeft: boolean;
   pointerDownRight: boolean;
   leftClickBuffered: boolean;
@@ -11224,6 +11242,333 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(s.onboardingHintLabel.visible).toBe(true);
       expect(hintBackdropRects().some((r) => r.color === 0x0d1015)).toBe(true);
     } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('65. [Wave-27B R14-B-1] boss_intro hides touch coolPadLabel/drawTouchCoolPad, blocks phantom cool/aim/onboarding pointerdown capture with 0 leaked pointers, suppresses pre-held combat pointers, and restores cleanly on combat', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    const coolPadRects = () =>
+      s.hudGfx.fillRects.filter(
+        (r) =>
+          r.x === TOUCH_COOL_PAD_RECT.x &&
+          r.y === TOUCH_COOL_PAD_RECT.y &&
+          r.w === TOUCH_COOL_PAD_RECT.w &&
+          r.h === TOUCH_COOL_PAD_RECT.h,
+      );
+
+    try {
+      // 1. Activate touch mode via bottom-bar deadzone tap without touching aim/onboarding
+      s.input.emit('pointerdown', makePointer(20, 270, 940, true, true, 20, false, 100));
+      s.input.emit('pointerup', makePointer(20, 270, 940, true, false, 20, false, 100));
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      expect(s.activePointerIds.size).toBe(0);
+      expect(s.onboardingFlow.getStep()).toBe('aim');
+
+      // In combat, cool pad label + rect render normally
+      s.renderHud();
+      expect(s.coolPadLabel.visible).toBe(true);
+      expect(coolPadRects().length).toBeGreaterThan(0);
+
+      // 2. Entering boss_intro hides coolPadLabel and omits drawTouchCoolPad rect
+      s.sim.phase = 'boss_intro';
+      s.renderHud();
+      expect(s.coolPadLabel.visible).toBe(false);
+      expect(coolPadRects()).toHaveLength(0);
+
+      // 3. Touch pointerdown inside TOUCH_COOL_PAD_HIT_RECT (470, 875) during boss_intro
+      //    must NOT capture cool or aim, and leaves 0 leaked pointers after pointerup/pointercancel
+      s.input.emit('pointerdown', makePointer(21, 470, 875, true, true, 21, false, 101));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(21)).toBe(true);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+      s.input.emit('pointerup', makePointer(21, 470, 875, true, false, 21, false, 101));
+      expect(s.activePointerIds.size).toBe(0);
+      expect(s.touchIdentifierToPointerId.size).toBe(0);
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(21)).toBe(false);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.pillPointerCaptured).toBe(false);
+
+      // pointercancel cleanup inside cool-pad hit rect during boss_intro
+      s.input.emit('pointerdown', makePointer(22, 470, 875, true, true, 22, false, 102));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      s.input.emit('pointercancel', makePointer(22, 470, 875, true, false, 22, true, 102));
+      expect(s.activePointerIds.size).toBe(0);
+      expect(s.touchIdentifierToPointerId.size).toBe(0);
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(22)).toBe(false);
+
+      // 4. Touch pointerdown + drag on playfield road (270, 400) during boss_intro
+      //    must NOT bind aim, set pointerDownLeft, mutate aim, or advance hidden Step 1 onboarding
+      s.onboardingFlow.recordHit(1);
+      const aimBeforeX = s.aimX;
+      const aimBeforeY = s.aimY;
+      s.input.emit('pointerdown', makePointer(23, 270, 400, true, true, 23, false, 103));
+      expect(s.touchTracker.getAimPointerId()).toBeNull();
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(23)).toBe(true);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+      expect(s.aimX).toBe(aimBeforeX);
+      expect(s.aimY).toBe(aimBeforeY);
+
+      s.input.emit('pointermove', makePointer(23, 150, 400, true, true, 23, false, 103));
+      s.input.emit('pointermove', makePointer(23, 390, 400, true, true, 23, false, 103));
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.aimX).toBe(aimBeforeX);
+      expect(s.aimY).toBe(aimBeforeY);
+      expect(s.onboardingFlow.getStep()).toBe('aim');
+
+      s.input.emit('pointerup', makePointer(23, 390, 400, true, false, 23, false, 103));
+      expect(s.activePointerIds.size).toBe(0);
+      expect(s.touchIdentifierToPointerId.size).toBe(0);
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(23)).toBe(false);
+      expect(s.pillPointerCaptured).toBe(false);
+
+      // 5. Visible Armory pill remains interactive during boss_intro
+      const armoryTapX = TOUCH_ARMORY_PILL_HIT_RECT.x + TOUCH_ARMORY_PILL_HIT_RECT.w * 0.5;
+      const armoryTapY = TOUCH_ARMORY_PILL_HIT_RECT.y + TOUCH_ARMORY_PILL_HIT_RECT.h * 0.5;
+      s.input.emit('pointerdown', makePointer(28, armoryTapX, armoryTapY, true, true, 28, false, 108));
+      expect(s.touchArmoryPillDownPointerId).toBe(28);
+      s.input.emit('pointerup', makePointer(28, armoryTapX, armoryTapY, true, false, 28, false, 108));
+      expect(s.armoryOpen).toBe(true);
+      s.armoryOpen = false;
+      expect(s.activePointerIds.size).toBe(0);
+
+      // 6. Pre-held aim + cool pad pointers from combat are safely suppressed on entering boss_intro via update()
+      s.sim.phase = 'combat';
+      scene.update(1000, 16);
+      s.input.emit('pointerdown', makePointer(24, 270, 400, true, true, 24, false, 104));
+      s.input.emit('pointerdown', makePointer(25, 470, 875, true, true, 25, false, 105));
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+
+      s.sim.phase = 'boss_intro';
+      scene.update(1016, 16);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+      expect(s.coolPadLabel.visible).toBe(false);
+
+      s.input.emit('pointerup', makePointer(24, 270, 400, true, false, 24, false, 104));
+      s.input.emit('pointerup', makePointer(25, 470, 875, true, false, 25, false, 105));
+      expect(s.activePointerIds.size).toBe(0);
+      expect(s.touchIdentifierToPointerId.size).toBe(0);
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.touchTracker.isPointerSuppressed(24)).toBe(false);
+      expect(s.touchTracker.isPointerSuppressed(25)).toBe(false);
+
+      // 6b. Real fixed-step stepSim transition ('combat' -> 'boss_intro') INSIDE scene.update()
+      //     while Finger #1 (aim) + Finger #2 (cool pad) are actively held must immediately
+      //     suppress pre-held pointers, hide coolPadLabel, allow Armory pill tap, and leak 0 pointers.
+      s.sim.phase = 'combat';
+      scene.update(1050, 20);
+      expect(s.prevPhase).toBe('combat');
+      expect(s.coolPadLabel.visible).toBe(true);
+      s.input.emit('pointerdown', makePointer(29, 270, 400, true, true, 29, false, 109));
+      s.input.emit('pointerdown', makePointer(30, 470, 875, true, true, 30, false, 110));
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      expect(s.pointerDownLeft).toBe(true);
+
+      let combatToBossIntroTicks = 0;
+      stepSimHookRef.afterStep = (st) => {
+        combatToBossIntroTicks += 1;
+        st.phase = 'boss_intro';
+      };
+      scene.update(1070, 20);
+      stepSimHookRef.afterStep = null;
+
+      expect(combatToBossIntroTicks).toBeGreaterThan(0);
+      expect(s.sim.phase).toBe('boss_intro');
+      expect(s.prevPhase).toBe('boss_intro');
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+      expect(s.heldDesktopAimPointerId).toBeNull();
+      expect(s.coolPadLabel.visible).toBe(false);
+      expect(s.touchTracker.isPointerSuppressed(29)).toBe(true);
+      expect(s.touchTracker.isPointerSuppressed(30)).toBe(true);
+
+      // Tapping Armory pill during boss_intro while Finger #1 & Finger #2 remain held must NOT be blocked
+      s.input.emit('pointerdown', makePointer(31, armoryTapX, armoryTapY, true, true, 31, false, 111));
+      expect(s.touchArmoryPillDownPointerId).toBe(31);
+      s.input.emit('pointerup', makePointer(31, armoryTapX, armoryTapY, true, false, 31, false, 111));
+      expect(s.armoryOpen).toBe(true);
+      s.armoryOpen = false;
+
+      // Releasing pre-held Finger #1 & Finger #2 leaves 0 leaked pointers
+      s.input.emit('pointerup', makePointer(29, 270, 400, true, false, 29, false, 109));
+      s.input.emit('pointerup', makePointer(30, 470, 875, true, false, 30, false, 110));
+      expect(s.activePointerIds.size).toBe(0);
+      expect(s.touchIdentifierToPointerId.size).toBe(0);
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.touchTracker.isPointerSuppressed(29)).toBe(false);
+      expect(s.touchTracker.isPointerSuppressed(30)).toBe(false);
+
+      // 6c. Real upgrade card-pick stepSim transition ('upgrade' -> 'boss_intro') INSIDE scene.update()
+      //     (1) Touch Finger #1 & Finger #2 actively held while picking card -> suppresses pointers,
+      //         restores preUpgradeAim, syncs a11y toast, clears pending throttle, keeps Armory tappable, leaks 0 pointers.
+      s.sim.phase = 'combat';
+      s.aimX = 215;
+      s.aimY = 365;
+      scene.update(1100, 20);
+      s.sim.phase = 'upgrade';
+      s.sim.activeDraftKind = 'rule_card';
+      s.sim.upgradeChoices = [
+        {
+          id: 'chassis-kill-vent',
+          name: '杀烬急冷',
+          category: '炮体改造',
+          summary: '击杀排热',
+          kind: 'rule_card',
+        },
+      ];
+      scene.update(1120, 20);
+      expect(s.prevPhase).toBe('upgrade');
+      expect(s.hasPreUpgradeAim).toBe(true);
+      expect(s.a11yToastLabel.y).toBe(118);
+
+      s.aimX = 410;
+      s.aimY = 520;
+      s.pendingThrottleDelta = 1;
+      s.input.emit('pointerdown', makePointer(32, 270, 400, true, true, 32, false, 112));
+      s.input.emit('pointerdown', makePointer(33, 470, 875, true, true, 33, false, 113));
+      expect(s.touchTracker.isUiPointerCaptured(32)).toBe(true);
+      expect(s.touchTracker.isUiPointerCaptured(33)).toBe(true);
+      expect(s.activePointerIds.size).toBe(2);
+
+      let upgradeToBossIntroPicks = 0;
+      s.pendingCardIndex = 0;
+      stepSimHookRef.afterStep = (st) => {
+        upgradeToBossIntroPicks += 1;
+        st.phase = 'boss_intro';
+      };
+      scene.update(1140, 20);
+      stepSimHookRef.afterStep = null;
+
+      expect(upgradeToBossIntroPicks).toBe(1);
+      expect(s.sim.phase).toBe('boss_intro');
+      expect(s.prevPhase).toBe('boss_intro');
+      expect(s.hasPreUpgradeAim).toBe(false);
+      expect(s.aimX).toBe(215);
+      expect(s.aimY).toBe(365);
+      expect(s.a11yToastLabel.y).toBe(COMBAT_A11Y_TOAST_Y);
+      expect(s.pendingThrottleDelta).toBe(0);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(32)).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(33)).toBe(false);
+      expect(s.touchTracker.isPointerSuppressed(32)).toBe(true);
+      expect(s.touchTracker.isPointerSuppressed(33)).toBe(true);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+      expect(s.heldDesktopAimPointerId).toBeNull();
+      expect(s.coolPadLabel.visible).toBe(false);
+
+      // Tapping Armory pill during boss_intro after upgrade pick opens Armory cleanly
+      s.input.emit('pointerdown', makePointer(34, armoryTapX, armoryTapY, true, true, 34, false, 114));
+      expect(s.touchArmoryPillDownPointerId).toBe(34);
+      s.input.emit('pointerup', makePointer(34, armoryTapX, armoryTapY, true, false, 34, false, 114));
+      expect(s.armoryOpen).toBe(true);
+      s.armoryOpen = false;
+
+      // Releasing pre-held Finger #1 & Finger #2 leaves 0 leaked pointers
+      s.input.emit('pointerup', makePointer(32, 270, 400, true, false, 32, false, 112));
+      s.input.emit('pointerup', makePointer(33, 470, 875, true, false, 33, false, 113));
+      expect(s.activePointerIds.size).toBe(0);
+      expect(s.touchIdentifierToPointerId.size).toBe(0);
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.touchTracker.isPointerSuppressed(32)).toBe(false);
+      expect(s.touchTracker.isPointerSuppressed(33)).toBe(false);
+
+      //     (2) Desktop held-LMB across upgrade keyboard pick into boss_intro must NOT re-enable
+      //         pointerDownLeft or aim via hasPreUpgradeAim!
+      nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 100;
+      s.sim.phase = 'combat';
+      scene.update(1200, 20);
+      s.input.emit('pointermove', makePointer(35, 225, 375, false, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(false);
+      s.input.emit('pointerdown', makePointer(35, 225, 375, false, true));
+      expect(s.heldDesktopAimPointerId).toBe(35);
+      expect(s.pointerDownLeft).toBe(true);
+
+      s.sim.phase = 'upgrade';
+      s.sim.activeDraftKind = 'rule_card';
+      s.sim.upgradeChoices = [
+        {
+          id: 'chassis-kill-vent',
+          name: '杀烬急冷',
+          category: '炮体改造',
+          summary: '击杀排热',
+          kind: 'rule_card',
+        },
+      ];
+      scene.update(1220, 20);
+      expect(s.hasPreUpgradeAim).toBe(true);
+      expect(s.heldDesktopAimPointerId).toBe(35);
+      expect(s.suppressLeftFireUntilRelease).toBe(false);
+
+      s.aimX = 420;
+      s.aimY = 530;
+      s.pendingCardIndex = 0;
+      stepSimHookRef.afterStep = (st) => {
+        st.phase = 'boss_intro';
+      };
+      scene.update(1240, 20);
+      stepSimHookRef.afterStep = null;
+
+      expect(s.sim.phase).toBe('boss_intro');
+      expect(s.hasPreUpgradeAim).toBe(false);
+      expect(s.aimX).toBe(225);
+      expect(s.aimY).toBe(375);
+      expect(s.heldDesktopAimPointerId).toBeNull();
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.a11yToastLabel.y).toBe(COMBAT_A11Y_TOAST_Y);
+      s.input.emit('pointerup', makePointer(35, 225, 375, false, false));
+      expect(s.activePointerIds.size).toBe(0);
+
+      // Re-activate touch mode for Step 7
+      s.input.emit('pointerdown', makePointer(36, 270, 940, true, true, 36, false, 116));
+      s.input.emit('pointerup', makePointer(36, 270, 940, true, false, 36, false, 116));
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+
+      // 7. Returning to combat restores coolPadLabel.visible === true, cool-pad rect, and normal cool/aim input
+      s.sim.phase = 'combat';
+      s.renderHud();
+      expect(s.coolPadLabel.visible).toBe(true);
+      expect(coolPadRects().length).toBeGreaterThan(0);
+
+      s.input.emit('pointerdown', makePointer(26, 470, 875, true, true, 26, false, 106));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      s.input.emit('pointerup', makePointer(26, 470, 875, true, false, 26, false, 106));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.activePointerIds.size).toBe(0);
+
+      s.input.emit('pointerdown', makePointer(27, 270, 400, true, true, 27, false, 107));
+      expect(s.touchTracker.getAimPointerId()).toBe(27);
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.pointerDownLeft).toBe(true);
+      s.input.emit('pointerup', makePointer(27, 270, 400, true, false, 27, false, 107));
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.activePointerIds.size).toBe(0);
+    } finally {
+      stepSimHookRef.afterStep = null;
       s.events.emit('shutdown');
     }
   });

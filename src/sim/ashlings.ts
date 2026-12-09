@@ -15,6 +15,7 @@ import {
   type AshlingEliteAffixId,
 } from '../data/ashlingsExpansion.ts';
 import { ASHLING_BY_ID } from '../data/enemies.ts';
+import { TIDES } from '../data/tides.ts';
 import type { TideSpawnGroup as DataTideSpawnGroup } from '../data/types.ts';
 import {
   ARMOR_HARDNESS_SCALE,
@@ -550,11 +551,30 @@ export function isValidEliteAffixId(affixId: unknown): affixId is AshlingEliteAf
   return typeof affixId === 'string' && hasOwn.call(ASHLING_ELITE_AFFIX_BY_ID, affixId);
 }
 
+function resolveTideHpScaleForAffix(tideNumber: number | undefined): number {
+  if (tideNumber === undefined || !Number.isFinite(tideNumber)) {
+    return 1;
+  }
+  const tide = Math.max(1, Math.min(1_000, Math.trunc(tideNumber)));
+  for (let i = 0; i < TIDES.length; i += 1) {
+    const entry = TIDES[i]!;
+    if (entry.tideNumber === tide) {
+      return Number.isFinite(entry.hpScale) && entry.hpScale > 0
+        ? Math.min(100, Math.max(0.1, entry.hpScale))
+        : 1;
+    }
+  }
+  if (tide > 20) {
+    return 1.6 + (tide - 20) * 0.08;
+  }
+  return 1;
+}
+
 /**
  * Single source of truth for T10+ elite affix tide gating:
  * - T1–T9 (and any non-finite tide): false for all affixes.
- * - T10: allows `'surge'`, `'scorch-wake'`, and STRICTLY rejects shield-scaling affixes
- *   (`'bastion'`, `'fission'`) to preserve the T10 zero-armored redline.
+ * - T10: allows `'scorch-wake'` only, and STRICTLY rejects shield-scaling affixes
+ *   (`'surge'`, `'bastion'`, `'fission'`) to preserve the T10 zero-armored redline.
  * - T11+: allows all 4 affixes.
  */
 export function isEliteAffixAllowedOnTide(
@@ -575,15 +595,19 @@ export function isEliteAffixAllowedOnTide(
 /**
  * Pure deterministic transformer that applies a T10+ elite affix onto a non-Boss `AsherSpec`.
  * - Rejects Boss / Tidebringer specs, invalid affix IDs, already-affixed specs (no double-stack),
- *   `'scorch-wake'` on ranged `stopRange > 0` species (`#5 ember-spitter`, `#8 scorch-hexer`),
- *   and disallowed tides (e.g. T1–T9 or `'bastion'` on T10) by returning `spec` unchanged by reference.
+ *   `'scorch-wake'` on ranged `stopRange > 0` species (`#4 ember-spitter`, `#8 scorch-hexer`),
+ *   and disallowed tides (e.g. T1–T9 or shield-scaling affixes on T10) by returning `spec` unchanged by reference.
  * - Sanitizes all core and optional numeric fields so corrupted `NaN`/`Infinity`/negative inputs
  *   cannot leak through even on fields untouched by the active affix.
  * - Enforces `'bastion'` real `armorShred`-interactive shield DR (1.3x shield on shielded species,
- *   preserving `#7 slag-aegis` `isGlassCoreHeavyShield`; ablative plating shield `max(16, 35% HP)`
- *   with `35%` DR on unshielded species) and strictly non-downgrading hardness (`base >= 0.85` kept).
- * - Scales existing shields cleanly whenever an affix sets `shieldMultiplier` (e.g. `'bastion'` 1.3x,
- *   `'fission'` 1.2x on shielded splitters while leaving unshielded units at 0 shield).
+ *   preserving `#7 slag-aegis` `isGlassCoreHeavyShield`; ablative plating shield `max(52, 80% HP)`
+ *   with `50%` DR on unshielded species) and strictly non-downgrading hardness (`base >= 0.85` kept).
+ * - Scales existing shields cleanly whenever an affix sets `shieldMultiplier` (`'bastion'` 1.3x,
+ *   `'surge'` 1.2x, `'fission'` 1.2x on shielded species while leaving unshielded units at 0 shield).
+ * - Applies non-downgrading `kbResistFloor` (`'scorch-wake'` 0.25, `'surge'` 0.35, `'bastion'` 0.75),
+ *   optional tide-scaled `hpFloorAtBaseScale` (`'scorch-wake'` 32, leaving heavy units untouched),
+ *   and optional `rewardFloor` (`'fission'` 7, lifting `#2 ash-mite` `3 -> 7` for exact 1:1 scrap parity
+ *   while leaving higher-reward hosts like `#11 cinder-brood` and `#4 ember-spitter` untouched).
  * - Leaves `turretHeatOnHit` untouched on the spec so `'scorch-wake'` applies SSOT `breachHeatBonus`
  *   (`+12`) strictly on contact breach and `nearDeathHeatBonus` (`+8`) on near-zone combat kills
  *   (`y >= nearDeathMinY`) without ever double-dipping ranged spit heat on synthetic fixtures.
@@ -621,7 +645,20 @@ export function applyEliteAffixToSpec(
 
   const baseMaxHp = Number.isFinite(spec.maxHp) && spec.maxHp > 0 ? spec.maxHp : 1;
   const hpMult = Number.isFinite(affix.hpMultiplier) && affix.hpMultiplier > 0 ? affix.hpMultiplier : 1;
-  const maxHp = Math.max(1, Math.round(baseMaxHp * hpMult));
+  let maxHp = Math.max(1, Math.round(baseMaxHp * hpMult));
+  if (
+    affix.hpFloorAtBaseScale !== undefined &&
+    Number.isFinite(affix.hpFloorAtBaseScale) &&
+    affix.hpFloorAtBaseScale > 0
+  ) {
+    const scaledFloor = Math.max(
+      1,
+      Math.round(affix.hpFloorAtBaseScale * resolveTideHpScaleForAffix(tideNumber)),
+    );
+    if (scaledFloor > maxHp) {
+      maxHp = scaledFloor;
+    }
+  }
 
   const baseMaxShield = Number.isFinite(spec.maxShield) && spec.maxShield > 0 ? spec.maxShield : 0;
   let maxShield = baseMaxShield;
@@ -652,7 +689,13 @@ export function applyEliteAffixToSpec(
     Number.isFinite(spec.radius) && spec.radius > 0 ? Math.min(200, Math.max(1, spec.radius)) : 12;
   const contactDamage =
     Number.isFinite(spec.contactDamage) && spec.contactDamage >= 0 ? spec.contactDamage : 0;
-  const reward = Number.isFinite(spec.reward) && spec.reward >= 0 ? Math.trunc(spec.reward) : 0;
+  const baseReward = Number.isFinite(spec.reward) && spec.reward >= 0 ? Math.trunc(spec.reward) : 0;
+  const reward =
+    affix.rewardFloor !== undefined &&
+    Number.isFinite(affix.rewardFloor) &&
+    affix.rewardFloor > 0
+      ? Math.max(baseReward, Math.min(1_000_000, Math.round(affix.rewardFloor)))
+      : baseReward;
 
   let speed = Number.isFinite(spec.speed) && spec.speed >= 0 ? spec.speed : 0;
   if (

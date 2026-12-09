@@ -125,7 +125,7 @@ function sanitizeIntensity01(value: number): number {
 }
 
 function isLiveGameplayPhase(phase: SimPhase): boolean {
-  return phase === 'combat' || phase === 'intermission' || phase === 'boss_intro';
+  return phase === 'combat' || phase === 'intermission';
 }
 
 function buildPatchFromMask(mask: number): OnboardingProgressPatch | null {
@@ -378,7 +378,7 @@ export class OnboardingFlowController {
       return false;
     }
     const safeDt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
-    if (safeDt <= 0 || bannerDeferred === true) {
+    if (safeDt <= 0 || bannerDeferred === true || phase === 'boss_intro') {
       return false;
     }
 

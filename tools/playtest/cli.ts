@@ -523,30 +523,66 @@ export function validateRunReport(
       `[${label}] Start tide mismatch: requested ${String(g.requestedStartTide ?? null)}, reported ${String(g.startTide ?? null)}`,
     );
   }
+  const consoleErrorsIsArray = Array.isArray(report.consoleErrors);
+  if (!consoleErrorsIsArray) {
+    const kind = report.consoleErrors === null ? 'null' : typeof report.consoleErrors;
+    errors.push(`[${label}] Invalid consoleErrors: expected array (got ${kind})`);
+  } else {
+    for (let i = 0; i < report.consoleErrors.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(report.consoleErrors, i)) {
+        errors.push(`[${label}] Invalid consoleErrors[${i}]: sparse hole`);
+        continue;
+      }
+      const entry: unknown = report.consoleErrors[i];
+      if (!isPlainRecord(entry)) {
+        const kind = entry === null ? 'null' : Array.isArray(entry) ? 'array' : typeof entry;
+        errors.push(`[${label}] Invalid consoleErrors[${i}]: expected object (got ${kind})`);
+        continue;
+      }
+      if (typeof entry['source'] !== 'string' || typeof entry['text'] !== 'string') {
+        errors.push(
+          `[${label}] Invalid consoleErrors[${i}]: expected string source and text fields`,
+        );
+      }
+    }
+  }
+  const consoleErrorsLen = consoleErrorsIsArray ? report.consoleErrors.length : 0;
   if (
     typeof g.consoleErrorCount !== 'number' ||
     !Number.isFinite(g.consoleErrorCount) ||
     g.consoleErrorCount !== 0 ||
-    report.consoleErrors.length > 0
+    consoleErrorsLen > 0
   ) {
     const countLabel =
       typeof g.consoleErrorCount === 'number' &&
       Number.isFinite(g.consoleErrorCount) &&
       g.consoleErrorCount >= 0
-        ? String(Math.max(g.consoleErrorCount, report.consoleErrors.length))
-        : String(g.consoleErrorCount);
+        ? String(Math.max(g.consoleErrorCount, consoleErrorsLen))
+        : safeScalarString(g.consoleErrorCount);
     errors.push(`[${label}] Captured ${countLabel} runtime/console error(s)`);
   }
   if (Array.isArray(report.screenshots)) {
     for (let i = 0; i < report.screenshots.length; i += 1) {
-      const shot = report.screenshots[i]!;
+      if (!Object.prototype.hasOwnProperty.call(report.screenshots, i)) {
+        errors.push(`[${label}] Invalid screenshots[${i}]: sparse hole`);
+        continue;
+      }
+      const shot: unknown = report.screenshots[i];
+      if (!isPlainRecord(shot)) {
+        const kind = shot === null ? 'null' : Array.isArray(shot) ? 'array' : typeof shot;
+        errors.push(`[${label}] Invalid screenshots[${i}]: expected object (got ${kind})`);
+        continue;
+      }
+      const bytes = shot['bytes'];
+      const keyLabel = typeof shot['key'] === 'string' ? shot['key'] : `#${i}`;
+      const pathLabel = typeof shot['path'] === 'string' ? shot['path'] : '<missing>';
       if (
-        typeof shot.bytes !== 'number' ||
-        !Number.isFinite(shot.bytes) ||
-        shot.bytes < MIN_VALID_SCREENSHOT_BYTES
+        typeof bytes !== 'number' ||
+        !Number.isFinite(bytes) ||
+        bytes < MIN_VALID_SCREENSHOT_BYTES
       ) {
         errors.push(
-          `[${label}] Screenshot "${shot.key}" is undersized (${String(shot.bytes)} bytes < ${MIN_VALID_SCREENSHOT_BYTES} bytes): ${shot.path}`,
+          `[${label}] Screenshot "${keyLabel}" is undersized (${safeScalarString(bytes)} bytes < ${MIN_VALID_SCREENSHOT_BYTES} bytes): ${pathLabel}`,
         );
       }
     }
@@ -558,15 +594,62 @@ export function validateRunReport(
   };
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value);
+}
+
+function safeScalarString(value: unknown): string {
+  if (value === null) {
+    return 'null';
+  }
+  if (value === undefined) {
+    return 'undefined';
+  }
+  if (
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
+  ) {
+    return String(value);
+  }
+  if (typeof value === 'symbol') {
+    return value.toString();
+  }
+  return Array.isArray(value) ? '[array]' : `[${typeof value}]`;
+}
+
 function printConsoleErrors(label: string, report: PlaytestRunReport): void {
-  if (report.consoleErrors.length === 0 && report.gameplay.consoleErrorCount === 0) {
+  const errorsArr = Array.isArray(report.consoleErrors) ? report.consoleErrors : null;
+  const errLen = errorsArr !== null ? errorsArr.length : 0;
+  const rawCount = report.gameplay.consoleErrorCount;
+  const validCount = typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0;
+  if (errorsArr !== null && errLen === 0 && rawCount === 0) {
     return;
   }
-  const count = Math.max(report.gameplay.consoleErrorCount, report.consoleErrors.length);
-  console.error(`[${label}] [Console Errors] ${count} error(s) captured:`);
-  for (let i = 0; i < report.consoleErrors.length; i += 1) {
-    const err = report.consoleErrors[i]!;
-    console.error(`  - [${label}] [${err.source}] ${err.text}`);
+  const countLabel = validCount ? String(Math.max(rawCount, errLen)) : safeScalarString(rawCount);
+  if (errorsArr === null) {
+    const kind = report.consoleErrors === null ? 'null' : typeof report.consoleErrors;
+    console.error(
+      `[${label}] [Console Errors] ${countLabel} error(s) captured (invalid consoleErrors: ${kind})`,
+    );
+    return;
+  }
+  console.error(`[${label}] [Console Errors] ${countLabel} error(s) captured:`);
+  for (let i = 0; i < errorsArr.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(errorsArr, i)) {
+      console.error(`  - [${label}] <invalid: sparse hole at index ${i}>`);
+      continue;
+    }
+    const err: unknown = errorsArr[i];
+    if (!isPlainRecord(err)) {
+      const kind = err === null ? 'null' : Array.isArray(err) ? 'array' : typeof err;
+      console.error(`  - [${label}] <invalid: expected object at index ${i} (got ${kind})>`);
+      continue;
+    }
+    console.error(
+      `  - [${label}] [${safeScalarString(err['source'])}] ${safeScalarString(err['text'])}`,
+    );
   }
 }
 
@@ -574,7 +657,7 @@ function computeDisplayRatio(
   rawCount: number,
   combatFrames: number,
   storedRatio: number,
-): number {
+): number | null {
   if (
     typeof combatFrames === 'number' &&
     Number.isFinite(combatFrames) &&
@@ -586,45 +669,108 @@ function computeDisplayRatio(
   ) {
     return rawCount / combatFrames;
   }
-  return storedRatio;
+  return typeof storedRatio === 'number' && Number.isFinite(storedRatio) ? storedRatio : null;
+}
+
+function formatDisplayRatioPct(ratio: number | null): string {
+  return ratio === null ? 'n/a' : `${(ratio * 100).toFixed(1)}%`;
 }
 
 export function formatRunSummary(label: string, report: PlaytestRunReport): string {
   const g = report.gameplay;
   const p = report.performance;
   const env = report.environment;
-  const peaks = Object.entries(g.peakConcurrentByTide)
-    .sort((a, b) => Number(a[0]) - Number(b[0]))
-    .map(([tide, count]) => `T${tide}:${count}`)
-    .join(', ');
-  const pauseNote = p.screenshotPauseMs > 0 ? ` (shotPause=${p.screenshotPauseMs}ms)` : '';
-  const warmupNote = p.warmupFrames > 0 ? ` warmup=${p.warmupFrames}` : '';
+  const peaks = isPlainRecord(g.peakConcurrentByTide)
+    ? Object.entries(g.peakConcurrentByTide)
+        .sort((a, b) => Number(a[0]) - Number(b[0]))
+        .map(([tide, count]) => `T${tide}:${safeScalarString(count)}`)
+        .join(', ') || 'none'
+    : '<invalid>';
+  const pauseNote =
+    typeof p?.screenshotPauseMs === 'number' &&
+    Number.isFinite(p.screenshotPauseMs) &&
+    p.screenshotPauseMs > 0
+      ? ` (shotPause=${p.screenshotPauseMs}ms)`
+      : '';
+  const warmupNote =
+    typeof p?.warmupFrames === 'number' && Number.isFinite(p.warmupFrames) && p.warmupFrames > 0
+      ? ` warmup=${p.warmupFrames}`
+      : '';
 
-  const hpCurve = g.tideTimeline
-    .map((entry) => `T${entry.tide}:${entry.hpEnd ?? 'n/a'}(-${entry.hpLost})`)
-    .join(', ');
-  const diffGateLines =
-    report.difficultyGate.alarms.length > 0
-      ? report.difficultyGate.alarms.map((a) => `  ${a.message}`)
-      : [
-          `  difficultyGate: ${report.difficultyGate.evaluated ? 'PASS' : 'N/A'} (T1-T10 hpLost=${String(report.difficultyGate.hpLostThroughTide10 ?? 'n/a')})`,
-        ];
+  let hpCurve: string;
+  if (!Array.isArray(g.tideTimeline)) {
+    hpCurve = '<invalid>';
+  } else if (g.tideTimeline.length === 0) {
+    hpCurve = 'none';
+  } else {
+    const timelineParts: string[] = [];
+    for (let i = 0; i < g.tideTimeline.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(g.tideTimeline, i)) {
+        timelineParts.push('<invalid>');
+        continue;
+      }
+      const entry: unknown = g.tideTimeline[i];
+      if (!isPlainRecord(entry)) {
+        timelineParts.push('<invalid>');
+        continue;
+      }
+      const hpEnd = entry['hpEnd'];
+      const hpEndLabel = hpEnd === null || hpEnd === undefined ? 'n/a' : safeScalarString(hpEnd);
+      timelineParts.push(
+        `T${safeScalarString(entry['tide'])}:${hpEndLabel}(-${safeScalarString(entry['hpLost'])})`,
+      );
+    }
+    hpCurve = timelineParts.join(', ');
+  }
 
-  const startTideNote = (g.startTide ?? null) !== null ? ` startTide=T${g.startTide}` : '';
-  const preAppliedCount = g.preAppliedUpgrades?.length ?? 0;
+  let diffGateLines: string[];
+  if (!isPlainRecord(report.difficultyGate) || !Array.isArray(report.difficultyGate['alarms'])) {
+    diffGateLines = ['  difficultyGate: <invalid>'];
+  } else {
+    const rawAlarms = report.difficultyGate['alarms'];
+    if (rawAlarms.length > 0) {
+      diffGateLines = [];
+      for (let i = 0; i < rawAlarms.length; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawAlarms, i)) {
+          diffGateLines.push('  <invalid>');
+          continue;
+        }
+        const alarm: unknown = rawAlarms[i];
+        diffGateLines.push(
+          isPlainRecord(alarm) ? `  ${safeScalarString(alarm['message'])}` : '  <invalid>',
+        );
+      }
+    } else {
+      const evaluated = report.difficultyGate['evaluated'];
+      const hpLostT10 = report.difficultyGate['hpLostThroughTide10'];
+      diffGateLines = [
+        `  difficultyGate: ${evaluated ? 'PASS' : 'N/A'} (T1-T10 hpLost=${safeScalarString(hpLostT10 ?? 'n/a')})`,
+      ];
+    }
+  }
+
+  const startTideNote =
+    (g.startTide ?? null) !== null ? ` startTide=T${safeScalarString(g.startTide)}` : '';
+  const preAppliedCount = Array.isArray(g.preAppliedUpgrades) ? g.preAppliedUpgrades.length : 0;
   const preAppliedNote = preAppliedCount > 0 ? `(pre=${preAppliedCount})` : '';
-  const seenKindsStr = Object.entries(g.seenAshlingKinds ?? {})
-    .map(([kind, count]) => `${kind}:${count}`)
-    .join(', ');
+  const seenKindsStr = isPlainRecord(g.seenAshlingKinds)
+    ? Object.entries(g.seenAshlingKinds)
+        .map(([kind, count]) => `${kind}:${safeScalarString(count)}`)
+        .join(', ') || 'none'
+    : '<invalid>';
   const coverageWarnings: string[] = [];
-  if ((g.unrecognizedAshlingKinds?.length ?? 0) > 0) {
-    coverageWarnings.push(`unrecognizedAshlings=[${g.unrecognizedAshlingKinds.join(', ')}]`);
-  }
-  if ((g.unrecognizedOfferedCardIds?.length ?? 0) > 0) {
-    coverageWarnings.push(`unrecognizedCards=[${g.unrecognizedOfferedCardIds.join(', ')}]`);
-  }
-  const coverageLine = `  coverage: seenKinds=${seenKindsStr || 'none'}${coverageWarnings.length > 0 ? ` WARN(${coverageWarnings.join('; ')})` : ''}`;
-  const gameHashStr = `${env.gameTreeHash ?? 'n/a'}${env.gameDirty === true ? '(dirty)' : ''}`;
+  const appendEntityCoverageWarning = (labelKey: string, value: unknown): void => {
+    const badReason = formatInvalidEntityIdListReason(value);
+    if (badReason !== null) {
+      coverageWarnings.push(`${labelKey}=<invalid: ${badReason}>`);
+    } else if (Array.isArray(value) && value.length > 0) {
+      coverageWarnings.push(`${labelKey}=[${Array.prototype.join.call(value, ', ')}]`);
+    }
+  };
+  appendEntityCoverageWarning('unrecognizedAshlings', g.unrecognizedAshlingKinds);
+  appendEntityCoverageWarning('unrecognizedCards', g.unrecognizedOfferedCardIds);
+  const coverageLine = `  coverage: seenKinds=${seenKindsStr}${coverageWarnings.length > 0 ? ` WARN(${coverageWarnings.join('; ')})` : ''}`;
+  const gameHashStr = `${safeScalarString(env?.gameTreeHash ?? 'n/a')}${env?.gameDirty === true ? '(dirty)' : ''}`;
   const redlineRatio = computeDisplayRatio(g.redlineFrames, g.combatFrames, g.redlineFrameRatio);
   const overheatedRatio = computeDisplayRatio(
     g.overheatedFrames,
@@ -632,20 +778,71 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
     g.overheatedFrameRatio,
   );
   const hitstopFrozenRatio = computeDisplayRatio(
-    p.hitstopFrozenFrames,
+    p?.hitstopFrozenFrames,
     g.combatFrames,
-    p.hitstopFrozenFrameRatio,
+    p?.hitstopFrozenFrameRatio,
   );
 
+  let bossStr: string;
+  if (!Array.isArray(g.bossEncounters)) {
+    bossStr = '<invalid>';
+  } else if (g.bossEncounters.length === 0) {
+    bossStr = 'no';
+  } else {
+    const bossParts: string[] = [];
+    for (let i = 0; i < g.bossEncounters.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(g.bossEncounters, i)) {
+        bossParts.push('<invalid>');
+        continue;
+      }
+      const b: unknown = g.bossEncounters[i];
+      if (!isPlainRecord(b)) {
+        bossParts.push('<invalid>');
+        continue;
+      }
+      bossParts.push(`T${safeScalarString(b['tide'])}:${b['defeated'] ? 'defeated' : 'alive'}`);
+    }
+    bossStr = bossParts.join(',');
+  }
+
+  let screenshotsLine: string;
+  if (!Array.isArray(report.screenshots)) {
+    screenshotsLine = '  screenshots (<invalid>): <invalid>';
+  } else if (report.screenshots.length === 0) {
+    screenshotsLine = '  screenshots (0): none';
+  } else {
+    const shotParts: string[] = [];
+    for (let i = 0; i < report.screenshots.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(report.screenshots, i)) {
+        shotParts.push('<invalid>');
+        continue;
+      }
+      const s: unknown = report.screenshots[i];
+      if (!isPlainRecord(s)) {
+        shotParts.push('<invalid>');
+        continue;
+      }
+      shotParts.push(
+        `${safeScalarString(s['key'])}=${safeScalarString(s['path'])}(${safeScalarString(s['bytes'])}B)`,
+      );
+    }
+    screenshotsLine = `  screenshots (${report.screenshots.length}): ${shotParts.join(' | ')}`;
+  }
+
+  const wallSecLabel =
+    typeof p?.wallDurationMs === 'number' && Number.isFinite(p.wallDurationMs)
+      ? `${(p.wallDurationMs / 1000).toFixed(2)}s`
+      : 'n/a';
+
   return [
-    `[${label}] outcome=${g.outcome} turret=${g.turretId} (sim=${g.simTurretId}, confirmed=${g.selectedTurretConfirmed ?? 'n/a'}, load=${g.metaLoadStatus ?? 'n/a'}) policy=${env.policyVersion} seed=${String(g.seed)}/${g.requestedSeed}${startTideNote} hp=${String(g.finalHp ?? 'n/a')}/${String(g.maxHp ?? 'n/a')} ash=+${String(g.lastRunAshEarned ?? 'n/a')} vp=${env.viewport.width}x${env.viewport.height}@${env.viewport.dpr}x pace=${env.pace} tpf=${report.ticksPerFrame} noHitstop=${String(report.noHitstop)} game=${gameHashStr}`,
-    `  gameplay: tide=${g.finalTide} tick=${g.finalTick} frames=${g.renderedFrames}(measured=${g.measuredFrames}${warmupNote}) kills=${g.kills} redline=${(redlineRatio * 100).toFixed(1)}% overheated=${(overheatedRatio * 100).toFixed(1)}% overheats=${g.overheatCount} throttleDown=${g.throttleDownCount} throttleUp=${g.throttleUpCount}(obs=${g.observedThrottleChanges}) upgrades=${g.upgradesPickedCount}${preAppliedNote} boss=${g.bossEncounters.length > 0 ? g.bossEncounters.map((b) => `T${b.tide}:${b.defeated ? 'defeated' : 'alive'}`).join(',') : 'no'} damageOverlapsPeak=${g.damageOverlapsPeak} consoleErrors=${g.consoleErrorCount}`,
-    `  hpByTide: ${hpCurve || 'none'}`,
+    `[${label}] outcome=${safeScalarString(g.outcome)} turret=${safeScalarString(g.turretId)} (sim=${safeScalarString(g.simTurretId)}, confirmed=${safeScalarString(g.selectedTurretConfirmed ?? 'n/a')}, load=${safeScalarString(g.metaLoadStatus ?? 'n/a')}) policy=${safeScalarString(env?.policyVersion)} seed=${safeScalarString(g.seed)}/${safeScalarString(g.requestedSeed)}${startTideNote} hp=${safeScalarString(g.finalHp ?? 'n/a')}/${safeScalarString(g.maxHp ?? 'n/a')} ash=+${safeScalarString(g.lastRunAshEarned ?? 'n/a')} vp=${safeScalarString(env?.viewport?.width)}x${safeScalarString(env?.viewport?.height)}@${safeScalarString(env?.viewport?.dpr)}x pace=${safeScalarString(env?.pace)} tpf=${safeScalarString(report.ticksPerFrame)} noHitstop=${safeScalarString(report.noHitstop)} game=${gameHashStr}`,
+    `  gameplay: tide=${safeScalarString(g.finalTide)} tick=${safeScalarString(g.finalTick)} frames=${safeScalarString(g.renderedFrames)}(measured=${safeScalarString(g.measuredFrames)}${warmupNote}) kills=${safeScalarString(g.kills)} redline=${formatDisplayRatioPct(redlineRatio)} overheated=${formatDisplayRatioPct(overheatedRatio)} overheats=${safeScalarString(g.overheatCount)} throttleDown=${safeScalarString(g.throttleDownCount)} throttleUp=${safeScalarString(g.throttleUpCount)}(obs=${safeScalarString(g.observedThrottleChanges)}) upgrades=${safeScalarString(g.upgradesPickedCount)}${preAppliedNote} boss=${bossStr} damageOverlapsPeak=${safeScalarString(g.damageOverlapsPeak)} consoleErrors=${safeScalarString(g.consoleErrorCount)}`,
+    `  hpByTide: ${hpCurve}`,
     ...diffGateLines,
-    `  peaksByTide: ${peaks || 'none'}`,
+    `  peaksByTide: ${peaks}`,
     coverageLine,
-    `  perf: wall=${(p.wallDurationMs / 1000).toFixed(2)}s${pauseNote} combatFps=${p.combatEffectiveFps} allFps=${p.effectiveFps} rafDt(p50/p95/p99)=${p.rafDtMs.p50}/${p.rafDtMs.p95}/${p.rafDtMs.p99}ms combatWork(p50/p95/p99)=${p.combatFrameWorkMs.p50}/${p.combatFrameWorkMs.p95}/${p.combatFrameWorkMs.p99}ms simActive=${p.simActiveCombatFrameWorkMs.p50}/${p.simActiveCombatFrameWorkMs.p95}/${p.simActiveCombatFrameWorkMs.p99}ms frz=${(hitstopFrozenRatio * 100).toFixed(1)}% longTasks(boot=${p.bootLongTaskCount}/combat=${p.combatLongTaskCount}, combatMax=${p.combatMaxLongTaskMs}ms) heapSlope=${p.heapSummary.slopeMbPer1kFrames ?? 'n/a'}MB/1kf gcDelta=${p.cdpRetainedDeltaMb ?? 'n/a'}MB cdpHeap=${p.cdpJsHeapUsedMb ?? 'n/a'}MB coi=${env.crossOriginIsolated} timerRes=${env.timerResolutionMs}ms renderer=${env.rendererType}`,
-    `  screenshots (${report.screenshots.length}): ${report.screenshots.map((s) => `${s.key}=${s.path}(${s.bytes}B)`).join(' | ') || 'none'}`,
+    `  perf: wall=${wallSecLabel}${pauseNote} combatFps=${safeScalarString(p?.combatEffectiveFps)} allFps=${safeScalarString(p?.effectiveFps)} rafDt(p50/p95/p99)=${safeScalarString(p?.rafDtMs?.p50)}/${safeScalarString(p?.rafDtMs?.p95)}/${safeScalarString(p?.rafDtMs?.p99)}ms combatWork(p50/p95/p99)=${safeScalarString(p?.combatFrameWorkMs?.p50)}/${safeScalarString(p?.combatFrameWorkMs?.p95)}/${safeScalarString(p?.combatFrameWorkMs?.p99)}ms simActive=${safeScalarString(p?.simActiveCombatFrameWorkMs?.p50)}/${safeScalarString(p?.simActiveCombatFrameWorkMs?.p95)}/${safeScalarString(p?.simActiveCombatFrameWorkMs?.p99)}ms frz=${formatDisplayRatioPct(hitstopFrozenRatio)} longTasks(boot=${safeScalarString(p?.bootLongTaskCount)}/combat=${safeScalarString(p?.combatLongTaskCount)}, combatMax=${safeScalarString(p?.combatMaxLongTaskMs)}ms) heapSlope=${safeScalarString(p?.heapSummary?.slopeMbPer1kFrames ?? 'n/a')}MB/1kf gcDelta=${safeScalarString(p?.cdpRetainedDeltaMb ?? 'n/a')}MB cdpHeap=${safeScalarString(p?.cdpJsHeapUsedMb ?? 'n/a')}MB coi=${safeScalarString(env?.crossOriginIsolated)} timerRes=${safeScalarString(env?.timerResolutionMs)}ms renderer=${safeScalarString(env?.rendererType)}`,
+    screenshotsLine,
   ].join('\n');
 }
 
@@ -658,14 +855,36 @@ export function formatPolicyPairSummary(
     tacticalReport.gameplay.combatFrames,
     tacticalReport.gameplay.redlineFrameRatio,
   );
-  return `[PolicyPairGate] turret=${tacticalReport.gameplay.turretId} passed=${String(pairEval.passed)} tacticalTier0Ratio=${(pairEval.tacticalTier0Ratio * 100).toFixed(1)}% redline=${(redlineRatio * 100).toFixed(1)}% alarms=${pairEval.alarms.length}`;
+  const tier0Ratio =
+    typeof pairEval.tacticalTier0Ratio === 'number' && Number.isFinite(pairEval.tacticalTier0Ratio)
+      ? pairEval.tacticalTier0Ratio
+      : null;
+  const alarmCount = Array.isArray(pairEval.alarms) ? String(pairEval.alarms.length) : 'n/a';
+  return `[PolicyPairGate] turret=${safeScalarString(tacticalReport.gameplay.turretId)} passed=${safeScalarString(pairEval.passed)} tacticalTier0Ratio=${formatDisplayRatioPct(tier0Ratio)} redline=${formatDisplayRatioPct(redlineRatio)} alarms=${alarmCount}`;
 }
 
 export function formatMultiRunSpreadSummary(
   reports: readonly Pick<PlaytestRunReport, 'performance'>[],
   warnThresholdRatio = 0.15,
 ): string {
-  const samples = reports.map((report) => report.performance.combatFrameWorkMs.p50);
+  const samples: number[] = [];
+  if (Array.isArray(reports)) {
+    for (let i = 0; i < reports.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(reports, i)) {
+        continue;
+      }
+      const report: unknown = reports[i];
+      if (!isPlainRecord(report)) {
+        continue;
+      }
+      const perf = report['performance'];
+      const cfw = isPlainRecord(perf) ? perf['combatFrameWorkMs'] : undefined;
+      const p50 = isPlainRecord(cfw) ? cfw['p50'] : undefined;
+      if (typeof p50 === 'number' && Number.isFinite(p50)) {
+        samples.push(p50);
+      }
+    }
+  }
   const spread = evaluateMultiRunSpread(samples, warnThresholdRatio);
   const spreadPct = Number.isFinite(spread.spreadRatio)
     ? `${(spread.spreadRatio * 100).toFixed(1)}%`
