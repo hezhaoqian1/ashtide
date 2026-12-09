@@ -12103,38 +12103,38 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(s.showcaseInsufficientHintText).toBe('还差 60 灰烬 · 返回军械库可先强化 2 项');
       expect(s.armoryNotice).toBe('');
 
-      // Flash monotonicity (flashEnabled=false === flashIntensity=0 < 0.5 < 1.0) & zero earcut
+      // Flash monotonicity (flashEnabled=false === flashIntensity=0 === reducedMotion -> 0 < 0.5 < 1.0) & zero earcut
       s.accessibility.flashEnabled = false;
       s.accessibility.flashIntensity = 1;
       s.renderOverlays();
-      const rimOff = getLaunchAmberRim(s);
-      expect(rimOff).toHaveLength(4);
-      expect(rimOff[0]!.alpha).toBeCloseTo(0.65, 6);
+      expect(getLaunchAmberRim(s)).toHaveLength(0);
       expect(s.overlayGfx.fillPathCalls).toBe(0);
       expect(s.overlayGfx.strokePathCalls).toBe(0);
 
       s.accessibility.flashEnabled = true;
       s.accessibility.flashIntensity = 0;
       s.renderOverlays();
-      expect(getLaunchAmberRim(s)[0]!.alpha).toBeCloseTo(0.65, 6);
+      expect(getLaunchAmberRim(s)).toHaveLength(0);
 
       s.accessibility.flashIntensity = 0.5;
       s.renderOverlays();
-      expect(getLaunchAmberRim(s)[0]!.alpha).toBeCloseTo(0.75, 6);
+      expect(getLaunchAmberRim(s)).toHaveLength(4);
+      expect(getLaunchAmberRim(s)[0]!.alpha).toBeCloseTo(0.425, 6);
 
       s.accessibility.flashIntensity = 1;
       s.renderOverlays();
+      expect(getLaunchAmberRim(s)).toHaveLength(4);
       expect(getLaunchAmberRim(s)[0]!.alpha).toBeCloseTo(0.85, 6);
 
-      // Reduced motion holds steady calm 0.55 alpha while active
+      // Reduced motion suppresses bright transient rim (|dL| === 0 < 0.10) while pulse timer still decays monotonically
       s.prefersReducedMotion = true;
       s.renderOverlays();
-      expect(getLaunchAmberRim(s)[0]!.alpha).toBeCloseTo(0.55, 6);
+      expect(getLaunchAmberRim(s)).toHaveLength(0);
       scene.update(100, 100);
       expect(s.showcaseLockedPulseMs).toBeLessThan(360);
       expect(s.showcaseLockedPulseMs).toBeGreaterThan(0);
       s.renderOverlays();
-      expect(getLaunchAmberRim(s)[0]!.alpha).toBeCloseTo(0.55, 6);
+      expect(getLaunchAmberRim(s)).toHaveLength(0);
       s.prefersReducedMotion = false;
 
       // Backwards clock safety & monotonic decay to 0
@@ -12196,6 +12196,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       ).toHaveLength(0);
 
       // 3b. Cross-tab store sync while Showcase open clears showcaseLockedPulseMs
+      advanceMs(scene, 350, 50);
       scene.getMetaStore().resetForTesting({
         ash: 20,
         totalAshEarned: 20,
@@ -12211,6 +12212,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(s.showcaseInsufficientHintMs).toBe(0);
 
       // 3c. Cross-tab race guard #1 (locked_insufficient -> became affordable) clears showcaseLockedPulseMs
+      advanceMs(scene, 350, 50);
       s.handleArmoryClick(launchCx, launchCy, false);
       expect(s.showcaseLockedPulseMs).toBe(360);
       saveMetaSave(storage, { ...scene.getMetaStore().getState(), ash: 150, totalAshEarned: 150 });
@@ -12219,6 +12221,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(s.showcaseInsufficientHintMs).toBe(0);
 
       // 3d. Turret switch clears showcaseLockedPulseMs and arms 220ms showcaseSwitchPulseMs
+      advanceMs(scene, 350, 50);
       scene.getMetaStore().resetForTesting({
         ash: 20,
         totalAshEarned: 20,
@@ -12255,7 +12258,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(getCyanSwitcherTop(s, SHOWCASE_NEXT_BTN)).toHaveLength(1);
       expect(getCyanSwitcherTop(s, SHOWCASE_PREV_BTN)).toHaveLength(0);
 
-      // Touch swipe right (dx > 0) -> -1 prev turret & left chevron + PREV button cyan highlight
+      // Touch swipe right (dx > 0) after 340ms refractory -> -1 prev turret & left chevron + PREV button cyan highlight
+      advanceMs(scene, 350, 50);
       fakeNowMs += 50;
       s.input.emit('pointerdown', {
         id: 72, x: 200, y: swipeBandY, button: 0, wasTouch: true, isDown: true,
@@ -12277,17 +12281,17 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(getCyanSwitcherTop(s, SHOWCASE_PREV_BTN)).toHaveLength(1);
       expect(getCyanSwitcherTop(s, SHOWCASE_NEXT_BTN)).toHaveLength(0);
 
-      // Reduced motion steady low-alpha calm tint (0.4 ratio) while decaying monotonically to 0
+      // Reduced motion suppresses switch cyan pulse (ratio === 0, |dL| === 0 < 0.10) while decaying monotonically to 0
       s.prefersReducedMotion = true;
       s.renderOverlays();
-      expect(s.showcaseRenderOptsScratch.switchPulseRatio).toBeCloseTo(0.4, 6);
-      expect(getCyanChevronTris(s)[0]!.alpha).toBeCloseTo(0.4, 6);
-      expect(getCyanSwitcherTop(s, SHOWCASE_PREV_BTN)[0]!.alpha).toBeCloseTo(0.9 * 0.4, 6);
+      expect(s.showcaseRenderOptsScratch.switchPulseRatio).toBe(0);
+      expect(getCyanChevronTris(s)).toHaveLength(0);
+      expect(getCyanSwitcherTop(s, SHOWCASE_PREV_BTN)).toHaveLength(0);
       advanceMs(scene, 100, 50);
       expect(s.showcaseSwitchPulseMs).toBeGreaterThan(0);
       expect(s.showcaseSwitchPulseMs).toBeLessThan(220);
       s.renderOverlays();
-      expect(s.showcaseRenderOptsScratch.switchPulseRatio).toBeCloseTo(0.4, 6);
+      expect(s.showcaseRenderOptsScratch.switchPulseRatio).toBe(0);
       advanceMs(scene, 150, 50);
       expect(s.showcaseSwitchPulseMs).toBe(0);
       expect(s.showcaseSwitchPulseDir).toBe(0);
@@ -12296,7 +12300,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(getCyanSwitcherTop(s, SHOWCASE_PREV_BTN)).toHaveLength(0);
       s.prefersReducedMotion = false;
 
-      // Desktop Prev/Next button tap -> switcher rim highlighted, 0 roster chevrons
+      // Desktop Prev/Next button tap after >= 340ms refractory -> switcher rim highlighted, 0 roster chevrons
+      advanceMs(scene, 100, 50);
       fakeNowMs += 700;
       s.input.emit('pointerdown', {
         id: 0, x: nextCx, y: nextCy, button: 0, wasTouch: false, isDown: true,
@@ -12313,16 +12318,19 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(getCyanChevronTris(s)).toHaveLength(0);
       expect(getCyanSwitcherTop(s, SHOWCASE_NEXT_BTN)).toHaveLength(1);
 
+      advanceMs(scene, 350, 50);
       s.handleArmoryClick(prevCx, prevCy, false);
       expect(s.showcaseSwitchPulseDir).toBe(-1);
       expect(s.showcaseSwitchPulseMs).toBe(220);
 
-      // Keyboard LEFT (37) / RIGHT (39) arrows arm -1 / +1 220ms directional pulse
+      // Keyboard LEFT (37) / RIGHT (39) arrows arm -1 / +1 220ms directional pulse after >= 340ms refractory
+      advanceMs(scene, 350, 50);
       s.showcaseSwitchPulseMs = 0;
       s.showcaseSwitchPulseDir = 0;
       s.keysByCode.get(39)?.emit('down', undefined, { repeat: false });
       expect(s.showcaseSwitchPulseDir).toBe(1);
       expect(s.showcaseSwitchPulseMs).toBe(220);
+      advanceMs(scene, 350, 50);
       s.showcaseSwitchPulseMs = 0;
       s.showcaseSwitchPulseDir = 0;
       s.keysByCode.get(37)?.emit('down', undefined, { repeat: false });
@@ -12799,6 +12807,355 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       } else {
         (globalThis as Record<string, unknown>).document = prevDoc;
       }
+    }
+  });
+
+  it('64. [Wave-28C R77-D2] Live Turret Showcase folds reducedMotion into flash options, enforces 340ms (<= 2.94 Hz) wallSafeDt refractory gates on switch cyan & locked-CTA amber pulses, and holds |dL| < 0.10 under Flash-OFF & reducedMotion', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    let fakeNowMs = 40_000;
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakeNowMs);
+
+    const srgbToLinear = (c8: number): number => {
+      const c = c8 / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    };
+    const relativeLuminance = (hex: number): number =>
+      0.2126 * srgbToLinear((hex >>> 16) & 0xff) +
+      0.7152 * srgbToLinear((hex >>> 8) & 0xff) +
+      0.0722 * srgbToLinear(hex & 0xff);
+    const blendedDeltaL = (fgHex: number, alpha: number, bgHex: number): number => {
+      const a = Math.max(0, Math.min(1, alpha));
+      const r = ((fgHex >>> 16) & 0xff) * a + ((bgHex >>> 16) & 0xff) * (1 - a);
+      const g = ((fgHex >>> 8) & 0xff) * a + ((bgHex >>> 8) & 0xff) * (1 - a);
+      const b = (fgHex & 0xff) * a + (bgHex & 0xff) * (1 - a);
+      const blendLum =
+        0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+      return Math.abs(blendLum - relativeLuminance(bgHex));
+    };
+
+    type Wave28CSceneAccess = SceneTestAccess & {
+      touchTracker: TouchInputTracker;
+      armoryInputLockMs: number;
+      prefersReducedMotion: boolean;
+      accessibility: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+        shakeEnabled: boolean;
+        shakeIntensity: number;
+      };
+      soundEngine: { playOverheatLockedClick: () => void };
+      showcaseInsufficientHintMs: number;
+      showcaseInsufficientHintText: string;
+      showcaseLockedPulseMs: number;
+      showcaseLockedPulseCooldownMs: number;
+      showcaseSwitchPulseMs: number;
+      showcaseSwitchPulseCooldownMs: number;
+      showcaseSwitchPulseDir: -1 | 0 | 1;
+      showcaseRenderOptsScratch: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+        isTouchMode: boolean;
+        switchPulseDir: -1 | 0 | 1;
+        switchPulseRatio: number;
+      };
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      closeTurretShowcase: () => void;
+      stepTurretShowcase: (delta: -1 | 1) => void;
+    };
+
+    const getLaunchAmberRim = (s: Wave28CSceneAccess) =>
+      s.overlayGfx.fillRects.filter(
+        (r) =>
+          r.color === 0xfbbf24 &&
+          r.x >= SHOWCASE_LAUNCH_BTN.x &&
+          r.y >= SHOWCASE_LAUNCH_BTN.y &&
+          r.x + r.w <= SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w &&
+          r.y + r.h <= SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h &&
+          (r.h === 2 || r.w === 2),
+      );
+
+    const getCyanSwitcherTop = (
+      s: Wave28CSceneAccess,
+      btn: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+    ) =>
+      s.overlayGfx.fillRects.filter(
+        (r) => r.x === btn.x && r.y === btn.y && r.w === btn.w && r.h === 2 && r.color === 0x38bdf8,
+      );
+
+    const getCyanChevronTris = (s: Wave28CSceneAccess) =>
+      s.overlayGfx.fillTriangles.filter((t) => {
+        const minY = Math.min(t.y0, t.y1, t.y2);
+        const maxY = Math.max(t.y0, t.y1, t.y2);
+        return minY >= 740 && maxY <= 765 && t.color === 0x38bdf8;
+      });
+
+    const launchCx = SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5;
+    const launchCy = SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5;
+    const swipeBandY = 660;
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 20,
+        totalAshEarned: 20,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as Wave28CSceneAccess;
+      const scratchRef = s.showcaseRenderOptsScratch;
+      const lockedClickSpy = vi.spyOn(s.soundEngine, 'playOverheatLockedClick');
+
+      try {
+        s.openArmory(0);
+        s.openTurretShowcase('ridgebreaker', 'unlock', false);
+        // Step live showcase until turret fires & creates muzzle/hit activity
+        advanceMs(scene, 400, 50);
+
+        // 1. Sub-item 1: reducedMotion folds into showcaseRenderOptsScratch.flashEnabled & flashIntensity
+        s.accessibility.flashEnabled = true;
+        s.accessibility.flashIntensity = 1;
+        s.prefersReducedMotion = false;
+        s.renderOverlays();
+        expect(s.showcaseRenderOptsScratch).toBe(scratchRef);
+        expect(s.showcaseRenderOptsScratch.flashEnabled).toBe(true);
+        expect(s.showcaseRenderOptsScratch.flashIntensity).toBe(1);
+
+        s.prefersReducedMotion = true;
+        s.renderOverlays();
+        expect(s.showcaseRenderOptsScratch.flashEnabled).toBe(false);
+        expect(s.showcaseRenderOptsScratch.flashIntensity).toBe(0);
+        const reducedMotionRects = [...s.overlayGfx.fillRects];
+        const reducedMotionTris = [...s.overlayGfx.fillTriangles];
+
+        s.prefersReducedMotion = false;
+        s.accessibility.flashEnabled = false;
+        s.accessibility.flashIntensity = 1;
+        s.renderOverlays();
+        expect(s.showcaseRenderOptsScratch.flashEnabled).toBe(false);
+        expect(s.showcaseRenderOptsScratch.flashIntensity).toBe(0);
+        // Exact visual parity between prefers-reduced-motion: reduce and Flash-OFF in live Showcase lane
+        expect(reducedMotionRects).toEqual(s.overlayGfx.fillRects);
+        expect(reducedMotionTris).toEqual(s.overlayGfx.fillTriangles);
+
+        s.accessibility.flashEnabled = true;
+        s.accessibility.flashIntensity = 0;
+        s.renderOverlays();
+        expect(s.showcaseRenderOptsScratch.flashEnabled).toBe(false);
+        expect(s.showcaseRenderOptsScratch.flashIntensity).toBe(0);
+
+        s.accessibility.flashIntensity = 0.5;
+        s.renderOverlays();
+        expect(s.showcaseRenderOptsScratch.flashEnabled).toBe(true);
+        expect(s.showcaseRenderOptsScratch.flashIntensity).toBeCloseTo(0.5, 6);
+
+        // 2. Sub-item 2: 340ms (<= 2.94 Hz) refractory gate + effFlash modulation on Showcase switch cyan pulse
+        s.accessibility.flashEnabled = true;
+        s.accessibility.flashIntensity = 1;
+        s.prefersReducedMotion = false;
+        s.openTurretShowcase('ridgebreaker', 'preview', false);
+        s.armoryInputLockMs = 0;
+
+        // Touch swipe left (+1) arms 220ms cyan pulse & 340ms refractory cooldown
+        fakeNowMs += 50;
+        s.input.emit('pointerdown', {
+          id: 91, x: 380, y: swipeBandY, button: 0, wasTouch: true, isDown: true,
+          leftButtonDown: () => true, rightButtonDown: () => false,
+        });
+        s.input.emit('pointermove', {
+          id: 91, x: 200, y: swipeBandY, button: 0, wasTouch: true, isDown: true,
+          leftButtonDown: () => true, rightButtonDown: () => false,
+        });
+        s.input.emit('pointerup', {
+          id: 91, x: 200, y: swipeBandY, button: 0, wasTouch: true, isDown: false,
+          leftButtonDown: () => false, rightButtonDown: () => false,
+        });
+        expect(s.showcaseSwitchPulseDir).toBe(1);
+        expect(s.showcaseSwitchPulseMs).toBe(220);
+        expect(s.showcaseSwitchPulseCooldownMs).toBe(340);
+
+        // Flash monotonicity & Flash-OFF / reducedMotion |dL| === 0 < 0.10
+        const cyanBgs = [0x1a2230, 0x7cc7e8, 0x11151d, 0x94a3b8] as const;
+        for (const mode of [
+          { label: 'flashDisabled', flashEnabled: false, flashIntensity: 1, reducedMotion: false },
+          { label: 'flashZero', flashEnabled: true, flashIntensity: 0, reducedMotion: false },
+          { label: 'reducedMotion', flashEnabled: true, flashIntensity: 1, reducedMotion: true },
+        ]) {
+          s.accessibility.flashEnabled = mode.flashEnabled;
+          s.accessibility.flashIntensity = mode.flashIntensity;
+          s.prefersReducedMotion = mode.reducedMotion;
+          s.renderOverlays();
+          expect(s.showcaseRenderOptsScratch.switchPulseRatio, mode.label).toBe(0);
+          expect(getCyanSwitcherTop(s, SHOWCASE_NEXT_BTN), mode.label).toHaveLength(0);
+          expect(getCyanChevronTris(s), mode.label).toHaveLength(0);
+          for (const bg of cyanBgs) {
+            expect(blendedDeltaL(0x38bdf8, 0, bg), `${mode.label}:0x${bg.toString(16)}`).toBeLessThan(0.1);
+          }
+        }
+
+        s.prefersReducedMotion = false;
+        s.accessibility.flashEnabled = true;
+        s.accessibility.flashIntensity = 0.5;
+        s.renderOverlays();
+        const ratio50 = s.showcaseRenderOptsScratch.switchPulseRatio;
+        const switcher50 = getCyanSwitcherTop(s, SHOWCASE_NEXT_BTN)[0]!.alpha;
+        const chevron50 = getCyanChevronTris(s)[0]!.alpha;
+        expect(ratio50).toBeCloseTo(0.5, 6);
+        expect(switcher50).toBeCloseTo(0.45, 6);
+        expect(chevron50).toBeCloseTo(0.5, 6);
+
+        s.accessibility.flashIntensity = 1;
+        s.renderOverlays();
+        const ratio100 = s.showcaseRenderOptsScratch.switchPulseRatio;
+        const switcher100 = getCyanSwitcherTop(s, SHOWCASE_NEXT_BTN)[0]!.alpha;
+        const chevron100 = getCyanChevronTris(s)[0]!.alpha;
+        expect(ratio100).toBeCloseTo(1, 6);
+        expect(switcher100).toBeCloseTo(0.9, 6);
+        expect(chevron100).toBeCloseTo(1, 6);
+        expect(0).toBeLessThan(ratio50);
+        expect(ratio50).toBeLessThan(ratio100);
+        expect(s.overlayGfx.fillPathCalls).toBe(0);
+        expect(s.overlayGfx.strokePathCalls).toBe(0);
+
+        // Rapid turret cycling within < 340ms still switches turrets, but NEVER re-arms cyan pulse
+        const idAfterFirst = scene.getTurretShowcaseState().turretDef?.id;
+        advanceMs(scene, 100, 50);
+        expect(s.showcaseSwitchPulseCooldownMs).toBe(240);
+        s.stepTurretShowcase(1);
+        expect(scene.getTurretShowcaseState().turretDef?.id).not.toBe(idAfterFirst);
+        expect(s.showcaseSwitchPulseMs).toBe(0);
+        expect(s.showcaseSwitchPulseDir).toBe(0);
+        expect(s.showcaseSwitchPulseCooldownMs).toBe(240);
+
+        // Backwards & NaN timestamps fail closed (do NOT drain refractory cooldown)
+        scene.update(Number.NaN, 50);
+        expect(s.showcaseSwitchPulseCooldownMs).toBe(240);
+        scene.update(50, 50);
+        expect(s.showcaseSwitchPulseCooldownMs).toBe(240);
+
+        // Even at 330ms total elapsed (< 340ms) AND after rapid close/reopen Showcase, still refractory-gated
+        advanceMs(scene, 230, 50);
+        expect(s.showcaseSwitchPulseCooldownMs).toBe(10);
+        s.closeTurretShowcase();
+        s.openTurretShowcase('ridgebreaker', 'preview', false);
+        s.stepTurretShowcase(-1);
+        expect(s.showcaseSwitchPulseMs).toBe(0);
+        expect(s.showcaseSwitchPulseDir).toBe(0);
+        expect(s.showcaseSwitchPulseCooldownMs).toBe(10);
+
+        // At >= 340ms elapsed, cooldown reaches 0 and next switch cleanly re-arms cyan pulse
+        advanceMs(scene, 10, 10);
+        expect(s.showcaseSwitchPulseCooldownMs).toBe(0);
+        s.stepTurretShowcase(-1);
+        expect(s.showcaseSwitchPulseDir).toBe(-1);
+        expect(s.showcaseSwitchPulseMs).toBe(220);
+        expect(s.showcaseSwitchPulseCooldownMs).toBe(340);
+
+        // Cooldown decays while Showcase is closed inside Armory as well
+        s.closeTurretShowcase();
+        advanceMs(scene, 340, 50);
+        expect(s.showcaseSwitchPulseCooldownMs).toBe(0);
+
+        // 3. Sub-item 3: 340ms (<= 2.94 Hz) refractory gate + Flash-OFF / reducedMotion |dL| < 0.10 on locked-CTA amber rim
+        s.openTurretShowcase('ridgebreaker', 'preview', false);
+        s.armoryInputLockMs = 0;
+        lockedClickSpy.mockClear();
+
+        s.handleArmoryClick(launchCx, launchCy, false);
+        expect(lockedClickSpy).toHaveBeenCalledTimes(1);
+        expect(s.showcaseLockedPulseMs).toBe(360);
+        expect(s.showcaseLockedPulseCooldownMs).toBe(340);
+        expect(s.showcaseInsufficientHintMs).toBe(2200);
+        expect(s.showcaseInsufficientHintText).toBe('还差 60 灰烬 · 返回军械库可先强化 2 项');
+
+        // Exact WCAG sRGB |dL| check across launchMutedFill, launchMutedTrim, modalChassis under Flash-OFF & reducedMotion
+        const amberBgs = [0x1e293b, 0x64748b, 0x11151d] as const;
+        for (const mode of [
+          { label: 'flashDisabled', flashEnabled: false, flashIntensity: 1, reducedMotion: false },
+          { label: 'flashZero', flashEnabled: true, flashIntensity: 0, reducedMotion: false },
+          { label: 'reducedMotion', flashEnabled: true, flashIntensity: 1, reducedMotion: true },
+        ]) {
+          s.accessibility.flashEnabled = mode.flashEnabled;
+          s.accessibility.flashIntensity = mode.flashIntensity;
+          s.prefersReducedMotion = mode.reducedMotion;
+          s.renderOverlays();
+          const rim = getLaunchAmberRim(s);
+          expect(rim, mode.label).toHaveLength(0);
+          const peakAlpha = rim.reduce((max, r) => Math.max(max, r.alpha), 0);
+          for (const bg of amberBgs) {
+            expect(blendedDeltaL(0xfbbf24, peakAlpha, bg), `${mode.label}:0x${bg.toString(16)}`).toBeLessThan(0.1);
+          }
+        }
+
+        // Monotonicity 0% < 50% < 100%
+        s.prefersReducedMotion = false;
+        s.accessibility.flashEnabled = true;
+        s.accessibility.flashIntensity = 0.5;
+        s.renderOverlays();
+        const amber50 = getLaunchAmberRim(s)[0]!.alpha;
+        expect(amber50).toBeCloseTo(0.425, 6);
+
+        s.accessibility.flashIntensity = 1;
+        s.renderOverlays();
+        const amber100 = getLaunchAmberRim(s)[0]!.alpha;
+        expect(amber100).toBeCloseTo(0.85, 6);
+        expect(0).toBeLessThan(amber50);
+        expect(amber50).toBeLessThan(amber100);
+
+        // Rapid locked-CTA clicks within < 340ms STILL play audio & refresh hint text, but do NOT re-arm amber rim
+        advanceMs(scene, 100, 50);
+        expect(s.showcaseLockedPulseMs).toBe(260);
+        expect(s.showcaseLockedPulseCooldownMs).toBe(240);
+        s.handleArmoryClick(launchCx, launchCy, false);
+        expect(lockedClickSpy).toHaveBeenCalledTimes(2);
+        expect(s.showcaseInsufficientHintMs).toBe(2200);
+        expect(s.showcaseLockedPulseMs).toBe(260);
+        expect(s.showcaseLockedPulseCooldownMs).toBe(240);
+
+        // Alternating turret switch (which clears active pulse) + locked-CTA click within < 340ms STILL suppresses new amber rim
+        s.stepTurretShowcase(1);
+        expect(s.showcaseLockedPulseMs).toBe(0);
+        expect(s.showcaseLockedPulseCooldownMs).toBe(240);
+        advanceMs(scene, 230, 50);
+        expect(s.showcaseLockedPulseCooldownMs).toBe(10);
+        // Backwards/NaN clock fails closed on locked cooldown
+        scene.update(Number.NaN, 50);
+        expect(s.showcaseLockedPulseCooldownMs).toBe(10);
+        s.handleArmoryClick(launchCx, launchCy, false);
+        expect(lockedClickSpy).toHaveBeenCalledTimes(3);
+        expect(s.showcaseInsufficientHintMs).toBe(2200);
+        expect(s.showcaseLockedPulseMs).toBe(0);
+        s.renderOverlays();
+        expect(getLaunchAmberRim(s)).toHaveLength(0);
+
+        // After >= 340ms total wallSafeDt, cooldown expires and next locked click cleanly re-arms amber rim
+        advanceMs(scene, 10, 10);
+        expect(s.showcaseLockedPulseCooldownMs).toBe(0);
+        s.handleArmoryClick(launchCx, launchCy, false);
+        expect(lockedClickSpy).toHaveBeenCalledTimes(4);
+        expect(s.showcaseLockedPulseMs).toBe(360);
+        expect(s.showcaseLockedPulseCooldownMs).toBe(340);
+        s.renderOverlays();
+        expect(getLaunchAmberRim(s)).toHaveLength(4);
+        expect(getLaunchAmberRim(s)[0]!.alpha).toBeCloseTo(0.85, 6);
+        expect(s.overlayGfx.fillPathCalls).toBe(0);
+        expect(s.overlayGfx.strokePathCalls).toBe(0);
+        expect(s.showcaseRenderOptsScratch).toBe(scratchRef);
+      } finally {
+        s.events.emit('shutdown');
+      }
+      expect(s.showcaseLockedPulseCooldownMs).toBe(0);
+      expect(s.showcaseSwitchPulseCooldownMs).toBe(0);
+    } finally {
+      perfSpy.mockRestore();
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
     }
   });
 });
