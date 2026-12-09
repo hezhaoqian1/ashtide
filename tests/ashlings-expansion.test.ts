@@ -65517,4 +65517,208 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
   });
+
+  describe('79A. Commit 35Z-A — Close R84-D3/db4083cb #1 Coarse-Stride Odd-Row Cliff & db4083cb #4 Boss-Summoned Red-Zone #10 Pounce Audio', () => {
+    it('79A.1 [R84-D3 / db4083cb #1 · P1] resolveKnockbackPlacement scans skipped earlier odd rows before accepting a deeper even row at batchSize >= 100 (eliminating 99 vs 100 -52px KB cliff for pouncing #10)', () => {
+      const makeBlastSim = (seed: number, blastRadius: number, blastKb: number): SimState => {
+        const customCard = {
+          ...UPGRADE_CARDS[3]!,
+          id: `r84d3-blast-${blastRadius}-${blastKb}`,
+          ruleHook: {
+            ...UPGRADE_CARDS[3]!.ruleHook,
+            effects: [
+              {
+                kind: 'overheat_blast' as const,
+                damage: 1,
+                radius: blastRadius,
+                knockback: blastKb,
+                armorShred: 0,
+                extraLockSec: 0.5,
+              },
+            ],
+          },
+        };
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 1_000_000,
+          upgradeCards: [customCard, ...UPGRADE_CARDS],
+          turretSpec: {
+            ...DEFAULT_TURRET_SPEC,
+            damage: 1,
+            critChance: 0,
+            spreadRad: 0,
+            maxHeat: 100,
+            heatPerShot: 100,
+          },
+          tideProvider: makeSoloTide([], 13),
+        });
+        expect(applyUpgradeCard(st, customCard.id)).toBe(true);
+        st.phase = 'combat';
+        st.tide = 13;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        return st;
+      };
+
+      const skitterSpec: AsherSpec = {
+        ...makeDataAsherSpec('flare-skitter', getTideHpScale(13)),
+        maxHp: 500_000,
+        speed: 0,
+        kbResist: 0,
+      };
+      const decoySpec: AsherSpec = {
+        ...makeDataAsherSpec('ash-mite', getTideHpScale(13)),
+        maxHp: 500_000,
+        speed: 0,
+        kbResist: 0,
+      };
+      const wallSpec: AsherSpec = {
+        ...makeDataAsherSpec('ash-dragger', getTideHpScale(13)),
+        radius: 14,
+        maxHp: 500_000,
+        speed: 0,
+        kbResist: 1.0,
+      };
+
+      // db4083cb #1 exact repro: #10 flare-skitter (r=11, stepY=4) @ (270, 670), effective KB=90px under 0.60 pounce floor
+      // (blastKb = 90 / (0.75 * 0.40) = 300 -> targetY = 580, alignedStartY = 584).
+      // Roof blockers @ y=563 block targetY=580 & even row 584; pinch walls @ x=270+-18, y=607 & y=623
+      // block even rows 592..632 while leaving early odd row 588 open (dx=18 > 0.65*25=16.25 tunnel, < 0.96*25=24 overlap),
+      // and leaving deeper even row 640 open!
+      const runProbe = (batchSize: number): { readonly y: number; readonly pushActual: number; readonly stillPouncing: boolean } => {
+        const st = makeBlastSim(79100 + batchSize, 950, 300);
+        const distantCount = batchSize - 1;
+        const cols = 16;
+        for (let i = 0; i < distantCount; i += 1) {
+          const ux = ROAD_LEFT + 14 + (i % cols) * 26;
+          const uy = 190 + Math.floor(i / cols) * 24;
+          const d = spawnAsherFromSpec(st, decoySpec, ux, [], uy);
+          d.vy = 0;
+        }
+        for (const [wx, wy] of [
+          [TURRET_X - 42, 563],
+          [TURRET_X - 18, 563],
+          [TURRET_X, 563],
+          [TURRET_X + 18, 563],
+          [TURRET_X + 42, 563],
+          [TURRET_X - 42, 607],
+          [TURRET_X - 18, 607],
+          [TURRET_X + 18, 607],
+          [TURRET_X + 42, 607],
+          [TURRET_X - 42, 623],
+          [TURRET_X - 18, 623],
+          [TURRET_X + 18, 623],
+          [TURRET_X + 42, 623],
+        ] as const) {
+          const w = spawnAsherFromSpec(st, wallSpec, wx, [], wy);
+          w.vy = 0;
+        }
+        const sk = spawnAsherFromSpec(st, skitterSpec, TURRET_X, [], 670);
+        sk.vy = 0;
+
+        const evs = stepSim(st, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+        expect(evs.some((e) => e.type === 'overheat_blast')).toBe(true);
+        expect(sk.x).toBeGreaterThanOrEqual(ROAD_LEFT + sk.radius - 1e-6);
+        expect(sk.x).toBeLessThanOrEqual(ROAD_RIGHT - sk.radius + 1e-6);
+        expect(sk.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + sk.radius - 1e-6);
+        expect(sk.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - sk.radius + 1e-6);
+        return {
+          y: sk.y,
+          pushActual: 670 - sk.y,
+          stillPouncing: sk.y >= 600,
+        };
+      };
+
+      const res99 = runProbe(99);
+      const res100 = runProbe(100);
+      const res140 = runProbe(140);
+
+      expect(res99.y, 'batch=99 must land in early odd corridor y=588 (82px push, out of pounce red zone)').toBe(588);
+      expect(res99.stillPouncing).toBe(false);
+      expect(res100.y, 'batch=100 must match batch=99 exactly (y=588, NOT deeper even row y=640)').toBe(res99.y);
+      expect(res100.pushActual).toBe(res99.pushActual);
+      expect(res100.stillPouncing).toBe(false);
+      expect(res140.y, 'batch=140 must also match batch=99 exactly (y=588)').toBe(res99.y);
+    });
+
+    it('79A.2 [db4083cb #4 · P1] AshtideScene fires playFlareSkitterPounce() once when a Boss summons #10 flare-skitter directly into y >= 600 red zone, while staying silent on tick+1 and on save-loaded red-zone #10s', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        soundEngine: SceneProbe['soundEngine'] & {
+          playFlareSkitterPounce: () => boolean;
+        };
+        capturePreStepAsherSnapshots: () => void;
+        detectAsherEnrageTransitions: () => void;
+      };
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        const pounceSpy = vi.spyOn(s.soundEngine, 'playFlareSkitterPounce');
+
+        s.sim = createSimState(79201, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          turretSpec: makePrecisionTurret(),
+          tideProvider: makeSoloTide([], 15),
+        });
+        s.sim.phase = 'combat';
+        s.sim.tide = 15;
+        s.sim.tideState.pendingSpawns = [];
+        s.sim.ashers = [];
+
+        // 1. Live Boss (T15 Breachfang @ y=630) already present pre-step; summons #10 directly at y=636 (>= 600)
+        const bossSpec: AsherSpec = {
+          ...makeDataAsherSpec('slag-carapace', getTideHpScale(15)),
+          maxHp: 50_000,
+          speed: 0,
+        };
+        const boss = spawnAsherFromSpec(s.sim, bossSpec, TURRET_X, [], 630);
+        boss.isBoss = true;
+        boss.tidebringerId = 'tidebringer-breachfang';
+        boss.formIndex = 1;
+
+        s.capturePreStepAsherSnapshots();
+        const skitterSpec = makeDataAsherSpec('flare-skitter', getTideHpScale(15));
+        const summoned1 = spawnAsherFromSpec(s.sim, skitterSpec, TURRET_X - 36, [], 636);
+        summoned1.summonerBossId = boss.id;
+        const summoned2 = spawnAsherFromSpec(s.sim, skitterSpec, TURRET_X + 36, [], 636);
+        summoned2.summonerBossId = boss.id;
+
+        s.detectAsherEnrageTransitions();
+        expect(
+          pounceSpy,
+          'Boss summoning #10 directly into red zone (y=636) must fire playFlareSkitterPounce once on summon tick',
+        ).toHaveBeenCalledTimes(1);
+
+        // 2. Subsequent tick: already tracked in preStepAsherById @ y>=600 -> 0 additional calls!
+        s.capturePreStepAsherSnapshots();
+        summoned1.y = 638;
+        summoned2.y = 638;
+        s.detectAsherEnrageTransitions();
+        expect(pounceSpy, 'subsequent tick for Boss-summoned red-zone #10 must stay silent').toHaveBeenCalledTimes(1);
+
+        // 3. Save-load / initial frame guard: pre-existing red-zone #10 (even with summonerBossId) stays silent
+        pounceSpy.mockClear();
+        const savedJson = JSON.stringify(s.sim);
+        s.sim = JSON.parse(savedJson) as SimState;
+        s.capturePreStepAsherSnapshots();
+        s.detectAsherEnrageTransitions();
+        expect(pounceSpy, 'save-loaded red-zone Boss-summoned #10 must remain silent').toHaveBeenCalledTimes(0);
+
+        // 4. Non-combat phase stays silent even if a Boss-summoned #10 appears in red zone
+        s.sim.phase = 'upgrade';
+        s.capturePreStepAsherSnapshots();
+        const nonCombatSk = spawnAsherFromSpec(s.sim, skitterSpec, TURRET_X, [], 640);
+        nonCombatSk.summonerBossId = boss.id;
+        s.detectAsherEnrageTransitions();
+        expect(pounceSpy, 'non-combat phase must not fire playFlareSkitterPounce').toHaveBeenCalledTimes(0);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+  });
 });

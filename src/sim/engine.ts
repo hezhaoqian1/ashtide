@@ -5538,27 +5538,32 @@ function resolveKnockbackPlacement(
     );
     if (candX !== null) {
       if (useCoarseStride && candY > alignedStartY) {
-        const refineY = candY - stepY;
-        const refineX = probeKnockbackRowX(
-          refineY,
-          false,
-          hasExplicitLat,
-          clampedBaseX,
-          originX,
-          originalY,
-          asher,
-          settled,
-          maxSettledRadius,
-          settledCount,
-          world,
-          maxLatShift,
-          boundedMinX,
-          boundedMaxX,
-        );
-        if (refineX !== null) {
-          kbPlacedScratch.x = refineX;
-          kbPlacedScratch.y = refineY;
-          return kbPlacedScratch;
+        // [R84-D3 / db4083cb #1] Before accepting a deeper coarse even row candY, sweep all
+        // skipped earlier odd rows in ascending-Y (maximum-KB) order so narrow odd corridors
+        // are never bypassed by a deeper open even row (zero extra cost on 1-step hits where
+        // alignedStartY + stepY === candY - stepY).
+        for (let oddY = alignedStartY + stepY; oddY < candY - 1e-6; oddY += rowStrideY) {
+          const refineX = probeKnockbackRowX(
+            oddY,
+            false,
+            hasExplicitLat,
+            clampedBaseX,
+            originX,
+            originalY,
+            asher,
+            settled,
+            maxSettledRadius,
+            settledCount,
+            world,
+            maxLatShift,
+            boundedMinX,
+            boundedMaxX,
+          );
+          if (refineX !== null) {
+            kbPlacedScratch.x = refineX;
+            kbPlacedScratch.y = oddY;
+            return kbPlacedScratch;
+          }
         }
       }
       kbPlacedScratch.x = candX;

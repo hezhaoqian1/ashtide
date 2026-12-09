@@ -8995,11 +8995,15 @@ export class AshtideScene extends Phaser.Scene {
       }
       if (isCombat && !pounceSfxPlayedThisTick && isFlareSkitterPounceActive(a)) {
         const preSnap = this.preStepAsherById.get(a.id);
-        if (
+        const crossedRedZone =
           preSnap !== undefined &&
           Number.isFinite(preSnap.y) &&
-          preSnap.y < FLARE_SKITTER_POUNCE_MIN_Y
-        ) {
+          preSnap.y < FLARE_SKITTER_POUNCE_MIN_Y;
+        const bossSummonedIntoRedZone =
+          preSnap === undefined &&
+          a.summonerBossId !== undefined &&
+          this.preStepAsherById.has(a.summonerBossId);
+        if (crossedRedZone || bossSummonedIntoRedZone) {
           this.soundEngine.playFlareSkitterPounce();
           pounceSfxPlayedThisTick = true;
         }
