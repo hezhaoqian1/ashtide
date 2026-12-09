@@ -2,21 +2,25 @@ import { describe, expect, it } from 'vitest';
 import {
   createBotPolicyRuntime,
   type BotControllerState,
-  type TelemetryAsherSnapshot,
 } from '../tools/playtest/bot-policy.ts';
+import type { TelemetryAsherSnapshot } from '../tools/playtest/types.ts';
 
 function makeAsher(overrides: Partial<TelemetryAsherSnapshot> & { id: number }): TelemetryAsherSnapshot {
   return {
     kind: 'ash-dragger',
-    archetype: 'crawler',
+    name: '痂灰蠕者',
+    isBoss: false,
+    formIndex: 0,
+    x: 270,
+    y: 360,
     simX: 270,
     simY: 360,
     radius: 17,
     hp: 50,
     maxHp: 50,
     shield: 0,
-    maxShield: 0,
-    isBoss: false,
+    telegraphKind: null,
+    flashing: false,
     ...overrides,
   };
 }
@@ -49,12 +53,16 @@ describe('Audit R2-P1-6: bot-policy NaN telemetry hardening', () => {
       {
         tick: 120,
         tide: 5,
+        hitstopMs: 0,
+        hp: 100,
+        maxHp: 114,
+        hasEngageable: true,
         turret: {
           heat: Number.NaN,
           maxHeat: 100,
           overheated: false,
           throttleTier: 3,
-          overheatTicksLeft: 0,
+          inRedlineZone: false,
         },
         ashers: [makeAsher({ id: 10, simX: 270, simY: 420 })],
       },
