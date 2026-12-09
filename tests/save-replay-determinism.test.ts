@@ -15,6 +15,7 @@ import {
 import {
   ALL_CARD_BY_ID,
   ALL_IMPLEMENTED_UPGRADE_CARDS,
+  DEFAULT_TURRET_SPEC,
   EXPANSION_IMPLEMENTED_CARDS,
   IMPLEMENTED_UPGRADE_CARDS,
   ROAD_LEFT,
@@ -23,6 +24,7 @@ import {
   applyUpgradeCard,
   countEligibleUpgrades,
   createSimState,
+  getEffectiveTurretBlastRadius,
   hashSimState,
   registerUpgradeCards,
   resolveDraftOfferKind,
@@ -34,6 +36,7 @@ import {
   type SimState,
   type ThrottleTier,
 } from '../src/sim/index.ts';
+import type { UpgradeCardDef } from '../src/data/types.ts';
 
 interface MemoryStorage extends StorageLike {
   readonly data: Map<string, string>;
@@ -1452,5 +1455,106 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
       resolvedFallback = resolveRegisteredCardPool(allCorrupt);
     }).not.toThrow();
     expect(resolvedFallback.map((c) => c.id)).toEqual(UPGRADE_CARDS.map((c) => c.id));
+  });
+
+  it('15. [P2-1 Regression] Prototype keys in deserialized appliedUpgrades do not throw TypeError in isCardEligible / countEligibleUpgrades / rollUpgradeChoices / resolveDraftOfferKind', () => {
+    const SEED = 20261515;
+    const baseSim = createSimState(SEED);
+    const cleanClone = structuredClone(baseSim);
+    const protoClone = structuredClone(baseSim);
+    protoClone.appliedUpgrades.push('toString', 'constructor', 'valueOf', 'hasOwnProperty');
+
+    let eligibleCount = -1;
+    expect(() => {
+      eligibleCount = countEligibleUpgrades(protoClone);
+    }).not.toThrow();
+    expect(eligibleCount).toBe(countEligibleUpgrades(cleanClone));
+    expect(eligibleCount).toBeGreaterThan(0);
+
+    let rolled: ReturnType<typeof rollUpgradeChoices> = [];
+    expect(() => {
+      rolled = rollUpgradeChoices(protoClone, 3);
+    }).not.toThrow();
+    expect(rolled).toEqual(rollUpgradeChoices(cleanClone, 3));
+    expect(rolled.length).toBe(3);
+
+    let offerKind: ReturnType<typeof resolveDraftOfferKind> = null;
+    expect(() => {
+      offerKind = resolveDraftOfferKind(protoClone);
+    }).not.toThrow();
+    expect(offerKind).toBe(resolveDraftOfferKind(cleanClone));
+    expect(offerKind).toBe('rule_card');
+  });
+
+  it('16. [P2-2 Regression] Re-registering upgrade cards via registerUpgradeCards stays synced with engine blastRadius & split-projectile firing (no stale shadow WeakMap)', () => {
+    const SEED = 20261616;
+    const basePrism = UPGRADE_CARDS.find((c) => c.id === 'ballistics-trifurcate-prism');
+    expect(basePrism).toBeDefined();
+
+    const customSplitCard: UpgradeCardDef = {
+      ...basePrism!,
+      ruleHook: {
+        ...basePrism!.ruleHook,
+        effects: basePrism!.ruleHook.effects.map((eff) =>
+          eff.kind === 'split_projectile'
+            ? { ...eff, blastRadiusMultiplier: 0.4 }
+            : eff,
+        ),
+      },
+    };
+
+    const mortarState = createSimState(SEED, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        id: 'test-mortar',
+        delivery: 'delayed_mortar',
+        blastRadius: 100,
+        fuseSec: 0.35,
+        fireRate: 2.0,
+        heatPerShot: 5,
+      },
+      upgradeCards: [customSplitCard],
+    });
+
+    // Re-register canonical UPGRADE_CARDS (where ballistics-trifurcate-prism has blastRadiusMultiplier: 1)
+    registerUpgradeCards(mortarState, UPGRADE_CARDS);
+    expect(applyUpgradeCard(mortarState, 'ballistics-trifurcate-prism')).toBe(true);
+
+    const clonedMortar = structuredClone(mortarState);
+
+    // Effective blast radius must reflect the re-registered UPGRADE_CARDS (100), not stale customSplitCard (40)
+    expect(getEffectiveTurretBlastRadius(mortarState)).toBe(100);
+    expect(getEffectiveTurretBlastRadius(mortarState)).toBe(
+      getEffectiveTurretBlastRadius(clonedMortar),
+    );
+    expect(hashSimState(mortarState)).toBe(hashSimState(clonedMortar));
+
+    let fireEventsOrig = 0;
+    let fireEventsClone = 0;
+    const roadMid = (ROAD_LEFT + ROAD_RIGHT) / 2;
+    for (let t = 0; t < 120; t += 1) {
+      const input: SimInput = {
+        aimX: roadMid,
+        aimY: 320,
+        holdFire: true,
+      };
+      const evOrig = stepSim(mortarState, input);
+      const evClone = stepSim(clonedMortar, input);
+      for (const e of evOrig) {
+        if (e.type === 'fire') fireEventsOrig += 1;
+      }
+      for (const e of evClone) {
+        if (e.type === 'fire') fireEventsClone += 1;
+      }
+      expect(hashSimState(mortarState), `mortar tick ${t + 1} hash mismatch`).toBe(
+        hashSimState(clonedMortar),
+      );
+      expect(mortarState.projectiles.map((p) => p.blastRadius)).toEqual(
+        clonedMortar.projectiles.map((p) => p.blastRadius),
+      );
+    }
+
+    expect(fireEventsOrig).toBeGreaterThan(2);
+    expect(fireEventsClone).toBe(fireEventsOrig);
   });
 });

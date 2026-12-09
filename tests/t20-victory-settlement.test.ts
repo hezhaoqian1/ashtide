@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_ASHER_SPEC,
+  DEFAULT_TIDE_CLEAR_REPAIR,
   DEFAULT_TURRET_SPEC,
   TURRET_X,
   TURRET_Y,
@@ -253,6 +254,7 @@ describe('T20 victory settlement after quench discharge boss kill (R3.2-B)', () 
     upgradeState.turret.throttleTier = 1;
     upgradeState.turret.heat = 80;
     upgradeState.turret.fireCooldown = 0;
+    const shotsFiredBefore10 = upgradeState.turret.shotsFired;
 
     const clearEvents10 = stepSim(
       upgradeState,
@@ -260,6 +262,9 @@ describe('T20 victory settlement after quench discharge boss kill (R3.2-B)', () 
       upgradeProvider,
     );
     expect(clearEvents10.some((e) => e.type === 'quench_cone')).toBe(true);
+    expect(clearEvents10.filter((e) => e.type === 'fire')).toHaveLength(0);
+    expect(upgradeState.turret.shotsFired).toBe(shotsFiredBefore10);
+    expect(upgradeState.projectiles).toHaveLength(0);
     expect(clearEvents10.some((e) => e.type === 'tide_clear' && e.tide === 10)).toBe(true);
     expect(clearEvents10.some((e) => e.type === 'run_end')).toBe(false);
     expect(upgradeState.phase).toBe('intermission');
@@ -304,6 +309,7 @@ describe('T20 victory settlement after quench discharge boss kill (R3.2-B)', () 
     tide19State.turret.throttleTier = 1;
     tide19State.turret.heat = 80;
     tide19State.turret.fireCooldown = 0;
+    const shotsFiredBefore19 = tide19State.turret.shotsFired;
 
     const clearEvents19 = stepSim(
       tide19State,
@@ -311,6 +317,9 @@ describe('T20 victory settlement after quench discharge boss kill (R3.2-B)', () 
       nextTideProvider,
     );
     expect(clearEvents19.some((e) => e.type === 'quench_cone')).toBe(true);
+    expect(clearEvents19.filter((e) => e.type === 'fire')).toHaveLength(0);
+    expect(tide19State.turret.shotsFired).toBe(shotsFiredBefore19);
+    expect(tide19State.projectiles).toHaveLength(0);
     expect(clearEvents19.some((e) => e.type === 'tide_clear' && e.tide === 19)).toBe(true);
     expect(clearEvents19.some((e) => e.type === 'run_end')).toBe(false);
     expect(tide19State.phase).toBe('intermission');
@@ -320,5 +329,237 @@ describe('T20 victory settlement after quench discharge boss kill (R3.2-B)', () 
     }
     expect(tide19State.phase).toBe('combat');
     expect(tide19State.tide).toBe(20);
+  });
+
+  it('[P1-1a] prevents non-final T10 1-HP #16 false defeat when quench_discharge_cone kills the last enemy', () => {
+    const idleInput: SimInput = { aimX: TURRET_X, aimY: 200, holdFire: false };
+    const provider = makeClearedAfterDirectSpawnProvider(10);
+    const state = createSimState(93205, {
+      totalTides: 20,
+      maxHp: 100,
+      enableUpgrades: true,
+      includeExpansionCards: true,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        maxHeat: 100,
+        // At Tier 0 (0.45x heatPerShotMult), 70 * 0.45 = 31.5 heat;
+        // after quench vents 28 heat from 98 -> 70, a phantom shot would hit 100 and trigger lethal #16 self-burn.
+        heatPerShot: 70,
+        coolRate: 0,
+      },
+      tideProvider: provider,
+    });
+
+    beginTide(state, 10, [], provider);
+    expect(applyUpgradeCard(state, 'chassis-quench-discharge')).toBe(true);
+    expect(applyUpgradeCard(state, 'survival-emergency-purge-shield')).toBe(true);
+    expect(state.cardMods.hasManualVentBarrier).toBe(true);
+    expect(state.cardMods.ventBarrierOverheatSelfDamage).toBeGreaterThan(0);
+
+    state.hp = 1;
+    state.turret.throttleTier = 1;
+    state.turret.heat = 98;
+    state.turret.fireCooldown = 0;
+    const shotsFiredBefore = state.turret.shotsFired;
+
+    const target = spawnAsherFromSpec(
+      state,
+      makeDataAsherSpec('cinder-dart', 10),
+      TURRET_X,
+      [],
+      TURRET_Y - 180,
+    );
+    target.hp = 1;
+    target.shield = 0;
+    target.speed = 0;
+
+    const events = stepSim(
+      state,
+      { aimX: target.x, aimY: target.y, holdFire: true, throttleDelta: -1 },
+      provider,
+    );
+
+    expect(events.some((e) => e.type === 'quench_cone')).toBe(true);
+    expect(events.filter((e) => e.type === 'fire')).toHaveLength(0);
+    expect(events.filter((e) => e.type === 'overheat')).toHaveLength(0);
+    expect(events.filter((e) => e.type === 'turret_hit')).toHaveLength(0);
+    expect(events.filter((e) => e.type === 'run_end')).toHaveLength(0);
+    expect(events.some((e) => e.type === 'tide_clear' && e.tide === 10)).toBe(true);
+
+    expect(state.phase).toBe('intermission');
+    expect(state.phase).not.toBe('defeat');
+    expect(state.hp).toBe(1 + DEFAULT_TIDE_CLEAR_REPAIR);
+    expect(state.turret.overheated).toBe(false);
+    expect(state.turret.shotsFired).toBe(shotsFiredBefore);
+    expect(state.projectiles).toHaveLength(0);
+    expect(state.tideState.breachedInTide).toBe(0);
+    expect(state.tideState.hullLossInTide).toBe(0);
+
+    for (let t = 0; t < 20 && state.phase === 'intermission'; t += 1) {
+      stepSim(state, idleInput, provider);
+    }
+    expect(state.phase).toBe('upgrade');
+    expect(state.upgradeChoices.length).toBeGreaterThan(0);
+  });
+
+  it('[P1-1b] preserves full-HP T10 tide-blood-surge cleanClear wager when quench_discharge_cone clears the wave', () => {
+    const idleInput: SimInput = { aimX: TURRET_X, aimY: 200, holdFire: false };
+    const provider = makeClearedAfterDirectSpawnProvider(10);
+    // maxHp: 50 -> 8% cleanClear tolerance is 4 HP; a phantom #16 overheat self-burn (5 HP) would break cleanClear.
+    const state = createSimState(93206, {
+      totalTides: 20,
+      maxHp: 50,
+      enableUpgrades: true,
+      includeExpansionCards: true,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        maxHeat: 100,
+        heatPerShot: 70,
+        coolRate: 0,
+      },
+      tideProvider: provider,
+    });
+
+    beginTide(state, 10, [], provider);
+    expect(applyUpgradeCard(state, 'chassis-quench-discharge')).toBe(true);
+    expect(applyUpgradeCard(state, 'survival-emergency-purge-shield')).toBe(true);
+    expect(applyUpgradeCard(state, 'tide-blood-surge')).toBe(true);
+
+    state.hp = 50;
+    state.turret.throttleTier = 1;
+    state.turret.heat = 98;
+    state.turret.fireCooldown = 0;
+    const shotsFiredBefore = state.turret.shotsFired;
+
+    const target = spawnAsherFromSpec(
+      state,
+      makeDataAsherSpec('cinder-dart', 10),
+      TURRET_X,
+      [],
+      TURRET_Y - 180,
+    );
+    target.hp = 1;
+    target.shield = 0;
+    target.speed = 0;
+
+    const events = stepSim(
+      state,
+      { aimX: target.x, aimY: target.y, holdFire: true, throttleDelta: -1 },
+      provider,
+    );
+
+    expect(events.some((e) => e.type === 'quench_cone')).toBe(true);
+    expect(events.filter((e) => e.type === 'fire')).toHaveLength(0);
+    expect(events.filter((e) => e.type === 'overheat')).toHaveLength(0);
+    expect(events.filter((e) => e.type === 'turret_hit')).toHaveLength(0);
+    expect(events.some((e) => e.type === 'tide_clear' && e.tide === 10)).toBe(true);
+
+    expect(state.phase).toBe('intermission');
+    expect(state.hp).toBe(50);
+    expect(state.turret.overheated).toBe(false);
+    expect(state.turret.shotsFired).toBe(shotsFiredBefore);
+    expect(state.projectiles).toHaveLength(0);
+    expect(state.tideState.breachedInTide).toBe(0);
+    expect(state.tideState.hullLossInTide).toBe(0);
+
+    // tide-blood-surge cleanClear rewards must be awarded
+    expect(state.cardMods.activeTideDamageBonus).toBeCloseTo(
+      state.cardMods.cleanClearDamageBonus,
+      6,
+    );
+    expect(state.cardMods.activeTideDamageBonus).toBeGreaterThan(0);
+    expect(state.cardMods.activeTideArmorShredBonus).toBeCloseTo(
+      state.cardMods.cleanClearArmorShredBonus,
+      6,
+    );
+    expect(state.cardMods.activeTideArmorShredBonus).toBeGreaterThan(0);
+    expect(state.cardMods.pendingDraftChoicesCount).toBe(
+      3 + state.cardMods.cleanClearExtraDraftChoices,
+    );
+
+    for (let t = 0; t < 20 && state.phase === 'intermission'; t += 1) {
+      stepSim(state, idleInput, provider);
+    }
+    expect(state.phase).toBe('upgrade');
+    expect(state.upgradeChoices.length).toBe(3 + state.cardMods.cleanClearExtraDraftChoices);
+  });
+
+  it('[P1-1c] prevents non-final T10 1-HP #16 false defeat when stepBurnZones kills the last enemy with holdFire: true', () => {
+    const idleInput: SimInput = { aimX: TURRET_X, aimY: 200, holdFire: false };
+    const provider = makeClearedAfterDirectSpawnProvider(10);
+    const state = createSimState(93207, {
+      totalTides: 20,
+      maxHp: 100,
+      enableUpgrades: true,
+      includeExpansionCards: true,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        maxHeat: 100,
+        heatPerShot: 25,
+        coolRate: 0,
+      },
+      tideProvider: provider,
+    });
+
+    beginTide(state, 10, [], provider);
+    expect(applyUpgradeCard(state, 'survival-emergency-purge-shield')).toBe(true);
+    expect(state.cardMods.hasManualVentBarrier).toBe(true);
+    expect(state.cardMods.ventBarrierOverheatSelfDamage).toBeGreaterThan(0);
+
+    state.hp = 1;
+    state.turret.throttleTier = 1;
+    state.turret.heat = 90;
+    state.turret.fireCooldown = 0;
+    const shotsFiredBefore = state.turret.shotsFired;
+
+    const target = spawnAsherFromSpec(
+      state,
+      makeDataAsherSpec('cinder-dart', 10),
+      TURRET_X,
+      [],
+      TURRET_Y - 180,
+    );
+    target.hp = 1;
+    target.shield = 0;
+    target.speed = 0;
+
+    state.burnZones.push({
+      id: 1,
+      x: target.x,
+      y: target.y,
+      radius: 80,
+      dps: 600,
+      remainingTicks: 30,
+      maxTicks: 30,
+      createdAtTick: state.tick,
+    });
+
+    const events = stepSim(
+      state,
+      { aimX: target.x, aimY: target.y, holdFire: true },
+      provider,
+    );
+
+    expect(events.some((e) => e.type === 'kill')).toBe(true);
+    expect(events.filter((e) => e.type === 'fire')).toHaveLength(0);
+    expect(events.filter((e) => e.type === 'overheat')).toHaveLength(0);
+    expect(events.filter((e) => e.type === 'turret_hit')).toHaveLength(0);
+    expect(events.filter((e) => e.type === 'run_end')).toHaveLength(0);
+    expect(events.some((e) => e.type === 'tide_clear' && e.tide === 10)).toBe(true);
+
+    expect(state.phase).toBe('intermission');
+    expect(state.phase).not.toBe('defeat');
+    expect(state.hp).toBe(1 + DEFAULT_TIDE_CLEAR_REPAIR);
+    expect(state.turret.overheated).toBe(false);
+    expect(state.turret.shotsFired).toBe(shotsFiredBefore);
+    expect(state.projectiles).toHaveLength(0);
+    expect(state.tideState.breachedInTide).toBe(0);
+    expect(state.tideState.hullLossInTide).toBe(0);
+
+    for (let t = 0; t < 20 && state.phase === 'intermission'; t += 1) {
+      stepSim(state, idleInput, provider);
+    }
+    expect(state.phase).toBe('upgrade');
+    expect(state.upgradeChoices.length).toBeGreaterThan(0);
   });
 });

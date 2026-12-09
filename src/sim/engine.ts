@@ -1300,8 +1300,6 @@ function hasHitId(hitIds: readonly number[], id: number): boolean {
   return false;
 }
 
-const cardPoolRegistry = new WeakMap<SimState, readonly AnyUpgradeCardDef[]>();
-
 function computeSplitProjectileMods(
   state: SimState,
   cardPoolOverride?: readonly AnyUpgradeCardDef[],
@@ -1311,8 +1309,7 @@ function computeSplitProjectileMods(
   if (state.appliedUpgrades.length === 0) {
     return splitProjModsScratch;
   }
-  const primaryPool =
-    cardPoolOverride ?? cardPoolRegistry.get(state) ?? resolveRegisteredCardPool(state);
+  const primaryPool = resolveRegisteredCardPool(state, cardPoolOverride);
   let damageMult = 1;
   let blastRadiusMult = 1;
   for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
@@ -1356,8 +1353,7 @@ export function getEffectiveTurretBlastRadius(
   if (baseBlastRadius <= 0 || state.appliedUpgrades.length === 0) {
     return baseBlastRadius;
   }
-  const primaryPool =
-    cardPoolOverride ?? cardPoolRegistry.get(state) ?? resolveRegisteredCardPool(state);
+  const primaryPool = resolveRegisteredCardPool(state, cardPoolOverride);
   let blastRadiusMult = 1;
   for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
     const cardId = state.appliedUpgrades[i]!;
@@ -4716,17 +4712,25 @@ function stepTurret(
   input: SimInput,
   events: SimEvent[],
   cardPoolOverride?: readonly AnyUpgradeCardDef[],
+  hadEntitiesAtTickStart = false,
 ): void {
   const turret = state.turret;
   const spec = turret.spec;
   const overheatedBeforeThrottle = turret.overheated;
   const hadEntitiesBeforeThrottle =
     state.ashers.length > 0 || state.tideState.pendingSpawns.length > 0;
+  const hadEntitiesBeforeTurret = hadEntitiesAtTickStart || hadEntitiesBeforeThrottle;
   updateTurretThrottle(state, input, events);
-  if (isStepTurretHalted(state, hadEntitiesBeforeThrottle)) {
+  if (isStepTurretHalted(state, hadEntitiesBeforeTurret)) {
     return;
   }
-  const wantsFire = state.phase === 'combat' && input.holdFire !== false;
+  const tideClearedBeforeFire =
+    hadEntitiesBeforeTurret &&
+    state.phase === 'combat' &&
+    state.hp > 0 &&
+    state.ashers.length === 0 &&
+    state.tideState.pendingSpawns.length === 0;
+  const wantsFire = state.phase === 'combat' && input.holdFire !== false && !tideClearedBeforeFire;
 
   if (turret.fireCooldown > 0) {
     turret.fireCooldown -= FIXED_DT;
@@ -4741,7 +4745,7 @@ function stepTurret(
   if (wantsFire && !turret.overheated) {
     let shots = 0;
     while (
-      !isStepTurretHalted(state, hadEntitiesBeforeThrottle) &&
+      !isStepTurretHalted(state, hadEntitiesBeforeTurret) &&
       state.phase === 'combat' &&
       turret.fireCooldown <= FIRE_COOLDOWN_EPS &&
       !turret.overheated &&
@@ -4752,7 +4756,7 @@ function stepTurret(
       shots += 1;
     }
   }
-  if (isStepTurretHalted(state, hadEntitiesBeforeThrottle)) {
+  if (isStepTurretHalted(state, hadEntitiesBeforeTurret)) {
     return;
   }
 
@@ -4930,15 +4934,17 @@ function stepTurret(
     }
   }
 
-  stepTurretPostFireExpansion(
-    state,
-    input,
-    firedThisTick,
-    wantsFire,
-    overheatedBeforeThrottle,
-    events,
-    DEFAULT_EXPANSION_CALLBACKS,
-  );
+  if (!tideClearedBeforeFire) {
+    stepTurretPostFireExpansion(
+      state,
+      input,
+      firedThisTick,
+      wantsFire,
+      overheatedBeforeThrottle,
+      events,
+      DEFAULT_EXPANSION_CALLBACKS,
+    );
+  }
 }
 
 function computeEffectiveSnareMult(
@@ -14222,7 +14228,6 @@ export function createSimState(
     effectiveUpgradeCards = ALL_IMPLEMENTED_UPGRADE_CARDS;
   }
   if (effectiveUpgradeCards !== undefined) {
-    cardPoolRegistry.set(state, effectiveUpgradeCards);
     registerUpgradeCards(state, effectiveUpgradeCards);
   }
   if (options.fieldTunings !== undefined) {
@@ -14496,7 +14501,7 @@ export function stepSim(
     }
     if (!finalizedEarlyVictory) {
       updateTurretAim(state, input);
-      stepTurret(state, input, events, cardPoolOverride);
+      stepTurret(state, input, events, cardPoolOverride, hadEntitiesAtTickStart);
       if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
         stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
         finalizedEarlyVictory = true;
