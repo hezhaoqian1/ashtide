@@ -80,6 +80,11 @@ export const FLARE_SKITTER_STEADY_HEX = 0xd99226;
 export const FLARE_SKITTER_FLASH_OUTER_HEX = 0xfba83c;
 export const FLARE_SKITTER_STEADY_EYE_HEX = 0xd99226;
 export const FLARE_SKITTER_FLASH_EYE_HEX = 0xfdba74;
+export const FLARE_SKITTER_POUNCE_PULSE_HZ = FLARE_SKITTER_CORE_PULSE_HZ;
+export const FLARE_SKITTER_POUNCE_STEADY_HEX = FLARE_SKITTER_STEADY_HEX;
+export const FLARE_SKITTER_POUNCE_FLASH_HEX = FLARE_SKITTER_FLASH_OUTER_HEX;
+export const FLARE_SKITTER_POUNCE_BACKING_HEX = 0x0d1015;
+export const FLARE_SKITTER_POUNCE_BACKING_ALPHA = 0.84;
 
 export const CINDER_BROOD_PULSE_HZ = 1.6;
 export const CINDER_BROOD_HULL_FILL_HEX = 0x36243d;
@@ -188,6 +193,17 @@ function buildUnitCircleTable(segments: number): Float32Array {
   return table;
 }
 
+function buildOpenArcUnitTable(startRad: number, endRad: number, segments: number): Float32Array {
+  const table = new Float32Array((segments + 1) * 2);
+  const span = endRad - startRad;
+  for (let i = 0; i <= segments; i += 1) {
+    const a = startRad + (span * i) / segments;
+    table[i * 2] = Math.cos(a);
+    table[i * 2 + 1] = Math.sin(a);
+  }
+  return table;
+}
+
 /**
  * Computes unit-length (miter-scaled at corners) outward normals pointing toward the advancing
  * front (+y) for a left-to-right polyline in radius-normalized coordinates.
@@ -275,6 +291,20 @@ const SHATTER_RING_UNIT_16 = buildUnitCircleTable(16);
 const BULWARK_CIRCLE_UNIT_24 = buildUnitCircleTable(24);
 const CORE_DISK_UNIT_8 = buildUnitCircleTable(8);
 const HEX_UNIT_6 = buildUnitCircleTable(6);
+// 8-segment lower-prow outer warning arc tables for #10 flare-skitter near-detonation (y >= 600):
+// backing [+5°, +175°] cleanly cradles foreground [+8°, +172°] with >= 1px end-cap & radial dark contour
+// while staying strictly below all 4 bilateral upper-shoulder elite affix sigils (y <= cy - 0.52r),
+// all 4 top protection crowns, overhead HP bar, hull dark backing, pincers & eyes (0 2D SAT overlap).
+const FLARE_SKITTER_POUNCE_BACK_ARC_9 = buildOpenArcUnitTable(
+  (5 * Math.PI) / 180,
+  (175 * Math.PI) / 180,
+  8,
+);
+const FLARE_SKITTER_POUNCE_FG_ARC_9 = buildOpenArcUnitTable(
+  (8 * Math.PI) / 180,
+  (172 * Math.PI) / 180,
+  8,
+);
 const POLY_SCRATCH = new Float64Array(16);
 const SHARD_TRIG_SCRATCH = new Float64Array(SHIELD_SHATTER_SHARD_COUNT * 2);
 const CANVAS_CLIP_BUF_A = new Float64Array(64);
@@ -1998,6 +2028,217 @@ function drawRingFast(
   return true;
 }
 
+function drawOpenArcFast(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  table: Float32Array,
+  width: number,
+  color: number,
+  alpha: number,
+  clipBounds?: TurretClipBounds,
+  skipFillStyle = false,
+): boolean {
+  const count = table.length >> 1;
+  if (
+    count < 2 ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(width) ||
+    width <= 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0
+  ) {
+    return false;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return false;
+  }
+  const halfW = width * 0.5;
+  const innerR = Math.max(0.5, r - halfW);
+  const outerR = r + halfW;
+  if (isFastTriangleGraphics(g)) {
+    let useClip = false;
+    let minX = 0;
+    let maxX = 0;
+    let minY = 0;
+    let maxY = 0;
+    if (clipBounds !== undefined) {
+      minX = clipBounds.minX;
+      maxX = clipBounds.maxX;
+      minY = clipBounds.minY;
+      maxY = clipBounds.maxY;
+      if (
+        cx + outerR <= minX ||
+        cx - outerR >= maxX ||
+        cy + outerR <= minY ||
+        cy - outerR >= maxY
+      ) {
+        return false;
+      }
+      useClip =
+        cx - outerR < minX || cx + outerR > maxX || cy - outerR < minY || cy + outerR > maxY;
+    }
+    let prevInX = cx + table[0]! * innerR;
+    let prevInY = cy + table[1]! * innerR;
+    let prevOutX = cx + table[0]! * outerR;
+    let prevOutY = cy + table[1]! * outerR;
+    if (useClip) {
+      let styled = skipFillStyle;
+      let drewAny = false;
+      for (let i = 1; i < count; i += 1) {
+        const ux = table[i * 2]!;
+        const uy = table[i * 2 + 1]!;
+        const inX = cx + ux * innerR;
+        const inY = cy + uy * innerR;
+        const outX = cx + ux * outerR;
+        const outY = cy + uy * outerR;
+        const qMinX = Math.min(prevInX, prevOutX, outX, inX);
+        const qMaxX = Math.max(prevInX, prevOutX, outX, inX);
+        const qMinY = Math.min(prevInY, prevOutY, outY, inY);
+        const qMaxY = Math.max(prevInY, prevOutY, outY, inY);
+        if (qMaxX > minX && qMinX < maxX && qMaxY > minY && qMinY < maxY) {
+          if (!styled) {
+            g.fillStyle(color, alpha);
+            styled = true;
+          }
+          fillClippedTriangle(
+            g,
+            prevInX,
+            prevInY,
+            prevOutX,
+            prevOutY,
+            outX,
+            outY,
+            minX,
+            maxX,
+            minY,
+            maxY,
+          );
+          fillClippedTriangle(
+            g,
+            prevInX,
+            prevInY,
+            outX,
+            outY,
+            inX,
+            inY,
+            minX,
+            maxX,
+            minY,
+            maxY,
+          );
+          drewAny = true;
+        }
+        prevInX = inX;
+        prevInY = inY;
+        prevOutX = outX;
+        prevOutY = outY;
+      }
+      return drewAny;
+    }
+    if (!skipFillStyle) {
+      g.fillStyle(color, alpha);
+    }
+    for (let i = 1; i < count; i += 1) {
+      const ux = table[i * 2]!;
+      const uy = table[i * 2 + 1]!;
+      const inX = cx + ux * innerR;
+      const inY = cy + uy * innerR;
+      const outX = cx + ux * outerR;
+      const outY = cy + uy * outerR;
+      g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
+      g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+      prevInX = inX;
+      prevInY = inY;
+      prevOutX = outX;
+      prevOutY = outY;
+    }
+    return true;
+  }
+  if (clipBounds !== undefined) {
+    const minX = clipBounds.minX;
+    const maxX = clipBounds.maxX;
+    const minY = clipBounds.minY;
+    const maxY = clipBounds.maxY;
+    if (cx + outerR <= minX || cx - outerR >= maxX || cy + outerR <= minY || cy - outerR >= maxY) {
+      return false;
+    }
+    let prevInX = cx + table[0]! * innerR;
+    let prevInY = cy + table[1]! * innerR;
+    let prevOutX = cx + table[0]! * outerR;
+    let prevOutY = cy + table[1]! * outerR;
+    let styled = skipFillStyle;
+    let drewAny = false;
+    for (let i = 1; i < count; i += 1) {
+      const ux = table[i * 2]!;
+      const uy = table[i * 2 + 1]!;
+      const inX = cx + ux * innerR;
+      const inY = cy + uy * innerR;
+      const outX = cx + ux * outerR;
+      const outY = cy + uy * outerR;
+      if (
+        fillClippedStyledQuadCanvas2D(
+          g,
+          prevInX,
+          prevInY,
+          prevOutX,
+          prevOutY,
+          outX,
+          outY,
+          inX,
+          inY,
+          minX,
+          maxX,
+          minY,
+          maxY,
+          color,
+          alpha,
+          styled,
+        )
+      ) {
+        styled = true;
+        drewAny = true;
+      }
+      prevInX = inX;
+      prevInY = inY;
+      prevOutX = outX;
+      prevOutY = outY;
+    }
+    return drewAny;
+  }
+  let prevInX = cx + table[0]! * innerR;
+  let prevInY = cy + table[1]! * innerR;
+  let prevOutX = cx + table[0]! * outerR;
+  let prevOutY = cy + table[1]! * outerR;
+  if (!skipFillStyle) {
+    g.fillStyle(color, alpha);
+  }
+  for (let i = 1; i < count; i += 1) {
+    const ux = table[i * 2]!;
+    const uy = table[i * 2 + 1]!;
+    const inX = cx + ux * innerR;
+    const inY = cy + uy * innerR;
+    const outX = cx + ux * outerR;
+    const outY = cy + uy * outerR;
+    g.beginPath();
+    g.moveTo(prevInX, prevInY);
+    g.lineTo(prevOutX, prevOutY);
+    g.lineTo(outX, outY);
+    g.lineTo(inX, inY);
+    g.closePath?.();
+    g.fillPath?.();
+    prevInX = inX;
+    prevInY = inY;
+    prevOutX = outX;
+    prevOutY = outY;
+  }
+  return true;
+}
+
 function fillDiskFast(
   g: AshlingVisualGraphicsLike,
   cx: number,
@@ -3342,7 +3583,7 @@ export class AshlingShieldShatterPool {
     }
   }
 
-  public reset(): void {
+  public reset(preserveCooldown = false): void {
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       slot.active = false;
@@ -3352,7 +3593,10 @@ export class AshlingShieldShatterPool {
       slot.spawnSeq = 0;
     }
     this.activeCount = 0;
-    this.brightCooldownMs = 0;
+    this.brightCooldownMs =
+      preserveCooldown && Number.isFinite(this.brightCooldownMs) && this.brightCooldownMs > 0
+        ? Math.min(this.brightCooldownMs, ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS)
+        : 0;
   }
 
   /**
@@ -4188,7 +4432,7 @@ export class AshlingAuraCollapsePool {
     }
   }
 
-  public reset(): void {
+  public reset(preserveCooldown = false): void {
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       slot.active = false;
@@ -4197,7 +4441,10 @@ export class AshlingAuraCollapsePool {
       slot.spawnSeq = 0;
     }
     this.activeCount = 0;
-    this.brightCooldownMs = 0;
+    this.brightCooldownMs =
+      preserveCooldown && Number.isFinite(this.brightCooldownMs) && this.brightCooldownMs > 0
+        ? Math.min(this.brightCooldownMs, ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS)
+        : 0;
   }
 
   /**
@@ -4279,6 +4526,7 @@ export function drawFlareSkitterDetailOverlay(
   visualTimeMs: number,
   clipBounds?: TurretClipBounds,
   compactRearVent = false,
+  nearDetonation = false,
 ): void {
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
     return;
@@ -4287,7 +4535,9 @@ export function drawFlareSkitterDetailOverlay(
     if (hasInvalidClipBounds(clipBounds)) {
       return;
     }
-    const maxReach = Math.max(r * 1.25 + 2.5, Math.max(4.0, r * 0.42) * 1.2 + 3.0);
+    const maxReach = nearDetonation
+      ? Math.max(r * 1.46 + 6.5, r + 6.5)
+      : Math.max(r * 1.25 + 2.5, Math.max(4.0, r * 0.42) * 1.2 + 3.0);
     if (
       cx + maxReach <= clipBounds.minX ||
       cx - maxReach >= clipBounds.maxX ||
@@ -4305,6 +4555,11 @@ export function drawFlareSkitterDetailOverlay(
     effFlash,
     visualTimeMs,
   );
+  const safeTimeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  const pouncePulse01 =
+    nearDetonation && effFlash > 0
+      ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * FLARE_SKITTER_POUNCE_PULSE_HZ)
+      : 0;
   // Lift alphas cleanly & use warm golden-amber (0xd99226 -> 0xfba83c) so every glowing primitive clears
   // WCAG >= 3.01:1 over ALL 4 dark road surfaces (#1e2128, #25282f, #2c303a, #333845) PLUS 1x and 2x
   // #9 ash-warder peak teal aura (0.06 + 0.08 * effFlash), while staying time-invariant at Flash-OFF
@@ -4315,7 +4570,8 @@ export function drawFlareSkitterDetailOverlay(
     effFlash > 0
       ? lerpColorHex(FLARE_SKITTER_STEADY_HEX, FLARE_SKITTER_FLASH_OUTER_HEX, effFlash)
       : FLARE_SKITTER_STEADY_HEX;
-  const ventAlpha = clamp(0.86 + 0.14 * effFlash, 0.86, 1);
+  const pounceRingAlpha = clamp(0.9 + (0.04 + 0.03 * pouncePulse01) * effFlash, 0.9, 0.97);
+  const ventAlpha = nearDetonation ? pounceRingAlpha : clamp(0.86 + 0.14 * effFlash, 0.86, 1);
   const tipAlpha = clamp(0.88 + 0.12 * effFlash, 0.88, 1);
 
   // 1. Dorsal ribbed dark carapace brackets framing the bulbous powder sac (4 tris + clipped rib seams)
@@ -4355,10 +4611,18 @@ export function drawFlareSkitterDetailOverlay(
   // 2. Short rear tail ignition vent strictly at y < cy - 0.72r (0-tri dark backing + housing + 2-tri vent)
   // [AUD2-C2-01] When an active Bulwark / Law-2 top protection crown sits above the dorsal edge (`compactRearVent`),
   // tuck the ignition vent & its dark backing cleanly inside cy - r * 0.98 - 1.25 so it clears the crown inner arc with 0 SAT overlap.
+  // [Commit 35U] When `nearDetonation` (y >= 600) and `!compactRearVent`, elongate the incandescent gold tail fuse flame
+  // up to `cy - r - 4.50` (backing <= `cy - r - 5.90`, strictly clearing overhead HP bar `cy - r - 7.50` by >= 1.60px across all r).
+  const normalVentTipY = cy - r * (1.02 + 0.08 * effFlash);
+  const pounceFuseTipY = cy - r - (3.6 + 0.6 * effFlash + 0.3 * pouncePulse01 * effFlash);
   const ventTipY = compactRearVent
     ? cy - r * (0.94 + 0.04 * effFlash)
-    : cy - r * (1.02 + 0.08 * effFlash);
-  const ventBackTopPad = compactRearVent ? 1.25 : 1.6;
+    : nearDetonation
+      ? Math.min(normalVentTipY, pounceFuseTipY)
+      : normalVentTipY;
+  const ventBackTopPad = compactRearVent ? 1.25 : nearDetonation ? 1.4 : 1.6;
+  const ventTipHalfW = nearDetonation && !compactRearVent ? r * 0.11 : r * 0.14;
+  const ventBaseHalfW = nearDetonation && !compactRearVent ? r * 0.24 : r * 0.22;
   g.fillStyle(0x0d1015, 0.84);
   fillClippedRectFast(
     g,
@@ -4373,13 +4637,13 @@ export function drawFlareSkitterDetailOverlay(
   g.fillStyle(amberAccentColor, ventAlpha);
   fillQuadFast(
     g,
-    cx - r * 0.14,
+    cx - ventTipHalfW,
     ventTipY,
-    cx + r * 0.14,
+    cx + ventTipHalfW,
     ventTipY,
-    cx + r * 0.22,
+    cx + ventBaseHalfW,
     cy - r * 0.74,
-    cx - r * 0.22,
+    cx - ventBaseHalfW,
     cy - r * 0.74,
     clipBounds,
   );
@@ -4504,6 +4768,37 @@ export function drawFlareSkitterDetailOverlay(
     sacCy,
     clipBounds,
   );
+
+  // 5. [Commit 35U] Near-detonation (y >= 600) outer high-contrast lower-prow warning arc:
+  //    Pass-1 dark contour backing (0x0d1015 @ 0.84, w=3.4, [+5°, +175°]) + Pass-2 incandescent amber-gold arc
+  //    (0xd99226 -> 0xfba83c @ pounceRingAlpha, w=1.6, [+8°, +172°], 1.8 Hz gentle pulse |ΔL| <= 0.04,
+  //    Flash-OFF steady #D99226 rawL <= 0.55, WCAG >= 5.2:1 across 5 surfaces x 8 Flash tiers, 0 strokePath,
+  //    0 redundant fillStyle, 0 2D SAT overlap vs eyes / HP bar / 4 crowns / E3 surge / scorch-wake / hull).
+  if (nearDetonation) {
+    const pounceArcR = r * 1.46 + 4.0 + 0.45 * pouncePulse01 * effFlash;
+    drawOpenArcFast(
+      g,
+      cx,
+      cy,
+      pounceArcR,
+      FLARE_SKITTER_POUNCE_BACK_ARC_9,
+      3.4,
+      FLARE_SKITTER_POUNCE_BACKING_HEX,
+      FLARE_SKITTER_POUNCE_BACKING_ALPHA,
+      clipBounds,
+    );
+    drawOpenArcFast(
+      g,
+      cx,
+      cy,
+      pounceArcR,
+      FLARE_SKITTER_POUNCE_FG_ARC_9,
+      1.6,
+      amberAccentColor,
+      pounceRingAlpha,
+      clipBounds,
+    );
+  }
 }
 
 /**

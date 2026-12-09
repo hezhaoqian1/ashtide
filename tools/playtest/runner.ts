@@ -634,6 +634,12 @@ export interface EndPhaseHeapSnapshotResult {
 export interface EndPhaseHeapTracker {
   readonly hasAttempted: () => boolean;
   readonly recordAttempt: (snap: EndPhaseHeapSnapshotResult | null) => void;
+  /**
+   * Returns `true` only when no end-phase heap capture has been attempted yet.
+   * Note: in `executeIsolatedChromeRun`, `finalizeEndHeapBeforeGetResult` always runs before
+   * `window.__playtestGetResult()` and records an attempt if neither `end-phase-enter` nor the
+   * `'final'` screenshot did so, guaranteeing pre-serialization capture without post-result GC fallback.
+   */
   readonly shouldRunPostGetResultFallback: () => boolean;
   readonly getPreGcUsedMb: () => number | null;
   readonly getPreGcTotalMb: () => number | null;
@@ -1405,20 +1411,9 @@ async function executeIsolatedChromeRun(
       cdpPreGcEndUsedMb !== null
         ? { usedMb: cdpPreGcEndUsedMb, totalMb: cdpPreGcEndTotalMb }
         : await readCdpHeapMetricsMb(cdp);
-    if (cdpHeap.usedMb !== null && !endPhaseHeap.hasAttempted() && endPhaseHeap.getPostGcEndFrame() === null) {
-      const lastSample = cdpHeapTimeline[cdpHeapTimeline.length - 1];
-      if (!lastSample || lastSample.frame !== rawResult.renderedFrames) {
-        cdpHeapTimeline.push({
-          frame: rawResult.renderedFrames,
-          tide: rawResult.finalTide,
-          usedMb: cdpHeap.usedMb,
-        });
-      }
-    }
-    if (endPhaseHeap.shouldRunPostGetResultFallback()) {
-      const fallbackPostGcMb = await collectPostGcHeapMb(cdp);
-      endPhaseHeap.setFallbackPostGc(fallbackPostGcMb, rawResult.renderedFrames);
-    }
+    // [R53-6] `finalizeEndHeapBeforeGetResult` unconditionally captures & records an end-phase
+    // attempt before `window.__playtestGetResult()` whenever no earlier hook did, so
+    // `endPhaseHeap.hasAttempted()` is always true here and no post-result GC fallback runs.
     const cdpPostGcEndMb = endPhaseHeap.getPostGcEndMb();
     const cdpPostGcEndFrame = endPhaseHeap.getPostGcEndFrame();
     const cdpRetainedDeltaMb =

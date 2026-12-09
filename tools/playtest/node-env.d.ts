@@ -96,12 +96,16 @@ declare module 'node:crypto' {
 }
 
 declare module 'node:fs' {
+  export interface Stats {
+    isDirectory(): boolean;
+  }
   export function existsSync(path: string): boolean;
   export function mkdirSync(path: string, options?: { recursive?: boolean }): string | undefined;
   export function mkdtempSync(prefix: string): string;
   export function readdirSync(path: string): string[];
   export function readFileSync(path: string): Uint8Array;
   export function readFileSync(path: string, encoding: 'utf8'): string;
+  export function statSync(path: string): Stats;
   export function writeFileSync(path: string, data: string | Uint8Array, encoding?: 'utf8'): void;
   export function rmSync(
     path: string,

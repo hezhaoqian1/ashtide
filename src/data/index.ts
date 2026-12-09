@@ -67,6 +67,7 @@ export { FIELD_TUNINGS, FIELD_TUNING_BY_ID } from './tunings.ts';
 export {
   canDraftCard,
   hasBuildBurnSource,
+  hasBuildStatusSource,
   filterEligibleCards,
   generateDraftOffer,
   getTideDraftKind,

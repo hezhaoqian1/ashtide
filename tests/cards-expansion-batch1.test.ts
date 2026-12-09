@@ -701,7 +701,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
   it('#29 ballistics-guardrail-bankshot: unbanked 0.80x, 1 mirror bounce preserving hitIds +1 pierce +10% shred 1.25x range 1.12x dmg, max 1 bounce, upward slope anti-loop', () => {
     const eff = getExpansionEffect('ballistics-guardrail-bankshot', 'guardrail_bankshot_ricochet');
     const card = EXPANSION_CARD_BY_ID['ballistics-guardrail-bankshot']!;
-    expect(card.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'tidereel', 'ashrain']);
+    expect(card.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'tidereel', 'ashrain', 'mawbore']);
     expect(eff.bankedDamageMultiplier).toBe(1.01);
     expect(eff.bankedPierceBonus).toBe(1);
     expect(eff.bankedArmorShredBonus).toBe(0);
@@ -1265,7 +1265,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     keepCombatOpen(state);
     expect(applyUpgradeCard(state, 'survival-aegis-discharge')).toBe(true);
     expect(state.cardMods.ventBarrierHp).toBe(14);
-    expect(state.cardMods.ventBarrierMax).toBeGreaterThanOrEqual(eff.minMaxBarrier); // 48
+    expect(state.cardMods.ventBarrierMax).toBeGreaterThanOrEqual(eff.minMaxBarrier); // 36
 
     // Tier 2 empowered volley spends 4 shield (14 -> 10), gives full 1.32x dmg (NOT 0.95 * 1.32), +18% shred, +(15*0.75)/5 knockback per pellet
     const shotEvs = stepSim(state, { aimX: TURRET_X, aimY: 500, holdFire: true, throttleTier: 2 });
@@ -3195,7 +3195,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
 
   it('[Audit #3] #29 guardrail-bankshot & global anti-nuke guardrail: ashrain excluded, bounce resets piercedCount, ashlance native ramp capped at 6, mawbore falloff preserved, and stacked expansion mult soft-capped <= 5.5x (baseline untouched)', () => {
     const card29 = EXPANSION_CARD_BY_ID['ballistics-guardrail-bankshot']!;
-    expect(card29.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'tidereel', 'ashrain']);
+    expect(card29.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'tidereel', 'ashrain', 'mawbore']);
 
     // 1. commitGuardrailBounce resets piercedCount = 0 after pre-bounce pierces!
     const lanceOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
@@ -3265,7 +3265,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const mawOpts = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore);
     const mawBankSim = createSimState(10303, {
       ...mawOpts,
-      turretSpec: { ...mawOpts.turretSpec, projectileCount: 1, spreadRad: 0, heatSpreadRad: 0, critChance: 0, knockback: 0 },
+      turretSpec: { ...mawOpts.turretSpec, id: 'custom_falloff_turret', projectileCount: 1, spreadRad: 0, heatSpreadRad: 0, critChance: 0, knockback: 0 },
       enableUpgrades: false,
       tideProvider: makeEmptyTideProvider(),
       includeExpansionCards: true,
@@ -3303,7 +3303,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     // P2-2: Canonical mawbore distance falloff parity — banked shot hitting an arc_pylon at exact same (tx, ty) uses exact same falloff multiplier!
     const mawPylonBankSim = createSimState(10305, {
       ...mawOpts,
-      turretSpec: { ...mawOpts.turretSpec, projectileCount: 1, spreadRad: 0, heatSpreadRad: 0, critChance: 0, knockback: 0 },
+      turretSpec: { ...mawOpts.turretSpec, id: 'custom_falloff_turret', projectileCount: 1, spreadRad: 0, heatSpreadRad: 0, critChance: 0, knockback: 0 },
       enableUpgrades: false,
       tideProvider: makeEmptyTideProvider(),
       includeExpansionCards: true,
@@ -3769,9 +3769,9 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(pC.hp).toBe(5000);
   });
 
-  it('[Audit #7] #49 aegis-discharge: minMaxBarrier=48, 14 start shield, Tier 0 only 2-hit -> +4 shield (0.25s cd), Tier 1 no-forge & 0.92x unempowered, Tier 2/3 spend 6 shield for 0.40s/4-shot 1.32x/+18% shred/+15*0.75 kb window, and 1.22x unshielded', () => {
+  it('[Audit #7] #49 aegis-discharge: minMaxBarrier=36, 14 start shield, Tier 0 only 2-hit -> +4 shield (0.25s cd), Tier 1 no-forge & 0.92x unempowered, Tier 2/3 spend 6 shield for 0.40s/4-shot 1.32x/+18% shred/+15*0.75 kb window, and 1.22x unshielded', () => {
     const eff = getExpansionEffect('survival-aegis-discharge', 'aegis_shield_discharge');
-    expect(eff.minMaxBarrier).toBe(48);
+    expect(eff.minMaxBarrier).toBe(36);
     expect(eff.tideStartShield).toBe(14);
     expect(eff.hitsPerShieldRefill).toBe(2);
     expect(eff.shieldRefillAmount).toBe(4);
@@ -3795,7 +3795,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     });
     keepCombatOpen(sim);
     applyUpgradeCard(sim, 'survival-aegis-discharge');
-    expect(sim.cardMods.ventBarrierMax).toBe(48);
+    expect(sim.cardMods.ventBarrierMax).toBe(36);
     expect(sim.cardMods.ventBarrierHp).toBe(14);
 
     // 1. Tier 1 firing does NOT spend shield, does NOT forge shield, and deals 0.95x unempowered damage!
@@ -4136,7 +4136,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('baseDamageScale: 0.14');
     expect(doc).toContain('blastRadiusRoadUnits: 56');
     expect(doc).toContain('arcDamageRatio: 0.5');
-    expect(doc).toContain('minMaxBarrier: 48');
+    expect(doc).toContain('minMaxBarrier: 36');
     expect(doc).toContain('tideStartShield: 14');
     expect(doc).toContain('迫炮引爆焦区时不留新火区');
     expect(doc).toContain("excludedTurrets: ['cinderlob', 'ridgebreaker', 'mawbore']");
@@ -4507,7 +4507,7 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
     });
     keepCombatOpen(sim);
     applyUpgradeCard(sim, 'survival-aegis-discharge');
-    expect(sim.cardMods.ventBarrierMax).toBe(48);
+    expect(sim.cardMods.ventBarrierMax).toBe(36);
 
     // Pre-existing cross-tide barrier clamps at 24 (36 -> 24), mid barrier 20 (> 14) is preserved, and 10 (< 14) tops up to 14!
     sim.cardMods.ventBarrierHp = 36;
@@ -5149,7 +5149,7 @@ describe('Independent 6-Category Audit (77b3510f) Red-to-Green suite', () => {
     expect(overflowSim.hp).toBe(100);
     expect(overflowSim.cardMods.ventBarrierHp).toBe(0);
 
-    // 3. Cross-tide retention cap at 24 for #49+#16, #50+#16 (ventBarrierMax uses Math.max = 48 per main contract), and #49+#50
+    // 3. Cross-tide retention cap at 36 for #49+#16, #50+#16 (ventBarrierMax uses Math.max = 36 per R30-B1 contract), and 24 solo
     const aegisPurgeSim = createSimState(77502, {
       enableUpgrades: false,
       tideProvider: makeEmptyTideProvider(),
@@ -5158,7 +5158,7 @@ describe('Independent 6-Category Audit (77b3510f) Red-to-Green suite', () => {
     keepCombatOpen(aegisPurgeSim);
     expect(applyUpgradeCard(aegisPurgeSim, 'survival-emergency-purge-shield')).toBe(true);
     expect(applyUpgradeCard(aegisPurgeSim, 'survival-aegis-discharge')).toBe(true);
-    expect(aegisPurgeSim.cardMods.ventBarrierMax).toBe(48);
+    expect(aegisPurgeSim.cardMods.ventBarrierMax).toBe(36);
     aegisPurgeSim.cardMods.ventBarrierHp = 96;
     onBeginTideExpansion(aegisPurgeSim, []);
     expect(aegisPurgeSim.cardMods.ventBarrierHp).toBe(36);
@@ -5172,7 +5172,7 @@ describe('Independent 6-Category Audit (77b3510f) Red-to-Green suite', () => {
     bulwarkPurgeSim.tide = 2;
     expect(applyUpgradeCard(bulwarkPurgeSim, 'survival-emergency-purge-shield')).toBe(true);
     expect(applyUpgradeCard(bulwarkPurgeSim, 'survival-kinetic-bulwark-slam')).toBe(true);
-    expect(bulwarkPurgeSim.cardMods.ventBarrierMax).toBe(48);
+    expect(bulwarkPurgeSim.cardMods.ventBarrierMax).toBe(36);
     bulwarkPurgeSim.cardMods.ventBarrierHp = 96;
     onBeginTideExpansion(bulwarkPurgeSim, []);
     expect(bulwarkPurgeSim.cardMods.ventBarrierHp).toBe(36);

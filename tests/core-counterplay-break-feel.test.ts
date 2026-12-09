@@ -528,6 +528,7 @@ type SceneProbe = InstanceType<typeof MockSceneBase> & {
   closeArmoryResumeRun(fromPointerClick?: boolean): void;
   freezeEndPhaseVisuals(endPhase: 'victory' | 'defeat'): void;
   startNewRun(seed: number): void;
+  resetReticleCounterplayBreakState(preserveCooldown?: boolean): void;
   getBannerPlateBottomY(): number;
 };
 
@@ -1008,6 +1009,7 @@ describe('Core Tactile Feel Rank #5 — Diegetic Boss Counterplay-Break Reticle 
 
       // 1b. Live sim + scene Kind 2 (shield_tether with counterplayBreak === true -> Crystalline Cyan)
       s.startNewRun(9502);
+      s.reticleCounterplayBreakCooldownMs = 0;
       s.sim = makeCombatSim('ridgebreaker', 9502);
       const boss2 = makeVeilcasterBoss(902, TURRET_X, 240);
       const escort = makeTetherEscort(903, boss2.id, TURRET_X, 340, 25, 0);
@@ -1097,6 +1099,7 @@ describe('Core Tactile Feel Rank #5 — Diegetic Boss Counterplay-Break Reticle 
         ],
       ] as const) {
         s.startNewRun(9503);
+        s.reticleCounterplayBreakCooldownMs = 0;
         s.sim = makeCombatSim('ridgebreaker', 9503);
         s.consumeSimEvents(batch);
         expect(s.reticleCounterplayBreakKind, '1c: Kind 1 priority regardless of order').toBe(1);
@@ -1792,6 +1795,7 @@ describe('Core Tactile Feel Rank #5 — Diegetic Boss Counterplay-Break Reticle 
       // 6b. Sliding 1000ms window anti-strobe proof under relentless 16.67ms & 50ms break spam across 2500ms
       for (const stepMs of [fixedDtMs, 50] as const) {
         s.startNewRun(9551);
+        s.reticleCounterplayBreakCooldownMs = 0;
         s.sim = makeCombatSim('ridgebreaker', 9551);
         s.aimX = 270;
         s.aimY = 360;
@@ -1850,6 +1854,7 @@ describe('Core Tactile Feel Rank #5 — Diegetic Boss Counterplay-Break Reticle 
 
       // 6c. Mid-burst Kind 1 -> Kind 2 refresh while ALREADY visible keeps active without blink and keeps cooldown pinned at 340ms
       s.startNewRun(9552);
+      s.reticleCounterplayBreakCooldownMs = 0;
       s.sim = makeCombatSim('ridgebreaker', 9552);
       s.consumeSimEvents([makeBossAbilityEv('charge_interrupt', 'trigger')]);
       s.updateVisualEffects(80, 80, 0, 80);
@@ -1999,19 +2004,49 @@ describe('Core Tactile Feel Rank #5 — Diegetic Boss Counterplay-Break Reticle 
         expect(Number.isFinite(t.x2) && Number.isFinite(t.y2)).toBe(true);
       }
 
-      // 7c. Full lifecycle resets across all 5+ boundaries
+      // 7c. Full lifecycle resets across all 5+ boundaries:
+      // Live transitions clear active burst while preserving the 340ms anti-strobe refractory cooldown
+      // (raising active bursts to 340ms and preserving inactive remaining cooldown);
+      // direct resetReticleCounterplayBreakState() & shutdown zero every field including cooldown.
       for (const [label, resetAction] of [
         ['freezeEndPhaseVisuals(victory)', () => s.freezeEndPhaseVisuals('victory')],
         ['freezeEndPhaseVisuals(defeat)', () => s.freezeEndPhaseVisuals('defeat')],
         ['enterUpgradePhase', () => s.enterUpgradePhase()],
         ['startNewRun', () => s.startNewRun(9561)],
-        ['shutdown', () => scene.events.emit('shutdown')],
       ] as const) {
         s.reticleCounterplayBreakMs = 190;
         s.reticleCounterplayBreakKind = 2;
         s.reticleCounterplayBreakCooldownMs = 310;
         s.reticleCounterplayBreakVisualActive = true;
         resetAction();
+        expect(s.reticleCounterplayBreakMs, `${label} (active): ms reset to 0`).toBe(0);
+        expect(s.reticleCounterplayBreakKind, `${label} (active): kind reset to 0`).toBe(0);
+        expect(
+          s.reticleCounterplayBreakCooldownMs,
+          `${label} (active): refractory floored at 340ms`,
+        ).toBe(340);
+        expect(s.reticleCounterplayBreakVisualActive, `${label} (active): visualActive reset to false`).toBe(false);
+
+        s.reticleCounterplayBreakMs = 0;
+        s.reticleCounterplayBreakKind = 0;
+        s.reticleCounterplayBreakCooldownMs = 240;
+        s.reticleCounterplayBreakVisualActive = false;
+        resetAction();
+        expect(
+          s.reticleCounterplayBreakCooldownMs,
+          `${label} (inactive): remaining refractory preserved at 240ms`,
+        ).toBe(240);
+      }
+
+      for (const [label, hardResetAction] of [
+        ['resetReticleCounterplayBreakState()', () => s.resetReticleCounterplayBreakState()],
+        ['shutdown', () => scene.events.emit('shutdown')],
+      ] as const) {
+        s.reticleCounterplayBreakMs = 190;
+        s.reticleCounterplayBreakKind = 2;
+        s.reticleCounterplayBreakCooldownMs = 310;
+        s.reticleCounterplayBreakVisualActive = true;
+        hardResetAction();
         expect(s.reticleCounterplayBreakMs, `${label}: ms reset to 0`).toBe(0);
         expect(s.reticleCounterplayBreakKind, `${label}: kind reset to 0`).toBe(0);
         expect(s.reticleCounterplayBreakCooldownMs, `${label}: cooldown reset to 0`).toBe(0);

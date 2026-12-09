@@ -42,6 +42,7 @@ import {
   PHASE_FLASH_DURATION_MS,
   PHASE_FLASH_MAX_ALPHA,
 } from '../src/render/bossPresentation';
+import { DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS } from '../src/render/phaserDamageNumbers';
 import { DEFENSE_LINE_Y, ROAD_LEFT, ROAD_RIGHT, TICK_RATE, TOP_ENGAGE_Y } from '../src/sim/constants';
 import { hashSimState } from '../src/sim/hash';
 import { createSimState, stepSim } from '../src/sim/engine';
@@ -120,6 +121,7 @@ import {
   BOSS_RING_BACKING_ALPHA,
   BOSS_RING_BACKING_COLOR,
   BOSS_RING_BACKING_EXTRA_W,
+  COOLANT_BACKWASH_SWEEP_MS,
   computeAsherBarLayout,
   computeBossInterruptRecoilEchoY,
   computeBossInterruptRecoilTrailAlpha,
@@ -11308,14 +11310,14 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.updateVisualEffects(324, 324, 0);
       expect(internals.bossLawSweepBrightCooldownMs).toBe(0);
 
-      // startNewRun() clears all 4 fields cleanly
+      // [R68-P1-1] startNewRun() clears active sweep render state while preserving active anti-strobe cooldown
       internals.bossLawSweepMs = 300;
       internals.bossLawSweepBrightCooldownMs = 200;
       internals.bossLawSweepBright = true;
       internals.bossLawSweepLawKind = 3;
       s.startNewRun(12345);
       expect(internals.bossLawSweepMs).toBe(0);
-      expect(internals.bossLawSweepBrightCooldownMs).toBe(0);
+      expect(internals.bossLawSweepBrightCooldownMs).toBe(200);
       expect(internals.bossLawSweepBright).toBe(false);
       expect(internals.bossLawSweepLawKind).toBe(1);
 
@@ -23771,6 +23773,1446 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(highRushTerminusY < DEFENSE_LINE_Y - 0.5, 'y=692 slag-slowed terminus avoids false isWallDanger').toBe(
         true,
       );
+    });
+  });
+
+  describe('Commit #82B — Coolant-Backwash Sweep VFX', () => {
+    const TIERS_8 = [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1] as const;
+    const SWEEP_SURFACES = [
+      { name: 'asphalt(#25282f)', hex: BOSS_ASPHALT_HEX },
+      { name: 'burn(#bc8025)', hex: 0xbc8025 },
+      { name: 'flashWhite(#FFFDF7)', hex: 0xfffdf7 },
+    ] as const;
+
+    type RgbTriplet = readonly [number, number, number];
+    const unpackRgb = (hex: number): RgbTriplet => [
+      (hex >>> 16) & 0xff,
+      (hex >>> 8) & 0xff,
+      hex & 0xff,
+    ];
+    const blendFloatRgb = (fg: RgbTriplet, alpha: number, bg: RgbTriplet): RgbTriplet => {
+      const a = Math.max(0, Math.min(1, alpha));
+      return [
+        fg[0] * a + bg[0] * (1 - a),
+        fg[1] * a + bg[1] * (1 - a),
+        fg[2] * a + bg[2] * (1 - a),
+      ];
+    };
+    const lumRgb = (rgb: RgbTriplet): number =>
+      0.2126 * srgbChannelToLinear(rgb[0]) +
+      0.7152 * srgbChannelToLinear(rgb[1]) +
+      0.0722 * srgbChannelToLinear(rgb[2]);
+    const crRgb = (a: RgbTriplet, b: RgbTriplet): number => {
+      const la = lumRgb(a);
+      const lb = lumRgb(b);
+      return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    };
+
+    const assertSweepBackedContrast = (
+      label: string,
+      fgHex: number,
+      fgAlpha: number,
+      backHex: number,
+      backAlpha: number,
+    ): void => {
+      const fgRgb = unpackRgb(fgHex);
+      const backRgb = unpackRgb(backHex);
+      for (const surf of SWEEP_SURFACES) {
+        const surfRgb = unpackRgb(surf.hex);
+        const backed8 = blendOverBg(backHex, backAlpha, surf.hex);
+        const fgComp8 = blendOverBg(fgHex, fgAlpha, backed8);
+        const crFg8 = wcagContrastRatio(fgComp8, backed8);
+        const backedF = blendFloatRgb(backRgb, backAlpha, surfRgb);
+        const fgCompF = blendFloatRgb(fgRgb, fgAlpha, backedF);
+        const crFgF = crRgb(fgCompF, backedF);
+        expect(crFg8, `${label} 8-bit on ${surf.name}: fg-over-backing CR (${crFg8.toFixed(2)}) >= 3.5`).toBeGreaterThanOrEqual(3.5);
+        expect(crFgF, `${label} float on ${surf.name}: fg-over-backing CR (${crFgF.toFixed(2)}) >= 3.5`).toBeGreaterThanOrEqual(3.5);
+        if (surf.hex === 0xbc8025 || surf.hex === 0xfffdf7) {
+          const crBk8 = wcagContrastRatio(backed8, surf.hex);
+          const crBkF = crRgb(backedF, surfRgb);
+          expect(crBk8, `${label} 8-bit on ${surf.name}: backing-vs-surface CR (${crBk8.toFixed(2)}) >= 3.0`).toBeGreaterThanOrEqual(3.0);
+          expect(crBkF, `${label} float on ${surf.name}: backing-vs-surface CR (${crBkF.toFixed(2)}) >= 3.0`).toBeGreaterThanOrEqual(3.0);
+        }
+      }
+    };
+
+    interface SweepInternals {
+      coolantBackwashSweepTimerMs: number;
+      coolantBackwashSweepTotalMs: number;
+      coolantBackwashSweepBright: boolean;
+      coolantBackwashSweepBrightCooldownMs: number;
+      sceneBrightOpenedThisFrame: boolean;
+      hitImpactRingBrightCooldownMs: number;
+      sparkBrightCooldownMs: number;
+      bossBarBoundsApplied: boolean;
+      bossLawBadgeVisible: boolean;
+      prefersReducedMotion: boolean;
+      armoryOpen: boolean;
+      frameDamageNumberStrobeDtMs: number;
+      damageNumberPool: {
+        clear: () => void;
+        spawn: (opts: {
+          x: number;
+          y: number;
+          damage: number;
+          isCrit: boolean;
+          armorMitigated: boolean;
+          targetId: string;
+        }) => void;
+      };
+      damageNumberRenderer: {
+        clear: () => void;
+        openedBrightBurstThisFrame: boolean;
+        notifyExternalBrightBurst: (cooldownMs?: number) => void;
+      };
+      sweepCalloutLabel: AuditMockText;
+      sweepCalloutBossKind: string | null;
+      blastBands: Array<{ active: boolean }>;
+      resetExpansionFxPools: () => void;
+      resetTransientWorldFxPools: () => void;
+      enterBossIntroPhase: () => void;
+      openArmory: (inputLockMs?: number) => void;
+      renderCoolantBackwashSweep: (
+        g: unknown,
+        flashVisible: boolean,
+        flashIntensity: number,
+        bossBarActive?: boolean,
+      ) => void;
+      soundEngine: {
+        playHeatVent: (isKillVent?: boolean) => boolean;
+      };
+    }
+
+    const asSweepInternals = (s: SceneAccess): SweepInternals =>
+      s as unknown as SweepInternals;
+
+    const assertUnbackedDeltaLBelow = (
+      label: string,
+      fgHex: number,
+      fgAlpha: number,
+      maxDeltaL: number,
+    ): void => {
+      const fgRgb = unpackRgb(fgHex);
+      for (const surf of SWEEP_SURFACES) {
+        const surfRgb = unpackRgb(surf.hex);
+        const bgLum8 = relativeLuminance(surf.hex);
+        const bgLumF = lumRgb(surfRgb);
+        const comp8 = blendOverBg(fgHex, fgAlpha, surf.hex);
+        const compF = blendFloatRgb(fgRgb, fgAlpha, surfRgb);
+        const dL8 = Math.abs(relativeLuminance(comp8) - bgLum8);
+        const dLF = Math.abs(lumRgb(compF) - bgLumF);
+        expect(dL8, `${label} 8-bit on ${surf.name}: |ΔL| (${dL8.toFixed(5)}) < ${maxDeltaL}`).toBeLessThan(maxDeltaL);
+        expect(dLF, `${label} float on ${surf.name}: |ΔL| (${dLF.toFixed(5)}) < ${maxDeltaL}`).toBeLessThan(maxDeltaL);
+      }
+    };
+
+    const maxBurstCountIn1000MsWindow = (timestampsMs: readonly number[]): number => {
+      let best = 0;
+      for (let i = 0; i < timestampsMs.length; i += 1) {
+        const start = timestampsMs[i]!;
+        let count = 0;
+        for (let j = i; j < timestampsMs.length; j += 1) {
+          if (timestampsMs[j]! - start < 1000) {
+            count += 1;
+          }
+        }
+        if (count > best) best = count;
+      }
+      return best;
+    };
+
+    it('1. triggers strictly on heat_flare trigger with counterplayBreak=true (preserving #79A callouts, playHeatVent(true), 3 rings & 8 sparks) and NEVER on counterplayBreak!=true or telegraph', () => {
+      expect(COOLANT_BACKWASH_SWEEP_MS).toBe(420);
+
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = asSweepInternals(s);
+      expect(internals.coolantBackwashSweepTimerMs).toBe(0);
+      expect(internals.coolantBackwashSweepTotalMs).toBe(0);
+
+      // 1A. Rejected events MUST NOT arm coolantBackwashSweepTimerMs / coolantBackwashSweepTotalMs
+      const ironBoss = makeIronspineAsher({ id: 8201, formIndex: 2, x: 270, y: 280 });
+      s.sim.phase = 'combat';
+      s.sim.tide = 5;
+      s.sim.ashers = [ironBoss];
+
+      const rejectedEvents: readonly SimEvent[] = [
+        {
+          type: 'boss_ability',
+          tick: 2400,
+          targetId: ironBoss.id,
+          kind: ironBoss.kind,
+          abilityKind: 'heat_flare',
+          phase: 'telegraph',
+          x: ironBoss.x,
+          y: ironBoss.y,
+          value: 45,
+          counterplayBreak: true,
+        } as SimEvent,
+        {
+          type: 'boss_ability',
+          tick: 2401,
+          targetId: ironBoss.id,
+          kind: ironBoss.kind,
+          abilityKind: 'heat_flare',
+          phase: 'trigger',
+          x: ironBoss.x,
+          y: ironBoss.y,
+          value: 16,
+          counterplayBreak: false,
+        } as SimEvent,
+        {
+          type: 'boss_ability',
+          tick: 2402,
+          targetId: ironBoss.id,
+          kind: ironBoss.kind,
+          abilityKind: 'heat_flare',
+          phase: 'trigger',
+          x: ironBoss.x,
+          y: ironBoss.y,
+          value: 16,
+        } as SimEvent,
+        {
+          type: 'boss_ability',
+          tick: 2403,
+          targetId: ironBoss.id,
+          kind: ironBoss.kind,
+          abilityKind: 'shield_tether',
+          phase: 'trigger',
+          x: ironBoss.x,
+          y: ironBoss.y,
+          value: 0,
+          counterplayBreak: true,
+        } as SimEvent,
+      ];
+
+      for (const ev of rejectedEvents) {
+        internals.coolantBackwashSweepTimerMs = 0;
+        internals.coolantBackwashSweepTotalMs = 0;
+        s.consumeSimEvents([ev]);
+        expect(
+          internals.coolantBackwashSweepTimerMs,
+          `rejected ${ev.type === 'boss_ability' ? `${ev.abilityKind}/${ev.phase}/cb=${String(ev.counterplayBreak)}` : ev.type}: timer stays 0`,
+        ).toBe(0);
+        expect(internals.coolantBackwashSweepTotalMs).toBe(0);
+      }
+
+      // 1B. Positive trigger on heat_flare phase='trigger' & counterplayBreak=true arms 420ms sweep
+      //     AND preserves 100% of #79A feedback ('停火泄压 -12'/'-8', playHeatVent(true), 3 cyan rings, 8 upward sparks, 0 scorch blastBand)
+      const positiveCases = [
+        {
+          label: 'T5 Ironspine P2 (-12)',
+          tide: 5,
+          boss: makeIronspineAsher({ id: 8210, formIndex: 2, x: 270, y: 280 }),
+          expectedCallout: '停火泄压 -12',
+        },
+        {
+          label: 'T20 Ashencrown P1 (-8)',
+          tide: 20,
+          boss: makeAshencrownAsher({ id: 8211, formIndex: 1, x: 270, y: 280 }),
+          expectedCallout: '停火泄压 -8',
+        },
+      ] as const;
+
+      for (const tc of positiveCases) {
+        s.sim.phase = 'combat';
+        s.sim.tide = tc.tide;
+        s.sim.ashers = [tc.boss];
+        s.sim.turret.overheated = false;
+        s.sim.turret.heat = 28;
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+        internals.coolantBackwashSweepTimerMs = 0;
+        internals.coolantBackwashSweepTotalMs = 0;
+        internals.coolantBackwashSweepBright = false;
+        internals.coolantBackwashSweepBrightCooldownMs = 0;
+        internals.sceneBrightOpenedThisFrame = false;
+        internals.sweepCalloutLabel.setVisible(false);
+        internals.sweepCalloutLabel.setText('');
+        internals.sweepCalloutBossKind = null;
+        for (const r of s.impactRings) r.active = false;
+        for (const p of s.particles) p.active = false;
+        for (const b of internals.blastBands) b.active = false;
+
+        const ventSpy = vi.spyOn(internals.soundEngine, 'playHeatVent');
+        s.consumeSimEvents([
+          {
+            type: 'boss_ability',
+            tick: 2500,
+            targetId: tc.boss.id,
+            kind: tc.boss.kind,
+            abilityKind: 'heat_flare',
+            phase: 'trigger',
+            x: tc.boss.x,
+            y: tc.boss.y,
+            value: 0,
+            counterplayBreak: true,
+          } as SimEvent,
+        ]);
+
+        expect(internals.coolantBackwashSweepTimerMs, `${tc.label}: arms 420ms timer`).toBe(COOLANT_BACKWASH_SWEEP_MS);
+        expect(internals.coolantBackwashSweepTotalMs, `${tc.label}: arms 420ms total`).toBe(COOLANT_BACKWASH_SWEEP_MS);
+        expect(internals.coolantBackwashSweepBright, `${tc.label}: opens bright onset when cooldown=0`).toBe(true);
+        expect(
+          internals.coolantBackwashSweepBrightCooldownMs,
+          `${tc.label}: arms 340ms anti-strobe cooldown`,
+        ).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+        expect(internals.sceneBrightOpenedThisFrame, `${tc.label}: flags R76-D2 forward lockstep`).toBe(true);
+        expect(ventSpy, `${tc.label}: preserves playHeatVent(true)`).toHaveBeenCalledWith(true);
+        ventSpy.mockRestore();
+
+        expect(internals.sweepCalloutLabel.visible, `${tc.label}: preserves callout visibility`).toBe(true);
+        expect(internals.sweepCalloutLabel.text, `${tc.label}: preserves exact #79A callout text`).toBe(tc.expectedCallout);
+        const activeCyanRings = s.impactRings.filter(
+          (r) => r.active && (r.color === 0x7dd3fc || r.color === 0xbae6fd),
+        );
+        expect(activeCyanRings.length, `${tc.label}: preserves 3 cool-cyan impactRings`).toBe(3);
+        const activeCyanSparks = s.particles.filter(
+          (p) => p.active && p.kind === 'spark' && (p.color === 0x7dd3fc || p.color === 0xbae6fd) && p.vy < 0,
+        );
+        expect(activeCyanSparks.length, `${tc.label}: preserves 8 upward cool-cyan sparks`).toBe(8);
+        expect(internals.blastBands.some((b) => b.active), `${tc.label}: keeps scorch blastBand suppressed`).toBe(false);
+      }
+    });
+
+    it('2. sweeps smoothly upward from DEFENSE_LINE_Y to top over 420ms, freezes during hitstop (effDtMs=0), and leaves zero state residue across completion & all phase/run/teardown resets', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = asSweepInternals(s);
+      s.sim.phase = 'combat';
+      s.sim.ashers = [];
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      const triggerSweep = () => {
+        s.consumeSimEvents([
+          {
+            type: 'boss_ability',
+            tick: 2600,
+            targetId: 8220,
+            kind: 'tidebringer-ironspine',
+            abilityKind: 'heat_flare',
+            phase: 'trigger',
+            x: 270,
+            y: 280,
+            value: 0,
+            counterplayBreak: true,
+          } as SimEvent,
+        ]);
+      };
+
+      const sampleCrestRect = () => {
+        s.worldGfx.clear();
+        s.renderWorld(1);
+        return s.worldGfx.ops.find(
+          (o) =>
+            o.op === 'rect' &&
+            o.color === 0x7dd3fc &&
+            o.x !== undefined &&
+            Math.abs(o.x - (ROAD_LEFT + 4)) < 1e-3 &&
+            o.w !== undefined &&
+            Math.abs(o.w - (ROAD_RIGHT - ROAD_LEFT - 8)) < 1e-3,
+        );
+      };
+
+      // 2A. Trigger at t=0 -> progress=0, env=0 -> smooth 0-onset (no abrupt step on trigger frame)
+      triggerSweep();
+      expect(internals.coolantBackwashSweepTimerMs).toBe(420);
+      expect(sampleCrestRect(), 't=0ms: env=0 emits no abrupt step rect').toBeUndefined();
+
+      // 2B. Hitstop freeze (effDtMs=0, rawDtMs=120, frozenDtMs=120) does NOT advance timer
+      s.updateVisualEffects(120, 0, 120);
+      expect(internals.coolantBackwashSweepTimerMs, 'hitstop effDtMs=0 freezes timer at 420ms').toBe(420);
+      expect(internals.coolantBackwashSweepTotalMs).toBe(420);
+
+      // 2C. Upward ease-out travel inside active highway [TOP_ENGAGE_Y, DEFENSE_LINE_Y] -> topTargetY = TOP_ENGAGE_Y + 12 (86):
+      //     t=42ms (p=0.1) -> t=210ms (p=0.5, peak) -> t=378ms (p=0.9, fading) -> t=420ms (complete)
+      const zeroBossTopTargetY = TOP_ENGAGE_Y + 12;
+      s.updateVisualEffects(42, 42, 0);
+      expect(internals.coolantBackwashSweepTimerMs).toBeCloseTo(378, 4);
+      expect(internals.coolantBackwashSweepBrightCooldownMs).toBeCloseTo(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS - 42, 4);
+      const rectEarly = sampleCrestRect();
+      expect(rectEarly, 't=42ms renders crest rect').toBeDefined();
+      const yEarly = rectEarly!.y! + rectEarly!.h! * 0.5;
+      const expectedYEarly = DEFENSE_LINE_Y - (1 - 0.9 * 0.9) * (DEFENSE_LINE_Y - zeroBossTopTargetY);
+      expect(yEarly, 't=42ms center Y matches active-highway ease-out formula').toBeCloseTo(expectedYEarly, 2);
+
+      // Hitstop mid-sweep freezes exact Y, remaining timer, AND bright cooldown in lockstep
+      s.updateVisualEffects(145, 0, 145);
+      expect(internals.coolantBackwashSweepTimerMs, 'mid-sweep hitstop freezes timer at 378ms').toBeCloseTo(378, 4);
+      expect(
+        internals.coolantBackwashSweepBrightCooldownMs,
+        'mid-sweep hitstop freezes bright cooldown at 298ms',
+      ).toBeCloseTo(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS - 42, 4);
+      const rectFrozen = sampleCrestRect();
+      expect(rectFrozen!.y! + rectFrozen!.h! * 0.5).toBeCloseTo(yEarly, 4);
+
+      s.updateVisualEffects(168, 168, 0); // elapsed = 210ms, p = 0.5, env = 1.0
+      expect(internals.coolantBackwashSweepTimerMs).toBeCloseTo(210, 4);
+      const rectMid = sampleCrestRect();
+      expect(rectMid, 't=210ms renders peak crest rect').toBeDefined();
+      const yMid = rectMid!.y! + rectMid!.h! * 0.5;
+      const expectedYMid = DEFENSE_LINE_Y - 0.75 * (DEFENSE_LINE_Y - zeroBossTopTargetY);
+      expect(yMid, 't=210ms center Y matches active-highway ease-out midpoint (269.5)').toBeCloseTo(expectedYMid, 2);
+      expect(yMid, 'sweep travels strictly upward (-Y)').toBeLessThan(yEarly);
+      expect(rectMid!.alpha, 'mid-sweep alpha peaks above early alpha').toBeGreaterThan(rectEarly!.alpha);
+
+      s.updateVisualEffects(168, 168, 0); // elapsed = 378ms, p = 0.9
+      expect(internals.coolantBackwashSweepTimerMs).toBeCloseTo(42, 4);
+      const rectLate = sampleCrestRect();
+      expect(rectLate, 't=378ms renders fading near-top crest rect').toBeDefined();
+      const yLate = rectLate!.y! + rectLate!.h! * 0.5;
+      const expectedYLate = DEFENSE_LINE_Y - (1 - 0.1 * 0.1) * (DEFENSE_LINE_Y - zeroBossTopTargetY);
+      expect(yLate, 't=378ms center Y matches active-highway near-top (~93.34)').toBeCloseTo(expectedYLate, 2);
+      expect(yLate, 'sweep continues strictly upward (-Y)').toBeLessThan(yMid);
+      expect(rectLate!.alpha, 'late sweep fades smoothly below peak alpha').toBeLessThan(rectMid!.alpha);
+
+      s.updateVisualEffects(42, 42, 0); // elapsed = 420ms -> completed
+      expect(internals.coolantBackwashSweepTimerMs, 'completed timer clears to 0').toBe(0);
+      expect(internals.coolantBackwashSweepTotalMs, 'completed total clears to 0').toBe(0);
+      expect(internals.coolantBackwashSweepBright, 'completed bright flag clears to false').toBe(false);
+      expect(sampleCrestRect(), 'completed sweep renders zero crest rects').toBeUndefined();
+
+      // 2D. Direct pool resets (resetCoolantBackwashSweepState default) clear timer, total, bright, AND 340ms cooldown to 0
+      const fullResetChecks: ReadonlyArray<{ readonly label: string; readonly run: () => void }> = [
+        { label: 'resetExpansionFxPools', run: () => internals.resetExpansionFxPools() },
+        { label: 'resetTransientWorldFxPools', run: () => internals.resetTransientWorldFxPools() },
+      ];
+
+      for (const rc of fullResetChecks) {
+        s.sim.phase = 'combat';
+        internals.coolantBackwashSweepTimerMs = 210;
+        internals.coolantBackwashSweepTotalMs = COOLANT_BACKWASH_SWEEP_MS;
+        internals.coolantBackwashSweepBright = true;
+        internals.coolantBackwashSweepBrightCooldownMs = 260;
+        rc.run();
+        expect(internals.coolantBackwashSweepTimerMs, `${rc.label}: timer reset to 0`).toBe(0);
+        expect(internals.coolantBackwashSweepTotalMs, `${rc.label}: total reset to 0`).toBe(0);
+        expect(internals.coolantBackwashSweepBright, `${rc.label}: bright reset to false`).toBe(false);
+        expect(internals.coolantBackwashSweepBrightCooldownMs, `${rc.label}: cooldown reset to 0`).toBe(0);
+      }
+
+      // 2E. Live transitions & modals clear active sweep while PRESERVING 340ms cooldown (R76-D2 / R68-P1-1 parity; non-combat updateVisualEffects decays on wall-clock)
+      const preserveCooldownChecks: ReadonlyArray<{
+        readonly label: string;
+        readonly run: () => void;
+        readonly expectedCooldownMs?: number;
+      }> = [
+        { label: 'enterUpgradePhase', run: () => s.enterUpgradePhase() },
+        { label: 'freezeEndPhaseVisuals(defeat)', run: () => s.freezeEndPhaseVisuals('defeat') },
+        { label: 'freezeEndPhaseVisuals(victory)', run: () => s.freezeEndPhaseVisuals('victory') },
+        { label: 'startNewRun', run: () => s.startNewRun(82001) },
+        {
+          label: 'openArmory (pausable mid-run modal)',
+          run: () => {
+            internals.armoryOpen = false;
+            internals.openArmory();
+            internals.armoryOpen = false;
+          },
+        },
+        {
+          label: 'enterBossIntroPhase (live intro transition)',
+          run: () => {
+            internals.enterBossIntroPhase();
+          },
+        },
+        {
+          label: 'tide_start (tide > 1)',
+          run: () => {
+            s.consumeSimEvents([{ type: 'tide_start', tick: 2660, tide: 6 } as SimEvent]);
+          },
+        },
+        {
+          label: 'run_end defeat event',
+          run: () => {
+            s.consumeSimEvents([
+              { type: 'run_end', tick: 2650, outcome: 'defeat', finalTide: 5, kills: 40, score: 800 },
+            ]);
+          },
+        },
+        {
+          label: 'non-combat phase=upgrade in updateVisualEffects',
+          expectedCooldownMs: 224,
+          run: () => {
+            s.sim.phase = 'upgrade';
+            s.updateVisualEffects(16, 0, 0);
+          },
+        },
+        {
+          label: 'non-combat phase=boss_intro in updateVisualEffects',
+          run: () => {
+            s.sim.phase = 'boss_intro';
+            s.updateVisualEffects(16, 0, 0);
+          },
+        },
+        {
+          label: 'non-combat phase=defeat in updateVisualEffects',
+          expectedCooldownMs: 224,
+          run: () => {
+            s.sim.phase = 'defeat';
+            s.updateVisualEffects(16, 0, 0);
+          },
+        },
+        {
+          label: 'non-combat phase=victory (!holdingClimaxOutro) in updateVisualEffects',
+          expectedCooldownMs: 224,
+          run: () => {
+            s.sim.phase = 'victory';
+            s.climaxVictoryOutro.reset();
+            s.updateVisualEffects(16, 0, 0);
+          },
+        },
+        {
+          label: 'non-combat phase=upgrade in renderWorld',
+          run: () => {
+            s.sim.phase = 'upgrade';
+            s.worldGfx.clear();
+            s.renderWorld(1);
+          },
+        },
+        {
+          label: 'non-combat phase=boss_intro in renderWorld',
+          run: () => {
+            s.sim.phase = 'boss_intro';
+            s.worldGfx.clear();
+            s.renderWorld(1);
+          },
+        },
+      ];
+
+      for (const pc of preserveCooldownChecks) {
+        s.sim.phase = 'combat';
+        internals.coolantBackwashSweepTimerMs = 210;
+        internals.coolantBackwashSweepTotalMs = COOLANT_BACKWASH_SWEEP_MS;
+        internals.coolantBackwashSweepBright = true;
+        internals.coolantBackwashSweepBrightCooldownMs = 240;
+        pc.run();
+        expect(internals.coolantBackwashSweepTimerMs, `${pc.label}: timer cleared to 0`).toBe(0);
+        expect(internals.coolantBackwashSweepTotalMs, `${pc.label}: total cleared to 0`).toBe(0);
+        expect(internals.coolantBackwashSweepBright, `${pc.label}: bright cleared to false`).toBe(false);
+        expect(
+          internals.coolantBackwashSweepBrightCooldownMs,
+          `${pc.label}: preserves anti-strobe bright cooldown across live transition`,
+        ).toBe(pc.expectedCooldownMs ?? 240);
+      }
+
+      // Teardown cleanup clears active sweep + cooldown cleanly
+      s.sim.phase = 'combat';
+      internals.coolantBackwashSweepTimerMs = 210;
+      internals.coolantBackwashSweepTotalMs = COOLANT_BACKWASH_SWEEP_MS;
+      internals.coolantBackwashSweepBright = true;
+      internals.coolantBackwashSweepBrightCooldownMs = 240;
+      expect(typeof s.cleanupSceneLifecycle).toBe('function');
+      s.cleanupSceneLifecycle?.();
+      expect(internals.coolantBackwashSweepTimerMs, 'cleanupSceneLifecycle: timer reset to 0').toBe(0);
+      expect(internals.coolantBackwashSweepTotalMs, 'cleanupSceneLifecycle: total reset to 0').toBe(0);
+      expect(internals.coolantBackwashSweepBright, 'cleanupSceneLifecycle: bright reset to false').toBe(false);
+      expect(internals.coolantBackwashSweepBrightCooldownMs, 'cleanupSceneLifecycle: cooldown reset to 0').toBe(0);
+    });
+
+    it('3. renders AFTER burnZones and BEFORE Pass 2/3 entities with WebGL (0 strokePath/strokeRect/fillCircle) & Canvas2D strict [ROAD_LEFT, ROAD_RIGHT] x [TOP_ENGAGE_Y, DEFENSE_LINE_Y] clip, Pass-1 0x0d1015 backing before Pass-2 cyan crest/5 chevrons, WCAG >= 3.5:1 over #25282f/#bc8025/#FFFDF7, and strict 8-tier monotonicity', () => {
+      // 3A. Layering order: burnZone (0x141316) < coolant sweep Pass-1 (0x0d1015) < Pass-2 cyan (0x7dd3fc) < Pass 2 crawler (0x4e5460) < Pass 3 Veilcaster hull (0x26203d)
+      const sLayer = attachSceneMocks(new AshtideScene(), true);
+      const layerInternals = asSweepInternals(sLayer);
+      sLayer.sim.phase = 'combat';
+      sLayer.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      sLayer.sim.burnZones = [
+        {
+          id: 8230,
+          x: 270,
+          y: 220,
+          radius: 56,
+          dps: 18,
+          remainingTicks: 120,
+          maxTicks: 180,
+        },
+      ];
+      const crawler: Asher = {
+        id: 8231,
+        kind: 'ash-crawler',
+        name: '灰行者',
+        archetype: 'crawler',
+        x: 220,
+        y: 320,
+        vx: 0,
+        vy: 30,
+        speed: 30,
+        radius: 17,
+        hp: 40,
+        maxHp: 40,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0.2,
+        contactDamage: 10,
+        reward: 5,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      };
+      const boss = makeVeilcasterAsher({ id: 8232, x: 270, y: 260, formIndex: 1, activeTetherCount: 0 });
+      sLayer.sim.ashers = [boss, crawler];
+      layerInternals.coolantBackwashSweepTimerMs = 210;
+      layerInternals.coolantBackwashSweepTotalMs = COOLANT_BACKWASH_SWEEP_MS;
+      layerInternals.coolantBackwashSweepBright = true;
+
+      sLayer.worldGfx.clear();
+      sLayer.renderWorld(1);
+      expect(sLayer.worldGfx.strokePathCount, 'WebGL: 0 strokePath').toBe(0);
+      expect(sLayer.worldGfx.strokeRectCount, 'WebGL: 0 strokeRect').toBe(0);
+      expect('fillCircle' in sLayer.worldGfx, 'WebGL mock lacks fillCircle so zero fillCircle calls').toBe(false);
+
+      const ops = sLayer.worldGfx.ops;
+      let lastBurnZoneIdx = -1;
+      for (let i = 0; i < ops.length; i += 1) {
+        if (ops[i]!.color === 0x141316) {
+          lastBurnZoneIdx = i;
+        }
+      }
+      const sweepBackBandIdx = ops.findIndex(
+        (o) =>
+          o.op === 'rect' &&
+          o.color === BOSS_RING_BACKING_COLOR &&
+          o.x !== undefined &&
+          Math.abs(o.x - (ROAD_LEFT + 2)) < 1e-3 &&
+          o.w !== undefined &&
+          Math.abs(o.w - (ROAD_RIGHT - ROAD_LEFT - 4)) < 1e-3,
+      );
+      const sweepCrestBandIdx = ops.findIndex(
+        (o) =>
+          o.op === 'rect' &&
+          o.color === 0x7dd3fc &&
+          o.x !== undefined &&
+          Math.abs(o.x - (ROAD_LEFT + 4)) < 1e-3 &&
+          o.w !== undefined &&
+          Math.abs(o.w - (ROAD_RIGHT - ROAD_LEFT - 8)) < 1e-3,
+      );
+      const crawlerIdx = ops.findIndex((o, idx) => idx > sweepCrestBandIdx && o.color === 0x4e5460);
+      const bossHullIdx = ops.findIndex((o, idx) => idx > sweepCrestBandIdx && o.color === 0x26203d);
+
+      expect(lastBurnZoneIdx, 'burnZone rendered').toBeGreaterThanOrEqual(0);
+      expect(sweepBackBandIdx, 'sweep Pass-1 backing renders AFTER burnZones').toBeGreaterThan(lastBurnZoneIdx);
+      expect(sweepCrestBandIdx, 'sweep Pass-2 crest renders AFTER Pass-1 backing + 5 chevron backings').toBeGreaterThan(
+        sweepBackBandIdx + 19,
+      );
+      expect(crawlerIdx, 'Pass 2 non-Boss asher renders AFTER coolant sweep').toBeGreaterThan(sweepCrestBandIdx);
+      expect(bossHullIdx, 'Pass 3 Boss renders AFTER coolant sweep').toBeGreaterThan(sweepCrestBandIdx);
+
+      // 3B. Isolated WebGL 8-tier WCAG >= 3.5:1 over #25282f/#bc8025/#FFFDF7, strict 8-tier monotonicity,
+      //     exact Pass-1/Pass-2 geometry (horizontal trough/crest + 5 upward frost chevrons), and top/bottom clip
+      const sWebGL = attachSceneMocks(new AshtideScene(), true);
+      const webglInternals = asSweepInternals(sWebGL);
+      sWebGL.sim.phase = 'combat';
+      sWebGL.sim.ashers = [];
+      sWebGL.sim.burnZones = [];
+
+      let prevCrestAlpha = -1;
+      let prevCrestLumRaw = -1;
+      let prevLumAsphalt = -1;
+      let prevLumBurn = -1;
+      let prevLumFlash = -1;
+
+      for (const fi of TIERS_8) {
+        sWebGL.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+        webglInternals.coolantBackwashSweepTimerMs = 210; // peak env = 1.0, sweepY = 269.5
+        webglInternals.coolantBackwashSweepTotalMs = COOLANT_BACKWASH_SWEEP_MS;
+        webglInternals.coolantBackwashSweepBright = true;
+        sWebGL.worldGfx.clear();
+        sWebGL.renderWorld(1);
+        expect(sWebGL.worldGfx.strokePathCount, `WebGL fi=${fi}: 0 strokePath`).toBe(0);
+        expect(sWebGL.worldGfx.strokeRectCount, `WebGL fi=${fi}: 0 strokeRect`).toBe(0);
+
+        const backBandIdx = sWebGL.worldGfx.ops.findIndex(
+          (o) =>
+            o.op === 'rect' &&
+            o.color === BOSS_RING_BACKING_COLOR &&
+            o.x !== undefined &&
+            Math.abs(o.x - (ROAD_LEFT + 2)) < 1e-3 &&
+            o.w !== undefined &&
+            Math.abs(o.w - (ROAD_RIGHT - ROAD_LEFT - 4)) < 1e-3,
+        );
+        expect(backBandIdx, `fi=${fi}: Pass-1 horizontal dark backing band`).toBeGreaterThanOrEqual(0);
+        const backBand = sWebGL.worldGfx.ops[backBandIdx]!;
+        expect(backBand.h, `fi=${fi}: Pass-1 band height ~7.5px`).toBeCloseTo(7.5, 2);
+
+        // Immediately following Pass-1 band: 5 chevrons * 2 arms * 2 tris = 20 dark backing tris
+        const backChevTris = sWebGL.worldGfx.ops.slice(backBandIdx + 1, backBandIdx + 21);
+        expect(backChevTris.length, `fi=${fi}: 20 Pass-1 dark chevron tris`).toBe(20);
+        for (const t of backChevTris) {
+          expect(t.op).toBe('tri');
+          expect(t.color).toBe(BOSS_RING_BACKING_COLOR);
+          expect(t.alpha).toBeCloseTo(backBand.alpha, 5);
+        }
+
+        // Immediately following Pass-1 chevrons: Pass-2 horizontal ice-cyan crest bar
+        const crestBand = sWebGL.worldGfx.ops[backBandIdx + 21]!;
+        expect(crestBand, `fi=${fi}: Pass-2 horizontal crest band follows Pass-1`).toBeDefined();
+        expect(crestBand.op).toBe('rect');
+        expect(crestBand.x).toBeCloseTo(ROAD_LEFT + 4, 3);
+        expect(crestBand.w).toBeCloseTo(ROAD_RIGHT - ROAD_LEFT - 8, 3);
+        expect(crestBand.h).toBeCloseTo(3.0, 2);
+        // Strictly enclosed inside Pass-1 dark trough both horizontally and vertically
+        expect(crestBand.y!).toBeGreaterThanOrEqual(backBand.y! + 1.5);
+        expect(crestBand.y! + crestBand.h!).toBeLessThanOrEqual(backBand.y! + backBand.h! - 1.5);
+
+        if (fi === 0) {
+          expect(crestBand.color, 'Flash-OFF muted cyan 0x5ea3cc').toBe(0x5ea3cc);
+          expect(relativeLuminance(crestBand.color), 'Flash-OFF cyan luminance < 0.55').toBeLessThan(0.55);
+        } else if (fi === 1) {
+          expect(crestBand.color, 'Flash-ON crisp ice-cyan 0x7dd3fc').toBe(0x7dd3fc);
+        }
+
+        // Immediately following Pass-2 crest: 5 chevrons * 2 arms * 2 tris = 20 ice-cyan chevron tris
+        const fgChevTris = sWebGL.worldGfx.ops.slice(backBandIdx + 22, backBandIdx + 42);
+        expect(fgChevTris.length, `fi=${fi}: 20 Pass-2 cyan chevron tris`).toBe(20);
+        let minChevY = Number.POSITIVE_INFINITY;
+        let maxChevY = Number.NEGATIVE_INFINITY;
+        for (const t of fgChevTris) {
+          expect(t.op).toBe('tri');
+          expect(t.color).toBe(crestBand.color);
+          expect(t.alpha).toBeCloseTo(crestBand.alpha, 5);
+          for (const [px, py] of [
+            [t.x!, t.y!],
+            [t.x1!, t.y1!],
+            [t.x2!, t.y2!],
+          ] as const) {
+            expect(px).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-3);
+            expect(px).toBeLessThanOrEqual(ROAD_RIGHT + 1e-3);
+            expect(py).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-3);
+            expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
+            if (py < minChevY) minChevY = py;
+            if (py > maxChevY) maxChevY = py;
+          }
+        }
+        // Upward chevron notches point -Y (apex well above crest centerline)
+        const crestMidY = crestBand.y! + crestBand.h! * 0.5;
+        expect(minChevY, `fi=${fi}: chevron apexes point upward (-Y)`).toBeLessThan(crestMidY - 8);
+
+        // WCAG >= 3.5:1 (exceeding >= 3.0:1) over #25282f, #bc8025, AND #FFFDF7 (both float & 8-bit)
+        assertSweepBackedContrast(
+          `coolantBackwashSweep fi=${fi}`,
+          crestBand.color,
+          crestBand.alpha,
+          backBand.color,
+          backBand.alpha,
+        );
+
+        // Strict 8-tier monotonicity for alpha, raw color lum, and composited lum over all 3 surfaces
+        const rawLum = relativeLuminance(crestBand.color);
+        const lumA = relativeLuminance(
+          blendOverBg(crestBand.color, crestBand.alpha, blendOverBg(backBand.color, backBand.alpha, BOSS_ASPHALT_HEX)),
+        );
+        const lumB = relativeLuminance(
+          blendOverBg(crestBand.color, crestBand.alpha, blendOverBg(backBand.color, backBand.alpha, 0xbc8025)),
+        );
+        const lumF = relativeLuminance(
+          blendOverBg(crestBand.color, crestBand.alpha, blendOverBg(backBand.color, backBand.alpha, 0xfffdf7)),
+        );
+        expect(crestBand.alpha, `fi=${fi}: alpha monotonic`).toBeGreaterThanOrEqual(prevCrestAlpha - 1e-6);
+        expect(rawLum, `fi=${fi}: raw color lum monotonic`).toBeGreaterThanOrEqual(prevCrestLumRaw - 1e-6);
+        expect(lumA, `fi=${fi}: asphalt lum monotonic`).toBeGreaterThanOrEqual(prevLumAsphalt - 1e-6);
+        expect(lumB, `fi=${fi}: burnZone lum monotonic`).toBeGreaterThanOrEqual(prevLumBurn - 1e-6);
+        expect(lumF, `fi=${fi}: hitFlash white lum monotonic`).toBeGreaterThanOrEqual(prevLumFlash - 1e-6);
+        prevCrestAlpha = crestBand.alpha;
+        prevCrestLumRaw = rawLum;
+        prevLumAsphalt = lumA;
+        prevLumBurn = lumB;
+        prevLumFlash = lumF;
+      }
+
+      // 3C. Edge-clipping stress test on WebGL near top (y -> TOP_ENGAGE_Y) and near bottom (y -> DEFENSE_LINE_Y)
+      //     + [P2 #3] skipFillStyle = true batches Pass-1 & Pass-2 into strictly 2 fillStyle calls total
+      sWebGL.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      for (const remMs of [417, 12, 4] as const) {
+        webglInternals.coolantBackwashSweepTimerMs = remMs;
+        webglInternals.coolantBackwashSweepTotalMs = COOLANT_BACKWASH_SWEEP_MS;
+        webglInternals.coolantBackwashSweepBright = true;
+        sWebGL.worldGfx.clear();
+        const webglFillStyleSpy = vi.spyOn(sWebGL.worldGfx, 'fillStyle');
+        webglInternals.renderCoolantBackwashSweep(sWebGL.worldGfx, true, 1, false);
+        expect(webglFillStyleSpy, `WebGL isolated remMs=${remMs}: skipFillStyle batches to strictly 2 fillStyle calls`).toHaveBeenCalledTimes(2);
+        webglFillStyleSpy.mockRestore();
+
+        sWebGL.worldGfx.clear();
+        sWebGL.renderWorld(1);
+        expect(sWebGL.worldGfx.strokePathCount).toBe(0);
+        expect(sWebGL.worldGfx.strokeRectCount).toBe(0);
+        const backBandIdx = sWebGL.worldGfx.ops.findIndex(
+          (o) =>
+            o.op === 'rect' &&
+            o.color === BOSS_RING_BACKING_COLOR &&
+            o.x !== undefined &&
+            Math.abs(o.x - (ROAD_LEFT + 2)) < 1e-3,
+        );
+        expect(backBandIdx, `WebGL edge remMs=${remMs}: emitted sweep`).toBeGreaterThanOrEqual(0);
+        const sweepSlice = sWebGL.worldGfx.ops.slice(backBandIdx, backBandIdx + 42);
+        for (const op of sweepSlice) {
+          if (op.op === 'rect') {
+            expect(op.x!).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-3);
+            expect(op.x! + op.w!).toBeLessThanOrEqual(ROAD_RIGHT + 1e-3);
+            expect(op.y!).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-3);
+            expect(op.y! + op.h!).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
+          } else if (op.op === 'tri') {
+            for (const [px, py] of [
+              [op.x!, op.y!],
+              [op.x1!, op.y1!],
+              [op.x2!, op.y2!],
+            ] as const) {
+              expect(px).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-3);
+              expect(px).toBeLessThanOrEqual(ROAD_RIGHT + 1e-3);
+              expect(py).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-3);
+              expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
+            }
+          }
+        }
+      }
+
+      // 3D. Canvas2D parity (fastWebGL = false): 0 strokePath, 0 strokeRect, Pass-1 0x0d1015 backing rect + 10 fillPath calls
+      //     strictly before Pass-2 cyan crest rect + 10 fillPath calls, skipFillStyle=true (2 fillStyle calls), and strict [ROAD_LEFT, ROAD_RIGHT] x [TOP_ENGAGE_Y, DEFENSE_LINE_Y] clip
+      const s2d = attachSceneMocks(new AshtideScene(), false);
+      const s2dInternals = asSweepInternals(s2d);
+      s2d.sim.phase = 'combat';
+      s2d.sim.ashers = [];
+      s2d.sim.burnZones = [];
+      s2d.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      // Measure Canvas2D baseline strokePathCount / strokeRectCount with sweep inactive
+      s2dInternals.coolantBackwashSweepTimerMs = 0;
+      s2dInternals.coolantBackwashSweepTotalMs = 0;
+      s2dInternals.coolantBackwashSweepBright = false;
+      s2d.worldGfx.clear();
+      s2d.renderWorld(1);
+      const baseline2dStrokePaths = s2d.worldGfx.strokePathCount;
+      const baseline2dStrokeRects = s2d.worldGfx.strokeRectCount;
+
+      for (const remMs of [417, 210, 4] as const) {
+        s2dInternals.coolantBackwashSweepTimerMs = remMs;
+        s2dInternals.coolantBackwashSweepTotalMs = COOLANT_BACKWASH_SWEEP_MS;
+        s2dInternals.coolantBackwashSweepBright = true;
+
+        // Full renderWorld Canvas2D pass: adds 0 strokePath / 0 strokeRect and places Pass-1 backing rect strictly before Pass-2 crest rect
+        s2d.worldGfx.clear();
+        s2d.renderWorld(1);
+        expect(s2d.worldGfx.strokePathCount, `Canvas2D full remMs=${remMs}: adds 0 strokePath`).toBe(baseline2dStrokePaths);
+        expect(s2d.worldGfx.strokeRectCount, `Canvas2D full remMs=${remMs}: adds 0 strokeRect`).toBe(baseline2dStrokeRects);
+
+        const backRectIdx = s2d.worldGfx.ops.findIndex(
+          (o) =>
+            o.op === 'rect' &&
+            o.color === BOSS_RING_BACKING_COLOR &&
+            o.x !== undefined &&
+            Math.abs(o.x - (ROAD_LEFT + 2)) < 1e-3,
+        );
+        const crestRectIdx = s2d.worldGfx.ops.findIndex(
+          (o) =>
+            o.op === 'rect' &&
+            o.color === 0x7dd3fc &&
+            o.x !== undefined &&
+            Math.abs(o.x - (ROAD_LEFT + 4)) < 1e-3,
+        );
+        expect(backRectIdx, `Canvas2D remMs=${remMs}: Pass-1 backing rect`).toBeGreaterThanOrEqual(0);
+        expect(crestRectIdx, `Canvas2D remMs=${remMs}: Pass-2 crest rect after Pass-1`).toBeGreaterThan(backRectIdx);
+
+        // Isolated Canvas2D sweep pass: strict Pass-1 -> Pass-2 fillPath ordering + exact [ROAD_LEFT, ROAD_RIGHT] x [TOP_ENGAGE_Y, DEFENSE_LINE_Y] clip + 2 fillStyle calls
+        s2d.worldGfx.clear();
+        const c2dFillStyleSpy = vi.spyOn(s2d.worldGfx, 'fillStyle');
+        s2dInternals.renderCoolantBackwashSweep(s2d.worldGfx, true, 1, false);
+        expect(c2dFillStyleSpy, `Canvas2D isolated remMs=${remMs}: skipFillStyle batches to strictly 2 fillStyle calls`).toHaveBeenCalledTimes(2);
+        c2dFillStyleSpy.mockRestore();
+        expect(s2d.worldGfx.strokePathCount, `Canvas2D isolated remMs=${remMs}: 0 strokePath`).toBe(0);
+        expect(s2d.worldGfx.strokeRectCount, `Canvas2D isolated remMs=${remMs}: 0 strokeRect`).toBe(0);
+
+        const backFillPaths = s2d.worldGfx.fillPathCalls
+          .map((c, idx) => ({ c, idx }))
+          .filter(({ c }) => c.color === BOSS_RING_BACKING_COLOR);
+        const fgFillPaths = s2d.worldGfx.fillPathCalls
+          .map((c, idx) => ({ c, idx }))
+          .filter(({ c }) => c.color === 0x7dd3fc);
+        expect(backFillPaths.length, `Canvas2D remMs=${remMs}: 10 Pass-1 chevron fillPaths`).toBe(10);
+        expect(fgFillPaths.length, `Canvas2D remMs=${remMs}: 10 Pass-2 cyan chevron fillPaths`).toBe(10);
+        const lastBackChevronPathIdx = backFillPaths[backFillPaths.length - 1]!.idx;
+        const firstFgChevronPathIdx = fgFillPaths[0]!.idx;
+        expect(
+          firstFgChevronPathIdx,
+          `Canvas2D remMs=${remMs}: ALL Pass-1 dark chevron paths precede Pass-2 cyan chevron paths`,
+        ).toBeGreaterThan(lastBackChevronPathIdx);
+
+        expect(s2d.worldGfx.pathXs.length, `Canvas2D remMs=${remMs}: emitted clipped chevron vertices`).toBeGreaterThan(0);
+        for (const px of s2d.worldGfx.pathXs) {
+          expect(px).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-3);
+          expect(px).toBeLessThanOrEqual(ROAD_RIGHT + 1e-3);
+        }
+        for (const py of s2d.worldGfx.pathYs) {
+          expect(py).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-3);
+          expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
+        }
+      }
+    });
+
+    it('4. [P1 #1] dynamically clips to resolveBossHudClipMinY (74 / 110 / 131) & completes inside active highway [topClipY, DEFENSE_LINE_Y] on BOTH WebGL and Canvas2D', () => {
+      const hudStates = [
+        {
+          label: '0-Boss (TOP_ENGAGE_Y=74)',
+          bossBarActive: false,
+          bossBarBoundsApplied: false,
+          bossLawBadgeVisible: false,
+          expectedMinY: TOP_ENGAGE_Y,
+          withBoss: false,
+        },
+        {
+          label: 'Boss HP Bar active (minY=110 via bossBarActive)',
+          bossBarActive: true,
+          bossBarBoundsApplied: false,
+          bossLawBadgeVisible: false,
+          expectedMinY: 110,
+          withBoss: true,
+        },
+        {
+          label: 'Ashencrown Live Law Badge active (minY=131)',
+          bossBarActive: true,
+          bossBarBoundsApplied: true,
+          bossLawBadgeVisible: true,
+          expectedMinY: 131,
+          withBoss: true,
+        },
+      ] as const;
+
+      for (const fastWebGL of [true, false] as const) {
+        const mode = fastWebGL ? 'WebGL' : 'Canvas2D';
+        for (const hs of hudStates) {
+          const s = attachSceneMocks(new AshtideScene(), fastWebGL);
+          const internals = asSweepInternals(s);
+          s.sim.phase = 'combat';
+          s.sim.burnZones = [];
+          s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+          if (hs.withBoss) {
+            const activeBoss = hs.bossLawBadgeVisible
+              ? makeAshencrownAsher({ id: 8241, formIndex: 2, x: 270, y: 280 })
+              : makeIronspineAsher({ id: 8240, formIndex: 2, x: 270, y: 280 });
+            s.sim.tide = hs.bossLawBadgeVisible ? 20 : 5;
+            s.sim.ashers = [activeBoss];
+            s.bossPresentation.update(
+              { tide: s.sim.tide, tideTick: 300, pendingSpawns: [], activeBoss, visualTimeMs: 600 },
+              16,
+              s.accessibility,
+            );
+            expect(s.bossPresentation.getState().bar.visible, `${mode} ${hs.label}: Boss bar visible`).toBe(true);
+          } else {
+            s.sim.ashers = [];
+          }
+          internals.bossBarBoundsApplied = hs.bossBarBoundsApplied;
+          internals.bossLawBadgeVisible = hs.bossLawBadgeVisible;
+
+          const expectedTopTargetY = Math.min(DEFENSE_LINE_Y, hs.expectedMinY + 12);
+
+          for (const remMs of [417, 210, 4] as const) {
+            internals.coolantBackwashSweepTimerMs = remMs;
+            internals.coolantBackwashSweepTotalMs = COOLANT_BACKWASH_SWEEP_MS;
+            internals.coolantBackwashSweepBright = true;
+
+            // 4A. Full renderWorld pass verifies bossBarActive is forwarded from renderWorld -> renderCoolantBackwashSweep
+            s.worldGfx.clear();
+            s.renderWorld(1);
+            const fullCrest = s.worldGfx.ops.find(
+              (o) =>
+                o.op === 'rect' &&
+                o.color === 0x7dd3fc &&
+                o.x !== undefined &&
+                Math.abs(o.x - (ROAD_LEFT + 4)) < 1e-3 &&
+                o.w !== undefined &&
+                Math.abs(o.w - (ROAD_RIGHT - ROAD_LEFT - 8)) < 1e-3,
+            );
+            expect(fullCrest, `${mode} ${hs.label} remMs=${remMs}: renderWorld emits crest`).toBeDefined();
+            const p = 1 - remMs / COOLANT_BACKWASH_SWEEP_MS;
+            const eased = 1 - (1 - p) * (1 - p);
+            const expectedY = DEFENSE_LINE_Y - eased * (DEFENSE_LINE_Y - expectedTopTargetY);
+            expect(
+              fullCrest!.y! + fullCrest!.h! * 0.5,
+              `${mode} ${hs.label} remMs=${remMs}: crest Y tracks active-highway target (${expectedTopTargetY})`,
+            ).toBeCloseTo(expectedY, 2);
+
+            // 4B. Isolated sweep pass verifies EVERY single vertex/rect stays strictly within [ROAD_LEFT, ROAD_RIGHT] x [expectedMinY, DEFENSE_LINE_Y]
+            s.worldGfx.clear();
+            internals.renderCoolantBackwashSweep(s.worldGfx, true, 1, hs.bossBarActive);
+            expect(s.worldGfx.strokePathCount).toBe(0);
+            expect(s.worldGfx.strokeRectCount).toBe(0);
+
+            for (const op of s.worldGfx.ops) {
+              if (op.op === 'rect') {
+                expect(op.x!).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-3);
+                expect(op.x! + op.w!).toBeLessThanOrEqual(ROAD_RIGHT + 1e-3);
+                expect(op.y!, `${mode} ${hs.label} remMs=${remMs}: rect top >= ${hs.expectedMinY}`).toBeGreaterThanOrEqual(
+                  hs.expectedMinY - 1e-3,
+                );
+                expect(op.y! + op.h!).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
+              } else if (op.op === 'tri') {
+                for (const [px, py] of [
+                  [op.x!, op.y!],
+                  [op.x1!, op.y1!],
+                  [op.x2!, op.y2!],
+                ] as const) {
+                  expect(px).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-3);
+                  expect(px).toBeLessThanOrEqual(ROAD_RIGHT + 1e-3);
+                  expect(py, `${mode} ${hs.label} remMs=${remMs}: tri Y >= ${hs.expectedMinY}`).toBeGreaterThanOrEqual(
+                    hs.expectedMinY - 1e-3,
+                  );
+                  expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
+                }
+              }
+            }
+            if (!fastWebGL) {
+              expect(s.worldGfx.pathYs.length, `${mode} ${hs.label} remMs=${remMs}: clipped Canvas2D verts`).toBeGreaterThan(0);
+              for (const px of s.worldGfx.pathXs) {
+                expect(px).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-3);
+                expect(px).toBeLessThanOrEqual(ROAD_RIGHT + 1e-3);
+              }
+              for (const py of s.worldGfx.pathYs) {
+                expect(py, `${mode} ${hs.label} remMs=${remMs}: Canvas2D Y >= ${hs.expectedMinY}`).toBeGreaterThanOrEqual(
+                  hs.expectedMinY - 1e-3,
+                );
+                expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
+              }
+            }
+          }
+        }
+      }
+
+      // 4C. Degenerate geometry guard: defY <= topClipY + 12 emits 0 ops
+      const sDeg = attachSceneMocks(new AshtideScene(), true);
+      const degInternals = asSweepInternals(sDeg);
+      (sDeg.sim.world as { defenseLineY: number }).defenseLineY = TOP_ENGAGE_Y + 10;
+      degInternals.coolantBackwashSweepTimerMs = 210;
+      degInternals.coolantBackwashSweepTotalMs = COOLANT_BACKWASH_SWEEP_MS;
+      degInternals.coolantBackwashSweepBright = true;
+      sDeg.worldGfx.clear();
+      degInternals.renderCoolantBackwashSweep(sDeg.worldGfx, true, 1, false);
+      expect(sDeg.worldGfx.ops.length, 'defY <= topTargetY fails closed with 0 ops').toBe(0);
+    });
+
+    it('5. [P1 #2] isReducedMotionActive() (prefersReducedMotion OR accessibility.reducedMotion) anchors sweep statically near defense line (0px vertical travel), clamps calm 0x5ea3cc palette, preserves WCAG >= 3.5:1 dark backing, and honors !bright throttled fallback', () => {
+      const reducedModes = [
+        { label: 'prefersReducedMotion=true', prefers: true, a11yReduced: false },
+        { label: 'accessibility.reducedMotion=true', prefers: false, a11yReduced: true },
+      ] as const;
+
+      const expectedStaticY = Math.max(TOP_ENGAGE_Y + 12, DEFENSE_LINE_Y - 12);
+
+      for (const rm of reducedModes) {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        const internals = asSweepInternals(s);
+        s.sim.phase = 'combat';
+        s.sim.ashers = [];
+        s.sim.burnZones = [];
+        internals.prefersReducedMotion = rm.prefers;
+        s.accessibility = {
+          ...DEFAULT_ACCESSIBILITY,
+          flashEnabled: true,
+          flashIntensity: 1,
+          ...(rm.a11yReduced ? { reducedMotion: true } : {}),
+        } as AccessibilitySettings;
+
+        const sampledY: number[] = [];
+        const sampledAlpha: number[] = [];
+
+        for (const remMs of [378, 210, 42] as const) {
+          internals.coolantBackwashSweepTimerMs = remMs;
+          internals.coolantBackwashSweepTotalMs = COOLANT_BACKWASH_SWEEP_MS;
+          internals.coolantBackwashSweepBright = true;
+
+          s.worldGfx.clear();
+          internals.renderCoolantBackwashSweep(s.worldGfx, true, 1, false);
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          expect(s.worldGfx.strokeRectCount).toBe(0);
+
+          const backBand = s.worldGfx.ops.find(
+            (o) =>
+              o.op === 'rect' &&
+              o.color === BOSS_RING_BACKING_COLOR &&
+              o.x !== undefined &&
+              Math.abs(o.x - (ROAD_LEFT + 2)) < 1e-3,
+          );
+          const crestBand = s.worldGfx.ops.find(
+            (o) =>
+              o.op === 'rect' &&
+              o.x !== undefined &&
+              Math.abs(o.x - (ROAD_LEFT + 4)) < 1e-3 &&
+              o.w !== undefined &&
+              Math.abs(o.w - (ROAD_RIGHT - ROAD_LEFT - 8)) < 1e-3,
+          );
+          expect(backBand, `${rm.label} remMs=${remMs}: retains Pass-1 dark backing`).toBeDefined();
+          expect(crestBand, `${rm.label} remMs=${remMs}: emits calm stationary crest`).toBeDefined();
+          expect(crestBand!.color, `${rm.label} remMs=${remMs}: clamps calm Flash-OFF 0x5ea3cc palette`).toBe(0x5ea3cc);
+
+          const centerY = crestBand!.y! + crestBand!.h! * 0.5;
+          expect(centerY, `${rm.label} remMs=${remMs}: statically anchored near defenseLineY - 12`).toBeCloseTo(
+            expectedStaticY,
+            4,
+          );
+          sampledY.push(centerY);
+          sampledAlpha.push(crestBand!.alpha);
+
+          if (remMs === 210) {
+            expect(crestBand!.alpha, `${rm.label} peak alpha matches calm fi=0 (0.8)`).toBeCloseTo(0.8, 5);
+            assertSweepBackedContrast(
+              `reducedMotion ${rm.label} peak`,
+              crestBand!.color,
+              crestBand!.alpha,
+              backBand!.color,
+              backBand!.alpha,
+            );
+          }
+        }
+
+        // Exact 0px vertical travel across t=42ms / 210ms / 378ms
+        expect(Math.abs(sampledY[1]! - sampledY[0]!), `${rm.label}: 0px travel t=42->210`).toBeLessThan(1e-6);
+        expect(Math.abs(sampledY[2]! - sampledY[1]!), `${rm.label}: 0px travel t=210->378`).toBeLessThan(1e-6);
+        // Smooth sin(p*PI) envelope preserved
+        expect(sampledAlpha[1]!, `${rm.label}: peak alpha at t=210 > early t=42`).toBeGreaterThan(sampledAlpha[0]!);
+        expect(sampledAlpha[2]!, `${rm.label}: late alpha at t=378 < peak t=210`).toBeLessThan(sampledAlpha[1]!);
+
+        // Throttled (!bright) under reducedMotion still anchors statically with unbacked |ΔL| < 0.09
+        internals.coolantBackwashSweepTimerMs = 210;
+        internals.coolantBackwashSweepTotalMs = COOLANT_BACKWASH_SWEEP_MS;
+        internals.coolantBackwashSweepBright = false;
+        s.worldGfx.clear();
+        internals.renderCoolantBackwashSweep(s.worldGfx, true, 1, false);
+        expect(s.worldGfx.ops.length, `${rm.label} throttled: emits strictly 1 unbacked leading bar`).toBe(1);
+        const throttledBar = s.worldGfx.ops[0]!;
+        expect(throttledBar.op).toBe('rect');
+        expect(throttledBar.color).toBe(0x5ea3cc);
+        expect(throttledBar.y! + throttledBar.h! * 0.5).toBeCloseTo(expectedStaticY, 4);
+        assertUnbackedDeltaLBelow(`reducedMotion throttled ${rm.label}`, throttledBar.color, throttledBar.alpha, 0.09);
+      }
+    });
+
+    it('6. [P1 #3] enforces WCAG 2.3.1 340ms anti-strobe throttling (<= 3 bright onsets/1000ms), unbacked |ΔL| < 0.09 throttled fallback, hitstop cooldown freeze, and bidirectional R76-D2 lockstep with damageNumberRenderer', () => {
+      const makeVentEvent = (tick: number): SimEvent =>
+        ({
+          type: 'boss_ability',
+          tick,
+          targetId: 8260,
+          kind: 'tidebringer-ironspine',
+          abilityKind: 'heat_flare',
+          phase: 'trigger',
+          x: 270,
+          y: 280,
+          value: 0,
+          counterplayBreak: true,
+        }) as SimEvent;
+
+      // 6A. Rapid-fire repeat triggers every 100ms over 2000ms -> strictly <= 3 bright onsets in every 1000ms window
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = asSweepInternals(s);
+      s.sim.phase = 'combat';
+      s.sim.ashers = [];
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      const brightTimesMs: number[] = [];
+      for (let step = 0; step < 20; step += 1) {
+        const tMs = step * 100;
+        if (step > 0) {
+          s.updateVisualEffects(100, 100, 0);
+        }
+        s.consumeSimEvents([makeVentEvent(2700 + step)]);
+        if (internals.coolantBackwashSweepBright) {
+          brightTimesMs.push(tMs);
+        }
+      }
+      expect(brightTimesMs.length, 'rapid-fire triggers open bright onsets at 340ms cadence').toBeGreaterThanOrEqual(4);
+      expect(brightTimesMs[0], 'first trigger at t=0ms opens bright').toBe(0);
+      expect(brightTimesMs[1], 'second bright waits until >= 340ms (t=400ms)').toBe(400);
+      expect(
+        maxBurstCountIn1000MsWindow(brightTimesMs),
+        'WCAG 2.3.1: <= 3 bright sweep onsets in every 1000ms window',
+      ).toBeLessThanOrEqual(3);
+
+      // 6B. Throttled (!bright) render emits ONLY 1 unbacked calm 0x5ea3cc bar (0 dark backing, 0 chevrons, 1 fillStyle)
+      //     with |ΔL| < 0.09 (float & 8-bit) across #25282f, #bc8025, #FFFDF7 on BOTH WebGL and Canvas2D
+      for (const fastWebGL of [true, false] as const) {
+        const mode = fastWebGL ? 'WebGL' : 'Canvas2D';
+        const st = attachSceneMocks(new AshtideScene(), fastWebGL);
+        const stInt = asSweepInternals(st);
+        st.sim.phase = 'combat';
+        st.sim.ashers = [];
+        st.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+        for (const remMs of [378, 210, 42] as const) {
+          stInt.coolantBackwashSweepTimerMs = remMs;
+          stInt.coolantBackwashSweepTotalMs = COOLANT_BACKWASH_SWEEP_MS;
+          stInt.coolantBackwashSweepBright = false;
+          st.worldGfx.clear();
+          const fillSpy = vi.spyOn(st.worldGfx, 'fillStyle');
+          stInt.renderCoolantBackwashSweep(st.worldGfx, true, 1, false);
+          expect(fillSpy, `${mode} throttled remMs=${remMs}: strictly 1 fillStyle call`).toHaveBeenCalledTimes(1);
+          fillSpy.mockRestore();
+          expect(st.worldGfx.strokePathCount).toBe(0);
+          expect(st.worldGfx.strokeRectCount).toBe(0);
+          expect(st.worldGfx.fillPathCalls.length, `${mode} throttled remMs=${remMs}: 0 chevron fillPaths`).toBe(0);
+          expect(st.worldGfx.ops.length, `${mode} throttled remMs=${remMs}: strictly 1 unbacked leading bar`).toBe(1);
+          const bar = st.worldGfx.ops[0]!;
+          expect(bar.op).toBe('rect');
+          expect(bar.color, `${mode} throttled remMs=${remMs}: calm 0x5ea3cc`).toBe(0x5ea3cc);
+          expect(bar.alpha, `${mode} throttled remMs=${remMs}: alpha <= 0.14`).toBeLessThanOrEqual(0.14);
+          assertUnbackedDeltaLBelow(`${mode} throttled remMs=${remMs}`, bar.color, bar.alpha, 0.09);
+        }
+      }
+
+      // 6C. Hitstop cooldown freeze (effDtMs = 0): cooldown stays pinned at 340ms during hitstop & blocks repeat
+      const sFreeze = attachSceneMocks(new AshtideScene(), true);
+      const frInt = asSweepInternals(sFreeze);
+      sFreeze.sim.phase = 'combat';
+      sFreeze.sim.ashers = [];
+      sFreeze.consumeSimEvents([makeVentEvent(2800)]);
+      expect(frInt.coolantBackwashSweepBright).toBe(true);
+      expect(frInt.coolantBackwashSweepBrightCooldownMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+
+      sFreeze.updateVisualEffects(400, 0, 400);
+      expect(
+        frInt.coolantBackwashSweepBrightCooldownMs,
+        'hitstop effDtMs=0 freezes bright cooldown at 340ms',
+      ).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      sFreeze.consumeSimEvents([makeVentEvent(2801)]);
+      expect(frInt.coolantBackwashSweepBright, 'repeat trigger during frozen hitstop stays throttled').toBe(false);
+
+      // 6C-2. [Commit #82B R3] Wall-clock controllerStrobeDtMs parity & non-finite fail-closed self-heal
+      sFreeze.updateVisualEffects(50, 50, 0, 0);
+      expect(
+        frInt.coolantBackwashSweepBrightCooldownMs,
+        'backwards/invalid wallSafeDt=0 pins bright cooldown at 340ms (no effDtMs bypass)',
+      ).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      sFreeze.updateVisualEffects(50, 50, 0, 10);
+      expect(
+        frInt.coolantBackwashSweepBrightCooldownMs,
+        'compressed wallSafeDt=10 drains strictly 10ms (340 -> 330ms)',
+      ).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS - 10);
+
+      frInt.coolantBackwashSweepBrightCooldownMs = Number.NaN;
+      sFreeze.updateVisualEffects(16, 0, 16, 0);
+      expect(
+        frInt.coolantBackwashSweepBrightCooldownMs,
+        'NaN bright cooldown fails closed to 340ms even during effDtMs=0 hitstop',
+      ).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      frInt.coolantBackwashSweepBrightCooldownMs = Number.POSITIVE_INFINITY;
+      sFreeze.updateVisualEffects(16, 16, 0, 16);
+      expect(
+        frInt.coolantBackwashSweepBrightCooldownMs,
+        '+Infinity bright cooldown fails closed to 340ms instead of staying trapped at Infinity',
+      ).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+
+      sFreeze.updateVisualEffects(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS, DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS, 0);
+      expect(frInt.coolantBackwashSweepBrightCooldownMs, '340ms active combat drains cooldown to 0').toBe(0);
+      sFreeze.consumeSimEvents([makeVentEvent(2802)]);
+      expect(frInt.coolantBackwashSweepBright, 'trigger after 340ms active combat opens bright again').toBe(true);
+
+      // 6D. Forward R76-D2 lockstep: bright sweep notifies damageNumberRenderer (340ms) & suppresses same-frame crit burst
+      const sLock = attachSceneMocks(new AshtideScene(), true);
+      const lockInt = asSweepInternals(sLock);
+      sLock.sim.phase = 'combat';
+      sLock.sim.ashers = [];
+      sLock.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      const notifySpy = vi.spyOn(lockInt.damageNumberRenderer, 'notifyExternalBrightBurst');
+      lockInt.damageNumberRenderer.clear();
+      lockInt.damageNumberPool.clear();
+      lockInt.sceneBrightOpenedThisFrame = false;
+
+      sLock.consumeSimEvents([makeVentEvent(2900)]);
+      expect(lockInt.coolantBackwashSweepBright).toBe(true);
+      expect(lockInt.sceneBrightOpenedThisFrame, 'forward R76-D2: bright sweep raises sceneBrightOpenedThisFrame').toBe(true);
+      lockInt.damageNumberPool.spawn({
+        x: 270,
+        y: 340,
+        damage: 280,
+        isCrit: true,
+        armorMitigated: false,
+        targetId: 'c82b-fwd-1',
+      });
+      lockInt.frameDamageNumberStrobeDtMs = 16;
+      sLock.renderWorld(1);
+      expect(notifySpy, 'forward R76-D2: notifies damageNumberRenderer').toHaveBeenCalledTimes(1);
+      expect(notifySpy).toHaveBeenCalledWith(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      expect(
+        lockInt.damageNumberRenderer.openedBrightBurstThisFrame,
+        'forward R76-D2: same-frame crit DN suppressed while sweep bright locked',
+      ).toBe(false);
+
+      // Throttled repeat does NOT re-fire sceneBrightOpenedThisFrame when ring/spark cooldowns are already active
+      notifySpy.mockClear();
+      lockInt.hitImpactRingBrightCooldownMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+      lockInt.sparkBrightCooldownMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+      lockInt.sceneBrightOpenedThisFrame = false;
+      sLock.consumeSimEvents([makeVentEvent(2901)]);
+      expect(lockInt.coolantBackwashSweepBright, 'immediate repeat is throttled').toBe(false);
+      expect(lockInt.sceneBrightOpenedThisFrame, 'throttled sweep does NOT re-arm sceneBrightOpenedThisFrame').toBe(false);
+      notifySpy.mockRestore();
+
+      // 6E. Reverse R76-D2 lockstep: DN openedBrightBurstThisFrame raises coolantBackwashSweepBrightCooldownMs to 340ms
+      const sRev = attachSceneMocks(new AshtideScene(), true);
+      const revInt = asSweepInternals(sRev);
+      sRev.sim.phase = 'combat';
+      sRev.sim.ashers = [];
+      sRev.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      revInt.damageNumberRenderer.clear();
+      revInt.damageNumberPool.clear();
+      revInt.coolantBackwashSweepBrightCooldownMs = 0;
+
+      revInt.damageNumberPool.spawn({
+        x: 270,
+        y: 340,
+        damage: 320,
+        isCrit: true,
+        armorMitigated: false,
+        targetId: 'c82b-rev-1',
+      });
+      revInt.frameDamageNumberStrobeDtMs = 16;
+      sRev.renderWorld(1);
+      expect(revInt.damageNumberRenderer.openedBrightBurstThisFrame, 'DN opened bright burst').toBe(true);
+      expect(
+        revInt.coolantBackwashSweepBrightCooldownMs,
+        'reverse R76-D2: DN bright burst raises coolantBackwashSweepBrightCooldownMs to 340ms',
+      ).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      sRev.consumeSimEvents([makeVentEvent(2950)]);
+      expect(
+        revInt.coolantBackwashSweepBright,
+        'reverse R76-D2: immediate sweep after DN bright burst is throttled',
+      ).toBe(false);
+
+      // Alternating DN crit <-> heat_flare every 170ms -> strictly <= 3 combined bright bursts in every 1000ms window
+      const sAlt = attachSceneMocks(new AshtideScene(), true);
+      const altInt = asSweepInternals(sAlt);
+      sAlt.sim.phase = 'combat';
+      sAlt.sim.ashers = [];
+      sAlt.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      altInt.damageNumberRenderer.clear();
+      altInt.damageNumberPool.clear();
+
+      const combinedBrightTimesMs: number[] = [];
+      for (let step = 0; step < 12; step += 1) {
+        const tMs = step * 170;
+        if (step > 0) {
+          sAlt.updateVisualEffects(170, 170, 0);
+        }
+        if (step % 2 === 0) {
+          altInt.damageNumberPool.clear();
+          altInt.damageNumberPool.spawn({
+            x: 270,
+            y: 340,
+            damage: 300 + step,
+            isCrit: true,
+            armorMitigated: false,
+            targetId: `c82b-alt-${step}`,
+          });
+          altInt.frameDamageNumberStrobeDtMs = step === 0 ? 16 : 170;
+          sAlt.renderWorld(1);
+          if (altInt.damageNumberRenderer.openedBrightBurstThisFrame) {
+            combinedBrightTimesMs.push(tMs);
+          }
+        } else {
+          altInt.hitImpactRingBrightCooldownMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+          altInt.sparkBrightCooldownMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+          sAlt.consumeSimEvents([makeVentEvent(3000 + step)]);
+          if (altInt.coolantBackwashSweepBright) {
+            combinedBrightTimesMs.push(tMs);
+          }
+          altInt.frameDamageNumberStrobeDtMs = 170;
+          sAlt.renderWorld(1);
+        }
+      }
+      expect(combinedBrightTimesMs.length, 'alternating DN/sweep opens periodic bright bursts').toBeGreaterThanOrEqual(3);
+      expect(
+        maxBurstCountIn1000MsWindow(combinedBrightTimesMs),
+        'R76-D2 bidirectional lockstep: <= 3 combined DN+sweep bright onsets in every 1000ms window',
+      ).toBeLessThanOrEqual(3);
+    });
+
+    it('7. [P2 #1 & P2 #2] skips rendering under armoryOpen & clears on boss_intro, and fails closed on NaN/non-finite flashIntensity without passing NaN to g.fillStyle', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = asSweepInternals(s);
+      s.sim.phase = 'combat';
+      s.sim.ashers = [];
+      s.sim.burnZones = [];
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      // 7A. armoryOpen === true skips sweep rendering in renderWorld
+      internals.coolantBackwashSweepTimerMs = 210;
+      internals.coolantBackwashSweepTotalMs = COOLANT_BACKWASH_SWEEP_MS;
+      internals.coolantBackwashSweepBright = true;
+      internals.armoryOpen = true;
+      s.worldGfx.clear();
+      s.renderWorld(1);
+      expect(
+        s.worldGfx.ops.some(
+          (o) =>
+            o.op === 'rect' &&
+            (o.color === 0x7dd3fc || o.color === 0x5ea3cc) &&
+            o.x !== undefined &&
+            Math.abs(o.x - (ROAD_LEFT + 4)) < 1e-3,
+        ),
+        'armoryOpen=true skips rendering coolantBackwashSweep in renderWorld',
+      ).toBe(false);
+      internals.armoryOpen = false;
+
+      // 7B. phase === 'boss_intro' clears active sweep and emits 0 sweep ops in renderWorld
+      internals.coolantBackwashSweepTimerMs = 210;
+      internals.coolantBackwashSweepTotalMs = COOLANT_BACKWASH_SWEEP_MS;
+      internals.coolantBackwashSweepBright = true;
+      s.sim.phase = 'boss_intro';
+      s.worldGfx.clear();
+      s.renderWorld(1);
+      expect(internals.coolantBackwashSweepTimerMs, 'boss_intro in renderWorld clears timer').toBe(0);
+      expect(internals.coolantBackwashSweepTotalMs, 'boss_intro in renderWorld clears total').toBe(0);
+      expect(internals.coolantBackwashSweepBright, 'boss_intro in renderWorld clears bright').toBe(false);
+      expect(
+        s.worldGfx.ops.some(
+          (o) =>
+            o.op === 'rect' &&
+            (o.color === 0x7dd3fc || o.color === 0x5ea3cc) &&
+            o.x !== undefined &&
+            Math.abs(o.x - (ROAD_LEFT + 4)) < 1e-3,
+        ),
+        'boss_intro emits 0 sweep crest rects',
+      ).toBe(false);
+
+      // 7C. Fail-closed NaN / Infinity / -Infinity flashIntensity -> falls back to fi=0 (0x5ea3cc) and NEVER passes NaN to g.fillStyle
+      s.sim.phase = 'combat';
+      for (const badFi of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY] as const) {
+        internals.coolantBackwashSweepTimerMs = 210;
+        internals.coolantBackwashSweepTotalMs = COOLANT_BACKWASH_SWEEP_MS;
+        internals.coolantBackwashSweepBright = true;
+        s.worldGfx.clear();
+        const styleCalls: Array<{ color: number; alpha: number }> = [];
+        const spy = vi.spyOn(s.worldGfx, 'fillStyle').mockImplementation((color: number, alpha = 1) => {
+          styleCalls.push({ color, alpha });
+          s.worldGfx.lastFillColor = color;
+          s.worldGfx.lastFillAlpha = alpha;
+          return s.worldGfx;
+        });
+        internals.renderCoolantBackwashSweep(s.worldGfx, true, badFi, false);
+        spy.mockRestore();
+
+        expect(styleCalls.length, `bad flashIntensity=${String(badFi)}: emitted 2 finite fillStyle calls`).toBe(2);
+        for (const call of styleCalls) {
+          expect(Number.isFinite(call.color), `bad fi=${String(badFi)}: finite color`).toBe(true);
+          expect(Number.isFinite(call.alpha), `bad fi=${String(badFi)}: finite alpha`).toBe(true);
+        }
+        const crestRect = s.worldGfx.ops.find(
+          (o) => o.op === 'rect' && o.x !== undefined && Math.abs(o.x - (ROAD_LEFT + 4)) < 1e-3,
+        );
+        expect(crestRect, `bad fi=${String(badFi)}: rendered calm crest rect`).toBeDefined();
+        expect(crestRect!.color, `bad fi=${String(badFi)}: falls back to calm 0x5ea3cc`).toBe(0x5ea3cc);
+        expect(crestRect!.alpha, `bad fi=${String(badFi)}: finite alpha=0.8`).toBeCloseTo(0.8, 5);
+      }
+
+      // 7D. Non-finite timerMs / totalMs emits 0 ops & 0 fillStyle calls
+      for (const badPair of [
+        [Number.NaN, COOLANT_BACKWASH_SWEEP_MS],
+        [210, Number.NaN],
+      ] as const) {
+        internals.coolantBackwashSweepTimerMs = badPair[0];
+        internals.coolantBackwashSweepTotalMs = badPair[1];
+        internals.coolantBackwashSweepBright = true;
+        s.worldGfx.clear();
+        const spy = vi.spyOn(s.worldGfx, 'fillStyle');
+        internals.renderCoolantBackwashSweep(s.worldGfx, true, 1, false);
+        expect(spy).toHaveBeenCalledTimes(0);
+        spy.mockRestore();
+        expect(s.worldGfx.ops.length).toBe(0);
+      }
     });
   });
 });

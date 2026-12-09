@@ -915,6 +915,7 @@ describe('Core Tactile Feel Rank #6 — Boss heat_flare Cease-Fire Reticle Wing-
 
       for (const tc of cases) {
         s.startNewRun(9600 + tc.tide);
+        s.reticleCounterplayBreakCooldownMs = 0;
         s.sim = makeCombatSim('ridgebreaker', 9600 + tc.tide);
         s.sim.tide = tc.tide;
         s.sim.turret.shotsFired = 3;
@@ -1142,6 +1143,7 @@ describe('Core Tactile Feel Rank #6 — Boss heat_flare Cease-Fire Reticle Wing-
         ['dual heat_flare counterplayBreak -> Cyan (2)', [hfBreak, { ...hfBreak, targetId: 961 }], 2],
       ] as const) {
         s.startNewRun(9630);
+        s.reticleCounterplayBreakCooldownMs = 0;
         s.sim = makeCombatSim('ridgebreaker', 9630);
         s.consumeSimEvents(batch);
         expect(s.reticleCounterplayBreakKind, label).toBe(expectedKind);
@@ -1215,6 +1217,7 @@ describe('Core Tactile Feel Rank #6 — Boss heat_flare Cease-Fire Reticle Wing-
       // Sliding 1000ms window <= 6 opposing transitions (<= 3 Hz) under relentless 16.67ms & 50ms spam
       for (const stepMs of [fixedDtMs, 50] as const) {
         s.startNewRun(9641);
+        s.reticleCounterplayBreakCooldownMs = 0;
         s.sim = makeCombatSim('ridgebreaker', 9641);
         s.aimX = TURRET_X;
         s.aimY = 360;

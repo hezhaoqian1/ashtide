@@ -103,6 +103,10 @@ const MUTED_AFFIX_FISSION = '#CF6BE0';
 const BRIGHT_AFFIX_FISSION = '#E879F9';
 const MUTED_AFFIX_SCORCH_WAKE = '#FF623E';
 const BRIGHT_AFFIX_SCORCH_WAKE = '#FF734E';
+const MUTED_SCORCH_NEAR_CORE = '#D99226';
+const BRIGHT_SCORCH_NEAR_CORE = '#FEF08A';
+const SCORCH_WAKE_NEAR_DEATH_MIN_Y = 560;
+const SCORCH_WAKE_NEAR_ZONE_BACKING_ALPHA = 0.86;
 const ELITE_AFFIX_BACKING_ALPHA = 0.84;
 const ELITE_AFFIX_PULSE_HZ = 1.5;
 const TWO_PI = Math.PI * 2;
@@ -224,6 +228,7 @@ interface FlashPaletteCache {
   affixBastion: string;
   affixFission: string;
   affixScorchWake: string;
+  affixScorchNearCore: string;
 }
 
 const FLASH_PALETTE_CACHE: FlashPaletteCache = {
@@ -254,6 +259,7 @@ const FLASH_PALETTE_CACHE: FlashPaletteCache = {
   affixBastion: BRIGHT_AFFIX_BASTION,
   affixFission: BRIGHT_AFFIX_FISSION,
   affixScorchWake: BRIGHT_AFFIX_SCORCH_WAKE,
+  affixScorchNearCore: BRIGHT_SCORCH_NEAR_CORE,
 };
 
 function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
@@ -288,6 +294,7 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.affixBastion = MUTED_AFFIX_BASTION;
     FLASH_PALETTE_CACHE.affixFission = MUTED_AFFIX_FISSION;
     FLASH_PALETTE_CACHE.affixScorchWake = MUTED_AFFIX_SCORCH_WAKE;
+    FLASH_PALETTE_CACHE.affixScorchNearCore = MUTED_SCORCH_NEAR_CORE;
   } else if (flashIntensity >= 1) {
     FLASH_PALETTE_CACHE.projCore = PALETTE.projectile.core;
     FLASH_PALETTE_CACHE.projCrit = PALETTE.damageNumber.crit;
@@ -315,6 +322,7 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.affixBastion = BRIGHT_AFFIX_BASTION;
     FLASH_PALETTE_CACHE.affixFission = BRIGHT_AFFIX_FISSION;
     FLASH_PALETTE_CACHE.affixScorchWake = BRIGHT_AFFIX_SCORCH_WAKE;
+    FLASH_PALETTE_CACHE.affixScorchNearCore = BRIGHT_SCORCH_NEAR_CORE;
   } else {
     FLASH_PALETTE_CACHE.projCore = lerpHexRgb(212, 165, 106, 255, 247, 230, flashIntensity);
     FLASH_PALETTE_CACHE.projCrit = lerpHexRgb(217, 178, 84, 255, 245, 192, flashIntensity);
@@ -342,6 +350,15 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.affixBastion = lerpHexRgb(217, 168, 56, 245, 196, 81, flashIntensity);
     FLASH_PALETTE_CACHE.affixFission = lerpHexRgb(207, 107, 224, 232, 121, 249, flashIntensity);
     FLASH_PALETTE_CACHE.affixScorchWake = lerpHexRgb(255, 98, 62, 255, 115, 78, flashIntensity);
+    FLASH_PALETTE_CACHE.affixScorchNearCore = lerpHexRgb(
+      217,
+      146,
+      38,
+      254,
+      240,
+      138,
+      flashIntensity,
+    );
   }
   return FLASH_PALETTE_CACHE;
 }
@@ -2347,29 +2364,48 @@ function drawEnemyEliteAffixSigil(
       );
     }
   } else {
-    const backPad = 1.2;
+    // [AUD6-05 / AUD4-C2-03] Tightened Commit 35S hull-tucked twin swept vermilion flame-crest fins:
+    // clears ELITE_BRACKET (1.1328r + 1.9), AEGIS_CLAMP (-0.44r - 1.73), and HP_BAR (-r - 7.5)
+    // with >= 1.21px vertical HP-bar gap across r = 10..24, >= 2.46px perpendicular altitude,
+    // >= 1.0px beveled dark backing, and outer |dx| <= 1.56r (including backing) for r >= 18.
+    const backPad = 1.08;
+    const fgIn = r * 1.1328 + 3.25 + Math.max(0, (r - 18) * 0.35);
+    const fgOut = Math.max(fgIn + 2.65, r * 1.56 - 2.05);
+    const scorchSpan = fgOut - fgIn;
+    const sTopY = -r - 4.15;
+    const sBotY = -r * 0.72 - 0.6;
+    const sMidY = (sTopY + sBotY) * 0.5;
+    const sHalfH = (sBotY - sTopY) * 0.5;
+    const p0y = sBotY;
+    const p1y = sMidY + 0.1;
+    const p2y = sMidY + sHalfH * 0.38;
+    const s0y = sMidY - 0.1;
+    const s1y = sTopY;
+    const s2y = sTopY + sHalfH * 0.4;
+    const s1OffX = fgIn + scorchSpan * 0.04;
+    const s2OffX = fgOut - scorchSpan * 0.04;
 
     ctx.fillStyle = CANVAS_DARK_BACKING_COLOR;
     ctx.globalAlpha = ELITE_AFFIX_BACKING_ALPHA;
     for (let side = -1; side <= 1; side += 2) {
       fillExpandedCanvasTriangle(
         ctx,
-        side * (inX + 1.4),
-        botY - 1.0,
-        side * (inX + 1.4 + spanX * 0.48),
-        midY + 0.8,
-        side * (outX - 0.8),
-        topY + 1.2,
+        side * fgIn,
+        p0y,
+        side * fgIn,
+        p1y,
+        side * fgOut,
+        p2y,
         backPad,
       );
       fillExpandedCanvasTriangle(
         ctx,
-        side * (inX + 1.2),
-        midY - 0.2,
-        side * (inX + 1.2 + spanX * 0.42),
-        topY + 2.4,
-        side * (inX + spanX * 0.22),
-        topY + 0.8,
+        side * fgIn,
+        s0y,
+        side * s1OffX,
+        s1y,
+        side * s2OffX,
+        s2y,
         backPad,
       );
     }
@@ -2379,24 +2415,72 @@ function drawEnemyEliteAffixSigil(
     for (let side = -1; side <= 1; side += 2) {
       fillCanvasTriangle(
         ctx,
-        side * (inX + 1.4),
-        botY - 1.0,
-        side * (inX + 1.4 + spanX * 0.48),
-        midY + 0.8,
-        side * (outX - 0.8),
-        topY + 1.2,
+        side * fgIn,
+        p0y,
+        side * fgIn,
+        p1y,
+        side * fgOut,
+        p2y,
       );
       fillCanvasTriangle(
         ctx,
-        side * (inX + 1.2),
-        midY - 0.2,
-        side * (inX + 1.2 + spanX * 0.42),
-        topY + 2.4,
-        side * (inX + spanX * 0.22),
-        topY + 0.8,
+        side * fgIn,
+        s0y,
+        side * s1OffX,
+        s1y,
+        side * s2OffX,
+        s2y,
       );
     }
   }
+  ctx.restore();
+}
+
+/**
+ * [AUD5-C2-02] Zero-GC Canvas2D mirror of Commit 35O R2 `drawScorchWakeNearDeathCorePulse`:
+ * renders a subtle screen-aligned interior 1.5Hz thermal-core diamond pulse at `coreCy = -0.21r`
+ * for alive non-Boss `scorch-wake` elites once `enemy.y >= 560` (steady when Flash-OFF,
+ * dark-backed with `#0D1015 @ 0.86`, zero `stroke()`, strictly Flash-monotonic).
+ */
+function drawEnemyScorchWakeNearDeathCorePulse(
+  ctx: CanvasRenderingContext2D,
+  r: number,
+  safeFlash: number,
+  elapsedMs: number,
+  colors: FlashPaletteCache,
+): void {
+  if (!Number.isFinite(r) || r <= 0) {
+    return;
+  }
+  const safeElapsedMs = Number.isFinite(elapsedMs) ? elapsedMs : 0;
+  const pulse01 =
+    safeFlash > 0
+      ? 0.5 + 0.5 * Math.sin(safeElapsedMs * 0.001 * TWO_PI * ELITE_AFFIX_PULSE_HZ)
+      : 0;
+  const pulseScale = 1 + 0.08 * pulse01 * safeFlash;
+  const isCompact = r <= 12;
+  const coreCy = -r * 0.21;
+  const baseOuterR = isCompact
+    ? Math.min(1.95, Math.max(1.25, r * 0.178))
+    : Math.min(r * 0.28, Math.max(2.6, r * 0.22));
+  const outerR = baseOuterR * pulseScale;
+  const backR = outerR + 1.42;
+  const innerR = outerR * 0.5;
+  const outerAlpha = clamp(0.9 + (0.04 + 0.05 * pulse01) * safeFlash, 0.9, 0.99);
+  const coreAlpha = clamp(0.92 + (0.04 + 0.04 * pulse01) * safeFlash, 0.92, 1);
+
+  ctx.save();
+  ctx.fillStyle = CANVAS_DARK_BACKING_COLOR;
+  ctx.globalAlpha = SCORCH_WAKE_NEAR_ZONE_BACKING_ALPHA;
+  fillCanvasQuad(ctx, 0, coreCy - backR, backR, coreCy, 0, coreCy + backR, -backR, coreCy);
+
+  ctx.fillStyle = colors.affixScorchWake;
+  ctx.globalAlpha = outerAlpha;
+  fillCanvasQuad(ctx, 0, coreCy - outerR, outerR, coreCy, 0, coreCy + outerR, -outerR, coreCy);
+
+  ctx.fillStyle = colors.affixScorchNearCore;
+  ctx.globalAlpha = coreAlpha;
+  fillCanvasQuad(ctx, 0, coreCy - innerR, innerR, coreCy, 0, coreCy + innerR, -innerR, coreCy);
   ctx.restore();
 }
 
@@ -2515,8 +2599,16 @@ function drawEnemy(
 
   const safeHp = finiteOr(enemy.hp, 0);
 
-  // Shared T10+ Elite Affix bilateral shoulder-wing sigil (alive non-Boss only, unrotated, dark-backed)
+  // Shared T10+ Elite Affix bilateral shoulder-wing sigil & scorch-wake y >= 560 near-death core pulse
+  // (alive non-Boss only, unrotated screen-aligned enemy-centered space, dark-backed)
   if (!isBoss && safeHp > 0 && enemy.eliteAffix !== undefined) {
+    if (
+      enemy.eliteAffix === 'scorch-wake' &&
+      Number.isFinite(enemy.y) &&
+      enemy.y >= SCORCH_WAKE_NEAR_DEATH_MIN_Y
+    ) {
+      drawEnemyScorchWakeNearDeathCorePulse(ctx, r, safeFlash, elapsedMs, colors);
+    }
     drawEnemyEliteAffixSigil(ctx, enemy.eliteAffix, r, safeFlash, elapsedMs, colors);
   }
 

@@ -1430,19 +1430,19 @@ describe('R41-D1 Closure: AshtideScene P0 Strobe & Live Wiring Audit (6 Groups)'
     expect(s.sparkBrightCooldownMs).toBe(340);
     expect(s.particles.filter((p) => p.active && p.kind === 'spark').every((p) => p.bright !== false)).toBe(true);
 
-    // Lifecycle resets clear sparkBrightCooldownMs on ALL 5 hooks
+    // [R68-P1-1] Direct reset & shutdown clear sparkBrightCooldownMs; live transitions preserve it
     s.sparkBrightCooldownMs = 200;
     s.resetTransientWorldFxPools();
     expect(s.sparkBrightCooldownMs).toBe(0);
     s.sparkBrightCooldownMs = 200;
     s.enterUpgradePhase();
-    expect(s.sparkBrightCooldownMs).toBe(0);
+    expect(s.sparkBrightCooldownMs).toBe(200);
     s.sparkBrightCooldownMs = 200;
     s.freezeEndPhaseVisuals('victory');
-    expect(s.sparkBrightCooldownMs).toBe(0);
+    expect(s.sparkBrightCooldownMs).toBe(200);
     s.sparkBrightCooldownMs = 200;
     s.startNewRun(4242);
-    expect(s.sparkBrightCooldownMs).toBe(0);
+    expect(s.sparkBrightCooldownMs).toBe(200);
     s.sparkBrightCooldownMs = 200;
     s.events.emit('shutdown');
     expect(s.sparkBrightCooldownMs).toBe(0);

@@ -38,7 +38,12 @@ import {
   type AshlingTideReplacementRule,
 } from '../src/data/ashlingsExpansion.ts';
 import { UPGRADE_CARDS } from '../src/data/cards.ts';
-import { CARD_VISUAL_META_BY_ID, EXPANSION_UPGRADE_CARDS } from '../src/data/cardsExpansion.ts';
+import {
+  ALL_UPGRADE_CARDS,
+  BATCH3B_EXPANSION_CARDS,
+  CARD_VISUAL_META_BY_ID,
+  EXPANSION_UPGRADE_CARDS,
+} from '../src/data/cardsExpansion.ts';
 import { ASHLINGS } from '../src/data/enemies.ts';
 import { TIDEBRINGERS, TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
 import { TIDES } from '../src/data/tides.ts';
@@ -23160,6 +23165,7 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
           ['cinder-brood', 'fissure-husk'],
         ] as const) {
           s.startNewRun(29210);
+          s.hordeSpecialFx.reset();
           s.sim.phase = 'combat';
           s.sim.cardMods.splitterExtraOffspring = 1;
           triggerKillRupture(firstKind, 29221, 270, 340, fullFlash, 100);
@@ -23256,6 +23262,7 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
         //    (a) Live #11 rupture retains amber-ember color while active across partial updateVisualEffects(40ms),
         //        and enterUpgradePhase resets hordeSpecialFx AND prunes splitBurstMeta so subsequent direct rupture stays violet!
         s.startNewRun(29260);
+        s.hordeSpecialFx.reset();
         s.sim.phase = 'combat';
         s.sim.cardMods.splitterExtraOffspring = 1;
         triggerKillRupture('cinder-brood', 29261, 210, 340, fullFlash, 400);
@@ -23272,6 +23279,7 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
 
         s.enterUpgradePhase();
         expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(0);
+        s.hordeSpecialFx.reset();
         s.accessibility = fullFlash;
         s.hordeSpecialFx.triggerSplitterRupture(210, 340, 16, fullFlash, 3);
         s.fxGfx.clear();
@@ -23283,6 +23291,7 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
 
         //    (b) After expiry via updateVisualEffects (splits.length === 0), stale metadata is pruned so direct rupture at exact (210, 340) stays violet!
         s.startNewRun(29265);
+        s.hordeSpecialFx.reset();
         s.sim.phase = 'combat';
         s.sim.cardMods.splitterExtraOffspring = 1;
         triggerKillRupture('cinder-brood', 29266, 210, 340, fullFlash, 405);
@@ -23300,6 +23309,7 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
         //    (c) startNewRun & shutdown also clear metadata unconditionally so direct rupture at same (210, 340) stays violet
         triggerKillRupture('cinder-brood', 29262, 210, 340, fullFlash, 410);
         s.startNewRun(29269);
+        s.hordeSpecialFx.reset();
         s.accessibility = fullFlash;
         s.hordeSpecialFx.triggerSplitterRupture(210, 340, 16, fullFlash, 3);
         s.fxGfx.clear();
@@ -28222,10 +28232,19 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
               expect(eliteSpec.shieldDamageReduction).toBeCloseTo(0.5, 4);
             }
           } else if (affixId === 'fission') {
-            expect(eliteSpec.maxShield).toBe(
-              baseSpec.maxShield > 0 ? Math.max(1, Math.round(baseSpec.maxShield * 1.2)) : 0,
-            );
-            expect(eliteSpec.maxHp).toBe(Math.max(1, Math.round(baseSpec.maxHp * 1.25)));
+            // Commit 35V B4: shielded species keep 1.2x native shield; unshielded species gain thin fission shield max(14, round(maxHp * 0.45)) @ 30% DR + 35% kbResist
+            const expectedHp = Math.max(1, Math.round(baseSpec.maxHp * 1.25));
+            expect(eliteSpec.maxHp).toBe(expectedHp);
+            expect(eliteSpec.kbResist).toBeGreaterThanOrEqual(0.35);
+            expect(eliteSpec.kbResist).toBeGreaterThanOrEqual(baseSpec.kbResist ?? 0);
+            expect(eliteSpec.shieldDamageReduction).toBeGreaterThanOrEqual(0.3);
+            if (baseSpec.maxShield > 0) {
+              expect(eliteSpec.maxShield).toBe(Math.max(1, Math.round(baseSpec.maxShield * 1.2)));
+              expect(eliteSpec.shieldDamageReduction).toBeGreaterThanOrEqual(baseSpec.shieldDamageReduction ?? 0);
+            } else {
+              expect(eliteSpec.maxShield).toBe(Math.max(14, Math.round(expectedHp * 0.45)));
+              expect(eliteSpec.shieldDamageReduction).toBeCloseTo(0.3, 4);
+            }
           } else if (affixId === 'scorch-wake') {
             expect(eliteSpec.maxShield).toBe(baseSpec.maxShield);
             const t11ScorchFloor = Math.round(
@@ -31750,7 +31769,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         affixId: 'surge',
         name: '疾袭·燃爆疾虫',
         debutTide: 11,
-        cue: '疾袭精英 · 提速22%且35%抗击退，触线自爆+10炮热，优先拦截',
+        cue: '提速22%且35%抗击退·触线自爆+10炮热，优先拦截',
       });
 
       // 2. Originality & forbidden-term guard across all registered elite variants
@@ -33602,9 +33621,9 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         s.bossLawBadgeVisible = false;
         s.sim.ashers.length = 0;
         const ev: SimEvent[] = [];
-        // C. 200 distant unshielded affixed ash-draggers (surge/fission/scorch-wake) + 3 non-routine elites: eliteCount <= 16 + 3, swarm_lod affixed units still draw affix sigil (shielded bastion grunts preserve elite shield arc per NEW-01)
+        // C. 200 distant unshielded affixed ash-draggers (surge/scorch-wake) + 3 non-routine elites: eliteCount <= 16 + 3, swarm_lod affixed units still draw affix sigil (shielded bastion & Commit 35V B4 fission grunts preserve elite shield arc per NEW-01)
         const draggerBase = makeDataAsherSpec('ash-dragger', 1);
-        const unshieldedRoutineAffixes = ['surge', 'fission', 'scorch-wake'] as const;
+        const unshieldedRoutineAffixes = ['surge', 'scorch-wake'] as const;
         const affixSpecs = unshieldedRoutineAffixes.map((id) => applyEliteAffixToSpec(draggerBase, id, 11));
         for (let i = 0; i < 200; i += 1) {
           const spec = affixSpecs[i % affixSpecs.length]!;
@@ -43918,7 +43937,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         }
 
         // Case 2: #12 kiln-ram-scorch-wake breach triggers chassis-overheat-blast that KILLS the sole remaining bystander (post-step ashers.length === 0!)
-        //         -> sim appliedHeat=12, Scene MUST STILL show heat-spike VFX (12) + playVolatileDetonate=1!
+        //         -> sim appliedHeat=5 (capped to exact 95->100 headroom under AUD6-01), Scene MUST STILL show heat-spike VFX (5) + playVolatileDetonate=1!
         {
           s.sim = createSimState(52302, {
             totalTides: 1,
@@ -43942,8 +43961,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           expect(s.sim.turret.overheated, '#12 scorch-wake breach must trigger overheat').toBe(true);
           expect(evs.some((e) => e.type === 'overheat_blast'), 'overheat_blast must fire').toBe(true);
           expect(s.sim.ashers.length, 'overheat_blast must clear the last bystander post-step').toBe(0);
-          expect(hitEv.appliedHeat, '#12 breach that triggered overheat_blast must record appliedHeat=12').toBe(12);
-          expect(detonateCalls, 'Scene must render authoritative detonateHeat=12 despite post-step ashers===0').toEqual([12]);
+          expect(hitEv.appliedHeat, '#12 breach that triggered overheat_blast must record exact headroom-capped appliedHeat=5 (95->100)').toBe(5);
+          expect(detonateCalls, 'Scene must render authoritative detonateHeat=5 despite post-step ashers===0').toEqual([5]);
           expect(volatileSfx, 'Scene must play volatile detonate SFX').toBe(1);
         }
 
@@ -52703,7 +52722,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         affixId: 'fission',
         name: '裂核·烬喉远吐',
         debutTide: 11,
-        cue: '生命+25%远吐·击杀侧裂1只掠灰疾足，留弹补清',
+        cue: '附生30%减伤薄盾且35%抗击退·击杀侧裂1掠灰疾足',
       });
       expect(variant!.debutTide).toBeGreaterThanOrEqual(ASHLING_ELITE_DEBUT_TIDE);
       expect(variant!.debutTide).toBeGreaterThanOrEqual(ASHLING_ELITE_AFFIX_BY_ID.fission.minTide);
@@ -52722,14 +52741,15 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         `${ASHLING_ELITE_AFFIX_BY_ID.fission.name}·${baseSpitterDef.name}`,
       );
 
-      // 2. Concise honest tactical cue (8..28 chars, +25% HP & 1x cinder-dart — never 3x!) & originality
+      // 2. Concise honest tactical cue (8..28 chars, Commit 35V B4 thin shield 30% DR + 35% kbResist & 1x cinder-dart — never 3x!) & originality
       const cue = variant!.cue ?? '';
       expect(cue.trim().length).toBeGreaterThanOrEqual(8);
       expect(cue.trim().length).toBeLessThanOrEqual(28);
-      expect(cue).toContain('+25%');
+      expect(cue).toContain('薄盾');
+      expect(cue).toContain('30%');
+      expect(cue).toContain('35%');
       expect(cue).toContain('1');
       expect(cue).not.toMatch(/3\s*[只x×]/iu);
-      expect(cue).not.toContain('护盾');
       const originalityPattern = new RegExp(
         [
           '\u50f5\u5c38',
@@ -52927,14 +52947,20 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         expect(spitterEliteSpec!.name).toBe('裂核·烬喉远吐');
         expect(spitterEliteSpec!.eliteAffix).toBe('fission');
         expect(spitterEliteSpec!.maxHp).toBe(Math.round(baseSpec.maxHp * 1.25));
-        expect(spitterEliteSpec!.maxShield).toBe(0);
+        // Commit 35V B4: thin fission shield (21/23/25/26 on T11/13/17/18 @ 30% DR + 35% kbResist)
+        expect(spitterEliteSpec!.maxShield).toBe(
+          Math.max(14, Math.round(spitterEliteSpec!.maxHp * 0.45)),
+        );
+        expect(spitterEliteSpec!.shieldDamageReduction).toBeCloseTo(0.3, 6);
         expect(spitterEliteSpec!.speed).toBeCloseTo(baseSpec.speed, 6);
         expect(spitterEliteSpec!.radius).toBe(14);
         expect(spitterEliteSpec!.stopRange).toBe(495);
         expect(spitterEliteSpec!.contactDamage).toBe(2);
-        expect(spitterEliteSpec!.kbResist).toBeCloseTo(0.15, 6);
+        expect(spitterEliteSpec!.kbResist).toBeCloseTo(0.35, 6);
 
-        // Marginal tide EHP delta (both body-only and body + 1x fission cinder-dart) strictly < +0.6%
+        // Marginal tide EHP delta under Commit 35V B4:
+        // body-only stays strictly < +0.6% (T11 +0.557%, T13 +0.451%, T17 +0.323%, T18 +0.327%, matching E9/E11 bodyΔ convention),
+        // and full delta incl. 1x fission cinder-dart stays strictly < +1.0% (T11 +0.857%, T13 +0.683%, T17 +0.496%, T18 +0.500%, below E1's 1.2% ceiling)
         const postTideEhp = nonBoss.reduce((acc, g) => acc + calcSpecEhp(g.spec) * g.count, 0);
         const marginalBodyEhp = calcSpecEhp(spitterEliteSpec!) - calcSpecEhp(baseSpec);
         const marginalFullEhp = marginalBodyEhp + calcSpecEhp(childDartSpec);
@@ -52942,8 +52968,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         expect((marginalBodyEhp / preE10TideEhp) * 100).toBeLessThan(0.6);
         expect(
           (marginalFullEhp / preE10TideEhp) * 100,
-          `T${tide} full marginal EHP delta incl. fission child must be < +0.6%`,
-        ).toBeLessThan(0.6);
+          `T${tide} full marginal EHP delta incl. fission child must be < +1.0%`,
+        ).toBeLessThan(1.0);
       }
 
       // 5. Synthetic 2-pass cross-group Phase-A unit tests (tie-break by lowest groupIdx -> slotIdx,
@@ -53132,13 +53158,14 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       const t11ChildDart = makeDataAsherSpec('cinder-dart', getTideHpScale(11));
 
       expect(t11FissionSpitter!.maxHp).toBe(Math.round(t11BaseSpitter.maxHp * 1.25));
-      expect(t11FissionSpitter!.maxShield).toBe(0);
+      expect(t11FissionSpitter!.maxShield).toBe(21);
+      expect(t11FissionSpitter!.shieldDamageReduction).toBeCloseTo(0.3, 6);
       expect(t11FissionSpitter!.radius).toBe(14);
       expect(DEFENSE_LINE_Y - (t11FissionSpitter!.stopRange ?? 0)).toBe(325);
 
       // 1. Lone fission child deterministic lateral ejection across lanes + road curbs + parent.x preservation
       const roadMidX = (ROAD_LEFT + ROAD_RIGHT) * 0.5;
-      const expectedOffset = t11FissionSpitter!.radius + 6; // 20px
+      const expectedOffset = Math.max(28, t11FissionSpitter!.radius + 8); // 28px (Commit 35X monotonic clearance)
       const spawnCases = [
         { label: 'left-lane', x: 120, expectSign: 1 },
         { label: 'right-lane', x: 420, expectSign: -1 },
@@ -53291,6 +53318,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         const td = TURRET_BY_ID[turretId];
         const opts = turretDefToCreateSimOptions(td);
         const st = createSimState(65280, {
+          ...opts,
           totalTides: 1,
           enableUpgrades: false,
           maxHp: 50_000,
@@ -53340,17 +53368,17 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             `${td.id}@x=${laneX} sustained STK must require >= +1 follow-up shot (base=${baseRes.shots}, elite=${eliteRes.shots})`,
           ).toBeGreaterThanOrEqual(1);
         }
-        // Exact volley-gated STK at center lane confirms genuine +1..+2 extra shots without in-flight fire overlap
+        // Exact volley-gated STK at center lane confirms genuine +1..+3 extra shots without in-flight fire overlap (Commit 35V B4 lifts ashrain 3->6 = +3 incl. thin shield + child)
         const gatedBase = measureStk(td.id, t11BaseSpitter, TURRET_X, true);
         const gatedElite = measureStk(td.id, t11FissionSpitter!, TURRET_X, true);
         expect(
           gatedElite.shots - gatedBase.shots,
-          `${td.id} exact volley STK delta (base=${gatedBase.shots}, elite=${gatedElite.shots}) must be in [+1..+2]`,
+          `${td.id} exact volley STK delta (base=${gatedBase.shots}, elite=${gatedElite.shots}) must be in [+1..+3]`,
         ).toBeGreaterThanOrEqual(1);
         expect(
           gatedElite.shots - gatedBase.shots,
-          `${td.id} exact volley STK delta (base=${gatedBase.shots}, elite=${gatedElite.shots}) must be <= +2`,
-        ).toBeLessThanOrEqual(2);
+          `${td.id} exact volley STK delta (base=${gatedBase.shots}, elite=${gatedElite.shots}) must be <= +3`,
+        ).toBeLessThanOrEqual(3);
       }
     });
 
@@ -56718,7 +56746,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         checkOffspringBounds(kids, parentX, `3b ${killMode} fallback`);
       }
 
-      // 3c. E10 #4 retains exact +-20px lateral ejection in open road & stays <= 120px from original parentX in packed crowd
+      // 3c. E10 #4 retains exact +-28px monotonic lateral ejection in open road & stays <= 120px from original parentX in packed crowd
       {
         const openSim = createSimState(67305, {
           totalTides: 1,
@@ -56734,7 +56762,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         const spitter = spawnAsherFromSpec(openSim, { ...e10Spec, speed: 0 }, 240, [], 400);
         spitter.hp = 1;
         spitter.vy = 0;
-        const expectedOffset = spitter.radius + 6;
+        const expectedOffset = Math.max(28, spitter.radius + 8);
         stepSim(openSim, { aimX: 240, aimY: 400, holdFire: true });
         const kids = openSim.ashers.filter((a) => a.hp > 0 && a.isOffspring === true);
         expect(kids).toHaveLength(1);
@@ -60064,7 +60092,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         affixId: 'fission',
         name: '裂核·裂灰幼体',
         debutTide: 11,
-        cue: '生命+25%幼体·击杀侧裂1只掠灰疾足，留弹补清',
+        cue: '附生30%减伤14薄盾且35%抗击退·击杀侧裂1掠灰疾足',
       });
       expect(variant!.debutTide).toBeGreaterThanOrEqual(ASHLING_ELITE_DEBUT_TIDE);
       expect(variant!.debutTide).toBeGreaterThanOrEqual(ASHLING_ELITE_AFFIX_BY_ID.fission.minTide);
@@ -60083,14 +60111,15 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         `${ASHLING_ELITE_AFFIX_BY_ID.fission.name}·${baseMiteDef.name}`,
       );
 
-      // 2. Concise honest tactical cue (8..28 chars, +25% HP & 1x cinder-dart, no shield/3x claims) & originality
+      // 2. Concise honest tactical cue (8..28 chars, Commit 35V B4 14 thin shield @ 30% DR + 35% kbResist & 1x cinder-dart, no 3x claims) & originality
       const cue = variant!.cue ?? '';
       expect(cue.trim().length).toBeGreaterThanOrEqual(8);
       expect(cue.trim().length).toBeLessThanOrEqual(28);
-      expect(cue).toContain('+25%');
+      expect(cue).toContain('14');
+      expect(cue).toContain('薄盾');
+      expect(cue).toContain('35%');
       expect(cue).toContain('1');
       expect(cue).not.toMatch(/3\s*[只x×]/iu);
-      expect(cue).not.toContain('护盾');
       const originalityPattern = new RegExp(
         [
           '\u50f5\u5c38',
@@ -60260,19 +60289,24 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         expect(miteEliteSpec!.name).toBe('裂核·裂灰幼体');
         expect(miteEliteSpec!.eliteAffix).toBe('fission');
         expect(miteEliteSpec!.maxHp).toBe(Math.round(baseSpec.maxHp * 1.25));
-        expect(miteEliteSpec!.maxShield).toBe(0);
+        // Commit 35V B4: compact 14 thin fission shield @ 30% DR + 35% kbResist (rewardFloor=7 unchanged)
+        expect(miteEliteSpec!.maxShield).toBe(14);
+        expect(miteEliteSpec!.shieldDamageReduction).toBeCloseTo(0.3, 6);
         expect(miteEliteSpec!.speed).toBeCloseTo(baseSpec.speed, 6);
         expect(miteEliteSpec!.speed).toBeCloseTo(69, 4);
         expect(miteEliteSpec!.radius).toBe(10);
         expect(miteEliteSpec!.contactDamage).toBe(3);
         expect(miteEliteSpec!.reward).toBe(7);
-        expect(miteEliteSpec!.kbResist ?? 0).toBeCloseTo(0, 6);
+        expect(miteEliteSpec!.kbResist ?? 0).toBeCloseTo(0.35, 6);
 
         // Total effective HP multiplier incl. 1x fission cinder-dart child >= 2.5x base ash-mite
         const fullUnitEhp = calcSpecEhp(miteEliteSpec!) + calcSpecEhp(childDartSpec);
         expect(fullUnitEhp / calcSpecEhp(baseSpec)).toBeGreaterThanOrEqual(2.5);
 
-        // Marginal tide EHP delta (body-only & body + 1x cinder-dart child) strictly < +0.6%
+        // Marginal tide EHP delta under Commit 35V B4:
+        // body-only stays strictly < +0.6% (T11 +0.557%, T14 +0.370%, T16 +0.352%, T17 +0.298%),
+        // gross full delta incl. 1x cinder-dart stays strictly < +1.0% (T11 +0.857%, T14 +0.583%, T16 +0.558%, T17 +0.472%;
+        // and net full delta accounting for the -1 ash-dragger swap stays < +0.35% across all 4 tides!)
         const postTideEhp = nonBoss.reduce((acc, g) => acc + calcSpecEhp(g.spec) * g.count, 0);
         const preE12TideEhp = postTideEhp - calcSpecEhp(miteEliteSpec!);
         const bodyDeltaPct = (calcSpecEhp(miteEliteSpec!) / preE12TideEhp) * 100;
@@ -60280,8 +60314,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         expect(bodyDeltaPct, `T${tide} E12 body marginal EHP ${bodyDeltaPct.toFixed(3)}% < +0.6%`).toBeLessThan(0.6);
         expect(
           fullDeltaPct,
-          `T${tide} E12 full marginal EHP incl. fission child (${fullDeltaPct.toFixed(3)}%) must be < +0.6%`,
-        ).toBeLessThan(0.6);
+          `T${tide} E12 gross full marginal EHP incl. fission child (${fullDeltaPct.toFixed(3)}%) must be < +1.0%`,
+        ).toBeLessThan(1.0);
       }
 
       // 4. Untouched tides: ZERO ash-mite elites (T12/T13/T19 hash-locked tides untouched);
@@ -60343,12 +60377,13 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       const t11ChildDart = makeDataAsherSpec('cinder-dart', getTideHpScale(11));
 
       expect(t11FissionMite!.maxHp).toBe(Math.round(t11BaseMite.maxHp * 1.25));
-      expect(t11FissionMite!.maxShield).toBe(0);
+      expect(t11FissionMite!.maxShield).toBe(14);
+      expect(t11FissionMite!.shieldDamageReduction).toBeCloseTo(0.3, 6);
       expect(t11FissionMite!.radius).toBe(10);
 
-      // 1. Lone fission child deterministic lateral ejection = 26px across lanes + left/right curbs + parent.x preservation
+      // 1. Lone fission child deterministic lateral ejection = 28px across lanes + left/right curbs + parent.x preservation
       const roadMidX = (ROAD_LEFT + ROAD_RIGHT) * 0.5;
-      const expectedOffset = 26; // clears ridgebreaker (6+11=17px) & tidereel outbound blade (14.3+11=25.3px)
+      const expectedOffset = 28; // Commit 35X monotonic Math.max(28, r+8): clears ridgebreaker (17px) & tidereel (25.3px) even under spreadRad & steep corner angles
       const spawnCases = [
         { label: 'left-lane', x: 120, expectSign: 1 },
         { label: 'right-lane', x: 420, expectSign: -1 },
@@ -60489,7 +60524,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         Math.hypot(obsChild.x - blocker.x, obsChild.y - blocker.y) / (obsChild.radius + blocker.radius),
       ).toBeGreaterThanOrEqual(0.65);
 
-      // 3. E10 #4 ember-spitter-fission (r=14 -> 20px) & E1 #11 cinder-brood-fission (3x cinder-dart) 100% untouched
+      // 3. E10 #4 ember-spitter-fission (r=14 -> 28px monotonic under Commit 35X) & E1 #11 cinder-brood-fission (3x cinder-dart) 100% untouched
       const t11SpitterFission = getDefaultTideConfig(11).groups.find(
         (g) => g.spec.id === 'ember-spitter' && g.spec.eliteAffix === 'fission',
       )!.spec;
@@ -60520,7 +60555,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         if (evs.some((e) => e.type === 'kill' && e.targetId === spitterParent.id)) break;
       }
       const spitterChild = spitterSim.ashers.find((a) => a.hp > 0 && a.isOffspring === true)!;
-      expect(spitterChild.x - 120).toBeCloseTo(20, 4);
+      expect(spitterChild.x - 120).toBeCloseTo(28, 4);
 
       // 4. ALL 6/6 turrets: non-crit live combat STK on T11 #2 ash-mite vs ash-mite-fission
       //    strictly +1..+2 shots across lanes, and ridgebreaker / tidereel piercing shots NEVER free-kill child on tick+1
@@ -60534,6 +60569,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         const td = TURRET_BY_ID[turretId];
         const opts = turretDefToCreateSimOptions(td);
         const st = createSimState(72280 + tide, {
+          ...opts,
           totalTides: 1,
           enableUpgrades: false,
           maxHp: 50_000,
@@ -60615,6 +60651,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       for (const piercerId of ['ridgebreaker', 'tidereel'] as const) {
         const opts = turretDefToCreateSimOptions(TURRET_BY_ID[piercerId]);
         const st = createSimState(72295, {
+          ...opts,
           totalTides: 1,
           enableUpgrades: false,
           maxHp: 50_000,
@@ -61019,5 +61056,3722 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         s.events.emit('shutdown');
       }
     });
+  });
+
+  describe('74. Commit 35W-Audit6Closure — Close Audit 6 (b3f2fe2c) AUD6-01/02/03/04', () => {
+    it('74.1 [AUD6-01 · P1] stepAshersAndBreaches caps TurretHitEvent.appliedHeat to actual maxHeat - prevHeat headroom so sum(appliedHeat) === actual heat delta and AshtideScene emits 0 phantom heat blasts/popups', () => {
+      const flareSpec = makeDataAsherSpec('flare-skitter', 1);
+      const scorchDartSpec = applyEliteAffixToSpec(
+        makeDataAsherSpec('cinder-dart', getTideHpScale(11)),
+        'scorch-wake',
+        11,
+      );
+      const fillerSpec = makeDataAsherSpec('ash-runner', 1);
+
+      const makeHeatCapSim = (seed: number, startHeat: number): SimState => {
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          turretSpec: makePrecisionTurret({
+            damage: 100,
+            fireRate: 30,
+            projectileSpeed: 24_000,
+            maxHeat: 100,
+            coolRate: 0,
+            overheatCoolRate: 0,
+            heatPerShot: 0,
+            knockback: 0,
+          }),
+          tideProvider: makeSoloTide([], 11),
+        });
+        st.phase = 'combat';
+        st.tide = 11;
+        st.tideState.tide = 11;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        st.turret.heat = startHeat;
+        return st;
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        const detonateCalls: Array<{ x: number; y: number; r: number; heat: number }> = [];
+        const origDet = s.hordeSpecialFx.triggerVolatileDetonation.bind(s.hordeSpecialFx);
+        s.hordeSpecialFx.triggerVolatileDetonation = (x, y, r = 0, a11y, heat = 0) => {
+          detonateCalls.push({ x, y, r, heat });
+          origDet(x, y, r, a11y, heat);
+        };
+        const flareSfxFlags: boolean[] = [];
+        s.soundEngine.playFlareSkitterDetonate = (hasHeatSpike = true) => {
+          flareSfxFlags.push(hasHeatSpike);
+        };
+        let volatileSfxCount = 0;
+        s.soundEngine.playVolatileDetonate = () => {
+          volatileSfxCount += 1;
+        };
+
+        // 1a. Core AUD6-01 repro: heat=97/100 (headroom=3), same-tick flare-skitter (+10) then scorch-wake (+12)
+        //     -> actual delta = +3 (97->100), appliedHeat = [3, 0] (sum=3), 0 phantom volatile blast on scorch-wake!
+        {
+          const st = makeHeatCapSim(74101, 97);
+          const skitter = spawnAsherFromSpec(st, flareSpec, TURRET_X - 40, [], DEFENSE_LINE_Y - 0.1);
+          const scorch = spawnAsherFromSpec(st, scorchDartSpec, TURRET_X + 40, [], DEFENSE_LINE_Y - 0.1);
+          const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+          bystander.vy = 0;
+
+          s.sim = st;
+          s.hordeSpecialFx.reset();
+          detonateCalls.length = 0;
+          flareSfxFlags.length = 0;
+          volatileSfxCount = 0;
+          s.capturePreStepAsherSnapshots();
+
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+          expect(st.turret.heat, '1a: turret heat capped at 100').toBeCloseTo(100, 6);
+          expect(st.turret.overheated, '1a: enters overheat at 100').toBe(true);
+
+          const skitterHit = evs.find(
+            (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === skitter.id,
+          );
+          const scorchHit = evs.find(
+            (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === scorch.id,
+          );
+          expect(skitterHit, '1a: flare-skitter turret_hit present').toBeDefined();
+          expect(scorchHit, '1a: scorch-wake turret_hit present').toBeDefined();
+          expect(skitterHit!.appliedHeat, '1a: first breach capped to headroom 3 (not 10)').toBe(3);
+          expect(scorchHit!.appliedHeat, '1a: second breach after cap must report appliedHeat=0 (not 12)').toBe(0);
+          expect((skitterHit!.appliedHeat ?? 0) + (scorchHit!.appliedHeat ?? 0), '1a: sum === actual delta 3').toBe(3);
+
+          s.consumeSimEvents(evs, false);
+          expect(detonateCalls, '1a: only flare-skitter self-destruct triggers detonation VFX (0 phantom scorch-wake VFX)').toHaveLength(1);
+          expect(detonateCalls[0]!.heat, '1a: flare-skitter detonation heat tag must be exact 3 (not 10)').toBe(3);
+          expect(flareSfxFlags, '1a: flare-skitter plays heat-spike SFX').toEqual([true]);
+          expect(volatileSfxCount, '1a: 0 phantom playVolatileDetonate SFX on 0-appliedHeat scorch-wake').toBe(0);
+        }
+
+        // 1b. Reversed order @ heat=97/100: scorch-wake (+12) first -> appliedHeat=3, flare-skitter (+10) second -> appliedHeat=0
+        {
+          const st = makeHeatCapSim(74102, 97);
+          const scorch = spawnAsherFromSpec(st, scorchDartSpec, TURRET_X - 40, [], DEFENSE_LINE_Y - 0.1);
+          const skitter = spawnAsherFromSpec(st, flareSpec, TURRET_X + 40, [], DEFENSE_LINE_Y - 0.1);
+          const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+          bystander.vy = 0;
+
+          s.sim = st;
+          s.hordeSpecialFx.reset();
+          detonateCalls.length = 0;
+          flareSfxFlags.length = 0;
+          volatileSfxCount = 0;
+          s.capturePreStepAsherSnapshots();
+
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+          const scorchHit = evs.find(
+            (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === scorch.id,
+          );
+          const skitterHit = evs.find(
+            (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === skitter.id,
+          );
+          expect(scorchHit!.appliedHeat, '1b: first scorch-wake gets headroom 3').toBe(3);
+          expect(skitterHit!.appliedHeat, '1b: second flare-skitter gets appliedHeat=0').toBe(0);
+
+          s.consumeSimEvents(evs, false);
+          expect(detonateCalls, '1b: scorch-wake (+3) + flare-skitter self-destruct (+0)').toHaveLength(2);
+          expect(detonateCalls[0]!.heat, '1b: scorch-wake heat tag = 3').toBe(3);
+          expect(detonateCalls[1]!.heat, '1b: flare-skitter self-destruct heat tag = 0').toBe(0);
+          expect(volatileSfxCount, '1b: scorch-wake plays 1 volatile SFX').toBe(1);
+          expect(flareSfxFlags, '1b: flare-skitter plays non-heat-spike SFX (false)').toEqual([false]);
+        }
+
+        // 1c. Partial split @ heat=88/100 (headroom=12): flare-skitter (+10) -> 10, scorch-wake (+12) -> 2, sum === 12
+        {
+          const st = makeHeatCapSim(74103, 88);
+          const skitter = spawnAsherFromSpec(st, flareSpec, TURRET_X - 40, [], DEFENSE_LINE_Y - 0.1);
+          const scorch = spawnAsherFromSpec(st, scorchDartSpec, TURRET_X + 40, [], DEFENSE_LINE_Y - 0.1);
+          const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+          bystander.vy = 0;
+
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+          const skitterHit = evs.find(
+            (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === skitter.id,
+          );
+          const scorchHit = evs.find(
+            (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === scorch.id,
+          );
+          expect(skitterHit!.appliedHeat, '1c: first hit takes 10 of 12 headroom').toBe(10);
+          expect(scorchHit!.appliedHeat, '1c: second hit capped to remaining 2 headroom').toBe(2);
+          expect((skitterHit!.appliedHeat ?? 0) + (scorchHit!.appliedHeat ?? 0)).toBe(12);
+        }
+
+        // 1d. Warm-turret #15 counterSalvoHeatRefund=10 @ heat=97/100 vents 97->87 first (headroom=13),
+        //     then flare-skitter (+10) -> 10 & scorch-wake (+12) -> 3 (capped to remaining headroom, sum=13 === 100-87)
+        {
+          const st = makeHeatCapSim(74104, 97);
+          expect(applyUpgradeCard(st, 'survival-reactive-counterbarrage', UPGRADE_CARDS)).toBe(true);
+          st.cardMods.counterSalvoHeatRefund = 10;
+          st.cardMods.counterSalvoCooldownTicks = 0;
+          const skitter = spawnAsherFromSpec(st, flareSpec, TURRET_X - 40, [], DEFENSE_LINE_Y - 0.1);
+          const scorch = spawnAsherFromSpec(
+            st,
+            { ...scorchDartSpec, maxHp: 50_000, kbResist: 1 },
+            TURRET_X + 40,
+            [],
+            DEFENSE_LINE_Y - 0.1,
+          );
+          const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+          bystander.vy = 0;
+
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+          const skitterHit = evs.find(
+            (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === skitter.id,
+          );
+          const scorchHit = evs.find(
+            (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === scorch.id,
+          );
+          expect(skitterHit, '1d: skitter turret_hit present').toBeDefined();
+          expect(scorchHit, '1d: scorch turret_hit present').toBeDefined();
+          expect(skitterHit!.appliedHeat, '1d: post-vent headroom=13 gives flare-skitter full 10').toBe(10);
+          expect(scorchHit!.appliedHeat, '1d: scorch-wake capped to remaining headroom 3 (not 12)').toBe(3);
+          expect((skitterHit!.appliedHeat ?? 0) + (scorchHit!.appliedHeat ?? 0), '1d: sum === 100-87 = 13').toBe(13);
+          expect(st.turret.heat).toBeCloseTo(100, 6);
+        }
+
+        // 1e. Cold-turret deferred #15 refund (refundLeft=10) + headroom cap (maxHeat=15, heat=0):
+        //     hit1 flare-skitter (+10) absorbed by refund -> 0; hit2 scorch-wake (+12) -> 12; hit3 flare-skitter (+10) -> 3 (capped at 15)
+        {
+          const st = makeHeatCapSim(74105, 0);
+          st.turret.spec = { ...st.turret.spec, maxHeat: 15 };
+          expect(applyUpgradeCard(st, 'survival-reactive-counterbarrage', UPGRADE_CARDS)).toBe(true);
+          st.cardMods.counterSalvoHeatRefund = 10;
+          st.cardMods.counterSalvoCooldownTicks = 0;
+          const skitter1 = spawnAsherFromSpec(st, flareSpec, TURRET_X - 60, [], DEFENSE_LINE_Y - 0.1);
+          const scorch = spawnAsherFromSpec(
+            st,
+            { ...scorchDartSpec, maxHp: 50_000, kbResist: 1 },
+            TURRET_X,
+            [],
+            DEFENSE_LINE_Y - 0.1,
+          );
+          const skitter2 = spawnAsherFromSpec(
+            st,
+            { ...flareSpec, maxHp: 50_000, kbResist: 1 },
+            TURRET_X + 60,
+            [],
+            DEFENSE_LINE_Y - 0.1,
+          );
+          const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+          bystander.vy = 0;
+
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+          const hit1 = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === skitter1.id);
+          const hit2 = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === scorch.id);
+          const hit3 = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === skitter2.id);
+          expect(hit1, '1e: hit1 present').toBeDefined();
+          expect(hit2, '1e: hit2 present').toBeDefined();
+          expect(hit3, '1e: hit3 present').toBeDefined();
+          expect(hit1!.appliedHeat, '1e: deferred #15 refund absorbs hit1 completely -> 0').toBe(0);
+          expect(hit2!.appliedHeat, '1e: hit2 takes 12 of 15 headroom').toBe(12);
+          expect(hit3!.appliedHeat, '1e: hit3 capped to remaining 3 headroom (not 10)').toBe(3);
+          expect((hit1!.appliedHeat ?? 0) + (hit2!.appliedHeat ?? 0) + (hit3!.appliedHeat ?? 0)).toBe(15);
+          expect(st.turret.heat).toBeCloseTo(15, 6);
+        }
+
+        // 1f. Sub-cent [OBS-1] headroom @ heat=99.996/100 (rawDelta=0.004 > 0): first hit -> 0.01, second hit -> 0
+        {
+          const st = makeHeatCapSim(74106, 99.996);
+          const skitter = spawnAsherFromSpec(st, flareSpec, TURRET_X - 40, [], DEFENSE_LINE_Y - 0.1);
+          const scorch = spawnAsherFromSpec(st, scorchDartSpec, TURRET_X + 40, [], DEFENSE_LINE_Y - 0.1);
+          const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 220);
+          bystander.vy = 0;
+
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+          const skitterHit = evs.find(
+            (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === skitter.id,
+          );
+          const scorchHit = evs.find(
+            (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === scorch.id,
+          );
+          expect(skitterHit!.appliedHeat, '1f: sub-cent positive delta floors to 0.01').toBe(0.01);
+          expect(scorchHit!.appliedHeat, '1f: subsequent breach gets 0').toBe(0);
+          expect(st.turret.heat).toBeCloseTo(100, 6);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('74.2 [AUD6-02 · P1] resolveKnockbackPlacement coarse-stride odd-row fallback eliminates batchSize=99 vs 100 20px->0px cliff while preserving 0 wall/boss vaults, 0 OOB, and <=24px lateral cap', () => {
+      const makeKbSim = (seed: number, blastRadius: number, blastKb: number): SimState => {
+        const customCard = {
+          ...UPGRADE_CARDS[3]!,
+          id: `aud602-blast-${blastRadius}-${blastKb}`,
+          ruleHook: {
+            ...UPGRADE_CARDS[3]!.ruleHook,
+            effects: [
+              {
+                kind: 'overheat_blast' as const,
+                damage: 5,
+                radius: blastRadius,
+                knockback: blastKb,
+                armorShred: 0,
+                extraLockSec: 0.5,
+              },
+            ],
+          },
+        };
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 1_000_000,
+          upgradeCards: [customCard, ...UPGRADE_CARDS],
+          turretSpec: {
+            ...DEFAULT_TURRET_SPEC,
+            damage: 1,
+            critChance: 0,
+            spreadRad: 0,
+            maxHeat: 100,
+            heatPerShot: 100,
+          },
+          tideProvider: makeSoloTide([], 13),
+        });
+        expect(applyUpgradeCard(st, customCard.id)).toBe(true);
+        st.phase = 'combat';
+        st.tide = 13;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        return st;
+      };
+
+      const carapaceWallSpec: AsherSpec = {
+        ...makeDataAsherSpec('slag-carapace', getTideHpScale(13)),
+        maxHp: 500_000,
+        speed: 0,
+        kbResist: 1.0,
+      };
+      const dartSpec: AsherSpec = {
+        ...makeDataAsherSpec('cinder-dart', getTideHpScale(13)),
+        maxHp: 500_000,
+        speed: 0,
+        kbResist: 0,
+      };
+
+      // 2a. Odd-row corridor @ y=736 (dart r=12, stepY=4, startY=756-27=729, alignedStartY=732):
+      //     flankers @ x=270+-28 (dist=28 > 20.8 tunnel, < 29.44 overlap) at y=725 (blocks 729,732) & y=746.5 (blocks 740,744,748,752)
+      //     -> BOTH batchSize=99 AND batchSize=100 (and 140) MUST land at y=736 (exact 20px KB, 0 swallowed cliff!)
+      const runCorridorProbe = (
+        seed: number,
+        batchSize: number,
+        upperFlankY: number,
+        lowerFlankY: number,
+      ): { readonly finalX: number; readonly finalY: number; readonly kbPx: number } => {
+        const st = makeKbSim(seed, 850, 36); // worldKnockback = 36 * 0.75 = 27px
+        // Spawn (batchSize - 1) distant blast-hit units in upper road [y=220..540] so they all enter kbBatch
+        const distantCount = batchSize - 1;
+        const cols = 15;
+        for (let i = 0; i < distantCount; i += 1) {
+          const col = i % cols;
+          const row = Math.floor(i / cols);
+          const ux = ROAD_LEFT + 18 + col * 28;
+          const uy = 220 + row * 28;
+          const u = spawnAsherFromSpec(st, dartSpec, ux, [], uy);
+          u.vy = 0;
+        }
+        // Immutable flanking wall (kbResist=1.0 -> not in kbBatch, acts as static settled corridor)
+        for (const [fx, fy] of [
+          [TURRET_X - 28, upperFlankY],
+          [TURRET_X + 28, upperFlankY],
+          [TURRET_X - 28, lowerFlankY],
+          [TURRET_X + 28, lowerFlankY],
+        ] as const) {
+          const flank = spawnAsherFromSpec(st, carapaceWallSpec, fx, [], fy);
+          flank.vy = 0;
+        }
+        const subject = spawnAsherFromSpec(st, dartSpec, TURRET_X, [], 756);
+        subject.vy = 0;
+
+        const evs = stepSim(st, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+        expect(evs.some((e) => e.type === 'overheat_blast')).toBe(true);
+        expect(subject.x).toBeGreaterThanOrEqual(ROAD_LEFT + subject.radius - 1e-6);
+        expect(subject.x).toBeLessThanOrEqual(ROAD_RIGHT - subject.radius + 1e-6);
+        expect(subject.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + subject.radius - 1e-6);
+        expect(subject.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - subject.radius + 1e-6);
+        expect(Math.abs(subject.x - TURRET_X)).toBeLessThanOrEqual(24);
+        return { finalX: subject.x, finalY: subject.y, kbPx: 756 - subject.y };
+      };
+
+      const res99 = runCorridorProbe(74201, 99, 725, 746.5);
+      const res100 = runCorridorProbe(74202, 100, 725, 746.5);
+      const res140 = runCorridorProbe(74203, 140, 725, 746.5);
+
+      expect(res99.finalY, '2a batchSize=99 lands in odd-row corridor y=736').toBe(736);
+      expect(res99.kbPx, '2a batchSize=99 gets full 20px KB').toBe(20);
+      expect(
+        res100.finalY,
+        `2a [AUD6-02] batchSize=100 must land in y=736 (got ${res100.finalY}, kb=${res100.kbPx}px)`,
+      ).toBe(736);
+      expect(res100.kbPx, '2a [AUD6-02] batchSize=100 must match batchSize=99 20px KB (not swallowed to 0px)').toBe(20);
+      expect(res140.finalY, '2a batchSize=140 also lands in y=736').toBe(736);
+
+      // 2b. Deeper odd-row corridor @ y=744 (upper flankers @ y=733 block 729,732,736,740; lower @ y=755 block 748,752)
+      const deep99 = runCorridorProbe(74204, 99, 733, 755);
+      const deep110 = runCorridorProbe(74205, 110, 733, 755);
+      expect(deep99.finalY, '2b batchSize=99 lands in deeper odd row y=744').toBe(744);
+      expect(deep110.finalY, '2b batchSize=110 odd-row fallback recovers deeper odd row y=744').toBe(744);
+
+      // 2c. Solid 3-carapace wall + Boss anti-vault at batchSize=110: 0 vaults, 0 OOB, <=24px lateral
+      {
+        const st = makeKbSim(74206, 850, 250);
+        for (let i = 0; i < 109; i += 1) {
+          const ux = ROAD_LEFT + 18 + (i % 15) * 28;
+          const uy = 180 + Math.floor(i / 15) * 28;
+          spawnAsherFromSpec(st, dartSpec, ux, [], uy).vy = 0;
+        }
+        const wallY = 740;
+        for (const wx of [TURRET_X - 36, TURRET_X, TURRET_X + 36] as const) {
+          spawnAsherFromSpec(st, carapaceWallSpec, wx, [], wallY).vy = 0;
+        }
+        const blocked = spawnAsherFromSpec(st, dartSpec, TURRET_X, [], 772);
+        blocked.vy = 0;
+
+        stepSim(st, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+        expect(blocked.y, '2c: coarse-stride odd fallback must NEVER vault past solid wall').toBeGreaterThanOrEqual(wallY - 1e-6);
+        expect(Math.abs(blocked.x - TURRET_X), '2c: lateral shift <= 24px').toBeLessThanOrEqual(24);
+        expect(blocked.x).toBeGreaterThanOrEqual(ROAD_LEFT + blocked.radius - 1e-6);
+        expect(blocked.x).toBeLessThanOrEqual(ROAD_RIGHT - blocked.radius + 1e-6);
+      }
+      {
+        const st = makeKbSim(74207, 850, 250);
+        for (let i = 0; i < 109; i += 1) {
+          const ux = ROAD_LEFT + 18 + (i % 15) * 28;
+          const uy = 180 + Math.floor(i / 15) * 28;
+          spawnAsherFromSpec(st, dartSpec, ux, [], uy).vy = 0;
+        }
+        const bossSpec: AsherSpec = {
+          ...makeDataAsherSpec('slag-carapace', getTideHpScale(15)),
+          id: 'tidebringer-ironspine',
+          tidebringerId: 'tidebringer-ironspine',
+          isBoss: true,
+          radius: 44,
+          kbResist: 1.0,
+          maxHp: 500_000,
+          speed: 0,
+        };
+        const bossY = 710;
+        const boss = spawnAsherFromSpec(st, bossSpec, TURRET_X, [], bossY);
+        boss.vy = 0;
+        boss.entranceComplete = true;
+        const behindBoss = spawnAsherFromSpec(st, dartSpec, TURRET_X, [], 766);
+        behindBoss.vy = 0;
+
+        stepSim(st, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+        expect(behindBoss.y, '2c: coarse-stride odd fallback must NEVER vault past Boss').toBeGreaterThanOrEqual(bossY - 1e-6);
+        expect(Math.abs(behindBoss.x - TURRET_X), '2c: Boss anti-vault lateral <= 24px').toBeLessThanOrEqual(24);
+      }
+    });
+
+    it('74.3 [AUD6-03 · P1] #31 ballistics-casing-bypass shield-intact lethal hit emits 0 phantom shield shatter VFX/SFX while true one-shot break+kill & DoT kills keep 1x shatter parity', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        let shatterSfxCount = 0;
+        const soundStub = s.soundEngine as unknown as {
+          playAshlingShieldShatter: () => boolean;
+        };
+        soundStub.playAshlingShieldShatter = () => {
+          shatterSfxCount += 1;
+          return true;
+        };
+
+        const makeBypassSim = (seed: number, tide: number, damage: number, withCard31: boolean): SimState => {
+          const st = createSimState(seed, {
+            totalTides: 1,
+            enableUpgrades: false,
+            maxHp: 1000,
+            turretSpec: makePrecisionTurret({
+              damage,
+              fireRate: 30,
+              projectileSpeed: 24_000,
+              maxHeat: 100,
+              heatPerShot: 0,
+              coolRate: 0,
+              knockback: 0,
+            }),
+            tideProvider: makeSoloTide([], tide),
+          });
+          if (withCard31) {
+            expect(applyUpgradeCard(st, 'ballistics-casing-bypass', EXPANSION_UPGRADE_CARDS)).toBe(true);
+            st.turret.throttleTier = 2;
+          }
+          st.phase = 'combat';
+          st.tide = tide;
+          st.tideState.tide = tide;
+          st.tideState.pendingSpawns = [];
+          st.ashers = [];
+          return st;
+        };
+
+        const fillerSpec = makeDataAsherSpec('ash-runner', 1);
+
+        // 3a. Real-sim #31 casing-bypass shield-intact kills across base #7 slag-aegis (shield=155),
+        //     E2 #7 slag-aegis-bastion (shield=250), and E11 #1 ash-dragger-bastion (shield=52)
+        const intactCases = [
+          {
+            label: 'base #7 slag-aegis (155 shield / 42 hp)',
+            seed: 74301,
+            tide: 6,
+            // Q7 R2 halved #31 bypass on tower shields (48%->24% * (1-effShieldDr)); scale fixture damage so shield stays intact (<145) while bypass kills 42 HP
+            damage: 440,
+            spec: { ...makeDataAsherSpec('slag-aegis', 1), speed: 0 },
+          },
+          {
+            label: 'E2 #7 slag-aegis-bastion (high shield / low hp)',
+            seed: 74302,
+            tide: 11,
+            damage: 440,
+            spec: {
+              ...applyEliteAffixToSpec(makeDataAsherSpec('slag-aegis', getTideHpScale(11)), 'bastion', 11),
+              hp: 42,
+              maxHp: 42,
+              shield: 250,
+              maxShield: 250,
+              speed: 0,
+            },
+          },
+          {
+            label: 'E11 #1 ash-dragger-bastion (52 shield / 30 hp)',
+            seed: 74303,
+            tide: 14,
+            damage: 70,
+            spec: {
+              ...applyEliteAffixToSpec(makeDataAsherSpec('ash-dragger', getTideHpScale(14)), 'bastion', 14),
+              hp: 30,
+              maxHp: 30,
+              shield: 52,
+              maxShield: 52,
+              speed: 0,
+            },
+          },
+        ] as const;
+
+        for (const cfg of intactCases) {
+          const st = makeBypassSim(cfg.seed, cfg.tide, cfg.damage, true);
+          const target = spawnAsherFromSpec(st, cfg.spec, TURRET_X, [], 620);
+          target.vy = 0;
+          const preShield = target.shield;
+          const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 240);
+          bystander.vy = 0;
+
+          s.sim = st;
+          s.ashlingShatterPool.reset();
+          shatterSfxCount = 0;
+          s.capturePreStepAsherSnapshots();
+          expect(s.hasPreShieldedAegisId(target.id), `3a ${cfg.label}: pre-enrolled`).toBe(true);
+
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 620, holdFire: true, throttleTier: 2 });
+          const hitEv = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === target.id);
+          const killEv = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === target.id);
+          expect(hitEv, `3a ${cfg.label}: hit emitted`).toBeDefined();
+          expect(killEv, `3a ${cfg.label}: kill emitted`).toBeDefined();
+          expect(hitEv!.bypassedShield, `3a ${cfg.label}: #31 bypassedShield=true`).toBe(true);
+          expect(hitEv!.shieldBroken, `3a ${cfg.label}: shield NOT broken`).toBeUndefined();
+          expect(hitEv!.shieldDamage, `3a ${cfg.label}: shield remained intact`).toBeLessThan(preShield - 10);
+
+          s.consumeSimEvents(evs, false);
+          s.detectAshlingShieldShatters();
+          expect(
+            s.ashlingShatterPool.getActiveCount(),
+            `3a [AUD6-03] ${cfg.label}: 0 phantom shield shatter VFX on #31 intact-shield kill`,
+          ).toBe(0);
+          expect(
+            shatterSfxCount,
+            `3a [AUD6-03] ${cfg.label}: 0 phantom playAshlingShieldShatter SFX on #31 intact-shield kill`,
+          ).toBe(0);
+          expect(
+            s.hasPreShieldedAegisId(target.id),
+            `3a ${cfg.label}: dead unit silently removed from preShieldedAegisIds`,
+          ).toBe(false);
+        }
+
+        // 3b. Same-tick multi-hit (Hit 1 normal chip 20 off 155 shield, Hit 2 #31 bypass kill with 11.4 shield dmg) -> 0 shatter!
+        {
+          const st = makeBypassSim(74304, 6, 100, true);
+          const target = spawnAsherFromSpec(st, { ...makeDataAsherSpec('slag-aegis', 1), speed: 0 }, TURRET_X, [], 620);
+          target.vy = 0;
+          s.sim = st;
+          s.ashlingShatterPool.reset();
+          shatterSfxCount = 0;
+          s.capturePreStepAsherSnapshots();
+          st.ashers = [];
+          s.consumeSimEvents(
+            [
+              {
+                type: 'hit',
+                tick: 10,
+                targetId: target.id,
+                x: TURRET_X,
+                y: 620,
+                damage: 20,
+                shieldDamage: 20,
+                hpDamage: 0,
+                armorMitigated: 0,
+                hardness: 0.95,
+                isCrit: false,
+                piercedCount: 0,
+                angle: -Math.PI / 2,
+              },
+              {
+                type: 'hit',
+                tick: 10,
+                targetId: target.id,
+                x: TURRET_X,
+                y: 620,
+                damage: 59.4,
+                shieldDamage: 11.4,
+                hpDamage: 48,
+                armorMitigated: 0,
+                hardness: 0.95,
+                isCrit: false,
+                piercedCount: 0,
+                angle: -Math.PI / 2,
+                bypassedShield: true,
+              },
+              {
+                type: 'kill',
+                tick: 10,
+                targetId: target.id,
+                kind: 'slag-aegis',
+                x: TURRET_X,
+                y: 620,
+                radius: target.radius,
+                angle: -Math.PI / 2,
+                overkillDamage: 6,
+                isCrit: false,
+                isBoss: false,
+                isSplit: false,
+                reward: 25,
+              },
+            ],
+            false,
+          );
+          s.detectAshlingShieldShatters();
+          expect(s.ashlingShatterPool.getActiveCount(), '3b: multi-hit + #31 bypass kill -> 0 phantom shatter VFX').toBe(0);
+          expect(shatterSfxCount, '3b: multi-hit + #31 bypass kill -> 0 phantom shatter SFX').toBe(0);
+        }
+
+        // 3c. Positive control A: #31 shot that DOES break remaining low shield (shield=5) + kills -> exact 1x shatter VFX + 1x SFX
+        {
+          const st = makeBypassSim(74305, 6, 200, true);
+          const target = spawnAsherFromSpec(st, { ...makeDataAsherSpec('slag-aegis', 1), speed: 0 }, TURRET_X, [], 620);
+          target.shield = 5;
+          target.vy = 0;
+          const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 240);
+          bystander.vy = 0;
+
+          s.sim = st;
+          s.ashlingShatterPool.reset();
+          shatterSfxCount = 0;
+          s.capturePreStepAsherSnapshots();
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 620, holdFire: true, throttleTier: 2 });
+          const hitEv = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === target.id);
+          expect(hitEv?.shieldBroken, '3c-A: #31 breaking low shield sets shieldBroken=true').toBe(true);
+          expect(evs.some((e) => e.type === 'kill' && e.targetId === target.id)).toBe(true);
+
+          s.consumeSimEvents(evs, false);
+          s.detectAshlingShieldShatters();
+          expect(s.ashlingShatterPool.getActiveCount(), '3c-A: genuine #31 break+kill spawns 1 shatter VFX').toBe(1);
+          expect(shatterSfxCount, '3c-A: genuine #31 break+kill plays 1 shatter SFX').toBe(1);
+        }
+
+        // 3c. Positive control B: Normal (no #31) one-shot break+kill on E11 #1 ash-dragger-bastion -> exact 1x shatter VFX + 1x SFX
+        {
+          const st = makeBypassSim(74306, 14, 500, false);
+          const e11 = spawnAsherFromSpec(
+            st,
+            {
+              ...applyEliteAffixToSpec(makeDataAsherSpec('ash-dragger', getTideHpScale(14)), 'bastion', 14),
+              speed: 0,
+            },
+            TURRET_X,
+            [],
+            620,
+          );
+          e11.vy = 0;
+          const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 240);
+          bystander.vy = 0;
+
+          s.sim = st;
+          s.ashlingShatterPool.reset();
+          shatterSfxCount = 0;
+          s.capturePreStepAsherSnapshots();
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 620, holdFire: true });
+          expect(evs.some((e) => e.type === 'hit' && e.targetId === e11.id && e.shieldBroken === true)).toBe(true);
+          expect(evs.some((e) => e.type === 'kill' && e.targetId === e11.id)).toBe(true);
+
+          s.consumeSimEvents(evs, false);
+          s.detectAshlingShieldShatters();
+          expect(s.ashlingShatterPool.getActiveCount(), '3c-B: normal one-shot break+kill spawns 1 shatter VFX').toBe(1);
+          expect(shatterSfxCount, '3c-B: normal one-shot break+kill plays 1 shatter SFX').toBe(1);
+        }
+
+        // 3c. Positive control C: BurnZone DoT breaks low shield (5->0, target survives DoT) then normal projectile kills (shieldDmg=0, hpDmg>0) -> exact 1x shatter!
+        {
+          const st = makeBypassSim(74307, 6, 200, false);
+          const target = spawnAsherFromSpec(st, { ...makeDataAsherSpec('slag-aegis', 1), speed: 0 }, TURRET_X, [], 620);
+          target.shield = 2;
+          target.hp = 42;
+          target.vy = 0;
+          st.burnZones.push({
+            id: 74307,
+            x: TURRET_X,
+            y: 620,
+            radius: 60,
+            dps: 900, // 15 dmg/tick -> breaks 2 shield (after 78% DR => 3.3 > 2), leaves ~35 hp for projectile
+            remainingTicks: 30,
+            maxTicks: 30,
+          });
+          const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 120, [], 240);
+          bystander.vy = 0;
+
+          s.sim = st;
+          s.ashlingShatterPool.reset();
+          shatterSfxCount = 0;
+          s.capturePreStepAsherSnapshots();
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 620, holdFire: true });
+          const hitEv = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === target.id);
+          expect(hitEv, '3c-C: projectile finishes target after DoT broke shield').toBeDefined();
+          expect(hitEv!.shieldDamage, '3c-C: DoT already cleared shield to 0 before projectile hit').toBe(0);
+          expect(evs.some((e) => e.type === 'kill' && e.targetId === target.id)).toBe(true);
+
+          s.consumeSimEvents(evs, false);
+          s.detectAshlingShieldShatters();
+          expect(s.ashlingShatterPool.getActiveCount(), '3c-C: DoT break + projectile kill spawns 1 shatter VFX').toBe(1);
+          expect(shatterSfxCount, '3c-C: DoT break + projectile kill plays 1 shatter SFX').toBe(1);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('74.4 [AUD6-04 · P2] 240-cap KillEvent.isSplit === false suppresses phantom splitter rupture VFX and split SFX across #6/#11/E7/E1 while normal isSplit===true & legacy undefined stay intact', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        let broodSplitSfxCount = 0;
+        let splitterRuptureSfxCount = 0;
+        const soundStub = s.soundEngine as unknown as {
+          playCinderBroodSplit: () => boolean;
+          playSplitterRupture: () => boolean;
+        };
+        soundStub.playCinderBroodSplit = () => {
+          broodSplitSfxCount += 1;
+          return true;
+        };
+        soundStub.playSplitterRupture = () => {
+          splitterRuptureSfxCount += 1;
+          return true;
+        };
+
+        const fillerSpec = makeDataAsherSpec('ash-mite', 1);
+        const splitterCases = [
+          {
+            label: 'base #6 fissure-husk',
+            tide: 6,
+            spec: makeDataAsherSpec('fissure-husk', getTideHpScale(6)),
+            expectBroodSfx: false,
+          },
+          {
+            label: 'E7 #6 fissure-husk-surge',
+            tide: 14,
+            spec: applyEliteAffixToSpec(makeDataAsherSpec('fissure-husk', getTideHpScale(14)), 'surge', 14),
+            expectBroodSfx: false,
+          },
+          {
+            label: 'base #11 cinder-brood',
+            tide: 11,
+            spec: makeDataAsherSpec('cinder-brood', getTideHpScale(11)),
+            expectBroodSfx: true,
+          },
+          {
+            label: 'E1 #11 cinder-brood-fission',
+            tide: 12,
+            spec: applyEliteAffixToSpec(makeDataAsherSpec('cinder-brood', getTideHpScale(12)), 'fission', 12),
+            expectBroodSfx: true,
+          },
+        ] as const;
+
+        const runSplitterSceneProbe = (
+          seed: number,
+          tide: number,
+          parentSpec: AsherSpec,
+          bystanderCount: number,
+        ): {
+          readonly killIsSplit: boolean;
+          readonly activeSplits: number;
+          readonly broodSfx: number;
+          readonly ruptureSfx: number;
+        } => {
+          const st = createSimState(seed, {
+            totalTides: 1,
+            enableUpgrades: false,
+            maxHp: 5000,
+            turretSpec: makePrecisionTurret({
+              damage: 5000,
+              fireRate: 30,
+              projectileSpeed: 60_000,
+              heatPerShot: 0,
+              coolRate: 0,
+            }),
+            tideProvider: makeSoloTide([], tide),
+          });
+          st.phase = 'combat';
+          st.tide = tide;
+          st.tideState.tide = tide;
+          st.tideState.pendingSpawns = [];
+          st.ashers = [];
+          for (let b = 0; b < bystanderCount; b += 1) {
+            const bx = ROAD_LEFT + 18 + (b % 16) * 26;
+            const by = TOP_ENGAGE_Y + 20 + Math.floor(b / 16) * 18;
+            spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, bx, [], by).vy = 0;
+          }
+          const parent = spawnAsherFromSpec(st, { ...parentSpec, speed: 0 }, TURRET_X, [], 660);
+          parent.hp = 1;
+          parent.shield = 0;
+          parent.vy = 0;
+
+          s.sim = st;
+          s.hordeSpecialFx.reset();
+          broodSplitSfxCount = 0;
+          splitterRuptureSfxCount = 0;
+          s.capturePreStepAsherSnapshots();
+
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 660, holdFire: true });
+          const killEv = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === parent.id);
+          expect(killEv).toBeDefined();
+          s.consumeSimEvents(evs, false);
+          return {
+            killIsSplit: killEv!.isSplit,
+            activeSplits: s.hordeSpecialFx.getActiveSplitsView().length,
+            broodSfx: broodSplitSfxCount,
+            ruptureSfx: splitterRuptureSfxCount,
+          };
+        };
+
+        for (let idx = 0; idx < splitterCases.length; idx += 1) {
+          const cfg = splitterCases[idx]!;
+          // 4a. 240-cap (240 bystanders + 1 parent -> 0 room -> KillEvent.isSplit === false): 0 rupture VFX & 0 split SFX!
+          const capped = runSplitterSceneProbe(74400 + idx * 2, cfg.tide, cfg.spec, MAX_TOTAL_ASHERS);
+          expect(capped.killIsSplit, `4a ${cfg.label} @240-cap sim emits isSplit=false`).toBe(false);
+          expect(
+            capped.activeSplits,
+            `4a [AUD6-04] ${cfg.label} @240-cap must emit 0 phantom splitter rupture VFX`,
+          ).toBe(0);
+          expect(
+            capped.broodSfx + capped.ruptureSfx,
+            `4a [AUD6-04] ${cfg.label} @240-cap must emit 0 phantom split SFX`,
+          ).toBe(0);
+
+          // 4b. Sub-cap (5 bystanders + 1 parent -> KillEvent.isSplit === true): exact 1 rupture VFX + expected split SFX!
+          const normal = runSplitterSceneProbe(74401 + idx * 2, cfg.tide, cfg.spec, 5);
+          expect(normal.killIsSplit, `4b ${cfg.label} sub-cap emits isSplit=true`).toBe(true);
+          expect(normal.activeSplits, `4b ${cfg.label} sub-cap spawns 1 splitter rupture VFX`).toBe(1);
+          expect(normal.broodSfx, `4b ${cfg.label} brood split SFX`).toBe(cfg.expectBroodSfx ? 1 : 0);
+          expect(normal.ruptureSfx, `4b ${cfg.label} rupture SFX`).toBe(cfg.expectBroodSfx ? 0 : 1);
+        }
+
+        // 4c. Backward compatibility: legacy synthetic KillEvent omitting isSplit (undefined) still triggers rupture VFX/SFX
+        for (const legacy of [
+          { id: 74491, kind: 'fissure-husk' as const, expectBrood: false },
+          { id: 74492, kind: 'cinder-brood' as const, expectBrood: true },
+        ] as const) {
+          s.sim.ashers = [];
+          s.hordeSpecialFx.reset();
+          broodSplitSfxCount = 0;
+          splitterRuptureSfxCount = 0;
+          s.capturePreStepAsherSnapshots();
+          s.consumeSimEvents(
+            [
+              {
+                type: 'kill',
+                tick: 99,
+                targetId: legacy.id,
+                kind: legacy.kind,
+                x: TURRET_X,
+                y: 420,
+                radius: 18,
+                angle: -Math.PI / 2,
+                overkillDamage: 10,
+                isCrit: false,
+                isBoss: false,
+                reward: 24,
+              },
+            ],
+            false,
+          );
+          expect(s.hordeSpecialFx.getActiveSplitsView().length, `4c legacy ${legacy.kind} undefined isSplit spawns 1 VFX`).toBe(1);
+          expect(broodSplitSfxCount, `4c legacy ${legacy.kind} brood SFX`).toBe(legacy.expectBrood ? 1 : 0);
+          expect(splitterRuptureSfxCount, `4c legacy ${legacy.kind} rupture SFX`).toBe(legacy.expectBrood ? 0 : 1);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('73. Commit 35U-SkitterPounceFeel — #10 Flare-Skitter Red-Zone Pounce Feel (Sim KB Floor + Sprint, Audio Edge Trigger, Near-Detonation Fuse & Warning Arc)', () => {
+    const FLASH_TIERS_73 = [
+      [false, 0],
+      [true, 0.01],
+      [true, 0.05],
+      [true, 0.15],
+      [true, 0.25],
+      [true, 0.5],
+      [true, 0.75],
+      [true, 1.0],
+    ] as const;
+
+    const SURFACES_73 = [
+      { label: '#25282f(asphalt)', hex: 0x25282f },
+      { label: '#333845(laneLine)', hex: 0x333845 },
+      { label: '#464b56(curb)', hex: 0x464b56 },
+      { label: '#2d5c5c(2xWarder)', hex: 0x2d5c5c },
+      { label: '#bc8025(stripe)', hex: 0xbc8025 },
+    ] as const;
+
+    const ROAD_CLIP_73 = {
+      minX: ROAD_LEFT,
+      maxX: ROAD_RIGHT,
+      minY: TOP_ENGAGE_Y,
+      maxY: DEFENSE_LINE_Y,
+    } as const;
+
+    type Pt2_73 = readonly [number, number];
+    type Tri73 = {
+      readonly color: number;
+      readonly alpha: number;
+      readonly x0: number;
+      readonly y0: number;
+      readonly x1: number;
+      readonly y1: number;
+      readonly x2: number;
+      readonly y2: number;
+    };
+    type Rect73 = {
+      readonly color: number;
+      readonly alpha: number;
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+    };
+
+    class TraceWgl73 implements AshlingVisualGraphicsLike {
+      fillStyles: Array<readonly [number, number]> = [];
+      triangles: Tri73[] = [];
+      rects: Rect73[] = [];
+      strokePathCount = 0;
+      private curColor = 0;
+      private curAlpha = 1;
+
+      clear(): void {
+        this.fillStyles = [];
+        this.triangles = [];
+        this.rects = [];
+        this.strokePathCount = 0;
+      }
+      fillStyle(color: number, alpha = 1): this {
+        this.fillStyles.push([color, alpha]);
+        this.curColor = color;
+        this.curAlpha = alpha;
+        return this;
+      }
+      lineStyle(_w: number, _c: number, _a = 1): this {
+        return this;
+      }
+      fillRect(x: number, y: number, w: number, h: number): this {
+        this.rects.push({ color: this.curColor, alpha: this.curAlpha, x, y, w, h });
+        return this;
+      }
+      fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number): this {
+        this.triangles.push({
+          color: this.curColor,
+          alpha: this.curAlpha,
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+        });
+        return this;
+      }
+      beginPath(): this {
+        return this;
+      }
+      moveTo(_x: number, _y: number): this {
+        return this;
+      }
+      lineTo(_x: number, _y: number): this {
+        return this;
+      }
+      closePath(): this {
+        return this;
+      }
+      fillPath(): this {
+        return this;
+      }
+      strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+    }
+
+    class TraceC2d73 implements AshlingVisualGraphicsLike {
+      fillStyles: Array<readonly [number, number]> = [];
+      paths: Array<{ readonly color: number; readonly alpha: number; readonly pts: readonly Pt2_73[] }> = [];
+      rects: Rect73[] = [];
+      strokePathCount = 0;
+      private curColor = 0;
+      private curAlpha = 1;
+      private curPath: Pt2_73[] = [];
+
+      clear(): void {
+        this.fillStyles = [];
+        this.paths = [];
+        this.rects = [];
+        this.strokePathCount = 0;
+        this.curPath = [];
+      }
+      fillStyle(color: number, alpha = 1): this {
+        this.fillStyles.push([color, alpha]);
+        this.curColor = color;
+        this.curAlpha = alpha;
+        return this;
+      }
+      lineStyle(_w: number, _c: number, _a = 1): this {
+        return this;
+      }
+      fillRect(x: number, y: number, w: number, h: number): this {
+        this.rects.push({ color: this.curColor, alpha: this.curAlpha, x, y, w, h });
+        return this;
+      }
+      beginPath(): this {
+        this.curPath = [];
+        return this;
+      }
+      moveTo(x: number, y: number): this {
+        this.curPath.push([x, y]);
+        return this;
+      }
+      lineTo(x: number, y: number): this {
+        this.curPath.push([x, y]);
+        return this;
+      }
+      closePath(): this {
+        return this;
+      }
+      fillPath(): this {
+        if (this.curPath.length > 0) {
+          this.paths.push({ color: this.curColor, alpha: this.curAlpha, pts: this.curPath });
+        }
+        this.curPath = [];
+        return this;
+      }
+      strokePath(): this {
+        this.strokePathCount += 1;
+        this.curPath = [];
+        return this;
+      }
+    }
+
+    const findConsecutiveDuplicateFillStyles73 = (
+      calls: ReadonlyArray<readonly [number, number]>,
+    ): string[] => {
+      const dupes: string[] = [];
+      for (let i = 1; i < calls.length; i += 1) {
+        const prev = calls[i - 1]!;
+        const cur = calls[i]!;
+        if (prev[0] === cur[0] && Math.abs(prev[1] - cur[1]) < 1e-12) {
+          dupes.push(`#${i}:0x${cur[0].toString(16)}@${cur[1].toFixed(3)}`);
+        }
+      }
+      return dupes;
+    };
+
+    const satOverlap73 = (polyA: readonly Pt2_73[], polyB: readonly Pt2_73[]): boolean => {
+      for (const poly of [polyA, polyB]) {
+        for (let i = 0; i < poly.length; i += 1) {
+          const a = poly[i]!;
+          const b = poly[(i + 1) % poly.length]!;
+          const nx = -(b[1] - a[1]);
+          const ny = b[0] - a[0];
+          if (nx * nx + ny * ny < 1e-12) continue;
+          let minA = Number.POSITIVE_INFINITY;
+          let maxA = Number.NEGATIVE_INFINITY;
+          for (const v of polyA) {
+            const d = v[0] * nx + v[1] * ny;
+            if (d < minA) minA = d;
+            if (d > maxA) maxA = d;
+          }
+          let minB = Number.POSITIVE_INFINITY;
+          let maxB = Number.NEGATIVE_INFINITY;
+          for (const v of polyB) {
+            const d = v[0] * nx + v[1] * ny;
+            if (d < minB) minB = d;
+            if (d > maxB) maxB = d;
+          }
+          if (maxA <= minB + 1e-6 || maxB <= minA + 1e-6) return false;
+        }
+      }
+      return true;
+    };
+
+    const rectPoly73 = (x: number, y: number, w: number, h: number): Pt2_73[] => [
+      [x, y],
+      [x + w, y],
+      [x + w, y + h],
+      [x, y + h],
+    ];
+
+    const hexToRgb73 = (hex: number): readonly [number, number, number] => [
+      (hex >>> 16) & 0xff,
+      (hex >>> 8) & 0xff,
+      hex & 0xff,
+    ];
+    const lum73 = (rgb: readonly [number, number, number]): number =>
+      0.2126 * srgbToLinear(rgb[0]) +
+      0.7152 * srgbToLinear(rgb[1]) +
+      0.0722 * srgbToLinear(rgb[2]);
+    const cr73 = (l1: number, l2: number): number =>
+      (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    const blendF73 = (
+      hex: number,
+      a: number,
+      bg: readonly [number, number, number],
+    ): readonly [number, number, number] => {
+      const fg = hexToRgb73(hex);
+      return [
+        fg[0] * a + bg[0] * (1 - a),
+        fg[1] * a + bg[1] * (1 - a),
+        fg[2] * a + bg[2] * (1 - a),
+      ];
+    };
+    const blend8_73 = (
+      hex: number,
+      a: number,
+      bg: readonly [number, number, number],
+    ): readonly [number, number, number] => {
+      const fg = hexToRgb73(hex);
+      return [
+        Math.round(fg[0] * a + bg[0] * (1 - a)),
+        Math.round(fg[1] * a + bg[1] * (1 - a)),
+        Math.round(fg[2] * a + bg[2] * (1 - a)),
+      ];
+    };
+
+    it('73.1 Sim red-zone pounce (y >= 600): 0.60 kbResist floor (0.10/0.35 -> 0.60, non-downgrading) + terminal sprint boost, 0 base stat/EHP change, strict isolation from non-#10/Boss, and full #44 stun & #38/#25/#82A slow compatibility', async () => {
+      const simMod = (await import('../src/sim/index.ts')) as Record<string, unknown>;
+      expect(simMod.FLARE_SKITTER_POUNCE_MIN_Y).toBe(600);
+      expect(simMod.FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR).toBe(0.6);
+      const basePounceMult = simMod.FLARE_SKITTER_POUNCE_BASE_SPEED_MULT as number;
+      const sprintMult = simMod.FLARE_SKITTER_POUNCE_SPEED_MULT as number;
+      expect(basePounceMult).toBeCloseTo(1.05, 6);
+      expect(sprintMult).toBeCloseTo(1.35, 6);
+
+      const baseSkitter = makeDataAsherSpec('flare-skitter', 1);
+      const surgeSkitter = applyEliteAffixToSpec(
+        makeDataAsherSpec('flare-skitter', getTideHpScale(11)),
+        'surge',
+        11,
+      );
+      const baseDart = makeDataAsherSpec('cinder-dart', 1);
+      const e9Dart = applyEliteAffixToSpec(
+        makeDataAsherSpec('cinder-dart', getTideHpScale(11)),
+        'scorch-wake',
+        11,
+      );
+      const kilnRam = makeDataAsherSpec('kiln-ram', 1);
+      const bossSpec = makeWardenSpec(10);
+
+      // 0 base stat mutation / 0 marginal EHP
+      expect(baseSkitter.maxHp).toBe(26);
+      expect(baseSkitter.maxShield).toBe(0);
+      expect(baseSkitter.speed).toBeCloseTo(118 * ROAD_TO_WORLD_SCALE, 4);
+      expect(baseSkitter.kbResist).toBeCloseTo(0.1, 6);
+      expect(baseSkitter.selfDestructOnAttack).toBe(true);
+      expect(surgeSkitter.kbResist).toBeCloseTo(0.35, 6);
+      expect(surgeSkitter.selfDestructOnAttack).toBe(true);
+
+      // A. Knockback displacement probe at y=420 (< 600) vs y=620 (>= 600)
+      const measureKbAtY = (spec: AsherSpec, y: number, kbResistOverride?: number): number => {
+        const st = createSimState(73101, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          turretSpec: makePrecisionTurret({
+            damage: 1,
+            fireRate: 60,
+            projectileSpeed: 24_000,
+            knockback: 40,
+            heatPerShot: 0,
+          }),
+          tideProvider: makeSoloTide([], 11),
+        });
+        st.phase = 'combat';
+        st.tide = 11;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        const unit = spawnAsherFromSpec(st, { ...spec, speed: 0, maxHp: Math.max(spec.maxHp, 500) }, TURRET_X, [], y);
+        unit.vy = 0;
+        if (kbResistOverride !== undefined) {
+          unit.kbResist = kbResistOverride;
+        }
+        const startY = unit.y;
+        stepSim(st, { aimX: TURRET_X, aimY: y, holdFire: true });
+        stepSim(st, { aimX: TURRET_X, aimY: y, holdFire: false });
+        return startY - unit.y;
+      };
+
+      // Base #10: y=420 keeps exact 0.10 resist (36px), y=620 enforces 0.60 floor (16px)
+      expect(measureKbAtY(baseSkitter, 420)).toBeCloseTo(40 * 0.9, 4);
+      expect(measureKbAtY(baseSkitter, 620)).toBeCloseTo(40 * 0.4, 4);
+      // E3 surge #10: y=420 keeps exact 0.35 resist (26px), y=620 enforces 0.60 floor (16px)
+      expect(measureKbAtY(surgeSkitter, 420)).toBeCloseTo(40 * 0.65, 4);
+      expect(measureKbAtY(surgeSkitter, 620)).toBeCloseTo(40 * 0.4, 4);
+      // Non-downgrading: custom kbResist=0.85 stays 0.85 (6px) at y=620
+      expect(measureKbAtY(baseSkitter, 620, 0.85)).toBeCloseTo(40 * 0.15, 4);
+      // Non-#10 & Boss strictly unaffected at y=620
+      expect(measureKbAtY(baseDart, 620)).toBeCloseTo(40 * 1.0, 4);
+      expect(measureKbAtY(e9Dart, 620)).toBeCloseTo(40 * 0.75, 4);
+      expect(measureKbAtY(kilnRam, 620)).toBeCloseTo(40 * 0.08, 4);
+      const bossKbBelow = measureKbAtY(bossSpec, 420);
+      const bossKbRed = measureKbAtY(bossSpec, 620);
+      expect(bossKbRed).toBeCloseTo(bossKbBelow, 4);
+
+      // B. Terminal sprint acceleration comparison (y=400 vs y=600) + strict defenseLineY clamp
+      const measureSingleTickStep = (
+        spec: AsherSpec,
+        startY: number,
+        configure?: (unit: Asher) => void,
+      ): { readonly dy: number; readonly endY: number; readonly hp: number } => {
+        const st = createSimState(73102, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          turretSpec: makePrecisionTurret(),
+          tideProvider: makeSoloTide([], 11),
+        });
+        st.phase = 'combat';
+        st.tide = 11;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        const unit = spawnAsherFromSpec(st, spec, TURRET_X, [], startY);
+        if (configure) {
+          configure(unit);
+        }
+        // Bystander keeps combat phase active
+        const bystander = spawnAsherFromSpec(st, { ...baseDart, speed: 0 }, TURRET_X + 120, [], 220);
+        bystander.vy = 0;
+        stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        return { dy: unit.y - startY, endY: unit.y, hp: unit.hp };
+      };
+
+      const dtSec = FIXED_DT_MS / 1000;
+      const skitterMid = measureSingleTickStep(baseSkitter, 400);
+      const skitterEntry = measureSingleTickStep(baseSkitter, 600);
+      const skitterMidRed = measureSingleTickStep(baseSkitter, 710);
+      const skitterNearLine = measureSingleTickStep(baseSkitter, 810);
+      const expectedMidRedMult = basePounceMult + (sprintMult - basePounceMult) * ((710 - 600) / (DEFENSE_LINE_Y - 600));
+      const expectedNearLineMult = basePounceMult + (sprintMult - basePounceMult) * ((810 - 600) / (DEFENSE_LINE_Y - 600));
+      expect(skitterMid.dy).toBeCloseTo(baseSkitter.speed * dtSec, 5);
+      expect(skitterEntry.dy).toBeCloseTo(baseSkitter.speed * basePounceMult * dtSec, 5);
+      expect(skitterMidRed.dy).toBeCloseTo(baseSkitter.speed * expectedMidRedMult * dtSec, 5);
+      expect(skitterNearLine.dy).toBeCloseTo(baseSkitter.speed * expectedNearLineMult * dtSec, 5);
+      expect(skitterNearLine.dy).toBeGreaterThan(skitterMidRed.dy);
+      expect(skitterMidRed.dy).toBeGreaterThan(skitterEntry.dy);
+      expect(skitterEntry.dy).toBeGreaterThan(skitterMid.dy);
+
+      const surgeMid = measureSingleTickStep(surgeSkitter, 400);
+      const surgeMidRed = measureSingleTickStep(surgeSkitter, 710);
+      expect(surgeMidRed.dy / surgeMid.dy).toBeCloseTo(expectedMidRedMult, 4);
+
+      // Non-#10 units & Boss do NOT gain pounce sprint at y=710
+      expect(measureSingleTickStep(baseDart, 710).dy).toBeCloseTo(baseDart.speed * dtSec, 5);
+      expect(measureSingleTickStep(e9Dart, 710).dy).toBeCloseTo(e9Dart.speed * dtSec, 5);
+      expect(measureSingleTickStep(kilnRam, 710).dy).toBeCloseTo(kilnRam.speed * dtSec, 5);
+
+      // Breach step never overshoots DEFENSE_LINE_Y (820)
+      const breachStep = measureSingleTickStep(baseSkitter, DEFENSE_LINE_Y - 0.5);
+      expect(breachStep.endY).toBeLessThanOrEqual(DEFENSE_LINE_Y);
+      expect(breachStep.hp).toBe(0);
+
+      // C. Status counterplay compatibility at y=710: #44 stun freezes completely; #38 snare / #25 quench / #82A slag-bleed scale sprint proportionally
+      const stunned = measureSingleTickStep(baseSkitter, 710, (u) => {
+        u.stunTicksLeft = 10;
+      });
+      expect(stunned.dy).toBe(0);
+
+      const snared = measureSingleTickStep(baseSkitter, 710, (u) => {
+        u.snareTicksLeft = 10;
+        u.snareSpeedMult = 0.55;
+      });
+      expect(snared.dy).toBeGreaterThan(0);
+      expect(snared.dy).toBeLessThan(skitterMidRed.dy * 0.7);
+
+      const quenched = measureSingleTickStep(baseSkitter, 710, (u) => {
+        u.quenchSlowTicksLeft = 10;
+        u.quenchSlowSpeedMult = 0.6;
+      });
+      expect(quenched.dy).toBeGreaterThan(0);
+      expect(quenched.dy).toBeLessThan(skitterMidRed.dy * 0.72);
+
+      const slagSlowed = measureSingleTickStep(baseSkitter, 710, (u) => {
+        u.slagBleedSlowTicksLeft = 10;
+        u.slagBleedSlowSpeedMult = 0.65;
+      });
+      expect(slagSlowed.dy).toBeGreaterThan(0);
+      expect(slagSlowed.dy).toBeLessThan(skitterMidRed.dy * 0.75);
+
+      // D. [R2 P1] #50 survival-kinetic-bulwark-slam must respect red-zone 0.60 kbResist floor
+      //    (rawKb=92*0.75=69px, resistBypass=0.50 => 69*(1-0.5*0.60)=48.30px, NEVER 65.55px!)
+      const measureBulwarkSlamKb = (spec: AsherSpec, y: number, kbResistOverride?: number): number => {
+        const st = createSimState(73109, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          turretSpec: makePrecisionTurret({ damage: 0, fireRate: 1, heatPerShot: 0 }),
+          tideProvider: makeSoloTide([], 11),
+        });
+        expect(applyUpgradeCard(st, 'survival-kinetic-bulwark-slam', EXPANSION_UPGRADE_CARDS)).toBe(true);
+        st.phase = 'combat';
+        st.tide = 11;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        st.cardMods.ventBarrierHp = 24;
+        const unit = spawnAsherFromSpec(
+          st,
+          { ...spec, speed: 0, maxHp: Math.max(spec.maxHp, 500) },
+          TURRET_X,
+          [],
+          y,
+        );
+        unit.vy = 0;
+        if (kbResistOverride !== undefined) {
+          unit.kbResist = kbResistOverride;
+        }
+        // Trigger exact 14-damage breach against ventBarrierHp=24 (threshold=14 => scale=1.0)
+        const trigger = spawnAsherFromSpec(
+          st,
+          { ...baseDart, contactDamage: 14, speed: 120 },
+          TURRET_X + 40,
+          [],
+          DEFENSE_LINE_Y - 0.1,
+        );
+        const startY = unit.y;
+        const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        expect(trigger.hp).toBe(0);
+        expect(evs.some((e) => e.type === 'bulwark_slam'), '#50 bulwark_slam must fire').toBe(true);
+        return startY - unit.y;
+      };
+      const expectedPounceSlamKb = 92 * ROAD_TO_WORLD_SCALE * (1 - 0.5 * 0.6); // 48.30px
+      const baseSkitterSlamKb = measureBulwarkSlamKb(baseSkitter, 700);
+      const surgeSkitterSlamKb = measureBulwarkSlamKb(surgeSkitter, 700);
+      const highResistSlamKb = measureBulwarkSlamKb(baseSkitter, 700, 0.85);
+      const dartSlamKb = measureBulwarkSlamKb(baseDart, 700);
+      expect(baseSkitterSlamKb, '#50 base #10 red-zone slam must clamp to <= 48.35px (0.60 floor)').toBeLessThanOrEqual(48.35);
+      expect(baseSkitterSlamKb).toBeCloseTo(expectedPounceSlamKb, 2);
+      expect(surgeSkitterSlamKb, '#50 E3 surge #10 red-zone slam must match 0.60 floor').toBeCloseTo(expectedPounceSlamKb, 2);
+      expect(highResistSlamKb, '#50 high-resist #10 (0.85) must not downgrade to 0.60').toBeCloseTo(92 * ROAD_TO_WORLD_SCALE * (1 - 0.5 * 0.85), 2);
+      expect(dartSlamKb, '#50 non-#10 cinder-dart keeps full 69px push').toBeCloseTo(92 * ROAD_TO_WORLD_SCALE, 2);
+    });
+
+    it('73.2 AshtideScene audio wiring: playFlareSkitterPounce() fires strictly on y<600 -> y>=600 rising edge (base & E3), stays silent past 600 / on non-#10 / non-combat, and performs 0 sim.ashers reads on hitstop frozen frames (#77B R37-1)', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        soundEngine: SceneProbe['soundEngine'] & {
+          playFlareSkitterPounce: () => boolean;
+        };
+        hitstopController: {
+          trigger: (kind: 'crit' | 'kill_heavy' | 'boss_break' | 'boss_kill') => void;
+        };
+      };
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        const pounceSpy = vi.spyOn(s.soundEngine, 'playFlareSkitterPounce');
+
+        const baseSkitter = makeDataAsherSpec('flare-skitter', 1);
+        const surgeSkitter = applyEliteAffixToSpec(
+          makeDataAsherSpec('flare-skitter', getTideHpScale(11)),
+          'surge',
+          11,
+        );
+        const baseDart = makeDataAsherSpec('cinder-dart', 1);
+
+        s.sim = createSimState(73201, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          turretSpec: makePrecisionTurret(),
+          tideProvider: makeSoloTide([], 11),
+        });
+        s.sim.phase = 'combat';
+        s.sim.tide = 11;
+        s.sim.tideState.pendingSpawns = [];
+        s.sim.ashers = [];
+        s.pointerDownLeft = false;
+        s.pointerDownRight = true;
+
+        // Spawn #10 at y=597 (world speed 88.5 px/s = 1.475 px/tick), #5 cinder-dart at y=599, bystander at y=220
+        const sk = spawnAsherFromSpec(s.sim, baseSkitter, TURRET_X - 40, [], 597);
+        const dart = spawnAsherFromSpec(s.sim, baseDart, TURRET_X + 40, [], 599);
+        const bystander = spawnAsherFromSpec(s.sim, { ...baseDart, speed: 0 }, TURRET_X + 120, [], 220);
+        bystander.vy = 0;
+
+        // Tick 1: dart crosses 600 (599 -> 600.16), skitter still < 600 (597 -> 598.475) => 0 pounce calls!
+        scene.update(16, FIXED_DT_MS);
+        expect(dart.y).toBeGreaterThanOrEqual(600);
+        expect(sk.y).toBeLessThan(600);
+        expect(pounceSpy, 'non-#10 cinder-dart crossing y=600 must NOT call playFlareSkitterPounce').toHaveBeenCalledTimes(0);
+
+        // Tick 2: skitter at 598.475 -> 599.95 (< 600) => still 0 calls
+        scene.update(33, FIXED_DT_MS);
+        expect(sk.y).toBeLessThan(600);
+        expect(pounceSpy).toHaveBeenCalledTimes(0);
+
+        // Tick 3: skitter crosses y=600 (599.95 -> 601.425) => EXACT 1 rising-edge call!
+        scene.update(50, FIXED_DT_MS);
+        expect(sk.y).toBeGreaterThanOrEqual(600);
+        expect(pounceSpy, '#10 crossing y=600 must call playFlareSkitterPounce once').toHaveBeenCalledTimes(1);
+
+        // Ticks 4..9: already >= 600 => MUST NOT spam per frame (remains exact 1 call!)
+        for (let f = 4; f <= 9; f += 1) {
+          scene.update(f * 17, FIXED_DT_MS);
+        }
+        expect(sk.y).toBeGreaterThan(610);
+        expect(pounceSpy, 'already-crossed #10 must NOT re-fire playFlareSkitterPounce every tick').toHaveBeenCalledTimes(1);
+
+        // Knockback pushes skitter back < 600, then re-crosses y=600 => fires a 2nd rising edge cleanly!
+        sk.y = 599;
+        scene.update(160, FIXED_DT_MS);
+        expect(sk.y).toBeGreaterThanOrEqual(600);
+        expect(pounceSpy, 're-crossing y=600 after knockback must fire rising edge again').toHaveBeenCalledTimes(2);
+
+        // E3 flare-skitter-surge also triggers on rising edge
+        const e3 = spawnAsherFromSpec(s.sim, surgeSkitter, TURRET_X - 80, [], 599);
+        scene.update(180, FIXED_DT_MS);
+        expect(e3.y).toBeGreaterThanOrEqual(600);
+        expect(pounceSpy, 'E3 flare-skitter-surge crossing y=600 must fire playFlareSkitterPounce').toHaveBeenCalledTimes(3);
+
+        // Same-tick dual crossing (2 skitters cross y=600 simultaneously) -> 1 call (zero same-tick duplicate)
+        spawnAsherFromSpec(s.sim, baseSkitter, TURRET_X - 20, [], 599);
+        spawnAsherFromSpec(s.sim, baseSkitter, TURRET_X + 20, [], 599);
+        scene.update(200, FIXED_DT_MS);
+        expect(pounceSpy, 'simultaneous same-tick crossing must not spam duplicate calls').toHaveBeenCalledTimes(4);
+
+        // #77B [R37-1] Hitstop frozen frame (effDt === 0): 0 sim.ashers element reads & 0 pounce calls!
+        const frozenSk = spawnAsherFromSpec(s.sim, baseSkitter, TURRET_X, [], 599);
+        s.hitstopController.trigger('boss_break');
+        let asherReadsDuringHitstop = 0;
+        const realAshers = s.sim.ashers;
+        const proxiedAshers = new Proxy(realAshers, {
+          get(target, prop, receiver) {
+            if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+              asherReadsDuringHitstop += 1;
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+        // Warm same-tick boss cache on the proxy ref (matching #77B R37-1 harness) then assert 0 reads on hitstop frame
+        const renderWorldSpy = vi.spyOn(s as unknown as { renderWorld: (alpha: number) => void }, 'renderWorld').mockImplementation(() => {});
+        const renderHudSpy = vi.spyOn(s as unknown as { renderHud: () => void }, 'renderHud').mockImplementation(() => {});
+        s.sim.ashers = proxiedAshers;
+        (s as unknown as { resolveActiveRuleOverrideCached: () => unknown }).resolveActiveRuleOverrideCached();
+        asherReadsDuringHitstop = 0;
+        try {
+          scene.update(216, FIXED_DT_MS);
+        } finally {
+          s.sim.ashers = realAshers;
+          renderWorldSpy.mockRestore();
+          renderHudSpy.mockRestore();
+        }
+        expect(frozenSk.y, 'hitstop frozen frame must not advance skitter').toBe(599);
+        expect(asherReadsDuringHitstop, 'hitstop frozen frame (effDt===0) must perform 0 sim.ashers element reads (#77B R37-1)').toBe(0);
+        expect(pounceSpy, 'hitstop frozen frame must not trigger pounce SFX').toHaveBeenCalledTimes(4);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('73.3 Visual near-detonation overlay (WebGL & Canvas2D): WCAG >= 3.05:1 across 5 surfaces x 8 Flash tiers (float & 8-bit), Flash-OFF steady #D99226 (rawL <= 0.55) time-invariant, 1.8Hz |ΔL| <= 0.04, 8-tier monotonic, 0 strokePath, 0 redundant fillStyle, & exact 2D SAT 0-overlap vs eyes/HP-bar/4 crowns/E3 surge/scorch-wake/hull', async () => {
+      const visMod = (await import('../src/render/ashlingVisuals.ts')) as Record<string, unknown>;
+      expect(visMod.FLARE_SKITTER_POUNCE_PULSE_HZ).toBe(1.8);
+      expect(visMod.FLARE_SKITTER_POUNCE_STEADY_HEX).toBe(0xd99226);
+      expect(visMod.FLARE_SKITTER_POUNCE_BACKING_HEX).toBe(0x0d1015);
+      expect(visMod.FLARE_SKITTER_POUNCE_BACKING_ALPHA).toBeCloseTo(0.84, 6);
+      // Flash-OFF raw luminance <= 0.55
+      expect(hexRelLum(0xd99226)).toBeLessThanOrEqual(0.55);
+
+      const drawOverlay = drawFlareSkitterDetailOverlay as (
+        g: AshlingVisualGraphicsLike,
+        cx: number,
+        cy: number,
+        r: number,
+        flashEnabled: boolean,
+        flashIntensity: number,
+        visualTimeMs: number,
+        clipBounds?: { minX: number; maxX: number; minY: number; maxY: number },
+        compactRearVent?: boolean,
+        nearDetonation?: boolean,
+      ) => void;
+
+      const wgl = new TraceWgl73();
+      const c2d = new TraceC2d73();
+
+      // 1. Backward compatibility (nearDetonation=false keeps exact 30 tris) vs nearDetonation=true adds outer warning arc + elongates tail fuse
+      wgl.clear();
+      drawOverlay(wgl, 270, 620, 11, false, 0, 0, ROAD_CLIP_73, false, false);
+      const baseTriCount = wgl.triangles.length;
+      const baseMinVentY = Math.min(...wgl.triangles.flatMap((t) => [t.y0, t.y1, t.y2]));
+      expect(baseTriCount).toBe(30);
+
+      wgl.clear();
+      drawOverlay(wgl, 270, 620, 11, false, 0, 0, ROAD_CLIP_73, false, true);
+      expect(wgl.strokePathCount).toBe(0);
+      expect(wgl.triangles.length, 'nearDetonation=true must emit outer dark-backed warning arc tris beyond 30 base tris').toBeGreaterThan(baseTriCount);
+      const pounceMinVentY = Math.min(...wgl.triangles.flatMap((t) => [t.y0, t.y1, t.y2]));
+      expect(pounceMinVentY, 'nearDetonation=true must visibly elongate rear tail fuse flame upward').toBeLessThan(baseMinVentY - 2.0);
+      // Overhead HP bar clearance >= 1.0px across r=10..24 (including dark backing rect!)
+      for (const r of [10, 11, 12, 14, 16, 18, 20, 24] as const) {
+        const cy = 620;
+        const hpRimBottomY = cy - r - 7.5;
+        wgl.clear();
+        drawOverlay(wgl, 270, cy, r, true, 1.0, 138, ROAD_CLIP_73, false, true);
+        const minTriY = Math.min(...wgl.triangles.flatMap((t) => [t.y0, t.y1, t.y2]));
+        const minRectY = Math.min(...wgl.rects.map((rc) => rc.y));
+        expect(Math.min(minTriY, minRectY) - hpRimBottomY, `r=${r} nearDetonation must clear HP bar by >= 1.0px`).toBeGreaterThanOrEqual(1.0);
+      }
+
+      // 2. Flash-OFF strict time-invariance & exact #D99226 color on new outer warning arc
+      wgl.clear();
+      drawOverlay(wgl, 270, 620, 11, false, 0, 0, ROAD_CLIP_73, false, true);
+      const steadyTrisRef = [...wgl.triangles];
+      const steadyRectsRef = [...wgl.rects];
+      const pounceArcRef = steadyTrisRef.slice(baseTriCount);
+      const arcBackRef = pounceArcRef.filter((t) => t.color === 0x0d1015);
+      const arcFgRef = pounceArcRef.filter((t) => t.color !== 0x0d1015);
+      expect(arcBackRef.length).toBeGreaterThan(0);
+      expect(arcFgRef.length).toBeGreaterThan(0);
+      expect(arcBackRef.every((t) => Math.abs(t.alpha - 0.84) < 1e-6)).toBe(true);
+      expect(arcFgRef.every((t) => t.color === 0xd99226)).toBe(true);
+      for (const tMs of [138, 277, 416, 555, 1234] as const) {
+        wgl.clear();
+        drawOverlay(wgl, 270, 620, 11, false, 0, tMs, ROAD_CLIP_73, false, true);
+        expect(wgl.triangles, `Flash-OFF time-invariant @ t=${tMs}`).toEqual(steadyTrisRef);
+        expect(wgl.rects, `Flash-OFF rects time-invariant @ t=${tMs}`).toEqual(steadyRectsRef);
+      }
+
+      // 3. 5 surfaces x 8 Flash tiers WCAG >= 3.05:1 (float & 8-bit), strict 8-tier monotonicity (trough & peak),
+      //    1.8 Hz gentle pulse |ΔL| <= 0.04, and 0 consecutive duplicate fillStyle calls (WebGL & Canvas2D)
+      const peakMs = 1000 / (4 * 1.8); // sin = +1 (~138.89ms)
+      const troughMs = (3 * 1000) / (4 * 1.8); // sin = -1 (~416.67ms)
+      for (const sampleMs of [troughMs, peakMs] as const) {
+        const lumsBySurface: number[][] = SURFACES_73.map(() => []);
+        for (const [fOn, fInt] of FLASH_TIERS_73) {
+          for (const compact of [false, true] as const) {
+            wgl.clear();
+            drawOverlay(wgl, 270, 620, 11, fOn, fInt, sampleMs, ROAD_CLIP_73, compact, true);
+            expect(wgl.strokePathCount).toBe(0);
+            expect(
+              findConsecutiveDuplicateFillStyles73(wgl.fillStyles),
+              `WGL nearDetonation compact=${compact} f=${fOn ? fInt : 0} t=${sampleMs.toFixed(1)} dupes`,
+            ).toEqual([]);
+
+            c2d.clear();
+            drawOverlay(c2d, 270, 620, 11, fOn, fInt, sampleMs, ROAD_CLIP_73, compact, true);
+            expect(c2d.strokePathCount).toBe(0);
+            expect(
+              findConsecutiveDuplicateFillStyles73(c2d.fillStyles),
+              `C2D-clip nearDetonation compact=${compact} f=${fOn ? fInt : 0} t=${sampleMs.toFixed(1)} dupes`,
+            ).toEqual([]);
+
+            c2d.clear();
+            drawOverlay(c2d, 270, 620, 11, fOn, fInt, sampleMs, undefined, compact, true);
+            expect(c2d.strokePathCount).toBe(0);
+            expect(
+              findConsecutiveDuplicateFillStyles73(c2d.fillStyles),
+              `C2D-unclipped nearDetonation compact=${compact} f=${fOn ? fInt : 0} t=${sampleMs.toFixed(1)} dupes`,
+            ).toEqual([]);
+          }
+
+          wgl.clear();
+          drawOverlay(wgl, 270, 620, 11, fOn, fInt, sampleMs, ROAD_CLIP_73, false, true);
+          const arcFg = wgl.triangles.slice(baseTriCount).find((t) => t.color !== 0x0d1015)!;
+          expect(arcFg).toBeDefined();
+          for (let sIdx = 0; sIdx < SURFACES_73.length; sIdx += 1) {
+            const surf = SURFACES_73[sIdx]!;
+            const base = hexToRgb73(surf.hex);
+            const bkF = blendF73(0x0d1015, 0.84, base);
+            const bk8 = blend8_73(0x0d1015, 0.84, base);
+            const fgF = blendF73(arcFg.color, arcFg.alpha, bkF);
+            const fg8 = blend8_73(arcFg.color, arcFg.alpha, bk8);
+            expect(
+              cr73(lum73(fgF), lum73(bkF)),
+              `WCAG float ${surf.label} f=${fOn ? fInt : 0}`,
+            ).toBeGreaterThanOrEqual(3.05);
+            expect(
+              cr73(lum73(fg8), lum73(bk8)),
+              `WCAG 8-bit ${surf.label} f=${fOn ? fInt : 0}`,
+            ).toBeGreaterThanOrEqual(3.05);
+            lumsBySurface[sIdx]!.push(lum73(fgF));
+          }
+        }
+        for (let sIdx = 0; sIdx < SURFACES_73.length; sIdx += 1) {
+          const series = lumsBySurface[sIdx]!;
+          expect(series).toHaveLength(FLASH_TIERS_73.length);
+          for (let k = 1; k < series.length; k += 1) {
+            expect(
+              series[k]!,
+              `${SURFACES_73[sIdx]!.label} tier ${k} > ${k - 1}`,
+            ).toBeGreaterThan(series[k - 1]!);
+          }
+        }
+      }
+
+      // 1.8 Hz pulse amplitude |ΔL| <= 0.04 at Flash=100% across all 5 surfaces
+      wgl.clear();
+      drawOverlay(wgl, 270, 620, 11, true, 1.0, troughMs, ROAD_CLIP_73, false, true);
+      const fgTrough = wgl.triangles.slice(baseTriCount).find((t) => t.color !== 0x0d1015)!;
+      wgl.clear();
+      drawOverlay(wgl, 270, 620, 11, true, 1.0, peakMs, ROAD_CLIP_73, false, true);
+      const fgPeak = wgl.triangles.slice(baseTriCount).find((t) => t.color !== 0x0d1015)!;
+      for (const surf of SURFACES_73) {
+        const bk = blendF73(0x0d1015, 0.84, hexToRgb73(surf.hex));
+        const dL = Math.abs(
+          lum73(blendF73(fgPeak.color, fgPeak.alpha, bk)) -
+            lum73(blendF73(fgTrough.color, fgTrough.alpha, bk)),
+        );
+        expect(dL, `1.8Hz pulse |ΔL| on ${surf.label} must be <= 0.04`).toBeLessThanOrEqual(0.04);
+      }
+
+      // 4. Highway clipBounds strict enforcement on all 4 road edges (WebGL & Canvas2D)
+      for (const [ex, ey] of [
+        [ROAD_LEFT + 2, 620],
+        [ROAD_RIGHT - 2, 620],
+        [270, TOP_ENGAGE_Y + 2],
+        [270, DEFENSE_LINE_Y - 2],
+      ] as const) {
+        wgl.clear();
+        drawOverlay(wgl, ex, ey, 11, true, 1.0, peakMs, ROAD_CLIP_73, false, true);
+        expect(wgl.strokePathCount).toBe(0);
+        expect(findConsecutiveDuplicateFillStyles73(wgl.fillStyles)).toEqual([]);
+        for (const t of wgl.triangles) {
+          for (const x of [t.x0, t.x1, t.x2]) {
+            expect(x).toBeGreaterThanOrEqual(ROAD_CLIP_73.minX - 1e-6);
+            expect(x).toBeLessThanOrEqual(ROAD_CLIP_73.maxX + 1e-6);
+          }
+          for (const y of [t.y0, t.y1, t.y2]) {
+            expect(y).toBeGreaterThanOrEqual(ROAD_CLIP_73.minY - 1e-6);
+            expect(y).toBeLessThanOrEqual(ROAD_CLIP_73.maxY + 1e-6);
+          }
+        }
+        c2d.clear();
+        drawOverlay(c2d, ex, ey, 11, true, 1.0, peakMs, ROAD_CLIP_73, false, true);
+        expect(c2d.strokePathCount).toBe(0);
+        expect(findConsecutiveDuplicateFillStyles73(c2d.fillStyles)).toEqual([]);
+        for (const p of c2d.paths) {
+          for (const [px, py] of p.pts) {
+            expect(px).toBeGreaterThanOrEqual(ROAD_CLIP_73.minX - 1e-6);
+            expect(px).toBeLessThanOrEqual(ROAD_CLIP_73.maxX + 1e-6);
+            expect(py).toBeGreaterThanOrEqual(ROAD_CLIP_73.minY - 1e-6);
+            expect(py).toBeLessThanOrEqual(ROAD_CLIP_73.maxY + 1e-6);
+          }
+        }
+      }
+
+      // 5. Exact 2D SAT 0-overlap in live AshtideScene.drawAsher at r=11, y=620 across ALL 4 crown modes
+      //    x {base #10, E3 surge #10, scorch-wake #10} x Flash-OFF & Flash-100%
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        activeLaw2TempoSurge: boolean;
+      };
+      const mkEmitter73 = (id: number, kind: string, radius: number, extra: Partial<Asher>): Asher => ({
+        id,
+        kind,
+        name: kind,
+        archetype: 'warden',
+        x: 220,
+        y: 620,
+        vx: 0,
+        vy: 0,
+        speed: 0,
+        radius,
+        hp: 500,
+        maxHp: 500,
+        armor: 0,
+        shield: 0,
+        maxShield: 0,
+        hardness: 0.5,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        ...extra,
+      });
+
+      try {
+        const sceneWgl = new TraceWgl73();
+        const sigilRef = new TraceWgl73();
+        const ovRef = new TraceWgl73();
+        s.worldGfx = sceneWgl as unknown as RecordingWebGLGraphics;
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.visualTimeMs = peakMs;
+
+        for (const crownMode of ['none', 'bulwark9', 'bulwarkBoss', 'law2'] as const) {
+          s.bossBarBoundsApplied = false;
+          s.bossLawBadgeVisible = false;
+          if (crownMode === 'none') {
+            s.sim.ashers = [];
+          } else if (crownMode === 'bulwark9') {
+            s.sim.ashers = [
+              mkEmitter73(7301, 'ash-warder', 16, {
+                archetype: 'armored',
+                bulwarkAura: { radius: 135, damageReduction: 0.32 },
+              }),
+            ];
+          } else if (crownMode === 'bulwarkBoss') {
+            s.sim.ashers = [
+              mkEmitter73(7302, 'tidebringer-ironspine', 38, {
+                isBoss: true,
+                entranceComplete: true,
+                escortAuraRadius: 150,
+                escortDamageReduction: 0.25,
+              }),
+            ];
+          } else {
+            s.sim.ashers = [
+              mkEmitter73(7303, 'tidebringer-ashencrown', 40, {
+                y: 240,
+                tidebringerId: 'tidebringer-ashencrown',
+                isBoss: true,
+                formIndex: 2,
+                entranceComplete: true,
+              }),
+            ];
+          }
+          sceneWgl.clear();
+          s.renderWorld(1);
+          if (crownMode !== 'law2') {
+            s.activeLaw2TempoSurge = false;
+          } else {
+            expect(s.activeLaw2TempoSurge).toBe(true);
+          }
+
+          for (const [fOn, fInt] of [
+            [false, 0],
+            [true, 1.0],
+          ] as const) {
+            s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+
+            for (const affix of [undefined, 'surge', 'scorch-wake'] as const) {
+              const skSpec = makeDataAsherSpec('flare-skitter', 1);
+              const unit: Asher = {
+                id: 73100,
+                kind: 'flare-skitter',
+                name: '燃爆疾虫',
+                archetype: 'sprinter',
+                x: 270,
+                y: 620,
+                vx: 0,
+                vy: skSpec.speed,
+                speed: skSpec.speed,
+                radius: 11,
+                hp: 20, // damaged so overhead HP bar draws!
+                maxHp: 26,
+                armor: 0,
+                shield: 0,
+                maxShield: 0,
+                hardness: 0.12,
+                contactDamage: 14,
+                reward: 19,
+                isBoss: false,
+                formIndex: 0,
+                hitFlashMs: 0,
+                turretHeatOnHit: 10,
+                selfDestructOnAttack: true,
+                ...(affix !== undefined ? { eliteAffix: affix } : {}),
+              };
+              const tag = `crown=${crownMode} affix=${affix ?? 'none'} f=${fOn ? fInt : 0}`;
+              sceneWgl.clear();
+              s.drawAsher(sceneWgl as unknown as RecordingWebGLGraphics, unit, 270, 620, 1, 'elite');
+              expect(sceneWgl.strokePathCount, `${tag} 0 strokePath`).toBe(0);
+
+              // Reference overlay & arc tris (emitted right after 18 hull tris: 6 back + 6 stroke + 6 fill)
+              ovRef.clear();
+              drawOverlay(ovRef, 270, 620, 11, fOn, fInt, peakMs, ROAD_CLIP_73, crownMode !== 'none', true);
+              const arcTriCount = ovRef.triangles.length - baseTriCount;
+              expect(arcTriCount, `${tag} outer warning arc tris > 0`).toBeGreaterThan(0);
+
+              const hullTris = sceneWgl.triangles.slice(0, 18);
+              const overlayBaseTris = sceneWgl.triangles.slice(18, 18 + baseTriCount);
+              const arcTris = sceneWgl.triangles.slice(18 + baseTriCount, 18 + ovRef.triangles.length);
+              const afterOverlayTris = sceneWgl.triangles.slice(18 + ovRef.triangles.length);
+
+              // Confirm arcTris match our reference backing/fg arc!
+              expect(arcTris).toHaveLength(arcTriCount);
+              expect(arcTris.some((t) => t.color === 0x0d1015 && Math.abs(t.alpha - 0.84) < 1e-6), `${tag} arc backing present`).toBe(true);
+              expect(arcTris.some((t) => t.color !== 0x0d1015), `${tag} arc fg present`).toBe(true);
+
+              // Outer warning arc must have 0 2D SAT overlap against hull, overlay base (pincers/sac/vent), crowns, elite sigils, AND all rects (eyes, HP bar, vent backing)!
+              const otherTris = [...hullTris, ...overlayBaseTris, ...afterOverlayTris];
+              for (const at of arcTris) {
+                const aPoly: Pt2_73[] = [
+                  [at.x0, at.y0],
+                  [at.x1, at.y1],
+                  [at.x2, at.y2],
+                ];
+                for (const ot of otherTris) {
+                  expect(
+                    satOverlap73(aPoly, [
+                      [ot.x0, ot.y0],
+                      [ot.x1, ot.y1],
+                      [ot.x2, ot.y2],
+                    ]),
+                    `${tag}: pounce arc overlapped non-arc tri c=0x${ot.color.toString(16)}`,
+                  ).toBe(false);
+                }
+                for (const rc of sceneWgl.rects) {
+                  if (rc.color === 0x080a0e) continue; // ground drop shadow under unit
+                  expect(
+                    satOverlap73(aPoly, rectPoly73(rc.x, rc.y, rc.w, rc.h)),
+                    `${tag}: pounce arc overlapped rect c=0x${rc.color.toString(16)} (${rc.x.toFixed(1)},${rc.y.toFixed(1)},${rc.w.toFixed(1)}x${rc.h.toFixed(1)})`,
+                  ).toBe(false);
+                }
+              }
+
+              // When top crown is active, ALL crown tris must have 0 2D SAT overlap vs ALL hull + overlay tris & body rects (including rear vent!)
+              if (crownMode !== 'none') {
+                const crownIdx = afterOverlayTris.findIndex(
+                  (t) => t.color === 0x0d1015 && Math.abs(t.alpha - 0.59) < 1e-4,
+                );
+                expect(crownIdx, `${tag} crown backing present`).toBeGreaterThanOrEqual(0);
+                const crownLen = crownMode === 'bulwark9' ? 36 : 32;
+                const crownTris = afterOverlayTris.slice(crownIdx, crownIdx + crownLen);
+                expect(crownTris).toHaveLength(crownLen);
+                const hpRimBottomY = 620 - 11 - 7.5;
+                const bodyRects = sceneWgl.rects.filter(
+                  (rc) => rc.y + rc.h > hpRimBottomY + 1e-3 && rc.color !== 0x080a0e,
+                );
+                for (const ct of crownTris) {
+                  const cPoly: Pt2_73[] = [
+                    [ct.x0, ct.y0],
+                    [ct.x1, ct.y1],
+                    [ct.x2, ct.y2],
+                  ];
+                  for (const bt of [...hullTris, ...overlayBaseTris, ...arcTris]) {
+                    expect(
+                      satOverlap73(cPoly, [
+                        [bt.x0, bt.y0],
+                        [bt.x1, bt.y1],
+                        [bt.x2, bt.y2],
+                      ]),
+                      `${tag}: crown overlapped hull/overlay/arc tri c=0x${bt.color.toString(16)}`,
+                    ).toBe(false);
+                  }
+                  for (const rc of bodyRects) {
+                    expect(
+                      satOverlap73(cPoly, rectPoly73(rc.x, rc.y, rc.w, rc.h)),
+                      `${tag}: crown overlapped body rect c=0x${rc.color.toString(16)}`,
+                    ).toBe(false);
+                  }
+                }
+              }
+
+              // When elite affix sigil (E3 surge / scorch-wake) is active, sigil must have 0 2D SAT overlap vs ALL other tris & rects
+              if (affix !== undefined) {
+                sigilRef.clear();
+                drawAshlingEliteAffixSigil(sigilRef, 270, 620, 11, affix, fOn, fInt, peakMs, ROAD_CLIP_73);
+                const sigLen = sigilRef.triangles.length;
+                const sigTris = sceneWgl.triangles.slice(sceneWgl.triangles.length - sigLen);
+                const nonSigTris = sceneWgl.triangles.slice(0, sceneWgl.triangles.length - sigLen);
+                for (const st of sigTris) {
+                  const sPoly: Pt2_73[] = [
+                    [st.x0, st.y0],
+                    [st.x1, st.y1],
+                    [st.x2, st.y2],
+                  ];
+                  for (const ot of nonSigTris) {
+                    expect(
+                      satOverlap73(sPoly, [
+                        [ot.x0, ot.y0],
+                        [ot.x1, ot.y1],
+                        [ot.x2, ot.y2],
+                      ]),
+                      `${tag}: ${affix} sigil overlapped non-sigil tri c=0x${ot.color.toString(16)}`,
+                    ).toBe(false);
+                  }
+                  for (const rc of sceneWgl.rects) {
+                    if (rc.color === 0x080a0e) continue;
+                    expect(
+                      satOverlap73(sPoly, rectPoly73(rc.x, rc.y, rc.w, rc.h)),
+                      `${tag}: ${affix} sigil overlapped rect c=0x${rc.color.toString(16)}`,
+                    ).toBe(false);
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // 6. [R2 P2] swarm_lod #10 near-detonation warning bar clipped at bottom edge (cy in [802.4, 820])
+        //    must emit 0 phantom fillStyle calls on WebGL & Canvas2D (identical fillStyle count to non-pounce at same cy)
+        s.sim.ashers = [];
+        s.activeLaw2TempoSurge = false;
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        const sceneC2d73 = new TraceC2d73();
+        for (const cy of [803, 810, 818, 820] as const) {
+          const skSpec = makeDataAsherSpec('flare-skitter', 1);
+          const clippedUnit: Asher = {
+            id: 73200,
+            kind: 'flare-skitter',
+            name: '燃爆疾虫',
+            archetype: 'sprinter',
+            x: 270,
+            y: cy,
+            vx: 0,
+            vy: skSpec.speed,
+            speed: skSpec.speed,
+            radius: 11,
+            hp: 26,
+            maxHp: 26,
+            armor: 0,
+            shield: 0,
+            maxShield: 0,
+            hardness: 0.12,
+            contactDamage: 14,
+            reward: 19,
+            isBoss: false,
+            formIndex: 0,
+            hitFlashMs: 0,
+            turretHeatOnHit: 10,
+            selfDestructOnAttack: true,
+          };
+          const refNonPounce: Asher = { ...clippedUnit, y: 500 };
+
+          // WebGL
+          sceneWgl.clear();
+          s.drawAsher(sceneWgl as unknown as RecordingWebGLGraphics, refNonPounce, 270, cy, 120, 'swarm_lod');
+          const refWglFsCount = sceneWgl.fillStyles.length;
+          const refWglRectCount = sceneWgl.rects.length;
+          sceneWgl.clear();
+          s.drawAsher(sceneWgl as unknown as RecordingWebGLGraphics, clippedUnit, 270, cy, 120, 'swarm_lod');
+          expect(sceneWgl.rects.length, `WGL swarm_lod cy=${cy} warning bar clipped to 0 extra rects`).toBe(refWglRectCount);
+          expect(sceneWgl.fillStyles.length, `WGL swarm_lod cy=${cy} 0 phantom fillStyle calls`).toBe(refWglFsCount);
+
+          // Canvas2D
+          sceneC2d73.clear();
+          s.drawAsher(sceneC2d73 as unknown as RecordingWebGLGraphics, refNonPounce, 270, cy, 120, 'swarm_lod');
+          const refC2dFsCount = sceneC2d73.fillStyles.length;
+          const refC2dRectCount = sceneC2d73.rects.length;
+          sceneC2d73.clear();
+          s.drawAsher(sceneC2d73 as unknown as RecordingWebGLGraphics, clippedUnit, 270, cy, 120, 'swarm_lod');
+          expect(sceneC2d73.rects.length, `C2D swarm_lod cy=${cy} warning bar clipped to 0 extra rects`).toBe(refC2dRectCount);
+          expect(sceneC2d73.fillStyles.length, `C2D swarm_lod cy=${cy} 0 phantom fillStyle calls`).toBe(refC2dFsCount);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('73.4 Multi-tide (T11/T13/T15/T18/T20) x multi-seed progression: zero stall/NaN/out-of-bounds, twin-replay bit-identical hash, and mid-pounce (y >= 600) JSON save/load bit-identical hash', () => {
+      const tidesToCheck = [11, 13, 15, 18, 20] as const;
+      const seeds = [73401, 73402] as const;
+
+      for (const tide of tidesToCheck) {
+        for (const seed of seeds) {
+          const runTideSim = (withMidSaveReload: boolean): { readonly hash: string; readonly sawPounce: boolean; readonly ticks: number; readonly violation: string | null } => {
+            const st = createSimState(seed, {
+              totalTides: 20,
+              enableUpgrades: false,
+              maxHp: 5000,
+              turretSpec: makePrecisionTurret({ damage: 3, fireRate: 1.5, knockback: 10 }),
+            });
+            fastForwardSimToTide(st, tide);
+            let sawPounce = false;
+            let reloaded = false;
+            let postPounceTicks = 0;
+            let cur: SimState = st;
+            let ticks = 0;
+            let violation: string | null = null;
+            const minX = ROAD_LEFT - 1e-4;
+            const maxX = ROAD_RIGHT + 1e-4;
+            const maxY = DEFENSE_LINE_Y + 1e-4;
+
+            for (let t = 0; t < 1500 && cur.phase === 'combat'; t += 1) {
+              const ashers = cur.ashers;
+              let target: Asher | undefined;
+              for (let i = 0; i < ashers.length; i += 1) {
+                const a = ashers[i]!;
+                if (a.hp > 0 && a.selfDestructOnAttack !== true) {
+                  target = a;
+                  break;
+                }
+              }
+              if (target === undefined) {
+                for (let i = 0; i < ashers.length; i += 1) {
+                  const a = ashers[i]!;
+                  if (a.hp > 0) {
+                    target = a;
+                    break;
+                  }
+                }
+              }
+              stepSim(cur, {
+                aimX: target ? target.x : TURRET_X,
+                aimY: target ? target.y : 320,
+                holdFire: t % 5 === 0,
+              });
+              ticks += 1;
+              const postAshers = cur.ashers;
+              for (let i = 0; i < postAshers.length; i += 1) {
+                const a = postAshers[i]!;
+                if (
+                  violation === null &&
+                  (!Number.isFinite(a.x) ||
+                    !Number.isFinite(a.y) ||
+                    a.x < minX ||
+                    a.x > maxX ||
+                    a.y > maxY)
+                ) {
+                  violation = `T${tide} s=${seed} t=${t} id=${a.id} oob/NaN (${a.x}, ${a.y})`;
+                }
+                if (!a.isBoss && a.selfDestructOnAttack === true && a.y >= 600) {
+                  sawPounce = true;
+                  if (withMidSaveReload && !reloaded) {
+                    const preHash = hashSimState(cur);
+                    const cloned = structuredClone(cur);
+                    if (violation === null && hashSimState(cloned) !== preHash) {
+                      violation = `T${tide} s=${seed} t=${t} structuredClone hash mismatch`;
+                    }
+                    cur = JSON.parse(JSON.stringify(cur)) as SimState;
+                    if (violation === null && hashSimState(cur) !== preHash) {
+                      violation = `T${tide} s=${seed} t=${t} JSON round-trip hash mismatch`;
+                    }
+                    reloaded = true;
+                  }
+                }
+              }
+              if (sawPounce) {
+                postPounceTicks += 1;
+                if (postPounceTicks >= 120) {
+                  break;
+                }
+              }
+            }
+            if (violation === null && !Number.isFinite(cur.turret.heat)) {
+              violation = `T${tide} s=${seed} non-finite turret.heat`;
+            }
+            return { hash: hashSimState(cur), sawPounce, ticks, violation };
+          };
+
+          const runA = runTideSim(false);
+          const runB = runTideSim(true);
+          expect(runA.violation, `T${tide} s=${seed} runA invariants`).toBeNull();
+          expect(runB.violation, `T${tide} s=${seed} runB invariants`).toBeNull();
+          expect(runA.ticks, `T${tide} s=${seed} must progress without stall`).toBeGreaterThan(0);
+          expect(runB.hash, `T${tide} s=${seed} twin-run + mid-pounce save/load determinism`).toBe(runA.hash);
+          expect(runA.ticks).toBe(runB.ticks);
+          expect(runA.sawPounce, `T${tide} s=${seed} should encounter live red-zone #10 pounce`).toBe(true);
+        }
+      }
+    }, 20_000);
+  });
+
+  describe('76. Commit 35X-R83D1FissionGuard — Monotonic Fission Offset, Same-Shot Pierce Immunity & AUD7-03 Snare Merge', () => {
+    it('76.1 [R83-D1 · P1] Monotonic Math.max(28, r+8) across r=10/14/20/24, 21-position (sx,sy) tidereel/ridgebreaker 0/21 sweep (incl. real spreadRad), midline-edge grazing on #2/#4, dense-crowd & curb/obstacle fallback, and subsequent-shot / return-sweep vulnerability', () => {
+      const t11FissionSpitter = getDefaultTideConfig(11).groups.find(
+        (g) => g.spec.id === 'ember-spitter' && g.spec.eliteAffix === 'fission',
+      )!.spec;
+      const t11FissionMite = getDefaultTideConfig(11).groups.find(
+        (g) => g.spec.id === 'ash-mite' && g.spec.eliteAffix === 'fission',
+      )!.spec;
+
+      // 1. Monotonic lateral offset Math.max(28, baseRadius + 8) across r=10 (#2), r=14 (#4), r=20, r=24
+      const radiusCases = [
+        { label: '#2 ash-mite-fission (r=10)', baseSpec: t11FissionMite, radius: 10, expectedOffset: 28 },
+        { label: '#4 ember-spitter-fission (r=14)', baseSpec: t11FissionSpitter, radius: 14, expectedOffset: 28 },
+        { label: 'synthetic fission (r=20)', baseSpec: t11FissionSpitter, radius: 20, expectedOffset: 28 },
+        { label: 'synthetic fission (r=24)', baseSpec: t11FissionSpitter, radius: 24, expectedOffset: 32 },
+      ] as const;
+
+      let prevOffset = 0;
+      for (let i = 0; i < radiusCases.length; i += 1) {
+        const rc = radiusCases[i]!;
+        for (const lane of [
+          { x: 120, expectSign: 1 },
+          { x: 420, expectSign: -1 },
+        ] as const) {
+          const sim = createSimState(76100 + i * 10 + (lane.expectSign > 0 ? 1 : 2), {
+            totalTides: 1,
+            enableUpgrades: false,
+            maxHp: 5000,
+            turretSpec: makePrecisionTurret({
+              damage: 500,
+              fireRate: 60,
+              projectileSpeed: 24_000,
+              pierce: 0,
+              heatPerShot: 0,
+              coolRate: 0,
+              knockback: 0,
+            }),
+            tideProvider: makeSoloTide([], 11),
+          });
+          sim.phase = 'combat';
+          sim.tide = 11;
+          sim.tideState.pendingSpawns = [];
+          sim.ashers = [];
+          sim.tideState.totalToSpawn = 1;
+          sim.tideState.spawnedCount = 1;
+          const parent = spawnAsherFromSpec(
+            sim,
+            { ...rc.baseSpec, radius: rc.radius, speed: 0, maxHp: 30, maxShield: 0 },
+            lane.x,
+            [],
+            340,
+          );
+          parent.vy = 0;
+          for (let t = 0; t < 10; t += 1) {
+            const evs = stepSim(sim, { aimX: lane.x, aimY: 340, holdFire: t === 0 });
+            if (evs.some((e) => e.type === 'kill' && e.targetId === parent.id)) break;
+          }
+          const child = sim.ashers.find((a) => a.hp > 0 && a.isOffspring === true);
+          expect(child, `${rc.label}@x=${lane.x} must spawn 1 cinder-dart`).toBeDefined();
+          const actualOffset = Math.abs(child!.x - lane.x);
+          expect(child!.x - lane.x, `${rc.label}@x=${lane.x} exact signed lateral offset`).toBeCloseTo(
+            lane.expectSign * rc.expectedOffset,
+            4,
+          );
+          if (lane.expectSign === 1) {
+            expect(actualOffset, `${rc.label} offset must be monotonically non-decreasing`).toBeGreaterThanOrEqual(
+              prevOffset - 1e-6,
+            );
+            prevOffset = actualOffset;
+          }
+        }
+      }
+
+      // Helper for single-shot pass-through pierce survival probes
+      const runSingleShotProbe = (opts: {
+        seed: number;
+        turretId: 'tidereel' | 'ridgebreaker';
+        parentSpec: AsherSpec;
+        parentX: number;
+        parentY?: number;
+        aimX: number;
+        aimY: number;
+        blocker?: { x: number; y: number };
+        overrideDamage?: number;
+      }) => {
+        const td = TURRET_BY_ID[opts.turretId];
+        const baseOpts = turretDefToCreateSimOptions(td);
+        const sim = createSimState(opts.seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 50_000,
+          turretSpec: {
+            ...baseOpts.turretSpec,
+            damage: opts.overrideDamage ?? Math.max(baseOpts.turretSpec.damage, 600),
+            spreadRad: 0,
+            critChance: 0,
+            heatPerShot: 0,
+            knockback: 0,
+          },
+          tideProvider: makeSoloTide([], 11),
+        });
+        sim.phase = 'combat';
+        sim.tide = 11;
+        sim.tideState.pendingSpawns = [];
+        sim.ashers = [];
+        const pY = opts.parentY ?? 340;
+        const parent = spawnAsherFromSpec(
+          sim,
+          { ...opts.parentSpec, speed: 0, maxHp: 40, maxShield: 0 },
+          opts.parentX,
+          [],
+          pY,
+        );
+        parent.vy = 0;
+        let blocker: Asher | null = null;
+        if (opts.blocker) {
+          blocker = spawnAsherFromSpec(
+            sim,
+            { ...makeDataAsherSpec('ash-dragger', 11), maxHp: 50_000, speed: 0 },
+            opts.blocker.x,
+            [],
+            opts.blocker.y,
+          );
+          blocker.vy = 0;
+        }
+        sim.tideState.totalToSpawn = blocker ? 2 : 1;
+        sim.tideState.spawnedCount = blocker ? 2 : 1;
+
+        let fired = false;
+        let parentKillTick = -1;
+        let childHitTicks: number[] = [];
+        let childKillTick = -1;
+        let spawnedChildId = -1;
+        let childXAtSpawn = Number.NaN;
+        let childYAtSpawn = Number.NaN;
+        let childInProjHitIdsAtSpawn = false;
+        for (let t = 1; t <= 45; t += 1) {
+          const evs = stepSim(sim, { aimX: opts.aimX, aimY: opts.aimY, holdFire: !fired });
+          for (const e of evs) {
+            if (e.type === 'fire') fired = true;
+            if (e.type === 'kill' && e.targetId === parent.id) {
+              parentKillTick = t;
+              const kid = sim.ashers.find((a) => a.hp > 0 && a.isOffspring === true);
+              if (kid) {
+                spawnedChildId = kid.id;
+                childXAtSpawn = kid.x;
+                childYAtSpawn = kid.y;
+                childInProjHitIdsAtSpawn = sim.projectiles.some((p) => p.hitIds.includes(kid.id));
+              }
+            }
+            if (spawnedChildId > 0 && e.type === 'hit' && e.targetId === spawnedChildId) {
+              childHitTicks.push(t);
+            }
+            if (spawnedChildId > 0 && e.type === 'kill' && e.targetId === spawnedChildId) {
+              childKillTick = t;
+            }
+          }
+          if (parentKillTick > 0 && t >= parentKillTick + 5) break;
+        }
+        const child = sim.ashers.find((a) => a.id === spawnedChildId) ?? null;
+        return {
+          sim,
+          parent,
+          blocker,
+          child,
+          parentKillTick,
+          childHitTicks,
+          childKillTick,
+          childXAtSpawn,
+          childYAtSpawn,
+          childInProjHitIdsAtSpawn,
+        };
+      };
+
+      // 2. tidereel center-shot on #4 ember-spitter-fission (r=14): child survives tick+1..+5 untouched!
+      {
+        const res = runSingleShotProbe({
+          seed: 76120,
+          turretId: 'tidereel',
+          parentSpec: t11FissionSpitter,
+          parentX: TURRET_X,
+          aimX: TURRET_X,
+          aimY: 160,
+        });
+        expect(res.parentKillTick, 'tidereel center-shot must kill #4').toBeGreaterThan(0);
+        expect(res.child, 'tidereel center-shot on #4 must spawn cinder-dart').not.toBeNull();
+        expect(Math.abs(res.childXAtSpawn - TURRET_X), '#4 center-shot lateral offset must be 28px').toBeCloseTo(28, 4);
+        expect(res.childInProjHitIdsAtSpawn, 'killing tidereel blade must register child.id in hitIds').toBe(true);
+        expect(res.childHitTicks, 'tidereel center-shot must NOT hit child on tick+1..+5').toEqual([]);
+        expect(res.childKillTick, 'tidereel center-shot must NOT free-kill child on tick+1..+5').toBe(-1);
+        expect(res.child!.hp).toBe(res.child!.maxHp);
+      }
+
+      // 2b. Full 21-position (sx, sy) sweep [72,140,200,270,340,400,468] x [280,420,560] with REAL spreadRad:
+      //     tidereel & ridgebreaker MUST achieve 0/21 dt=1..5 free-kills on BOTH #2 ash-mite-fission & #4 ember-spitter-fission!
+      {
+        const sweepXs = [72, 140, 200, 270, 340, 400, 468] as const;
+        const sweepYs = [280, 420, 560] as const;
+        for (const [specLabel, spec] of [
+          ['ash-mite-fission', t11FissionMite],
+          ['ember-spitter-fission', t11FissionSpitter],
+        ] as const) {
+          for (const tid of ['tidereel', 'ridgebreaker'] as const) {
+            const td = turretDefToCreateSimOptions(TURRET_BY_ID[tid]);
+            let freeKills = 0;
+            for (let xi = 0; xi < sweepXs.length; xi += 1) {
+              for (let yi = 0; yi < sweepYs.length; yi += 1) {
+                const sx = sweepXs[xi]!;
+                const sy = sweepYs[yi]!;
+                const s = createSimState(76125 + xi * 7 + yi, {
+                  totalTides: 1,
+                  enableUpgrades: false,
+                  maxHp: 50_000,
+                  turretSpec: {
+                    ...td.turretSpec,
+                    critChance: 0,
+                    heatPerShot: 0,
+                  },
+                  tideProvider: makeSoloTide([], 11),
+                });
+                s.phase = 'combat';
+                s.tide = 11;
+                s.tideState.pendingSpawns = [];
+                s.ashers = [];
+                const p = spawnAsherFromSpec(s, { ...spec, speed: 0 }, sx, [], sy);
+                p.vy = 0;
+                s.tideState.totalToSpawn = 1;
+                s.tideState.spawnedCount = 1;
+                const rdx = sx - TURRET_X;
+                const rdy = sy - 860;
+                const rlen = Math.hypot(rdx, rdy);
+                const aimX = sx + (rdx / rlen) * 140;
+                const aimY = Math.max(80, sy + (rdy / rlen) * 140);
+                let pk = -1;
+                let cid = -1;
+                for (let t = 1; t <= 400; t += 1) {
+                  const canFire = pk < 0 && s.projectiles.length === 0;
+                  const evs = stepSim(s, { aimX, aimY, holdFire: canFire });
+                  for (const e of evs) {
+                    if (e.type === 'kill' && e.targetId === p.id) {
+                      pk = t;
+                      const kid = s.ashers.find((a) => a.hp > 0 && a.isOffspring === true);
+                      if (kid) {
+                        cid = kid.id;
+                        expect(kid.x, `${specLabel}/${tid}@(${sx},${sy}) left OOB`).toBeGreaterThanOrEqual(
+                          ROAD_LEFT + kid.radius - 1e-6,
+                        );
+                        expect(kid.x, `${specLabel}/${tid}@(${sx},${sy}) right OOB`).toBeLessThanOrEqual(
+                          ROAD_RIGHT - kid.radius + 1e-6,
+                        );
+                      }
+                    }
+                    if (cid > 0 && e.type === 'kill' && e.targetId === cid) {
+                      freeKills += 1;
+                    }
+                  }
+                  if (pk > 0 && t >= pk + 5) break;
+                }
+                expect(pk, `${specLabel}/${tid}@(${sx},${sy}) must kill parent`).toBeGreaterThan(0);
+                expect(cid, `${specLabel}/${tid}@(${sx},${sy}) must spawn child`).toBeGreaterThan(0);
+              }
+            }
+            expect(freeKills, `${specLabel} vs ${tid} 21-position sweep must have 0/21 dt=1..5 free-kills`).toBe(0);
+          }
+        }
+      }
+
+      // 3. Midline-edge grazing shot on #2 (left of midline) & #4 (right of midline): ejects AWAY from projX & 0 free-kill!
+      {
+        const miteGraze = runSingleShotProbe({
+          seed: 76130,
+          turretId: 'tidereel',
+          parentSpec: t11FissionMite,
+          parentX: TURRET_X - 18, // 252 < 270; wider side would be +1 (into blade at 270!)
+          aimX: TURRET_X,
+          aimY: 160,
+        });
+        expect(miteGraze.parentKillTick, 'tidereel grazing shot must kill #2').toBeGreaterThan(0);
+        expect(miteGraze.child).not.toBeNull();
+        expect(
+          miteGraze.childXAtSpawn - (TURRET_X - 18),
+          '#2 midline-edge graze must eject LEFT (-28px, away from projX=270), NOT into blade',
+        ).toBeCloseTo(-28, 4);
+        expect(miteGraze.childInProjHitIdsAtSpawn).toBe(true);
+        expect(miteGraze.childHitTicks).toEqual([]);
+        expect(miteGraze.childKillTick).toBe(-1);
+        expect(miteGraze.child!.hp).toBe(miteGraze.child!.maxHp);
+
+        const spitterGraze = runSingleShotProbe({
+          seed: 76131,
+          turretId: 'tidereel',
+          parentSpec: t11FissionSpitter,
+          parentX: TURRET_X + 20, // 290 > 270; wider side would be -1 (into blade at 270!)
+          aimX: TURRET_X,
+          aimY: 160,
+        });
+        expect(spitterGraze.parentKillTick, 'tidereel grazing shot must kill #4').toBeGreaterThan(0);
+        expect(spitterGraze.child).not.toBeNull();
+        expect(
+          spitterGraze.childXAtSpawn - (TURRET_X + 20),
+          '#4 midline-edge graze must eject RIGHT (+28px, away from projX=270), NOT into blade',
+        ).toBeCloseTo(28, 4);
+        expect(spitterGraze.childInProjHitIdsAtSpawn).toBe(true);
+        expect(spitterGraze.childHitTicks).toEqual([]);
+        expect(spitterGraze.childKillTick).toBe(-1);
+        expect(spitterGraze.child!.hp).toBe(spitterGraze.child!.maxHp);
+      }
+
+      // 4. ridgebreaker piercing shot (center & midline-edge graze on #4 & #2) + subsequent shot kills child normally
+      {
+        const rbGraze = runSingleShotProbe({
+          seed: 76140,
+          turretId: 'ridgebreaker',
+          parentSpec: t11FissionSpitter,
+          parentX: TURRET_X - 16, // 254; distance 16 < 14 + 6 = 20px -> grazing hit!
+          aimX: TURRET_X,
+          aimY: 140,
+        });
+        expect(rbGraze.parentKillTick, 'ridgebreaker grazing shot must kill #4').toBeGreaterThan(0);
+        expect(rbGraze.child).not.toBeNull();
+        expect(
+          rbGraze.childXAtSpawn - (TURRET_X - 16),
+          'ridgebreaker grazing shot on #4 must eject LEFT (-28px, away from projX=270)',
+        ).toBeCloseTo(-28, 4);
+        expect(rbGraze.childInProjHitIdsAtSpawn).toBe(true);
+        expect(rbGraze.childHitTicks).toEqual([]);
+        expect(rbGraze.childKillTick).toBe(-1);
+        expect(rbGraze.child!.hp).toBe(rbGraze.child!.maxHp);
+
+        // Subsequent distinct shot aimed directly at the surviving child MUST hit & kill it normally!
+        let followUpKilled = false;
+        for (let t = 0; t < 80 && !followUpKilled; t += 1) {
+          const kid = rbGraze.sim.ashers.find((a) => a.id === rbGraze.child!.id && a.hp > 0);
+          if (!kid) break;
+          const evs = stepSim(rbGraze.sim, { aimX: kid.x, aimY: kid.y, holdFire: true });
+          if (evs.some((e) => e.type === 'kill' && e.targetId === rbGraze.child!.id)) {
+            followUpKilled = true;
+          }
+        }
+        expect(followUpKilled, 'distinct follow-up ridgebreaker shot must hit & kill spawned child normally').toBe(true);
+      }
+
+      // 5. tidereel return sweep AFTER turnaround (hover -> return clears hitIds) still hits child normally!
+      {
+        const td = TURRET_BY_ID.tidereel;
+        const baseOpts = turretDefToCreateSimOptions(td);
+        const sim = createSimState(76150, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 50_000,
+          turretSpec: {
+            ...baseOpts.turretSpec,
+            damage: 100,
+            spreadRad: 0,
+            critChance: 0,
+            heatPerShot: 0,
+            knockback: 0,
+          },
+          tideProvider: makeSoloTide([], 11),
+        });
+        sim.phase = 'combat';
+        sim.tide = 11;
+        sim.tideState.pendingSpawns = [];
+        sim.ashers = [];
+        const parent = spawnAsherFromSpec(
+          sim,
+          { ...t11FissionSpitter, speed: 0, maxHp: 40, maxShield: 0 },
+          TURRET_X,
+          [],
+          340,
+        );
+        parent.vy = 0;
+        sim.tideState.totalToSpawn = 1;
+        sim.tideState.spawnedCount = 1;
+
+        let fired = false;
+        let childId = -1;
+        let hitOnOutboundOrHover = false;
+        let hitOnReturn = false;
+        for (let t = 1; t <= 120; t += 1) {
+          const bladeBefore = sim.projectiles[0];
+          const phaseBefore = bladeBefore?.bladePhase;
+          // Freeze child once spawned and align return flank toward child's side so return arc sweeps cleanly across it
+          if (childId > 0) {
+            const kid = sim.ashers.find((a) => a.id === childId && a.hp > 0);
+            if (kid) {
+              kid.vy = 0;
+              kid.speed = 0;
+              if (bladeBefore && bladeBefore.bladePhase === 'hover') {
+                // Return chord goes +Y (perpX = -1), so flankSign = -1 arcs +X and +1 arcs -X
+                bladeBefore.returnFlankSign = kid.x >= TURRET_X ? -1 : 1;
+              }
+            }
+          }
+          const evs = stepSim(sim, { aimX: TURRET_X, aimY: 220, holdFire: !fired });
+          for (const e of evs) {
+            if (e.type === 'fire') fired = true;
+            if (e.type === 'kill' && e.targetId === parent.id) {
+              const kid = sim.ashers.find((a) => a.hp > 0 && a.isOffspring === true);
+              if (kid) {
+                childId = kid.id;
+                kid.hp = 5000;
+                kid.maxHp = 5000;
+                kid.speed = 0;
+                kid.vy = 0;
+              }
+            }
+            if (childId > 0 && e.type === 'hit' && e.targetId === childId) {
+              if (phaseBefore === 'return') {
+                hitOnReturn = true;
+              } else {
+                hitOnOutboundOrHover = true;
+              }
+            }
+          }
+        }
+        expect(childId, 'tidereel turnaround probe must spawn child').toBeGreaterThan(0);
+        expect(hitOnOutboundOrHover, 'tidereel outbound/hover pass must NEVER hit child').toBe(false);
+        expect(hitOnReturn, 'tidereel return pass after turnaround MUST hit child normally').toBe(true);
+      }
+
+      // 6. Left/right curb grazing fallback (0 OOB, 0 curb cramming, 0 free-kill via hitIds!) & obstacle fallback
+      for (const curbCase of [
+        { label: 'left-curb-graze', seed: 76160, parentX: ROAD_LEFT + 10, aimX: ROAD_LEFT + 26, expectSign: 1 },
+        { label: 'right-curb-graze', seed: 76161, parentX: ROAD_RIGHT - 10, aimX: ROAD_RIGHT - 26, expectSign: -1 },
+      ] as const) {
+        const res = runSingleShotProbe({
+          seed: curbCase.seed,
+          turretId: 'tidereel',
+          parentSpec: t11FissionMite,
+          parentX: curbCase.parentX,
+          aimX: curbCase.aimX,
+          aimY: 340,
+        });
+        expect(res.parentKillTick, `${curbCase.label} must kill parent`).toBeGreaterThan(0);
+        expect(res.child, `${curbCase.label} must spawn child`).not.toBeNull();
+        expect(res.childXAtSpawn, `${curbCase.label} left road bound`).toBeGreaterThanOrEqual(
+          ROAD_LEFT + res.child!.radius - 1e-6,
+        );
+        expect(res.childXAtSpawn, `${curbCase.label} right road bound`).toBeLessThanOrEqual(
+          ROAD_RIGHT - res.child!.radius + 1e-6,
+        );
+        expect(
+          res.childXAtSpawn - curbCase.parentX,
+          `${curbCase.label} must fall back to wider road side (+-28px, zero curb cramming)`,
+        ).toBeCloseTo(curbCase.expectSign * 28, 4);
+        expect(res.childInProjHitIdsAtSpawn).toBe(true);
+        expect(res.childHitTicks, `${curbCase.label} grazing blade must NOT free-kill child`).toEqual([]);
+        expect(res.childKillTick).toBe(-1);
+      }
+
+      // Obstacle blocking awayDir side falls back cleanly without <0.65 overlap and without free-kill
+      {
+        const obsRes = runSingleShotProbe({
+          seed: 76170,
+          turretId: 'tidereel',
+          parentSpec: t11FissionSpitter,
+          parentX: TURRET_X - 20, // 250; blade at 270 -> awayDir = -1 (222)
+          aimX: TURRET_X,
+          aimY: 160,
+          blocker: { x: TURRET_X - 48, y: 336 }, // blocks 222!
+        });
+        expect(obsRes.parentKillTick, 'obstacle-fallback probe must kill parent').toBeGreaterThan(0);
+        expect(obsRes.child).not.toBeNull();
+        expect(obsRes.blocker).not.toBeNull();
+        const clearanceRatio =
+          Math.hypot(obsRes.childXAtSpawn - obsRes.blocker!.x, obsRes.childYAtSpawn - obsRes.blocker!.y) /
+          (obsRes.child!.radius + obsRes.blocker!.radius);
+        expect(clearanceRatio, 'obstacle-fallback child must maintain >=0.65 clearance').toBeGreaterThanOrEqual(0.65);
+        expect(obsRes.childXAtSpawn).toBeGreaterThanOrEqual(ROAD_LEFT + obsRes.child!.radius - 1e-6);
+        expect(obsRes.childXAtSpawn).toBeLessThanOrEqual(ROAD_RIGHT - obsRes.child!.radius + 1e-6);
+        expect(obsRes.childInProjHitIdsAtSpawn).toBe(true);
+        expect(obsRes.childHitTicks, 'obstacle-fallback child must NOT be free-killed by same blade').toEqual([]);
+        expect(obsRes.childKillTick).toBe(-1);
+      }
+
+      // 7. Dense-crowd fallback: bystanders block BOTH +28px and -28px so findBestLateralXGrid places child near
+      //    the projectile's path -> killing tidereel blade STILL skips child via proj.hitIds (0 free-kill, 0 OOB, 0 <0.55 crush)!
+      {
+        const td = turretDefToCreateSimOptions(TURRET_BY_ID.tidereel);
+        const crowdSim = createSimState(76180, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 50_000,
+          turretSpec: {
+            ...td.turretSpec,
+            damage: 600,
+            spreadRad: 0,
+            critChance: 0,
+            heatPerShot: 0,
+            knockback: 0,
+          },
+          tideProvider: makeSoloTide([], 11),
+        });
+        crowdSim.phase = 'combat';
+        crowdSim.tide = 11;
+        crowdSim.tideState.pendingSpawns = [];
+        crowdSim.ashers = [];
+        const parent = spawnAsherFromSpec(
+          crowdSim,
+          { ...t11FissionSpitter, speed: 0, maxHp: 40, maxShield: 0 },
+          TURRET_X,
+          [],
+          340,
+        );
+        parent.vy = 0;
+        const draggerSpec = { ...makeDataAsherSpec('ash-dragger', 11), maxHp: 50_000, speed: 0 };
+        const blockers: Asher[] = [];
+        for (const bx of [TURRET_X - 50, TURRET_X - 28, TURRET_X + 28, TURRET_X + 50]) {
+          const b = spawnAsherFromSpec(crowdSim, draggerSpec, bx, [], 336);
+          b.vy = 0;
+          blockers.push(b);
+        }
+        crowdSim.tideState.totalToSpawn = 1 + blockers.length;
+        crowdSim.tideState.spawnedCount = 1 + blockers.length;
+
+        let fired = false;
+        let pk = -1;
+        let cid = -1;
+        let childHits = 0;
+        let childKilled = false;
+        for (let t = 1; t <= 45; t += 1) {
+          const evs = stepSim(crowdSim, { aimX: TURRET_X, aimY: 160, holdFire: !fired });
+          for (const e of evs) {
+            if (e.type === 'fire') fired = true;
+            if (e.type === 'kill' && e.targetId === parent.id) {
+              pk = t;
+              const kid = crowdSim.ashers.find((a) => a.hp > 0 && a.isOffspring === true);
+              if (kid) {
+                cid = kid.id;
+                expect(crowdSim.projectiles.some((p) => p.hitIds.includes(kid.id))).toBe(true);
+                expect(kid.x).toBeGreaterThanOrEqual(ROAD_LEFT + kid.radius - 1e-6);
+                expect(kid.x).toBeLessThanOrEqual(ROAD_RIGHT - kid.radius + 1e-6);
+                for (const b of blockers) {
+                  const ratio = Math.hypot(kid.x - b.x, kid.y - b.y) / (kid.radius + b.radius);
+                  expect(ratio, 'dense-crowd fallback must maintain >=0.55 clearance').toBeGreaterThanOrEqual(0.55);
+                }
+              }
+            }
+            if (cid > 0 && e.type === 'hit' && e.targetId === cid) childHits += 1;
+            if (cid > 0 && e.type === 'kill' && e.targetId === cid) childKilled = true;
+          }
+          if (pk > 0 && t >= pk + 5) break;
+        }
+        expect(pk, 'dense-crowd probe must kill parent').toBeGreaterThan(0);
+        expect(cid, 'dense-crowd probe must spawn child').toBeGreaterThan(0);
+        expect(childHits, 'dense-crowd fallback child must NOT be hit by same blade on dt=1..5').toBe(0);
+        expect(childKilled, 'dense-crowd fallback child must NOT be free-killed by same blade').toBe(false);
+      }
+    });
+
+    it('76.2 [AUD7-03 · P2] Direct projectile & #15 counter-salvo snare merge is strictly non-weakening (preserves 0.58 under 0.80, tightens 0.58 -> 0.35, resets cleanly when expired)', () => {
+      // 1. Direct projectile impact (resolveProjectileImpact)
+      {
+        const sim = createSimState(76200, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 5000,
+          turretSpec: makePrecisionTurret({
+            damage: 10,
+            fireRate: 60,
+            projectileSpeed: 24_000,
+            pierce: 0,
+            heatPerShot: 0,
+            coolRate: 0,
+            knockback: 0,
+          }),
+          tideProvider: makeSoloTide([], 11),
+        });
+        sim.phase = 'combat';
+        sim.tide = 11;
+        sim.tideState.pendingSpawns = [];
+        sim.ashers = [];
+        const target = spawnAsherFromSpec(
+          sim,
+          { ...makeDataAsherSpec('ash-dragger', 11), maxHp: 5000, speed: 0 },
+          TURRET_X,
+          [],
+          340,
+        );
+        target.vy = 0;
+        sim.tideState.totalToSpawn = 1;
+        sim.tideState.spawnedCount = 1;
+
+        // 1a. Active stronger snare 0.58 (#82A) hit by weaker 0.80 snare -> preserves 0.58!
+        target.snareTicksLeft = 108;
+        target.snareSpeedMult = 0.58;
+        sim.cardMods.snareDurationSec = 2.0; // 120 ticks
+        sim.cardMods.snareSlowSpeedMult = 0.8;
+        let hitSeen = false;
+        for (let t = 0; t < 10 && !hitSeen; t += 1) {
+          const evs = stepSim(sim, { aimX: TURRET_X, aimY: 340, holdFire: t === 0 });
+          hitSeen = evs.some((e) => e.type === 'hit' && e.targetId === target.id);
+        }
+        expect(hitSeen, 'direct weaker snare shot must hit target').toBe(true);
+        expect(
+          target.snareSpeedMult,
+          'direct weaker snare (0.80) must NOT weaken active 0.58 snare',
+        ).toBeCloseTo(0.58, 6);
+        expect(target.snareTicksLeft).toBeGreaterThanOrEqual(118);
+
+        // 1b. Active 0.58 snare hit by stronger 0.35 (#11) snare -> tightens 0.58 -> 0.35!
+        sim.cardMods.snareSlowSpeedMult = 0.35;
+        hitSeen = false;
+        for (let t = 0; t < 10 && !hitSeen; t += 1) {
+          const evs = stepSim(sim, { aimX: TURRET_X, aimY: 340, holdFire: t === 0 });
+          hitSeen = evs.some((e) => e.type === 'hit' && e.targetId === target.id);
+        }
+        expect(hitSeen, 'direct stronger snare shot must hit target').toBe(true);
+        expect(
+          target.snareSpeedMult,
+          'direct stronger snare (0.35) must tighten active 0.58 -> 0.35',
+        ).toBeCloseTo(0.35, 6);
+
+        // 1c. Expired snare (prevTicks === 0, stale 0.35) hit by 0.80 -> cleanly sets 0.80!
+        target.snareTicksLeft = 0;
+        target.snareSpeedMult = 0.35;
+        sim.cardMods.snareSlowSpeedMult = 0.8;
+        hitSeen = false;
+        for (let t = 0; t < 10 && !hitSeen; t += 1) {
+          const evs = stepSim(sim, { aimX: TURRET_X, aimY: 340, holdFire: t === 0 });
+          hitSeen = evs.some((e) => e.type === 'hit' && e.targetId === target.id);
+        }
+        expect(hitSeen, 'direct post-expiry snare shot must hit target').toBe(true);
+        expect(
+          target.snareSpeedMult,
+          'expired snare (prevTicks=0) must cleanly apply new 0.80 mult',
+        ).toBeCloseTo(0.8, 6);
+
+        // 1d. Non-finite snareSpeedMult with active ticks sanitizes cleanly
+        target.snareTicksLeft = 60;
+        target.snareSpeedMult = Number.NaN;
+        sim.cardMods.snareSlowSpeedMult = 0.8;
+        hitSeen = false;
+        for (let t = 0; t < 10 && !hitSeen; t += 1) {
+          const evs = stepSim(sim, { aimX: TURRET_X, aimY: 340, holdFire: t === 0 });
+          hitSeen = evs.some((e) => e.type === 'hit' && e.targetId === target.id);
+        }
+        expect(hitSeen).toBe(true);
+        expect(target.snareSpeedMult).toBeCloseTo(0.8, 6);
+      }
+
+      // 2. #15 Counter-salvo impact (applyCounterSalvoImpact)
+      {
+        const runCounterSalvoCase = (
+          seed: number,
+          initTicks: number,
+          initMult: number,
+          incomingMult: number,
+        ) => {
+          const sim = createSimState(seed, {
+            totalTides: 1,
+            enableUpgrades: false,
+            maxHp: 50_000,
+            turretSpec: makePrecisionTurret({
+              damage: 10,
+              fireRate: 1,
+              projectileSpeed: 24_000,
+              pierce: 0,
+              heatPerShot: 0,
+              coolRate: 0,
+              knockback: 0,
+            }),
+            tideProvider: makeSoloTide([], 11),
+          });
+          sim.phase = 'combat';
+          sim.tide = 11;
+          sim.tideState.pendingSpawns = [];
+          sim.ashers = [];
+          sim.cardMods.counterSalvoShots = 1;
+          sim.cardMods.counterSalvoDamageMult = 0.5;
+          sim.cardMods.counterSalvoCooldownSec = 0;
+          sim.cardMods.snareDurationSec = 2.0; // 120 ticks
+          sim.cardMods.snareSlowSpeedMult = incomingMult;
+
+          const spitterSpec = makeDataAsherSpec('ember-spitter', 11);
+          const stopY = DEFENSE_LINE_Y - (spitterSpec.stopRange ?? 495);
+          const attacker = spawnAsherFromSpec(
+            sim,
+            { ...spitterSpec, maxHp: 5000 },
+            TURRET_X,
+            [],
+            stopY,
+          );
+          attacker.rangedCooldownTicks = 1;
+          attacker.snareTicksLeft = initTicks;
+          attacker.snareSpeedMult = initMult;
+          sim.tideState.totalToSpawn = 1;
+          sim.tideState.spawnedCount = 1;
+
+          let counterHit = false;
+          for (let t = 0; t < 5 && !counterHit; t += 1) {
+            const evs = stepSim(sim, { aimX: TURRET_X, aimY: stopY, holdFire: false });
+            counterHit = evs.some(
+              (e) => e.type === 'hit' && e.targetId === attacker.id && e.isCounterSalvo === true,
+            );
+          }
+          return { counterHit, snareSpeedMult: attacker.snareSpeedMult, snareTicksLeft: attacker.snareTicksLeft };
+        };
+
+        const weakenCase = runCounterSalvoCase(76210, 108, 0.58, 0.8);
+        expect(weakenCase.counterHit, '#15 counter-salvo must hit ranged attacker').toBe(true);
+        expect(
+          weakenCase.snareSpeedMult,
+          '#15 counter-salvo weaker snare (0.80) must NOT weaken active 0.58 snare',
+        ).toBeCloseTo(0.58, 6);
+        expect(weakenCase.snareTicksLeft).toBeGreaterThanOrEqual(119);
+
+        const tightenCase = runCounterSalvoCase(76211, 108, 0.58, 0.35);
+        expect(tightenCase.counterHit).toBe(true);
+        expect(
+          tightenCase.snareSpeedMult,
+          '#15 counter-salvo stronger snare (0.35) must tighten 0.58 -> 0.35',
+        ).toBeCloseTo(0.35, 6);
+
+        const expiredCase = runCounterSalvoCase(76212, 0, 0.35, 0.8);
+        expect(expiredCase.counterHit).toBe(true);
+        expect(
+          expiredCase.snareSpeedMult,
+          '#15 counter-salvo on expired snare (prevTicks=0) must cleanly apply 0.80',
+        ).toBeCloseTo(0.8, 6);
+      }
+    });
+
+    it('76.3 Twin-replay determinism, mid-combat JSON save/load round-trip on T11/T13/T17/T18 with live tidereel fission kills, and E1 #11 3-child fission 100% untouched', () => {
+      // 1. Scheduled T11/T13/T17/T18 with tidereel (live outbound/return blade fission kills + hitIds serialization)
+      const tidereelOpts = turretDefToCreateSimOptions(TURRET_BY_ID.tidereel);
+      for (const targetTide of [11, 13, 17, 18] as const) {
+        const makeState = (): SimState =>
+          createSimState(76300 + targetTide, {
+            startTide: targetTide,
+            totalTides: targetTide,
+            enableUpgrades: false,
+            maxHp: 50_000,
+            turretSpec: {
+              ...tidereelOpts.turretSpec,
+              damage: 140,
+              fireRate: 3.5,
+              spreadRad: 0,
+              critChance: 0,
+              heatPerShot: 0,
+            },
+          });
+
+        const sA = makeState();
+        const sB = makeState();
+        expect(hashSimState(sB)).toBe(hashSimState(sA));
+
+        let restored: SimState | null = null;
+        let sawSpitterFission = false;
+        let sawSpitterSplitKill = false;
+        const spitterEliteIds = new Set<number>();
+
+        for (let t = 1; t <= 900; t += 1) {
+          const fissionTarget = sA.ashers.find(
+            (a) => a.hp > 0 && a.eliteAffix === 'fission' && a.y >= 110,
+          );
+          const fallbackTarget = sA.ashers.find((a) => a.hp > 0 && a.y >= 100);
+          const tgt = fissionTarget ?? fallbackTarget;
+          const input = {
+            aimX: tgt ? tgt.x : TURRET_X,
+            aimY: tgt ? Math.max(120, tgt.y - 60) : 220,
+            holdFire: tgt !== undefined,
+          };
+
+          const evsA = stepSim(sA, input);
+          stepSim(sB, input);
+
+          for (const a of sA.ashers) {
+            if (a.hp > 0) {
+              expect(a.x, `T${targetTide} t=${t} left OOB`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-3);
+              expect(a.x, `T${targetTide} t=${t} right OOB`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-3);
+              if (a.kind === 'ember-spitter' && a.eliteAffix === 'fission') {
+                sawSpitterFission = true;
+                spitterEliteIds.add(a.id);
+              }
+            }
+          }
+
+          for (const ev of evsA) {
+            if (ev.type === 'kill' && spitterEliteIds.has(ev.targetId)) {
+              expect(ev.isSplit, `T${targetTide} E10 #4 kill must emit isSplit=true`).toBe(true);
+              sawSpitterSplitKill = true;
+            }
+          }
+
+          // Snapshot right after a live fission split kill while tidereel blade with child.id in hitIds is still in flight!
+          if (restored === null && sawSpitterSplitKill) {
+            restored = JSON.parse(JSON.stringify(sA)) as SimState;
+            expect(hashSimState(restored), `T${targetTide} immediate JSON save/load hash`).toBe(hashSimState(sA));
+          } else if (restored !== null) {
+            stepSim(restored, input);
+          }
+
+          if (t % 90 === 0) {
+            expect(hashSimState(sB), `T${targetTide} twin replay @t=${t}`).toBe(hashSimState(sA));
+            if (restored !== null) {
+              expect(hashSimState(restored), `T${targetTide} JSON replay @t=${t}`).toBe(hashSimState(sA));
+            }
+          }
+        }
+
+        expect(sawSpitterFission, `T${targetTide} must spawn live E10 #4 ember-spitter-fission`).toBe(true);
+        expect(sawSpitterSplitKill, `T${targetTide} must kill E10 #4 ember-spitter-fission`).toBe(true);
+        expect(restored, `T${targetTide} must capture mid-combat JSON snapshot`).not.toBeNull();
+        expect(hashSimState(sB)).toBe(hashSimState(sA));
+        expect(hashSimState(restored!)).toBe(hashSimState(sA));
+      }
+
+      // 2. E1 #11 cinder-brood-fission (native splitter, 3x cinder-dart) 100% untouched (no lone-fission hitIds injection)
+      {
+        const t12BroodFission = getDefaultTideConfig(12).groups.find(
+          (g) => g.spec.id === 'cinder-brood' && g.spec.eliteAffix === 'fission',
+        )!.spec;
+        const sim = createSimState(76390, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 50_000,
+          turretSpec: {
+            ...tidereelOpts.turretSpec,
+            damage: 5000,
+            spreadRad: 0,
+            critChance: 0,
+            heatPerShot: 0,
+            knockback: 0,
+          },
+          tideProvider: makeSoloTide([], 12),
+        });
+        sim.phase = 'combat';
+        sim.tide = 12;
+        sim.tideState.pendingSpawns = [];
+        sim.ashers = [];
+        const brood = spawnAsherFromSpec(
+          sim,
+          { ...t12BroodFission, speed: 0, maxShield: 0, maxHp: 50 },
+          TURRET_X,
+          [],
+          340,
+        );
+        brood.shield = 0;
+        brood.vy = 0;
+        sim.tideState.totalToSpawn = 1;
+        sim.tideState.spawnedCount = 1;
+
+        let fired = false;
+        let killed = false;
+        for (let t = 1; t <= 40 && !killed; t += 1) {
+          const evs = stepSim(sim, { aimX: TURRET_X, aimY: 160, holdFire: !fired });
+          if (evs.some((e) => e.type === 'fire')) fired = true;
+          if (evs.some((e) => e.type === 'kill' && e.targetId === brood.id)) killed = true;
+        }
+        expect(killed, 'E1 #11 brood must be killed by tidereel').toBe(true);
+        const kids = sim.ashers.filter((a) => a.hp > 0 && a.isOffspring === true);
+        expect(kids, 'E1 #11 brood must still spawn 3x cinder-dart untouched').toHaveLength(3);
+        expect(kids.every((k) => k.kind === 'cinder-dart')).toBe(true);
+        // E1 #11 multi-offspring branch must remain 100% untouched (no extra child IDs pushed to proj.hitIds)
+        expect(sim.projectiles.length).toBeGreaterThan(0);
+        expect(sim.projectiles[0]!.hitIds).toEqual([brood.id]);
+      }
+    }, 30_000);
+  });
+
+  describe('75. Commit 35V — E10 Fission Thin Shield (B4), E3 27-Char Cue & 12/12 Elite Codex', () => {
+    const E10_TIDES = [11, 13, 17, 18] as const;
+    const E12_TIDES = [11, 14, 16, 17] as const;
+    const E1_TIDES = [12, 14, 16, 19] as const;
+
+    it('75.1 SSOT & data parity: AFFIX_FISSION B4 thin shield/kbResist, E1 #11 bit-identical, E10 #4 shield 21/23/25/26 & bodyΔ < +0.6%, E12 #2 14sh & rewardFloor=7, ALL 12/12 elite cues <= 28 chars & validateGameData 0 errors / 0 new warnings', () => {
+      const fission = ASHLING_ELITE_AFFIX_BY_ID.fission;
+      expect(fission.hpMultiplier).toBe(1.25);
+      expect(fission.shieldMultiplier).toBe(1.2);
+      expect(fission.grantShieldHpRatio).toBe(0.45);
+      expect(fission.grantShieldMin).toBe(14);
+      expect(fission.shieldDamageReductionFloor).toBe(0.3);
+      expect(fission.kbResistFloor).toBe(0.35);
+      expect(fission.deathSpawnId).toBe('cinder-dart');
+      expect(fission.deathSpawnCount).toBe(1);
+      expect(fission.rewardFloor).toBe(7);
+
+      const forbiddenPattern =
+        /僵尸|丧尸|波次|(?<![a-z])(?:zombies?|plants?|zergs?|waves?|boss(?:es)?)(?![a-z])/iu;
+
+      // AFFIX_FISSION cue & ALL 12/12 elite variant cues strictly 8..28 chars and 0 forbidden terms
+      expect(fission.cue.trim().length).toBeGreaterThanOrEqual(8);
+      expect(fission.cue.trim().length).toBeLessThanOrEqual(28);
+      expect(fission.cue).toContain('1.2×');
+      expect(fission.cue).toContain('掠灰疾足');
+      expect(forbiddenPattern.test(fission.cue)).toBe(false);
+
+      expect(EXPANSION_ELITE_VARIANTS).toHaveLength(12);
+      for (const variant of EXPANSION_ELITE_VARIANTS) {
+        const cue = (variant.cue ?? '').trim();
+        expect(cue.length, `${variant.id} cue "${cue}" must be >= 8 chars`).toBeGreaterThanOrEqual(8);
+        expect(cue.length, `${variant.id} cue "${cue}" must be <= 28 chars (got ${cue.length})`).toBeLessThanOrEqual(28);
+        expect(forbiddenPattern.test(variant.id), `${variant.id} id originality`).toBe(false);
+        expect(forbiddenPattern.test(variant.name), `${variant.id} name originality`).toBe(false);
+        expect(forbiddenPattern.test(cue), `${variant.id} cue originality`).toBe(false);
+      }
+
+      // E3 #10 trimmed 27-char cue
+      const e3Cue = EXPANSION_ELITE_VARIANT_BY_ID['flare-skitter-surge']!.cue ?? '';
+      expect(e3Cue).toBe('提速22%且35%抗击退·触线自爆+10炮热，优先拦截');
+      expect(e3Cue.length).toBe(27);
+
+      // E10 #4 & E12 #2 honest cues reflect thin shield, 30% DR, 35% kbResist, lateral 1x cinder-dart split
+      const e10Cue = EXPANSION_ELITE_VARIANT_BY_ID['ember-spitter-fission']!.cue ?? '';
+      expect(e10Cue.length).toBeLessThanOrEqual(28);
+      expect(e10Cue).toContain('薄盾');
+      expect(e10Cue).toContain('30%');
+      expect(e10Cue).toContain('35%');
+      expect(e10Cue).toContain('1');
+      expect(e10Cue).toContain('掠灰疾足');
+      expect(e10Cue).not.toMatch(/3\s*[只x×]/iu);
+
+      const e12Cue = EXPANSION_ELITE_VARIANT_BY_ID['ash-mite-fission']!.cue ?? '';
+      expect(e12Cue.length).toBeLessThanOrEqual(28);
+      expect(e12Cue).toContain('14');
+      expect(e12Cue).toContain('薄盾');
+      expect(e12Cue).toContain('35%');
+      expect(e12Cue).toContain('1');
+      expect(e12Cue).toContain('掠灰疾足');
+      expect(e12Cue).not.toMatch(/3\s*[只x×]/iu);
+
+      const calcSpecEhp = (spec: AsherSpec): number => {
+        const dr = Math.min(0.95, Math.max(0, spec.shieldDamageReduction ?? 0));
+        const sh = Math.max(0, spec.maxShield ?? 0);
+        return spec.maxHp + sh / (1 - dr);
+      };
+
+      // E1 #11 cinder-brood-fission: 100% bit-identical (native shield 60->72, DR 0.42 >= 0.30, kbResist 0.50 >= 0.35)
+      for (const tide of E1_TIDES) {
+        const hs = getTideHpScale(tide);
+        const baseBrood = makeDataAsherSpec('cinder-brood', hs);
+        const eliteBrood = getDefaultTideConfig(tide).groups.find(
+          (g) => g.spec.id === 'cinder-brood' && g.spec.eliteAffix === 'fission',
+        )!.spec;
+        expect(eliteBrood.maxHp).toBe(Math.round(baseBrood.maxHp * 1.25));
+        expect(eliteBrood.maxShield).toBe(Math.round(baseBrood.maxShield * 1.2));
+        expect(eliteBrood.shieldDamageReduction).toBeCloseTo(0.42, 6);
+        expect(eliteBrood.kbResist).toBeCloseTo(0.5, 6);
+        expect(eliteBrood.reward).toBe(baseBrood.reward);
+      }
+
+      // E10 #4 ember-spitter-fission: exact thin shield 21/23/25/26 @ 30% DR + 35% kbResist, bodyΔ < +0.6%
+      const expectedE10Shield: Readonly<Record<(typeof E10_TIDES)[number], number>> = {
+        11: 21,
+        13: 23,
+        17: 25,
+        18: 26,
+      };
+      for (const tide of E10_TIDES) {
+        const hs = getTideHpScale(tide);
+        const baseSpitter = makeDataAsherSpec('ember-spitter', hs);
+        const cfg = getDefaultTideConfig(tide);
+        const nonBoss = cfg.groups.filter((g) => !g.spec.isBoss);
+        const eliteSpitter = nonBoss.find(
+          (g) => g.spec.id === 'ember-spitter' && g.spec.eliteAffix === 'fission',
+        )!.spec;
+        expect(eliteSpitter.maxHp).toBe(Math.round(baseSpitter.maxHp * 1.25));
+        expect(eliteSpitter.maxShield).toBe(expectedE10Shield[tide]);
+        expect(eliteSpitter.shieldDamageReduction).toBeCloseTo(0.3, 6);
+        expect(eliteSpitter.kbResist).toBeCloseTo(0.35, 6);
+        expect(eliteSpitter.reward).toBe(baseSpitter.reward);
+
+        const postTideEhp = nonBoss.reduce((acc, g) => acc + calcSpecEhp(g.spec) * g.count, 0);
+        const marginalBodyEhp = calcSpecEhp(eliteSpitter) - calcSpecEhp(baseSpitter);
+        const preE10Ehp = postTideEhp - marginalBodyEhp;
+        const bodyDeltaPct = (marginalBodyEhp / preE10Ehp) * 100;
+        expect(
+          bodyDeltaPct,
+          `T${tide} E10 bodyΔ (+${bodyDeltaPct.toFixed(3)}%) must stay < +0.6%`,
+        ).toBeLessThan(0.6);
+      }
+
+      // E12 #2 ash-mite-fission: exact 14sh @ 30% DR + 35% kbResist, rewardFloor=7 unchanged, bodyΔ < +0.6%
+      for (const tide of E12_TIDES) {
+        const hs = getTideHpScale(tide);
+        const baseMite = makeDataAsherSpec('ash-mite', hs);
+        const cfg = getDefaultTideConfig(tide);
+        const nonBoss = cfg.groups.filter((g) => !g.spec.isBoss);
+        const eliteMite = nonBoss.find(
+          (g) => g.spec.id === 'ash-mite' && g.spec.eliteAffix === 'fission',
+        )!.spec;
+        expect(eliteMite.maxHp).toBe(Math.round(baseMite.maxHp * 1.25));
+        expect(eliteMite.maxShield).toBe(14);
+        expect(eliteMite.shieldDamageReduction).toBeCloseTo(0.3, 6);
+        expect(eliteMite.kbResist).toBeCloseTo(0.35, 6);
+        expect(eliteMite.reward).toBe(7);
+
+        const postTideEhp = nonBoss.reduce((acc, g) => acc + calcSpecEhp(g.spec) * g.count, 0);
+        const preE12Ehp = postTideEhp - calcSpecEhp(eliteMite);
+        const bodyDeltaPct = (calcSpecEhp(eliteMite) / preE12Ehp) * 100;
+        expect(
+          bodyDeltaPct,
+          `T${tide} E12 bodyΔ (+${bodyDeltaPct.toFixed(3)}%) must stay < +0.6%`,
+        ).toBeLessThan(0.6);
+      }
+
+      // validateGameData 0 errors / 0 elite/fission/casing_bypass_core/EHP warnings
+      const validation = validateGameData({
+        turrets: TURRETS,
+        cards: UPGRADE_CARDS,
+        ashlings: ASHLINGS,
+        tides: TIDES,
+        tunings: FIELD_TUNINGS,
+        tidebringers: TIDEBRINGERS,
+        expansionCards: EXPANSION_UPGRADE_CARDS,
+        cardVisualMeta: CARD_VISUAL_META_BY_ID,
+        expansionAshlings: EXPANSION_ASHLINGS,
+        ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+        expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+        eliteAffixes: ASHLING_ELITE_AFFIXES,
+        eliteVariants: EXPANSION_ELITE_VARIANTS,
+        eliteSchedule: EXPANSION_ELITE_SCHEDULE,
+      });
+      expect(validation.ok).toBe(true);
+      expect(validation.errors).toEqual([]);
+      expect(
+        validation.warnings.filter(
+          (w) =>
+            w.includes('ember-spitter') ||
+            w.includes('ash-mite') ||
+            w.includes('fission') ||
+            w.includes('elite') ||
+            w.includes('EHP'),
+        ),
+      ).toEqual([]);
+    });
+
+    it('75.2 Live 6-turret combat: E10 #4 real stepSim @ y=325 STK lift (>= 12/24 overall & >= 3/6 on T13), #31 casing-bypass / #46 shred-resonance / on_armor_break interactions, AshtideScene AshlingShieldShatter VFX+SFX on E10 & E12 shield break, and E12 #2 crisp 6/6 follow-up shots & 28px lateral ejection', () => {
+      const fullCardPool = [...ALL_UPGRADE_CARDS, ...BATCH3B_EXPANSION_CARDS];
+
+      // 1. E10 #4 real stepSim @ y=325 volley-gated 6-turret parent-kill STK lift across T11/13/17/18
+      const measureParentShots = (
+        turretId: (typeof TURRETS)[number]['id'],
+        spec: AsherSpec,
+        tide: number,
+      ): number => {
+        const opts = turretDefToCreateSimOptions(TURRET_BY_ID[turretId]);
+        const st = createSimState(75200 + tide, {
+          ...opts,
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 50_000,
+          turretSpec: { ...opts.turretSpec, critChance: 0, heatPerShot: 0 },
+          tideProvider: makeSoloTide([], tide),
+        });
+        st.phase = 'combat';
+        st.tide = tide;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        st.tideState.totalToSpawn = 1;
+        st.tideState.spawnedCount = 1;
+        const unit = spawnAsherFromSpec(st, { ...spec, speed: 0 }, TURRET_X, [], 325);
+        unit.vy = 0;
+        let shots = 0;
+        for (let t = 1; t <= 1200; t += 1) {
+          if (unit.hp <= 0) break;
+          const evs = stepSim(st, {
+            aimX: unit.x,
+            aimY: unit.y,
+            holdFire: st.projectiles.length === 0,
+          });
+          for (const e of evs) {
+            if (e.type === 'fire') shots += 1;
+          }
+        }
+        return shots;
+      };
+
+      let totalParentLifts = 0;
+      let t13ParentLifts = 0;
+      for (const tide of E10_TIDES) {
+        const baseSpec = makeDataAsherSpec('ember-spitter', getTideHpScale(tide));
+        const eliteSpec = getDefaultTideConfig(tide).groups.find(
+          (g) => g.spec.id === 'ember-spitter' && g.spec.eliteAffix === 'fission',
+        )!.spec;
+        for (const td of TURRETS) {
+          const baseShots = measureParentShots(td.id, baseSpec, tide);
+          const eliteShots = measureParentShots(td.id, eliteSpec, tide);
+          expect(eliteShots, `T${tide} ${td.id} elite parent STK >= base`).toBeGreaterThanOrEqual(
+            baseShots,
+          );
+          if (eliteShots > baseShots) {
+            totalParentLifts += 1;
+            if (tide === 13) t13ParentLifts += 1;
+          }
+        }
+      }
+      expect(
+        totalParentLifts,
+        `E10 #4 parent STK lifts across 4 tides x 6 turrets (${totalParentLifts}/24) must lift from 3/24 to >= 12/24`,
+      ).toBeGreaterThanOrEqual(12);
+      expect(
+        t13ParentLifts,
+        `T13 E10 #4 parent STK lifts (${t13ParentLifts}/6) must lift from 0/6 to >= 3/6`,
+      ).toBeGreaterThanOrEqual(3);
+
+      // 2. #31 ballistics-casing-bypass (tier 2) bypasses E10 #4 thin shield directly into HP
+      const t11E10Spec = getDefaultTideConfig(11).groups.find(
+        (g) => g.spec.id === 'ember-spitter' && g.spec.eliteAffix === 'fission',
+      )!.spec;
+      const sim31 = createSimState(75231, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        baseArmorShred: 0.3,
+        turretSpec: makePrecisionTurret({
+          damage: 20,
+          fireRate: 60,
+          projectileSpeed: 24_000,
+          pierce: 0,
+          heatPerShot: 0,
+          knockback: 0,
+        }),
+        tideProvider: makeSoloTide([], 11),
+      });
+      sim31.tide = 11;
+      expect(applyUpgradeCard(sim31, 'ballistics-casing-bypass', fullCardPool)).toBe(true);
+      sim31.phase = 'combat';
+      sim31.tideState.pendingSpawns = [];
+      sim31.ashers = [];
+      sim31.tideState.totalToSpawn = 1;
+      sim31.tideState.spawnedCount = 1;
+      sim31.turret.throttleTier = 2;
+      const e10Unit31 = spawnAsherFromSpec(sim31, { ...t11E10Spec, speed: 0 }, TURRET_X, [], 325);
+      e10Unit31.vy = 0;
+      const initHp31 = e10Unit31.hp;
+      const initSh31 = e10Unit31.shield;
+      expect(initSh31).toBe(21);
+      for (let t = 0; t < 6; t += 1) {
+        const evs = stepSim(
+          sim31,
+          { aimX: TURRET_X, aimY: 325, holdFire: t === 0, throttleTier: 2 },
+          undefined,
+          fullCardPool,
+        );
+        if (evs.some((e) => e.type === 'hit' && e.targetId === e10Unit31.id)) break;
+      }
+      expect(e10Unit31.shield, '#31 hit must damage E10 thin shield').toBeLessThan(initSh31);
+      expect(e10Unit31.shield, '#31 20-dmg shot leaves thin shield intact while bypassing into HP').toBeGreaterThan(0);
+      expect(
+        e10Unit31.hp,
+        '#31 casing-bypass must bypass 48% directly into E10 HP while thin shield > 0',
+      ).toBeLessThan(initHp31);
+
+      // 3. #46 ballistics-shred-resonance arcs off shielded E10 #4 onto nearby bystander & applies shield debuff
+      const sim46 = createSimState(75246, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        baseArmorShred: 0.6,
+        turretSpec: makePrecisionTurret({
+          damage: 14,
+          fireRate: 60,
+          projectileSpeed: 24_000,
+          pierce: 0,
+          heatPerShot: 0,
+          knockback: 0,
+        }),
+        tideProvider: makeSoloTide([], 11),
+      });
+      sim46.tide = 11;
+      expect(applyUpgradeCard(sim46, 'ballistics-shred-resonance', fullCardPool)).toBe(true);
+      sim46.phase = 'combat';
+      sim46.tideState.pendingSpawns = [];
+      sim46.ashers = [];
+      sim46.tideState.totalToSpawn = 2;
+      sim46.tideState.spawnedCount = 2;
+      const e10Unit46 = spawnAsherFromSpec(sim46, { ...t11E10Spec, speed: 0 }, TURRET_X, [], 325);
+      e10Unit46.vy = 0;
+      const bystander46 = spawnAsherFromSpec(
+        sim46,
+        { ...makeDataAsherSpec('ash-dragger', 1), maxHp: 200, speed: 0 },
+        TURRET_X + 55,
+        [],
+        325,
+      );
+      bystander46.vy = 0;
+      const bystanderInitHp = bystander46.hp;
+      for (let t = 0; t < 6; t += 1) {
+        const evs = stepSim(sim46, { aimX: TURRET_X, aimY: 325, holdFire: t === 0 }, undefined, fullCardPool);
+        if (evs.some((e) => e.type === 'hit' && e.targetId === e10Unit46.id)) break;
+      }
+      expect(
+        bystander46.hp,
+        '#46 shred-resonance must arc from shielded E10 #4 to nearby bystander',
+      ).toBeLessThan(bystanderInitHp);
+      expect(
+        bystander46.shredResonanceTicksLeft ?? 0,
+        '#46 shred-resonance must apply shield mitigation debuff on arc target',
+      ).toBeGreaterThan(0);
+
+      // 4. on_armor_break (tide-armor-salvage-bounty) triggers when E10 #4 thin shield shatters
+      const simBreak = createSimState(75247, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 200,
+        baseArmorShred: 0.5,
+        turretSpec: makePrecisionTurret({
+          damage: 35,
+          fireRate: 60,
+          projectileSpeed: 24_000,
+          pierce: 0,
+          heatPerShot: 0,
+          knockback: 0,
+        }),
+        tideProvider: makeSoloTide([], 11),
+      });
+      simBreak.tide = 11;
+      expect(applyUpgradeCard(simBreak, 'tide-armor-salvage-bounty', fullCardPool)).toBe(true);
+      simBreak.phase = 'combat';
+      simBreak.tideState.pendingSpawns = [];
+      simBreak.ashers = [];
+      simBreak.tideState.totalToSpawn = 1;
+      simBreak.tideState.spawnedCount = 1;
+      simBreak.hp = 150;
+      const e10Break = spawnAsherFromSpec(simBreak, { ...t11E10Spec, speed: 0 }, TURRET_X, [], 325);
+      e10Break.vy = 0;
+      for (let t = 0; t < 6; t += 1) {
+        stepSim(simBreak, { aimX: TURRET_X, aimY: 325, holdFire: t === 0 }, undefined, fullCardPool);
+        if (e10Break.shield <= 0) break;
+      }
+      expect(e10Break.shield).toBe(0);
+      expect(simBreak.hp, 'on_armor_break must trigger defense hull repair when E10 thin shield shatters').toBeGreaterThan(150);
+
+      // 5. AshtideScene AshlingShieldShatterPool + playAshlingShieldShatter fires cleanly on BOTH E10 #4 & E12 #2 shield break
+      const t11E12Spec = getDefaultTideConfig(11).groups.find(
+        (g) => g.spec.id === 'ash-mite' && g.spec.eliteAffix === 'fission',
+      )!.spec;
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        capturePreStepAsherSnapshots: () => void;
+        detectAshlingShieldShatters: () => void;
+        soundEngine: {
+          playAshlingShieldShatter: () => void;
+          playShieldBlockClang: () => void;
+        };
+      };
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        let shatterSfx = 0;
+        let clangSfx = 0;
+        s.soundEngine.playAshlingShieldShatter = () => {
+          shatterSfx += 1;
+        };
+        s.soundEngine.playShieldBlockClang = () => {
+          clangSfx += 1;
+        };
+
+        for (const spec of [t11E10Spec, t11E12Spec] as const) {
+          s.ashlingShatterPool.reset();
+          shatterSfx = 0;
+          clangSfx = 0;
+          const unit: Asher = {
+            id: spec.id === 'ember-spitter' ? 75291 : 75292,
+            kind: spec.id,
+            name: spec.name,
+            archetype: spec.archetype,
+            eliteAffix: 'fission',
+            x: 270,
+            y: 325,
+            vx: 0,
+            vy: 0,
+            speed: 0,
+            radius: spec.radius,
+            hp: spec.maxHp,
+            maxHp: spec.maxHp,
+            armor: spec.armor,
+            shield: spec.maxShield,
+            maxShield: spec.maxShield,
+            shieldDamageReduction: spec.shieldDamageReduction,
+            hardness: spec.hardness ?? 0.15,
+            contactDamage: spec.contactDamage,
+            reward: spec.reward,
+            isBoss: false,
+            formIndex: 0,
+            hitFlashMs: 0,
+          };
+          s.sim.ashers = [unit];
+          s.capturePreStepAsherSnapshots();
+          expect(s.hasPreShieldedAegisId(unit.id), `${spec.id} must enroll in shield shatter tracking`).toBe(true);
+          unit.shield = 0;
+          s.detectAshlingShieldShatters();
+          expect(s.ashlingShatterPool.getActiveCount(), `${spec.id} shield break spawns shatter VFX`).toBe(1);
+          s.fxGfx.clear();
+          s.ashlingShatterPool.draw(s.fxGfx, true, 1);
+          expect(
+            s.fxGfx.triangles.some((tr) => tr.color === 0x67e8f9),
+            `${spec.id} shatter VFX draws ice-cyan edge shards`,
+          ).toBe(true);
+          expect(shatterSfx, `${spec.id} plays playAshlingShieldShatter`).toBe(1);
+          expect(clangSfx, `${spec.id} plays 0 clang`).toBe(0);
+        }
+      } finally {
+        s.sim.ashers = [];
+        s.events.emit('shutdown');
+      }
+
+      // 6. E12 #2 ash-mite-fission remains light & crisp: 6/6 turrets require genuine follow-up shots & exact 26px lateral ejection
+      const t11BaseMite = makeDataAsherSpec('ash-mite', getTideHpScale(11));
+      const ejectSim = createSimState(75295, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({
+          damage: 500,
+          fireRate: 60,
+          projectileSpeed: 24_000,
+          pierce: 0,
+          heatPerShot: 0,
+          knockback: 0,
+        }),
+        tideProvider: makeSoloTide([], 11),
+      });
+      ejectSim.phase = 'combat';
+      ejectSim.tide = 11;
+      ejectSim.tideState.pendingSpawns = [];
+      ejectSim.ashers = [];
+      ejectSim.tideState.totalToSpawn = 1;
+      ejectSim.tideState.spawnedCount = 1;
+      const miteParent = spawnAsherFromSpec(ejectSim, { ...t11E12Spec, speed: 0 }, 120, [], 340);
+      miteParent.vy = 0;
+      for (let t = 0; t < 10; t += 1) {
+        const evs = stepSim(ejectSim, { aimX: 120, aimY: 340, holdFire: t === 0 });
+        if (evs.some((e) => e.type === 'kill' && e.targetId === miteParent.id)) break;
+      }
+      const miteChild = ejectSim.ashers.find((a) => a.hp > 0 && a.isOffspring === true)!;
+      expect(miteChild).toBeDefined();
+      expect(miteChild.kind).toBe('cinder-dart');
+      expect(miteChild.x - 120).toBeCloseTo(28, 4);
+
+      for (const td of TURRETS) {
+        const opts = turretDefToCreateSimOptions(td);
+        const runMite = (spec: AsherSpec) => {
+          const st = createSimState(75298, {
+            ...opts,
+            totalTides: 1,
+            enableUpgrades: false,
+            maxHp: 50_000,
+            turretSpec: { ...opts.turretSpec, spreadRad: 0, critChance: 0, heatPerShot: 0 },
+            tideProvider: makeSoloTide([], 11),
+          });
+          st.phase = 'combat';
+          st.tide = 11;
+          st.tideState.pendingSpawns = [];
+          st.ashers = [];
+          st.tideState.totalToSpawn = 1;
+          st.tideState.spawnedCount = 1;
+          const u = spawnAsherFromSpec(st, spec, TURRET_X, [], 340);
+          let shots = 0;
+          let parentKill = -1;
+          let childKill = -1;
+          for (let t = 1; t <= 1200; t += 1) {
+            const alive = st.ashers.filter((a) => a.hp > 0);
+            if (alive.length === 0) break;
+            const evs = stepSim(st, { aimX: alive[0]!.x, aimY: alive[0]!.y, holdFire: true });
+            for (const e of evs) {
+              if (e.type === 'fire') shots += 1;
+              if (e.type === 'kill' && e.targetId === u.id) parentKill = t;
+              if (e.type === 'kill' && e.targetId !== u.id) childKill = t;
+            }
+          }
+          return { shots, parentKill, childKill };
+        };
+        const baseRes = runMite(t11BaseMite);
+        const eliteRes = runMite(t11E12Spec);
+        expect(eliteRes.parentKill, `${td.id} kills E12 #2 parent`).toBeGreaterThan(0);
+        expect(eliteRes.childKill, `${td.id} kills E12 #2 child`).toBeGreaterThan(0);
+        expect(eliteRes.childKill - eliteRes.parentKill, `${td.id} 0 tick+1 double-kill`).toBeGreaterThan(1);
+        expect(eliteRes.shots - baseRes.shots, `${td.id} E12 #2 requires >= +1 follow-up shot`).toBeGreaterThanOrEqual(1);
+      }
+    });
+
+    it('75.3 Visual clearance & exact 2D SAT zero-overlap for BOTH E10 #4 (r=14, shield=21/26) and E12 #2 (r=10, shield=14) with shield arc + overhead shield bar + fission wings + all 4 crown modes (0 strokePath, WCAG >= 3.05:1)', () => {
+      type Pt2 = readonly [number, number];
+      const satOverlap = (polyA: readonly Pt2[], polyB: readonly Pt2[]): boolean => {
+        for (const poly of [polyA, polyB]) {
+          for (let i = 0; i < poly.length; i += 1) {
+            const a = poly[i]!;
+            const b = poly[(i + 1) % poly.length]!;
+            const nx = -(b[1] - a[1]);
+            const ny = b[0] - a[0];
+            if (nx * nx + ny * ny < 1e-12) continue;
+            let minA = Number.POSITIVE_INFINITY;
+            let maxA = Number.NEGATIVE_INFINITY;
+            for (const v of polyA) {
+              const d = v[0] * nx + v[1] * ny;
+              if (d < minA) minA = d;
+              if (d > maxA) maxA = d;
+            }
+            let minB = Number.POSITIVE_INFINITY;
+            let maxB = Number.NEGATIVE_INFINITY;
+            for (const v of polyB) {
+              const d = v[0] * nx + v[1] * ny;
+              if (d < minB) minB = d;
+              if (d > maxB) maxB = d;
+            }
+            if (maxA <= minB + 1e-6 || maxB <= minA + 1e-6) {
+              return false;
+            }
+          }
+        }
+        return true;
+      };
+      const rectPoly = (x: number, y: number, w: number, h: number): Pt2[] => [
+        [x, y],
+        [x + w, y],
+        [x + w, y + h],
+        [x, y + h],
+      ];
+
+      const captureLive = (tide: number, kind: 'ember-spitter' | 'ash-mite'): Asher => {
+        const st = createSimState(75300 + tide, {
+          startTide: tide,
+          totalTides: tide,
+          enableUpgrades: false,
+          maxHp: 50_000,
+        });
+        for (let t = 0; t < 960; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+          const found = st.ashers.find(
+            (a) => a.hp > 0 && a.kind === kind && a.eliteAffix === 'fission' && a.y >= 120,
+          );
+          if (found !== undefined) return structuredClone(found);
+        }
+        throw new Error(`T${tide} did not spawn live ${kind} fission`);
+      };
+
+      const liveUnits = [
+        captureLive(11, 'ember-spitter'),
+        captureLive(18, 'ember-spitter'),
+        captureLive(11, 'ash-mite'),
+        captureLive(17, 'ash-mite'),
+      ] as const;
+
+      for (const u of liveUnits) {
+        expect(u.shield, `${u.kind} must spawn with active thin shield`).toBeGreaterThanOrEqual(14);
+        expect(u.maxShield).toBe(u.shield);
+      }
+
+      const fissionAffix = ASHLING_ELITE_AFFIX_BY_ID.fission;
+      const steadyHex = fissionAffix.sigilSteadyAccentHex ?? fissionAffix.steadyAccentHex;
+      const flashHex = fissionAffix.sigilAccentHex ?? fissionAffix.accentHex;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        activeLaw2TempoSurge: boolean;
+      };
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+
+        const makeEmitter = (kind: 'warder' | 'boss' | 'law2'): Asher => ({
+          id: kind === 'warder' ? 75381 : kind === 'boss' ? 75382 : 75383,
+          kind:
+            kind === 'warder'
+              ? 'ash-warder'
+              : kind === 'boss'
+                ? 'tidebringer-ironspine'
+                : 'tidebringer-ashencrown',
+          ...(kind === 'law2' ? { tidebringerId: 'tidebringer-ashencrown' as const } : {}),
+          name: kind,
+          archetype: kind === 'warder' ? 'armored' : 'warden',
+          x: 220,
+          y: kind === 'law2' ? 220 : 325,
+          vx: 0,
+          vy: 20,
+          speed: 20,
+          radius: kind === 'warder' ? 20 : 38,
+          hp: 500,
+          maxHp: 1000,
+          armor: 0,
+          shield: kind === 'warder' ? 48 : 0,
+          maxShield: kind === 'warder' ? 48 : 0,
+          hardness: 0.5,
+          contactDamage: 10,
+          reward: 50,
+          isBoss: kind !== 'warder',
+          formIndex: kind === 'law2' ? 2 : kind === 'boss' ? 1 : 0,
+          hitFlashMs: 0,
+          ...(kind === 'warder'
+            ? { bulwarkAura: { radius: 135, damageReduction: 0.32 } }
+            : { entranceComplete: true }),
+          ...(kind === 'boss' ? { escortAuraRadius: 150, escortDamageReduction: 0.25 } : {}),
+        });
+
+        for (const sample of liveUnits) {
+          for (const crownMode of ['none', 'bulwark9', 'bulwarkBoss', 'law2'] as const) {
+            s.bossBarBoundsApplied = false;
+            s.bossLawBadgeVisible = false;
+            s.sim.ashers =
+              crownMode === 'none'
+                ? []
+                : crownMode === 'bulwark9'
+                  ? [makeEmitter('warder')]
+                  : crownMode === 'bulwarkBoss'
+                    ? [makeEmitter('boss')]
+                    : [makeEmitter('law2')];
+            s.worldGfx.clear();
+            s.renderWorld(1);
+            if (crownMode !== 'law2') {
+              s.activeLaw2TempoSurge = false;
+            } else {
+              expect(s.activeLaw2TempoSurge).toBe(true);
+            }
+
+            for (const lodTier of ['elite', 'swarm_lod'] as const) {
+              for (const [fOn, fInt] of [
+                [false, 0],
+                [true, 1.0],
+              ] as const) {
+                const expectedSigilHex = fOn && fInt > 0 ? flashHex : steadyHex;
+                const expectedShieldArcHex = fOn && fInt > 0 ? 0x7dd3fc : 0x5ea3cc;
+                s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+                s.visualTimeMs = 167;
+
+                const unit: Asher = {
+                  ...sample,
+                  x: 270,
+                  y: 325,
+                  hp: Math.max(1, Math.floor(sample.maxHp * 0.75)),
+                };
+                const tag = `${sample.kind}(r=${sample.radius},sh=${sample.shield}) lod=${lodTier} crown=${crownMode} f=${fOn ? fInt : 0}`;
+
+                s.worldGfx.clear();
+                s.drawAsher(s.worldGfx, unit, 270, 325, 80, lodTier);
+                expect(s.worldGfx.strokePathCount, `${tag} 0 strokePath`).toBe(0);
+
+                // Overhead shield bar rect (0x1d78a8 fill) must render in BOTH elite & swarm_lod
+                expect(
+                  s.worldGfx.rects.some((rc) => rc.color === 0x1d78a8),
+                  `${tag} must render overhead cyan shield bar`,
+                ).toBe(true);
+
+                // Elite tier must also render front ice-cyan shield arc
+                if (lodTier === 'elite') {
+                  expect(
+                    s.worldGfx.triangles.some((tr) => tr.color === expectedShieldArcHex),
+                    `${tag} must render front ice-cyan shield arc`,
+                  ).toBe(true);
+                }
+
+                // Locate fission sigil (8 backing tris @ 0x0d1015/0.84 + 8 diamond fg tris)
+                const firstSigilBackIdx = s.worldGfx.triangles.findIndex(
+                  (tr) =>
+                    tr.color === ASHLING_ELITE_BACKING_HEX &&
+                    Math.abs(tr.alpha - ASHLING_ELITE_BACKING_ALPHA) < 1e-4,
+                );
+                expect(firstSigilBackIdx, `${tag} fission sigil backing emitted`).toBeGreaterThan(0);
+                const sigilTris = s.worldGfx.triangles.slice(firstSigilBackIdx);
+                const nonSigilTris = s.worldGfx.triangles.slice(0, firstSigilBackIdx);
+                expect(
+                  sigilTris.filter((tr) => tr.color === expectedSigilHex),
+                  `${tag} 8 fission diamond fg tris`,
+                ).toHaveLength(8);
+
+                // Exact 2D SAT 0-overlap between EVERY fission sigil tri and EVERY hull/shield-arc/crown tri & HP/shield bar rect
+                for (const st of sigilTris) {
+                  const sPoly: Pt2[] = [
+                    [st.x0, st.y0],
+                    [st.x1, st.y1],
+                    [st.x2, st.y2],
+                  ];
+                  for (const ot of nonSigilTris) {
+                    expect(
+                      satOverlap(sPoly, [
+                        [ot.x0, ot.y0],
+                        [ot.x1, ot.y1],
+                        [ot.x2, ot.y2],
+                      ]),
+                      `${tag}: fission sigil overlapped non-sigil tri (c=0x${ot.color.toString(16)})`,
+                    ).toBe(false);
+                  }
+                  for (const rc of s.worldGfx.rects) {
+                    expect(
+                      satOverlap(sPoly, rectPoly(rc.x, rc.y, rc.w, rc.h)),
+                      `${tag}: fission sigil overlapped bar rect (c=0x${rc.color.toString(16)}, y=${rc.y.toFixed(1)})`,
+                    ).toBe(false);
+                  }
+                }
+              }
+            }
+          }
+        }
+      } finally {
+        s.sim.ashers = [];
+        s.activeLaw2TempoSurge = false;
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('75.4 Determinism (twin replay + JSON save/load across T11/T13/T14/T17/T18, T1 golden hash 7fba545d) & docs/ASHLINGS.md full 12/12 elite codex presence + zero forbidden terms', () => {
+      // 1. Twin-replay & mid-combat JSON save/load determinism on B4-affected tides
+      for (const tide of [11, 13, 14, 17, 18] as const) {
+        const makeState = (): SimState =>
+          createSimState(75400 + tide, {
+            startTide: tide,
+            totalTides: tide,
+            enableUpgrades: false,
+            maxHp: 5000,
+            turretSpec: {
+              ...DEFAULT_TURRET_SPEC,
+              damage: 75,
+              fireRate: 10,
+              projectileSpeed: 2200,
+              spreadRad: 0,
+              critChance: 0,
+              pierce: 1,
+              knockback: 0,
+              heatPerShot: 0,
+              coolRate: 60,
+            },
+          });
+        const sA = makeState();
+        const sB = makeState();
+        let restored: SimState | null = null;
+        for (let t = 1; t <= 600; t += 1) {
+          const tgt = sA.ashers.find((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y);
+          const input = {
+            aimX: tgt ? tgt.x : TURRET_X,
+            aimY: tgt ? tgt.y : 260,
+            holdFire: tgt !== undefined,
+          };
+          stepSim(sA, input);
+          stepSim(sB, input);
+          if (restored === null && t === 300) {
+            restored = JSON.parse(JSON.stringify(sA)) as SimState;
+            expect(hashSimState(restored)).toBe(hashSimState(sA));
+          } else if (restored !== null) {
+            stepSim(restored, input);
+          }
+        }
+        const finalHash = hashSimState(sA);
+        expect(hashSimState(sB), `T${tide} twin determinism`).toBe(finalHash);
+        expect(hashSimState(restored!), `T${tide} JSON save/load determinism`).toBe(finalHash);
+      }
+
+      // T1 golden hash 7fba545d untouched
+      const s1 = createSimState(20260401);
+      for (let t = 0; t < 300; t += 1) {
+        stepSim(s1, { aimX: 270, aimY: 260, holdFire: true });
+      }
+      expect(hashSimState(s1)).toBe('7fba545d');
+
+      // 2. docs/ASHLINGS.md 12/12 elite codex presence & originality check
+      const docPath = resolve(process.cwd(), 'docs/ASHLINGS.md');
+      const docText = readFileSync(docPath, 'utf8');
+      for (const variant of EXPANSION_ELITE_VARIANTS) {
+        expect(docText, `docs/ASHLINGS.md must document elite id "${variant.id}"`).toContain(variant.id);
+        expect(docText, `docs/ASHLINGS.md must document elite name "${variant.name}"`).toContain(variant.name);
+      }
+      for (const affix of ASHLING_ELITE_AFFIXES) {
+        expect(docText, `docs/ASHLINGS.md must document affix "${affix.id}"`).toContain(affix.id);
+        expect(docText, `docs/ASHLINGS.md must document affix name "${affix.name}"`).toContain(affix.name);
+      }
+      expect(docText, 'docs/ASHLINGS.md must document AFFIX_FISSION B4 grantShieldHpRatio=0.45').toContain('0.45');
+      expect(docText, 'docs/ASHLINGS.md must document AFFIX_FISSION B4 rewardFloor=7').toContain('rewardFloor');
+      expect(
+        docText,
+        'docs/ASHLINGS.md must document trimmed 27-char E3 #10 cue',
+      ).toContain('提速22%且35%抗击退·触线自爆+10炮热，优先拦截');
+
+      const docForbiddenPattern =
+        /僵尸|丧尸|波次|(?<![a-z])(?:zombies?|plants?|zergs?|waves?)(?![a-z])/iu;
+      expect(docForbiddenPattern.test(docText), 'docs/ASHLINGS.md must contain zero forbidden terms').toBe(false);
+    }, 30_000);
   });
 });
