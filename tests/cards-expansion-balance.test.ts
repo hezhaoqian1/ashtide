@@ -2974,11 +2974,11 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
   });
 
   it('[R2 P2] requires full barrier before forcing Tier 0 for #59 Weld Drone Bay hull welding', () => {
-    // Exhausted 24/tide barrier grant cap with ventBarrierHp = 24 < 32 and hp < maxHp must NOT force Tier 0
+    // Exhausted 24/tide barrier grant cap with ventBarrierHp = 20 < 24 and hp < maxHp must NOT force Tier 0
     const weldCapState = makeB3R2State('ashrain', ['survival-weld-drone-bay']);
     weldCapState.ashers = [makeAsher({ id: 6590, x: TURRET_X, y: 420 })];
     weldCapState.hp = Math.round(weldCapState.maxHp * 0.6);
-    weldCapState.cardMods.ventBarrierHp = 24;
+    weldCapState.cardMods.ventBarrierHp = 20;
     weldCapState.expansionMods!.weldBarrierGrantedInTide = 24;
     weldCapState.expansionMods!.weldHullRepairedInTide = 0;
     weldCapState.turret.heat = 20;
@@ -2990,8 +2990,8 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(weldCapInp.holdFire).toBe(true);
     expect(weldCapInp.throttleTier).toBeGreaterThanOrEqual(1);
 
-    // Positive control: once barrier IS full (32 >= 32) with damaged hull & remaining hull budget, bot DOES use Tier 0
-    weldCapState.cardMods.ventBarrierHp = 32;
+    // Positive control: once barrier IS full (24 >= 24) with damaged hull & remaining hull budget, bot DOES use Tier 0
+    weldCapState.cardMods.ventBarrierHp = 24;
     const weldFullBarInp = chooseExpansionBotInput(
       weldCapState,
       'ashrain',

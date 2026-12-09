@@ -12,8 +12,8 @@ import {
   ALL_IMPLEMENTED_UPGRADE_CARDS, ARMOR_MITIGATION_SCALE, DEFAULT_ASHER_SPEC, DEFAULT_TURRET_SPEC,
   DEFENSE_LINE_Y, EXPANSION_IMPLEMENTED_CARDS, EXPANSION_MAX_BURN_ZONES, MAX_DEPLOYABLES,
   ROAD_LEFT, ROAD_RIGHT, ROAD_TO_WORLD_SCALE, TOP_ENGAGE_Y, TURRET_X,
-  applyExpansionCardEffect, applyFieldTuning, applyUpgradeCard, createDefaultExpansionCardModifiers,
-  createSimState, getCrossTideBarrierRetentionCap, hashSimState, onBeginTideExpansion, stepSim, turretDefToCreateSimOptions,
+  applyExpansionCardEffect, applyFieldTuning, applyUpgradeCard, canDraftCard, createDefaultExpansionCardModifiers,
+  createSimState, getCrossTideBarrierRetentionCap, hashSimState, onBeginTideExpansion, rollUpgradeChoices, stepSim, turretDefToCreateSimOptions,
   type Asher, type CinderletDetonateEvent, type HitEvent, type SimEvent, type SimState,
   type TideConfig, type TrenchSpikeEvent, type TurretHitEvent,
 } from '../src/sim/index.ts';
@@ -113,7 +113,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
 
     for (const tid of ['cinderlob', 'ashrain', 'mawbore'] as const) expect(applyUpgradeCard(makeRealTurret(301, tid, 5), 'ballistics-terminal-execution')).toBe(false);
     for (const tid of ['ridgebreaker', 'ashlance', 'tidereel'] as const) expect(applyUpgradeCard(makeRealTurret(304, tid, 5), 'ballistics-terminal-execution')).toBe(true);
-    for (const cid of ['chassis-redline-governor', 'chassis-cold-bore-chamber', 'chassis-overheat-blast', 'chassis-furnace-overpressure']) {
+    for (const cid of ['chassis-redline-governor', 'chassis-cold-bore-chamber', 'chassis-overheat-blast', 'chassis-furnace-overpressure', 'survival-emergency-purge-shield', 'chassis-quench-discharge']) {
       const s = makeRealTurret(310, 'ridgebreaker', 5);
       expect(applyUpgradeCard(s, 'chassis-cryo-inversion-core')).toBe(true); expect(applyUpgradeCard(s, cid)).toBe(false);
     }
@@ -447,7 +447,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     stepSim(idle, { aimX: TURRET_X, aimY: 400, holdFire: false, throttleTier: 1 });
     expect(idle.expansionMods!.weldTimerTicks).toBe(169);
 
-    // Tier 0 1.5x speed: 160 active ticks -> +4 barrier, capped at 24/tide; barrier=32 -> +2 hull up to 10/tide; tide start resets counters
+    // Tier 0 1.5x speed: 160 active ticks -> +4 barrier, capped at 24/tide; barrier=24 -> +2 hull up to 10/tide; tide start resets counters
     const t0 = makeSim(5904, { fireRate: 2, heatPerShot: 0 }, 1);
     applyUpgradeCard(t0, 'survival-weld-drone-bay');
     for (let t = 0; t < 160; t += 1) stepSim(t0, { aimX: TURRET_X, aimY: 400, holdFire: t % 120 === 0, throttleTier: 0 });
@@ -457,14 +457,14 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
 
     const heal = makeSim(5905, { fireRate: 2, heatPerShot: 0 }, 1);
     applyUpgradeCard(heal, 'survival-weld-drone-bay');
-    heal.cardMods.ventBarrierHp = 32; heal.hp = 4900;
+    heal.cardMods.ventBarrierHp = 24; heal.hp = 4900;
     for (let t = 0; t < 160 * 7; t += 1) stepSim(heal, { aimX: TURRET_X, aimY: 400, holdFire: t % 120 === 0, throttleTier: 0 });
     expect(heal.hp).toBeCloseTo(4910, 2); expect(heal.expansionMods!.weldHullRepairedInTide).toBe(10);
     onBeginTideExpansion(heal, []);
     expect(heal.expansionMods!.weldBarrierGrantedInTide).toBe(0); expect(heal.expansionMods!.weldHullRepairedInTide).toBe(0);
-    // [R1 P1] Real multi-tide stepSim: solo #59 retains barrier across tide clears (cap 32) so hull welding is reachable solo, and applies exact 0.60x tide repair (10 -> 6)
+    // [R1 P1 / Q9 B6] Real multi-tide stepSim: solo #59 retains barrier across tide clears (cap 24) so hull welding is reachable solo, and applies exact 0.60x tide repair (10 -> 6)
     const mt = createSimState(5906, { turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, fireRate: 2, heatPerShot: 0, spreadRad: 0, heatSpreadRad: 0, critChance: 0 }, maxHp: 200, clearHealAmount: 0, enableUpgrades: false, upgradeCards: FULL_POOL_WITH_3A, tideProvider: emptyTideProvider });
-    applyUpgradeCard(mt, 'survival-weld-drone-bay'); expect(getCrossTideBarrierRetentionCap(mt)).toBe(32);
+    applyUpgradeCard(mt, 'survival-weld-drone-bay'); expect(getCrossTideBarrierRetentionCap(mt)).toBe(24);
     mt.hp = 100; mt.tideState.pendingSpawns = []; mt.tideState.totalToSpawn = 1; mt.tideState.spawnedCount = 1;
     mt.ashers.push(makeAsher({ id: 1, x: ROAD_LEFT + 20, y: 260, hp: 50, maxHp: 50 }));
     for (let t = 0; t < 160 * 6; t += 1) stepSim(mt, { aimX: ROAD_RIGHT - 20, aimY: 260, holdFire: t % 120 === 0, throttleTier: 0 });
@@ -474,9 +474,9 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     mt.tideState.pendingSpawns = []; mt.tideState.totalToSpawn = 1; mt.tideState.spawnedCount = 1;
     mt.ashers.push(makeAsher({ id: 2, x: ROAD_LEFT + 20, y: 260, hp: 50, maxHp: 50 }));
     for (let t = 0; t < 160 * 4 + 20; t += 1) stepSim(mt, { aimX: ROAD_RIGHT - 20, aimY: 260, holdFire: t % 60 === 0 || t === 15, throttleTier: 0 });
-    expect(mt.cardMods.ventBarrierHp).toBe(32); expect(mt.hp).toBeCloseTo(110, 2); expect(mt.expansionMods!.weldHullRepairedInTide).toBe(4);
+    expect(mt.cardMods.ventBarrierHp).toBe(24); expect(mt.hp).toBeCloseTo(114, 2); expect(mt.expansionMods!.weldHullRepairedInTide).toBe(8);
     for (let t = 0; t < 120 && mt.tide === 2; t += 1) stepSim(mt, { aimX: ROAD_LEFT + 20, aimY: 260, holdFire: t === 0, throttleTier: 0 });
-    expect(mt.tide).toBe(3); expect(mt.cardMods.ventBarrierHp).toBe(32); expect(mt.hp).toBeCloseTo(116, 2);
+    expect(mt.tide).toBe(3); expect(mt.cardMods.ventBarrierHp).toBe(24); expect(mt.hp).toBeCloseTo(120, 2);
     const pairedCap = makeSim(5907, {}, 1); applyUpgradeCard(pairedCap, 'survival-emergency-purge-shield');
     applyExpansionCardEffect(pairedCap, BATCH3A_CARD_BY_ID['survival-weld-drone-bay']!.ruleHook.effects[0]!);
     expect(getCrossTideBarrierRetentionCap(pairedCap)).toBeLessThanOrEqual(36);
@@ -736,5 +736,86 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(m33.detailSummary.length).toBeLessThanOrEqual(160);
     const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
     expect(doc.slice(doc.indexOf('#### #33 `ballistics-terminal-execution`'), doc.indexOf('#### #34'))).toContain('50%');
+  });
+
+  it('[Q9 · B6] #59 barrierCap 24 enables same-tide +2 HP hull welding after 6 weld cycles on a damaged tide', () => {
+    const eff59 = BATCH3A_CARD_BY_ID['survival-weld-drone-bay']!.ruleHook.effects[0]!;
+    expect(eff59.kind === 'weld_drone_bay' && eff59.barrierCap).toBe(24);
+    const s = initSim(
+      createSimState(905901, {
+        turretSpec: { ...DEFAULT_TURRET_SPEC, fireRate: 2, heatPerShot: 0, spreadRad: 0, heatSpreadRad: 0, critChance: 0 },
+        maxHp: 114, clearHealAmount: 0, enableUpgrades: false, upgradeCards: FULL_POOL_WITH_3A, tideProvider: emptyTideProvider,
+      }),
+      1,
+    );
+    expect(applyUpgradeCard(s, 'survival-weld-drone-bay')).toBe(true);
+    expect(getCrossTideBarrierRetentionCap(s)).toBe(24);
+    s.cardMods.ventBarrierHp = 0;
+    s.hp = 80;
+    // 6 weld cycles in Tier 0 (160 ticks each) fill barrier 0 -> 24 (exact barrierCap = 24)
+    for (let t = 0; t < 160 * 6; t += 1) {
+      stepSim(s, { aimX: TURRET_X, aimY: 400, holdFire: t % 120 === 0, throttleTier: 0 });
+    }
+    expect(s.cardMods.ventBarrierHp).toBe(24);
+    expect(s.expansionMods!.weldBarrierGrantedInTide).toBe(24);
+    expect(s.hp).toBeCloseTo(80, 2);
+    // 7th weld cycle in the SAME damaged tide immediately welds +2 HP (80 -> 82)!
+    for (let t = 0; t < 160; t += 1) {
+      stepSim(s, { aimX: TURRET_X, aimY: 400, holdFire: t % 120 === 0, throttleTier: 0 });
+    }
+    expect(s.cardMods.ventBarrierHp).toBe(24);
+    expect(s.hp).toBeCloseTo(82, 2);
+    expect(s.expansionMods!.weldHullRepairedInTide).toBe(2);
+
+    const c59 = BATCH3A_CARD_BY_ID['survival-weld-drone-bay']!;
+    const m59 = BATCH3A_VISUAL_META_BY_ID['survival-weld-drone-bay']!;
+    expect(c59.ruleHook.ruleChangeSummary).toContain('上限 24');
+    expect(c59.ruleHook.ruleChangeSummary).not.toContain('上限 32');
+    expect(c59.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(m59.detailSummary).toContain('限 24/潮限 24');
+    expect(m59.detailSummary.length).toBeLessThanOrEqual(165);
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const doc59 = doc.slice(doc.indexOf('#### #59 `survival-weld-drone-bay`'), doc.indexOf('#### #60'));
+    expect(doc59).toContain('上限 **24**');
+    expect(doc59).not.toContain('上限 **32**');
+  });
+
+  it('[Q9 · B7] #26 enforces bidirectional conflicts with #16 survival-emergency-purge-shield and #23 chassis-quench-discharge + copy/docs parity', () => {
+    const card26 = BATCH3A_CARD_BY_ID['chassis-cryo-inversion-core']!;
+    const card16 = CARD_BY_ID['survival-emergency-purge-shield']!;
+    const card23 = EXPANSION_CARD_BY_ID['chassis-quench-discharge']!;
+    expect(card26.draftPolicy.conflictsWithCardIds).toContain('survival-emergency-purge-shield');
+    expect(card26.draftPolicy.conflictsWithCardIds).toContain('chassis-quench-discharge');
+
+    for (const [idx, partner] of ([card16, card23] as const).entries()) {
+      expect(canDraftCard(card26, FULL_POOL_WITH_3A, 'ridgebreaker', 5, new Map())).toBe(true);
+      expect(canDraftCard(partner, FULL_POOL_WITH_3A, 'ridgebreaker', 5, new Map())).toBe(true);
+      expect(canDraftCard(partner, FULL_POOL_WITH_3A, 'ridgebreaker', 5, new Map([[card26.id, 1]]))).toBe(false);
+      expect(canDraftCard(card26, FULL_POOL_WITH_3A, 'ridgebreaker', 5, new Map([[partner.id, 1]]))).toBe(false);
+
+      const s26First = makeRealTurret(902600 + idx * 2, 'ridgebreaker', 5);
+      expect(applyUpgradeCard(s26First, card26.id, FULL_POOL_WITH_3A)).toBe(true);
+      expect(applyUpgradeCard(s26First, partner.id, FULL_POOL_WITH_3A)).toBe(false);
+      expect(rollUpgradeChoices(s26First, 50, FULL_POOL_WITH_3A).some((c) => c.id === partner.id)).toBe(false);
+
+      const sPartnerFirst = makeRealTurret(902601 + idx * 2, 'ridgebreaker', 5);
+      expect(applyUpgradeCard(sPartnerFirst, partner.id, FULL_POOL_WITH_3A)).toBe(true);
+      expect(applyUpgradeCard(sPartnerFirst, card26.id, FULL_POOL_WITH_3A)).toBe(false);
+      expect(rollUpgradeChoices(sPartnerFirst, 50, FULL_POOL_WITH_3A).some((c) => c.id === card26.id)).toBe(false);
+    }
+
+    const m26 = BATCH3A_VISUAL_META_BY_ID['chassis-cryo-inversion-core']!;
+    expect(card26.ruleHook.ruleChangeSummary).toContain('紧急泄压罩');
+    expect(card26.ruleHook.ruleChangeSummary).toContain('骤冷卸压弹');
+    expect(card26.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(m26.detailSummary).toContain('紧急泄压罩');
+    expect(m26.detailSummary).toContain('骤冷卸压弹');
+    expect(m26.detailSummary.length).toBeLessThanOrEqual(165);
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const doc26 = doc.slice(doc.indexOf('#### #26 `chassis-cryo-inversion-core`'), doc.indexOf('#### #27'));
+    expect(doc26).toContain('survival-emergency-purge-shield');
+    expect(doc26).toContain('chassis-quench-discharge');
+    expect(doc26).toContain('紧急泄压罩');
+    expect(doc26).toContain('骤冷卸压弹');
   });
 });

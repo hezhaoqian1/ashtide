@@ -18854,11 +18854,13 @@ function resolveEnemyAttackOnTurret(
   }
 
   let hullDamaged = false;
+  let bulkheadSavedHit = false;
   if (remainingDmg > 0) {
     const hpBefore = sanitizeFinite(state.hp, 0, 0, 1_000_000_000);
     const preClampIncomingDmg = remainingDmg;
     const candidateHp = normalizeHp(hpBefore - remainingDmg, state.maxHp);
     if (candidateHp <= 0 && tryTriggerEmergencyBulkheadExpansion(state, events)) {
+      bulkheadSavedHit = true;
       const realizedLoss = Math.max(0, round2(hpBefore - state.hp));
       remainingDmg = realizedLoss;
       state.tideState.breachedInTide += 1;
@@ -18921,7 +18923,7 @@ function resolveEnemyAttackOnTurret(
     }
   }
 
-  if ((remainingDmg > 0 || barrierAbsorbed > 0) && state.hp > 0 && isMeleeAttack && state.expansionMods?.hasTrenchBaffle === true) {
+  if ((remainingDmg > 0 || barrierAbsorbed > 0 || bulkheadSavedHit) && state.hp > 0 && isMeleeAttack && state.expansionMods?.hasTrenchBaffle === true) {
     const acquiredTrenchAuras = state.ashers.length > 0 ? collectActiveAuraEmitters(state) : false;
     try { triggerTrenchBaffleSpikesExpansion(state, events, DEFAULT_EXPANSION_CALLBACKS, attacker.x); } finally { releaseActiveAuraEmitters(acquiredTrenchAuras); }
   }
