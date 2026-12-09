@@ -9,6 +9,7 @@ import {
   type EntityLodTier,
   type GraphicsLike,
 } from '../src/render/index.ts';
+import { SWARM_LOD_HP_BAR_MIN_Y } from '../src/render/hordeVisuals.ts';
 import {
   ROAD_LEFT,
   ROAD_RIGHT,
@@ -985,12 +986,13 @@ describe('Pain Point #2 — Dense-horde healthbar declutter & compact bar profil
     expect(lodSparseTrough.w).toBe(28);
     expect(lodSparseRim.alpha).toBeCloseTo(0.85, 5);
 
-    // Canvas2D (!hasFastTri) >= 24: legacy barW = 28, strokeRect 0x94a3b8 @ 0.85
+    // Canvas2D (!hasFastTri) >= 24: legacy barW = 28, strokeRect 0x94a3b8 @ 0.85 inset by 0.5*lineWidth
     const c2d = makeCanvas2DGraphics();
     s.drawAsher(c2d, smallCrawler, 270, 260, 80, 'swarm_lod');
     const c2dRim = c2d.strokeRects.find((r) => r.color === 0x94a3b8)!;
     expect(c2dRim).toBeDefined();
-    expect(c2dRim.w).toBe(30); // barW=28 + 2
+    expect(c2dRim.w).toBe(29); // inset by 0.5*1px each side so outer ink = barW(28)+2 = 30
+    expect(c2dRim.w + c2dRim.width).toBeCloseTo(30, 5);
     expect(c2dRim.alpha).toBeCloseTo(0.85, 5);
 
     // 4. Non-finite activeCount (+Infinity, -Infinity, NaN) fail-safe to sparse bar profile
@@ -1031,5 +1033,191 @@ describe('Pain Point #2 — Dense-horde healthbar declutter & compact bar profil
     }
 
     s.events.emit('shutdown');
+  });
+
+  it('[Spot-Check #1] Canvas2D full-detail (compact dense & sparse) and swarm_lod strokeRect inset matches WebGL outer ink with 0.0px shield overlap and 0.0px ROAD_LEFT/ROAD_RIGHT bleed', () => {
+    const { s, worldGfx } = createHarness();
+    s.bossPresentation.reset();
+
+    const shieldedVariants = [
+      makeAsher({
+        id: 6001,
+        kind: 'armored',
+        archetype: 'armored',
+        radius: 18,
+        hp: 120,
+        maxHp: 140,
+        shield: 40,
+        maxShield: 60,
+      }),
+      makeAsher({
+        id: 6002,
+        kind: 'slag-aegis',
+        archetype: 'armored',
+        radius: 20,
+        hp: 24,
+        maxHp: 24,
+        shield: 90,
+        maxShield: 120,
+      }),
+      makeAsher({
+        id: 6003,
+        kind: 'ash-warder',
+        archetype: 'armored',
+        radius: 18,
+        hp: 140,
+        maxHp: 140,
+        shield: 45,
+        maxShield: 60,
+      }),
+    ];
+
+    for (const activeCount of [80, 10]) {
+      const isCompact = activeCount >= DENSE_ELITE_HP_BAR_DECLUTTER_THRESHOLD;
+      const expectedRimPad = isCompact ? 1 : 1.5;
+
+      for (const unit of shieldedVariants) {
+        const shTroughColor = unit.kind === 'ash-warder' ? 0x0c2422 : 0x0c1f2e;
+        for (const placement of [
+          { label: 'overhead-center', x: 270, y: 360, expectedFlipped: false },
+          { label: 'overhead-ROAD_LEFT', x: ROAD_LEFT + 1, y: 360, expectedFlipped: false },
+          { label: 'overhead-ROAD_RIGHT', x: ROAD_RIGHT - 1, y: 360, expectedFlipped: false },
+          { label: 'flippedBelow-ROAD_LEFT', x: ROAD_LEFT + 1, y: 80, expectedFlipped: true },
+          { label: 'flippedBelow-ROAD_RIGHT', x: ROAD_RIGHT - 1, y: 80, expectedFlipped: true },
+        ]) {
+          const sampleUnit = { ...unit, x: placement.x, y: placement.y };
+          const layout = computeAsherBarLayout(
+            placement.y,
+            unit.radius,
+            false,
+            true,
+            undefined,
+            unit.kind === 'slag-aegis' ? 13 : unit.kind === 'ash-warder' ? 12 : 8,
+          );
+          expect(layout.flippedBelow, `${unit.kind} ${placement.label}`).toBe(placement.expectedFlipped);
+
+          // Reference WebGL outer rim
+          worldGfx.clear();
+          s.drawAsher(worldGfx, sampleUnit, placement.x, placement.y, activeCount, 'elite');
+          const webglHpTrough = worldGfx.fillRects.find((r) => r.color === 0x0c0e13)!;
+          const webglHpRim = worldGfx.fillRects.find(
+            (r) =>
+              r.color === 0x94a3b8 &&
+              Math.abs(r.x - (webglHpTrough.x - expectedRimPad)) < 0.01 &&
+              Math.abs(r.y - (webglHpTrough.y - expectedRimPad)) < 0.01,
+          )!;
+          expect(webglHpRim, `WebGL rim ${unit.kind} count=${activeCount} ${placement.label}`).toBeDefined();
+
+          // Canvas2D (!fillTriangle) strokeRect outer ink
+          const c2d = makeCanvas2DGraphics();
+          s.drawAsher(c2d, sampleUnit, placement.x, placement.y, activeCount, 'elite');
+          const c2dHpStroke = c2d.strokeRects.find((r) => r.color === 0x94a3b8)!;
+          const c2dShTrough = c2d.fillRects.find((r) => r.color === shTroughColor)!;
+          const c2dShRim = c2d.fillRects.find(
+            (r) =>
+              Math.abs(r.x - (c2dShTrough.x - expectedRimPad)) < 0.01 &&
+              Math.abs(r.y - (c2dShTrough.y - 1)) < 0.01 &&
+              Math.abs(r.w - (c2dShTrough.w + expectedRimPad * 2)) < 0.01 &&
+              Math.abs(r.h - (c2dShTrough.h + 2)) < 0.01,
+          )!;
+          expect(c2dHpStroke, `C2D strokeRect ${unit.kind} count=${activeCount} ${placement.label}`).toBeDefined();
+          expect(c2dShRim, `C2D shRim ${unit.kind} count=${activeCount} ${placement.label}`).toBeDefined();
+          expect(c2dHpStroke.width).toBeCloseTo(expectedRimPad, 5);
+
+          const outerLeft = c2dHpStroke.x - c2dHpStroke.width * 0.5;
+          const outerTop = c2dHpStroke.y - c2dHpStroke.width * 0.5;
+          const outerRight = c2dHpStroke.x + c2dHpStroke.w + c2dHpStroke.width * 0.5;
+          const outerBottom = c2dHpStroke.y + c2dHpStroke.h + c2dHpStroke.width * 0.5;
+
+          // 1. Matches WebGL outer rim to 0.0px
+          expect(outerLeft, `${unit.kind} count=${activeCount} ${placement.label} outerLeft`).toBeCloseTo(webglHpRim.x, 5);
+          expect(outerTop, `${unit.kind} count=${activeCount} ${placement.label} outerTop`).toBeCloseTo(webglHpRim.y, 5);
+          expect(outerRight, `${unit.kind} count=${activeCount} ${placement.label} outerRight`).toBeCloseTo(webglHpRim.x + webglHpRim.w, 5);
+          expect(outerBottom, `${unit.kind} count=${activeCount} ${placement.label} outerBottom`).toBeCloseTo(webglHpRim.y + webglHpRim.h, 5);
+
+          // 2. Zero overlap into shield rim (both overhead & flippedBelow)
+          expect(
+            outerTop,
+            `${unit.kind} count=${activeCount} ${placement.label}: HP strokeRect outer top >= shRim bottom`,
+          ).toBeGreaterThanOrEqual(c2dShRim.y + c2dShRim.h - 1e-5);
+
+          // 3. Strictly inside [ROAD_LEFT, ROAD_RIGHT]
+          expect(
+            outerLeft,
+            `${unit.kind} count=${activeCount} ${placement.label}: HP strokeRect outer left >= ROAD_LEFT`,
+          ).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-5);
+          expect(
+            outerRight,
+            `${unit.kind} count=${activeCount} ${placement.label}: HP strokeRect outer right <= ROAD_RIGHT`,
+          ).toBeLessThanOrEqual(ROAD_RIGHT + 1e-5);
+        }
+      }
+    }
+
+    // 4. swarm_lod Canvas2D near ROAD_LEFT and ROAD_RIGHT: strokeRect outer ink matches dark trough fillRect [barX - 1, barX + barW + 1] x [barY - 1, barY + barH + 1]
+    const lodCrawler = makeAsher({
+      id: 6004,
+      kind: 'crawler',
+      archetype: 'crawler',
+      radius: 12,
+      hp: 30,
+      maxHp: 60,
+      armor: 0,
+      shield: 0,
+      maxShield: 0,
+    });
+    for (const edgeX of [ROAD_LEFT + 1, 270, ROAD_RIGHT - 1]) {
+      const c2d = makeCanvas2DGraphics();
+      s.drawAsher(c2d, { ...lodCrawler, x: edgeX, y: 260 }, edgeX, 260, 80, 'swarm_lod');
+      const backing = c2d.fillRects.find((r) => r.color === 0x06080c && r.h === 6)!;
+      const stroke = c2d.strokeRects.find((r) => r.color === 0x94a3b8)!;
+      expect(backing).toBeDefined();
+      expect(stroke).toBeDefined();
+      const outerLeft = stroke.x - stroke.width * 0.5;
+      const outerTop = stroke.y - stroke.width * 0.5;
+      const outerRight = stroke.x + stroke.w + stroke.width * 0.5;
+      const outerBottom = stroke.y + stroke.h + stroke.width * 0.5;
+      expect(outerLeft, `swarm_lod C2D x=${edgeX} outerLeft matches backing`).toBeCloseTo(backing.x, 5);
+      expect(outerTop, `swarm_lod C2D x=${edgeX} outerTop matches backing`).toBeCloseTo(backing.y, 5);
+      expect(outerRight, `swarm_lod C2D x=${edgeX} outerRight matches backing`).toBeCloseTo(backing.x + backing.w, 5);
+      expect(outerBottom, `swarm_lod C2D x=${edgeX} outerBottom matches backing`).toBeCloseTo(backing.y + backing.h, 5);
+      expect(outerLeft).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-5);
+      expect(outerRight).toBeLessThanOrEqual(ROAD_RIGHT + 1e-5);
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('[Spot-Check #2] shouldDrawEntityHealthBar gates swarm_lod shieldDamaged with SWARM_LOD_HP_BAR_MIN_Y', () => {
+    expect(SWARM_LOD_HP_BAR_MIN_Y).toBe(150);
+
+    // Broken-shield full-HP swarm_lod fodder (shield=0 < maxShield=30, hp===maxHp)
+    const highY = makeAsher({
+      id: 6101,
+      kind: 'crawler',
+      archetype: 'crawler',
+      y: 120,
+      hp: 60,
+      maxHp: 60,
+      armor: 0,
+      shield: 0,
+      maxShield: 30,
+    });
+    expect(
+      shouldDrawEntityHealthBar(highY, 'swarm_lod', 80),
+      'swarm_lod shieldDamaged at y=120 < SWARM_LOD_HP_BAR_MIN_Y must be suppressed',
+    ).toBe(false);
+    expect(
+      shouldDrawEntityHealthBar({ ...highY, y: SWARM_LOD_HP_BAR_MIN_Y - 1 }, 'swarm_lod', 80),
+      'swarm_lod shieldDamaged at y=149 < SWARM_LOD_HP_BAR_MIN_Y must be suppressed',
+    ).toBe(false);
+    expect(
+      shouldDrawEntityHealthBar({ ...highY, y: SWARM_LOD_HP_BAR_MIN_Y }, 'swarm_lod', 80),
+      'swarm_lod shieldDamaged at y=150 === SWARM_LOD_HP_BAR_MIN_Y must draw',
+    ).toBe(true);
+    expect(
+      shouldDrawEntityHealthBar({ ...highY, y: 160 }, 'swarm_lod', 80),
+      'swarm_lod shieldDamaged at y=160 >= SWARM_LOD_HP_BAR_MIN_Y must draw',
+    ).toBe(true);
   });
 });

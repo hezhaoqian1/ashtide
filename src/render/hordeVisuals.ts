@@ -579,7 +579,7 @@ export function shouldDrawEntityHealthBar(
 
   const safeY = sanitizeFinite(entity.y, 0);
   return (
-    (safeMaxHp > 0 && safeHp < safeMaxHp * 0.99 && safeY >= SWARM_LOD_HP_BAR_MIN_Y) ||
-    shieldDamaged
+    safeY >= SWARM_LOD_HP_BAR_MIN_Y &&
+    ((safeMaxHp > 0 && safeHp < safeMaxHp * 0.99) || shieldDamaged)
   );
 }

@@ -1,5 +1,9 @@
 import Phaser from 'phaser';
-import { ProceduralSoundEngine, type AudioTelemetrySnapshot } from '../audio/index.ts';
+import {
+  ProceduralSoundEngine,
+  resolveBossAudioProfile,
+  type AudioTelemetrySnapshot,
+} from '../audio/index.ts';
 import { EXPANSION_CARD_BY_ID } from '../data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
@@ -372,6 +376,23 @@ const WORLD_PROJECTILE_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
 // Boss entrance corridor damage-number exclusion half-width (clears ±54px orange corridor + 4px rail stroke)
 const BOSS_CORRIDOR_DAMAGE_HALF_W = 58;
 const BOSS_CORRIDOR_DAMAGE_MAX_Y = 584;
+const BOSS_DEATH_RAY_COS_SIN_SCRATCH = new Float32Array(24);
+
+function isExplicitBossAudioHint(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+  if (resolveBossAudioProfile(trimmed) !== 'ironspine_horn') {
+    return true;
+  }
+  const lower = trimmed.toLowerCase();
+  return (
+    lower === 'ironspine_horn' ||
+    lower === 'tidebringer-ironspine' ||
+    trimmed.includes('铁脊')
+  );
+}
 const AUDIO_PILL = { x: TOUCH_AUDIO_PILL_LEFT_X, y: 917, w: 42, h: 32 } as const;
 const SHAKE_PILL = { x: 439, y: 917, w: 42, h: 32 } as const;
 const FLASH_PILL = { x: 488, y: 917, w: 42, h: 32 } as const;
@@ -7045,10 +7066,12 @@ export class AshtideScene extends Phaser.Scene {
       this.removeTouchIdentifierMapping(pointerId, this.getTouchIdentifier(pointer));
       this.touchTracker.onPointerUp(pointerId, nowMs);
       if (
+        this.activePointerIds.size === 0 &&
         !this.touchTracker.isAimPointerActive() &&
         !this.touchTracker.hasActiveTouchPointer()
       ) {
         this.pillPointerCaptured = false;
+        this.suppressLeftFireUntilRelease = false;
       }
     };
 
@@ -7094,8 +7117,8 @@ export class AshtideScene extends Phaser.Scene {
         ) {
           this.clearPendingTouchA11yPillTap();
         }
-        if (!this.touchTracker.isAimPointerActive() && !isDown) {
-          this.pillPointerCaptured = false;
+        if (!isDown) {
+          releaseDroppedTouchPointer(pointer, pointerId, nowMs);
         }
         return;
       }
@@ -7131,8 +7154,8 @@ export class AshtideScene extends Phaser.Scene {
         ) {
           this.clearPendingTouchThrottleTap();
         }
-        if (!this.touchTracker.isAimPointerActive() && !isDown) {
-          this.pillPointerCaptured = false;
+        if (!isDown) {
+          releaseDroppedTouchPointer(pointer, pointerId, nowMs);
         }
         return;
       }
@@ -15988,7 +16011,56 @@ export class AshtideScene extends Phaser.Scene {
         bossState.warning.justTriggeredWarningHorn &&
         !this.sim.tideState.bossWarningEmitted
       ) {
-        this.soundEngine.playBossWarningHorn(this.sim.tide);
+        let bossHornHint: string | number | undefined;
+        const pendingSpawns = this.sim.tideState.pendingSpawns;
+        const tideTick = Number.isFinite(this.sim.tideState.tideTick)
+          ? this.sim.tideState.tideTick
+          : 0;
+        let bestDelta = Number.POSITIVE_INFINITY;
+        let incomingSpec: (typeof pendingSpawns)[number]['spec'] | null = null;
+        for (let i = 0; i < pendingSpawns.length; i += 1) {
+          const entry = pendingSpawns[i];
+          if (entry === undefined || entry.spec?.isBoss !== true) {
+            continue;
+          }
+          const delta = entry.spawnAtTick - tideTick;
+          if (delta > 0 && delta <= 120 && delta < bestDelta) {
+            bestDelta = delta;
+            incomingSpec = entry.spec;
+          }
+        }
+        if (incomingSpec !== null) {
+          const tbId =
+            typeof incomingSpec.tidebringerId === 'string'
+              ? incomingSpec.tidebringerId.trim()
+              : '';
+          const rawName =
+            typeof incomingSpec.name === 'string' ? incomingSpec.name.trim() : '';
+          if (isExplicitBossAudioHint(tbId)) {
+            bossHornHint = tbId;
+          } else if (isExplicitBossAudioHint(rawName)) {
+            bossHornHint = rawName;
+          }
+        } else if (activeBoss !== null) {
+          const tbId =
+            typeof activeBoss.tidebringerId === 'string'
+              ? activeBoss.tidebringerId.trim()
+              : '';
+          const rawName =
+            typeof activeBoss.name === 'string' ? activeBoss.name.trim() : '';
+          if (isExplicitBossAudioHint(tbId)) {
+            bossHornHint = tbId;
+          } else if (isExplicitBossAudioHint(rawName)) {
+            bossHornHint = rawName;
+          }
+        }
+        if (bossHornHint === undefined) {
+          const bannerTitle = bossState.warning.bannerTitle.trim();
+          if (isExplicitBossAudioHint(bannerTitle)) {
+            bossHornHint = bannerTitle;
+          }
+        }
+        this.soundEngine.playBossWarningHorn(bossHornHint ?? this.sim.tide);
       }
       // Sync Boss HUD damage-number & reticle top clearance BEFORE renderWorld() so appearance/slide-in frames have 0 lag
       const warnBannerVis =
@@ -20493,9 +20565,9 @@ export class AshtideScene extends Phaser.Scene {
               g.fillStyle(hpRatio > 0.5 ? 0xf43f5e : hpRatio >= 0.25 ? 0xf97316 : 0xfacc15, 1);
               g.fillRect(barX, barY, barW * hpRatio, barH);
             }
-            // Preserve WCAG 1.4.11 >= 3.0:1 outer HP bar border in swarm_lod
+            // Preserve WCAG 1.4.11 >= 3.0:1 outer HP bar border in swarm_lod (inset 0.5*lineWidth to match WebGL outer ink)
             g.lineStyle(1, 0x94a3b8, 0.85);
-            g.strokeRect(barX - 1, barY - 1, barW + 2, barH + 2);
+            g.strokeRect(barX - 0.5, barY - 0.5, barW + 1, barH + 1);
           }
         }
       }
@@ -21738,13 +21810,20 @@ export class AshtideScene extends Phaser.Scene {
               bossPressure && bossPressure.kind === 'heat_flare' && Number.isFinite(bossPressure.turretHeatAdd)
                 ? Math.max(0, bossPressure.turretHeatAdd)
                 : this.getActiveBossHeatFlareAdd();
-            const maxHeat = Math.max(1, simTurret.spec.maxHeat);
+            const maxHeat = Number.isFinite(simTurret.spec.maxHeat) ? simTurret.spec.maxHeat : 100;
             const emGov = this.sim.expansionMods;
             const overheatCap =
-              emGov?.hasRedlineGovernor === true && Number.isFinite(emGov.redlineGovForcedOverheatRatio)
-                ? clamp(emGov.redlineGovForcedOverheatRatio, 0.1, 1)
+              emGov?.hasRedlineGovernor === true
+                ? Number.isFinite(emGov.redlineGovForcedOverheatRatio)
+                  ? clamp(emGov.redlineGovForcedOverheatRatio, 0.1, 1)
+                  : 0.9
                 : 1;
-            if (flareHeatAdd > 0 && (simTurret.heat + flareHeatAdd) / maxHeat >= overheatCap - 1e-4) {
+            if (
+              maxHeat > 0 &&
+              Number.isFinite(simTurret.heat) &&
+              flareHeatAdd > 0 &&
+              (Math.max(0, simTurret.heat) + flareHeatAdd) / maxHeat >= overheatCap - 1e-4
+            ) {
               // [R19-1 / R19-2] Place overheat-danger ring cleanly outside BOTH the shrinking amber ring (max r+31.25)
               // and Breachfang P2 molten pincer fangs (polar dist 1.467*r = 71.89px), with dark 0x0d1015@0.88 backing
               // so WCAG CR >= 7.0:1 (backed) & >= 3.0:1 (raw) even directly over the #685434 highway centerline.
@@ -21757,6 +21836,15 @@ export class AshtideScene extends Phaser.Scene {
                 0.9,
                 0.98,
               );
+              const dangerClip = this.bossStaggerClipScratch;
+              dangerClip.minX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
+              dangerClip.maxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
+              dangerClip.minY = this.bossLawBadgeVisible
+                ? 131
+                : this.bossBarBoundsApplied
+                  ? 110
+                  : TOP_ENGAGE_Y;
+              dangerClip.maxY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
               drawPrecomputedRingFast(
                 g,
                 cx,
@@ -21766,7 +21854,7 @@ export class AshtideScene extends Phaser.Scene {
                 5.6,
                 0x0d1015,
                 0.88,
-                WORLD_HIGHWAY_CLIP_BOUNDS,
+                dangerClip,
               );
               drawPrecomputedRingFast(
                 g,
@@ -21777,7 +21865,7 @@ export class AshtideScene extends Phaser.Scene {
                 3.0,
                 dangerColor,
                 dangerAlpha,
-                WORLD_HIGHWAY_CLIP_BOUNDS,
+                dangerClip,
               );
               const chevSpan = 10;
               const chevDrop = 6.5;
@@ -21792,7 +21880,7 @@ export class AshtideScene extends Phaser.Scene {
                   5.2,
                   0x0d1015,
                   0.88,
-                  WORLD_HIGHWAY_CLIP_BOUNDS,
+                  dangerClip,
                 );
                 fillThickLineFast(
                   g,
@@ -21803,7 +21891,7 @@ export class AshtideScene extends Phaser.Scene {
                   5.2,
                   0x0d1015,
                   0.88,
-                  WORLD_HIGHWAY_CLIP_BOUNDS,
+                  dangerClip,
                 );
                 fillThickLineFast(
                   g,
@@ -21814,7 +21902,7 @@ export class AshtideScene extends Phaser.Scene {
                   2.6,
                   dangerColor,
                   dangerAlpha,
-                  WORLD_HIGHWAY_CLIP_BOUNDS,
+                  dangerClip,
                 );
                 fillThickLineFast(
                   g,
@@ -21825,7 +21913,7 @@ export class AshtideScene extends Phaser.Scene {
                   2.6,
                   dangerColor,
                   dangerAlpha,
-                  WORLD_HIGHWAY_CLIP_BOUNDS,
+                  dangerClip,
                 );
               }
             }
@@ -22865,9 +22953,9 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     if (!hasFastTri) {
-      // Crisp light-slate border (WCAG 1.4.11 >= 3.0:1 over dark backing & asphalt)
+      // Crisp light-slate border (WCAG 1.4.11 >= 3.0:1 over dark backing & asphalt; inset 0.5*rimPad to match WebGL outer ink)
       g.lineStyle(rimPad, 0x94a3b8, rimAlpha);
-      g.strokeRect(hpX - rimPad, barY - rimPad, hpW + rimPad * 2, barH + rimPad * 2);
+      g.strokeRect(hpX - rimPad * 0.5, barY - rimPad * 0.5, hpW + rimPad, barH + rimPad);
     }
     // Flush bright cyan shield bar directly above HP bar (wider 1.22x proportion cue for glass-core heavy-shield enemies;
     // #9 ash-warder uses its teal-emerald identity palette to distinguish snipeable Bulwark emitters from Boss/Aegis sky-cyan)
@@ -26372,92 +26460,124 @@ export class AshtideScene extends Phaser.Scene {
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       }
-      // Radial shrapnel spark rays scaled cleanly by flashIntensity (R43-J3: >= 3.48:1 vs #333845 & half < full - 0.15)
+      // Radial shrapnel spark rays scaled cleanly by flashIntensity (R43-J3: >= 3.48:1 vs #333845 & half < full - 0.15;
+      // dark 4.0px 0x0d1015 backing lifts Flash-OFF CR over #685434 highway centerline to >= 4.4:1 while keeping 0 strokePath on WebGL)
       const sparkRays = Math.min(10, b.sparkCount);
       const rayInner = b.radius * 0.45;
       const rayOuter = b.radius * 1.18;
-      const rayColor = flashVisible ? 0xfde047 : 0xd4a56a;
-      const rayAlpha = b.alpha * (flashVisible ? 0.58 + 0.34 * flashIntensity : 0.72);
-      const hasFastTriFx = typeof fx.fillTriangle === 'function';
-      if (hasFastTriFx) {
+      if (sparkRays > 0 && rayOuter > rayInner) {
+        const rayColor = flashVisible ? 0xfde047 : 0xd4a56a;
+        const rayAlpha = b.alpha * (flashVisible ? 0.58 + 0.34 * flashIntensity : 0.72);
+        const rayBackingAlpha = clamp(b.alpha * 0.8, 0, 0.8);
         for (let s = 0; s < sparkRays; s += 1) {
           const ang = b.sparkSeedAngle + (s / sparkRays) * Math.PI * 2;
-          const c = Math.cos(ang);
-          const sn = Math.sin(ang);
-          fillThickLineFast(
-            fx,
-            b.x + c * rayInner,
-            b.y + sn * rayInner,
-            b.x + c * rayOuter,
-            b.y + sn * rayOuter,
-            2.2,
-            rayColor,
-            rayAlpha,
-            WORLD_HIGHWAY_CLIP_BOUNDS,
-          );
+          BOSS_DEATH_RAY_COS_SIN_SCRATCH[s * 2] = Math.cos(ang);
+          BOSS_DEATH_RAY_COS_SIN_SCRATCH[s * 2 + 1] = Math.sin(ang);
         }
-      } else {
-        const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
-        const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
-        const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
-        const clipMaxY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
-        let styledRay = false;
-        for (let s = 0; s < sparkRays; s += 1) {
-          const ang = b.sparkSeedAngle + (s / sparkRays) * Math.PI * 2;
-          const c = Math.cos(ang);
-          const sn = Math.sin(ang);
-          const x0 = b.x + c * rayInner;
-          const y0 = b.y + sn * rayInner;
-          const dx = c * (rayOuter - rayInner);
-          const dy = sn * (rayOuter - rayInner);
-          let t0 = 0;
-          let t1 = 1;
-          let visible = true;
-          for (let edge = 0; edge < 4; edge += 1) {
-            const p = edge === 0 ? -dx : edge === 1 ? dx : edge === 2 ? -dy : dy;
-            const q =
-              edge === 0
-                ? x0 - clipMinX
-                : edge === 1
-                  ? clipMaxX - x0
-                  : edge === 2
-                    ? y0 - clipMinY
-                    : clipMaxY - y0;
-            if (p === 0) {
-              if (q < 0) {
-                visible = false;
-                break;
-              }
-            } else {
-              const rT = q / p;
-              if (p < 0) {
-                if (rT > t1) {
-                  visible = false;
-                  break;
+        const hasFastTriFx = typeof fx.fillTriangle === 'function';
+        if (hasFastTriFx) {
+          fx.fillStyle(0x0d1015, rayBackingAlpha);
+          for (let s = 0; s < sparkRays; s += 1) {
+            const c = BOSS_DEATH_RAY_COS_SIN_SCRATCH[s * 2]!;
+            const sn = BOSS_DEATH_RAY_COS_SIN_SCRATCH[s * 2 + 1]!;
+            fillThickLineFast(
+              fx,
+              b.x + c * rayInner,
+              b.y + sn * rayInner,
+              b.x + c * rayOuter,
+              b.y + sn * rayOuter,
+              4.0,
+              0x0d1015,
+              rayBackingAlpha,
+              WORLD_HIGHWAY_CLIP_BOUNDS,
+              true,
+            );
+          }
+          fx.fillStyle(rayColor, rayAlpha);
+          for (let s = 0; s < sparkRays; s += 1) {
+            const c = BOSS_DEATH_RAY_COS_SIN_SCRATCH[s * 2]!;
+            const sn = BOSS_DEATH_RAY_COS_SIN_SCRATCH[s * 2 + 1]!;
+            fillThickLineFast(
+              fx,
+              b.x + c * rayInner,
+              b.y + sn * rayInner,
+              b.x + c * rayOuter,
+              b.y + sn * rayOuter,
+              2.2,
+              rayColor,
+              rayAlpha,
+              WORLD_HIGHWAY_CLIP_BOUNDS,
+              true,
+            );
+          }
+        } else {
+          const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
+          const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
+          const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
+          const clipMaxY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
+          for (let pass = 0; pass < 2; pass += 1) {
+            let styledRay = false;
+            for (let s = 0; s < sparkRays; s += 1) {
+              const c = BOSS_DEATH_RAY_COS_SIN_SCRATCH[s * 2]!;
+              const sn = BOSS_DEATH_RAY_COS_SIN_SCRATCH[s * 2 + 1]!;
+              const x0 = b.x + c * rayInner;
+              const y0 = b.y + sn * rayInner;
+              const dx = c * (rayOuter - rayInner);
+              const dy = sn * (rayOuter - rayInner);
+              let t0 = 0;
+              let t1 = 1;
+              let visible = true;
+              for (let edge = 0; edge < 4; edge += 1) {
+                const p = edge === 0 ? -dx : edge === 1 ? dx : edge === 2 ? -dy : dy;
+                const q =
+                  edge === 0
+                    ? x0 - clipMinX
+                    : edge === 1
+                      ? clipMaxX - x0
+                      : edge === 2
+                        ? y0 - clipMinY
+                        : clipMaxY - y0;
+                if (p === 0) {
+                  if (q < 0) {
+                    visible = false;
+                    break;
+                  }
+                } else {
+                  const rT = q / p;
+                  if (p < 0) {
+                    if (rT > t1) {
+                      visible = false;
+                      break;
+                    }
+                    if (rT > t0) t0 = rT;
+                  } else {
+                    if (rT < t0) {
+                      visible = false;
+                      break;
+                    }
+                    if (rT < t1) t1 = rT;
+                  }
                 }
-                if (rT > t0) t0 = rT;
-              } else {
-                if (rT < t0) {
-                  visible = false;
-                  break;
-                }
-                if (rT < t1) t1 = rT;
               }
+              if (!visible || t1 <= t0) {
+                continue;
+              }
+              if (!styledRay) {
+                if (pass === 0) {
+                  fx.lineStyle(4.0, 0x0d1015, rayBackingAlpha);
+                } else {
+                  fx.lineStyle(2.2, rayColor, rayAlpha);
+                }
+                fx.beginPath();
+                styledRay = true;
+              }
+              fx.moveTo(x0 + t0 * dx, y0 + t0 * dy);
+              fx.lineTo(x0 + t1 * dx, y0 + t1 * dy);
+            }
+            if (styledRay) {
+              fx.strokePath();
             }
           }
-          if (!visible || t1 <= t0) {
-            continue;
-          }
-          if (!styledRay) {
-            fx.lineStyle(2.2, rayColor, rayAlpha);
-            fx.beginPath();
-            styledRay = true;
-          }
-          fx.moveTo(x0 + t0 * dx, y0 + t0 * dy);
-          fx.lineTo(x0 + t1 * dx, y0 + t1 * dy);
-        }
-        if (styledRay) {
-          fx.strokePath();
         }
       }
     }

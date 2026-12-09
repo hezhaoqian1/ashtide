@@ -514,6 +514,9 @@ describe('hordeVisuals: horizon presence, elite clarity, and 200-entity LOD', ()
         ).toBe(true);
         expect(
           shouldDrawEntityHealthBar({ ...shieldedGrunt, shield: 0 }, 'swarm_lod', denseCount),
+        ).toBe(false);
+        expect(
+          shouldDrawEntityHealthBar({ ...shieldedGrunt, y: 160, shield: 0 }, 'swarm_lod', denseCount),
         ).toBe(true);
       }
     });
