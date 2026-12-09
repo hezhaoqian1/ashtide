@@ -5034,41 +5034,122 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     }
   });
 
-  it('[Audit P1-2a] tidebringer.ts charge_interrupt pushback floor delegates to getBossEngageY and prevents NaN boss.y when boss.radius is NaN', () => {
+  it('[Audit P1-2a] tidebringer.ts charge_interrupt pushback floor delegates to getBossEngageY and sanitizes NaN/±Infinity/negative/huge boss.radius', () => {
+    const abnormalRadii = [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      -50,
+      999,
+    ];
     for (const tideNumber of [5, 20]) {
-      const intrState = createSimState(9300 + tideNumber, {
-        maxHp: 500,
-        enableUpgrades: false,
-        tideProvider: makeEmptyHoldProvider(),
-      });
-      const intrBoss = spawnAsherFromSpec(intrState, makeWardenSpec(tideNumber), TURRET_X, [], 185);
-      intrBoss.entranceComplete = true;
-      intrBoss.phase1SummonTriggered = true;
-      intrBoss.telegraphKind = 'lunge_surge';
-      intrBoss.telegraphTicksLeft = 30;
-      intrBoss.telegraphTotalTicks = 60;
-      intrBoss.telegraphDamageTaken = 0;
-      intrBoss.chargeInterruptPushbackPx = 90;
-      intrBoss.radius = Number.NaN;
+      for (const badRadius of abnormalRadii) {
+        const intrState = createSimState(9300 + tideNumber, {
+          maxHp: 500,
+          enableUpgrades: false,
+          tideProvider: makeEmptyHoldProvider(),
+        });
+        const startY = badRadius === 999 ? 360 : 185;
+        const intrBoss = spawnAsherFromSpec(
+          intrState,
+          makeWardenSpec(tideNumber),
+          TURRET_X,
+          [],
+          startY,
+        );
+        intrBoss.entranceComplete = true;
+        intrBoss.phase1SummonTriggered = true;
+        intrBoss.telegraphKind = 'lunge_surge';
+        intrBoss.telegraphTicksLeft = 30;
+        intrBoss.telegraphTotalTicks = 60;
+        intrBoss.telegraphDamageTaken = 0;
+        intrBoss.chargeInterruptPushbackPx = 90;
+        intrBoss.radius = badRadius;
 
-      const intrEvs: SimEvent[] = [];
-      const triggered = maybeTriggerTidebringerChargeInterrupt(
-        intrState,
-        intrBoss,
-        intrBoss.shield,
-        intrBoss.maxHp,
-        intrEvs,
-      );
-      expect(triggered).toBe(true);
-      expect(Number.isFinite(intrBoss.y)).toBe(true);
-      expect(intrBoss.y).toBe(getBossEngageY(intrBoss));
-      expect(intrBoss.y).toBe(BOSS_ENGAGE_Y);
+        const expectedFloor = getBossEngageY(intrBoss);
+        const intrEvs: SimEvent[] = [];
+        const triggered = maybeTriggerTidebringerChargeInterrupt(
+          intrState,
+          intrBoss,
+          intrBoss.shield,
+          intrBoss.maxHp,
+          intrEvs,
+        );
+        expect(triggered).toBe(true);
+        expect(Number.isFinite(intrBoss.y)).toBe(true);
+        expect(intrBoss.y).toBe(expectedFloor);
+        if (badRadius === 999) {
+          expect(intrBoss.y).toBe((tideNumber === 20 ? 130 : 108) + 200);
+        } else {
+          expect(intrBoss.y).toBe(BOSS_ENGAGE_Y);
+        }
+      }
     }
   });
 
-  it('[Audit P1-2b] engine.ts applySafeKnockbackBatch floor delegates to getBossEngageY and prevents NaN boss.y when boss.radius is NaN', () => {
+  it('[Audit P1-2b] engine.ts applySafeKnockbackBatch / resolveKnockbackPlacement / spatial grid sanitize NaN/±Infinity/negative/huge radius on both Boss and non-Boss', () => {
+    const directKbRadii = [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      -50,
+      999,
+    ];
     for (const tideNumber of [5, 20]) {
-      const kbState = createSimState(9350 + tideNumber, {
+      for (const badRadius of directKbRadii) {
+        const kbState = createSimState(9350 + tideNumber, {
+          maxHp: 500,
+          enableUpgrades: false,
+          tideProvider: makeEmptyHoldProvider(),
+          turretSpec: {
+            ...DEFAULT_TURRET_SPEC,
+            damage: 10,
+            critChance: 0,
+            knockback: 260,
+            range: 0,
+          },
+        });
+        kbState.cardMods.counterSalvoShots = 1;
+        kbState.cardMods.counterSalvoDamageMult = 1;
+        const startY = badRadius === 999 ? 360 : 185;
+        const kbBoss = spawnAsherFromSpec(
+          kbState,
+          { ...makeWardenSpec(tideNumber), speed: 0 },
+          TURRET_X,
+          [],
+          startY,
+        );
+        kbBoss.entranceComplete = true;
+        kbBoss.phase1SummonTriggered = true;
+        kbBoss.kbResist = 0;
+        kbBoss.radius = badRadius;
+
+        // Spawn a single fodder breacher on the defense line to trigger counter-salvo knockback onto kbBoss
+        const breacher = spawnAsherFromSpec(
+          kbState,
+          { ...DEFAULT_ASHER_SPEC, maxHp: 50, speed: 60, contactDamage: 1 },
+          TURRET_X,
+          [],
+          DEFENSE_LINE_Y - 0.1,
+        );
+        expect(breacher.hp).toBeGreaterThan(0);
+
+        const expectedFloor = getBossEngageY(kbBoss);
+        const kbEvs = stepSim(kbState, IDLE_INPUT);
+        expect(kbEvs.some((e) => e.type === 'hit' && e.targetId === kbBoss.id)).toBe(true);
+        expect(Number.isFinite(kbBoss.y)).toBe(true);
+        expect(Number.isFinite(kbBoss.x)).toBe(true);
+        expect(kbBoss.y).toBe(expectedFloor);
+        if (badRadius === 999) {
+          expect(kbBoss.y).toBe((tideNumber === 20 ? 130 : 108) + 200);
+        } else {
+          expect(kbBoss.y).toBe(BOSS_ENGAGE_Y);
+        }
+      }
+    }
+
+    // Non-Boss abnormal radii (NaN / +Infinity / -50 / 999) through applySafeKnockbackBatch + resolveKnockbackPlacement + spatial grid
+    for (const badRadius of directKbRadii) {
+      const nonBossState = createSimState(9390, {
         maxHp: 500,
         enableUpgrades: false,
         tideProvider: makeEmptyHoldProvider(),
@@ -5080,36 +5161,98 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
           range: 0,
         },
       });
-      kbState.cardMods.counterSalvoShots = 1;
-      kbState.cardMods.counterSalvoDamageMult = 1;
-      const kbBoss = spawnAsherFromSpec(
-        kbState,
-        { ...makeWardenSpec(tideNumber), speed: 0 },
+      nonBossState.cardMods.counterSalvoShots = 1;
+      nonBossState.cardMods.counterSalvoDamageMult = 1;
+      const startY = badRadius === 999 ? 360 : 185;
+      const victim = spawnAsherFromSpec(
+        nonBossState,
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0, kbResist: 0 },
         TURRET_X,
         [],
-        185,
+        startY,
       );
-      kbBoss.entranceComplete = true;
-      kbBoss.phase1SummonTriggered = true;
-      kbBoss.kbResist = 0;
-      kbBoss.radius = Number.NaN;
+      victim.radius = badRadius;
+      // Add a settled bystander at the landing row to exercise buildKnockbackSpatialGrid + resolveKnockbackPlacement
+      const settled = spawnAsherFromSpec(
+        nonBossState,
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0, kbResist: 1 },
+        TURRET_X,
+        [],
+        badRadius === 999 ? TOP_ENGAGE_Y + 200 : TOP_ENGAGE_Y,
+      );
+      expect(settled.hp).toBeGreaterThan(0);
 
-      // Spawn a single fodder breacher on the defense line to trigger counter-salvo knockback onto kbBoss
-      const breacher = spawnAsherFromSpec(
-        kbState,
+      spawnAsherFromSpec(
+        nonBossState,
         { ...DEFAULT_ASHER_SPEC, maxHp: 50, speed: 60, contactDamage: 1 },
         TURRET_X,
         [],
         DEFENSE_LINE_Y - 0.1,
       );
-      expect(breacher.hp).toBeGreaterThan(0);
 
-      const kbEvs = stepSim(kbState, IDLE_INPUT);
-      expect(kbEvs.some((e) => e.type === 'hit' && e.targetId === kbBoss.id)).toBe(true);
-      expect(Number.isFinite(kbBoss.y)).toBe(true);
-      expect(Number.isFinite(kbBoss.x)).toBe(true);
-      expect(kbBoss.y).toBe(getBossEngageY(kbBoss));
-      expect(kbBoss.y).toBe(BOSS_ENGAGE_Y);
+      const evs = stepSim(nonBossState, IDLE_INPUT);
+      expect(evs.some((e) => e.type === 'hit' && e.targetId === victim.id)).toBe(true);
+      expect(Number.isFinite(victim.x)).toBe(true);
+      expect(Number.isFinite(victim.y)).toBe(true);
+      const expectedMinY = TOP_ENGAGE_Y + (badRadius === 999 ? 200 : 0);
+      expect(victim.y).toBeGreaterThanOrEqual(expectedMinY);
+      expect(victim.y).toBeLessThanOrEqual(startY);
+    }
+
+    // Settled unit with -Infinity / +Infinity / NaN / 999 radius in buildKnockbackSpatialGrid never corrupts neighbor knockback placement
+    for (const settledBadRadius of [
+      Number.NEGATIVE_INFINITY,
+      Number.POSITIVE_INFINITY,
+      Number.NaN,
+      -50,
+      999,
+    ]) {
+      const gridState = createSimState(9395, {
+        maxHp: 500,
+        enableUpgrades: false,
+        tideProvider: makeEmptyHoldProvider(),
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          damage: 10,
+          critChance: 0,
+          knockback: 180,
+          range: 0,
+        },
+      });
+      gridState.cardMods.counterSalvoShots = 1;
+      gridState.cardMods.counterSalvoDamageMult = 1;
+      const badSettled = spawnAsherFromSpec(
+        gridState,
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0, kbResist: 1 },
+        TURRET_X,
+        [],
+        200,
+      );
+      badSettled.radius = settledBadRadius;
+      const healthyTarget = spawnAsherFromSpec(
+        gridState,
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0, kbResist: 0 },
+        TURRET_X,
+        [],
+        350,
+      );
+      spawnAsherFromSpec(
+        gridState,
+        { ...DEFAULT_ASHER_SPEC, maxHp: 50, speed: 60, contactDamage: 1 },
+        TURRET_X,
+        [],
+        DEFENSE_LINE_Y - 0.1,
+      );
+
+      const evs = stepSim(gridState, IDLE_INPUT);
+      expect(evs.some((e) => e.type === 'hit' && e.targetId === healthyTarget.id)).toBe(true);
+      expect(Number.isFinite(healthyTarget.x)).toBe(true);
+      expect(Number.isFinite(healthyTarget.y)).toBe(true);
+      expect(healthyTarget.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + healthyTarget.radius);
+      expect(healthyTarget.y).toBeLessThanOrEqual(350);
+      if (settledBadRadius !== Number.POSITIVE_INFINITY && settledBadRadius !== 999) {
+        expect(healthyTarget.y).toBeLessThan(350);
+      }
     }
   });
 });

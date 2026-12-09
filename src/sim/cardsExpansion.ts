@@ -3656,6 +3656,9 @@ function handlePainShackleMainHit(
     return;
   }
 
+  const safeImpactX = Number.isFinite(impactX) ? impactX : target.x;
+  const safeImpactY = Number.isFinite(impactY) ? impactY : target.y;
+
   const linkTimeout = Math.max(1, Math.trunc(em.shackleLinkTimeoutTicks ?? 150));
   const linkMaxDistPx =
     sanitizeFinite(em.shackleLinkMaxDistRoadUnits ?? 210, 210, 1, 10_000) * ROAD_TO_WORLD_SCALE;
@@ -3674,8 +3677,8 @@ function handlePainShackleMainHit(
     ) {
       const prevAsher = findLiveAsherById(state, prevId);
       if (prevAsher !== null && isAsherEngageable(prevAsher, state.tick)) {
-        const dx = impactX - prevAsher.x;
-        const dy = impactY - prevAsher.y;
+        const dx = safeImpactX - prevAsher.x;
+        const dy = safeImpactY - prevAsher.y;
         if (dx * dx + dy * dy <= linkMaxDistPx * linkMaxDistPx + 1e-9) {
           const shackles = getOrInitPainShackles(state);
           let existing: PainShackleLink | null = null;
@@ -3827,8 +3830,8 @@ function handlePainShackleMainHit(
         sourceLastSend !== undefined &&
         sourceLastSend >= 0 &&
         state.tick - sourceLastSend < PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS;
-      const sourceX = impactX;
-      const sourceY = impactY;
+      const sourceX = safeImpactX;
+      const sourceY = safeImpactY;
       for (let i = 0; i < shacklePartnerIdsScratch.length; i += 1) {
         if (sourceOnCooldown) {
           break;
@@ -4108,6 +4111,9 @@ export function onMainHitAsherExpansion(
     return;
   }
 
+  const safeImpactX = Number.isFinite(impactX) ? impactX : asher.x;
+  const safeImpactY = Number.isFinite(impactY) ? impactY : asher.y;
+
   // #55 路肩自律哨炮: track priority target hit by main turret
   if (em.hasShoulderAutocannon === true) {
     em.lastMainHitAsherId = asher.id;
@@ -4209,8 +4215,8 @@ export function onMainHitAsherExpansion(
         const preCritTriggerDmg = ownTaxMult < 1 ? rawPreCrit / ownTaxMult : rawPreCrit;
         triggerArcConductorChain(
           state,
-          impactX,
-          impactY,
+          safeImpactX,
+          safeImpactY,
           asher,
           preCritTriggerDmg,
           events,
@@ -4229,7 +4235,7 @@ export function onMainHitAsherExpansion(
 
   // #37 焦域油气爆: main non-ricochet direct/blade hit on asher inside armed BurnZone triggers fuel-air detonation
   if (em.hasScorchFuelAir === true && isLinearOrBlade && !isRicochetShot) {
-    triggerFuelAirForCircleOverlap(state, impactX, impactY, asher.radius, events, callbacks);
+    triggerFuelAirForCircleOverlap(state, safeImpactX, safeImpactY, asher.radius, events, callbacks);
   }
 
   // #43 痛觉铁链: main non-ricochet direct/blade hit forms/refreshes shackles and propagates 50% (25% vs boss) pre-crit direct damage
@@ -4241,8 +4247,8 @@ export function onMainHitAsherExpansion(
       isCrit,
       events,
       callbacks,
-      impactX,
-      impactY,
+      safeImpactX,
+      safeImpactY,
     );
   }
 }

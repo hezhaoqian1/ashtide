@@ -1137,6 +1137,95 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
     expect(returnSentinel.y).toBeLessThan(sentinelYBeforeReturn);
   });
 
+  it('[R2-P1-5] preserves knockback on tidereel returning_blade return-phase #05 ricochet child projectiles and displaces ricochet target', () => {
+    const sim = createSimState(807, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.tidereel),
+      enableUpgrades: false,
+      tideProvider: createQuietTideProvider(),
+    });
+    sim.cardMods.ricochetBounces = 1;
+    sim.cardMods.ricochetSearchRadius = 120;
+    sim.cardMods.ricochetBouncedDamageMult = 0.86;
+    const nativeKnockback = sim.turret.spec.knockback ?? 0;
+    expect(nativeKnockback).toBeGreaterThan(0);
+
+    const setupEvents: SimEvent[] = [];
+    const targetA = spawnAsherFromSpec(
+      sim,
+      makeTargetSpec({ id: 'ret_ric_a', maxHp: 5000, speed: 0, radius: 22, kbResist: 0 }),
+      270,
+      setupEvents,
+      500,
+    );
+    const targetB = spawnAsherFromSpec(
+      sim,
+      makeTargetSpec({ id: 'ret_ric_b', maxHp: 5000, speed: 0, radius: 22, kbResist: 0 }),
+      340,
+      setupEvents,
+      500,
+    );
+    const targetBStartY = targetB.y;
+
+    const chordY = sim.turret.y - 440;
+    const prevProg = Math.max(0, (465 - 440) / chordY);
+    sim.projectiles.push({
+      id: 9010,
+      weaponId: 'tidereel',
+      delivery: 'returning_blade',
+      x: 270,
+      y: 465,
+      prevX: 270,
+      prevY: 465,
+      vx: 0,
+      vy: 1200,
+      radius: 10,
+      blastRadius: 0,
+      damage: 40,
+      baseDamage: 40,
+      isCrit: false,
+      pierceLeft: 1,
+      piercedCount: 0,
+      bouncesLeft: 1,
+      bouncedCount: 0,
+      armorShredBonus: 0,
+      knockback: nativeKnockback,
+      hitIds: [],
+      lifeTicks: 15,
+      targetX: 270,
+      targetY: 440,
+      bladePhase: 'return',
+      returnStartX: 270,
+      returnStartY: 440,
+      returnProgress: prevProg,
+      returnTotalTicks: 8,
+      returnFlankSign: 1,
+    });
+
+    // Tick 1: return blade strikes targetA and spawns #05 ricochet childProj aiming at targetB
+    const tick1Evs = stepSim(sim, { aimX: 270, aimY: 400, holdFire: false, throttleTier: 0 });
+    expect(tick1Evs.some((e) => e.type === 'hit' && e.targetId === targetA.id)).toBe(true);
+    const childProj = sim.projectiles.find(
+      (p) => p.isRicochetShot === true && p.ricochetTargetId === targetB.id,
+    );
+    expect(childProj, 'precondition: return blade spawned #05 ricochet childProj').toBeDefined();
+    expect(
+      childProj!.knockback,
+      '[R2-P1-5] return-phase ricochet childProj must inherit blade knockback',
+    ).toBe(nativeKnockback);
+
+    // Step until childProj impacts targetB and verify real knockback displacement
+    let targetBHit = false;
+    for (let t = 0; t < 20 && !targetBHit; t += 1) {
+      const evs = stepSim(sim, { aimX: 270, aimY: 400, holdFire: false, throttleTier: 0 });
+      if (evs.some((e) => e.type === 'hit' && e.targetId === targetB.id)) {
+        targetBHit = true;
+      }
+    }
+    expect(targetBHit).toBe(true);
+    expect(targetB.hp).toBeLessThan(targetB.maxHp);
+    expect(targetB.y).toBeLessThan(targetBStartY);
+  });
+
   it('prevents overlapping cinderlob BurnZones from stacking DPS and bounds dense-horde knockback shifts inside road', () => {
     // Part A: Overlapping BurnZones never stack DPS (only highest DPS applies).
     const burnSim = createSimState(808, {

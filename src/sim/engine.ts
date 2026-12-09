@@ -2835,8 +2835,9 @@ function buildKnockbackSpatialGrid(
   let maxRadius = 0;
   for (let i = settledCount - 1; i >= 0; i -= 1) {
     const other = settled[i]!;
-    if (other.radius > maxRadius) {
-      maxRadius = other.radius;
+    const safeRadius = sanitizeFinite(other.radius, 0, 0, 200);
+    if (safeRadius > maxRadius) {
+      maxRadius = safeRadius;
     }
     const cell = gridCellY(other.y) * GRID_COLS + gridCellX(other.x);
     kbGridNext[i] = kbGridHead[cell]!;
@@ -2853,7 +2854,8 @@ function insertKnockbackSpatialGrid(
   const cell = gridCellY(asher.y) * GRID_COLS + gridCellX(asher.x);
   kbGridNext[idx] = kbGridHead[cell]!;
   kbGridHead[cell] = idx;
-  return asher.radius > maxSettledRadius ? asher.radius : maxSettledRadius;
+  const safeRadius = sanitizeFinite(asher.radius, 0, 0, 200);
+  return safeRadius > maxSettledRadius ? safeRadius : maxSettledRadius;
 }
 
 function hasOverlapWithGrid(
@@ -3220,28 +3222,29 @@ function resolveKnockbackPlacement(
   desiredX?: number,
   clampBehindWallEdge = false,
 ): { readonly x: number; readonly y: number } {
-  const minX = world.roadLeft + asher.radius;
-  const maxX = world.roadRight - asher.radius;
-  const originX = clampRoadX(asher.x, asher.radius, world.roadLeft, world.roadRight);
-  const maxLatShift = Math.min(MAX_KNOCKBACK_LATERAL_SHIFT_PX, Math.max(40, asher.radius * 3.2));
+  const safeRadius = sanitizeFinite(asher.radius, 0, 0, 200);
+  const minX = world.roadLeft + safeRadius;
+  const maxX = world.roadRight - safeRadius;
+  const originX = clampRoadX(asher.x, safeRadius, world.roadLeft, world.roadRight);
+  const maxLatShift = Math.min(MAX_KNOCKBACK_LATERAL_SHIFT_PX, Math.max(40, safeRadius * 3.2));
   const boundedMinX = Math.max(minX, originX - maxLatShift);
   const boundedMaxX = Math.min(maxX, originX + maxLatShift);
   const rawBaseX = desiredX !== undefined && Number.isFinite(desiredX) ? desiredX : originX;
   const clampedBaseX =
     boundedMinX <= boundedMaxX
       ? clamp(rawBaseX, boundedMinX, boundedMaxX)
-      : clampRoadX(rawBaseX, asher.radius, world.roadLeft, world.roadRight);
+      : clampRoadX(rawBaseX, safeRadius, world.roadLeft, world.roadRight);
   const wallEdgeCapY = asher.isBoss
     ? world.defenseLineY
     : clampBehindWallEdge
-      ? world.defenseLineY - asher.radius
+      ? world.defenseLineY - safeRadius
       : world.defenseLineY - 0.5;
   const clampedTargetY = Math.min(targetY, wallEdgeCapY);
   if (
     !hasOverlapWithGrid(
       clampedBaseX,
       clampedTargetY,
-      asher.radius,
+      safeRadius,
       settled,
       maxSettledRadius,
       settledCount,
@@ -3252,7 +3255,7 @@ function resolveKnockbackPlacement(
     return kbPlacedScratch;
   }
 
-  const minY = Math.min(clampedTargetY, TOP_ENGAGE_Y + asher.radius);
+  const minY = Math.min(clampedTargetY, TOP_ENGAGE_Y + safeRadius);
   const maxY = Math.max(minY, Math.min(originalY, wallEdgeCapY));
   const startY = clamp(clampedTargetY, minY, maxY);
   kbBandCacheScratch.cMinY = -1;
@@ -3262,7 +3265,7 @@ function resolveKnockbackPlacement(
   const lateralAtTarget = findBestLateralXGrid(
     clampedBaseX,
     startY,
-    asher.radius,
+    safeRadius,
     asher.id,
     settled,
     maxSettledRadius,
@@ -3279,7 +3282,7 @@ function resolveKnockbackPlacement(
     return kbPlacedScratch;
   }
 
-  const stepY = Math.max(4, Math.round(asher.radius * 0.3));
+  const stepY = Math.max(4, Math.round(safeRadius * 0.3));
   // Snap row scan to a canonical integer grid after testing exact startY so ALL live moving
   // ashers (with arbitrary fractional y) share identical kbBlockedRadiusHalfPx saturation slots.
   const alignedStartY = Math.ceil((startY + 0.5) / stepY) * stepY;
@@ -3287,7 +3290,7 @@ function resolveKnockbackPlacement(
     const candX = findBestLateralXGrid(
       clampedBaseX,
       candY,
-      asher.radius,
+      safeRadius,
       asher.id,
       settled,
       maxSettledRadius,
@@ -3309,7 +3312,7 @@ function resolveKnockbackPlacement(
     const candXAtMax = findBestLateralXGrid(
       clampedBaseX,
       maxY,
-      asher.radius,
+      safeRadius,
       asher.id,
       settled,
       maxSettledRadius,
@@ -3357,7 +3360,7 @@ function resolveKnockbackPlacement(
       const clearance = minClearanceToGridBounded(
         cx,
         cy,
-        asher.radius,
+        safeRadius,
         settled,
         maxSettledRadius,
         bestClearance - 1e-6,
@@ -3490,7 +3493,7 @@ function applySafeKnockbackBatch(
       kbPreYScratch[i] = baseY;
       const minKnockbackY = asher.isBoss
         ? getBossEngageY(asher)
-        : TOP_ENGAGE_Y + asher.radius;
+        : TOP_ENGAGE_Y + sanitizeFinite(asher.radius, 0, 0, 200);
       const targetY = Math.min(baseY, Math.max(minKnockbackY, baseY - entry.push));
       const placed = resolveKnockbackPlacement(
         asher,
@@ -6977,6 +6980,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                       : {}),
                     hitIds: childExcludeIds.slice(),
                     lifeTicks: 0,
+                    ...(proj.knockback !== undefined && proj.knockback > 0
+                      ? { knockback: proj.knockback }
+                      : {}),
                   };
                   spawnedRicochetsScratch[spawnedRicochetCount] = childProj;
                   spawnedRicochetCount += 1;

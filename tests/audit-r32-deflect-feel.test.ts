@@ -32,9 +32,11 @@ import {
   TOP_ENGAGE_Y,
   applyUpgradeCard,
   createSimState,
+  onMainHitAsherExpansion,
   stepSim,
   turretDefToSimSpec,
   type Asher,
+  type ExpansionDamageCallbacks,
   type Projectile,
   type SimEvent,
   type SimState,
@@ -7968,10 +7970,17 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
       // Boss (radius=38) stands at (270, 500) over armed BurnZone at (270, 558) with radius=30:
       //   pre-hit dist = 58 <= 38 + 30 = 68 (OVERLAPPING!)
       //   post-pushback dist at y=432.5 = 125.5 > 68 (MISSED without pre-hit snapshot!)
+      // Bystander at (302, 566) sits off the center-lane slug path yet inside the BurnZone's 1.45x fuel-air blast radius.
       const bossStartX = 270;
       const bossStartY = 500;
       const boss = makeIronspineLungeBoss(3200, bossStartX, bossStartY, { kbResist: 1 });
-      s.sim.ashers = [boss];
+      const bystander = {
+        ...makeSlagAegis(3201, 302, 566, 0, 400),
+        radius: 16,
+        armor: 0,
+        kbResist: 1,
+      };
+      s.sim.ashers = [boss, bystander];
       s.sim.burnZones = [
         {
           id: 9701,
@@ -8005,11 +8014,17 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
       expect(ciEv, 'precondition: main hit triggered Boss charge_interrupt').toBeDefined();
       expect(ciEv!.y).toBeCloseTo(bossStartY - 67.5, 4);
 
-      const fuelAirEv = evs.find((e) => e.type === 'fuel_air_blast');
+      const fuelAirEv = evs.find(
+        (e): e is Extract<SimEvent, { type: 'fuel_air_blast' }> => e.type === 'fuel_air_blast',
+      );
       expect(
         fuelAirEv,
         '#37 fuel_air_blast must trigger from pre-hit Boss overlap with armed BurnZone under its feet',
       ).toBeDefined();
+      expect(fuelAirEv!.hitCount, '#37 fuel_air_blast must deal real damage to bystander in BurnZone').toBeGreaterThan(0);
+      expect(bystander.hp, 'bystander inside BurnZone must take fuel-air blast damage').toBeLessThan(
+        bystander.maxHp,
+      );
       expect(s.sim.burnZones.length, 'detonated BurnZone must be consumed').toBe(0);
     });
 
@@ -8143,6 +8158,216 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         expect(Math.abs(shackleArc!.toX - partnerX)).toBeLessThanOrEqual(1e-6);
         expect(Math.abs(shackleArc!.toY - partnerY)).toBeLessThanOrEqual(1e-6);
         expect(partner.hp).toBeLessThan(partner.maxHp);
+      }
+    });
+
+    it('[Red-Team R1 P1-1] onMainHitAsherExpansion sanitizes omitted, NaN, +Infinity, and -Infinity impactX/impactY back to asher.x/asher.y for #42, #37, and #43', () => {
+      const testCases: ReadonlyArray<{
+        readonly label: string;
+        readonly omit?: boolean;
+        readonly impactX?: number;
+        readonly impactY?: number;
+      }> = [
+        { label: 'omitted (undefined)', omit: true },
+        { label: 'NaN', impactX: Number.NaN, impactY: Number.NaN },
+        { label: '+Infinity', impactX: Number.POSITIVE_INFINITY, impactY: Number.POSITIVE_INFINITY },
+        { label: '-Infinity', impactX: Number.NEGATIVE_INFINITY, impactY: Number.NEGATIVE_INFINITY },
+      ];
+
+      const makeCallbacks = (): ExpansionDamageCallbacks => ({
+        applyDamage(_state, target, params, events) {
+          target.hp = Math.max(0, target.hp - params.rawDamage);
+          events.push({
+            type: 'hit',
+            tick: _state.tick,
+            targetId: target.id,
+            x: params.hitX,
+            y: params.hitY,
+            damage: params.rawDamage,
+            shieldDamage: 0,
+            hpDamage: params.rawDamage,
+            armorMitigated: 0,
+            hardness: 0,
+            flashMs: 0,
+            isCrit: params.isCrit,
+            angle: params.angle,
+            piercedCount: params.piercedCount,
+          });
+        },
+      });
+
+      for (const tc of testCases) {
+        // Pass A: #42 conductor + #37 fuel-air + #43 shackle link formation
+        {
+          const { s } = createSceneHarness('ashrain');
+          s.sim.tide = 5;
+          expect(applyUpgradeCard(s.sim, 'ballistics-arc-conductor', ALL_UPGRADE_CARDS)).toBe(true);
+          expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+          expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
+          expect(applyUpgradeCard(s.sim, 'ballistics-pain-shackle', ALL_UPGRADE_CARDS)).toBe(true);
+          s.sim.expansionMods!.hasEmberDetonator = false;
+          s.sim.tick = 40;
+          s.sim.phase = 'combat';
+
+          const target = {
+            ...makeSlagAegis(3500, 270, 500, 0, 500),
+            armor: 0,
+            arcAnchorTicksLeft: 180,
+          };
+          const arcHop = {
+            ...makeSlagAegis(3501, 340, 500, 0, 500),
+            armor: 0,
+            arcAnchorTicksLeft: 180,
+          };
+          const prevShackle = {
+            ...makeSlagAegis(3502, 270, 590, 0, 500),
+            armor: 0,
+          };
+          s.sim.ashers = [target, arcHop, prevShackle];
+          s.sim.expansionMods!.lastShackleTargetId = prevShackle.id;
+          s.sim.expansionMods!.lastShackleHitTick = 39;
+          s.sim.burnZones = [
+            {
+              id: 9901,
+              x: 270,
+              y: 500,
+              radius: 30,
+              dps: 40,
+              remainingTicks: 120,
+              maxTicks: 180,
+              createdAtTick: 10,
+            },
+          ];
+
+          const events: SimEvent[] = [];
+          if (tc.omit) {
+            onMainHitAsherExpansion(
+              s.sim,
+              target,
+              true,
+              60,
+              0,
+              true,
+              events,
+              makeCallbacks(),
+            );
+          } else {
+            onMainHitAsherExpansion(
+              s.sim,
+              target,
+              true,
+              60,
+              0,
+              true,
+              events,
+              makeCallbacks(),
+              0,
+              false,
+              false,
+              false,
+              false,
+              undefined,
+              tc.impactX,
+              tc.impactY,
+            );
+          }
+
+          const conductorArc = events.find(
+            (e): e is Extract<SimEvent, { type: 'arc_chain' }> =>
+              e.type === 'arc_chain' && e.arcSource === 'conductor',
+          );
+          expect(conductorArc, `${tc.label}: #42 conductor arc must trigger`).toBeDefined();
+          expect(Number.isFinite(conductorArc!.fromX), `${tc.label}: #42 fromX finite`).toBe(true);
+          expect(Number.isFinite(conductorArc!.fromY), `${tc.label}: #42 fromY finite`).toBe(true);
+          expect(conductorArc!.fromX, `${tc.label}: #42 fromX falls back to asher.x`).toBe(target.x);
+          expect(conductorArc!.fromY, `${tc.label}: #42 fromY falls back to asher.y`).toBe(target.y);
+
+          const fuelAirEv = events.find(
+            (e): e is Extract<SimEvent, { type: 'fuel_air_blast' }> => e.type === 'fuel_air_blast',
+          );
+          expect(fuelAirEv, `${tc.label}: #37 fuel_air_blast must trigger`).toBeDefined();
+          expect(fuelAirEv!.hitCount, `${tc.label}: #37 fuel_air_blast hitCount > 0`).toBeGreaterThan(0);
+
+          const formed = (s.sim.painShackles ?? []).find(
+            (l) =>
+              (l.aId === prevShackle.id && l.bId === target.id) ||
+              (l.aId === target.id && l.bId === prevShackle.id),
+          );
+          expect(formed, `${tc.label}: #43 pain shackle link must form`).toBeDefined();
+        }
+
+        // Pass B: #43 existing shackle damage propagation keeps finite fromX/fromY === target.x/y
+        {
+          const { s } = createSceneHarness('ashrain');
+          s.sim.tide = 5;
+          expect(applyUpgradeCard(s.sim, 'ballistics-pain-shackle', ALL_UPGRADE_CARDS)).toBe(true);
+          s.sim.tick = 40;
+          s.sim.phase = 'combat';
+
+          const target = {
+            ...makeSlagAegis(3600, 270, 500, 0, 500),
+            armor: 0,
+          };
+          const partner = {
+            ...makeSlagAegis(3601, 350, 500, 0, 500),
+            armor: 0,
+          };
+          s.sim.ashers = [target, partner];
+          s.sim.painShackles = [
+            {
+              id: 9902,
+              aId: target.id,
+              bId: partner.id,
+              remainingTicks: 240,
+              maxTicks: 240,
+              cooldownTicksLeft: 0,
+            },
+          ];
+
+          const events: SimEvent[] = [];
+          if (tc.omit) {
+            onMainHitAsherExpansion(
+              s.sim,
+              target,
+              false,
+              60,
+              0,
+              true,
+              events,
+              makeCallbacks(),
+            );
+          } else {
+            onMainHitAsherExpansion(
+              s.sim,
+              target,
+              false,
+              60,
+              0,
+              true,
+              events,
+              makeCallbacks(),
+              0,
+              false,
+              false,
+              false,
+              false,
+              undefined,
+              tc.impactX,
+              tc.impactY,
+            );
+          }
+
+          const shackleArc = events.find(
+            (e): e is Extract<SimEvent, { type: 'arc_chain' }> =>
+              e.type === 'arc_chain' && e.arcSource === 'shackle',
+          );
+          expect(shackleArc, `${tc.label}: #43 shackle arc_chain must trigger`).toBeDefined();
+          expect(Number.isFinite(shackleArc!.fromX), `${tc.label}: #43 fromX finite`).toBe(true);
+          expect(Number.isFinite(shackleArc!.fromY), `${tc.label}: #43 fromY finite`).toBe(true);
+          expect(shackleArc!.fromX, `${tc.label}: #43 fromX falls back to asher.x`).toBe(target.x);
+          expect(shackleArc!.fromY, `${tc.label}: #43 fromY falls back to asher.y`).toBe(target.y);
+          expect(partner.hp, `${tc.label}: #43 partner took shackle damage`).toBeLessThan(partner.maxHp);
+        }
       }
     });
   });
