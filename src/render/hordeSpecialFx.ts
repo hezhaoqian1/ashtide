@@ -1101,21 +1101,37 @@ export class HordeSpecialFxController {
     this.rebuildEnrageView();
   }
 
-  update(dtMs: number, accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY): void {
+  /**
+   * Advances all 4 WCAG 2.1 SC 2.3.1 bright-flash refractory cooldowns using wall-clock dtMs,
+   * so cooldowns keep draining even when pools are empty or during hitstop freeze (zero GC).
+   */
+  tickBrightCooldowns(dtMs: number): void {
     const dt = sanitizeDtMs(dtMs);
-    if (dt > 0) {
-      if (this.spitBrightCdMs > 0) {
-        this.spitBrightCdMs = Math.max(0, this.spitBrightCdMs - dt);
-      }
-      if (this.splitBrightCdMs > 0) {
-        this.splitBrightCdMs = Math.max(0, this.splitBrightCdMs - dt);
-      }
-      if (this.volatileBrightCdMs > 0) {
-        this.volatileBrightCdMs = Math.max(0, this.volatileBrightCdMs - dt);
-      }
-      if (this.enrageBrightCdMs > 0) {
-        this.enrageBrightCdMs = Math.max(0, this.enrageBrightCdMs - dt);
-      }
+    if (dt <= 0) {
+      return;
+    }
+    if (this.spitBrightCdMs > 0) {
+      this.spitBrightCdMs = Math.max(0, this.spitBrightCdMs - dt);
+    }
+    if (this.splitBrightCdMs > 0) {
+      this.splitBrightCdMs = Math.max(0, this.splitBrightCdMs - dt);
+    }
+    if (this.volatileBrightCdMs > 0) {
+      this.volatileBrightCdMs = Math.max(0, this.volatileBrightCdMs - dt);
+    }
+    if (this.enrageBrightCdMs > 0) {
+      this.enrageBrightCdMs = Math.max(0, this.enrageBrightCdMs - dt);
+    }
+  }
+
+  update(
+    dtMs: number,
+    accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
+    tickCooldowns = true,
+  ): void {
+    const dt = sanitizeDtMs(dtMs);
+    if (tickCooldowns && dt > 0) {
+      this.tickBrightCooldowns(dt);
     }
 
     if (!this.isActive()) {

@@ -593,14 +593,17 @@ describe('R9 5-category audit regressions (R9-1 through R9-9)', () => {
     s.renderWorld(1);
 
     // All three flash-disabled telegraphs on fxGfx at peak (t=0) must pass >= 3.0:1 against #25282f asphalt
+    // (chainSweeps routes Canvas2D through highway-clipped fillThickLineFast -> fillStyle/fillPath)
     const blastLine = s.fxGfx.lines.find((l) => l.width === 2.2);
     const ringLine = s.fxGfx.lines.find((l) => l.width >= 4.0 && l.color !== 0x090b10);
-    const sweepLine = s.fxGfx.lines.find((l) => l.width === 3.2);
+    const sweepCue =
+      s.fxGfx.fills.find((f) => f.color === 0xb6c5d6 && f.alpha > 0) ??
+      s.fxGfx.lines.find((l) => l.width === 3.2);
     expect(blastLine).toBeDefined();
     expect(ringLine).toBeDefined();
-    expect(sweepLine).toBeDefined();
+    expect(sweepCue).toBeDefined();
     expect(contrastRatio(compositeHex(numToHex(blastLine!.color), '#25282f', blastLine!.alpha), '#25282f')).toBeGreaterThanOrEqual(3.0);
     expect(contrastRatio(compositeHex(numToHex(ringLine!.color), '#25282f', ringLine!.alpha), '#25282f')).toBeGreaterThanOrEqual(3.0);
-    expect(contrastRatio(compositeHex(numToHex(sweepLine!.color), '#25282f', sweepLine!.alpha), '#25282f')).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatio(compositeHex(numToHex(sweepCue!.color), '#25282f', sweepCue!.alpha), '#25282f')).toBeGreaterThanOrEqual(3.0);
   });
 });

@@ -14957,6 +14957,9 @@ export class AshtideScene extends Phaser.Scene {
       );
     }
     this.knockbackAfterimages.tickBrightCooldown(rawDtMs);
+    this.hordeSpecialFx.tickBrightCooldowns(rawDtMs);
+    this.ashlingShatterPool.tickBrightCooldown(rawDtMs);
+    this.ashlingAuraCollapsePool.tickBrightCooldown(rawDtMs);
     if (this.overheatMisfireCooldownMs > 0 && effDtMs > 0) {
       this.overheatMisfireCooldownMs = Math.max(0, this.overheatMisfireCooldownMs - effDtMs);
     }
@@ -15501,16 +15504,16 @@ export class AshtideScene extends Phaser.Scene {
     // Keep active hordeSpecialFx synced with [B] flash toggles even during hitstop freeze (effDtMs === 0)
     if (this.hordeSpecialFx.isActive()) {
       if (effDtMs > 0) {
-        this.hordeSpecialFx.update(effDtMs, this.accessibility);
+        this.hordeSpecialFx.update(effDtMs, this.accessibility, false);
       } else {
         this.hordeSpecialFx.syncAccessibility(this.accessibility);
       }
     }
     if (this.ashlingShatterPool.isActive() && effDtMs > 0) {
-      this.ashlingShatterPool.update(effDtMs);
+      this.ashlingShatterPool.update(effDtMs, false);
     }
     if (this.ashlingAuraCollapsePool.isActive() && effDtMs > 0) {
-      this.ashlingAuraCollapsePool.update(effDtMs);
+      this.ashlingAuraCollapsePool.update(effDtMs, false);
     }
     if (this.knockbackAfterimages.activeCount > 0 && effDtMs > 0) {
       this.knockbackAfterimages.update(effDtMs, false);
@@ -18223,7 +18226,21 @@ export class AshtideScene extends Phaser.Scene {
               ? 0.84 + (Math.max(0.96, sweep.ringAlpha) - 0.84) * flashIntensity
               : 0.74
             : 0.74 * 0.36) * fade;
-        if (typeof fx.fillTriangle === 'function') {
+        for (let p = 1; p < sweep.pointCount; p += 1) {
+          fillThickLineFast(
+            fx,
+            sweep.xs[p - 1] ?? sweep.x,
+            sweep.ys[p - 1] ?? sweep.y,
+            sweep.xs[p] ?? sweep.x,
+            sweep.ys[p] ?? sweep.y,
+            outerWidth,
+            outerColor,
+            outerAlpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+        }
+        if (sweepFlashVisible && flashIntensity > 0) {
+          const innerAlpha = 0.72 * flashIntensity * fade;
           for (let p = 1; p < sweep.pointCount; p += 1) {
             fillThickLineFast(
               fx,
@@ -18231,55 +18248,11 @@ export class AshtideScene extends Phaser.Scene {
               sweep.ys[p - 1] ?? sweep.y,
               sweep.xs[p] ?? sweep.x,
               sweep.ys[p] ?? sweep.y,
-              outerWidth,
-              outerColor,
-              outerAlpha,
+              1.2,
+              0xfef3c7,
+              innerAlpha,
               WORLD_HIGHWAY_CLIP_BOUNDS,
             );
-          }
-          if (sweepFlashVisible && flashIntensity > 0) {
-            const innerAlpha = 0.72 * flashIntensity * fade;
-            for (let p = 1; p < sweep.pointCount; p += 1) {
-              fillThickLineFast(
-                fx,
-                sweep.xs[p - 1] ?? sweep.x,
-                sweep.ys[p - 1] ?? sweep.y,
-                sweep.xs[p] ?? sweep.x,
-                sweep.ys[p] ?? sweep.y,
-                1.2,
-                0xfef3c7,
-                innerAlpha,
-                WORLD_HIGHWAY_CLIP_BOUNDS,
-              );
-            }
-          }
-        } else {
-          fx.lineStyle(outerWidth, outerColor, outerAlpha);
-          fx.beginPath();
-          for (let p = 0; p < sweep.pointCount; p += 1) {
-            const px = sweep.xs[p] ?? sweep.x;
-            const py = sweep.ys[p] ?? sweep.y;
-            if (p === 0) {
-              fx.moveTo(px, py);
-            } else {
-              fx.lineTo(px, py);
-            }
-          }
-          fx.strokePath();
-
-          if (sweepFlashVisible && flashIntensity > 0) {
-            fx.lineStyle(1.2, 0xfef3c7, 0.72 * flashIntensity * fade);
-            fx.beginPath();
-            for (let p = 0; p < sweep.pointCount; p += 1) {
-              const px = sweep.xs[p] ?? sweep.x;
-              const py = sweep.ys[p] ?? sweep.y;
-              if (p === 0) {
-                fx.moveTo(px, py);
-              } else {
-                fx.lineTo(px, py);
-              }
-            }
-            fx.strokePath();
           }
         }
       }

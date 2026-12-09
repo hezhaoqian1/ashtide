@@ -72,6 +72,11 @@ export const SHIELD_SHATTER_SHARD_COUNT = 4;
 export const SHIELD_SHATTER_LIFE_MS = 300;
 export const SHIELD_SHATTER_RING_LIFE_MS = 240;
 
+/** WCAG 2.1 SC 2.3.1 bright-flash refractory cooldown (>= 340 ms => <= 2.94 Hz < 3.0 Hz). */
+export const ASHLING_FX_BRIGHT_COOLDOWN_MS = 340;
+/** WCAG 2.1 SC 2.3.1 alpha attenuation on 340ms-throttled (!bright) slots (keeps blended ΔL < 0.09 over #25282f). */
+export const ASHLING_FX_THROTTLED_ALPHA_SCALE = 0.36;
+
 export const SHIELD_SHATTER_FLASH_EDGE_COLOR = 0x67e8f9;
 export const SHIELD_SHATTER_STEADY_EDGE_COLOR = 0x5ea3cc;
 export const SHIELD_SHATTER_DARK_STEEL_COLOR = 0x1e293b;
@@ -2385,6 +2390,7 @@ interface MutableShieldShard {
 
 interface MutableShieldShatterSlot {
   active: boolean;
+  bright: boolean;
   x: number;
   y: number;
   radius: number;
@@ -2415,6 +2421,7 @@ function createEmptyShard(): MutableShieldShard {
 function createEmptyShatterSlot(): MutableShieldShatterSlot {
   return {
     active: false,
+    bright: false,
     x: 0,
     y: 0,
     radius: 20,
@@ -2433,6 +2440,7 @@ export class AshlingShieldShatterPool {
   private readonly slots: MutableShieldShatterSlot[];
   private activeCount = 0;
   private spawnCounter = 0;
+  private brightCooldownMs = 0;
 
   public constructor() {
     this.slots = [];
@@ -2442,8 +2450,9 @@ export class AshlingShieldShatterPool {
   }
 
   public triggerShieldShatter(x: number, y: number, radius: number): void {
-    const safeX = Number.isFinite(x) ? x : 0;
-    const safeY = Number.isFinite(y) ? y : 0;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      return;
+    }
     const safeR = clamp(Number.isFinite(radius) ? radius : 20, 8, 60);
 
     let chosenIdx = 0;
@@ -2465,14 +2474,21 @@ export class AshlingShieldShatterPool {
       }
     }
 
+    let isBright = false;
+    if (this.brightCooldownMs <= 0) {
+      isBright = true;
+      this.brightCooldownMs = ASHLING_FX_BRIGHT_COOLDOWN_MS;
+    }
+
     const slot = this.slots[chosenIdx]!;
     if (!slot.active) {
       this.activeCount += 1;
     }
     this.spawnCounter += 1;
     slot.active = true;
-    slot.x = safeX;
-    slot.y = safeY;
+    slot.bright = isBright;
+    slot.x = x;
+    slot.y = y;
     slot.radius = safeR;
     slot.elapsedMs = 0;
     slot.spawnSeq = this.spawnCounter;
@@ -2487,8 +2503,23 @@ export class AshlingShieldShatterPool {
     this.syncSlotKinematics(slot);
   }
 
-  public update(effDtMs: number): void {
+  /**
+   * Advances only the WCAG 2.1 SC 2.3.1 bright-flash refractory timer using wall-clock dtMs,
+   * so cooldown keeps draining even during hitstop freeze or when zero slots are active.
+   */
+  public tickBrightCooldown(dtMs: number): void {
+    const dt = sanitizeDtMs(dtMs);
+    if (dt <= 0 || this.brightCooldownMs <= 0) {
+      return;
+    }
+    this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
+  }
+
+  public update(effDtMs: number, tickCooldown = true): void {
     const dt = sanitizeDtMs(effDtMs);
+    if (tickCooldown && dt > 0 && this.brightCooldownMs > 0) {
+      this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
+    }
     let live = 0;
 
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
@@ -2499,6 +2530,7 @@ export class AshlingShieldShatterPool {
       slot.elapsedMs += dt;
       if (slot.elapsedMs >= SHIELD_SHATTER_LIFE_MS) {
         slot.active = false;
+        slot.bright = false;
         continue;
       }
       this.syncSlotKinematics(slot);
@@ -2520,12 +2552,14 @@ export class AshlingShieldShatterPool {
       return;
     }
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-    const edgeColor =
+    const brightEdgeColor =
       effFlash > 0
         ? lerpColorHex(SHIELD_SHATTER_STEADY_EDGE_COLOR, SHIELD_SHATTER_FLASH_EDGE_COLOR, effFlash)
         : SHIELD_SHATTER_STEADY_EDGE_COLOR;
-    const ringPeakAlpha = 0.78 + 0.18 * effFlash;
-    const edgePeakAlpha = 0.84 + 0.12 * effFlash;
+    const brightRingPeakAlpha = 0.78 + 0.18 * effFlash;
+    const brightEdgePeakAlpha = 0.84 + 0.12 * effFlash;
+    const throttledRingPeakAlpha = 0.78 * ASHLING_FX_THROTTLED_ALPHA_SCALE;
+    const throttledEdgePeakAlpha = 0.84 * ASHLING_FX_THROTTLED_ALPHA_SCALE;
 
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
@@ -2533,11 +2567,16 @@ export class AshlingShieldShatterPool {
         continue;
       }
 
+      const slotEdgeColor = slot.bright ? brightEdgeColor : SHIELD_SHATTER_STEADY_EDGE_COLOR;
+      const slotRingPeakAlpha = slot.bright ? brightRingPeakAlpha : throttledRingPeakAlpha;
+      const slotEdgePeakAlpha = slot.bright ? brightEdgePeakAlpha : throttledEdgePeakAlpha;
+      const throttleScale = slot.bright ? 1 : ASHLING_FX_THROTTLED_ALPHA_SCALE;
+
       // 1. Crisp shield-shatter impact ring (<= 240ms)
       if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
         const ringT = clamp01(slot.elapsedMs / SHIELD_SHATTER_RING_LIFE_MS);
         const ringFade = Math.pow(1 - ringT, 1.15);
-        const ringAlpha = ringPeakAlpha * ringFade;
+        const ringAlpha = slotRingPeakAlpha * ringFade;
         if (ringAlpha > 0.02) {
           drawRingFast(
             g,
@@ -2546,7 +2585,7 @@ export class AshlingShieldShatterPool {
             slot.ringRadius,
             SHATTER_RING_UNIT_16,
             2.6 - 0.8 * ringT,
-            edgeColor,
+            slotEdgeColor,
             ringAlpha,
             clipBounds,
           );
@@ -2560,8 +2599,8 @@ export class AshlingShieldShatterPool {
       if (shardFade <= 0.02) {
         continue;
       }
-      const steelAlpha = 0.92 * shardFade;
-      const edgeAlpha = edgePeakAlpha * shardFade;
+      const steelAlpha = 0.92 * shardFade * throttleScale;
+      const edgeAlpha = slotEdgePeakAlpha * shardFade;
 
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
@@ -2618,7 +2657,7 @@ export class AshlingShieldShatterPool {
       }
 
       // Pass 3: all 4 high-contrast cyan / steady-cyan outer bevel strips
-      g.fillStyle(edgeColor, edgeAlpha);
+      g.fillStyle(slotEdgeColor, edgeAlpha);
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
         const cos = SHARD_TRIG_SCRATCH[s * 2]!;
@@ -2648,9 +2687,11 @@ export class AshlingShieldShatterPool {
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       slot.active = false;
+      slot.bright = false;
       slot.elapsedMs = 0;
     }
     this.activeCount = 0;
+    this.brightCooldownMs = 0;
   }
 
   public getActiveCount(): number {
@@ -2659,6 +2700,10 @@ export class AshlingShieldShatterPool {
 
   public isActive(): boolean {
     return this.activeCount > 0;
+  }
+
+  public hasActiveBrightCooldown(): boolean {
+    return this.brightCooldownMs > 0;
   }
 
   private syncSlotKinematics(slot: MutableShieldShatterSlot): void {
@@ -3025,6 +3070,7 @@ export function drawAshWarderDetailOverlay(
 
 interface MutableAuraCollapseSlot {
   active: boolean;
+  bright: boolean;
   x: number;
   y: number;
   auraRadius: number;
@@ -3038,6 +3084,7 @@ interface MutableAuraCollapseSlot {
 function createEmptyAuraCollapseSlot(): MutableAuraCollapseSlot {
   return {
     active: false,
+    bright: false,
     x: 0,
     y: 0,
     auraRadius: 101.25,
@@ -3058,6 +3105,7 @@ export class AshlingAuraCollapsePool {
   private readonly slots: MutableAuraCollapseSlot[];
   private activeCount = 0;
   private spawnCounter = 0;
+  private brightCooldownMs = 0;
 
   public constructor() {
     this.slots = [];
@@ -3096,12 +3144,19 @@ export class AshlingAuraCollapsePool {
       }
     }
 
+    let isBright = false;
+    if (this.brightCooldownMs <= 0) {
+      isBright = true;
+      this.brightCooldownMs = ASHLING_FX_BRIGHT_COOLDOWN_MS;
+    }
+
     const slot = this.slots[chosenIdx]!;
     if (!slot.active) {
       this.activeCount += 1;
     }
     this.spawnCounter += 1;
     slot.active = true;
+    slot.bright = isBright;
     slot.x = x;
     slot.y = y;
     slot.auraRadius = safeR;
@@ -3110,8 +3165,23 @@ export class AshlingAuraCollapsePool {
     this.syncSlotKinematics(slot);
   }
 
-  public update(effDtMs: number): void {
+  /**
+   * Advances only the WCAG 2.1 SC 2.3.1 bright-flash refractory timer using wall-clock dtMs,
+   * so cooldown keeps draining even during hitstop freeze or when zero slots are active.
+   */
+  public tickBrightCooldown(dtMs: number): void {
+    const dt = sanitizeDtMs(dtMs);
+    if (dt <= 0 || this.brightCooldownMs <= 0) {
+      return;
+    }
+    this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
+  }
+
+  public update(effDtMs: number, tickCooldown = true): void {
     const dt = sanitizeDtMs(effDtMs);
+    if (tickCooldown && dt > 0 && this.brightCooldownMs > 0) {
+      this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
+    }
     let live = 0;
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
@@ -3121,6 +3191,7 @@ export class AshlingAuraCollapsePool {
       slot.elapsedMs += dt;
       if (slot.elapsedMs >= AURA_COLLAPSE_LIFE_MS) {
         slot.active = false;
+        slot.bright = false;
         continue;
       }
       this.syncSlotKinematics(slot);
@@ -3143,16 +3214,18 @@ export class AshlingAuraCollapsePool {
     }
 
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-    const ringColor =
+    const brightRingColor =
       effFlash > 0
         ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, effFlash)
         : ASH_WARDER_STEADY_TEAL_HEX;
-    const shardColor =
+    const brightShardColor =
       effFlash > 0
         ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, effFlash)
         : ASH_WARDER_STEADY_CREST_HEX;
-    const ringPeakAlpha = 0.88 + 0.08 * effFlash;
-    const shardPeakAlpha = 0.8 + 0.16 * effFlash;
+    const brightRingPeakAlpha = 0.88 + 0.08 * effFlash;
+    const brightShardPeakAlpha = 0.8 + 0.16 * effFlash;
+    const throttledRingPeakAlpha = 0.88 * ASHLING_FX_THROTTLED_ALPHA_SCALE;
+    const throttledShardPeakAlpha = 0.8 * ASHLING_FX_THROTTLED_ALPHA_SCALE;
 
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
@@ -3165,6 +3238,11 @@ export class AshlingAuraCollapsePool {
         continue;
       }
 
+      const slotRingColor = slot.bright ? brightRingColor : ASH_WARDER_STEADY_TEAL_HEX;
+      const slotShardColor = slot.bright ? brightShardColor : ASH_WARDER_STEADY_CREST_HEX;
+      const slotRingPeakAlpha = slot.bright ? brightRingPeakAlpha : throttledRingPeakAlpha;
+      const slotShardPeakAlpha = slot.bright ? brightShardPeakAlpha : throttledShardPeakAlpha;
+
       // 1. Inward-collapsing 6-sided hex ring (1.0 -> 0.25 auraRadius)
       drawRingFast(
         g,
@@ -3173,15 +3251,15 @@ export class AshlingAuraCollapsePool {
         slot.ringRadius,
         HEX_UNIT_6,
         2.8 - 1.0 * lifeT,
-        ringColor,
-        ringPeakAlpha * fade,
+        slotRingColor,
+        slotRingPeakAlpha * fade,
         clipBounds,
       );
 
       // 2. Six inward-collapsing vertex diamond shards along HEX_UNIT_6 (single batched fillStyle)
       const radialLen = slot.shardHalfSize * 1.45;
       const perpHalf = slot.shardHalfSize * 0.62;
-      g.fillStyle(shardColor, shardPeakAlpha * fade);
+      g.fillStyle(slotShardColor, slotShardPeakAlpha * fade);
       for (let k = 0; k < 6; k += 1) {
         const ux = HEX_UNIT_6[k * 2]!;
         const uy = HEX_UNIT_6[k * 2 + 1]!;
@@ -3209,9 +3287,11 @@ export class AshlingAuraCollapsePool {
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       slot.active = false;
+      slot.bright = false;
       slot.elapsedMs = 0;
     }
     this.activeCount = 0;
+    this.brightCooldownMs = 0;
   }
 
   public getActiveCount(): number {
@@ -3220,6 +3300,10 @@ export class AshlingAuraCollapsePool {
 
   public isActive(): boolean {
     return this.activeCount > 0;
+  }
+
+  public hasActiveBrightCooldown(): boolean {
+    return this.brightCooldownMs > 0;
   }
 
   private syncSlotKinematics(slot: MutableAuraCollapseSlot): void {
