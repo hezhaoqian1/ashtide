@@ -290,7 +290,9 @@ let packedBoundSlotSY = new Float64Array(1024);
 let packedBoundSlotSR = new Float64Array(1024);
 let packedBoundSlotEffMaxX = new Float64Array(1024);
 let packedBoundSlotOuterBossIdx = new Int32Array(1024);
+let packedMoverOnlySlotGen = new Int32Array(1024);
 let packedMoverOnlySlotVal = new Float64Array(1024);
+let outerStopMoverSlotGen = new Int32Array(1024);
 let outerStopMoverSlotEffX = new Float64Array(1024);
 let outerStopMoverSlotWidth = new Float64Array(1024);
 let movingBossCount = 0;
@@ -302,8 +304,6 @@ let statIndexMinY = 0;
 let statIndexMaxY = 0;
 let packedBoundCacheGen = 0;
 let packedMoverOnlyGen = 0;
-let packedMoverAllReadyGen = 0;
-let outerStopMoverAllReadyGen = 0;
 let cachedOuterBandGen = 0;
 let cachedOuterBandSY = Number.NaN;
 let cachedOuterBandSR = Number.NaN;
@@ -969,13 +969,13 @@ function ensureGridCapacity(size: number): void {
   packedBoundSlotSR = new Float64Array(cap2);
   packedBoundSlotEffMaxX = new Float64Array(cap2);
   packedBoundSlotOuterBossIdx = new Int32Array(cap2);
+  packedMoverOnlySlotGen = new Int32Array(cap2);
   packedMoverOnlySlotVal = new Float64Array(cap2);
+  outerStopMoverSlotGen = new Int32Array(cap2);
   outerStopMoverSlotEffX = new Float64Array(cap2);
   outerStopMoverSlotWidth = new Float64Array(cap2);
   packedBoundCacheGen = 0;
   packedMoverOnlyGen = 0;
-  packedMoverAllReadyGen = 0;
-  outerStopMoverAllReadyGen = 0;
   cachedOuterBandGen = 0;
 }
 
@@ -1031,136 +1031,111 @@ function bumpPackedBoundCacheGen(): void {
 function bumpPackedMoverOnlyGen(): void {
   packedMoverOnlyGen += 1;
   if (packedMoverOnlyGen >= 0x70000000) {
+    packedMoverOnlySlotGen.fill(0);
+    outerStopMoverSlotGen.fill(0);
     packedMoverOnlyGen = 1;
   }
-  packedMoverAllReadyGen = 0;
-  outerStopMoverAllReadyGen = 0;
   cachedOuterBandGen = 0;
 }
 
-function ensurePackedMoverOnlyCache(): void {
-  if (packedMoverAllReadyGen === packedMoverOnlyGen) {
-    return;
+function ensurePackedMoverOnlySlot(mi: number, dir: number, slot: number): number {
+  if (packedMoverOnlySlotGen[slot] === packedMoverOnlyGen) {
+    return packedMoverOnlySlotVal[slot]!;
   }
-  const n = movingNonBossCount;
-  for (let a = 0; a < n; a += 1) {
-    const mi = nonBossMovingIdxScratch[a]!;
-    const slot0 = mi << 1;
-    packedMoverOnlySlotVal[slot0] = 0;
-    packedMoverOnlySlotVal[slot0 | 1] = 0;
-  }
-  for (let a = 0; a < n; a += 1) {
-    const mi = nonBossMovingIdxScratch[a]!;
-    const xA = mXScratch[mi]!;
-    const yA = mYScratch[mi]!;
-    const rA = mRScratch[mi]!;
-    const wA = mW72Scratch[mi]!;
-    const slotA0 = mi << 1;
-    const slotA1 = slotA0 | 1;
-    let leftA = packedMoverOnlySlotVal[slotA0]!;
-    let rightA = packedMoverOnlySlotVal[slotA1]!;
-    for (let b = a + 1; b < n; b += 1) {
-      const oi = nonBossMovingIdxScratch[b]!;
-      const rB = mRScratch[oi]!;
-      const sumR = rA + rB;
-      if (sumR <= 0) {
-        continue;
-      }
-      const dy = mYScratch[oi]! - yA;
-      if (dy >= sumR || dy <= -sumR) {
-        continue;
-      }
-      const dx = mXScratch[oi]! - xA;
-      if (dx > 1e-6) {
-        rightA += mW72Scratch[oi]!;
-        packedMoverOnlySlotVal[oi << 1] = packedMoverOnlySlotVal[oi << 1]! + wA;
-      } else if (dx < -1e-6) {
-        leftA += mW72Scratch[oi]!;
-        packedMoverOnlySlotVal[(oi << 1) | 1] = packedMoverOnlySlotVal[(oi << 1) | 1]! + wA;
-      }
+  const mX = mXScratch[mi]!;
+  const mY = mYScratch[mi]!;
+  const mR = mRScratch[mi]!;
+  const omMaxR = (mR > 0 ? mR : 0) + movingNonBossMaxR;
+  const oCount = collectSortedYBands(
+    movingYBandHead,
+    movingYBandNext,
+    yBandIdx(mY - omMaxR - 1e-9),
+    yBandIdx(mY + omMaxR + 1e-9),
+    movingBandInnerScratch,
+  );
+  let leftSum = 0;
+  let rightSum = 0;
+  for (let obi = 0; obi < oCount; obi += 1) {
+    const oi = movingBandInnerScratch[obi]!;
+    if (oi === mi) {
+      continue;
     }
-    packedMoverOnlySlotVal[slotA0] = leftA;
-    packedMoverOnlySlotVal[slotA1] = rightA;
+    const omSumR = mR + mRScratch[oi]!;
+    if (omSumR <= 0) {
+      continue;
+    }
+    const dy = mYScratch[oi]! - mY;
+    if (dy >= omSumR || dy <= -omSumR) {
+      continue;
+    }
+    const dx = mXScratch[oi]! - mX;
+    if (dx > 1e-6) {
+      rightSum += mW72Scratch[oi]!;
+    } else if (dx < -1e-6) {
+      leftSum += mW72Scratch[oi]!;
+    }
   }
-  packedMoverAllReadyGen = packedMoverOnlyGen;
+  const slot0 = mi << 1;
+  const slot1 = slot0 | 1;
+  packedMoverOnlySlotVal[slot0] = leftSum;
+  packedMoverOnlySlotVal[slot1] = rightSum;
+  packedMoverOnlySlotGen[slot0] = packedMoverOnlyGen;
+  packedMoverOnlySlotGen[slot1] = packedMoverOnlyGen;
+  return dir > 0 ? rightSum : leftSum;
 }
 
-function ensureOuterStopMoverCache(roadLeft: number, roadRight: number): void {
-  if (outerStopMoverAllReadyGen === packedMoverOnlyGen) {
+function ensureOuterStopMoverSlot(
+  mi: number,
+  dir: number,
+  slot: number,
+  roadLeft: number,
+  roadRight: number,
+): void {
+  if (outerStopMoverSlotGen[slot] === packedMoverOnlyGen) {
     return;
   }
-  const n = movingNonBossCount;
-  for (let a = 0; a < n; a += 1) {
-    const mi = nonBossMovingIdxScratch[a]!;
-    const r = mRScratch[mi]!;
-    const slot0 = mi << 1;
-    outerStopMoverSlotEffX[slot0] = roadLeft + r;
-    outerStopMoverSlotEffX[slot0 | 1] = roadRight - r;
-    outerStopMoverSlotWidth[slot0] = 0;
-    outerStopMoverSlotWidth[slot0 | 1] = 0;
-  }
-  for (let a = 0; a < n; a += 1) {
-    const mi = nonBossMovingIdxScratch[a]!;
-    const xA = mXScratch[mi]!;
-    const yA = mYScratch[mi]!;
-    const rA = mRScratch[mi]!;
-    const wA = mW72Scratch[mi]!;
-    const slotA0 = mi << 1;
-    const slotA1 = slotA0 | 1;
-    let effLeftA = outerStopMoverSlotEffX[slotA0]!;
-    let effRightA = outerStopMoverSlotEffX[slotA1]!;
-    let widthLeftA = outerStopMoverSlotWidth[slotA0]!;
-    let widthRightA = outerStopMoverSlotWidth[slotA1]!;
-    for (let b = a + 1; b < n; b += 1) {
-      const oi = nonBossMovingIdxScratch[b]!;
-      const rB = mRScratch[oi]!;
-      const sumR = rA + rB;
-      if (sumR <= 0) {
-        continue;
-      }
-      const oReq = sumR * 0.72;
-      const dy = mYScratch[oi]! - yA;
-      if (dy >= oReq || dy <= -oReq) {
-        continue;
-      }
-      const xB = mXScratch[oi]!;
-      const dx = xB - xA;
-      if (dx > 1e-6) {
-        const oClearX = Math.sqrt(Math.max(0, oReq * oReq - dy * dy));
-        const ratio = oClearX / oReq;
-        const stopA = xB - oClearX;
-        if (stopA < effRightA) {
-          effRightA = stopA;
-        }
-        widthRightA += mW72Scratch[oi]! * ratio;
-        const slotB0 = oi << 1;
-        const stopB = xA + oClearX;
-        if (stopB > outerStopMoverSlotEffX[slotB0]!) {
-          outerStopMoverSlotEffX[slotB0] = stopB;
-        }
-        outerStopMoverSlotWidth[slotB0] = outerStopMoverSlotWidth[slotB0]! + wA * ratio;
-      } else if (dx < -1e-6) {
-        const oClearX = Math.sqrt(Math.max(0, oReq * oReq - dy * dy));
-        const ratio = oClearX / oReq;
-        const stopA = xB + oClearX;
-        if (stopA > effLeftA) {
-          effLeftA = stopA;
-        }
-        widthLeftA += mW72Scratch[oi]! * ratio;
-        const slotB1 = (oi << 1) | 1;
-        const stopB = xA - oClearX;
-        if (stopB < outerStopMoverSlotEffX[slotB1]!) {
-          outerStopMoverSlotEffX[slotB1] = stopB;
-        }
-        outerStopMoverSlotWidth[slotB1] = outerStopMoverSlotWidth[slotB1]! + wA * ratio;
-      }
+  const mX = mXScratch[mi]!;
+  const mY = mYScratch[mi]!;
+  const mR = mRScratch[mi]!;
+  let effMaxX = dir > 0 ? roadRight - mR : roadLeft + mR;
+  let width = 0;
+  const maxOReq = ((mR > 0 ? mR : 0) + movingNonBossMaxR) * 0.72;
+  const oCount = collectSortedYBands(
+    movingYBandHead,
+    movingYBandNext,
+    yBandIdx(mY - maxOReq - 1e-9),
+    yBandIdx(mY + maxOReq + 1e-9),
+    movingBandInnerScratch,
+  );
+  for (let obi = 0; obi < oCount; obi += 1) {
+    const oi = movingBandInnerScratch[obi]!;
+    if (oi === mi) {
+      continue;
     }
-    outerStopMoverSlotEffX[slotA0] = effLeftA;
-    outerStopMoverSlotEffX[slotA1] = effRightA;
-    outerStopMoverSlotWidth[slotA0] = widthLeftA;
-    outerStopMoverSlotWidth[slotA1] = widthRightA;
+    const omSumR = mR + mRScratch[oi]!;
+    if (omSumR <= 0) {
+      continue;
+    }
+    const oReq = omSumR * 0.72;
+    const ody = mYScratch[oi]! - mY;
+    if (ody >= oReq || ody <= -oReq) {
+      continue;
+    }
+    const oX = mXScratch[oi]!;
+    const odx = (oX - mX) * dir;
+    if (odx <= 1e-6) {
+      continue;
+    }
+    const oClearX = Math.sqrt(Math.max(0, oReq * oReq - ody * ody));
+    const oStopX = oX - dir * oClearX;
+    if (dir > 0 ? oStopX < effMaxX : oStopX > effMaxX) {
+      effMaxX = oStopX;
+    }
+    width += mW72Scratch[oi]! * (oClearX / oReq);
   }
-  outerStopMoverAllReadyGen = packedMoverOnlyGen;
+  outerStopMoverSlotEffX[slot] = effMaxX;
+  outerStopMoverSlotWidth[slot] = width;
+  outerStopMoverSlotGen[slot] = packedMoverOnlyGen;
 }
 
 function collectSortedYBands(
@@ -7615,8 +7590,8 @@ function clampStationarySepStep(
   if (stationaryLen > 1) {
     const maxReqS = (sr + statIndexMaxR) * 0.85;
     if (maxReqS > 0) {
-      const bMin = yBandIdx(sy - maxReqS);
-      const bMax = yBandIdx(sy + maxReqS);
+      const bMin = yBandIdx(sy - maxReqS - 1e-9);
+      const bMax = yBandIdx(sy + maxReqS + 1e-9);
       for (let b = bMin; b <= bMax; b += 1) {
         let k = statYBandHead[b]!;
         while (k !== -1) {
@@ -7944,8 +7919,8 @@ function separateStationaryRangedAshers(
               let bClearOfStat = bRoom >= neededDx - 1e-3;
               if (bClearOfStat) {
                 const bMaxStatR = b.radius + statIndexMaxR;
-                const sBMin = yBandIdx(b.y - bMaxStatR);
-                const sBMax = yBandIdx(b.y + bMaxStatR);
+                const sBMin = yBandIdx(b.y - bMaxStatR - 1e-9);
+                const sBMax = yBandIdx(b.y + bMaxStatR + 1e-9);
                 for (let sb = sBMin; sb <= sBMax && bClearOfStat; sb += 1) {
                   let k = statYBandHead[sb]!;
                   while (k !== -1) {
@@ -7979,8 +7954,8 @@ function separateStationaryRangedAshers(
               let aClearOfStat = aRoom >= neededDx - 1e-3;
               if (aClearOfStat) {
                 const aMaxStatR = a.radius + statIndexMaxR;
-                const sBMin = yBandIdx(a.y - aMaxStatR);
-                const sBMax = yBandIdx(a.y + aMaxStatR);
+                const sBMin = yBandIdx(a.y - aMaxStatR - 1e-9);
+                const sBMax = yBandIdx(a.y + aMaxStatR + 1e-9);
                 for (let sb = sBMin; sb <= sBMax && aClearOfStat; sb += 1) {
                   let k = statYBandHead[sb]!;
                   while (k !== -1) {
@@ -8165,8 +8140,8 @@ function computeStationaryPackedBound(
     const rawStatCount = collectSortedYBands(
       statYBandHead,
       statYBandNext,
-      yBandIdx(sy - maxStatBandR),
-      yBandIdx(sy + maxStatBandR),
+      yBandIdx(sy - maxStatBandR - 1e-9),
+      yBandIdx(sy + maxStatBandR + 1e-9),
       cachedOuterStatBandScratch,
     );
     let partStatLen = 0;
@@ -8189,8 +8164,8 @@ function computeStationaryPackedBound(
       cachedOuterBandMCount = collectSortedYBands(
         movingYBandHead,
         movingYBandNext,
-        yBandIdx(sy - (maxMR * 1.8 + 24)),
-        yBandIdx(sy + maxMR * 0.62),
+        yBandIdx(sy - (maxMR * 1.8 + 24) - 1e-9),
+        yBandIdx(sy + maxMR * 0.62 + 1e-9),
         movingBandOuterScratch,
       );
     } else {
@@ -8310,15 +8285,14 @@ function computeStationaryPackedBound(
 
         let mPackedOuter = 0;
         if (!hasMOuterAnchor) {
-          ensurePackedMoverOnlyCache();
-          mPackedOuter = packedMoverOnlySlotVal[slot]!;
+          mPackedOuter = ensurePackedMoverOnlySlot(mi, dir, slot);
         } else {
           const omMaxR = (mR > 0 ? mR : 0) + movingNonBossMaxR;
           const oCount = collectSortedYBands(
             movingYBandHead,
             movingYBandNext,
-            yBandIdx(mY - omMaxR),
-            yBandIdx(mY + omMaxR),
+            yBandIdx(mY - omMaxR - 1e-9),
+            yBandIdx(mY + omMaxR + 1e-9),
             movingBandInnerScratch,
           );
           for (let obi = 0; obi < oCount; obi += 1) {
@@ -8707,7 +8681,7 @@ function computeMoverEffectiveOuterStopX(
   if (movingNonBossCount > 0) {
     const slot = (mi << 1) | (dir > 0 ? 1 : 0);
     if (!hasOuterAnchor) {
-      ensureOuterStopMoverCache(roadLeft, roadRight);
+      ensureOuterStopMoverSlot(mi, dir, slot, roadLeft, roadRight);
       mEffMaxX = outerStopMoverSlotEffX[slot]!;
       packedOuterWidth = outerStopMoverSlotWidth[slot]!;
     } else {
@@ -8718,8 +8692,8 @@ function computeMoverEffectiveOuterStopX(
       const oCount = collectSortedYBands(
         movingYBandHead,
         movingYBandNext,
-        yBandIdx(mY - maxOReq),
-        yBandIdx(mY + maxOReq),
+        yBandIdx(mY - maxOReq - 1e-9),
+        yBandIdx(mY + maxOReq + 1e-9),
         movingBandInnerScratch,
       );
       for (let obi = 0; obi < oCount; obi += 1) {
@@ -8759,8 +8733,8 @@ function computeMoverEffectiveOuterStopX(
     const sCount = collectSortedYBands(
       statYBandHead,
       statYBandNext,
-      yBandIdx(m.y - maxWReq),
-      yBandIdx(m.y + maxWReq),
+      yBandIdx(m.y - maxWReq - 1e-9),
+      yBandIdx(m.y + maxWReq + 1e-9),
       statBandScratch,
     );
     for (let si = 0; si < sCount; si += 1) {
@@ -8862,8 +8836,8 @@ function computeRailPinnedMoverDirectOverlapRoom(
     const sCount = collectSortedYBands(
       statYBandHead,
       statYBandNext,
-      yBandIdx(u.y - maxWR),
-      yBandIdx(u.y + maxWR),
+      yBandIdx(u.y - maxWR - 1e-9),
+      yBandIdx(u.y + maxWR + 1e-9),
       statBandScratch,
     );
     for (let si = 0; si < sCount; si += 1) {
@@ -8950,8 +8924,8 @@ function tryCompressStationaryChainForBoss(
   const source = stationary[sourceIdx]!;
   let chainLen = 0;
   const srcMaxReq68 = ((source.radius > 0 ? source.radius : 0) + statIndexMaxR) * 0.68;
-  const srcBMin = yBandIdx(source.y - srcMaxReq68);
-  const srcBMax = yBandIdx(source.y + srcMaxReq68);
+  const srcBMin = yBandIdx(source.y - srcMaxReq68 - 1e-9);
+  const srcBMax = yBandIdx(source.y + srcMaxReq68 + 1e-9);
   for (let b = srcBMin; b <= srcBMax; b += 1) {
     let wIdx = statYBandHead[b]!;
     while (wIdx !== -1) {
@@ -8994,8 +8968,8 @@ function tryCompressStationaryChainForBoss(
     head += 1;
     const u = stationary[uIdx]!;
     const uMaxReq68 = ((u.radius > 0 ? u.radius : 0) + statIndexMaxR) * 0.68;
-    const uBMin = yBandIdx(u.y - uMaxReq68);
-    const uBMax = yBandIdx(u.y + uMaxReq68);
+    const uBMin = yBandIdx(u.y - uMaxReq68 - 1e-9);
+    const uBMax = yBandIdx(u.y + uMaxReq68 + 1e-9);
     for (let b = uBMin; b <= uBMax; b += 1) {
       let wIdx = statYBandHead[b]!;
       while (wIdx !== -1) {
@@ -9050,8 +9024,8 @@ function tryCompressStationaryChainForBoss(
                   if (umdx - umReqDx < chainNeed - 1e-4) {
                     const mPushNeed = chainNeed - Math.max(0, umdx - umReqDx);
                     const maxMwReq = ((m.radius > 0 ? m.radius : 0) + statIndexMaxR) * 0.72;
-                    const sBMin = yBandIdx(m.y - maxMwReq);
-                    const sBMax = yBandIdx(m.y + maxMwReq);
+                    const sBMin = yBandIdx(m.y - maxMwReq - 1e-9);
+                    const sBMax = yBandIdx(m.y + maxMwReq + 1e-9);
                     for (let sb = sBMin; sb <= sBMax; sb += 1) {
                       let wIdx = statYBandHead[sb]!;
                       while (wIdx !== -1) {
@@ -9144,9 +9118,14 @@ function tryCompressStationaryChainForBoss(
       continue;
     }
 
-    // Respect other moving Bosses (O(B) instead of O(M))
+    // Respect other moving Bosses (O(B) instead of O(M)).
+    // Defer committing partPackRatio until non-boss movers with mi < pendingPackBossMi are checked,
+    // preserving exact ascending-mi short-circuit semantics if an earlier non-boss mover breaks first.
+    let pendingPackRatio = partPackRatio;
+    let pendingPackBossMi = -1;
     for (let bi = 0; bi < movingBossCount; bi += 1) {
-      const m = moving[movingBossIndicesScratch[bi]!]!;
+      const bossMi = movingBossIndicesScratch[bi]!;
+      const m = moving[bossMi]!;
       if (m.id === boss.id) {
         continue;
       }
@@ -9174,8 +9153,8 @@ function tryCompressStationaryChainForBoss(
               const sCount = collectSortedYBands(
                 statYBandHead,
                 statYBandNext,
-                yBandIdx(u.y - maxWR),
-                yBandIdx(u.y + maxWR),
+                yBandIdx(u.y - maxWR - 1e-9),
+                yBandIdx(u.y + maxWR + 1e-9),
                 statBandScratch,
               );
               for (let si = 0; si < sCount; si += 1) {
@@ -9237,8 +9216,9 @@ function tryCompressStationaryChainForBoss(
                       hi = mid;
                     }
                   }
-                  if (packFactor < partPackRatio) {
-                    partPackRatio = packFactor;
+                  if (packFactor < pendingPackRatio) {
+                    pendingPackRatio = packFactor;
+                    pendingPackBossMi = bossMi;
                   }
                 }
                 const eqMDist = mSumR * lo;
@@ -9261,15 +9241,23 @@ function tryCompressStationaryChainForBoss(
     }
 
     // Respect non-boss movers in u's Y-band
-    if (step > 1e-6 && movingNonBossCount > 0) {
+    let packBlockedByEarlierMover = false;
+    if ((step > 1e-6 || pendingPackBossMi >= 0) && movingNonBossCount > 0) {
       const maxMReq =
         ((u.radius > 0 ? u.radius : 0) + movingNonBossMaxR) *
         (sourceDirectOverlap ? 0.60 : 0.72);
-      const mBMin = yBandIdx(u.y - maxMReq);
-      const mBMax = yBandIdx(u.y + maxMReq);
-      for (let mb = mBMin; mb <= mBMax && step > 1e-6; mb += 1) {
+      const mBMin = yBandIdx(u.y - maxMReq - 1e-9);
+      const mBMax = yBandIdx(u.y + maxMReq + 1e-9);
+      for (
+        let mb = mBMin;
+        mb <= mBMax && (step > 1e-6 || (pendingPackBossMi >= 0 && !packBlockedByEarlierMover));
+        mb += 1
+      ) {
         let mi = movingYBandHead[mb]!;
         while (mi !== -1) {
+          if (step <= 1e-6 && mi >= pendingPackBossMi) {
+            break;
+          }
           const m = moving[mi]!;
           if (m.id !== boss.id) {
             if (sourceDirectOverlap) {
@@ -9288,9 +9276,17 @@ function tryCompressStationaryChainForBoss(
                 roadLeft,
                 roadRight,
               );
-              if (moverRoom < step) {
+              if (step <= 1e-6) {
+                if (moverRoom <= 1e-6) {
+                  packBlockedByEarlierMover = true;
+                  break;
+                }
+              } else if (moverRoom < step) {
                 step = moverRoom > 0 ? moverRoom : 0;
                 if (step <= 1e-6) {
+                  if (pendingPackBossMi >= 0 && mi < pendingPackBossMi) {
+                    packBlockedByEarlierMover = true;
+                  }
                   break;
                 }
               }
@@ -9339,14 +9335,17 @@ function tryCompressStationaryChainForBoss(
         }
       }
     }
+    if (pendingPackBossMi >= 0 && !packBlockedByEarlierMover) {
+      partPackRatio = pendingPackRatio;
+    }
     if (step <= 1e-6) {
       continue;
     }
 
     // Clamp against every downstream stationary neighbor at partPackRatio (0.68 normal / 0.62 emergency) or 0.85 (immovable).
     const maxSReq = ((u.radius > 0 ? u.radius : 0) + statIndexMaxR) * 0.85;
-    const sBMin = yBandIdx(u.y - maxSReq);
-    const sBMax = yBandIdx(u.y + maxSReq);
+    const sBMin = yBandIdx(u.y - maxSReq - 1e-9);
+    const sBMax = yBandIdx(u.y + maxSReq + 1e-9);
     for (let sb = sBMin; sb <= sBMax && step > 1e-6; sb += 1) {
       let wIdx = statYBandHead[sb]!;
       while (wIdx !== -1) {
@@ -9741,8 +9740,8 @@ function partStationarySpittersForMovingBosses(
             const maxMReq =
               ((s.radius > 0 ? s.radius : 0) + movingNonBossMaxR) *
               (directOverlap ? 0.60 : 0.78);
-            const mBMin = yBandIdx(s.y - maxMReq);
-            const mBMax = yBandIdx(s.y + maxMReq);
+            const mBMin = yBandIdx(s.y - maxMReq - 1e-9);
+            const mBMax = yBandIdx(s.y + maxMReq + 1e-9);
             for (let mb = mBMin; mb <= mBMax && pushX > 1e-6; mb += 1) {
               let mi = movingYBandHead[mb]!;
               while (mi !== -1) {
@@ -9828,8 +9827,8 @@ function partStationarySpittersForMovingBosses(
           let minPartableRoom = pushX;
           let hasPartableBlocker = false;
           const maxSReq = ((s.radius > 0 ? s.radius : 0) + statIndexMaxR) * 0.85;
-          const sBMin = yBandIdx(s.y - maxSReq);
-          const sBMax = yBandIdx(s.y + maxSReq);
+          const sBMin = yBandIdx(s.y - maxSReq - 1e-9);
+          const sBMax = yBandIdx(s.y + maxSReq + 1e-9);
           for (let sb = sBMin; sb <= sBMax; sb += 1) {
             let k = statYBandHead[sb]!;
             while (k !== -1) {
@@ -9890,8 +9889,8 @@ function partStationarySpittersForMovingBosses(
         // Never let Boss-parting shove a stationary unit through or crushingly into a stationary neighbor
         if (pushX > 1e-6 && stationaryLen > 1) {
           const maxSReq = ((s.radius > 0 ? s.radius : 0) + statIndexMaxR) * 0.85;
-          const sBMin = yBandIdx(s.y - maxSReq);
-          const sBMax = yBandIdx(s.y + maxSReq);
+          const sBMin = yBandIdx(s.y - maxSReq - 1e-9);
+          const sBMax = yBandIdx(s.y + maxSReq + 1e-9);
           for (let sb = sBMin; sb <= sBMax && pushX > 1e-6; sb += 1) {
             let k = statYBandHead[sb]!;
             while (k !== -1) {
@@ -10068,8 +10067,8 @@ function tryShiftStationaryChain(
     // Collect colliding partable stationary neighbors into chain in strictly ascending wIdx order;
     // clamp strictly before immovable ones so avail shrinkage & BFS order match baseline bit-identically.
     const maxStatR = (u.radius > 0 ? u.radius : 0) + statIndexMaxR;
-    const sBMin = yBandIdx(u.y - maxStatR);
-    const sBMax = yBandIdx(u.y + maxStatR);
+    const sBMin = yBandIdx(u.y - maxStatR - 1e-9);
+    const sBMax = yBandIdx(u.y + maxStatR + 1e-9);
     const sCount = collectSortedYBands(
       statYBandHead,
       statYBandNext,
@@ -10177,8 +10176,8 @@ function partStationarySpittersForPocketedMovers(
     const sCount = collectSortedYBands(
       statYBandHead,
       statYBandNext,
-      yBandIdx(a.y - maxUMinDist * 0.25),
-      yBandIdx(a.y + maxUMinDist * 0.88),
+      yBandIdx(a.y - maxUMinDist * 0.25 - 1e-9),
+      yBandIdx(a.y + maxUMinDist * 0.88 + 1e-9),
       statBandScratch,
     );
     for (let si = 0; si < sCount; si += 1) {
@@ -10537,27 +10536,7 @@ function precomputeStationaryClusters(
     return;
   }
 
-  // Sort stationary indices once by ascending x (tie-break ascending id)
-  for (let sIdx = 0; sIdx < stationaryLen; sIdx += 1) {
-    statSortedByXScratch[sIdx] = sIdx;
-  }
-  for (let i = 1; i < stationaryLen; i += 1) {
-    const keyIdx = statSortedByXScratch[i]!;
-    const keyU = stationaryScratch[keyIdx]!;
-    let k = i - 1;
-    while (k >= 0) {
-      const prevIdx = statSortedByXScratch[k]!;
-      const prevU = stationaryScratch[prevIdx]!;
-      if (prevU.x > keyU.x || (prevU.x === keyU.x && prevU.id > keyU.id)) {
-        statSortedByXScratch[k + 1] = prevIdx;
-        k -= 1;
-      } else {
-        break;
-      }
-    }
-    statSortedByXScratch[k + 1] = keyIdx;
-  }
-
+  // Caller pre-sorted statSortedByXScratch[0..stationaryLen-1] by ascending (x, id).
   let clusterCount = 0;
   let memberCursor = 0;
   let gapCursor = 0;

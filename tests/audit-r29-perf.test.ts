@@ -1853,4 +1853,447 @@ describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressi
       'alternating SimState B (120 ticks) must match isolated deeb7b7 rolling hash',
     ).toBe('d5a14347');
   }, 30_000);
+
+  it('[R44-D1-R2 · P1-1] tryCompressStationaryChainForBoss preserves exact baseline partPackRatio when non-boss mover mi < bossB mi breaks before bossB', () => {
+    const cases: ReadonlyArray<{
+      readonly variant:
+        | 'b1-early-mover-boss-open'
+        | 'b2-early-mover-boss-also-blocks'
+        | 'b3-multi-yband-later-mover-first-band'
+        | 'control-mover-after-boss';
+      readonly expectedS0X: number;
+      readonly expectedTick1Hash: string;
+      readonly expectedRollingHash: string;
+      readonly expectedFinalHash: string;
+    }> = [
+      {
+        variant: 'b1-early-mover-boss-open',
+        expectedS0X: 216,
+        expectedTick1Hash: 'd4579c57',
+        expectedRollingHash: '40e298f3',
+        expectedFinalHash: '570dc83d',
+      },
+      {
+        variant: 'b2-early-mover-boss-also-blocks',
+        expectedS0X: 216,
+        expectedTick1Hash: '2a71606d',
+        expectedRollingHash: 'e154ee45',
+        expectedFinalHash: 'b9a4bea0',
+      },
+      {
+        variant: 'b3-multi-yband-later-mover-first-band',
+        expectedS0X: 216,
+        expectedTick1Hash: '9c73d9f4',
+        expectedRollingHash: '3761c9b7',
+        expectedFinalHash: 'fa9a2885',
+      },
+      {
+        variant: 'control-mover-after-boss',
+        expectedS0X: 217.14,
+        expectedTick1Hash: '0f35b1e6',
+        expectedRollingHash: '93e323d9',
+        expectedFinalHash: '422b21f6',
+      },
+    ];
+
+    for (const c of cases) {
+      const state = buildR44CompressChainMoverBeforeBossScenario(201, c.variant);
+      const res = runAndFoldTickHashes(state, 10);
+      const s0 = state.ashers.find((a) => a.kind === 'ember-spitter')!;
+      expect(
+        Number(s0.x.toFixed(6)),
+        `${c.variant}: s0.x must match 5c7afe0 baseline packing`,
+      ).toBe(c.expectedS0X);
+      expect(
+        res.tick1Hash,
+        `${c.variant}: tick-1 hash must match 5c7afe0 baseline`,
+      ).toBe(c.expectedTick1Hash);
+      expect(
+        res.rollingHash,
+        `${c.variant}: 10-tick rolling hash must match 5c7afe0 baseline`,
+      ).toBe(c.expectedRollingHash);
+      expect(
+        res.finalHash,
+        `${c.variant}: 10-tick final hash must match 5c7afe0 baseline`,
+      ).toBe(c.expectedFinalHash);
+    }
+  });
+
+  it('[R44-D1-R2 · P1-2] sparse-Boss high-mover (M=500 spread y=100..780) uses lazy Y-band per-slot mover caches instead of O(M^2) eager all-pairs precomputation', () => {
+    // 1. Structural guarantee: no eager O(M^2) all-pairs cache precomputation; lazy per-slot Y-band queries
+    const source = readFileSync(SIM_ENGINE_SRC_PATH, 'utf8');
+    expect(
+      source.includes('function ensurePackedMoverOnlyCache('),
+      'must not use eager O(M^2) ensurePackedMoverOnlyCache',
+    ).toBe(false);
+    expect(
+      source.includes('function ensureOuterStopMoverCache('),
+      'must not use eager O(M^2) ensureOuterStopMoverCache',
+    ).toBe(false);
+
+    const packedSlotSrc = extractMethodBody(source, 'function ensurePackedMoverOnlySlot(');
+    const outerSlotSrc = extractMethodBody(source, 'function ensureOuterStopMoverSlot(');
+    const bumpMoverGenSrc = extractMethodBody(source, 'function bumpPackedMoverOnlyGen(');
+    const ensureCapSrc = extractMethodBody(source, 'function ensureGridCapacity(');
+
+    expect(
+      packedSlotSrc.includes('packedMoverOnlySlotGen[slot]') &&
+        packedSlotSrc.includes('collectSortedYBands(') &&
+        packedSlotSrc.includes('movingYBandHead'),
+      'ensurePackedMoverOnlySlot must populate lazily per-slot via collectSortedYBands(movingYBandHead, ...)',
+    ).toBe(true);
+    expect(
+      outerSlotSrc.includes('outerStopMoverSlotGen[slot]') &&
+        outerSlotSrc.includes('collectSortedYBands(') &&
+        outerSlotSrc.includes('movingYBandHead'),
+      'ensureOuterStopMoverSlot must populate lazily per-slot via collectSortedYBands(movingYBandHead, ...)',
+    ).toBe(true);
+    expect(
+      bumpMoverGenSrc.includes('packedMoverOnlySlotGen.fill(0)') &&
+        bumpMoverGenSrc.includes('outerStopMoverSlotGen.fill(0)'),
+      'bumpPackedMoverOnlyGen must clear both per-slot generation arrays on wrap-around',
+    ).toBe(true);
+    expect(
+      ensureCapSrc.includes('packedMoverOnlySlotGen = new Int32Array(cap2)') &&
+        ensureCapSrc.includes('outerStopMoverSlotGen = new Int32Array(cap2)'),
+      'ensureGridCapacity must resize packedMoverOnlySlotGen and outerStopMoverSlotGen to cap2',
+    ).toBe(true);
+
+    // 2. Runtime bit-identical parity & non-quadratic budget on M=500 spread movers + 1 sparse Boss
+    const warm = buildR44SparseBossHighMoverScenario(301, 500);
+    for (let t = 0; t < 80; t += 1) {
+      stepSim(warm, { aimX: TURRET_X, aimY: 200 });
+    }
+    const state = buildR44SparseBossHighMoverScenario(301, 500);
+    const stepTimesMs: number[] = [];
+    let acc = 0x811c9dc5;
+    let tick1Hash = '';
+    let finalHash = '';
+    for (let t = 0; t < 60; t += 1) {
+      const t0 = performance.now();
+      stepSim(state, { aimX: TURRET_X, aimY: 200 });
+      stepTimesMs.push(performance.now() - t0);
+      const h = hashSimState(state);
+      if (t === 0) tick1Hash = h;
+      finalHash = h;
+      acc = foldTickHashFnv1a(acc, h);
+    }
+    const rollingHash = acc.toString(16).padStart(8, '0');
+    expect(tick1Hash, 'M=500 sparse-Boss tick-1 hash must match 5c7afe0 baseline').toBe('ee6440f2');
+    expect(rollingHash, 'M=500 sparse-Boss 60-tick rolling hash must match 5c7afe0 baseline').toBe(
+      '13368312',
+    );
+    expect(finalHash, 'M=500 sparse-Boss 60-tick final hash must match 5c7afe0 baseline').toBe(
+      '949e9b3c',
+    );
+
+    const sorted = [...stepTimesMs].sort((a, b) => a - b);
+    const avgStepMs = stepTimesMs.reduce((a, b) => a + b, 0) / stepTimesMs.length;
+    const p95StepMs = sorted[Math.floor(sorted.length * 0.95)]!;
+    expect(
+      avgStepMs,
+      `M=500 sparse-Boss avgStepMs=${avgStepMs.toFixed(3)}ms exceeded 2.0ms lazy Y-band budget`,
+    ).toBeLessThan(2.0);
+    expect(
+      p95StepMs,
+      `M=500 sparse-Boss p95StepMs=${p95StepMs.toFixed(3)}ms exceeded 4.0ms lazy Y-band budget`,
+    ).toBeLessThan(4.0);
+  }, 30_000);
 });
+
+function buildR44CompressChainMoverBeforeBossScenario(
+  seed: number,
+  variant:
+    | 'b1-early-mover-boss-open'
+    | 'b2-early-mover-boss-also-blocks'
+    | 'b3-multi-yband-later-mover-first-band'
+    | 'control-mover-after-boss',
+): SimState {
+  const spSpec = makeDataAsherSpec('ember-spitter', 15);
+  const drSpec = makeDataAsherSpec('ash-dragger', 15);
+  const stopRange = variant === 'b3-multi-yband-later-mover-first-band' ? 470 : (spSpec.stopRange ?? 495);
+  const stopY = DEFENSE_LINE_Y - stopRange;
+
+  const state = createSimState(seed, {
+    totalTides: 1,
+    maxHp: 1_000_000,
+    enableUpgrades: false,
+    tideProvider: (tide) => ({
+      tide,
+      name: `R44-P1-1-${variant}`,
+      isBossTide: true,
+      intermissionTicks: 0,
+      groups: [
+        {
+          spec: { ...spSpec, maxHp: 500_000 },
+          count: 1,
+          spawnIntervalTicks: 999_999,
+          startDelayTicks: 999_999,
+          laneX: [TURRET_X],
+        },
+      ],
+    }),
+  });
+
+  const isB2 = variant === 'b2-early-mover-boss-also-blocks';
+  const bossAX = 188;
+  const s0X = 216;
+  const s1X = isB2 ? 235 : 234.5;
+  const s2X = 253.5;
+  const bossBX = isB2 ? 281 : 274;
+  const moverX = (isB2 ? s2X : s1X) + 2;
+
+  const pushSpitter = (x: number): void => {
+    state.ashers.push({
+      id: state.nextEntityId++,
+      kind: 'ember-spitter',
+      name: spSpec.name,
+      archetype: spSpec.archetype,
+      x,
+      y: stopY,
+      vx: 0,
+      vy: 0,
+      radius: spSpec.radius,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: spSpec.speed,
+      contactDamage: 0,
+      reward: 1,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      stopRange,
+      rangedAttackIntervalTicks: 999_999,
+      rangedCooldownTicks: 999_999,
+    });
+  };
+
+  const pushBoss = (x: number, y: number): void => {
+    state.ashers.push({
+      id: state.nextEntityId++,
+      kind: 'tidebringer-ashencrown',
+      name: 'Boss',
+      archetype: 'warden',
+      x,
+      y,
+      vx: 0,
+      vy: 24,
+      radius: 51,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 24,
+      contactDamage: 0,
+      reward: 100,
+      isBoss: true,
+      entranceComplete: true,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+  };
+
+  const pushMover = (x: number, y: number): void => {
+    state.ashers.push({
+      id: state.nextEntityId++,
+      kind: drSpec.id,
+      name: drSpec.name,
+      archetype: drSpec.archetype,
+      x,
+      y,
+      vx: 0,
+      vy: drSpec.speed,
+      radius: drSpec.radius,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: drSpec.speed,
+      contactDamage: 0,
+      reward: 1,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+  };
+
+  pushSpitter(s0X);
+  pushSpitter(s1X);
+  if (isB2) {
+    pushSpitter(s2X);
+  }
+  pushBoss(bossAX, stopY);
+
+  if (variant === 'control-mover-after-boss') {
+    pushBoss(bossBX, stopY + 12);
+    pushMover(moverX, stopY - drSpec.speed / 60);
+  } else if (variant === 'b3-multi-yband-later-mover-first-band') {
+    // stopY = 350 (band 9: [304, 352)); mEarly at y = 354 (band 10: [352, 400)) has lower id than bossB;
+    // mLate at y = 350 (band 9) has higher id than bossB and breaks step in band 9 before band 10 is scanned.
+    pushMover(moverX, stopY + 4 - drSpec.speed / 60);
+    pushBoss(bossBX, stopY + 12);
+    pushMover(moverX, stopY - drSpec.speed / 60);
+  } else {
+    // m pushed BEFORE bossB -> m.id < bossB.id -> mi(m) < mi(bossB)
+    pushMover(moverX, stopY - drSpec.speed / 60);
+    pushBoss(bossBX, stopY + 12);
+  }
+
+  return state;
+}
+
+function buildR44SparseBossHighMoverScenario(seed: number, moverCount: number): SimState {
+  const spSpec = makeDataAsherSpec('ember-spitter', 15);
+  const drSpec = makeDataAsherSpec('ash-dragger', 15);
+  const arSpec = makeDataAsherSpec('slag-carapace', 15);
+  const stopY = DEFENSE_LINE_Y - (spSpec.stopRange ?? 0);
+
+  const state = createSimState(seed, {
+    totalTides: 1,
+    maxHp: 1_000_000,
+    enableUpgrades: false,
+    tideProvider: (tide) => ({
+      tide,
+      name: 'R44-P1-2-SparseBoss',
+      isBossTide: true,
+      intermissionTicks: 0,
+      groups: [
+        {
+          spec: { ...spSpec, maxHp: 500_000 },
+          count: 1,
+          spawnIntervalTicks: 999_999,
+          startDelayTicks: 999_999,
+          laneX: [TURRET_X],
+        },
+      ],
+    }),
+  });
+
+  // 2 packed stationary spitters directly in the Boss lane
+  for (const sx of [TURRET_X + 12, TURRET_X + 31]) {
+    state.ashers.push({
+      id: state.nextEntityId++,
+      kind: 'ember-spitter',
+      name: spSpec.name,
+      archetype: spSpec.archetype,
+      x: sx,
+      y: stopY,
+      vx: 0,
+      vy: 0,
+      radius: spSpec.radius,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: spSpec.speed,
+      contactDamage: 0,
+      reward: 1,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      stopRange: spSpec.stopRange,
+      rangedAttackIntervalTicks: 999_999,
+      rangedCooldownTicks: 999_999,
+    });
+  }
+
+  // 1 moving Boss approaching and parting the 2 spitters
+  state.ashers.push({
+    id: state.nextEntityId++,
+    kind: 'tidebringer-ashencrown',
+    name: 'Boss',
+    archetype: 'warden',
+    x: TURRET_X,
+    y: stopY - 24,
+    vx: 0,
+    vy: 24,
+    radius: 51,
+    hp: 500_000,
+    maxHp: 500_000,
+    shield: 0,
+    maxShield: 0,
+    armor: 0,
+    hardness: 0,
+    speed: 24,
+    contactDamage: 0,
+    reward: 100,
+    isBoss: true,
+    entranceComplete: true,
+    formIndex: 0,
+    hitFlashMs: 0,
+  });
+
+  // 2 nearby movers directly flanking the spitters (triggering both packedMoverOnly & outerStopMover)
+  const nearbyPositions: ReadonlyArray<readonly [number, number]> = [
+    [TURRET_X + 46, stopY - 12],
+    [TURRET_X - 46, stopY - 16],
+  ];
+  for (const [nx, ny] of nearbyPositions) {
+    state.ashers.push({
+      id: state.nextEntityId++,
+      kind: drSpec.id,
+      name: drSpec.name,
+      archetype: drSpec.archetype,
+      x: nx,
+      y: ny,
+      vx: 0,
+      vy: drSpec.speed,
+      radius: drSpec.radius,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: drSpec.speed,
+      contactDamage: 0,
+      reward: 1,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+  }
+
+  // Remaining non-boss movers spread evenly across y = 100..780
+  const spreadCount = Math.max(0, moverCount - nearbyPositions.length);
+  for (let i = 0; i < spreadCount; i += 1) {
+    const spec = i % 5 === 0 ? arSpec : drSpec;
+    const x = ROAD_LEFT + 20 + ((i * 41) % 400);
+    const y = 100 + (i * 680) / Math.max(1, spreadCount);
+    state.ashers.push({
+      id: state.nextEntityId++,
+      kind: spec.id,
+      name: spec.name,
+      archetype: spec.archetype,
+      x,
+      y,
+      vx: 0,
+      vy: spec.speed,
+      radius: spec.radius,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: spec.speed,
+      contactDamage: 0,
+      reward: 1,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+  }
+
+  return state;
+}
