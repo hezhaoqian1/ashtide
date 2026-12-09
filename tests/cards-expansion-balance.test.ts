@@ -2856,4 +2856,444 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(stakeSprinterInput.aimX).toBe(stakeSprinter.x);
     expect(stakeSprinterInput.aimY).toBe(stakeSprinter.y);
   });
+
+  it('prioritizes interruptible Boss ranged_barrage/lunge_surge telegraphs over #38/#56/#57 and shielded Boss over #56/#57 deployable aim overrides (Q-AUD-2)', () => {
+    const makeBoss = (
+      id: number,
+      overrides: Partial<Asher> = {},
+    ): Asher =>
+      makeAsher({
+        id,
+        kind: 'tidebringer-ashmaw',
+        isBoss: true,
+        entranceComplete: true,
+        x: TURRET_X + 20,
+        y: 320,
+        vy: 0,
+        radius: 28,
+        hp: 2000,
+        maxHp: 2000,
+        shield: 300,
+        maxShield: 300,
+        telegraphKind: null,
+        ...overrides,
+      });
+
+    // 1) #38 Resonance Crater: must aim at Boss during ranged_barrage AND lunge_surge telegraphs instead of resonance anchor
+    const resState = makeBotTestState('ashlance', ['ballistics-resonance-crater']);
+    resState.tick = 100;
+    resState.expansionMods!.resonanceAnchorX = TURRET_X + 95;
+    resState.expansionMods!.resonanceAnchorY = 390;
+    resState.expansionMods!.resonanceAnchorStacks = 2;
+    resState.expansionMods!.resonanceAnchorExpireTick = 200;
+    const resAnchorTarget = makeAsher({
+      id: 9101,
+      x: TURRET_X + 95,
+      y: 390,
+      vy: 0,
+      hp: 300,
+      maxHp: 300,
+    });
+
+    for (const telegraphKind of ['ranged_barrage', 'lunge_surge'] as const) {
+      const boss = makeBoss(telegraphKind === 'ranged_barrage' ? 9102 : 9103, { telegraphKind });
+      resState.ashers = [resAnchorTarget, boss];
+      const inp = chooseExpansionBotInput(resState, 'ashlance', createExpansionBotState());
+      expect(inp.aimX, `#38 vs ${telegraphKind} aimX`).toBe(boss.x);
+      expect(inp.aimY, `#38 vs ${telegraphKind} aimY`).toBe(boss.y);
+    }
+
+    // 2) #56 Arc Pylon: must aim at Boss during ranged_barrage, lunge_surge, and when Boss is shielded (Priority 5)
+    const pylonState = makeBotTestState('ashlance', ['ballistics-arc-pylon-beacon']);
+    pylonState.tick = 100;
+    const pylonNearCrawler = makeAsher({ id: 9110, x: TURRET_X - 60, y: 400, vy: 0 });
+    pylonState.deployables = [
+      {
+        id: 9511,
+        kind: 'arc_pylon',
+        x: TURRET_X - 95,
+        y: 400,
+        radius: 18,
+        permanent: false,
+        remainingTicks: 400,
+        maxTicks: 600,
+        actionCooldownTicks: 20,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 1,
+        side: 0,
+      },
+    ];
+
+    for (const telegraphKind of ['ranged_barrage', 'lunge_surge'] as const) {
+      const boss = makeBoss(telegraphKind === 'ranged_barrage' ? 9111 : 9112, { telegraphKind });
+      pylonState.ashers = [pylonNearCrawler, boss];
+      const bot = createExpansionBotState();
+      const initialTick = bot.lastPylonShotTick;
+      const inp = chooseExpansionBotInput(pylonState, 'ashlance', bot);
+      expect(inp.aimX, `#56 vs ${telegraphKind} aimX`).toBe(boss.x);
+      expect(inp.aimY, `#56 vs ${telegraphKind} aimY`).toBe(boss.y);
+      expect(bot.lastPylonShotTick).toBe(initialTick);
+    }
+
+    // Priority 5 shielded Boss (no telegraph) must also block #56 pylon override
+    const shieldedPylonBoss = makeBoss(9113, { telegraphKind: null, shield: 300, maxShield: 300 });
+    pylonState.ashers = [pylonNearCrawler, shieldedPylonBoss];
+    const shieldedPylonBot = createExpansionBotState();
+    const shieldedPylonInitTick = shieldedPylonBot.lastPylonShotTick;
+    const shieldedPylonInput = chooseExpansionBotInput(pylonState, 'ashlance', shieldedPylonBot);
+    expect(shieldedPylonInput.aimX, '#56 vs shielded Boss aimX').toBe(shieldedPylonBoss.x);
+    expect(shieldedPylonInput.aimY, '#56 vs shielded Boss aimY').toBe(shieldedPylonBoss.y);
+    expect(shieldedPylonBot.lastPylonShotTick).toBe(shieldedPylonInitTick);
+
+    // 3) #57 Slag Mine Stake: must aim at Boss during ranged_barrage, lunge_surge, and when Boss is shielded (Priority 5)
+    const stakeState = makeBotTestState('ashlance', ['ballistics-slag-mine-stake']);
+    stakeState.tick = 100;
+    const stakeNearCrawler = makeAsher({ id: 9120, x: TURRET_X - 60, y: 400, vy: 0 });
+    stakeState.deployables = [
+      {
+        id: 9611,
+        kind: 'slag_mine_stake',
+        x: TURRET_X - 95,
+        y: 400,
+        radius: 14,
+        permanent: false,
+        remainingTicks: 600,
+        maxTicks: 1080,
+        actionCooldownTicks: 0,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 50,
+        side: 0,
+      },
+    ];
+
+    for (const telegraphKind of ['ranged_barrage', 'lunge_surge'] as const) {
+      const boss = makeBoss(telegraphKind === 'ranged_barrage' ? 9121 : 9122, { telegraphKind });
+      stakeState.ashers = [stakeNearCrawler, boss];
+      const bot = createExpansionBotState();
+      const initialTick = bot.lastSlagMineShotTick;
+      const inp = chooseExpansionBotInput(stakeState, 'ashlance', bot);
+      expect(inp.aimX, `#57 vs ${telegraphKind} aimX`).toBe(boss.x);
+      expect(inp.aimY, `#57 vs ${telegraphKind} aimY`).toBe(boss.y);
+      expect(bot.lastSlagMineShotTick).toBe(initialTick);
+    }
+
+    // Priority 5 shielded Boss (no telegraph) must also block #57 stake override
+    const shieldedStakeBoss = makeBoss(9123, { telegraphKind: null, shield: 300, maxShield: 300 });
+    stakeState.ashers = [stakeNearCrawler, shieldedStakeBoss];
+    const shieldedStakeBot = createExpansionBotState();
+    const shieldedStakeInitTick = shieldedStakeBot.lastSlagMineShotTick;
+    const shieldedStakeInput = chooseExpansionBotInput(stakeState, 'ashlance', shieldedStakeBot);
+    expect(shieldedStakeInput.aimX, '#57 vs shielded Boss aimX').toBe(shieldedStakeBoss.x);
+    expect(shieldedStakeInput.aimY, '#57 vs shielded Boss aimY').toBe(shieldedStakeBoss.y);
+    expect(shieldedStakeBot.lastSlagMineShotTick).toBe(shieldedStakeInitTick);
+  });
+
+  it('invalidates the 5-tick target cache immediately when maxEnemyY crosses 600 or an engageable Boss starts an interruptible telegraph (Q-AUD-6)', () => {
+    // 1) Reusing one botState: tick 100 caches #56 pylon in safe state, tick 101 pushes enemy to y=630 -> immediate same-tick switch
+    const pylonDangerState = makeBotTestState('ashlance', ['ballistics-arc-pylon-beacon']);
+    pylonDangerState.tick = 100;
+    const safeCrawler = makeAsher({ id: 9201, x: TURRET_X - 60, y: 400, vy: 0 });
+    pylonDangerState.ashers = [safeCrawler];
+    pylonDangerState.deployables = [
+      {
+        id: 9521,
+        kind: 'arc_pylon',
+        x: TURRET_X - 95,
+        y: 400,
+        radius: 18,
+        permanent: false,
+        remainingTicks: 400,
+        maxTicks: 600,
+        actionCooldownTicks: 20,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 1,
+        side: 0,
+      },
+    ];
+    const pylonDangerBot = createExpansionBotState();
+    const pylonTick100 = chooseExpansionBotInput(pylonDangerState, 'ashlance', pylonDangerBot);
+    expect(pylonTick100.aimX).toBe(TURRET_X - 95);
+    expect(pylonTick100.aimY).toBe(400);
+    expect(pylonDangerBot.lastRecalcTick).toBe(100);
+
+    const nearLineEnemy = makeAsher({
+      id: 9202,
+      archetype: 'armored',
+      x: TURRET_X + 70,
+      y: 630,
+      vy: 0,
+      hp: 400,
+      maxHp: 400,
+    });
+    pylonDangerState.tick = 101;
+    pylonDangerState.ashers = [safeCrawler, nearLineEnemy];
+    const pylonTick101 = chooseExpansionBotInput(pylonDangerState, 'ashlance', pylonDangerBot);
+    expect(pylonTick101.aimX, '#56 cache invalidate at y=630 aimX').toBe(nearLineEnemy.x);
+    expect(pylonTick101.aimY, '#56 cache invalidate at y=630 aimY').toBe(nearLineEnemy.y);
+    expect(pylonDangerBot.lastRecalcTick).toBe(101);
+
+    // 2) Reusing one botState: tick 100 caches #56 pylon with non-telegraphing unshielded Boss,
+    // tick 101 Boss starts ranged_barrage telegraph -> immediate same-tick switch to Boss
+    const pylonBossState = makeBotTestState('ashlance', ['ballistics-arc-pylon-beacon']);
+    pylonBossState.tick = 100;
+    const pylonBoss = makeAsher({
+      id: 9203,
+      kind: 'tidebringer-ashmaw',
+      isBoss: true,
+      entranceComplete: true,
+      x: TURRET_X + 35,
+      y: 320,
+      vy: 0,
+      radius: 28,
+      hp: 2000,
+      maxHp: 2000,
+      shield: 0,
+      maxShield: 0,
+      telegraphKind: null,
+    });
+    pylonBossState.ashers = [safeCrawler, pylonBoss];
+    pylonBossState.deployables = [...pylonDangerState.deployables];
+    const pylonBossBot = createExpansionBotState();
+    const pylonBossTick100 = chooseExpansionBotInput(pylonBossState, 'ashlance', pylonBossBot);
+    expect(pylonBossTick100.aimX).toBe(TURRET_X - 95);
+    expect(pylonBossTick100.aimY).toBe(400);
+    expect(pylonBossBot.lastRecalcTick).toBe(100);
+
+    pylonBossState.tick = 101;
+    pylonBoss.telegraphKind = 'ranged_barrage';
+    const pylonBossTick101 = chooseExpansionBotInput(pylonBossState, 'ashlance', pylonBossBot);
+    expect(pylonBossTick101.aimX, '#56 cache invalidate on ranged_barrage aimX').toBe(pylonBoss.x);
+    expect(pylonBossTick101.aimY, '#56 cache invalidate on ranged_barrage aimY').toBe(pylonBoss.y);
+    expect(pylonBossBot.lastRecalcTick).toBe(101);
+    expect(pylonBossBot.cachedHasUrgent).toBe(true);
+
+    // 3) Reusing one botState: tick 100 caches #38 resonance anchor -> tick 101 y=630 threat OR ranged_barrage/lunge_surge invalidates immediately,
+    // while tick 101 still-safe preserves the 5-tick cache
+    const resCacheState = makeBotTestState('ashlance', ['ballistics-resonance-crater']);
+    resCacheState.expansionMods!.resonanceAnchorX = TURRET_X + 85;
+    resCacheState.expansionMods!.resonanceAnchorY = 380;
+    resCacheState.expansionMods!.resonanceAnchorStacks = 2;
+    resCacheState.expansionMods!.resonanceAnchorExpireTick = 200;
+    const anchorTarget = makeAsher({
+      id: 9210,
+      x: TURRET_X + 85,
+      y: 380,
+      vy: 0,
+      hp: 300,
+      maxHp: 300,
+    });
+
+    // Safe -> still safe retains 5-tick cache
+    const movingCrawler = makeAsher({ id: 9211, x: TURRET_X - 70, y: 500, vy: 0 });
+    resCacheState.tick = 100;
+    resCacheState.ashers = [movingCrawler, anchorTarget];
+    const resSafeBot = createExpansionBotState();
+    const resSafe100 = chooseExpansionBotInput(resCacheState, 'ashlance', resSafeBot);
+    expect(resSafe100.aimX).toBe(anchorTarget.x);
+    expect(resSafe100.aimY).toBe(anchorTarget.y);
+    resCacheState.tick = 101;
+    movingCrawler.y = 510;
+    const resSafe101 = chooseExpansionBotInput(resCacheState, 'ashlance', resSafeBot);
+    expect(resSafe101.aimX).toBe(anchorTarget.x);
+    expect(resSafeBot.lastRecalcTick).toBe(100);
+
+    // Safe -> y=630 threat immediately invalidates cache on tick 102
+    resCacheState.tick = 102;
+    movingCrawler.y = 630;
+    const resDanger102 = chooseExpansionBotInput(resCacheState, 'ashlance', resSafeBot);
+    expect(resDanger102.aimX, '#38 cache invalidate at y=630 aimX').toBe(movingCrawler.x);
+    expect(resDanger102.aimY, '#38 cache invalidate at y=630 aimY').toBe(630);
+    expect(resSafeBot.lastRecalcTick).toBe(102);
+
+    // Safe -> Boss ranged_barrage and lunge_surge immediately invalidate cache on tick 101
+    for (const telegraphKind of ['ranged_barrage', 'lunge_surge'] as const) {
+      const cacheBoss = makeAsher({
+        id: telegraphKind === 'ranged_barrage' ? 9212 : 9213,
+        kind: 'tidebringer-ashmaw',
+        isBoss: true,
+        entranceComplete: true,
+        x: TURRET_X - 40,
+        y: 320,
+        vy: 0,
+        radius: 28,
+        hp: 2000,
+        maxHp: 2000,
+        shield: 0,
+        maxShield: 0,
+        telegraphKind: null,
+      });
+      resCacheState.tick = 100;
+      resCacheState.ashers = [anchorTarget, cacheBoss];
+      const bossCacheBot = createExpansionBotState();
+      const tick100 = chooseExpansionBotInput(resCacheState, 'ashlance', bossCacheBot);
+      expect(tick100.aimX).toBe(anchorTarget.x);
+      expect(tick100.aimY).toBe(anchorTarget.y);
+      expect(bossCacheBot.lastRecalcTick).toBe(100);
+
+      resCacheState.tick = 101;
+      cacheBoss.telegraphKind = telegraphKind;
+      const tick101 = chooseExpansionBotInput(resCacheState, 'ashlance', bossCacheBot);
+      expect(tick101.aimX, `#38 cache invalidate on ${telegraphKind} aimX`).toBe(cacheBoss.x);
+      expect(tick101.aimY, `#38 cache invalidate on ${telegraphKind} aimY`).toBe(cacheBoss.y);
+      expect(bossCacheBot.lastRecalcTick).toBe(101);
+    }
+
+    // 4) Safe -> Boss active shield-tether (activeTetherCount > 0) immediately invalidates #38 cache on tick 101
+    const tetherBoss = makeAsher({
+      id: 9220,
+      kind: 'tidebringer-ashmaw',
+      isBoss: true,
+      entranceComplete: true,
+      activeTetherCount: 0,
+      x: TURRET_X - 40,
+      y: 320,
+      vy: 0,
+      radius: 28,
+      hp: 2000,
+      maxHp: 2000,
+      shield: 0,
+      maxShield: 0,
+      telegraphKind: null,
+    });
+    const tetherEscort = makeAsher({
+      id: 9221,
+      summonerBossId: tetherBoss.id,
+      x: TURRET_X - 95,
+      y: 430,
+      vy: 0,
+    });
+    resCacheState.tick = 100;
+    resCacheState.ashers = [anchorTarget, tetherBoss];
+    const tetherCacheBot = createExpansionBotState();
+    const tetherTick100 = chooseExpansionBotInput(resCacheState, 'ashlance', tetherCacheBot);
+    expect(tetherTick100.aimX).toBe(anchorTarget.x);
+    expect(tetherTick100.aimY).toBe(anchorTarget.y);
+    expect(tetherCacheBot.lastRecalcTick).toBe(100);
+
+    resCacheState.tick = 101;
+    tetherBoss.activeTetherCount = 1;
+    resCacheState.ashers = [anchorTarget, tetherBoss, tetherEscort];
+    const tetherTick101 = chooseExpansionBotInput(resCacheState, 'ashlance', tetherCacheBot);
+    expect(tetherTick101.aimX, '#38 cache invalidate on activeTetherCount aimX').toBe(tetherEscort.x);
+    expect(tetherTick101.aimY, '#38 cache invalidate on activeTetherCount aimY').toBe(tetherEscort.y);
+    expect(tetherCacheBot.lastRecalcTick).toBe(101);
+
+    // 5) Post-shot deployable cache invalidation:
+    // (a) When fireCooldown === 0, #56 pylon & #57 stake fire on tick 100 (turret.shotsFired increments)
+    //     and immediately recalc back to safeCrawler on tick 101, then retain cache on tick 102.
+    // (b) When fireCooldown = 2/60 (within canFireAtPylonSoon window), bot holds aim on the deployable
+    //     on tick 101 until the shot actually fires (shotsFired increments), then immediately recalcs on tick 102.
+    const pylonPostShotState = makeBotTestState('ashlance', ['ballistics-arc-pylon-beacon']);
+    pylonPostShotState.tick = 100;
+    pylonPostShotState.turret.fireCooldown = 0;
+    pylonPostShotState.turret.shotsFired = 10;
+    pylonPostShotState.ashers = [safeCrawler];
+    pylonPostShotState.deployables = [...pylonDangerState.deployables];
+    const pylonPostShotBot = createExpansionBotState();
+    const pylonPost100 = chooseExpansionBotInput(pylonPostShotState, 'ashlance', pylonPostShotBot);
+    expect(pylonPost100.aimX).toBe(TURRET_X - 95);
+    expect(pylonPostShotBot.lastPylonShotTick).toBe(100);
+    expect(pylonPostShotBot.lastRecalcTick).toBe(100);
+    expect(pylonPostShotBot.deployableAimShotsFired).toBe(10);
+
+    // Shot fires during tick 100 step -> shotsFired increments to 11 -> immediate recalc on tick 101
+    pylonPostShotState.tick = 101;
+    pylonPostShotState.turret.shotsFired = 11;
+    const pylonPost101 = chooseExpansionBotInput(pylonPostShotState, 'ashlance', pylonPostShotBot);
+    expect(pylonPost101.aimX, '#56 post-shot next-tick recalc aimX').toBe(safeCrawler.x);
+    expect(pylonPost101.aimY, '#56 post-shot next-tick recalc aimY').toBe(safeCrawler.y);
+    expect(pylonPostShotBot.lastRecalcTick).toBe(101);
+    expect(pylonPostShotBot.deployableAimShotsFired).toBe(-1);
+
+    pylonPostShotState.tick = 102;
+    const pylonPost102 = chooseExpansionBotInput(pylonPostShotState, 'ashlance', pylonPostShotBot);
+    expect(pylonPost102.aimX).toBe(safeCrawler.x);
+    expect(pylonPostShotBot.lastRecalcTick).toBe(101);
+
+    // Mid-cooldown flick (fireCooldown = 2/60): must hold aim on #56 pylon on tick 101 before firing,
+    // then immediately snap back to safeCrawler on tick 102 once shotsFired increments
+    const pylonMidCdState = makeBotTestState('ashlance', ['ballistics-arc-pylon-beacon']);
+    pylonMidCdState.tick = 100;
+    pylonMidCdState.turret.fireCooldown = 2 / 60;
+    pylonMidCdState.turret.shotsFired = 20;
+    pylonMidCdState.ashers = [safeCrawler];
+    pylonMidCdState.deployables = [...pylonDangerState.deployables];
+    const pylonMidCdBot = createExpansionBotState();
+    const pylonMid100 = chooseExpansionBotInput(pylonMidCdState, 'ashlance', pylonMidCdBot);
+    expect(pylonMid100.aimX).toBe(TURRET_X - 95);
+    expect(pylonMidCdBot.deployableAimShotsFired).toBe(20);
+
+    // Tick 101: cooldown decremented to 1/60, shot has NOT fired yet -> MUST hold aim on pylon
+    pylonMidCdState.tick = 101;
+    pylonMidCdState.turret.fireCooldown = 1 / 60;
+    const pylonMid101 = chooseExpansionBotInput(pylonMidCdState, 'ashlance', pylonMidCdBot);
+    expect(pylonMid101.aimX, '#56 mid-cooldown must hold pylon aim until shot fires').toBe(TURRET_X - 95);
+    expect(pylonMid101.aimY).toBe(400);
+    expect(pylonMidCdBot.lastRecalcTick).toBe(100);
+
+    // Tick 102: shot fired during tick 101 -> shotsFired becomes 21 -> immediately snap back to safeCrawler
+    pylonMidCdState.tick = 102;
+    pylonMidCdState.turret.shotsFired = 21;
+    const pylonMid102 = chooseExpansionBotInput(pylonMidCdState, 'ashlance', pylonMidCdBot);
+    expect(pylonMid102.aimX, '#56 mid-cooldown snaps back after shot fires').toBe(safeCrawler.x);
+    expect(pylonMid102.aimY).toBe(safeCrawler.y);
+    expect(pylonMidCdBot.lastRecalcTick).toBe(102);
+    expect(pylonMidCdBot.deployableAimShotsFired).toBe(-1);
+
+    const stakePostShotState = makeBotTestState('ashlance', ['ballistics-slag-mine-stake']);
+    stakePostShotState.tick = 100;
+    stakePostShotState.turret.fireCooldown = 2 / 60;
+    stakePostShotState.turret.shotsFired = 30;
+    stakePostShotState.ashers = [safeCrawler];
+    stakePostShotState.deployables = [
+      {
+        id: 9621,
+        kind: 'slag_mine_stake',
+        x: TURRET_X - 95,
+        y: 400,
+        radius: 14,
+        permanent: false,
+        remainingTicks: 600,
+        maxTicks: 1080,
+        actionCooldownTicks: 0,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 50,
+        side: 0,
+      },
+    ];
+    const stakePostShotBot = createExpansionBotState();
+    const stakePost100 = chooseExpansionBotInput(stakePostShotState, 'ashlance', stakePostShotBot);
+    expect(stakePost100.aimX).toBe(TURRET_X - 95);
+    expect(stakePostShotBot.lastSlagMineShotTick).toBe(100);
+    expect(stakePostShotBot.lastRecalcTick).toBe(100);
+    expect(stakePostShotBot.deployableAimShotsFired).toBe(30);
+
+    // Tick 101: shot has not fired yet -> holds aim on stake
+    stakePostShotState.tick = 101;
+    stakePostShotState.turret.fireCooldown = 1 / 60;
+    const stakePost101Hold = chooseExpansionBotInput(stakePostShotState, 'ashlance', stakePostShotBot);
+    expect(stakePost101Hold.aimX, '#57 mid-cooldown holds stake aim until shot fires').toBe(TURRET_X - 95);
+    expect(stakePostShotBot.lastRecalcTick).toBe(100);
+
+    // Tick 102: shot fired -> shotsFired increments to 31 -> immediately recalcs back to safeCrawler
+    stakePostShotState.tick = 102;
+    stakePostShotState.turret.shotsFired = 31;
+    const stakePost102 = chooseExpansionBotInput(stakePostShotState, 'ashlance', stakePostShotBot);
+    expect(stakePost102.aimX, '#57 post-shot recalc aimX').toBe(safeCrawler.x);
+    expect(stakePost102.aimY, '#57 post-shot recalc aimY').toBe(safeCrawler.y);
+    expect(stakePostShotBot.lastRecalcTick).toBe(102);
+
+    stakePostShotState.tick = 103;
+    const stakePost103 = chooseExpansionBotInput(stakePostShotState, 'ashlance', stakePostShotBot);
+    expect(stakePost103.aimX).toBe(safeCrawler.x);
+    expect(stakePostShotBot.lastRecalcTick).toBe(102);
+  });
 });

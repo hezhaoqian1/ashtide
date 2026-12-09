@@ -192,6 +192,7 @@ export interface ExpansionBotState {
   shoulderPauseTicks: number;
   lastPylonShotTick: number;
   lastSlagMineShotTick: number;
+  deployableAimShotsFired: number;
 }
 
 export interface ExpansionEvalOptions {
@@ -414,6 +415,7 @@ export function createExpansionBotState(): ExpansionBotState {
     shoulderPauseTicks: 0,
     lastPylonShotTick: -PYLON_RELAY_SHOOT_COOLDOWN_TICKS - 1,
     lastSlagMineShotTick: -SLAG_MINE_FLICK_COOLDOWN_TICKS - 1,
+    deployableAimShotsFired: -1,
   };
 }
 
@@ -1336,8 +1338,12 @@ function selectPrimaryTarget(
 
   const hasUrgent = bestUrgent !== null;
 
-  // Priority 1: Boss telegraphing lunge_surge (interrupt)
-  if (engageableBoss !== null && engageableBoss.telegraphKind === 'lunge_surge') {
+  // Priority 1: Boss telegraphing lunge_surge or ranged_barrage (interrupt)
+  if (
+    engageableBoss !== null &&
+    (engageableBoss.telegraphKind === 'lunge_surge' ||
+      engageableBoss.telegraphKind === 'ranged_barrage')
+  ) {
     return {
       target: engageableBoss,
       hasUrgent: true,
@@ -1381,7 +1387,7 @@ function selectPrimaryTarget(
   if (
     bestSpitter === null &&
     bestSprinter === null &&
-    (closestThreat === null || closestThreat.y < PYLON_AIM_DANGER_Y)
+    (closestThreat === null || closestThreat.y < 600)
   ) {
     const fuelAirTarget = findArmedBurnZoneTarget(state);
     if (fuelAirTarget !== null) {
@@ -1528,7 +1534,7 @@ function selectPrimaryTarget(
       target: engageableBoss,
       hasUrgent: false,
       targetProtected: isProtected(engageableBoss),
-      blockDeployableOverride: false,
+      blockDeployableOverride: engageableBoss.shield > 0,
     };
   }
   return {
@@ -1628,6 +1634,7 @@ export function chooseExpansionBotInput(
       botState.cachedHasTarget = false;
       botState.cachedHasUrgent = false;
       botState.cachedTargetProtected = false;
+      botState.deployableAimShotsFired = -1;
     }
     return {
       aimX: TURRET_X,
@@ -1663,29 +1670,49 @@ export function chooseExpansionBotInput(
     quenchCooldownTicks <= 0 &&
     heatRatio >= quenchMinHeat - 1e-9;
 
-  // Single-pass live battlefield scan for closest threat depth and boss heat_flare telegraph
+  // Single-pass live battlefield scan for closest threat depth, boss telegraphs, and active boss tethers
   let maxEnemyY = Number.NEGATIVE_INFINITY;
   let bossHeatFlare = false;
+  let bossUrgentTelegraph = false;
+  let bossHasActiveTether = false;
   for (let i = 0; i < state.ashers.length; i += 1) {
     const a = state.ashers[i]!;
     if (a.hp <= 0) {
       continue;
     }
-    if (a.isBoss && a.telegraphKind === 'heat_flare') {
-      bossHeatFlare = true;
+    if (a.isBoss) {
+      if (a.telegraphKind === 'heat_flare') {
+        bossHeatFlare = true;
+      }
+      if ((a.activeTetherCount ?? 0) > 0) {
+        bossHasActiveTether = true;
+      }
     }
-    if (isAsherEngageable(state, a) && a.y > maxEnemyY) {
-      maxEnemyY = a.y;
+    if (isAsherEngageable(state, a)) {
+      if (a.y > maxEnemyY) {
+        maxEnemyY = a.y;
+      }
+      if (
+        a.isBoss &&
+        (a.telegraphKind === 'lunge_surge' || a.telegraphKind === 'ranged_barrage')
+      ) {
+        bossUrgentTelegraph = true;
+      }
     }
   }
 
-  // Target acquisition (recalculated every 5 ticks or immediately on empty/populated transition)
+  // Target acquisition (recalculated every 5 ticks, on empty/populated transition,
+  // immediately on urgent threat emergence, or immediately once a queued #56/#57 deployable shot actually fires)
   const shouldRecalc =
     botState === null ||
     state.tick - botState.lastRecalcTick >= BOT_RECALC_INTERVAL_TICKS ||
     state.tick < botState.lastRecalcTick ||
     (botState.cachedHasTarget && state.ashers.length === 0) ||
-    (!botState.cachedHasTarget && state.ashers.length > 0);
+    (!botState.cachedHasTarget && state.ashers.length > 0) ||
+    (!botState.cachedHasUrgent &&
+      (maxEnemyY >= PYLON_AIM_DANGER_Y || bossUrgentTelegraph || bossHasActiveTether)) ||
+    (botState.deployableAimShotsFired >= 0 &&
+      (turret.shotsFired > botState.deployableAimShotsFired || state.deployables.length === 0));
 
   let aimX = botState !== null ? botState.cachedAimX : TURRET_X;
   let aimY = botState !== null ? botState.cachedAimY : IDLE_AIM_Y;
@@ -1775,6 +1802,7 @@ export function chooseExpansionBotInput(
       botState.cachedHasTarget = hasTarget;
       botState.cachedHasUrgent = hasUrgent;
       botState.cachedTargetProtected = targetProtected;
+      botState.deployableAimShotsFired = -1;
     }
   }
 
@@ -2152,9 +2180,11 @@ export function chooseExpansionBotInput(
 
   if (holdFire && aimedAtPylonThisTick && botState !== null) {
     botState.lastPylonShotTick = state.tick;
+    botState.deployableAimShotsFired = turret.shotsFired;
   }
   if (holdFire && aimedAtStakeThisTick && botState !== null) {
     botState.lastSlagMineShotTick = state.tick;
+    botState.deployableAimShotsFired = turret.shotsFired;
   }
 
   return {
