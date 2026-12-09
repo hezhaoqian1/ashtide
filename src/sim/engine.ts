@@ -120,7 +120,9 @@ import {
   updateTideProgress,
 } from './tide.ts';
 import {
+  beginDeferredTidebringerSurgeKbResetScope,
   computeShieldTetherReduction,
+  flushDeferredTidebringerSurgeKbResetScope,
   getActiveTidebringerRuleOverride,
   getActiveTidebringerRuleOverrideFromAshers,
   hasTidebringerRuleOverride,
@@ -18962,8 +18964,11 @@ function stepAshersAndBreaches(
   pendingKillVentRemainderScratch = 0;
   pendingHeatRefundRemainderScratch = 0;
   pendingHeatHitCount = 0;
+  let deferredSurgeKbScopeActive = false;
   try {
     if (hasLiveTidebringerInStep(state)) {
+      beginDeferredTidebringerSurgeKbResetScope();
+      deferredSurgeKbScopeActive = true;
       stepTidebringerAbilities(
         state,
         events,
@@ -19411,6 +19416,9 @@ function stepAshersAndBreaches(
       }
     }
   } finally {
+    if (deferredSurgeKbScopeActive) {
+      flushDeferredTidebringerSurgeKbResetScope();
+    }
     deferKillVentInAsherStep = false;
     pendingKillVentRemainderScratch = 0;
     pendingHeatRefundRemainderScratch = 0;

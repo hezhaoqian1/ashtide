@@ -18831,7 +18831,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         { label: '#23 quench boundary (60t @ 0.62, tele=60 -> 0t slowed)', startY: 300, teleTicks: 60, quenchSlowTicksLeft: 60, quenchSlowSpeedMult: 0.62, maxDelta: 1e-4 },
         { label: '#23 quench partial (96t @ 0.62, tele=60 -> 36t slowed)', startY: 300, teleTicks: 60, quenchSlowTicksLeft: 96, quenchSlowSpeedMult: 0.62, maxDelta: 1e-4 },
         { label: 'dual overlap (snare 90t @ 0.35 + quench 110t @ 0.62, tele=60)', startY: 300, teleTicks: 60, snareTicksLeft: 90, snareSpeedMult: 0.35, quenchSlowTicksLeft: 110, quenchSlowSpeedMult: 0.62, maxDelta: 1e-4 },
-        { label: 'full-surge snare (200t @ 0.35, tele=60)', startY: 300, teleTicks: 60, snareTicksLeft: 200, snareSpeedMult: 0.35, maxDelta: 0.2 },
+        { label: 'full-surge snare (200t @ 0.35, tele=60)', startY: 300, teleTicks: 60, snareTicksLeft: 200, snareSpeedMult: 0.35, maxDelta: 1e-4 },
         { label: 'wall breach parity (y=708, #11 snare 54t @ 0.35, tele=60)', startY: 708, teleTicks: 60, snareTicksLeft: 54, snareSpeedMult: 0.35, maxDelta: 1e-4 },
       ] as const;
 
@@ -23608,7 +23608,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(
         bfFull.deltaPx,
         `T15 P3 full slag bleed: pred=${bfFull.predictedY.toFixed(4)} vs actual=${bfFull.actualY.toFixed(4)}`,
-      ).toBeLessThanOrEqual(0.5);
+      ).toBeLessThan(1e-4);
       // Unsnared terminus would be 300 + 72.90 = 372.90 (+5.69px overshoot); slag-bleed lands at ~367.21
       expect(bfFull.actualY).toBeLessThan(368);
 
@@ -23623,7 +23623,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(
         bfPartial.deltaPx,
         `T15 P3 partial slag bleed: pred=${bfPartial.predictedY.toFixed(4)} vs actual=${bfPartial.actualY.toFixed(4)}`,
-      ).toBeLessThanOrEqual(0.5);
+      ).toBeLessThan(1e-4);
 
       const bf3Channel = runLiveBossLunge({
         bossKind: 'breachfang',
@@ -23640,7 +23640,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(
         bf3Channel.deltaPx,
         `T15 P3 3-channel (snare+quench+slag): pred=${bf3Channel.predictedY.toFixed(4)} vs actual=${bf3Channel.actualY.toFixed(4)}`,
-      ).toBeLessThanOrEqual(0.5);
+      ).toBeLessThan(1e-4);
 
       // 3B. T15 Breachfang P3 wall-danger false-alarm prevention at startY = DEFENSE_LINE_Y - 70 (750):
       //     Unsnared 750 + 72.90 = 822.90 -> clamps to 820 (false isWallDanger=true);
@@ -23653,7 +23653,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         slagBleedSlowTicksLeft: 90,
         slagBleedSlowSpeedMult: 0.85,
       });
-      expect(bfWallBoundary.deltaPx).toBeLessThanOrEqual(0.5);
+      expect(bfWallBoundary.deltaPx).toBeLessThan(1e-4);
       expect(bfWallBoundary.actualY).toBeLessThan(DEFENSE_LINE_Y - 0.5);
       expect(bfWallBoundary.predictedY).toBeLessThan(DEFENSE_LINE_Y - 0.5);
 
@@ -23691,7 +23691,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         slagBleedSlowTicksLeft: 90,
         slagBleedSlowSpeedMult: 0.85,
       });
-      expect(irWallBoundary.deltaPx).toBeLessThanOrEqual(0.5);
+      expect(irWallBoundary.deltaPx).toBeLessThan(1e-4);
       expect(irWallBoundary.actualY).toBeLessThan(DEFENSE_LINE_Y - 0.5);
       expect(irWallBoundary.predictedY).toBeLessThan(DEFENSE_LINE_Y - 0.5);
 
@@ -23724,7 +23724,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         slagBleedSlowTicksLeft: 90,
         slagBleedSlowSpeedMult: 0.85,
       });
-      expect(irMid.deltaPx).toBeLessThanOrEqual(0.5);
+      expect(irMid.deltaPx).toBeLessThan(1e-4);
       const irMidBarBackY = Math.min(DEFENSE_LINE_Y, irMid.predictedY + irMid.boss.radius) - 4.5;
       s.sim.tide = 5;
       s.worldGfx.clear();

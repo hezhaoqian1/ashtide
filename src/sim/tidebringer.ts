@@ -140,26 +140,38 @@ export function computeHeatFlareVentCoolAmount(turretHeatAdd: number): number {
 }
 
 /**
- * [Commit #82A + Commit #83 / R42-F2] Zero-GC Coolant-Backwash Chill Pulse applied strictly on a
- * successful `heat_flare` cease-fire vent-deflect (`heatFlareVentDeflected === true`).
- * Slows living engageable (`y + radius > TOP_ENGAGE_Y`) non-Boss ashers (78 ticks / 1.30s @ 0.58x
- * raw speed, naturally attenuated by `kbResist` in `engine.ts:computeEffectiveSnareMult`) via
- * non-weakening merge with any existing snare, while leaving all Bosses, dead ashers,
- * offscreen-staged / HUD-occluded ashers (`y + radius <= TOP_ENGAGE_Y`), and non-finite positions
- * strictly untouched.
+ * [Commit #82A + Commit #83 / R42-F2 + Q-AUD-3] Zero-GC Coolant-Backwash Chill Pulse applied strictly
+ * on a successful `heat_flare` cease-fire vent-deflect (`heatFlareVentDeflected === true`).
+ * Slows living engageable (`y + radius > TOP_ENGAGE_Y`, not `offscreenStaged`, and not a same-tick
+ * newborn split offspring in spawn grace) non-Boss ashers (78 ticks / 1.30s @ 0.58x raw speed,
+ * naturally attenuated by `kbResist` in `engine.ts:computeEffectiveSnareMult`) via non-weakening
+ * merge with any existing snare, while leaving all Bosses, dead ashers, offscreen-staged /
+ * HUD-occluded ashers, same-tick newborn split offspring, and non-finite positions strictly untouched.
  */
-export function applyHeatFlareVentBackwashSnare(ashers: readonly Asher[]): number {
+export function applyHeatFlareVentBackwashSnare(
+  ashers: readonly Asher[],
+  currentTick?: number,
+): number {
+  const safeTick =
+    currentTick !== undefined && Number.isFinite(currentTick) ? currentTick : undefined;
   let affected = 0;
   for (let i = 0; i < ashers.length; i += 1) {
     const other = ashers[i]!;
+    const spawnTick = other.offspringSpawnTick;
     if (
       !Number.isFinite(other.hp) ||
       other.hp <= 0 ||
       other.isBoss ||
       other.tidebringerId !== undefined ||
+      other.offscreenStaged === true ||
       !Number.isFinite(other.y) ||
       !Number.isFinite(other.radius) ||
-      other.y + other.radius <= TOP_ENGAGE_Y
+      other.y + other.radius <= TOP_ENGAGE_Y ||
+      (safeTick !== undefined &&
+        spawnTick !== undefined &&
+        Number.isFinite(spawnTick) &&
+        spawnTick > 0 &&
+        safeTick <= spawnTick)
     ) {
       continue;
     }
@@ -283,6 +295,63 @@ const summonOffsetsScratch: number[] = [];
 const summonOccupiedScratch: Asher[] = [];
 const summonCandidateRowsScratch: number[] = [];
 const recoilOverlappedScratch: Asher[] = [];
+let deferSurgeKbResetDepth = 0;
+const deferredSurgeKbRestoreBossScratch: Asher[] = [];
+const deferredSurgeKbRestoreValueScratch: number[] = [];
+const deferredSurgeKbRestoreFormScratch: number[] = [];
+
+/**
+ * [AUD-B2-1 / Q-AUD-5] Defers final-tick `lunge_surge` `kbResist` restoration until after
+ * same-tick `computeEffectiveSnareMult` & movement integration in `stepAshersAndBreaches`,
+ * then restores `phase.knockbackResist` before `stepAshersAndBreaches` returns so final-tick
+ * snare parity (<1e-4px), end-of-tick `kbResist` restoration, and tick+1 knockback all stay exact.
+ */
+export function beginDeferredTidebringerSurgeKbResetScope(): void {
+  if (deferSurgeKbResetDepth === 0) {
+    deferredSurgeKbRestoreBossScratch.length = 0;
+    deferredSurgeKbRestoreValueScratch.length = 0;
+    deferredSurgeKbRestoreFormScratch.length = 0;
+  }
+  deferSurgeKbResetDepth += 1;
+}
+
+export function flushDeferredTidebringerSurgeKbResetScope(): void {
+  if (deferSurgeKbResetDepth > 0) {
+    deferSurgeKbResetDepth -= 1;
+  }
+  if (deferSurgeKbResetDepth !== 0) {
+    return;
+  }
+  const len = deferredSurgeKbRestoreBossScratch.length;
+  for (let i = 0; i < len; i += 1) {
+    const boss = deferredSurgeKbRestoreBossScratch[i]!;
+    const restoreKb = deferredSurgeKbRestoreValueScratch[i]!;
+    const expectedForm = deferredSurgeKbRestoreFormScratch[i]!;
+    if (
+      boss.hp > 0 &&
+      boss.formIndex === expectedForm &&
+      (boss.surgeTicksLeft ?? 0) <= 0
+    ) {
+      boss.kbResist = restoreKb;
+    }
+  }
+  deferredSurgeKbRestoreBossScratch.length = 0;
+  deferredSurgeKbRestoreValueScratch.length = 0;
+  deferredSurgeKbRestoreFormScratch.length = 0;
+}
+
+function scheduleOrApplySurgeKbResistReset(
+  asher: Asher,
+  phase: TidebringerPhaseDef,
+): void {
+  if (deferSurgeKbResetDepth > 0) {
+    deferredSurgeKbRestoreBossScratch.push(asher);
+    deferredSurgeKbRestoreValueScratch.push(phase.knockbackResist);
+    deferredSurgeKbRestoreFormScratch.push(asher.formIndex);
+  } else {
+    asher.kbResist = phase.knockbackResist;
+  }
+}
 
 function compareAshersById(a: Asher, b: Asher): number {
   return a.id - b.id;
@@ -2018,7 +2087,7 @@ export function stepTidebringerAbilities(
               const ventCool = Math.min(currentHeat, rawVentCool);
               turret.heat = Math.max(0, currentHeat - ventCool);
               syncTurretRedlineZoneAfterVent(state);
-              applyHeatFlareVentBackwashSnare(state.ashers);
+              applyHeatFlareVentBackwashSnare(state.ashers, state.tick);
               events.push({
                 type: 'boss_ability',
                 tick: state.tick,
@@ -2080,7 +2149,7 @@ export function stepTidebringerAbilities(
           const nextSurge = Math.max(0, asher.surgeTicksLeft! - 1);
           asher.surgeTicksLeft = nextSurge;
           if (nextSurge <= 0) {
-            asher.kbResist = phase.knockbackResist;
+            scheduleOrApplySurgeKbResistReset(asher, phase);
             asher.pressureCooldownTicks = Math.max(
               1,
               Math.round(pressure.intervalSec * TICK_RATE),
@@ -2111,7 +2180,7 @@ export function stepTidebringerAbilities(
               value: pressure.speedMultiplier,
             });
             if (asher.surgeTicksLeft <= 0) {
-              asher.kbResist = phase.knockbackResist;
+              scheduleOrApplySurgeKbResistReset(asher, phase);
               asher.pressureCooldownTicks = Math.max(
                 1,
                 Math.round(pressure.intervalSec * TICK_RATE),

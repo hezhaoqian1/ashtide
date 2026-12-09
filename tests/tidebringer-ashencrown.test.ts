@@ -35,6 +35,7 @@ import {
   TOP_ENGAGE_Y,
   TURRET_X,
   applyHeatFlareVentBackwashSnare,
+  applyUpgradeCard,
   createSimState,
   computeHeatFlareVentCoolAmount,
   getActiveTidebringerRuleOverride,
@@ -3615,5 +3616,391 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     const detRt = runBackwashDeterminism(true);
     expect(detA).toEqual(detB);
     expect(detRt).toEqual(detA);
+  });
+
+  it('21. [AUD-B2-1 / Q-AUD-5] keeps surgeKnockbackResist across final lunge_surge tick for strong-snare parity (<1e-4px), restores phase.knockbackResist by tick end with zero tick+1 KB leak, and preserves phase-transition kbResist', () => {
+    const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine']!;
+    const p3 = ironDef.phases[2]!;
+    expect(p3.pressure?.kind).toBe('lunge_surge');
+    const pressure = p3.pressure!;
+    if (pressure.kind !== 'lunge_surge') {
+      throw new Error('Expected T5 Ironspine P3 lunge_surge');
+    }
+    expect(p3.knockbackResist).toBe(0.75);
+    expect(pressure.surgeKnockbackResist).toBe(0.95);
+
+    const surgeTicks = Math.round(pressure.durationSec * TICK_RATE);
+    expect(surgeTicks).toBe(66);
+
+    const snareRawMult = 0.35;
+    const expectedSurgeSnareMult = 1 - (1 - snareRawMult) * (1 - 0.5 * pressure.surgeKnockbackResist);
+    const expectedPhaseSnareMult = 1 - (1 - snareRawMult) * (1 - 0.5 * p3.knockbackResist);
+    const expectedSurgeStepPx = p3.speed * pressure.speedMultiplier * expectedSurgeSnareMult * FIXED_DT;
+    const expectedPhaseStepPx = p3.speed * expectedPhaseSnareMult * FIXED_DT;
+
+    // 1. T5 Ironspine P3 full 66-tick strong-snare surge parity + exact end-of-tick kbResist restore
+    const state = createSimState(83501, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 5000,
+      turretSpec: turretDefToSimSpec(TURRET_BY_ID.ridgebreaker),
+      tideProvider: () => ({
+        tide: 5,
+        name: '铁脊最终冲刺强减速校验',
+        isBossTide: true,
+        intermissionTicks: 0,
+        groups: [],
+      }),
+    });
+    state.tideState.pendingSpawns = [];
+    state.tideState.totalToSpawn = 1;
+    state.tideState.spawnedCount = 1;
+
+    const startY = 300;
+    const boss = spawnAsherFromSpec(state, makeWardenSpec(5), TURRET_X, [], startY);
+    boss.formIndex = 3;
+    boss.hp = 168;
+    boss.shield = 0;
+    boss.maxShield = 78;
+    boss.shieldDamageReduction = p3.shieldDamageReduction;
+    boss.hardness = p3.armorHardness;
+    boss.baseHardness = p3.armorHardness;
+    boss.speed = p3.speed;
+    boss.kbResist = p3.knockbackResist;
+    boss.stopRange = 0;
+    boss.entranceComplete = true;
+    boss.phase1SummonTriggered = true;
+    boss.phaseTransitionTicks = 0;
+    boss.chargeInterruptStaggerTicks = 0;
+    boss.telegraphKind = 'lunge_surge';
+    boss.telegraphTicksLeft = 10;
+    boss.telegraphTotalTicks = Math.round(pressure.telegraphSec * TICK_RATE);
+    boss.telegraphDamageTaken = 0;
+    boss.telegraphShieldDamageTaken = 0;
+    boss.surgeTicksLeft = 0;
+    boss.pressureCooldownTicks = 270;
+    boss.snareTicksLeft = 200;
+    boss.snareSpeedMult = snareRawMult;
+
+    const idleInput = { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 0 as const };
+    let triggered = false;
+    let surgeTickCount = 0;
+    let finalTickDeltaY = 0;
+
+    for (let t = 0; t < 100; t += 1) {
+      const yBefore = boss.y;
+      const prevSurge = boss.surgeTicksLeft ?? 0;
+      const prevTele = boss.telegraphKind;
+      const evs = stepSim(state, idleInput);
+      if (
+        evs.some(
+          (e) =>
+            e.type === 'boss_ability' &&
+            e.abilityKind === 'lunge_surge' &&
+            e.phase === 'trigger',
+        )
+      ) {
+        triggered = true;
+      }
+      if (triggered) {
+        surgeTickCount += 1;
+        const stepDy = boss.y - yBefore;
+        if ((boss.surgeTicksLeft ?? 0) > 0) {
+          expect(boss.kbResist).toBeCloseTo(pressure.surgeKnockbackResist, 6);
+          expect(stepDy).toBeCloseTo(expectedSurgeStepPx, 6);
+        } else if (prevSurge > 0 || (prevTele === 'lunge_surge' && boss.telegraphKind === null)) {
+          finalTickDeltaY = stepDy;
+          break;
+        }
+      }
+    }
+
+    expect(triggered).toBe(true);
+    expect(surgeTickCount).toBe(surgeTicks);
+    // Final surge tick MUST use surgeKnockbackResist=0.95 (1.1594px), NOT phase.knockbackResist=0.75 (1.045px)
+    expect(
+      Math.abs(finalTickDeltaY - expectedSurgeStepPx),
+      `final surge tick dy=${finalTickDeltaY.toFixed(6)} vs expected=${expectedSurgeStepPx.toFixed(6)}`,
+    ).toBeLessThan(1e-4);
+    const expectedTerminusY = startY + surgeTicks * expectedSurgeStepPx;
+    expect(
+      Math.abs(boss.y - expectedTerminusY),
+      `total terminus y=${boss.y.toFixed(6)} vs expected=${expectedTerminusY.toFixed(6)}`,
+    ).toBeLessThan(1e-4);
+    // By the end of tick 66, kbResist MUST already be restored to phase.knockbackResist (0.75)
+    expect(boss.surgeTicksLeft).toBe(0);
+    expect(boss.kbResist).toBe(p3.knockbackResist);
+
+    // 2. Tick 67 (immediately following final surge tick): pre-movement knockback & movement both honor 0.75 (ZERO 1-tick resist leak)
+    const yBeforeTick67 = boss.y;
+    stepSim(state, idleInput);
+    expect(boss.kbResist).toBe(p3.knockbackResist);
+    expect(Math.abs(boss.y - yBeforeTick67 - expectedPhaseStepPx)).toBeLessThan(1e-4);
+
+    // Verify overheat_blast knockback on the immediate tick AFTER final surge tick uses 0.75 (not 0.95)
+    const kbState = createSimState(83502, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 5000,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        id: 'overheat-probe',
+        fireRate: 10,
+        damage: 1,
+        maxHeat: 10,
+        heatPerShot: 20,
+        coolRate: 0,
+      },
+      tideProvider: () => ({
+        tide: 5,
+        name: '冲刺末帧后首帧击退校验',
+        isBossTide: true,
+        intermissionTicks: 0,
+        groups: [],
+      }),
+    });
+    expect(applyUpgradeCard(kbState, 'chassis-overheat-blast')).toBe(true);
+    kbState.tideState.pendingSpawns = [];
+    kbState.tideState.totalToSpawn = 1;
+    kbState.tideState.spawnedCount = 1;
+    const kbBoss = spawnAsherFromSpec(kbState, makeWardenSpec(5), HIGHWAY_LANES[0]!, [], 700);
+    kbBoss.formIndex = 3;
+    kbBoss.hp = 500;
+    kbBoss.maxHp = 500;
+    kbBoss.shield = 120;
+    kbBoss.maxShield = 120;
+    kbBoss.speed = p3.speed;
+    kbBoss.kbResist = pressure.surgeKnockbackResist;
+    kbBoss.entranceComplete = true;
+    kbBoss.phase1SummonTriggered = true;
+    kbBoss.surgeTicksLeft = 1; // Final surge tick!
+    kbBoss.pressureCooldownTicks = 0;
+    kbState.turret.heat = 0;
+    kbState.turret.overheated = false;
+    kbState.turret.fireCooldown = 0;
+
+    // Step final surge tick (tick 66): surge completes, kbResist restored to 0.75 by end of tick
+    stepSim(kbState, { aimX: HIGHWAY_LANES[4]!, aimY: 200, holdFire: false });
+    expect(kbBoss.surgeTicksLeft).toBe(0);
+    expect(kbBoss.kbResist).toBe(p3.knockbackResist);
+
+    // Next tick (tick 67): trigger overheat_blast BEFORE stepAshersAndBreaches -> push MUST honor kbResist=0.75 (46.875px), NOT 0.95 (9.375px)!
+    const yBeforePostSurgeBlast = kbBoss.y;
+    const blastEvs = stepSim(kbState, { aimX: HIGHWAY_LANES[4]!, aimY: 200, holdFire: true });
+    expect(blastEvs.some((e) => e.type === 'overheat_blast')).toBe(true);
+    // Expected push = overheatBlastKnockback (250) * 0.75 * (1 - 0.75) = 46.875px upward minus 1 tick normal speed (48 / 60 = 0.8px) = 46.075px
+    const expectedNetPushUp =
+      kbState.cardMods.overheatBlastKnockback * 0.75 * (1 - p3.knockbackResist) - p3.speed / 60;
+    const netPushUp = yBeforePostSurgeBlast - kbBoss.y;
+    expect(netPushUp).toBeCloseTo(expectedNetPushUp, 4);
+
+    // 3. Phase transition triggered during the final surge tick (via thorns/counter-salvo on wall slam) MUST NOT clobber next phase kbResist
+    const ptState = createSimState(83503, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 5000,
+      tideProvider: () => ({
+        tide: 15,
+        name: '冲刺末帧转阶段抗性保护校验',
+        isBossTide: true,
+        intermissionTicks: 0,
+        groups: [],
+      }),
+    });
+    ptState.tideState.pendingSpawns = [];
+    ptState.tideState.totalToSpawn = 1;
+    ptState.tideState.spawnedCount = 1;
+    ptState.cardMods.counterSalvoCooldownTicks = 0;
+    ptState.cardMods.counterSalvoCooldownSec = 0;
+    ptState.cardMods.counterSalvoShots = 1;
+    ptState.cardMods.counterSalvoDamageMult = 20;
+
+    const bfDef = TIDEBRINGER_BY_ID['tidebringer-breachfang']!;
+    const bfP1 = bfDef.phases[0]!;
+    const bfP2 = bfDef.phases[1]!;
+    expect(bfP1.pressure?.kind).toBe('lunge_surge');
+    expect(bfP1.knockbackResist).not.toBe(bfP2.knockbackResist);
+    const bfBoss = spawnAsherFromSpec(ptState, makeWardenSpec(15), TURRET_X, [], ptState.world.defenseLineY - 0.5);
+    bfBoss.formIndex = 1;
+    bfBoss.hp = Math.ceil(bfBoss.maxHp * bfP2.hpThresholdRatio) + 1;
+    bfBoss.shield = 0;
+    bfBoss.speed = bfP1.speed;
+    bfBoss.kbResist = bfP1.pressure?.kind === 'lunge_surge' ? bfP1.pressure.surgeKnockbackResist : bfP1.knockbackResist;
+    bfBoss.entranceComplete = true;
+    bfBoss.phase1SummonTriggered = true;
+    bfBoss.surgeTicksLeft = 1; // Final P1 surge tick slams wall -> counter-salvo pushes HP across P2 threshold!
+    bfBoss.meleeAttackCooldownTicks = 1;
+
+    const ptEvs = stepSim(ptState, idleInput);
+    const phaseEv = ptEvs.find((e): e is BossPhaseChangeEvent => e.type === 'boss_phase_change');
+    expect(phaseEv?.fromForm).toBe(1);
+    expect(phaseEv?.toForm).toBe(2);
+    expect(bfBoss.formIndex).toBe(2);
+    expect(bfBoss.kbResist).toBeCloseTo(bfP2.knockbackResist, 6);
+  });
+
+  it('22. [AUD-B2-2 / Q-AUD-3] gates applyHeatFlareVentBackwashSnare against offscreenStaged ashers and same-tick newborn split offspring while snaring older offspring', () => {
+    const makeUnit = (id: number, overrides: Partial<Asher> = {}): Asher => ({
+      id,
+      kind: 'fission-mite',
+      name: '裂变尘虫',
+      archetype: 'crawler',
+      x: 160 + (id % 5) * 45,
+      y: 300,
+      vx: 0,
+      vy: 60,
+      radius: 12,
+      hp: 200,
+      maxHp: 200,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      kbResist: 0,
+      speed: 60,
+      contactDamage: 8,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      snareTicksLeft: 0,
+      snareSpeedMult: 1,
+      ...overrides,
+    });
+
+    // 1. Pure helper direct contract with currentTick
+    {
+      const T = 500;
+      const newbornChild = makeUnit(83101, {
+        isOffspring: true,
+        offspringSpawnTick: T,
+        y: 300,
+        radius: 12,
+      });
+      const futureChild = makeUnit(83102, {
+        isOffspring: true,
+        offspringSpawnTick: T + 1,
+        y: 300,
+        radius: 12,
+      });
+      const stagedMidRoad = makeUnit(83103, {
+        offscreenStaged: true,
+        y: 300,
+        radius: 12,
+      });
+      const olderOffspring = makeUnit(83104, {
+        isOffspring: true,
+        offspringSpawnTick: T - 1,
+        y: 300,
+        radius: 12,
+      });
+
+      const affected = applyHeatFlareVentBackwashSnare(
+        [newbornChild, futureChild, stagedMidRoad, olderOffspring],
+        T,
+      );
+      expect(affected).toBe(1);
+      expect(newbornChild.snareTicksLeft).toBe(0);
+      expect(newbornChild.snareSpeedMult).toBe(1);
+      expect(futureChild.snareTicksLeft).toBe(0);
+      expect(futureChild.snareSpeedMult).toBe(1);
+      expect(stagedMidRoad.snareTicksLeft).toBe(0);
+      expect(stagedMidRoad.snareSpeedMult).toBe(1);
+      expect(olderOffspring.snareTicksLeft).toBe(HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS);
+      expect(olderOffspring.snareSpeedMult).toBe(HEAT_FLARE_VENT_BACKWASH_SNARE_MULT);
+
+      // Even without currentTick, offscreenStaged=true at y=300 MUST still be skipped
+      const stagedNoTick = makeUnit(83105, { offscreenStaged: true, y: 300, radius: 12 });
+      expect(applyHeatFlareVentBackwashSnare([stagedNoTick])).toBe(0);
+      expect(stagedNoTick.snareTicksLeft).toBe(0);
+    }
+
+    // 2. Real stepSim heat_flare vent-deflect on tick T
+    {
+      const state = createSimState(83301, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          id: 'vent-probe',
+          maxHeat: 100,
+          heatPerShot: 10,
+          coolRate: 0,
+        },
+        tideProvider: makeAshencrownSoloTide(),
+      });
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const boss = findBoss(state);
+      boss.x = TURRET_X;
+      boss.y = 320;
+      boss.entranceComplete = true;
+      boss.phase1SummonTriggered = true;
+      boss.phaseTransitionTicks = 0;
+      boss.chargeInterruptStaggerTicks = 0;
+      boss.summonCooldownTicks = 9999;
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+      boss.telegraphDamageTaken = 0;
+      boss.telegraphShieldDamageTaken = 0;
+      state.ashers = [boss];
+
+      const triggerTick = state.tick + 1;
+      const newborn = makeUnit(83201, {
+        x: 130,
+        y: 300,
+        radius: 12,
+        isOffspring: true,
+        offspringSpawnTick: triggerTick,
+      });
+      const staged = makeUnit(83202, {
+        x: 200,
+        y: 300,
+        radius: 12,
+        offscreenStaged: true,
+      });
+      const older = makeUnit(83203, {
+        x: 410,
+        y: 300,
+        radius: 12,
+        isOffspring: true,
+        offspringSpawnTick: triggerTick - 1,
+      });
+      state.ashers.push(newborn, staged, older);
+
+      state.turret.shotsFired = 4;
+      state.turret.heat = 40;
+      state.turret.overheated = false;
+      state.turret.recoil = 0;
+      state.turret.fireCooldown = 0;
+
+      const newbornY0 = newborn.y;
+      const stagedY0 = staged.y;
+      const olderY0 = older.y;
+
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(state.tick).toBe(triggerTick);
+      const flareEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+      expect(flareEv?.counterplayBreak).toBe(true);
+
+      // (a) Newborn split offspring & (b) offscreenStaged asher MUST stay untouched (snareTicksLeft === 0, 1.0x speed)
+      expect(newborn.snareTicksLeft).toBe(0);
+      expect(newborn.snareSpeedMult).toBe(1);
+      expect(newborn.y - newbornY0).toBeCloseTo(60 * FIXED_DT, 5);
+
+      expect(staged.snareTicksLeft).toBe(0);
+      expect(staged.snareSpeedMult).toBe(1);
+      expect(staged.y - stagedY0).toBeCloseTo(60 * FIXED_DT, 5);
+
+      // (c) Older offspring IS snared (78t -> 77 left after 1st slowed tick @ 0.58x)
+      expect(older.snareTicksLeft).toBeGreaterThan(0);
+      expect(older.snareTicksLeft).toBe(HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS - 1);
+      expect(older.snareSpeedMult).toBe(HEAT_FLARE_VENT_BACKWASH_SNARE_MULT);
+      expect(older.y - olderY0).toBeCloseTo(60 * HEAT_FLARE_VENT_BACKWASH_SNARE_MULT * FIXED_DT, 5);
+    }
   });
 });
