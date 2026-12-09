@@ -84,8 +84,19 @@ export const ONBOARDING_PULSE_SWING_ALPHA = 0.3;
 export const ONBOARDING_AIM_GUIDE_HZ = 0.75;
 export const ONBOARDING_AIM_GUIDE_AMPLITUDE_PX = 56;
 
+export const ONBOARDING_THERMAL_RESCUE_MIN_TIDE = 2;
+export const ONBOARDING_THERMAL_RESCUE_MAX_TIDE = 3;
+export const ONBOARDING_THERMAL_NEAR_OVERHEAT_RATIO = 0.88;
+export const ONBOARDING_THERMAL_MANUAL_COOL_MIN_RATIO = 0.5;
+export const ONBOARDING_THERMAL_DOWNSHIFT_MIN_RATIO = 0.45;
+export const ONBOARDING_THERMAL_MANUAL_COOL_HOLD_MS = 250;
+export const ONBOARDING_THERMAL_RESCUE_DURATION_MS = 7500;
+export const ONBOARDING_THERMAL_RESCUE_MAX_TRIGGERS = 2;
+
 const TWO_PI = Math.PI * 2;
 const CONFIRM_FADE_TAIL_RATIO = 0.35;
+const THERMAL_RESCUE_EPISODE_RESET_RATIO = 0.7;
+const THERMAL_RESCUE_EARLY_DISMISS_RATIO = 0.55;
 
 const PROMPT_AIM_DESKTOP = '移动瞄准 · 自动开火';
 const PROMPT_AIM_TOUCH = '按住屏幕拖动瞄准 · 自动开火';
@@ -94,10 +105,19 @@ const PROMPT_THROTTLE_TOUCH = '点下方 -/+ 换档 · 红线区 +45%伤';
 const PROMPT_PICK_CARD_DESKTOP = '点击或按 1/2/3 选卡 · 立刻改写打法';
 const PROMPT_PICK_CARD_TOUCH = '轻点一张卡片 · 立刻改写打法';
 
+const STEP_TAG_THERMAL_RESCUE = '降温';
+const PROMPT_THERMAL_NEAR_DESKTOP = '即将过热 · 按Q降省热档或空格散热';
+const PROMPT_THERMAL_NEAR_TOUCH = '即将过热 · 点-降档或按住右侧散热';
+const PROMPT_THERMAL_OVERHEAT_DESKTOP = '过热锁死 · 按Q降省热档防再锁';
+const PROMPT_THERMAL_OVERHEAT_TOUCH = '过热锁死 · 点-降省热档防再锁';
+
 const CONFIRM_AIM_TEXT = '✓ 瞄准就绪';
 const CONFIRM_THROTTLE_TEXT = '✓ 控温掌握';
 const CONFIRM_CARD_TEXT = '✓ 选卡就绪';
 const CONFIRM_DONE_TEXT = '✓ 上手完成';
+const CONFIRM_THERMAL_DOWNSHIFT_COOL_TEXT = '控温生效 · 省热档可边打边冷';
+const CONFIRM_THERMAL_DOWNSHIFT_STEP_TEXT = '控温生效 · 再降省热档可边打边冷';
+const CONFIRM_THERMAL_COOLHOLD_TEXT = '控温生效 · 停火可快冷';
 
 const PATCH_BIT_AIMED = 1;
 const PATCH_BIT_SHIFTED_THROTTLE = 2;
@@ -198,6 +218,14 @@ export class OnboardingFlowController {
   private pendingPatchMask = 0;
   private stepCompletedCue = false;
 
+  private startedAsNewPlayer: boolean;
+  private cooldownMastered = false;
+  private thermalRescueMode: 'none' | 'near_overheat' | 'overheat_lock' = 'none';
+  private thermalRescueRemainingMs = 0;
+  private thermalRescueTriggers = 0;
+  private thermalRescueEpisodeActive = false;
+  private manualCoolHoldMs = 0;
+
   constructor(options: OnboardingFlowOptions) {
     this.disabled = Boolean(options.disabled);
     const init = options.initialProgress;
@@ -206,6 +234,7 @@ export class OnboardingFlowController {
     this.aimed = Boolean(init.aimed) || this.completed;
     this.shiftedThrottle = Boolean(init.shiftedThrottle) || this.completed;
     this.pickedCard = Boolean(init.pickedCard) || this.completed;
+    this.startedAsNewPlayer = !this.disabled && !this.completed;
     this.currentStep = this.resolveCurrentStep();
   }
 
@@ -236,6 +265,25 @@ export class OnboardingFlowController {
     this.confirmText = '';
     this.confirmDurationMs = 0;
     this.confirmRemainingMs = 0;
+  }
+
+  private clearThermalRescueState(): void {
+    this.thermalRescueMode = 'none';
+    this.thermalRescueRemainingMs = 0;
+    this.thermalRescueEpisodeActive = false;
+    this.manualCoolHoldMs = 0;
+  }
+
+  private canRunThermalRescue(tide: number, phase: SimPhase): boolean {
+    return (
+      this.startedAsNewPlayer &&
+      !this.disabled &&
+      !this.cooldownMastered &&
+      phase === 'combat' &&
+      Number.isFinite(tide) &&
+      tide >= ONBOARDING_THERMAL_RESCUE_MIN_TIDE &&
+      tide <= ONBOARDING_THERMAL_RESCUE_MAX_TIDE
+    );
   }
 
   private completeAimStepInternal(fromTimeout = false): number {
@@ -377,16 +425,32 @@ export class OnboardingFlowController {
     if (this.disabled) {
       return false;
     }
+    if (phase !== 'combat') {
+      this.clearThermalRescueState();
+    }
     const safeDt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
     if (safeDt <= 0 || bannerDeferred === true) {
       return false;
     }
 
-    if (this.confirmRemainingMs > 0) {
+    const hadConfirmBefore = this.confirmRemainingMs > 0;
+    if (hadConfirmBefore) {
       this.confirmRemainingMs -= safeDt;
       if (this.confirmRemainingMs <= 0) {
         this.confirmRemainingMs = 0;
         this.confirmText = '';
+      }
+    }
+
+    if (
+      this.thermalRescueMode !== 'none' &&
+      !hadConfirmBefore &&
+      this.thermalRescueRemainingMs > 0
+    ) {
+      this.thermalRescueRemainingMs -= safeDt;
+      if (this.thermalRescueRemainingMs <= 0) {
+        this.thermalRescueMode = 'none';
+        this.thermalRescueRemainingMs = 0;
       }
     }
 
@@ -484,6 +548,226 @@ export class OnboardingFlowController {
     return buildPatchFromMask(this.completeCardStepInternal());
   }
 
+  /**
+   * Monitors turret thermal state during Tides 2..3 combat for new players so those who
+   * upshift after Step 2 or overheat without knowing how to cool down receive a concise
+   * cooldown rescue micro-cue without starving Tide 2-3 budget during Tide 1.
+   * Strictly zero-allocation on every frame.
+   */
+  recordThermalState(
+    tide: number,
+    heatRatio: number,
+    overheated: boolean,
+    throttleTier: number,
+    phase: SimPhase,
+    bannerDeferred = false,
+  ): boolean {
+    if (phase !== 'combat') {
+      this.clearThermalRescueState();
+      return false;
+    }
+    if (!Number.isFinite(heatRatio) || !Number.isFinite(throttleTier)) {
+      return false;
+    }
+    if (!this.canRunThermalRescue(tide, phase)) {
+      this.thermalRescueMode = 'none';
+      this.thermalRescueRemainingMs = 0;
+      return false;
+    }
+
+    const deferredByBanner = bannerDeferred === true;
+    const deferredByHud = deferredByBanner || this.confirmRemainingMs > 0;
+
+    if (this.thermalRescueMode !== 'none') {
+      if (overheated && throttleTier <= 0) {
+        this.thermalRescueMode = 'none';
+        this.thermalRescueRemainingMs = 0;
+        return false;
+      }
+      if (overheated && throttleTier > 0 && this.thermalRescueMode === 'near_overheat') {
+        this.thermalRescueMode = 'overheat_lock';
+        this.thermalRescueRemainingMs = ONBOARDING_THERMAL_RESCUE_DURATION_MS;
+      } else if (this.thermalRescueMode === 'overheat_lock' && !overheated) {
+        if (throttleTier >= 2 && heatRatio >= ONBOARDING_THERMAL_NEAR_OVERHEAT_RATIO) {
+          this.thermalRescueMode = 'near_overheat';
+          this.thermalRescueRemainingMs = ONBOARDING_THERMAL_RESCUE_DURATION_MS;
+        } else {
+          this.thermalRescueMode = 'none';
+          this.thermalRescueRemainingMs = 0;
+        }
+      } else if (
+        this.thermalRescueMode === 'near_overheat' &&
+        !deferredByHud &&
+        !overheated &&
+        heatRatio < THERMAL_RESCUE_EARLY_DISMISS_RATIO
+      ) {
+        this.thermalRescueMode = 'none';
+        this.thermalRescueRemainingMs = 0;
+        this.thermalRescueEpisodeActive = false;
+      }
+      return false;
+    }
+
+    if (!overheated && heatRatio < THERMAL_RESCUE_EPISODE_RESET_RATIO) {
+      this.thermalRescueEpisodeActive = false;
+    }
+
+    if (deferredByBanner) {
+      return false;
+    }
+
+    // Do not steal focus while Step 1 or Step 2 owns the combat onboarding banner.
+    if (
+      !this.completed &&
+      (this.currentStep === 'aim' || this.currentStep === 'throttle_redline')
+    ) {
+      return false;
+    }
+
+    const desired: 'none' | 'near_overheat' | 'overheat_lock' = overheated
+      ? throttleTier > 0
+        ? 'overheat_lock'
+        : 'none'
+      : throttleTier >= 2 && heatRatio >= ONBOARDING_THERMAL_NEAR_OVERHEAT_RATIO
+        ? 'near_overheat'
+        : 'none';
+
+    if (desired === 'none') {
+      return false;
+    }
+    if (this.thermalRescueEpisodeActive) {
+      return false;
+    }
+    if (this.thermalRescueTriggers >= ONBOARDING_THERMAL_RESCUE_MAX_TRIGGERS) {
+      return false;
+    }
+
+    if (this.confirmRemainingMs > 0) {
+      // Preempt stale '✓ 上手完成' celebration toast immediately if the turret enters active overheat lockout.
+      if (
+        desired === 'overheat_lock' &&
+        this.completed &&
+        this.confirmText === CONFIRM_DONE_TEXT
+      ) {
+        this.clearConfirmToast();
+      } else {
+        return false;
+      }
+    }
+
+    this.thermalRescueMode = desired;
+    this.thermalRescueRemainingMs = ONBOARDING_THERMAL_RESCUE_DURATION_MS;
+    this.thermalRescueTriggers += 1;
+    this.thermalRescueEpisodeActive = true;
+    return true;
+  }
+
+  /**
+   * Records a combat throttle downshift (e.g. Q / scroll-down / touch `-`).
+   * Requires combat phase and landing at Tier <= 1 in a meaningful heat context so
+   * intermission/upgrade shifts, accidental low-heat taps, or Tier 3->2 shifts leave
+   * rescue armed. Rapid Tier 2->1->0 downshifts truthfully upgrade the active confirm toast.
+   * Strictly zero-allocation.
+   */
+  recordThrottleDown(
+    heatRatio: number,
+    overheated: boolean,
+    newTier = 0,
+    phase: SimPhase = 'combat',
+  ): boolean {
+    if (this.disabled || !this.startedAsNewPlayer || phase !== 'combat') {
+      return false;
+    }
+    if (!Number.isFinite(newTier)) {
+      return false;
+    }
+    const tier = Math.trunc(newTier);
+    if (this.cooldownMastered) {
+      if (
+        tier <= 0 &&
+        this.confirmRemainingMs > 0 &&
+        this.confirmText === CONFIRM_THERMAL_DOWNSHIFT_STEP_TEXT
+      ) {
+        this.confirmText = CONFIRM_THERMAL_DOWNSHIFT_COOL_TEXT;
+      }
+      return false;
+    }
+    if (tier > 1) {
+      return false;
+    }
+    const meaningful =
+      this.thermalRescueMode !== 'none' ||
+      overheated ||
+      (Number.isFinite(heatRatio) && heatRatio >= ONBOARDING_THERMAL_DOWNSHIFT_MIN_RATIO);
+    if (!meaningful) {
+      return false;
+    }
+    const wasShowingRescue = this.thermalRescueMode !== 'none';
+    this.cooldownMastered = true;
+    this.clearThermalRescueState();
+    if (wasShowingRescue) {
+      this.stepCompletedCue = true;
+      this.setConfirmToast(
+        tier <= 0 ? CONFIRM_THERMAL_DOWNSHIFT_COOL_TEXT : CONFIRM_THERMAL_DOWNSHIFT_STEP_TEXT,
+        ONBOARDING_CONFIRM_STEP_MS,
+      );
+    }
+    return true;
+  }
+
+  /**
+   * Accumulates continuous manual pause-to-cool hold time (Space / RMB / touch cool pad)
+   * while heated and not overheated. Strictly zero-allocation on every frame.
+   */
+  recordManualCoolHold(
+    dtMs: number,
+    heatRatio: number,
+    overheated: boolean,
+    phase: SimPhase,
+  ): boolean {
+    if (this.disabled || !this.startedAsNewPlayer || this.cooldownMastered) {
+      return false;
+    }
+    const safeDt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
+    if (phase !== 'combat' || overheated || safeDt <= 0) {
+      this.manualCoolHoldMs = 0;
+      return false;
+    }
+    const meaningful =
+      this.thermalRescueMode !== 'none' ||
+      (Number.isFinite(heatRatio) && heatRatio >= ONBOARDING_THERMAL_MANUAL_COOL_MIN_RATIO);
+    if (!meaningful) {
+      this.manualCoolHoldMs = 0;
+      return false;
+    }
+    this.manualCoolHoldMs += safeDt;
+    if (this.manualCoolHoldMs >= ONBOARDING_THERMAL_MANUAL_COOL_HOLD_MS) {
+      const wasShowingRescue = this.thermalRescueMode !== 'none';
+      this.cooldownMastered = true;
+      this.clearThermalRescueState();
+      if (wasShowingRescue) {
+        this.stepCompletedCue = true;
+        this.setConfirmToast(CONFIRM_THERMAL_COOLHOLD_TEXT, ONBOARDING_CONFIRM_STEP_MS);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  resetManualCoolHold(): void {
+    this.manualCoolHoldMs = 0;
+  }
+
+  isThermalRescueActive(): boolean {
+    return (
+      !this.disabled &&
+      this.startedAsNewPlayer &&
+      !this.cooldownMastered &&
+      this.thermalRescueMode !== 'none' &&
+      this.thermalRescueRemainingMs > 0
+    );
+  }
+
   recordRunEnded(info?: OnboardingRunEndInfo): OnboardingProgressPatch | null {
     if (this.disabled) {
       return null;
@@ -492,6 +776,7 @@ export class OnboardingFlowController {
     this.aimMoveAccumPx = 0;
     this.hasLandedHit = false;
     this.stepElapsedMs = 0;
+    this.clearThermalRescueState();
 
     if (this.completed) {
       return null;
@@ -535,6 +820,12 @@ export class OnboardingFlowController {
     this.hasLandedHit = false;
     this.stepElapsedMs = 0;
     this.clearConfirmToast();
+    this.clearThermalRescueState();
+    this.startedAsNewPlayer = !this.disabled && !this.completed;
+    this.thermalRescueTriggers = 0;
+    if (!this.startedAsNewPlayer) {
+      this.cooldownMastered = false;
+    }
     this.currentStep = this.resolveCurrentStep();
   }
 
@@ -616,6 +907,8 @@ export class OnboardingFlowController {
       this.aimMoveAccumPx = 0;
       this.hasLandedHit = false;
       this.stepCompletedCue = false;
+      this.startedAsNewPlayer = false;
+      this.clearThermalRescueState();
       this.clearConfirmToast();
     } else if (nextStep !== prevStep) {
       this.stepElapsedMs = 0;
@@ -650,7 +943,6 @@ export class OnboardingFlowController {
 
     const confirmAlpha = this.computeConfirmAlpha();
     const confirmText = confirmAlpha > 0 ? this.confirmText : '';
-    const active = !this.completed || confirmAlpha > 0;
 
     let bannerVisible = false;
     let displayStep: OnboardingStep = this.currentStep;
@@ -677,6 +969,30 @@ export class OnboardingFlowController {
         stepTag = '2/3';
       }
     }
+
+    if (
+      !bannerVisible &&
+      confirmAlpha <= 0 &&
+      input.phase === 'combat' &&
+      this.startedAsNewPlayer &&
+      !this.cooldownMastered &&
+      this.thermalRescueMode !== 'none' &&
+      this.thermalRescueRemainingMs > 0
+    ) {
+      bannerVisible = true;
+      cueTarget = 'throttle_bar';
+      stepTag = STEP_TAG_THERMAL_RESCUE;
+      promptText =
+        this.thermalRescueMode === 'overheat_lock'
+          ? input.isTouchMode
+            ? PROMPT_THERMAL_OVERHEAT_TOUCH
+            : PROMPT_THERMAL_OVERHEAT_DESKTOP
+          : input.isTouchMode
+            ? PROMPT_THERMAL_NEAR_TOUCH
+            : PROMPT_THERMAL_NEAR_DESKTOP;
+    }
+
+    const active = !this.completed || confirmAlpha > 0 || bannerVisible;
 
     const timeSec = (Number.isFinite(input.visualTimeMs) ? input.visualTimeMs : 0) * 0.001;
     const rawIntensity = sanitizeIntensity01(input.flashIntensity);

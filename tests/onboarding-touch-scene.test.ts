@@ -624,6 +624,8 @@ interface SceneTestAccess {
     getStep(): string;
     isCompleted(): boolean;
     isDisabled(): boolean;
+    isThermalRescueActive(): boolean;
+    syncExternalProgress(progress: { readonly completed?: boolean }): boolean;
     recordAimMove(x: number, y: number): unknown;
     recordHit(kills?: number): unknown;
     recordRedlineEntered(): unknown;
@@ -7665,5 +7667,360 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     } finally {
       winLoc.search = prevSearch;
     }
+  });
+
+  it('Pre-Tide-3 Thermal Cooldown Rescue: activates on Tide 2 high-heat/overheat after Step 1-3, respects banner/upgrade/veteran guards, and resolves via Q downshift or touch cool pad', () => {
+    // 1. Desktop new-player flow: Tide 1 Step 1 -> upshift Tier 2 -> Step 3 card pick -> Tide 2 near-overheat -> overheat -> Q downshift
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Clear initial tide banner and complete Step 1 (aim + hit)
+    s.bannerTimerMs = 0;
+    s.sim.ashers.length = 0;
+    scene.update(200, 16.67);
+    s.onboardingFlow.recordAimMove(200, 460);
+    s.onboardingFlow.recordAimMove(270, 460);
+    s.consumeSimEvents([
+      {
+        type: 'hit',
+        tick: 10,
+        targetId: 1,
+        x: 270,
+        y: 300,
+        damage: 15,
+        hpDamage: 15,
+        shieldDamage: 0,
+        armorMitigated: 0,
+        hardness: 0,
+        isCrit: false,
+        angle: -Math.PI / 2,
+      },
+    ]);
+    expect(s.onboardingFlow.getStep()).toBe('throttle_redline');
+
+    // Upshift Tier 1 -> Tier 2 (completes Step 2 without mastering cooldown)
+    s.sim.turret.throttleTier = 2;
+    s.consumeSimEvents([{ type: 'throttle_change', tick: 20, tier: 2, prevTier: 1 }]);
+    expect(s.onboardingFlow.getStep()).toBe('pick_card');
+
+    // Pick card on Tide 1 -> Step 3 completes locally (MetaStore subscribe echoes completed=true)
+    s.sim.tide = 2;
+    s.sim.phase = 'combat';
+    s.consumeSimEvents([
+      { type: 'upgrade_picked', tick: 30, cardId: 'c1', cardName: '测试卡', tide: 2 },
+    ]);
+    expect(s.onboardingFlow.isCompleted()).toBe(true);
+    // Card-pick banner ('bannerTimerMs > 0') MUST defer thermal rescue without activating, burning episode budget, or leaking throttle bracket
+    s.sim.turret.throttleTier = 3;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+    s.sim.turret.overheated = false;
+    s.bannerTimerMs = 1200;
+    scene.update(400, 16.67);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+    expect(
+      s.hudGfx.fillRects.some(
+        (r) =>
+          r.x === DEFAULT_THROTTLE_HIGHLIGHT_RECT.x &&
+          r.y === DEFAULT_THROTTLE_HIGHLIGHT_RECT.y &&
+          r.w === DEFAULT_THROTTLE_HIGHLIGHT_RECT.w,
+      ),
+    ).toBe(false);
+
+    // Clear bannerTimerMs -> while '✓ 上手完成' toast is showing, thermal rescue MUST stay deferred without leaking amber bracket
+    s.bannerTimerMs = 0;
+    s.sim.turret.throttleTier = 3;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+    scene.update(450, 50);
+    expect(s.onboardingConfirmLabel.visible).toBe(true);
+    expect(s.onboardingConfirmLabel.text).toBe('✓ 上手完成');
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(
+      s.hudGfx.fillRects.some(
+        (r) =>
+          r.x === DEFAULT_THROTTLE_HIGHLIGHT_RECT.x &&
+          r.y === DEFAULT_THROTTLE_HIGHLIGHT_RECT.y &&
+          r.w === DEFAULT_THROTTLE_HIGHLIGHT_RECT.w,
+      ),
+    ).toBe(false);
+
+    // Drain '✓ 上手完成' toast -> Tide 2 near-overheat prompt + throttle highlight bracket activate cleanly
+    for (let f = 0; f < 30; f += 1) {
+      s.sim.turret.throttleTier = 3;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(500 + f * 50, 50);
+    }
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+    expect(s.onboardingStepTagLabel.visible).toBe(true);
+    expect(s.onboardingStepTagLabel.text).toBe('降温');
+    expect(s.onboardingPromptLabel.visible).toBe(true);
+    expect(s.onboardingPromptLabel.text).toBe('即将过热 · 按Q降省热档或空格散热');
+    expect(
+      s.hudGfx.fillRects.some(
+        (r) =>
+          r.x === DEFAULT_THROTTLE_HIGHLIGHT_RECT.x &&
+          r.y === DEFAULT_THROTTLE_HIGHLIGHT_RECT.y &&
+          r.w === DEFAULT_THROTTLE_HIGHLIGHT_RECT.w,
+      ),
+    ).toBe(true);
+
+    // Escalate to overheat lockout -> prompt switches in-place to overheat wording
+    s.sim.turret.overheated = true;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+    scene.update(2500, 16.67);
+    expect(s.onboardingStepTagLabel.text).toBe('降温');
+    expect(s.onboardingPromptLabel.text).toBe('过热锁死 · 按Q降省热档防再锁');
+
+    // First Q press (Tier 3 -> Tier 2, still overheat-prone) MUST keep rescue active
+    s.keysByCode.get(81)?.emit('down', {}, { repeat: false });
+    scene.update(2520, 20);
+    expect(s.sim.turret.throttleTier).toBe(2);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+    expect(s.onboardingPromptLabel.visible).toBe(true);
+
+    // Second Q press (Tier 2 -> Tier 1 '标准') resolves rescue with truthful Tier-1 confirm copy and single left-pill checkmark
+    s.keysByCode.get(81)?.emit('down', {}, { repeat: false });
+    scene.update(2540, 20);
+    expect(s.sim.turret.throttleTier).toBe(1);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+    expect(s.onboardingStepTagLabel.text).toBe('✓');
+    expect(s.onboardingConfirmLabel.visible).toBe(true);
+    expect(s.onboardingConfirmLabel.text).toBe('控温生效 · 再降省热档可边打边冷');
+    s.events.emit('shutdown');
+
+    // 2. Touch cool-pad hold (>= 250ms) + upgrade phase clearing + Tier-0 overheat guard
+    const touchScene = new AshtideScene();
+    touchScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    touchScene.create();
+    const ts = touchScene as unknown as SceneTestAccess;
+    ts.bannerTimerMs = 0;
+    ts.sim.ashers.length = 0;
+    ts.sim.tide = 2;
+    ts.sim.phase = 'combat';
+    ts.input.emit('pointerdown', makePointer(1, 200, 480, true, true));
+    ts.input.emit('pointerup', makePointer(1, 200, 480, true, false));
+    // Tier 0 overheat must NOT show impossible downshift instruction
+    ts.sim.turret.throttleTier = 0;
+    ts.sim.turret.heat = ts.sim.turret.spec.maxHeat;
+    ts.sim.turret.overheated = true;
+    touchScene.update(180, 16.67);
+    expect(ts.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(ts.onboardingPromptLabel.visible).toBe(false);
+
+    ts.sim.turret.throttleTier = 2;
+    ts.sim.turret.heat = ts.sim.turret.spec.maxHeat * 0.91;
+    ts.sim.turret.overheated = false;
+    touchScene.update(200, 16.67);
+    expect(ts.onboardingFlow.isThermalRescueActive()).toBe(true);
+    expect(ts.onboardingStepTagLabel.text).toBe('降温');
+    expect(ts.onboardingPromptLabel.text).toBe('即将过热 · 点-降档或按住右侧散热');
+
+    // Switching to upgrade phase immediately hides & clears rescue
+    ts.sim.phase = 'upgrade';
+    touchScene.update(230, 16.67);
+    expect(ts.onboardingFlow.isThermalRescueActive()).toBe(false);
+
+    // Return to Tide 2 combat, re-trigger rescue (Episode 2), then hold touch cool pad >= 250ms
+    ts.sim.phase = 'combat';
+    ts.sim.turret.throttleTier = 2;
+    ts.sim.turret.heat = ts.sim.turret.spec.maxHeat * 0.9;
+    ts.sim.turret.overheated = false;
+    touchScene.update(260, 16.67);
+    expect(ts.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+    const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+    const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+    ts.input.emit('pointerdown', makePointer(2, coolX, coolY, true, true));
+    for (let f = 0; f < 6; f += 1) {
+      ts.sim.turret.heat = ts.sim.turret.spec.maxHeat * 0.8;
+      ts.sim.turret.overheated = false;
+      touchScene.update(300 + f * 50, 50);
+    }
+    ts.input.emit('pointerup', makePointer(2, coolX, coolY, true, false));
+    expect(ts.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(ts.onboardingStepTagLabel.text).toBe('✓');
+    expect(ts.onboardingConfirmLabel.visible).toBe(true);
+    expect(ts.onboardingConfirmLabel.text).toBe('控温生效 · 停火可快冷');
+    ts.events.emit('shutdown');
+
+    // 3. Veteran save (completed=true) and external syncExternalProgress({ completed: true }) never show rescue
+    const veteranScene = new AshtideScene();
+    veteranScene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    veteranScene.create();
+    const vs = veteranScene as unknown as SceneTestAccess;
+    vs.bannerTimerMs = 0;
+    vs.sim.tide = 2;
+    vs.sim.phase = 'combat';
+    vs.sim.turret.throttleTier = 2;
+    vs.sim.turret.heat = vs.sim.turret.spec.maxHeat;
+    vs.sim.turret.overheated = true;
+    veteranScene.update(200, 16.67);
+    expect(vs.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(vs.onboardingPromptLabel.visible).toBe(false);
+    vs.events.emit('shutdown');
+
+    const syncedScene = new AshtideScene();
+    syncedScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    syncedScene.create();
+    const ss = syncedScene as unknown as SceneTestAccess;
+    ss.bannerTimerMs = 0;
+    expect(ss.onboardingFlow.syncExternalProgress({ completed: true })).toBe(true);
+    ss.sim.tide = 2;
+    ss.sim.phase = 'combat';
+    ss.sim.turret.throttleTier = 2;
+    ss.sim.turret.heat = ss.sim.turret.spec.maxHeat;
+    ss.sim.turret.overheated = true;
+    syncedScene.update(200, 16.67);
+    expect(ss.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(ss.onboardingPromptLabel.visible).toBe(false);
+    ss.events.emit('shutdown');
+  });
+
+  it('R1-B audit repro: Tide 1 double-overheat leaves Tide 2 mobile rescue armed, touch [-] resolves with confirm toast, and telemetry exposes live onboarding state', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Enter touch mode & complete Step 1 + Step 2 upshift on Tide 1
+    s.bannerTimerMs = 0;
+    s.sim.ashers.length = 0;
+    s.input.emit('pointerdown', makePointer(1, 180, 480, true, true));
+    s.input.emit('pointermove', makePointer(1, 260, 480, true, true));
+    s.input.emit('pointerup', makePointer(1, 260, 480, true, false));
+    s.consumeSimEvents([
+      {
+        type: 'hit',
+        tick: 10,
+        targetId: 1,
+        x: 260,
+        y: 300,
+        damage: 18,
+        hpDamage: 18,
+        shieldDamage: 0,
+        armorMitigated: 0,
+        hardness: 0,
+        isCrit: false,
+        angle: -Math.PI / 2,
+      },
+    ]);
+    s.sim.turret.throttleTier = 2;
+    s.consumeSimEvents([{ type: 'throttle_change', tick: 20, tier: 2, prevTier: 1 }]);
+    // Drain Step-2 confirm toast during Tide 1
+    for (let f = 0; f < 30; f += 1) {
+      scene.update(100 + f * 50, 50);
+    }
+
+    // Two full overheat cycles during Tide 1 must NOT burn Tide 2-3 rescue budget
+    for (let cycle = 0; cycle < 2; cycle += 1) {
+      s.sim.tide = 1;
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(2000 + cycle * 400, 16.67);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+      s.sim.turret.overheated = true;
+      scene.update(2100 + cycle * 400, 16.67);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.3;
+      s.sim.turret.overheated = false;
+      scene.update(2200 + cycle * 400, 16.67);
+    }
+
+    // Non-combat downshift during upgrade must NOT mark cooldown mastered
+    s.sim.phase = 'upgrade';
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.8;
+    s.sim.turret.throttleTier = 1;
+    s.consumeSimEvents([{ type: 'throttle_change', tick: 50, tier: 1, prevTier: 2 }]);
+    s.sim.turret.throttleTier = 2;
+
+    // Pick card -> enter Tide 2 -> overheat immediately while '✓ 上手完成' is still active (bannerTimerMs=0)
+    s.sim.tide = 2;
+    s.sim.phase = 'combat';
+    s.consumeSimEvents([
+      { type: 'upgrade_picked', tick: 60, cardId: 'c1', cardName: '测试卡', tide: 2 },
+    ]);
+    s.bannerTimerMs = 0;
+    s.sim.turret.throttleTier = 2;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+    s.sim.turret.overheated = true;
+    scene.update(3200, 16.67);
+
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+    expect(s.onboardingStepTagLabel.visible).toBe(true);
+    expect(s.onboardingStepTagLabel.text).toBe('降温');
+    expect(s.onboardingPromptLabel.visible).toBe(true);
+    expect(s.onboardingPromptLabel.text).toBe('过热锁死 · 点-降省热档防再锁');
+
+    // Telemetry must accurately expose live onboarding rescue state
+    const teleBefore = (
+      window as unknown as {
+        __ashtideTelemetry?: () => {
+          onboarding?: {
+            thermalRescueActive: boolean;
+            stepTag: string;
+            promptVisible: boolean;
+            promptText: string;
+            confirmVisible: boolean;
+            confirmText: string;
+          };
+        };
+      }
+    ).__ashtideTelemetry?.();
+    expect(teleBefore?.onboarding?.thermalRescueActive).toBe(true);
+    expect(teleBefore?.onboarding?.stepTag).toBe('降温');
+    expect(teleBefore?.onboarding?.promptVisible).toBe(true);
+    expect(teleBefore?.onboarding?.promptText).toBe('过热锁死 · 点-降省热档防再锁');
+
+    // Tap mobile bottom-bar [-] button -> shifts Tier 2 -> Tier 1 and shows confirm toast!
+    s.input.emit('pointerdown', makePointer(2, 269, 933, true, true));
+    s.input.emit('pointerup', makePointer(2, 269, 933, true, false));
+    scene.update(3250, 20);
+    expect(s.sim.turret.throttleTier).toBe(1);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(true);
+    expect(s.onboardingConfirmLabel.text).toBe('控温生效 · 再降省热档可边打边冷');
+
+    const teleAfter = (
+      window as unknown as {
+        __ashtideTelemetry?: () => {
+          onboarding?: {
+            thermalRescueActive: boolean;
+            confirmVisible: boolean;
+            confirmText: string;
+          };
+        };
+      }
+    ).__ashtideTelemetry?.();
+    expect(teleAfter?.onboarding?.thermalRescueActive).toBe(false);
+    expect(teleAfter?.onboarding?.confirmVisible).toBe(true);
+    expect(teleAfter?.onboarding?.confirmText).toBe('控温生效 · 再降省热档可边打边冷');
+
+    // Second tap on [-] (Tier 1 -> Tier 0) updates confirm toast truthfully to Tier-0 copy
+    s.input.emit('pointerdown', makePointer(3, 269, 933, true, true));
+    s.input.emit('pointerup', makePointer(3, 269, 933, true, false));
+    scene.update(3280, 20);
+    expect(s.sim.turret.throttleTier).toBe(0);
+    expect(s.onboardingConfirmLabel.visible).toBe(true);
+    expect(s.onboardingConfirmLabel.text).toBe('控温生效 · 省热档可边打边冷');
+    s.events.emit('shutdown');
   });
 });

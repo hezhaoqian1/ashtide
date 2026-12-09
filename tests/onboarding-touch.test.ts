@@ -11,6 +11,13 @@ import {
   ONBOARDING_MAX_PROMPT_CHARS,
   ONBOARDING_PULSE_HZ,
   ONBOARDING_PULSE_STEADY_ALPHA,
+  ONBOARDING_THERMAL_DOWNSHIFT_MIN_RATIO,
+  ONBOARDING_THERMAL_MANUAL_COOL_HOLD_MS,
+  ONBOARDING_THERMAL_MANUAL_COOL_MIN_RATIO,
+  ONBOARDING_THERMAL_NEAR_OVERHEAT_RATIO,
+  ONBOARDING_THERMAL_RESCUE_DURATION_MS,
+  ONBOARDING_THERMAL_RESCUE_MAX_TIDE,
+  ONBOARDING_THERMAL_RESCUE_MAX_TRIGGERS,
   ONBOARDING_THROTTLE_TIMEOUT_MS,
   OnboardingFlowController,
   createOnboardingViewScratch,
@@ -995,6 +1002,589 @@ describe('OnboardingFlowController', () => {
     });
     expect(disabledCtrl.syncExternalProgress({ completed: true })).toBe(false);
     expect(disabledCtrl.isCompleted()).toBe(false);
+  });
+
+  it('triggers Pre-Tide-3 thermal cooldown rescue for new players, escalates in-place, and resolves cleanly on high-heat downshift', () => {
+    const ctrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    const scratch = createOnboardingViewScratch();
+
+    // Complete Steps 1-3 as a new player upshifting on Tide 1 + picking card
+    ctrl.recordAimMove(200, 400);
+    ctrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    ctrl.recordHit(1);
+    ctrl.recordThrottleChange();
+    ctrl.recordCardPicked();
+    expect(ctrl.isCompleted()).toBe(true);
+    expect(ctrl.consumePendingPatch()).toEqual({
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+      completed: true,
+    });
+    // Synchronous MetaStore subscribe echo after local Step 3 completion must NOT wipe new-player rescue eligibility
+    expect(
+      ctrl.syncExternalProgress({
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      }),
+    ).toBe(false);
+    // Drain '✓ 上手完成' toast
+    ctrl.step(ONBOARDING_CONFIRM_DONE_MS + 50, 'combat', false);
+    expect(ctrl.consumeStepCompletedCue()).toBe(true);
+
+    // Tide 2 combat: Tier 1 @ 92% heat (!overheated), Tier 2 @ 87% heat, and Tier 0 overheat (cannot downshift) do NOT trigger rescue
+    expect(ctrl.recordThermalState(2, 0.92, false, 1, 'combat')).toBe(false);
+    expect(
+      ctrl.recordThermalState(2, ONBOARDING_THERMAL_NEAR_OVERHEAT_RATIO - 0.01, false, 2, 'combat'),
+    ).toBe(false);
+    expect(ctrl.recordThermalState(2, 1.0, true, 0, 'combat')).toBe(false);
+    expect(ctrl.isThermalRescueActive()).toBe(false);
+
+    // Tier 2 @ 88% heat triggers near_overheat rescue
+    expect(
+      ctrl.recordThermalState(2, ONBOARDING_THERMAL_NEAR_OVERHEAT_RATIO, false, 2, 'combat'),
+    ).toBe(true);
+    expect(ctrl.isThermalRescueActive()).toBe(true);
+
+    const desktopView = ctrl.getViewState(
+      {
+        phase: 'combat',
+        isTouchMode: false,
+        visualTimeMs: 167,
+        flashEnabled: true,
+        flashIntensity: 1,
+      },
+      scratch,
+    );
+    expect(desktopView).toBe(scratch);
+    expect(desktopView.active).toBe(true);
+    expect(desktopView.bannerVisible).toBe(true);
+    expect(desktopView.stepTag).toBe('降温');
+    expect(desktopView.cueTarget).toBe('throttle_bar');
+    expect(desktopView.promptText).toBe('即将过热 · 按Q降省热档或空格散热');
+    expect(desktopView.promptText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+
+    const touchView = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: true,
+      visualTimeMs: 167,
+      flashEnabled: false,
+      flashIntensity: 1,
+    });
+    expect(touchView.promptText).toBe('即将过热 · 点-降档或按住右侧散热');
+    expect(touchView.promptText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+    expect(ONBOARDING_PULSE_HZ).toBeLessThan(2.0);
+    expect(touchView.pulseAlpha).toBe(ONBOARDING_PULSE_STEADY_ALPHA);
+
+    // Monotonicity with flashIntensity (0 <= 0.5 <= 1) at peak pulse phase
+    const p0 = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 167,
+      flashEnabled: true,
+      flashIntensity: 0,
+    }).pulseAlpha;
+    const p50 = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 167,
+      flashEnabled: true,
+      flashIntensity: 0.5,
+    }).pulseAlpha;
+    const p100 = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 167,
+      flashEnabled: true,
+      flashIntensity: 1,
+    }).pulseAlpha;
+    expect(p0).toBe(ONBOARDING_PULSE_STEADY_ALPHA);
+    expect(p50).toBeGreaterThanOrEqual(p0);
+    expect(p100).toBeGreaterThanOrEqual(p50);
+
+    // Escalating from near_overheat -> overheat_lock after 4000ms refreshes full 7500ms timer without burning trigger #2
+    ctrl.step(4000, 'combat', false);
+    expect(ctrl.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(false);
+    expect(ctrl.isThermalRescueActive()).toBe(true);
+    const ohDesktop = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 200,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    const ohTouch = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: true,
+      visualTimeMs: 200,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(ohDesktop.promptText).toBe('过热锁死 · 按Q降省热档防再锁');
+    expect(ohTouch.promptText).toBe('过热锁死 · 点-降省热档防再锁');
+    expect(ohDesktop.promptText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+    expect(ohTouch.promptText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+
+    // Timer was refreshed to full duration (survives 7400ms after escalation)
+    ctrl.step(ONBOARDING_THERMAL_RESCUE_DURATION_MS - 100, 'combat', false);
+    expect(ctrl.isThermalRescueActive()).toBe(true);
+
+    // Tier 3 -> 2 downshift (still an overheat tier) must NOT dismiss rescue or mark mastery; non-finite newTier rejected
+    expect(ctrl.recordThrottleDown(1.0, true, 2)).toBe(false);
+    expect(ctrl.recordThrottleDown(1.0, true, Number.NaN)).toBe(false);
+    expect(ctrl.isThermalRescueActive()).toBe(true);
+
+    // Downshifting to Tier 0 resolves rescue immediately with truthful Tier-0 confirm text (no duplicate '✓ ' prefix)
+    expect(ctrl.recordThrottleDown(1.0, true, 0)).toBe(true);
+    expect(ctrl.isThermalRescueActive()).toBe(false);
+    expect(ctrl.consumeStepCompletedCue()).toBe(true);
+    const confirmView = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 300,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(confirmView.active).toBe(true);
+    expect(confirmView.bannerVisible).toBe(false);
+    expect(confirmView.confirmText).toBe('控温生效 · 省热档可边打边冷');
+    expect(confirmView.confirmText.startsWith('✓')).toBe(false);
+    expect(confirmView.confirmText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+    expect(confirmView.confirmAlpha).toBe(1);
+
+    // Toast fades cleanly after ONBOARDING_CONFIRM_STEP_MS (1100ms)
+    ctrl.step(ONBOARDING_CONFIRM_STEP_MS + 50, 'combat', false);
+    const doneView = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 400,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(doneView.active).toBe(false);
+    expect(doneView.confirmAlpha).toBe(0);
+
+    // Cooldown mastered -> never re-triggers even on Tide 3 overheat
+    expect(ctrl.recordThermalState(2, 0.2, false, 0, 'combat')).toBe(false);
+    expect(ctrl.recordThermalState(3, 1.0, true, 2, 'combat')).toBe(false);
+    expect(ctrl.isThermalRescueActive()).toBe(false);
+
+    // Tier 2 -> 1 downshift resolves rescue with truthful Tier-1 guidance (never falsely claiming already in Tier 0)
+    const stepCtrl = new OnboardingFlowController({
+      initialProgress: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    expect(stepCtrl.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(true);
+    expect(stepCtrl.recordThrottleDown(1.0, true, 1)).toBe(true);
+    const stepConfirm = stepCtrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 300,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(stepConfirm.confirmText).toBe('控温生效 · 再降省热档可边打边冷');
+    expect(stepConfirm.confirmText.startsWith('✓')).toBe(false);
+    expect(stepConfirm.confirmText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+  });
+
+  it('distinguishes accidental low-heat downshifts from meaningful cooldown actions and handles manual cool-hold resolution', () => {
+    // 1. Accidental low-heat Q tap does NOT falsely mark cooldown mastered
+    const ctrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    expect(ctrl.recordThrottleDown(0, false, 0)).toBe(false);
+    expect(ctrl.recordThrottleDown(ONBOARDING_THERMAL_DOWNSHIFT_MIN_RATIO - 0.01, false, 0)).toBe(
+      false,
+    );
+    expect(ctrl.recordThrottleDown(Number.NaN, false, 0)).toBe(false);
+    expect(ctrl.recordThrottleDown(0.8, false, 2)).toBe(false);
+
+    // Rescue still fires on Tide 2 near-overheat
+    expect(ctrl.recordThermalState(2, 0.9, false, 2, 'combat')).toBe(true);
+    expect(ctrl.isThermalRescueActive()).toBe(true);
+
+    // Holding manual cool while overheated does NOT count; releasing early resets timer
+    expect(ctrl.recordManualCoolHold(300, 1.0, true, 'combat')).toBe(false);
+    expect(ctrl.recordManualCoolHold(150, 0.85, false, 'combat')).toBe(false);
+    ctrl.resetManualCoolHold();
+    expect(ctrl.recordManualCoolHold(150, 0.85, false, 'combat')).toBe(false);
+    expect(ctrl.isThermalRescueActive()).toBe(true);
+
+    // Continuous hold reaching >= 250ms resolves rescue with cool-hold confirmation toast (no duplicate '✓ ' prefix)
+    expect(
+      ctrl.recordManualCoolHold(ONBOARDING_THERMAL_MANUAL_COOL_HOLD_MS - 150, 0.82, false, 'combat'),
+    ).toBe(true);
+    expect(ctrl.isThermalRescueActive()).toBe(false);
+    expect(ctrl.consumeStepCompletedCue()).toBe(true);
+    const confirmView = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 200,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(confirmView.confirmText).toBe('控温生效 · 停火可快冷');
+    expect(confirmView.confirmText.startsWith('✓')).toBe(false);
+    expect(confirmView.confirmText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+    expect(confirmView.confirmAlpha).toBe(1);
+    expect(ctrl.recordThermalState(3, 1.0, true, 2, 'combat')).toBe(false);
+
+    // Genuine mastery persists across resetForNewRun() when onboarding is not yet completed
+    ctrl.resetForNewRun();
+    expect(ctrl.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(false);
+
+    // 2. Proactive high-heat downshift (to Tier <= 1) or manual cool hold before rescue silently marks mastery without toast
+    const proactiveDownshift = new OnboardingFlowController({
+      initialProgress: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    expect(
+      proactiveDownshift.recordThrottleDown(ONBOARDING_THERMAL_DOWNSHIFT_MIN_RATIO, false, 2),
+    ).toBe(false);
+    expect(
+      proactiveDownshift.recordThrottleDown(ONBOARDING_THERMAL_DOWNSHIFT_MIN_RATIO, false, 1),
+    ).toBe(true);
+    expect(proactiveDownshift.consumeStepCompletedCue()).toBe(false);
+    expect(
+      proactiveDownshift.getViewState({
+        phase: 'combat',
+        isTouchMode: false,
+        visualTimeMs: 0,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }).confirmAlpha,
+    ).toBe(0);
+    expect(proactiveDownshift.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(false);
+
+    const proactiveCool = new OnboardingFlowController({
+      initialProgress: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    expect(
+      proactiveCool.recordManualCoolHold(
+        300,
+        ONBOARDING_THERMAL_MANUAL_COOL_MIN_RATIO - 0.05,
+        false,
+        'combat',
+      ),
+    ).toBe(false);
+    expect(
+      proactiveCool.recordManualCoolHold(
+        ONBOARDING_THERMAL_MANUAL_COOL_HOLD_MS,
+        ONBOARDING_THERMAL_MANUAL_COOL_MIN_RATIO,
+        false,
+        'combat',
+      ),
+    ).toBe(true);
+    expect(proactiveCool.consumeStepCompletedCue()).toBe(false);
+    expect(proactiveCool.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(false);
+  });
+
+  it('enforces Step 1/2 focus priority, banner/confirm deferral without burning budget, 2-episode anti-nag cap with Run-2 re-arm, early dismiss, phase clearing, and Tide <= 3 cutoff', () => {
+    const ctrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+
+    // Step 1 ('aim') and Step 2 ('throttle_redline') never lose focus to thermal rescue
+    expect(ctrl.recordThermalState(1, 1.0, true, 2, 'combat')).toBe(false);
+    expect(ctrl.isThermalRescueActive()).toBe(false);
+    ctrl.recordAimMove(200, 400);
+    ctrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    ctrl.recordHit(1);
+    expect(ctrl.getStep()).toBe('throttle_redline');
+    expect(ctrl.recordThermalState(1, 1.0, true, 2, 'combat')).toBe(false);
+    expect(ctrl.isThermalRescueActive()).toBe(false);
+
+    // Completing Step 2 -> 'pick_card' displays '✓ 控温掌握' confirm toast; while toast or bannerDeferred is active,
+    // recordThermalState MUST defer without burning episode budget or leaking cueTarget='throttle_bar'
+    ctrl.recordThrottleChange();
+    expect(ctrl.getStep()).toBe('pick_card');
+    expect(ctrl.recordThermalState(1, 0.92, false, 2, 'combat', false)).toBe(false);
+    expect(ctrl.isThermalRescueActive()).toBe(false);
+    expect(
+      ctrl.getViewState({
+        phase: 'combat',
+        isTouchMode: false,
+        visualTimeMs: 50,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }).cueTarget,
+    ).toBe('none');
+
+    // Drain '✓ 控温掌握' toast; Tide 1 never triggers, and while bannerDeferred=true on Tide 2, spike + cool must NOT burn Episode 1!
+    ctrl.step(ONBOARDING_CONFIRM_STEP_MS + 50, 'combat', false);
+    expect(ctrl.recordThermalState(1, 0.92, false, 2, 'combat', false)).toBe(false);
+    expect(ctrl.recordThermalState(2, 0.92, false, 2, 'combat', true)).toBe(false);
+    expect(ctrl.recordThermalState(2, 0.4, false, 2, 'combat', true)).toBe(false);
+    expect(ctrl.isThermalRescueActive()).toBe(false);
+
+    // Once bannerDeferred=false and no confirm toast is active on Tide 2, Episode 1 fires cleanly
+    expect(ctrl.recordThermalState(2, 0.9, false, 2, 'combat', false)).toBe(true);
+    expect(ctrl.isThermalRescueActive()).toBe(true);
+
+    // While active & bannerDeferred=true, timer freezes AND low-heat early-dismiss does NOT silently discard rescue behind a banner
+    ctrl.step(ONBOARDING_THERMAL_RESCUE_DURATION_MS + 1000, 'combat', true);
+    expect(ctrl.recordThermalState(2, 0.4, false, 2, 'combat', true)).toBe(false);
+    expect(ctrl.isThermalRescueActive()).toBe(true);
+
+    // Episode 1 times out once not deferred, and staying at >= 70% heat must NOT immediately burn Episode 2
+    ctrl.step(ONBOARDING_THERMAL_RESCUE_DURATION_MS, 'combat', false);
+    expect(ctrl.isThermalRescueActive()).toBe(false);
+    expect(ctrl.recordThermalState(2, 0.92, false, 2, 'combat')).toBe(false);
+    expect(ctrl.recordThermalState(2, 0.72, false, 2, 'combat')).toBe(false);
+    expect(ctrl.recordThermalState(2, 0.95, false, 2, 'combat')).toBe(false);
+
+    // Dropping below 0.70 resets episode latch -> Episode 2 triggers on Tide 3
+    expect(ctrl.recordThermalState(2, 0.65, false, 2, 'combat')).toBe(false);
+    expect(ctrl.recordThermalState(ONBOARDING_THERMAL_RESCUE_MAX_TIDE, 0.91, false, 2, 'combat')).toBe(
+      true,
+    );
+    expect(ctrl.isThermalRescueActive()).toBe(true);
+
+    // Early dismiss when heat drops below 0.55 while not overheated (and not deferred)
+    expect(ctrl.recordThermalState(3, 0.54, false, 2, 'combat')).toBe(false);
+    expect(ctrl.isThermalRescueActive()).toBe(false);
+
+    // After ONBOARDING_THERMAL_RESCUE_MAX_TRIGGERS (2) episodes in Run 1, silently stops nagging in Run 1
+    expect(ONBOARDING_THERMAL_RESCUE_MAX_TRIGGERS).toBe(2);
+    expect(ctrl.recordThermalState(3, 0.2, false, 2, 'combat')).toBe(false);
+    expect(ctrl.recordThermalState(3, 1.0, true, 2, 'combat')).toBe(false);
+    expect(ctrl.isThermalRescueActive()).toBe(false);
+
+    // Because player NEVER mastered cooldown and onboarding is still uncompleted, resetForNewRun() MUST re-arm rescue for Run 2!
+    ctrl.resetForNewRun();
+    expect(ctrl.isCompleted()).toBe(false);
+    expect(ctrl.recordThermalState(2, 0.91, false, 2, 'combat')).toBe(true);
+    expect(ctrl.isThermalRescueActive()).toBe(true);
+
+    // Non-combat phases clear active rescue even if step() is called with bannerDeferred=true
+    ctrl.step(16, 'upgrade', true);
+    expect(ctrl.isThermalRescueActive()).toBe(false);
+
+    // Non-combat phases clear active rescue immediately and never display '降温' banner; Tide >= 4 ignores & clears
+    for (const nonCombat of ['upgrade', 'intermission', 'boss_intro', 'defeat', 'victory'] as const) {
+      const completedNewCtrl = new OnboardingFlowController({
+        initialProgress: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      completedNewCtrl.recordCardPicked();
+      completedNewCtrl.step(ONBOARDING_CONFIRM_DONE_MS + 50, 'combat', false);
+      expect(completedNewCtrl.recordThermalState(2, 0.9, false, 2, 'combat')).toBe(true);
+      expect(completedNewCtrl.isThermalRescueActive()).toBe(true);
+      const nonCombatView = completedNewCtrl.getViewState({
+        phase: nonCombat,
+        isTouchMode: false,
+        visualTimeMs: 100,
+        flashEnabled: true,
+        flashIntensity: 1,
+      });
+      expect(nonCombatView.bannerVisible).toBe(false);
+      expect(nonCombatView.stepTag).toBe('');
+      expect(completedNewCtrl.recordThermalState(2, 0.9, false, 2, nonCombat)).toBe(false);
+      expect(completedNewCtrl.isThermalRescueActive()).toBe(false);
+    }
+
+    // Even before Step 3 completes, upgrade phase shows Step 3 ('3/3') and never thermal rescue ('降温')
+    const phaseCtrl = new OnboardingFlowController({
+      initialProgress: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    expect(phaseCtrl.recordThermalState(2, 0.9, false, 2, 'combat')).toBe(true);
+    const upgradeView = phaseCtrl.getViewState({
+      phase: 'upgrade',
+      isTouchMode: false,
+      visualTimeMs: 100,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(upgradeView.bannerVisible).toBe(true);
+    expect(upgradeView.stepTag).toBe('3/3');
+    expect(phaseCtrl.recordThermalState(2, 0.9, false, 2, 'upgrade')).toBe(false);
+    expect(phaseCtrl.isThermalRescueActive()).toBe(false);
+    phaseCtrl.resetForNewRun();
+
+    // Tide 4 and non-finite inputs never trigger and clear active rescue
+    expect(phaseCtrl.recordThermalState(3, 0.9, false, 2, 'combat')).toBe(true);
+    expect(
+      phaseCtrl.recordThermalState(ONBOARDING_THERMAL_RESCUE_MAX_TIDE + 1, 0.95, true, 2, 'combat'),
+    ).toBe(false);
+    expect(phaseCtrl.isThermalRescueActive()).toBe(false);
+    expect(phaseCtrl.recordThermalState(2, Number.NaN, true, 2, 'combat')).toBe(false);
+    expect(phaseCtrl.recordThermalState(2, 0.95, false, Number.POSITIVE_INFINITY, 'combat')).toBe(
+      false,
+    );
+    expect(phaseCtrl.recordThermalState(Number.NaN, 0.95, true, 2, 'combat')).toBe(false);
+    expect(phaseCtrl.recordManualCoolHold(Number.NaN, 0.9, false, 'combat')).toBe(false);
+  });
+
+  it('guarantees zero intrusion on returning players, disabled controllers, external sync completion, and post-completion restarts', () => {
+    const viewIn = {
+      phase: 'combat' as const,
+      isTouchMode: false,
+      visualTimeMs: 150,
+      flashEnabled: true,
+      flashIntensity: 1,
+    };
+
+    // Returning player (completed=true at init)
+    const veteran = new OnboardingFlowController({
+      initialProgress: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    expect(veteran.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(false);
+    expect(veteran.recordThrottleDown(1.0, true)).toBe(false);
+    expect(veteran.recordManualCoolHold(500, 0.9, false, 'combat')).toBe(false);
+    expect(veteran.isThermalRescueActive()).toBe(false);
+    expect(veteran.getViewState(viewIn).active).toBe(false);
+
+    // Disabled controller
+    const disabled = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+      disabled: true,
+    });
+    expect(disabled.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(false);
+    expect(disabled.isThermalRescueActive()).toBe(false);
+    expect(disabled.getViewState(viewIn).active).toBe(false);
+
+    // External completion sync immediately clears active thermal rescue and prevents future triggers
+    const synced = new OnboardingFlowController({
+      initialProgress: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    expect(synced.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(true);
+    expect(synced.isThermalRescueActive()).toBe(true);
+    expect(synced.syncExternalProgress({ completed: true })).toBe(true);
+    expect(synced.isThermalRescueActive()).toBe(false);
+    expect(synced.getViewState(viewIn).active).toBe(false);
+    expect(synced.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(false);
+
+    // New player who finishes Run 1 onboarding becomes a returning player on Run 2 after resetForNewRun()
+    const run2 = new OnboardingFlowController({
+      initialProgress: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    run2.recordCardPicked();
+    run2.resetForNewRun();
+    expect(run2.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(false);
+    expect(run2.isThermalRescueActive()).toBe(false);
+  });
+
+  it('R1-B audit repros: protects Tide 2-3 budget from Tide 1 overheats, clears stale overheat_lock on unlock, preempts done toast on lockout, guards non-combat downshift, updates double-downshift toast, and resets hold on non-combat step', () => {
+    // [P0-1] Tide 1 Tier-2 double-overheat MUST NOT burn Tide 2-3 thermal rescue triggers
+    const t1Ctrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    t1Ctrl.recordAimMove(200, 400);
+    t1Ctrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    t1Ctrl.recordHit(1);
+    t1Ctrl.recordThrottleChange();
+    t1Ctrl.step(ONBOARDING_CONFIRM_STEP_MS + 50, 'combat', false);
+    // Two full overheat cycles during Tide 1 must NOT trigger or consume budget
+    expect(t1Ctrl.recordThermalState(1, 0.9, false, 2, 'combat')).toBe(false);
+    expect(t1Ctrl.recordThermalState(1, 1.0, true, 2, 'combat')).toBe(false);
+    expect(t1Ctrl.recordThermalState(1, 0.3, false, 2, 'combat')).toBe(false);
+    expect(t1Ctrl.recordThermalState(1, 0.92, false, 2, 'combat')).toBe(false);
+    expect(t1Ctrl.recordThermalState(1, 1.0, true, 2, 'combat')).toBe(false);
+    expect(t1Ctrl.isThermalRescueActive()).toBe(false);
+    // Pick card -> enter Tide 2 -> Episode 1 MUST fire cleanly!
+    t1Ctrl.recordCardPicked();
+    t1Ctrl.step(ONBOARDING_CONFIRM_DONE_MS + 50, 'combat', false);
+    expect(t1Ctrl.recordThermalState(2, 0.9, false, 2, 'combat')).toBe(true);
+    expect(t1Ctrl.isThermalRescueActive()).toBe(true);
+    expect(
+      t1Ctrl.getViewState({
+        phase: 'combat',
+        isTouchMode: true,
+        visualTimeMs: 100,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }).promptText,
+    ).toBe('即将过热 · 点-降档或按住右侧散热');
+
+    // [P1-1] overheat_lock must NOT display stale '过热锁死' once !overheated (even if heatRatio >= 0.55)
+    expect(t1Ctrl.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(false);
+    expect(t1Ctrl.isThermalRescueActive()).toBe(true);
+    // Unlocked at 0.62 heat -> must clear stale '过热锁死'
+    expect(t1Ctrl.recordThermalState(2, 0.62, false, 2, 'combat')).toBe(false);
+    expect(t1Ctrl.isThermalRescueActive()).toBe(false);
+    // Re-trigger Episode 2 as overheat_lock, then unlock while still at 0.90 heat & Tier 2 -> switches truthfully to near_overheat
+    expect(t1Ctrl.recordThermalState(2, 0.4, false, 2, 'combat')).toBe(false);
+    expect(t1Ctrl.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(true);
+    expect(t1Ctrl.recordThermalState(2, 0.9, false, 2, 'combat')).toBe(false);
+    expect(t1Ctrl.isThermalRescueActive()).toBe(true);
+    expect(
+      t1Ctrl.getViewState({
+        phase: 'combat',
+        isTouchMode: false,
+        visualTimeMs: 120,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }).promptText,
+    ).toBe('即将过热 · 按Q降省热档或空格散热');
+
+    // [P1-2] Active overheat_lock on Tide 2 preempts stale '✓ 上手完成' toast when bannerDeferred=false
+    const preemptCtrl = new OnboardingFlowController({
+      initialProgress: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    preemptCtrl.recordCardPicked();
+    // Near-overheat still defers politely behind '✓ 上手完成'
+    expect(preemptCtrl.recordThermalState(2, 0.92, false, 2, 'combat', false)).toBe(false);
+    expect(preemptCtrl.isThermalRescueActive()).toBe(false);
+    // Actual overheat lockout while bannerDeferred=false preempts '✓ 上手完成' immediately
+    expect(preemptCtrl.recordThermalState(2, 1.0, true, 2, 'combat', false)).toBe(true);
+    expect(preemptCtrl.isThermalRescueActive()).toBe(true);
+    const preemptView = preemptCtrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 100,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(preemptView.confirmAlpha).toBe(0);
+    expect(preemptView.bannerVisible).toBe(true);
+    expect(preemptView.stepTag).toBe('降温');
+
+    // [P2-1] Rapid double-downshift (Tier 2 -> 1 -> 0) updates confirm toast to Tier-0 copy truthfully
+    expect(preemptCtrl.recordThrottleDown(1.0, true, 1, 'combat')).toBe(true);
+    expect(
+      preemptCtrl.getViewState({
+        phase: 'combat',
+        isTouchMode: false,
+        visualTimeMs: 120,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }).confirmText,
+    ).toBe('控温生效 · 再降省热档可边打边冷');
+    expect(preemptCtrl.recordThrottleDown(0.95, true, 0, 'combat')).toBe(false);
+    expect(
+      preemptCtrl.getViewState({
+        phase: 'combat',
+        isTouchMode: false,
+        visualTimeMs: 140,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }).confirmText,
+    ).toBe('控温生效 · 省热档可边打边冷');
+
+    // [P1-3] Non-combat recordThrottleDown MUST NOT latch cooldownMastered
+    const nonCombatDownCtrl = new OnboardingFlowController({
+      initialProgress: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    expect(nonCombatDownCtrl.recordThrottleDown(0.8, false, 0, 'intermission')).toBe(false);
+    expect(nonCombatDownCtrl.recordThrottleDown(0.8, false, 0, 'upgrade')).toBe(false);
+    expect(nonCombatDownCtrl.recordThermalState(2, 0.91, false, 2, 'combat')).toBe(true);
+    expect(nonCombatDownCtrl.isThermalRescueActive()).toBe(true);
+
+    // [P2-2] Non-combat step() clears manualCoolHoldMs even when thermalRescueMode === 'none'
+    const holdResetCtrl = new OnboardingFlowController({
+      initialProgress: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    expect(holdResetCtrl.recordManualCoolHold(180, 0.75, false, 'combat')).toBe(false);
+    holdResetCtrl.step(16, 'upgrade', true);
+    expect(holdResetCtrl.recordManualCoolHold(100, 0.75, false, 'combat')).toBe(false);
+    expect(holdResetCtrl.recordThermalState(2, 0.91, false, 2, 'combat')).toBe(true);
   });
 });
 

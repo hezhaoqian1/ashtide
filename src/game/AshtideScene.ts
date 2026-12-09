@@ -592,6 +592,18 @@ interface AshtidePresentationTelemetry {
   };
   readonly climaxOutroAct?: ClimaxVictoryOutroAct;
   readonly climaxOutroHoldingSettlement?: boolean;
+  readonly onboarding?: {
+    readonly disabled: boolean;
+    readonly completed: boolean;
+    readonly step: string;
+    readonly thermalRescueActive: boolean;
+    readonly stepTagVisible: boolean;
+    readonly stepTag: string;
+    readonly promptVisible: boolean;
+    readonly promptText: string;
+    readonly confirmVisible: boolean;
+    readonly confirmText: string;
+  };
 }
 
 declare global {
@@ -6713,6 +6725,18 @@ export class AshtideScene extends Phaser.Scene {
         })(),
         climaxOutroAct: this.climaxVictoryOutro.getSnapshot().act,
         climaxOutroHoldingSettlement: this.climaxVictoryOutro.isHoldingSettlement(),
+        onboarding: {
+          disabled: this.onboardingFlow.isDisabled(),
+          completed: this.onboardingFlow.isCompleted(),
+          step: this.onboardingFlow.getStep(),
+          thermalRescueActive: this.onboardingFlow.isThermalRescueActive(),
+          stepTagVisible: this.onboardingStepTagLabel?.visible === true,
+          stepTag: this.onboardingStepTagLabel?.text ?? '',
+          promptVisible: this.onboardingPromptLabel?.visible === true,
+          promptText: this.onboardingPromptLabel?.text ?? '',
+          confirmVisible: this.onboardingConfirmLabel?.visible === true,
+          confirmText: this.onboardingConfirmLabel?.text ?? '',
+        },
       };
     };
 
@@ -11962,11 +11986,25 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'throttle_change': {
+          const prevTier = Number.isFinite(ev.prevTier) ? ev.prevTier : this.lastKnownThrottleTier;
           this.lastKnownThrottleTier = ev.tier;
           this.throttleSwitchFlashMs = 0;
-          if (!this.onboardingFlow.isDisabled() && !this.onboardingFlow.isCompleted()) {
-            this.onboardingFlow.recordThrottleChange();
-            this.flushOnboardingPersistPatch();
+          if (!this.onboardingFlow.isDisabled()) {
+            if (!this.onboardingFlow.isCompleted()) {
+              this.onboardingFlow.recordThrottleChange();
+              this.flushOnboardingPersistPatch();
+            }
+            if (prevTier !== null && ev.tier < prevTier) {
+              const maxHeat = this.sim.turret.spec.maxHeat;
+              const heatRatio =
+                Number.isFinite(maxHeat) && maxHeat > 0 ? this.sim.turret.heat / maxHeat : 0;
+              this.onboardingFlow.recordThrottleDown(
+                heatRatio,
+                this.sim.turret.overheated,
+                ev.tier,
+                this.sim.phase,
+              );
+            }
           }
           break;
         }
@@ -14575,9 +14613,19 @@ export class AshtideScene extends Phaser.Scene {
         this.lastKnownThrottleTier = redlineState.tier;
         this.throttleSwitchFlashMs = 0;
         this.soundEngine.playThrottleChange(redlineState.tier, prevTier);
-        if (!this.onboardingFlow.isDisabled() && !this.onboardingFlow.isCompleted()) {
-          this.onboardingFlow.recordThrottleChange();
-          this.flushOnboardingPersistPatch();
+        if (!this.onboardingFlow.isDisabled()) {
+          if (!this.onboardingFlow.isCompleted()) {
+            this.onboardingFlow.recordThrottleChange();
+            this.flushOnboardingPersistPatch();
+          }
+          if (redlineState.tier < prevTier) {
+            this.onboardingFlow.recordThrottleDown(
+              redlineState.heatRatio,
+              this.sim.turret.overheated,
+              redlineState.tier,
+              this.sim.phase,
+            );
+          }
         }
       }
     }
@@ -14612,6 +14660,34 @@ export class AshtideScene extends Phaser.Scene {
       (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
     ) {
       this.soundEngine.playRedlineWarnPulse(redlineState.heatRatio);
+    }
+
+    if (!this.isMetaPersistenceDisabled() && !this.onboardingFlow.isDisabled()) {
+      const thermalBannerDeferred =
+        shouldDeferOnboardingBanner(this.bannerTimerMs) || this.getAshlingDebutPlateBottomY() > 0;
+      this.onboardingFlow.recordThermalState(
+        this.sim.tide,
+        redlineState.heatRatio,
+        this.sim.turret.overheated,
+        redlineState.tier,
+        this.sim.phase,
+        thermalBannerDeferred,
+      );
+      const manualCoolHold = this.touchTracker.isCoolPadHeld() || this.pointerDownRight;
+      const leftHeld = this.pointerDownLeft || this.leftClickBuffered;
+      const manualPause = manualCoolHold || ((this.spaceKey?.isDown ?? false) && !leftHeld);
+      if (manualPause && this.sim.phase === 'combat' && !this.sim.turret.overheated) {
+        if (effDtMs > 0) {
+          this.onboardingFlow.recordManualCoolHold(
+            effDtMs,
+            redlineState.heatRatio,
+            false,
+            this.sim.phase,
+          );
+        }
+      } else {
+        this.onboardingFlow.resetManualCoolHold();
+      }
     }
 
     // Overheat lockout "哑火" (misfire) feedback when player attempts to fire while jammed (pauses during hitstop freeze)
