@@ -283,7 +283,10 @@ interface InternalMigrationResult {
   readonly hasExplicitOnboarding: boolean;
   readonly onboardingSynthesizedFromProgress: boolean;
   readonly hasExplicitMonotonicFields: boolean;
-  readonly hasExplicitRunHistory: boolean;
+  readonly hasExplicitAshAccounting: boolean;
+  readonly hasValidVictories: boolean;
+  readonly hasValidBestTide: boolean;
+  readonly hasValidTotalKills: boolean;
   readonly hasExplicitCards: boolean;
   readonly hasAllBonusLevels: boolean;
 }
@@ -303,7 +306,10 @@ function inspectAndMigrateMetaSave(
       hasExplicitOnboarding: false,
       onboardingSynthesizedFromProgress: false,
       hasExplicitMonotonicFields: false,
-      hasExplicitRunHistory: false,
+      hasExplicitAshAccounting: false,
+      hasValidVictories: false,
+      hasValidBestTide: false,
+      hasValidTotalKills: false,
       hasExplicitCards: false,
       hasAllBonusLevels: false,
     };
@@ -574,9 +580,9 @@ function inspectAndMigrateMetaSave(
     }
   }
 
-  const hasExplicitRunHistory = totalAshParsed.valid || hasValidStats;
+  const hasExplicitAshAccounting = totalAshParsed.valid || runsParsed.valid;
   const hasExplicitMonotonicFields =
-    hasExplicitRunHistory || anyValidTurret || anyKnownCard || hasValidBonusLevel;
+    hasExplicitAshAccounting || hasValidStats || anyValidTurret || anyKnownCard || hasValidBonusLevel;
 
   return {
     data: {
@@ -603,7 +609,10 @@ function inspectAndMigrateMetaSave(
     hasExplicitOnboarding,
     onboardingSynthesizedFromProgress,
     hasExplicitMonotonicFields,
-    hasExplicitRunHistory,
+    hasExplicitAshAccounting,
+    hasValidVictories: victoriesParsed.valid,
+    hasValidBestTide: bestTideParsed.valid,
+    hasValidTotalKills: totalKillsParsed.valid,
     hasExplicitCards: anyKnownCard,
     hasAllBonusLevels,
   };
@@ -1613,16 +1622,35 @@ export function salvageCorruptedMetaSavePair(
       primaryCandidate.rawSelectedTurretId !== null &&
       !primaryCandidate.hasValidSelectedTurret &&
       backupCandidate.data.unlockedTurretIds.includes(primaryCandidate.rawSelectedTurretId);
+    const primaryHasStrictExplicitStatLag =
+      (primaryCandidate.hasValidVictories &&
+        primaryCandidate.data.stats.victories < backupCandidate.data.stats.victories) ||
+      (primaryCandidate.hasValidBestTide &&
+        primaryCandidate.data.stats.bestTide < backupCandidate.data.stats.bestTide) ||
+      (primaryCandidate.hasValidTotalKills &&
+        primaryCandidate.data.stats.totalKills < backupCandidate.data.stats.totalKills);
+    const primaryHasReliableHistory =
+      primaryCandidate.hasExplicitAshAccounting || primaryHasStrictExplicitStatLag;
     const primaryForStaleCheck: MetaSaveData = primaryTruncatedSelectedTurret
       ? {
           ...primaryCandidate.data,
-          unlockedTurretIds: merged.unlockedTurretIds,
+          unlockedTurretIds:
+            primaryCandidate.data.ash > backupCandidate.data.ash &&
+            primaryHasReliableHistory &&
+            primaryCandidate.rawSelectedTurretId !== null
+              ? Array.from(
+                  new Set([
+                    ...primaryCandidate.data.unlockedTurretIds,
+                    primaryCandidate.rawSelectedTurretId,
+                  ]),
+                )
+              : merged.unlockedTurretIds,
         }
       : primaryCandidate.data;
     const backupHasStrictlyNewerPurchase = hasStrictlyNewerMetaPurchase(
       primaryForStaleCheck,
       backupCandidate.data,
-      primaryTruncatedSelectedTurret && !primaryCandidate.hasExplicitRunHistory
+      primaryTruncatedSelectedTurret && !primaryHasReliableHistory
         ? {
             checkBonuses: primaryCandidate.hasAllBonusLevels,
             checkCards: primaryCandidate.hasExplicitCards,
