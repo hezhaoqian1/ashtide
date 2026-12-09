@@ -156,12 +156,16 @@ export function computeAshlingEffectiveHardness(
  * Per-species Yield-to-SSOT guard:
  * - Only positive finite `count` entries in `baseGroups` mark a species as already present (zero-count
  *   or non-finite stubs never block injection and are omitted from resolved output).
- * - If every valid group in `rule.addGroups` is already present in `baseGroups`, returns `baseGroups`
- *   untouched by exact reference identity.
- * - If only SOME expansion species in `rule.addGroups` / `rule.introducedIds` are already present
- *   (incremental multi-species SSOT merge on T8–T20), adds ONLY unmerged groups (zero duplication),
- *   shields already-present expansion species from deduction, and scales `reduceCounts` proportionally
- *   to the remaining unmerged spawn volume with strict positive-integer count guarantees.
+ * - If every valid expansion species in `rule.addGroups` (entries belonging to
+ *   `EXPANSION_ASHLING_BY_ID` or `rule.introducedIds`) is already present in `baseGroups`,
+ *   returns `baseGroups` untouched by exact reference identity — even when `rule.addGroups`
+ *   carries an extra non-expansion helper host slot (e.g. Commit E12 `ash-mite: 1` on
+ *   T11/14/16/17).
+ * - If only SOME expansion species in `rule.addGroups` are already present (incremental
+ *   multi-species SSOT merge on T8–T20, including carryover species not in `introducedIds`),
+ *   adds ONLY unmerged groups (zero duplication), shields already-present expansion species
+ *   from deduction, and scales `reduceCounts` proportionally to the remaining unmerged spawn
+ *   volume with strict positive-integer count guarantees.
  */
 export function resolveExpansionTideSpawnGroups(
   tideNumber: number,
@@ -196,10 +200,17 @@ export function resolveExpansionTideSpawnGroups(
     }
   }
 
+  // Per-species filtering of rule.addGroups. Also track expansion species separately from
+  // non-expansion helper host slots (e.g. Commit E12 ash-mite:1 on T11/14/16/17) so full
+  // expansion SSOT merges yield by exact reference without double-deducting base species
+  // [AUD8-05], while partial multi-species merges with carryover expansion addGroups still
+  // inject the remaining unmerged expansion species.
   const filteredAddGroups: DataTideSpawnGroup[] = [];
   const seenAddIds: Record<string, true> = {};
   let totalRuleAddCount = 0;
   let filteredAddCount = 0;
+  let totalExpansionAddGroups = 0;
+  let unmergedExpansionAddGroups = 0;
   for (let i = 0; i < rule.addGroups.length; i += 1) {
     const added = rule.addGroups[i]!;
     if (!Number.isFinite(added.count) || added.count <= 0) {
@@ -211,6 +222,12 @@ export function resolveExpansionTideSpawnGroups(
     }
     seenAddIds[added.ashlingId] = true;
     totalRuleAddCount += addCount;
+    const isExpansionAddSpecies =
+      hasOwn.call(EXPANSION_ASHLING_BY_ID, added.ashlingId) ||
+      hasOwn.call(seenIntroduced, added.ashlingId);
+    if (isExpansionAddSpecies) {
+      totalExpansionAddGroups += 1;
+    }
     if (!hasOwn.call(presentIds, added.ashlingId)) {
       filteredAddGroups.push(
         addCount === added.count
@@ -221,10 +238,16 @@ export function resolveExpansionTideSpawnGroups(
             },
       );
       filteredAddCount += addCount;
+      if (isExpansionAddSpecies) {
+        unmergedExpansionAddGroups += 1;
+      }
     }
   }
 
-  if (filteredAddGroups.length === 0) {
+  if (
+    filteredAddGroups.length === 0 ||
+    (totalExpansionAddGroups > 0 && unmergedExpansionAddGroups === 0)
+  ) {
     return baseGroups;
   }
 
