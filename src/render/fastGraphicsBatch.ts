@@ -1,0 +1,2109 @@
+import type Phaser from 'phaser';
+
+// Phaser 3.90 Graphics Commands enum (verified against node_modules/phaser/dist/phaser.js)
+const CMD_ARC = 0;
+const CMD_BEGIN_PATH = 1;
+const CMD_CLOSE_PATH = 2;
+const CMD_FILL_RECT = 3;
+const CMD_LINE_TO = 4;
+const CMD_MOVE_TO = 5;
+const CMD_LINE_STYLE = 6;
+const CMD_FILL_STYLE = 7;
+const CMD_FILL_PATH = 8;
+const CMD_STROKE_PATH = 9;
+const CMD_FILL_TRIANGLE = 10;
+const CMD_STROKE_TRIANGLE = 11;
+const CMD_SAVE = 14;
+const CMD_RESTORE = 15;
+const CMD_TRANSLATE = 16;
+const CMD_SCALE = 17;
+const CMD_ROTATE = 18;
+const CMD_GRADIENT_FILL_STYLE = 21;
+const CMD_GRADIENT_LINE_STYLE = 22;
+
+const SEG_FAST = 0;
+const SEG_LEGACY = 1;
+
+const STYLE_NONE = 0;
+const STYLE_SOLID = 1;
+const STYLE_GRADIENT = 2;
+
+const INITIAL_TRI_CAPACITY = 256;
+const INITIAL_RUN_CAPACITY = 64;
+const INITIAL_SEG_CAPACITY = 16;
+
+const EMPTY_F64 = new Float64Array(0);
+const EMPTY_F32 = new Float32Array(0);
+const EMPTY_I32 = new Int32Array(0);
+const EMPTY_U32 = new Uint32Array(0);
+const EMPTY_U8 = new Uint8Array(0);
+
+type GraphicsCommandToken = number | boolean;
+type GraphicsCommandBuffer = GraphicsCommandToken[];
+
+interface Matrix2DLike {
+  readonly matrix?: ArrayLike<number>;
+  readonly a?: number;
+  readonly b?: number;
+  readonly c?: number;
+  readonly d?: number;
+  readonly e?: number;
+  readonly f?: number;
+}
+
+interface ScratchMatrix {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
+
+interface FastPipelineBatch {
+  start: number;
+  count: number;
+}
+
+interface FastPipelineShader {
+  readonly vertexComponentCount: number;
+}
+
+interface FastWebGLPipeline {
+  readonly vertexViewF32: Float32Array;
+  readonly vertexViewU32: Uint32Array;
+  readonly currentShader: FastPipelineShader;
+  readonly vertexCapacity: number;
+  vertexCount: number;
+  currentBatch: FastPipelineBatch | null;
+  readonly currentUnit: number;
+  shouldFlush(amount?: number): boolean;
+  flush(isPostFlush?: boolean): unknown;
+  setTexture2D(texture?: unknown): number;
+  readonly onBatch?: unknown;
+}
+
+interface WebGLRendererLike {
+  readonly pipelines?: {
+    set?(pipeline: unknown, gameObject?: unknown): unknown;
+    preBatch?(gameObject: unknown): void;
+    postBatch?(gameObject: unknown): void;
+  };
+}
+
+interface CameraLike {
+  readonly alpha: number;
+  readonly scrollX: number;
+  readonly scrollY: number;
+  readonly matrix?: Matrix2DLike | null;
+  addToRenderList?(child: unknown): void;
+}
+
+interface ScratchLegacyCamera {
+  alpha: number;
+  scrollX: number;
+  scrollY: number;
+  matrix: Matrix2DLike | null | undefined;
+  readonly addToRenderList: (child: unknown) => void;
+}
+
+type RenderWebGLFn = (
+  this: unknown,
+  renderer: unknown,
+  src: unknown,
+  camera: unknown,
+  parentMatrix?: unknown,
+) => void;
+
+type RenderCanvasFn = (
+  this: unknown,
+  renderer: unknown,
+  src: unknown,
+  camera: unknown,
+  parentMatrix?: unknown,
+  renderTargetCtx?: unknown,
+  allowClip?: boolean,
+) => void;
+
+type PreDestroyFn = (this: unknown) => void;
+
+interface MutablePhaserGraphicsLike {
+  commandBuffer: GraphicsCommandBuffer;
+  x: number;
+  y: number;
+  rotation: number;
+  scaleX: number;
+  scaleY: number;
+  scrollFactorX: number;
+  scrollFactorY: number;
+  alpha: number;
+  pipeline: unknown;
+  hasPostPipeline?: boolean;
+  defaultFillColor: number;
+  defaultFillAlpha: number;
+  defaultStrokeWidth: number;
+  defaultStrokeColor: number;
+  defaultStrokeAlpha: number;
+  _lineWidth: number;
+  renderWebGL: RenderWebGLFn;
+  renderCanvas?: RenderCanvasFn;
+  preDestroy?: PreDestroyFn;
+  clear: () => unknown;
+  fillStyle: (color: number, alpha?: number) => unknown;
+  fillGradientStyle?: (
+    topLeft: number,
+    topRight: number,
+    bottomLeft: number,
+    bottomRight: number,
+    alphaTopLeft?: number,
+    alphaTopRight?: number,
+    alphaBottomLeft?: number,
+    alphaBottomRight?: number,
+  ) => unknown;
+  lineStyle?: (lineWidth: number, color: number, alpha?: number) => unknown;
+  lineGradientStyle?: (
+    lineWidth: number,
+    topLeft: number,
+    topRight: number,
+    bottomLeft: number,
+    bottomRight: number,
+    alpha?: number,
+  ) => unknown;
+  fillTriangle: (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+  ) => unknown;
+  fillRect: (x: number, y: number, width: number, height: number) => unknown;
+  fillPoint?: (x: number, y: number, size?: number) => unknown;
+  strokeTriangle?: (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+  ) => unknown;
+  beginPath?: () => unknown;
+  closePath?: () => unknown;
+  fillPath?: () => unknown;
+  fill?: () => unknown;
+  strokePath?: () => unknown;
+  stroke?: () => unknown;
+  moveTo?: (x: number, y: number) => unknown;
+  lineTo?: (x: number, y: number) => unknown;
+  arc?: (
+    x: number,
+    y: number,
+    radius: number,
+    startAngle: number,
+    endAngle: number,
+    anticlockwise?: boolean,
+    overshoot?: number,
+  ) => unknown;
+  slice?: (
+    x: number,
+    y: number,
+    radius: number,
+    startAngle: number,
+    endAngle: number,
+    anticlockwise?: boolean,
+    overshoot?: number,
+  ) => unknown;
+  save?: () => unknown;
+  restore?: () => unknown;
+  translateCanvas?: (x: number, y: number) => unknown;
+  scaleCanvas?: (x: number, y: number) => unknown;
+  rotateCanvas?: (radians: number) => unknown;
+}
+
+interface FastBatchState {
+  triCoords: Float32Array;
+  triIsRectHead: Uint8Array;
+  triCount: number;
+  triCapacity: number;
+
+  runTriEnd: Int32Array;
+  runColor: Uint32Array;
+  runAlpha: Float64Array;
+  runCount: number;
+  runCapacity: number;
+
+  segKind: Uint8Array;
+  segStart: Int32Array;
+  segEnd: Int32Array;
+  segCount: number;
+  segCapacity: number;
+
+  hasFastSeg: boolean;
+  hasLegacySeg: boolean;
+  activeFastRun: number;
+
+  legacyCmds: GraphicsCommandBuffer;
+  scratchLegacyBuf: GraphicsCommandBuffer;
+
+  fillStyleKind: number;
+  curFillColor: number;
+  curFillAlpha: number;
+  legacyFillDirty: boolean;
+
+  gradFillAlphaTL: number;
+  gradFillAlphaTR: number;
+  gradFillAlphaBL: number;
+  gradFillAlphaBR: number;
+  gradFillColorTL: number;
+  gradFillColorTR: number;
+  gradFillColorBL: number;
+  gradFillColorBR: number;
+
+  lineStyleKind: number;
+  curLineWidth: number;
+  curLineColor: number;
+  curLineAlpha: number;
+  legacyLineDirty: boolean;
+
+  gradLineWidth: number;
+  gradLineAlpha: number;
+  gradLineColorTL: number;
+  gradLineColorTR: number;
+  gradLineColorBL: number;
+  gradLineColorBR: number;
+
+  hasCanvasTransform: boolean;
+  hasUnfinishedPath: boolean;
+  hasLivePath: boolean;
+  pathInterruptedByFast: boolean;
+  mustMaterializeWebGL: boolean;
+  canFastWrite: boolean;
+}
+
+export interface FastGraphicsBatchStats {
+  readonly triCount: number;
+  readonly triCapacity: number;
+  readonly runCount: number;
+  readonly runCapacity: number;
+  readonly segCount: number;
+  readonly segCapacity: number;
+  readonly legacyCmdCount: number;
+  readonly hasFastSeg: boolean;
+  readonly hasLegacySeg: boolean;
+  readonly hasCanvasTransform: boolean;
+  readonly mustMaterializeWebGL: boolean;
+}
+
+const INSTALLED_STATES = new WeakMap<object, FastBatchState>();
+const NOOP_ON_BATCH_CACHE = new WeakMap<object, boolean>();
+
+const SCRATCH_CAM_MAT: ScratchMatrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+const SCRATCH_SPRITE_MAT: ScratchMatrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+const SCRATCH_PARENT_MAT: ScratchMatrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+const SCRATCH_CALC_MAT: ScratchMatrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+
+function noopAddToRenderList(_child: unknown): void {
+  // No-op: prevents duplicate camera renderList entries across 2nd+ legacy segments
+}
+
+const SCRATCH_LEGACY_CAMERA: ScratchLegacyCamera = {
+  alpha: 1,
+  scrollX: 0,
+  scrollY: 0,
+  matrix: null,
+  addToRenderList: noopAddToRenderList,
+};
+
+function createInitialState(): FastBatchState {
+  return {
+    triCoords: new Float32Array(INITIAL_TRI_CAPACITY * 6),
+    triIsRectHead: new Uint8Array(INITIAL_TRI_CAPACITY),
+    triCount: 0,
+    triCapacity: INITIAL_TRI_CAPACITY,
+
+    runTriEnd: new Int32Array(INITIAL_RUN_CAPACITY),
+    runColor: new Uint32Array(INITIAL_RUN_CAPACITY),
+    runAlpha: new Float64Array(INITIAL_RUN_CAPACITY),
+    runCount: 0,
+    runCapacity: INITIAL_RUN_CAPACITY,
+
+    segKind: new Uint8Array(INITIAL_SEG_CAPACITY),
+    segStart: new Int32Array(INITIAL_SEG_CAPACITY),
+    segEnd: new Int32Array(INITIAL_SEG_CAPACITY),
+    segCount: 0,
+    segCapacity: INITIAL_SEG_CAPACITY,
+
+    hasFastSeg: false,
+    hasLegacySeg: false,
+    activeFastRun: -1,
+
+    legacyCmds: [],
+    scratchLegacyBuf: [],
+
+    fillStyleKind: STYLE_NONE,
+    curFillColor: 0,
+    curFillAlpha: 0,
+    legacyFillDirty: false,
+
+    gradFillAlphaTL: 1,
+    gradFillAlphaTR: 1,
+    gradFillAlphaBL: 1,
+    gradFillAlphaBR: 1,
+    gradFillColorTL: 0xffffff,
+    gradFillColorTR: 0xffffff,
+    gradFillColorBL: 0xffffff,
+    gradFillColorBR: 0xffffff,
+
+    lineStyleKind: STYLE_NONE,
+    curLineWidth: 1,
+    curLineColor: 0,
+    curLineAlpha: 0,
+    legacyLineDirty: false,
+
+    gradLineWidth: 1,
+    gradLineAlpha: 1,
+    gradLineColorTL: 0xffffff,
+    gradLineColorTR: 0xffffff,
+    gradLineColorBL: 0xffffff,
+    gradLineColorBR: 0xffffff,
+
+    hasCanvasTransform: false,
+    hasUnfinishedPath: false,
+    hasLivePath: false,
+    pathInterruptedByFast: false,
+    mustMaterializeWebGL: false,
+    canFastWrite: true,
+  };
+}
+
+function refreshCanFastWrite(state: FastBatchState): void {
+  state.canFastWrite =
+    !state.hasCanvasTransform &&
+    state.fillStyleKind !== STYLE_GRADIENT &&
+    !state.hasUnfinishedPath;
+}
+
+function growTriCoords(state: FastBatchState, neededTris: number): void {
+  let nextCap = state.triCapacity > 0 ? state.triCapacity : INITIAL_TRI_CAPACITY;
+  while (nextCap < neededTris) {
+    nextCap *= 2;
+  }
+  const next = new Float32Array(nextCap * 6);
+  const nextIsRectHead = new Uint8Array(nextCap);
+  if (state.triCount > 0) {
+    next.set(state.triCoords.subarray(0, state.triCount * 6));
+    nextIsRectHead.set(state.triIsRectHead.subarray(0, state.triCount));
+  }
+  state.triCoords = next;
+  state.triIsRectHead = nextIsRectHead;
+  state.triCapacity = nextCap;
+}
+
+function growRuns(state: FastBatchState, neededRuns: number): void {
+  let nextCap = state.runCapacity > 0 ? state.runCapacity : INITIAL_RUN_CAPACITY;
+  while (nextCap < neededRuns) {
+    nextCap *= 2;
+  }
+  const nextEnd = new Int32Array(nextCap);
+  const nextColor = new Uint32Array(nextCap);
+  const nextAlpha = new Float64Array(nextCap);
+  if (state.runCount > 0) {
+    nextEnd.set(state.runTriEnd.subarray(0, state.runCount));
+    nextColor.set(state.runColor.subarray(0, state.runCount));
+    nextAlpha.set(state.runAlpha.subarray(0, state.runCount));
+  }
+  state.runTriEnd = nextEnd;
+  state.runColor = nextColor;
+  state.runAlpha = nextAlpha;
+  state.runCapacity = nextCap;
+}
+
+function growSegs(state: FastBatchState, neededSegs: number): void {
+  let nextCap = state.segCapacity > 0 ? state.segCapacity : INITIAL_SEG_CAPACITY;
+  while (nextCap < neededSegs) {
+    nextCap *= 2;
+  }
+  const nextKind = new Uint8Array(nextCap);
+  const nextStart = new Int32Array(nextCap);
+  const nextEnd = new Int32Array(nextCap);
+  if (state.segCount > 0) {
+    nextKind.set(state.segKind.subarray(0, state.segCount));
+    nextStart.set(state.segStart.subarray(0, state.segCount));
+    nextEnd.set(state.segEnd.subarray(0, state.segCount));
+  }
+  state.segKind = nextKind;
+  state.segStart = nextStart;
+  state.segEnd = nextEnd;
+  state.segCapacity = nextCap;
+}
+
+function commitFastRunSlow(state: FastBatchState, nextTriCount: number): void {
+  const segCount = state.segCount;
+  const color = state.curFillColor;
+  const alpha = state.curFillAlpha;
+
+  if (segCount > 0 && state.segKind[segCount - 1] === SEG_FAST) {
+    const lastRun = state.runCount - 1;
+    if (lastRun >= 0 && state.runColor[lastRun] === color) {
+      const prevAlpha = state.runAlpha[lastRun]!;
+      if (alpha === prevAlpha || (alpha !== alpha && prevAlpha !== prevAlpha)) {
+        state.runTriEnd[lastRun] = nextTriCount;
+        state.activeFastRun = lastRun;
+        return;
+      }
+    }
+
+    const r = state.runCount;
+    if (r >= state.runCapacity) {
+      growRuns(state, r + 1);
+    }
+    state.runColor[r] = color;
+    state.runAlpha[r] = alpha;
+    state.runTriEnd[r] = nextTriCount;
+    state.runCount = r + 1;
+    state.segEnd[segCount - 1] = r + 1;
+    state.activeFastRun = r;
+    return;
+  }
+
+  const r = state.runCount;
+  if (r >= state.runCapacity) {
+    growRuns(state, r + 1);
+  }
+  state.runColor[r] = color;
+  state.runAlpha[r] = alpha;
+  state.runTriEnd[r] = nextTriCount;
+  state.runCount = r + 1;
+
+  if (segCount >= state.segCapacity) {
+    growSegs(state, segCount + 1);
+  }
+  state.segKind[segCount] = SEG_FAST;
+  state.segStart[segCount] = r;
+  state.segEnd[segCount] = r + 1;
+  state.segCount = segCount + 1;
+  state.hasFastSeg = true;
+  state.activeFastRun = r;
+}
+
+function emitActiveLineStyle(state: FastBatchState): void {
+  if (state.lineStyleKind === STYLE_SOLID) {
+    state.legacyCmds.push(
+      CMD_LINE_STYLE,
+      state.curLineWidth,
+      state.curLineColor,
+      state.curLineAlpha,
+    );
+  } else if (state.lineStyleKind === STYLE_GRADIENT) {
+    state.legacyCmds.push(
+      CMD_GRADIENT_LINE_STYLE,
+      state.gradLineWidth,
+      state.gradLineAlpha,
+      state.gradLineColorTL,
+      state.gradLineColorTR,
+      state.gradLineColorBL,
+      state.gradLineColorBR,
+    );
+  }
+}
+
+function emitActiveFillStyle(state: FastBatchState): void {
+  if (state.fillStyleKind === STYLE_SOLID) {
+    state.legacyCmds.push(CMD_FILL_STYLE, state.curFillColor, state.curFillAlpha);
+  } else if (state.fillStyleKind === STYLE_GRADIENT) {
+    state.legacyCmds.push(
+      CMD_GRADIENT_FILL_STYLE,
+      state.gradFillAlphaTL,
+      state.gradFillAlphaTR,
+      state.gradFillAlphaBL,
+      state.gradFillAlphaBR,
+      state.gradFillColorTL,
+      state.gradFillColorTR,
+      state.gradFillColorBL,
+      state.gradFillColorBR,
+    );
+  }
+}
+
+function ensureLegacySegmentOnly(state: FastBatchState): void {
+  state.activeFastRun = -1;
+  const segCount = state.segCount;
+  if (segCount > 0 && state.segKind[segCount - 1] === SEG_LEGACY) {
+    return;
+  }
+  if (segCount >= state.segCapacity) {
+    growSegs(state, segCount + 1);
+  }
+  const cmdStart = state.legacyCmds.length;
+  state.segKind[segCount] = SEG_LEGACY;
+  state.segStart[segCount] = cmdStart;
+  state.segEnd[segCount] = cmdStart;
+  state.segCount = segCount + 1;
+  state.hasLegacySeg = true;
+}
+
+function beginLegacyCommand(state: FastBatchState): void {
+  state.activeFastRun = -1;
+  const segCount = state.segCount;
+  const continuingLegacy = segCount > 0 && state.segKind[segCount - 1] === SEG_LEGACY;
+  let needLine: boolean;
+  let needFill: boolean;
+
+  if (!continuingLegacy) {
+    if (segCount >= state.segCapacity) {
+      growSegs(state, segCount + 1);
+    }
+    const cmdStart = state.legacyCmds.length;
+    state.segKind[segCount] = SEG_LEGACY;
+    state.segStart[segCount] = cmdStart;
+    state.segEnd[segCount] = cmdStart;
+    state.segCount = segCount + 1;
+    state.hasLegacySeg = true;
+    needLine = state.lineStyleKind !== STYLE_NONE;
+    needFill = state.fillStyleKind !== STYLE_NONE;
+  } else {
+    needLine = state.legacyLineDirty && state.lineStyleKind !== STYLE_NONE;
+    needFill = state.legacyFillDirty && state.fillStyleKind !== STYLE_NONE;
+  }
+
+  if (needLine) {
+    emitActiveLineStyle(state);
+    state.legacyLineDirty = false;
+  }
+  if (needFill) {
+    emitActiveFillStyle(state);
+    state.legacyFillDirty = false;
+  }
+}
+
+function endLegacyCommand(state: FastBatchState): void {
+  state.segEnd[state.segCount - 1] = state.legacyCmds.length;
+}
+
+function skipWsAndComments(source: string, start: number): number {
+  const len = source.length;
+  let i = start;
+  while (i < len) {
+    const ch = source.charCodeAt(i);
+    if (
+      ch === 32 ||
+      ch === 9 ||
+      ch === 10 ||
+      ch === 13 ||
+      ch === 11 ||
+      ch === 12 ||
+      ch === 160
+    ) {
+      i += 1;
+      continue;
+    }
+    if (ch === 47 && i + 1 < len) {
+      const next = source.charCodeAt(i + 1);
+      if (next === 47) {
+        i += 2;
+        while (i < len) {
+          const c = source.charCodeAt(i);
+          i += 1;
+          if (c === 10 || c === 13) {
+            break;
+          }
+        }
+        continue;
+      }
+      if (next === 42) {
+        const end = source.indexOf('*/', i + 2);
+        if (end === -1) {
+          return len;
+        }
+        i = end + 2;
+        continue;
+      }
+    }
+    break;
+  }
+  return i;
+}
+
+function skipStringLiteral(source: string, quoteIdx: number): number {
+  const len = source.length;
+  const quote = source.charCodeAt(quoteIdx);
+  let i = quoteIdx + 1;
+  while (i < len) {
+    const ch = source.charCodeAt(i);
+    if (ch === 92) {
+      i += 2;
+      continue;
+    }
+    if (ch === quote) {
+      return i + 1;
+    }
+    i += 1;
+  }
+  return len;
+}
+
+function findClosingParen(source: string, openParenIdx: number): number {
+  const len = source.length;
+  let depth = 1;
+  let i = openParenIdx + 1;
+  while (i < len && depth > 0) {
+    const ch = source.charCodeAt(i);
+    if (ch === 39 || ch === 34 || ch === 96) {
+      i = skipStringLiteral(source, i);
+      continue;
+    }
+    if (ch === 47 && i + 1 < len) {
+      const next = source.charCodeAt(i + 1);
+      if (next === 47 || next === 42) {
+        i = skipWsAndComments(source, i);
+        continue;
+      }
+    }
+    if (ch === 40) {
+      depth += 1;
+    } else if (ch === 41) {
+      depth -= 1;
+      if (depth === 0) {
+        return i;
+      }
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function isNoopOnBatch(fn: unknown): boolean {
+  if (fn === undefined || fn === null) {
+    return true;
+  }
+  if (typeof fn !== 'function') {
+    return false;
+  }
+  const cached = NOOP_ON_BATCH_CACHE.get(fn);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let isNoop = false;
+  try {
+    const source = Function.prototype.toString.call(fn);
+    const len = source.length;
+    let i = skipWsAndComments(source, 0);
+    let bodyOpenIdx = -1;
+
+    while (i < len) {
+      const ch = source.charCodeAt(i);
+      if (ch === 47 && i + 1 < len) {
+        const next = source.charCodeAt(i + 1);
+        if (next === 47 || next === 42) {
+          i = skipWsAndComments(source, i);
+          continue;
+        }
+      }
+      if (ch === 40) {
+        const closeParen = findClosingParen(source, i);
+        if (closeParen === -1) {
+          break;
+        }
+        let afterParen = skipWsAndComments(source, closeParen + 1);
+        if (
+          afterParen + 1 < len &&
+          source.charCodeAt(afterParen) === 61 &&
+          source.charCodeAt(afterParen + 1) === 62
+        ) {
+          afterParen = skipWsAndComments(source, afterParen + 2);
+        }
+        if (afterParen < len && source.charCodeAt(afterParen) === 123) {
+          bodyOpenIdx = afterParen;
+        }
+        break;
+      }
+      if (ch === 61 && i + 1 < len && source.charCodeAt(i + 1) === 62) {
+        const afterArrow = skipWsAndComments(source, i + 2);
+        if (afterArrow < len && source.charCodeAt(afterArrow) === 123) {
+          bodyOpenIdx = afterArrow;
+        }
+        break;
+      }
+      if (ch === 123) {
+        break;
+      }
+      i += 1;
+    }
+
+    if (bodyOpenIdx !== -1) {
+      const afterBody = skipWsAndComments(source, bodyOpenIdx + 1);
+      if (afterBody < len && source.charCodeAt(afterBody) === 125) {
+        const afterClose = skipWsAndComments(source, afterBody + 1);
+        isNoop = afterClose === len;
+      }
+    }
+  } catch {
+    isNoop = false;
+  }
+  NOOP_ON_BATCH_CACHE.set(fn, isNoop);
+  return isNoop;
+}
+
+function isCompatibleFastPipeline(pipeline: unknown): pipeline is FastWebGLPipeline {
+  if (pipeline === null || typeof pipeline !== 'object') {
+    return false;
+  }
+  const p = pipeline as Partial<FastWebGLPipeline>;
+  if (
+    !(p.vertexViewF32 instanceof Float32Array) ||
+    !(p.vertexViewU32 instanceof Uint32Array)
+  ) {
+    return false;
+  }
+  const shader = p.currentShader;
+  if (
+    shader === null ||
+    shader === undefined ||
+    typeof shader !== 'object' ||
+    shader.vertexComponentCount !== 7
+  ) {
+    return false;
+  }
+  const capacity = p.vertexCapacity;
+  if (typeof capacity !== 'number' || !Number.isFinite(capacity) || capacity < 3) {
+    return false;
+  }
+  const minSlots = capacity * 7;
+  if (p.vertexViewF32.length < minSlots || p.vertexViewU32.length < minSlots) {
+    return false;
+  }
+  if (typeof p.vertexCount !== 'number' || p.vertexCount < 0) {
+    return false;
+  }
+  if (
+    typeof p.shouldFlush !== 'function' ||
+    typeof p.flush !== 'function' ||
+    typeof p.setTexture2D !== 'function'
+  ) {
+    return false;
+  }
+  return isNoopOnBatch(p.onBatch);
+}
+
+function packTint(rgb: number, alpha: number): number {
+  const clamped = alpha <= 0 ? 0 : alpha >= 1 ? 1 : alpha;
+  const ua = ((clamped * 255) | 0) & 0xff;
+  return (((ua << 24) | (rgb & 0xffffff)) >>> 0);
+}
+
+function copyMatrixLike(dst: ScratchMatrix, src: Matrix2DLike | null | undefined): void {
+  if (!src) {
+    dst.a = 1;
+    dst.b = 0;
+    dst.c = 0;
+    dst.d = 1;
+    dst.e = 0;
+    dst.f = 0;
+    return;
+  }
+  const raw = src.matrix;
+  if (raw !== undefined && raw.length >= 6) {
+    dst.a = raw[0] ?? 1;
+    dst.b = raw[1] ?? 0;
+    dst.c = raw[2] ?? 0;
+    dst.d = raw[3] ?? 1;
+    dst.e = raw[4] ?? 0;
+    dst.f = raw[5] ?? 0;
+    return;
+  }
+  dst.a = src.a ?? 1;
+  dst.b = src.b ?? 0;
+  dst.c = src.c ?? 0;
+  dst.d = src.d ?? 1;
+  dst.e = src.e ?? 0;
+  dst.f = src.f ?? 0;
+}
+
+function computeCalcMatrix(
+  src: MutablePhaserGraphicsLike,
+  camera: CameraLike,
+  parentMatrix: Matrix2DLike | null | undefined,
+  out: ScratchMatrix,
+): void {
+  const spriteMat = SCRATCH_SPRITE_MAT;
+  const camMat = SCRATCH_CAM_MAT;
+
+  const sx = typeof src.scaleX === 'number' ? src.scaleX : 1;
+  const sy = typeof src.scaleY === 'number' ? src.scaleY : 1;
+  const rot = typeof src.rotation === 'number' ? src.rotation : 0;
+  const posX = typeof src.x === 'number' ? src.x : 0;
+  const posY = typeof src.y === 'number' ? src.y : 0;
+
+  if (rot === 0) {
+    spriteMat.a = sx;
+    spriteMat.b = 0;
+    spriteMat.c = 0;
+    spriteMat.d = sy;
+  } else {
+    const sin = Math.sin(rot);
+    const cos = Math.cos(rot);
+    spriteMat.a = cos * sx;
+    spriteMat.b = sin * sx;
+    spriteMat.c = -sin * sy;
+    spriteMat.d = cos * sy;
+  }
+  spriteMat.e = posX;
+  spriteMat.f = posY;
+
+  copyMatrixLike(camMat, camera.matrix);
+
+  const scrollX = typeof camera.scrollX === 'number' ? camera.scrollX : 0;
+  const scrollY = typeof camera.scrollY === 'number' ? camera.scrollY : 0;
+  const factorX = typeof src.scrollFactorX === 'number' ? src.scrollFactorX : 1;
+  const factorY = typeof src.scrollFactorY === 'number' ? src.scrollFactorY : 1;
+
+  if (parentMatrix) {
+    const offsetX = -scrollX * factorX;
+    const offsetY = -scrollY * factorY;
+    copyMatrixLike(SCRATCH_PARENT_MAT, parentMatrix);
+
+    const a0 = camMat.a;
+    const b0 = camMat.b;
+    const c0 = camMat.c;
+    const d0 = camMat.d;
+    const tx0 = camMat.e;
+    const ty0 = camMat.f;
+
+    const pse = offsetX * a0 + offsetY * c0 + tx0;
+    const psf = offsetX * b0 + offsetY * d0 + ty0;
+
+    const a1 = SCRATCH_PARENT_MAT.a;
+    const b1 = SCRATCH_PARENT_MAT.b;
+    const c1 = SCRATCH_PARENT_MAT.c;
+    const d1 = SCRATCH_PARENT_MAT.d;
+    const tx1 = SCRATCH_PARENT_MAT.e;
+    const ty1 = SCRATCH_PARENT_MAT.f;
+
+    camMat.a = a1 * a0 + b1 * c0;
+    camMat.b = a1 * b0 + b1 * d0;
+    camMat.c = c1 * a0 + d1 * c0;
+    camMat.d = c1 * b0 + d1 * d0;
+    camMat.e = tx1 * a0 + ty1 * c0 + pse;
+    camMat.f = tx1 * b0 + ty1 * d0 + psf;
+
+    spriteMat.e = posX;
+    spriteMat.f = posY;
+  } else {
+    spriteMat.e -= scrollX * factorX;
+    spriteMat.f -= scrollY * factorY;
+  }
+
+  const localA = camMat.a;
+  const localB = camMat.b;
+  const localC = camMat.c;
+  const localD = camMat.d;
+  const localE = camMat.e;
+  const localF = camMat.f;
+
+  const sourceA = spriteMat.a;
+  const sourceB = spriteMat.b;
+  const sourceC = spriteMat.c;
+  const sourceD = spriteMat.d;
+  const sourceE = spriteMat.e;
+  const sourceF = spriteMat.f;
+
+  out.a = sourceA * localA + sourceB * localC;
+  out.b = sourceA * localB + sourceB * localD;
+  out.c = sourceC * localA + sourceD * localC;
+  out.d = sourceC * localB + sourceD * localD;
+  out.e = sourceE * localA + sourceF * localC + localE;
+  out.f = sourceE * localB + sourceF * localD + localF;
+}
+
+function emitFastRunRange(
+  pipeline: FastWebGLPipeline,
+  state: FastBatchState,
+  startRun: number,
+  endRun: number,
+  calcMat: ScratchMatrix,
+  combinedAlpha: number,
+): void {
+  const a = calcMat.a;
+  const b = calcMat.b;
+  const c = calcMat.c;
+  const d = calcMat.d;
+  const e = calcMat.e;
+  const f = calcMat.f;
+  const isAxisAligned = b === 0 && c === 0;
+
+  const coords = state.triCoords;
+  const runEnds = state.runTriEnd;
+  const runColors = state.runColor;
+  const runAlphas = state.runAlpha;
+  const capacity = pipeline.vertexCapacity;
+
+  let triCursor = startRun === 0 ? 0 : runEnds[startRun - 1]!;
+
+  for (let r = startRun; r < endRun; r += 1) {
+    const runEnd = runEnds[r]!;
+    if (triCursor >= runEnd) {
+      continue;
+    }
+
+    const packedTint = packTint(runColors[r]!, runAlphas[r]! * combinedAlpha);
+
+    while (triCursor < runEnd) {
+      if (pipeline.shouldFlush(3) || pipeline.vertexCount + 3 > capacity) {
+        pipeline.flush();
+      }
+
+      let unit: number;
+      if (!pipeline.currentBatch) {
+        unit = pipeline.setTexture2D(undefined);
+      } else {
+        unit = pipeline.currentUnit;
+      }
+
+      const availTris = ((capacity - pipeline.vertexCount) / 3) | 0;
+      if (availTris <= 0) {
+        return;
+      }
+
+      const remaining = runEnd - triCursor;
+      const chunkTris = remaining < availTris ? remaining : availTris;
+
+      const f32 = pipeline.vertexViewF32;
+      const u32 = pipeline.vertexViewU32;
+
+      let cOff = triCursor * 6;
+      const cEnd = cOff + chunkTris * 6;
+      let vOff = pipeline.vertexCount * 7;
+
+      if (isAxisAligned) {
+        while (cOff < cEnd) {
+          const x0 = coords[cOff]!;
+          const y0 = coords[cOff + 1]!;
+          const x1 = coords[cOff + 2]!;
+          const y1 = coords[cOff + 3]!;
+          const x2 = coords[cOff + 4]!;
+          const y2 = coords[cOff + 5]!;
+          cOff += 6;
+
+          f32[vOff] = x0 * a + e;
+          f32[vOff + 1] = y0 * d + f;
+          f32[vOff + 2] = 0;
+          f32[vOff + 3] = 0;
+          f32[vOff + 4] = unit;
+          f32[vOff + 5] = 2;
+          u32[vOff + 6] = packedTint;
+
+          f32[vOff + 7] = x1 * a + e;
+          f32[vOff + 8] = y1 * d + f;
+          f32[vOff + 9] = 0;
+          f32[vOff + 10] = 1;
+          f32[vOff + 11] = unit;
+          f32[vOff + 12] = 2;
+          u32[vOff + 13] = packedTint;
+
+          f32[vOff + 14] = x2 * a + e;
+          f32[vOff + 15] = y2 * d + f;
+          f32[vOff + 16] = 1;
+          f32[vOff + 17] = 1;
+          f32[vOff + 18] = unit;
+          f32[vOff + 19] = 2;
+          u32[vOff + 20] = packedTint;
+
+          vOff += 21;
+        }
+      } else {
+        while (cOff < cEnd) {
+          const x0 = coords[cOff]!;
+          const y0 = coords[cOff + 1]!;
+          const x1 = coords[cOff + 2]!;
+          const y1 = coords[cOff + 3]!;
+          const x2 = coords[cOff + 4]!;
+          const y2 = coords[cOff + 5]!;
+          cOff += 6;
+
+          f32[vOff] = x0 * a + y0 * c + e;
+          f32[vOff + 1] = x0 * b + y0 * d + f;
+          f32[vOff + 2] = 0;
+          f32[vOff + 3] = 0;
+          f32[vOff + 4] = unit;
+          f32[vOff + 5] = 2;
+          u32[vOff + 6] = packedTint;
+
+          f32[vOff + 7] = x1 * a + y1 * c + e;
+          f32[vOff + 8] = x1 * b + y1 * d + f;
+          f32[vOff + 9] = 0;
+          f32[vOff + 10] = 1;
+          f32[vOff + 11] = unit;
+          f32[vOff + 12] = 2;
+          u32[vOff + 13] = packedTint;
+
+          f32[vOff + 14] = x2 * a + y2 * c + e;
+          f32[vOff + 15] = x2 * b + y2 * d + f;
+          f32[vOff + 16] = 1;
+          f32[vOff + 17] = 1;
+          f32[vOff + 18] = unit;
+          f32[vOff + 19] = 2;
+          u32[vOff + 20] = packedTint;
+
+          vOff += 21;
+        }
+      }
+
+      pipeline.vertexCount += chunkTris * 3;
+      if (pipeline.currentBatch) {
+        pipeline.currentBatch.count = pipeline.vertexCount - pipeline.currentBatch.start;
+      }
+
+      triCursor += chunkTris;
+    }
+  }
+}
+
+function materializeAllToBuffer(
+  state: FastBatchState,
+  outBuf: GraphicsCommandBuffer,
+): void {
+  outBuf.length = 0;
+
+  const segCount = state.segCount;
+  const segKind = state.segKind;
+  const segStart = state.segStart;
+  const segEnd = state.segEnd;
+  const runEnds = state.runTriEnd;
+  const runColors = state.runColor;
+  const runAlphas = state.runAlpha;
+  const coords = state.triCoords;
+  const triIsRectHead = state.triIsRectHead;
+  const legacyCmds = state.legacyCmds;
+
+  for (let s = 0; s < segCount; s += 1) {
+    const kind = segKind[s]!;
+    const start = segStart[s]!;
+    const end = segEnd[s]!;
+
+    if (kind === SEG_FAST) {
+      let triCursor = start === 0 ? 0 : runEnds[start - 1]!;
+      for (let r = start; r < end; r += 1) {
+        const triEnd = runEnds[r]!;
+        if (triCursor >= triEnd) {
+          continue;
+        }
+        outBuf.push(CMD_FILL_STYLE, runColors[r]!, runAlphas[r]!);
+        let triIdx = triCursor;
+        while (triIdx < triEnd) {
+          const cOff = triIdx * 6;
+          if (triIsRectHead[triIdx] === 1 && triIdx + 1 < triEnd) {
+            const x = coords[cOff]!;
+            const y = coords[cOff + 1]!;
+            const x1 = coords[cOff + 4]!;
+            const y1 = coords[cOff + 5]!;
+            outBuf.push(CMD_FILL_RECT, x, y, x1 - x, y1 - y);
+            triIdx += 2;
+          } else {
+            outBuf.push(
+              CMD_FILL_TRIANGLE,
+              coords[cOff]!,
+              coords[cOff + 1]!,
+              coords[cOff + 2]!,
+              coords[cOff + 3]!,
+              coords[cOff + 4]!,
+              coords[cOff + 5]!,
+            );
+            triIdx += 1;
+          }
+        }
+        triCursor = triEnd;
+      }
+    } else {
+      for (let i = start; i < end; i += 1) {
+        outBuf.push(legacyCmds[i]!);
+      }
+    }
+  }
+}
+
+function importExistingCommandBuffer(
+  gfx: MutablePhaserGraphicsLike,
+  state: FastBatchState,
+): void {
+  const existing = gfx.commandBuffer;
+  const len = existing.length;
+  if (len === 0) {
+    return;
+  }
+
+  // First check whether the buffer only holds constructor/default style commands
+  let styleOnly = true;
+  let i = 0;
+  while (i < len) {
+    const cmd = existing[i];
+    if (cmd === CMD_LINE_STYLE && i + 3 < len) {
+      i += 4;
+    } else if (cmd === CMD_FILL_STYLE && i + 2 < len) {
+      i += 3;
+    } else {
+      styleOnly = false;
+      break;
+    }
+  }
+
+  if (styleOnly) {
+    let idx = 0;
+    while (idx < len) {
+      const cmd = existing[idx];
+      if (cmd === CMD_LINE_STYLE) {
+        const lineWidth = Number(existing[idx + 1]);
+        const color = (Number(existing[idx + 2]) >>> 0) & 0xffffff;
+        const alpha = Number(existing[idx + 3]);
+        state.lineStyleKind = STYLE_SOLID;
+        state.curLineWidth = lineWidth;
+        state.curLineColor = color;
+        state.curLineAlpha = alpha;
+        state.legacyLineDirty = true;
+        gfx._lineWidth = lineWidth;
+        idx += 4;
+      } else {
+        const color = (Number(existing[idx + 1]) >>> 0) & 0xffffff;
+        const alpha = Number(existing[idx + 2]);
+        state.fillStyleKind = STYLE_SOLID;
+        state.curFillColor = color;
+        state.curFillAlpha = alpha;
+        state.legacyFillDirty = true;
+        idx += 3;
+      }
+    }
+    existing.length = 0;
+    refreshCanFastWrite(state);
+    return;
+  }
+
+  // General case: preserve arbitrary pre-existing commands verbatim as an initial LEGACY segment
+  ensureLegacySegmentOnly(state);
+  let idx = 0;
+  while (idx < len) {
+    const cmd = existing[idx];
+    if (cmd === CMD_LINE_STYLE && idx + 3 < len) {
+      const lineWidth = Number(existing[idx + 1]);
+      const color = (Number(existing[idx + 2]) >>> 0) & 0xffffff;
+      const alpha = Number(existing[idx + 3]);
+      state.lineStyleKind = STYLE_SOLID;
+      state.curLineWidth = lineWidth;
+      state.curLineColor = color;
+      state.curLineAlpha = alpha;
+      state.legacyLineDirty = false;
+      gfx._lineWidth = lineWidth;
+      idx += 4;
+    } else if (cmd === CMD_FILL_STYLE && idx + 2 < len) {
+      const color = (Number(existing[idx + 1]) >>> 0) & 0xffffff;
+      const alpha = Number(existing[idx + 2]);
+      state.fillStyleKind = STYLE_SOLID;
+      state.curFillColor = color;
+      state.curFillAlpha = alpha;
+      state.legacyFillDirty = false;
+      idx += 3;
+    } else if (cmd === CMD_GRADIENT_FILL_STYLE && idx + 8 < len) {
+      state.fillStyleKind = STYLE_GRADIENT;
+      state.gradFillAlphaTL = Number(existing[idx + 1]);
+      state.gradFillAlphaTR = Number(existing[idx + 2]);
+      state.gradFillAlphaBL = Number(existing[idx + 3]);
+      state.gradFillAlphaBR = Number(existing[idx + 4]);
+      state.gradFillColorTL = Number(existing[idx + 5]);
+      state.gradFillColorTR = Number(existing[idx + 6]);
+      state.gradFillColorBL = Number(existing[idx + 7]);
+      state.gradFillColorBR = Number(existing[idx + 8]);
+      state.legacyFillDirty = false;
+      idx += 9;
+    } else if (cmd === CMD_GRADIENT_LINE_STYLE && idx + 6 < len) {
+      state.lineStyleKind = STYLE_GRADIENT;
+      state.gradLineWidth = Number(existing[idx + 1]);
+      state.gradLineAlpha = Number(existing[idx + 2]);
+      state.gradLineColorTL = Number(existing[idx + 3]);
+      state.gradLineColorTR = Number(existing[idx + 4]);
+      state.gradLineColorBL = Number(existing[idx + 5]);
+      state.gradLineColorBR = Number(existing[idx + 6]);
+      state.legacyLineDirty = false;
+      idx += 7;
+    } else if (cmd === CMD_ARC) {
+      state.hasLivePath = true;
+      state.hasUnfinishedPath = true;
+      idx += 8;
+    } else if (cmd === CMD_BEGIN_PATH) {
+      state.hasLivePath = true;
+      state.pathInterruptedByFast = false;
+      state.hasUnfinishedPath = true;
+      idx += 1;
+    } else if (cmd === CMD_CLOSE_PATH) {
+      state.hasLivePath = true;
+      state.hasUnfinishedPath = true;
+      idx += 1;
+    } else if (cmd === CMD_FILL_PATH || cmd === CMD_STROKE_PATH) {
+      state.hasUnfinishedPath = false;
+      idx += 1;
+    } else if (cmd === CMD_FILL_RECT) {
+      idx += 5;
+    } else if (cmd === CMD_LINE_TO || cmd === CMD_MOVE_TO) {
+      state.hasLivePath = true;
+      state.hasUnfinishedPath = true;
+      idx += 3;
+    } else if (cmd === CMD_FILL_TRIANGLE || cmd === CMD_STROKE_TRIANGLE) {
+      idx += 7;
+    } else if (cmd === CMD_SAVE || cmd === CMD_RESTORE) {
+      state.hasCanvasTransform = true;
+      idx += 1;
+    } else if (cmd === CMD_TRANSLATE || cmd === CMD_SCALE) {
+      state.hasCanvasTransform = true;
+      idx += 3;
+    } else if (cmd === CMD_ROTATE) {
+      state.hasCanvasTransform = true;
+      idx += 2;
+    } else {
+      idx += 1;
+    }
+  }
+
+  for (let k = 0; k < len; k += 1) {
+    state.legacyCmds.push(existing[k]!);
+  }
+  endLegacyCommand(state);
+  existing.length = 0;
+  refreshCanFastWrite(state);
+}
+
+function isPatchableGraphics(candidate: unknown): candidate is MutablePhaserGraphicsLike {
+  if (candidate === null || typeof candidate !== 'object') {
+    return false;
+  }
+  const g = candidate as Partial<MutablePhaserGraphicsLike>;
+  return (
+    Array.isArray(g.commandBuffer) &&
+    typeof g.renderWebGL === 'function' &&
+    typeof g.clear === 'function' &&
+    typeof g.fillStyle === 'function' &&
+    typeof g.fillTriangle === 'function' &&
+    typeof g.fillRect === 'function'
+  );
+}
+
+/**
+ * Installs a zero-GC segmented direct vertex-buffer batching engine onto a Phaser 3.90
+ * WebGL Graphics instance.
+ *
+ * - Idempotent: repeated installation on the same Graphics instance returns `true`.
+ * - Safe fallback: returns `false` without throwing for mock GraphicsLike objects or objects
+ *   missing real Phaser `commandBuffer`/`renderWebGL`.
+ */
+export function installFastWebGLGraphicsBatch(gfx: Phaser.GameObjects.Graphics): boolean;
+export function installFastWebGLGraphicsBatch(gfx: unknown): boolean;
+export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
+  if (!isPatchableGraphics(gfx)) {
+    return false;
+  }
+
+  if (INSTALLED_STATES.has(gfx)) {
+    return true;
+  }
+
+  const state = createInitialState();
+  INSTALLED_STATES.set(gfx, state);
+
+  const origRenderWebGL: RenderWebGLFn = gfx.renderWebGL;
+  const origRenderCanvas: RenderCanvasFn | null =
+    typeof gfx.renderCanvas === 'function' ? gfx.renderCanvas : null;
+  const origPreDestroy: PreDestroyFn | null =
+    typeof gfx.preDestroy === 'function' ? gfx.preDestroy : null;
+
+  importExistingCommandBuffer(gfx, state);
+
+  const recordFillRect = (
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+  ): MutablePhaserGraphicsLike => {
+    if (state.canFastWrite) {
+      if (width === 0 || height === 0) {
+        return gfx;
+      }
+      const triIdx = state.triCount;
+      const nextTriCount = triIdx + 2;
+      if (nextTriCount > state.triCapacity) {
+        growTriCoords(state, nextTriCount);
+      }
+      const x1 = x + width;
+      const y1 = y + height;
+      const coords = state.triCoords;
+      const off = triIdx * 6;
+
+      // Matches MultiPipeline.batchQuad geometry: (x,y)-(x,y+h)-(x+w,y+h) and (x,y)-(x+w,y+h)-(x+w,y)
+      coords[off] = x;
+      coords[off + 1] = y;
+      coords[off + 2] = x;
+      coords[off + 3] = y1;
+      coords[off + 4] = x1;
+      coords[off + 5] = y1;
+
+      coords[off + 6] = x;
+      coords[off + 7] = y;
+      coords[off + 8] = x1;
+      coords[off + 9] = y1;
+      coords[off + 10] = x1;
+      coords[off + 11] = y;
+
+      state.triIsRectHead[triIdx] = 1;
+      state.triIsRectHead[triIdx + 1] = 0;
+
+      if (state.hasLivePath) {
+        state.pathInterruptedByFast = true;
+      }
+
+      state.triCount = nextTriCount;
+      if (state.activeFastRun >= 0) {
+        state.runTriEnd[state.activeFastRun] = nextTriCount;
+      } else {
+        commitFastRunSlow(state, nextTriCount);
+      }
+      return gfx;
+    }
+
+    beginLegacyCommand(state);
+    state.legacyCmds.push(CMD_FILL_RECT, x, y, width, height);
+    endLegacyCommand(state);
+    return gfx;
+  };
+
+  gfx.clear = function clearFast(): MutablePhaserGraphicsLike {
+    state.triCount = 0;
+    state.runCount = 0;
+    state.segCount = 0;
+    state.hasFastSeg = false;
+    state.hasLegacySeg = false;
+    state.activeFastRun = -1;
+    state.legacyCmds.length = 0;
+    state.scratchLegacyBuf.length = 0;
+    if (Array.isArray(gfx.commandBuffer)) {
+      gfx.commandBuffer.length = 0;
+    }
+    state.hasCanvasTransform = false;
+    state.hasUnfinishedPath = false;
+    state.hasLivePath = false;
+    state.pathInterruptedByFast = false;
+    state.mustMaterializeWebGL = false;
+
+    const defFillColor = gfx.defaultFillColor;
+    if (typeof defFillColor === 'number' && defFillColor > -1) {
+      const defFillAlpha =
+        typeof gfx.defaultFillAlpha === 'number' ? gfx.defaultFillAlpha : 1;
+      state.fillStyleKind = STYLE_SOLID;
+      state.curFillColor = (defFillColor >>> 0) & 0xffffff;
+      state.curFillAlpha = defFillAlpha;
+      state.legacyFillDirty = true;
+    } else {
+      state.fillStyleKind = STYLE_NONE;
+      state.curFillColor = 0;
+      state.curFillAlpha = 0;
+      state.legacyFillDirty = false;
+    }
+
+    const defStrokeColor = gfx.defaultStrokeColor;
+    if (typeof defStrokeColor === 'number' && defStrokeColor > -1) {
+      const defStrokeWidth =
+        typeof gfx.defaultStrokeWidth === 'number' ? gfx.defaultStrokeWidth : 1;
+      const defStrokeAlpha =
+        typeof gfx.defaultStrokeAlpha === 'number' ? gfx.defaultStrokeAlpha : 1;
+      state.lineStyleKind = STYLE_SOLID;
+      state.curLineWidth = defStrokeWidth;
+      state.curLineColor = (defStrokeColor >>> 0) & 0xffffff;
+      state.curLineAlpha = defStrokeAlpha;
+      state.legacyLineDirty = true;
+      gfx._lineWidth = defStrokeWidth;
+    } else {
+      state.lineStyleKind = STYLE_NONE;
+      state.legacyLineDirty = false;
+    }
+
+    state.canFastWrite = true;
+    return gfx;
+  };
+
+  gfx.fillStyle = function fillStyleFast(
+    color: number,
+    alpha?: number,
+  ): MutablePhaserGraphicsLike {
+    const a = alpha === undefined ? 1 : alpha;
+    const c = (color >>> 0) & 0xffffff;
+
+    if (state.hasCanvasTransform) {
+      state.fillStyleKind = STYLE_SOLID;
+      state.curFillColor = c;
+      state.curFillAlpha = a;
+      state.legacyFillDirty = false;
+      ensureLegacySegmentOnly(state);
+      state.legacyCmds.push(CMD_FILL_STYLE, c, a);
+      endLegacyCommand(state);
+      return gfx;
+    }
+
+    const sameAlpha =
+      state.curFillAlpha === a || (a !== a && state.curFillAlpha !== state.curFillAlpha);
+
+    if (state.fillStyleKind === STYLE_SOLID && state.curFillColor === c && sameAlpha) {
+      return gfx;
+    }
+
+    const prevKind = state.fillStyleKind;
+    const fastStyleChanged =
+      prevKind !== STYLE_SOLID || state.curFillColor !== c || !sameAlpha;
+
+    state.fillStyleKind = STYLE_SOLID;
+    state.curFillColor = c;
+    state.curFillAlpha = a;
+    state.legacyFillDirty = true;
+
+    if (fastStyleChanged) {
+      state.activeFastRun = -1;
+    }
+    if (prevKind === STYLE_GRADIENT) {
+      refreshCanFastWrite(state);
+    }
+    return gfx;
+  };
+
+  gfx.fillGradientStyle = function fillGradientStyleFast(
+    topLeft: number,
+    topRight: number,
+    bottomLeft: number,
+    bottomRight: number,
+    alphaTopLeft?: number,
+    alphaTopRight?: number,
+    alphaBottomLeft?: number,
+    alphaBottomRight?: number,
+  ): MutablePhaserGraphicsLike {
+    const aTL = alphaTopLeft === undefined ? 1 : alphaTopLeft;
+    const aTR = alphaTopRight === undefined ? aTL : alphaTopRight;
+    const aBL = alphaBottomLeft === undefined ? aTL : alphaBottomLeft;
+    const aBR = alphaBottomRight === undefined ? aTL : alphaBottomRight;
+
+    state.fillStyleKind = STYLE_GRADIENT;
+    state.gradFillAlphaTL = aTL;
+    state.gradFillAlphaTR = aTR;
+    state.gradFillAlphaBL = aBL;
+    state.gradFillAlphaBR = aBR;
+    state.gradFillColorTL = topLeft;
+    state.gradFillColorTR = topRight;
+    state.gradFillColorBL = bottomLeft;
+    state.gradFillColorBR = bottomRight;
+    state.activeFastRun = -1;
+    state.canFastWrite = false;
+
+    if (state.hasCanvasTransform) {
+      state.legacyFillDirty = false;
+      ensureLegacySegmentOnly(state);
+      state.legacyCmds.push(
+        CMD_GRADIENT_FILL_STYLE,
+        aTL,
+        aTR,
+        aBL,
+        aBR,
+        topLeft,
+        topRight,
+        bottomLeft,
+        bottomRight,
+      );
+      endLegacyCommand(state);
+      return gfx;
+    }
+
+    state.legacyFillDirty = true;
+    return gfx;
+  };
+
+  gfx.lineStyle = function lineStyleFast(
+    lineWidth: number,
+    color: number,
+    alpha?: number,
+  ): MutablePhaserGraphicsLike {
+    const a = alpha === undefined ? 1 : alpha;
+    const c = (color >>> 0) & 0xffffff;
+    gfx._lineWidth = lineWidth;
+
+    state.lineStyleKind = STYLE_SOLID;
+    state.curLineWidth = lineWidth;
+    state.curLineColor = c;
+    state.curLineAlpha = a;
+
+    if (state.hasCanvasTransform) {
+      state.legacyLineDirty = false;
+      ensureLegacySegmentOnly(state);
+      state.legacyCmds.push(CMD_LINE_STYLE, lineWidth, c, a);
+      endLegacyCommand(state);
+      return gfx;
+    }
+
+    state.legacyLineDirty = true;
+    return gfx;
+  };
+
+  gfx.lineGradientStyle = function lineGradientStyleFast(
+    lineWidth: number,
+    topLeft: number,
+    topRight: number,
+    bottomLeft: number,
+    bottomRight: number,
+    alpha?: number,
+  ): MutablePhaserGraphicsLike {
+    const a = alpha === undefined ? 1 : alpha;
+
+    state.lineStyleKind = STYLE_GRADIENT;
+    state.gradLineWidth = lineWidth;
+    state.gradLineAlpha = a;
+    state.gradLineColorTL = topLeft;
+    state.gradLineColorTR = topRight;
+    state.gradLineColorBL = bottomLeft;
+    state.gradLineColorBR = bottomRight;
+
+    if (state.hasCanvasTransform) {
+      state.legacyLineDirty = false;
+      ensureLegacySegmentOnly(state);
+      state.legacyCmds.push(
+        CMD_GRADIENT_LINE_STYLE,
+        lineWidth,
+        a,
+        topLeft,
+        topRight,
+        bottomLeft,
+        bottomRight,
+      );
+      endLegacyCommand(state);
+      return gfx;
+    }
+
+    state.legacyLineDirty = true;
+    return gfx;
+  };
+
+  gfx.fillTriangle = function fillTriangleFast(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+  ): MutablePhaserGraphicsLike {
+    if (state.canFastWrite) {
+      const triIdx = state.triCount;
+      const nextTriCount = triIdx + 1;
+      if (nextTriCount > state.triCapacity) {
+        growTriCoords(state, nextTriCount);
+      }
+      const coords = state.triCoords;
+      const off = triIdx * 6;
+      coords[off] = x0;
+      coords[off + 1] = y0;
+      coords[off + 2] = x1;
+      coords[off + 3] = y1;
+      coords[off + 4] = x2;
+      coords[off + 5] = y2;
+
+      state.triIsRectHead[triIdx] = 0;
+
+      if (state.hasLivePath) {
+        state.pathInterruptedByFast = true;
+      }
+
+      state.triCount = nextTriCount;
+      if (state.activeFastRun >= 0) {
+        state.runTriEnd[state.activeFastRun] = nextTriCount;
+      } else {
+        commitFastRunSlow(state, nextTriCount);
+      }
+      return gfx;
+    }
+
+    beginLegacyCommand(state);
+    state.legacyCmds.push(CMD_FILL_TRIANGLE, x0, y0, x1, y1, x2, y2);
+    endLegacyCommand(state);
+    return gfx;
+  };
+
+  gfx.fillRect = recordFillRect;
+
+  gfx.fillPoint = function fillPointFast(
+    x: number,
+    y: number,
+    size?: number,
+  ): MutablePhaserGraphicsLike {
+    let s = size;
+    let px = x;
+    let py = y;
+    if (!s || s < 1) {
+      s = 1;
+    } else {
+      px -= s / 2;
+      py -= s / 2;
+    }
+    return recordFillRect(px, py, s, s);
+  };
+
+  gfx.strokeTriangle = function strokeTriangleFast(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+  ): MutablePhaserGraphicsLike {
+    beginLegacyCommand(state);
+    state.legacyCmds.push(CMD_STROKE_TRIANGLE, x0, y0, x1, y1, x2, y2);
+    endLegacyCommand(state);
+    return gfx;
+  };
+
+  gfx.beginPath = function beginPathFast(): MutablePhaserGraphicsLike {
+    beginLegacyCommand(state);
+    state.legacyCmds.push(CMD_BEGIN_PATH);
+    endLegacyCommand(state);
+    state.hasLivePath = true;
+    state.pathInterruptedByFast = false;
+    state.hasUnfinishedPath = true;
+    state.canFastWrite = false;
+    return gfx;
+  };
+
+  gfx.closePath = function closePathFast(): MutablePhaserGraphicsLike {
+    if (state.pathInterruptedByFast) {
+      state.mustMaterializeWebGL = true;
+    }
+    beginLegacyCommand(state);
+    state.legacyCmds.push(CMD_CLOSE_PATH);
+    endLegacyCommand(state);
+    state.hasLivePath = true;
+    state.hasUnfinishedPath = true;
+    state.canFastWrite = false;
+    return gfx;
+  };
+
+  const recordFillPath = function fillPathFast(): MutablePhaserGraphicsLike {
+    if (state.pathInterruptedByFast) {
+      state.mustMaterializeWebGL = true;
+    }
+    beginLegacyCommand(state);
+    state.legacyCmds.push(CMD_FILL_PATH);
+    endLegacyCommand(state);
+    state.hasUnfinishedPath = false;
+    refreshCanFastWrite(state);
+    return gfx;
+  };
+
+  gfx.fillPath = recordFillPath;
+  gfx.fill = recordFillPath;
+
+  const recordStrokePath = function strokePathFast(): MutablePhaserGraphicsLike {
+    if (state.pathInterruptedByFast) {
+      state.mustMaterializeWebGL = true;
+    }
+    beginLegacyCommand(state);
+    state.legacyCmds.push(CMD_STROKE_PATH);
+    endLegacyCommand(state);
+    state.hasUnfinishedPath = false;
+    refreshCanFastWrite(state);
+    return gfx;
+  };
+
+  gfx.strokePath = recordStrokePath;
+  gfx.stroke = recordStrokePath;
+
+  gfx.moveTo = function moveToFast(x: number, y: number): MutablePhaserGraphicsLike {
+    if (state.pathInterruptedByFast) {
+      state.mustMaterializeWebGL = true;
+    }
+    beginLegacyCommand(state);
+    state.legacyCmds.push(CMD_MOVE_TO, x, y);
+    endLegacyCommand(state);
+    state.hasLivePath = true;
+    state.hasUnfinishedPath = true;
+    state.canFastWrite = false;
+    return gfx;
+  };
+
+  gfx.lineTo = function lineToFast(x: number, y: number): MutablePhaserGraphicsLike {
+    if (state.pathInterruptedByFast) {
+      state.mustMaterializeWebGL = true;
+    }
+    beginLegacyCommand(state);
+    state.legacyCmds.push(CMD_LINE_TO, x, y);
+    endLegacyCommand(state);
+    state.hasLivePath = true;
+    state.hasUnfinishedPath = true;
+    state.canFastWrite = false;
+    return gfx;
+  };
+
+  gfx.arc = function arcFast(
+    x: number,
+    y: number,
+    radius: number,
+    startAngle: number,
+    endAngle: number,
+    anticlockwise?: boolean,
+    overshoot?: number,
+  ): MutablePhaserGraphicsLike {
+    const acw = anticlockwise === undefined ? false : anticlockwise;
+    const ov = overshoot === undefined ? 0 : overshoot;
+    if (state.pathInterruptedByFast) {
+      state.mustMaterializeWebGL = true;
+    }
+    beginLegacyCommand(state);
+    state.legacyCmds.push(CMD_ARC, x, y, radius, startAngle, endAngle, acw, ov);
+    endLegacyCommand(state);
+    state.hasLivePath = true;
+    state.hasUnfinishedPath = true;
+    state.canFastWrite = false;
+    return gfx;
+  };
+
+  gfx.slice = function sliceFast(
+    x: number,
+    y: number,
+    radius: number,
+    startAngle: number,
+    endAngle: number,
+    anticlockwise?: boolean,
+    overshoot?: number,
+  ): MutablePhaserGraphicsLike {
+    const acw = anticlockwise === undefined ? false : anticlockwise;
+    const ov = overshoot === undefined ? 0 : overshoot;
+    beginLegacyCommand(state);
+    state.legacyCmds.push(
+      CMD_BEGIN_PATH,
+      CMD_MOVE_TO,
+      x,
+      y,
+      CMD_ARC,
+      x,
+      y,
+      radius,
+      startAngle,
+      endAngle,
+      acw,
+      ov,
+      CMD_CLOSE_PATH,
+    );
+    endLegacyCommand(state);
+    state.hasLivePath = true;
+    state.pathInterruptedByFast = false;
+    state.hasUnfinishedPath = true;
+    state.canFastWrite = false;
+    return gfx;
+  };
+
+  gfx.save = function saveFast(): MutablePhaserGraphicsLike {
+    beginLegacyCommand(state);
+    state.legacyCmds.push(CMD_SAVE);
+    endLegacyCommand(state);
+    state.hasCanvasTransform = true;
+    state.canFastWrite = false;
+    return gfx;
+  };
+
+  gfx.restore = function restoreFast(): MutablePhaserGraphicsLike {
+    beginLegacyCommand(state);
+    state.legacyCmds.push(CMD_RESTORE);
+    endLegacyCommand(state);
+    state.hasCanvasTransform = true;
+    state.canFastWrite = false;
+    return gfx;
+  };
+
+  gfx.translateCanvas = function translateCanvasFast(
+    x: number,
+    y: number,
+  ): MutablePhaserGraphicsLike {
+    beginLegacyCommand(state);
+    state.legacyCmds.push(CMD_TRANSLATE, x, y);
+    endLegacyCommand(state);
+    state.hasCanvasTransform = true;
+    state.canFastWrite = false;
+    return gfx;
+  };
+
+  gfx.scaleCanvas = function scaleCanvasFast(
+    x: number,
+    y: number,
+  ): MutablePhaserGraphicsLike {
+    beginLegacyCommand(state);
+    state.legacyCmds.push(CMD_SCALE, x, y);
+    endLegacyCommand(state);
+    state.hasCanvasTransform = true;
+    state.canFastWrite = false;
+    return gfx;
+  };
+
+  gfx.rotateCanvas = function rotateCanvasFast(
+    radians: number,
+  ): MutablePhaserGraphicsLike {
+    beginLegacyCommand(state);
+    state.legacyCmds.push(CMD_ROTATE, radians);
+    endLegacyCommand(state);
+    state.hasCanvasTransform = true;
+    state.canFastWrite = false;
+    return gfx;
+  };
+
+  gfx.renderWebGL = function renderWebGLFast(
+    renderer: unknown,
+    src: unknown,
+    camera: unknown,
+    parentMatrix?: unknown,
+  ): void {
+    if (src !== gfx) {
+      origRenderWebGL.call(this, renderer, src, camera, parentMatrix);
+      return;
+    }
+
+    if (state.segCount === 0) {
+      return;
+    }
+
+    // Pure LEGACY frame: delegate directly to original WebGL renderer without copy overhead
+    if (!state.hasFastSeg) {
+      const prevBuf = gfx.commandBuffer;
+      gfx.commandBuffer = state.legacyCmds;
+      try {
+        origRenderWebGL.call(gfx, renderer, gfx, camera, parentMatrix);
+      } finally {
+        gfx.commandBuffer = prevBuf;
+      }
+      return;
+    }
+
+    // Post-FX pipelines expect a single preBatch/postBatch bracket for the whole Graphics object,
+    // and cross-FAST path reuse requires a single continuous GraphicsWebGLRenderer invocation.
+    // Check BEFORE pipelines.set() to avoid a redundant pipeline switch on the fallback path.
+    if ((gfx.hasPostPipeline || state.mustMaterializeWebGL) && state.hasLegacySeg) {
+      materializeAllToBuffer(state, gfx.commandBuffer);
+      try {
+        origRenderWebGL.call(gfx, renderer, gfx, camera, parentMatrix);
+      } finally {
+        gfx.commandBuffer.length = 0;
+      }
+      return;
+    }
+
+    const rLike = renderer as WebGLRendererLike | null | undefined;
+    const pipelines = rLike?.pipelines;
+    const camLike = camera as CameraLike | null | undefined;
+
+    if (!pipelines || typeof pipelines.set !== 'function' || !camLike) {
+      materializeAllToBuffer(state, gfx.commandBuffer);
+      try {
+        origRenderWebGL.call(gfx, renderer, gfx, camera, parentMatrix);
+      } finally {
+        gfx.commandBuffer.length = 0;
+      }
+      return;
+    }
+
+    const activePipeline = pipelines.set(gfx.pipeline, gfx);
+    if (!isCompatibleFastPipeline(activePipeline)) {
+      materializeAllToBuffer(state, gfx.commandBuffer);
+      try {
+        origRenderWebGL.call(gfx, renderer, gfx, camera, parentMatrix);
+      } finally {
+        gfx.commandBuffer.length = 0;
+      }
+      return;
+    }
+
+    const parentMat =
+      parentMatrix !== null && parentMatrix !== undefined && typeof parentMatrix === 'object'
+        ? (parentMatrix as Matrix2DLike)
+        : null;
+    const combinedAlpha =
+      (typeof camLike.alpha === 'number' ? camLike.alpha : 1) *
+      (typeof gfx.alpha === 'number' ? gfx.alpha : 1);
+
+    // Pure FAST frame (hot path): single render-list push, single preBatch/postBatch, single matrix calc
+    if (!state.hasLegacySeg) {
+      if (typeof camLike.addToRenderList === 'function') {
+        camLike.addToRenderList(gfx);
+      }
+      if (typeof pipelines.preBatch === 'function') {
+        pipelines.preBatch(gfx);
+      }
+
+      computeCalcMatrix(gfx, camLike, parentMat, SCRATCH_CALC_MAT);
+      emitFastRunRange(
+        activePipeline,
+        state,
+        0,
+        state.runCount,
+        SCRATCH_CALC_MAT,
+        combinedAlpha,
+      );
+
+      if (typeof pipelines.postBatch === 'function') {
+        pipelines.postBatch(gfx);
+      }
+      return;
+    }
+
+    // Mixed FAST + LEGACY frame: replay segments strictly in Z-order.
+    // Pass real `camera` ONLY on the 1st legacy segment so `camera.addToRenderList(gfx)`
+    // runs exactly once; 2nd+ legacy segments reuse `SCRATCH_LEGACY_CAMERA`.
+    computeCalcMatrix(gfx, camLike, parentMat, SCRATCH_CALC_MAT);
+    const prevBuf = gfx.commandBuffer;
+    const scratch = state.scratchLegacyBuf;
+    const segCount = state.segCount;
+    const segKind = state.segKind;
+    const segStart = state.segStart;
+    const segEnd = state.segEnd;
+    const legacyCmds = state.legacyCmds;
+    let legacyInvoked = false;
+
+    try {
+      for (let s = 0; s < segCount; s += 1) {
+        const start = segStart[s]!;
+        const end = segEnd[s]!;
+        if (segKind[s] === SEG_FAST) {
+          emitFastRunRange(
+            activePipeline,
+            state,
+            start,
+            end,
+            SCRATCH_CALC_MAT,
+            combinedAlpha,
+          );
+        } else {
+          scratch.length = 0;
+          for (let i = start; i < end; i += 1) {
+            scratch.push(legacyCmds[i]!);
+          }
+          gfx.commandBuffer = scratch;
+          let legacyCamera: unknown;
+          if (!legacyInvoked) {
+            legacyCamera = camera;
+            legacyInvoked = true;
+          } else {
+            SCRATCH_LEGACY_CAMERA.alpha = camLike.alpha;
+            SCRATCH_LEGACY_CAMERA.scrollX = camLike.scrollX;
+            SCRATCH_LEGACY_CAMERA.scrollY = camLike.scrollY;
+            SCRATCH_LEGACY_CAMERA.matrix = camLike.matrix;
+            legacyCamera = SCRATCH_LEGACY_CAMERA;
+          }
+          origRenderWebGL.call(gfx, renderer, gfx, legacyCamera, parentMatrix);
+          gfx.commandBuffer = prevBuf;
+        }
+      }
+    } finally {
+      SCRATCH_LEGACY_CAMERA.matrix = null;
+      scratch.length = 0;
+      gfx.commandBuffer = prevBuf;
+    }
+  };
+
+  if (origRenderCanvas !== null) {
+    gfx.renderCanvas = function renderCanvasFast(
+      renderer: unknown,
+      src: unknown,
+      camera: unknown,
+      parentMatrix?: unknown,
+      renderTargetCtx?: unknown,
+      allowClip?: boolean,
+    ): void {
+      if (src !== gfx) {
+        origRenderCanvas.call(
+          this,
+          renderer,
+          src,
+          camera,
+          parentMatrix,
+          renderTargetCtx,
+          allowClip,
+        );
+        return;
+      }
+
+      if (state.segCount === 0) {
+        return;
+      }
+
+      materializeAllToBuffer(state, gfx.commandBuffer);
+      try {
+        origRenderCanvas.call(
+          gfx,
+          renderer,
+          gfx,
+          camera,
+          parentMatrix,
+          renderTargetCtx,
+          allowClip,
+        );
+      } finally {
+        gfx.commandBuffer.length = 0;
+      }
+    };
+  }
+
+  gfx.preDestroy = function preDestroyFast(): void {
+    state.triCoords = EMPTY_F32;
+    state.triIsRectHead = EMPTY_U8;
+    state.triCount = 0;
+    state.triCapacity = 0;
+
+    state.runTriEnd = EMPTY_I32;
+    state.runColor = EMPTY_U32;
+    state.runAlpha = EMPTY_F64;
+    state.runCount = 0;
+    state.runCapacity = 0;
+
+    state.segKind = EMPTY_U8;
+    state.segStart = EMPTY_I32;
+    state.segEnd = EMPTY_I32;
+    state.segCount = 0;
+    state.segCapacity = 0;
+
+    state.hasFastSeg = false;
+    state.hasLegacySeg = false;
+    state.activeFastRun = -1;
+    state.legacyCmds = [];
+    state.scratchLegacyBuf = [];
+    state.hasCanvasTransform = false;
+    state.hasUnfinishedPath = false;
+    state.hasLivePath = false;
+    state.pathInterruptedByFast = false;
+    state.mustMaterializeWebGL = false;
+    state.canFastWrite = true;
+
+    if (origPreDestroy !== null) {
+      origPreDestroy.call(gfx);
+    }
+  };
+
+  return true;
+}
+
+/**
+ * Returns a read-only diagnostic snapshot of an installed fast batch state, or `null` if
+ * `installFastWebGLGraphicsBatch` has not been installed on `gfx`.
+ */
+export function getFastWebGLGraphicsBatchStats(gfx: unknown): FastGraphicsBatchStats | null {
+  if (gfx === null || typeof gfx !== 'object') {
+    return null;
+  }
+  const state = INSTALLED_STATES.get(gfx);
+  if (!state) {
+    return null;
+  }
+  return {
+    triCount: state.triCount,
+    triCapacity: state.triCapacity,
+    runCount: state.runCount,
+    runCapacity: state.runCapacity,
+    segCount: state.segCount,
+    segCapacity: state.segCapacity,
+    legacyCmdCount: state.legacyCmds.length,
+    hasFastSeg: state.hasFastSeg,
+    hasLegacySeg: state.hasLegacySeg,
+    hasCanvasTransform: state.hasCanvasTransform,
+    mustMaterializeWebGL: state.mustMaterializeWebGL,
+  };
+}
