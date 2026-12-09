@@ -1319,7 +1319,8 @@ const ENRAGE_VENT_DIRS_4 = new Float32Array([
 ]);
 
 function getUnitCircleTable(segs: number): Float32Array {
-  const count = Math.max(3, Math.trunc(segs));
+  const safeSegs = Number.isFinite(segs) ? Math.trunc(segs) : 16;
+  const count = clamp(safeSegs, 3, 128);
   let table = UNIT_CIRCLE_CACHE.get(count);
   if (table === undefined) {
     table = new Float32Array(count * 2);
@@ -2580,6 +2581,10 @@ export function drawPolyArcFast(
   const step = span / count;
   const innerR = Math.max(0.5, r - lineW * 0.5);
   const outerR = r + lineW * 0.5;
+  const boundR = Math.max(innerR, outerR);
+  if (!Number.isFinite(boundR)) {
+    return;
+  }
   let useClip = false;
   let minX = 0;
   let maxX = 0;
@@ -2597,18 +2602,18 @@ export function drawPolyArcFast(
       !Number.isFinite(maxY) ||
       !(minX < maxX) ||
       !(minY < maxY) ||
-      cx + outerR <= minX ||
-      cx - outerR >= maxX ||
-      cy + outerR <= minY ||
-      cy - outerR >= maxY
+      cx + boundR <= minX ||
+      cx - boundR >= maxX ||
+      cy + boundR <= minY ||
+      cy - boundR >= maxY
     ) {
       return;
     }
     useClip =
-      cx - outerR < minX ||
-      cx + outerR > maxX ||
-      cy - outerR < minY ||
-      cy + outerR > maxY;
+      cx - boundR < minX ||
+      cx + boundR > maxX ||
+      cy - boundR < minY ||
+      cy + boundR > maxY;
   }
   if (typeof g.fillTriangle === 'function') {
     g.fillStyle(color, alpha);
@@ -3745,6 +3750,8 @@ export class AshtideScene extends Phaser.Scene {
   private readonly bossExclYsScratch = new Float64Array(4);
   private readonly bossExclRsScratch = new Float64Array(4);
   private readonly bossExclPosScratch = { x: 0, y: 0 };
+  private readonly calloutSeenXScratch = new Float64Array(24);
+  private readonly calloutUniqueYScratch = new Float64Array(24);
   private readonly killClusterer = new KillClusterer();
   private readonly clusterA11yScratch: {
     shakeEnabled: boolean;
@@ -15484,14 +15491,20 @@ export class AshtideScene extends Phaser.Scene {
       minCalloutY,
       this.getSweepCalloutMaxY(DEFENSE_LINE_Y - 30),
     );
-    const preferredAboveY = worldY - 66;
+    const safeWorldX = Number.isFinite(worldX) ? worldX : (ROAD_LEFT + ROAD_RIGHT) * 0.5;
+    const safeWorldY = Number.isFinite(worldY) ? worldY : (minCalloutY + maxCalloutY) * 0.5;
+    const preferredAboveY = safeWorldY - 66;
     const calloutY =
       preferredAboveY >= minCalloutY && preferredAboveY <= maxCalloutY
         ? preferredAboveY
-        : clamp(worldY + 58, minCalloutY, maxCalloutY);
+        : clamp(safeWorldY + 58, minCalloutY, maxCalloutY);
     const calloutEdgePad = Math.max(64, this.getSweepCalloutHalfW() + 8);
+    const rawMinCalloutX = ROAD_LEFT + calloutEdgePad;
+    const rawMaxCalloutX = ROAD_RIGHT - calloutEdgePad;
+    const minCalloutX = rawMinCalloutX <= rawMaxCalloutX ? rawMinCalloutX : (ROAD_LEFT + ROAD_RIGHT) * 0.5;
+    const maxCalloutX = rawMinCalloutX <= rawMaxCalloutX ? rawMaxCalloutX : minCalloutX;
     this.sweepCalloutLabel.setPosition(
-      clamp(worldX, ROAD_LEFT + calloutEdgePad, ROAD_RIGHT - calloutEdgePad),
+      clamp(safeWorldX, minCalloutX, maxCalloutX),
       calloutY,
     );
     this.sweepCalloutLabel.setAlpha(1);
@@ -15593,6 +15606,7 @@ export class AshtideScene extends Phaser.Scene {
   private relocateSweepCalloutFromPopups(
     popups: readonly DamageNumberItem[],
     renderAlpha = this.currentRenderAlpha,
+    precomputedBossCount = -1,
   ): void {
     if (this.sweepCalloutTimerMs <= 0 || !this.sweepCalloutLabel?.visible) {
       return;
@@ -15623,13 +15637,20 @@ export class AshtideScene extends Phaser.Scene {
     const minCalloutX = rawMinCalloutX <= rawMaxCalloutX ? rawMinCalloutX : (ROAD_LEFT + ROAD_RIGHT) * 0.5;
     const maxCalloutX = rawMinCalloutX <= rawMaxCalloutX ? rawMaxCalloutX : minCalloutX;
 
-    const baseX = clamp(this.sweepCalloutLabel.x, minCalloutX, maxCalloutX);
-    let baseY = clamp(this.sweepCalloutLabel.y, minCalloutY, maxCalloutY);
+    const rawLabelX = this.sweepCalloutLabel.x;
+    const rawLabelY = this.sweepCalloutLabel.y;
+    const safeLabelX = Number.isFinite(rawLabelX) ? rawLabelX : (minCalloutX + maxCalloutX) * 0.5;
+    const safeLabelY = Number.isFinite(rawLabelY) ? rawLabelY : (minCalloutY + maxCalloutY) * 0.5;
+    const baseX = clamp(safeLabelX, minCalloutX, maxCalloutX);
+    let baseY = clamp(safeLabelY, minCalloutY, maxCalloutY);
     if (bossWarnVisible && baseY > warnRejectMinY && baseY < warnRejectMaxY) {
       baseY = clamp(warnRejectMaxY, minCalloutY, maxCalloutY);
     }
 
-    const bossCount = this.collectLivingBossExclusions(renderAlpha);
+    const bossCount =
+      precomputedBossCount >= 0
+        ? precomputedBossCount
+        : this.collectLivingBossExclusions(renderAlpha);
     const basePopupOv =
       popups.length > 0 ? this.countSweepCalloutPopupOverlaps(baseX, baseY, popups, calloutHalfW) : 0;
     const baseBossOv =
@@ -15653,17 +15674,52 @@ export class AshtideScene extends Phaser.Scene {
     let fallbackBossOv = baseBossOv;
     let fallbackDistSq = 0;
 
-    // 1. Vertical probe at current calloutX (±28, ±56, ±84, ±112 + exact Boss top/bottom edges)
-    for (let i = 0; i < SWEEP_CALLOUT_Y_OFFSETS.length; i += 1) {
-      const candY = clamp(baseY + SWEEP_CALLOUT_Y_OFFSETS[i]!, minCalloutY, maxCalloutY);
+    // 1. Vertical probe at current calloutX (±28, ±56, ±84, ±112 + exact Boss top/bottom edges; deduplicated & pruned)
+    const seenY = this.calloutUniqueYScratch;
+    let seenYCount = 0;
+    const phase1Total = SWEEP_CALLOUT_Y_OFFSETS.length + bossCount * 2;
+    const bossYsP1 = this.bossExclYsScratch;
+    const bossRsP1 = this.bossExclRsScratch;
+    for (let i = 0; i < phase1Total; i += 1) {
+      let candY: number;
+      if (i < SWEEP_CALLOUT_Y_OFFSETS.length) {
+        candY = clamp(baseY + SWEEP_CALLOUT_Y_OFFSETS[i]!, minCalloutY, maxCalloutY);
+      } else {
+        const eIdx = i - SWEEP_CALLOUT_Y_OFFSETS.length;
+        const bi = eIdx >> 1;
+        const by = bossYsP1[bi]!;
+        const br = bossRsP1[bi]!;
+        const rawEdgeY =
+          (eIdx & 1) === 0
+            ? by - br - SWEEP_CALLOUT_HALF_H - SWEEP_CALLOUT_BOSS_GAP_PX - 1
+            : by + br * SWEEP_CALLOUT_BOSS_BOT_RATIO + SWEEP_CALLOUT_HALF_H + SWEEP_CALLOUT_BOSS_GAP_PX + 1;
+        candY = clamp(rawEdgeY, minCalloutY, maxCalloutY);
+      }
       if (bossWarnVisible && candY > warnRejectMinY && candY < warnRejectMaxY) {
         continue;
+      }
+      const dy = Math.abs(candY - baseY);
+      if (dy < 1e-4 || (foundZeroAtBaseX && dy >= bestYDist)) {
+        continue;
+      }
+      let dupY = false;
+      for (let sy = 0; sy < seenYCount; sy += 1) {
+        if (Math.abs(seenY[sy]! - candY) < 1e-4) {
+          dupY = true;
+          break;
+        }
+      }
+      if (dupY) {
+        continue;
+      }
+      if (seenYCount < seenY.length) {
+        seenY[seenYCount] = candY;
+        seenYCount += 1;
       }
       const popupOv =
         popups.length > 0 ? this.countSweepCalloutPopupOverlaps(baseX, candY, popups, calloutHalfW) : 0;
       const bossOv =
         bossCount > 0 ? this.countSweepCalloutBossOverlaps(baseX, candY, calloutHalfW, bossCount) : 0;
-      const dy = Math.abs(candY - baseY);
       if (popupOv === 0 && bossOv === 0) {
         if (dy < bestYDist) {
           bestYDist = dy;
@@ -15682,49 +15738,6 @@ export class AshtideScene extends Phaser.Scene {
           fallbackDistSq = distSq;
           fallbackX = baseX;
           fallbackY = candY;
-        }
-      }
-    }
-
-    if (bossCount > 0) {
-      const bossYs = this.bossExclYsScratch;
-      const bossRs = this.bossExclRsScratch;
-      for (let bi = 0; bi < bossCount; bi += 1) {
-        const by = bossYs[bi]!;
-        const br = bossRs[bi]!;
-        for (let side = 0; side < 2; side += 1) {
-          const rawEdgeY =
-            side === 0
-              ? by - br - SWEEP_CALLOUT_HALF_H - SWEEP_CALLOUT_BOSS_GAP_PX - 1
-              : by + br * SWEEP_CALLOUT_BOSS_BOT_RATIO + SWEEP_CALLOUT_HALF_H + SWEEP_CALLOUT_BOSS_GAP_PX + 1;
-          const candY = clamp(rawEdgeY, minCalloutY, maxCalloutY);
-          if (bossWarnVisible && candY > warnRejectMinY && candY < warnRejectMaxY) {
-            continue;
-          }
-          const popupOv =
-            popups.length > 0 ? this.countSweepCalloutPopupOverlaps(baseX, candY, popups, calloutHalfW) : 0;
-          const bossOv = this.countSweepCalloutBossOverlaps(baseX, candY, calloutHalfW, bossCount);
-          const dy = Math.abs(candY - baseY);
-          if (popupOv === 0 && bossOv === 0) {
-            if (dy < bestYDist) {
-              bestYDist = dy;
-              bestY = candY;
-              foundZeroAtBaseX = true;
-            }
-          } else {
-            const distSq = dy * dy;
-            if (
-              popupOv < fallbackPopupOv ||
-              (popupOv === fallbackPopupOv &&
-                (bossOv < fallbackBossOv || (bossOv === fallbackBossOv && distSq < fallbackDistSq)))
-            ) {
-              fallbackPopupOv = popupOv;
-              fallbackBossOv = bossOv;
-              fallbackDistSq = distSq;
-              fallbackX = baseX;
-              fallbackY = candY;
-            }
-          }
         }
       }
     }
@@ -15748,6 +15761,42 @@ export class AshtideScene extends Phaser.Scene {
     const bossEdgeYCount = bossCount * 2;
     const totalYCount = SWEEP_CALLOUT_Y_FALLBACK_OFFSETS.length + bossEdgeYCount;
 
+    // Pre-collect valid, deduplicated Y candidates once before X loop (zero-GC)
+    const uniqueYs = this.calloutUniqueYScratch;
+    let uniqueYCount = 0;
+    for (let yi = 0; yi < totalYCount; yi += 1) {
+      let candY: number;
+      if (yi < SWEEP_CALLOUT_Y_FALLBACK_OFFSETS.length) {
+        candY = clamp(baseY + SWEEP_CALLOUT_Y_FALLBACK_OFFSETS[yi]!, minCalloutY, maxCalloutY);
+      } else {
+        const eIdx = yi - SWEEP_CALLOUT_Y_FALLBACK_OFFSETS.length;
+        const bi = eIdx >> 1;
+        const by = bossYs[bi]!;
+        const br = bossRs[bi]!;
+        const rawEdgeY =
+          (eIdx & 1) === 0
+            ? by - br - SWEEP_CALLOUT_HALF_H - SWEEP_CALLOUT_BOSS_GAP_PX - 1
+            : by + br * SWEEP_CALLOUT_BOSS_BOT_RATIO + SWEEP_CALLOUT_HALF_H + SWEEP_CALLOUT_BOSS_GAP_PX + 1;
+        candY = clamp(rawEdgeY, minCalloutY, maxCalloutY);
+      }
+      if (bossWarnVisible && candY > warnRejectMinY && candY < warnRejectMaxY) {
+        continue;
+      }
+      let dupY = false;
+      for (let ky = 0; ky < uniqueYCount; ky += 1) {
+        if (Math.abs(uniqueYs[ky]! - candY) < 1e-4) {
+          dupY = true;
+          break;
+        }
+      }
+      if (!dupY && uniqueYCount < uniqueYs.length) {
+        uniqueYs[uniqueYCount] = candY;
+        uniqueYCount += 1;
+      }
+    }
+
+    const seenXs = this.calloutSeenXScratch;
+    let seenXCount = 0;
     for (let xi = 0; xi < totalXCount; xi += 1) {
       let candX: number;
       if (xi < bossFlankCount) {
@@ -15765,30 +15814,34 @@ export class AshtideScene extends Phaser.Scene {
       }
       const dx = candX - baseX;
       const dxSq = dx * dx;
-      for (let yi = 0; yi < totalYCount; yi += 1) {
-        let candY: number;
-        if (yi < SWEEP_CALLOUT_Y_FALLBACK_OFFSETS.length) {
-          candY = clamp(baseY + SWEEP_CALLOUT_Y_FALLBACK_OFFSETS[yi]!, minCalloutY, maxCalloutY);
-        } else {
-          const eIdx = yi - SWEEP_CALLOUT_Y_FALLBACK_OFFSETS.length;
-          const bi = eIdx >> 1;
-          const by = bossYs[bi]!;
-          const br = bossRs[bi]!;
-          const rawEdgeY =
-            (eIdx & 1) === 0
-              ? by - br - SWEEP_CALLOUT_HALF_H - SWEEP_CALLOUT_BOSS_GAP_PX - 1
-              : by + br * SWEEP_CALLOUT_BOSS_BOT_RATIO + SWEEP_CALLOUT_HALF_H + SWEEP_CALLOUT_BOSS_GAP_PX + 1;
-          candY = clamp(rawEdgeY, minCalloutY, maxCalloutY);
+      if (foundZeroHorizontal && dxSq >= bestDistSq) {
+        continue;
+      }
+      let dupX = false;
+      for (let kx = 0; kx < seenXCount; kx += 1) {
+        if (Math.abs(seenXs[kx]! - candX) < 1e-4) {
+          dupX = true;
+          break;
         }
-        if (bossWarnVisible && candY > warnRejectMinY && candY < warnRejectMaxY) {
+      }
+      if (dupX) {
+        continue;
+      }
+      if (seenXCount < seenXs.length) {
+        seenXs[seenXCount] = candX;
+        seenXCount += 1;
+      }
+      for (let yi = 0; yi < uniqueYCount; yi += 1) {
+        const candY = uniqueYs[yi]!;
+        const dy = candY - baseY;
+        const distSq = dxSq + dy * dy;
+        if (foundZeroHorizontal && distSq >= bestDistSq) {
           continue;
         }
         const popupOv =
           popups.length > 0 ? this.countSweepCalloutPopupOverlaps(candX, candY, popups, calloutHalfW) : 0;
         const bossOv =
           bossCount > 0 ? this.countSweepCalloutBossOverlaps(candX, candY, calloutHalfW, bossCount) : 0;
-        const dy = candY - baseY;
-        const distSq = dxSq + dy * dy;
         if (popupOv === 0 && bossOv === 0) {
           if (distSq < bestDistSq) {
             bestDistSq = distSq;
@@ -15797,9 +15850,10 @@ export class AshtideScene extends Phaser.Scene {
             foundZeroHorizontal = true;
           }
         } else if (
-          popupOv < fallbackPopupOv ||
-          (popupOv === fallbackPopupOv &&
-            (bossOv < fallbackBossOv || (bossOv === fallbackBossOv && distSq < fallbackDistSq)))
+          !foundZeroHorizontal &&
+          (popupOv < fallbackPopupOv ||
+            (popupOv === fallbackPopupOv &&
+              (bossOv < fallbackBossOv || (bossOv === fallbackBossOv && distSq < fallbackDistSq))))
         ) {
           fallbackPopupOv = popupOv;
           fallbackBossOv = bossOv;
@@ -18416,8 +18470,9 @@ export class AshtideScene extends Phaser.Scene {
     // Pre-arrival Boss center-corridor warning rails & scrolling hazard chevrons
     const bossWarn = bossPres.warning;
     this.syncDamageNumberCorridorExclusion(bossWarn);
+    let renderBossExclCount = -1;
     if (this.sim.phase === 'combat' || this.sim.phase === 'intermission') {
-      this.syncDamageNumberBossExclusions(renderAlpha);
+      renderBossExclCount = this.syncDamageNumberBossExclusions(renderAlpha);
     } else {
       this.damageNumberPool?.clearBossExclusions();
     }
@@ -19741,7 +19796,7 @@ export class AshtideScene extends Phaser.Scene {
 
     const activeDamageNumbers = this.damageNumberPool.getActiveView();
     if (this.sweepCalloutTimerMs > 0 && this.sweepCalloutLabel?.visible) {
-      this.relocateSweepCalloutFromPopups(activeDamageNumbers, renderAlpha);
+      this.relocateSweepCalloutFromPopups(activeDamageNumbers, renderAlpha, renderBossExclCount);
     }
 
     this.lastReticleX = reticleX;
@@ -21171,30 +21226,52 @@ export class AshtideScene extends Phaser.Scene {
         const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
         const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
         const clipMaxY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
-        g.lineStyle(3.2, outerColor, outerAlpha);
-        g.beginPath();
+        const outerHalfW = 1.6;
+        let drewOuter = false;
         for (let sIdx = 0; sIdx < 3; sIdx += 1) {
           const sx = sIdx === 0 ? cx - r * 0.72 : sIdx === 1 ? cx : cx + r * 0.72;
-          const syBot = clamp(cy - r * (sIdx === 1 ? 1.1 : 0.9), clipMinY, clipMaxY);
-          const syTop = clamp(cy - r * (sIdx === 1 ? 2.95 : 2.55), clipMinY, clipMaxY);
-          if (sx >= clipMinX && sx <= clipMaxX && syBot > syTop) {
+          const syBot = clamp(
+            cy - r * (sIdx === 1 ? 1.1 : 0.9),
+            clipMinY + outerHalfW,
+            clipMaxY - outerHalfW,
+          );
+          const syTop = clamp(
+            cy - r * (sIdx === 1 ? 2.95 : 2.55),
+            clipMinY + outerHalfW,
+            clipMaxY - outerHalfW,
+          );
+          if (sx >= clipMinX + outerHalfW && sx <= clipMaxX - outerHalfW && syBot > syTop) {
+            if (!drewOuter) {
+              g.lineStyle(3.2, outerColor, outerAlpha);
+              g.beginPath();
+              drewOuter = true;
+            }
             g.moveTo(sx, syBot);
             g.lineTo(sx, syTop);
           }
         }
-        g.strokePath();
-        g.lineStyle(1.8, innerColor, innerAlpha);
-        g.beginPath();
+        if (drewOuter) {
+          g.strokePath();
+        }
+        const innerHalfW = 0.9;
+        let drewInner = false;
         for (let sIdx = 0; sIdx < 2; sIdx += 1) {
           const sx = sIdx === 0 ? cx - r * 0.36 : cx + r * 0.36;
-          const syBot = clamp(cy - r * 0.95, clipMinY, clipMaxY);
-          const syTop = clamp(cy - r * 2.2, clipMinY, clipMaxY);
-          if (sx >= clipMinX && sx <= clipMaxX && syBot > syTop) {
+          const syBot = clamp(cy - r * 0.95, clipMinY + innerHalfW, clipMaxY - innerHalfW);
+          const syTop = clamp(cy - r * 2.2, clipMinY + innerHalfW, clipMaxY - innerHalfW);
+          if (sx >= clipMinX + innerHalfW && sx <= clipMaxX - innerHalfW && syBot > syTop) {
+            if (!drewInner) {
+              g.lineStyle(1.8, innerColor, innerAlpha);
+              g.beginPath();
+              drewInner = true;
+            }
             g.moveTo(sx, syBot);
             g.lineTo(sx, syTop);
           }
         }
-        g.strokePath();
+        if (drewInner) {
+          g.strokePath();
+        }
       }
     }
 
@@ -21283,7 +21360,8 @@ export class AshtideScene extends Phaser.Scene {
         const bracketNeedsClip =
           cx - b - bracketPad < WORLD_HIGHWAY_CLIP_BOUNDS.minX ||
           cx + b + bracketPad > WORLD_HIGHWAY_CLIP_BOUNDS.maxX ||
-          Math.min(cy - b, cy - r * 1.28) - bracketPad < WORLD_HIGHWAY_CLIP_BOUNDS.minY ||
+          cy - b - bracketPad < WORLD_HIGHWAY_CLIP_BOUNDS.minY ||
+          cy - r * 1.28 - 4.6 < WORLD_HIGHWAY_CLIP_BOUNDS.minY ||
           cy + b + bracketPad > WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
         if (hasFastTri || !isWarden || bracketNeedsClip) {
           // Dark backing pass (0x0d1015 @ 0.88, +2.0px wider) lifts WCAG 1.4.11 >= 3.8:1 over bare/1x/2x Bulwark aura (batched fillStyle on WebGL; clipped quads on Canvas2D non-Boss)
@@ -27043,9 +27121,9 @@ export class AshtideScene extends Phaser.Scene {
     return count;
   }
 
-  private syncDamageNumberBossExclusions(alpha: number): void {
+  private syncDamageNumberBossExclusions(alpha: number): number {
     if (!this.damageNumberPool) {
-      return;
+      return -1;
     }
     const count = this.collectLivingBossExclusions(alpha);
     if (count > 0) {
@@ -27058,6 +27136,7 @@ export class AshtideScene extends Phaser.Scene {
     } else {
       this.damageNumberPool.clearBossExclusions();
     }
+    return count;
   }
 
   private hideBossHudLabels(): void {
@@ -27346,7 +27425,7 @@ export class AshtideScene extends Phaser.Scene {
       const b = blasts[i];
       if (
         !b ||
-        b.alpha <= 0.01 ||
+        !(b.alpha > 0.01) ||
         !Number.isFinite(b.x) ||
         !Number.isFinite(b.y) ||
         !Number.isFinite(b.radius)
@@ -27410,7 +27489,7 @@ export class AshtideScene extends Phaser.Scene {
       const sparkRays = Math.min(10, b.sparkCount);
       const rayInner = b.radius * 0.45;
       const rayOuter = b.radius * 1.18;
-      if (sparkRays > 0 && rayOuter > rayInner) {
+      if (sparkRays > 0 && rayOuter > rayInner && Number.isFinite(b.sparkSeedAngle)) {
         const rayColor = flashVisible ? 0xfde047 : 0xd4a56a;
         const rayAlpha = b.alpha * (flashVisible ? 0.58 + 0.34 * flashIntensity : 0.72);
         const rayBackingAlpha = clamp(b.alpha * 0.8, 0, 0.8);

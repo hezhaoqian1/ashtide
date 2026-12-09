@@ -1010,4 +1010,647 @@ describe('Boss Body Exclusion, P2-2 Moving Boss Follow-Clearance & Sweep Callout
       expect(internals.bossExclBackoffFrames[i]).toBe(0);
     }
   });
+
+  it('[R2 P1-1] 4 live Bosses + 20 active popups across 30 frames: colNearBoss broad-phase short-circuits far slots, distant expiry preserves bossExclBackoff, renderWorld collects Bosses once, and Phase 2 callout prunes & deduplicates', () => {
+    interface PoolPerfInternals {
+      slots: Array<{
+        active: boolean;
+        revealDelayMs: number;
+        ageMs: number;
+        lifetimeMs: number;
+        x: number;
+        y: number;
+        boxWidth: number;
+        boxHeight: number;
+      }>;
+      colNearBoss: Uint8Array;
+      bossExclBackoffFrames: Uint8Array;
+      applyBossCrownBoundsToRect: (...args: unknown[]) => unknown;
+      findOverlappingBossExclusion: (...args: unknown[]) => number;
+    }
+
+    // 1. Broad-phase colNearBoss short-circuit when all active popups are far from 4 live Bosses
+    const farPool = new DamageNumberPool({ handoffEnabled: false, maxActive: 32 }, 20264221, TOP_66_BOUNDS);
+    const farInternals = farPool as unknown as PoolPerfInternals;
+    expect(farInternals.colNearBoss).toBeInstanceOf(Uint8Array);
+    expect(farInternals.colNearBoss.length).toBe(32);
+    farPool.setConfig({ maxActive: 40 });
+    expect(farInternals.colNearBoss.length).toBe(40);
+    farPool.setConfig({ maxActive: 32 });
+    expect(farInternals.colNearBoss.length).toBe(32);
+
+    const bossXs = new Float64Array([130, 225, 320, 415]);
+    const bossYs = new Float64Array([185, 195, 190, 200]);
+    const bossRs = new Float64Array([44, 44, 44, 44]);
+    farPool.setBossExclusions(bossXs, bossYs, bossRs, 4);
+
+    // Spawn 10 overlapping popups in the lower road (y=680..720, > 480px below all 4 Bosses!)
+    const applySpy = vi.spyOn(farInternals, 'applyBossCrownBoundsToRect');
+    const findBossSpy = vi.spyOn(farInternals, 'findOverlappingBossExclusion');
+    for (let i = 0; i < 10; i += 1) {
+      farPool.spawn({
+        x: 220 + (i % 5) * 10,
+        y: 690 + Math.floor(i / 5) * 8,
+        damage: 45 + i * 5,
+        isCrit: false,
+        armorMitigated: false,
+      });
+    }
+    // Force collision separation on the far-away cluster
+    applySpy.mockClear();
+    findBossSpy.mockClear();
+    farPool.update(16.67);
+    const farView = farPool.getActiveView();
+    expect(farView).toHaveLength(10);
+    expect(countDamageNumberOverlaps(farView)).toBe(0);
+    expect(applySpy.mock.calls.length, 'far-away popups must short-circuit applyBossCrownBoundsToRect in O(1)').toBe(0);
+    expect(findBossSpy.mock.calls.length, 'far-away popups must short-circuit evictSlotsFromBossExclusions in O(1)').toBe(0);
+    applySpy.mockRestore();
+    findBossSpy.mockRestore();
+
+    // 2. Expiring an UNRELATED far-away popup must NOT wipe bossExclBackoffFrames on a distant backed-off slot
+    const expiryPool = new DamageNumberPool({ handoffEnabled: false, maxActive: 24, jitterX: 0, jitterY: 0 }, 20264222, TOP_66_BOUNDS);
+    const expiryInternals = expiryPool as unknown as PoolPerfInternals;
+    expiryPool.setBossExclusion(270, 210, 44);
+    expiryPool.spawn({ x: 270, y: 210, damage: 50, isCrit: false, armorMitigated: false }); // slot 0 near Boss (y~140..250)
+    expiryPool.spawn({ x: 270, y: 740, damage: 55, isCrit: false, armorMitigated: false }); // slot 1 far away (> 450px away)
+    expiryPool.getActiveView();
+    expiryInternals.bossExclBackoffFrames[0] = 10;
+    // Expire ONLY slot 1 (far away) on next update
+    expiryInternals.slots[1]!.ageMs = expiryInternals.slots[1]!.lifetimeMs - 5;
+    expiryPool.update(16.67);
+    expect(expiryInternals.slots[1]!.active).toBe(false);
+    expect(
+      expiryInternals.bossExclBackoffFrames[0],
+      'unrelated far-away expiration (>140px) must NOT wipe bossExclBackoffFrames on slot 0',
+    ).toBe(9);
+
+    // Expiring a NEARBY popup (within 140px) DOES clear bossExclBackoffFrames on slot 0
+    const s0 = expiryInternals.slots[0]!;
+    expiryPool.spawn({ x: s0.x + 40, y: s0.y, damage: 60, isCrit: false, armorMitigated: false });
+    expiryPool.getActiveView();
+    const nearIdx = expiryInternals.slots.findIndex((sl, idx) => idx !== 0 && sl.active);
+    expect(nearIdx).toBeGreaterThanOrEqual(0);
+    expiryInternals.slots[nearIdx]!.x = s0.x + 60;
+    expiryInternals.slots[nearIdx]!.y = s0.y + 20;
+    expiryInternals.bossExclBackoffFrames[0] = 9;
+    expiryInternals.slots[nearIdx]!.ageMs = expiryInternals.slots[nearIdx]!.lifetimeMs - 5;
+    expiryPool.update(16.67);
+    expect(
+      expiryInternals.bossExclBackoffFrames[0],
+      'nearby expiration (<=140px) must clear bossExclBackoffFrames on slot 0',
+    ).toBe(0);
+
+    // 3. Stress loop: 4 live Bosses + 20 active popups across 30 frames with periodic expirations (0 overlaps, 0 Boss overlaps, 0 GC)
+    const stressPool = new DamageNumberPool({ handoffEnabled: false, maxActive: 32 }, 20264223, TOP_66_BOUNDS);
+    stressPool.setBossExclusions(bossXs, bossYs, bossRs, 4);
+    for (let i = 0; i < 20; i += 1) {
+      const near = i < 10;
+      stressPool.spawn({
+        x: near ? 120 + (i % 5) * 72 : 120 + (i % 5) * 72,
+        y: near ? 200 + Math.floor(i / 5) * 40 : 620 + Math.floor((i - 10) / 5) * 48,
+        damage: 40 + i * 9,
+        isCrit: i % 5 === 0,
+        armorMitigated: i % 3 === 1,
+      });
+    }
+    const filterSpy = vi.spyOn(Array.prototype, 'filter');
+    const mapSpy = vi.spyOn(Array.prototype, 'map');
+    const sliceSpy = vi.spyOn(Array.prototype, 'slice');
+    const sortSpy = vi.spyOn(Array.prototype, 'sort');
+
+    const t0 = performance.now();
+    for (let f = 0; f < 30; f += 1) {
+      if (f % 5 === 0) {
+        stressPool.spawn({
+          x: 130 + ((f * 37) % 280),
+          y: f % 10 === 0 ? 195 : 660,
+          damage: 75 + f * 3,
+          isCrit: f % 15 === 0,
+          armorMitigated: false,
+        });
+      }
+      stressPool.update(33.34);
+      const view = stressPool.getActiveView();
+      expect(countDamageNumberOverlaps(view), `frame ${f} popup overlaps`).toBe(0);
+      for (const item of view) {
+        for (let b = 0; b < 4; b += 1) {
+          expect(
+            overlapsBossCrown(item, bossXs[b]!, bossYs[b]!, bossRs[b]!),
+            `frame ${f} popup "${item.text}" overlapped Boss ${b}`,
+          ).toBe(false);
+        }
+      }
+    }
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs, '30 frames x 4 Bosses x 20 popups must complete well within budget').toBeLessThan(250);
+    expect(filterSpy).toHaveBeenCalledTimes(0);
+    expect(mapSpy).toHaveBeenCalledTimes(0);
+    expect(sliceSpy).toHaveBeenCalledTimes(0);
+    expect(sortSpy).toHaveBeenCalledTimes(0);
+    filterSpy.mockRestore();
+    mapSpy.mockRestore();
+    sliceSpy.mockRestore();
+    sortSpy.mockRestore();
+
+    // 4. Scene renderWorld collects living Boss exclusions ONLY ONCE (not twice via sync + relocate),
+    //    and Phase 2 callout relocation prunes by dxSq >= bestDistSq & skips duplicate clamped X/Y!
+    const { s } = createSceneHarness();
+    const b0 = makeBossAsher({ id: 9201, x: 110, y: 210, radius: 32 });
+    const b1 = makeBossAsher({ id: 9202, x: 120, y: 215, radius: 32 });
+    const b2 = makeBossAsher({ id: 9203, x: 420, y: 210, radius: 32 });
+    const b3 = makeBossAsher({ id: 9204, x: 430, y: 215, radius: 32 });
+    s.sim.ashers = [b0, b1, b2, b3];
+    s.sweepCalloutLabel.setText('扫倒 ×9');
+    s.sweepCalloutLabel.setPosition(270, 260);
+    s.sweepCalloutLabel.setVisible(true);
+    s.sweepCalloutTimerMs = 600;
+
+    const collectSpy = vi.spyOn(
+      s as unknown as { collectLivingBossExclusions: (alpha: number) => number },
+      'collectLivingBossExclusions',
+    );
+    s.renderWorld(0.5);
+    expect(
+      collectSpy.mock.calls.length,
+      'renderWorld() must reuse collected Boss exclusions instead of scanning sim.ashers twice',
+    ).toBe(1);
+    collectSpy.mockRestore();
+
+    // Phase 2 pruning + clamped duplicate X/Y dedup: saturate vertical column at x=120 so Phase 1 fails
+    // and Phase 2 runs with 4 edge-clamped Bosses.
+    const blockers: DamageNumberItem[] = [];
+    for (let y = 150; y <= 760; y += 34) {
+      blockers.push({
+        id: 500 + y,
+        text: '88',
+        damage: 88,
+        x: 120,
+        y,
+        tier: 'normal',
+        fontSizePx: 18,
+        color: '#ffffff',
+        strokeColor: '#000000',
+        scale: 1,
+        alpha: 1,
+        ageMs: 50,
+        lifetimeMs: 600,
+        targetId: null,
+        originX: 120,
+        originY: y,
+        comboIndex: 0,
+        boxWidth: 64,
+        boxHeight: 28,
+        tiltRad: 0,
+        slashAlpha: 0,
+      });
+    }
+    s.sweepCalloutLabel.setPosition(120, 380);
+    s.sweepCalloutLabel.setVisible(true);
+    s.sweepCalloutTimerMs = 600;
+    const popupOvSpy = vi.spyOn(
+      s as unknown as {
+        countSweepCalloutPopupOverlaps: (
+          cx: number,
+          cy: number,
+          popups: readonly DamageNumberItem[],
+          halfW?: number,
+        ) => number;
+      },
+      'countSweepCalloutPopupOverlaps',
+    );
+    s.relocateSweepCalloutFromPopups(blockers);
+    const halfW = s.getSweepCalloutHalfW();
+    expect(countCalloutPopupOverlaps(s.sweepCalloutLabel.x, s.sweepCalloutLabel.y, halfW, blockers)).toBe(0);
+    for (const b of [b0, b1, b2, b3]) {
+      expect(overlapsCalloutBoss(s.sweepCalloutLabel.x, s.sweepCalloutLabel.y, halfW, b.x, b.y, computeBossVisualRadius(b.radius))).toBe(false);
+    }
+    // Unpruned Phase 1 (1 + 8 + 8 = 17) + Phase 2 (18 * 21 = 378) = 395 calls; pruned + deduped must stay << 160!
+    expect(
+      popupOvSpy.mock.calls.length,
+      `Phase 2 pruning & clamped candX/candY dedup must avoid brute-force 395 checks (got ${popupOvSpy.mock.calls.length})`,
+    ).toBeLessThan(160);
+    popupOvSpy.mockRestore();
+    s.events.emit('shutdown');
+  });
+
+  it('[R2 P1-2] mixed Boss+mob aggregated popup leaves ZERO stale ghost Boss exclusion box after Boss moves 120px away or dies (clearBossExclusions)', () => {
+    interface GhostPoolInternals {
+      slots: Array<{
+        active: boolean;
+        x: number;
+        y: number;
+        startX: number;
+        startY: number;
+        sepOffsetX: number;
+        sepOffsetY: number;
+        risePx: number;
+        ageMs: number;
+        targetId: string | null;
+        hasEntityAnchor: boolean;
+        entityRadius: number;
+        lastTargetX: number;
+        lastTargetY: number;
+        boxWidth: number;
+        boxHeight: number;
+      }>;
+      applyBossCrownBoundsToRect: (
+        slot: unknown,
+        baseRect: { minX: number; maxX: number; minY: number; maxY: number } | null,
+        out: { minX: number; maxX: number; minY: number; maxY: number },
+      ) => { minX: number; maxX: number; minY: number; maxY: number } | null;
+    }
+
+    const agg = new DenseDamageAggregator({ maxEmitPerFlush: 1 });
+    const pool = new DamageNumberPool({ handoffEnabled: false, jitterX: 0, jitterY: 0 }, 20264224, TOP_66_BOUNDS);
+    const bx = 270;
+    const by = 260;
+    const br = 44;
+    pool.setBossExclusion(bx, by, br);
+
+    // Mixed Boss + mob burst aggregates into a single normal popup with targetId=undefined & retained Boss anchor
+    const batch = agg.aggregateBatch(
+      [
+        { x: bx, y: by, damage: 50, isCrit: false, armorMitigated: false, targetId: 'boss-ghost', entityX: bx, entityY: by, entityRadius: br },
+        { x: bx + 8, y: by + 6, damage: 22, isCrit: false, armorMitigated: false, targetId: 'mob-1', entityX: bx + 8, entityY: by + 6, entityRadius: 12 },
+        { x: bx - 8, y: by - 4, damage: 20, isCrit: false, armorMitigated: false, targetId: 'mob-2', entityX: bx - 8, entityY: by - 4, entityRadius: 12 },
+        { x: bx + 4, y: by - 6, damage: 18, isCrit: false, armorMitigated: false, targetId: 'mob-3', entityX: bx + 4, entityY: by - 6, entityRadius: 12 },
+      ],
+      0,
+    );
+    expect(batch).toHaveLength(1);
+    expect(batch[0]!.targetId).toBeUndefined();
+    expect(batch[0]!.entityRadius).toBe(br);
+
+    pool.spawnBatch(batch);
+    const internals = pool as unknown as GhostPoolInternals;
+    const slot = internals.slots.find((s) => s.active)!;
+    expect(slot.targetId).toBeNull();
+    expect(slot.entityRadius).toBe(br);
+
+    // Case 1: Boss moves 140px downward away from spawn-tick (270, 260) -> (270, 400).
+    // Place the mixed popup just below the OLD spawn-tick Boss bottom edge (260 + 0.72*44 + halfH = ~305)
+    // so rising upward passes cleanly through the now-empty old (270, 260) region!
+    pool.setBossExclusion(bx, by + 140, br);
+    const oldBotY = by + br * ENTITY_BODY_CORE_RATIO + slot.boxHeight * 0.5 + 1;
+    slot.x = bx;
+    slot.startX = bx;
+    slot.sepOffsetX = 0;
+    slot.y = oldBotY;
+    slot.startY = oldBotY;
+    slot.sepOffsetY = 0;
+    slot.ageMs = 0;
+    slot.risePx = 36;
+
+    const baseRect = { minX: 80, maxX: 460, minY: 90, maxY: 790 };
+    const outRect = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
+    const bounded = internals.applyBossCrownBoundsToRect(slot, baseRect, outRect);
+    expect(
+      bounded!.minY,
+      'after Boss moves 140px away, applyBossCrownBoundsToRect must NOT clamp minY at stale spawn-tick ghost Boss bottom edge',
+    ).toBe(baseRect.minY);
+
+    pool.update(80);
+    expect(
+      slot.y,
+      'mixed popup must rise freely through empty space where Boss used to be instead of getting pinned by a ghost Boss box',
+    ).toBeLessThan(oldBotY - 8);
+
+    // Case 2: Boss dies (clearBossExclusions) -> STILL zero ghost Boss box!
+    pool.clearBossExclusions();
+    slot.x = bx;
+    slot.startX = bx;
+    slot.sepOffsetX = 0;
+    slot.y = oldBotY;
+    slot.startY = oldBotY;
+    slot.sepOffsetY = 0;
+    slot.ageMs = 0;
+    slot.risePx = 36;
+
+    const boundedAfterDeath = internals.applyBossCrownBoundsToRect(slot, baseRect, outRect);
+    expect(
+      boundedAfterDeath!.minY,
+      'after clearBossExclusions() (Boss death), applyBossCrownBoundsToRect must NOT enforce a ghost Boss box',
+    ).toBe(baseRect.minY);
+
+    pool.update(80);
+    expect(
+      slot.y,
+      'after Boss death, mixed popup must rise freely through old Boss coordinates',
+    ).toBeLessThan(oldBotY - 8);
+  });
+
+  it('[R2 P1-3] moving Boss encroachment in update() uses real prevBossExcl, dual-Boss hold never overwrites earlier Boss, and between-Boss alignDriftAwayFromBoss zeroes driftVx', () => {
+    interface P13Internals {
+      slots: Array<{
+        active: boolean;
+        x: number;
+        y: number;
+        startX: number;
+        startY: number;
+        sepOffsetX: number;
+        sepOffsetY: number;
+        risePx: number;
+        driftVx: number;
+        ageMs: number;
+        lifetimeMs: number;
+        boxWidth: number;
+        boxHeight: number;
+      }>;
+      collisionsDirty: boolean;
+      alignDriftAwayFromBoss: (slot: unknown) => void;
+    }
+
+    // Part A: Moving Boss lunges UP onto an existing overhead popup -> update() uses real prevBossExclY (280 -> 240)
+    // and holds the popup strictly ABOVE the lunging Boss BEFORE resolveActiveCollisions even runs!
+    const movePool = new DamageNumberPool({ handoffEnabled: false, jitterX: 0, jitterY: 0 }, 20264225, TOP_66_BOUNDS);
+    const moveInternals = movePool as unknown as P13Internals;
+    movePool.setBossExclusion(270, 280, 44);
+    movePool.spawn({ x: 270, y: 215, damage: 42, isCrit: false, armorMitigated: false });
+    movePool.getActiveView();
+    const moveSlot = moveInternals.slots.find((s) => s.active)!;
+    // Confirm popup is cleanly above Boss (270, 280, crownY=236)
+    expect(moveSlot.y + moveSlot.boxHeight * 0.5).toBeLessThanOrEqual(280 - 44);
+
+    // Boss lunges UP by 40px (280 -> 240, new crownY = 196) directly over the popup!
+    movePool.setBossExclusion(270, 240, 44);
+    movePool.update(16.67);
+    // Immediately after update() (before getActiveView eviction), holdSlotOutsideBossBox must have held moveSlot above new crownY=196!
+    expect(
+      overlapsBossCrown(moveSlot as unknown as DamageNumberItem, 270, 240, 44),
+      `update() with real prevBossExclY must hold overhead popup clear of lunging Boss (slot.y=${moveSlot.y.toFixed(1)}, halfH=${(moveSlot.boxHeight * 0.5).toFixed(1)}, newCrownY=196)`,
+    ).toBe(false);
+
+    // Part B: Dual-Boss pinch in update(): Boss 0 above & Boss 1 below close in simultaneously on a popup between them.
+    // Holding outside Boss 1 must NOT silently overwrite Boss 0's hold and push the popup deep into Boss 0;
+    // it must revert to (prevX, prevY), mark collisionsDirty=true, and evict to a joint-clear pocket!
+    const pinchPool = new DamageNumberPool({ handoffEnabled: false, jitterX: 0, jitterY: 0 }, 20264226, TOP_66_BOUNDS);
+    const pinchInternals = pinchPool as unknown as P13Internals;
+    pinchPool.setBossExclusions(
+      new Float64Array([270, 270]),
+      new Float64Array([220, 328]),
+      new Float64Array([44, 44]),
+      2,
+    );
+    pinchPool.spawn({ x: 270, y: 268, damage: 48, isCrit: false, armorMitigated: false });
+    pinchPool.getActiveView();
+    const pinchSlot = pinchInternals.slots.find((s) => s.active)!;
+    // Place popup right in the narrow clear band between Boss 0 bottom (220+31.68=251.68) and Boss 1 top (328-44=284)
+    const midY = 268;
+    pinchSlot.x = 270;
+    pinchSlot.startX = 270;
+    pinchSlot.sepOffsetX = 0;
+    pinchSlot.y = midY;
+    pinchSlot.startY = midY;
+    pinchSlot.sepOffsetY = 0;
+    pinchSlot.risePx = 0;
+    pinchSlot.driftVx = 0;
+    pinchSlot.ageMs = 100;
+
+    // Both Bosses converge by 14px (Boss 0: 220->234 bottom=265.68, Boss 1: 328->314 top=270):
+    // Boss 0 pushes popup DOWN into Boss 1 (y~280), then Boss 1 pushes popup UP BACK into Boss 0 (y~255)!
+    pinchPool.setBossExclusions(
+      new Float64Array([270, 270]),
+      new Float64Array([234, 314]),
+      new Float64Array([44, 44]),
+      2,
+    );
+    pinchPool.update(16.67);
+    expect(
+      pinchSlot.y,
+      'when Boss 1 hold pushes slot back into Boss 0, update() must revert to prevY (268) instead of silently overwriting into Boss 0',
+    ).toBeCloseTo(midY, 4);
+    expect(pinchInternals.collisionsDirty).toBe(true);
+
+    const pinchView = pinchPool.getActiveView();
+    expect(pinchView).toHaveLength(1);
+    expect(overlapsBossCrown(pinchView[0]!, 270, 234, 44)).toBe(false);
+    expect(overlapsBossCrown(pinchView[0]!, 270, 314, 44)).toBe(false);
+
+    // Part C: Between two side-by-side Bosses, alignDriftAwayFromBoss zeroes driftVx (preserving x) instead of flipping into Boss 2!
+    const driftPool = new DamageNumberPool({ handoffEnabled: false, jitterX: 0, jitterY: 0 }, 20264227, TOP_66_BOUNDS);
+    const driftInternals = driftPool as unknown as P13Internals;
+    driftPool.setBossExclusions(
+      new Float64Array([165, 375]),
+      new Float64Array([260, 260]),
+      new Float64Array([44, 44]),
+      2,
+    );
+    driftPool.spawn({ x: 270, y: 260, damage: 64, isCrit: false, armorMitigated: false });
+    driftPool.getActiveView();
+    const driftSlot = driftInternals.slots.find((s) => s.active)!;
+    driftSlot.x = 270;
+    driftSlot.startX = 270;
+    driftSlot.sepOffsetX = 0;
+    driftSlot.y = 260;
+    driftSlot.driftVx = -8;
+    driftSlot.ageMs = 200;
+    const progress = driftSlot.ageMs / driftSlot.lifetimeMs;
+    const easedRise = 1 - Math.pow(1 - progress, 4);
+    const expectedPrevDrift = -8 * (driftSlot.lifetimeMs / 1000) * 0.45 * easedRise;
+
+    driftInternals.alignDriftAwayFromBoss(driftSlot);
+    expect(
+      driftSlot.driftVx,
+      'popup sandwiched between two side-by-side Bosses must zero driftVx instead of flipping into Boss 2',
+    ).toBe(0);
+    expect(driftSlot.sepOffsetX).toBeCloseTo(expectedPrevDrift, 4);
+  });
+
+  it('[R2 P2-2] NaN / Infinity worldX or worldY in showBossCounterplayCallout & relocateSweepCalloutFromPopups sanitize cleanly inside road bounds', () => {
+    const { s } = createSceneHarness();
+    const boss = makeBossAsher({ id: 9299, x: 270, y: 320, radius: 32 });
+    const bossVisR = computeBossVisualRadius(boss.radius);
+    s.sim.ashers = [boss];
+
+    s.showBossCounterplayCallout('冲锋打断!', Number.NaN, Number.NaN, '#fde047', 780, 'interrupt');
+    expect(Number.isFinite(s.sweepCalloutLabel.x), 'callout x must remain finite on NaN worldX').toBe(true);
+    expect(Number.isFinite(s.sweepCalloutLabel.y), 'callout y must remain finite on NaN worldY').toBe(true);
+    const halfW = s.getSweepCalloutHalfW();
+    expect(s.sweepCalloutLabel.x - halfW).toBeGreaterThanOrEqual(ROAD_LEFT);
+    expect(s.sweepCalloutLabel.x + halfW).toBeLessThanOrEqual(ROAD_RIGHT);
+    expect(s.sweepCalloutLabel.y).toBeGreaterThanOrEqual(148);
+    expect(s.sweepCalloutLabel.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - 22);
+    expect(overlapsCalloutBoss(s.sweepCalloutLabel.x, s.sweepCalloutLabel.y, halfW, boss.x, boss.y, bossVisR)).toBe(false);
+
+    // Direct poisoned label coords passed into relocateSweepCalloutFromPopups must also recover cleanly
+    s.sweepCalloutLabel.setPosition(Number.NaN, Number.POSITIVE_INFINITY);
+    s.sweepCalloutLabel.setVisible(true);
+    s.sweepCalloutTimerMs = 500;
+    s.relocateSweepCalloutFromPopups([]);
+    expect(Number.isFinite(s.sweepCalloutLabel.x), 'relocated x must recover from NaN').toBe(true);
+    expect(Number.isFinite(s.sweepCalloutLabel.y), 'relocated y must recover from Infinity').toBe(true);
+    expect(s.sweepCalloutLabel.x - halfW).toBeGreaterThanOrEqual(ROAD_LEFT);
+    expect(s.sweepCalloutLabel.x + halfW).toBeLessThanOrEqual(ROAD_RIGHT);
+    expect(s.sweepCalloutLabel.y).toBeGreaterThanOrEqual(148);
+    expect(s.sweepCalloutLabel.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - 22);
+
+    s.events.emit('shutdown');
+  });
+
+  it('[R3 P1-B1/P1-B2/P1-B3/P2-B4/P2-B5] closes dead-Boss targetId ghost box, global-closest prevBossExcl matching, wide-plate colNearBoss bypass, interpolated Boss tolerance, and non-combat callout fallback', () => {
+    interface R3Internals {
+      slots: Array<{
+        active: boolean;
+        x: number;
+        y: number;
+        startX: number;
+        startY: number;
+        sepOffsetX: number;
+        sepOffsetY: number;
+        boxWidth: number;
+        boxHeight: number;
+        lastTargetX: number;
+        lastTargetY: number;
+        entityRadius: number;
+        targetId: string | null;
+        hasEntityAnchor: boolean;
+      }>;
+      bossExclManaged: boolean;
+      bossExclCount: number;
+      prevBossExclX: Float64Array;
+      prevBossExclY: Float64Array;
+      colNearBoss: Uint8Array;
+      hasLiveOwnBossAnchor: (slot: unknown) => boolean;
+      applyBossCrownBoundsToRect: (slot: unknown, base: unknown, out: { minX: number; maxX: number; minY: number; maxY: number }) => { minX: number; maxX: number; minY: number; maxY: number } | null;
+    }
+
+    // 1. [P1-B1] Dead Boss killing-blow popup with targetId !== null must NOT keep a ghost Boss exclusion box after clearBossExclusions()
+    const deadPool = new DamageNumberPool({ handoffEnabled: false, jitterX: 0, jitterY: 0 }, 20264301, TOP_66_BOUNDS);
+    const deadInternals = deadPool as unknown as R3Internals;
+    deadPool.setBossExclusion(270, 260, 44);
+    deadPool.spawn({
+      x: 270,
+      y: 318,
+      damage: 999,
+      isCrit: true,
+      armorMitigated: false,
+      targetId: 'boss-dead-1',
+      entityX: 270,
+      entityY: 260,
+      entityRadius: 44,
+    });
+    deadPool.getActiveView();
+    const deadSlot = deadInternals.slots.find((s) => s.active)!;
+    // Boss dies -> clearBossExclusions() declares 0 living Bosses; syncTargetPositions sees null lookup
+    deadPool.clearBossExclusions();
+    deadPool.syncTargetPositions(() => null);
+    expect(deadInternals.hasLiveOwnBossAnchor(deadSlot), 'P1-B1: dead Boss targetId popup must not keep live own Boss anchor once bossExclManaged=true').toBe(false);
+    const outRect = { minX: 50, maxX: 490, minY: 66, maxY: 820 };
+    const constrained = deadInternals.applyBossCrownBoundsToRect(deadSlot, null, outRect);
+    expect(constrained, 'P1-B1: dead Boss ghost box must not constrain rect after clearBossExclusions').toBeNull();
+
+    // 2. [P1-B2] setBossExclusions global-closest 1-to-1 matching: newly spawned Boss 1 within 160px of Boss 0 must NOT steal Boss 0's prevBossExclY!
+    // Check BOTH array orderings: [Boss0, NewBoss1] AND [NewBoss1, Boss0]!
+    for (const reversed of [false, true]) {
+      const matchPool = new DamageNumberPool({ handoffEnabled: false }, 20264302, TOP_66_BOUNDS);
+      const matchInternals = matchPool as unknown as R3Internals;
+      matchPool.setBossExclusions(new Float64Array([270]), new Float64Array([260]), new Float64Array([44]), 1);
+      matchPool.update(16.67);
+      const nextXs = new Float64Array(reversed ? [270, 270] : [270, 270]);
+      const nextYs = new Float64Array(reversed ? [350, 260] : [260, 350]);
+      const nextRs = new Float64Array([44, 44]);
+      matchPool.setBossExclusions(nextXs, nextYs, nextRs, 2);
+      const newIdx = reversed ? 0 : 1;
+      const oldIdx = reversed ? 1 : 0;
+      expect(
+        matchInternals.prevBossExclY[oldIdx],
+        `P1-B2 (reversed=${reversed}): existing Boss 0 retains prevBossExclY=260`,
+      ).toBe(260);
+      expect(
+        matchInternals.prevBossExclY[newIdx],
+        `P1-B2 (reversed=${reversed}): newly spawned Boss 1 must initialize prevBossExclY=350 (NOT steal 260 from Boss 0!)`,
+      ).toBe(350);
+    }
+
+    // 3. [P1-B3] Wide plates (boxWidth > 125) pushed > 240px upward by a packed lower stack must NEVER bypass colNearBoss into a Boss crown
+    const widePool = new DamageNumberPool({ handoffEnabled: false, jitterX: 0, jitterY: 0, maxActive: 32 }, 20264303, TOP_66_BOUNDS);
+    const wideInternals = widePool as unknown as R3Internals;
+    const wbx = 270;
+    const wby = 200;
+    const wbr = 44;
+    widePool.setBossExclusion(wbx, wby, wbr);
+    // Spawn a wide crit plate (boxWidth > 125) at y = 515 (dy = 315 > 20 + 44 + 0.5 + 240 = 304.5 -> old colNearBoss was 0!)
+    widePool.spawn({
+      x: 270,
+      y: 515,
+      damage: 8888,
+      isCrit: true,
+      armorMitigated: false,
+    });
+    // Pack dense wide crit plates beneath it to drive strong upward separation without saturating the entire highway
+    for (let i = 0; i < 6; i += 1) {
+      widePool.spawn({
+        x: 270,
+        y: 518 + i * 2,
+        damage: 1200 + i,
+        isCrit: true,
+        armorMitigated: false,
+      });
+    }
+    // Force actual overlapping positions on the stacked wide plates so resolveActiveCollisions() genuinely runs separatePairX/Y!
+    for (let i = 0; i < 7; i += 1) {
+      const sl = wideInternals.slots[i]!;
+      sl.x = 270;
+      sl.y = 515 + i * 2;
+      sl.startX = 270;
+      sl.startY = 515 + i * 2;
+      sl.sepOffsetX = 0;
+      sl.sepOffsetY = 0;
+    }
+    widePool.update(16);
+    const wideView = widePool.getActiveView();
+    expect(wideView.length).toBe(7);
+    expect(countDamageNumberOverlaps(wideView)).toBe(0);
+    for (const item of wideView) {
+      expect(item.boxWidth).toBeGreaterThan(125);
+      expect(
+        overlapsBossCrown(item, wbx, wby, wbr),
+        `P1-B3: wide plate "${item.text}" (w=${item.boxWidth}) at (${item.x.toFixed(1)}, ${item.y.toFixed(1)}) must never be pushed onto Boss crown`,
+      ).toBe(false);
+    }
+    // Directly confirm colNearBoss marks wide plates active when bossExclCount > 0 even when starting > 300px away
+    expect(wideInternals.colNearBoss[0], 'P1-B3: wide plate must have colNearBoss=1 when bossExclCount > 0').toBe(1);
+
+    // 4. [P2-B4] Fast-moving interpolated Boss (>1px delta between sim lastTargetY and interpolated bossExclY) must NOT enforce a duplicate stale sim box
+    const interpPool = new DamageNumberPool({ handoffEnabled: false, jitterX: 0, jitterY: 0 }, 20264305, TOP_66_BOUNDS);
+    const interpInternals = interpPool as unknown as R3Internals;
+    interpPool.setBossExclusion(270, 260, 44);
+    interpPool.spawn({
+      x: 270,
+      y: 316,
+      damage: 420,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'boss-fast',
+      entityX: 270,
+      entityY: 260,
+      entityRadius: 44,
+    });
+    interpPool.getActiveView();
+    const interpSlot = interpInternals.slots.find((s) => s.active)!;
+    // Live interpolated Boss moves 6px downward to y=266 while sim lastTargetY is still 260
+    interpPool.setBossExclusion(270, 266, 44);
+    expect(interpInternals.hasLiveOwnBossAnchor(interpSlot), 'P2-B4: managed Boss exclusion is single source of truth (no stale sim-tick double box)').toBe(false);
+
+    // 5. [P2-B5] Non-combat renderWorld phase must NOT suppress sweepCallout Boss avoidance by passing precomputedBossCount=0
+    const { s } = createSceneHarness();
+    try {
+      const boss = makeBossAsher({ id: 9301, x: 270, y: 320, radius: 32 });
+      const bossVisR = computeBossVisualRadius(boss.radius);
+      s.sim.ashers = [boss];
+      s.sim.phase = 'upgrade';
+      s.sweepCalloutLabel.setPosition(270, 320); // directly over Boss
+      s.sweepCalloutLabel.setVisible(true);
+      s.sweepCalloutTimerMs = 500;
+      s.renderWorld(1);
+      const halfW = s.getSweepCalloutHalfW();
+      expect(
+        overlapsCalloutBoss(s.sweepCalloutLabel.x, s.sweepCalloutLabel.y, halfW, boss.x, boss.y, bossVisR),
+        'P2-B5: renderWorld outside combat/intermission must still avoid Boss instead of passing precomputedBossCount=0',
+      ).toBe(false);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
 });

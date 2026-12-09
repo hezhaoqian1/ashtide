@@ -501,10 +501,17 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene, drawPolyArcFast, strokePolyArc } from '../src/game/AshtideScene.ts';
+import {
+  AshtideScene,
+  drawPolyArcFast,
+  drawPrecomputedRingFast,
+  fillPolyDisk,
+  strokePolyArc,
+} from '../src/game/AshtideScene.ts';
 
 interface AuditSceneAccess {
   sim: SimState;
+  visualTimeMs: number;
   worldGfx: AuditGraphics;
   fxGfx: AuditGraphics;
   hudGfx: AuditGraphics;
@@ -1441,5 +1448,135 @@ describe('Art Quality Audit Fixes (P0-1, P0-2, P1-1, P1-2, P1-3, P1-4)', () => {
       ).toBe(0);
       expect(shortBuf[0], `${sp.label} leaves short buffer untouched`).toBe(-999);
     }
+  });
+
+  // -------------------------------------------------------------------------
+  // R2 P1-4: getUnitCircleTable segs clamping & drawPolyArcFast boundR clip guard
+  // -------------------------------------------------------------------------
+  it('[R2 P1-4] clamps getUnitCircleTable segs <= 128 in drawPrecomputedRingFast & fillPolyDisk and uses boundR=max(innerR,outerR) in drawPolyArcFast clipping', () => {
+    const g = new AuditGraphics();
+
+    // 1. drawPrecomputedRingFast with huge segs=50000 must clamp to <= 128 segs (<= 256 triangles)
+    drawPrecomputedRingFast(
+      g as unknown as Phaser.GameObjects.Graphics,
+      200,
+      200,
+      20,
+      50000,
+      2,
+      0xfbbf24,
+      0.9,
+    );
+    expect(g.triangles.length, 'drawPrecomputedRingFast(segs=50000) must emit <= 256 triangles').toBeLessThanOrEqual(256);
+    expect(g.triangles.length).toBe(256);
+    expect(g.nanCount).toBe(0);
+
+    // 2. fillPolyDisk with huge segs=50000 must clamp to <= 128 segs (<= 126 triangles)
+    g.clear();
+    fillPolyDisk(
+      g as unknown as Phaser.GameObjects.Graphics,
+      200,
+      200,
+      20,
+      50000,
+    );
+    expect(g.triangles.length, 'fillPolyDisk(segs=50000) must emit <= 256 triangles').toBeLessThanOrEqual(256);
+    expect(g.triangles.length).toBe(126);
+    expect(g.nanCount).toBe(0);
+
+    // 3. drawPolyArcFast with tiny r=0.2, lineW=0.2 (outerR=0.3 < innerR=0.5) near ROAD_LEFT clip edge:
+    //    cx = ROAD_LEFT + 0.4 -> cx - outerR = ROAD_LEFT + 0.1 >= ROAD_LEFT (old useClip=FALSE!),
+    //    but innerR=0.5 reaches ROAD_LEFT - 0.1 unless boundR = max(innerR, outerR) is used!
+    g.clear();
+    const clip = {
+      minX: ROAD_LEFT,
+      maxX: ROAD_RIGHT,
+      minY: TOP_ENGAGE_Y,
+      maxY: DEFENSE_LINE_Y,
+    };
+    drawPolyArcFast(
+      g as unknown as Phaser.GameObjects.Graphics,
+      ROAD_LEFT + 0.4,
+      200,
+      0.2,
+      0,
+      Math.PI * 2,
+      12,
+      0.2,
+      0xfbbf24,
+      0.9,
+      clip,
+    );
+    expect(g.triangles.length).toBeGreaterThan(0);
+    for (const tri of g.triangles) {
+      expect(tri.x0, 'drawPolyArcFast boundR clip x0 >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+      expect(tri.x1, 'drawPolyArcFast boundR clip x1 >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+      expect(tri.x2, 'drawPolyArcFast boundR clip x2 >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // R2 P2-1 / P2-2: Canvas2D chevron 4.6px miter pad & surgeActive half-width clip + empty strokePath guard
+  // -------------------------------------------------------------------------
+  it('[R2 P2-1 / P2-2] clips Warden top-prow chevron sharp miter at TOP_ENGAGE_Y + 1.28*44 + 3.0 and insets Canvas2D surgeActive streaks by half-width while skipping empty strokePath', () => {
+    const { s } = createHarness();
+    s.visualTimeMs = 0;
+
+    // 1. Warden top-prow chevron at y = TOP_ENGAGE_Y + 1.28*44 + 3.0:
+    //    3.8px sharp miter apex protrudes 4.40px above cy - 1.28*r (> old 2.2px bracketPad),
+    //    so bracketNeedsClip MUST trigger the clipped path (0 unclipped 3.8px chevron backing strokes).
+    const gChev = createCanvas2DAuditGraphics();
+    const miterBoss = makeBossAsher({
+      id: 0,
+      kind: 'tidebringer-ironspine',
+      formIndex: 1,
+      x: 270,
+      y: TOP_ENGAGE_Y + 1.28 * 44 + 3.0,
+      radius: 44,
+    });
+    s.drawAsher(gChev, miterBoss, miterBoss.x, miterBoss.y, 1, 'elite', true);
+    expect(
+      gChev.strokes.filter((st) => Math.abs(st.width - 3.8) < 1e-4).length,
+      'chevron sharp miter at TOP_ENGAGE_Y + 1.28*44 + 3.0 must trigger clipped path (0 unclipped 3.8px strokes)',
+    ).toBe(0);
+
+    // 2. Canvas2D surgeActive speed streaks near ROAD_LEFT:
+    //    outer streak at cx - 0.72*44 = ROAD_LEFT + 0.5 has width 3.2 (halfW=1.6 -> bleeds 1.1px past ROAD_LEFT if not inset!).
+    const gSurgeEdge = createCanvas2DAuditGraphics();
+    const surgeEdgeBoss = makeBossAsher({
+      id: 0,
+      kind: 'tidebringer-ironspine',
+      formIndex: 3,
+      x: ROAD_LEFT + 44 * 0.72 + 0.5,
+      y: 360,
+      radius: 44,
+      surgeTicksLeft: 12,
+    });
+    s.drawAsher(gSurgeEdge, surgeEdgeBoss, surgeEdgeBoss.x, surgeEdgeBoss.y, 1, 'elite', true);
+    assertCanvas2DClipped(gSurgeEdge, 'Canvas2D surgeActive near ROAD_LEFT half-width clip');
+    expect(
+      gSurgeEdge.strokes.some((st) => st.points.length === 0),
+      'Canvas2D surgeActive near ROAD_LEFT must emit 0 empty strokePath calls',
+    ).toBe(false);
+
+    // 3. Canvas2D surgeActive fully above TOP_ENGAGE_Y (all streaks clipped out):
+    //    must emit 0 empty strokePath() calls!
+    const gSurgeTop = createCanvas2DAuditGraphics();
+    const surgeTopBoss = makeBossAsher({
+      id: 0,
+      kind: 'tidebringer-ironspine',
+      formIndex: 3,
+      x: 270,
+      y: TOP_ENGAGE_Y + 12,
+      radius: 44,
+      surgeTicksLeft: 12,
+    });
+    s.drawAsher(gSurgeTop, surgeTopBoss, surgeTopBoss.x, surgeTopBoss.y, 1, 'elite', true);
+    expect(
+      gSurgeTop.strokes.filter((st) => st.points.length === 0).length,
+      'Canvas2D surgeActive with all streaks clipped out must emit 0 empty strokePath() calls',
+    ).toBe(0);
+
+    s.events.emit('shutdown');
   });
 });
