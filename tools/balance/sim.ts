@@ -1794,6 +1794,74 @@ function isWithinTurretRange(enemy: ActiveEnemy, rangePx: number): boolean {
   return dx * dx + dy * dy <= lim * lim;
 }
 
+// Reusable module-level scratch buffers & static comparators for selectTargetForTurret hot paths.
+// All object/index arrays are cleared (length = 0) before returning so no cross-call state leaks.
+const compareEnemiesAscX = (a: ActiveEnemy, b: ActiveEnemy): number => a.x - b.x || a.id - b.id;
+
+let scatterScratchCap = 256;
+const scatterValidEnemiesScratch: ActiveEnemy[] = [];
+let scatterAnglesScratch = new Float64Array(scatterScratchCap);
+let scatterMaxAngDiffScratch = new Float64Array(scatterScratchCap);
+let scatterIsImminentScratch = new Uint8Array(scatterScratchCap);
+let scatterBaseWeightedThreatScratch = new Float64Array(scatterScratchCap);
+let tacticalCloseOrigIdxScratch = new Int32Array(scatterScratchCap);
+let tacticalCloseAnglesScratch = new Float64Array(scatterScratchCap);
+let tacticalValidOrigIdxScratch = new Int32Array(scatterScratchCap);
+
+function ensureScatterScratchCapacity(required: number): void {
+  if (required <= scatterScratchCap) {
+    return;
+  }
+  while (scatterScratchCap < required) {
+    scatterScratchCap *= 2;
+  }
+  scatterAnglesScratch = new Float64Array(scatterScratchCap);
+  scatterMaxAngDiffScratch = new Float64Array(scatterScratchCap);
+  scatterIsImminentScratch = new Uint8Array(scatterScratchCap);
+  scatterBaseWeightedThreatScratch = new Float64Array(scatterScratchCap);
+  tacticalCloseOrigIdxScratch = new Int32Array(scatterScratchCap);
+  tacticalCloseAnglesScratch = new Float64Array(scatterScratchCap);
+  tacticalValidOrigIdxScratch = new Int32Array(scatterScratchCap);
+}
+
+let bladeScratchCap = 256;
+const bladeActiveEnemiesScratch: ActiveEnemy[] = [];
+let bladeActiveXScratch = new Float64Array(bladeScratchCap);
+let bladeActiveYScratch = new Float64Array(bladeScratchCap);
+let bladeActiveIdScratch = new Int32Array(bladeScratchCap);
+let bladeActivePredXScratch = new Float64Array(bladeScratchCap);
+let bladeActiveHitRScratch = new Float64Array(bladeScratchCap);
+let bladeActiveAspectScratch = new Float64Array(bladeScratchCap);
+let bladeActiveThreatScratch = new Float64Array(bladeScratchCap);
+let bladeActiveCandFlagsScratch = new Uint8Array(bladeScratchCap);
+const bladeOutIdxScratch: number[] = [];
+const returnCandidatesScratch: number[] = [];
+
+function ensureBladeScratchCapacity(required: number): void {
+  if (required <= bladeScratchCap) {
+    return;
+  }
+  while (bladeScratchCap < required) {
+    bladeScratchCap *= 2;
+  }
+  bladeActiveXScratch = new Float64Array(bladeScratchCap);
+  bladeActiveYScratch = new Float64Array(bladeScratchCap);
+  bladeActiveIdScratch = new Int32Array(bladeScratchCap);
+  bladeActivePredXScratch = new Float64Array(bladeScratchCap);
+  bladeActiveHitRScratch = new Float64Array(bladeScratchCap);
+  bladeActiveAspectScratch = new Float64Array(bladeScratchCap);
+  bladeActiveThreatScratch = new Float64Array(bladeScratchCap);
+  bladeActiveCandFlagsScratch = new Uint8Array(bladeScratchCap);
+}
+
+const compareBladeIdxAscX = (a: number, b: number): number =>
+  bladeActiveXScratch[a]! - bladeActiveXScratch[b]! ||
+  bladeActiveIdScratch[a]! - bladeActiveIdScratch[b]!;
+
+const compareBladeIdxDescX = (a: number, b: number): number =>
+  bladeActiveXScratch[b]! - bladeActiveXScratch[a]! ||
+  bladeActiveIdScratch[a]! - bladeActiveIdScratch[b]!;
+
 function selectTargetForTurret(
   enemies: readonly ActiveEnemy[],
   turret: TurretDef,
@@ -1877,6 +1945,70 @@ function selectTargetForTurret(
   }
 
   if (profile === 'tactical') {
+    if (turret.delivery === 'breach_scatter') {
+      ensureScatterScratchCapacity(enemies.length);
+      scatterValidEnemiesScratch.length = 0;
+      let validCount = 0;
+      let closeCount = 0;
+      for (let i = 0; i < enemies.length; i++) {
+        const e = enemies[i];
+        if (e === undefined || !e.alive || e.tbStaggerTimer > 0) {
+          continue;
+        }
+        let closeAngle = 0;
+        if (e.x <= 360) {
+          closeAngle = Math.atan2(e.y, Math.max(1, e.x));
+          tacticalCloseOrigIdxScratch[closeCount] = i;
+          tacticalCloseAnglesScratch[closeCount] = closeAngle;
+          closeCount += 1;
+        }
+        if (isWithinTurretRange(e, range)) {
+          scatterValidEnemiesScratch[validCount] = e;
+          tacticalValidOrigIdxScratch[validCount] = i;
+          scatterAnglesScratch[validCount] = closeAngle;
+          validCount += 1;
+        }
+      }
+      let bestScore = -Infinity;
+      for (let k = 0; k < validCount; k++) {
+        const e = scatterValidEnemiesScratch[k]!;
+        let score = enemyThreatScore(e, profile, mods, nextShotIsOdd, activeTetherBossId);
+        const distPx = roadToWorldDistPx(e.x, e.y);
+        const distMult = computeDistanceDamageMult(distPx, turret.stats);
+        if (e.def.archetype === 'spitter' && e.x > 400) {
+          score *= 0.42 + 0.58 * distMult;
+        } else {
+          score *= 0.45 + 0.55 * distMult;
+        }
+        if (e.x <= 360) {
+          const baseAngle = scatterAnglesScratch[k]!;
+          const selfOrigIdx = tacticalValidOrigIdxScratch[k]!;
+          let inCone = 0;
+          for (let m = 0; m < closeCount; m++) {
+            if (tacticalCloseOrigIdxScratch[m]! === selfOrigIdx) {
+              continue;
+            }
+            const diff = Math.abs(tacticalCloseAnglesScratch[m]! - baseAngle);
+            if (diff <= 0.16) {
+              inCone += 1;
+              if (inCone >= 4) {
+                break;
+              }
+            }
+          }
+          score *= 1 + inCone * 0.18;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestEnemy = e;
+        }
+      }
+      scatterValidEnemiesScratch.length = 0;
+      if (bestEnemy === undefined) {
+        return undefined;
+      }
+      return { target: bestEnemy, aimX: bestEnemy.x, aimY: bestEnemy.y };
+    }
     let bestScore = -Infinity;
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
@@ -1885,37 +2017,6 @@ function selectTargetForTurret(
       }
       let score = enemyThreatScore(e, profile, mods, nextShotIsOdd, activeTetherBossId);
       switch (turret.delivery) {
-        case 'breach_scatter': {
-          const distPx = roadToWorldDistPx(e.x, e.y);
-          const distMult = computeDistanceDamageMult(distPx, turret.stats);
-          if (e.def.archetype === 'spitter' && e.x > 400) {
-            score *= 0.42 + 0.58 * distMult;
-          } else {
-            score *= 0.45 + 0.55 * distMult;
-          }
-          if (e.x <= 360) {
-            const baseAngle = Math.atan2(e.y, Math.max(1, e.x));
-            let inCone = 0;
-            for (let j = 0; j < enemies.length; j++) {
-              if (j === i) {
-                continue;
-              }
-              const other = enemies[j];
-              if (other === undefined || !other.alive || other.tbStaggerTimer > 0 || other.x > 360) {
-                continue;
-              }
-              const diff = Math.abs(Math.atan2(other.y, Math.max(1, other.x)) - baseAngle);
-              if (diff <= 0.16) {
-                inCone += 1;
-                if (inCone >= 4) {
-                  break;
-                }
-              }
-            }
-            score *= 1 + inCone * 0.18;
-          }
-          break;
-        }
         case 'escalating_lance':
         case 'pierce_slug': {
           const isLance = turret.delivery === 'escalating_lance';
@@ -1958,7 +2059,7 @@ function selectTargetForTurret(
                 }
               }
               if (lineScratch.length > 1) {
-                lineScratch.sort((a, b2) => a.x - b2.x || a.id - b2.id);
+                lineScratch.sort(compareEnemiesAscX);
               }
               const maxHits = Math.min(effectivePierce, lineScratch.length);
               for (let h = 0; h < maxHits; h++) {
@@ -2083,7 +2184,7 @@ function selectTargetForTurret(
               }
             }
             if (lineScratch.length > 1) {
-              lineScratch.sort((a, b2) => a.x - b2.x || a.id - b2.id);
+              lineScratch.sort(compareEnemiesAscX);
             }
             const maxHits = Math.min(effectivePierce, lineScratch.length);
             for (let h = 0; h < maxHits; h++) {
@@ -2213,7 +2314,7 @@ function selectTargetForTurret(
             }
           }
           if (lineScratch.length > 1) {
-            lineScratch.sort((a, b2) => a.x - b2.x || a.id - b2.id);
+            lineScratch.sort(compareEnemiesAscX);
           }
           const maxHits = Math.min(effectivePierce, lineScratch.length);
           for (let h = 0; h < maxHits; h++) {
@@ -2340,55 +2441,59 @@ function selectTargetForTurret(
 
     case 'breach_scatter': {
       const halfConeRad = ((turret.stats.spreadDeg + mods.spreadAddDeg) * 0.5) * DEG_TO_RAD;
+      ensureScatterScratchCapacity(enemies.length);
+      scatterValidEnemiesScratch.length = 0;
+      let validCount = 0;
       let hasImminentMelee = false;
       for (let i = 0; i < enemies.length; i++) {
         const e = enemies[i];
         if (e === undefined || !e.alive || e.tbStaggerTimer > 0 || !isWithinTurretRange(e, range)) {
           continue;
         }
+        const distRoad = Math.hypot(e.x, e.y);
+        const angle = Math.atan2(e.y, e.x);
+        const targetAngularRadius = Math.atan2(RAY_HIT_RADIUS, Math.max(1, distRoad));
+        const distMult = computeDistanceDamageMult(roadToWorldDistPx(e.x, e.y), turret.stats);
+        const isAttacking = isEnemyAttackingHull(e, 20);
         const closeThreshold = getLiveEnemySpeed(e) >= 100 ? 250 : 190;
-        if (isEnemyImminentMelee(e, closeThreshold)) {
+        const isImminent = isEnemyImminentMelee(e, closeThreshold);
+        if (isImminent) {
           hasImminentMelee = true;
-          break;
         }
+        const isSpitter = e.def.archetype === 'spitter';
+        const isAttackingMelee = isAttacking && e.stopRange <= 40;
+        // Center pellets overlap densely on close targets; prioritize melee breachers first, then clear active spitters
+        const weight = isAttackingMelee
+          ? 2.8
+          : isImminent
+            ? 2.2
+            : isSpitter
+              ? Math.max(1.0, distMult)
+              : distMult * distMult;
+        scatterValidEnemiesScratch[validCount] = e;
+        scatterAnglesScratch[validCount] = angle;
+        scatterMaxAngDiffScratch[validCount] = halfConeRad + targetAngularRadius;
+        scatterIsImminentScratch[validCount] = isImminent ? 1 : 0;
+        scatterBaseWeightedThreatScratch[validCount] =
+          enemyThreatScore(e, 'ace', mods, nextShotIsOdd, activeTetherBossId) * weight;
+        validCount += 1;
+      }
+      if (validCount === 0) {
+        return undefined;
       }
       let bestConeScore = -Infinity;
-      for (let i = 0; i < enemies.length; i++) {
-        const cand = enemies[i];
-        if (cand === undefined || !cand.alive || cand.tbStaggerTimer > 0 || !isWithinTurretRange(cand, range)) {
-          continue;
-        }
-        const candAngle = Math.atan2(cand.y, cand.x);
+      for (let i = 0; i < validCount; i++) {
+        const candAngle = scatterAnglesScratch[i]!;
         let coneScore = 0;
         let coversImminent = false;
-        for (let j = 0; j < enemies.length; j++) {
-          const other = enemies[j];
-          if (other === undefined || !other.alive || other.tbStaggerTimer > 0 || !isWithinTurretRange(other, range)) {
-            continue;
-          }
-          const distRoad = Math.hypot(other.x, other.y);
-          const angDiff = Math.abs(Math.atan2(other.y, other.x) - candAngle);
-          const targetAngularRadius = Math.atan2(RAY_HIT_RADIUS, Math.max(1, distRoad));
-          if (angDiff <= halfConeRad + targetAngularRadius) {
-            const distMult = computeDistanceDamageMult(roadToWorldDistPx(other.x, other.y), turret.stats);
-            const isAttacking = isEnemyAttackingHull(other, 20);
-            const closeThreshold = getLiveEnemySpeed(other) >= 100 ? 250 : 190;
-            const isImminent = isEnemyImminentMelee(other, closeThreshold);
-            if (isImminent) {
+        for (let j = 0; j < validCount; j++) {
+          const angDiff = Math.abs(scatterAnglesScratch[j]! - candAngle);
+          if (angDiff <= scatterMaxAngDiffScratch[j]!) {
+            if (scatterIsImminentScratch[j]! !== 0) {
               coversImminent = true;
             }
-            const isSpitter = other.def.archetype === 'spitter';
-            const isAttackingMelee = isAttacking && other.stopRange <= 40;
-            // Center pellets overlap densely on close targets; prioritize melee breachers first, then clear active spitters
-            const weight = isAttackingMelee
-              ? 2.8
-              : isImminent
-                ? 2.2
-                : isSpitter
-                  ? Math.max(1.0, distMult)
-                  : distMult * distMult;
-            const centerBonus = other.id === cand.id ? 1.25 : 1.0;
-            coneScore += enemyThreatScore(other, 'ace', mods, nextShotIsOdd, activeTetherBossId) * weight * centerBonus;
+            const centerBonus = j === i ? 1.25 : 1.0;
+            coneScore += scatterBaseWeightedThreatScratch[j]! * centerBonus;
           }
         }
         if (hasImminentMelee && !coversImminent) {
@@ -2396,9 +2501,10 @@ function selectTargetForTurret(
         }
         if (coneScore > bestConeScore) {
           bestConeScore = coneScore;
-          bestEnemy = cand;
+          bestEnemy = scatterValidEnemiesScratch[i];
         }
       }
+      scatterValidEnemiesScratch.length = 0;
       if (bestEnemy === undefined) {
         return undefined;
       }
@@ -2411,96 +2517,124 @@ function selectTargetForTurret(
       const fuse = turret.stats.fuseSec;
       const speedMult = mods.enemySpeedMult;
       const retMult = turret.stats.returnDamageMult;
-      let bestBladeScore = -Infinity;
-      const returnCandidates: ActiveEnemy[] = [];
+      const maxBladeRoad = Math.max(BLADE_MIN_APEX_DIST, worldRangePxToCenterlineRoad(range));
+      const maxFlankArc = Math.min(effectiveBlastRadius * 0.85, BLADE_MAX_FLANK_ARC);
 
-      // Guard against distant mid-road/ranged clusters outscoring imminent melee wall breachers
+      ensureBladeScratchCapacity(enemies.length);
+      bladeActiveEnemiesScratch.length = 0;
+      bladeOutIdxScratch.length = 0;
+      returnCandidatesScratch.length = 0;
+
+      // Guard against distant mid-road/ranged clusters outscoring imminent melee wall breachers,
+      // while precomputing per-enemy geometry, predicted return x, and threat score once in O(N).
+      let activeCount = 0;
+      let hasInRange = false;
       let hasImminentMelee = false;
       for (let i = 0; i < enemies.length; i++) {
         const e = enemies[i];
-        if (e === undefined || !e.alive || e.tbStaggerTimer > 0 || !isWithinTurretRange(e, range)) {
+        if (e === undefined || !e.alive || e.tbStaggerTimer > 0) {
           continue;
         }
-        const closeThreshold = getLiveEnemySpeed(e) >= 100 ? 220 : 140;
-        if (isEnemyImminentMelee(e, closeThreshold)) {
-          hasImminentMelee = true;
-          break;
+        let candFlag = 0;
+        if (isWithinTurretRange(e, range)) {
+          hasInRange = true;
+          candFlag = 1;
+          const closeThreshold = getLiveEnemySpeed(e) >= 100 ? 220 : 140;
+          if (isEnemyImminentMelee(e, closeThreshold)) {
+            hasImminentMelee = true;
+            candFlag = 3;
+          }
         }
+        bladeActiveEnemiesScratch[activeCount] = e;
+        bladeActiveXScratch[activeCount] = e.x;
+        bladeActiveYScratch[activeCount] = e.y;
+        bladeActiveIdScratch[activeCount] = e.id;
+        bladeActivePredXScratch[activeCount] = predictEnemyX(e, speedMult, fuse);
+        bladeActiveHitRScratch[activeCount] = sweepRadius + getBladeEnemyRadius(e);
+        bladeActiveAspectScratch[activeCount] = e.tidebringer !== undefined ? 1.0 : BLADE_LATERAL_ASPECT;
+        bladeActiveThreatScratch[activeCount] = enemyThreatScore(
+          e,
+          'ace',
+          mods,
+          nextShotIsOdd,
+          activeTetherBossId,
+        );
+        bladeActiveCandFlagsScratch[activeCount] = candFlag;
+        activeCount += 1;
+      }
+      if (!hasInRange) {
+        bladeActiveEnemiesScratch.length = 0;
+        return undefined;
       }
 
-      for (let i = 0; i < enemies.length; i++) {
-        const cand = enemies[i];
-        if (cand === undefined || !cand.alive || cand.tbStaggerTimer > 0 || !isWithinTurretRange(cand, range)) {
+      let bestBladeScore = -Infinity;
+      const reqFlag = hasImminentMelee ? 3 : 1;
+      for (let i = 0; i < activeCount; i++) {
+        if ((bladeActiveCandFlagsScratch[i]! & reqFlag) !== reqFlag) {
           continue;
         }
-        if (hasImminentMelee) {
-          const candCloseThreshold = getLiveEnemySpeed(cand) >= 100 ? 220 : 140;
-          if (!isEnemyImminentMelee(cand, candCloseThreshold)) {
-            continue;
-          }
-        }
-        const len = Math.hypot(cand.x, cand.y);
-        const cosA = len <= 1e-6 ? 1 : cand.x / len;
-        const sinA = len <= 1e-6 ? 0 : cand.y / len;
-        const maxBladeRoad = Math.max(BLADE_MIN_APEX_DIST, worldRangePxToCenterlineRoad(range));
+        const cx = bladeActiveXScratch[i]!;
+        const cy = bladeActiveYScratch[i]!;
+        const len = Math.hypot(cx, cy);
+        const cosA = len <= 1e-6 ? 1 : cx / len;
+        const sinA = len <= 1e-6 ? 0 : cy / len;
         const apexDist = clamp(len, BLADE_MIN_APEX_DIST, maxBladeRoad);
+        const apexDenom = Math.max(1, apexDist);
         const apexY = sinA * apexDist;
         const flankSign = Math.abs(apexY) > 10 ? (apexY > 0 ? -1 : 1) : 1;
-        const flankOffset = flankSign * Math.min(effectiveBlastRadius * 0.85, BLADE_MAX_FLANK_ARC);
+        const flankOffset = flankSign * maxFlankArc;
+        const flankDivDefault = flankOffset / BLADE_LATERAL_ASPECT;
 
-        lineScratch.length = 0;
-        returnCandidates.length = 0;
-        for (let j = 0; j < enemies.length; j++) {
-          const other = enemies[j];
-          if (other === undefined || !other.alive || other.tbStaggerTimer > 0) {
-            continue;
-          }
-          const hitR = sweepRadius + getBladeEnemyRadius(other);
-          const bladeAspect = other.tidebringer !== undefined ? 1.0 : BLADE_LATERAL_ASPECT;
-          const proj = other.x * cosA + other.y * sinA;
-          if (proj >= 0 && proj <= apexDist + hitR) {
-            const perp = Math.abs(-other.x * sinA + other.y * cosA);
+        bladeOutIdxScratch.length = 0;
+        returnCandidatesScratch.length = 0;
+        for (let j = 0; j < activeCount; j++) {
+          const ox = bladeActiveXScratch[j]!;
+          const oy = bladeActiveYScratch[j]!;
+          const hitR = bladeActiveHitRScratch[j]!;
+          const bladeAspect = bladeActiveAspectScratch[j]!;
+          const maxProj = apexDist + hitR;
+          const oySinA = oy * sinA;
+          const proj = ox * cosA + oySinA;
+          if (proj >= 0 && proj <= maxProj) {
+            const perp = Math.abs(-ox * sinA + oy * cosA);
             if (perp * bladeAspect <= hitR) {
-              lineScratch.push(other);
+              bladeOutIdxScratch.push(j);
             }
           }
-          const predX = predictEnemyX(other, speedMult, fuse);
-          const rProj = predX * cosA + other.y * sinA;
-          if (rProj >= 0 && rProj <= apexDist + hitR) {
-            const t = clamp(rProj / Math.max(1, apexDist), 0, 1);
-            const arcY = (flankOffset / bladeAspect) * 4 * t * (1 - t);
-            const signedPerp = -predX * sinA + other.y * cosA;
+          const predX = bladeActivePredXScratch[j]!;
+          const rProj = predX * cosA + oySinA;
+          if (rProj >= 0 && rProj <= maxProj) {
+            const t = clamp(rProj / apexDenom, 0, 1);
+            const arcY = (bladeAspect === 1.0 ? flankOffset : flankDivDefault) * 4 * t * (1 - t);
+            const signedPerp = -predX * sinA + oy * cosA;
             if (Math.abs(signedPerp - arcY) * bladeAspect <= hitR) {
-              returnCandidates.push(other);
+              returnCandidatesScratch.push(j);
             }
           }
         }
-        if (lineScratch.length > 1) {
-          lineScratch.sort((a, b) => a.x - b.x || a.id - b.id);
+        if (bladeOutIdxScratch.length > 1) {
+          bladeOutIdxScratch.sort(compareBladeIdxAscX);
         }
-        if (returnCandidates.length > 1) {
-          returnCandidates.sort((a, b) => b.x - a.x || a.id - b.id);
+        if (returnCandidatesScratch.length > 1) {
+          returnCandidatesScratch.sort(compareBladeIdxDescX);
         }
         let bladeScore = 0;
-        const maxOut = Math.min(effectivePierce, lineScratch.length);
+        const maxOut = Math.min(effectivePierce, bladeOutIdxScratch.length);
         for (let h = 0; h < maxOut; h++) {
-          const hit = lineScratch[h];
-          if (hit !== undefined) {
-            bladeScore += enemyThreatScore(hit, 'ace', mods, nextShotIsOdd, activeTetherBossId);
-          }
+          bladeScore += bladeActiveThreatScratch[bladeOutIdxScratch[h]!]!;
         }
-        const maxRet = Math.min(effectivePierce, returnCandidates.length);
+        const maxRet = Math.min(effectivePierce, returnCandidatesScratch.length);
         for (let h = 0; h < maxRet; h++) {
-          const hit = returnCandidates[h];
-          if (hit !== undefined) {
-            bladeScore += enemyThreatScore(hit, 'ace', mods, nextShotIsOdd, activeTetherBossId) * retMult;
-          }
+          bladeScore += bladeActiveThreatScratch[returnCandidatesScratch[h]!]! * retMult;
         }
         if (bladeScore > bestBladeScore) {
           bestBladeScore = bladeScore;
-          bestEnemy = cand;
+          bestEnemy = bladeActiveEnemiesScratch[i];
         }
       }
+      bladeActiveEnemiesScratch.length = 0;
+      bladeOutIdxScratch.length = 0;
+      returnCandidatesScratch.length = 0;
       if (bestEnemy === undefined) {
         return undefined;
       }
