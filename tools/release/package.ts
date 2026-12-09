@@ -23,6 +23,7 @@ import {
   compareCodePoint,
   computeInventoryManifestSha256,
   resolveOutDirSafe,
+  validateHtmlIdentityMeta,
   type ArtifactEntry,
 } from './repro.ts';
 import {
@@ -38,9 +39,16 @@ export const RELEASE_NOTES_FILENAME = 'RELEASE_NOTES.md';
 export const KNOWN_ISSUES_FILENAME = 'KNOWN_ISSUES.md';
 export const PLAYABLE_README_FILENAME = 'README.txt';
 
-const CHECKSUM_LINE_REGEX = /^([0-9a-f]{64})  (.+)$/;
+const CHECKSUM_LINE_REGEX = /^([0-9a-fA-F]{64})  (.+)$/;
 const SAFE_ARTIFACT_SLUG_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const WINDOWS_RESERVED_SLUG_REGEX = /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\s*(?:\.|$))/i;
+const CANONICAL_PACKAGE_METADATA_FILES = new Set<string>([
+  BUILD_INFO_FILENAME,
+  CHECKSUMS_FILENAME,
+  RELEASE_NOTES_FILENAME,
+  KNOWN_ISSUES_FILENAME,
+  PLAYABLE_README_FILENAME,
+]);
 const RESERVED_PACKAGE_METADATA_FILES = new Set<string>([
   BUILD_INFO_FILENAME.toLowerCase(),
   CHECKSUMS_FILENAME.toLowerCase(),
@@ -48,6 +56,15 @@ const RESERVED_PACKAGE_METADATA_FILES = new Set<string>([
   KNOWN_ISSUES_FILENAME.toLowerCase(),
   PLAYABLE_README_FILENAME.toLowerCase(),
 ]);
+
+export function isReservedPackageMetadataFile(relativePath: string): boolean {
+  const topSegment = relativePath.split('/', 1)[0]?.toLowerCase() ?? '';
+  return RESERVED_PACKAGE_METADATA_FILES.has(topSegment);
+}
+
+export function isCanonicalPackageMetadataFile(relativePath: string): boolean {
+  return !relativePath.includes('/') && CANONICAL_PACKAGE_METADATA_FILES.has(relativePath);
+}
 
 export interface BuildInfoToolchain {
   readonly node: string;
@@ -242,24 +259,59 @@ export function parseChecksumsFile(content: string): readonly ChecksumEntry[] {
   return entries;
 }
 
-export function verifyDirectoryChecksums(
+export interface ChecksumVerificationWithInventoryResult {
+  readonly result: ChecksumVerificationResult;
+  readonly actualFiles: readonly ArtifactEntry[] | null;
+}
+
+export function verifyDirectoryChecksumsWithInventory(
   packageDir: string,
   checksumsFileName = CHECKSUMS_FILENAME,
-): ChecksumVerificationResult {
-  const resolvedDir = resolve(packageDir);
-  const checksumPath = join(resolvedDir, checksumsFileName);
-  const errors: string[] = [];
-
-  if (!existsSync(checksumPath) || !statSync(checksumPath).isFile()) {
-    return {
+): ChecksumVerificationWithInventoryResult {
+  const emptyFail = (errorMsg: string): ChecksumVerificationWithInventoryResult => ({
+    result: {
       ok: false,
       expectedCount: 0,
       verifiedCount: 0,
       missing: [],
       extra: [],
       mismatches: [],
-      errors: [`Missing checksum manifest: ${checksumPath}`],
-    };
+      errors: [errorMsg],
+    },
+    actualFiles: null,
+  });
+
+  if (
+    checksumsFileName.length === 0 ||
+    checksumsFileName === '.' ||
+    checksumsFileName === '..' ||
+    checksumsFileName.includes('/') ||
+    checksumsFileName.includes('\\') ||
+    checksumsFileName.includes('\0')
+  ) {
+    return emptyFail(`Invalid checksum manifest filename: ${JSON.stringify(checksumsFileName)}`);
+  }
+
+  const resolvedDir = resolve(packageDir);
+  if (!existsSync(resolvedDir) || !statSync(resolvedDir).isDirectory()) {
+    return emptyFail(`Package directory does not exist or is not a directory: ${resolvedDir}`);
+  }
+  const realDir = realpathSync(resolvedDir);
+  const checksumPath = join(realDir, checksumsFileName);
+  const errors: string[] = [];
+
+  let checksumStat: ReturnType<typeof lstatSync>;
+  try {
+    checksumStat = lstatSync(checksumPath);
+  } catch {
+    return emptyFail(`Missing checksum manifest: ${checksumPath}`);
+  }
+  if (
+    checksumStat.isSymbolicLink() ||
+    !checksumStat.isFile() ||
+    !isInsideStrict(realDir, realpathSync(checksumPath))
+  ) {
+    return emptyFail(`Unsafe symlink or non-regular checksum manifest: ${checksumPath}`);
   }
 
   let expectedEntries: readonly ChecksumEntry[];
@@ -267,18 +319,16 @@ export function verifyDirectoryChecksums(
     expectedEntries = parseChecksumsFile(readFileSync(checksumPath, 'utf8'));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return {
-      ok: false,
-      expectedCount: 0,
-      verifiedCount: 0,
-      missing: [],
-      extra: [],
-      mismatches: [],
-      errors: [message],
-    };
+    return emptyFail(message);
   }
 
-  const actualInventory = collectDirectoryInventory(resolvedDir).filter(
+  const fullInventory = collectDirectoryInventory(realDir, {
+    computeGzip: false,
+    onUnsupportedEntry: (relativePath, kind) => {
+      errors.push(`Forbidden ${kind} entry in package directory: ${relativePath}`);
+    },
+  });
+  const actualInventory = fullInventory.filter(
     (entry) => entry.relativePath !== checksumsFileName,
   );
   const actualMap = new Map<string, ArtifactEntry>();
@@ -348,14 +398,24 @@ export function verifyDirectoryChecksums(
     verifiedCount === expectedEntries.length;
 
   return {
-    ok,
-    expectedCount: expectedEntries.length,
-    verifiedCount,
-    missing,
-    extra,
-    mismatches,
-    errors,
+    result: {
+      ok,
+      expectedCount: expectedEntries.length,
+      verifiedCount,
+      missing,
+      extra,
+      mismatches,
+      errors,
+    },
+    actualFiles: fullInventory,
   };
+}
+
+export function verifyDirectoryChecksums(
+  packageDir: string,
+  checksumsFileName = CHECKSUMS_FILENAME,
+): ChecksumVerificationResult {
+  return verifyDirectoryChecksumsWithInventory(packageDir, checksumsFileName).result;
 }
 
 export function renderPlayableReadme(
@@ -428,8 +488,8 @@ function isInsideStrict(parentDir: string, candidatePath: string): boolean {
 function assertWritableRegularFilePath(filePath: string): void {
   try {
     const st = lstatSync(filePath);
-    if (st.isSymbolicLink() || st.isDirectory()) {
-      throw new Error(`Refusing to overwrite symlink or directory: ${filePath}`);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`Refusing to overwrite symlink or non-regular file: ${filePath}`);
     }
   } catch (err) {
     if (err instanceof Error && err.message.startsWith('Refusing to overwrite')) {
@@ -492,13 +552,24 @@ export function assembleReleasePackage(
     );
   }
 
-  const distInventory = collectDirectoryInventory(resolvedDistDir);
+  const unsupportedDistEntries: string[] = [];
+  const distInventory = collectDirectoryInventory(resolvedDistDir, {
+    computeGzip: true,
+    onUnsupportedEntry: (relativePath, kind) => {
+      unsupportedDistEntries.push(`${kind}: ${relativePath}`);
+    },
+  });
+  if (unsupportedDistEntries.length > 0) {
+    throw new Error(
+      `Refusing to package dist containing symlinks or special files: ${unsupportedDistEntries.join(', ')}`,
+    );
+  }
   if (distInventory.length === 0) {
     throw new Error(`Built dist directory contains zero files: ${resolvedDistDir}`);
   }
   for (let i = 0; i < distInventory.length; i += 1) {
     const entry = distInventory[i]!;
-    if (RESERVED_PACKAGE_METADATA_FILES.has(entry.relativePath.toLowerCase())) {
+    if (isReservedPackageMetadataFile(entry.relativePath)) {
       throw new Error(
         `Built dist artifact "${entry.relativePath}" collides with reserved release metadata file`,
       );
@@ -555,6 +626,18 @@ export function assembleReleasePackage(
   assertWritableRegularFilePath(zipPath);
   assertWritableRegularFilePath(zipSha256Path);
 
+  // Verify built index.html identity metadata matches the resolved release identity before touching stageDir
+  const htmlIdentityErrors = validateHtmlIdentityMeta(resolvedDistDir, {
+    versionTag: identity.versionTag,
+    shortSha: identity.git.shortSha,
+    buildDateIso: identity.buildDateIso,
+  });
+  if (htmlIdentityErrors.length > 0) {
+    throw new Error(
+      `Refusing to package dist whose index.html identity metadata mismatches release identity:\n  - ${htmlIdentityErrors.join('\n  - ')}`,
+    );
+  }
+
   const buildInfo = createBuildInfoDocument({
     projectRoot: resolvedRoot,
     identity,
@@ -599,23 +682,28 @@ export function assembleReleasePackage(
   writeFileSync(join(stageDir, KNOWN_ISSUES_FILENAME), knownIssuesMd, 'utf8');
   writeFileSync(join(stageDir, PLAYABLE_README_FILENAME), readmeTxt, 'utf8');
 
-  // Generate CHECKSUMS.sha256 over all package files (excluding CHECKSUMS.sha256 itself)
-  const stagedWithoutChecksums = collectDirectoryInventory(stageDir);
-  const checksumEntries: ChecksumEntry[] = stagedWithoutChecksums.map((entry) => ({
-    relativePath: entry.relativePath,
-    sha256: entry.sha256,
-  }));
+  // Generate CHECKSUMS.sha256 over all package files (excluding CHECKSUMS.sha256 itself) without redundant gzip
+  const checksumEntries: ChecksumEntry[] = [
+    ...distInventory.map((entry) => ({
+      relativePath: entry.relativePath,
+      sha256: entry.sha256,
+    })),
+    { relativePath: BUILD_INFO_FILENAME, sha256: sha256Hex(buildInfoJson) },
+    { relativePath: RELEASE_NOTES_FILENAME, sha256: sha256Hex(releaseNotesMd) },
+    { relativePath: KNOWN_ISSUES_FILENAME, sha256: sha256Hex(knownIssuesMd) },
+    { relativePath: PLAYABLE_README_FILENAME, sha256: sha256Hex(readmeTxt) },
+  ].sort((a, b) => compareCodePoint(a.relativePath, b.relativePath));
   const checksumsText = formatChecksumsFile(checksumEntries);
   writeFileSync(join(stageDir, CHECKSUMS_FILENAME), checksumsText, 'utf8');
 
-  // Verify staged directory checksums immediately
-  const stageCheck = verifyDirectoryChecksums(stageDir);
-  if (!stageCheck.ok) {
+  // Verify staged directory checksums immediately (single read pass, no redundant gzip)
+  const { result: stageCheck, actualFiles: fullStageInventory } =
+    verifyDirectoryChecksumsWithInventory(stageDir);
+  if (!stageCheck.ok || fullStageInventory === null) {
     throw new Error(`Staged package checksum self-check failed: ${stageCheck.errors.join('; ')}`);
   }
 
   // Create deterministic ZIP with index.html at archive root (itch.io & local unzip ready)
-  const fullStageInventory = collectDirectoryInventory(stageDir);
   const zipInputs = fullStageInventory.map((entry) => ({
     path: entry.relativePath,
     data: readFileSync(join(stageDir, entry.relativePath)),

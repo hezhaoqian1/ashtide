@@ -17,9 +17,11 @@ import {
   auditBuiltHtml,
   collectDirectoryInventory,
   compareInventories,
+  extractBuiltHtmlMetaTags,
   formatReproReport,
   parseReproCliArgs,
   runCleanViteBuild,
+  validateHtmlIdentityMeta,
   verifyReproducibleBuild,
   type ArtifactEntry,
   type ReproVerificationReport,
@@ -654,6 +656,20 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         'assets/z.js',
         'index.html',
       ]);
+
+      // [DEF-03 & DEF-06] computeGzip: false skips gzip while preserving exact bytes/sha256, and onUnsupportedEntry reports symlinks
+      const seenUnsupported: string[] = [];
+      const invNoGzip = collectDirectoryInventory(dir, {
+        computeGzip: false,
+        onUnsupportedEntry: (relPath, kind) => {
+          seenUnsupported.push(`${kind}:${relPath}`);
+        },
+      });
+      expect(invNoGzip.map((e) => ({ p: e.relativePath, b: e.bytes, s: e.sha256 }))).toEqual(
+        invWithLinks.map((e) => ({ p: e.relativePath, b: e.bytes, s: e.sha256 })),
+      );
+      expect(invNoGzip.every((e) => e.gzipBytes === 0)).toBe(true);
+      expect(seenUnsupported).toContain('symlink:assets/nested/loop-link');
     });
   });
 
@@ -898,6 +914,111 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(auditBuiltHtml(distDir).some((e) => e.includes('escapes dist directory via symlink'))).toBe(
         true,
       );
+
+      // 9h. [DEF-09] Inline <script> audit must respect word boundaries (no false positives on getFrom/reimport)
+      //     and remain linear-time (no O(N^2) ReDoS backtracking on long whitespace after "import")
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          `<script>const a = getFrom("/assets/bg.png"); const b = reimport("/src/main.ts"); const c = from("/assets/c.js");</script>`,
+          `<script>import${' '.repeat(40_000)};</script>`,
+          '<script type="module" src="./assets/index-abc.js"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      const t0 = performance.now();
+      const inlineBoundaryErrors = auditBuiltHtml(distDir);
+      const elapsedMs = performance.now() - t0;
+      expect(inlineBoundaryErrors).toEqual([]);
+      expect(elapsedMs).toBeLessThan(150);
+
+      // 9i. [DEF-04] extractBuiltHtmlMetaTags & validateHtmlIdentityMeta decode entities (single-pass), ignore spoofed script/title metas, flag duplicate conflicts, and handle HTML5 abrupt/bang comment closers
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<title><meta name="ashtide-version" content="spoof-in-title" /><script src="/assets/in-title.js"></script></title>',
+          '<meta name="ashtide-version" content="v0.1.0+a&amp;b&quot;c&#39;d&lt;e&gt;&amp;quot;" />',
+          '<meta name="ashtide-commit" content="00d4db5" />',
+          '<meta name="ashtide-build-epoch" content="2026-12-07T00:00:00.000Z" />',
+          `<script>const s = '<meta name="ashtide-version" content="spoof">';</script>`,
+          '<script type="module" src="./assets/index-abc.js"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(auditBuiltHtml(distDir)).toEqual([]);
+      expect(extractBuiltHtmlMetaTags(distDir)).toEqual({
+        version: `v0.1.0+a&b"c'd<e>&quot;`,
+        commit: '00d4db5',
+        buildEpoch: '2026-12-07T00:00:00.000Z',
+        conflicts: [],
+      });
+      expect(
+        validateHtmlIdentityMeta(distDir, {
+          versionTag: `v0.1.0+a&b"c'd<e>&quot;`,
+          shortSha: '00d4db5',
+          buildDateIso: '2026-12-07T00:00:00.000Z',
+        }),
+      ).toEqual([]);
+      expect(
+        validateHtmlIdentityMeta(distDir, {
+          versionTag: `v0.1.0+a&b"c'd<e>&quot;`,
+          shortSha: 'fffffff',
+          buildDateIso: '2026-12-07T00:00:00.000Z',
+        }).some((e) => e.includes('ashtide-commit')),
+      ).toBe(true);
+
+      // HTML5 abrupt/bang comment closers (<!-->, <!--->, --!>) must NOT hide subsequent scripts or conflicting metas
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<meta name="ashtide-commit" content="00d4db5" />',
+          '<meta name="ashtide-build-epoch" content="2026-12-07T00:00:00.000Z" />',
+          '<!--><script type="module" src="/assets/abrupt-leak.js"></script><!-- -->',
+          '<!-- bang --!><meta name="ashtide-version" content="v9.9.9" /><!-- -->',
+          '<script type="module" src="./assets/index-abc.js"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(
+        auditBuiltHtml(distDir).some((e) => e.includes('/assets/abrupt-leak.js')),
+      ).toBe(true);
+      expect(
+        validateHtmlIdentityMeta(distDir, {
+          versionTag: 'v0.1.0+00d4db5',
+          shortSha: '00d4db5',
+          buildDateIso: '2026-12-07T00:00:00.000Z',
+        }).some((e) => e.includes('Conflicting duplicate')),
+      ).toBe(true);
+
+      // Conflicting duplicate meta tags reported
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<meta name="ashtide-version" content="v9.9.9" />',
+          '<meta name="ashtide-commit" content="00d4db5" />',
+          '<meta name="ashtide-build-epoch" content="2026-12-07T00:00:00.000Z" />',
+          '<script type="module" src="./assets/index-abc.js"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(
+        validateHtmlIdentityMeta(distDir, {
+          versionTag: 'v9.9.9',
+          shortSha: '00d4db5',
+          buildDateIso: '2026-12-07T00:00:00.000Z',
+        }).some((e) => e.includes('Conflicting duplicate')),
+      ).toBe(true);
     });
   });
 

@@ -126,7 +126,25 @@ declare module 'node:http' {
   export interface IncomingMessage {
     readonly method?: string;
     readonly url?: string;
+    readonly statusCode?: number;
     readonly headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+    on(event: 'data', listener: (chunk: Uint8Array | string) => void): this;
+    once(event: 'end', listener: () => void): this;
+    once(event: 'error', listener: (err: Error) => void): this;
+  }
+
+  export interface ClientRequest {
+    once(event: 'error', listener: (err: Error) => void): this;
+    end(): this;
+  }
+
+  export interface RequestOptions {
+    readonly host?: string;
+    readonly hostname?: string;
+    readonly port?: number;
+    readonly method?: string;
+    readonly path?: string;
+    readonly headers?: Readonly<Record<string, string | number>>;
   }
 
   export interface ServerResponse {
@@ -145,6 +163,11 @@ declare module 'node:http' {
   export function createServer(
     requestListener: (req: IncomingMessage, res: ServerResponse) => void,
   ): HttpServer;
+
+  export function request(
+    options: RequestOptions,
+    callback?: (res: IncomingMessage) => void,
+  ): ClientRequest;
 }
 
 declare module 'node:os' {

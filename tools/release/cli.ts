@@ -200,15 +200,39 @@ export async function runReleasePipeline(
   const buildEnv: Record<string, string | undefined> | undefined =
     args.tag !== undefined ? { ASHTIDE_RELEASE_TAG: args.tag } : undefined;
 
+  const buildGateName = args.noRepro ? 'build' : 'reproducible-build';
   const buildStarted = performance.now();
-  const reproReport = verifyReproducibleBuild(resolvedRoot, {
-    runs: args.noRepro ? 1 : 2,
-    ...(args.distDir !== undefined ? { outDir: args.distDir } : {}),
-    ...(buildEnv !== undefined ? { env: buildEnv } : {}),
-  });
+  let reproReport: ReproVerificationReport;
+  try {
+    reproReport = verifyReproducibleBuild(resolvedRoot, {
+      runs: args.noRepro ? 1 : 2,
+      ...(args.distDir !== undefined ? { outDir: args.distDir } : {}),
+      ...(buildEnv !== undefined ? { env: buildEnv } : {}),
+    });
+  } catch (err) {
+    const buildDuration = Math.max(0, Math.round(performance.now() - buildStarted));
+    const message = err instanceof Error ? err.message : String(err);
+    gates.push({
+      name: buildGateName,
+      ok: false,
+      skipped: false,
+      durationMs: buildDuration,
+      detail: message,
+    });
+    errors.push(`Build verification failed: ${message}`);
+    return {
+      ok: false,
+      projectRoot: resolvedRoot,
+      gates,
+      reproReport: null,
+      packageResult: null,
+      smokeReport: null,
+      errors,
+    };
+  }
   const buildDuration = Math.max(0, Math.round(performance.now() - buildStarted));
   gates.push({
-    name: args.noRepro ? 'build' : 'reproducible-build',
+    name: buildGateName,
     ok: reproReport.ok,
     skipped: false,
     durationMs: buildDuration,

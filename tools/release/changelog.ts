@@ -11,7 +11,7 @@ import {
   type BuildIdentity,
 } from './version.ts';
 
-const SAFE_GIT_REF_REGEX = /^[A-Za-z0-9._/@^~-]+$/;
+const SAFE_GIT_REF_REGEX = /^[A-Za-z0-9._/+@^~-]+$/;
 const CONVENTIONAL_HEADER_REGEX = /^([a-zA-Z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$/;
 const DEFAULT_MAX_COMMITS = 60;
 
@@ -224,7 +224,8 @@ export function readGitCommits(
   options: ReadGitCommitsOptions = {},
 ): GitCommitRangeResult {
   const resolvedRoot = resolve(projectRoot);
-  const toRef = options.toRef !== undefined ? validateGitRef(options.toRef, 'to') : 'HEAD';
+  const explicitTo = options.toRef !== undefined;
+  const toRef = explicitTo ? validateGitRef(options.toRef!, 'to') : 'HEAD';
   const explicitFrom =
     options.fromRef !== undefined ? validateGitRef(options.fromRef, 'from') : null;
   const maxCommits = options.maxCommits ?? DEFAULT_MAX_COMMITS;
@@ -252,6 +253,9 @@ export function readGitCommits(
 
   const headExists = runIsolatedGit(resolvedRoot, ['rev-parse', '--verify', `${toRef}^{commit}`], gitEnv);
   if (headExists === null) {
+    if (explicitTo) {
+      throw new Error(`Failed to resolve git to-ref "${toRef}" in ${resolvedRoot}`);
+    }
     return {
       available: false,
       fromRef: explicitFrom,

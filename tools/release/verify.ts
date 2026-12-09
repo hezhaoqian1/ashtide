@@ -18,13 +18,15 @@ import { fileURLToPath } from 'node:url';
 import {
   BUILD_INFO_FILENAME,
   CHECKSUMS_FILENAME,
-  verifyDirectoryChecksums,
+  isCanonicalPackageMetadataFile,
+  verifyDirectoryChecksumsWithInventory,
   type BuildInfoDocument,
 } from './package.ts';
 import {
   auditBuiltHtml,
   compareCodePoint,
   computeInventoryManifestSha256,
+  validateHtmlIdentityMeta,
   type ArtifactEntry,
 } from './repro.ts';
 import { extractZipSafe } from './zip.ts';
@@ -32,9 +34,53 @@ import { extractZipSafe } from './zip.ts';
 export const DEFAULT_VERIFY_PORT = 16819;
 export const DEFAULT_VERIFY_SUBPATH = '/ashtide-playtest/';
 
-const DEVTOOLS_PORT_REGEX =
-  /DevTools listening on ws:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)\//;
+const DEVTOOLS_ENDPOINT_REGEX =
+  /DevTools listening on ws:\/\/(127\.0\.0\.1|localhost|\[::1\]):(\d+)\//;
+const MAX_CHROME_STDERR_CHARS = 16_384;
 const SAFE_SUBPATH_REGEX = /^\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\/$/;
+
+export interface DevToolsEndpoint {
+  readonly host: string;
+  readonly port: number;
+}
+
+export function parseDevToolsEndpoint(stderrText: string): DevToolsEndpoint | null {
+  const match = DEVTOOLS_ENDPOINT_REGEX.exec(stderrText);
+  if (match === null || match[1] === undefined || match[2] === undefined) {
+    return null;
+  }
+  const port = Number(match[2]);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    return null;
+  }
+  return { host: match[1], port };
+}
+
+export function isExpectedJsBundleUrl(url: string, expectedAssetPrefix: string): boolean {
+  if (!url.startsWith(expectedAssetPrefix)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(url);
+    const lowerPath = parsed.pathname.toLowerCase();
+    return lowerPath.endsWith('.js') || lowerPath.endsWith('.mjs');
+  } catch {
+    return false;
+  }
+}
+
+export function isLeakedSameOriginSubpathRequest(
+  reqUrl: string,
+  routeOrigin: string,
+  expectedRoutePrefix: string,
+): boolean {
+  try {
+    const parsed = new URL(reqUrl);
+    return parsed.origin === routeOrigin && !reqUrl.startsWith(expectedRoutePrefix);
+  } catch {
+    return false;
+  }
+}
 
 const MIME_TYPES: Readonly<Record<string, string>> = {
   '.html': 'text/html; charset=utf-8',
@@ -251,7 +297,11 @@ export async function startStaticReleaseServer(
           'content-type': 'text/plain; charset=utf-8',
           connection: 'close',
         });
-        res.end(`HTTP ${resolved.status}`);
+        if (method === 'HEAD') {
+          res.end();
+        } else {
+          res.end(`HTTP ${resolved.status}`);
+        }
         return;
       }
 
@@ -554,14 +604,29 @@ class MinimalCdpClient {
   }
 }
 
-async function waitForDevToolsWsUrl(debugPort: number, timeoutMs: number): Promise<string> {
+async function waitForDevToolsWsUrl(
+  endpoint: DevToolsEndpoint,
+  timeoutMs: number,
+  isProcessExited?: () => boolean,
+): Promise<string> {
   const deadline = Date.now() + timeoutMs;
-  const listUrl = `http://127.0.0.1:${debugPort}/json/list`;
+  const listUrl = `http://${endpoint.host}:${endpoint.port}/json/list`;
   let lastErr = 'no page target';
 
   while (Date.now() < deadline) {
+    if (isProcessExited?.() === true) {
+      throw new Error(
+        `Chrome exited before DevTools page target became ready on ${endpoint.host}:${endpoint.port}`,
+      );
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      break;
+    }
     try {
-      const res = await fetch(listUrl, { signal: AbortSignal.timeout(2_000) });
+      const res = await fetch(listUrl, {
+        signal: AbortSignal.timeout(Math.max(100, Math.min(2_000, remaining))),
+      });
       if (res.ok) {
         const targets = (await res.json()) as unknown;
         if (Array.isArray(targets)) {
@@ -585,10 +650,15 @@ async function waitForDevToolsWsUrl(debugPort: number, timeoutMs: number): Promi
     } catch (err) {
       lastErr = err instanceof Error ? err.message : String(err);
     }
-    await new Promise<void>((r) => setTimeout(r, 100));
+    const sleepMs = Math.min(100, Math.max(0, deadline - Date.now()));
+    if (sleepMs > 0) {
+      await new Promise<void>((r) => setTimeout(r, sleepMs));
+    }
   }
 
-  throw new Error(`Timed out waiting for Chrome DevTools page target on port ${debugPort}: ${lastErr}`);
+  throw new Error(
+    `Timed out waiting for Chrome DevTools page target on ${endpoint.host}:${endpoint.port}: ${lastErr}`,
+  );
 }
 
 async function runSingleBrowserRouteCheck(params: {
@@ -619,14 +689,23 @@ async function runSingleBrowserRouteCheck(params: {
     },
   );
 
+  const routeDeadline = Date.now() + params.timeoutMs;
+  const remainingMs = (stage: string): number => {
+    const left = routeDeadline - Date.now();
+    if (left <= 0) {
+      throw new Error(`Timed out (${params.timeoutMs}ms) during browser verification stage: ${stage}`);
+    }
+    return left;
+  };
+
   const decoder = new TextDecoder('utf-8');
   let stderrText = '';
-  const debugPortPromise = new Promise<number>((resolvePort, rejectPort) => {
+  const debugEndpointPromise = new Promise<DevToolsEndpoint>((resolveEndpoint, rejectEndpoint) => {
     let settled = false;
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
-        rejectPort(new Error(`Timed out waiting for Chrome DevTools port. stderr=${stderrText}`));
+        rejectEndpoint(new Error(`Timed out waiting for Chrome DevTools port. stderr=${stderrText}`));
       }
     }, params.timeoutMs);
 
@@ -634,12 +713,15 @@ async function runSingleBrowserRouteCheck(params: {
       if (settled) {
         return;
       }
-      stderrText += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
-      const match = DEVTOOLS_PORT_REGEX.exec(stderrText);
-      if (match !== null && match[1] !== undefined) {
+      const chunkText = typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+      if (stderrText.length < MAX_CHROME_STDERR_CHARS) {
+        stderrText += chunkText.slice(0, MAX_CHROME_STDERR_CHARS - stderrText.length);
+      }
+      const endpoint = parseDevToolsEndpoint(stderrText);
+      if (endpoint !== null) {
         settled = true;
         clearTimeout(timer);
-        resolvePort(Number(match[1]));
+        resolveEndpoint(endpoint);
       }
     });
 
@@ -647,7 +729,7 @@ async function runSingleBrowserRouteCheck(params: {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
-        rejectPort(new Error(`Chrome exited early (code ${String(code)}): ${stderrText}`));
+        rejectEndpoint(new Error(`Chrome exited early (code ${String(code)}): ${stderrText}`));
       }
     });
 
@@ -655,7 +737,7 @@ async function runSingleBrowserRouteCheck(params: {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
-        rejectPort(err);
+        rejectEndpoint(err);
       }
     });
   });
@@ -668,13 +750,21 @@ async function runSingleBrowserRouteCheck(params: {
   const routeErrors: string[] = [];
 
   try {
-    const debugPort = await debugPortPromise;
-    const wsUrl = await waitForDevToolsWsUrl(debugPort, params.timeoutMs);
-    await cdp.connect(wsUrl, params.timeoutMs);
-    await cdp.send('Page.enable');
-    await cdp.send('Runtime.enable');
-    await cdp.send('Network.enable');
-    await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+    const debugEndpoint = await debugEndpointPromise;
+    const wsUrl = await waitForDevToolsWsUrl(
+      debugEndpoint,
+      remainingMs('waitForDevToolsWsUrl'),
+      () => chrome.exitCode !== null || chrome.signalCode !== null,
+    );
+    await cdp.connect(wsUrl, remainingMs('cdp.connect'));
+    await cdp.send('Page.enable', undefined, remainingMs('Page.enable'));
+    await cdp.send('Runtime.enable', undefined, remainingMs('Runtime.enable'));
+    await cdp.send('Network.enable', undefined, remainingMs('Network.enable'));
+    await cdp.send(
+      'Network.setCacheDisabled',
+      { cacheDisabled: true },
+      remainingMs('Network.setCacheDisabled'),
+    );
 
     cdp.on('Runtime.consoleAPICalled', (ev) => {
       if (ev['type'] === 'error') {
@@ -698,7 +788,8 @@ async function runSingleBrowserRouteCheck(params: {
       failedRequests.push(`loadingFailed: ${errText}`);
     });
 
-    await cdp.send('Page.navigate', { url: params.url });
+    const navRes = await cdp.send('Page.navigate', { url: params.url }, remainingMs('Page.navigate'));
+    const navErrorText = typeof navRes['errorText'] === 'string' ? navRes['errorText'] : '';
 
     interface DomProbeResult {
       readonly canvasReady: boolean;
@@ -720,52 +811,62 @@ async function runSingleBrowserRouteCheck(params: {
       runtimeBuildLocked: false,
     };
 
-    const deadline = Date.now() + params.timeoutMs;
-    while (Date.now() < deadline) {
-      try {
-        probe = await cdp.evaluate<DomProbeResult>(`(() => {
-          const canvas = document.querySelector('#app canvas');
-          const metaTags = {};
-          for (const el of document.querySelectorAll('meta[name^="ashtide-"]')) {
-            const name = el.getAttribute('name');
-            if (name) metaTags[name] = el.getAttribute('content') ?? '';
+    if (navErrorText.length > 0) {
+      failedRequests.push(`navigationFailed: ${navErrorText}`);
+    } else {
+      while (Date.now() < routeDeadline) {
+        const evalTimeout = Math.max(100, routeDeadline - Date.now());
+        try {
+          probe = await cdp.evaluate<DomProbeResult>(
+            `(() => {
+            const canvas = document.querySelector('#app canvas');
+            const metaTags = {};
+            for (const el of document.querySelectorAll('meta[name^="ashtide-"]')) {
+              const name = el.getAttribute('name');
+              if (name) metaTags[name] = el.getAttribute('content') ?? '';
+            }
+            const rb = window.__ASHTIDE_BUILD__ ?? null;
+            const desc = Object.getOwnPropertyDescriptor(window, '__ASHTIDE_BUILD__');
+            return {
+              canvasReady: Boolean(canvas && canvas.width > 0 && canvas.height > 0),
+              canvasWidth: canvas ? canvas.width : 0,
+              canvasHeight: canvas ? canvas.height : 0,
+              metaTags,
+              runtimeBuild: rb && typeof rb === 'object' ? { ...rb } : null,
+              runtimeBuildFrozen: Boolean(rb && Object.isFrozen(rb)),
+              runtimeBuildLocked: Boolean(desc && desc.writable === false && desc.configurable === false),
+            };
+          })()`,
+            evalTimeout,
+          );
+          if (probe.canvasReady) {
+            break;
           }
-          const rb = window.__ASHTIDE_BUILD__ ?? null;
-          const desc = Object.getOwnPropertyDescriptor(window, '__ASHTIDE_BUILD__');
-          return {
-            canvasReady: Boolean(canvas && canvas.width > 0 && canvas.height > 0),
-            canvasWidth: canvas ? canvas.width : 0,
-            canvasHeight: canvas ? canvas.height : 0,
-            metaTags,
-            runtimeBuild: rb && typeof rb === 'object' ? { ...rb } : null,
-            runtimeBuildFrozen: Boolean(rb && Object.isFrozen(rb)),
-            runtimeBuildLocked: Boolean(desc && desc.writable === false && desc.configurable === false),
-          };
-        })()`);
-        if (probe.canvasReady) {
-          break;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!/Execution context was destroyed|Cannot find context/i.test(msg)) {
+            throw err;
+          }
         }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (!/Execution context was destroyed|Cannot find context/i.test(msg)) {
-          throw err;
+        const sleepMs = Math.min(100, Math.max(0, routeDeadline - Date.now()));
+        if (sleepMs > 0) {
+          await new Promise<void>((r) => setTimeout(r, sleepMs));
         }
       }
-      await new Promise<void>((r) => setTimeout(r, 100));
+
+      // Settle briefly to catch deferred exceptions or late failed requests
+      await new Promise<void>((r) => setTimeout(r, 400));
     }
 
-    // Settle briefly to catch deferred exceptions or late failed requests
-    await new Promise<void>((r) => setTimeout(r, 400));
-
     const jsLoadedFromExpectedPrefix = loadedUrls.some(
-      (u) => u.status === 200 && u.url.startsWith(params.expectedAssetPrefix) && u.url.endsWith('.js'),
+      (u) => u.status === 200 && isExpectedJsBundleUrl(u.url, params.expectedAssetPrefix),
     );
 
     if (params.label === 'subpath' && params.expectedRoutePrefix !== undefined) {
       const routeOrigin = new URL(params.url).origin;
       for (let i = 0; i < loadedUrls.length; i += 1) {
         const reqUrl = loadedUrls[i]!.url;
-        if (reqUrl.startsWith(routeOrigin) && !reqUrl.startsWith(params.expectedRoutePrefix)) {
+        if (isLeakedSameOriginSubpathRequest(reqUrl, routeOrigin, params.expectedRoutePrefix)) {
           routeErrors.push(
             `${params.label}: leaked same-origin request outside subpath "${params.expectedRoutePrefix}": ${reqUrl}`,
           );
@@ -872,6 +973,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 function validateBuildInfoAgainstDir(
   packageDir: string,
   errors: string[],
+  actualInventory: readonly ArtifactEntry[] | null,
 ): BuildInfoDocument | null {
   const realPkgDir = realpathSync(resolve(packageDir));
   const buildInfoPath = join(realPkgDir, BUILD_INFO_FILENAME);
@@ -973,8 +1075,22 @@ function validateBuildInfoAgainstDir(
     return null;
   }
 
+  const actualByExactPath = new Map<string, ArtifactEntry>();
+  const actualByLowerPath = new Map<string, ArtifactEntry>();
+  if (actualInventory !== null) {
+    for (let i = 0; i < actualInventory.length; i += 1) {
+      const entry = actualInventory[i]!;
+      actualByExactPath.set(entry.relativePath, entry);
+      const lowerKey = entry.relativePath.toLowerCase();
+      if (!actualByLowerPath.has(lowerKey)) {
+        actualByLowerPath.set(lowerKey, entry);
+      }
+    }
+  }
+
   const verifiedInventory: ArtifactEntry[] = [];
   const seenPaths = new Set<string>();
+  const seenExactPaths = new Set<string>();
   let computedTotalBytes = 0;
 
   for (let i = 0; i < rawFiles.length; i += 1) {
@@ -1009,6 +1125,7 @@ function validateBuildInfoAgainstDir(
       continue;
     }
     seenPaths.add(foldKey);
+    seenExactPaths.add(filePath);
 
     if (typeof fileBytes !== 'number' || !Number.isSafeInteger(fileBytes) || fileBytes < 0) {
       errors.push(`${BUILD_INFO_FILENAME} files[${i}] (${filePath}) has invalid bytes value`);
@@ -1021,32 +1138,54 @@ function validateBuildInfoAgainstDir(
       continue;
     }
 
-    const targetPath = resolve(realPkgDir, filePath);
-    if (!isInsideStrict(realPkgDir, targetPath)) {
-      errors.push(`${BUILD_INFO_FILENAME} file path escapes package dir: ${filePath}`);
-      continue;
-    }
-    let targetStat: ReturnType<typeof lstatSync>;
-    try {
-      targetStat = lstatSync(targetPath);
-    } catch {
-      errors.push(`${BUILD_INFO_FILENAME} references missing file: ${filePath}`);
-      continue;
-    }
-    if (
-      targetStat.isSymbolicLink() ||
-      !targetStat.isFile() ||
-      !isInsideStrict(realPkgDir, realpathSync(targetPath))
-    ) {
-      errors.push(`${BUILD_INFO_FILENAME} references symlink or non-regular file: ${filePath}`);
-      continue;
+    let actualByteLength: number;
+    let actualSha: string;
+    if (actualInventory !== null) {
+      const cached = actualByExactPath.get(filePath);
+      if (cached !== undefined) {
+        actualByteLength = cached.bytes;
+        actualSha = cached.sha256;
+      } else {
+        const caseMatch = actualByLowerPath.get(foldKey);
+        if (caseMatch !== undefined) {
+          errors.push(
+            `${BUILD_INFO_FILENAME} file path case mismatch: listed "${filePath}", actual "${caseMatch.relativePath}"`,
+          );
+        } else {
+          errors.push(`${BUILD_INFO_FILENAME} references missing file: ${filePath}`);
+        }
+        continue;
+      }
+    } else {
+      const targetPath = resolve(realPkgDir, filePath);
+      if (!isInsideStrict(realPkgDir, targetPath)) {
+        errors.push(`${BUILD_INFO_FILENAME} file path escapes package dir: ${filePath}`);
+        continue;
+      }
+      let targetStat: ReturnType<typeof lstatSync>;
+      try {
+        targetStat = lstatSync(targetPath);
+      } catch {
+        errors.push(`${BUILD_INFO_FILENAME} references missing file: ${filePath}`);
+        continue;
+      }
+      if (
+        targetStat.isSymbolicLink() ||
+        !targetStat.isFile() ||
+        !isInsideStrict(realPkgDir, realpathSync(targetPath))
+      ) {
+        errors.push(`${BUILD_INFO_FILENAME} references symlink or non-regular file: ${filePath}`);
+        continue;
+      }
+
+      const bytes = readFileSync(targetPath);
+      actualByteLength = bytes.byteLength;
+      actualSha = createHash('sha256').update(bytes).digest('hex');
     }
 
-    const bytes = readFileSync(targetPath);
-    const actualSha = createHash('sha256').update(bytes).digest('hex');
-    if (bytes.byteLength !== fileBytes) {
+    if (actualByteLength !== fileBytes) {
       errors.push(
-        `${BUILD_INFO_FILENAME} byte size mismatch on ${filePath}: expected ${fileBytes}, got ${bytes.byteLength}`,
+        `${BUILD_INFO_FILENAME} byte size mismatch on ${filePath}: expected ${fileBytes}, got ${actualByteLength}`,
       );
     }
     if (actualSha !== fileSha) {
@@ -1055,16 +1194,32 @@ function validateBuildInfoAgainstDir(
       );
     }
 
-    computedTotalBytes += bytes.byteLength;
+    computedTotalBytes += actualByteLength;
     verifiedInventory.push({
       relativePath: filePath,
-      bytes: bytes.byteLength,
+      bytes: actualByteLength,
       gzipBytes: 0,
       sha256: actualSha,
     });
   }
 
   if (structuralValid) {
+    if (!seenExactPaths.has('index.html')) {
+      errors.push(`${BUILD_INFO_FILENAME} files array is missing required "index.html"`);
+    }
+    if (actualInventory !== null) {
+      for (let i = 0; i < actualInventory.length; i += 1) {
+        const entry = actualInventory[i]!;
+        if (isCanonicalPackageMetadataFile(entry.relativePath)) {
+          continue;
+        }
+        if (!seenExactPaths.has(entry.relativePath)) {
+          errors.push(
+            `${BUILD_INFO_FILENAME} omits dist artifact present in package directory: ${entry.relativePath}`,
+          );
+        }
+      }
+    }
     if (computedTotalBytes !== parsed['distTotalBytes']) {
       errors.push(
         `${BUILD_INFO_FILENAME} distTotalBytes mismatch: expected ${String(parsed['distTotalBytes'])}, got ${computedTotalBytes}`,
@@ -1123,7 +1278,7 @@ export async function verifyReleaseArtifact(
           errors.push(`Refusing symlink or non-regular ZIP sidecar checksum: ${sidecarPath}`);
         } else {
           const sidecarText = readFileSync(sidecarPath, 'utf8').trim();
-          const match = /^([0-9a-f]{64})  (.+)$/.exec(sidecarText);
+          const match = /^([0-9a-fA-F]{64})  (.+)$/.exec(sidecarText);
           if (match === null || match[1] === undefined || match[2] === undefined) {
             zipSha256Verified = false;
             errors.push(`Invalid ZIP sidecar checksum format: ${sidecarPath}`);
@@ -1158,17 +1313,30 @@ export async function verifyReleaseArtifact(
       targetDir = sourcePath;
     }
 
-    const checksumResult = verifyDirectoryChecksums(targetDir, CHECKSUMS_FILENAME);
+    const { result: checksumResult, actualFiles } = verifyDirectoryChecksumsWithInventory(
+      targetDir,
+      CHECKSUMS_FILENAME,
+    );
     if (!checksumResult.ok) {
       for (let i = 0; i < checksumResult.errors.length; i += 1) {
         errors.push(`Checksum: ${checksumResult.errors[i]!}`);
       }
     }
 
-    const buildInfo = validateBuildInfoAgainstDir(targetDir, errors);
+    const buildInfo = validateBuildInfoAgainstDir(targetDir, errors, actualFiles);
     const htmlAuditErrors = auditBuiltHtml(targetDir);
     for (let i = 0; i < htmlAuditErrors.length; i += 1) {
       errors.push(`HTML audit: ${htmlAuditErrors[i]!}`);
+    }
+    if (buildInfo !== null) {
+      const htmlIdentityErrors = validateHtmlIdentityMeta(targetDir, {
+        versionTag: buildInfo.versionTag,
+        shortSha: buildInfo.git.shortSha,
+        buildDateIso: buildInfo.buildDateIso,
+      });
+      for (let i = 0; i < htmlIdentityErrors.length; i += 1) {
+        errors.push(`HTML identity: ${htmlIdentityErrors[i]!}`);
+      }
     }
 
     const browserRoutes: BrowserRouteCheckResult[] = [];

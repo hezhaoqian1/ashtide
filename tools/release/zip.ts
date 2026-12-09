@@ -108,9 +108,31 @@ export function epochSecToDosDateTimeUtc(epochSec: number): {
   return { dosTime, dosDate };
 }
 
+function hasUnpairedSurrogate(str: string): boolean {
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= str.length) {
+        return true;
+      }
+      const next = str.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) {
+        return true;
+      }
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function normalizeZipEntryPath(rawPath: string): string {
   if (typeof rawPath !== 'string' || rawPath.length === 0) {
     throw new Error('ZIP entry path must be a non-empty string');
+  }
+  if (hasUnpairedSurrogate(rawPath)) {
+    throw new Error(`ZIP entry path contains unpaired UTF-16 surrogate: ${JSON.stringify(rawPath)}`);
   }
   if (rawPath.includes('\0') || /[\x00-\x1f\x7f]/.test(rawPath)) {
     throw new Error(`ZIP entry path contains control characters: ${JSON.stringify(rawPath)}`);
@@ -453,8 +475,68 @@ export function readZipEntries(
     // Validate & skip explicit directory entries from external archives
     if (rawName.endsWith('/')) {
       const safeDirPath = normalizeZipEntryPath(rawName.slice(0, -1));
-      if (uncompressedSize !== 0 || compressedSize !== 0) {
+      if (uncompressedSize !== 0) {
         throw new Error(`Invalid non-empty directory entry inside ZIP archive: "${rawName}"`);
+      }
+      if (method !== ZIP_METHOD_STORE && method !== ZIP_METHOD_DEFLATE) {
+        throw new Error(`Unsupported ZIP compression method ${method} for directory "${rawName}"`);
+      }
+      if (expectedCrc !== 0) {
+        throw new Error(`Invalid CRC-32 on directory entry inside ZIP archive: "${rawName}"`);
+      }
+      if (localOffset + 30 > cdOffset) {
+        throw new Error(`Corrupt ZIP archive: Local File Header out of bounds for directory "${rawName}"`);
+      }
+      if (view.getUint32(localOffset, true) !== SIG_LOCAL_FILE_HEADER) {
+        throw new Error(`Corrupt ZIP archive: bad Local File Header signature for directory "${rawName}"`);
+      }
+      const localFlags = view.getUint16(localOffset + 6, true);
+      const localMethod = view.getUint16(localOffset + 8, true);
+      const localCrc = view.getUint32(localOffset + 14, true);
+      const localCompSize = view.getUint32(localOffset + 18, true);
+      const localUncompSize = view.getUint32(localOffset + 22, true);
+      const localNameLen = view.getUint16(localOffset + 26, true);
+      const localExtraLen = view.getUint16(localOffset + 28, true);
+      const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+      const dataEnd = dataStart + compressedSize;
+      if (dataEnd > cdOffset) {
+        throw new Error(`Corrupt ZIP archive: directory payload out of bounds for "${rawName}"`);
+      }
+      let localName: string;
+      try {
+        localName = TEXT_DECODER.decode(
+          archiveBytes.subarray(localOffset + 30, localOffset + 30 + localNameLen),
+        );
+      } catch {
+        throw new Error(`Corrupt ZIP archive: invalid UTF-8 Local File Header name for directory "${rawName}"`);
+      }
+      if (
+        localName !== rawName ||
+        localMethod !== method ||
+        localFlags !== flags ||
+        localCrc !== expectedCrc ||
+        localCompSize !== compressedSize ||
+        localUncompSize !== uncompressedSize
+      ) {
+        throw new Error(`Corrupt ZIP archive: Local/Central header mismatch for directory "${rawName}"`);
+      }
+      if (method === ZIP_METHOD_STORE) {
+        if (compressedSize !== 0) {
+          throw new Error(`Invalid non-empty directory entry inside ZIP archive: "${rawName}"`);
+        }
+      } else {
+        let inflated: Uint8Array;
+        try {
+          inflated = inflateRawSync(archiveBytes.subarray(dataStart, dataEnd), {
+            maxOutputLength: 1,
+          });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          throw new Error(`Failed to inflate ZIP directory entry "${rawName}": ${message}`);
+        }
+        if (inflated.byteLength !== 0) {
+          throw new Error(`Invalid non-empty directory entry inside ZIP archive: "${rawName}"`);
+        }
       }
       registerPathAndCheckCollisions(safeDirPath, true, seenFiles, seenDirs);
       continue;
@@ -591,12 +673,15 @@ export function extractZipSafe(
     if (destStat.isSymbolicLink() || !destStat.isDirectory()) {
       throw new Error(`Refusing to extract ZIP into non-directory or symlink path: ${resolvedDest}`);
     }
-  } else {
+  }
+
+  // Validate entire archive before creating destDir on disk
+  const entries = readZipEntries(archiveBytes, options);
+  if (destStat === null) {
     mkdirSync(resolvedDest, { recursive: true });
   }
 
   const realDest = realpathSync(resolvedDest);
-  const entries = readZipEntries(archiveBytes, options);
   const extracted: ExtractedZipEntry[] = [];
 
   for (let i = 0; i < entries.length; i += 1) {

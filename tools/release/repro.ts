@@ -169,7 +169,15 @@ export function computeInventoryManifestSha256(inventory: readonly ArtifactEntry
   return hash.digest('hex');
 }
 
-export function collectDirectoryInventory(dir: string): readonly ArtifactEntry[] {
+export interface CollectDirectoryInventoryOptions {
+  readonly computeGzip?: boolean;
+  readonly onUnsupportedEntry?: (relativePath: string, kind: 'symlink' | 'special') => void;
+}
+
+export function collectDirectoryInventory(
+  dir: string,
+  options: CollectDirectoryInventoryOptions = {},
+): readonly ArtifactEntry[] {
   const resolvedDir = resolve(dir);
   if (!existsSync(resolvedDir)) {
     throw new Error(`Inventory directory does not exist: ${resolvedDir}`);
@@ -179,6 +187,7 @@ export function collectDirectoryInventory(dir: string): readonly ArtifactEntry[]
     throw new Error(`Inventory path is not a directory: ${resolvedDir}`);
   }
 
+  const computeGzip = options.computeGzip ?? true;
   const entries: ArtifactEntry[] = [];
 
   const walk = (currentDir: string): void => {
@@ -187,22 +196,25 @@ export function collectDirectoryInventory(dir: string): readonly ArtifactEntry[]
       const name = names[i]!;
       const fullPath = join(currentDir, name);
       const stat = lstatSync(fullPath);
+      const relativePath = relative(resolvedDir, fullPath).replace(/\\/g, '/');
       if (stat.isSymbolicLink()) {
+        options.onUnsupportedEntry?.(relativePath, 'symlink');
         continue;
       }
       if (stat.isDirectory()) {
         walk(fullPath);
       } else if (stat.isFile()) {
         const content = readFileSync(fullPath);
-        const relativePath = relative(resolvedDir, fullPath).replace(/\\/g, '/');
         const sha256 = createHash('sha256').update(content).digest('hex');
-        const gzipBytes = gzipSync(content, { level: 9 }).byteLength;
+        const gzipBytes = computeGzip ? gzipSync(content, { level: 9 }).byteLength : 0;
         entries.push({
           relativePath,
           bytes: content.byteLength,
           gzipBytes,
           sha256,
         });
+      } else {
+        options.onUnsupportedEntry?.(relativePath, 'special');
       }
     }
   };
@@ -303,7 +315,7 @@ function parseOpenTag(html: string, startPos: number): ParsedOpenTag | null {
 
 function consumeRawTextElement(
   html: string,
-  tagName: 'script' | 'style',
+  tagName: 'script' | 'style' | 'title' | 'textarea',
   bodyStart: number,
 ): { readonly body: string; readonly endPos: number } {
   const closeRegex = new RegExp(`</${tagName}(?:[\\s>/]|$)`, 'gi');
@@ -480,7 +492,7 @@ function auditHtmlAttributeUrl(
 }
 
 function auditInlineScriptBody(body: string, errors: string[]): void {
-  const badImportRegex = /(?:import|from)\s*\(?\s*(['"])(\/(?:assets|src)\/[^'"]+)\1/g;
+  const badImportRegex = /(?:\bimport\s*\(\s*|\b(?:import|from)\s*)(['"])(\/(?:assets|src)\/[^'"]+)\1/g;
   let match: RegExpExecArray | null = badImportRegex.exec(body);
   while (match !== null) {
     const matchedPath = match[2];
@@ -574,8 +586,7 @@ export function auditBuiltHtml(distDir: string): readonly string[] {
     }
 
     if (rawHtml.startsWith('<!--', lt)) {
-      const commentEnd = rawHtml.indexOf('-->', lt + 4);
-      pos = commentEnd >= 0 ? commentEnd + 3 : len;
+      pos = findHtmlCommentEnd(rawHtml, lt);
       continue;
     }
 
@@ -630,12 +641,17 @@ export function auditBuiltHtml(distDir: string): readonly string[] {
       }
     }
 
-    if (tagName === 'script' || tagName === 'style') {
+    if (
+      tagName === 'script' ||
+      tagName === 'style' ||
+      tagName === 'title' ||
+      tagName === 'textarea'
+    ) {
       const rawElement = consumeRawTextElement(rawHtml, tagName, pos);
       pos = rawElement.endPos;
       if (tagName === 'script') {
         auditInlineScriptBody(rawElement.body, errors);
-      } else {
+      } else if (tagName === 'style') {
         auditInlineStyleBody(rawElement.body, resolvedDist, errors);
       }
     }
@@ -645,6 +661,179 @@ export function auditBuiltHtml(distDir: string): readonly string[] {
     errors.push('Missing required <meta name="ashtide-version" content="..."> tag in index.html');
   }
 
+  return errors;
+}
+
+export interface BuiltHtmlMetaTags {
+  readonly version?: string;
+  readonly commit?: string;
+  readonly buildEpoch?: string;
+  readonly conflicts: readonly string[];
+}
+
+export interface ExpectedHtmlIdentityMeta {
+  readonly versionTag: string;
+  readonly shortSha: string;
+  readonly buildDateIso: string;
+}
+
+function findHtmlCommentEnd(html: string, lt: number): number {
+  const len = html.length;
+  // WHATWG HTML5 13.2.5.42–49: abrupt closing of empty comment <!--> and <!--->
+  if (html.startsWith('<!-->', lt)) {
+    return lt + 5;
+  }
+  if (html.startsWith('<!--->', lt)) {
+    return lt + 6;
+  }
+  let idx = lt + 4;
+  while (idx < len) {
+    const dashes = html.indexOf('--', idx);
+    if (dashes < 0) {
+      return len;
+    }
+    const next = html[dashes + 2];
+    if (next === '>') {
+      return dashes + 3;
+    }
+    if (next === '!' && html[dashes + 3] === '>') {
+      return dashes + 4;
+    }
+    idx = dashes + 1;
+  }
+  return len;
+}
+
+function decodeBasicHtmlEntities(value: string): string {
+  return value.replace(/&(quot|#39|lt|gt|amp);/g, (_match, entity: string) => {
+    switch (entity) {
+      case 'quot':
+        return '"';
+      case '#39':
+        return "'";
+      case 'lt':
+        return '<';
+      case 'gt':
+        return '>';
+      case 'amp':
+        return '&';
+      default:
+        return _match;
+    }
+  });
+}
+
+export function extractBuiltHtmlMetaTags(distDir: string): BuiltHtmlMetaTags {
+  const resolvedDist = resolve(distDir);
+  const indexPath = join(resolvedDist, 'index.html');
+  let indexLstat: ReturnType<typeof lstatSync>;
+  try {
+    indexLstat = lstatSync(indexPath);
+  } catch {
+    return { conflicts: [] };
+  }
+  if (
+    indexLstat.isSymbolicLink() ||
+    !indexLstat.isFile() ||
+    !isPathInsideDir(realpathSync(resolvedDist), realpathSync(indexPath))
+  ) {
+    return { conflicts: [] };
+  }
+
+  const rawHtml = readFileSync(indexPath, 'utf8');
+  let version: string | undefined;
+  let commit: string | undefined;
+  let buildEpoch: string | undefined;
+  const conflicts: string[] = [];
+
+  let pos = 0;
+  const len = rawHtml.length;
+  while (pos < len) {
+    const lt = rawHtml.indexOf('<', pos);
+    if (lt < 0) {
+      break;
+    }
+    if (rawHtml.startsWith('<!--', lt)) {
+      pos = findHtmlCommentEnd(rawHtml, lt);
+      continue;
+    }
+    if (rawHtml.startsWith('<!', lt) || rawHtml.startsWith('<?', lt) || rawHtml.startsWith('</', lt)) {
+      const gt = rawHtml.indexOf('>', lt + 2);
+      pos = gt >= 0 ? gt + 1 : len;
+      continue;
+    }
+
+    const parsedTag = parseOpenTag(rawHtml, lt);
+    if (parsedTag === null) {
+      pos = lt + 1;
+      continue;
+    }
+    pos = parsedTag.endPos;
+    const { tagName, attrs } = parsedTag;
+
+    if (tagName === 'meta') {
+      const metaName = attrs.get('name')?.trim().toLowerCase();
+      const metaContent = decodeBasicHtmlEntities(attrs.get('content')?.trim() ?? '');
+      if (metaName === 'ashtide-version') {
+        if (version !== undefined && version !== metaContent) {
+          conflicts.push(`Conflicting duplicate <meta name="ashtide-version"> tags in index.html`);
+        }
+        version = metaContent;
+      } else if (metaName === 'ashtide-commit') {
+        if (commit !== undefined && commit !== metaContent) {
+          conflicts.push(`Conflicting duplicate <meta name="ashtide-commit"> tags in index.html`);
+        }
+        commit = metaContent;
+      } else if (metaName === 'ashtide-build-epoch') {
+        if (buildEpoch !== undefined && buildEpoch !== metaContent) {
+          conflicts.push(
+            `Conflicting duplicate <meta name="ashtide-build-epoch"> tags in index.html`,
+          );
+        }
+        buildEpoch = metaContent;
+      }
+    }
+
+    if (
+      tagName === 'script' ||
+      tagName === 'style' ||
+      tagName === 'title' ||
+      tagName === 'textarea'
+    ) {
+      const rawElement = consumeRawTextElement(rawHtml, tagName, pos);
+      pos = rawElement.endPos;
+    }
+  }
+
+  return {
+    ...(version !== undefined ? { version } : {}),
+    ...(commit !== undefined ? { commit } : {}),
+    ...(buildEpoch !== undefined ? { buildEpoch } : {}),
+    conflicts,
+  };
+}
+
+export function validateHtmlIdentityMeta(
+  distDir: string,
+  expected: ExpectedHtmlIdentityMeta,
+): readonly string[] {
+  const meta = extractBuiltHtmlMetaTags(distDir);
+  const errors: string[] = [...meta.conflicts];
+  if (meta.version !== expected.versionTag) {
+    errors.push(
+      `index.html meta[name="ashtide-version"] mismatch (expected "${expected.versionTag}", got "${meta.version ?? ''}")`,
+    );
+  }
+  if (meta.commit !== expected.shortSha) {
+    errors.push(
+      `index.html meta[name="ashtide-commit"] mismatch (expected "${expected.shortSha}", got "${meta.commit ?? ''}")`,
+    );
+  }
+  if (meta.buildEpoch !== expected.buildDateIso) {
+    errors.push(
+      `index.html meta[name="ashtide-build-epoch"] mismatch (expected "${expected.buildDateIso}", got "${meta.buildEpoch ?? ''}")`,
+    );
+  }
   return errors;
 }
 
