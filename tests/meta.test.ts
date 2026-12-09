@@ -14475,6 +14475,234 @@ describe('Wave3-Meta-Fix: lastRecoveredLoadStatus reactivity, upstream terminal 
   });
 });
 
+describe('Wave4-Meta-Fix: masked future_version_conflict recovery on syncFromStorage()', () => {
+  const makeFutureRaw = (version: number, ash: number): string => {
+    const payload = {
+      ...migrateAndSanitizeMetaSave({ ash, totalAshEarned: ash }),
+      schemaVersion: version,
+    };
+    return JSON.stringify({
+      v: version,
+      checksum: computeMetaChecksum(payload),
+      payload,
+    });
+  };
+
+  it('Path A: restores masked future_version_conflict on unchanged v3Raw with revision bump & notification, and stays 0-bump no-op on repeat sync', () => {
+    const v3Raw = makeFutureRaw(3, 600);
+    const backing = createMemoryStorage();
+    saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 400, totalAshEarned: 400 }));
+
+    let throwReadError = false;
+    let writesAfterV3 = 0;
+    let trackingWrites = false;
+    const storage: StorageLike = {
+      getItem: (key) => {
+        if (throwReadError) {
+          throw new DOMException('Blocked', 'SecurityError');
+        }
+        return backing.getItem(key);
+      },
+      setItem: (key, value) => {
+        if (trackingWrites) {
+          writesAfterV3 += 1;
+        }
+        backing.setItem(key, value);
+      },
+      removeItem: (key) => backing.removeItem(key),
+    };
+
+    const store = new MetaProgressionStore(storage);
+    expect(store.getState().ash).toBe(400);
+    expect(store.getLastSaveResult().ok).toBe(true);
+
+    // Tab B writes v3Raw -> store enters future_version_conflict: schema v3 > v2
+    backing.setItem(META_SAVE_KEY, v3Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v3Raw);
+    trackingWrites = true;
+    expect(store.syncFromStorage()).toBe(false);
+    expect(store.getLastSaveResult()).toEqual({
+      ok: false,
+      error: `future_version_conflict: schema v3 > v${META_SAVE_SCHEMA_VERSION}`,
+      primarySaved: false,
+      backupSaved: false,
+    });
+
+    // Transient getItem SecurityError during settleRun overwrites lastSaveResult.error
+    throwReadError = true;
+    store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 });
+    expect(store.getLastSaveResult()).toEqual({
+      ok: false,
+      error: 'SecurityError: Blocked',
+      primarySaved: false,
+      backupSaved: false,
+    });
+
+    // Clear getItem throw while disk still holds unchanged v3Raw
+    throwReadError = false;
+    const observedErrors: Array<string | undefined> = [];
+    store.subscribe(() => {
+      observedErrors.push(store.getLastSaveResult().error);
+    });
+    const revBefore = store.getRevision();
+
+    expect(store.syncFromStorage()).toBe(false);
+    expect(store.getLastSaveResult()).toEqual({
+      ok: false,
+      error: `future_version_conflict: schema v3 > v${META_SAVE_SCHEMA_VERSION}`,
+      primarySaved: false,
+      backupSaved: false,
+    });
+    expect(store.getRevision()).toBe(revBefore + 1);
+    expect(observedErrors).toEqual([
+      `future_version_conflict: schema v3 > v${META_SAVE_SCHEMA_VERSION}`,
+    ]);
+
+    // Second syncFromStorage() with unchanged v3Raw MUST be a 0-bump no-op
+    expect(store.syncFromStorage()).toBe(false);
+    expect(store.getRevision()).toBe(revBefore + 1);
+    expect(observedErrors).toHaveLength(1);
+    expect(writesAfterV3).toBe(0);
+    expect(backing.getItem(META_SAVE_KEY)).toBe(v3Raw);
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v3Raw);
+  });
+
+  it('Path B: restores masked future_version_conflict on v3Raw -> v4Raw with revision bump & notification, while preserving v4Raw -> v5Raw 0-churn', () => {
+    const v3Raw = makeFutureRaw(3, 600);
+    const v4Raw = makeFutureRaw(4, 700);
+    const v5Raw = makeFutureRaw(5, 800);
+
+    const backing = createMemoryStorage();
+    saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 400, totalAshEarned: 400 }));
+
+    let throwReadError = false;
+    let writesAfterV3 = 0;
+    let trackingWrites = false;
+    const storage: StorageLike = {
+      getItem: (key) => {
+        if (throwReadError) {
+          throw new DOMException('Blocked', 'SecurityError');
+        }
+        return backing.getItem(key);
+      },
+      setItem: (key, value) => {
+        if (trackingWrites) {
+          writesAfterV3 += 1;
+        }
+        backing.setItem(key, value);
+      },
+      removeItem: (key) => backing.removeItem(key),
+    };
+
+    const store = new MetaProgressionStore(storage);
+    backing.setItem(META_SAVE_KEY, v3Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v3Raw);
+    trackingWrites = true;
+    expect(store.syncFromStorage()).toBe(false);
+    expect(store.getLastSaveResult().error).toBe(
+      `future_version_conflict: schema v3 > v${META_SAVE_SCHEMA_VERSION}`,
+    );
+
+    // Mask conflict with transient SecurityError
+    throwReadError = true;
+    store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 });
+    expect(store.getLastSaveResult().error).toBe('SecurityError: Blocked');
+
+    // Disk upgrades to v4Raw and getItem recovers
+    backing.setItem(META_SAVE_KEY, v4Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v4Raw);
+    throwReadError = false;
+
+    const observedErrors: Array<string | undefined> = [];
+    store.subscribe(() => {
+      observedErrors.push(store.getLastSaveResult().error);
+    });
+    const revBefore = store.getRevision();
+
+    expect(store.syncFromStorage()).toBe(false);
+    expect(store.getLastSaveResult()).toEqual({
+      ok: false,
+      error: `future_version_conflict: schema v4 > v${META_SAVE_SCHEMA_VERSION}`,
+      primarySaved: false,
+      backupSaved: false,
+    });
+    expect(store.getRevision()).toBe(revBefore + 1);
+    expect(observedErrors).toEqual([
+      `future_version_conflict: schema v4 > v${META_SAVE_SCHEMA_VERSION}`,
+    ]);
+
+    // Already unmasked in future_version_conflict: upgrading v4Raw -> v5Raw updates error with 0-churn
+    // (preserving Audit Defect #4 & C1c Bug 7 contract)
+    backing.setItem(META_SAVE_KEY, v5Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v5Raw);
+    const revAfterV4 = store.getRevision();
+    expect(store.syncFromStorage()).toBe(false);
+    expect(store.getLastSaveResult().error).toBe(
+      `future_version_conflict: schema v5 > v${META_SAVE_SCHEMA_VERSION}`,
+    );
+    expect(store.getRevision()).toBe(revAfterV4);
+    expect(observedErrors).toHaveLength(1);
+    expect(writesAfterV3).toBe(0);
+    expect(backing.getItem(META_SAVE_KEY)).toBe(v5Raw);
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v5Raw);
+  });
+
+  it('readOnly: never mutates lastSaveResult or fires spurious notifications on Path A or Path B', () => {
+    const v3Raw = makeFutureRaw(3, 600);
+    const v4Raw = makeFutureRaw(4, 700);
+    const backing = createMemoryStorage();
+    saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 400, totalAshEarned: 400 }));
+
+    let throwReadError = false;
+    const storage: StorageLike = {
+      getItem: (key) => {
+        if (throwReadError) {
+          throw new DOMException('Blocked', 'SecurityError');
+        }
+        return backing.getItem(key);
+      },
+      setItem: (key, value) => backing.setItem(key, value),
+      removeItem: (key) => backing.removeItem(key),
+    };
+
+    const roStore = new MetaProgressionStore(storage, { readOnly: true });
+    let roNotifs = 0;
+    roStore.subscribe(() => {
+      roNotifs += 1;
+    });
+
+    backing.setItem(META_SAVE_KEY, v3Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v3Raw);
+    const rev0 = roStore.getRevision();
+    expect(roStore.syncFromStorage()).toBe(false);
+    expect(roStore.getLastSaveResult()).toEqual({ ok: true });
+    expect(roStore.getRevision()).toBe(rev0);
+    expect(roNotifs).toBe(0);
+
+    // Mutation under SecurityError on readOnly still keeps lastSaveResult { ok: true }
+    throwReadError = true;
+    roStore.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 });
+    expect(roStore.getLastSaveResult()).toEqual({ ok: true });
+    const revAfterSettle = roStore.getRevision();
+    const notifsAfterSettle = roNotifs;
+
+    // Path A recovery on unchanged v3Raw -> 0 bumps, 0 notifications, lastSaveResult unchanged
+    throwReadError = false;
+    expect(roStore.syncFromStorage()).toBe(false);
+    expect(roStore.getLastSaveResult()).toEqual({ ok: true });
+    expect(roStore.getRevision()).toBe(revAfterSettle);
+    expect(roNotifs).toBe(notifsAfterSettle);
+
+    // Path B upgrade to v4Raw -> 0 bumps, 0 notifications, lastSaveResult unchanged
+    backing.setItem(META_SAVE_KEY, v4Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v4Raw);
+    expect(roStore.syncFromStorage()).toBe(false);
+    expect(roStore.getLastSaveResult()).toEqual({ ok: true });
+    expect(roStore.getRevision()).toBe(revAfterSettle);
+    expect(roNotifs).toBe(notifsAfterSettle);
+  });
+});
+
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
 const _bonusCoverageCheck: readonly MetaBonusId[] = [
   'hull_reinforce',

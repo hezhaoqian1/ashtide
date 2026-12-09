@@ -1431,6 +1431,20 @@ export class MetaProgressionStore {
     const rawPrimary = rawPair.primaryRaw;
     const rawBackup = rawPair.backupRaw;
     if (rawPrimary === this.lastSyncedRaw && rawBackup === this.lastSyncedBackupRaw) {
+      if (
+        this.externalFutureVersion !== null &&
+        !this.readOnly &&
+        (this.lastSaveResult.ok ||
+          this.lastSaveResult.error?.startsWith('future_version_conflict') !== true)
+      ) {
+        this.lastSaveResult = {
+          ok: false,
+          error: `future_version_conflict: schema v${this.externalFutureVersion} > v${META_SAVE_SCHEMA_VERSION}`,
+          primarySaved: false,
+          backupSaved: false,
+        };
+        return { synced: false, saveStatusChanged: true };
+      }
       return { synced: false };
     }
 
@@ -1473,7 +1487,6 @@ export class MetaProgressionStore {
         };
       }
       case 'future_version': {
-        const wasExternalFuture = this.externalFutureVersion !== null;
         this.lastSyncedRaw = rawPrimary;
         this.lastSyncedBackupRaw = rawBackup;
         this.staleBackupRaw = null;
@@ -1491,7 +1504,8 @@ export class MetaProgressionStore {
           synced: false,
           saveStatusChanged:
             prevLastSaveOk !== this.lastSaveResult.ok ||
-            (!this.readOnly && !wasExternalFuture),
+            (!this.readOnly &&
+              prevLastSaveError?.startsWith('future_version_conflict') !== true),
         };
       }
       case 'corrupted': {
