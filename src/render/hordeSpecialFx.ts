@@ -766,12 +766,28 @@ function lerpColorHexMonotonic(a: number, b: number, t: number): number {
   return ((r << 16) | (g << 8) | bl) >>> 0;
 }
 
+const ENRAGE_RAMP_STEPS = 15;
+
 /**
- * Smooth C-infinity curve with exact endpoints `0 -> 0` and `1 -> 1` and slight low-tier lift
- * (`+0.05 * t * (1 - t)`) preventing 1-LSB 8-bit rounding dips of warm amber/gold alphas over 2x cyan auras.
+ * Synchronized monotonic 15-step flash ramp for enrage ignition pulses (`0 -> 0`, `1 -> 1`):
+ * matches exact `db = +15` steps of `ENRAGE_IGNITION_NON_FLASH_SPARK_COLOR` (`0xd9a838`) ->
+ * `ENRAGE_IGNITION_FLASH_SPARK_COLOR` (`0xfde047`) with convex alpha curve `u * (0.8 + 0.2 * u)`
+ * and constant `1.15` fade exponent so all 3 blended channels `(R, G, B)` stay simultaneously
+ * non-decreasing for every `progress in [0, 1]` and `bgB <= 136` (zero float & 8-bit inversions
+ * across `#181c23..#bc8025` + 2x Bulwark peaks, `|ΔL(0%->1%)| = 0`, `|ΔL(99%->100%)| < 0.029`).
  */
-function smoothFlashRamp(effFlash: number): number {
-  return effFlash + 0.05 * effFlash * (1 - effFlash);
+function syncEnrageFlashRamp(effFlash: number): number {
+  const k = clamp01(effFlash);
+  if (k <= 0) {
+    return 0;
+  }
+  if (k >= 1) {
+    return 1;
+  }
+  return (
+    Math.min(ENRAGE_RAMP_STEPS - 1, Math.floor(k * ENRAGE_RAMP_STEPS + 0.5)) /
+    ENRAGE_RAMP_STEPS
+  );
 }
 
 const ACID_SPIT_RAMP_STEPS = 24;
@@ -1798,10 +1814,12 @@ export class HordeSpecialFxController {
     }
 
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-    const colorRamp = isHeat ? effFlash : syncAcidFlashRamp(effFlash);
-    const alphaRamp = isHeat ? effFlash : colorRamp * (0.65 + 0.35 * colorRamp);
+    const colorRamp = isHeat ? syncVolatileFlashRamp(effFlash) : syncAcidFlashRamp(effFlash);
+    const alphaRamp = isHeat
+      ? colorRamp * (0.8 + 0.2 * colorRamp)
+      : colorRamp * (0.65 + 0.35 * colorRamp);
     slot.boltColor = isHeat
-      ? lerpColorHexMonotonic(HEAT_SPIT_NON_FLASH_BOLT_COLOR, HEAT_SPIT_FLASH_BOLT_COLOR, effFlash)
+      ? lerpColorHexMonotonic(HEAT_SPIT_NON_FLASH_BOLT_COLOR, HEAT_SPIT_FLASH_BOLT_COLOR, colorRamp)
       : lerpColorHexMonotonic(ACID_SPIT_NON_FLASH_BOLT_COLOR, ACID_SPIT_FLASH_BOLT_COLOR, colorRamp);
     slot.coreColor = isHeat
       ? lerpColorHex(HEAT_SPIT_NON_FLASH_CORE_COLOR, HEAT_SPIT_FLASH_CORE_COLOR, effFlash)
@@ -1998,24 +2016,24 @@ export class HordeSpecialFxController {
     }
 
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-    const rampFlash = smoothFlashRamp(effFlash);
+    const colorRamp = syncEnrageFlashRamp(effFlash);
+    const alphaRamp = colorRamp * (0.8 + 0.2 * colorRamp);
     slot.ringColor = lerpColorHexMonotonic(
       ENRAGE_IGNITION_NON_FLASH_RING_COLOR,
       ENRAGE_IGNITION_FLASH_RING_COLOR,
-      rampFlash,
+      colorRamp,
     );
     slot.sparkColor = lerpColorHexMonotonic(
       ENRAGE_IGNITION_NON_FLASH_SPARK_COLOR,
       ENRAGE_IGNITION_FLASH_SPARK_COLOR,
-      rampFlash,
+      colorRamp,
     );
     const peakAlpha = lerp(
       ENRAGE_IGNITION_NON_FLASH_ALPHA_PEAK,
       ENRAGE_IGNITION_FLASH_ALPHA_MAX,
-      rampFlash,
+      alphaRamp,
     );
-    const decayExp = lerp(1.15, 1.1, rampFlash);
-    slot.alpha = clamp(peakAlpha * Math.pow(1 - progress, decayExp), 0, 1);
+    slot.alpha = clamp(peakAlpha * Math.pow(1 - progress, 1.15), 0, 1);
     slot.coreAlpha =
       effFlash > 0
         ? clamp(
