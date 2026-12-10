@@ -364,4 +364,76 @@ describe('KillClusterer', () => {
     expect(Number.isFinite(sanitizedOut[0]?.ringAlpha)).toBe(true);
     expect(Number.isFinite(sanitizedOut[0]?.shakePower)).toBe(true);
   });
+
+  it('[Audit R11 P0-2 & P0-4] fails closed on non-finite/1e308 accessibility intensities and preserves kill conservation, cluster caps, and finite centroids at 1e200/1e308 coords', () => {
+    // P0-2: NaN / ±Infinity / 1e308 / Number.MAX_VALUE flashIntensity & shakeIntensity fail closed to Flash-OFF / Shake-0
+    const clustererA11y = new KillClusterer();
+    const offRes = clustererA11y
+      .clusterBatch([makeKill({ x: 270, y: 400, isBoss: true })], {
+        flashEnabled: false,
+        flashIntensity: 0,
+        shakeEnabled: false,
+        shakeIntensity: 0,
+      })
+      .map((c) => ({ ringAlpha: c.ringAlpha, shakePower: c.shakePower, colorHex: c.colorHex }));
+
+    for (const bad of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      -1,
+      1e308,
+      Number.MAX_VALUE,
+    ]) {
+      const badRes = clustererA11y
+        .clusterBatch([makeKill({ x: 270, y: 400, isBoss: true })], {
+          flashEnabled: true,
+          flashIntensity: bad,
+          shakeEnabled: true,
+          shakeIntensity: bad,
+        })
+        .map((c) => ({ ringAlpha: c.ringAlpha, shakePower: c.shakePower, colorHex: c.colorHex }));
+      expect(badRes, `P0-2 bad=${String(bad)} fails closed to Flash-OFF & Shake-0`).toEqual(offRes);
+      expect(badRes[0]!.shakePower).toBe(0);
+    }
+
+    // P0-4a: Huge finite coords (1e200) must NOT silently drop kills when maxClusters=1
+    const c1 = new KillClusterer({ maxClusters: 1 });
+    const out1 = c1.clusterBatch([makeKill({ x: 0, y: 0 }), makeKill({ x: 1e200, y: 0 })]);
+    expect(out1).toHaveLength(1);
+    expect(out1[0]!.count, 'P0-4a: 100% kill conservation on 1e200 coords').toBe(2);
+    expect(Number.isFinite(out1[0]!.x)).toBe(true);
+    expect(Number.isFinite(out1[0]!.y)).toBe(true);
+
+    // P0-4b: 20 kills spread at huge coords must STILL honor hordeTarget <= 4 compression cap and total count === 20
+    const cHorde = new KillClusterer({ maxClusters: 8 });
+    const spreadKills = Array.from({ length: 20 }, (_, i) =>
+      makeKill({ x: (i % 8) * 1e170, y: 200, angle: Math.PI / 2 }),
+    );
+    const outHorde = cHorde.clusterBatch(spreadKills);
+    expect(outHorde.length, 'P0-4b: horde compression cap <= 4 enforced even on huge coords').toBeLessThanOrEqual(4);
+    expect(
+      outHorde.reduce((sum, c) => sum + c.count, 0),
+      'P0-4b: 100% kill conservation across all 20 kills',
+    ).toBe(20);
+    for (const c of outHorde) {
+      expect(Number.isFinite(c.x)).toBe(true);
+      expect(Number.isFinite(c.y)).toBe(true);
+      for (let k = 0; k < c.chainPointCount; k += 1) {
+        expect(Number.isFinite(c.chainPointsX[k])).toBe(true);
+        expect(Number.isFinite(c.chainPointsY[k])).toBe(true);
+      }
+    }
+
+    // P0-4c: Merging two kills at x=1e308 must NOT overflow sumX/centroid to +Infinity
+    const cOverflow = new KillClusterer({ maxClusters: 1 });
+    const outOv = cOverflow.clusterBatch([
+      makeKill({ x: 1e308, y: 1e308, angle: Math.PI / 2 }),
+      makeKill({ x: 1e308, y: 1e308, angle: Math.PI / 2 }),
+    ]);
+    expect(outOv).toHaveLength(1);
+    expect(outOv[0]!.count).toBe(2);
+    expect(Number.isFinite(outOv[0]!.x), 'P0-4c: centroid x stays finite').toBe(true);
+    expect(Number.isFinite(outOv[0]!.y), 'P0-4c: centroid y stays finite').toBe(true);
+  });
 });

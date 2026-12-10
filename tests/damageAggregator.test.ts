@@ -565,4 +565,105 @@ describe('DenseDamageAggregator', () => {
     expect(a.config.maxEmitPerFlush).toBe(MAX_BUCKETS);
     expect(a.config.windowMs).toBe(DEFAULT_DAMAGE_AGGREGATOR_CONFIG.windowMs);
   });
+
+  it('[Audit R11 P0-3] conserves 100% damage and finite centroids under 1e200/1e308 coords, full-pool crit spill, and 1e308 damage', () => {
+    // 1. Pass 3 overflow folding: extreme coordinate (1e200) overflow bucket must NOT be silently dropped
+    //    due to Infinity < Infinity === false in nearest-kept-bucket search.
+    const pass3Agg = new DenseDamageAggregator({
+      burstThreshold: 1,
+      clusterRadiusPx: 10,
+      maxEmitPerFlush: 2,
+    });
+    const pass3Hits: DamageNumberSpawnParams[] = [
+      makeHit({ x: 100, y: 200, damage: 120 }),
+      makeHit({ x: 300, y: 200, damage: 110 }),
+      makeHit({ x: 500, y: 200, damage: 60 }),
+      makeHit({ x: 700, y: 200, damage: 50 }),
+      makeHit({ x: 1e200, y: -1e200, damage: 50 }),
+    ];
+    const pass3Out = pass3Agg.aggregateBatch(pass3Hits, 0);
+    expect(pass3Out.length).toBeGreaterThan(0);
+    expect(pass3Out.length).toBeLessThanOrEqual(2);
+    let pass3TotalDamage = 0;
+    let pass3TotalHits = 0;
+    for (const item of pass3Out) {
+      expect(Number.isFinite(item.x)).toBe(true);
+      expect(Number.isFinite(item.y)).toBe(true);
+      expect(Number.isFinite(item.damage)).toBe(true);
+      pass3TotalDamage += item.damage;
+      pass3TotalHits += item.hitCount;
+    }
+    expect(pass3TotalDamage).toBe(390);
+    expect(pass3TotalHits).toBe(5);
+
+    // 2. Full MAX_BUCKETS (32) normal pool at extreme ±1e200 coords + 33rd crit hit:
+    //    compactClosestSameTierPair must compact a normal pair instead of returning -1 and dropping the crit!
+    const fullPoolAgg = new DenseDamageAggregator({
+      burstThreshold: 1,
+      clusterRadiusPx: 10,
+      maxEmitPerFlush: 4,
+    });
+    const fullPoolHits: DamageNumberSpawnParams[] = [];
+    let expectedFullPoolDamage = 0;
+    for (let i = 0; i < MAX_BUCKETS; i += 1) {
+      const sign = i % 2 === 0 ? 1 : -1;
+      fullPoolHits.push(
+        makeHit({
+          x: sign * (1e200 + i * 1e198),
+          y: sign * 1e200,
+          damage: 10,
+        }),
+      );
+      expectedFullPoolDamage += 10;
+    }
+    fullPoolHits.push(makeHit({ x: 240, y: 320, damage: 77, isCrit: true }));
+    expectedFullPoolDamage += 77;
+    const fullPoolOut = fullPoolAgg.aggregateBatch(fullPoolHits, 0);
+    const critOut = fullPoolOut.filter((item) => item.isCrit);
+    expect(critOut.length).toBeGreaterThanOrEqual(1);
+    expect(critOut.reduce((sum, item) => sum + item.damage, 0)).toBe(77);
+    expect(fullPoolOut.reduce((sum, item) => sum + item.damage, 0)).toBe(expectedFullPoolDamage);
+    for (const item of fullPoolOut) {
+      expect(Number.isFinite(item.x)).toBe(true);
+      expect(Number.isFinite(item.y)).toBe(true);
+      expect(Number.isFinite(item.damage)).toBe(true);
+    }
+
+    // 3. Opposite ±1e308 coordinates merged into 1 bucket must keep finite centroids (no (x - centroidX) overflow)
+    const extremeMergeAgg = new DenseDamageAggregator({
+      burstThreshold: 1,
+      clusterRadiusPx: 10,
+      maxEmitPerFlush: 1,
+    });
+    const extremeMergeOut = extremeMergeAgg.aggregateBatch(
+      [
+        makeHit({ x: 1e308, y: 1e308, damage: 50 }),
+        makeHit({ x: -1e308, y: -1e308, damage: 50 }),
+      ],
+      0,
+    );
+    expect(extremeMergeOut).toHaveLength(1);
+    expect(extremeMergeOut[0]!.damage).toBe(100);
+    expect(Number.isFinite(extremeMergeOut[0]!.x)).toBe(true);
+    expect(Number.isFinite(extremeMergeOut[0]!.y)).toBe(true);
+
+    // 4. Huge 1e308 damages merged into same bucket must stay finite (no Infinity damageSum or NaN centroid)
+    const hugeDmgAgg = new DenseDamageAggregator({
+      burstThreshold: 1,
+      clusterRadiusPx: 60,
+      maxEmitPerFlush: 2,
+    });
+    const hugeDmgOut = hugeDmgAgg.aggregateBatch(
+      [
+        makeHit({ x: 120, y: 200, damage: 1e308, isRedline: true }),
+        makeHit({ x: 130, y: 205, damage: 1e308 }),
+      ],
+      0,
+    );
+    expect(hugeDmgOut).toHaveLength(1);
+    expect(Number.isFinite(hugeDmgOut[0]!.damage)).toBe(true);
+    expect(hugeDmgOut[0]!.damage).toBeGreaterThan(0);
+    expect(Number.isFinite(hugeDmgOut[0]!.x)).toBe(true);
+    expect(Number.isFinite(hugeDmgOut[0]!.y)).toBe(true);
+  });
 });

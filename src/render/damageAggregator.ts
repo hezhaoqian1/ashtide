@@ -6,6 +6,8 @@ export const MAX_BUCKETS = 32;
 
 const MAX_RAW_STAGING = 32;
 const BADGE_CACHE_LIMIT = 64;
+const MAX_SAFE_COORD = 1e6;
+const MAX_SAFE_DAMAGE = 1e12;
 // Sustained-horde saturation backpressure: keeps <= ~16 popups & <= ~6 crit plates on screen
 // so the 200-entity horde behind them stays clearly readable with zero overlaps & 100% damage conservation.
 const SATURATED_ACTIVE_THRESHOLD = 19;
@@ -182,8 +184,18 @@ function sanitizeTargetId(targetId: string | undefined): string | undefined {
   return typeof targetId === 'string' && targetId.length > 0 ? targetId : undefined;
 }
 
+function sanitizeCoord(value: number): number {
+  return Number.isFinite(value) ? clamp(value, -MAX_SAFE_COORD, MAX_SAFE_COORD) : 0;
+}
+
+function sanitizeDamage(value: number): number {
+  return Math.min(value, MAX_SAFE_DAMAGE);
+}
+
 function sanitizeOptionalCoord(value: number | undefined): number | undefined {
-  return value !== undefined && Number.isFinite(value) ? value : undefined;
+  return value !== undefined && Number.isFinite(value)
+    ? clamp(value, -MAX_SAFE_COORD, MAX_SAFE_COORD)
+    : undefined;
 }
 
 function sanitizeOptionalRadius(value: number | undefined): number | undefined {
@@ -345,11 +357,14 @@ function addHitToBucket(
   bounds: RenderRoadBounds | null | undefined,
   revealDelayMs: number | undefined,
 ): void {
-  if (isRedline) {
-    bucket.redlineDamageSum += damage;
-  }
   const prevDamage = bucket.damageSum;
-  const nextDamage = prevDamage + damage;
+  const rawNextDamage = prevDamage + damage;
+  const nextDamage = Math.min(MAX_SAFE_DAMAGE, rawNextDamage);
+  const rawRedlineDamage = isRedline ? bucket.redlineDamageSum + damage : bucket.redlineDamageSum;
+  bucket.redlineDamageSum =
+    rawNextDamage > MAX_SAFE_DAMAGE && Number.isFinite(rawNextDamage) && rawNextDamage > 0
+      ? Math.min(nextDamage, rawRedlineDamage * (nextDamage / rawNextDamage))
+      : Math.min(nextDamage, rawRedlineDamage);
   bucket.isRedline = bucket.redlineDamageSum >= nextDamage * 0.5;
   const nextWeightedX = bucket.weightedX + x * damage;
   const nextWeightedY = bucket.weightedY + y * damage;
@@ -357,15 +372,21 @@ function addHitToBucket(
   bucket.weightedX = nextWeightedX;
   bucket.weightedY = nextWeightedY;
 
-  const cx = nextWeightedX / nextDamage;
-  const cy = nextWeightedY / nextDamage;
-  if (Number.isFinite(cx) && Number.isFinite(cy)) {
+  const cx = nextWeightedX / rawNextDamage;
+  const cy = nextWeightedY / rawNextDamage;
+  if (Number.isFinite(cx) && Number.isFinite(cy) && rawNextDamage <= MAX_SAFE_DAMAGE) {
     bucket.centroidX = cx;
     bucket.centroidY = cy;
   } else {
-    const ratio = damage / nextDamage;
-    bucket.centroidX = bucket.centroidX + (x - bucket.centroidX) * ratio;
-    bucket.centroidY = bucket.centroidY + (y - bucket.centroidY) * ratio;
+    const ratio =
+      Number.isFinite(rawNextDamage) && rawNextDamage > 0
+        ? clamp(damage / rawNextDamage, 0, 1)
+        : 0.5;
+    const keepRatio = 1 - ratio;
+    bucket.centroidX = bucket.centroidX * keepRatio + x * ratio;
+    bucket.centroidY = bucket.centroidY * keepRatio + y * ratio;
+    bucket.weightedX = bucket.centroidX * nextDamage;
+    bucket.weightedY = bucket.centroidY * nextDamage;
   }
 
   bucket.hitCount += 1;
@@ -401,26 +422,37 @@ function addHitToBucket(
 
 function mergeBucketInto(target: ClusterBucket, source: ClusterBucket): void {
   const prevDamage = target.damageSum;
-  const nextDamage = prevDamage + source.damageSum;
+  const rawNextDamage = prevDamage + source.damageSum;
+  const nextDamage = Math.min(MAX_SAFE_DAMAGE, rawNextDamage);
   const nextWeightedX = target.weightedX + source.weightedX;
   const nextWeightedY = target.weightedY + source.weightedY;
   target.damageSum = nextDamage;
   target.weightedX = nextWeightedX;
   target.weightedY = nextWeightedY;
 
-  const cx = nextWeightedX / nextDamage;
-  const cy = nextWeightedY / nextDamage;
-  if (Number.isFinite(cx) && Number.isFinite(cy)) {
+  const cx = nextWeightedX / rawNextDamage;
+  const cy = nextWeightedY / rawNextDamage;
+  if (Number.isFinite(cx) && Number.isFinite(cy) && rawNextDamage <= MAX_SAFE_DAMAGE) {
     target.centroidX = cx;
     target.centroidY = cy;
   } else {
-    const ratio = source.damageSum / nextDamage;
-    target.centroidX = target.centroidX + (source.centroidX - target.centroidX) * ratio;
-    target.centroidY = target.centroidY + (source.centroidY - target.centroidY) * ratio;
+    const ratio =
+      Number.isFinite(rawNextDamage) && rawNextDamage > 0
+        ? clamp(source.damageSum / rawNextDamage, 0, 1)
+        : 0.5;
+    const keepRatio = 1 - ratio;
+    target.centroidX = target.centroidX * keepRatio + source.centroidX * ratio;
+    target.centroidY = target.centroidY * keepRatio + source.centroidY * ratio;
+    target.weightedX = target.centroidX * nextDamage;
+    target.weightedY = target.centroidY * nextDamage;
   }
 
   target.hitCount += source.hitCount;
-  target.redlineDamageSum += source.redlineDamageSum;
+  const rawRedlineDamage = target.redlineDamageSum + source.redlineDamageSum;
+  target.redlineDamageSum =
+    rawNextDamage > MAX_SAFE_DAMAGE && Number.isFinite(rawNextDamage) && rawNextDamage > 0
+      ? Math.min(nextDamage, rawRedlineDamage * (nextDamage / rawNextDamage))
+      : Math.min(nextDamage, rawRedlineDamage);
   target.isRedline = target.redlineDamageSum >= nextDamage * 0.5;
 
   if (target.targetId === undefined || target.targetId !== source.targetId) {
@@ -512,9 +544,9 @@ function copySanitizedParamsToOutput(
   hit: DamageNumberSpawnParams,
   out: MutableAggregatedDamageSpawn,
 ): void {
-  out.x = Number.isFinite(hit.x) ? hit.x : 0;
-  out.y = Number.isFinite(hit.y) ? hit.y : 0;
-  out.damage = hit.damage;
+  out.x = sanitizeCoord(hit.x);
+  out.y = sanitizeCoord(hit.y);
+  out.damage = sanitizeDamage(hit.damage);
   out.isCrit = Boolean(hit.isCrit);
   out.armorMitigated = Boolean(hit.armorMitigated);
   out.isRedline = Boolean(hit.isRedline);
@@ -674,9 +706,9 @@ export class DenseDamageAggregator {
       bucketCount = this.ingestIntoBucketPool(
         this.batchBuckets,
         bucketCount,
-        Number.isFinite(hit.x) ? hit.x : 0,
-        Number.isFinite(hit.y) ? hit.y : 0,
-        hit.damage,
+        sanitizeCoord(hit.x),
+        sanitizeCoord(hit.y),
+        sanitizeDamage(hit.damage),
         Boolean(hit.isCrit),
         Boolean(hit.armorMitigated),
         Boolean(hit.isRedline),
@@ -714,9 +746,9 @@ export class DenseDamageAggregator {
       return false;
     }
 
-    const x = Number.isFinite(hit.x) ? hit.x : 0;
-    const y = Number.isFinite(hit.y) ? hit.y : 0;
-    const damage = hit.damage;
+    const x = sanitizeCoord(hit.x);
+    const y = sanitizeCoord(hit.y);
+    const damage = sanitizeDamage(hit.damage);
     const isCrit = Boolean(hit.isCrit);
     const armorMitigated = Boolean(hit.armorMitigated);
     const isRedline = Boolean(hit.isRedline);
@@ -1004,7 +1036,7 @@ export class DenseDamageAggregator {
       const dx = x - bucket.centroidX;
       const dy = y - bucket.centroidY;
       const distSq = dx * dx + dy * dy;
-      if (distSq < bestSameTierDistSq) {
+      if (bestSameTierIdx === -1 || distSq < bestSameTierDistSq) {
         bestSameTierDistSq = distSq;
         bestSameTierIdx = i;
       }
@@ -1126,12 +1158,12 @@ export class DenseDamageAggregator {
         const dx = a.centroidX - b.centroidX;
         const dy = a.centroidY - b.centroidY;
         const distSq = dx * dx + dy * dy;
-        if (distSq < bestAnyDistSq) {
+        if (bestAnyA === -1 || distSq < bestAnyDistSq) {
           bestAnyDistSq = distSq;
           bestAnyA = i;
           bestAnyB = j;
         }
-        if (a.tier !== TIER_CRIT && distSq < bestNonCritDistSq) {
+        if (a.tier !== TIER_CRIT && (bestNonCritA === -1 || distSq < bestNonCritDistSq)) {
           bestNonCritDistSq = distSq;
           bestNonCritA = i;
           bestNonCritB = j;
@@ -1304,15 +1336,21 @@ export class DenseDamageAggregator {
         const dy = overflow.centroidY - kept.centroidY;
         const distSq = dx * dx + dy * dy;
 
-        if (kept.tier === overflow.tier && distSq < bestSameTierDistSq) {
+        if (
+          kept.tier === overflow.tier &&
+          (bestSameTierIdx === -1 || distSq < bestSameTierDistSq)
+        ) {
           bestSameTierDistSq = distSq;
           bestSameTierIdx = keptIdx;
         }
-        if (kept.tier !== TIER_CRIT && distSq < bestNonCritFallbackDistSq) {
+        if (
+          kept.tier !== TIER_CRIT &&
+          (bestNonCritFallbackIdx === -1 || distSq < bestNonCritFallbackDistSq)
+        ) {
           bestNonCritFallbackDistSq = distSq;
           bestNonCritFallbackIdx = keptIdx;
         }
-        if (distSq < bestAnyFallbackDistSq) {
+        if (bestAnyFallbackIdx === -1 || distSq < bestAnyFallbackDistSq) {
           bestAnyFallbackDistSq = distSq;
           bestAnyFallbackIdx = keptIdx;
         }

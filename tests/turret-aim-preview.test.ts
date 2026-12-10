@@ -705,4 +705,81 @@ describe('Turret Aim Preview & Reticle Feel Renderer', () => {
       g.assertAllFinite();
     }
   });
+
+  it('[Audit R11 P0-1 & P0-5] fails closed to Flash-OFF on NaN/±Infinity/1e308 flashIntensity, guards extreme 1e308 coords/range/roads, and guards null g/input', () => {
+    const baseInput = {
+      delivery: 'breach_scatter' as const,
+      turretX: 270,
+      turretY: 820,
+      aimX: 270,
+      aimY: 400,
+      aimAngle: -Math.PI * 0.5,
+      roadLeft: 50,
+      roadRight: 490,
+      topEngageY: 74,
+      defenseLineY: 820,
+      heatRatio: 0.4,
+      heatSpreadRad: 0.05,
+      range: 640,
+      optimalRangeMax: 240,
+      blastRadius: 70,
+      inRedline: true,
+      overheated: false,
+      flashVisible: false,
+      flashIntensity: 0,
+      timeMs: 310,
+    };
+    const gOff = new RecordingGraphics();
+    drawTurretAimPreview(gOff, baseInput);
+    expect(gOff.triangles.length).toBeGreaterThan(0);
+
+    // P0-1: NaN, ±Infinity, -0.5, 1e308, Number.MAX_VALUE must all fail closed identically to Flash-OFF (never fail open to 100% Flash-ON + 1.4Hz pulse)
+    for (const badFlash of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      -0.5,
+      1e308,
+      Number.MAX_VALUE,
+    ]) {
+      const gBad = new RecordingGraphics();
+      drawTurretAimPreview(gBad, {
+        ...baseInput,
+        flashVisible: true,
+        flashIntensity: badFlash,
+      });
+      expect(gBad.triangles, `P0-1 badFlash=${String(badFlash)} matches Flash-OFF`).toEqual(gOff.triangles);
+    }
+
+    // P0-5a: Extreme finite 1e308 coords/range/roads across ALL 6 deliveries emit ZERO NaN/±Infinity triangles
+    for (const delivery of TURRET_DELIVERIES) {
+      const gExtreme = new RecordingGraphics();
+      drawTurretAimPreview(gExtreme, {
+        ...baseInput,
+        delivery,
+        turretX: 1.6e308,
+        turretY: -1.5e308,
+        aimAngle: -Math.PI * 0.25,
+        range: 1e308,
+        optimalRangeMax: 1e308,
+        roadLeft: 50,
+        roadRight: 490,
+      });
+      gExtreme.assertAllFinite();
+
+      const gHugeRoad = new RecordingGraphics();
+      drawTurretAimPreview(gHugeRoad, {
+        ...baseInput,
+        delivery,
+        roadLeft: 1e308,
+        roadRight: 1.5e308,
+        range: 1e308,
+      });
+      gHugeRoad.assertAllFinite();
+    }
+
+    // P0-5b: null/undefined g or input fails closed without throwing
+    expect(() => drawTurretAimPreview(null as never, baseInput)).not.toThrow();
+    expect(() => drawTurretAimPreview(new RecordingGraphics(), null as never)).not.toThrow();
+  });
 });

@@ -66,6 +66,10 @@ const MIN_SPAN_RADIUS_PX = 18;
 const MAX_SPAN_RADIUS_PX = 140;
 const HORDE_COMPRESS_MIN_KILLS = 20;
 const HORDE_COMPRESS_TARGET_CLUSTERS = 4;
+const MAX_SAFE_COORD = 1e6;
+const MAX_SAFE_RADIUS = 1e4;
+const MAX_SAFE_OVERKILL = 1e12;
+const MAX_SAFE_ACCESSIBILITY_INTENSITY = 1e6;
 
 const CALLOUT_CACHE_MAX = 64;
 const CALLOUT_CACHE: readonly (string | null)[] = Array.from(
@@ -182,6 +186,20 @@ function createOutputSlot(): MutableKillClusterOutput {
 
 function finiteOr(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) ? value : fallback;
+}
+
+function sanitizeCoord(value: number): number {
+  return Number.isFinite(value) ? clamp(value, -MAX_SAFE_COORD, MAX_SAFE_COORD) : 0;
+}
+
+function resolveAccessibilityIntensity(value: number | undefined, fallback: number): number {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (!Number.isFinite(value) || value <= 0 || value > MAX_SAFE_ACCESSIBILITY_INTENSITY) {
+    return 0;
+  }
+  return clamp01(value);
 }
 
 function sanitizeColorHex(colorHex: number | undefined): number {
@@ -490,11 +508,16 @@ export class KillClusterer {
     activeCount: number,
     kill: KillSample,
   ): number {
-    const x = Number.isFinite(kill.x) ? kill.x : 0;
-    const y = Number.isFinite(kill.y) ? kill.y : 0;
-    const radius = Number.isFinite(kill.radius) && kill.radius > 0 ? kill.radius : 16;
+    const x = sanitizeCoord(kill.x);
+    const y = sanitizeCoord(kill.y);
+    const radius =
+      Number.isFinite(kill.radius) && kill.radius > 0
+        ? Math.min(kill.radius, MAX_SAFE_RADIUS)
+        : 16;
     const overkill =
-      Number.isFinite(kill.overkillDamage) && kill.overkillDamage > 0 ? kill.overkillDamage : 0;
+      Number.isFinite(kill.overkillDamage) && kill.overkillDamage > 0
+        ? Math.min(kill.overkillDamage, MAX_SAFE_OVERKILL)
+        : 0;
     const angle = Number.isFinite(kill.angle) ? kill.angle : 0;
     const isBoss = kill.isBoss === true;
     const isCrit = kill.isCrit === true;
@@ -512,7 +535,7 @@ export class KillClusterer {
       const dx = x - cluster.centroidX;
       const dy = y - cluster.centroidY;
       const distSq = dx * dx + dy * dy;
-      if (distSq < nearestDistSq) {
+      if (nearestIndex === -1 || distSq < nearestDistSq) {
         nearestDistSq = distSq;
         nearestIndex = i;
       }
@@ -607,10 +630,12 @@ export class KillClusterer {
     if (isCrit) {
       cluster.hasCrit = true;
     }
-    cluster.sumX += x;
-    cluster.sumY += y;
-    cluster.centroidX = cluster.sumX / nextCount;
-    cluster.centroidY = cluster.sumY / nextCount;
+    const invCount = 1 / nextCount;
+    const keepWeight = 1 - invCount;
+    cluster.centroidX = cluster.centroidX * keepWeight + x * invCount;
+    cluster.centroidY = cluster.centroidY * keepWeight + y * invCount;
+    cluster.sumX = cluster.centroidX * nextCount;
+    cluster.sumY = cluster.centroidY * nextCount;
 
     if (x < cluster.minX) {
       cluster.minX = x;
@@ -630,7 +655,7 @@ export class KillClusterer {
 
     cluster.vecX += Math.cos(angle) * weight;
     cluster.vecY += Math.sin(angle) * weight;
-    cluster.totalOverkill += overkill;
+    cluster.totalOverkill = Math.min(MAX_SAFE_OVERKILL, cluster.totalOverkill + overkill);
 
     if (isBoss && !cluster.isBoss) {
       cluster.isBoss = true;
@@ -722,7 +747,7 @@ export class KillClusterer {
             const dx = a.centroidX - b.centroidX;
             const dy = a.centroidY - b.centroidY;
             const distSq = dx * dx + dy * dy;
-            if (distSq < bestDistSq) {
+            if (bestA === -1 || distSq < bestDistSq) {
               bestDistSq = distSq;
               bestA = i;
               bestB = j;
@@ -753,11 +778,13 @@ export class KillClusterer {
     }
 
     const totalCount = a.count + b.count;
+    const ratioB = b.count / totalCount;
+    const ratioA = 1 - ratioB;
     a.count = totalCount;
-    a.sumX += b.sumX;
-    a.sumY += b.sumY;
-    a.centroidX = a.sumX / totalCount;
-    a.centroidY = a.sumY / totalCount;
+    a.centroidX = a.centroidX * ratioA + b.centroidX * ratioB;
+    a.centroidY = a.centroidY * ratioA + b.centroidY * ratioB;
+    a.sumX = a.centroidX * totalCount;
+    a.sumY = a.centroidY * totalCount;
 
     if (b.minX < a.minX) {
       a.minX = b.minX;
@@ -777,7 +804,7 @@ export class KillClusterer {
 
     a.vecX += b.vecX;
     a.vecY += b.vecY;
-    a.totalOverkill += b.totalOverkill;
+    a.totalOverkill = Math.min(MAX_SAFE_OVERKILL, a.totalOverkill + b.totalOverkill);
     a.hasCrit = a.hasCrit || b.hasCrit;
 
     if (b.isBoss && !a.isBoss) {
@@ -840,19 +867,22 @@ export class KillClusterer {
       return this.outputView;
     }
 
+    const safeAcc = accessibility ?? DEFAULT_ACCESSIBILITY;
     const flashEnabled =
-      typeof accessibility.flashEnabled === 'boolean'
-        ? accessibility.flashEnabled
+      typeof safeAcc.flashEnabled === 'boolean'
+        ? safeAcc.flashEnabled
         : DEFAULT_ACCESSIBILITY.flashEnabled;
-    const flashIntensity = clamp01(
-      finiteOr(accessibility.flashIntensity, DEFAULT_ACCESSIBILITY.flashIntensity),
+    const flashIntensity = resolveAccessibilityIntensity(
+      safeAcc.flashIntensity,
+      DEFAULT_ACCESSIBILITY.flashIntensity,
     );
     const shakeEnabled =
-      typeof accessibility.shakeEnabled === 'boolean'
-        ? accessibility.shakeEnabled
+      typeof safeAcc.shakeEnabled === 'boolean'
+        ? safeAcc.shakeEnabled
         : DEFAULT_ACCESSIBILITY.shakeEnabled;
-    const shakeIntensity = clamp01(
-      finiteOr(accessibility.shakeIntensity, DEFAULT_ACCESSIBILITY.shakeIntensity),
+    const shakeIntensity = resolveAccessibilityIntensity(
+      safeAcc.shakeIntensity,
+      DEFAULT_ACCESSIBILITY.shakeIntensity,
     );
     const shakeScale = shakeEnabled ? shakeIntensity : 0;
 
@@ -895,8 +925,8 @@ export class KillClusterer {
       const vecLenSq = cluster.vecX * cluster.vecX + cluster.vecY * cluster.vecY;
       const angle = vecLenSq > 1e-8 ? Math.atan2(cluster.vecY, cluster.vecX) : cluster.fallbackAngle;
 
-      const halfW = (cluster.maxX - cluster.minX) * 0.5;
-      const halfH = (cluster.maxY - cluster.minY) * 0.5;
+      const halfW = cluster.maxX * 0.5 - cluster.minX * 0.5;
+      const halfH = cluster.maxY * 0.5 - cluster.minY * 0.5;
       const spanRadius = clamp(
         Math.hypot(halfW, halfH) + cluster.maxSampleRadius,
         MIN_SPAN_RADIUS_PX,
@@ -1050,7 +1080,8 @@ export class KillClusterer {
       const py = cluster.chainY[i] ?? cy;
       out.chainPointsX[i] = px;
       out.chainPointsY[i] = py;
-      this.chainProjScratch[i] = (px - cx) * dirX + (py - cy) * dirY;
+      const proj = (px - cx) * dirX + (py - cy) * dirY;
+      this.chainProjScratch[i] = Number.isFinite(proj) ? proj : 0;
     }
 
     // Insertion sort <= 6 chain coordinates along dominant impact vector for clean sweep arcs.

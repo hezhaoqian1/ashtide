@@ -110,19 +110,32 @@ let clipSegY0 = 0;
 let clipSegX1 = 0;
 let clipSegY1 = 0;
 
+const MAX_SAFE_WORLD_COORD = 1e6;
+const MAX_SAFE_TIME_MS = 1e12;
+const MAX_SAFE_FLASH_INTENSITY = 1e6;
+
 function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
 }
 
-function finitePositiveOr(value: number, fallback: number): number {
-  return Number.isFinite(value) && value > 0 ? value : fallback;
+function finiteCoordOr(value: number, fallback: number): number {
+  return Number.isFinite(value) && Math.abs(value) <= MAX_SAFE_WORLD_COORD ? value : fallback;
+}
+
+function finitePositiveRangeOr(value: number, fallback: number): number {
+  return Number.isFinite(value) && value > 0 && value <= MAX_SAFE_WORLD_COORD ? value : fallback;
 }
 
 function effectiveFlash(flashVisible: boolean, flashIntensity: number): number {
-  if (!flashVisible) {
+  if (
+    !flashVisible ||
+    !Number.isFinite(flashIntensity) ||
+    flashIntensity <= 0 ||
+    flashIntensity > MAX_SAFE_FLASH_INTENSITY
+  ) {
     return 0;
   }
-  return clamp01(finiteOr(flashIntensity, 1));
+  return clamp01(flashIntensity);
 }
 
 function lerpColorHex(a: number, b: number, t: number): number {
@@ -381,6 +394,18 @@ function fillQuad(
   x3: number,
   y3: number,
 ): void {
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2) ||
+    !Number.isFinite(x3) ||
+    !Number.isFinite(y3)
+  ) {
+    return;
+  }
   const qMinX = Math.min(x0, x1, x2, x3);
   const qMaxX = Math.max(x0, x1, x2, x3);
   const qMinY = Math.min(y0, y1, y2, y3);
@@ -459,8 +484,17 @@ function fillQuad(
   }
   const ax = curX[0]!;
   const ay = curY[0]!;
+  if (!Number.isFinite(ax) || !Number.isFinite(ay)) {
+    return;
+  }
   for (let i = 1; i + 1 < count; i += 1) {
-    g.fillTriangle(ax, ay, curX[i]!, curY[i]!, curX[i + 1]!, curY[i + 1]!);
+    const bx = curX[i]!;
+    const by = curY[i]!;
+    const cx = curX[i + 1]!;
+    const cy = curY[i + 1]!;
+    if (Number.isFinite(bx) && Number.isFinite(by) && Number.isFinite(cx) && Number.isFinite(cy)) {
+      g.fillTriangle(ax, ay, bx, by, cx, cy);
+    }
   }
 }
 
@@ -477,12 +511,22 @@ function fillThickLine(
   const dx = x1 - x0;
   const dy = y1 - y0;
   const lenSq = dx * dx + dy * dy;
-  if (!(lenSq > 1e-8) || !(width > 0) || !(alpha > 0)) {
+  if (
+    !Number.isFinite(lenSq) ||
+    !(lenSq > 1e-8) ||
+    !Number.isFinite(width) ||
+    !(width > 0) ||
+    !Number.isFinite(alpha) ||
+    !(alpha > 0)
+  ) {
     return;
   }
   const invLen = (width * 0.5) / Math.sqrt(lenSq);
   const nx = -dy * invLen;
   const ny = dx * invLen;
+  if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
+    return;
+  }
   g.fillStyle(color, alpha);
   fillQuad(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
 }
@@ -498,12 +542,15 @@ function fillThickLineStyled(
   const dx = x1 - x0;
   const dy = y1 - y0;
   const lenSq = dx * dx + dy * dy;
-  if (!(lenSq > 1e-8) || !(width > 0)) {
+  if (!Number.isFinite(lenSq) || !(lenSq > 1e-8) || !Number.isFinite(width) || !(width > 0)) {
     return;
   }
   const invLen = (width * 0.5) / Math.sqrt(lenSq);
   const nx = -dy * invLen;
   const ny = dx * invLen;
+  if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
+    return;
+  }
   fillQuad(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
 }
 
@@ -521,8 +568,23 @@ function clipSegToRect(
   minY: number,
   maxY: number,
 ): boolean {
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(minX) ||
+    !Number.isFinite(maxX) ||
+    !Number.isFinite(minY) ||
+    !Number.isFinite(maxY)
+  ) {
+    return false;
+  }
   const dx = x1 - x0;
   const dy = y1 - y0;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+    return false;
+  }
   let t0 = 0;
   let t1 = 1;
 
@@ -568,7 +630,16 @@ function clipSegToRect(
   const cy0 = y0 + dy * t0;
   const cx1 = x0 + dx * t1;
   const cy1 = y0 + dy * t1;
-  if ((cx1 - cx0) * (cx1 - cx0) + (cy1 - cy0) * (cy1 - cy0) < 0.25) {
+  if (
+    !Number.isFinite(cx0) ||
+    !Number.isFinite(cy0) ||
+    !Number.isFinite(cx1) ||
+    !Number.isFinite(cy1)
+  ) {
+    return false;
+  }
+  const segLenSq = (cx1 - cx0) * (cx1 - cx0) + (cy1 - cy0) * (cy1 - cy0);
+  if (!Number.isFinite(segLenSq) || segLenSq < 0.25) {
     return false;
   }
   clipSegX0 = cx0;
@@ -740,7 +811,7 @@ function drawDelayedMortarPreview(
   );
   const landX = clampedAimX;
   const landY = clampedAimY;
-  const blastR = clamp(finitePositiveOr(blastRadius, DEFAULT_BLAST_RADIUS), 14, 400);
+  const blastR = clamp(finitePositiveRangeOr(blastRadius, DEFAULT_BLAST_RADIUS), 14, 400);
 
   // Clip centerlines against [minX+3, maxX-3] x [max(minY, clipMinY)+2, defenseLineY-5.5] so even +/-1.3px
   // thick-line vertices stay strictly inside [minX, maxX] x [clipMinY, defenseLineY-4] without shifting landY.
@@ -899,7 +970,7 @@ function drawBreachScatterPreview(
     Math.PI * 0.42,
   );
   const sweetSpotR = clamp(
-    finitePositiveOr(optimalRangeMax, DEFAULT_OPTIMAL_RANGE),
+    finitePositiveRangeOr(optimalRangeMax, DEFAULT_OPTIMAL_RANGE),
     40,
     Math.max(60, range),
   );
@@ -1071,7 +1142,7 @@ function drawReturningBladePreview(
   const chordX = turretX - apexX;
   const chordY = turretY - apexY;
   const chordLen = Math.hypot(chordX, chordY);
-  const midX = (minX + maxX) * 0.5;
+  const midX = minX * 0.5 + maxX * 0.5;
   const normalizedShots = Number.isFinite(shotsFired) ? Math.trunc(shotsFired) : 0;
   const flankSign =
     Math.abs(apexX - midX) > 10
@@ -1083,7 +1154,7 @@ function drawReturningBladePreview(
         : -1;
   const perpX = chordLen > 1e-4 ? -chordY / chordLen : 1;
   const perpY = chordLen > 1e-4 ? chordX / chordLen : 0;
-  const bladeWidth = finitePositiveOr(blastRadius, DEFAULT_BLADE_WIDTH);
+  const bladeWidth = finitePositiveRangeOr(blastRadius, DEFAULT_BLADE_WIDTH);
   const peakArc = flankSign * Math.min(bladeWidth * 0.85, BLADE_MAX_FLANK_ARC);
   const bladeRadius = clamp(bladeWidth * 0.55, 7.5, 18);
   const padMinX = minX + bladeRadius;
@@ -1394,7 +1465,7 @@ function drawEscalatingLancePreview(
     }
     // Subtle perpendicular capacitor hash tick every 2 segments (skipped when overlapping cursor exclusion)
     if (i % 2 === 1) {
-      const midD = (d0 + d1) * 0.5;
+      const midD = d0 * 0.5 + d1 * 0.5;
       if (!hasExclusion || Math.abs(midD - cursorDist) >= exclRadius + 2) {
         const mx = turretX + cos * midD;
         const my = turretY + sin * midD;
@@ -1798,25 +1869,33 @@ function drawRapidStreamPreview(
  * flash-monotonic tactical aim-preview cues tailored to each of the 6 canonical turrets.
  */
 export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInput): void {
-  const turretX = finiteOr(input.turretX, 270);
-  const turretY = finiteOr(input.turretY, DEFAULT_DEFENSE_LINE_Y);
+  if (!g || !input) {
+    return;
+  }
+  const turretX = finiteCoordOr(input.turretX, 270);
+  const turretY = finiteCoordOr(input.turretY, DEFAULT_DEFENSE_LINE_Y);
 
-  const rawRoadLeft = finiteOr(input.roadLeft, DEFAULT_ROAD_LEFT);
-  const rawRoadRight = finiteOr(input.roadRight, DEFAULT_ROAD_RIGHT);
+  const rawRoadLeft = finiteCoordOr(input.roadLeft, DEFAULT_ROAD_LEFT);
+  const rawRoadRight = finiteCoordOr(input.roadRight, DEFAULT_ROAD_RIGHT);
   const minX = Math.min(rawRoadLeft, rawRoadRight);
   const maxX = Math.max(rawRoadLeft, rawRoadRight);
 
-  const topEngageY = finiteOr(input.topEngageY, DEFAULT_TOP_ENGAGE_Y);
-  const defenseLineY = finiteOr(input.defenseLineY, DEFAULT_DEFENSE_LINE_Y);
+  const topEngageY = finiteCoordOr(input.topEngageY, DEFAULT_TOP_ENGAGE_Y);
+  const defenseLineY = finiteCoordOr(input.defenseLineY, DEFAULT_DEFENSE_LINE_Y);
   const maxMortarZoneY = Math.max(topEngageY, defenseLineY - MORTAR_DEFENSE_MARGIN);
   const maxBladeZoneY = Math.max(topEngageY, defenseLineY - BLADE_DEFENSE_MARGIN);
   const maxCursorY = Math.max(topEngageY, defenseLineY - CURSOR_DEFENSE_MARGIN);
 
   const rawAimAngle = input.aimAngle;
   let aimAngle: number;
-  if (Number.isFinite(rawAimAngle)) {
+  if (Number.isFinite(rawAimAngle) && Math.abs(rawAimAngle) <= MAX_SAFE_WORLD_COORD) {
     aimAngle = rawAimAngle;
-  } else if (Number.isFinite(input.aimX) && Number.isFinite(input.aimY)) {
+  } else if (
+    Number.isFinite(input.aimX) &&
+    Math.abs(input.aimX) <= MAX_SAFE_WORLD_COORD &&
+    Number.isFinite(input.aimY) &&
+    Math.abs(input.aimY) <= MAX_SAFE_WORLD_COORD
+  ) {
     const dx = input.aimX - turretX;
     const dy = input.aimY - turretY;
     aimAngle = Math.hypot(dx, dy) > 1e-4 ? Math.atan2(dy, dx) : -Math.PI * 0.5;
@@ -1824,10 +1903,10 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
     aimAngle = -Math.PI * 0.5;
   }
 
-  const range = finitePositiveOr(input.range, DEFAULT_RANGE);
+  const range = finitePositiveRangeOr(input.range, DEFAULT_RANGE);
   const fallbackDist = Math.min(360, range * 0.5);
-  const aimX = finiteOr(input.aimX, turretX + Math.cos(aimAngle) * fallbackDist);
-  const aimY = finiteOr(input.aimY, turretY + Math.sin(aimAngle) * fallbackDist);
+  const aimX = finiteCoordOr(input.aimX, turretX + Math.cos(aimAngle) * fallbackDist);
+  const aimY = finiteCoordOr(input.aimY, turretY + Math.sin(aimAngle) * fallbackDist);
 
   const heatRatio = clamp01(finiteOr(input.heatRatio, 0));
   const clampedSpreadRad =
@@ -1837,7 +1916,9 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
   const heatSpreadRad = clamp(finiteOr(input.heatSpreadRad, 0), 0, Math.PI * 0.45);
   const shotsFired = finiteOr(input.shotsFired ?? 0, 0);
   const effFlash = effectiveFlash(Boolean(input.flashVisible), input.flashIntensity);
-  const timeSec = finiteOr(input.timeMs, 0) * 0.001;
+  const safeTimeMs =
+    Number.isFinite(input.timeMs) && Math.abs(input.timeMs) <= MAX_SAFE_TIME_MS ? input.timeMs : 0;
+  const timeSec = (safeTimeMs * 0.001) % 600;
   const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * TURRET_AIM_PREVIEW_PULSE_HZ) : 0;
   const inRedline = Boolean(input.inRedline);
   const overheated = Boolean(input.overheated);
@@ -1849,7 +1930,9 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
   clipMinX = minX;
   clipMaxX = maxX;
   clipMinY =
-    input.clipTopY !== undefined && Number.isFinite(input.clipTopY)
+    input.clipTopY !== undefined &&
+    Number.isFinite(input.clipTopY) &&
+    Math.abs(input.clipTopY) <= MAX_SAFE_WORLD_COORD
       ? clamp(input.clipTopY, topEngageY, defenseLineY)
       : topEngageY;
   clipMaxY = defenseLineY;
