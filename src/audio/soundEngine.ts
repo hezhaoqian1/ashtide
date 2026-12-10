@@ -303,6 +303,7 @@ interface ActiveVoiceHandle {
   readonly priority: VoicePriority;
   readonly startedAtSec: number;
   readonly expiresAtSec: number;
+  readonly voiceSeq: number;
   release(stopSources?: boolean): void;
 }
 
@@ -361,7 +362,9 @@ class PooledVoiceHandle implements ActiveVoiceHandle {
   priority: VoicePriority = 1;
   startedAtSec = 0;
   expiresAtSec = 0;
+  voiceSeq = 0;
   active = false;
+  abortedByStop = false;
   inPool = false;
   generation = 0;
   remainingSources = 0;
@@ -439,6 +442,7 @@ interface MutablePreparedVoiceSlot {
   throttleKey: string;
   throttleMs: number;
   priority: VoicePriority;
+  singleVoice: boolean;
   nowSec: number;
   nowMs: number;
   runEpoch: number;
@@ -449,6 +453,7 @@ interface PreparedVoiceSlot {
   readonly throttleKey: string;
   readonly throttleMs: number;
   readonly priority: VoicePriority;
+  readonly singleVoice: boolean;
   readonly nowSec: number;
   readonly nowMs: number;
   readonly runEpoch: number;
@@ -732,6 +737,9 @@ export class ProceduralSoundEngine {
   private isUnlocked = false;
   private unlockAttemptToken = 0;
   private runEpoch = 0;
+  private stopEpoch = 0;
+  private nextVoiceSeq = 1;
+  private synthesizingDepth = 0;
   private disposed = false;
   private playedCount = 0;
   private throttledCount = 0;
@@ -749,6 +757,7 @@ export class ProceduralSoundEngine {
     throttleKey: '',
     throttleMs: 0,
     priority: 1,
+    singleVoice: false,
     nowSec: 0,
     nowMs: 0,
     runEpoch: -1,
@@ -987,18 +996,27 @@ export class ProceduralSoundEngine {
     if (this.disposed) {
       return 0;
     }
+    this.stopEpoch += 1;
     const epochBefore = this.runEpoch;
+    const stopCutoffSeq = this.nextVoiceSeq;
     const handles = this.activeVoiceHandles;
     let stopped = 0;
-    for (let i = handles.length - 1; i >= 0; i -= 1) {
-      if (this.disposed || this.runEpoch !== epochBefore) {
+    let guard = handles.length + 1;
+    while (!this.disposed && this.runEpoch === epochBefore && guard > 0) {
+      let target: ActiveVoiceHandle | undefined = undefined;
+      for (let i = handles.length - 1; i >= 0; i -= 1) {
+        const candidate = handles[i];
+        if (candidate !== undefined && candidate.voiceSeq < stopCutoffSeq) {
+          target = candidate;
+          break;
+        }
+      }
+      if (target === undefined) {
         break;
       }
-      const handle = handles[i];
-      if (handle !== undefined) {
-        handle.release(true);
-        stopped += 1;
-      }
+      guard -= 1;
+      target.release(true);
+      stopped += 1;
     }
     return stopped;
   }
@@ -1009,16 +1027,14 @@ export class ProceduralSoundEngine {
     }
     this.runEpoch += 1;
     const myEpoch = this.runEpoch;
-    this.stopAllVoices();
-    if (this.disposed || this.runEpoch !== myEpoch) {
-      return;
-    }
+
     this.lastPlayedMs.clear();
 
     const prepared = this.preparedSlotScratch;
     prepared.throttleKey = '';
     prepared.throttleMs = 0;
     prepared.priority = 1;
+    prepared.singleVoice = false;
     prepared.nowSec = 0;
     prepared.nowMs = 0;
     prepared.runEpoch = -1;
@@ -1041,6 +1057,11 @@ export class ProceduralSoundEngine {
       this.lastMasterRampStartGain = effectiveGain;
       this.lastMasterRampEndTime = now;
       this.lastMasterRampEndGain = effectiveGain;
+    }
+
+    this.stopAllVoices();
+    if (this.disposed || this.runEpoch !== myEpoch) {
+      return;
     }
   }
 
@@ -2621,23 +2642,39 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const ctx = this.ctx;
-    const voiceBus = this.voiceBus;
-    const pinkBuffer = this.pinkNoiseBuffer;
-    if (!ctx || !voiceBus || !pinkBuffer) {
+    if (this.synthesizingDepth > 0) {
       this.preparedSlotScratch.preemptCandidate = null;
       return false;
     }
 
+    const throttleKey = slot.throttleKey;
+    const throttleMs = slot.throttleMs;
+    const priority = slot.priority;
+    const singleVoice = slot.singleVoice;
     const now = slot.nowSec;
+    const nowMs = slot.nowMs;
+    const runEpochBefore = slot.runEpoch;
+    const preemptCandidate = slot.preemptCandidate;
+    this.preparedSlotScratch.preemptCandidate = null;
+
+    const ctx = this.ctx;
+    const voiceBus = this.voiceBus;
+    const pinkBuffer = this.pinkNoiseBuffer;
+    if (!ctx || !voiceBus || !pinkBuffer || this.disposed || this.runEpoch !== runEpochBefore) {
+      return false;
+    }
+
+    const stopEpochBefore = this.stopEpoch;
     const base = dbToGain(-4.5);
     const recipe = BOSS_WARNING_RECIPES[resolveBossAudioProfile(bossHint)];
     const durationSec = recipe.durationSec;
     const attackSec = recipe.attackSec;
 
-    const voiceSlot = this.acquireVoiceSlot();
+    this.synthesizingDepth += 1;
+    let voiceSlot: PooledVoiceHandle | null = null;
 
     try {
+      voiceSlot = this.acquireVoiceSlot();
       const hornFilter = ctx.createBiquadFilter();
       voiceSlot.addNode(hornFilter);
       this.configureFilter(hornFilter, recipe.hornFilter, now, durationSec);
@@ -2656,6 +2693,14 @@ export class ProceduralSoundEngine {
       hornGain.connect(voiceBus);
 
       for (let i = 0; i < recipe.chord.length; i += 1) {
+        if (
+          this.disposed ||
+          this.runEpoch !== runEpochBefore ||
+          this.stopEpoch !== stopEpochBefore
+        ) {
+          this.abortVoiceSlot(voiceSlot, 0);
+          return false;
+        }
         const voice = recipe.chord[i]!;
         const osc = ctx.createOscillator();
         osc.type = voice.shape;
@@ -2664,6 +2709,15 @@ export class ProceduralSoundEngine {
         osc.frequency.setValueAtTime(clampedHz, now);
         osc.connect(hornFilter);
         voiceSlot.addOscillatorSource(osc, now, hornEnd + STOP_PAD_SEC);
+      }
+
+      if (
+        this.disposed ||
+        this.runEpoch !== runEpochBefore ||
+        this.stopEpoch !== stopEpochBefore
+      ) {
+        this.abortVoiceSlot(voiceSlot, 0);
+        return false;
       }
 
       const airFilter = ctx.createBiquadFilter();
@@ -2695,11 +2749,25 @@ export class ProceduralSoundEngine {
         this.nextBufferOffset(pinkBuffer),
       );
 
-      return this.commitVoice(voiceSlot, slot);
+      return this.commitVoice(
+        voiceSlot,
+        throttleKey,
+        throttleMs,
+        priority,
+        singleVoice,
+        now,
+        nowMs,
+        runEpochBefore,
+        stopEpochBefore,
+        preemptCandidate,
+      );
     } catch {
-      this.preparedSlotScratch.preemptCandidate = null;
-      this.abortVoiceSlot(voiceSlot, 0);
+      if (voiceSlot !== null) {
+        this.abortVoiceSlot(voiceSlot, 0);
+      }
       return false;
+    } finally {
+      this.synthesizingDepth -= 1;
     }
   }
 
@@ -2713,24 +2781,40 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const ctx = this.ctx;
-    const voiceBus = this.voiceBus;
-    const pinkBuffer = this.pinkNoiseBuffer;
-    if (!ctx || !voiceBus || !pinkBuffer) {
+    if (this.synthesizingDepth > 0) {
       this.preparedSlotScratch.preemptCandidate = null;
       return false;
     }
 
+    const throttleKey = slot.throttleKey;
+    const throttleMs = slot.throttleMs;
+    const priority = slot.priority;
+    const singleVoice = slot.singleVoice;
     const now = slot.nowSec;
+    const nowMs = slot.nowMs;
+    const runEpochBefore = slot.runEpoch;
+    const preemptCandidate = slot.preemptCandidate;
+    this.preparedSlotScratch.preemptCandidate = null;
+
+    const ctx = this.ctx;
+    const voiceBus = this.voiceBus;
+    const pinkBuffer = this.pinkNoiseBuffer;
+    if (!ctx || !voiceBus || !pinkBuffer || this.disposed || this.runEpoch !== runEpochBefore) {
+      return false;
+    }
+
+    const stopEpochBefore = this.stopEpoch;
     const base = dbToGain(-4);
     const recipe = BOSS_SPAWN_RECIPES[resolveBossAudioProfile(bossHint)];
     const durationSec = 1.67;
     const attackSec = 0.22;
     const sustainSec = 0.9;
 
-    const voiceSlot = this.acquireVoiceSlot();
+    this.synthesizingDepth += 1;
+    let voiceSlot: PooledVoiceHandle | null = null;
 
     try {
+      voiceSlot = this.acquireVoiceSlot();
       const hornFilter = ctx.createBiquadFilter();
       voiceSlot.addNode(hornFilter);
       this.configureFilter(hornFilter, recipe.hornFilter, now, durationSec);
@@ -2749,6 +2833,14 @@ export class ProceduralSoundEngine {
       hornGain.connect(voiceBus);
 
       for (let i = 0; i < recipe.freqs.length; i += 1) {
+        if (
+          this.disposed ||
+          this.runEpoch !== runEpochBefore ||
+          this.stopEpoch !== stopEpochBefore
+        ) {
+          this.abortVoiceSlot(voiceSlot, 0);
+          return false;
+        }
         const hz = recipe.freqs[i]!;
         const osc = ctx.createOscillator();
         osc.type = recipe.shape;
@@ -2757,6 +2849,15 @@ export class ProceduralSoundEngine {
         osc.frequency.setValueAtTime(clampedHz, now);
         osc.connect(hornFilter);
         voiceSlot.addOscillatorSource(osc, now, hornEnd + STOP_PAD_SEC);
+      }
+
+      if (
+        this.disposed ||
+        this.runEpoch !== runEpochBefore ||
+        this.stopEpoch !== stopEpochBefore
+      ) {
+        this.abortVoiceSlot(voiceSlot, 0);
+        return false;
       }
 
       const noiseFilter = ctx.createBiquadFilter();
@@ -2788,11 +2889,25 @@ export class ProceduralSoundEngine {
         this.nextBufferOffset(pinkBuffer),
       );
 
-      return this.commitVoice(voiceSlot, slot);
+      return this.commitVoice(
+        voiceSlot,
+        throttleKey,
+        throttleMs,
+        priority,
+        singleVoice,
+        now,
+        nowMs,
+        runEpochBefore,
+        stopEpochBefore,
+        preemptCandidate,
+      );
     } catch {
-      this.preparedSlotScratch.preemptCandidate = null;
-      this.abortVoiceSlot(voiceSlot, 0);
+      if (voiceSlot !== null) {
+        this.abortVoiceSlot(voiceSlot, 0);
+      }
       return false;
+    } finally {
+      this.synthesizingDepth -= 1;
     }
   }
 
@@ -4865,12 +4980,17 @@ export class ProceduralSoundEngine {
     this.isUnlocked = false;
     this.unlockAttemptToken += 1;
     this.runEpoch += 1;
+    this.stopEpoch += 1;
 
-    for (let i = this.activeVoiceHandles.length - 1; i >= 0; i -= 1) {
-      const handle = this.activeVoiceHandles[i];
-      if (handle !== undefined) {
-        handle.release(true);
+    let guard = this.activeVoiceHandles.length + 1;
+    while (this.activeVoiceHandles.length > 0 && guard > 0) {
+      const handle = this.activeVoiceHandles[this.activeVoiceHandles.length - 1];
+      if (handle === undefined) {
+        this.activeVoiceHandles.pop();
+        continue;
       }
+      guard -= 1;
+      handle.release(true);
     }
     this.activeVoiceHandles.length = 0;
     this.preparedSlotScratch.preemptCandidate = null;
@@ -5052,6 +5172,7 @@ export class ProceduralSoundEngine {
 
   private canSynthesize(): boolean {
     return (
+      this.synthesizingDepth === 0 &&
       !this.disposed &&
       this.isUnlocked &&
       this.ctx !== null &&
@@ -5123,17 +5244,29 @@ export class ProceduralSoundEngine {
 
   private pruneExpiredVoices(nowSec: number): number {
     const epochBefore = this.runEpoch;
+    const pruneCutoffSeq = this.nextVoiceSeq;
     const handles = this.activeVoiceHandles;
     let pruned = 0;
-    for (let i = handles.length - 1; i >= 0; i -= 1) {
-      if (this.disposed || this.runEpoch !== epochBefore) {
+    let guard = handles.length + 1;
+    while (!this.disposed && this.runEpoch === epochBefore && guard > 0) {
+      let target: ActiveVoiceHandle | undefined = undefined;
+      for (let i = handles.length - 1; i >= 0; i -= 1) {
+        const candidate = handles[i];
+        if (
+          candidate !== undefined &&
+          candidate.voiceSeq < pruneCutoffSeq &&
+          nowSec >= candidate.expiresAtSec
+        ) {
+          target = candidate;
+          break;
+        }
+      }
+      if (target === undefined) {
         break;
       }
-      const handle = handles[i];
-      if (handle !== undefined && nowSec >= handle.expiresAtSec) {
-        handle.release(true);
-        pruned += 1;
-      }
+      guard -= 1;
+      target.release(true);
+      pruned += 1;
     }
     return pruned;
   }
@@ -5167,6 +5300,9 @@ export class ProceduralSoundEngine {
     priority: VoicePriority,
     singleVoice = false,
   ): PreparedVoiceSlot | null {
+    if (!this.canSynthesize()) {
+      return null;
+    }
     const runEpochBefore = this.runEpoch;
     const nowSec = this.getSafeCurrentTime();
     const nowMs = nowSec * 1000;
@@ -5179,8 +5315,22 @@ export class ProceduralSoundEngine {
     }
 
     this.pruneExpiredVoices(nowSec);
-    if (this.disposed || this.runEpoch !== runEpochBefore) {
+    if (this.disposed || this.runEpoch !== runEpochBefore || !this.canSynthesize()) {
       return null;
+    }
+
+    const postPruneNowSec = this.getSafeCurrentTime();
+    const postPruneNowMs = postPruneNowSec * 1000;
+    if (throttleMs > 0) {
+      const prevMsAfterPrune = this.lastPlayedMs.get(throttleKey);
+      if (
+        prevMsAfterPrune !== undefined &&
+        postPruneNowMs >= prevMsAfterPrune &&
+        postPruneNowMs - prevMsAfterPrune < throttleMs
+      ) {
+        this.throttledCount += 1;
+        return null;
+      }
     }
 
     let preemptCandidate: ActiveVoiceHandle | null = null;
@@ -5207,8 +5357,9 @@ export class ProceduralSoundEngine {
     slot.throttleKey = throttleKey;
     slot.throttleMs = throttleMs;
     slot.priority = priority;
-    slot.nowSec = nowSec;
-    slot.nowMs = nowMs;
+    slot.singleVoice = singleVoice;
+    slot.nowSec = postPruneNowSec;
+    slot.nowMs = postPruneNowMs;
     slot.runEpoch = runEpochBefore;
     slot.preemptCandidate = preemptCandidate;
     return slot;
@@ -5395,6 +5546,8 @@ export class ProceduralSoundEngine {
       this.freeVoicePoolCount -= 1;
       slot.inPool = false;
       slot.active = false;
+      slot.abortedByStop = false;
+      slot.voiceSeq = 0;
       slot.nodeCount = 0;
       slot.sourceCount = 0;
       slot.remainingSources = 0;
@@ -5445,6 +5598,7 @@ export class ProceduralSoundEngine {
       return;
     }
     slot.active = false;
+    slot.abortedByStop = stopSources;
     slot.generation += 1;
     slot.remainingSources = 0;
     this.removeActiveVoiceHandle(slot);
@@ -5477,6 +5631,7 @@ export class ProceduralSoundEngine {
     }
     slot.nodeCount = 0;
     slot.tag = '';
+    slot.voiceSeq = 0;
 
     if (this.disposed) {
       slot.nodes.length = 0;
@@ -5495,6 +5650,7 @@ export class ProceduralSoundEngine {
       return;
     }
 
+    slot.abortedByStop = true;
     slot.generation += 1;
     slot.remainingSources = 0;
 
@@ -5526,6 +5682,7 @@ export class ProceduralSoundEngine {
     }
     slot.nodeCount = 0;
     slot.tag = '';
+    slot.voiceSeq = 0;
 
     if (this.disposed) {
       slot.nodes.length = 0;
@@ -5542,6 +5699,8 @@ export class ProceduralSoundEngine {
       if (slot !== null && slot !== undefined) {
         slot.inPool = false;
         slot.active = false;
+        slot.abortedByStop = false;
+        slot.voiceSeq = 0;
         slot.nodeCount = 0;
         slot.sourceCount = 0;
         slot.remainingSources = 0;
@@ -5561,24 +5720,50 @@ export class ProceduralSoundEngine {
     noises: readonly NoiseLayerSpec[],
     slot: PreparedVoiceSlot,
   ): boolean {
-    const ctx = this.ctx;
-    const voiceBus = this.voiceBus;
-    if (!ctx || !voiceBus) {
-      this.preparedSlotScratch.preemptCandidate = null;
+    if (this.synthesizingDepth > 0) {
       return false;
     }
 
-    const baseTime = slot.nowSec;
-    const voiceSlot = this.acquireVoiceSlot();
+    const throttleKey = slot.throttleKey;
+    const throttleMs = slot.throttleMs;
+    const priority = slot.priority;
+    const singleVoice = slot.singleVoice;
+    const nowSec = slot.nowSec;
+    const nowMs = slot.nowMs;
+    const runEpochBefore = slot.runEpoch;
+    const preemptCandidate = slot.preemptCandidate;
+    this.preparedSlotScratch.preemptCandidate = null;
+
+    const ctx = this.ctx;
+    const voiceBus = this.voiceBus;
+    if (!ctx || !voiceBus || this.disposed || this.runEpoch !== runEpochBefore) {
+      return false;
+    }
+
+    const stopEpochBefore = this.stopEpoch;
+    const baseTime = nowSec;
+    this.synthesizingDepth += 1;
+    let voiceSlot: PooledVoiceHandle | null = null;
 
     try {
+      voiceSlot = this.acquireVoiceSlot();
+
       for (let i = 0; i < tones.length; i += 1) {
+        if (
+          this.disposed ||
+          this.runEpoch !== runEpochBefore ||
+          this.stopEpoch !== stopEpochBefore
+        ) {
+          this.abortVoiceSlot(voiceSlot, 0);
+          return false;
+        }
         const tone = tones[i]!;
         const offset =
           tone.startOffsetSec !== undefined && Number.isFinite(tone.startOffsetSec)
             ? Math.max(0, tone.startOffsetSec)
             : 0;
         const startTime = baseTime + offset;
+        const toneFilter = tone.filter;
         const osc = ctx.createOscillator();
         osc.type = tone.shape;
         this.scheduleFreqParam(osc.frequency, startTime, tone.durationSec, tone.startHz, tone.endHz);
@@ -5594,10 +5779,10 @@ export class ProceduralSoundEngine {
           tone.sustainSec ?? 0,
         );
 
-        if (tone.filter) {
+        if (toneFilter) {
           const filter = ctx.createBiquadFilter();
           voiceSlot.addNode(filter);
-          this.configureFilter(filter, tone.filter, startTime, tone.durationSec);
+          this.configureFilter(filter, toneFilter, startTime, tone.durationSec);
           osc.connect(filter);
           filter.connect(gainNode);
         } else {
@@ -5609,6 +5794,14 @@ export class ProceduralSoundEngine {
       }
 
       for (let i = 0; i < noises.length; i += 1) {
+        if (
+          this.disposed ||
+          this.runEpoch !== runEpochBefore ||
+          this.stopEpoch !== stopEpochBefore
+        ) {
+          this.abortVoiceSlot(voiceSlot, 0);
+          return false;
+        }
         const noise = noises[i]!;
         const buffer = noise.color === 'pink' ? this.pinkNoiseBuffer : this.whiteNoiseBuffer;
         if (!buffer) {
@@ -5650,26 +5843,47 @@ export class ProceduralSoundEngine {
         );
       }
 
-      return this.commitVoice(voiceSlot, slot);
+      return this.commitVoice(
+        voiceSlot,
+        throttleKey,
+        throttleMs,
+        priority,
+        singleVoice,
+        nowSec,
+        nowMs,
+        runEpochBefore,
+        stopEpochBefore,
+        preemptCandidate,
+      );
     } catch {
-      this.preparedSlotScratch.preemptCandidate = null;
-      this.abortVoiceSlot(voiceSlot, 0);
+      if (voiceSlot !== null) {
+        this.abortVoiceSlot(voiceSlot, 0);
+      }
       return false;
+    } finally {
+      this.synthesizingDepth -= 1;
     }
   }
 
-  private commitVoice(voiceSlot: PooledVoiceHandle, slot: PreparedVoiceSlot): boolean {
-    const throttleKey = slot.throttleKey;
-    const throttleMs = slot.throttleMs;
-    const priority = slot.priority;
-    const nowSec = slot.nowSec;
-    const nowMs = slot.nowMs;
-    const runEpochBefore = slot.runEpoch;
-    const preemptCandidate = slot.preemptCandidate;
-    this.preparedSlotScratch.preemptCandidate = null;
-
+  private commitVoice(
+    voiceSlot: PooledVoiceHandle,
+    throttleKey: string,
+    throttleMs: number,
+    priority: VoicePriority,
+    singleVoice: boolean,
+    nowSec: number,
+    nowMs: number,
+    runEpochBefore: number,
+    stopEpochBefore: number,
+    preemptCandidate: ActiveVoiceHandle | null,
+  ): boolean {
     const sourceCount = voiceSlot.sourceCount;
-    if (sourceCount === 0 || this.disposed || this.runEpoch !== runEpochBefore) {
+    if (
+      sourceCount === 0 ||
+      this.disposed ||
+      this.runEpoch !== runEpochBefore ||
+      this.stopEpoch !== stopEpochBefore
+    ) {
       this.abortVoiceSlot(voiceSlot, 0);
       return false;
     }
@@ -5677,7 +5891,11 @@ export class ProceduralSoundEngine {
     let startedCount = 0;
     try {
       for (let i = 0; i < sourceCount; i += 1) {
-        if (this.disposed || this.runEpoch !== runEpochBefore) {
+        if (
+          this.disposed ||
+          this.runEpoch !== runEpochBefore ||
+          this.stopEpoch !== stopEpochBefore
+        ) {
           this.abortVoiceSlot(voiceSlot, startedCount);
           return false;
         }
@@ -5699,7 +5917,11 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    if (this.disposed || this.runEpoch !== runEpochBefore) {
+    if (
+      this.disposed ||
+      this.runEpoch !== runEpochBefore ||
+      this.stopEpoch !== stopEpochBefore
+    ) {
       this.abortVoiceSlot(voiceSlot, startedCount);
       return false;
     }
@@ -5708,13 +5930,42 @@ export class ProceduralSoundEngine {
       preemptCandidate.release(true);
     }
 
-    if (this.disposed || this.runEpoch !== runEpochBefore) {
+    if (singleVoice) {
+      let guard = this.activeVoiceHandles.length + 1;
+      while (
+        !this.disposed &&
+        this.runEpoch === runEpochBefore &&
+        this.stopEpoch === stopEpochBefore &&
+        guard > 0
+      ) {
+        let duplicate: ActiveVoiceHandle | undefined = undefined;
+        const handles = this.activeVoiceHandles;
+        for (let i = handles.length - 1; i >= 0; i -= 1) {
+          const handle = handles[i];
+          if (handle !== undefined && handle.tag === throttleKey) {
+            duplicate = handle;
+            break;
+          }
+        }
+        if (duplicate === undefined) {
+          break;
+        }
+        guard -= 1;
+        duplicate.release(true);
+      }
+    }
+
+    if (
+      this.disposed ||
+      this.runEpoch !== runEpochBefore ||
+      this.stopEpoch !== stopEpochBefore
+    ) {
       this.abortVoiceSlot(voiceSlot, startedCount);
       return false;
     }
 
     if (this.activeVoiceHandles.length >= this.maxVoices) {
-      this.abortVoiceSlot(voiceSlot, sourceCount);
+      this.abortVoiceSlot(voiceSlot, startedCount);
       this.throttledCount += 1;
       return false;
     }
@@ -5728,7 +5979,11 @@ export class ProceduralSoundEngine {
     }
 
     const generation = voiceSlot.generation + 1;
+    const voiceSeq = this.nextVoiceSeq;
+    this.nextVoiceSeq += 1;
     voiceSlot.generation = generation;
+    voiceSlot.voiceSeq = voiceSeq;
+    voiceSlot.abortedByStop = false;
     voiceSlot.tag = throttleKey;
     voiceSlot.priority = priority;
     voiceSlot.startedAtSec = nowSec;
@@ -5746,13 +6001,29 @@ export class ProceduralSoundEngine {
 
     try {
       for (let i = 0; i < sourceCount; i += 1) {
-        if (!voiceSlot.active || voiceSlot.generation !== generation) {
+        if (
+          !voiceSlot.active ||
+          voiceSlot.generation !== generation ||
+          voiceSlot.abortedByStop ||
+          this.disposed ||
+          this.runEpoch !== runEpochBefore ||
+          this.stopEpoch !== stopEpochBefore
+        ) {
           break;
         }
         const entry = voiceSlot.sources[i]!;
         const src = entry.source;
         if (src !== null) {
           src.onended = entry.onEndedHandler;
+          if (
+            voiceSlot.abortedByStop ||
+            this.disposed ||
+            this.runEpoch !== runEpochBefore ||
+            this.stopEpoch !== stopEpochBefore
+          ) {
+            safeClearOnEnded(src);
+            break;
+          }
         }
       }
     } catch {
@@ -5762,7 +6033,12 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    if (this.disposed || this.runEpoch !== runEpochBefore) {
+    if (
+      this.disposed ||
+      this.runEpoch !== runEpochBefore ||
+      this.stopEpoch !== stopEpochBefore ||
+      voiceSlot.abortedByStop
+    ) {
       if (voiceSlot.active && voiceSlot.generation === generation) {
         this.releaseVoiceSlot(voiceSlot, true);
       }

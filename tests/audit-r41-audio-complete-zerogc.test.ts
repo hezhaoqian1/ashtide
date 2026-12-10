@@ -2593,4 +2593,541 @@ describe('R38-A Complete Audio Zero-GC & Pierce Coalescing ([R41-J1] & [R41-J2])
       engine.dispose();
     }
   });
+
+  it('[Audit-03ef3c6 · P1-1a] resetRun() clears throttle and scratch before stopAllVoices() so new-run callback cues are neither blocked nor wiped', () => {
+    {
+      const ctx = new CaptureAudioContext(44100);
+      let engineRef: ProceduralSoundEngine | null = null;
+      let hookNextStopPlayNewRun = false;
+      let reentrantSameKeyPlayed = false;
+      let reentrantOtherKeyPlayed = false;
+      const origCreateOsc = ctx.createOscillator.bind(ctx);
+      ctx.createOscillator = () => {
+        const osc = origCreateOsc();
+        if (hookNextStopPlayNewRun) {
+          hookNextStopPlayNewRun = false;
+          const origStop = osc.stop.bind(osc);
+          osc.stop = (when?: number): void => {
+            origStop(when);
+            if (when === undefined && engineRef !== null) {
+              const target = engineRef;
+              engineRef = null;
+              reentrantSameKeyPlayed = target.playVolatileDetonate();
+              reentrantOtherKeyPlayed = target.playTurretHit();
+            }
+          };
+        }
+        return osc;
+      };
+
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        maxVoices: 6,
+        seed: 0x03ef01,
+      });
+      engineRef = engine;
+      engine.unlock();
+      ctx.markGraphInitialized();
+      ctx.currentTime = 5.0;
+
+      const v1SrcStart = ctx.allSources.length;
+      hookNextStopPlayNewRun = true;
+      expect(engine.playVolatileDetonate()).toBe(true);
+      const v1SrcEnd = ctx.allSources.length;
+      expect(engine.getTelemetry().activeVoices).toBe(1);
+      // Confirm old-run throttle is active at the same timestamp before resetRun()
+      expect(engine.playVolatileDetonate()).toBe(false);
+
+      engine.resetRun();
+
+      // Old-run throttle must NOT block new-run SFX inside resetRun()->stopAllVoices() callback
+      expect(reentrantSameKeyPlayed).toBe(true);
+      expect(reentrantOtherKeyPlayed).toBe(true);
+      // Both new-run voices survive resetRun() and their throttle timestamps are NOT wiped afterward
+      expect(engine.getTelemetry().activeVoices).toBe(2);
+      const lastPlayed = Reflect.get(engine, 'lastPlayedMs') as Map<string, number>;
+      expect(lastPlayed.get('volatile_detonate')).toBe(5000);
+      expect(lastPlayed.get('turret_hit')).toBe(5000);
+      expect(engine.playVolatileDetonate()).toBe(false);
+      expect(engine.playTurretHit()).toBe(false);
+
+      // Old-run V1 sources must all be stopped and disconnected
+      for (let i = v1SrcStart; i < v1SrcEnd; i += 1) {
+        expect(ctx.allSources[i]!.stopCalls).toBeGreaterThanOrEqual(2);
+        expect(ctx.allSources[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+
+      expect(engine.stopAllVoices()).toBe(2);
+      expect(engine.getTelemetry().activeVoices).toBe(0);
+      engine.dispose();
+    }
+  });
+
+  it('[Audit-03ef3c6 · P1-1b] stopAllVoices() stops all pre-existing voices across swap-remove without killing same-epoch re-entrant V2', () => {
+    {
+      // Subcase b1: [V0, V1] -> releasing V1 spawns V2 (same epoch) and releases V0 (swap-remove moves V2 to index 0)
+      const ctx = new CaptureAudioContext(44100);
+      let engineRef: ProceduralSoundEngine | null = null;
+      let v0Sources: TriggerableCaptureSource[] = [];
+      let hookNextStopSpawnAndReleaseV0 = false;
+      let v2Played = false;
+      let v2SrcStart = -1;
+      let v2SrcEnd = -1;
+      const origCreateOsc = ctx.createOscillator.bind(ctx);
+      ctx.createOscillator = () => {
+        const osc = origCreateOsc();
+        if (hookNextStopSpawnAndReleaseV0) {
+          hookNextStopSpawnAndReleaseV0 = false;
+          const origStop = osc.stop.bind(osc);
+          osc.stop = (when?: number): void => {
+            origStop(when);
+            if (when === undefined && engineRef !== null) {
+              const target = engineRef;
+              engineRef = null;
+              v2SrcStart = ctx.allSources.length;
+              v2Played = target.playVolatileDetonate();
+              v2SrcEnd = ctx.allSources.length;
+              for (let k = 0; k < v0Sources.length; k += 1) {
+                v0Sources[k]!.triggerEnded();
+              }
+            }
+          };
+        }
+        return osc;
+      };
+
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        maxVoices: 6,
+        seed: 0x03ef02,
+      });
+      engineRef = engine;
+      engine.unlock();
+      ctx.markGraphInitialized();
+      ctx.currentTime = 10.0;
+
+      const v0Start = ctx.allSources.length;
+      expect(engine.playOverheatBlast()).toBe(true);
+      v0Sources = ctx.allSources.slice(v0Start);
+
+      const v1Start = ctx.allSources.length;
+      hookNextStopSpawnAndReleaseV0 = true;
+      expect(engine.playTurretHit()).toBe(true);
+      const v1End = ctx.allSources.length;
+      expect(engine.getTelemetry().activeVoices).toBe(2);
+
+      engine.stopAllVoices();
+
+      expect(v2Played).toBe(true);
+      expect(v2SrcEnd).toBeGreaterThan(v2SrcStart);
+      // V0 & V1 are released/disconnected, while newly created V2 survives untouched
+      expect(engine.getTelemetry().activeVoices).toBe(1);
+      for (let i = 0; i < v0Sources.length; i += 1) {
+        expect(v0Sources[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+      for (let i = v1Start; i < v1End; i += 1) {
+        expect(ctx.allSources[i]!.stopCalls).toBeGreaterThanOrEqual(2);
+        expect(ctx.allSources[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+      for (let i = v2SrcStart; i < v2SrcEnd; i += 1) {
+        expect(ctx.allSources[i]!.stopCalls).toBe(1);
+        expect(ctx.allSources[i]!.disconnectCount).toBe(0);
+      }
+      expect(engine.stopAllVoices()).toBe(1);
+      expect(engine.getTelemetry().activeVoices).toBe(0);
+      engine.dispose();
+    }
+
+    {
+      // Subcase b2: [V0, V1, V2_old] -> releasing V2_old spawns V3_new & releases V0 (swap-remove leaves [V3_new, V1]);
+      // stopAllVoices must still stop V1 while preserving V3_new at index 0
+      const ctx = new CaptureAudioContext(44100);
+      let engineRef: ProceduralSoundEngine | null = null;
+      let v0Sources: TriggerableCaptureSource[] = [];
+      let hookNextStop = false;
+      let v3Played = false;
+      let v3SrcStart = -1;
+      let v3SrcEnd = -1;
+      const origCreateOsc = ctx.createOscillator.bind(ctx);
+      ctx.createOscillator = () => {
+        const osc = origCreateOsc();
+        if (hookNextStop) {
+          hookNextStop = false;
+          const origStop = osc.stop.bind(osc);
+          osc.stop = (when?: number): void => {
+            origStop(when);
+            if (when === undefined && engineRef !== null) {
+              const target = engineRef;
+              engineRef = null;
+              v3SrcStart = ctx.allSources.length;
+              v3Played = target.playVolatileDetonate();
+              v3SrcEnd = ctx.allSources.length;
+              for (let k = 0; k < v0Sources.length; k += 1) {
+                v0Sources[k]!.triggerEnded();
+              }
+            }
+          };
+        }
+        return osc;
+      };
+
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        maxVoices: 6,
+        seed: 0x03ef03,
+      });
+      engineRef = engine;
+      engine.unlock();
+      ctx.markGraphInitialized();
+      ctx.currentTime = 12.0;
+
+      const v0Start = ctx.allSources.length;
+      expect(engine.playOverheatBlast()).toBe(true);
+      v0Sources = ctx.allSources.slice(v0Start);
+
+      const v1Start = ctx.allSources.length;
+      expect(engine.playHeatHexBolt()).toBe(true);
+      const v1End = ctx.allSources.length;
+      expect(v1End).toBeGreaterThan(v1Start);
+
+      const v2Start = ctx.allSources.length;
+      hookNextStop = true;
+      expect(engine.playTurretHit()).toBe(true);
+      const v2End = ctx.allSources.length;
+      expect(v2End).toBeGreaterThan(v2Start);
+      expect(engine.getTelemetry().activeVoices).toBe(3);
+
+      engine.stopAllVoices();
+
+      expect(v3Played).toBe(true);
+      expect(v3SrcEnd).toBeGreaterThan(v3SrcStart);
+      expect(engine.getTelemetry().activeVoices).toBe(1);
+      // Old V1 and V2_old must both be force-stopped & disconnected; V0 ended & disconnected; V3_new untouched
+      for (let i = v1Start; i < v1End; i += 1) {
+        expect(ctx.allSources[i]!.stopCalls).toBeGreaterThanOrEqual(2);
+        expect(ctx.allSources[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+      for (let i = v2Start; i < v2End; i += 1) {
+        expect(ctx.allSources[i]!.stopCalls).toBeGreaterThanOrEqual(2);
+        expect(ctx.allSources[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+      for (let i = 0; i < v0Sources.length; i += 1) {
+        expect(v0Sources[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+      for (let i = v3SrcStart; i < v3SrcEnd; i += 1) {
+        expect(ctx.allSources[i]!.stopCalls).toBe(1);
+        expect(ctx.allSources[i]!.disconnectCount).toBe(0);
+      }
+      expect(engine.stopAllVoices()).toBe(1);
+      expect(engine.getTelemetry().activeVoices).toBe(0);
+      engine.dispose();
+    }
+  });
+
+  it('[Audit-03ef3c6 · P1-2a] commitVoice() aborts cleanly without incrementing playedCount or writing lastPlayedMs when src.onended setter calls stopAllVoices()', () => {
+    {
+      const ctx = new CaptureAudioContext(44100);
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        maxVoices: 4,
+        seed: 0x03ef04,
+      });
+      engine.unlock();
+      ctx.markGraphInitialized();
+      ctx.currentTime = 20.0;
+
+      const origCreateOsc = ctx.createOscillator.bind(ctx);
+      let oscCount = 0;
+      let secondOscOnEndedAssigned = false;
+      let firstOscStoredHandler: AudioEndedHandler | null = null;
+      const oscSpy = vi.spyOn(ctx, 'createOscillator').mockImplementation(() => {
+        const osc = origCreateOsc();
+        oscCount += 1;
+        if (oscCount === 1) {
+          Object.defineProperty(osc, 'onended', {
+            configurable: true,
+            get() {
+              return firstOscStoredHandler;
+            },
+            set(fn: AudioEndedHandler | null) {
+              if (fn !== null) {
+                // Deliberately invoke stopAllVoices() BEFORE storing fn to also prove post-setter cleanup
+                engine.stopAllVoices();
+              }
+              firstOscStoredHandler = fn;
+            },
+          });
+        } else if (oscCount === 2) {
+          let secondHandler: AudioEndedHandler | null = null;
+          Object.defineProperty(osc, 'onended', {
+            configurable: true,
+            get() {
+              return secondHandler;
+            },
+            set(fn: AudioEndedHandler | null) {
+              if (fn !== null) {
+                secondOscOnEndedAssigned = true;
+              }
+              secondHandler = fn;
+            },
+          });
+        }
+        return osc;
+      });
+
+      const playedBefore = engine.getTelemetry().playedCount;
+      const poolBefore = Reflect.get(engine, 'freeVoicePoolCount') as number;
+      const srcBefore = ctx.allSources.length;
+      const nodeBefore = ctx.allVoiceNodes.length;
+
+      const played = engine.playVolatileDetonate(); // 2 osc + 1 buffer, 130ms throttle
+      oscSpy.mockRestore();
+
+      expect(played).toBe(false);
+      expect(secondOscOnEndedAssigned).toBe(false);
+      expect(firstOscStoredHandler).toBeNull();
+      expect(engine.getTelemetry().playedCount).toBe(playedBefore);
+      expect(engine.getTelemetry().activeVoices).toBe(0);
+      expect(Reflect.get(engine, 'freeVoicePoolCount')).toBe(poolBefore);
+      expect((Reflect.get(engine, 'lastPlayedMs') as Map<string, number>).has('volatile_detonate')).toBe(
+        false,
+      );
+
+      for (let i = srcBefore; i < ctx.allSources.length; i += 1) {
+        expect(ctx.allSources[i]!.stopCalls).toBeGreaterThanOrEqual(2);
+        expect(ctx.allSources[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
+        expect(ctx.allSources[i]!.onended).toBeNull();
+      }
+      for (let i = nodeBefore; i < ctx.allVoiceNodes.length; i += 1) {
+        expect(ctx.allVoiceNodes[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+
+      // Immediate retry at exact same timestamp succeeds because lastPlayedMs was not polluted
+      expect(engine.playVolatileDetonate()).toBe(true);
+      expect(engine.getTelemetry().playedCount).toBe(playedBefore + 1);
+      expect(engine.stopAllVoices()).toBe(1);
+      engine.dispose();
+    }
+  });
+
+  it('[Audit-03ef3c6 · P1-2b] prepareVoiceSlot() re-checks canSynthesize() and throttle after pruneExpiredVoices() callbacks', () => {
+    {
+      // Subcase d1: pruneExpiredVoices callback calls setMuted(true)
+      const ctx = new CaptureAudioContext(44100);
+      let engineRef: ProceduralSoundEngine | null = null;
+      let hookNextStopMute = false;
+      const origCreateOsc = ctx.createOscillator.bind(ctx);
+      ctx.createOscillator = () => {
+        const osc = origCreateOsc();
+        if (hookNextStopMute) {
+          hookNextStopMute = false;
+          const origStop = osc.stop.bind(osc);
+          osc.stop = (when?: number): void => {
+            origStop(when);
+            if (when === undefined && engineRef !== null) {
+              const target = engineRef;
+              engineRef = null;
+              target.setMuted(true);
+            }
+          };
+        }
+        return osc;
+      };
+
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        maxVoices: 4,
+        seed: 0x03ef05,
+      });
+      engineRef = engine;
+      engine.unlock();
+      ctx.markGraphInitialized();
+      ctx.currentTime = 30.0;
+
+      hookNextStopMute = true;
+      expect(engine.playOverheatBlast()).toBe(true);
+      expect(engine.getTelemetry().activeVoices).toBe(1);
+
+      const playedBefore = engine.getTelemetry().playedCount;
+      const srcBefore = ctx.allSources.length;
+      ctx.currentTime = 35.0; // expire V1 without prematurely pruning via getTelemetry()
+      expect(engine.playVolatileDetonate()).toBe(false);
+      expect(ctx.allSources.length).toBe(srcBefore);
+      expect(engine.getTelemetry().activeVoices).toBe(0);
+      expect(engine.getTelemetry().playedCount).toBe(playedBefore);
+      expect((Reflect.get(engine, 'lastPlayedMs') as Map<string, number>).has('volatile_detonate')).toBe(
+        false,
+      );
+      engine.dispose();
+    }
+
+    {
+      // Subcase d2: pruneExpiredVoices callback plays same-key playVolatileDetonate() -> outer call must not bypass throttle
+      const ctx = new CaptureAudioContext(44100);
+      let engineRef: ProceduralSoundEngine | null = null;
+      let hookNextStopReplaySameKey = false;
+      let innerPlayed = false;
+      const origCreateOsc = ctx.createOscillator.bind(ctx);
+      ctx.createOscillator = () => {
+        const osc = origCreateOsc();
+        if (hookNextStopReplaySameKey) {
+          hookNextStopReplaySameKey = false;
+          const origStop = osc.stop.bind(osc);
+          osc.stop = (when?: number): void => {
+            origStop(when);
+            if (when === undefined && engineRef !== null) {
+              const target = engineRef;
+              engineRef = null;
+              innerPlayed = target.playVolatileDetonate();
+            }
+          };
+        }
+        return osc;
+      };
+
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        maxVoices: 4,
+        seed: 0x03ef06,
+      });
+      engineRef = engine;
+      engine.unlock();
+      ctx.markGraphInitialized();
+      ctx.currentTime = 40.0;
+
+      hookNextStopReplaySameKey = true;
+      expect(engine.playOverheatBlast()).toBe(true);
+
+      const playedBefore = engine.getTelemetry().playedCount;
+      const throttledBefore = engine.getTelemetry().throttledCount;
+      ctx.currentTime = 45.0; // expire V1 without prematurely pruning via getTelemetry()
+      const outerPlayed = engine.playVolatileDetonate();
+
+      expect(innerPlayed).toBe(true);
+      expect(outerPlayed).toBe(false);
+      expect(engine.getTelemetry().playedCount).toBe(playedBefore + 1);
+      expect(engine.getTelemetry().throttledCount).toBe(throttledBefore + 1);
+      expect(engine.getTelemetry().activeVoices).toBe(1);
+      expect(engine.stopAllVoices()).toBe(1);
+      engine.dispose();
+    }
+  });
+
+  it('[Audit-03ef3c6 · P1-2c] renderVoice() guards synthesis-time re-entrancy to preserve preparedSlotScratch, metadata, and singleVoice uniqueness', () => {
+    {
+      // Subcase e1: re-entrant playTurretHit() during ctx.createOscillator() inside playVolatileDetonate()
+      const ctx = new CaptureAudioContext(44100);
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        maxVoices: 6,
+        seed: 0x03ef07,
+      });
+      engine.unlock();
+      ctx.markGraphInitialized();
+      ctx.currentTime = 50.0;
+
+      const origCreateOsc = ctx.createOscillator.bind(ctx);
+      let reenterOnce = true;
+      let reentrantPlayed = true;
+      const oscSpy = vi.spyOn(ctx, 'createOscillator').mockImplementation(() => {
+        const osc = origCreateOsc();
+        if (reenterOnce) {
+          reenterOnce = false;
+          reentrantPlayed = engine.playTurretHit();
+        }
+        return osc;
+      });
+
+      const oscBefore = ctx.oscs.length;
+      const bufBefore = ctx.bufs.length;
+      const outerPlayed = engine.playVolatileDetonate(); // 2 osc + 1 pink noise, priority 3, tag 'volatile_detonate'
+      oscSpy.mockRestore();
+
+      expect(reentrantPlayed).toBe(false);
+      expect(outerPlayed).toBe(true);
+      expect(ctx.oscs.length - oscBefore).toBe(2);
+      expect(ctx.bufs.length - bufBefore).toBe(1);
+      expect(engine.getTelemetry().activeVoices).toBe(1);
+
+      const activeHandles = Reflect.get(engine, 'activeVoiceHandles') as ReadonlyArray<{
+        readonly tag: string;
+        readonly priority: number;
+        readonly sourceCount: number;
+      }>;
+      expect(activeHandles).toHaveLength(1);
+      expect(activeHandles[0]?.tag).toBe('volatile_detonate');
+      expect(activeHandles[0]?.priority).toBe(3);
+      expect(activeHandles[0]?.sourceCount).toBe(3);
+
+      const preparedScratch = Reflect.get(engine, 'preparedSlotScratch') as {
+        readonly throttleKey: string;
+      };
+      expect(preparedScratch.throttleKey).toBe('volatile_detonate');
+      const lastPlayed = Reflect.get(engine, 'lastPlayedMs') as Map<string, number>;
+      expect(lastPlayed.has('volatile_detonate')).toBe(true);
+      expect(lastPlayed.has('turret_hit')).toBe(false);
+
+      // After outer synthesis exits, playTurretHit() works normally
+      expect(engine.playTurretHit()).toBe(true);
+      expect(engine.getTelemetry().activeVoices).toBe(2);
+      expect(engine.stopAllVoices()).toBe(2);
+      engine.dispose();
+    }
+
+    {
+      // Subcase e2: re-entrant same-key singleVoice playOverheat(true) during preemptCandidate.release(true)
+      const ctx = new CaptureAudioContext(44100);
+      let engineRef: ProceduralSoundEngine | null = null;
+      let hookNextStopReentrantSingleVoice = false;
+      let reentrantSingleVoicePlayed = true;
+      const origCreateOsc = ctx.createOscillator.bind(ctx);
+      ctx.createOscillator = () => {
+        const osc = origCreateOsc();
+        if (hookNextStopReentrantSingleVoice) {
+          hookNextStopReentrantSingleVoice = false;
+          const origStop = osc.stop.bind(osc);
+          osc.stop = (when?: number): void => {
+            origStop(when);
+            if (when === undefined && engineRef !== null) {
+              const target = engineRef;
+              engineRef = null;
+              reentrantSingleVoicePlayed = target.playOverheat(true);
+            }
+          };
+        }
+        return osc;
+      };
+
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        maxVoices: 6,
+        seed: 0x03ef08,
+      });
+      engineRef = engine;
+      engine.unlock();
+      ctx.markGraphInitialized();
+      ctx.currentTime = 60.0;
+
+      hookNextStopReentrantSingleVoice = true;
+      expect(engine.playOverheat(true)).toBe(true); // 2 osc + 1 noise, singleVoice = true
+      expect(engine.getTelemetry().activeVoices).toBe(1);
+
+      // playOverheat(false) preempts existing 'overheat' voice; re-entrant playOverheat(true) must be blocked so singleVoice holds
+      expect(engine.playOverheat(false)).toBe(true); // 1 osc + 0 noise
+      expect(reentrantSingleVoicePlayed).toBe(false);
+      expect(engine.getTelemetry().activeVoices).toBe(1);
+
+      const activeHandles = Reflect.get(engine, 'activeVoiceHandles') as ReadonlyArray<{
+        readonly tag: string;
+        readonly sourceCount: number;
+      }>;
+      expect(activeHandles).toHaveLength(1);
+      expect(activeHandles[0]?.tag).toBe('overheat');
+      expect(activeHandles[0]?.sourceCount).toBe(1);
+
+      expect(engine.stopAllVoices()).toBe(1);
+      expect(engine.getTelemetry().activeVoices).toBe(0);
+      engine.dispose();
+    }
+  });
 });
