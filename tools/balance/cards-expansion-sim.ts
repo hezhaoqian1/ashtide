@@ -90,7 +90,7 @@ const CASING_BYPASS_SPRINTER_OVERRIDE_Y = 580;
 const RESONANCE_ANCHOR_RADIUS_PX = 80 * ROAD_TO_WORLD_SCALE;
 const SLAG_MINE_EMPOWERED_RADIUS_PX = 115 * ROAD_TO_WORLD_SCALE;
 const SLAG_MINE_FLICK_COOLDOWN_TICKS = 16;
-const SLAG_BLEED_DEFAULT_DEPTH_PX = 190 * ROAD_TO_WORLD_SCALE;
+const SLAG_BLEED_DEFAULT_DEPTH_PX = 280 * ROAD_TO_WORLD_SCALE;
 const SLAG_VENT_REENTRY_COOLDOWN_TICKS = 28;
 const CINDERLET_DEFAULT_CLUSTER_RADIUS_PX = (52 + 40) * ROAD_TO_WORLD_SCALE;
 const CHOKE_BORE_DEFAULT_OPTIMAL_RANGE_PX = 460 * ROAD_TO_WORLD_SCALE;
@@ -1346,7 +1346,7 @@ function findSlagContagionTarget(
 ): { readonly target: Asher | null; readonly totalN: number } | null {
   const em = state.expansionMods;
   if (em?.hasSlagContagion !== true) return null;
-  const radiusPx = (em.slagContagionRadiusRoadUnits ?? 145) * ROAD_TO_WORLD_SCALE;
+  const radiusPx = (em.slagContagionRadiusRoadUnits ?? 110) * ROAD_TO_WORLD_SCALE;
   const ashers = state.ashers;
   let qualifying = 0;
   for (let i = 0; i < ashers.length; i += 1) {
@@ -2044,7 +2044,7 @@ export function chooseExpansionBotInput(
   const bulkheadInvulnActive =
     hasEmergencyBulkhead && (em?.bulkheadInvulnTicksLeft ?? 0) > 0;
   const slagBandDepthPx = hasSlagBleed
-    ? (em?.slagBleedBandDepthRoadUnits ?? 190) * ROAD_TO_WORLD_SCALE
+    ? (em?.slagBleedBandDepthRoadUnits ?? 280) * ROAD_TO_WORLD_SCALE
     : SLAG_BLEED_DEFAULT_DEPTH_PX;
   const slagBandTopY = DEFENSE_LINE_Y - slagBandDepthPx;
   const quenchCooldownTicks = hasQuench ? Math.max(0, Math.trunc(em?.quenchCooldownTicks ?? 0)) : 0;
@@ -2333,9 +2333,10 @@ export function chooseExpansionBotInput(
     weldFireStale = ticksSinceFire >= Math.max(30, activeSpan - 36);
   }
 
-  // #25 Slag Bleed Cooler: firing/recovering pauses passive cooling; ceasing fire >= 0.25s with heat > 0
-  // deploys the 190u (142.5px) defense-line heat+slow band. Deliberately hold cease-fire ~0.55-0.85s (33-51 ticks),
-  // followed by a brief reentry cooldown so mid-heat (>=30%) cannot deadlock back-to-back zero-fire windows.
+  // #25 Slag Bleed Cooler: firing/recovering reduces passive cooling to 0.85x; ceasing fire >= 0.15s with heat > 0
+  // boosts cooling to 1.85x and deploys the 280u (210px) defense-line heat+slow band. Only pause deliberately when
+  // either (a) heatRatio >= 0.94 (about to overheat anyway) or (b) >= 4 enemies packed inside the 280u band
+  // with heatRatio >= 0.76, keeping pause windows crisp (16-24 ticks) plus reentry cooldown so main-gun DPS stays high.
   if (hasSlagBleed && !bulkheadInvulnActive) {
     if (turret.overheated || slagLethalBreach || heat <= 0.5 || (hasWeldDroneBay && weldFireStale)) {
       if (botState !== null && botState.slagBleedHoldTicksLeft > 0) {
@@ -2355,14 +2356,13 @@ export function chooseExpansionBotInput(
       };
     } else if (
       !slagVentOnCooldown &&
-      ((slagBandEnemyCount >= 2 && heatRatio >= 0.3) ||
-        (heatRatio >= 0.42 && (slagBandEnemyCount >= 1 || !hasUrgent)) ||
-        heatRatio >= 0.74)
+      (heatRatio >= 0.94 ||
+        (slagBandEnemyCount >= 4 && heatRatio >= 0.76))
     ) {
       if (botState !== null) {
-        const baseHold = slagBandEnemyCount >= 2 || heatRatio >= 0.65 ? 46 : 36;
+        const baseHold = heatRatio >= 0.94 ? 20 : 18;
         const recoveryTicks = Math.ceil(Math.max(0, turret.fireCooldown) * TICK_RATE);
-        const holdTicks = recoveryTicks + clamp(baseHold, 33, 51);
+        const holdTicks = recoveryTicks + clamp(baseHold, 16, 24);
         botState.slagBleedHoldTicksLeft = holdTicks - 1;
       }
       return {
