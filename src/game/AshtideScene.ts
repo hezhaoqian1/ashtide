@@ -10,6 +10,7 @@ import {
   MetaProgressionStore,
   computeMetaMilestones,
   getMetaBonusNextCost,
+  isCleanFreshAccount,
   type MetaBonusCatalogEntry,
   type MetaCardCatalogEntry,
   type MetaLoadStatus,
@@ -48,6 +49,10 @@ import {
   type MutableOnboardingViewState,
   type OnboardingViewState,
 } from './onboardingFlow.ts';
+import {
+  OnboardingFunnelTracker,
+  type OnboardingFunnelSnapshot,
+} from './onboardingFunnel.ts';
 import {
   COMBAT_A11Y_TOAST_Y,
   DEFAULT_THROTTLE_HIGHLIGHT_RECT,
@@ -606,6 +611,7 @@ interface AshtidePresentationTelemetry {
     readonly confirmVisible: boolean;
     readonly confirmText: string;
   };
+  readonly onboardingFunnel?: OnboardingFunnelSnapshot;
 }
 
 declare global {
@@ -3220,6 +3226,16 @@ export class AshtideScene extends Phaser.Scene {
     initialProgress: DEFAULT_ONBOARDING_PROGRESS,
     disabled: true,
   });
+  private onboardingFunnel = new OnboardingFunnelTracker({
+    isFreshProfile: false,
+    disabled: true,
+  });
+  private sessionFunnelElapsedMs = 0;
+  private funnelRunStarted = false;
+  private funnelTideHullDamage = 0;
+  private funnelTideOverheats = 0;
+  private funnelLastDamageWasSpitter = false;
+  private readonly funnelOfferCardIdsScratch: string[] = [];
   private readonly onboardingViewScratch: MutableOnboardingViewState =
     createOnboardingViewScratch();
   private readonly onboardingViewInputScratch: {
@@ -4360,12 +4376,33 @@ export class AshtideScene extends Phaser.Scene {
     this.touchTracker.resetAllPointers();
     this.clearPendingTouchModalTaps();
     const isMetaDisabled = this.isMetaPersistenceDisabled();
+    const metaInitState = store.getState();
     this.onboardingFlow = new OnboardingFlowController({
       initialProgress: isMetaDisabled
         ? DEFAULT_ONBOARDING_PROGRESS
-        : store.getState().onboarding,
+        : metaInitState.onboarding,
       disabled: isMetaDisabled,
     });
+    const initSaveResult = store.getLastSaveResult();
+    const hasInitReadOrConflictError =
+      !initSaveResult.ok &&
+      initSaveResult.primarySaved !== true &&
+      initSaveResult.error !== 'no_storage';
+    this.onboardingFunnel = new OnboardingFunnelTracker({
+      isFreshProfile:
+        !isMetaDisabled &&
+        !hasInitReadOrConflictError &&
+        store.getLoadStatus() !== 'repaired_corrupt' &&
+        !metaInitState.onboarding.completed &&
+        isCleanFreshAccount(metaInitState),
+      disabled: isMetaDisabled,
+    });
+    this.sessionFunnelElapsedMs = 0;
+    this.funnelRunStarted = false;
+    this.funnelTideHullDamage = 0;
+    this.funnelTideOverheats = 0;
+    this.funnelLastDamageWasSpitter = false;
+    this.funnelOfferCardIdsScratch.length = 0;
 
     this.startNewRun(this.runSeed);
     this.mountReadonlyTelemetry();
@@ -4499,6 +4536,7 @@ export class AshtideScene extends Phaser.Scene {
       Number.isFinite(delta) ? Math.max(0, delta) : FIXED_DT_MS,
       MAX_FRAME_DELTA_MS,
     );
+    this.sessionFunnelElapsedMs += rawDt;
     if (!this.armoryOpen) {
       this.visualTimeMs += rawDt;
     }
@@ -6330,11 +6368,15 @@ export class AshtideScene extends Phaser.Scene {
     if (
       this.armoryOpen ||
       this.isMetaPersistenceDisabled() ||
-      this.onboardingFlow.isDisabled() ||
-      this.onboardingFlow.isCompleted() ||
       !this.sim ||
       (this.sim.phase !== 'combat' && this.sim.phase !== 'intermission')
     ) {
+      return;
+    }
+    if (Number.isFinite(aimX) && Number.isFinite(aimY)) {
+      this.onboardingFunnel.recordAimMove(this.sessionFunnelElapsedMs);
+    }
+    if (this.onboardingFlow.isDisabled() || this.onboardingFlow.isCompleted()) {
       return;
     }
     if (this.onboardingFlow.recordAimMove(aimX, aimY) !== null) {
@@ -6744,6 +6786,7 @@ export class AshtideScene extends Phaser.Scene {
           confirmVisible: this.onboardingConfirmLabel?.visible === true,
           confirmText: this.onboardingConfirmLabel?.text ?? '',
         },
+        onboardingFunnel: this.onboardingFunnel.getSnapshot(),
       };
     };
 
@@ -9111,6 +9154,15 @@ export class AshtideScene extends Phaser.Scene {
       };
       this.sim = createSimState(seed, simOptions);
     }
+    if (this.funnelRunStarted) {
+      this.onboardingFunnel.onNewRun();
+    } else {
+      this.funnelRunStarted = true;
+    }
+    this.funnelTideHullDamage = 0;
+    this.funnelTideOverheats = 0;
+    this.funnelLastDamageWasSpitter = false;
+    this.onboardingFunnel.onTideStart(this.sim.tide, this.sessionFunnelElapsedMs);
     this.syncA11yToastPosition();
     this.accumulatorMs = 0;
     this.currentRenderAlpha = 1;
@@ -11656,6 +11708,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'hit': {
+          this.onboardingFunnel.recordHit(this.sessionFunnelElapsedMs);
           const liveAsher = this.findAsherById(ev.targetId);
           const killedAsher = killedEntities.get(ev.targetId);
           const killedThisTick = killedAsher !== undefined;
@@ -11862,6 +11915,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'kill': {
+          this.onboardingFunnel.recordKill(this.sessionFunnelElapsedMs);
           this.hitFlashController.clearTarget(this.getEntityIdKey(ev.targetId));
           this.idStringCache.delete(ev.targetId);
           this.releaseHpTrailEntry(ev.targetId);
@@ -11984,6 +12038,8 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'overheat': {
           if (ev.entered) {
+            this.funnelTideOverheats += 1;
+            this.onboardingFunnel.recordOverheat(this.sessionFunnelElapsedMs);
             this.considerShake('overheat', this.sim.turret.aimAngle + Math.PI);
             this.overheatSteamTimerMs = 0;
             this.overheatMisfireCooldownMs = 240;
@@ -12009,6 +12065,12 @@ export class AshtideScene extends Phaser.Scene {
           const nextTierFinite = Number.isFinite(ev.tier);
           if (nextTierFinite) {
             this.lastKnownThrottleTier = ev.tier;
+            if (prevTier === null || ev.tier !== prevTier) {
+              this.onboardingFunnel.recordThrottleShift(
+                this.sessionFunnelElapsedMs,
+                prevTier !== null && ev.tier < prevTier,
+              );
+            }
           }
           this.throttleSwitchFlashMs = 0;
           if (!this.onboardingFlow.isDisabled()) {
@@ -12020,12 +12082,16 @@ export class AshtideScene extends Phaser.Scene {
               const maxHeat = this.sim.turret.spec.maxHeat;
               const heatRatio =
                 Number.isFinite(maxHeat) && maxHeat > 0 ? this.sim.turret.heat / maxHeat : 0;
-              this.onboardingFlow.recordThrottleDown(
+              const wasRescue = this.onboardingFlow.isThermalRescueActive();
+              const resolved = this.onboardingFlow.recordThrottleDown(
                 heatRatio,
                 this.sim.turret.overheated,
                 ev.tier,
                 this.sim.phase,
               );
+              if (wasRescue && resolved) {
+                this.onboardingFunnel.recordThermalRescueResolved(this.sessionFunnelElapsedMs);
+              }
             }
           }
           break;
@@ -12089,6 +12155,13 @@ export class AshtideScene extends Phaser.Scene {
           // and keep ranged spitter/barrage shots & overheat self-burn at a lighter flash peak (<= 0.45) than full physical breaches.
           // Only trigger full/light red breach flash & HP trail hold when hull damage was actually dealt.
           if (dealtHullDamage) {
+            this.funnelTideHullDamage += ev.damage;
+            const attackerKind = livingAttacker?.kind ?? preSnap?.kind;
+            this.funnelLastDamageWasSpitter =
+              isRangedAttacker &&
+              !isBossAttacker &&
+              (attackerKind === 'ember-spitter' ||
+                (attackerKind === undefined && attackKind === 'spit'));
             if (this.breachFlashCooldownMs <= 0) {
               if (isSelfBurn || (isRangedAttacker && !isBossMelee)) {
                 this.breachFlashMs = 190;
@@ -12287,6 +12360,10 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'tide_start': {
+          this.funnelTideHullDamage = 0;
+          this.funnelTideOverheats = 0;
+          this.funnelLastDamageWasSpitter = false;
+          this.onboardingFunnel.onTideStart(ev.tide, this.sessionFunnelElapsedMs);
           this.ashlingDebutBanner.dismiss();
           this.hideAshlingDebutLabels();
           this.bannerSuppressedByDebut = false;
@@ -12304,6 +12381,12 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'tide_clear': {
+          this.onboardingFunnel.onTideClear(
+            ev.tide,
+            this.sessionFunnelElapsedMs,
+            this.funnelTideHullDamage,
+            this.funnelTideOverheats,
+          );
           this.pendingDebutFallbackKind = '';
           this.pendingEarlyDebutFallbackMask = 0;
           if (this.ashlingDebutBanner.getViewState().active) {
@@ -12322,9 +12405,34 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'upgrade_offered': {
+          if (
+            (ev.draftKind === undefined || ev.draftKind === 'rule_card') &&
+            ev.choices[0]?.kind !== 'field_tuning'
+          ) {
+            this.funnelOfferCardIdsScratch.length = 0;
+            for (let c = 0; c < ev.choices.length; c += 1) {
+              const choice = ev.choices[c];
+              if (choice !== undefined) {
+                this.funnelOfferCardIdsScratch.push(choice.id);
+              }
+            }
+            this.onboardingFunnel.onRuleCardDraftOffered(
+              ev.tide,
+              this.sessionFunnelElapsedMs,
+              this.funnelOfferCardIdsScratch,
+            );
+            this.funnelOfferCardIdsScratch.length = 0;
+          }
           break;
         }
         case 'upgrade_picked': {
+          if (ev.draftKind === undefined || ev.draftKind === 'rule_card') {
+            this.onboardingFunnel.onRuleCardPicked(
+              ev.tide,
+              this.sessionFunnelElapsedMs,
+              ev.cardId,
+            );
+          }
           if (!this.onboardingFlow.isDisabled() && !this.onboardingFlow.isCompleted()) {
             this.onboardingFlow.recordCardPicked();
             this.flushOnboardingPersistPatch();
@@ -12775,6 +12883,19 @@ export class AshtideScene extends Phaser.Scene {
             outcome: ev.outcome,
             finalTide: ev.finalTide,
             kills: ev.kills,
+          });
+          const settlement = this.lastRunSettlement;
+          this.onboardingFunnel.onRunEnd({
+            outcome: ev.outcome,
+            finalTide: ev.finalTide,
+            elapsedMs: this.sessionFunnelElapsedMs,
+            overheatedAtDeath: this.sim.turret.overheated,
+            killedBySpitter: this.funnelLastDamageWasSpitter,
+            isBossTide:
+              this.sim.tideState.isBossTide === true ||
+              (ev.finalTide > 0 && ev.finalTide % 5 === 0),
+            ashEarned: settlement?.totalAshEarned ?? 0,
+            firstDefeatSupplyAsh: settlement?.firstDefeatSupplyAsh,
           });
           if (!alreadySettled) {
             this.settlementRollMs = 0;
@@ -14609,18 +14730,26 @@ export class AshtideScene extends Phaser.Scene {
         this.lastKnownThrottleTier = redlineState.tier;
         this.throttleSwitchFlashMs = 0;
         this.soundEngine.playThrottleChange(redlineState.tier, prevTier);
+        this.onboardingFunnel.recordThrottleShift(
+          this.sessionFunnelElapsedMs,
+          redlineState.tier < prevTier,
+        );
         if (!this.onboardingFlow.isDisabled()) {
           if (!this.onboardingFlow.isCompleted()) {
             this.onboardingFlow.recordThrottleChange();
             this.flushOnboardingPersistPatch();
           }
           if (redlineState.tier < prevTier) {
-            this.onboardingFlow.recordThrottleDown(
+            const wasRescue = this.onboardingFlow.isThermalRescueActive();
+            const resolved = this.onboardingFlow.recordThrottleDown(
               redlineState.heatRatio,
               this.sim.turret.overheated,
               redlineState.tier,
               this.sim.phase,
             );
+            if (wasRescue && resolved) {
+              this.onboardingFunnel.recordThermalRescueResolved(this.sessionFunnelElapsedMs);
+            }
           }
         }
       }
@@ -14664,12 +14793,16 @@ export class AshtideScene extends Phaser.Scene {
       const manualPause = manualCoolHold || ((this.spaceKey?.isDown ?? false) && !leftHeld);
       if (manualPause && this.sim.phase === 'combat' && !this.sim.turret.overheated) {
         if (effDtMs > 0) {
-          this.onboardingFlow.recordManualCoolHold(
+          const wasRescue = this.onboardingFlow.isThermalRescueActive();
+          const resolved = this.onboardingFlow.recordManualCoolHold(
             effDtMs,
             redlineState.heatRatio,
             false,
             this.sim.phase,
           );
+          if (wasRescue && resolved) {
+            this.onboardingFunnel.recordThermalRescueResolved(this.sessionFunnelElapsedMs);
+          }
         }
       } else {
         this.onboardingFlow.resetManualCoolHold();
@@ -24987,6 +25120,7 @@ export class AshtideScene extends Phaser.Scene {
       thermalBannerDeferred,
     );
     if (triggeredRescue) {
+      this.onboardingFunnel.recordThermalRescueShown(this.sessionFunnelElapsedMs);
       if (earlyDebutActive) {
         const requeuedId = this.ashlingDebutBanner.preemptEarlyTideBanner();
         this.hideAshlingDebutLabels();
@@ -25095,6 +25229,13 @@ export class AshtideScene extends Phaser.Scene {
             break;
           }
         }
+      }
+      if (triggered) {
+        this.onboardingFunnel.onEarlyDangerCueShown(
+          this.ashlingDebutBanner.getViewState().ashlingId,
+          this.sim.tide,
+          this.sessionFunnelElapsedMs,
+        );
       }
     }
     if (triggered) {
@@ -28150,6 +28291,7 @@ export class AshtideScene extends Phaser.Scene {
     this.resetPausedBackdropCache();
     this.breachFlashMs = 0;
     this.armoryOpen = true;
+    this.onboardingFunnel.onArmoryOpened(this.sessionFunnelElapsedMs);
     this.armoryInputLockMs = inputLockMs;
     this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
     this.armoryMidRunRestartArmed = false;
@@ -28319,6 +28461,12 @@ export class AshtideScene extends Phaser.Scene {
     }
     const res = store.purchaseTurret(entry.id);
     if (res.ok) {
+      this.onboardingFunnel.onArmoryPurchase(
+        this.sessionFunnelElapsedMs,
+        'turret',
+        entry.id,
+        res.costSpent,
+      );
       this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
       this.resetPausedBackdropCache();
       this.soundEngine.playTideChime();
@@ -28383,6 +28531,12 @@ export class AshtideScene extends Phaser.Scene {
     }
     const res = this.getMetaStore().purchaseCard(entry.id);
     if (res.ok) {
+      this.onboardingFunnel.onArmoryPurchase(
+        this.sessionFunnelElapsedMs,
+        'card',
+        entry.id,
+        res.costSpent,
+      );
       this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
       this.soundEngine.playUpgradeSelect();
       this.armoryUnlockPulseRect = this.getArmoryCardSlotRect(slotIndex);
@@ -28420,6 +28574,12 @@ export class AshtideScene extends Phaser.Scene {
     const isMidRun = this.canResumeMidRunFromArmory();
     const res = this.getMetaStore().purchaseBonus(entry.id);
     if (res.ok) {
+      this.onboardingFunnel.onArmoryPurchase(
+        this.sessionFunnelElapsedMs,
+        'bonus',
+        entry.id,
+        res.costSpent,
+      );
       const nextLevel = res.state.bonusLevels[entry.id];
       this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
       this.soundEngine.playUpgradeSelect();

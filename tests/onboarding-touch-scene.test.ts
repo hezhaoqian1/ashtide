@@ -12,6 +12,7 @@ import {
   SHOWCASE_LAUNCH_BTN,
 } from '../src/game/turretShowcase.ts';
 import { ONBOARDING_CONFIRM_DONE_MS } from '../src/game/onboardingFlow.ts';
+import { EARLY_DANGER_CUE_BIT_CINDER_DART } from '../src/game/onboardingFunnel.ts';
 import {
   COMBAT_A11Y_TOAST_Y,
   DEFAULT_THROTTLE_HIGHLIGHT_RECT,
@@ -8176,5 +8177,457 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(tierProbe.lastKnownThrottleTier).toBe(2);
 
     s.events.emit('shutdown');
+  });
+
+  it('46. [R5-B] window.__ashtideTelemetry().onboardingFunnel tracks Run 1 milestones, T1-T3 pacing, danger cue, thermal rescue, first defeat supply, Armory conversion across monotonic session clock, and Run 2 reset', () => {
+    const win = window as unknown as { localStorage: StorageLike };
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess & {
+      closeArmoryAndLaunch(fromPointerClick?: boolean): void;
+      handleArmoryBonusAction(entry: unknown, slotIndex: number): void;
+      sessionFunnelElapsedMs: number;
+    };
+
+    const readFunnel = () => window.__ashtideTelemetry?.()?.onboardingFunnel;
+
+    // 1. Fresh-save initialization
+    const init = readFunnel();
+    expect(init).toBeDefined();
+    expect(init?.enabled).toBe(true);
+    expect(init?.isFreshProfile).toBe(true);
+    expect(init?.runIndex).toBe(1);
+    expect(init?.currentRunHighestTide).toBe(1);
+    expect(init?.earlyTides[0]).toEqual({
+      tide: 1,
+      enteredMs: 0,
+      clearedMs: null,
+      durationMs: null,
+      hullDamageTaken: 0,
+      overheats: 0,
+    });
+    expect(init?.firstAimMoveMs).toBeNull();
+
+    // 2. First aim move at t = 250ms (5 frames x 50ms), plus second drag >24px for Step 1 aim displacement
+    for (let i = 0; i < 5; i += 1) {
+      scene.update(50 * (i + 1), 50);
+    }
+    s.input.emit('pointermove', makePointer(0, 310, 420, false, false));
+    s.input.emit('pointermove', makePointer(0, 360, 420, false, false));
+    expect(readFunnel()?.firstAimMoveMs).toBe(250);
+
+    // 3. First hit, kill, and upshift at t = 400ms
+    for (let i = 0; i < 3; i += 1) {
+      scene.update(300 + 50 * i, 50);
+    }
+    s.sim.turret.throttleTier = 2;
+    s.consumeSimEvents([
+      {
+        type: 'hit',
+        tick: 20,
+        targetId: 101,
+        x: 270,
+        y: 360,
+        damage: 25,
+        hpDamage: 25,
+        shieldDamage: 0,
+        armorMitigated: 0,
+        hardness: 0,
+        isCrit: false,
+        angle: -Math.PI / 2,
+        piercedCount: 0,
+      },
+      {
+        type: 'kill',
+        tick: 20,
+        targetId: 101,
+        x: 270,
+        y: 360,
+        radius: 14,
+        kind: 'ash-crawler',
+        isBoss: false,
+        overkillDamage: 5,
+        angle: -Math.PI / 2,
+        isCrit: false,
+      },
+      {
+        type: 'throttle_change',
+        tick: 20,
+        prevTier: 1,
+        tier: 2,
+      },
+    ]);
+    const afterT1Combat = readFunnel()!;
+    expect(afterT1Combat.firstHitMs).toBe(400);
+    expect(afterT1Combat.firstKillMs).toBe(400);
+    expect(afterT1Combat.firstThrottleShiftMs).toBe(400);
+    expect(afterT1Combat.firstDownshiftMs).toBeNull();
+
+    // 4. Tide 1 clear + Rule-card draft offer & pick (t = 600 -> 700 -> 1000)
+    for (let i = 0; i < 4; i += 1) {
+      scene.update(450 + 50 * i, 50);
+    }
+    s.consumeSimEvents([{ type: 'tide_clear', tick: 60, tide: 1 }]);
+    expect(readFunnel()?.earlyTides[0]).toEqual({
+      tide: 1,
+      enteredMs: 0,
+      clearedMs: 600,
+      durationMs: 600,
+      hullDamageTaken: 0,
+      overheats: 0,
+    });
+
+    for (let i = 0; i < 2; i += 1) {
+      scene.update(650 + 50 * i, 50);
+    }
+    s.consumeSimEvents([
+      {
+        type: 'upgrade_offered',
+        tick: 65,
+        tide: 1,
+        draftKind: 'rule_card',
+        choices: [
+          { id: 'chain-arc', name: '链式电弧', category: '弹道附加', summary: '测试', kind: 'rule_card' },
+          { id: 'heavy-slug', name: '重铅独头', category: '炮体改造', summary: '测试', kind: 'rule_card' },
+          { id: 'field-aegis', name: '壁垒护盾', category: '生存', summary: '测试', kind: 'rule_card' },
+        ],
+      },
+    ]);
+    expect(readFunnel()?.firstDraftOfferedMs).toBe(700);
+    expect(readFunnel()?.firstDraftCardCount).toBe(3);
+    expect(readFunnel()?.firstDraftPickedMs).toBeNull();
+
+    for (let i = 0; i < 6; i += 1) {
+      scene.update(750 + 50 * i, 50);
+    }
+    s.consumeSimEvents([
+      {
+        type: 'upgrade_picked',
+        tick: 70,
+        tide: 1,
+        draftKind: 'rule_card',
+        cardId: 'chain-arc',
+        cardName: '链式电弧',
+        choiceIndex: 0,
+      },
+      {
+        type: 'tide_start',
+        tick: 71,
+        tide: 2,
+        totalTides: 20,
+        isBossTide: false,
+      },
+    ]);
+    const afterDraft = readFunnel()!;
+    expect(afterDraft.firstDraftPickedMs).toBe(1000);
+    expect(afterDraft.firstDraftDecisionMs).toBe(300);
+    expect(afterDraft.firstDraftPickedCardId).toBe('chain-arc');
+    expect(afterDraft.currentRunHighestTide).toBe(2);
+    expect(afterDraft.earlyTides[1].enteredMs).toBe(1000);
+
+    // 5. Tide 2: wait for onboarding confirm toast (1200ms) & banner to clear naturally (26 x 50ms = 1300ms -> t = 2300ms)
+    s.sim.tide = 2;
+    s.sim.phase = 'combat';
+    s.bannerTimerMs = 0;
+    for (let i = 0; i < 26; i += 1) {
+      scene.update(1050 + 50 * i, 50);
+    }
+    s.sim.tide = 2;
+    s.sim.phase = 'combat';
+    s.bannerTimerMs = 0;
+    s.sim.ashers.push({
+      id: 202,
+      kind: 'cinder-dart',
+      name: '烬箭',
+      archetype: 'sprinter',
+      x: 270,
+      y: 260,
+      vx: 0,
+      vy: 40,
+      radius: 12,
+      hp: 40,
+      maxHp: 40,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 40,
+      contactDamage: 10,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+    scene.update(2350, 50);
+    const afterCue = readFunnel()!;
+    expect(afterCue.earlyDangerCuesShownCount).toBe(1);
+    expect(afterCue.earlyDangerCuesUniqueCount).toBe(1);
+    expect(afterCue.earlyDangerCuesMask).toBe(EARLY_DANGER_CUE_BIT_CINDER_DART);
+    expect(afterCue.firstEarlyDangerCueMs).toBe(2350);
+
+    // Trigger urgent overheat lockout rescue (preempts early cue!) and record overheat event
+    s.sim.turret.throttleTier = 2;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+    s.sim.turret.overheated = true;
+    s.consumeSimEvents([{ type: 'overheat', tick: 90, entered: true }]);
+    scene.update(2400, 50);
+    const afterOverheat = readFunnel()!;
+    expect(afterOverheat.overheatCount).toBe(1);
+    expect(afterOverheat.currentRunOverheatCount).toBe(1);
+    expect(afterOverheat.firstOverheatMs).toBe(2350);
+    expect(afterOverheat.thermalRescueShownCount).toBe(1);
+    expect(afterOverheat.currentRunThermalRescueShownCount).toBe(1);
+    expect(afterOverheat.firstThermalRescueShownMs).toBe(2400);
+
+    // Downshift resolves thermal rescue
+    s.sim.turret.throttleTier = 1;
+    s.consumeSimEvents([{ type: 'throttle_change', tick: 92, prevTier: 2, tier: 1 }]);
+    const afterRescueResolve = readFunnel()!;
+    expect(afterRescueResolve.firstDownshiftMs).toBe(2400);
+    expect(afterRescueResolve.thermalRescueResolvedCount).toBe(1);
+    expect(afterRescueResolve.currentRunThermalRescueResolvedCount).toBe(1);
+    expect(afterRescueResolve.firstThermalRescueResolvedMs).toBe(2400);
+
+    // 6. Spitter hull damage & first defeat with R4-A 20-Ash supply floor
+    s.sim.turret.overheated = false;
+    s.sim.turret.heat = 0;
+    s.sim.ashers.push({
+      id: 203,
+      kind: 'ember-spitter',
+      name: '灰吐者',
+      archetype: 'spitter',
+      x: 240,
+      y: 300,
+      vx: 0,
+      vy: 0,
+      radius: 15,
+      hp: 50,
+      maxHp: 50,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 20,
+      contactDamage: 12,
+      reward: 8,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      {
+        type: 'turret_hit',
+        tick: 110,
+        targetId: 203,
+        damage: 100,
+        remainingHp: 0,
+        sourceX: 240,
+        sourceY: 300,
+        attackKind: 'spit',
+      },
+      {
+        type: 'run_end',
+        tick: 110,
+        outcome: 'defeat',
+        finalTide: 2,
+        kills: 15,
+        score: 420,
+      },
+    ]);
+    const afterDefeat = readFunnel()!;
+    expect(afterDefeat.currentRunOutcome).toBe('defeat');
+    expect(afterDefeat.firstDefeatTide).toBe(2);
+    expect(afterDefeat.firstDefeatElapsedMs).toBe(2400);
+    expect(afterDefeat.firstDefeatOverheated).toBe(false);
+    expect(afterDefeat.firstDefeatCause).toBe('spitter_chip');
+    expect(afterDefeat.firstDefeatAshEarned).toBe(20);
+    expect(afterDefeat.firstDefeatSupplyGranted).toBe(true);
+
+    // 7. Settlement -> Armory -> Purchase with monotonic session clock advancing even while armoryOpen === true!
+    for (let i = 0; i < 8; i += 1) {
+      scene.update(2450 + 50 * i, 50);
+    }
+    s.openArmoryFromSettlement();
+    expect(readFunnel()?.firstArmoryOpenMs).toBe(2800);
+
+    for (let i = 0; i < 6; i += 1) {
+      scene.update(2850 + 50 * i, 50);
+    }
+    const bonusEntry = scene.getMetaStore().getCatalogSnapshot().bonuses[0]!;
+    s.handleArmoryBonusAction(bonusEntry, 0);
+    const afterPurchase = readFunnel()!;
+    expect(afterPurchase.firstPurchaseMs).toBe(3100);
+    expect(afterPurchase.firstPurchaseItemKind).toBe('bonus');
+    expect(afterPurchase.firstPurchaseItemId).toBe(bonusEntry.id);
+    expect(afterPurchase.firstPurchaseCost).toBe(20);
+    expect(afterPurchase.firstPurchaseAfterDefeatMs).toBe(700);
+
+    // 8. Launch Run 2: per-run fields reset while session first* milestones stay intact
+    s.closeArmoryAndLaunch();
+    const run2 = readFunnel()!;
+    expect(run2.runIndex).toBe(2);
+    expect(run2.currentRunHighestTide).toBe(1);
+    expect(run2.currentRunOutcome).toBeNull();
+    expect(run2.currentRunOverheatCount).toBe(0);
+    expect(run2.currentRunThermalRescueShownCount).toBe(0);
+    expect(run2.currentRunThermalRescueResolvedCount).toBe(0);
+    expect(run2.earlyTides[0]).toEqual({
+      tide: 1,
+      enteredMs: 3100,
+      clearedMs: null,
+      durationMs: null,
+      hullDamageTaken: 0,
+      overheats: 0,
+    });
+    expect(run2.earlyTides[1].enteredMs).toBeNull();
+    // Session milestones remain preserved
+    expect(run2.firstAimMoveMs).toBe(250);
+    expect(run2.firstDraftPickedCardId).toBe('chain-arc');
+    expect(run2.firstDefeatTide).toBe(2);
+    expect(run2.firstDefeatSupplyGranted).toBe(true);
+    expect(run2.firstPurchaseItemId).toBe(bonusEntry.id);
+    expect(run2.firstPurchaseAfterDefeatMs).toBe(700);
+
+    s.events.emit('shutdown');
+  });
+
+  it('47. [R5-B] Dev/stress queries disable onboardingFunnel cleanly, field_tuning does not pollute firstDraft, and returning saves track with isFreshProfile: false', () => {
+    const win = window as unknown as {
+      localStorage: StorageLike;
+      location: { search: string };
+    };
+    const prevSearch = win.location.search;
+    try {
+      // 1. Dev / Stress modes disable funnel telemetry completely
+      for (const query of ['?tide=2', '?stress=40', '?cards=all', '?turret=ridgebreaker'] as const) {
+        win.localStorage.removeItem(META_SAVE_KEY);
+        win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+        win.location.search = query;
+        const devScene = new AshtideScene();
+        devScene.create();
+        const dev = devScene as unknown as SceneTestAccess;
+        devScene.update(50, 50);
+        dev.input.emit('pointermove', makePointer(0, 300, 400, false, false));
+        dev.consumeSimEvents([
+          { type: 'overheat', tick: 10, entered: true },
+          { type: 'tide_clear', tick: 20, tide: 1 },
+        ]);
+        const snap = window.__ashtideTelemetry?.()?.onboardingFunnel;
+        expect(snap?.enabled, `query ${query} must disable funnel`).toBe(false);
+        expect(snap?.isFreshProfile).toBe(false);
+        expect(snap?.firstAimMoveMs).toBeNull();
+        expect(snap?.overheatCount).toBe(0);
+        expect(snap?.earlyTides[0].enteredMs).toBeNull();
+        dev.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+    }
+
+    // 2. Returning completed save: enabled: true, isFreshProfile: false, records aim even with onboarding completed, ignores field_tuning draft (with or without draftKind)
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        stats: { runsCompleted: 1, bestTide: 3, totalKills: 30, victories: 0 },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      }),
+    );
+    const retScene = new AshtideScene();
+    retScene.create();
+    const ret = retScene as unknown as SceneTestAccess;
+    retScene.update(50, 50);
+    retScene.update(100, 50);
+    ret.input.emit('pointermove', makePointer(0, 330, 440, false, false));
+    ret.consumeSimEvents([
+      {
+        type: 'upgrade_offered',
+        tick: 40,
+        tide: 2,
+        draftKind: 'field_tuning',
+        choices: [
+          { id: 'tune-a', name: '调校甲', category: '炮体改造', summary: '测试', kind: 'field_tuning' },
+        ],
+      },
+      {
+        type: 'upgrade_offered',
+        tick: 41,
+        tide: 2,
+        choices: [
+          { id: 'tune-b', name: '调校乙', category: '炮体改造', summary: '测试', kind: 'field_tuning' },
+        ],
+      },
+      {
+        type: 'upgrade_picked',
+        tick: 42,
+        tide: 2,
+        draftKind: 'field_tuning',
+        cardId: 'tune-a',
+        cardName: '调校甲',
+        choiceIndex: 0,
+      },
+    ]);
+    const retSnap = window.__ashtideTelemetry?.()?.onboardingFunnel;
+    expect(retSnap?.enabled).toBe(true);
+    expect(retSnap?.isFreshProfile).toBe(false);
+    expect(retSnap?.firstAimMoveMs).toBe(100);
+    expect(retSnap?.firstDraftOfferedMs).toBeNull();
+    expect(retSnap?.firstDraftPickedMs).toBeNull();
+    expect(retSnap?.firstDraftPickedCardId).toBeNull();
+    ret.events.emit('shutdown');
+
+    // 3. Partial-progress save (onboarding incomplete, runsCompleted=0, totalAshEarned=0, but bestTide>0 / bonus upgraded) -> isFreshProfile: false
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        stats: { runsCompleted: 0, bestTide: 2, totalKills: 0, victories: 0 },
+        bonusLevels: { hull_reinforce: 1, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      }),
+    );
+    const partialScene = new AshtideScene();
+    partialScene.create();
+    const partialSnap = window.__ashtideTelemetry?.()?.onboardingFunnel;
+    expect(partialSnap?.enabled).toBe(true);
+    expect(partialSnap?.isFreshProfile).toBe(false);
+    (partialScene as unknown as SceneTestAccess).events.emit('shutdown');
+
+    // 4. Repaired corrupt save -> enabled: true, isFreshProfile: false
+    win.localStorage.setItem(META_SAVE_KEY, '{corrupt json');
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const corruptScene = new AshtideScene();
+    corruptScene.create();
+    const corruptSnap = window.__ashtideTelemetry?.()?.onboardingFunnel;
+    expect(corruptScene.getMetaStore().getLoadStatus()).toBe('repaired_corrupt');
+    expect(corruptSnap?.enabled).toBe(true);
+    expect(corruptSnap?.isFreshProfile).toBe(false);
+    (corruptScene as unknown as SceneTestAccess).events.emit('shutdown');
+
+    // 5. Storage read failure (SecurityError on getItem) -> enabled: true, isFreshProfile: false
+    const origStorage = win.localStorage;
+    win.localStorage = {
+      getItem: () => {
+        throw new Error('SecurityError: storage blocked');
+      },
+      setItem: () => {
+        throw new Error('SecurityError: storage blocked');
+      },
+      removeItem: () => {
+        throw new Error('SecurityError: storage blocked');
+      },
+    };
+    try {
+      const errScene = new AshtideScene();
+      errScene.create();
+      const errSnap = window.__ashtideTelemetry?.()?.onboardingFunnel;
+      expect(errSnap?.enabled).toBe(true);
+      expect(errSnap?.isFreshProfile).toBe(false);
+      (errScene as unknown as SceneTestAccess).events.emit('shutdown');
+    } finally {
+      win.localStorage = origStorage;
+    }
   });
 });

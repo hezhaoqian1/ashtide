@@ -122,7 +122,7 @@ function clampMetaInt(value: number, max = MAX_SAFE_META_INT): number {
  * Returns true strictly for a clean zero-progress account (excluding onboarding flags,
  * because a brand-new player may complete Steps 1-3 on Tide 1 before dying on Tide 2-3).
  */
-function isCleanFreshAccount(state: MetaSaveData): boolean {
+export function isCleanFreshAccount(state: MetaSaveData): boolean {
   if (
     state.ash !== 0 ||
     state.totalAshEarned !== 0 ||
