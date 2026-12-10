@@ -5338,11 +5338,18 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           };
         }
 
-        // Composite Stage 0 coreFlash (0xffb454) + central 0xfef08a coreGlow over #25282f
+        // Composite Stage 0 coreFlash (smoothly interpolated 0xd4a56a->0xffb454) + central 0xfef08a coreGlow over #25282f
+        const stage0CoreColor = s.bossDeathFx.getActiveExplosionsView()[0]!.coreColor;
+        const stage0InnerRingAlpha = s.bossDeathFx.getActiveRingsView()[0]!.alpha * 0.75;
+        if (fi === 1) {
+          expect(stage0CoreColor, 'Stage 0 100% coreColor preserves 0xffb454').toBe(0xffb454);
+        }
         const coreDiskOps = s.fxGfx.ops.filter(
           (o) =>
             o.op === 'tri' &&
-            (o.color === 0xffb454 || o.color === 0xfef08a) &&
+            ((o.color === stage0CoreColor && Math.abs(o.alpha - stage0InnerRingAlpha) > 1e-4) ||
+              o.color === 0xfef08a) &&
+            o.alpha <= 0.63 &&
             o.x !== undefined &&
             Math.abs(o.x - 270) <= 60,
         );
@@ -14395,7 +14402,14 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           score: 2400,
         },
       ]);
-      expect(startSpy).toHaveBeenCalledWith(true, s.accessibility);
+      expect(startSpy).toHaveBeenCalledWith(
+        true,
+        expect.objectContaining({
+          flashEnabled: s.accessibility.flashEnabled,
+          flashIntensity: s.accessibility.flashIntensity,
+          reducedMotion: false,
+        }),
+      );
       expect(s.climaxVictoryOutro.getSnapshot().flashFactor).toBe(0);
       expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
       expect(s.bossPresentation.getState().bar.visible, 'bar stays visible during Act 1 kill-drain before skip').toBe(true);
