@@ -5895,5 +5895,28 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.asherMarkerScratch.shieldOuterBottomOffsetPx ?? 0).toBe(0);
       scene.events.emit('shutdown');
     });
+
+    it('[Q10A · D7] #39 armed ground mine respects prefersReducedMotion (flashEnabled=false, flashIntensity=0)', () => {
+      const scene = mountScene('?cards=expansion&turret=ridgebreaker');
+      const s = asInternals(scene);
+      s.sim.ashers = []; s.sim.projectiles = []; s.sim.deployables = []; s.sim.burnZones = [];
+      s.sim.tideState.totalToSpawn = 999; s.sim.tideState.pendingSpawns = keepAliveSpawn();
+      s.sim.phase = 'combat'; s.sim.tick = 740;
+      s.resetExpansionFxPools();
+      s.sim.cinderlets = [
+        { id: 9801, x: 270, y: 400, fuseTicksLeft: 20, maxFuseTicks: 33, blastRadiusPx: 48, damage: 30, armorShred: 0.25, createdAtTick: 730 },
+      ];
+
+      s.prefersReducedMotion = true; s.accessibility.flashEnabled = true; s.accessibility.flashIntensity = 1;
+      s.worldGfx.resetStats(); s.renderWorld(1); expectZeroSlowPath(s.worldGfx);
+      expect(s.cinderletMineOptScratch.flashEnabled).toBe(false);
+      expect(s.cinderletMineOptScratch.flashIntensity).toBe(0);
+
+      s.prefersReducedMotion = false;
+      s.worldGfx.resetStats(); s.renderWorld(1); expectZeroSlowPath(s.worldGfx);
+      expect(s.cinderletMineOptScratch.flashEnabled).toBe(true);
+      expect(s.cinderletMineOptScratch.flashIntensity).toBeGreaterThan(0);
+      scene.events.emit('shutdown');
+    });
   });
 });
