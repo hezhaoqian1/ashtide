@@ -97,6 +97,9 @@ const MUTED_KILN_ENRAGED_OUTER = '#E5A432';
 const BRIGHT_KILN_ENRAGED_OUTER = '#FBA83C';
 const MUTED_KILN_ENRAGED_CORE = '#EAD87A';
 const BRIGHT_KILN_ENRAGED_CORE = '#FDE68A';
+const MUTED_HEXER_SIGHT = '#E66E4C';
+const BRIGHT_HEXER_SIGHT = '#FF7A59';
+const BRIGHT_HEXER_SIGHT_LOCK = '#FFB4A2';
 
 // T10+ Elite Affix bilateral shoulder-wing palette endpoints (steady Flash-OFF -> Flash-ON)
 const MUTED_AFFIX_SURGE = '#E05D72';
@@ -236,6 +239,8 @@ interface FlashPaletteCache {
   kilnEnraged: string;
   kilnEnragedOuter: string;
   kilnEnragedCore: string;
+  hexerSight: string;
+  hexerSightLock: string;
   affixSurge: string;
   affixBastion: string;
   affixFission: string;
@@ -268,6 +273,8 @@ const FLASH_PALETTE_CACHE: FlashPaletteCache = {
   kilnEnraged: BRIGHT_KILN_ENRAGED,
   kilnEnragedOuter: BRIGHT_KILN_ENRAGED_OUTER,
   kilnEnragedCore: BRIGHT_KILN_ENRAGED_CORE,
+  hexerSight: BRIGHT_HEXER_SIGHT,
+  hexerSightLock: BRIGHT_HEXER_SIGHT_LOCK,
   affixSurge: BRIGHT_AFFIX_SURGE,
   affixBastion: BRIGHT_AFFIX_BASTION,
   affixFission: BRIGHT_AFFIX_FISSION,
@@ -304,6 +311,8 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.kilnEnraged = MUTED_KILN_ENRAGED;
     FLASH_PALETTE_CACHE.kilnEnragedOuter = MUTED_KILN_ENRAGED_OUTER;
     FLASH_PALETTE_CACHE.kilnEnragedCore = MUTED_KILN_ENRAGED_CORE;
+    FLASH_PALETTE_CACHE.hexerSight = MUTED_HEXER_SIGHT;
+    FLASH_PALETTE_CACHE.hexerSightLock = MUTED_HEXER_SIGHT;
     FLASH_PALETTE_CACHE.affixSurge = MUTED_AFFIX_SURGE;
     FLASH_PALETTE_CACHE.affixBastion = MUTED_AFFIX_BASTION;
     FLASH_PALETTE_CACHE.affixFission = MUTED_AFFIX_FISSION;
@@ -333,6 +342,8 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.kilnEnraged = BRIGHT_KILN_ENRAGED;
     FLASH_PALETTE_CACHE.kilnEnragedOuter = BRIGHT_KILN_ENRAGED_OUTER;
     FLASH_PALETTE_CACHE.kilnEnragedCore = BRIGHT_KILN_ENRAGED_CORE;
+    FLASH_PALETTE_CACHE.hexerSight = BRIGHT_HEXER_SIGHT;
+    FLASH_PALETTE_CACHE.hexerSightLock = BRIGHT_HEXER_SIGHT_LOCK;
     FLASH_PALETTE_CACHE.affixSurge = BRIGHT_AFFIX_SURGE;
     FLASH_PALETTE_CACHE.affixBastion = BRIGHT_AFFIX_BASTION;
     FLASH_PALETTE_CACHE.affixFission = BRIGHT_AFFIX_FISSION;
@@ -362,6 +373,8 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.kilnEnraged = lerpHexRgb(229, 164, 50, 253, 230, 138, flashIntensity);
     FLASH_PALETTE_CACHE.kilnEnragedOuter = lerpHexRgb(229, 164, 50, 251, 168, 60, flashIntensity);
     FLASH_PALETTE_CACHE.kilnEnragedCore = lerpHexRgb(234, 216, 122, 253, 230, 138, flashIntensity);
+    FLASH_PALETTE_CACHE.hexerSight = lerpHexRgb(230, 110, 76, 255, 122, 89, flashIntensity);
+    FLASH_PALETTE_CACHE.hexerSightLock = lerpHexRgb(230, 110, 76, 255, 180, 162, flashIntensity);
     FLASH_PALETTE_CACHE.affixSurge = lerpHexRgb(224, 93, 114, 251, 113, 133, flashIntensity);
     FLASH_PALETTE_CACHE.affixBastion = lerpHexRgb(217, 168, 56, 245, 196, 81, flashIntensity);
     FLASH_PALETTE_CACHE.affixFission = lerpHexRgb(207, 107, 224, 232, 121, 249, flashIntensity);
@@ -884,6 +897,118 @@ function drawDiamond(
   ctx.closePath();
 }
 
+function isChargingScorchHexer(enemy: RenderEnemySnapshot): boolean {
+  return (
+    enemy.species === 'scorch-hexer' &&
+    !(Number.isFinite(enemy.hp) && enemy.hp <= 0) &&
+    enemy.chargeRatio !== undefined &&
+    Number.isFinite(enemy.chargeRatio) &&
+    enemy.chargeRatio > 0.01
+  );
+}
+
+function drawScorchHexerSightlinePass(
+  ctx: CanvasRenderingContext2D,
+  enemy: RenderEnemySnapshot,
+  targetX: number,
+  targetY: number,
+  safeFlash: number,
+  colors: FlashPaletteCache,
+  isBacking: boolean,
+): void {
+  const ex = finiteOr(enemy.x, 0);
+  const ey = finiteOr(enemy.y, 0);
+  const r = Math.max(6, finiteOr(enemy.radius, 18));
+  const toDx = targetX - ex;
+  const toDy = targetY - ey;
+  const toDist = Math.hypot(toDx, toDy);
+  if (toDist <= 1e-4) {
+    return;
+  }
+  const ux = toDx / toDist;
+  const uy = toDy / toDist;
+  const muzzleOffset = r * 0.95;
+  const len = toDist - muzzleOffset;
+  if (len < 4) {
+    return;
+  }
+
+  const startX = ex + ux * muzzleOffset;
+  const startY = ey + uy * muzzleOffset;
+  const charge = clamp01(enemy.chargeRatio!);
+  const dashCount = len >= 48 ? 5 : len >= 22 ? 3 : 1;
+  const segFrac = dashCount === 1 ? 1 : 0.66 / dashCount;
+  const gapFrac = dashCount === 1 ? 0 : 0.34 / (dashCount - 1);
+  const stepFrac = segFrac + gapFrac;
+  const fgWidth = 1.6 + 1.1 * charge;
+  const bkWidth = fgWidth + 2.5;
+  const backAlpha = 0.8 + 0.1 * charge;
+  const fgAlpha = clamp(0.75 + 0.13 * charge + 0.06 * safeFlash, 0.75, 0.96);
+
+  ctx.lineCap = 'butt';
+  if (isBacking) {
+    const bkEndPad = dashCount === 1 ? 1.0 : Math.min(1.0, len * gapFrac * 0.35);
+    ctx.globalAlpha = backAlpha;
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    ctx.lineWidth = bkWidth;
+    for (let d = 0; d < dashCount; d += 1) {
+      const t0 = d * stepFrac;
+      const t1 = d === dashCount - 1 ? 1 : t0 + segFrac;
+      const d0 = len * t0 - bkEndPad;
+      const d1 = len * t1 + bkEndPad;
+      ctx.beginPath();
+      ctx.moveTo(startX + ux * d0, startY + uy * d0);
+      ctx.lineTo(startX + ux * d1, startY + uy * d1);
+      ctx.stroke();
+    }
+  } else {
+    ctx.globalAlpha = fgAlpha;
+    ctx.strokeStyle = colors.hexerSight;
+    ctx.lineWidth = fgWidth;
+    for (let d = 0; d < dashCount; d += 1) {
+      const t0 = d * stepFrac;
+      const t1 = d === dashCount - 1 ? 1 : t0 + segFrac;
+      const d0 = len * t0;
+      const d1 = len * t1;
+      ctx.beginPath();
+      ctx.moveTo(startX + ux * d0, startY + uy * d0);
+      ctx.lineTo(startX + ux * d1, startY + uy * d1);
+      ctx.stroke();
+    }
+  }
+
+  if (charge >= 0.65 && len >= 22) {
+    const lockT = clamp01((charge - 0.65) / 0.35);
+    const pullBack = (1 - lockT) * Math.min(12, len * 0.14);
+    const tipDist = len - pullBack;
+    const backSpan = 8.0 - 1.5 * lockT;
+    const wingSpread = 8.0 - 2.0 * lockT;
+    const tipX = startX + ux * tipDist;
+    const tipY = startY + uy * tipDist;
+    const baseX = tipX - ux * backSpan;
+    const baseY = tipY - uy * backSpan;
+    const px = -uy;
+    const py = ux;
+
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (isBacking) {
+      ctx.globalAlpha = backAlpha;
+      ctx.strokeStyle = PALETTE.damageNumber.stroke;
+      ctx.lineWidth = bkWidth;
+    } else {
+      ctx.globalAlpha = fgAlpha;
+      ctx.strokeStyle = colors.hexerSightLock;
+      ctx.lineWidth = fgWidth;
+    }
+    ctx.beginPath();
+    ctx.moveTo(baseX + px * wingSpread, baseY + py * wingSpread);
+    ctx.lineTo(tipX, tipY);
+    ctx.lineTo(baseX - px * wingSpread, baseY - py * wingSpread);
+    ctx.stroke();
+  }
+}
+
 function drawEnemyGroundAuras(
   ctx: CanvasRenderingContext2D,
   enemies: readonly RenderEnemySnapshot[],
@@ -891,7 +1016,8 @@ function drawEnemyGroundAuras(
   turret: RenderTurretSnapshot,
   flashIntensity: number,
 ): void {
-  let hasActiveAura = false;
+  let hasActiveWarderAura = false;
+  let hasChargingHexer = false;
   for (let i = 0; i < enemies.length; i += 1) {
     const enemy = enemies[i]!;
     const rawRadius = enemy.bulwarkAuraRadius;
@@ -901,11 +1027,16 @@ function drawEnemyGroundAuras(
       rawRadius > 0 &&
       !(Number.isFinite(enemy.hp) && enemy.hp <= 0)
     ) {
-      hasActiveAura = true;
+      hasActiveWarderAura = true;
+    }
+    if (isChargingScorchHexer(enemy)) {
+      hasChargingHexer = true;
+    }
+    if (hasActiveWarderAura && hasChargingHexer) {
       break;
     }
   }
-  if (!hasActiveAura) {
+  if (!hasActiveWarderAura && !hasChargingHexer) {
     return;
   }
 
@@ -918,6 +1049,10 @@ function drawEnemyGroundAuras(
 
   const isHorizontal = road.orientation === 'horizontal';
   const defenseLine = resolveRoadDefenseLine(road, turret);
+  const safeTurretX = finiteOr(turret.x, (road.left + road.right) * 0.5);
+  const safeTurretY = finiteOr(turret.y, (road.top + road.bottom) * 0.5);
+  const hexerTargetX = isHorizontal ? defenseLine + 4 : safeTurretX;
+  const hexerTargetY = isHorizontal ? safeTurretY : defenseLine - 4;
   const clipX = isHorizontal ? defenseLine : road.left;
   const clipY = road.top;
   const clipW = Math.max(0, isHorizontal ? road.right - defenseLine : road.right - road.left);
@@ -938,100 +1073,146 @@ function drawEnemyGroundAuras(
     ctx.clip();
   }
 
-  // Pass 0: Calm translucent ground discs (<= 0.14 alpha so 2x stacked aura stays non-glaring)
-  ctx.globalAlpha = discAlpha;
-  ctx.fillStyle = colors.warderAuraDisc;
-  for (let i = 0; i < enemies.length; i += 1) {
-    const enemy = enemies[i]!;
-    const rawRadius = enemy.bulwarkAuraRadius;
-    if (rawRadius === undefined || !Number.isFinite(rawRadius) || rawRadius <= 0) {
-      continue;
-    }
-    if (Number.isFinite(enemy.hp) && enemy.hp <= 0) {
-      continue;
-    }
-    const ex = finiteOr(enemy.x, 0);
-    const ey = finiteOr(enemy.y, 0);
-    const auraR = clamp(rawRadius, 12, 360);
-    ctx.beginPath();
-    ctx.arc(ex, ey, auraR, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Pass 1: All #0E1116 dark backings strictly BEFORE bright foregrounds (outer ring + hex lattice + 6 vertex diamonds)
-  ctx.globalAlpha = SPECIES_BACKING_ALPHA;
-  ctx.strokeStyle = PALETTE.damageNumber.stroke;
-  ctx.fillStyle = PALETTE.damageNumber.stroke;
-  for (let i = 0; i < enemies.length; i += 1) {
-    const enemy = enemies[i]!;
-    const rawRadius = enemy.bulwarkAuraRadius;
-    if (rawRadius === undefined || !Number.isFinite(rawRadius) || rawRadius <= 0) {
-      continue;
-    }
-    if (Number.isFinite(enemy.hp) && enemy.hp <= 0) {
-      continue;
-    }
-    const ex = finiteOr(enemy.x, 0);
-    const ey = finiteOr(enemy.y, 0);
-    const auraR = clamp(rawRadius, 12, 360);
-    const dRad = clamp(auraR * 0.045, 3, 5.5);
-
-    ctx.lineWidth = 3.6;
-    ctx.beginPath();
-    ctx.arc(ex, ey, auraR, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.lineWidth = 4.0;
-    traceWarderHexPath(ctx, ex, ey, auraR);
-    ctx.stroke();
-
-    for (let k = 0; k < 6; k += 1) {
-      const vx = ex + WARDER_AURA_HEX_UNIT[k * 2]! * auraR;
-      const vy = ey + WARDER_AURA_HEX_UNIT[k * 2 + 1]! * auraR;
-      drawDiamond(ctx, vx, vy, dRad + 1.4);
+  // Pass 0: Calm translucent Warder ground discs (<= 0.14 alpha so 2x stacked aura stays non-glaring)
+  if (hasActiveWarderAura) {
+    ctx.globalAlpha = discAlpha;
+    ctx.fillStyle = colors.warderAuraDisc;
+    for (let i = 0; i < enemies.length; i += 1) {
+      const enemy = enemies[i]!;
+      const rawRadius = enemy.bulwarkAuraRadius;
+      if (rawRadius === undefined || !Number.isFinite(rawRadius) || rawRadius <= 0) {
+        continue;
+      }
+      if (Number.isFinite(enemy.hp) && enemy.hp <= 0) {
+        continue;
+      }
+      const ex = finiteOr(enemy.x, 0);
+      const ey = finiteOr(enemy.y, 0);
+      const auraR = clamp(rawRadius, 12, 360);
+      ctx.beginPath();
+      ctx.arc(ex, ey, auraR, 0, Math.PI * 2);
       ctx.fill();
     }
   }
 
-  // Pass 2: All bright teal/crest foregrounds strictly AFTER Pass-1 dark backings
-  for (let i = 0; i < enemies.length; i += 1) {
-    const enemy = enemies[i]!;
-    const rawRadius = enemy.bulwarkAuraRadius;
-    if (rawRadius === undefined || !Number.isFinite(rawRadius) || rawRadius <= 0) {
-      continue;
-    }
-    if (Number.isFinite(enemy.hp) && enemy.hp <= 0) {
-      continue;
-    }
-    const ex = finiteOr(enemy.x, 0);
-    const ey = finiteOr(enemy.y, 0);
-    const auraR = clamp(rawRadius, 12, 360);
-    const dRad = clamp(auraR * 0.045, 3, 5.5);
+  // Pass 1: All #0E1116 dark backings strictly BEFORE bright foregrounds (Warder rings/hex/diamonds + #8 sightlines/V-chevrons)
+  if (hasActiveWarderAura) {
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    ctx.fillStyle = PALETTE.damageNumber.stroke;
+    for (let i = 0; i < enemies.length; i += 1) {
+      const enemy = enemies[i]!;
+      const rawRadius = enemy.bulwarkAuraRadius;
+      if (rawRadius === undefined || !Number.isFinite(rawRadius) || rawRadius <= 0) {
+        continue;
+      }
+      if (Number.isFinite(enemy.hp) && enemy.hp <= 0) {
+        continue;
+      }
+      const ex = finiteOr(enemy.x, 0);
+      const ey = finiteOr(enemy.y, 0);
+      const auraR = clamp(rawRadius, 12, 360);
+      const dRad = clamp(auraR * 0.045, 3, 5.5);
 
-    // High-contrast outer containment ring (WCAG >= 4.8:1 over all road surfaces & #bc8025)
-    ctx.globalAlpha = ringAlpha;
-    ctx.strokeStyle = colors.warderTeal;
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.arc(ex, ey, auraR, 0, Math.PI * 2);
-    ctx.stroke();
+      ctx.lineWidth = 3.6;
+      ctx.beginPath();
+      ctx.arc(ex, ey, auraR, 0, Math.PI * 2);
+      ctx.stroke();
 
-    // 6-sided inscribed hex lattice
-    ctx.globalAlpha = hexAlpha;
-    ctx.strokeStyle = colors.warderTeal;
-    ctx.lineWidth = 2.0;
-    traceWarderHexPath(ctx, ex, ey, auraR);
-    ctx.stroke();
+      ctx.lineWidth = 4.0;
+      traceWarderHexPath(ctx, ex, ey, auraR);
+      ctx.stroke();
 
-    // Six vertex crest diamonds along WARDER_AURA_HEX_UNIT
-    ctx.globalAlpha = crestAlpha;
-    ctx.fillStyle = colors.warderCrest;
-    for (let k = 0; k < 6; k += 1) {
-      const vx = ex + WARDER_AURA_HEX_UNIT[k * 2]! * auraR;
-      const vy = ey + WARDER_AURA_HEX_UNIT[k * 2 + 1]! * auraR;
-      drawDiamond(ctx, vx, vy, dRad);
-      ctx.fill();
+      for (let k = 0; k < 6; k += 1) {
+        const vx = ex + WARDER_AURA_HEX_UNIT[k * 2]! * auraR;
+        const vy = ey + WARDER_AURA_HEX_UNIT[k * 2 + 1]! * auraR;
+        drawDiamond(ctx, vx, vy, dRad + 1.4);
+        ctx.fill();
+      }
     }
+  }
+
+  if (hasChargingHexer) {
+    ctx.save();
+    for (let i = 0; i < enemies.length; i += 1) {
+      const enemy = enemies[i]!;
+      if (!isChargingScorchHexer(enemy)) {
+        continue;
+      }
+      drawScorchHexerSightlinePass(
+        ctx,
+        enemy,
+        hexerTargetX,
+        hexerTargetY,
+        safeFlash,
+        colors,
+        true,
+      );
+    }
+    ctx.restore();
+  }
+
+  // Pass 2: All bright Warder teal/crest & #8 molten-coral foregrounds strictly AFTER Pass-1 dark backings
+  if (hasActiveWarderAura) {
+    for (let i = 0; i < enemies.length; i += 1) {
+      const enemy = enemies[i]!;
+      const rawRadius = enemy.bulwarkAuraRadius;
+      if (rawRadius === undefined || !Number.isFinite(rawRadius) || rawRadius <= 0) {
+        continue;
+      }
+      if (Number.isFinite(enemy.hp) && enemy.hp <= 0) {
+        continue;
+      }
+      const ex = finiteOr(enemy.x, 0);
+      const ey = finiteOr(enemy.y, 0);
+      const auraR = clamp(rawRadius, 12, 360);
+      const dRad = clamp(auraR * 0.045, 3, 5.5);
+
+      // High-contrast outer containment ring (WCAG >= 4.8:1 over all road surfaces & #bc8025)
+      ctx.globalAlpha = ringAlpha;
+      ctx.strokeStyle = colors.warderTeal;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(ex, ey, auraR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 6-sided inscribed hex lattice
+      ctx.globalAlpha = hexAlpha;
+      ctx.strokeStyle = colors.warderTeal;
+      ctx.lineWidth = 2.0;
+      traceWarderHexPath(ctx, ex, ey, auraR);
+      ctx.stroke();
+
+      // Six vertex crest diamonds along WARDER_AURA_HEX_UNIT
+      ctx.globalAlpha = crestAlpha;
+      ctx.fillStyle = colors.warderCrest;
+      for (let k = 0; k < 6; k += 1) {
+        const vx = ex + WARDER_AURA_HEX_UNIT[k * 2]! * auraR;
+        const vy = ey + WARDER_AURA_HEX_UNIT[k * 2 + 1]! * auraR;
+        drawDiamond(ctx, vx, vy, dRad);
+        ctx.fill();
+      }
+    }
+  }
+
+  if (hasChargingHexer) {
+    ctx.save();
+    for (let i = 0; i < enemies.length; i += 1) {
+      const enemy = enemies[i]!;
+      if (!isChargingScorchHexer(enemy)) {
+        continue;
+      }
+      drawScorchHexerSightlinePass(
+        ctx,
+        enemy,
+        hexerTargetX,
+        hexerTargetY,
+        safeFlash,
+        colors,
+        false,
+      );
+    }
+    ctx.restore();
   }
   ctx.restore();
 }
@@ -1373,6 +1554,7 @@ function drawExpansionSpeciesDetails(
       enemy.chargeRatio !== undefined && Number.isFinite(enemy.chargeRatio)
         ? clamp01(enemy.chargeRatio)
         : 0;
+    const hasBastionShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
 
     // Dark iron backplate + twin rear smokestack housings
     ctx.fillStyle = SPECIES_INTERIOR_FURNACE;
@@ -1390,8 +1572,8 @@ function drawExpansionSpeciesDetails(
     const chargeRingR = Math.max(3.5, r * (0.58 - 0.24 * charge));
     const chargeLineW = 1.8 + 1.4 * charge;
 
-    // Pass 1: All #0E1116 dark backings strictly BEFORE bright foregrounds
-    // (rear smokestack vent lips + triple-prong conduits + dorsal sac + pre-fire charge ring & muzzle orb)
+    // Pass 1: All #0E1116/#0D1015 dark backings strictly BEFORE bright foregrounds
+    // (rear smokestack vent lips + triple-prong conduits + dorsal sac + pre-fire charge ring & muzzle orb + Bastion shield arc)
     ctx.globalAlpha = SPECIES_BACKING_ALPHA;
     ctx.fillStyle = PALETTE.damageNumber.stroke;
     ctx.strokeStyle = PALETTE.damageNumber.stroke;
@@ -1423,7 +1605,11 @@ function drawExpansionSpeciesDetails(
       ctx.fill();
     }
 
-    // Pass 2: All bright amber/core foregrounds strictly AFTER Pass-1 dark backings
+    if (hasBastionShield) {
+      drawExpansionBastionShieldArcBacking(ctx, enemy, r);
+    }
+
+    // Pass 2: All bright amber/core/Bastion foregrounds strictly AFTER Pass-1 dark backings
     ctx.globalAlpha = accentAlpha;
     ctx.fillStyle = colors.amberAccent;
     ctx.fillRect(ventX, -r * 0.66, ventW, r * 0.22);
@@ -1470,6 +1656,10 @@ function drawExpansionSpeciesDetails(
       ctx.beginPath();
       ctx.arc(r * 1.16, 0, 2.0 + 2.0 * charge, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    if (hasBastionShield) {
+      drawExpansionBastionShieldArcForeground(ctx, enemy, r, safeFlash, colors);
     }
     ctx.restore();
     return;
@@ -1558,6 +1748,8 @@ function drawExpansionSpeciesDetails(
 
   if (species === 'flare-skitter') {
     const isVolatile = enemy.selfDestructOnAttack === true;
+    const hasBastionShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
+    const sacR = Math.max(4.0, r * 0.44);
 
     // Dark ribbed dorsal carapace brackets flanking bulbous abdomen
     ctx.fillStyle = SPECIES_INTERIOR_DARK;
@@ -1565,9 +1757,11 @@ function drawExpansionSpeciesDetails(
     ctx.fillRect(-r * 0.44, r * 0.68, r * 0.68, r * 0.34);
 
     ctx.save();
-    // Forward serrated mandible tip gleams + rear ignition vent
+    // Pass 1: All #0E1116/#0D1015 dark backings strictly BEFORE bright foregrounds
+    // (forward serrated mandibles + rear tail ignition vent + volatile dorsal powder-sac + volatile halo ring + Bastion shield arc)
     ctx.globalAlpha = SPECIES_BACKING_ALPHA;
     ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    ctx.fillStyle = PALETTE.damageNumber.stroke;
     ctx.lineWidth = 3.8;
     ctx.beginPath();
     ctx.moveTo(r * 0.68, -r * 0.42);
@@ -1576,6 +1770,26 @@ function drawExpansionSpeciesDetails(
     ctx.lineTo(r * 1.14, r * 0.32);
     ctx.stroke();
 
+    ctx.fillRect(-r * 1.06 - 1.2, -r * 0.16 - 1.2, r * 0.24 + 2.4, r * 0.32 + 2.4);
+
+    ctx.globalAlpha = 0.94;
+    ctx.beginPath();
+    ctx.arc(-r * 0.08, 0, sacR + 2.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (isVolatile) {
+      ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+      ctx.lineWidth = 3.8;
+      ctx.beginPath();
+      ctx.arc(-r * 0.08, 0, sacR + 3.2, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    if (hasBastionShield) {
+      drawExpansionBastionShieldArcBacking(ctx, enemy, r);
+    }
+
+    // Pass 2: All bright amber/core/Bastion foregrounds strictly AFTER Pass-1 dark backings
     ctx.globalAlpha = accentAlpha;
     ctx.strokeStyle = colors.amberAccent;
     ctx.lineWidth = 1.9;
@@ -1586,24 +1800,11 @@ function drawExpansionSpeciesDetails(
     ctx.lineTo(r * 1.14, r * 0.32);
     ctx.stroke();
 
-    // Rear tail ignition vent (dark-backed for WCAG >= 4.8:1 over #bc8025)
-    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
-    ctx.fillStyle = PALETTE.damageNumber.stroke;
-    ctx.fillRect(-r * 1.06 - 1.2, -r * 0.16 - 1.2, r * 0.24 + 2.4, r * 0.32 + 2.4);
-    ctx.globalAlpha = accentAlpha;
+    // Rear tail ignition vent (dark-backed in Pass 1 for WCAG >= 4.8:1 over #bc8025)
     ctx.fillStyle = colors.amberAccent;
     ctx.fillRect(-r * 1.06, -r * 0.16, r * 0.24, r * 0.32);
 
-    // Dark-backed glowing volatile dorsal powder-sac core
-    const sacR = Math.max(4.0, r * 0.44);
-    ctx.globalAlpha = 0.94;
-    ctx.fillStyle = PALETTE.damageNumber.stroke;
-    ctx.beginPath();
-    ctx.arc(-r * 0.08, 0, sacR + 2.2, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.globalAlpha = accentAlpha;
-    ctx.fillStyle = colors.amberAccent;
+    // Glowing volatile dorsal powder-sac core
     ctx.beginPath();
     ctx.arc(-r * 0.08, 0, sacR, 0, Math.PI * 2);
     ctx.fill();
@@ -1615,19 +1816,16 @@ function drawExpansionSpeciesDetails(
 
     if (isVolatile) {
       // Intensified self-destruct volatile containment halo ring
-      ctx.globalAlpha = SPECIES_BACKING_ALPHA;
-      ctx.strokeStyle = PALETTE.damageNumber.stroke;
-      ctx.lineWidth = 3.8;
-      ctx.beginPath();
-      ctx.arc(-r * 0.08, 0, sacR + 3.2, 0, Math.PI * 2);
-      ctx.stroke();
-
       ctx.globalAlpha = brightAlpha;
       ctx.strokeStyle = colors.amberAccent;
       ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.arc(-r * 0.08, 0, sacR + 3.2, 0, Math.PI * 2);
       ctx.stroke();
+    }
+
+    if (hasBastionShield) {
+      drawExpansionBastionShieldArcForeground(ctx, enemy, r, safeFlash, colors);
     }
     ctx.restore();
     return;
@@ -1658,6 +1856,8 @@ function drawExpansionSpeciesDetails(
     const podY = isFission ? r * 0.62 : r * 0.56;
     const centerPodX = r * 0.28;
 
+    // Pass 1: All #0E1116 dark backings strictly BEFORE bright foregrounds
+    // (shoulder/fission spore pods + front prow carapace shield or exposed rupture cracks)
     ctx.globalAlpha = 0.94;
     ctx.fillStyle = PALETTE.damageNumber.stroke;
     ctx.beginPath();
@@ -1672,6 +1872,28 @@ function drawExpansionSpeciesDetails(
       ctx.fill();
     }
 
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    if (hasShield) {
+      ctx.lineWidth = 6.2;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.52, -r * 1.12);
+      ctx.lineTo(r * 1.06, -r * 0.62);
+      ctx.lineTo(r * 1.14, 0);
+      ctx.lineTo(r * 1.06, r * 0.62);
+      ctx.lineTo(r * 0.52, r * 1.12);
+      ctx.stroke();
+    } else {
+      ctx.lineWidth = 4.0;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.42, -r * 0.74);
+      ctx.lineTo(r * 0.84, -r * 0.2);
+      ctx.moveTo(r * 0.42, r * 0.74);
+      ctx.lineTo(r * 0.84, r * 0.2);
+      ctx.stroke();
+    }
+
+    // Pass 2: All bright pod/core/prow foregrounds strictly AFTER Pass-1 dark backings
     ctx.globalAlpha = brightAlpha;
     ctx.fillStyle = podColor;
     ctx.beginPath();
@@ -1686,7 +1908,6 @@ function drawExpansionSpeciesDetails(
       ctx.fill();
     }
 
-    ctx.globalAlpha = brightAlpha;
     ctx.fillStyle = colors.amberCore;
     drawDiamond(ctx, podX, -podY, podR * 0.56);
     ctx.fill();
@@ -1699,18 +1920,6 @@ function drawExpansionSpeciesDetails(
 
     if (hasShield) {
       // Protruding front metallic-violet carapace shield prow along +X
-      ctx.globalAlpha = SPECIES_BACKING_ALPHA;
-      ctx.strokeStyle = PALETTE.damageNumber.stroke;
-      ctx.lineWidth = 6.2;
-      ctx.beginPath();
-      ctx.moveTo(r * 0.52, -r * 1.12);
-      ctx.lineTo(r * 1.06, -r * 0.62);
-      ctx.lineTo(r * 1.14, 0);
-      ctx.lineTo(r * 1.06, r * 0.62);
-      ctx.lineTo(r * 0.52, r * 1.12);
-      ctx.stroke();
-
-      ctx.globalAlpha = brightAlpha;
       ctx.strokeStyle = colors.broodViolet;
       ctx.lineWidth = 2.6;
       ctx.beginPath();
@@ -1722,17 +1931,6 @@ function drawExpansionSpeciesDetails(
       ctx.stroke();
     } else {
       // Exposed front prow rupture cracks when shield breaks
-      ctx.globalAlpha = SPECIES_BACKING_ALPHA;
-      ctx.strokeStyle = PALETTE.damageNumber.stroke;
-      ctx.lineWidth = 4.0;
-      ctx.beginPath();
-      ctx.moveTo(r * 0.42, -r * 0.74);
-      ctx.lineTo(r * 0.84, -r * 0.2);
-      ctx.moveTo(r * 0.42, r * 0.74);
-      ctx.lineTo(r * 0.84, r * 0.2);
-      ctx.stroke();
-
-      ctx.globalAlpha = brightAlpha;
       ctx.strokeStyle = colors.broodPodBroken;
       ctx.lineWidth = 2.0;
       ctx.beginPath();
@@ -1748,16 +1946,26 @@ function drawExpansionSpeciesDetails(
 
   if (species === 'kiln-ram') {
     const isEnraged = enemy.enraged === true;
+    const hasBastionShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
 
     // Dark cast-iron blast-furnace chamber recess
     ctx.fillStyle = SPECIES_INTERIOR_FURNACE;
     ctx.fillRect(-r * 0.58, -r * 0.68, r * 0.96, r * 1.36);
 
     ctx.save();
-    // Heavy armored front battering-ram plow bevel along +X
     const prowColor = isEnraged ? colors.kilnEnraged : colors.kilnCalmSteel;
+    const grateHalfY = r * (isEnraged ? 0.6 : 0.54);
+    const grateW = Math.max(2.6, r * (isEnraged ? 0.18 : 0.14));
+    const grateOuterColor = isEnraged ? colors.kilnEnragedOuter : colors.amberAccent;
+    const gX0 = -r * 0.4;
+    const gX1 = -r * 0.1;
+    const gX2 = r * 0.2;
+
+    // Pass 1: All #0E1116/#0D1015 dark backings strictly BEFORE bright foregrounds
+    // (armored front battering-ram plow + enraged twin rear exhaust vents + Bastion shield arc)
     ctx.globalAlpha = SPECIES_BACKING_ALPHA;
     ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    ctx.fillStyle = PALETTE.damageNumber.stroke;
     ctx.lineWidth = 6.2;
     ctx.beginPath();
     ctx.moveTo(r * 0.66, -r * 1.12);
@@ -1766,6 +1974,16 @@ function drawExpansionSpeciesDetails(
     ctx.lineTo(r * 0.66, r * 1.12);
     ctx.stroke();
 
+    if (isEnraged) {
+      ctx.fillRect(-r * 0.88, -r * 0.56, r * 0.28, r * 0.26);
+      ctx.fillRect(-r * 0.88, r * 0.3, r * 0.28, r * 0.26);
+    }
+
+    if (hasBastionShield) {
+      drawExpansionBastionShieldArcBacking(ctx, enemy, r);
+    }
+
+    // Pass 2: All bright prow/grate/core/exhaust/Bastion foregrounds strictly AFTER Pass-1 dark backings
     ctx.globalAlpha = brightAlpha;
     ctx.strokeStyle = prowColor;
     ctx.lineWidth = 2.6;
@@ -1777,21 +1995,13 @@ function drawExpansionSpeciesDetails(
     ctx.stroke();
 
     // Three transverse furnace slag grate bars across torso
-    const grateHalfY = r * (isEnraged ? 0.6 : 0.54);
-    const grateW = Math.max(2.6, r * (isEnraged ? 0.18 : 0.14));
-    const grateOuterColor = isEnraged ? colors.kilnEnragedOuter : colors.amberAccent;
-    const gX0 = -r * 0.4;
-    const gX1 = -r * 0.1;
-    const gX2 = r * 0.2;
-
-    ctx.globalAlpha = brightAlpha;
     ctx.fillStyle = grateOuterColor;
     ctx.fillRect(gX0 - grateW * 0.5, -grateHalfY, grateW, grateHalfY * 2);
     ctx.fillRect(gX1 - grateW * 0.5, -grateHalfY, grateW, grateHalfY * 2);
     ctx.fillRect(gX2 - grateW * 0.5, -grateHalfY, grateW, grateHalfY * 2);
 
     if (isEnraged) {
-      // Enraged incandescent inner furnace core bars + twin rear exhaust vents + heated cheek glow
+      // Enraged incandescent inner furnace core bars + twin rear exhaust vents
       const coreHalfY = grateHalfY * 0.74;
       const coreW = grateW * 0.52;
       ctx.globalAlpha = clamp(0.92 + 0.08 * safeFlash, 0, 1);
@@ -1800,22 +2010,50 @@ function drawExpansionSpeciesDetails(
       ctx.fillRect(gX1 - coreW * 0.5, -coreHalfY, coreW, coreHalfY * 2);
       ctx.fillRect(gX2 - coreW * 0.5, -coreHalfY, coreW, coreHalfY * 2);
 
-      // Twin rear furnace exhaust vent slits (dark-backed)
-      ctx.globalAlpha = SPECIES_BACKING_ALPHA;
-      ctx.fillStyle = PALETTE.damageNumber.stroke;
-      ctx.fillRect(-r * 0.88, -r * 0.56, r * 0.28, r * 0.26);
-      ctx.fillRect(-r * 0.88, r * 0.3, r * 0.28, r * 0.26);
-
       ctx.globalAlpha = brightAlpha;
       ctx.fillStyle = colors.kilnEnraged;
       ctx.fillRect(-r * 0.85, -r * 0.52, r * 0.22, r * 0.18);
       ctx.fillRect(-r * 0.85, r * 0.34, r * 0.22, r * 0.18);
     }
+
+    if (hasBastionShield) {
+      drawExpansionBastionShieldArcForeground(ctx, enemy, r, safeFlash, colors);
+    }
     ctx.restore();
   }
 }
 
-function drawExpansionBastionShieldArc(
+function resolveExpansionBastionShieldRadius(species: string | undefined, r: number): number {
+  if (species === 'kiln-ram') {
+    return Math.max(r + 12, r * 1.62);
+  }
+  if (species === 'scorch-hexer') {
+    return Math.max(r + 12, r * 1.85);
+  }
+  return r + 6;
+}
+
+function drawExpansionBastionShieldArcBacking(
+  ctx: CanvasRenderingContext2D,
+  enemy: RenderEnemySnapshot,
+  r: number,
+): void {
+  const shieldRatio =
+    Number.isFinite(enemy.maxShield) && enemy.maxShield > 0
+      ? clamp01(enemy.shield / enemy.maxShield)
+      : 1;
+  const shieldR = resolveExpansionBastionShieldRadius(enemy.species, r);
+  const fgWidth = 2.4 + shieldRatio * 1.1;
+  const bkWidth = fgWidth + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
+  ctx.globalAlpha = CANVAS_DARK_BACKING_ALPHA;
+  ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
+  ctx.lineWidth = bkWidth;
+  ctx.beginPath();
+  ctx.arc(0, 0, shieldR, -Math.PI * 0.58, Math.PI * 0.58);
+  ctx.stroke();
+}
+
+function drawExpansionBastionShieldArcForeground(
   ctx: CanvasRenderingContext2D,
   enemy: RenderEnemySnapshot,
   r: number,
@@ -1826,29 +2064,14 @@ function drawExpansionBastionShieldArc(
     Number.isFinite(enemy.maxShield) && enemy.maxShield > 0
       ? clamp01(enemy.shield / enemy.maxShield)
       : 1;
-  const shieldR =
-    enemy.species === 'kiln-ram'
-      ? Math.max(r + 12, r * 1.62)
-      : enemy.species === 'scorch-hexer'
-        ? Math.max(r + 12, r * 1.85)
-        : r + 6;
+  const shieldR = resolveExpansionBastionShieldRadius(enemy.species, r);
   const fgWidth = 2.4 + shieldRatio * 1.1;
-  const bkWidth = fgWidth + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
-  ctx.save();
-  ctx.globalAlpha = CANVAS_DARK_BACKING_ALPHA;
-  ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
-  ctx.lineWidth = bkWidth;
-  ctx.beginPath();
-  ctx.arc(0, 0, shieldR, -Math.PI * 0.58, Math.PI * 0.58);
-  ctx.stroke();
-
   ctx.globalAlpha = clamp(0.88 + 0.12 * safeFlash, 0, 1);
   ctx.strokeStyle = colors.aegisCyan;
   ctx.lineWidth = fgWidth;
   ctx.beginPath();
   ctx.arc(0, 0, shieldR, -Math.PI * 0.58, Math.PI * 0.58);
   ctx.stroke();
-  ctx.restore();
 }
 
 function drawEnemyDetails(
@@ -1861,15 +2084,6 @@ function drawEnemyDetails(
   const colors = syncFlashPaletteCache(safeFlash);
   if (isExpansionAshlingSpecies(enemy.species)) {
     drawExpansionSpeciesDetails(ctx, enemy, r, safeFlash, colors);
-    if (
-      (enemy.species === 'scorch-hexer' ||
-        enemy.species === 'flare-skitter' ||
-        enemy.species === 'kiln-ram') &&
-      Number.isFinite(enemy.shield) &&
-      enemy.shield > 0
-    ) {
-      drawExpansionBastionShieldArc(ctx, enemy, r, safeFlash, colors);
-    }
     return;
   }
 
@@ -1987,84 +2201,98 @@ function drawEnemyDetails(
     }
   }
 
-  // Generic non-boss state overlays when trait flags appear on base archetypes
+  // Generic non-boss & shield state overlays when trait flags appear on base archetypes (strict 2-Pass)
+  const hasCharge =
+    enemy.chargeRatio !== undefined &&
+    Number.isFinite(enemy.chargeRatio) &&
+    enemy.chargeRatio > 0.01;
+  const isNonBoss = enemy.isBoss !== true && enemy.kind !== 'boss';
+  const hasSelfDestruct = isNonBoss && enemy.selfDestructOnAttack === true;
+  const hasEnraged = isNonBoss && enemy.enraged === true;
+  const hasShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
+  if (!hasCharge && !hasSelfDestruct && !hasEnraged && !hasShield) {
+    return;
+  }
+
   const accentAlpha = clamp(0.88 + 0.12 * safeFlash, 0, 1);
-  if (enemy.chargeRatio !== undefined && Number.isFinite(enemy.chargeRatio) && enemy.chargeRatio > 0.01) {
-    const charge = clamp01(enemy.chargeRatio);
-    const chargeR = Math.max(3.5, r * (0.56 - 0.22 * charge));
-    ctx.save();
+  const chargeR = hasCharge ? Math.max(3.5, r * (0.56 - 0.22 * clamp01(enemy.chargeRatio!))) : 0;
+  const coreR = hasSelfDestruct ? Math.max(3.6, r * 0.34) : 0;
+  const shieldRatio =
+    hasShield && Number.isFinite(enemy.maxShield) && enemy.maxShield > 0
+      ? clamp01(enemy.shield / enemy.maxShield)
+      : 1;
+  const shieldR = r + 5;
+  const shieldFgWidth = 3 + shieldRatio * 1.5;
+  const shieldBkWidth = shieldFgWidth + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
+
+  ctx.save();
+  // Pass 1: All dark backings strictly BEFORE bright overlay foregrounds
+  if (hasCharge) {
     ctx.globalAlpha = SPECIES_BACKING_ALPHA;
     ctx.strokeStyle = PALETTE.damageNumber.stroke;
     ctx.lineWidth = 4.0;
     ctx.beginPath();
     ctx.arc(r * 0.9, 0, chargeR, 0, Math.PI * 2);
     ctx.stroke();
+  }
 
+  if (hasSelfDestruct) {
+    ctx.globalAlpha = 0.94;
+    ctx.fillStyle = PALETTE.damageNumber.stroke;
+    ctx.beginPath();
+    ctx.arc(-r * 0.06, 0, coreR + 2.0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  if (hasEnraged) {
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.fillStyle = PALETTE.damageNumber.stroke;
+    ctx.fillRect(-r * 0.72, -r * 0.54, r * 0.28, r * 0.24);
+    ctx.fillRect(-r * 0.72, r * 0.3, r * 0.28, r * 0.24);
+  }
+
+  if (hasShield) {
+    ctx.globalAlpha = CANVAS_DARK_BACKING_ALPHA;
+    ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
+    ctx.lineWidth = shieldBkWidth;
+    ctx.beginPath();
+    ctx.arc(0, 0, shieldR, -Math.PI * 0.62, Math.PI * 0.62);
+    ctx.stroke();
+  }
+
+  // Pass 2: All bright state overlay foregrounds strictly AFTER Pass-1 dark backings
+  if (hasCharge) {
     ctx.globalAlpha = accentAlpha;
     ctx.strokeStyle = colors.amberAccent;
     ctx.lineWidth = 1.8;
     ctx.beginPath();
     ctx.arc(r * 0.9, 0, chargeR, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.restore();
   }
 
-  if (enemy.selfDestructOnAttack === true && enemy.isBoss !== true && enemy.kind !== 'boss') {
-    const coreR = Math.max(3.6, r * 0.34);
-    ctx.save();
-    ctx.globalAlpha = 0.94;
-    ctx.fillStyle = PALETTE.damageNumber.stroke;
-    ctx.beginPath();
-    ctx.arc(-r * 0.06, 0, coreR + 2.0, 0, Math.PI * 2);
-    ctx.fill();
-
+  if (hasSelfDestruct) {
     ctx.globalAlpha = accentAlpha;
     ctx.fillStyle = colors.amberAccent;
     ctx.beginPath();
     ctx.arc(-r * 0.06, 0, coreR, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.globalAlpha = accentAlpha;
     ctx.fillStyle = colors.amberCore;
     drawDiamond(ctx, -r * 0.06, 0, coreR * 0.55);
     ctx.fill();
-    ctx.restore();
   }
 
-  if (enemy.enraged === true && enemy.isBoss !== true && enemy.kind !== 'boss') {
-    ctx.save();
-    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
-    ctx.fillStyle = PALETTE.damageNumber.stroke;
-    ctx.fillRect(-r * 0.72, -r * 0.54, r * 0.28, r * 0.24);
-    ctx.fillRect(-r * 0.72, r * 0.3, r * 0.28, r * 0.24);
-
+  if (hasEnraged) {
     ctx.globalAlpha = accentAlpha;
     ctx.fillStyle = colors.kilnEnraged;
     ctx.fillRect(-r * 0.69, -r * 0.5, r * 0.22, r * 0.16);
     ctx.fillRect(-r * 0.69, r * 0.34, r * 0.22, r * 0.16);
-    ctx.restore();
   }
 
-  // Dark-backed aegis-cyan faceted shield carapace when enemy carries active shield
-  if (Number.isFinite(enemy.shield) && enemy.shield > 0) {
-    const shieldRatio =
-      Number.isFinite(enemy.maxShield) && enemy.maxShield > 0
-        ? clamp01(enemy.shield / enemy.maxShield)
-        : 1;
-    const shieldR = r + 5;
-    const fgWidth = 3 + shieldRatio * 1.5;
-    const bkWidth = fgWidth + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
-    ctx.save();
-    ctx.globalAlpha = CANVAS_DARK_BACKING_ALPHA;
-    ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
-    ctx.lineWidth = bkWidth;
-    ctx.beginPath();
-    ctx.arc(0, 0, shieldR, -Math.PI * 0.62, Math.PI * 0.62);
-    ctx.stroke();
-
+  if (hasShield) {
     ctx.strokeStyle = colors.aegisCyan;
-    ctx.lineWidth = fgWidth;
-    ctx.globalAlpha = clamp(0.88 + 0.12 * safeFlash, 0, 1);
+    ctx.lineWidth = shieldFgWidth;
+    ctx.globalAlpha = accentAlpha;
     ctx.beginPath();
     ctx.arc(0, 0, shieldR, -Math.PI * 0.62, Math.PI * 0.62);
     ctx.stroke();
@@ -2076,8 +2304,8 @@ function drawEnemyDetails(
     ctx.lineTo(r * 0.3, 0);
     ctx.closePath();
     ctx.fill();
-    ctx.restore();
   }
+  ctx.restore();
 }
 
 function fillCanvasQuad(
@@ -3722,6 +3950,37 @@ function drawCanvasCritImpactSlash(
   ctx.restore();
 }
 
+function clampDamageNumberX(
+  item: DamageNumberItem,
+  road: RenderRoadBounds,
+  roadMidX: number,
+): number {
+  const boxW = Math.max(46, finiteOr(item.boxWidth, 46));
+  const padX = Math.max(36, boxW * 0.5 + 4);
+  const rawMinX = road.left + padX;
+  const rawMaxX = road.right - padX;
+  const minX = rawMinX <= rawMaxX ? rawMinX : roadMidX;
+  const maxX = rawMinX <= rawMaxX ? rawMaxX : roadMidX;
+  return clamp(finiteOr(item.x, minX), minX, maxX);
+}
+
+function clampDamageNumberY(
+  item: DamageNumberItem,
+  road: RenderRoadBounds,
+  roadHeight: number,
+  roadMidY: number,
+): number {
+  const boxH = Math.max(24, finiteOr(item.boxHeight, 36));
+  const padY = Math.min(Math.max(24, boxH * 0.5 + 4), roadHeight * 0.25);
+  const critTopPad = item.tier === 'crit' ? 18 : 0;
+  const topPadY = Math.min(Math.max(24, boxH * 0.5 + 4) + critTopPad, roadHeight * 0.25);
+  const rawMinY = road.top + topPadY;
+  const rawMaxY = road.bottom - padY;
+  const minY = rawMinY <= rawMaxY ? rawMinY : roadMidY;
+  const maxY = rawMinY <= rawMaxY ? rawMaxY : roadMidY;
+  return clamp(finiteOr(item.y, minY), minY, maxY);
+}
+
 function drawDamageNumbers(
   ctx: CanvasRenderingContext2D,
   items: readonly DamageNumberItem[],
@@ -3779,6 +4038,40 @@ function drawDamageNumbers(
     );
   }
 
+  // Hoist active crit impact X-slashes strictly BEFORE DAMAGE_TIER_PASS_ORDER so later crit slashes never overpaint earlier cards/numbers
+  for (let idx = 0; idx < items.length; idx += 1) {
+    const item = items[idx]!;
+    if (item.tier !== 'crit') {
+      continue;
+    }
+    const drawAlpha = clamp01(finiteOr(item.alpha, 1));
+    const slashAlpha = clamp01(finiteOr(item.slashAlpha, 0)) * drawAlpha;
+    if (slashAlpha <= 0.01) {
+      continue;
+    }
+    const drawX = clampDamageNumberX(item, road, roadMidX);
+    const drawY = clampDamageNumberY(item, road, roadHeight, roadMidY);
+    const ox = finiteOr(item.originX, drawX);
+    const oy = finiteOr(item.originY, drawY);
+    const isBright =
+      strobeGate === undefined
+        ? true
+        : idx < itemScratchCap
+          ? ITEM_BRIGHT_SCRATCH[idx] === 1
+          : strobeGate.resolveCritSlashBright(item.id);
+    drawCanvasCritImpactSlash(
+      ctx,
+      ox,
+      oy,
+      drawX,
+      drawY,
+      slashAlpha,
+      flashIntensity,
+      isBright,
+      throttledCritSlashAlpha,
+    );
+  }
+
   for (let pass = 0; pass < DAMAGE_TIER_PASS_ORDER.length; pass += 1) {
     const passTier = DAMAGE_TIER_PASS_ORDER[pass]!;
     for (let idx = 0; idx < items.length; idx += 1) {
@@ -3786,54 +4079,12 @@ function drawDamageNumbers(
       if (item.tier !== passTier) {
         continue;
       }
-    const boxW = Math.max(46, finiteOr(item.boxWidth, 46));
-    const boxH = Math.max(24, finiteOr(item.boxHeight, 36));
-    const padX = Math.max(36, boxW * 0.5 + 4);
-    const rawMinX = road.left + padX;
-    const rawMaxX = road.right - padX;
-    const minX = rawMinX <= rawMaxX ? rawMinX : roadMidX;
-    const maxX = rawMinX <= rawMaxX ? rawMaxX : roadMidX;
-
-    const padY = Math.min(Math.max(24, boxH * 0.5 + 4), roadHeight * 0.25);
-    const critTopPad = item.tier === 'crit' ? 18 : 0;
-    const topPadY = Math.min(Math.max(24, boxH * 0.5 + 4) + critTopPad, roadHeight * 0.25);
-    const rawMinY = road.top + topPadY;
-    const rawMaxY = road.bottom - padY;
-    const minY = rawMinY <= rawMaxY ? rawMinY : roadMidY;
-    const maxY = rawMinY <= rawMaxY ? rawMaxY : roadMidY;
-
-    const drawX = clamp(finiteOr(item.x, minX), minX, maxX);
-    const drawY = clamp(finiteOr(item.y, minY), minY, maxY);
+    const drawX = clampDamageNumberX(item, road, roadMidX);
+    const drawY = clampDamageNumberY(item, road, roadHeight, roadMidY);
     const drawScale = Math.min(2.5, Math.max(0.5, finiteOr(item.scale, 1)));
     const drawAlpha = clamp01(finiteOr(item.alpha, 1));
     const drawTilt = finiteOr(item.tiltRad, 0);
     const fontSizePx = Math.min(48, Math.max(8, Math.round(finiteOr(item.fontSizePx, 26))));
-
-    // Crit entity-edge impact X-slash (world space, first 130ms, gated by >= 340ms bright refractory cooldown)
-    if (item.tier === 'crit') {
-      const slashAlpha = clamp01(finiteOr(item.slashAlpha, 0)) * drawAlpha;
-      if (slashAlpha > 0.01) {
-        const ox = finiteOr(item.originX, drawX);
-        const oy = finiteOr(item.originY, drawY);
-        const isBright =
-          strobeGate === undefined
-            ? true
-            : idx < itemScratchCap
-              ? ITEM_BRIGHT_SCRATCH[idx] === 1
-              : strobeGate.resolveCritSlashBright(item.id);
-        drawCanvasCritImpactSlash(
-          ctx,
-          ox,
-          oy,
-          drawX,
-          drawY,
-          slashAlpha,
-          flashIntensity,
-          isBright,
-          throttledCritSlashAlpha,
-        );
-      }
-    }
 
     // Apply cached tier font BEFORE per-item ctx.save() so Canvas2D restore() retains it across same-tier popups
     if (item.tier === 'armored') {
@@ -3865,73 +4116,40 @@ function drawDamageNumbers(
       const halfH = plateH * 0.5;
       const cSmall = 4;
       const cBig = 7.5;
-
-      // Lean translucent 45-degree chamfered obsidian plate (0.72 alpha so trailing ashers show through; zero tuple alloc)
-      ctx.save();
-      ctx.globalAlpha = 0.72 * drawAlpha;
-      ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
-      traceCritChamferPlate(ctx, halfW, halfH, cSmall, cBig);
-      ctx.fill();
-      ctx.restore();
-
-      // Outer +2.0px #0E1116 dark contour pass strictly before #FFE066 gold border (WCAG >= 4.82:1 over #bc8025/#fffdf7)
-      ctx.save();
-      ctx.globalAlpha = CRIT_PLATE_BACKING_ALPHA * drawAlpha;
-      ctx.strokeStyle = PALETTE.damageNumber.stroke;
-      ctx.lineWidth = 1.8 + CRIT_BACKING_WIDTH_PAD_PX;
-      traceCritChamferPlate(ctx, halfW, halfH, cSmall, cBig);
-      ctx.stroke();
-      ctx.restore();
-
-      ctx.strokeStyle = PALETTE.damageNumber.critGold;
-      ctx.lineWidth = 1.8;
-      traceCritChamferPlate(ctx, halfW, halfH, cSmall, cBig);
-      ctx.stroke();
-
-      // Left incandescent orange energy bar
-      ctx.fillStyle = PALETTE.damageNumber.critAccent;
-      ctx.fillRect(-halfW + 2.5, -halfH + 4.5, 2.8, Math.max(4, plateH - 11.5));
-
-      // Crisp 4.5px diagonal corner gleams with #0E1116 dark backing (WCAG >= 4.1:1 over 2x Bulwark/Warder & #bc8025)
       const gleamAlpha = CRIT_BACKING_ALPHA * drawAlpha;
-      ctx.globalAlpha = gleamAlpha;
-      ctx.strokeStyle = PALETTE.damageNumber.stroke;
-      ctx.lineWidth = 1.6 + CRIT_BACKING_WIDTH_PAD_PX;
-      ctx.beginPath();
-      ctx.moveTo(halfW - 3.5, -halfH + 3.5);
-      ctx.lineTo(halfW + 4.5, -halfH - 3);
-      ctx.stroke();
-
-      ctx.strokeStyle = PALETTE.damageNumber.critGold;
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(halfW - 3.5, -halfH + 3.5);
-      ctx.lineTo(halfW + 4.5, -halfH - 3);
-      ctx.stroke();
-
-      ctx.strokeStyle = PALETTE.damageNumber.stroke;
-      ctx.lineWidth = 1.6 + CRIT_BACKING_WIDTH_PAD_PX;
-      ctx.beginPath();
-      ctx.moveTo(-halfW + 3.5, halfH - 3.5);
-      ctx.lineTo(-halfW - 4.5, halfH + 3);
-      ctx.stroke();
-
-      ctx.strokeStyle = PALETTE.damageNumber.critAccent;
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(-halfW + 3.5, halfH - 3.5);
-      ctx.lineTo(-halfW - 4.5, halfH + 3);
-      ctx.stroke();
-      ctx.globalAlpha = drawAlpha;
-
-      // Top-left slanted '暴击' orange-red micro-tab (11px dark #120D0A text -> 6.73:1 WCAG AA)
       const tabLeft = -halfW + 3;
       const tabRight = -halfW + 39;
       const tabTop = -halfH - 11;
       const tabBottom = -halfH + 1.5;
 
-      // Outer +2.0px #0E1116 dark contour pass strictly before #FF6B2B tab & #FFE066 top edge (WCAG >= 4.82:1)
-      ctx.save();
+      // Pass 1: ALL dark plates & #0E1116 backings strictly BEFORE #FFE066 gold border & bright foregrounds
+      // 1A. Lean translucent 45-degree chamfered obsidian plate (0.72 alpha so trailing ashers show through)
+      ctx.globalAlpha = 0.72 * drawAlpha;
+      ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
+      traceCritChamferPlate(ctx, halfW, halfH, cSmall, cBig);
+      ctx.fill();
+
+      // 1B. Outer +2.0px #0E1116 chamfer contour backing (WCAG >= 4.82:1 over #bc8025/#fffdf7)
+      ctx.globalAlpha = CRIT_PLATE_BACKING_ALPHA * drawAlpha;
+      ctx.strokeStyle = PALETTE.damageNumber.stroke;
+      ctx.lineWidth = 1.8 + CRIT_BACKING_WIDTH_PAD_PX;
+      traceCritChamferPlate(ctx, halfW, halfH, cSmall, cBig);
+      ctx.stroke();
+
+      // 1C. Both diagonal corner gleam #0E1116 dark backings (strictly before gold chamfer border)
+      ctx.globalAlpha = gleamAlpha;
+      ctx.lineWidth = 1.6 + CRIT_BACKING_WIDTH_PAD_PX;
+      ctx.beginPath();
+      ctx.moveTo(halfW - 3.5, -halfH + 3.5);
+      ctx.lineTo(halfW + 4.5, -halfH - 3);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(-halfW + 3.5, halfH - 3.5);
+      ctx.lineTo(-halfW - 4.5, halfH + 3);
+      ctx.stroke();
+
+      // 1D. Top-left slanted '暴击' micro-tab #0E1116 fill + outer +2.0px stroke backing
       ctx.globalAlpha = CRIT_PLATE_BACKING_ALPHA * drawAlpha;
       ctx.fillStyle = PALETTE.damageNumber.stroke;
       ctx.strokeStyle = PALETTE.damageNumber.stroke;
@@ -3944,9 +4162,35 @@ function drawDamageNumbers(
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      ctx.restore();
 
-      ctx.save();
+      // Pass 2: ALL bright gold/accent foregrounds & badge/number texts strictly AFTER Pass 1
+      ctx.globalAlpha = drawAlpha;
+      ctx.strokeStyle = PALETTE.damageNumber.critGold;
+      ctx.lineWidth = 1.8;
+      traceCritChamferPlate(ctx, halfW, halfH, cSmall, cBig);
+      ctx.stroke();
+
+      // Left incandescent orange energy bar
+      ctx.fillStyle = PALETTE.damageNumber.critAccent;
+      ctx.fillRect(-halfW + 2.5, -halfH + 4.5, 2.8, Math.max(4, plateH - 11.5));
+
+      // Crisp 4.5px diagonal corner gleams (WCAG >= 4.1:1 over 2x Bulwark/Warder & #bc8025)
+      ctx.globalAlpha = gleamAlpha;
+      ctx.strokeStyle = PALETTE.damageNumber.critGold;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(halfW - 3.5, -halfH + 3.5);
+      ctx.lineTo(halfW + 4.5, -halfH - 3);
+      ctx.stroke();
+
+      ctx.strokeStyle = PALETTE.damageNumber.critAccent;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-halfW + 3.5, halfH - 3.5);
+      ctx.lineTo(-halfW - 4.5, halfH + 3);
+      ctx.stroke();
+
+      // Top-left slanted '暴击' orange-red micro-tab + #FFE066 top edge
       ctx.globalAlpha = 0.96 * drawAlpha;
       ctx.fillStyle = PALETTE.damageNumber.critAccent;
       ctx.beginPath();
@@ -3956,8 +4200,8 @@ function drawDamageNumbers(
       ctx.lineTo(tabLeft, tabBottom);
       ctx.closePath();
       ctx.fill();
-      ctx.restore();
 
+      ctx.globalAlpha = drawAlpha;
       ctx.strokeStyle = PALETTE.damageNumber.critGold;
       ctx.lineWidth = 1.4;
       ctx.beginPath();
@@ -3965,6 +4209,7 @@ function drawDamageNumbers(
       ctx.lineTo(tabRight, tabTop);
       ctx.stroke();
 
+      // 11px dark #120D0A '暴击' badge text (-> 6.73:1 WCAG AA)
       ctx.font = CRIT_BADGE_FONT;
       const badgeMidX = (tabLeft + tabRight) * 0.5;
       const badgeMidY = (tabTop + tabBottom) * 0.5 + 0.5;

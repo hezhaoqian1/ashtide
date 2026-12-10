@@ -48,7 +48,11 @@ import {
   SHOWCASE_LANE_RECT,
   SHOWCASE_LAUNCH_BTN,
 } from '../src/game/turretShowcase.ts';
-import { SHOWCASE_SWIPE_BAND_RECT, type TouchInputTracker } from '../src/game/touchControls.ts';
+import {
+  SHOWCASE_SWIPE_BAND_RECT,
+  TOUCH_MODE_MOUSE_EXIT_QUIET_MS,
+  type TouchInputTracker,
+} from '../src/game/touchControls.ts';
 import {
   ALL_IMPLEMENTED_UPGRADE_CARDS,
   applyUpgradeCard,
@@ -15316,6 +15320,404 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     } finally {
       win.location.search = prevSearch;
       win.localStorage = prevStorage;
+    }
+  });
+
+  it('71. [Wave-31A] Strips desktop [1]..[6] turret keycaps in Touch Armory with live desktop<->touch cache invalidation and draws zero-earcut WCAG actionable section header spotlights', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => { matches: boolean };
+      innerWidth?: number;
+      navigator?: { maxTouchPoints: number };
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+    const prevInnerWidth = win.innerWidth;
+    const prevNavigator = win.navigator;
+
+    type SlotRect = {
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+    };
+    type TextLike = {
+      readonly x: number;
+      readonly y: number;
+      readonly text: string;
+      readonly visible: boolean;
+      readonly style: { readonly color: string };
+    };
+    type SpotlightSceneAccess = SceneTestAccess & {
+      touchTracker: TouchInputTracker;
+      armoryHeaderTitle: TextLike;
+      armorySectionTurrets: TextLike;
+      armorySectionCards: TextLike;
+      armorySectionBonuses: TextLike;
+      armoryProgressLabel: TextLike;
+      armoryStatsFooter: TextLike;
+      armoryTurretSlots: Array<{ titleText: TextLike; subText: TextLike }>;
+      armoryBonusSlots: Array<{ titleText: TextLike; subText: TextLike }>;
+      getArmoryTurretSlotRect: (index: number) => SlotRect;
+      getArmoryCardSlotRect: (index: number) => SlotRect;
+      getArmoryBonusSlotRect: (index: number) => SlotRect;
+      isMetaSaveFailed: () => boolean;
+      hasMidRunLoadoutChanged: () => boolean;
+    };
+
+    const TURRETS_SPOTLIGHT: SlotRect = { x: 26, y: 149, w: 356, h: 20 };
+    const CARDS_SPOTLIGHT: SlotRect = { x: 26, y: 414, w: 484, h: 20 };
+    const BONUSES_SPOTLIGHT: SlotRect = { x: 26, y: 574, w: 484, h: 20 };
+    const TOUCH_PREVIEW_HIT_LEFT_X = 390;
+
+    const countSectionSpotlights = (gfx: SceneTestAccess['overlayGfx']): number =>
+      gfx.fillRects.filter((r) => r.color === 0x261d0f).length;
+
+    const hasSectionSpotlight = (
+      gfx: SceneTestAccess['overlayGfx'],
+      rect: SlotRect,
+    ): boolean => {
+      const hasFill = gfx.fillRects.some(
+        (r) =>
+          r.x === rect.x &&
+          r.y === rect.y &&
+          r.w === rect.w &&
+          r.h === rect.h &&
+          r.color === 0x261d0f &&
+          Math.abs(r.alpha - 0.96) < 1e-3,
+      );
+      const hasTopTrim = gfx.fillRects.some(
+        (r) =>
+          r.x === rect.x &&
+          r.y === rect.y &&
+          r.w === rect.w &&
+          r.h === 1 &&
+          r.color === 0x92600e &&
+          Math.abs(r.alpha - 0.9) < 1e-3,
+      );
+      const hasBottomTrim = gfx.fillRects.some(
+        (r) =>
+          r.x === rect.x &&
+          r.y === rect.y + rect.h - 1 &&
+          r.w === rect.w &&
+          r.h === 1 &&
+          r.color === 0x92600e &&
+          Math.abs(r.alpha - 0.9) < 1e-3,
+      );
+      const hasLeftRail = gfx.fillRects.some(
+        (r) =>
+          r.x === rect.x &&
+          r.y === rect.y &&
+          r.w === 3 &&
+          r.h === rect.h &&
+          r.color === 0xfbbf24 &&
+          r.alpha === 1,
+      );
+      return hasFill && hasTopTrim && hasBottomTrim && hasLeftRail;
+    };
+
+    const collectVisibleArmoryTexts = (s: SpotlightSceneAccess): string[] => {
+      const texts: string[] = [];
+      const pushIfVisible = (label: { readonly text: string; readonly visible: boolean }): void => {
+        if (label.visible) {
+          texts.push(label.text);
+        }
+      };
+      pushIfVisible(s.armoryHeaderTitle);
+      pushIfVisible(s.armoryHeaderAsh);
+      pushIfVisible(s.armoryNoticeLabel);
+      pushIfVisible(s.armorySectionTurrets);
+      pushIfVisible(s.armoryPreviewBtnLabel);
+      pushIfVisible(s.armorySectionCards);
+      pushIfVisible(s.armorySectionBonuses);
+      pushIfVisible(s.armoryResumeLabel);
+      pushIfVisible(s.armoryLaunchLabel);
+      pushIfVisible(s.armoryProgressLabel);
+      pushIfVisible(s.armoryStatsFooter);
+      for (const slot of s.armoryTurretSlots) {
+        pushIfVisible(slot.titleText);
+        pushIfVisible(slot.subText);
+      }
+      for (const slot of s.armoryCardSlots) {
+        pushIfVisible(slot.titleText);
+        pushIfVisible(slot.subText);
+      }
+      for (const slot of s.armoryBonusSlots) {
+        pushIfVisible(slot.titleText);
+        pushIfVisible(slot.subText);
+      }
+      return texts;
+    };
+
+    const expectedTouchTurretTitles = [
+      '骤雨 · 转管机炮',
+      '断脊 · 重轨炮',
+      '裂口 · 近距霰炮',
+      '贯灰 · 磁针长矛',
+      '余烬 · 燃雷迫炮',
+      '折潮 · 回旋投刃',
+    ];
+    const expectedDesktopTurretTitles = expectedTouchTurretTitles.map(
+      (title, idx) => `[${idx + 1}] ${title}`,
+    );
+
+    let nowClockMs = 1000;
+    const perfNowSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowClockMs);
+
+    try {
+      // --- Case 1 & 2: 390x844 Touch Mode with 25 Ash (Run-1 defeat) ---
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => ({ matches: query === '(pointer: coarse)' });
+      win.innerWidth = 390;
+      win.navigator = { maxTouchPoints: 5 };
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 25,
+        totalAshEarned: 25,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as SpotlightSceneAccess;
+
+      try {
+        expect(s.touchTracker.isTouchModeActive()).toBe(true);
+        s.sim.phase = 'defeat';
+        s.openArmory(0);
+        s.renderOverlays();
+
+        // 1a. Touch Mode omits [1]..[6] on all 6 turret titles and leaks zero desktop keycaps anywhere in Armory
+        expect(s.armoryTurretSlots.map((slot) => slot.titleText.text)).toEqual(
+          expectedTouchTurretTitles,
+        );
+        const visibleTouchTexts = collectVisibleArmoryTexts(s);
+        expect(visibleTouchTexts.length).toBeGreaterThanOrEqual(20);
+        for (const text of visibleTouchTexts) {
+          expect(text, `touch Armory text "${text}" must omit desktop keycaps`).not.toMatch(
+            /\[[1-6]\]|\[Esc\]|\[H\]|\[Enter/i,
+          );
+        }
+
+        // 2. Run-1 25 Ash: ONLY ARMORY_BONUSES_HEADER_SPOTLIGHT draws, 0 earcut, clean clearances, WCAG >= 4.5:1 / >= 3.0:1
+        expect(countSectionSpotlights(s.overlayGfx)).toBe(1);
+        expect(hasSectionSpotlight(s.overlayGfx, BONUSES_SPOTLIGHT)).toBe(true);
+        expect(hasSectionSpotlight(s.overlayGfx, TURRETS_SPOTLIGHT)).toBe(false);
+        expect(hasSectionSpotlight(s.overlayGfx, CARDS_SPOTLIGHT)).toBe(false);
+        expect(s.overlayGfx.fillPathCalls).toBe(0);
+        expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+        expect(s.overlayGfx.strokeRectCalls).toBe(0);
+
+        const cardBottom = s.getArmoryCardSlotRect(3).y + s.getArmoryCardSlotRect(3).h;
+        const bonusTop = s.getArmoryBonusSlotRect(0).y;
+        expect(cardBottom).toBe(568);
+        expect(bonusTop).toBe(600);
+        expect(BONUSES_SPOTLIGHT.y).toBeGreaterThan(cardBottom);
+        expect(BONUSES_SPOTLIGHT.y + BONUSES_SPOTLIGHT.h).toBeLessThan(bonusTop);
+        expect(BONUSES_SPOTLIGHT.y + BONUSES_SPOTLIGHT.h * 0.5).toBe(s.armorySectionBonuses.y);
+        expect(BONUSES_SPOTLIGHT.x + 3).toBeLessThanOrEqual(s.armorySectionBonuses.x - 3);
+
+        const blendedSpotlightBg = blendOverBg(0x261d0f, 0.96, 0x11151d);
+        expect(
+          contrastRatioHex(cssHexToInt(s.armorySectionBonuses.style.color), 1, blendedSpotlightBg),
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatioHex(0xfbbf24, 1, 0x11151d)).toBeGreaterThanOrEqual(3.0);
+        expect(contrastRatioHex(0xfbbf24, 1, blendedSpotlightBg)).toBeGreaterThanOrEqual(3.0);
+
+        // Static non-flashing spotlight causes 0 idle redraws across 60 frames
+        const idleClearsBefore = s.overlayGfx.clearCalls;
+        for (let f = 0; f < 60; f += 1) {
+          scene.update(2000 + f * 16.67, 16.67);
+        }
+        expect(s.overlayGfx.clearCalls).toBe(idleClearsBefore);
+
+        // 1b. Live Touch -> Desktop transition invalidates Armory overlay cache and restores [1]..[6]
+        const clearsBeforeDesktop = s.overlayGfx.clearCalls;
+        nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+        s.input.emit('pointermove', {
+          id: 0,
+          x: 260,
+          y: 320,
+          isDown: false,
+          wasTouch: false,
+          leftButtonDown: () => false,
+          rightButtonDown: () => false,
+        });
+        expect(s.touchTracker.isTouchModeActive()).toBe(false);
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeDesktop + 1);
+        expect(s.armoryTurretSlots.map((slot) => slot.titleText.text)).toEqual(
+          expectedDesktopTurretTitles,
+        );
+
+        // 1c. Live Desktop -> Touch transition invalidates Armory overlay cache and strips [1]..[6] again
+        const clearsBeforeTouchBack = s.overlayGfx.clearCalls;
+        nowClockMs += 50;
+        s.input.emit('pointerdown', {
+          id: 1,
+          x: 100,
+          y: 100,
+          button: 0,
+          isDown: true,
+          wasTouch: true,
+          leftButtonDown: () => true,
+          rightButtonDown: () => false,
+        });
+        s.input.emit('pointerup', {
+          id: 1,
+          x: 100,
+          y: 100,
+          button: 0,
+          isDown: false,
+          wasTouch: true,
+          leftButtonDown: () => false,
+          rightButtonDown: () => false,
+        });
+        expect(s.touchTracker.isTouchModeActive()).toBe(true);
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeTouchBack + 1);
+        expect(s.armoryTurretSlots.map((slot) => slot.titleText.text)).toEqual(
+          expectedTouchTurretTitles,
+        );
+
+        // --- Case 3: 95 Ash -> ALL 3 section spotlights draw (Turret 断脊 80 + Cards 65..95 + Bonuses 20..25) ---
+        scene.getMetaStore().resetForTesting({
+          ash: 95,
+          totalAshEarned: 95,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.renderOverlays();
+
+        expect(countSectionSpotlights(s.overlayGfx)).toBe(3);
+        expect(hasSectionSpotlight(s.overlayGfx, TURRETS_SPOTLIGHT)).toBe(true);
+        expect(hasSectionSpotlight(s.overlayGfx, CARDS_SPOTLIGHT)).toBe(true);
+        expect(hasSectionSpotlight(s.overlayGfx, BONUSES_SPOTLIGHT)).toBe(true);
+        expect(s.overlayGfx.fillPathCalls).toBe(0);
+        expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+
+        // Turret spotlight clears ARMORY_PREVIEW_BTN (396), TOUCH_ARMORY_PREVIEW_HIT_RECT (390), header divider (139), turret grid (190)
+        expect(TURRETS_SPOTLIGHT.x + TURRETS_SPOTLIGHT.w).toBeLessThanOrEqual(382);
+        expect(TURRETS_SPOTLIGHT.x + TURRETS_SPOTLIGHT.w).toBeLessThan(TOUCH_PREVIEW_HIT_LEFT_X);
+        expect(TURRETS_SPOTLIGHT.x + TURRETS_SPOTLIGHT.w).toBeLessThan(ARMORY_PREVIEW_BTN.x);
+        expect(TURRETS_SPOTLIGHT.y).toBeGreaterThan(139);
+        expect(TURRETS_SPOTLIGHT.y + TURRETS_SPOTLIGHT.h).toBeLessThan(
+          s.getArmoryTurretSlotRect(0).y,
+        );
+        expect(TURRETS_SPOTLIGHT.y + TURRETS_SPOTLIGHT.h * 0.5).toBe(s.armorySectionTurrets.y);
+
+        // Cards spotlight clears turret grid bottom (410) and card grid top (440)
+        const turretBottom = s.getArmoryTurretSlotRect(5).y + s.getArmoryTurretSlotRect(5).h;
+        expect(turretBottom).toBe(410);
+        expect(CARDS_SPOTLIGHT.y).toBeGreaterThan(turretBottom);
+        expect(CARDS_SPOTLIGHT.y + CARDS_SPOTLIGHT.h).toBeLessThan(s.getArmoryCardSlotRect(0).y);
+        expect(CARDS_SPOTLIGHT.y + CARDS_SPOTLIGHT.h * 0.5).toBe(s.armorySectionCards.y);
+
+        // --- Case 4a: 10 Ash (0 affordable) -> ZERO section spotlights ---
+        scene.getMetaStore().resetForTesting({
+          ash: 10,
+          totalAshEarned: 10,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.renderOverlays();
+        expect(countSectionSpotlights(s.overlayGfx)).toBe(0);
+
+        // --- Case 4b: midRunChanged with 100 Ash still remaining -> ZERO section spotlights ---
+        s.armoryOpen = false;
+        s.startNewRun(42);
+        s.sim.phase = 'combat';
+        s.sim.tide = 2;
+        scene.getMetaStore().resetForTesting({
+          ash: 120,
+          totalAshEarned: 120,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.openArmory(0);
+        s.renderOverlays();
+        expect(countSectionSpotlights(s.overlayGfx)).toBe(3);
+
+        const bonus0Rect = s.getArmoryBonusSlotRect(0);
+        s.handleArmoryClick(
+          bonus0Rect.x + bonus0Rect.w * 0.5,
+          bonus0Rect.y + bonus0Rect.h * 0.5,
+          true,
+        );
+        expect(scene.getMetaStore().getState().ash).toBe(100);
+        expect(s.hasMidRunLoadoutChanged()).toBe(true);
+        s.renderOverlays();
+        expect(countSectionSpotlights(s.overlayGfx)).toBe(0);
+      } finally {
+        s.events.emit('shutdown');
+      }
+
+      // --- Case 4c: saveFailed with >= 95 Ash -> ZERO section spotlights ---
+      {
+        const backing = createMemoryStorage();
+        let failAllWrites = false;
+        win.localStorage = {
+          getItem: (k) => backing.getItem(k),
+          setItem: (k, v) => {
+            if (failAllWrites) {
+              throw new DOMException('Quota exceeded', 'QuotaExceededError');
+            }
+            backing.setItem(k, v);
+          },
+          removeItem: (k) => backing.removeItem(k),
+        };
+        saveMetaSave(backing, {
+          ...createDefaultMetaSaveData(),
+          ash: 100,
+          totalAshEarned: 100,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        failAllWrites = true;
+
+        const failScene = new AshtideScene();
+        failScene.create();
+        const fs = failScene as unknown as SpotlightSceneAccess;
+        try {
+          failScene.getMetaStore().settleRun({ outcome: 'defeat', finalTide: 4, kills: 30 });
+          expect(failScene.getMetaStore().getLastSaveResult().ok).toBe(false);
+          expect(failScene.getMetaStore().getState().ash).toBeGreaterThanOrEqual(100);
+          fs.sim.phase = 'defeat';
+          fs.openArmory(0);
+          fs.renderOverlays();
+          expect(fs.isMetaSaveFailed()).toBe(true);
+          expect(countSectionSpotlights(fs.overlayGfx)).toBe(0);
+        } finally {
+          fs.events.emit('shutdown');
+        }
+      }
+
+      // --- Case 4d: ?cards=all read-only mode with 300 Ash -> ZERO section spotlights ---
+      {
+        win.location.search = '?cards=all';
+        win.localStorage = createMemoryStorage();
+        saveMetaSave(win.localStorage, {
+          ...createDefaultMetaSaveData(),
+          ash: 300,
+          totalAshEarned: 300,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        const devScene = new AshtideScene();
+        devScene.create();
+        const ds = devScene as unknown as SpotlightSceneAccess;
+        try {
+          ds.openArmory(0);
+          ds.renderOverlays();
+          expect(countSectionSpotlights(ds.overlayGfx)).toBe(0);
+        } finally {
+          ds.events.emit('shutdown');
+        }
+      }
+    } finally {
+      perfNowSpy.mockRestore();
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+      win.matchMedia = prevMatchMedia;
+      win.innerWidth = prevInnerWidth;
+      win.navigator = prevNavigator;
     }
   });
 });

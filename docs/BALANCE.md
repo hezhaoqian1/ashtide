@@ -1189,3 +1189,13 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 | `tide-split-harvest` **裂殖悬赏** | 4/6 | +0.00pp / -0.75T | -1.67pp / +0.00T | -1.67pp / +0.00T | **+8.33pp** / -0.17T | `tidereel (-3.00T)` / `cinderlob (-0.20T)` | 暴击发育高收益 |
 
 > **Post-5P 结论**：10 张复验核心卡中 **`9/10` 在 `ace Eq10` 上为正或中性正收益（`+0.00pp` 至 `+11.67pp`）**，`#01 三棱折裂` 彻底翻正（`ashlance` 亏损清零至 `+0.00T`），全池 **0 张死卡/无用卡**；唯一轻度偏负为 `#07 冷膛首弹`（`tac Eq10 -10.67pp`、`ace Eq10 -6.67pp`，较 5N 已收窄逾半，主因严守 `<= 1.00×` 原生红线多胞体与 T20 三律高温互斥）。
+
+---
+
+## 25. Commit 5Q：`R34-SYS-3` 三处校验器绕过封堵 + `Q10D / 40→50` 正式合主硬报错升格
+
+> 范围：承接 `#165 Q10D R2` 与 `#169 40→50` 十卡正式晋升合主（`github/main@610d629`，`validate.ts` 实时池 `0 errors / 3 warnings`，Batch 3 零告警），严格先红后绿（`DV_5Q_RED_EXIT=1` → `59/59 PASS`）完成 50 卡实时池防回退硬化与 `R34-SYS-3` 闭环：
+> 1. **`[R34-SYS-3A]` 单卡 `#22 redline_governor_valve` `<= 38s` 红线悬停硬报错**（`tools/balance/validate.ts`）：在原 `netHeat <= 0` 无限续航拦截基础上，计入池化 `maxCoolHeatCapBonus`（`bandHeat = 110 × 0.20 = 22.0`）与 `minGrossHeatFactor`，拒绝 `tidereel` 0.86 倍产热拉长红线悬停至 `69.6s > 38s` 的绕过（实时 `0.88` 为 `27.73s <= 38s`）；
+> 2. **`[R34-SYS-3B]` Batch 3B 池化整备求和防拆分走私**（`tools/balance/validate.ts`）：将 `#25`/`#32`/`#32+#22` 由 `.find(...)` 单项查表升级为全池求和 `maxBarrelDamageBonus` / `maxCoolTuningBonus` / `maxCoolHeatCapBonus`，封堵拆分 2 项 `barrel_damage` 或 `cooling_capacity` 绕过 `72 DPS` / `<= 38s` 红线；
+> 3. **`[R34-SYS-3C]` Tier-1 `<= 38s` 硬门禁补乘 `minGrossHeatFactor`**（`tools/balance/validate.ts`）：同步保护全局池化 `cooling_capacity` 与 `#32` / `#32+#22` 防止净减热 `fire_cadence` 整备走私拉长 1 档过热至 `61.9s > 38s`（实时 `FIELD_TUNINGS` `minGrossHeatFactor = 1.00`）；
+> 4. **`Q10D` 防回退硬报错升格**：将已由 `#165 Q10D` 清零的 `#26`（4 档持续低温红线 `> 1.03×` 与未封顶 `> 2.50×`）和 `#32`（首穿退热 `> 38s` 与 `#32+#22` 红线悬停 `> 38s`）全部由 `[WARN]` 正式升格为硬 **`[ERR]`**，并同步刷新 `docs/CODEX.md` 至 50 卡实时池上线态（`draft-audit.ts --pool=all --seed=20261210` 指纹 `8ebfc052`，`0` 死燃源/`0` 死异常/`0` 冲突/`0` 零出场）。

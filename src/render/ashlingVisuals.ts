@@ -368,7 +368,7 @@ function resolveEffectiveFlash(flashVisible: boolean, flashIntensity: number): n
   return clamp01(flashIntensity);
 }
 
-function quantizeAshWarderFlash(effFlash: number): number {
+export function quantizeAshWarderFlash(effFlash: number): number {
   if (effFlash <= 0) {
     return 0;
   }
