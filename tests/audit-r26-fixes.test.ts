@@ -83,6 +83,168 @@ class ConeAngleRecorder implements GraphicsLike {
   }
 }
 
+let pairXScratch = new Float64Array(256);
+let pairYScratch = new Float64Array(256);
+let pairRScratch = new Float64Array(256);
+const SHELL_GAPS = [57, 23, 10, 4, 1] as const;
+
+class FastIdMap {
+  private values = new Float64Array(512);
+  private present = new Uint8Array(512);
+
+  get(id: number): number | undefined {
+    return id >= 0 && id < this.present.length && this.present[id] === 1
+      ? this.values[id]
+      : undefined;
+  }
+
+  set(id: number, value: number): void {
+    if (id >= this.values.length) {
+      let cap = this.values.length;
+      while (cap <= id) cap *= 2;
+      const nextValues = new Float64Array(cap);
+      nextValues.set(this.values);
+      this.values = nextValues;
+      const nextPresent = new Uint8Array(cap);
+      nextPresent.set(this.present);
+      this.present = nextPresent;
+    }
+    this.values[id] = value;
+    this.present[id] = 1;
+  }
+}
+
+function updateMinPairRatioSq(
+  ashers: readonly Asher[],
+  engagedOnly: boolean,
+  minSq: number,
+): number {
+  if (Number.isNaN(minSq)) return minSq;
+  const len = ashers.length;
+  if (len < 2) return minSq;
+  if (len > pairXScratch.length) {
+    const nextCap = Math.max(len, pairXScratch.length * 2);
+    pairXScratch = new Float64Array(nextCap);
+    pairYScratch = new Float64Array(nextCap);
+    pairRScratch = new Float64Array(nextCap);
+  }
+  const xs = pairXScratch;
+  const ys = pairYScratch;
+  const rs = pairRScratch;
+  let count = 0;
+  let maxR = 0;
+  if (engagedOnly) {
+    for (let i = 0; i < len; i += 1) {
+      const a = ashers[i]!;
+      if (a.hp <= 0 || a.y + a.radius <= TOP_ENGAGE_Y) continue;
+      const ax = a.x;
+      const ay = a.y;
+      const ar = a.radius;
+      if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(ar) || ar < 0) {
+        return Number.NaN;
+      }
+      xs[count] = ax;
+      ys[count] = ay;
+      rs[count] = ar;
+      if (ar > maxR) maxR = ar;
+      count += 1;
+    }
+  } else {
+    for (let i = 0; i < len; i += 1) {
+      const a = ashers[i]!;
+      const ax = a.x;
+      const ay = a.y;
+      const ar = a.radius;
+      if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(ar) || ar < 0) {
+        return Number.NaN;
+      }
+      xs[count] = ax;
+      ys[count] = ay;
+      rs[count] = ar;
+      if (ar > maxR) maxR = ar;
+      count += 1;
+    }
+  }
+  if (count < 2) return minSq;
+  let bestSq = minSq;
+  if (count < 16) {
+    for (let i = 0; i < count; i += 1) {
+      const ax = xs[i]!;
+      const ay = ys[i]!;
+      const ar = rs[i]!;
+      for (let j = i + 1; j < count; j += 1) {
+        const dx = ax - xs[j]!;
+        const dy = ay - ys[j]!;
+        const sumR = ar + rs[j]!;
+        const sumRSq = sumR * sumR;
+        const distSq = dx * dx + dy * dy;
+        if (!(distSq >= bestSq * sumRSq)) {
+          const rSq = distSq / sumRSq;
+          if (rSq < bestSq || Number.isNaN(rSq)) bestSq = rSq;
+        }
+      }
+    }
+    return bestSq;
+  }
+
+  // Exact Y-sweep-and-prune: sort by y ascending, then break inner loop once dy exceeds
+  // sqrt(bestSq) * (ar + maxR) * (1 + 1e-12), which mathematically guarantees no later j can improve bestSq.
+  for (let gi = 0; gi < SHELL_GAPS.length; gi += 1) {
+    const gap = SHELL_GAPS[gi]!;
+    if (gap >= count) continue;
+    for (let i = gap; i < count; i += 1) {
+      const ty = ys[i]!;
+      const tx = xs[i]!;
+      const tr = rs[i]!;
+      let j = i;
+      while (j >= gap && ys[j - gap]! > ty) {
+        ys[j] = ys[j - gap]!;
+        xs[j] = xs[j - gap]!;
+        rs[j] = rs[j - gap]!;
+        j -= gap;
+      }
+      ys[j] = ty;
+      xs[j] = tx;
+      rs[j] = tr;
+    }
+  }
+
+  if (!Number.isFinite(bestSq)) {
+    const dx0 = xs[0]! - xs[1]!;
+    const dy0 = ys[1]! - ys[0]!;
+    const sumR0 = rs[0]! + rs[1]!;
+    const rSq0 = (dx0 * dx0 + dy0 * dy0) / (sumR0 * sumR0);
+    if (rSq0 < bestSq || Number.isNaN(rSq0)) bestSq = rSq0;
+    if (Number.isNaN(bestSq)) return bestSq;
+  }
+
+  let bestRatio = Math.sqrt(bestSq) * (1 + 1e-12);
+  for (let i = 0; i < count; i += 1) {
+    const ax = xs[i]!;
+    const ay = ys[i]!;
+    const ar = rs[i]!;
+    let maxDy = bestRatio * (ar + maxR);
+    for (let j = i + 1; j < count; j += 1) {
+      const dy = ys[j]! - ay;
+      if (dy > maxDy) break;
+      const dx = ax - xs[j]!;
+      const sumR = ar + rs[j]!;
+      const sumRSq = sumR * sumR;
+      const distSq = dx * dx + dy * dy;
+      if (!(distSq >= bestSq * sumRSq)) {
+        const rSq = distSq / sumRSq;
+        if (rSq < bestSq || Number.isNaN(rSq)) {
+          bestSq = rSq;
+          if (Number.isNaN(bestSq)) return bestSq;
+          bestRatio = Math.sqrt(bestSq) * (1 + 1e-12);
+          maxDy = bestRatio * (ar + maxR);
+        }
+      }
+    }
+  }
+  return bestSq;
+}
+
 describe('R26 Audit Fixes (Core)', () => {
   it('[R26-4 P1] drawBreachScatterPreview clamps spread-cone angles to [MIN_AIM_ANGLE, MAX_AIM_ANGLE] matching sim pellet clamping', () => {
     const def = TURRET_BY_ID.mawbore;
@@ -300,7 +462,9 @@ describe('R26 Audit Fixes (Core)', () => {
       }
       for (let i = 0; i < base.ashers.length; i += 1) {
         const a = base.ashers[i]!;
-        expect(Number.isFinite(a.x) && Number.isFinite(a.y)).toBe(true);
+        if (!Number.isFinite(a.x) || !Number.isFinite(a.y)) {
+          expect(Number.isFinite(a.x) && Number.isFinite(a.y)).toBe(true);
+        }
       }
       return { hash: hashSimState(base), kills: base.kills, score: base.score };
     };
@@ -713,9 +877,13 @@ describe('R26 Audit Fixes (Core)', () => {
       let displaced = 0;
       for (let i = 0; i < state.ashers.length; i += 1) {
         const a = state.ashers[i]!;
-        expect(Number.isFinite(a.x) && Number.isFinite(a.y)).toBe(true);
-        expect(a.x).toBeGreaterThanOrEqual(state.world.roadLeft + a.radius - 1e-6);
-        expect(a.x).toBeLessThanOrEqual(state.world.roadRight - a.radius + 1e-6);
+        if (!Number.isFinite(a.x) || !Number.isFinite(a.y)) {
+          expect(Number.isFinite(a.x) && Number.isFinite(a.y)).toBe(true);
+        }
+        const minX = state.world.roadLeft + a.radius - 1e-6;
+        const maxX = state.world.roadRight - a.radius + 1e-6;
+        if (!(a.x >= minX)) expect(a.x).toBeGreaterThanOrEqual(minX);
+        if (!(a.x <= maxX)) expect(a.x).toBeLessThanOrEqual(maxX);
         const origY = 760 - (Math.floor(i / 20) % 10) * 14;
         if (a.y < origY - 1) {
           displaced += 1;
@@ -795,21 +963,6 @@ describe('R26 Audit Fixes (Core)', () => {
         hitFlashMs: 0,
       };
     };
-    const minPairRatio = (ashers: readonly Asher[]): number => {
-      let worst = Number.POSITIVE_INFINITY;
-      for (let i = 0; i < ashers.length; i += 1) {
-        const a = ashers[i]!;
-        if (a.hp <= 0 || a.y + a.radius <= TOP_ENGAGE_Y) continue;
-        for (let j = i + 1; j < ashers.length; j += 1) {
-          const b = ashers[j]!;
-          if (b.hp <= 0 || b.y + b.radius <= TOP_ENGAGE_Y) continue;
-          const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-          if (r < worst) worst = r;
-        }
-      }
-      return worst;
-    };
-
     // 1. Minimal 3-unit V-pocket (R28-A1a): s1(180.3, 325), s2(208.3, 325), dragger(194.3, 315)
     {
       const sim = createSimState(28001, { maxHp: 50000, enableUpgrades: false });
@@ -820,23 +973,29 @@ describe('R26 Audit Fixes (Core)', () => {
       const s2 = makeHaltedSpitter(2, 208.3, 325);
       const d = makeMovingDragger(3, 194.3, 315);
       sim.ashers = [s1, s2, d];
-      let worstR = Number.POSITIVE_INFINITY;
+      let worstRSq = Number.POSITIVE_INFINITY;
       let maxLatDx = 0;
+      const prevXs = new Float64Array(sim.ashers.length);
       for (let t = 0; t < 240; t += 1) {
-        const prevXs = sim.ashers.map((u) => u.x);
+        const ashers = sim.ashers;
+        for (let i = 0; i < ashers.length; i += 1) prevXs[i] = ashers[i]!.x;
         const prevY = d.y;
         stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
-        worstR = Math.min(worstR, minPairRatio(sim.ashers));
-        expect(d.y).toBeGreaterThanOrEqual(prevY - 1e-6);
-        expect(s1.y).toBe(325);
-        expect(s2.y).toBe(325);
+        worstRSq = updateMinPairRatioSq(sim.ashers, true, worstRSq);
+        const minDY = prevY - 1e-6;
+        if (!(d.y >= minDY)) expect(d.y).toBeGreaterThanOrEqual(minDY);
+        if (s1.y !== 325) expect(s1.y).toBe(325);
+        if (s2.y !== 325) expect(s2.y).toBe(325);
         for (let i = 0; i < sim.ashers.length; i += 1) {
           const u = sim.ashers[i]!;
           maxLatDx = Math.max(maxLatDx, Math.abs(u.x - prevXs[i]!));
-          expect(u.x).toBeGreaterThanOrEqual(ROAD_LEFT + u.radius - 1e-6);
-          expect(u.x).toBeLessThanOrEqual(ROAD_RIGHT - u.radius + 1e-6);
+          const minX = ROAD_LEFT + u.radius - 1e-6;
+          const maxX = ROAD_RIGHT - u.radius + 1e-6;
+          if (!(u.x >= minX)) expect(u.x).toBeGreaterThanOrEqual(minX);
+          if (!(u.x <= maxX)) expect(u.x).toBeLessThanOrEqual(maxX);
         }
       }
+      const worstR = Math.sqrt(worstRSq);
       expect(d.y, '3-unit V-pocket dragger escapes cleanly').toBeGreaterThan(360);
       expect(worstR, '3-unit V-pocket minPairRatio').toBeGreaterThanOrEqual(0.55);
       expect(maxLatDx, '3-unit V-pocket maxLatDx').toBeLessThanOrEqual(4.5);
@@ -853,19 +1012,25 @@ describe('R26 Audit Fixes (Core)', () => {
       const s3 = makeHaltedSpitter(3, 398, 325);
       const s4 = makeHaltedSpitter(4, 416, 325);
       const d = makeMovingDragger(5, 381, 323.8);
+      const spitters = [s1, s2, s3, s4];
       sim.ashers = [s1, s2, s3, s4, d];
-      let worstR = Number.POSITIVE_INFINITY;
+      let worstRSq = Number.POSITIVE_INFINITY;
       for (let t = 0; t < 300; t += 1) {
         const prevY = d.y;
         stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
-        worstR = Math.min(worstR, minPairRatio(sim.ashers));
-        expect(d.y).toBeGreaterThanOrEqual(prevY - 1e-6);
-        for (const s of [s1, s2, s3, s4]) {
-          expect(s.y).toBe(325);
-          expect(s.x).toBeGreaterThanOrEqual(ROAD_LEFT + s.radius - 1e-6);
-          expect(s.x).toBeLessThanOrEqual(ROAD_RIGHT - s.radius + 1e-6);
+        worstRSq = updateMinPairRatioSq(sim.ashers, true, worstRSq);
+        const minDY = prevY - 1e-6;
+        if (!(d.y >= minDY)) expect(d.y).toBeGreaterThanOrEqual(minDY);
+        for (let i = 0; i < spitters.length; i += 1) {
+          const s = spitters[i]!;
+          if (s.y !== 325) expect(s.y).toBe(325);
+          const minX = ROAD_LEFT + s.radius - 1e-6;
+          const maxX = ROAD_RIGHT - s.radius + 1e-6;
+          if (!(s.x >= minX)) expect(s.x).toBeGreaterThanOrEqual(minX);
+          if (!(s.x <= maxX)) expect(s.x).toBeLessThanOrEqual(maxX);
         }
       }
+      const worstR = Math.sqrt(worstRSq);
       expect(d.y, 'R29-D1 5-entity mover-vise dragger escapes cleanly').toBeGreaterThanOrEqual(400);
       expect(worstR, 'R29-D1 5-entity mover-vise minPairRatio').toBeGreaterThanOrEqual(0.55);
     }
@@ -880,15 +1045,17 @@ describe('R26 Audit Fixes (Core)', () => {
       const s2 = makeHaltedSpitter(2, 104.97, 325);
       const d = makeMovingDragger(3, 62.0, 312.06);
       sim.ashers = [s1, s2, d];
-      let worstR = Number.POSITIVE_INFINITY;
+      let worstRSq = Number.POSITIVE_INFINITY;
       for (let t = 0; t < 300; t += 1) {
         const prevY = d.y;
         stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
-        worstR = Math.min(worstR, minPairRatio(sim.ashers));
-        expect(d.y).toBeGreaterThanOrEqual(prevY - 1e-6);
-        expect(s1.y).toBe(325);
-        expect(s2.y).toBe(325);
+        worstRSq = updateMinPairRatioSq(sim.ashers, true, worstRSq);
+        const minDY = prevY - 1e-6;
+        if (!(d.y >= minDY)) expect(d.y).toBeGreaterThanOrEqual(minDY);
+        if (s1.y !== 325) expect(s1.y).toBe(325);
+        if (s2.y !== 325) expect(s2.y).toBe(325);
       }
+      const worstR = Math.sqrt(worstRSq);
       expect(d.y, 'R29-D2 guardrail pocket dragger escapes cleanly').toBeGreaterThanOrEqual(400);
       expect(worstR, 'R29-D2 guardrail pocket minPairRatio').toBeGreaterThanOrEqual(0.55);
     }
@@ -905,15 +1072,16 @@ describe('R26 Audit Fixes (Core)', () => {
       const d2 = makeHaltedSpitter(2, 208.3, 325, 0);
       const m = makeMovingDragger(3, 194.3, 315);
       sim.ashers = [d1, d2, m];
-      let worstR = Number.POSITIVE_INFINITY;
+      let worstRSq = Number.POSITIVE_INFINITY;
       for (let t = 0; t < 120; t += 1) {
         stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
-        worstR = Math.min(worstR, minPairRatio(sim.ashers));
-        expect(d1.x).toBe(180.3);
-        expect(d1.y).toBe(325);
-        expect(d2.x).toBe(208.3);
-        expect(d2.y).toBe(325);
+        worstRSq = updateMinPairRatioSq(sim.ashers, true, worstRSq);
+        if (d1.x !== 180.3) expect(d1.x).toBe(180.3);
+        if (d1.y !== 325) expect(d1.y).toBe(325);
+        if (d2.x !== 208.3) expect(d2.x).toBe(208.3);
+        if (d2.y !== 325) expect(d2.y).toBe(325);
       }
+      const worstR = Math.sqrt(worstRSq);
       expect(worstR, 'speed=0 immovable V-pocket never tunnels or crushes').toBeGreaterThanOrEqual(
         0.55,
       );
@@ -953,13 +1121,14 @@ describe('R26 Audit Fixes (Core)', () => {
       // Add a bystander mover below clusterMaxY to the right of flankSp to ensure parting NEVER pinches it
       const bystander = makeMovingDragger(4, 355, 332);
       bossSim.ashers = [boss, flankSp, pocketDragger, bystander];
-      let worstBossR = Number.POSITIVE_INFINITY;
+      let worstBossRSq = Number.POSITIVE_INFINITY;
       for (let t = 0; t < 240; t += 1) {
         stepSim(bossSim, { aimX: 270, aimY: 300, holdFire: false });
-        worstBossR = Math.min(worstBossR, minPairRatio(bossSim.ashers));
-        expect(boss.x, 'Boss strictly immovable laterally').toBe(270);
-        expect(flankSp.y, 'flank spitter zero Y drift').toBe(325);
+        worstBossRSq = updateMinPairRatioSq(bossSim.ashers, true, worstBossRSq);
+        if (boss.x !== 270) expect(boss.x, 'Boss strictly immovable laterally').toBe(270);
+        if (flankSp.y !== 325) expect(flankSp.y, 'flank spitter zero Y drift').toBe(325);
       }
+      const worstBossR = Math.sqrt(worstBossRSq);
       expect(worstBossR, 'Boss-flanked spitter parting never crushes bystander').toBeGreaterThanOrEqual(
         0.55,
       );
@@ -1056,7 +1225,7 @@ describe('R26 Audit Fixes (Core)', () => {
     sim.ashers = [mkHexer(1, 95, 415), mkHexer(2, 145, 415), mkHexer(3, 200, 415), boss, aegis];
     for (let t = 0; t < 25; t += 1) {
       stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
-      expect(boss.x).toBe(270);
+      if (boss.x !== 270) expect(boss.x).toBe(270);
     }
     // With Y-band split, aegis only clears spitter 3 (200 + 35.28 = 235.28) and stays cleanly < 255 above y=415!
     expect(aegis.x, 'aegis not falsely deflected by y=490 Boss while above y=415').toBeLessThan(
@@ -1103,9 +1272,9 @@ describe('R26 Audit Fixes (Core)', () => {
         maxHp: 100_000,
       });
 
-      const prevY = new Map<number, number>();
-      const stuck = new Map<number, number>();
-      let minPairRatio = Number.POSITIVE_INFINITY;
+      const prevY = new FastIdMap();
+      const stuck = new FastIdMap();
+      let minPairRatioSq = Number.POSITIVE_INFINITY;
       let maxStall = 0;
 
       for (let t = 0; t < 1600 && sim.phase === 'combat'; t += 1) {
@@ -1113,8 +1282,9 @@ describe('R26 Audit Fixes (Core)', () => {
         let aimY = 300;
         if (tc.holdFire && tc.aimMode === 'lowest') {
           let bestY = -Infinity;
-          for (let k = 0; k < sim.ashers.length; k += 1) {
-            const e = sim.ashers[k]!;
+          const ashers = sim.ashers;
+          for (let k = 0; k < ashers.length; k += 1) {
+            const e = ashers[k]!;
             if (e.hp > 0 && e.y + e.radius > TOP_ENGAGE_Y && e.y > bestY) {
               bestY = e.y;
               aimX = e.x;
@@ -1123,18 +1293,15 @@ describe('R26 Audit Fixes (Core)', () => {
           }
         }
         stepSim(sim, { aimX, aimY, holdFire: tc.holdFire });
-        for (let i = 0; i < sim.ashers.length; i += 1) {
-          const a = sim.ashers[i]!;
+        const ashers = sim.ashers;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const a = ashers[i]!;
           if (a.hp <= 0) continue;
-          expect(a.x, `${tc.label} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
-          expect(a.x, `${tc.label} oob right`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
+          const minX = ROAD_LEFT + a.radius - 1e-5;
+          const maxX = ROAD_RIGHT - a.radius + 1e-5;
+          if (!(a.x >= minX)) expect(a.x, `${tc.label} oob left`).toBeGreaterThanOrEqual(minX);
+          if (!(a.x <= maxX)) expect(a.x, `${tc.label} oob right`).toBeLessThanOrEqual(maxX);
           if (a.y + a.radius <= TOP_ENGAGE_Y) continue;
-          for (let j = i + 1; j < sim.ashers.length; j += 1) {
-            const b = sim.ashers[j]!;
-            if (b.hp <= 0 || b.y + b.radius <= TOP_ENGAGE_Y) continue;
-            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-            if (r < minPairRatio) minPairRatio = r;
-          }
           if (!a.isBoss && (a.stopRange ?? 0) === 0) {
             const py = prevY.get(a.id);
             if (py !== undefined && a.y - py < 0.05) {
@@ -1147,8 +1314,10 @@ describe('R26 Audit Fixes (Core)', () => {
             prevY.set(a.id, a.y);
           }
         }
+        minPairRatioSq = updateMinPairRatioSq(ashers, true, minPairRatioSq);
       }
 
+      const minPairRatio = Math.sqrt(minPairRatioSq);
       expect(minPairRatio, `${tc.label} minPairRatio`).toBeGreaterThanOrEqual(0.55);
       expect(maxStall, `${tc.label} maxStall`).toBeLessThan(180);
     }
@@ -1252,26 +1421,26 @@ describe('R26 Audit Fixes (Core)', () => {
       const m2 = makeMovingDragger(183, 217.4, 314.73);
       sim.ashers = [s1, s2, m1, m2];
 
-      let minR = Number.POSITIVE_INFINITY;
+      let minRSq = Number.POSITIVE_INFINITY;
       let maxLatDx = 0;
       let maxStall = 0;
       const prevY = new Map<number, number>();
       const stuck = new Map<number, number>();
+      const prevXs = new Float64Array(sim.ashers.length);
       for (let t = 0; t < 360; t += 1) {
-        const prevXs = sim.ashers.map((u) => u.x);
+        const preAshers = sim.ashers;
+        for (let i = 0; i < preAshers.length; i += 1) prevXs[i] = preAshers[i]!.x;
         stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
-        expect(s1.y, 'ARCH_4 s1 zero Y drift').toBe(325.0);
-        expect(s2.y, 'ARCH_4 s2 zero Y drift').toBe(325.0);
-        for (let i = 0; i < sim.ashers.length; i += 1) {
-          const a = sim.ashers[i]!;
+        if (s1.y !== 325.0) expect(s1.y, 'ARCH_4 s1 zero Y drift').toBe(325.0);
+        if (s2.y !== 325.0) expect(s2.y, 'ARCH_4 s2 zero Y drift').toBe(325.0);
+        const ashers = sim.ashers;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const a = ashers[i]!;
           maxLatDx = Math.max(maxLatDx, Math.abs(a.x - prevXs[i]!));
-          expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
-          expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
-          for (let j = i + 1; j < sim.ashers.length; j += 1) {
-            const b = sim.ashers[j]!;
-            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-            if (r < minR) minR = r;
-          }
+          const minX = ROAD_LEFT + a.radius - 1e-5;
+          const maxX = ROAD_RIGHT - a.radius + 1e-5;
+          if (!(a.x >= minX)) expect(a.x).toBeGreaterThanOrEqual(minX);
+          if (!(a.x <= maxX)) expect(a.x).toBeLessThanOrEqual(maxX);
           if ((a.stopRange ?? 0) === 0) {
             const py = prevY.get(a.id);
             if (py !== undefined && a.y - py < 0.05) {
@@ -1284,7 +1453,9 @@ describe('R26 Audit Fixes (Core)', () => {
             prevY.set(a.id, a.y);
           }
         }
+        minRSq = updateMinPairRatioSq(ashers, false, minRSq);
       }
+      const minR = Math.sqrt(minRSq);
       expect(m1.y, 'ARCH_4 m1 clears 52.5px doorway').toBeGreaterThan(400);
       expect(m2.y, 'ARCH_4 m2 clears 52.5px doorway').toBeGreaterThan(400);
       expect(minR, 'ARCH_4 minPairRatio').toBeGreaterThanOrEqual(0.55);
@@ -1312,33 +1483,32 @@ describe('R26 Audit Fixes (Core)', () => {
       }
       sim.ashers = ashers;
 
-      let minR = Number.POSITIVE_INFINITY;
+      let minRSq = Number.POSITIVE_INFINITY;
       let maxLatDx = 0;
-      const prevX = new Map<number, number>();
+      const prevX = new FastIdMap();
       for (let t = 0; t < 600; t += 1) {
-        for (let i = 0; i < sim.ashers.length; i += 1) {
-          const a = sim.ashers[i]!;
+        const preAshers = sim.ashers;
+        for (let i = 0; i < preAshers.length; i += 1) {
+          const a = preAshers[i]!;
           prevX.set(a.id, a.x);
         }
         stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
-        for (let i = 0; i < sim.ashers.length; i += 1) {
-          const a = sim.ashers[i]!;
+        const ashers = sim.ashers;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const a = ashers[i]!;
           if (a.hp <= 0) continue;
           const px = prevX.get(a.id);
           if (px !== undefined) {
             maxLatDx = Math.max(maxLatDx, Math.abs(a.x - px));
           }
-          expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
-          expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
-          if (a.y + a.radius <= TOP_ENGAGE_Y) continue;
-          for (let j = i + 1; j < sim.ashers.length; j += 1) {
-            const b = sim.ashers[j]!;
-            if (b.hp <= 0 || b.y + b.radius <= TOP_ENGAGE_Y) continue;
-            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-            if (r < minR) minR = r;
-          }
+          const minX = ROAD_LEFT + a.radius - 1e-5;
+          const maxX = ROAD_RIGHT - a.radius + 1e-5;
+          if (!(a.x >= minX)) expect(a.x).toBeGreaterThanOrEqual(minX);
+          if (!(a.x <= maxX)) expect(a.x).toBeLessThanOrEqual(maxX);
         }
+        minRSq = updateMinPairRatioSq(ashers, true, minRSq);
       }
+      const minR = Math.sqrt(minRSq);
       const heaviesPassedWall = sim.ashers.filter(
         (u) => u.kind === 'slag-aegis' && u.y > 370,
       ).length;
@@ -1382,42 +1552,43 @@ describe('R26 Audit Fixes (Core)', () => {
         maxHp: 100_000,
       });
 
-      const prevY = new Map<number, number>();
-      const prevX = new Map<number, number>();
-      const prevBossY = new Map<number, number>();
-      const stuck = new Map<number, number>();
-      let minPairRatio = Number.POSITIVE_INFINITY;
+      const prevY = new FastIdMap();
+      const prevX = new FastIdMap();
+      const prevBossY = new FastIdMap();
+      const stuck = new FastIdMap();
+      let minPairRatioSq = Number.POSITIVE_INFINITY;
       let maxStall = 0;
       let maxLatDx = 0;
 
       for (let t = 0; t < 1800 && sim.phase === 'combat'; t += 1) {
-        for (let i = 0; i < sim.ashers.length; i += 1) {
-          const a = sim.ashers[i]!;
+        const preAshers = sim.ashers;
+        for (let i = 0; i < preAshers.length; i += 1) {
+          const a = preAshers[i]!;
           prevX.set(a.id, a.x);
           if (a.isBoss) prevBossY.set(a.id, a.y);
         }
         stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
-        for (let i = 0; i < sim.ashers.length; i += 1) {
-          const a = sim.ashers[i]!;
+        const ashers = sim.ashers;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const a = ashers[i]!;
           if (a.hp <= 0) continue;
-          expect(a.x, `${tc.label} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
-          expect(a.x, `${tc.label} oob right`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
+          const minX = ROAD_LEFT + a.radius - 1e-5;
+          const maxX = ROAD_RIGHT - a.radius + 1e-5;
+          if (!(a.x >= minX)) expect(a.x, `${tc.label} oob left`).toBeGreaterThanOrEqual(minX);
+          if (!(a.x <= maxX)) expect(a.x, `${tc.label} oob right`).toBeLessThanOrEqual(maxX);
           if (a.isBoss) {
             const pby = prevBossY.get(a.id);
             if (pby !== undefined) {
-              expect(a.y, `${tc.label} boss backward push`).toBeGreaterThanOrEqual(pby - 1e-4);
+              const minBossY = pby - 1e-4;
+              if (!(a.y >= minBossY)) {
+                expect(a.y, `${tc.label} boss backward push`).toBeGreaterThanOrEqual(minBossY);
+              }
             }
           }
           if (a.y + a.radius <= TOP_ENGAGE_Y) continue;
           const px = prevX.get(a.id);
           if (px !== undefined) {
             maxLatDx = Math.max(maxLatDx, Math.abs(a.x - px));
-          }
-          for (let j = i + 1; j < sim.ashers.length; j += 1) {
-            const b = sim.ashers[j]!;
-            if (b.hp <= 0 || b.y + b.radius <= TOP_ENGAGE_Y) continue;
-            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-            if (r < minPairRatio) minPairRatio = r;
           }
           if (!a.isBoss && (a.stopRange ?? 0) === 0) {
             const py = prevY.get(a.id);
@@ -1431,8 +1602,10 @@ describe('R26 Audit Fixes (Core)', () => {
             prevY.set(a.id, a.y);
           }
         }
+        minPairRatioSq = updateMinPairRatioSq(ashers, true, minPairRatioSq);
       }
 
+      const minPairRatio = Math.sqrt(minPairRatioSq);
       expect(minPairRatio, `${tc.label} minPairRatio`).toBeGreaterThanOrEqual(0.55);
       expect(maxStall, `${tc.label} maxStall`).toBeLessThan(180);
       expect(maxLatDx, `${tc.label} maxLatDx`).toBeLessThanOrEqual(4.5);
@@ -1447,34 +1620,32 @@ describe('R26 Audit Fixes (Core)', () => {
         maxHp: 100_000,
         enableUpgrades: false,
       });
-      const prevY = new Map<number, number>();
-      const prevX = new Map<number, number>();
-      const stuck = new Map<number, number>();
-      let minPairRatio = Number.POSITIVE_INFINITY;
+      const prevY = new FastIdMap();
+      const prevX = new FastIdMap();
+      const stuck = new FastIdMap();
+      let minPairRatioSq = Number.POSITIVE_INFINITY;
       let maxStall = 0;
       let maxLatDx = 0;
 
       for (let t = 0; t < 1200 && sim.phase === 'combat'; t += 1) {
-        for (let i = 0; i < sim.ashers.length; i += 1) {
-          const a = sim.ashers[i]!;
+        const preAshers = sim.ashers;
+        for (let i = 0; i < preAshers.length; i += 1) {
+          const a = preAshers[i]!;
           prevX.set(a.id, a.x);
         }
         stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
-        for (let i = 0; i < sim.ashers.length; i += 1) {
-          const a = sim.ashers[i]!;
+        const ashers = sim.ashers;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const a = ashers[i]!;
           if (a.hp <= 0) continue;
-          expect(a.x, `T5 s=${seed} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
-          expect(a.x, `T5 s=${seed} oob right`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
+          const minX = ROAD_LEFT + a.radius - 1e-5;
+          const maxX = ROAD_RIGHT - a.radius + 1e-5;
+          if (!(a.x >= minX)) expect(a.x, `T5 s=${seed} oob left`).toBeGreaterThanOrEqual(minX);
+          if (!(a.x <= maxX)) expect(a.x, `T5 s=${seed} oob right`).toBeLessThanOrEqual(maxX);
           if (a.y + a.radius <= TOP_ENGAGE_Y) continue;
           const px = prevX.get(a.id);
           if (px !== undefined) {
             maxLatDx = Math.max(maxLatDx, Math.abs(a.x - px));
-          }
-          for (let j = i + 1; j < sim.ashers.length; j += 1) {
-            const b = sim.ashers[j]!;
-            if (b.hp <= 0 || b.y + b.radius <= TOP_ENGAGE_Y) continue;
-            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-            if (r < minPairRatio) minPairRatio = r;
           }
           if (!a.isBoss && (a.stopRange ?? 0) === 0) {
             const py = prevY.get(a.id);
@@ -1488,8 +1659,10 @@ describe('R26 Audit Fixes (Core)', () => {
             prevY.set(a.id, a.y);
           }
         }
+        minPairRatioSq = updateMinPairRatioSq(ashers, true, minPairRatioSq);
       }
 
+      const minPairRatio = Math.sqrt(minPairRatioSq);
       expect(minPairRatio, `T5 s=${seed} minPairRatio`).toBeGreaterThanOrEqual(0.55);
       expect(maxStall, `T5 s=${seed} maxStall`).toBeLessThan(180);
       expect(maxLatDx, `T5 s=${seed} maxLatDx`).toBeLessThanOrEqual(4.5);
@@ -1608,49 +1781,68 @@ describe('R26 Audit Fixes (Core)', () => {
       sim.tideState.totalToSpawn = sim.ashers.length;
       sim.tideState.spawnedCount = sim.ashers.length;
 
-      let minSpitterRatio = Number.POSITIVE_INFINITY;
-      let minAllRatio = Number.POSITIVE_INFINITY;
+      let minSpitterRatioSq = Number.POSITIVE_INFINITY;
+      let minAllRatioSq = Number.POSITIVE_INFINITY;
       let maxLatDx = 0;
+      const prevXs = new Float64Array(sim.ashers.length);
 
       for (let t = 0; t < 300; t += 1) {
-        const prevXs = sim.ashers.map((u) => u.x);
+        const preAshers = sim.ashers;
+        for (let i = 0; i < preAshers.length; i += 1) prevXs[i] = preAshers[i]!.x;
         const prevBossY = boss.y;
         stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
 
-        expect(boss.x, `${tc.label} boss X immovable`).toBe(tc.bossX);
-        expect(boss.y, `${tc.label} boss never pushed backward`).toBeGreaterThanOrEqual(
-          prevBossY - 1e-4,
-        );
+        if (boss.x !== tc.bossX) expect(boss.x, `${tc.label} boss X immovable`).toBe(tc.bossX);
+        const minBossY = prevBossY - 1e-4;
+        if (!(boss.y >= minBossY)) {
+          expect(boss.y, `${tc.label} boss never pushed backward`).toBeGreaterThanOrEqual(minBossY);
+        }
 
-        for (let i = 0; i < sim.ashers.length; i += 1) {
-          const a = sim.ashers[i]!;
+        const ashers = sim.ashers;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const a = ashers[i]!;
           maxLatDx = Math.max(maxLatDx, Math.abs(a.x - prevXs[i]!));
-          expect(a.x, `${tc.label} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
-          expect(a.x, `${tc.label} oob right`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
-          for (let j = i + 1; j < sim.ashers.length; j += 1) {
-            const b = sim.ashers[j]!;
-            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-            if (r < minAllRatio) minAllRatio = r;
-            if (!a.isBoss && !b.isBoss && r < minSpitterRatio) minSpitterRatio = r;
+          const minX = ROAD_LEFT + a.radius - 1e-5;
+          const maxX = ROAD_RIGHT - a.radius + 1e-5;
+          if (!(a.x >= minX)) expect(a.x, `${tc.label} oob left`).toBeGreaterThanOrEqual(minX);
+          if (!(a.x <= maxX)) expect(a.x, `${tc.label} oob right`).toBeLessThanOrEqual(maxX);
+          const ax = a.x;
+          const ay = a.y;
+          const ar = a.radius;
+          const aIsBoss = a.isBoss;
+          for (let j = i + 1; j < ashers.length; j += 1) {
+            const b = ashers[j]!;
+            const dx = ax - b.x;
+            const dy = ay - b.y;
+            const sumR = ar + b.radius;
+            const rSq = (dx * dx + dy * dy) / (sumR * sumR);
+            if (rSq < minAllRatioSq || Number.isNaN(rSq)) minAllRatioSq = rSq;
+            if (!aIsBoss && !b.isBoss && (rSq < minSpitterRatioSq || Number.isNaN(rSq))) {
+              minSpitterRatioSq = rSq;
+            }
           }
         }
 
         for (let i = 0; i < spitters.length; i += 1) {
           const sp = spitters[i]!;
-          expect(sp.y, `${tc.label} spitter ${sp.id} zero Y drift`).toBe(325);
-          if (tc.spitters[i]!.speed === 0) {
+          if (sp.y !== 325) expect(sp.y, `${tc.label} spitter ${sp.id} zero Y drift`).toBe(325);
+          if (tc.spitters[i]!.speed === 0 && sp.x !== tc.spitters[i]!.x) {
             expect(sp.x, `${tc.label} speed=0 anchor immovable`).toBe(tc.spitters[i]!.x);
           }
           if (i + 1 < spitters.length) {
             const nextSp = spitters[i + 1]!;
-            expect(
-              sp.x,
-              `${tc.label} tick=${t + 1} spitter ${sp.id} must not tunnel past ${nextSp.id}`,
-            ).toBeLessThan(nextSp.x);
+            if (!(sp.x < nextSp.x)) {
+              expect(
+                sp.x,
+                `${tc.label} tick=${t + 1} spitter ${sp.id} must not tunnel past ${nextSp.id}`,
+              ).toBeLessThan(nextSp.x);
+            }
           }
         }
       }
 
+      const minSpitterRatio = Math.sqrt(minSpitterRatioSq);
+      const minAllRatio = Math.sqrt(minAllRatioSq);
       expect(minSpitterRatio, `${tc.label} minSpitterRatio`).toBeGreaterThanOrEqual(0.55);
       expect(minAllRatio, `${tc.label} minAllRatio`).toBeGreaterThanOrEqual(0.55);
       expect(maxLatDx, `${tc.label} maxLatDx`).toBeLessThanOrEqual(4.5);
@@ -1805,47 +1997,68 @@ describe('R26 Audit Fixes (Core)', () => {
       sim.tideState.totalToSpawn = sim.ashers.length;
       sim.tideState.spawnedCount = sim.ashers.length;
 
-      let minSpitterRatio = Number.POSITIVE_INFINITY;
-      let minAllRatio = Number.POSITIVE_INFINITY;
+      let minSpitterRatioSq = Number.POSITIVE_INFINITY;
+      let minAllRatioSq = Number.POSITIVE_INFINITY;
       let maxLatDx = 0;
       let tunneled = false;
+      const prevXs = new Float64Array(sim.ashers.length);
 
       for (let t = 0; t < 300; t += 1) {
-        const prevXs = sim.ashers.map((u) => u.x);
+        const preAshers = sim.ashers;
+        for (let i = 0; i < preAshers.length; i += 1) prevXs[i] = preAshers[i]!.x;
         const prevBossY = boss.y;
         stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
 
-        expect(Number.isFinite(boss.x) && Number.isFinite(boss.y), `${tc.label} boss finite`).toBe(
-          true,
-        );
-        expect(boss.x, `${tc.label} boss X immovable`).toBe(tc.bossX);
-        expect(boss.y, `${tc.label} boss never pushed backward`).toBeGreaterThanOrEqual(
-          prevBossY - 1e-4,
-        );
+        if (!Number.isFinite(boss.x) || !Number.isFinite(boss.y)) {
+          expect(Number.isFinite(boss.x) && Number.isFinite(boss.y), `${tc.label} boss finite`).toBe(
+            true,
+          );
+        }
+        if (boss.x !== tc.bossX) expect(boss.x, `${tc.label} boss X immovable`).toBe(tc.bossX);
+        const minBossY = prevBossY - 1e-4;
+        if (!(boss.y >= minBossY)) {
+          expect(boss.y, `${tc.label} boss never pushed backward`).toBeGreaterThanOrEqual(minBossY);
+        }
 
-        for (let i = 0; i < sim.ashers.length; i += 1) {
-          const a = sim.ashers[i]!;
-          expect(Number.isFinite(a.x) && Number.isFinite(a.y), `${tc.label} finite`).toBe(true);
+        const ashers = sim.ashers;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const a = ashers[i]!;
+          if (!Number.isFinite(a.x) || !Number.isFinite(a.y)) {
+            expect(Number.isFinite(a.x) && Number.isFinite(a.y), `${tc.label} finite`).toBe(true);
+          }
           maxLatDx = Math.max(maxLatDx, Math.abs(a.x - prevXs[i]!));
-          expect(a.x, `${tc.label} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
-          expect(a.x, `${tc.label} oob right`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
-          for (let j = i + 1; j < sim.ashers.length; j += 1) {
-            const b = sim.ashers[j]!;
-            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-            if (r < minAllRatio) minAllRatio = r;
-            if (!a.isBoss && !b.isBoss && r < minSpitterRatio) minSpitterRatio = r;
+          const minX = ROAD_LEFT + a.radius - 1e-5;
+          const maxX = ROAD_RIGHT - a.radius + 1e-5;
+          if (!(a.x >= minX)) expect(a.x, `${tc.label} oob left`).toBeGreaterThanOrEqual(minX);
+          if (!(a.x <= maxX)) expect(a.x, `${tc.label} oob right`).toBeLessThanOrEqual(maxX);
+          const ax = a.x;
+          const ay = a.y;
+          const ar = a.radius;
+          const aIsBoss = a.isBoss;
+          for (let j = i + 1; j < ashers.length; j += 1) {
+            const b = ashers[j]!;
+            const dx = ax - b.x;
+            const dy = ay - b.y;
+            const sumR = ar + b.radius;
+            const rSq = (dx * dx + dy * dy) / (sumR * sumR);
+            if (rSq < minAllRatioSq || Number.isNaN(rSq)) minAllRatioSq = rSq;
+            if (!aIsBoss && !b.isBoss && (rSq < minSpitterRatioSq || Number.isNaN(rSq))) {
+              minSpitterRatioSq = rSq;
+            }
           }
         }
 
         for (let i = 0; i < spitters.length; i += 1) {
           const sp = spitters[i]!;
-          expect(sp.y, `${tc.label} spitter ${sp.id} zero Y drift`).toBe(325);
+          if (sp.y !== 325) expect(sp.y, `${tc.label} spitter ${sp.id} zero Y drift`).toBe(325);
           if (i + 1 < spitters.length && sp.x >= spitters[i + 1]!.x) {
             tunneled = true;
           }
         }
       }
 
+      const minSpitterRatio = Math.sqrt(minSpitterRatioSq);
+      const minAllRatio = Math.sqrt(minAllRatioSq);
       results.push(
         `${tc.label}: minAll=${minAllRatio.toFixed(4)} minSpitter=${minSpitterRatio === Number.POSITIVE_INFINITY ? 'n/a' : minSpitterRatio.toFixed(4)} maxLatDx=${maxLatDx.toFixed(2)} tunneled=${tunneled}`,
       );
@@ -2092,42 +2305,61 @@ describe('R26 Audit Fixes (Core)', () => {
       sim.tideState.totalToSpawn = sim.ashers.length;
       sim.tideState.spawnedCount = sim.ashers.length;
 
-      let minAllRatio = Number.POSITIVE_INFINITY;
-      let minSpitterRatio = Number.POSITIVE_INFINITY;
+      let minAllRatioSq = Number.POSITIVE_INFINITY;
+      let minSpitterRatioSq = Number.POSITIVE_INFINITY;
       let maxLatDx = 0;
       let tunneled = false;
+      const prevXs = new Float64Array(sim.ashers.length);
 
       for (let t = 0; t < 420; t += 1) {
-        const prevXs = sim.ashers.map((u) => u.x);
+        const preAshers = sim.ashers;
+        for (let i = 0; i < preAshers.length; i += 1) prevXs[i] = preAshers[i]!.x;
         const prevBossY = boss.y;
         stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
 
-        expect(Number.isFinite(boss.x) && Number.isFinite(boss.y), `${tc.label} boss finite`).toBe(
-          true,
-        );
-        expect(boss.x, `${tc.label} boss X immovable`).toBe(tc.bossX);
-        expect(boss.y, `${tc.label} boss never pushed backward`).toBeGreaterThanOrEqual(
-          prevBossY - 1e-4,
-        );
+        if (!Number.isFinite(boss.x) || !Number.isFinite(boss.y)) {
+          expect(Number.isFinite(boss.x) && Number.isFinite(boss.y), `${tc.label} boss finite`).toBe(
+            true,
+          );
+        }
+        if (boss.x !== tc.bossX) expect(boss.x, `${tc.label} boss X immovable`).toBe(tc.bossX);
+        const minBossY = prevBossY - 1e-4;
+        if (!(boss.y >= minBossY)) {
+          expect(boss.y, `${tc.label} boss never pushed backward`).toBeGreaterThanOrEqual(minBossY);
+        }
 
-        for (let i = 0; i < sim.ashers.length; i += 1) {
-          const a = sim.ashers[i]!;
-          expect(Number.isFinite(a.x) && Number.isFinite(a.y), `${tc.label} finite`).toBe(true);
+        const ashers = sim.ashers;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const a = ashers[i]!;
+          if (!Number.isFinite(a.x) || !Number.isFinite(a.y)) {
+            expect(Number.isFinite(a.x) && Number.isFinite(a.y), `${tc.label} finite`).toBe(true);
+          }
           maxLatDx = Math.max(maxLatDx, Math.abs(a.x - prevXs[i]!));
-          expect(a.x, `${tc.label} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
-          expect(a.x, `${tc.label} oob right`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
-          for (let j = i + 1; j < sim.ashers.length; j += 1) {
-            const b = sim.ashers[j]!;
-            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-            if (r < minAllRatio) minAllRatio = r;
-            if (!a.isBoss && !b.isBoss && r < minSpitterRatio) minSpitterRatio = r;
+          const minX = ROAD_LEFT + a.radius - 1e-5;
+          const maxX = ROAD_RIGHT - a.radius + 1e-5;
+          if (!(a.x >= minX)) expect(a.x, `${tc.label} oob left`).toBeGreaterThanOrEqual(minX);
+          if (!(a.x <= maxX)) expect(a.x, `${tc.label} oob right`).toBeLessThanOrEqual(maxX);
+          const ax = a.x;
+          const ay = a.y;
+          const ar = a.radius;
+          const aIsBoss = a.isBoss;
+          for (let j = i + 1; j < ashers.length; j += 1) {
+            const b = ashers[j]!;
+            const dx = ax - b.x;
+            const dy = ay - b.y;
+            const sumR = ar + b.radius;
+            const rSq = (dx * dx + dy * dy) / (sumR * sumR);
+            if (rSq < minAllRatioSq || Number.isNaN(rSq)) minAllRatioSq = rSq;
+            if (!aIsBoss && !b.isBoss && (rSq < minSpitterRatioSq || Number.isNaN(rSq))) {
+              minSpitterRatioSq = rSq;
+            }
           }
         }
 
         for (let i = 0; i < spitters.length; i += 1) {
           const sp = spitters[i]!;
-          expect(sp.y, `${tc.label} spitter ${sp.id} zero Y drift`).toBe(325);
-          if (tc.spitters[i]!.speed === 0) {
+          if (sp.y !== 325) expect(sp.y, `${tc.label} spitter ${sp.id} zero Y drift`).toBe(325);
+          if (tc.spitters[i]!.speed === 0 && sp.x !== tc.spitters[i]!.x) {
             expect(sp.x, `${tc.label} anchor immovable`).toBe(tc.spitters[i]!.x);
           }
           if (i + 1 < spitters.length && sp.x >= spitters[i + 1]!.x) {
@@ -2136,6 +2368,8 @@ describe('R26 Audit Fixes (Core)', () => {
         }
       }
 
+      const minSpitterRatio = Math.sqrt(minSpitterRatioSq);
+      const minAllRatio = Math.sqrt(minAllRatioSq);
       expect(tunneled, `${tc.label} zero tunneling`).toBe(false);
       expect(minSpitterRatio, `${tc.label} minSpitterRatio`).toBeGreaterThanOrEqual(0.60);
       expect(minAllRatio, `${tc.label} minAllRatio`).toBeGreaterThanOrEqual(0.60);
@@ -2154,53 +2388,73 @@ describe('R26 Audit Fixes (Core)', () => {
       sim.tideState.totalToSpawn = sim.ashers.length;
       sim.tideState.spawnedCount = sim.ashers.length;
 
-      let minAllRatio = Number.POSITIVE_INFINITY;
-      let minSpBossRatio = Number.POSITIVE_INFINITY;
+      let minAllRatioSq = Number.POSITIVE_INFINITY;
+      let minSpBossRatioSq = Number.POSITIVE_INFINITY;
       let maxLatDx = 0;
       let tunneled = false;
+      const prevXs = new Float64Array(sim.ashers.length);
 
       for (let t = 0; t < 240; t += 1) {
-        const prevXs = sim.ashers.map((u) => u.x);
+        const preAshers = sim.ashers;
+        for (let i = 0; i < preAshers.length; i += 1) prevXs[i] = preAshers[i]!.x;
         const prevSp1X = spitters[1]!.x;
         const prevBossY = boss.y;
         stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
 
-        expect(boss.x, `P1-2 bossY=${bossY} boss X immovable`).toBe(112);
-        expect(boss.y, `P1-2 bossY=${bossY} boss monotonic Y`).toBeGreaterThanOrEqual(
-          prevBossY - 1e-4,
-        );
+        if (boss.x !== 112) expect(boss.x, `P1-2 bossY=${bossY} boss X immovable`).toBe(112);
+        const minBossY = prevBossY - 1e-4;
+        if (!(boss.y >= minBossY)) {
+          expect(boss.y, `P1-2 bossY=${bossY} boss monotonic Y`).toBeGreaterThanOrEqual(minBossY);
+        }
         // Boss-parted spitter[1] crossing right must never be shoved leftward by pocketed mover
-        expect(
-          spitters[1]!.x,
-          `P1-2 bossY=${bossY} tick=${t + 1} spitter[1] no leftward reversal into Boss`,
-        ).toBeGreaterThanOrEqual(prevSp1X - 1e-6);
-        for (let i = 0; i < sim.ashers.length; i += 1) {
-          const a = sim.ashers[i]!;
-          expect(Number.isFinite(a.x) && Number.isFinite(a.y)).toBe(true);
+        const minSp1X = prevSp1X - 1e-6;
+        if (!(spitters[1]!.x >= minSp1X)) {
+          expect(
+            spitters[1]!.x,
+            `P1-2 bossY=${bossY} tick=${t + 1} spitter[1] no leftward reversal into Boss`,
+          ).toBeGreaterThanOrEqual(minSp1X);
+        }
+        const ashers = sim.ashers;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const a = ashers[i]!;
+          if (!Number.isFinite(a.x) || !Number.isFinite(a.y)) {
+            expect(Number.isFinite(a.x) && Number.isFinite(a.y)).toBe(true);
+          }
           maxLatDx = Math.max(maxLatDx, Math.abs(a.x - prevXs[i]!));
-          expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
-          expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
-          for (let j = i + 1; j < sim.ashers.length; j += 1) {
-            const b = sim.ashers[j]!;
-            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-            if (r < minAllRatio) minAllRatio = r;
+          const minX = ROAD_LEFT + a.radius - 1e-5;
+          const maxX = ROAD_RIGHT - a.radius + 1e-5;
+          if (!(a.x >= minX)) expect(a.x).toBeGreaterThanOrEqual(minX);
+          if (!(a.x <= maxX)) expect(a.x).toBeLessThanOrEqual(maxX);
+          const ax = a.x;
+          const ay = a.y;
+          const ar = a.radius;
+          const aIsBoss = a.isBoss;
+          const aIsSp = a.kind === 'ember-spitter';
+          for (let j = i + 1; j < ashers.length; j += 1) {
+            const b = ashers[j]!;
+            const dx = ax - b.x;
+            const dy = ay - b.y;
+            const sumR = ar + b.radius;
+            const rSq = (dx * dx + dy * dy) / (sumR * sumR);
+            if (rSq < minAllRatioSq || Number.isNaN(rSq)) minAllRatioSq = rSq;
             if (
-              ((a.isBoss && b.kind === 'ember-spitter') ||
-                (b.isBoss && a.kind === 'ember-spitter')) &&
-              r < minSpBossRatio
+              ((aIsBoss && b.kind === 'ember-spitter') || (b.isBoss && aIsSp)) &&
+              (rSq < minSpBossRatioSq || Number.isNaN(rSq))
             ) {
-              minSpBossRatio = r;
+              minSpBossRatioSq = rSq;
             }
           }
         }
         for (let i = 0; i < spitters.length; i += 1) {
-          expect(spitters[i]!.y).toBe(325);
+          if (spitters[i]!.y !== 325) expect(spitters[i]!.y).toBe(325);
           if (i + 1 < spitters.length && spitters[i]!.x >= spitters[i + 1]!.x) {
             tunneled = true;
           }
         }
       }
 
+      const minAllRatio = Math.sqrt(minAllRatioSq);
+      const minSpBossRatio = Math.sqrt(minSpBossRatioSq);
       expect(tunneled, `P1-2 bossY=${bossY} zero tunneling`).toBe(false);
       // spitter[1] escapes cleanly to the right of the lunging Boss (never trapped on left wall at 83px)
       expect(spitters[1]!.x, `P1-2 bossY=${bossY} spitter[1] escapes right`).toBeGreaterThan(
@@ -2238,36 +2492,40 @@ describe('R26 Audit Fixes (Core)', () => {
       sim.tideState.totalToSpawn = sim.ashers.length;
       sim.tideState.spawnedCount = sim.ashers.length;
 
-      let minAllRatio = Number.POSITIVE_INFINITY;
+      let minAllRatioSq = Number.POSITIVE_INFINITY;
       let maxLatDx = 0;
       let tunneled = false;
+      const prevXs = new Float64Array(sim.ashers.length);
 
       for (let t = 0; t < 360; t += 1) {
-        const prevXs = sim.ashers.map((u) => u.x);
+        const preAshers = sim.ashers;
+        for (let i = 0; i < preAshers.length; i += 1) prevXs[i] = preAshers[i]!.x;
         stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
 
-        expect(boss1.x, `${tc.label} boss1 X immovable`).toBe(tc.b1[1]);
-        expect(boss2.x, `${tc.label} boss2 X immovable`).toBe(tc.b2[1]);
-        for (let i = 0; i < sim.ashers.length; i += 1) {
-          const a = sim.ashers[i]!;
-          expect(Number.isFinite(a.x) && Number.isFinite(a.y)).toBe(true);
-          maxLatDx = Math.max(maxLatDx, Math.abs(a.x - prevXs[i]!));
-          expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
-          expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
-          for (let j = i + 1; j < sim.ashers.length; j += 1) {
-            const b = sim.ashers[j]!;
-            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-            if (r < minAllRatio) minAllRatio = r;
+        if (boss1.x !== tc.b1[1]) expect(boss1.x, `${tc.label} boss1 X immovable`).toBe(tc.b1[1]);
+        if (boss2.x !== tc.b2[1]) expect(boss2.x, `${tc.label} boss2 X immovable`).toBe(tc.b2[1]);
+        const ashers = sim.ashers;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const a = ashers[i]!;
+          if (!Number.isFinite(a.x) || !Number.isFinite(a.y)) {
+            expect(Number.isFinite(a.x) && Number.isFinite(a.y)).toBe(true);
           }
+          maxLatDx = Math.max(maxLatDx, Math.abs(a.x - prevXs[i]!));
+          const minX = ROAD_LEFT + a.radius - 1e-5;
+          const maxX = ROAD_RIGHT - a.radius + 1e-5;
+          if (!(a.x >= minX)) expect(a.x).toBeGreaterThanOrEqual(minX);
+          if (!(a.x <= maxX)) expect(a.x).toBeLessThanOrEqual(maxX);
         }
+        minAllRatioSq = updateMinPairRatioSq(ashers, false, minAllRatioSq);
         for (let i = 0; i < spitters.length; i += 1) {
-          expect(spitters[i]!.y).toBe(325);
+          if (spitters[i]!.y !== 325) expect(spitters[i]!.y).toBe(325);
           if (i + 1 < spitters.length && spitters[i]!.x >= spitters[i + 1]!.x) {
             tunneled = true;
           }
         }
       }
 
+      const minAllRatio = Math.sqrt(minAllRatioSq);
       expect(tunneled, `${tc.label} zero tunneling`).toBe(false);
       expect(minAllRatio, `${tc.label} minAllRatio`).toBeGreaterThanOrEqual(0.55);
       expect(maxLatDx, `${tc.label} maxLatDx`).toBeLessThanOrEqual(4.0 + 1e-6);
@@ -2476,23 +2734,30 @@ describe('R26 Audit Fixes (Core)', () => {
       sim.tideState.totalToSpawn = sim.ashers.length;
       sim.tideState.spawnedCount = sim.ashers.length;
 
-      let minAllRatio = Number.POSITIVE_INFINITY;
+      let minAllRatioSq = Number.POSITIVE_INFINITY;
       let maxLatDx = 0;
       let tunneled = false;
       const initSign = Math.sign(mover.x - spitter.x);
+      const prevXs = new Float64Array(sim.ashers.length);
 
       for (let t = 0; t < 240; t += 1) {
-        const prevXs = sim.ashers.map((u) => u.x);
+        const preAshers = sim.ashers;
+        for (let i = 0; i < preAshers.length; i += 1) prevXs[i] = preAshers[i]!.x;
         const prevBossY = boss ? boss.y : 0;
         const prevMoverSpDx = mover.x - spitter.x;
         stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
 
         if (boss) {
-          expect(boss.x, `${tc.label} boss X immovable`).toBe(tc.boss!.x);
-          expect(boss.y, `${tc.label} boss monotonic Y`).toBeGreaterThanOrEqual(prevBossY - 1e-4);
+          if (boss.x !== tc.boss!.x) expect(boss.x, `${tc.label} boss X immovable`).toBe(tc.boss!.x);
+          const minBossY = prevBossY - 1e-4;
+          if (!(boss.y >= minBossY)) {
+            expect(boss.y, `${tc.label} boss monotonic Y`).toBeGreaterThanOrEqual(minBossY);
+          }
         }
-        expect(spitter.y, `${tc.label} spitter zero Y drift`).toBe(tc.spitter.y);
-        if (tc.spitter.speed === 0) {
+        if (spitter.y !== tc.spitter.y) {
+          expect(spitter.y, `${tc.label} spitter zero Y drift`).toBe(tc.spitter.y);
+        }
+        if (tc.spitter.speed === 0 && spitter.x !== tc.spitter.x) {
           expect(spitter.x, `${tc.label} speed=0 anchor immovable`).toBe(tc.spitter.x);
         }
         const currMoverSpDx = mover.x - spitter.x;
@@ -2503,20 +2768,22 @@ describe('R26 Audit Fixes (Core)', () => {
         ) {
           tunneled = true;
         }
-        for (let i = 0; i < sim.ashers.length; i += 1) {
-          const a = sim.ashers[i]!;
-          expect(Number.isFinite(a.x) && Number.isFinite(a.y)).toBe(true);
-          maxLatDx = Math.max(maxLatDx, Math.abs(a.x - prevXs[i]!));
-          expect(a.x, `${tc.label} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
-          expect(a.x, `${tc.label} oob right`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
-          for (let j = i + 1; j < sim.ashers.length; j += 1) {
-            const b = sim.ashers[j]!;
-            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-            if (r < minAllRatio) minAllRatio = r;
+        const ashers = sim.ashers;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const a = ashers[i]!;
+          if (!Number.isFinite(a.x) || !Number.isFinite(a.y)) {
+            expect(Number.isFinite(a.x) && Number.isFinite(a.y)).toBe(true);
           }
+          maxLatDx = Math.max(maxLatDx, Math.abs(a.x - prevXs[i]!));
+          const minX = ROAD_LEFT + a.radius - 1e-5;
+          const maxX = ROAD_RIGHT - a.radius + 1e-5;
+          if (!(a.x >= minX)) expect(a.x, `${tc.label} oob left`).toBeGreaterThanOrEqual(minX);
+          if (!(a.x <= maxX)) expect(a.x, `${tc.label} oob right`).toBeLessThanOrEqual(maxX);
         }
+        minAllRatioSq = updateMinPairRatioSq(ashers, false, minAllRatioSq);
       }
 
+      const minAllRatio = Math.sqrt(minAllRatioSq);
       expect(tunneled, `${tc.label} zero equator tunneling`).toBe(false);
       expect(minAllRatio, `${tc.label} minAllRatio`).toBeGreaterThanOrEqual(0.55);
       expect(maxLatDx, `${tc.label} maxLatDx`).toBeLessThanOrEqual(4.0 + 1e-6);
@@ -2600,36 +2867,40 @@ describe('R26 Audit Fixes (Core)', () => {
       sim.tideState.totalToSpawn = sim.ashers.length;
       sim.tideState.spawnedCount = sim.ashers.length;
 
-      let minAllRatio = Number.POSITIVE_INFINITY;
+      let minAllRatioSq = Number.POSITIVE_INFINITY;
       let maxLatDx = 0;
       let tunneled = false;
+      const prevXs = new Float64Array(sim.ashers.length);
 
       for (let t = 0; t < 360; t += 1) {
-        const prevXs = sim.ashers.map((u) => u.x);
+        const preAshers = sim.ashers;
+        for (let i = 0; i < preAshers.length; i += 1) prevXs[i] = preAshers[i]!.x;
         stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
 
-        expect(boss1.x, `${tc.label} boss1 X immovable`).toBe(tc.b1[1]);
-        expect(boss2.x, `${tc.label} boss2 X immovable`).toBe(tc.b2[1]);
-        for (let i = 0; i < sim.ashers.length; i += 1) {
-          const a = sim.ashers[i]!;
-          expect(Number.isFinite(a.x) && Number.isFinite(a.y)).toBe(true);
-          maxLatDx = Math.max(maxLatDx, Math.abs(a.x - prevXs[i]!));
-          expect(a.x, `${tc.label} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
-          expect(a.x, `${tc.label} oob right`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
-          for (let j = i + 1; j < sim.ashers.length; j += 1) {
-            const b = sim.ashers[j]!;
-            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-            if (r < minAllRatio) minAllRatio = r;
+        if (boss1.x !== tc.b1[1]) expect(boss1.x, `${tc.label} boss1 X immovable`).toBe(tc.b1[1]);
+        if (boss2.x !== tc.b2[1]) expect(boss2.x, `${tc.label} boss2 X immovable`).toBe(tc.b2[1]);
+        const ashers = sim.ashers;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const a = ashers[i]!;
+          if (!Number.isFinite(a.x) || !Number.isFinite(a.y)) {
+            expect(Number.isFinite(a.x) && Number.isFinite(a.y)).toBe(true);
           }
+          maxLatDx = Math.max(maxLatDx, Math.abs(a.x - prevXs[i]!));
+          const minX = ROAD_LEFT + a.radius - 1e-5;
+          const maxX = ROAD_RIGHT - a.radius + 1e-5;
+          if (!(a.x >= minX)) expect(a.x, `${tc.label} oob left`).toBeGreaterThanOrEqual(minX);
+          if (!(a.x <= maxX)) expect(a.x, `${tc.label} oob right`).toBeLessThanOrEqual(maxX);
         }
+        minAllRatioSq = updateMinPairRatioSq(ashers, false, minAllRatioSq);
         for (let i = 0; i < spitters.length; i += 1) {
-          expect(spitters[i]!.y).toBe(325);
+          if (spitters[i]!.y !== 325) expect(spitters[i]!.y).toBe(325);
           if (i + 1 < spitters.length && spitters[i]!.x >= spitters[i + 1]!.x) {
             tunneled = true;
           }
         }
       }
 
+      const minAllRatio = Math.sqrt(minAllRatioSq);
       expect(tunneled, `${tc.label} zero tunneling`).toBe(false);
       expect(minAllRatio, `${tc.label} minAllRatio`).toBeGreaterThanOrEqual(0.55);
       expect(maxLatDx, `${tc.label} maxLatDx`).toBeLessThanOrEqual(4.0 + 1e-6);
@@ -2797,41 +3068,53 @@ describe('R26 Audit Fixes (Core)', () => {
           sim.tideState.totalToSpawn = sim.ashers.length;
           sim.tideState.spawnedCount = sim.ashers.length;
 
-          let minAllRatio = Number.POSITIVE_INFINITY;
+          let minAllRatioSq = Number.POSITIVE_INFINITY;
           let maxLatDx = 0;
           let tunneled = false;
+          const prevXs = new Float64Array(sim.ashers.length);
 
           for (let t = 0; t < 720; t += 1) {
-            const prevXs = sim.ashers.map((u) => u.x);
+            const preAshers = sim.ashers;
+            for (let i = 0; i < preAshers.length; i += 1) prevXs[i] = preAshers[i]!.x;
             const prevB1Y = boss1.y;
             const prevB2Y = boss2.y;
             stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
 
-            expect(boss1.x, `${tag} boss1 X immovable`).toBe(b1X);
-            expect(boss2.x, `${tag} boss2 X immovable`).toBe(b2X);
-            expect(boss1.y, `${tag} boss1 monotonic Y`).toBeGreaterThanOrEqual(prevB1Y - 1e-4);
-            expect(boss2.y, `${tag} boss2 monotonic Y`).toBeGreaterThanOrEqual(prevB2Y - 1e-4);
-
-            for (let i = 0; i < sim.ashers.length; i += 1) {
-              const a = sim.ashers[i]!;
-              expect(Number.isFinite(a.x) && Number.isFinite(a.y), `${tag} finite`).toBe(true);
-              maxLatDx = Math.max(maxLatDx, Math.abs(a.x - prevXs[i]!));
-              expect(a.x, `${tag} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
-              expect(a.x, `${tag} oob right`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
-              for (let j = i + 1; j < sim.ashers.length; j += 1) {
-                const b = sim.ashers[j]!;
-                const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-                if (r < minAllRatio) minAllRatio = r;
-              }
+            if (boss1.x !== b1X) expect(boss1.x, `${tag} boss1 X immovable`).toBe(b1X);
+            if (boss2.x !== b2X) expect(boss2.x, `${tag} boss2 X immovable`).toBe(b2X);
+            const minB1Y = prevB1Y - 1e-4;
+            const minB2Y = prevB2Y - 1e-4;
+            if (!(boss1.y >= minB1Y)) {
+              expect(boss1.y, `${tag} boss1 monotonic Y`).toBeGreaterThanOrEqual(minB1Y);
             }
+            if (!(boss2.y >= minB2Y)) {
+              expect(boss2.y, `${tag} boss2 monotonic Y`).toBeGreaterThanOrEqual(minB2Y);
+            }
+
+            const ashers = sim.ashers;
+            for (let i = 0; i < ashers.length; i += 1) {
+              const a = ashers[i]!;
+              if (!Number.isFinite(a.x) || !Number.isFinite(a.y)) {
+                expect(Number.isFinite(a.x) && Number.isFinite(a.y), `${tag} finite`).toBe(true);
+              }
+              maxLatDx = Math.max(maxLatDx, Math.abs(a.x - prevXs[i]!));
+              const minX = ROAD_LEFT + a.radius - 1e-5;
+              const maxX = ROAD_RIGHT - a.radius + 1e-5;
+              if (!(a.x >= minX)) expect(a.x, `${tag} oob left`).toBeGreaterThanOrEqual(minX);
+              if (!(a.x <= maxX)) expect(a.x, `${tag} oob right`).toBeLessThanOrEqual(maxX);
+            }
+            minAllRatioSq = updateMinPairRatioSq(ashers, false, minAllRatioSq);
             for (let i = 0; i < spitters.length; i += 1) {
-              expect(spitters[i]!.y, `${tag} spitter zero Y drift`).toBe(325);
+              if (spitters[i]!.y !== 325) {
+                expect(spitters[i]!.y, `${tag} spitter zero Y drift`).toBe(325);
+              }
               if (i + 1 < spitters.length && spitters[i]!.x >= spitters[i + 1]!.x) {
                 tunneled = true;
               }
             }
           }
 
+          const minAllRatio = Math.sqrt(minAllRatioSq);
           expect(tunneled, `${tag} zero tunneling`).toBe(false);
           expect(minAllRatio, `${tag} minAllRatio`).toBeGreaterThanOrEqual(0.55);
           expect(maxLatDx, `${tag} maxLatDx`).toBeLessThanOrEqual(4.0 + 1e-6);
@@ -2900,50 +3183,76 @@ describe('R26 Audit Fixes (Core)', () => {
           sim.tideState.totalToSpawn = sim.ashers.length;
           sim.tideState.spawnedCount = sim.ashers.length;
 
-          let minSpMoverRatio = Number.POSITIVE_INFINITY;
-          let minBossSpRatio = Number.POSITIVE_INFINITY;
-          let minSpSpRatio = Number.POSITIVE_INFINITY;
-          let minAllRatio = Number.POSITIVE_INFINITY;
+          let minSpMoverRatioSq = Number.POSITIVE_INFINITY;
+          let minBossSpRatioSq = Number.POSITIVE_INFINITY;
+          let minSpSpRatioSq = Number.POSITIVE_INFINITY;
+          let minAllRatioSq = Number.POSITIVE_INFINITY;
           let maxLatDx = 0;
           let tunneled = false;
+          const prevXs = new Float64Array(sim.ashers.length);
+          const moverId = mover.id;
 
           for (let t = 0; t < 380; t += 1) {
-            const prevXs = sim.ashers.map((u) => u.x);
+            const preAshers = sim.ashers;
+            for (let i = 0; i < preAshers.length; i += 1) prevXs[i] = preAshers[i]!.x;
             const prevBossY = boss.y;
             stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
 
-            expect(boss.x, `${tag} boss X immovable`).toBe(bossX);
-            expect(boss.y, `${tag} boss monotonic Y`).toBeGreaterThanOrEqual(prevBossY - 1e-4);
+            if (boss.x !== bossX) expect(boss.x, `${tag} boss X immovable`).toBe(bossX);
+            const minBossY = prevBossY - 1e-4;
+            if (!(boss.y >= minBossY)) {
+              expect(boss.y, `${tag} boss monotonic Y`).toBeGreaterThanOrEqual(minBossY);
+            }
 
-            for (let i = 0; i < sim.ashers.length; i += 1) {
-              const a = sim.ashers[i]!;
-              expect(Number.isFinite(a.x) && Number.isFinite(a.y), `${tag} finite`).toBe(true);
+            const ashers = sim.ashers;
+            for (let i = 0; i < ashers.length; i += 1) {
+              const a = ashers[i]!;
+              if (!Number.isFinite(a.x) || !Number.isFinite(a.y)) {
+                expect(Number.isFinite(a.x) && Number.isFinite(a.y), `${tag} finite`).toBe(true);
+              }
               maxLatDx = Math.max(maxLatDx, Math.abs(a.x - prevXs[i]!));
-              expect(a.x, `${tag} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
-              expect(a.x, `${tag} oob right`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
-              for (let j = i + 1; j < sim.ashers.length; j += 1) {
-                const b = sim.ashers[j]!;
-                const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-                if (r < minAllRatio) minAllRatio = r;
-                const aSp = a.kind === 'ember-spitter';
+              const minX = ROAD_LEFT + a.radius - 1e-5;
+              const maxX = ROAD_RIGHT - a.radius + 1e-5;
+              if (!(a.x >= minX)) expect(a.x, `${tag} oob left`).toBeGreaterThanOrEqual(minX);
+              if (!(a.x <= maxX)) expect(a.x, `${tag} oob right`).toBeLessThanOrEqual(maxX);
+              const ax = a.x;
+              const ay = a.y;
+              const ar = a.radius;
+              const aSp = a.kind === 'ember-spitter';
+              const aId = a.id;
+              const aIsBoss = a.isBoss;
+              for (let j = i + 1; j < ashers.length; j += 1) {
+                const b = ashers[j]!;
+                const dx = ax - b.x;
+                const dy = ay - b.y;
+                const sumR = ar + b.radius;
+                const rSq = (dx * dx + dy * dy) / (sumR * sumR);
+                const rNan = Number.isNaN(rSq);
+                if (rSq < minAllRatioSq || rNan) minAllRatioSq = rSq;
                 const bSp = b.kind === 'ember-spitter';
-                if (aSp && bSp && r < minSpSpRatio) minSpSpRatio = r;
-                if ((aSp && b.id === mover.id) || (bSp && a.id === mover.id)) {
-                  if (r < minSpMoverRatio) minSpMoverRatio = r;
+                if (aSp && bSp && (rSq < minSpSpRatioSq || rNan)) minSpSpRatioSq = rSq;
+                if ((aSp && b.id === moverId) || (bSp && aId === moverId)) {
+                  if (rSq < minSpMoverRatioSq || rNan) minSpMoverRatioSq = rSq;
                 }
-                if ((aSp && b.isBoss) || (bSp && a.isBoss)) {
-                  if (r < minBossSpRatio) minBossSpRatio = r;
+                if ((aSp && b.isBoss) || (bSp && aIsBoss)) {
+                  if (rSq < minBossSpRatioSq || rNan) minBossSpRatioSq = rSq;
                 }
               }
             }
             for (let i = 0; i < spitters.length; i += 1) {
-              expect(spitters[i]!.y, `${tag} spitter zero Y drift`).toBe(325);
+              if (spitters[i]!.y !== 325) {
+                expect(spitters[i]!.y, `${tag} spitter zero Y drift`).toBe(325);
+              }
               if (i + 1 < spitters.length && spitters[i]!.x >= spitters[i + 1]!.x) {
                 tunneled = true;
               }
             }
           }
 
+          const minSpMoverRatio = Math.sqrt(minSpMoverRatioSq);
+          const minBossSpRatio = Math.sqrt(minBossSpRatioSq);
+          const minSpSpRatio = Math.sqrt(minSpSpRatioSq);
+          const minAllRatio = Math.sqrt(minAllRatioSq);
           expect(tunneled, `${tag} zero tunneling`).toBe(false);
           expect(minSpMoverRatio, `${tag} SM ratio`).toBeGreaterThanOrEqual(0.55);
           expect(minBossSpRatio, `${tag} BS ratio`).toBeGreaterThanOrEqual(0.55);
@@ -3001,28 +3310,32 @@ describe('R26 Audit Fixes (Core)', () => {
       if (cfg.card) {
         expect(applyUpgradeCard(sim, cfg.card), `${cfg.label} apply card`).toBe(true);
       }
-      let minRatio = Number.POSITIVE_INFINITY;
+      let minRatioSq = Number.POSITIVE_INFINITY;
       let maxLatDx = 0;
+      const prevXs = new FastIdMap();
       for (let t = 0; t < 1800 && sim.phase === 'combat'; t += 1) {
-        const prevXs = new Map<number, number>();
-        for (const u of sim.ashers) if (u.hp > 0) prevXs.set(u.id, u.x);
+        const preAshers = sim.ashers;
+        for (let i = 0; i < preAshers.length; i += 1) {
+          const u = preAshers[i]!;
+          if (u.hp > 0) prevXs.set(u.id, u.x);
+        }
         stepSim(sim, { aimX: 270, aimY: 200, holdFire: cfg.holdFire });
-        const alive = sim.ashers.filter((u) => u.hp > 0 && u.y + u.radius > TOP_ENGAGE_Y);
-        for (let i = 0; i < alive.length; i += 1) {
-          const a = alive[i]!;
+        const ashers = sim.ashers;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const a = ashers[i]!;
+          if (a.hp <= 0 || a.y + a.radius <= TOP_ENGAGE_Y) continue;
           const px = prevXs.get(a.id);
           if (px !== undefined) {
             maxLatDx = Math.max(maxLatDx, Math.abs(a.x - px));
           }
-          expect(a.x, `${cfg.label} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-4);
-          expect(a.x, `${cfg.label} oob right`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-4);
-          for (let j = i + 1; j < alive.length; j += 1) {
-            const b = alive[j]!;
-            const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-            if (r < minRatio) minRatio = r;
-          }
+          const minX = ROAD_LEFT + a.radius - 1e-4;
+          const maxX = ROAD_RIGHT - a.radius + 1e-4;
+          if (!(a.x >= minX)) expect(a.x, `${cfg.label} oob left`).toBeGreaterThanOrEqual(minX);
+          if (!(a.x <= maxX)) expect(a.x, `${cfg.label} oob right`).toBeLessThanOrEqual(maxX);
         }
+        minRatioSq = updateMinPairRatioSq(ashers, true, minRatioSq);
       }
+      const minRatio = Math.sqrt(minRatioSq);
       expect(minRatio, `${cfg.label} minRatio`).toBeGreaterThanOrEqual(0.55);
       expect(maxLatDx, `${cfg.label} maxLatDx`).toBeLessThanOrEqual(4.0 + 1e-6);
     }
@@ -3230,42 +3543,58 @@ describe('R26 Audit Fixes (Core)', () => {
         sim.tideState.totalToSpawn = sim.ashers.length;
         sim.tideState.spawnedCount = sim.ashers.length;
 
-        let minAllRatio = Number.POSITIVE_INFINITY;
+        let minAllRatioSq = Number.POSITIVE_INFINITY;
         let maxLatDx = 0;
         let tunneled = false;
+        let maxId = 0;
+        for (let i = 0; i < sim.ashers.length; i += 1) {
+          if (sim.ashers[i]!.id > maxId) maxId = sim.ashers[i]!.id;
+        }
+        const prevXs = new Float64Array(maxId + 1);
+        const hasPrevX = new Uint8Array(maxId + 1);
 
         for (let t = 0; t < 380; t += 1) {
-          const prevXs = new Map<number, number>();
-          for (const u of sim.ashers) prevXs.set(u.id, u.x);
+          const preAshers = sim.ashers;
+          for (let i = 0; i < preAshers.length; i += 1) {
+            const u = preAshers[i]!;
+            prevXs[u.id] = u.x;
+            hasPrevX[u.id] = 1;
+          }
           const prevBossY = boss.y;
           stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
 
-          expect(boss.x, `${tag} boss X immovable`).toBe(bossX);
-          expect(boss.y, `${tag} boss monotonic Y`).toBeGreaterThanOrEqual(prevBossY - 1e-4);
-
-          for (let i = 0; i < sim.ashers.length; i += 1) {
-            const a = sim.ashers[i]!;
-            expect(Number.isFinite(a.x) && Number.isFinite(a.y), `${tag} finite`).toBe(true);
-            const px = prevXs.get(a.id);
-            if (px !== undefined) {
-              maxLatDx = Math.max(maxLatDx, Math.abs(a.x - px));
-            }
-            expect(a.x, `${tag} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
-            expect(a.x, `${tag} oob right`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
-            for (let j = i + 1; j < sim.ashers.length; j += 1) {
-              const b = sim.ashers[j]!;
-              const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-              if (r < minAllRatio) minAllRatio = r;
-            }
+          if (boss.x !== bossX) expect(boss.x, `${tag} boss X immovable`).toBe(bossX);
+          const minBossY = prevBossY - 1e-4;
+          if (!(boss.y >= minBossY)) {
+            expect(boss.y, `${tag} boss monotonic Y`).toBeGreaterThanOrEqual(minBossY);
           }
+
+          const ashers = sim.ashers;
+          for (let i = 0; i < ashers.length; i += 1) {
+            const a = ashers[i]!;
+            if (!Number.isFinite(a.x) || !Number.isFinite(a.y)) {
+              expect(Number.isFinite(a.x) && Number.isFinite(a.y), `${tag} finite`).toBe(true);
+            }
+            if (a.id < hasPrevX.length && hasPrevX[a.id] === 1) {
+              maxLatDx = Math.max(maxLatDx, Math.abs(a.x - prevXs[a.id]!));
+            }
+            const minX = ROAD_LEFT + a.radius - 1e-5;
+            const maxX = ROAD_RIGHT - a.radius + 1e-5;
+            if (!(a.x >= minX)) expect(a.x, `${tag} oob left`).toBeGreaterThanOrEqual(minX);
+            if (!(a.x <= maxX)) expect(a.x, `${tag} oob right`).toBeLessThanOrEqual(maxX);
+          }
+          minAllRatioSq = updateMinPairRatioSq(ashers, false, minAllRatioSq);
           for (let i = 0; i < spitters.length; i += 1) {
-            expect(spitters[i]!.y, `${tag} spitter zero Y drift`).toBe(325);
+            if (spitters[i]!.y !== 325) {
+              expect(spitters[i]!.y, `${tag} spitter zero Y drift`).toBe(325);
+            }
             if (i + 1 < spitters.length && spitters[i]!.x >= spitters[i + 1]!.x) {
               tunneled = true;
             }
           }
         }
 
+        const minAllRatio = Math.sqrt(minAllRatioSq);
         expect(tunneled, `${tag} zero tunneling`).toBe(false);
         expect(minAllRatio, `${tag} minAllRatio`).toBeGreaterThanOrEqual(0.55);
         expect(maxLatDx, `${tag} maxLatDx`).toBeLessThanOrEqual(4.0 + 1e-6);
@@ -3352,57 +3681,77 @@ describe('R26 Audit Fixes (Core)', () => {
           sim.tideState.totalToSpawn = sim.ashers.length;
           sim.tideState.spawnedCount = sim.ashers.length;
 
-          const lastDir = new Map<number, number>();
+          let maxId = 0;
+          for (let i = 0; i < sim.ashers.length; i += 1) {
+            if (sim.ashers[i]!.id > maxId) maxId = sim.ashers[i]!.id;
+          }
+          const prevXs = new Float64Array(maxId + 1);
+          const hasPrevX = new Uint8Array(maxId + 1);
+          const lastDir = new Int8Array(maxId + 1);
+          const prevBossYs = new Float64Array(bosses.length);
+          const expectedBossXs = bosses.map((_, bi) =>
+            mirror ? 540 - tc.bosses[bi]!.x : tc.bosses[bi]!.x,
+          );
           let flips = 0;
-          let minAllRatio = Number.POSITIVE_INFINITY;
+          let minAllRatioSq = Number.POSITIVE_INFINITY;
           let maxLatDx = 0;
           let tunneled = false;
 
           for (let t = 0; t < 720; t += 1) {
-            const prevXs = new Map<number, number>();
-            for (const u of sim.ashers) prevXs.set(u.id, u.x);
-            const prevBossYs = bosses.map((b) => b.y);
+            const preAshers = sim.ashers;
+            for (let i = 0; i < preAshers.length; i += 1) {
+              const u = preAshers[i]!;
+              prevXs[u.id] = u.x;
+              hasPrevX[u.id] = 1;
+            }
+            for (let bi = 0; bi < bosses.length; bi += 1) prevBossYs[bi] = bosses[bi]!.y;
             stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
 
             for (let bi = 0; bi < bosses.length; bi += 1) {
               const b = bosses[bi]!;
-              const expectedX = mirror ? 540 - tc.bosses[bi]!.x : tc.bosses[bi]!.x;
-              expect(b.x, `${tag} boss[${bi}] X immovable`).toBe(expectedX);
-              expect(b.y, `${tag} boss[${bi}] monotonic Y`).toBeGreaterThanOrEqual(
-                prevBossYs[bi]! - 1e-4,
-              );
+              const expectedX = expectedBossXs[bi]!;
+              if (b.x !== expectedX) {
+                expect(b.x, `${tag} boss[${bi}] X immovable`).toBe(expectedX);
+              }
+              const minBossY = prevBossYs[bi]! - 1e-4;
+              if (!(b.y >= minBossY)) {
+                expect(b.y, `${tag} boss[${bi}] monotonic Y`).toBeGreaterThanOrEqual(minBossY);
+              }
             }
 
-            for (let i = 0; i < sim.ashers.length; i += 1) {
-              const a = sim.ashers[i]!;
-              expect(Number.isFinite(a.x) && Number.isFinite(a.y), `${tag} finite`).toBe(true);
-              const px = prevXs.get(a.id);
-              if (px !== undefined) {
-                const dx = a.x - px;
+            const ashers = sim.ashers;
+            for (let i = 0; i < ashers.length; i += 1) {
+              const a = ashers[i]!;
+              if (!Number.isFinite(a.x) || !Number.isFinite(a.y)) {
+                expect(Number.isFinite(a.x) && Number.isFinite(a.y), `${tag} finite`).toBe(true);
+              }
+              if (a.id < hasPrevX.length && hasPrevX[a.id] === 1) {
+                const dx = a.x - prevXs[a.id]!;
                 maxLatDx = Math.max(maxLatDx, Math.abs(dx));
                 if (a.kind === 'ember-spitter' && Math.abs(dx) > 1e-4) {
                   const d = dx > 0 ? 1 : -1;
-                  const prev = lastDir.get(a.id) ?? 0;
+                  const prev = lastDir[a.id]!;
                   if (prev !== 0 && prev !== d) flips += 1;
-                  lastDir.set(a.id, d);
+                  lastDir[a.id] = d;
                 }
               }
-              expect(a.x, `${tag} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
-              expect(a.x, `${tag} oob right`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
-              for (let j = i + 1; j < sim.ashers.length; j += 1) {
-                const b = sim.ashers[j]!;
-                const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-                if (r < minAllRatio) minAllRatio = r;
-              }
+              const minX = ROAD_LEFT + a.radius - 1e-5;
+              const maxX = ROAD_RIGHT - a.radius + 1e-5;
+              if (!(a.x >= minX)) expect(a.x, `${tag} oob left`).toBeGreaterThanOrEqual(minX);
+              if (!(a.x <= maxX)) expect(a.x, `${tag} oob right`).toBeLessThanOrEqual(maxX);
             }
+            minAllRatioSq = updateMinPairRatioSq(ashers, false, minAllRatioSq);
             for (let i = 0; i < spitters.length; i += 1) {
-              expect(spitters[i]!.y, `${tag} spitter zero Y drift`).toBe(325);
+              if (spitters[i]!.y !== 325) {
+                expect(spitters[i]!.y, `${tag} spitter zero Y drift`).toBe(325);
+              }
               if (i + 1 < spitters.length && spitters[i]!.x >= spitters[i + 1]!.x) {
                 tunneled = true;
               }
             }
           }
 
+          const minAllRatio = Math.sqrt(minAllRatioSq);
           expect(tunneled, `${tag} zero tunneling`).toBe(false);
           expect(minAllRatio, `${tag} minAllRatio`).toBeGreaterThanOrEqual(0.55);
           expect(maxLatDx, `${tag} maxLatDx`).toBeLessThanOrEqual(4.0 + 1e-6);
@@ -3727,58 +4076,78 @@ describe('R26 Audit Fixes (Core)', () => {
           sim.tideState.totalToSpawn = sim.ashers.length;
           sim.tideState.spawnedCount = sim.ashers.length;
 
-          const lastDir = new Map<number, number>();
+          let maxId = 0;
+          for (let i = 0; i < sim.ashers.length; i += 1) {
+            if (sim.ashers[i]!.id > maxId) maxId = sim.ashers[i]!.id;
+          }
+          const prevXs = new Float64Array(maxId + 1);
+          const hasPrevX = new Uint8Array(maxId + 1);
+          const lastDir = new Int8Array(maxId + 1);
+          const prevBossYs = new Float64Array(bosses.length);
+          const expectedBossXs = bosses.map((_, bi) =>
+            mirror ? 540 - tc.bosses[bi]!.x : tc.bosses[bi]!.x,
+          );
           let flips = 0;
-          let minAllRatio = Number.POSITIVE_INFINITY;
+          let minAllRatioSq = Number.POSITIVE_INFINITY;
           let maxLatDx = 0;
           let tunneled = false;
           const totalTicks = tc.ticks ?? 720;
 
           for (let t = 0; t < totalTicks; t += 1) {
-            const prevXs = new Map<number, number>();
-            for (const u of sim.ashers) prevXs.set(u.id, u.x);
-            const prevBossYs = bosses.map((b) => b.y);
+            const preAshers = sim.ashers;
+            for (let i = 0; i < preAshers.length; i += 1) {
+              const u = preAshers[i]!;
+              prevXs[u.id] = u.x;
+              hasPrevX[u.id] = 1;
+            }
+            for (let bi = 0; bi < bosses.length; bi += 1) prevBossYs[bi] = bosses[bi]!.y;
             stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
 
             for (let bi = 0; bi < bosses.length; bi += 1) {
               const b = bosses[bi]!;
-              const expectedX = mirror ? 540 - tc.bosses[bi]!.x : tc.bosses[bi]!.x;
-              expect(b.x, `${tag} boss[${bi}] X immovable`).toBe(expectedX);
-              expect(b.y, `${tag} boss[${bi}] monotonic Y`).toBeGreaterThanOrEqual(
-                prevBossYs[bi]! - 1e-4,
-              );
+              const expectedX = expectedBossXs[bi]!;
+              if (b.x !== expectedX) {
+                expect(b.x, `${tag} boss[${bi}] X immovable`).toBe(expectedX);
+              }
+              const minBossY = prevBossYs[bi]! - 1e-4;
+              if (!(b.y >= minBossY)) {
+                expect(b.y, `${tag} boss[${bi}] monotonic Y`).toBeGreaterThanOrEqual(minBossY);
+              }
             }
 
-            for (let i = 0; i < sim.ashers.length; i += 1) {
-              const a = sim.ashers[i]!;
-              expect(Number.isFinite(a.x) && Number.isFinite(a.y), `${tag} finite`).toBe(true);
-              const px = prevXs.get(a.id);
-              if (px !== undefined) {
-                const dx = a.x - px;
+            const ashers = sim.ashers;
+            for (let i = 0; i < ashers.length; i += 1) {
+              const a = ashers[i]!;
+              if (!Number.isFinite(a.x) || !Number.isFinite(a.y)) {
+                expect(Number.isFinite(a.x) && Number.isFinite(a.y), `${tag} finite`).toBe(true);
+              }
+              if (a.id < hasPrevX.length && hasPrevX[a.id] === 1) {
+                const dx = a.x - prevXs[a.id]!;
                 maxLatDx = Math.max(maxLatDx, Math.abs(dx));
                 if (a.kind === 'ember-spitter' && Math.abs(dx) > 1e-4) {
                   const d = dx > 0 ? 1 : -1;
-                  const prev = lastDir.get(a.id) ?? 0;
+                  const prev = lastDir[a.id]!;
                   if (prev !== 0 && prev !== d) flips += 1;
-                  lastDir.set(a.id, d);
+                  lastDir[a.id] = d;
                 }
               }
-              expect(a.x, `${tag} oob left`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-5);
-              expect(a.x, `${tag} oob right`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-5);
-              for (let j = i + 1; j < sim.ashers.length; j += 1) {
-                const b = sim.ashers[j]!;
-                const r = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
-                if (r < minAllRatio) minAllRatio = r;
-              }
+              const minX = ROAD_LEFT + a.radius - 1e-5;
+              const maxX = ROAD_RIGHT - a.radius + 1e-5;
+              if (!(a.x >= minX)) expect(a.x, `${tag} oob left`).toBeGreaterThanOrEqual(minX);
+              if (!(a.x <= maxX)) expect(a.x, `${tag} oob right`).toBeLessThanOrEqual(maxX);
             }
+            minAllRatioSq = updateMinPairRatioSq(ashers, false, minAllRatioSq);
             for (let i = 0; i < spitters.length; i += 1) {
-              expect(spitters[i]!.y, `${tag} spitter zero Y drift`).toBe(325);
+              if (spitters[i]!.y !== 325) {
+                expect(spitters[i]!.y, `${tag} spitter zero Y drift`).toBe(325);
+              }
               if (i + 1 < spitters.length && spitters[i]!.x >= spitters[i + 1]!.x) {
                 tunneled = true;
               }
             }
           }
 
+          const minAllRatio = Math.sqrt(minAllRatioSq);
           expect(tunneled, `${tag} zero tunneling`).toBe(false);
           expect(minAllRatio, `${tag} minAllRatio`).toBeGreaterThanOrEqual(
             tc.minRatioFloor ?? 0.55,
