@@ -3,8 +3,9 @@ import {
   TURRET_VISUALS_ASPHALT_HEX, drawBurnZone, drawDeliveryProjectile, drawTurretBarrelProfile, type GraphicsLike,
 } from '../render/turretVisuals.ts';
 import {
-  SHOWCASE_CLOSE_BTN, SHOWCASE_LANE_RECT, SHOWCASE_LAUNCH_BTN, SHOWCASE_MODAL_RECT,
-  SHOWCASE_TURRET_X, SHOWCASE_TURRET_Y, type TurretShowcaseRenderState,
+  SHOWCASE_AIM_MAX_ANGLE, SHOWCASE_AIM_MIN_ANGLE, SHOWCASE_CLOSE_BTN, SHOWCASE_LANE_RECT,
+  SHOWCASE_LAUNCH_BTN, SHOWCASE_MODAL_RECT, SHOWCASE_TURRET_X, SHOWCASE_TURRET_Y,
+  type TurretShowcaseRenderState,
 } from './turretShowcase.ts';
 
 export interface Rect { readonly x: number; readonly y: number; readonly w: number; readonly h: number; }
@@ -101,10 +102,6 @@ const effectiveFlash = (enabled: boolean, intensity: number): number => {
 const sanitizeColor = (color: number, fallback: number): number =>
   Number.isFinite(color) && color >= 0 && color <= 0xffffff ? (Math.trunc(color) >>> 0) : fallback;
 const hasOwn = (obj: object, key: PropertyKey): boolean => Object.prototype.hasOwnProperty.call(obj, key);
-const isMortarWeaponId = (weaponId: string): boolean => {
-  const w = weaponId.trim().toLowerCase();
-  return w === 'cinderlob' || w === 'incendiary_mortar' || w === 'delayed_mortar';
-};
 
 const MUZZLE_TIP_OFFSET: Readonly<Record<TurretDelivery, number>> = Object.freeze({
   rapid_stream: 37.5, pierce_slug: 48.5, breach_scatter: 33,
@@ -323,8 +320,8 @@ function drawShowcaseFiringLane(g: GraphicsLike): void {
 
 function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, effFlash: number): void {
   for (let i = 0; i < state.dummies.length; i += 1) {
-    const d = state.dummies[i]!;
-    if (!d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
+    const d = state.dummies[i];
+    if (!d || !d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
     const r = clamp(d.radius, 4, 36);
     const margin = r + 5;
     const dx = clamp(d.x, LANE_LEFT + margin, LANE_RIGHT - margin);
@@ -390,7 +387,7 @@ function drawShowcaseTurretAndMuzzle(
   if (def === null) return;
   const heat = clamp01(finiteOr(state.heatRatio, 0));
   const inRedline = heat >= 0.7;
-  const safeAimAngle = finiteOr(state.aimAngle, -Math.PI * 0.5);
+  const safeAimAngle = clamp(finiteOr(state.aimAngle, -Math.PI * 0.5), SHOWCASE_AIM_MIN_ANGLE, SHOWCASE_AIM_MAX_ANGLE);
   const safeRecoil = clamp(finiteOr(state.recoilPx, 0), 0, 18);
 
   g.fillStyle(0x0b0e14, 1);
@@ -473,7 +470,8 @@ export function drawTurretShowcaseModal(
   // 3. Miniature firing lane -> 4. BurnZones -> 5. Dummies -> 6. Turret + Muzzle -> 7. Projectiles
   drawShowcaseFiringLane(g);
   for (let i = 0; i < state.burnZones.length; i += 1) {
-    const zone = state.burnZones[i]!;
+    const zone = state.burnZones[i];
+    if (!zone) continue;
     if (
       !Number.isFinite(zone.x) || !Number.isFinite(zone.y) ||
       !Number.isFinite(zone.radius) || !(zone.radius > 0) ||
@@ -497,7 +495,8 @@ export function drawTurretShowcaseModal(
   drawShowcaseDummies(g, state, effFlash);
   drawShowcaseTurretAndMuzzle(g, state, flashVisible, effFlash);
   for (let i = 0; i < state.projectiles.length; i += 1) {
-    const proj = state.projectiles[i]!;
+    const proj = state.projectiles[i];
+    if (!proj) continue;
     if (
       !Number.isFinite(proj.x) || !Number.isFinite(proj.y) ||
       !Number.isFinite(proj.vx) || !Number.isFinite(proj.vy) ||
@@ -509,15 +508,6 @@ export function drawTurretShowcaseModal(
       (proj.targetY !== undefined && (!Number.isFinite(proj.targetY) || proj.targetY < LANE_TOP || proj.targetY > LANE_BOTTOM)) ||
       (proj.blastRadius !== undefined && (!Number.isFinite(proj.blastRadius) || !(proj.blastRadius > 0) || proj.blastRadius > 160))
     ) continue;
-    const isMortar =
-      proj.delivery === 'delayed_mortar' ||
-      (proj.delivery === undefined && proj.weaponId !== undefined && isMortarWeaponId(proj.weaponId));
-    if (isMortar) {
-      const tx = proj.targetX ?? proj.x;
-      const ty = proj.targetY ?? proj.y;
-      const reach = Math.max(12, proj.blastRadius ?? Math.max(proj.radius * 3, 52)) + 4;
-      if (tx - reach < LANE_LEFT || tx + reach > LANE_RIGHT || ty - reach < LANE_TOP || ty + reach > LANE_BOTTOM) continue;
-    }
     drawDeliveryProjectile(
       g,
       proj,
@@ -532,7 +522,8 @@ export function drawTurretShowcaseModal(
   // 8. Impact/blast rings (12-gon triangle-strip ring) & sparks (fillRect chips)
   const ringScale = lerp(0.55, 1.0, effFlash);
   for (let i = 0; i < state.rings.length; i += 1) {
-    const ring = state.rings[i]!;
+    const ring = state.rings[i];
+    if (!ring) continue;
     if (!Number.isFinite(ring.x) || !Number.isFinite(ring.y)) continue;
     if (ring.x <= LANE_LEFT + 2 || ring.x >= LANE_RIGHT - 2 || ring.y <= LANE_TOP + 2 || ring.y >= LANE_BOTTOM - 2) continue;
     const lw = clamp(finiteOr(ring.lineWidth, 2), 1, 8);
@@ -545,7 +536,8 @@ export function drawTurretShowcaseModal(
   }
   const sparkScale = lerp(0.45, 1.0, effFlash);
   for (let i = 0; i < state.sparks.length; i += 1) {
-    const spark = state.sparks[i]!;
+    const spark = state.sparks[i];
+    if (!spark) continue;
     if (!Number.isFinite(spark.x) || !Number.isFinite(spark.y) || !Number.isFinite(spark.size) || !(spark.size > 0)) continue;
     const sz = clamp(spark.size, 0.5, 16);
     const half = sz * 0.5;
@@ -559,8 +551,10 @@ export function drawTurretShowcaseModal(
   // 9. 4 normalized stat bars in 2x2 SHOWCASE_STAT_BAR_AREA
   const barCount = Math.min(4, state.statBars.length);
   for (let i = 0; i < barCount; i += 1) {
+    const bar = state.statBars[i];
+    if (!bar) continue;
     const cell = getShowcaseStatBarRect(i);
-    const ratio = clamp01(finiteOr(state.statBars[i]!.ratio, 0));
+    const ratio = clamp01(finiteOr(bar.ratio, 0));
     fillBoxWithBorder(g, cell, c.statCellBg, 0.96, 1, c.statBorder, 1);
     g.fillStyle(c.statTrough, 1);
     g.fillRect(cell.barX, cell.barY, cell.barW, cell.barH);
