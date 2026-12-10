@@ -4171,4 +4171,40 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       '[R12-AUD-4] Ironspine P1 shatter with NaN radius must not poison finite boss.y',
     ).toBe(true);
   });
+
+  it('[R14-AUD-4] adaptSimStateToRenderSnapshot keeps telegraphProgress & bossWarningProgress finite when tick counters are NaN', () => {
+    const s = createSimState(84301, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 5000,
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(s);
+    boss.telegraphKind = 'heat_flare';
+    boss.telegraphTotalTicks = 60;
+    boss.telegraphTicksLeft = Number.NaN;
+    s.tideState.bossWarningName = '终烬执潮者';
+    s.tideState.bossWarningTicksLeft = Number.NaN;
+
+    const snap = adaptSimStateToRenderSnapshot(s);
+    expect(
+      Number.isFinite(snap.bossWarningProgress) && snap.bossWarningProgress === 0,
+      '[R14-AUD-4] NaN bossWarningTicksLeft must produce finite bossWarningProgress=0',
+    ).toBe(true);
+    const bossSnap = snap.enemies.find((e) => e.isBoss);
+    expect(bossSnap).toBeDefined();
+    expect(
+      Number.isFinite(bossSnap!.telegraphProgress) && bossSnap!.telegraphProgress === 0,
+      '[R14-AUD-4] NaN telegraphTicksLeft must produce finite telegraphProgress=0',
+    ).toBe(true);
+
+    s.tideState.bossWarningName = '';
+    s.tideState.bossWarningTicksLeft = Number.POSITIVE_INFINITY;
+    const infWarnSnap = adaptSimStateToRenderSnapshot(s);
+    expect(infWarnSnap.bossWarningActive, '[R14-AUD-4] +Infinity bossWarningTicksLeft with empty name must stay inactive').toBe(
+      false,
+    );
+    expect(infWarnSnap.bossWarningProgress).toBe(0);
+  });
 });

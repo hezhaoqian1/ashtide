@@ -12,6 +12,7 @@ import {
   ALL_UPGRADE_CARDS,
   BATCH3A_CARD_BY_ID,
   BATCH3A_EXPANSION_CARDS,
+  BATCH3B_EXPANSION_CARDS,
   EXPANSION_CARD_BY_ID,
 } from '../../src/data/cardsExpansion.ts';
 import { getCryoHotFireRateMultExpansion } from '../../src/sim/cardsExpansion.ts';
@@ -15768,7 +15769,7 @@ describe('Playtest Harness Regression Suite', () => {
 
   describe('37. R47-A Dynamic SSOT Card Conflicts, #49 aegisShieldCost & #07 Cold-Bore Parity (R47-A)', () => {
     it('[R47-A] derives symmetric SSOT cardConflicts from ALL_UPGRADE_CARDS (exclusiveGroup + conflictsWithCardIds) matching readLiveBotCardConstants and DEFAULT fallback 1:1 (including #24 <-> #22)', () => {
-      const fullCatalog = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS];
+      const fullCatalog = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS];
       const catalogConflicts = buildCardConflictMap(fullCatalog);
       const baseCatalogConflicts = buildCardConflictMap(ALL_UPGRADE_CARDS);
       const liveConsts = readLiveBotCardConstants();
@@ -17479,7 +17480,7 @@ describe('Playtest Harness Regression Suite', () => {
     ];
 
     it('[R47-D] derives canonical cardExcludedTurrets 1:1 from ALL_UPGRADE_CARDS matching readLiveBotCardConstants and live runtime', () => {
-      const fullCatalog = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS];
+      const fullCatalog = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS];
       const catalogExcluded = buildCardExcludedTurretsMap(fullCatalog);
       const baseCatalogExcluded = buildCardExcludedTurretsMap(ALL_UPGRADE_CARDS);
       const liveConsts = readLiveBotCardConstants();
@@ -18805,25 +18806,51 @@ describe('Playtest Harness Regression Suite', () => {
       }
     });
 
-    it('[R49-2 / R49-9] registers all 5 Batch 3A cards in KNOWN_RULE_CARD_IDS, 45-card SSOT conflict/exclusion maps, blank-VM key parity, and explicit scoreUpgradeChoice synergies/anti-synergies', () => {
+    it('[R49-2 / R49-9 / R14-AUD-1] registers all Batch 3A & Batch 3B cards in KNOWN_RULE_CARD_IDS, 50-card SSOT conflict/exclusion maps, blank-VM key parity, and explicit scoreUpgradeChoice synergies/anti-synergies', () => {
       const liveConsts = readLiveBotCardConstants();
       const liveBot = createBotPolicyRuntime(liveConsts);
       const defaultBot = createBotPolicyRuntime();
-      const fullCatalog = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS];
+      const fullCatalog = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS];
       const expectedConflicts = buildCardConflictMap(fullCatalog);
       const expectedExcluded = buildCardExcludedTurretsMap(fullCatalog);
 
-      // All 5 Batch 3A cards in KNOWN_RULE_CARD_IDS
-      for (const card of BATCH3A_EXPANSION_CARDS) {
+      // All 5 Batch 3A + 5 Batch 3B cards in KNOWN_RULE_CARD_IDS
+      for (const card of [...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS]) {
         expect(liveBot.KNOWN_RULE_CARD_IDS, `missing ${card.id}`).toContain(card.id);
         expect(defaultBot.KNOWN_RULE_CARD_IDS, `default missing ${card.id}`).toContain(card.id);
       }
 
-      // 45-card conflict & exclusion 1:1 parity in both live and default blank-VM bot
+      // 50-card conflict & exclusion 1:1 parity in both live and default blank-VM bot
       expect(liveConsts.cardConflicts).toEqual(expectedConflicts);
       expect(defaultBot.CARD_CONSTANTS.cardConflicts).toEqual(expectedConflicts);
       expect(liveConsts.cardExcludedTurrets).toEqual(expectedExcluded);
       expect(defaultBot.CARD_CONSTANTS.cardExcludedTurrets).toEqual(expectedExcluded);
+
+      // [R14-AUD-1] Batch 3B conflict & turret-exclusion enforcement in liveBot + defaultBot
+      expect(
+        liveBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashrain',
+          [
+            { id: 'chassis-slag-bleed-cooler', name: '沥渣导热管', kind: 'rule_card' },
+            { id: 'ballistics-sniper-horizon', name: '远界惯性', kind: 'rule_card' },
+          ],
+          { hp: 100, maxHp: 100, tide: 6, appliedCardIds: ['chassis-overheat-blast'] },
+        ),
+        '[R14-AUD-1] #25 slag-bleed-cooler must be rejected when #04 overheat-blast is owned',
+      ).toBe(1);
+      expect(
+        liveBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ridgebreaker',
+          [
+            { id: 'chassis-choke-bore-sabot', name: '缩膛收束套', kind: 'rule_card' },
+            { id: 'ballistics-sniper-horizon', name: '远界惯性', kind: 'rule_card' },
+          ],
+          { hp: 100, maxHp: 100, tide: 6, appliedCardIds: [] },
+        ),
+        '[R14-AUD-1] #32 choke-bore-sabot must be rejected on excluded turret ridgebreaker',
+      ).toBe(1);
 
       // Blank-VM key-set parity without hardcoded length
       const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(

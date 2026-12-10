@@ -8081,5 +8081,82 @@ describe('Headless balance simulator', () => {
         `[R26-D4] tactical max pickRateWhenOffered (${maxTacCard.cardId}=${(maxTacCard.pickRateWhenOffered * 100).toFixed(2)}%) must be <= 74%`,
       ).toBeLessThanOrEqual(0.74);
     }, 30_000);
+
+    it('[R14-AUD-5] runPairMatrix validates finite baseSeed, skips conflictsWithCardIds pairs, and computes apples-to-apples shared-turret synergyLift/tideSynergyLift', () => {
+      const cardA = findCardByEffectKind('split_projectile'); // ballistics-trifurcate-prism (eligible: ashlance, ridgebreaker)
+      const cardB = findCardByEffectKind('kill_heat_vent'); // chassis-kill-vent
+      const cardGlass = findCardByEffectKind('mutual_fragility_pact'); // tide-glass-bounty (excludes: ridgebreaker)
+
+      // 1) Non-finite baseSeed throws RangeError
+      expect(() =>
+        runPairMatrix({
+          data: { ...DATA, cards: [cardA, cardB] },
+          runsPerCell: 2,
+          baseSeed: Number.NaN,
+          profile: 'tactical',
+        }),
+      ).toThrow(RangeError);
+
+      // 2) conflictsWithCardIds excludes conflicting pair even with distinct exclusiveGroup
+      const conflictingA: UpgradeCardDef = {
+        ...cardA,
+        draftPolicy: {
+          ...cardA.draftPolicy,
+          exclusiveGroup: 'group_alpha',
+          conflictsWithCardIds: [cardB.id],
+        },
+      };
+      const conflictReport = runPairMatrix({
+        data: { ...DATA, cards: [conflictingA, cardB] },
+        runsPerCell: 2,
+        baseSeed: 20261129,
+        profile: 'tactical',
+      });
+      expect(
+        conflictReport.pairs.length,
+        '[R14-AUD-5] runPairMatrix must skip pairs declared incompatible via conflictsWithCardIds',
+      ).toBe(0);
+
+      // 3) Asymmetric turret eligibility: trifurcate-prism + glass-bounty share ONLY ashlance ->
+      //    synergyLift & tideSynergyLift must compare against each single's ashlance cell, NOT wider turret averages!
+      const asymReport = runPairMatrix({
+        data: { ...DATA, cards: [cardA, cardGlass] },
+        runsPerCell: 4,
+        baseSeed: 20261129,
+        profile: 'tactical',
+      });
+      expect(asymReport.pairs.length).toBe(1);
+      const pairRow = asymReport.pairs[0]!;
+      const singleA = asymReport.singles.find((s) => s.cardIds[0] === cardA.id)!;
+      const singleGlass = asymReport.singles.find((s) => s.cardIds[0] === cardGlass.id)!;
+      const sharedIds = pairRow.byTurret.filter((c) => !c.excluded).map((c) => c.turretId);
+      expect(sharedIds.length).toBeGreaterThan(0);
+      expect(sharedIds.length).toBeLessThan(DATA.turrets.length);
+      const meanOnShared = (row: typeof singleA, field: 'winRate' | 'avgTideReached'): number => {
+        let sum = 0;
+        for (const tid of sharedIds) {
+          sum += row.byTurret.find((c) => c.turretId === tid)![field];
+        }
+        return sum / sharedIds.length;
+      };
+      const expectedWrLift =
+        pairRow.meanWinRate - Math.max(meanOnShared(singleA, 'winRate'), meanOnShared(singleGlass, 'winRate'));
+      const expectedTideLift =
+        pairRow.meanAvgTide -
+        Math.max(meanOnShared(singleA, 'avgTideReached'), meanOnShared(singleGlass, 'avgTideReached'));
+      const naiveTideLift = pairRow.meanAvgTide - Math.max(singleA.meanAvgTide, singleGlass.meanAvgTide);
+      expect(
+        Math.abs(expectedTideLift - naiveTideLift),
+        '[R14-AUD-5] non-vacuous check: shared-turret baseline must actually differ from naive all-turret single mean',
+      ).toBeGreaterThan(1e-6);
+      expect(
+        pairRow.synergyLift,
+        '[R14-AUD-5] synergyLift must compare pair against best single on shared eligible turrets only',
+      ).toBeCloseTo(expectedWrLift, 6);
+      expect(
+        pairRow.tideSynergyLift,
+        '[R14-AUD-5] tideSynergyLift must compare pair against best single on shared eligible turrets only',
+      ).toBeCloseTo(expectedTideLift, 6);
+    });
   });
 });

@@ -249,4 +249,48 @@ describe('simulation determinism and state hashing', () => {
       '[R13-AUD-4] huge finite overlapping circles (1e200 radius, 1e160 offset) must stay finite ~5e-41 instead of Infinity',
     ).toBe(true);
   });
+
+  it('[R14-AUD-2] hashSimState distinguishes NaN / +Infinity / -Infinity from 0 across integer counters & optional guarded fields', () => {
+    const base = createSimState(42, { includeExpansionCards: true });
+    const baseHash = hashSimState(base);
+
+    const nanScrap = structuredClone(base);
+    nanScrap.scrap = Number.NaN;
+    expect(hashSimState(nanScrap), '[R14-AUD-2] scrap=NaN must not collide with scrap=0').not.toBe(baseHash);
+
+    const infScore = structuredClone(base);
+    infScore.score = Number.POSITIVE_INFINITY;
+    expect(hashSimState(infScore), '[R14-AUD-2] score=+Infinity must not collide with score=0').not.toBe(baseHash);
+
+    const negInfScore = structuredClone(base);
+    negInfScore.score = Number.NEGATIVE_INFINITY;
+    expect(hashSimState(negInfScore), '[R14-AUD-2] score=-Infinity must differ from +Infinity and 0').not.toBe(baseHash);
+    expect(hashSimState(negInfScore)).not.toBe(hashSimState(infScore));
+
+    const nanCease = structuredClone(base);
+    nanCease.turret.ceaseFireTicks = Number.NaN;
+    expect(hashSimState(nanCease), '[R14-AUD-2] ceaseFireTicks=NaN must not be omitted').not.toBe(baseHash);
+    const negInfCease = structuredClone(base);
+    negInfCease.turret.ceaseFireTicks = Number.NEGATIVE_INFINITY;
+    expect(hashSimState(negInfCease), '[R14-AUD-2] ceaseFireTicks=-Infinity must not be omitted').not.toBe(baseHash);
+
+    const nanForged = structuredClone(base);
+    nanForged.expansionMods!.aegisForgedInTide = Number.NaN;
+    expect(hashSimState(nanForged), '[R14-AUD-2] aegisForgedInTide=NaN must not be omitted').not.toBe(baseHash);
+    const negInfForged = structuredClone(base);
+    negInfForged.expansionMods!.aegisForgedInTide = Number.NEGATIVE_INFINITY;
+    expect(hashSimState(negInfForged), '[R14-AUD-2] aegisForgedInTide=-Infinity must not be omitted').not.toBe(
+      baseHash,
+    );
+
+    const nanBulkhead = structuredClone(base);
+    const posInfBulkhead = structuredClone(base);
+    const negInfBulkhead = structuredClone(base);
+    nanBulkhead.expansionMods!.bulkheadInvulnTicksLeft = Number.NaN;
+    posInfBulkhead.expansionMods!.bulkheadInvulnTicksLeft = Number.POSITIVE_INFINITY;
+    negInfBulkhead.expansionMods!.bulkheadInvulnTicksLeft = Number.NEGATIVE_INFINITY;
+    expect(hashSimState(nanBulkhead)).not.toBe(hashSimState(posInfBulkhead));
+    expect(hashSimState(posInfBulkhead)).not.toBe(hashSimState(negInfBulkhead));
+    expect(hashSimState(nanBulkhead)).not.toBe(hashSimState(negInfBulkhead));
+  });
 });

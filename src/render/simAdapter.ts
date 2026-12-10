@@ -928,10 +928,11 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
     const teleKind = asher.telegraphKind ?? null;
     const teleTotal = asher.telegraphTotalTicks ?? 0;
     const teleLeft = asher.telegraphTicksLeft ?? 0;
-    const telegraphProgress =
-      teleKind !== null && teleTotal > 0
-        ? Math.max(0, Math.min(1, 1 - teleLeft / teleTotal))
+    const rawTele =
+      teleKind !== null && Number.isFinite(teleTotal) && teleTotal > 0 && Number.isFinite(teleLeft)
+        ? 1 - teleLeft / teleTotal
         : 0;
+    const telegraphProgress = Number.isFinite(rawTele) ? Math.max(0, Math.min(1, rawTele)) : 0;
     const telegraphDamageTaken = asher.telegraphDamageTaken ?? 0;
     const chargeInterruptThresholdRatio = asher.chargeInterruptThresholdRatio ?? 0;
     const chargeInterruptStaggerTicks = asher.chargeInterruptStaggerTicks ?? 0;
@@ -1067,14 +1068,14 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
 
   const bossWarningActive =
     state.phase === 'combat' &&
-    (state.tideState.bossWarningTicksLeft > 0 ||
+    ((Number.isFinite(state.tideState.bossWarningTicksLeft) &&
+      state.tideState.bossWarningTicksLeft > 0) ||
       state.tideState.bossWarningName.length > 0);
-  const bossWarningProgress = bossWarningActive
-    ? Math.max(
-        0,
-        Math.min(1, 1 - state.tideState.bossWarningTicksLeft / BOSS_WARNING_LEAD_TICKS),
-      )
-    : 0;
+  const rawWarn =
+    bossWarningActive && Number.isFinite(state.tideState.bossWarningTicksLeft)
+      ? 1 - state.tideState.bossWarningTicksLeft / BOSS_WARNING_LEAD_TICKS
+      : 0;
+  const bossWarningProgress = Number.isFinite(rawWarn) ? Math.max(0, Math.min(1, rawWarn)) : 0;
   const bossCorridorCenterX = (state.world.roadLeft + state.world.roadRight) * 0.5;
 
   SNAPSHOT_ROAD_SCRATCH.left = state.world.roadLeft;

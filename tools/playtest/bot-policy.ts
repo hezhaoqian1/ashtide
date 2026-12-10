@@ -588,8 +588,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     Number.isFinite(cardConstants.surgeSpeedMult)
       ? Math.min(3, Math.max(0.5, cardConstants.surgeSpeedMult))
       : 1.22;
-  // [R47-A / R49-2] Dynamic SSOT symmetric card conflicts (exclusiveGroup + conflictsWithCardIds),
-  // synced 1:1 with ALL_UPGRADE_CARDS + BATCH3A_EXPANSION_CARDS (45 cards).
+  // [R47-A / R49-2 / R14-AUD-1] Dynamic SSOT symmetric card conflicts (exclusiveGroup + conflictsWithCardIds),
+  // synced 1:1 with ALL_UPGRADE_CARDS + BATCH3A_EXPANSION_CARDS + BATCH3B_EXPANSION_CARDS (50 cards).
   const DEFAULT_CARD_CONFLICTS: Readonly<Record<string, readonly string[]>> = {
     'ballistics-capacitor-strike': [
       'ballistics-cluster-cinderlets',
@@ -621,18 +621,24 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       'chassis-cryo-inversion-core',
       'chassis-overheat-blast',
       'chassis-redline-governor',
+      'chassis-slag-bleed-cooler',
       'survival-emergency-purge-shield',
     ],
     'chassis-gearshift-surge': ['survival-weld-drone-bay'],
     'chassis-overheat-blast': [
       'chassis-cryo-inversion-core',
       'chassis-furnace-overpressure',
+      'chassis-slag-bleed-cooler',
       'survival-emergency-purge-shield',
     ],
     'chassis-redline-governor': [
       'chassis-cold-bore-chamber',
       'chassis-cryo-inversion-core',
       'chassis-furnace-overpressure',
+    ],
+    'chassis-slag-bleed-cooler': [
+      'chassis-furnace-overpressure',
+      'chassis-overheat-blast',
     ],
     'survival-aegis-discharge': [
       'survival-kinetic-bulwark-slam',
@@ -727,7 +733,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     !Array.isArray(cardConstants.cardConflicts)
       ? normalizeCardConflicts(cardConstants.cardConflicts)
       : normalizeCardConflicts(DEFAULT_CARD_CONFLICTS);
-  // [R47-D / R49-2] Dynamic SSOT card -> excludedTurrets map, synced 1:1 with ALL_UPGRADE_CARDS + BATCH3A_EXPANSION_CARDS (45 cards).
+  // [R47-D / R49-2 / R14-AUD-1] Dynamic SSOT card -> excludedTurrets map, synced 1:1 with ALL_UPGRADE_CARDS + BATCH3A_EXPANSION_CARDS + BATCH3B_EXPANSION_CARDS (50 cards).
   const DEFAULT_CARD_EXCLUDED_TURRETS: Readonly<Record<string, readonly TurretId[]>> = {
     'ballistics-capacitor-strike': ['cinderlob', 'mawbore'],
     'ballistics-casing-bypass': ['cinderlob'],
@@ -745,6 +751,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     'ballistics-vacuum-slipstream': ['ashrain', 'cinderlob', 'mawbore', 'ridgebreaker'],
     'chassis-alternating-barrels': ['ashrain', 'ridgebreaker'],
     'chassis-charge-capacitor': ['ashlance', 'cinderlob', 'ridgebreaker', 'tidereel'],
+    'chassis-choke-bore-sabot': ['ashlance', 'cinderlob', 'ridgebreaker', 'tidereel'],
     'chassis-cold-bore-chamber': ['cinderlob'],
     'chassis-furnace-overpressure': ['ashrain', 'cinderlob', 'mawbore', 'tidereel'],
     'chassis-overheat-blast': ['cinderlob', 'mawbore'],
@@ -903,6 +910,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     'ballistics-cluster-cinderlets',
     'survival-trench-baffle',
     'survival-weld-drone-bay',
+    // Batch 3B expansion cards
+    'chassis-slag-bleed-cooler',
+    'chassis-choke-bore-sabot',
+    'ballistics-slag-contagion',
+    'ballistics-shred-resonance',
+    'survival-emergency-bulkhead',
   ];
 
   const KNOWN_TUNING_IDS: readonly string[] = [

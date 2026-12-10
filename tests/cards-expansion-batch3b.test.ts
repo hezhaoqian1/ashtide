@@ -1496,4 +1496,49 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(bladeSim.projectiles[0]!.bladePhase).toBe('return');
     expect(bladeSim.projectiles[0]!.pierceLeft, '[R13-AUD-3] returning_blade return fallback must sanitize NaN spec.pierce to 0').toBe(0);
   });
+
+  it('[R14-AUD-3] prevents offscreen radius=NaN or dead hp=NaN bulwark aura emitters from projecting DR onto live targets', () => {
+    const runShotWithEmitter = (emitterOverrides: Partial<Asher>): number => {
+      const s = makeSim(
+        360801,
+        { damage: 100, projectileSpeed: 2000, spreadRad: 0, heatSpreadRad: 0, critChance: 0, knockback: 0, heatPerShot: 0 },
+        5,
+        5000,
+      );
+      const victim = makeAsher({ id: 8801, x: TURRET_X, y: 650, hp: 500, maxHp: 500, speed: 0, vy: 0, armor: 0, hardness: 0 });
+      const emitter = makeAsher({
+        id: 8802,
+        kind: 'ash-warder',
+        x: TURRET_X + 60,
+        y: 50,
+        radius: 20,
+        hp: 200,
+        maxHp: 200,
+        speed: 0,
+        vy: 0,
+        bulwarkAura: { radius: 800, damageReduction: 0.32 },
+        ...emitterOverrides,
+      });
+      s.ashers = [victim, emitter];
+      s.turret.fireCooldown = 0;
+      for (let t = 0; t < 20; t += 1) {
+        stepSim(s, { aimX: victim.x, aimY: victim.y, holdFire: t === 0, throttleTier: 1 });
+        if (victim.hp < 500) break;
+      }
+      return 500 - victim.hp;
+    };
+
+    // Baseline offscreen control (y=50, r=20 -> 70 <= TOP_ENGAGE_Y=74): zero DR -> full 100 dmg
+    expect(runShotWithEmitter({ y: 50, radius: 20 })).toBeCloseTo(100, 4);
+    // Offscreen emitter with radius=NaN MUST NOT bypass TOP_ENGAGE_Y check to project 32% DR (would deal 68)
+    expect(
+      runShotWithEmitter({ y: 50, radius: Number.NaN }),
+      '[R14-AUD-3] offscreen emitter with radius=NaN must not project bulwark DR',
+    ).toBeCloseTo(100, 4);
+    // Onscreen dead emitter with hp=NaN MUST NOT project 32% DR
+    expect(
+      runShotWithEmitter({ y: 380, radius: 20, hp: Number.NaN }),
+      '[R14-AUD-3] dead emitter with hp=NaN must not project bulwark DR',
+    ).toBeCloseTo(100, 4);
+  });
 });

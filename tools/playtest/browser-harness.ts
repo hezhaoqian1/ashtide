@@ -4,6 +4,7 @@ import {
   ALL_UPGRADE_CARDS,
   BATCH3A_CARD_BY_ID,
   BATCH3A_EXPANSION_CARDS,
+  BATCH3B_EXPANSION_CARDS,
   EXPANSION_CARD_BY_ID,
 } from '../../src/data/cardsExpansion.ts';
 import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
@@ -66,7 +67,11 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   );
   const scorchWakeAffix = ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'];
   const surgeAffix = ASHLING_ELITE_AFFIX_BY_ID.surge;
-  const fullCardCatalog = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS];
+  const fullCardCatalog = [
+    ...ALL_UPGRADE_CARDS,
+    ...BATCH3A_EXPANSION_CARDS,
+    ...BATCH3B_EXPANSION_CARDS,
+  ];
   return {
     adrenalineFireRatePer10PctMissing:
       adr?.kind === 'missing_hp_overdrive' ? adr.fireRatePer10PctMissing : 0.13,

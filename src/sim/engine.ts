@@ -2361,9 +2361,9 @@ function notifyAsherDiedForSplitGrid(
 
 function isPotentialAuraEmitter(asher: Asher): boolean {
   if (
-    asher.hp <= 0 ||
+    !(asher.hp > 0) ||
     (asher.isBoss && isBossEntering(asher)) ||
-    asher.y + asher.radius <= TOP_ENGAGE_Y
+    !(asher.y + asher.radius > TOP_ENGAGE_Y)
   ) {
     return false;
   }
@@ -2502,9 +2502,9 @@ function computeEscortBulwarkReduction(state: SimState, target: Asher): number {
     const other = pool[i]!;
     if (
       other.id === target.id ||
-      other.hp <= 0 ||
+      !(other.hp > 0) ||
       (other.isBoss && isBossEntering(other)) ||
-      other.y + other.radius <= TOP_ENGAGE_Y
+      !(other.y + other.radius > TOP_ENGAGE_Y)
     ) {
       continue;
     }
@@ -3144,7 +3144,7 @@ function flushScorchWakeNearDeathHeat(state: SimState, events: SimEvent[]): void
   }
   let hasDead = false;
   for (let i = 0; i < ashers.length; i += 1) {
-    if (ashers[i]!.hp <= 0) {
+    if (!(ashers[i]!.hp > 0)) {
       hasDead = true;
       break;
     }
