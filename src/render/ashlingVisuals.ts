@@ -6327,9 +6327,9 @@ export function drawCinderBroodDetailOverlay(
     const rupCenterY = cy + r * 0.22;
     const rupTx = 0.6561787266586369; // 0.40 / hypot(0.40, 0.46)
     const rupTy = 0.7546055356574325; // 0.46 / hypot(0.40, 0.46)
-    const rupFgW = r * 0.115;
-    const rupBackW = r * 0.255;
-    const rupCapPad = r * 0.075;
+    const rupFgW = Math.max(1.4, r * 0.115);
+    const rupBackW = Math.max(rupFgW + 1.4, r * 0.255);
+    const rupCapPad = Math.max(0.6, r * 0.075);
 
     let ruptureBackStyled = false;
     if (

@@ -129,6 +129,7 @@ import {
   CINDER_BROOD_POD_BROKEN_STEADY_HEX,
   CINDER_BROOD_POD_CORE_FLASH_HEX,
   CINDER_BROOD_POD_CORE_STEADY_HEX,
+  CINDER_BROOD_PULSE_HZ,
   CINDER_BROOD_RIM_FLASH_HEX,
   CINDER_BROOD_RIM_STEADY_HEX,
   CINDER_BROOD_SHIELD_BACK_HEX,
@@ -31771,6 +31772,11 @@ export class AshtideScene extends Phaser.Scene {
               bodyClip,
             );
           } else {
+            const broodImminentRupture =
+              Number.isFinite(asher.maxHp) &&
+              asher.maxHp > 0 &&
+              Number.isFinite(asher.hp) &&
+              asher.hp / asher.maxHp <= 0.45;
             const podOuterColor =
               asherFlashIntensity > 0
                 ? lerpColor(
@@ -31780,44 +31786,191 @@ export class AshtideScene extends Phaser.Scene {
                   )
                 : CINDER_BROOD_POD_BROKEN_STEADY_HEX;
             const podOuterAlpha = clamp(0.9 + 0.09 * asherFlashIntensity, 0.9, 0.99);
-            const podCoreColor =
-              asherFlashIntensity > 0
-                ? lerpColor(
-                    CINDER_BROOD_POD_CORE_STEADY_HEX,
-                    CINDER_BROOD_POD_CORE_FLASH_HEX,
-                    asherFlashIntensity,
-                  )
-                : CINDER_BROOD_POD_CORE_STEADY_HEX;
-            const podCoreAlpha = clamp(0.92 + 0.08 * asherFlashIntensity, 0.92, 1);
             const podCy = cy - r * 0.14;
             const outerR = Math.max(3.6, r * 0.34);
-            const innerR = outerR * 0.56;
-            g.fillStyle(podOuterColor, podOuterAlpha);
-            fillQuadFast(
-              g,
-              cx,
-              podCy - outerR,
-              cx + outerR,
-              podCy,
-              cx,
-              podCy + outerR,
-              cx - outerR,
-              podCy,
-              bodyClip,
-            );
-            g.fillStyle(podCoreColor, podCoreAlpha);
-            fillQuadFast(
-              g,
-              cx,
-              podCy - innerR,
-              cx + innerR,
-              podCy,
-              cx,
-              podCy + innerR,
-              cx - innerR,
-              podCy,
-              bodyClip,
-            );
+            if (broodImminentRupture) {
+              // [Commit 35AS / 41d8bbd0 #2] Broken-shield low-HP (<= 45%) imminent-rupture swarm_lod parity:
+              // Strict 2-Pass (Pass-1 0x0d1015@0.86 pod+V-fissure backing strictly before Pass-2 pod+molten-gold core/fissures),
+              // 20-step macro-quantized Flash monotonicity, reducedMotion/Flash-OFF 0 Hz steady freeze, zero strokePath, zero GC.
+              const qBroodLodFlash = quantizeAshWarderFlash(asherFlashIntensity);
+              const broodLodPulse =
+                asherFlashIntensity > 0 && !this.isReducedMotionActive()
+                  ? 0.5 +
+                    0.5 *
+                      Math.sin(
+                        (Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0) *
+                          0.001 *
+                          Math.PI *
+                          2 *
+                          CINDER_BROOD_PULSE_HZ,
+                      )
+                  : 0;
+              const rupOuterOffX = r * 0.4;
+              const rupOuterY = cy - r * 0.24;
+              const rupCenterY = cy + r * 0.22;
+              const backOuterR = outerR + 1.6;
+              const backW = Math.max(2.8, r * 0.255);
+              const fgW = Math.max(1.4, r * 0.115);
+              const rupReachX = Math.max(backOuterR, rupOuterOffX + backW * 0.5);
+              const rupMinY = Math.min(podCy - backOuterR, rupOuterY - backW * 0.5);
+              const rupMaxY = Math.max(podCy + backOuterR, rupCenterY + backW * 0.5);
+              if (
+                cx + rupReachX > bodyClip.minX &&
+                cx - rupReachX < bodyClip.maxX &&
+                rupMaxY > bodyClip.minY &&
+                rupMinY < bodyClip.maxY
+              ) {
+                // Pass 1: flash-invariant 0x0d1015 @ 0.86 dark backing (single fillStyle)
+                g.fillStyle(0x0d1015, 0.86);
+                fillQuadFast(
+                  g,
+                  cx,
+                  podCy - backOuterR,
+                  cx + backOuterR,
+                  podCy,
+                  cx,
+                  podCy + backOuterR,
+                  cx - backOuterR,
+                  podCy,
+                  bodyClip,
+                );
+                fillThickLineFast(
+                  g,
+                  cx - rupOuterOffX,
+                  rupOuterY,
+                  cx,
+                  rupCenterY,
+                  backW,
+                  0x0d1015,
+                  0.86,
+                  bodyClip,
+                  true,
+                );
+                fillThickLineFast(
+                  g,
+                  cx + rupOuterOffX,
+                  rupOuterY,
+                  cx,
+                  rupCenterY,
+                  backW,
+                  0x0d1015,
+                  0.86,
+                  bodyClip,
+                  true,
+                );
+
+                // Pass 2: all bright foregrounds strictly AFTER Pass 1
+                if (
+                  cx + outerR > bodyClip.minX &&
+                  cx - outerR < bodyClip.maxX &&
+                  podCy + outerR > bodyClip.minY &&
+                  podCy - outerR < bodyClip.maxY
+                ) {
+                  g.fillStyle(podOuterColor, podOuterAlpha);
+                  fillQuadFast(
+                    g,
+                    cx,
+                    podCy - outerR,
+                    cx + outerR,
+                    podCy,
+                    cx,
+                    podCy + outerR,
+                    cx - outerR,
+                    podCy,
+                    bodyClip,
+                  );
+                }
+
+                const innerR = outerR * (0.72 + 0.06 * broodLodPulse);
+                const fgReachX = Math.max(innerR, rupOuterOffX + fgW * 0.5);
+                const fgMinY = Math.min(podCy - innerR, rupOuterY - fgW * 0.5);
+                const fgMaxY = Math.max(podCy + innerR, rupCenterY + fgW * 0.5);
+                if (
+                  cx + fgReachX > bodyClip.minX &&
+                  cx - fgReachX < bodyClip.maxX &&
+                  fgMaxY > bodyClip.minY &&
+                  fgMinY < bodyClip.maxY
+                ) {
+                  const ruptureMoltenColor =
+                    qBroodLodFlash > 0 ? lerpColor(0xf59e0b, 0xfef08a, qBroodLodFlash) : 0xf59e0b;
+                  const ruptureMoltenAlpha = clamp(0.92 + 0.08 * qBroodLodFlash, 0.92, 1);
+                  g.fillStyle(ruptureMoltenColor, ruptureMoltenAlpha);
+                  fillQuadFast(
+                    g,
+                    cx,
+                    podCy - innerR,
+                    cx + innerR,
+                    podCy,
+                    cx,
+                    podCy + innerR,
+                    cx - innerR,
+                    podCy,
+                    bodyClip,
+                  );
+                  fillThickLineFast(
+                    g,
+                    cx - rupOuterOffX,
+                    rupOuterY,
+                    cx,
+                    rupCenterY,
+                    fgW,
+                    ruptureMoltenColor,
+                    ruptureMoltenAlpha,
+                    bodyClip,
+                    true,
+                  );
+                  fillThickLineFast(
+                    g,
+                    cx + rupOuterOffX,
+                    rupOuterY,
+                    cx,
+                    rupCenterY,
+                    fgW,
+                    ruptureMoltenColor,
+                    ruptureMoltenAlpha,
+                    bodyClip,
+                    true,
+                  );
+                }
+              }
+            } else {
+              const podCoreColor =
+                asherFlashIntensity > 0
+                  ? lerpColor(
+                      CINDER_BROOD_POD_CORE_STEADY_HEX,
+                      CINDER_BROOD_POD_CORE_FLASH_HEX,
+                      asherFlashIntensity,
+                    )
+                  : CINDER_BROOD_POD_CORE_STEADY_HEX;
+              const podCoreAlpha = clamp(0.92 + 0.08 * asherFlashIntensity, 0.92, 1);
+              const innerR = outerR * 0.56;
+              g.fillStyle(podOuterColor, podOuterAlpha);
+              fillQuadFast(
+                g,
+                cx,
+                podCy - outerR,
+                cx + outerR,
+                podCy,
+                cx,
+                podCy + outerR,
+                cx - outerR,
+                podCy,
+                bodyClip,
+              );
+              g.fillStyle(podCoreColor, podCoreAlpha);
+              fillQuadFast(
+                g,
+                cx,
+                podCy - innerR,
+                cx + innerR,
+                podCy,
+                cx,
+                podCy + innerR,
+                cx - innerR,
+                podCy,
+                bodyClip,
+              );
+            }
           }
         } else if (isScorchHexerLod) {
           const hexerChargeLod = computeScorchHexerChargeRatio(
