@@ -176,7 +176,13 @@ import {
   drawScorchHexerThermalSightline,
   drawScorchWakeNearDeathCorePulse,
 } from '../src/render/ashlingVisuals.ts';
-import { SPLIT_POD_LIFE_MS } from '../src/render/hordeSpecialFx.ts';
+import {
+  BULWARK_AURA_PULSE_HZ,
+  SPLIT_POD_LIFE_MS,
+  VOLATILE_CORE_PULSE_HZ,
+  type BulwarkAuraTone,
+  type VolatileCoreTone,
+} from '../src/render/hordeSpecialFx.ts';
 import {
   ARMORED_ASHER_SPEC,
   DEFAULT_TURRET_SPEC,
@@ -68355,6 +68361,412 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           maxBackIdx,
           `aura collapse flash=${flashIntensity}: ALL Pass-0 0x0d1015 dark backings must precede ALL foregrounds (incl. lower-index throttled slot 0)`,
         ).toBeLessThan(minFgIdx);
+      }
+    });
+  });
+
+  describe('90. Commit 35AL-Audit13StrideAndA11y — Close ed7431e1 #2 (full-detail stride freeze under reducedMotion / vy===0 / stun) & #1 remaining 2 sites (Bulwark & generic Volatile reducedMotion freeze)', () => {
+    it('90.1 [ed7431e1 #2 · P1] drawAsher full-detail stride freezes to 0 under reducedMotion (accessibility & prefersReducedMotion), stationary non-Boss vy===0 (incl. #8 scorch-hexer sightline alignment), and stunned stunTicksLeft>0 (#44), while preserving live sway when moving', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & { prefersReducedMotion: boolean };
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.sim.tide = 14;
+        s.sim.tideState.pendingSpawns = [];
+
+        const snapWorld = () => ({
+          triangles: s.worldGfx.triangles.map((t) => ({
+            x0: Number(t.x0.toFixed(6)),
+            y0: Number(t.y0.toFixed(6)),
+            x1: Number(t.x1.toFixed(6)),
+            y1: Number(t.y1.toFixed(6)),
+            x2: Number(t.x2.toFixed(6)),
+            y2: Number(t.y2.toFixed(6)),
+            color: t.color,
+            alpha: Number(t.alpha.toFixed(6)),
+          })),
+          rects: s.worldGfx.rects.map((rc) => ({
+            x: Number(rc.x.toFixed(6)),
+            y: Number(rc.y.toFixed(6)),
+            w: Number(rc.w.toFixed(6)),
+            h: Number(rc.h.toFixed(6)),
+            color: rc.color,
+            alpha: Number(rc.alpha.toFixed(6)),
+          })),
+        });
+
+        const getHullBoundsMidX = () => {
+          let minX = Number.POSITIVE_INFINITY;
+          let maxX = Number.NEGATIVE_INFINITY;
+          for (const t of s.worldGfx.triangles) {
+            minX = Math.min(minX, t.x0, t.x1, t.x2);
+            maxX = Math.max(maxX, t.x0, t.x1, t.x2);
+          }
+          expect(Number.isFinite(minX) && Number.isFinite(maxX)).toBe(true);
+          return (minX + maxX) * 0.5;
+        };
+
+        // Pick timestamps where sin(t * 0.011 + id * 1.7) hits exact +1 and -1 (stride = +1.8 vs -1.8, cx shift = ±0.684px)
+        const strideExtremaMs = (id: number): readonly [number, number, number] => {
+          const period = (Math.PI * 2) / 0.011;
+          const phaseOffset = (id * 1.7) % (Math.PI * 2);
+          const k = Math.ceil((1000 * 0.011 + phaseOffset) / (Math.PI * 2));
+          const tPos = (k * Math.PI * 2 + Math.PI * 0.5 - id * 1.7) / 0.011;
+          const tNeg = tPos + period * 0.5;
+          const tZero = tPos - period * 0.25;
+          return [tPos, tNeg, tZero];
+        };
+
+        const renderUnit = (
+          unit: Asher,
+          timeMs: number,
+          accRm: boolean,
+          prefRm: boolean,
+          flashOn = false,
+        ) => {
+          s.accessibility = {
+            ...s.accessibility,
+            flashEnabled: flashOn,
+            flashIntensity: flashOn ? 1.0 : 0,
+            reducedMotion: accRm,
+          } as SceneProbe['accessibility'];
+          s.prefersReducedMotion = prefRm;
+          s.visualTimeMs = timeMs;
+          s.sim.ashers = [unit];
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, unit, unit.x, unit.y, 1, 'elite');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          return { snap: snapWorld(), midX: getHullBoundsMidX() };
+        };
+
+        // 1. reducedMotion=true (via accessibility.reducedMotion OR prefersReducedMotion) freezes stride to 0
+        //    across ALL 6 expansion ashers & elite variants even while moving (vy > 0) and Flash-ON (100%)
+        const all6Kinds = [
+          'slag-aegis',
+          'scorch-hexer',
+          'ash-warder',
+          'flare-skitter',
+          'cinder-brood',
+          'kiln-ram',
+        ] as const;
+        for (let idx = 0; idx < all6Kinds.length; idx += 1) {
+          const kind = all6Kinds[idx]!;
+          const unit = spawnAsherFromSpec(s.sim, makeDataAsherSpec(kind, getTideHpScale(14)), 270, [], 420);
+          unit.id = 90101 + idx;
+          unit.vy = 36;
+          unit.stunTicksLeft = 0;
+          if (idx === 1) unit.eliteAffix = 'bastion';
+          if (idx === 5) unit.eliteAffix = 'scorch-wake';
+          const [tPos, tNeg, tZero] = strideExtremaMs(unit.id);
+
+          for (const [accRm, prefRm, rmLabel] of [
+            [true, false, 'accessibility.reducedMotion'],
+            [false, true, 'prefersReducedMotion'],
+          ] as const) {
+            const atPos = renderUnit(unit, tPos, accRm, prefRm, true);
+            const atNeg = renderUnit(unit, tNeg, accRm, prefRm, true);
+            const atZero = renderUnit(unit, tZero, accRm, prefRm, true);
+            expect(atPos.snap.triangles.length, `${kind} emits geometry`).toBeGreaterThan(10);
+            expect(
+              atPos.snap,
+              `${kind} (${rmLabel}) stride must freeze bit-identically between tPos and tNeg`,
+            ).toEqual(atNeg.snap);
+            expect(
+              atPos.snap,
+              `${kind} (${rmLabel}) stride must equal stride===0 reference at tZero`,
+            ).toEqual(atZero.snap);
+            expect(
+              Math.abs(atPos.midX - 270),
+              `${kind} (${rmLabel}) hull midpoint must stay centered at renderX=270`,
+            ).toBeLessThan(1e-5);
+          }
+        }
+
+        // 2. Stationary #8 scorch-hexer (vy===0, charging at stopRange, reducedMotion=false):
+        //    stride === 0 eliminates ±0.684px lateral drift against ground thermal sightline anchored at x=270
+        const chargingHexer = spawnAsherFromSpec(
+          s.sim,
+          makeDataAsherSpec('scorch-hexer', getTideHpScale(14)),
+          270,
+          [],
+          420,
+        );
+        chargingHexer.id = 90120;
+        chargingHexer.vy = 0;
+        chargingHexer.stunTicksLeft = 0;
+        chargingHexer.rangedCooldownTicks = 12;
+        const [hexPos, hexNeg, hexZero] = strideExtremaMs(chargingHexer.id);
+        const hexAtPos = renderUnit(chargingHexer, hexPos, false, false, false);
+        const hexAtNeg = renderUnit(chargingHexer, hexNeg, false, false, false);
+        const hexAtZero = renderUnit(chargingHexer, hexZero, false, false, false);
+        expect(
+          hexAtPos.snap,
+          'stationary #8 scorch-hexer (vy===0) must freeze stride bit-identically across timestamps',
+        ).toEqual(hexAtNeg.snap);
+        expect(
+          hexAtPos.snap,
+          'stationary #8 scorch-hexer (vy===0) must match stride===0 geometry',
+        ).toEqual(hexAtZero.snap);
+        expect(
+          Math.abs(hexAtPos.midX - 270),
+          'stationary #8 scorch-hexer must align centered on renderX=270 (matching ground sightline)',
+        ).toBeLessThan(1e-5);
+
+        // Also check Flash-ON (100%) horizontal alignment on stationary #8 scorch-hexer
+        const hexFlashPos = renderUnit(chargingHexer, hexPos, false, false, true);
+        const hexFlashNeg = renderUnit(chargingHexer, hexNeg, false, false, true);
+        expect(Math.abs(hexFlashPos.midX - 270)).toBeLessThan(1e-5);
+        expect(Math.abs(hexFlashNeg.midX - 270)).toBeLessThan(1e-5);
+
+        // 3. Stunned non-Boss (#44 stunTicksLeft > 0, reducedMotion=false):
+        //    stride === 0 even if fixture has non-zero vy
+        const stunnedRam = spawnAsherFromSpec(
+          s.sim,
+          makeDataAsherSpec('kiln-ram', getTideHpScale(14)),
+          270,
+          [],
+          420,
+        );
+        stunnedRam.id = 90130;
+        stunnedRam.vy = 42;
+        stunnedRam.stunTicksLeft = 18;
+        const [ramPos, ramNeg, ramZero] = strideExtremaMs(stunnedRam.id);
+        const stunnedAtPos = renderUnit(stunnedRam, ramPos, false, false, false);
+        const stunnedAtNeg = renderUnit(stunnedRam, ramNeg, false, false, false);
+        const stunnedAtZero = renderUnit(stunnedRam, ramZero, false, false, false);
+        expect(
+          stunnedAtPos.snap,
+          'stunned non-Boss (stunTicksLeft>0) must freeze stride bit-identically across timestamps',
+        ).toEqual(stunnedAtNeg.snap);
+        expect(stunnedAtPos.snap).toEqual(stunnedAtZero.snap);
+        expect(Math.abs(stunnedAtPos.midX - 270)).toBeLessThan(1e-5);
+
+        // 4. Moving non-Boss (vy > 0, stunTicksLeft === 0, reducedMotion=false) preserves live 1.75Hz stride sway (±0.684px)
+        stunnedRam.stunTicksLeft = 0;
+        const movingAtPos = renderUnit(stunnedRam, ramPos, false, false, false);
+        const movingAtNeg = renderUnit(stunnedRam, ramNeg, false, false, false);
+        expect(
+          movingAtPos.snap,
+          'moving non-Boss (vy>0, unstunned, reducedMotion=false) must keep live stride sway',
+        ).not.toEqual(movingAtNeg.snap);
+        expect(movingAtPos.midX - 270).toBeCloseTo(1.8 * 0.38, 3);
+        expect(movingAtNeg.midX - 270).toBeCloseTo(-1.8 * 0.38, 3);
+
+        // Moving #8 scorch-hexer (vy > 0) also keeps live stride sway when reducedMotion=false
+        chargingHexer.vy = 28;
+        const hexMovingPos = renderUnit(chargingHexer, hexPos, false, false, false);
+        const hexMovingNeg = renderUnit(chargingHexer, hexNeg, false, false, false);
+        expect(hexMovingPos.snap).not.toEqual(hexMovingNeg.snap);
+        expect(hexMovingPos.midX - 270).toBeCloseTo(1.8 * 0.38, 3);
+        expect(hexMovingNeg.midX - 270).toBeCloseTo(-1.8 * 0.38, 3);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('90.2 [ed7431e1 #1 · P1] AshtideScene freezes fillBulwarkAuraVisualTone (Boss escort crowns in full-detail & swarm_lod) and full-detail generic fillVolatileCoreVisualTone under reducedMotion while preserving live pulse when reducedMotion=false', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        prefersReducedMotion: boolean;
+        bulwarkToneScratch: BulwarkAuraTone;
+        volatileToneScratch: VolatileCoreTone;
+      };
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.sim.tide = 15;
+        s.sim.tideState.pendingSpawns = [];
+
+        const snapTris = () =>
+          s.worldGfx.triangles.map((t) => ({
+            x0: Number(t.x0.toFixed(6)),
+            y0: Number(t.y0.toFixed(6)),
+            x1: Number(t.x1.toFixed(6)),
+            y1: Number(t.y1.toFixed(6)),
+            x2: Number(t.x2.toFixed(6)),
+            y2: Number(t.y2.toFixed(6)),
+            color: t.color,
+            alpha: Number(t.alpha.toFixed(6)),
+          }));
+
+        // A. fillBulwarkAuraVisualTone (AshtideScene.ts:26461) — Boss escort_bulwark crown in full-detail & swarm_lod
+        const boss: Asher = {
+          id: 90201,
+          kind: 'tidebringer-ironspine',
+          tidebringerId: 'tidebringer-ironspine',
+          name: '铁脊潮主',
+          archetype: 'warden',
+          x: 270,
+          y: 340,
+          vx: 0,
+          vy: 18,
+          radius: 26,
+          hp: 4000,
+          maxHp: 4000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0.7,
+          speed: 18,
+          contactDamage: 20,
+          reward: 100,
+          isBoss: true,
+          formIndex: 1,
+          hitFlashMs: 0,
+          escortAuraRadius: 150,
+          entranceComplete: true,
+        };
+        const escortedMember = spawnAsherFromSpec(
+          s.sim,
+          makeDataAsherSpec('ash-dragger', getTideHpScale(15)),
+          270,
+          [],
+          410,
+        );
+        escortedMember.id = 90202;
+        escortedMember.vy = 0;
+
+        const bPeak = 1000 / (4 * BULWARK_AURA_PULSE_HZ);
+        const bTrough = (3 * 1000) / (4 * BULWARK_AURA_PULSE_HZ);
+        const bTimestamps = [bTrough, 0, bPeak, 1234.5] as const;
+
+        const runBulwarkPass = (
+          timeMs: number,
+          accRm: boolean,
+          prefRm: boolean,
+          lod: 'standard' | 'swarm_lod',
+        ) => {
+          s.accessibility = {
+            ...s.accessibility,
+            flashEnabled: true,
+            flashIntensity: 1.0,
+            reducedMotion: accRm,
+          } as SceneProbe['accessibility'];
+          s.prefersReducedMotion = prefRm;
+          s.visualTimeMs = timeMs;
+          s.sim.ashers = [boss, escortedMember];
+          s.worldGfx.clear();
+          s.renderWorld(1);
+          const toneSnap = { ...s.bulwarkToneScratch };
+          s.worldGfx.clear();
+          s.drawAsher(
+            s.worldGfx,
+            escortedMember,
+            escortedMember.x,
+            escortedMember.y,
+            lod === 'swarm_lod' ? 120 : 2,
+            lod,
+          );
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          return { toneSnap, tris: snapTris() };
+        };
+
+        for (const lod of ['standard', 'swarm_lod'] as const) {
+          for (const [accRm, prefRm, rmLabel] of [
+            [true, false, 'accessibility.reducedMotion'],
+            [false, true, 'prefersReducedMotion'],
+          ] as const) {
+            const ref = runBulwarkPass(bTimestamps[0], accRm, prefRm, lod);
+            const crownColorTris = ref.tris.filter((t) => t.color === ref.toneSnap.memberRimColor);
+            expect(crownColorTris.length, `${lod} Boss escort crown must render`).toBeGreaterThan(0);
+            expect(ref.toneSnap.memberRimAlpha).toBeCloseTo(0.87, 6);
+            for (const tMs of bTimestamps.slice(1)) {
+              const cur = runBulwarkPass(tMs, accRm, prefRm, lod);
+              expect(
+                cur.toneSnap,
+                `bulwarkToneScratch (${lod}, ${rmLabel}, t=${tMs}) must freeze bit-identically`,
+              ).toEqual(ref.toneSnap);
+              expect(
+                cur.tris,
+                `Boss escort crown tris (${lod}, ${rmLabel}, t=${tMs}) must freeze bit-identically`,
+              ).toEqual(ref.tris);
+            }
+          }
+
+          // Live (reducedMotion=false): 1.35Hz pulse remains active in both tone scratch and rendered crown
+          const livePeak = runBulwarkPass(bPeak, false, false, lod);
+          const liveTrough = runBulwarkPass(bTrough, false, false, lod);
+          expect(livePeak.toneSnap.memberRimAlpha).toBeCloseTo(0.9, 6);
+          expect(liveTrough.toneSnap.memberRimAlpha).toBeCloseTo(0.84, 6);
+          expect(livePeak.toneSnap).not.toEqual(liveTrough.toneSnap);
+          expect(
+            livePeak.tris,
+            `live Boss escort crown (${lod}) must preserve 1.35Hz pulse when reducedMotion=false`,
+          ).not.toEqual(liveTrough.tris);
+        }
+
+        // B. fillVolatileCoreVisualTone (AshtideScene.ts:34732) — full-detail generic volatile non-Boss (!flare-skitter)
+        const genericVolatile = spawnAsherFromSpec(
+          s.sim,
+          makeDataAsherSpec('cinder-dart', getTideHpScale(15)),
+          270,
+          [],
+          400,
+        );
+        genericVolatile.id = 90210;
+        genericVolatile.selfDestructOnAttack = true;
+        genericVolatile.vy = 0;
+
+        const vPeak = 1000 / (4 * VOLATILE_CORE_PULSE_HZ);
+        const vTrough = (3 * 1000) / (4 * VOLATILE_CORE_PULSE_HZ);
+        const vTimestamps = [vTrough, 0, vPeak, 987.65] as const;
+
+        const runVolatileDraw = (timeMs: number, accRm: boolean, prefRm: boolean) => {
+          s.accessibility = {
+            ...s.accessibility,
+            flashEnabled: true,
+            flashIntensity: 1.0,
+            reducedMotion: accRm,
+          } as SceneProbe['accessibility'];
+          s.prefersReducedMotion = prefRm;
+          s.visualTimeMs = timeMs;
+          s.sim.ashers = [genericVolatile];
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, genericVolatile, genericVolatile.x, genericVolatile.y, 1, 'standard');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          return { toneSnap: { ...s.volatileToneScratch }, tris: snapTris() };
+        };
+
+        for (const [accRm, prefRm, rmLabel] of [
+          [true, false, 'accessibility.reducedMotion'],
+          [false, true, 'prefersReducedMotion'],
+        ] as const) {
+          const ref = runVolatileDraw(vTimestamps[0], accRm, prefRm);
+          expect(ref.toneSnap.pulseScale).toBeCloseTo(1.11, 6);
+          expect(ref.toneSnap.outerAlpha).toBeCloseTo(0.915, 6);
+          expect(ref.toneSnap.coreAlpha).toBeCloseTo(0.515, 6);
+          for (const tMs of vTimestamps.slice(1)) {
+            const cur = runVolatileDraw(tMs, accRm, prefRm);
+            expect(
+              cur.toneSnap,
+              `volatileToneScratch (${rmLabel}, t=${tMs}) must freeze bit-identically`,
+            ).toEqual(ref.toneSnap);
+            expect(
+              cur.tris,
+              `generic volatile full-detail tris (${rmLabel}, t=${tMs}) must freeze bit-identically`,
+            ).toEqual(ref.tris);
+          }
+        }
+
+        // Live (reducedMotion=false): 1.8Hz volatile core pulse remains active
+        const vLivePeak = runVolatileDraw(vPeak, false, false);
+        const vLiveTrough = runVolatileDraw(vTrough, false, false);
+        expect(vLivePeak.toneSnap.pulseScale).toBeCloseTo(1.18, 6);
+        expect(vLiveTrough.toneSnap.pulseScale).toBeCloseTo(1.04, 6);
+        expect(vLivePeak.toneSnap).not.toEqual(vLiveTrough.toneSnap);
+        expect(
+          vLivePeak.tris,
+          'live generic volatile core must preserve 1.8Hz pulse when reducedMotion=false',
+        ).not.toEqual(vLiveTrough.tris);
+      } finally {
+        s.events.emit('shutdown');
       }
     });
   });
