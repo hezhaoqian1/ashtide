@@ -7928,6 +7928,7 @@ export function stepAsherScorchBurnsExpansion(
   }
   if (state.phase !== 'combat' || state.ashers.length === 0 || state.expansionMods?.hasSlagContagion !== true) return;
   scorchBurnTargetsScratch.length = 0; let anyKilled = false;
+  const snareDirectDamageMult = sanitizeFinite(state.cardMods.snareDirectDamageMult, 1, 0, 100);
   try {
     for (let i = 0; i < state.ashers.length; i += 1) {
       const a = state.ashers[i]!;
@@ -7940,7 +7941,7 @@ export function stepAsherScorchBurnsExpansion(
       const dps = sanitizeFinite(a.scorchBurnDps ?? 0, 0, 0, 1_000_000);
       const inZone = queryBestActiveBurnZoneAtAsher(state, a);
       const effectiveDps = Math.max(0, dps - (inZone ? burnZoneQueryDpsScratch : 0));
-      if (effectiveDps > 0) invokeExpansionApplyDamage(callbacks, state, a, effectiveDps * FIXED_DT, clamp(sanitizeFinite(a.scorchBurnArmorShred ?? 0.35, 0.35, 0, 1), 0, 1), a.x, a.y, -Math.PI / 2, 'slag_contagion', events, 2, undefined, true);
+      if (effectiveDps > 0 && snareDirectDamageMult > 0) invokeExpansionApplyDamage(callbacks, state, a, effectiveDps * FIXED_DT * snareDirectDamageMult, clamp(sanitizeFinite(a.scorchBurnArmorShred ?? 0.35, 0.35, 0, 1), 0, 1), a.x, a.y, -Math.PI / 2, 'slag_contagion', events, 2, undefined, true);
       if (a.hp <= 0) { anyKilled = true; callbacks.markAsherKilled?.(); }
       else if (deferDecay) {
         deferredScorchDecayAshersScratch.push(a);

@@ -37242,16 +37242,29 @@ export class AshtideScene extends Phaser.Scene {
         expansionHeatMult *= shackleHeatMult;
       }
     }
+    const activeLaw = getActiveTidebringerRuleOverride(this.sim);
+    const lawHeatPerShotMult =
+      activeLaw?.kind === 'redline_brinkmanship' && Number.isFinite(activeLaw.heatPerShotMultiplier)
+        ? clamp(activeLaw.heatPerShotMultiplier, 1, 2.5)
+        : 1;
+    const lawCoolMult =
+      activeLaw?.kind === 'thermal_suppression' && Number.isFinite(activeLaw.coolRateMultiplier)
+        ? clamp(activeLaw.coolRateMultiplier, 0.05, 1)
+        : 1;
     const effectiveHeatPerShot = clamp(
       baseHeatPerShot *
         tierSpec.heatPerShotMult *
         (1 + missingTenPct * missingHeatBonus) *
-        expansionHeatMult,
+        expansionHeatMult *
+        lawHeatPerShotMult,
       0,
       1_000_000,
     );
     const expansionCoolMult = computeExpansionPassiveCoolMult(this.sim);
-    return effectiveFireRate * effectiveHeatPerShot - baseCoolRate * tuningCoolMult * expansionCoolMult;
+    return (
+      effectiveFireRate * effectiveHeatPerShot -
+      baseCoolRate * tuningCoolMult * lawCoolMult * expansionCoolMult
+    );
   }
 
   private sampleReticleThermalMetrics(): {

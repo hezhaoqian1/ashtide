@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
 import {
   ALL_CARD_BY_ID,
+  ALL_UPGRADE_CARDS,
+  BATCH3A_EXPANSION_CARDS,
   BATCH3B_CARD_BY_ID,
   BATCH3B_EXPANSION_CARDS,
   EXPANSION_CARD_BY_ID,
@@ -27,6 +29,7 @@ import {
   createSimState,
   hashSimState,
   recordOfferedRuleCards,
+  resolveRegisteredCardPool,
   rollUpgradeChoices,
   stepSim,
   turretDefToCreateSimOptions,
@@ -899,5 +902,71 @@ describe('Core Sim Draft Engine v2 wiring (src/sim/upgrades.ts -> src/data/draft
         hasBurnSource: false,
       }),
     ).toBe(false);
+  });
+
+  it('13. [R10-AUD-1] preserves Batch 3A/3B 50-card pool across structuredClone, enforces reverse conflicts on subset/default pools, and classifies Batch 3A/3B as expansion cards for dry-streak pity', () => {
+    const full50: readonly AnyUpgradeCardDef[] = [
+      ...ALL_UPGRADE_CARDS,
+      ...BATCH3A_EXPANSION_CARDS,
+      ...BATCH3B_EXPANSION_CARDS,
+    ];
+    expect(full50.length).toBe(50);
+
+    // 1) Post-structuredClone pool reconstruction must keep all 50 cards (not truncate to 40)
+    const s50 = createTurretSim(5301, 'ridgebreaker', { tide: 5, upgradeCards: full50 });
+    const cloned50 = structuredClone(s50);
+    expect(
+      resolveRegisteredCardPool(cloned50).length,
+      '[R10-AUD-1] structuredClone of 50-card sim must reconstruct all 50 cards including Batch 3A/3B',
+    ).toBe(50);
+    expect(
+      applyUpgradeCard(cloned50, 'chassis-cryo-inversion-core'),
+      '[R10-AUD-1] cloned 50-card sim must still apply Batch 3A card from reconstructed pool',
+    ).toBe(true);
+
+    // 2) Reverse bidirectional conflict enforcement when owning Batch 3A/3B cards against base UPGRADE_CARDS pool
+    const cryoSim = createTurretSim(5302, 'ridgebreaker', { tide: 5, upgradeCards: UPGRADE_CARDS });
+    expect(applyUpgradeCard(cryoSim, 'chassis-cryo-inversion-core', BATCH3A_EXPANSION_CARDS)).toBe(true);
+    expect(
+      applyUpgradeCard(cryoSim, 'chassis-overheat-blast', UPGRADE_CARDS),
+      '[R10-AUD-1] owning #26 chassis-cryo-inversion-core must block conflicting base #04 chassis-overheat-blast even against UPGRADE_CARDS',
+    ).toBe(false);
+
+    const droneSim = createTurretSim(5303, 'ridgebreaker', { tide: 5, upgradeCards: UPGRADE_CARDS });
+    expect(applyUpgradeCard(droneSim, 'survival-weld-drone-bay', BATCH3A_EXPANSION_CARDS)).toBe(true);
+    expect(
+      applyUpgradeCard(droneSim, 'tide-split-harvest', UPGRADE_CARDS),
+      '[R10-AUD-1] owning #59 survival-weld-drone-bay must block conflicting base #19 tide-split-harvest even against UPGRADE_CARDS',
+    ).toBe(false);
+
+    const bleedSim = createTurretSim(5304, 'ridgebreaker', { tide: 5, upgradeCards: UPGRADE_CARDS });
+    expect(applyUpgradeCard(bleedSim, 'chassis-slag-bleed-cooler', BATCH3B_EXPANSION_CARDS)).toBe(true);
+    expect(
+      applyUpgradeCard(bleedSim, 'chassis-overheat-blast', UPGRADE_CARDS),
+      '[R10-AUD-1] owning #25 chassis-slag-bleed-cooler must block conflicting base #04 chassis-overheat-blast even against UPGRADE_CARDS',
+    ).toBe(false);
+
+    // 3) Batch 3A/3B cards must count as expansion cards for poolCardIds persistence & dry-streak pity
+    const basePlus3B: readonly AnyUpgradeCardDef[] = [...UPGRADE_CARDS, ...BATCH3B_EXPANSION_CARDS];
+    const s3b = createTurretSim(5305, 'ridgebreaker', { tide: 5, upgradeCards: basePlus3B });
+    expect(
+      resolveRegisteredCardPool(structuredClone(s3b)).length,
+      '[R10-AUD-1] Base+Batch3B pool must persist poolCardIds and survive structuredClone with 25 cards',
+    ).toBe(25);
+
+    const sPity = createTurretSim(5306, 'ridgebreaker', { tide: 5, upgradeCards: full50 });
+    recordOfferedRuleCards(
+      sPity,
+      [
+        { id: 'chassis-kill-vent', name: '击杀泄压', category: '炮体改造', summary: '', kind: 'rule_card' },
+        { id: 'ballistics-ricochet-edge', name: '弹跳棱边', category: '弹道附加', summary: '', kind: 'rule_card' },
+        { id: 'ballistics-shred-resonance', name: '破甲谐振', category: '弹道附加', summary: '', kind: 'rule_card' },
+      ],
+      full50,
+    );
+    expect(
+      sPity.expansionMods?.consecutiveNoExpansionDrafts,
+      '[R10-AUD-1] offering a Batch 3B card must reset consecutiveNoExpansionDrafts to 0',
+    ).toBe(0);
   });
 });

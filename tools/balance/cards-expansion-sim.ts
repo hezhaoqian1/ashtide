@@ -14,6 +14,7 @@ import {
   ALL_CARD_BY_ID,
   ALL_IMPLEMENTED_UPGRADE_CARDS,
   DEFENSE_LINE_Y,
+  EXPANSION_HEAT_MULT_FLOOR,
   EXPANSION_IMPLEMENTED_CARDS,
   MAX_AIM_ANGLE,
   MIN_AIM_ANGLE,
@@ -26,6 +27,7 @@ import {
   applyUpgradeCard,
   createSimState,
   getActiveSynergyPartners,
+  getActiveTidebringerRuleOverride,
   getCardVisualMeta,
   getThrottleTierSpec,
   hashSimState,
@@ -354,6 +356,9 @@ interface TurretBaselineRecord {
 }
 
 function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) {
+    return value === Number.POSITIVE_INFINITY ? max : min;
+  }
   if (value < min) {
     return min;
   }
@@ -606,54 +611,69 @@ function computeGuardrailBankAim(
     return null;
   }
 
+  if (!Number.isFinite(target.x) || !Number.isFinite(target.y)) {
+    return null;
+  }
   const wallX = target.x < TURRET_X ? ROAD_LEFT : ROAD_RIGHT;
   const tx = state.turret.x;
   const ty = state.turret.y;
-  const projSpeed = Math.max(200, state.turret.spec.projectileSpeed);
+  if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+    return null;
+  }
+  const rawSpeed = state.turret.spec.projectileSpeed;
+  const projSpeed = Number.isFinite(rawSpeed) ? Math.max(200, rawSpeed) : 200;
 
   // First-pass mirror distance to estimate travel lead for moving ashers
   const rawMirrorX = 2 * wallX - target.x;
   const rawDist = Math.hypot(rawMirrorX - tx, target.y - ty);
-  const leadSec = clamp(rawDist / projSpeed, 0, 0.45);
-  const leadX = clamp(target.x + target.vx * leadSec, ROAD_LEFT + 14, ROAD_RIGHT - 14);
-  const leadY = clamp(target.y + target.vy * leadSec, TOP_ENGAGE_Y + 24, DEFENSE_LINE_Y - 30);
+  const leadSec = Number.isFinite(rawDist) ? clamp(rawDist / projSpeed, 0, 0.45) : 0;
+  const vx = Number.isFinite(target.vx) ? target.vx : 0;
+  const vy = Number.isFinite(target.vy) ? target.vy : 0;
+  const rawLeadX = target.x + vx * leadSec;
+  const rawLeadY = target.y + vy * leadSec;
+  const leadX = clamp(Number.isFinite(rawLeadX) ? rawLeadX : target.x, ROAD_LEFT + 14, ROAD_RIGHT - 14);
+  const leadY = clamp(Number.isFinite(rawLeadY) ? rawLeadY : target.y, TOP_ENGAGE_Y + 24, DEFENSE_LINE_Y - 30);
 
   const mirrorX = 2 * wallX - leadX;
   const dx = mirrorX - tx;
   const dy = leadY - ty;
-  if (dy >= -24 || Math.abs(dx) < 1e-6) {
+  if (!(dy < -24) || !(Math.abs(dx) >= 1e-6)) {
     return null;
   }
 
   const tWall = (wallX - tx) / dx;
-  if (tWall <= 0.05 || tWall >= 0.98) {
+  if (!(tWall > 0.05 && tWall < 0.98)) {
     return null;
   }
   const wallY = ty + dy * tWall;
-  if (wallY < TOP_ENGAGE_Y + 12 || wallY > DEFENSE_LINE_Y - 12) {
+  if (!(wallY >= TOP_ENGAGE_Y + 12 && wallY <= DEFENSE_LINE_Y - 12)) {
     return null;
   }
 
   const segDx = wallX - tx;
   const segDy = wallY - ty;
-  if (-segDy < Math.abs(segDx) * GUARDRAIL_MIN_SLOPE) {
+  if (!(-segDy >= Math.abs(segDx) * GUARDRAIL_MIN_SLOPE)) {
     return null;
   }
 
   const angle = Math.atan2(segDy, segDx);
-  if (angle < MIN_AIM_ANGLE + 0.04 || angle > MAX_AIM_ANGLE - 0.04) {
+  if (!(angle >= MIN_AIM_ANGLE + 0.04 && angle <= MAX_AIM_ANGLE - 0.04)) {
     return null;
   }
 
   const totalDist = Math.hypot(dx, dy);
   const specRange = state.turret.spec.range ?? 0;
-  if (specRange > 0) {
-    const bankedRangeMult = state.expansionMods?.guardrailBankedRangeMult ?? 1.0;
-    if (totalDist > specRange * bankedRangeMult - 12) {
+  if (Number.isFinite(specRange) && specRange > 0) {
+    const rawBankMult = state.expansionMods?.guardrailBankedRangeMult ?? 1.0;
+    const bankedRangeMult = Number.isFinite(rawBankMult) && rawBankMult > 0 ? rawBankMult : 1.0;
+    if (!(totalDist <= specRange * bankedRangeMult - 12)) {
       return null;
     }
   }
 
+  if (!Number.isFinite(wallX) || !Number.isFinite(wallY)) {
+    return null;
+  }
   return { aimX: wallX, aimY: wallY };
 }
 
@@ -1573,12 +1593,20 @@ function predictNextShotHeat(
   const turret = state.turret;
   const maxHeat = turret.spec.maxHeat;
   const heatRatio = maxHeat > 0 ? turret.heat / maxHeat : 0;
-  let mult = getThrottleTierSpec(tier).heatPerShotMult;
+  let baseMult = getThrottleTierSpec(tier).heatPerShotMult;
 
   const missingPct =
     state.maxHp > 0 ? Math.max(0, (state.maxHp - state.hp) / state.maxHp) * 10 : 0;
-  mult *= 1 + missingPct * state.cardMods.missingHpHeatPer10Pct;
+  baseMult *= 1 + missingPct * state.cardMods.missingHpHeatPer10Pct;
 
+  const activeLaw = getActiveTidebringerRuleOverride(state);
+  const lawHeatPerShotMult =
+    activeLaw?.kind === 'redline_brinkmanship' && Number.isFinite(activeLaw.heatPerShotMultiplier)
+      ? clamp(activeLaw.heatPerShotMultiplier, 1, 2.5)
+      : 1;
+  baseMult *= lawHeatPerShotMult;
+
+  let expansionHeatMult = 1;
   if (em !== undefined && em.hasGearshiftSurge === true) {
     const surgeActive =
       willTriggerGearshiftSurge ||
@@ -1588,11 +1616,11 @@ function predictNextShotHeat(
         ((em.gearshiftSurgeWindowTicks ?? 0) > 0 ||
           (em.gearshiftSurgeShotsUsed ?? 0) < (em.gearshiftMinShots ?? 1)));
     if (surgeActive) {
-      mult *= em.gearshiftSurgeHeatMult ?? 0.65;
+      expansionHeatMult *= em.gearshiftSurgeHeatMult ?? 0.65;
     } else if (
       (em.sameTierFiringTicks ?? 0) >= (em.gearshiftStaleThresholdTicks ?? 132)
     ) {
-      mult *= em.gearshiftStaleHeatMult ?? 1.3;
+      expansionHeatMult *= em.gearshiftStaleHeatMult ?? 1.3;
     }
   }
 
@@ -1603,7 +1631,11 @@ function predictNextShotHeat(
     heatRatio >= turret.redlineMinRatio - 1e-9 &&
     heatRatio < (em.redlineGovForcedOverheatRatio ?? 0.9) - 1e-9
   ) {
-    mult *= em.redlineGovHeatMult ?? EXPANSION_BOT_FALLBACK_DEFAULTS.redlineGovHeatMult;
+    expansionHeatMult *= em.redlineGovHeatMult ?? EXPANSION_BOT_FALLBACK_DEFAULTS.redlineGovHeatMult;
+  }
+
+  if (expansionHeatMult < EXPANSION_HEAT_MULT_FLOOR) {
+    expansionHeatMult = EXPANSION_HEAT_MULT_FLOOR;
   }
 
   if (
@@ -1612,10 +1644,10 @@ function predictNextShotHeat(
     Array.isArray(state.painShackles) &&
     state.painShackles.length > 0
   ) {
-    mult *= em.shackleActiveHeatMult ?? 1.12;
+    expansionHeatMult *= em.shackleActiveHeatMult ?? 1.12;
   }
 
-  return turret.spec.heatPerShot * mult;
+  return turret.spec.heatPerShot * baseMult * expansionHeatMult;
 }
 
 /**
@@ -1789,13 +1821,23 @@ export function chooseExpansionBotInput(
         if (banked !== null) {
           aimX = banked.aimX;
           aimY = banked.aimY;
-        } else if (turret.spec.delivery === 'delayed_mortar') {
-          const fuseSec = turret.spec.fuseSec ?? 0.5;
-          aimX = clamp(primary.x + primary.vx * fuseSec, ROAD_LEFT + 12, ROAD_RIGHT - 12);
-          aimY = clamp(primary.y + primary.vy * fuseSec, TOP_ENGAGE_Y + 20, DEFENSE_LINE_Y - 12);
         } else {
-          aimX = clamp(primary.x, ROAD_LEFT + 8, ROAD_RIGHT - 8);
-          aimY = clamp(primary.y, TOP_ENGAGE_Y + 12, DEFENSE_LINE_Y - 8);
+          const px = Number.isFinite(primary.x) ? primary.x : TURRET_X;
+          const py = Number.isFinite(primary.y) ? primary.y : IDLE_AIM_Y;
+          if (turret.spec.delivery === 'delayed_mortar') {
+            const rawFuse = turret.spec.fuseSec;
+            const fuseSec =
+              rawFuse !== undefined && Number.isFinite(rawFuse) && rawFuse >= 0 ? rawFuse : 0.5;
+            const vx = Number.isFinite(primary.vx) ? primary.vx : 0;
+            const vy = Number.isFinite(primary.vy) ? primary.vy : 0;
+            const leadX = px + vx * fuseSec;
+            const leadY = py + vy * fuseSec;
+            aimX = clamp(Number.isFinite(leadX) ? leadX : px, ROAD_LEFT + 12, ROAD_RIGHT - 12);
+            aimY = clamp(Number.isFinite(leadY) ? leadY : py, TOP_ENGAGE_Y + 20, DEFENSE_LINE_Y - 12);
+          } else {
+            aimX = clamp(px, ROAD_LEFT + 8, ROAD_RIGHT - 8);
+            aimY = clamp(py, TOP_ENGAGE_Y + 12, DEFENSE_LINE_Y - 8);
+          }
         }
       } else {
         hasTarget = false;

@@ -1,7 +1,10 @@
 import { UPGRADE_CARDS } from '../data/cards.ts';
 import {
   ALL_CARD_BY_ID,
-  EXPANSION_CARD_BY_ID,
+  BATCH3A_CARD_BY_ID,
+  BATCH3A_EXPANSION_CARDS,
+  BATCH3B_CARD_BY_ID,
+  BATCH3B_EXPANSION_CARDS,
   EXPANSION_UPGRADE_CARDS,
   getCardVisualMeta,
   type AnyUpgradeCardDef,
@@ -309,6 +312,19 @@ export function registerFieldTunings(
   fieldTuningsRegistry.set(state, tunings);
 }
 
+function lookupKnownCardById(id: string): AnyUpgradeCardDef | undefined {
+  if (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id)) {
+    return ALL_CARD_BY_ID[id];
+  }
+  if (Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, id)) {
+    return BATCH3A_CARD_BY_ID[id];
+  }
+  if (Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, id)) {
+    return BATCH3B_CARD_BY_ID[id];
+  }
+  return undefined;
+}
+
 export function resolveRegisteredCardPool(
   state: SimState,
   cardPool?: readonly AnyUpgradeCardDef[],
@@ -329,10 +345,7 @@ export function resolveRegisteredCardPool(
       if (typeof id !== 'string' || id.length === 0 || seen.has(id)) {
         continue;
       }
-      if (!Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id)) {
-        continue;
-      }
-      const def = ALL_CARD_BY_ID[id];
+      const def = lookupKnownCardById(id);
       if (def !== undefined) {
         seen.add(id);
         reconstructed.push(def);
@@ -391,9 +404,11 @@ export function getOwnedTuningCount(state: SimState, tuningId: string): number {
   return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
 }
 
-const EXPANSION_CARD_ID_SET: ReadonlySet<string> = new Set(
-  EXPANSION_UPGRADE_CARDS.map((card) => card.id),
-);
+const EXPANSION_CARD_ID_SET: ReadonlySet<string> = new Set([
+  ...EXPANSION_UPGRADE_CARDS.map((card) => card.id),
+  ...BATCH3A_EXPANSION_CARDS.map((card) => card.id),
+  ...BATCH3B_EXPANSION_CARDS.map((card) => card.id),
+]);
 
 interface SimDraftContext {
   readonly turretId: TurretId;
@@ -436,10 +451,7 @@ function buildSimDraftContext(
       if (poolIds.has(appliedId)) {
         continue;
       }
-      if (!Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, appliedId)) {
-        continue;
-      }
-      const def = ALL_CARD_BY_ID[appliedId];
+      const def = lookupKnownCardById(appliedId);
       if (def !== undefined) {
         if (extraDefs === null) {
           extraDefs = [];
@@ -558,7 +570,7 @@ export function countEligibleUpgrades(
 }
 
 function isExpansionCardId(cardId: string): boolean {
-  return Object.prototype.hasOwnProperty.call(EXPANSION_CARD_BY_ID, cardId);
+  return EXPANSION_CARD_ID_SET.has(cardId);
 }
 
 function poolHasExpansionCards(pool: readonly AnyUpgradeCardDef[]): boolean {

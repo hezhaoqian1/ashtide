@@ -1165,4 +1165,88 @@ describe('R72 Audit Fixes (Strict RED -> GREEN)', () => {
       }
     });
   });
+
+  describe('[R10-AUD-2] AshtideScene computeEffectiveNetHeatPerSec mirrors Tide 20 Ashencrown Law 1 (0.82x cool) and Law 3 (1.18x heat)', () => {
+    it('prevents sign-inverted cooling HUD arrow on cinderlob + 2x cooling-fins under Ashencrown P1 thermal_suppression & P3 redline_brinkmanship', () => {
+      const makeAshencrownSim = (seed: number, formIndex: 1 | 2 | 3): SimState => {
+        const sim = makeEmptySim(seed, 'cinderlob');
+        sim.tide = 20;
+        sim.turret.throttleTier = 1;
+        // Cooling headroom (+25%) so Tier-1 cinderlob net-cools normally (-0.9/s) yet net-heats under Law 1 (0.82x cool) & Law 3 (1.18x heat)
+        sim.cardMods.tuningCoolRateBonus = 0.25;
+        sim.ashers.push({
+          id: 9201,
+          kind: 'tidebringer-ashencrown',
+          tidebringerId: 'tidebringer-ashencrown',
+          name: '终烬执潮者',
+          archetype: 'warden',
+          x: TURRET_X,
+          y: 360,
+          vx: 0,
+          vy: 0,
+          radius: 51,
+          hp: 4000,
+          maxHp: 7200,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0.4,
+          speed: 18,
+          contactDamage: 20,
+          reward: 0,
+          isBoss: true,
+          formIndex,
+          entranceComplete: true,
+          hitFlashMs: 0,
+        });
+        return sim;
+      };
+
+      // Phase 2 (no thermal law): cinderlob + 2x cooling-fins net-cools in Tier 1 (< 0)
+      const simP2 = makeAshencrownSim(72072, 2);
+      const spec = simP2.turret.spec;
+      const baseGross = spec.fireRate * spec.heatPerShot;
+      const baseCool = spec.coolRate * (1 + simP2.cardMods.tuningCoolRateBonus);
+      const { scene: sceneP2, probe: probeP2 } = createSceneProbe(simP2);
+      try {
+        const netP2 = probeP2.computeEffectiveNetHeatPerSec();
+        expect(netP2).toBeCloseTo(baseGross - baseCool, 2);
+        expect(netP2).toBeLessThan(0);
+      } finally {
+        sceneP2.events.emit('shutdown');
+      }
+
+      // Phase 1 (thermal_suppression, 0.82x cool): real sim net heat is POSITIVE (heating up, NOT cooling!)
+      const simP1 = makeAshencrownSim(72071, 1);
+      const { scene: sceneP1, probe: probeP1 } = createSceneProbe(simP1);
+      try {
+        const netP1 = probeP1.computeEffectiveNetHeatPerSec();
+        const expectedP1 = baseGross - baseCool * 0.82;
+        expect(expectedP1).toBeGreaterThan(0);
+        expect(netP1, '[R10-AUD-2] P1 thermal_suppression must report positive net heat/sec (no inverted cooling arrow)').toBeCloseTo(
+          expectedP1,
+          2,
+        );
+        expect(netP1).toBeGreaterThan(0);
+      } finally {
+        sceneP1.events.emit('shutdown');
+      }
+
+      // Phase 3 (redline_brinkmanship, 1.18x heatPerShot): real sim net heat is POSITIVE (heating up, NOT cooling!)
+      const simP3 = makeAshencrownSim(72073, 3);
+      const { scene: sceneP3, probe: probeP3 } = createSceneProbe(simP3);
+      try {
+        const netP3 = probeP3.computeEffectiveNetHeatPerSec();
+        const expectedP3 = baseGross * 1.18 - baseCool;
+        expect(expectedP3).toBeGreaterThan(0);
+        expect(netP3, '[R10-AUD-2] P3 redline_brinkmanship must report positive net heat/sec (no inverted cooling arrow)').toBeCloseTo(
+          expectedP3,
+          2,
+        );
+        expect(netP3).toBeGreaterThan(0);
+      } finally {
+        sceneP3.events.emit('shutdown');
+      }
+    });
+  });
 });

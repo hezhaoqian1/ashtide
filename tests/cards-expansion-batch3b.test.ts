@@ -1237,4 +1237,46 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(getEmergencyBulkheadFireRateMultExpansion(s)).toBe(1);
     expect(computeSurvivalFireRateMult(s, 0)).toBe(1);
   });
+
+  it('[R10-AUD-5] scales #45 contagious scorchBurn DoT by #11 snareDirectDamageMult for exact BurnZone DPS parity', () => {
+    const s = makeSim(360505, { heatPerShot: 0 }, 5, 5000);
+    expect(applyUpgradeCard(s, 'ballistics-gravity-tether')).toBe(true);
+    expect(applyUpgradeCard(s, 'ballistics-slag-contagion')).toBe(true);
+    const snareMult = s.cardMods.snareDirectDamageMult;
+    expect(snareMult).toBeGreaterThan(0);
+    expect(snareMult).toBeLessThan(1);
+
+    // Asher A stands inside a 60 DPS BurnZone; Asher B stands outside with 60 DPS contagious scorchBurn
+    const inZoneAsher = makeAsher({ id: 831, x: TURRET_X - 80, y: 420, hp: 500, maxHp: 500 });
+    const scorchAsher = makeAsher({
+      id: 832,
+      x: TURRET_X + 120,
+      y: 420,
+      hp: 500,
+      maxHp: 500,
+      scorchBurnTicksLeft: 10,
+      scorchBurnDps: 60,
+      scorchBurnArmorShred: 0.35,
+    });
+    s.ashers.push(inZoneAsher, scorchAsher);
+    s.burnZones.push({
+      id: 9301,
+      x: TURRET_X - 80,
+      y: 420,
+      radius: 40,
+      dps: 60,
+      armorShred: 0.35,
+      remainingTicks: 30,
+      maxTicks: 30,
+    });
+
+    stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    const zoneLoss = 500 - inZoneAsher.hp;
+    const scorchLoss = 500 - scorchAsher.hp;
+    expect(zoneLoss).toBeCloseTo(snareMult, 5);
+    expect(
+      scorchLoss,
+      '[R10-AUD-5] #45 scorchBurn outside BurnZone must scale by #11 snareDirectDamageMult to match BurnZone DPS',
+    ).toBeCloseTo(zoneLoss, 5);
+  });
 });

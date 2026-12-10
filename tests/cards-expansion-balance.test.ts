@@ -3585,4 +3585,101 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(clearBot.lastRecalcTick, 'tick 102 re-entry into y=620 must trigger immediate rising-edge recalc').toBe(102);
     expect(clearBot.cachedAlertMask).toBe(1);
   });
+
+  it('[R10-AUD-3 + R10-AUD-4] guards #29 bankshot & delayed_mortar against NaN aim poisoning and mirrors 0.65 heat floor & Tide 20 Law 3 in predictNextShotHeat', () => {
+    // 1. [R10-AUD-3] #29 guardrail_bankshot with NaN target.vx / NaN projectileSpeed must never output or cache NaN
+    const bankState = makeBotTestState('ridgebreaker', ['ballistics-guardrail-bankshot']);
+    bankState.tick = 100;
+    bankState.ashers = [makeAsher({ id: 9901, x: 120, y: 400, vx: Number.NaN, vy: 0 })];
+    const bankBot = createExpansionBotState();
+    const bankIn = chooseExpansionBotInput(bankState, 'ridgebreaker', bankBot);
+    expect(Number.isFinite(bankIn.aimX), '[R10-AUD-3] #29 bankshot aimX must be finite for NaN vx').toBe(true);
+    expect(Number.isFinite(bankIn.aimY), '[R10-AUD-3] #29 bankshot aimY must be finite for NaN vx').toBe(true);
+    expect(Number.isFinite(bankBot.cachedAimX)).toBe(true);
+    expect(Number.isFinite(bankBot.cachedAimY)).toBe(true);
+
+    bankState.tick = 110;
+    bankState.turret.spec = { ...bankState.turret.spec, projectileSpeed: Number.NaN };
+    bankState.ashers = [makeAsher({ id: 9902, x: 120, y: 400, vx: 0, vy: 0 })];
+    const bankIn2 = chooseExpansionBotInput(bankState, 'ridgebreaker', bankBot);
+    expect(Number.isFinite(bankIn2.aimX), '[R10-AUD-3] #29 bankshot aimX must be finite for NaN projectileSpeed').toBe(true);
+    expect(Number.isFinite(bankIn2.aimY), '[R10-AUD-3] #29 bankshot aimY must be finite for NaN projectileSpeed').toBe(true);
+
+    // 2. [R10-AUD-3] delayed_mortar (cinderlob) with NaN/negative fuseSec or NaN velocity must output finite clamped forward aim
+    for (const badFuse of [Number.NaN, -1]) {
+      const mortarState = makeBotTestState('cinderlob', []);
+      mortarState.tick = 100;
+      mortarState.turret.spec = { ...mortarState.turret.spec, fuseSec: badFuse };
+      mortarState.ashers = [makeAsher({ id: 9903, x: TURRET_X + 20, y: 400, vx: 20, vy: 40 })];
+      const mortarBot = createExpansionBotState();
+      const mIn = chooseExpansionBotInput(mortarState, 'cinderlob', mortarBot);
+      expect(Number.isFinite(mIn.aimX), `mortar aimX finite for fuseSec=${String(badFuse)}`).toBe(true);
+      expect(Number.isFinite(mIn.aimY), `mortar aimY finite for fuseSec=${String(badFuse)}`).toBe(true);
+      expect(mIn.aimX).toBeCloseTo(TURRET_X + 30, 4);
+      expect(mIn.aimY).toBeCloseTo(420, 4);
+      expect(Number.isFinite(mortarBot.cachedAimX)).toBe(true);
+      expect(Number.isFinite(mortarBot.cachedAimY)).toBe(true);
+    }
+
+    const mortarNanVel = makeBotTestState('cinderlob', []);
+    mortarNanVel.tick = 100;
+    mortarNanVel.ashers = [makeAsher({ id: 9904, x: TURRET_X + 20, y: 400, vx: Number.NaN, vy: Number.POSITIVE_INFINITY })];
+    const mortarNanBot = createExpansionBotState();
+    const mNanIn = chooseExpansionBotInput(mortarNanVel, 'cinderlob', mortarNanBot);
+    expect(Number.isFinite(mNanIn.aimX)).toBe(true);
+    expect(Number.isFinite(mNanIn.aimY)).toBe(true);
+    expect(mNanIn.aimX).toBeCloseTo(TURRET_X + 20, 4);
+    expect(mNanIn.aimY).toBeCloseTo(400, 4);
+
+    // 3. [R10-AUD-4] #21 + #22 heat reduction floor (0.65) in predictNextShotHeat:
+    //    ashlance (heatPerShot=12, maxHeat=100) at heat=81.2 with #21 surge active + #22 Redline:
+    //    - Real sim shot heat = 12 * max(0.65, 0.65 * 0.88) = 7.80 -> 81.2 + 7.80 = 89.0 >= 88.5 hardLimitHeat -> MUST drop to tier 0!
+    //    - Unpatched predicts 12 * 0.572 = 6.864 -> 88.064 < 88.5 -> wrongly fires Tier 1!
+    const floorState = makeBotTestState('ashlance', ['chassis-gearshift-surge', 'chassis-redline-governor']);
+    floorState.tick = 100;
+    floorState.turret.heat = 81.2;
+    floorState.turret.throttleTier = 1;
+    floorState.expansionMods!.gearshiftSurgeActive = true;
+    floorState.expansionMods!.gearshiftSurgeExpireTicks = 30;
+    floorState.expansionMods!.gearshiftSurgeWindowTicks = 30;
+    floorState.expansionMods!.gearshiftSurgeShotsUsed = 0;
+    floorState.expansionMods!.gearshiftCooldownTicks = 60;
+    floorState.ashers = [makeAsher({ id: 9910, x: TURRET_X, y: 700, vy: 0 })];
+    const floorIn = chooseExpansionBotInput(floorState, 'ashlance', createExpansionBotState());
+    expect(
+      floorIn.throttleTier,
+      '[R10-AUD-4] #21+#22 0.65 heat floor pushes Tier-1 shot (81.2 + 7.80 = 89.0) past 88.5 hardLimitHeat -> must drop to Tier 0',
+    ).toBe(0);
+
+    // 4. [R10-AUD-4] Tide 20 Ashencrown P3 Law 3 (1.18x heatPerShot) in predictNextShotHeat:
+    //    ridgebreaker (heatPerShot=18, maxHeat=100) at heat=77.0 with urgent enemy at y=700:
+    //    - Real Law 3 Tier-1 shot = 18 * 1.18 = 21.24 -> 77.0 + 21.24 = 98.24 >= 96.0 hardLimitHeat -> MUST drop to Tier 0!
+    //    - Unpatched predicts 18 -> 95.0 < 96.0 -> wrongly fires Tier 1!
+    const law3State = makeBotTestState('ridgebreaker', []);
+    law3State.tide = 20;
+    law3State.tick = 100;
+    law3State.turret.heat = 77.0;
+    law3State.turret.throttleTier = 1;
+    law3State.ashers = [
+      makeAsher({ id: 9911, x: TURRET_X, y: 700, vy: 0 }),
+      makeAsher({
+        id: 9912,
+        kind: 'tidebringer-ashencrown',
+        tidebringerId: 'tidebringer-ashencrown',
+        isBoss: true,
+        formIndex: 3,
+        entranceComplete: true,
+        x: TURRET_X,
+        y: 360,
+        radius: 51,
+        hp: 3000,
+        maxHp: 7200,
+      }),
+    ];
+    const law3In = chooseExpansionBotInput(law3State, 'ridgebreaker', createExpansionBotState());
+    expect(
+      law3In.throttleTier,
+      '[R10-AUD-4] Tide 20 Law 3 1.18x heat pushes ridgebreaker Tier-1 shot (77 + 21.24 = 98.24) past 96.0 -> must drop to Tier 0',
+    ).toBe(0);
+  });
 });
