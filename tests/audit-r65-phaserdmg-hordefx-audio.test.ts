@@ -996,14 +996,17 @@ describe('R65-F4 [P1]: PhaserDamageNumberRenderer #0E1116 (+2.0px, 0.90*alpha) f
       expect(mock.critGfx.strokePathCalls, `WebGL flash=${flashIntensity}: 0 strokePath`).toBe(0);
       expect(mock.baseGfx.strokePathCalls, `WebGL baseGfx flash=${flashIntensity}: 0 strokePath`).toBe(0);
 
+      const COLOR_CRIT_PLATE_BG = 0x120d0a;
       const tris = mock.critGfx.triangles;
+      const firstPlateFillIdx = tris.findIndex((t) => t.color === COLOR_CRIT_PLATE_BG);
+      expect(firstPlateFillIdx, 'plate obsidian fill rendered').toBeGreaterThan(0);
       const firstGoldPlateIdx = tris.findIndex((t) => t.color === COLOR_CRIT_GOLD && t.alpha === 1);
-      expect(firstGoldPlateIdx, 'plate gold border rendered').toBeGreaterThan(0);
+      expect(firstGoldPlateIdx, 'plate gold border rendered').toBeGreaterThan(firstPlateFillIdx);
 
-      // Plate dark contour: 0x0e1116 @ 0.90 strictly BEFORE gold plate border
+      // Plate dark contour: 0x0e1116 @ 0.90 strictly BEFORE plate obsidian fill & gold plate border
       const plateBackTris = tris.filter(
         (t) =>
-          t.order < tris[firstGoldPlateIdx]!.order &&
+          t.order < tris[firstPlateFillIdx]!.order &&
           t.color === COLOR_STROKE &&
           Math.abs(t.alpha - 0.9) < 1e-4,
       );
@@ -1033,14 +1036,15 @@ describe('R65-F4 [P1]: PhaserDamageNumberRenderer #0E1116 (+2.0px, 0.90*alpha) f
       );
       expect(tabTopGoldTris.length, 'tab gold top edge rendered after tab fill').toBeGreaterThanOrEqual(2);
 
-      // Tab dark contour: 0x0e1116 @ 0.90 positioned around tab strictly BEFORE tab fill & tab gold top edge
+      // Tab dark contour: 0x0e1116 @ 0.90 positioned around tab strictly BEFORE #FFE066 plate border, #FF6B2B tab & #FFE066 top edge (strict 2-Pass)
       const tabLeft = -halfW + 3;
       const tabRight = -halfW + 39;
       const tabTop = -halfH - 11;
       const tabBottom = -halfH + 1.5;
       const tabBackTris = tris.filter(
         (t) =>
-          t.order > tris[firstGoldPlateIdx]!.order &&
+          t.order > tris[firstPlateFillIdx]!.order &&
+          t.order < tris[firstGoldPlateIdx]!.order &&
           t.order < tabFirstOrder &&
           t.color === COLOR_STROKE &&
           Math.abs(t.alpha - 0.9) < 1e-4,
