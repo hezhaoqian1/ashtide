@@ -4210,7 +4210,7 @@ function applyDamageToAsher(
             shrapnelApp.isRicochetShot = undefined;
             shrapnelApp.isHighThrottleShot = undefined;
             shrapnelApp.armorShredMult = undefined;
-            applyDamageToAsher(state, other, shrapnelApp, events);
+            applyDamageToAsher(state, other, shrapnelApp, events, undefined, killingProjectile);
           }
         } finally {
           blastTargets.length = 0;

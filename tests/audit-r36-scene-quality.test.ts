@@ -473,7 +473,7 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene } from '../src/game/AshtideScene.ts';
+import { AshtideScene, lerpColorMonotonic } from '../src/game/AshtideScene.ts';
 
 interface BrightSlotAccess {
   active: boolean;
@@ -1640,11 +1640,7 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
             (Math.round(0x7a + (0x8c - 0x7a) * tier.flashIntensity) << 8) |
             Math.round(0x38 + (0x3a - 0x38) * tier.flashIntensity)) >>>
           0);
-        const normalFlashHex =
-          (((Math.round(0xd9 + (0xf5 - 0xd9) * tier.flashIntensity) << 16) |
-            (Math.round(0x92 + (0x9e - 0x92) * tier.flashIntensity) << 8) |
-            Math.round(0x26 + (0x0b - 0x26) * tier.flashIntensity)) >>>
-          0);
+        const normalFlashHex = lerpColorMonotonic(0xd99226, 0xf59e0b, tier.flashIntensity);
         const expected = tier.flashEnabled ? (inRedline ? redlineFlashHex : normalFlashHex) : (inRedline ? 0xe87a38 : 0xd99226);
         const tri = fxGfx.triangles.find((t) => t.color === expected)!;
         expect(tri, `muzzleFlash redline=${inRedline} @ ${tier.label}`).toBeDefined();

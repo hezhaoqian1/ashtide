@@ -18,6 +18,7 @@ import {
 } from '../src/meta/index.ts';
 import {
   ARMORY_PREVIEW_BTN,
+  ARMORY_SHOWCASE_COLORS,
   SETTLEMENT_BREAKDOWN_Y,
   SETTLEMENT_MILESTONE_BAR,
   SETTLEMENT_NEW_BEST_BADGE,
@@ -14655,6 +14656,375 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       } else {
         (globalThis as Record<string, unknown>).document = prevDoc;
       }
+    }
+  });
+
+  it('69. [ReducedMotion P1] Preserves prefersReducedMotion on throwing listener registration and enforces live OS reduced-motion across Upgrade 12Hz Relic sheen & Step 3 rim, Settlement milestone pulse & cache, and paused Armory backdrop cache', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    type RmSceneAccess = SceneTestAccess & {
+      prefersReducedMotion: boolean;
+      visualTimeMs: number;
+      accessibility: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+        shakeEnabled: boolean;
+        shakeIntensity: number;
+        reducedMotion?: boolean;
+      };
+      lastRunSettlement: RunAshSettlement | null;
+      lastUpgradeOverlayFlashKey: number;
+      lastUpgradeOverlayObFlashKey: number;
+      lastUpgradeOverlayObPulseQ: number;
+      lastUpgradeOverlayRelicSheenTick: number;
+      lastSettlementFlashKey: number;
+      lastPausedBackdropMode: number;
+      lastPausedBackdropFlash: number;
+      lastPausedBackdropShake: number;
+      lastA11yPillsKey: number;
+      a11yToastMs: number;
+      cleanupReducedMotionListener: (() => void) | null;
+      unsubscribeMetaStore: (() => void) | null;
+      cycleFlashAccessibility: () => void;
+      cycleShakeAccessibility: () => void;
+      upgradeCardChromeScratch: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+      };
+      onboardingCueRenderScratch: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+      };
+      settlementMilestoneScratch: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+        fadeAlpha?: number;
+      };
+      closeArmoryResumeRun: (fromPointerClick?: boolean) => void;
+    };
+
+    const getRelicSheenTriangles = (s: RmSceneAccess) =>
+      s.overlayGfx.fillTriangles.filter(
+        (t) => t.color === 0xf6d98e && t.alpha >= 0.1 && t.alpha <= 0.35,
+      );
+
+    const getMilestoneBorderRects = (s: RmSceneAccess) =>
+      s.overlayGfx.fillRects.filter(
+        (r) =>
+          r.x === SETTLEMENT_MILESTONE_BAR.x &&
+          r.y === SETTLEMENT_MILESTONE_BAR.y &&
+          r.w === SETTLEMENT_MILESTONE_BAR.w &&
+          r.h === 1.5,
+      );
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+
+      // 1. matchMedia returning { matches: true } with throwing addEventListener / addListener MUST preserve prefersReducedMotion = true (fail-safe)
+      win.matchMedia = (query: string) =>
+        query === '(prefers-reduced-motion: reduce)'
+          ? {
+              matches: true,
+              addEventListener: () => {
+                throw new Error('addEventListener denied');
+              },
+            }
+          : { matches: false };
+      const throwAddEventScene = new AshtideScene();
+      throwAddEventScene.create();
+      const sThrow1 = throwAddEventScene as unknown as RmSceneAccess;
+      try {
+        expect(sThrow1.prefersReducedMotion).toBe(true);
+        expect(sThrow1.cleanupReducedMotionListener).toBeNull();
+      } finally {
+        sThrow1.events.emit('shutdown');
+      }
+
+      win.matchMedia = (query: string) =>
+        query === '(prefers-reduced-motion: reduce)'
+          ? {
+              matches: true,
+              addListener: () => {
+                throw new Error('addListener denied');
+              },
+            }
+          : { matches: false };
+      const throwAddLegacyScene = new AshtideScene();
+      throwAddLegacyScene.create();
+      const sThrow2 = throwAddLegacyScene as unknown as RmSceneAccess;
+      try {
+        expect(sThrow2.prefersReducedMotion).toBe(true);
+        expect(sThrow2.cleanupReducedMotionListener).toBeNull();
+      } finally {
+        sThrow2.events.emit('shutdown');
+      }
+
+      // Throwing removeEventListener / removeListener during shutdown MUST NOT abort scene cleanup
+      win.matchMedia = (query: string) =>
+        query === '(prefers-reduced-motion: reduce)'
+          ? {
+              matches: true,
+              addEventListener: () => {},
+              removeEventListener: () => {
+                throw new Error('removeEventListener denied');
+              },
+            }
+          : { matches: false };
+      const throwRemoveScene = new AshtideScene();
+      throwRemoveScene.create();
+      const sThrowRemove = throwRemoveScene as unknown as RmSceneAccess;
+      expect(sThrowRemove.prefersReducedMotion).toBe(true);
+      expect(sThrowRemove.unsubscribeMetaStore).not.toBeNull();
+      expect(() => sThrowRemove.events.emit('shutdown')).not.toThrow();
+      expect(sThrowRemove.cleanupReducedMotionListener).toBeNull();
+      expect(sThrowRemove.unsubscribeMetaStore).toBeNull();
+
+      // 2. Live OS matchMedia('prefers-reduced-motion: reduce') across Upgrade, Settlement, and Paused Armory
+      const mqlListeners = new Set<(event?: { readonly matches?: boolean }) => void>();
+      const fakeMql = {
+        matches: false,
+        addEventListener: (type: string, fn: (event?: { readonly matches?: boolean }) => void) => {
+          if (type === 'change') {
+            mqlListeners.add(fn);
+          }
+        },
+        removeEventListener: (
+          type: string,
+          fn: (event?: { readonly matches?: boolean }) => void,
+        ) => {
+          if (type === 'change') {
+            mqlListeners.delete(fn);
+          }
+        },
+      };
+      const emitReducedMotionChange = (matches: boolean): void => {
+        fakeMql.matches = matches;
+        for (const fn of [...mqlListeners]) {
+          fn({ matches });
+        }
+      };
+
+      win.matchMedia = (query: string) =>
+        query === '(prefers-reduced-motion: reduce)' ? fakeMql : { matches: false };
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 200,
+        totalAshEarned: 200,
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as RmSceneAccess;
+
+      try {
+        s.accessibility.flashEnabled = true;
+        s.accessibility.flashIntensity = 1;
+        s.bannerTimerMs = 0;
+
+        // 2A. Upgrade Draft: 12Hz Relic breathing sheen & Step 3 onboarding rim pulse + cache invalidation
+        s.sim.phase = 'upgrade';
+        s.sim.activeDraftKind = 'rule_card';
+        s.sim.upgradeChoices = [
+          {
+            id: 'survival-emergency-bulkhead',
+            name: '绝境铁闸',
+            category: '生存防御',
+            summary: '免死清热护盾',
+            kind: 'rule_card',
+            rarity: 'relic',
+            archetype: 'shield',
+          },
+        ];
+        s.visualTimeMs = 100;
+        s.renderOverlays();
+        expect(s.lastUpgradeOverlayFlashKey).toBe(100);
+        expect(s.lastUpgradeOverlayObFlashKey).toBe(100);
+        expect(s.lastUpgradeOverlayRelicSheenTick).toBe(1);
+        expect(s.upgradeCardChromeScratch.flashEnabled).toBe(true);
+        expect(s.onboardingCueRenderScratch.flashEnabled).toBe(true);
+        expect(getRelicSheenTriangles(s).length).toBeGreaterThan(0);
+
+        const clearsBeforeRmUpgrade = s.overlayGfx.clearCalls;
+        emitReducedMotionChange(true);
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeRmUpgrade + 1);
+        expect(s.lastUpgradeOverlayFlashKey).toBe(0);
+        expect(s.lastUpgradeOverlayObFlashKey).toBe(0);
+        expect(s.lastUpgradeOverlayObPulseQ).toBe(0);
+        expect(s.lastUpgradeOverlayRelicSheenTick).toBe(0);
+        expect(s.upgradeCardChromeScratch.flashEnabled).toBe(false);
+        expect(s.upgradeCardChromeScratch.flashIntensity).toBe(0);
+        expect(s.onboardingCueRenderScratch.flashEnabled).toBe(false);
+        expect(s.onboardingCueRenderScratch.flashIntensity).toBe(0);
+        expect(getRelicSheenTriangles(s)).toHaveLength(0);
+
+        // Advancing time across multiple 83ms Relic sheen ticks produces 0 redraws under reducedMotion
+        const clearsDuringRmUpgrade = s.overlayGfx.clearCalls;
+        for (const t of [183, 266, 350, 500]) {
+          s.visualTimeMs = t;
+          s.renderOverlays();
+        }
+        expect(s.overlayGfx.clearCalls).toBe(clearsDuringRmUpgrade);
+        expect(s.lastUpgradeOverlayRelicSheenTick).toBe(0);
+
+        // Turning OS reducedMotion back OFF immediately misses cache and restores Relic sheen & Step 3 pulse
+        emitReducedMotionChange(false);
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(clearsDuringRmUpgrade + 1);
+        expect(s.lastUpgradeOverlayFlashKey).toBe(100);
+        expect(s.lastUpgradeOverlayObFlashKey).toBe(100);
+        expect(s.lastUpgradeOverlayRelicSheenTick).toBe(Math.floor(500 / 83));
+        expect(getRelicSheenTriangles(s).length).toBeGreaterThan(0);
+
+        // 2B. Settlement overlay: affordable milestone bar pulse freeze & live OS cache invalidation
+        s.sim.phase = 'defeat';
+        s.lastRunSettlement = {
+          outcome: 'defeat',
+          finalTide: 6,
+          kills: 95,
+          tideAsh: 70,
+          killAsh: 14,
+          victoryBonusAsh: 0,
+          salvageLevel: 0,
+          salvageMultiplier: 1,
+          totalAshEarned: 84,
+          previousAsh: 116,
+          newAshBalance: 200,
+          isNewBestTide: true,
+          prevBestTide: 3,
+          newBestTide: 6,
+        };
+        s.settlementRollMs = 200; // mid-roll (1.4Hz milestone pulse active)
+        s.renderOverlays();
+        expect(s.lastSettlementFlashKey).toBe(100);
+        expect(s.settlementMilestoneScratch.flashEnabled).toBe(true);
+        expect(s.settlementMilestoneScratch.flashIntensity).toBe(1);
+        const flashBorder = getMilestoneBorderRects(s)[0];
+        expect(flashBorder).toBeDefined();
+        expect(flashBorder!.color).not.toBe(ARMORY_SHOWCASE_COLORS.milestoneBorderAffordableSteady);
+        expect(flashBorder!.alpha).toBeGreaterThan(0.89);
+
+        const clearsBeforeRmSettlement = s.overlayGfx.clearCalls;
+        emitReducedMotionChange(true);
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeRmSettlement + 1);
+        expect(s.lastSettlementFlashKey).toBe(0);
+        expect(s.settlementMilestoneScratch.flashEnabled).toBe(false);
+        expect(s.settlementMilestoneScratch.flashIntensity).toBe(0);
+        const steadyBorderT1 = getMilestoneBorderRects(s)[0];
+        expect(steadyBorderT1).toBeDefined();
+        expect(steadyBorderT1!.color).toBe(ARMORY_SHOWCASE_COLORS.milestoneBorderAffordableSteady);
+        expect(steadyBorderT1!.alpha).toBeCloseTo(0.88, 6);
+
+        // Advance mid-roll across opposite 1.4Hz phase -> border remains identically steady
+        s.settlementRollMs = 600;
+        s.renderOverlays();
+        const steadyBorderT2 = getMilestoneBorderRects(s)[0];
+        expect(steadyBorderT2).toBeDefined();
+        expect(steadyBorderT2!.color).toBe(ARMORY_SHOWCASE_COLORS.milestoneBorderAffordableSteady);
+        expect(steadyBorderT2!.alpha).toBeCloseTo(0.88, 6);
+
+        // Post-roll complete cache hit -> live OS toggle immediately invalidates Settlement cache
+        emitReducedMotionChange(false);
+        s.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS + 100;
+        s.renderOverlays();
+        expect(s.lastSettlementFlashKey).toBe(100);
+        const clearsAfterRollComplete = s.overlayGfx.clearCalls;
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(clearsAfterRollComplete); // steady cache hit
+
+        emitReducedMotionChange(true);
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(clearsAfterRollComplete + 1);
+        expect(s.lastSettlementFlashKey).toBe(0);
+        expect(s.settlementMilestoneScratch.flashEnabled).toBe(false);
+
+        emitReducedMotionChange(false);
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(clearsAfterRollComplete + 2);
+        expect(s.lastSettlementFlashKey).toBe(100);
+
+        // 2C. Paused Armory backdropFlash cache invalidation on live OS reduced-motion toggle
+        s.sim.phase = 'combat';
+        s.openArmory(0);
+        scene.update(1000, 16);
+        expect(s.lastPausedBackdropMode).toBe(1);
+        expect(s.lastPausedBackdropFlash).toBe(1);
+        const hudClearsSteady = s.hudGfx.clearCalls;
+        scene.update(1016, 16);
+        expect(s.hudGfx.clearCalls).toBe(hudClearsSteady); // steady paused backdrop cache hit
+
+        emitReducedMotionChange(true);
+        scene.update(1032, 16);
+        expect(s.lastPausedBackdropFlash).toBe(0);
+        expect(s.hudGfx.clearCalls).toBe(hudClearsSteady + 1); // backdrop invalidated & redrawn
+
+        const hudClearsRmSteady = s.hudGfx.clearCalls;
+        scene.update(1048, 16);
+        expect(s.hudGfx.clearCalls).toBe(hudClearsRmSteady); // steady cache hit again
+
+        // [R1 P1] Under prefers-reduced-motion: reduce, toggling [B] / [V] while paused in Armory
+        // MUST immediately refresh unveiled bottom-bar a11yPillsGfx (lastA11yPillsKey) despite backdropFlash===0 & backdropShake===0
+        expect(s.lastPausedBackdropFlash).toBe(0);
+        expect(s.lastPausedBackdropShake).toBe(0);
+        expect(s.lastA11yPillsKey).toBe(10); // audio=0, shake=2(100%), flash=2(100%)
+        s.cycleFlashAccessibility(); // 100% -> 50% (tier 1)
+        scene.update(1056, 16);
+        expect(s.lastA11yPillsKey).toBe(9);
+        s.cycleFlashAccessibility(); // 50% -> OFF (tier 0)
+        scene.update(1060, 16);
+        expect(s.lastA11yPillsKey).toBe(8);
+        const hudClearsAfterFlashOff = s.hudGfx.clearCalls;
+        scene.update(1062, 16);
+        expect(s.hudGfx.clearCalls).toBe(hudClearsAfterFlashOff); // steady cache hit with 0 redraws
+        s.cycleShakeAccessibility(); // 100% -> 50% (tier 1)
+        scene.update(1063, 16);
+        expect(s.lastA11yPillsKey).toBe(4);
+        // Restore flash & shake back to 100% for live OS reducedMotion OFF transition check
+        s.cycleFlashAccessibility();
+        s.cycleShakeAccessibility();
+        s.cycleShakeAccessibility();
+        scene.update(1064, 16);
+        expect(s.lastA11yPillsKey).toBe(10);
+
+        const hudClearsBeforeRmOff = s.hudGfx.clearCalls;
+        emitReducedMotionChange(false);
+        scene.update(1080, 16);
+        expect(s.lastPausedBackdropFlash).toBe(1);
+        expect(s.hudGfx.clearCalls).toBe(hudClearsBeforeRmOff + 1); // backdrop invalidated & restored
+
+        // Also verify steady post-roll Settlement (mode === 2) under reducedMotion refreshes lastA11yPillsKey
+        // when accessibility mutates directly without a11yToastMs > 0
+        s.closeArmoryResumeRun(false);
+        emitReducedMotionChange(true);
+        s.sim.phase = 'defeat';
+        s.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS + 100;
+        s.bannerTimerMs = 0;
+        s.a11yToastMs = 0;
+        scene.update(1096, 16);
+        expect(s.lastPausedBackdropMode).toBe(2);
+        expect(s.lastPausedBackdropFlash).toBe(0);
+        expect(s.lastA11yPillsKey).toBe(10);
+        s.accessibility.flashEnabled = false;
+        s.accessibility.flashIntensity = 0;
+        scene.update(1112, 16);
+        expect(s.lastA11yPillsKey).toBe(8);
+      } finally {
+        s.events.emit('shutdown');
+      }
+      expect(mqlListeners.size).toBe(0);
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
     }
   });
 });

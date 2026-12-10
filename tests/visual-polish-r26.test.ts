@@ -1032,6 +1032,7 @@ describe('R26 Visual Polish — Scene Combat Fixes (#1 ImpactRing Clip, #3a Swee
         fxGfx.clear();
         s.renderWorld(1);
         const tri = fxGfx.triangles.find((t) => {
+          if (t.color === 0x0d1015) return false;
           const cx = (t.x0 + t.x1 + t.x2) / 3;
           const cy = (t.y0 + t.y1 + t.y2) / 3;
           return Math.abs(cx - 270) < 25 && Math.abs(cy - 360) < 25;
@@ -1071,6 +1072,7 @@ describe('R26 Visual Polish — Scene Combat Fixes (#1 ImpactRing Clip, #3a Swee
       fxGfx.clear();
       s.renderWorld(1);
       const tri = fxGfx.triangles.find((t) => {
+        if (t.color === 0x0d1015) return false;
         const cx = (t.x0 + t.x1 + t.x2) / 3;
         const cy = (t.y0 + t.y1 + t.y2) / 3;
         return Math.hypot(cx - 270, cy - 360) <= 40;
@@ -1347,6 +1349,7 @@ describe('R26 Visual Polish — Scene Combat Fixes (#1 ImpactRing Clip, #3a Swee
         fxGfx.clear();
         s.renderWorld(1);
         const tri = fxGfx.triangles.find((t) => {
+          if (t.color === 0x0d1015) return false;
           const cx = (t.x0 + t.x1 + t.x2) / 3;
           const cy = (t.y0 + t.y1 + t.y2) / 3;
           return Math.abs(cx - 270) < 25 && Math.abs(cy - 360) < 25;
@@ -1392,6 +1395,7 @@ describe('R26 Visual Polish — Scene Combat Fixes (#1 ImpactRing Clip, #3a Swee
       fxGfx.clear();
       s.renderWorld(1);
       const tri = fxGfx.triangles.find((t) => {
+        if (t.color === 0x0d1015) return false;
         const cx = (t.x0 + t.x1 + t.x2) / 3;
         const cy = (t.y0 + t.y1 + t.y2) / 3;
         return Math.hypot(cx - 270, cy - 360) <= 40;
