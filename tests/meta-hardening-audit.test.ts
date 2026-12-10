@@ -2939,3 +2939,548 @@ describe('Wave-11 P1-2: Standard Unambiguous UTF-8 FNV-1a in computeMetaChecksum
     }
   });
 });
+
+describe('Wave-16 / Wave-8 / Wave-17 Storage & Catalog Hardening Regression Suite', () => {
+  it('1. [Wave-16 P1-1] prevents double-unwrapping verified v3/v2 envelopes with nested payload, preserves outer fields over empty inner payload, and single-reads TOCTOU Proxy payload', () => {
+    // 1a. Valid checksummed v3 envelope whose payload itself contains envelope-shaped keys (`v` + nested `payload`)
+    const v3InnerPayload = {
+      schemaVersion: 3,
+      ash: 500,
+      totalAshEarned: 500,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      v: 1,
+      payload: { dlcSeason: 1, ash: 0, selectedTurretId: 'ashrain' },
+    };
+    const v3NestedEnvRaw = JSON.stringify({
+      v: 3,
+      checksum: computeMetaChecksum(v3InnerPayload),
+      payload: v3InnerPayload,
+    });
+
+    const sV3Primary = createMemoryStorage({
+      [META_SAVE_KEY]: v3NestedEnvRaw,
+      [META_SAVE_BACKUP_KEY]: v3NestedEnvRaw,
+    });
+    const loadedV3 = loadMetaSave(sV3Primary, { readOnly: true });
+    expect(loadedV3.status).toBe('ok');
+    expect(loadedV3.sourceVersion).toBe(3);
+    expect(loadedV3.data.ash).toBe(500);
+    expect(loadedV3.data.selectedTurretId).toBe('ridgebreaker');
+    expect(loadedV3.data.unlockedTurretIds).toContain('ridgebreaker');
+    expect(inspectExternalMetaSave(sV3Primary)).toEqual({ status: 'future_version', version: 3 });
+
+    // Backup failover for valid v3 envelope with nested payload
+    const sV3Backup = createMemoryStorage({
+      [META_SAVE_KEY]: '{corrupt',
+      [META_SAVE_BACKUP_KEY]: v3NestedEnvRaw,
+    });
+    const recoveredV3 = loadMetaSave(sV3Backup, { readOnly: true });
+    expect(recoveredV3.status).toBe('recovered_from_backup');
+    expect(recoveredV3.data.ash).toBe(500);
+    expect(recoveredV3.data.selectedTurretId).toBe('ridgebreaker');
+    expect(recoveredV3.data.unlockedTurretIds).toContain('ridgebreaker');
+
+    // 1b. Valid checksummed v2 envelope whose payload itself contains `checksum` + nested `payload`
+    const v2InnerPayload = {
+      ...createDefaultMetaSaveData(),
+      ash: 500,
+      totalAshEarned: 500,
+      selectedTurretId: 'ridgebreaker' as const,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'] as const,
+      checksum: 'nested-meta-tag',
+      payload: { ash: 0, note: 'nested-sub-object' },
+    };
+    const v2NestedEnvRaw = JSON.stringify({
+      v: META_SAVE_SCHEMA_VERSION,
+      checksum: computeMetaChecksum(v2InnerPayload),
+      payload: v2InnerPayload,
+    });
+
+    const sV2Primary = createMemoryStorage({
+      [META_SAVE_KEY]: v2NestedEnvRaw,
+      [META_SAVE_BACKUP_KEY]: v2NestedEnvRaw,
+    });
+    const loadedV2 = loadMetaSave(sV2Primary, { readOnly: true });
+    expect(loadedV2.status).toBe('ok');
+    expect(loadedV2.data.ash).toBe(500);
+    expect(loadedV2.data.selectedTurretId).toBe('ridgebreaker');
+    expect(loadedV2.data.unlockedTurretIds).toContain('ridgebreaker');
+
+    const extV2 = inspectExternalMetaSave(sV2Primary);
+    expect(extV2.status).toBe('ok');
+    if (extV2.status === 'ok') {
+      expect(extV2.data.ash).toBe(500);
+      expect(extV2.data.selectedTurretId).toBe('ridgebreaker');
+      expect(extV2.data.unlockedTurretIds).toContain('ridgebreaker');
+    }
+
+    const sV2Backup = createMemoryStorage({
+      [META_SAVE_KEY]: '{corrupt',
+      [META_SAVE_BACKUP_KEY]: v2NestedEnvRaw,
+    });
+    const extV2Backup = inspectExternalMetaSave(sV2Backup);
+    expect(extV2Backup.status).toBe('recovered_from_backup');
+    if (extV2Backup.status === 'recovered_from_backup') {
+      expect(extV2Backup.data.ash).toBe(500);
+      expect(extV2Backup.data.selectedTurretId).toBe('ridgebreaker');
+    }
+
+    // 1c. Outer valid fields + inner empty/versioned/conflicting `payload` MUST NOT wipe outer progress
+    const outerValidEmptyInner = {
+      v: META_SAVE_SCHEMA_VERSION,
+      checksum: 'broken-checksum',
+      ash: 500,
+      totalAshEarned: 500,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      payload: {},
+    };
+    const migratedOuter = migrateAndSanitizeMetaSave(outerValidEmptyInner);
+    expect(migratedOuter.ash).toBe(500);
+    expect(migratedOuter.selectedTurretId).toBe('ridgebreaker');
+    expect(migratedOuter.unlockedTurretIds).toContain('ridgebreaker');
+
+    const salvagedOuter = salvageCorruptedMetaSavePair(JSON.stringify(outerValidEmptyInner), null);
+    expect(salvagedOuter.salvagedAnyField).toBe(true);
+    expect(salvagedOuter.data.ash).toBe(500);
+    expect(salvagedOuter.data.selectedTurretId).toBe('ridgebreaker');
+
+    // Wave-16 R1 P1: direct migrateAndSanitizeMetaSave(v3InnerPayload / v2InnerPayload) and outer valid + inner `{ version: 1 }`
+    const migratedV3Direct = migrateAndSanitizeMetaSave(v3InnerPayload);
+    expect(migratedV3Direct.ash).toBe(500);
+    expect(migratedV3Direct.selectedTurretId).toBe('ridgebreaker');
+    expect(migratedV3Direct.unlockedTurretIds).toContain('ridgebreaker');
+
+    const migratedV2Direct = migrateAndSanitizeMetaSave(v2InnerPayload);
+    expect(migratedV2Direct.ash).toBe(500);
+    expect(migratedV2Direct.selectedTurretId).toBe('ridgebreaker');
+    expect(migratedV2Direct.unlockedTurretIds).toContain('ridgebreaker');
+
+    const outerValidVersionedInner = {
+      v: META_SAVE_SCHEMA_VERSION,
+      checksum: 'broken-checksum',
+      ash: 500,
+      totalAshEarned: 500,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      payload: { version: 1, dlcSeason: 2 },
+    };
+    const migratedOuterVersioned = migrateAndSanitizeMetaSave(outerValidVersionedInner);
+    expect(migratedOuterVersioned.ash).toBe(500);
+    expect(migratedOuterVersioned.selectedTurretId).toBe('ridgebreaker');
+    const salvagedOuterVersioned = salvageCorruptedMetaSavePair(
+      JSON.stringify(outerValidVersionedInner),
+      null,
+    );
+    expect(salvagedOuterVersioned.salvagedAnyField).toBe(true);
+    expect(salvagedOuterVersioned.data.ash).toBe(500);
+    expect(salvagedOuterVersioned.data.selectedTurretId).toBe('ridgebreaker');
+
+    // 1d. Valid empty envelope `{ v: 2, checksum, payload: {} }` and tampered envelope with inner fields still unwrap cleanly
+    const validEmptyEnv = {
+      v: META_SAVE_SCHEMA_VERSION,
+      checksum: computeMetaChecksum({}),
+      payload: {},
+    };
+    expect(migrateAndSanitizeMetaSave(validEmptyEnv)).toEqual(createDefaultMetaSaveData());
+    const sValidEmpty = createMemoryStorage({ [META_SAVE_KEY]: JSON.stringify(validEmptyEnv) });
+    const loadedEmpty = loadMetaSave(sValidEmpty, { readOnly: true });
+    expect(loadedEmpty.status).toBe('migrated');
+    expect(loadedEmpty.data).toEqual(createDefaultMetaSaveData());
+
+    const tamperedWithValidInner = {
+      v: META_SAVE_SCHEMA_VERSION,
+      checksum: 'tampered',
+      payload: {
+        ash: 320,
+        totalAshEarned: 320,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      },
+    };
+    const salvagedInner = migrateAndSanitizeMetaSave(tamperedWithValidInner);
+    expect(salvagedInner.ash).toBe(320);
+    expect(salvagedInner.selectedTurretId).toBe('ridgebreaker');
+
+    // 1e. TOCTOU Proxy: single-read `raw.payload` prevents double-read crash/wipe
+    let toctouReads = 0;
+    const toctouTarget: Record<string, unknown> = {
+      v: META_SAVE_SCHEMA_VERSION,
+      checksum: 'tampered',
+      payload: {},
+    };
+    const toctouProxy = new Proxy(toctouTarget, {
+      get(target, prop, receiver) {
+        if (prop === 'payload') {
+          toctouReads += 1;
+          return toctouReads === 1
+            ? {
+                ash: 500,
+                totalAshEarned: 500,
+                selectedTurretId: 'ridgebreaker',
+                unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+              }
+            : null;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const migratedToctou = migrateAndSanitizeMetaSave(toctouProxy);
+    expect(toctouReads).toBe(1);
+    expect(migratedToctou.ash).toBe(500);
+    expect(migratedToctou.selectedTurretId).toBe('ridgebreaker');
+    expect(migratedToctou.unlockedTurretIds).toContain('ridgebreaker');
+
+    // Throwing `payload` getter with valid outer fields skips reading `payload` altogether and preserves outer fields
+    let throwingPayloadReads = 0;
+    const throwingPayloadOuter: Record<string, unknown> = {
+      v: META_SAVE_SCHEMA_VERSION,
+      ash: 500,
+      totalAshEarned: 500,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+    };
+    Object.defineProperty(throwingPayloadOuter, 'payload', {
+      enumerable: true,
+      get() {
+        throwingPayloadReads += 1;
+        throw new Error('payload_getter_boom');
+      },
+    });
+    const migratedThrowingPayload = migrateAndSanitizeMetaSave(throwingPayloadOuter);
+    expect(throwingPayloadReads).toBe(0);
+    expect(migratedThrowingPayload.ash).toBe(500);
+    expect(migratedThrowingPayload.selectedTurretId).toBe('ridgebreaker');
+
+    // Pure-envelope throwing `payload` getter, revoked Proxy `payload`, and throwing `v` getter never throw
+    const pureThrowingPayloadEnv: Record<string, unknown> = {
+      v: META_SAVE_SCHEMA_VERSION,
+      checksum: 'tampered',
+    };
+    Object.defineProperty(pureThrowingPayloadEnv, 'payload', {
+      enumerable: true,
+      get() {
+        throw new Error('pure_payload_boom');
+      },
+    });
+    expect(migrateAndSanitizeMetaSave(pureThrowingPayloadEnv)).toEqual(createDefaultMetaSaveData());
+
+    const revocablePayload = Proxy.revocable<Record<string, unknown>>({ ash: 500 }, {});
+    revocablePayload.revoke();
+    expect(
+      migrateAndSanitizeMetaSave({
+        v: META_SAVE_SCHEMA_VERSION,
+        checksum: 'tampered',
+        payload: revocablePayload.proxy,
+      }),
+    ).toEqual(createDefaultMetaSaveData());
+
+    const pureThrowingVEnv: Record<string, unknown> = {
+      checksum: 'tampered',
+      payload: {
+        ash: 320,
+        totalAshEarned: 320,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      },
+    };
+    Object.defineProperty(pureThrowingVEnv, 'v', {
+      enumerable: true,
+      get() {
+        throw new Error('pure_v_boom');
+      },
+    });
+    const migratedThrowingV = migrateAndSanitizeMetaSave(pureThrowingVEnv);
+    expect(migratedThrowingV.ash).toBe(320);
+    expect(migratedThrowingV.selectedTurretId).toBe('ridgebreaker');
+  });
+
+  it('2. [Wave-16 P1-2] preserves primarySaved: true and 0 revision bump in MetaProgressionStore.syncFromStorage() after 32-slot LRU eviction and for >65KB pretty-printed v2 saves', () => {
+    const baseData = migrateAndSanitizeMetaSave({
+      ash: 300,
+      totalAshEarned: 300,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+    });
+    const canonicalRaw = JSON.stringify(createMetaSaveEnvelope(baseData));
+    const prettyRaw = JSON.stringify(createMetaSaveEnvelope(baseData), null, 2);
+    expect(prettyRaw).not.toBe(canonicalRaw);
+
+    // 2a. 32-slot VERIFIED_CURRENT_SCHEMA_RAWS LRU eviction
+    const backingEvict = createMemoryStorage({ [META_SAVE_KEY]: prettyRaw });
+    const quotaEvictStorage: StorageLike = {
+      getItem: (k) => backingEvict.getItem(k),
+      setItem: () => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      },
+      removeItem: (k) => backingEvict.removeItem(k),
+    };
+
+    const evictStore = new MetaProgressionStore(quotaEvictStorage);
+    expect(evictStore.getLoadStatus()).toBe('ok');
+    expect(evictStore.getLastSaveResult()).toMatchObject({
+      ok: false,
+      primarySaved: true,
+      backupSaved: false,
+    });
+
+    // Evict `prettyRaw` from the 32-slot LRU cache via 35 unrelated saves
+    const scratchStorage = createMemoryStorage();
+    for (let i = 0; i < 35; i += 1) {
+      const other = migrateAndSanitizeMetaSave({ ash: 1000 + i, totalAshEarned: 1000 + i });
+      expect(saveMetaSaveWithRaw(scratchStorage, other).result.ok).toBe(true);
+    }
+
+    // Direct saveMetaSaveWithRaw: cache miss falls back to primaryValidCurrentEnvelope with 0 extra JSON.parse
+    const parseSpyEvict = vi.spyOn(JSON, 'parse');
+    const directEvictRes = saveMetaSaveWithRaw(quotaEvictStorage, baseData, {
+      knownCurrentRaw: prettyRaw,
+      skipPrimaryIfUnchanged: true,
+      existingPrimaryMatchesData: true,
+    });
+    expect(directEvictRes.result).toMatchObject({
+      ok: false,
+      primarySaved: true,
+      backupSaved: false,
+    });
+    expect(directEvictRes.encoded).toBe(prettyRaw);
+    expect(parseSpyEvict).toHaveBeenCalledTimes(1);
+    parseSpyEvict.mockRestore();
+
+    // Store steady-state retry: primarySaved stays true, 0 revision bump, 0 listener notifications
+    const evictListener = vi.fn();
+    evictStore.subscribe(evictListener);
+    const evictRevBefore = evictStore.getRevision();
+    expect(evictStore.syncFromStorage()).toBe(false);
+    expect(evictStore.getLastSaveResult()).toMatchObject({
+      ok: false,
+      primarySaved: true,
+      backupSaved: false,
+    });
+    expect(evictStore.getRevision()).toBe(evictRevBefore);
+    expect(evictListener).not.toHaveBeenCalled();
+
+    // 2b. >65KB valid pretty-printed v2 save (never enters VERIFIED_CURRENT_SCHEMA_RAWS)
+    const largePrettyRaw = prettyRaw.replace('{', `{\n${' '.repeat(66_000)}`);
+    expect(largePrettyRaw.length).toBeGreaterThan(65_536);
+
+    const backingLarge = createMemoryStorage({ [META_SAVE_KEY]: largePrettyRaw });
+    const quotaLargeStorage: StorageLike = {
+      getItem: (k) => backingLarge.getItem(k),
+      setItem: () => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      },
+      removeItem: (k) => backingLarge.removeItem(k),
+    };
+
+    const largeStore = new MetaProgressionStore(quotaLargeStorage);
+    expect(largeStore.getLoadStatus()).toBe('ok');
+    expect(largeStore.getLastSaveResult()).toMatchObject({
+      ok: false,
+      primarySaved: true,
+      backupSaved: false,
+    });
+
+    const parseSpyLarge = vi.spyOn(JSON, 'parse');
+    const directLargeRes = saveMetaSaveWithRaw(quotaLargeStorage, baseData, {
+      knownCurrentRaw: largePrettyRaw,
+      skipPrimaryIfUnchanged: true,
+      existingPrimaryMatchesData: true,
+    });
+    expect(directLargeRes.result).toMatchObject({
+      ok: false,
+      primarySaved: true,
+      backupSaved: false,
+    });
+    expect(directLargeRes.encoded).toBe(largePrettyRaw);
+    expect(parseSpyLarge).toHaveBeenCalledTimes(1);
+    parseSpyLarge.mockRestore();
+
+    const largeListener = vi.fn();
+    largeStore.subscribe(largeListener);
+    const largeRevBefore = largeStore.getRevision();
+    expect(largeStore.syncFromStorage()).toBe(false);
+    expect(largeStore.getLastSaveResult()).toMatchObject({
+      ok: false,
+      primarySaved: true,
+      backupSaved: false,
+    });
+    expect(largeStore.getRevision()).toBe(largeRevBefore);
+    expect(largeListener).not.toHaveBeenCalled();
+
+    // 2c. Negative security guard: tampered or future v99 knownCurrentRaw MUST still report primarySaved: false
+    const futurePayload = { schemaVersion: 99, ash: 999, totalAshEarned: 999 };
+    const futureRaw = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(futurePayload),
+      payload: futurePayload,
+    });
+    const tamperedRaw = prettyRaw.replace('"ash": 300', '"ash": 301');
+    for (const invalidPrimary of [futureRaw, tamperedRaw]) {
+      const backingInvalid = createMemoryStorage({ [META_SAVE_KEY]: invalidPrimary });
+      const quotaInvalid: StorageLike = {
+        getItem: (k) => backingInvalid.getItem(k),
+        setItem: () => {
+          throw new DOMException('Quota exceeded', 'QuotaExceededError');
+        },
+        removeItem: (k) => backingInvalid.removeItem(k),
+      };
+      const res = saveMetaSaveWithRaw(quotaInvalid, baseData, {
+        knownCurrentRaw: invalidPrimary,
+        skipPrimaryIfUnchanged: true,
+        existingPrimaryMatchesData: true,
+      });
+      expect(res.result).toMatchObject({
+        ok: false,
+        primarySaved: false,
+        backupSaved: false,
+      });
+    }
+  });
+
+  it('3. [Wave-8 P2-1] keeps 0 JSON.parse fast path in saveMetaSaveWithRaw when knownCurrentRaw matches and future.bak already holds an archived future save', () => {
+    const v99Payload = { schemaVersion: 99, ash: 999, totalAshEarned: 999, futureRelic: 'ember' };
+    const v99Raw = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(v99Payload),
+      payload: v99Payload,
+    });
+
+    // 3a. Steady-state save with primary === .bak === knownCurrentRaw AND non-null future.bak
+    const storage = createMemoryStorage({
+      [META_SAVE_FUTURE_BACKUP_KEY]: v99Raw,
+    });
+    const initial = migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 });
+    const firstSave = saveMetaSaveWithRaw(storage, initial);
+    expect(firstSave.result.ok).toBe(true);
+    expect(storage.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99Raw);
+
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const updated = migrateAndSanitizeMetaSave({ ash: 175, totalAshEarned: 175 });
+    const secondSave = saveMetaSaveWithRaw(storage, updated, {
+      knownCurrentRaw: firstSave.encoded,
+    });
+    expect(secondSave.result).toEqual({ ok: true, primarySaved: true, backupSaved: true });
+    expect(parseSpy).toHaveBeenCalledTimes(0);
+    expect(storage.getItem(META_SAVE_KEY)).toBe(secondSave.encoded);
+    expect(storage.getItem(META_SAVE_BACKUP_KEY)).toBe(secondSave.encoded);
+    expect(storage.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99Raw);
+
+    // 3b. Distinct verified current-schema .bak (primary !== .bak, both verified) + non-null future.bak -> still 0 JSON.parse
+    storage.setItem(META_SAVE_BACKUP_KEY, firstSave.encoded);
+    parseSpy.mockClear();
+    const thirdSave = saveMetaSaveWithRaw(
+      storage,
+      migrateAndSanitizeMetaSave({ ash: 220, totalAshEarned: 220 }),
+      { knownCurrentRaw: secondSave.encoded },
+    );
+    expect(thirdSave.result).toEqual({ ok: true, primarySaved: true, backupSaved: true });
+    expect(parseSpy).toHaveBeenCalledTimes(0);
+    expect(storage.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99Raw);
+
+    // 3c. Safety check: if external tab writes a higher v100 future save to primary, fast path MUST NOT trigger
+    const v100Payload = { schemaVersion: 100, ash: 1200, totalAshEarned: 1200 };
+    const v100Raw = JSON.stringify({
+      v: 100,
+      checksum: computeMetaChecksum(v100Payload),
+      payload: v100Payload,
+    });
+    storage.setItem(META_SAVE_KEY, v100Raw);
+    parseSpy.mockClear();
+    const afterExternalFuture = saveMetaSaveWithRaw(
+      storage,
+      migrateAndSanitizeMetaSave({ ash: 260, totalAshEarned: 260 }),
+      { knownCurrentRaw: thirdSave.encoded },
+    );
+    expect(afterExternalFuture.result.ok).toBe(true);
+    expect(parseSpy).toHaveBeenCalled();
+    expect(storage.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v100Raw);
+    parseSpy.mockRestore();
+
+    // 3d. Safety check: SecurityError reading future.bak STILL refuses to write
+    const blockedFutureStorage: StorageLike = {
+      getItem: (k) => {
+        if (k === META_SAVE_FUTURE_BACKUP_KEY) {
+          throw new DOMException('Blocked future.bak', 'SecurityError');
+        }
+        return storage.getItem(k);
+      },
+      setItem: (k, v) => storage.setItem(k, v),
+      removeItem: (k) => storage.removeItem(k),
+    };
+    const blockedRes = saveMetaSaveWithRaw(
+      blockedFutureStorage,
+      migrateAndSanitizeMetaSave({ ash: 300, totalAshEarned: 300 }),
+      { knownCurrentRaw: afterExternalFuture.encoded },
+    );
+    expect(blockedRes.result.ok).toBe(false);
+    expect(blockedRes.result.error).toContain('SecurityError');
+  });
+
+  it('4. [Wave-17 P2-3] guards computeMetaMilestones against null/undefined/non-object bonusLevels and prototype-inherited bonus levels', () => {
+    const expectedTotalLevels = META_BONUSES.reduce((sum, def) => sum + def.maxLevel, 0);
+    const base = { ...createDefaultMetaSaveData(), ash: 20 };
+
+    // 4a. bonusLevels: null / undefined / non-object primitives never throw and yield bonusLevelsEarned === 0
+    for (const badBonuses of [null, undefined, 42, 'invalid', true] as const) {
+      const malformedState: MetaSaveData = {
+        ...base,
+        bonusLevels: badBonuses as unknown as MetaSaveData['bonusLevels'],
+      };
+      const milestones = computeMetaMilestones(malformedState);
+      expect(milestones.bonusLevelsEarned).toBe(0);
+      expect(milestones.bonusLevelsTotal).toBe(expectedTotalLevels);
+      expect(milestones.affordableCount).toBe(META_BONUSES.length);
+    }
+
+    // 4b. Prototype-inherited bonusLevels (e.g. Object.create({ hull_reinforce: 5 })) MUST be ignored
+    const inheritedBonuses = Object.create({
+      hull_reinforce: 5,
+      barrel_calibration: 4,
+      cooling_manifold: 3,
+      ash_salvage: 2,
+    }) as MetaSaveData['bonusLevels'];
+    const protoMilestones = computeMetaMilestones({
+      ...base,
+      bonusLevels: inheritedBonuses,
+    });
+    expect(protoMilestones.bonusLevelsEarned).toBe(0);
+    expect(protoMilestones.bonusLevelsTotal).toBe(expectedTotalLevels);
+    expect(protoMilestones.affordableCount).toBe(META_BONUSES.length);
+
+    // 4c. Own properties still count while inherited siblings remain ignored
+    const mixedBonuses = Object.create({
+      hull_reinforce: 5,
+      barrel_calibration: 4,
+    }) as Record<string, number>;
+    mixedBonuses.hull_reinforce = 2;
+    const mixedMilestones = computeMetaMilestones({
+      ...base,
+      bonusLevels: mixedBonuses as unknown as MetaSaveData['bonusLevels'],
+    });
+    expect(mixedMilestones.bonusLevelsEarned).toBe(2);
+    expect(mixedMilestones.bonusLevelsTotal).toBe(expectedTotalLevels);
+
+    // 4d. Wave-16 R1 P2: state.bonusLevels MUST be read strictly once (TOCTOU safe) and accept null-prototype maps
+    let bonusReads = 0;
+    const toctouBonusState = {
+      ...base,
+      get bonusLevels() {
+        bonusReads += 1;
+        return bonusReads <= 3 ? {} : undefined;
+      },
+    } as unknown as MetaSaveData;
+    const toctouMilestones = computeMetaMilestones(toctouBonusState);
+    expect(bonusReads).toBe(1);
+    expect(toctouMilestones.bonusLevelsEarned).toBe(0);
+
+    const nullProtoBonuses = Object.create(null) as Record<string, number>;
+    nullProtoBonuses.hull_reinforce = 3;
+    const nullProtoMilestones = computeMetaMilestones({
+      ...base,
+      bonusLevels: nullProtoBonuses as unknown as MetaSaveData['bonusLevels'],
+    });
+    expect(nullProtoMilestones.bonusLevelsEarned).toBe(3);
+  });
+});

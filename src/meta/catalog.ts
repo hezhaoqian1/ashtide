@@ -529,12 +529,22 @@ export function computeMetaMilestones(
     }
   }
 
+  const rawBonusLevels = state.bonusLevels;
+  const bonuses =
+    rawBonusLevels !== null &&
+    typeof rawBonusLevels === 'object' &&
+    !Array.isArray(rawBonusLevels)
+      ? rawBonusLevels
+      : null;
   let bonusLevelsEarned = 0;
   let bonusLevelsTotal = 0;
   for (let i = 0; i < META_BONUSES.length; i += 1) {
     const def = META_BONUSES[i]!;
     bonusLevelsTotal += def.maxLevel;
-    const rawLevel = state.bonusLevels[def.id];
+    const rawLevel =
+      bonuses !== null && Object.prototype.hasOwnProperty.call(bonuses, def.id)
+        ? bonuses[def.id]
+        : 0;
     const level = clampInt(rawLevel, 0, def.maxLevel);
     bonusLevelsEarned += level;
 

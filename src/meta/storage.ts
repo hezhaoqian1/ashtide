@@ -480,18 +480,34 @@ function inspectAndMigrateMetaSave(
   let src: Record<string, unknown> = raw;
   let sourceVersion = 0;
 
+  let unwrappedEnvelope = false;
   if (
-    hasOwn(raw, 'payload') &&
-    isPlainObject(raw.payload) &&
-    (hasOwn(raw, 'v') || hasOwn(raw, 'checksum'))
+    envelopeVersion === undefined &&
+    (hasOwn(raw, 'v') || hasOwn(raw, 'checksum')) &&
+    !hasRecognizedSaveFields(raw)
   ) {
-    src = raw.payload;
-    const rawV = hasOwn(raw, 'v') ? raw.v : undefined;
-    sourceVersion = readVersionNumber(
-      rawV,
-      readVersionNumber(envelopeVersion, readPayloadVersion(src, 0)),
-    );
-  } else {
+    let candidatePayload: unknown;
+    let candidateIsPlainObject = false;
+    try {
+      candidatePayload = hasOwn(raw, 'payload') ? raw.payload : undefined;
+      candidateIsPlainObject = isPlainObject(candidatePayload);
+    } catch {
+      candidatePayload = undefined;
+      candidateIsPlainObject = false;
+    }
+    if (candidateIsPlainObject) {
+      let rawV: unknown;
+      try {
+        rawV = hasOwn(raw, 'v') ? raw.v : undefined;
+      } catch {
+        rawV = undefined;
+      }
+      src = candidatePayload as Record<string, unknown>;
+      sourceVersion = readVersionNumber(rawV, readPayloadVersion(src, 0));
+      unwrappedEnvelope = true;
+    }
+  }
+  if (!unwrappedEnvelope) {
     sourceVersion = readVersionNumber(envelopeVersion, readPayloadVersion(src, 0));
   }
 
@@ -1117,11 +1133,16 @@ function isAuthoritativePrimaryParsed(
   return false;
 }
 
+interface FutureArchiveSelection {
+  readonly archivePayload: string | null;
+  readonly primaryValidCurrentEnvelope: boolean;
+}
+
 function selectFutureArchivePayload(
   rawPrimary: string | null,
   rawBackup: string | null,
   rawFutureArchive: string | null,
-): string | null {
+): FutureArchiveSelection {
   const parsedPrimary = safeParseJson(rawPrimary);
   const primaryFuture = inspectFutureSaveParsed(parsedPrimary);
   const backupFuture =
@@ -1166,7 +1187,10 @@ function selectFutureArchivePayload(
     best = { raw: rawPrimary, info: primaryFuture };
   }
 
-  return best !== null ? best.raw : null;
+  return {
+    archivePayload: best !== null ? best.raw : null,
+    primaryValidCurrentEnvelope: primaryFuture.isValidEnvelope && !primaryFuture.isFuture,
+  };
 }
 
 function readStorageError(err: unknown, fallback: string): string {
@@ -1767,9 +1791,9 @@ export interface MetaSaveOptions {
    * Optional raw save string previously produced or verified by `storage.ts` as a
    * current-schema (`effectiveVersion <= META_SAVE_SCHEMA_VERSION`) checksummed envelope.
    * Only strings verified by `storage.ts` trigger the 0-parse fast path when
-   * `rawPrimary === knownCurrentRaw`, `rawBackup` is also null or verified current-schema, and
-   * `rawFutureArchive === null`; any unverified or future-schema string safely falls
-   * back to `selectFutureArchivePayload()`.
+   * `rawPrimary === knownCurrentRaw` and `rawBackup` is also null or verified current-schema
+   * (even when `META_SAVE_FUTURE_BACKUP_KEY` already holds an archived future save); any
+   * unverified or future-schema string safely falls back to `selectFutureArchivePayload()`.
    */
   readonly knownCurrentRaw?: string | null;
   /**
@@ -1847,15 +1871,21 @@ export function saveMetaSaveWithRaw(
   const rawFutureArchive = futureRead.value;
 
   const knownCurrentRaw = options?.knownCurrentRaw;
-  const skipFutureArchiveScan =
+  const knownCurrentCached =
     typeof knownCurrentRaw === 'string' &&
     knownCurrentRaw.length > 0 &&
-    VERIFIED_CURRENT_SCHEMA_RAWS.has(knownCurrentRaw) &&
+    VERIFIED_CURRENT_SCHEMA_RAWS.has(knownCurrentRaw);
+  const skipFutureArchiveScan =
+    knownCurrentCached &&
     rawPrimary === knownCurrentRaw &&
     (rawBackup === knownCurrentRaw ||
       rawBackup === null ||
-      VERIFIED_CURRENT_SCHEMA_RAWS.has(rawBackup)) &&
-    rawFutureArchive === null;
+      VERIFIED_CURRENT_SCHEMA_RAWS.has(rawBackup));
+
+  const futureSelection = skipFutureArchiveScan
+    ? null
+    : selectFutureArchivePayload(rawPrimary, rawBackup, rawFutureArchive);
+  const futurePayloadToArchive = futureSelection !== null ? futureSelection.archivePayload : null;
 
   const primaryAlreadyMatches = options?.skipPrimaryIfUnchanged === true && rawPrimary === encoded;
   const existingPrimaryIntact =
@@ -1863,11 +1893,8 @@ export function saveMetaSaveWithRaw(
     (options?.existingPrimaryMatchesData === true &&
       typeof knownCurrentRaw === 'string' &&
       rawPrimary === knownCurrentRaw &&
-      VERIFIED_CURRENT_SCHEMA_RAWS.has(knownCurrentRaw));
-
-  const futurePayloadToArchive = skipFutureArchiveScan
-    ? null
-    : selectFutureArchivePayload(rawPrimary, rawBackup, rawFutureArchive);
+      (knownCurrentCached ||
+        (futureSelection !== null && futureSelection.primaryValidCurrentEnvelope)));
   if (futurePayloadToArchive !== null && futurePayloadToArchive !== rawFutureArchive) {
     const archiveWrite = trySetItem(
       storage,
