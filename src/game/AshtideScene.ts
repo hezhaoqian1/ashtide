@@ -5654,6 +5654,7 @@ export class AshtideScene extends Phaser.Scene {
   private zeroBossVerifiedAsherLen = -1;
   private preStepEnteringBossRef: Asher | null = null;
   private preStepEnteringBossCount = 0;
+  private preStepHadLivingBoss = false;
   private renderWorldHasActiveBossScan = false;
   private readonly activeBossScratch: Asher[] = [];
   private readonly summonedEscortScratch: Asher[] = [];
@@ -8034,6 +8035,7 @@ export class AshtideScene extends Phaser.Scene {
             });
             this.preStepEnteringBossRef = null;
             this.preStepEnteringBossCount = 0;
+            this.preStepHadLivingBoss = false;
             this.ensureAsherByIdIndex();
             this.renderInterp.snap(this.sim);
             this.consumeSimEvents(events);
@@ -8090,6 +8092,7 @@ export class AshtideScene extends Phaser.Scene {
                 this.midTickDisplacedCount = 0;
                 this.preStepEnteringBossRef = null;
                 this.preStepEnteringBossCount = 0;
+                this.preStepHadLivingBoss = false;
                 this.ashlingShatterPool.reset(true);
                 this.ashlingAuraCollapsePool.reset(true);
                 this.pruneInactiveSplitBurstMeta();
@@ -9129,6 +9132,7 @@ export class AshtideScene extends Phaser.Scene {
     this.midTickDisplacedCount = 0;
     this.preStepEnteringBossRef = null;
     this.preStepEnteringBossCount = 0;
+    this.preStepHadLivingBoss = false;
     const ashers = this.sim.ashers;
     // [R38-7 + R41-F5] Reuse same-tick Boss cache (and skip redundant stale 0-Boss scan on multi-tick frames) instead of running a 200-asher Loop 1
     if (!this.canSkipStaleZeroBossCacheScan()) {
@@ -9162,6 +9166,7 @@ export class AshtideScene extends Phaser.Scene {
         this.recordPrePierceBlockShieldId(a.id, a.x, a.y);
       }
       if (a.isBoss) {
+        this.preStepHadLivingBoss = true;
         if (this.bossCacheLivingBossCount === 0) {
           this.zeroBossVerifiedTick = -1;
           this.zeroBossVerifiedAsherLen = -1;
@@ -9371,8 +9376,8 @@ export class AshtideScene extends Phaser.Scene {
           preSnap.y < FLARE_SKITTER_POUNCE_MIN_Y;
         const bossSummonedIntoRedZone =
           preSnap === undefined &&
-          a.summonerBossId !== undefined &&
-          this.preStepAsherById.has(a.summonerBossId);
+          ((a.summonerBossId !== undefined && this.preStepAsherById.has(a.summonerBossId)) ||
+            this.preStepHadLivingBoss);
         if (crossedRedZone || bossSummonedIntoRedZone) {
           this.soundEngine.playFlareSkitterPounce();
           pounceSfxPlayedThisTick = true;
@@ -14173,6 +14178,7 @@ export class AshtideScene extends Phaser.Scene {
     this.zeroBossVerifiedAsherLen = -1;
     this.preStepEnteringBossRef = null;
     this.preStepEnteringBossCount = 0;
+    this.preStepHadLivingBoss = false;
     this.renderWorldHasActiveBossScan = false;
     this.activeBossScratch.length = 0;
     this.summonedEscortScratch.length = 0;
