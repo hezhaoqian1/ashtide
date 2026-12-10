@@ -2494,6 +2494,197 @@ function drawPolylineFast(
   }
 }
 
+function computeMiterVertexRawCosH(coords: Float64Array, n: number, idx: number): number {
+  if (idx <= 0 || idx >= n - 1) {
+    return 1;
+  }
+  const vx = coords[idx * 2]!;
+  const vy = coords[idx * 2 + 1]!;
+  const dx0 = vx - coords[(idx - 1) * 2]!;
+  const dy0 = vy - coords[(idx - 1) * 2 + 1]!;
+  const l0 = Math.hypot(dx0, dy0);
+  const dx1 = coords[(idx + 1) * 2]! - vx;
+  const dy1 = coords[(idx + 1) * 2 + 1]! - vy;
+  const l1 = Math.hypot(dx1, dy1);
+  if (!Number.isFinite(l0) || !Number.isFinite(l1) || l0 <= 1e-9 || l1 <= 1e-9) {
+    return 0;
+  }
+  const n0x = -dy0 / l0;
+  const n0y = dx0 / l0;
+  const n1x = -dy1 / l1;
+  const n1y = dx1 / l1;
+  const bLen = Math.hypot(n0x + n1x, n0y + n1y);
+  return bLen < 1e-4 ? 0 : bLen * 0.5;
+}
+
+/**
+ * Zero-allocation, zero-self-overlap mitered polyline ribbon for WebGL single-layer throttled contours.
+ * Adjacent quads share an exact separating miter cut (L_i, R_i) bounded by both adjacent raw half-angle
+ * cosines (`prevRawCosH`, `rawCosH`, `nextRawCosH`) so every emitted quad is strictly convex, finite,
+ * and pairwise adjacent triangle overlap area is 0 (including acute turns and 180° folds).
+ */
+export function drawMiteredPolylineFast(
+  g: ProceduralGraphicsLike,
+  coords: Float64Array,
+  vertexCount: number,
+  width: number,
+  color: number,
+  alpha: number,
+  bounds?: ClipBoundsRect | undefined,
+): void {
+  if (
+    vertexCount < 2 ||
+    vertexCount * 2 > coords.length ||
+    !Number.isFinite(width) ||
+    width <= 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0
+  ) {
+    return;
+  }
+  if (!Number.isFinite(coords[0]!) || !Number.isFinite(coords[1]!)) {
+    return;
+  }
+  if (typeof g.fillTriangle !== 'function') {
+    for (let i = 1; i < vertexCount; i += 1) {
+      if (!Number.isFinite(coords[i * 2]!) || !Number.isFinite(coords[i * 2 + 1]!)) {
+        return;
+      }
+    }
+    drawPolylineFast(g, coords, vertexCount, width, color, alpha, bounds);
+    return;
+  }
+
+  // Compact consecutive duplicate points in-place (zero allocation) with strict finiteness guard
+  let n = 1;
+  for (let i = 1; i < vertexCount; i += 1) {
+    const px = coords[(n - 1) * 2]!;
+    const py = coords[(n - 1) * 2 + 1]!;
+    const cx = coords[i * 2]!;
+    const cy = coords[i * 2 + 1]!;
+    if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+      return;
+    }
+    const segLen = Math.hypot(cx - px, cy - py);
+    if (!Number.isFinite(segLen)) {
+      return;
+    }
+    if (segLen > 1e-3) {
+      coords[n * 2] = cx;
+      coords[n * 2 + 1] = cy;
+      n += 1;
+    }
+  }
+  if (n < 2) {
+    return;
+  }
+
+  const hasClip = hasValidBounds(bounds);
+  const loX = hasClip ? Math.min(bounds.minX, bounds.maxX) : -Infinity;
+  const hiX = hasClip ? Math.max(bounds.minX, bounds.maxX) : Infinity;
+  const loY = hasClip ? Math.min(bounds.minY, bounds.maxY) : -Infinity;
+  const hiY = hasClip ? Math.max(bounds.minY, bounds.maxY) : Infinity;
+
+  const hw = width * 0.5;
+  let prevLX = 0;
+  let prevLY = 0;
+  let prevRX = 0;
+  let prevRY = 0;
+  let prevRawCosH = 1;
+  let styleSet = false;
+
+  for (let i = 0; i < n; i += 1) {
+    const vx = coords[i * 2]!;
+    const vy = coords[i * 2 + 1]!;
+    const nextRawCosH = computeMiterVertexRawCosH(coords, n, i + 1);
+    let bx: number;
+    let by: number;
+    let m: number;
+    let curRawCosH = 1;
+
+    if (i === 0) {
+      const dx = coords[2]! - vx;
+      const dy = coords[3]! - vy;
+      const len = Math.hypot(dx, dy);
+      bx = -dy / len;
+      by = dx / len;
+      m = Math.min(hw, 0.42 * len * nextRawCosH);
+    } else if (i === n - 1) {
+      const dx = vx - coords[(i - 1) * 2]!;
+      const dy = vy - coords[(i - 1) * 2 + 1]!;
+      const len = Math.hypot(dx, dy);
+      bx = -dy / len;
+      by = dx / len;
+      m = Math.min(hw, 0.42 * len * prevRawCosH);
+    } else {
+      const dx0 = vx - coords[(i - 1) * 2]!;
+      const dy0 = vy - coords[(i - 1) * 2 + 1]!;
+      const l0 = Math.hypot(dx0, dy0);
+      const dx1 = coords[(i + 1) * 2]! - vx;
+      const dy1 = coords[(i + 1) * 2 + 1]! - vy;
+      const l1 = Math.hypot(dx1, dy1);
+      const n0x = -dy0 / l0;
+      const n0y = dx0 / l0;
+      const n1x = -dy1 / l1;
+      const n1y = dx1 / l1;
+      bx = n0x + n1x;
+      by = n0y + n1y;
+      const bLen = Math.hypot(bx, by);
+      if (bLen < 1e-4) {
+        // Near-180° hairpin fold: collapse miter width smoothly to 0 so zero bowtie or concave quad is emitted
+        bx = n0x;
+        by = n0y;
+        curRawCosH = 0;
+        m = 0;
+      } else {
+        bx /= bLen;
+        by /= bLen;
+        curRawCosH = bLen * 0.5;
+        const invCosH = Math.max(0.25, curRawCosH);
+        m = Math.min(
+          hw / invCosH,
+          hw * 1.75,
+          0.42 * l0 * prevRawCosH,
+          0.42 * l1 * nextRawCosH,
+          0.42 * Math.min(l0, l1) * curRawCosH,
+        );
+      }
+    }
+
+    const curLX = vx + bx * m;
+    const curLY = vy + by * m;
+    const curRX = vx - bx * m;
+    const curRY = vy - by * m;
+
+    if (i > 0) {
+      styleSet = emitConvexQuadFast(
+        g,
+        prevLX,
+        prevLY,
+        curLX,
+        curLY,
+        curRX,
+        curRY,
+        prevRX,
+        prevRY,
+        hasClip,
+        loX,
+        hiX,
+        loY,
+        hiY,
+        color,
+        alpha,
+        styleSet,
+      );
+    }
+    prevLX = curLX;
+    prevLY = curLY;
+    prevRX = curRX;
+    prevRY = curRY;
+    prevRawCosH = curRawCosH;
+  }
+}
+
 function drawPolygonOutlineFast(
   g: ProceduralGraphicsLike,
   coords: Float64Array,
@@ -3418,6 +3609,7 @@ export function drawArcChainBolt(
     ey = CLIP_SEG_SCRATCH[3]!;
   }
 
+  const outerOffColor = opts.viaPylon ? 0x569bc2 : 0xa89634;
   // Monotonic Flash-OFF -> Flash-ON colors (strictly componentwise increasing; no high-white spike at 0%)
   const outerColor = opts.viaPylon
     ? lerpColorHex(0x569bc2, 0x8cd2f2, effFlash)
@@ -3439,6 +3631,55 @@ export function drawArcChainBolt(
   const dx = ex - sx;
   const dy = ey - sy;
   const dist = Math.hypot(dx, dy);
+
+  if (!isBright) {
+    // [R84-F1 · P1] Throttled single-layer Flash-OFF locked polyline: zero 0x0d1015 dark backing,
+    // zero core filament / endpoint diamond overlap, zero miter bend overlap;
+    // capped so 1x |ΔL| < 0.045 & 2x |ΔL| < 0.085 across all 57 surfaces + #FFFDF7 (float & 8-bit).
+    const throtCap = lerp(0.038, 0.042, effFlash);
+    const throttledAlpha = hasExplicitScale
+      ? clamp01(opts.alpha) * Math.min(throtCap, explicitScale * lerp(0.165, 0.180, effFlash))
+      : Math.min(throtCap, baseAlpha * lerp(0.30, 0.33, effFlash));
+    if (throttledAlpha <= 0) {
+      return;
+    }
+    if (dist < 1e-3) {
+      const nodeR = opts.viaPylon ? 3.5 : 2.6;
+      g.fillStyle(outerOffColor, throttledAlpha);
+      if (hasClip) {
+        fillClippedDiamond(g, sx, sy, nodeR, loX, hiX, loY, hiY);
+      } else {
+        fillDiamond(g, sx, sy, nodeR, nodeR);
+      }
+      return;
+    }
+    const segCount = clamp(Math.round(dist / 26), 3, ARC_BOLT_MAX_SEGS);
+    const nx = -dy / dist;
+    const ny = dx / dist;
+    const maxAmp = Math.min(18, dist * 0.14) * (opts.viaPylon ? 1.12 : 1.0);
+    ARC_BOLT_SCRATCH_XY[0] = sx;
+    ARC_BOLT_SCRATCH_XY[1] = sy;
+    for (let i = 1; i < segCount; i += 1) {
+      const t = i / segCount;
+      const envelope = Math.sin(t * Math.PI);
+      const rawRand = deterministicSignedUnit(safeSeed, i * 17 + (opts.viaPylon ? 101 : 37));
+      const altSign = (i & 1) === 0 ? 1 : -1;
+      const lateral = (rawRand * 0.65 + altSign * (0.35 + Math.abs(rawRand) * 0.25)) * maxAmp * envelope;
+      let vx = sx + dx * t + nx * lateral;
+      let vy = sy + dy * t + ny * lateral;
+      if (hasClip) {
+        vx = clamp(vx, loX, hiX);
+        vy = clamp(vy, loY, hiY);
+      }
+      ARC_BOLT_SCRATCH_XY[i * 2] = vx;
+      ARC_BOLT_SCRATCH_XY[i * 2 + 1] = vy;
+    }
+    ARC_BOLT_SCRATCH_XY[segCount * 2] = ex;
+    ARC_BOLT_SCRATCH_XY[segCount * 2 + 1] = ey;
+    const throtW = Math.min(dist * 0.45, opts.viaPylon ? lerp(2.6, 3.2, effFlash) : lerp(2.2, 2.8, effFlash));
+    drawMiteredPolylineFast(g, ARC_BOLT_SCRATCH_XY, segCount + 1, throtW, outerOffColor, throttledAlpha, opts.clipBounds);
+    return;
+  }
 
   if (dist < 1e-3) {
     // Degenerate zero-length discharge: render clipped spark diamond at point
@@ -3846,8 +4087,83 @@ export function drawGuardrailBankshotSpark(
   const loY = hasClip ? Math.min(opts.clipBounds.minY, opts.clipBounds.maxY) : -Infinity;
   const hiY = hasClip ? Math.max(opts.clipBounds.minY, opts.clipBounds.maxY) : Infinity;
 
-  const outerColor = lerpColorHex(0x72b8de, 0x9cd4f2, effFlash);
+  const outerOffColor = 0x72b8de;
+  const outerColor = lerpColorHex(outerOffColor, 0x9cd4f2, effFlash);
   const coreColor = lerpColorHex(0x8ac4e3, 0xdff4ff, effFlash);
+
+  const backGate = hasExplicitScale
+    ? (explicitScale >= 0.99 ? 1 : 0)
+    : clamp01((baseAlpha - 0.15) / 0.09);
+  const isBright = backGate > 0;
+
+  if (!isBright) {
+    // [R84-F1 · P1] Throttled single-layer Flash-OFF locked rays: start at rStart = 4.0px in 5 strictly
+    // disjoint angular sectors (zero (x,y) convergence overlap, zero ray-ray overlap, zero dark backing,
+    // zero center diamond); capped so 1x |ΔL| < 0.045 & 2x |ΔL| < 0.085 across all 57 surfaces + #FFFDF7.
+    const throtCap = lerp(0.052, 0.058, effFlash);
+    const throttledAlpha = hasExplicitScale
+      ? clamp01(opts.alpha) * Math.min(throtCap, explicitScale * lerp(0.22, 0.25, effFlash))
+      : Math.min(throtCap, baseAlpha * lerp(0.84, 0.96, effFlash));
+    if (throttledAlpha <= 0) {
+      return;
+    }
+    const rStart = 4.0;
+    const throtRayW = lerp(1.6, 2.2, effFlash);
+    const baseAngle = side === 'left' ? -0.16 : Math.PI + 0.16;
+    if (typeof g.fillTriangle === 'function') {
+      const halfW = throtRayW * 0.5;
+      let styleSet = false;
+      for (let i = 0; i < 5; i += 1) {
+        const sectorCenter = baseAngle + (i - 2) * 0.34;
+        const rayAngle = sectorCenter + deterministicSignedUnit(safeSeed, i * 13) * 0.06;
+        const len = 12 + (0.5 + 0.5 * deterministicSignedUnit(safeSeed, i * 29 + 7)) * 14;
+        styleSet = emitRadialRibbonFast(
+          g,
+          x,
+          y,
+          rayAngle,
+          rStart,
+          len,
+          halfW,
+          halfW,
+          sectorCenter - 0.16,
+          sectorCenter + 0.16,
+          hasClip,
+          loX,
+          hiX,
+          loY,
+          hiY,
+          outerOffColor,
+          throttledAlpha,
+          styleSet,
+        );
+      }
+      return;
+    }
+    let throtSegs = 0;
+    for (let i = 0; i < 5; i += 1) {
+      const sectorCenter = baseAngle + (i - 2) * 0.34;
+      const rayAngle = sectorCenter + deterministicSignedUnit(safeSeed, i * 13) * 0.06;
+      const len = 12 + (0.5 + 0.5 * deterministicSignedUnit(safeSeed, i * 29 + 7)) * 14;
+      const cosA = Math.cos(rayAngle);
+      const sinA = Math.sin(rayAngle);
+      throtSegs = appendClippedSeg(
+        BATCH2A_SEG_SCRATCH,
+        throtSegs,
+        x + cosA * rStart,
+        y + sinA * rStart,
+        x + cosA * len,
+        y + sinA * len,
+        hasClip,
+        loX,
+        hiX,
+        loY,
+        hiY,
+      );
+    }
+    strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, throtSegs, throtRayW, outerOffColor, throttledAlpha, opts.clipBounds);
+    return;
+  }
 
   let raySegs = 0;
   for (let i = 0; i < 5; i += 1) {
@@ -3869,10 +4185,6 @@ export function drawGuardrailBankshotSpark(
       hiY,
     );
   }
-  const backGate = hasExplicitScale
-    ? (explicitScale >= 0.99 ? 1 : 0)
-    : clamp01((baseAlpha - 0.15) / 0.09);
-  const isBright = backGate > 0;
   const backAlpha = baseAlpha * lerp(0.75, 0.76, effFlash) * backGate;
   const rayW = lerp(1.8, 2.5, effFlash);
   const coreR = lerp(3.0, 4.2, effFlash);

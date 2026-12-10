@@ -12516,7 +12516,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         visualRadius: 11,
         debutTide: 11,
         debutTitle: '新灰者登场 · 燃爆疾虫',
-        debutCue: '高速触墙自爆14伤+10炮热 · 务必半路拦截',
+        debutCue: '临线1.35×冲刺60%抗推·自爆14伤+10热',
         debutAccentHex: 0xfbbf24,
         debutSteadyAccentHex: 0xd99226,
       });
@@ -12551,7 +12551,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         name: '燃爆疾虫',
         debutTide: 11,
         title: '新灰者登场 · 燃爆疾虫',
-        cue: '高速触墙自爆14伤+10炮热 · 务必半路拦截',
+        cue: '临线1.35×冲刺60%抗推·自爆14伤+10热',
         accentHex: 0xfbbf24,
         steadyAccentHex: 0xd99226,
       });
@@ -13960,7 +13960,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         expect(firstSkitterY - 11).toBeGreaterThanOrEqual(ASHLING_DEBUT_CLEAR_Y);
         expect(s11.ashlingDebutTitleLabel.visible).toBe(true);
         expect(s11.ashlingDebutTitleLabel.text).toBe('新灰者登场 · 燃爆疾虫');
-        expect(s11.ashlingDebutCueLabel.text).toBe('高速触墙自爆14伤+10炮热 · 务必半路拦截');
+        expect(s11.ashlingDebutCueLabel.text).toBe('临线1.35×冲刺60%抗推·自爆14伤+10热');
 
         const view = s11.ashlingDebutBanner.getViewState();
         expect(view.ashlingId).toBe('flare-skitter');
@@ -29653,7 +29653,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           expect(backRingTris[0]!.alpha).toBeGreaterThanOrEqual(0.82 - 1e-6);
           expect(backRingTris[0]!.alpha).toBeLessThanOrEqual(0.88 + 1e-6);
           const firstFgRingIdx = g.triangles.findIndex((t) => t.color !== 0x0d1015);
-          expect(firstFgRingIdx, `${variant} bright shatter backing strictly before fg ring`).toBe(32);
+          // [R84-F5] All 40 Pass-0 dark backing tris (32 ring + 8 shard) strictly precede foreground ring (40..72)
+          expect(firstFgRingIdx, `${variant} bright shatter backing strictly before fg ring`).toBe(40);
           const fgRingTri = g.triangles[firstFgRingIdx]!;
           // Verify backing outer radius strictly exceeds fg outer radius by >= 1.0px
           const maxBackR = Math.max(
@@ -29665,7 +29666,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           );
           const maxFgR = Math.max(
             ...g.triangles
-              .slice(32, 64)
+              .slice(40, 72)
               .flatMap((t) => [
                 Math.hypot(t.x0 - 270, t.y0 - 362),
                 Math.hypot(t.x1 - 270, t.y1 - 362),
@@ -31778,7 +31779,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         affixId: 'surge',
         name: '疾袭·燃爆疾虫',
         debutTide: 11,
-        cue: '提速22%且35%抗击退·触线自爆+10炮热，优先拦截',
+        cue: '提速22%·临线1.35×冲刺60%抗推自爆+10热',
       });
 
       // 2. Originality & forbidden-term guard across all registered elite variants
@@ -37705,7 +37706,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           poolPeak.triggerShieldShatter(270, 360, 20, variant);
           const gPeak = new RecordingWebGLGraphics();
           poolPeak.draw(gPeak, fOn, fInt, roadClip);
-          const peakShardBack = gPeak.triangles.slice(64, 72);
+          // [R84-F5] Pass-0 shard backing sits at indices 32..40 (right after 32 ring backing tris, before fg ring 40..72)
+          const peakShardBack = gPeak.triangles.slice(32, 40);
           const peakShardEdge = gPeak.triangles.slice(88, 96);
           expect(peakShardBack.every((t) => t.color === 0x0d1015)).toBe(true);
           expect(peakShardBack[0]!.alpha).toBeCloseTo(0.86, 5);
@@ -64020,10 +64022,21 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         expect(forbiddenPattern.test(cue), `${variant.id} cue originality`).toBe(false);
       }
 
-      // E3 #10 trimmed 27-char cue
+      // E3 #10 cue synced with Commit 35U red-zone 1.35x sprint & 60% KB resist floor (<= 28 chars, R31B-3)
       const e3Cue = EXPANSION_ELITE_VARIANT_BY_ID['flare-skitter-surge']!.cue ?? '';
-      expect(e3Cue).toBe('提速22%且35%抗击退·触线自爆+10炮热，优先拦截');
-      expect(e3Cue.length).toBe(27);
+      expect(e3Cue).toBe('提速22%·临线1.35×冲刺60%抗推自爆+10热');
+      expect(e3Cue.length).toBe(26);
+      expect(e3Cue.length).toBeLessThanOrEqual(28);
+      expect(e3Cue).toContain('1.35×');
+      expect(e3Cue).toContain('60%');
+
+      // Base #10 debutCue synced with Commit 35U red-zone 1.35x sprint & 60% KB resist floor (<= 24 chars, R31B-3)
+      const baseSkitterCue = EXPANSION_ASHLING_BY_ID['flare-skitter']!.debutCue;
+      expect(baseSkitterCue).toBe('临线1.35×冲刺60%抗推·自爆14伤+10热');
+      expect(baseSkitterCue.length).toBe(24);
+      expect(baseSkitterCue.length).toBeLessThanOrEqual(24);
+      expect(baseSkitterCue).toContain('1.35×');
+      expect(baseSkitterCue).toContain('60%');
 
       // E10 #4 & E12 #2 honest cues reflect thin shield, 30% DR, 35% kbResist, lateral 1x cinder-dart split
       const e10Cue = EXPANSION_ELITE_VARIANT_BY_ID['ember-spitter-fission']!.cue ?? '';
@@ -64790,8 +64803,12 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       expect(docText, 'docs/ASHLINGS.md must document AFFIX_FISSION B4 rewardFloor=7').toContain('rewardFloor');
       expect(
         docText,
-        'docs/ASHLINGS.md must document trimmed 27-char E3 #10 cue',
-      ).toContain('提速22%且35%抗击退·触线自爆+10炮热，优先拦截');
+        'docs/ASHLINGS.md must document synced 24-char base #10 debutCue with 35U pounce values',
+      ).toContain('临线1.35×冲刺60%抗推·自爆14伤+10热');
+      expect(
+        docText,
+        'docs/ASHLINGS.md must document synced 26-char E3 #10 cue with 35U pounce values',
+      ).toContain('提速22%·临线1.35×冲刺60%抗推自爆+10热');
 
       const docForbiddenPattern =
         /僵尸|丧尸|波次|(?<![a-z])(?:zombies?|plants?|zergs?|waves?)(?![a-z])/iu;

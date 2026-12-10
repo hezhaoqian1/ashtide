@@ -2876,12 +2876,12 @@ export function computeExpansionPassiveCoolMult(state: SimState): number {
       Math.trunc(em.slagBleedDelayTicks ?? Math.round(SLAG_BLEED_CFG.ceaseFireDelaySec * TICK_RATE)),
     );
     if ((em.slagBleedCeaseTicks ?? 0) < delayTicks) {
-      slagBleedMult = 0.45;
+      slagBleedMult = 0.85;
     } else if (
       em.slagBleedActive === true ||
       sanitizeFinite(state.turret.heat, 0, 0, 1_000_000) > 0
     ) {
-      slagBleedMult = 1.25;
+      slagBleedMult = 1.85;
     }
   }
   const bulkheadMult = em.hasEmergencyBulkhead === true && em.bulkheadCoolPenaltyActive === true
@@ -8064,7 +8064,7 @@ function handleSlagContagionOnKill(
   const quenchDur = hasQuench ? Math.max(Math.trunc(deadAsher.quenchSlowTicksLeft ?? 0), em.quenchSlowDurationTicks > 0 ? Math.trunc(em.quenchSlowDurationTicks) : 96) : 0;
   const quenchMult = hasQuench ? clamp(sanitizeFinite(deadAsher.quenchSlowSpeedMult ?? em.quenchSlowSpeedMult, 0.62, 0.05, 1), 0.05, 1) : 1;
   const slagSlowDur = hasSlagSlow ? Math.max(12, Math.trunc(deadAsher.slagBleedSlowTicksLeft ?? 0)) : 0;
-  const slagSlowMult = hasSlagSlow ? clamp(sanitizeFinite(deadAsher.slagBleedSlowSpeedMult ?? em.slagBleedSlowSpeedMult ?? 0.85, 0.85, 0.1, 1), 0.1, 1) : 1;
+  const slagSlowMult = hasSlagSlow ? clamp(sanitizeFinite(deadAsher.slagBleedSlowSpeedMult ?? em.slagBleedSlowSpeedMult ?? SLAG_BLEED_CFG.slowSpeedMultiplier, SLAG_BLEED_CFG.slowSpeedMultiplier, 0.1, 1), 0.1, 1) : 1;
   const ruptureDur = hasRupture ? Math.max(Math.trunc(deadAsher.ruptureMarkTicksLeft ?? 0), em.skewerRuptureDurationTicks > 0 ? Math.trunc(em.skewerRuptureDurationTicks) : 240) : 0;
   const ruptureBonus = hasRupture ? clamp(sanitizeFinite(deadAsher.ruptureBonusRatio ?? em.skewerRuptureIncomingBonus, 0.18, 0, 10), 0, 10) : 0;
   const burnDur = hasBurn

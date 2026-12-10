@@ -1839,14 +1839,14 @@ export function drawDeliveryProjectile(
         const spearCx = px + dirX * 8 - perpX * spearHalfW;
         const spearCy = py + dirY * 8 - perpY * spearHalfW;
 
-        // Pass 1: Batched 0x0d1015 dark backing underneath lance sheath, spearhead (+1.2px exact edge-normal) & chevrons (single fillStyle)
+        // Pass 1: Batched 0x0d1015 dark backing underneath lance sheath (capped at +11 inside spearhead), spearhead (+1.2px exact edge-normal) & chevrons (single fillStyle)
         g.fillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA);
         fillThickLineStyled(
           g,
           px - dirX * spearLen,
           py - dirY * spearLen,
-          px + dirX * 14,
-          py + dirY * 14,
+          px + dirX * 11,
+          py + dirY * 11,
           sheathW + GROUND_CUE_BACKING_PAD_PX,
         );
         emitOffsetBackingTriangle(g, spearAx, spearAy, spearBx, spearBy, spearCx, spearCy, BACKING_TRIANGLE_PAD_PX);
@@ -1873,32 +1873,22 @@ export function drawDeliveryProjectile(
           );
         }
 
-        // Pass 2: Bold magnetic needle sheath + spearhead + incandescent spine + chevrons
+        // Pass 2: Bold magnetic needle sheath (+11 recessed inside spearhead) -> spearhead -> outerColor chevrons -> continuous incandescent coreColor spine
         fillThickLine(
           g,
           px - dirX * spearLen,
           py - dirY * spearLen,
-          px + dirX * 14,
-          py + dirY * 14,
+          px + dirX * 11,
+          py + dirY * 11,
           sheathW,
           outerColor,
           outerAlpha,
         );
-        // Needle spearhead triangle
+        // Needle spearhead triangle (kept at fgTris[2] for downstream silhouette geometry invariants)
         g.fillStyle(coreColor, coreAlpha);
         emitTriangle(g, spearAx, spearAy, spearBx, spearBy, spearCx, spearCy);
-        // Incandescent needle spine
-        fillThickLine(
-          g,
-          px - dirX * (spearLen * 0.8),
-          py - dirY * (spearLen * 0.8),
-          px + dirX * 16,
-          py + dirY * 16,
-          coreW,
-          coreColor,
-          coreAlpha,
-        );
-        // Lead stabilization collar (pierced=0) + escalating electrostatic penetration chevrons (1..4 rings)
+        // Lead stabilization collar (pierced=0) + escalating electrostatic penetration chevrons (1..4 rings, dir <= -2.4)
+        // emitted strictly BEFORE the incandescent spine so dark outerColor chevrons never break the bright spine.
         g.fillStyle(outerColor, outerAlpha);
         for (let c = 0; c < chevronCount; c += 1) {
           const back = 6 + c * 9;
@@ -1922,6 +1912,17 @@ export function drawDeliveryProjectile(
             chevronW,
           );
         }
+        // Continuous incandescent needle spine strictly ABOVE sheath & chevrons
+        fillThickLine(
+          g,
+          px - dirX * (spearLen * 0.8),
+          py - dirY * (spearLen * 0.8),
+          px + dirX * 16,
+          py + dirY * 16,
+          coreW,
+          coreColor,
+          coreAlpha,
+        );
         break;
       }
 

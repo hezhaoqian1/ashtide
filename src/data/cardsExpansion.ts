@@ -261,7 +261,7 @@ export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): 
     case 'weld_drone_bay':
       return `壁挂 ${formatOneLinerNumber(eff.droneCount)} 架焊修蜂轮流交替（独立壁挂位）· 非过热且 ${formatOneLinerNumber(eff.activeFireSpanSec)} 秒内交战每 ${formatOneLinerNumber(eff.intervalSec)} 秒（0 档 ${formatOneLinerNumber(eff.tier0SpeedMultiplier)}x）赋 ${formatOneLinerNumber(eff.barrierGrant)} 盾（限 ${formatOneLinerNumber(eff.barrierCap)}/潮限 ${formatOneLinerNumber(eff.maxBarrierPerTide)}），满盾修 ${formatOneLinerNumber(eff.hullRepairAmount)} 甲（潮限 ${formatOneLinerNumber(eff.maxHullRepairPerTide)}）· 零暴 · 潮修 ${formatOneLinerPct(eff.tideRepairMultiplier)}`;
     case 'slag_bleed_heat_band':
-      return `非过热有余热回膛停火满 ${formatOneLinerNumber(eff.ceaseFireDelaySec)} 秒，散热提至 125% 并在防线前展灼带：每秒造成散热速率 ${formatOneLinerPct(eff.dpsPerCoolRate)} 灼伤（限 ${formatOneLinerNumber(eff.maxBandDps)} 点/秒，吃整备、${formatOneLinerPct(eff.armorShred)} 破甲）并缓速至 ${formatOneLinerPct(eff.slowSpeedMultiplier)} · 交战开火/回膛与停火初段散热 45% · 互斥熔芯泄爆/窑压蓄爆膛/逆温淬冷芯/红线稳压阀/冷膛首弹`;
+      return `非过热有余热回膛停火满 ${formatOneLinerNumber(eff.ceaseFireDelaySec)} 秒，散热提至 185% 并在防线前展灼带：每秒造成散热速率 ${formatOneLinerPct(eff.dpsPerCoolRate)} 灼伤（限 ${formatOneLinerNumber(eff.maxBandDps)} 点/秒，吃整备、${formatOneLinerPct(eff.armorShred)} 破甲）并缓速至 ${formatOneLinerPct(eff.slowSpeedMultiplier)} · 交战开火/回膛与停火初段散热 85% · 互斥熔芯泄爆/窑压蓄爆膛/逆温淬冷芯/红线稳压阀/冷膛首弹`;
     case 'choke_bore_sabot':
       return `散射与热散缩至 ${formatOneLinerPct(eff.spreadMultiplier)} · 弹速 ${formatOneLinerPct(eff.projectileSpeedMultiplier)} · 贯穿 +${formatOneLinerNumber(eff.pierceBonus)} · 裂口满伤射程延至 ${formatOneLinerNumber(eff.optimalRangeMinRoadUnits)} 距 · 非跳弹贯穿第 2/3+ 目标伤 +15%/+30%，每弹首次贯穿非过热泄单轮 14% 热（多弹均摊）· 射速 ${formatOneLinerPct(eff.fireRateMultiplier)} · 产热 ${formatOneLinerPct(eff.heatPerShotMultiplier)} · 与蓄压重发互斥`;
     case 'slag_contagion_spread':
@@ -1676,16 +1676,16 @@ export const BATCH3A_CARD_BY_ID: Readonly<Record<string, ExpansionUpgradeCardDef
 
 const SLAG_BLEED_COOLER: ExpansionUpgradeCardDef = {
   id: 'chassis-slag-bleed-cooler', name: '沥渣导热管', category: 'chassis', archetype: 'thermal', rarity: 'common',
-  oneLiner: '停火0.25秒展开灼烧缓速带并增冷，开火散热45%',
+  oneLiner: '停火0.15秒展开灼烧缓速带并增冷，开火散热85%',
   tags: ['slag_bleed', 'ceasefire_cooling', 'heat_band'],
   ruleHook: {
     targetRule: 'heat_cycle', trigger: 'passive_threshold',
-    ruleChangeSummary: '非过热且有余热时，回膛后主动停火满 0.25 秒散热提至 125% 并在防线前 240 距展开全宽热浪灼带：每秒造成当前被动散热速率 × 1.5 的独立灼带伤害（上限 52 点/秒，随整备增伤缩放，30% 破甲）并附加 0.20 秒 28% 缓速（重甲抗性折抵）；交战开火、回膛与停火初段 0.25 秒散热降至 45%（与熔芯泄爆、窑压蓄爆膛、逆温淬冷芯、红线稳压阀、冷膛首弹互斥）。',
-    playstyleShift: '把边打边冷拆成双相节拍——先以高档火力把炮膛热量顶起，再主动松手停火 0.25 秒让炮口导热灼带加速泄热并烤化压线灰群。',
-    tradeoffSummary: '交战开火、回膛与停火前 0.25 秒被动散热骤降至 45% 令连射温升加速，零余热挂机无法白嫖灼带，且难以触及远端站桩灰者。',
+    ruleChangeSummary: '非过热且有余热时，回膛后主动停火满 0.15 秒散热提至 185% 并在防线前 280 距展开全宽热浪灼带：每秒造成当前被动散热速率 × 1.5 的独立灼带伤害（上限 64 点/秒，随整备增伤缩放，45% 破甲）并附加 0.20 秒 32% 缓速（重甲抗性折抵）；交战开火、回膛与停火初段 0.15 秒散热降至 85%（与熔芯泄爆、窑压蓄爆膛、逆温淬冷芯、红线稳压阀、冷膛首弹互斥）。',
+    playstyleShift: '把边打边冷拆成双相节拍——先以高档火力把炮膛热量顶起，再主动松手停火 0.15 秒让炮口导热灼带加速泄热并烤化压线灰群。',
+    tradeoffSummary: '交战开火、回膛与停火前 0.15 秒被动散热降至 85% 令连射温升加速，零余热挂机无法白嫖灼带，且难以触及远端站桩灰者。',
     effects: [{
-      kind: 'slag_bleed_heat_band', ceaseFireDelaySec: 0.25, bandDepthRoadUnits: 240,
-      dpsPerCoolRate: 1.5, maxBandDps: 52, armorShred: 0.3, slowSpeedMultiplier: 0.72,
+      kind: 'slag_bleed_heat_band', ceaseFireDelaySec: 0.15, bandDepthRoadUnits: 280,
+      dpsPerCoolRate: 1.5, maxBandDps: 64, armorShred: 0.45, slowSpeedMultiplier: 0.68,
     }],
   },
   draftPolicy: {
