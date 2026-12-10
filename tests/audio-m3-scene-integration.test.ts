@@ -2306,6 +2306,47 @@ describe('M3.3 Adaptive Music Integration & R2 Polish', () => {
         s.events.emit('shutdown');
       }
     });
+
+    it('[R4 Cross-System Audit P2-4] P3 sidechain ducking recovers cleanly after P4 heavy duck even when ctx.currentTime exceeds MAX_SAFE_MUSIC_TIME_SEC', () => {
+      const audioCtx = new MockAudioContext();
+      // Above MAX_SAFE_MUSIC_TIME_SEC (31_535_940), below MAX_SAFE_SCHEDULE_TIME_SEC (1e9)
+      audioCtx.currentTime = 40_000_000;
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => audioCtx,
+      });
+      engine.unlock();
+      engine.updateMusic(
+        {
+          phase: 'combat',
+          tide: 5,
+          armoryOpen: false,
+          showcaseOpen: false,
+          bossWarningActive: false,
+          bossWarningProgress: 0,
+          activeBossId: null,
+          activeBossForm: 1,
+          activeBossHpRatio: 1,
+          combatIntensity: 0.7,
+          turretOverheated: false,
+          climaxOutroAct: 'idle',
+          tabHidden: false,
+        },
+        audioCtx.currentTime,
+      );
+
+      // Music duckGain is created right after voiceBus (0) & masterGain (1) -> gains[2]
+      const duckGain = audioCtx.gains[2]!;
+      expect(engine.playBossSpawn('ironspine_horn')).toBe(true);
+      const opsAfterHeavyDuck = duckGain.gain.ops.length;
+
+      // Advance 2 seconds (> 0.465s heavy duck window) while still above MAX_SAFE_MUSIC_TIME_SEC
+      audioCtx.currentTime = 40_000_002;
+      expect(engine.playTurretHit('breach')).toBe(true);
+      // P3 SFX MUST NOT be permanently locked out of sidechain ducking!
+      expect(duckGain.gain.ops.length).toBeGreaterThan(opsAfterHeavyDuck);
+
+      engine.dispose();
+    });
   });
 
   // ==========================================================================

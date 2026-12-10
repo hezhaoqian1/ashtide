@@ -3263,6 +3263,142 @@ describe('ProceduralMusicEngine', () => {
       assertAllVoiceEnvelopesValid(ctx);
       engine.dispose();
     });
+
+    it('[R4 Cross-System Audit P1-1] reset() smoothly fades live bus gain and active voices instead of hard-snapping 0->0 click on run restart', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      stepSimulation(
+        engine,
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ phase: 'combat', tide: 5, combatIntensity: 0.8 }),
+        0,
+        0.5,
+      );
+      expect(engine.getTelemetry().activeMusicVoices).toBeGreaterThan(0);
+
+      const musicBus = ctx.gains[1]!;
+      const activeOscCountBeforeReset = ctx.oscillators.filter((o) => o.disconnectCount === 0).length;
+      expect(activeOscCountBeforeReset).toBeGreaterThan(0);
+
+      const opsBeforeReset = musicBus.gain.ops.length;
+      ctx.currentTime = 0.52;
+      engine.reset(false);
+
+      // Active voice count clears immediately for sequencer reset, while bus gain smoothly ramps liveGain (> 0.1) -> 0 over 20ms
+      expect(engine.getTelemetry().activeMusicVoices).toBe(0);
+      const resetOps = musicBus.gain.ops.slice(opsBeforeReset);
+      const anchorOp = resetOps.find((op) => op.op === 'setValueAtTime');
+      const rampOp = resetOps.find((op) => op.op === 'linearRampToValueAtTime');
+      expect(anchorOp, 'reset() must anchor bus gain at live gain (> 0.1) instead of snapping 0->0').toBeDefined();
+      expect(anchorOp!.value).toBeGreaterThan(0.1);
+      expect(rampOp).toBeDefined();
+      expect(rampOp!.value).toBe(0);
+      expect(rampOp!.time - anchorOp!.time).toBeCloseTo(0.02, 5);
+
+      // Live oscillators running at resetNow must fade out smoothly rather than instant hard-disconnect
+      const liveVoicesStillFading = ctx.oscillators.filter(
+        (o) =>
+          o.startedAt !== null &&
+          o.startedAt <= 0.52 &&
+          (o.stoppedAt === null || o.stoppedAt > 0.52) &&
+          o.disconnectCount === 0,
+      );
+      expect(liveVoicesStillFading.length).toBeGreaterThan(0);
+
+      // After 20ms, fading voices finish and disconnect cleanly via pruning on next update or dispose
+      ctx.currentTime = 0.6;
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'combat', tide: 1 }), 0.6);
+      for (const osc of liveVoicesStillFading) {
+        expect(osc.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+
+      assertAllVoiceEnvelopesValid(ctx);
+      engine.dispose();
+    });
+
+    it('[R4 Cross-System Audit P1-2] defeat decay pad does NOT spuriously re-trigger after tabHidden, suspend(), setEnabled(false), or setVolume(0) on the same defeat screen', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      ctx.currentTime = 1.0;
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'defeat', tide: 8 }), 1.0);
+      expect(engine.getTelemetry().mode).toBe('defeat');
+      const oscCountAfterFirstDefeat = ctx.oscillators.length;
+      expect(oscCountAfterFirstDefeat).toBeGreaterThanOrEqual(4);
+
+      // 1. Tab hide -> return while still on defeat screen
+      ctx.currentTime = 2.5;
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'defeat', tide: 8, tabHidden: true }), 2.5);
+      ctx.currentTime = 3.0;
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'defeat', tide: 8, tabHidden: false }), 3.0);
+      expect(ctx.oscillators.length).toBe(oscCountAfterFirstDefeat);
+
+      // 2. Window blur suspend() -> focus return while still on defeat screen
+      ctx.currentTime = 3.5;
+      engine.suspend(3.5);
+      ctx.currentTime = 4.0;
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'defeat', tide: 8 }), 4.0);
+      expect(ctx.oscillators.length).toBe(oscCountAfterFirstDefeat);
+
+      // 3. Mute setEnabled(false) -> unmute setEnabled(true) while still on defeat screen
+      ctx.currentTime = 4.5;
+      engine.setEnabled(false);
+      ctx.currentTime = 5.0;
+      engine.setEnabled(true);
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'defeat', tide: 8 }), 5.0);
+      expect(ctx.oscillators.length).toBe(oscCountAfterFirstDefeat);
+
+      // 4. Volume 0 -> >0 while still on defeat screen
+      ctx.currentTime = 5.5;
+      engine.setVolume(0);
+      ctx.currentTime = 6.0;
+      engine.setVolume(0.5);
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'defeat', tide: 8 }), 6.0);
+      expect(ctx.oscillators.length).toBe(oscCountAfterFirstDefeat);
+
+      // 5. Legitimate new run (reset() or combat -> defeat) MUST trigger the defeat pad fresh!
+      ctx.currentTime = 7.0;
+      engine.reset(false);
+      ctx.currentTime = 7.1;
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'defeat', tide: 3 }), 7.1);
+      expect(ctx.oscillators.length).toBeGreaterThan(oscCountAfterFirstDefeat);
+
+      assertAllVoiceEnvelopesValid(ctx);
+      engine.dispose();
+    });
+
+    it('[R4 Cross-System Audit P1-3] fadeOutVoice() immediately silences, stops at startTime, and detaches future-scheduled music voices with zero lingering fadingVoices', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      // Defeat decay pad schedules 5 staggered oscillators starting at +0.00, +0.22, +0.46, +0.70, +0.94s
+      ctx.currentTime = 10.0;
+      engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'defeat', tide: 8 }), 10.0);
+      const futureOscs = ctx.oscillators.filter((o) => o.startedAt !== null && o.startedAt > 10.05);
+      expect(futureOscs.length).toBeGreaterThanOrEqual(3);
+
+      // Suspend at t = 10.05 (before future pad notes have even started)
+      ctx.currentTime = 10.05;
+      engine.suspend(10.05);
+
+      // Every future-scheduled oscillator MUST be stopped at its startedAt and immediately disconnected (not left dangling for ~1s)
+      for (const osc of futureOscs) {
+        expect(osc.stoppedAt).toBeCloseTo(osc.startedAt!, 6);
+        expect(osc.onended).toBeNull();
+        expect(osc.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+
+      // Internal fadingVoices must NOT retain future-scheduled voices
+      const internal = engine as unknown as { fadingVoices: Array<{ startedAtSec: number }> };
+      expect(internal.fadingVoices.every((v) => v.startedAtSec <= 10.05)).toBe(true);
+
+      assertAllVoiceEnvelopesValid(ctx);
+      engine.dispose();
+    });
   });
 
   describe('static hygiene invariants on src/audio/musicEngine.ts', () => {

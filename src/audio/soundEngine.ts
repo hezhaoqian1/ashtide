@@ -866,6 +866,7 @@ export class ProceduralSoundEngine {
   private musicEnabled = true;
   private musicSuspendedByHost = false;
   private musicHeavyDuckUntilSec = 0;
+  private musicHeavyDuckRawUntilSec = 0;
 
   private isUnlocked = false;
   private unlockAttemptToken = 0;
@@ -1216,6 +1217,7 @@ export class ProceduralSoundEngine {
     if (nextEffective <= 0 && this.musicEngine !== null && !this.musicSuspendedByHost) {
       this.musicSuspendedByHost = true;
       this.musicHeavyDuckUntilSec = 0;
+      this.musicHeavyDuckRawUntilSec = 0;
       this.musicEngine.suspend(this.resolveSafeMusicTime());
     }
     return this.getSettings();
@@ -1261,6 +1263,7 @@ export class ProceduralSoundEngine {
     this.musicVolume = clamp01(volume);
     if (this.musicVolume <= 0) {
       this.musicHeavyDuckUntilSec = 0;
+      this.musicHeavyDuckRawUntilSec = 0;
     }
     if (this.musicEngine !== null) {
       this.musicEngine.setVolume(this.musicVolume);
@@ -1276,6 +1279,7 @@ export class ProceduralSoundEngine {
     this.musicEnabled = next;
     if (!next) {
       this.musicHeavyDuckUntilSec = 0;
+      this.musicHeavyDuckRawUntilSec = 0;
     }
     if (this.musicEngine !== null) {
       this.musicEngine.setEnabled(next);
@@ -1332,6 +1336,7 @@ export class ProceduralSoundEngine {
       if (this.musicEngine !== null && !this.musicSuspendedByHost) {
         this.musicSuspendedByHost = true;
         this.musicHeavyDuckUntilSec = 0;
+        this.musicHeavyDuckRawUntilSec = 0;
         this.musicEngine.suspend(resolvedNow);
       }
       return;
@@ -1345,6 +1350,7 @@ export class ProceduralSoundEngine {
       if (this.musicEngine !== null && !this.musicSuspendedByHost) {
         this.musicSuspendedByHost = true;
         this.musicHeavyDuckUntilSec = 0;
+        this.musicHeavyDuckRawUntilSec = 0;
         this.musicEngine.suspend(resolvedNow);
       }
       return;
@@ -1392,6 +1398,7 @@ export class ProceduralSoundEngine {
       (this.ctx !== null && this.ctx.state !== 'running');
     this.musicSuspendedByHost = shouldStaySuspended;
     this.musicHeavyDuckUntilSec = 0;
+    this.musicHeavyDuckRawUntilSec = 0;
     if (this.musicEngine !== null) {
       this.musicEngine.reset(shouldStaySuspended);
     }
@@ -1399,6 +1406,7 @@ export class ProceduralSoundEngine {
 
   suspendMusic(nowSec?: number): void {
     this.musicHeavyDuckUntilSec = 0;
+    this.musicHeavyDuckRawUntilSec = 0;
     if (this.musicEngine === null || this.musicSuspendedByHost) {
       return;
     }
@@ -5685,6 +5693,7 @@ export class ProceduralSoundEngine {
     }
     this.musicSuspendedByHost = false;
     this.musicHeavyDuckUntilSec = 0;
+    this.musicHeavyDuckRawUntilSec = 0;
     safeDisconnect(this.voiceBus);
     safeDisconnect(this.compressor);
     safeDisconnect(this.masterGain);
@@ -5769,6 +5778,7 @@ export class ProceduralSoundEngine {
     }
     this.musicSuspendedByHost = false;
     this.musicHeavyDuckUntilSec = 0;
+    this.musicHeavyDuckRawUntilSec = 0;
     this.ctx = null;
     this.voiceBus = null;
     this.compressor = null;
@@ -6032,6 +6042,7 @@ export class ProceduralSoundEngine {
     if (nowSec < this.lastObservedTimeSec) {
       this.lastPlayedMs.clear();
       this.musicHeavyDuckUntilSec = 0;
+      this.musicHeavyDuckRawUntilSec = 0;
       this.lastMasterRampStartTime = nowSec;
       this.lastMasterRampEndTime = nowSec;
       if (reanchorMasterGain) {
@@ -6915,7 +6926,11 @@ export class ProceduralSoundEngine {
           if (slot.priority >= 4) {
             this.musicEngine.triggerDuck(0.3, 0.015, 0.22, 0.5, duckNowSec);
             this.musicHeavyDuckUntilSec = duckNowSec + 0.015 + 0.22 + 0.23;
-          } else if (duckNowSec >= this.musicHeavyDuckUntilSec) {
+            this.musicHeavyDuckRawUntilSec = slot.nowSec + 0.015 + 0.22 + 0.23;
+          } else if (
+            slot.nowSec >= this.musicHeavyDuckRawUntilSec &&
+            (slot.nowSec > MAX_SAFE_MUSIC_TIME_SEC || duckNowSec >= this.musicHeavyDuckUntilSec)
+          ) {
             this.musicEngine.triggerDuck(0.62, 0.015, 0.08, 0.26, duckNowSec);
           }
         }

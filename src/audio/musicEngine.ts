@@ -679,7 +679,23 @@ export class ProceduralMusicEngine {
   reset(keepSuspended = false): void {
     const nextSuspended = Boolean(keepSuspended);
     const hadNonZeroBusTarget = this.busLastTargetGain > 0.002;
-    this.stopAllVoicesImmediate();
+    const resetNow =
+      this.ctx !== null &&
+      this.ctx.state !== 'closed' &&
+      Number.isFinite(this.ctx.currentTime) &&
+      this.ctx.currentTime >= 0
+        ? Math.min(this.ctx.currentTime, MAX_SAFE_INPUT_TIME_SEC)
+        : 0;
+    const liveBusGain = this.sampleBusGain(resetNow);
+    const liveDuckGain = this.sampleDuckGain(resetNow);
+    const canFadeLiveGraph =
+      this.isGraphInitialized() && this.ctx !== null && this.ctx.state === 'running';
+
+    if (canFadeLiveGraph) {
+      this.stopAllVoicesWithFade(resetNow);
+    } else {
+      this.stopAllVoicesImmediate();
+    }
     this.rngState = this.baseSeed;
     this.currentMode = 'silent';
     this.currentClimaxAct = 'idle';
@@ -694,32 +710,42 @@ export class ProceduralMusicEngine {
     this.stepIndex = 0;
     this.barIndex = 0;
 
-    const resetNow =
-      this.ctx !== null &&
-      this.ctx.state !== 'closed' &&
-      Number.isFinite(this.ctx.currentTime) &&
-      this.ctx.currentTime >= 0
-        ? Math.min(this.ctx.currentTime, MAX_SAFE_INPUT_TIME_SEC)
-        : 0;
     this.lastUpdateNowSec = resetNow;
     this.highWaterNowSec = resetNow;
     this.lastCtxTime = resetNow;
     this.highWaterCtxTime = resetNow;
 
     this.resetDuckTracker(resetNow);
-    this.resetRampTrackers(resetNow, 0, this.filterLastTargetHz, this.qLastTargetVal);
+
+    const shouldRampBusToZero =
+      this.isGraphInitialized() &&
+      this.ctx !== null &&
+      this.ctx.state !== 'closed' &&
+      (!nextSuspended || hadNonZeroBusTarget);
+
+    this.resetRampTrackers(
+      resetNow,
+      shouldRampBusToZero ? liveBusGain : 0,
+      this.filterLastTargetHz,
+      this.qLastTargetVal,
+    );
 
     if (this.isGraphInitialized() && this.ctx !== null && this.ctx.state !== 'closed') {
       try {
         if (this.musicDuckGain !== null) {
           this.musicDuckGain.gain.cancelScheduledValues(resetNow);
-          this.musicDuckGain.gain.setValueAtTime(1.0, resetNow);
-          this.musicDuckGain.gain.value = 1.0;
+          if (canFadeLiveGraph && liveDuckGain < 0.999) {
+            this.musicDuckGain.gain.setValueAtTime(liveDuckGain, resetNow);
+            this.musicDuckGain.gain.linearRampToValueAtTime(1.0, resetNow + 0.02);
+          } else {
+            this.musicDuckGain.gain.setValueAtTime(1.0, resetNow);
+            this.musicDuckGain.gain.value = 1.0;
+          }
         }
       } catch {
         // Ignore closed or invalid context state.
       }
-      if (!nextSuspended || hadNonZeroBusTarget) {
+      if (shouldRampBusToZero) {
         this.rampBusGain(0, 0.02, resetNow, true);
       }
     }
@@ -1035,7 +1061,7 @@ export class ProceduralMusicEngine {
     }
 
     if (mode === 'defeat') {
-      if (modeChanged || !this.defeatPadTriggered) {
+      if (!this.defeatPadTriggered) {
         this.stopAllVoicesWithFade(safeNow);
         this.defeatPadTriggered = true;
         this.triggerDefeatDecayPad(safeNow);
@@ -2394,7 +2420,27 @@ export class ProceduralMusicEngine {
 
     const fadeStart = sanitizeVoiceStartTime(fadeNowSec);
     const fadeEnd = fadeStart + TAIL_FADE_SEC;
-    const stopAt = Math.max(voice.startedAtSec, fadeStart + VOICE_FADE_STOP_SEC);
+    if (voice.startedAtSec > fadeStart) {
+      try {
+        const gainParam = voice.gain.gain;
+        gainParam.cancelScheduledValues(fadeStart);
+        gainParam.setValueAtTime(0, fadeStart);
+        gainParam.linearRampToValueAtTime(0, fadeEnd);
+      } catch {
+        // Ignore closed or invalid context state.
+      }
+      voice.source.onended = null;
+      safeStopAt(voice.source, voice.startedAtSec);
+      safeDisconnect(voice.source);
+      safeDisconnect(voice.filter);
+      safeDisconnect(voice.gain);
+      return;
+    }
+
+    const stopAt = Math.min(
+      voice.endTimeSec + STOP_PAD_SEC,
+      Math.max(voice.startedAtSec, fadeStart + VOICE_FADE_STOP_SEC),
+    );
     const currentGain = this.sampleVoiceGain(voice, fadeStart);
 
     try {
@@ -2402,13 +2448,21 @@ export class ProceduralMusicEngine {
       gainParam.cancelScheduledValues(fadeStart);
       gainParam.setValueAtTime(currentGain, fadeStart);
       gainParam.linearRampToValueAtTime(0, fadeEnd);
-      safeStopAt(voice.source, stopAt);
 
-      voice.expiresAtSec = stopAt + VOICE_EXPIRY_MARGIN_SEC;
-      this.pushFadingVoice(voice);
+      let finalized = false;
       voice.source.onended = () => {
+        if (finalized) {
+          return;
+        }
+        finalized = true;
         this.finalizeFadingVoice(voice);
       };
+      safeStopAt(voice.source, stopAt);
+
+      if (!finalized) {
+        voice.expiresAtSec = stopAt + VOICE_EXPIRY_MARGIN_SEC;
+        this.pushFadingVoice(voice);
+      }
     } catch {
       voice.source.onended = null;
       safeStop(voice.source);
