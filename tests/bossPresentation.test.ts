@@ -118,6 +118,35 @@ function makeIronspineBoss(overrides: Partial<BossSnapshot> = {}): BossSnapshot 
   };
 }
 
+function makeVeilcasterPendingSpawn(spawnAtTick = 180, laneX = 270): BossPendingSpawnInput {
+  return {
+    spawnAtTick,
+    laneX,
+    spec: {
+      isBoss: true,
+      name: '灰幕织盾者',
+      tidebringerId: 'tidebringer-veilcaster',
+    },
+  };
+}
+
+function makeVeilcasterBoss(overrides: Partial<BossSnapshot> = {}): BossSnapshot {
+  return {
+    id: 601,
+    name: '灰幕织盾者',
+    x: 270,
+    y: 160,
+    radius: 30,
+    hp: 900,
+    maxHp: 900,
+    shield: 240,
+    maxShield: 240,
+    formIndex: 1,
+    tidebringerId: 'tidebringer-veilcaster',
+    ...overrides,
+  };
+}
+
 function makeInput(overrides: Partial<BossPresentationInput> = {}): BossPresentationInput {
   return {
     tide: 5,
@@ -986,6 +1015,257 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       expect(getBossFormVisualProfile(1, true)).toBe(f1);
       expect(getBossFormVisualProfile(2, true)).toBe(f2);
       expect(getBossFormVisualProfile(3, true)).toBe(f3);
+    });
+
+    it('[R54-C1-1] keeps warning/corridor continuous on Frame 0 when Boss B enters while Boss A is in combat and avoids re-flash if Boss A dies mid-descent', () => {
+      const controller = new BossPresentationController();
+      const bossA = makeIronspineBoss({
+        id: 501,
+        x: 210,
+        y: 260,
+        radius: 44,
+        hp: 700,
+        maxHp: 780,
+        entranceComplete: true,
+      });
+      const bossBPending: BossPendingSpawnInput = {
+        spawnAtTick: 300,
+        laneX: 330,
+        spec: {
+          isBoss: true,
+          name: '灰幕织盾者',
+          tidebringerId: 'tidebringer-veilcaster',
+        },
+      };
+
+      // 1. Boss A already in combat (walk-in complete)
+      const sCombat = controller.update(
+        makeInput({
+          tide: 10,
+          tideTick: 150,
+          pendingSpawns: [],
+          activeBoss: bossA,
+          enteringBoss: null,
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sCombat.walkIn.fullyInFrame).toBe(true);
+      expect(sCombat.warning.warningActive).toBe(false);
+      expect(sCombat.bar.displayName).toContain('铁脊');
+
+      // 2. Boss B enters pending warning window while Boss A stays alive
+      const sPending = controller.update(
+        makeInput({
+          tide: 10,
+          tideTick: 240,
+          pendingSpawns: [bossBPending],
+          activeBoss: bossA,
+          enteringBoss: null,
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sPending.warning.warningActive).toBe(true);
+      expect(sPending.warning.justTriggeredWarningHorn).toBe(true);
+      expect(sPending.warning.bannerTitle).toContain('灰幕');
+      expect(sPending.warning.corridorLaneX).toBe(330);
+      expect(sPending.warning.corridorAlpha).toBeGreaterThan(0.35);
+      expect(sPending.warning.edgePulseAlpha).toBeGreaterThan(0);
+      expect(sPending.bar.displayName).toContain('铁脊');
+
+      // 3. Frame 0 of Boss B spawn: pendingSpawns empties, Boss B enters at y=-44 while Boss A stays activeBoss
+      const bossBFrame0 = makeIronspineBoss({
+        id: 502,
+        name: '灰幕织盾者',
+        tidebringerId: 'tidebringer-veilcaster',
+        x: 330,
+        y: -44,
+        radius: 44,
+        hp: 900,
+        maxHp: 900,
+        entranceComplete: false,
+      });
+      const sFrame0 = controller.update(
+        makeInput({
+          tide: 10,
+          tideTick: 300,
+          pendingSpawns: [],
+          activeBoss: bossA,
+          enteringBoss: bossBFrame0,
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sFrame0.warning.warningActive).toBe(true);
+      expect(sFrame0.warning.corridorAlpha).toBeGreaterThan(0.7);
+      expect(sFrame0.warning.edgePulseAlpha).toBeGreaterThan(0);
+      expect(sFrame0.warning.bannerAlpha).toBeGreaterThan(0.5);
+      expect(sFrame0.warning.bannerTitle).toContain('灰幕');
+      expect(sFrame0.warning.corridorLaneX).toBe(330);
+      expect(sFrame0.warning.justTriggeredWarningHorn).toBe(false);
+      expect(sFrame0.walkIn.fullyInFrame).toBe(false);
+      expect(sFrame0.walkIn.simY).toBe(-44);
+      const frame0EntryProgress = sFrame0.walkIn.entryProgress;
+      // Primary top HUD HP bar continues tracking Boss A
+      expect(sFrame0.bar.displayName).toContain('铁脊');
+      expect(sFrame0.bar.hpCurrent).toBe(700);
+
+      // 4. Boss A dies mid-descent while Boss B continues descending at y=30: zero snap/re-flash/duplicate horn
+      const bossBMid = { ...bossBFrame0, y: 30 };
+      const sMid = controller.update(
+        makeInput({
+          tide: 10,
+          tideTick: 330,
+          pendingSpawns: [],
+          activeBoss: bossBMid,
+          enteringBoss: bossBMid,
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sMid.warning.warningActive).toBe(true);
+      expect(sMid.warning.justTriggeredWarningHorn).toBe(false);
+      expect(sMid.warning.corridorLaneX).toBe(330);
+      expect(sMid.walkIn.fullyInFrame).toBe(false);
+      expect(sMid.walkIn.entryProgress).toBeGreaterThan(frame0EntryProgress);
+      expect(sMid.bar.displayName).toContain('灰幕');
+
+      // 5. Boss B completes walk-in: warning/corridor clears cleanly
+      const bossBDone = { ...bossBFrame0, y: 180, entranceComplete: true };
+      const sDone = controller.update(
+        makeInput({
+          tide: 10,
+          tideTick: 360,
+          pendingSpawns: [],
+          activeBoss: bossBDone,
+          enteringBoss: null,
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sDone.walkIn.fullyInFrame).toBe(true);
+      expect(sDone.warning.warningActive).toBe(false);
+      expect(sDone.warning.corridorAlpha).toBe(0);
+      expect(sDone.warning.edgePulseAlpha).toBe(0);
+    });
+
+    it('[R54-C1-1] preserves activeBoss Ashencrown Law Telegraph while Boss B walks in, honors enteringBoss rule-override topClearY, and cleanly exits warning when Boss B finishes while Boss A lives', () => {
+      const controller = new BossPresentationController();
+      const ashencrownA = makeIronspineBoss({
+        id: 701,
+        name: '终烬王冠',
+        tidebringerId: 'tidebringer-ashencrown',
+        x: 220,
+        y: 260,
+        radius: 44,
+        hp: 2000,
+        maxHp: 2400,
+        formIndex: 1,
+        entranceComplete: true,
+        lawCycleTicksLeft: 45,
+        nextLawKind: 'swarm_tempo_surge',
+      });
+      const ironspineB = makeIronspineBoss({
+        id: 702,
+        name: '铁脊执潮者',
+        tidebringerId: 'tidebringer-ironspine',
+        x: 340,
+        y: -44,
+        radius: 44,
+        hp: 780,
+        maxHp: 780,
+        entranceComplete: false,
+      });
+
+      // Establish Boss A in combat with active law telegraph
+      const s1 = controller.update(
+        makeInput({
+          tide: 20,
+          tideTick: 100,
+          pendingSpawns: [],
+          activeBoss: ashencrownA,
+          enteringBoss: null,
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(s1.bar.lawTelegraph.active).toBe(true);
+      expect(s1.warning.warningActive).toBe(false);
+
+      // Direct Boss B walk-in while Boss A stays alive: horn triggers once, warning tracks Boss B, Boss A law telegraph stays active
+      const s2 = controller.update(
+        makeInput({
+          tide: 20,
+          tideTick: 101,
+          pendingSpawns: [],
+          activeBoss: ashencrownA,
+          enteringBoss: ironspineB,
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(s2.warning.warningActive).toBe(true);
+      expect(s2.warning.justTriggeredWarningHorn).toBe(true);
+      expect(s2.warning.bannerTitle).toContain('铁脊');
+      expect(s2.warning.corridorLaneX).toBe(340);
+      expect(s2.bar.displayName).toContain('终烬');
+      expect(s2.bar.lawTelegraph.active).toBe(true);
+
+      // Next frame: horn deduplicated for same enteringBoss id
+      const s3 = controller.update(
+        makeInput({
+          tide: 20,
+          tideTick: 102,
+          pendingSpawns: [],
+          activeBoss: ashencrownA,
+          enteringBoss: { ...ironspineB, y: 10 },
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(s3.warning.warningActive).toBe(true);
+      expect(s3.warning.justTriggeredWarningHorn).toBe(false);
+      expect(s3.bar.lawTelegraph.active).toBe(true);
+
+      // Boss B finishes walk-in while Boss A is still alive (enteringBoss becomes null)
+      const s4 = controller.update(
+        makeInput({
+          tide: 20,
+          tideTick: 160,
+          pendingSpawns: [],
+          activeBoss: ashencrownA,
+          enteringBoss: null,
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(s4.warning.warningActive).toBe(false);
+      expect(s4.walkIn.fullyInFrame).toBe(true);
+
+      // Reverse case: enteringBoss has rule override (Ashencrown at y=160, simEngageY=174) while non-override Boss A is active and topHudBottomY is omitted
+      const ctrl2 = new BossPresentationController();
+      const ironspineA = makeIronspineBoss({
+        id: 801,
+        x: 200,
+        y: 260,
+        radius: 44,
+        entranceComplete: true,
+      });
+      const ashencrownBEntering = makeIronspineBoss({
+        id: 802,
+        name: '终烬王冠',
+        tidebringerId: 'tidebringer-ashencrown',
+        x: 320,
+        y: 160,
+        radius: 44,
+        entranceComplete: false,
+      });
+      const sRule = ctrl2.update(
+        makeInput({
+          tide: 20,
+          tideTick: 200,
+          pendingSpawns: [],
+          activeBoss: ironspineA,
+          enteringBoss: ashencrownBEntering,
+          topHudBottomY: undefined,
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sRule.walkIn.fullyInFrame).toBe(false);
+      expect(sRule.warning.warningActive).toBe(true);
+      expect(sRule.warning.bannerTitle).toContain('终烬');
     });
   });
 
@@ -4130,15 +4410,24 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       expect(wPeak.warning.edgePulseAlpha).toBeLessThan(WARNING_STEADY_ALPHA);
       expect(wPeak.warning.edgePulseAlpha).toBeGreaterThan(0);
 
-      // 5. reset() clears cached lastReducedMotion back to false
+      // 5. [R98-4] reset() preserves cached lastReducedMotion symmetrically with lastFlashEnabled/lastFlashIntensity
+      //    so omitting optional reducedMotion after a run restart never silently drops reduced-motion protection;
+      //    explicitly passing reducedMotion=false restores Flash-ON pulse immediately.
       ctrlInput.reset();
-      const afterReset = ctrlInput.update(
+      const afterResetPreserved = ctrlInput.update(
         makeInput({ tideTick: 880, pendingSpawns: pending, visualTimeMs: 250 }),
         BOSS_FIXED_DT_MS,
         { flashEnabled: true, flashIntensity: 1 },
       );
-      expect(afterReset.warning.edgeIsSteady).toBe(false);
-      expect(afterReset.warning.chevronPhase).toBeGreaterThan(0);
+      expect(afterResetPreserved.warning.edgeIsSteady).toBe(true);
+      expect(afterResetPreserved.warning.chevronPhase).toBe(0);
+      const afterExplicitOff = ctrlInput.update(
+        makeInput({ tideTick: 881, pendingSpawns: pending, visualTimeMs: 266 }),
+        BOSS_FIXED_DT_MS,
+        { flashEnabled: true, flashIntensity: 1, reducedMotion: false },
+      );
+      expect(afterExplicitOff.warning.edgeIsSteady).toBe(false);
+      expect(afterExplicitOff.warning.chevronPhase).toBeGreaterThan(0);
     });
 
     it('[R94-2] guarantees zero 1%-step raw or blended luminance inversions across 0%..100% for corridorColor and edgeColor', () => {
@@ -4223,6 +4512,358 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
         prevCorrColor = corrColor;
         prevEdgeColor = edgeColor;
       }
+    });
+  });
+
+  describe('Commit #89B-v2: R55 Boss presentation regression suite (R55-C1-1, R55-C1-2, R55-C3-1)', () => {
+    it('[R55-C1-1] deduplicates warning horns across 4 co-entering Boss IDs without double-fire on switch-back and resets on new tide/reset', () => {
+      const controller = new BossPresentationController();
+      const bossA = makeIronspineBoss({
+        id: 901,
+        name: '铁脊执潮者',
+        tidebringerId: 'tidebringer-ironspine',
+        x: 200,
+        y: 20,
+        entranceComplete: false,
+      });
+      const bossB = makeIronspineBoss({
+        id: 902,
+        name: '灰幕织盾者',
+        tidebringerId: 'tidebringer-veilcaster',
+        x: 340,
+        y: -40,
+        entranceComplete: false,
+      });
+      const bossC = makeIronspineBoss({
+        id: 903,
+        name: '裂刃先锋',
+        tidebringerId: 'tidebringer-breachfang',
+        x: 270,
+        y: -44,
+        entranceComplete: false,
+      });
+
+      // 1. Boss A enters directly -> horn #1
+      const sA1 = controller.update(
+        makeInput({ tide: 15, tideTick: 100, pendingSpawns: [], activeBoss: bossA, enteringBoss: bossA }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sA1.warning.justTriggeredWarningHorn).toBe(true);
+
+      // 2. Boss B enters directly while Boss A still walking in -> horn #2
+      const sB1 = controller.update(
+        makeInput({ tide: 15, tideTick: 110, pendingSpawns: [], activeBoss: bossA, enteringBoss: bossB }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sB1.warning.justTriggeredWarningHorn).toBe(true);
+      expect(sB1.warning.corridorLaneX).toBe(340);
+
+      // 3. Boss B finishes or yields back to still-entering Boss A -> ZERO horn double-fire!
+      const sBackA = controller.update(
+        makeInput({
+          tide: 15,
+          tideTick: 120,
+          pendingSpawns: [],
+          activeBoss: bossA,
+          enteringBoss: { ...bossA, y: 60 },
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sBackA.warning.warningActive).toBe(true);
+      expect(sBackA.warning.justTriggeredWarningHorn).toBe(false);
+      expect(sBackA.warning.corridorLaneX).toBe(200);
+
+      // 4. Boss C enters while A & B already recorded -> horn #3, then switching back to A or B -> ZERO double-fire!
+      const sC1 = controller.update(
+        makeInput({ tide: 15, tideTick: 130, pendingSpawns: [], activeBoss: bossA, enteringBoss: bossC }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sC1.warning.justTriggeredWarningHorn).toBe(true);
+
+      const sBackA2 = controller.update(
+        makeInput({
+          tide: 15,
+          tideTick: 135,
+          pendingSpawns: [],
+          activeBoss: bossA,
+          enteringBoss: { ...bossA, y: 80 },
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sBackA2.warning.justTriggeredWarningHorn).toBe(false);
+
+      // 5. Tight co-pending handoff: Pending A@200 -> tick 200 A spawns while Pending B@205 takes over -> B spawns -> B finishes while A still entering -> ZERO 3rd horn!
+      const ctrlCoPend = new BossPresentationController();
+      const pendA: BossPendingSpawnInput = {
+        spawnAtTick: 200,
+        laneX: 210,
+        spec: { isBoss: true, name: '铁脊执潮者', tidebringerId: 'tidebringer-ironspine' },
+      };
+      const pendB: BossPendingSpawnInput = {
+        spawnAtTick: 205,
+        laneX: 330,
+        spec: { isBoss: true, name: '灰幕织盾者', tidebringerId: 'tidebringer-veilcaster' },
+      };
+      const p1 = ctrlCoPend.update(
+        makeInput({ tide: 15, tideTick: 180, pendingSpawns: [pendA, pendB], activeBoss: null, enteringBoss: null }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(p1.warning.justTriggeredWarningHorn).toBe(true); // Horn #1 for A@200
+
+      const p2 = ctrlCoPend.update(
+        makeInput({ tide: 15, tideTick: 200, pendingSpawns: [pendB], activeBoss: bossA, enteringBoss: bossA }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(p2.warning.justTriggeredWarningHorn).toBe(true); // Horn #2 for B@205
+
+      const p3 = ctrlCoPend.update(
+        makeInput({ tide: 15, tideTick: 205, pendingSpawns: [], activeBoss: bossA, enteringBoss: bossB }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(p3.warning.justTriggeredWarningHorn).toBe(false); // Handoff B@205 -> bossB
+
+      const p4 = ctrlCoPend.update(
+        makeInput({ tide: 15, tideTick: 230, pendingSpawns: [], activeBoss: bossA, enteringBoss: { ...bossA, y: 70 } }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(p4.warning.justTriggeredWarningHorn).toBe(false); // bossA already had Horn #1!
+
+      // 6. New tide resets firedHornBossIds so bossA ID fires cleanly on tide 16
+      const nextTide = controller.update(
+        makeInput({ tide: 16, tideTick: 10, pendingSpawns: [], activeBoss: bossA, enteringBoss: bossA }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(nextTide.warning.justTriggeredWarningHorn).toBe(true);
+    });
+
+    it('[R55-C1-2] uses enteringBoss own rule-override topClearY so non-Law Ironspine walking in while Ashencrown is active tapers smoothly to 1.0 without 0.370->0 snap', () => {
+      const controller = new BossPresentationController();
+      const ashencrownA = makeIronspineBoss({
+        id: 921,
+        name: '终烬王冠',
+        tidebringerId: 'tidebringer-ashencrown',
+        x: 220,
+        y: 260,
+        radius: 51,
+        hp: 2000,
+        maxHp: 2400,
+        entranceComplete: true,
+      });
+      // Non-Law Ironspine (radius=44 -> simEngageY = 108 + 44 = 152) at y=151 (1px before engage)
+      const ironspineNearEngage = makeIronspineBoss({
+        id: 922,
+        name: '铁脊执潮者',
+        tidebringerId: 'tidebringer-ironspine',
+        x: 330,
+        y: 151,
+        radius: 44,
+        hp: 780,
+        maxHp: 780,
+        entranceComplete: false,
+      });
+
+      const sPreArrive = controller.update(
+        makeInput({
+          tide: 20,
+          tideTick: 300,
+          pendingSpawns: [],
+          activeBoss: ashencrownA,
+          enteringBoss: ironspineNearEngage,
+          topHudBottomY: 130,
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sPreArrive.walkIn.fullyInFrame).toBe(false);
+      // Must smoothly reach ~0.99 (walkInTaper ~0.028), NOT stall at ~0.870 (walkInTaper ~0.370)
+      expect(sPreArrive.walkIn.entryProgress).toBeGreaterThan(0.98);
+      expect(sPreArrive.warning.warningIntensity).toBeLessThan(0.06);
+      expect(sPreArrive.warning.corridorAlpha).toBeLessThan(0.06);
+
+      // Exact arrival tick: smooth transition to 0
+      const sArrived = controller.update(
+        makeInput({
+          tide: 20,
+          tideTick: 301,
+          pendingSpawns: [],
+          activeBoss: ashencrownA,
+          enteringBoss: null,
+          topHudBottomY: 130,
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sArrived.warning.warningActive).toBe(false);
+      expect(sArrived.warning.corridorAlpha).toBe(0);
+
+      // Single-Boss explicit input.topHudBottomY=130 with enteringBoss omitted MUST still honor topHudBottomY=130
+      const singleCtrl = new BossPresentationController();
+      const sSingle = singleCtrl.update(
+        makeInput({
+          tide: 5,
+          tideTick: 300,
+          pendingSpawns: [],
+          activeBoss: ironspineNearEngage,
+          topHudBottomY: 130,
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(sSingle.walkIn.entryProgress).toBeLessThan(0.92);
+    });
+
+    it('[R55-C3-1] suppresses phase-transition flash to steady fallback under reducedMotion=true across update(), onPhaseChange(), and syncAccessibility()', () => {
+      const ctrl = new BossPresentationController();
+      const bossP1 = makeIronspineBoss({ id: 931, formIndex: 1, hp: 780, maxHp: 780, entranceComplete: true });
+      const bossP2 = makeIronspineBoss({ id: 931, formIndex: 2, hp: 500, maxHp: 780, entranceComplete: true });
+
+      // 1. Snapshot-driven phase shift under reducedMotion=true + Flash=100%
+      ctrl.update(
+        makeInput({ tideTick: 200, activeBoss: bossP1 }),
+        BOSS_FIXED_DT_MS,
+        { flashEnabled: true, flashIntensity: 1, reducedMotion: true },
+      );
+      const shifted = ctrl.update(
+        makeInput({ tideTick: 201, activeBoss: bossP2 }),
+        BOSS_FIXED_DT_MS,
+        { flashEnabled: true, flashIntensity: 1, reducedMotion: true },
+      );
+      expect(shifted.bar.justShiftedPhase).toBe(true);
+      expect(shifted.bar.phaseFlashIsSteady).toBe(true);
+      expect(shifted.bar.phaseBarFlashT).toBe(0);
+      expect(shifted.bar.phaseFlashAlpha).toBeCloseTo(0.55, 5);
+      expect(shifted.bar.profile).toBe(getBossFormVisualProfile(2, false, 'tidebringer-ironspine'));
+
+      // 2. Explicit onPhaseChange() under reducedMotion=true
+      const ctrlExplicit = new BossPresentationController();
+      ctrlExplicit.update(
+        makeInput({ tideTick: 200, activeBoss: bossP1 }),
+        BOSS_FIXED_DT_MS,
+        { flashEnabled: true, flashIntensity: 1, reducedMotion: true },
+      );
+      const explicitBar = ctrlExplicit.onPhaseChange(
+        1,
+        2,
+        { flashEnabled: true, flashIntensity: 1, reducedMotion: true },
+        'tidebringer-ironspine',
+        931,
+      );
+      expect(explicitBar.phaseFlashIsSteady).toBe(true);
+      expect(explicitBar.phaseBarFlashT).toBe(0);
+      expect(explicitBar.phaseFlashAlpha).toBeCloseTo(0.55, 5);
+      expect(explicitBar.profile).toBe(getBossFormVisualProfile(2, false, 'tidebringer-ironspine'));
+
+      // 3. Mid-flash syncAccessibility({ reducedMotion: true }) snaps active Flash-ON phase flash to steady immediately
+      const ctrlSync = new BossPresentationController();
+      ctrlSync.update(
+        makeInput({ tideTick: 200, activeBoss: bossP1 }),
+        BOSS_FIXED_DT_MS,
+        { flashEnabled: true, flashIntensity: 1, reducedMotion: false },
+      );
+      const flashOn = ctrlSync.update(
+        makeInput({ tideTick: 201, activeBoss: bossP2 }),
+        BOSS_FIXED_DT_MS,
+        { flashEnabled: true, flashIntensity: 1, reducedMotion: false },
+      );
+      expect(flashOn.bar.phaseFlashIsSteady).toBe(false);
+      expect(flashOn.bar.phaseBarFlashT).toBeGreaterThan(0.5);
+      expect(flashOn.bar.phaseFlashAlpha).toBeGreaterThan(0.7);
+
+      const snappedSteady = ctrlSync.syncAccessibility({
+        flashEnabled: true,
+        flashIntensity: 1,
+        reducedMotion: true,
+      });
+      expect(snappedSteady.bar.phaseFlashIsSteady).toBe(true);
+      expect(snappedSteady.bar.phaseBarFlashT).toBe(0);
+      expect(snappedSteady.bar.phaseFlashAlpha).toBeCloseTo(0.55, 5);
+      expect(snappedSteady.bar.profile).toBe(getBossFormVisualProfile(2, false, 'tidebringer-ironspine'));
+
+      // Toggling reducedMotion back off restores Flash-ON phase flash cleanly
+      const restoredFlash = ctrlSync.syncAccessibility({
+        flashEnabled: true,
+        flashIntensity: 1,
+        reducedMotion: false,
+      });
+      expect(restoredFlash.bar.phaseFlashIsSteady).toBe(false);
+      expect(restoredFlash.bar.phaseBarFlashT).toBeGreaterThan(0.5);
+      expect(restoredFlash.bar.profile).toBe(getBossFormVisualProfile(2, true, 'tidebringer-ironspine'));
+    });
+
+    it('[R56-C1-1] clears stale pendingHornAwaitingBossBind on !warningActive and never records already-entered combat Bosses on pending supersede', () => {
+      // Bug A: Pending Boss A triggers horn, then spawns already entered -> warningActive=false clears latch
+      // so a later direct walk-in Boss B on the same tide still fires its arrival horn!
+      const ctrlA = new BossPresentationController();
+      const p1 = ctrlA.update(
+        makeInput({
+          tide: 10,
+          tideTick: 240,
+          pendingSpawns: [makeVeilcasterPendingSpawn(300, 220)],
+          activeBoss: null,
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(p1.warning.justTriggeredWarningHorn).toBe(true);
+
+      const cleared = ctrlA.update(
+        makeInput({
+          tide: 10,
+          tideTick: 300,
+          pendingSpawns: [],
+          activeBoss: makeVeilcasterBoss({ id: 601, y: 240, entranceComplete: true }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(cleared.warning.warningActive).toBe(false);
+
+      const directWalkInB = ctrlA.update(
+        makeInput({
+          tide: 10,
+          tideTick: 360,
+          pendingSpawns: [],
+          activeBoss: makeVeilcasterBoss({ id: 601, y: 240, entranceComplete: true }),
+          enteringBoss: makeIronspineBoss({ id: 602, y: -20, entranceComplete: false }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(directWalkInB.warning.warningActive).toBe(true);
+      expect(directWalkInB.warning.justTriggeredWarningHorn).toBe(true);
+
+      // Bug B: Combat Boss A (fullyInFrame=true) + pending Boss B superseded by earlier pending Boss C
+      // must NOT record Boss A (501) into firedHornBossIds; Boss A never hijacks pending-horn bind.
+      const ctrlB = new BossPresentationController();
+      const bossA = makeIronspineBoss({ id: 501, y: 260, entranceComplete: true });
+      ctrlB.update(
+        makeInput({
+          tide: 10,
+          tideTick: 200,
+          pendingSpawns: [],
+          activeBoss: bossA,
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      const hornB = ctrlB.update(
+        makeInput({
+          tide: 10,
+          tideTick: 240,
+          pendingSpawns: [makeVeilcasterPendingSpawn(300, 310)],
+          activeBoss: bossA,
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(hornB.warning.justTriggeredWarningHorn).toBe(true);
+      const hornC = ctrlB.update(
+        makeInput({
+          tide: 10,
+          tideTick: 241,
+          pendingSpawns: [
+            makeVeilcasterPendingSpawn(300, 310),
+            makeIronspinePendingSpawn(280, 210),
+          ],
+          activeBoss: bossA,
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(hornC.warning.justTriggeredWarningHorn).toBe(true);
+      const internalIds = (ctrlB as unknown as { firedHornBossIds: number[] }).firedHornBossIds;
+      expect(internalIds.includes(501)).toBe(false);
     });
   });
 });
