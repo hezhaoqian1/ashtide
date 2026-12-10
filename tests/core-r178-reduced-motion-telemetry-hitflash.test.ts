@@ -4,6 +4,7 @@ import {
   TURRET_X,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  computeEffectiveHardness,
   type Asher,
   type SimEvent,
   type SimState,
@@ -900,5 +901,134 @@ describe('Core #178: R90-D2, R93-3, R96-3, R96-4, R56-4/7 & R50-C3-2', () => {
     });
     expect(freshState.suppressedStrobe).toBe(false);
     expect(ctrl.isBrightBurstActiveThisTick).toBe(true);
+  });
+
+  it('[@tide-qa R58-3 · P1] exposes live SSOT effectiveHardness and hasNegativeStatus on window.__ashtideTelemetry().ashers', () => {
+    const { s } = makeScene(false);
+    scenesToShutdown.push(s);
+
+    const readTel = globalThis.window.__ashtideTelemetry;
+    expect(readTel).toBeTypeOf('function');
+
+    // 1. effectiveHardness SSOT across soft mob, shielded vs broken #7 slag-aegis, shredded armor, and Tidebringer boss
+    const softMob = makeTestAsher({
+      id: 9001,
+      kind: 'ash-runner',
+      armor: 0,
+      shield: 0,
+      maxShield: 0,
+      hardness: 0.9, // stale field — non-boss SSOT must compute live from armor/shield
+    });
+    const shieldedAegis = makeTestAsher({
+      id: 9002,
+      kind: 'slag-aegis',
+      armor: 0,
+      shield: 40,
+      maxShield: 40,
+      hardness: 0.95,
+      unshieldedHardness: 0.15,
+    });
+    const brokenAegis = makeTestAsher({
+      id: 9003,
+      kind: 'slag-aegis',
+      armor: 0,
+      shield: 0,
+      maxShield: 40,
+      hardness: 0.95,
+      unshieldedHardness: 0.15,
+    });
+    const brokenArmoredAegis = makeTestAsher({
+      id: 9006,
+      kind: 'slag-aegis',
+      armor: 12,
+      shield: 0,
+      maxShield: 40,
+      hardness: 0.95,
+      unshieldedHardness: 0.15,
+    });
+    const armoredMob = makeTestAsher({
+      id: 9004,
+      kind: 'ash-armored',
+      armor: 25,
+      shield: 0,
+      maxShield: 0,
+      hardness: 0.1,
+    });
+    const boss = makeTestAsher({
+      id: 9005,
+      kind: 'ironspine',
+      isBoss: true,
+      tidebringerId: 'tidebringer-ironspine',
+      armor: 30,
+      shield: 0,
+      maxShield: 100,
+      hardness: 0.08, // exposed barrage core hardness on Tidebringer
+    });
+
+    s.sim.ashers.length = 0;
+    s.sim.ashers.push(softMob, shieldedAegis, brokenAegis, brokenArmoredAegis, armoredMob, boss);
+    s.sim.burnZones = [];
+
+    const snap1 = readTel!();
+    const byId1 = new Map(snap1.ashers.map((a) => [a.id, a]));
+
+    expect(byId1.get(9001)!.effectiveHardness).toBe(0);
+    expect(byId1.get(9002)!.effectiveHardness).toBeGreaterThanOrEqual(0.4);
+    expect(byId1.get(9003)!.effectiveHardness).toBeCloseTo(0.15, 6);
+    expect(byId1.get(9006)!.effectiveHardness).toBe(computeEffectiveHardness(brokenArmoredAegis));
+    expect(byId1.get(9006)!.effectiveHardness).toBeGreaterThan(0.15);
+    expect(byId1.get(9006)!.effectiveHardness).toBeLessThan(0.4);
+    expect(byId1.get(9004)!.effectiveHardness).toBeGreaterThanOrEqual(0.4);
+    expect(byId1.get(9005)!.effectiveHardness).toBeCloseTo(0.08, 6);
+    for (const mob of [softMob, shieldedAegis, brokenAegis, brokenArmoredAegis, armoredMob, boss]) {
+      expect(byId1.get(mob.id)!.effectiveHardness).toBe(computeEffectiveHardness(mob));
+    }
+
+    // Live armor/shield mutation reflects immediately on next telemetry read
+    shieldedAegis.shield = 0;
+    armoredMob.armor = 0;
+    boss.hardness = 0.72;
+    const snap2 = readTel!();
+    const byId2 = new Map(snap2.ashers.map((a) => [a.id, a]));
+    expect(byId2.get(9002)!.effectiveHardness).toBeCloseTo(0.15, 6);
+    expect(byId2.get(9004)!.effectiveHardness).toBe(0);
+    expect(byId2.get(9005)!.effectiveHardness).toBeCloseTo(0.72, 6);
+
+    // 2. hasNegativeStatus SSOT across clean baseline and all 9 #45 contagion status sources
+    const target = makeTestAsher({ id: 9100, kind: 'ash-dragger', x: 260, y: 340, radius: 14 });
+    s.sim.ashers.length = 0;
+    s.sim.ashers.push(target);
+    s.sim.burnZones = [];
+    expect(readTel!().ashers[0]!.hasNegativeStatus).toBe(false);
+
+    const statusFields: Array<keyof Asher> = [
+      'snareTicksLeft',
+      'quenchSlowTicksLeft',
+      'slagBleedSlowTicksLeft',
+      'ruptureMarkTicksLeft',
+      'scorchBurnTicksLeft',
+      'arcAnchorTicksLeft',
+      'emberChargeCount',
+      'shredResonanceTicksLeft',
+    ];
+    for (const field of statusFields) {
+      (target as unknown as Record<string, number>)[field] = 1;
+      expect(readTel!().ashers[0]!.hasNegativeStatus, `status ${String(field)}=1`).toBe(true);
+      (target as unknown as Record<string, number>)[field] = 0;
+      expect(readTel!().ashers[0]!.hasNegativeStatus, `status ${String(field)}=0`).toBe(false);
+    }
+
+    // Active burnZone containment (and expired / zero-dps / out-of-range exclusion)
+    s.sim.burnZones = [
+      { id: 1, x: 260, y: 340, radius: 30, dps: 20, remainingTicks: 30, maxTicks: 30, armorShred: 0.35 },
+    ];
+    expect(readTel!().ashers[0]!.hasNegativeStatus).toBe(true);
+
+    s.sim.burnZones = [
+      { id: 2, x: 260, y: 340, radius: 30, dps: 20, remainingTicks: 0, maxTicks: 30, armorShred: 0.35 },
+      { id: 3, x: 260, y: 340, radius: 30, dps: 0, remainingTicks: 30, maxTicks: 30, armorShred: 0.35 },
+      { id: 4, x: 400, y: 340, radius: 30, dps: 20, remainingTicks: 30, maxTicks: 30, armorShred: 0.35 },
+    ];
+    expect(readTel!().ashers[0]!.hasNegativeStatus).toBe(false);
   });
 });

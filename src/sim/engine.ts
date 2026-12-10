@@ -3475,7 +3475,7 @@ function flushScorchWakeNearDeathHeat(state: SimState, events: SimEvent[]): void
   }
 }
 
-function computeEffectiveHardness(target: Asher): number {
+export function computeEffectiveHardness(target: Asher): number {
   return computeAshlingEffectiveHardness(target, computeHardness);
 }
 
