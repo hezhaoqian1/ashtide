@@ -1046,7 +1046,7 @@ export function generateFieldTuningOffer(
     seen.add(tuning.id);
 
     const minTide = tuning.minTide ?? 1;
-    if (tideNum !== undefined && tideNum < minTide) {
+    if (!Number.isFinite(minTide) || (tideNum !== undefined && !(minTide <= tideNum))) {
       continue;
     }
     const ownedCount = getOwnedTuningCount(tuning.id);

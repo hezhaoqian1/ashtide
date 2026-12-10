@@ -96,6 +96,14 @@ export function computeSpawnSlotMinRatio(
   radius: number,
   cutoffRatio = Number.NEGATIVE_INFINITY,
 ): number {
+  if (
+    !Number.isFinite(candX) ||
+    !Number.isFinite(candY) ||
+    !Number.isFinite(radius) ||
+    !(radius >= 0)
+  ) {
+    return 0;
+  }
   let minRatioSq = Number.POSITIVE_INFINITY;
   const cutoffRatioSq =
     cutoffRatio > 0
@@ -106,8 +114,16 @@ export function computeSpawnSlotMinRatio(
   const asherLen = ashers.length;
   for (let ai = 0; ai < asherLen; ai += 1) {
     const other = ashers[ai]!;
+    if (
+      !Number.isFinite(other.x) ||
+      !Number.isFinite(other.y) ||
+      !Number.isFinite(other.radius) ||
+      !(other.radius >= 0)
+    ) {
+      continue;
+    }
     const sumR = radius + other.radius;
-    if (!(sumR > 0)) {
+    if (!Number.isFinite(sumR) || !(sumR > 0)) {
       continue;
     }
     const maxAxis = sumR * 1.05;
@@ -121,7 +137,9 @@ export function computeSpawnSlotMinRatio(
     if (absDx >= maxAxis) {
       continue;
     }
-    const ratioSq = (dx * dx + dy * dy) / (sumR * sumR);
+    const nx = dx / sumR;
+    const ny = dy / sumR;
+    const ratioSq = nx * nx + ny * ny;
     if (ratioSq < minRatioSq) {
       minRatioSq = ratioSq;
       if (minRatioSq <= cutoffRatioSq) {

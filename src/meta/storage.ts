@@ -1,4 +1,8 @@
-import { ALL_CARD_BY_ID } from '../data/cardsExpansion.ts';
+import {
+  ALL_CARD_BY_ID,
+  BATCH3A_CARD_BY_ID,
+  BATCH3B_CARD_BY_ID,
+} from '../data/cardsExpansion.ts';
 import type { TurretId } from '../data/types.ts';
 import {
   META_BONUS_BY_ID,
@@ -33,9 +37,19 @@ export const META_SAVE_FUTURE_BACKUP_KEY = 'ashtide.meta.save.future.bak';
 const FNV_OFFSET_BASIS = 0x811c9dc5;
 const FNV_PRIME = 0x01000193;
 const VALID_CARD_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
-const NON_META_CANONICAL_CARD_COUNT = Object.keys(ALL_CARD_BY_ID).filter(
-  (id) => !Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, id),
-).length;
+function isKnownCanonicalCardId(id: string): boolean {
+  return (
+    Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id) ||
+    Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, id) ||
+    Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, id)
+  );
+}
+
+const NON_META_CANONICAL_CARD_COUNT = [
+  ...Object.keys(ALL_CARD_BY_ID),
+  ...Object.keys(BATCH3A_CARD_BY_ID),
+  ...Object.keys(BATCH3B_CARD_BY_ID),
+].filter((id) => !Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, id)).length;
 
 const RECOGNIZED_SAVE_DATA_KEYS: ReadonlySet<string> = new Set([
   'ash',
@@ -138,7 +152,7 @@ function collectValidCards(
         if (Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, trimmed)) {
           knownCardSet.add(trimmed);
           anyKnownCard = true;
-        } else if (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, trimmed)) {
+        } else if (isKnownCanonicalCardId(trimmed)) {
           canonicalCardSet.add(trimmed);
           anyKnownCard = true;
         } else if (extraCardSet.size < MAX_UNLOCKED_CARDS) {

@@ -31882,8 +31882,10 @@ export class AshtideScene extends Phaser.Scene {
             const maxHeat = Math.max(1, simTurret.spec.maxHeat);
             const emGov = this.sim.expansionMods;
             const overheatCap =
-              emGov?.hasRedlineGovernor === true && Number.isFinite(emGov.redlineGovForcedOverheatRatio)
-                ? clamp(emGov.redlineGovForcedOverheatRatio, 0.1, 1)
+              emGov?.hasRedlineGovernor === true
+                ? Number.isFinite(emGov.redlineGovForcedOverheatRatio)
+                  ? clamp(emGov.redlineGovForcedOverheatRatio, 0.1, 1)
+                  : 0.9
                 : 1;
             if (flareHeatAdd > 0 && (simTurret.heat + flareHeatAdd) / maxHeat >= overheatCap - 1e-4) {
               // [R19-1 / R19-2] Place overheat-danger ring cleanly outside BOTH the shrinking amber ring (max r+31.25)

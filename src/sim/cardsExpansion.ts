@@ -2524,7 +2524,8 @@ export function stepExpansionTickTimers(state: SimState): void {
     }
   }
   if (em.hasCapacitorStrike === true && (em.capacitorChargeCount ?? 0) > 0) {
-    const curDecay = Math.trunc(em.capacitorDecayTicks ?? 0);
+    const rawDecay = em.capacitorDecayTicks ?? 0;
+    const curDecay = Number.isFinite(rawDecay) ? Math.min(Math.trunc(rawDecay), 60 * TICK_RATE) : 0;
     if (curDecay <= 0) {
       em.capacitorDecayTicks = CAPACITOR_DECAY_INITIAL_TICKS - 1;
     } else if (curDecay <= 1) {
@@ -2541,7 +2542,7 @@ export function stepExpansionTickTimers(state: SimState): void {
     let laneWrite = 0;
     for (let i = 0; i < vacuumLanes.length; i += 1) {
       const lane = vacuumLanes[i]!;
-      lane.remainingTicks = Math.max(0, Math.trunc(lane.remainingTicks) - 1);
+      lane.remainingTicks = decrementExpansionTickCounter(lane.remainingTicks);
       if (lane.remainingTicks > 0) { vacuumLanes[laneWrite] = lane; laneWrite += 1; }
     }
     vacuumLanes.length = laneWrite;
@@ -2550,42 +2551,41 @@ export function stepExpansionTickTimers(state: SimState): void {
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
-    if (a.hp <= 0) {
+    if (!(a.hp > 0)) {
       continue;
     }
     if ((a.ruptureMarkTicksLeft ?? 0) > 0) {
-      const nextRupture = Math.max(0, Math.trunc(a.ruptureMarkTicksLeft!) - 1);
+      const nextRupture = decrementExpansionTickCounter(a.ruptureMarkTicksLeft);
       a.ruptureMarkTicksLeft = nextRupture;
       if (nextRupture <= 0) {
         a.ruptureBonusRatio = 0;
       }
     }
     if ((a.quenchSlowTicksLeft ?? 0) > 0) {
-      const nextQuenchSlow = Math.max(0, Math.trunc(a.quenchSlowTicksLeft!) - 1);
+      const nextQuenchSlow = decrementExpansionTickCounter(a.quenchSlowTicksLeft);
       a.quenchSlowTicksLeft = nextQuenchSlow;
       if (nextQuenchSlow <= 0) {
         a.quenchSlowSpeedMult = 1;
       }
     }
     if ((a.slagBleedSlowTicksLeft ?? 0) > 0) {
-      const nextSlagSlow = Math.max(0, Math.trunc(a.slagBleedSlowTicksLeft!) - 1);
+      const nextSlagSlow = decrementExpansionTickCounter(a.slagBleedSlowTicksLeft);
       a.slagBleedSlowTicksLeft = nextSlagSlow;
       if (nextSlagSlow <= 0) a.slagBleedSlowSpeedMult = 1;
     }
     if ((a.shredResonanceTicksLeft ?? 0) > 0) {
-      const nextShredDebuff = Math.max(0, Math.trunc(a.shredResonanceTicksLeft!) - 1);
+      const nextShredDebuff = decrementExpansionTickCounter(a.shredResonanceTicksLeft);
       a.shredResonanceTicksLeft = nextShredDebuff;
       if (nextShredDebuff <= 0) a.shredResonanceReduction = 0;
     }
     if ((a.stunTicksLeft ?? 0) > 0) {
-      a.stunTicksLeft = Math.max(0, Math.trunc(a.stunTicksLeft!) - 1);
+      a.stunTicksLeft = decrementExpansionTickCounter(a.stunTicksLeft);
     }
     if ((a.arcAnchorTicksLeft ?? 0) > 0) {
-      a.arcAnchorTicksLeft = Math.max(0, Math.trunc(a.arcAnchorTicksLeft!) - 1);
+      a.arcAnchorTicksLeft = decrementExpansionTickCounter(a.arcAnchorTicksLeft);
     }
     if ((a.emberChargeCount ?? 0) > 0) {
-      const curTicks = Math.max(0, Math.trunc(a.emberChargeTicksLeft ?? 0));
-      const nextTicks = Math.max(0, curTicks - 1);
+      const nextTicks = decrementExpansionTickCounter(a.emberChargeTicksLeft);
       a.emberChargeTicksLeft = nextTicks;
       if (nextTicks <= 0) {
         const expiredCharges = Math.max(0, Math.trunc(a.emberChargeCount!));
@@ -2609,13 +2609,13 @@ export function stepExpansionTickTimers(state: SimState): void {
     let write = 0;
     for (let i = 0; i < shackles.length; i += 1) {
       const link = shackles[i]!;
-      const nextRem = Math.max(0, Math.trunc(link.remainingTicks) - 1);
+      const nextRem = decrementExpansionTickCounter(link.remainingTicks);
       link.remainingTicks = nextRem;
       if (nextRem <= 0) {
         continue;
       }
       if ((link.cooldownTicksLeft ?? 0) > 0) {
-        link.cooldownTicksLeft = Math.max(0, Math.trunc(link.cooldownTicksLeft!) - 1);
+        link.cooldownTicksLeft = decrementExpansionTickCounter(link.cooldownTicksLeft);
       }
       const a = findLiveAsherById(state, link.aId);
       const b = findLiveAsherById(state, link.bId);
@@ -7898,7 +7898,18 @@ function queryBestActiveBurnZoneAtAsher(state: SimState, asher: Asher): boolean 
   let found = false;
   for (let i = 0; i < zones.length; i += 1) {
     const z = zones[i]!;
-    if (z.remainingTicks <= 0 || z.dps <= 0 || z.radius <= 0) continue;
+    if (
+      !Number.isFinite(z.remainingTicks) ||
+      !(z.remainingTicks > 0) ||
+      !Number.isFinite(z.dps) ||
+      !(z.dps > 0) ||
+      !Number.isFinite(z.radius) ||
+      !(z.radius > 0) ||
+      !Number.isFinite(z.x) ||
+      !Number.isFinite(z.y)
+    ) {
+      continue;
+    }
     const dx = asher.x - z.x; const dy = asher.y - z.y; const reach = z.radius + asher.radius;
     if (dx * dx + dy * dy <= reach * reach + 1e-9) {
       found = true;

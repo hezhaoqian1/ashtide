@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_ASHER_SPEC,
   ROAD_LEFT,
   ROAD_RIGHT,
   createSimState,
   hashSimState,
   stepSim,
+  type Asher,
   type SimInput,
   type SimState,
 } from '../src/sim/index.ts';
 import { nextRange } from '../src/sim/rng.ts';
+import { computeSpawnSlotMinRatio } from '../src/sim/tide.ts';
 
 function scriptedInputForTick(tick: number): SimInput {
   // Periodic sweeping aim across the highway plus deliberate cooling pauses
@@ -199,5 +202,51 @@ describe('simulation determinism and state hashing', () => {
     expect(Number.isFinite(hugeVal), '[R12-AUD-5] nextRange(-1e308, 1e308) must stay finite (no max-min Infinity overflow)').toBe(true);
     expect(hugeVal).toBeGreaterThanOrEqual(-1e308);
     expect(hugeVal).toBeLessThanOrEqual(1e308);
+  });
+
+  it('[R13-AUD-4] computeSpawnSlotMinRatio fails closed to 0 on NaN candidate coords and avoids Infinity/Infinity overflow on huge finite radii', () => {
+    const makeSampleAsher = (id: number, x: number, y: number, radius: number): Asher => ({
+      ...DEFAULT_ASHER_SPEC,
+      id,
+      kind: 'ash-dragger',
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      radius,
+      hp: 50,
+      maxHp: 50,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 40,
+      contactDamage: 10,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+
+    const normal = makeSampleAsher(1, 200, -12, 12);
+    expect(
+      computeSpawnSlotMinRatio([normal], Number.NaN, -12, 12),
+      '[R13-AUD-4] NaN candidate X must return 0 (never +Infinity clear slot)',
+    ).toBe(0);
+    expect(
+      computeSpawnSlotMinRatio([normal], 200, Number.NaN, 12),
+      '[R13-AUD-4] NaN candidate Y must return 0',
+    ).toBe(0);
+    expect(
+      computeSpawnSlotMinRatio([normal], 200, -12, Number.NaN),
+      '[R13-AUD-4] NaN candidate radius must return 0',
+    ).toBe(0);
+
+    const huge = makeSampleAsher(2, 0, 0, 1e200);
+    const hugeRatio = computeSpawnSlotMinRatio([huge], 1e160, 0, 1e200);
+    expect(
+      Number.isFinite(hugeRatio) && hugeRatio < 1e-30,
+      '[R13-AUD-4] huge finite overlapping circles (1e200 radius, 1e160 offset) must stay finite ~5e-41 instead of Infinity',
+    ).toBe(true);
   });
 });

@@ -7847,7 +7847,16 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
   let hasActiveZone = false;
   for (let z = 0; z < burnZones.length; z += 1) {
     const zone = burnZones[z]!;
-    if (zone.remainingTicks <= 0 || zone.dps <= 0 || zone.radius <= 0) {
+    if (
+      !Number.isFinite(zone.remainingTicks) ||
+      !(zone.remainingTicks > 0) ||
+      !Number.isFinite(zone.dps) ||
+      !(zone.dps > 0) ||
+      !Number.isFinite(zone.radius) ||
+      !(zone.radius > 0) ||
+      !Number.isFinite(zone.x) ||
+      !Number.isFinite(zone.y)
+    ) {
       continue;
     }
     hasActiveZone = true;
@@ -7897,7 +7906,16 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
       let bestShred = activeArmorShred;
       for (let z = 0; z < burnZones.length; z += 1) {
         const zone = burnZones[z]!;
-        if (zone.remainingTicks <= 0 || zone.dps <= 0 || zone.radius <= 0) {
+        if (
+          !Number.isFinite(zone.remainingTicks) ||
+          !(zone.remainingTicks > 0) ||
+          !Number.isFinite(zone.dps) ||
+          !(zone.dps > 0) ||
+          !Number.isFinite(zone.radius) ||
+          !(zone.radius > 0) ||
+          !Number.isFinite(zone.x) ||
+          !Number.isFinite(zone.y)
+        ) {
           continue;
         }
         const dx = asher.x - zone.x;
@@ -7970,7 +7988,16 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
   let zoneWrite = 0;
   for (let z = 0; z < burnZones.length; z += 1) {
     const zone = burnZones[z]!;
-    zone.remainingTicks = Math.max(0, Math.trunc(zone.remainingTicks) - 1);
+    const zoneValid =
+      Number.isFinite(zone.remainingTicks) &&
+      zone.remainingTicks > 0 &&
+      Number.isFinite(zone.dps) &&
+      zone.dps > 0 &&
+      Number.isFinite(zone.radius) &&
+      zone.radius > 0 &&
+      Number.isFinite(zone.x) &&
+      Number.isFinite(zone.y);
+    zone.remainingTicks = zoneValid ? Math.max(0, Math.trunc(zone.remainingTicks) - 1) : 0;
     if (zone.remainingTicks > 0) {
       burnZones[zoneWrite] = zone;
       zoneWrite += 1;
@@ -9427,7 +9454,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           proj.baseDamage *= retMult;
           proj.piercedCount = 0;
           proj.pierceLeft =
-            proj.bladeMaxPierce ?? Math.max(0, Math.trunc(state.turret.spec.pierce));
+            proj.bladeMaxPierce ??
+            Math.max(0, Math.trunc(sanitizeFinite(state.turret.spec.pierce, 0, 0, 100)));
           proj.returnStartX = proj.x;
           proj.returnStartY = proj.y;
           proj.returnProgress = 0;

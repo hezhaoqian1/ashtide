@@ -16561,6 +16561,31 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     expect(topDataSalvaged.data.ash).toBe(120);
     expect(topDataSalvaged.data.totalAshEarned).toBe(120);
   });
+
+  it('[R13-AUD-5] recognizes Batch 3A/3B canonical cards in meta catalog & salvage even behind 300 junk IDs', () => {
+    expect(
+      isValidMetaCardId('chassis-cryo-inversion-core'),
+      '[R13-AUD-5] Batch 3A #26 must be recognized by isValidMetaCardId',
+    ).toBe(true);
+    expect(
+      isValidMetaCardId('survival-emergency-bulkhead'),
+      '[R13-AUD-5] Batch 3B #53 must be recognized by isValidMetaCardId',
+    ).toBe(true);
+
+    const junkIds = Array.from({ length: 300 }, (_, idx) => `unknown-future-card-${idx}`);
+    const salvageOnly3AB = salvageCorruptedMetaSavePair(
+      JSON.stringify({
+        unlockedCardIds: [...junkIds, 'chassis-cryo-inversion-core', 'survival-emergency-bulkhead'],
+      }),
+      null,
+    );
+    expect(
+      salvageOnly3AB.salvagedAnyField,
+      '[R13-AUD-5] Batch 3A/3B cards alone must count as known canonical cards for salvage',
+    ).toBe(true);
+    expect(salvageOnly3AB.data.unlockedCardIds).toContain('chassis-cryo-inversion-core');
+    expect(salvageOnly3AB.data.unlockedCardIds).toContain('survival-emergency-bulkhead');
+  });
 });
 
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID

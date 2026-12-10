@@ -10,6 +10,7 @@ import {
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
   getEmergencyBulkheadFireRateMultExpansion,
+  hasActiveNegativeStatusExpansion,
   isBulkheadInvulnerableExpansion,
   stepAsherScorchBurnsExpansion,
   stepExpansionTickTimers,
@@ -1390,5 +1391,109 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(Number.isFinite(hugeHpRes.maxShield), 'applyEliteAffixToSpec must keep maxShield finite under 1e308 overflow').toBe(true);
     const hugeSpdRes = applyEliteAffixToSpec(hugeSpec, 'surge', 11);
     expect(Number.isFinite(hugeSpdRes.speed), 'applyEliteAffixToSpec must keep speed finite under 1e308 overflow').toBe(true);
+  });
+
+  it('[R13-AUD-3] guards BurnZone NaN/+Infinity ticks & radius, sanitizes +Infinity status/lane/shackle timers, and sanitizes returning_blade return pierce fallback', () => {
+    // 1) BurnZone with remainingTicks=NaN deals 0 damage and is evicted; remainingTicks=+Infinity is evicted; radius=+Infinity never hits distant asher
+    const bzSim = makeSim(360701, { heatPerShot: 0 }, 5, 5000);
+    const nearAsher = makeAsher({ id: 7701, x: TURRET_X, y: 500, hp: 500, maxHp: 500, speed: 0, vy: 0 });
+    const farAsher = makeAsher({ id: 7702, x: 80, y: 120, hp: 500, maxHp: 500, speed: 0, vy: 0 });
+    bzSim.ashers = [nearAsher, farAsher];
+    bzSim.burnZones = [
+      { id: 1, x: TURRET_X, y: 500, radius: 50, dps: 120, remainingTicks: Number.NaN, maxTicks: 60 },
+      { id: 2, x: TURRET_X, y: 500, radius: 50, dps: 120, remainingTicks: Number.POSITIVE_INFINITY, maxTicks: 60 },
+      { id: 3, x: 460, y: 780, radius: Number.POSITIVE_INFINITY, dps: 120, remainingTicks: 30, maxTicks: 60 },
+    ];
+    expect(
+      hasActiveNegativeStatusExpansion(bzSim, farAsher),
+      '[R13-AUD-3] BurnZone with radius=+Infinity must not mark distant asher as burning',
+    ).toBe(false);
+    stepSim(bzSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(nearAsher.hp, '[R13-AUD-3] BurnZone with NaN/+Infinity remainingTicks must deal 0 burn damage').toBe(500);
+    expect(farAsher.hp, '[R13-AUD-3] BurnZone with radius=+Infinity must deal 0 burn damage').toBe(500);
+    expect(
+      bzSim.burnZones.every((z) => Number.isFinite(z.remainingTicks) && Number.isFinite(z.radius)),
+      '[R13-AUD-3] NaN/+Infinity BurnZones must be pruned (zero immortal zones)',
+    ).toBe(true);
+
+    // 2) stepExpansionTickTimers sanitizes +Infinity on entity/status/lane/shackle/capacitor counters to finite values
+    const tSim = makeSim(360702, { heatPerShot: 0 }, 5, 5000);
+    expect(applyUpgradeCard(tSim, 'ballistics-capacitor-strike')).toBe(true);
+    expect(applyUpgradeCard(tSim, 'ballistics-pain-shackle')).toBe(true);
+    tSim.expansionMods!.capacitorChargeCount = 2;
+    tSim.expansionMods!.capacitorDecayTicks = Number.POSITIVE_INFINITY;
+    const statusTargetA = makeAsher({
+      id: 7711,
+      x: TURRET_X,
+      y: 450,
+      hp: 500,
+      maxHp: 500,
+      speed: 0,
+      vy: 0,
+      stunTicksLeft: Number.POSITIVE_INFINITY,
+      arcAnchorTicksLeft: Number.POSITIVE_INFINITY,
+      ruptureMarkTicksLeft: Number.POSITIVE_INFINITY,
+      quenchSlowTicksLeft: Number.POSITIVE_INFINITY,
+      slagBleedSlowTicksLeft: Number.POSITIVE_INFINITY,
+      shredResonanceTicksLeft: Number.POSITIVE_INFINITY,
+      emberChargeCount: 1,
+      emberChargeTicksLeft: Number.POSITIVE_INFINITY,
+    });
+    const statusTargetB = makeAsher({ id: 7712, x: TURRET_X + 30, y: 450, hp: 500, maxHp: 500, speed: 0, vy: 0 });
+    tSim.ashers = [statusTargetA, statusTargetB];
+    tSim.vacuumLanes = [
+      { id: 1, x0: TURRET_X, y0: 300, x1: TURRET_X, y1: 600, halfWidthPx: 40, remainingTicks: Number.POSITIVE_INFINITY, maxTicks: 60, createdAtTick: 0 },
+    ];
+    tSim.painShackles = [
+      { id: 1, aId: 7711, bId: 7712, remainingTicks: Number.POSITIVE_INFINITY, maxTicks: 60, cooldownTicksLeft: Number.POSITIVE_INFINITY },
+    ];
+    stepExpansionTickTimers(tSim);
+    expect(Number.isFinite(tSim.expansionMods!.capacitorDecayTicks), '[R13-AUD-3] capacitorDecayTicks must be finite').toBe(true);
+    expect(Number.isFinite(statusTargetA.stunTicksLeft), '[R13-AUD-3] stunTicksLeft must be finite').toBe(true);
+    expect(Number.isFinite(statusTargetA.arcAnchorTicksLeft), '[R13-AUD-3] arcAnchorTicksLeft must be finite').toBe(true);
+    expect(Number.isFinite(statusTargetA.ruptureMarkTicksLeft), '[R13-AUD-3] ruptureMarkTicksLeft must be finite').toBe(true);
+    expect(Number.isFinite(statusTargetA.quenchSlowTicksLeft), '[R13-AUD-3] quenchSlowTicksLeft must be finite').toBe(true);
+    expect(Number.isFinite(statusTargetA.slagBleedSlowTicksLeft), '[R13-AUD-3] slagBleedSlowTicksLeft must be finite').toBe(true);
+    expect(Number.isFinite(statusTargetA.shredResonanceTicksLeft), '[R13-AUD-3] shredResonanceTicksLeft must be finite').toBe(true);
+    expect(Number.isFinite(statusTargetA.emberChargeTicksLeft), '[R13-AUD-3] emberChargeTicksLeft must be finite').toBe(true);
+    expect(tSim.vacuumLanes.every((l) => Number.isFinite(l.remainingTicks)), '[R13-AUD-3] vacuumLane remainingTicks must be finite').toBe(true);
+    expect(
+      tSim.painShackles.every((l) => Number.isFinite(l.remainingTicks) && Number.isFinite(l.cooldownTicksLeft ?? 0)),
+      '[R13-AUD-3] painShackle timers must be finite',
+    ).toBe(true);
+
+    // 3) returning_blade hover -> return transition with bladeMaxPierce=undefined & spec.pierce=NaN must sanitize pierceLeft to finite 0
+    const bladeSim = makeSim(360703, { delivery: 'returning_blade', pierce: Number.NaN, heatPerShot: 0 }, 5, 5000);
+    bladeSim.projectiles.push({
+      id: 9991,
+      weaponId: 'tidereel',
+      x: TURRET_X,
+      y: 350,
+      prevX: TURRET_X,
+      prevY: 350,
+      vx: 0,
+      vy: 0,
+      radius: 16,
+      damage: 40,
+      baseDamage: 40,
+      isCrit: false,
+      pierceLeft: 0,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      armorShredBonus: 0,
+      knockback: 0,
+      hitIds: [],
+      lifeTicks: 10,
+      delivery: 'returning_blade',
+      bladePhase: 'hover',
+      hoverTicksLeft: 1,
+      returnDamageMult: 1.4,
+      bladeMaxPierce: undefined,
+    });
+    stepSim(bladeSim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(bladeSim.projectiles.length).toBe(1);
+    expect(bladeSim.projectiles[0]!.bladePhase).toBe('return');
+    expect(bladeSim.projectiles[0]!.pierceLeft, '[R13-AUD-3] returning_blade return fallback must sanitize NaN spec.pierce to 0').toBe(0);
   });
 });

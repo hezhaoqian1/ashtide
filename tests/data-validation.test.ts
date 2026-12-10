@@ -1656,6 +1656,18 @@ describe('Ashtide game data validation', () => {
       }).some((t) => t.id === cappedTuning.id),
     ).toBe(false);
 
+    // [R13-AUD-6] FieldTuningDef with minTide: NaN must fail closed and never bypass tide gating
+    const nanMinTideTuning = { ...cappedTuning, minTide: Number.NaN };
+    expect(
+      generateFieldTuningOffer({
+        tunings: [nanMinTideTuning],
+        offerCount: 1,
+        rng: createRng(7),
+        tideNumber: 1,
+      }),
+      '[R13-AUD-6] minTide: NaN tuning must be skipped instead of bypassing tideNum < minTide',
+    ).toEqual([]);
+
     // [F4] alternating_salvo_polarity must gate minTide >= earliest armored tide (5) and strictly beat baseline shield dmg on every eligible turret
     const polarityCard = UPGRADE_CARDS.find((c) =>
       c.ruleHook.effects.some((e) => e.kind === 'alternating_salvo_polarity'),
