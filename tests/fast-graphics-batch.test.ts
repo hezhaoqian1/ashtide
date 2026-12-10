@@ -991,7 +991,7 @@ describe('fastGraphicsBatch', () => {
     expect(pipeline100.vertexCount).toBe(3);
   });
 
-  it('4. coalesces redundant fillStyle and same-color runs with exact Float64 alpha (0.3, 0.6*(1/3)=50, NaN) and preserves zero-area fillRect via LEGACY', () => {
+  it('4. coalesces redundant fillStyle and same-color runs with exact Float64 alpha (0.3, 0.6*(1/3)=50, NaN) and preserves zero-area fillRect via SEG_ZERO_RECT', () => {
     const materialized: Array<number | boolean> = [];
     const gfx = createFakePhaserGraphics({
       onOrigRenderCanvas(_r, src) {
@@ -1037,7 +1037,7 @@ describe('fastGraphicsBatch', () => {
     expect(materialized[10]).toBe(CMD_FILL_TRIANGLE);
     expect(materialized[17]).toBe(CMD_FILL_TRIANGLE);
 
-    // Zero-area fillRects (w=0 or h=0) must NOT be dropped; they route to LEGACY preserving all 3 rects
+    // Zero-area fillRects (w=0 or h=0) must NOT be dropped and must NOT pollute WebGL LEGACY (stored in SEG_ZERO_RECT)
     materialized.length = 0;
     gfx.clear();
     gfx.fillStyle(0xff00aa, 0.3);
@@ -1046,7 +1046,7 @@ describe('fastGraphicsBatch', () => {
     gfx.fillRect(10, 10, 0, 0);
     const zeroRectStats = getFastWebGLGraphicsBatchStats(gfx);
     expect(zeroRectStats?.triCount).toBe(0);
-    expect(zeroRectStats?.hasLegacySeg).toBe(true);
+    expect(zeroRectStats?.hasLegacySeg).toBe(false);
     gfx.renderCanvas({}, gfx, createMockCamera());
     expect(countCommandOpcodes(materialized, CMD_FILL_RECT)).toBe(3);
     expect(materialized).toEqual([
@@ -3433,7 +3433,7 @@ describe('fastGraphicsBatch', () => {
     }
   });
 
-  it('27. [P2] routes zero-area fillRect to LEGACY so consecutive and mixed allowClip=true zero-area rects are 100% preserved', () => {
+  it('27. [P2] preserves consecutive and mixed allowClip=true zero-area fillRects in exact Z-order via SEG_ZERO_RECT without WebGL LEGACY fallback', () => {
     // 27A: Consecutive multiple zero-area fillRects must ALL be preserved in exact order (no single scalar slot loss)
     {
       const calls: Array<{ readonly cmds: ReadonlyArray<number | boolean>; readonly allowClip: boolean | undefined }> = [];
@@ -3451,7 +3451,7 @@ describe('fastGraphicsBatch', () => {
 
       const stats = getFastWebGLGraphicsBatchStats(gfx);
       expect(stats?.triCount).toBe(0);
-      expect(stats?.hasLegacySeg).toBe(true);
+      expect(stats?.hasLegacySeg).toBe(false);
 
       gfx.renderCanvas({}, gfx, createMockCamera(), null, { tag: 'mask' }, true);
       expect(calls.length).toBe(1);
@@ -3608,5 +3608,155 @@ describe('fastGraphicsBatch', () => {
     expect(boundaryStats?.hasLegacySeg).toBe(false);
     gfx.renderWebGL(renderer, gfx, camera);
     expect(pipe.vertexCount).toBe(3);
+  });
+
+  it('29. [Audit-10617d1 · P1-2 / P1-3] keeps zero-area fillRect off WebGL SEG_LEGACY (0 fallback, 0 batch split) and routes Float32-collapsing / x1>65536 fillRect to LEGACY', () => {
+    // (a) P1-2: Zero-area fillRect interleaved with non-zero rects must NOT trigger SEG_LEGACY or small-mixed WebGL fallback,
+    // while Canvas2D allowClip=true still materializes every rect in exact chronological order.
+    {
+      let origWebGLCalls = 0;
+      const canvasCmds: Array<ReadonlyArray<number | boolean>> = [];
+      const gfx = createFakePhaserGraphics({
+        onOrigRenderWebGL() {
+          origWebGLCalls += 1;
+        },
+        onOrigRenderCanvas(_r, src) {
+          canvasCmds.push(src.commandBuffer.slice());
+        },
+      });
+      installFastWebGLGraphicsBatch(gfx);
+      const pipe = createMockPipeline(256);
+      const renderer = createMockRenderer(pipe);
+      gfx.pipeline = pipe;
+      const cam = createMockCamera();
+
+      // Only 2 non-zero rects (4 tris < SMALL_MIXED_MIN_TRIS=16) interleaved with 2 zero-area rects
+      gfx.clear();
+      gfx.fillStyle(0x112233, 1);
+      gfx.fillRect(10, 10, 50, 50);
+      gfx.fillRect(20, 20, 0, 30);
+      gfx.fillRect(30, 30, 40, 0);
+      gfx.fillRect(40, 40, 15, 15);
+
+      const stats = getFastWebGLGraphicsBatchStats(gfx);
+      expect(stats?.triCount).toBe(4);
+      expect(stats?.hasFastSeg).toBe(true);
+      expect(stats?.hasLegacySeg, 'zero-area fillRect must NOT mark hasLegacySeg=true').toBe(false);
+
+      gfx.renderWebGL(renderer, gfx, cam);
+      expect(origWebGLCalls, 'WebGL must NOT fall back to origRenderWebGL on zero-area fillRect').toBe(0);
+      expect(renderer.pipelines.set, 'WebGL must stay in a single FAST pipeline batch').toHaveBeenCalledTimes(1);
+      expect(pipe.vertexCount, 'only the 2 non-zero rects (12 vertices) are emitted to GPU').toBe(12);
+
+      // Canvas2D allowClip=true still preserves ALL 4 rects in exact order
+      gfx.renderCanvas({}, gfx, cam, null, { tag: 'mask' }, true);
+      expect(canvasCmds).toHaveLength(1);
+      expect(countCommandOpcodes(canvasCmds[0]!, CMD_FILL_RECT)).toBe(4);
+
+      // Pure zero-area frame -> 0 WebGL draw/pipeline calls, Canvas2D still receives all rects
+      pipe.vertexCount = 0;
+      renderer.pipelines.set.mockClear();
+      gfx.clear();
+      gfx.fillStyle(0xabcdef, 0.5);
+      gfx.fillRect(1, 2, 0, 10);
+      gfx.fillRect(3, 4, 20, 0);
+      gfx.renderWebGL(renderer, gfx, cam);
+      expect(origWebGLCalls).toBe(0);
+      expect(renderer.pipelines.set).toHaveBeenCalledTimes(0);
+      expect(pipe.vertexCount).toBe(0);
+      canvasCmds.length = 0;
+      gfx.renderCanvas({}, gfx, cam, null, { tag: 'mask' }, true);
+      expect(canvasCmds).toHaveLength(1);
+      expect(countCommandOpcodes(canvasCmds[0]!, CMD_FILL_RECT)).toBe(2);
+
+      // Mixed WebGL (1 SEG_LEGACY + 10 interleaved non-zero & zero-area bars):
+      // SEG_FAST -> SEG_ZERO_RECT -> SEG_FAST must NOT inflate nonZeroSegCount or fold back to origRenderWebGL!
+      origWebGLCalls = 0;
+      pipe.vertexCount = 0;
+      renderer.pipelines.set.mockClear();
+      canvasCmds.length = 0;
+      gfx.clear();
+      gfx.lineStyle(2, 0xffffff, 1);
+      gfx.strokeTriangle(0, 0, 10, 0, 5, 10); // 1 SEG_LEGACY
+      gfx.fillStyle(0x22aaee, 1);
+      for (let i = 0; i < 10; i += 1) {
+        gfx.fillRect(i * 24, 20, 20, 4); // 2 tris (SEG_FAST)
+        gfx.fillRect(i * 24, 20, 0, 4); // 0 tris (SEG_ZERO_RECT)
+      }
+      gfx.renderWebGL(renderer, gfx, cam);
+      expect(
+        origWebGLCalls,
+        'mixed 1 SEG_LEGACY + 10 interleaved zero-area bars must invoke origRenderWebGL ONLY once for the legacy strokeTriangle (not fold all 20 tris)',
+      ).toBe(1);
+      expect(
+        renderer.pipelines.set,
+        'mixed SEG_FAST segments separated only by SEG_ZERO_RECT must reuse 1 FAST pipeline without switching',
+      ).toHaveBeenCalledTimes(1);
+      expect(pipe.vertexCount, '10 non-zero rects = 60 GPU vertices').toBe(60);
+      gfx.renderCanvas({}, gfx, cam, null, { tag: 'mask' }, true);
+      expect(canvasCmds).toHaveLength(1);
+      const mixedCmds = canvasCmds[0]!;
+      expect(countCommandOpcodes(mixedCmds, CMD_FILL_RECT)).toBe(20);
+      // Verify exact alternating Z-order: (x=0,w=20), (x=0,w=0), ..., (x=216,w=20), (x=216,w=0)
+      const rectSeq: Array<[number, number]> = [];
+      for (let i = 0; i < mixedCmds.length; i += 1) {
+        if (mixedCmds[i] === CMD_FILL_RECT) {
+          rectSeq.push([mixedCmds[i + 1] as number, mixedCmds[i + 3] as number]);
+          i += 4;
+        }
+      }
+      expect(rectSeq).toHaveLength(20);
+      expect(rectSeq[0]).toEqual([0, 20]);
+      expect(rectSeq[1]).toEqual([0, 0]);
+      expect(rectSeq[18]).toEqual([216, 20]);
+      expect(rectSeq[19]).toEqual([216, 0]);
+    }
+
+    // (b) P1-3: Non-zero fillRect whose x1=x+w or y1=y+h collapses in Float32 (65536 + 0.002 === 65536 in f32)
+    // OR exceeds FAST_RECT_MAX_COORD (65536 + 65536 = 131072) must route to LEGACY preserving exact Float64 width/height.
+    {
+      const canvasCmds: Array<ReadonlyArray<number | boolean>> = [];
+      const gfx = createFakePhaserGraphics({
+        onOrigRenderCanvas(_r, src) {
+          canvasCmds.push(src.commandBuffer.slice());
+        },
+      });
+      installFastWebGLGraphicsBatch(gfx);
+      const cam = createMockCamera();
+
+      gfx.clear();
+      gfx.fillStyle(0x336699, 1);
+      gfx.fillRect(65_536, 0, 0.002, 20); // Math.fround(65536 + 0.002) === 65536 -> Float32 collapse!
+      gfx.fillRect(1000, 0, 1e-5, 20); // Math.fround(1000 + 1e-5) === 1000 -> Float32 collapse!
+      gfx.fillRect(65_536, 0, 65_536, 10); // x1 = 131072 > FAST_RECT_MAX_COORD!
+
+      const stats = getFastWebGLGraphicsBatchStats(gfx);
+      expect(stats?.triCount, 'collapsing/out-of-range rects must NOT enter FAST path').toBe(0);
+      expect(stats?.hasFastSeg).toBe(false);
+      expect(stats?.hasLegacySeg).toBe(true);
+
+      gfx.renderCanvas({}, gfx, cam);
+      expect(canvasCmds).toHaveLength(1);
+      expect(canvasCmds[0]).toEqual([
+        CMD_FILL_STYLE,
+        0x336699,
+        1,
+        CMD_FILL_RECT,
+        65_536,
+        0,
+        0.002,
+        20,
+        CMD_FILL_RECT,
+        1000,
+        0,
+        1e-5,
+        20,
+        CMD_FILL_RECT,
+        65_536,
+        0,
+        65_536,
+        10,
+      ]);
+    }
   });
 });

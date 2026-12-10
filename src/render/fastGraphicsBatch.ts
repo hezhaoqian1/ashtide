@@ -23,6 +23,7 @@ const CMD_GRADIENT_LINE_STYLE = 22;
 
 const SEG_FAST = 0;
 const SEG_LEGACY = 1;
+const SEG_ZERO_RECT = 2;
 
 const STYLE_NONE = 0;
 const STYLE_SOLID = 1;
@@ -270,6 +271,8 @@ interface FastBatchState {
   segStart: Int32Array;
   segEnd: Int32Array;
   segCount: number;
+  nonZeroSegCount: number;
+  lastWebGLSegKind: number;
   segCapacity: number;
 
   hasFastSeg: boolean;
@@ -277,6 +280,9 @@ interface FastBatchState {
   activeFastRun: number;
 
   legacyCmds: GraphicsCommandBuffer;
+  zeroRectCmds: number[];
+  zeroRectLastColor: number;
+  zeroRectLastAlpha: number;
   scratchLegacyBuf: GraphicsCommandBuffer;
 
   fillStyleKind: number;
@@ -362,6 +368,8 @@ function createInitialState(): FastBatchState {
     segStart: new Int32Array(INITIAL_SEG_CAPACITY),
     segEnd: new Int32Array(INITIAL_SEG_CAPACITY),
     segCount: 0,
+    nonZeroSegCount: 0,
+    lastWebGLSegKind: -1,
     segCapacity: INITIAL_SEG_CAPACITY,
 
     hasFastSeg: false,
@@ -369,6 +377,9 @@ function createInitialState(): FastBatchState {
     activeFastRun: -1,
 
     legacyCmds: [],
+    zeroRectCmds: [],
+    zeroRectLastColor: 0,
+    zeroRectLastAlpha: 0,
     scratchLegacyBuf: [],
 
     fillStyleKind: STYLE_NONE,
@@ -550,8 +561,59 @@ function commitFastRunSlow(state: FastBatchState, nextTriCount: number): boolean
   state.segStart[segCount] = r;
   state.segEnd[segCount] = r + 1;
   state.segCount = segCount + 1;
+  if (state.lastWebGLSegKind !== SEG_FAST) {
+    state.nonZeroSegCount += 1;
+    state.lastWebGLSegKind = SEG_FAST;
+  }
   state.hasFastSeg = true;
   state.activeFastRun = r;
+  return true;
+}
+
+function recordZeroAreaFastRect(
+  state: FastBatchState,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): boolean {
+  const color = state.curFillColor;
+  const alpha = state.curFillAlpha;
+  const segCount = state.segCount;
+  const zeroRectCmds = state.zeroRectCmds;
+  if (segCount > 0 && state.segKind[segCount - 1] === SEG_ZERO_RECT) {
+    const prevAlpha = state.zeroRectLastAlpha;
+    if (
+      state.zeroRectLastColor !== color ||
+      !(alpha === prevAlpha || (alpha !== alpha && prevAlpha !== prevAlpha))
+    ) {
+      zeroRectCmds.push(CMD_FILL_STYLE, color, alpha);
+      state.zeroRectLastColor = color;
+      state.zeroRectLastAlpha = alpha;
+    }
+    zeroRectCmds.push(CMD_FILL_RECT, x, y, width, height);
+    state.segEnd[segCount - 1] = zeroRectCmds.length;
+    if (state.hasLivePath) {
+      state.pathInterruptedByFast = true;
+    }
+    return true;
+  }
+
+  if (segCount >= state.segCapacity && !growSegs(state, segCount + 1)) {
+    return false;
+  }
+  const cmdStart = zeroRectCmds.length;
+  zeroRectCmds.push(CMD_FILL_STYLE, color, alpha, CMD_FILL_RECT, x, y, width, height);
+  state.segKind[segCount] = SEG_ZERO_RECT;
+  state.segStart[segCount] = cmdStart;
+  state.segEnd[segCount] = zeroRectCmds.length;
+  state.segCount = segCount + 1;
+  state.activeFastRun = -1;
+  state.zeroRectLastColor = color;
+  state.zeroRectLastAlpha = alpha;
+  if (state.hasLivePath) {
+    state.pathInterruptedByFast = true;
+  }
   return true;
 }
 
@@ -608,6 +670,8 @@ function ensureLegacySegmentOnly(state: FastBatchState): boolean {
   state.segStart[segCount] = cmdStart;
   state.segEnd[segCount] = cmdStart;
   state.segCount = segCount + 1;
+  state.nonZeroSegCount += 1;
+  state.lastWebGLSegKind = SEG_LEGACY;
   state.hasLegacySeg = true;
   return true;
 }
@@ -628,6 +692,8 @@ function beginLegacyCommand(state: FastBatchState): boolean {
     state.segStart[segCount] = cmdStart;
     state.segEnd[segCount] = cmdStart;
     state.segCount = segCount + 1;
+    state.nonZeroSegCount += 1;
+    state.lastWebGLSegKind = SEG_LEGACY;
     state.hasLegacySeg = true;
     needLine = state.lineStyleKind !== STYLE_NONE;
     needFill = state.fillStyleKind !== STYLE_NONE;
@@ -1324,6 +1390,11 @@ function materializeSegmentRangeToBuffer(
         }
         triCursor = triEnd;
       }
+    } else if (kind === SEG_ZERO_RECT) {
+      const zeroRectCmds = state.zeroRectCmds;
+      for (let i = start; i < end; i += 1) {
+        outBuf.push(zeroRectCmds[i]!);
+      }
     } else {
       for (let i = start; i < end; i += 1) {
         outBuf.push(legacyCmds[i]!);
@@ -1541,6 +1612,23 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
       return gfx;
     }
 
+    // Zero-area rects (width===0 or height===0) emit 0 pixels on WebGL; record in SEG_ZERO_RECT
+    // so WebGL stays in pure FAST mode (0 batch splits, 0 small-mixed fallback) while Canvas2D
+    // GeometryMask (allowClip=true) still materializes every zero-area rect in exact Z-order.
+    if (
+      state.canFastWrite &&
+      (width === 0 || height === 0) &&
+      Number.isFinite(x) &&
+      Number.isFinite(y) &&
+      Number.isFinite(width) &&
+      Number.isFinite(height) &&
+      recordZeroAreaFastRect(state, x, y, width, height)
+    ) {
+      return gfx;
+    }
+
+    const x1 = x + width;
+    const y1 = y + height;
     const fastRectEligible =
       state.canFastWrite &&
       width !== 0 &&
@@ -1549,10 +1637,16 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
       Number.isFinite(y) &&
       Number.isFinite(width) &&
       Number.isFinite(height) &&
+      Number.isFinite(x1) &&
+      Number.isFinite(y1) &&
       Math.abs(x) <= FAST_RECT_MAX_COORD &&
       Math.abs(y) <= FAST_RECT_MAX_COORD &&
       Math.abs(width) <= FAST_RECT_MAX_COORD &&
-      Math.abs(height) <= FAST_RECT_MAX_COORD;
+      Math.abs(height) <= FAST_RECT_MAX_COORD &&
+      Math.abs(x1) <= FAST_RECT_MAX_COORD &&
+      Math.abs(y1) <= FAST_RECT_MAX_COORD &&
+      Math.fround(x1) !== Math.fround(x) &&
+      Math.fround(y1) !== Math.fround(y);
 
     if (fastRectEligible) {
       const triIdx = state.triCount;
@@ -1560,8 +1654,6 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
       const hasTriRoom =
         nextTriCount <= state.triCapacity || growTriCoords(state, nextTriCount);
       if (hasTriRoom) {
-        const x1 = x + width;
-        const y1 = y + height;
         const coords = state.triCoords;
         const off = triIdx * 6;
 
@@ -1632,10 +1724,15 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
     state.triCount = 0;
     state.runCount = 0;
     state.segCount = 0;
+    state.nonZeroSegCount = 0;
+    state.lastWebGLSegKind = -1;
     state.hasFastSeg = false;
     state.hasLegacySeg = false;
     state.activeFastRun = -1;
     state.legacyCmds.length = 0;
+    state.zeroRectCmds.length = 0;
+    state.zeroRectLastColor = 0;
+    state.zeroRectLastAlpha = 0;
     state.scratchLegacyBuf.length = 0;
     if (Array.isArray(gfx.commandBuffer)) {
       gfx.commandBuffer.length = 0;
@@ -2267,8 +2364,11 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
       return;
     }
 
-    // Pure LEGACY frame: delegate directly to original WebGL renderer without copy overhead
+    // Pure LEGACY or pure ZERO-RECT frame
     if (!state.hasFastSeg) {
+      if (!state.hasLegacySeg) {
+        return;
+      }
       const prevBuf = gfx.commandBuffer;
       gfx.commandBuffer = state.legacyCmds;
       try {
@@ -2292,8 +2392,8 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
     if (state.hasLegacySeg) {
       const shouldFoldSmallMixed =
         state.triCount < SMALL_MIXED_MIN_TRIS ||
-        (state.segCount >= SMALL_MIXED_HIGH_SEG_MIN &&
-          state.triCount < state.segCount * SMALL_MIXED_TRIS_PER_SEG);
+        (state.nonZeroSegCount >= SMALL_MIXED_HIGH_SEG_MIN &&
+          state.triCount < state.nonZeroSegCount * SMALL_MIXED_TRIS_PER_SEG);
       if (state.mustMaterializeWebGL || shouldFoldSmallMixed) {
         materializeAndInvokeWebGL(renderer, camera, parentMatrix);
         return;
@@ -2389,9 +2489,13 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
 
     try {
       for (let s = 0; s < segCount; s += 1) {
+        const kind = segKind[s]!;
+        if (kind === SEG_ZERO_RECT) {
+          continue;
+        }
         const start = segStart[s]!;
         const end = segEnd[s]!;
-        if (segKind[s] === SEG_FAST) {
+        if (kind === SEG_FAST) {
           if (activePipeline === null) {
             if (!isCompatibleFastPipeline(gfx.pipeline)) {
               legacyCamProxy.alpha = camLike.alpha;
@@ -2542,12 +2646,17 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
     state.segStart = EMPTY_I32;
     state.segEnd = EMPTY_I32;
     state.segCount = 0;
+    state.nonZeroSegCount = 0;
+    state.lastWebGLSegKind = -1;
     state.segCapacity = 0;
 
     state.hasFastSeg = false;
     state.hasLegacySeg = false;
     state.activeFastRun = -1;
     state.legacyCmds = [];
+    state.zeroRectCmds = [];
+    state.zeroRectLastColor = 0;
+    state.zeroRectLastAlpha = 0;
     state.scratchLegacyBuf = [];
 
     state.fillStyleKind = STYLE_NONE;
