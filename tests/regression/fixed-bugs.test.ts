@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { CARD_BY_ID } from '../../src/data/cards.ts';
+import { CARD_BY_ID, UPGRADE_CARDS } from '../../src/data/cards.ts';
+import {
+  BATCH3B_EXPANSION_CARDS,
+  EXPANSION_UPGRADE_CARDS,
+} from '../../src/data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../../src/data/tidebringers.ts';
 import { TURRETS, TURRET_BY_ID } from '../../src/data/turrets.ts';
+import type { UpgradeCardDef } from '../../src/data/types.ts';
 import {
   META_SAVE_BACKUP_KEY,
   META_SAVE_KEY,
@@ -12,40 +17,59 @@ import {
   computeMetaChecksum,
   createDefaultMetaSaveData,
   loadMetaSave,
+  migrateAndSanitizeMetaSave,
   saveMetaSave,
   type StorageLike,
 } from '../../src/meta/index.ts';
 import {
+  BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO,
   BOSS_ENGAGE_Y,
   DEFAULT_ASHER_SPEC,
+  DEFAULT_TURRET_SPEC,
   DEFENSE_LINE_Y,
   FIXED_DT,
+  FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR,
+  FLARE_SKITTER_POUNCE_MIN_Y,
+  HEAT_FLARE_CEASE_FIRE_TICKS,
+  HEAT_FLARE_VENT_BACKWASH_SNARE_MULT,
+  HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS,
   MAX_AIM_ANGLE,
   MIN_AIM_ANGLE,
   REDLINE_DAMAGE_BONUS,
+  ROAD_LEFT,
+  ROAD_RIGHT,
   ROAD_TO_WORLD_SCALE,
   THROTTLE_TIERS,
   TICK_RATE,
   TOP_ENGAGE_Y,
+  TURRET_X,
+  applyEliteAffixToSpec,
+  applyHeatFlareVentBackwashSnare,
   applyUpgradeCard,
   beginTide,
   computeShieldTetherReduction,
   countLiveShieldTethers,
   createSimState,
+  getTideHpScale,
   hashSimState,
   isBossCorridorActive,
   isBossEntering,
+  isBulkheadInvulnerableExpansion,
   makeDataAsherSpec,
+  makeTidebringerSpec,
   spawnAsherFromSpec,
   stepSim,
   turretDefToCreateSimOptions,
   type Asher,
   type AsherSpec,
+  type BossAbilityEvent,
+  type KillEvent,
   type SimEvent,
   type SimState,
   type ThrottleTier,
   type TideConfig,
   type TideProvider,
+  type TurretHitEvent,
 } from '../../src/sim/index.ts';
 import { getBossEngageY } from '../../src/sim/tide.ts';
 
@@ -2216,5 +2240,1156 @@ describe('Regression Guardian 6: Veilcaster shieldTether off-screen guard & Boss
     expect(survivingBoss!.y).toBe(DEFENSE_LINE_Y);
     expect(turretHits).toBeGreaterThanOrEqual(2);
     expect(sim.hp).toBe(500 - turretHits * 20);
+  });
+});
+
+// ============================================================================
+// Guardian 7: Cross-System heat_flare Zero-Heat Vent-Deflect (R76-D1),
+//             Coolant-Backwash Chill Pulse (#82A), Engageability Gate
+//             (#83 / R42-F2), & #10 Red-Zone Interaction (35U R2)
+// ============================================================================
+describe('Regression Guardian 7: Cross-System heat_flare zero-heat vent-deflect, coolant-backwash chill pulse, engageability gate & #10 red-zone interaction', () => {
+  it('tracks zero-heat ceaseFireTicks while fireCooldown > 0, vent-deflects heat_flare with counterplayBreak, chills engageable red-zone #10 flare-skitter, and spares offscreen-staged ashers & Boss', () => {
+    const ashencrownDef = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+    const flareSpec = makeDataAsherSpec('flare-skitter', 1);
+
+    const sim = createSimState(20261207, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID['ridgebreaker']),
+      enableUpgrades: false,
+      upgradeCards: UPGRADE_CARDS,
+      tideProvider: createQuietTideProvider(),
+      maxHp: 500,
+    });
+    expect(applyUpgradeCard(sim, 'chassis-kill-vent', UPGRADE_CARDS)).toBe(true);
+
+    // Fire 1 Tier-0 ridgebreaker piercing shot into two 1-HP fodder mites while holdFire stays true:
+    // #02 kill_heat_vent drains shot heat all the way to 0 while wantsFire=true keeps ceaseFireTicks=undefined
+    // and slow Tier-0 fireCooldown stays > 0.5s (~50+ ticks).
+    const fodderSpec = makeTargetSpec({ id: 'vent-fodder', maxHp: 1, speed: 0, radius: 12 });
+    spawnAsherFromSpec(sim, fodderSpec, TURRET_X, [], 775);
+    spawnAsherFromSpec(sim, fodderSpec, TURRET_X, [], 745);
+
+    for (let t = 0; t < 12 && sim.ashers.length > 0; t += 1) {
+      stepSim(sim, { aimX: TURRET_X, aimY: 220, holdFire: true, throttleTier: 0 });
+    }
+    expect(sim.ashers.length, 'both fodder mites must die from the single Tier-0 shot').toBe(0);
+    expect(sim.turret.shotsFired).toBe(1);
+    expect(sim.turret.heat, '#02 kill-vent must drain turret heat to exact 0').toBe(0);
+    expect(sim.turret.fireCooldown, 'Tier-0 fireCooldown must still be active (> 0.5s)').toBeGreaterThan(0.5);
+    expect(sim.turret.ceaseFireTicks, 'ceaseFireTicks must start undefined before releasing fire').toBeUndefined();
+
+    // Spawn Boss in P1 heat_flare telegraph (10 ticks remaining), engageable red-zone #10 flare-skitter,
+    // and an offscreen-staged asher right at the exact y + radius === TOP_ENGAGE_Y boundary.
+    const boss = spawnAsherFromSpec(sim, makeTidebringerSpec(ashencrownDef), TURRET_X, [], 220);
+    boss.entranceComplete = true;
+    boss.telegraphKind = 'heat_flare';
+    boss.telegraphTicksLeft = 10;
+    boss.telegraphTotalTicks = Math.round(
+      (ashencrownDef.phases[0]!.pressure?.kind === 'heat_flare'
+        ? ashencrownDef.phases[0]!.pressure.telegraphSec
+        : 0.9) * TICK_RATE,
+    );
+    boss.summonCooldownTicks = 9999;
+
+    const redZoneSkitter = spawnAsherFromSpec(sim, flareSpec, 150, [], 620);
+    const offscreenStaged = spawnAsherFromSpec(
+      sim,
+      makeTargetSpec({ id: 'offscreen-staged', maxHp: 120, speed: 0, radius: 12 }),
+      390,
+      [],
+      TOP_ENGAGE_Y - 12,
+    );
+    expect(offscreenStaged.y + offscreenStaged.radius).toBe(TOP_ENGAGE_Y);
+
+    let triggerEv: BossAbilityEvent | undefined;
+    for (let tickIdx = 1; tickIdx <= 10; tickIdx += 1) {
+      const evs = stepSim(sim, { aimX: TURRET_X, aimY: 220, holdFire: false, throttleTier: 0 });
+      expect(sim.turret.heat, `zero heat must hold across cease-fire tick ${tickIdx}`).toBe(0);
+      expect(
+        sim.turret.fireCooldown,
+        `fireCooldown must stay > 0 at tick ${tickIdx} so R76-D1 ceaseFireTicks path is exercised`,
+      ).toBeGreaterThan(0);
+      expect(
+        sim.turret.ceaseFireTicks,
+        `R76-D1: ceaseFireTicks must increment while turret.heat === 0 (tick ${tickIdx})`,
+      ).toBe(tickIdx);
+      for (const ev of evs) {
+        if (ev.type === 'boss_ability' && ev.abilityKind === 'heat_flare' && ev.phase === 'trigger') {
+          triggerEv = ev;
+        }
+      }
+    }
+
+    expect(sim.turret.ceaseFireTicks).toBeGreaterThanOrEqual(HEAT_FLARE_CEASE_FIRE_TICKS);
+    expect(triggerEv, 'heat_flare trigger event must emit on tick 10').toBeDefined();
+    expect(triggerEv!.counterplayBreak, 'zero-heat cease-fire must trigger counterplayBreak: true').toBe(true);
+    expect(triggerEv!.value, 'deflected heat_flare must apply 0 flare heat').toBe(0);
+    expect(sim.turret.heat).toBe(0);
+
+    // Engageable red-zone #10 flare-skitter receives 78t @ 0.58x chill pulse (77 ticks left after same-tick move step)
+    expect(redZoneSkitter.y).toBeGreaterThanOrEqual(FLARE_SKITTER_POUNCE_MIN_Y);
+    expect(redZoneSkitter.snareSpeedMult).toBe(HEAT_FLARE_VENT_BACKWASH_SNARE_MULT);
+    expect(redZoneSkitter.snareTicksLeft).toBe(HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS - 1);
+
+    // Offscreen-staged asher (y + radius <= TOP_ENGAGE_Y) and Boss MUST receive 0 chill snare
+    expect(offscreenStaged.snareTicksLeft ?? 0).toBe(0);
+    expect(offscreenStaged.snareSpeedMult ?? 1).toBe(1);
+    expect(boss.snareTicksLeft ?? 0).toBe(0);
+    expect(boss.snareSpeedMult ?? 1).toBe(1);
+
+    // Confirm snared red-zone #10 flare-skitter moves strictly slower than an unsnared red-zone sprint control
+    const yBeforeSnaredStep = redZoneSkitter.y;
+    stepSim(sim, { aimX: TURRET_X, aimY: 220, holdFire: false, throttleTier: 0 });
+    const snaredDy = redZoneSkitter.y - yBeforeSnaredStep;
+
+    const controlSim = createSimState(20261208, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID['ridgebreaker']),
+      enableUpgrades: false,
+      tideProvider: createQuietTideProvider(),
+      maxHp: 500,
+    });
+    const controlBoss = spawnAsherFromSpec(
+      controlSim,
+      makeTidebringerSpec(ashencrownDef),
+      TURRET_X,
+      [],
+      220,
+    );
+    controlBoss.entranceComplete = true;
+    controlBoss.pressureCooldownTicks = 9999;
+    controlBoss.summonCooldownTicks = 9999;
+    const controlSkitter = spawnAsherFromSpec(controlSim, flareSpec, 150, [], yBeforeSnaredStep);
+    stepSim(controlSim, { aimX: TURRET_X, aimY: 220, holdFire: false, throttleTier: 0 });
+    const unsnaredDy = controlSkitter.y - yBeforeSnaredStep;
+
+    const expectedEffectiveSnare =
+      1 - (1 - HEAT_FLARE_VENT_BACKWASH_SNARE_MULT) * (1 - 0.5 * (redZoneSkitter.kbResist ?? 0));
+    expect(snaredDy).toBeGreaterThan(0);
+    expect(snaredDy, 'coolant-backwash chill pulse must slow red-zone #10 sprint').toBeLessThan(
+      unsnaredDy,
+    );
+    expect(snaredDy / unsnaredDy).toBeCloseTo(expectedEffectiveSnare, 4);
+
+    // Direct engageability-gate sanity check: y + radius === TOP_ENGAGE_Y ignored, +1px engaged
+    const boundarySim = createSimState(20261209, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID['ridgebreaker']),
+      enableUpgrades: false,
+      tideProvider: createQuietTideProvider(),
+    });
+    const bBoss = spawnAsherFromSpec(boundarySim, makeTidebringerSpec(ashencrownDef), TURRET_X, [], 220);
+    const bOff = spawnAsherFromSpec(
+      boundarySim,
+      makeTargetSpec({ id: 'edge-off', maxHp: 50, speed: 0, radius: 12 }),
+      140,
+      [],
+      TOP_ENGAGE_Y - 12,
+    );
+    const bOn = spawnAsherFromSpec(
+      boundarySim,
+      makeTargetSpec({ id: 'edge-on', maxHp: 50, speed: 0, radius: 12 }),
+      360,
+      [],
+      TOP_ENGAGE_Y - 11,
+    );
+    expect(applyHeatFlareVentBackwashSnare(boundarySim.ashers)).toBe(1);
+    expect(bBoss.snareTicksLeft ?? 0).toBe(0);
+    expect(bOff.snareTicksLeft ?? 0).toBe(0);
+    expect(bOn.snareTicksLeft).toBe(HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS);
+    expect(bOn.snareSpeedMult).toBe(HEAT_FLARE_VENT_BACKWASH_SNARE_MULT);
+  });
+
+  it('does not award counterplayBreak or chill pulse when holdFire remains pressed through heat_flare detonation', () => {
+    const ashencrownDef = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+    const flareSpec = makeDataAsherSpec('flare-skitter', 1);
+    const sim = createSimState(20261210, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID['ridgebreaker']),
+      enableUpgrades: false,
+      tideProvider: createQuietTideProvider(),
+      maxHp: 500,
+    });
+
+    const boss = spawnAsherFromSpec(sim, makeTidebringerSpec(ashencrownDef), TURRET_X, [], 220);
+    boss.entranceComplete = true;
+    boss.telegraphKind = 'heat_flare';
+    boss.telegraphTicksLeft = 4;
+    boss.telegraphTotalTicks = 54;
+    boss.summonCooldownTicks = 9999;
+
+    const skitter = spawnAsherFromSpec(sim, flareSpec, 150, [], 640);
+
+    let triggerEv: BossAbilityEvent | undefined;
+    for (let t = 0; t < 4; t += 1) {
+      const evs = stepSim(sim, { aimX: ROAD_LEFT + 20, aimY: 220, holdFire: true, throttleTier: 1 });
+      for (const ev of evs) {
+        if (ev.type === 'boss_ability' && ev.abilityKind === 'heat_flare' && ev.phase === 'trigger') {
+          triggerEv = ev;
+        }
+      }
+    }
+
+    expect(triggerEv).toBeDefined();
+    expect(triggerEv!.counterplayBreak).toBe(false);
+    expect(triggerEv!.value).toBe(8);
+    expect(sim.turret.heat).toBeGreaterThan(0);
+    expect(skitter.snareTicksLeft ?? 0).toBe(0);
+    expect(skitter.snareSpeedMult ?? 1).toBe(1);
+  });
+});
+
+// ============================================================================
+// Guardian 8: Authoritative appliedHeat Headroom Cap (AUD6-01), Deferred
+//             Kill-Vent Refund & #53 Emergency Bulkhead Guard
+//             (35R-NetHeatSync / Q6)
+// ============================================================================
+describe('Regression Guardian 8: Authoritative appliedHeat headroom cap & #53 Emergency Bulkhead invulnerability guard', () => {
+  it('caps same-tick multi-breach TurretHitEvent.appliedHeat to actual maxHeat headroom rather than uncapped raw heat sums', () => {
+    const flareSpec = makeDataAsherSpec('flare-skitter', 1); // +10 turretHeatOnHit
+    const scorchDartSpec = applyEliteAffixToSpec(
+      makeDataAsherSpec('cinder-dart', getTideHpScale(11)),
+      'scorch-wake',
+      11,
+    ); // +12 breachHeatBonus
+    const fillerSpec = makeTargetSpec({ id: 'living-bystander', maxHp: 500, speed: 0 });
+
+    // (a) 97 / 100 heat (exact headroom = 3 with coolRate = 0): two breachers (+10 and +12 = 22 raw)
+    //     must emit sum(appliedHeat) === 3 (3 + 0), never 22.
+    {
+      const ridgeOpts = turretDefToCreateSimOptions(TURRET_BY_ID['ridgebreaker']);
+      const sim = createSimState(20261211, {
+        ...ridgeOpts,
+        turretSpec: { ...ridgeOpts.turretSpec, maxHeat: 100, coolRate: 0 },
+        enableUpgrades: false,
+        tideProvider: createQuietTideProvider(),
+        maxHp: 500,
+      });
+      sim.turret.heat = 97;
+
+      const skitter = spawnAsherFromSpec(sim, flareSpec, TURRET_X - 40, [], DEFENSE_LINE_Y - 0.1);
+      const scorch = spawnAsherFromSpec(sim, scorchDartSpec, TURRET_X + 40, [], DEFENSE_LINE_Y - 0.1);
+      spawnAsherFromSpec(sim, fillerSpec, TURRET_X + 120, [], 240);
+
+      const evs = stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const hits = evs.filter((e): e is TurretHitEvent => e.type === 'turret_hit');
+      const skitterHit = hits.find((h) => h.targetId === skitter.id);
+      const scorchHit = hits.find((h) => h.targetId === scorch.id);
+
+      expect(skitterHit).toBeDefined();
+      expect(scorchHit).toBeDefined();
+      expect(sim.turret.heat).toBeCloseTo(100, 6);
+      expect(sim.turret.overheated).toBe(true);
+      expect(skitterHit!.appliedHeat).toBe(3);
+      expect(scorchHit!.appliedHeat).toBe(0);
+      const appliedSum = (skitterHit!.appliedHeat ?? 0) + (scorchHit!.appliedHeat ?? 0);
+      expect(appliedSum, 'sum(appliedHeat) must match actual 97->100 headroom (3), never 22').toBe(3);
+    }
+
+    // (b) 88 / 100 heat (headroom = 12): flare-skitter (+10) takes 10, scorch-wake (+12) takes remaining 2
+    {
+      const ridgeOpts = turretDefToCreateSimOptions(TURRET_BY_ID['ridgebreaker']);
+      const sim = createSimState(20261212, {
+        ...ridgeOpts,
+        turretSpec: { ...ridgeOpts.turretSpec, maxHeat: 100, coolRate: 0 },
+        enableUpgrades: false,
+        tideProvider: createQuietTideProvider(),
+        maxHp: 500,
+      });
+      sim.turret.heat = 88;
+
+      const skitter = spawnAsherFromSpec(sim, flareSpec, TURRET_X - 40, [], DEFENSE_LINE_Y - 0.1);
+      const scorch = spawnAsherFromSpec(sim, scorchDartSpec, TURRET_X + 40, [], DEFENSE_LINE_Y - 0.1);
+      spawnAsherFromSpec(sim, fillerSpec, TURRET_X + 120, [], 240);
+
+      const evs = stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const skitterHit = evs.find(
+        (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === skitter.id,
+      );
+      const scorchHit = evs.find(
+        (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === scorch.id,
+      );
+      expect(skitterHit!.appliedHeat).toBe(10);
+      expect(scorchHit!.appliedHeat).toBe(2);
+      expect((skitterHit!.appliedHeat ?? 0) + (scorchHit!.appliedHeat ?? 0)).toBe(12);
+    }
+
+    // (c) Real canonical turret with live passive cooling: sum(appliedHeat) stays within 0.02 of actual heat gain
+    {
+      const sim = createSimState(20261213, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID['ridgebreaker']),
+        enableUpgrades: false,
+        tideProvider: createQuietTideProvider(),
+        maxHp: 500,
+      });
+      sim.turret.heat = 97;
+      const expectedPreBreachHeat = 97 - sim.turret.spec.coolRate * FIXED_DT;
+      const expectedActualGain = sim.turret.spec.maxHeat - expectedPreBreachHeat;
+
+      spawnAsherFromSpec(sim, flareSpec, TURRET_X - 40, [], DEFENSE_LINE_Y - 0.1);
+      spawnAsherFromSpec(sim, scorchDartSpec, TURRET_X + 40, [], DEFENSE_LINE_Y - 0.1);
+      spawnAsherFromSpec(sim, fillerSpec, TURRET_X + 120, [], 240);
+
+      const evs = stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const appliedSum = evs
+        .filter((e): e is TurretHitEvent => e.type === 'turret_hit')
+        .reduce((acc, h) => acc + (h.appliedHeat ?? 0), 0);
+      expect(sim.turret.heat).toBeCloseTo(sim.turret.spec.maxHeat, 6);
+      expect(appliedSum).toBeLessThan(5);
+      expect(Math.abs(appliedSum - expectedActualGain)).toBeLessThanOrEqual(0.02);
+    }
+  });
+
+  it('blocks breach heat and y >= 560 scorch-wake near-death heat during #53 Emergency Bulkhead invulnerability without wasting #02 kill-vent refund budget', () => {
+    const bulkheadCardPool = [...UPGRADE_CARDS, ...BATCH3B_EXPANSION_CARDS];
+    const flareSpec = makeDataAsherSpec('flare-skitter', 1);
+    const scorchDartSpec = applyEliteAffixToSpec(
+      makeDataAsherSpec('cinder-dart', getTideHpScale(11)),
+      'scorch-wake',
+      11,
+    );
+    const bystanderSpec = makeTargetSpec({ id: 'bulkhead-bystander', maxHp: 500, speed: 0 });
+    const ashrainOpts = turretDefToCreateSimOptions(TURRET_BY_ID['ashrain']);
+
+    const sim = createSimState(20261214, {
+      ...ashrainOpts,
+      turretSpec: { ...ashrainOpts.turretSpec, spreadRad: 0, heatSpreadRad: 0, critChance: 0 },
+      enableUpgrades: false,
+      upgradeCards: bulkheadCardPool,
+      tideProvider: createQuietTideProvider(),
+      maxHp: 100,
+    });
+    beginTide(sim, 11, [], createQuietTideProvider());
+    expect(applyUpgradeCard(sim, 'survival-emergency-bulkhead', bulkheadCardPool)).toBe(true);
+    expect(applyUpgradeCard(sim, 'chassis-kill-vent', bulkheadCardPool)).toBe(true);
+    expect(sim.maxHp).toBe(85);
+    const maxKillRefundBudget = sim.cardMods.killHeatRefundMaxPerSec;
+    expect(maxKillRefundBudget).toBeGreaterThan(0);
+
+    // Phase 1: Lethal breach triggers #53 Emergency Bulkhead invulnerability on the same tick as a second heat breacher.
+    sim.hp = 10;
+    sim.turret.heat = 0;
+    sim.cardMods.killHeatRefundBudget = maxKillRefundBudget;
+    spawnAsherFromSpec(sim, flareSpec, TURRET_X - 45, [], DEFENSE_LINE_Y - 0.1);
+    spawnAsherFromSpec(sim, scorchDartSpec, TURRET_X + 45, [], DEFENSE_LINE_Y - 0.1);
+    spawnAsherFromSpec(sim, bystanderSpec, TURRET_X + 120, [], 240);
+
+    const triggerEvs = stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(triggerEvs.some((e) => e.type === 'emergency_bulkhead')).toBe(true);
+    expect(sim.hp).toBe(1);
+    expect(isBulkheadInvulnerableExpansion(sim)).toBe(true);
+    expect(sim.turret.heat, 'fatal breach triggering #53 must leave turret heat at 0').toBe(0);
+    expect(sim.turret.overheated).toBe(false);
+    const triggerHits = triggerEvs.filter((e): e is TurretHitEvent => e.type === 'turret_hit');
+    expect(triggerHits.length).toBeGreaterThanOrEqual(1);
+    for (const ev of triggerHits) {
+      expect(ev.appliedHeat ?? 0, 'no turret_hit may emit appliedHeat > 0 on bulkhead trigger tick').toBe(0);
+    }
+    expect(
+      sim.cardMods.killHeatRefundBudget,
+      '#02 budget must remain untouched on bulkhead trigger',
+    ).toBe(maxKillRefundBudget);
+
+    // Phase 2: While #53 invulnerability is active, trigger BOTH a breach-heat #10 flare-skitter AND
+    //          a y >= 560 scorch-wake elite near-death kill via a live Tier-0 shot in the same tick.
+    sim.turret.heat = 0;
+    sim.turret.fireCooldown = 0;
+    sim.cardMods.killHeatRefundBudget = maxKillRefundBudget;
+
+    const phase2Flare = spawnAsherFromSpec(sim, flareSpec, TURRET_X - 60, [], DEFENSE_LINE_Y - 0.1);
+    const nearDeathScorch = spawnAsherFromSpec(
+      sim,
+      { ...scorchDartSpec, maxHp: 1, maxShield: 0, speed: 0 },
+      TURRET_X,
+      [],
+      805,
+    );
+
+    const invulnEvs = stepSim(sim, {
+      aimX: TURRET_X,
+      aimY: 200,
+      holdFire: true,
+      throttleTier: 0,
+    });
+    const scorchKill = invulnEvs.find(
+      (e): e is KillEvent => e.type === 'kill' && e.targetId === nearDeathScorch.id,
+    );
+    expect(scorchKill, 'live Tier-0 shot must kill the y=805 scorch-wake elite').toBeDefined();
+    expect(scorchKill!.y).toBeGreaterThanOrEqual(560);
+    expect(
+      scorchKill!.nearDeathHeat,
+      '#53 bulkhead invulnerability must suppress scorch-wake nearDeathHeat emission',
+    ).toBeUndefined();
+    expect(sim.hp, '#53 bulkhead invulnerability must keep hull intact at 1 HP').toBe(1);
+    expect(sim.phase).toBe('combat');
+    expect(
+      sim.ashers.some((a) => a.id === phase2Flare.id),
+      'phase-2 flare-skitter must breach and despawn',
+    ).toBe(false);
+    // Commit Q10E (#177 / b4c067e): #10 self-destruct breaches during #53 bulkhead invulnerability emit
+    // a zero-damage, zero-heat blockedByAegis deflect cue (matching #14 Aegis feedback) and zero unblocked hits.
+    const invulnTurretHits = invulnEvs.filter((e): e is TurretHitEvent => e.type === 'turret_hit');
+    expect(invulnTurretHits).toHaveLength(1);
+    expect(invulnTurretHits[0]!.targetId).toBe(phase2Flare.id);
+    expect(invulnTurretHits[0]!.damage).toBe(0);
+    expect(invulnTurretHits[0]!.remainingHp).toBe(1);
+    expect(invulnTurretHits[0]!.blockedByAegis).toBe(true);
+    expect(invulnTurretHits[0]!.appliedHeat).toBe(0);
+    expect(sim.turret.heat, '0 breach heat and 0 near-death heat during bulkhead invulnerability').toBe(0);
+    expect(sim.turret.overheated).toBe(false);
+
+    // Tier-0 ashrain shot adds ~1.512 heat; #02 vents only that shot heat and MUST NOT spend
+    // the remaining deferred kill-vent refund against suppressed near-death/breach heat!
+    const tier0ShotHeat = sim.turret.spec.heatPerShot * THROTTLE_TIERS[0].heatPerShotMult;
+    expect(
+      sim.cardMods.killHeatRefundBudget,
+      '#02 killHeatRefundBudget must not waste deferred refund on suppressed bulkhead heat',
+    ).toBeGreaterThan(maxKillRefundBudget - tier0ShotHeat - 0.05);
+    expect(sim.cardMods.killHeatRefundBudget).toBeLessThanOrEqual(maxKillRefundBudget);
+
+    // Control without #53 bulkhead: identical y=805 scorch-wake kill DOES apply nearDeathHeat & consumes full #02 refund
+    const controlSim = createSimState(20261215, {
+      ...ashrainOpts,
+      turretSpec: { ...ashrainOpts.turretSpec, spreadRad: 0, heatSpreadRad: 0, critChance: 0 },
+      enableUpgrades: false,
+      upgradeCards: bulkheadCardPool,
+      tideProvider: createQuietTideProvider(),
+      maxHp: 100,
+    });
+    beginTide(controlSim, 11, [], createQuietTideProvider());
+    expect(applyUpgradeCard(controlSim, 'chassis-kill-vent', bulkheadCardPool)).toBe(true);
+    const controlMaxBudget = controlSim.cardMods.killHeatRefundMaxPerSec;
+    controlSim.turret.heat = 0;
+    controlSim.cardMods.killHeatRefundBudget = controlMaxBudget;
+    const ctrlScorch = spawnAsherFromSpec(
+      controlSim,
+      { ...scorchDartSpec, maxHp: 1, maxShield: 0, speed: 0 },
+      TURRET_X,
+      [],
+      805,
+    );
+    spawnAsherFromSpec(controlSim, bystanderSpec, TURRET_X + 120, [], 240);
+
+    const ctrlEvs = stepSim(controlSim, {
+      aimX: TURRET_X,
+      aimY: 200,
+      holdFire: true,
+      throttleTier: 0,
+    });
+    const ctrlKill = ctrlEvs.find(
+      (e): e is KillEvent => e.type === 'kill' && e.targetId === ctrlScorch.id,
+    );
+    expect(ctrlKill).toBeDefined();
+    expect(ctrlKill!.nearDeathHeat, 'control without bulkhead must apply scorch-wake nearDeathHeat').toBeGreaterThan(0);
+    expect(controlSim.turret.heat).toBeGreaterThan(0);
+    const expectedFullKillVentSpend = Math.min(controlSim.killHeatRefund, controlMaxBudget);
+    expect(
+      controlSim.cardMods.killHeatRefundBudget,
+      'control without bulkhead must spend full #02 kill-vent refund against scorch-wake nearDeathHeat',
+    ).toBeCloseTo(controlMaxBudget - expectedFullKillVentSpend, 2);
+  });
+});
+
+// ============================================================================
+// Guardian 9: Large-Batch (batch >= 100) Knockback Odd-Row Corridor Fallback
+//             (AUD6-02) & #10 Red-Zone 0.60 KB Floor Parity Across Mortar,
+//             #50 Bulwark Slam, and #04 Overheat Blast (35U R2)
+// ============================================================================
+describe('Regression Guardian 9: Large-batch odd-row knockback corridor fallback & #10 red-zone 0.60 KB floor parity', () => {
+  it('recovers open odd-row knockback corridors at batch >= 105 without dropping to 0px while keeping lateral shift bounded', () => {
+    const baseOverheatCard = CARD_BY_ID['chassis-overheat-blast']!;
+    const carapaceWallSpec: AsherSpec = {
+      ...makeDataAsherSpec('slag-carapace', getTideHpScale(13)),
+      maxHp: 500_000,
+      speed: 0,
+      kbResist: 1,
+    };
+    const dartSpec: AsherSpec = {
+      ...makeDataAsherSpec('cinder-dart', getTideHpScale(13)),
+      maxHp: 500_000,
+      speed: 0,
+      kbResist: 0,
+    };
+
+    const runCorridorProbe = (
+      seed: number,
+      batchSize: number,
+      upperFlankY: number,
+      lowerFlankY: number,
+    ): { readonly finalX: number; readonly finalY: number; readonly kbPx: number } => {
+      const wideBlastCard: UpgradeCardDef = {
+        ...baseOverheatCard,
+        id: `guardian9-wide-blast-${seed}`,
+        ruleHook: {
+          ...baseOverheatCard.ruleHook,
+          effects: [
+            {
+              kind: 'overheat_blast',
+              damage: 5,
+              radius: 850,
+              knockback: 36, // 36 * 0.75 = 27px world knockback -> startY = 756 - 27 = 729, alignedStartY = 732, stepY = 4
+              armorShred: 0,
+              extraLockSec: 0.5,
+            },
+          ],
+        },
+      };
+
+      const st = createSimState(seed, {
+        enableUpgrades: false,
+        maxHp: 1_000_000,
+        upgradeCards: [wideBlastCard, ...UPGRADE_CARDS],
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          damage: 1,
+          critChance: 0,
+          spreadRad: 0,
+          heatSpreadRad: 0,
+          maxHeat: 100,
+          heatPerShot: 100,
+        },
+        tideProvider: createQuietTideProvider(),
+      });
+      expect(applyUpgradeCard(st, wideBlastCard.id, [wideBlastCard, ...UPGRADE_CARDS])).toBe(true);
+
+      // Populate (batchSize - 1) distant blast targets in the upper road so total kbBatch === batchSize
+      const cols = 15;
+      for (let i = 0; i < batchSize - 1; i += 1) {
+        const ux = ROAD_LEFT + 18 + (i % cols) * 28;
+        const uy = 220 + Math.floor(i / cols) * 28;
+        spawnAsherFromSpec(st, dartSpec, ux, [], uy).vy = 0;
+      }
+
+      // Immutable flanking pillars creating a narrow odd-row corridor around TURRET_X
+      for (const [fx, fy] of [
+        [TURRET_X - 28, upperFlankY],
+        [TURRET_X + 28, upperFlankY],
+        [TURRET_X - 28, lowerFlankY],
+        [TURRET_X + 28, lowerFlankY],
+      ] as const) {
+        spawnAsherFromSpec(st, carapaceWallSpec, fx, [], fy).vy = 0;
+      }
+
+      const subject = spawnAsherFromSpec(st, dartSpec, TURRET_X, [], 756);
+      subject.vy = 0;
+
+      const evs = stepSim(st, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+      expect(evs.some((e) => e.type === 'overheat_blast')).toBe(true);
+      expect(subject.x).toBeGreaterThanOrEqual(ROAD_LEFT + subject.radius - 1e-6);
+      expect(subject.x).toBeLessThanOrEqual(ROAD_RIGHT - subject.radius + 1e-6);
+      expect(subject.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + subject.radius - 1e-6);
+      expect(subject.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - subject.radius + 1e-6);
+      expect(Math.abs(subject.x - TURRET_X), 'horizontal displacement must stay bounded <= 24px').toBeLessThanOrEqual(24);
+      return { finalX: subject.x, finalY: subject.y, kbPx: 756 - subject.y };
+    };
+
+    // Corridor A: odd row y = 736 (20px displacement) — batch=99 vs batch=108 vs batch=135 must match identically
+    const res99 = runCorridorProbe(20261221, 99, 725, 746.5);
+    const res108 = runCorridorProbe(20261222, 108, 725, 746.5);
+    const res135 = runCorridorProbe(20261223, 135, 725, 746.5);
+    expect(res99.finalY).toBe(736);
+    expect(res99.kbPx).toBe(20);
+    expect(res108.finalY, 'AUD6-02: batch=108 must recover odd-row corridor y=736 instead of 0px cliff').toBe(736);
+    expect(res108.kbPx).toBe(20);
+    expect(res135.finalY).toBe(736);
+    expect(res135.kbPx).toBe(20);
+
+    // Corridor B: deeper odd row y = 744 (12px displacement) — batch=99 vs batch=112
+    const deep99 = runCorridorProbe(20261224, 99, 733, 755);
+    const deep112 = runCorridorProbe(20261225, 112, 733, 755);
+    expect(deep99.finalY).toBe(744);
+    expect(deep112.finalY).toBe(744);
+    expect(deep112.kbPx).toBe(12);
+  });
+
+  it('enforces #10 flare-skitter red-zone 0.60 KB resistance floor across cinderlob mortar blast, #50 bulwark slam, and #04 overheat blast', () => {
+    const skitterSpec: AsherSpec = {
+      ...makeDataAsherSpec('flare-skitter', 1),
+      maxHp: 500,
+      speed: 0,
+    };
+    const dartControlSpec: AsherSpec = {
+      ...makeDataAsherSpec('cinder-dart', 1),
+      maxHp: 500,
+      speed: 0,
+      kbResist: skitterSpec.kbResist,
+    };
+    const unresistedDartSpec: AsherSpec = {
+      ...dartControlSpec,
+      kbResist: 0,
+    };
+
+    // (a) Cinderlob mortar blast: compare #10 flare-skitter above (y=500 < 600) vs inside (y=680 >= 600) red zone
+    const measureMortarBlastKb = (seed: number, spec: AsherSpec, y: number): number => {
+      const cinderOpts = turretDefToCreateSimOptions(TURRET_BY_ID['cinderlob']);
+      const sim = createSimState(seed, {
+        ...cinderOpts,
+        turretSpec: { ...cinderOpts.turretSpec, spreadRad: 0, heatSpreadRad: 0, critChance: 0 },
+        enableUpgrades: false,
+        tideProvider: createQuietTideProvider(),
+        maxHp: 500,
+      });
+      const target = spawnAsherFromSpec(sim, spec, TURRET_X, [], y);
+      target.vy = 0;
+
+      let detonated = false;
+      for (let t = 0; t < 45; t += 1) {
+        const evs = stepSim(sim, { aimX: TURRET_X, aimY: y, holdFire: t === 0, throttleTier: 1 });
+        if (evs.some((e) => e.type === 'hit' && e.targetId === target.id)) {
+          detonated = true;
+          break;
+        }
+      }
+      expect(detonated, `cinderlob mortar must detonate on target at y=${y}`).toBe(true);
+      return y - target.y;
+    };
+
+    const mortarAboveKb = measureMortarBlastKb(20261226, skitterSpec, 500);
+    const mortarRedZoneKb = measureMortarBlastKb(20261227, skitterSpec, 680);
+    const mortarUnresistedKb = measureMortarBlastKb(20261228, unresistedDartSpec, 680);
+
+    expect(mortarAboveKb).toBeGreaterThan(0);
+    expect(mortarRedZoneKb).toBeGreaterThan(0);
+    expect(mortarRedZoneKb, 'red-zone 0.60 KB floor must cut cinderlob mortar knockback').toBeLessThan(
+      mortarAboveKb,
+    );
+    expect(mortarRedZoneKb / mortarUnresistedKb).toBeCloseTo(
+      1 - FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR,
+      2,
+    );
+    expect(mortarRedZoneKb / mortarAboveKb).toBeCloseTo(
+      (1 - FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR) / (1 - (skitterSpec.kbResist ?? 0)),
+      2,
+    );
+
+    // (b) #50 survival-kinetic-bulwark-slam: applyImmediateCustomExpansionKnockback must honor red-zone 0.60 floor
+    //     (rawKb = 92 * 0.75 = 69px, resistBypass = 0.50 -> red-zone #10 gets 69*(1 - 0.5*0.60) = 48.30px,
+    //      whereas same-kbResist non-self-destruct cinder-dart gets 69*(1 - 0.5*0.10) = 65.55px)
+    const measureBulwarkSlamKb = (seed: number, spec: AsherSpec, y: number): number => {
+      const sim = createSimState(seed, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID['ridgebreaker']),
+        enableUpgrades: false,
+        upgradeCards: EXPANSION_UPGRADE_CARDS,
+        tideProvider: createQuietTideProvider(),
+        maxHp: 500,
+      });
+      beginTide(sim, 11, [], createQuietTideProvider());
+      expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam', EXPANSION_UPGRADE_CARDS)).toBe(true);
+      sim.cardMods.ventBarrierHp = 24;
+
+      const unit = spawnAsherFromSpec(sim, spec, TURRET_X, [], y);
+      unit.vy = 0;
+      spawnAsherFromSpec(
+        sim,
+        { ...makeDataAsherSpec('cinder-dart', 1), contactDamage: 14, speed: 120 },
+        TURRET_X + 40,
+        [],
+        DEFENSE_LINE_Y - 0.1,
+      );
+
+      const evs = stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(evs.some((e) => e.type === 'bulwark_slam')).toBe(true);
+      return y - unit.y;
+    };
+
+    const slamSkitterKb = measureBulwarkSlamKb(20261229, skitterSpec, 700);
+    const slamControlKb = measureBulwarkSlamKb(20261230, dartControlSpec, 700);
+    const expectedSlamSkitterKb = 92 * ROAD_TO_WORLD_SCALE * (1 - 0.5 * FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR);
+    const expectedSlamControlKb = 92 * ROAD_TO_WORLD_SCALE * (1 - 0.5 * (skitterSpec.kbResist ?? 0));
+    expect(slamSkitterKb).toBeCloseTo(expectedSlamSkitterKb, 2);
+    expect(slamControlKb).toBeCloseTo(expectedSlamControlKb, 2);
+    expect(slamSkitterKb, '#50 bulwark slam must not bypass #10 red-zone 0.60 KB floor').toBeLessThan(
+      slamControlKb,
+    );
+
+    // (c) #04 chassis-overheat-blast: compare identical #10 flare-skitter at y=590 (< 600) vs y=660 (>= 600)
+    const measureOverheatBlastKb = (seed: number, y: number): number => {
+      const sim = createSimState(seed, {
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          damage: 1,
+          critChance: 0,
+          spreadRad: 0,
+          heatSpreadRad: 0,
+          maxHeat: 100,
+          heatPerShot: 100,
+        },
+        enableUpgrades: false,
+        upgradeCards: UPGRADE_CARDS,
+        tideProvider: createQuietTideProvider(),
+        maxHp: 500,
+      });
+      expect(applyUpgradeCard(sim, 'chassis-overheat-blast', UPGRADE_CARDS)).toBe(true);
+      const unit = spawnAsherFromSpec(sim, skitterSpec, TURRET_X, [], y);
+      unit.vy = 0;
+
+      const evs = stepSim(sim, { aimX: ROAD_LEFT + 10, aimY: 160, holdFire: true });
+      expect(evs.some((e) => e.type === 'overheat_blast')).toBe(true);
+      return y - unit.y;
+    };
+
+    const blastAboveKb = measureOverheatBlastKb(20261231, 590);
+    const blastRedZoneKb = measureOverheatBlastKb(20261232, 660);
+    expect(blastRedZoneKb).toBeLessThan(blastAboveKb);
+    expect(blastRedZoneKb / blastAboveKb).toBeCloseTo(
+      (1 - FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR) / (1 - (skitterSpec.kbResist ?? 0)),
+      2,
+    );
+  });
+});
+
+// ============================================================================
+// Guardian 10: Tide 20 Ashencrown P2 Bare-Core 3.5% HP Backfire,
+//              No-Double-Dip Shield-Break Guard & Phase-3 Non-Skip
+//              (#79B / #81A / #81C)
+// ============================================================================
+describe('Regression Guardian 10: Tide 20 Ashencrown P2 bare-core 3.5% HP backfire, shield-break guard & Phase-3 non-skip', () => {
+  const ashencrownDef = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+  const phase2Def = ashencrownDef.phases[1]!;
+  const phase3Def = ashencrownDef.phases[2]!;
+
+  function setupAshencrownP2BarrageSim(
+    seed: number,
+    initialHp: number,
+    initialShield: number,
+  ): { readonly sim: SimState; readonly boss: Asher } {
+    const ridgeOpts = turretDefToCreateSimOptions(TURRET_BY_ID['ridgebreaker']);
+    const sim = createSimState(seed, {
+      ...ridgeOpts,
+      turretSpec: {
+        ...ridgeOpts.turretSpec,
+        critChance: 0,
+        spreadRad: 0,
+        heatSpreadRad: 0,
+      },
+      enableUpgrades: false,
+      tideProvider: createQuietTideProvider(),
+      maxHp: 500,
+    });
+
+    const boss = spawnAsherFromSpec(sim, makeTidebringerSpec(ashencrownDef), TURRET_X, [], 420);
+    boss.formIndex = 2;
+    boss.hp = initialHp;
+    boss.maxShield = Math.round(boss.maxHp * phase2Def.shieldGrantRatio);
+    boss.shield = initialShield;
+    boss.entranceComplete = true;
+    boss.speed = 0;
+    boss.vy = 0;
+    boss.stopRange = phase2Def.stopRange * ROAD_TO_WORLD_SCALE;
+    boss.hardness = phase2Def.armorHardness;
+    boss.baseHardness = phase2Def.armorHardness;
+    boss.shieldDamageReduction = phase2Def.shieldDamageReduction;
+    boss.kbResist = phase2Def.knockbackResist;
+    boss.chargeInterruptThresholdRatio = 0.03;
+    boss.pressureCooldownTicks = 1;
+    boss.summonCooldownTicks = 9999;
+
+    // Step 1 tick so stepTidebringerAbilities starts a genuine ranged_barrage telegraph
+    stepSim(sim, { aimX: TURRET_X, aimY: 420, holdFire: false, throttleTier: 0 });
+    expect(boss.telegraphKind, 'Ashencrown P2 must enter ranged_barrage telegraph').toBe(
+      'ranged_barrage',
+    );
+    return { sim, boss };
+  }
+
+  function fireUntilChargeInterrupt(
+    sim: SimState,
+    boss: Asher,
+    maxTicks = 120,
+  ): { readonly interruptEv: BossAbilityEvent; readonly phaseChangeEvs: readonly SimEvent[] } {
+    let interruptEv: BossAbilityEvent | undefined;
+    const phaseChangeEvs: SimEvent[] = [];
+    for (let t = 0; t < maxTicks; t += 1) {
+      const evs = stepSim(sim, { aimX: boss.x, aimY: boss.y, holdFire: true, throttleTier: 1 });
+      for (const ev of evs) {
+        if (ev.type === 'boss_phase_change' && ev.targetId === boss.id) {
+          phaseChangeEvs.push(ev);
+        }
+        if (
+          ev.type === 'boss_ability' &&
+          ev.targetId === boss.id &&
+          ev.abilityKind === 'charge_interrupt' &&
+          ev.phase === 'trigger'
+        ) {
+          interruptEv = ev;
+        }
+      }
+      if (interruptEv !== undefined) {
+        break;
+      }
+    }
+    expect(interruptEv, 'live turret fire must trigger charge_interrupt').toBeDefined();
+    return { interruptEv: interruptEv!, phaseChangeEvs };
+  }
+
+  it('triggers shield-break interrupt on thin-shield Ashencrown P2 ranged_barrage WITHOUT double-dipping 3.5% bare-core HP backfire', () => {
+    const initialHp = 2600;
+    const thinShield = 35; // >= minMeaningfulShield (27), broken by a single 100-damage ridgebreaker shot
+    const { sim, boss } = setupAshencrownP2BarrageSim(20261240, initialHp, thinShield);
+    const fullBareCoreBackfire = Math.round(
+      boss.maxHp * BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO,
+    );
+
+    const { interruptEv, phaseChangeEvs } = fireUntilChargeInterrupt(sim, boss, 40);
+
+    expect(boss.shield).toBe(0);
+    expect(boss.telegraphKind).toBeNull();
+    expect(phaseChangeEvs).toHaveLength(0);
+    expect(
+      interruptEv.counterplayBreak,
+      '#81A: shield-break interrupt (prevShield > 0) MUST NOT emit bare-core counterplayBreak',
+    ).toBeUndefined();
+    expect(interruptEv.backfireShieldDamage).toBeUndefined();
+
+    // Single ridgebreaker shot deals 100 total -> 35 to shield + < 70 HP overflow (NEVER +158 bare-core backfire!)
+    const hpLost = initialHp - boss.hp;
+    expect(hpLost).toBeGreaterThan(0);
+    expect(
+      hpLost,
+      '#81A: breaking last shield HP must not double-dip 3.5% bare-core HP backfire',
+    ).toBeLessThan(100);
+    expect(hpLost).toBeLessThan(fullBareCoreBackfire);
+  });
+
+  it('applies rounded 3.5% bare-core HP backfire on true unshielded P2 interrupt, clamps strictly above Phase-3 threshold, and suppresses phantom counterplayBreak on <0.5 dust', () => {
+    const maxHp = ashencrownDef.baseHp;
+    const p3ThresholdHp = Math.ceil(maxHp * phase3Def.hpThresholdRatio);
+    const minHpFloor = p3ThresholdHp + 1;
+    const expectedBackfireHp = Math.round(maxHp * BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO);
+    const shotDamage = TURRET_BY_ID['ridgebreaker'].stats.damage; // 100, armor: 0 -> 2 shots = 200 >= 135 threshold
+
+    // (a) Mid-P2 true bare-core interrupt applies full rounded 3.5% HP backfire
+    {
+      const initialHp = 2400;
+      const { sim, boss } = setupAshencrownP2BarrageSim(20261241, initialHp, 0);
+      const { interruptEv, phaseChangeEvs } = fireUntilChargeInterrupt(sim, boss);
+
+      expect(phaseChangeEvs).toHaveLength(0);
+      expect(interruptEv.counterplayBreak).toBe(true);
+      expect(boss.formIndex).toBe(2);
+      expect(boss.hp).toBeCloseTo(initialHp - shotDamage * 2 - expectedBackfireHp, 6);
+    }
+
+    // (b) Near-Phase-3 bare-core interrupt clamps strictly at minHpFloor (never skipping P3 transition),
+    //     and a subsequent live shot transitions cleanly into Phase 3
+    {
+      const initialHp = minHpFloor + shotDamage * 2 + 46;
+      const { sim, boss } = setupAshencrownP2BarrageSim(20261242, initialHp, 0);
+      const { interruptEv, phaseChangeEvs } = fireUntilChargeInterrupt(sim, boss);
+
+      expect(phaseChangeEvs, 'bare-core backfire must NEVER trigger/skip Phase-3 transition').toHaveLength(0);
+      expect(interruptEv.counterplayBreak).toBe(true);
+      expect(boss.formIndex).toBe(2);
+      expect(boss.hp).toBe(minHpFloor);
+      expect(boss.hp).toBeGreaterThan(p3ThresholdHp);
+
+      // Next live shot crosses p3ThresholdHp and triggers genuine Phase 2 -> Phase 3 transition
+      let transitionedToP3 = false;
+      for (let t = 0; t < 80; t += 1) {
+        const evs = stepSim(sim, { aimX: boss.x, aimY: boss.y, holdFire: true, throttleTier: 1 });
+        if (
+          evs.some(
+            (e) =>
+              e.type === 'boss_phase_change' &&
+              e.targetId === boss.id &&
+              e.fromForm === 2 &&
+              e.toForm === 3,
+          )
+        ) {
+          transitionedToP3 = true;
+          break;
+        }
+      }
+      expect(transitionedToP3, 'subsequent live shot must trigger Phase 2 -> Phase 3 cleanly').toBe(true);
+      expect(boss.formIndex).toBe(3);
+    }
+
+    // (c) Sub-0.5 float dust above minHpFloor (roundedBackfireHp === 0) MUST NOT emit phantom counterplayBreak (#81C)
+    {
+      const { sim, boss } = setupAshencrownP2BarrageSim(20261243, minHpFloor + shotDamage * 2 + 0.4, 0);
+      const { interruptEv, phaseChangeEvs } = fireUntilChargeInterrupt(sim, boss);
+
+      expect(phaseChangeEvs).toHaveLength(0);
+      expect(boss.hp).toBe(minHpFloor);
+      expect(boss.formIndex).toBe(2);
+      expect(
+        interruptEv.counterplayBreak,
+        '#81C: <0.5 bare-core backfire dust rounding to 0 MUST omit counterplayBreak',
+      ).toBeUndefined();
+    }
+
+    // (d) Control: >= 0.5 backfire delta above minHpFloor (rounds to 1) keeps counterplayBreak: true
+    {
+      const { sim, boss } = setupAshencrownP2BarrageSim(20261244, minHpFloor + shotDamage * 2 + 0.6, 0);
+      const { interruptEv } = fireUntilChargeInterrupt(sim, boss);
+
+      expect(boss.hp).toBe(minHpFloor);
+      expect(interruptEv.counterplayBreak).toBe(true);
+    }
+  });
+});
+
+// ============================================================================
+// Guardian 11: MetaProgressionStore Dual-Corrupt 3rd-Turret Salvage (Zero Ash
+//              Duplication / Zero Tied-Plateau Defeat-Run Ash Wipe) +
+//              Post-Drain retryBackupMirror() (Wave-28A / Wave-29A)
+// ============================================================================
+describe('Regression Guardian 11: MetaProgressionStore dual-corrupt salvage & post-drain retryBackupMirror()', () => {
+  it('salvages 3rd-turret + permanent bonus purchase from dual-corrupt .bak without Ash duplication and launches deterministic stepSim via buildSimOptions()', () => {
+    const storage = createMemoryStorage();
+    // Primary has truncated unlockedTurretIds, matching bonusLevels, and older stale higher ash (500)
+    storage.setItem(
+      META_SAVE_KEY,
+      JSON.stringify({
+        v: META_SAVE_SCHEMA_VERSION,
+        checksum: 'corrupt_pri_g11_3rd_turret',
+        payload: {
+          schemaVersion: META_SAVE_SCHEMA_VERSION,
+          ash: 500,
+          totalAshEarned: 500,
+          selectedTurretId: 'mawbore',
+          unlockedTurretIds: ['ashrain'],
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 1,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          stats: { runsCompleted: 5, victories: 1, bestTide: 8, totalKills: 180 },
+        },
+      }),
+    );
+    // Backup unlocked 3rd turret ('ashlance') with identical bonusLevels, lowering ash to 175
+    storage.setItem(
+      META_SAVE_BACKUP_KEY,
+      JSON.stringify({
+        v: META_SAVE_SCHEMA_VERSION,
+        checksum: 'corrupt_bak_g11_3rd_turret',
+        payload: {
+          schemaVersion: META_SAVE_SCHEMA_VERSION,
+          ash: 175,
+          totalAshEarned: 500,
+          selectedTurretId: 'ashlance',
+          unlockedTurretIds: ['ashrain', 'mawbore', 'ashlance'],
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 1,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          stats: { runsCompleted: 5, victories: 1, bestTide: 8, totalKills: 180 },
+        },
+      }),
+    );
+
+    const store = new MetaProgressionStore(storage);
+    const state = store.getState();
+
+    expect(store.getLoadStatus()).toBe('repaired_corrupt');
+    expect(store.getLastSaveResult().ok).toBe(true);
+    expect(state.ash, 'Wave-29A: must adopt post-purchase lower Ash (175) with zero duplication').toBe(175);
+    expect(state.selectedTurretId).toBe('ashlance');
+    expect(state.unlockedTurretIds).toEqual(expect.arrayContaining(['ashrain', 'mawbore', 'ashlance']));
+    expect(state.bonusLevels.barrel_calibration).toBe(1);
+    expect(loadMetaSave(storage).status).toBe('ok');
+
+    // buildSimOptions() must reflect salvaged 3rd turret + barrel_calibration bonus and launch deterministic stepSim
+    const simOpts = store.buildSimOptions();
+    expect(simOpts.turretId).toBe('ashlance');
+    expect(simOpts.damageBonusRatio).toBeGreaterThan(0);
+
+    const makeRun = (): SimState => {
+      const s = createSimState(20261250, {
+        ...simOpts,
+        enableUpgrades: false,
+        tideProvider: createQuietTideProvider(),
+      });
+      spawnAsherFromSpec(s, makeTargetSpec({ id: 'meta-target-1', maxHp: 80, speed: 20 }), TURRET_X, [], 420);
+      spawnAsherFromSpec(s, makeTargetSpec({ id: 'meta-target-2', maxHp: 80, speed: 20 }), TURRET_X, [], 360);
+      return s;
+    };
+
+    const simA = makeRun();
+    const simB = makeRun();
+    let killsA = 0;
+    for (let t = 0; t < 120; t += 1) {
+      const input = { aimX: TURRET_X, aimY: 360, holdFire: true, throttleTier: 1 as ThrottleTier };
+      const evsA = stepSim(simA, input);
+      stepSim(simB, input);
+      for (const ev of evsA) {
+        if (ev.type === 'kill') {
+          killsA += 1;
+        }
+      }
+    }
+    expect(killsA).toBeGreaterThanOrEqual(2);
+    expect(hashSimState(simA)).toBe(hashSimState(simB));
+  });
+
+  it('preserves defeat-run Ash on dual-corrupt tied-plateau primary while retaining backup bonuses and healing strictly lagging bestTide', () => {
+    const olderBackupRaw = JSON.stringify({
+      v: META_SAVE_SCHEMA_VERSION,
+      checksum: 'corrupt_bak_g11_plateau',
+      payload: {
+        schemaVersion: META_SAVE_SCHEMA_VERSION,
+        ash: 200,
+        totalAshEarned: 1000,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain', 'mawbore'],
+        bonusLevels: {
+          hull_reinforce: 2,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        stats: { runsCompleted: 5, victories: 1, bestTide: 8, totalKills: 400 },
+      },
+    });
+
+    // (a) Tied-plateau newer defeat run: primary retains only { victories: 1, bestTide: 8 } + higher ash (360)
+    const plateauStorage = createMemoryStorage();
+    plateauStorage.setItem(
+      META_SAVE_KEY,
+      JSON.stringify({
+        v: META_SAVE_SCHEMA_VERSION,
+        checksum: 'corrupt_pri_g11_plateau',
+        payload: {
+          schemaVersion: META_SAVE_SCHEMA_VERSION,
+          ash: 360,
+          selectedTurretId: 'mawbore',
+          unlockedTurretIds: ['ashrain'],
+          stats: { victories: 1, bestTide: 8 },
+        },
+      }),
+    );
+    plateauStorage.setItem(META_SAVE_BACKUP_KEY, olderBackupRaw);
+
+    const plateauStore = new MetaProgressionStore(plateauStorage);
+    const plateauState = plateauStore.getState();
+    expect(plateauStore.getLoadStatus()).toBe('repaired_corrupt');
+    expect(plateauState.ash, 'Wave-29A: defeat-run Ash (360) must be preserved, not wiped').toBe(360);
+    expect(plateauState.selectedTurretId).toBe('mawbore');
+    expect(plateauState.bonusLevels.hull_reinforce).toBe(2);
+    expect(plateauState.totalAshEarned).toBe(1000);
+    expect(plateauState.stats).toEqual({
+      runsCompleted: 5,
+      victories: 1,
+      bestTide: 8,
+      totalKills: 400,
+    });
+    expect(plateauState.unlockedTurretIds).toEqual(expect.arrayContaining(['ashrain', 'mawbore']));
+
+    // (b) Negative guard: strictly lagging bestTide (4 < 8) heals from backup (ash=200, selected='ashrain')
+    const lagStorage = createMemoryStorage();
+    lagStorage.setItem(
+      META_SAVE_KEY,
+      JSON.stringify({
+        v: META_SAVE_SCHEMA_VERSION,
+        checksum: 'corrupt_pri_g11_lag',
+        payload: {
+          schemaVersion: META_SAVE_SCHEMA_VERSION,
+          ash: 360,
+          selectedTurretId: 'mawbore',
+          unlockedTurretIds: ['ashrain'],
+          stats: { victories: 1, bestTide: 4 },
+        },
+      }),
+    );
+    lagStorage.setItem(META_SAVE_BACKUP_KEY, olderBackupRaw);
+
+    const lagStore = new MetaProgressionStore(lagStorage);
+    expect(lagStore.getLoadStatus()).toBe('repaired_corrupt');
+    expect(lagStore.getState().ash).toBe(200);
+    expect(lagStore.getState().selectedTurretId).toBe('ashrain');
+    expect(lagStore.getState().stats.bestTide).toBe(8);
+  });
+
+  it('arms and succeeds on retryBackupMirror() after post-drain external primary-only ok write when .bak is stale or missing', () => {
+    const initialSave = migrateAndSanitizeMetaSave({
+      ...createDefaultMetaSaveData(),
+      ash: 100,
+      totalAshEarned: 100,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+    });
+    const purchasedSave = migrateAndSanitizeMetaSave({
+      ...initialSave,
+      ash: 20,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ridgebreaker',
+    });
+
+    // Serialize canonical v2 envelope via real saveMetaSave()
+    const encoderStorage = createMemoryStorage();
+    expect(saveMetaSave(encoderStorage, purchasedSave).ok).toBe(true);
+    const purchasedV2Raw = encoderStorage.getItem(META_SAVE_KEY)!;
+
+    for (const backupMode of ['stale', 'missing'] as const) {
+      const backing = createMemoryStorage();
+      expect(saveMetaSave(backing, initialSave).ok).toBe(true);
+      const staleBakRaw = backing.getItem(META_SAVE_BACKUP_KEY)!;
+
+      let failAllWrites = false;
+      let setCalls = 0;
+      const flakyStorage: StorageLike = {
+        getItem: (key) => backing.getItem(key),
+        setItem: (key, value) => {
+          setCalls += 1;
+          if (failAllWrites) {
+            throw new Error('QuotaExceededError');
+          }
+          backing.setItem(key, value);
+        },
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(flakyStorage);
+
+      // Step 1: Write failure buffers pendingMutations = [purchase_turret('ridgebreaker')]
+      failAllWrites = true;
+      expect(store.purchaseTurret('ridgebreaker').ok).toBe(true);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(false);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+
+      // Step 2: Corrupt primary + matching .bak drains pendingMutations via recovered_from_backup
+      failAllWrites = false;
+      backing.setItem(META_SAVE_KEY, '{corrupt');
+      backing.setItem(META_SAVE_BACKUP_KEY, purchasedV2Raw);
+      setCalls = 0;
+      expect(store.syncFromStorage()).toBe(false);
+      expect(setCalls).toBe(0);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(false);
+      expect(store.retryBackupMirror()).toBe(false);
+
+      // Step 3: External primary-only 'ok' write while .bak is stale or missing
+      backing.setItem(META_SAVE_KEY, purchasedV2Raw);
+      if (backupMode === 'stale') {
+        backing.setItem(META_SAVE_BACKUP_KEY, staleBakRaw);
+      } else {
+        backing.removeItem(META_SAVE_BACKUP_KEY);
+      }
+      setCalls = 0;
+      const revBefore = store.getRevision();
+      expect(store.syncFromStorage()).toBe(false);
+      expect(setCalls).toBe(0);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      expect(store.getRevision()).toBe(revBefore + 1);
+
+      // Step 4: retryBackupMirror() heals .bak cleanly instead of wedging permanently
+      setCalls = 0;
+      expect(
+        store.retryBackupMirror(),
+        `Wave-28A (${backupMode} .bak): retryBackupMirror() must succeed`,
+      ).toBe(true);
+      expect(setCalls).toBe(1);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(purchasedV2Raw);
+
+      // Subsequent retryBackupMirror() is a clean 0-write no-op
+      setCalls = 0;
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(setCalls).toBe(0);
+    }
   });
 });

@@ -268,7 +268,7 @@ export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): 
     case 'slag_contagion_spread':
       return `需已具备异常来源 · 带负面状态灰者死亡（0.25 秒冷却，单帧限 ${formatOneLinerNumber(eff.maxTriggersPerTick)} 次）向至多 ${formatOneLinerNumber(eff.maxTargets)} 名近邻传染状态（锚索缓速至多 2 秒且执潮者减半）并造成 ${formatOneLinerNumber(eff.blightDamage)} 点蚀灰伤（吃整备、${formatOneLinerPct(eff.armorShred)} 破甲，连锁限 ${formatOneLinerNumber(eff.maxChainDepth)} 层且 2 层半伤）· 直击无异常灰者伤降至 ${formatOneLinerPct(eff.cleanTargetDamageMultiplier)}`;
     case 'shred_resonance_arc':
-      return `非跳弹命中带盾或硬度≥${formatOneLinerPct(eff.minTargetHardness)}目标，每 ${formatOneLinerPct(eff.shredPerArc)} 破甲拉 1 弧（最多 ${formatOneLinerNumber(eff.maxArcs)} 道、冷 ${formatOneLinerNumber(eff.cooldownSec)} 秒）继承当前破甲造成 ${formatOneLinerPct(eff.arcDamageRatio)} 折算伤（封顶 ${formatOneLinerNumber(eff.maxBaseDamageCapMult)}x 基伤）并按乘法削 ${formatOneLinerPct(eff.shieldMitigationReduction)} 护盾减伤（${formatOneLinerNumber(eff.debuffDurationSec)} 秒）· 击非执潮者无盾软壳伤 ${formatOneLinerPct(eff.softTargetDamageMultiplier)}`;
+      return `非跳弹命中带盾或硬度≥${formatOneLinerPct(eff.minTargetHardness)}目标，每 ${formatOneLinerPct(eff.shredPerArc)} 破甲拉 1 弧（最多 ${formatOneLinerNumber(eff.maxArcs)} 道、冷 ${formatOneLinerNumber(eff.cooldownSec)} 秒）继承当前破甲造成 ${formatOneLinerPct(eff.arcDamageRatio)} 折算伤（封顶 ${formatOneLinerNumber(eff.maxBaseDamageCapMult)}x 基伤吃整备）并按乘法削 ${formatOneLinerPct(eff.shieldMitigationReduction)} 护盾减伤（${formatOneLinerNumber(eff.debuffDurationSec)} 秒）· 击非执潮者无盾软壳伤 ${formatOneLinerPct(eff.softTargetDamageMultiplier)}`;
     case 'emergency_bulkhead_last_stand':
       return `最大耐久永久降至 ${formatOneLinerPct(eff.maxHpMultiplier)} · 每潮 1 次致命伤锁 1 耐久；敌击致命清热解过热并获 ${formatOneLinerNumber(eff.invulnDurationSec)} 秒无敌与 ${formatOneLinerPct(eff.fireRateBoostMultiplier)} 射速（濒死与逆温叠速合封 2.5x，自灼仅锁血不解热无敌）· 触发后本潮剩余时间被动散热降至 ${formatOneLinerPct(eff.postTriggerCoolMultiplier)} 且焊修蜂速率减半`;
     default: {
@@ -1703,7 +1703,7 @@ const SHRED_RESONANCE: ExpansionUpgradeCardDef = {
   tags: ['armor_shred_arc', 'shield_debuff', 'anti_heavy'],
   ruleHook: {
     targetRule: 'impact_trigger', trigger: 'on_hit',
-    ruleChangeSummary: '主炮非跳弹命中带护盾或硬壳灰者（实时硬度 ≥ 40%）时，每 20% 当前破甲向周边拉出 1 道蚀甲细弧（最多 3 道，冷却 0.15 秒），每道继承当前破甲造成折算直伤的 32%（封顶 0.65 倍基伤）并令受弧目标 3.0 秒内护盾减伤按乘法削弱 25%；但主炮直击非执潮者无盾软壳灰者伤害降至 88%。',
+    ruleChangeSummary: '主炮非跳弹命中带护盾或硬壳灰者（实时硬度 ≥ 40%）时，每 20% 当前破甲向周边拉出 1 道蚀甲细弧（最多 3 道，冷却 0.15 秒），每道继承当前破甲造成折算直伤的 32%（封顶 0.65 倍基伤，随整备增伤缩放）并令受弧目标 3.0 秒内护盾减伤按乘法削弱 25%；但主炮直击非执潮者无盾软壳灰者伤害降至 88%。',
     playstyleShift: '反转常规清杂顺序——遇重甲混编群不再先点软壳杂兵，而是主攻最硬的带盾重甲，借高破甲共鸣细弧顺手电穿周边并削弱邻盾。',
     tradeoffSummary: '命中非执潮者无盾软壳灰者直伤永久降至 88%，在缺乏重甲与带盾目标的纯快冲潮中承受全程钝刀折损。',
     effects: [{

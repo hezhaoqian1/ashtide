@@ -478,8 +478,14 @@ describe('R11 5-category audit regressions (R11-1 through R11-6)', () => {
       acc.updateVisualEffects(16, 16, 0);
       worldGfx.clear();
       acc.drawBossScrapDebrisAndSmoke(worldGfx, a11y.flashEnabled && a11y.flashIntensity > 0);
+      const smokeEmberColors = new Set(acc.bossDeathFx.getActiveSmokeView().map((p) => p.emberColor));
       const ember = worldGfx.fillCalls.find(
-        (f) => f.color === 0xa8743c || f.color === 0xfbbf24 || f.color === 0xff8a3d || f.color === 0xf97316,
+        (f) =>
+          smokeEmberColors.has(f.color) ||
+          f.color === 0xa8743c ||
+          f.color === 0xfbbf24 ||
+          f.color === 0xff8a3d ||
+          f.color === 0xf97316,
       );
       return ember ? hexRelLum(blendOverBg(ember.color, ember.alpha, 0x25282f)) : 0;
     };

@@ -429,7 +429,8 @@ describe('Core Sim Zero-Boss Fast-Path (R38-5 / R38-7)', () => {
       {
         tide: 10,
         damage: 180,
-        rolling: '37aa67b5',
+        // T10 rolling re-baselined for Commit #89A (70032358: Veilcaster P3 explicit chargeInterrupt 4% / 0.75s / 65u pushback; final 8846139d unchanged)
+        rolling: 'ba355575',
         final: '8846139d',
         expectPhase: 'combat',
         expectWarder: false,

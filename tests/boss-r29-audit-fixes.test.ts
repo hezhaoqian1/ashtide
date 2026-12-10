@@ -179,7 +179,8 @@ describe('R29-Sim Audit Fixes (Commit #60)', () => {
     expect(p2IntrEv?.backfireShieldDamage).toBe(expectedP2Backfire);
     expect(veilP2Boss.chargeInterruptStaggerTicks).toBe(27);
 
-    // 3. Veilcaster P3 live barrage interrupt (maxShield=8% > 4%) -> live 30% backfire + 27t stagger!
+    // 3. Veilcaster P3 live barrage interrupt (maxShield=8% > 4%, Commit #89A explicit chargeInterrupt: 0.04 / 0.75s / 65u)
+    //    -> live 30% backfire + 45t stagger + 48.75px pushback!
     transitionTidebringerPhase(stateP2, veilP2Boss, veilDef, veilDef.phases[2]!, [], {
       findBestLateralX: (baseX) => baseX,
       minClearanceToAshers: () => 50,
@@ -187,6 +188,7 @@ describe('R29-Sim Audit Fixes (Commit #60)', () => {
     expect(veilP2Boss.chargeInterruptThresholdRatio).toBeCloseTo(0.04, 6);
     const p3FullShield = veilP2Boss.maxShield; // round(1140 * 0.08) = 91
     veilP2Boss.phaseTransitionTicks = 0;
+    veilP2Boss.y = 460;
     veilP2Boss.telegraphKind = 'ranged_barrage';
     veilP2Boss.telegraphTicksLeft = 35;
     veilP2Boss.telegraphTotalTicks = 51;
@@ -200,7 +202,8 @@ describe('R29-Sim Audit Fixes (Commit #60)', () => {
     ).toBe(true);
     const expectedP3Backfire = Math.round(p3FullShield * 0.3);
     expect(veilP2Boss.shield).toBe(p3FullShield - hitDmgP3 - expectedP3Backfire);
-    expect(veilP2Boss.chargeInterruptStaggerTicks).toBe(27);
+    expect(veilP2Boss.chargeInterruptStaggerTicks).toBe(Math.round(0.75 * TICK_RATE));
+    expect(460 - veilP2Boss.y).toBeCloseTo(65 * ROAD_TO_WORLD_SCALE, 4);
 
     // 4. Synthetic non-phaseCi lunge_surge boss receives 27t default stagger,
     //    while T5 Ironspine P3 (Commit #74B 0.75s), Ashencrown P3 (Commit #68 0.85s) & Breachfang P1 (0.90s) receive their configured staggers!

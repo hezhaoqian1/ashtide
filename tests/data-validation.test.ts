@@ -10145,4 +10145,31 @@ describe('Ashtide game data validation', () => {
     expect(codex).toContain('Commit 5Q');
     expect(codex).toContain('40 → 50');
   });
+
+  it('[Commit 5R] pools barrel_damage across split tunings for #24 furnace_overpressure_chamber rifling warning', () => {
+    const splitRifling24 = validateGameData({
+      ...cloneBundle(),
+      tunings: [
+        ...FIELD_TUNINGS.map((t) =>
+          t.id === 'tuning-barrel-rifling'
+            ? { ...t, maxStacks: 2, effect: { kind: 'barrel_damage' as const, damageBonusRatio: 0.01 } }
+            : t,
+        ),
+        {
+          id: 'tuning-barrel-rifling-b',
+          name: '副膛精校',
+          summary: '基础伤害 +2%',
+          maxStacks: 5,
+          effect: { kind: 'barrel_damage', damageBonusRatio: 0.02 },
+        },
+      ],
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+    });
+    expect(
+      splitRifling24.warnings.some(
+        (w) => w.includes('furnace_overpressure_chamber') && w.includes('rifling'),
+      ),
+      '[Commit 5R] #24 furnace_overpressure_chamber rifling monitor must pool split barrel_damage tunings (+12% total)',
+    ).toBe(true);
+  });
 });

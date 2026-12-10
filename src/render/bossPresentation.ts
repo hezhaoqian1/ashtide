@@ -223,12 +223,15 @@ export interface BossPresentationInput {
   readonly dtMs?: number;
   readonly flashEnabled?: boolean;
   readonly flashIntensity?: number;
+  readonly reducedMotion?: boolean;
   readonly roadLeft?: number;
   readonly roadRight?: number;
   readonly topHudBottomY?: number;
 }
 
-export type BossFlashAccessibility = Pick<AccessibilitySettings, 'flashEnabled' | 'flashIntensity'>;
+export type BossFlashAccessibility = Pick<AccessibilitySettings, 'flashEnabled' | 'flashIntensity'> & {
+  readonly reducedMotion?: boolean;
+};
 
 export interface BossFormVisualProfile {
   readonly formIndex: BossFormIndex;
@@ -571,6 +574,154 @@ function lerpHexRgb(fromHex: number, toHex: number, t: number): number {
   const g = Math.round(g0 + (g1 - g0) * u);
   const b = Math.round(b0 + (b1 - b0) * u);
   return ((r << 16) | (g << 8) | b) >>> 0;
+}
+
+function srgbByteToLinear(channel: number): number {
+  const v = channel / 255;
+  return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+}
+
+function linearToSrgbByte(linear: number): number {
+  if (!Number.isFinite(linear) || linear <= 0) {
+    return 0;
+  }
+  const c = linear >= 1 ? 1 : linear;
+  const s = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  return Math.round(s * 255);
+}
+
+function resolveMonotonicColorSteps(c1: number, c2: number): number {
+  const r1 = (c1 >>> 16) & 0xff;
+  const g1 = (c1 >>> 8) & 0xff;
+  const b1 = c1 & 0xff;
+  const r2 = (c2 >>> 16) & 0xff;
+  const g2 = (c2 >>> 8) & 0xff;
+  const b2 = c2 & 0xff;
+  const dr = r2 - r1;
+  const dg = g2 - g1;
+  const db = b2 - b1;
+  if (dg < 0) {
+    const gDrops = -dg;
+    return gDrops === 1 ? 12 : Math.max(8, gDrops);
+  }
+  if (dr < 0 && db < 0) {
+    return dg > 0 ? Math.min(12, Math.max(8, Math.floor(dg / 4))) : 1;
+  }
+  if (dr < 0) {
+    return dg > 0 ? Math.min(16, Math.max(8, Math.floor(dg / 3))) : 1;
+  }
+  if (db < 0) {
+    return dg > 0 ? Math.min(20, Math.max(10, Math.floor(dg / 2))) : 1;
+  }
+  if (b1 < 108 || b2 < 108) {
+    return 24;
+  }
+  return 0;
+}
+
+function lerpHexRgbMonotonicAsc(base: number, target: number, k: number): number {
+  if (k <= 0) {
+    return base;
+  }
+  if (k >= 1) {
+    return target;
+  }
+  const r1 = (base >>> 16) & 0xff;
+  const g1 = (base >>> 8) & 0xff;
+  const b1 = base & 0xff;
+  const r2 = (target >>> 16) & 0xff;
+  const g2 = (target >>> 8) & 0xff;
+  const b2 = target & 0xff;
+  const steps = resolveMonotonicColorSteps(base, target);
+  const frac = steps > 0 ? Math.round(k * steps) / steps : k;
+  if (frac <= 0) {
+    return base;
+  }
+  if (frac >= 1) {
+    return target;
+  }
+  if (r2 >= r1 && g2 >= g1 && b2 >= b1) {
+    return (
+      (Math.round(r1 + (r2 - r1) * frac) << 16) |
+      (Math.round(g1 + (g2 - g1) * frac) << 8) |
+      Math.round(b1 + (b2 - b1) * frac)
+    ) >>> 0;
+  }
+  const lr1 = srgbByteToLinear(r1);
+  const lg1 = srgbByteToLinear(g1);
+  const lb1 = srgbByteToLinear(b1);
+  const lr2 = srgbByteToLinear(r2);
+  const lg2 = srgbByteToLinear(g2);
+  const lb2 = srgbByteToLinear(b2);
+  const l1 = 0.2126 * lr1 + 0.7152 * lg1 + 0.0722 * lb1;
+  const l2 = 0.2126 * lr2 + 0.7152 * lg2 + 0.0722 * lb2;
+  if (l2 <= l1) {
+    return lerpHexRgb(base, target, k);
+  }
+  const lTarget = l1 + (l2 - l1) * frac;
+  const rCap = r2 > r1 ? 0.2126 * (lr2 - lr1) : 0;
+  const gCap = g2 > g1 ? 0.7152 * (lg2 - lg1) : 0;
+  if (rCap >= gCap && r2 > r1) {
+    const g =
+      g2 < g1 && g1 - g2 === 1
+        ? Math.round(frac * steps) >= Math.ceil(steps * 0.5)
+          ? g2
+          : g1
+        : Math.round(g1 + (g2 - g1) * frac);
+    const b = Math.round(b1 + (b2 - b1) * frac);
+    const needR = (lTarget - 0.7152 * srgbByteToLinear(g) - 0.0722 * srgbByteToLinear(b)) / 0.2126;
+    const r = clamp(linearToSrgbByte(needR), r1, r2);
+    return ((r << 16) | (g << 8) | b) >>> 0;
+  }
+  if (g2 > g1) {
+    const kDec = Math.pow(frac, 1.35);
+    const r = Math.round(r1 + (r2 - r1) * (r2 < r1 ? kDec : frac));
+    const b = Math.round(b1 + (b2 - b1) * (b2 < b1 ? kDec : frac));
+    const needG = (lTarget - 0.2126 * srgbByteToLinear(r) - 0.0722 * srgbByteToLinear(b)) / 0.7152;
+    const g = clamp(linearToSrgbByte(needG), g1, g2);
+    return ((r << 16) | (g << 8) | b) >>> 0;
+  }
+  const r = Math.round(r1 + (r2 - r1) * frac);
+  const g = Math.round(g1 + (g2 - g1) * frac);
+  const needB = (lTarget - 0.2126 * srgbByteToLinear(r) - 0.7152 * srgbByteToLinear(g)) / 0.0722;
+  const b = clamp(linearToSrgbByte(needB), b1, b2);
+  return ((r << 16) | (g << 8) | b) >>> 0;
+}
+
+/**
+ * Zero-GC luminance-monotonic RGB interpolation preserving exact fromHex (t<=0) & toHex (t>=1) endpoints.
+ * Mirrors AshtideScene's lerpColorMonotonic for ascending luminance ramps and symmetrically reverses
+ * descending ramps so corridorColor (0xd97706 -> 0xf97316) and edgeColor (0xd97706 -> 0xef4444)
+ * have zero 1%-step raw or blended luminance inversions across 0%..100% ([R94-2]).
+ */
+export function lerpHexRgbMonotonic(fromHex: number, toHex: number, t: number): number {
+  if (!Number.isFinite(fromHex)) {
+    return 0;
+  }
+  const base = fromHex >>> 0;
+  if (!Number.isFinite(t) || !Number.isFinite(toHex)) {
+    return base;
+  }
+  const target = toHex >>> 0;
+  const k = clamp01(t);
+  if (k <= 0) {
+    return base;
+  }
+  if (k >= 1) {
+    return target;
+  }
+  const l1 =
+    0.2126 * srgbByteToLinear((base >>> 16) & 0xff) +
+    0.7152 * srgbByteToLinear((base >>> 8) & 0xff) +
+    0.0722 * srgbByteToLinear(base & 0xff);
+  const l2 =
+    0.2126 * srgbByteToLinear((target >>> 16) & 0xff) +
+    0.7152 * srgbByteToLinear((target >>> 8) & 0xff) +
+    0.0722 * srgbByteToLinear(target & 0xff);
+  if (l2 < l1) {
+    return lerpHexRgbMonotonicAsc(target, base, 1 - k);
+  }
+  return lerpHexRgbMonotonicAsc(base, target, k);
 }
 
 export function createAshencrownLawTelegraphScratch(): AshencrownLawTelegraphState {
@@ -1206,6 +1357,7 @@ export class BossPresentationController {
 
   private lastFlashEnabled = true;
   private lastFlashIntensity = 1;
+  private lastReducedMotion = false;
 
   private cachedRawBossName = '';
   private cachedTidebringerId: string | undefined = undefined;
@@ -1344,6 +1496,7 @@ export class BossPresentationController {
     this.explicitShiftLatch = false;
     this.awaitingSnapshotPhaseForm = null;
     this.clearPendingIncomingShift();
+    this.lastReducedMotion = false;
 
     this.cachedRawBossName = '';
     this.cachedTidebringerId = undefined;
@@ -1371,9 +1524,14 @@ export class BossPresentationController {
   syncAccessibility(accessibility: BossFlashAccessibility): BossPresentationState {
     const flashEnabled = accessibility.flashEnabled;
     const flashIntensity = clamp01(sanitizeFinite(accessibility.flashIntensity, 1));
+    const reducedMotion =
+      accessibility.reducedMotion !== undefined
+        ? accessibility.reducedMotion === true
+        : this.lastReducedMotion;
     const flashVisible = flashEnabled && flashIntensity > 0;
     this.lastFlashEnabled = flashEnabled;
     this.lastFlashIntensity = flashIntensity;
+    this.lastReducedMotion = reducedMotion;
 
     const warning = this.warningState;
     if (warning.warningActive) {
@@ -1384,7 +1542,17 @@ export class BossPresentationController {
             : clamp01((1 - this.walkInState.entryProgress) / 0.35)
           : 1;
       const pulseTimeSec = (this.lastVisualTimeMs ?? this.warningTimeMs) * 0.001;
-      this.applyWarningFlashOutputs(walkInTaper, flashVisible, flashIntensity, pulseTimeSec);
+      this.applyWarningFlashOutputs(
+        walkInTaper,
+        flashVisible,
+        flashIntensity,
+        pulseTimeSec,
+        reducedMotion,
+      );
+      if (reducedMotion) {
+        warning.chevronPhase = 0;
+        warning.bannerSlideOffsetY = 0;
+      }
     }
 
     const bar = this.barState;
@@ -1498,6 +1666,9 @@ export class BossPresentationController {
     );
     this.lastFlashEnabled = flashEnabled;
     this.lastFlashIntensity = flashIntensity;
+    if (accessibility?.reducedMotion !== undefined) {
+      this.lastReducedMotion = accessibility.reducedMotion === true;
+    }
 
     this.triggerPhaseReaction(
       normalizedFrom,
@@ -1557,9 +1728,11 @@ export class BossPresentationController {
     const flashIntensity = clamp01(
       sanitizeFinite(accessibility?.flashIntensity ?? input.flashIntensity, 1),
     );
+    const reducedMotion = (accessibility?.reducedMotion ?? input.reducedMotion ?? false) === true;
     const flashVisible = flashEnabled && flashIntensity > 0;
     this.lastFlashEnabled = flashEnabled;
     this.lastFlashIntensity = flashIntensity;
+    this.lastReducedMotion = reducedMotion;
 
     // 1. Evaluate Boss walk-in state (if an alive Boss is active).
     const activeBoss = input.activeBoss;
@@ -1742,7 +1915,9 @@ export class BossPresentationController {
           ? 1
           : clamp01(this.warningElapsedMs / WARNING_BANNER_FADE_IN_MS);
       const bannerAlpha = easeOutCubic(fadeInT) * bannerWalkInTaper;
-      const bannerSlideOffsetY = -WARNING_BANNER_SLIDE_PX * (1 - easeOutCubic(fadeInT));
+      const bannerSlideOffsetY = reducedMotion
+        ? 0
+        : -WARNING_BANNER_SLIDE_PX * (1 - easeOutCubic(fadeInT));
 
       // Red pulsing edge vignette at 1.65 Hz (< 2.0 Hz WCAG 2.1 SC 2.3.1), ramping continuously from
       // steady 0.55 amber-crimson (0%) to full pulsing red (100%) with zero 0% -> 1% cliff.
@@ -1753,18 +1928,26 @@ export class BossPresentationController {
       warning.warningActive = true;
       warning.warningProgress = warningProgress;
       warning.warningIntensity = warningIntensity;
-      this.applyWarningFlashOutputs(walkInTaper, flashVisible, flashIntensity, pulseTimeSec);
+      this.applyWarningFlashOutputs(
+        walkInTaper,
+        flashVisible,
+        flashIntensity,
+        pulseTimeSec,
+        reducedMotion,
+      );
       warning.bannerTitle = this.cachedDisplayName;
       warning.bannerSubtitle = this.cachedSubtitle;
       warning.bannerAlpha = bannerAlpha;
       warning.bannerSlideOffsetY = bannerSlideOffsetY;
       warning.corridorLaneX = corridorLaneX;
       warning.corridorAlpha = corridorAlpha;
-      warning.chevronPhase = fract(
-        (hasVisualTime ? (input.visualTimeMs as number) : this.elapsedMs) *
-          0.001 *
-          WARNING_CHEVRON_SCROLL_SPEED,
-      );
+      warning.chevronPhase = reducedMotion
+        ? 0
+        : fract(
+            (hasVisualTime ? (input.visualTimeMs as number) : this.elapsedMs) *
+              0.001 *
+              WARNING_CHEVRON_SCROLL_SPEED,
+          );
       warning.ticksUntilSpawn = ticksUntilSpawn;
     } else {
       this.wasWarningActive = false;
@@ -1796,9 +1979,10 @@ export class BossPresentationController {
     flashVisible: boolean,
     flashIntensity: number,
     pulseTimeSec: number,
+    reducedMotion: boolean,
   ): void {
     const warning = this.warningState;
-    if (!flashVisible) {
+    if (!flashVisible || reducedMotion) {
       warning.edgeIsSteady = true;
       warning.edgeColor = WARNING_EDGE_STEADY_COLOR;
       warning.edgePulseAlpha = WARNING_STEADY_ALPHA * walkInTaper;
@@ -1818,11 +2002,11 @@ export class BossPresentationController {
     warning.edgeColor =
       fi >= 1
         ? WARNING_EDGE_FLASH_COLOR
-        : lerpHexRgb(WARNING_EDGE_STEADY_COLOR, WARNING_EDGE_FLASH_COLOR, fi);
+        : lerpHexRgbMonotonic(WARNING_EDGE_STEADY_COLOR, WARNING_EDGE_FLASH_COLOR, fi);
     warning.corridorColor =
       fi >= 1
         ? WARNING_CORRIDOR_FLASH_COLOR
-        : lerpHexRgb(WARNING_CORRIDOR_STEADY_COLOR, WARNING_CORRIDOR_FLASH_COLOR, fi);
+        : lerpHexRgbMonotonic(WARNING_CORRIDOR_STEADY_COLOR, WARNING_CORRIDOR_FLASH_COLOR, fi);
   }
 
   private updateCachedIdentity(rawName: string, tidebringerId?: string): void {
