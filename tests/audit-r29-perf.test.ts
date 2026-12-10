@@ -2657,5 +2657,126 @@ describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressi
     // dx=30 > uMinDist=29.4 (0 direct overlap), span=60 < reqSpan+1.5=60.3 -> ONLY partStationarySpittersForPocketedMovers parts uL & uR!
     expect(leftAfter.x, 'left spitter uL in Y-band 7 must be parted left').toBeLessThan(240);
     expect(rightAfter.x, 'right spitter uR in Y-band 8 must be parted right').toBeGreaterThan(300);
+
+    // [Audit-5755533 · P3] Symmetric upper-bound +1e-9 IEEE-754 counterexample across Y-band 4/5 boundary y=112:
+    // r=12 -> uMinDist = 24 * 0.98 = 23.52, up = uMinDist * 0.88 = 20.6976:
+    //   uLY = 111.99999999999999 -> Math.floor((uLY - (-128)) * (1/48)) === 5,
+    //   moverUpperEndY = uLY - up = 91.30239999999998 (satisfies a.y >= u.y - up),
+    //   fl(moverUpperEndY + up) === 111.99999999999997 -> band 4 (skips band 5 unless +1e-9 ULP margin is present!).
+    const spSpec12 = makeDataAsherSpec('ember-spitter', 12);
+    const drSpec12 = makeDataAsherSpec('ash-dragger', 12);
+    const stateUpper = createSimState(7100, {
+      totalTides: 1,
+      maxHp: 1_000_000,
+      enableUpgrades: false,
+      tideProvider: (tide) => ({
+        tide,
+        name: 'UlpPocketUpperRepro',
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: { ...spSpec12, maxHp: 500_000 },
+            count: 1,
+            spawnIntervalTicks: 999_999,
+            startDelayTicks: 999_999,
+            laneX: [TURRET_X],
+          },
+        ],
+      }),
+    });
+    const upperULY = 111.99999999999999;
+    const upperURY = 100;
+    const upperOffset = 24 * 0.98 * 0.88;
+    const moverUpperEndY = upperULY - upperOffset;
+    expect(Math.floor((upperULY - -128) * (1 / 48))).toBe(5);
+    expect(Math.floor((moverUpperEndY + upperOffset - -128) * (1 / 48))).toBe(4);
+    expect(Math.floor((moverUpperEndY + upperOffset + 1e-9 - -128) * (1 / 48))).toBe(5);
+
+    stateUpper.ashers.push(
+      {
+        id: 1,
+        kind: 'ember-spitter',
+        name: spSpec12.name,
+        archetype: spSpec12.archetype,
+        x: 246,
+        y: upperULY,
+        vx: 0,
+        vy: 0,
+        radius: 12,
+        hp: 500_000,
+        maxHp: 500_000,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: spSpec12.speed,
+        contactDamage: 0,
+        reward: 1,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        stopRange: DEFENSE_LINE_Y - upperULY + 5,
+        rangedAttackIntervalTicks: 999_999,
+        rangedCooldownTicks: 999_999,
+      },
+      {
+        id: 2,
+        kind: 'ember-spitter',
+        name: spSpec12.name,
+        archetype: spSpec12.archetype,
+        x: 294,
+        y: upperURY,
+        vx: 0,
+        vy: 0,
+        radius: 12,
+        hp: 500_000,
+        maxHp: 500_000,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: spSpec12.speed,
+        contactDamage: 0,
+        reward: 1,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        stopRange: DEFENSE_LINE_Y - upperURY + 5,
+        rangedAttackIntervalTicks: 999_999,
+        rangedCooldownTicks: 999_999,
+      },
+      {
+        id: 3,
+        kind: drSpec12.id,
+        name: drSpec12.name,
+        archetype: drSpec12.archetype,
+        x: 270,
+        y: moverUpperEndY - 1,
+        vx: 0,
+        vy: 60,
+        radius: 12,
+        hp: 500_000,
+        maxHp: 500_000,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 60,
+        contactDamage: 0,
+        reward: 1,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+    );
+    stateUpper.nextEntityId = 4;
+
+    stepSim(stateUpper, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const upperLeftAfter = stateUpper.ashers.find((a) => a.id === 1)!;
+    const upperRightAfter = stateUpper.ashers.find((a) => a.id === 2)!;
+    // dx=24 > uMinDist=23.52 (0 direct overlap), span=48 < reqSpan+1.5=48.54 -> ONLY partStationarySpittersForPocketedMovers parts uL & uR!
+    expect(upperLeftAfter.x, 'left spitter uL in Y-band 5 (+1e-9 upper ULP boundary) must be parted left').toBeLessThan(246);
+    expect(upperRightAfter.x, 'right spitter uR in Y-band 4 must be parted right').toBeGreaterThan(294);
   });
 });

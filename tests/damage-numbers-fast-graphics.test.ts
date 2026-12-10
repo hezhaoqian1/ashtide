@@ -453,7 +453,7 @@ describe('PhaserDamageNumberRenderer FastGraphicsBatch WebGL wiring', () => {
     expect(pipeline.vertexCount).toBe((baseStats.triCount + critStats.triCount) * 3);
     expect(camera.addToRenderList).toHaveBeenCalledTimes(2);
 
-    // Sanity-check that actual MultiPipeline vertex positions and packed RGBA tints were written
+    // Verify MultiPipeline vertex positions, packed ABGR tints, and exact sample geometry
     let finiteCoords = 0;
     let nonZeroTints = 0;
     for (let v = 0; v < pipeline.vertexCount; v += 1) {
@@ -469,6 +469,53 @@ describe('PhaserDamageNumberRenderer FastGraphicsBatch WebGL wiring', () => {
     }
     expect(finiteCoords).toBe(pipeline.vertexCount);
     expect(nonZeroTints).toBe(pipeline.vertexCount);
+    // [Audit-85a3a44 · P3] Spot-check exact packed tint matching Phaser `Utils.getTintAppendFloatAlpha`
+    // (`((ua << 24) | (rgb & 0xffffff)) >>> 0`, little-endian bytes [B,G,R,A] read as `outTint.bgr`):
+    // drawArmoredAccent draws 2 stroke segments (4 tris = 12 verts, COLOR_STROKE) then 2 tick segments (COLOR_ARMORED_TICK)
+    const parseHex = (hex: string): number => Number.parseInt(hex.replace('#', ''), 16);
+    const packPhaserTint = (rgb: number, alpha: number): number => {
+      const clamped = alpha <= 0 ? 0 : alpha >= 1 ? 1 : alpha;
+      const ua = ((clamped * 255) | 0) & 0xff;
+      return (((ua << 24) | (rgb & 0xffffff)) >>> 0);
+    };
+    const strokeRgb = parseHex(PALETTE.damageNumber.stroke);
+    const armoredTickRgb = parseHex(PALETTE.damageNumber.armoredTick);
+    const normalFillRgb = parseHex(PALETTE.damageNumber.normal);
+    const critPlateBgRgb = parseHex(PALETTE.damageNumber.critPlateBg);
+    const critGoldRgb = parseHex(PALETTE.damageNumber.critGold);
+    const critAccentRgb = parseHex(PALETTE.damageNumber.critAccent);
+    const baseVertCount = baseStats.triCount * 3;
+    const baseRgbs = new Set<number>();
+    for (let v = 0; v < baseVertCount; v += 1) {
+      baseRgbs.add(pipeline.vertexViewU32[v * 7 + 6]! & 0x00ffffff);
+    }
+    expect(pipeline.vertexViewU32[6]! & 0x00ffffff).toBe(packPhaserTint(strokeRgb, 1) & 0x00ffffff);
+    expect((pipeline.vertexViewU32[6]! >>> 24) & 0xff).toBeGreaterThan(0);
+    expect(baseRgbs.has(strokeRgb)).toBe(true);
+    expect(baseRgbs.has(armoredTickRgb)).toBe(true);
+    expect(baseRgbs.has(normalFillRgb)).toBe(true);
+    // First baseGfx vertex lies inside the rendered combat damage zone (pendingSlash / armoredItem)
+    expect(pipeline.vertexViewF32[0]!).toBeGreaterThan(150);
+    expect(pipeline.vertexViewF32[0]!).toBeLessThan(360);
+    expect(pipeline.vertexViewF32[1]!).toBeGreaterThan(220);
+    expect(pipeline.vertexViewF32[1]!).toBeLessThan(400);
+    // critGfx vertices start at baseVertCount: 6 plate tris (18 verts, COLOR_CRIT_PLATE_BG) + border (COLOR_CRIT_GOLD) + accents (COLOR_CRIT_ACCENT)
+    const critRgbs = new Set<number>();
+    for (let v = baseVertCount; v < pipeline.vertexCount; v += 1) {
+      critRgbs.add(pipeline.vertexViewU32[v * 7 + 6]! & 0x00ffffff);
+    }
+    const critFirstVertOffset = baseVertCount * 7;
+    const firstCritTint = pipeline.vertexViewU32[critFirstVertOffset + 6]!;
+    expect(firstCritTint & 0x00ffffff).toBe(packPhaserTint(critPlateBgRgb, 1) & 0x00ffffff);
+    expect((firstCritTint >>> 24) & 0xff).toBeGreaterThan(0);
+    const critBorderTint = pipeline.vertexViewU32[(baseVertCount + 18) * 7 + 6]!;
+    expect(critBorderTint & 0x00ffffff).toBe(packPhaserTint(critGoldRgb, 1) & 0x00ffffff);
+    expect((critBorderTint >>> 24) & 0xff).toBeGreaterThan(0);
+    expect(critRgbs.has(critPlateBgRgb)).toBe(true);
+    expect(critRgbs.has(critGoldRgb)).toBe(true);
+    expect(critRgbs.has(critAccentRgb)).toBe(true);
+    expect(Math.abs(pipeline.vertexViewF32[critFirstVertOffset]! - critItem.x)).toBeLessThan(120);
+    expect(Math.abs(pipeline.vertexViewF32[critFirstVertOffset + 1]! - critItem.y)).toBeLessThan(120);
 
     // Frame 2: expiring crit & aging normal past 100ms clears previous frame geometry with zero commandBuffer growth
     pipeline.flush();
@@ -479,6 +526,26 @@ describe('PhaserDamageNumberRenderer FastGraphicsBatch WebGL wiring', () => {
     expect(getFastWebGLGraphicsBatchStats(critGfx)!.triCount).toBe(0);
 
     // Incompatible MultiPipeline shader layout must fail closed to origRenderWebGL
+    // AND materialize the full crit backdrop triangles into commandBuffer during fallback, then clear it after
+    let materializedFillTriangleCount = 0;
+    let materializedCmdLen = 0;
+    origWebGL.mockImplementationOnce((_renderer: unknown, src: unknown) => {
+      const cmdBuf = (src as { readonly commandBuffer: readonly number[] }).commandBuffer;
+      materializedCmdLen = cmdBuf.length;
+      for (let i = 0; i < cmdBuf.length; ) {
+        const op = cmdBuf[i]!;
+        if (op === CMD_FILL_TRIANGLE) {
+          materializedFillTriangleCount += 1;
+          i += 7;
+        } else if (op === CMD_FILL_STYLE) {
+          i += 3;
+        } else if (op === CMD_FILL_RECT) {
+          i += 5;
+        } else {
+          i += 1;
+        }
+      }
+    });
     const mismatchedPipeline = createMockPipeline(256, {
       attributes: [
         { name: 'inPosition', size: 2, type: 5126, normalized: false, offset: 0 },
@@ -499,6 +566,9 @@ describe('PhaserDamageNumberRenderer FastGraphicsBatch WebGL wiring', () => {
     critGfx.pipeline = mismatchedPipeline;
     critGfx.renderWebGL(mismatchedRenderer, critGfx, camera);
     expect(origWebGL).toHaveBeenCalledTimes(1);
+    expect(materializedCmdLen).toBeGreaterThan(0);
+    expect(materializedFillTriangleCount).toBe(36);
+    expect(critGfx.commandBuffer.length).toBe(0);
     expect(mismatchedPipeline.vertexCount).toBe(0);
     expect(mismatchedRenderer.pipelines.set).not.toHaveBeenCalled();
 
@@ -548,6 +618,20 @@ describe('PhaserDamageNumberRenderer FastGraphicsBatch WebGL wiring', () => {
       expect(graphics).toHaveLength(2);
       expect(getFastWebGLGraphicsBatchStats(graphics[0]!)).toBeNull();
       expect(getFastWebGLGraphicsBatchStats(graphics[1]!)).toBeNull();
+      // [Audit-85a3a44 · P3] Verify non-WebGL (e.g. Phaser.CANVAS) still populates native commandBuffers end-to-end
+      if (gameStub?.renderer?.type === Phaser.CANVAS) {
+        dmgRenderer.render(
+          [
+            makeDamageItem({ id: 21, tier: 'armored', x: 210, y: 340, ageMs: 30 }),
+            makeDamageItem({ id: 22, tier: 'normal', x: 260, y: 310, ageMs: 40 }),
+            makeDamageItem({ id: 23, tier: 'crit', x: 310, y: 290, ageMs: 25 }),
+          ],
+          [{ id: 100, originX: 220, originY: 310, targetX: 250, targetY: 280, alpha: 0.95 }],
+          1,
+        );
+        expect(graphics[0]!.commandBuffer.length).toBeGreaterThan(0);
+        expect(graphics[1]!.commandBuffer.length).toBeGreaterThan(0);
+      }
       dmgRenderer.destroy();
     }
 

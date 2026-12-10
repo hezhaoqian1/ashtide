@@ -12399,5 +12399,214 @@ describe('Playtest Harness Regression Suite', () => {
       expect(dirtyCtrl.lastSeenTick).toBe(10);
       expect(dirtyCtrl.gearshiftSameTierFireTicks).toBe(1);
     });
+
+    it('[Audit-6034c99 · P1/P2] holds T2 in Redline cruise during #49 empowered window, preserves edge state across NaN tick, resets #23/#16 on unequip, and resets same-tide cross-run restarts', () => {
+      const bot = createBotPolicyRuntime(readLiveBotCardConstants());
+      const target = makeAsher({ id: 9401, kind: 'slag-carapace', simX: 270, simY: 320 });
+
+      // (1) [P1] Redline cruise downshift (heat >= 0.82) must NOT abort T2 while #49 free 24t/4-shot empowered window is active
+      const cruiseCtrl = bot.createControllerState();
+      cruiseCtrl.aegisTide = 10;
+      cruiseCtrl.aegisBarrierBudget = 14;
+      cruiseCtrl.aegisForgedShots = 2;
+      cruiseCtrl.lastSeenTick = 299;
+      cruiseCtrl.lastObservedTier = 2;
+      cruiseCtrl.lastHeatRatio = 0.78;
+      // Shot 1 at tick 300 consumes 6 barrier (14->8), clears aegisForgedShots=0, opens 24t / 3-shot window
+      const shot1 = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 82.03, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: true },
+        },
+        cruiseCtrl,
+        ['survival-aegis-discharge'],
+      );
+      expect(shot1.action).not.toBe('down');
+      expect(cruiseCtrl.aegisForgedShots).toBe(0);
+      expect(cruiseCtrl.aegisEmpoweredShotsLeft).toBe(3);
+      expect(cruiseCtrl.aegisEmpoweredEndTick).toBe(324);
+
+      // Tick 305: heat=83% (>= 0.82 cruise downshift threshold, still safe below overheatLimit - aegisHoldBuf):
+      // MUST hold T2 to fire the remaining free empowered shots instead of downshifting to T1!
+      const cruiseHold = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 305,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 83, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: true },
+        },
+        cruiseCtrl,
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        cruiseHold.action,
+        '[Audit-6034c99 · P1] Redline cruise (>=0.82) must hold T2 during active #49 24t/4-shot empowered window',
+      ).not.toBe('down');
+
+      // (2a) [P2] Mid-run NaN tick with tier change must NOT overwrite lastObservedTier/lastHeatRatio,
+      // so the next finite tick still triggers #21 gearshift-surge edge detection.
+      const edgeCtrl = bot.createControllerState();
+      edgeCtrl.gearshiftTide = 2;
+      edgeCtrl.gearshiftCooldownUntilTick = -1000;
+      edgeCtrl.gearshiftSurgeEndTick = -1000;
+      edgeCtrl.lastSeenTick = 500;
+      edgeCtrl.lastObservedTier = 1;
+      edgeCtrl.lastHeatRatio = 0.7;
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: Number.NaN,
+          tide: 2,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 70, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: true },
+        },
+        edgeCtrl,
+        ['chassis-gearshift-surge'],
+      );
+      expect(edgeCtrl.lastObservedTier).toBe(1);
+      expect(edgeCtrl.lastHeatRatio).toBe(0.7);
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 501,
+          tide: 2,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 70, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: true },
+        },
+        edgeCtrl,
+        ['chassis-gearshift-surge'],
+      );
+      expect(
+        edgeCtrl.gearshiftSurgeEndTick,
+        '[Audit-6034c99 · P2] finite tick 501 must still detect 1->2 tier shift after a NaN tick',
+      ).toBe(501 + 48);
+
+      // (2b) [P2] Mid-run NaN tick must NOT trigger #23 quench or latch #16 ventBarrierGrantedTide
+      const qvCtrl = bot.createControllerState();
+      qvCtrl.quenchTide = 3;
+      qvCtrl.quenchCooldownUntilTick = -1000;
+      qvCtrl.lastVentTide = 3;
+      qvCtrl.ventBarrierArmed = true;
+      qvCtrl.ventBarrierCycleActive = true;
+      qvCtrl.ventBarrierGrantedTide = -1;
+      qvCtrl.lastSeenTick = 400;
+      qvCtrl.lastObservedTier = 1;
+      qvCtrl.lastHeatRatio = 0.65;
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: Number.NaN,
+          tide: 3,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 45, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        qvCtrl,
+        ['chassis-quench-discharge', 'survival-emergency-purge-shield'],
+      );
+      expect(qvCtrl.quenchCooldownUntilTick).toBe(-1000);
+      expect(qvCtrl.ventBarrierArmed).toBe(true);
+      expect(qvCtrl.ventBarrierGrantedTide).toBe(-1);
+
+      // (2c) [P2] Unequipping #23 and #16 resets quenchTide / lastVentTide / ventBarrierGrantedTide
+      qvCtrl.ventBarrierGrantedTide = 3;
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 405,
+          tide: 3,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 50, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        qvCtrl,
+        [],
+      );
+      expect(qvCtrl.quenchTide).toBe(-1);
+      expect(qvCtrl.lastVentTide).toBe(-1);
+      expect(qvCtrl.ventBarrierGrantedTide).toBe(-1);
+      expect(qvCtrl.ventBarrierCycleActive).toBe(false);
+
+      // (2d) [P2] Same-tide cross-run restart (tick < prevLastSeenTick on same tide) resets per-run card trackers
+      const restartCtrl = bot.createControllerState();
+      restartCtrl.lastSeenTick = 500;
+      restartCtrl.aegisTide = 10;
+      restartCtrl.aegisBarrierBudget = 42;
+      restartCtrl.aegisForgedInTide = 36;
+      restartCtrl.aegisEmpoweredEndTick = 520;
+      restartCtrl.aegisEmpoweredShotsLeft = 2;
+      restartCtrl.aegisDischargeCooldownUntilTick = 515;
+      restartCtrl.quenchTide = 10;
+      restartCtrl.quenchCooldownUntilTick = 700;
+      restartCtrl.gearshiftTide = 10;
+      restartCtrl.gearshiftCooldownUntilTick = 650;
+      restartCtrl.gearshiftSameTierFireTicks = 120;
+      restartCtrl.lastVentTide = 10;
+      restartCtrl.ventBarrierGrantedTide = 10;
+      restartCtrl.ventBarrierArmed = true;
+      restartCtrl.lastThrottleTick = 499;
+      restartCtrl.lastShotTick = 498;
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 0,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 0, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        restartCtrl,
+        [
+          'survival-aegis-discharge',
+          'chassis-quench-discharge',
+          'chassis-gearshift-surge',
+          'survival-emergency-purge-shield',
+        ],
+      );
+      expect(restartCtrl.aegisBarrierBudget).toBe(14);
+      expect(restartCtrl.aegisForgedInTide).toBe(0);
+      expect(restartCtrl.aegisEmpoweredEndTick).toBe(-1000);
+      expect(restartCtrl.aegisEmpoweredShotsLeft).toBe(0);
+      expect(restartCtrl.aegisDischargeCooldownUntilTick).toBe(-1000);
+      expect(restartCtrl.quenchCooldownUntilTick).toBe(-1000);
+      expect(restartCtrl.gearshiftCooldownUntilTick).toBe(-1000);
+      expect(restartCtrl.ventBarrierGrantedTide).toBe(-1);
+    });
   });
 });

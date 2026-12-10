@@ -15,6 +15,15 @@ describe('Vite QA & production Phaser-slim configuration parity ([Audit-7f82b90 
       define?: Record<string, string>;
       resolve?: { alias?: Array<{ find: RegExp | string; replacement: string }> };
       optimizeDeps?: { rolldownOptions?: { transform?: { define?: Record<string, string> } } };
+      build?: {
+        rolldownOptions?: {
+          output?: {
+            codeSplitting?: {
+              groups?: Array<{ name: string; test: RegExp; priority: number }>;
+            };
+          };
+        };
+      };
     };
     try {
       const factory = viteConfigDefault as unknown as (env: {
@@ -29,6 +38,7 @@ describe('Vite QA & production Phaser-slim configuration parity ([Audit-7f82b90 
     }
 
     const qaConfig = createViteQaConfig('16810', projectRoot) as unknown as typeof prodConfig & {
+      root?: string;
       server: { port: number; headers: Record<string, string> };
     };
 
@@ -37,9 +47,11 @@ describe('Vite QA & production Phaser-slim configuration parity ([Audit-7f82b90 
     expect(prodConfig.define?.['typeof WEBGL_RENDERER']).toBe('true');
     expect(prodConfig.define?.['typeof CANVAS_RENDERER']).toBe('true');
 
-    // [Audit-7f82b90 · P1] QA Vite config must not drift from production Phaser-slim defines/alias/optimizeDeps
+    // [Audit-7f82b90 · P1] QA Vite config must not drift from production Phaser-slim defines/alias/optimizeDeps/build
+    expect(qaConfig.root).toBe(projectRoot);
     expect(qaConfig.define).toEqual(prodConfig.define);
     expect(qaConfig.optimizeDeps?.rolldownOptions?.transform?.define).toEqual(prodConfig.define);
+    expect(qaConfig.build).toEqual(prodConfig.build);
 
     const qaAlias = qaConfig.resolve?.alias;
     expect(Array.isArray(qaAlias)).toBe(true);
@@ -49,9 +61,12 @@ describe('Vite QA & production Phaser-slim configuration parity ([Audit-7f82b90 
     expect(phaserAlias).toBeDefined();
     expect(phaserAlias?.replacement).toBe(expectedSlimEntry);
 
-    // Custom worktree root resolves phaser-slim.ts under that exact worktree root
+    // [Audit-1ae443d · P2] Custom worktree root sets BOTH Vite top-level root AND phaser-slim.ts alias
     const altRoot = resolve(projectRoot, 'alt-worktree-check');
-    const altQa = createViteQaConfig('16810', altRoot) as unknown as typeof prodConfig;
+    const altQa = createViteQaConfig('16810', altRoot) as unknown as typeof prodConfig & {
+      root?: string;
+    };
+    expect(altQa.root).toBe(altRoot);
     const altAlias = altQa.resolve?.alias?.find(
       (entry) => entry.find instanceof RegExp && entry.find.source === '^phaser$',
     );
@@ -68,9 +83,17 @@ describe('Vite QA & production Phaser-slim configuration parity ([Audit-7f82b90 
     expect(testConfig.resolve).toBeUndefined();
   });
 
-  it('[Audit-7f82b90 · P3] sets both noAudio: true and disableWebAudio: true in src/main.ts so Phaser DebugHeader reports No Audio', () => {
-    const mainSource = readFileSync(resolve(process.cwd(), 'src/main.ts'), 'utf8');
-    const audioBlockMatch = /audio\s*:\s*\{([\s\S]*?)\}/.exec(mainSource);
+  it('[Audit-7f82b90 · P3 / Audit-1ae443d · P3] strips comments and verifies src/main.ts Phaser GameConfig audio disables Phaser audio cleanly', () => {
+    const rawMainSource = readFileSync(resolve(process.cwd(), 'src/main.ts'), 'utf8');
+    // Strip block and line comments so comment text can never spoof the config match
+    const strippedMainSource = rawMainSource
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
+    const configBlockMatch = /const\s+config\s*:\s*Phaser\.Types\.Core\.GameConfig\s*=\s*\{([\s\S]*?)\n\};/.exec(
+      strippedMainSource,
+    );
+    expect(configBlockMatch).not.toBeNull();
+    const audioBlockMatch = /\baudio\s*:\s*\{([\s\S]*?)\}/.exec(configBlockMatch![1]!);
     expect(audioBlockMatch).not.toBeNull();
     const audioBlock = audioBlockMatch![1]!;
     expect(audioBlock).toMatch(/\bnoAudio\s*:\s*true\b/);

@@ -59,36 +59,54 @@ export function createPhaserSlimViteOptions(projectRoot: string = rootDir): Phas
   };
 }
 
+export interface PhaserSlimBuildOptions {
+  readonly rolldownOptions: {
+    readonly output: {
+      readonly codeSplitting: {
+        readonly groups: Array<{
+          readonly name: string;
+          readonly test: RegExp;
+          readonly priority: number;
+        }>;
+      };
+    };
+  };
+}
+
+export function createPhaserSlimBuildOptions(): PhaserSlimBuildOptions {
+  return {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'phaser',
+              test: /[\\/]node_modules[\\/](?:phaser|eventemitter3)[\\/]|[\\/]src[\\/]phaser-slim\.ts$/,
+              priority: 30,
+            },
+            {
+              name: 'sim-data',
+              test: /[\\/]src[\\/](?:sim|data)[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'render-audio',
+              test: /[\\/]src[\\/](?:render|audio|meta)[\\/]/,
+              priority: 10,
+            },
+          ],
+        },
+      },
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const isVitest = Boolean(process.env.VITEST) || mode === 'test';
 
   return {
     ...(isVitest ? {} : createPhaserSlimViteOptions(rootDir)),
-    build: {
-      rolldownOptions: {
-        output: {
-          codeSplitting: {
-            groups: [
-              {
-                name: 'phaser',
-                test: /[\\/]node_modules[\\/](?:phaser|eventemitter3)[\\/]|[\\/]src[\\/]phaser-slim\.ts$/,
-                priority: 30,
-              },
-              {
-                name: 'sim-data',
-                test: /[\\/]src[\\/](?:sim|data)[\\/]/,
-                priority: 20,
-              },
-              {
-                name: 'render-audio',
-                test: /[\\/]src[\\/](?:render|audio|meta)[\\/]/,
-                priority: 10,
-              },
-            ],
-          },
-        },
-      },
-    },
+    build: createPhaserSlimBuildOptions(),
     server: {
       host: '127.0.0.1',
       port,
