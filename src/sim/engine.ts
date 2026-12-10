@@ -5669,7 +5669,7 @@ function resolveKnockbackPlacement(
   const unstackMinX = Math.max(minX, originX - unstackShift, kbTickMinX);
   const unstackMaxX = Math.min(maxX, originX + unstackShift, kbTickMaxX);
   const unstackEngageFloorY = asher.isBoss
-    ? Math.max(BOSS_ENGAGE_Y, 108 + asher.radius)
+    ? getBossEngageY(asher)
     : TOP_ENGAGE_Y + asher.radius;
   // Exact Euclidean minimum vertical unstack height above wallEdgeCapY needed to separate two
   // core-stacked same-radius circles to KNOCKBACK_OVERLAP_RATIO without exceeding unstackShift (<=22px):
@@ -19383,7 +19383,13 @@ function stepAshersAndBreaches(
                     }
                     refreshedEarlier = true;
                   }
-                  if (ev.type === 'boss_phase_change') {
+                  if (
+                    (ev.type === 'boss_phase_change' && ev.targetId === asher.id) ||
+                    ev.type === 'bulwark_slam' ||
+                    (ev.type === 'boss_ability' &&
+                      ev.abilityKind === 'charge_interrupt' &&
+                      ev.phase === 'trigger')
+                  ) {
                     preY = asher.y;
                   }
                 }
@@ -19534,7 +19540,13 @@ function stepAshersAndBreaches(
                 }
                 refreshedEarlier = true;
               }
-              if (ev.type === 'boss_phase_change' && ev.targetId === asher.id) {
+              if (
+                (ev.type === 'boss_phase_change' && ev.targetId === asher.id) ||
+                ev.type === 'bulwark_slam' ||
+                (ev.type === 'boss_ability' &&
+                  ev.abilityKind === 'charge_interrupt' &&
+                  ev.phase === 'trigger')
+              ) {
                 preY = asher.y;
               }
             }

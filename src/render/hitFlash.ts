@@ -321,7 +321,10 @@ export class HitFlashController {
     };
   }
 
-  reset(): void {
+  reset(preserveCooldown = false): void {
+    const savedGlobalRem = preserveCooldown ? this.globalBrightCooldownRemainingMs : 0;
+    const savedOwnRem = preserveCooldown ? this.ownBrightCooldownRemainingMs : 0;
+    const savedExternalLocked = preserveCooldown && this.isGlobalBurstLocked;
     if (this.entries.size > 0) {
       this.entries.forEach(this.recycleEntry);
       this.entries.clear();
@@ -336,6 +339,17 @@ export class HitFlashController {
     this._globalBrightBurstGeneration = 0;
     this.currentBurstBrightCount = 0;
     this.clockMs = 0;
+    if (savedGlobalRem > 0) {
+      const burstMs = -(RAPID_HIT_WINDOW_MS - savedGlobalRem);
+      this.lastGlobalBrightBurstMs = burstMs;
+      this.currentBurstBrightCount = MAX_CONCURRENT_BRIGHT_FLASHES;
+      if (savedExternalLocked) {
+        this.externalBurstLockedAtMs = burstMs;
+      }
+    }
+    if (savedOwnRem > 0) {
+      this.lastOwnBrightBurstMs = -(RAPID_HIT_WINDOW_MS - savedOwnRem);
+    }
   }
 
   get brightBurstGeneration(): number {

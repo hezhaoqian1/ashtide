@@ -10178,7 +10178,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       s.fxGfx.clear();
       s.renderWorld(1);
       expect(s.overheatReticleLabel.visible).toBe(true);
-      expect(s.overheatReticleLabel.text).toContain('过热');
+      expect(s.overheatReticleLabel.text).toContain('待冷');
       const combatFx = classifyReticleFx();
       expect(combatFx.outerRing.length).toBeGreaterThan(0);
       expect(combatFx.lockCross.length).toBeGreaterThan(0);
@@ -10233,7 +10233,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       s.fxGfx.clear();
       s.renderWorld(1);
       expect(s.overheatReticleLabel.visible).toBe(true);
-      expect(s.overheatReticleLabel.text).toContain('过热');
+      expect(s.overheatReticleLabel.text).toContain('待冷');
       const resumedFx = classifyReticleFx();
       expect(resumedFx.outerRing.length).toBeGreaterThan(0);
       expect(resumedFx.lockCross.length).toBeGreaterThan(0);
