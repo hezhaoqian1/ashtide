@@ -1407,6 +1407,7 @@ export class ProceduralSoundEngine {
       this.musicEngine = new ProceduralMusicEngine({
         musicVolume: this.musicVolume,
         musicEnabled: this.musicEnabled,
+        spatialPanEnabled: this.spatialPanEnabled,
         seed: (this.baseSeed ^ 0x4d555343) >>> 0,
       });
     }
@@ -1471,6 +1472,7 @@ export class ProceduralSoundEngine {
     if (!this.spatialPanEnabled) {
       this.nextVoicePan = 0;
     }
+    this.musicEngine?.setSpatialPanEnabled(this.spatialPanEnabled);
   }
 
   isSpatialPanEnabled(): boolean {

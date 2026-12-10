@@ -1117,6 +1117,83 @@ describe('M5.1 Zero-GC Battlefield Stereo Spatial Panning', () => {
     }
   });
 
+  it('[M5.3-B] forwards spatialPanEnabled from ProceduralSoundEngine to lazy-created and live ProceduralMusicEngine', () => {
+    const { ctx, engine } = createSpatialHarness();
+
+    // 1. Disabling spatial pan BEFORE first updateMusic() keeps lazy music engine strictly mono (0 panners)
+    engine.setSpatialPanEnabled(false);
+    for (let i = 0; i < 12; i += 1) {
+      ctx.advanceTime(0.05);
+      engine.updateMusic({
+        phase: 'combat',
+        tide: 10,
+        armoryOpen: false,
+        showcaseOpen: false,
+        bossWarningActive: false,
+        bossWarningProgress: 0,
+        activeBossId: 'tidebringer-veilcaster',
+        activeBossForm: 2,
+        activeBossHpRatio: 0.5,
+        combatIntensity: 0.9,
+        turretOverheated: false,
+        climaxOutroAct: 'idle',
+        tabHidden: false,
+      });
+    }
+    expect(engine.getMusicTelemetry().spatialPanEnabled).toBe(false);
+    expect(ctx.panners.length).toBe(0);
+
+    // 2. Enabling spatial pan mid-session propagates live to musicEngine -> stereo arps/ticks allocate panners
+    engine.setSpatialPanEnabled(true);
+    expect(engine.getMusicTelemetry().spatialPanEnabled).toBe(true);
+    for (let i = 0; i < 12; i += 1) {
+      ctx.advanceTime(0.05);
+      engine.updateMusic({
+        phase: 'combat',
+        tide: 10,
+        armoryOpen: false,
+        showcaseOpen: false,
+        bossWarningActive: false,
+        bossWarningProgress: 0,
+        activeBossId: 'tidebringer-veilcaster',
+        activeBossForm: 2,
+        activeBossHpRatio: 0.5,
+        combatIntensity: 0.9,
+        turretOverheated: false,
+        climaxOutroAct: 'idle',
+        tabHidden: false,
+      });
+    }
+    const pannersWhenEnabled = ctx.panners.length;
+    expect(pannersWhenEnabled).toBeGreaterThan(0);
+
+    // 3. Disabling spatial pan mid-session stops new music panners immediately
+    engine.setSpatialPanEnabled(false);
+    expect(engine.getMusicTelemetry().spatialPanEnabled).toBe(false);
+    for (let i = 0; i < 10; i += 1) {
+      ctx.advanceTime(0.05);
+      engine.updateMusic({
+        phase: 'combat',
+        tide: 10,
+        armoryOpen: false,
+        showcaseOpen: false,
+        bossWarningActive: false,
+        bossWarningProgress: 0,
+        activeBossId: 'tidebringer-veilcaster',
+        activeBossForm: 2,
+        activeBossHpRatio: 0.5,
+        combatIntensity: 0.9,
+        turretOverheated: false,
+        climaxOutroAct: 'idle',
+        tabHidden: false,
+      });
+    }
+    expect(ctx.panners.length).toBe(pannersWhenEnabled);
+
+    expect(ctx.violations).toEqual([]);
+    engine.dispose();
+  });
+
   it('preserves project hard hygiene invariants across src/audio/types.ts, index.ts & soundEngine.ts', () => {
     for (const relPath of [
       'src/audio/types.ts',
