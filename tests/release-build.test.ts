@@ -2540,6 +2540,43 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       verifyReproducibleBuild(PROJECT_ROOT, { runs: 1, outDir: parse(PROJECT_ROOT).root }),
     ).toThrow(/Refusing to clean/);
 
+    // [Audit R57 P1-3] resolveOutDirSafe must block drive-relative, device/verbatim, control chars,
+    // colons/NTFS ADS, and Windows reserved device names (COM0-9/LPT0-9), and resolve root-relative
+    // paths against projectRoot's drive instead of ambient process.cwd()
+    for (const [unsafeOut, reasonPattern] of [
+      ['C:dist', /drive-relative/i],
+      ['D:sub\\dist', /drive-relative/i],
+      ['//?/D:/dist', /device\/verbatim/i],
+      ['\\\\.\\NUL', /device\/verbatim/i],
+      ['dist\0', /NUL or control characters/i],
+      ['dist\r', /NUL or control characters/i],
+      ['dist\n', /NUL or control characters/i],
+      ['dist:ads', /colon|alternate data stream/i],
+      ['NUL:', /colon|alternate data stream|reserved device/i],
+      ['CON:out', /colon|alternate data stream|reserved device/i],
+      ['NUL', /reserved device/i],
+      ['sub/CON', /reserved device/i],
+      ['CON .dist', /reserved device/i],
+      ['COM0', /reserved device/i],
+      ['sub/LPT0', /reserved device/i],
+    ] as const) {
+      expect(
+        () => resolveOutDirSafe(PROJECT_ROOT, unsafeOut),
+        `expected reject for ${JSON.stringify(unsafeOut)}`,
+      ).toThrow(reasonPattern);
+    }
+    expect(() => resolveOutDirSafe(PROJECT_ROOT, 'CONTEST-dist')).not.toThrow();
+    if (process.platform === 'win32') {
+      const altDrive = process.cwd().toUpperCase().startsWith('Z:') ? 'Y:' : 'Z:';
+      const crossDriveRoot = `${altDrive}\\ashtide-synthetic-root`;
+      expect(resolveOutDirSafe(crossDriveRoot, '/dist-cross-drive-check')).toBe(
+        `${altDrive}\\dist-cross-drive-check`,
+      );
+      expect(resolveOutDirSafe(crossDriveRoot, '\\dist-cross-drive-check')).toBe(
+        `${altDrive}\\dist-cross-drive-check`,
+      );
+    }
+
     withTempDir('ashtide-rel-out-guard-', (dir) => {
       const existingOut = join(dir, 'existing-dist');
       mkdirSync(existingOut, { recursive: true });

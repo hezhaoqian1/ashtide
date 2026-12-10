@@ -19,6 +19,24 @@ const DEFAULT_BUILD_TIMEOUT_MS = 120_000;
 const MAX_SPAWN_BUFFER_BYTES = 16 * 1024 * 1024;
 const EXTERNAL_OR_FRAGMENT_REF_REGEX = /^(?:data:|https?:|mailto:|javascript:|blob:|\/\/|#)/i;
 const WINDOWS_DEVICE_PREFIX_REGEX = /^[\\/]{2}[?.][\\/]/;
+const WINDOWS_DRIVE_RELATIVE_REGEX = /^[A-Za-z]:(?![\\/])/;
+const WINDOWS_RESERVED_DEVICE_STEM_REGEX = /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/i;
+
+function hasWindowsReservedDeviceSegment(pathValue: string): boolean {
+  const withoutDrive = pathValue.replace(/^[A-Za-z]:/, '');
+  const segments = withoutDrive.split(/[\\/]+/);
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!;
+    if (seg.length === 0) {
+      continue;
+    }
+    const stem = seg.split(/[.:]/, 1)[0]!.replace(/ +$/, '');
+    if (stem.length > 0 && WINDOWS_RESERVED_DEVICE_STEM_REGEX.test(stem)) {
+      return true;
+    }
+  }
+  return false;
+}
 const PROTECTED_REPO_DIRS = new Set([
   '.git',
   'node_modules',
@@ -985,20 +1003,41 @@ function assertNotProtectedRepoPath(rootDir: string, candidateDir: string): void
 
 export function resolveOutDirSafe(projectRoot: string, outDirOption?: string): string {
   const resolvedRoot = resolve(projectRoot);
+  if (outDirOption !== undefined && /[\x00-\x1f\x7f]/.test(outDirOption)) {
+    throw new Error('Refusing outDir containing NUL or control characters');
+  }
   const rawOutDir = outDirOption !== undefined ? outDirOption.trim() : 'dist';
   if (rawOutDir.length === 0) {
     throw new Error('Build outDir must not be empty');
   }
-  if (rawOutDir.includes('\0')) {
-    throw new Error('Refusing outDir containing NUL byte');
-  }
   if (WINDOWS_DEVICE_PREFIX_REGEX.test(rawOutDir)) {
     throw new Error(`Refusing Windows device/verbatim path as outDir: ${rawOutDir}`);
   }
+  if (WINDOWS_DRIVE_RELATIVE_REGEX.test(rawOutDir)) {
+    throw new Error(`Refusing Windows drive-relative path as outDir: ${rawOutDir}`);
+  }
 
-  const resolvedOutDir = isAbsolute(rawOutDir)
-    ? resolve(rawOutDir)
-    : resolve(resolvedRoot, rawOutDir);
+  const resolvedOutDir = resolve(resolvedRoot, rawOutDir);
+
+  const isWin32 = process.platform === 'win32';
+  const rootPrefix = resolvedRoot.endsWith('/') ? resolvedRoot : `${resolvedRoot}/`;
+  const rawInspect =
+    !isWin32 && rawOutDir.startsWith(rootPrefix)
+      ? rawOutDir.slice(rootPrefix.length)
+      : rawOutDir;
+  const resolvedInspect = isWin32 ? resolvedOutDir : relative(resolvedRoot, resolvedOutDir);
+  if (
+    rawInspect.replace(/^[A-Za-z]:/, '').includes(':') ||
+    resolvedInspect.replace(/^[A-Za-z]:/, '').includes(':')
+  ) {
+    throw new Error(`Refusing outDir containing colons / NTFS alternate data streams: ${rawOutDir}`);
+  }
+  if (
+    hasWindowsReservedDeviceSegment(rawInspect) ||
+    hasWindowsReservedDeviceSegment(resolvedInspect)
+  ) {
+    throw new Error(`Refusing outDir containing Windows reserved device name: ${rawOutDir}`);
+  }
 
   const normalizeKey = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
   if (normalizeKey(resolvedOutDir) === normalizeKey(resolvedRoot)) {

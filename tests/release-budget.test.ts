@@ -568,6 +568,21 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         const missingParsed = JSON.parse(logs[0]!) as { ok: boolean; violations: string[] };
         expect(missingParsed.ok).toBe(false);
         expect(missingParsed.violations[0]).toContain('Built dist directory not found');
+
+        // [Audit R57 P1-3] Windows root-relative CLI path (/dist-...) must resolve against projectRoot's drive, not process.cwd()
+        if (process.platform === 'win32') {
+          const altDrive = process.cwd().toUpperCase().startsWith('Z:') ? 'Y:' : 'Z:';
+          logs.length = 0;
+          expect(
+            runBudgetCli(
+              ['--dir=/budget-cross-drive-check', '--json'],
+              `${altDrive}\\ashtide-synthetic-root`,
+            ),
+          ).toBe(1);
+          const crossDriveParsed = JSON.parse(logs[0]!) as { ok: boolean; violations: string[] };
+          expect(crossDriveParsed.ok).toBe(false);
+          expect(crossDriveParsed.violations[0]).toContain(`${altDrive}\\budget-cross-drive-check`);
+        }
       } finally {
         logSpy.mockRestore();
         errSpy.mockRestore();

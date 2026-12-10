@@ -1,6 +1,6 @@
 /// <reference path="./node-env.d.ts" />
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   collectDirectoryInventory,
@@ -950,7 +950,7 @@ export function runBudgetCli(argv: readonly string[], projectRoot = process.cwd(
       return 0;
     }
 
-    const resolveArgPath = (p: string): string => (isAbsolute(p) ? p : resolve(resolvedRoot, p));
+    const resolveArgPath = (p: string): string => resolve(resolvedRoot, p);
     const report = evaluateBundleBudget({
       distDir: resolveArgPath(args.distDir),
       ...(args.zipPath !== undefined ? { zipPath: resolveArgPath(args.zipPath) } : {}),
