@@ -16441,7 +16441,7 @@ export class AshtideScene extends Phaser.Scene {
     const maxHeat = Number.isFinite(turret.spec.maxHeat) && turret.spec.maxHeat > 0 ? turret.spec.maxHeat : 100;
     const heatRatio = clamp((Number.isFinite(turret.heat) ? turret.heat : 0) / maxHeat, 0, 1);
     const minRatio = Number.isFinite(turret.redlineMinRatio) ? clamp(turret.redlineMinRatio, 0, 1) : 0.1;
-    const maxRatio = Number.isFinite(turret.redlineMaxRatio) ? clamp(turret.redlineMaxRatio, minRatio, 1) : 0.3;
+    const maxRatio = Number.isFinite(turret.redlineMaxRatio) ? clamp(turret.redlineMaxRatio, minRatio, 1) : 0.35;
     return heatRatio >= minRatio - 1e-9 && heatRatio <= maxRatio + 1e-9;
   }
 
@@ -37196,17 +37196,23 @@ export class AshtideScene extends Phaser.Scene {
     const rlMaxX = heatBarX + heatBarW * redlineState.redlineMaxRatio;
     const rlWidth = Math.max(2, rlMaxX - rlMinX);
 
+    const hasCryoHudCue = this.sim.expansionMods?.hasCryoInversion === true;
+    const cryoFlashVisible =
+      this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
+    const cryoBracketColor = cryoFlashVisible ? 0x9be6ff : 0x5ec6f2;
     // Paint active redline outer glow halo BEFORE the heat bar trough so bar interior contrast (6.09:1) is never washed out
     if (redlineState.inRedlineZone && redlineState.redlineGlowAlpha > 0.01) {
-      g.fillStyle(redlineState.redlineBracketColor, redlineState.redlineGlowAlpha);
+      g.fillStyle(
+        hasCryoHudCue ? cryoBracketColor : redlineState.redlineBracketColor,
+        redlineState.redlineGlowAlpha,
+      );
       g.fillRect(rlMinX - 2, heatBarY - 3, rlWidth + 4, heatBarH + 6);
     }
 
     // Zero-earcut / zero-strokePath 5px heat trough + active fill
     g.fillStyle(0x1f242d, 1);
     g.fillRect(heatBarX, heatBarY, heatBarW, heatBarH);
-    // Subtle dark-amber redline zone floor inside 70%..90% trough (or icy cryo floor for #26 [10%, 30%])
-    const hasCryoHudCue = this.sim.expansionMods?.hasCryoInversion === true;
+    // Subtle dark-amber redline zone floor inside 70%..90% trough (or icy cryo floor for #26 [10%, 35%])
     g.fillStyle(
       hasCryoHudCue
         ? redlineState.inRedlineZone ? 0x1b4258 : 0x152c3b
@@ -37316,8 +37322,11 @@ export class AshtideScene extends Phaser.Scene {
       g.fillRect(rlMaxX - 0.5, heatBarY - 2, 1.5, heatBarH + 4);
     }
 
-    // Twin 70% & 90% redline sweet-spot calibration brackets
-    g.fillStyle(redlineState.redlineBracketColor, redlineState.redlineBracketAlpha);
+    // Twin 70% & 90% redline sweet-spot calibration brackets (preserve ice-cyan under #26 cryo inversion)
+    g.fillStyle(
+      hasCryoHudCue ? cryoBracketColor : redlineState.redlineBracketColor,
+      redlineState.redlineBracketAlpha,
+    );
     g.fillRect(rlMinX - 0.75, heatBarY - 2, 1.5, heatBarH + 4);
     g.fillRect(rlMaxX - 0.75, heatBarY - 2, 1.5, heatBarH + 4);
     g.fillRect(rlMinX, heatBarY - 2, rlWidth, 1.2);
@@ -37389,8 +37398,13 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     if (!isEndPhase && redlineState.redlineBadgeText.length > 0) {
-      this.setTextIfChanged(this.redlineBadgeLabel, redlineState.redlineBadgeText);
-      this.setColorIfChanged(this.redlineBadgeLabel, redlineState.redlineBadgeColorCss);
+      const isCryoBadge = hasCryoHudCue && redlineState.inRedlineZone;
+      const displayRedlineBadge = isCryoBadge
+        ? redlineState.redlineBadgeText.replace('红线', '淬冷')
+        : redlineState.redlineBadgeText;
+      const displayRedlineColorCss = isCryoBadge ? '#7dd3fc' : redlineState.redlineBadgeColorCss;
+      this.setTextIfChanged(this.redlineBadgeLabel, displayRedlineBadge);
+      this.setColorIfChanged(this.redlineBadgeLabel, displayRedlineColorCss);
       this.redlineBadgeLabel.setVisible(true);
     } else {
       this.redlineBadgeLabel.setVisible(false);
@@ -39477,6 +39491,23 @@ export class AshtideScene extends Phaser.Scene {
         expansionHeatMult *= shackleHeatMult;
       }
     }
+    const activeLaw = getActiveTidebringerRuleOverride(this.sim);
+    const lawHeatPerShotMult =
+      activeLaw?.kind === 'redline_brinkmanship'
+        ? clamp(
+            Number.isFinite(activeLaw.heatPerShotMultiplier) ? activeLaw.heatPerShotMultiplier : 1,
+            1,
+            2.5,
+          )
+        : 1;
+    const lawCoolMult =
+      activeLaw?.kind === 'thermal_suppression'
+        ? clamp(
+            Number.isFinite(activeLaw.coolRateMultiplier) ? activeLaw.coolRateMultiplier : 1,
+            0.05,
+            1,
+          )
+        : 1;
     const effectiveMissingTenPct = computeEffectiveMissingTenPctForAdrenaline(
       this.sim,
       missingTenPct,
@@ -39484,13 +39515,17 @@ export class AshtideScene extends Phaser.Scene {
     const effectiveHeatPerShot = clamp(
       baseHeatPerShot *
         tierSpec.heatPerShotMult *
+        lawHeatPerShotMult *
         (1 + effectiveMissingTenPct * missingHeatBonus) *
         expansionHeatMult,
       0,
       1_000_000,
     );
-    const expansionCoolMult = computeExpansionPassiveCoolMult(this.sim);
-    return effectiveFireRate * effectiveHeatPerShot - baseCoolRate * tuningCoolMult * expansionCoolMult;
+    const expansionCoolMult = computeExpansionPassiveCoolMult(this.sim, true);
+    return (
+      effectiveFireRate * effectiveHeatPerShot -
+      baseCoolRate * tuningCoolMult * lawCoolMult * expansionCoolMult
+    );
   }
 
   private sampleReticleThermalMetrics(): {

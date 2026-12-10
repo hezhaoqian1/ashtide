@@ -6984,7 +6984,8 @@ function fireTurretVolley(
       ? Math.max(1, Math.trunc(turret.shotsFired) + 1)
       : 0;
   const stampedGearshiftCrit =
-    state.expansionMods?.hasCapacitorStrike === true && expansionShotModsScratch.bonusCritChance > 0
+    (state.expansionMods?.hasCapacitorStrike === true || state.cardMods.longRangeFarCritBonus > 0) &&
+    expansionShotModsScratch.bonusCritChance > 0
       ? expansionShotModsScratch.bonusCritChance
       : 0;
 
@@ -8333,6 +8334,7 @@ function resolveProjectileImpact(
   volleyId = 0,
   isReturningBladeReturn = false,
   isTerminalHit = false,
+  gearshiftBonusCrit = 0,
 ): void {
   let dmg = baseRawDamage;
   let crit = baseIsCrit;
@@ -8411,7 +8413,8 @@ function resolveProjectileImpact(
         !(em?.hasWeldDroneBay === true && (em.weldCritChanceOverride ?? 0) <= 0)
       ) {
         fillEffectiveCritStats(state);
-        const baseCrit = critStatsScratch.critChance;
+        const projGearshiftCrit = clamp(sanitizeFinite(gearshiftBonusCrit, 0, 0, 1), 0, 1);
+        const baseCrit = clamp(critStatsScratch.critChance + projGearshiftCrit, 0, 1);
         let farCritCondChance: number;
         if (em?.hasTerminalExecution === true) {
           const effBaseCrit = baseCrit * 0.5;
@@ -9140,6 +9143,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           tx,
           ty,
           proj.volleyId ?? 0,
+          false,
+          false,
+          proj.gearshiftBonusCrit ?? 0,
         );
         const blastAngle = distSq > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
         const wasAnchoredBeforeHit = (asher.arcAnchorTicksLeft ?? 0) > 0;
@@ -9435,6 +9441,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 proj.volleyId ?? 0,
                 proj.bladePhase === 'return',
                 isBladeOutTerminal,
+                proj.gearshiftBonusCrit ?? 0,
               );
               const shieldBeforeHit = asher.shield;
               const preHitX = asher.x;
@@ -9686,6 +9693,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               proj.volleyId ?? 0,
               proj.bladePhase === 'return',
               isHoverTerminal,
+              proj.gearshiftBonusCrit ?? 0,
             );
             const sliceAngle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
             const shieldBeforeHit = asher.shield;
@@ -9906,6 +9914,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 proj.volleyId ?? 0,
                 proj.bladePhase === 'return',
                 isBladeRetTerminal,
+                proj.gearshiftBonusCrit ?? 0,
               );
               const preHitX = asher.x;
               const preHitY = asher.y;
@@ -10225,6 +10234,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             proj.volleyId ?? 0,
             false,
             isLinearTerminal,
+            proj.gearshiftBonusCrit ?? 0,
           );
           const rampShred =
             piercedSoFar > 0 &&

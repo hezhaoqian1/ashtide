@@ -266,7 +266,7 @@ export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): 
     case 'choke_bore_sabot':
       return `散射与热散缩至 ${formatOneLinerPct(eff.spreadMultiplier)} · 弹速 ${formatOneLinerPct(eff.projectileSpeedMultiplier)} · 贯穿 +${formatOneLinerNumber(eff.pierceBonus)} · 裂口满伤射程延至 ${formatOneLinerNumber(eff.optimalRangeMinRoadUnits)} 距 · 非跳弹贯穿第 2/3+ 目标伤 +${formatOneLinerPct(eff.pierceDamageBonusPerStack)}/+${formatOneLinerPct(eff.pierceDamageBonusPerStack * eff.pierceDamageMaxStacks)}，每弹首穿按实耗热泄 ${formatOneLinerPct(eff.firstPierceHeatRefundRatio)} · 射速 ${formatOneLinerPct(eff.fireRateMultiplier)} · 产热 ${formatOneLinerPct(eff.heatPerShotMultiplier)} · 与蓄压重发互斥`;
     case 'slag_contagion_spread':
-      return `需已具备异常来源 · 带负面状态灰者死亡（0.25 秒冷却，单帧限 ${formatOneLinerNumber(eff.maxTriggersPerTick)} 次）向至多 ${formatOneLinerNumber(eff.maxTargets)} 名近邻传染状态（锚索缓速至多 2 秒且执潮者减半）并造成 ${formatOneLinerNumber(eff.blightDamage)} 点蚀灰伤（吃整备、${formatOneLinerPct(eff.armorShred)} 破甲，连锁限 ${formatOneLinerNumber(eff.maxChainDepth)} 层且 2 层半伤）· 直击无异常灰者伤降至 ${formatOneLinerPct(eff.cleanTargetDamageMultiplier)}`;
+      return `需先备异常源 · 异常灰者死（冷0.25秒、单帧限${formatOneLinerNumber(eff.maxTriggersPerTick)}）向周边至多${formatOneLinerNumber(eff.maxTargets)}怪传染状态（均继承剩余时长：锚索/焦区≤2秒、灰雷仅1层传且≤3秒，全缓速对执潮者减半）并造成${formatOneLinerNumber(eff.blightDamage)}蚀灰伤（吃整备、${formatOneLinerPct(eff.armorShred)}破甲、封顶${formatOneLinerNumber(eff.maxBaseDamageCapMult)}倍基伤，连锁${formatOneLinerNumber(eff.maxChainDepth)}层且2层半伤）· 直击无异常伤${formatOneLinerPct(eff.cleanTargetDamageMultiplier)}`;
     case 'shred_resonance_arc':
       return `非跳弹命中带盾或硬度≥${formatOneLinerPct(eff.minTargetHardness)}目标，每 ${formatOneLinerPct(eff.shredPerArc)} 破甲拉 1 弧（最多 ${formatOneLinerNumber(eff.maxArcs)} 道、冷 ${formatOneLinerNumber(eff.cooldownSec)} 秒）继承当前破甲造成 ${formatOneLinerPct(eff.arcDamageRatio)} 折算伤（封顶 ${formatOneLinerNumber(eff.maxBaseDamageCapMult)}x 基伤吃整备）并按乘法削 ${formatOneLinerPct(eff.shieldMitigationReduction)} 护盾减伤（${formatOneLinerNumber(eff.debuffDurationSec)} 秒）· 击非执潮者无盾软壳伤 ${formatOneLinerPct(eff.softTargetDamageMultiplier)}`;
     case 'emergency_bulkhead_last_stand':
@@ -1679,7 +1679,7 @@ const SLAG_CONTAGION: ExpansionUpgradeCardDef = {
   tags: ['status_spread', 'on_kill_chain', 'debuff_synergy'],
   ruleHook: {
     targetRule: 'impact_trigger', trigger: 'on_kill',
-    ruleChangeSummary: '需已具备异常来源方可抽选。任意携带负面状态的灰者死亡时（0.25 秒冷却，单帧限 1 次），向周边最多 3 名存活灰者传染全部状态（锚索缓速至多传 2.0 秒且执潮者减半），附带 12 点蚀灰伤（随整备增伤缩放、35% 破甲、封顶 2 倍基伤，至多连锁 2 层且 2 层半伤）；主炮直击无异常灰者伤害降至 85%。',
+    ruleChangeSummary: '需已具备异常来源方可抽选。任意携带负面状态的灰者死亡时（0.25 秒冷却，单帧限 1 次），向周边最多 3 名存活灰者传染全部状态（继承剩余时长，锚索/焦区≤2 秒、灰雷仅 1 层传且≤3 秒，全缓速对执潮者减半），附带 12 点蚀灰伤（随整备增伤缩放、35% 破甲、封顶 2 倍基伤，至多连锁 2 层且 2 层半伤）；主炮直击无异常灰者伤害降至 85%。',
     playstyleShift: '异常流构筑的终极扩音器——先点杀首只挂满减速、易伤、灼烧或灰雷的前排，借灰疫连锁将全套负面状态滚雪球铺满公路。',
     tradeoffSummary: '主炮直击无任何负面状态的灰者永久损失 15% 伤害，缺乏前置异常手段时单卡输出显著受挫。',
     effects: [{

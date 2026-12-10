@@ -1840,12 +1840,19 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
 
     const hits = evs.filter((e): e is HitEvent => e.type === 'hit');
     expect(hits.length).toBe(7); // proves #22 +1 pierce activated inside real 82% redline!
-    // 7th target hit receives redline 1.45x * surge 1.12x * hard-capped 2.75x ramp (soft-capped >4.0x via anti-nuke guardrail, plus critMultiplier if #21 +18% crit rolled)!
+    // 7th target hit receives redline 1.45x * surge 1.12x * hard-capped 2.75x ramp (soft-capped >4.0x non-crit, and universal >6.5x -> <=8.0x total cap on crit)!
     const rawMult = 1.45 * 1.12 * 2.75;
     const softCappedMult = 4.0 + 1.5 * ((rawMult - 4.0) / (rawMult - 4.0 + 1.5));
     const expected7thBase = lanceOpts.turretSpec.damage * softCappedMult;
     const expected7th = hits[6]!.isCrit
-      ? expected7thBase * lanceOpts.turretSpec.critMultiplier
+      ? (() => {
+          const totalCritMult = softCappedMult * lanceOpts.turretSpec.critMultiplier;
+          const cappedCritMult =
+            totalCritMult > 6.5
+              ? 6.5 + 1.5 * ((totalCritMult - 6.5) / (totalCritMult - 6.5 + 1.5))
+              : totalCritMult;
+          return lanceOpts.turretSpec.damage * cappedCritMult;
+        })()
       : expected7thBase;
     expect(hits[6]!.damage).toBeCloseTo(expected7th, 2);
     expect(state.ashers[6]!.ruptureMarkTicksLeft).toBeGreaterThan(0);
