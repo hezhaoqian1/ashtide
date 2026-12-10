@@ -1183,7 +1183,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   });
 
-  it('[R57-8] early-exit grace window respects AbortSignal and rejects in <1000ms while sibling stays 503', async () => {
+  it('[R57-8][R60-4] early-exit grace window respects AbortSignal and rejects in <400ms while sibling stays 503', async () => {
     await withRetryableFreePort(async (targetPort) => {
       let warmingServer: ManagedHttpServer | null = null;
       let coordServer: ManagedHttpServer | null = null;
@@ -1192,6 +1192,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       let childPid: number | null = null;
       let childConfirmedDead = false;
       let releaseChildFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+      let abortTimer: ReturnType<typeof setTimeout> | null = null;
+      const responseTimers: ReturnType<typeof setTimeout>[] = [];
       const barrier: { release: (() => void) | null } = { release: null };
 
       try {
@@ -1206,8 +1208,27 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           if (childConfirmedDead) {
             saw503AfterChildExit += 1;
             if (saw503AfterChildExit === 2 && !abortController.signal.aborted) {
-              abortedAt = Date.now();
-              abortController.abort(new Error('r57-8 grace abort'));
+              if (abortTimer === null) {
+                abortTimer = setTimeout(() => {
+                  abortedAt = Date.now();
+                  abortController.abort(new Error('r57-8 grace abort'));
+                }, 50);
+              }
+              // Delay 1500ms (> 500ms early-exit probe timeout) so dropping `signal` from the
+              // grace-window probeAshtideHttp call reliably stalls >=450ms and fails <400ms.
+              const responseTimer = setTimeout(() => {
+                try {
+                  res.writeHead(503, {
+                    Connection: 'close',
+                    'Content-Type': 'text/plain; charset=utf-8',
+                  });
+                  res.end('warming up');
+                } catch {
+                  // Client already closed connection on abort
+                }
+              }, 1_500);
+              responseTimers.push(responseTimer);
+              return;
             }
           } else {
             saw503BeforeChildExit += 1;
@@ -1303,9 +1324,15 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(fallbackTriggered).toBe(false);
         expect(saw503AfterChildExit).toBeGreaterThanOrEqual(2);
         expect(abortedAt).toBeGreaterThan(0);
-        expect(Math.max(0, rejectedAt - abortedAt)).toBeLessThan(1_000);
+        expect(Math.max(0, rejectedAt - abortedAt)).toBeLessThan(400);
         expect(rejectedAt - startedAt).toBeLessThan(4_000);
       } finally {
+        if (abortTimer !== null) {
+          clearTimeout(abortTimer);
+        }
+        for (const timer of responseTimers) {
+          clearTimeout(timer);
+        }
         if (barrier.release !== null) {
           const release = barrier.release;
           barrier.release = null;
@@ -1606,6 +1633,560 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       await slowCandidateServer?.close();
       if (fakeRoot !== null) {
         rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  });
+
+  it('[R60-5] early-exit on idle explicit port fast-fails in <1000ms without stalling 2.5s grace window', async () => {
+    await withRetryableFreePort(async (targetPort) => {
+      let fakeRoot: string | null = null;
+      let childPid: number | null = null;
+      let childConfirmedDead = false;
+
+      try {
+        expect(await isPortListening(targetPort, '127.0.0.1', 400)).toBe(false);
+
+        fakeRoot = createFakeViteProjectRoot(
+          [
+            "const fs = require('node:fs');",
+            "const path = require('node:path');",
+            `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+            "fs.writeSync(2, 'Fatal Vite config crash\\n');",
+            'process.exit(1);',
+          ].join('\n'),
+        );
+
+        const startedAt = Date.now();
+        let caughtError: Error | null = null;
+        let rejectedAt = 0;
+        try {
+          await ensureViteServer(fakeRoot, targetPort);
+        } catch (err) {
+          rejectedAt = Date.now();
+          if (isTransientPortStealError(err, targetPort)) {
+            throw err;
+          }
+          caughtError = err instanceof Error ? err : new Error(String(err));
+        }
+
+        const elapsedMs = rejectedAt - startedAt;
+        expect(caughtError).not.toBeNull();
+        expect(caughtError!.message).toContain('Vite exited early with code 1');
+        expect(caughtError!.message).toContain('Fatal Vite config crash');
+
+        childPid = readChildPidMarker(fakeRoot);
+        expect(childPid).not.toBeNull();
+        childConfirmedDead = await waitForProcessExit(childPid!);
+        expect(childConfirmedDead).toBe(true);
+        expect(await isPortListening(targetPort, '127.0.0.1', 400)).toBe(false);
+        expect(elapsedMs).toBeLessThan(1_000);
+      } finally {
+        if (!childConfirmedDead) {
+          if (childPid === null && fakeRoot !== null) {
+            childPid = readChildPidMarker(fakeRoot);
+          }
+          if (childPid !== null) {
+            killProcessTree(childPid);
+          }
+        }
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
+      }
+    });
+  });
+
+  it('[R60-5] preexisting warming QA server returning 503 for ~250ms recovers to reusePath="preexisting" (and fast-fails on non-503 transition)', async () => {
+    // 1. Preexisting sibling returns 503 for ~250ms then becomes matching QA 200 -> reuses without spawning child
+    {
+      let warmingServer: ManagedHttpServer | null = null;
+      let fakeRoot: string | null = null;
+
+      try {
+        let fakeRootResolved = '';
+        let firstProbeAt: number | null = null;
+        let saw503Count = 0;
+        let saw200Count = 0;
+
+        warmingServer = createManagedHttpServer((_req, res) => {
+          const now = Date.now();
+          if (firstProbeAt === null) {
+            firstProbeAt = now;
+          }
+          if (now - firstProbeAt >= 250 && saw503Count >= 2) {
+            saw200Count += 1;
+            res.writeHead(200, {
+              Connection: 'close',
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cross-Origin-Opener-Policy': 'same-origin',
+              'Cross-Origin-Embedder-Policy': 'require-corp',
+              'X-Ashtide-Qa-Root': fakeRootResolved,
+              'X-Ashtide-Qa-Instance': 'qa-preexisting-warming',
+            });
+            res.end(VALID_ASHTIDE_HTML);
+            return;
+          }
+          saw503Count += 1;
+          res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('warming up');
+        });
+
+        const boundPort = await warmingServer.listen(0);
+        fakeRoot = createFakeViteProjectRoot(
+          [
+            "const fs = require('node:fs');",
+            "const path = require('node:path');",
+            `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+            'process.exit(1);',
+          ].join('\n'),
+        );
+        fakeRootResolved = resolve(fakeRoot);
+
+        const startedAt = Date.now();
+        const handle = await ensureViteServer(fakeRoot, boundPort);
+        const elapsedMs = Date.now() - startedAt;
+
+        expect(handle.ownedByUs).toBe(false);
+        expect(handle.pid).toBeNull();
+        expect(handle.port).toBe(boundPort);
+        expect(handle.baseUrl).toBe(`http://127.0.0.1:${boundPort}`);
+        expect(handle.reusePath).toBe('preexisting');
+        expect(saw503Count).toBeGreaterThanOrEqual(2);
+        expect(saw200Count).toBe(1);
+        expect(existsSync(join(fakeRoot, CHILD_PID_MARKER_FILE))).toBe(false);
+        expect(elapsedMs).toBeGreaterThanOrEqual(240);
+        expect(elapsedMs).toBeLessThan(2_000);
+        await handle.stop();
+      } finally {
+        await warmingServer?.close();
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
+      }
+    }
+
+    // 2. Preexisting server returns 503 then transitions to 404 -> breaks immediately and preserves HTTP status 404 error
+    {
+      let transitionServer: ManagedHttpServer | null = null;
+      let fakeRoot: string | null = null;
+
+      try {
+        let probeCount = 0;
+        transitionServer = createManagedHttpServer((_req, res) => {
+          probeCount += 1;
+          if (probeCount === 1) {
+            res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('warming up');
+            return;
+          }
+          res.writeHead(404, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Not Found');
+        });
+
+        const boundPort = await transitionServer.listen(0);
+        fakeRoot = createFakeViteProjectRoot(
+          [
+            "const fs = require('node:fs');",
+            "const path = require('node:path');",
+            `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+            'process.exit(1);',
+          ].join('\n'),
+        );
+
+        const startedAt = Date.now();
+        let caughtError: Error | null = null;
+        try {
+          await ensureViteServer(fakeRoot, boundPort);
+        } catch (err) {
+          caughtError = err instanceof Error ? err : new Error(String(err));
+        }
+        const elapsedMs = Date.now() - startedAt;
+
+        expect(caughtError).not.toBeNull();
+        expect(caughtError!.message).toContain(`Port ${boundPort} is already occupied`);
+        expect(caughtError!.message).toContain('HTTP status 404');
+        expect(probeCount).toBe(2);
+        expect(elapsedMs).toBeLessThan(1_000);
+        expect(existsSync(join(fakeRoot, CHILD_PID_MARKER_FILE))).toBe(false);
+      } finally {
+        await transitionServer?.close();
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
+      }
+    }
+  });
+
+  it('[R60-5] preexisting 503 warmup honors AbortSignal in <500ms (strictly <400ms during slow in-flight grace probe) and never spawns child', async () => {
+    let warmingServer: ManagedHttpServer | null = null;
+    let fakeRoot: string | null = null;
+    const responseTimers: ReturnType<typeof setTimeout>[] = [];
+    let abortTimer: ReturnType<typeof setTimeout> | null = null;
+
+    try {
+      let probeRequests = 0;
+      let abortedAt = 0;
+      const abortController = new AbortController();
+
+      warmingServer = createManagedHttpServer((_req, res) => {
+        probeRequests += 1;
+        if (probeRequests === 1) {
+          res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('warming up');
+          return;
+        }
+        if (probeRequests === 2) {
+          if (abortTimer === null) {
+            abortTimer = setTimeout(() => {
+              abortedAt = Date.now();
+              abortController.abort(new Error('r60-5 preexisting warmup abort'));
+            }, 50);
+          }
+          const timer = setTimeout(() => {
+            try {
+              res.writeHead(503, {
+                Connection: 'close',
+                'Content-Type': 'text/plain; charset=utf-8',
+              });
+              res.end('still warming');
+            } catch {
+              // Client already closed connection on abort
+            }
+          }, 1_500);
+          responseTimers.push(timer);
+          return;
+        }
+        res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('warming up');
+      });
+
+      const boundPort = await warmingServer.listen(0);
+      fakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+          'process.exit(1);',
+        ].join('\n'),
+      );
+
+      const startedAt = Date.now();
+      let resolvedHandle: Awaited<ReturnType<typeof ensureViteServer>> | null = null;
+      let caughtError: Error | null = null;
+      let settledAt = 0;
+      try {
+        resolvedHandle = await ensureViteServer(fakeRoot, boundPort, abortController.signal);
+        settledAt = Date.now();
+      } catch (err) {
+        settledAt = Date.now();
+        caughtError = err instanceof Error ? err : new Error(String(err));
+      }
+
+      if (resolvedHandle !== null) {
+        await resolvedHandle.stop();
+      }
+      expect(resolvedHandle).toBeNull();
+      expect(caughtError).not.toBeNull();
+      expect(caughtError!.message).toContain('r60-5 preexisting warmup abort');
+      expect(probeRequests).toBe(2);
+      expect(abortedAt).toBeGreaterThan(0);
+      expect(Math.max(0, settledAt - abortedAt)).toBeLessThan(400);
+      expect(settledAt - startedAt).toBeLessThan(1_000);
+      expect(existsSync(join(fakeRoot, CHILD_PID_MARKER_FILE))).toBe(false);
+    } finally {
+      if (abortTimer !== null) {
+        clearTimeout(abortTimer);
+      }
+      for (const timer of responseTimers) {
+        clearTimeout(timer);
+      }
+      await warmingServer?.close();
+      if (fakeRoot !== null) {
+        rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  });
+
+  it('[R60-5] early-exit keeps polling after probe timeout (status=0) while sibling TCP port stays listening and recovers on subsequent 200', async () => {
+    await withRetryableFreePort(async (targetPort) => {
+      let siblingServer: ManagedHttpServer | null = null;
+      let coordServer: ManagedHttpServer | null = null;
+      let fakeRoot: string | null = null;
+      let serverBindError: unknown = null;
+      let childPid: number | null = null;
+      let childConfirmedDead = false;
+      const responseTimers: ReturnType<typeof setTimeout>[] = [];
+
+      try {
+        let fakeRootResolved = '';
+        let probeAfterExit = 0;
+        let sawStalledProbe = false;
+        let late503Sent = false;
+        let sawRecovered200 = false;
+        let childExitReady: Promise<void> | null = null;
+
+        siblingServer = createManagedHttpServer((_req, res) => {
+          if (!childConfirmedDead) {
+            res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('warming before exit');
+            return;
+          }
+          probeAfterExit += 1;
+          if (probeAfterExit === 1) {
+            // Absorb any trailing live-poll probe right after child exit so probe #2 is guaranteed inside early-exit grace loop
+            res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('warming after exit');
+            return;
+          }
+          if (probeAfterExit === 2) {
+            // Hang 1500ms (> 500ms early-exit probe timeout) so pollWarmingQaServer observes status=0 while TCP stays listening
+            sawStalledProbe = true;
+            const timer = setTimeout(() => {
+              late503Sent = true;
+              try {
+                res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+                res.end('late 503');
+              } catch {
+                // Client aborted on 500ms probe timeout
+              }
+            }, 1_500);
+            responseTimers.push(timer);
+            return;
+          }
+          sawRecovered200 = true;
+          res.writeHead(200, {
+            Connection: 'close',
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cross-Origin-Opener-Policy': 'same-origin',
+            'Cross-Origin-Embedder-Policy': 'require-corp',
+            'X-Ashtide-Qa-Root': fakeRootResolved,
+            'X-Ashtide-Qa-Instance': 'qa-early-exit-stalled-sibling',
+          });
+          res.end(VALID_ASHTIDE_HTML);
+        });
+
+        coordServer = createManagedHttpServer((req, res) => {
+          const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+          const parsedPid = Number(parsed.searchParams.get('pid') ?? '0');
+          if (Number.isInteger(parsedPid) && parsedPid > 0) {
+            childPid = parsedPid;
+          }
+          void siblingServer!
+            .listen(targetPort)
+            .then(() => {
+              const pidToWatch = childPid;
+              if (pidToWatch !== null) {
+                childExitReady = waitForProcessExit(pidToWatch, 2_000).then((dead) => {
+                  childConfirmedDead = dead;
+                });
+              }
+              res.writeHead(200, { Connection: 'close' });
+              res.end('bound');
+            })
+            .catch((err: unknown) => {
+              serverBindError = err;
+              res.writeHead(500, { Connection: 'close' });
+              res.end(String(err));
+            });
+        });
+
+        const coordPort = await coordServer.listen(0);
+        fakeRoot = createFakeViteProjectRoot(
+          [
+            "const http = require('node:http');",
+            `http.get('http://127.0.0.1:${coordPort}/bind?pid=' + process.pid, (res) => {`,
+            '  res.resume();',
+            "  res.on('end', () => process.exit(1));",
+            "}).on('error', () => process.exit(1));",
+          ].join('\n'),
+        );
+        fakeRootResolved = resolve(fakeRoot);
+
+        let handle: Awaited<ReturnType<typeof ensureViteServer>> | null = null;
+        try {
+          handle = await ensureViteServer(fakeRoot, targetPort);
+        } catch (err) {
+          if (
+            (serverBindError !== null && isAddrInUseError(serverBindError)) ||
+            isTransientPortStealError(err, targetPort)
+          ) {
+            throw serverBindError ?? err;
+          }
+          throw err;
+        }
+        if (childExitReady !== null) {
+          await childExitReady;
+        }
+        expect(handle).not.toBeNull();
+        expect(handle!.ownedByUs).toBe(false);
+        expect(handle!.reusePath).toBe('early-exit');
+        expect(probeAfterExit).toBeGreaterThanOrEqual(3);
+        expect(sawStalledProbe).toBe(true);
+        expect(late503Sent).toBe(false);
+        expect(sawRecovered200).toBe(true);
+        await handle!.stop();
+      } finally {
+        for (const timer of responseTimers) {
+          clearTimeout(timer);
+        }
+        if (!childConfirmedDead && childPid !== null) {
+          killProcessTree(childPid);
+        }
+        await siblingServer?.close();
+        await coordServer?.close();
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
+      }
+    });
+  });
+
+  it('[R60-5] preexisting 503 port-close falls back to spawning own server, while stalled 503 timeout preserves HTTP status 503 without spawning', async () => {
+    // 1. Preexisting server returns 503 then immediately closes port -> pollWarmingQaServer detects port-closed -> spawns own fake Vite
+    await withRetryableFreePort(async (targetPort) => {
+      let closingServer: ManagedHttpServer | null = null;
+      let fakeRoot: string | null = null;
+      let handle: Awaited<ReturnType<typeof ensureViteServer>> | null = null;
+      let childPid: number | null = null;
+      let childConfirmedDead = false;
+
+      try {
+        let sawInitial503 = false;
+        closingServer = createManagedHttpServer((_req, res) => {
+          sawInitial503 = true;
+          res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('shutting down');
+          // Stop accepting new connections without closeAllConnections() so the flushed 503 response completes cleanly
+          closingServer?.server.close();
+        });
+        await closingServer.listen(targetPort);
+
+        fakeRoot = createFakeViteProjectRoot(
+          [
+            "const fs = require('node:fs');",
+            "const http = require('node:http');",
+            "const path = require('node:path');",
+            `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+            'const port = Number(process.env.ASHTIDE_QA_PORT);',
+            'const qaRoot = process.env.ASHTIDE_QA_ROOT;',
+            'const qaInstance = process.env.ASHTIDE_QA_INSTANCE;',
+            'const server = http.createServer((_req, res) => {',
+            '  res.writeHead(200, {',
+            "    Connection: 'close',",
+            "    'Content-Type': 'text/html; charset=utf-8',",
+            "    'Cross-Origin-Opener-Policy': 'same-origin',",
+            "    'Cross-Origin-Embedder-Policy': 'require-corp',",
+            "    'X-Ashtide-Qa-Root': qaRoot,",
+            "    'X-Ashtide-Qa-Instance': qaInstance,",
+            '  });',
+            `  res.end(${JSON.stringify(VALID_ASHTIDE_HTML)});`,
+            '});',
+            "server.listen(port, '127.0.0.1', () => {",
+            "  process.stdout.write('  Local:   http://127.0.0.1:' + port + '/\\n');",
+            '});',
+          ].join('\n'),
+        );
+
+        handle = await ensureViteServer(fakeRoot, targetPort);
+        expect(sawInitial503).toBe(true);
+        expect(handle.ownedByUs).toBe(true);
+        expect(handle.port).toBe(targetPort);
+        expect(handle.pid).not.toBeNull();
+        expect(handle.reusePath).toBeUndefined();
+        childPid = handle.pid;
+        await handle.stop();
+        handle = null;
+        if (childPid !== null) {
+          childConfirmedDead = await waitForProcessExit(childPid);
+          expect(childConfirmedDead).toBe(true);
+        }
+        expect(await isPortListening(targetPort, '127.0.0.1', 400)).toBe(false);
+      } finally {
+        if (handle !== null) {
+          await handle.stop();
+        }
+        if (!childConfirmedDead) {
+          if (childPid === null && fakeRoot !== null) {
+            childPid = readChildPidMarker(fakeRoot);
+          }
+          if (childPid !== null) {
+            killProcessTree(childPid);
+          }
+        }
+        await closingServer?.close();
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
+      }
+    });
+
+    // 2. Preexisting server returns 503 then hangs on all follow-up probes until grace window expires -> preserves HTTP status 503 and never spawns child
+    {
+      let stalledServer: ManagedHttpServer | null = null;
+      let fakeRoot: string | null = null;
+      const responseTimers: ReturnType<typeof setTimeout>[] = [];
+
+      try {
+        let probeCount = 0;
+        stalledServer = createManagedHttpServer((_req, res) => {
+          probeCount += 1;
+          if (probeCount === 1) {
+            res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('warming up');
+            return;
+          }
+          // Stall every subsequent probe past 500ms so trailing probe returns status=0 while TCP stays listening
+          const timer = setTimeout(() => {
+            try {
+              res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+              res.end('still stalled');
+            } catch {
+              // Client already timed out
+            }
+          }, 5_000);
+          responseTimers.push(timer);
+        });
+
+        const boundPort = await stalledServer.listen(0);
+        fakeRoot = createFakeViteProjectRoot(
+          [
+            "const fs = require('node:fs');",
+            "const path = require('node:path');",
+            `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+            'process.exit(1);',
+          ].join('\n'),
+        );
+
+        const startedAt = Date.now();
+        let caughtError: Error | null = null;
+        try {
+          await ensureViteServer(fakeRoot, boundPort);
+        } catch (err) {
+          caughtError = err instanceof Error ? err : new Error(String(err));
+        }
+        const elapsedMs = Date.now() - startedAt;
+
+        expect(caughtError).not.toBeNull();
+        expect(caughtError!.message).toContain(`Port ${boundPort} is already occupied`);
+        expect(caughtError!.message).toContain('HTTP status 503');
+        expect(caughtError!.message).not.toContain('HTTP status 0');
+        expect(probeCount).toBeGreaterThanOrEqual(2);
+        expect(existsSync(join(fakeRoot, CHILD_PID_MARKER_FILE))).toBe(false);
+        expect(elapsedMs).toBeGreaterThanOrEqual(2_000);
+        expect(elapsedMs).toBeLessThan(4_500);
+
+        // Verify isPortListening / probeTcpPortState sanitizes non-finite & 32-bit-overflowing timeoutMs safely
+        expect(await isPortListening(boundPort, '127.0.0.1', Number.NaN)).toBe(true);
+        expect(await isPortListening(boundPort, '127.0.0.1', Number.POSITIVE_INFINITY)).toBe(true);
+        expect(await isPortListening(boundPort, '127.0.0.1', 2_147_483_648)).toBe(true);
+      } finally {
+        for (const timer of responseTimers) {
+          clearTimeout(timer);
+        }
+        await stalledServer?.close();
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
       }
     }
   });

@@ -12,6 +12,7 @@ import {
   measureTimerResolutionMs,
   type BrowserHarnessConfig,
 } from '../../tools/playtest/browser-harness.ts';
+import { formatComparableHighVarianceWarning } from '../../tools/playtest/cli.ts';
 import {
   ALL_META_CARD_IDS as barrelAllMetaCardIds,
   LIVE_CARD_POOL_COUNTS as barrelLiveCardPoolCounts,
@@ -427,7 +428,60 @@ function makeSampleRunReport(overrides?: {
   const effectiveCombatFrames = overrides?.gameplay?.combatFrames ?? 28000;
   const effectiveMeasuredFrames =
     overrides?.performance?.measuredFrames ?? overrides?.gameplay?.measuredFrames ?? 32000;
-  const effectivePerfMeasuredFrames = overrides?.performance?.measuredFrames ?? 32000;
+  const effectivePerfMeasuredFrames = effectiveMeasuredFrames;
+  const effectiveGameplayWarmupFrames = overrides?.gameplay?.warmupFrames ?? 0;
+  const effectiveGameplayMeasuredFrames =
+    overrides?.gameplay?.measuredFrames ?? effectiveMeasuredFrames;
+  const defaultRenderedFrames =
+    typeof effectiveGameplayWarmupFrames === 'number' &&
+    Number.isInteger(effectiveGameplayWarmupFrames) &&
+    effectiveGameplayWarmupFrames >= 0 &&
+    typeof effectiveGameplayMeasuredFrames === 'number' &&
+    Number.isInteger(effectiveGameplayMeasuredFrames) &&
+    effectiveGameplayMeasuredFrames >= 0
+      ? effectiveGameplayWarmupFrames + effectiveGameplayMeasuredFrames
+      : 32000;
+  const effectiveBootLongTaskCount = overrides?.performance?.bootLongTaskCount ?? 0;
+  const effectiveCombatLongTaskCount = overrides?.performance?.combatLongTaskCount ?? 0;
+  const validDefaultBootLt =
+    typeof effectiveBootLongTaskCount === 'number' &&
+    Number.isInteger(effectiveBootLongTaskCount) &&
+    effectiveBootLongTaskCount >= 0;
+  const validDefaultCombatLt =
+    typeof effectiveCombatLongTaskCount === 'number' &&
+    Number.isInteger(effectiveCombatLongTaskCount) &&
+    effectiveCombatLongTaskCount >= 0;
+  const defaultLongTaskCount =
+    (validDefaultBootLt ? effectiveBootLongTaskCount : 0) +
+    (validDefaultCombatLt ? effectiveCombatLongTaskCount : 0);
+  const defaultBootMaxLongTaskMs =
+    overrides?.performance?.bootMaxLongTaskMs ??
+    (validDefaultBootLt && effectiveBootLongTaskCount > 0 ? 60 : 0);
+  const defaultCombatMaxLongTaskMs =
+    overrides?.performance?.combatMaxLongTaskMs ??
+    (validDefaultCombatLt && effectiveCombatLongTaskCount > 0 ? 60 : 0);
+  const defaultMaxLongTaskMs =
+    typeof defaultBootMaxLongTaskMs === 'number' &&
+    Number.isFinite(defaultBootMaxLongTaskMs) &&
+    typeof defaultCombatMaxLongTaskMs === 'number' &&
+    Number.isFinite(defaultCombatMaxLongTaskMs)
+      ? Math.max(defaultBootMaxLongTaskMs, defaultCombatMaxLongTaskMs)
+      : 0;
+  const defaultCombatLongTasks: PlaytestRunReport['performance']['combatLongTasks'] =
+    validDefaultCombatLt && effectiveCombatLongTaskCount > 0
+      ? Array.from({ length: Math.min(effectiveCombatLongTaskCount, 50) }, (_, idx) => ({
+          startMs: 1000 + idx * 100,
+          durationMs:
+            typeof defaultCombatMaxLongTaskMs === 'number' &&
+            Number.isFinite(defaultCombatMaxLongTaskMs) &&
+            defaultCombatMaxLongTaskMs >= 50
+              ? defaultCombatMaxLongTaskMs
+              : 60,
+          frame: idx + 1,
+          tide: 1,
+          phase: 'combat' as const,
+        }))
+      : [];
   const effectiveWallDurationMs = overrides?.performance?.wallDurationMs ?? 12000;
   const effectiveCombatWallDurationMs = overrides?.performance?.combatWallDurationMs ?? 11800;
   const effectiveHitstopFrozen = overrides?.performance?.hitstopFrozenFrames ?? 0;
@@ -527,9 +581,9 @@ function makeSampleRunReport(overrides?: {
     startTide: null,
     finalTide: 20,
     finalTick: 32000,
-    renderedFrames: 32000,
+    renderedFrames: defaultRenderedFrames,
     warmupFrames: 0,
-    measuredFrames: 32000,
+    measuredFrames: effectiveMeasuredFrames,
     kills: 2600,
     finalHp: effectiveOutcome === 'defeat' ? 0 : 100,
     maxHp: 120,
@@ -621,7 +675,7 @@ function makeSampleRunReport(overrides?: {
       combatWallDurationMs: 11800,
       screenshotPauseMs: 0,
       warmupFrames: 0,
-      measuredFrames: 32000,
+      measuredFrames: effectivePerfMeasuredFrames,
       hitstopFrozenFrames: 0,
       hitstopFrozenFrameRatio: defaultHitstopFrozenRatio,
       effectiveFps: defaultEffectiveFps,
@@ -632,13 +686,13 @@ function makeSampleRunReport(overrides?: {
       combatFrameWorkMs: zeroStats,
       simActiveCombatFrameWorkMs: simActiveDefaultStats,
       perfByTide: defaultPerfByTide,
-      longTaskCount: 0,
-      maxLongTaskMs: 0,
+      longTaskCount: defaultLongTaskCount,
+      maxLongTaskMs: defaultMaxLongTaskMs,
       bootLongTaskCount: 0,
-      bootMaxLongTaskMs: 0,
+      bootMaxLongTaskMs: defaultBootMaxLongTaskMs,
       combatLongTaskCount: 0,
-      combatMaxLongTaskMs: 0,
-      combatLongTasks: [],
+      combatMaxLongTaskMs: defaultCombatMaxLongTaskMs,
+      combatLongTasks: defaultCombatLongTasks,
       heapSamplesMb: [40, 41],
       heapTimeline: [
         { frame: 60, usedMb: 40 },
@@ -7088,7 +7142,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
 
       // 1c. warmupFrames sync hoisted
       const syncedWarmup = makeSampleRunReport({
-        gameplay: { ...validTact.gameplay, warmupFrames: 120 },
+        gameplay: { ...validTact.gameplay, warmupFrames: 120, renderedFrames: 1120 },
         performance: { measuredFrames: 1000, warmupFrames: 120 },
       });
       expect(validateCoreSingleRunProvenance(syncedWarmup, 'WarmupOk')).toEqual([]);
@@ -8347,7 +8401,9 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(
         validateRunReport('CombatEmptyStrict', combatEmpty, { enforcePerfByTideSum: true }).ok,
       ).toBe(false);
-      expect(validateRunReport('CombatEmptyDeferred', combatEmpty).ok).toBe(true);
+      expect(
+        validateRunReport('CombatEmptyDeferred', combatEmpty, { enforcePerfByTideSum: false }).ok,
+      ).toBe(true);
       expect(evaluateComparableMultiRunSpread([combatEmpty, combatEmpty]).comparable).toBe(false);
 
       for (const [label, badPbt] of [
@@ -9328,7 +9384,9 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           enforcePerfByTideSum: false,
         }),
       ).toEqual([]);
-      expect(validateRunReport('EmptyDeferred', emptyWithCombat).ok).toBe(true);
+      expect(
+        validateRunReport('EmptyDeferred', emptyWithCombat, { enforcePerfByTideSum: false }).ok,
+      ).toBe(true);
 
       // Zero-combat non-terminal report allows perfByTide: {} even under enforcePerfByTideSum: true
       const zeroCombatTimeout = makeR55Base({
@@ -9538,8 +9596,10 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         `fabricated10xLower must fail slice parity (got: ${fabIssues.join(' | ')})`,
       ).toBe(true);
       expect(validateRunProvenance(fabricated10xLower, 'Fab10x').length).toBeGreaterThan(0);
-      // Slice parity is enforced even in default validateRunReport (enforcePerfByTideSum: false)
-      expect(validateRunReport('Fab10x', fabricated10xLower).ok).toBe(false);
+      // Slice parity is enforced even when enforcePerfByTideSum: false
+      expect(
+        validateRunReport('Fab10x', fabricated10xLower, { enforcePerfByTideSum: false }).ok,
+      ).toBe(false);
       expect(evaluateComparableMultiRunSpread([fabricated10xLower, fabricated10xLower]).comparable).toBe(
         false,
       );
@@ -12204,6 +12264,1241 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           `formatComparableViewport must reject prototype-inherited viewport.${inheritedKey} (got: ${spreadRes.issues.join(' | ')})`,
         ).toBe(true);
       }
+    });
+  });
+
+  describe('[R59-2/3 + R58-5-cli + R55-3] CLI spread tail output, single-run frame/LongTask provenance, --mobile space arg, and default enforcePerfByTideSum', () => {
+    const makeR59Base = (
+      overrides?: Parameters<typeof makeSampleRunReport>[0],
+    ): PlaytestRunReport => {
+      const baseCfw: PercentileStats = {
+        count: 1000,
+        min: 1.0,
+        avg: 2.0,
+        p50: 2.0,
+        p95: 3.0,
+        p99: 4.0,
+        max: 5.0,
+      };
+      const baseRaf: PercentileStats = {
+        count: 999,
+        min: 16.0,
+        avg: 16.67,
+        p50: 16.67,
+        p95: 17.5,
+        p99: 18.0,
+        max: 19.0,
+      };
+      const perfOverride = overrides?.performance;
+      const gameplayOverride = overrides?.gameplay;
+      const warmup = gameplayOverride?.warmupFrames ?? perfOverride?.warmupFrames ?? 0;
+      const measured = gameplayOverride?.measuredFrames ?? perfOverride?.measuredFrames ?? 1000;
+      const perfMeasured = perfOverride?.measuredFrames ?? measured;
+      const rendered = gameplayOverride?.renderedFrames ?? warmup + measured;
+      const cfw = perfOverride?.combatFrameWorkMs ?? baseCfw;
+      const hitstop = perfOverride?.hitstopFrozenFrames ?? 0;
+      const simCount = Math.max(0, 1000 - hitstop);
+      const simActive =
+        perfOverride?.simActiveCombatFrameWorkMs ??
+        (simCount === 0
+          ? { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 }
+          : hitstop === 0
+            ? { ...cfw }
+            : { ...cfw, count: simCount });
+      const mode = overrides?.mode ?? 'normal';
+      return makeSampleRunReport({
+        mode,
+        noHitstop: overrides?.noHitstop ?? (mode === 'stress'),
+        ...overrides,
+        environment: {
+          screenshotsEnabled: false,
+          ...overrides?.environment,
+        },
+        gameplay: {
+          outcome: mode === 'stress' ? 'stress_complete' : 'victory',
+          simTurretId: mode === 'stress' ? 'autocannon' : 'ashrain',
+          stressTargetCount: mode === 'stress' ? 200 : 0,
+          finalTick: Math.max(1000, warmup + measured),
+          warmupFrames: warmup,
+          measuredFrames: measured,
+          renderedFrames: rendered,
+          combatFrames: 1000,
+          redlineFrames: mode === 'stress' ? 0 : 750,
+          redlineFrameRatio: mode === 'stress' ? 0 : 0.75,
+          throttleTierFrames: [200, 600, 150, 50],
+          ...gameplayOverride,
+        },
+        performance: {
+          wallDurationMs: 16670,
+          combatWallDurationMs: 16670,
+          screenshotPauseMs: 0,
+          warmupFrames: warmup,
+          measuredFrames: perfMeasured,
+          hitstopFrozenFrames: hitstop,
+          hitstopFrozenFrameRatio: roundMetric(hitstop / 1000, 4),
+          effectiveFps: roundMetric((perfMeasured * 1000) / 16670, 2),
+          combatEffectiveFps: 59.99,
+          rafDtMs: baseRaf,
+          frameWorkMs: { ...baseCfw, count: perfMeasured },
+          combatRafDtMs: baseRaf,
+          combatFrameWorkMs: cfw,
+          simActiveCombatFrameWorkMs: simActive,
+          perfByTide: {
+            '1': {
+              combatFrames: 1000,
+              frameWorkMs: cfw,
+              simActiveCombatFrames: simCount,
+              simActiveFrameWorkMs: simActive,
+              peakConcurrent: mode === 'stress' ? 200 : 25,
+            },
+          },
+          longTaskCount: 0,
+          maxLongTaskMs: 0,
+          bootLongTaskCount: 0,
+          bootMaxLongTaskMs: 0,
+          combatLongTaskCount: 0,
+          combatMaxLongTaskMs: 0,
+          combatLongTasks: [],
+          ...perfOverride,
+        },
+      });
+    };
+
+    it('[R59-2] formatComparableMultiRunSpreadSummary outputs tailSpread/simActiveTailSpread and --check-spread warns only on metrics exceeding 15%', () => {
+      // 1. p50 identical (0.0%), p95 diverges [3.0, 3.0, 5.0] -> 66.7%, p99 diverges [4.0, 4.0, 5.14] -> 28.5%
+      const tailLow = makeR59Base({
+        mode: 'stress',
+        noHitstop: true,
+        performance: {
+          combatFrameWorkMs: { count: 1000, min: 1.0, avg: 2.0, p50: 2.0, p95: 3.0, p99: 4.0, max: 6.0 },
+        },
+      });
+      const tailHigh = makeR59Base({
+        mode: 'stress',
+        noHitstop: true,
+        performance: {
+          combatFrameWorkMs: { count: 1000, min: 1.0, avg: 2.0, p50: 2.0, p95: 5.0, p99: 5.14, max: 6.0 },
+        },
+      });
+      const tailRes = evaluateComparableMultiRunSpread([tailLow, tailLow, tailHigh]);
+      expect(tailRes.comparable).toBe(true);
+      expect(tailRes.spread.spreadRatio).toBe(0);
+      expect(tailRes.spread.highVarianceWarning).toBe(true);
+
+      const tailSummary = formatComparableMultiRunSpreadSummary(tailRes);
+      expect(tailSummary).toContain('spreadRatio=0.0%');
+      expect(tailSummary).toContain('p95SpreadRatio=66.7%');
+      expect(tailSummary).toContain('p99SpreadRatio=28.5%');
+      expect(tailSummary).toContain('simActiveSpreadRatio=0.0%');
+      expect(tailSummary).toContain('simActiveP95SpreadRatio=66.7%');
+      expect(tailSummary).toContain('simActiveP99SpreadRatio=28.5%');
+
+      // 2. combatFrameWorkMs 100% identical (p50=p95=p99=0.0%), ONLY simActive.p95 diverges [3.0, 3.0, 4.2] -> 40.0%
+      const sharedCfw: PercentileStats = {
+        count: 1000,
+        min: 1.0,
+        avg: 2.0,
+        p50: 2.0,
+        p95: 3.0,
+        p99: 4.0,
+        max: 5.0,
+      };
+      const simLowStats: PercentileStats = {
+        count: 500,
+        min: 1.5,
+        avg: 2.5,
+        p50: 2.5,
+        p95: 3.0,
+        p99: 4.0,
+        max: 5.0,
+      };
+      const simHighP95Stats: PercentileStats = {
+        count: 500,
+        min: 1.5,
+        avg: 2.5,
+        p50: 2.5,
+        p95: 4.2,
+        p99: 4.3,
+        max: 5.0,
+      };
+      const simLowRun = makeR59Base({
+        performance: {
+          hitstopFrozenFrames: 500,
+          hitstopFrozenFrameRatio: 0.5,
+          combatFrameWorkMs: sharedCfw,
+          simActiveCombatFrameWorkMs: simLowStats,
+        },
+      });
+      const simHighP95Run = makeR59Base({
+        performance: {
+          hitstopFrozenFrames: 500,
+          hitstopFrozenFrameRatio: 0.5,
+          combatFrameWorkMs: sharedCfw,
+          simActiveCombatFrameWorkMs: simHighP95Stats,
+        },
+      });
+      const simOnlyRes = evaluateComparableMultiRunSpread([simLowRun, simLowRun, simHighP95Run]);
+      expect(simOnlyRes.comparable).toBe(true);
+      expect(simOnlyRes.spread.highVarianceWarning).toBe(true);
+      const simOnlySummary = formatComparableMultiRunSpreadSummary(simOnlyRes);
+      expect(simOnlySummary).toContain('p95SpreadRatio=0.0%');
+      expect(simOnlySummary).toContain('p99SpreadRatio=0.0%');
+      expect(simOnlySummary).toContain('simActiveP95SpreadRatio=40.0%');
+      expect(simOnlySummary).toContain('simActiveP99SpreadRatio=7.5%');
+
+      // 3. 100% hitstop-frozen runs (simActive.count === 0) omit simActive tail ratios while showing combat tail ratios
+      const frozenLow = makeR59Base({
+        performance: {
+          hitstopFrozenFrames: 1000,
+          hitstopFrozenFrameRatio: 1,
+          combatFrameWorkMs: { count: 1000, min: 1.0, avg: 2.0, p50: 2.0, p95: 3.0, p99: 4.0, max: 6.0 },
+        },
+      });
+      const frozenHigh = makeR59Base({
+        performance: {
+          hitstopFrozenFrames: 1000,
+          hitstopFrozenFrameRatio: 1,
+          combatFrameWorkMs: { count: 1000, min: 1.0, avg: 2.0, p50: 2.0, p95: 5.0, p99: 4.0, max: 6.0 },
+        },
+      });
+      const frozenSummary = formatComparableMultiRunSpreadSummary(
+        evaluateComparableMultiRunSpread([frozenLow, frozenLow, frozenHigh]),
+      );
+      expect(frozenSummary).toContain('p95SpreadRatio=66.7%');
+      expect(frozenSummary).toContain('p99SpreadRatio=0.0%');
+      expect(frozenSummary).not.toContain('simActiveSpreadRatio=');
+      expect(frozenSummary).not.toContain('simActiveP95SpreadRatio=');
+      expect(frozenSummary).not.toContain('simActiveP99SpreadRatio=');
+
+      // 4. Prototype-inherited tailSpread / simActiveTailSpread MUST be ignored via own-property checks
+      const protoTailResult = Object.assign(
+        Object.create({
+          tailSpread: {
+            p95: { count: 3, min: 3, median: 3, max: 5, spreadRatio: 0.6667, highVarianceWarning: true },
+            p99: { count: 3, min: 4, median: 4, max: 6, spreadRatio: 0.5, highVarianceWarning: true },
+          },
+          simActiveTailSpread: {
+            p95: { count: 3, min: 3, median: 3, max: 5, spreadRatio: 0.6667, highVarianceWarning: true },
+            p99: { count: 3, min: 4, median: 4, max: 6, spreadRatio: 0.5, highVarianceWarning: true },
+          },
+        }) as Record<string, unknown>,
+        {
+          comparable: true,
+          issues: [],
+          spread: { count: 3, min: 2, median: 2, max: 2, spreadRatio: 0, highVarianceWarning: false },
+        },
+      ) as unknown as ComparableMultiRunSpreadResult;
+      const protoTailSummary = formatComparableMultiRunSpreadSummary(protoTailResult);
+      expect(protoTailSummary).not.toContain('p95SpreadRatio=');
+      expect(protoTailSummary).not.toContain('p99SpreadRatio=');
+      expect(protoTailSummary).not.toContain('simActiveP95SpreadRatio=');
+      expect(protoTailSummary).not.toContain('simActiveP99SpreadRatio=');
+
+      // 5. End-to-end CLI --check-spread warning lists ONLY metrics actually exceeding 15%
+      const tmpDir = mkdtempSync(join(tmpdir(), 'ashtide-r59-2-cli-'));
+      try {
+        const cliScript = join(getProjectRoot(), 'tools', 'playtest', 'cli.ts');
+        const t1 = join(tmpDir, 't1.json');
+        const t2 = join(tmpDir, 't2.json');
+        const t3 = join(tmpDir, 't3.json');
+        writeFileSync(t1, JSON.stringify(tailLow), 'utf8');
+        writeFileSync(t2, JSON.stringify(tailLow), 'utf8');
+        writeFileSync(t3, JSON.stringify(tailHigh), 'utf8');
+
+        const tailProc = spawnSync(process.execPath, [cliScript, '--check-spread', t1, t2, t3], {
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 15_000,
+        });
+        expect(tailProc.status).toBe(0);
+        expect(tailProc.stdout).toContain('p95SpreadRatio=66.7%');
+        expect(tailProc.stdout).toContain('p99SpreadRatio=28.5%');
+        expect(tailProc.stdout).toContain('simActiveP95SpreadRatio=66.7%');
+        expect(tailProc.stdout).toContain('simActiveP99SpreadRatio=28.5%');
+        expect(tailProc.stderr).toContain('HIGH VARIANCE WARNING:');
+        expect(tailProc.stderr).toContain('p95=66.7%');
+        expect(tailProc.stderr).toContain('p99=28.5%');
+        expect(tailProc.stderr).toContain('simActive.p95=66.7%');
+        expect(tailProc.stderr).toContain('simActive.p99=28.5%');
+        expect(tailProc.stderr).not.toContain('spreadRatio=0.0%');
+        expect(tailProc.stderr).not.toContain('p50=0.0%');
+
+        const s1 = join(tmpDir, 's1.json');
+        const s2 = join(tmpDir, 's2.json');
+        const s3 = join(tmpDir, 's3.json');
+        writeFileSync(s1, JSON.stringify(simLowRun), 'utf8');
+        writeFileSync(s2, JSON.stringify(simLowRun), 'utf8');
+        writeFileSync(s3, JSON.stringify(simHighP95Run), 'utf8');
+        const simProc = spawnSync(process.execPath, [cliScript, '--check-spread', s1, s2, s3], {
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 15_000,
+        });
+        expect(simProc.status).toBe(0);
+        expect(simProc.stdout).toContain('simActiveP95SpreadRatio=40.0%');
+        expect(simProc.stderr).toContain('HIGH VARIANCE WARNING:');
+        expect(simProc.stderr).toContain('simActive.p95=40.0%');
+        expect(simProc.stderr).not.toContain('spreadRatio=0.0%');
+        expect(simProc.stderr).not.toContain('p50=0.0%');
+        expect(simProc.stderr).not.toContain('p95=0.0%');
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }, 30_000);
+
+    it('[R59-2 R2] formatComparableHighVarianceWarning handles min <= 0, NaN/-Infinity, fallback, and prototype-pollution guards without contradictory wording', () => {
+      const cleanMetric = (
+        overrides?: Partial<MultiRunSpreadEvaluation>,
+      ): MultiRunSpreadEvaluation => ({
+        count: 3,
+        min: 2.0,
+        median: 2.0,
+        max: 2.0,
+        spreadRatio: 0,
+        highVarianceWarning: false,
+        ...overrides,
+      });
+
+      // 1. Clean series returns null
+      expect(
+        formatComparableHighVarianceWarning({
+          comparable: true,
+          issues: [],
+          spread: cleanMetric(),
+          simActiveSpread: cleanMetric(),
+          tailSpread: { p95: cleanMetric(), p99: cleanMetric() },
+          simActiveTailSpread: { p95: cleanMetric(), p99: cleanMetric() },
+        }),
+      ).toBeNull();
+
+      // 2. min <= 0 only (e.g. [0, 0] -> spreadRatio=0, min=0, highVarianceWarning=true): MUST NOT say "(> 15%)"
+      const nonPosWarning = formatComparableHighVarianceWarning({
+        comparable: true,
+        issues: [],
+        spread: cleanMetric({ min: 0, median: 0, max: 0, spreadRatio: 0, highVarianceWarning: true }),
+        simActiveSpread: cleanMetric(),
+        tailSpread: { p95: cleanMetric(), p99: cleanMetric() },
+        simActiveTailSpread: { p95: cleanMetric(), p99: cleanMetric() },
+      });
+      expect(nonPosWarning).not.toBeNull();
+      expect(nonPosWarning!).toContain('HIGH VARIANCE WARNING:');
+      expect(nonPosWarning!).toContain('min=0ms');
+      expect(nonPosWarning!).not.toContain('(> 15%)');
+      expect(nonPosWarning!).not.toContain('spreadRatio=0.0% (> 15%)');
+
+      // 3. NaN / -Infinity spreadRatio MUST NOT be classified as ratioExceeded (> 15%)
+      const nanWarning = formatComparableHighVarianceWarning({
+        comparable: true,
+        issues: [],
+        spread: cleanMetric({ spreadRatio: Number.NaN, highVarianceWarning: true }),
+        simActiveSpread: cleanMetric(),
+        tailSpread: {
+          p95: cleanMetric({ spreadRatio: 0.35, highVarianceWarning: true }),
+          p99: cleanMetric(),
+        },
+        simActiveTailSpread: { p95: cleanMetric(), p99: cleanMetric() },
+      });
+      expect(nanWarning).not.toBeNull();
+      expect(nanWarning!).toContain('p95=35.0%');
+      expect(nanWarning!).toContain('(> 15%)');
+      expect(nanWarning!).not.toContain('p50=n/a');
+
+      const negInfWarning = formatComparableHighVarianceWarning({
+        comparable: true,
+        issues: [],
+        spread: cleanMetric({ spreadRatio: Number.NEGATIVE_INFINITY, highVarianceWarning: true }),
+        simActiveSpread: cleanMetric(),
+        tailSpread: {
+          p95: cleanMetric({ spreadRatio: 0.4, highVarianceWarning: true }),
+          p99: cleanMetric(),
+        },
+        simActiveTailSpread: { p95: cleanMetric(), p99: cleanMetric() },
+      });
+      expect(negInfWarning).not.toBeNull();
+      expect(negInfWarning!).toContain('p95=40.0%');
+      expect(negInfWarning!).not.toContain('p50=-Infinity');
+
+      // Positive Infinity IS legitimately > threshold
+      const posInfWarning = formatComparableHighVarianceWarning({
+        comparable: true,
+        issues: [],
+        spread: cleanMetric({
+          min: 0,
+          median: 0,
+          max: 1.5,
+          spreadRatio: Number.POSITIVE_INFINITY,
+          highVarianceWarning: true,
+        }),
+      });
+      expect(posInfWarning).not.toBeNull();
+      expect(posInfWarning!).toContain('p50=Infinity');
+      expect(posInfWarning!).toContain('(> 15%)');
+
+      // 4. Fallback branch (anyWarning=true, no metric exceeded threshold and no min <= 0, including NaN/-Infinity only)
+      const fallbackZeroWarning = formatComparableHighVarianceWarning({
+        comparable: true,
+        issues: [],
+        spread: cleanMetric({ spreadRatio: 0, highVarianceWarning: true }),
+      });
+      expect(fallbackZeroWarning).not.toBeNull();
+      expect(fallbackZeroWarning!).toContain('HIGH VARIANCE WARNING:');
+      expect(fallbackZeroWarning!).not.toContain('(> 15%)');
+      expect(fallbackZeroWarning!).not.toContain('spreadRatio=0.0% (> 15%)');
+
+      const fallbackNanOnly = formatComparableHighVarianceWarning({
+        comparable: true,
+        issues: [],
+        spread: cleanMetric({ spreadRatio: Number.NaN, highVarianceWarning: true }),
+      });
+      expect(fallbackNanOnly).not.toBeNull();
+      expect(fallbackNanOnly!).not.toContain('(> 15%)');
+
+      const fallbackNegInfOnly = formatComparableHighVarianceWarning({
+        comparable: true,
+        issues: [],
+        spread: cleanMetric({ spreadRatio: Number.NEGATIVE_INFINITY, highVarianceWarning: true }),
+      });
+      expect(fallbackNegInfOnly).not.toBeNull();
+      expect(fallbackNegInfOnly!).not.toContain('(> 15%)');
+
+      // 5. Prototype-pollution guards: inherited highVarianceWarning / tailSpread / spreadRatio / min MUST be ignored
+      const protoWarningResult = Object.assign(
+        Object.create({
+          tailSpread: {
+            p95: cleanMetric({ spreadRatio: 0.8, highVarianceWarning: true }),
+            p99: cleanMetric(),
+          },
+        }) as Record<string, unknown>,
+        {
+          comparable: true,
+          issues: [],
+          spread: Object.assign(
+            Object.create({ highVarianceWarning: true, spreadRatio: 0.9, min: 0 }) as Record<
+              string,
+              unknown
+            >,
+            { count: 3, median: 2, max: 2 },
+          ),
+        },
+      ) as unknown as ComparableMultiRunSpreadResult;
+      expect(formatComparableHighVarianceWarning(protoWarningResult)).toBeNull();
+
+      // Own highVarianceWarning=true on p95, but prototype-inherited spreadRatio/min on p50 must not leak p50
+      const protoRatioOnP50 = {
+        comparable: true,
+        issues: [],
+        spread: Object.assign(
+          Object.create({ spreadRatio: 0.95, min: 0 }) as Record<string, unknown>,
+          { count: 3, median: 2, max: 2, highVarianceWarning: true },
+        ),
+        tailSpread: {
+          p95: cleanMetric({ spreadRatio: 0.25, highVarianceWarning: true }),
+          p99: cleanMetric(),
+        },
+      } as unknown as ComparableMultiRunSpreadResult;
+      const protoRatioWarn = formatComparableHighVarianceWarning(protoRatioOnP50);
+      expect(protoRatioWarn).not.toBeNull();
+      expect(protoRatioWarn!).toContain('p95=25.0%');
+      expect(protoRatioWarn!).not.toContain('p50=');
+      expect(protoRatioWarn!).not.toContain('95.0%');
+    });
+
+    it('[R59-3] validateCoreSingleRunProvenance enforces measuredFrames/renderedFrames and LongTask cross-field consistency with own-property guards', () => {
+      const makeEntry = (idx: number, durationMs = 60) => ({
+        startMs: 1000 + idx * 100,
+        durationMs,
+        frame: idx + 1,
+        tide: 1,
+        phase: 'combat' as const,
+      });
+
+      // Positive controls: coherent frames + LongTasks (including 0.01ms rounding tolerance & 50-entry runner truncation cap)
+      const validWarmupAndLt = makeR59Base({
+        gameplay: { warmupFrames: 30, measuredFrames: 1000, renderedFrames: 1030 },
+        performance: {
+          warmupFrames: 30,
+          measuredFrames: 1000,
+          bootLongTaskCount: 2,
+          bootMaxLongTaskMs: 55,
+          combatLongTaskCount: 3,
+          longTaskCount: 5,
+          combatMaxLongTaskMs: 68.5,
+          maxLongTaskMs: 68.49, // within 0.01ms rounding tolerance
+          combatLongTasks: [makeEntry(0, 52), makeEntry(1, 68.5), makeEntry(2, 58)],
+        },
+      });
+      expect(validateCoreSingleRunProvenance(validWarmupAndLt, 'ValidLt')).toEqual([]);
+      expect(validateRunReport('ValidLt', validWarmupAndLt).ok).toBe(true);
+      expect(evaluateComparableMultiRunSpread([validWarmupAndLt, validWarmupAndLt]).comparable).toBe(true);
+
+      // [R59-3 R2] Normal victory/defeat end-phase settlement frame deltas (+265/+320 victory, +55/+60 defeat)
+      const validNormalVictoryDelta265 = makeR59Base({
+        mode: 'normal',
+        gameplay: { outcome: 'victory', warmupFrames: 0, measuredFrames: 1000, renderedFrames: 1265 },
+        performance: { warmupFrames: 0, measuredFrames: 1000 },
+      });
+      expect(validateCoreSingleRunProvenance(validNormalVictoryDelta265, 'NormalVictory265')).toEqual([]);
+      expect(validateRunReport('NormalVictory265', validNormalVictoryDelta265).ok).toBe(true);
+      expect(
+        evaluateComparableMultiRunSpread([validNormalVictoryDelta265, validNormalVictoryDelta265])
+          .comparable,
+      ).toBe(true);
+
+      const validNormalVictoryDelta320 = makeR59Base({
+        mode: 'normal',
+        gameplay: { outcome: 'victory', warmupFrames: 0, measuredFrames: 1000, renderedFrames: 1320 },
+        performance: { warmupFrames: 0, measuredFrames: 1000 },
+      });
+      expect(validateCoreSingleRunProvenance(validNormalVictoryDelta320, 'NormalVictory320')).toEqual([]);
+      expect(validateRunReport('NormalVictory320', validNormalVictoryDelta320).ok).toBe(true);
+
+      const validNormalDefeatDelta55 = makeR59Base({
+        mode: 'normal',
+        gameplay: {
+          outcome: 'defeat',
+          finalHp: 0,
+          warmupFrames: 0,
+          measuredFrames: 1000,
+          renderedFrames: 1055,
+        },
+        performance: { warmupFrames: 0, measuredFrames: 1000 },
+      });
+      expect(validateCoreSingleRunProvenance(validNormalDefeatDelta55, 'NormalDefeat55')).toEqual([]);
+      expect(validateRunReport('NormalDefeat55', validNormalDefeatDelta55).ok).toBe(true);
+      expect(
+        evaluateComparableMultiRunSpread([validNormalDefeatDelta55, validNormalDefeatDelta55])
+          .comparable,
+      ).toBe(true);
+
+      const validNormalDefeatDelta60 = makeR59Base({
+        mode: 'normal',
+        gameplay: {
+          outcome: 'defeat',
+          finalHp: 0,
+          warmupFrames: 0,
+          measuredFrames: 1000,
+          renderedFrames: 1060,
+        },
+        performance: { warmupFrames: 0, measuredFrames: 1000 },
+      });
+      expect(validateCoreSingleRunProvenance(validNormalDefeatDelta60, 'NormalDefeat60')).toEqual([]);
+      expect(validateRunReport('NormalDefeat60', validNormalDefeatDelta60).ok).toBe(true);
+
+      const validStressExact = makeR59Base({
+        mode: 'stress',
+        noHitstop: true,
+        gameplay: { warmupFrames: 120, measuredFrames: 1000, renderedFrames: 1120 },
+        performance: { warmupFrames: 120, measuredFrames: 1000 },
+      });
+      expect(validateCoreSingleRunProvenance(validStressExact, 'StressExact')).toEqual([]);
+      expect(validateRunReport('StressExact', validStressExact).ok).toBe(true);
+
+      const validTimeoutExact = makeR59Base({
+        mode: 'normal',
+        gameplay: { outcome: 'timeout', warmupFrames: 0, measuredFrames: 1000, renderedFrames: 1000 },
+        performance: { warmupFrames: 0, measuredFrames: 1000 },
+      });
+      expect(
+        validateCoreSingleRunProvenance(validTimeoutExact, 'TimeoutExact', { allowNormalTimeout: true }),
+      ).toEqual([]);
+      expect(validateRunReport('TimeoutExact', validTimeoutExact, { allowTimeout: true }).ok).toBe(true);
+
+      // Runner caps combatLongTasks at 50 even when combatLongTaskCount > 50
+      const validCappedLt = makeR59Base({
+        performance: {
+          bootLongTaskCount: 1,
+          bootMaxLongTaskMs: 52,
+          combatLongTaskCount: 75,
+          longTaskCount: 76,
+          combatMaxLongTaskMs: 92.4,
+          maxLongTaskMs: 92.4,
+          combatLongTasks: Array.from({ length: 50 }, (_, idx) => makeEntry(idx, 60)),
+        },
+      });
+      expect(validateCoreSingleRunProvenance(validCappedLt, 'ValidCappedLt')).toEqual([]);
+
+      // Boot-only longTask with 0 combatLongTaskCount
+      const validBootOnlyLt = makeR59Base({
+        performance: {
+          bootLongTaskCount: 1,
+          bootMaxLongTaskMs: 74,
+          combatLongTaskCount: 0,
+          longTaskCount: 1,
+          combatMaxLongTaskMs: 0,
+          maxLongTaskMs: 74,
+          combatLongTasks: [],
+        },
+      });
+      expect(validateCoreSingleRunProvenance(validBootOnlyLt, 'ValidBootOnlyLt')).toEqual([]);
+
+      // Negative cases
+      const negativeCases: readonly (readonly [string, PlaytestRunReport, string])[] = [
+        [
+          'gameplay-measured-desync',
+          makeR59Base({
+            gameplay: { measuredFrames: 999, renderedFrames: 999 },
+            performance: { measuredFrames: 1000 },
+          }),
+          'measuredFrames',
+        ],
+        [
+          'gameplay-measured-neg',
+          makeR59Base({
+            gameplay: { measuredFrames: -1, renderedFrames: 1000 },
+            performance: { measuredFrames: 1000 },
+          }),
+          'measuredFrames',
+        ],
+        [
+          'rendered-below-sum',
+          makeR59Base({
+            gameplay: { warmupFrames: 30, measuredFrames: 1000, renderedFrames: 1000 },
+            performance: { warmupFrames: 30, measuredFrames: 1000 },
+          }),
+          'renderedFrames',
+        ],
+        [
+          'rendered-unsafe-sum',
+          makeR59Base({
+            gameplay: {
+              warmupFrames: Number.MAX_SAFE_INTEGER,
+              measuredFrames: 10,
+              renderedFrames: Number.MAX_SAFE_INTEGER + 10,
+            },
+            performance: {
+              warmupFrames: Number.MAX_SAFE_INTEGER,
+              measuredFrames: 10,
+            },
+          }),
+          'renderedFrames',
+        ],
+        [
+          'normal-victory-delta-over-320',
+          makeR59Base({
+            mode: 'normal',
+            gameplay: { outcome: 'victory', warmupFrames: 0, measuredFrames: 1000, renderedFrames: 1321 },
+            performance: { warmupFrames: 0, measuredFrames: 1000 },
+          }),
+          'renderedFrames',
+        ],
+        [
+          'normal-defeat-delta-over-60',
+          makeR59Base({
+            mode: 'normal',
+            gameplay: {
+              outcome: 'defeat',
+              finalHp: 0,
+              warmupFrames: 0,
+              measuredFrames: 1000,
+              renderedFrames: 1061,
+            },
+            performance: { warmupFrames: 0, measuredFrames: 1000 },
+          }),
+          'renderedFrames',
+        ],
+        [
+          'stress-complete-nonzero-delta',
+          makeR59Base({
+            mode: 'stress',
+            noHitstop: true,
+            gameplay: {
+              outcome: 'stress_complete',
+              warmupFrames: 120,
+              measuredFrames: 1000,
+              renderedFrames: 1121,
+            },
+            performance: { warmupFrames: 120, measuredFrames: 1000 },
+          }),
+          'renderedFrames',
+        ],
+        [
+          'normal-timeout-nonzero-delta',
+          makeR59Base({
+            mode: 'normal',
+            gameplay: { outcome: 'timeout', warmupFrames: 0, measuredFrames: 1000, renderedFrames: 1001 },
+            performance: { warmupFrames: 0, measuredFrames: 1000 },
+          }),
+          'renderedFrames',
+        ],
+        [
+          'rendered-float',
+          makeR59Base({
+            gameplay: { renderedFrames: 1000.5 },
+          }),
+          'renderedFrames',
+        ],
+        [
+          'boot-lt-negative',
+          makeR59Base({
+            performance: { bootLongTaskCount: -1, combatLongTaskCount: 1, longTaskCount: 0 },
+          }),
+          'bootLongTaskCount',
+        ],
+        [
+          'total-lt-mismatch',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 1,
+              bootMaxLongTaskMs: 55,
+              combatLongTaskCount: 2,
+              longTaskCount: 2,
+              combatMaxLongTaskMs: 60,
+              maxLongTaskMs: 60,
+              combatLongTasks: [makeEntry(0), makeEntry(1)],
+            },
+          }),
+          'longTaskCount',
+        ],
+        [
+          'total-lt-float',
+          makeR59Base({
+            performance: { longTaskCount: 0.5 },
+          }),
+          'longTaskCount',
+        ],
+        [
+          'boot-max-nonzero-when-zero-count',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 0,
+              bootMaxLongTaskMs: 55,
+              combatLongTaskCount: 0,
+              longTaskCount: 0,
+              combatMaxLongTaskMs: 0,
+              maxLongTaskMs: 0,
+              combatLongTasks: [],
+            },
+          }),
+          'bootMaxLongTaskMs',
+        ],
+        [
+          'boot-max-below-50-when-positive-count',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 1,
+              bootMaxLongTaskMs: 49.9,
+              combatLongTaskCount: 0,
+              longTaskCount: 1,
+              combatMaxLongTaskMs: 0,
+              maxLongTaskMs: 50,
+              combatLongTasks: [],
+            },
+          }),
+          'bootMaxLongTaskMs',
+        ],
+        [
+          'boot-max-nan',
+          makeR59Base({
+            performance: { bootMaxLongTaskMs: Number.NaN },
+          }),
+          'bootMaxLongTaskMs',
+        ],
+        [
+          'max-lt-below-combat-max',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 0,
+              bootMaxLongTaskMs: 0,
+              combatLongTaskCount: 1,
+              longTaskCount: 1,
+              combatMaxLongTaskMs: 68.5,
+              maxLongTaskMs: 68.48,
+              combatLongTasks: [makeEntry(0, 68.5)],
+            },
+          }),
+          'maxLongTaskMs',
+        ],
+        [
+          'max-lt-exceeds-boot-and-combat-max',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 1,
+              bootMaxLongTaskMs: 55,
+              combatLongTaskCount: 1,
+              longTaskCount: 2,
+              combatMaxLongTaskMs: 68.5,
+              maxLongTaskMs: 80,
+              combatLongTasks: [makeEntry(0, 68.5)],
+            },
+          }),
+          'maxLongTaskMs',
+        ],
+        [
+          'max-lt-below-boot-max',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 1,
+              bootMaxLongTaskMs: 90,
+              combatLongTaskCount: 1,
+              longTaskCount: 2,
+              combatMaxLongTaskMs: 60,
+              maxLongTaskMs: 60,
+              combatLongTasks: [makeEntry(0, 60)],
+            },
+          }),
+          'maxLongTaskMs',
+        ],
+        [
+          'max-lt-nonzero-when-total-zero',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 0,
+              bootMaxLongTaskMs: 0,
+              combatLongTaskCount: 0,
+              combatMaxLongTaskMs: 0,
+              longTaskCount: 0,
+              maxLongTaskMs: 60,
+              combatLongTasks: [],
+            },
+          }),
+          'maxLongTaskMs',
+        ],
+        [
+          'max-lt-below-50-when-total-positive',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 1,
+              bootMaxLongTaskMs: 55,
+              combatLongTaskCount: 0,
+              combatMaxLongTaskMs: 0,
+              longTaskCount: 1,
+              maxLongTaskMs: 49.9,
+              combatLongTasks: [],
+            },
+          }),
+          'maxLongTaskMs',
+        ],
+        [
+          'combat-max-nonzero-when-zero-count',
+          makeR59Base({
+            performance: {
+              combatLongTaskCount: 0,
+              combatMaxLongTaskMs: 55,
+              maxLongTaskMs: 55,
+              combatLongTasks: [],
+            },
+          }),
+          'combatMaxLongTaskMs',
+        ],
+        [
+          'combat-max-below-50-when-positive-count',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 0,
+              combatLongTaskCount: 1,
+              longTaskCount: 1,
+              combatMaxLongTaskMs: 49.9,
+              maxLongTaskMs: 49.9,
+              combatLongTasks: [makeEntry(0, 49.9)],
+            },
+          }),
+          'combatMaxLongTaskMs',
+        ],
+        [
+          'combat-max-nan',
+          makeR59Base({
+            performance: { combatMaxLongTaskMs: Number.NaN },
+          }),
+          'combatMaxLongTaskMs',
+        ],
+        [
+          'max-lt-negative',
+          makeR59Base({
+            performance: { maxLongTaskMs: -5 },
+          }),
+          'maxLongTaskMs',
+        ],
+        [
+          'combat-lt-non-array',
+          makeR59Base({
+            performance: {
+              combatLongTasks: null as unknown as PlaytestRunReport['performance']['combatLongTasks'],
+            },
+          }),
+          'combatLongTasks',
+        ],
+        [
+          'combat-lt-nonempty-when-zero-count',
+          makeR59Base({
+            performance: {
+              combatLongTaskCount: 0,
+              combatLongTasks: [makeEntry(0)],
+            },
+          }),
+          'combatLongTasks',
+        ],
+        [
+          'combat-lt-empty-when-positive-count',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 0,
+              combatLongTaskCount: 2,
+              longTaskCount: 2,
+              combatMaxLongTaskMs: 65,
+              maxLongTaskMs: 65,
+              combatLongTasks: [],
+            },
+          }),
+          'combatLongTasks',
+        ],
+        [
+          'combat-lt-truncated-below-count',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 0,
+              combatLongTaskCount: 10,
+              longTaskCount: 10,
+              combatMaxLongTaskMs: 65,
+              maxLongTaskMs: 65,
+              combatLongTasks: [makeEntry(0, 65), makeEntry(1, 55), makeEntry(2, 52)],
+            },
+          }),
+          'combatLongTasks',
+        ],
+        [
+          'combat-lt-capped-short-49',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 0,
+              combatLongTaskCount: 75,
+              longTaskCount: 75,
+              combatMaxLongTaskMs: 92.4,
+              maxLongTaskMs: 92.4,
+              combatLongTasks: Array.from({ length: 49 }, (_, idx) => makeEntry(idx, 60)),
+            },
+          }),
+          'combatLongTasks',
+        ],
+        [
+          'combat-lt-exceeds-50-cap',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 0,
+              combatLongTaskCount: 60,
+              longTaskCount: 60,
+              combatMaxLongTaskMs: 65,
+              maxLongTaskMs: 65,
+              combatLongTasks: Array.from({ length: 55 }, (_, idx) => makeEntry(idx, 65)),
+            },
+          }),
+          'combatLongTasks',
+        ],
+        [
+          'combat-lt-exceeds-count',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 0,
+              combatLongTaskCount: 1,
+              longTaskCount: 1,
+              combatMaxLongTaskMs: 65,
+              maxLongTaskMs: 65,
+              combatLongTasks: [makeEntry(0, 65), makeEntry(1, 65)],
+            },
+          }),
+          'combatLongTasks',
+        ],
+        [
+          'combat-lt-sparse-array',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 0,
+              combatLongTaskCount: 1,
+              longTaskCount: 1,
+              combatMaxLongTaskMs: 65,
+              maxLongTaskMs: 65,
+              combatLongTasks: new Array(1) as unknown as PlaytestRunReport['performance']['combatLongTasks'],
+            },
+          }),
+          'combatLongTasks',
+        ],
+        [
+          'combat-lt-entry-duration-below-50',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 0,
+              combatLongTaskCount: 2,
+              longTaskCount: 2,
+              combatMaxLongTaskMs: 65,
+              maxLongTaskMs: 65,
+              combatLongTasks: [makeEntry(0, 65), makeEntry(1, 49.9)],
+            },
+          }),
+          'durationMs',
+        ],
+        [
+          'combat-lt-entry-duration-exceeds-combat-max',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 0,
+              combatLongTaskCount: 2,
+              longTaskCount: 2,
+              combatMaxLongTaskMs: 65,
+              maxLongTaskMs: 65,
+              combatLongTasks: [makeEntry(0, 65), makeEntry(1, 65.05)],
+            },
+          }),
+          'durationMs',
+        ],
+        [
+          'combat-lt-entry-startMs-negative',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 0,
+              combatLongTaskCount: 1,
+              longTaskCount: 1,
+              combatMaxLongTaskMs: 65,
+              maxLongTaskMs: 65,
+              combatLongTasks: [{ ...makeEntry(0, 65), startMs: -0.1 }],
+            },
+          }),
+          'startMs',
+        ],
+        [
+          'combat-lt-entry-frame-float',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 0,
+              combatLongTaskCount: 1,
+              longTaskCount: 1,
+              combatMaxLongTaskMs: 65,
+              maxLongTaskMs: 65,
+              combatLongTasks: [{ ...makeEntry(0, 65), frame: 1.5 }],
+            },
+          }),
+          'frame',
+        ],
+        [
+          'combat-lt-entry-tide-zero',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 0,
+              combatLongTaskCount: 1,
+              longTaskCount: 1,
+              combatMaxLongTaskMs: 65,
+              maxLongTaskMs: 65,
+              combatLongTasks: [{ ...makeEntry(0, 65), tide: 0 }],
+            },
+          }),
+          'tide',
+        ],
+        [
+          'combat-lt-entry-phase-wrong',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 0,
+              combatLongTaskCount: 1,
+              longTaskCount: 1,
+              combatMaxLongTaskMs: 65,
+              maxLongTaskMs: 65,
+              combatLongTasks: [{ ...makeEntry(0, 65), phase: 'upgrade' }],
+            },
+          }),
+          'phase',
+        ],
+        [
+          'combat-lt-max-entry-below-combat-max',
+          makeR59Base({
+            performance: {
+              bootLongTaskCount: 0,
+              combatLongTaskCount: 3,
+              longTaskCount: 3,
+              combatMaxLongTaskMs: 85,
+              maxLongTaskMs: 85,
+              combatLongTasks: [makeEntry(0, 52), makeEntry(1, 60), makeEntry(2, 58)],
+            },
+          }),
+          'combatLongTasks',
+        ],
+      ];
+
+      for (const [name, badReport, expectedToken] of negativeCases) {
+        const coreIssues = validateCoreSingleRunProvenance(badReport, name);
+        expect(
+          coreIssues.some((e) => e.includes(expectedToken)),
+          `${name}: validateCoreSingleRunProvenance must flag ${expectedToken} (got: ${coreIssues.join(' | ')})`,
+        ).toBe(true);
+        const runRes = validateRunReport(name, badReport);
+        expect(runRes.ok, `${name}: validateRunReport must fail`).toBe(false);
+        expect(
+          runRes.errors.some((e) => e.includes(expectedToken)),
+          `${name}: validateRunReport must flag ${expectedToken} (got: ${runRes.errors.join(' | ')})`,
+        ).toBe(true);
+        const spreadRes = evaluateComparableMultiRunSpread([badReport, badReport]);
+        expect(
+          spreadRes.comparable,
+          `${name}: evaluateComparableMultiRunSpread([badReport, badReport]) must fail`,
+        ).toBe(false);
+        expect(
+          spreadRes.issues.some((e) => e.includes(expectedToken)),
+          `${name}: evaluateComparableMultiRunSpread([badReport, badReport]) must flag ${expectedToken} (got: ${spreadRes.issues.join(' | ')})`,
+        ).toBe(true);
+      }
+
+      // Timeout with non-zero delta MUST still fail on renderedFrames even with allowTimeout: true
+      const badTimeoutDelta = makeR59Base({
+        mode: 'normal',
+        gameplay: { outcome: 'timeout', warmupFrames: 0, measuredFrames: 1000, renderedFrames: 1001 },
+        performance: { warmupFrames: 0, measuredFrames: 1000 },
+      });
+      const badTimeoutCore = validateCoreSingleRunProvenance(badTimeoutDelta, 'BadTimeoutDelta', {
+        allowNormalTimeout: true,
+      });
+      expect(badTimeoutCore.some((e) => e.includes('renderedFrames'))).toBe(true);
+      const badTimeoutRun = validateRunReport('BadTimeoutDelta', badTimeoutDelta, {
+        allowTimeout: true,
+      });
+      expect(badTimeoutRun.ok).toBe(false);
+      expect(badTimeoutRun.errors.some((e) => e.includes('renderedFrames'))).toBe(true);
+
+      // Prototype-pollution guards: every frame & LongTask field (and combatLongTasks entry fields) MUST be own properties
+      const protoGameplayFields = ['warmupFrames', 'measuredFrames', 'renderedFrames'] as const;
+      for (const key of protoGameplayFields) {
+        const ownG: Record<string, unknown> = {
+          ...(validWarmupAndLt.gameplay as unknown as Record<string, unknown>),
+        };
+        const inheritedVal = ownG[key];
+        delete ownG[key];
+        const protoReport: PlaytestRunReport = {
+          ...validWarmupAndLt,
+          gameplay: Object.assign(
+            Object.create({ [key]: inheritedVal }) as Record<string, unknown>,
+            ownG,
+          ) as unknown as PlaytestRunReport['gameplay'],
+        };
+        const issues = validateCoreSingleRunProvenance(protoReport, `proto-g-${key}`);
+        expect(
+          issues.some((e) => e.includes(key)),
+          `prototype-inherited gameplay.${key} must fail (got: ${issues.join(' | ')})`,
+        ).toBe(true);
+      }
+
+      const protoPerfFields = [
+        'warmupFrames',
+        'measuredFrames',
+        'bootLongTaskCount',
+        'bootMaxLongTaskMs',
+        'combatLongTaskCount',
+        'longTaskCount',
+        'combatMaxLongTaskMs',
+        'maxLongTaskMs',
+        'combatLongTasks',
+      ] as const;
+      for (const key of protoPerfFields) {
+        const ownP: Record<string, unknown> = {
+          ...(validWarmupAndLt.performance as unknown as Record<string, unknown>),
+        };
+        const inheritedVal = ownP[key];
+        delete ownP[key];
+        const protoReport: PlaytestRunReport = {
+          ...validWarmupAndLt,
+          performance: Object.assign(
+            Object.create({ [key]: inheritedVal }) as Record<string, unknown>,
+            ownP,
+          ) as unknown as PlaytestRunReport['performance'],
+        };
+        const issues = validateCoreSingleRunProvenance(protoReport, `proto-p-${key}`);
+        expect(
+          issues.some((e) => e.includes(key)),
+          `prototype-inherited performance.${key} must fail (got: ${issues.join(' | ')})`,
+        ).toBe(true);
+      }
+
+      const protoEntryFields = ['startMs', 'durationMs', 'frame', 'tide', 'phase'] as const;
+      for (const key of protoEntryFields) {
+        const baseEntry: Record<string, unknown> = { ...makeEntry(0, 68.5) };
+        const inheritedVal = baseEntry[key];
+        delete baseEntry[key];
+        const protoEntry = Object.assign(
+          Object.create({ [key]: inheritedVal }) as Record<string, unknown>,
+          baseEntry,
+        ) as unknown as PlaytestRunReport['performance']['combatLongTasks'][number];
+        const protoEntryReport = makeR59Base({
+          performance: {
+            bootLongTaskCount: 0,
+            bootMaxLongTaskMs: 0,
+            combatLongTaskCount: 1,
+            longTaskCount: 1,
+            combatMaxLongTaskMs: 68.5,
+            maxLongTaskMs: 68.5,
+            combatLongTasks: [protoEntry],
+          },
+        });
+        const issues = validateCoreSingleRunProvenance(protoEntryReport, `proto-lt-entry-${key}`);
+        expect(
+          issues.some((e) => e.includes(key)),
+          `prototype-inherited combatLongTasks[0].${key} must fail (got: ${issues.join(' | ')})`,
+        ).toBe(true);
+      }
+    });
+
+    it('[R58-5-cli] parseCliArgs supports space-separated --mobile false / --mobile true while preserving bare flag and --mobile=<bool>', () => {
+      expect(parseCliArgs(['--mobile', 'false']).mobile).toBe(false);
+      expect(parseCliArgs(['--mobile', 'true']).mobile).toBe(true);
+
+      const falseThenSeed = parseCliArgs(['--mobile', 'false', '--seed=42']);
+      expect(falseThenSeed.mobile).toBe(false);
+      expect(falseThenSeed.seed).toBe(42);
+
+      const trueThenSeed = parseCliArgs(['--mobile', 'true', '--seed=42']);
+      expect(trueThenSeed.mobile).toBe(true);
+      expect(trueThenSeed.seed).toBe(42);
+
+      // Override bare --mobile with subsequent --mobile false
+      expect(parseCliArgs(['--mobile', '--mobile', 'false']).mobile).toBe(false);
+
+      // Bare switch and --mobile=<bool> remain intact
+      expect(parseCliArgs(['--mobile']).mobile).toBe(true);
+      const bareThenSeed = parseCliArgs(['--mobile', '--seed=99']);
+      expect(bareThenSeed.mobile).toBe(true);
+      expect(bareThenSeed.seed).toBe(99);
+      expect(parseCliArgs(['--mobile=false']).mobile).toBe(false);
+      expect(parseCliArgs(['--mobile=true']).mobile).toBe(true);
+
+      // Non-boolean token after --mobile must NOT be consumed
+      expect(() => parseCliArgs(['--mobile', 'maybe'])).toThrow(/Unknown CLI argument: maybe/);
+    });
+
+    it('[R55-3] validateRunReport enforces enforcePerfByTideSum=true by default while still honoring explicit opt-out', () => {
+      const partialStats: PercentileStats = {
+        count: 500,
+        min: 1.0,
+        avg: 2.0,
+        p50: 2.0,
+        p95: 3.0,
+        p99: 4.0,
+        max: 5.0,
+      };
+      const sumMismatchReport = makeR59Base({
+        performance: {
+          perfByTide: {
+            '1': {
+              combatFrames: 500,
+              frameWorkMs: partialStats,
+              simActiveCombatFrames: 500,
+              simActiveFrameWorkMs: partialStats,
+              peakConcurrent: 25,
+            },
+          },
+        },
+      });
+      const defaultSumRes = validateRunReport('R55-3-SumMismatch', sumMismatchReport);
+      expect(defaultSumRes.ok).toBe(false);
+      expect(defaultSumRes.errors.some((e) => e.includes('perfByTide'))).toBe(true);
+
+      const emptyPerfByTideReport = makeR59Base({
+        performance: { perfByTide: {} },
+      });
+      const defaultEmptyRes = validateRunReport('R55-3-Empty', emptyPerfByTideReport);
+      expect(defaultEmptyRes.ok).toBe(false);
+      expect(defaultEmptyRes.errors.some((e) => e.includes('perfByTide is empty'))).toBe(true);
+
+      // Explicit opt-out still works
+      expect(
+        validateRunReport('R55-3-OptOutSum', sumMismatchReport, { enforcePerfByTideSum: false }).ok,
+      ).toBe(true);
+      expect(
+        validateRunReport('R55-3-OptOutEmpty', emptyPerfByTideReport, { enforcePerfByTideSum: false }).ok,
+      ).toBe(true);
     });
   });
 });

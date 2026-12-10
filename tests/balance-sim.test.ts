@@ -9466,4 +9466,192 @@ describe('Headless balance simulator', () => {
       ).toBe(0);
     });
   });
+
+  describe('[Commit 5T / Boss #89A parity] Ashencrown P2 sliver-shield bare-core backfire & stopRange=0 barrage telegraph hold', () => {
+    it('[#89A / R54-C5-1] triggers 3.5% HP bare-core backfire on 0 < prevShield < minMeaningfulShield without double-firing on meaningful shield breaks', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const ashencrown = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ashencrown')!;
+
+      const runShieldCase = (shieldGrantRatio: number) => {
+        const boss: TidebringerDef = {
+          ...ashencrown,
+          tideNumber: 1,
+          spawnDelaySec: 0,
+          baseHp: 2000,
+          contactDamage: 0,
+          phases: [
+            {
+              ...ashencrown.phases[1]!,
+              phaseIndex: 1,
+              hpThresholdRatio: 1,
+              transitionStaggerSec: 0,
+              stopRange: 340,
+              shieldGrantRatio,
+              shieldDamageReduction: 0,
+              armorHardness: 0,
+              summon: undefined,
+              pressure: {
+                kind: 'ranged_barrage',
+                intervalSec: 0.05,
+                telegraphSec: 1.25,
+                range: 1000,
+                projectileCount: 1,
+                damagePerHit: 0,
+              },
+            },
+            {
+              ...ashencrown.phases[2]!,
+              phaseIndex: 2,
+              hpThresholdRatio: 0.9,
+              shieldGrantRatio: 0,
+              armorHardness: 0,
+              summon: undefined,
+              pressure: undefined,
+              ruleOverride: undefined,
+            },
+            {
+              ...ashencrown.phases[2]!,
+              phaseIndex: 3,
+              hpThresholdRatio: 0.05,
+              shieldGrantRatio: 0,
+              armorHardness: 0,
+              summon: undefined,
+              pressure: undefined,
+              ruleOverride: undefined,
+            },
+          ],
+        };
+        return simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) =>
+              t.id === 'ridgebreaker'
+                ? {
+                    ...ridgeBase,
+                    stats: {
+                      ...ridgeBase.stats,
+                      damage: 120,
+                      fireRate: 1.0,
+                      heatPerShot: 0,
+                      coolPerSec: 30,
+                      critChance: 0,
+                      spreadDeg: 0,
+                      heatSpreadDeg: 0,
+                      range: 1200,
+                    },
+                  }
+                : t,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·89A残盾裸核反噬验真',
+                phase: 'endgame' as const,
+                isEliteTide: true,
+                hpScale: 1,
+                groups: [],
+              },
+            ],
+            tidebringers: [boss],
+          },
+          turretId: 'ridgebreaker',
+          seed: 9,
+          profile: 'ace',
+          enableDraft: false,
+        });
+      };
+
+      // baseHp=2000, law barrage threshold=3% -> damageThreshold=60 -> minMeaningfulShield=max(10, 60*0.2)=12.
+      // Sliver shield = 2000 * 0.0025 = 5 (< 12): meaningfulShieldBreak=false, damage=120 >= 60 interrupts -> MUST trigger 3.5% HP bare-core backfire!
+      const sliverRes = runShieldCase(0.0025);
+      expect(sliverRes.won).toBe(true);
+      expect(
+        sliverRes.telemetry.bareCoreBackfires,
+        '[#89A / R54-C5-1] 0 < prevShield (5) < minMeaningfulShield (12) must trigger bare-core backfire instead of falling into a dead zone',
+      ).toBe(1);
+
+      // Meaningful shield = 2000 * 0.01 = 20 (>= 12): meaningfulShieldBreak=true -> MUST NOT double-fire bare-core HP backfire!
+      const meaningfulRes = runShieldCase(0.01);
+      expect(meaningfulRes.won).toBe(true);
+      expect(
+        meaningfulRes.telemetry.bareCoreBackfires,
+        '[#89A / R54-C5-1] meaningful shield break (prevShield=20 >= 12) must NOT double-fire bare-core HP backfire',
+      ).toBe(0);
+    });
+
+    it('[#89A] holds stopRange=0 Tidebringer (Veilcaster P3) at x >= 2/ROAD_TO_WORLD_SCALE during active ranged_barrage telegraph so barrage fires instead of aborting', () => {
+      const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const veilcaster = TIDEBRINGERS.find((b) => b.id === 'tidebringer-veilcaster')!;
+
+      const pacifistTurret: TurretDef = {
+        ...ashBase,
+        stats: { ...ashBase.stats, damage: 0.001, fireRate: 0.001, critChance: 0 },
+        hull: { maxHp: 500, tideClearRepair: 0 },
+      };
+      // Spawns at x=1000, speed=375 px/s (=500 road-u/s) -> after 1.96s reaches x=20 (> 2/0.75=2.67u) and initiates 0.85s ranged_barrage telegraph.
+      // Without hold-at-2px, boss walks 500*0.85=425u to x=0 in 0.04s and silently aborts its 3x40=120 dmg barrage!
+      const closeBarrageBoss: TidebringerDef = {
+        ...veilcaster,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 50000,
+        contactDamage: 1,
+        attackCooldownSec: 10.0,
+        phases: [
+          {
+            ...veilcaster.phases[2],
+            phaseIndex: 1,
+            hpThresholdRatio: 1.0,
+            transitionStaggerSec: 0,
+            speed: 375,
+            stopRange: 0,
+            summon: undefined,
+            pressure: {
+              kind: 'ranged_barrage',
+              range: 600,
+              intervalSec: 1.96,
+              telegraphSec: 0.85,
+              projectileCount: 3,
+              damagePerHit: 40,
+            },
+          },
+          { ...veilcaster.phases[2], phaseIndex: 2, hpThresholdRatio: 0.5, summon: undefined },
+          { ...veilcaster.phases[2], phaseIndex: 3, hpThresholdRatio: 0.2, summon: undefined },
+        ] as const,
+      };
+
+      const res = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? pacifistTurret : t)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·89A弹幕蓄力停步防吞验真',
+              phase: 'onboarding',
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [closeBarrageBoss],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'novice',
+        enableDraft: false,
+      });
+
+      // Barrage fires once (3 * 40 = 120 dmg), then boss advances the last ~2.67u to x=0 and only deals 1 dmg / 10s melee (~24 dmg over 240s).
+      expect(
+        res.telemetry.hullDamageTaken,
+        '[#89A] active ranged_barrage telegraph near wall must hold at x >= 2/ROAD_TO_WORLD_SCALE and fire 120-dmg barrage instead of walking to x=0 and aborting',
+      ).toBeGreaterThanOrEqual(120);
+      expect(
+        res.telemetry.hullDamageTaken,
+        '[#89A] after telegraph completes, stopRange=0 boss must walk to x=0 and switch to pure melee without firing wall-parked barrages',
+      ).toBeLessThan(200);
+      expect(res.tideStats[0]!.durationSec).toBeGreaterThan(20);
+    });
+  });
 });

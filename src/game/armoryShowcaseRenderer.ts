@@ -1,6 +1,7 @@
 import type { TurretDelivery } from '../data/types.ts';
 import {
-  TURRET_VISUALS_ASPHALT_HEX, drawBurnZone, drawDeliveryProjectile, drawTurretBarrelProfile, type GraphicsLike,
+  TURRET_VISUALS_ASPHALT_HEX, drawBurnZone, drawDeliveryProjectile, drawTurretBarrelProfile,
+  type GraphicsLike, type TurretClipBounds,
 } from '../render/turretVisuals.ts';
 import {
   SHOWCASE_CLOSE_BTN, SHOWCASE_LANE_RECT, SHOWCASE_LAUNCH_BTN, SHOWCASE_MODAL_RECT,
@@ -13,6 +14,7 @@ export interface SettlementMilestoneExtrasInput {
   readonly hasNewBest: boolean; readonly hasAffordableUnlock: boolean; readonly unlockProgressRatio: number;
   readonly showMilestoneBar: boolean; readonly flashEnabled: boolean; readonly flashIntensity: number; readonly visualTimeMs: number;
   readonly fadeAlpha?: number;
+  readonly reducedMotion?: boolean;
 }
 export type ShowcaseLaunchButtonTone = 'amber' | 'emerald' | 'muted' | 'danger';
 export interface ShowcaseModalRenderOptions {
@@ -27,6 +29,7 @@ export interface ShowcaseModalRenderOptions {
   readonly isTouchMode?: boolean;
   readonly switchPulseDir?: -1 | 0 | 1;
   readonly switchPulseRatio?: number;
+  readonly reducedMotion?: boolean;
 }
 
 /** Ash breakdown strip Y inside Settlement card (clears title bottom 358 & stats top 390). */
@@ -81,6 +84,12 @@ const LANE_LEFT = SHOWCASE_LANE_RECT.x;
 const LANE_RIGHT = LANE_LEFT + SHOWCASE_LANE_RECT.w;
 const LANE_TOP = SHOWCASE_LANE_RECT.y;
 const LANE_BOTTOM = LANE_TOP + SHOWCASE_LANE_RECT.h;
+const SHOWCASE_LANE_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
+  minX: LANE_LEFT,
+  maxX: LANE_RIGHT,
+  minY: LANE_TOP,
+  maxY: LANE_BOTTOM,
+});
 
 function buildUnitCircleTable(segments: number): Float32Array {
   const count = Math.max(3, Math.trunc(segments));
@@ -252,7 +261,10 @@ export function drawSettlementMilestoneExtras(g: GraphicsLike, input: Settlement
     g.fillRect(bar.x + 2, bar.y + 2, innerW, bar.h - 4);
   }
   if (input.hasAffordableUnlock) {
-    const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(finiteOr(input.visualTimeMs, 0) * 0.001 * TWO_PI * MILESTONE_PULSE_HZ) : 0;
+    const pulse01 =
+      effFlash > 0 && input.reducedMotion !== true
+        ? 0.5 + 0.5 * Math.sin(finiteOr(input.visualTimeMs, 0) * 0.001 * TWO_PI * MILESTONE_PULSE_HZ)
+        : 0;
     const borderColor = lerpColorHex(c.milestoneBorderAffordableSteady, c.milestoneBorderAffordableFlash, effFlash * (0.45 + 0.55 * pulse01));
     drawRectBorderFast(
       g,
@@ -346,7 +358,7 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
     const d = state.dummies[i]!;
     if (!d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
     const r = clamp(d.radius, 4, 36);
-    const margin = r + 5;
+    const margin = r + 6;
     const dx = clamp(d.x, LANE_LEFT + margin, LANE_RIGHT - margin);
     const dy = clamp(d.y, LANE_TOP + margin, LANE_BOTTOM - margin);
     const hpRatio = clamp01(finiteOr(d.hpRatio, 0));
@@ -357,14 +369,18 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
     fillPolyDisk(g, dx, dy + 3, r * 0.92, UNIT_CIRCLE_8);
     g.fillStyle(0x0b0e14, 1);
     fillPolyDisk(g, dx, dy, r + 1.5, UNIT_CIRCLE_8);
-    g.fillStyle(d.armored ? 0x475569 : 0x3b4252, 1);
+    // Lifted outer hulls clear WCAG 1.4.11 >= 3.05:1 over both 0x0b0e14 outline and lane asphalt (0x25282f).
+    g.fillStyle(d.armored ? 0x728196 : 0x68748a, 1);
     fillPolyDisk(g, dx, dy, r, UNIT_CIRCLE_8);
-    g.fillStyle(d.armored ? 0x64748b : 0x525b6e, 1);
+    g.fillStyle(d.armored ? 0x94a3b8 : 0x828fa4, 1);
     fillPolyDisk(g, dx, dy, r * (d.armored ? 0.62 : 0.56), UNIT_CIRCLE_8);
     g.fillStyle(0xe2e8f0, 0.78);
     fillPolyDisk(g, dx, dy, Math.max(2, r * 0.22), UNIT_CIRCLE_8);
 
     if (shieldRatio > 0) {
+      // Pass 1: Dark backing ring strictly before Pass-2 cyan shield arc (>= 4.5:1 even over bright burn/flash).
+      g.fillStyle(0x0d1015, 0.9);
+      fillPolyRingRange(g, dx, dy, r + 3.2, 4.4, UNIT_CIRCLE_12, 6, 6);
       g.fillStyle(0x7dd3fc, 0.92);
       fillPolyRingRange(g, dx, dy, r + 3.2, 2.2, UNIT_CIRCLE_12, 6, 6);
     }
@@ -580,6 +596,7 @@ export function drawTurretShowcaseModal(
   const c = ARMORY_SHOWCASE_COLORS;
   const effFlash = effectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const flashVisible = effFlash > 0;
+  const reducedMotion = opts.reducedMotion === true;
   const elapsedMs = finiteOr(state.elapsedMs, 0);
   const switchPulseDir: -1 | 0 | 1 =
     opts.switchPulseDir === -1 ? -1 : opts.switchPulseDir === 1 ? 1 : 0;
@@ -599,7 +616,10 @@ export function drawTurretShowcaseModal(
   g.fillStyle(c.modalHeaderBg, 0.96);
   g.fillRect(mx + 2, my + 2, mw - 4, 84);
   if (isUnlock) {
-    const pulse01 = flashVisible ? 0.5 + 0.5 * Math.sin(finiteOr(opts.visualTimeMs, 0) * 0.001 * TWO_PI * MODAL_UNLOCK_PULSE_HZ) : 0;
+    const pulse01 =
+      flashVisible && !reducedMotion
+        ? 0.5 + 0.5 * Math.sin(finiteOr(opts.visualTimeMs, 0) * 0.001 * TWO_PI * MODAL_UNLOCK_PULSE_HZ)
+        : 0;
     const arm = 16;
     g.fillStyle(lerpColorHex(c.modalBorderUnlock, c.modalBorderUnlockFlash, effFlash * (0.45 + 0.55 * pulse01)), 1);
     g.fillRect(mx, my, arm, 3); g.fillRect(mx, my, 3, arm);
@@ -630,9 +650,9 @@ export function drawTurretShowcaseModal(
       clampedBurnZoneScratch.radius = maxR;
       clampedBurnZoneScratch.remainingTicks = zone.remainingTicks;
       clampedBurnZoneScratch.maxTicks = zone.maxTicks;
-      drawBurnZone(g, clampedBurnZoneScratch, flashVisible, effFlash, elapsedMs);
+      drawBurnZone(g, clampedBurnZoneScratch, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, reducedMotion);
     } else {
-      drawBurnZone(g, zone, flashVisible, effFlash, elapsedMs);
+      drawBurnZone(g, zone, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, reducedMotion);
     }
   }
   drawShowcaseDummies(g, state, effFlash);
@@ -659,7 +679,7 @@ export function drawTurretShowcaseModal(
       const reach = Math.max(12, proj.blastRadius ?? Math.max(proj.radius * 3, 52)) + 4;
       if (tx - reach < LANE_LEFT || tx + reach > LANE_RIGHT || ty - reach < LANE_TOP || ty + reach > LANE_BOTTOM) continue;
     }
-    drawDeliveryProjectile(g, proj, flashVisible, effFlash, elapsedMs);
+    drawDeliveryProjectile(g, proj, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, undefined, reducedMotion);
   }
 
   // 8. Impact/blast rings (12-gon triangle-strip ring) & sparks (fillRect chips)

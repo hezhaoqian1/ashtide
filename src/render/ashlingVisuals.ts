@@ -48,6 +48,10 @@ export interface AshlingVisualSnapshot {
   readonly hp?: number;
   readonly maxHp?: number;
   readonly enraged?: boolean;
+  readonly y?: number;
+  readonly vy?: number;
+  readonly stopRange?: number;
+  readonly stunTicksLeft?: number;
 }
 
 export const ASHLING_VISUALS_ASPHALT_HEX = 0x25282f;
@@ -66,6 +70,10 @@ export const SCORCH_HEXER_SIGHTLINE_BACKING_PAD_PX = 1.25;
 export const SCORCH_HEXER_SIGHTLINE_MIN_LEN_PX = 4;
 export const SCORCH_HEXER_SIGHTLINE_DASH_COUNT = 5;
 export const SCORCH_HEXER_SIGHTLINE_DASH_DUTY = 0.66;
+export const SCORCH_HEXER_APPROACH_WINDOW_PX = 195;
+export const SCORCH_HEXER_APPROACH_MIN_RATIO = 0.05;
+export const SCORCH_HEXER_APPROACH_STOP_TOLERANCE_PX = 1;
+export const SCORCH_HEXER_APPROACH_PULSE_HZ = 1.6;
 export type ScorchHexerSightlinePassMode = 'both' | 'backing' | 'core';
 export type AshWarderBulwarkPassMode = 'both' | 'backing' | 'core';
 export type AshlingFxPoolPassMode = 'both' | 'backing' | 'core';
@@ -3485,6 +3493,7 @@ export function drawSlagAegisShieldNonFlashCue(
   r: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
+  passMode: AshlingFxPoolPassMode = 'both',
 ): void {
   if (
     !Number.isFinite(cx) ||
@@ -3500,46 +3509,105 @@ export function drawSlagAegisShieldNonFlashCue(
     return;
   }
   const safeAlpha = clamp01(alpha);
-  drawBarricadeStripFast(
-    g,
-    cx,
-    cy,
-    r,
-    BARRICADE_PROW_POS_7,
-    BARRICADE_PROW_NORM_7,
-    3.2,
-    7.4,
-    0x0d1015,
-    safeAlpha * 0.72,
-    clipBounds,
-  );
-  drawBarricadeStripFast(
-    g,
-    cx,
-    cy,
-    r,
-    BARRICADE_PROW_POS_7,
-    BARRICADE_PROW_NORM_7,
-    4.2,
-    6.4,
-    SLAG_AEGIS_NON_FLASH_CUE_HEX,
-    safeAlpha,
-    clipBounds,
-  );
+  if (passMode !== 'core') {
+    drawBarricadeStripFast(
+      g,
+      cx,
+      cy,
+      r,
+      BARRICADE_PROW_POS_7,
+      BARRICADE_PROW_NORM_7,
+      3.2,
+      7.4,
+      0x0d1015,
+      safeAlpha * 0.72,
+      clipBounds,
+    );
+  }
+  if (passMode !== 'backing') {
+    drawBarricadeStripFast(
+      g,
+      cx,
+      cy,
+      r,
+      BARRICADE_PROW_POS_7,
+      BARRICADE_PROW_NORM_7,
+      4.2,
+      6.4,
+      SLAG_AEGIS_NON_FLASH_CUE_HEX,
+      safeAlpha,
+      clipBounds,
+    );
+  }
+}
+
+/**
+ * Pure read-only approaching-to-brace ratio `[0, 1]` for `#8 scorch-hexer` as it advances
+ * through the final `195px` ahead of its `stopY = defenseLineY - stopRange` firing line.
+ * Returns `0` when charging (`chargeRatio > 0.01`), dead, stunned, stationary/knocked back,
+ * at/past the brace line, above the approach window, or when optional pose fields are omitted
+ * (preserving 100% backward-compatible bit-identical rendering for bare visual snapshots).
+ */
+export function computeScorchHexerApproachRatio(
+  asher: AshlingVisualSnapshot,
+  chargeRatio = 0,
+  defenseLineY = 820,
+): number {
+  if (asher.kind !== 'scorch-hexer') {
+    return 0;
+  }
+  if (!Number.isFinite(chargeRatio) || chargeRatio > 0.01) {
+    return 0;
+  }
+  if (asher.hp !== undefined && (!Number.isFinite(asher.hp) || asher.hp <= 0)) {
+    return 0;
+  }
+  if (
+    asher.stunTicksLeft !== undefined &&
+    Number.isFinite(asher.stunTicksLeft) &&
+    asher.stunTicksLeft > 0
+  ) {
+    return 0;
+  }
+  const y = asher.y;
+  const stopRange = asher.stopRange;
+  if (
+    y === undefined ||
+    !Number.isFinite(y) ||
+    stopRange === undefined ||
+    !Number.isFinite(stopRange) ||
+    stopRange <= 0 ||
+    !Number.isFinite(defenseLineY)
+  ) {
+    return 0;
+  }
+  if (asher.vy !== undefined && (!Number.isFinite(asher.vy) || asher.vy <= 0)) {
+    return 0;
+  }
+  const stopY = defenseLineY - stopRange;
+  if (y >= stopY - SCORCH_HEXER_APPROACH_STOP_TOLERANCE_PX) {
+    return 0;
+  }
+  const startY = stopY - SCORCH_HEXER_APPROACH_WINDOW_PX;
+  if (y <= startY) {
+    return 0;
+  }
+  return clamp01((y - startY) / SCORCH_HEXER_APPROACH_WINDOW_PX);
 }
 
 /**
  * Draws full-detail Scorch-Hexer (#8) thermal overlay:
- * - Dark-iron dorsal backplate (3 tris) + twin vertical cast-iron smokestacks with charging vent lips (0 tris)
+ * - Dark-iron dorsal backplate (3 tris) + twin vertical cast-iron smokestacks with approaching/charging vent lips (0 tris)
  * - Triple-prong tuning-fork thermal conduits (Pass-0 0x0d1015 @ 0.84 dark contour backing + Pass-1 colored prongs => 6 backing + 6 colored tris)
- * - Expanding dorsal thermal sac (12 tris, 1.0x -> 1.48x during 0.65s charge; strictly steady at Flash-OFF idle)
+ * - Expanding dorsal thermal sac (12 tris, 1.0x -> 1.16x approaching, 1.0x -> 1.48x during 0.65s charge; strictly steady at Flash-OFF idle)
+ * - Approaching-to-brace 2-Pass dark-backed forward calibration sight-pip diamond ONLY while approach > 0.05 & charge <= 0.01 (+2 backing + 2 colored tris => 23 colored <= 34, 31 total approaching)
  * - Charging convergence ring around muzzle ONLY while chargeRatio > 0.01 (+12 backing + 12 colored tris => 33 colored <= 34, 51 total charging)
  * - Forward glowing twin thermal eyes (0 tris)
- * Total: 27 tris idle (21 colored + 6 backing) / 51 tris charging (33 colored + 18 backing), zero strokePath, WCAG >= 3.05:1, monotonic 0/25/50/100%, clipped via clipBounds.
+ * Total: 27 tris idle (21 colored + 6 backing) / 31 tris approaching (23 colored + 8 backing) / 51 tris charging (33 colored + 18 backing), zero strokePath, WCAG >= 3.05:1, monotonic 0..100%, clipped via clipBounds.
  */
 export function drawScorchHexerDetailOverlay(
   g: AshlingVisualGraphicsLike,
-  _asher: AshlingVisualSnapshot,
+  asher: AshlingVisualSnapshot,
   cx: number,
   cy: number,
   r: number,
@@ -3572,6 +3640,22 @@ export function drawScorchHexerDetailOverlay(
   }
   const charge = clamp01(Number.isFinite(chargeRatio) ? chargeRatio : 0);
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+  const rawApproach = computeScorchHexerApproachRatio(asher, charge);
+  const approach = rawApproach > SCORCH_HEXER_APPROACH_MIN_RATIO ? rawApproach : 0;
+  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  let pipY = 0;
+  let pipRx = 0;
+  let pipRy = 0;
+  if (approach > 0) {
+    const approachPulse =
+      effFlash > 0 && !reducedMotion
+        ? Math.sin(timeSec * TWO_PI * SCORCH_HEXER_APPROACH_PULSE_HZ)
+        : 0;
+    const pipPulseScale = 1 + 0.06 * approachPulse * effFlash;
+    pipY = cy + r * (1.28 + 0.12 * (1 - approach));
+    pipRx = Math.max(2.0, r * (0.14 + 0.08 * approach)) * pipPulseScale;
+    pipRy = Math.max(2.6, r * (0.19 + 0.09 * approach)) * pipPulseScale;
+  }
   const outerColor =
     effFlash > 0
       ? lerpColorHex(SCORCH_HEXER_STEADY_HEX, SCORCH_HEXER_FLASH_OUTER_HEX, effFlash)
@@ -3602,7 +3686,7 @@ export function drawScorchHexerDetailOverlay(
   const rightStackX = cx + r * 0.56 - stackW * 0.5;
   const leftStackY = cy - r * 0.88 - safeStride * 0.12;
   const rightStackY = cy - r * 0.88 + safeStride * 0.12;
-  const ventLift = 2.0 * charge;
+  const ventLift = 2.0 * charge + 1.15 * approach;
   const ventLipH = 2.4 + ventLift;
   g.fillStyle(0x1e1412, 1);
   fillClippedRectFast(
@@ -3679,8 +3763,8 @@ export function drawScorchHexerDetailOverlay(
       clipBounds,
       prongBackStyled,
     ) || prongBackStyled;
-  // [R84-F5] Emit charging convergence ring's Pass-0 0x0d1015 @ 0.84 dark contour strictly before
-  // foreground prongs & dorsal sac (reusing active 0x0d1015@0.84 fillStyle; unchanged 33 <= 34 colored tri budget)
+  // [R84-F5] Emit charging convergence ring's (or approaching sight-pip's) Pass-0 0x0d1015 @ 0.84 dark contour
+  // strictly before foreground prongs & dorsal sac (reusing active 0x0d1015@0.84 fillStyle; <= 34 colored tri budget)
   const chargeRingR = charge > 0.01 ? r * (0.52 - 0.2 * charge) : 0;
   const chargeRingW = charge > 0.01 ? 1.6 + 1.0 * charge : 0;
   if (charge > 0.01) {
@@ -3691,6 +3775,26 @@ export function drawScorchHexerDetailOverlay(
       chargeRingR,
       HEX_UNIT_6,
       chargeRingW + 2.0,
+      0x0d1015,
+      0.84,
+      clipBounds,
+      (hexerFastTri || clipBounds !== undefined) && prongBackStyled,
+    );
+  } else if (approach > 0) {
+    const bkRx = pipRx + 1.6;
+    const bkRy = pipRy + 1.6;
+    POLY_SCRATCH[0] = cx;
+    POLY_SCRATCH[1] = pipY - bkRy;
+    POLY_SCRATCH[2] = cx + bkRx;
+    POLY_SCRATCH[3] = pipY;
+    POLY_SCRATCH[4] = cx;
+    POLY_SCRATCH[5] = pipY + bkRy;
+    POLY_SCRATCH[6] = cx - bkRx;
+    POLY_SCRATCH[7] = pipY;
+    fillStyledConvexPolyFast(
+      g,
+      POLY_SCRATCH,
+      4,
       0x0d1015,
       0.84,
       clipBounds,
@@ -3739,12 +3843,11 @@ export function drawScorchHexerDetailOverlay(
   );
 
   // 4. Expanding dorsal thermal sac (2 x fillDiskFast with HEX_UNIT_6 => 12 tris)
-  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
   const idlePulse =
     effFlash > 0 && !reducedMotion && charge <= 0.01
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SCORCH_HEXER_IDLE_PULSE_HZ)
       : 0;
-  const sacScale = 1 + 0.48 * charge + 0.05 * idlePulse * effFlash;
+  const sacScale = 1 + 0.48 * charge + 0.16 * approach + 0.05 * idlePulse * effFlash;
   const sacR = Math.max(3.8, r * 0.34) * sacScale;
   g.fillStyle(outerColor, 0.88 + 0.1 * effFlash);
   fillDiskFast(g, cx, cy - r * 0.16, sacR, HEX_UNIT_6, clipBounds);
@@ -3752,8 +3855,9 @@ export function drawScorchHexerDetailOverlay(
   g.fillStyle(coreColor, sacCoreAlpha);
   fillDiskFast(g, cx, cy - r * 0.18, sacR * (0.48 + 0.12 * charge), HEX_UNIT_6, clipBounds);
 
-  // 5. Charging convergence ring foreground around muzzle (ONLY while charging => +12 colored tris;
-  //    Pass-0 0x0d1015 @ 0.84 dark contour was emitted above before foreground prongs & dorsal sac)
+  // 5. Charging convergence ring foreground around muzzle (ONLY while charging => +12 colored tris),
+  //    or approaching-to-brace calibration sight-pip diamond (+2 colored tris, reusing active coreColor @ sacCoreAlpha fillStyle).
+  //    Both Pass-0 0x0d1015 @ 0.84 dark contours were emitted above before foreground prongs & dorsal sac.
   if (charge > 0.01) {
     const chargeRingColor =
       effFlash > 0
@@ -3774,6 +3878,16 @@ export function drawScorchHexerDetailOverlay(
       clipBounds,
       skipChargeRingStyle,
     );
+  } else if (approach > 0) {
+    POLY_SCRATCH[0] = cx;
+    POLY_SCRATCH[1] = pipY - pipRy;
+    POLY_SCRATCH[2] = cx + pipRx;
+    POLY_SCRATCH[3] = pipY;
+    POLY_SCRATCH[4] = cx;
+    POLY_SCRATCH[5] = pipY + pipRy;
+    POLY_SCRATCH[6] = cx - pipRx;
+    POLY_SCRATCH[7] = pipY;
+    fillConvexPolyFast(g, POLY_SCRATCH, 4, clipBounds);
   }
 
   // 6. Forward Flash-modulated twin eyes (0xd99226 -> 0xfb923c matching swarm_lod; 0xeab34c -> 0xffedd5 highlight; pure clipped rects, 0 tris)
@@ -6218,9 +6332,9 @@ export function drawCinderBroodDetailOverlay(
     const rupCenterY = cy + r * 0.22;
     const rupTx = 0.6561787266586369; // 0.40 / hypot(0.40, 0.46)
     const rupTy = 0.7546055356574325; // 0.46 / hypot(0.40, 0.46)
-    const rupFgW = r * 0.115;
-    const rupBackW = r * 0.255;
-    const rupCapPad = r * 0.075;
+    const rupFgW = Math.max(1.4, r * 0.115);
+    const rupBackW = Math.max(rupFgW + 1.4, r * 0.255);
+    const rupCapPad = Math.max(0.6, r * 0.075);
 
     let ruptureBackStyled = false;
     if (
@@ -6581,6 +6695,7 @@ export function drawCinderBroodShieldNonFlashCue(
   r: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
+  passMode: AshlingFxPoolPassMode = 'both',
 ): void {
   if (
     !Number.isFinite(cx) ||
@@ -6596,32 +6711,36 @@ export function drawCinderBroodShieldNonFlashCue(
     return;
   }
   const safeAlpha = clamp01(alpha);
-  drawBarricadeStripFast(
-    g,
-    cx,
-    cy,
-    r,
-    CINDER_BROOD_PROW_POS_5,
-    CINDER_BROOD_PROW_NORM_5,
-    2.2,
-    6.4,
-    0x0d1015,
-    safeAlpha * 0.72,
-    clipBounds,
-  );
-  drawBarricadeStripFast(
-    g,
-    cx,
-    cy,
-    r,
-    CINDER_BROOD_PROW_POS_5,
-    CINDER_BROOD_PROW_NORM_5,
-    3.2,
-    5.4,
-    SLAG_AEGIS_NON_FLASH_CUE_HEX,
-    safeAlpha,
-    clipBounds,
-  );
+  if (passMode !== 'core') {
+    drawBarricadeStripFast(
+      g,
+      cx,
+      cy,
+      r,
+      CINDER_BROOD_PROW_POS_5,
+      CINDER_BROOD_PROW_NORM_5,
+      2.2,
+      6.4,
+      0x0d1015,
+      safeAlpha * 0.72,
+      clipBounds,
+    );
+  }
+  if (passMode !== 'backing') {
+    drawBarricadeStripFast(
+      g,
+      cx,
+      cy,
+      r,
+      CINDER_BROOD_PROW_POS_5,
+      CINDER_BROOD_PROW_NORM_5,
+      3.2,
+      5.4,
+      SLAG_AEGIS_NON_FLASH_CUE_HEX,
+      safeAlpha,
+      clipBounds,
+    );
+  }
 }
 
 /**

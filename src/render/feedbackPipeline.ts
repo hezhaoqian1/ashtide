@@ -520,8 +520,7 @@ export class FeedbackPipeline {
           const isCounterplayHeatFlareVent =
             event.abilityKind === 'heat_flare' &&
             event.counterplayBreak === true &&
-            (event.value === undefined ||
-              (typeof event.value === 'number' && Number.isFinite(event.value) && event.value === 0));
+            !(typeof event.value === 'number' && event.value > 0);
           if (
             event.phase === 'trigger' &&
             event.abilityKind !== 'summon' &&

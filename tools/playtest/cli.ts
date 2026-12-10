@@ -233,7 +233,13 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       continue;
     }
     if (arg === '--mobile') {
-      mobile = true;
+      const next = argv[i + 1];
+      if (next === 'true' || next === 'false') {
+        mobile = next === 'true';
+        i += 1;
+      } else {
+        mobile = true;
+      }
       continue;
     }
     if (arg === '--compare-pair') {
@@ -507,14 +513,13 @@ export function validateRunReport(
       `[${safeLabel}] Selected turret mismatch: requested "${safeScalarString(rawTurret)}", confirmed "${safeScalarString(rawSelected)}"`,
     );
   }
-  // [R52-4] perfByTide sum parity defaults to false here until read-only
-  // tests/regression/playtest-harness.test.ts:322 aligns its 1-tide perfByTide stub (1100)
-  // with gameplay.combatFrames (28000 / 1000); live CLI passes enforcePerfByTideSum: true.
+  // [R55-3] Enforce perfByTide sum parity by default now that all regression fixtures align
+  // their per-tide frame totals with gameplay.combatFrames (callers may still opt out explicitly).
   const coreProvenanceIssues = validateCoreSingleRunProvenance(report, safeLabel, {
     allowNormalTimeout: options?.allowTimeout === true,
     verboseTimeoutMessage: true,
     allowDirty: options?.allowDirty === true,
-    enforcePerfByTideSum: options?.enforcePerfByTideSum ?? false,
+    enforcePerfByTideSum: options?.enforcePerfByTideSum ?? true,
   });
   for (let i = 0; i < coreProvenanceIssues.length; i += 1) {
     pushUniqueError(`[${safeLabel}] ${coreProvenanceIssues[i]!}`);
@@ -1010,6 +1015,110 @@ function formatSpreadRatioPct(raw: unknown): string {
   return Number.isNaN(raw) ? 'n/a' : String(raw);
 }
 
+function readOwnRecordProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+function readOwnSubRecord(
+  obj: Record<string, unknown> | null,
+  key: string,
+): Record<string, unknown> | null {
+  if (obj === null) {
+    return null;
+  }
+  const raw = readOwnRecordProp(obj, key);
+  return isPlainRecord(raw) ? raw : null;
+}
+
+function hasValidSpreadSamples(
+  entry: Record<string, unknown> | null,
+): entry is Record<string, unknown> {
+  if (entry === null) {
+    return false;
+  }
+  const count = readOwnRecordProp(entry, 'count');
+  return typeof count === 'number' && Number.isFinite(count) && count >= 2;
+}
+
+export function formatComparableHighVarianceWarning(
+  result: ComparableMultiRunSpreadResult,
+  warnThresholdRatio = 0.15,
+): string | null {
+  if (!isPlainRecord(result)) {
+    return null;
+  }
+  const spread = readOwnSubRecord(result, 'spread');
+  const simActiveSpread = readOwnSubRecord(result, 'simActiveSpread');
+  const tailSpread = readOwnSubRecord(result, 'tailSpread');
+  const tailP95 = readOwnSubRecord(tailSpread, 'p95');
+  const tailP99 = readOwnSubRecord(tailSpread, 'p99');
+  const simTailSpread = readOwnSubRecord(result, 'simActiveTailSpread');
+  const simTailP95 = readOwnSubRecord(simTailSpread, 'p95');
+  const simTailP99 = readOwnSubRecord(simTailSpread, 'p99');
+
+  const metrics: readonly (readonly [string, Record<string, unknown> | null])[] = [
+    ['p50', spread],
+    ['p95', tailP95],
+    ['p99', tailP99],
+    ['simActive.p50', simActiveSpread],
+    ['simActive.p95', simTailP95],
+    ['simActive.p99', simTailP99],
+  ];
+
+  const anyWarning = metrics.some(
+    ([, entry]) => entry !== null && readOwnRecordProp(entry, 'highVarianceWarning') === true,
+  );
+  if (!anyWarning) {
+    return null;
+  }
+
+  const safeThreshold =
+    Number.isFinite(warnThresholdRatio) && warnThresholdRatio >= 0 ? warnThresholdRatio : 0.15;
+  const thresholdPct = `${Math.round(safeThreshold * 100)}%`;
+  const ratioExceededParts: string[] = [];
+  const nonPositiveParts: string[] = [];
+  for (let i = 0; i < metrics.length; i += 1) {
+    const [name, entry] = metrics[i]!;
+    if (!hasValidSpreadSamples(entry)) {
+      continue;
+    }
+    const ratio = readOwnRecordProp(entry, 'spreadRatio');
+    const min = readOwnRecordProp(entry, 'min');
+    const ratioExceeded =
+      typeof ratio === 'number' &&
+      (ratio === Number.POSITIVE_INFINITY || (Number.isFinite(ratio) && ratio > safeThreshold));
+    const hasNonPositive = typeof min === 'number' && Number.isFinite(min) && min <= 0;
+    if (ratioExceeded) {
+      ratioExceededParts.push(`${name}=${formatSpreadRatioPct(ratio)}`);
+    } else if (hasNonPositive) {
+      nonPositiveParts.push(
+        `${name}(min=${safeScalarString(min)}ms <= 0ms, spreadRatio=${formatSpreadRatioPct(ratio)})`,
+      );
+    }
+  }
+
+  if (ratioExceededParts.length > 0 && nonPositiveParts.length > 0) {
+    return `[MultiRunSpread] HIGH VARIANCE WARNING: ${ratioExceededParts.join(', ')} (> ${thresholdPct}); non-positive sample(s): ${nonPositiveParts.join(', ')} — cross-build attribution requires interleaved A/B re-test.`;
+  }
+  if (ratioExceededParts.length > 0) {
+    return `[MultiRunSpread] HIGH VARIANCE WARNING: ${ratioExceededParts.join(', ')} (> ${thresholdPct}) — cross-build attribution requires interleaved A/B re-test.`;
+  }
+  if (nonPositiveParts.length > 0) {
+    return `[MultiRunSpread] HIGH VARIANCE WARNING: non-positive sample(s): ${nonPositiveParts.join(', ')} — cross-build attribution requires interleaved A/B re-test.`;
+  }
+
+  const flaggedMetrics: string[] = [];
+  for (let i = 0; i < metrics.length; i += 1) {
+    const [name, entry] = metrics[i]!;
+    if (entry !== null && readOwnRecordProp(entry, 'highVarianceWarning') === true) {
+      flaggedMetrics.push(
+        `${name}(spreadRatio=${formatSpreadRatioPct(readOwnRecordProp(entry, 'spreadRatio'))})`,
+      );
+    }
+  }
+  return `[MultiRunSpread] HIGH VARIANCE WARNING: flagged metric(s) ${flaggedMetrics.join(', ')} (highVarianceWarning=true; threshold=${thresholdPct}) — cross-build attribution requires interleaved A/B re-test.`;
+}
+
 export function formatComparableMultiRunSpreadSummary(
   result: ComparableMultiRunSpreadResult,
 ): string {
@@ -1017,28 +1126,46 @@ export function formatComparableMultiRunSpreadSummary(
     const kind = result === null ? 'null' : Array.isArray(result) ? 'array' : typeof result;
     return `[MultiRunSpread] <invalid result: ${kind}>`;
   }
-  const spread = isPlainRecord(result['spread']) ? result['spread'] : null;
-  const simActiveSpread = isPlainRecord(result['simActiveSpread'])
-    ? result['simActiveSpread']
-    : null;
-  const rawIssues = result['issues'];
+  const spread = readOwnSubRecord(result, 'spread');
+  const simActiveSpread = readOwnSubRecord(result, 'simActiveSpread');
+  const tailSpread = readOwnSubRecord(result, 'tailSpread');
+  const tailP95 = readOwnSubRecord(tailSpread, 'p95');
+  const tailP99 = readOwnSubRecord(tailSpread, 'p99');
+  const simTailSpread = readOwnSubRecord(result, 'simActiveTailSpread');
+  const simTailP95 = readOwnSubRecord(simTailSpread, 'p95');
+  const simTailP99 = readOwnSubRecord(simTailSpread, 'p99');
+  const rawIssues = readOwnRecordProp(result, 'issues');
   const issuesCount = Array.isArray(rawIssues) ? String(rawIssues.length) : 'n/a';
-  const countLabel = spread !== null ? safeScalarString(spread['count'] ?? 'n/a') : 'n/a';
-  const minLabel = spread !== null ? safeScalarString(spread['min'] ?? 'n/a') : 'n/a';
-  const medianLabel = spread !== null ? safeScalarString(spread['median'] ?? 'n/a') : 'n/a';
-  const maxLabel = spread !== null ? safeScalarString(spread['max'] ?? 'n/a') : 'n/a';
-  const spreadPct = spread !== null ? formatSpreadRatioPct(spread['spreadRatio']) : 'n/a';
+  const countLabel =
+    spread !== null ? safeScalarString(readOwnRecordProp(spread, 'count') ?? 'n/a') : 'n/a';
+  const minLabel =
+    spread !== null ? safeScalarString(readOwnRecordProp(spread, 'min') ?? 'n/a') : 'n/a';
+  const medianLabel =
+    spread !== null ? safeScalarString(readOwnRecordProp(spread, 'median') ?? 'n/a') : 'n/a';
+  const maxLabel =
+    spread !== null ? safeScalarString(readOwnRecordProp(spread, 'max') ?? 'n/a') : 'n/a';
+  const spreadPct =
+    spread !== null ? formatSpreadRatioPct(readOwnRecordProp(spread, 'spreadRatio')) : 'n/a';
   const highVarLabel =
-    spread !== null ? safeScalarString(spread['highVarianceWarning'] ?? 'n/a') : 'n/a';
-  const simActiveCount = simActiveSpread !== null ? simActiveSpread['count'] : undefined;
-  const simActiveNote =
-    simActiveSpread !== null &&
-    typeof simActiveCount === 'number' &&
-    Number.isFinite(simActiveCount) &&
-    simActiveCount >= 2
-      ? ` simActiveSpreadRatio=${formatSpreadRatioPct(simActiveSpread['spreadRatio'])}`
-      : '';
-  return `[MultiRunSpread] comparable=${safeScalarString(result['comparable'])} count=${countLabel} metric=combatFrameWorkMs.p50 min=${minLabel}ms median=${medianLabel}ms max=${maxLabel}ms spreadRatio=${spreadPct} highVarianceWarning=${highVarLabel} issues=${issuesCount}${simActiveNote}`;
+    spread !== null
+      ? safeScalarString(readOwnRecordProp(spread, 'highVarianceWarning') ?? 'n/a')
+      : 'n/a';
+  const simActiveNote = hasValidSpreadSamples(simActiveSpread)
+    ? ` simActiveSpreadRatio=${formatSpreadRatioPct(readOwnRecordProp(simActiveSpread, 'spreadRatio'))}`
+    : '';
+  const tailP95Note = hasValidSpreadSamples(tailP95)
+    ? ` p95SpreadRatio=${formatSpreadRatioPct(readOwnRecordProp(tailP95, 'spreadRatio'))}`
+    : '';
+  const tailP99Note = hasValidSpreadSamples(tailP99)
+    ? ` p99SpreadRatio=${formatSpreadRatioPct(readOwnRecordProp(tailP99, 'spreadRatio'))}`
+    : '';
+  const simTailP95Note = hasValidSpreadSamples(simTailP95)
+    ? ` simActiveP95SpreadRatio=${formatSpreadRatioPct(readOwnRecordProp(simTailP95, 'spreadRatio'))}`
+    : '';
+  const simTailP99Note = hasValidSpreadSamples(simTailP99)
+    ? ` simActiveP99SpreadRatio=${formatSpreadRatioPct(readOwnRecordProp(simTailP99, 'spreadRatio'))}`
+    : '';
+  return `[MultiRunSpread] comparable=${safeScalarString(readOwnRecordProp(result, 'comparable'))} count=${countLabel} metric=combatFrameWorkMs.p50 min=${minLabel}ms median=${medianLabel}ms max=${maxLabel}ms spreadRatio=${spreadPct} highVarianceWarning=${highVarLabel} issues=${issuesCount}${simActiveNote}${tailP95Note}${tailP99Note}${simTailP95Note}${simTailP99Note}`;
 }
 
 function writeJsonReport(outPath: string, data: PlaytestRunReport | DeterminismVerificationReport): void {
@@ -1084,17 +1211,9 @@ async function main(): Promise<void> {
       process.exitCode = 1;
       return;
     }
-    if (result.spread.highVarianceWarning) {
-      const spreadPct = Number.isFinite(result.spread.spreadRatio)
-        ? `${(result.spread.spreadRatio * 100).toFixed(1)}%`
-        : 'Infinity';
-      const simNote =
-        result.simActiveSpread !== undefined && result.simActiveSpread.highVarianceWarning
-          ? ` / simActiveSpreadRatio=${Number.isFinite(result.simActiveSpread.spreadRatio) ? `${(result.simActiveSpread.spreadRatio * 100).toFixed(1)}%` : 'Infinity'}`
-          : '';
-      console.warn(
-        `[MultiRunSpread] HIGH VARIANCE WARNING: spreadRatio=${spreadPct}${simNote} (> 15%) — cross-build attribution requires interleaved A/B re-test.`,
-      );
+    const highVarianceWarningLine = formatComparableHighVarianceWarning(result);
+    if (highVarianceWarningLine !== null) {
+      console.warn(highVarianceWarningLine);
     }
     return;
   }
