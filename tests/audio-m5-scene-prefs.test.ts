@@ -268,6 +268,7 @@ interface SceneInternals {
     isMusicEnabled(): boolean;
     getMusicVolume(): number;
     isSpatialPanEnabled(): boolean;
+    playMixPreviewCue(kind: string, level?: number): boolean;
     unlock(): void;
   };
   armoryOpen: boolean;
@@ -951,5 +952,62 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
       expect(s.audioMuted).toBe(true);
       expect(s.soundEngine.getSettings().muted).toBe(true);
     }
+  });
+
+  it('[M5.4-B] plays polite audible mix preview cues on [M] unmute, [N] BGM unmute, and audible [ / ] steps, while staying silent on mute/0%/master-muted', () => {
+    const { s } = createScene();
+    const previewSpy = vi.spyOn(s.soundEngine, 'playMixPreviewCue');
+    const keyM = s.keysByCode.get(77)!;
+    const keyN = s.keysByCode.get(78)!;
+    const keyVolDown = s.keysByCode.get(219)!;
+    const keyVolUp = s.keysByCode.get(221)!;
+
+    // 1. Stepping BGM volume UP (36% -> 56%) plays 'music' preview at 0.56
+    keyVolUp.emit('down');
+    expect(previewSpy).toHaveBeenCalledTimes(1);
+    expect(previewSpy).toHaveBeenLastCalledWith('music', 0.56);
+
+    // 2. Stepping BGM volume DOWN (56% -> 36% -> 18%) plays 'music' preview at each positive step
+    previewSpy.mockClear();
+    keyVolDown.emit('down'); // 0.36
+    expect(previewSpy).toHaveBeenCalledTimes(1);
+    expect(previewSpy).toHaveBeenLastCalledWith('music', 0.36);
+
+    // 3. Stepping BGM volume DOWN to 0% stays silent (0 preview calls)
+    previewSpy.mockClear();
+    keyVolDown.emit('down'); // 0.18 -> plays
+    expect(previewSpy).toHaveBeenCalledTimes(1);
+    previewSpy.mockClear();
+    keyVolDown.emit('down'); // 0% -> silent!
+    expect(previewSpy).not.toHaveBeenCalled();
+
+    // 4. Pressing [N] from 0% restores DEFAULT_MUSIC_VOLUME (0.36) and plays 'music' preview at 0.36
+    keyN.emit('down');
+    expect(previewSpy).toHaveBeenCalledTimes(1);
+    expect(previewSpy).toHaveBeenLastCalledWith('music', DEFAULT_MUSIC_VOLUME);
+
+    // 5. Pressing [N] to MUTE BGM stays silent; stepping '[' while muted stays silent
+    previewSpy.mockClear();
+    keyN.emit('down');
+    keyVolDown.emit('down');
+    expect(previewSpy).not.toHaveBeenCalled();
+
+    // 6. Pressing ']' while muted auto-enables BGM and plays 'music' preview at new volume
+    keyVolUp.emit('down');
+    expect(previewSpy).toHaveBeenCalledTimes(1);
+    expect(previewSpy).toHaveBeenLastCalledWith('music', 0.36);
+
+    // 7. Pressing [M] to MUTE master stays silent; adjusting BGM while master-muted stays silent
+    previewSpy.mockClear();
+    keyM.emit('down'); // mute master
+    keyVolUp.emit('down'); // 0.56 while master muted
+    keyN.emit('down'); // mute BGM while master muted
+    keyN.emit('down'); // unmute BGM while master muted
+    expect(previewSpy).not.toHaveBeenCalled();
+
+    // 8. Pressing [M] to UNMUTE master plays 'master' preview cue once!
+    keyM.emit('down');
+    expect(previewSpy).toHaveBeenCalledTimes(1);
+    expect(previewSpy).toHaveBeenLastCalledWith('master');
   });
 });

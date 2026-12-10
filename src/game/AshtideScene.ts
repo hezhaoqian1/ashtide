@@ -7122,6 +7122,9 @@ export class AshtideScene extends Phaser.Scene {
       this.soundEngine.unlock();
     }
     this.soundEngine.setMuted(this.audioMuted);
+    if (!this.audioMuted) {
+      this.soundEngine.playMixPreviewCue?.('master');
+    }
     const snapshot = this.getAudioPreferencesSnapshot();
     saveAudioPreferences(snapshot);
     this.syncAccessibilityKeyColors();
@@ -7141,6 +7144,9 @@ export class AshtideScene extends Phaser.Scene {
       }
       this.soundEngine.setMusicVolume?.(this.musicVolume);
       this.soundEngine.setMusicEnabled?.(true);
+      if (!this.audioMuted && this.musicVolume > 0) {
+        this.soundEngine.playMixPreviewCue?.('music', this.musicVolume);
+      }
     } else {
       this.musicEnabled = false;
       this.soundEngine.setMusicEnabled?.(false);
@@ -7162,6 +7168,9 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.soundEngine.setMusicVolume?.(this.musicVolume);
     this.soundEngine.setMusicEnabled?.(this.musicEnabled);
+    if (!this.audioMuted && this.musicEnabled && this.musicVolume > 0) {
+      this.soundEngine.playMixPreviewCue?.('music', this.musicVolume);
+    }
     const snapshot = this.getAudioPreferencesSnapshot();
     saveAudioPreferences(snapshot);
     this.showA11yToast(formatAudioPrefsToast('music_volume', snapshot));
