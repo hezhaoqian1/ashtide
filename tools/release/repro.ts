@@ -552,10 +552,11 @@ function auditHtmlAttributeUrl(
 }
 
 function auditInlineScriptBody(body: string, errors: string[]): void {
-  const badImportRegex = /(?:\bimport\s*\(\s*|\b(?:import|from)\s*)(['"])(\/(?:assets|src)\/[^'"]+)\1/g;
+  const badImportRegex =
+    /(?:\bimport\s*\(\s*(?:'(\/(?:assets|src)\/[^'\r\n]+)'|"(\/(?:assets|src)\/[^"\r\n]+)"|`(\/(?:assets|src)\/[^`\r\n]+)`)|\b(?:import|from)\s*(?:'(\/(?:assets|src)\/[^'\r\n]+)'|"(\/(?:assets|src)\/[^"\r\n]+)"))/g;
   let match: RegExpExecArray | null = badImportRegex.exec(body);
   while (match !== null) {
-    const matchedPath = match[2];
+    const matchedPath = match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5];
     if (matchedPath !== undefined) {
       errors.push(
         `Forbidden absolute import path in inline <script>: "${matchedPath}" (breaks subpath portability)`,

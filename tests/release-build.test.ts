@@ -1117,6 +1117,106 @@ describe('vite.config.ts build hardening & determinism', () => {
     runInContext(afterSvgMatch![1]!, createContext(afterSvgCtx));
     expect(afterSvgCtx.__AFTER_SVG__).toBe(42);
 
+    // [Audit R57 P1-2, R58, R59] Foreign-content <svg>/<math> <script> blocks run in HTML5 data state (CDATA/entities active):
+    // MUST be preserved untouched (fail-safe: never minify scripts nested under <svg>/<math>, never cross-switch
+    // <svg><math> namespaces, honor <mglyph>/<malignmark>, exact non-trimmed annotation-xml encoding, nested <svg><svg>,
+    // and stop unmatched </svg> unwinding at HTML integration boundaries), while top-level HTML <script> blocks after
+    // closing </svg>/<math> still strictly minify and execute cleanly.
+    // Mutation-killing CDATA payloads carry closing tags so reverting any namespace/mglyph/encoding guard breaks CDATA
+    // skipping, prematurely unwinds the enclosing <svg>/<math> root, and crashes OXC on the trailing &lt; script.
+    const foreignScriptHtml = [
+      '<svg viewBox="0 0 16 16">',
+      '  <title>Icon Title</title>',
+      '  <style>.a { fill: red; }</style>',
+      '  <script><![CDATA[ var keepCdata = "</script></svg>"; ]]></script>',
+      '  <script>if (a &lt; b) { keepEntity(); }</script>',
+      '  <script>if (!(a >= b)) { keepNegation(); }</script>',
+      '  <svg><script>if (nestedA &lt; nestedB) { keepNestedSvg(); }</script></svg>',
+      '  <math><mi><script><![CDATA[ var x = "</script></mi></math></svg>"; ]]></script></mi></math>',
+      '  <script>if (crossA &lt; crossB) { keepSvgMath(); }</script>',
+      '  <foreignObject><div></svg></div><script>var keepInsideFo = 3 + 4;</script></foreignObject>',
+      '  <script>if (c &lt; d) { afterForeignObject(); }</script>',
+      '</svg>',
+      '<math>',
+      '  <script>if (mathA &lt; mathB) { keepMathScript(); }</script>',
+      '  <svg><title><script><![CDATA[ var y = "</script></title></svg></math>"; ]]></script></title></svg>',
+      '  <script>if (mA &lt; mB) { keepMathSvg(); }</script>',
+      '  <mi><mglyph><script><![CDATA[ var mg = "</script></mglyph></mi></math>"; ]]></script></mglyph></mi>',
+      '  <script>if (mgA &lt; mgB) { keepMglyph(); }</script>',
+      '  <annotation-xml encoding=" text/html "><script><![CDATA[ var pad = "</script></annotation-xml></math>"; ]]></script></annotation-xml>',
+      '  <script>if (padA &lt; padB) { keepPaddedEnc(); }</script>',
+      '  <annotation-xml encoding="text/html"><div></math></div><script>var keepAnn = 1 + 2;</script></annotation-xml>',
+      '  <script>if (postAnnA &lt; postAnnB) { keepPostAnn(); }</script>',
+      '</math>',
+      '<script>',
+      '  var postForeignScript = 9 + 10;',
+      '  window.__POST_FOREIGN__ = postForeignScript;',
+      '</script>',
+    ].join('\n');
+    const minForeignHtml = minifyInlineClassicScriptsInHtml(foreignScriptHtml);
+    expect(minForeignHtml).toContain('<script><![CDATA[ var keepCdata = "</script></svg>"; ]]></script>');
+    expect(minForeignHtml).toContain('<script>if (a &lt; b) { keepEntity(); }</script>');
+    expect(minForeignHtml).toContain('<script>if (!(a >= b)) { keepNegation(); }</script>');
+    expect(minForeignHtml).toContain('<script>if (nestedA &lt; nestedB) { keepNestedSvg(); }</script>');
+    expect(minForeignHtml).toContain('<script>if (crossA &lt; crossB) { keepSvgMath(); }</script>');
+    expect(minForeignHtml).toContain('<script>var keepInsideFo = 3 + 4;</script>');
+    expect(minForeignHtml).toContain('<script>if (c &lt; d) { afterForeignObject(); }</script>');
+    expect(minForeignHtml).toContain('<script>if (mathA &lt; mathB) { keepMathScript(); }</script>');
+    expect(minForeignHtml).toContain('<script>if (mA &lt; mB) { keepMathSvg(); }</script>');
+    expect(minForeignHtml).toContain('<script>if (mgA &lt; mgB) { keepMglyph(); }</script>');
+    expect(minForeignHtml).toContain('<script>if (padA &lt; padB) { keepPaddedEnc(); }</script>');
+    expect(minForeignHtml).toContain('<script>var keepAnn = 1 + 2;</script>');
+    expect(minForeignHtml).toContain('<script>if (postAnnA &lt; postAnnB) { keepPostAnn(); }</script>');
+    expect(minForeignHtml).not.toContain('a<b');
+    expect(minForeignHtml).not.toContain('mA<mB');
+    const trailingAfterLastMath = minForeignHtml.slice(minForeignHtml.lastIndexOf('</math>'));
+    const postForeignMatch = /^<\/math>\s*<script>([\s\S]*?)<\/script>$/.exec(trailingAfterLastMath);
+    expect(postForeignMatch).not.toBeNull();
+    // Non-vacuous assertion: trailing top-level HTML <script> MUST actually be minified (not left raw)
+    const rawPostForeignBody = '\n  var postForeignScript = 9 + 10;\n  window.__POST_FOREIGN__ = postForeignScript;\n';
+    expect(postForeignMatch![1]!).not.toContain('\n');
+    expect(postForeignMatch![1]!.length).toBeLessThan(rawPostForeignBody.length);
+    const postForeignCtx: Record<string, unknown> = {};
+    postForeignCtx.window = postForeignCtx;
+    runInContext(postForeignMatch![1]!, createContext(postForeignCtx));
+    expect(postForeignCtx.__POST_FOREIGN__).toBe(19);
+
+    // Non-trimmed <annotation-xml encoding=" text/html "> stays foreign (NOT an HTML integration point),
+    // so an unclosed <annotation-xml> still lets </math> close <math> and minify trailing HTML <script>
+    const paddedEncUnclosedHtml = [
+      '<math><annotation-xml encoding=" text/html "></math>',
+      '<script>',
+      '  var afterPaddedEnc = 1 + 2;',
+      '  window.__PAD_ENC__ = afterPaddedEnc;',
+      '</script>',
+    ].join('\n');
+    const minPaddedEncHtml = minifyInlineClassicScriptsInHtml(paddedEncUnclosedHtml);
+    const padEncMatch = /<\/math>\s*<script>([\s\S]*?)<\/script>$/.exec(minPaddedEncHtml);
+    expect(padEncMatch).not.toBeNull();
+    expect(padEncMatch![1]!).not.toContain('\n');
+    const padEncCtx: Record<string, unknown> = {};
+    padEncCtx.window = padEncCtx;
+    runInContext(padEncMatch![1]!, createContext(padEncCtx));
+    expect(padEncCtx.__PAD_ENC__).toBe(3);
+
+    // [Audit R57 P1-1] Classic-script grammar (module: false) preserves top-level var/function globals
+    const classicGlobalsHtml = [
+      '<script>',
+      '  var globalBootFlag = 1;',
+      '  function readGlobalBootFlag() {',
+      '    return globalBootFlag + 2;',
+      '  }',
+      '</script>',
+    ].join('\n');
+    const minClassicGlobals = minifyInlineClassicScriptsInHtml(classicGlobalsHtml);
+    expect(minClassicGlobals.length).toBeLessThan(classicGlobalsHtml.length);
+    const globalsMatch = /^<script>([\s\S]*)<\/script>$/.exec(minClassicGlobals);
+    expect(globalsMatch).not.toBeNull();
+    const globalsCtx: Record<string, unknown> = {};
+    runInContext(globalsMatch![1]!, createContext(globalsCtx));
+    expect(globalsCtx.globalBootFlag).toBe(1);
+    expect((globalsCtx.readGlobalBootFlag as () => number)()).toBe(3);
+
     // [Audit R55 P2 #4] Parameter-only non-empty type=";..." is non-JS and MUST be left untouched
     const paramOnlyTypeHtml = '<script type=";custom">{"keep":   1}</script>';
     expect(minifyInlineClassicScriptsInHtml(paramOnlyTypeHtml)).toBe(paramOnlyTypeHtml);
@@ -2203,6 +2303,62 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       const elapsedMs = performance.now() - t0;
       expect(inlineBoundaryErrors).toEqual([]);
       expect(elapsedMs).toBeLessThan(150);
+
+      // 9h2. [Audit R57 P1-1 & R58] auditBuiltHtml must catch single-quote, double-quote, and backtick
+      //      dynamic/static imports (including after OXC rewrites quotes to backticks), without false-positiving
+      //      on tagged template expressions like from`/assets/safe.js`
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<script>const okTag = from`/assets/tagged-template.js`;</script>',
+          '<script type="module" src="./assets/index-abc.js"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(auditBuiltHtml(distDir)).toEqual([]);
+
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          `<script>import('/assets/direct-single.js'); import("/src/direct-double.ts"); import(\`/assets/direct-backtick.js\`); import(\`/src/direct-backtick.ts\`);</script>`,
+          `<script type="module">import '/assets/static-single.js'; import x from '/src/static-from.ts';</script>`,
+          '<script type="module" src="./assets/index-abc.js"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      const directImportErrors = auditBuiltHtml(distDir);
+      expect(directImportErrors.some((e) => e.includes('/assets/direct-single.js'))).toBe(true);
+      expect(directImportErrors.some((e) => e.includes('/src/direct-double.ts'))).toBe(true);
+      expect(directImportErrors.some((e) => e.includes('/assets/direct-backtick.js'))).toBe(true);
+      expect(directImportErrors.some((e) => e.includes('/src/direct-backtick.ts'))).toBe(true);
+      expect(directImportErrors.some((e) => e.includes('/assets/static-single.js'))).toBe(true);
+      expect(directImportErrors.some((e) => e.includes('/src/static-from.ts'))).toBe(true);
+
+      const minifiedLeakHtml = minifyInlineClassicScriptsInHtml(
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<script>',
+          '  var loadLeak = function () {',
+          '    return import("/assets/oxc-backtick-leak.js");',
+          '  };',
+          '  window.__LOAD_LEAK__ = loadLeak;',
+          '</script>',
+          '<script type="module" src="./assets/index-abc.js"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+      );
+      expect(minifiedLeakHtml).toContain('import(`/assets/oxc-backtick-leak.js`)');
+      writeFileSync(join(distDir, 'index.html'), minifiedLeakHtml, 'utf8');
+      expect(
+        auditBuiltHtml(distDir).some((e) => e.includes('/assets/oxc-backtick-leak.js')),
+      ).toBe(true);
 
       // 9i. [DEF-04] extractBuiltHtmlMetaTags & validateHtmlIdentityMeta decode entities (single-pass), ignore spoofed script/title metas, flag duplicate conflicts, and handle HTML5 abrupt/bang comment closers
       writeFileSync(

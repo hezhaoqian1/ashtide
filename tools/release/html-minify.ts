@@ -14,6 +14,37 @@ const RAW_TEXT_SKIP_TAGS = new Set([
   'noscript',
 ]);
 const FOREIGN_ROOT_TAGS = new Set(['svg', 'math']);
+const SVG_HTML_INTEGRATION_TAGS = new Set(['foreignobject', 'desc', 'title']);
+const MATH_TEXT_INTEGRATION_TAGS = new Set(['mi', 'mo', 'mn', 'ms', 'mtext']);
+const MATH_FOREIGN_CHILD_TAGS = new Set(['mglyph', 'malignmark']);
+
+interface HtmlContextFrame {
+  readonly tagName: string;
+  readonly kind: 'foreign' | 'html-integration';
+  readonly foreignNamespace: 'svg' | 'math';
+}
+
+function isForeignHtmlIntegrationTag(
+  parentForeignNamespace: 'svg' | 'math',
+  openTag: ParsedOpenTag,
+): boolean {
+  if (parentForeignNamespace === 'svg') {
+    return SVG_HTML_INTEGRATION_TAGS.has(openTag.tagName);
+  }
+  if (MATH_TEXT_INTEGRATION_TAGS.has(openTag.tagName)) {
+    return true;
+  }
+  if (openTag.tagName === 'annotation-xml') {
+    // WHATWG HTML5 §13.2.6.3: exact ASCII case-insensitive match (no trimming)
+    const rawEnc = openTag.attrs.get('encoding');
+    if (rawEnc === undefined) {
+      return false;
+    }
+    const lowerEnc = rawEnc.toLowerCase();
+    return lowerEnc === 'text/html' || lowerEnc === 'application/xhtml+xml';
+  }
+  return false;
+}
 
 function isAsciiWhitespace(ch: string): boolean {
   return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
@@ -329,14 +360,8 @@ function findScriptCloseTag(
   return null;
 }
 
-function isClassicInlineJsScript(
-  attrs: ReadonlyMap<string, string>,
-  inForeignContent: boolean,
-): boolean {
+function isClassicInlineJsScript(attrs: ReadonlyMap<string, string>): boolean {
   if (attrs.has('src')) {
-    return false;
-  }
-  if (inForeignContent && (attrs.has('href') || attrs.has('xlink:href'))) {
     return false;
   }
   const rawType = attrs.get('type');
@@ -358,15 +383,17 @@ function isClassicInlineJsScript(
  * Minifies classic inline `<script>` blocks in built HTML using Vite's built-in
  * OXC minifier while honoring HTML5 tag/comment/RAWTEXT/script-data/foreign-content rules.
  *
- * Guarantees HTML5 parser safety by keeping the original body untouched if constant folding
- * were ever to introduce `</script` or `<!--`, or if the minified code is not strictly smaller.
+ * Guarantees HTML5 parser safety by keeping foreign-content (`<svg>`/`<math>`) scripts untouched
+ * (preserving XML/data-state CDATA & character references), and keeping HTML classic scripts
+ * untouched if constant folding were ever to introduce `</script` or `<!--`, or if the minified
+ * code is not strictly smaller.
  */
 export function minifyInlineClassicScriptsInHtml(html: string): string {
   const len = html.length;
   let out = '';
   let cursor = 0;
   let i = 0;
-  const foreignStack: string[] = [];
+  const contextStack: HtmlContextFrame[] = [];
 
   while (i < len) {
     const lt = html.indexOf('<', i);
@@ -379,7 +406,10 @@ export function minifyInlineClassicScriptsInHtml(html: string): string {
       continue;
     }
 
-    if (foreignStack.length > 0 && html.startsWith('<![CDATA[', lt)) {
+    const topFrame = contextStack.length > 0 ? contextStack[contextStack.length - 1] : undefined;
+    const inForeignContent = topFrame?.kind === 'foreign';
+
+    if (inForeignContent && html.startsWith('<![CDATA[', lt)) {
       const cdataEnd = html.indexOf(']]>', lt + 9);
       i = cdataEnd >= 0 ? cdataEnd + 3 : len;
       continue;
@@ -388,11 +418,18 @@ export function minifyInlineClassicScriptsInHtml(html: string): string {
     if (html[lt + 1] === '/') {
       const closeTag = parseCloseTagForMinify(html, lt);
       if (closeTag !== null) {
-        if (
-          foreignStack.length > 0 &&
-          foreignStack[foreignStack.length - 1] === closeTag.tagName
-        ) {
-          foreignStack.pop();
+        for (let s = contextStack.length - 1; s >= 0; s -= 1) {
+          const frame = contextStack[s]!;
+          if (frame.tagName === closeTag.tagName) {
+            contextStack.length = s;
+            break;
+          }
+          // WHATWG HTML5 §13.2.4.2 & §13.2.6.4.7: HTML/MathML integration points
+          // are special elements; an unmatched end tag (e.g. stray </svg> inside
+          // <foreignObject><div>) MUST NOT unwind past them to close an outer root.
+          if (frame.kind === 'html-integration') {
+            break;
+          }
         }
         i = closeTag.endPos;
       } else {
@@ -407,16 +444,49 @@ export function minifyInlineClassicScriptsInHtml(html: string): string {
       continue;
     }
 
-    if (FOREIGN_ROOT_TAGS.has(openTag.tagName)) {
-      if (!openTag.selfClosing) {
-        foreignStack.push(openTag.tagName);
+    if (inForeignContent) {
+      if (!openTag.selfClosing && topFrame !== undefined) {
+        const ns = topFrame.foreignNamespace;
+        if (openTag.tagName === topFrame.tagName) {
+          // Nested same-namespace foreign root (<svg> in <svg>, <math> in <math>);
+          // never cross-switch <svg> <-> <math> directly inside foreign content.
+          contextStack.push({ tagName: openTag.tagName, kind: 'foreign', foreignNamespace: ns });
+        } else if (isForeignHtmlIntegrationTag(ns, openTag)) {
+          contextStack.push({
+            tagName: openTag.tagName,
+            kind: 'html-integration',
+            foreignNamespace: ns,
+          });
+        }
       }
       i = openTag.endPos;
       continue;
     }
 
-    const inForeignContent = foreignStack.length > 0;
-    if (inForeignContent && openTag.selfClosing) {
+    // WHATWG HTML5 §13.2.6.1: inside a MathML text integration point (mi/mo/mn/ms/mtext),
+    // <mglyph> and <malignmark> remain in MathML foreign content rather than HTML.
+    if (
+      topFrame?.kind === 'html-integration' &&
+      topFrame.foreignNamespace === 'math' &&
+      MATH_TEXT_INTEGRATION_TAGS.has(topFrame.tagName) &&
+      MATH_FOREIGN_CHILD_TAGS.has(openTag.tagName)
+    ) {
+      if (!openTag.selfClosing) {
+        contextStack.push({
+          tagName: openTag.tagName,
+          kind: 'foreign',
+          foreignNamespace: 'math',
+        });
+      }
+      i = openTag.endPos;
+      continue;
+    }
+
+    if (FOREIGN_ROOT_TAGS.has(openTag.tagName)) {
+      if (!openTag.selfClosing) {
+        const ns = openTag.tagName === 'svg' ? 'svg' : 'math';
+        contextStack.push({ tagName: openTag.tagName, kind: 'foreign', foreignNamespace: ns });
+      }
       i = openTag.endPos;
       continue;
     }
@@ -438,11 +508,15 @@ export function minifyInlineClassicScriptsInHtml(html: string): string {
       continue;
     }
 
-    if (isClassicInlineJsScript(openTag.attrs, inForeignContent)) {
+    // Fail-safe: only minify top-level HTML classic <script> blocks (never inside <svg>/<math> subtrees).
+    if (contextStack.length === 0 && isClassicInlineJsScript(openTag.attrs)) {
       const rawBody = html.slice(openTag.endPos, closed.bodyEnd);
       if (rawBody.trim().length > 0) {
         const result = minifySync('inline-script.js', rawBody, {
-          compress: true,
+          module: false,
+          compress: {
+            target: 'es2022',
+          },
           mangle: true,
         });
         if (result.errors.length > 0) {
