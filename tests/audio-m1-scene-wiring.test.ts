@@ -30,6 +30,7 @@ const { MockSceneBase } = vi.hoisted(() => {
 
   class Emitter {
     private readonly map = new Map<string, Set<Listener>>();
+    private readonly onceWrappers = new Map<string, Map<Listener, Set<Listener>>>();
     public on(event: string, fn: Listener): this {
       let set = this.map.get(event);
       if (!set) {
@@ -41,14 +42,47 @@ const { MockSceneBase } = vi.hoisted(() => {
     }
     public once(event: string, fn: Listener): this {
       const wrapped: Listener = (...args: unknown[]) => {
-        this.off(event, wrapped);
+        this.map.get(event)?.delete(wrapped);
+        const byOriginal = this.onceWrappers.get(event);
+        const wrappers = byOriginal?.get(fn);
+        if (wrappers) {
+          wrappers.delete(wrapped);
+          if (wrappers.size === 0) {
+            byOriginal!.delete(fn);
+          }
+        }
         fn(...args);
       };
+      let byOriginal = this.onceWrappers.get(event);
+      if (!byOriginal) {
+        byOriginal = new Map();
+        this.onceWrappers.set(event, byOriginal);
+      }
+      let wrappers = byOriginal.get(fn);
+      if (!wrappers) {
+        wrappers = new Set();
+        byOriginal.set(fn, wrappers);
+      }
+      wrappers.add(wrapped);
       return this.on(event, wrapped);
     }
     public off(event: string, fn: Listener): this {
-      this.map.get(event)?.delete(fn);
+      const set = this.map.get(event);
+      if (set) {
+        set.delete(fn);
+      }
+      const byOriginal = this.onceWrappers.get(event);
+      const wrappers = byOriginal?.get(fn);
+      if (wrappers) {
+        for (const wrapped of wrappers) {
+          set?.delete(wrapped);
+        }
+        byOriginal!.delete(fn);
+      }
       return this;
+    }
+    public listenerCount(event: string): number {
+      return this.map.get(event)?.size ?? 0;
     }
     public emit(event: string, ...args: unknown[]): void {
       const set = this.map.get(event);
@@ -364,11 +398,14 @@ class CaptureOscillatorNode
   }
 
   stop(when?: number): void {
+    if (this.startedAt === null) {
+      throw new Error('OscillatorNode.stop() called before start()');
+    }
     if (when !== undefined) {
       if (!Number.isFinite(when) || when < 0) {
         throw new RangeError(`OscillatorNode.stop requires finite when >= 0, got ${when}`);
       }
-      if (this.startedAt !== null && when < this.startedAt) {
+      if (when < this.startedAt) {
         throw new RangeError(
           `OscillatorNode.stop (${when}) cannot precede start (${this.startedAt})`,
         );
@@ -430,11 +467,14 @@ class CaptureBufferSourceNode
   }
 
   stop(when?: number): void {
+    if (this.startedAt === null) {
+      throw new Error('AudioBufferSourceNode.stop() called before start()');
+    }
     if (when !== undefined) {
       if (!Number.isFinite(when) || when < 0) {
         throw new RangeError(`AudioBufferSourceNode.stop requires finite when >= 0, got ${when}`);
       }
-      if (this.startedAt !== null && when < this.startedAt) {
+      if (when < this.startedAt) {
         throw new RangeError(
           `AudioBufferSourceNode.stop (${when}) cannot precede start (${this.startedAt})`,
         );
@@ -681,6 +721,7 @@ interface M1SceneAccess {
   bossPhaseChangedIds: Int32Array;
   bossPhaseChangedCount: number;
   hasBossPhaseChangedId(id: number): boolean;
+  recordBossPhaseChangedId(id: number): void;
   pouncedSkitterIds: Int32Array;
   pouncedSkitterCount: number;
   events: { emit: (ev: string, ...args: unknown[]) => void };
@@ -2434,6 +2475,7 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
     try {
       const initialSkitterCap = s.pouncedSkitterIds.length;
       const initialShieldCap = s.preShieldedEntityIds.length;
+      const initialBossPhaseCap = s.bossPhaseChangedIds.length;
       const badIds = [
         Number.NaN,
         Number.POSITIVE_INFINITY,
@@ -2448,6 +2490,7 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
         const badId = badIds[i % badIds.length]!;
         s.recordPouncedSkitterId(badId);
         s.recordPreShieldedEntity(badId, i % 2 === 0, 50);
+        s.recordBossPhaseChangedId(badId);
       }
 
       // Non-finite shields with valid IDs are also safely ignored
@@ -2459,6 +2502,24 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
       expect(s.pouncedSkitterIds.length).toBe(initialSkitterCap);
       expect(s.preShieldedEntityCount).toBe(0);
       expect(s.preShieldedEntityIds.length).toBe(initialShieldCap);
+      expect(s.bossPhaseChangedCount).toBe(0);
+      expect(s.bossPhaseChangedIds.length).toBe(initialBossPhaseCap);
+      for (const badId of badIds) {
+        expect(s.hasBossPhaseChangedId(badId)).toBe(false);
+      }
+
+      // Verify bossPhaseChangedIds grows cleanly beyond initial capacity (8 -> 16) and deduplicates signed-Int32 boundaries
+      const bossIdsToRecord = [2147483647, -2147483648, 3001, 3002, 3003, 3004, 3005, 3006, 3007, 3008];
+      for (const bid of bossIdsToRecord) {
+        s.recordBossPhaseChangedId(bid);
+        s.recordBossPhaseChangedId(bid);
+      }
+      expect(s.bossPhaseChangedCount).toBe(bossIdsToRecord.length);
+      expect(s.bossPhaseChangedIds.length).toBe(initialBossPhaseCap * 2);
+      for (const bid of bossIdsToRecord) {
+        expect(s.hasBossPhaseChangedId(bid)).toBe(true);
+      }
+      s.bossPhaseChangedCount = 0;
 
       // Also verify through detectFlareSkitterPounces / capturePreStepAsherSnapshots across ALL badIds
       const thresholdY = s.sim.world.defenseLineY - 170;
@@ -2502,5 +2563,85 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
 
     const { snap } = captureIsolated((e) => e.playOverheatLockedClick(), 0x1104a);
     expect(snap.played).toBe(true);
+  });
+
+  it('[Cross-Audit P1-1] real stepSim()/scene.update(): fires playEnemyShieldBreak(true) once when BurnZone DoT finishes Boss shield and a same-tick non-bypass hit triggers P1->P2 shield refresh (shieldDamage === 0, hpDamage > 0)', () => {
+    const wired = createWiredScene(0x1106a);
+    const shieldBreakSpy = vi.spyOn(wired.engine, 'playEnemyShieldBreak');
+    try {
+      wired.s.sim.tide = 8;
+      wired.s.sim.tideState.pendingSpawns = [];
+      const veilcaster = makeAsher(1620, 'tidebringer-veilcaster', {
+        tidebringerId: 'tidebringer-veilcaster',
+        isBoss: true,
+        archetype: 'warden',
+        formIndex: 1,
+        entranceComplete: true,
+        x: TURRET_X,
+        y: 300,
+        radius: 44,
+        hp: 625, // P1->P2 threshold = 0.65 * 950 = 617.5; P2 grants 95 fresh shield
+        maxHp: 950,
+        shield: 5, // BurnZone 600 dps * (1/60) = 10 drains all 5 shield + 5 HP silently (isDot: true)
+        maxShield: 152,
+        armor: 0,
+        hardness: 0.7,
+        speed: 0,
+        vy: 0,
+      });
+      wired.s.sim.ashers = [veilcaster];
+      wired.s.sim.burnZones = [
+        {
+          id: 7020,
+          x: TURRET_X,
+          y: 300,
+          radius: 90,
+          dps: 600,
+          remainingTicks: 30,
+          maxTicks: 30,
+        },
+      ];
+      wired.s.sim.projectiles = [
+        makeDirectProjectile(9320, TURRET_X, 300, {
+          damage: 15, // Hits post-DoT (shield === 0), so hit event has shieldDamage: 0, hpDamage: 15, bypassedShield: undefined -> crosses P1->P2 (620 - 15 = 605 <= 617.5)
+          baseDamage: 15,
+        }),
+      ];
+
+      wired.scene.update(16, FIXED_DT_MS);
+
+      expect(veilcaster.formIndex).toBe(2);
+      expect(veilcaster.shield).toBe(95);
+      expect(shieldBreakSpy).toHaveBeenCalledTimes(1);
+      expect(shieldBreakSpy).toHaveBeenCalledWith(true);
+
+      // Guard against false positive: a bypassedShield: true hit with shieldDamage === 0 must NOT fire shield break while shield remains intact
+      shieldBreakSpy.mockClear();
+      wired.s.sim.burnZones = [];
+      wired.s.sim.projectiles = [];
+      wired.s.capturePreStepAsherSnapshots();
+      wired.s.consumeSimEvents([
+        {
+          type: 'hit',
+          tick: wired.s.sim.tick + 1,
+          targetId: veilcaster.id,
+          x: veilcaster.x,
+          y: veilcaster.y,
+          damage: 20,
+          hpDamage: 20,
+          shieldDamage: 0,
+          bypassedShield: true,
+          armorMitigated: 0,
+          hardness: 0.7,
+          isCrit: false,
+          piercedCount: 0,
+          angle: 0,
+          flashMs: 60,
+        },
+      ]);
+      expect(shieldBreakSpy).not.toHaveBeenCalled();
+    } finally {
+      wired.s.events.emit('shutdown');
+    }
   });
 });

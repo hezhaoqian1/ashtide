@@ -33,6 +33,7 @@ const { MockSceneBase } = vi.hoisted(() => {
 
   class Emitter {
     private readonly map = new Map<string, Set<Listener>>();
+    private readonly onceWrappers = new Map<string, Map<Listener, Set<Listener>>>();
 
     public on(event: string, fn: Listener): this {
       let set = this.map.get(event);
@@ -46,15 +47,49 @@ const { MockSceneBase } = vi.hoisted(() => {
 
     public once(event: string, fn: Listener): this {
       const wrapped: Listener = (...args: unknown[]) => {
-        this.off(event, wrapped);
+        this.map.get(event)?.delete(wrapped);
+        const byOriginal = this.onceWrappers.get(event);
+        const wrappers = byOriginal?.get(fn);
+        if (wrappers) {
+          wrappers.delete(wrapped);
+          if (wrappers.size === 0) {
+            byOriginal!.delete(fn);
+          }
+        }
         fn(...args);
       };
+      let byOriginal = this.onceWrappers.get(event);
+      if (!byOriginal) {
+        byOriginal = new Map();
+        this.onceWrappers.set(event, byOriginal);
+      }
+      let wrappers = byOriginal.get(fn);
+      if (!wrappers) {
+        wrappers = new Set();
+        byOriginal.set(fn, wrappers);
+      }
+      wrappers.add(wrapped);
       return this.on(event, wrapped);
     }
 
     public off(event: string, fn: Listener): this {
-      this.map.get(event)?.delete(fn);
+      const set = this.map.get(event);
+      if (set) {
+        set.delete(fn);
+      }
+      const byOriginal = this.onceWrappers.get(event);
+      const wrappers = byOriginal?.get(fn);
+      if (wrappers) {
+        for (const wrapped of wrappers) {
+          set?.delete(wrapped);
+        }
+        byOriginal!.delete(fn);
+      }
       return this;
+    }
+
+    public listenerCount(event: string): number {
+      return this.map.get(event)?.size ?? 0;
     }
 
     public emit(event: string, ...args: unknown[]): void {
@@ -466,6 +501,9 @@ class MockOscillatorNode extends MockAudioNode implements OscillatorNodeLike {
   }
 
   public stop(when?: number): void {
+    if (this.startCalls.length === 0) {
+      throw new Error('OscillatorNode.stop() called before start()');
+    }
     if (when !== undefined) {
       if (!Number.isFinite(when) || when < 0) {
         throw new RangeError(`Invalid OscillatorNode.stop(${when})`);
@@ -539,6 +577,9 @@ class MockAudioBufferSourceNode extends MockAudioNode implements AudioBufferSour
   }
 
   public stop(when?: number): void {
+    if (this.startCalls.length === 0) {
+      throw new Error('AudioBufferSourceNode.stop() called before start()');
+    }
     if (when !== undefined) {
       if (!Number.isFinite(when) || when < 0) {
         throw new RangeError(`Invalid AudioBufferSourceNode.stop(${when})`);
@@ -795,6 +836,7 @@ interface SceneAccess {
   };
   events: {
     emit(event: string, ...args: unknown[]): void;
+    listenerCount(event: string): number;
   };
   startNewRun(seed: number, preserveSuppressedPointers?: boolean): void;
 }
@@ -1436,6 +1478,194 @@ describe('M3.3 Adaptive Music Integration & R2 Polish', () => {
       assertExponentialRampIronLaw(ctx);
       engine.dispose();
     });
+
+    it('[Cross-Audit P1-2] prevents extreme nowSec (1e15) in suspendMusic()/updateMusic(tabHidden) from poisoning music clock or skipping stop(), and aligns commitVoice() heavy duck with MAX_SAFE_MUSIC_TIME_SEC at ctx.currentTime = 40_000_000', () => {
+      const ctx = new MockAudioContext();
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        seed: 0x33208,
+      });
+      engine.unlock();
+
+      // 1. Start live combat music at t = 1.0 -> 1.8 so active oscillators are playing
+      ctx.currentTime = 1.0;
+      engine.updateMusic(makeMusicState({ phase: 'combat', tide: 6, combatIntensity: 0.8 }), 1.0);
+      ctx.currentTime = 1.8;
+      engine.updateMusic(makeMusicState({ phase: 'combat', tide: 6, combatIntensity: 0.8 }), 1.8);
+      expect(engine.getMusicTelemetry().activeMusicVoices).toBeGreaterThan(0);
+
+      const musicBus = ctx.gains[3]!;
+      const liveOscsBeforeSuspend = ctx.oscillators.filter((o) => !o.ended);
+      expect(liveOscsBeforeSuspend.length).toBeGreaterThan(0);
+
+      // 2. Host suspend with extreme timestamp (1e15) while real ctx.currentTime = 2.0
+      ctx.currentTime = 2.0;
+      const busOpsBeforeSuspend = musicBus.gain.ops.length;
+      engine.suspendMusic(1e15);
+
+      expect(engine.getMusicTelemetry().playing).toBe(false);
+      expect(engine.getMusicTelemetry().activeMusicVoices).toBe(0);
+      // Previously active voices MUST be cleanly stopped & faded near t = 2.0 (never 1 year ahead!)
+      for (const osc of liveOscsBeforeSuspend) {
+        expect(osc.stopCalls.length).toBeGreaterThanOrEqual(1);
+        const lastStop = osc.stopCalls[osc.stopCalls.length - 1];
+        if (lastStop !== undefined) {
+          expect(lastStop).toBeLessThan(10);
+        }
+      }
+      const suspendBusOps = musicBus.gain.ops.slice(busOpsBeforeSuspend);
+      expect(suspendBusOps.length).toBeGreaterThan(0);
+      for (const op of suspendBusOps) {
+        expect(op.time).toBeLessThan(10);
+      }
+
+      // While suspended, setMusicVolume(0.6) updates volume without un-silencing suspended bus;
+      // resuming and adjusting volume at ctx.currentTime = 2.55 MUST schedule at ~2.55, NOT 31_535_940
+      const busOpsBeforeVolWhileSuspended = musicBus.gain.ops.length;
+      engine.setMusicVolume(0.6);
+      expect(musicBus.gain.ops.length).toBe(busOpsBeforeVolWhileSuspended);
+      expect(engine.getMusicVolume()).toBe(0.6);
+
+      ctx.currentTime = 2.5;
+      const busOpsBeforeResume = musicBus.gain.ops.length;
+      engine.updateMusic(makeMusicState({ phase: 'combat', tide: 6, combatIntensity: 0.8 }), 2.5);
+      expect(engine.getMusicTelemetry().playing).toBe(true);
+      const resumeBusOps = musicBus.gain.ops.slice(busOpsBeforeResume);
+      expect(resumeBusOps.length).toBeGreaterThan(0);
+      for (const op of resumeBusOps) {
+        expect(op.time).toBeLessThan(10);
+      }
+
+      ctx.currentTime = 2.55;
+      const busOpsBeforeVol = musicBus.gain.ops.length;
+      engine.setMusicVolume(0.55);
+      const volOps = musicBus.gain.ops.slice(busOpsBeforeVol);
+      expect(volOps.length).toBeGreaterThan(0);
+      for (const op of volOps) {
+        expect(op.time).toBeLessThan(10);
+      }
+
+      // 3. Trigger tabHidden suspend with extreme nowSec = 1e15 at ctx.currentTime = 2.6
+      ctx.currentTime = 2.6;
+      const busOpsBeforeTabHide = musicBus.gain.ops.length;
+      engine.updateMusic(
+        makeMusicState({ phase: 'combat', tide: 6, combatIntensity: 0.8, tabHidden: true }),
+        1e15,
+      );
+      expect(engine.getMusicTelemetry().playing).toBe(false);
+      const tabHideBusOps = musicBus.gain.ops.slice(busOpsBeforeTabHide);
+      expect(tabHideBusOps.length).toBeGreaterThan(0);
+      for (const op of tabHideBusOps) {
+        expect(op.time).toBeLessThan(10);
+      }
+      ctx.currentTime = 2.7;
+      engine.updateMusic(makeMusicState({ phase: 'combat', tide: 6, combatIntensity: 0.8 }), 2.7);
+      const busOpsBeforeVol2 = musicBus.gain.ops.length;
+      engine.setMusicVolume(0.5);
+      const vol2Ops = musicBus.gain.ops.slice(busOpsBeforeVol2);
+      expect(vol2Ops.length).toBeGreaterThan(0);
+      for (const op of vol2Ops) {
+        expect(op.time).toBeLessThan(10);
+      }
+
+      // 4. Clock ceiling alignment: ctx.currentTime = 40_000_000 (above MAX_SAFE_MUSIC_TIME_SEC = 31_535_940, below 1e9)
+      ctx.currentTime = 40_000_000;
+      engine.updateMusic(makeMusicState({ phase: 'combat', tide: 10, combatIntensity: 0.9 }));
+      expect(engine.getMusicTelemetry().playing).toBe(true);
+
+      const duckGainNode = ctx.gains[2]!;
+      const duckOpsBeforeP4 = duckGainNode.gain.ops.length;
+      expect(engine.playBossWarningHorn('铁脊执潮者')).toBe(true);
+      const p4DuckOps = duckGainNode.gain.ops.slice(duckOpsBeforeP4);
+      expect(p4DuckOps.length).toBeGreaterThan(0);
+      for (const op of p4DuckOps) {
+        expect(op.time).toBeLessThanOrEqual(31_535_945);
+      }
+
+      // Verify musicHeavyDuckUntilSec was anchored in MAX_SAFE_MUSIC_TIME_SEC (31_535_940), NOT 40_000_000.465!
+      const internals = engine as unknown as { musicHeavyDuckUntilSec: number };
+      expect(internals.musicHeavyDuckUntilSec).toBeLessThanOrEqual(31_535_945);
+
+      // Clock returns to normal domain (t = 3.0) -> P3 duck recovers cleanly
+      ctx.currentTime = 3.0;
+      engine.updateMusic(makeMusicState({ phase: 'combat', tide: 10 }), 3.0);
+      ctx.currentTime = 3.1;
+      const duckOpsBeforeP3 = duckGainNode.gain.ops.length;
+      expect(engine.playTurretHit()).toBe(true);
+      expect(duckGainNode.gain.ops.length).toBeGreaterThan(duckOpsBeforeP3);
+
+      assertExponentialRampIronLaw(ctx);
+      engine.dispose();
+    });
+
+    it('[Cross-Audit P1-3] suppresses commitVoice() sidechain ducking completely when music is disabled, volume is 0, or host-suspended', () => {
+      const ctx = new MockAudioContext();
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        seed: 0x33209,
+      });
+      engine.unlock();
+
+      // Attach music graph via active combat frame
+      ctx.currentTime = 1.0;
+      engine.updateMusic(makeMusicState({ phase: 'combat', tide: 6 }), 1.0);
+      expect(engine.getMusicTelemetry().initialized).toBe(true);
+      expect(engine.getMusicTelemetry().playing).toBe(true);
+      const duckGainNode = ctx.gains[2]!;
+
+      // Case A: setMusicEnabled(false) -> P3 & P4 SFX emit 0 ops on musicDuckGain and keep duckGain === 1
+      engine.setMusicEnabled(false);
+      const opsDisabledBefore = duckGainNode.gain.ops.length;
+      ctx.currentTime = 1.2;
+      expect(engine.playTurretHit()).toBe(true);
+      ctx.currentTime = 1.3;
+      expect(engine.playUpgradeSelect({ rarity: 'rare', category: '炮体改造' })).toBe(true);
+      ctx.currentTime = 1.4;
+      expect(engine.playRunEnd('defeat')).toBe(true);
+      expect(duckGainNode.gain.ops.length).toBe(opsDisabledBefore);
+      expect(engine.getMusicTelemetry().duckGain).toBe(1);
+
+      // Case B: setMusicVolume(0) -> P3 & P4 SFX emit 0 ops on musicDuckGain and keep duckGain === 1
+      engine.setMusicEnabled(true);
+      engine.setMusicVolume(0);
+      const opsZeroVolBefore = duckGainNode.gain.ops.length;
+      ctx.currentTime = 1.6;
+      expect(engine.playTurretHit()).toBe(true);
+      ctx.currentTime = 1.7;
+      expect(engine.playBossWarningHorn('铁脊执潮者')).toBe(true);
+      expect(duckGainNode.gain.ops.length).toBe(opsZeroVolBefore);
+      expect(engine.getMusicTelemetry().duckGain).toBe(1);
+
+      // Case C: host suspendMusic() -> P3 & P4 SFX emit 0 ops on musicDuckGain and keep duckGain === 1
+      engine.setMusicVolume(0.45);
+      ctx.currentTime = 2.0;
+      engine.updateMusic(makeMusicState({ phase: 'combat', tide: 6 }), 2.0);
+      expect(engine.getMusicTelemetry().playing).toBe(true);
+      ctx.currentTime = 2.05;
+      engine.suspendMusic(2.05);
+      expect(engine.getMusicTelemetry().playing).toBe(false);
+      const opsSuspendedBefore = duckGainNode.gain.ops.length;
+      ctx.currentTime = 2.1;
+      expect(engine.playTurretHit()).toBe(true);
+      ctx.currentTime = 2.2;
+      expect(engine.playBossSpawn('铁脊执潮者')).toBe(true);
+      expect(duckGainNode.gain.ops.length).toBe(opsSuspendedBefore);
+      expect(engine.getMusicTelemetry().duckGain).toBe(1);
+
+      // Case D: resuming active music restores sidechain ducking cleanly
+      ctx.currentTime = 2.5;
+      engine.updateMusic(makeMusicState({ phase: 'combat', tide: 6 }), 2.5);
+      expect(engine.getMusicTelemetry().playing).toBe(true);
+      const opsResumedBefore = duckGainNode.gain.ops.length;
+      ctx.currentTime = 2.55;
+      expect(engine.playTurretHit()).toBe(true);
+      expect(duckGainNode.gain.ops.length).toBeGreaterThan(opsResumedBefore);
+      ctx.currentTime = 2.58;
+      expect(engine.getMusicTelemetry().duckGain).toBeCloseTo(0.62, 2);
+
+      assertExponentialRampIronLaw(ctx);
+      engine.dispose();
+    });
   });
 
   // ==========================================================================
@@ -1869,12 +2099,15 @@ describe('M3.3 Adaptive Music Integration & R2 Polish', () => {
       scene.events.emit('shutdown');
     });
 
-    it('[P1-4] leaves zero leaked blur/focus/visibilitychange/pause listeners across startNewRun(), re-entrant create(), and shutdown/destroy', () => {
+    it('[P1-4] leaves zero leaked blur/focus/visibilitychange/pause/shutdown/destroy listeners across startNewRun(), re-entrant create(), and shutdown/destroy', () => {
       const { scene, s, soundEngine } = createLiveSceneHarness();
 
       expect(env.windowListeners.get('blur')?.size ?? 0).toBe(1);
       expect(env.windowListeners.get('focus')?.size ?? 0).toBe(1);
       expect(env.documentListeners.get('visibilitychange')?.size ?? 0).toBe(1);
+      expect(s.events.listenerCount('pause')).toBe(1);
+      expect(s.events.listenerCount('shutdown')).toBe(1);
+      expect(s.events.listenerCount('destroy')).toBe(1);
 
       // Multiple startNewRun() calls must not add duplicate listeners
       s.startNewRun(101);
@@ -1883,12 +2116,18 @@ describe('M3.3 Adaptive Music Integration & R2 Polish', () => {
       expect(env.windowListeners.get('blur')?.size ?? 0).toBe(1);
       expect(env.windowListeners.get('focus')?.size ?? 0).toBe(1);
       expect(env.documentListeners.get('visibilitychange')?.size ?? 0).toBe(1);
+      expect(s.events.listenerCount('pause')).toBe(1);
+      expect(s.events.listenerCount('shutdown')).toBe(1);
+      expect(s.events.listenerCount('destroy')).toBe(1);
 
       // Re-entrant create() without prior shutdown must clean up previous listeners (size stays 1)
       scene.create();
       expect(env.windowListeners.get('blur')?.size ?? 0).toBe(1);
       expect(env.windowListeners.get('focus')?.size ?? 0).toBe(1);
       expect(env.documentListeners.get('visibilitychange')?.size ?? 0).toBe(1);
+      expect(s.events.listenerCount('pause')).toBe(1);
+      expect(s.events.listenerCount('shutdown')).toBe(1);
+      expect(s.events.listenerCount('destroy')).toBe(1);
 
       // Attach a fresh spy on the post-create soundEngine, then trigger shutdown
       const postCreateSuspendSpy = vi.spyOn(s.soundEngine, 'suspendMusic');
@@ -1898,6 +2137,9 @@ describe('M3.3 Adaptive Music Integration & R2 Polish', () => {
       expect(env.windowListeners.get('blur')?.size ?? 0).toBe(0);
       expect(env.windowListeners.get('focus')?.size ?? 0).toBe(0);
       expect(env.documentListeners.get('visibilitychange')?.size ?? 0).toBe(0);
+      expect(s.events.listenerCount('pause')).toBe(0);
+      expect(s.events.listenerCount('shutdown')).toBe(0);
+      expect(s.events.listenerCount('destroy')).toBe(0);
 
       // Post-shutdown events MUST NOT invoke suspendMusic
       env.winObj.dispatch('blur');
@@ -1914,10 +2156,16 @@ describe('M3.3 Adaptive Music Integration & R2 Polish', () => {
       expect(env.windowListeners.get('blur')?.size ?? 0).toBe(1);
       expect(env.windowListeners.get('focus')?.size ?? 0).toBe(1);
       expect(env.documentListeners.get('visibilitychange')?.size ?? 0).toBe(1);
+      expect(s.events.listenerCount('pause')).toBe(1);
+      expect(s.events.listenerCount('shutdown')).toBe(1);
+      expect(s.events.listenerCount('destroy')).toBe(1);
       s.events.emit('destroy');
       expect(env.windowListeners.get('blur')?.size ?? 0).toBe(0);
       expect(env.windowListeners.get('focus')?.size ?? 0).toBe(0);
       expect(env.documentListeners.get('visibilitychange')?.size ?? 0).toBe(0);
+      expect(s.events.listenerCount('pause')).toBe(0);
+      expect(s.events.listenerCount('shutdown')).toBe(0);
+      expect(s.events.listenerCount('destroy')).toBe(0);
     });
   });
 

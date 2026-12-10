@@ -187,6 +187,7 @@ const MUTE_RAMP_SEC = 0.015;
 const NOISE_BUFFER_DURATION_SEC = 1.0;
 const MAX_SAFE_AUDIO_TIME_SEC = 1e9;
 const MAX_SAFE_SCHEDULE_TIME_SEC = MAX_SAFE_AUDIO_TIME_SEC + 60;
+const MAX_SAFE_MUSIC_TIME_SEC = 31_535_940;
 
 const WEAPON_THROTTLE_MS: Readonly<Record<AudioWeaponKind, number>> = {
   heavy_cannon: 80,
@@ -869,7 +870,7 @@ export class ProceduralSoundEngine {
     if (nextEffective <= 0 && this.musicEngine !== null && !this.musicSuspendedByHost) {
       this.musicSuspendedByHost = true;
       this.musicHeavyDuckUntilSec = 0;
-      this.musicEngine.suspend(this.getSafeCurrentTime());
+      this.musicEngine.suspend(this.resolveSafeMusicTime());
     }
     return this.getSettings();
   }
@@ -909,6 +910,9 @@ export class ProceduralSoundEngine {
       return;
     }
     this.musicVolume = clamp01(volume);
+    if (this.musicVolume <= 0) {
+      this.musicHeavyDuckUntilSec = 0;
+    }
     if (this.musicEngine !== null) {
       this.musicEngine.setVolume(this.musicVolume);
     }
@@ -921,6 +925,9 @@ export class ProceduralSoundEngine {
   setMusicEnabled(enabled: boolean): void {
     const next = Boolean(enabled);
     this.musicEnabled = next;
+    if (!next) {
+      this.musicHeavyDuckUntilSec = 0;
+    }
     if (this.musicEngine !== null) {
       this.musicEngine.setEnabled(next);
     }
@@ -928,6 +935,18 @@ export class ProceduralSoundEngine {
 
   isMusicEnabled(): boolean {
     return this.musicEnabled;
+  }
+
+  private resolveSafeMusicTime(nowSec?: number): number {
+    if (
+      nowSec !== undefined &&
+      Number.isFinite(nowSec) &&
+      nowSec >= 0 &&
+      nowSec <= MAX_SAFE_MUSIC_TIME_SEC
+    ) {
+      return nowSec;
+    }
+    return Math.min(this.getSafeCurrentTime(), MAX_SAFE_MUSIC_TIME_SEC);
   }
 
   updateMusic(state: MusicStateInput, nowSec?: number): void {
@@ -944,10 +963,7 @@ export class ProceduralSoundEngine {
     if (ctx === null || masterGain === null) {
       return;
     }
-    const resolvedNow =
-      nowSec !== undefined && Number.isFinite(nowSec) && nowSec >= 0
-        ? nowSec
-        : this.getSafeCurrentTime();
+    const resolvedNow = this.resolveSafeMusicTime(nowSec);
 
     if (ctx.state === 'closed') {
       if (this.musicEngine !== null) {
@@ -1031,10 +1047,7 @@ export class ProceduralSoundEngine {
     if (this.musicEngine === null || this.musicSuspendedByHost) {
       return;
     }
-    const resolvedNow =
-      nowSec !== undefined && Number.isFinite(nowSec) && nowSec >= 0
-        ? nowSec
-        : this.getSafeCurrentTime();
+    const resolvedNow = this.resolveSafeMusicTime(nowSec);
     this.musicSuspendedByHost = true;
     this.musicEngine.suspend(resolvedNow);
   }
@@ -6896,14 +6909,21 @@ export class ProceduralSoundEngine {
       };
     }
 
-    if (slot.priority >= 3 && this.musicEngine !== null) {
+    if (
+      slot.priority >= 3 &&
+      this.musicEngine !== null &&
+      this.musicEnabled &&
+      this.musicVolume > 0 &&
+      !this.musicSuspendedByHost
+    ) {
       try {
         if (this.musicEngine.isGraphInitialized()) {
+          const duckNowSec = Math.min(slot.nowSec, MAX_SAFE_MUSIC_TIME_SEC);
           if (slot.priority >= 4) {
-            this.musicEngine.triggerDuck(0.3, 0.015, 0.22, 0.5, slot.nowSec);
-            this.musicHeavyDuckUntilSec = slot.nowSec + 0.015 + 0.22 + 0.23;
-          } else if (slot.nowSec >= this.musicHeavyDuckUntilSec) {
-            this.musicEngine.triggerDuck(0.62, 0.015, 0.08, 0.26, slot.nowSec);
+            this.musicEngine.triggerDuck(0.3, 0.015, 0.22, 0.5, duckNowSec);
+            this.musicHeavyDuckUntilSec = duckNowSec + 0.015 + 0.22 + 0.23;
+          } else if (duckNowSec >= this.musicHeavyDuckUntilSec) {
+            this.musicEngine.triggerDuck(0.62, 0.015, 0.08, 0.26, duckNowSec);
           }
         }
       } catch {

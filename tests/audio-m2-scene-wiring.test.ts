@@ -39,6 +39,7 @@ const { MockSceneBase } = vi.hoisted(() => {
 
   class Emitter {
     private readonly map = new Map<string, Set<Listener>>();
+    private readonly onceWrappers = new Map<string, Map<Listener, Set<Listener>>>();
 
     public on(event: string, fn: Listener): this {
       let set = this.map.get(event);
@@ -52,14 +53,44 @@ const { MockSceneBase } = vi.hoisted(() => {
 
     public once(event: string, fn: Listener): this {
       const wrapped: Listener = (...args: unknown[]) => {
-        this.off(event, wrapped);
+        this.map.get(event)?.delete(wrapped);
+        const byOriginal = this.onceWrappers.get(event);
+        const wrappers = byOriginal?.get(fn);
+        if (wrappers) {
+          wrappers.delete(wrapped);
+          if (wrappers.size === 0) {
+            byOriginal!.delete(fn);
+          }
+        }
         fn(...args);
       };
+      let byOriginal = this.onceWrappers.get(event);
+      if (!byOriginal) {
+        byOriginal = new Map();
+        this.onceWrappers.set(event, byOriginal);
+      }
+      let wrappers = byOriginal.get(fn);
+      if (!wrappers) {
+        wrappers = new Set();
+        byOriginal.set(fn, wrappers);
+      }
+      wrappers.add(wrapped);
       return this.on(event, wrapped);
     }
 
     public off(event: string, fn: Listener): this {
-      this.map.get(event)?.delete(fn);
+      const set = this.map.get(event);
+      if (set) {
+        set.delete(fn);
+      }
+      const byOriginal = this.onceWrappers.get(event);
+      const wrappers = byOriginal?.get(fn);
+      if (wrappers) {
+        for (const wrapped of wrappers) {
+          set?.delete(wrapped);
+        }
+        byOriginal!.delete(fn);
+      }
       return this;
     }
 
@@ -425,11 +456,28 @@ class MockOscillator implements OscillatorNodeLike {
   }
   public disconnect(): void {}
   public start(when = 0): void {
+    if (this.startTime !== null) {
+      throw new Error('OscillatorNode.start() called more than once');
+    }
+    if (!Number.isFinite(when) || when < 0) {
+      throw new RangeError(`Invalid OscillatorNode.start(${when})`);
+    }
     this.startTime = when;
   }
-  public stop(when = 0): void {
+  public stop(when?: number): void {
+    if (this.startTime === null) {
+      throw new Error('OscillatorNode.stop() called before start()');
+    }
+    if (when !== undefined) {
+      if (!Number.isFinite(when) || when < 0) {
+        throw new RangeError(`Invalid OscillatorNode.stop(${when})`);
+      }
+      if (when < this.startTime) {
+        throw new RangeError(`OscillatorNode.stop(${when}) < start(${this.startTime})`);
+      }
+    }
     this.stopCalls += 1;
-    this.lastStopTime = when;
+    this.lastStopTime = when ?? this.startTime;
   }
   public fireEnded(): void {
     if (this.ended) {
@@ -487,10 +535,38 @@ class MockBufferSource implements AudioBufferSourceNodeLike {
     return this;
   }
   public disconnect(): void {}
-  public start(when = 0): void {
+  public start(when = 0, offset = 0): void {
+    if (this.startTime !== null) {
+      throw new Error('AudioBufferSourceNode.start() called more than once');
+    }
+    if (!Number.isFinite(when) || when < 0) {
+      throw new RangeError(`Invalid AudioBufferSourceNode.start when=${when}`);
+    }
+    if (!Number.isFinite(offset) || offset < 0) {
+      throw new RangeError(`Invalid AudioBufferSourceNode.start offset=${offset}`);
+    }
+    if (this.buffer !== null && this.buffer.sampleRate > 0 && this.buffer.length > 0) {
+      const durationSec = this.buffer.length / this.buffer.sampleRate;
+      if (offset >= durationSec) {
+        throw new RangeError(
+          `AudioBufferSourceNode.start offset (${offset}) >= bufferDuration (${durationSec})`,
+        );
+      }
+    }
     this.startTime = when;
   }
-  public stop(): void {
+  public stop(when?: number): void {
+    if (this.startTime === null) {
+      throw new Error('AudioBufferSourceNode.stop() called before start()');
+    }
+    if (when !== undefined) {
+      if (!Number.isFinite(when) || when < 0) {
+        throw new RangeError(`Invalid AudioBufferSourceNode.stop(${when})`);
+      }
+      if (when < this.startTime) {
+        throw new RangeError(`AudioBufferSourceNode.stop(${when}) < start(${this.startTime})`);
+      }
+    }
     this.stopCalls += 1;
   }
   public fireEnded(): void {

@@ -12386,16 +12386,20 @@ export class AshtideScene extends Phaser.Scene {
               }
               const shieldDmg =
                 Number.isFinite(ev.shieldDamage) && ev.shieldDamage > 0 ? ev.shieldDamage : 0;
+              const overflowedThroughShield =
+                ev.bypassedShield !== true && Number.isFinite(ev.hpDamage) && ev.hpDamage > 0;
+              let shieldBroken = overflowedThroughShield;
               if (shieldDmg > 0) {
                 const remainingShield = this.preShieldedEntityShield[shieldIdx]! - shieldDmg;
                 this.preShieldedEntityShield[shieldIdx] = remainingShield;
-                const overflowedThroughShield =
-                  ev.bypassedShield !== true && Number.isFinite(ev.hpDamage) && ev.hpDamage > 0;
-                if (remainingShield <= 1e-3 || overflowedThroughShield) {
-                  const isBossShield = this.preShieldedEntityIsBoss[shieldIdx] === 1;
-                  this.removePreShieldedEntityAt(shieldIdx);
-                  this.soundEngine.playEnemyShieldBreak(isBossShield);
+                if (remainingShield <= 1e-3) {
+                  shieldBroken = true;
                 }
+              }
+              if (shieldBroken) {
+                const isBossShield = this.preShieldedEntityIsBoss[shieldIdx] === 1;
+                this.removePreShieldedEntityAt(shieldIdx);
+                this.soundEngine.playEnemyShieldBreak(isBossShield);
               }
             }
           }

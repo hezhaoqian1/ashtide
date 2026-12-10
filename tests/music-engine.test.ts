@@ -2854,6 +2854,112 @@ describe('ProceduralMusicEngine', () => {
       expect(volOps[1]!.op).toBe('setValueAtTime');
       expect(volOps[2]!.op).toBe('linearRampToValueAtTime');
     });
+
+    it('[Cross-Audit P1-2] suspend(1e15) fades & stops live voices at real ctx.currentTime without poisoning clock, and setVolume() recovers after direct update(1e18)', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      stepSimulation(
+        engine,
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ phase: 'combat', tide: 6, combatIntensity: 0.8 }),
+        1.0,
+        0.4,
+        0.02,
+      );
+      expect(engine.getTelemetry().activeMusicVoices).toBeGreaterThan(0);
+
+      // Extreme suspend(1e15) at real ctx.currentTime = 1.5 MUST fade & stop live voices near 1.5 (NOT 31_535_940!)
+      const liveOscsBeforeSuspend = ctx.oscillators.filter((o) => o.stoppedAt === null || o.stoppedAt > 1.5);
+      expect(liveOscsBeforeSuspend.length).toBeGreaterThan(0);
+      ctx.currentTime = 1.5;
+      const busGain = ctx.gains[1]!.gain;
+      const opsBeforeSuspend = busGain.ops.length;
+      engine.suspend(1e15);
+      expect(engine.getTelemetry().playing).toBe(false);
+      expect(engine.getTelemetry().activeMusicVoices).toBe(0);
+      const suspendBusOps = busGain.ops.slice(opsBeforeSuspend);
+      expect(suspendBusOps.length).toBeGreaterThan(0);
+      for (const op of suspendBusOps) {
+        expect(op.time).toBeLessThan(10);
+      }
+      for (const osc of liveOscsBeforeSuspend) {
+        expect(osc.stoppedAt).not.toBeNull();
+        expect(osc.stoppedAt!).toBeLessThan(10);
+      }
+
+      // While suspended, setVolume(0.7) keeps suspended bus silent; resuming + setVolume schedules at ~1.6s, not 1 year ahead
+      const opsBeforeVolSuspended = busGain.ops.length;
+      engine.setVolume(0.7);
+      expect(busGain.ops.length).toBe(opsBeforeVolSuspended);
+
+      ctx.currentTime = 1.6;
+      engine.update(
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ phase: 'combat', tide: 6, combatIntensity: 0.8 }),
+        1.6,
+      );
+      const opsBeforeVol = busGain.ops.length;
+      engine.setVolume(0.65);
+      const volOps = busGain.ops.slice(opsBeforeVol);
+      expect(volOps.length).toBeGreaterThan(0);
+      for (const op of volOps) {
+        expect(op.time).toBeLessThan(10);
+      }
+
+      // Direct update(..., { tabHidden: true }, 1e15) MUST fade & stop live voices at real ctx.currentTime (NOT 31_535_940!)
+      expect(engine.getTelemetry().activeMusicVoices).toBeGreaterThan(0);
+      const liveOscsBeforeTabHide = ctx.oscillators.filter(
+        (o) => o.stoppedAt === null || o.stoppedAt > 1.7,
+      );
+      expect(liveOscsBeforeTabHide.length).toBeGreaterThan(0);
+      ctx.currentTime = 1.7;
+      const opsBeforeTabHide = busGain.ops.length;
+      engine.update(
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ phase: 'combat', tide: 6, combatIntensity: 0.8, tabHidden: true }),
+        1e15,
+      );
+      expect(engine.getTelemetry().playing).toBe(false);
+      expect(engine.getTelemetry().activeMusicVoices).toBe(0);
+      const tabHideBusOps = busGain.ops.slice(opsBeforeTabHide);
+      expect(tabHideBusOps.length).toBeGreaterThan(0);
+      for (const op of tabHideBusOps) {
+        expect(op.time).toBeLessThan(10);
+      }
+      for (const osc of liveOscsBeforeTabHide) {
+        expect(osc.stoppedAt).not.toBeNull();
+        expect(osc.stoppedAt!).toBeLessThan(10);
+      }
+
+      // Direct update(..., 1e18) followed immediately by setVolume(0.4) at real ctx.currentTime = 2.0 reconciles to ~2.0s
+      ctx.currentTime = 2.0;
+      engine.update(
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ phase: 'combat', tide: 6, combatIntensity: 0.8 }),
+        1e18,
+      );
+      const opsBeforeRecoverVol = busGain.ops.length;
+      engine.setVolume(0.4);
+      const recoverOps = busGain.ops.slice(opsBeforeRecoverVol);
+      expect(recoverOps.length).toBeGreaterThan(0);
+      for (const op of recoverOps) {
+        expect(op.time).toBeLessThan(10);
+      }
+      assertAllVoiceEnvelopesValid(ctx);
+    });
   });
 
   describe('static hygiene invariants on src/audio/musicEngine.ts', () => {

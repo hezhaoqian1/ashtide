@@ -653,7 +653,15 @@ export class ProceduralMusicEngine {
     this.currentModeMixGain = 0;
     this.nextStepTime = -1;
     if (this.isGraphInitialized()) {
-      this.pruneExpiredVoices(safeNow);
+      const ctx = this.ctx;
+      const pruneNow =
+        ctx !== null &&
+        ctx.state !== 'closed' &&
+        Number.isFinite(ctx.currentTime) &&
+        ctx.currentTime >= 0
+          ? Math.min(safeNow, ctx.currentTime)
+          : safeNow;
+      this.pruneExpiredVoices(pruneNow);
       this.stopAllVoicesWithFade(safeNow);
       this.rampBusGain(0, 0.025, safeNow, !alreadySuspended);
     } else {
@@ -809,19 +817,18 @@ export class ProceduralMusicEngine {
       return;
     }
 
-    const safeNow = this.sanitizeUpdateTime(nowSec, ctx);
-    const switchingContext = this.ctx !== null && this.ctx !== ctx;
-    if (!switchingContext) {
-      this.observeTimeline(safeNow, ctx);
-    }
-
     // Hard silent guards: zero node allocations when hidden, disabled, muted, or non-running.
     if (state.tabHidden) {
-      this.suspend(safeNow);
+      this.suspend(nowSec);
       return;
     }
 
+    const switchingContext = this.ctx !== null && this.ctx !== ctx;
     if (!this.musicEnabled || this.musicVolume <= 0) {
+      const guardNow = this.sanitizeTime(nowSec);
+      if (!switchingContext) {
+        this.observeTimeline(guardNow, ctx);
+      }
       this.playing = false;
       this.currentMode = 'silent';
       this.currentBpm = 0;
@@ -830,19 +837,39 @@ export class ProceduralMusicEngine {
       this.currentModeMixGain = 0;
       this.nextStepTime = -1;
       if (this.isGraphInitialized() && this.ctx !== null && this.ctx.state !== 'closed') {
-        this.pruneExpiredVoices(safeNow);
-        this.rampBusGain(0, 0.025, safeNow, false);
+        const pruneNow =
+          Number.isFinite(this.ctx.currentTime) && this.ctx.currentTime >= 0
+            ? Math.min(guardNow, this.ctx.currentTime)
+            : guardNow;
+        this.pruneExpiredVoices(pruneNow);
+        this.rampBusGain(0, 0.025, guardNow, false);
       }
       return;
     }
 
     if (ctx.state !== 'running') {
+      const guardNow = this.sanitizeTime(nowSec);
+      if (!switchingContext) {
+        this.observeTimeline(guardNow, ctx);
+      }
       this.playing = false;
       this.nextStepTime = -1;
       if (this.isGraphInitialized()) {
-        this.pruneExpiredVoices(safeNow);
+        const pruneNow =
+          this.ctx !== null &&
+          this.ctx.state !== 'closed' &&
+          Number.isFinite(this.ctx.currentTime) &&
+          this.ctx.currentTime >= 0
+            ? Math.min(guardNow, this.ctx.currentTime)
+            : guardNow;
+        this.pruneExpiredVoices(pruneNow);
       }
       return;
+    }
+
+    const safeNow = this.sanitizeUpdateTime(nowSec, ctx);
+    if (!switchingContext) {
+      this.observeTimeline(safeNow, ctx);
     }
 
     // Resolve adaptive mode & target mix/filter/BPM scalars (zero object allocation).
@@ -2639,8 +2666,8 @@ export class ProceduralMusicEngine {
   }
 
   private sanitizeTime(nowSec: number): number {
-    if (Number.isFinite(nowSec) && nowSec >= 0) {
-      return Math.min(nowSec, MAX_SAFE_INPUT_TIME_SEC);
+    if (Number.isFinite(nowSec) && nowSec >= 0 && nowSec <= MAX_SAFE_INPUT_TIME_SEC) {
+      return nowSec;
     }
     return this.resolveNowSec();
   }
@@ -2664,7 +2691,11 @@ export class ProceduralMusicEngine {
       ctx.currentTime >= 0
     ) {
       const clampedCtxTime = Math.min(ctx.currentTime, MAX_SAFE_INPUT_TIME_SEC);
-      if (clampedCtxTime < this.lastCtxTime - BACKWARDS_CLOCK_THRESHOLD_SEC) {
+      const clockRegressed = clampedCtxTime < this.lastCtxTime - BACKWARDS_CLOCK_THRESHOLD_SEC;
+      const pinnedAtCeiling =
+        this.lastUpdateNowSec >= MAX_SAFE_INPUT_TIME_SEC - 1 &&
+        clampedCtxTime < this.lastUpdateNowSec - BACKWARDS_CLOCK_THRESHOLD_SEC;
+      if (clockRegressed || pinnedAtCeiling) {
         const prevNow = this.lastUpdateNowSec;
         this.lastCtxTime = clampedCtxTime;
         if (clampedCtxTime < prevNow - BACKWARDS_CLOCK_THRESHOLD_SEC) {
