@@ -410,6 +410,9 @@ export class OnboardingFunnelTracker {
     if (!this.enabled || this.currentRunOutcome !== null) {
       return;
     }
+    if (this.currentRunThermalRescueResolvedCount >= this.currentRunThermalRescueShownCount) {
+      return;
+    }
     if (this.firstThermalRescueResolvedMs === null) {
       this.firstThermalRescueResolvedMs = sanitizeNonNegNumber(elapsedMs);
     }
@@ -490,7 +493,9 @@ export class OnboardingFunnelTracker {
       this.currentRunHighestTide = safeTide;
     }
     const safeMs = sanitizeNonNegNumber(elapsedMs);
-    this.activeDraftOfferedMs = safeMs;
+    if (this.activeDraftOfferedMs === null) {
+      this.activeDraftOfferedMs = safeMs;
+    }
     if (this.firstDraftOfferedMs !== null || this.firstDraftPickedMs !== null) {
       return;
     }
@@ -588,6 +593,25 @@ export class OnboardingFunnelTracker {
         ? sanitizeNonNegInt(info.firstDefeatSupplyAsh)
         : 0;
     this.firstDefeatSupplyGranted = supplyAsh > 0;
+  }
+
+  /**
+   * Reconciles first-defeat supply telemetry when cross-tab meta sync strips an
+   * optimistically recorded `firstDefeatSupplyAsh` payout. Idempotent once
+   * `firstDefeatSupplyGranted` is false.
+   */
+  reconcileStrippedFirstDefeatSupply(strippedSupplyAsh: number): void {
+    if (!this.enabled || this.firstDefeatElapsedMs === null || !this.firstDefeatSupplyGranted) {
+      return;
+    }
+    const stripped = sanitizeNonNegInt(strippedSupplyAsh);
+    if (stripped <= 0) {
+      return;
+    }
+    this.firstDefeatSupplyGranted = false;
+    if (this.firstDefeatAshEarned !== null) {
+      this.firstDefeatAshEarned = Math.max(0, this.firstDefeatAshEarned - stripped);
+    }
   }
 
   /**

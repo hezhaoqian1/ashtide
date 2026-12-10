@@ -10931,6 +10931,212 @@ describe('R4-A: First-defeat Ash floor compensation (>= 20 Ash) & Settlement bre
     expect(eqTabA.getState().ash).toBe(20);
     expect(eqTabA.getState().stats.runsCompleted).toBe(1);
   });
+
+  it('[Audit 9f3b8fc7 P1-4] strips pending firstDefeatSupplyAsh & salvages veteran fields on cross-tab corruption, and notifies readOnly subscribers on repaired_corrupt', () => {
+    // 1a. [9f3b8fc7 P1-4 Path A] Offline fresh Tab A settles (+4 base + 16 supply), then storage becomes corrupted with salvageable veteran fields ->
+    // syncFromStorage() MUST salvage veteran fields, strip 16 supply, and persist 100 + 4 = 104 Ash (NOT 20 or 120!)
+    const backingSalvage = createMemoryStorage();
+    let failWriteSalvage = true;
+    const storageSalvage: StorageLike = {
+      getItem: (k) => backingSalvage.getItem(k),
+      setItem: (k, v) => {
+        if (failWriteSalvage) {
+          throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+        }
+        backingSalvage.setItem(k, v);
+      },
+      removeItem: (k) => backingSalvage.removeItem(k),
+    };
+    const tabASalvage = new MetaProgressionStore(storageSalvage);
+    const offlineSettA = tabASalvage.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 5 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(offlineSettA.firstDefeatSupplyAsh).toBe(16);
+    expect(offlineSettA.totalAshEarned).toBe(20);
+
+    // Corrupt primary + backup with truncated JSON that still contains salvageable veteran fields
+    backingSalvage.setItem(
+      META_SAVE_KEY,
+      '{"v":2,"checksum":"bad","payload":{"ash":100,"totalAshEarned":150,"stats":{"runsCompleted":5,"victories":0,"bestTide":6,"totalKills":200}}}',
+    );
+    backingSalvage.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+    failWriteSalvage = false;
+    tabASalvage.syncFromStorage();
+    expect(tabASalvage.wasRepairedFromCorruption()).toBe(true);
+    expect(tabASalvage.getFirstDefeatSupplyStripCount()).toBe(1);
+    expect(tabASalvage.getState().ash).toBe(104); // salvaged 100 + base 4, ZERO supply leaked!
+    expect(tabASalvage.getState().stats.runsCompleted).toBe(6);
+    expect(loadMetaSave(backingSalvage, { readOnly: true }).data.ash).toBe(104);
+
+    // 1b. [9f3b8fc7 P1-4 Path A/B un-salvageable] Offline fresh Tab A settles (+4 + 16), then storage becomes completely un-salvageable corrupt ->
+    // syncFromStorage() MUST strip 16 supply under repairedFromCorruption and flush ONLY base 4 Ash!
+    const backingUnrec = createMemoryStorage();
+    let failWriteUnrec = true;
+    const storageUnrec: StorageLike = {
+      getItem: (k) => backingUnrec.getItem(k),
+      setItem: (k, v) => {
+        if (failWriteUnrec) {
+          throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+        }
+        backingUnrec.setItem(k, v);
+      },
+      removeItem: (k) => backingUnrec.removeItem(k),
+    };
+    const tabAUnrec = new MetaProgressionStore(storageUnrec);
+    expect(
+      tabAUnrec.settleRun({ outcome: 'defeat', finalTide: 1, kills: 5 }, { enableFirstDefeatSupply: true })
+        .firstDefeatSupplyAsh,
+    ).toBe(16);
+    backingUnrec.setItem(META_SAVE_KEY, '{unrecoverable');
+    backingUnrec.setItem(META_SAVE_BACKUP_KEY, '{unrecoverable-bak');
+    failWriteUnrec = false;
+    tabAUnrec.syncFromStorage();
+    expect(tabAUnrec.wasRepairedFromCorruption()).toBe(true);
+    expect(tabAUnrec.getFirstDefeatSupplyStripCount()).toBe(1);
+    expect(tabAUnrec.getState().ash).toBe(4);
+    expect(loadMetaSave(backingUnrec, { readOnly: true }).data.ash).toBe(4);
+
+    // 2. [9f3b8fc7 P1-4] readOnly store recovering from SecurityError into un-salvageable corruption MUST bump revision & notify subscribers
+    let blockRO = true;
+    const roBacking = new Map<string, string>([
+      [META_SAVE_KEY, '{corrupt'],
+      [META_SAVE_BACKUP_KEY, '{corrupt-bak'],
+    ]);
+    const roStorage: StorageLike = {
+      getItem: (k) => {
+        if (blockRO) {
+          throw new DOMException('Blocked', 'SecurityError');
+        }
+        return roBacking.get(k) ?? null;
+      },
+      setItem: () => {
+        throw new Error('readOnly must not write');
+      },
+      removeItem: () => {
+        throw new Error('readOnly must not remove');
+      },
+    };
+    const roStore = new MetaProgressionStore(roStorage, { readOnly: true });
+    const roRevBefore = roStore.getRevision();
+    let roNotified = 0;
+    const unsubRo = roStore.subscribe(() => {
+      if (roStore.getLoadStatus() === 'repaired_corrupt') {
+        roNotified += 1;
+      }
+    });
+    blockRO = false;
+    roStore.syncFromStorage();
+    unsubRo();
+    expect(roStore.getLoadStatus()).toBe('repaired_corrupt');
+    expect(roStore.getRevision()).toBeGreaterThan(roRevBefore);
+    expect(roNotified).toBe(1);
+
+    // 3. [Audit af9da76f P1-1] Partial corruption missing ash/selectedTurretId MUST NEVER clobber a healthy tab's Ash or selected turret
+    // 3a. No pending mutations: healthy Tab A (ash=103, ridgebreaker) + corrupted storage containing only onboarding.aimed=true
+    const backingHealthy = createMemoryStorage();
+    saveMetaSave(
+      backingHealthy,
+      migrateAndSanitizeMetaSave({
+        ash: 103,
+        totalAshEarned: 220,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        stats: { runsCompleted: 3, victories: 0, bestTide: 5, totalKills: 90 },
+      }),
+    );
+    const healthyTab = new MetaProgressionStore(backingHealthy);
+    expect(healthyTab.getState().ash).toBe(103);
+    expect(healthyTab.getState().selectedTurretId).toBe('ridgebreaker');
+    backingHealthy.setItem(
+      META_SAVE_KEY,
+      '{"v":2,"checksum":"bad","payload":{"onboarding":{"aimed":true}}}',
+    );
+    backingHealthy.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+    healthyTab.syncFromStorage();
+    expect(healthyTab.getState().ash).toBe(103);
+    expect(healthyTab.getState().selectedTurretId).toBe('ridgebreaker');
+    expect(healthyTab.getState().onboarding.aimed).toBe(true);
+
+    // 3b. With pending mutations (QuotaExceededError): healthy Tab A (ash=120) settles offline (+20 -> 140),
+    // storage corrupts with partial stats (no ash field), quota clears -> syncFromStorage MUST preserve 120 + 20 = 140 Ash!
+    const backingPending = createMemoryStorage();
+    saveMetaSave(
+      backingPending,
+      migrateAndSanitizeMetaSave({
+        ash: 120,
+        totalAshEarned: 180,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        stats: { runsCompleted: 2, victories: 0, bestTide: 4, totalKills: 60 },
+      }),
+    );
+    let failPendingWrite = false;
+    const pendingStorage: StorageLike = {
+      getItem: (k) => backingPending.getItem(k),
+      setItem: (k, v) => {
+        if (failPendingWrite) {
+          throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+        }
+        backingPending.setItem(k, v);
+      },
+      removeItem: (k) => backingPending.removeItem(k),
+    };
+    const pendingTab = new MetaProgressionStore(pendingStorage);
+    failPendingWrite = true;
+    const offlineSett = pendingTab.settleRun({ outcome: 'defeat', finalTide: 5, kills: 30 });
+    expect(offlineSett.totalAshEarned).toBeGreaterThan(0);
+    const expectedPendingAsh = 120 + offlineSett.totalAshEarned;
+    expect(pendingTab.getState().ash).toBe(expectedPendingAsh);
+    backingPending.setItem(
+      META_SAVE_KEY,
+      '{"v":2,"checksum":"bad","payload":{"stats":{"runsCompleted":1}}}',
+    );
+    backingPending.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+    failPendingWrite = false;
+    pendingTab.syncFromStorage();
+    expect(pendingTab.getState().ash).toBe(expectedPendingAsh);
+    expect(pendingTab.getState().selectedTurretId).toBe('ridgebreaker');
+    expect(loadMetaSave(backingPending, { readOnly: true }).data.ash).toBe(expectedPendingAsh);
+
+    // 3c. Partial readError boot recovery: primary valid (ash=120, ridgebreaker) + future.bak SecurityError ->
+    // storage corrupts without ash -> SecurityError clears -> recoverFromReadError() MUST preserve 120 Ash & ridgebreaker!
+    const backingReadErr = createMemoryStorage();
+    saveMetaSave(
+      backingReadErr,
+      migrateAndSanitizeMetaSave({
+        ash: 120,
+        totalAshEarned: 200,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        stats: { runsCompleted: 2, victories: 0, bestTide: 4, totalKills: 60 },
+      }),
+    );
+    let blockFutureKey = true;
+    const readErrStorage: StorageLike = {
+      getItem: (k) => {
+        if (blockFutureKey && k === META_SAVE_FUTURE_BACKUP_KEY) {
+          throw new DOMException('Blocked future key', 'SecurityError');
+        }
+        return backingReadErr.getItem(k);
+      },
+      setItem: (k, v) => backingReadErr.setItem(k, v),
+      removeItem: (k) => backingReadErr.removeItem(k),
+    };
+    const readErrTab = new MetaProgressionStore(readErrStorage);
+    expect(readErrTab.getState().ash).toBe(120);
+    expect(readErrTab.getLastSaveResult().ok).toBe(false);
+    backingReadErr.setItem(
+      META_SAVE_KEY,
+      '{"v":2,"checksum":"bad","payload":{"onboarding":{"aimed":true}}}',
+    );
+    backingReadErr.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+    blockFutureKey = false;
+    readErrTab.syncFromStorage();
+    expect(readErrTab.getState().ash).toBe(120);
+    expect(readErrTab.getState().selectedTurretId).toBe('ridgebreaker');
+    expect(loadMetaSave(backingReadErr, { readOnly: true }).data.ash).toBe(120);
+  });
 });
 
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID

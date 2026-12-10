@@ -3448,6 +3448,8 @@ export class AshtideScene extends Phaser.Scene {
   private hasSettledCurrentRun = false;
   private lastRunSettlement: RunAshSettlement | null = null;
   private settledSupplyStripCount = 0;
+  private pendingFunnelFirstDefeatSupplyAsh = 0;
+  private pendingFunnelSupplyStripBaseline = 0;
   private settlementRollMs = 0;
   private settlementRollTickMs = 0;
   private settlementRollChimePlayed = false;
@@ -4382,12 +4384,13 @@ export class AshtideScene extends Phaser.Scene {
     this.cachedMetaSaveFailedRevision = -1;
     this.unsubscribeMetaStore = store.subscribe((nextState) => {
       this.metaStoreRevision += 1;
+      const currentStripCount = store.getFirstDefeatSupplyStripCount();
       const settlement = this.lastRunSettlement;
       if (
         settlement !== null &&
         settlement.firstDefeatSupplyAsh !== undefined &&
         settlement.firstDefeatSupplyAsh > 0 &&
-        store.getFirstDefeatSupplyStripCount() > this.settledSupplyStripCount
+        currentStripCount > this.settledSupplyStripCount
       ) {
         const strippedSupply = settlement.firstDefeatSupplyAsh;
         const { firstDefeatSupplyAsh: _stripped, ...restSettlement } = settlement;
@@ -4396,8 +4399,17 @@ export class AshtideScene extends Phaser.Scene {
           totalAshEarned: Math.max(0, settlement.totalAshEarned - strippedSupply),
           newAshBalance: Math.max(0, settlement.newAshBalance - strippedSupply),
         };
-        this.settledSupplyStripCount = store.getFirstDefeatSupplyStripCount();
+        this.settledSupplyStripCount = currentStripCount;
         this.resetSettlementOverlayCache();
+      }
+      if (
+        this.pendingFunnelFirstDefeatSupplyAsh > 0 &&
+        currentStripCount > this.pendingFunnelSupplyStripBaseline
+      ) {
+        const strippedFunnelSupply = this.pendingFunnelFirstDefeatSupplyAsh;
+        this.pendingFunnelFirstDefeatSupplyAsh = 0;
+        this.pendingFunnelSupplyStripBaseline = currentStripCount;
+        this.onboardingFunnel?.reconcileStrippedFirstDefeatSupply(strippedFunnelSupply);
       }
       if (
         this.devCardsMode === null ||
@@ -4432,6 +4444,8 @@ export class AshtideScene extends Phaser.Scene {
     this.hasSettledCurrentRun = false;
     this.lastRunSettlement = null;
     this.settledSupplyStripCount = 0;
+    this.pendingFunnelFirstDefeatSupplyAsh = 0;
+    this.pendingFunnelSupplyStripBaseline = 0;
     this.settlementRollMs = 0;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
@@ -8878,6 +8892,8 @@ export class AshtideScene extends Phaser.Scene {
       this.hasSettledCurrentRun = false;
       this.lastRunSettlement = null;
       this.settledSupplyStripCount = 0;
+      this.pendingFunnelFirstDefeatSupplyAsh = 0;
+      this.pendingFunnelSupplyStripBaseline = 0;
       this.settlementRollMs = 0;
       this.settlementRollTickMs = 0;
       this.settlementRollChimePlayed = false;
@@ -28126,7 +28142,16 @@ export class AshtideScene extends Phaser.Scene {
     this.lastRunSettlement = store.settleRun(summary, {
       enableFirstDefeatSupply: true,
     });
-    this.settledSupplyStripCount = store.getFirstDefeatSupplyStripCount();
+    const stripCount = store.getFirstDefeatSupplyStripCount();
+    this.settledSupplyStripCount = stripCount;
+    if (
+      this.pendingFunnelFirstDefeatSupplyAsh === 0 &&
+      this.lastRunSettlement.firstDefeatSupplyAsh !== undefined &&
+      this.lastRunSettlement.firstDefeatSupplyAsh > 0
+    ) {
+      this.pendingFunnelFirstDefeatSupplyAsh = this.lastRunSettlement.firstDefeatSupplyAsh;
+      this.pendingFunnelSupplyStripBaseline = stripCount;
+    }
     return this.lastRunSettlement;
   }
 

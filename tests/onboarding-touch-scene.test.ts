@@ -9450,7 +9450,61 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(afterSyncView.roll.targetAshEarned).toBe(4);
       expect(afterSyncView.roll.targetAshBalance).toBe(4);
       expect(afterSyncView.ashBreakdownText).not.toContain('首次探索补给');
+      // [Audit 9f3b8fc7 P1-3a] onboardingFunnel telemetry MUST reconcile in lockstep with stripped settlement
+      expect(readFunnel()?.firstDefeatSupplyGranted).toBe(false);
+      expect(readFunnel()?.firstDefeatAshEarned).toBe(4);
       tabA.events.emit('shutdown');
+
+      // Part C [Audit af9da76f P1-2]: Quick Restart (startNewRun) clears lastRunSettlement BEFORE calling syncFromStorage() ->
+      // session-level onboardingFunnel MUST STILL reconcile firstDefeatSupplyGranted & firstDefeatAshEarned!
+      const backingC = new Map<string, string>();
+      let failWriteC = false;
+      win.localStorage = {
+        getItem: (k) => backingC.get(k) ?? null,
+        setItem: (k, v) => {
+          if (failWriteC) {
+            throw new Error('QuotaExceededError: Tab A offline');
+          }
+          backingC.set(k, v);
+        },
+        removeItem: (k) => {
+          backingC.delete(k);
+        },
+      };
+      const quickRestartScene = new AshtideScene();
+      quickRestartScene.create();
+      const qr = quickRestartScene as unknown as SceneTestAccess;
+      failWriteC = true;
+      qr.sim.phase = 'defeat';
+      qr.consumeSimEvents([
+        { type: 'run_end', tick: 30, outcome: 'defeat', finalTide: 1, kills: 5, score: 100 },
+      ]);
+      expect(readFunnel()?.firstDefeatSupplyGranted).toBe(true);
+      expect(readFunnel()?.firstDefeatAshEarned).toBe(20);
+
+      // Tab B completes Run 1 (+20 Ash) and spends 20 Ash online
+      failWriteC = false;
+      saveMetaSave(
+        win.localStorage,
+        migrateAndSanitizeMetaSave({
+          ash: 0,
+          totalAshEarned: 20,
+          bonusLevels: {
+            hull_reinforce: 1,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          stats: { runsCompleted: 1, bestTide: 1, totalKills: 5, victories: 0 },
+        }),
+      );
+
+      // Player hits Quick Restart (startNewRun clears lastRunSettlement BEFORE syncFromStorage!)
+      qr.startNewRun(4242);
+      expect(quickRestartScene.getMetaStore().getState().ash).toBe(4);
+      expect(readFunnel()?.firstDefeatSupplyGranted).toBe(false);
+      expect(readFunnel()?.firstDefeatAshEarned).toBe(4);
+      qr.events.emit('shutdown');
     } finally {
       win.localStorage = origStorage;
     }

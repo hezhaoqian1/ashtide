@@ -1096,6 +1096,63 @@ describe('OnboardingFunnelTracker (R5-A)', () => {
     expect(trimmedPickTracker.getSnapshot().firstDraftPickedCardId).toBe('chassis-heat-sink');
   });
 
+  it('[Audit 9f3b8fc7 P1-3a & db13d24d P1-5/P2-6] reconciles stripped first-defeat supply, ignores duplicate same-run draft offers for decision latency, and caps rescue resolutions at shown count', () => {
+    // 1. [9f3b8fc7 P1-3a] reconcileStrippedFirstDefeatSupply rolls back firstDefeatSupplyGranted & firstDefeatAshEarned idempotently
+    const supplyTracker = new OnboardingFunnelTracker({ isFreshProfile: true });
+    supplyTracker.onTideStart(1, 0);
+    supplyTracker.onRunEnd({
+      outcome: 'defeat',
+      finalTide: 1,
+      elapsedMs: 12000,
+      overheatedAtDeath: false,
+      killedBySpitter: false,
+      ashEarned: 20,
+      firstDefeatSupplyAsh: 16,
+    });
+    expect(supplyTracker.getSnapshot().firstDefeatSupplyGranted).toBe(true);
+    expect(supplyTracker.getSnapshot().firstDefeatAshEarned).toBe(20);
+
+    // Invalid/zero strip is a no-op
+    supplyTracker.reconcileStrippedFirstDefeatSupply(0);
+    supplyTracker.reconcileStrippedFirstDefeatSupply(Number.NaN);
+    expect(supplyTracker.getSnapshot().firstDefeatSupplyGranted).toBe(true);
+    expect(supplyTracker.getSnapshot().firstDefeatAshEarned).toBe(20);
+
+    // Real strip flips flag & subtracts stripped supply; duplicate strip is idempotent
+    supplyTracker.reconcileStrippedFirstDefeatSupply(16);
+    expect(supplyTracker.getSnapshot().firstDefeatSupplyGranted).toBe(false);
+    expect(supplyTracker.getSnapshot().firstDefeatAshEarned).toBe(4);
+    supplyTracker.reconcileStrippedFirstDefeatSupply(16);
+    expect(supplyTracker.getSnapshot().firstDefeatAshEarned).toBe(4);
+
+    // 2. [db13d24d P1-5] Duplicate same-run onRuleCardDraftOffered must NOT overwrite activeDraftOfferedMs
+    const dupOfferTracker = new OnboardingFunnelTracker({ isFreshProfile: true });
+    dupOfferTracker.onTideStart(1, 0);
+    dupOfferTracker.onRuleCardDraftOffered(1, 18800, ['c1', 'c2', 'c3']);
+    dupOfferTracker.onRuleCardDraftOffered(1, 21000, ['c1', 'c2', 'c3']);
+    dupOfferTracker.onRuleCardPicked(1, 22150, 'c2');
+    const dupSnap = dupOfferTracker.getSnapshot();
+    expect(dupSnap.firstDraftOfferedMs).toBe(18800);
+    expect(dupSnap.firstDraftPickedMs).toBe(22150);
+    expect(dupSnap.firstDraftDecisionMs).toBe(3350);
+
+    // 3. [db13d24d P2-6] recordThermalRescueResolved never exceeds currentRunThermalRescueShownCount
+    const rescueTracker = new OnboardingFunnelTracker({ isFreshProfile: true });
+    rescueTracker.onTideStart(2, 5000);
+    rescueTracker.recordThermalRescueResolved(6000); // orphan without shown -> ignored
+    expect(rescueTracker.getSnapshot().thermalRescueResolvedCount).toBe(0);
+    expect(rescueTracker.getSnapshot().firstThermalRescueResolvedMs).toBeNull();
+
+    rescueTracker.recordThermalRescueShown(7000);
+    rescueTracker.recordThermalRescueResolved(8200);
+    rescueTracker.recordThermalRescueResolved(9000); // duplicate -> ignored
+    const rSnap = rescueTracker.getSnapshot();
+    expect(rSnap.thermalRescueShownCount).toBe(1);
+    expect(rSnap.thermalRescueResolvedCount).toBe(1);
+    expect(rSnap.currentRunThermalRescueResolvedCount).toBe(1);
+    expect(rSnap.firstThermalRescueResolvedMs).toBe(8200);
+  });
+
   it('maintains strict source isolation (no Phaser, DOM, storage, implicit clocks, randomness, or forbidden terms)', () => {
     const sourcePath = resolve(process.cwd(), 'src', 'game', 'onboardingFunnel.ts');
     const source = readFileSync(sourcePath, 'utf8');

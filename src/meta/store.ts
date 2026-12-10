@@ -29,11 +29,13 @@ import {
   inspectExternalMetaSave,
   loadMetaSaveWithRaw,
   mergeMonotonicMetaSave,
+  mergeSalvagedCorruptedMetaSave,
   migrateAndSanitizeMetaSave,
   readMetaSaveRawPair,
   readMetaSaveRawTriple,
   salvageCorruptedMetaSavePair,
   saveMetaSaveWithRaw,
+  type CorruptedMetaSaveSalvageResult,
 } from './storage.ts';
 import {
   MAX_BEST_TIDE,
@@ -871,7 +873,8 @@ export class MetaProgressionStore {
       switch (op.kind) {
         case 'settle_run': {
           const supplyAsh = clampMetaInt(op.firstDefeatSupplyAsh ?? 0, op.ashEarned);
-          const stripSupply = supplyAsh > 0 && !isCleanFreshAccount(current);
+          const stripSupply =
+            supplyAsh > 0 && (this.repairedFromCorruption || !isCleanFreshAccount(current));
           if (stripSupply) {
             this.firstDefeatSupplyStripCount += 1;
           }
@@ -1041,6 +1044,8 @@ export class MetaProgressionStore {
 
     const prevLastSaveOk = this.lastSaveResult.ok;
     const prevLastSaveError = this.lastSaveResult.error;
+    const prevLoadStatus = this.loadStatus;
+    const prevRepairedFromCorruption = this.repairedFromCorruption;
     const rawTriple = readMetaSaveRawTriple(this.storage, !this.readOnly);
     if (!rawTriple.ok) {
       const nextError = rawTriple.error ?? this.readError;
@@ -1109,6 +1114,7 @@ export class MetaProgressionStore {
     this.lastSyncedBackupRaw = rawBackup;
 
     let externalData: MetaSaveData | null = null;
+    let salvagedExternal: CorruptedMetaSaveSalvageResult | null = null;
     if (inspected.status === 'ok') {
       this.loadStatus = 'ok';
       externalData = inspected.data;
@@ -1124,21 +1130,27 @@ export class MetaProgressionStore {
       }
       const salvaged = salvageCorruptedMetaSavePair(rawPrimary, rawBackup);
       if (salvaged.salvagedAnyField) {
-        externalData = salvaged.data;
+        salvagedExternal = salvaged;
       }
     }
 
     let stateChanged = false;
-    if (externalData !== null) {
+    if (externalData !== null || salvagedExternal !== null) {
       if (this.pendingMutations.length === 0) {
-        const merged = mergeMonotonicMetaSave(externalData, this.state);
+        const merged =
+          salvagedExternal !== null
+            ? mergeSalvagedCorruptedMetaSave(salvagedExternal, this.state)
+            : mergeMonotonicMetaSave(externalData!, this.state);
         this.lastSyncedState = cloneMetaSaveData(merged);
         stateChanged = !areMetaSavesEqual(this.state, merged);
         if (stateChanged) {
           this.state = merged;
         }
       } else {
-        const mergedBaseline = mergeMonotonicMetaSave(externalData, this.lastSyncedState);
+        const mergedBaseline =
+          salvagedExternal !== null
+            ? mergeSalvagedCorruptedMetaSave(salvagedExternal, this.lastSyncedState)
+            : mergeMonotonicMetaSave(externalData!, this.lastSyncedState);
         this.lastSyncedState = cloneMetaSaveData(mergedBaseline);
         const stripCountBefore = this.firstDefeatSupplyStripCount;
         const replayed = this.replayPendingMutations(mergedBaseline);
@@ -1180,7 +1192,9 @@ export class MetaProgressionStore {
       synced: stateChanged,
       saveStatusChanged:
         prevLastSaveOk !== this.lastSaveResult.ok ||
-        prevLastSaveError !== this.lastSaveResult.error,
+        prevLastSaveError !== this.lastSaveResult.error ||
+        prevLoadStatus !== this.loadStatus ||
+        prevRepairedFromCorruption !== this.repairedFromCorruption,
       recoveredFromReadError: true,
     };
   }
@@ -1311,7 +1325,11 @@ export class MetaProgressionStore {
         };
       }
       case 'corrupted': {
+        const prevLoadStatus = this.loadStatus;
         this.repairedFromCorruption = true;
+        if (this.loadStatus === 'fresh') {
+          this.loadStatus = 'repaired_corrupt';
+        }
         this.lastSyncedRaw = rawPrimary;
         this.lastSyncedBackupRaw = rawBackup;
         let clearedFutureConflict = false;
@@ -1320,14 +1338,55 @@ export class MetaProgressionStore {
           clearedFutureConflict =
             this.lastSaveResult.error?.startsWith('future_version_conflict') === true;
         }
+        const salvaged = salvageCorruptedMetaSavePair(rawPrimary, rawBackup);
+        const hadPendingMutations = this.pendingMutations.length > 0;
+        let stateChanged = false;
+        if (salvaged.salvagedAnyField) {
+          if (!hadPendingMutations) {
+            const merged = mergeSalvagedCorruptedMetaSave(salvaged, this.state);
+            this.lastSyncedState = cloneMetaSaveData(merged);
+            stateChanged = !areMetaSavesEqual(this.state, merged);
+            if (stateChanged) {
+              this.state = merged;
+            }
+          } else {
+            const mergedBaseline = mergeSalvagedCorruptedMetaSave(salvaged, this.lastSyncedState);
+            this.lastSyncedState = cloneMetaSaveData(mergedBaseline);
+            const stripCountBefore = this.firstDefeatSupplyStripCount;
+            const replayed = this.replayPendingMutations(mergedBaseline);
+            this.pendingMutations = replayed.remaining;
+            stateChanged =
+              !areMetaSavesEqual(this.state, replayed.state) ||
+              this.firstDefeatSupplyStripCount !== stripCountBefore;
+            if (stateChanged) {
+              this.state = replayed.state;
+            }
+          }
+        } else if (hadPendingMutations) {
+          const mergedBaseline = cloneMetaSaveData(this.lastSyncedState);
+          this.lastSyncedState = cloneMetaSaveData(mergedBaseline);
+          const stripCountBefore = this.firstDefeatSupplyStripCount;
+          const replayed = this.replayPendingMutations(mergedBaseline);
+          this.pendingMutations = replayed.remaining;
+          stateChanged =
+            !areMetaSavesEqual(this.state, replayed.state) ||
+            this.firstDefeatSupplyStripCount !== stripCountBefore;
+          if (stateChanged) {
+            this.state = replayed.state;
+          }
+        }
+        if (!this.readOnly && hadPendingMutations) {
+          this.pendingStorageHeal = true;
+        }
         if (!this.readOnly && this.pendingMutations.length === 0 && clearedFutureConflict) {
           this.lastSaveResult = { ok: true };
         }
         return {
-          synced: false,
+          synced: stateChanged,
           saveStatusChanged:
             prevLastSaveOk !== this.lastSaveResult.ok ||
-            prevLastSaveError !== this.lastSaveResult.error,
+            prevLastSaveError !== this.lastSaveResult.error ||
+            prevLoadStatus !== this.loadStatus,
         };
       }
       case 'ok':

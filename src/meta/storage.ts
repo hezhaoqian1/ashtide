@@ -1242,6 +1242,8 @@ export interface CorruptedMetaSaveSalvageResult {
   readonly data: MetaSaveData;
   readonly sourceVersion: number;
   readonly salvagedAnyField: boolean;
+  readonly hasValidAsh: boolean;
+  readonly hasValidSelectedTurret: boolean;
 }
 
 function hasAnyMetaProgress(data: MetaSaveData): boolean {
@@ -1331,47 +1333,104 @@ export function salvageCorruptedMetaSavePair(
       data: combinedData,
       sourceVersion: Math.max(primaryCandidate.sourceVersion, backupCandidate.sourceVersion),
       salvagedAnyField: true,
+      hasValidAsh: primaryCandidate.hasValidAsh || backupCandidate.hasValidAsh,
+      hasValidSelectedTurret: primarySelected !== null || backupSelected !== null,
     };
   }
 
   if (hasPrimary) {
     let data = primaryCandidate.data;
+    let hasValidSelectedTurret = primaryCandidate.hasValidSelectedTurret;
     if (
       !primaryCandidate.hasValidSelectedTurret &&
       backupCandidate !== null &&
       backupCandidate.rawSelectedTurretId !== null &&
-      data.unlockedTurretIds.includes(backupCandidate.rawSelectedTurretId) &&
-      data.selectedTurretId !== backupCandidate.rawSelectedTurretId
+      data.unlockedTurretIds.includes(backupCandidate.rawSelectedTurretId)
     ) {
-      data = { ...data, selectedTurretId: backupCandidate.rawSelectedTurretId };
+      hasValidSelectedTurret = true;
+      if (data.selectedTurretId !== backupCandidate.rawSelectedTurretId) {
+        data = { ...data, selectedTurretId: backupCandidate.rawSelectedTurretId };
+      }
     }
     return {
       data,
       sourceVersion: primaryCandidate.sourceVersion,
       salvagedAnyField: true,
+      hasValidAsh: primaryCandidate.hasValidAsh,
+      hasValidSelectedTurret,
     };
   }
   if (hasBackup) {
     let data = backupCandidate.data;
+    let hasValidSelectedTurret = backupCandidate.hasValidSelectedTurret;
     if (
       primaryCandidate !== null &&
       primaryCandidate.rawSelectedTurretId !== null &&
       primaryCandidate.rawSelectedTurretId !== STARTER_TURRET_ID &&
-      data.unlockedTurretIds.includes(primaryCandidate.rawSelectedTurretId) &&
-      data.selectedTurretId !== primaryCandidate.rawSelectedTurretId
+      data.unlockedTurretIds.includes(primaryCandidate.rawSelectedTurretId)
     ) {
-      data = { ...data, selectedTurretId: primaryCandidate.rawSelectedTurretId };
+      hasValidSelectedTurret = true;
+      if (data.selectedTurretId !== primaryCandidate.rawSelectedTurretId) {
+        data = { ...data, selectedTurretId: primaryCandidate.rawSelectedTurretId };
+      }
     }
     return {
       data,
       sourceVersion: backupCandidate.sourceVersion,
       salvagedAnyField: true,
+      hasValidAsh: backupCandidate.hasValidAsh,
+      hasValidSelectedTurret,
     };
   }
   return {
     data: createDefaultMetaSaveData(),
     sourceVersion: 0,
     salvagedAnyField: false,
+    hasValidAsh: false,
+    hasValidSelectedTurret: false,
+  };
+}
+
+/**
+ * Merges unverified partial fields salvaged from corrupted storage against a trusted
+ * local baseline (`this.state` / `this.lastSyncedState`).
+ * Unlike `mergeMonotonicMetaSave()`, synthetic fallback `ash: 0` or `selectedTurretId: 'ashrain'`
+ * from partial corruption never clobber valid local Ash balance or turret selection.
+ */
+export function mergeSalvagedCorruptedMetaSave(
+  salvaged: CorruptedMetaSaveSalvageResult,
+  local: MetaSaveData,
+): MetaSaveData {
+  const loc = migrateAndSanitizeMetaSave(local);
+  const merged = mergeMonotonicMetaSave(salvaged.data, loc);
+  const salvagedHasProgress = hasAnyMetaProgress(salvaged.data);
+  const preserveLocalAsh =
+    !salvaged.hasValidAsh ||
+    (salvaged.data.ash === 0 && !salvagedHasProgress && loc.ash > 0);
+  const nextAsh = preserveLocalAsh ? loc.ash : merged.ash;
+  const nextTotalAshEarned = Math.max(merged.totalAshEarned, nextAsh);
+  const preserveLocalSelectedTurret =
+    (!salvaged.hasValidSelectedTurret ||
+      (salvaged.data.selectedTurretId === STARTER_TURRET_ID &&
+        !salvagedHasProgress &&
+        loc.selectedTurretId !== STARTER_TURRET_ID)) &&
+    merged.unlockedTurretIds.includes(loc.selectedTurretId);
+  const nextSelectedTurretId = preserveLocalSelectedTurret
+    ? loc.selectedTurretId
+    : merged.selectedTurretId;
+
+  if (
+    nextAsh === merged.ash &&
+    nextTotalAshEarned === merged.totalAshEarned &&
+    nextSelectedTurretId === merged.selectedTurretId
+  ) {
+    return merged;
+  }
+  return {
+    ...merged,
+    ash: nextAsh,
+    totalAshEarned: nextTotalAshEarned,
+    selectedTurretId: nextSelectedTurretId,
   };
 }
 

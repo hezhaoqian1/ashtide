@@ -280,7 +280,7 @@ export class OnboardingFlowController {
       !this.disabled &&
       !this.cooldownMastered &&
       phase === 'combat' &&
-      Number.isFinite(tide) &&
+      Number.isInteger(tide) &&
       tide >= ONBOARDING_THERMAL_RESCUE_MIN_TIDE &&
       tide <= ONBOARDING_THERMAL_RESCUE_MAX_TIDE
     );
@@ -568,7 +568,7 @@ export class OnboardingFlowController {
       return false;
     }
     if (
-      !Number.isFinite(tide) ||
+      !Number.isInteger(tide) ||
       !Number.isFinite(heatRatio) ||
       !Number.isInteger(throttleTier) ||
       throttleTier < 0 ||
@@ -608,6 +608,9 @@ export class OnboardingFlowController {
         } else {
           this.thermalRescueMode = 'none';
           this.thermalRescueRemainingMs = 0;
+          if (heatRatio < THERMAL_RESCUE_EPISODE_RESET_RATIO) {
+            this.thermalRescueEpisodeActive = false;
+          }
         }
       } else if (
         this.thermalRescueMode === 'near_overheat' &&
@@ -745,8 +748,11 @@ export class OnboardingFlowController {
       return false;
     }
     const safeDt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
-    if (phase !== 'combat' || overheated || safeDt <= 0) {
+    if (phase !== 'combat' || overheated) {
       this.manualCoolHoldMs = 0;
+      return false;
+    }
+    if (safeDt <= 0) {
       return false;
     }
     const meaningful =
@@ -793,6 +799,8 @@ export class OnboardingFlowController {
     this.hasLandedHit = false;
     this.stepElapsedMs = 0;
     this.clearThermalRescueState();
+    this.clearConfirmToast();
+    this.stepCompletedCue = false;
 
     if (this.completed) {
       return null;
@@ -837,6 +845,7 @@ export class OnboardingFlowController {
     this.stepElapsedMs = 0;
     this.clearConfirmToast();
     this.clearThermalRescueState();
+    this.stepCompletedCue = false;
     this.startedAsNewPlayer = !this.disabled && !this.completed;
     this.thermalRescueTriggers = 0;
     if (!this.startedAsNewPlayer) {
@@ -957,7 +966,8 @@ export class OnboardingFlowController {
       return state;
     }
 
-    const confirmAlpha = this.computeConfirmAlpha();
+    const confirmAlpha =
+      input.phase === 'defeat' || input.phase === 'victory' ? 0 : this.computeConfirmAlpha();
     const confirmText = confirmAlpha > 0 ? this.confirmText : '';
 
     let bannerVisible = false;

@@ -723,6 +723,128 @@ describe('OnboardingFlowController', () => {
     });
   });
 
+  it('[Audit db13d24d P1-1/P1-2/P2-3/P2-4] clears confirm toast on run end & defeat/victory, preserves manualCoolHoldMs on zero/NaN dt, resets thermal episode on low-heat unlock, and rejects non-integer tides', () => {
+    // 1. [db13d24d P1-1] recordRunEnded clears confirm toast & stepCompletedCue (even when completed===true),
+    // and getViewState suppresses confirm toast on defeat/victory so stale toasts never bleed into settlement or next run
+    const toastCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    expect(toastCtrl.recordCardPicked()).toEqual({ pickedCard: true, completed: true });
+    expect(toastCtrl.isCompleted()).toBe(true);
+    expect(
+      toastCtrl.getViewState({
+        phase: 'combat',
+        isTouchMode: false,
+        visualTimeMs: 100,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }).confirmAlpha,
+    ).toBeGreaterThan(0);
+
+    // Even before recordRunEnded(), defeat/victory phase must never surface a lingering combat confirm toast
+    const defeatPreEnd = toastCtrl.getViewState({
+      phase: 'defeat',
+      isTouchMode: false,
+      visualTimeMs: 120,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(defeatPreEnd.confirmAlpha).toBe(0);
+    expect(defeatPreEnd.confirmText).toBe('');
+    const victoryPreEnd = toastCtrl.getViewState({
+      phase: 'victory',
+      isTouchMode: false,
+      visualTimeMs: 120,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(victoryPreEnd.confirmAlpha).toBe(0);
+    expect(victoryPreEnd.confirmText).toBe('');
+
+    // recordRunEnded() clears confirmRemainingMs & stepCompletedCue even when completed===true
+    toastCtrl.recordRunEnded({ finalTide: 1, kills: 10 });
+    expect(toastCtrl.consumeStepCompletedCue()).toBe(false);
+    const nextRunCombatView = toastCtrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 140,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(nextRunCombatView.confirmAlpha).toBe(0);
+    expect(nextRunCombatView.confirmText).toBe('');
+
+    // [Audit af9da76f P2] resetForNewRun() must also clear pending stepCompletedCue on mid-run restart
+    const restartCueCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    expect(restartCueCtrl.recordCardPicked()).toEqual({ pickedCard: true, completed: true });
+    restartCueCtrl.resetForNewRun();
+    expect(restartCueCtrl.consumeStepCompletedCue()).toBe(false);
+
+    // 2. [db13d24d P1-2] recordManualCoolHold with dtMs <= 0 or NaN during combat must NOT reset accumulated hold progress
+    const holdCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    holdCtrl.recordCardPicked();
+    expect(holdCtrl.recordManualCoolHold(180, 0.8, false, 'combat')).toBe(false);
+    expect(holdCtrl.recordManualCoolHold(0, 0.8, false, 'combat')).toBe(false);
+    expect(holdCtrl.recordManualCoolHold(-16, 0.8, false, 'combat')).toBe(false);
+    expect(holdCtrl.recordManualCoolHold(Number.NaN, 0.8, false, 'combat')).toBe(false);
+    // 180 + 80 = 260 >= ONBOARDING_THERMAL_MANUAL_COOL_HOLD_MS (250) -> resolves cleanly
+    expect(holdCtrl.recordManualCoolHold(80, 0.8, false, 'combat')).toBe(true);
+
+    // 3. [db13d24d P2-3] overheat_lock unlocking directly into low heat (< 0.70) resets thermalRescueEpisodeActive immediately
+    const unlockCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    unlockCtrl.recordCardPicked();
+    expect(unlockCtrl.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(true);
+    expect(unlockCtrl.isThermalRescueActive()).toBe(true);
+    // Unlock straight to 0.35 (< THERMAL_RESCUE_EPISODE_RESET_RATIO = 0.7) -> episode must reset on the same frame
+    expect(unlockCtrl.recordThermalState(2, 0.35, false, 2, 'combat')).toBe(false);
+    expect(unlockCtrl.isThermalRescueActive()).toBe(false);
+    // Immediate re-spike on the very next frame must re-trigger thermal rescue (2nd of 2 max triggers)
+    expect(unlockCtrl.recordThermalState(2, 0.92, false, 2, 'combat')).toBe(true);
+    expect(unlockCtrl.isThermalRescueActive()).toBe(true);
+
+    // 4. [db13d24d P2-4] Non-integer fractional tides must be rejected by recordThermalState
+    const tideCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    tideCtrl.recordCardPicked();
+    tideCtrl.step(1300, 'combat'); // expire '✓ 上手完成' confirm toast so near_overheat isn't HUD-deferred
+    expect(tideCtrl.recordThermalState(2.5, 0.95, false, 2, 'combat')).toBe(false);
+    expect(tideCtrl.isThermalRescueActive()).toBe(false);
+    expect(tideCtrl.recordThermalState(2, 0.95, false, 2, 'combat')).toBe(true);
+    expect(tideCtrl.isThermalRescueActive()).toBe(true);
+  });
+
   it('Audit #6: bannerDeferred freezes confirmRemainingMs and stepElapsedMs so confirm toasts and step timeouts survive central banners', () => {
     const viewInput = {
       phase: 'combat' as const,
