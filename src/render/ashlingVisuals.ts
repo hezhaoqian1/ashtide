@@ -67,6 +67,8 @@ export const SCORCH_HEXER_SIGHTLINE_MIN_LEN_PX = 4;
 export const SCORCH_HEXER_SIGHTLINE_DASH_COUNT = 5;
 export const SCORCH_HEXER_SIGHTLINE_DASH_DUTY = 0.66;
 export type ScorchHexerSightlinePassMode = 'both' | 'backing' | 'core';
+export type AshWarderBulwarkPassMode = 'both' | 'backing' | 'core';
+export type AshlingFxPoolPassMode = 'both' | 'backing' | 'core';
 
 export const ASH_WARDER_AURA_PULSE_HZ = 1.35;
 export const ASH_WARDER_AURA_MAX_FILL_ALPHA = 0.14;
@@ -4286,6 +4288,7 @@ export class AshlingShieldShatterPool {
     flashVisible: boolean,
     flashIntensity: number,
     clipBounds?: TurretClipBounds,
+    passMode: AshlingFxPoolPassMode = 'both',
   ): void {
     if (this.activeCount <= 0) {
       return;
@@ -4293,8 +4296,98 @@ export class AshlingShieldShatterPool {
     if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
       return;
     }
+    const drawBacking = passMode !== 'core';
+    const drawCore = passMode !== 'backing';
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
     const qWarderFlash = quantizeAshWarderFlash(effFlash);
+    const ringPeakAlpha = 0.88 + 0.1 * effFlash;
+    const edgePeakAlpha = 0.88 + 0.08 * effFlash;
+    const warderRingPeakAlpha = 0.88 + 0.1 * qWarderFlash;
+    const warderEdgePeakAlpha = 0.88 + 0.08 * qWarderFlash;
+
+    // [ed7431e1 #3 / Commit 35AN 0b21e97d #2] Pass-0 (pool-wide bright-only): emit ALL 0x0d1015 dark contour
+    // backings across every active bright slot strictly BEFORE Pass-1 foregrounds (and cross-pool when paired
+    // with AshlingAuraCollapsePool via passMode = 'backing' -> 'core').
+    if (drawBacking) {
+      for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
+        const slot = this.slots[i]!;
+        if (!slot.active || !slot.bright) {
+          continue;
+        }
+        const isWarder = slot.variant === 'warder';
+        const lifeT = clamp01(slot.elapsedMs / SHIELD_SHATTER_LIFE_MS);
+        const shardFade = Math.pow(1 - lifeT, 1.15);
+        const slotRingPeakAlpha = isWarder ? warderRingPeakAlpha : ringPeakAlpha;
+        const slotEdgePeakAlpha = isWarder ? warderEdgePeakAlpha : edgePeakAlpha;
+
+        // 1a. [R84-F5] Pass-0 (bright-only): 0x0d1015 dark contour backing behind shield-shatter impact ring (<= 240ms)
+        let ringBackAlpha = 0;
+        let ringBackStyled = false;
+        if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
+          const ringT = clamp01(slot.elapsedMs / SHIELD_SHATTER_RING_LIFE_MS);
+          const ringFade = Math.pow(1 - ringT, 1.15);
+          const ringAlpha = slotRingPeakAlpha * ringFade;
+          if (ringAlpha > 0.02) {
+            const ringWidth = 2.6 - 0.8 * ringT;
+            ringBackAlpha = 0.86 * ringFade;
+            ringBackStyled = drawRingFast(
+              g,
+              slot.x,
+              slot.y + slot.radius * 0.1,
+              slot.ringRadius,
+              SHATTER_RING_UNIT_16,
+              ringWidth + 2.2,
+              0x0d1015,
+              ringBackAlpha,
+              clipBounds,
+            );
+          }
+        }
+
+        // 1b. [R84-F5] Pass-0 (bright-only): 4 flying shards' 0x0d1015 dark contour backing quads
+        if (shardFade > 0.02) {
+          const edgeAlpha = slotEdgePeakAlpha * shardFade;
+          const shardBackAlpha = clamp01(Math.min(0.86, edgeAlpha * 1.15));
+
+          for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
+            const shard = slot.shards[s]!;
+            SHARD_TRIG_SCRATCH[s * 2] = Math.cos(shard.angle);
+            SHARD_TRIG_SCRATCH[s * 2 + 1] = Math.sin(shard.angle);
+          }
+
+          if (!ringBackStyled || Math.abs(ringBackAlpha - shardBackAlpha) > 1e-9) {
+            g.fillStyle(0x0d1015, shardBackAlpha);
+          }
+          for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
+            const shard = slot.shards[s]!;
+            const cos = SHARD_TRIG_SCRATCH[s * 2]!;
+            const sin = SHARD_TRIG_SCRATCH[s * 2 + 1]!;
+            const tx = -sin;
+            const ty = cos;
+            const bhl = shard.halfLen + 1.2;
+            const bInner = -(shard.halfThick + 1.0);
+            const bOuter = shard.halfThick + 3.1;
+            fillQuadFast(
+              g,
+              shard.x - tx * bhl + cos * bInner,
+              shard.y - ty * bhl + sin * bInner,
+              shard.x + tx * bhl + cos * bInner,
+              shard.y + ty * bhl + sin * bInner,
+              shard.x + tx * bhl + cos * bOuter,
+              shard.y + ty * bhl + sin * bOuter,
+              shard.x - tx * bhl + cos * bOuter,
+              shard.y - ty * bhl + sin * bOuter,
+              clipBounds,
+            );
+          }
+        }
+      }
+    }
+
+    if (!drawCore) {
+      return;
+    }
+
     const qWarderLowAlphaFlash = quantizeAshWarderLowAlphaFlash(effFlash);
     const aegisEdgeColor =
       effFlash > 0
@@ -4320,10 +4413,6 @@ export class AshlingShieldShatterPool {
             effFlash,
           )
         : SHIELD_SHATTER_THROTTLED_BROOD_STEADY_HEX;
-    const ringPeakAlpha = 0.88 + 0.1 * effFlash;
-    const edgePeakAlpha = 0.88 + 0.08 * effFlash;
-    const warderRingPeakAlpha = 0.88 + 0.1 * qWarderFlash;
-    const warderEdgePeakAlpha = 0.88 + 0.08 * qWarderFlash;
 
     // Count active throttled slots so overlapping rapid shatters share the <= 0.085 |ΔL| WCAG 2.3.1 budget.
     let activeThrottledCount = 0;
@@ -4342,83 +4431,6 @@ export class AshlingShieldShatterPool {
     const throttledEdgePeakAlpha = (0.07 + 0.02 * effFlash) * throttledInvCount;
     const warderThrottledRingPeakAlpha = (0.1 + 0.03 * qWarderLowAlphaFlash) * throttledInvCount;
     const warderThrottledEdgePeakAlpha = (0.07 + 0.02 * qWarderLowAlphaFlash) * throttledInvCount;
-
-    // [ed7431e1 #3] Pass-0 (pool-wide bright-only): emit ALL 0x0d1015 dark contour backings across every
-    // active bright slot strictly BEFORE Pass-1 foregrounds so a reused higher-index bright slot never
-    // paints its 0x0d1015 backing on top of a lower-index throttled slot's ring/shards.
-    for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
-      const slot = this.slots[i]!;
-      if (!slot.active || !slot.bright) {
-        continue;
-      }
-      const isWarder = slot.variant === 'warder';
-      const lifeT = clamp01(slot.elapsedMs / SHIELD_SHATTER_LIFE_MS);
-      const shardFade = Math.pow(1 - lifeT, 1.15);
-      const slotRingPeakAlpha = isWarder ? warderRingPeakAlpha : ringPeakAlpha;
-      const slotEdgePeakAlpha = isWarder ? warderEdgePeakAlpha : edgePeakAlpha;
-
-      // 1a. [R84-F5] Pass-0 (bright-only): 0x0d1015 dark contour backing behind shield-shatter impact ring (<= 240ms)
-      let ringBackAlpha = 0;
-      let ringBackStyled = false;
-      if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
-        const ringT = clamp01(slot.elapsedMs / SHIELD_SHATTER_RING_LIFE_MS);
-        const ringFade = Math.pow(1 - ringT, 1.15);
-        const ringAlpha = slotRingPeakAlpha * ringFade;
-        if (ringAlpha > 0.02) {
-          const ringWidth = 2.6 - 0.8 * ringT;
-          ringBackAlpha = 0.86 * ringFade;
-          ringBackStyled = drawRingFast(
-            g,
-            slot.x,
-            slot.y + slot.radius * 0.1,
-            slot.ringRadius,
-            SHATTER_RING_UNIT_16,
-            ringWidth + 2.2,
-            0x0d1015,
-            ringBackAlpha,
-            clipBounds,
-          );
-        }
-      }
-
-      // 1b. [R84-F5] Pass-0 (bright-only): 4 flying shards' 0x0d1015 dark contour backing quads
-      if (shardFade > 0.02) {
-        const edgeAlpha = slotEdgePeakAlpha * shardFade;
-        const shardBackAlpha = clamp01(Math.min(0.86, edgeAlpha * 1.15));
-
-        for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
-          const shard = slot.shards[s]!;
-          SHARD_TRIG_SCRATCH[s * 2] = Math.cos(shard.angle);
-          SHARD_TRIG_SCRATCH[s * 2 + 1] = Math.sin(shard.angle);
-        }
-
-        if (!ringBackStyled || Math.abs(ringBackAlpha - shardBackAlpha) > 1e-9) {
-          g.fillStyle(0x0d1015, shardBackAlpha);
-        }
-        for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
-          const shard = slot.shards[s]!;
-          const cos = SHARD_TRIG_SCRATCH[s * 2]!;
-          const sin = SHARD_TRIG_SCRATCH[s * 2 + 1]!;
-          const tx = -sin;
-          const ty = cos;
-          const bhl = shard.halfLen + 1.2;
-          const bInner = -(shard.halfThick + 1.0);
-          const bOuter = shard.halfThick + 3.1;
-          fillQuadFast(
-            g,
-            shard.x - tx * bhl + cos * bInner,
-            shard.y - ty * bhl + sin * bInner,
-            shard.x + tx * bhl + cos * bInner,
-            shard.y + ty * bhl + sin * bInner,
-            shard.x + tx * bhl + cos * bOuter,
-            shard.y + ty * bhl + sin * bOuter,
-            shard.x - tx * bhl + cos * bOuter,
-            shard.y - ty * bhl + sin * bOuter,
-            clipBounds,
-          );
-        }
-      }
-    }
 
     // Pass-1 (pool-wide foregrounds): throttled soft cues + bright shatter rings & 3-pass shard plates
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
@@ -4718,6 +4730,9 @@ export class AshlingShieldShatterPool {
  * 3. Bold `2.4px` 6-sided inscribed hex lattice (`HEX_UNIT_6`, `alpha >= 0.90`, CR >= 3.08:1 vs double-aura `#333845`, 12 tris)
  * 4. Six bright mint-teal vertex diamonds at `HEX_UNIT_6 * auraR` (`0x74cfc4 -> 0xccfbf1`, `alpha >= 0.74`, CR >= 3.75:1 vs double-aura `#333845`, 12 tris)
  * Zero WebGL strokePath, zero per-call allocations, WCAG >= 3.0:1 vs asphalt & road lines, < 2.0 Hz pulse, strictly monotonic 0/25/50/100%.
+ * - `passMode` (`'both' | 'backing' | 'core'`, default `'both'`) allows multi-emitter callers to emit
+ *   all Pass-1 ground discs & `0x0d1015@0.78` dark backings (outer ring, 6 diamonds, inscribed hex)
+ *   strictly before all Pass-2 glowing teal foregrounds.
  */
 export function drawAshWarderBulwarkField(
   g: AshlingVisualGraphicsLike,
@@ -4729,6 +4744,7 @@ export function drawAshWarderBulwarkField(
   visualTimeMs: number,
   clipBounds?: TurretClipBounds,
   reducedMotion = false,
+  passMode: AshWarderBulwarkPassMode = 'both',
 ): void {
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(auraR) || auraR <= 0) {
     return;
@@ -4749,65 +4765,74 @@ export function drawAshWarderBulwarkField(
     }
   }
 
+  const drawBacking = passMode !== 'core';
+  const drawCore = passMode !== 'backing';
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-  const qWarderFlash = quantizeAshWarderFlash(effFlash);
-  const qDiscFlash = quantizeAshWarderLowAlphaFlash(effFlash);
   const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
   const pulse01 =
     effFlash > 0 && !reducedMotion
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ASH_WARDER_AURA_PULSE_HZ)
       : 0;
 
-  // 1a. [R49-X2 / R71-F3 / AUD4-C3-02] Pass-1 pre-disc dark contour backing (0x0d1015 @ 0.78) for the outer
-  //     containment ring (+2px) & 6 vertex diamonds (+1.4px). Emitted strictly before the soft ground disc so
-  //     perimeter backing sits cleanly beneath the disc edge while reusing the ring's active fillStyle.
-  const outerBackStyled = drawRingFast(
-    g,
-    cx,
-    cy,
-    auraR,
-    SHATTER_RING_UNIT_16,
-    3.5,
-    0x0d1015,
-    0.78,
-    clipBounds,
-  );
-  const dBackRad = dRad + 1.4;
-  if (!outerBackStyled) {
-    g.fillStyle(0x0d1015, 0.78);
-  }
-  for (let i = 0; i < 6; i += 1) {
-    const vx = cx + HEX_UNIT_6[i * 2]! * auraR;
-    const vy = cy + HEX_UNIT_6[i * 2 + 1]! * auraR;
-    fillQuadFast(
+  if (drawBacking) {
+    // 1a. [R49-X2 / R71-F3 / AUD4-C3-02] Pass-1 pre-disc dark contour backing (0x0d1015 @ 0.78) for the outer
+    //     containment ring (+2px) & 6 vertex diamonds (+1.4px). Emitted strictly before the soft ground disc so
+    //     perimeter backing sits cleanly beneath the disc edge while reusing the ring's active fillStyle.
+    const outerBackStyled = drawRingFast(
       g,
-      vx,
-      vy - dBackRad,
-      vx + dBackRad,
-      vy,
-      vx,
-      vy + dBackRad,
-      vx - dBackRad,
-      vy,
+      cx,
+      cy,
+      auraR,
+      SHATTER_RING_UNIT_16,
+      3.5,
+      0x0d1015,
+      0.78,
       clipBounds,
     );
+    const dBackRad = dRad + 1.4;
+    if (!outerBackStyled) {
+      g.fillStyle(0x0d1015, 0.78);
+    }
+    for (let i = 0; i < 6; i += 1) {
+      const vx = cx + HEX_UNIT_6[i * 2]! * auraR;
+      const vy = cy + HEX_UNIT_6[i * 2 + 1]! * auraR;
+      fillQuadFast(
+        g,
+        vx,
+        vy - dBackRad,
+        vx + dBackRad,
+        vy,
+        vx,
+        vy + dBackRad,
+        vx - dBackRad,
+        vy,
+        clipBounds,
+      );
+    }
+
+    // 1b. 24-seg soft teal ground disc (strictly capped <= 0.14; 4-step macro-quantized for 0 float/8-bit inversions)
+    const qDiscFlash = quantizeAshWarderLowAlphaFlash(effFlash);
+    const discColor =
+      qDiscFlash > 0 ? lerpColorHex(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, qDiscFlash) : 0x2ea89a;
+    const discAlpha = clamp(
+      0.06 + (0.04 + 0.04 * pulse01) * qDiscFlash,
+      0,
+      ASH_WARDER_AURA_MAX_FILL_ALPHA,
+    );
+    g.fillStyle(discColor, discAlpha);
+    fillDiskFast(g, cx, cy, auraR, BULWARK_CIRCLE_UNIT_24, clipBounds);
+
+    // 1c. [R71-F3] Pass-1 post-disc dark contour backing (0x0d1015 @ 0.78, +2px) for the inscribed 6-sided
+    //     hex lattice — drawn strictly on top of the soft teal disc and before colored pass-2 so the disc
+    //     never washes out inner-hex dark-halo CR (>= 4.18:1 float & 8-bit over #bc8025 + disc, 0 extra draw calls).
+    drawRingFast(g, cx, cy, auraR, HEX_UNIT_6, 4.4, 0x0d1015, 0.78, clipBounds);
   }
 
-  // 1b. 24-seg soft teal ground disc (strictly capped <= 0.14; 4-step macro-quantized for 0 float/8-bit inversions)
-  const discColor =
-    qDiscFlash > 0 ? lerpColorHex(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, qDiscFlash) : 0x2ea89a;
-  const discAlpha = clamp(
-    0.06 + (0.04 + 0.04 * pulse01) * qDiscFlash,
-    0,
-    ASH_WARDER_AURA_MAX_FILL_ALPHA,
-  );
-  g.fillStyle(discColor, discAlpha);
-  fillDiskFast(g, cx, cy, auraR, BULWARK_CIRCLE_UNIT_24, clipBounds);
+  if (!drawCore) {
+    return;
+  }
 
-  // 1c. [R71-F3] Pass-1 post-disc dark contour backing (0x0d1015 @ 0.78, +2px) for the inscribed 6-sided
-  //     hex lattice — drawn strictly on top of the soft teal disc and before colored pass-2 so the disc
-  //     never washes out inner-hex dark-halo CR (>= 4.18:1 float & 8-bit over #bc8025 + disc, 0 extra draw calls).
-  drawRingFast(g, cx, cy, auraR, HEX_UNIT_6, 4.4, 0x0d1015, 0.78, clipBounds);
+  const qWarderFlash = quantizeAshWarderFlash(effFlash);
 
   // 2. Thin 1.5px 16-seg outer containment ring (steady alpha >= 0.94 => CR >= 3.24:1 float & 8-bit over #bc8025, 32 tris)
   const ringColor =
@@ -5331,11 +5356,75 @@ export class AshlingAuraCollapsePool {
     flashVisible: boolean,
     flashIntensity: number,
     clipBounds?: TurretClipBounds,
+    passMode: AshlingFxPoolPassMode = 'both',
   ): void {
     if (this.activeCount <= 0) {
       return;
     }
     if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+      return;
+    }
+
+    const drawBacking = passMode !== 'core';
+    const drawCore = passMode !== 'backing';
+
+    // [ed7431e1 #3 / Commit 35AN 0b21e97d #2] Pass 1 (pool-wide bright-only): emit ALL 0x0d1015 dark contour
+    // backings across every active bright slot strictly BEFORE Pass 2 foregrounds (and cross-pool when paired
+    // with AshlingShieldShatterPool via passMode = 'backing' -> 'core').
+    // (!bright stays 100% single-pass unbacked so WCAG 2.3.1 |ΔL| <= 0.085 remains strictly intact)
+    if (drawBacking) {
+      for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
+        const slot = this.slots[i]!;
+        if (!slot.active || !slot.bright) {
+          continue;
+        }
+        const lifeT = clamp01(slot.elapsedMs / AURA_COLLAPSE_LIFE_MS);
+        const fade = Math.pow(1 - lifeT, 1.1);
+        if (fade <= 0.02) {
+          continue;
+        }
+        const ringWidth = 2.8 - 1.0 * lifeT;
+        const radialLen = slot.shardHalfSize * 1.45;
+        const perpHalf = slot.shardHalfSize * 0.62;
+        const backAlpha = 0.86 * fade;
+        drawRingFast(
+          g,
+          slot.x,
+          slot.y,
+          slot.ringRadius,
+          HEX_UNIT_6,
+          ringWidth + 2.2,
+          0x0d1015,
+          backAlpha,
+          clipBounds,
+        );
+        const backRadialLen = radialLen + 2.6;
+        const backPerpHalf = perpHalf + 1.4;
+        g.fillStyle(0x0d1015, backAlpha);
+        for (let k = 0; k < 6; k += 1) {
+          const ux = HEX_UNIT_6[k * 2]!;
+          const uy = HEX_UNIT_6[k * 2 + 1]!;
+          const sx = slot.x + ux * slot.shardRadius;
+          const sy = slot.y + uy * slot.shardRadius;
+          const px = -uy * backPerpHalf;
+          const py = ux * backPerpHalf;
+          fillQuadFast(
+            g,
+            sx - ux * backRadialLen,
+            sy - uy * backRadialLen,
+            sx + px,
+            sy + py,
+            sx + ux * backRadialLen,
+            sy + uy * backRadialLen,
+            sx - px,
+            sy - py,
+            clipBounds,
+          );
+        }
+      }
+    }
+
+    if (!drawCore) {
       return;
     }
 
@@ -5384,60 +5473,6 @@ export class AshlingAuraCollapsePool {
     const throttledInvCount = activeThrottledCount > 1 ? 1 / activeThrottledCount : 1;
     const throttledRingPeakAlpha = (0.11 + 0.03 * effFlash) * throttledInvCount;
     const throttledShardPeakAlpha = (0.08 + 0.02 * effFlash) * throttledInvCount;
-
-    // [ed7431e1 #3] Pass 1 (pool-wide bright-only): emit ALL 0x0d1015 dark contour backings across every
-    // active bright slot strictly BEFORE Pass 2 foregrounds so a reused higher-index bright slot never
-    // covers a lower-index throttled slot's hex ring or vertex shards.
-    // (!bright stays 100% single-pass unbacked so WCAG 2.3.1 |ΔL| <= 0.085 remains strictly intact)
-    for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
-      const slot = this.slots[i]!;
-      if (!slot.active || !slot.bright) {
-        continue;
-      }
-      const lifeT = clamp01(slot.elapsedMs / AURA_COLLAPSE_LIFE_MS);
-      const fade = Math.pow(1 - lifeT, 1.1);
-      if (fade <= 0.02) {
-        continue;
-      }
-      const ringWidth = 2.8 - 1.0 * lifeT;
-      const radialLen = slot.shardHalfSize * 1.45;
-      const perpHalf = slot.shardHalfSize * 0.62;
-      const backAlpha = 0.86 * fade;
-      drawRingFast(
-        g,
-        slot.x,
-        slot.y,
-        slot.ringRadius,
-        HEX_UNIT_6,
-        ringWidth + 2.2,
-        0x0d1015,
-        backAlpha,
-        clipBounds,
-      );
-      const backRadialLen = radialLen + 2.6;
-      const backPerpHalf = perpHalf + 1.4;
-      g.fillStyle(0x0d1015, backAlpha);
-      for (let k = 0; k < 6; k += 1) {
-        const ux = HEX_UNIT_6[k * 2]!;
-        const uy = HEX_UNIT_6[k * 2 + 1]!;
-        const sx = slot.x + ux * slot.shardRadius;
-        const sy = slot.y + uy * slot.shardRadius;
-        const px = -uy * backPerpHalf;
-        const py = ux * backPerpHalf;
-        fillQuadFast(
-          g,
-          sx - ux * backRadialLen,
-          sy - uy * backRadialLen,
-          sx + px,
-          sy + py,
-          sx + ux * backRadialLen,
-          sy + uy * backRadialLen,
-          sx - px,
-          sy - py,
-          clipBounds,
-        );
-      }
-    }
 
     // Pass 2 (pool-wide foregrounds): inward-collapsing 6-sided hex ring & 6 vertex diamond shards
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
@@ -6066,6 +6101,9 @@ export function drawFlareSkitterDetailOverlay(
 /**
  * Draws full-detail `#11 cinder-brood` twin-incubator heavy brood overlay:
  * 1. Recessed dark dorsal incubator cradle (`0x1b1222`, 4 tris) + dark dorsal spine ridge (`fillClippedRectFast`, 0 tris)
+ * 1b. Broken-shield low-HP imminent-rupture telegraph (`!hasShield && hp/maxHp <= 0.45`): strict 2-Pass diagonal
+ *     dorsal fissures inside `[cx ± 0.56r] × [cy - 0.58r, cy + 0.46r]` (`0x0d1015 @ 0.86` 4-tri dark backing strictly
+ *     before `0xf59e0b -> 0xfef08a` 20-step quantized molten-gold 4-tri cracks) + pod core expansion (`0.60 -> 0.72`)
  * 2. 2 (or 3 when `podCount >= 3` for `tide-split-harvest` parity) amber-gold diamond brood pods
  *    (outer diamond + bright inner core diamond: 8 tris for 2 pods / 12 tris for 3 pods),
  *    pulsing gently (`1.6 Hz < 2.0 Hz`) while shielded and flaring brightly & swelling when shield breaks (`shield <= 0`)
@@ -6073,7 +6111,7 @@ export function drawFlareSkitterDetailOverlay(
  *    (`0x1e1629` backing 8 tris + `0xd482ec -> 0xf5c2ff` high-contrast bevel 8 tris = 16 tris);
  *    vanishes completely when `shield <= 0`, replaced by twin glowing exposed prow fracture cracks (4 tris)
  * 4. Fierce Flash-modulated amber-gold twin eyes (`0xd99226 -> 0xfde047`, `fillClippedRectFast`, 0 tris)
- * Total: 28 tris (shielded, 2 pods) / 32 tris (shielded, 3 pods) / 16 tris (broken, 2 pods) / 20 tris (broken, 3 pods) — all `<= 34` tris.
+ * Total: 28/32 tris (shielded, 2/3 pods) / 16/20 tris (broken, 2/3 pods) / 24/28 tris (imminent rupture, 2/3 pods) — all `<= 34` tris.
  * Zero WebGL strokePath, zero per-frame allocations, 100% WebGL & Canvas2D highway clipping parity,
  * WCAG >= 3.01:1 across ALL 4 dark road surfaces + 1x & 2x `#9 ash-warder` peak teal aura at matching flash levels,
  * time-invariant at Flash-OFF, strictly per-layer monotonic across `{0, 5, 25, 50, 75, 100}%`.
@@ -6117,6 +6155,15 @@ export function drawCinderBroodDetailOverlay(
   const safeStride = Number.isFinite(stride) ? stride : 0;
   const podSway = clamp(safeStride * 0.1, -r * 0.08, r * 0.08) * 0.4;
   const hasShield = Number.isFinite(asher.shield) && asher.shield > 0;
+  const maxHpSafe =
+    asher.maxHp !== undefined && Number.isFinite(asher.maxHp) && asher.maxHp > 0
+      ? asher.maxHp
+      : 0;
+  const hpRatio =
+    maxHpSafe > 0 && asher.hp !== undefined && Number.isFinite(asher.hp)
+      ? clamp01(asher.hp / maxHpSafe)
+      : 1;
+  const imminentRupture = !hasShield && maxHpSafe > 0 && hpRatio <= 0.45;
   const resolvedPodCount = Number.isFinite(podCount) && Math.trunc(podCount) >= 3 ? 3 : 2;
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
   const qBroodFlash = quantizeAshWarderFlash(effFlash);
@@ -6146,6 +6193,106 @@ export function drawCinderBroodDetailOverlay(
   g.fillStyle(CINDER_BROOD_SPINE_HEX, 1);
   fillClippedRectFast(g, cx - ridgeW * 0.5, cy - r * 0.72, ridgeW, r * 1.18, clipBounds);
 
+  // 1b. Broken-shield low-HP imminent-rupture dorsal fissure telegraph (<= 45% HP):
+  //     Strict 2-Pass: Pass-1 0x0d1015@0.86 dark backing (4 tris) strictly precedes Pass-2 20-step quantized
+  //     molten-gold fissures (0xf59e0b -> 0xfef08a, 4 tris) connecting left/right pods to the central dorsal cleft,
+  //     strictly bounded within [cx ± 0.56r] × [cy - 0.58r, cy + 0.46r] (0 SAT overlap with bars/crowns/sigils).
+  let ruptureFgDrawn = false;
+  let ruptureFgColor = 0xf59e0b;
+  let ruptureFgAlpha = 0.92;
+  if (imminentRupture) {
+    const rupOuterOffX = r * 0.4;
+    const rupOuterY = cy - r * 0.24;
+    const rupCenterY = cy + r * 0.22;
+    const rupTx = 0.6561787266586369; // 0.40 / hypot(0.40, 0.46)
+    const rupTy = 0.7546055356574325; // 0.46 / hypot(0.40, 0.46)
+    const rupFgW = r * 0.115;
+    const rupBackW = r * 0.255;
+    const rupCapPad = r * 0.075;
+
+    let ruptureBackStyled = false;
+    if (
+      fillAffixDirectedSegmentNoStroke(
+        g,
+        cx - rupOuterOffX,
+        rupOuterY,
+        cx,
+        rupCenterY,
+        rupTx,
+        rupTy,
+        rupBackW,
+        rupCapPad,
+        0x0d1015,
+        0.86,
+        clipBounds,
+        ruptureBackStyled,
+      )
+    ) {
+      ruptureBackStyled = true;
+    }
+    if (
+      fillAffixDirectedSegmentNoStroke(
+        g,
+        cx + rupOuterOffX,
+        rupOuterY,
+        cx,
+        rupCenterY,
+        -rupTx,
+        rupTy,
+        rupBackW,
+        rupCapPad,
+        0x0d1015,
+        0.86,
+        clipBounds,
+        ruptureBackStyled,
+      )
+    ) {
+      ruptureBackStyled = true;
+    }
+
+    ruptureFgColor =
+      qBroodFlash > 0 ? lerpColorHex(0xf59e0b, 0xfef08a, qBroodFlash) : 0xf59e0b;
+    ruptureFgAlpha = clamp(0.92 + (0.05 + 0.03 * pulse01) * qBroodFlash, 0.92, 1);
+    if (
+      fillAffixDirectedSegmentNoStroke(
+        g,
+        cx - rupOuterOffX,
+        rupOuterY,
+        cx,
+        rupCenterY,
+        rupTx,
+        rupTy,
+        rupFgW,
+        0,
+        ruptureFgColor,
+        ruptureFgAlpha,
+        clipBounds,
+        ruptureFgDrawn,
+      )
+    ) {
+      ruptureFgDrawn = true;
+    }
+    if (
+      fillAffixDirectedSegmentNoStroke(
+        g,
+        cx + rupOuterOffX,
+        rupOuterY,
+        cx,
+        rupCenterY,
+        -rupTx,
+        rupTy,
+        rupFgW,
+        0,
+        ruptureFgColor,
+        ruptureFgAlpha,
+        clipBounds,
+        ruptureFgDrawn,
+      )
+    ) {
+      ruptureFgDrawn = true;
+    }
+  }
+
   // 2. 2 (or 3 for tide-split-harvest) amber-gold diamond brood pods
   //    Synchronized 20-step macro-quantized ramp preserves exact 0/5/25/50/75/100% endpoints
   //    while eliminating 1-LSB raw/8-bit inversions (e.g., 0xd99226 -> 0xfbbf24 dB = -2 at 75%->76%).
@@ -6172,7 +6319,7 @@ export function drawCinderBroodDetailOverlay(
 
   const basePodR = resolvedPodCount === 3 ? Math.max(3.2, r * 0.22) : Math.max(3.6, r * 0.25);
   const podR = basePodR * podScale;
-  const coreR = podR * (hasShield ? 0.52 : 0.6);
+  const coreR = podR * (hasShield ? 0.52 : imminentRupture ? 0.72 : 0.6);
 
   const leftPodX = cx - r * 0.54;
   const rightPodX = cx + r * 0.54;
@@ -6182,7 +6329,9 @@ export function drawCinderBroodDetailOverlay(
   const centerPodY = cy + r * 0.04;
 
   // Batched outer amber-gold pod diamonds (4 tris for 2 pods / 6 tris for 3 pods)
-  g.fillStyle(podOuterColor, podOuterAlpha);
+  if (!ruptureFgDrawn || podOuterColor !== ruptureFgColor || podOuterAlpha !== ruptureFgAlpha) {
+    g.fillStyle(podOuterColor, podOuterAlpha);
+  }
   fillQuadFast(
     g,
     leftPodX,

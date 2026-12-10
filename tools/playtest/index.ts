@@ -65,6 +65,7 @@ export {
   waitForPortClosed,
   type HeadlessChromeHandle,
   type ViteServerHandle,
+  type ViteServerReusePath,
 } from './process-manager.ts';
 export {
   DEFAULT_NORMAL_MAX_FRAMES,

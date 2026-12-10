@@ -319,6 +319,8 @@ export interface Asher {
   scorchBurnArmorShred?: number;
   shredResonanceTicksLeft?: number;
   shredResonanceReduction?: number;
+  barrageCoreExposureHardnessDelta?: number;
+  barrageCoreExposureShieldDrDelta?: number;
 }
 
 export interface Projectile {

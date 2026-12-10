@@ -481,7 +481,11 @@ describe('R31-A SoundEngine Zero-GC Hot Path', () => {
       entries: 0,
     });
     expect(hitOsc0?.disconnectCount).toBeGreaterThanOrEqual(1);
-    expect(hitOsc0?.stopCalls).toBeGreaterThanOrEqual(2); // scheduled stop + preemption stop
+    expect(hitOsc0?.stopCalls).toBeGreaterThanOrEqual(2); // scheduled stop + preemption fade stop
+    expect(bladeOsc0?.stopCalls).toBeGreaterThanOrEqual(2); // scheduled stop + 5ms fade stop
+    expect(bladeOsc0?.disconnectCount).toBe(0); // mid-5ms fade at t=1.14
+    ctx.currentTime = 1.148; // past 5ms fade + 2ms expiry margin
+    expect(engine.getTelemetry().activeVoices).toBe(2);
     expect(bladeOsc0?.disconnectCount).toBeGreaterThanOrEqual(1);
 
     // 2. Swap-pop reverse-iteration pruning when expired voices are interleaved with live voices

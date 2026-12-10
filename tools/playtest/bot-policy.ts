@@ -1449,7 +1449,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     const bulkheadMult = isBulkheadBoosted ? EMERGENCY_BULKHEAD_FR_BOOST_MULT : 1;
     // [R49-1 / Commit Q10D] Batch 3A #26 chassis-cryo-inversion-core: coldFireRateMultiplier (1.10x in Q10D) inside
     // [10%, 35%] shares the combined 2.5x survival FR cap with #03/#53, while hot FR penalty (>45%: -6%/10%, floor 0.55x)
-    // multiplies post-cap (exact 1:1 parity with computeSurvivalAndCryoFireRateMultExpansion).
+    // multiplies post-cap (exact 1:1 parity with computeCombinedCardFireRateMultExpansion).
     let cryoMult = 1;
     if (
       hasCard(appliedCardIds, 'chassis-cryo-inversion-core') &&
@@ -3781,6 +3781,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       action: 'up' | 'down' | 'none',
       rawHoldFire: boolean,
       preserveDwellState = false,
+      bypassDwell = false,
     ): BotThrottleDecision => {
       let holdFire = rawHoldFire;
       const cooledSignificantlySinceHold =
@@ -3792,7 +3793,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         controller.holdFireStartMaxAsherSimY >= 0 &&
         controller.holdFireStartMaxAsherSimY < WALL_BREACH_BYPASS_Y;
       const allowHoldFireDwellBypass =
-        hasBossInterruptTelegraph || risingEdgeWallBreach || cooledSignificantlySinceHold;
+        bypassDwell || hasBossInterruptTelegraph || risingEdgeWallBreach || cooledSignificantlySinceHold;
       if (
         policy === 'tactical' &&
         !preserveDwellState &&
@@ -3936,10 +3937,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         heatRatio >= tier0RedlineCap &&
         heatRatio + nextShot0 > t0UpperBound);
 
-    // [R32-1 / R46-5 / R49-1 / R49-4 / R49-A R2 Note #3 / R51-1 / R51-3] Preserve RMB holdFire across hitstop on ALL tiers (0..3)
+    // [R32-1 / R46-5 / R49-1 / R49-4 / R49-A R2 Note #3 / R51-1 / R51-3 / R57-1] Preserve RMB holdFire across hitstop on ALL tiers (0..3)
     // when unfreezing would trigger a 1-tick overheat, abort an active #16 vent / #25 slag-bleed cool cycle, break #07/#26 thermal discipline,
-    // break R73-D1/R76-D1 heat_flare cease-fire vent-deflect, or prematurely release an active prior RMB hold —
-    // honoring !hasBossInterruptTelegraph consistently with the active thermal path.
+    // break R73-D1/R76-D1 heat_flare cease-fire vent-deflect, or prematurely release an active prior throttle RMB hold —
+    // honoring !hasBossInterruptTelegraph and maxAsherSimY < WALL_BREACH_BYPASS_Y consistently with the active thermal path.
     const holdFireDuringHitstop =
       !turret.overheated &&
       (holdFireAtT0 ||
@@ -3956,12 +3957,21 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           heatRatio >= CRYO_HOT_PENALTY_START_RATIO - 0.01 &&
           !hasBossInterruptTelegraph &&
           maxAsherSimY < 700) ||
-        (prevHoldFire && !hasBossInterruptTelegraph));
+        (controller.lastThrottleHoldFire &&
+          !hasBossInterruptTelegraph &&
+          maxAsherSimY < WALL_BREACH_BYPASS_Y));
 
     // Hitstop guard: never emit Q/E while frozen (prevents duplicate stacked shifts),
-    // while preserving required tactical RMB holdFire so unfreeze never causes 1-tick overheats.
+    // while synchronizing dwell state on hitstop RMB engagement/release transitions.
     if (Number.isFinite(snapshot.hitstopMs) && snapshot.hitstopMs > 0) {
-      return finish('none', policy === 'tactical' && holdFireDuringHitstop, true);
+      const hitstopHoldFire = policy === 'tactical' && holdFireDuringHitstop;
+      const shouldInitHitstopDwell = hitstopHoldFire && !controller.lastThrottleHoldFire;
+      const shouldClearHitstopDwell =
+        !hitstopHoldFire &&
+        controller.lastThrottleHoldFire &&
+        (turret.overheated || hasBossInterruptTelegraph || maxAsherSimY >= WALL_BREACH_BYPASS_Y);
+      const preserveDwellState = !(shouldInitHitstopDwell || shouldClearHitstopDwell);
+      return finish('none', hitstopHoldFire, preserveDwellState, shouldClearHitstopDwell);
     }
 
     if (turret.overheated) {

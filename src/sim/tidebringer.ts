@@ -250,9 +250,35 @@ function applyBarrageCoreExposure(asher: Asher, phase: TidebringerPhaseDef): voi
   }
   const baseHardness = clamp(sanitizeFinite(phase.armorHardness, 0, 0, 1), 0, 1);
   const baseShieldDr = clamp(sanitizeFinite(phase.shieldDamageReduction, 0, 0, 0.95), 0, 0.95);
+  const prevHardnessDelta = clamp(
+    sanitizeFinite(asher.barrageCoreExposureHardnessDelta ?? 0, 0, 0, 1),
+    0,
+    1,
+  );
+  const prevShieldDrDelta = clamp(
+    sanitizeFinite(asher.barrageCoreExposureShieldDrDelta ?? 0, 0, 0, 0.95),
+    0,
+    0.95,
+  );
+  const currentHardness = clamp(sanitizeFinite(asher.hardness, baseHardness, 0, 1), 0, 1);
+  const exposedHardness = Math.min(currentHardness, BARRAGE_CORE_EXPOSED_HARDNESS);
+  const addedHardnessDelta = Math.max(0, currentHardness - exposedHardness);
+  const nextHardnessDelta = clamp(prevHardnessDelta + addedHardnessDelta, 0, baseHardness);
+
+  const currentShieldDr = clamp(
+    sanitizeFinite(asher.shieldDamageReduction ?? baseShieldDr, baseShieldDr, 0, 0.95),
+    0,
+    0.95,
+  );
+  const exposedShieldDr = Math.min(currentShieldDr, BARRAGE_CORE_EXPOSED_SHIELD_DR);
+  const addedShieldDrDelta = Math.max(0, currentShieldDr - exposedShieldDr);
+  const nextShieldDrDelta = clamp(prevShieldDrDelta + addedShieldDrDelta, 0, baseShieldDr);
+
   asher.baseHardness = baseHardness;
-  asher.hardness = Math.min(baseHardness, BARRAGE_CORE_EXPOSED_HARDNESS);
-  asher.shieldDamageReduction = Math.min(baseShieldDr, BARRAGE_CORE_EXPOSED_SHIELD_DR);
+  asher.hardness = exposedHardness;
+  asher.shieldDamageReduction = exposedShieldDr;
+  asher.barrageCoreExposureHardnessDelta = nextHardnessDelta > 0 ? nextHardnessDelta : undefined;
+  asher.barrageCoreExposureShieldDrDelta = nextShieldDrDelta > 0 ? nextShieldDrDelta : undefined;
 }
 
 function restoreTidebringerPhaseDefenseStats(
@@ -273,9 +299,54 @@ function restoreTidebringerPhaseDefenseStats(
     0,
     0.95,
   );
-  asher.hardness = baseHardness;
-  asher.baseHardness = baseHardness;
-  asher.shieldDamageReduction = baseShieldDr;
+  const recordedHardnessDelta = clamp(
+    sanitizeFinite(asher.barrageCoreExposureHardnessDelta ?? 0, 0, 0, 1),
+    0,
+    1,
+  );
+  const recordedShieldDrDelta = clamp(
+    sanitizeFinite(asher.barrageCoreExposureShieldDrDelta ?? 0, 0, 0, 0.95),
+    0,
+    0.95,
+  );
+  asher.barrageCoreExposureHardnessDelta = undefined;
+  asher.barrageCoreExposureShieldDrDelta = undefined;
+
+  if (recordedHardnessDelta > 0 || recordedShieldDrDelta > 0) {
+    const currentHardness = clamp(sanitizeFinite(asher.hardness, baseHardness, 0, 1), 0, 1);
+    const rawRestoredHardness = clamp(currentHardness + recordedHardnessDelta, 0, baseHardness);
+    asher.hardness =
+      Math.abs(rawRestoredHardness - baseHardness) <= 1e-12 ? baseHardness : rawRestoredHardness;
+    asher.baseHardness = baseHardness;
+
+    const currentShieldDr = clamp(
+      sanitizeFinite(asher.shieldDamageReduction ?? baseShieldDr, baseShieldDr, 0, 0.95),
+      0,
+      0.95,
+    );
+    const rawRestoredShieldDr = clamp(currentShieldDr + recordedShieldDrDelta, 0, baseShieldDr);
+    asher.shieldDamageReduction =
+      Math.abs(rawRestoredShieldDr - baseShieldDr) <= 1e-12 ? baseShieldDr : rawRestoredShieldDr;
+    return;
+  }
+
+  // Backward-compatible guard for synthetic fixtures that stamp exposed core stats directly
+  // without stepping through applyBarrageCoreExposure.
+  const exposedHardnessCap = Math.min(baseHardness, BARRAGE_CORE_EXPOSED_HARDNESS);
+  const exposedShieldDrCap = Math.min(baseShieldDr, BARRAGE_CORE_EXPOSED_SHIELD_DR);
+  const matchesManualCoreExposure =
+    baseHardness > exposedHardnessCap + 1e-6 &&
+    baseShieldDr > exposedShieldDrCap + 1e-6 &&
+    Number.isFinite(asher.hardness) &&
+    Math.abs(asher.hardness - exposedHardnessCap) <= 1e-6 &&
+    asher.shieldDamageReduction !== undefined &&
+    Number.isFinite(asher.shieldDamageReduction) &&
+    Math.abs(asher.shieldDamageReduction - exposedShieldDrCap) <= 1e-6;
+  if (matchesManualCoreExposure) {
+    asher.hardness = baseHardness;
+    asher.baseHardness = baseHardness;
+    asher.shieldDamageReduction = baseShieldDr;
+  }
 }
 
 const tidebringerScratch: Asher[] = [];
@@ -1250,6 +1321,8 @@ export function transitionTidebringerPhase(
   );
   asher.hardness = clamp(sanitizeFinite(nextPhase.armorHardness, 0, 0, 1), 0, 1);
   asher.baseHardness = asher.hardness;
+  asher.barrageCoreExposureHardnessDelta = undefined;
+  asher.barrageCoreExposureShieldDrDelta = undefined;
   asher.kbResist = clamp(sanitizeFinite(nextPhase.knockbackResist, 0, 0, 1), 0, 1);
 
   asher.telegraphKind = null;
@@ -1493,6 +1566,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
   totalDamage: number,
   events: SimEvent[],
   onPushback?: (state: SimState, boss: Asher) => void,
+  onBossShieldBroken?: (state: SimState, boss: Asher, events: SimEvent[]) => void,
 ): boolean {
   const safeDamage = sanitizeFinite(totalDamage, 0, 0, 1_000_000_000);
   if (!asher.isBoss || !(asher.hp > 0) || safeDamage <= 0) {
@@ -1632,6 +1706,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
   // or — for an unshielded / sub-meaningful-sliver T20 Ashencrown core interrupted at full damageThreshold — inflicts a phase-gated 3.5% maxHp overload backfire.
   let actualBackfireShieldDamage = 0;
   let actualBackfireHpDamage = 0;
+  let shieldBrokenByBackfire = false;
   if (interruptedKind === 'ranged_barrage') {
     if (
       Number.isFinite(asher.shield) &&
@@ -1647,6 +1722,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
         const shieldBeforeBackfire = asher.shield;
         asher.shield = Math.max(0, shieldBeforeBackfire - backfireShield);
         actualBackfireShieldDamage = Math.max(0, shieldBeforeBackfire - asher.shield);
+        shieldBrokenByBackfire = shieldBeforeBackfire > 0 && asher.shield <= 0;
       }
     } else if (
       isBarrageCoreExposureBoss(asher) &&
@@ -1740,6 +1816,9 @@ export function maybeTriggerTidebringerChargeInterrupt(
     ...(roundedBackfireShield > 0 ? { backfireShieldDamage: roundedBackfireShield } : {}),
     ...(roundedBackfireHp > 0 ? { counterplayBreak: true } : {}),
   });
+  if (shieldBrokenByBackfire) {
+    onBossShieldBroken?.(state, asher, events);
+  }
   return true;
 }
 

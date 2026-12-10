@@ -1114,7 +1114,7 @@ describe('Core Tactile Feel Rank #7 — Batch 3A & 3B Combat Audio Punch', () =>
     const { ctx, engine } = createHarness({ seed: 0x73f90, maxVoices: MAX_VOICES });
     const poolRaw: unknown = Reflect.get(engine, 'voiceRecordPool');
     expect(Array.isArray(poolRaw)).toBe(true);
-    expect((poolRaw as readonly unknown[]).length).toBeLessThanOrEqual(18);
+    expect((poolRaw as readonly unknown[]).length).toBeLessThanOrEqual(MAX_VOICES + 6);
 
     const stormBatch: readonly SimEvent[] = [
       makeCinderletDetonate(1, 20, 1),

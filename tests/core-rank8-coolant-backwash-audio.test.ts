@@ -1518,11 +1518,11 @@ describe('Core Tactile Feel Rank #8 — #82A Coolant-Backwash Cryo-Snap & #80B B
       engine.dispose();
     }
 
-    // 5b. Steady-state 60-tick storm: 0 Array/Set churn, bounded pool <= 18, 100% preallocated onended reuse
+    // 5b. Steady-state 60-tick storm: 0 Array/Set churn, bounded pool <= 22 (16 + 6 spare), 100% preallocated onended reuse
     const defaultPoolHarness = createHarness({ seed: 0x82949, maxVoices: MAX_VOICES });
     const defaultPoolRaw: unknown = Reflect.get(defaultPoolHarness.engine, 'voiceRecordPool');
     expect(Array.isArray(defaultPoolRaw)).toBe(true);
-    expect((defaultPoolRaw as readonly unknown[]).length).toBeLessThanOrEqual(18);
+    expect((defaultPoolRaw as readonly unknown[]).length).toBeLessThanOrEqual(MAX_VOICES + 6);
     expect(defaultPoolHarness.engine.playCoolantBackwashSnap(30)).toBe(true);
     expect(defaultPoolHarness.engine.getTelemetry().activeVoices).toBeLessThanOrEqual(MAX_VOICES);
     defaultPoolHarness.ctx.triggerAllEnded();
@@ -1531,7 +1531,7 @@ describe('Core Tactile Feel Rank #8 — #82A Coolant-Backwash Cryo-Snap & #80B B
 
     const rt = createHarness({ seed: 0x82950, maxVoices: 4 });
     const seenWarmup = new Set<AudioEndedHandler>();
-    const warmupCycles = (4 + 2) * 4 + 6;
+    const warmupCycles = (4 + 6) * 4 + 6;
     for (let i = 0; i < warmupCycles; i += 1) {
       rt.ctx.currentTime = 1.0 + i * 0.4;
       const srcStart = rt.ctx.allSources.length;

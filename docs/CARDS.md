@@ -145,7 +145,7 @@
 #### #26 `chassis-cryo-inversion-core` — 逆温淬冷芯
 - **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: relic` ｜ `minTide: 5` ｜ `powerBudget: 7` ｜ `excludedTurrets: ['cinderlob']` ｜ `exclusiveGroup: redline_window_override` ｜ `conflictsWithCardIds: ['chassis-redline-governor', 'chassis-cold-bore-chamber', 'chassis-overheat-blast', 'chassis-furnace-overpressure', 'survival-emergency-purge-shield', 'chassis-quench-discharge', 'chassis-slag-bleed-cooler']` ｜ `批次: Batch 3A（已实装）`
 - **它改变什么（26字）**：10%–35%冷红线提速破甲；超45%降速缩锁25%
-- **核心规则与精确数值**：将红线区从 `[70%, 90%]` 永久翻转迁移至低温带 `[10%, 35%]`（非过热且处于 `[10%, 35%]` 时，除 +45% 红线增伤外额外获得 **+10% 冷区超导射速**（`1.10x`，与 `#03/#53` 叠速合并封顶 `2.5x`）与 **+12% 破甲**，并纳入条件倍伤软上限；低于 10% 或高于 35% 均失去增益）；触发过热锁死时锁死总时长缩短 25%；但热量超过 45% 后，每额外升高 10% 热量令当前射速递减 6%（满热 100% 时降至 67%），且被动散热速率降至 90%（排除 `cinderlob` 余烬迫炮，与 `#07 冷膛首弹`、`#04 熔芯泄爆`、`#24 窑压蓄爆膛`、`#22 红线稳压阀`、`#25 沥渣导热管`、`#16 紧急泄压罩`、`#23 骤冷卸压弹` 双向互斥）。
+- **核心规则与精确数值**：将红线区从 `[70%, 90%]` 永久翻转迁移至低温带 `[10%, 35%]`（非过热且处于 `[10%, 35%]` 时，除 +45% 红线增伤外额外获得 **+10% 冷区超导射速**（`1.10x`，与 `#03/#53` 叠速合并封顶 `2.5x`）与 **+12% 破甲**，并纳入条件倍伤软上限；低于 10% 或高于 35% 均失去增益；面对 T20 终烬第三律红线悬崖时红线阈值同步翻转为 `≤ 35%`）；触发过热锁死时锁死总时长缩短 25%；但热量超过 45% 后，每额外升高 10% 热量令当前射速递减 6%（满热 100% 时降至 67%），且被动散热速率降至 90%（排除 `cinderlob` 余烬迫炮，与 `#07 冷膛首弹`、`#04 熔芯泄爆`、`#24 窑压蓄爆膛`、`#22 红线稳压阀`、`#25 沥渣导热管`、`#16 紧急泄压罩`、`#23 骤冷卸压弹` 双向互斥）。
 - **打法转向**：把控温重心从高热悬崖彻底倒转为「冰线超导微操」——先轻点推入 10%–35% 低温区间，再在 0 档与 1 档间点射悬停吃满 +45% 伤、+10% 射速与 +12% 破甲。
 - **硬代价**：热量超过 45% 即失去全部冷区增益并逐步丢失至多 33% 射速，且被动散热下降 10%，连续高档倾泻或吃执潮者热涌会逐渐失速（排除余烬迫炮）。
 
@@ -871,7 +871,7 @@ export interface DeployableEntity {
   1. 弹体命中灰者时读取当前 `n = projectile.piercedCount`（命中前计数）：
      - 若 `n === 0`（该段弹道的首次命中，含 `#29 护栏折轨` 反弹重置 `piercedCount = 0` 后的折返首击）：本击乘以 `0.94`（不挂贯裂印记，面对执潮者亦须贯穿至少 1 名目标方能挂标）。
      - 若 `n >= 1`（贯穿第 2+ 名目标）：额外加算递增倍率 `Math.min(1 + Math.min(n, 6) * nativeRamp + Math.min(n, 4) * 0.18, 2.75)`（与 `ashlance` 固有 `pierceDamageRamp = 0.21` 合并加算后严格硬封顶于 `totalPierceRampHardCap = 2.75x`，杜绝后排指数爆炸），并给该灰者写入 `ruptureMarkTicksLeft = 240`（4.0s）、`ruptureBonusRatio = 0.18`。
-  2. 任何伤害结算管线（含主炮、哨炮、电弧、爆破、焦区）在护盾/血量扣减前检测目标 `ruptureMarkTicksLeft > 0`，若有则 `finalDamage *= (1 + ruptureBonusRatio)`；同时在 `resolveProjectileImpact` 末端受全局防核爆软上限保护（扩编叠加非暴击倍伤超 `4.0x` 后平滑软封顶至 `<= 5.5x`）。
+  2. 任何伤害结算管线（含主炮、哨炮、电弧、爆破、焦区）在护盾/血量扣减前检测目标 `ruptureMarkTicksLeft > 0`，若有则 `finalDamage *= (1 + ruptureBonusRatio)`；同时在 `resolveProjectileImpact` 末端受全局防核爆软上限保护（扩编叠加非暴击倍伤超 `4.0x` 后平滑软封顶至 `<= 5.5x`，暴击总倍伤超 `6.5x` 后平滑软封顶至 `<= 8.0x`，覆盖全部 6 炮型且 `#08` 单发口径转换不重复计税）。
 - **6 炮交互**：
   - `excludedTurrets: ['cinderlob', 'ashrain', 'mawbore']`（迫炮不贯穿；骤雨与裂口霰炮仅 2 层浅贯穿，避免成为陷阱卡直接排除）。
   - `tidereel`：去程（0..3）与回程（重置为 0..3）各自独立计数，每程第 1 名目标吃 `0.94x`，第 2–4 名享递增并挂易伤。
