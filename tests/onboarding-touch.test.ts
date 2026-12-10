@@ -1800,6 +1800,59 @@ describe('OnboardingFlowController', () => {
     expect(stateCtrl.recordThermalState(2, 0.92, false, 0, 'combat')).toBe(false);
     expect(stateCtrl.isThermalRescueActive()).toBe(false);
   });
+
+  it('Audit P2-3: non-finite tide (NaN / ±Infinity) in recordThermalState returns false without dismissing active thermal rescue or clearing manualCoolHoldMs', () => {
+    const newPlayerProgress = {
+      completed: false,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: false,
+    };
+
+    // 1. While idle, non-finite tide never activates rescue or consumes trigger budget
+    const idleCtrl = new OnboardingFlowController({ initialProgress: newPlayerProgress });
+    for (const badTide of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(idleCtrl.recordThermalState(badTide, 0.92, false, 2, 'combat')).toBe(false);
+      expect(idleCtrl.isThermalRescueActive()).toBe(false);
+    }
+
+    // 2. While Tide 2 thermal rescue is active + partial manualCoolHoldMs = 180ms:
+    //    synthetic NaN / ±Infinity tide returns false WITHOUT dismissing rescue or clearing manualCoolHoldMs
+    const activeCtrl = new OnboardingFlowController({ initialProgress: newPlayerProgress });
+    expect(activeCtrl.recordThermalState(2, 0.92, false, 2, 'combat')).toBe(true);
+    expect(activeCtrl.isThermalRescueActive()).toBe(true);
+    expect(activeCtrl.recordManualCoolHold(180, 0.9, false, 'combat')).toBe(false);
+    expect(activeCtrl.isThermalRescueActive()).toBe(true);
+
+    for (const badTide of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(
+        activeCtrl.recordThermalState(badTide, 0.9, false, 2, 'combat'),
+        `recordThermalState non-finite tide ${String(badTide)}`,
+      ).toBe(false);
+      expect(activeCtrl.isThermalRescueActive()).toBe(true);
+    }
+
+    // Subsequent 80ms manual cool hold (180 + 80 = 260 >= 250ms) STILL resolves the active rescue cleanly
+    expect(activeCtrl.recordManualCoolHold(80, 0.9, false, 'combat')).toBe(true);
+    expect(activeCtrl.isThermalRescueActive()).toBe(false);
+    expect(
+      activeCtrl.getViewState({
+        phase: 'combat',
+        isTouchMode: false,
+        visualTimeMs: 100,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }).confirmText,
+    ).toBe('控温生效 · 停火可快冷');
+
+    // 3. Finite out-of-range tide (e.g. Tide 4) still legitimately dismisses active Tide 2 rescue
+    const outOfRangeCtrl = new OnboardingFlowController({ initialProgress: newPlayerProgress });
+    expect(outOfRangeCtrl.recordThermalState(2, 0.92, false, 2, 'combat')).toBe(true);
+    expect(outOfRangeCtrl.recordManualCoolHold(180, 0.9, false, 'combat')).toBe(false);
+    expect(outOfRangeCtrl.recordThermalState(4, 0.9, false, 2, 'combat')).toBe(false);
+    expect(outOfRangeCtrl.isThermalRescueActive()).toBe(false);
+    expect(outOfRangeCtrl.recordManualCoolHold(80, 0.9, false, 'combat')).toBe(false);
+  });
 });
 
 describe('TouchControls & TouchInputTracker', () => {

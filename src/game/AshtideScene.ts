@@ -6454,6 +6454,7 @@ export class AshtideScene extends Phaser.Scene {
     this.pendingWindowCancelDedupeCount = 0;
     this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
     this.touchTracker.resetAllPointers();
+    this.onboardingFlow?.resetManualCoolHold();
     this.wheelDeltaAccum = 0;
     this.input.keyboard?.resetKeys();
   }
@@ -12113,9 +12114,12 @@ export class AshtideScene extends Phaser.Scene {
         case 'throttle_change': {
           const prevTier = Number.isFinite(ev.prevTier) ? ev.prevTier : this.lastKnownThrottleTier;
           const nextTierFinite = Number.isFinite(ev.tier);
+          const isRealShift = prevTier !== null && nextTierFinite && ev.tier !== prevTier;
+          const isLiveThrottlePhase =
+            this.sim.phase === 'combat' || this.sim.phase === 'intermission';
           if (nextTierFinite) {
             this.lastKnownThrottleTier = ev.tier;
-            if (prevTier !== null && ev.tier !== prevTier) {
+            if (isRealShift && isLiveThrottlePhase) {
               this.onboardingFunnel.recordThrottleShift(
                 this.sessionFunnelElapsedMs,
                 ev.tier < prevTier,
@@ -12124,7 +12128,7 @@ export class AshtideScene extends Phaser.Scene {
           }
           this.throttleSwitchFlashMs = 0;
           if (!this.onboardingFlow.isDisabled()) {
-            if (!this.onboardingFlow.isCompleted()) {
+            if (!this.onboardingFlow.isCompleted() && isRealShift && isLiveThrottlePhase) {
               this.onboardingFlow.recordThrottleChange();
               this.flushOnboardingPersistPatch();
             }
@@ -14796,14 +14800,16 @@ export class AshtideScene extends Phaser.Scene {
         this.lastKnownThrottleTier = redlineState.tier;
         this.throttleSwitchFlashMs = 0;
         this.soundEngine.playThrottleChange(redlineState.tier, prevTier);
-        if (this.sim.phase === 'combat' || this.sim.phase === 'intermission') {
+        const isLiveThrottlePhase =
+          this.sim.phase === 'combat' || this.sim.phase === 'intermission';
+        if (isLiveThrottlePhase) {
           this.onboardingFunnel.recordThrottleShift(
             this.sessionFunnelElapsedMs,
             redlineState.tier < prevTier,
           );
         }
         if (!this.onboardingFlow.isDisabled()) {
-          if (!this.onboardingFlow.isCompleted()) {
+          if (!this.onboardingFlow.isCompleted() && isLiveThrottlePhase) {
             this.onboardingFlow.recordThrottleChange();
             this.flushOnboardingPersistPatch();
           }

@@ -10743,6 +10743,18 @@ describe('R4-A: First-defeat Ash floor compensation (>= 20 Ash) & Settlement bre
         unlockedTurretIds: ['ridgebreaker'],
       }),
     ).toBe(false);
+    expect(
+      isCleanFreshAccount({
+        ...fresh,
+        unlockedTurretIds: [],
+      }),
+    ).toBe(false);
+    expect(
+      isCleanFreshAccount({
+        ...fresh,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      }),
+    ).toBe(false);
   });
 });
 

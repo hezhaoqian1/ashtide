@@ -568,6 +568,7 @@ export class OnboardingFlowController {
       return false;
     }
     if (
+      !Number.isFinite(tide) ||
       !Number.isFinite(heatRatio) ||
       !Number.isInteger(throttleTier) ||
       throttleTier < 0 ||

@@ -631,6 +631,12 @@ interface SceneTestAccess {
     isCompleted(): boolean;
     isDisabled(): boolean;
     isThermalRescueActive(): boolean;
+    getProgressSnapshot(): {
+      readonly completed: boolean;
+      readonly aimed: boolean;
+      readonly shiftedThrottle: boolean;
+      readonly pickedCard: boolean;
+    };
     syncExternalProgress(progress: { readonly completed?: boolean }): boolean;
     recordAimMove(x: number, y: number): unknown;
     recordHit(kills?: number): unknown;
@@ -9079,6 +9085,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(gs.funnelTideHullDamage).toBe(14);
     expect(gs.funnelTideOverheats).toBe(1);
     expect(gs.funnelLastDamageWasSpitter).toBe(true);
+    expect(gs.funnelPendingDraftKind).toBe('field_tuning');
     gs.events.emit('shutdown');
     expect(gs.sessionFunnelElapsedMs).toBe(0);
     expect(gs.funnelRunStarted).toBe(false);
@@ -9087,5 +9094,248 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(gs.funnelLastDamageWasSpitter).toBe(false);
     expect(gs.funnelPendingDraftKind).toBeNull();
     expect(gs.funnelOfferCardIdsScratch.length).toBe(0);
+  });
+
+  it('50. [Audit P2-1] window blur & document visibilitychange (resetHeldInputs) reset partial manualCoolHoldMs', () => {
+    const win = globalThis.window as unknown as {
+      localStorage: { removeItem(k: string): void };
+    };
+
+    // (a1) window blur -> resetHeldInputs() resets partial manualCoolHoldMs
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const blurScene = new AshtideScene();
+    blurScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    blurScene.create();
+    const bs = blurScene as unknown as SceneTestAccess;
+    bs.bannerTimerMs = 0;
+    bs.sim.ashers.length = 0;
+    bs.sim.tide = 2;
+    bs.sim.phase = 'combat';
+    bs.sim.turret.throttleTier = 2;
+    bs.sim.turret.heat = bs.sim.turret.spec.maxHeat * 0.92;
+    bs.sim.turret.overheated = false;
+    blurScene.update(50, 50);
+    expect(bs.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+    // Hold touch cool pad for 180ms (3 x 50ms + 30ms) -> partial hold, rescue stays active
+    const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+    const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+    bs.input.emit('pointerdown', makePointer(2, coolX, coolY, true, true));
+    let t = 100;
+    for (const dt of [50, 50, 50, 30]) {
+      bs.sim.ashers.length = 0;
+      bs.sim.turret.heat = bs.sim.turret.spec.maxHeat * 0.85;
+      bs.sim.turret.overheated = false;
+      blurScene.update(t, dt);
+      t += dt;
+    }
+    expect(bs.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+    // Window blur cancels held inputs & MUST immediately reset manualCoolHoldMs;
+    // immediately re-holding cool pad before the next RAF frame for 100ms (2 x 50ms) MUST NOT falsely master cooldown
+    emitWindowEvent('blur');
+    bs.input.emit('pointerdown', makePointer(3, coolX, coolY, true, true));
+    for (const dt of [50, 50]) {
+      bs.sim.ashers.length = 0;
+      bs.sim.turret.heat = bs.sim.turret.spec.maxHeat * 0.85;
+      bs.sim.turret.overheated = false;
+      blurScene.update(t, dt);
+      t += dt;
+    }
+    expect(bs.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+    // Continuing the same hold another 150ms (total 250ms post-blur) DOES resolve & master cleanly
+    for (const dt of [50, 50, 50]) {
+      bs.sim.ashers.length = 0;
+      bs.sim.turret.heat = bs.sim.turret.spec.maxHeat * 0.85;
+      bs.sim.turret.overheated = false;
+      blurScene.update(t, dt);
+      t += dt;
+    }
+    bs.input.emit('pointerup', makePointer(3, coolX, coolY, true, false));
+    expect(bs.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(
+      bs.onboardingFlow.getViewState({
+        phase: 'combat',
+        isTouchMode: true,
+        visualTimeMs: t,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }).confirmText,
+    ).toBe('控温生效 · 停火可快冷');
+    bs.events.emit('shutdown');
+
+    // (a2) document visibilitychange (hidden=true) -> resetHeldInputs() also resets partial manualCoolHoldMs
+    const docListeners = new Map<string, Set<() => void>>();
+    const docStub = {
+      hidden: false,
+      addEventListener: (ev: string, fn: () => void) => {
+        let set = docListeners.get(ev);
+        if (!set) {
+          set = new Set();
+          docListeners.set(ev, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (ev: string, fn: () => void) => {
+        docListeners.get(ev)?.delete(fn);
+      },
+    };
+    const origDocument = (globalThis as Record<string, unknown>).document;
+    (globalThis as Record<string, unknown>).document = docStub;
+
+    try {
+      win.localStorage.removeItem(META_SAVE_KEY);
+      win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+      const visScene = new AshtideScene();
+      visScene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      visScene.create();
+      const vs = visScene as unknown as SceneTestAccess;
+      vs.bannerTimerMs = 0;
+      vs.sim.ashers.length = 0;
+      vs.sim.tide = 2;
+      vs.sim.phase = 'combat';
+      vs.sim.turret.throttleTier = 2;
+      vs.sim.turret.heat = vs.sim.turret.spec.maxHeat * 0.92;
+      vs.sim.turret.overheated = false;
+      visScene.update(50, 50);
+      expect(vs.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      vs.input.emit('pointerdown', makePointer(4, coolX, coolY, true, true));
+      let vt = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        vs.sim.ashers.length = 0;
+        vs.sim.turret.heat = vs.sim.turret.spec.maxHeat * 0.85;
+        vs.sim.turret.overheated = false;
+        visScene.update(vt, dt);
+        vt += dt;
+      }
+      expect(vs.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      docStub.hidden = true;
+      for (const fn of [...(docListeners.get('visibilitychange') ?? [])]) {
+        fn();
+      }
+      docStub.hidden = false;
+      vs.input.emit('pointerdown', makePointer(5, coolX, coolY, true, true));
+      for (const dt of [50, 50]) {
+        vs.sim.ashers.length = 0;
+        vs.sim.turret.heat = vs.sim.turret.spec.maxHeat * 0.85;
+        vs.sim.turret.overheated = false;
+        visScene.update(vt, dt);
+        vt += dt;
+      }
+      expect(vs.onboardingFlow.isThermalRescueActive()).toBe(true);
+      for (const dt of [50, 50, 50]) {
+        vs.sim.ashers.length = 0;
+        vs.sim.turret.heat = vs.sim.turret.spec.maxHeat * 0.85;
+        vs.sim.turret.overheated = false;
+        visScene.update(vt, dt);
+        vt += dt;
+      }
+      vs.input.emit('pointerup', makePointer(5, coolX, coolY, true, false));
+      expect(vs.onboardingFlow.isThermalRescueActive()).toBe(false);
+      vs.events.emit('shutdown');
+    } finally {
+      if (origDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = origDocument;
+      }
+    }
+  });
+
+  it('51. [Audit P2-2] malformed throttle_change & non-live phase polling fallback do not flip onboardingFlow shiftedThrottle or flush to MetaStore', () => {
+    const win = globalThis.window as unknown as {
+      localStorage: { removeItem(k: string): void };
+    };
+
+    // (b) Malformed throttle_change & non-live phase polling fallback MUST NOT flip onboardingFlow shiftedThrottle or persist to MetaStore
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const guardScene = new AshtideScene();
+    guardScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    guardScene.create();
+    const gs = guardScene as unknown as SceneTestAccess & {
+      lastKnownThrottleTier: number | null;
+    };
+    expect(gs.onboardingFlow.getStep()).toBe('throttle_redline');
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+    expect(guardScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(false);
+    expect(gs.lastKnownThrottleTier).toBeNull();
+
+    // 1. Malformed throttle_change with prevTier: NaN while lastKnownThrottleTier === null
+    gs.consumeSimEvents([
+      { type: 'throttle_change', tick: 1, prevTier: Number.NaN, tier: 1 },
+    ]);
+    expect(gs.onboardingFlow.getStep()).toBe('throttle_redline');
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+    expect(guardScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(false);
+
+    // 2. Same-tier no-op and non-finite tier throttle_change events
+    gs.consumeSimEvents([
+      { type: 'throttle_change', tick: 2, prevTier: 1, tier: 1 },
+      { type: 'throttle_change', tick: 3, prevTier: 1, tier: Number.NaN },
+    ]);
+    expect(gs.onboardingFlow.getStep()).toBe('throttle_redline');
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+    expect(guardScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(false);
+
+    // 3. throttle_change event during non-live phase ('upgrade')
+    gs.sim.phase = 'upgrade';
+    gs.consumeSimEvents([
+      { type: 'throttle_change', tick: 4, prevTier: 1, tier: 2 },
+    ]);
+    expect(gs.onboardingFlow.getStep()).toBe('throttle_redline');
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+    expect(guardScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(false);
+
+    // 4. Polling fallback in updateVisualEffects during sim.phase === 'upgrade'
+    gs.sim.phase = 'upgrade';
+    gs.sim.turret.throttleTier = 3;
+    guardScene.update(50, 50);
+    expect(gs.onboardingFlow.getStep()).toBe('throttle_redline');
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+    expect(guardScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(false);
+
+    // 5. Real throttle shift in combat phase DOES complete Step 2 cleanly & persists to MetaStore
+    gs.sim.phase = 'combat';
+    gs.sim.turret.throttleTier = 2;
+    gs.consumeSimEvents([
+      { type: 'throttle_change', tick: 5, prevTier: 3, tier: 2 },
+    ]);
+    expect(gs.onboardingFlow.getStep()).toBe('pick_card');
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(true);
+    expect(guardScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(true);
+    gs.events.emit('shutdown');
+
+    // 6. Polling fallback in combat phase also completes Step 2 cleanly
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const pollScene = new AshtideScene();
+    pollScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    pollScene.create();
+    const ps = pollScene as unknown as SceneTestAccess;
+    ps.sim.phase = 'combat';
+    ps.sim.turret.throttleTier = 1;
+    pollScene.update(50, 50); // seeds lastKnownThrottleTier = 1
+    expect(ps.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+    expect(pollScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(false);
+
+    ps.sim.turret.throttleTier = 2;
+    pollScene.update(100, 50); // polling fallback detects 1 -> 2 in combat
+    expect(ps.onboardingFlow.getStep()).toBe('pick_card');
+    expect(ps.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(true);
+    expect(pollScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(true);
+    ps.events.emit('shutdown');
   });
 });
