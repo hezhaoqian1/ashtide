@@ -8,7 +8,7 @@ import {
   type AnyUpgradeCardDef,
 } from '../src/data/cardsExpansion.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
-import { getChargeReleaseCooldownProcNorm } from '../src/sim/cardsExpansion.ts';
+import { applyExpansionConditionalDamageSoftCap, getChargeReleaseCooldownProcNorm } from '../src/sim/cardsExpansion.ts';
 import {
   ALL_IMPLEMENTED_UPGRADE_CARDS, DEFAULT_ASHER_SPEC, DEFAULT_TURRET_SPEC, DEFENSE_LINE_Y,
   EXPANSION_IMPLEMENTED_CARDS, TURRET_X, applyFieldTuning, applyUpgradeCard, beginTide, canDraftCard,
@@ -226,9 +226,9 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(contEvs.length).toBe(1); expect(contEvs[0]!.targetCount).toBe(3); expect(contEvs[0]!.chainDepth).toBe(1);
     expect(contEvs[0]!.damage).toBeCloseTo(12 * (1 + spreadSim.cardMods.tuningDamageBonus), 1);
     for (const n of [n1, n2, n3]) {
-      expect(n.snareTicksLeft).toBeGreaterThan(0); expect(n.snareTicksLeft).toBeLessThanOrEqual(120); expect(n.ruptureMarkTicksLeft).toBeGreaterThan(60);
-      expect(n.arcAnchorTicksLeft).toBeGreaterThan(60); expect(n.emberChargeCount).toBe(1);
-      expect(n.shredResonanceTicksLeft).toBeGreaterThan(60); expect(n.scorchBurnTicksLeft).toBeGreaterThan(0);
+      expect(n.snareTicksLeft).toBeGreaterThan(0); expect(n.snareTicksLeft).toBeLessThanOrEqual(120); expect(n.ruptureMarkTicksLeft).toBeGreaterThan(0); expect(n.ruptureMarkTicksLeft).toBeLessThanOrEqual(60);
+      expect(n.arcAnchorTicksLeft).toBeGreaterThan(0); expect(n.arcAnchorTicksLeft).toBeLessThanOrEqual(60); expect(n.emberChargeCount).toBe(1);
+      expect(n.shredResonanceTicksLeft).toBeGreaterThan(0); expect(n.shredResonanceTicksLeft).toBeLessThanOrEqual(60); expect(n.scorchBurnTicksLeft).toBeGreaterThan(0);
       expect(n.hp).toBeLessThan(400);
     }
     expect(n4.snareTicksLeft ?? 0).toBe(0); expect(n4.hp).toBe(400);
@@ -1550,5 +1550,240 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
     expect(doc).toContain('近战本体扣血降至 72%');
     expect(doc).not.toContain('近战 62% 减伤');
+  });
+
+  it('[Q10E · eb98dbc2 F5 + 50-Card Copy] #53 invuln emits blockedByAegis deflect turret_hit for #10/#8/scorch-wake (zero dmg/heat) & ALL 50/50 cards obey <=25 cardSummary / <=165 detailSummary', () => {
+    // 1. #10 flare-skitter self-destruct breach during #53 invuln emits blockedByAegis deflect event with 0 dmg & 0 heat
+    const s10 = makeSim(109601, { coolRate: 0, heatPerShot: 0 }, 5, 100);
+    expect(applyUpgradeCard(s10, 'survival-emergency-bulkhead')).toBe(true);
+    s10.hp = 1;
+    s10.turret.heat = 20;
+    s10.expansionMods!.bulkheadUsedThisTide = true;
+    s10.expansionMods!.bulkheadInvulnTicksLeft = 60;
+    s10.ashers.push(makeAsher({
+      id: 9601, kind: 'flare-skitter', archetype: 'sprinter', x: TURRET_X, y: DEFENSE_LINE_Y - 1,
+      speed: 120, vy: 120, contactDamage: 18, turretHeatOnHit: 10, selfDestructOnAttack: true,
+    }));
+    const evs10 = stepSim(s10, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 1 });
+    const hit10 = evs10.find((e) => e.type === 'turret_hit' && e.targetId === 9601);
+    expect(hit10).toBeDefined();
+    if (hit10 && hit10.type === 'turret_hit') {
+      expect(hit10.blockedByAegis).toBe(true);
+      expect(hit10.damage).toBe(0);
+      expect(hit10.appliedHeat).toBe(0);
+      expect(hit10.remainingHp).toBe(1);
+    }
+    expect(s10.hp).toBe(1);
+    expect(s10.turret.heat).toBe(20);
+
+    // 2. #8 scorch-hexer ranged spit during #53 invuln emits blockedByAegis deflect event with 0 dmg & 0 heat
+    const s8 = makeSim(109602, { coolRate: 0, heatPerShot: 0 }, 5, 100);
+    expect(applyUpgradeCard(s8, 'survival-emergency-bulkhead')).toBe(true);
+    s8.hp = 1;
+    s8.turret.heat = 25;
+    s8.expansionMods!.bulkheadUsedThisTide = true;
+    s8.expansionMods!.bulkheadInvulnTicksLeft = 60;
+    s8.ashers.push(makeAsher({
+      id: 9602, kind: 'scorch-hexer', archetype: 'spitter', x: TURRET_X, y: 400,
+      speed: 0, vy: 0, stopRange: 450, contactDamage: 12, rangedAttackIntervalTicks: 60, rangedCooldownTicks: 1, turretHeatOnHit: 9,
+    }));
+    const evs8 = stepSim(s8, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 1 });
+    const hit8 = evs8.find((e) => e.type === 'turret_hit' && e.targetId === 9602);
+    expect(hit8).toBeDefined();
+    if (hit8 && hit8.type === 'turret_hit') {
+      expect(hit8.blockedByAegis).toBe(true);
+      expect(hit8.attackKind).toBe('spit');
+      expect(hit8.damage).toBe(0);
+      expect(hit8.appliedHeat).toBe(0);
+    }
+    expect(s8.hp).toBe(1);
+    expect(s8.turret.heat).toBe(25);
+
+    // 3. scorch-wake elite breach emits blockedByAegis deflect, while plain ash-dragger breach emits 0 turret_hit events
+    const sElite = makeSim(109603, { coolRate: 0, heatPerShot: 0 }, 5, 100);
+    expect(applyUpgradeCard(sElite, 'survival-emergency-bulkhead')).toBe(true);
+    sElite.hp = 1;
+    sElite.turret.heat = 15;
+    sElite.expansionMods!.bulkheadUsedThisTide = true;
+    sElite.expansionMods!.bulkheadInvulnTicksLeft = 60;
+    sElite.ashers.push(
+      makeAsher({
+        id: 9603, kind: 'cinder-dart', archetype: 'sprinter', eliteAffix: 'scorch-wake',
+        x: TURRET_X - 40, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 12,
+      }),
+      makeAsher({
+        id: 9604, kind: 'ash-dragger', archetype: 'crawler',
+        x: TURRET_X + 40, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 12,
+      }),
+    );
+    const evsElite = stepSim(sElite, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 1 });
+    const hit9603 = evsElite.find((e) => e.type === 'turret_hit' && e.targetId === 9603);
+    const hit9604 = evsElite.find((e) => e.type === 'turret_hit' && e.targetId === 9604);
+    expect(hit9603).toBeDefined();
+    expect(hit9603?.type === 'turret_hit' && hit9603.blockedByAegis).toBe(true);
+    expect(hit9604).toBeUndefined();
+    expect(sElite.hp).toBe(1);
+    expect(sElite.turret.heat).toBe(15);
+
+    // 4. All 50/50 live cards obey strict <= 25 cardSummary (0 digits) & <= 165 detailSummary
+    expect(ALL_UPGRADE_CARDS).toHaveLength(50);
+    for (const card of ALL_UPGRADE_CARDS) {
+      const meta = getCardVisualMeta(card.id)!;
+      expect(meta.cardSummary.length, `${card.id} cardSummary "${meta.cardSummary}"`).toBeLessThanOrEqual(25);
+      expect(/\d/.test(meta.cardSummary), `${card.id} cardSummary 0 digits`).toBe(false);
+      expect(meta.detailSummary.length, `${card.id} detailSummary (${meta.detailSummary.length})`).toBeLessThanOrEqual(165);
+    }
+  });
+
+  it('[Q10F · 5536fd84 #1 P1] #59+#03 applies effective vitality (hp+barrier) symmetrically to BOTH fire-rate AND heatPerShot / upshift heat surcharge', () => {
+    const s = makeRealTurret(109701, 'ashrain', 5);
+    s.turret.spec = { ...s.turret.spec, critChance: 0, coolRate: 0, spreadRad: 0, heatSpreadRad: 0 };
+    expect(applyUpgradeCard(s, 'survival-emergency-bulkhead', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(applyUpgradeCard(s, 'survival-weld-drone-bay', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(applyUpgradeCard(s, 'survival-redline-adrenaline', ALL_UPGRADE_CARDS)).toBe(true);
+    // maxHp = Math.round(116 * 0.85) = 99 (or 85% of ashrain maxHp); put hp = maxHp - 24 & barrier = 24 -> effectiveHp === maxHp!
+    s.hp = s.maxHp - 24;
+    s.cardMods.ventBarrierHp = 24;
+    s.turret.heat = 0;
+    s.turret.fireCooldown = 0;
+    s.turret.throttleTier = 1;
+    stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: true, throttleTier: 1 });
+    // Effective missing HP = 0 -> heatPerShot MUST equal base heatPerShot (0% adrenaline heat tax, NOT +19.4%!)
+    expect(s.turret.heat).toBeCloseTo(s.turret.spec.heatPerShot, 3);
+
+    // At hp = 1 with barrier = 24: effectiveMissingTenPct = ((maxHp - 25) / maxHp) * 10 (NOT ((maxHp - 1) / maxHp) * 10!)
+    s.hp = 1;
+    s.cardMods.ventBarrierHp = 24;
+    s.turret.heat = 0;
+    s.turret.fireCooldown = 0;
+    const expectedEffMissing = ((s.maxHp - 25) / s.maxHp) * 10;
+    const expectedHeat1 = s.turret.spec.heatPerShot * (1 + expectedEffMissing * s.cardMods.missingHpHeatPer10Pct);
+    stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: true, throttleTier: 1 });
+    expect(s.turret.heat).toBeCloseTo(expectedHeat1, 3);
+
+    // Upshift heat surcharge also uses effective vitality (0 surcharge at hp = maxHp - 24, barrier = 24)
+    s.hp = s.maxHp - 24;
+    s.cardMods.ventBarrierHp = 24;
+    s.turret.heat = 10;
+    s.turret.throttleTier = 1;
+    s.turret.fireCooldown = 1 / s.turret.spec.fireRate;
+    stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false, throttleTier: 2 });
+    const expectedUpshiftDelta = (1.2 - 1.0) * s.turret.spec.heatPerShot * ((s.turret.fireCooldown + 1 / 60 - 1 / 60) > 0 ? 1 : 0);
+    // Exact check: with effective missing HP === 0, heat increase <= 0.20 * baseHeatPerShot (never multiplied by 1.194x!)
+    expect(s.turret.heat - 10).toBeLessThanOrEqual(0.2 * s.turret.spec.heatPerShot + 1e-3);
+    expect(expectedUpshiftDelta).toBeGreaterThanOrEqual(0);
+  });
+
+  it('[Q10F · 5536fd84 #2 P1] #45 inherits exact remaining durations (no full reset or 360t #36 clone) and halves #23/#25 slow on Bosses', () => {
+    const s = makeSim(109702, { damage: 100, pierce: 0, projectileSpeed: 12_000 }, 5);
+    expect(applyUpgradeCard(s, 'chassis-quench-discharge')).toBe(true);
+    expect(applyUpgradeCard(s, 'ballistics-ember-detonator')).toBe(true);
+    expect(applyUpgradeCard(s, 'ballistics-slag-contagion')).toBe(true);
+    const carrier = makeAsher({
+      id: 9701, x: TURRET_X, y: 740, hp: 20, maxHp: 100,
+      quenchSlowTicksLeft: 18, quenchSlowSpeedMult: 0.62,
+      slagBleedSlowTicksLeft: 16, slagBleedSlowSpeedMult: 0.68,
+      ruptureMarkTicksLeft: 25, ruptureBonusRatio: 0.18,
+      arcAnchorTicksLeft: 30,
+      shredResonanceTicksLeft: 22, shredResonanceReduction: 0.25,
+      emberChargeCount: 1, emberChargeTicksLeft: 14,
+    });
+    const mob = makeAsher({ id: 9702, x: TURRET_X - 30, y: 740, hp: 500, maxHp: 500 });
+    const boss = makeAsher({
+      id: 9703, x: TURRET_X + 30, y: 740, hp: 3000, maxHp: 3000,
+      isBoss: true, tidebringerId: 'tidebringer-ashencrown',
+    });
+    s.expansionMods!.globalEmberChargeCount = 1;
+    s.ashers.push(carrier, mob, boss);
+    const evs = stepSim(s, { aimX: TURRET_X, aimY: 740, holdFire: true }).filter((e): e is SlagContagionEvent => e.type === 'slag_contagion');
+    expect(evs.length).toBe(1);
+    // Mob inherits remaining durations (<= carrier ticks, never reset to full 96/240/270/180/360!)
+    expect(mob.quenchSlowTicksLeft ?? 0).toBeGreaterThan(0);
+    expect(mob.quenchSlowTicksLeft ?? 0).toBeLessThanOrEqual(18);
+    expect(mob.ruptureMarkTicksLeft ?? 0).toBeGreaterThan(0);
+    expect(mob.ruptureMarkTicksLeft ?? 0).toBeLessThanOrEqual(25);
+    expect(mob.arcAnchorTicksLeft ?? 0).toBeGreaterThan(0);
+    expect(mob.arcAnchorTicksLeft ?? 0).toBeLessThanOrEqual(30);
+    expect(mob.shredResonanceTicksLeft ?? 0).toBeGreaterThan(0);
+    expect(mob.shredResonanceTicksLeft ?? 0).toBeLessThanOrEqual(22);
+    expect(mob.emberChargeCount ?? 0).toBe(1);
+    expect(mob.emberChargeTicksLeft ?? 0).toBeGreaterThan(0);
+    expect(mob.emberChargeTicksLeft ?? 0).toBeLessThanOrEqual(14);
+    // Boss receives 0.5x halved #23 quench slow (<= 9) and 0.5x halved #25 slag slow (<= 8)
+    expect(boss.quenchSlowTicksLeft ?? 0).toBeGreaterThan(0);
+    expect(boss.quenchSlowTicksLeft ?? 0).toBeLessThanOrEqual(9);
+    expect(boss.slagBleedSlowTicksLeft ?? 0).toBeGreaterThan(0);
+    expect(boss.slagBleedSlowTicksLeft ?? 0).toBeLessThanOrEqual(8);
+  });
+
+  it('[Q10F · 5536fd84 #3 P1] tidereel return leg enforces shouldShieldBlockPierce so #33+#31 cannot refund pierce through unbroken tower shields', () => {
+    const s = makeRealTurret(109703, 'tidereel', 5);
+    s.turret.spec = { ...s.turret.spec, damage: 100, critChance: 0, coolRate: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 };
+    expect(applyUpgradeCard(s, 'ballistics-casing-bypass', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(applyUpgradeCard(s, 'ballistics-terminal-execution', ALL_UPGRADE_CARDS)).toBe(true);
+    const towerShielded = makeAsher({
+      id: 9710, kind: 'slag-aegis', archetype: 'armored', x: TURRET_X, y: 500,
+      hp: 8, maxHp: 500, shield: 300, maxShield: 300, shieldDamageReduction: 0.78, shieldBlocksPierce: true,
+    });
+    const behind = makeAsher({ id: 9711, x: TURRET_X, y: 560, hp: 500, maxHp: 500 });
+    s.ashers.push(towerShielded, behind);
+    // Place a returning blade heading straight down (+y) with pierceLeft = 0 (terminal hit) & isHighThrottleShot = true (#31 active!)
+    s.projectiles.push({
+      id: 99710, weaponId: 'tidereel', x: TURRET_X, y: 470, prevX: TURRET_X, prevY: 470,
+      vx: 0, vy: 1800, radius: 14, damage: 100, baseDamage: 100, isCrit: false,
+      pierceLeft: 0, piercedCount: 1, bouncesLeft: 0, bouncedCount: 0, hitIds: [], lifeTicks: 20,
+      delivery: 'returning_blade', bladePhase: 'return',
+      bladeMaxPierce: 2, returnDamageMult: 1.4, isHighThrottleShot: true,
+    });
+    const evs: HitEvent[] = [];
+    for (let t = 0; t < 12; t += 1) {
+      for (const e of stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false, throttleTier: 2 })) {
+        if (e.type === 'hit') evs.push(e);
+      }
+    }
+    // #31 kills the low-HP tower-shielded target via bypass while shield > 0, MUST NOT refund pierce into 'behind'!
+    expect(towerShielded.hp).toBeLessThanOrEqual(0);
+    expect(evs.some((h) => h.targetId === 9710)).toBe(true);
+    expect(evs.some((h) => h.targetId === 9711)).toBe(false);
+    expect(behind.hp).toBe(500);
+  });
+
+  it('[Q10F · 5536fd84 #4 P2 & #6 P2] caps extreme tidereel guaranteed-crit return nuke <=8.0x base & syncs #46 吃整备 + 4 docs/CARDS.md drifts', () => {
+    // 1. Extreme return-blade guaranteed-crit stack (#28 + #30 + #33 + #19 12-stack + #21 + Redline) MUST cap <= 8.0x specDmg*tuningMult
+    const s = makeRealTurret(109704, 'tidereel', 6);
+    s.turret.spec = { ...s.turret.spec, critChance: 0, critMultiplier: 1.9, coolRate: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 };
+    expect(applyUpgradeCard(s, 'ballistics-skewer-rupture', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(applyUpgradeCard(s, 'ballistics-vacuum-slipstream', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(applyUpgradeCard(s, 'ballistics-terminal-execution', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(applyUpgradeCard(s, 'chassis-gearshift-surge', ALL_UPGRADE_CARDS)).toBe(true);
+    const baseDmg = TURRET_BY_ID.tidereel.stats.damage;
+    const rupturedTarget = makeAsher({ id: 9720, x: TURRET_X, y: 500, hp: 5000, maxHp: 5000, ruptureMarkTicksLeft: 120, ruptureBonusRatio: 0.18 });
+    s.ashers.push(rupturedTarget);
+    // Simulate extreme stacked rawDamage (condMult ~ 4.62x * return 1.40x * crit 1.90x = 12.29x before cap)
+    const extremeRaw = baseDmg * 1.45 * 1.12 * 1.54 * 1.16 * 1.35 * 1.4 * 1.9;
+    const capped = applyExpansionConditionalDamageSoftCap(s, rupturedTarget, extremeRaw, true, 1.9, 1.4);
+    expect(capped * 1.18).toBeLessThanOrEqual(baseDmg * 8.0 + 1e-4);
+    expect(capped * 1.18).toBeGreaterThan(baseDmg * 6.5);
+
+    // 2. #46 copy discloses 吃整备 / 随整备增伤缩放 within caps, and docs/CARDS.md 4 drifts synced
+    const c46 = BATCH3B_CARD_BY_ID['ballistics-shred-resonance']!;
+    const m46 = getCardVisualMeta('ballistics-shred-resonance')!;
+    expect(c46.ruleHook.ruleChangeSummary).toContain('整备');
+    expect(c46.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(m46.detailSummary).toContain('吃整备');
+    expect(m46.detailSummary.length).toBeLessThanOrEqual(165);
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    expect(doc).toContain('累计已实装 30 扩编 / 50 总卡');
+    expect(doc).toContain('护盾3 / 召唤0');
+    expect(doc.slice(doc.indexOf('#### #46 `ballistics-shred-resonance`'), doc.indexOf('#### #47'))).toContain('整备');
+    const syn9 = doc.split(/\r?\n/).find((l) => l.includes('绝境冷膛窑压炮')) ?? '';
+    expect(syn9).toContain('149%');
+    expect(syn9).toContain('73%');
+    const b104 = doc.slice(doc.indexOf('#### [B1-04] #29'), doc.indexOf('#### [B1-05]'));
+    expect(b104).toContain("'mawbore'");
+    expect(b104).not.toContain('`mawbore` 全面支持');
+    const b102 = doc.slice(doc.indexOf('#### [B1-02] #22'), doc.indexOf('#### [B1-03]'));
+    expect(b102).toContain('chassis-cryo-inversion-core');
+    expect(b102).not.toContain('<55%');
   });
 });

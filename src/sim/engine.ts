@@ -15,6 +15,7 @@ import {
   checkProjectileSlagMineDetonationExpansion,
   commitGuardrailBounce,
   computeCombinedCardFireRateMultExpansion,
+  computeEffectiveMissingTenPctForAdrenaline,
   computeExpansionPassiveCoolMult,
   computeExpansionShotMods,
   computeExpansionThrottleFireRateMult,
@@ -6761,8 +6762,12 @@ function updateTurretThrottle(state: SimState, input: SimInput, events: SimEvent
             0.01,
             1_000,
           );
+          const effectiveMissingTenPct = computeEffectiveMissingTenPctForAdrenaline(
+            state,
+            missingTenPct,
+          );
           const missingHpHeatMult =
-            1 + missingTenPct * sanitizeFinite(cm.missingHpHeatPer10Pct, 0, 0, 100);
+            1 + effectiveMissingTenPct * sanitizeFinite(cm.missingHpHeatPer10Pct, 0, 0, 100);
           const upshiftLaw = resolveActiveTidebringerRuleOverride(state);
           const upshiftLawHeatMult =
             upshiftLaw?.kind === 'redline_brinkmanship'
@@ -7365,10 +7370,11 @@ function fireTurretVolley(
     tierFireRateMult *
     tuningFireRateMult *
     computeCombinedCardFireRateMultExpansion(state, missingTenPct, heatRatioBeforeShot);
+  const effectiveMissingTenPct = computeEffectiveMissingTenPctForAdrenaline(state, missingTenPct);
   const heatPerShotMult =
     tierSpec.heatPerShotMult *
     lawHeatPerShotMult *
-    (1 + missingTenPct * sanitizeFinite(cm.missingHpHeatPer10Pct, 0, 0, 100));
+    (1 + effectiveMissingTenPct * sanitizeFinite(cm.missingHpHeatPer10Pct, 0, 0, 100));
   const effectiveFireRate = sanitizeFinite(
     baseFireRate * fireRateMult,
     baseFireRate,
@@ -9903,6 +9909,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               );
               const preHitX = asher.x;
               const preHitY = asher.y;
+              const shieldBeforeHit = asher.shield;
               applyProjectileHitDamage(
                 state,
                 asher,
@@ -9956,7 +9963,10 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               if (displaced) {
                 candCount = revalidateRemainingSweptCandidates(proj, k + 1, state.tick);
               }
-              if (isBladeRetTerminal && asher.hp <= 0) {
+              // Preserve canonical tidereel behind-shield return-leg flanking pierce (do NOT zero proj.pierceLeft),
+              // while still preventing #33+#31 from refunding extra terminal pierce through an unbroken tower shield.
+              const shieldBlockedPierce = shouldShieldBlockPierce(asher, shieldBeforeHit);
+              if (!shieldBlockedPierce && isBladeRetTerminal && asher.hp <= 0) {
                 tryRefundTerminalPierceExpansion(state, proj);
               }
 
@@ -18954,6 +18964,28 @@ function resolveEnemyAttackOnTurret(
     return out;
   }
   if (isBulkheadInvulnerableExpansion(state)) {
+    // Emit blockedByAegis deflect cue for #10 self-destruct breaches, #8 scorch-hexer spits,
+    // and scorch-wake elite breaches (matching #14 Aegis feedback while preserving zero-event baseline).
+    if (
+      attacker.selfDestructOnAttack === true ||
+      (attackKind === 'spit' && attacker.kind === 'scorch-hexer') ||
+      (isMeleeBreach && !attacker.isBoss && attacker.eliteAffix === 'scorch-wake')
+    ) {
+      const bulkheadEv: MutableTurretHitEvent = {
+        type: 'turret_hit',
+        tick: state.tick,
+        targetId: attacker.id,
+        damage: 0,
+        remainingHp: state.hp,
+        sourceX: attacker.x,
+        sourceY: attacker.y,
+        ...(attackKind !== undefined ? { attackKind } : {}),
+        blockedByAegis: true,
+        appliedHeat: 0,
+      };
+      events.push(bulkheadEv as TurretHitEvent);
+      out.emittedHitEvent = bulkheadEv;
+    }
     out.blockedByAegis = true;
     out.hullDamaged = false;
     out.unspentHeatRefund = 0;

@@ -392,12 +392,6 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       // Sample mid (sin=0), peak (sin=+1), and trough (sin=-1) phases of the 1.65 Hz cycle
       const sampleTimesMs = [0, periodMs * 0.25, periodMs * 0.75];
 
-      const rgbChannels = (hex: number): readonly [number, number, number] => [
-        (hex >>> 16) & 0xff,
-        (hex >>> 8) & 0xff,
-        hex & 0xff,
-      ];
-
       for (const visualTimeMs of sampleTimesMs) {
         const pulse01 = 0.5 + 0.5 * Math.sin(Math.PI * 2 * WARNING_PULSE_HZ * (visualTimeMs * 0.001));
         const expectedFullAlpha = 0.18 + 0.52 * pulse01;
@@ -446,18 +440,18 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
         expect(fullSnap.warning.edgeColor).toBe(WARNING_EDGE_FLASH_COLOR);
         expect(fullSnap.warning.corridorColor).toBe(WARNING_CORRIDOR_FLASH_COLOR);
 
-        // Sweep all 101 steps (0%..100%): adjacent alpha delta <= 0.01, RGB delta <= 1/channel, WCAG >= 3.0:1
+        // Sweep all 101 steps (0%..100%): adjacent alpha delta <= 0.01, monotonic luminance with <= 0.01 step ΔL, WCAG >= 3.0:1
         let prevAlpha = 0;
-        let prevEdgeRgb: readonly [number, number, number] = [0, 0, 0];
-        let prevCorrRgb: readonly [number, number, number] = [0, 0, 0];
+        let prevEdgeLum = 0;
+        let prevCorrLum = 0;
         for (let pct = 0; pct <= 100; pct += 1) {
           const fi = pct / 100;
           const snap = ctrl.update(input, BOSS_FIXED_DT_MS, { flashEnabled: true, flashIntensity: fi });
           const curAlpha = snap.warning.edgePulseAlpha;
           const curEdgeColor = snap.warning.edgeColor;
           const curCorrColor = snap.warning.corridorColor;
-          const curEdgeRgb = rgbChannels(curEdgeColor);
-          const curCorrRgb = rgbChannels(curCorrColor);
+          const curEdgeLum = relativeLuminance(curEdgeColor);
+          const curCorrLum = relativeLuminance(curCorrColor);
 
           expect(wcagContrastRatio(curEdgeColor, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
           expect(wcagContrastRatio(curEdgeColor, BOSS_BAR_TROUGH_HEX)).toBeGreaterThanOrEqual(3.0);
@@ -466,14 +460,14 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
 
           if (pct > 0) {
             expect(Math.abs(curAlpha - prevAlpha)).toBeLessThanOrEqual(0.01);
-            for (let ch = 0; ch < 3; ch += 1) {
-              expect(Math.abs(curEdgeRgb[ch]! - prevEdgeRgb[ch]!)).toBeLessThanOrEqual(1);
-              expect(Math.abs(curCorrRgb[ch]! - prevCorrRgb[ch]!)).toBeLessThanOrEqual(1);
-            }
+            expect(curCorrLum).toBeGreaterThanOrEqual(prevCorrLum - 1e-9);
+            expect(curEdgeLum).toBeLessThanOrEqual(prevEdgeLum + 1e-9);
+            expect(Math.abs(curCorrLum - prevCorrLum)).toBeLessThanOrEqual(0.01);
+            expect(Math.abs(curEdgeLum - prevEdgeLum)).toBeLessThanOrEqual(0.01);
           }
           prevAlpha = curAlpha;
-          prevEdgeRgb = curEdgeRgb;
-          prevCorrRgb = curCorrRgb;
+          prevEdgeLum = curEdgeLum;
+          prevCorrLum = curCorrLum;
         }
       }
     });
@@ -4002,6 +3996,232 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
         expect(omittedEv.value).toBe(2);
         expect('counterplayBreak' in omittedEv).toBe(false);
         expect(omittedEv.counterplayBreak).toBeUndefined();
+      }
+    });
+  });
+
+  describe('Commit #85G: @tide-core R94-1 reducedMotion & R94-2 monotonic warning colors', () => {
+    it('[R94-1] locks warning border, corridor color, bannerSlideOffsetY, and chevronPhase under reducedMotion in update() & syncAccessibility()', () => {
+      const pending = [makeIronspinePendingSpawn(1000, 270)];
+      const periodMs = 1000 / WARNING_PULSE_HZ;
+      const sampleTimesMs = [0, periodMs * 0.25, periodMs * 0.5, periodMs * 0.75, 910];
+
+      // 1. update() via accessibility.reducedMotion=true locks steady outputs even with Flash=100%
+      const ctrlA11y = new BossPresentationController();
+      for (let i = 0; i < sampleTimesMs.length; i += 1) {
+        const snap = ctrlA11y.update(
+          makeInput({
+            tideTick: 880 + i,
+            pendingSpawns: pending,
+            visualTimeMs: sampleTimesMs[i],
+          }),
+          BOSS_FIXED_DT_MS,
+          { flashEnabled: true, flashIntensity: 1, reducedMotion: true },
+        );
+        expect(snap.warning.warningActive).toBe(true);
+        expect(snap.warning.edgeIsSteady).toBe(true);
+        expect(snap.warning.edgeColor).toBe(WARNING_EDGE_STEADY_COLOR);
+        expect(snap.warning.edgePulseAlpha).toBe(WARNING_STEADY_ALPHA);
+        expect(snap.warning.corridorColor).toBe(WARNING_CORRIDOR_STEADY_COLOR);
+        expect(snap.warning.bannerSlideOffsetY).toBe(0);
+        expect(snap.warning.chevronPhase).toBe(0);
+        // Non-motion opacity fade still progresses smoothly from frame 0 -> full readability
+        expect(snap.warning.bannerAlpha).toBeGreaterThan(0);
+      }
+
+      // Verify frame-0 bannerAlpha still fades in smoothly (smaller on frame 0 than after 120ms) while slide stays 0
+      const ctrlFade = new BossPresentationController();
+      const frame0 = ctrlFade.update(
+        makeInput({ tideTick: 880, pendingSpawns: pending, visualTimeMs: 0 }),
+        BOSS_FIXED_DT_MS,
+        { flashEnabled: true, flashIntensity: 1, reducedMotion: true },
+      );
+      expect(frame0.warning.bannerSlideOffsetY).toBe(0);
+      expect(frame0.warning.bannerAlpha).toBeGreaterThan(0);
+      expect(frame0.warning.bannerAlpha).toBeLessThan(1);
+      const frameSteady = ctrlFade.update(
+        makeInput({ tideTick: 888, pendingSpawns: pending, visualTimeMs: 140 }),
+        WARNING_BANNER_FADE_IN_MS,
+        { flashEnabled: true, flashIntensity: 1, reducedMotion: true },
+      );
+      expect(frameSteady.warning.bannerSlideOffsetY).toBe(0);
+      expect(frameSteady.warning.bannerAlpha).toBeCloseTo(1, 6);
+
+      // 2. update() via input.reducedMotion=true fallback + cached lastReducedMotion preserved in legacy syncAccessibility()
+      const ctrlInput = new BossPresentationController();
+      const fromInput = ctrlInput.update(
+        makeInput({
+          tideTick: 880,
+          pendingSpawns: pending,
+          visualTimeMs: periodMs * 0.25,
+          reducedMotion: true,
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(fromInput.warning.edgeIsSteady).toBe(true);
+      expect(fromInput.warning.edgeColor).toBe(WARNING_EDGE_STEADY_COLOR);
+      expect(fromInput.warning.edgePulseAlpha).toBe(WARNING_STEADY_ALPHA);
+      expect(fromInput.warning.corridorColor).toBe(WARNING_CORRIDOR_STEADY_COLOR);
+      expect(fromInput.warning.bannerSlideOffsetY).toBe(0);
+      expect(fromInput.warning.chevronPhase).toBe(0);
+
+      // Legacy syncAccessibility without reducedMotion keeps cached reducedMotion=true
+      const legacySynced = ctrlInput.syncAccessibility({ flashEnabled: true, flashIntensity: 0.75 });
+      expect(legacySynced.warning.edgeIsSteady).toBe(true);
+      expect(legacySynced.warning.edgeColor).toBe(WARNING_EDGE_STEADY_COLOR);
+      expect(legacySynced.warning.edgePulseAlpha).toBe(WARNING_STEADY_ALPHA);
+      expect(legacySynced.warning.corridorColor).toBe(WARNING_CORRIDOR_STEADY_COLOR);
+      expect(legacySynced.warning.bannerSlideOffsetY).toBe(0);
+      expect(legacySynced.warning.chevronPhase).toBe(0);
+
+      // 3. Mid-warning syncAccessibility({ reducedMotion: true }) immediately snaps pulsing border, slide, and chevrons
+      const ctrlSync = new BossPresentationController();
+      const activeMotion = ctrlSync.update(
+        makeInput({
+          tideTick: 880,
+          pendingSpawns: pending,
+          visualTimeMs: 250,
+        }),
+        BOSS_FIXED_DT_MS,
+        { flashEnabled: true, flashIntensity: 1, reducedMotion: false },
+      );
+      expect(activeMotion.warning.edgeIsSteady).toBe(false);
+      expect(activeMotion.warning.bannerSlideOffsetY).toBeLessThan(0);
+      expect(activeMotion.warning.chevronPhase).toBeGreaterThan(0);
+
+      const snapped = ctrlSync.syncAccessibility({
+        flashEnabled: true,
+        flashIntensity: 1,
+        reducedMotion: true,
+      });
+      expect(snapped.warning.edgeIsSteady).toBe(true);
+      expect(snapped.warning.edgeColor).toBe(WARNING_EDGE_STEADY_COLOR);
+      expect(snapped.warning.edgePulseAlpha).toBe(WARNING_STEADY_ALPHA);
+      expect(snapped.warning.corridorColor).toBe(WARNING_CORRIDOR_STEADY_COLOR);
+      expect(snapped.warning.bannerSlideOffsetY).toBe(0);
+      expect(snapped.warning.chevronPhase).toBe(0);
+
+      // Toggling reducedMotion back to false via syncAccessibility immediately restores Flash-ON pulse
+      const restored = ctrlSync.syncAccessibility({
+        flashEnabled: true,
+        flashIntensity: 1,
+        reducedMotion: false,
+      });
+      expect(restored.warning.edgeIsSteady).toBe(false);
+      expect(restored.warning.edgeColor).toBe(WARNING_EDGE_FLASH_COLOR);
+      expect(restored.warning.corridorColor).toBe(WARNING_CORRIDOR_FLASH_COLOR);
+
+      // 4. Walk-in taper under reducedMotion scales steady alpha cleanly with zero pulse
+      const walkInBoss = makeIronspineBoss({ y: 130, entranceComplete: false });
+      const ctrlWalk = new BossPresentationController();
+      const wPeak = ctrlWalk.update(
+        makeInput({ tideTick: 1000, pendingSpawns: [], activeBoss: walkInBoss, visualTimeMs: periodMs * 0.25 }),
+        BOSS_FIXED_DT_MS,
+        { flashEnabled: true, flashIntensity: 1, reducedMotion: true },
+      );
+      const wTrough = ctrlWalk.update(
+        makeInput({ tideTick: 1000, pendingSpawns: [], activeBoss: walkInBoss, visualTimeMs: periodMs * 0.75 }),
+        BOSS_FIXED_DT_MS,
+        { flashEnabled: true, flashIntensity: 1, reducedMotion: true },
+      );
+      expect(wPeak.warning.edgeIsSteady).toBe(true);
+      expect(wTrough.warning.edgeIsSteady).toBe(true);
+      expect(wPeak.warning.edgePulseAlpha).toBe(wTrough.warning.edgePulseAlpha);
+      expect(wPeak.warning.edgePulseAlpha).toBeLessThan(WARNING_STEADY_ALPHA);
+      expect(wPeak.warning.edgePulseAlpha).toBeGreaterThan(0);
+
+      // 5. reset() clears cached lastReducedMotion back to false
+      ctrlInput.reset();
+      const afterReset = ctrlInput.update(
+        makeInput({ tideTick: 880, pendingSpawns: pending, visualTimeMs: 250 }),
+        BOSS_FIXED_DT_MS,
+        { flashEnabled: true, flashIntensity: 1 },
+      );
+      expect(afterReset.warning.edgeIsSteady).toBe(false);
+      expect(afterReset.warning.chevronPhase).toBeGreaterThan(0);
+    });
+
+    it('[R94-2] guarantees zero 1%-step raw or blended luminance inversions across 0%..100% for corridorColor and edgeColor', () => {
+      const pending = [makeIronspinePendingSpawn(1000, 270)];
+      const ctrl = new BossPresentationController();
+      const input = makeInput({ tideTick: 940, pendingSpawns: pending, visualTimeMs: 151.5 });
+
+      const blend8 = (fg: number, alpha: number, bg: number): number => {
+        const r = Math.round(((fg >>> 16) & 0xff) * alpha + ((bg >>> 16) & 0xff) * (1 - alpha));
+        const g = Math.round(((fg >>> 8) & 0xff) * alpha + ((bg >>> 8) & 0xff) * (1 - alpha));
+        const b = Math.round((fg & 0xff) * alpha + (bg & 0xff) * (1 - alpha));
+        return ((r << 16) | (g << 8) | b) >>> 0;
+      };
+      const blendFloatLum = (fg: number, alpha: number, bg: number): number => {
+        const toL = (ch: number) => {
+          const s = ch / 255;
+          return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        };
+        const r = ((fg >>> 16) & 0xff) * alpha + ((bg >>> 16) & 0xff) * (1 - alpha);
+        const g = ((fg >>> 8) & 0xff) * alpha + ((bg >>> 8) & 0xff) * (1 - alpha);
+        const b = (fg & 0xff) * alpha + (bg & 0xff) * (1 - alpha);
+        return 0.2126 * toL(r) + 0.7152 * toL(g) + 0.0722 * toL(b);
+      };
+
+      let prevCorrColor = WARNING_CORRIDOR_STEADY_COLOR;
+      let prevEdgeColor = WARNING_EDGE_STEADY_COLOR;
+      for (let pct = 0; pct <= 100; pct += 1) {
+        const fi = pct / 100;
+        const snap = ctrl.update(input, BOSS_FIXED_DT_MS, {
+          flashEnabled: pct > 0,
+          flashIntensity: fi,
+        });
+        const corrColor = snap.warning.corridorColor;
+        const edgeColor = snap.warning.edgeColor;
+
+        if (pct === 0) {
+          expect(corrColor).toBe(WARNING_CORRIDOR_STEADY_COLOR);
+          expect(edgeColor).toBe(WARNING_EDGE_STEADY_COLOR);
+        } else {
+          if (pct === 100) {
+            expect(corrColor).toBe(WARNING_CORRIDOR_FLASH_COLOR);
+            expect(edgeColor).toBe(WARNING_EDGE_FLASH_COLOR);
+          }
+          // corridorColor (0xd97706 -> 0xf97316): strictly non-decreasing raw & blended luminance (all 100 steps incl. 99%->100%)
+          const dCorrRaw = relativeLuminance(corrColor) - relativeLuminance(prevCorrColor);
+          expect(dCorrRaw, `corridorColor raw ΔL at ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(-1e-9);
+          expect(Math.abs(dCorrRaw), `corridorColor step smoothness at ${pct}%`).toBeLessThanOrEqual(0.01);
+
+          // edgeColor (0xd97706 -> 0xef4444): strictly non-increasing raw & blended luminance
+          const dEdgeRaw = relativeLuminance(edgeColor) - relativeLuminance(prevEdgeColor);
+          expect(dEdgeRaw, `edgeColor raw ΔL at ${pct - 1}%->${pct}%`).toBeLessThanOrEqual(1e-9);
+          expect(Math.abs(dEdgeRaw), `edgeColor step smoothness at ${pct}%`).toBeLessThanOrEqual(0.01);
+
+          for (const bg of [BOSS_ASPHALT_HEX, BOSS_BAR_TROUGH_HEX]) {
+            for (const alpha of [0.55, 0.72, 0.96, 1.0]) {
+              expect(
+                relativeLuminance(blend8(corrColor, alpha, bg)),
+                `corridorColor 8-bit blended L at ${pct}% (bg=0x${bg.toString(16)}, a=${alpha})`,
+              ).toBeGreaterThanOrEqual(relativeLuminance(blend8(prevCorrColor, alpha, bg)) - 1e-9);
+              expect(
+                blendFloatLum(corrColor, alpha, bg),
+                `corridorColor float blended L at ${pct}% (bg=0x${bg.toString(16)}, a=${alpha})`,
+              ).toBeGreaterThanOrEqual(blendFloatLum(prevCorrColor, alpha, bg) - 1e-9);
+              expect(
+                relativeLuminance(blend8(edgeColor, alpha, bg)),
+                `edgeColor 8-bit blended L at ${pct}% (bg=0x${bg.toString(16)}, a=${alpha})`,
+              ).toBeLessThanOrEqual(relativeLuminance(blend8(prevEdgeColor, alpha, bg)) + 1e-9);
+              expect(
+                blendFloatLum(edgeColor, alpha, bg),
+                `edgeColor float blended L at ${pct}% (bg=0x${bg.toString(16)}, a=${alpha})`,
+              ).toBeLessThanOrEqual(blendFloatLum(prevEdgeColor, alpha, bg) + 1e-9);
+            }
+            // Corridor translucent carpet (alpha = 0.14 * 0.9 = 0.126): float blended strictly non-decreasing
+            expect(
+              blendFloatLum(corrColor, 0.126, bg),
+              `corridorColor carpet float L at ${pct}%`,
+            ).toBeGreaterThanOrEqual(blendFloatLum(prevCorrColor, 0.126, bg) - 1e-9);
+          }
+        }
+        expect(wcagContrastRatio(corrColor, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+        expect(wcagContrastRatio(edgeColor, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+        prevCorrColor = corrColor;
+        prevEdgeColor = edgeColor;
       }
     });
   });

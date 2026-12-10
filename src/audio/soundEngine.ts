@@ -342,6 +342,7 @@ export const SLAG_CONTAGION_THROTTLE_MS = 85;
 export const BOSS_INTERRUPT_STAGGER_THROTTLE_MS = 200;
 export const BOSS_TETHER_BREAK_THROTTLE_MS = 150;
 export const COOLANT_BACKWASH_SNAP_THROTTLE_MS = 220;
+export const BOSS_HEAT_FLARE_DEFLECT_THROTTLE_MS = 200;
 const THROTTLE_TIER_PITCH_HZ: readonly [number, number, number, number] = [380, 510, 660, 840];
 
 interface AudioContextConstructorLike {
@@ -1524,7 +1525,7 @@ export class ProceduralSoundEngine {
       this.playBossTetherBreak();
     }
     if (hasCounterplayHeatFlareVent) {
-      this.playHeatVent(true);
+      this.playBossHeatFlareDeflect();
     }
     if (hasQuenchCone) {
       this.playQuenchCone(maxQuenchVentedHeat);
@@ -3028,6 +3029,15 @@ export class ProceduralSoundEngine {
       value <= 0
     ) {
       return this.playBossTetherBreak();
+    }
+    if (
+      abilityKind === 'heat_flare' &&
+      phase !== 'telegraph' &&
+      counterplayBreak === true &&
+      (value === undefined ||
+        (typeof value === 'number' && Number.isFinite(value) && value === 0))
+    ) {
+      return this.playBossHeatFlareDeflect();
     }
 
     const abilityCooldown = BOSS_ABILITY_COOLDOWN_MS[abilityKind];
@@ -5597,6 +5607,48 @@ export class ProceduralSoundEngine {
     );
 
     return this.renderVoice(this.tonesViews[4], this.noisesViews[2], slot);
+  }
+
+  playBossHeatFlareDeflect(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'boss:heat_flare_deflect',
+      BOSS_HEAT_FLARE_DEFLECT_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+
+    // Crisp pressurized coolant relief-valve snap at t=0 (triangle bandpass 2520 -> 1520 Hz, 56ms)
+    this.setScratchTone(0, 'triangle', 2520 * pitch, 1520 * pitch, 0.056, 0.001, 0.145, 0);
+    this.setScratchToneFilter(0, 'bandpass', 2950 * pitch, 1650 * pitch, 3.8);
+    // Ascending harmonic confirmation chime root (+18ms sine D5 -> A5, 160ms)
+    this.setScratchTone(1, 'sine', 587 * pitch, 880 * pitch, 0.16, 0.002, 0.135, 0.018);
+    // Bright crystalline overtone chime fifth (+58ms sine bandpass A5 -> D6, 175ms)
+    this.setScratchTone(2, 'sine', 880 * pitch, 1175 * pitch, 0.175, 0.002, 0.115, 0.058);
+    this.setScratchToneFilter(2, 'bandpass', 1240 * pitch, 1760 * pitch, 3.6);
+    // Pressurized coolant steam-vent sweep at t=0 (white bandpass 4200 -> 1550 Hz, Q = 2.4, 155ms)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.155,
+      0.003,
+      0.15,
+      'bandpass',
+      4200 * pitch,
+      1550 * pitch,
+      2.4,
+      0,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
   }
 
   dispose(): void {

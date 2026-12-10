@@ -13491,10 +13491,15 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99BakRaw);
     }
 
-    // 2c. Guard: mismatched future.bak OR SecurityError reading future.bak keeps future .bak protected,
+    // 2c. Guard: mismatched/divergent future.bak OR SecurityError reading future.bak keeps future .bak protected,
     //     and normal v2 .bak triggers 0 reads of META_SAVE_FUTURE_BACKUP_KEY
     {
-      const otherV99Payload = { ...v99Payload, ash: 1234, totalAshEarned: 1234 };
+      const otherV99Payload = {
+        ...v99Payload,
+        ash: 1234,
+        totalAshEarned: 1234,
+        futureRelics: ['other-v99-relic'],
+      };
       const otherV99Raw = JSON.stringify({
         v: 99,
         checksum: computeMetaChecksum(otherV99Payload),
@@ -19783,6 +19788,486 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       expect(v2PrimaryBacking.getItem(META_SAVE_KEY)).toBe(v2Res.encoded);
       expect(v2PrimaryBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v3EnvA);
       expect(v2PrimaryBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3EnvB);
+    }
+  });
+
+  it('[Wave-31C] unifies isFutureBackupAlreadyArchivedOrSuperseded across future-primary mirror & v2 retryBackupMirror and fails closed on throwing future.bak reads', () => {
+    const v2PrimaryStr = JSON.stringify(
+      createMetaSaveEnvelope(migrateAndSanitizeMetaSave({ ash: 220, totalAshEarned: 220 })),
+    );
+    const makeEnv = (version: number, payload: Record<string, unknown>): string =>
+      JSON.stringify({
+        v: version,
+        checksum: computeMetaChecksum(payload),
+        payload,
+      });
+
+    const v3Base = {
+      ...migrateAndSanitizeMetaSave({
+        ash: 120,
+        totalAshEarned: 240,
+        stats: { runsCompleted: 3, victories: 1, bestTide: 8, totalKills: 180 },
+      }),
+      schemaVersion: 3,
+    };
+    const v3Old = makeEnv(3, {
+      ...v3Base,
+      v3Relics: ['ember-shard'],
+    });
+    const v3Richer = makeEnv(3, {
+      ...v3Base,
+      ash: 1500,
+      totalAshEarned: 3200,
+      stats: { runsCompleted: 12, victories: 5, bestTide: 19, totalKills: 2600 },
+      v3Relics: ['ember-shard', 'crown-prism'],
+    });
+    const v3Divergent = makeEnv(3, {
+      ...v3Base,
+      ash: 1600,
+      totalAshEarned: 3400,
+      stats: { runsCompleted: 13, victories: 6, bestTide: 20, totalKills: 2900 },
+      v3Relics: ['divergent-relic'],
+    });
+    const v3EnvA = makeEnv(3, {
+      ...v3Base,
+      ash: 300,
+      totalAshEarned: 600,
+      v3Relics: ['branch-a'],
+    });
+    const v3EnvB = makeEnv(3, {
+      ...v3Base,
+      ash: 750,
+      totalAshEarned: 1100,
+      stats: { runsCompleted: 7, victories: 2, bestTide: 14, totalKills: 900 },
+      v3Relics: ['branch-b'],
+    });
+    const v3EnvC = makeEnv(3, {
+      ...v3Base,
+      ash: 980,
+      totalAshEarned: 1900,
+      stats: { runsCompleted: 9, victories: 3, bestTide: 16, totalKills: 1400 },
+      v3Relics: ['branch-c'],
+    });
+    const v4Env = makeEnv(4, {
+      ...v3Base,
+      schemaVersion: 4,
+      ash: 4200,
+      totalAshEarned: 8400,
+      stats: { runsCompleted: 24, victories: 11, bestTide: 20, totalKills: 7200 },
+      v4Relics: ['v4-apex'],
+    });
+    const v3RawObjA = JSON.stringify({
+      ...v3Base,
+      ash: 120,
+      totalAshEarned: 240,
+      v3Relics: ['raw-a'],
+    });
+    const v3RawObjB = JSON.stringify({
+      ...v3Base,
+      ash: 1500,
+      totalAshEarned: 3200,
+      stats: { runsCompleted: 12, victories: 5, bestTide: 19, totalKills: 2600 },
+      v3Relics: ['raw-a', 'raw-b'],
+    });
+
+    // (a) Future primary v3EnvB + divergent .bak v3EnvA + strictly higher v4Env future.bak ->
+    //     mirrors v3EnvB to .bak without future_archive_conflict while keeping v4Env intact;
+    //     contrast with divergent v3EnvC future.bak -> fails closed with 0 writes.
+    {
+      expect(canRetryMirrorOverFutureBackup(v3EnvB, v3EnvA, v4Env)).toBe(true);
+      expect(canRetryMirrorOverFutureBackup(v3EnvB, v3EnvA, v3EnvC)).toBe(false);
+
+      // loadMetaSaveWithRaw with v4Env in future.bak
+      const loadBacking = createMemoryStorage({
+        [META_SAVE_KEY]: v3EnvB,
+        [META_SAVE_BACKUP_KEY]: v3EnvA,
+        [META_SAVE_FUTURE_BACKUP_KEY]: v4Env,
+      });
+      let loadBakWrites = 0;
+      let loadFutureWrites = 0;
+      const loaded = loadMetaSaveWithRaw({
+        getItem: (k) => loadBacking.getItem(k),
+        setItem: (k, v) => {
+          if (k === META_SAVE_BACKUP_KEY) {
+            loadBakWrites += 1;
+          } else if (k === META_SAVE_FUTURE_BACKUP_KEY) {
+            loadFutureWrites += 1;
+          }
+          loadBacking.setItem(k, v);
+        },
+        removeItem: (k) => loadBacking.removeItem(k),
+      });
+      expect(loaded.loadResult.status).toBe('ok');
+      expect(loaded.loadResult.sourceVersion).toBe(3);
+      expect(loaded.loadResult.persistResult).toBeUndefined();
+      expect(loaded.backupRaw).toBe(v3EnvB);
+      expect(loadBakWrites).toBe(1);
+      expect(loadFutureWrites).toBe(0);
+      expect(loadBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v3EnvB);
+      expect(loadBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v4Env);
+
+      // MetaProgressionStore.retryBackupMirror unblocks when future.bak upgrades to v4Env
+      const retryBacking = createMemoryStorage({
+        [META_SAVE_KEY]: v3EnvB,
+        [META_SAVE_BACKUP_KEY]: v3EnvA,
+      });
+      let retryBakWrites = 0;
+      let retryFutureWrites = 0;
+      const retryStore = new MetaProgressionStore({
+        getItem: (k) => retryBacking.getItem(k),
+        setItem: (k, v) => {
+          if (k === META_SAVE_BACKUP_KEY) {
+            retryBakWrites += 1;
+          } else if (k === META_SAVE_FUTURE_BACKUP_KEY) {
+            retryFutureWrites += 1;
+          }
+          retryBacking.setItem(k, v);
+        },
+        removeItem: (k) => retryBacking.removeItem(k),
+      });
+      expect(retryStore.getLastSaveResult()).toEqual({
+        ok: false,
+        error: 'future_archive_conflict',
+        primarySaved: true,
+        backupSaved: false,
+      });
+      retryBacking.setItem(META_SAVE_FUTURE_BACKUP_KEY, v4Env);
+      retryBakWrites = 0;
+      retryFutureWrites = 0;
+      expect(retryStore.retryBackupMirror()).toBe(true);
+      expect(retryBakWrites).toBe(1);
+      expect(retryFutureWrites).toBe(0);
+      expect(retryStore.getLastSaveResult()).toEqual({ ok: true });
+      expect(retryBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v3EnvB);
+      expect(retryBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v4Env);
+
+      // Contrast: divergent v3EnvC in future.bak still fails closed with 0 writes
+      const conflictBacking = createMemoryStorage({
+        [META_SAVE_KEY]: v3EnvB,
+        [META_SAVE_BACKUP_KEY]: v3EnvA,
+        [META_SAVE_FUTURE_BACKUP_KEY]: v3EnvC,
+      });
+      let conflictWrites = 0;
+      const conflictStorage: StorageLike = {
+        getItem: (k) => conflictBacking.getItem(k),
+        setItem: (k, v) => {
+          conflictWrites += 1;
+          conflictBacking.setItem(k, v);
+        },
+        removeItem: (k) => conflictBacking.removeItem(k),
+      };
+      const conflictLoaded = loadMetaSaveWithRaw(conflictStorage);
+      expect(conflictLoaded.loadResult.persistResult).toEqual({
+        ok: false,
+        error: 'future_archive_conflict',
+        primarySaved: true,
+        backupSaved: false,
+      });
+      expect(conflictWrites).toBe(0);
+      expect(conflictBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v3EnvA);
+      expect(conflictBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3EnvC);
+
+      const conflictStore = new MetaProgressionStore(conflictStorage);
+      expect(conflictStore.retryBackupMirror()).toBe(false);
+      expect(conflictWrites).toBe(0);
+      expect(conflictBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v3EnvA);
+      expect(conflictBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3EnvC);
+      expect(conflictStore.getLastSaveResult()).toEqual({
+        ok: false,
+        error: 'future_archive_conflict',
+        primarySaved: true,
+        backupSaved: false,
+      });
+    }
+
+    // (b) MetaProgressionStore.retryBackupMirror with valid v2 primary, .bak = v3Old,
+    //     future.bak = v3Richer (subsuming v3Old, NOT pendingFutureArchiveRaw) heals .bak to v2
+    //     with 0 future.bak writes; contrast with divergent v3Divergent -> stays protected (0 writes).
+    {
+      const backing = createMemoryStorage();
+      let blockBak = true;
+      let bakWrites = 0;
+      let futureWrites = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+          }
+          if (!blockBak) {
+            if (k === META_SAVE_BACKUP_KEY) {
+              bakWrites += 1;
+            } else if (k === META_SAVE_FUTURE_BACKUP_KEY) {
+              futureWrites += 1;
+            }
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      store.settleRun({ outcome: 'defeat', finalTide: 3, kills: 15 });
+      const v2PrimaryAfterSettle = backing.getItem(META_SAVE_KEY);
+      expect(v2PrimaryAfterSettle).not.toBeNull();
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+
+      blockBak = false;
+      backing.setItem(META_SAVE_BACKUP_KEY, v3Old);
+      backing.setItem(META_SAVE_FUTURE_BACKUP_KEY, v3Richer);
+      bakWrites = 0;
+      futureWrites = 0;
+
+      expect(store.retryBackupMirror()).toBe(true);
+      expect(futureWrites).toBe(0);
+      expect(bakWrites).toBe(1);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v2PrimaryAfterSettle);
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3Richer);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+
+      // Contrast: divergent v3Divergent in future.bak keeps v3Old .bak strictly protected (0 writes)
+      const divBacking = createMemoryStorage();
+      let divBlockBak = true;
+      let divWrites = 0;
+      const divStore = new MetaProgressionStore({
+        getItem: (k) => divBacking.getItem(k),
+        setItem: (k, v) => {
+          if (divBlockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+          }
+          if (!divBlockBak) {
+            divWrites += 1;
+          }
+          divBacking.setItem(k, v);
+        },
+        removeItem: (k) => divBacking.removeItem(k),
+      });
+
+      divStore.settleRun({ outcome: 'defeat', finalTide: 3, kills: 15 });
+      divBlockBak = false;
+      divBacking.setItem(META_SAVE_BACKUP_KEY, v3Old);
+      divBacking.setItem(META_SAVE_FUTURE_BACKUP_KEY, v3Divergent);
+      divWrites = 0;
+
+      expect(divStore.retryBackupMirror()).toBe(false);
+      expect(divWrites).toBe(0);
+      expect(divBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v3Old);
+      expect(divBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3Divergent);
+      expect(divStore.getLastSaveResult().ok).toBe(false);
+    }
+
+    // (c) isFutureBackupAlreadyArchivedOrSuperseded matrix + zero-parse fast paths
+    {
+      expect(isFutureBackupAlreadyArchivedOrSuperseded(v3Old, v3Richer)).toBe(true);
+      expect(isFutureBackupAlreadyArchivedOrSuperseded(v3Richer, v3Old)).toBe(false);
+      expect(isFutureBackupAlreadyArchivedOrSuperseded(v3EnvA, v3EnvB)).toBe(false);
+      expect(isFutureBackupAlreadyArchivedOrSuperseded(v3RawObjA, v3RawObjB)).toBe(false);
+      expect(isFutureBackupAlreadyArchivedOrSuperseded(v3EnvA, v4Env)).toBe(true);
+
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      try {
+        expect(isFutureBackupAlreadyArchivedOrSuperseded(v3EnvA, v3EnvA)).toBe(true);
+        expect(isFutureBackupAlreadyArchivedOrSuperseded(v3EnvA, null)).toBe(false);
+        expect(parseSpy).not.toHaveBeenCalled();
+      } finally {
+        parseSpy.mockRestore();
+      }
+    }
+
+    // (d) Throwing META_SAVE_FUTURE_BACKUP_KEY read (SecurityError) fails closed with 0 writes
+    //     across loadMetaSaveWithRaw, saveMetaSaveWithRaw, and retryBackupMirror (never throws)
+    {
+      for (const pair of [
+        { label: 'v3EnvB primary + v3EnvA bak', primary: v3EnvB, bak: v3EnvA },
+        { label: 'v2 primary + v3EnvA bak', primary: v2PrimaryStr, bak: v3EnvA },
+      ]) {
+        // loadMetaSaveWithRaw
+        {
+          const backing = createMemoryStorage({
+            [META_SAVE_KEY]: pair.primary,
+            [META_SAVE_BACKUP_KEY]: pair.bak,
+            [META_SAVE_FUTURE_BACKUP_KEY]: v4Env,
+          });
+          let writes = 0;
+          let removes = 0;
+          const throwingStorage: StorageLike = {
+            getItem: (k) => {
+              if (k === META_SAVE_FUTURE_BACKUP_KEY) {
+                throw new DOMException('Future archive access denied', 'SecurityError');
+              }
+              return backing.getItem(k);
+            },
+            setItem: (k, v) => {
+              writes += 1;
+              backing.setItem(k, v);
+            },
+            removeItem: (k) => {
+              removes += 1;
+              backing.removeItem(k);
+            },
+          };
+          const loaded = loadMetaSaveWithRaw(throwingStorage);
+          expect(loaded.loadResult.status, pair.label).toBe('ok');
+          expect(loaded.loadResult.readError, pair.label).toContain('SecurityError');
+          expect(writes, pair.label).toBe(0);
+          expect(removes, pair.label).toBe(0);
+          expect(backing.getItem(META_SAVE_BACKUP_KEY), pair.label).toBe(pair.bak);
+          expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY), pair.label).toBe(v4Env);
+        }
+
+        // saveMetaSaveWithRaw
+        {
+          const backing = createMemoryStorage({
+            [META_SAVE_KEY]: pair.primary,
+            [META_SAVE_BACKUP_KEY]: pair.bak,
+            [META_SAVE_FUTURE_BACKUP_KEY]: v4Env,
+          });
+          let writes = 0;
+          let removes = 0;
+          const throwingStorage: StorageLike = {
+            getItem: (k) => {
+              if (k === META_SAVE_FUTURE_BACKUP_KEY) {
+                throw new DOMException('Future archive access denied', 'SecurityError');
+              }
+              return backing.getItem(k);
+            },
+            setItem: (k, v) => {
+              writes += 1;
+              backing.setItem(k, v);
+            },
+            removeItem: (k) => {
+              removes += 1;
+              backing.removeItem(k);
+            },
+          };
+          const saved = saveMetaSaveWithRaw(
+            throwingStorage,
+            migrateAndSanitizeMetaSave({ ash: 640, totalAshEarned: 640 }),
+          );
+          expect(saved.result.ok, pair.label).toBe(false);
+          expect(saved.result.primarySaved, pair.label).toBe(false);
+          expect(saved.result.backupSaved, pair.label).toBe(false);
+          expect(saved.result.error, pair.label).toContain('SecurityError');
+          expect(writes, pair.label).toBe(0);
+          expect(removes, pair.label).toBe(0);
+          expect(backing.getItem(META_SAVE_KEY), pair.label).toBe(pair.primary);
+          expect(backing.getItem(META_SAVE_BACKUP_KEY), pair.label).toBe(pair.bak);
+          expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY), pair.label).toBe(v4Env);
+        }
+      }
+
+      // retryBackupMirror under v3EnvB primary + v3EnvA .bak when future.bak read throws SecurityError
+      {
+        const backing = createMemoryStorage({
+          [META_SAVE_KEY]: v3EnvB,
+          [META_SAVE_BACKUP_KEY]: v3EnvA,
+        });
+        let throwFutureRead = false;
+        let writes = 0;
+        const store = new MetaProgressionStore({
+          getItem: (k) => {
+            if (throwFutureRead && k === META_SAVE_FUTURE_BACKUP_KEY) {
+              throw new DOMException('Future archive access denied', 'SecurityError');
+            }
+            return backing.getItem(k);
+          },
+          setItem: (k, v) => {
+            writes += 1;
+            backing.setItem(k, v);
+          },
+          removeItem: (k) => backing.removeItem(k),
+        });
+        expect(store.getLastSaveResult().error).toBe('future_archive_conflict');
+        backing.setItem(META_SAVE_FUTURE_BACKUP_KEY, v4Env);
+        throwFutureRead = true;
+        writes = 0;
+
+        expect(store.retryBackupMirror()).toBe(false);
+        expect(writes).toBe(0);
+        expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v3EnvA);
+        expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v4Env);
+        expect(store.getLastSaveResult().ok).toBe(false);
+      }
+
+      // retryBackupMirror under v2 primary + v3EnvA .bak (boot pendingFutureArchiveRaw path) when future.bak read throws SecurityError
+      {
+        const backing = createMemoryStorage({
+          [META_SAVE_KEY]: v2PrimaryStr,
+          [META_SAVE_BACKUP_KEY]: v3EnvA,
+        });
+        let blockFutureArchiveWrite = true;
+        let throwFutureRead = false;
+        let writesAfterBoot = 0;
+        const store = new MetaProgressionStore({
+          getItem: (k) => {
+            if (throwFutureRead && k === META_SAVE_FUTURE_BACKUP_KEY) {
+              throw new DOMException('Future archive access denied', 'SecurityError');
+            }
+            return backing.getItem(k);
+          },
+          setItem: (k, v) => {
+            if (blockFutureArchiveWrite && k === META_SAVE_FUTURE_BACKUP_KEY) {
+              throw new DOMException('Archive quota exceeded', 'QuotaExceededError');
+            }
+            if (!blockFutureArchiveWrite) {
+              writesAfterBoot += 1;
+            }
+            backing.setItem(k, v);
+          },
+          removeItem: (k) => backing.removeItem(k),
+        });
+        expect(store.getLastSaveResult().ok).toBe(false);
+        blockFutureArchiveWrite = false;
+        backing.setItem(META_SAVE_FUTURE_BACKUP_KEY, v4Env);
+        throwFutureRead = true;
+        writesAfterBoot = 0;
+
+        expect(store.retryBackupMirror()).toBe(false);
+        expect(writesAfterBoot).toBe(0);
+        expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v3EnvA);
+        expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v4Env);
+        expect(store.getLastSaveResult().ok).toBe(false);
+        expect(store.getLastSaveResult().error).toContain('SecurityError');
+      }
+
+      // retryBackupMirror under v2 primary (settleRun path, pendingFutureArchiveRaw = null) + v3Old .bak + v3Richer future.bak when future.bak read throws SecurityError
+      {
+        const backing = createMemoryStorage();
+        let blockBak = true;
+        let throwFutureRead = false;
+        let writesAfterBlock = 0;
+        const store = new MetaProgressionStore({
+          getItem: (k) => {
+            if (throwFutureRead && k === META_SAVE_FUTURE_BACKUP_KEY) {
+              throw new DOMException('Future archive access denied', 'SecurityError');
+            }
+            return backing.getItem(k);
+          },
+          setItem: (k, v) => {
+            if (blockBak && k === META_SAVE_BACKUP_KEY) {
+              throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+            }
+            if (!blockBak) {
+              writesAfterBlock += 1;
+            }
+            backing.setItem(k, v);
+          },
+          removeItem: (k) => backing.removeItem(k),
+        });
+        store.settleRun({ outcome: 'defeat', finalTide: 3, kills: 15 });
+        blockBak = false;
+        backing.setItem(META_SAVE_BACKUP_KEY, v3Old);
+        backing.setItem(META_SAVE_FUTURE_BACKUP_KEY, v3Richer);
+        throwFutureRead = true;
+        writesAfterBlock = 0;
+
+        expect(store.retryBackupMirror()).toBe(false);
+        expect(writesAfterBlock).toBe(0);
+        expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v3Old);
+        expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3Richer);
+        expect(store.getLastSaveResult().ok).toBe(false);
+      }
     }
   });
 });

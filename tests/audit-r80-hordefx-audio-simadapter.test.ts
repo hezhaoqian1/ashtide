@@ -711,10 +711,11 @@ describe('[R86-D3 · P2] Strict heat_flare counterplayBreak value guard (soundEn
     Number.POSITIVE_INFINITY,
   ];
 
-  it('rejects NaN, -Infinity, negative (-5/-12), positive, and +Infinity in soundEngine.consumeSimEvents (routes to playBossAbility, never playHeatVent)', () => {
+  it('rejects NaN, -Infinity, negative (-5/-12), positive, and +Infinity in soundEngine.consumeSimEvents (routes to playBossAbility, never playBossHeatFlareDeflect or playHeatVent)', () => {
     for (const badVal of REJECTED_VALUES) {
       const { ctx, engine } = createAudioHarness(0x86d301);
       try {
+        const deflectSpy = vi.spyOn(engine, 'playBossHeatFlareDeflect');
         const ventSpy = vi.spyOn(engine, 'playHeatVent');
         const bossSpy = vi.spyOn(engine, 'playBossAbility');
         const ev = makeHeatFlareEvent({ counterplayBreak: true, value: badVal });
@@ -727,6 +728,10 @@ describe('[R86-D3 · P2] Strict heat_flare counterplayBreak value guard (soundEn
         ).toHaveBeenCalledTimes(1);
         expect(bossSpy).toHaveBeenCalledWith('heat_flare', 'trigger', badVal);
         expect(
+          deflectSpy,
+          `soundEngine must NOT call playBossHeatFlareDeflect for value=${String(badVal)}`,
+        ).toHaveBeenCalledTimes(0);
+        expect(
           ventSpy,
           `soundEngine must NOT call playHeatVent for value=${String(badVal)}`,
         ).toHaveBeenCalledTimes(0);
@@ -737,7 +742,7 @@ describe('[R86-D3 · P2] Strict heat_flare counterplayBreak value guard (soundEn
     }
   });
 
-  it('accepts ONLY undefined, omitted, 0, and -0 in soundEngine.consumeSimEvents as successful counterplay vent', () => {
+  it('accepts ONLY undefined, omitted, 0, and -0 in soundEngine.consumeSimEvents as successful counterplay deflect', () => {
     const validCases: ReadonlyArray<{ readonly label: string; readonly ev: SoundEngineEvent }> = [
       { label: '0', ev: makeHeatFlareEvent({ counterplayBreak: true, value: 0 }) },
       { label: '-0', ev: makeHeatFlareEvent({ counterplayBreak: true, value: -0 }) },
@@ -748,13 +753,15 @@ describe('[R86-D3 · P2] Strict heat_flare counterplayBreak value guard (soundEn
     for (const tc of validCases) {
       const { ctx, engine } = createAudioHarness(0x86d302);
       try {
+        const deflectSpy = vi.spyOn(engine, 'playBossHeatFlareDeflect');
         const ventSpy = vi.spyOn(engine, 'playHeatVent');
         const bossSpy = vi.spyOn(engine, 'playBossAbility');
 
         engine.consumeSimEvents([tc.ev]);
 
-        expect(ventSpy, `${tc.label} must call playHeatVent(true)`).toHaveBeenCalledTimes(1);
-        expect(ventSpy).toHaveBeenCalledWith(true);
+        expect(deflectSpy, `${tc.label} must call playBossHeatFlareDeflect()`).toHaveBeenCalledTimes(1);
+        expect(deflectSpy).toHaveBeenCalledWith();
+        expect(ventSpy, `${tc.label} must not collide with playHeatVent`).toHaveBeenCalledTimes(0);
         expect(bossSpy, `${tc.label} must suppress playBossAbility`).toHaveBeenCalledTimes(0);
         expect(ctx.oscs[0]?.type).toBe('triangle');
       } finally {

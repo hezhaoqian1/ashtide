@@ -1673,7 +1673,8 @@ export function drawDeliveryProjectile(
         const noseCx = px + dirX * (bodyLen * 0.3) - perpX * halfW;
         const noseCy = py + dirY * (bodyLen * 0.3) - perpY * halfW;
 
-        // Pass 1: Batched 0x0d1015 dark backing underneath molten wake, nosecone & trailing spine (exact +1.2px edge-normal offset)
+        // Pass 1: Batched 0x0d1015 dark backing underneath molten wake, nosecone & trailing spine (+1.2px exact edge-normal offset),
+        // followed by opaque 0x0d1015 outer dart casing strictly before Pass-2 molten wake & alloy body.
         g.fillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA);
         emitOffsetBackingTriangle(g, wakeAx, wakeAy, wakeBx, wakeBy, wakeCx, wakeCy, BACKING_TRIANGLE_PAD_PX);
         emitOffsetBackingTriangle(g, noseAx, noseAy, noseBx, noseBy, noseCx, noseCy, BACKING_TRIANGLE_PAD_PX);
@@ -1685,11 +1686,6 @@ export function drawDeliveryProjectile(
           py + dirY * (bodyLen * 0.75),
           3.0 + GROUND_CUE_BACKING_PAD_PX,
         );
-
-        // Pass 2: Tapered molten wake flare behind tungsten dart
-        g.fillStyle(wakeColor, wakeAlpha);
-        emitTriangle(g, wakeAx, wakeAy, wakeBx, wakeBy, wakeCx, wakeCy);
-        // Heavy armored tungsten dart body + stabilizer fins (dark 0x0d1015 outer casing + lifted alloy >= 3.05:1 over 2x Bulwark)
         g.fillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
         fillRotatedTrapezoid(
           g,
@@ -1704,6 +1700,10 @@ export function drawDeliveryProjectile(
           bodyLen * 0.35 + 1.0,
           halfW * 0.65 + 1.2,
         );
+
+        // Pass 2: Tapered molten wake flare behind tungsten dart -> lifted dart alloy body (>= 3.05:1 over 2x Bulwark) -> recessed accelerator channel -> nosecone & spine
+        g.fillStyle(wakeColor, wakeAlpha);
+        emitTriangle(g, wakeAx, wakeAy, wakeBx, wakeBy, wakeCx, wakeCy);
         g.fillStyle(COLOR_DART_ALLOY, 1);
         fillRotatedTrapezoid(g, px, py, dirX, dirY, perpX, perpY, -bodyLen * 0.55, halfW * 0.85, bodyLen * 0.35, halfW * 0.65);
         // Recessed dark central accelerator channel seating blazing tungsten spine at WCAG >= 7.8:1
@@ -2009,7 +2009,8 @@ export function drawDeliveryProjectile(
         g.fillStyle(COLOR_CHASSIS_DARK, 0.42);
         fillPolyDisk(g, px, py + shadowOffsetY, shellR * 0.78, UNIT_CIRCLE_8);
 
-        // Rear stabilizer fins (+1.2px exact perpendicular 0x0d1015 dark backing clears 11.94:1 fin/dark, 5.67:1 dark/#bc8025, 18.73:1 dark/#FFFDF7 even at min shellR)
+        // Pass 1 (shell): Batched 0x0d1015 @ 1.0 dark outer casing for bomb body & rear stabilizer fins (+1.2px exact perpendicular offset)
+        // Emitting bomb outline before fin backing avoids dark-outline slicing of the bright fin while keeping fin backing immediately before the fin.
         const finBaseDist = shellR * MORTAR_FIN_BASE_RATIO;
         const finTipDist = shellR * MORTAR_FIN_TIP_RATIO;
         const finHalfW = shellR * MORTAR_FIN_HALF_WIDTH_RATIO;
@@ -2020,12 +2021,11 @@ export function drawDeliveryProjectile(
         const finCx = px - dirX * finBaseDist - perpX * finHalfW;
         const finCy = py - dirY * finBaseDist - perpY * finHalfW;
         g.fillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+        fillPolyDisk(g, px, py, shellR + 1.2, UNIT_CIRCLE_12);
         emitOffsetBackingTriangle(g, finAx, finAy, finBx, finBy, finCx, finCy, BACKING_TRIANGLE_PAD_PX);
+        // Pass 2 (shell): Bright stabilizer fin -> lifted 0x687382 bomb body (>= 3.05:1) -> dark recessed nose collar -> glowing warhead cap
         g.fillStyle(COLOR_CHASSIS_TRIM, 1);
         emitTriangle(g, finAx, finAy, finBx, finBy, finCx, finCy);
-        // Heavy mortar bomb casing (0x0d1015 outer outline + lifted 0x687382 shell >= 3.05:1) + dark recessed nose collar
-        g.fillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
-        fillPolyDisk(g, px, py, shellR + 1.2, UNIT_CIRCLE_12);
         g.fillStyle(COLOR_MORTAR_CASING, 1);
         fillPolyDisk(g, px, py, shellR, UNIT_CIRCLE_12);
         const warheadX = px + dirX * (shellR * 0.28);
@@ -2062,7 +2062,8 @@ export function drawDeliveryProjectile(
         const toothOuterR = bladeR + (isHotPhase ? 5.2 : 3.8);
         const toothInnerR = bladeR * 0.64;
 
-        // Pass 1: Batched 0x0d1015 dark backing underneath outer cutting-arc ring & 4 sawblade teeth (+1.2px exact edge-normal offset)
+        // Pass 1: Batched 0x0d1015 dark backing underneath outer cutting-arc ring & 4 sawblade teeth (+1.2px exact edge-normal offset),
+        // followed by opaque 0x0d1015 hub disc outer casing strictly before Pass-2 rim glow & 4 sawblade teeth.
         g.fillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA);
         fillPolyRing(g, px, py, outerRingR, outerRingW + GROUND_CUE_BACKING_PAD_PX, UNIT_CIRCLE_16);
         for (let t = 0; t < 4; t += 1) {
@@ -2080,6 +2081,8 @@ export function drawDeliveryProjectile(
             BACKING_TRIANGLE_PAD_PX,
           );
         }
+        g.fillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+        fillPolyDisk(g, px, py, bladeR * 0.78 + 1.0, UNIT_CIRCLE_8);
 
         // Pass 2: Outer kinetic cutting-arc glow ring + 4 swept industrial sawblade teeth rotating rapidly
         g.fillStyle(rimColor, rimAlpha);
@@ -2100,8 +2103,6 @@ export function drawDeliveryProjectile(
         }
 
         // Octagonal metallic saw disc body + dark recessed thermal groove (WCAG >= 5.0:1) + central dark arbor cutout
-        g.fillStyle(COLOR_CHASSIS_OUTLINE, 1);
-        fillPolyDisk(g, px, py, bladeR * 0.78 + 1.0, UNIT_CIRCLE_8);
         g.fillStyle(hubFill, 1);
         fillPolyDisk(g, px, py, bladeR * 0.78, UNIT_CIRCLE_8);
         g.fillStyle(COLOR_CHASSIS_DARK, 1);
