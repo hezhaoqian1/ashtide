@@ -229,10 +229,13 @@ export function computeHorizonHordeState(
 
   const rawLeft = sanitizeFinite(input.roadLeft, DEFAULT_ROAD_LEFT);
   const rawRight = sanitizeFinite(input.roadRight, DEFAULT_ROAD_RIGHT);
-  const roadLeft = rawRight > rawLeft ? rawLeft : DEFAULT_ROAD_LEFT;
-  const roadRight = rawRight > rawLeft ? rawRight : DEFAULT_ROAD_RIGHT;
+  const roadBoundsValid =
+    Math.abs(rawLeft) <= 1e6 && Math.abs(rawRight) <= 1e6 && rawRight > rawLeft;
+  const roadLeft = roadBoundsValid ? rawLeft : DEFAULT_ROAD_LEFT;
+  const roadRight = roadBoundsValid ? rawRight : DEFAULT_ROAD_RIGHT;
   const roadWidth = Math.max(32, roadRight - roadLeft);
-  const horizonY = sanitizeFinite(input.horizonY, DEFAULT_HORIZON_Y);
+  const rawHorizonY = sanitizeFinite(input.horizonY, DEFAULT_HORIZON_Y);
+  const horizonY = Math.abs(rawHorizonY) <= 1e6 ? rawHorizonY : DEFAULT_HORIZON_Y;
 
   const flashEnabled = Boolean(input.flashEnabled);
   const flashIntensity =
@@ -304,7 +307,8 @@ export function computeHorizonHordeState(
     const maxPuffY = Math.max(minPuffY, dustMaxY - radius);
     const rawY = horizonY + 4 + cycle * Math.max(12, maxPuffY - minPuffY - 6) + rowBias * 5;
 
-    puff.x = minPuffX <= maxPuffX ? clamp(rawX, minPuffX, maxPuffX) : (roadLeft + roadRight) * 0.5;
+    puff.x =
+      minPuffX <= maxPuffX ? clamp(rawX, minPuffX, maxPuffX) : roadLeft * 0.5 + roadRight * 0.5;
     puff.y = clamp(rawY, minPuffY, maxPuffY);
     puff.radius = radius;
     puff.alpha = clamp((0.11 + 0.24 * pressure) * (0.22 + 0.78 * envelope), 0.02, 0.36);
@@ -359,7 +363,7 @@ export function computeHorizonHordeState(
     const x =
       minCrowdX <= maxCrowdX
         ? clamp(roadLeft + crowdMarginX + baseNormX * crowdSpanX + swayOffset, minCrowdX, maxCrowdX)
-        : (roadLeft + roadRight) * 0.5;
+        : roadLeft * 0.5 + roadRight * 0.5;
 
     silhouette.x = x;
     silhouette.y = y;

@@ -543,7 +543,11 @@ describe('R6 Strict Quality Audit Reproduction Suite', () => {
     );
     expect(hit2Peak).toBeGreaterThan(0.05);
     expect(hit2Peak).toBeLessThanOrEqual(0.16);
-    expect(s.worldGfx.lines.some((l) => l.color === 0x9fd4e8)).toBe(true);
+    // Canvas2D drawPrecomputedRingFast routes armored non-flash contour ring through zero-strokePath filled quads (fillStyle)
+    expect(
+      s.worldGfx.fills.some((f) => f.color === 0x9fd4e8) ||
+        s.worldGfx.lines.some((l) => l.color === 0x9fd4e8),
+    ).toBe(true);
 
     // Mid-flash (t=20ms): monotonically decays strictly below hit2Peak
     s.updateVisualEffects(20, 20, 0);

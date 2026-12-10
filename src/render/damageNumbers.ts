@@ -845,7 +845,7 @@ export class DamageNumberPool {
             const isLargeBoss = er >= LARGE_ENTITY_WALL_HUG_RADIUS_PX;
             const coreR = er * ENTITY_BODY_CORE_RATIO;
             const bodyHalfX = isLargeBoss ? er * BOSS_CROWN_WIDTH_RATIO : coreR;
-            const roadMidX = (minX + maxX) * 0.5;
+            const roadMidX = minX * 0.5 + maxX * 0.5;
             const prefSide: 1 | -1 =
               ex > roadMidX + 8 ? -1 : ex < roadMidX - 8 ? 1 : slot.driftVx < 0 ? -1 : 1;
             const oppSide: 1 | -1 = prefSide === 1 ? -1 : 1;
@@ -1233,7 +1233,7 @@ export class DamageNumberPool {
     if (rightOk && !leftOk) {
       return rightEdge;
     }
-    const corridorMidX = (this.corridorMinX + this.corridorMaxX) * 0.5;
+    const corridorMidX = this.corridorMinX * 0.5 + this.corridorMaxX * 0.5;
     if (originX < corridorMidX - 1e-4) {
       return leftEdge;
     }
@@ -2226,7 +2226,7 @@ export class DamageNumberPool {
           anchorX = this.projectToCorridorFlankX(anchorX, halfW, safeMinX, safeMaxX, corridorTieDirX);
         }
         if (this.overlapsCorridor(initialX, initialY, halfW, halfH)) {
-          const corridorMidX = (this.corridorMinX + this.corridorMaxX) * 0.5;
+          const corridorMidX = this.corridorMinX * 0.5 + this.corridorMaxX * 0.5;
           const projSourceX =
             Math.abs(origAnchorX - corridorMidX) > 1e-4 ? origAnchorX : initialX;
           initialX = this.projectToCorridorFlankX(
@@ -3741,7 +3741,7 @@ export class DamageNumberPool {
     const rightEdge = this.corridorMaxX + halfW + CORRIDOR_FLANK_PAD_PX;
     const leftOk = rMinX <= leftEdge;
     const rightOk = rightEdge <= rMaxX;
-    const corridorMidX = (this.corridorMinX + this.corridorMaxX) * 0.5;
+    const corridorMidX = this.corridorMinX * 0.5 + this.corridorMaxX * 0.5;
     let primIsLeft: boolean;
     if (leftOk && !rightOk) {
       primIsLeft = true;
@@ -4526,7 +4526,7 @@ export class DamageNumberPool {
     // 3. When corridor exclusion is active and the current flank is full, probe opposite flank
     //    strictly within maxRelocDistSq so wide corridors never trigger cross-road teleports ([R22-6]).
     if (bestDistSq === Number.POSITIVE_INFINITY && canFitFlank) {
-      const corridorMidX = (this.corridorMinX + this.corridorMaxX) * 0.5;
+      const corridorMidX = this.corridorMinX * 0.5 + this.corridorMaxX * 0.5;
       const leftEdge = this.corridorMinX - halfW - CORRIDOR_FLANK_PAD_PX;
       const rightEdge = this.corridorMaxX + halfW + CORRIDOR_FLANK_PAD_PX;
       const oppX = origX < corridorMidX ? rightEdge : leftEdge;

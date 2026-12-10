@@ -31,6 +31,11 @@ import {
   normalizeAccessibility,
   writeExpansionAshlingHullVerts,
 } from '../src/render/index';
+import {
+  computeBossVisualRadius,
+  computeBossWalkInRenderY,
+  computePartingVisualOffsetX,
+} from '../src/render/bossPresentation';
 import { OnboardingFlowController } from '../src/game/onboardingFlow';
 import {
   drawOnboardingCue,
@@ -1148,5 +1153,67 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
       recOverflow.tris,
       'R8-P2-2: overflowing vx/vy=1.5e308 matches canonical (0,-1) fallback geometry instead of collapsing to (0,0)',
     ).toEqual(recFallback.tris);
+  });
+
+  it('[Audit R9 P1-1] bounds extreme 1e308 inputs in computePartingVisualOffsetX, computeBossVisualRadius, and computeBossWalkInRenderY', () => {
+    const off1 = computePartingVisualOffsetX(Number.NaN, 200, false, Number.NaN, 1, 1e308, 1.5e308, 17);
+    const off2 = computePartingVisualOffsetX(1.25e308, 200, false, 1.25e308, 1, 1e308, 1.5e308, 1e308);
+    const off3 = computePartingVisualOffsetX(Number.NaN, 200, false, Number.NaN, 1, 1e308, 1.5e308, 1e308);
+    expect(Number.isFinite(off1), `R9-P1-1a: off1 must be finite, got ${String(off1)}`).toBe(true);
+    expect(Number.isFinite(off2), `R9-P1-1b: off2 must be finite, got ${String(off2)}`).toBe(true);
+    expect(Number.isFinite(off3), `R9-P1-1c: off3 must be finite, got ${String(off3)}`).toBe(true);
+    expect(Math.abs(off1)).toBeLessThanOrEqual(500);
+    expect(Math.abs(off2)).toBeLessThanOrEqual(500);
+    expect(Math.abs(off3)).toBeLessThanOrEqual(500);
+
+    const visR = computeBossVisualRadius(1e308);
+    expect(Number.isFinite(visR) && visR <= 1e4, `R9-P1-1d: computeBossVisualRadius(1e308) capped <= 1e4, got ${visR}`).toBe(true);
+
+    const walkIn = computeBossWalkInRenderY(1e308, 1e308, 1e308);
+    expect(Number.isFinite(walkIn.renderY) && Math.abs(walkIn.renderY) <= 1e6, `R9-P1-1e: renderY bounded <= 1e6, got ${walkIn.renderY}`).toBe(true);
+    expect(walkIn.fullyInFrame, 'R9-P1-1f: extreme positive simY must not deadlock walkInWarning with fullyInFrame=false').toBe(true);
+    expect(walkIn.entryProgress).toBe(1);
+  });
+
+  it('[Audit R9 P1-3] prevents ±1e308 roadWidth=Infinity collapse in computeHorizonHordeState', () => {
+    const h = computeHorizonHordeState({
+      remainingReserve: 80,
+      farFieldActiveCount: 0,
+      visualTimeMs: 0,
+      roadLeft: -1e308,
+      roadRight: 1e308,
+      horizonY: 66,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(h.dustPuffCount).toBeGreaterThan(0);
+    expect(h.silhouetteCount).toBeGreaterThan(0);
+    const puffXs = new Set<number>();
+    for (let i = 0; i < h.dustPuffCount; i += 1) {
+      const p = h.dustPuffs[i]!;
+      expect(Number.isFinite(p.x) && p.x >= 50 && p.x <= 490, `R9-P1-3: puff[${i}].x in [50,490], got ${p.x}`).toBe(true);
+      puffXs.add(Math.round(p.x * 10));
+    }
+    expect(puffXs.size, 'R9-P1-3: dust puffs spread across road rather than collapsing to single x').toBeGreaterThan(3);
+    const silXs = new Set<number>();
+    for (let i = 0; i < h.silhouetteCount; i += 1) {
+      const s = h.silhouettes[i]!;
+      expect(Number.isFinite(s.x) && s.x >= 50 && s.x <= 490, `R9-P1-3: sil[${i}].x in [50,490], got ${s.x}`).toBe(true);
+      silXs.add(Math.round(s.x * 10));
+    }
+    expect(silXs.size, 'R9-P1-3: silhouettes spread across road rather than collapsing to single x').toBeGreaterThan(5);
+  });
+
+  it('[Audit R9 P2-2] prevents corridorMidX overflow in DamageNumberPool.projectToCorridorFlankX', () => {
+    const pool = new DamageNumberPool({ maxActive: 16 });
+    pool.setBounds({ left: 0, right: 1.7e308, top: 74, bottom: 820 });
+    pool.setCorridorExclusion(1e308, 1.5e308);
+    pool.spawn({ x: 1.49e308, y: 300, damage: 42, isCrit: false, armorMitigated: false });
+    const view = pool.getActiveView();
+    expect(view.length).toBe(1);
+    expect(
+      view[0]!.x,
+      'R9-P2-2: right-side originX=1.49e308 in [1e308, 1.5e308] corridor must project to right flank (>= 1.5e308), not left flank',
+    ).toBeGreaterThanOrEqual(1.5e308);
   });
 });

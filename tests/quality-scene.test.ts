@@ -2624,7 +2624,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     expect(s.hpTrailMap.has(888)).toBe(false);
     expect(s.particles.filter((p) => p.active).length).toBeGreaterThanOrEqual(10);
 
-    // --- P2-1: Non-flash Boss death central cue ring still renders when flashEnabled === false ---
+    // --- P2-1: Non-flash Boss death central cue ring still renders when flashEnabled === false (Canvas2D zero-strokePath filled ribbon parity) ---
     s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0 };
     s.consumeSimEvents([
       {
@@ -2644,13 +2644,26 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
       },
     ]);
     s.updateVisualEffects(16.67, 16.67, 0);
-    const lineSpy = vi.spyOn(s.fxGfx, 'lineStyle');
+    const fillStyleSpy = vi.spyOn(s.fxGfx, 'fillStyle');
+    const fillPathSpy = vi.spyOn(s.fxGfx, 'fillPath');
+    const lineStyleSpy = vi.spyOn(s.fxGfx, 'lineStyle');
     s.renderWorld(1);
-    const drewNonFlashCue = lineSpy.mock.calls.some(
+    const drewNonFlashBacking = fillStyleSpy.mock.calls.some(
+      (args) => args[0] === 0x0d1015 && typeof args[1] === 'number' && args[1] > 0 && args[1] <= 0.8 + 1e-6,
+    );
+    const drewNonFlashCue = fillStyleSpy.mock.calls.some(
+      (args) => args[0] === 0xd4a56a && typeof args[1] === 'number' && args[1] > 0 && args[1] <= 0.62 + 1e-6,
+    );
+    const strokedNonFlashCue = lineStyleSpy.mock.calls.some(
       (args) => args[0] === 3.2 && args[1] === 0xd4a56a,
     );
+    expect(drewNonFlashBacking).toBe(true);
     expect(drewNonFlashCue).toBe(true);
-    lineSpy.mockRestore();
+    expect(fillPathSpy.mock.calls.length).toBeGreaterThanOrEqual(36);
+    expect(strokedNonFlashCue).toBe(false);
+    fillStyleSpy.mockRestore();
+    fillPathSpy.mockRestore();
+    lineStyleSpy.mockRestore();
 
     s.events.emit('shutdown');
   });

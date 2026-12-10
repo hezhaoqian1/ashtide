@@ -727,11 +727,21 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
       s.spawnImpactRing(270, 360, 12, 48, color, 240, alpha);
       fxGfx.clear();
       s.renderWorld(1);
-      const ringLine = fxGfx.lineCalls.find((l) => l.width >= 3.5);
-      expect(ringLine).toBeDefined();
+      const expectedColor =
+        !flashEnabled || flashIntensity <= 0
+          ? 0xd4a56a
+          : color === 0xef4444
+            ? 0xfca5a5
+            : color === 0xf97316
+              ? 0xfdba74
+              : color;
+      const ringFill =
+        fxGfx.fillCalls.find((f) => f.color === expectedColor && f.alpha > 0) ??
+        fxGfx.lineCalls.find((l) => l.width >= 3.5);
+      expect(ringFill).toBeDefined();
       return {
-        lum: hexRelLum(blendOverBg(ringLine!.color, ringLine!.alpha, 0x25282f)),
-        cr: contrastRatioHex(ringLine!.color, ringLine!.alpha, 0x25282f),
+        lum: hexRelLum(blendOverBg(ringFill!.color, ringFill!.alpha, 0x25282f)),
+        cr: contrastRatioHex(ringFill!.color, ringFill!.alpha, 0x25282f),
       };
     };
 
@@ -1120,12 +1130,23 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
         const compositeFlash = 1 - transmittance;
 
         if (!flashEnabled || flashIntensity <= 0) {
-          const blastRing = fxGfx.lineCalls.find(
-            (l) => l.color === 0xd4a56a && Math.abs(l.width - 2.2) < 0.05,
+          // Both blastRing (drawPrecomputedRingFast width=2.2) & cueRing (drawPrecomputedRingFast width=3.2)
+          // now emit Canvas2D zero-strokePath filled ribbon quads via fillStyle(0xd4a56a, alpha <= 0.62).
+          // (fxGfx.lineCalls width=2.2 is radial sparkRays @ 0.72, distinct from blastRing @ <=0.62.)
+          const nonFlashRingFills = fxGfx.fillCalls.filter(
+            (f) => f.color === 0xd4a56a && f.alpha > 0 && f.alpha <= 0.62 + 1e-6,
           );
-          const cueRing = fxGfx.lineCalls.find(
-            (l) => l.color === 0xd4a56a && Math.abs(l.width - 3.2) < 0.05,
-          );
+          const blastRing =
+            nonFlashRingFills[0] ??
+            fxGfx.lineCalls.find(
+              (l) => l.color === 0xd4a56a && Math.abs(l.width - 2.2) < 0.05,
+            );
+          const cueRing =
+            nonFlashRingFills[nonFlashRingFills.length - 1] ??
+            fxGfx.lineCalls.find(
+              (l) => l.color === 0xd4a56a && Math.abs(l.width - 3.2) < 0.05,
+            );
+          expect(nonFlashRingFills.length, `t=${dtMs} 0% blast+cue ring fills`).toBeGreaterThanOrEqual(2);
           expect(blastRing, `t=${dtMs} 0% blast ring`).toBeDefined();
           expect(cueRing, `t=${dtMs} 0% cue ring`).toBeDefined();
           return {
@@ -1214,9 +1235,21 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
           });
           worldGfx.clear();
           acc.drawAsher(worldGfx, boss, boss.x, boss.y, 1, 'elite');
-          const teleRingCalls = worldGfx.lineCalls.filter((l) => Math.abs(l.width - 2.5) < 0.05);
-          const teleRing = teleRingCalls[teleRingCalls.length - 1];
-          const teleArc = worldGfx.lineCalls.find((l) => Math.abs(l.width - 3.5) < 0.05);
+          // Canvas2D drawPrecomputedRingFast + drawPolyArcFast emit zero-strokePath filled ribbon quads (amber #f59e0b..#fde047)
+          const warnFills = worldGfx.fillCalls.filter((f) => {
+            const rCh = (f.color >> 16) & 0xff;
+            const gCh = (f.color >> 8) & 0xff;
+            const bCh = f.color & 0xff;
+            return rCh >= 0xf4 && gCh >= 0x9c && gCh <= 0xe2 && bCh >= 0x0a && bCh <= 0x48 && f.alpha >= 0.58;
+          });
+          const teleRing =
+            warnFills.length >= 2
+              ? warnFills[warnFills.length - 2]
+              : worldGfx.lineCalls.filter((l) => Math.abs(l.width - 2.5) < 0.05).at(-1);
+          const teleArc =
+            warnFills.length >= 2
+              ? warnFills[warnFills.length - 1]
+              : worldGfx.lineCalls.find((l) => Math.abs(l.width - 3.5) < 0.05);
           expect(teleRing).toBeDefined();
           expect(teleArc).toBeDefined();
           return {

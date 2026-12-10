@@ -640,8 +640,9 @@ describe('R8 5-category audit regressions (R8-1 through R8-9)', () => {
     s.renderWorld(1);
     s.renderHud();
 
-    // 1. Breach defense-line strip (width 3 on fxGfx) vs asphalt #25282f
-    const defenseStrip = s.fxGfx.lines.find((l) => l.width === 3);
+    // 1. Breach defense-line strip (zero-strokePath fillRect 0xf46060 on fxGfx) vs asphalt #25282f
+    const defenseStrip =
+      s.fxGfx.fills.find((f) => f.color === 0xf46060) ?? s.fxGfx.lines.find((l) => l.width === 3);
     expect(defenseStrip).toBeDefined();
     expect(
       contrastRatio(compositeHex(numToHex(defenseStrip!.color), '#25282f', defenseStrip!.alpha), '#25282f'),

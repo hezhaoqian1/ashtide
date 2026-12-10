@@ -545,9 +545,11 @@ function getBossPhaseCallout(formIndex: BossFormIndex, tidebringerId?: string): 
  */
 export function computeBossVisualRadius(simRadius: number): number {
   const safeRadius =
-    Number.isFinite(simRadius) && simRadius > 0 ? simRadius : BOSS_MIN_VISUAL_RADIUS;
+    Number.isFinite(simRadius) && simRadius > 0 && simRadius <= 1e4
+      ? simRadius
+      : BOSS_MIN_VISUAL_RADIUS;
   if (safeRadius >= BOSS_MIN_VISUAL_RADIUS) {
-    return Math.round(safeRadius);
+    return Math.min(1e4, Math.round(safeRadius));
   }
   return Math.max(BOSS_MIN_VISUAL_RADIUS, Math.round(safeRadius * BOSS_VISUAL_RADIUS_SCALE));
 }
@@ -563,10 +565,14 @@ export function computeBossWalkInRenderY(
   topHudBottomY = DEFAULT_BOSS_TOP_CLEAR_Y,
   out?: MutableBossWalkInLayout,
 ): BossWalkInLayout {
-  const safeSimY = sanitizeFinite(simY, BOSS_WALK_IN_START_Y);
+  const safeSimY = Number.isFinite(simY) ? clamp(simY, -1e6, 1e6) : BOSS_WALK_IN_START_Y;
   const safeVisualRadius =
-    Number.isFinite(visualRadius) && visualRadius > 0 ? visualRadius : BOSS_MIN_VISUAL_RADIUS;
-  const safeTopClearY = sanitizeFinite(topHudBottomY, DEFAULT_BOSS_TOP_CLEAR_Y);
+    Number.isFinite(visualRadius) && visualRadius > 0 && visualRadius <= 1e4
+      ? visualRadius
+      : BOSS_MIN_VISUAL_RADIUS;
+  const rawTopClearY = sanitizeFinite(topHudBottomY, DEFAULT_BOSS_TOP_CLEAR_Y);
+  const safeTopClearY =
+    Math.abs(rawTopClearY) <= 1e6 ? rawTopClearY : DEFAULT_BOSS_TOP_CLEAR_Y;
 
   const fullFrameY = safeTopClearY + safeVisualRadius;
   const span = Math.max(1, fullFrameY - BOSS_WALK_IN_START_Y);
@@ -613,16 +619,20 @@ export function computePartingVisualOffsetX(
   const intensity = clamp01(warningIntensity);
   const safeLeft = sanitizeFinite(roadLeft, DEFAULT_BOSS_ROAD_LEFT);
   const safeRight = sanitizeFinite(roadRight, DEFAULT_BOSS_ROAD_RIGHT);
-  const left = safeRight > safeLeft ? safeLeft : DEFAULT_BOSS_ROAD_LEFT;
-  const right = safeRight > safeLeft ? safeRight : DEFAULT_BOSS_ROAD_RIGHT;
+  const roadBoundsValid =
+    Math.abs(safeLeft) <= 1e6 && Math.abs(safeRight) <= 1e6 && safeRight > safeLeft;
+  const left = roadBoundsValid ? safeLeft : DEFAULT_BOSS_ROAD_LEFT;
+  const right = roadBoundsValid ? safeRight : DEFAULT_BOSS_ROAD_RIGHT;
   const roadWidth = right - left;
-  if (roadWidth <= 2) {
+  if (!Number.isFinite(roadWidth) || roadWidth <= 2) {
     return 0;
   }
 
-  const safeX = sanitizeFinite(asherX, (left + right) * 0.5);
-  const safeY = sanitizeFinite(asherY, 200);
-  const safeCorridorX = sanitizeFinite(corridorLaneX, (left + right) * 0.5);
+  const roadMidX = left * 0.5 + right * 0.5;
+  const safeX = Number.isFinite(asherX) && Math.abs(asherX) <= 1e6 ? asherX : roadMidX;
+  const safeY = Number.isFinite(asherY) && Math.abs(asherY) <= 1e6 ? asherY : 200;
+  const safeCorridorX =
+    Number.isFinite(corridorLaneX) && Math.abs(corridorLaneX) <= 1e6 ? corridorLaneX : roadMidX;
 
   // Grunts in the upper/mid arrival highway part cleanly; units right at the defense wall relax naturally.
   let yWeight = 1;
@@ -657,7 +667,8 @@ export function computePartingVisualOffsetX(
     return 0;
   }
 
-  const safeRadius = Number.isFinite(asherRadius) && asherRadius > 0 ? asherRadius : 17;
+  const safeRadius =
+    Number.isFinite(asherRadius) && asherRadius > 0 && asherRadius <= 1e4 ? asherRadius : 17;
   const wallMargin = Math.min(Math.max(12, safeRadius), roadWidth * 0.25);
   const minX = left + wallMargin;
   const maxX = right - wallMargin;
@@ -672,7 +683,7 @@ export function computePartingVisualOffsetX(
   }
 
   const finalOffset = clampedTargetX - safeX;
-  return finalOffset === 0 ? 0 : finalOffset;
+  return Number.isFinite(finalOffset) && finalOffset !== 0 ? finalOffset : 0;
 }
 
 function findIncomingBossPendingSpawn(

@@ -1020,6 +1020,13 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
     }
 
     // 2B-2. Custom defenseLineY < 820 (e.g. 600) clips lunge_surge chevrons strictly <= 600; NaN defenseLineY fails closed (0 chevrons)
+    const bossMidNoTele = makeBossAsher({
+      x: 270,
+      y: 470,
+      telegraphKind: null,
+      telegraphTicksLeft: 0,
+      telegraphTotalTicks: 0,
+    });
     const bossMid = makeBossAsher({
       x: 270,
       y: 470,
@@ -1030,7 +1037,11 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
     });
     mutableWorld.defenseLineY = 600;
     c2dWorld.clear();
+    s.drawAsher(c2dWorld, bossMidNoTele, bossMidNoTele.x, bossMidNoTele.y, 1, 'elite');
+    const baseMidBossStrokes = c2dWorld.strokePathCalls;
+    c2dWorld.clear();
     s.drawAsher(c2dWorld, bossMid, bossMid.x, bossMid.y, 1, 'elite');
+    expect(c2dWorld.strokePathCalls - baseMidBossStrokes).toBe(0);
     expect(c2dWorld.nonFiniteArgs).toBe(0);
     for (const poly of c2dWorld.fillPolys) {
       for (const [, vy] of poly.points) {
@@ -1304,6 +1315,136 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
       c2dWorld.fillPolys.length + c2dWorld.fillRects.length,
       'Canvas2D Ashencrown at visualTimeMs=1e10 must retain 3-Law Astral Rings geometry',
     ).toBeGreaterThanOrEqual(baselineC2dPolys - 12);
+
+    s.events.emit('shutdown');
+  });
+
+  it('6. [Audit R9 P1-2] Canvas2D drawPrecomputedRingFast, drawPolyArcFast, and mid-road Boss telegraphs emit 0 strokePath calls', () => {
+    const { s, c2dWorld } = createHarness();
+    const clip = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y };
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+    // Direct mid-road drawPrecomputedRingFast with clipBounds (useClip === false) MUST emit 0 strokePath
+    c2dWorld.clear();
+    drawPrecomputedRingFast(
+      c2dWorld as unknown as Parameters<typeof drawPrecomputedRingFast>[0],
+      270,
+      470,
+      30,
+      16,
+      3,
+      0xffe14d,
+      0.85,
+      clip,
+    );
+    expect(c2dWorld.strokePathCalls, 'Canvas2D mid-road drawPrecomputedRingFast emits 0 strokePath').toBe(0);
+    expect(c2dWorld.fillPolys.length, 'Canvas2D mid-road drawPrecomputedRingFast renders filled ribbon quads').toBeGreaterThan(0);
+
+    // Mid-road Boss heat_flare + interrupt bar AND lunge_surge MUST emit 0 extra strokePath on Canvas2D
+    const bossMidBase = makeBossAsher({
+      x: 270,
+      y: 470,
+      telegraphKind: null,
+      telegraphTicksLeft: 0,
+      telegraphTotalTicks: 0,
+      chargeInterruptThresholdRatio: 0,
+    });
+    const bossMidHeat = makeBossAsher({
+      x: 270,
+      y: 470,
+      telegraphKind: 'heat_flare',
+      telegraphTicksLeft: 20,
+      telegraphTotalTicks: 45,
+      telegraphDamageTaken: 40,
+      chargeInterruptThresholdRatio: 0.1,
+    });
+    const bossMidLunge = makeBossAsher({
+      x: 270,
+      y: 470,
+      telegraphKind: 'lunge_surge',
+      telegraphTicksLeft: 20,
+      telegraphTotalTicks: 45,
+      telegraphDamageTaken: 40,
+      chargeInterruptThresholdRatio: 0.1,
+    });
+
+    c2dWorld.clear();
+    s.drawAsher(c2dWorld, bossMidBase, bossMidBase.x, bossMidBase.y, 1, 'elite');
+    const baseStrokes = c2dWorld.strokePathCalls;
+
+    c2dWorld.clear();
+    s.drawAsher(c2dWorld, bossMidHeat, bossMidHeat.x, bossMidHeat.y, 1, 'elite');
+    expect(
+      c2dWorld.strokePathCalls - baseStrokes,
+      'Canvas2D mid-road Boss heat_flare + interrupt progress arcs emit 0 extra strokePath',
+    ).toBe(0);
+    expect(c2dWorld.nonFiniteArgs).toBe(0);
+
+    c2dWorld.clear();
+    s.drawAsher(c2dWorld, bossMidLunge, bossMidLunge.x, bossMidLunge.y, 1, 'elite');
+    expect(
+      c2dWorld.strokePathCalls - baseStrokes,
+      'Canvas2D mid-road Boss lunge_surge + interrupt progress arcs emit 0 extra strokePath',
+    ).toBe(0);
+    expect(c2dWorld.nonFiniteArgs).toBe(0);
+
+    s.events.emit('shutdown');
+  });
+
+  it('7. [Audit R9 P2-1 & P1-3] Canvas2D drawBossGroundLayer escort ticks & drawHorizonHordePresence emit 0 strokePath, stay clipped, and reject ±1e308 roadWidth=Infinity', () => {
+    const { s, c2dWorld } = createHarness();
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+    // P2-1a: Boss escort aura tick aligned right at ROAD_LEFT (x=160, auraRadius=110 => lx=50) emits 0 strokePath and never bleeds < ROAD_LEFT
+    const auraBoss = makeBossAsher({
+      id: 9301,
+      x: 160,
+      y: 340,
+      escortAuraRadius: 110,
+    });
+    s.sim.ashers = [auraBoss];
+    s.renderInterp.snap(s.sim);
+    c2dWorld.clear();
+    s.drawBossGroundLayer(c2dWorld, auraBoss, auraBoss.x, auraBoss.y, true);
+    expect(c2dWorld.strokePathCalls, 'Canvas2D drawBossGroundLayer escort aura emits 0 strokePath').toBe(0);
+    expect(c2dWorld.nonFiniteArgs).toBe(0);
+    expect(c2dWorld.fillRects.length, 'P2-1a: all 4 escort aura ticks rendered as clipped fillRects').toBeGreaterThanOrEqual(4);
+    for (const r of c2dWorld.fillRects) {
+      expect(r.x, 'escort aura tick rect never bleeds left of ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+      expect(r.x + r.w, 'escort aura tick rect never bleeds right of ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+    }
+
+    // P2-1b: Canvas2D drawHorizonHordePresence emits 0 strokePath under full reserve pressure (80 pending spawns)
+    (s.sim.tideState as unknown as { pendingSpawns: Array<unknown> }).pendingSpawns = new Array(80).fill({});
+    c2dWorld.clear();
+    (
+      s as unknown as {
+        drawHorizonHordePresence(g: unknown, farFieldActiveCount: number, flashVisible: boolean): void;
+      }
+    ).drawHorizonHordePresence(c2dWorld, 0, true);
+    expect(c2dWorld.strokePathCalls, 'Canvas2D drawHorizonHordePresence emits 0 strokePath').toBe(0);
+    expect(c2dWorld.nonFiniteArgs).toBe(0);
+    expect(c2dWorld.fillRects.length, 'P2-1b: draws 3 haze bands + eye glow rects').toBeGreaterThanOrEqual(3);
+    expect(
+      c2dWorld.fillPolys.length,
+      'P2-1b: draws >= 28 dust-puff + silhouette + rim filled polys under full reserve pressure',
+    ).toBeGreaterThanOrEqual(28);
+
+    // P1-3 scene: ±1e308 sim.world roadLeft/roadRight must NOT pass width=Infinity to fillRect
+    const mutableWorld = s.sim.world as unknown as { roadLeft: number; roadRight: number };
+    mutableWorld.roadLeft = -1e308;
+    mutableWorld.roadRight = 1e308;
+    c2dWorld.clear();
+    (
+      s as unknown as {
+        drawHorizonHordePresence(g: unknown, farFieldActiveCount: number, flashVisible: boolean): void;
+      }
+    ).drawHorizonHordePresence(c2dWorld, 0, true);
+    expect(c2dWorld.nonFiniteArgs, 'drawHorizonHordePresence with ±1e308 road bounds emits 0 non-finite args').toBe(0);
+    expect(c2dWorld.fillRects.length, 'P1-3: falls back cleanly and still draws 3 finite haze bands').toBeGreaterThanOrEqual(3);
+    expect(c2dWorld.fillPolys.length, 'P1-3: falls back cleanly and still draws finite dust/silhouettes').toBeGreaterThan(0);
+    mutableWorld.roadLeft = ROAD_LEFT;
+    mutableWorld.roadRight = ROAD_RIGHT;
 
     s.events.emit('shutdown');
   });

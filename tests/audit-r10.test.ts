@@ -484,15 +484,17 @@ describe('R10 5-category audit regressions (R10-1 through R10-6)', () => {
         reward: 10,
       }));
 
-    // 100% flash
+    // 100% flash (Canvas2D drawPrecomputedRingFast emits filled ribbon quads via fillStyle/fillPath)
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
     s.consumeSimEvents(makeKills(100));
     s.updateVisualEffects(65, 65, 0);
     fxGfx.clear();
     s.renderWorld(1);
     const alpha100 =
-      fxGfx.lineCalls.find((l) => (l.color === 0xf59e0b || l.color === 0xfbbf24) && l.width >= 3.5)
-        ?.alpha ?? 0;
+      (
+        fxGfx.fillCalls.find((f) => (f.color === 0xf59e0b || f.color === 0xfbbf24) && f.alpha > 0) ??
+        fxGfx.lineCalls.find((l) => (l.color === 0xf59e0b || l.color === 0xfbbf24) && l.width >= 3.5)
+      )?.alpha ?? 0;
 
     // 50% flash (must be ~half of 100%, NOT quarter!)
     const scene50 = new AshtideScene();
@@ -504,8 +506,10 @@ describe('R10 5-category audit regressions (R10-1 through R10-6)', () => {
     fx50.clear();
     s50.renderWorld(1);
     const alpha50 =
-      fx50.lineCalls.find((l) => (l.color === 0xf59e0b || l.color === 0xfbbf24) && l.width >= 3.5)
-        ?.alpha ?? 0;
+      (
+        fx50.fillCalls.find((f) => (f.color === 0xf59e0b || f.color === 0xfbbf24) && f.alpha > 0) ??
+        fx50.lineCalls.find((l) => (l.color === 0xf59e0b || l.color === 0xfbbf24) && l.width >= 3.5)
+      )?.alpha ?? 0;
 
     // 0% flash (must NOT exceed 100% peak alpha, yet stay >= 3.0:1 WCAG!)
     const scene0 = new AshtideScene();
@@ -516,7 +520,9 @@ describe('R10 5-category audit regressions (R10-1 through R10-6)', () => {
     s0.updateVisualEffects(65, 65, 0);
     fx0.clear();
     s0.renderWorld(1);
-    const ring0 = fx0.lineCalls.find((l) => l.color === 0xd4a56a && l.width >= 3.5);
+    const ring0 =
+      fx0.fillCalls.find((f) => f.color === 0xd4a56a && f.alpha > 0) ??
+      fx0.lineCalls.find((l) => l.color === 0xd4a56a && l.width >= 3.5);
     expect(ring0).toBeDefined();
     expect(alpha100).toBeGreaterThan(0.5);
     expect(alpha50).toBeGreaterThan(alpha100 * 0.42);
@@ -556,14 +562,16 @@ describe('R10 5-category audit regressions (R10-1 through R10-6)', () => {
       escortAuraRadius: 105,
     };
 
-    // Form 1 aura ring contrast >= 3.0:1
+    // Form 1 aura ring contrast >= 3.0:1 (Canvas2D zero-strokePath filled ribbon quads)
     worldGfx.clear();
     s.drawAsher(worldGfx, baseBoss, 270, 260, 1, 'elite');
-    const auraLine = worldGfx.lineCalls.find((l) => l.color === 0x7dd3fc && Math.abs(l.width - 1.8) < 0.05);
+    const auraLine =
+      worldGfx.fillCalls.find((f) => f.color === 0x7dd3fc && f.alpha > 0) ??
+      worldGfx.lineCalls.find((l) => l.color === 0x7dd3fc && Math.abs(l.width - 1.8) < 0.05);
     expect(auraLine).toBeDefined();
     expect(contrastRatioHex(auraLine!.color, auraLine!.alpha, asphalt)).toBeGreaterThanOrEqual(3.0);
 
-    // Form 3 lunge_surge telegraph chevrons at onset (teleProgress = 0) all >= 3.0:1
+    // Form 3 lunge_surge telegraph chevrons at onset (teleProgress = 0) all >= 3.0:1 (Canvas2D zero-strokePath fillThickLineFast quads)
     const f3TeleBoss: Asher = {
       ...baseBoss,
       formIndex: 3,
@@ -574,7 +582,16 @@ describe('R10 5-category audit regressions (R10-1 through R10-6)', () => {
     };
     worldGfx.clear();
     s.drawAsher(worldGfx, f3TeleBoss, 270, 260, 1, 'elite');
-    const chevLines = worldGfx.lineCalls.filter((l) => Math.abs(l.width - 2.8) < 0.05);
+    const chevFills = worldGfx.fillCalls.filter((f) => {
+      const rCh = (f.color >> 16) & 0xff;
+      const gCh = (f.color >> 8) & 0xff;
+      const bCh = f.color & 0xff;
+      return rCh >= 0xf0 && gCh >= 0x70 && gCh <= 0x95 && bCh >= 0x38 && bCh <= 0x75 && f.alpha >= 0.65;
+    });
+    const chevLines =
+      chevFills.length >= 6
+        ? chevFills.slice(-6)
+        : worldGfx.lineCalls.filter((l) => Math.abs(l.width - 2.8) < 0.05);
     expect(chevLines.length).toBeGreaterThanOrEqual(3);
     for (const c of chevLines) {
       expect(contrastRatioHex(c.color, c.alpha, asphalt)).toBeGreaterThanOrEqual(3.0);

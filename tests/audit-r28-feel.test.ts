@@ -5,8 +5,8 @@ import type { Asher, SimEvent, SimState } from '../src/sim/index.ts';
 import { DEFENSE_LINE_Y } from '../src/sim/constants.ts';
 import {
   HitstopController,
-  getTurretFeelProfile,
   resolveHordeKillHitstopKind,
+  resolveTurretHitstopTimings,
 } from '../src/render/index.ts';
 import { ProceduralSoundEngine } from '../src/audio/soundEngine.ts';
 
@@ -660,7 +660,7 @@ describe('R28 Feel & Audio Polish — Mix Ducking (R28-3) & 6->12 / 6-Turret Hit
       expect(TURRET_BY_ID[tc.id].delivery).toBe(tc.delivery);
       s.devTurretOverride = tc.id;
       s.startNewRun(2805);
-      const expectedNormal = getTurretFeelProfile(tc.delivery).targetHitstopMs;
+      const expected = resolveTurretHitstopTimings(TURRET_BY_ID[tc.id].feel?.hitstopMs, tc.delivery);
 
       s.hitstopController.reset();
       expect(s.hitstopController.trigger('normal')).toBe(true);
@@ -678,14 +678,19 @@ describe('R28 Feel & Audio Polish — Mix Ducking (R28-3) & 6->12 / 6-Turret Hit
       expect(s.hitstopController.trigger('kill')).toBe(true);
       const killMs = s.hitstopController.remainingMs;
 
-      expect(normalMs, `${tc.id} (${tc.delivery}) normalMs matches targetHitstopMs=${expectedNormal}`).toBe(expectedNormal);
+      expect(
+        [armoredMs, normalMs, critMs, killMs],
+        `${tc.id} (${tc.delivery}) matches M1-2 calibrated resolveTurretHitstopTimings`,
+      ).toEqual([expected.armoredMs, expected.normalMs, expected.critMs, expected.killMs]);
       expect(armoredMs, `${tc.id} armoredMs <= normalMs`).toBeLessThanOrEqual(normalMs);
-      expect(normalMs, `${tc.id} normalMs <= critMs`).toBeLessThanOrEqual(critMs);
-      expect(critMs, `${tc.id} critMs <= killMs`).toBeLessThanOrEqual(killMs);
+      expect(normalMs, `${tc.id} normalMs < critMs`).toBeLessThan(critMs);
+      expect(critMs, `${tc.id} critMs < killMs`).toBeLessThan(killMs);
       expect(killMs, `${tc.id} killMs <= 60ms safety cap`).toBeLessThanOrEqual(60);
 
       if (tc.delivery === 'rapid_stream') {
-        expect([armoredMs, normalMs, critMs, killMs]).toEqual([30, 32, 48, 56]);
+        expect([armoredMs, normalMs, critMs, killMs]).toEqual([30, 30, 36, 42]);
+      } else if (tc.delivery === 'pierce_slug') {
+        expect([armoredMs, normalMs, critMs, killMs]).toEqual([43, 45, 56, 60]);
       }
     }
 
