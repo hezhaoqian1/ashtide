@@ -52,6 +52,7 @@ export interface AshlingVisualSnapshot {
   readonly vy?: number;
   readonly stopRange?: number;
   readonly stunTicksLeft?: number;
+  readonly rangedCooldownTicks?: number;
 }
 
 export const ASHLING_VISUALS_ASPHALT_HEX = 0x25282f;
@@ -74,6 +75,7 @@ export const SCORCH_HEXER_APPROACH_WINDOW_PX = 195;
 export const SCORCH_HEXER_APPROACH_MIN_RATIO = 0.05;
 export const SCORCH_HEXER_APPROACH_STOP_TOLERANCE_PX = 1;
 export const SCORCH_HEXER_APPROACH_PULSE_HZ = 1.6;
+export const SCORCH_HEXER_CHARGE_WINDOW_TICKS = 39;
 export type ScorchHexerSightlinePassMode = 'both' | 'backing' | 'core';
 export type AshWarderBulwarkPassMode = 'both' | 'backing' | 'core';
 export type AshlingFxPoolPassMode = 'both' | 'backing' | 'core';
@@ -1733,7 +1735,7 @@ function fillStyledTriFast(
   return true;
 }
 
-function fillStyledConvexPolyFast(
+export function fillStyledConvexPolyFast(
   g: AshlingVisualGraphicsLike,
   verts: Float64Array,
   count: number,
@@ -3009,6 +3011,210 @@ function fillDiskFast(
   g.fillPath?.();
 }
 
+function fillStyledDiskFast(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  table: Float32Array,
+  color: number,
+  alpha: number,
+  clipBounds?: TurretClipBounds,
+  alreadyStyled = false,
+): boolean {
+  const count = table.length >> 1;
+  if (
+    count < 3 ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0
+  ) {
+    return false;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return false;
+  }
+  if (isFastTriangleGraphics(g)) {
+    let useClip = false;
+    let minX = 0;
+    let maxX = 0;
+    let minY = 0;
+    let maxY = 0;
+    if (clipBounds !== undefined) {
+      minX = clipBounds.minX;
+      maxX = clipBounds.maxX;
+      minY = clipBounds.minY;
+      maxY = clipBounds.maxY;
+      if (cx + r <= minX || cx - r >= maxX || cy + r <= minY || cy - r >= maxY) {
+        return false;
+      }
+      useClip = cx - r < minX || cx + r > maxX || cy - r < minY || cy + r > maxY;
+    }
+    let px = cx + table[0]! * r;
+    let py = cy + table[1]! * r;
+    const firstX = px;
+    const firstY = py;
+    if (useClip) {
+      let styled = alreadyStyled;
+      let drewAny = false;
+      for (let i = 1; i < count; i += 1) {
+        const nx = cx + table[i * 2]! * r;
+        const ny = cy + table[i * 2 + 1]! * r;
+        if (
+          fillClippedStyledTriangleWebGL(
+            g,
+            cx,
+            cy,
+            px,
+            py,
+            nx,
+            ny,
+            minX,
+            maxX,
+            minY,
+            maxY,
+            color,
+            alpha,
+            styled,
+          )
+        ) {
+          styled = true;
+          drewAny = true;
+        }
+        px = nx;
+        py = ny;
+      }
+      if (
+        fillClippedStyledTriangleWebGL(
+          g,
+          cx,
+          cy,
+          px,
+          py,
+          firstX,
+          firstY,
+          minX,
+          maxX,
+          minY,
+          maxY,
+          color,
+          alpha,
+          styled,
+        )
+      ) {
+        drewAny = true;
+      }
+      return drewAny;
+    }
+    if (!alreadyStyled) {
+      g.fillStyle(color, alpha);
+    }
+    for (let i = 1; i < count; i += 1) {
+      const nx = cx + table[i * 2]! * r;
+      const ny = cy + table[i * 2 + 1]! * r;
+      g.fillTriangle(cx, cy, px, py, nx, ny);
+      px = nx;
+      py = ny;
+    }
+    g.fillTriangle(cx, cy, px, py, firstX, firstY);
+    return true;
+  }
+  if (clipBounds !== undefined) {
+    const minX = clipBounds.minX;
+    const maxX = clipBounds.maxX;
+    const minY = clipBounds.minY;
+    const maxY = clipBounds.maxY;
+    if (cx + r <= minX || cx - r >= maxX || cy + r <= minY || cy - r >= maxY) {
+      return false;
+    }
+    if (cx - r < minX || cx + r > maxX || cy - r < minY || cy + r > maxY) {
+      if (count <= 28) {
+        for (let i = 0; i < count; i += 1) {
+          CANVAS_DISK_SCRATCH[i * 2] = cx + table[i * 2]! * r;
+          CANVAS_DISK_SCRATCH[i * 2 + 1] = cy + table[i * 2 + 1]! * r;
+        }
+        return fillStyledConvexPolyFast(
+          g,
+          CANVAS_DISK_SCRATCH,
+          count,
+          color,
+          alpha,
+          clipBounds,
+          alreadyStyled,
+        );
+      }
+      let px = cx + table[0]! * r;
+      let py = cy + table[1]! * r;
+      const firstX = px;
+      const firstY = py;
+      let styled = alreadyStyled;
+      let drewAny = false;
+      for (let i = 1; i < count; i += 1) {
+        const nx = cx + table[i * 2]! * r;
+        const ny = cy + table[i * 2 + 1]! * r;
+        if (
+          fillClippedStyledTriangleCanvas2D(
+            g,
+            cx,
+            cy,
+            px,
+            py,
+            nx,
+            ny,
+            minX,
+            maxX,
+            minY,
+            maxY,
+            color,
+            alpha,
+            styled,
+          )
+        ) {
+          styled = true;
+          drewAny = true;
+        }
+        px = nx;
+        py = ny;
+      }
+      if (
+        fillClippedStyledTriangleCanvas2D(
+          g,
+          cx,
+          cy,
+          px,
+          py,
+          firstX,
+          firstY,
+          minX,
+          maxX,
+          minY,
+          maxY,
+          color,
+          alpha,
+          styled,
+        )
+      ) {
+        drewAny = true;
+      }
+      return drewAny;
+    }
+  }
+  if (!alreadyStyled) {
+    g.fillStyle(color, alpha);
+  }
+  g.beginPath();
+  g.moveTo(cx + table[0]! * r, cy + table[1]! * r);
+  for (let i = 1; i < count; i += 1) {
+    g.lineTo(cx + table[i * 2]! * r, cy + table[i * 2 + 1]! * r);
+  }
+  g.closePath?.();
+  g.fillPath?.();
+  return true;
+}
+
 /**
  * Writes expansion Ashling hull vertices into `out` (x0, y0, x1, y1, ...).
  * Returns vertex count if handled, or 0 to delegate back to default archetype hull logic.
@@ -3584,11 +3790,23 @@ export function computeScorchHexerApproachRatio(
   ) {
     return 0;
   }
-  if (asher.vy !== undefined && (!Number.isFinite(asher.vy) || asher.vy <= 0)) {
-    return 0;
-  }
   const stopY = defenseLineY - stopRange;
   if (y >= stopY - SCORCH_HEXER_APPROACH_STOP_TOLERANCE_PX) {
+    // [Commit 35AV / 6bce84e5 #3] Seamless braced pre-charge hold: live `#8` entities stationed at/past
+    // `stopY` while counting down `rangedCooldownTicks > 39` hold full braced thermal readiness (`1.0`)
+    // right into `chargeRatio > 0.01` at `cd = 39`, eliminating the 41-tick deflation & sight-pip blackout.
+    // Knocked-back (`vy < 0`), non-finite `vy`, `cd <= 39`, and bare synthetic snapshots still return `0`.
+    if (
+      asher.rangedCooldownTicks !== undefined &&
+      Number.isFinite(asher.rangedCooldownTicks) &&
+      asher.rangedCooldownTicks > SCORCH_HEXER_CHARGE_WINDOW_TICKS &&
+      (asher.vy === undefined || (Number.isFinite(asher.vy) && asher.vy >= 0))
+    ) {
+      return 1;
+    }
+    return 0;
+  }
+  if (asher.vy !== undefined && (!Number.isFinite(asher.vy) || asher.vy <= 0)) {
     return 0;
   }
   const startY = stopY - SCORCH_HEXER_APPROACH_WINDOW_PX;
@@ -3621,6 +3839,7 @@ export function drawScorchHexerDetailOverlay(
   visualTimeMs: number,
   clipBounds?: TurretClipBounds,
   reducedMotion = false,
+  defenseLineY = 820,
 ): void {
   if (!Number.isFinite(r) || r <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) {
     return;
@@ -3643,7 +3862,7 @@ export function drawScorchHexerDetailOverlay(
   }
   const charge = clamp01(Number.isFinite(chargeRatio) ? chargeRatio : 0);
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-  const rawApproach = computeScorchHexerApproachRatio(asher, charge);
+  const rawApproach = computeScorchHexerApproachRatio(asher, charge, defenseLineY);
   const approach = rawApproach > SCORCH_HEXER_APPROACH_MIN_RATIO ? rawApproach : 0;
   const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
   let pipY = 0;
@@ -4580,12 +4799,15 @@ export class AshlingShieldShatterPool {
         const slotThrottledEdgePeak = isWarder
           ? warderThrottledEdgePeakAlpha
           : throttledEdgePeakAlpha;
+        let softRingStyled = false;
+        let softRingAlpha = 0;
         if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
           const ringT = clamp01(slot.elapsedMs / SHIELD_SHATTER_RING_LIFE_MS);
           const ringFade = Math.pow(1 - ringT, 1.15);
           const ringAlpha = slotThrottledRingPeak * ringFade;
           if (ringAlpha > 0.004) {
-            drawRingFast(
+            softRingAlpha = ringAlpha;
+            softRingStyled = drawRingFast(
               g,
               slot.x,
               slot.y + slot.radius * 0.1,
@@ -4610,7 +4832,8 @@ export class AshlingShieldShatterPool {
           SHARD_TRIG_SCRATCH[s * 2] = Math.cos(shard.angle);
           SHARD_TRIG_SCRATCH[s * 2 + 1] = Math.sin(shard.angle);
         }
-        g.fillStyle(softColor, softEdgeAlpha);
+        let softEdgeStyled =
+          softRingStyled && Math.abs(softRingAlpha - softEdgeAlpha) <= 1e-9;
         for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
           const shard = slot.shards[s]!;
           const cos = SHARD_TRIG_SCRATCH[s * 2]!;
@@ -4620,18 +4843,25 @@ export class AshlingShieldShatterPool {
           const hl = shard.halfLen;
           const rimInner = shard.halfThick * 0.55;
           const rimOuter = shard.halfThick + 1.9;
-          fillQuadFast(
-            g,
-            shard.x - tx * hl + cos * rimInner,
-            shard.y - ty * hl + sin * rimInner,
-            shard.x + tx * hl + cos * rimInner,
-            shard.y + ty * hl + sin * rimInner,
-            shard.x + tx * hl + cos * rimOuter,
-            shard.y + ty * hl + sin * rimOuter,
-            shard.x - tx * hl + cos * rimOuter,
-            shard.y - ty * hl + sin * rimOuter,
-            clipBounds,
-          );
+          if (
+            fillStyledQuadFast(
+              g,
+              shard.x - tx * hl + cos * rimInner,
+              shard.y - ty * hl + sin * rimInner,
+              shard.x + tx * hl + cos * rimInner,
+              shard.y + ty * hl + sin * rimInner,
+              shard.x + tx * hl + cos * rimOuter,
+              shard.y + ty * hl + sin * rimOuter,
+              shard.x - tx * hl + cos * rimOuter,
+              shard.y - ty * hl + sin * rimOuter,
+              softColor,
+              softEdgeAlpha,
+              clipBounds,
+              softEdgeStyled,
+            )
+          ) {
+            softEdgeStyled = true;
+          }
         }
         continue;
       }
@@ -4651,12 +4881,15 @@ export class AshlingShieldShatterPool {
           : SHIELD_SHATTER_MID_STEEL_COLOR;
 
       // 2. Pass-1 foreground: crisp shield-shatter impact ring (drawn strictly AFTER all pool Pass-0 0x0d1015 dark backings)
+      let brightRingStyled = false;
+      let brightRingAlpha = 0;
       if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
         const ringT = clamp01(slot.elapsedMs / SHIELD_SHATTER_RING_LIFE_MS);
         const ringFade = Math.pow(1 - ringT, 1.15);
         const ringAlpha = slotRingPeakAlpha * ringFade;
         if (ringAlpha > 0.02) {
-          drawRingFast(
+          brightRingAlpha = ringAlpha;
+          brightRingStyled = drawRingFast(
             g,
             slot.x,
             slot.y + slot.radius * 0.1,
@@ -4676,6 +4909,7 @@ export class AshlingShieldShatterPool {
         continue;
       }
       const steelAlpha = 0.92 * shardFade;
+      const midSteelAlpha = steelAlpha * 0.94;
       const edgeAlpha = slotEdgePeakAlpha * shardFade;
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
@@ -4683,8 +4917,8 @@ export class AshlingShieldShatterPool {
         SHARD_TRIG_SCRATCH[s * 2 + 1] = Math.sin(shard.angle);
       }
 
-      // Pass 1: all 4 dark outer backing plates
-      g.fillStyle(darkPlateColor, steelAlpha);
+      // Pass 1: all 4 dark outer backing plates (lazy fillStyle => 0 orphan fillStyle when clipped)
+      let darkPlateStyled = false;
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
         const cos = SHARD_TRIG_SCRATCH[s * 2]!;
@@ -4693,22 +4927,29 @@ export class AshlingShieldShatterPool {
         const ty = cos;
         const hl = shard.halfLen;
         const ht = shard.halfThick;
-        fillQuadFast(
-          g,
-          shard.x - tx * hl - cos * ht,
-          shard.y - ty * hl - sin * ht,
-          shard.x + tx * hl - cos * ht,
-          shard.y + ty * hl - sin * ht,
-          shard.x + tx * hl + cos * ht,
-          shard.y + ty * hl + sin * ht,
-          shard.x - tx * hl + cos * ht,
-          shard.y - ty * hl + sin * ht,
-          clipBounds,
-        );
+        if (
+          fillStyledQuadFast(
+            g,
+            shard.x - tx * hl - cos * ht,
+            shard.y - ty * hl - sin * ht,
+            shard.x + tx * hl - cos * ht,
+            shard.y + ty * hl - sin * ht,
+            shard.x + tx * hl + cos * ht,
+            shard.y + ty * hl + sin * ht,
+            shard.x - tx * hl + cos * ht,
+            shard.y - ty * hl + sin * ht,
+            darkPlateColor,
+            steelAlpha,
+            clipBounds,
+            darkPlateStyled,
+          )
+        ) {
+          darkPlateStyled = true;
+        }
       }
 
-      // Pass 2: all 4 mid inner bevel plates
-      g.fillStyle(midPlateColor, steelAlpha * 0.94);
+      // Pass 2: all 4 mid inner bevel plates (lazy fillStyle => 0 orphan fillStyle when clipped)
+      let midPlateStyled = false;
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
         const cos = SHARD_TRIG_SCRATCH[s * 2]!;
@@ -4717,22 +4958,33 @@ export class AshlingShieldShatterPool {
         const ty = cos;
         const ihl = shard.halfLen * 0.72;
         const iht = shard.halfThick * 0.56;
-        fillQuadFast(
-          g,
-          shard.x - tx * ihl - cos * iht,
-          shard.y - ty * ihl - sin * iht,
-          shard.x + tx * ihl - cos * iht,
-          shard.y + ty * ihl - sin * iht,
-          shard.x + tx * ihl + cos * iht,
-          shard.y + ty * ihl + sin * iht,
-          shard.x - tx * ihl + cos * iht,
-          shard.y - ty * ihl + sin * iht,
-          clipBounds,
-        );
+        if (
+          fillStyledQuadFast(
+            g,
+            shard.x - tx * ihl - cos * iht,
+            shard.y - ty * ihl - sin * iht,
+            shard.x + tx * ihl - cos * iht,
+            shard.y + ty * ihl - sin * iht,
+            shard.x + tx * ihl + cos * iht,
+            shard.y + ty * ihl + sin * iht,
+            shard.x - tx * ihl + cos * iht,
+            shard.y - ty * ihl + sin * iht,
+            midPlateColor,
+            midSteelAlpha,
+            clipBounds,
+            midPlateStyled,
+          )
+        ) {
+          midPlateStyled = true;
+        }
       }
 
       // Pass 3: all 4 high-contrast cyan (#7 slag-aegis) or metallic-violet (#11 cinder-brood) outer bevel strips
-      g.fillStyle(edgeColor, edgeAlpha);
+      let edgeStyled =
+        !darkPlateStyled &&
+        !midPlateStyled &&
+        brightRingStyled &&
+        Math.abs(brightRingAlpha - edgeAlpha) <= 1e-9;
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
         const cos = SHARD_TRIG_SCRATCH[s * 2]!;
@@ -4742,18 +4994,25 @@ export class AshlingShieldShatterPool {
         const hl = shard.halfLen;
         const rimInner = shard.halfThick * 0.55;
         const rimOuter = shard.halfThick + 1.9;
-        fillQuadFast(
-          g,
-          shard.x - tx * hl + cos * rimInner,
-          shard.y - ty * hl + sin * rimInner,
-          shard.x + tx * hl + cos * rimInner,
-          shard.y + ty * hl + sin * rimInner,
-          shard.x + tx * hl + cos * rimOuter,
-          shard.y + ty * hl + sin * rimOuter,
-          shard.x - tx * hl + cos * rimOuter,
-          shard.y - ty * hl + sin * rimOuter,
-          clipBounds,
-        );
+        if (
+          fillStyledQuadFast(
+            g,
+            shard.x - tx * hl + cos * rimInner,
+            shard.y - ty * hl + sin * rimInner,
+            shard.x + tx * hl + cos * rimInner,
+            shard.y + ty * hl + sin * rimInner,
+            shard.x + tx * hl + cos * rimOuter,
+            shard.y + ty * hl + sin * rimOuter,
+            shard.x - tx * hl + cos * rimOuter,
+            shard.y - ty * hl + sin * rimOuter,
+            edgeColor,
+            edgeAlpha,
+            clipBounds,
+            edgeStyled,
+          )
+        ) {
+          edgeStyled = true;
+        }
       }
     }
   }
@@ -4898,10 +5157,10 @@ export function drawAshWarderBulwarkField(
       : 0;
 
   if (drawBacking) {
-    // 1a. [R49-X2 / R71-F3 / AUD4-C3-02] Pass-1 pre-disc dark contour backing (0x0d1015 @ 0.78) for the outer
-    //     containment ring (+2px) & 6 vertex diamonds (+1.4px). Emitted strictly before the soft ground disc so
-    //     perimeter backing sits cleanly beneath the disc edge while reusing the ring's active fillStyle.
-    const outerBackStyled = drawRingFast(
+    // 1a. [R49-X2 / R71-F3 / AUD4-C3-02 / 6bce84e5 #4] Pass-1 pre-disc dark contour backing (0x0d1015 @ 0.78)
+    //     for the outer containment ring (+2px) & 6 vertex diamonds (+1.4px). Lazy fillStyledQuadFast reuses the
+    //     ring's active fillStyle without emitting duplicate or clipped orphan fillStyle calls.
+    let outerBackStyled = drawRingFast(
       g,
       cx,
       cy,
@@ -4913,27 +5172,31 @@ export function drawAshWarderBulwarkField(
       clipBounds,
     );
     const dBackRad = dRad + 1.4;
-    if (!outerBackStyled) {
-      g.fillStyle(0x0d1015, 0.78);
-    }
     for (let i = 0; i < 6; i += 1) {
       const vx = cx + HEX_UNIT_6[i * 2]! * auraR;
       const vy = cy + HEX_UNIT_6[i * 2 + 1]! * auraR;
-      fillQuadFast(
-        g,
-        vx,
-        vy - dBackRad,
-        vx + dBackRad,
-        vy,
-        vx,
-        vy + dBackRad,
-        vx - dBackRad,
-        vy,
-        clipBounds,
-      );
+      if (
+        fillStyledQuadFast(
+          g,
+          vx,
+          vy - dBackRad,
+          vx + dBackRad,
+          vy,
+          vx,
+          vy + dBackRad,
+          vx - dBackRad,
+          vy,
+          0x0d1015,
+          0.78,
+          clipBounds,
+          outerBackStyled,
+        )
+      ) {
+        outerBackStyled = true;
+      }
     }
 
-    // 1b. 24-seg soft teal ground disc (strictly capped <= 0.14; 4-step macro-quantized for 0 float/8-bit inversions)
+    // 1b. 24-seg soft teal ground disc (strictly capped <= 0.14; 4-step macro-quantized; lazy fillStyle)
     const qDiscFlash = quantizeAshWarderLowAlphaFlash(effFlash);
     const discColor =
       qDiscFlash > 0 ? lerpColorHex(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, qDiscFlash) : 0x2ea89a;
@@ -4942,13 +5205,32 @@ export function drawAshWarderBulwarkField(
       0,
       ASH_WARDER_AURA_MAX_FILL_ALPHA,
     );
-    g.fillStyle(discColor, discAlpha);
-    fillDiskFast(g, cx, cy, auraR, BULWARK_CIRCLE_UNIT_24, clipBounds);
+    const discStyled = fillStyledDiskFast(
+      g,
+      cx,
+      cy,
+      auraR,
+      BULWARK_CIRCLE_UNIT_24,
+      discColor,
+      discAlpha,
+      clipBounds,
+    );
 
     // 1c. [R71-F3] Pass-1 post-disc dark contour backing (0x0d1015 @ 0.78, +2px) for the inscribed 6-sided
     //     hex lattice — drawn strictly on top of the soft teal disc and before colored pass-2 so the disc
     //     never washes out inner-hex dark-halo CR (>= 4.18:1 float & 8-bit over #bc8025 + disc, 0 extra draw calls).
-    drawRingFast(g, cx, cy, auraR, HEX_UNIT_6, 4.4, 0x0d1015, 0.78, clipBounds);
+    drawRingFast(
+      g,
+      cx,
+      cy,
+      auraR,
+      HEX_UNIT_6,
+      4.4,
+      0x0d1015,
+      0.78,
+      clipBounds,
+      outerBackStyled && !discStyled,
+    );
   }
 
   if (!drawCore) {
@@ -4991,7 +5273,7 @@ export function drawAshWarderBulwarkField(
     hexSkipStyle,
   );
 
-  // 4. Six vertex diamonds at HEX_UNIT_6 * auraR (12 tris, CR >= 3.71:1 over #bc8025)
+  // 4. Six vertex diamonds at HEX_UNIT_6 * auraR (12 tris, CR >= 3.71:1 over #bc8025; lazy fillStyle => 0 orphan fillStyle)
   const diamondColor =
     qWarderFlash > 0
       ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, qWarderFlash)
@@ -4999,24 +5281,30 @@ export function drawAshWarderBulwarkField(
   const diamondAlpha = clamp(0.74 + (0.1 + 0.08 * pulse01) * qWarderFlash, 0, 0.96);
   const activeTealStyled = hexRingStyled || outerRingStyled;
   const activeTealAlpha = hexRingStyled ? hexAlpha : ringAlpha;
-  if (!activeTealStyled || diamondColor !== ringColor || diamondAlpha !== activeTealAlpha) {
-    g.fillStyle(diamondColor, diamondAlpha);
-  }
+  let diamondStyled =
+    activeTealStyled && diamondColor === ringColor && diamondAlpha === activeTealAlpha;
   for (let i = 0; i < 6; i += 1) {
     const vx = cx + HEX_UNIT_6[i * 2]! * auraR;
     const vy = cy + HEX_UNIT_6[i * 2 + 1]! * auraR;
-    fillQuadFast(
-      g,
-      vx,
-      vy - dRad,
-      vx + dRad,
-      vy,
-      vx,
-      vy + dRad,
-      vx - dRad,
-      vy,
-      clipBounds,
-    );
+    if (
+      fillStyledQuadFast(
+        g,
+        vx,
+        vy - dRad,
+        vx + dRad,
+        vy,
+        vx,
+        vy + dRad,
+        vx - dRad,
+        vy,
+        diamondColor,
+        diamondAlpha,
+        clipBounds,
+        diamondStyled,
+      )
+    ) {
+      diamondStyled = true;
+    }
   }
 }
 
@@ -5637,8 +5925,9 @@ export class AshlingAuraCollapsePool {
         clipBounds,
       );
 
-      // Six inward-collapsing vertex diamond shards along HEX_UNIT_6 (single batched fillStyle)
-      g.fillStyle(shardColor, shardPeakAlpha * fade);
+      // Six inward-collapsing vertex diamond shards along HEX_UNIT_6 (lazy batched fillStyle => 0 orphan fillStyle)
+      const shardAlpha = shardPeakAlpha * fade;
+      let shardStyled = false;
       for (let k = 0; k < 6; k += 1) {
         const ux = HEX_UNIT_6[k * 2]!;
         const uy = HEX_UNIT_6[k * 2 + 1]!;
@@ -5646,18 +5935,25 @@ export class AshlingAuraCollapsePool {
         const sy = slot.y + uy * slot.shardRadius;
         const px = -uy * perpHalf;
         const py = ux * perpHalf;
-        fillQuadFast(
-          g,
-          sx - ux * radialLen,
-          sy - uy * radialLen,
-          sx + px,
-          sy + py,
-          sx + ux * radialLen,
-          sy + uy * radialLen,
-          sx - px,
-          sy - py,
-          clipBounds,
-        );
+        if (
+          fillStyledQuadFast(
+            g,
+            sx - ux * radialLen,
+            sy - uy * radialLen,
+            sx + px,
+            sy + py,
+            sx + ux * radialLen,
+            sy + uy * radialLen,
+            sx - px,
+            sy - py,
+            shardColor,
+            shardAlpha,
+            clipBounds,
+            shardStyled,
+          )
+        ) {
+          shardStyled = true;
+        }
       }
     }
   }
