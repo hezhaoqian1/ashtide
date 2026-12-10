@@ -1,5 +1,5 @@
 import { ALL_CARD_BY_ID } from '../data/cardsExpansion.ts';
-import type { TurretId } from '../data/types.ts';
+import { TURRET_IDS, type TurretId } from '../data/types.ts';
 import {
   META_BONUS_BY_ID,
   META_CARD_UNLOCKS,
@@ -8,6 +8,7 @@ import {
   STARTER_CARD_IDS,
   STARTER_TURRET_ID,
   STARTER_TURRET_IDS,
+  forEachSafeArrayElement,
   isValidTurretId,
 } from './catalog.ts';
 import {
@@ -129,17 +130,17 @@ function readFirstValidNonNegativeInt(
 }
 
 function collectValidTurrets(rawTurrets: unknown, unlockedTurretSet: Set<TurretId>): boolean {
-  if (!Array.isArray(rawTurrets)) {
-    return false;
-  }
   let anyValidTurret = false;
-  for (let i = 0; i < rawTurrets.length; i += 1) {
-    const candidate = rawTurrets[i];
+  forEachSafeArrayElement(rawTurrets, (candidate) => {
     if (isValidTurretId(candidate)) {
       unlockedTurretSet.add(candidate);
       anyValidTurret = true;
+      if (unlockedTurretSet.size >= TURRET_IDS.length) {
+        return false;
+      }
     }
-  }
+    return undefined;
+  });
   return anyValidTurret;
 }
 
@@ -154,13 +155,9 @@ function collectValidCards(
   canonicalCardSet: Set<string>,
   extraCardSet: Set<string>,
 ): CollectValidCardsResult {
-  if (!Array.isArray(rawCards)) {
-    return { anyKnownCard: false, anyExtraCard: false };
-  }
   let anyKnownCard = false;
   let anyExtraCard = false;
-  for (let i = 0; i < rawCards.length; i += 1) {
-    const candidate = rawCards[i];
+  forEachSafeArrayElement(rawCards, (candidate) => {
     if (typeof candidate === 'string') {
       const trimmed = candidate.trim();
       if (VALID_CARD_ID_PATTERN.test(trimmed)) {
@@ -181,11 +178,12 @@ function collectValidCards(
           canonicalCardSet.size >= NON_META_CANONICAL_CARD_COUNT &&
           extraCardSet.size >= MAX_UNLOCKED_CARDS
         ) {
-          break;
+          return false;
         }
       }
     }
-  }
+    return undefined;
+  });
   return { anyKnownCard, anyExtraCard };
 }
 
@@ -389,16 +387,36 @@ export function canonicalStringify(value: unknown): string {
 }
 
 /**
- * Computes a deterministic 32-bit FNV-1a hex checksum over canonical sorted JSON of `payload`.
+ * Computes a deterministic 32-bit FNV-1a hex checksum over standard UTF-8 bytes
+ * of canonical sorted JSON of `payload` (zero-allocation manual UTF-8 encoding;
+ * 100% bit-identical to single-byte ASCII FNV-1a for all ASCII payloads).
  */
 export function computeMetaChecksum(payload: unknown): string {
   const canonical = canonicalStringify(payload);
   let h = FNV_OFFSET_BASIS;
   for (let i = 0; i < canonical.length; i += 1) {
     const code = canonical.charCodeAt(i);
-    h = Math.imul(h ^ (code & 0xff), FNV_PRIME) >>> 0;
-    if (code > 0xff) {
-      h = Math.imul(h ^ ((code >>> 8) & 0xff), FNV_PRIME) >>> 0;
+    if (code <= 0x7f) {
+      h = Math.imul(h ^ code, FNV_PRIME) >>> 0;
+    } else if (code <= 0x7ff) {
+      h = Math.imul(h ^ (0xc0 | (code >>> 6)), FNV_PRIME) >>> 0;
+      h = Math.imul(h ^ (0x80 | (code & 0x3f)), FNV_PRIME) >>> 0;
+    } else {
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < canonical.length) {
+        const low = canonical.charCodeAt(i + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          const cp = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+          i += 1;
+          h = Math.imul(h ^ (0xf0 | (cp >>> 18)), FNV_PRIME) >>> 0;
+          h = Math.imul(h ^ (0x80 | ((cp >>> 12) & 0x3f)), FNV_PRIME) >>> 0;
+          h = Math.imul(h ^ (0x80 | ((cp >>> 6) & 0x3f)), FNV_PRIME) >>> 0;
+          h = Math.imul(h ^ (0x80 | (cp & 0x3f)), FNV_PRIME) >>> 0;
+          continue;
+        }
+      }
+      h = Math.imul(h ^ (0xe0 | (code >>> 12)), FNV_PRIME) >>> 0;
+      h = Math.imul(h ^ (0x80 | ((code >>> 6) & 0x3f)), FNV_PRIME) >>> 0;
+      h = Math.imul(h ^ (0x80 | (code & 0x3f)), FNV_PRIME) >>> 0;
     }
   }
   return (h >>> 0).toString(16).padStart(8, '0');

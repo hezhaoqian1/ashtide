@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TURRET_IDS } from '../src/data/index.ts';
 import {
   MAX_UNLOCKED_CARDS,
   META_BONUSES,
@@ -11,12 +12,14 @@ import {
   STARTER_CARD_IDS,
   canonicalStringify,
   computeMetaChecksum,
+  computeMetaMilestones,
   createDefaultMetaSaveData,
   createMetaSaveEnvelope,
   getMetaBonusNextCost,
   inspectExternalMetaSave,
   loadMetaSave,
   loadMetaSaveWithRaw,
+  mergeMonotonicMetaSave,
   migrateAndSanitizeMetaSave,
   resolveUnlockedUpgradeCards,
   salvageCorruptedMetaSavePair,
@@ -2087,5 +2090,852 @@ describe('Wave-7 Finding 5 [P2]: resolveUnlockedUpgradeCards & MetaProgressionSt
       starterCardA.id,
       gatedColdBore.id,
     ]);
+  });
+});
+
+describe('Wave-11 P1-1 + Retro P2-6: Bounded Safe Array Iteration Against Huge Sparse Arrays & Hostile Proxy Length', () => {
+  const starterCardA = ALL_IMPLEMENTED_UPGRADE_CARDS.find(
+    (card) => card.id === 'ballistics-trifurcate-prism',
+  )!;
+  const starterCardB = ALL_IMPLEMENTED_UPGRADE_CARDS.find(
+    (card) => card.id === 'chassis-kill-vent',
+  )!;
+  const gatedColdBore = ALL_IMPLEMENTED_UPGRADE_CARDS.find(
+    (card) => card.id === 'chassis-cold-bore-chamber',
+  )!;
+
+  function createTrackedHugeLengthProxy<T>(
+    target: T[],
+    fakeLength: number,
+  ): { readonly proxy: T[]; readonly getAccessCount: () => number } {
+    let accessCount = 0;
+    const proxy = new Proxy(target, {
+      get(t, p, r) {
+        accessCount += 1;
+        if (p === 'length') {
+          return fakeLength;
+        }
+        return Reflect.get(t, p, r);
+      },
+      getOwnPropertyDescriptor(t, p) {
+        accessCount += 1;
+        return Reflect.getOwnPropertyDescriptor(t, p);
+      },
+    });
+    return { proxy, getAccessCount: () => accessCount };
+  }
+
+  it('bounds Proxy length scans across migrateAndSanitizeMetaSave, mergeMonotonicMetaSave, createMetaSaveEnvelope, resolveUnlockedUpgradeCards, and computeMetaMilestones, and processes sparse[200_000_000], new Array(2**32-1), and MAX_SAFE_INTEGER Proxy in < 200ms', () => {
+    // Phase 1: Fast hostile-length Proxy probe (length = 100_000) verifying O(actual keys) access count (< 100)
+    const migrateTurretProbe = createTrackedHugeLengthProxy(['ridgebreaker'], 100_000);
+    const migrateCardProbe = createTrackedHugeLengthProxy([gatedColdBore.id], 100_000);
+    const migratedFromProxy = migrateAndSanitizeMetaSave({
+      ash: 120,
+      unlockedTurretIds: migrateTurretProbe.proxy,
+      unlockedCardIds: migrateCardProbe.proxy,
+    });
+    expect(migratedFromProxy.unlockedTurretIds).toContain('ridgebreaker');
+    expect(migratedFromProxy.unlockedCardIds).toContain(gatedColdBore.id);
+    expect(migrateTurretProbe.getAccessCount()).toBeLessThan(100);
+    expect(migrateCardProbe.getAccessCount()).toBeLessThan(100);
+
+    const mergeTurretProbe = createTrackedHugeLengthProxy(['mawbore'], 100_000);
+    const mergeCardProbe = createTrackedHugeLengthProxy(['tide-glass-bounty'], 100_000);
+    const mergedFromProxy = mergeMonotonicMetaSave(
+      createDefaultMetaSaveData(),
+      {
+        ...createDefaultMetaSaveData(),
+        unlockedTurretIds: mergeTurretProbe.proxy as unknown as MetaSaveData['unlockedTurretIds'],
+        unlockedCardIds: mergeCardProbe.proxy,
+      },
+    );
+    expect(mergedFromProxy.unlockedTurretIds).toContain('mawbore');
+    expect(mergedFromProxy.unlockedCardIds).toContain('tide-glass-bounty');
+    expect(mergeTurretProbe.getAccessCount()).toBeLessThan(100);
+    expect(mergeCardProbe.getAccessCount()).toBeLessThan(100);
+
+    const envTurretProbe = createTrackedHugeLengthProxy(['ashlance'], 100_000);
+    const envCardProbe = createTrackedHugeLengthProxy([gatedColdBore.id], 100_000);
+    const envFromProxy = createMetaSaveEnvelope({
+      ...createDefaultMetaSaveData(),
+      unlockedTurretIds: envTurretProbe.proxy as unknown as MetaSaveData['unlockedTurretIds'],
+      unlockedCardIds: envCardProbe.proxy,
+    });
+    expect(envFromProxy.payload.unlockedTurretIds).toContain('ashlance');
+    expect(envFromProxy.payload.unlockedCardIds).toContain(gatedColdBore.id);
+    expect(envTurretProbe.getAccessCount()).toBeLessThan(100);
+    expect(envCardProbe.getAccessCount()).toBeLessThan(100);
+
+    const unlockedProbe = createTrackedHugeLengthProxy([gatedColdBore.id], 100_000);
+    const allCardsProbe = createTrackedHugeLengthProxy(
+      [starterCardA, gatedColdBore],
+      100_000,
+    );
+    const resolvedFromProxy = resolveUnlockedUpgradeCards(
+      unlockedProbe.proxy,
+      allCardsProbe.proxy,
+    );
+    expect(resolvedFromProxy).toEqual([starterCardA, gatedColdBore]);
+    expect(unlockedProbe.getAccessCount()).toBeLessThan(100);
+    expect(allCardsProbe.getAccessCount()).toBeLessThan(100);
+
+    const milestoneTurretProbe = createTrackedHugeLengthProxy(['ashrain', 'ridgebreaker'], 100_000);
+    const milestoneCardProbe = createTrackedHugeLengthProxy([gatedColdBore.id], 100_000);
+    const milestonesFromProxy = computeMetaMilestones({
+      ...createDefaultMetaSaveData(),
+      ash: 100,
+      unlockedTurretIds: milestoneTurretProbe.proxy as unknown as MetaSaveData['unlockedTurretIds'],
+      unlockedCardIds: milestoneCardProbe.proxy,
+    });
+    expect(milestonesFromProxy.unlockedTurretCount).toBe(2);
+    expect(milestonesFromProxy.unlockedCardCount).toBe(1);
+    expect(milestoneTurretProbe.getAccessCount()).toBeLessThan(100);
+    expect(milestoneCardProbe.getAccessCount()).toBeLessThan(100);
+
+    // Phase 2: Real huge sparse arrays (index 200_000_000), max-length empty array (2**32 - 1), and Number.MAX_SAFE_INTEGER Proxy
+    const sparseTurrets: unknown[] = [];
+    sparseTurrets[5_000] = 'mawbore';
+    sparseTurrets[200_000_000] = 'ridgebreaker';
+
+    const sparseCards: unknown[] = [];
+    sparseCards[6_000] = 'tide-glass-bounty';
+    sparseCards[200_000_000] = 'chassis-cold-bore-chamber';
+
+    const sparseAllCards: unknown[] = [];
+    const starterAFirst: AnyUpgradeCardDef = { ...starterCardA, name: 'SPARSE_FIRST_A' };
+    const starterADup: AnyUpgradeCardDef = { ...starterCardA, name: 'SPARSE_DUP_A' };
+    sparseAllCards[5_000] = starterAFirst;
+    sparseAllCards[10_000] = gatedColdBore;
+    sparseAllCards[200_000_000] = starterADup;
+    sparseAllCards[200_000_001] = starterCardB;
+
+    const hugeEmpty: unknown[] = new Array(2 ** 32 - 1);
+
+    const proxyMaxSafeCards = new Proxy([starterCardA], {
+      get(t, p, r) {
+        if (p === 'length') {
+          return Number.MAX_SAFE_INTEGER;
+        }
+        return Reflect.get(t, p, r);
+      },
+    });
+    const proxyMaxSafeTurrets = new Proxy(['ashrain', 'tidereel'], {
+      get(t, p, r) {
+        if (p === 'length') {
+          return Number.MAX_SAFE_INTEGER;
+        }
+        return Reflect.get(t, p, r);
+      },
+    });
+    const proxyMaxSafeCardIds = new Proxy(['chassis-cold-bore-chamber'], {
+      get(t, p, r) {
+        if (p === 'length') {
+          return Number.MAX_SAFE_INTEGER;
+        }
+        return Reflect.get(t, p, r);
+      },
+    });
+
+    const startMs = Date.now();
+
+    // 1. migrateAndSanitizeMetaSave
+    const migratedSparse = migrateAndSanitizeMetaSave({
+      ash: 150,
+      unlockedTurretIds: sparseTurrets,
+      unlockedCardIds: sparseCards,
+    });
+    expect(migratedSparse.unlockedTurretIds).toEqual(['ashrain', 'mawbore', 'ridgebreaker']);
+    expect(migratedSparse.unlockedCardIds).toEqual([
+      ...STARTER_CARD_IDS,
+      'tide-glass-bounty',
+      'chassis-cold-bore-chamber',
+    ]);
+
+    const migratedHugeEmpty = migrateAndSanitizeMetaSave({
+      ash: 40,
+      unlockedTurretIds: hugeEmpty,
+      unlockedCardIds: hugeEmpty,
+    });
+    expect(migratedHugeEmpty.unlockedTurretIds).toEqual(['ashrain']);
+    expect(migratedHugeEmpty.unlockedCardIds).toEqual([...STARTER_CARD_IDS]);
+
+    const migratedMaxSafe = migrateAndSanitizeMetaSave({
+      ash: 60,
+      unlockedTurretIds: proxyMaxSafeTurrets,
+      unlockedCardIds: proxyMaxSafeCardIds,
+    });
+    expect(migratedMaxSafe.unlockedTurretIds).toEqual(['ashrain', 'tidereel']);
+    expect(migratedMaxSafe.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+
+    // 2. mergeMonotonicMetaSave
+    const mergedSparse = mergeMonotonicMetaSave(
+      {
+        ...createDefaultMetaSaveData(),
+        unlockedTurretIds: hugeEmpty as unknown as MetaSaveData['unlockedTurretIds'],
+        unlockedCardIds: hugeEmpty as unknown as MetaSaveData['unlockedCardIds'],
+      },
+      {
+        ...createDefaultMetaSaveData(),
+        unlockedTurretIds: sparseTurrets as unknown as MetaSaveData['unlockedTurretIds'],
+        unlockedCardIds: sparseCards as unknown as MetaSaveData['unlockedCardIds'],
+      },
+    );
+    expect(mergedSparse.unlockedTurretIds).toEqual(['ashrain', 'mawbore', 'ridgebreaker']);
+    expect(mergedSparse.unlockedCardIds).toContain('tide-glass-bounty');
+    expect(mergedSparse.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+
+    // 3. createMetaSaveEnvelope
+    const envSparse = createMetaSaveEnvelope({
+      ...createDefaultMetaSaveData(),
+      unlockedTurretIds: sparseTurrets as unknown as MetaSaveData['unlockedTurretIds'],
+      unlockedCardIds: sparseCards as unknown as MetaSaveData['unlockedCardIds'],
+    });
+    expect(envSparse.checksum).toMatch(/^[0-9a-f]{8}$/);
+    expect(envSparse.payload.unlockedTurretIds).toEqual(['ashrain', 'mawbore', 'ridgebreaker']);
+    expect(envSparse.payload.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+
+    const envMaxSafe = createMetaSaveEnvelope({
+      ...createDefaultMetaSaveData(),
+      unlockedTurretIds: proxyMaxSafeTurrets as unknown as MetaSaveData['unlockedTurretIds'],
+      unlockedCardIds: proxyMaxSafeCardIds as unknown as MetaSaveData['unlockedCardIds'],
+    });
+    expect(envMaxSafe.checksum).toMatch(/^[0-9a-f]{8}$/);
+    expect(envMaxSafe.payload.unlockedTurretIds).toEqual(['ashrain', 'tidereel']);
+
+    // 4. resolveUnlockedUpgradeCards (ascending first-come-first-served deduplication on sparse arrays + MAX_SAFE_INTEGER Proxy)
+    const resolvedSparse = resolveUnlockedUpgradeCards(
+      sparseCards as unknown as readonly string[],
+      sparseAllCards as unknown as readonly AnyUpgradeCardDef[],
+    );
+    expect(resolvedSparse.map((c) => c.id)).toEqual([
+      starterCardA.id,
+      gatedColdBore.id,
+      starterCardB.id,
+    ]);
+    expect(resolvedSparse[0]).toBe(starterAFirst);
+
+    expect(
+      resolveUnlockedUpgradeCards(
+        hugeEmpty as unknown as readonly string[],
+        hugeEmpty as unknown as readonly AnyUpgradeCardDef[],
+      ),
+    ).toEqual([]);
+
+    expect(
+      resolveUnlockedUpgradeCards(
+        proxyMaxSafeCardIds as unknown as readonly string[],
+        proxyMaxSafeCards as unknown as readonly AnyUpgradeCardDef[],
+      ),
+    ).toEqual([starterCardA]);
+
+    // 5. computeMetaMilestones (sparse arrays, hugeEmpty, MAX_SAFE_INTEGER Proxy, and non-array/null defense)
+    const milestonesSparse = computeMetaMilestones({
+      ...createDefaultMetaSaveData(),
+      ash: 100,
+      unlockedTurretIds: sparseTurrets as unknown as MetaSaveData['unlockedTurretIds'],
+      unlockedCardIds: sparseCards as unknown as MetaSaveData['unlockedCardIds'],
+    });
+    expect(milestonesSparse.unlockedTurretCount).toBe(2);
+    expect(milestonesSparse.unlockedCardCount).toBe(2);
+
+    const milestonesHugeEmpty = computeMetaMilestones({
+      ...createDefaultMetaSaveData(),
+      ash: 50,
+      unlockedTurretIds: hugeEmpty as unknown as MetaSaveData['unlockedTurretIds'],
+      unlockedCardIds: hugeEmpty as unknown as MetaSaveData['unlockedCardIds'],
+    });
+    expect(milestonesHugeEmpty.unlockedTurretCount).toBe(0);
+    expect(milestonesHugeEmpty.unlockedCardCount).toBe(0);
+
+    const milestonesMaxSafe = computeMetaMilestones({
+      ...createDefaultMetaSaveData(),
+      ash: 50,
+      unlockedTurretIds: proxyMaxSafeTurrets as unknown as MetaSaveData['unlockedTurretIds'],
+      unlockedCardIds: proxyMaxSafeCardIds as unknown as MetaSaveData['unlockedCardIds'],
+    });
+    expect(milestonesMaxSafe.unlockedTurretCount).toBe(2);
+    expect(milestonesMaxSafe.unlockedCardCount).toBe(1);
+
+    const milestonesNullFields = computeMetaMilestones({
+      ...createDefaultMetaSaveData(),
+      unlockedTurretIds: null as unknown as MetaSaveData['unlockedTurretIds'],
+      unlockedCardIds: { bad: true } as unknown as MetaSaveData['unlockedCardIds'],
+    });
+    expect(milestonesNullFields.unlockedTurretCount).toBe(0);
+    expect(milestonesNullFields.unlockedCardCount).toBe(0);
+
+    expect(Date.now() - startMs).toBeLessThan(200);
+  });
+
+  it('exits collectValidTurrets early once all 6 canonical turrets are collected and safely handles throwing/non-array/hostile ownKeys inputs', () => {
+    let readPastAllSix = 0;
+    const turretsWithTailTrap: unknown[] = [...TURRET_IDS];
+    Object.defineProperty(turretsWithTailTrap, TURRET_IDS.length, {
+      enumerable: true,
+      get() {
+        readPastAllSix += 1;
+        return 'ashrain';
+      },
+    });
+    const migratedAllSix = migrateAndSanitizeMetaSave({
+      unlockedTurretIds: turretsWithTailTrap,
+    });
+    expect(migratedAllSix.unlockedTurretIds.length).toBe(TURRET_IDS.length);
+    expect(readPastAllSix).toBe(0);
+
+    // Hostile throwing ownKeys Proxy on slow path (length > 4096) never crashes
+    const throwingOwnKeysProxy = new Proxy([] as unknown[], {
+      get(t, p, r) {
+        if (p === 'length') {
+          return 50_000;
+        }
+        return Reflect.get(t, p, r);
+      },
+      ownKeys() {
+        throw new Error('hostile_own_keys_boom');
+      },
+    });
+    expect(() =>
+      migrateAndSanitizeMetaSave({
+        ash: 80,
+        unlockedTurretIds: throwingOwnKeysProxy,
+        unlockedCardIds: throwingOwnKeysProxy,
+      }),
+    ).not.toThrow();
+    expect(
+      resolveUnlockedUpgradeCards(
+        throwingOwnKeysProxy as unknown as readonly string[],
+        throwingOwnKeysProxy as unknown as readonly AnyUpgradeCardDef[],
+      ),
+    ).toEqual([]);
+    expect(() =>
+      computeMetaMilestones({
+        ...createDefaultMetaSaveData(),
+        unlockedTurretIds: throwingOwnKeysProxy as unknown as MetaSaveData['unlockedTurretIds'],
+        unlockedCardIds: throwingOwnKeysProxy as unknown as MetaSaveData['unlockedCardIds'],
+      }),
+    ).not.toThrow();
+
+    // Unsorted / non-canonical ownKeys Proxy on slow path sorts numeric indices ascending and ignores non-canonical / out-of-range keys
+    const unsortedOwnKeysProxy = new Proxy([] as unknown[], {
+      get(t, p, r) {
+        if (p === 'length') {
+          return 10_000;
+        }
+        if (p === '5000') {
+          return 'ridgebreaker';
+        }
+        if (p === '10') {
+          return 'mawbore';
+        }
+        if (p === '01' || p === '10000' || p === 'foo') {
+          return 'ashlance';
+        }
+        return Reflect.get(t, p, r);
+      },
+      ownKeys() {
+        return ['01', 'foo', '10000', '5000', '10', 'length'];
+      },
+      getOwnPropertyDescriptor(t, p) {
+        if (p === '01' || p === 'foo' || p === '10000' || p === '5000' || p === '10') {
+          return { enumerable: true, configurable: true, value: 'ignored' };
+        }
+        return Reflect.getOwnPropertyDescriptor(t, p);
+      },
+    });
+    const migratedUnsorted = migrateAndSanitizeMetaSave({
+      unlockedTurretIds: unsortedOwnKeysProxy,
+    });
+    expect(migratedUnsorted.unlockedTurretIds).toEqual(['ashrain', 'mawbore', 'ridgebreaker']);
+
+    // Hostile Proxy returning 20,000 keys from ownKeys is capped at MAX_SPARSE_SCAN_KEYS (8192) element reads
+    const twentyKKeys = Array.from({ length: 20_000 }, (_, i) => String(i));
+    twentyKKeys.push('length');
+    let floodIndexReads = 0;
+    const floodOwnKeysProxy = new Proxy([] as unknown[], {
+      get(t, p, r) {
+        if (p === 'length') {
+          return 100_000;
+        }
+        if (typeof p === 'string' && /^\d+$/.test(p)) {
+          floodIndexReads += 1;
+          return null;
+        }
+        return Reflect.get(t, p, r);
+      },
+      ownKeys() {
+        return twentyKKeys;
+      },
+      getOwnPropertyDescriptor(t, p) {
+        if (typeof p === 'string' && /^\d+$/.test(p)) {
+          return { enumerable: true, configurable: true, value: null };
+        }
+        return Reflect.getOwnPropertyDescriptor(t, p);
+      },
+    });
+    expect(
+      resolveUnlockedUpgradeCards(
+        STARTER_CARD_IDS,
+        floodOwnKeysProxy as unknown as readonly AnyUpgradeCardDef[],
+      ),
+    ).toEqual([]);
+    expect(floodIndexReads).toBe(8192);
+  });
+
+  it('Wave-11 P2-1: enforces ECMA-262 array index/length upper bounds, caps Object.getOwnPropertyNames raw key scan without descriptor amplification, scans len=5000 dense arrays completely, and skips prototype properties on slow path', () => {
+    // 1. Proxy with length: Number.MAX_SAFE_INTEGER MUST ignore out-of-ECMA-262-range & non-canonical keys
+    //    ('4294967295', '4294967296', '-1', '1e5') without leaking any canonical turret IDs
+    const maxSafeExpandoValues: Record<string, unknown> = {
+      '0': 'tidereel',
+      '4294967295': 'mawbore',
+      '4294967296': 'ridgebreaker',
+      '-1': 'ashlance',
+      '1e5': 'cinderlob',
+    };
+    const maxSafeExpandoTurrets = new Proxy([] as unknown[], {
+      get(t, p, r) {
+        if (p === 'length') {
+          return Number.MAX_SAFE_INTEGER;
+        }
+        if (typeof p === 'string' && Object.prototype.hasOwnProperty.call(maxSafeExpandoValues, p)) {
+          return maxSafeExpandoValues[p];
+        }
+        return Reflect.get(t, p, r);
+      },
+      ownKeys() {
+        return ['0', '4294967295', '4294967296', '-1', '1e5', 'length'];
+      },
+      getOwnPropertyDescriptor(t, p) {
+        if (typeof p === 'string' && Object.prototype.hasOwnProperty.call(maxSafeExpandoValues, p)) {
+          return { enumerable: true, configurable: true, value: maxSafeExpandoValues[p] };
+        }
+        return Reflect.getOwnPropertyDescriptor(t, p);
+      },
+    });
+    const migratedExpando = migrateAndSanitizeMetaSave({
+      ash: 50,
+      unlockedTurretIds: maxSafeExpandoTurrets,
+    });
+    expect(migratedExpando.unlockedTurretIds).toEqual(['ashrain', 'tidereel']);
+    expect(migratedExpando.unlockedTurretIds).not.toContain('mawbore');
+    expect(migratedExpando.unlockedTurretIds).not.toContain('ridgebreaker');
+    expect(migratedExpando.unlockedTurretIds).not.toContain('ashlance');
+    expect(migratedExpando.unlockedTurretIds).not.toContain('cinderlob');
+
+    const milestonesExpando = computeMetaMilestones({
+      ...createDefaultMetaSaveData(),
+      unlockedTurretIds: maxSafeExpandoTurrets as unknown as MetaSaveData['unlockedTurretIds'],
+    });
+    expect(milestonesExpando.unlockedTurretCount).toBe(1);
+
+    // Closed upper bound: max valid ECMA-262 array index (0xfffffffe = 4294967294) MUST be accepted
+    // while 0xffffffff (4294967295) is rejected
+    const maxBoundaryValues: Record<string, unknown> = {
+      '4294967294': 'cinderlob',
+      '4294967295': 'mawbore',
+    };
+    const maxBoundaryTurrets = new Proxy([] as unknown[], {
+      get(t, p, r) {
+        if (p === 'length') {
+          return Number.MAX_SAFE_INTEGER;
+        }
+        if (typeof p === 'string' && Object.prototype.hasOwnProperty.call(maxBoundaryValues, p)) {
+          return maxBoundaryValues[p];
+        }
+        return Reflect.get(t, p, r);
+      },
+      ownKeys() {
+        return ['4294967294', '4294967295', 'length'];
+      },
+      getOwnPropertyDescriptor(t, p) {
+        if (typeof p === 'string' && Object.prototype.hasOwnProperty.call(maxBoundaryValues, p)) {
+          return { enumerable: true, configurable: true, value: maxBoundaryValues[p] };
+        }
+        return Reflect.getOwnPropertyDescriptor(t, p);
+      },
+    });
+    const migratedBoundary = migrateAndSanitizeMetaSave({
+      ash: 50,
+      unlockedTurretIds: maxBoundaryTurrets,
+    });
+    expect(migratedBoundary.unlockedTurretIds).toEqual(['ashrain', 'cinderlob']);
+    expect(migratedBoundary.unlockedTurretIds).not.toContain('mawbore');
+
+    const maxSafeExpandoCardValues: Record<string, unknown> = {
+      '0': starterCardA,
+      '4294967295': starterCardB,
+      '4294967296': starterCardB,
+      '-1': starterCardB,
+      '1e5': starterCardB,
+    };
+    const maxSafeExpandoAllCards = new Proxy([] as unknown[], {
+      get(t, p, r) {
+        if (p === 'length') {
+          return Number.MAX_SAFE_INTEGER;
+        }
+        if (
+          typeof p === 'string' &&
+          Object.prototype.hasOwnProperty.call(maxSafeExpandoCardValues, p)
+        ) {
+          return maxSafeExpandoCardValues[p];
+        }
+        return Reflect.get(t, p, r);
+      },
+      ownKeys() {
+        return ['0', '4294967295', '4294967296', '-1', '1e5', 'length'];
+      },
+      getOwnPropertyDescriptor(t, p) {
+        if (
+          typeof p === 'string' &&
+          Object.prototype.hasOwnProperty.call(maxSafeExpandoCardValues, p)
+        ) {
+          return { enumerable: true, configurable: true, value: maxSafeExpandoCardValues[p] };
+        }
+        return Reflect.getOwnPropertyDescriptor(t, p);
+      },
+    });
+    expect(
+      resolveUnlockedUpgradeCards(
+        STARTER_CARD_IDS,
+        maxSafeExpandoAllCards as unknown as readonly AnyUpgradeCardDef[],
+      ).map((c) => c.id),
+    ).toEqual([starterCardA.id]);
+
+    // 2. Hostile Proxy with 20,000 non-index keys triggers ZERO getOwnPropertyDescriptor calls
+    //    (Object.getOwnPropertyNames + rawKeyLimit cap) and non-enumerable own index matches fast path
+    const nonIndexFloodKeys = Array.from({ length: 20_000 }, (_, i) => `expando_${i}`);
+    nonIndexFloodKeys.push('length');
+    let descriptorTrapCalls = 0;
+    const nonIndexFloodProxy = new Proxy([] as unknown[], {
+      get(t, p, r) {
+        if (p === 'length') {
+          return 100_000;
+        }
+        return Reflect.get(t, p, r);
+      },
+      ownKeys() {
+        return nonIndexFloodKeys;
+      },
+      getOwnPropertyDescriptor(t, p) {
+        descriptorTrapCalls += 1;
+        return Reflect.getOwnPropertyDescriptor(t, p);
+      },
+    });
+    expect(
+      migrateAndSanitizeMetaSave({ unlockedTurretIds: nonIndexFloodProxy }).unlockedTurretIds,
+    ).toEqual(['ashrain']);
+    expect(descriptorTrapCalls).toBe(0);
+
+    const nonEnumSlowTurrets: unknown[] = new Array(6_000);
+    Object.defineProperty(nonEnumSlowTurrets, 5_000, {
+      value: 'mawbore',
+      enumerable: false,
+      configurable: true,
+    });
+    expect(
+      migrateAndSanitizeMetaSave({ unlockedTurretIds: nonEnumSlowTurrets }).unlockedTurretIds,
+    ).toEqual(['ashrain', 'mawbore']);
+
+    // 3. Legal dense array with len = 5000 (4096 < len <= 8192): first 4500 invalid/duplicate,
+    //    index 4500 valid turret/card -> slow path scans completely without truncating at 4096
+    const dense5000Turrets: unknown[] = new Array(5_000).fill('invalid-turret');
+    for (let i = 0; i < 100; i += 1) {
+      dense5000Turrets[i] = 'ashrain';
+    }
+    dense5000Turrets[4_500] = 'ridgebreaker';
+    const migratedDense5000 = migrateAndSanitizeMetaSave({
+      unlockedTurretIds: dense5000Turrets,
+    });
+    expect(migratedDense5000.unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+
+    const dense5000CardIds: unknown[] = new Array(5_000).fill('invalid-card-id');
+    for (let i = 0; i < 100; i += 1) {
+      dense5000CardIds[i] = STARTER_CARD_IDS[0];
+    }
+    dense5000CardIds[4_500] = 'tide-glass-bounty';
+    const migratedDense5000Cards = migrateAndSanitizeMetaSave({
+      unlockedCardIds: dense5000CardIds,
+    });
+    expect(migratedDense5000Cards.unlockedCardIds).toContain('tide-glass-bounty');
+
+    const dense5000AllCards: unknown[] = new Array(5_000).fill(null);
+    for (let i = 0; i < 100; i += 1) {
+      dense5000AllCards[i] = starterCardA;
+    }
+    dense5000AllCards[4_500] = starterCardB;
+    const resolvedDense5000 = resolveUnlockedUpgradeCards(
+      STARTER_CARD_IDS,
+      dense5000AllCards as unknown as readonly AnyUpgradeCardDef[],
+    );
+    expect(resolvedDense5000.map((c) => c.id)).toEqual([starterCardA.id, starterCardB.id]);
+
+    const milestonesDense5000 = computeMetaMilestones({
+      ...createDefaultMetaSaveData(),
+      unlockedTurretIds: dense5000Turrets as unknown as MetaSaveData['unlockedTurretIds'],
+      unlockedCardIds: dense5000CardIds as unknown as MetaSaveData['unlockedCardIds'],
+    });
+    expect(milestonesDense5000.unlockedTurretCount).toBe(2);
+    expect(milestonesDense5000.unlockedCardCount).toBe(1);
+
+    // 4. Slow path skips prototype properties (new Array(10_000) + Object.setPrototypeOf(..., ['ridgebreaker']))
+    const protoSlowTurrets: unknown[] = new Array(10_000);
+    Object.setPrototypeOf(protoSlowTurrets, ['ridgebreaker']);
+    expect(protoSlowTurrets[0]).toBe('ridgebreaker');
+    expect(
+      migrateAndSanitizeMetaSave({ unlockedTurretIds: protoSlowTurrets }).unlockedTurretIds,
+    ).toEqual(['ashrain']);
+
+    const protoSlowCards: unknown[] = new Array(10_000);
+    Object.setPrototypeOf(protoSlowCards, ['tide-glass-bounty']);
+    expect(
+      migrateAndSanitizeMetaSave({ unlockedCardIds: protoSlowCards }).unlockedCardIds,
+    ).toEqual([...STARTER_CARD_IDS]);
+
+    const protoSlowAllCards: unknown[] = new Array(10_000);
+    Object.setPrototypeOf(protoSlowAllCards, [starterCardA]);
+    expect(
+      resolveUnlockedUpgradeCards(
+        STARTER_CARD_IDS,
+        protoSlowAllCards as unknown as readonly AnyUpgradeCardDef[],
+      ),
+    ).toEqual([]);
+
+    const milestonesProtoSlow = computeMetaMilestones({
+      ...createDefaultMetaSaveData(),
+      unlockedTurretIds: protoSlowTurrets as unknown as MetaSaveData['unlockedTurretIds'],
+      unlockedCardIds: protoSlowCards as unknown as MetaSaveData['unlockedCardIds'],
+    });
+    expect(milestonesProtoSlow.unlockedTurretCount).toBe(0);
+    expect(milestonesProtoSlow.unlockedCardCount).toBe(0);
+  });
+});
+
+describe('Wave-11 P1-2: Standard Unambiguous UTF-8 FNV-1a in computeMetaChecksum', () => {
+  function legacySingleByteAsciiFnv1a(ascii: string): string {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < ascii.length; i += 1) {
+      h = Math.imul(h ^ ascii.charCodeAt(i), 0x01000193) >>> 0;
+    }
+    return (h >>> 0).toString(16).padStart(8, '0');
+  }
+
+  function referenceUtf8Fnv1a(text: string): string {
+    const bytes = new TextEncoder().encode(text);
+    let h = 0x811c9dc5;
+    for (let i = 0; i < bytes.length; i += 1) {
+      h = Math.imul(h ^ bytes[i]!, 0x01000193) >>> 0;
+    }
+    return (h >>> 0).toString(16).padStart(8, '0');
+  }
+
+  it('prevents ASCII-vs-BMP and JSON-structural forgery collisions previously possible with undelimited UTF-16 byte feeding', () => {
+    expect(computeMetaChecksum({ a: 'AA' })).not.toBe(computeMetaChecksum({ a: '\u4141' }));
+    expect(computeMetaChecksum({ 'ash\u3a22\u2c30\u7822': '1' })).not.toBe(
+      computeMetaChecksum({ ash: 0, x: '1' }),
+    );
+
+    // End-to-end envelope forgery check: checksum for spoofed BMP-key payload MUST NOT validate { ash: 0, x: '1' }
+    const spoofChecksum = computeMetaChecksum({ 'ash\u3a22\u2c30\u7822': '1' });
+    const forgedEnvelopeRaw = JSON.stringify({
+      v: 99,
+      checksum: spoofChecksum,
+      payload: { ash: 0, x: '1' },
+    });
+    const sForged = createMemoryStorage({ [META_SAVE_KEY]: forgedEnvelopeRaw });
+    expect(inspectExternalMetaSave(sForged)).toEqual({ status: 'corrupted' });
+    expect(loadMetaSave(sForged, { readOnly: true }).status).toBe('repaired_corrupt');
+  });
+
+  it('produces deterministic 8-hex standard UTF-8 FNV-1a checksums across 2-byte, 3-byte, 4-byte surrogate pairs, and lone surrogates, and detects single-character tampering in verifyMetaEnvelope', () => {
+    const unicodePayloads: ReadonlyArray<{
+      readonly label: string;
+      readonly payload: Record<string, unknown>;
+      readonly tampered: Record<string, unknown>;
+    }> = [
+      {
+        label: '2-byte Latin (é)',
+        payload: { schemaVersion: 99, ash: 10, note: 'café' },
+        tampered: { schemaVersion: 99, ash: 10, note: 'cafè' },
+      },
+      {
+        label: '3-byte CJK (灰潮)',
+        payload: { schemaVersion: 99, ash: 20, note: '灰潮' },
+        tampered: { schemaVersion: 99, ash: 20, note: '灰烬' },
+      },
+      {
+        label: '4-byte surrogate pair (🔥)',
+        payload: { schemaVersion: 99, ash: 30, note: '🔥' },
+        tampered: { schemaVersion: 99, ash: 30, note: '🚀' },
+      },
+      {
+        label: 'lone high surrogate',
+        payload: { schemaVersion: 99, ash: 40, note: '\ud83d' },
+        tampered: { schemaVersion: 99, ash: 40, note: '\ud83e' },
+      },
+      {
+        label: 'lone low surrogate',
+        payload: { schemaVersion: 99, ash: 50, note: '\udd25' },
+        tampered: { schemaVersion: 99, ash: 50, note: '\udd26' },
+      },
+    ];
+
+    for (const entry of unicodePayloads) {
+      const chk1 = computeMetaChecksum(entry.payload);
+      const chk2 = computeMetaChecksum(entry.payload);
+      expect(chk1).toMatch(/^[0-9a-f]{8}$/);
+      expect(chk1).toBe(chk2);
+      expect(chk1).toBe(referenceUtf8Fnv1a(canonicalStringify(entry.payload)));
+      expect(computeMetaChecksum(entry.tampered)).not.toBe(chk1);
+
+      // Valid envelope is accepted by verifyMetaEnvelope (via inspectExternalMetaSave & loadMetaSave)
+      const validRaw = JSON.stringify({
+        v: 99,
+        checksum: chk1,
+        payload: entry.payload,
+      });
+      const sValid = createMemoryStorage({ [META_SAVE_KEY]: validRaw });
+      expect(inspectExternalMetaSave(sValid)).toEqual({ status: 'future_version', version: 99 });
+      expect(loadMetaSave(sValid, { readOnly: true }).status).toBe('ok');
+
+      // Single-character tampering in payload invalidates verifyMetaEnvelope
+      const tamperedRaw = JSON.stringify({
+        v: 99,
+        checksum: chk1,
+        payload: entry.tampered,
+      });
+      const sTampered = createMemoryStorage({ [META_SAVE_KEY]: tamperedRaw });
+      expect(inspectExternalMetaSave(sTampered)).toEqual({ status: 'corrupted' });
+      expect(loadMetaSave(sTampered, { readOnly: true }).status).toBe('repaired_corrupt');
+    }
+
+    // Lone high surrogate, lone low surrogate, and U+FFFD replacement character must be pairwise distinct
+    const loneHighChk = computeMetaChecksum({ note: '\ud83d' });
+    const loneLowChk = computeMetaChecksum({ note: '\udd25' });
+    const replacementChk = computeMetaChecksum({ note: '\ufffd' });
+    expect(loneHighChk).not.toBe(loneLowChk);
+    expect(loneHighChk).not.toBe(replacementChk);
+    expect(loneLowChk).not.toBe(replacementChk);
+  });
+
+  it('Wave-11 P2-2: encodes raw unescaped lone surrogates via 3-byte WTF-8 without colliding with U+FFFD', () => {
+    function fnv1aOverBytes(bytes: readonly number[]): string {
+      let h = 0x811c9dc5;
+      for (let i = 0; i < bytes.length; i += 1) {
+        h = Math.imul(h ^ bytes[i]!, 0x01000193) >>> 0;
+      }
+      return (h >>> 0).toString(16).padStart(8, '0');
+    }
+
+    function referenceWtf8Fnv1a(text: string): string {
+      const bytes: number[] = [];
+      for (let i = 0; i < text.length; i += 1) {
+        const unit = text.charCodeAt(i);
+        if (unit <= 0x7f) {
+          bytes.push(unit);
+        } else if (unit <= 0x7ff) {
+          bytes.push(0xc0 | (unit >>> 6), 0x80 | (unit & 0x3f));
+        } else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < text.length) {
+          const low = text.charCodeAt(i + 1);
+          if (low >= 0xdc00 && low <= 0xdfff) {
+            const cp = 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00);
+            i += 1;
+            bytes.push(
+              0xf0 | (cp >>> 18),
+              0x80 | ((cp >>> 12) & 0x3f),
+              0x80 | ((cp >>> 6) & 0x3f),
+              0x80 | (cp & 0x3f),
+            );
+            continue;
+          }
+          bytes.push(0xe0 | (unit >>> 12), 0x80 | ((unit >>> 6) & 0x3f), 0x80 | (unit & 0x3f));
+        } else {
+          bytes.push(0xe0 | (unit >>> 12), 0x80 | ((unit >>> 6) & 0x3f), 0x80 | (unit & 0x3f));
+        }
+      }
+      return fnv1aOverBytes(bytes);
+    }
+
+    const rawCases: ReadonlyArray<{
+      readonly label: string;
+      readonly rawCanonical: string;
+      readonly expectedBytes: readonly number[];
+    }> = [
+      {
+        label: 'quoted lone high surrogate U+D83D',
+        rawCanonical: '"\ud83d"',
+        expectedBytes: [0x22, 0xed, 0xa0, 0xbd, 0x22],
+      },
+      {
+        label: 'trailing lone high surrogate U+D83D at end of string',
+        rawCanonical: '\ud83d',
+        expectedBytes: [0xed, 0xa0, 0xbd],
+      },
+      {
+        label: 'quoted lone high surrogate U+D83E',
+        rawCanonical: '"\ud83e"',
+        expectedBytes: [0x22, 0xed, 0xa0, 0xbe, 0x22],
+      },
+      {
+        label: 'quoted lone low surrogate U+DD25',
+        rawCanonical: '"\udd25"',
+        expectedBytes: [0x22, 0xed, 0xb4, 0xa5, 0x22],
+      },
+      {
+        label: 'quoted U+FFFD replacement character',
+        rawCanonical: '"\ufffd"',
+        expectedBytes: [0x22, 0xef, 0xbf, 0xbd, 0x22],
+      },
+    ];
+
+    const checksums = new Map<string, string>();
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      for (const entry of rawCases) {
+        stringifySpy.mockReturnValueOnce(entry.rawCanonical);
+        const actual = computeMetaChecksum('wtf8-raw-surrogate-probe');
+        const expectedFromRef = referenceWtf8Fnv1a(entry.rawCanonical);
+        const expectedFromBytes = fnv1aOverBytes(entry.expectedBytes);
+        expect(expectedFromRef).toBe(expectedFromBytes);
+        expect(actual).toBe(expectedFromRef);
+        checksums.set(entry.rawCanonical, actual);
+      }
+    } finally {
+      stringifySpy.mockRestore();
+    }
+
+    // All 5 raw WTF-8 cases must be pairwise distinct and never collide with U+FFFD
+    expect(new Set(checksums.values()).size).toBe(rawCases.length);
+    const fffdChk = checksums.get('"\ufffd"')!;
+    expect(checksums.get('"\ud83d"')).not.toBe(fffdChk);
+    expect(checksums.get('\ud83d')).not.toBe(fffdChk);
+    expect(checksums.get('"\ud83e"')).not.toBe(fffdChk);
+    expect(checksums.get('"\udd25"')).not.toBe(fffdChk);
+  });
+
+  it('remains 100% bit-identical to legacy single-byte ASCII FNV-1a for all pure ASCII canonical payloads', () => {
+    const asciiPayloads: readonly unknown[] = [
+      createDefaultMetaSaveData(),
+      migrateAndSanitizeMetaSave({
+        ash: 420,
+        totalAshEarned: 1200,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker', 'mawbore'],
+        unlockedCardIds: [...STARTER_CARD_IDS, 'chassis-cold-bore-chamber'],
+        bonusLevels: { hull_reinforce: 3, barrel_calibration: 2, cooling_manifold: 1, ash_salvage: 4 },
+        stats: { runsCompleted: 12, victories: 4, bestTide: 20, totalKills: 3456 },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      }),
+      { a: 'AA', b: [0, 1, -1, true, false, null], c: 'ascii-only_0123456789!@#' },
+    ];
+
+    expect(computeMetaChecksum(asciiPayloads[0])).toBe('d1b5254a');
+    for (const payload of asciiPayloads) {
+      const canonical = canonicalStringify(payload);
+      // Verify fixture is strictly ASCII
+      for (let i = 0; i < canonical.length; i += 1) {
+        expect(canonical.charCodeAt(i)).toBeLessThanOrEqual(0x7f);
+      }
+      expect(computeMetaChecksum(payload)).toBe(legacySingleByteAsciiFnv1a(canonical));
+    }
   });
 });

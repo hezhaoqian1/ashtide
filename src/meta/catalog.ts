@@ -144,12 +144,112 @@ export function getMetaBonusNextCost(id: MetaBonusId, level: number): number | n
   return def.costs[clamped] ?? null;
 }
 
+const DENSE_ARRAY_SCAN_LIMIT = 4096;
+const MAX_SPARSE_SCAN_KEYS = 8192;
+const MAX_ARRAY_INDEX = 0xfffffffe;
+const MAX_ARRAY_LENGTH = 0xffffffff;
+const CANONICAL_ARRAY_INDEX_PATTERN = /^(?:0|[1-9]\d*)$/;
+
 function isSafeArray(value: unknown): value is readonly unknown[] {
   try {
     return Array.isArray(value);
   } catch {
     return false;
   }
+}
+
+function readSafeArrayLength(raw: readonly unknown[]): number | null {
+  let len: unknown;
+  try {
+    len = raw.length;
+  } catch {
+    return null;
+  }
+  if (typeof len !== 'number' || !Number.isSafeInteger(len) || len <= 0) {
+    return null;
+  }
+  return len > MAX_ARRAY_LENGTH ? MAX_ARRAY_LENGTH : len;
+}
+
+function forEachSafeArrayElementWithLength(
+  raw: readonly unknown[],
+  len: number,
+  visitor: (element: unknown, index: number) => boolean | void,
+): void {
+  if (len <= DENSE_ARRAY_SCAN_LIMIT) {
+    for (let i = 0; i < len; i += 1) {
+      let element: unknown;
+      try {
+        if (!Object.prototype.hasOwnProperty.call(raw, i)) {
+          continue;
+        }
+        element = raw[i];
+      } catch {
+        continue;
+      }
+      if (visitor(element, i) === false) {
+        return;
+      }
+    }
+    return;
+  }
+
+  let rawKeys: string[];
+  try {
+    rawKeys = Object.getOwnPropertyNames(raw);
+  } catch {
+    return;
+  }
+  const rawKeyLimit = Math.min(rawKeys.length, MAX_SPARSE_SCAN_KEYS);
+  const indices: number[] = [];
+  for (let i = 0; i < rawKeyLimit; i += 1) {
+    const key = rawKeys[i]!;
+    if (!CANONICAL_ARRAY_INDEX_PATTERN.test(key)) {
+      continue;
+    }
+    const idx = Number(key);
+    if (idx <= MAX_ARRAY_INDEX && idx < len) {
+      indices.push(idx);
+    }
+  }
+  indices.sort((a, b) => a - b);
+  for (let i = 0; i < indices.length; i += 1) {
+    const idx = indices[i]!;
+    let element: unknown;
+    try {
+      if (!Object.prototype.hasOwnProperty.call(raw, idx)) {
+        continue;
+      }
+      element = raw[idx];
+    } catch {
+      continue;
+    }
+    if (visitor(element, idx) === false) {
+      return;
+    }
+  }
+}
+
+/**
+ * Bounded, DoS-safe own-element array iterator in ascending numeric index order.
+ * Uses a zero-allocation dense loop for `length <= 4096` and falls back to bounded
+ * `Object.getOwnPropertyNames` enumeration (`MAX_SPARSE_SCAN_KEYS = 8192`) with
+ * ECMA-262 array length/index upper bounds (`0xffffffff` / `0xfffffffe`) for huge
+ * sparse arrays or hostile Proxies reporting oversized `.length`.
+ * Returning `false` from `visitor` stops iteration early.
+ */
+export function forEachSafeArrayElement(
+  raw: unknown,
+  visitor: (element: unknown, index: number) => boolean | void,
+): void {
+  if (!isSafeArray(raw)) {
+    return;
+  }
+  const len = readSafeArrayLength(raw);
+  if (len === null) {
+    return;
+  }
+  forEachSafeArrayElementWithLength(raw, len, visitor);
 }
 
 /**
@@ -169,71 +269,42 @@ export function resolveUnlockedUpgradeCards(
     return [];
   }
 
-  let cardCount: number;
-  try {
-    cardCount = allCards.length;
-  } catch {
-    return [];
-  }
-  if (!Number.isSafeInteger(cardCount) || cardCount <= 0) {
+  const cardCount = readSafeArrayLength(allCards);
+  if (cardCount === null) {
     return [];
   }
 
   const unlockedSet = new Set<string>();
-  if (isSafeArray(unlockedCardIds)) {
-    let unlockedCount: number;
-    try {
-      unlockedCount = unlockedCardIds.length;
-    } catch {
-      unlockedCount = 0;
-    }
-    if (Number.isSafeInteger(unlockedCount) && unlockedCount > 0) {
-      for (let i = 0; i < unlockedCount; i += 1) {
-        let id: unknown;
-        try {
-          if (!Object.prototype.hasOwnProperty.call(unlockedCardIds, i)) {
-            continue;
-          }
-          id = unlockedCardIds[i];
-        } catch {
-          continue;
-        }
-        if (typeof id === 'string') {
-          unlockedSet.add(id);
-        }
+  forEachSafeArrayElement(unlockedCardIds, (id) => {
+    if (typeof id === 'string' && META_GATED_CARD_IDS.has(id)) {
+      unlockedSet.add(id);
+      if (unlockedSet.size >= META_GATED_CARD_IDS.size) {
+        return false;
       }
     }
-  }
+    return undefined;
+  });
 
   const seenIds = new Set<string>();
   const resolved: AnyUpgradeCardDef[] = [];
-  for (let i = 0; i < cardCount; i += 1) {
-    let card: unknown;
-    try {
-      if (!Object.prototype.hasOwnProperty.call(allCards, i)) {
-        continue;
-      }
-      card = allCards[i];
-    } catch {
-      continue;
-    }
+  forEachSafeArrayElementWithLength(allCards, cardCount, (card) => {
     if (!isValidUpgradeCardEntry(card)) {
-      continue;
+      return;
     }
     let id: unknown;
     try {
       id = card.id;
     } catch {
-      continue;
+      return;
     }
     if (typeof id !== 'string' || seenIds.has(id)) {
-      continue;
+      return;
     }
     seenIds.add(id);
     if (!META_GATED_CARD_IDS.has(id) || unlockedSet.has(id)) {
       resolved.push(card);
     }
-  }
+  });
   return resolved;
 }
 
@@ -342,8 +413,27 @@ export function computeMetaMilestones(
       ? Math.min(ash, clampInt(previousAsh, 0, MAX_SAFE_META_INT))
       : null;
 
-  const unlockedTurrets = new Set<TurretId>(state.unlockedTurretIds);
-  const unlockedCards = new Set<string>(state.unlockedCardIds);
+  const unlockedTurrets = new Set<TurretId>();
+  forEachSafeArrayElement(state.unlockedTurretIds, (id) => {
+    if (isValidTurretId(id)) {
+      unlockedTurrets.add(id);
+      if (unlockedTurrets.size >= META_TURRET_UNLOCKS.length) {
+        return false;
+      }
+    }
+    return undefined;
+  });
+
+  const unlockedCards = new Set<string>();
+  forEachSafeArrayElement(state.unlockedCardIds, (id) => {
+    if (typeof id === 'string' && Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, id)) {
+      unlockedCards.add(id);
+      if (unlockedCards.size >= META_CARD_UNLOCKS.length) {
+        return false;
+      }
+    }
+    return undefined;
+  });
 
   let affordableCount = 0;
   let newlyAffordableCount = 0;
