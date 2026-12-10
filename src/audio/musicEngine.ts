@@ -611,9 +611,17 @@ export class ProceduralMusicEngine {
       }
       return this.musicVolume;
     }
-    if (this.isGraphInitialized() && !this.suspended && this.musicEnabled) {
+    if (
+      this.isGraphInitialized() &&
+      this.ctx !== null &&
+      this.ctx.state === 'running' &&
+      !this.suspended &&
+      this.musicEnabled
+    ) {
       const target = this.musicVolume * this.currentModeMixGain;
-      this.rampBusGain(target, 0.04, this.resolveNowSec(), true);
+      if (target > 0 || this.busLastTargetGain > 0) {
+        this.rampBusGain(target, 0.04, this.resolveNowSec(), true);
+      }
     }
     return this.musicVolume;
   }

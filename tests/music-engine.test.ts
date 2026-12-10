@@ -3829,6 +3829,61 @@ describe('ProceduralMusicEngine', () => {
         engine.dispose();
       }
     });
+
+    it('[R5.4 Audit P1-1] setVolume(v > 0) never schedules phantom bus ramps on suspended/interrupted contexts or silent mode', () => {
+      // Case A: suspended/interrupted context while this.suspended === false (OS audio interruption)
+      for (const state of ['suspended', 'interrupted'] as const) {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.36 });
+        ctx.currentTime = 8.0;
+        stepSimulation(
+          engine,
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 3, combatIntensity: 0.8 }),
+          7.6,
+          0.4,
+        );
+        const musicBus = ctx.gains[1]!;
+
+        ctx.state = state;
+        const opsBefore = musicBus.gain.ops.length;
+        engine.setVolume(0.78);
+        expect(musicBus.gain.ops.length, `${state}: setVolume(0.78) must emit 0 frozen-clock bus ops`).toBe(
+          opsBefore,
+        );
+        expect(engine.getVolume()).toBeCloseTo(0.78, 5);
+        engine.dispose();
+      }
+
+      // Case B: silent mode (currentModeMixGain === 0 after setVolume(0)) -> raising volume emits 0 spurious 0->0 ramps
+      {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.36 });
+        ctx.currentTime = 4.0;
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 1, combatIntensity: 0.5 }),
+          4.0,
+        );
+        const musicBus = ctx.gains[1]!;
+        ctx.currentTime = 4.2;
+        engine.setVolume(0);
+        ctx.currentTime = 4.3;
+        const opsBefore = musicBus.gain.ops.length;
+        engine.setVolume(0.56);
+        expect(musicBus.gain.ops.length, 'silent mode setVolume(0.56) must emit 0 spurious 0->0 ops').toBe(
+          opsBefore,
+        );
+        expect(engine.getVolume()).toBeCloseTo(0.56, 5);
+        engine.dispose();
+      }
+    });
   });
 
   describe('static hygiene invariants on src/audio/musicEngine.ts', () => {

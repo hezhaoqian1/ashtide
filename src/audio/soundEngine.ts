@@ -6171,6 +6171,23 @@ export class ProceduralSoundEngine {
     const now = this.getSafeCurrentTime();
     this.syncAudioClock(now, false);
     const target = this.effectiveMasterGain();
+
+    if (this.ctx.state !== 'running') {
+      try {
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setValueAtTime(target, now);
+        this.masterGain.gain.value = target;
+
+        this.lastMasterRampStartTime = now;
+        this.lastMasterRampStartGain = target;
+        this.lastMasterRampEndTime = now;
+        this.lastMasterRampEndGain = target;
+      } catch {
+        // Degrade silently so HUD mute/volume toggles never throw into UI handlers.
+      }
+      return;
+    }
+
     const current = this.sampleCurrentMasterGain(now);
     const rampEnd = now + MUTE_RAMP_SEC;
 

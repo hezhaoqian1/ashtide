@@ -800,4 +800,57 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
     keyN.emit('down'); // unmute while master-muted
     expect(unlockSpy).not.toHaveBeenCalled();
   });
+
+  it('[R5.4 Audit P1-3] window keydown handleAudioUnlock respects master-mute, modifier combos, and mix hotkeys; storage SecurityError never unmutes', () => {
+    // 1. Persisted master-muted scene: global window keydown must NOT call soundEngine.unlock()
+    const { s, env: browser } = createScene({
+      [AUDIO_PREFS_STORAGE_KEY]: JSON.stringify({
+        version: AUDIO_PREFS_SCHEMA_VERSION,
+        muted: true,
+        musicEnabled: true,
+        musicVolume: 0.36,
+        spatialPanEnabled: true,
+      }),
+    });
+    const unlockSpy = vi.spyOn(s.soundEngine, 'unlock');
+
+    browser.emitWindowEvent('keydown', { key: ' ', code: 'Space' });
+    browser.emitWindowEvent('keydown', { key: 'q', code: 'KeyQ' });
+    browser.emitWindowEvent('keydown', { key: 'm', code: 'KeyM' });
+    expect(unlockSpy).not.toHaveBeenCalled();
+
+    // 2. Unmute via [M], then verify modifier combos and mix hotkeys on window keydown do NOT bypass guards
+    const keyM = s.keysByCode.get(77)!;
+    keyM.emit('down');
+    expect(s.audioMuted).toBe(false);
+    unlockSpy.mockClear();
+
+    browser.emitWindowEvent('keydown', { key: 'c', code: 'KeyC', ctrlKey: true });
+    browser.emitWindowEvent('keydown', { key: 'r', code: 'KeyR', metaKey: true });
+    browser.emitWindowEvent('keydown', { key: 'Tab', code: 'Tab', altKey: true });
+    browser.emitWindowEvent('keydown', { key: 'm', code: 'KeyM' });
+    browser.emitWindowEvent('keydown', { key: 'n', code: 'KeyN' });
+    browser.emitWindowEvent('keydown', { key: '[', code: 'BracketLeft' });
+    browser.emitWindowEvent('keydown', { key: ']', code: 'BracketRight' });
+    expect(unlockSpy).not.toHaveBeenCalled();
+
+    // Normal gameplay keydown while unmuted DOES unlock audio
+    browser.emitWindowEvent('keydown', { key: ' ', code: 'Space' });
+    expect(unlockSpy).toHaveBeenCalledTimes(1);
+
+    // 3. Cross-tab storage event when storage.getItem throws SecurityError MUST NOT unmute active muted session
+    keyM.emit('down'); // mute again
+    expect(s.audioMuted).toBe(true);
+    browser.winObj.localStorage = {
+      getItem() {
+        const err = new Error('Storage denied');
+        err.name = 'SecurityError';
+        throw err;
+      },
+      setItem() {},
+    };
+    browser.emitWindowEvent('storage', { key: AUDIO_PREFS_STORAGE_KEY });
+    expect(s.audioMuted).toBe(true);
+    expect(s.soundEngine.getSettings().muted).toBe(true);
+  });
 });

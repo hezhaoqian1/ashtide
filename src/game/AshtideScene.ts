@@ -7084,7 +7084,20 @@ export class AshtideScene extends Phaser.Scene {
     if (storage === null) {
       return;
     }
-    this.applyAudioPreferences(loadAudioPreferences(storage), true);
+    let raw: string | null;
+    try {
+      raw = storage.getItem(AUDIO_PREFS_STORAGE_KEY);
+    } catch {
+      return;
+    }
+    if (raw === null) {
+      this.applyAudioPreferences(DEFAULT_AUDIO_PREFERENCES, true);
+      return;
+    }
+    this.applyAudioPreferences(
+      loadAudioPreferences(storage, this.getAudioPreferencesSnapshot()),
+      true,
+    );
   }
 
   private toggleAudioMute(): void {
@@ -9393,10 +9406,40 @@ export class AshtideScene extends Phaser.Scene {
     };
     const pauseEvent = Phaser.Scenes.Events.PAUSE || 'pause';
     const handleAudioUnlock = (event?: Event): void => {
-      if ((event as { readonly repeat?: boolean } | undefined)?.repeat === true) {
+      const kbEvent = event as
+        | {
+            readonly repeat?: boolean;
+            readonly ctrlKey?: boolean;
+            readonly metaKey?: boolean;
+            readonly altKey?: boolean;
+            readonly key?: string;
+            readonly code?: string;
+          }
+        | undefined;
+      if (
+        kbEvent?.repeat === true ||
+        kbEvent?.ctrlKey === true ||
+        kbEvent?.metaKey === true ||
+        kbEvent?.altKey === true
+      ) {
         return;
       }
       this.windowBlurred = false;
+      const code = kbEvent?.code;
+      const keyLower = typeof kbEvent?.key === 'string' ? kbEvent.key.toLowerCase() : '';
+      if (
+        this.audioMuted ||
+        code === 'KeyM' ||
+        code === 'KeyN' ||
+        code === 'BracketLeft' ||
+        code === 'BracketRight' ||
+        keyLower === 'm' ||
+        keyLower === 'n' ||
+        keyLower === '[' ||
+        keyLower === ']'
+      ) {
+        return;
+      }
       this.soundEngine.unlock();
     };
     const handleContextMenu = (event: Event): void => {

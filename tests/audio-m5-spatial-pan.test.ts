@@ -1075,6 +1075,48 @@ describe('M5.1 Zero-GC Battlefield Stereo Spatial Panning', () => {
     engine.dispose();
   });
 
+  it('[R5.4 Audit P1-2] applyMasterGainRamp snaps masterGain.gain immediately on suspended/interrupted contexts with zero frozen-clock leak', () => {
+    for (const ctxState of ['suspended', 'interrupted'] as const) {
+      const { ctx, engine } = createSpatialHarness();
+      const masterGain = ctx.gains[1]!;
+
+      // Active running master gain at 0.8
+      expect(engine.playFire('gatling', 0.2, false)).toBe(true);
+      ctx.advanceTime(0.1);
+
+      // OS suspends/interrupts context while clock freezes
+      ctx.state = ctxState;
+      const opsBeforeMute = masterGain.gain.ops.length;
+      engine.setMuted(true);
+
+      const muteOps = masterGain.gain.ops.slice(opsBeforeMute);
+      expect(masterGain.gain.value, `${ctxState}: masterGain.gain.value snapped to 0`).toBe(0);
+      expect(
+        muteOps.some((o) => o.op === 'set' && o.value === 0),
+        `${ctxState}: setValueAtTime(0) emitted`,
+      ).toBe(true);
+      expect(
+        muteOps.some((o) => o.op === 'lin'),
+        `${ctxState}: no frozen-clock linearRampToValueAtTime emitted`,
+      ).toBe(false);
+
+      // Resuming 2ms later and unmuting MUST ramp cleanly UP from 0 (never anchor near 0.72!)
+      ctx.state = 'running';
+      ctx.advanceTime(0.002);
+      const opsBeforeUnmute = masterGain.gain.ops.length;
+      engine.setMuted(false);
+      const unmuteOps = masterGain.gain.ops.slice(opsBeforeUnmute);
+      const unmuteAnchor = unmuteOps.find((o) => o.op === 'set');
+      expect(unmuteAnchor).toBeDefined();
+      expect(unmuteAnchor!.value, `${ctxState}: unmute starts cleanly from 0`).toBeLessThanOrEqual(
+        0.001,
+      );
+
+      expect(ctx.violations).toEqual([]);
+      engine.dispose();
+    }
+  });
+
   it('preserves project hard hygiene invariants across src/audio/types.ts, index.ts & soundEngine.ts', () => {
     for (const relPath of [
       'src/audio/types.ts',
