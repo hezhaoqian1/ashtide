@@ -994,6 +994,50 @@ describe('M2-3 volatileTelegraph pure computation & rendering', () => {
         prevImmBlend = immBlend;
       }
 
+      // [Audit R10 P2-3] Also verify minimum-alpha onset boundary (urgency = 0.0, Flash-OFF) across all 4 road surfaces + 2x matching & peak auras
+      const onsetState: VolatileBreachTelegraphState = {
+        active: true,
+        urgency: 0,
+        imminent: false,
+        etaSec: 2.2,
+        distToDefensePx: 246.4,
+      };
+      const gOnset = new RecordingGraphics('webgl');
+      drawVolatileBreachTelegraph(gOnset, 270, 574, 12, DEFENSE_LINE_Y, onsetState, 300, HIGHWAY_CLIP, FLASH_OFF);
+      const onsetFg = gOnset.shapes.find((s) => s.color !== VOLATILE_BACKING_HEX);
+      const onsetBk = gOnset.shapes.find((s) => s.color === VOLATILE_BACKING_HEX);
+      expect(onsetFg).toBeDefined();
+      expect(onsetBk).toBeDefined();
+      const onsetFgRgb = unpackHex(onsetFg!.color);
+      const auraOffCyan = fillBulwarkAuraVisualTone(createBulwarkAuraToneScratch(), false, 0, 0);
+      const auraOffTealRgb = unpackHex(0x2ea89a);
+      for (const surf of ROAD_SURFACES) {
+        let bgMatchCyan = unpackHex(surf.hex);
+        let bgMatchTeal = unpackHex(surf.hex);
+        let bgPeakCyan = unpackHex(surf.hex);
+        for (let k = 0; k < 2; k += 1) {
+          bgMatchCyan = blend8Bit(unpackHex(auraOffCyan.fillColor), auraOffCyan.fillAlpha, bgMatchCyan);
+          bgMatchTeal = blend8Bit(auraOffTealRgb, 0.06, bgMatchTeal);
+          bgPeakCyan = blend8Bit(unpackHex(auraPeakCyan.fillColor), auraPeakCyan.fillAlpha, bgPeakCyan);
+        }
+        const directMatchCyanCr = contrastRatio(
+          rgbLuminance(blend8Bit(onsetFgRgb, onsetFg!.alpha, bgMatchCyan)),
+          rgbLuminance(bgMatchCyan),
+        );
+        const directMatchTealCr = contrastRatio(
+          rgbLuminance(blend8Bit(onsetFgRgb, onsetFg!.alpha, bgMatchTeal)),
+          rgbLuminance(bgMatchTeal),
+        );
+        const effBack = blend8Bit(bkRgb, onsetBk!.alpha, bgPeakCyan);
+        const backedPeakCr = contrastRatio(
+          rgbLuminance(blend8Bit(onsetFgRgb, onsetFg!.alpha, effBack)),
+          rgbLuminance(effBack),
+        );
+        expect(directMatchCyanCr, `urgency=0.0 Flash-OFF direct over ${surf.label} + 2x matching cyan`).toBeGreaterThanOrEqual(3.0);
+        expect(directMatchTealCr, `urgency=0.0 Flash-OFF direct over ${surf.label} + 2x matching teal`).toBeGreaterThanOrEqual(3.0);
+        expect(backedPeakCr, `urgency=0.0 Flash-OFF backed over ${surf.label} + 2x peak cyan`).toBeGreaterThanOrEqual(3.0);
+      }
+
       // 8-tier monotonicity matching rangedTelegraph (OFF == 0% < 15% < 30% < 50% < 70% < 85% < 100%)
       const tiers8: readonly AccessibilitySettings[] = [
         { shakeEnabled: false, shakeIntensity: 0, flashEnabled: false, flashIntensity: 1.0 },

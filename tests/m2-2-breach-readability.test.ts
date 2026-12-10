@@ -1528,6 +1528,75 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
     s.drawAsher(c2dWorld, skitterImminent, skitterImminent.x, skitterImminent.y, 1, 'elite');
     expect(JSON.stringify(c2dWorld.fillPolys), 'M2-3 NaN flashIntensity fails closed to Flash-OFF').toBe(offPolysAt100);
 
+    // [Audit R10 P2-2] Real scene-level wall-edge clipping, custom defenseLineY, Boss HP bar (114) / Law badge (134) clearance, and renderWorld + hashSimState immutability
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+    const mutableWorld = s.sim.world as unknown as { defenseLineY: number };
+    const skitterLeftWall = { ...skitterImminent, id: 9403, x: ROAD_LEFT + 2, y: 795 } as Asher;
+    const skitterRightWall = { ...skitterImminent, id: 9404, x: ROAD_RIGHT - 2, y: 795 } as Asher;
+    for (const wallSkitter of [skitterLeftWall, skitterRightWall]) {
+      c2dWorld.clear();
+      s.drawAsher(c2dWorld, wallSkitter, wallSkitter.x, wallSkitter.y, 1, 'elite');
+      expect(c2dWorld.strokePathCalls).toBe(0);
+      expect(c2dWorld.nonFiniteArgs).toBe(0);
+      expect(c2dWorld.fillPolys.length).toBeGreaterThan(10);
+      for (const poly of c2dWorld.fillPolys) {
+        for (const [vx, vy] of poly.points) {
+          expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+          expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+          expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+          expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+        }
+      }
+    }
+
+    // Custom defenseLineY=300 + Boss HP Bar (114) & Law Badge (134) clearance clip telegraph strictly inside [114/134, 300]
+    const skitterTopHud = { ...skitterImminent, id: 9405, x: 270, y: 122 } as Asher;
+    const sceneHud = s as unknown as {
+      bossBarBoundsApplied: boolean;
+      bossLawBadgeVisible: boolean;
+    };
+    // Measure base beetle-only poly count when out of breach window (defY=820 -> telegraph inactive)
+    mutableWorld.defenseLineY = DEFENSE_LINE_Y;
+    c2dWorld.clear();
+    s.drawAsher(c2dWorld, skitterTopHud, skitterTopHud.x, skitterTopHud.y, 1, 'elite');
+    const baseSkitterPolyCount = c2dWorld.fillPolys.length;
+
+    mutableWorld.defenseLineY = 300;
+    for (const [barOn, badgeOn, expectedMinY] of [
+      [true, false, 114],
+      [true, true, 134],
+    ] as const) {
+      sceneHud.bossBarBoundsApplied = barOn;
+      sceneHud.bossLawBadgeVisible = badgeOn;
+      c2dWorld.clear();
+      s.drawAsher(c2dWorld, skitterTopHud, skitterTopHud.x, skitterTopHud.y, 1, 'elite');
+      expect(c2dWorld.strokePathCalls).toBe(0);
+      expect(c2dWorld.nonFiniteArgs).toBe(0);
+      // Slice strictly the M2-3 countdown telegraph polys appended after drawFlareSkitterDetailOverlay
+      const telePolys = c2dWorld.fillPolys.slice(baseSkitterPolyCount);
+      expect(telePolys.length, `M2-3 telegraph emitted for HUD minY=${expectedMinY}`).toBeGreaterThan(0);
+      for (const poly of telePolys) {
+        for (const [, vy] of poly.points) {
+          expect(vy, `M2-3 telegraph clears HUD minY=${expectedMinY}`).toBeGreaterThanOrEqual(expectedMinY - 1e-4);
+          expect(vy, 'M2-3 telegraph clips <= custom defY=300').toBeLessThanOrEqual(300 + 1e-4);
+        }
+      }
+    }
+    sceneHud.bossBarBoundsApplied = false;
+    sceneHud.bossLawBadgeVisible = false;
+    mutableWorld.defenseLineY = DEFENSE_LINE_Y;
+
+    // Full renderWorld(1) with live flare-skitter leaves hashSimState(s.sim) bit-identical
+    s.sim.phase = 'combat';
+    s.sim.ashers = [skitterImminent];
+    s.renderInterp.snap(s.sim);
+    s.worldGfx = c2dWorld;
+    const hashBefore = hashSimState(s.sim);
+    c2dWorld.clear();
+    s.renderWorld(1);
+    expect(hashSimState(s.sim), 'M2-3 renderWorld(1) never mutates SimState').toBe(hashBefore);
+    expect(c2dWorld.nonFiniteArgs).toBe(0);
+
     s.events.emit('shutdown');
   });
 });

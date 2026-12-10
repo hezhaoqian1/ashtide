@@ -173,9 +173,12 @@ export function sampleEmberSpitterTelegraphInto(
   if (
     (asher.chargeInterruptStaggerTicks !== undefined &&
       (!Number.isFinite(asher.chargeInterruptStaggerTicks) ||
+        Math.abs(asher.chargeInterruptStaggerTicks) > MAX_SAFE_TICKS ||
         asher.chargeInterruptStaggerTicks > 0)) ||
     (asher.phaseTransitionTicks !== undefined &&
-      (!Number.isFinite(asher.phaseTransitionTicks) || asher.phaseTransitionTicks > 0))
+      (!Number.isFinite(asher.phaseTransitionTicks) ||
+        Math.abs(asher.phaseTransitionTicks) > MAX_SAFE_TICKS ||
+        asher.phaseTransitionTicks > 0))
   ) {
     return resetTelegraphOut(out);
   }
@@ -244,7 +247,8 @@ function resolveEffectiveFlash(accessibility: AccessibilitySettings | null | und
     accessibility === undefined ||
     !accessibility.flashEnabled ||
     !Number.isFinite(accessibility.flashIntensity) ||
-    accessibility.flashIntensity <= 0
+    accessibility.flashIntensity <= 0 ||
+    accessibility.flashIntensity > MAX_SAFE_COORD_ABS
   ) {
     return 0;
   }
@@ -374,6 +378,7 @@ export function drawEmberSpitterTelegraph(
   accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
 ): void {
   if (
+    !g ||
     telegraph === null ||
     telegraph === undefined ||
     !telegraph.active ||
@@ -389,7 +394,10 @@ export function drawEmberSpitterTelegraph(
     return;
   }
 
-  const charge = clamp01(Number.isFinite(telegraph.chargeRatio) ? telegraph.chargeRatio : 0);
+  const charge =
+    Number.isFinite(telegraph.chargeRatio) && Math.abs(telegraph.chargeRatio) <= MAX_SAFE_COORD_ABS
+      ? clamp01(telegraph.chargeRatio)
+      : 0;
   const minX = clipBounds.minX;
   const maxX = clipBounds.maxX;
   const minY = clipBounds.minY;
@@ -408,8 +416,9 @@ export function drawEmberSpitterTelegraph(
   const fastWebGL = isFastWebGLGraphics(g);
   const flashT = resolveEffectiveFlash(accessibility);
   const safeTimeSec = Number.isFinite(visualTimeMs) ? (visualTimeMs * 0.001) % 600 : 0;
-  // Smooth 1.5 Hz (< 2.0 Hz WCAG safe) breathing factor in [0, 1]
-  const pulse01 = 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * EMBER_SPITTER_PULSE_HZ);
+  // Smooth 1.5 Hz (< 2.0 Hz WCAG safe) breathing factor in [0, 1]; strictly 0 (steady geometry) when Flash-OFF
+  const pulse01 =
+    flashT > 0 ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * EMBER_SPITTER_PULSE_HZ) : 0;
   // Modulate sac swell only (steady luminance when Flash-OFF to avoid luminance strobing)
   const sacPulseScale = 1 + pulse01 * (0.06 + 0.06 * charge);
 

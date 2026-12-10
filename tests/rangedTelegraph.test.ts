@@ -1002,22 +1002,40 @@ describe('M2-1 rangedTelegraph unit tests', () => {
     expect(onTones[1].color).toBe(EMBER_SPITTER_SAC_FLASH_HEX);
     expect(onTones[2].color).toBe(EMBER_SPITTER_IMMINENT_FLASH_HEX);
 
-    // Steady luminance invariance over time when Flash-OFF (zero luminance strobing)
+    // Steady luminance AND geometry invariance over time when Flash-OFF (zero luminance OR breathing strobing)
     const offAt0 = samplePassTones(tiers[0]!, 0);
     const offAt166 = samplePassTones(tiers[0]!, 166);
     const offAt333 = samplePassTones(tiers[0]!, 333);
     expect(offAt166).toEqual(offAt0);
     expect(offAt333).toEqual(offAt0);
 
-    // NaN / ±Infinity / negative flashIntensity fail-closed identically to Flash-OFF steady fallback
-    for (const badIntensity of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -0.5]) {
+    for (const mode of ['webgl', 'canvas2d'] as const) {
+      const gA = new UnitMockGraphics(mode);
+      const gB = new UnitMockGraphics(mode);
+      drawEmberSpitterTelegraph(gA, 270, 325, 14, state, 0, HIGHWAY_CLIP, tiers[0]!);
+      drawEmberSpitterTelegraph(gB, 270, 325, 14, state, 166, HIGHWAY_CLIP, tiers[0]!);
+      expect(
+        gB.shapes,
+        `[Audit R10 P1-1] ${mode} Flash-OFF geometry & vertices must be strictly time-invariant (no 1.5Hz sac breathing)`,
+      ).toEqual(gA.shapes);
+    }
+
+    // NaN / ±Infinity / negative / extreme huge finite (1e308, Number.MAX_VALUE) flashIntensity fail-closed identically to Flash-OFF steady fallback
+    for (const badIntensity of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      -0.5,
+      1e308,
+      Number.MAX_VALUE,
+    ]) {
       const failClosed = samplePassTones({
         shakeEnabled: false,
         shakeIntensity: 0,
         flashEnabled: true,
         flashIntensity: badIntensity,
       });
-      expect(failClosed, `badIntensity=${String(badIntensity)}`).toEqual(offTones);
+      expect(failClosed, `[Audit R10 P1-2] badIntensity=${String(badIntensity)}`).toEqual(offTones);
     }
   });
 
@@ -1148,6 +1166,73 @@ describe('M2-1 rangedTelegraph unit tests', () => {
       expect(gfx.shapes.length).toBeGreaterThan(0);
       expect(gfx.nonFiniteCount).toBe(0);
       expect(gfx.strokePathCalls).toBe(0);
+
+      // [Audit R10 P2-1] null/undefined graphics fails closed without throwing, and huge chargeRatio=1e308 fails closed to charge=0 (not fail-open to 1.0)
+      expect(() =>
+        drawEmberSpitterTelegraph(
+          null as unknown as UnitMockGraphics,
+          270,
+          325,
+          14,
+          activeState,
+          100,
+          HIGHWAY_CLIP,
+        ),
+      ).not.toThrow();
+
+      const gZero = new UnitMockGraphics(mode);
+      const gHugeCharge = new UnitMockGraphics(mode);
+      drawEmberSpitterTelegraph(
+        gZero,
+        270,
+        325,
+        14,
+        { active: true, chargeRatio: 0, imminent: false, ticksRemaining: 33 },
+        100,
+        HIGHWAY_CLIP,
+      );
+      drawEmberSpitterTelegraph(
+        gHugeCharge,
+        270,
+        325,
+        14,
+        { active: true, chargeRatio: 1e308, imminent: false, ticksRemaining: 33 },
+        100,
+        HIGHWAY_CLIP,
+      );
+      expect(
+        gHugeCharge.shapes,
+        `[Audit R10 P2-1] ${mode} chargeRatio=1e308 must fail closed to charge=0`,
+      ).toEqual(gZero.shapes);
+
+      // [Audit R10 P2-1] extreme negative stagger/phase ticks (-1e308) rejected by sampleEmberSpitterTelegraphInto
+      const extremeTickOut = createEmberSpitterTelegraphScratch();
+      const spitterBase = {
+        kind: 'ember-spitter',
+        isBoss: false,
+        hp: 40,
+        y: 350,
+        radius: 14,
+        stopRange: 470,
+        rangedAttackIntervalTicks: 90,
+        rangedCooldownTicks: 10,
+      };
+      expect(
+        sampleEmberSpitterTelegraphInto(
+          { ...spitterBase, chargeInterruptStaggerTicks: -1e308 },
+          820,
+          extremeTickOut,
+        ).active,
+        '[Audit R10 P2-1] chargeInterruptStaggerTicks=-1e308 fails closed',
+      ).toBe(false);
+      expect(
+        sampleEmberSpitterTelegraphInto(
+          { ...spitterBase, phaseTransitionTicks: -1e308 },
+          820,
+          extremeTickOut,
+        ).active,
+        '[Audit R10 P2-1] phaseTransitionTicks=-1e308 fails closed',
+      ).toBe(false);
     }
   });
 
