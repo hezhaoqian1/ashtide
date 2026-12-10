@@ -1421,15 +1421,18 @@ describe('R92 AshtideScene Audit Closure (R92-P1-2 & R92-P2-2)', () => {
       }
 
       // Tether anchor halo (L30337) & Veilcaster ground tether beams (L30383, L30581, L30588)
+      // Use Phase 1 with shieldTetherMaxLinks=2 & moving vy=24 so BOTH tether beams/nodes & ground stride execute under RM=false (R98-5)
       const tetherBoss = makeBoss({
         id: 9240,
         kind: 'tidebringer-veilcaster',
         tidebringerId: 'tidebringer-veilcaster',
-        formIndex: 2,
+        formIndex: 1,
+        vy: 24,
         shield: 180,
         maxShield: 180,
         activeTetherCount: 1,
-        shieldTetherReduction: 0.35,
+        shieldTetherMaxLinks: 2,
+        shieldTetherReduction: 0.45,
         escortAuraRadius: 86,
       });
       const escort = makeTetherEscort(9241, tetherBoss.id, 190, 340);
@@ -1470,15 +1473,32 @@ describe('R92 AshtideScene Audit Closure (R92-P1-2 & R92-P2-2)', () => {
           [tetherBoss, escort],
         );
         expect(s.worldGfx.strokePathCalls).toBe(0);
-        return serializeGraphics(s.worldGfx);
+        expect(s.worldGfx.nanCount).toBe(0);
+        const nodeTri = s.worldGfx.triangles.find((t) => t.color === 0xe0f2fe);
+        expect(nodeTri, `shield tether traveling node (0xe0f2fe) rendered at rm=${String(rm)}`).toBeDefined();
+        return {
+          snap: serializeGraphics(s.worldGfx),
+          nodeAlpha: nodeTri!.alpha,
+        };
       };
-      expect(sampleGround(true, T_PEAK), 'Boss ground layer + shield tether beams frozen under RM').toBe(
-        sampleGround(true, T_TROUGH),
+      const groundRmPeak = sampleGround(true, T_PEAK);
+      const groundRmTrough = sampleGround(true, T_TROUGH);
+      expect(groundRmPeak.snap, 'Boss ground layer + shield tether beams frozen under RM').toBe(
+        groundRmTrough.snap,
       );
+      expect(groundRmPeak.nodeAlpha, 'shield tether node alpha frozen under RM').toBe(
+        groundRmTrough.nodeAlpha,
+      );
+      const groundNormPeak = sampleGround(false, T_PEAK);
+      const groundNormTrough = sampleGround(false, T_TROUGH);
       expect(
-        sampleGround(false, T_PEAK),
+        groundNormPeak.snap,
         'negative control: Boss ground layer + shield tether beams pulse when RM=false',
-      ).not.toBe(sampleGround(false, T_TROUGH));
+      ).not.toBe(groundNormTrough.snap);
+      expect(
+        groundNormPeak.nodeAlpha,
+        'negative control: shield tether beam/node alpha pulses when RM=false (independent of stride)',
+      ).not.toBeCloseTo(groundNormTrough.nodeAlpha, 4);
     }
 
     // Sanity anchor constants used
