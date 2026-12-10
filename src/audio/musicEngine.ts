@@ -44,6 +44,7 @@ export interface MusicStateInput {
   readonly activeBossHpRatio: number;
   readonly combatIntensity: number;
   readonly turretOverheated: boolean;
+  readonly turretInRedline?: boolean | undefined;
   readonly climaxOutroAct: ClimaxOutroAct;
   readonly tabHidden: boolean;
 }
@@ -121,6 +122,13 @@ const BOSS_STEREO_SWEEP_PANS = new Float64Array([
   0.36, 0.27, 0.18, 0.09,
   -0.09, -0.18, -0.27, -0.36,
 ]);
+const REDLINE_FILTER_LIFT_MULT = 1.14;
+const REDLINE_MAX_FILTER_HZ = 3200;
+const REDLINE_MIN_HARMONIC_HZ = 440;
+const REDLINE_SHIMMER_MAX_GAIN = 0.042;
+const REDLINE_COMBAT_EVEN_HZ = new Float32Array([587.33, 880.0]);
+const REDLINE_COMBAT_ODD_HZ = new Float32Array([698.46, 880.0]);
+const REDLINE_BOSS_HARMONIC_MULTS = new Float32Array([8, 12, 16, 12]);
 
 // Precomputed semitone frequency ratios for offsets -24..+36 (zero Math.pow in hot loop).
 const SEMITONE_TABLE_OFFSET = 24;
@@ -1198,6 +1206,15 @@ export class ProceduralMusicEngine {
       targetBpm = resolveCombatBpm(clampedTide);
     }
 
+    const redlineActive =
+      Boolean(state.turretInRedline) &&
+      !state.turretOverheated &&
+      (mode === 'combat' || mode === 'boss');
+    if (redlineActive) {
+      const redlineCapHz = Math.min(REDLINE_MAX_FILTER_HZ, getContextMaxFreqHz(ctx));
+      targetFilterHz = Math.min(redlineCapHz, targetFilterHz * REDLINE_FILTER_LIFT_MULT);
+    }
+
     if (state.showcaseOpen && !state.armoryOpen) {
       modeMixGain *= 0.1;
     }
@@ -1323,6 +1340,7 @@ export class ProceduralMusicEngine {
         stepBossId,
         resolvedBossForm,
         state.climaxOutroAct,
+        redlineActive,
       );
 
       if (behindHalfStep) {
@@ -1671,6 +1689,7 @@ export class ProceduralMusicEngine {
     bossId: TidebringerId | null,
     bossForm: 1 | 2 | 3,
     climaxAct: ClimaxOutroAct,
+    redlineActive: boolean,
   ): void {
     switch (mode) {
       case 'armory':
@@ -1680,14 +1699,14 @@ export class ProceduralMusicEngine {
         this.scheduleIntermissionStep(step, bar, time, stepDur);
         return;
       case 'combat':
-        this.scheduleCombatStep(step, bar, time, stepDur, tide, intensity);
+        this.scheduleCombatStep(step, bar, time, stepDur, tide, intensity, redlineActive);
         return;
       case 'boss_warning':
         this.scheduleBossWarningStep(step, time, stepDur, tide, bossWarnProgress, bossId);
         return;
       case 'boss':
         if (bossId !== null) {
-          this.scheduleBossStep(bossId, bossForm, step, bar, time, stepDur);
+          this.scheduleBossStep(bossId, bossForm, step, bar, time, stepDur, redlineActive);
         }
         return;
       case 'climax_outro':
@@ -1738,6 +1757,7 @@ export class ProceduralMusicEngine {
     stepDur: number,
     tide: number,
     intensity: number,
+    redlineActive: boolean,
   ): void {
     const isAltBar = (bar & 1) === 1;
 
@@ -1824,6 +1844,19 @@ export class ProceduralMusicEngine {
         this.spawnNoiseVoice('white', time, 0.026, 0.002, l3Hat * 0.036, 'highpass', 7800, undefined, 1.0, 1, l3HatPan);
       }
     }
+
+    // Redline Ignition Tension Harmonic accent (offbeat syncopation, priority 1, headroom-guarded)
+    if (redlineActive && (step === 6 || step === 14)) {
+      this.spawnRedlineHarmonicAccent(
+        COMBAT_ROOT_HZ,
+        step,
+        bar,
+        time,
+        stepDur,
+        0.028 + intensity * 0.012,
+        false,
+      );
+    }
   }
 
   private scheduleBossWarningStep(
@@ -1869,21 +1902,90 @@ export class ProceduralMusicEngine {
     bar: number,
     time: number,
     stepDur: number,
+    redlineActive: boolean,
   ): void {
     switch (bossId) {
       case 'tidebringer-ironspine':
         this.scheduleIronspineStep(form, step, time, stepDur);
-        return;
+        break;
       case 'tidebringer-veilcaster':
         this.scheduleVeilcasterStep(form, step, bar, time, stepDur);
-        return;
+        break;
       case 'tidebringer-breachfang':
         this.scheduleBreachfangStep(form, step, time, stepDur);
-        return;
+        break;
       case 'tidebringer-ashencrown':
         this.scheduleAshencrownStep(form, step, time, stepDur);
-        return;
+        break;
     }
+
+    // Redline Ignition Tension Harmonic accent (syncopated boss offbeats, priority 1, headroom-guarded)
+    if (redlineActive && (step === 2 || step === 6 || step === 10 || step === 14)) {
+      const bossRootHz = BOSS_THEMES[bossId].rootHz;
+      const redlineGain = form === 3 ? 0.04 : form === 2 ? 0.036 : 0.032;
+      this.spawnRedlineHarmonicAccent(
+        bossRootHz,
+        step,
+        bar,
+        time,
+        stepDur,
+        redlineGain,
+        true,
+      );
+    }
+  }
+
+  private spawnRedlineHarmonicAccent(
+    rootHz: number,
+    step: number,
+    bar: number,
+    time: number,
+    stepDur: number,
+    peakGain: number,
+    isBoss: boolean,
+  ): void {
+    if (this.activeVoices.length >= MAX_MUSIC_VOICES) {
+      return;
+    }
+    let hz: number;
+    if (isBoss) {
+      const slotIdx = (step >> 2) & 3;
+      const mult = REDLINE_BOSS_HARMONIC_MULTS[slotIdx] ?? 12;
+      const alignedRoot = Number.isFinite(rootHz) && rootHz > 0 ? (rootHz < 55 ? rootHz * 2 : rootHz) : 0;
+      hz = alignedRoot * mult;
+      if (Number.isFinite(hz) && hz > 0) {
+        while (hz < REDLINE_MIN_HARMONIC_HZ) {
+          hz *= 2;
+        }
+      } else {
+        hz = REDLINE_MIN_HARMONIC_HZ;
+      }
+    } else {
+      const slotIdx = step === 6 ? 0 : 1;
+      const table = (bar & 1) === 1 ? REDLINE_COMBAT_ODD_HZ : REDLINE_COMBAT_EVEN_HZ;
+      hz = table[slotIdx] ?? 587.33;
+    }
+
+    const clampedGain = Number.isFinite(peakGain)
+      ? Math.min(REDLINE_SHIMMER_MAX_GAIN, peakGain)
+      : MIN_EXP_VALUE;
+    const shimmerPan = resolveBossSweepPan(step);
+    this.spawnFilteredToneVoice(
+      'triangle',
+      hz,
+      undefined,
+      time,
+      stepDur * 0.85,
+      0.004,
+      0.012,
+      clampedGain,
+      'bandpass',
+      hz * 1.35,
+      hz * 0.95,
+      2.2,
+      1,
+      shimmerPan,
+    );
   }
 
   private scheduleIronspineStep(form: 1 | 2 | 3, step: number, time: number, stepDur: number): void {
