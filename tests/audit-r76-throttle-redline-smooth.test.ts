@@ -432,7 +432,7 @@ describe('[R76-F4 Part 1 · P1] throttleRedline 0%->1% smooth interpolation & st
     }
   });
 
-  it('eliminates 0%->1% steady alpha cliffs (0.88->0, 0.85->0, 0.78->0) with smooth (1 - effFlash) cross-fade', () => {
+  it('eliminates 0%->1% steady alpha cliffs and 0%>100% inversions with constant steady baselines + monotonic flash increments', () => {
     const input = makeInput({
       heatRatio: 0.8,
       visualTimeMs: 142.86,
@@ -446,52 +446,64 @@ describe('[R76-F4 Part 1 · P1] throttleRedline 0%->1% smooth interpolation & st
     const s50 = resolveThrottleRedlineState(input, a11yFor(0.5));
     const s100 = resolveThrottleRedlineState(input, a11yFor(1.0));
 
-    // Exact 0% steady endpoints preserved
+    // Exact 0% steady endpoints preserved and held as steady baselines across 0%..100% (zero 0%->1% cliff & zero 0%>100% inversion)
     expect(sOff.redlineSteadyBorderAlpha).toBeCloseTo(0.88, 6);
     expect(sZero.redlineSteadyBorderAlpha).toBeCloseTo(0.88, 6);
+    expect(s01.redlineSteadyBorderAlpha).toBeCloseTo(0.88, 6);
+    expect(s50.redlineSteadyBorderAlpha).toBeCloseTo(0.88, 6);
+    expect(s100.redlineSteadyBorderAlpha).toBeCloseTo(0.88, 6);
+
     expect(sOff.switchSteadyRimAlpha).toBeCloseTo(0.85, 6);
     expect(sZero.switchSteadyRimAlpha).toBeCloseTo(0.85, 6);
+    expect(s01.switchSteadyRimAlpha).toBeCloseTo(0.85, 6);
+    expect(s50.switchSteadyRimAlpha).toBeCloseTo(0.85, 6);
+    expect(s100.switchSteadyRimAlpha).toBeCloseTo(0.85, 6);
+
     expect(sOff.redlineEnterSteadyRingAlpha).toBeCloseTo(0.78, 6);
     expect(sZero.redlineEnterSteadyRingAlpha).toBeCloseTo(0.78, 6);
+    expect(s01.redlineEnterSteadyRingAlpha).toBeCloseTo(0.78, 6);
+    expect(s50.redlineEnterSteadyRingAlpha).toBeCloseTo(0.78, 6);
+    expect(s100.redlineEnterSteadyRingAlpha).toBeCloseTo(0.78, 6);
 
-    // Exact 100% full-flash endpoints preserved (no double-stack at 100%)
-    expect(s100.redlineSteadyBorderAlpha).toBe(0);
-    expect(s100.switchSteadyRimAlpha).toBe(0);
-    expect(s100.redlineEnterSteadyRingAlpha).toBe(0);
-
-    // 1% hugs 0% closely (zero cliff!)
-    expect(s01.redlineSteadyBorderAlpha).toBeCloseTo(0.88 * 0.99, 6);
-    expect(s01.switchSteadyRimAlpha).toBeCloseTo(0.85 * 0.99, 6);
-    expect(s01.redlineEnterSteadyRingAlpha).toBeCloseTo(0.78 * 0.99, 6);
-
-    // 50% smooth midpoint
-    expect(s50.redlineSteadyBorderAlpha).toBeCloseTo(0.44, 6);
-    expect(s50.switchSteadyRimAlpha).toBeCloseTo(0.425, 6);
-    expect(s50.redlineEnterSteadyRingAlpha).toBeCloseTo(0.39, 6);
-
-    // Strict monotonic cross-fade across all 8 tiers: steady strictly non-increasing, flash strictly non-decreasing
-    let prevRedlineSteady = 2;
-    let prevSwitchSteady = 2;
-    let prevEnterSteady = 2;
+    // Strict monotonic flash increments & combined Porter-Duff effective coverage 1 - (1 - steady)*(1 - flash) across all 8 tiers
+    const combined = (aSteady: number, aFlash: number): number => 1 - (1 - aSteady) * (1 - aFlash);
     let prevRedlineGlow = -1;
     let prevSwitchFlash = -1;
     let prevEnterFlash = -1;
+    let prevRedlineTotal = -1;
+    let prevSwitchTotal = -1;
+    let prevEnterTotal = -1;
     for (const tier of FLASH_TIERS) {
       const st = resolveThrottleRedlineState(input, a11yFor(tier));
-      expect(st.redlineSteadyBorderAlpha).toBeLessThanOrEqual(prevRedlineSteady + 1e-12);
-      expect(st.switchSteadyRimAlpha).toBeLessThanOrEqual(prevSwitchSteady + 1e-12);
-      expect(st.redlineEnterSteadyRingAlpha).toBeLessThanOrEqual(prevEnterSteady + 1e-12);
+      const redlineTotal = combined(st.redlineSteadyBorderAlpha, st.redlineGlowAlpha);
+      const switchTotal = combined(st.switchSteadyRimAlpha, st.switchFlashAlpha);
+      const enterTotal = combined(st.redlineEnterSteadyRingAlpha, st.redlineEnterFlashAlpha);
+
       expect(st.redlineGlowAlpha).toBeGreaterThanOrEqual(prevRedlineGlow - 1e-12);
       expect(st.switchFlashAlpha).toBeGreaterThanOrEqual(prevSwitchFlash - 1e-12);
       expect(st.redlineEnterFlashAlpha).toBeGreaterThanOrEqual(prevEnterFlash - 1e-12);
+      expect(redlineTotal).toBeGreaterThanOrEqual(prevRedlineTotal - 1e-12);
+      expect(switchTotal).toBeGreaterThanOrEqual(prevSwitchTotal - 1e-12);
+      expect(enterTotal).toBeGreaterThanOrEqual(prevEnterTotal - 1e-12);
 
-      prevRedlineSteady = st.redlineSteadyBorderAlpha;
-      prevSwitchSteady = st.switchSteadyRimAlpha;
-      prevEnterSteady = st.redlineEnterSteadyRingAlpha;
       prevRedlineGlow = st.redlineGlowAlpha;
       prevSwitchFlash = st.switchFlashAlpha;
       prevEnterFlash = st.redlineEnterFlashAlpha;
+      prevRedlineTotal = redlineTotal;
+      prevSwitchTotal = switchTotal;
+      prevEnterTotal = enterTotal;
     }
+
+    // 100% combined effective coverage strictly exceeds 0% steady baseline (zero 0% > 100% inversion)
+    expect(combined(s100.redlineSteadyBorderAlpha, s100.redlineGlowAlpha)).toBeGreaterThan(
+      combined(sZero.redlineSteadyBorderAlpha, sZero.redlineGlowAlpha),
+    );
+    expect(combined(s100.switchSteadyRimAlpha, s100.switchFlashAlpha)).toBeGreaterThan(
+      combined(sZero.switchSteadyRimAlpha, sZero.switchFlashAlpha),
+    );
+    expect(combined(s100.redlineEnterSteadyRingAlpha, s100.redlineEnterFlashAlpha)).toBeGreaterThan(
+      combined(sZero.redlineEnterSteadyRingAlpha, sZero.redlineEnterFlashAlpha),
+    );
 
     // Outside active windows, steady alphas stay strictly 0 across all tiers
     const inactiveInput = makeInput({
@@ -720,9 +732,12 @@ describe('[R76-F4 Part 1 · P1] throttleRedline 0%->1% smooth interpolation & st
     );
     expect(neg.redlineBracketColor).toBe(0xd99226);
     expect(neg.redlineSteadyBorderAlpha).toBeCloseTo(0.88, 6);
+    expect(neg.redlineGlowAlpha).toBe(0);
     expect(over.redlineBracketColor).toBe(0xfbbf24);
-    expect(over.redlineSteadyBorderAlpha).toBe(0);
+    expect(over.redlineSteadyBorderAlpha).toBeCloseTo(0.88, 6);
+    expect(over.redlineGlowAlpha).toBeGreaterThan(0);
     expect(nan.redlineBracketColor).toBe(0xfbbf24);
-    expect(nan.redlineSteadyBorderAlpha).toBe(0);
+    expect(nan.redlineSteadyBorderAlpha).toBeCloseTo(0.88, 6);
+    expect(nan.redlineGlowAlpha).toBeCloseTo(over.redlineGlowAlpha, 6);
   });
 });
