@@ -1551,4 +1551,87 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(doc).toContain('近战本体扣血降至 72%');
     expect(doc).not.toContain('近战 62% 减伤');
   });
+
+  it('[Q10E · eb98dbc2 F5 + 50-Card Copy] #53 invuln emits blockedByAegis deflect turret_hit for #10/#8/scorch-wake (zero dmg/heat) & ALL 50/50 cards obey <=25 cardSummary / <=165 detailSummary', () => {
+    // 1. #10 flare-skitter self-destruct breach during #53 invuln emits blockedByAegis deflect event with 0 dmg & 0 heat
+    const s10 = makeSim(109601, { coolRate: 0, heatPerShot: 0 }, 5, 100);
+    expect(applyUpgradeCard(s10, 'survival-emergency-bulkhead')).toBe(true);
+    s10.hp = 1;
+    s10.turret.heat = 20;
+    s10.expansionMods!.bulkheadUsedThisTide = true;
+    s10.expansionMods!.bulkheadInvulnTicksLeft = 60;
+    s10.ashers.push(makeAsher({
+      id: 9601, kind: 'flare-skitter', archetype: 'sprinter', x: TURRET_X, y: DEFENSE_LINE_Y - 1,
+      speed: 120, vy: 120, contactDamage: 18, turretHeatOnHit: 10, selfDestructOnAttack: true,
+    }));
+    const evs10 = stepSim(s10, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 1 });
+    const hit10 = evs10.find((e) => e.type === 'turret_hit' && e.targetId === 9601);
+    expect(hit10).toBeDefined();
+    if (hit10 && hit10.type === 'turret_hit') {
+      expect(hit10.blockedByAegis).toBe(true);
+      expect(hit10.damage).toBe(0);
+      expect(hit10.appliedHeat).toBe(0);
+      expect(hit10.remainingHp).toBe(1);
+    }
+    expect(s10.hp).toBe(1);
+    expect(s10.turret.heat).toBe(20);
+
+    // 2. #8 scorch-hexer ranged spit during #53 invuln emits blockedByAegis deflect event with 0 dmg & 0 heat
+    const s8 = makeSim(109602, { coolRate: 0, heatPerShot: 0 }, 5, 100);
+    expect(applyUpgradeCard(s8, 'survival-emergency-bulkhead')).toBe(true);
+    s8.hp = 1;
+    s8.turret.heat = 25;
+    s8.expansionMods!.bulkheadUsedThisTide = true;
+    s8.expansionMods!.bulkheadInvulnTicksLeft = 60;
+    s8.ashers.push(makeAsher({
+      id: 9602, kind: 'scorch-hexer', archetype: 'spitter', x: TURRET_X, y: 400,
+      speed: 0, vy: 0, stopRange: 450, contactDamage: 12, rangedAttackIntervalTicks: 60, rangedCooldownTicks: 1, turretHeatOnHit: 9,
+    }));
+    const evs8 = stepSim(s8, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 1 });
+    const hit8 = evs8.find((e) => e.type === 'turret_hit' && e.targetId === 9602);
+    expect(hit8).toBeDefined();
+    if (hit8 && hit8.type === 'turret_hit') {
+      expect(hit8.blockedByAegis).toBe(true);
+      expect(hit8.attackKind).toBe('spit');
+      expect(hit8.damage).toBe(0);
+      expect(hit8.appliedHeat).toBe(0);
+    }
+    expect(s8.hp).toBe(1);
+    expect(s8.turret.heat).toBe(25);
+
+    // 3. scorch-wake elite breach emits blockedByAegis deflect, while plain ash-dragger breach emits 0 turret_hit events
+    const sElite = makeSim(109603, { coolRate: 0, heatPerShot: 0 }, 5, 100);
+    expect(applyUpgradeCard(sElite, 'survival-emergency-bulkhead')).toBe(true);
+    sElite.hp = 1;
+    sElite.turret.heat = 15;
+    sElite.expansionMods!.bulkheadUsedThisTide = true;
+    sElite.expansionMods!.bulkheadInvulnTicksLeft = 60;
+    sElite.ashers.push(
+      makeAsher({
+        id: 9603, kind: 'cinder-dart', archetype: 'sprinter', eliteAffix: 'scorch-wake',
+        x: TURRET_X - 40, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 12,
+      }),
+      makeAsher({
+        id: 9604, kind: 'ash-dragger', archetype: 'crawler',
+        x: TURRET_X + 40, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 12,
+      }),
+    );
+    const evsElite = stepSim(sElite, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 1 });
+    const hit9603 = evsElite.find((e) => e.type === 'turret_hit' && e.targetId === 9603);
+    const hit9604 = evsElite.find((e) => e.type === 'turret_hit' && e.targetId === 9604);
+    expect(hit9603).toBeDefined();
+    expect(hit9603?.type === 'turret_hit' && hit9603.blockedByAegis).toBe(true);
+    expect(hit9604).toBeUndefined();
+    expect(sElite.hp).toBe(1);
+    expect(sElite.turret.heat).toBe(15);
+
+    // 4. All 50/50 live cards obey strict <= 25 cardSummary (0 digits) & <= 165 detailSummary
+    expect(ALL_UPGRADE_CARDS).toHaveLength(50);
+    for (const card of ALL_UPGRADE_CARDS) {
+      const meta = getCardVisualMeta(card.id)!;
+      expect(meta.cardSummary.length, `${card.id} cardSummary "${meta.cardSummary}"`).toBeLessThanOrEqual(25);
+      expect(/\d/.test(meta.cardSummary), `${card.id} cardSummary 0 digits`).toBe(false);
+      expect(meta.detailSummary.length, `${card.id} detailSummary (${meta.detailSummary.length})`).toBeLessThanOrEqual(165);
+    }
+  });
 });

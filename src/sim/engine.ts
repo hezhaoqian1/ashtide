@@ -18954,6 +18954,28 @@ function resolveEnemyAttackOnTurret(
     return out;
   }
   if (isBulkheadInvulnerableExpansion(state)) {
+    // Emit blockedByAegis deflect cue for #10 self-destruct breaches, #8 scorch-hexer spits,
+    // and scorch-wake elite breaches (matching #14 Aegis feedback while preserving zero-event baseline).
+    if (
+      attacker.selfDestructOnAttack === true ||
+      (attackKind === 'spit' && attacker.kind === 'scorch-hexer') ||
+      (isMeleeBreach && !attacker.isBoss && attacker.eliteAffix === 'scorch-wake')
+    ) {
+      const bulkheadEv: MutableTurretHitEvent = {
+        type: 'turret_hit',
+        tick: state.tick,
+        targetId: attacker.id,
+        damage: 0,
+        remainingHp: state.hp,
+        sourceX: attacker.x,
+        sourceY: attacker.y,
+        ...(attackKind !== undefined ? { attackKind } : {}),
+        blockedByAegis: true,
+        appliedHeat: 0,
+      };
+      events.push(bulkheadEv as TurretHitEvent);
+      out.emittedHitEvent = bulkheadEv;
+    }
     out.blockedByAegis = true;
     out.hullDamaged = false;
     out.unspentHeatRefund = 0;
