@@ -2557,6 +2557,8 @@ function detonateEmberTarget(
   carrier: Asher,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  detX = carrier.x,
+  detY = carrier.y,
 ): boolean {
   const em = state.expansionMods;
   const charges = Math.max(0, Math.trunc(carrier.emberChargeCount ?? 0));
@@ -2571,7 +2573,9 @@ function detonateEmberTarget(
     Math.trunc(em.globalEmberChargeCount ?? 0) - charges,
   );
 
-  return detonateEmberAtPosition(state, carrier.x, carrier.y, charges, events, callbacks, true);
+  const originX = Number.isFinite(detX) ? detX : carrier.x;
+  const originY = Number.isFinite(detY) ? detY : carrier.y;
+  return detonateEmberAtPosition(state, originX, originY, charges, events, callbacks, true);
 }
 
 export function stepTurretPostFireExpansion(
@@ -3267,6 +3271,8 @@ function attachEmberChargeToTarget(
   target: Asher,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  detX?: number,
+  detY?: number,
 ): boolean {
   const em = state.expansionMods;
   if (
@@ -3325,7 +3331,7 @@ function attachEmberChargeToTarget(
   target.emberLastAttachTick = state.tick;
   em.globalEmberChargeCount = globalCount + 1;
   if (nextCharges >= maxPerTarget) {
-    detonateEmberTarget(state, target, events, callbacks);
+    detonateEmberTarget(state, target, events, callbacks, detX, detY);
   }
   return true;
 }
@@ -3333,11 +3339,15 @@ function attachEmberChargeToTarget(
 function findEmberTransferTarget(
   state: SimState,
   deadAsher: Asher,
+  originX = deadAsher.x,
+  originY = deadAsher.y,
 ): Asher | null {
   const em = state.expansionMods;
   if (em === undefined) {
     return null;
   }
+  const srcX = Number.isFinite(originX) ? originX : deadAsher.x;
+  const srcY = Number.isFinite(originY) ? originY : deadAsher.y;
   const attachCd = getEffectiveEmberAttachCooldownTicks(state);
   const maxPerTarget = Math.max(1, Math.trunc(em.emberMaxChargesPerTarget ?? 4));
   let best: Asher | null = null;
@@ -3353,8 +3363,8 @@ function findEmberTransferTarget(
     ) {
       continue;
     }
-    const dx = a.x - deadAsher.x;
-    const dy = a.y - deadAsher.y;
+    const dx = a.x - srcX;
+    const dy = a.y - srcY;
     const distSq = dx * dx + dy * dy;
     const reach = EMBER_TRANSFER_RADIUS_PX + a.radius;
     if (distSq <= reach * reach) {
@@ -3585,7 +3595,7 @@ function triggerFuelAirForCircleOverlap(
   overlapRadiusPx: number,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
-  requireEngageableTarget = false,
+  requireEngageableTarget = true,
 ): boolean {
   const em = state.expansionMods;
   if (
@@ -4194,9 +4204,9 @@ export function onMainHitAsherExpansion(
     ) {
       let planted = false;
       if (asher.hp > 0) {
-        planted = attachEmberChargeToTarget(state, asher, events, callbacks);
+        planted = attachEmberChargeToTarget(state, asher, events, callbacks, hitX, hitY);
       } else if (emberChargesBeforeHit <= 0) {
-        const transferTarget = findEmberTransferTarget(state, asher);
+        const transferTarget = findEmberTransferTarget(state, asher, hitX, hitY);
         if (transferTarget !== null) {
           planted = attachEmberChargeToTarget(state, transferTarget, events, callbacks);
         }
@@ -4244,7 +4254,7 @@ export function onMainHitAsherExpansion(
 
   // #37 焦域油气爆: main non-ricochet direct/blade hit on asher inside armed BurnZone triggers fuel-air detonation
   if (em.hasScorchFuelAir === true && isLinearOrBlade && !isRicochetShot) {
-    triggerFuelAirForCircleOverlap(state, hitX, hitY, asher.radius, events, callbacks);
+    triggerFuelAirForCircleOverlap(state, hitX, hitY, asher.radius, events, callbacks, true);
   }
 
   // #43 痛觉铁链: main non-ricochet direct/blade hit forms/refreshes shackles and propagates 50% (25% vs boss) pre-crit direct damage

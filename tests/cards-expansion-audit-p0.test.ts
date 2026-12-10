@@ -260,12 +260,27 @@ describe('Audit (bfc2f9e8) P0/P1/P2 Red-to-Green Fix Suite', () => {
     expect(ev1.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === victim.id).length).toBe(2);
     const hpAfter1 = victim.hp;
 
-    // Next tick (< 15 ticks): zone detonates, but victim takes ZERO fuel-air damage!
+    // Next tick (< 15 ticks): sole victim is in ICD -> Zone 2 is preserved (NO blank 0-hit detonation!) and victim takes only direct hit
     sim.turret.fireCooldown = 0;
     const ev2 = stepSim(sim, { aimX: victim.x, aimY: victim.y, holdFire: true });
-    expect(ev2.some((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast')).toBe(true);
+    expect(ev2.some((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast')).toBe(false);
+    expect(sim.burnZones.length).toBe(2);
     expect(ev2.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === victim.id).length).toBe(1);
     expect(hpAfter1 - victim.hp).toBeLessThan(90);
+
+    // Still < 15 ticks, WITH an off-ICD bystander inside blast radius -> Zone 2 DOES detonate (hitting bystander),
+    // yet victim STILL takes ZERO fuel-air damage under its 15-tick per-target ICD!
+    const hpAfter2 = victim.hp;
+    const offIcdBystander = makeTestAsher({ id: 402, x: victim.x + 40, y: victim.y, hp: 5000, maxHp: 5000 });
+    sim.ashers.push(offIcdBystander);
+    sim.turret.fireCooldown = 0;
+    const ev2b = stepSim(sim, { aimX: victim.x, aimY: victim.y, holdFire: true });
+    const fa2b = ev2b.find((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast');
+    expect(fa2b).toBeDefined();
+    expect(fa2b!.hitCount).toBe(1);
+    expect(offIcdBystander.hp).toBeLessThan(5000);
+    expect(ev2b.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === victim.id).length).toBe(1);
+    expect(hpAfter2 - victim.hp).toBeLessThan(90);
 
     // After 15 ticks, same victim CAN take fuel-air again!
     stepAndCollect(sim, 15, { aimX: victim.x, aimY: victim.y, holdFire: false });
@@ -1421,5 +1436,242 @@ describe('Post-4G Audit (da8e6dfe) 5-Fix Red-to-Green Suite', () => {
     expect(evsMixed.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === eInIcd.id).length).toBe(1);
     expect(evsMixed.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === eReady.id).length).toBe(2);
     expect(5000 - eReady.hp).toBeGreaterThan(5000 - eInIcd.hp);
+  });
+
+  it('[Batch #5A R2 · P1-2] #37 main direct/multi-pellet/lethal/pushback hits enforce 15-tick ICD and empty-zone guard (0 hitCount===0 blank blasts; Zone B preserved until ICD expires)', () => {
+    // Scenario A: ashrain rapid shots over overlapping BurnZones A & B around e1.
+    // Shot 1 (tick 20) detonates Zone A (hitCount=1, stamps e1.lastFuelAirHitTick=20).
+    // Shot 2 (7 ticks later at tick 27) and Shot 3 (last ICD tick 34) MUST NOT blank-detonate Zone B!
+    // Shot 4 (tick 35, exact ICD expiry: 35 - 20 = 15) legitimately detonates Zone B (hitCount=1)!
+    {
+      const rainOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
+      const sim = createSimState(9861, {
+        ...rainOpts,
+        turretSpec: {
+          ...rainOpts.turretSpec,
+          damage: 25,
+          fireRate: 60,
+          projectileSpeed: 16000,
+          critChance: 0,
+          spreadRad: 0,
+          heatSpreadRad: 0,
+          knockback: 0,
+          coolRate: 0,
+          maxHeat: 10_000,
+        },
+        enableUpgrades: false,
+        tideProvider: makeTideProvider(0),
+        includeExpansionCards: true,
+      });
+      keepCombatOpen(sim);
+      sim.tide = 3;
+      expect(applyUpgradeCard(sim, 'ballistics-ember-detonator')).toBe(true);
+      expect(applyUpgradeCard(sim, 'ballistics-scorch-fuel-air')).toBe(true);
+      sim.expansionMods!.hasEmberDetonator = false; // isolate #37 fuel-air behavior
+
+      const e1 = makeTestAsher({ id: 9931, x: TURRET_X, y: TURRET_Y - 70, hp: 5000, maxHp: 5000 });
+      sim.ashers.push(e1);
+      sim.burnZones.push(
+        { id: 99301, x: TURRET_X - 18, y: e1.y, radius: 55, dps: 40, remainingTicks: 300, maxTicks: 300, createdAtTick: 0 },
+        { id: 99302, x: TURRET_X + 18, y: e1.y, radius: 55, dps: 40, remainingTicks: 300, maxTicks: 300, createdAtTick: 0 },
+      );
+      sim.tick = 19; // next stepSim executes at tick 20
+
+      // Tick 20: Shot 1 detonates Zone A
+      const evs1 = stepSim(sim, { aimX: e1.x, aimY: e1.y, holdFire: true });
+      const fa1 = evs1.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast');
+      expect(fa1.length).toBe(1);
+      expect(fa1[0]!.hitCount).toBe(1);
+      expect(e1.lastFuelAirHitTick).toBe(20);
+      expect(sim.burnZones.map((z) => z.id)).toEqual([99302]);
+
+      // Tick 27 (7 ticks later, ashrain rapid cadence inside 15-tick ICD): Shot 2 MUST NOT blank-detonate Zone B
+      stepAndCollect(sim, 6, { aimX: e1.x, aimY: e1.y, holdFire: false });
+      sim.turret.fireCooldown = 0;
+      const evs2 = stepSim(sim, { aimX: e1.x, aimY: e1.y, holdFire: true });
+      expect(sim.tick).toBe(27);
+      const fa2 = evs2.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast');
+      expect(fa2.length).toBe(0);
+      expect(fa2.filter((e) => (e.hitCount ?? 0) === 0).length).toBe(0);
+      expect(sim.burnZones.map((z) => z.id)).toEqual([99302]);
+
+      // Tick 34 (exact last ICD tick: 34 - 20 = 14 < 15): Shot 3 MUST STILL preserve Zone B
+      stepAndCollect(sim, 6, { aimX: e1.x, aimY: e1.y, holdFire: false });
+      sim.turret.fireCooldown = 0;
+      const evs3 = stepSim(sim, { aimX: e1.x, aimY: e1.y, holdFire: true });
+      expect(sim.tick).toBe(34);
+      expect(evs3.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast').length).toBe(0);
+      expect(sim.burnZones.map((z) => z.id)).toEqual([99302]);
+
+      // Tick 35 (exact ICD expiry: 35 - 20 = 15 >= 15): Shot 4 legitimately detonates Zone B!
+      const hpBeforeExp = e1.hp;
+      sim.turret.fireCooldown = 0;
+      const evs4 = stepSim(sim, { aimX: e1.x, aimY: e1.y, holdFire: true });
+      expect(sim.tick).toBe(35);
+      const fa4 = evs4.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast');
+      expect(fa4.length).toBe(1);
+      expect(fa4[0]!.hitCount).toBe(1);
+      expect(e1.lastFuelAirHitTick).toBe(35);
+      expect(sim.burnZones.length).toBe(0);
+      expect(hpBeforeExp - e1.hp).toBeGreaterThan(45);
+    }
+
+    // Scenario B: mawbore same-tick multi-pellet volley hitting e1 inside overlapping BurnZones A & B ->
+    // pellet 1 detonates Zone A (hitCount=1); subsequent same-tick pellets MUST NOT blank-detonate Zone B!
+    {
+      const mawOpts = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore);
+      const sim = createSimState(9862, {
+        ...mawOpts,
+        turretSpec: {
+          ...mawOpts.turretSpec,
+          damage: 20,
+          projectileSpeed: 16000,
+          critChance: 0,
+          knockback: 0,
+          coolRate: 0,
+          maxHeat: 10_000,
+        },
+        enableUpgrades: false,
+        tideProvider: makeTideProvider(0),
+        includeExpansionCards: true,
+      });
+      keepCombatOpen(sim);
+      sim.tide = 3;
+      expect(applyUpgradeCard(sim, 'ballistics-ember-detonator')).toBe(true);
+      expect(applyUpgradeCard(sim, 'ballistics-scorch-fuel-air')).toBe(true);
+      sim.expansionMods!.hasEmberDetonator = false;
+
+      const e1 = makeTestAsher({ id: 9932, x: TURRET_X, y: TURRET_Y - 50, radius: 28, hp: 5000, maxHp: 5000 });
+      sim.ashers.push(e1);
+      sim.burnZones.push(
+        { id: 99311, x: TURRET_X - 10, y: e1.y, radius: 55, dps: 40, remainingTicks: 300, maxTicks: 300, createdAtTick: 0 },
+        { id: 99312, x: TURRET_X + 10, y: e1.y, radius: 55, dps: 40, remainingTicks: 300, maxTicks: 300, createdAtTick: 0 },
+      );
+      sim.tick = 19;
+
+      const evs = stepSim(sim, { aimX: e1.x, aimY: e1.y, holdFire: true });
+      const directHits = evs.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === e1.id);
+      expect(directHits.length, 'precondition: multiple mawbore pellets struck e1 on the same tick').toBeGreaterThanOrEqual(3);
+      const faEvs = evs.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast');
+      expect(faEvs.length, 'only Zone A may detonate; subsequent same-tick pellets must not blank-detonate Zone B').toBe(1);
+      expect(faEvs[0]!.hitCount).toBe(1);
+      expect(sim.burnZones.map((z) => z.id)).toEqual([99312]);
+    }
+
+    // Scenario C: Lethal direct shot killing the sole enemy inside an armed BurnZone MUST NOT waste the zone!
+    {
+      const sim = createSimState(9863, {
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          damage: 100,
+          projectileSpeed: 16000,
+          critChance: 0,
+          spreadRad: 0,
+          heatSpreadRad: 0,
+          knockback: 0,
+          coolRate: 0,
+        },
+        enableUpgrades: false,
+        tideProvider: makeTideProvider(0),
+        includeExpansionCards: true,
+      });
+      keepCombatOpen(sim);
+      sim.tide = 3;
+      expect(applyUpgradeCard(sim, 'ballistics-ember-detonator')).toBe(true);
+      expect(applyUpgradeCard(sim, 'ballistics-scorch-fuel-air')).toBe(true);
+      sim.expansionMods!.hasEmberDetonator = false;
+
+      const sole = makeTestAsher({ id: 9933, x: TURRET_X, y: TURRET_Y - 70, hp: 5, maxHp: 20 });
+      sim.ashers.push(sole);
+      sim.burnZones.push({
+        id: 99321,
+        x: sole.x,
+        y: sole.y,
+        radius: 55,
+        dps: 40,
+        remainingTicks: 300,
+        maxTicks: 300,
+        createdAtTick: 0,
+      });
+      sim.tick = 19;
+
+      const evs = stepSim(sim, { aimX: sole.x, aimY: sole.y, holdFire: true });
+      expect(sole.hp).toBe(0);
+      expect(evs.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast').length).toBe(0);
+      expect(sim.burnZones.map((z) => z.id)).toEqual([99321]);
+    }
+
+    // Scenario D: Charging Boss pushed outside a small BurnZone's blast radius by charge_interrupt ->
+    // MUST NOT waste the small BurnZone with a hitCount===0 blank blast!
+    {
+      const sim = createSimState(9864, {
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          damage: 60,
+          projectileSpeed: 16000,
+          critChance: 0,
+          spreadRad: 0,
+          heatSpreadRad: 0,
+          knockback: 0,
+          coolRate: 0,
+        },
+        enableUpgrades: false,
+        tideProvider: makeTideProvider(0),
+        includeExpansionCards: true,
+      });
+      keepCombatOpen(sim);
+      sim.tide = 5;
+      expect(applyUpgradeCard(sim, 'ballistics-ember-detonator')).toBe(true);
+      expect(applyUpgradeCard(sim, 'ballistics-scorch-fuel-air')).toBe(true);
+      sim.expansionMods!.hasEmberDetonator = false;
+
+      const boss = makeTestAsher({
+        id: 9934,
+        kind: 'tidebringer-ironspine',
+        archetype: 'warden',
+        x: TURRET_X,
+        y: 500,
+        radius: 38,
+        hp: 500,
+        maxHp: 560,
+        isBoss: true,
+        entranceComplete: true,
+        formIndex: 3,
+        tidebringerId: 'tidebringer-ironspine',
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 45,
+        telegraphDamageTaken: 52,
+        telegraphShieldDamageTaken: 0,
+        chargeInterruptThresholdRatio: 0.1,
+        chargeInterruptPushbackPx: 67.5,
+        summonCooldownTicks: 999,
+        pressureCooldownTicks: 999,
+      });
+      sim.ashers.push(boss);
+      // Small armed burn zone at (TURRET_X, 530), r=12 -> overlap reach with pre-hit Boss = 12+38 = 50 >= 30;
+      // blastRadius = 12 * 1.45 = 17.4 -> blast reach = 17.4 + 38 = 55.4;
+      // after pushback Boss is at y=432.5 -> dist = 97.5 > 55.4 (0 targets in blast!)
+      sim.burnZones.push({
+        id: 99331,
+        x: TURRET_X,
+        y: 530,
+        radius: 12,
+        dps: 40,
+        remainingTicks: 300,
+        maxTicks: 300,
+        createdAtTick: 0,
+      });
+      sim.tick = 19;
+
+      const evs = stepAndCollect(sim, 3, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0 }));
+      expect(
+        evs.some((e) => e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger'),
+        'precondition: Boss charge_interrupt fired',
+      ).toBe(true);
+      expect(boss.y).toBeCloseTo(432.5, 4);
+      expect(evs.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast').length).toBe(0);
+      expect(sim.burnZones.map((z) => z.id)).toEqual([99331]);
+    }
   });
 });

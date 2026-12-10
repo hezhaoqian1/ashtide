@@ -1072,7 +1072,10 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const m1 = makeTestAsher({ id: 381, x: TURRET_X, y: TURRET_Y - 80, hp: 5000, maxHp: 5000 });
     const m2 = makeTestAsher({ id: 382, x: TURRET_X, y: TURRET_Y - 110, hp: 5000, maxHp: 5000 });
     const m3 = makeTestAsher({ id: 383, x: TURRET_X, y: TURRET_Y - 140, hp: 5000, maxHp: 5000 });
-    multiSim.ashers.push(m1, m2, m3);
+    // Off-line bystander outside Zone 8100 blast (dist 107.7 > 87+14=101) yet inside Zone 8101 blast (dist 80.6 <= 101)
+    // so Zone 8101 legitimately detonates (non-blank) while overlapping m1 still proves max 1 fuel-air hit/target/tick
+    const m4 = makeTestAsher({ id: 384, x: TURRET_X + 40, y: TURRET_Y - 180, hp: 5000, maxHp: 5000 });
+    multiSim.ashers.push(m1, m2, m3, m4);
     for (let z = 0; z < 3; z += 1) {
       multiSim.burnZones.push({
         id: 8100 + z,
@@ -1088,6 +1091,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const multiEvs = stepSim(multiSim, { aimX: TURRET_X, aimY: TURRET_Y - 300, holdFire: true });
     const multiBlasts = multiEvs.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast');
     expect(multiBlasts.length).toBe(2); // capped at max 2/tick!
+    expect(multiBlasts[1]!.hitCount).toBeGreaterThanOrEqual(1);
+    expect(m4.hp).toBeLessThan(5000);
     expect(multiSim.burnZones.length).toBe(1); // 3rd zone untouched!
     // m1 takes direct (100) + AT MOST 1 fuel-air blast (110 = min(110, max(45, 100*2))) + 1 burn tick from remaining 3rd zone (1.0), NEVER 2 blasts!
     expect(5000 - m1.hp).toBeCloseTo(1 + 100 + 110, 1);
