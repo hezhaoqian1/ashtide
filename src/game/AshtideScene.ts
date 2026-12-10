@@ -43597,15 +43597,11 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
-  private armArmoryUnlockPulse(
-    rect: Rect,
-    deferredForUnlockShowcase = false,
-    fromShowcaseModal = false,
-  ): void {
+  private armArmoryUnlockPulse(rect: Rect, deferredForUnlockShowcase = false): void {
     this.clearArmoryLockedPulse();
-    if (fromShowcaseModal) {
-      // Unlocking inside Showcase emits zero Armory pixels until closeTurretShowcase();
-      // preserve any active Showcase refractory cooldown and enforce it at reveal time.
+    if (deferredForUnlockShowcase) {
+      // Entering Unlock Showcase (from Armory pointer click or inside Showcase) emits zero Armory
+      // pixels until closeTurretShowcase(); preserve any active refractory cooldown and enforce it at reveal time.
       this.armoryUnlockPulseRect = rect;
       this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
       this.armoryUnlockPulseDeferredInShowcase = true;
@@ -43616,8 +43612,6 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
       this.armoryUnlockPulseDeferredInShowcase = false;
       this.armArmoryShowcasePulseCooldown();
-    } else if (deferredForUnlockShowcase) {
-      this.clearArmoryUnlockPulse();
     }
   }
 
@@ -44141,7 +44135,7 @@ export class AshtideScene extends Phaser.Scene {
           this.soundEngine.playTideChime();
           const slotIndex = META_TURRET_UNLOCKS.findIndex((entry) => entry.id === turretId);
           if (slotIndex >= 0 && slotIndex < ARMORY_TURRET_SLOTS) {
-            this.armArmoryUnlockPulse(this.getArmoryTurretSlotRect(slotIndex), true, true);
+            this.armArmoryUnlockPulse(this.getArmoryTurretSlotRect(slotIndex), true);
           }
           this.armoryNotice = isMidRun
             ? `已解锁并装配 ${def.name}（-${res.costSpent} 灰烬）· 新装备/改装将于下局生效`
@@ -44191,7 +44185,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryUnlockPulseRect !== null
     ) {
       if (this.armoryUnlockPulseDeferredInShowcase && !this.canTriggerArmoryShowcasePulse()) {
-        // Showcase-side unlock closed within < 340ms of a recent Showcase visual pulse:
+        // Deferred Unlock Showcase closed within < 340ms of a recent Armory/Showcase visual pulse:
         // suppress the deferred Armory glow so closing Showcase never strobes > 3 Hz.
         this.clearArmoryUnlockPulse();
       } else {

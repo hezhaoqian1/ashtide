@@ -13770,9 +13770,9 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         expect(scene.getTurretShowcaseState().mode).toBe('unlock');
         expect(s.armoryUnlockPulseMs).toBe(420);
         expect(s.armoryUnlockPulseRect).toEqual(turret1Rect);
-        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
 
-        advanceMs(scene, 750, 50); // Test 19 stay: pulse frozen at 420, cooldown decays to 0
+        advanceMs(scene, 750, 50); // Test 19 stay: pulse frozen at 420, cooldown remains 0 until reveal
         expect(s.armoryUnlockPulseMs).toBe(420);
         expect(s.armoryShowcasePulseCooldownMs).toBe(0);
 
@@ -13807,11 +13807,11 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         );
         expect(scene.getTurretShowcaseState().mode).toBe('unlock');
         expect(s.armoryUnlockPulseMs).toBe(420);
-        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
 
-        advanceMs(scene, 200, 50); // cooldown decays to 140 while pulse stays frozen at 420
+        advanceMs(scene, 200, 50); // cooldown stays 0 while deferred pulse stays frozen at 420
         expect(s.armoryUnlockPulseMs).toBe(420);
-        expect(s.armoryShowcasePulseCooldownMs).toBe(140);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
         s.closeTurretShowcase();
         expect(s.armoryUnlockPulseMs).toBe(420);
         expect(s.armoryShowcasePulseCooldownMs).toBe(340);
@@ -13853,10 +13853,13 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         );
         expect(scene.getTurretShowcaseState().open).toBe(true);
         expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).toEqual(turret3Rect);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+        s.closeTurretShowcase();
         expect(s.armoryUnlockPulseMs).toBe(0);
         expect(s.armoryUnlockPulseRect).toBeNull();
         expect(s.armoryShowcasePulseCooldownMs).toBe(240);
-        s.closeTurretShowcase();
 
         // Case 3d: Keyboard turret unlock stays in Armory and obeys 340ms refractory gate
         advanceMs(scene, 340, 50);
@@ -15023,6 +15026,294 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(mqlListeners.size).toBe(0);
     } finally {
       win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('70. [Wave-30D R90-D4] Defers Armory pointer-click turret unlock pulse until closeTurretShowcase() without burning Showcase cooldown or discarding pulses while refractory is active', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+
+    type SlotRect = {
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+    };
+    type R90D4SceneAccess = SceneTestAccess & {
+      armoryInputLockMs: number;
+      armoryLockedPulseMs: number;
+      armoryLockedPulseRect: SlotRect | null;
+      armoryUnlockPulseDeferredInShowcase: boolean;
+      armoryShowcasePulseCooldownMs: number;
+      showcaseSwitchPulseMs: number;
+      showcaseSwitchPulseDir: -1 | 0 | 1;
+      getArmoryTurretSlotRect: (index: number) => SlotRect;
+      getArmoryCardSlotRect: (index: number) => SlotRect;
+      getArmoryBonusSlotRect: (index: number) => SlotRect;
+      closeTurretShowcase: () => void;
+      stepTurretShowcase: (delta: -1 | 1) => void;
+    };
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 100,
+        totalAshEarned: 100,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as R90D4SceneAccess;
+
+      try {
+        s.openArmory(0);
+
+        const turret1Rect = s.getArmoryTurretSlotRect(1); // ridgebreaker (cost 80)
+        const turret2Rect = s.getArmoryTurretSlotRect(2); // mawbore (cost 120)
+        const card3Rect = s.getArmoryCardSlotRect(3); // tide-glass-bounty (cost 95)
+        const bonus0Rect = s.getArmoryBonusSlotRect(0); // hull_reinforce (Lv.2->3 cost 125)
+
+        // --- Case A: Cooldown === 0 -> Armory pointer-click unlocks ridgebreaker -> deferred in Showcase without burning cooldown; immediate stepTurretShowcase(1) fires cyan switch pulse ---
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        s.handleArmoryClick(
+          turret1Rect.x + turret1Rect.w * 0.5,
+          turret1Rect.y + turret1Rect.h * 0.5,
+          true,
+        );
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+        expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).toEqual(turret1Rect);
+        expect(s.armoryUnlockPulseDeferredInShowcase).toBe(true);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+
+        s.armoryInputLockMs = 0;
+        s.stepTurretShowcase(1);
+        expect(scene.getTurretShowcaseState().mode).toBe('preview');
+        expect(scene.getTurretShowcaseState().turretDef?.id).toBe('mawbore');
+        expect(s.showcaseSwitchPulseMs).toBe(220);
+        expect(s.showcaseSwitchPulseDir).toBe(1);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryUnlockPulseRect).toBeNull();
+        expect(s.armoryUnlockPulseDeferredInShowcase).toBe(false);
+
+        // --- Case B: Armory pointer-click unlocks ridgebreaker with cooldown === 0 -> closing Showcase (immediately or after >= 340ms) reveals 420ms Armory glow & arms 340ms cooldown ---
+        s.closeTurretShowcase();
+        advanceMs(scene, 340, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        s.armoryInputLockMs = 0;
+        scene.getMetaStore().resetForTesting({
+          ash: 250,
+          totalAshEarned: 250,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+
+        // B1: immediate close while cooldown === 0
+        s.handleArmoryClick(
+          turret1Rect.x + turret1Rect.w * 0.5,
+          turret1Rect.y + turret1Rect.h * 0.5,
+          true,
+        );
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseDeferredInShowcase).toBe(true);
+        s.closeTurretShowcase();
+        expect(scene.getTurretShowcaseState().open).toBe(false);
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).toEqual(turret1Rect);
+        expect(s.armoryUnlockPulseDeferredInShowcase).toBe(false);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+
+        // B2: close after staying >= 340ms in Showcase (unlock pulse stays frozen, then reveals & arms 340ms cooldown)
+        advanceMs(scene, 340, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        s.armoryInputLockMs = 0;
+        s.handleArmoryClick(
+          turret2Rect.x + turret2Rect.w * 0.5,
+          turret2Rect.y + turret2Rect.h * 0.5,
+          true,
+        );
+        expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseDeferredInShowcase).toBe(true);
+        advanceMs(scene, 400, 50);
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        s.closeTurretShowcase();
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).toEqual(turret2Rect);
+        expect(s.armoryUnlockPulseDeferredInShowcase).toBe(false);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+
+        // --- Case C: Armory locked tap -> 100ms (240ms cooldown left) -> Armory pointer-click unlock queues deferred pulse (NOT dropped) ---
+        advanceMs(scene, 340, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        s.armoryInputLockMs = 0;
+        // 85 Ash: card3 (cost 95) is unaffordable; ridgebreaker (cost 80) is affordable
+        scene.getMetaStore().resetForTesting({
+          ash: 85,
+          totalAshEarned: 85,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.handleArmoryClick(
+          card3Rect.x + card3Rect.w * 0.5,
+          card3Rect.y + card3Rect.h * 0.5,
+          true,
+        );
+        expect(s.armoryLockedPulseMs).toBe(360);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+
+        advanceMs(scene, 100, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+
+        // Sub-case C1: unlock ridgebreaker while 240ms cooldown remains -> deferred pulse is queued; closing after 100ms (140ms left) suppresses glow
+        s.handleArmoryClick(
+          turret1Rect.x + turret1Rect.w * 0.5,
+          turret1Rect.y + turret1Rect.h * 0.5,
+          true,
+        );
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+        expect(s.armoryLockedPulseMs).toBe(0);
+        expect(s.armoryLockedPulseRect).toBeNull();
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).toEqual(turret1Rect);
+        expect(s.armoryUnlockPulseDeferredInShowcase).toBe(true);
+
+        advanceMs(scene, 100, 50);
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(140);
+        s.closeTurretShowcase();
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryUnlockPulseRect).toBeNull();
+        expect(s.armoryUnlockPulseDeferredInShowcase).toBe(false);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(140);
+
+        // Sub-case C2: unlock mawbore while 240ms cooldown remains, wait >= 240ms in Showcase until cooldown === 0 -> close reveals 420ms Armory unlock glow!
+        advanceMs(scene, 200, 50); // clears 140ms cooldown & 180ms close lock
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        s.armoryInputLockMs = 0;
+        // 120 Ash + hull_reinforce Lv.2 (next cost 125 > 120 unaffordable) + mawbore cost 120 affordable
+        scene.getMetaStore().resetForTesting({
+          ash: 120,
+          totalAshEarned: 300,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ridgebreaker',
+          bonusLevels: {
+            hull_reinforce: 2,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.handleArmoryClick(
+          bonus0Rect.x + bonus0Rect.w * 0.5,
+          bonus0Rect.y + bonus0Rect.h * 0.5,
+          true,
+        );
+        expect(s.armoryLockedPulseMs).toBe(360);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+
+        advanceMs(scene, 100, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+
+        s.handleArmoryClick(
+          turret2Rect.x + turret2Rect.w * 0.5,
+          turret2Rect.y + turret2Rect.h * 0.5,
+          true,
+        );
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).toEqual(turret2Rect);
+        expect(s.armoryUnlockPulseDeferredInShowcase).toBe(true);
+
+        advanceMs(scene, 240, 50); // cooldown decays to 0 while deferred unlock pulse stays frozen at 420
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        expect(s.armoryUnlockPulseMs).toBe(420);
+
+        s.closeTurretShowcase();
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).toEqual(turret2Rect);
+        expect(s.armoryUnlockPulseDeferredInShowcase).toBe(false);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+
+        // --- Case D: Keyboard [2] unlock in Armory (fromPointer === false, no Showcase) STILL enforces immediate 340ms refractory ---
+        advanceMs(scene, 340, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        s.armoryInputLockMs = 0;
+        scene.getMetaStore().resetForTesting({
+          ash: 300,
+          totalAshEarned: 300,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+
+        // D1: Cooldown === 0 -> [2] unlocks ridgebreaker in Armory, arms 420ms glow + 340ms cooldown immediately
+        s.keysByCode.get(50)?.emit('down', {}, { repeat: false });
+        expect(scene.getTurretShowcaseState().open).toBe(false);
+        expect(scene.getMetaStore().getState().unlockedTurretIds).toContain('ridgebreaker');
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).toEqual(turret1Rect);
+        expect(s.armoryUnlockPulseDeferredInShowcase).toBe(false);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+
+        // D2: Cooldown > 0 (100ms later, 240ms left) -> [3] unlocks mawbore in Armory, suppresses new glow while keeping cooldown intact
+        advanceMs(scene, 100, 50);
+        expect(s.armoryUnlockPulseMs).toBe(320);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+        s.keysByCode.get(51)?.emit('down', {}, { repeat: false });
+        expect(scene.getTurretShowcaseState().open).toBe(false);
+        expect(scene.getMetaStore().getState().unlockedTurretIds).toContain('mawbore');
+        expect(s.armoryUnlockPulseMs).toBe(320);
+        expect(s.armoryUnlockPulseRect).toEqual(turret1Rect);
+        expect(s.armoryUnlockPulseDeferredInShowcase).toBe(false);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+
+        // D3: Cooldown > 0 after Armory locked tap (no active unlock pulse) -> [2] clears locked pulse, suppresses unlock glow & preserves remaining cooldown
+        advanceMs(scene, 240, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        scene.getMetaStore().resetForTesting({
+          ash: 85,
+          totalAshEarned: 85,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.handleArmoryClick(
+          card3Rect.x + card3Rect.w * 0.5,
+          card3Rect.y + card3Rect.h * 0.5,
+          true,
+        );
+        expect(s.armoryLockedPulseMs).toBe(360);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+        advanceMs(scene, 100, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+        s.keysByCode.get(50)?.emit('down', {}, { repeat: false });
+        expect(scene.getTurretShowcaseState().open).toBe(false);
+        expect(scene.getMetaStore().getState().unlockedTurretIds).toContain('ridgebreaker');
+        expect(s.armoryLockedPulseMs).toBe(0);
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryUnlockPulseRect).toBeNull();
+        expect(s.armoryUnlockPulseDeferredInShowcase).toBe(false);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
       win.location.search = prevSearch;
       win.localStorage = prevStorage;
     }
