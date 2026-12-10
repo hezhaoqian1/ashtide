@@ -11794,12 +11794,13 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
               `t=${elapsedMs}ms fi=${fi} webgl=${useWebGl} panel outer border drawn`,
             ).toBeDefined();
 
-            // Screen edge border
+            // Screen edge border (continuous 0xd97706 -> 0xfbbf24 amber-gold across 0%..100% [R49-C3-2])
             const screenBorder = s.hudGfx.ops.find(
               (o) =>
                 ((o.op === 'rect' && (o.w ?? 0) > 500) ||
-                  (o.op === 'strokeRect' && (o.x === 2 || o.x === 3))) &&
-                (o.color === 0xd97706 || o.color === 0xfbbf24),
+                  (o.op === 'strokeRect' && (o.x ?? -1) >= 2 && (o.x ?? 99) <= 3)) &&
+                (o.color ?? 0) >= 0xd97706 &&
+                (o.color ?? 0) <= 0xfbbf24,
             );
             expect(
               screenBorder,
@@ -11834,6 +11835,177 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
             }
           }
         }
+      }
+    });
+
+    it('2b. [R49-C3-2 · P1] keeps drawBossHudAndWarning phase-flash screen border, panel border, and gold overlay cliff-free (|ΔL(0%->1%)| <= 0.02) and strictly monotonic across 0%..100% at t=0ms & t=415ms', () => {
+      const tiers = [0, 0.01, 0.05, 0.25, 0.5, 0.75, 1] as const;
+      const bgs = [0x0b0e14, BOSS_ASPHALT_HEX] as const;
+
+      for (const elapsedMs of [0, 210, 415] as const) {
+        const samples: Array<{
+          fi: number;
+          screenColor: number;
+          screenAlpha: number;
+          panelColor: number;
+          panelAlpha: number;
+          overlayAlpha: number;
+        }> = [];
+
+        for (const fi of tiers) {
+          const a11y: AccessibilitySettings = {
+            ...DEFAULT_ACCESSIBILITY,
+            flashEnabled: fi > 0,
+            flashIntensity: fi,
+          };
+          const s = attachSceneMocks(new AshtideScene(), true);
+          s.sim.phase = 'combat';
+          s.accessibility = a11y;
+          const boss = makeIronspineAsher({ id: 5525, formIndex: 1, hp: 700, y: 240 });
+          s.sim.ashers = [boss];
+          s.bossPresentation.update({ tide: 5, tideTick: 200, pendingSpawns: [], activeBoss: boss }, 16, a11y);
+          boss.hp = 450;
+          boss.formIndex = 2;
+          s.bossPresentation.update({ tide: 5, tideTick: 201, pendingSpawns: [], activeBoss: boss }, 16, a11y);
+          if (elapsedMs > 0) {
+            s.bossPresentation.update({ tide: 5, tideTick: 226, pendingSpawns: [], activeBoss: boss }, elapsedMs, a11y);
+          }
+
+          const bar = s.bossPresentation.getState().bar;
+          const panelX = 52;
+          const panelY = bar.panelY;
+          const panelW = 540 - 104;
+          s.hudGfx.clear();
+          s.drawBossHudAndWarning(s.hudGfx);
+
+          const screenBorder = s.hudGfx.ops.find(
+            (o) =>
+              o.op === 'rect' &&
+              (o.w ?? 0) > 500 &&
+              (o.color ?? 0) >= 0xd97706 &&
+              (o.color ?? 0) <= 0xfbbf24,
+          );
+          const panelOuterBorder = s.hudGfx.ops.find(
+            (o) =>
+              o.op === 'rect' &&
+              o.x === panelX - 2 &&
+              o.y === panelY - 2 &&
+              o.w === panelW + 4 &&
+              o.h === 3,
+          );
+          const panelOverlay = s.hudGfx.ops.find(
+            (o) =>
+              o.op === 'rect' &&
+              o.color === 0xfbbf24 &&
+              o.x === panelX &&
+              o.y === panelY &&
+              o.w === panelW &&
+              o.h === bar.panelHeight,
+          );
+
+          expect(screenBorder, `t=${elapsedMs}ms fi=${fi} screen border`).toBeDefined();
+          expect(panelOuterBorder, `t=${elapsedMs}ms fi=${fi} panel outer border`).toBeDefined();
+          if (fi === 0) {
+            expect(panelOverlay, `t=${elapsedMs}ms fi=0 has no gold flash overlay`).toBeUndefined();
+          } else {
+            expect(panelOverlay, `t=${elapsedMs}ms fi=${fi} gold flash overlay`).toBeDefined();
+          }
+
+          for (const bg of bgs) {
+            expect(
+              blendedContrastRatio(screenBorder!.color, screenBorder!.alpha, bg),
+              `t=${elapsedMs}ms fi=${fi} bg=0x${bg.toString(16)} screen border CR >= 3.0:1`,
+            ).toBeGreaterThanOrEqual(3.0);
+          }
+          expect(
+            blendedContrastRatio(panelOuterBorder!.color, panelOuterBorder!.alpha, BOSS_BAR_TROUGH_HEX),
+            `t=${elapsedMs}ms fi=${fi} panel border CR >= 3.0:1`,
+          ).toBeGreaterThanOrEqual(3.0);
+
+          samples.push({
+            fi,
+            screenColor: screenBorder!.color,
+            screenAlpha: screenBorder!.alpha,
+            panelColor: panelOuterBorder!.color,
+            panelAlpha: panelOuterBorder!.alpha,
+            overlayAlpha: panelOverlay?.alpha ?? 0,
+          });
+        }
+
+        // Verify 0% -> 1% cliff-free (|ΔL| <= 0.02 on all surfaces) & zero 65x panel overlay jump
+        const s0 = samples[0]!;
+        const s1 = samples[1]!;
+        for (const bg of bgs) {
+          const dScreen = Math.abs(
+            relativeLuminance(blendOverBg(s1.screenColor, s1.screenAlpha, bg)) -
+              relativeLuminance(blendOverBg(s0.screenColor, s0.screenAlpha, bg)),
+          );
+          const dPanel = Math.abs(
+            relativeLuminance(blendOverBg(s1.panelColor, s1.panelAlpha, bg)) -
+              relativeLuminance(blendOverBg(s0.panelColor, s0.panelAlpha, bg)),
+          );
+          const dOverlay = Math.abs(
+            relativeLuminance(blendOverBg(0xfbbf24, s1.overlayAlpha, bg)) - relativeLuminance(bg),
+          );
+          expect(dScreen, `t=${elapsedMs}ms bg=0x${bg.toString(16)} screen 0%->1% ΔL <= 0.02`).toBeLessThanOrEqual(0.02);
+          expect(dPanel, `t=${elapsedMs}ms bg=0x${bg.toString(16)} panel 0%->1% ΔL <= 0.02`).toBeLessThanOrEqual(0.02);
+          expect(dOverlay, `t=${elapsedMs}ms bg=0x${bg.toString(16)} overlay 0%->1% ΔL <= 0.02`).toBeLessThanOrEqual(0.02);
+        }
+        expect(s1.overlayAlpha, `t=${elapsedMs}ms fi=1% overlay alpha stays subtle`).toBeLessThanOrEqual(0.005);
+
+        // Verify strict monotonicity across 0% <= 1% <= 5% <= 25% <= 50% <= 75% <= 100%
+        for (let i = 1; i < samples.length; i += 1) {
+          const prev = samples[i - 1]!;
+          const curr = samples[i]!;
+          expect(curr.overlayAlpha, `t=${elapsedMs}ms overlay monotonic ${prev.fi}->${curr.fi}`).toBeGreaterThanOrEqual(
+            prev.overlayAlpha - 1e-6,
+          );
+          for (const bg of bgs) {
+            const prevScreenL = relativeLuminance(blendOverBg(prev.screenColor, prev.screenAlpha, bg));
+            const currScreenL = relativeLuminance(blendOverBg(curr.screenColor, curr.screenAlpha, bg));
+            expect(currScreenL, `t=${elapsedMs}ms screen L monotonic ${prev.fi}->${curr.fi}`).toBeGreaterThanOrEqual(
+              prevScreenL - 1e-6,
+            );
+            const prevPanelL = relativeLuminance(blendOverBg(prev.panelColor, prev.panelAlpha, bg));
+            const currPanelL = relativeLuminance(blendOverBg(curr.panelColor, curr.panelAlpha, bg));
+            expect(currPanelL, `t=${elapsedMs}ms panel L monotonic ${prev.fi}->${curr.fi}`).toBeGreaterThanOrEqual(
+              prevPanelL - 1e-6,
+            );
+          }
+        }
+      }
+
+      // Degenerate flashIntensity > 1 / Infinity must clamp safely to 100% bounds (inset=3, stroke=5, overlay<=0.204)
+      for (const degenerateFi of [2, Number.POSITIVE_INFINITY] as const) {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        s.sim.phase = 'combat';
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: degenerateFi };
+        const bar = s.bossPresentation.getState().bar;
+        bar.visible = true;
+        bar.alpha = 1;
+        bar.phaseFlashAlpha = 0.85;
+        bar.phaseFlashIsSteady = false;
+        const panelX = 52;
+        const panelY = bar.panelY;
+        const panelW = 540 - 104;
+        s.hudGfx.clear();
+        s.drawBossHudAndWarning(s.hudGfx);
+        const topEdge = s.hudGfx.ops.find(
+          (o) => o.op === 'rect' && o.x === 3 && o.y === 69 && o.w === 534 && o.h === 5 && o.color === 0xfbbf24,
+        );
+        const overlay = s.hudGfx.ops.find(
+          (o) =>
+            o.op === 'rect' &&
+            o.color === 0xfbbf24 &&
+            o.x === panelX &&
+            o.y === panelY &&
+            o.w === panelW &&
+            o.h === bar.panelHeight,
+        );
+        expect(topEdge, `fi=${degenerateFi} clamps screen frame to x=3,w=534,h=5`).toBeDefined();
+        expect(topEdge!.alpha).toBeCloseTo(0.9, 5);
+        expect(overlay, `fi=${degenerateFi} clamps overlay`).toBeDefined();
+        expect(overlay!.alpha).toBeCloseTo(0.85 * 0.24, 5);
       }
     });
 
