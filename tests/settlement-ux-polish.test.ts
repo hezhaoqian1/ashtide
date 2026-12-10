@@ -929,6 +929,9 @@ type U1bSceneAccess = InstanceType<typeof MockSceneBase> & {
   handleArmoryCardAction: (entry: MetaCardCatalogEntry, slotIndex: number) => void;
   handleArmoryBonusAction: (entry: MetaBonusCatalogEntry, slotIndex: number) => void;
   handleArmoryClick: (px: number, py: number, isTouch?: boolean) => void;
+  getArmoryTurretSlotRect: (index: number) => { x: number; y: number; w: number; h: number };
+  getArmoryCardSlotRect: (index: number) => { x: number; y: number; w: number; h: number };
+  getArmoryBonusSlotRect: (index: number) => { x: number; y: number; w: number; h: number };
   renderOverlays: () => void;
 };
 
@@ -2846,6 +2849,220 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     expect(s.armoryOpen).toBe(false);
     expect(s.latchedBootSaveStatus).toBeNull();
     expect(s.bootRecoveryStatusAcknowledged).toBe(true);
+    s.events.emit('shutdown');
+  });
+
+  it('17a. [Wave6-Scene-FutureWire] Blocks visibilitychange(hidden) and pagehide save resurrection when active v99 conflict is masked by transient getItem SecurityError', () => {
+    const backing = createMemoryStorage();
+    const base = createDefaultMetaSaveData();
+    saveMetaSave(backing, {
+      ...base,
+      ash: 400,
+      totalAshEarned: 400,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+
+    let throwReadError = false;
+    mockWin.localStorage = {
+      getItem: (k) => {
+        if (throwReadError) {
+          throw new DOMException('Blocked', 'SecurityError');
+        }
+        return backing.getItem(k);
+      },
+      setItem: (k, v) => backing.setItem(k, v),
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess;
+
+    // Tab B upgrades disk to v99 -> Tab A enters external future-version conflict
+    const v99Raw = makeV99Raw(999);
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    scene.getMetaStore().syncFromStorage();
+    expect(scene.getMetaStore().hasExternalFutureVersionConflict()).toBe(true);
+    expect(isFutureVersionConflictError(scene.getMetaStore().getLastSaveResult().error)).toBe(true);
+
+    // Transient getItem SecurityError during settleRunOnce masks lastSaveResult.error while conflict remains active
+    throwReadError = true;
+    s.sim.phase = 'defeat';
+    s.sim.tide = 5;
+    s.sim.kills = 40;
+    s.sim.summary = {
+      outcome: 'defeat',
+      finalTide: 5,
+      kills: 40,
+      scrap: 80,
+      score: 650,
+      elapsedMs: 30_000,
+    };
+    const settlement = s.settleRunOnce({ outcome: 'defeat', finalTide: 5, kills: 40 });
+    expect(settlement).not.toBeNull();
+    expect(scene.getMetaStore().getLastSaveResult()).toEqual({
+      ok: false,
+      error: 'SecurityError: Blocked',
+      primarySaved: false,
+      backupSaved: false,
+    });
+    expect(scene.getMetaStore().hasExternalFutureVersionConflict()).toBe(true);
+
+    // getItem recovers & user/Tab B clears both storage keys WITHOUT intermediate v2 sync
+    throwReadError = false;
+    backing.removeItem(META_SAVE_KEY);
+    backing.removeItem(META_SAVE_BACKUP_KEY);
+
+    // visibilitychange(hidden = true) MUST reset held inputs WITHOUT resurrecting cleared storage
+    s.pointerDownLeft = true;
+    mockDoc.hidden = true;
+    for (const fn of docListeners.get('visibilitychange') ?? []) {
+      fn();
+    }
+    expect(s.pointerDownLeft).toBe(false);
+    expect(backing.getItem(META_SAVE_KEY)).toBeNull();
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+
+    // pagehide MUST ALSO reset held inputs WITHOUT resurrecting cleared storage
+    s.pointerDownLeft = true;
+    for (const fn of winListeners.get('pagehide') ?? []) {
+      fn();
+    }
+    expect(s.pointerDownLeft).toBe(false);
+    expect(backing.getItem(META_SAVE_KEY)).toBeNull();
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+
+    s.events.emit('shutdown');
+  });
+
+  it('17b. [Wave6-Scene-FutureWire] Keeps Armory read-only rendering & spend/equip guards active while v99 conflict is masked by getItem SecurityError', () => {
+    const backing = createMemoryStorage();
+    const base = createDefaultMetaSaveData();
+    saveMetaSave(backing, {
+      ...base,
+      ash: 400,
+      totalAshEarned: 400,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+
+    let throwReadError = false;
+    mockWin.localStorage = {
+      getItem: (k) => {
+        if (throwReadError) {
+          throw new DOMException('Blocked', 'SecurityError');
+        }
+        return backing.getItem(k);
+      },
+      setItem: (k, v) => backing.setItem(k, v),
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess;
+
+    // Tab B upgrades disk to v99 -> Tab A enters external future-version conflict
+    const v99Raw = makeV99Raw(999);
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    scene.getMetaStore().syncFromStorage();
+    expect(scene.getMetaStore().hasExternalFutureVersionConflict()).toBe(true);
+
+    // Mask lastSaveResult.error with getItem SecurityError during settleRunOnce
+    throwReadError = true;
+    s.sim.phase = 'defeat';
+    s.sim.tide = 5;
+    s.sim.kills = 40;
+    s.sim.summary = {
+      outcome: 'defeat',
+      finalTide: 5,
+      kills: 40,
+      scrap: 80,
+      score: 650,
+      elapsedMs: 30_000,
+    };
+    const settlement = s.settleRunOnce({ outcome: 'defeat', finalTide: 5, kills: 40 });
+    expect(settlement).not.toBeNull();
+    expect(scene.getMetaStore().getLastSaveResult()).toEqual({
+      ok: false,
+      error: 'SecurityError: Blocked',
+      primarySaved: false,
+      backupSaved: false,
+    });
+    expect(scene.getMetaStore().hasExternalFutureVersionConflict()).toBe(true);
+
+    // Settlement & Armory MUST still render future-version read-only UI (NOT '保存失败')
+    s.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
+    s.renderOverlays();
+    expect(s.settlementBreakdownLabel.text).toBe(SETTLEMENT_FUTURE_VERSION_NOTICE);
+    expect(s.settlementBreakdownLabel.text).not.toContain('存档写入失败');
+
+    s.openArmory(0);
+    s.renderOverlays();
+    expect(s.armoryHeaderAsh.text).toContain('高版本只读');
+    expect(s.armoryHeaderAsh.text).not.toContain('保存失败');
+    expect(s.armoryHeaderAsh.style.color).toBe('#fca5a5');
+    expect(s.armoryNoticeLabel.text).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+    expect(s.armoryNoticeLabel.style.color).toBe('#fca5a5');
+    expect(s.armoryTurretSlots[0]!.subText.text).toBe('已装配出战');
+    expect(s.armoryTurretSlots[1]!.subText.text).toBe('已解锁 · 高版本只读');
+    expect(s.armoryTurretSlots[1]!.subText.style.color).toBe('#94a3b8');
+
+    const stateBefore = scene.getMetaStore().getState();
+    expect(stateBefore.ash).toBeGreaterThanOrEqual(400);
+    expect(stateBefore.selectedTurretId).toBe('ashrain');
+    const centerOf = (rect: { x: number; y: number; w: number; h: number }) => ({
+      x: rect.x + rect.w * 0.5,
+      y: rect.y + rect.h * 0.5,
+    });
+
+    // 1) Clicking locked bonus (slot 0: hull_reinforce) -> BLOCKED, 0 Ash deduction / 0 state mutation
+    const bonusCenter = centerOf(s.getArmoryBonusSlotRect(0));
+    s.armoryNotice = '';
+    s.handleArmoryClick(bonusCenter.x, bonusCenter.y, false);
+    s.renderOverlays();
+    expect(scene.getMetaStore().getState()).toEqual(stateBefore);
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+    expect(s.armoryNoticeLabel.text).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+
+    // 2) Clicking locked card (slot 0) -> BLOCKED, 0 Ash deduction / 0 state mutation
+    const cardCenter = centerOf(s.getArmoryCardSlotRect(0));
+    s.armoryNotice = '';
+    s.handleArmoryClick(cardCenter.x, cardCenter.y, false);
+    s.renderOverlays();
+    expect(scene.getMetaStore().getState()).toEqual(stateBefore);
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+    expect(s.armoryNoticeLabel.text).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+
+    // 3) Clicking locked turret (slot 2: mawbore) -> BLOCKED, 0 Ash deduction / 0 state mutation / 0 Showcase open
+    const lockedTurretCenter = centerOf(s.getArmoryTurretSlotRect(2));
+    s.armoryNotice = '';
+    s.handleArmoryClick(lockedTurretCenter.x, lockedTurretCenter.y, false);
+    s.renderOverlays();
+    expect(scene.getMetaStore().getState()).toEqual(stateBefore);
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+    expect(s.armoryNoticeLabel.text).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+    expect(s.turretShowcase.isOpen()).toBe(false);
+
+    // 4) Clicking unlocked non-selected turret (slot 1: ridgebreaker) -> BLOCKED, 0 equip / 0 state mutation
+    const unlockedTurretCenter = centerOf(s.getArmoryTurretSlotRect(1));
+    s.armoryNotice = '';
+    s.handleArmoryClick(unlockedTurretCenter.x, unlockedTurretCenter.y, false);
+    s.renderOverlays();
+    expect(scene.getMetaStore().getState()).toEqual(stateBefore);
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+    expect(s.armoryNoticeLabel.text).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+
+    // Verify backing v99 save remained untouched and conflict stayed masked throughout
+    expect(scene.getMetaStore().getLastSaveResult().error).toBe('SecurityError: Blocked');
+    expect(scene.getMetaStore().hasExternalFutureVersionConflict()).toBe(true);
+    expect(backing.getItem(META_SAVE_KEY)).toBe(v99Raw);
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99Raw);
+
     s.events.emit('shutdown');
   });
 });

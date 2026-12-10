@@ -26625,10 +26625,12 @@ export class AshtideScene extends Phaser.Scene {
     ) {
       return;
     }
-    const lastSave = this.getMetaStore().getLastSaveResult();
+    const store = this.getMetaStore();
+    const lastSave = store.getLastSaveResult();
     this.cachedMetaSaveFailed = !lastSave.ok;
     this.cachedMetaSaveFailedRevision = this.metaStoreRevision;
-    this.cachedMetaFutureVersionConflict = isFutureVersionConflictError(lastSave.error);
+    this.cachedMetaFutureVersionConflict =
+      store.hasExternalFutureVersionConflict() || isFutureVersionConflictError(lastSave.error);
     this.cachedMetaFutureVersionConflictRevision = this.metaStoreRevision;
   }
 
