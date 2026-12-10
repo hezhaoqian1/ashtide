@@ -1199,3 +1199,25 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > 2. **`[R34-SYS-3B]` Batch 3B 池化整备求和防拆分走私**（`tools/balance/validate.ts`）：将 `#25`/`#32`/`#32+#22` 由 `.find(...)` 单项查表升级为全池求和 `maxBarrelDamageBonus` / `maxCoolTuningBonus` / `maxCoolHeatCapBonus`，封堵拆分 2 项 `barrel_damage` 或 `cooling_capacity` 绕过 `72 DPS` / `<= 38s` 红线；
 > 3. **`[R34-SYS-3C]` Tier-1 `<= 38s` 硬门禁补乘 `minGrossHeatFactor`**（`tools/balance/validate.ts`）：同步保护全局池化 `cooling_capacity` 与 `#32` / `#32+#22` 防止净减热 `fire_cadence` 整备走私拉长 1 档过热至 `61.9s > 38s`（实时 `FIELD_TUNINGS` `minGrossHeatFactor = 1.00`）；
 > 4. **`Q10D` 防回退硬报错升格**：将已由 `#165 Q10D` 清零的 `#26`（4 档持续低温红线 `> 1.03×` 与未封顶 `> 2.50×`）和 `#32`（首穿退热 `> 38s` 与 `#32+#22` 红线悬停 `> 38s`）全部由 `[WARN]` 正式升格为硬 **`[ERR]`**，并同步刷新 `docs/CODEX.md` 至 50 卡实时池上线态（`draft-audit.ts --pool=all --seed=20261210` 指纹 `8ebfc052`，`0` 死燃源/`0` 死异常/`0` 冲突/`0` 零出场）。
+
+---
+
+## 26. Commit 5R：`R34-SYS-1` 2D 路距换算对齐 + `R34-SYS-4` 停火泄压真机保真 + `5Q-P2` `#24` 池化整备收口
+
+> 范围：零改动 `src/data/`（对跨组金标零扰动），严格先红后绿（`DV_5R_RED_EXIT=1`、`SIM_5R_RED_EXIT=1` → 全绿）闭环 `R34` 剩余模拟器保真缺陷与 `Commit 5Q` 非阻塞 P2 细节：
+> 1. **`[R34-SYS-1]` `tools/balance/sim.ts` 精确 2D 路距几何换算**：移除过时的 `TURRET_SETBACK_ROAD` 近似常量，在 `#12 ballistics-sniper-horizon` 选靶（`L1794`）与命中距离判定（`L3690`）统一改用 `roadToWorldDistPx(x, y) / ROAD_TO_WORLD_SCALE`，并将 `#14 hit_triggered_counter_salvo` 攻击者阵亡回退最近目标搜索（`L3993`）由未缩放 `x² + y²` 修正为精确 2D 世界距离 `roadToWorldDistPx(candidate.x, candidate.y)`（严格对齐 `src/sim/engine.ts` `ROAD_TO_WORLD_SCALE = 0.75` 与 `LANE_Y_SCALE = 2.0`）；
+> 2. **`[R34-SYS-4]` `tools/balance/sim.ts` 战中停火泄压与执潮者热涌真机对齐**：`#15 manual_vent_barrier` 战中护盾结算（`L5881`）与执潮者 `heat_flare` 停火偏转计时（`L5929`）由 `isHoldingFire || !hasTargetInRange` 收紧为严格 `isHoldingFire`（1:1 对齐实机 `src/sim/engine.ts:7549, 7676` 的 `!wantsFire`，阻止 `novice` 死按开火在战中无目标空窗期白嫖护盾与热涌偏转）；同步在 `tactical`/`ace` 空窗分支明确释放开火（`isHoldingFire = true`，`novice` 仍保持死按，`field_repair` 仍显式要求 `hasTargetInRange`），既保证高玩无靶松手自然收盾/消解满盾残留武装（`peakSave` 与 `[R10-Audit]` 原样全绿），又杜绝 `novice` 空窗白嫖；
+> 3. **`[5Q-P2]` `tools/balance/validate.ts` `#24 furnace_overpressure_chamber` 池化膛线求和**：将 `L4595` 遗留的单项 `.find((tn) => tn.effect.kind === 'barrel_damage')` 升级为池化求和 `maxBarrelDamageBonus`，与 `Commit 5Q` Batch 3B 池化整备架构彻底统一。
+
+### 26.1 Commit 5R 360 局全 6 炮三档基准（`runs=360, baseSeed=20261129`，60 runs/炮）
+
+| 炮台 | `novice` 均潮 / 胜率 | `tactical` 均潮 / 胜率 | `ace` 均潮 / 胜率 |
+|---|---:|---:|---:|
+| `ridgebreaker` **断脊** | `15.17T` / `5.0%` | `19.40T` / `36.7%` | `19.70T` / `53.3%` |
+| `ashrain` **骤雨** | `19.03T` / `28.3%` | `20.00T` / `66.7%` | `20.00T` / `75.0%` |
+| `cinderlob` **余烬** | `15.43T` / `31.7%` | `17.97T` / `43.3%` | `19.78T` / `95.0%` |
+| `mawbore` **裂口** | `16.32T` / `18.3%` | `18.38T` / `60.0%` | `19.95T` / `71.7%` |
+| `ashlance` **贯灰** | `13.98T` / `1.7%` | `19.87T` / `31.7%` | `19.92T` / `46.7%` |
+| `tidereel` **折潮** | `15.60T` / `15.0%` | `19.33T` / `55.0%` | `20.00T` / `86.7%` |
+
+> 360 局三档总体胜率：**`novice 16.7%`（均潮 `15.92T`，`[H4]` 10–22% 居中，指纹 `7ee3dffa`） `< tactical 48.9%`（均潮 `19.16T`，较 5P **`+0.6pp`**，指纹 `40202f09`） `< ace 71.4%`（均潮 `19.89T`，较 5P **`+0.8pp`**，指纹 `0ba38bb0`）**；三档全局单卡最高抓率全部 `<= 74%`（`novice 67.0%` / `tactical 73.0%` / `ace 73.6%`），全 6 炮严格单调。

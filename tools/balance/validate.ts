@@ -4592,18 +4592,15 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               errors.push(
                 `${cardContext}[furnace_overpressure_chamber]: turret[${t.id}] discrete 60Hz overheat-cycle AoE DPS (${cycleAoeDps.toFixed(2)}, stacks=${achievedStacks}, effectiveLock=${effectiveLockSec.toFixed(2)}s) exceeds 72; exclude fast-unlock turrets`,
               );
-            } else {
-              const dmgTuning = (bundle.tunings ?? []).find((tn) => tn.effect.kind === 'barrel_damage');
-              if (dmgTuning !== undefined && dmgTuning.effect.kind === 'barrel_damage') {
-                const tnStacks =
-                  isFiniteNum(dmgTuning.maxStacks) && dmgTuning.maxStacks > 0 ? dmgTuning.maxStacks : 5;
-                const riflingMult = 1 + dmgTuning.effect.damageBonusRatio * tnStacks;
-                const scaledAoeDps = cycleAoeDps * riflingMult;
-                if (scaledAoeDps > 72 + 1e-9) {
-                  warnings.push(
-                    `${cardContext}[furnace_overpressure_chamber]: turret[${t.id}] with ${tnStacks}x ${dmgTuning.id} (${riflingMult.toFixed(2)}x rifling) pushes 60Hz AoE DPS to ${scaledAoeDps.toFixed(2)} > 72 (0-rifling=${cycleAoeDps.toFixed(2)})`,
-                  );
-                }
+            } else if (maxBarrelDamageBonus > 0) {
+              const dmgTuningLabel =
+                (bundle.tunings ?? []).find((tn) => tn.effect.kind === 'barrel_damage')?.id ?? 'barrel_damage';
+              const riflingMult = 1 + maxBarrelDamageBonus;
+              const scaledAoeDps = cycleAoeDps * riflingMult;
+              if (scaledAoeDps > 72 + 1e-9) {
+                warnings.push(
+                  `${cardContext}[furnace_overpressure_chamber]: turret[${t.id}] with pooled ${dmgTuningLabel} (${riflingMult.toFixed(2)}x rifling) pushes 60Hz AoE DPS to ${scaledAoeDps.toFixed(2)} > 72 (0-rifling=${cycleAoeDps.toFixed(2)})`,
+                );
               }
             }
           }
