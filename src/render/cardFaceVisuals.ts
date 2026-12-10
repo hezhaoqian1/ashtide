@@ -2648,6 +2648,14 @@ function drawPolygonOutlineFast(
     return;
   }
 
+  const halfW = width * 0.5;
+  const cLoX = loX + halfW;
+  const cHiX = hiX - halfW;
+  const cLoY = loY + halfW;
+  const cHiY = hiY - halfW;
+  if (!(cLoX < cHiX) || !(cLoY < cHiY)) {
+    return;
+  }
   let drew = false;
   for (let i = 0; i < vertexCount; i += 1) {
     const next = i + 1 < vertexCount ? i + 1 : 0;
@@ -2657,10 +2665,10 @@ function drawPolygonOutlineFast(
         coords[i * 2 + 1]!,
         coords[next * 2]!,
         coords[next * 2 + 1]!,
-        loX,
-        hiX,
-        loY,
-        hiY,
+        cLoX,
+        cHiX,
+        cLoY,
+        cHiY,
       )
     ) {
       const cx0 = CLIP_SEG_SCRATCH[0]!;

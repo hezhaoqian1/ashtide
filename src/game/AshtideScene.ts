@@ -171,6 +171,7 @@ import {
   fillVolatileCoreVisualTone,
   getEliteVisualMarker,
   getTurretFeelProfile,
+  getTurretMuzzleTipAxial,
   hitTestThrottleControl,
   lerpHexColor,
   readOptionalTurretThrottle,
@@ -5481,6 +5482,9 @@ export class AshtideScene extends Phaser.Scene {
     this.hitImpactRingBrightBurstTick = -1;
     this.hitImpactRingBrightBurstState = false;
     this.chainSweepBrightCooldownMs = 0;
+    this.muzzleFlash.remainingMs = 0;
+    this.muzzleFlash.inRedline = false;
+    this.muzzleFlash.bright = true;
     fillTransientFxCongestionProfile(0, this.transientFxCongestionScratch);
     for (let i = 0; i < this.particles.length; i += 1) {
       const p = this.particles[i]!;
@@ -9296,6 +9300,9 @@ export class AshtideScene extends Phaser.Scene {
       this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
       this.redlineEnterCooldownMs = 0;
       this.muzzleFlashBrightCooldownMs = 0;
+      this.muzzleFlash.remainingMs = 0;
+      this.muzzleFlash.inRedline = false;
+      this.muzzleFlash.bright = true;
       this.prevHeatRatioForRedline = 0;
       this.resetUpgradeOverlayCache();
       this.resetArmoryOverlayCache();
@@ -12327,8 +12334,22 @@ export class AshtideScene extends Phaser.Scene {
       switch (ev.type) {
         case 'fire': {
           const turret = this.sim.turret;
-          this.muzzleFlash.x = ev.muzzleX;
-          this.muzzleFlash.y = ev.muzzleY;
+          const fireDelivery = ev.delivery ?? turret.spec.delivery ?? 'rapid_stream';
+          const fireFeel = getTurretFeelProfile(fireDelivery);
+          const rawRecoilPx = Number.isFinite(turret.recoil) ? turret.recoil * 7.5 : 0;
+          const fireRecoilPx =
+            fireDelivery !== 'rapid_stream'
+              ? clamp(rawRecoilPx * (fireFeel.recoilImpulsePx / 10), 0, 14)
+              : clamp(rawRecoilPx, 0, 14);
+          const muzzleTipAxial = getTurretMuzzleTipAxial(fireDelivery, fireRecoilPx);
+          const hasTurretOrigin =
+            Number.isFinite(turret.x) && Number.isFinite(turret.y) && Number.isFinite(ev.angle);
+          this.muzzleFlash.x = hasTurretOrigin
+            ? turret.x + Math.cos(ev.angle) * muzzleTipAxial
+            : ev.muzzleX;
+          this.muzzleFlash.y = hasTurretOrigin
+            ? turret.y + Math.sin(ev.angle) * muzzleTipAxial
+            : ev.muzzleY;
           this.muzzleFlash.angle = ev.angle;
           this.muzzleFlash.remainingMs = 52;
           this.muzzleFlash.totalMs = 52;
@@ -12347,8 +12368,6 @@ export class AshtideScene extends Phaser.Scene {
           // Rapid stream / lance / blade rely purely on physical barrel recoil (zero camera shake);
           // slow heavy cannons (pierce_slug, breach_scatter, delayed_mortar) add a subtle, bounded kick
           // gated by a 450ms refractory cooldown so high fire-rate builds never cause sustained screen wobble.
-          const fireDelivery = ev.delivery ?? turret.spec.delivery ?? 'rapid_stream';
-          const fireFeel = getTurretFeelProfile(fireDelivery);
           if (fireFeel.cameraShake.heavyImpact && fireFeel.cameraShake.fireTrauma > 0) {
             if (this.heavyFireShakeLastDelivery !== fireDelivery) {
               this.heavyFireShakeCooldownMs = 0;
@@ -18940,7 +18959,7 @@ export class AshtideScene extends Phaser.Scene {
     this.concussionOptScratch.secondaryDetailScale = transientDetailScale;
     for (let i = 0; i < this.overkillRingFxPool.length; i += 1) {
       const entry = this.overkillRingFxPool[i]!;
-      if (!entry.active) {
+      if (!isValidActiveOverkillRingFx(entry)) {
         continue;
       }
       const allowBright = entry.bright && flashVisible;
@@ -19395,7 +19414,7 @@ export class AshtideScene extends Phaser.Scene {
     this.arcBoltOptScratch.secondaryDetailScale = transientDetailScale;
     for (let i = 0; i < this.arcChainFxPool.length; i += 1) {
       const entry = this.arcChainFxPool[i]!;
-      if (!entry.active) {
+      if (!isValidActiveArcChainFx(entry)) {
         continue;
       }
       const allowBright = entry.bright && flashVisible;
@@ -19420,7 +19439,7 @@ export class AshtideScene extends Phaser.Scene {
     this.emberDetOptScratch.secondaryDetailScale = transientDetailScale;
     for (let i = 0; i < this.emberBurstFxPool.length; i += 1) {
       const entry = this.emberBurstFxPool[i]!;
-      if (!entry.active) {
+      if (!isValidActiveEmberBurstFx(entry)) {
         continue;
       }
       const allowBright = entry.bright && flashVisible;
@@ -19445,7 +19464,7 @@ export class AshtideScene extends Phaser.Scene {
     this.fuelAirOptScratch.secondaryDetailScale = transientDetailScale;
     for (let i = 0; i < this.fuelAirFxPool.length; i += 1) {
       const entry = this.fuelAirFxPool[i]!;
-      if (!entry.active) {
+      if (!isValidActiveFuelAirFx(entry)) {
         continue;
       }
       const allowBright = entry.bright && flashVisible;
@@ -24414,8 +24433,9 @@ export class AshtideScene extends Phaser.Scene {
       const inRedline = Boolean(this.muzzleFlash.inRedline);
       const rlScale = (inRedline ? 1.32 : 1) * tierScale;
       const opt = this.muzzleFlashOptScratch;
-      opt.x = Number.isFinite(this.muzzleFlash.x) ? this.muzzleFlash.x : tx + cos * (barrelEnd + 2);
-      opt.y = Number.isFinite(this.muzzleFlash.y) ? this.muzzleFlash.y : ty + sin * (barrelEnd + 2);
+      const fallbackTipAxial = getTurretMuzzleTipAxial(turretDelivery, scaledRecoil);
+      opt.x = Number.isFinite(this.muzzleFlash.x) ? this.muzzleFlash.x : tx + cos * fallbackTipAxial;
+      opt.y = Number.isFinite(this.muzzleFlash.y) ? this.muzzleFlash.y : ty + sin * fallbackTipAxial;
       opt.angle = Number.isFinite(this.muzzleFlash.angle) ? this.muzzleFlash.angle : renderAngle;
       opt.progress = t;
       opt.scale = rlScale;
@@ -29920,6 +29940,9 @@ export class AshtideScene extends Phaser.Scene {
     this.resetArmoryOverlayCache();
     this.resetPausedBackdropCache();
     this.breachFlashMs = 0;
+    this.muzzleFlash.remainingMs = 0;
+    this.muzzleFlash.inRedline = false;
+    this.muzzleFlash.bright = true;
     this.armoryOpen = true;
     this.armoryInputLockMs = inputLockMs;
     this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();

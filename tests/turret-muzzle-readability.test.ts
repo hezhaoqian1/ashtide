@@ -5,6 +5,7 @@ import {
   DEFAULT_ACCESSIBILITY,
   createTurretMuzzleFlashScratch,
   drawTurretMuzzleFlash,
+  getTurretMuzzleTipAxial,
   type AccessibilitySettings,
   type MuzzleFlashGraphicsLike,
   type TurretMuzzleFlashOptions,
@@ -598,6 +599,41 @@ function makeOpts(overrides: Partial<TurretMuzzleFlashOptions> = {}): TurretMuzz
   };
 }
 
+function pointStrictlyInPoly(
+  px: number,
+  py: number,
+  pts: ReadonlyArray<{ readonly x: number; readonly y: number }>,
+): boolean {
+  if (pts.length < 3) return false;
+  // Reject points on edges (within 1e-4) to avoid double-counting shared vertices, then standard ray-cast
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i, i += 1) {
+    const ax = pts[j]!.x;
+    const ay = pts[j]!.y;
+    const bx = pts[i]!.x;
+    const by = pts[i]!.y;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq > 0) {
+      const proj = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+      if (Math.hypot(px - (ax + proj * dx), py - (ay + proj * dy)) < 1e-4) {
+        return false;
+      }
+    }
+  }
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i, i += 1) {
+    const xi = pts[i]!.x;
+    const yi = pts[i]!.y;
+    const xj = pts[j]!.x;
+    const yj = pts[j]!.y;
+    if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
 describe('P2-6 Six-Turret Bespoke Muzzle Flash Silhouette Grammar', () => {
   const MX = 270;
   const MY = 780;
@@ -797,40 +833,6 @@ describe('P2-6 Six-Turret Bespoke Muzzle Flash Silhouette Grammar', () => {
   });
 
   it('guarantees ZERO self-overlapping triangles/polygons and pixel-level ΔL < 0.085 in throttled (!bright) mode for ALL 6 deliveries across WebGL, Canvas2D, and progress ∈ [0.1, 0.5, 1.0]', () => {
-    const pointStrictlyInPoly = (
-      px: number,
-      py: number,
-      pts: ReadonlyArray<{ readonly x: number; readonly y: number }>,
-    ): boolean => {
-      if (pts.length < 3) return false;
-      // Reject points on edges (within 1e-4) to avoid double-counting shared vertices, then standard ray-cast
-      for (let i = 0, j = pts.length - 1; i < pts.length; j = i, i += 1) {
-        const ax = pts[j]!.x;
-        const ay = pts[j]!.y;
-        const bx = pts[i]!.x;
-        const by = pts[i]!.y;
-        const dx = bx - ax;
-        const dy = by - ay;
-        const lenSq = dx * dx + dy * dy;
-        if (lenSq > 0) {
-          const proj = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
-          if (Math.hypot(px - (ax + proj * dx), py - (ay + proj * dy)) < 1e-4) {
-            return false;
-          }
-        }
-      }
-      let inside = false;
-      for (let i = 0, j = pts.length - 1; i < pts.length; j = i, i += 1) {
-        const xi = pts[i]!.x;
-        const yi = pts[i]!.y;
-        const xj = pts[j]!.x;
-        const yj = pts[j]!.y;
-        if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
-          inside = !inside;
-        }
-      }
-      return inside;
-    };
 
     for (const delivery of TURRET_DELIVERIES) {
       for (const progress of [0.1, 0.5, 1.0]) {
@@ -880,6 +882,7 @@ describe('P2-6 Six-Turret Bespoke Muzzle Flash Silhouette Grammar', () => {
             let maxWebglOverlap = 0;
             let maxC2dOverlap = 0;
             let coveredPixels = 0;
+            let c2dCoveredPixels = 0;
             const stride = progress >= 1 ? 0.75 : 1.25;
             for (let py = minY + 0.25; py <= maxY; py += stride) {
               for (let px = minX + 0.25; px <= maxX; px += stride) {
@@ -898,11 +901,13 @@ describe('P2-6 Six-Turret Bespoke Muzzle Flash Silhouette Grammar', () => {
                     cHits += 1;
                   }
                 }
+                if (cHits > 0) c2dCoveredPixels += 1;
                 if (cHits > maxC2dOverlap) maxC2dOverlap = cHits;
               }
             }
 
             expect(coveredPixels, `${delivery} p=${progress} redline=${inRedline} throttled has visible area`).toBeGreaterThan(2);
+            expect(c2dCoveredPixels, `${delivery} p=${progress} redline=${inRedline} Canvas2D throttled has visible area`).toBeGreaterThan(2);
             expect(
               maxWebglOverlap,
               `WebGL ${delivery} p=${progress} redline=${inRedline} flash=${flashVisible}: ZERO self-overlap in !bright mode`,
@@ -910,11 +915,17 @@ describe('P2-6 Six-Turret Bespoke Muzzle Flash Silhouette Grammar', () => {
             expect(
               maxC2dOverlap,
               `Canvas2D ${delivery} p=${progress} redline=${inRedline} flash=${flashVisible}: ZERO polygon self-overlap in !bright mode`,
-            ).toBeLessThanOrEqual(1);
+            ).toBe(1);
 
             if (progress === 1.0) {
-              // Composited ΔL < 0.085 at EVERY pixel (1 layer @ 0.35 alpha) over all dark surfaces
-              for (const surf of DARK_SURFACES) {
+              // Composited ΔL < 0.085 at EVERY pixel (1 layer @ 0.35 alpha) over all dark & highway surfaces
+              const allSurfaces = [
+                ...DARK_SURFACES,
+                { name: '#685434-centerline', hex: 0x685434 },
+                { name: '#bc8025-hazard', hex: 0xbc8025 },
+                { name: '#416674-2x-bulwark', hex: 0x416674 },
+              ];
+              for (const surf of allSurfaces) {
                 const m = compositeMetrics(expectedColor, 0.35, surf.hex);
                 expect(
                   m.deltaLum,
@@ -1248,6 +1259,194 @@ describe('P2-6 Six-Turret Bespoke Muzzle Flash Silhouette Grammar', () => {
       s.drawTurret(s.worldGfx, s.fxGfx, -Math.PI / 2, 0);
       expect(s.fxGfx.triangles.length, 'NaN x/y/angle falls back to live muzzle & clamps remainingMs > totalMs').toBeGreaterThanOrEqual(2);
       expect(s.fxGfx.fillCalls[0]!.alpha).toBeCloseTo(0.96, 6);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('[Post-Merge Audit #1-#4] aligns 6-turret muzzle flash tips via consumeSimEvents, clears muzzleFlash on Armory/upgrade/end/shutdown, guards scale=1e308 & malformed clipBounds, and verifies clipped+rotated !bright zero-overlap', () => {
+      // #3 & #4: Extreme finite scale overflow (1e308), malformed clipBounds, flashVisible=true+flashIntensity=0, corner-clipped emitMuzzleDisk, and clipped+rotated !bright zero-overlap
+      const validClip = { minX: 0, maxX: 540, minY: 0, maxY: 960 };
+      for (const delivery of TURRET_DELIVERIES) {
+        const wgOverflow = new WebGLRecordingGfx();
+        const c2dOverflow = new Canvas2DRecordingGfx();
+        const overflowOpts = makeOpts({
+          x: 0,
+          y: 0,
+          angle: -0.7,
+          progress: 1,
+          scale: 1e308,
+          delivery,
+          flashVisible: true,
+          flashIntensity: 1,
+          bright: true,
+          clipBounds: validClip,
+        });
+        drawTurretMuzzleFlash(wgOverflow, overflowOpts);
+        drawTurretMuzzleFlash(c2dOverflow, overflowOpts);
+        expect(wgOverflow.triangles.length, `#3 WebGL ${delivery} scale=1e308 must emit 0 triangles`).toBe(0);
+        expect(wgOverflow.fillCalls.length, `#3 WebGL ${delivery} scale=1e308 must emit 0 fillStyle`).toBe(0);
+        expect(c2dOverflow.polys.length, `#3 Canvas2D ${delivery} scale=1e308 must emit 0 polys`).toBe(0);
+        expect(c2dOverflow.fillCalls.length, `#3 Canvas2D ${delivery} scale=1e308 must emit 0 fillStyle`).toBe(0);
+      }
+
+      // Malformed clipBounds -> 0 draws on both WebGL & Canvas2D
+      const badClips = [
+        { minX: 200, maxX: 200, minY: 0, maxY: 960 },
+        { minX: 300, maxX: 100, minY: 0, maxY: 960 },
+        { minX: 0, maxX: 540, minY: 500, maxY: 500 },
+        { minX: Number.NaN, maxX: 540, minY: 0, maxY: 960 },
+        { minX: 0, maxX: Number.POSITIVE_INFINITY, minY: 0, maxY: 960 },
+      ];
+      for (const badClip of badClips) {
+        const wg = new WebGLRecordingGfx();
+        const c2d = new Canvas2DRecordingGfx();
+        drawTurretMuzzleFlash(wg, makeOpts({ delivery: 'rapid_stream', clipBounds: badClip }));
+        drawTurretMuzzleFlash(c2d, makeOpts({ delivery: 'rapid_stream', clipBounds: badClip }));
+        expect(wg.triangles.length).toBe(0);
+        expect(c2d.polys.length).toBe(0);
+      }
+
+      // flashVisible=true with flashIntensity=0 routes cleanly to Flash-OFF ember palette
+      const zeroIntG = new WebGLRecordingGfx();
+      drawTurretMuzzleFlash(zeroIntG, makeOpts({ delivery: 'escalating_lance', flashVisible: true, flashIntensity: 0, bright: true }));
+      expect(zeroIntG.fillCalls).toHaveLength(1);
+      expect(zeroIntG.fillCalls[0]!.color).toBe(0xd99226);
+      expect(zeroIntG.fillCalls[0]!.alpha).toBeCloseTo(0.76, 6);
+
+      // Clipped + rotated !bright zero-overlap check across all 6 deliveries (including corner-clipped emitMuzzleDisk on rapid_stream/breach_scatter)
+      const tightClip = { minX: MX - 18, maxX: MX + 22, minY: MY - 24, maxY: MY + 18 };
+      for (const delivery of TURRET_DELIVERIES) {
+        const wg = new WebGLRecordingGfx();
+        const c2d = new Canvas2DRecordingGfx();
+        const opts = makeOpts({
+          x: MX,
+          y: MY,
+          angle: -Math.PI / 2 + 0.45,
+          progress: 0.85,
+          delivery,
+          flashVisible: true,
+          flashIntensity: 1,
+          bright: false,
+          clipBounds: tightClip,
+        });
+        drawTurretMuzzleFlash(wg, opts);
+        drawTurretMuzzleFlash(c2d, opts);
+        let maxW = 0;
+        let maxC = 0;
+        let wCov = 0;
+        let cCov = 0;
+        for (let py = tightClip.minY + 0.5; py <= tightClip.maxY - 0.5; py += 1.0) {
+          for (let px = tightClip.minX + 0.5; px <= tightClip.maxX - 0.5; px += 1.0) {
+            let wh = 0;
+            for (const tri of wg.triangles) {
+              if (pointStrictlyInTriangle(px, py, tri)) wh += 1;
+            }
+            if (wh > 0) wCov += 1;
+            if (wh > maxW) maxW = wh;
+            let ch = 0;
+            for (const poly of c2d.polys) {
+              if (pointStrictlyInPoly(px, py, poly.points)) ch += 1;
+            }
+            if (ch > 0) cCov += 1;
+            if (ch > maxC) maxC = ch;
+          }
+        }
+        expect(wCov, `#4 WebGL clipped+rotated ${delivery} covers visible pixels`).toBeGreaterThan(2);
+        expect(cCov, `#4 Canvas2D clipped+rotated ${delivery} covers visible pixels`).toBeGreaterThan(2);
+        expect(maxW, `#4 WebGL clipped+rotated ${delivery} !bright zero overlap`).toBe(1);
+        expect(maxC, `#4 Canvas2D clipped+rotated ${delivery} !bright zero overlap`).toBe(1);
+      }
+
+      // #1 & #2: Live scene barrel-tip alignment via consumeSimEvents('fire') + lifecycle cleanup (Armory/upgrade/victory/defeat/shutdown)
+      interface AuditSceneAccess {
+        sim: SimState;
+        muzzleFlash: {
+          x: number;
+          y: number;
+          angle: number;
+          remainingMs: number;
+          totalMs: number;
+          inRedline: boolean;
+          bright: boolean;
+        };
+        muzzleFlashBrightCooldownMs: number;
+        consumeSimEvents: (events: readonly Record<string, unknown>[]) => void;
+        openArmory: (inputLockMs?: number) => void;
+        enterUpgradePhase: () => void;
+        freezeEndPhaseVisuals: (endPhase: 'victory' | 'defeat') => void;
+        events: { emit: (ev: string) => void };
+      }
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as AuditSceneAccess;
+      try {
+        // #1: Verify getTurretMuzzleTipAxial & live consumeSimEvents('fire') align every turret's muzzle flash to its rendered barrel tip
+        const expectedAtRest: Record<TurretDelivery, number> = {
+          rapid_stream: 36,
+          pierce_slug: 47.5,
+          breach_scatter: 33.5,
+          escalating_lance: 53.5,
+          delayed_mortar: 32,
+          returning_blade: 38.5,
+        };
+        for (const turretId of TURRET_IDS) {
+          const def = TURRET_BY_ID[turretId];
+          expect(getTurretMuzzleTipAxial(def.delivery, 0)).toBeCloseTo(expectedAtRest[def.delivery], 3);
+          expect(getTurretMuzzleTipAxial(def.delivery, Number.NaN)).toBeCloseTo(expectedAtRest[def.delivery], 3);
+          s.sim.turret.spec = turretDefToSimSpec(def);
+          s.sim.turret.x = TURRET_X;
+          s.sim.turret.y = TURRET_Y;
+          s.sim.turret.recoil = 0;
+          s.muzzleFlashBrightCooldownMs = 0;
+          s.consumeSimEvents([
+            {
+              type: 'fire',
+              muzzleX: TURRET_X,
+              muzzleY: TURRET_Y - 34, // sim's generic hardcoded TURRET_MUZZLE_LENGTH=34
+              angle: -Math.PI / 2,
+              heatRatio: 0.2,
+              inRedline: false,
+              delivery: def.delivery,
+            },
+          ]);
+          const actualAxial = TURRET_Y - s.muzzleFlash.y;
+          expect(
+            actualAxial,
+            `#1 ${turretId} (${def.delivery}): muzzleFlash origin must align to bespoke barrel tip (~${expectedAtRest[def.delivery]}px), not hardcoded 34px`,
+          ).toBeCloseTo(expectedAtRest[def.delivery], 2);
+          if (def.delivery === 'escalating_lance') {
+            expect(actualAxial).toBeGreaterThanOrEqual(50);
+          }
+        }
+
+        // #2: Verify openArmory(), enterUpgradePhase(), freezeEndPhaseVisuals('victory'|'defeat'), and shutdown clear muzzleFlash.remainingMs
+        const triggerActiveFlash = (): void => {
+          s.muzzleFlash.remainingMs = 52;
+          s.muzzleFlash.totalMs = 52;
+          s.muzzleFlash.inRedline = true;
+          s.muzzleFlash.bright = false;
+        };
+        triggerActiveFlash();
+        s.openArmory();
+        expect(s.muzzleFlash.remainingMs, '#2 openArmory() must clear active muzzleFlash').toBe(0);
+        expect(s.muzzleFlash.inRedline).toBe(false);
+
+        triggerActiveFlash();
+        s.enterUpgradePhase();
+        expect(s.muzzleFlash.remainingMs, '#2 enterUpgradePhase() must clear active muzzleFlash').toBe(0);
+
+        triggerActiveFlash();
+        s.freezeEndPhaseVisuals('victory');
+        expect(s.muzzleFlash.remainingMs, '#2 freezeEndPhaseVisuals(victory) must clear active muzzleFlash').toBe(0);
+
+        triggerActiveFlash();
+        s.freezeEndPhaseVisuals('defeat');
+        expect(s.muzzleFlash.remainingMs, '#2 freezeEndPhaseVisuals(defeat) must clear active muzzleFlash').toBe(0);
+
+        triggerActiveFlash();
+        s.events.emit('shutdown');
+        expect(s.muzzleFlash.remainingMs, '#2 shutdown cleanup must clear active muzzleFlash').toBe(0);
       } finally {
         s.events.emit('shutdown');
       }

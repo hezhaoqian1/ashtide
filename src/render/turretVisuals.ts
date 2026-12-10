@@ -2146,6 +2146,38 @@ export function drawBurnZone(
 }
 
 /**
+ * Returns the axial distance (px from turret pivot) to each canonical turret's rendered barrel tip,
+ * matching `drawTurretBarrelProfile` geometry so bespoke muzzle flashes erupt flush from the muzzle
+ * mouth (and `escalating_lance`'s spearhead tip clears its 3rd glowing capacitor ring).
+ */
+export function getTurretMuzzleTipAxial(delivery: TurretDelivery, recoilPx = 0): number {
+  const safeRecoil = Number.isFinite(recoilPx) ? clamp(recoilPx, 0, 14) : 0;
+  let baseTip: number;
+  switch (delivery) {
+    case 'pierce_slug':
+      baseTip = 47.5;
+      break;
+    case 'breach_scatter':
+      baseTip = 33.5;
+      break;
+    case 'escalating_lance':
+      baseTip = 53.5;
+      break;
+    case 'delayed_mortar':
+      baseTip = 32;
+      break;
+    case 'returning_blade':
+      baseTip = 38.5;
+      break;
+    case 'rapid_stream':
+    default:
+      baseTip = 36;
+      break;
+  }
+  return Math.max(18, baseTip - safeRecoil);
+}
+
+/**
  * Allocates a reusable mutable options scratch object for `drawTurretMuzzleFlash`
  * so scene render loops stay strictly zero-GC.
  */
@@ -2205,19 +2237,28 @@ function emitClippedConvexPolyCanvas2D(
   let cur: Float64Array = inBuf;
   let next: Float64Array = cur === MUZZLE_CLIP_BUF_A ? MUZZLE_CLIP_BUF_B : MUZZLE_CLIP_BUF_A;
 
-  if (activeClipEnabled) {
-    let pMinX = cur[0]!;
-    let pMaxX = pMinX;
-    let pMinY = cur[1]!;
-    let pMaxY = pMinY;
-    for (let i = 1; i < count; i += 1) {
-      const vx = cur[i * 2]!;
-      const vy = cur[i * 2 + 1]!;
-      if (vx < pMinX) pMinX = vx;
-      if (vx > pMaxX) pMaxX = vx;
-      if (vy < pMinY) pMinY = vy;
-      if (vy > pMaxY) pMaxY = vy;
+  const v0x = cur[0]!;
+  const v0y = cur[1]!;
+  if (!Number.isFinite(v0x) || !Number.isFinite(v0y)) {
+    return;
+  }
+  let pMinX = v0x;
+  let pMaxX = v0x;
+  let pMinY = v0y;
+  let pMaxY = v0y;
+  for (let i = 1; i < count; i += 1) {
+    const vx = cur[i * 2]!;
+    const vy = cur[i * 2 + 1]!;
+    if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+      return;
     }
+    if (vx < pMinX) pMinX = vx;
+    if (vx > pMaxX) pMaxX = vx;
+    if (vy < pMinY) pMinY = vy;
+    if (vy > pMaxY) pMaxY = vy;
+  }
+
+  if (activeClipEnabled) {
     if (
       pMaxX <= activeClipMinX ||
       pMinX >= activeClipMaxX ||
@@ -2599,6 +2640,17 @@ export function drawTurretMuzzleFlash(
   const sm = scale * modeScale * pulse;
   const baseLen = (18 * t + 8) * scale * modeScale;
   const baseW = (8 * t + 3) * scale * modeScale;
+  const maxReach = baseLen * 2.5 + baseW;
+  if (
+    !Number.isFinite(sm) ||
+    !Number.isFinite(maxReach) ||
+    !Number.isFinite(mx + maxReach) ||
+    !Number.isFinite(mx - maxReach) ||
+    !Number.isFinite(my + maxReach) ||
+    !Number.isFinite(my - maxReach)
+  ) {
+    return;
+  }
 
   // 1. Resolve exact outer / ember color & alpha BEFORE any geometry (preserves fillCalls[0] contract)
   if (isBrightFlash) {
