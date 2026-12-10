@@ -720,6 +720,10 @@ export class TouchInputTracker {
       return;
     }
     const pointerId = normalizeZero(ev.pointerId);
+    // A fresh pointerdown for an ID means it was lifted and newly pressed.
+    const wasSuppressedTouch = this.suppressedPointerIds.get(pointerId) === true;
+    this.suppressedPointerIds.delete(pointerId);
+
     if (ev.wasTouch) {
       this.touchMode = true;
       this.activeTouchPointerIds.add(pointerId);
@@ -730,7 +734,7 @@ export class TouchInputTracker {
       }
     } else {
       const wasActiveTouch = this.activeTouchPointerIds.delete(pointerId);
-      if (wasActiveTouch) {
+      if (wasActiveTouch || wasSuppressedTouch) {
         if (isValidTimestampMs(ev.nowMs)) {
           this.recordTouchActivity(ev.nowMs);
         } else {
@@ -738,9 +742,6 @@ export class TouchInputTracker {
         }
       }
     }
-
-    // A fresh pointerdown for an ID means it was lifted and newly pressed.
-    this.suppressedPointerIds.delete(pointerId);
 
     // Clear any stale role previously associated with this same pointerId.
     if (this.activeAimPointerId === pointerId) {

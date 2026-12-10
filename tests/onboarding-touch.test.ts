@@ -3140,6 +3140,29 @@ describe('Mobile viewport & pure-module contracts', () => {
       expect(tracker.isCoolPadHeld()).toBe(true);
       expect(tracker.isTouchModeActive()).toBe(true);
     }
+
+    // (e) Wave-12 P2-3: modal-suppressed touch pointer with lost pointerup reused as mouse still refreshes quiet window
+    for (const nextRole of ['ui', 'aim'] as const) {
+      const tracker = new TouchInputTracker();
+      tracker.onPointerDown({ pointerId: 10, x: 260, y: 500, wasTouch: true, role: 'aim', nowMs: 1000 });
+      tracker.beginModalSession(1010);
+      // Finger held through modal > 500ms, pointerup dropped; same ID reused as mouse at t=2200
+      tracker.onPointerDown({ pointerId: 10, x: 260, y: 400, wasTouch: false, role: nextRole, nowMs: 2200 });
+      expect(tracker.isTouchModeActive()).toBe(true);
+      expect(tracker.exitTouchModeOnMouse(2699)).toBe(false);
+      expect(tracker.exitTouchModeOnMouse(2700)).toBe(true);
+      expect(tracker.isTouchModeActive()).toBe(false);
+    }
+    // Negative guard: modal-suppressed mouse pointer (wasTouch=false) does NOT falsely refresh touch quiet window
+    {
+      const tracker = new TouchInputTracker();
+      tracker.onPointerDown({ pointerId: 10, x: 260, y: 500, wasTouch: true, role: 'aim', nowMs: 1000 });
+      tracker.onPointerUp(10, 1050);
+      tracker.onPointerDown({ pointerId: 1, x: 260, y: 500, wasTouch: false, role: 'aim', nowMs: 1200 });
+      tracker.beginModalSession(1210);
+      tracker.onPointerDown({ pointerId: 1, x: 260, y: 400, wasTouch: false, role: 'aim', nowMs: 2200 });
+      expect(tracker.isTouchModeActive()).toBe(false);
+    }
   });
 
   it('keeps onboardingFlow.ts and touchControls.ts pure with zero Phaser/DOM/meta coupling', () => {
