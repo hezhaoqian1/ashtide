@@ -1602,6 +1602,213 @@ function lerpCssHexColor(
   return `#${mixed.toString(16).padStart(6, '0')}`;
 }
 
+function srgbByteToLinear(c: number): number {
+  const v = c / 255;
+  return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+}
+
+export function linearToSrgbByte(v: number): number {
+  if (!Number.isFinite(v) || v <= 0) {
+    return 0;
+  }
+  const c = v >= 1 ? 1 : v;
+  const s = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  return Math.round(s * 255);
+}
+
+function hexLinearLuminance(hex: number): number {
+  return (
+    0.2126 * srgbByteToLinear((hex >>> 16) & 0xff) +
+    0.7152 * srgbByteToLinear((hex >>> 8) & 0xff) +
+    0.0722 * srgbByteToLinear(hex & 0xff)
+  );
+}
+
+const ULTRA_WHITE_STEADY_LUM = hexLinearLuminance(0xd99226);
+
+function resolveMonotonicSteps(c1: number, c2: number): number {
+  const r1 = (c1 >>> 16) & 0xff;
+  const g1 = (c1 >>> 8) & 0xff;
+  const b1 = c1 & 0xff;
+  const r2 = (c2 >>> 16) & 0xff;
+  const g2 = (c2 >>> 8) & 0xff;
+  const b2 = c2 & 0xff;
+  const dr = r2 - r1;
+  const dg = g2 - g1;
+  const db = b2 - b1;
+  if (dg < 0) {
+    const gDrops = -dg;
+    return gDrops === 1 ? 12 : Math.max(8, gDrops);
+  }
+  if (dr < 0) {
+    return dg > 0 ? Math.min(16, Math.max(8, Math.floor(dg / 3))) : 1;
+  }
+  if (db < 0) {
+    return dg > 0 ? Math.min(20, Math.max(10, Math.floor(dg / 2))) : 1;
+  }
+  if (b1 < 108 || b2 < 108) {
+    return 24;
+  }
+  return 0;
+}
+
+function quantizeRampStep(t: number, steps: number): number {
+  if (!Number.isFinite(t) || t <= 0) {
+    return 0;
+  }
+  if (t >= 1) {
+    return 1;
+  }
+  return steps > 0 ? Math.round(t * steps) / steps : t;
+}
+
+function resolveMonotonicAlphaT(c1: number, c2: number, t: number): number {
+  if (!Number.isFinite(t) || t <= 0) {
+    return 0;
+  }
+  if (t >= 1) {
+    return 1;
+  }
+  return quantizeRampStep(t, resolveMonotonicSteps(c1 >>> 0, c2 >>> 0));
+}
+
+function resolveUltraWhiteSparkProgress(effFlash: number): number {
+  if (!Number.isFinite(effFlash) || effFlash <= 0) {
+    return 0;
+  }
+  if (effFlash >= 0.5) {
+    return 1;
+  }
+  return quantizeRampStep(effFlash * 2, 12);
+}
+
+function resolveSingleKillRingProgress(effFlash: number): number {
+  if (!Number.isFinite(effFlash) || effFlash <= 0) {
+    return 0;
+  }
+  if (effFlash >= 0.25) {
+    return 1;
+  }
+  return quantizeRampStep(effFlash * 4, 8);
+}
+
+/**
+ * Zero-GC luminance-monotonic RGB interpolation preserving exact c1 (t<=0) & c2 (t>=1) endpoints.
+ * Synchronizes macro-steps with `resolveMonotonicAlphaT` and solves the dominant rising channel via
+ * `linearToSrgbByte` so raw, float, and 8-bit composite luminance have zero 1%-step inversions
+ * across all road surfaces (#181c23..#333845 + 0x/2x Bulwark, bare & backed) while keeping
+ * |ΔL(0%->1%)| < 0.03 and |ΔL(99%->100%)| < 0.03.
+ */
+export function lerpColorMonotonic(c1: number, c2: number, t: number): number {
+  if (!Number.isFinite(c1)) {
+    return 0;
+  }
+  const base = c1 >>> 0;
+  if (!Number.isFinite(t) || !Number.isFinite(c2)) {
+    return base;
+  }
+  const k = clamp(t, 0, 1);
+  if (k <= 0) {
+    return base;
+  }
+  const target = c2 >>> 0;
+  if (k >= 1) {
+    return target;
+  }
+  const r1 = (base >>> 16) & 0xff;
+  const g1 = (base >>> 8) & 0xff;
+  const b1 = base & 0xff;
+  const r2 = (target >>> 16) & 0xff;
+  const g2 = (target >>> 8) & 0xff;
+  const b2 = target & 0xff;
+  const steps = resolveMonotonicSteps(base, target);
+  const frac = quantizeRampStep(k, steps);
+  if (frac <= 0) {
+    return base;
+  }
+  if (frac >= 1) {
+    return target;
+  }
+  if (r2 >= r1 && g2 >= g1 && b2 >= b1) {
+    return (
+      (Math.round(r1 + (r2 - r1) * frac) << 16) |
+      (Math.round(g1 + (g2 - g1) * frac) << 8) |
+      Math.round(b1 + (b2 - b1) * frac)
+    ) >>> 0;
+  }
+  const lr1 = srgbByteToLinear(r1);
+  const lg1 = srgbByteToLinear(g1);
+  const lb1 = srgbByteToLinear(b1);
+  const lr2 = srgbByteToLinear(r2);
+  const lg2 = srgbByteToLinear(g2);
+  const lb2 = srgbByteToLinear(b2);
+  const l1 = 0.2126 * lr1 + 0.7152 * lg1 + 0.0722 * lb1;
+  const l2 = 0.2126 * lr2 + 0.7152 * lg2 + 0.0722 * lb2;
+  if (l2 <= l1) {
+    return (
+      (Math.round(r1 + (r2 - r1) * k) << 16) |
+      (Math.round(g1 + (g2 - g1) * k) << 8) |
+      Math.round(b1 + (b2 - b1) * k)
+    ) >>> 0;
+  }
+  const lTarget = l1 + (l2 - l1) * frac;
+  const rCap = r2 > r1 ? 0.2126 * (lr2 - lr1) : 0;
+  const gCap = g2 > g1 ? 0.7152 * (lg2 - lg1) : 0;
+  if (rCap >= gCap && r2 > r1) {
+    const g =
+      g2 < g1 && g1 - g2 === 1
+        ? Math.round(frac * steps) >= Math.ceil(steps * 0.5)
+          ? g2
+          : g1
+        : Math.round(g1 + (g2 - g1) * frac);
+    const b = Math.round(b1 + (b2 - b1) * frac);
+    const needR = (lTarget - 0.7152 * srgbByteToLinear(g) - 0.0722 * srgbByteToLinear(b)) / 0.2126;
+    const r = clamp(linearToSrgbByte(needR), r1, r2);
+    return ((r << 16) | (g << 8) | b) >>> 0;
+  }
+  if (g2 > g1) {
+    const kDec = Math.pow(frac, 1.35);
+    const r = Math.round(r1 + (r2 - r1) * (r2 < r1 ? kDec : frac));
+    const b = Math.round(b1 + (b2 - b1) * (b2 < b1 ? kDec : frac));
+    const needG = (lTarget - 0.2126 * srgbByteToLinear(r) - 0.0722 * srgbByteToLinear(b)) / 0.7152;
+    const g = clamp(linearToSrgbByte(needG), g1, g2);
+    return ((r << 16) | (g << 8) | b) >>> 0;
+  }
+  const r = Math.round(r1 + (r2 - r1) * frac);
+  const g = Math.round(g1 + (g2 - g1) * frac);
+  const needB = (lTarget - 0.2126 * srgbByteToLinear(r) - 0.7152 * srgbByteToLinear(g)) / 0.0722;
+  const b = clamp(linearToSrgbByte(needB), b1, b2);
+  return ((r << 16) | (g << 8) | b) >>> 0;
+}
+
+/**
+ * Smoothly transitions ultra-white spark alpha from 0.87 (0% ochre) -> 0.64 (50% R8-2 cap) -> 0.67 (100%)
+ * with positive derivative into u = 1 and synchronized 12-step color/alpha progression so float and
+ * 8-bit composite luminance are strictly non-decreasing at every 1% step across all surfaces.
+ */
+export function computeUltraWhiteSparkAlphaScale(
+  targetColor: number,
+  currentColor: number,
+  effFlash: number,
+): number {
+  if (!Number.isFinite(effFlash) || !Number.isFinite(targetColor) || !Number.isFinite(currentColor)) {
+    return 0.87;
+  }
+  const k = clamp(effFlash, 0, 1);
+  if (k <= 0) {
+    return 0.87;
+  }
+  if (k >= 0.5) {
+    return 0.64 + 0.03 * (k * 2 - 1);
+  }
+  const u = resolveUltraWhiteSparkProgress(k);
+  const lStart = Math.pow(0.87, 2.4) * ULTRA_WHITE_STEADY_LUM;
+  const lMid = Math.pow(0.64, 2.4) * hexLinearLuminance(targetColor >>> 0);
+  const desired = lStart + (lMid - lStart) * (0.65 * u + 0.35 * (1 - Math.pow(1 - u, 2)));
+  const lCur = Math.max(1e-6, hexLinearLuminance(currentColor >>> 0));
+  return clamp(Math.pow(desired / lCur, 1 / 2.4), 0.64, 0.87);
+}
+
 // Precomputed unit-circle & shield-arc tables + reusable hull scratch buffer
 // for zero-allocation, zero-earcut, zero-batchLine WebGL Graphics rendering.
 const UNIT_CIRCLE_CACHE = new Map<number, Float32Array>();
@@ -2740,14 +2947,13 @@ export function drawPrecomputedArcFast(
       cy + boundR > maxY;
   }
   if (typeof g.fillTriangle === 'function') {
-    if (!skipFillStyle) {
-      g.fillStyle(color, alpha);
-    }
     let prevInX = cx + table[0]! * innerR;
     let prevInY = cy + table[1]! * innerR;
     let prevOutX = cx + table[0]! * outerR;
     let prevOutY = cy + table[1]! * outerR;
     if (useClip) {
+      let styled = skipFillStyle;
+      let drewAny = false;
       for (let i = 1; i < pts; i += 1) {
         const ux = table[i * 2]!;
         const uy = table[i * 2 + 1]!;
@@ -2755,14 +2961,28 @@ export function drawPrecomputedArcFast(
         const inY = cy + uy * innerR;
         const outX = cx + ux * outerR;
         const outY = cy + uy * outerR;
-        fillClippedTriangle(g, prevInX, prevInY, prevOutX, prevOutY, outX, outY, minX, maxX, minY, maxY);
-        fillClippedTriangle(g, prevInX, prevInY, outX, outY, inX, inY, minX, maxX, minY, maxY);
+        const qMinX = Math.min(prevInX, prevOutX, outX, inX);
+        const qMaxX = Math.max(prevInX, prevOutX, outX, inX);
+        const qMinY = Math.min(prevInY, prevOutY, outY, inY);
+        const qMaxY = Math.max(prevInY, prevOutY, outY, inY);
+        if (qMaxX > minX && qMinX < maxX && qMaxY > minY && qMinY < maxY) {
+          if (!styled) {
+            g.fillStyle(color, alpha);
+            styled = true;
+          }
+          fillClippedTriangle(g, prevInX, prevInY, prevOutX, prevOutY, outX, outY, minX, maxX, minY, maxY);
+          fillClippedTriangle(g, prevInX, prevInY, outX, outY, inX, inY, minX, maxX, minY, maxY);
+          drewAny = true;
+        }
         prevInX = inX;
         prevInY = inY;
         prevOutX = outX;
         prevOutY = outY;
       }
-      return true;
+      return drewAny;
+    }
+    if (!skipFillStyle) {
+      g.fillStyle(color, alpha);
     }
     for (let i = 1; i < pts; i += 1) {
       const ux = table[i * 2]!;
@@ -9075,11 +9295,15 @@ export class AshtideScene extends Phaser.Scene {
       }
       if (isCombat && !pounceSfxPlayedThisTick && isFlareSkitterPounceActive(a)) {
         const preSnap = this.preStepAsherById.get(a.id);
-        if (
+        const crossedRedZone =
           preSnap !== undefined &&
           Number.isFinite(preSnap.y) &&
-          preSnap.y < FLARE_SKITTER_POUNCE_MIN_Y
-        ) {
+          preSnap.y < FLARE_SKITTER_POUNCE_MIN_Y;
+        const bossSummonedIntoRedZone =
+          preSnap === undefined &&
+          a.summonerBossId !== undefined &&
+          this.preStepAsherById.has(a.summonerBossId);
+        if (crossedRedZone || bossSummonedIntoRedZone) {
           this.soundEngine.playFlareSkitterPounce();
           pounceSfxPlayedThisTick = true;
         }
@@ -26722,11 +26946,11 @@ export class AshtideScene extends Phaser.Scene {
       const easeOut = 1 - (1 - t) * (1 - t);
       const radius = ring.startRadius + (ring.endRadius - ring.startRadius) * easeOut;
       const ringBright = ring.bright !== false;
-      const ringFlashVisible = flashVisible && ringBright;
+      const ringEffFlash = ringBright ? flashIntensity : 0;
       const hasRingColorHint =
         ring.renderColorHint !== undefined && ring.renderColorHint !== 0;
       const ringKey = hasRingColorHint ? ring.renderColorHint! : ring.color;
-      const mappedFlashColor =
+      const targetRingColor =
         ringKey === 0xef4444 || ringKey === 0xf87171
           ? 0xfca5a5
           : ringKey === 0xdc566a || ringKey === 0xfb7185
@@ -26746,52 +26970,51 @@ export class AshtideScene extends Phaser.Scene {
                   ? 0xfde047
                   : ringKey === 0x5ea3cc || ringKey === 0x38bdf8
                     ? 0x7dd3fc
-                    : ringKey;
-      const ringColor = ringFlashVisible
-        ? hasRingColorHint
-          ? lerpColor(0xd4a56a, mappedFlashColor, flashIntensity)
-          : mappedFlashColor
-        : 0xd4a56a;
+                    : ringKey === 0x8ec5df
+                      ? 0xbae6fd
+                      : ringKey;
       // Non-flash ochre 0xd4a56a @ 0.78*(1-t)^1.15 clears WCAG >= 3.05:1 (float & 8-bit) across #181c23..#333845 + 1x/2x Bulwark aura at t=0;
       // cooldown-throttled rapid hit rings (!ringBright) render calm steady trim @ 0.15 (even 2x-stacked |ΔL| <= 0.063 < 0.09, zero > 3 Hz flash);
-      // flash tiers interpolate monotonically >= L(0%) & >= 3.05:1 across bare + 1x/2x Bulwark aura fills.
+      // bright rings smoothly interpolate color, alpha, and decay exponent (1.15 -> 1.0) across ringEffFlash in [0, 1] with zero 0%->1% cliff.
+      let ringColor: number;
       let alpha: number;
-      if (ringFlashVisible) {
-        let floorAlpha: number;
-        let peakAlpha: number;
-        if (mappedFlashColor === 0xfca5a5) {
-          floorAlpha = 0.85;
-          peakAlpha = Math.max(ring.alpha, 0.98);
-        } else if (mappedFlashColor === 0xfda4af) {
-          floorAlpha = 0.84;
-          peakAlpha = Math.max(ring.alpha, 0.98);
-        } else if (
-          mappedFlashColor === 0xfdba74 ||
-          mappedFlashColor === 0xfbbf24 ||
-          mappedFlashColor === 0x7dd3fc
-        ) {
-          floorAlpha = 0.78;
-          peakAlpha = Math.max(ring.alpha, 0.96);
-        } else if (mappedFlashColor === 0xf8fafc) {
-          // Single-kill crisp ring: 0% ochre 0xd4a56a@0.78 < 1%..100% @0.57..0.62 (preserves R20-3 <= 0.62 cap)
-          floorAlpha = 0.57;
-          peakAlpha = Math.max(ring.alpha, 0.62);
-        } else {
-          floorAlpha = 0.68;
-          peakAlpha = Math.max(ring.alpha, 0.88);
-        }
-        if (hasRingColorHint) {
-          // [Commit #84 / R44 AUD8-01] Smooth 0% -> 1% -> 100% Boss trigger rings:
-          // continuous from 0% (0xd4a56a @ 0.78*(1-t)^1.15) to 100% (mappedFlashColor @ peakAlpha*(1-t))
-          // with |ΔL(0% -> 1%)| <= 0.008 and strict float + 8-bit monotonicity across all lifetimes.
-          alpha =
-            Math.pow(1 - t, 1.15 - 0.15 * flashIntensity) *
-            (0.785 + (peakAlpha - 0.785) * flashIntensity);
-        } else {
-          alpha = (1 - t) * (floorAlpha + (peakAlpha - floorAlpha) * flashIntensity);
-        }
+      if (!ringBright) {
+        ringColor = 0xd4a56a;
+        alpha = Math.pow(1 - t, 1.15) * 0.15;
       } else {
-        alpha = Math.pow(1 - t, 1.15) * (ringBright ? 0.78 : 0.15);
+        if (targetRingColor === 0xf8fafc) {
+          // Single-kill crisp ring: smooth concave ease-out 0xd4a56a@0.78 -> 0xf8fafc@0.61 (25%) -> 0.62 (100%, preserves R20-3 <= 0.62 cap & 25%<50%<100%)
+          const decay = Math.pow(1 - t, 1.15 - 0.15 * ringEffFlash);
+          const peakAlpha = Math.max(ring.alpha, 0.62);
+          const a25 = Math.min(0.61, peakAlpha);
+          const u = resolveSingleKillRingProgress(ringEffFlash);
+          ringColor = u > 0 ? lerpColor(0xd4a56a, 0xf8fafc, u) : 0xd4a56a;
+          const baseAlpha =
+            ringEffFlash <= 0.25
+              ? 0.78 - (0.78 - a25) * (1 - Math.pow(1 - u, 1.4))
+              : a25 + (peakAlpha - a25) * ((ringEffFlash - 0.25) / 0.75);
+          alpha = decay * baseAlpha;
+        } else {
+          let peakAlpha: number;
+          if (targetRingColor === 0xfca5a5 || targetRingColor === 0xfda4af) {
+            peakAlpha = Math.max(ring.alpha, 0.98);
+          } else if (
+            targetRingColor === 0xfdba74 ||
+            targetRingColor === 0xfbbf24 ||
+            targetRingColor === 0x7dd3fc
+          ) {
+            peakAlpha = Math.max(ring.alpha, 0.96);
+          } else {
+            peakAlpha = Math.max(ring.alpha, 0.88);
+          }
+          const ringAlphaT = resolveMonotonicAlphaT(0xd4a56a, targetRingColor, ringEffFlash);
+          const decay = Math.pow(1 - t, 1.15 - 0.15 * ringAlphaT);
+          ringColor =
+            ringEffFlash > 0
+              ? lerpColorMonotonic(0xd4a56a, targetRingColor, ringEffFlash)
+              : 0xd4a56a;
+          alpha = decay * (0.78 + (peakAlpha - 0.78) * ringAlphaT);
+        }
       }
       const ringWidth = 3.5 * (1 - t) + 1;
       const ringClip =
@@ -26845,16 +27068,16 @@ export class AshtideScene extends Phaser.Scene {
       // (<= 2.94 Hz bright gate; bright clears >= 3.55:1 over 2x Bulwark across 8 tiers; throttled 0.14 stays 2x |ΔL| <= 0.078 < 0.09 with zero white core)
       if (sweep.pointCount >= 2) {
         const sweepFlashVisible = flashVisible && sweepBright;
+        const sweepEffFlash = sweepBright ? flashIntensity : 0;
+        const sweepAlphaT = resolveMonotonicAlphaT(0xb6c5d6, 0xfbbf24, sweepEffFlash);
         const outerWidth = isCollapse ? 3.2 : 2.2;
-        const outerColor = sweepFlashVisible ? 0xfbbf24 : 0xb6c5d6;
-        // Bright 0%: 0xb6c5d6 @ 0.74; Bright 1%..100%: 0xfbbf24 @ 0.84..0.96 (strictly monotonic float & 8-bit across all fades & 2x Bulwark);
+        const outerColor =
+          sweepEffFlash > 0 ? lerpColorMonotonic(0xb6c5d6, 0xfbbf24, sweepEffFlash) : 0xb6c5d6;
+        // Bright 0%..100%: smooth luminance-monotonic 0xb6c5d6 @ 0.74 -> 0xfbbf24 @ max(0.96, sweep.ringAlpha) (zero 0%->1% cliff & zero 1% float/8-bit inversion);
         // Throttled (!sweepBright): single non-overlapping chord 0xb6c5d6 @ 0.14 (exact 2 tris, 0 bent-joint overlap, 2x-stacked |ΔL| <= 0.078 < 0.09, zero inner white core).
+        const peakOuterAlpha = Math.max(0.96, sweep.ringAlpha);
         const outerAlpha =
-          (sweepBright
-            ? sweepFlashVisible
-              ? 0.84 + (Math.max(0.96, sweep.ringAlpha) - 0.84) * flashIntensity
-              : 0.74
-            : 0.14) * fade;
+          (sweepBright ? 0.74 + (peakOuterAlpha - 0.74) * sweepAlphaT : 0.14) * fade;
         if (typeof fx.fillTriangle === 'function') {
           if (sweepBright) {
             for (let p = 1; p < sweep.pointCount; p += 1) {
@@ -27440,12 +27663,19 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // Pre-count active throttled sparks & shards in a zero-GC scalar loop for cross-tick stack anti-strobe scaling
+    // Pre-count active throttled sparks & shards and detect active bright sparks in one zero-GC scalar loop
     let activeThrottledSparks = 0;
     let activeThrottledShards = 0;
+    let hasActiveBrightSparks = false;
     for (let i = 0; i < this.particles.length; i += 1) {
       const p = this.particles[i]!;
-      if (!p.active || p.bright !== false) {
+      if (!p.active) {
+        continue;
+      }
+      if (p.bright !== false) {
+        if (p.kind === 'spark') {
+          hasActiveBrightSparks = true;
+        }
         continue;
       }
       if (p.kind === 'spark') {
@@ -27463,7 +27693,38 @@ export class AshtideScene extends Phaser.Scene {
     const throttledShardAlphaScale = Math.min(0.05, 0.2 / Math.max(1, activeThrottledShards));
     let renderedThrottledSparks = 0;
 
-    // Draw particles (sparks, shards, and overheat venting steam — zero-earcut / zero-batchLine)
+    // Pass 1 ([R72-F6]): paint +1.8px (3.8px) 0x0d1015 dark contour backing for ALL active bright sparks
+    // strictly beneath Pass 2 foreground sparks so backing never cuts across another spark's bright stroke.
+    // (WebGL: end of worldGfx depth 10 < fxGfx depth 20, strictly above road/hazard/auras/ashers/#fffdf7 hit-flash;
+    //  Canvas2D fallback: Pass 1 directly on fx strictly before Pass 2 foreground sparks.)
+    // Throttled (!bright) sparks remain strictly unbacked & calm.
+    if (hasActiveBrightSparks) {
+      const sparkBackGfx = typeof g.fillTriangle === 'function' ? g : fx;
+      for (let i = 0; i < this.particles.length; i += 1) {
+        const p = this.particles[i]!;
+        if (!p.active || p.kind !== 'spark' || p.bright === false) {
+          continue;
+        }
+        const speed = Math.hypot(p.vx, p.vy) || 1;
+        const ux = p.vx / speed;
+        const uy = p.vy / speed;
+        const len = Math.max(4, p.size * 2.4);
+        const backAlpha = clamp(p.alpha * 0.88, 0, 0.88);
+        fillThickLineFast(
+          sparkBackGfx,
+          p.x,
+          p.y,
+          p.x - ux * len,
+          p.y - uy * len,
+          3.8,
+          0x0d1015,
+          backAlpha,
+          p.clipToHighway === true ? WORLD_HIGHWAY_CLIP_BOUNDS : WORLD_PROJECTILE_CLIP_BOUNDS,
+        );
+      }
+    }
+
+    // Pass 2: Draw foreground particles (sparks, shards, and overheat venting steam — zero-earcut / zero-batchLine)
     for (let i = 0; i < this.particles.length; i += 1) {
       const p = this.particles[i]!;
       if (!p.active) {
@@ -27483,7 +27744,7 @@ export class AshtideScene extends Phaser.Scene {
         const len = Math.max(4, p.size * 2.4);
         const dx = ux * len;
         const dy = uy * len;
-        const sparkFlashVisible = flashVisible && sparkBright;
+        const sparkEffFlash = sparkBright ? flashIntensity : 0;
         const sparkKey =
           p.renderColorHint !== undefined && p.renderColorHint !== 0
             ? p.renderColorHint
@@ -27511,96 +27772,82 @@ export class AshtideScene extends Phaser.Scene {
           sparkKey === 0xd98632 ||
           sparkKey === 0xfba83c;
         const isCrimsonSpark = sparkKey === 0xf87171 || sparkKey === 0xf47070;
+        const amberWarmTarget = sparkKey === 0xf59e0b ? 0xfbbf24 : sparkKey;
+        const ultraWhiteU = isUltraWhiteSpark ? resolveUltraWhiteSparkProgress(sparkEffFlash) : 0;
         const sparkColor =
-          sparkKey === 0xa3e635
-            ? sparkFlashVisible
-              ? 0xa3e635
+          sparkKey === 0xa3e635 || isLegacyAcidSpark
+            ? sparkEffFlash > 0
+              ? lerpColorMonotonic(0x94a3b8, 0xa3e635, sparkEffFlash)
               : 0x94a3b8
-            : isLegacyAcidSpark
-              ? sparkFlashVisible
-                ? lerpColor(0x94a3b8, 0xa3e635, flashIntensity)
-                : 0x94a3b8
-              : isIceCyanSpark
-                ? sparkFlashVisible
-                  ? lerpColor(0x5ea3cc, 0xd0ecfc, Math.pow(flashIntensity, 1.5))
+            : isIceCyanSpark
+              ? sparkEffFlash > 0
+                ? lerpColor(0x5ea3cc, 0xd0ecfc, Math.pow(sparkEffFlash, 1.5))
+                : 0x5ea3cc
+              : isCyanSpark
+                ? sparkEffFlash > 0
+                  ? lerpColor(0x5ea3cc, 0x7dd3fc, sparkEffFlash)
                   : 0x5ea3cc
-                : isCyanSpark
-                  ? sparkFlashVisible
-                    ? lerpColor(0x5ea3cc, 0x7dd3fc, flashIntensity)
-                    : 0x5ea3cc
-                  : isVentCoreCyanSpark
-                    ? sparkFlashVisible
-                      ? lerpColor(0x8ec5df, 0xbae6fd, flashIntensity)
-                      : 0x8ec5df
-                    : isOrangeEmberSpark
-                    ? sparkFlashVisible
-                      ? lerpColor(0xd98632, 0xfdba74, flashIntensity)
+                : isVentCoreCyanSpark
+                  ? sparkEffFlash > 0
+                    ? lerpColor(0x8ec5df, 0xbae6fd, sparkEffFlash)
+                    : 0x8ec5df
+                  : isOrangeEmberSpark
+                    ? sparkEffFlash > 0
+                      ? lerpColorMonotonic(0xd98632, 0xfdba74, sparkEffFlash)
                       : 0xd98632
                     : isCrimsonSpark
-                      ? sparkFlashVisible
-                        ? lerpColor(0xf47070, 0xfca5a5, flashIntensity)
+                      ? sparkEffFlash > 0
+                        ? lerpColor(0xf47070, 0xfca5a5, sparkEffFlash)
                         : 0xf47070
                       : isAmberWarmSpark
-                        ? sparkFlashVisible
-                          ? sparkKey === 0xf59e0b
-                            ? 0xfbbf24
-                            : sparkKey
+                        ? sparkEffFlash > 0
+                          ? lerpColorMonotonic(0xc98a3a, amberWarmTarget, sparkEffFlash)
                           : 0xc98a3a
                         : isLegacyAmberWarmSpark
-                          ? sparkFlashVisible
-                            ? lerpColor(0xc98a3a, 0xffb347, flashIntensity)
+                          ? sparkEffFlash > 0
+                            ? lerpColorMonotonic(0xc98a3a, 0xffb347, sparkEffFlash)
                             : 0xc98a3a
                           : isLegacyBrightSpark
-                            ? sparkFlashVisible
-                              ? lerpColor(0xd99226, 0xfbbf24, flashIntensity)
+                            ? sparkEffFlash > 0
+                              ? lerpColorMonotonic(0xd99226, 0xfbbf24, sparkEffFlash)
                               : 0xd99226
-                            : isBrightSpark
-                              ? sparkFlashVisible
-                                ? sparkKey
+                            : isUltraWhiteSpark
+                              ? ultraWhiteU > 0
+                                ? lerpColor(0xd99226, sparkKey, ultraWhiteU)
                                 : 0xd99226
-                              : p.color;
-        // All combat sparks (including reverse-mapped legacy Flash-OFF hues & ice-cyan deflect sparks) clear WCAG >= 3.05:1
-        // (float & 8-bit) across #181c23..#333845 + 1x/2x Bulwark aura fills with strict float & 8-bit monotonicity
-        // across all Flash tiers while preserving R8-2 ultra-white 50% cap (0.64) and R36-F1 0xe0f2fe <= 0.4066/0.6971 ceilings.
-        // Rapid < 340ms throttled sparks (!sparkBright) cap at <= 8 drawn per frame scaled by 0.14 / drawnThrottledSparks in steady muted color (cross-tick overlap |ΔL| < 0.09).
+                              : isBrightSpark
+                                ? sparkEffFlash > 0
+                                  ? lerpColorMonotonic(0xd99226, sparkKey, sparkEffFlash)
+                                  : 0xd99226
+                                : p.color;
+        // All combat sparks smoothly interpolate from 0% steady -> 100% bright with zero 0%->1% cliff,
+        // clearing WCAG >= 3.05:1 (float & 8-bit) across #181c23..#333845 + 1x/2x Bulwark aura + #bc8025 (backed),
+        // preserving R8-2 ultra-white 50% cap (<= 0.64) and R36-F1 0xe0f2fe <= 0.4066/0.6971 ceilings.
+        // Rapid < 340ms throttled sparks (!sparkBright) stay unbacked, capped at <= 8 per frame scaled by 0.14 / drawnThrottledSparks (|ΔL| < 0.09).
         const sparkAlpha = !sparkBright
           ? p.alpha * throttledSparkAlphaScale
-          : !flashVisible
-          ? p.alpha *
-            (isOrangeEmberSpark
-              ? 0.93
-              : isCrimsonSpark
-                ? 0.94
-                : isAmberWarmSpark || isLegacyAmberWarmSpark
-                  ? 0.95
-                  : isCyanSpark
-                    ? 0.9
-                    : p.color === 0xa3e635 || isLegacyAcidSpark
-                      ? 0.85
-                      : 0.87)
           : isOrangeEmberSpark
-            ? p.alpha * (0.94 + 0.06 * flashIntensity)
+            ? p.alpha * (0.93 + 0.07 * resolveMonotonicAlphaT(0xd98632, 0xfdba74, sparkEffFlash))
             : isCrimsonSpark
-              ? p.alpha * (0.95 + 0.05 * flashIntensity)
-              : isLegacyAmberWarmSpark
-                ? p.alpha * (0.96 + 0.04 * flashIntensity)
-                : isIceCyanSpark
-                  ? p.alpha * (0.9 + 0.01 * flashIntensity)
-                  : isCyanSpark
-                    ? p.alpha * (0.9 + 0.1 * flashIntensity)
-                    : isLegacyBrightSpark
-                      ? p.alpha * (0.88 + 0.12 * flashIntensity)
-                      : isLegacyAcidSpark
-                        ? p.alpha * (0.86 + 0.14 * flashIntensity)
-                        : p.color === 0xa3e635
-                          ? p.alpha * (0.74 + 0.26 * flashIntensity)
+              ? p.alpha * (0.94 + 0.06 * sparkEffFlash)
+              : isAmberWarmSpark
+                ? p.alpha * (0.95 + 0.05 * resolveMonotonicAlphaT(0xc98a3a, amberWarmTarget, sparkEffFlash))
+                : isLegacyAmberWarmSpark
+                  ? p.alpha * (0.95 + 0.05 * resolveMonotonicAlphaT(0xc98a3a, 0xffb347, sparkEffFlash))
+                  : isIceCyanSpark
+                    ? p.alpha * (0.9 + 0.01 * sparkEffFlash)
+                    : isCyanSpark
+                      ? p.alpha * (0.9 + 0.1 * sparkEffFlash)
+                      : sparkKey === 0xa3e635 || isLegacyAcidSpark
+                        ? p.alpha * (0.85 + 0.15 * resolveMonotonicAlphaT(0x94a3b8, 0xa3e635, sparkEffFlash))
+                        : isLegacyBrightSpark
+                          ? p.alpha * (0.87 + 0.13 * resolveMonotonicAlphaT(0xd99226, 0xfbbf24, sparkEffFlash))
                           : isUltraWhiteSpark
-                            ? p.alpha * (0.61 + 0.06 * flashIntensity)
+                            ? p.alpha *
+                              computeUltraWhiteSparkAlphaScale(sparkKey, sparkColor, sparkEffFlash)
                             : isBrightSpark
-                              ? p.alpha * (0.84 + 0.1 * flashIntensity)
-                              : isAmberWarmSpark
-                                ? p.alpha * (0.88 + 0.12 * flashIntensity)
-                                : p.alpha * (0.88 + 0.12 * flashIntensity);
+                              ? p.alpha * (0.87 + 0.07 * resolveMonotonicAlphaT(0xd99226, sparkKey, sparkEffFlash))
+                              : p.alpha * (0.87 + 0.13 * sparkEffFlash);
         const sx0 = sparkBright ? p.x : p.x + ux * 4;
         const sy0 = sparkBright ? p.y : p.y + uy * 4;
         const sx1 = sparkBright ? p.x - dx : p.x + ux * (4 + len);
@@ -27620,22 +27867,23 @@ export class AshtideScene extends Phaser.Scene {
         const lifeT = clamp(p.elapsedMs / Math.max(1, p.lifeMs), 0, 1);
         const steamRadius = p.size * (1 + lifeT * 1.7);
         const isSootPuff = p.color === 0x94a3b8 || p.color === 0xa1aebf;
-        if (flashVisible) {
-          // Soft 16-sided volumetric steam cloud (organic feathery edges; strictly >= 0% steady lum)
-          fx.fillStyle(p.color, p.alpha * (0.3 + 0.24 * flashIntensity));
-          fillPolyDisk(fx, p.x, p.y, steamRadius, 16);
-          fx.fillStyle(
-            isSootPuff ? p.color : 0xf8fafc,
-            p.alpha * (isSootPuff ? 0.18 + 0.14 * flashIntensity : 0.2 + 0.2 * flashIntensity),
-          );
-          fillPolyDisk(fx, p.x, p.y - steamRadius * 0.1, steamRadius * 0.64, 12);
-        } else {
-          // Non-flashing organic cool-grey volumetric smoke plume when flash is disabled (zero bright 0xf8fafc/0xe2e8f0)
-          fx.fillStyle(0x94a3b8, p.alpha * 0.28);
-          fillPolyDisk(fx, p.x, p.y, steamRadius, 16);
-          fx.fillStyle(0x94a3b8, p.alpha * 0.18);
-          fillPolyDisk(fx, p.x, p.y - steamRadius * 0.1, steamRadius * 0.6, 12);
-        }
+        // Soft 16-sided volumetric steam cloud smoothly interpolated across flashIntensity in [0, 1]
+        // (0%: cool-grey 0x94a3b8 @ 0.28/0.18 r*0.60 -> 100%: p.color @ 0.54 / inner @ 0.32 or 0.40 r*0.64)
+        const steamOuterColor =
+          flashIntensity > 0 ? lerpColor(0x94a3b8, p.color, flashIntensity) : 0x94a3b8;
+        const steamOuterAlpha = p.alpha * (0.28 + 0.26 * flashIntensity);
+        const steamInnerTargetColor = isSootPuff ? p.color : 0xf8fafc;
+        const steamInnerColor =
+          flashIntensity > 0
+            ? lerpColor(0x94a3b8, steamInnerTargetColor, flashIntensity)
+            : 0x94a3b8;
+        const steamInnerPeakAlpha = isSootPuff ? 0.32 : 0.4;
+        const steamInnerAlpha = p.alpha * (0.18 + (steamInnerPeakAlpha - 0.18) * flashIntensity);
+        const steamInnerRadiusScale = 0.6 + 0.04 * flashIntensity;
+        fx.fillStyle(steamOuterColor, steamOuterAlpha);
+        fillPolyDisk(fx, p.x, p.y, steamRadius, 16);
+        fx.fillStyle(steamInnerColor, steamInnerAlpha);
+        fillPolyDisk(fx, p.x, p.y - steamRadius * 0.1, steamRadius * steamInnerRadiusScale, 12);
       } else {
         const half = p.size * 0.5;
         const cos = Math.cos(p.rotation);
@@ -30366,8 +30614,17 @@ export class AshtideScene extends Phaser.Scene {
                 : isScorchHexerLod
                   ? 0x160d0b
                   : lodStyle.spineColor;
-      g.fillStyle(lodSpineColor, 0.92);
-      fillClippedRectFast(g, cx - spineW * 0.5, cy - r * 0.54, spineW, spineH, bodyClip);
+      const spineX = cx - spineW * 0.5;
+      const spineY = cy - r * 0.54;
+      if (
+        spineX + spineW > bodyClip.minX &&
+        spineX < bodyClip.maxX &&
+        spineY + spineH > bodyClip.minY &&
+        spineY < bodyClip.maxY
+      ) {
+        g.fillStyle(lodSpineColor, 0.92);
+        fillClippedRectFast(g, spineX, spineY, spineW, spineH, bodyClip);
+      }
       if (
         isKilnRamLod ||
         lodStyle.isSpitter ||
@@ -30505,11 +30762,12 @@ export class AshtideScene extends Phaser.Scene {
             bodyClip,
           );
         } else if (isFlareSkitterLod && lodStyle.isVolatile) {
+          const reducedMotion = this.isReducedMotionActive();
           const vTone = fillVolatileCoreVisualTone(
             this.volatileToneScratch,
             flashVisible,
             asherFlashIntensity,
-            this.visualTimeMs,
+            reducedMotion ? 0 : this.visualTimeMs,
           );
           const sacOuterColor =
             asherFlashIntensity > 0
@@ -30520,35 +30778,54 @@ export class AshtideScene extends Phaser.Scene {
           const sacCy = cy - r * 0.1;
           const outerR = Math.max(3.4, r * 0.34) * vTone.pulseScale;
           const innerR = outerR * 0.56;
-          g.fillStyle(sacOuterColor, sacOuterAlpha);
-          fillQuadFast(
-            g,
-            cx,
-            sacCy - outerR,
-            cx + outerR,
-            sacCy,
-            cx,
-            sacCy + outerR,
-            cx - outerR,
-            sacCy,
-            bodyClip,
-          );
-          g.fillStyle(vTone.coreColor, sacCoreAlpha);
-          fillQuadFast(
-            g,
-            cx,
-            sacCy - innerR,
-            cx + innerR,
-            sacCy,
-            cx,
-            sacCy + innerR,
-            cx - innerR,
-            sacCy,
-            bodyClip,
-          );
-          if (isFlareSkitterPounceActive(asher)) {
+          if (
+            cx + outerR > bodyClip.minX &&
+            cx - outerR < bodyClip.maxX &&
+            sacCy + outerR > bodyClip.minY &&
+            sacCy - outerR < bodyClip.maxY
+          ) {
+            g.fillStyle(sacOuterColor, sacOuterAlpha);
+            fillQuadFast(
+              g,
+              cx,
+              sacCy - outerR,
+              cx + outerR,
+              sacCy,
+              cx,
+              sacCy + outerR,
+              cx - outerR,
+              sacCy,
+              bodyClip,
+            );
+          }
+          if (
+            cx + innerR > bodyClip.minX &&
+            cx - innerR < bodyClip.maxX &&
+            sacCy + innerR > bodyClip.minY &&
+            sacCy - innerR < bodyClip.maxY
+          ) {
+            g.fillStyle(vTone.coreColor, sacCoreAlpha);
+            fillQuadFast(
+              g,
+              cx,
+              sacCy - innerR,
+              cx + innerR,
+              sacCy,
+              cx,
+              sacCy + innerR,
+              cx - innerR,
+              sacCy,
+              bodyClip,
+            );
+          }
+          if (
+            isFlareSkitterPounceActive(asher) &&
+            cy - rb * 0.82 < bodyClip.maxY &&
+            cy + rb * 1.14 > bodyClip.minY &&
+            bodyClip.maxY - bodyClip.minY >= 4.0
+          ) {
             const pouncePulse01 =
-              asherFlashIntensity > 0
+              asherFlashIntensity > 0 && !reducedMotion
                 ? 0.5 +
                   0.5 *
                     Math.sin(
@@ -30564,7 +30841,7 @@ export class AshtideScene extends Phaser.Scene {
               0.97,
             );
             const barW = Math.max(8, r * 1.1);
-            const barY = cy + rb * 1.14 + 2.4;
+            const barY = clamp(cy + rb * 1.14 + 2.4, bodyClip.minY + 1.2, bodyClip.maxY - 2.8);
             const backX = cx - barW * 0.5 - 1.2;
             const backY = barY - 1.2;
             const backW = barW + 2.4;
@@ -30808,24 +31085,44 @@ export class AshtideScene extends Phaser.Scene {
                         )
                       : KILN_RAM_EYE_CALM_STEADY_HEX
                   : lodStyle.eyeColor;
-      g.fillStyle(lodEyeColor, 1);
-      fillClippedRectFast(g, cx - lodEyeSpan - lodEyeSize * 0.5, cy + r * 0.2, lodEyeSize, lodEyeSize, bodyClip);
-      fillClippedRectFast(g, cx + lodEyeSpan - lodEyeSize * 0.5, cy + r * 0.2, lodEyeSize, lodEyeSize, bodyClip);
+      const lodEyeY = cy + r * 0.2;
+      const lodLeftEyeX = cx - lodEyeSpan - lodEyeSize * 0.5;
+      const lodRightEyeX = cx + lodEyeSpan - lodEyeSize * 0.5;
+      const lodEyesVisible =
+        lodEyeY + lodEyeSize > bodyClip.minY &&
+        lodEyeY < bodyClip.maxY &&
+        lodRightEyeX + lodEyeSize > bodyClip.minX &&
+        lodLeftEyeX < bodyClip.maxX;
+      if (lodEyesVisible) {
+        g.fillStyle(lodEyeColor, 1);
+        fillClippedRectFast(g, lodLeftEyeX, lodEyeY, lodEyeSize, lodEyeSize, bodyClip);
+        fillClippedRectFast(g, lodRightEyeX, lodEyeY, lodEyeSize, lodEyeSize, bodyClip);
+      }
       if (isMite) {
         const markR = Math.max(2.2, r * 0.24);
         const markCy = cy - r * 0.22;
-        fillQuadFast(
-          g,
-          cx,
-          markCy - markR,
-          cx + markR,
-          markCy,
-          cx,
-          markCy + markR,
-          cx - markR,
-          markCy,
-          bodyClip,
-        );
+        if (
+          cx + markR > bodyClip.minX &&
+          cx - markR < bodyClip.maxX &&
+          markCy + markR > bodyClip.minY &&
+          markCy - markR < bodyClip.maxY
+        ) {
+          if (!lodEyesVisible) {
+            g.fillStyle(lodEyeColor, 1);
+          }
+          fillQuadFast(
+            g,
+            cx,
+            markCy - markR,
+            cx + markR,
+            markCy,
+            cx,
+            markCy + markR,
+            cx - markR,
+            markCy,
+            bodyClip,
+          );
+        }
       }
       if (
         !isWarden &&
@@ -31573,18 +31870,23 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Ground shadow: rounded oval-disk under colossal Bosses, compact 1-rect shadow for grunts (highway & Boss-HUD clipped)
-    g.fillStyle(0x080a0e, 0.46);
     if (isWarden) {
+      g.fillStyle(0x080a0e, 0.46);
       fillPolyDisk(g, cx + 2, cy + 7, r * 0.94, 12, bodyClip);
     } else {
-      fillClippedRectFast(
-        g,
-        cx - r * 0.78 + 2,
-        cy - r * 0.72 + 5,
-        r * 1.56,
-        r * 1.48,
-        bodyClip,
-      );
+      const shX = cx - r * 0.78 + 2;
+      const shY = cy - r * 0.72 + 5;
+      const shW = r * 1.56;
+      const shH = r * 1.48;
+      if (
+        shX + shW > bodyClip.minX &&
+        shX < bodyClip.maxX &&
+        shY + shH > bodyClip.minY &&
+        shY < bodyClip.maxY
+      ) {
+        g.fillStyle(0x080a0e, 0.46);
+        fillClippedRectFast(g, shX, shY, shW, shH, bodyClip);
+      }
     }
 
     // Resolve Bulwark / Law-2 top-crown occupancy once so generic elite top-prow chevron yields cleanly without dead-center collision
@@ -33499,6 +33801,8 @@ export class AshtideScene extends Phaser.Scene {
         bodyClip,
         hasTopProtectionCrown,
         isFlareSkitterPounceActive(asher),
+        asher.shield > 0,
+        this.isReducedMotionActive(),
       );
     } else if (isSprinter) {
       // Swept inner fuselage diamond (2 triangles, zero earcut)
@@ -33691,10 +33995,15 @@ export class AshtideScene extends Phaser.Scene {
         );
         fillPolyDisk(g, cx, cy - r * 0.18, Math.max(2.2, r * 0.2), 6, bodyClip);
       } else {
-        // Translucent pulsing acid-lime venom sac (WCAG >= 4.5:1 vs dark carapace)
+        // Translucent pulsing acid-lime venom sac (WCAG >= 4.5:1 vs dark carapace; smooth 0%->100% interpolation)
         g.fillStyle(0x84cc16, 0.92);
         fillPolyDisk(g, cx, cy - r * 0.16, Math.max(4, r * 0.38), 8, bodyClip);
-        g.fillStyle(flashVisible ? 0xd9f99d : 0xa3e635, 0.95);
+        g.fillStyle(
+          asherFlashIntensity > 0
+            ? lerpColor(0xa3e635, 0xd9f99d, asherFlashIntensity)
+            : 0xa3e635,
+          0.95,
+        );
         fillPolyDisk(g, cx, cy - r * 0.18, Math.max(2.2, r * 0.2), 6, bodyClip);
       }
 

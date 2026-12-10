@@ -1408,12 +1408,16 @@ describe('R39-C R42 Strobe & Contrast Closure (R42-J1..J8 & Core R42-D1/D2)', ()
       sw.elapsedMs = 0;
       fxGfx.clear();
       s.renderWorld(1);
-      const tri = fxGfx.triangles.find((t) => t.color === 0xb6c5d6 || t.color === 0xfbbf24)!;
+      const tri = fxGfx.triangles.find((t) => {
+        const cy = (t.y0 + t.y1 + t.y2) / 3;
+        return cy >= 360 && cy <= 420 && t.color !== 0x1f242d && t.color !== 0x0d1015 && t.color !== 0xfef3c7;
+      })!;
       expect(tri, `ChainSweep bright arc @ ${tier.label}`).toBeDefined();
       sweepSamples.push({ tierLabel: tier.label, color: tri.color, alpha: tri.alpha });
     }
     expect(sweepSamples[0]!.color).toBe(0xb6c5d6);
     expect(sweepSamples[0]!.alpha).toBeCloseTo(0.74, 5);
+    expect(sweepSamples[sweepSamples.length - 1]!.color).toBe(0xfbbf24);
     assertAuraContrastAndMonotonicity('ChainSweep:bright', sweepSamples, auraPhases, MIN_WCAG_CR);
     for (const sw of s.chainSweeps) sw.active = false;
 

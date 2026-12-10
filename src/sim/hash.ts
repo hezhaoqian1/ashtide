@@ -398,6 +398,13 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedBool(h, 0x2b9b, p.hasDetonatedSlagMine === true);
     h = hashTaggedBool(h, 0x2b9c, p.isSplitSideBeam === true);
     h = hashTaggedInt(h, 0x3a91, p.terminalRefundsUsed ?? 0);
+    if (Array.isArray(p.fissionExemptIds) && p.fissionExemptIds.length > 0) {
+      h = hashInt32(hashInt32(h, 0x3a92), p.fissionExemptIds.length);
+      for (let j = 0; j < p.fissionExemptIds.length; j += 1) {
+        h = hashInt32(h, p.fissionExemptIds[j]!);
+      }
+    }
+    h = hashOptInt(h, 0x3a93, p.fissionExemptUntilTick);
     h = hashInt32(h, p.hitIds.length);
     for (let j = 0; j < p.hitIds.length; j += 1) {
       h = hashInt32(h, p.hitIds[j]!);
