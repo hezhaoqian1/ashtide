@@ -509,10 +509,10 @@ describe('R83-F5 [P1]: ashlingDebut 1%-step monotonicity across all 6 expansion 
   });
 
   it('supports backwards-compatible optional reducedMotion suppression (slideOffsetY=0 & effFlash=0) without breaking default slide behavior', () => {
-    // 1. Default behavior (reducedMotion omitted): preserves +6 -> 0 -> -4 slide
+    // 1. Default behavior (reducedMotion omitted): preserves -6 -> 0 -> -4 slide (never invades ASHLING_DEBUT_CLEAR_Y = 124)
     const defaultCtrl = new AshlingDebutBannerController();
     expect(defaultCtrl.onTideEntered(8, false)).toBe(true);
-    expect(defaultCtrl.getViewState().slideOffsetY).toBeCloseTo(6, 5);
+    expect(defaultCtrl.getViewState().slideOffsetY).toBeCloseTo(-6, 5);
     defaultCtrl.update(ASHLING_DEBUT_FADE_IN_MS);
     expect(defaultCtrl.getViewState().slideOffsetY).toBeCloseTo(0, 5);
     defaultCtrl.update(ASHLING_DEBUT_HOLD_MS + 190);
@@ -543,7 +543,7 @@ describe('R83-F5 [P1]: ashlingDebut 1%-step monotonicity across all 6 expansion 
     const slidingCtrl = new AshlingDebutBannerController();
     expect(slidingCtrl.onTideEntered(8, false)).toBe(true);
     const slidingView = slidingCtrl.getViewState();
-    expect(slidingView.slideOffsetY).toBeCloseTo(6, 5);
+    expect(slidingView.slideOffsetY).toBeCloseTo(-6, 5);
 
     const gRm = new RecordingDebutGraphics();
     drawAshlingDebutBannerPlate(gRm, slidingView, 540, true, 1.0, true);
