@@ -68224,4 +68224,138 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
   });
+
+  describe('89. Commit 35AK-Audit13PoolTwoPass — Close ed7431e1 #3 Cross-Slot 2-Pass Order in ShieldShatter & AuraCollapse Pools', () => {
+    const ROAD_CLIP_89 = {
+      minX: ROAD_LEFT,
+      maxX: ROAD_RIGHT,
+      minY: TOP_ENGAGE_Y,
+      maxY: DEFENSE_LINE_Y,
+    } as const;
+
+    it('89.1 [ed7431e1 #3 · P2] AshlingShieldShatterPool.draw emits ALL bright 0x0d1015 Pass-0 dark backings strictly before ALL foreground rings/shards across slot-reuse order (slot 0 throttled + slot 2 bright, all 3 variants, Flash-OFF/50%/100%)', () => {
+      const variants = ['aegis', 'brood', 'warder'] as const;
+      const levels: ReadonlyArray<readonly [boolean, number]> = [
+        [false, 0],
+        [true, 0.5],
+        [true, 1.0],
+      ];
+
+      for (const variant of variants) {
+        for (const [flashVisible, flashIntensity] of levels) {
+          const pool = new AshlingShieldShatterPool();
+          // Deterministic slot-reuse timeline (SHIELD_SHATTER_LIFE_MS=300 < BRIGHT_COOLDOWN=340):
+          // t=0:   bright #1 -> slot 0 (cooldown=340ms)
+          // t=100: throttled #2 -> slot 1
+          // t=300: slot 0 expires (cooldown=40ms left)
+          // t=310: throttled #3 -> reuses slot 0 (lives to 610ms)
+          // t=350: cooldown=0, bright #4 -> slot 2 (higher index than throttled slot 0 & 1!)
+          pool.triggerShieldShatter(220, 420, 22, variant);
+          pool.update(100);
+          pool.triggerShieldShatter(260, 430, 22, variant);
+          pool.update(210); // t=310ms: slot 0 expired at 300ms, slot 1 @ 210ms, cooldown=30ms
+          pool.triggerShieldShatter(250, 425, 22, variant); // reuses slot 0 (throttled!)
+          pool.update(40); // t=350ms: cooldown=0, slot 0 @ 40ms (throttled), slot 1 @ 250ms (throttled)
+          pool.triggerShieldShatter(255, 428, 22, variant); // slot 2 (bright!)
+          expect(pool.getActiveCount()).toBe(3);
+
+          const gfx = new RecordingWebGLGraphics();
+          pool.draw(gfx, flashVisible, flashIntensity, ROAD_CLIP_89);
+          expect(gfx.strokePathCount).toBe(0);
+
+          let maxBackIdx = -1;
+          let minFgIdx = Number.POSITIVE_INFINITY;
+          let backCount = 0;
+          let fgCount = 0;
+          for (let i = 0; i < gfx.triangles.length; i += 1) {
+            const tri = gfx.triangles[i]!;
+            if (tri.color === 0x0d1015) {
+              maxBackIdx = i;
+              backCount += 1;
+            } else {
+              if (i < minFgIdx) minFgIdx = i;
+              fgCount += 1;
+            }
+            for (const x of [tri.x0, tri.x1, tri.x2]) {
+              expect(x).toBeGreaterThanOrEqual(ROAD_CLIP_89.minX - 1e-6);
+              expect(x).toBeLessThanOrEqual(ROAD_CLIP_89.maxX + 1e-6);
+            }
+            for (const y of [tri.y0, tri.y1, tri.y2]) {
+              expect(y).toBeGreaterThanOrEqual(ROAD_CLIP_89.minY - 1e-6);
+              expect(y).toBeLessThanOrEqual(ROAD_CLIP_89.maxY + 1e-6);
+            }
+          }
+
+          // Bright slot 2 emits 32-tri ring backing + 8-tri shard backing = 40 dark tris
+          expect(backCount, `${variant} flash=${flashIntensity} bright dark backings`).toBe(40);
+          expect(fgCount, `${variant} flash=${flashIntensity} fg tris (2 throttled + 1 bright)`).toBeGreaterThan(80);
+          expect(
+            maxBackIdx,
+            `${variant} flash=${flashIntensity}: ALL Pass-0 0x0d1015 dark backings must precede ALL foregrounds (incl. lower-index throttled slot 0)`,
+          ).toBeLessThan(minFgIdx);
+        }
+      }
+    });
+
+    it('89.2 [ed7431e1 #3 · P2] AshlingAuraCollapsePool.draw emits ALL bright 0x0d1015 Pass-0 dark backings strictly before ALL foreground hex rings/shards across slot-reuse order (slot 0 throttled + slot 2 bright, Flash-OFF/50%/100%)', () => {
+      const levels: ReadonlyArray<readonly [boolean, number]> = [
+        [false, 0],
+        [true, 0.5],
+        [true, 1.0],
+      ];
+
+      for (const [flashVisible, flashIntensity] of levels) {
+        const pool = new AshlingAuraCollapsePool();
+        // Deterministic slot-reuse timeline (AURA_COLLAPSE_LIFE_MS=280 < BRIGHT_COOLDOWN=340):
+        // t=0:   bright #1 -> slot 0 (cooldown=340ms)
+        // t=100: throttled #2 -> slot 1
+        // t=280: slot 0 expires (cooldown=60ms left)
+        // t=290: throttled #3 -> reuses slot 0 (lives to 570ms)
+        // t=350: cooldown=0, bright #4 -> slot 2 (higher index than throttled slot 0 & 1!)
+        pool.triggerAuraCollapse(220, 420, 88);
+        pool.update(100);
+        pool.triggerAuraCollapse(260, 430, 88);
+        pool.update(190); // t=290ms: slot 0 expired at 280ms, slot 1 @ 190ms, cooldown=50ms
+        pool.triggerAuraCollapse(250, 425, 88); // reuses slot 0 (throttled!)
+        pool.update(60); // t=350ms: cooldown=0, slot 0 @ 60ms (throttled), slot 1 @ 250ms (throttled)
+        pool.triggerAuraCollapse(255, 428, 88); // slot 2 (bright!)
+        expect(pool.getActiveCount()).toBe(3);
+
+        const gfx = new RecordingWebGLGraphics();
+        pool.draw(gfx, flashVisible, flashIntensity, ROAD_CLIP_89);
+        expect(gfx.strokePathCount).toBe(0);
+
+        let maxBackIdx = -1;
+        let minFgIdx = Number.POSITIVE_INFINITY;
+        let backCount = 0;
+        let fgCount = 0;
+        for (let i = 0; i < gfx.triangles.length; i += 1) {
+          const tri = gfx.triangles[i]!;
+          if (tri.color === 0x0d1015) {
+            maxBackIdx = i;
+            backCount += 1;
+          } else {
+            if (i < minFgIdx) minFgIdx = i;
+            fgCount += 1;
+          }
+          for (const x of [tri.x0, tri.x1, tri.x2]) {
+            expect(x).toBeGreaterThanOrEqual(ROAD_CLIP_89.minX - 1e-6);
+            expect(x).toBeLessThanOrEqual(ROAD_CLIP_89.maxX + 1e-6);
+          }
+          for (const y of [tri.y0, tri.y1, tri.y2]) {
+            expect(y).toBeGreaterThanOrEqual(ROAD_CLIP_89.minY - 1e-6);
+            expect(y).toBeLessThanOrEqual(ROAD_CLIP_89.maxY + 1e-6);
+          }
+        }
+
+        // Bright slot 2 emits 12-tri hex ring backing + 12-tri 6-shard backing = 24 dark tris
+        expect(backCount, `aura collapse flash=${flashIntensity} bright dark backings`).toBe(24);
+        expect(fgCount, `aura collapse flash=${flashIntensity} fg tris (2 throttled + 1 bright)`).toBe(72);
+        expect(
+          maxBackIdx,
+          `aura collapse flash=${flashIntensity}: ALL Pass-0 0x0d1015 dark backings must precede ALL foregrounds (incl. lower-index throttled slot 0)`,
+        ).toBeLessThan(minFgIdx);
+      }
+    });
+  });
 });
