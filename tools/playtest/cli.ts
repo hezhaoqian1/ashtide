@@ -19,6 +19,7 @@ import {
   evaluatePolicyPairGate,
   formatInvalidEntityIdListReason,
   isValidTimerResolutionMs,
+  readOwnExactNonBlankString,
   validateCoreSingleRunProvenance,
   validateOutcomeHpBounds,
   validateSimActiveCombatFrameWorkMs,
@@ -57,6 +58,7 @@ export interface ParsedCliArgs {
   readonly viewportWidth: number;
   readonly viewportHeight: number;
   readonly dpr: number;
+  readonly mobile: boolean;
   readonly screenshotDir?: string;
   readonly outPath?: string;
   readonly verifyDeterminism: boolean;
@@ -110,6 +112,7 @@ export function formatCliUsage(): string {
     '  --pace=<fast|uncapped|vsync>   Chrome rAF pacing (default: fast normal, uncapped stress)',
     '  --viewport=<WxH>               Viewport dimensions (default: 1280x720)',
     '  --dpr=<number>                 Device scale factor 0.5..4 (default: 1)',
+    '  --mobile[=<true|false>]        Enable CDP mobile viewport & touch emulation (default: false)',
     '  --screenshot-dir=<dir>         Directory to save key-moment PNG screenshots',
     '  --out=<json-path>              Write structured JSON report to file',
     '  --verify-determinism           Run two isolated Chrome sessions & assert identical gameplay',
@@ -195,6 +198,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let viewportWidth = 1280;
   let viewportHeight = 720;
   let dpr = 1;
+  let mobile = false;
   let screenshotDir: string | undefined;
   let outPath: string | undefined;
   let verifyDeterminism = false;
@@ -226,6 +230,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     }
     if (arg === '--unlock-all-cards') {
       unlockAllCards = true;
+      continue;
+    }
+    if (arg === '--mobile') {
+      mobile = true;
       continue;
     }
     if (arg === '--compare-pair') {
@@ -355,6 +363,14 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         dpr = parseDprArg(consumeValue().trim());
         break;
       }
+      case '--mobile': {
+        const val = consumeValue().trim();
+        if (val !== 'true' && val !== 'false') {
+          throw new Error(`Invalid --mobile="${val}". Expected "true" or "false".`);
+        }
+        mobile = val === 'true';
+        break;
+      }
       case '--screenshot-dir': {
         screenshotDir = resolve(consumeValue());
         break;
@@ -410,6 +426,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     viewportWidth,
     viewportHeight,
     dpr,
+    mobile,
     ...(screenshotDir !== undefined ? { screenshotDir } : {}),
     ...(outPath !== undefined ? { outPath } : {}),
     verifyDeterminism,
@@ -476,18 +493,19 @@ export function validateRunReport(
       `[${safeLabel}] Meta save load status mismatch: expected "ok", got "${safeScalarString(g.metaLoadStatus)}"`,
     );
   }
-  if (report.mode === 'normal' && g.selectedTurretConfirmed !== g.turretId) {
+  const ownTurretId = readOwnExactNonBlankString(g, 'turretId');
+  const ownSelectedTurret = readOwnExactNonBlankString(g, 'selectedTurretConfirmed');
+  if (
+    report.mode === 'normal' &&
+    (ownTurretId === null || ownSelectedTurret === null || ownSelectedTurret !== ownTurretId)
+  ) {
+    const rawTurret = Object.prototype.hasOwnProperty.call(g, 'turretId') ? g.turretId : undefined;
+    const rawSelected = Object.prototype.hasOwnProperty.call(g, 'selectedTurretConfirmed')
+      ? g.selectedTurretConfirmed
+      : undefined;
     errors.push(
-      `[${safeLabel}] Selected turret mismatch: requested "${safeScalarString(g.turretId)}", confirmed "${safeScalarString(g.selectedTurretConfirmed)}"`,
+      `[${safeLabel}] Selected turret mismatch: requested "${safeScalarString(rawTurret)}", confirmed "${safeScalarString(rawSelected)}"`,
     );
-  }
-  if (report.mode === 'normal' || report.mode === 'stress') {
-    const expectedSimTurretId = report.mode === 'stress' ? 'autocannon' : g.turretId;
-    if (g.simTurretId !== expectedSimTurretId) {
-      errors.push(
-        `[${safeLabel}] Sim turret mismatch: expected "${safeScalarString(expectedSimTurretId)}" for mode="${report.mode}", reported "${safeScalarString(g.simTurretId)}"`,
-      );
-    }
   }
   // [R52-4] perfByTide sum parity defaults to false here until read-only
   // tests/regression/playtest-harness.test.ts:322 aligns its 1-tide perfByTide stub (1100)
@@ -923,7 +941,7 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
       : 'n/a';
 
   return [
-    `[${safeLabel}] outcome=${safeScalarString(g.outcome)} turret=${safeScalarString(g.turretId)} (sim=${safeScalarString(g.simTurretId)}, confirmed=${safeScalarString(g.selectedTurretConfirmed ?? 'n/a')}, load=${safeScalarString(g.metaLoadStatus ?? 'n/a')}) policy=${safeScalarString(env?.policyVersion)} seed=${safeScalarString(g.seed)}/${safeScalarString(g.requestedSeed)}${startTideNote} hp=${safeScalarString(g.finalHp ?? 'n/a')}/${safeScalarString(g.maxHp ?? 'n/a')} ash=+${safeScalarString(g.lastRunAshEarned ?? 'n/a')} vp=${safeScalarString(env?.viewport?.width)}x${safeScalarString(env?.viewport?.height)}@${safeScalarString(env?.viewport?.dpr)}x pace=${safeScalarString(env?.pace)} tpf=${safeScalarString(report.ticksPerFrame)} noHitstop=${safeScalarString(report.noHitstop)} game=${gameHashStr} qa=${qaHashStr}${stressTargetsNote}`,
+    `[${safeLabel}] outcome=${safeScalarString(g.outcome)} turret=${safeScalarString(g.turretId)} (sim=${safeScalarString(g.simTurretId)}, confirmed=${safeScalarString(g.selectedTurretConfirmed ?? 'n/a')}, load=${safeScalarString(g.metaLoadStatus ?? 'n/a')}) policy=${safeScalarString(env?.policyVersion)} seed=${safeScalarString(g.seed)}/${safeScalarString(g.requestedSeed)}${startTideNote} hp=${safeScalarString(g.finalHp ?? 'n/a')}/${safeScalarString(g.maxHp ?? 'n/a')} ash=+${safeScalarString(g.lastRunAshEarned ?? 'n/a')} vp=${safeScalarString(env?.viewport?.width)}x${safeScalarString(env?.viewport?.height)}@${safeScalarString(env?.viewport?.dpr)}x${env?.viewport?.mobile === true ? '(mobile)' : ''} pace=${safeScalarString(env?.pace)} tpf=${safeScalarString(report.ticksPerFrame)} noHitstop=${safeScalarString(report.noHitstop)} game=${gameHashStr} qa=${qaHashStr}${stressTargetsNote}`,
     `  gameplay: tide=${safeScalarString(g.finalTide)} tick=${safeScalarString(g.finalTick)} frames=${safeScalarString(g.renderedFrames)}(measured=${safeScalarString(g.measuredFrames)}${warmupNote}) kills=${safeScalarString(g.kills)} redline=${formatDisplayRatioPct(redlineRatio)} overheated=${formatDisplayRatioPct(overheatedRatio)} t0=${formatDisplayRatioPct(tier0Ratio)} overheats=${safeScalarString(g.overheatCount)} throttleDown=${safeScalarString(g.throttleDownCount)} throttleUp=${safeScalarString(g.throttleUpCount)}(obs=${safeScalarString(g.observedThrottleChanges)}) upgrades=${safeScalarString(g.upgradesPickedCount)}${preAppliedNote} boss=${bossStr} damageOverlapsPeak=${safeScalarString(g.damageOverlapsPeak)} consoleErrors=${safeScalarString(g.consoleErrorCount)}`,
     `  hpByTide: ${hpCurve}`,
     ...diffGateLines,
@@ -1093,6 +1111,7 @@ async function main(): Promise<void> {
     viewportWidth: args.viewportWidth,
     viewportHeight: args.viewportHeight,
     dpr: args.dpr,
+    mobile: args.mobile,
     port: args.port,
     tmpRoot: args.tmpRoot,
     ...(args.maxFrames !== undefined ? { maxFrames: args.maxFrames } : {}),

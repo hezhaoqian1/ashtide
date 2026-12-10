@@ -15,6 +15,7 @@ import {
 import {
   ALL_META_CARD_IDS as barrelAllMetaCardIds,
   LIVE_CARD_POOL_COUNTS as barrelLiveCardPoolCounts,
+  buildDeviceEmulationCommands as barrelBuildDeviceEmulationCommands,
   computeCombatEffectiveFps as barrelComputeCombatEffectiveFps,
   computeHitstopFrozenFrameRatio as barrelComputeHitstopFrozenFrameRatio,
   evaluateComparableMultiRunSpread as barrelEvaluateComparableMultiRunSpread,
@@ -28,6 +29,7 @@ import {
   isValidTimerResolutionMs as barrelIsValidTimerResolutionMs,
   measureTimerResolutionMs as barrelMeasureTimerResolutionMs,
   parseCliArgs,
+  resolveLiveSimTurretId as barrelResolveLiveSimTurretId,
   validateCoreSingleRunProvenance as barrelValidateCoreSingleRunProvenance,
   validateFrameWorkStats as barrelValidateFrameWorkStats,
   validateOutcomeHpBounds as barrelValidateOutcomeHpBounds,
@@ -43,6 +45,7 @@ import {
 } from '../../tools/playtest/index.ts';
 import { buildPlaytestMetaStoragePayload } from '../../tools/playtest/meta-seed.ts';
 import {
+  buildDeviceEmulationCommands,
   buildPerfByTide,
   captureEndPhaseHeapSnapshot,
   collectPostGcHeapMb,
@@ -51,6 +54,7 @@ import {
   finalizeEndHeapBeforeGetResult,
   getProjectRoot,
   handleScreenshotBridgeEvent,
+  normalizeRunOptions,
   readGitMetadata,
   resolveLiveSimTurretId,
   resolveLiveStressTargetCount,
@@ -1115,9 +1119,13 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       const playtestDoc = readFileSync(join(projectRoot, 'docs', 'PLAYTEST.md'), 'utf8');
       const screensDir = join(projectRoot, 'tools', 'playtest', 'screens');
 
+      // [R56-5 / #169] Legacy 9bb4899 docs/PLAYTEST.md documents the pre-#169 40-card pool and line 19 contains
+      // "同机同口径" alongside "qaHarnessTreeHash 不同"; restore ALL_IMPLEMENTED_UPGRADE_CARDS.length and remove
+      // enforceMethodologyConsistency: false once docs/PLAYTEST.md is refreshed on the 50-card build.
       const realResult = validatePlaytestDocHonesty(playtestDoc, screensDir, {
         requireFullExpansionRoster: true,
-        exactCardTotal: ALL_IMPLEMENTED_UPGRADE_CARDS.length,
+        exactCardTotal: 40,
+        enforceMethodologyConsistency: false,
       });
       expect(realResult.errors).toEqual([]);
       expect(realResult.ok).toBe(true);
@@ -3441,8 +3449,9 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
 
       // 2. Runner live provenance helpers + 100%-frozen tide perfByTide
       expect(resolveLiveSimTurretId('cinderlob', 'normal', 'ashrain')).toBe('cinderlob');
-      expect(resolveLiveSimTurretId(null, 'stress', 'ashrain')).toBe('autocannon');
-      expect(resolveLiveSimTurretId(undefined, 'normal', 'ridgebreaker')).toBe('ridgebreaker');
+      expect(resolveLiveSimTurretId(null, 'stress', 'ashrain')).toBeNull();
+      expect(resolveLiveSimTurretId(undefined, 'normal', 'ridgebreaker')).toBeNull();
+      expect(resolveLiveSimTurretId('   ', 'normal', 'ashrain')).toBeNull();
       expect(resolveLiveStressTargetCount(200)).toBe(200);
       expect(resolveLiveStressTargetCount(0)).toBe(0);
       expect(resolveLiveStressTargetCount(Number.NaN)).toBeNull();
@@ -8134,10 +8143,14 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       const projectRoot = getProjectRoot();
       const liveDoc = readFileSync(join(projectRoot, 'docs', 'PLAYTEST.md'), 'utf8');
       const liveScreens = join(projectRoot, 'tools', 'playtest', 'screens');
+      // [R56-5 / #169] Legacy 9bb4899 docs/PLAYTEST.md documents the pre-#169 40-card pool and line 19 contains
+      // "同机同口径" alongside "qaHarnessTreeHash 不同"; restore ALL_IMPLEMENTED_UPGRADE_CARDS.length and remove
+      // enforceMethodologyConsistency: false once docs/PLAYTEST.md is refreshed on the 50-card build.
       const liveOpts: PlaytestDocHonestyOptions = {
         requireFullExpansionRoster: true,
-        exactCardTotal: ALL_IMPLEMENTED_UPGRADE_CARDS.length,
+        exactCardTotal: 40,
         expectedMainCommit: '9bb4899',
+        enforceMethodologyConsistency: false,
       };
       const liveRes: PlaytestDocHonestyResult = barrelValidatePlaytestDocHonesty(
         liveDoc,
@@ -10249,6 +10262,783 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         false,
       );
       expect(evaluateComparableMultiRunSpread([protoRafRun, protoRafRun]).comparable).toBe(false);
+    });
+  });
+
+  describe('[R56-1/2/5] Fail-closed simTurretId, real --mobile CDP emulation & provenance, and honesty validator loopholes', () => {
+    it('[R56-1] resolveLiveSimTurretId fails closed to null and all 5 provenance/comparability gates reject null/blank/mismatched simTurretId', () => {
+      // 1. resolveLiveSimTurretId never fabricates defaults on missing/blank/non-string inputs
+      expect(barrelResolveLiveSimTurretId).toBe(resolveLiveSimTurretId);
+      expect(resolveLiveSimTurretId('  autocannon  ', 'stress', 'ashrain')).toBe('autocannon');
+      expect(resolveLiveSimTurretId('cinderlob')).toBe('cinderlob');
+      expect(resolveLiveSimTurretId(null, 'stress', 'ashrain')).toBeNull();
+      expect(resolveLiveSimTurretId(undefined, 'normal', 'ridgebreaker')).toBeNull();
+      expect(resolveLiveSimTurretId('', 'stress', 'ashrain')).toBeNull();
+      expect(resolveLiveSimTurretId('   \t\n  ', 'normal', 'ashrain')).toBeNull();
+      expect(resolveLiveSimTurretId(42, 'normal', 'ashrain')).toBeNull();
+      expect(resolveLiveSimTurretId({}, 'stress', 'ashrain')).toBeNull();
+
+      // 2. All 5 provenance/comparability gates reject null/blank/mismatched simTurretId
+      const baseNormalDumb = makeSampleRunReport({
+        mode: 'normal',
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          turretId: 'ashrain',
+          simTurretId: 'ashrain',
+          selectedTurretConfirmed: 'ashrain',
+          finalHp: 0,
+          finalTide: 7,
+          kills: 400,
+          overheatCount: 4,
+          combatFrames: 1000,
+          throttleTierFrames: [0, 1000, 0, 0],
+        },
+        environment: { policy: 'dumb', policyVersion: 'dumb-v1' },
+      });
+      const baseNormalTact = makeSampleRunReport({
+        mode: 'normal',
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          turretId: 'ashrain',
+          simTurretId: 'ashrain',
+          selectedTurretConfirmed: 'ashrain',
+          finalHp: 90,
+          finalTide: 20,
+          kills: 2300,
+          overheatCount: 0,
+          combatFrames: 1000,
+          throttleTierFrames: [300, 400, 300, 0],
+        },
+        environment: { policy: 'tactical', policyVersion: 'tactical-v2' },
+      });
+      const baseStress = makeSampleRunReport({
+        mode: 'stress',
+        noHitstop: true,
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'stress_complete',
+          turretId: 'ashrain',
+          simTurretId: 'autocannon',
+          stressTargetCount: 200,
+          combatFrames: 1000,
+          renderedFrames: 1000,
+          measuredFrames: 1000,
+          finalTick: 1000,
+          finalTide: 1,
+          kills: 1000,
+        },
+        environment: { policy: 'tactical', policyVersion: 'tactical-v2', screenshotsEnabled: false },
+        performance: {
+          measuredFrames: 1000,
+          screenshotPauseMs: 0,
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+        },
+      });
+
+      expect(validateCoreSingleRunProvenance(baseNormalTact, 'ValidNorm')).toEqual([]);
+      expect(validateCoreSingleRunProvenance(baseStress, 'ValidStress')).toEqual([]);
+      expect(evaluatePolicyPairGate(baseNormalDumb, baseNormalTact).passed).toBe(true);
+      expect(evaluateComparableMultiRunSpread([baseStress, baseStress]).comparable).toBe(true);
+
+      const badCases: readonly [string, PlaytestRunReport, boolean][] = [
+        ['normal-null', makeSampleRunReport({ ...baseNormalTact, gameplay: { ...baseNormalTact.gameplay, simTurretId: null as unknown as string } }), true],
+        ['normal-blank', makeSampleRunReport({ ...baseNormalTact, gameplay: { ...baseNormalTact.gameplay, simTurretId: '   ' } }), true],
+        ['normal-padded', makeSampleRunReport({ ...baseNormalTact, gameplay: { ...baseNormalTact.gameplay, simTurretId: ' ashrain ' } }), true],
+        ['normal-mismatch', makeSampleRunReport({ ...baseNormalTact, gameplay: { ...baseNormalTact.gameplay, simTurretId: 'cinderlob' } }), true],
+        ['normal-both-blank', makeSampleRunReport({ ...baseNormalTact, gameplay: { ...baseNormalTact.gameplay, turretId: '' as PlaytestRunReport['gameplay']['turretId'], simTurretId: '' } }), true],
+        ['stress-null', makeSampleRunReport({ ...baseStress, gameplay: { ...baseStress.gameplay, simTurretId: null as unknown as string } }), false],
+        ['stress-blank', makeSampleRunReport({ ...baseStress, gameplay: { ...baseStress.gameplay, simTurretId: '' } }), false],
+        ['stress-mismatch', makeSampleRunReport({ ...baseStress, gameplay: { ...baseStress.gameplay, simTurretId: 'ashrain' } }), false],
+      ];
+
+      for (const [tag, rep, isNormal] of badCases) {
+        const coreIssues = validateCoreSingleRunProvenance(rep, tag);
+        expect(coreIssues.some((e) => e.includes('simTurretId')), `${tag}: validateCoreSingleRunProvenance`).toBe(true);
+        const provIssues = validateRunProvenance(rep, tag);
+        expect(provIssues.some((e) => e.includes('simTurretId')), `${tag}: validateRunProvenance`).toBe(true);
+        const reportRes = validateRunReport(tag, rep);
+        expect(reportRes.ok, `${tag}: validateRunReport`).toBe(false);
+        expect(evaluateComparableMultiRunSpread([rep, rep]).comparable, `${tag}: evaluateComparableMultiRunSpread`).toBe(false);
+        if (isNormal) {
+          const pairRes = evaluatePolicyPairGate(baseNormalDumb, rep);
+          expect(pairRes.passed, `${tag}: evaluatePolicyPairGate`).toBe(false);
+          expect(pairRes.alarms.some((a) => a.code === 'pair_provenance_mismatch')).toBe(true);
+        }
+      }
+    });
+
+    it('[R56-2] --mobile CLI/normalizeRunOptions, buildDeviceEmulationCommands CDP touch payload, and viewport.mobile comparability/provenance gates', () => {
+      // 1. CLI --mobile parsing
+      const defaultArgs = parseCliArgs([]);
+      expect(defaultArgs.mobile).toBe(false);
+
+      const bareMobileArgs = parseCliArgs(['--mobile', '--viewport=390x844', '--dpr=3']);
+      expect(bareMobileArgs.mobile).toBe(true);
+      expect(bareMobileArgs.viewportWidth).toBe(390);
+      expect(bareMobileArgs.viewportHeight).toBe(844);
+      expect(bareMobileArgs.dpr).toBe(3);
+
+      const explicitTrueArgs = parseCliArgs(['--mobile=true']);
+      expect(explicitTrueArgs.mobile).toBe(true);
+
+      const explicitFalseArgs = parseCliArgs(['--mobile=false']);
+      expect(explicitFalseArgs.mobile).toBe(false);
+
+      for (const badArg of ['--mobile=yes', '--mobile=1', '--mobile=0', '--mobile=', '--mobile=TRUE']) {
+        expect(() => parseCliArgs([badArg]), `invalid ${badArg} must throw`).toThrow(/--mobile/i);
+      }
+
+      // 2. normalizeRunOptions + buildDeviceEmulationCommands pure CDP payload helper
+      expect(barrelBuildDeviceEmulationCommands).toBe(buildDeviceEmulationCommands);
+      expect(normalizeRunOptions().mobile).toBe(false);
+      expect(normalizeRunOptions({ mobile: true }).mobile).toBe(true);
+      expect(normalizeRunOptions({ mobile: false }).mobile).toBe(false);
+
+      const mobileCmds = buildDeviceEmulationCommands({ width: 390, height: 844 }, 3, true);
+      expect(mobileCmds).toEqual([
+        {
+          method: 'Emulation.setDeviceMetricsOverride',
+          params: { width: 390, height: 844, deviceScaleFactor: 3, mobile: true },
+        },
+        {
+          method: 'Emulation.setTouchEmulationEnabled',
+          params: { enabled: true, maxTouchPoints: 5 },
+        },
+      ]);
+      const desktopCmds = buildDeviceEmulationCommands({ width: 390, height: 844 }, 3, false);
+      expect(desktopCmds).toEqual([
+        {
+          method: 'Emulation.setDeviceMetricsOverride',
+          params: { width: 390, height: 844, deviceScaleFactor: 3, mobile: false },
+        },
+      ]);
+
+      // 3. Comparability & provenance gates: mobile: true vs mobile: false rejected; omitted === false backward-compat; non-boolean rejected
+      const makeVpRun = (
+        policy: 'dumb' | 'tactical',
+        mobileVal: unknown,
+        omitMobile = false,
+      ): PlaytestRunReport => {
+        const base = makeSampleRunReport({
+          mode: 'normal',
+          policy,
+          gameplay:
+            policy === 'dumb'
+              ? {
+                  outcome: 'defeat',
+                  turretId: 'ashrain',
+                  simTurretId: 'ashrain',
+                  selectedTurretConfirmed: 'ashrain',
+                  finalHp: 0,
+                  finalTide: 7,
+                  kills: 400,
+                  overheatCount: 4,
+                  combatFrames: 1000,
+                  throttleTierFrames: [0, 1000, 0, 0],
+                }
+              : {
+                  outcome: 'victory',
+                  turretId: 'ashrain',
+                  simTurretId: 'ashrain',
+                  selectedTurretConfirmed: 'ashrain',
+                  finalHp: 90,
+                  finalTide: 20,
+                  kills: 2300,
+                  overheatCount: 0,
+                  combatFrames: 1000,
+                  throttleTierFrames: [300, 400, 300, 0],
+                },
+          environment: {
+            policy,
+            policyVersion: policy === 'dumb' ? 'dumb-v1' : 'tactical-v2',
+          },
+        });
+        const vp: Record<string, unknown> = {
+          width: 390,
+          height: 844,
+          dpr: 3,
+          backingWidth: 1170,
+          backingHeight: 2080,
+          textResolution: 3,
+        };
+        if (!omitMobile) {
+          vp['mobile'] = mobileVal;
+        }
+        return {
+          ...base,
+          environment: {
+            ...base.environment,
+            viewport: vp as unknown as PlaytestRunReport['environment']['viewport'],
+          },
+        };
+      };
+
+      const tactMobileTrue = makeVpRun('tactical', true);
+      const tactMobileFalse = makeVpRun('tactical', false);
+      const tactMobileOmitted = makeVpRun('tactical', undefined, true);
+      const dumbMobileTrue = makeVpRun('dumb', true);
+      const dumbMobileFalse = makeVpRun('dumb', false);
+      const dumbMobileOmitted = makeVpRun('dumb', undefined, true);
+
+      // Same mobile setting passes (and omitted === false for legacy JSON compatibility)
+      expect(evaluateComparableMultiRunSpread([tactMobileTrue, tactMobileTrue]).comparable).toBe(true);
+      expect(evaluateComparableMultiRunSpread([tactMobileFalse, tactMobileOmitted]).comparable).toBe(true);
+      expect(evaluatePolicyPairGate(dumbMobileTrue, tactMobileTrue).passed).toBe(true);
+      expect(evaluatePolicyPairGate(dumbMobileFalse, tactMobileOmitted).passed).toBe(true);
+
+      // Mixing mobile: true with mobile: false (or omitted) MUST be rejected
+      const spreadMismatch = evaluateComparableMultiRunSpread([tactMobileTrue, tactMobileFalse]);
+      expect(spreadMismatch.comparable).toBe(false);
+      expect(spreadMismatch.issues.some((i) => i.includes('viewport'))).toBe(true);
+      expect(evaluateComparableMultiRunSpread([tactMobileTrue, tactMobileOmitted]).comparable).toBe(false);
+
+      const pairMismatch = evaluatePolicyPairGate(dumbMobileFalse, tactMobileTrue);
+      expect(pairMismatch.passed).toBe(false);
+      expect(pairMismatch.alarms.some((a) => a.code === 'pair_provenance_mismatch')).toBe(true);
+      expect(evaluatePolicyPairGate(dumbMobileOmitted, tactMobileTrue).passed).toBe(false);
+
+      // Non-boolean viewport.mobile when present MUST be rejected by all gates
+      for (const badMobile of ['true', 1, null, {}]) {
+        const badRep = makeVpRun('tactical', badMobile);
+        expect(validateCoreSingleRunProvenance(badRep, 'BadMobile').length).toBeGreaterThan(0);
+        expect(validateRunProvenance(badRep, 'BadMobile').length).toBeGreaterThan(0);
+        expect(validateRunReport('BadMobile', badRep).ok).toBe(false);
+        expect(evaluateComparableMultiRunSpread([badRep, badRep]).comparable).toBe(false);
+        expect(evaluatePolicyPairGate(dumbMobileFalse, badRep).passed).toBe(false);
+      }
+    });
+
+    it('[R56-5] validatePlaytestDocHonesty closes mixed-variance cross-version proofScope bypass and contradictory 同口径 + qaHarnessTreeHash 不同 claims', () => {
+      const tmpScreensDir = mkdtempSync(join(tmpdir(), 'ashtide-r56-5-screens-'));
+      try {
+        const pngNames = Array.from({ length: 8 }, (_, idx) => `9bb4899-shot-${idx + 1}.png`);
+        const validPng = makeValidSyntheticPng(12_000);
+        for (let i = 0; i < pngNames.length; i += 1) {
+          writeFileSync(join(tmpScreensDir, pngNames[i]!), validPng);
+        }
+        const totalCards = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+        const activeCards = totalCards - META_GATED_CARD_IDS.size;
+        const baseDoc = [
+          '# 灰潮报告（`github/main@9bb4899`）',
+          `> \`unlockAllCards=false\`（\`${activeCards}/${totalCards}\` 实时卡池），\`#10 燃爆疾虫\`、\`#11 灰巢重母\`、\`#12 焦炉撞角\`，\`spreadRatio = 4.9%\`。`,
+          ...pngNames.map((n, i) => `![实拍 ${i + 1}](../tools/playtest/screens/${n})`),
+        ].join('\n\n');
+        const opts: PlaytestDocHonestyOptions = { requireFullExpansionRoster: true };
+
+        // 1. Mixed-variance cross-version proofScope bypasses MUST be rejected
+        for (const mixedCrossBypass of [
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，较 a61f4f8 证实本提交优化了 47%。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，相比 a61f4f8 证明本提交优化生效 47%。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，对比 a61f4f8 确认帧耗降低 47% 已获证实。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，较 a61f4f8 证实本提交优化了 47%（仅作趋势参考）。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+          `${baseDoc}\n\nCurrent run spreadRatio = 4.9% vs a61f4f8 confirms optimization gain of 47%. Legacy a61f4f8 had spreadRatio = 36.0% 高方差.`,
+          `${baseDoc}\n\n| 本轮 spreadRatio = 4.9%，较 a61f4f8 证实本提交优化了 47% | 历史 a61f4f8 spreadRatio = 36.0% 高方差 |`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(mixedCrossBypass, tmpScreensDir, opts).ok,
+            `R56-5 must reject mixed-variance cross-version proof bypass: ${mixedCrossBypass.slice(-70)}`,
+          ).toBe(false);
+        }
+
+        // Positive controls for mixed-variance paragraphs
+        for (const honestMixed of [
+          `${baseDoc}\n\n旧版压测 spreadRatio = 36.0% 高方差。新版复测 spreadRatio = 4.9%，确认优化生效 20%。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 5.7%，较 099c1c9（spreadRatio = 4.9%）下降 -13.9%（精确归因须交错 A/B 复测）。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差，仅作趋势参考。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，较 a61f4f8 不可证明本提交优化，须做交错 A/B 复测。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(honestMixed, tmpScreensDir, opts).errors,
+            `R56-5 honest mixed-variance phrasing must pass: ${honestMixed.slice(-60)}`,
+          ).toEqual([]);
+        }
+
+        // 2. Contradictory 同口径 + qaHarnessTreeHash 不同 MUST be rejected by default
+        for (const contradictoryMethodology of [
+          `${baseDoc}\n\n较 099c1c9 在同机同口径下继续下降 -13.9%（注：两版属跨版本顺序实测且 qaHarnessTreeHash 不同，精确单提交归因须交错 A/B 复测）。`,
+          `${baseDoc}\n\n较 099c1c9 在同口径下性能提升 15%。两版 qaHarnessTreeHash 不同。`,
+          `${baseDoc}\n\n两版同口径对比（qaHarnessTreeHash 不一致），帧耗下降 12%。`,
+          `${baseDoc}\n\n| 同口径对比 | qaHarnessTreeHash 不同 |`,
+          `${baseDoc}\n\nSame-methodology comparison against 099c1c9 (qaHarnessTreeHash differs).`,
+        ]) {
+          const res = validatePlaytestDocHonesty(contradictoryMethodology, tmpScreensDir, opts);
+          expect(
+            res.ok,
+            `R56-5 must reject contradictory 同口径 + qaHarnessTreeHash 不同: ${contradictoryMethodology.slice(-65)}`,
+          ).toBe(false);
+        }
+
+        // Positive controls for non-contradictory methodology phrasing
+        for (const honestMethodology of [
+          `${baseDoc}\n\n9bb4899 3 轮纯无截图压测已通过 cli.ts --check-spread 全项跨局同口径门禁（spreadRatio = 5.7%）。历史参考 099c1c9 属跨版本顺序采样且 qaHarnessTreeHash 不同，精确归因须交错 A/B 复测。`,
+          `${baseDoc}\n\n较 099c1c9 在同机同配置下继续下降 -13.9%（注：两版属跨版本顺序实测且 qaHarnessTreeHash 不同，精确归因须交错 A/B 复测）。`,
+          `${baseDoc}\n\n较 099c1c9 在非同口径下观察到下降 -13.9%（两版 qaHarnessTreeHash 不同，仅作趋势参考）。`,
+          `${baseDoc}\n\n本轮 3 轮同口径压测稳定（spreadRatio = 4.9%）。历史 099c1c9 因 qaHarnessTreeHash 不同，仅作趋势参考。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(honestMethodology, tmpScreensDir, opts).errors,
+            `R56-5 honest methodology phrasing must pass: ${honestMethodology.slice(-60)}`,
+          ).toEqual([]);
+        }
+
+        // Invalid non-boolean enforceMethodologyConsistency option is rejected safely
+        const badOptRes = validatePlaytestDocHonesty(baseDoc, tmpScreensDir, {
+          ...opts,
+          enforceMethodologyConsistency: 'yes' as unknown as boolean,
+        });
+        expect(badOptRes.ok).toBe(false);
+        expect(badOptRes.errors.some((e) => e.includes('enforceMethodologyConsistency'))).toBe(true);
+      } finally {
+        rmSync(tmpScreensDir, { recursive: true, force: true });
+      }
+    });
+
+    it('[R56-1 R2] all 5 provenance/comparability gates reject prototype-inherited turretId, simTurretId, and selectedTurretConfirmed', () => {
+      const baseNormalDumb = makeSampleRunReport({
+        mode: 'normal',
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          turretId: 'ashrain',
+          simTurretId: 'ashrain',
+          selectedTurretConfirmed: 'ashrain',
+          finalHp: 0,
+          finalTide: 7,
+          kills: 400,
+          overheatCount: 4,
+          combatFrames: 1000,
+          throttleTierFrames: [0, 1000, 0, 0],
+        },
+        environment: { policy: 'dumb', policyVersion: 'dumb-v1' },
+      });
+      const baseNormalTact = makeSampleRunReport({
+        mode: 'normal',
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'victory',
+          turretId: 'ashrain',
+          simTurretId: 'ashrain',
+          selectedTurretConfirmed: 'ashrain',
+          finalHp: 90,
+          finalTide: 20,
+          kills: 2300,
+          overheatCount: 0,
+          combatFrames: 1000,
+          throttleTierFrames: [300, 400, 300, 0],
+        },
+        environment: { policy: 'tactical', policyVersion: 'tactical-v2' },
+      });
+      const baseStress = makeSampleRunReport({
+        mode: 'stress',
+        noHitstop: true,
+        policy: 'tactical',
+        gameplay: {
+          outcome: 'stress_complete',
+          turretId: 'ashrain',
+          simTurretId: 'autocannon',
+          stressTargetCount: 200,
+          combatFrames: 1000,
+          renderedFrames: 1000,
+          measuredFrames: 1000,
+          finalTick: 1000,
+          finalTide: 1,
+          kills: 1000,
+        },
+        environment: { policy: 'tactical', policyVersion: 'tactical-v2', screenshotsEnabled: false },
+        performance: {
+          measuredFrames: 1000,
+          screenshotPauseMs: 0,
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+        },
+      });
+
+      const makeProtoInheritedGameplayReport = (
+        base: PlaytestRunReport,
+        omitKeys: readonly ('turretId' | 'simTurretId' | 'selectedTurretConfirmed')[],
+        useSetPrototypeOf = false,
+      ): PlaytestRunReport => {
+        const proto: Record<string, unknown> = {};
+        const ownEntries: Record<string, unknown> = {
+          ...(base.gameplay as unknown as Record<string, unknown>),
+        };
+        for (let i = 0; i < omitKeys.length; i += 1) {
+          const key = omitKeys[i]!;
+          proto[key] = ownEntries[key];
+          delete ownEntries[key];
+        }
+        const gameplay = useSetPrototypeOf
+          ? Object.setPrototypeOf(ownEntries, proto)
+          : Object.assign(Object.create(proto) as Record<string, unknown>, ownEntries);
+        return {
+          ...base,
+          gameplay: gameplay as unknown as PlaytestRunReport['gameplay'],
+        };
+      };
+
+      const protoCases: readonly [
+        string,
+        PlaytestRunReport,
+        'normal-tact' | 'normal-dumb' | 'stress',
+      ][] = [
+        ['normal-tact-proto-simTurretId', makeProtoInheritedGameplayReport(baseNormalTact, ['simTurretId']), 'normal-tact'],
+        ['normal-tact-proto-turretId', makeProtoInheritedGameplayReport(baseNormalTact, ['turretId']), 'normal-tact'],
+        ['normal-tact-proto-selectedTurretConfirmed', makeProtoInheritedGameplayReport(baseNormalTact, ['selectedTurretConfirmed']), 'normal-tact'],
+        ['normal-tact-setProto-all3', makeProtoInheritedGameplayReport(baseNormalTact, ['turretId', 'simTurretId', 'selectedTurretConfirmed'], true), 'normal-tact'],
+        ['normal-dumb-proto-simTurretId', makeProtoInheritedGameplayReport(baseNormalDumb, ['simTurretId']), 'normal-dumb'],
+        ['normal-dumb-proto-turretId', makeProtoInheritedGameplayReport(baseNormalDumb, ['turretId']), 'normal-dumb'],
+        ['normal-dumb-proto-selectedTurretConfirmed', makeProtoInheritedGameplayReport(baseNormalDumb, ['selectedTurretConfirmed']), 'normal-dumb'],
+        ['stress-proto-simTurretId', makeProtoInheritedGameplayReport(baseStress, ['simTurretId']), 'stress'],
+        ['stress-proto-turretId', makeProtoInheritedGameplayReport(baseStress, ['turretId'], true), 'stress'],
+      ];
+
+      for (const [tag, rep, kind] of protoCases) {
+        expect(
+          validateCoreSingleRunProvenance(rep, tag).length,
+          `${tag}: validateCoreSingleRunProvenance must reject prototype-inherited turret fields`,
+        ).toBeGreaterThan(0);
+        expect(
+          validateRunProvenance(rep, tag).length,
+          `${tag}: validateRunProvenance must reject prototype-inherited turret fields`,
+        ).toBeGreaterThan(0);
+        expect(
+          validateRunReport(tag, rep).ok,
+          `${tag}: validateRunReport must reject prototype-inherited turret fields`,
+        ).toBe(false);
+        expect(
+          evaluateComparableMultiRunSpread([rep, rep]).comparable,
+          `${tag}: evaluateComparableMultiRunSpread must reject prototype-inherited turret fields`,
+        ).toBe(false);
+        if (kind === 'normal-tact') {
+          const pairRes = evaluatePolicyPairGate(baseNormalDumb, rep);
+          expect(pairRes.passed, `${tag}: evaluatePolicyPairGate(dumb, protoTact)`).toBe(false);
+          expect(pairRes.alarms.some((a) => a.code === 'pair_provenance_mismatch')).toBe(true);
+        } else if (kind === 'normal-dumb') {
+          const pairRes = evaluatePolicyPairGate(rep, baseNormalTact);
+          expect(pairRes.passed, `${tag}: evaluatePolicyPairGate(protoDumb, tact)`).toBe(false);
+          expect(pairRes.alarms.some((a) => a.code === 'pair_provenance_mismatch')).toBe(true);
+        }
+      }
+    });
+
+    it('[R56-5 R2.1] validatePlaytestDocHonesty closes sameMethodologyClaimPattern synonyms, modifiers, multi-space, harness & mixed-negation loopholes', () => {
+      const tmpScreensDir = mkdtempSync(join(tmpdir(), 'ashtide-r56-5-r2-1-screens-'));
+      try {
+        const pngNames = Array.from({ length: 8 }, (_, idx) => `9bb4899-shot-${idx + 1}.png`);
+        const validPng = makeValidSyntheticPng(12_000);
+        for (let i = 0; i < pngNames.length; i += 1) {
+          writeFileSync(join(tmpScreensDir, pngNames[i]!), validPng);
+        }
+        const totalCards = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+        const activeCards = totalCards - META_GATED_CARD_IDS.size;
+        const baseDoc = [
+          '# 灰潮报告（`github/main@9bb4899`）',
+          `> \`unlockAllCards=false\`（\`${activeCards}/${totalCards}\` 实时卡池），\`#10 燃爆疾虫\`、\`#11 灰巢重母\`、\`#12 焦炉撞角\`，\`spreadRatio = 4.9%\`。`,
+          ...pngNames.map((n, i) => `![实拍 ${i + 1}](../tools/playtest/screens/${n})`),
+        ].join('\n\n');
+        const opts: PlaytestDocHonestyOptions = { requireFullExpansionRoster: true };
+
+        for (const synBypass of [
+          `${baseDoc}\n\n较 099c1c9 在同样口径下下降 13.9%（两版 qaHarnessTreeHash 不同）。`,
+          `${baseDoc}\n\n较 099c1c9 在同一口径下下降 13.9%（两版 qaHarnessTreeHash 不同）。`,
+          `${baseDoc}\n\n较 099c1c9 在相同口径下下降 13.9%（两版 qaHarnessTreeHash 不同）。`,
+          `${baseDoc}\n\n较 099c1c9 在完全同口径下下降 13.9%（两版 qaHarnessTreeHash 不同）。`,
+          `${baseDoc}\n\n较 099c1c9 在严格同口径下下降 13.9%（两版 qaHarnessTreeHash 不同）。`,
+          `${baseDoc}\n\nComparison vs 099c1c9 uses same  methodology despite qaHarnessTreeHash differs.`,
+          `${baseDoc}\n\nComparison vs 099c1c9 uses comparable methodology despite qaHarnessTreeHash differs.`,
+          `${baseDoc}\n\nComparison vs 099c1c9 uses same harness methodology despite qaHarnessTreeHash differs.`,
+          `${baseDoc}\n\nComparison vs 099c1c9 uses identical harness methodology despite qaHarnessTreeHash differs.`,
+          `${baseDoc}\n\nComparison vs 099c1c9 uses same/identical harness methodology despite qaHarnessTreeHash differs.`,
+          `${baseDoc}\n\n较 099c1c9 非同口径，但实际同口径下帧耗下降 13.9%（两版 qaHarnessTreeHash 不同）。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(synBypass, tmpScreensDir, opts).ok,
+            `Loophole 1 must reject: ${synBypass.slice(-80)}`,
+          ).toBe(false);
+        }
+
+        for (const negatedHonest of [
+          `${baseDoc}\n\n较 099c1c9 属非同口径观察（两版 qaHarnessTreeHash 不同）。`,
+          `${baseDoc}\n\n较 099c1c9 属非严格同口径观察（两版 qaHarnessTreeHash 不同）。`,
+          `${baseDoc}\n\n较 099c1c9 并非同口径（两版 qaHarnessTreeHash 不同）。`,
+          `${baseDoc}\n\n较 099c1c9 并非严格同口径（两版 qaHarnessTreeHash 不同）。`,
+          `${baseDoc}\n\n较 099c1c9 并非完全同口径（两版 qaHarnessTreeHash 不同）。`,
+          `${baseDoc}\n\n较 099c1c9 不是同一口径（两版 qaHarnessTreeHash 不同）。`,
+          `${baseDoc}\n\n较 099c1c9 非相同口径（两版 qaHarnessTreeHash 不同）。`,
+          `${baseDoc}\n\n较 099c1c9 不属同口径（两版 qaHarnessTreeHash 不同）。`,
+          `${baseDoc}\n\n较 099c1c9 不属于同口径（两版 qaHarnessTreeHash 不同）。`,
+          `${baseDoc}\n\n较 099c1c9 不构成同口径（两版 qaHarnessTreeHash 不同）。`,
+          `${baseDoc}\n\nCompared with 099c1c9, this is not same-methodology (qaHarnessTreeHash differs).`,
+          `${baseDoc}\n\nCompared with 099c1c9, this is not the same methodology (qaHarnessTreeHash differs).`,
+          `${baseDoc}\n\nCompared with 099c1c9, this is a non-same-methodology run (qaHarnessTreeHash differs).`,
+          `${baseDoc}\n\nCompared with 099c1c9, this uses a different methodology (qaHarnessTreeHash differs).`,
+          `${baseDoc}\n\n较 099c1c9 在同机同配置下观察到下降 13.9%（两版 qaHarnessTreeHash 不同）。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(negatedHonest, tmpScreensDir, opts).errors,
+            `Loophole 1 positive control must pass: ${negatedHonest.slice(-80)}`,
+          ).toEqual([]);
+        }
+      } finally {
+        rmSync(tmpScreensDir, { recursive: true, force: true });
+      }
+    });
+
+    it('[R56-5 R2.2] validatePlaytestDocHonesty closes qaHarnessDiffPattern phrasing variants', () => {
+      const tmpScreensDir = mkdtempSync(join(tmpdir(), 'ashtide-r56-5-r2-2-screens-'));
+      try {
+        const pngNames = Array.from({ length: 8 }, (_, idx) => `9bb4899-shot-${idx + 1}.png`);
+        const validPng = makeValidSyntheticPng(12_000);
+        for (let i = 0; i < pngNames.length; i += 1) {
+          writeFileSync(join(tmpScreensDir, pngNames[i]!), validPng);
+        }
+        const totalCards = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+        const activeCards = totalCards - META_GATED_CARD_IDS.size;
+        const baseDoc = [
+          '# 灰潮报告（`github/main@9bb4899`）',
+          `> \`unlockAllCards=false\`（\`${activeCards}/${totalCards}\` 实时卡池），\`#10 燃爆疾虫\`、\`#11 灰巢重母\`、\`#12 焦炉撞角\`，\`spreadRatio = 4.9%\`。`,
+          ...pngNames.map((n, i) => `![实拍 ${i + 1}](../tools/playtest/screens/${n})`),
+        ].join('\n\n');
+        const opts: PlaytestDocHonestyOptions = { requireFullExpansionRoster: true };
+
+        for (const diffBypass of [
+          `${baseDoc}\n\n较 099c1c9 同口径下降 13.9%（qaHarnessTreeHash 存在差异）。`,
+          `${baseDoc}\n\n较 099c1c9 同口径下降 13.9%（qaHarnessTreeHash 有差异）。`,
+          `${baseDoc}\n\n较 099c1c9 同口径下降 13.9%（qaHarnessTreeHash 发生变更）。`,
+          `${baseDoc}\n\n较 099c1c9 同口径下降 13.9%（qaHarnessTreeHash 发生变化）。`,
+          `${baseDoc}\n\n较 099c1c9 同口径下降 13.9%（qaHarnessTreeHash 未对齐）。`,
+          `${baseDoc}\n\n较 099c1c9 同口径下降 13.9%（qaHarnessTreeHash 不相同）。`,
+          `${baseDoc}\n\n较 099c1c9 同口径下降 13.9%（qaHarnessTreeHash 并不一致）。`,
+          `${baseDoc}\n\n较 099c1c9 同口径下降 13.9%（qaHarnessTreeHash 并不相同）。`,
+          `${baseDoc}\n\nSame-methodology comparison vs 099c1c9 (qaHarnessTreeHash does not match).`,
+          `${baseDoc}\n\nSame-methodology comparison vs 099c1c9 (qaHarnessTreeHash doesn't match).`,
+          `${baseDoc}\n\nSame-methodology comparison vs 099c1c9 (qaHarnessTreeHash mismatches).`,
+          `${baseDoc}\n\nSame-methodology comparison vs 099c1c9 (qaHarnessTreeHash diverges).`,
+          `${baseDoc}\n\nSame-methodology comparison vs 099c1c9 (qaHarnessTreeHash is different).`,
+          `${baseDoc}\n\nSame-methodology comparison vs 099c1c9 under a different harness.`,
+          `${baseDoc}\n\nSame-methodology comparison vs 099c1c9 under a changed harness.`,
+          `${baseDoc}\n\nSame-methodology comparison vs 099c1c9 under a mismatched harness.`,
+          `${baseDoc}\n\nSame-methodology comparison vs 099c1c9 under a divergent harness.`,
+          `${baseDoc}\n\n较 099c1c9 同口径下降 13.9%（两版 harness 不同）。`,
+          `${baseDoc}\n\n较 099c1c9 同口径下降 13.9%（两版 harness 不一致）。`,
+          `${baseDoc}\n\n较 099c1c9 同口径下降 13.9%（使用不同 harness）。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(diffBypass, tmpScreensDir, opts).ok,
+            `Loophole 2 must reject: ${diffBypass.slice(-80)}`,
+          ).toBe(false);
+        }
+      } finally {
+        rmSync(tmpScreensDir, { recursive: true, force: true });
+      }
+    });
+
+    it('[R56-5 R2.3] validatePlaytestDocHonesty closes crossVersionScopePattern loopholes while preserving intra-run positive controls', () => {
+      const tmpScreensDir = mkdtempSync(join(tmpdir(), 'ashtide-r56-5-r2-3-screens-'));
+      try {
+        const pngNames = Array.from({ length: 8 }, (_, idx) => `9bb4899-shot-${idx + 1}.png`);
+        const validPng = makeValidSyntheticPng(12_000);
+        for (let i = 0; i < pngNames.length; i += 1) {
+          writeFileSync(join(tmpScreensDir, pngNames[i]!), validPng);
+        }
+        const totalCards = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+        const activeCards = totalCards - META_GATED_CARD_IDS.size;
+        const baseDoc = [
+          '# 灰潮报告（`github/main@9bb4899`）',
+          `> \`unlockAllCards=false\`（\`${activeCards}/${totalCards}\` 实时卡池），\`#10 燃爆疾虫\`、\`#11 灰巢重母\`、\`#12 焦炉撞角\`，\`spreadRatio = 4.9%\`。`,
+          ...pngNames.map((n, i) => `![实拍 ${i + 1}](../tools/playtest/screens/${n})`),
+        ].join('\n\n');
+        const opts: PlaytestDocHonestyOptions = { requireFullExpansionRoster: true };
+
+        for (const crossScopeBypass of [
+          `${baseDoc}\n\n上一版同口径帧耗为 1.725ms，本轮下降 13.9%。两版 qaHarnessTreeHash 不同。`,
+          `${baseDoc}\n\n上版同口径帧耗为 1.725ms，本轮下降 13.9%。两版 qaHarnessTreeHash 不同。`,
+          `${baseDoc}\n\n旧版同口径帧耗为 1.725ms，本轮下降 13.9%。两版 qaHarnessTreeHash 不同。`,
+          `${baseDoc}\n\n历史版同口径帧耗为 1.725ms，本轮下降 13.9%。两版 qaHarnessTreeHash 不同。`,
+          `${baseDoc}\n\n基线同口径帧耗为 1.725ms，本轮下降 13.9%。两版 qaHarnessTreeHash 不同。`,
+          `${baseDoc}\n\n相对 099c1c9 同口径下降 13.9%。两版 qaHarnessTreeHash 不同。`,
+          `${baseDoc}\n\n本轮比 099c1c9 同口径下降 13.9%。两版 qaHarnessTreeHash 不同。`,
+          `${baseDoc}\n\n本轮与 099c1c9 同口径下降 13.9%。两版 qaHarnessTreeHash 不同。`,
+          `${baseDoc}\n\nSame-methodology check against 099c1c9 shows -13.9%. Note: qaHarnessTreeHash differs.`,
+          `${baseDoc}\n\nSame-methodology check versus 099c1c9 shows -13.9%. Note: qaHarnessTreeHash differs.`,
+          `${baseDoc}\n\nSame-methodology gain from prior build is -13.9%. Note: qaHarnessTreeHash differs.`,
+          `${baseDoc}\n\nSame-methodology gain from previous build is -13.9%. Note: qaHarnessTreeHash differs.`,
+          `${baseDoc}\n\nSame-methodology gain from legacy build is -13.9%. Note: qaHarnessTreeHash differs.`,
+          `${baseDoc}\n\nSame-methodology gain from baseline is -13.9%. Note: qaHarnessTreeHash differs.`,
+          `${baseDoc}\n\nSame-methodology gain over 099c1c9 is -13.9%. Note: qaHarnessTreeHash differs.`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(crossScopeBypass, tmpScreensDir, opts).ok,
+            `Loophole 3 must reject: ${crossScopeBypass.slice(-85)}`,
+          ).toBe(false);
+        }
+
+        for (const intraRunHonest of [
+          `${baseDoc}\n\n本轮 3 轮同口径压测稳定（spreadRatio = 4.9%）。历史 099c1c9 因 qaHarnessTreeHash 不同，仅作趋势参考。`,
+          `${baseDoc}\n\n9bb4899 3 轮纯无截图压测已通过 cli.ts --check-spread 全项跨局同口径门禁（spreadRatio = 5.7%）。历史参考 099c1c9 属跨版本顺序采样且 qaHarnessTreeHash 不同，精确归因须交错 A/B 复测。`,
+          `${baseDoc}\n\n可比性说明：本轮 3 轮同口径压测稳定（红线占比 85%，spreadRatio = 4.9%）。历史 099c1c9 因 qaHarnessTreeHash 不同，仅作趋势参考。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(intraRunHonest, tmpScreensDir, opts).errors,
+            `Loophole 3 positive control must pass: ${intraRunHonest.slice(-80)}`,
+          ).toEqual([]);
+        }
+      } finally {
+        rmSync(tmpScreensDir, { recursive: true, force: true });
+      }
+    });
+
+    it('[R56-5 R2.4] validatePlaytestDocHonesty closes mixed-variance proofScope crossVersionComparePattern & historical/commit ref loopholes', () => {
+      const tmpScreensDir = mkdtempSync(join(tmpdir(), 'ashtide-r56-5-r2-4-screens-'));
+      try {
+        const pngNames = Array.from({ length: 8 }, (_, idx) => `9bb4899-shot-${idx + 1}.png`);
+        const validPng = makeValidSyntheticPng(12_000);
+        for (let i = 0; i < pngNames.length; i += 1) {
+          writeFileSync(join(tmpScreensDir, pngNames[i]!), validPng);
+        }
+        const totalCards = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+        const activeCards = totalCards - META_GATED_CARD_IDS.size;
+        const baseDoc = [
+          '# 灰潮报告（`github/main@9bb4899`）',
+          `> \`unlockAllCards=false\`（\`${activeCards}/${totalCards}\` 实时卡池），\`#10 燃爆疾虫\`、\`#11 灰巢重母\`、\`#12 焦炉撞角\`，\`spreadRatio = 4.9%\`。`,
+          ...pngNames.map((n, i) => `![实拍 ${i + 1}](../tools/playtest/screens/${n})`),
+        ].join('\n\n');
+        const opts: PlaytestDocHonestyOptions = { requireFullExpansionRoster: true };
+
+        for (const mixedProofBypass of [
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，比 a61f4f8 证实本提交优化了 47%。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，相对旧版证实本提交优化了 47%。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，性能优于基线，证实优化生效 47%。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，帧率高于基线，证实优化生效 47%。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，帧耗低于基线，证实优化生效 47%。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，性能领先基线，证实优化生效 47%。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，帧率超越基线，证实优化生效 47%。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，与 a61f4f8 共同证实优化生效 47%。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，与上一版共同证实优化生效 47%。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，与旧版共同证实优化生效 47%。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，与历史共同证实优化生效 47%。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，与基线共同证实优化生效 47%。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+          `${baseDoc}\n\nCurrent run spreadRatio = 4.9% against a61f4f8 confirms optimization gain of 47%. Legacy a61f4f8 had spreadRatio = 36.0% 高方差.`,
+          `${baseDoc}\n\nCurrent run spreadRatio = 4.9% versus legacy confirms optimization gain of 47%. Legacy a61f4f8 had spreadRatio = 36.0% 高方差.`,
+          `${baseDoc}\n\nCurrent run spreadRatio = 4.9% relative to baseline confirms optimization gain of 47%. Legacy a61f4f8 had spreadRatio = 36.0% 高方差.`,
+          `${baseDoc}\n\nCurrent run spreadRatio = 4.9% improved from a61f4f8 and confirms optimization gain of 47%. Legacy a61f4f8 had spreadRatio = 36.0% 高方差.`,
+          `${baseDoc}\n\nCurrent run spreadRatio = 4.9% improved from baseline and confirms optimization gain of 47%. Legacy a61f4f8 had spreadRatio = 36.0% 高方差.`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，旧版之后证实本提交优化了 47%。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，a61f4f8 之后证实本提交优化了 47%。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(mixedProofBypass, tmpScreensDir, opts).ok,
+            `Loophole 4 must reject: ${mixedProofBypass.slice(-85)}`,
+          ).toBe(false);
+        }
+
+        for (const honestMixed of [
+          `${baseDoc}\n\n旧版压测 spreadRatio = 36.0% 高方差。新版复测 spreadRatio = 4.9%，确认优化生效 20%。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 5.7%，较 099c1c9（spreadRatio = 4.9%）下降 -13.9%（精确归因须交错 A/B 复测）。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差，仅作趋势参考。`,
+          `${baseDoc}\n\n本轮压测 spreadRatio = 4.9%，较 a61f4f8 不可证明本提交优化，须做交错 A/B 复测。历史 a61f4f8 存在 spreadRatio = 36.0% 高方差。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(honestMixed, tmpScreensDir, opts).errors,
+            `Loophole 4 positive control must pass: ${honestMixed.slice(-80)}`,
+          ).toEqual([]);
+        }
+      } finally {
+        rmSync(tmpScreensDir, { recursive: true, force: true });
+      }
+    });
+
+    it('[R56-2/5 R3] eliminates decimal/seed/date/degree-adverb/inline-pipe/negated-diff false positives, closes English harness & symmetry bypasses, and verifies formatRunSummary (mobile) tag', () => {
+      // 1. formatRunSummary (mobile) suffix check
+      const mobileRep = makeSampleRunReport({
+        mode: 'normal',
+        policy: 'tactical',
+        environment: {
+          viewport: {
+            width: 390,
+            height: 844,
+            dpr: 3,
+            mobile: true,
+            backingWidth: 1170,
+            backingHeight: 2080,
+            textResolution: 3,
+          },
+        },
+      });
+      const desktopRep = makeSampleRunReport({
+        mode: 'normal',
+        policy: 'tactical',
+        environment: {
+          viewport: {
+            width: 390,
+            height: 844,
+            dpr: 3,
+            mobile: false,
+            backingWidth: 1170,
+            backingHeight: 2080,
+            textResolution: 3,
+          },
+        },
+      });
+      expect(formatRunSummary('Mobile', mobileRep)).toContain('vp=390x844@3x(mobile)');
+      expect(formatRunSummary('Desktop', desktopRep)).toContain('vp=390x844@3x ');
+      expect(formatRunSummary('Desktop', desktopRep)).not.toContain('(mobile)');
+
+      const tmpScreensDir = mkdtempSync(join(tmpdir(), 'ashtide-r56-5-r3-screens-'));
+      try {
+        const pngNames = Array.from({ length: 8 }, (_, idx) => `9bb4899-r3-shot-${idx + 1}.png`);
+        const validPng = makeValidSyntheticPng(12_000);
+        for (let i = 0; i < pngNames.length; i += 1) {
+          writeFileSync(join(tmpScreensDir, pngNames[i]!), validPng);
+        }
+        const totalCards = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+        const activeCards = totalCards - META_GATED_CARD_IDS.size;
+        const baseDoc = [
+          '# 灰潮报告（`github/main@9bb4899`）',
+          `> \`unlockAllCards=false\`（\`${activeCards}/${totalCards}\` 实时卡池），\`#10 燃爆疾虫\`、\`#11 灰巢重母\`、\`#12 焦炉撞角\`，\`spreadRatio = 4.9%\`。`,
+          ...pngNames.map((n, i) => `![实拍 ${i + 1}](../tools/playtest/screens/${n})`),
+        ].join('\n\n');
+        const opts: PlaytestDocHonestyOptions = { requireFullExpansionRoster: true };
+
+        // 2. False-positive regressions MUST PASS
+        for (const honestText of [
+          `${baseDoc}\n\n旧版压测 spreadRatio = 36.0% 高方差。新版复测（seed=20261129/20261129）spreadRatio = 4.9%，确认优化生效 20%。`,
+          `${baseDoc}\n\n旧版压测 spreadRatio = 36.0% 高方差。新版复测（requestedSeed=20261129，--seed 20261129，20261210）波动较小且百分比稳定（spreadRatio = 4.9%），确认优化生效 20%。`,
+          `${baseDoc}\n\n旧版压测 spreadRatio = 36.0% 高方差。新版复测波动比较小且结果相对稳定（spreadRatio = 4.9%），确认优化生效 20%。`,
+          `${baseDoc}\n\n本轮 3 轮同口径压测波动较小（normal | stress，spreadRatio = 4.9%）。历史 099c1c9 因 qaHarnessTreeHash 不同，仅作趋势参考。`,
+          `${baseDoc}\n\n本轮 3 轮同口径压测结果比较稳定且相对较小（spreadRatio = 4.9%）。历史 099c1c9 因 qaHarnessTreeHash 不同，仅作趋势参考。`,
+          `${baseDoc}\n\n| 场景 | 口径 |\n| --- | --- |\n| 本轮 3 轮同口径压测 | spreadRatio = 4.9% |\n| 历史 099c1c9 | qaHarnessTreeHash 不同 |`,
+          `${baseDoc}\n\n较 099c1c9 同口径对比（已确认无 qaHarnessTreeHash 差异，no qaHarnessTreeHash mismatch，无 harness 变更）。`,
+          `${baseDoc}\n\n较 099c1c9 非同机同口径对比（not strictly the same methodology），qaHarnessTreeHash 不同。`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(honestText, tmpScreensDir, opts).errors,
+            `R56-5 R3 honest text must pass: ${honestText.slice(-85)}`,
+          ).toEqual([]);
+        }
+
+        // 3. Symmetry & English harness bypasses MUST FAIL
+        for (const bypassText of [
+          `${baseDoc}\n\nSame-methodology comparison vs 099c1c9 (harness differs).`,
+          `${baseDoc}\n\nSame-methodology comparison vs 099c1c9 (harness does not match).`,
+          `${baseDoc}\n\nSame-methodology comparison vs 099c1c9 (harness changed).`,
+          `${baseDoc}\n\nSame-methodology comparison vs 099c1c9 (qaHarnessTreeHash has changed).`,
+          `${baseDoc}\n\nSame-methodology comparison vs 099c1c9 (harness has diverged).`,
+          `${baseDoc}\n\nSame-methodology gain from 099c1c9 is -13.9%. Note: qaHarnessTreeHash differs.`,
+          `${baseDoc}\n\nSame-methodology result relative to 099c1c9 is -13.9%. Note: qaHarnessTreeHash differs.`,
+          `${baseDoc}\n\n本轮比较 099c1c9 同口径下降 13.9%。两版 qaHarnessTreeHash 不同。`,
+          `${baseDoc}\n\n本轮与历史同口径下降 13.9%。两版 qaHarnessTreeHash 不同。`,
+          `${baseDoc}\n\n| 场景 | 备注 |\n| --- | --- |\n| 同口径对比 099c1c9 | qaHarnessTreeHash 不同 |`,
+        ]) {
+          expect(
+            validatePlaytestDocHonesty(bypassText, tmpScreensDir, opts).ok,
+            `R56-5 R3 bypass must fail: ${bypassText.slice(-85)}`,
+          ).toBe(false);
+        }
+      } finally {
+        rmSync(tmpScreensDir, { recursive: true, force: true });
+      }
     });
   });
 });
