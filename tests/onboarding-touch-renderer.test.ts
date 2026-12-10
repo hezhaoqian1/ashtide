@@ -1283,11 +1283,11 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
       assertCleanRecorder(rec);
       assertInsideViewport(rec);
       expect(rec.rects.filter((r) => r.y < 160)).toHaveLength(0);
-      // Mid-highway road_aim track + end ticks + pip (4 rects around y=470) + deferred road hint pill (1 fill + 4 border rects inside ONBOARDING_ROAD_HINT_RECT) + 2 chevrons still draw
+      // Mid-highway road_aim dark backing (3 rects) + track & end ticks (3 rects) + pip (1 rect) = 7 rects around y=470, plus deferred road hint pill (1 fill + 4 border rects inside ONBOARDING_ROAD_HINT_RECT) + 2 chevrons
       const guideRects = rec.rects.filter((r) => r.y < ONBOARDING_ROAD_HINT_RECT.y);
       const hintRects = rec.rects.filter((r) => rectContains(ONBOARDING_ROAD_HINT_RECT, r));
-      expect(rec.rects.length).toBe(9);
-      expect(guideRects.length).toBe(4);
+      expect(rec.rects.length).toBe(12);
+      expect(guideRects.length).toBe(7);
       expect(hintRects.length).toBe(5);
       expect(rec.tris.length).toBe(2);
       for (const r of guideRects) {
@@ -1668,10 +1668,10 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
       expect(recNoPill.rects.filter((r) => rectContains(ONBOARDING_ROAD_HINT_RECT, r))).toHaveLength(0);
     }
 
-    // showRoadHint: false with deferBanner: true suppresses hint pill while preserving the 4 road_aim track/pip rects + 2 chevrons
+    // showRoadHint: false with deferBanner: true suppresses hint pill while preserving the 3 dark-backed + 3 aimTrack + 1 pip road_aim rects (7 total) + 2 chevrons
     const recSuppressed = renderAim(250, true, 1, true, false);
     expect(recSuppressed.rects.filter((r) => rectContains(ONBOARDING_ROAD_HINT_RECT, r))).toHaveLength(0);
-    expect(recSuppressed.rects).toHaveLength(4);
+    expect(recSuppressed.rects).toHaveLength(7);
     expect(recSuppressed.tris).toHaveLength(2);
 
     const offA = renderAim(100, false, 1, true);

@@ -626,18 +626,31 @@ describe('[R82-F2 · P1] Strict 2-Pass dark-backing ordering (Pass-0 0x0d1015 st
 
           const darkOps = g.ops.filter((op) => op.color === DARK_BACKING_HEX);
           const fgOps = tc.strictAllNonBackAfterPass0
-            ? g.ops.filter((op) => op.color !== DARK_BACKING_HEX)
-            : g.ops.filter((op) => op.color !== DARK_BACKING_HEX && op.alpha >= 0.65);
+            ? g.ops.filter((op) => op.color !== DARK_BACKING_HEX && op.color !== STAKE_PEDESTAL_HEX)
+            : g.ops.filter((op) => op.color !== DARK_BACKING_HEX && op.color !== STAKE_PEDESTAL_HEX && op.alpha >= 0.65);
 
           expect(darkOps.length, `${tag} emits Pass-0 dark backing`).toBeGreaterThan(0);
           expect(fgOps.length, `${tag} emits Pass-1 foreground`).toBeGreaterThan(0);
 
+          const minDarkOrder = Math.min(...darkOps.map((op) => op.order));
           const maxDarkOrder = Math.max(...darkOps.map((op) => op.order));
           const minFgOrder = Math.min(...fgOps.map((op) => op.order));
           expect(
             maxDarkOrder,
             `${tag}: max(darkBackingOrder)=${maxDarkOrder} must be strictly < min(foregroundOrder)=${minFgOrder}`,
           ).toBeLessThan(minFgOrder);
+
+          // [R89-D1] Solid dark-steel stake pedestal plate (0x282e38) must sit strictly BEFORE Pass-0 dark backing
+          // so rim, clamp fins, armed collar, and central fuse core dark backings are never occluded by the pedestal.
+          if (tc.name.includes('drawSlagMineStake')) {
+            const pedestalOps = g.ops.filter((op) => op.color === STAKE_PEDESTAL_HEX);
+            expect(pedestalOps.length, `${tag} emits dark-steel pedestal base plate`).toBeGreaterThan(0);
+            const maxPedestalOrder = Math.max(...pedestalOps.map((op) => op.order));
+            expect(
+              maxPedestalOrder,
+              `${tag}: max(pedestalOrder)=${maxPedestalOrder} must be strictly < min(darkBackingOrder)=${minDarkOrder}`,
+            ).toBeLessThan(minDarkOrder);
+          }
 
           if (!useFastTri) {
             const fgStrokeOrders = g.ops
@@ -693,6 +706,15 @@ describe('[R82-F2 · P1] Strict 2-Pass dark-backing ordering (Pass-0 0x0d1015 st
 
           // Rasterize all triangles hitting this centroid in exact draw order over all 5 audit surfaces
           const allHits = g.ops.filter((op) => op.kind === 'fillTriangle' && pointInTri(cx, cy, op));
+          const coveringPedestal = allHits.filter((op) => op.color === STAKE_PEDESTAL_HEX);
+          if (coveringPedestal.length > 0) {
+            const maxPedOrder = Math.max(...coveringPedestal.map((p) => p.order));
+            const minDarkOrder = Math.min(...coveringDark.map((d) => d.order));
+            expect(
+              maxPedOrder,
+              `${tag} fg[${i}] at (${cx.toFixed(1)},${cy.toFixed(1)}) pedestal 0x282e38 must not overwrite Pass-0 0x0d1015`,
+            ).toBeLessThan(minDarkOrder);
+          }
           const lastHit = allHits[allHits.length - 1]!;
           expect(
             lastHit.color,
