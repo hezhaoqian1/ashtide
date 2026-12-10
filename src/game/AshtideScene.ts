@@ -3733,8 +3733,11 @@ export function computeBossInterruptRecoilTrailAlpha(
   if (fade <= 0) {
     return 0;
   }
-  const fi = flashVisible && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
-  const baseAlpha = flashVisible ? 0.8 + 0.14 * fi : 0.78;
+  const fi =
+    flashVisible && Number.isFinite(flashIntensity) && flashIntensity > 0
+      ? clamp(flashIntensity, 0, 1)
+      : 0;
+  const baseAlpha = 0.78 + 0.16 * fi;
   return baseAlpha * fade;
 }
 
@@ -15520,7 +15523,10 @@ export class AshtideScene extends Phaser.Scene {
     flashVisible: boolean,
     flashIntensity: number,
   ): boolean {
-    const fi = flashVisible ? clamp(flashIntensity, 0, 1) : 0;
+    const fi =
+      flashVisible && Number.isFinite(flashIntensity) && flashIntensity > 0
+        ? clamp(flashIntensity, 0, 1)
+        : 0;
     const boltColor = flashVisible ? lerpColor(0xd99226, 0xfbbf24, fi) : 0xd99226;
     const boltBaseAlpha = 0.84 + 0.14 * fi;
     let drew = false;
@@ -15646,7 +15652,10 @@ export class AshtideScene extends Phaser.Scene {
     flashVisible: boolean,
     flashIntensity: number,
   ): boolean {
-    const fi = flashVisible ? clamp(flashIntensity, 0, 1) : 0;
+    const fi =
+      flashVisible && Number.isFinite(flashIntensity) && flashIntensity > 0
+        ? clamp(flashIntensity, 0, 1)
+        : 0;
     const warderBrightColor = fi > 0 ? lerpColor(0x7be0f2, 0xcffafe, fi) : 0x7be0f2;
     const skitterBrightColor = fi > 0 ? lerpColor(0xf5b342, 0xfde047, fi) : 0xf5b342;
     const tetherBrightColor = fi > 0 ? lerpColor(0x7dd3fc, 0xe0f2fe, fi) : 0x7dd3fc;
@@ -15829,7 +15838,10 @@ export class AshtideScene extends Phaser.Scene {
     if (!anyActive) {
       return;
     }
-    const fi = flashVisible ? clamp(flashIntensity, 0, 1) : 0;
+    const fi =
+      flashVisible && Number.isFinite(flashIntensity) && flashIntensity > 0
+        ? clamp(flashIntensity, 0, 1)
+        : 0;
     const clip = this.getBossHudClipBounds(assumeBossBar);
     const echoStartA = Math.PI * 0.12;
     const echoEndA = Math.PI * 0.88;
@@ -15864,12 +15876,8 @@ export class AshtideScene extends Phaser.Scene {
         slot.accentHex === 0x5cc2e2 ||
         slot.accentHex === 0x38bdf8;
       const accentColor = isCyan
-        ? flashVisible
-          ? lerpColor(0x5cc2e2, 0xbae6fd, fi)
-          : 0x5cc2e2
-        : flashVisible
-          ? lerpColor(0xfbbf24, 0xfef08a, fi)
-          : 0xd99226;
+        ? lerpColorMonotonic(0x5cc2e2, 0xbae6fd, fi)
+        : lerpColorMonotonic(0xd99226, 0xfef08a, fi);
 
       const railOffsetX = slot.radius * 0.42;
       const leftRailX = slot.x - railOffsetX;
@@ -30527,16 +30535,23 @@ export class AshtideScene extends Phaser.Scene {
     flashVisible: boolean,
   ): void {
     const r = asher.radius;
-    const flashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+    const rawFlashIntensity = this.accessibility.flashIntensity;
+    const flashIntensity =
+      flashVisible && Number.isFinite(rawFlashIntensity) && rawFlashIntensity > 0
+        ? clamp(rawFlashIntensity, 0, 1)
+        : 0;
+    const reducedMotion = this.isReducedMotionActive();
     const pulse =
-      flashVisible && !this.isReducedMotionActive()
+      flashIntensity > 0 && !reducedMotion
         ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS + asher.id)
         : 0;
-    // WCAG >= 3.0:1 vs #25282f asphalt & strict 0% <= 50% <= 100% luminance
-    const haloColor = flashVisible ? 0x7dd3fc : 0x5ea3cc;
-    const haloAlpha = flashVisible
-      ? clamp(0.84 + 0.12 * flashIntensity * (0.45 + 0.55 * pulse), 0.84, 0.98)
-      : 0.82;
+    // WCAG >= 3.0:1 vs #25282f asphalt & smooth monotonic 0%..100% ramp
+    const haloColor = lerpColorMonotonic(0x5ea3cc, 0x7dd3fc, flashIntensity);
+    const haloAlpha = clamp(
+      0.82 + (0.02 + 0.12 * (0.45 + 0.55 * pulse)) * flashIntensity,
+      0.82,
+      0.98,
+    );
     const bossBarState = this.bossPresentation.getState().bar;
     const haloClip = this.getBossHudClipBounds(bossBarState.visible && bossBarState.alpha > 0.01);
     // [Commit #80A / R39-F3 #4 + R67-F5 parity] 0x0d1015@0.88 dark backing ring via drawBackedBossRingFast
@@ -30577,7 +30592,13 @@ export class AshtideScene extends Phaser.Scene {
   ): void {
     const r = computeBossVisualRadius(asher.radius);
     const reducedMotion = this.isReducedMotionActive();
-    const stride = reducedMotion ? 0 : Math.sin(this.visualTimeMs * 0.011 + asher.id * 1.7) * 1.8;
+    const stride =
+      reducedMotion ||
+      asher.vy === 0 ||
+      (asher.stunTicksLeft ?? 0) > 0 ||
+      (asher.chargeInterruptStaggerTicks ?? 0) > 0
+        ? 0
+        : Math.sin(this.visualTimeMs * 0.011 + asher.id * 1.7) * 1.8;
     const cx = renderX + stride * 0.38;
     const cy = renderY;
     const groundClip = this.asherOverlayClipScratch;
@@ -30603,8 +30624,12 @@ export class AshtideScene extends Phaser.Scene {
           : TOP_ENGAGE_Y;
       auraClip.maxY = DEFENSE_LINE_Y;
 
-      const auraFlashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
-      g.fillStyle(0x38bdf8, flashVisible ? 0.06 : 0.04);
+      const rawAuraFlash = this.accessibility.flashIntensity;
+      const auraFlashIntensity =
+        flashVisible && Number.isFinite(rawAuraFlash) && rawAuraFlash > 0
+          ? clamp(rawAuraFlash, 0, 1)
+          : 0;
+      g.fillStyle(0x38bdf8, 0.04 + 0.02 * auraFlashIntensity);
       fillPolyDisk(g, cx, cy, auraRadius, 24, auraClip);
       // [R49-X3] Dark 0x0d1015 backing ring lifts Flash-OFF 0x5cc2e2 @ 0.86 to >= 3.05:1 over 2x Warder ON & #bc8025 burn zone (zero strokePath, zero GC)
       drawPrecomputedRingFast(
@@ -30618,10 +30643,10 @@ export class AshtideScene extends Phaser.Scene {
         0.84,
         auraClip,
       );
-      // WCAG 1.4.11 >= 3.30:1 over #181c23..#333845 + self glow disc + 1x/2x Bulwark aura across all [B] Flash levels & strict 0%..100% monotonicity:
-      // Flash-OFF #5cc2e2 @ 0.86/0.90 < Flash-ON #7dd3fc @ 0.84..0.98 (ring, preserves audit-r10:562) & #a5f3fc @ 0.78..0.95 (ticks)
-      const auraRingColor = flashVisible ? 0x7dd3fc : 0x5cc2e2;
-      const auraRingAlpha = flashVisible ? 0.84 + 0.14 * auraFlashIntensity : 0.86;
+      // WCAG 1.4.11 >= 3.30:1 over #181c23..#333845 + self glow disc + 1x/2x Bulwark aura across all [B] Flash levels & smooth monotonic 0%..100% ramp:
+      // Flash-OFF #5cc2e2 @ 0.86/0.90 -> Flash-ON #7dd3fc @ 0.98 (ring, preserves audit-r10:562) & #a5f3fc @ 0.95 (ticks)
+      const auraRingColor = lerpColorMonotonic(0x5cc2e2, 0x7dd3fc, auraFlashIntensity);
+      const auraRingAlpha = 0.86 + 0.12 * auraFlashIntensity;
       drawPrecomputedRingFast(
         g,
         cx,
@@ -30633,8 +30658,8 @@ export class AshtideScene extends Phaser.Scene {
         auraRingAlpha,
         auraClip,
       );
-      const auraTickColor = flashVisible ? 0xa5f3fc : 0x5cc2e2;
-      const auraTickAlpha = flashVisible ? 0.78 + 0.17 * auraFlashIntensity : 0.9;
+      const auraTickColor = lerpColorMonotonic(0x5cc2e2, 0xa5f3fc, auraFlashIntensity);
+      const auraTickAlpha = 0.9 + 0.05 * auraFlashIntensity;
       const tick = 8;
       const tickBack = tick + 1.1;
       const tickBackW = 2.2 + BOSS_RING_BACKING_EXTRA_W;
@@ -30773,17 +30798,25 @@ export class AshtideScene extends Phaser.Scene {
     if (this.isShieldTetherVisuallyActive(asher)) {
       const maxLinks = this.resolveShieldTetherMaxLinks(asher);
       if (maxLinks > 0) {
-        const flashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+        const rawTetherFlash = this.accessibility.flashIntensity;
+        const flashIntensity =
+          flashVisible && Number.isFinite(rawTetherFlash) && rawTetherFlash > 0
+            ? clamp(rawTetherFlash, 0, 1)
+            : 0;
         const pulse =
-          flashVisible && !reducedMotion
+          flashIntensity > 0 && !reducedMotion
             ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
             : 0;
-        // Steady #5ea3cc @ 0.78 (CR 3.81:1) <= 50% #7dd3fc @ 0.84 (CR 6.7:1) <= 100% #7dd3fc @ 0.94 (CR 8.0:1)
-        const beamColor = flashVisible ? 0x7dd3fc : 0x5ea3cc;
-        const beamAlpha = flashVisible
-          ? clamp(0.8 + 0.14 * flashIntensity * (0.4 + 0.6 * pulse), 0.8, 0.96)
-          : 0.78;
-        const nodeShift = flashVisible && !reducedMotion ? (this.visualTimeMs * 0.0009) % 0.25 : 0;
+        // Steady #5ea3cc @ 0.78 -> smooth monotonic ramp -> 100% #7dd3fc @ 0.856..0.94 (nodes #5ea3cc -> #e0f2fe)
+        const beamColor = lerpColorMonotonic(0x5ea3cc, 0x7dd3fc, flashIntensity);
+        const beamAlpha = clamp(
+          0.78 + (0.02 + 0.14 * (0.4 + 0.6 * pulse)) * flashIntensity,
+          0.78,
+          0.96,
+        );
+        const nodeColor = lerpColorMonotonic(0x5ea3cc, 0xe0f2fe, flashIntensity);
+        const nodeShift =
+          flashIntensity > 0 && !reducedMotion ? (this.visualTimeMs * 0.0009) % 0.25 : 0;
         let drawnLinks = 0;
 
         for (let i = 0; i < escortCandidates.length; i += 1) {
@@ -30828,7 +30861,7 @@ export class AshtideScene extends Phaser.Scene {
             const t = clamp(0.2 + seg * 0.25 + nodeShift, 0.12, 0.88);
             const nx = startX + (ex - startX) * t;
             const ny = startY + (ey - startY) * t;
-            g.fillStyle(flashVisible ? 0xe0f2fe : beamColor, beamAlpha);
+            g.fillStyle(nodeColor, beamAlpha);
             fillQuadFast(
               g,
               nx,
@@ -32566,7 +32599,9 @@ export class AshtideScene extends Phaser.Scene {
 
     const stride =
       this.isReducedMotionActive() ||
-      (!isWarden && (asher.vy === 0 || (asher.stunTicksLeft ?? 0) > 0))
+      asher.vy === 0 ||
+      (asher.stunTicksLeft ?? 0) > 0 ||
+      (isWarden && (asher.chargeInterruptStaggerTicks ?? 0) > 0)
         ? 0
         : Math.sin(this.visualTimeMs * 0.011 + asher.id * 1.7) * 1.8;
     const cx = renderX + stride * 0.38;
@@ -35325,19 +35360,13 @@ export class AshtideScene extends Phaser.Scene {
             ? lerpColor(0x38a89d, 0x2dd4bf, qWarderFlash)
             : 0x38a89d
           : isWarden
-            ? !flashVisible
-              ? 0x5ea3cc
-              : 0x7dd3fc
+            ? lerpColorMonotonic(0x5ea3cc, 0x7dd3fc, asherFlashIntensity)
             : asherFlashIntensity > 0
               ? lerpColor(0x5ea3cc, 0x7dd3fc, asherFlashIntensity)
               : 0x5ea3cc;
         const shieldRimAlpha = isAshWarder
           ? 0.88 + 0.08 * qWarderFlash
-          : isWarden
-            ? !flashVisible
-              ? 0.92
-              : 0.96
-            : 0.92 + 0.04 * asherFlashIntensity;
+          : 0.92 + 0.04 * asherFlashIntensity;
         const shieldClip = overlayClip;
         if (isWarden) {
           drawPrecomputedArcFast(
@@ -35348,7 +35377,7 @@ export class AshtideScene extends Phaser.Scene {
             arcTable,
             5.2,
             0x38bdf8,
-            !flashVisible ? 0.22 : 0.3,
+            0.22 + 0.08 * asherFlashIntensity,
             shieldClip,
           );
           // [Commit #80A / R39-F3 #2] 0x0d1015@0.92 dark backing between soft outer blue mist and crisp rim for WCAG >= 3.0:1 over #bc8025/#FFFDF7
