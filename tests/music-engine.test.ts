@@ -3399,6 +3399,128 @@ describe('ProceduralMusicEngine', () => {
       assertAllVoiceEnvelopesValid(ctx);
       engine.dispose();
     });
+
+    it('[R4.2 Audit P1-1] reset() flushes fadingVoices and activeVoices immediately on backwards clock regression instead of trapping them for 50s', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      ctx.currentTime = 50.0;
+      stepSimulation(
+        engine,
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ phase: 'combat', tide: 5, combatIntensity: 0.8 }),
+        50.0,
+        0.2,
+      );
+      ctx.currentTime = 50.2;
+      engine.suspend(50.2);
+
+      const internal = engine as unknown as {
+        fadingVoices: Array<{ startedAtSec: number; expiresAtSec: number }>;
+      };
+      expect(internal.fadingVoices.length).toBeGreaterThan(0);
+
+      // Clock regresses from 50.2 -> 0.25, then reset(false) runs on a running context
+      ctx.currentTime = 0.25;
+      engine.reset(false);
+
+      expect(internal.fadingVoices.length).toBe(0);
+      expect(engine.getTelemetry().activeMusicVoices).toBe(0);
+      for (const osc of ctx.oscillators) {
+        expect(osc.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+
+      assertAllVoiceEnvelopesValid(ctx);
+      engine.dispose();
+    });
+
+    it('[R4.2 Audit P1-2] reset() keeps duck tracker synchronized with its 20ms musicDuckGain recovery ramp (no +6.5..14dB snap click or telemetry desync)', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      ctx.currentTime = 1.0;
+      engine.update(
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ phase: 'combat', tide: 5, combatIntensity: 0.8 }),
+        1.0,
+      );
+      engine.triggerDuck(0.3, 0.015, 0.22, 0.5, 1.0);
+
+      // At t = 1.10 (mid-hold, liveDuckGain = 0.3), reset(false) schedules 0.3 -> 1.0 over [1.10, 1.12]
+      ctx.currentTime = 1.1;
+      engine.reset(false);
+
+      // 5ms later (t = 1.105): hardware gain is 0.3 + 0.7 * (0.005 / 0.02) = 0.475
+      ctx.currentTime = 1.105;
+      expect(engine.getTelemetry().duckGain).toBeCloseTo(0.475, 2);
+
+      // Triggering a new duck at t = 1.105 MUST anchor setValueAtTime at ~0.475 (NOT hard-snap to 1.0!)
+      const duckGain = ctx.gains[0]!.gain;
+      const opsBefore = duckGain.ops.length;
+      engine.triggerDuck(0.62, 0.015, 0.08, 0.26, 1.105);
+      const newDuckOps = duckGain.ops.slice(opsBefore);
+      const anchorOp = newDuckOps.find((op) => op.op === 'setValueAtTime');
+      expect(anchorOp).toBeDefined();
+      expect(anchorOp!.value).toBeCloseTo(0.475, 2);
+
+      // After full 20ms recovery window (no second duck), telemetry settles cleanly at 1.0
+      ctx.currentTime = 1.6;
+      expect(engine.getTelemetry().duckGain).toBeCloseTo(1.0, 3);
+
+      assertAllVoiceEnvelopesValid(ctx);
+      engine.dispose();
+    });
+
+    it('[R4.2 Audit P2-1] reset(true) during an active suspend() bus fade preserves live bus ramp tracking without emitting duplicate bus ops', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      ctx.currentTime = 10.0;
+      engine.update(
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ phase: 'combat', tide: 5, combatIntensity: 0.8 }),
+        10.0,
+      );
+      const musicBus = ctx.gains[1]!.gain;
+
+      // Suspend starts a 25ms ramp from live gain (~0.32..0.5) -> 0 over [10.000, 10.025]
+      engine.suspend(10.0);
+      const opsAfterSuspend = musicBus.ops.length;
+
+      // 5ms into suspend fade-out, reset(true) runs (e.g. restart while muted/paused)
+      ctx.currentTime = 10.005;
+      engine.reset(true);
+      // Must NOT emit a duplicate bus ramp while suspend fade-to-0 is already in progress
+      expect(musicBus.ops.length).toBe(opsAfterSuspend);
+
+      // 5ms later (t = 10.010), user unmutes/resumes while hardware bus gain is still > 0.1
+      ctx.currentTime = 10.01;
+      const opsBeforeResume = musicBus.ops.length;
+      engine.update(
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ phase: 'combat', tide: 1, combatIntensity: 0.6 }),
+        10.01,
+      );
+      const resumeOps = musicBus.ops.slice(opsBeforeResume);
+      const anchorOp = resumeOps.find((op) => op.op === 'setValueAtTime');
+      expect(anchorOp, 'resume after mid-fade reset(true) must anchor at live bus gain (> 0.1), not 0').toBeDefined();
+      expect(anchorOp!.value).toBeGreaterThan(0.1);
+
+      assertAllVoiceEnvelopesValid(ctx);
+      engine.dispose();
+    });
   });
 
   describe('static hygiene invariants on src/audio/musicEngine.ts', () => {

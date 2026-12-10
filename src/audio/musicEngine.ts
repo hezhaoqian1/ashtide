@@ -686,13 +686,35 @@ export class ProceduralMusicEngine {
       this.ctx.currentTime >= 0
         ? Math.min(this.ctx.currentTime, MAX_SAFE_INPUT_TIME_SEC)
         : 0;
-    const liveBusGain = this.sampleBusGain(resetNow);
-    const liveDuckGain = this.sampleDuckGain(resetNow);
+    const timelineHighWater = Math.max(
+      this.lastUpdateNowSec,
+      this.highWaterNowSec,
+      this.lastCtxTime,
+      this.highWaterCtxTime,
+    );
+    const clockRegressed = resetNow < timelineHighWater - BACKWARDS_CLOCK_THRESHOLD_SEC;
+    const liveBusGain = clockRegressed ? 0 : this.sampleBusGain(resetNow);
+    const liveDuckGain = clockRegressed ? 1.0 : this.sampleDuckGain(resetNow);
     const canFadeLiveGraph =
-      this.isGraphInitialized() && this.ctx !== null && this.ctx.state === 'running';
+      !clockRegressed &&
+      this.isGraphInitialized() &&
+      this.ctx !== null &&
+      this.ctx.state === 'running';
 
     if (canFadeLiveGraph) {
       this.stopAllVoicesWithFade(resetNow);
+      const fading = this.fadingVoices;
+      for (let i = fading.length - 1; i >= 0; i -= 1) {
+        const voice = fading[i];
+        if (
+          voice !== undefined &&
+          (voice.expiresAtSec <= resetNow || voice.startedAtSec > resetNow)
+        ) {
+          voice.source.onended = null;
+          safeStop(voice.source);
+          this.finalizeFadingVoice(voice);
+        }
+      }
     } else {
       this.stopAllVoicesImmediate();
     }
@@ -715,26 +737,54 @@ export class ProceduralMusicEngine {
     this.lastCtxTime = resetNow;
     this.highWaterCtxTime = resetNow;
 
-    this.resetDuckTracker(resetNow);
+    const shouldRampDuckToUnity = canFadeLiveGraph && liveDuckGain < 0.999;
+    if (shouldRampDuckToUnity) {
+      this.duckStartTime = resetNow;
+      this.duckStartGain = liveDuckGain;
+      this.duckAttackEndTime = resetNow;
+      this.duckTargetGain = liveDuckGain;
+      this.duckHoldEndTime = resetNow;
+      this.duckReleaseEndTime = resetNow + 0.02;
+    } else {
+      this.resetDuckTracker(resetNow);
+    }
+
+    const graphActive =
+      this.isGraphInitialized() && this.ctx !== null && this.ctx.state !== 'closed';
+    const preserveActiveSuspendFade =
+      graphActive &&
+      !clockRegressed &&
+      nextSuspended &&
+      !hadNonZeroBusTarget &&
+      this.busRampEndTime > resetNow &&
+      liveBusGain > 0.002;
 
     const shouldRampBusToZero =
-      this.isGraphInitialized() &&
-      this.ctx !== null &&
-      this.ctx.state !== 'closed' &&
-      (!nextSuspended || hadNonZeroBusTarget);
+      graphActive && (!nextSuspended || hadNonZeroBusTarget || clockRegressed);
 
-    this.resetRampTrackers(
-      resetNow,
-      shouldRampBusToZero ? liveBusGain : 0,
-      this.filterLastTargetHz,
-      this.qLastTargetVal,
-    );
+    if (preserveActiveSuspendFade) {
+      this.filterRampStartTime = resetNow;
+      this.filterRampStartHz = this.filterLastTargetHz;
+      this.filterRampEndTime = resetNow;
+      this.filterRampEndHz = this.filterLastTargetHz;
+      this.qRampStartTime = resetNow;
+      this.qRampStartVal = this.qLastTargetVal;
+      this.qRampEndTime = resetNow;
+      this.qRampEndVal = this.qLastTargetVal;
+    } else {
+      this.resetRampTrackers(
+        resetNow,
+        shouldRampBusToZero ? liveBusGain : 0,
+        this.filterLastTargetHz,
+        this.qLastTargetVal,
+      );
+    }
 
-    if (this.isGraphInitialized() && this.ctx !== null && this.ctx.state !== 'closed') {
+    if (graphActive) {
       try {
         if (this.musicDuckGain !== null) {
           this.musicDuckGain.gain.cancelScheduledValues(resetNow);
-          if (canFadeLiveGraph && liveDuckGain < 0.999) {
+          if (shouldRampDuckToUnity) {
             this.musicDuckGain.gain.setValueAtTime(liveDuckGain, resetNow);
             this.musicDuckGain.gain.linearRampToValueAtTime(1.0, resetNow + 0.02);
           } else {
@@ -743,7 +793,7 @@ export class ProceduralMusicEngine {
           }
         }
       } catch {
-        // Ignore closed or invalid context state.
+        this.resetDuckTracker(resetNow);
       }
       if (shouldRampBusToZero) {
         this.rampBusGain(0, 0.02, resetNow, true);
