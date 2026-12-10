@@ -1,6 +1,7 @@
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type HtmlTagDescriptor, type Plugin, type UserConfig } from 'vite';
+import { minifyInlineClassicScriptsInHtml } from './tools/release/html-minify.ts';
 import {
   readEnvCaseAware,
   resolveBuildIdentity,
@@ -174,6 +175,19 @@ export function createBuildMetaPlugin(identity: BuildIdentity): Plugin {
   };
 }
 
+export function createHtmlInlineScriptMinifyPlugin(): Plugin {
+  return {
+    name: 'ashtide-html-inline-minify',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'pre',
+      handler(html: string): string {
+        return minifyInlineClassicScriptsInHtml(html);
+      },
+    },
+  };
+}
+
 function normalizePosixModulePath(rawPath: string): string {
   return rawPath.replace(/\\/g, '/').split('?', 1)[0] ?? '';
 }
@@ -246,8 +260,12 @@ export function createAshtideViteConfig(
       : {};
   const plugins: Plugin[] =
     phaserMode === 'slim'
-      ? [createBuildMetaPlugin(identity), createPhaserSlimInternalsPlugin(projectRoot)]
-      : [createBuildMetaPlugin(identity)];
+      ? [
+          createBuildMetaPlugin(identity),
+          createHtmlInlineScriptMinifyPlugin(),
+          createPhaserSlimInternalsPlugin(projectRoot),
+        ]
+      : [createBuildMetaPlugin(identity), createHtmlInlineScriptMinifyPlugin()];
 
   return {
     base,

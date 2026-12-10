@@ -16,6 +16,7 @@ import { join, parse, resolve } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
 import { createServer, type HtmlTagDescriptor, type Plugin } from 'vite';
 import { describe, expect, it } from 'vitest';
+import { minifyInlineClassicScriptsInHtml } from '../tools/release/html-minify.ts';
 import {
   auditBuiltHtml,
   buildGzipCacheFromInventory,
@@ -47,6 +48,7 @@ import {
   createAshtideViteConfig,
   createBuildMetaTags,
   createBuildRuntimeScriptTag,
+  createHtmlInlineScriptMinifyPlugin,
   createPhaserSlimInternalsPlugin,
   DEFAULT_BASE_PATH,
   DEFAULT_PHASER_MODE,
@@ -383,7 +385,11 @@ describe('vite.config.ts build hardening & determinism', () => {
     const slimPluginNames = (slimCfg.plugins ?? []).map((p) =>
       p && typeof p === 'object' && !Array.isArray(p) && 'name' in p ? p.name : undefined,
     );
-    expect(slimPluginNames).toEqual(['ashtide-build-meta', 'ashtide-phaser-slim-internals']);
+    expect(slimPluginNames).toEqual([
+      'ashtide-build-meta',
+      'ashtide-html-inline-minify',
+      'ashtide-phaser-slim-internals',
+    ]);
     // [Audit R47 P0] optimizeDeps MUST mirror slim defines and internals plugin so `npm run dev` stays in parity with `vite build`
     expect(slimCfg.optimizeDeps?.rolldownOptions?.transform?.define).toEqual(PHASER_SLIM_DEFINES);
     const optPlugins = slimCfg.optimizeDeps?.rolldownOptions?.plugins;
@@ -414,7 +420,17 @@ describe('vite.config.ts build hardening & determinism', () => {
     const fullPluginNames = (fullCfg.plugins ?? []).map((p) =>
       p && typeof p === 'object' && !Array.isArray(p) && 'name' in p ? p.name : undefined,
     );
-    expect(fullPluginNames).toEqual(['ashtide-build-meta']);
+    expect(fullPluginNames).toEqual(['ashtide-build-meta', 'ashtide-html-inline-minify']);
+    const minifyPlugin = createHtmlInlineScriptMinifyPlugin();
+    expect(minifyPlugin.name).toBe('ashtide-html-inline-minify');
+    expect(minifyPlugin.apply).toBe('build');
+    expect(
+      typeof minifyPlugin.transformIndexHtml === 'object' &&
+        minifyPlugin.transformIndexHtml !== null &&
+        'order' in minifyPlugin.transformIndexHtml
+        ? minifyPlugin.transformIndexHtml.order
+        : undefined,
+    ).toBe('pre');
     expect(fullCfg.build?.rolldownOptions?.output).toBeDefined();
 
     if (process.platform === 'win32') {
@@ -980,13 +996,173 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(preFx.gameObject).toBeNull();
   });
 
-  it('executes index.html inline #boot-loader script across file://, error/watchdog, background-tab, and reduced-motion lifecycles', () => {
-    const indexHtml = readFileSync(join(CONFIG_ROOT, 'index.html'), 'utf8');
-    const scriptMatches = [...indexHtml.matchAll(/<script(?:\s+[^>]*)?>([\s\S]*?)<\/script>/gi)].filter(
-      (m) => m[1] !== undefined && m[1].trim().length > 0,
-    );
-    expect(scriptMatches.length).toBeGreaterThanOrEqual(1);
-    const bootScript = scriptMatches[0]![1]!;
+  it('minifies classic inline <script> blocks in built HTML safely without corrupting comments, non-JS scripts, or HTML5 script closers', () => {
+    const sampleHtml = [
+      '<!doctype html><html><head>',
+      '<!-- <script>const commentedOut = 1 + 2;</script> -->',
+      '<!--><script type="application/json">{"keep":   "whitespace"}</script>',
+      '<script type="importmap">{"imports": {"a": "./a.js"}}</script>',
+      '<script type="module">const keepModuleWhitespace = 123;</script>',
+      '<script src="./assets/index.js">const unusedFallback = 1;</script>',
+      '<style>/* <script>const insideStyle = 1;</script> */ body{margin:0}</style>',
+      '<title><script>const insideTitle = 1;</script></title>',
+      '</head><body>',
+      '<textarea><script>const insideTextarea = 1;</script></textarea>',
+      '<script>',
+      '  (function () {',
+      '    var firstValue = 10;',
+      '    var secondValue = 20;',
+      '    window.__BOOT_SUM__ = firstValue + secondValue;',
+      '  })();',
+      '</script>',
+      '<script type="text/javascript; charset=utf-8">',
+      '  var greetingMessage = "hello";',
+      '  window.__BOOT_MSG__ = greetingMessage;',
+      '</script>',
+      '</body></html>',
+    ].join('\n');
+
+    const minified = minifyInlineClassicScriptsInHtml(sampleHtml);
+    expect(minified.length).toBeLessThan(sampleHtml.length);
+    // Non-JS, external, module, commented, and raw-text blocks MUST remain untouched
+    expect(minified).toContain('<!-- <script>const commentedOut = 1 + 2;</script> -->');
+    expect(minified).toContain('<script type="application/json">{"keep":   "whitespace"}</script>');
+    expect(minified).toContain('<script type="importmap">{"imports": {"a": "./a.js"}}</script>');
+    expect(minified).toContain('<script type="module">const keepModuleWhitespace = 123;</script>');
+    expect(minified).toContain('<script src="./assets/index.js">const unusedFallback = 1;</script>');
+    expect(minified).toContain('/* <script>const insideStyle = 1;</script> */');
+    expect(minified).toContain('<title><script>const insideTitle = 1;</script></title>');
+    expect(minified).toContain('<textarea><script>const insideTextarea = 1;</script></textarea>');
+
+    // Minified classic scripts (outside comments/raw-text elements) must still execute identically
+    const ctx: Record<string, unknown> = {};
+    ctx.window = ctx;
+    const afterTextarea = minified.slice(minified.indexOf('</textarea>') + '</textarea>'.length);
+    const execMatches = [...afterTextarea.matchAll(/<script(?:\s+type="text\/javascript[^"]*")?>([\s\S]*?)<\/script>/g)];
+    expect(execMatches).toHaveLength(2);
+    for (const m of execMatches) {
+      runInContext(m[1]!, createContext(ctx));
+    }
+    expect(ctx.__BOOT_SUM__).toBe(30);
+    expect(ctx.__BOOT_MSG__).toBe('hello');
+
+    // [Audit R55 P1 #1] HTML5 script data escaped / double-escaped states (<!-- <script> ... </script> -->)
+    const doubleEscapedCommentHtml = [
+      '<script>',
+      '  // <!-- <script>',
+      '  var firstValue = 10;',
+      '  // </script> -->',
+      '  var secondValue = 20;',
+      '  window.__DOUBLE_ESC__ = firstValue + secondValue;',
+      '</script>',
+    ].join('\n');
+    const minDoubleEsc = minifyInlineClassicScriptsInHtml(doubleEscapedCommentHtml);
+    const doubleEscMatch = /^<script>([\s\S]*)<\/script>$/.exec(minDoubleEsc);
+    expect(doubleEscMatch).not.toBeNull();
+    const doubleEscCtx: Record<string, unknown> = {};
+    doubleEscCtx.window = doubleEscCtx;
+    runInContext(doubleEscMatch![1]!, createContext(doubleEscCtx));
+    expect(doubleEscCtx.__DOUBLE_ESC__).toBe(30);
+
+    const doubleEscapedStringHtml =
+      '<script>\n  var tpl = "<!-- <script>alert(1)</script> -->";\n  window.__TPL__ = tpl;\n</script>';
+    expect(() => minifyInlineClassicScriptsInHtml(doubleEscapedStringHtml)).not.toThrow();
+    expect(minifyInlineClassicScriptsInHtml(doubleEscapedStringHtml)).toBe(doubleEscapedStringHtml);
+
+    // [Audit R55 P1 #2] Non-alpha tag open (<1 ...) and punctuated tag names (<script.foo>, <style.foo>)
+    const numericLtHtml = [
+      '<p>Ratio <1 and note="x</p>',
+      '<script>',
+      '  var greetingValue = "hello";',
+      '  window.__NUM_LT__ = greetingValue;',
+      '</script>',
+    ].join('\n');
+    const minNumLt = minifyInlineClassicScriptsInHtml(numericLtHtml);
+    expect(minNumLt.length).toBeLessThan(numericLtHtml.length);
+    const numLtMatch = /<script>([\s\S]*)<\/script>/.exec(minNumLt);
+    expect(numLtMatch).not.toBeNull();
+    const numLtCtx: Record<string, unknown> = {};
+    numLtCtx.window = numLtCtx;
+    runInContext(numLtMatch![1]!, createContext(numLtCtx));
+    expect(numLtCtx.__NUM_LT__).toBe('hello');
+
+    const dotTagHtml =
+      '<script.foo>not { js</script.foo><style.foo>x</style.foo><script>\n  var okVal = 7;\n  window.__DOT_TAG__ = okVal;\n</script>';
+    const minDotTag = minifyInlineClassicScriptsInHtml(dotTagHtml);
+    expect(minDotTag).toContain('<script.foo>not { js</script.foo><style.foo>x</style.foo>');
+    expect(minDotTag.length).toBeLessThan(dotTagHtml.length);
+
+    // [Audit R55 P2 #3] Additional HTML5 RAWTEXT elements (iframe/noembed/noframes/xmp/noscript)
+    // and SVG/MathML foreign-content self-closing <title/>/<script/> vs HTML non-void <script/>
+    const rawtextAndSvgHtml = [
+      '<iframe><script>Fallback { not js</script></iframe>',
+      '<noscript><script>Fallback { not js</script></noscript>',
+      '<noembed><script>Fallback { not js</script></noembed>',
+      '<noframes><script>Fallback { not js</script></noframes>',
+      '<xmp><script>Fallback { not js</script></xmp>',
+      '<svg viewBox="0 0 16 16"><title/><script href="a.js"/><![CDATA[<script>not { js</script>]]><path d="M0 0h16v16H0z"/></svg>',
+      '<script/>',
+      '  var afterSvg = 42;',
+      '  window.__AFTER_SVG__ = afterSvg;',
+      '</script>',
+    ].join('\n');
+    const minRawSvg = minifyInlineClassicScriptsInHtml(rawtextAndSvgHtml);
+    expect(minRawSvg).toContain('<iframe><script>Fallback { not js</script></iframe>');
+    expect(minRawSvg).toContain('<svg viewBox="0 0 16 16"><title/><script href="a.js"/><![CDATA[<script>not { js</script>]]><path d="M0 0h16v16H0z"/></svg>');
+    expect(minRawSvg.length).toBeLessThan(rawtextAndSvgHtml.length);
+    const afterSvgMatch = /<script\/>([\s\S]*)<\/script>$/.exec(minRawSvg);
+    expect(afterSvgMatch).not.toBeNull();
+    const afterSvgCtx: Record<string, unknown> = {};
+    afterSvgCtx.window = afterSvgCtx;
+    runInContext(afterSvgMatch![1]!, createContext(afterSvgCtx));
+    expect(afterSvgCtx.__AFTER_SVG__).toBe(42);
+
+    // [Audit R55 P2 #4] Parameter-only non-empty type=";..." is non-JS and MUST be left untouched
+    const paramOnlyTypeHtml = '<script type=";custom">{"keep":   1}</script>';
+    expect(minifyInlineClassicScriptsInHtml(paramOnlyTypeHtml)).toBe(paramOnlyTypeHtml);
+
+    // [Audit R55 P2 #5] Separate HTML5 closing-tag and comment-open safety tests
+    const unsafeCloseFoldHtml =
+      '<script>\n  var closer = "</" + "script>";\n  window.__X1__ = closer;\n</script>';
+    const safeCloseOut = minifyInlineClassicScriptsInHtml(unsafeCloseFoldHtml);
+    expect(safeCloseOut.match(/<\/script>/gi)).toHaveLength(1);
+    const safeCloseBody = /^<script>([\s\S]*)<\/script>$/.exec(safeCloseOut)?.[1];
+    expect(safeCloseBody).toBeDefined();
+    expect(/<\/script/i.test(safeCloseBody!)).toBe(false);
+    const closeCtx: Record<string, unknown> = {};
+    closeCtx.window = closeCtx;
+    runInContext(safeCloseBody!, createContext(closeCtx));
+    expect(closeCtx.__X1__).toBe('</script>');
+
+    const unsafeCommentFoldHtml =
+      '<script>\n  var comment = "<!" + "--";\n  window.__X2__ = comment;\n</script>';
+    expect(minifyInlineClassicScriptsInHtml(unsafeCommentFoldHtml)).toBe(unsafeCommentFoldHtml);
+
+    // Invalid JS syntax in classic inline script must fail fast at build time
+    expect(() =>
+      minifyInlineClassicScriptsInHtml('<script>function broken( { return 1; }</script>'),
+    ).toThrow(/Failed to minify inline <script>/);
+
+    // Deterministic output on real source index.html
+    const srcIndex = readFileSync(join(CONFIG_ROOT, 'index.html'), 'utf8');
+    const min1 = minifyInlineClassicScriptsInHtml(srcIndex);
+    const min2 = minifyInlineClassicScriptsInHtml(srcIndex);
+    expect(min1).toBe(min2);
+    expect(srcIndex.length - min1.length).toBeGreaterThan(4_000);
+  });
+
+  it('executes index.html inline #boot-loader script (both source and minified) across file://, error/watchdog, background-tab, and reduced-motion lifecycles', () => {
+    const rawIndexHtml = readFileSync(join(CONFIG_ROOT, 'index.html'), 'utf8');
+    const variants: ReadonlyArray<readonly [string, string]> = [
+      ['source', rawIndexHtml],
+      ['minified', minifyInlineClassicScriptsInHtml(rawIndexHtml)],
+    ];
+    for (const [variantLabel, indexHtml] of variants) {
+      const scriptMatches = [...indexHtml.matchAll(/<script(?:\s+[^>]*)?>([\s\S]*?)<\/script>/gi)].filter(
+        (m) => m[1] !== undefined && m[1].trim().length > 0,
+      );
+      expect(scriptMatches.length, `variant=${variantLabel}`).toBeGreaterThanOrEqual(1);
+      const bootScript = scriptMatches[0]![1]!;
 
     interface MockHarnessOptions {
       readonly protocol?: string;
@@ -1350,6 +1526,7 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(bgDeferredTimeout.getObserverDisconnects()).toBe(1);
     expect(bgDeferredTimeout.activeWindowListenerCount()).toBe(0);
     expect(bgDeferredTimeout.activeDocListenerCount()).toBe(0);
+    }
   });
 });
 
@@ -2497,13 +2674,37 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtFullPhaserCode).toContain('SHADER_NAME GLOW_FS');
       expect(builtFullPhaserCode).toContain('uMainSampler2');
 
-      // Verify actual built HTML contains deterministic meta tags & only relative asset URLs
+      // Verify actual built HTML contains deterministic meta tags, minified inline boot script, & only relative asset URLs
       const builtHtml = readFileSync(join(outDir, 'index.html'), 'utf8');
+      expect(new TextEncoder().encode(builtHtml).byteLength).toBeLessThan(9_000);
       expect(builtHtml).toContain(`name="ashtide-version" content="${report.identity.versionTag}"`);
       expect(builtHtml).toContain(`name="ashtide-commit" content="${report.identity.git.shortSha}"`);
       expect(builtHtml).toContain('name="ashtide-build-epoch" content="2023-11-14T22:13:20.000Z"');
+      // [Audit R55 P2 #5] Verify pre-order inline minifier does NOT rewrite createBuildRuntimeScriptTag's safe JSON payload
+      expect(builtHtml).toContain(`"dirty":${String(report.identity.git.dirty)}`);
       expect(builtHtml).toMatch(/src="\.\/assets\/[^"]+\.js"/);
       expect(builtHtml).not.toMatch(/(?:src|href)=["']\/(?:assets|src)\//);
+      // Verify the minified #boot-loader script in built index.html executes file:// detection cleanly in VM
+      const builtInlineScripts = [
+        ...builtHtml.matchAll(/<script>([\s\S]*?)<\/script>/gi),
+      ].map((m) => m[1] ?? '');
+      const builtBootScript = builtInlineScripts.find((s) => s.includes('boot-loader'));
+      expect(builtBootScript).toBeDefined();
+      expect(builtBootScript!.length).toBeLessThan(3_500);
+      const addedClasses: string[] = [];
+      const statusNode = { textContent: '' };
+      const fakeDoc = {
+        getElementById: (id: string) => {
+          if (id === 'boot-loader') return { classList: { add: (c: string) => addedClasses.push(c) } };
+          if (id === 'app') return {};
+          if (id === 'boot-status') return statusNode;
+          return null;
+        },
+      };
+      const vmWin = { location: { protocol: 'file:' }, document: fakeDoc };
+      runInContext(builtBootScript!, createContext({ window: vmWin, document: fakeDoc }));
+      expect(addedClasses).toContain('is-file-protocol');
+      expect(statusNode.textContent).toContain('HTTP');
     });
   }, 60_000);
 
