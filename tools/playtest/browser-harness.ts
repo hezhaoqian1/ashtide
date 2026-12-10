@@ -1190,7 +1190,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
   }
 
-  function recordPostFrameMetrics(t, isWarmupFrame) {
+  function recordPostFrameMetrics(t, isWarmupFrame, wasInEndPhase) {
+    const prevOverheated = Boolean(
+      lastTelemetry && lastTelemetry.turret && lastTelemetry.turret.overheated,
+    );
     lastTelemetry = t;
     lastPhase = t.phase;
     lastTide = t.tide;
@@ -1297,11 +1300,20 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       Array.isArray(t.ashers) ? t.ashers.length : 0,
     );
 
+    // [R57-5 / R60-3] Count measured overheat episodes once across warmup->combat transitions
+    // without letting warmup defeat/victory settlement linger frames crossing warmupFrames inflate
+    // overheatCount/overheatsInTide, while still catching a fresh false->true overheat on a lethal
+    // post-warmup combat->defeat/victory transition frame.
+    const isEndPhaseFrame = t.phase === 'victory' || t.phase === 'defeat';
     let countedMeasuredOverheatThisFrame = false;
     if (t.turret) {
       if (!t.turret.overheated) {
         measuredOverheatEpisodeCounted = false;
-      } else if (!isWarmupFrame && !measuredOverheatEpisodeCounted) {
+      } else if (
+        !isWarmupFrame &&
+        !measuredOverheatEpisodeCounted &&
+        (!isEndPhaseFrame || (!wasInEndPhase && !prevOverheated))
+      ) {
         overheatCount += 1;
         measuredOverheatEpisodeCounted = true;
         countedMeasuredOverheatThisFrame = true;
@@ -1949,7 +1961,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       prevCombatEndWallMs = null;
     }
 
-    recordPostFrameMetrics(telemetryAfter, isWarmupFrame);
+    recordPostFrameMetrics(telemetryAfter, isWarmupFrame, wasInEndPhase);
 
     // [R29-D3-1/R29-R2-P1-1] Pause once right on end-phase entry (before settlement roll & final PNG)
     // so host collects pre-settlement post-GC retained heap cleanly without polluting wallDurationMs.

@@ -9298,6 +9298,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             damage: childDamage,
             baseDamage: proj.baseDamage,
             isCrit: proj.isCrit,
+            ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
+              ? { gearshiftBonusCrit: proj.gearshiftBonusCrit }
+              : {}),
             ...(proj.inRedline ? { inRedline: true } : {}),
             ...(proj.inLaw3Hot ? { inLaw3Hot: true } : {}),
             pierceLeft: 0,
@@ -9569,6 +9572,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     damage: childDamage,
                     baseDamage: proj.baseDamage,
                     isCrit: proj.isCrit,
+                    ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
+                      ? { gearshiftBonusCrit: proj.gearshiftBonusCrit }
+                      : {}),
                     ...(proj.inRedline ? { inRedline: true } : {}),
                     ...(proj.inLaw3Hot ? { inLaw3Hot: true } : {}),
                     pierceLeft: 0,
@@ -10041,6 +10047,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     damage: childDamage,
                     baseDamage: proj.baseDamage,
                     isCrit: proj.isCrit,
+                    ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
+                      ? { gearshiftBonusCrit: proj.gearshiftBonusCrit }
+                      : {}),
                     ...(proj.inRedline ? { inRedline: true } : {}),
                     ...(proj.inLaw3Hot ? { inLaw3Hot: true } : {}),
                     pierceLeft: 0,
@@ -10404,6 +10413,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 damage: childDamage,
                 baseDamage: childBase,
                 isCrit: proj.isCrit,
+                ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
+                  ? { gearshiftBonusCrit: proj.gearshiftBonusCrit }
+                  : {}),
                 ...(proj.inRedline ? { inRedline: true } : {}),
                 ...(proj.inLaw3Hot ? { inLaw3Hot: true } : {}),
                 pierceLeft: 0,

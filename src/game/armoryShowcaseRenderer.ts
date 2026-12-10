@@ -3,6 +3,7 @@ import {
   TURRET_VISUALS_ASPHALT_HEX, drawBurnZone, drawDeliveryProjectile, drawTurretBarrelProfile,
   type GraphicsLike, type TurretClipBounds,
 } from '../render/turretVisuals.ts';
+import type { SettlementRecapHeadlineTone } from './settlementFlow.ts';
 import {
   SHOWCASE_CLOSE_BTN, SHOWCASE_LANE_RECT, SHOWCASE_LAUNCH_BTN, SHOWCASE_MODAL_RECT,
   SHOWCASE_TURRET_X, SHOWCASE_TURRET_Y, type TurretShowcaseRenderState,
@@ -38,6 +39,8 @@ export const SETTLEMENT_BREAKDOWN_Y = 374;
 export const SETTLEMENT_NEW_BEST_BADGE: Rect = Object.freeze({ x: 374, y: 312, w: 96, h: 24 });
 /** Milestone progress bar clearing overlayStats bottom (522) by 7px and CTA top (556) by 5px. */
 export const SETTLEMENT_MILESTONE_BAR: Rect = Object.freeze({ x: 100, y: 529, w: 340, h: 22 });
+/** Compact "战局复盘" (Run Recap) panel 8px below Settlement card bottom (718) and 118px above BOTTOM_BAR_TOP_Y (910). */
+export const SETTLEMENT_RECAP_PANEL: Rect = Object.freeze({ x: 46, y: 726, w: 448, h: 66 });
 /** Right-aligned `试射当前炮` Armory trigger clearing divider (138), section title (32..280), and turret grid (190). */
 export const ARMORY_PREVIEW_BTN: Rect = Object.freeze({ x: 396, y: 142, w: 112, h: 34 });
 /** Tactile celebratory Armory unlock pulse duration in milliseconds. */
@@ -75,6 +78,7 @@ export const ARMORY_SHOWCASE_COLORS = Object.freeze({
   rosterPipActiveGold: 0xfbbf24, rosterPipActiveUnlocked: 0x7dd3fc, rosterPipActiveLocked: 0xe2e8f0,
   rosterPipEquipped: 0x4ade80, rosterPipUnlocked: 0x38bdf8, rosterPipAffordable: 0xf59e0b, rosterPipLocked: 0x64748b,
   rosterSwipeChevron: 0x94a3b8, switchPulseCyan: 0x38bdf8,
+  recapPanelBg: 0x141822, recapBorderBoss: 0xf59e0b, recapBorderDefeat: 0xf87171, recapBorderLoadout: 0x64748b,
 });
 
 const TWO_PI = Math.PI * 2;
@@ -279,6 +283,29 @@ export function drawSettlementMilestoneExtras(g: GraphicsLike, input: Settlement
   } else {
     drawRectBorderFast(g, bar.x, bar.y, bar.w, bar.h, 1.5, c.milestoneBorderBuilding, 0.92 * masterAlpha);
   }
+}
+
+/** Renders the static Settlement "战局复盘" panel beneath the main Settlement card (pure fillRect + 3px left accent rail, WCAG >= 3.0:1, 0Hz). */
+export function drawSettlementRecapPanel(
+  g: GraphicsLike,
+  tone: SettlementRecapHeadlineTone,
+  fadeAlpha = 1,
+): void {
+  const masterAlpha = clamp01(finiteOr(fadeAlpha, 1));
+  if (masterAlpha <= 0.001) return;
+  const c = ARMORY_SHOWCASE_COLORS;
+  const accent =
+    tone === 'boss_close'
+      ? c.recapBorderBoss
+      : tone === 'defeat_cause'
+        ? c.recapBorderDefeat
+        : c.recapBorderLoadout;
+  const p = SETTLEMENT_RECAP_PANEL;
+  g.fillStyle(c.recapPanelBg, 0.95 * masterAlpha);
+  g.fillRect(p.x, p.y, p.w, p.h);
+  drawRectBorderFast(g, p.x, p.y, p.w, p.h, 1.5, accent, 0.95 * masterAlpha);
+  g.fillStyle(accent, masterAlpha);
+  g.fillRect(p.x, p.y, 3, p.h);
 }
 
 /** Renders the right-aligned `试射当前炮` Armory preview button with WCAG >= 3.0:1 trim. */
