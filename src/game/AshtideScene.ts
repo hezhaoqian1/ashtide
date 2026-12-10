@@ -770,6 +770,9 @@ const ARMORY_SAVE_FAIL_SUFFIX = ' · ⚠ 未能写入存档';
 const ARMORY_NOTICE_SINGLE_LINE_MAX_PX = 450;
 const ARMORY_NOTICE_DEFICIT_MAX_WIDTH_PX = 448;
 const ARMORY_PANEL = { x: 18, y: 78, w: 504, h: 804 } as const;
+const ARMORY_TURRETS_HEADER_SPOTLIGHT: Rect = Object.freeze({ x: 26, y: 149, w: 356, h: 20 });
+const ARMORY_CARDS_HEADER_SPOTLIGHT: Rect = Object.freeze({ x: 26, y: 414, w: 484, h: 20 });
+const ARMORY_BONUSES_HEADER_SPOTLIGHT: Rect = Object.freeze({ x: 26, y: 574, w: 484, h: 20 });
 const ARMORY_TURRET_GRID = { x: 30, y: 190, colW: 234, colGap: 12, rowH: 68, rowGap: 8 } as const;
 const ARMORY_CARD_GRID = { x: 30, y: 440, colW: 234, colGap: 12, rowH: 60, rowGap: 8 } as const;
 const ARMORY_BONUS_GRID = { x: 30, y: 600, colW: 234, colGap: 12, rowH: 68, rowGap: 8 } as const;
@@ -2080,6 +2083,14 @@ function drawRectTrimFast(
     g.fillRect(rx, ry + t, t, innerH);
     g.fillRect(rx + rw - t, ry + t, t, innerH);
   }
+}
+
+function drawArmorySectionSpotlight(g: Phaser.GameObjects.Graphics, rect: Rect): void {
+  g.fillStyle(0x261d0f, 0.96);
+  g.fillRect(rect.x, rect.y, rect.w, rect.h);
+  drawRectTrimFast(g, rect.x, rect.y, rect.w, rect.h, 1, 0x92600e, 0.9);
+  g.fillStyle(0xfbbf24, 1);
+  g.fillRect(rect.x, rect.y, 3, rect.h);
 }
 
 function drawAshencrownSpire(
@@ -45696,6 +45707,9 @@ export class AshtideScene extends Phaser.Scene {
 
     const armoryFlashIntensity = this.getEffectiveArmoryFlashIntensity();
     const armoryFlashEnabled = armoryFlashIntensity > 0;
+    if (guidance.hasActionableGuidance && affordableTurrets > 0) {
+      drawArmorySectionSpotlight(g, ARMORY_TURRETS_HEADER_SPOTLIGHT);
+    }
     this.setTextIfChanged(this.armorySectionTurrets, guidance.turretsHeaderText);
     this.setColorIfChanged(this.armorySectionTurrets, guidance.turretsHeaderColor);
     this.armorySectionTurrets.setVisible(true);
@@ -45746,7 +45760,12 @@ export class AshtideScene extends Phaser.Scene {
         g.fillRect(rect.x + 2, rect.y + 2, 3, rect.h - 4);
       }
 
-      this.setTextIfChanged(slot.titleText, `[${i + 1}] ${entry.name} · ${entry.subtitle}`);
+      this.setTextIfChanged(
+        slot.titleText,
+        isTouchMode
+          ? `${entry.name} · ${entry.subtitle}`
+          : `[${i + 1}] ${entry.name} · ${entry.subtitle}`,
+      );
       this.setColorIfChanged(
         slot.titleText,
         isSelected
@@ -45787,6 +45806,9 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Section 2: Unlockable Rule Cards
+    if (guidance.hasActionableGuidance && affordableCards > 0) {
+      drawArmorySectionSpotlight(g, ARMORY_CARDS_HEADER_SPOTLIGHT);
+    }
     this.setTextIfChanged(this.armorySectionCards, guidance.cardsHeaderText);
     this.setColorIfChanged(this.armorySectionCards, guidance.cardsHeaderColor);
     this.armorySectionCards.setVisible(true);
@@ -45852,6 +45874,9 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Section 3: Permanent Bonuses
+    if (guidance.hasActionableGuidance && affordableBonuses > 0) {
+      drawArmorySectionSpotlight(g, ARMORY_BONUSES_HEADER_SPOTLIGHT);
+    }
     this.setTextIfChanged(this.armorySectionBonuses, guidance.bonusesHeaderText);
     this.setColorIfChanged(this.armorySectionBonuses, guidance.bonusesHeaderColor);
     this.armorySectionBonuses.setVisible(true);
