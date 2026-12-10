@@ -2703,12 +2703,12 @@ export class ProceduralSoundEngine {
         }
         const voice = recipe.chord[i]!;
         const osc = ctx.createOscillator();
+        voiceSlot.addOscillatorSource(osc, now, hornEnd + STOP_PAD_SEC);
         osc.type = voice.shape;
         const clampedHz = safeFreqHz(voice.hz, this.getMaxFreqHz());
         osc.frequency.value = clampedHz;
         osc.frequency.setValueAtTime(clampedHz, now);
         osc.connect(hornFilter);
-        voiceSlot.addOscillatorSource(osc, now, hornEnd + STOP_PAD_SEC);
       }
 
       if (
@@ -2735,19 +2735,14 @@ export class ProceduralSoundEngine {
         0,
       );
 
+      const airBufferOffset = this.nextBufferOffset(pinkBuffer);
       const airSource = ctx.createBufferSource();
+      voiceSlot.addBufferSource(airSource, now, airEnd + STOP_PAD_SEC, airBufferOffset);
       airSource.buffer = pinkBuffer;
       airSource.loop = true;
       airSource.connect(airFilter);
       airFilter.connect(airGain);
       airGain.connect(voiceBus);
-
-      voiceSlot.addBufferSource(
-        airSource,
-        now,
-        airEnd + STOP_PAD_SEC,
-        this.nextBufferOffset(pinkBuffer),
-      );
 
       return this.commitVoice(
         voiceSlot,
@@ -2843,12 +2838,12 @@ export class ProceduralSoundEngine {
         }
         const hz = recipe.freqs[i]!;
         const osc = ctx.createOscillator();
+        voiceSlot.addOscillatorSource(osc, now, hornEnd + STOP_PAD_SEC);
         osc.type = recipe.shape;
         const clampedHz = safeFreqHz(hz, this.getMaxFreqHz());
         osc.frequency.value = clampedHz;
         osc.frequency.setValueAtTime(clampedHz, now);
         osc.connect(hornFilter);
-        voiceSlot.addOscillatorSource(osc, now, hornEnd + STOP_PAD_SEC);
       }
 
       if (
@@ -2875,19 +2870,14 @@ export class ProceduralSoundEngine {
         sustainSec,
       );
 
+      const noiseBufferOffset = this.nextBufferOffset(pinkBuffer);
       const noiseSource = ctx.createBufferSource();
+      voiceSlot.addBufferSource(noiseSource, now, noiseEnd + STOP_PAD_SEC, noiseBufferOffset);
       noiseSource.buffer = pinkBuffer;
       noiseSource.loop = true;
       noiseSource.connect(noiseFilter);
       noiseFilter.connect(noiseGain);
       noiseGain.connect(voiceBus);
-
-      voiceSlot.addBufferSource(
-        noiseSource,
-        now,
-        noiseEnd + STOP_PAD_SEC,
-        this.nextBufferOffset(pinkBuffer),
-      );
 
       return this.commitVoice(
         voiceSlot,
@@ -5170,9 +5160,8 @@ export class ProceduralSoundEngine {
     }
   }
 
-  private canSynthesize(): boolean {
+  private isAudioOutputActive(): boolean {
     return (
-      this.synthesizingDepth === 0 &&
       !this.disposed &&
       this.isUnlocked &&
       this.ctx !== null &&
@@ -5182,6 +5171,10 @@ export class ProceduralSoundEngine {
       !this.currentSettings.muted &&
       this.currentSettings.masterVolume > 0
     );
+  }
+
+  private canSynthesize(): boolean {
+    return this.synthesizingDepth === 0 && this.isAudioOutputActive();
   }
 
   private getSafeCurrentTime(): number {
@@ -5721,6 +5714,7 @@ export class ProceduralSoundEngine {
     slot: PreparedVoiceSlot,
   ): boolean {
     if (this.synthesizingDepth > 0) {
+      this.preparedSlotScratch.preemptCandidate = null;
       return false;
     }
 
@@ -5764,10 +5758,6 @@ export class ProceduralSoundEngine {
             : 0;
         const startTime = baseTime + offset;
         const toneFilter = tone.filter;
-        const osc = ctx.createOscillator();
-        osc.type = tone.shape;
-        this.scheduleFreqParam(osc.frequency, startTime, tone.durationSec, tone.startHz, tone.endHz);
-
         const gainNode = ctx.createGain();
         voiceSlot.addNode(gainNode);
         const endTime = this.scheduleADREnvelope(
@@ -5778,6 +5768,11 @@ export class ProceduralSoundEngine {
           tone.durationSec,
           tone.sustainSec ?? 0,
         );
+
+        const osc = ctx.createOscillator();
+        voiceSlot.addOscillatorSource(osc, startTime, endTime + STOP_PAD_SEC);
+        osc.type = tone.shape;
+        this.scheduleFreqParam(osc.frequency, startTime, tone.durationSec, tone.startHz, tone.endHz);
 
         if (toneFilter) {
           const filter = ctx.createBiquadFilter();
@@ -5790,7 +5785,6 @@ export class ProceduralSoundEngine {
         }
 
         gainNode.connect(voiceBus);
-        voiceSlot.addOscillatorSource(osc, startTime, endTime + STOP_PAD_SEC);
       }
 
       for (let i = 0; i < noises.length; i += 1) {
@@ -5812,10 +5806,6 @@ export class ProceduralSoundEngine {
             ? Math.max(0, noise.startOffsetSec)
             : 0;
         const startTime = baseTime + offset;
-        const source: AudioBufferSourceNodeLike = ctx.createBufferSource();
-        source.buffer = buffer;
-        source.loop = true;
-
         const filter = ctx.createBiquadFilter();
         voiceSlot.addNode(filter);
         this.configureFilter(filter, noise.filter, startTime, noise.durationSec);
@@ -5831,16 +5821,15 @@ export class ProceduralSoundEngine {
           noise.sustainSec ?? 0,
         );
 
+        const bufferOffset = this.nextBufferOffset(buffer);
+        const source: AudioBufferSourceNodeLike = ctx.createBufferSource();
+        voiceSlot.addBufferSource(source, startTime, endTime + STOP_PAD_SEC, bufferOffset);
+        source.buffer = buffer;
+        source.loop = true;
+
         source.connect(filter);
         filter.connect(gainNode);
         gainNode.connect(voiceBus);
-
-        voiceSlot.addBufferSource(
-          source,
-          startTime,
-          endTime + STOP_PAD_SEC,
-          this.nextBufferOffset(buffer),
-        );
       }
 
       return this.commitVoice(
@@ -5880,7 +5869,7 @@ export class ProceduralSoundEngine {
     const sourceCount = voiceSlot.sourceCount;
     if (
       sourceCount === 0 ||
-      this.disposed ||
+      !this.isAudioOutputActive() ||
       this.runEpoch !== runEpochBefore ||
       this.stopEpoch !== stopEpochBefore
     ) {
@@ -5892,7 +5881,7 @@ export class ProceduralSoundEngine {
     try {
       for (let i = 0; i < sourceCount; i += 1) {
         if (
-          this.disposed ||
+          !this.isAudioOutputActive() ||
           this.runEpoch !== runEpochBefore ||
           this.stopEpoch !== stopEpochBefore
         ) {
@@ -5918,7 +5907,7 @@ export class ProceduralSoundEngine {
     }
 
     if (
-      this.disposed ||
+      !this.isAudioOutputActive() ||
       this.runEpoch !== runEpochBefore ||
       this.stopEpoch !== stopEpochBefore
     ) {
@@ -5933,7 +5922,7 @@ export class ProceduralSoundEngine {
     if (singleVoice) {
       let guard = this.activeVoiceHandles.length + 1;
       while (
-        !this.disposed &&
+        this.isAudioOutputActive() &&
         this.runEpoch === runEpochBefore &&
         this.stopEpoch === stopEpochBefore &&
         guard > 0
@@ -5956,7 +5945,7 @@ export class ProceduralSoundEngine {
     }
 
     if (
-      this.disposed ||
+      !this.isAudioOutputActive() ||
       this.runEpoch !== runEpochBefore ||
       this.stopEpoch !== stopEpochBefore
     ) {
@@ -6005,7 +5994,7 @@ export class ProceduralSoundEngine {
           !voiceSlot.active ||
           voiceSlot.generation !== generation ||
           voiceSlot.abortedByStop ||
-          this.disposed ||
+          !this.isAudioOutputActive() ||
           this.runEpoch !== runEpochBefore ||
           this.stopEpoch !== stopEpochBefore
         ) {
@@ -6017,7 +6006,7 @@ export class ProceduralSoundEngine {
           src.onended = entry.onEndedHandler;
           if (
             voiceSlot.abortedByStop ||
-            this.disposed ||
+            !this.isAudioOutputActive() ||
             this.runEpoch !== runEpochBefore ||
             this.stopEpoch !== stopEpochBefore
           ) {
@@ -6034,7 +6023,7 @@ export class ProceduralSoundEngine {
     }
 
     if (
-      this.disposed ||
+      !this.isAudioOutputActive() ||
       this.runEpoch !== runEpochBefore ||
       this.stopEpoch !== stopEpochBefore ||
       voiceSlot.abortedByStop

@@ -120,6 +120,7 @@ describe('Vite QA & production Phaser-slim configuration parity ([Audit-7f82b90 
             i += 1;
           }
           i += 1;
+          out += ' ';
           continue;
         }
         out += ch;
@@ -134,10 +135,8 @@ describe('Vite QA & production Phaser-slim configuration parity ([Audit-7f82b90 
       for (let i = 0; i < objectBody.length; i += 1) {
         const ch = objectBody[i]!;
         if (inStr !== null) {
-          if (depth === 0) out += ch;
           if (ch === '\\' && i + 1 < objectBody.length) {
             i += 1;
-            if (depth === 0) out += objectBody[i]!;
           } else if (ch === inStr) {
             inStr = null;
           }
@@ -145,7 +144,7 @@ describe('Vite QA & production Phaser-slim configuration parity ([Audit-7f82b90 
         }
         if (ch === "'" || ch === '"' || ch === '`') {
           inStr = ch;
-          if (depth === 0) out += ch;
+          if (depth === 0) out += ' ';
           continue;
         }
         if (ch === '{' || ch === '[' || ch === '(') {
@@ -163,6 +162,74 @@ describe('Vite QA & production Phaser-slim configuration parity ([Audit-7f82b90 
       return out;
     };
 
+    const extractTopLevelObjectBlock = (objectBody: string, propName: string): string | null => {
+      let depth = 0;
+      let inStr: string | null = null;
+      const isIdentChar = (c: string | undefined): boolean =>
+        c !== undefined && /[A-Za-z0-9_$]/.test(c);
+      for (let i = 0; i < objectBody.length; i += 1) {
+        const ch = objectBody[i]!;
+        if (inStr !== null) {
+          if (ch === '\\' && i + 1 < objectBody.length) {
+            i += 1;
+          } else if (ch === inStr) {
+            inStr = null;
+          }
+          continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') {
+          inStr = ch;
+          continue;
+        }
+        if (depth === 0 && objectBody.startsWith(propName, i)) {
+          const prev = i > 0 ? objectBody[i - 1] : undefined;
+          const afterIdx = i + propName.length;
+          const next = objectBody[afterIdx];
+          if (!isIdentChar(prev) && !isIdentChar(next)) {
+            let j = afterIdx;
+            while (j < objectBody.length && /\s/.test(objectBody[j]!)) j += 1;
+            if (objectBody[j] === ':') {
+              j += 1;
+              while (j < objectBody.length && /\s/.test(objectBody[j]!)) j += 1;
+              if (objectBody[j] === '{') {
+                const bodyStart = j + 1;
+                let innerDepth = 1;
+                let innerStr: string | null = null;
+                for (let k = bodyStart; k < objectBody.length; k += 1) {
+                  const kc = objectBody[k]!;
+                  if (innerStr !== null) {
+                    if (kc === '\\' && k + 1 < objectBody.length) {
+                      k += 1;
+                    } else if (kc === innerStr) {
+                      innerStr = null;
+                    }
+                    continue;
+                  }
+                  if (kc === "'" || kc === '"' || kc === '`') {
+                    innerStr = kc;
+                    continue;
+                  }
+                  if (kc === '{') innerDepth += 1;
+                  else if (kc === '}') {
+                    innerDepth -= 1;
+                    if (innerDepth === 0) {
+                      return objectBody.slice(bodyStart, k);
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (ch === '{' || ch === '[' || ch === '(') {
+          depth += 1;
+        } else if (ch === '}' || ch === ']' || ch === ')') {
+          depth = Math.max(0, depth - 1);
+        }
+      }
+      return null;
+    };
+
     const rawMainSource = readFileSync(resolve(process.cwd(), 'src/main.ts'), 'utf8');
     const strippedMainSource = stripJsComments(rawMainSource);
     const configBlockMatch = /const\s+config\s*:\s*Phaser\.Types\.Core\.GameConfig\s*=\s*\{([\s\S]*?)\n\};/.exec(
@@ -170,19 +237,26 @@ describe('Vite QA & production Phaser-slim configuration parity ([Audit-7f82b90 
     );
     expect(configBlockMatch).not.toBeNull();
     const configBody = configBlockMatch![1]!;
-    const audioBlockMatch = /\baudio\s*:\s*\{([\s\S]*?)\}/.exec(configBody);
-    expect(audioBlockMatch).not.toBeNull();
-    const audioBlock = audioBlockMatch![1]!;
-    expect(audioBlock).toMatch(/\bnoAudio\s*:\s*true\b/);
-    expect(audioBlock).toMatch(/\bdisableWebAudio\s*:\s*true\b/);
+    const audioBlock = extractTopLevelObjectBlock(configBody, 'audio');
+    expect(audioBlock).not.toBeNull();
+    const topLevelAudioText = extractTopLevelEntries(audioBlock!);
+    expect(topLevelAudioText).toMatch(/\bnoAudio\s*:\s*true\b/);
+    expect(topLevelAudioText).toMatch(/\bdisableWebAudio\s*:\s*true\b/);
     // [Commit B3a / Audit-a0879b4 · P3] Verify disablePreFX/disablePostFX sit strictly at GameConfig top level (never nested inside render:{})
     const topLevelConfigText = extractTopLevelEntries(configBody);
     expect(topLevelConfigText).toMatch(/\bdisablePreFX\s*:\s*true\b/);
     expect(topLevelConfigText).toMatch(/\bdisablePostFX\s*:\s*true\b/);
-    // Self-check stripper rejects inline trailing comments & nested keys
+    // [Audit-ba06fec · P2-4] Self-check stripper & extractors reject comments, token-gluing, string-literal spoofing, and nested audio blocks
     expect(stripJsComments('noAudio: false, // noAudio: true\n')).not.toMatch(/\bnoAudio\s*:\s*true\b/);
+    expect(stripJsComments('disable/*x*/PreFX: true')).not.toMatch(/\bdisablePreFX\s*:\s*true\b/);
     expect(extractTopLevelEntries('render: { disablePreFX: true }, type: 0')).not.toMatch(
       /\bdisablePreFX\s*:\s*true\b/,
     );
+    expect(
+      extractTopLevelEntries("title: 'disablePreFX: true, disablePostFX: true', type: 0"),
+    ).not.toMatch(/\bdisablePreFX\s*:\s*true\b/);
+    expect(
+      extractTopLevelObjectBlock('render: { audio: { noAudio: true, disableWebAudio: true } }, type: 0', 'audio'),
+    ).toBeNull();
   });
 });

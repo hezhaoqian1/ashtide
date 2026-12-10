@@ -485,7 +485,7 @@ const CJK_NO_LINE_END = /^[（《【「]$/;
 const CJK_WRAP_TOKEN_RE = /[A-Za-z0-9+\-.%°]+| |./gu;
 const CJK_WRAP_CACHE_MAX_ENTRIES = 256;
 const TEXT_FONT_METRICS_CACHE_MAX_ENTRIES = 64;
-const TEXT_FONT_SIZE_CSS_RE = /^(\d+(?:\.\d+)?)(?:px|pt|em|rem|ex|ch|vw|vh|%)$/i;
+const TEXT_FONT_SIZE_CSS_RE = /^(\d+(?:\.\d+)?)(?:px|pt)$/i;
 
 interface CjkWrapTextHost {
   fontSizePx?: number;
@@ -4650,7 +4650,11 @@ export class AshtideScene extends Phaser.Scene {
     let fontFamily = 'Courier';
     if (hasOwn.call(style, 'fontFamily')) {
       const rawFontFamily = style.fontFamily;
-      if (typeof rawFontFamily !== 'string' || rawFontFamily.indexOf('\0') >= 0) {
+      if (
+        typeof rawFontFamily !== 'string' ||
+        rawFontFamily.trim().length === 0 ||
+        rawFontFamily.indexOf('\0') >= 0
+      ) {
         return null;
       }
       fontFamily = rawFontFamily;
@@ -6437,6 +6441,7 @@ export class AshtideScene extends Phaser.Scene {
       typeof ctx.measureText !== 'function' ||
       typeof style?.setStyle !== 'function' ||
       typeof style.fontFamily !== 'string' ||
+      style.fontFamily.trim().length === 0 ||
       style.fontFamily.indexOf('\0') >= 0
     ) {
       return undefined;

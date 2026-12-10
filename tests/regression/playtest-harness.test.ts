@@ -12721,6 +12721,57 @@ describe('Playtest Harness Regression Suite', () => {
         offAxisReady.action,
         '[Audit-a0879b4 · P2] off-axis ashrain must upshift once Euclidean flight time (+20t) elapses',
       ).toBe('up');
+
+      // (4) [Audit-ba06fec · P2-3] Explicit top-edge aim (aimY <= 0) is MAXIMUM lane travel distance (48t),
+      // must NOT collapse aegisForgeFlightTicks to 0 and upshift prematurely at +1t!
+      const topTarget = makeAsher({ id: 9504, kind: 'slag-carapace', simX: 270, simY: 0 });
+      const topEdgeEarly = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 101,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          aimX: 270,
+          aimY: 0,
+          hasEngageable: true,
+          ashers: [topTarget],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        makeForgeCtrl(),
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        topEdgeEarly.action,
+        '[Audit-ba06fec · P2-3] explicit aimY<=0 must NOT collapse aegisForgeFlightTicks to 0',
+      ).not.toBe('up');
+
+      // (5) [Audit-ba06fec · P2-3] Without explicit aim, fallback must select the engageable target with
+      // MAXIMUM Euclidean distance (off-axis 241.7px -> 20t), NOT smallest simY (on-axis 160px -> 16t)!
+      const onAxisNear = makeAsher({ id: 9505, kind: 'slag-carapace', simX: 270, simY: 700 });
+      const offAxisFar = makeAsher({ id: 9506, kind: 'slag-carapace', simX: 50, simY: 760 });
+      const fallbackNoAimEarly = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 116,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [onAxisNear, offAxisFar],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        makeForgeCtrl(),
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        fallbackNoAimEarly.action,
+        '[Audit-ba06fec · P2-3] !hasExplicitAim fallback must wait for furthest Euclidean target (20t, not 16t smallest-Y)',
+      ).not.toBe('up');
     });
   });
 });

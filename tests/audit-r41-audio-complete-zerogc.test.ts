@@ -1100,10 +1100,11 @@ describe('R38-A Complete Audio Zero-GC & Pierce Coalescing ([R41-J1] & [R41-J2])
       seed: 0x41d01,
     });
     suspendEngine.unlock();
-    const origSuspendOsc = suspendCtx.createOscillator.bind(suspendCtx);
-    vi.spyOn(suspendCtx, 'createOscillator').mockImplementationOnce(() => {
+    const origSuspendTurretHit = suspendEngine.playTurretHit.bind(suspendEngine);
+    vi.spyOn(suspendEngine, 'playTurretHit').mockImplementationOnce(() => {
+      const played = origSuspendTurretHit();
       suspendCtx.state = 'suspended';
-      return origSuspendOsc();
+      return played;
     });
     const suspendPlayHitSpy = vi.spyOn(suspendEngine, 'playHit');
     suspendEngine.consumeSimEvents(midBatchEvents);
@@ -1119,10 +1120,11 @@ describe('R38-A Complete Audio Zero-GC & Pierce Coalescing ([R41-J1] & [R41-J2])
       seed: 0x41d02,
     });
     muteEngine.unlock();
-    const origMuteOsc = muteCtx.createOscillator.bind(muteCtx);
-    vi.spyOn(muteCtx, 'createOscillator').mockImplementationOnce(() => {
+    const origMuteTurretHit = muteEngine.playTurretHit.bind(muteEngine);
+    vi.spyOn(muteEngine, 'playTurretHit').mockImplementationOnce(() => {
+      const played = origMuteTurretHit();
       muteEngine.setMuted(true);
-      return origMuteOsc();
+      return played;
     });
     const mutePlayHitSpy = vi.spyOn(muteEngine, 'playHit');
     muteEngine.consumeSimEvents(midBatchEvents);
@@ -3128,6 +3130,192 @@ describe('R38-A Complete Audio Zero-GC & Pierce Coalescing ([R41-J1] & [R41-J2])
       expect(engine.stopAllVoices()).toBe(1);
       expect(engine.getTelemetry().activeVoices).toBe(0);
       engine.dispose();
+    }
+  });
+
+  it('[Audit-c81e212 · P1-1] commitVoice aborts on re-entrant mute/volume=0, renderVoice clears scratch on depth>0, and partial-setup throws never orphan connected sources', () => {
+    // (a) Re-entrant setMuted(true) inside duplicate.release(true) during commitVoice must abort commit
+    // (activeVoices=0, playedCount unchanged, lastPlayedMs NOT poisoned so unmute plays immediately)
+    {
+      const ctx = new CaptureAudioContext(44100);
+      let engineRef: ProceduralSoundEngine | null = null;
+      let hookNextStopMute = false;
+      const origCreateOsc = ctx.createOscillator.bind(ctx);
+      ctx.createOscillator = () => {
+        const osc = origCreateOsc();
+        if (hookNextStopMute) {
+          hookNextStopMute = false;
+          const origStop = osc.stop.bind(osc);
+          osc.stop = (when?: number): void => {
+            origStop(when);
+            if (when === undefined && engineRef !== null) {
+              const target = engineRef;
+              engineRef = null;
+              target.setMuted(true);
+            }
+          };
+        }
+        return osc;
+      };
+
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        maxVoices: 6,
+        seed: 0xc81e01,
+      });
+      engineRef = engine;
+      engine.unlock();
+      ctx.markGraphInitialized();
+      ctx.currentTime = 10.0;
+
+      hookNextStopMute = true;
+      // playOverheat has singleVoice=true & throttleMs=0; use a voice with throttle or check playedCount/activeVoices
+      expect(engine.playOverheat(true)).toBe(true);
+      expect(engine.getTelemetry().playedCount).toBe(1);
+      expect(engine.getTelemetry().activeVoices).toBe(1);
+
+      // Re-triggering playOverheat(false) preempts old overheat -> stop() calls setMuted(true)
+      const srcStart = ctx.allSources.length;
+      expect(engine.playOverheat(false)).toBe(false);
+      expect(engine.getTelemetry().activeVoices).toBe(0);
+      expect(engine.getTelemetry().playedCount).toBe(1);
+      // Newly started source must have been stopped and disconnected on abort
+      expect(ctx.allSources.length).toBeGreaterThan(srcStart);
+      for (let i = srcStart; i < ctx.allSources.length; i += 1) {
+        expect(ctx.allSources[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+
+      // Also verify preemption of a throttled voice (playVolatileDetonate, throttleMs>0) when stop() calls setMasterVolume(0):
+      engine.setMuted(false);
+      engine.setMasterVolume(1);
+      const max1Ctx = new CaptureAudioContext(44100);
+      let max1Ref: ProceduralSoundEngine | null = null;
+      let hookZeroVol = false;
+      const origMax1Osc = max1Ctx.createOscillator.bind(max1Ctx);
+      max1Ctx.createOscillator = () => {
+        const osc = origMax1Osc();
+        if (hookZeroVol) {
+          hookZeroVol = false;
+          const origStop = osc.stop.bind(osc);
+          osc.stop = (when?: number): void => {
+            origStop(when);
+            if (when === undefined && max1Ref !== null) {
+              const target = max1Ref;
+              max1Ref = null;
+              target.setMasterVolume(0);
+            }
+          };
+        }
+        return osc;
+      };
+      const max1Engine = new ProceduralSoundEngine({
+        contextFactory: () => max1Ctx,
+        maxVoices: 1,
+        seed: 0xc81e02,
+      });
+      max1Ref = max1Engine;
+      max1Engine.unlock();
+      max1Ctx.markGraphInitialized();
+      max1Ctx.currentTime = 20.0;
+      hookZeroVol = true;
+      expect(max1Engine.playHit({ isCrit: false, armorMitigated: false, piercedCount: 0 })).toBe(true);
+      // Higher-priority playVolatileDetonate preempts hit -> stop() sets masterVolume=0 -> must abort & NOT poison lastPlayedMs!
+      expect(max1Engine.playVolatileDetonate()).toBe(false);
+      expect(max1Engine.getTelemetry().activeVoices).toBe(0);
+      expect(max1Engine.getTelemetry().playedCount).toBe(1);
+      const lastPlayed = Reflect.get(max1Engine, 'lastPlayedMs') as Map<string, number>;
+      expect(lastPlayed.has('volatile_detonate')).toBe(false);
+      // Restoring volume at the same timestamp plays volatile_detonate cleanly (not throttled)
+      max1Engine.setMasterVolume(0.8);
+      expect(max1Engine.playVolatileDetonate()).toBe(true);
+      engine.dispose();
+      max1Engine.dispose();
+    }
+
+    // (b) renderVoice() synthesizingDepth > 0 early return must clear populated preparedSlotScratch.preemptCandidate
+    {
+      const ctx = new CaptureAudioContext(44100);
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        maxVoices: 1,
+        seed: 0xc81e03,
+      });
+      engine.unlock();
+      ctx.markGraphInitialized();
+      ctx.currentTime = 30.0;
+      expect(engine.playHit({ isCrit: false, armorMitigated: false, piercedCount: 0 })).toBe(true);
+      const scratch = Reflect.get(engine, 'preparedSlotScratch') as { preemptCandidate: unknown };
+      // Call prepareVoiceSlot while synthesizingDepth === 0 so preemptCandidate is genuinely populated
+      const prepareFn = Reflect.get(engine, 'prepareVoiceSlot') as (
+        key: string,
+        throttleMs: number,
+        priority: number,
+        singleVoice?: boolean,
+      ) => unknown;
+      const renderFn = Reflect.get(engine, 'renderVoice') as (
+        tones: readonly unknown[],
+        noises: readonly unknown[],
+        slot: unknown,
+      ) => boolean;
+      const slot = prepareFn.call(engine, 'volatile_detonate', 0, 3, true);
+      expect(slot).not.toBeNull();
+      expect(scratch.preemptCandidate).not.toBeNull();
+      // Now enter renderVoice with synthesizingDepth > 0 -> must abort AND clear scratch.preemptCandidate
+      Reflect.set(engine, 'synthesizingDepth', 1);
+      expect(renderFn.call(engine, [], [], slot)).toBe(false);
+      Reflect.set(engine, 'synthesizingDepth', 0);
+      expect(scratch.preemptCandidate).toBeNull();
+      engine.dispose();
+    }
+
+    // (c) Partial-setup throw after osc/source.connect() before add*Source() must still disconnect the source
+    {
+      const testOrphanThrow = (
+        trigger: (eng: ProceduralSoundEngine) => boolean,
+        seed: number,
+        failGainConnectIndex: number,
+      ): void => {
+        const ctx = new CaptureAudioContext(44100);
+        const engine = new ProceduralSoundEngine({
+          contextFactory: () => ctx,
+          maxVoices: 6,
+          seed,
+        });
+        engine.unlock();
+        ctx.markGraphInitialized();
+        ctx.currentTime = 40.0;
+        let gainConnects = 0;
+        const origCreateGain = ctx.createGain.bind(ctx);
+        ctx.createGain = () => {
+          const g = origCreateGain();
+          const origConnect = g.connect.bind(g);
+          g.connect = (dest) => {
+            gainConnects += 1;
+            if (gainConnects === failGainConnectIndex) {
+              throw new Error('simulated gain.connect throw');
+            }
+            return origConnect(dest);
+          };
+          return g;
+        };
+        const nodesBefore = ctx.allVoiceNodes.length;
+        expect(trigger(engine)).toBe(false);
+        expect(ctx.allVoiceNodes.length).toBeGreaterThan(nodesBefore);
+        for (let i = nodesBefore; i < ctx.allVoiceNodes.length; i += 1) {
+          expect(
+            ctx.allVoiceNodes[i]!.disconnectCount,
+            `voice node #${i - nodesBefore} must be disconnected on partial-setup throw`,
+          ).toBeGreaterThanOrEqual(1);
+        }
+        engine.dispose();
+      };
+
+      // renderVoice tone: gainNode.connect(voiceBus) throws after osc.connect(gainNode)
+      testOrphanThrow((eng) => eng.playTurretHit(), 0xc81e04, 1);
+      // playBossWarningHorn airSource: airGain.connect(voiceBus) (2nd gain.connect) throws after airSource.connect(airFilter)
+      testOrphanThrow((eng) => eng.playBossWarningHorn(1), 0xc81e05, 2);
+      // playBossSpawn noiseSource: noiseGain.connect(voiceBus) (2nd gain.connect) throws after noiseSource.connect(noiseFilter)
+      testOrphanThrow((eng) => eng.playBossSpawn(1), 0xc81e06, 2);
     }
   });
 });

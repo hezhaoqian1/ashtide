@@ -460,4 +460,74 @@ describe('Commit B2: AshtideScene.createManagedText style.metrics cache & P3 har
     expect(throwingText.context.textBaseline).toBe('middle');
     expect(scene.textFontMetricsCache.size).toBe(0);
   });
+
+  it('[Audit-f616bae · P1-2] fails closed on viewport/context-relative CSS fontSize units and empty/whitespace fontFamily', () => {
+    const scene = new AshtideScene() as unknown as ManagedTextAccess;
+    let measureCalls = 0;
+    (
+      scene as unknown as {
+        add: {
+          text: (
+            _x: number,
+            _y: number,
+            _text: string,
+            passedStyle: {
+              fontSize?: string | number;
+              metrics?: { ascent: number; descent: number; fontSize: number };
+            },
+          ) => unknown;
+        };
+      }
+    ).add = {
+      text: (_x, _y, _text, passedStyle) => {
+        let metrics = passedStyle.metrics;
+        if (!metrics) {
+          measureCalls += 1;
+          metrics = { ascent: 12, descent: 4, fontSize: 16 };
+        }
+        return { style: { metrics: { ...metrics } } };
+      },
+    };
+
+    // Viewport/context-relative CSS font sizes must NEVER be cached (viewport resize would serve stale px)
+    for (const relFs of ['2vw', '3vh', '1.5rem', '1.2em', '120%', '2ch', '2ex']) {
+      scene.createManagedText(0, 0, 'Hi', { fontFamily: 'sans-serif', fontSize: relFs });
+    }
+    expect(measureCalls).toBe(7);
+    expect(scene.textFontMetricsCache.size).toBe(0);
+
+    // Empty / whitespace fontFamily produces invalid CSS ctx.font ('16px') -> must fail-closed in both paths
+    scene.createManagedText(0, 0, 'Hi', { fontFamily: '', fontSize: '16px' });
+    scene.createManagedText(0, 0, 'Hi', { fontFamily: '   ', fontSize: '16px' });
+    expect(measureCalls).toBe(9);
+    expect(scene.textFontMetricsCache.size).toBe(0);
+
+    const makeTextWithFamily = (fontFamily: string) =>
+      ({
+        context: {
+          font: '16px sans-serif',
+          textBaseline: 'alphabetic',
+          measureText: () => ({ actualBoundingBoxAscent: 12, actualBoundingBoxDescent: 4 }),
+        },
+        style: {
+          fontFamily,
+          fontStyle: '',
+          testString: '|MÃ‰qgy',
+          baselineX: 1.2,
+          baselineY: 1.4,
+          setStyle: () => undefined,
+        },
+      }) as unknown as Phaser.GameObjects.Text;
+    expect(scene.resolvePhaserTextMetrics(makeTextWithFamily(''), 16)).toBeUndefined();
+    expect(scene.resolvePhaserTextMetrics(makeTextWithFamily('   '), 16)).toBeUndefined();
+    expect(scene.textFontMetricsCache.size).toBe(0);
+
+    // Absolute CSS units (px, pt) with non-empty fontFamily still hit cache cleanly
+    scene.createManagedText(0, 0, 'A', { fontFamily: 'sans-serif', fontSize: '16px' });
+    scene.createManagedText(0, 0, 'B', { fontFamily: 'sans-serif', fontSize: '16px' });
+    scene.createManagedText(0, 0, 'C', { fontFamily: 'sans-serif', fontSize: '12pt' });
+    scene.createManagedText(0, 0, 'D', { fontFamily: 'sans-serif', fontSize: '12pt' });
+    expect(measureCalls).toBe(11);
+    expect(scene.textFontMetricsCache.size).toBe(2);
+  });
 });
