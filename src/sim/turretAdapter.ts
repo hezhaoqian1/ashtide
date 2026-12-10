@@ -31,6 +31,7 @@ const MAX_PROJECTILE_COUNT = 64;
 const MAX_PIERCE = 1_000;
 const MAX_HEAT_PER_SHOT = 1_000_000;
 const MAX_COOL_RATE = 1_000_000;
+const MIN_OVERHEAT_COOL_RATE = 0.01;
 const MAX_OVERHEAT_COOL_RATE = 1_000_000;
 const MAX_KNOCKBACK = 10_000;
 const MAX_RANGE = 100_000;
@@ -138,7 +139,7 @@ export function turretDefToSimSpec(
     overheatCoolRate =
       !Number.isFinite(rawRate) || rawRate >= MAX_OVERHEAT_COOL_RATE
         ? MAX_OVERHEAT_COOL_RATE
-        : Math.min(MAX_OVERHEAT_COOL_RATE, round2(rawRate));
+        : Math.max(MIN_OVERHEAT_COOL_RATE, Math.min(MAX_OVERHEAT_COOL_RATE, round2(rawRate)));
   }
 
   const critChance = Math.min(1, sanitizeNonNegativeFinite(def.stats.critChance, 0));

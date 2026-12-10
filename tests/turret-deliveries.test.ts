@@ -1087,4 +1087,38 @@ describe('canonical 6-turret adapter parity & delivery mechanics', () => {
     });
     expect(hashSimState(withZone)).not.toBe(baseProjHash);
   });
+
+  it('Wave-12 P2-1: clamps extreme overheatLockSec (>= 15001 or 1e308) to a positive MIN_OVERHEAT_COOL_RATE instead of rounding down to 0 permanent overheat', () => {
+    const baseDef = TURRET_BY_ID.ridgebreaker;
+    const normalSpec = turretDefToSimSpec({
+      ...baseDef,
+      stats: { ...baseDef.stats, overheatLockSec: 1.6 },
+    });
+    expect(normalSpec.overheatCoolRate).toBe(46.88);
+
+    for (const extremeLockSec of [15_001, 1e12, 1e308]) {
+      const extremeSpec = turretDefToSimSpec({
+        ...baseDef,
+        stats: { ...baseDef.stats, overheatLockSec: extremeLockSec },
+      });
+      expect(Number.isFinite(extremeSpec.overheatCoolRate)).toBe(true);
+      expect(extremeSpec.overheatCoolRate).toBeGreaterThanOrEqual(0.01);
+
+      // Verify in real sim that an overheated turret cools down rather than soft-locking at maxHeat
+      const sim = createSimState(12201, {
+        turretSpec: extremeSpec,
+        enableUpgrades: false,
+        tideProvider: makeStaticTideProvider(
+          { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0 },
+          { count: 1, laneX: [TURRET_X] },
+        ),
+      });
+      sim.turret.overheated = true;
+      sim.turret.heat = extremeSpec.maxHeat;
+      for (let t = 0; t < 60; t += 1) {
+        stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      expect(sim.turret.heat).toBeLessThan(extremeSpec.maxHeat);
+    }
+  });
 });
