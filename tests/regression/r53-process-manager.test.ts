@@ -278,6 +278,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(handle.pid).toBeNull();
       expect(handle.port).toBe(siblingPort);
       expect(handle.baseUrl).toBe(`http://127.0.0.1:${siblingPort}`);
+      expect(handle.reusePath).toBe('live-poll');
       expect(elapsedMs).toBeLessThan(4_000);
 
       childPid = readChildPidMarker(fakeRoot);
@@ -316,7 +317,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   });
 
-  it('[R53-3][R54-5][R56-3] ensureViteServer recovers cleanly via early-exit (EADDRINUSE) branch after duplicate child exits and sibling QA server wins the port', async () => {
+  it('[R53-3][R54-5][R56-3][R57-8][R58-2] ensureViteServer recovers cleanly via early-exit (EADDRINUSE) grace window after duplicate child exits and sibling QA server warms up', async () => {
     const siblingInstanceId = 'qa-sibling-winner-eaddrinuse';
 
     await withRetryableFreePort(async (targetPort) => {
@@ -331,9 +332,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
       try {
         let fakeRootResolved = '';
-        let allow200 = false;
+        let postExitReadyAt: number | null = null;
         let saw503BeforeChildExit = 0;
+        let saw503AfterChildExit = 0;
         let saw200AfterChildExit = false;
+        let fallbackTriggered = false;
         let childExitReady: Promise<void> | null = null;
 
         const respond200 = (res: ServerResponse): void => {
@@ -350,17 +353,20 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         };
 
         siblingServer = createManagedHttpServer((_req, res) => {
-          if (allow200) {
+          if (
+            childConfirmedDead &&
+            postExitReadyAt !== null &&
+            Date.now() >= postExitReadyAt &&
+            saw503AfterChildExit >= 1
+          ) {
             respond200(res);
             return;
           }
-          if (childPid !== null && !isProcessAlive(childPid) && childExitReady !== null) {
-            void childExitReady.then(() => {
-              respond200(res);
-            });
-            return;
+          if (childConfirmedDead) {
+            saw503AfterChildExit += 1;
+          } else {
+            saw503BeforeChildExit += 1;
           }
-          saw503BeforeChildExit += 1;
           res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
           res.end('warming up');
           if (barrier.release !== null) {
@@ -385,7 +391,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
                     resolveBarrier();
                     return;
                   }
-                  const finish = (): void => {
+                  const finish = (fromFallback: boolean): void => {
+                    if (fromFallback) {
+                      fallbackTriggered = true;
+                    }
                     if (releaseChildFallbackTimer !== null) {
                       clearTimeout(releaseChildFallbackTimer);
                       releaseChildFallbackTimer = null;
@@ -393,8 +402,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
                     barrier.release = null;
                     resolveBarrier();
                   };
-                  barrier.release = finish;
-                  releaseChildFallbackTimer = setTimeout(finish, 2_500);
+                  barrier.release = () => finish(false);
+                  releaseChildFallbackTimer = setTimeout(() => finish(true), 8_000);
                 }),
             )
             .then(() => {
@@ -403,7 +412,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
                 childExitReady = waitForProcessExit(pidToWatch, 2_000).then((dead) => {
                   childConfirmedDead = dead;
                   if (dead) {
-                    allow200 = true;
+                    postExitReadyAt = Date.now() + 220;
                   }
                 });
               }
@@ -434,8 +443,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         try {
           handle = await ensureViteServer(fakeRoot, targetPort);
         } catch (err) {
-          if (serverBindError !== null && isAddrInUseError(serverBindError)) {
-            throw serverBindError;
+          if (
+            (serverBindError !== null && isAddrInUseError(serverBindError)) ||
+            isTransientPortStealError(err, targetPort)
+          ) {
+            throw serverBindError ?? err;
           }
           throw err;
         }
@@ -446,11 +458,14 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
         expect(childPid).not.toBeNull();
         expect(childConfirmedDead).toBe(true);
+        expect(fallbackTriggered).toBe(false);
         expect(saw503BeforeChildExit).toBeGreaterThanOrEqual(1);
+        expect(saw503AfterChildExit).toBeGreaterThanOrEqual(1);
         expect(saw200AfterChildExit).toBe(true);
         expect(handle.ownedByUs).toBe(false);
         expect(handle.pid).toBeNull();
         expect(handle.port).toBe(targetPort);
+        expect(handle.reusePath).toBe('early-exit');
         expect(elapsedMs).toBeLessThan(4_000);
         await handle.stop();
       } finally {
@@ -506,6 +521,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(handle.ownedByUs).toBe(true);
       expect(typeof handle.pid).toBe('number');
       expect(handle.port).toBeGreaterThan(0);
+      expect(handle.reusePath).toBeUndefined();
 
       const boundPort = handle.port;
       const liveProbe = await probeAshtideHttp(handle.baseUrl, 1_500, resolve(fakeRoot));
@@ -699,6 +715,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(handle.pid).toBeNull();
         expect(handle.port).toBe(externalPort);
         expect(handle.baseUrl).toBe(`http://127.0.0.1:${externalPort}`);
+        expect(handle.reusePath).toBe('live-poll');
         expect(elapsedMs).toBeLessThan(4_000);
 
         childPid = readChildPidMarker(fakeRoot);
@@ -740,9 +757,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
       try {
         let fakeRootResolved = '';
-        let allow200 = false;
+        let postExitReadyAt: number | null = null;
         let saw503BeforeChildExit = 0;
+        let saw503AfterChildExit = 0;
         let saw200AfterChildExit = false;
+        let fallbackTriggered = false;
         let childExitReady: Promise<void> | null = null;
 
         const respond200 = (res: ServerResponse): void => {
@@ -758,17 +777,20 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         };
 
         externalServer = createManagedHttpServer((_req, res) => {
-          if (allow200) {
+          if (
+            childConfirmedDead &&
+            postExitReadyAt !== null &&
+            Date.now() >= postExitReadyAt &&
+            saw503AfterChildExit >= 1
+          ) {
             respond200(res);
             return;
           }
-          if (childPid !== null && !isProcessAlive(childPid) && childExitReady !== null) {
-            void childExitReady.then(() => {
-              respond200(res);
-            });
-            return;
+          if (childConfirmedDead) {
+            saw503AfterChildExit += 1;
+          } else {
+            saw503BeforeChildExit += 1;
           }
-          saw503BeforeChildExit += 1;
           res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
           res.end('warming up');
           if (barrier.release !== null) {
@@ -793,7 +815,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
                     resolveBarrier();
                     return;
                   }
-                  const finish = (): void => {
+                  const finish = (fromFallback: boolean): void => {
+                    if (fromFallback) {
+                      fallbackTriggered = true;
+                    }
                     if (releaseChildFallbackTimer !== null) {
                       clearTimeout(releaseChildFallbackTimer);
                       releaseChildFallbackTimer = null;
@@ -801,8 +826,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
                     barrier.release = null;
                     resolveBarrier();
                   };
-                  barrier.release = finish;
-                  releaseChildFallbackTimer = setTimeout(finish, 2_500);
+                  barrier.release = () => finish(false);
+                  releaseChildFallbackTimer = setTimeout(() => finish(true), 8_000);
                 }),
             )
             .then(() => {
@@ -811,7 +836,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
                 childExitReady = waitForProcessExit(pidToWatch, 2_000).then((dead) => {
                   childConfirmedDead = dead;
                   if (dead) {
-                    allow200 = true;
+                    postExitReadyAt = Date.now() + 220;
                   }
                 });
               }
@@ -842,8 +867,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         try {
           handle = await ensureViteServer(fakeRoot, targetPort);
         } catch (err) {
-          if (serverBindError !== null && isAddrInUseError(serverBindError)) {
-            throw serverBindError;
+          if (
+            (serverBindError !== null && isAddrInUseError(serverBindError)) ||
+            isTransientPortStealError(err, targetPort)
+          ) {
+            throw serverBindError ?? err;
           }
           throw err;
         }
@@ -854,11 +882,14 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
         expect(childPid).not.toBeNull();
         expect(childConfirmedDead).toBe(true);
+        expect(fallbackTriggered).toBe(false);
         expect(saw503BeforeChildExit).toBeGreaterThanOrEqual(1);
+        expect(saw503AfterChildExit).toBeGreaterThanOrEqual(1);
         expect(saw200AfterChildExit).toBe(true);
         expect(handle.ownedByUs).toBe(false);
         expect(handle.pid).toBeNull();
         expect(handle.port).toBe(targetPort);
+        expect(handle.reusePath).toBe('early-exit');
         expect(elapsedMs).toBeLessThan(4_000);
         await handle.stop();
       } finally {
@@ -986,6 +1017,323 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       }
       await fakeOwnServer?.close();
       await coordServer?.close();
+      if (fakeRoot !== null) {
+        rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  });
+
+  it('[R57-8] early-exit grace window fast-fails in <1000ms after child exit on foreign non-Ashtide or mismatched-root servers (never waits 2.5s)', async () => {
+    const scenarios: readonly {
+      readonly label: string;
+      readonly respond: (res: ServerResponse, otherRoot: string) => void;
+    }[] = [
+      {
+        label: 'foreign-non-ashtide',
+        respond: (res) => {
+          res.writeHead(200, { Connection: 'close', 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(FOREIGN_APP_HTML);
+        },
+      },
+      {
+        label: 'mismatched-qa-root',
+        respond: (res, otherRoot) => {
+          res.writeHead(200, {
+            Connection: 'close',
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cross-Origin-Opener-Policy': 'same-origin',
+            'Cross-Origin-Embedder-Policy': 'require-corp',
+            'X-Ashtide-Qa-Root': otherRoot,
+            'X-Ashtide-Qa-Instance': 'qa-other-worktree',
+          });
+          res.end(VALID_ASHTIDE_HTML);
+        },
+      },
+      {
+        label: 'foreign-http-404',
+        respond: (res) => {
+          res.writeHead(404, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Not Found');
+        },
+      },
+      {
+        label: 'foreign-http-500',
+        respond: (res) => {
+          res.writeHead(500, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Internal Server Error');
+        },
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      await withRetryableFreePort(async (targetPort) => {
+        let occupierServer: ManagedHttpServer | null = null;
+        let coordServer: ManagedHttpServer | null = null;
+        let fakeRoot: string | null = null;
+        let serverBindError: unknown = null;
+        let childReleasedAt = 0;
+        let probesAfterRelease = 0;
+
+        try {
+          const otherRoot = resolve(join(tmpdir(), `ashtide-other-root-${scenario.label}`));
+          occupierServer = createManagedHttpServer((_req, res) => {
+            if (childReleasedAt > 0) {
+              probesAfterRelease += 1;
+            }
+            scenario.respond(res, otherRoot);
+          });
+
+          coordServer = createManagedHttpServer((_req, res) => {
+            void occupierServer!
+              .listen(targetPort)
+              .then(() => {
+                childReleasedAt = Date.now();
+                res.writeHead(200, { Connection: 'close' });
+                res.end('bound');
+              })
+              .catch((err: unknown) => {
+                serverBindError = err;
+                res.writeHead(500, { Connection: 'close' });
+                res.end(String(err));
+              });
+          });
+
+          const coordPort = await coordServer.listen(0);
+          fakeRoot = createFakeViteProjectRoot(
+            [
+              "const http = require('node:http');",
+              `http.get('http://127.0.0.1:${coordPort}/bind', (res) => {`,
+              '  res.resume();',
+              "  res.on('end', () => {",
+              "    process.stderr.write('Error: Port already in use\\n');",
+              '    process.exit(1);',
+              '  });',
+              "}).on('error', () => process.exit(1));",
+            ].join('\n'),
+          );
+
+          const startedAt = Date.now();
+          let caughtError: Error | null = null;
+          let rejectedAt = 0;
+          try {
+            await ensureViteServer(fakeRoot, targetPort);
+          } catch (err) {
+            rejectedAt = Date.now();
+            if (
+              (serverBindError !== null && isAddrInUseError(serverBindError)) ||
+              isTransientPortStealError(err, targetPort)
+            ) {
+              throw serverBindError ?? err;
+            }
+            caughtError = err instanceof Error ? err : new Error(String(err));
+          }
+          const elapsedMs = rejectedAt - startedAt;
+          const postExitRejectMs = Math.max(0, rejectedAt - childReleasedAt);
+
+          expect(caughtError).not.toBeNull();
+          expect(caughtError!.message).toContain('Vite exited early with code 1');
+          expect(childReleasedAt).toBeGreaterThan(0);
+          expect(postExitRejectMs).toBeLessThan(1_000);
+          expect(probesAfterRelease).toBeGreaterThanOrEqual(1);
+          expect(probesAfterRelease).toBeLessThanOrEqual(3);
+          expect(elapsedMs).toBeLessThan(4_000);
+          expect(await isPortListening(targetPort, '127.0.0.1', 400)).toBe(true);
+        } finally {
+          await occupierServer?.close();
+          await coordServer?.close();
+          if (fakeRoot !== null) {
+            rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+          }
+        }
+      });
+    }
+  });
+
+  it('[R57-8] early-exit grace window respects AbortSignal and rejects in <1000ms while sibling stays 503', async () => {
+    await withRetryableFreePort(async (targetPort) => {
+      let warmingServer: ManagedHttpServer | null = null;
+      let coordServer: ManagedHttpServer | null = null;
+      let fakeRoot: string | null = null;
+      let serverBindError: unknown = null;
+      let childPid: number | null = null;
+      let childConfirmedDead = false;
+      let releaseChildFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+      const barrier: { release: (() => void) | null } = { release: null };
+
+      try {
+        const abortController = new AbortController();
+        let saw503BeforeChildExit = 0;
+        let saw503AfterChildExit = 0;
+        let fallbackTriggered = false;
+        let abortedAt = 0;
+        let childExitReady: Promise<void> | null = null;
+
+        warmingServer = createManagedHttpServer((_req, res) => {
+          if (childConfirmedDead) {
+            saw503AfterChildExit += 1;
+            if (saw503AfterChildExit === 2 && !abortController.signal.aborted) {
+              abortedAt = Date.now();
+              abortController.abort(new Error('r57-8 grace abort'));
+            }
+          } else {
+            saw503BeforeChildExit += 1;
+          }
+          res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('warming up');
+          if (barrier.release !== null) {
+            const release = barrier.release;
+            barrier.release = null;
+            release();
+          }
+        });
+
+        coordServer = createManagedHttpServer((req, res) => {
+          const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+          const parsedPid = Number(parsed.searchParams.get('pid') ?? '0');
+          if (Number.isInteger(parsedPid) && parsedPid > 0) {
+            childPid = parsedPid;
+          }
+          void warmingServer!
+            .listen(targetPort)
+            .then(
+              () =>
+                new Promise<void>((resolveBarrier) => {
+                  if (saw503BeforeChildExit > 0) {
+                    resolveBarrier();
+                    return;
+                  }
+                  const finish = (fromFallback: boolean): void => {
+                    if (fromFallback) {
+                      fallbackTriggered = true;
+                    }
+                    if (releaseChildFallbackTimer !== null) {
+                      clearTimeout(releaseChildFallbackTimer);
+                      releaseChildFallbackTimer = null;
+                    }
+                    barrier.release = null;
+                    resolveBarrier();
+                  };
+                  barrier.release = () => finish(false);
+                  releaseChildFallbackTimer = setTimeout(() => finish(true), 8_000);
+                }),
+            )
+            .then(() => {
+              const pidToWatch = childPid;
+              if (pidToWatch !== null) {
+                childExitReady = waitForProcessExit(pidToWatch, 2_000).then((dead) => {
+                  childConfirmedDead = dead;
+                });
+              }
+              res.writeHead(200, { Connection: 'close' });
+              res.end('bound');
+            })
+            .catch((err: unknown) => {
+              serverBindError = err;
+              res.writeHead(500, { Connection: 'close' });
+              res.end(String(err));
+            });
+        });
+
+        const coordPort = await coordServer.listen(0);
+        fakeRoot = createFakeViteProjectRoot(
+          [
+            "const http = require('node:http');",
+            `http.get('http://127.0.0.1:${coordPort}/bind?pid=' + process.pid, (res) => {`,
+            '  res.resume();',
+            "  res.on('end', () => process.exit(1));",
+            "}).on('error', () => process.exit(1));",
+          ].join('\n'),
+        );
+
+        const startedAt = Date.now();
+        let caughtError: Error | null = null;
+        let rejectedAt = 0;
+        try {
+          await ensureViteServer(fakeRoot, targetPort, abortController.signal);
+        } catch (err) {
+          rejectedAt = Date.now();
+          if (
+            (serverBindError !== null && isAddrInUseError(serverBindError)) ||
+            isTransientPortStealError(err, targetPort)
+          ) {
+            throw serverBindError ?? err;
+          }
+          caughtError = err instanceof Error ? err : new Error(String(err));
+        }
+
+        if (childExitReady !== null) {
+          await childExitReady;
+        }
+        expect(caughtError).not.toBeNull();
+        expect(caughtError!.message).toContain('r57-8 grace abort');
+        expect(fallbackTriggered).toBe(false);
+        expect(saw503AfterChildExit).toBeGreaterThanOrEqual(2);
+        expect(abortedAt).toBeGreaterThan(0);
+        expect(Math.max(0, rejectedAt - abortedAt)).toBeLessThan(1_000);
+        expect(rejectedAt - startedAt).toBeLessThan(4_000);
+      } finally {
+        if (barrier.release !== null) {
+          const release = barrier.release;
+          barrier.release = null;
+          release();
+        }
+        if (releaseChildFallbackTimer !== null) {
+          clearTimeout(releaseChildFallbackTimer);
+        }
+        if (!childConfirmedDead && childPid !== null) {
+          killProcessTree(childPid);
+        }
+        await warmingServer?.close();
+        await coordServer?.close();
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
+      }
+    });
+  });
+
+  it('[R58-2] ensureViteServer reports reusePath="preexisting" when a matching QA server is already listening before spawn', async () => {
+    let existingServer: ManagedHttpServer | null = null;
+    let fakeRoot: string | null = null;
+
+    try {
+      let fakeRootResolved = '';
+      existingServer = createManagedHttpServer((_req, res) => {
+        res.writeHead(200, {
+          Connection: 'close',
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          'X-Ashtide-Qa-Root': fakeRootResolved,
+          'X-Ashtide-Qa-Instance': 'qa-preexisting-server',
+        });
+        res.end(VALID_ASHTIDE_HTML);
+      });
+
+      const boundPort = await existingServer.listen(0);
+      fakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+          'process.exit(1);',
+        ].join('\n'),
+      );
+      fakeRootResolved = resolve(fakeRoot);
+
+      const startedAt = Date.now();
+      const handle = await ensureViteServer(fakeRoot, boundPort);
+      const elapsedMs = Date.now() - startedAt;
+
+      expect(handle.ownedByUs).toBe(false);
+      expect(handle.pid).toBeNull();
+      expect(handle.port).toBe(boundPort);
+      expect(handle.reusePath).toBe('preexisting');
+      expect(existsSync(join(fakeRoot, CHILD_PID_MARKER_FILE))).toBe(false);
+      expect(elapsedMs).toBeLessThan(1_000);
+      await handle.stop();
+    } finally {
+      await existingServer?.close();
       if (fakeRoot !== null) {
         rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }

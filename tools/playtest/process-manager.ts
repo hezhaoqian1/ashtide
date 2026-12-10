@@ -13,11 +13,14 @@ const DEVTOOLS_PORT_REGEX =
 const ANSI_ESCAPE_REGEX = /\x1B\[[0-9;]*[A-Za-z]/g;
 const VITE_LOCAL_URL_REGEX = /http:\/\/127\.0\.0\.1:(\d+)(?:\/|\s|$)/;
 
+export type ViteServerReusePath = 'preexisting' | 'live-poll' | 'early-exit';
+
 export interface ViteServerHandle {
   readonly port: number;
   readonly baseUrl: string;
   readonly ownedByUs: boolean;
   readonly pid: number | null;
+  readonly reusePath?: ViteServerReusePath;
   stop(): Promise<void>;
 }
 
@@ -235,9 +238,13 @@ export async function probeAshtideHttp(
   baseUrl: string,
   timeoutMs = 2_000,
   expectedQaRoot?: string,
+  signal?: AbortSignal,
 ): Promise<AshtideHttpProbeResult> {
   try {
-    const res = await fetch(`${baseUrl}/`, { signal: AbortSignal.timeout(timeoutMs) });
+    const timeoutSignal = AbortSignal.timeout(Math.max(1, Math.trunc(timeoutMs)));
+    const requestSignal =
+      signal !== undefined ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
+    const res = await fetch(`${baseUrl}/`, { signal: requestSignal });
     if (!res.ok) {
       return {
         ok: false,
@@ -312,6 +319,7 @@ export async function ensureViteServer(
           baseUrl,
           ownedByUs: false,
           pid: null,
+          reusePath: 'preexisting',
           stop: async () => {
             // Do not terminate an externally started matching QA Vite server
           },
@@ -414,6 +422,7 @@ export async function ensureViteServer(
   const reuseSiblingServer = async (
     siblingPort: number,
     siblingBaseUrl: string,
+    reusePath: Exclude<ViteServerReusePath, 'preexisting'>,
   ): Promise<ViteServerHandle> => {
     // [R53-3] Terminate our duplicate child; boundByUs stays false so stop() never stalls 5s
     // waiting for the sibling QA server's port to close.
@@ -424,6 +433,7 @@ export async function ensureViteServer(
       baseUrl: siblingBaseUrl,
       ownedByUs: false,
       pid: null,
+      reusePath,
       stop: async () => {
         // Do not terminate a sibling QA Vite server that won the port race
       },
@@ -440,22 +450,46 @@ export async function ensureViteServer(
         throw spawnError;
       }
       if (exited) {
-        // If our duplicate child exited early (e.g. EADDRINUSE) because a sibling or external
-        // same-root QA server won the port race, cleanly reuse it instead of failing.
+        // [R57-8] If our duplicate child exited early (e.g. EADDRINUSE) because a sibling or
+        // external same-root QA server won the port race, allow a bounded grace window while the
+        // winner finishes middleware startup, while failing fast on foreign/incompatible servers.
         if (resolvedPort > 0) {
           const siblingBaseUrl = `http://127.0.0.1:${resolvedPort}`;
-          const siblingProbe = await probeAshtideHttp(siblingBaseUrl, 1_000, normalizedProjectRoot);
-          if (signal?.aborted) {
-            throw createAbortError(signal);
-          }
-          if (
-            siblingProbe.ok &&
-            siblingProbe.isAshtide &&
-            siblingProbe.hasCrossOriginIsolation &&
-            siblingProbe.matchesQaRoot &&
-            siblingProbe.instanceId !== instanceId
-          ) {
-            return await reuseSiblingServer(resolvedPort, siblingBaseUrl);
+          const graceDeadline = Math.min(deadline, Date.now() + 2_500);
+          while (true) {
+            if (signal?.aborted) {
+              throw createAbortError(signal);
+            }
+            const probeBudgetMs = graceDeadline - Date.now();
+            if (probeBudgetMs <= 0) {
+              break;
+            }
+            const siblingProbe = await probeAshtideHttp(
+              siblingBaseUrl,
+              Math.max(1, Math.min(500, probeBudgetMs)),
+              normalizedProjectRoot,
+              signal,
+            );
+            if (signal?.aborted) {
+              throw createAbortError(signal);
+            }
+            if (
+              siblingProbe.ok &&
+              siblingProbe.isAshtide &&
+              siblingProbe.hasCrossOriginIsolation &&
+              siblingProbe.matchesQaRoot &&
+              siblingProbe.instanceId !== instanceId
+            ) {
+              return await reuseSiblingServer(resolvedPort, siblingBaseUrl, 'early-exit');
+            }
+            if (siblingProbe.ok || (siblingProbe.status !== 0 && siblingProbe.status !== 503)) {
+              break;
+            }
+            const remainingMs = graceDeadline - Date.now();
+            if (remainingMs <= 0) {
+              break;
+            }
+            await sleep(Math.min(90, remainingMs), signal);
           }
         }
         throw new Error(
@@ -484,7 +518,7 @@ export async function ensureViteServer(
               siblingConfirmed = true;
               throw createAbortError(signal);
             }
-            return await reuseSiblingServer(resolvedPort, candidateBaseUrl);
+            return await reuseSiblingServer(resolvedPort, candidateBaseUrl, 'live-poll');
           }
         }
       }
