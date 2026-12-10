@@ -14,7 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, parse, resolve } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
-import type { HtmlTagDescriptor, Plugin } from 'vite';
+import { createServer, type HtmlTagDescriptor, type Plugin } from 'vite';
 import { describe, expect, it } from 'vitest';
 import {
   auditBuiltHtml,
@@ -47,11 +47,14 @@ import {
   createAshtideViteConfig,
   createBuildMetaTags,
   createBuildRuntimeScriptTag,
+  createPhaserSlimInternalsPlugin,
   DEFAULT_BASE_PATH,
   DEFAULT_PHASER_MODE,
   DEFAULT_SERVER_PORT,
   PHASER_SLIM_DEFINES,
   PHASER_SLIM_ENTRY,
+  PHASER_SLIM_FX_STUB,
+  PHASER_SLIM_PIPELINE_MANAGER,
   resolveBasePath,
   resolvePhaserMode,
   resolveServerPort,
@@ -277,6 +280,9 @@ describe('vite.config.ts build hardening & determinism', () => {
       expect(phaserGroup.test.test('D:\\repo\\node_modules\\eventemitter3\\index.js')).toBe(true);
       expect(phaserGroup.test.test('D:\\repo\\tools\\release\\phaser-slim.js')).toBe(true);
       expect(phaserGroup.test.test('/repo/tools/release/phaser-slim.js?commonjs-entry')).toBe(true);
+      expect(phaserGroup.test.test('D:\\repo\\tools\\release\\phaser-slim-pipeline-manager.cjs')).toBe(true);
+      expect(phaserGroup.test.test('/repo/tools/release/phaser-slim-fx-stub.cjs?commonjs-proxy')).toBe(true);
+      expect(phaserGroup.test.test('/repo/tools/release/other.js')).toBe(false);
       expect(phaserGroup.test.test('/repo/src/game/AshtideScene.ts')).toBe(false);
     }
     if (simGroup?.test instanceof RegExp) {
@@ -372,6 +378,19 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(slimAliases[0]?.find instanceof RegExp && slimAliases[0].find.test('phaser/src/const.js')).toBe(false);
     expect(slimAliases[0]?.replacement).toBe(PHASER_SLIM_ENTRY);
     expect(existsSync(PHASER_SLIM_ENTRY)).toBe(true);
+    expect(existsSync(PHASER_SLIM_PIPELINE_MANAGER)).toBe(true);
+    expect(existsSync(PHASER_SLIM_FX_STUB)).toBe(true);
+    const slimPluginNames = (slimCfg.plugins ?? []).map((p) =>
+      p && typeof p === 'object' && !Array.isArray(p) && 'name' in p ? p.name : undefined,
+    );
+    expect(slimPluginNames).toEqual(['ashtide-build-meta', 'ashtide-phaser-slim-internals']);
+    // [Audit R47 P0] optimizeDeps MUST mirror slim defines and internals plugin so `npm run dev` stays in parity with `vite build`
+    expect(slimCfg.optimizeDeps?.rolldownOptions?.transform?.define).toEqual(PHASER_SLIM_DEFINES);
+    const optPlugins = slimCfg.optimizeDeps?.rolldownOptions?.plugins;
+    const optPluginNames = (Array.isArray(optPlugins) ? optPlugins : optPlugins ? [optPlugins] : []).map(
+      (p) => (p && typeof p === 'object' && !Array.isArray(p) && 'name' in p ? p.name : undefined),
+    );
+    expect(optPluginNames).toEqual(['ashtide-phaser-slim-internals']);
 
     // Custom projectRoot must resolve slim entry relative to projectRoot
     const customRootCfg = createAshtideViteConfig({
@@ -384,13 +403,18 @@ describe('vite.config.ts build hardening & determinism', () => {
       resolve(CONFIG_ROOT, 'custom-root-fixture', 'tools/release/phaser-slim.js'),
     );
 
-    // Full fallback mode omits slim alias and defines while preserving codeSplitting
+    // Full fallback mode omits slim alias, internals plugin, and defines while preserving codeSplitting
     const fullCfg = createAshtideViteConfig({
       env: { ASHTIDE_PHASER_MODE: 'full' },
       identity: fixedIdentity,
     });
     expect(fullCfg.resolve).toBeUndefined();
     expect(fullCfg.define).toBeUndefined();
+    expect(fullCfg.optimizeDeps).toBeUndefined();
+    const fullPluginNames = (fullCfg.plugins ?? []).map((p) =>
+      p && typeof p === 'object' && !Array.isArray(p) && 'name' in p ? p.name : undefined,
+    );
+    expect(fullPluginNames).toEqual(['ashtide-build-meta']);
     expect(fullCfg.build?.rolldownOptions?.output).toBeDefined();
 
     if (process.platform === 'win32') {
@@ -575,6 +599,385 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(indexHtml).toContain("window.location.protocol === 'file:'");
     expect(indexHtml).toContain('MutationObserver');
     expect(indexHtml).not.toContain('/assets/');
+  });
+
+  it('intercepts Phaser PipelineManager/FX internals only in slim mode and preserves slim PipelineManager & FX runtime contracts', async () => {
+    // 1. Verify createPhaserSlimInternalsPlugin resolveId routing & strict scoping
+    const customRoot = resolve(CONFIG_ROOT, 'custom-slim-root');
+    const plugin = createPhaserSlimInternalsPlugin(customRoot);
+    expect(plugin.name).toBe('ashtide-phaser-slim-internals');
+    expect(plugin.enforce).toBe('pre');
+    const resolveHook = typeof plugin.resolveId === 'function' ? plugin.resolveId : plugin.resolveId?.handler;
+    expect(typeof resolveHook).toBe('function');
+
+    const mockResolveMap = new Map<string, string>([
+      [
+        './PipelineManager::D:\\repo\\node_modules\\phaser\\src\\renderer\\webgl\\WebGLRenderer.js',
+        'D:\\repo\\node_modules\\phaser\\src\\renderer\\webgl\\PipelineManager.js',
+      ],
+      [
+        '../components/FX::D:/repo/node_modules/phaser/src/gameobjects/components/PostPipeline.js',
+        'D:/repo/node_modules/phaser/src/gameobjects/components/FX.js?commonjs-proxy',
+      ],
+      [
+        './fx::D:/repo/node_modules/phaser/src/phaser.js',
+        'D:/repo/node_modules/phaser/src/fx/index.js',
+      ],
+      [
+        './MultiPipeline::D:/repo/node_modules/phaser/src/renderer/webgl/WebGLRenderer.js',
+        'D:/repo/node_modules/phaser/src/renderer/webgl/pipelines/MultiPipeline.js',
+      ],
+      [
+        './PipelineManager::D:/repo/src/game/AshtideScene.ts',
+        'D:/repo/src/game/PipelineManager.ts',
+      ],
+    ]);
+    let resolveCalls = 0;
+    const mockCtx = {
+      async resolve(source: string, importer: string) {
+        resolveCalls += 1;
+        const hit = mockResolveMap.get(`${source}::${importer}`);
+        return hit ? { id: hit } : null;
+      },
+    };
+    const invokeResolve = (source: string, importer: string | undefined) =>
+      (resolveHook as (this: unknown, s: string, i: string | undefined, o: Record<string, unknown>) => Promise<unknown>).call(
+        mockCtx,
+        source,
+        importer,
+        {},
+      );
+
+    expect(
+      await invokeResolve(
+        './PipelineManager',
+        'D:\\repo\\node_modules\\phaser\\src\\renderer\\webgl\\WebGLRenderer.js',
+      ),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-pipeline-manager.cjs'));
+    expect(
+      await invokeResolve(
+        '../components/FX',
+        'D:/repo/node_modules/phaser/src/gameobjects/components/PostPipeline.js',
+      ),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-fx-stub.cjs'));
+    // Unrelated / lowercase ./fx / non-Phaser / missing-importer paths must short-circuit cleanly
+    const callsBeforePassthrough = resolveCalls;
+    expect(await invokeResolve('./fx', 'D:/repo/node_modules/phaser/src/phaser.js')).toBeNull();
+    expect(
+      await invokeResolve(
+        './MultiPipeline',
+        'D:/repo/node_modules/phaser/src/renderer/webgl/WebGLRenderer.js',
+      ),
+    ).toBeNull();
+    expect(await invokeResolve('./PipelineManager', 'D:/repo/src/game/AshtideScene.ts')).toBeNull();
+    expect(await invokeResolve('./PipelineManager', undefined)).toBeNull();
+    expect(resolveCalls).toBe(callsBeforePassthrough);
+
+    // 2. Execute phaser-slim-pipeline-manager.cjs in VM and verify dependencies + lifecycle + fail-loudly guards
+    const pmSource = readFileSync(PHASER_SLIM_PIPELINE_MANAGER, 'utf8');
+    const pmRequires: string[] = [];
+    const deviceState = { os: { desktop: true } };
+    function makeSimpleClass(def: Record<string, unknown>) {
+      const Ctor = function (this: Record<string, unknown>, ...args: unknown[]) {
+        const init = def.initialize as ((...a: unknown[]) => void) | undefined;
+        if (init) init.apply(this, args);
+      } as unknown as new (...args: unknown[]) => Record<string, unknown>;
+      for (const [k, v] of Object.entries(def)) {
+        if (k !== 'initialize') (Ctor.prototype as Record<string, unknown>)[k] = v;
+      }
+      return Ctor;
+    }
+    class MockCustomMap {
+      entries: Record<string, unknown> = {};
+      constructor(initial?: Array<[string, unknown]>) {
+        if (initial) {
+          for (const [k, v] of initial) this.entries[k] = v;
+        }
+      }
+      has(k: string) {
+        return Object.prototype.hasOwnProperty.call(this.entries, k);
+      }
+      get(k: string) {
+        return this.entries[k];
+      }
+      set(k: string, v: unknown) {
+        this.entries[k] = v;
+        return this;
+      }
+      delete(k: string) {
+        delete this.entries[k];
+        return this;
+      }
+      contains(v: unknown) {
+        return Object.values(this.entries).includes(v);
+      }
+      each(cb: (k: string, v: unknown) => void) {
+        for (const [k, v] of Object.entries(this.entries)) cb(k, v);
+      }
+      clear() {
+        this.entries = {};
+      }
+    }
+    const pipelineConst = {
+      MULTI_PIPELINE: 'MultiPipeline',
+      SINGLE_PIPELINE: 'SinglePipeline',
+      MOBILE_PIPELINE: 'MobilePipeline',
+    };
+    const makeMockPipelineClass = (kind: string, forceZero = false) =>
+      class MockPipeline {
+        kind = kind;
+        forceZero = forceZero;
+        isPostFX = false;
+        isPreFX = false;
+        hasBooted = false;
+        glReset = false;
+        name = '';
+        manager: unknown = null;
+        currentShader = { program: Symbol(kind) };
+        bootCount = 0;
+        resizeCalls: Array<[number, number]> = [];
+        bindCount = 0;
+        unbindCount = 0;
+        flushCount = 0;
+        rebindCount = 0;
+        restoreCount = 0;
+        onBindArgs: unknown[] = [];
+        updateProjCount = 0;
+        boot() {
+          this.hasBooted = true;
+          this.bootCount += 1;
+        }
+        resize(w: number, h: number) {
+          this.resizeCalls.push([w, h]);
+        }
+        bind() {
+          this.bindCount += 1;
+        }
+        unbind() {
+          this.unbindCount += 1;
+        }
+        flush() {
+          this.flushCount += 1;
+        }
+        rebind() {
+          this.rebindCount += 1;
+        }
+        restoreContext() {
+          this.restoreCount += 1;
+        }
+        updateProjectionMatrix() {
+          this.updateProjCount += 1;
+        }
+        onBind(go: unknown) {
+          this.onBindArgs.push(go);
+        }
+      };
+
+    const pmModule = { exports: {} as unknown };
+    (
+      runInContext(
+        `(function(require, module, exports) { ${pmSource}\n })`,
+        createContext({ console, Object, Error, Boolean }),
+      ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void
+    )(
+      (id: string) => {
+        pmRequires.push(id);
+        expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser dep: ${id}`).toBe(true);
+        if (id.endsWith('/utils/Class.js')) return makeSimpleClass;
+        if (id.endsWith('/pipelines/const.js')) return pipelineConst;
+        if (id.endsWith('/structs/Map.js')) return MockCustomMap;
+        if (id.endsWith('/device/index.js')) return deviceState;
+        if (id.endsWith('/MultiPipeline.js')) return makeMockPipelineClass('multi', false);
+        if (id.endsWith('/SinglePipeline.js')) return makeMockPipelineClass('single', true);
+        if (id.endsWith('/MobilePipeline.js')) return makeMockPipelineClass('mobile', true);
+        if (id.endsWith('/array/Each.js')) {
+          return (arr: unknown[], cb: (v: unknown) => void) => arr.forEach(cb);
+        }
+        if (id.endsWith('/array/Remove.js')) {
+          return (arr: unknown[], item: unknown) => {
+            const idx = arr.indexOf(item);
+            if (idx !== -1) arr.splice(idx, 1);
+          };
+        }
+        throw new Error(`Unexpected require in phaser-slim-pipeline-manager.cjs: ${id}`);
+      },
+      pmModule,
+      pmModule.exports,
+    );
+    // Ensure zero FX/Utility/Light/Rope/BitmapMask/RenderTarget requires slipped in
+    expect(
+      pmRequires.some((r) => /FX|Utility|Light|Rope|BitmapMask|RenderTarget/.test(r)),
+    ).toBe(false);
+
+    const SlimPipelineManager = pmModule.exports as new (renderer: unknown) => Record<string, unknown>;
+    const glCalls: string[] = [];
+    const mockRenderer = {
+      game: { id: 'ashtide-test-game' },
+      width: 540,
+      height: 960,
+      currentProgram: null as unknown,
+      vaoExtension: { bindVertexArrayOES: () => glCalls.push('vao:null') },
+      hasActiveStencilMask: () => false,
+      setBlendMode: () => glCalls.push('blend:0'),
+      gl: {
+        DEPTH_TEST: 1,
+        CULL_FACE: 2,
+        STENCIL_TEST: 3,
+        DEPTH_BUFFER_BIT: 4,
+        STENCIL_BUFFER_BIT: 8,
+        disable: (cap: number) => glCalls.push(`disable:${cap}`),
+        clear: (mask: number) => glCalls.push(`clear:${mask}`),
+        viewport: (x: number, y: number, w: number, h: number) => glCalls.push(`vp:${x},${y},${w},${h}`),
+      },
+    };
+
+    const pm = new SlimPipelineManager(mockRenderer);
+    (pm.boot as (cfg: unknown, def: string, autoMobile: boolean) => void)(
+      { frameInc: 64 },
+      'MultiPipeline',
+      true,
+    );
+    expect((pm.renderTargets as unknown[]).length).toBe(0);
+    expect(pm.UTILITY_PIPELINE).toBeNull();
+    expect(pm.FX_PIPELINE).toBeNull();
+    expect(pm.BITMAPMASK_PIPELINE).toBeNull();
+    expect(pm.MULTI_PIPELINE).toBeTruthy();
+    expect(pm.MOBILE_PIPELINE).toBeTruthy();
+    expect(pm.default).toBe(pm.MULTI_PIPELINE);
+    expect((pm.has as (k: string) => boolean)('MultiPipeline')).toBe(true);
+    expect((pm.has as (k: string) => boolean)('SinglePipeline')).toBe(true);
+    expect((pm.has as (k: string) => boolean)('MobilePipeline')).toBe(true);
+
+    // Switching active pipeline binds, updates projection, and tracks forceZero
+    const multi = (pm.setMulti as () => Record<string, unknown>)();
+    expect(multi).toBe(pm.MULTI_PIPELINE);
+    expect(multi.bindCount).toBe(1);
+    expect(multi.updateProjCount).toBe(1);
+    expect((pm.forceZero as () => boolean)()).toBe(false);
+    mockRenderer.currentProgram = (multi.currentShader as { program: symbol }).program;
+    expect((pm.isCurrent as (p: unknown) => boolean)(multi)).toBe(true);
+
+    const mobile = (pm.get as (k: string) => Record<string, unknown>)('MobilePipeline');
+    (pm.set as (p: unknown) => unknown)(mobile);
+    expect(multi.flushCount).toBe(1);
+    expect(multi.unbindCount).toBe(1);
+    expect(mobile.bindCount).toBe(1);
+    expect((pm.forceZero as () => boolean)()).toBe(true);
+
+    // clear -> rebind -> restoreContext lifecycle
+    (pm.clear as () => void)();
+    expect(pm.current).toBeNull();
+    expect(pm.previous).toBe(mobile);
+    (pm.restoreContext as () => void)();
+    expect(pm.current).toBe(mobile);
+    expect(mobile.rebindCount).toBe(1);
+    expect(mobile.restoreCount).toBe(1);
+    expect(glCalls).toContain('vp:0,0,540,960');
+
+    // preBatch / postBatch / preBatchCamera / postBatchCamera no-op cleanly when hasPostPipeline=false
+    (pm.preBatch as (g: unknown) => void)({ hasPostPipeline: false });
+    (pm.postBatch as (g: unknown) => void)({ hasPostPipeline: false });
+    (pm.preBatchCamera as (c: unknown) => void)({ hasPostPipeline: false });
+    (pm.postBatchCamera as (c: unknown) => void)({ hasPostPipeline: false });
+
+    // Unsupported FX/Utility methods must fail loudly with actionable slim-mode error
+    for (const badMethod of [
+      'copyFrame',
+      'copyToGame',
+      'drawFrame',
+      'blendFrames',
+      'blendFramesAdditive',
+      'clearFrame',
+      'blitFrame',
+      'copyFrameRect',
+      'setUtility',
+      'setFX',
+      'getRenderTarget',
+      'getSwapRenderTarget',
+      'getAltSwapRenderTarget',
+    ]) {
+      expect(() => (pm[badMethod] as () => void)()).toThrow(/ASHTIDE_PHASER_MODE=slim/);
+    }
+
+    // autoMobilePipeline selects MobilePipeline on non-desktop devices
+    deviceState.os.desktop = false;
+    const mobilePm = new SlimPipelineManager(mockRenderer);
+    (mobilePm.boot as (cfg: unknown, def: string, autoMobile: boolean) => void)(
+      undefined,
+      'MultiPipeline',
+      true,
+    );
+    expect(mobilePm.default).toBe(mobilePm.MOBILE_PIPELINE);
+
+    // [Audit R47 P3-3] Configuring a pruned defaultPipeline in slim mode MUST fail fast with actionable error
+    const badDefPm = new SlimPipelineManager(mockRenderer);
+    expect(() =>
+      (badDefPm.boot as (cfg: unknown, def: string, autoMobile: boolean) => void)(
+        undefined,
+        'UtilityPipeline',
+        false,
+      ),
+    ).toThrow(/ASHTIDE_PHASER_MODE=slim/);
+
+    // destroy() must clean up and remain safely idempotent if called twice
+    (pm.destroy as () => void)();
+    expect(pm.renderer).toBeNull();
+    expect(pm.MULTI_PIPELINE).toBeNull();
+    expect(() => (pm.destroy as () => void)()).not.toThrow();
+
+    // 3. Execute phaser-slim-fx-stub.cjs in VM and verify lifecycle + fail-loudly guards
+    const fxSource = readFileSync(PHASER_SLIM_FX_STUB, 'utf8');
+    const fxRequires: string[] = [];
+    const fxModule = { exports: {} as unknown };
+    (
+      runInContext(
+        `(function(require, module, exports) { ${fxSource}\n })`,
+        createContext({ Error, Boolean }),
+      ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void
+    )(
+      (id: string) => {
+        fxRequires.push(id);
+        expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser dep: ${id}`).toBe(true);
+        if (id.endsWith('/utils/Class.js')) return makeSimpleClass;
+        throw new Error(`Unexpected require in phaser-slim-fx-stub.cjs: ${id}`);
+      },
+      fxModule,
+      fxModule.exports,
+    );
+    expect(fxRequires).toEqual(['phaser/src/utils/Class.js']);
+
+    const SlimFX = fxModule.exports as new (go: unknown, isPost: boolean) => Record<string, unknown>;
+    let resetPostCalls = 0;
+    let resetPipelineCalls = 0;
+    const mockGo = {
+      resetPostPipeline: () => {
+        resetPostCalls += 1;
+      },
+      resetPipeline: () => {
+        resetPipelineCalls += 1;
+      },
+    };
+    const postFx = new SlimFX(mockGo, true);
+    const preFx = new SlimFX(mockGo, false);
+    expect(postFx.isPost).toBe(true);
+    expect(preFx.isPost).toBe(false);
+    expect((preFx.setPadding as (n: number) => unknown)(8)).toBe(mockGo);
+    expect(preFx.padding).toBe(8);
+    // [Audit R47 P3-2] postFX.enable() no-ops cleanly like stock Phaser, while preFX.enable() fails loudly in slim mode
+    expect(() => (postFx.enable as () => void)()).not.toThrow();
+    expect(() => (preFx.enable as () => void)()).toThrow(/ASHTIDE_PHASER_MODE=slim/);
+    expect(preFx.enabled).toBe(false);
+    expect((preFx.disable as (c: boolean) => unknown)(true)).toBe(mockGo);
+    expect(resetPipelineCalls).toBe(1);
+    expect((postFx.clear as () => unknown)()).toBe(mockGo);
+    expect(resetPostCalls).toBe(1);
+    for (const fxMethod of ['add', 'addGlow', 'addBloom', 'addBlur', 'addColorMatrix', 'addShadow', 'addVignette']) {
+      expect(() => (postFx[fxMethod] as () => void)()).toThrow(/ASHTIDE_PHASER_MODE=slim/);
+    }
+    (postFx.destroy as () => void)();
+    (preFx.destroy as () => void)();
+    expect(postFx.gameObject).toBeNull();
+    expect(preFx.gameObject).toBeNull();
   });
 
   it('executes index.html inline #boot-loader script across file://, error/watchdog, background-tab, and reduced-motion lifecycles', () => {
@@ -2063,6 +2466,15 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       for (const chunk of [phaserChunk!, simChunk!, renderChunk!, indexChunk!]) {
         expect(chunk.bytes, `chunk ${chunk.relativePath} exceeded 600 KiB ceiling`).toBeLessThan(600 * 1024);
       }
+      // Phaser Slim Round-2: pruned FX/Utility/Light/Rope/BitmapMask WebGL pipelines keep phaser-engine well under 500 KiB
+      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-2 500 KiB ceiling`).toBeLessThan(
+        500 * 1024,
+      );
+      const builtPhaserCode = readFileSync(join(outDir, phaserChunk!.relativePath), 'utf8');
+      expect(builtPhaserCode).toContain('ASHTIDE_PHASER_MODE=slim');
+      expect(builtPhaserCode).not.toContain('SHADER_NAME BLOOM_FS');
+      expect(builtPhaserCode).not.toContain('SHADER_NAME GLOW_FS');
+      expect(builtPhaserCode).not.toContain('uMainSampler2');
 
       // Verify ASHTIDE_PHASER_MODE=full escape hatch builds cleanly with larger stock Phaser engine chunk
       const fullOutDir = join(tmpDir, 'dist-full-fallback');
@@ -2078,6 +2490,12 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(fullPhaserChunk).toBeDefined();
       expect(fullPhaserChunk!.bytes).toBeGreaterThan(1_000_000);
       expect(fullPhaserChunk!.bytes).toBeGreaterThan(phaserChunk!.bytes * 1.8);
+      // [Audit R47 P3-1] Verify full mode truly bundles stock Phaser PipelineManager/FX without slim leakage
+      const builtFullPhaserCode = readFileSync(join(fullOutDir, fullPhaserChunk!.relativePath), 'utf8');
+      expect(builtFullPhaserCode).not.toContain('ASHTIDE_PHASER_MODE=slim');
+      expect(builtFullPhaserCode).toContain('SHADER_NAME BLOOM_FS');
+      expect(builtFullPhaserCode).toContain('SHADER_NAME GLOW_FS');
+      expect(builtFullPhaserCode).toContain('uMainSampler2');
 
       // Verify actual built HTML contains deterministic meta tags & only relative asset URLs
       const builtHtml = readFileSync(join(outDir, 'index.html'), 'utf8');
@@ -2131,5 +2549,40 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(String(badCliRes.stderr ?? '')).toContain('FAIL');
       expect(String(badCliRes.stderr ?? '')).toContain('/abs-subpath/assets/');
     });
+  }, 60_000);
+
+  it('[Audit R47 P0] Vite dev server optimizeDeps applies PHASER_SLIM_DEFINES and slim PipelineManager/FX without phaser3spectorjs or BloomFX', async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), 'ashtide-dev-opt-test-'));
+    let server: Awaited<ReturnType<typeof createServer>> | null = null;
+    try {
+      server = await createServer({
+        root: PROJECT_ROOT,
+        cacheDir,
+        logLevel: 'silent',
+        server: { port: 0, strictPort: false },
+      });
+      await server.listen();
+      const addr = server.httpServer?.address();
+      const port = addr && typeof addr === 'object' ? addr.port : 0;
+      expect(port).toBeGreaterThan(0);
+
+      const slimRes = await fetch(`http://127.0.0.1:${port}/tools/release/phaser-slim.js`);
+      expect(slimRes.status).toBe(200);
+      const slimCode = await slimRes.text();
+      const gameImportMatch = /from\s+"([^"]*phaser_src_core_Game[^"]*)"/.exec(slimCode);
+      expect(gameImportMatch?.[1]).toBeTruthy();
+
+      const depRes = await fetch(`http://127.0.0.1:${port}${gameImportMatch![1]}`);
+      expect(depRes.status).toBe(200);
+      const depBody = await depRes.text();
+      expect(depBody).not.toContain('phaser3spectorjs');
+      expect(depBody).not.toContain('SHADER_NAME BLOOM_FS');
+      expect(depBody).not.toContain('SHADER_NAME GLOW_FS');
+      expect(depBody).not.toContain('uMainSampler2');
+      expect(depBody).toContain('ASHTIDE_PHASER_MODE=slim');
+    } finally {
+      await server?.close();
+      rmSync(cacheDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    }
   }, 60_000);
 });

@@ -13,7 +13,20 @@ export const DEFAULT_PHASER_MODE = 'slim' as const;
 export type PhaserBuildMode = 'slim' | 'full';
 export const CONFIG_ROOT = dirname(fileURLToPath(import.meta.url));
 export const PHASER_SLIM_ENTRY = resolve(CONFIG_ROOT, 'tools/release/phaser-slim.js');
+export const PHASER_SLIM_PIPELINE_MANAGER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-pipeline-manager.cjs',
+);
+export const PHASER_SLIM_FX_STUB = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-fx-stub.cjs',
+);
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
+const PHASER_SLIM_INTERNAL_SPECIFIER_REGEX = /(?:^|\/)(?:PipelineManager|FX)(?:\.js)?$/;
+const PHASER_INTERNAL_PIPELINE_MANAGER_SUFFIX =
+  '/node_modules/phaser/src/renderer/webgl/PipelineManager.js';
+const PHASER_INTERNAL_FX_COMPONENT_SUFFIX =
+  '/node_modules/phaser/src/gameobjects/components/FX.js';
 
 export const PHASER_SLIM_DEFINES: Readonly<Record<string, string>> = Object.freeze({
   'typeof CANVAS_RENDERER': 'true',
@@ -161,6 +174,48 @@ export function createBuildMetaPlugin(identity: BuildIdentity): Plugin {
   };
 }
 
+function normalizePosixModulePath(rawPath: string): string {
+  return rawPath.replace(/\\/g, '/').split('?', 1)[0] ?? '';
+}
+
+export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROOT): Plugin {
+  const slimPipelineManager = resolve(
+    projectRoot,
+    'tools/release/phaser-slim-pipeline-manager.cjs',
+  );
+  const slimFxStub = resolve(projectRoot, 'tools/release/phaser-slim-fx-stub.cjs');
+
+  return {
+    name: 'ashtide-phaser-slim-internals',
+    enforce: 'pre',
+    async resolveId(source, importer, options) {
+      if (!importer) {
+        return null;
+      }
+      const normalizedImporter = normalizePosixModulePath(importer);
+      if (!normalizedImporter.includes('/node_modules/phaser/src/')) {
+        return null;
+      }
+      const normalizedSource = normalizePosixModulePath(source);
+      if (!PHASER_SLIM_INTERNAL_SPECIFIER_REGEX.test(normalizedSource)) {
+        return null;
+      }
+      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+      if (!resolved) {
+        return null;
+      }
+      const resolvedPath = normalizePosixModulePath(resolved.id);
+      if (resolvedPath.endsWith(PHASER_INTERNAL_PIPELINE_MANAGER_SUFFIX)) {
+        return slimPipelineManager;
+      }
+      if (resolvedPath.endsWith(PHASER_INTERNAL_FX_COMPONENT_SUFFIX)) {
+        return slimFxStub;
+      }
+      return null;
+    },
+  };
+}
+
 export function createAshtideViteConfig(
   options: CreateAshtideViteConfigOptions = {},
 ): UserConfig {
@@ -172,28 +227,40 @@ export function createAshtideViteConfig(
   const identity = options.identity ?? resolveBuildIdentity(projectRoot, { env });
 
   const slimEntry = resolve(projectRoot, 'tools/release/phaser-slim.js');
-  const slimConfig: Pick<UserConfig, 'resolve' | 'define'> =
+  const slimConfig: Pick<UserConfig, 'resolve' | 'define' | 'optimizeDeps'> =
     phaserMode === 'slim'
       ? {
           resolve: {
             alias: [{ find: /^phaser$/, replacement: slimEntry }],
           },
           define: { ...PHASER_SLIM_DEFINES },
+          optimizeDeps: {
+            rolldownOptions: {
+              plugins: [createPhaserSlimInternalsPlugin(projectRoot)],
+              transform: {
+                define: { ...PHASER_SLIM_DEFINES },
+              },
+            },
+          },
         }
       : {};
+  const plugins: Plugin[] =
+    phaserMode === 'slim'
+      ? [createBuildMetaPlugin(identity), createPhaserSlimInternalsPlugin(projectRoot)]
+      : [createBuildMetaPlugin(identity)];
 
   return {
     base,
     ...slimConfig,
-    plugins: [createBuildMetaPlugin(identity)],
+    plugins,
     build: {
       outDir: 'dist',
       target: 'es2022',
       sourcemap: false,
       assetsInlineLimit: 0,
       reportCompressedSize: true,
-      // Slim Phaser (WebGL+Canvas2D) is ~528 kB and AshtideScene is ~539 kB; 600 kB keeps a tight regression ceiling
-      // (stock full Phaser ~1.23 MB or collapsed chunks >1 MB will still trigger the warning).
+      // Slim Phaser (WebGL+Canvas2D, FX/unused pipelines pruned) is ~370-430 kB and AshtideScene is ~539 kB;
+      // 600 kB keeps a tight regression ceiling (stock full Phaser ~1.23 MB or collapsed chunks >1 MB still warn).
       chunkSizeWarningLimit: 600,
       rolldownOptions: {
         output: {
@@ -201,7 +268,7 @@ export function createAshtideViteConfig(
             groups: [
               {
                 name: 'phaser-engine',
-                test: /[\\/](?:node_modules[\\/](?:phaser|eventemitter3)[\\/]|tools[\\/]release[\\/]phaser-slim\.js(?:$|\?))/,
+                test: /[\\/](?:node_modules[\\/](?:phaser|eventemitter3)[\\/]|tools[\\/]release[\\/]phaser-slim(?:-[a-z0-9-]+)?\.(?:js|cjs)(?:$|\?))/,
                 priority: 30,
               },
               {

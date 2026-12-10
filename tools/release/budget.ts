@@ -21,13 +21,14 @@ export interface BundleBudgetLimits {
 export const DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES = 1_650 * 1024;
 
 export const DEFAULT_BUNDLE_BUDGET_LIMITS: BundleBudgetLimits = Object.freeze({
-  // Guardrails calibrated against Milestone R3 slim 4-chunk build (~1.91 MB raw / ~533 KB gzip / ~547 KB zip):
-  // leaves reasonable feature-growth headroom (~15%) while immediately catching regressions such as
-  // accidentally bundling full stock Phaser (+670 KB raw / +178 KB gzip) or collapsing code splitting.
+  // Guardrails calibrated against Phaser Slim Round-2 4-chunk build (~1.84 MB raw / ~515 KB gzip / ~530 KB zip,
+  // phaser-engine ~456 KB raw after pruning unused FX/Utility/Light/Rope/BitmapMask WebGL pipelines):
+  // leaves reasonable feature-growth headroom (~12-15%) while immediately catching regressions such as
+  // losing PipelineManager/FX pruning (+72 KB raw) or bundling full stock Phaser (+740 KB raw / +196 KB gzip).
   maxTotalRawBytes: 2_200_000,
   maxTotalGzipBytes: 620_000,
   maxSingleJsChunkBytes: 600 * 1024,
-  maxPhaserChunkBytes: 580 * 1024,
+  maxPhaserChunkBytes: 500 * 1024,
   maxIndexHtmlBytes: 24 * 1024,
   maxZipBytes: 640 * 1024,
   requiredChunkPrefixes: Object.freeze([
