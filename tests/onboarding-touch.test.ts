@@ -71,6 +71,11 @@ import {
 import { DEFAULT_THROTTLE_CONTROLS_LAYOUT } from '../src/render/throttleRedline.ts';
 import { computeViewportScale } from '../src/render/viewportScale.ts';
 import {
+  ONBOARDING_TOUCH_COLORS,
+  drawTouchCoolPad,
+} from '../src/game/onboardingTouchRenderer.ts';
+import type { GraphicsLike } from '../src/render/turretVisuals.ts';
+import {
   DEFENSE_LINE_Y,
   ROAD_LEFT,
   ROAD_RIGHT,
@@ -3793,6 +3798,166 @@ describe('Mobile viewport & pure-module contracts', () => {
     expect(resumedCombat.bannerVisible).toBe(true);
     expect(resumedCombat.cueTarget).toBe('throttle_bar');
     expect(resumedCombat.confirmAlpha).toBe(1);
+  });
+
+  it('Wave-31H: drawTouchCoolPad honors #26 cryoInversion & inRedlineZone semantics with backward-compatible fallback and WCAG >= 3.0:1 cryo token', () => {
+    const recordCoolPadFillColor = (
+      input: Parameters<typeof drawTouchCoolPad>[1],
+    ): number | undefined => {
+      const stripX = TOUCH_COOL_PAD_RECT.x + 6;
+      const stripY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h - 8;
+      const stripW = TOUCH_COOL_PAD_RECT.w - 12;
+      let fillColor = 0;
+      const fills: Array<{ x: number; y: number; w: number; h: number; color: number }> = [];
+      const g: GraphicsLike = {
+        fillStyle(color: number) {
+          fillColor = color;
+          return this;
+        },
+        lineStyle() {
+          return this;
+        },
+        fillRect(x: number, y: number, w: number, h: number) {
+          fills.push({ x, y, w, h, color: fillColor });
+          return this;
+        },
+        fillTriangle() {
+          return this;
+        },
+        beginPath() {
+          return this;
+        },
+        moveTo() {
+          return this;
+        },
+        lineTo() {
+          return this;
+        },
+        strokePath() {
+          return this;
+        },
+      };
+      drawTouchCoolPad(g, input);
+      const heatFill = fills.find(
+        (r) =>
+          r.x === stripX &&
+          r.y === stripY &&
+          r.h === 4 &&
+          r.color !== ONBOARDING_TOUCH_COLORS.coolPadHeatTrough &&
+          r.w <= stripW,
+      );
+      return heatFill?.color;
+    };
+
+    const relativeLum = (hex: number): number => {
+      const ch = [(hex >>> 16) & 0xff, (hex >>> 8) & 0xff, hex & 0xff].map((v) => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * ch[0]! + 0.7152 * ch[1]! + 0.0722 * ch[2]!;
+    };
+    const contrast = (fg: number, bg: number): number => {
+      const l1 = relativeLum(fg);
+      const l2 = relativeLum(bg);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    // 1. Ice-cyan cryo token exposed on ONBOARDING_TOUCH_COLORS with > 8:1 WCAG 1.4.11 contrast
+    const cryoColor = ONBOARDING_TOUCH_COLORS.coolPadHeatCryo;
+    expect(cryoColor).toBe(0x38bdf8);
+    expect(contrast(cryoColor, ONBOARDING_TOUCH_COLORS.coolPadHeatTrough)).toBeGreaterThan(8.0);
+    expect(contrast(cryoColor, 0x0b0f17)).toBeGreaterThan(8.0);
+
+    // 2. Under #26 cryoInversion: 22% sweet spot -> ice-cyan 0x38bdf8; 78% hot (non-redline) -> normal, NOT amber redline
+    expect(
+      recordCoolPadFillColor({
+        active: false,
+        overheated: false,
+        heatRatio: 0.22,
+        flashEnabled: true,
+        flashIntensity: 1,
+        inRedlineZone: true,
+        cryoInversion: true,
+      }),
+    ).toBe(0x38bdf8);
+
+    const cryoHotColor = recordCoolPadFillColor({
+      active: false,
+      overheated: false,
+      heatRatio: 0.78,
+      flashEnabled: true,
+      flashIntensity: 1,
+      inRedlineZone: false,
+      cryoInversion: true,
+    });
+    expect(cryoHotColor).toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatNormal);
+    expect(cryoHotColor).not.toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatRedline);
+
+    // Overheat still overrides cryoInversion cleanly
+    expect(
+      recordCoolPadFillColor({
+        active: false,
+        overheated: true,
+        heatRatio: 1,
+        flashEnabled: true,
+        flashIntensity: 1,
+        inRedlineZone: false,
+        cryoInversion: true,
+      }),
+    ).toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatOverheat);
+
+    // 3. Explicit inRedlineZone without cryoInversion overrides raw REDLINE_MIN_RATIO threshold
+    expect(
+      recordCoolPadFillColor({
+        active: false,
+        overheated: false,
+        heatRatio: 0.62,
+        flashEnabled: true,
+        flashIntensity: 1,
+        inRedlineZone: true,
+        cryoInversion: false,
+      }),
+    ).toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatRedline);
+    expect(
+      recordCoolPadFillColor({
+        active: false,
+        overheated: false,
+        heatRatio: 0.92,
+        flashEnabled: true,
+        flashIntensity: 1,
+        inRedlineZone: false,
+        cryoInversion: false,
+      }),
+    ).toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatNormal);
+
+    // 4. Omitted optional fields strictly fall back to legacy heat >= REDLINE_MIN_RATIO logic
+    expect(
+      recordCoolPadFillColor({
+        active: false,
+        overheated: false,
+        heatRatio: 0.22,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }),
+    ).toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatNormal);
+    expect(
+      recordCoolPadFillColor({
+        active: false,
+        overheated: false,
+        heatRatio: 0.78,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }),
+    ).toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatRedline);
+    expect(
+      recordCoolPadFillColor({
+        active: false,
+        overheated: true,
+        heatRatio: 0.78,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }),
+    ).toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatOverheat);
   });
 
   it('keeps onboardingFlow.ts and touchControls.ts pure with zero Phaser/DOM/meta coupling', () => {

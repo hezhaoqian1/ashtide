@@ -51,7 +51,7 @@ import {
   WORLD_WIDTH,
 } from '../src/sim/constants.ts';
 import { getOrCreateExpansionMods } from '../src/sim/cardsExpansion.ts';
-import type { SimState } from '../src/sim/index.ts';
+import type { Asher, SimState } from '../src/sim/index.ts';
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -623,6 +623,12 @@ interface SceneTestAccess {
   damageNumberTopBound: number;
   damageNumberPool: {
     readonly bounds: { readonly top: number } | null;
+    readonly nonBossFlippedBarCount: number;
+    readonly nonBossFlippedBarRects: Float64Array;
+  };
+  visualTimeMs: number;
+  renderInterp: {
+    snap(state: SimState): void;
   };
   ashlingDebutBanner: {
     onTideEntered(tide: number, isBossActive: boolean): boolean;
@@ -690,6 +696,7 @@ interface SceneTestAccess {
   flashKeyLabel: StubTextView;
   sweepCalloutLabel: StubTextView;
   heatStatusLabel: StubTextView;
+  redlineBadgeLabel: StubTextView;
   armoryPillLabel: StubTextView;
   armoryNoticeLabel: StubTextView;
   armorySectionTurrets: StubTextView;
@@ -718,6 +725,7 @@ interface SceneTestAccess {
   settlementQuickRestartLabel: StubTextView;
   overlayStats: StubTextView;
   overlayHint: StubTextView;
+  worldGfx: StubGfxView;
   hudGfx: StubGfxView;
   a11yPillsGfx: StubGfxView;
   overlayGfx: StubGfxView;
@@ -761,6 +769,26 @@ interface SceneTestAccess {
   renderWorld(alpha: number): void;
   renderHud(): void;
   renderOverlays(): void;
+  drawAsher(
+    g: StubGfxView,
+    asher: Asher,
+    renderX: number,
+    renderY: number,
+    activeCount: number,
+    lodTier: 'standard' | 'elite' | 'swarm_lod',
+  ): void;
+  writeNonBossBarClearances(
+    asher: Asher | null,
+    renderX: number,
+    renderY: number,
+    out: {
+      entityTopClearancePx?: number | undefined;
+      entityBottomClearancePx?: number | undefined;
+      entityBarHalfWidthPx?: number | undefined;
+    },
+    lodTierOverride?: 'standard' | 'elite' | 'swarm_lod',
+  ): void;
+  syncDamageNumberNonBossFlippedBars(renderAlpha?: number): void;
 }
 
 interface PointerStub {
@@ -12465,6 +12493,296 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
         expect(normalTetherTris.length).toBeGreaterThanOrEqual(2);
         expect(normalTetherTris.every((t) => t.color === 0xbae6fd)).toBe(true);
         expect(normalTetherTris.every((t) => Math.abs(t.alpha - 0.92) < 1e-4)).toBe(true);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('70. [Wave-31H] Syncs damageNumberTopBound & non-Boss HP bar clearance across onboarding banner/confirm transitions, eliminates 60Hz cryo .replace() GC, and aligns touch cool-pad micro heat bar with #26 cryo-inversion', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    const makeInjuredAsher = (overrides: {
+      id: number;
+      x: number;
+      y: number;
+      radius: number;
+      archetype?: Asher['archetype'];
+      shield?: number;
+      maxShield?: number;
+      isBoss?: boolean;
+    }): Asher => ({
+      id: overrides.id,
+      kind: 'ash-crawler',
+      archetype: overrides.archetype ?? 'crawler',
+      name: '灰者',
+      x: overrides.x,
+      y: overrides.y,
+      vx: 0,
+      vy: 0,
+      radius: overrides.radius,
+      hp: 30,
+      maxHp: 60,
+      shield: overrides.shield ?? 0,
+      maxShield: overrides.maxShield ?? 0,
+      armor: 0,
+      speed: 48,
+      hardness: 0,
+      hitFlashMs: 0,
+      contactDamage: 10,
+      reward: 8,
+      isBoss: overrides.isBoss ?? false,
+      formIndex: 1,
+    });
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => ({
+        matches: query === '(pointer: coarse)',
+      });
+
+      // ---- (a) Cat-4: Blank Tide-1 onboarding banner/confirm top-bound sync + non-Boss HP bar clearance ----
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      try {
+        expect(s.sim.tide).toBe(1);
+        expect(s.sim.phase).toBe('combat');
+        expect(s.bossBarBoundsApplied).toBe(false);
+        expect(s.onboardingFlow.isDisabled()).toBe(false);
+        expect(s.onboardingFlow.getStep()).toBe('aim');
+
+        // Start from clean baseline damageNumberTopBound = 66 (banner deferred & hidden, no Boss/Debut)
+        s.bannerTimerMs = 100;
+        s.bannerLabel.visible = false;
+        s.syncDamageNumberTopBound(false, 0, false);
+        expect(s.damageNumberTopBound).toBe(TOP_ENGAGE_Y - 8);
+
+        // Advance bannerTimerMs to 0 WITHOUT firing any Boss/Debut event -> renderOnboardingHud() alone must raise top bound >= 110
+        s.bannerTimerMs = 0;
+        s.renderOnboardingHud(s.hudGfx, true);
+
+        // Step 1 banner (y=74..104) is now visible -> damageNumberTopBound must be >= 110
+        expect(s.onboardingPromptLabel.visible).toBe(true);
+        expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(110);
+        expect(s.damageNumberPool.bounds?.top).toBeGreaterThanOrEqual(110);
+
+        // Full renderHud() also keeps top bound >= 110
+        s.renderHud();
+        expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(110);
+
+        const bannerBottomY = ONBOARDING_BANNER_RECT.y + ONBOARDING_BANNER_RECT.h; // 104
+
+        // Non-Boss injured ashers:
+        // - y=86 (r=9, armored): behind banner (77..95) -> culled (undefined) instead of leaking barY=103 into banner
+        // - y=90 (r=9, armored): peeking below banner -> clamped to barY=107.5 > 104 in both full-detail & swarm_lod
+        // - y=100 (r=11, crawler full-detail): flips from overhead 74 -> below 119 > 104, and restores overhead when hidden
+        // - y=110 (r=11, shielded crawler in swarm_lod): flips from overhead 84 -> below > 104, and restores overhead when hidden
+        // - y=130 (r=11, shielded crawler, ry-r=119 > 114): verifies flipped-bar quickRejectTopY honors onboardingBottom!
+        const behindBannerAsher = makeInjuredAsher({
+          id: 7001,
+          x: 240,
+          y: 86,
+          radius: 9,
+          archetype: 'armored',
+        });
+        const peekBannerAsher = makeInjuredAsher({
+          id: 7005,
+          x: 250,
+          y: 90,
+          radius: 9,
+          archetype: 'armored',
+        });
+        const midBandAsher = makeInjuredAsher({
+          id: 7002,
+          x: 260,
+          y: 100,
+          radius: 11,
+        });
+        const midSwarmShieldedAsher = makeInjuredAsher({
+          id: 7004,
+          x: 280,
+          y: 110,
+          radius: 11,
+          shield: 20,
+          maxShield: 20,
+        });
+        const deepShieldedAsher = makeInjuredAsher({
+          id: 7006,
+          x: 320,
+          y: 130,
+          radius: 11,
+          shield: 20,
+          maxShield: 20,
+        });
+        // Non-tracked Boss at y=138 (r=14 -> visual radius 44, overheadBarY=74, overheadTopEdge=72.5 in [70..106))
+        // must remain unaffected by non-Boss onboarding offset (would flip to 190 if wrongly offset to 106)
+        const nonTrackedBoss = makeInjuredAsher({
+          id: 7003,
+          x: 300,
+          y: 138,
+          radius: 14,
+          isBoss: true,
+        });
+
+        const extractFullBarY = (asher: Asher): number | undefined => {
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, asher, asher.x, asher.y, 1, 'standard');
+          const expectedH = asher.isBoss ? 8 : 6;
+          return s.worldGfx.fillRects.find((r) => r.color === 0x0c0e13 && r.h === expectedH)?.y;
+        };
+        const extractSwarmBarY = (asher: Asher): number | undefined => {
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, asher, asher.x, asher.y, 80, 'swarm_lod');
+          return s.worldGfx.fillRects.find((r) => r.color === 0x06080c && r.h === 4)?.y;
+        };
+
+        // Banner visible: occluded unit culled (no bar inside banner), peeking & mid-band units clear y=104 in BOTH full-detail & swarm_lod
+        expect(extractFullBarY(behindBannerAsher)).toBeUndefined();
+        expect(extractSwarmBarY(behindBannerAsher)).toBeUndefined();
+
+        const peekFullBarVisible = extractFullBarY(peekBannerAsher);
+        const peekSwarmBarVisible = extractSwarmBarY(peekBannerAsher);
+        expect(peekFullBarVisible).toBe(107.5);
+        expect(peekSwarmBarVisible).toBe(107.5);
+
+        const midFullBarVisible = extractFullBarY(midBandAsher);
+        const midSwarmBarVisible = extractSwarmBarY(midSwarmShieldedAsher);
+        expect(midFullBarVisible).toBeDefined();
+        expect(midSwarmBarVisible).toBeDefined();
+        expect(midFullBarVisible!).toBeGreaterThan(bannerBottomY);
+        expect(midSwarmBarVisible!).toBeGreaterThan(bannerBottomY);
+
+        // Boss bar unaffected by non-Boss onboarding banner safeTopY (stays overhead at 138-44-20 = 74)
+        expect(extractFullBarY(nonTrackedBoss)).toBe(74);
+
+        // writeNonBossBarClearances reports flipped-below clearance while banner is visible
+        const clearOut: {
+          entityTopClearancePx?: number | undefined;
+          entityBottomClearancePx?: number | undefined;
+          entityBarHalfWidthPx?: number | undefined;
+        } = {};
+        s.sim.ashers = [midBandAsher, deepShieldedAsher];
+        s.renderInterp.snap(s.sim);
+        s.writeNonBossBarClearances(midBandAsher, midBandAsher.x, midBandAsher.y, clearOut, 'standard');
+        expect(clearOut.entityBottomClearancePx).toBeGreaterThan(0);
+        expect(clearOut.entityTopClearancePx).toBe(0);
+
+        // appendNonBossFlippedBarRect / syncDamageNumberNonBossFlippedBars records BOTH flipped rects below y=104 (including deepShieldedAsher with ry-r=119 > 114)
+        s.syncDamageNumberNonBossFlippedBars(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(2);
+        expect(s.damageNumberPool.nonBossFlippedBarRects[2]).toBeGreaterThan(bannerBottomY);
+        expect(s.damageNumberPool.nonBossFlippedBarRects[6]).toBeGreaterThan(bannerBottomY);
+
+        // Complete Step 1 -> Step 2 -> complete Step 2 via redline so '完成 ✓ 控温掌握' confirm toast shows (bannerVisible=false, showingConfirm=true)
+        s.onboardingFlow.recordAimMove(200, 480);
+        s.onboardingFlow.recordAimMove(270, 480);
+        s.onboardingFlow.recordHit(1);
+        s.onboardingFlow.recordRedlineEntered();
+        s.renderHud();
+        expect(s.onboardingConfirmLabel.visible).toBe(true);
+        expect(s.onboardingConfirmLabel.text).toBe('✓ 控温掌握');
+        expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(110);
+        expect(s.damageNumberPool.bounds?.top).toBeGreaterThanOrEqual(110);
+
+        // Expire confirm toast WITHOUT Boss/Debut/Tide banner events -> damageNumberTopBound drops back to TOP_ENGAGE_Y - 8 = 66
+        s.onboardingFlow.step(1500, 'combat', false);
+        s.renderHud();
+        expect(s.onboardingConfirmLabel.visible).toBe(false);
+        expect(s.onboardingPromptLabel.visible).toBe(false);
+        expect(s.damageNumberTopBound).toBe(TOP_ENGAGE_Y - 8);
+        expect(s.damageNumberPool.bounds?.top).toBe(TOP_ENGAGE_Y - 8);
+
+        // Same sim.tick: nonBossFlippedBarCache MUST auto-invalidate on onboardingBottom 104 -> 0!
+        s.syncDamageNumberNonBossFlippedBars(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(0);
+
+        // Mid-band non-Boss ashers restore overhead bars (74 < 100, 84 < 110) in both full-detail & swarm_lod + writeNonBossBarClearances
+        const midFullBarHidden = extractFullBarY(midBandAsher);
+        const midSwarmBarHidden = extractSwarmBarY(midSwarmShieldedAsher);
+        expect(midFullBarHidden).toBe(74);
+        expect(midSwarmBarHidden).toBe(84);
+        s.writeNonBossBarClearances(midBandAsher, midBandAsher.x, midBandAsher.y, clearOut, 'standard');
+        expect(clearOut.entityTopClearancePx).toBeGreaterThan(0);
+        expect(clearOut.entityBottomClearancePx).toBe(0);
+
+        // ---- (b) Cat-6: #26 cryo-inversion zero 60Hz .replace() GC in renderHud() ----
+        const em = getOrCreateExpansionMods(s.sim);
+        em.hasCryoInversion = true;
+        s.sim.turret.redlineMinRatio = 0.1;
+        s.sim.turret.redlineMaxRatio = 0.35;
+        s.sim.turret.overheated = false;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.22;
+        s.sim.turret.inRedlineZone = true;
+
+        // First frame transitions into cryo badge -> performs at most 1 replace and displays '淬冷'
+        const replaceSpy = vi.spyOn(String.prototype, 'replace');
+        try {
+          s.renderHud();
+          expect(s.redlineBadgeLabel.visible).toBe(true);
+          expect(s.redlineBadgeLabel.text).toContain('淬冷');
+          expect(s.redlineBadgeLabel.text).not.toContain('红线');
+          const warmupReplaceCalls = replaceSpy.mock.calls.length;
+          expect(warmupReplaceCalls).toBeLessThanOrEqual(1);
+
+          // 60 steady-state frames at 60Hz must execute 0 String.prototype.replace calls
+          replaceSpy.mockClear();
+          for (let f = 0; f < 60; f += 1) {
+            s.visualTimeMs += 16.67;
+            s.renderHud();
+          }
+          expect(replaceSpy).toHaveBeenCalledTimes(0);
+          expect(s.redlineBadgeLabel.text).toContain('淬冷');
+        } finally {
+          replaceSpy.mockRestore();
+        }
+
+        // ---- (c) Cat-6 / Cat-5: Touch Cool Pad micro heat bar honors #26 cryo-inversion ----
+        expect(s.touchTracker.isTouchModeActive()).toBe(true);
+        const stripX = TOUCH_COOL_PAD_RECT.x + 6;
+        const stripY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h - 8;
+        const stripW = TOUCH_COOL_PAD_RECT.w - 12;
+
+        const readRenderedCoolPadHeatColor = (): number | undefined => {
+          s.renderHud();
+          return s.hudGfx.fillRects.find(
+            (r) =>
+              r.x === stripX &&
+              r.y === stripY &&
+              r.h === 4 &&
+              r.color !== ONBOARDING_TOUCH_COLORS.coolPadHeatTrough &&
+              r.w <= stripW,
+          )?.color;
+        };
+
+        // 22% cryo sweet spot -> ice-cyan 0x38bdf8 (NOT amber redline)
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.22;
+        s.sim.turret.inRedlineZone = true;
+        s.sim.turret.overheated = false;
+        const cryoSweetColor = readRenderedCoolPadHeatColor();
+        expect(cryoSweetColor).toBe(0x38bdf8);
+        expect(cryoSweetColor).not.toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatRedline);
+
+        // 78% hot (outside cryo sweet spot) -> normal heat color, NOT amber redline 0xf59e0b
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.78;
+        s.sim.turret.inRedlineZone = false;
+        s.sim.turret.overheated = false;
+        const cryoHotColor = readRenderedCoolPadHeatColor();
+        expect(cryoHotColor).toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatNormal);
+        expect(cryoHotColor).not.toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatRedline);
       } finally {
         s.events.emit('shutdown');
       }
