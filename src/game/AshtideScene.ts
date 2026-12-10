@@ -9207,12 +9207,21 @@ export class AshtideScene extends Phaser.Scene {
     if (isStressMode) {
       this.sim = createStressSimState(seed, this.stressTargetCount);
     } else {
-      const metaOptions = this.getMetaStore().buildSimOptions();
-      const metaState = this.getMetaStore().getState();
-      const enableOnboardingT1Draft =
+      const metaStore = this.getMetaStore();
+      const metaOptions = metaStore.buildSimOptions();
+      const metaState = metaStore.getState();
+      const onboardingDraftEligible =
         !this.isMetaPersistenceDisabled() &&
+        !metaStore.wasRepairedFromCorruption() &&
+        metaState.stats.victories === 0;
+      const enableOnboardingT1Draft =
+        onboardingDraftEligible &&
         !metaState.onboarding.completed &&
         !metaState.onboarding.pickedCard;
+      const enableOnboardingT3Draft =
+        onboardingDraftEligible &&
+        metaState.stats.bestTide <= 3 &&
+        (!metaState.onboarding.completed || metaState.stats.runsCompleted > 0);
       const cardsOverride =
         this.devCardsMode === 'all'
           ? ALL_IMPLEMENTED_UPGRADE_CARDS
@@ -9235,6 +9244,11 @@ export class AshtideScene extends Phaser.Scene {
       const simOptions: CreateSimOptions = {
         ...metaOptions,
         ...(enableOnboardingT1Draft ? { enableOnboardingT1Draft: true } : {}),
+        ...(enableOnboardingT3Draft
+          ? { enableOnboardingT3Draft: true }
+          : enableOnboardingT1Draft
+            ? { enableOnboardingT3Draft: false }
+            : {}),
         ...(effectiveTurretOverride !== null
           ? turretDefToCreateSimOptions(TURRET_BY_ID[effectiveTurretOverride], {
               damageBonusRatio: metaOptions.damageBonusRatio,

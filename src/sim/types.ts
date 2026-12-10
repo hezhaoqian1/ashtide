@@ -1075,6 +1075,7 @@ export interface SimState {
   painShackles?: PainShackleLink[];
   enableUpgrades: boolean;
   enableOnboardingT1Draft?: boolean;
+  enableOnboardingT3Draft?: boolean;
   appliedUpgrades: string[];
   ownedTuningCounts: Record<string, number>;
   killHeatRefund: number;
@@ -1099,6 +1100,7 @@ export interface CreateSimOptions {
   readonly baseArmorShred?: number;
   readonly enableUpgrades?: boolean;
   readonly enableOnboardingT1Draft?: boolean;
+  readonly enableOnboardingT3Draft?: boolean;
   readonly startTide?: number;
   readonly tideProvider?: TideProvider;
   readonly upgradeCards?: readonly AnyUpgradeCardDef[];

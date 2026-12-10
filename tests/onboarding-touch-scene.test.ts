@@ -9474,6 +9474,9 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     const cs = cueScene as unknown as SceneTestAccess & {
       checkAshlingDebutEmergence(): void;
       syncOnboardingThermalRescueState(): void;
+      ashlingDebutBanner: {
+        getViewState(): { readonly active: boolean; readonly ashlingId: string };
+      };
     };
     cs.bannerTimerMs = 0;
     cs.sim.tide = 3;
@@ -9530,8 +9533,11 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     cs.consumeSimEvents([{ type: 'throttle_change', tick: 25, prevTier: 2, tier: 0 }]);
     cs.onboardingFlow.step(1500, 'combat', false);
 
-    // Re-display queued ember-spitter in the same run -> MUST NOT double-count earlyDangerCuesShownCount!
+    // Re-display queued ember-spitter in the same run -> banner MUST visibly re-display while NOT double-counting earlyDangerCuesShownCount!
     cs.checkAshlingDebutEmergence();
+    const replayBanner = cs.ashlingDebutBanner.getViewState();
+    expect(replayBanner.active).toBe(true);
+    expect(replayBanner.ashlingId).toBe('ember-spitter');
     const afterReplayCue = readFunnel()!;
     expect(afterReplayCue.earlyDangerCuesShownCount).toBe(1);
     expect(afterReplayCue.earlyDangerCuesUniqueCount).toBe(1);
@@ -9606,6 +9612,63 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(ts.onboardingFlow.isThermalRescueActive()).toBe(false);
     expect(readFunnel()?.thermalRescueResolvedCount).toBe(1);
     ts.events.emit('shutdown');
+
+    // Part C [8d677c9c P2-5]: Real AshtideScene.update() -> stepSim() final-tick combat -> defeat transition
+    // proves update() captures phaseBeforeTick='combat' and passes it into consumeSimEvents without synthetic calls
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const liveTickScene = new AshtideScene();
+    liveTickScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    liveTickScene.create();
+    const lts = liveTickScene as unknown as SceneTestAccess & {
+      queueThrottleDelta(delta: number): void;
+      sim: SceneTestAccess['sim'] & {
+        hp: number;
+        world: { defenseLineY: number };
+        tideState: { pendingSpawns: unknown[] };
+      };
+    };
+    lts.sim.tide = 1;
+    lts.sim.phase = 'combat';
+    lts.sim.hp = 1;
+    lts.sim.turret.throttleTier = 1;
+    lts.sim.tideState.pendingSpawns = [];
+    // Place a lethal breacher right on defenseLineY so the very next sim tick transitions combat -> defeat
+    lts.sim.ashers = [
+      {
+        id: 799,
+        kind: 'ash-crawler',
+        name: '灰爬者',
+        archetype: 'crawler',
+        x: 120,
+        y: lts.sim.world.defenseLineY,
+        vx: 0,
+        vy: 120,
+        radius: 14,
+        hp: 500,
+        maxHp: 500,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 120,
+        contactDamage: 25,
+        reward: 4,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+    ];
+    // Queue +1 throttle delta right before the lethal combat tick -> stepSim emits throttle_change AND transitions to defeat in the same tick
+    lts.queueThrottleDelta(1);
+    liveTickScene.update(20, 20);
+    expect(lts.sim.phase).toBe('defeat');
+    expect(lts.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(true);
+    expect(liveTickScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(true);
+    expect(readFunnel()?.firstThrottleShiftMs).not.toBeNull();
+    lts.events.emit('shutdown');
   });
 
   it('54. [Audit 4dc33ccc P2-1 & P2-2] throttle_change enforces strict [0..3] integer tiers, ignores invalid prevTier without poisoning state/flash, and pointer release/cancel/GAME_OUT resets partial manualCoolHoldMs', () => {
@@ -9820,6 +9883,130 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
         }).confirmText,
       ).toBe('控温生效 · 停火可快冷');
       s.events.emit('shutdown');
+    }
+  });
+
+  it('55. [Audit 8d677c9c P1-2] AshtideScene enables independent enableOnboardingT3Draft on Run 1 AND Run 2 after Tide 2/3 defeat (even when pickedCard/completed is true), and disables after bestTide>=4, victory, repaired_corrupt, veteran stub, or dev/stress modes', () => {
+    const win = window as unknown as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+
+    const readT3Flag = (scene: AshtideScene): boolean | undefined =>
+      (scene as unknown as { sim: { enableOnboardingT3Draft?: boolean } }).sim.enableOnboardingT3Draft;
+    const readT1Flag = (scene: AshtideScene): boolean | undefined =>
+      (scene as unknown as { sim: { enableOnboardingT1Draft?: boolean } }).sim.enableOnboardingT1Draft;
+
+    // 1. Fresh Run 1 -> BOTH T1 & T3 onboarding drafts enabled
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const run1Scene = new AshtideScene();
+    run1Scene.create();
+    const r1 = run1Scene as unknown as SceneTestAccess;
+    expect(readT1Flag(run1Scene)).toBe(true);
+    expect(readT3Flag(run1Scene)).toBe(true);
+
+    // Clear T1 (complete all 3 steps -> completed=true, pickedCard=true), then die on Tide 2 (bestTide=2) ->
+    // Run 2 disables T1 draft while KEEPING enableOnboardingT3Draft=true so player still gets their first R2-B Tide-3 draft!
+    run1Scene.getMetaStore().markOnboardingProgress({ completed: true, aimed: true, shiftedThrottle: true, pickedCard: true });
+    run1Scene.getMetaStore().settleRun({ outcome: 'defeat', finalTide: 2, kills: 20 }, { enableFirstDefeatSupply: true });
+    r1.startNewRun(20261211);
+    expect(readT1Flag(run1Scene)).toBeUndefined();
+    expect(readT3Flag(run1Scene)).toBe(true);
+
+    // Die on Tide 3 (bestTide=3, before reaching Tide-3 upgrade draft) -> Run 3 STILL keeps enableOnboardingT3Draft=true
+    run1Scene.getMetaStore().settleRun({ outcome: 'defeat', finalTide: 3, kills: 35 });
+    r1.startNewRun(20261212);
+    expect(readT1Flag(run1Scene)).toBeUndefined();
+    expect(readT3Flag(run1Scene)).toBe(true);
+
+    // Clear Tide 3 & die on Tide 4 (bestTide=4) -> Run 4 disables enableOnboardingT3Draft cleanly
+    run1Scene.getMetaStore().settleRun({ outcome: 'defeat', finalTide: 4, kills: 60 });
+    r1.startNewRun(20261213);
+    expect(readT1Flag(run1Scene)).toBeUndefined();
+    expect(readT3Flag(run1Scene)).toBeUndefined();
+    r1.events.emit('shutdown');
+
+    const assertT3DraftMatchesDisabledBaseline = (scene: AshtideScene, label: string): void => {
+      const sim = (scene as unknown as { sim: Parameters<typeof rollUpgradeChoices>[0] }).sim;
+      sim.appliedUpgrades = ['ballistics-ricochet-edge'];
+      sim.tide = 3;
+      const ctrl = structuredClone(sim);
+      delete (ctrl as { enableOnboardingT1Draft?: boolean }).enableOnboardingT1Draft;
+      delete (ctrl as { enableOnboardingT3Draft?: boolean }).enableOnboardingT3Draft;
+      expect(rollUpgradeChoices(sim, 3), `${label}: Tide-3 roll must match disabled baseline`).toEqual(
+        rollUpgradeChoices(ctrl, 3),
+      );
+    };
+
+    // 2. Victory save (even with onboarding.completed=false, pickedCard=false, low bestTide) -> BOTH T1 & T3 disabled
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+        stats: { runsCompleted: 1, victories: 1, bestTide: 3, totalKills: 40 },
+      }),
+    );
+    const vicScene = new AshtideScene();
+    vicScene.create();
+    expect(readT1Flag(vicScene)).toBeUndefined();
+    expect(readT3Flag(vicScene)).toBeUndefined();
+    assertT3DraftMatchesDisabledBaseline(vicScene, 'victory save');
+    (vicScene as unknown as SceneTestAccess).events.emit('shutdown');
+
+    // 3. Veteran test stub (completed: true with default stats runsCompleted: 0, bestTide: 0) -> BOTH T1 & T3 disabled
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      }),
+    );
+    const vetScene = new AshtideScene();
+    vetScene.create();
+    expect(readT1Flag(vetScene)).toBeUndefined();
+    expect(readT3Flag(vetScene)).toBeUndefined();
+    assertT3DraftMatchesDisabledBaseline(vetScene, 'veteran stub');
+    (vetScene as unknown as SceneTestAccess).events.emit('shutdown');
+
+    // 4. Repaired-corrupt save -> BOTH T1 & T3 disabled (and actual Tide-3 roll matches disabled baseline!)
+    win.localStorage.setItem(META_SAVE_KEY, '{corrupt');
+    win.localStorage.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+    const corruptScene = new AshtideScene();
+    corruptScene.create();
+    expect(readT1Flag(corruptScene)).toBeUndefined();
+    expect(readT3Flag(corruptScene)).toBeUndefined();
+    assertT3DraftMatchesDisabledBaseline(corruptScene, 'repaired_corrupt save');
+    (corruptScene as unknown as SceneTestAccess).events.emit('shutdown');
+
+    // 5. Migrated/custom save with completed=false, pickedCard=false, bestTide=10 -> T1 enabled, T3 EXPLICITLY false (Tide-3 roll matches disabled baseline)
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+        stats: { runsCompleted: 2, victories: 0, bestTide: 10, totalKills: 90 },
+      }),
+    );
+    const migratedHighTideScene = new AshtideScene();
+    migratedHighTideScene.create();
+    expect(readT1Flag(migratedHighTideScene)).toBe(true);
+    expect(readT3Flag(migratedHighTideScene)).toBe(false);
+    assertT3DraftMatchesDisabledBaseline(migratedHighTideScene, 'migrated bestTide=10 save');
+    (migratedHighTideScene as unknown as SceneTestAccess).events.emit('shutdown');
+
+    // 6. Dev/stress query modes (?cards=all, ?tide=3, ?turret=ridgebreaker, ?stress=100) -> disabled even on fresh save
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const prevSearch = win.location.search;
+    try {
+      for (const query of ['?cards=all', '?tide=3', '?turret=ridgebreaker', '?stress=100'] as const) {
+        win.location.search = query;
+        const devScene = new AshtideScene();
+        devScene.create();
+        expect(readT3Flag(devScene), `query ${query} must not enable T3 draft`).toBeUndefined();
+        (devScene as unknown as SceneTestAccess).events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
     }
   });
 });

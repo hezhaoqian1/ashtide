@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
+import { getActiveSynergyPartners } from '../src/data/cardsExpansion.ts';
+import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { CardEffect, FieldTuningEffect, UpgradeCardDef } from '../src/data/types.ts';
+import { turretDefToCreateSimOptions } from '../src/sim/turretAdapter.ts';
 import {
   META_GATED_CARD_IDS,
   STARTER_CARD_IDS,
@@ -5100,12 +5103,12 @@ describe('R2-B: Onboarding Tide-3 build-synergy teaching draft (enableOnboarding
     expect(starterPool.length).toBe(31);
 
     const synergyBackedT1Ids = new Set<string>([
+      'chassis-kill-vent',
       'ballistics-arc-conductor',
       'ballistics-ricochet-edge',
       'chassis-shoulder-autocannon',
     ]);
     const sameArchBackedT1Ids = new Set<string>([
-      'chassis-kill-vent',
       'chassis-quench-discharge',
       'survival-ablative-plates',
     ]);
@@ -5358,24 +5361,29 @@ describe('R2-B: Onboarding Tide-3 build-synergy teaching draft (enableOnboarding
       expect(ids.filter((id) => trapSet.has(id)).length).toBe(0);
     }
 
-      // 4. Prototype keys ('__proto__', 'constructor', 'toString', 'valueOf') never throw
-    for (const protoKey of ['__proto__', 'constructor', 'toString', 'valueOf'] as const) {
-      expect(getCardVisualMeta(protoKey)).toBeUndefined();
-      const sim = createSimState(777, {
+    // 4. Prototype keys ('__proto__', 'constructor', 'toString', 'valueOf') & unknown IDs never throw and fall back to normal draft
+    for (const badKey of ['__proto__', 'constructor', 'toString', 'valueOf', 'deprecated-unknown-card'] as const) {
+      expect(getCardVisualMeta(badKey)).toBeUndefined();
+      expect(getActiveSynergyPartners(badKey, ['chassis-kill-vent'])).toEqual([]);
+      const simOn = createSimState(777, {
         upgradeCards: starterPool,
         enableOnboardingT1Draft: true,
       });
-      sim.tide = 3;
-      sim.appliedUpgrades.push(protoKey);
-      let choices: ReturnType<typeof rollUpgradeChoices> = [];
+      const simOff = createSimState(777, {
+        upgradeCards: starterPool,
+      });
+      simOn.tide = 3;
+      simOff.tide = 3;
+      simOn.appliedUpgrades.push(badKey);
+      simOff.appliedUpgrades.push(badKey);
+      let choicesOn: ReturnType<typeof rollUpgradeChoices> = [];
       expect(() => {
-        choices = rollUpgradeChoices(sim, 3);
+        choicesOn = rollUpgradeChoices(simOn, 3);
       }).not.toThrow();
-      expect(choices.length).toBe(3);
-      expect(new Set(choices.map((c) => c.id)).size).toBe(3);
-      for (const c of choices) {
-        expect(trapSet.has(c.id)).toBe(false);
-      }
+      const choicesOff = rollUpgradeChoices(simOff, 3);
+      expect(choicesOn).toEqual(choicesOff);
+      expect(choicesOn.length).toBe(3);
+      expect(new Set(choicesOn.map((c) => c.id)).size).toBe(3);
     }
   });
 
@@ -5436,6 +5444,188 @@ describe('R2-B: Onboarding Tide-3 build-synergy teaching draft (enableOnboarding
         s.tide = 3;
       }
       expect(rollUpgradeChoices(twoCardsOn, 3)).toEqual(rollUpgradeChoices(twoCardsOff, 3));
+    }
+  });
+
+  it('[Audit 8d677c9c P1-1/P1-2/P2-3/P2-4 & 76a75e1d P2s] verifies real starter turret ashrain (50% Tier-A 协同 + 50% Tier-B same-arch), standalone enableOnboardingT3Draft, base-pool anti-repeat, distinct-arch priority, zero-count tuning key & custom archetype fallback', () => {
+    const ashrainOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
+    const ashrainSynergyT1Ids = new Set<string>([
+      'chassis-kill-vent', // <-> chassis-redline-governor
+      'ballistics-ricochet-edge', // <-> ballistics-gravity-tether
+      'ballistics-arc-conductor', // <-> ballistics-arc-pylon-beacon / ballistics-pain-shackle
+    ]);
+    const ashrainSameArchT1Ids = new Set<string>([
+      'chassis-quench-discharge',
+      'survival-ablative-plates',
+      'chassis-shoulder-autocannon',
+    ]);
+
+    // 1. Real starter turret `ashrain` across all 6 T1 teaching cards x 40 seeds (with Tide-2 field_tuning present)
+    for (const firstCardId of ONBOARDING_T1_TEACHING_BUCKETS.flat()) {
+      const firstMeta = getCardVisualMeta(firstCardId)!;
+      const anchorSlotIndices = new Set<number>();
+      for (let seed = 1; seed <= 40; seed += 1) {
+        const sim = createSimState(seed, {
+          ...ashrainOpts,
+          upgradeCards: starterPool,
+          enableOnboardingT1Draft: true,
+        });
+        expect(applyUpgradeCard(sim, firstCardId)).toBe(true);
+        expect(applyFieldTuning(sim, 'tuning-bulkhead-brace')).toBe(true);
+        sim.tide = 3;
+        const choices = rollUpgradeChoices(sim, 3);
+        expect(choices.length).toBe(3);
+        for (const c of choices) {
+          expect(trapSet.has(c.id), `ashrain first=${firstCardId} seed=${seed} trap=${c.id}`).toBe(false);
+          const def = ALL_CARD_BY_ID[c.id];
+          expect(def?.draftPolicy.excludedTurrets ?? []).not.toContain('ashrain');
+        }
+        if (ashrainSynergyT1Ids.has(firstCardId)) {
+          const idx = choices.findIndex((c) => !trapSet.has(c.id) && hasBiSynergy(c.id, firstCardId));
+          expect(
+            idx,
+            `ashrain first=${firstCardId} seed=${seed} must offer Tier-A bidirectional 协同 partner, got ${choices.map((c) => c.id).join(',')}`,
+          ).toBeGreaterThanOrEqual(0);
+          anchorSlotIndices.add(idx);
+        } else {
+          expect(ashrainSameArchT1Ids.has(firstCardId)).toBe(true);
+          const idx = choices.findIndex(
+            (c) => !trapSet.has(c.id) && getCardVisualMeta(c.id)?.archetype === firstMeta.archetype,
+          );
+          expect(idx).toBeGreaterThanOrEqual(0);
+          anchorSlotIndices.add(idx);
+        }
+        const archCount = new Set(choices.map((c) => getCardVisualMeta(c.id)?.archetype)).size;
+        expect(archCount).toBe(3);
+      }
+      expect(anchorSlotIndices.size).toBeGreaterThanOrEqual(2);
+    }
+
+    // 2. Standalone enableOnboardingT3Draft: leaves T1 untouched, activates T3 R2-B, hashes cleanly, and supports explicit false override
+    const t3Only = createSimState(42, {
+      ...ashrainOpts,
+      upgradeCards: starterPool,
+      enableOnboardingT3Draft: true,
+    });
+    const baselineOff = createSimState(42, {
+      ...ashrainOpts,
+      upgradeCards: starterPool,
+    });
+    const explicitT3Off = createSimState(42, {
+      ...ashrainOpts,
+      upgradeCards: starterPool,
+      enableOnboardingT3Draft: false,
+    });
+    expect(hashSimState(baselineOff)).toBe(hashSimState(explicitT3Off));
+    expect(hashSimState(t3Only)).not.toBe(hashSimState(baselineOff));
+    // T1 is NOT altered by enableOnboardingT3Draft alone
+    expect(rollUpgradeChoices(t3Only, 3)).toEqual(rollUpgradeChoices(baselineOff, 3));
+    // T3 IS governed by R2-B under enableOnboardingT3Draft: true
+    expect(applyUpgradeCard(t3Only, 'ballistics-ricochet-edge')).toBe(true);
+    t3Only.tide = 3;
+    const t3Choices = rollUpgradeChoices(t3Only, 3);
+    expect(t3Choices.some((c) => c.id === 'ballistics-gravity-tether')).toBe(true);
+    for (const c of t3Choices) {
+      expect(trapSet.has(c.id)).toBe(false);
+    }
+    // Explicit enableOnboardingT3Draft: false overrides enableOnboardingT1Draft: true on Tide 3 AND produces distinct 'ONB0' hash
+    const t1OnlySim = createSimState(42, {
+      ...ashrainOpts,
+      upgradeCards: starterPool,
+      enableOnboardingT1Draft: true,
+      enableOnboardingT3Draft: false,
+    });
+    const t1DefaultT3Sim = createSimState(42, {
+      ...ashrainOpts,
+      upgradeCards: starterPool,
+      enableOnboardingT1Draft: true,
+    });
+    const t3DisabledCtrl = createSimState(42, {
+      ...ashrainOpts,
+      upgradeCards: starterPool,
+    });
+    expect(hashSimState(t1OnlySim)).not.toBe(hashSimState(t1DefaultT3Sim));
+    expect(applyUpgradeCard(t1OnlySim, 'ballistics-ricochet-edge')).toBe(true);
+    expect(applyUpgradeCard(t3DisabledCtrl, 'ballistics-ricochet-edge')).toBe(true);
+    t1OnlySim.tide = 3;
+    t3DisabledCtrl.tide = 3;
+    expect(rollUpgradeChoices(t1OnlySim, 3)).toEqual(rollUpgradeChoices(t3DisabledCtrl, 3));
+
+    // 3. [8d677c9c P2-4 & 6476df2f P2-2] Base-only UPGRADE_CARDS pool records lastOfferedRuleCardIds ONLY when T3 draft is active (tide < 3)
+    const baseOnlySim = createSimState(108, {
+      ...ashrainOpts,
+      upgradeCards: UPGRADE_CARDS,
+      enableOnboardingT1Draft: true,
+    });
+    const baseT1 = rollUpgradeChoices(baseOnlySim, 3);
+    recordOfferedRuleCards(baseOnlySim, baseT1, UPGRADE_CARDS);
+    expect(baseOnlySim.expansionMods?.lastOfferedRuleCardIds).toEqual(baseT1.map((c) => c.id));
+    expect(baseOnlySim.expansionMods?.consecutiveNoExpansionDrafts).toBe(0);
+
+    const baseT1OnlyNoT3 = createSimState(108, {
+      ...ashrainOpts,
+      upgradeCards: UPGRADE_CARDS,
+      enableOnboardingT1Draft: true,
+      enableOnboardingT3Draft: false,
+    });
+    recordOfferedRuleCards(baseT1OnlyNoT3, rollUpgradeChoices(baseT1OnlyNoT3, 3), UPGRADE_CARDS);
+    expect(baseT1OnlyNoT3.expansionMods).toBeUndefined();
+
+    // 4. [8d677c9c P2-3b] Constrained pool prefers a recent distinct-archetype safe card over duplicating an already-picked fresh archetype
+    const archPriorityPool = [
+      ALL_CARD_BY_ID['chassis-kill-vent']!, // owned thermal
+      ALL_CARD_BY_ID['chassis-redline-governor']!, // anchor thermal (safeSynergy)
+      ALL_CARD_BY_ID['ballistics-arc-conductor']!, // fresh chain
+      ALL_CARD_BY_ID['ballistics-gravity-tether']!, // fresh chain (duplicate arch!)
+      ALL_CARD_BY_ID['survival-ablative-plates']!, // recent shield (3rd distinct arch!)
+    ];
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const sim = createSimState(seed, {
+        ...ashrainOpts,
+        upgradeCards: archPriorityPool,
+        enableOnboardingT3Draft: true,
+      });
+      expect(applyUpgradeCard(sim, 'chassis-kill-vent')).toBe(true);
+      recordOfferedRuleCards(
+        sim,
+        [{ id: 'survival-ablative-plates', name: '剥蚀护板', category: '生存', summary: '' }],
+        archPriorityPool,
+      );
+      sim.tide = 3;
+      const choices = rollUpgradeChoices(sim, 3);
+      const archetypes = new Set(choices.map((c) => getCardVisualMeta(c.id)?.archetype));
+      expect(archetypes.size, `seed=${seed} must preserve 3 distinct archetypes`).toBe(3);
+      expect(choices.some((c) => c.id === 'survival-ablative-plates')).toBe(true);
+    }
+
+    // 5. [76a75e1d P2-2 & P2-4] Zero-count ownedTuningCounts key does not mask an applied rule card, and unregistered custom card archetype fallback works
+    const customShieldCard = {
+      ...ALL_CARD_BY_ID['survival-ablative-plates']!,
+      id: 'custom-unregistered-shield-card',
+      archetype: 'shield' as const,
+      rarity: 'common' as const,
+      oneLiner: '自定义护盾卡',
+      name: '自定义护盾卡',
+    };
+    const customPool = [
+      ALL_CARD_BY_ID['chassis-kill-vent']!,
+      ALL_CARD_BY_ID['chassis-redline-governor']!,
+      ALL_CARD_BY_ID['ballistics-arc-conductor']!,
+      ALL_CARD_BY_ID['ballistics-gravity-tether']!,
+      customShieldCard,
+    ];
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const customSim = createSimState(seed, {
+        ...ashrainOpts,
+        upgradeCards: customPool,
+        enableOnboardingT3Draft: true,
+      });
+      expect(applyUpgradeCard(customSim, 'chassis-kill-vent')).toBe(true);
+      customSim.ownedTuningCounts['chassis-kill-vent'] = 0; // stale zero-count key must NOT be treated as tuning!
+      customSim.tide = 3;
+      const customChoices = rollUpgradeChoices(customSim, 3, customPool);
+      expect(customChoices.some((c) => c.id === 'chassis-redline-governor')).toBe(true);
+      expect(customChoices.some((c) => c.id === 'custom-unregistered-shield-card')).toBe(true);
     }
   });
 });

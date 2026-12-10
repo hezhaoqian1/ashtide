@@ -14153,6 +14153,11 @@ export function createSimState(
     deployables: [],
     enableUpgrades: options.enableUpgrades ?? true,
     ...(options.enableOnboardingT1Draft === true ? { enableOnboardingT1Draft: true } : {}),
+    ...(options.enableOnboardingT3Draft === true
+      ? { enableOnboardingT3Draft: true }
+      : options.enableOnboardingT3Draft === false && options.enableOnboardingT1Draft === true
+        ? { enableOnboardingT3Draft: false }
+        : {}),
     appliedUpgrades: [],
     ownedTuningCounts: {},
     killHeatRefund: 0,

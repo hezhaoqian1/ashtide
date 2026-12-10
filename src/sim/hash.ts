@@ -400,6 +400,11 @@ export function hashSimState(state: SimState): string {
   if (state.enableOnboardingT1Draft === true) {
     h = hashInt32(h, 0x4f4e4231); // 'ONB1' — zero hash delta when undefined/false
   }
+  if (state.enableOnboardingT3Draft === true) {
+    h = hashInt32(h, 0x4f4e4233); // 'ONB3' — zero hash delta when undefined/false
+  } else if (state.enableOnboardingT3Draft === false && state.enableOnboardingT1Draft === true) {
+    h = hashInt32(h, 0x4f4e4230); // 'ONB0' — differentiates explicit T3-off override when T1 is on
+  }
   h = hashFloat64(h, state.killHeatRefund);
   h = hashFloat64(h, state.clearHealAmount);
   h = hashFloat64(h, state.rewardMultiplier);
