@@ -56,7 +56,7 @@ export const ASH_WARDER_AURA_PULSE_HZ = 1.35;
 export const ASH_WARDER_AURA_MAX_FILL_ALPHA = 0.14;
 export const ASH_WARDER_STEADY_TEAL_HEX = 0x3ed8c6;
 export const ASH_WARDER_FLASH_TEAL_HEX = 0x40ecd8;
-export const ASH_WARDER_STEADY_CREST_HEX = 0x74cfc4;
+export const ASH_WARDER_STEADY_CREST_HEX = 0x86e0d5;
 export const ASH_WARDER_FLASH_CREST_HEX = 0xccfbf1;
 export const MAX_AURA_COLLAPSE_BURSTS = 6;
 export const AURA_COLLAPSE_LIFE_MS = 280;
@@ -2690,7 +2690,7 @@ export class AshlingShieldShatterPool {
  * 1. 24-seg soft teal ground disc (`alpha <= 0.14`, 24 tris)
  * 2. Thin `1.5px` 16-seg outer containment ring (`0x3ed8c6 -> 0x40ecd8`, `alpha >= 0.88`, CR >= 3.50:1 vs `#685434` & double-aura `#333845`, 32 tris)
  * 3. Bold `2.4px` 6-sided inscribed hex lattice (`HEX_UNIT_6`, `alpha >= 0.90`, CR >= 3.59:1 vs `#685434` & double-aura `#333845`, 12 tris)
- * 4. Six bright mint-teal vertex diamonds at `HEX_UNIT_6 * auraR` (`0x74cfc4 -> 0xccfbf1`, `alpha >= 0.84`, CR >= 3.24:1 vs `#685434` & double-aura `#333845`, 12 tris)
+ * 4. Six bright mint-teal vertex diamonds at `HEX_UNIT_6 * auraR` (`0x86e0d5 -> 0xccfbf1`, `alpha >= 0.84`, CR >= 3.35:1 vs `#685434`, `#416674` & double-aura `#333845`, 12 tris)
  * Zero WebGL strokePath, zero per-call allocations, WCAG >= 3.0:1 vs asphalt & road lines, < 2.0 Hz pulse, strictly monotonic 0/25/50/100%.
  */
 export function drawAshWarderBulwarkField(
@@ -2780,7 +2780,7 @@ export function drawAshWarderBulwarkField(
  * - Recessed dark slate-teal sanctum plate (4 tris)
  * - Twin lateral wing antenna pylons extending to ±1.28r with glowing teal outer blades,
  *   horizontal core conduits, and mint-teal tip diamonds (16 tris)
- * - Central floating diamond beacon crystal (`0x74cfc4 -> 0xccfbf1`, 1.35 Hz pulse, time-invariant steady
+ * - Central floating diamond beacon crystal (`0x86e0d5 -> 0xccfbf1`, 1.35 Hz pulse, time-invariant steady
  *   at Flash-OFF, 4 tris including dark backing)
  * - Lower prow altar chevron ribs (4 tris)
  * - Clipped twin teal ocular visors (`fillClippedRectFast`, 4 rects / 0 tris)

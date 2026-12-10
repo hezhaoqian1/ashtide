@@ -1918,6 +1918,7 @@ export function drawPrecomputedRingFast(
     !Number.isFinite(segs) ||
     !Number.isFinite(width) ||
     width <= 0 ||
+    !Number.isFinite(color) ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -14844,6 +14845,7 @@ export class AshtideScene extends Phaser.Scene {
         !Number.isFinite(ring.y) ||
         !Number.isFinite(ring.startRadius) ||
         !Number.isFinite(ring.endRadius) ||
+        !Number.isFinite(ring.color) ||
         !Number.isFinite(ring.alpha)
       ) {
         continue;
@@ -15841,6 +15843,14 @@ export class AshtideScene extends Phaser.Scene {
       for (let i = 0; i < this.impactRings.length; i += 1) {
         const ring = this.impactRings[i]!;
         if (!ring.active) {
+          continue;
+        }
+        if (
+          !Number.isFinite(ring.lifeMs) ||
+          ring.lifeMs <= 0 ||
+          !Number.isFinite(ring.elapsedMs)
+        ) {
+          ring.active = false;
           continue;
         }
         ring.elapsedMs += effDtMs;

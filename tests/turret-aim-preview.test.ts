@@ -441,6 +441,21 @@ describe('Turret Aim Preview & Reticle Feel Renderer', () => {
       },
     ] as const;
 
+    // Documented opaque dark-backing / structural-outline / metallic-chassis hexes from src/render/turretVisuals.ts
+    const STRUCTURAL_PROJECTILE_HEXES = new Set<number>([
+      0x11151d,
+      0x181c24,
+      0x5d6775,
+      0x7e8896,
+      0x9aa4b2,
+      0xb7a87a,
+    ]);
+    const ZERO_BACKING_DELIVERIES = new Set<TurretDelivery>([
+      'rapid_stream',
+      'breach_scatter',
+      'escalating_lance',
+    ]);
+
     for (const c of wakeCases) {
       const g = new RecordingGraphics();
       drawDeliveryProjectile(g, c.proj, false, 0, 250);
@@ -448,33 +463,68 @@ describe('Turret Aim Preview & Reticle Feel Renderer', () => {
       expect(g.strokePathCalls).toBe(0);
       expect(g.triangles.length).toBeGreaterThan(0);
 
-      const styles =
-        c.proj.delivery === 'delayed_mortar' ? [g.fillStyles[0]!, g.fillStyles[1]!] : [g.triangles[0]!];
-      for (const st of styles) {
+      let checkedLuminousTris = 0;
+      for (const tri of g.triangles) {
+        if (STRUCTURAL_PROJECTILE_HEXES.has(tri.color)) {
+          if (tri.color !== 0x11151d) {
+            expect(tri.alpha).toBe(1);
+          }
+          continue;
+        }
+        checkedLuminousTris += 1;
         for (const surf of UNBACKED_AUDIT_SURFACES) {
           expect(
-            blendedContrastRatioFloat(st.color, st.alpha, surf.hex),
-            `${c.label} 0x${st.color.toString(16)}@${st.alpha} over ${surf.label} (float)`,
+            blendedContrastRatioFloat(tri.color, tri.alpha, surf.hex),
+            `${c.label} tri 0x${tri.color.toString(16)}@${tri.alpha} over ${surf.label} (float)`,
           ).toBeGreaterThanOrEqual(3.05);
           expect(
-            blendedContrastRatio(st.color, st.alpha, surf.hex),
-            `${c.label} 0x${st.color.toString(16)}@${st.alpha} over ${surf.label} (8-bit)`,
+            blendedContrastRatio(tri.color, tri.alpha, surf.hex),
+            `${c.label} tri 0x${tri.color.toString(16)}@${tri.alpha} over ${surf.label} (8-bit)`,
           ).toBeGreaterThanOrEqual(3.05);
         }
       }
+      expect(checkedLuminousTris).toBeGreaterThan(0);
+      if (ZERO_BACKING_DELIVERIES.has(c.proj.delivery)) {
+        expect(checkedLuminousTris).toBe(g.triangles.length);
+      }
     }
 
-    // drawBurnZone rim & rising flecks steady contrast
-    const burnTone = resolveBurnZoneVisualTone(100, 156, false, 0, 0);
-    const gBurn = new RecordingGraphics();
-    drawBurnZone(gBurn, { x: 270, y: 380, radius: 70, remainingTicks: 100, maxTicks: 156 }, false, 0, 0);
-    expect(gBurn.forbiddenCalls).toEqual([]);
-    expect(gBurn.strokePathCalls).toBe(0);
-    for (const surf of UNBACKED_AUDIT_SURFACES) {
-      expect(blendedContrastRatioFloat(burnTone.rimColor, burnTone.rimAlpha, surf.hex)).toBeGreaterThanOrEqual(3.05);
-      expect(blendedContrastRatio(burnTone.rimColor, burnTone.rimAlpha, surf.hex)).toBeGreaterThanOrEqual(3.05);
-      expect(blendedContrastRatioFloat(burnTone.fleckColor, burnTone.fleckAlpha, surf.hex)).toBeGreaterThanOrEqual(3.05);
-      expect(blendedContrastRatio(burnTone.fleckColor, burnTone.fleckAlpha, surf.hex)).toBeGreaterThanOrEqual(3.05);
+    // drawBurnZone actual rendered fillStyles & triangles (veins, outer/inner rims, orbiting sparks, rising flecks)
+    const BURN_DARK_CHAR_HEXES = new Set<number>([0x141316, 0x221714]);
+    for (const sampleTimeMs of [0, 320, 740, 1280]) {
+      const burnTone = resolveBurnZoneVisualTone(100, 156, false, 0, sampleTimeMs);
+      const gBurn = new RecordingGraphics();
+      drawBurnZone(
+        gBurn,
+        { x: 270, y: 380, radius: 70, remainingTicks: 100, maxTicks: 156 },
+        false,
+        0,
+        sampleTimeMs,
+      );
+      expect(gBurn.forbiddenCalls).toEqual([]);
+      expect(gBurn.strokePathCalls).toBe(0);
+      const luminousBurnStyles = gBurn.fillStyles.filter(
+        (fs) =>
+          !BURN_DARK_CHAR_HEXES.has(fs.color) &&
+          !(fs.color === burnTone.rimColor && fs.alpha <= 0.14 + 1e-6),
+      );
+      expect(luminousBurnStyles.length).toBeGreaterThanOrEqual(21);
+      for (const surf of UNBACKED_AUDIT_SURFACES) {
+        expect(blendedContrastRatioFloat(burnTone.rimColor, burnTone.rimAlpha, surf.hex)).toBeGreaterThanOrEqual(3.05);
+        expect(blendedContrastRatio(burnTone.rimColor, burnTone.rimAlpha, surf.hex)).toBeGreaterThanOrEqual(3.05);
+        expect(blendedContrastRatioFloat(burnTone.fleckColor, burnTone.fleckAlpha, surf.hex)).toBeGreaterThanOrEqual(3.05);
+        expect(blendedContrastRatio(burnTone.fleckColor, burnTone.fleckAlpha, surf.hex)).toBeGreaterThanOrEqual(3.05);
+        for (const fs of luminousBurnStyles) {
+          expect(
+            blendedContrastRatioFloat(fs.color, fs.alpha, surf.hex),
+            `burnZone t=${sampleTimeMs} fillStyle 0x${fs.color.toString(16)}@${fs.alpha.toFixed(4)} over ${surf.label} (float)`,
+          ).toBeGreaterThanOrEqual(3.05);
+          expect(
+            blendedContrastRatio(fs.color, fs.alpha, surf.hex),
+            `burnZone t=${sampleTimeMs} fillStyle 0x${fs.color.toString(16)}@${fs.alpha.toFixed(4)} over ${surf.label} (8-bit)`,
+          ).toBeGreaterThanOrEqual(3.05);
+        }
+      }
     }
   });
 

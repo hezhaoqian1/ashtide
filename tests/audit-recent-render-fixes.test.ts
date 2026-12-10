@@ -818,11 +818,35 @@ describe('Recent Render Commits Audit — 5 Live Defect Fixes (P1-1..P2-2)', () 
     const gCollapse = new SpyGraphics();
     collapsePool.draw(gCollapse, false, 0);
     const collapseRing = gCollapse.fillStyles.find((fs) => fs.color === ASH_WARDER_STEADY_TEAL_HEX);
+    const collapseShard = gCollapse.fillStyles.find((fs) => fs.color === ASH_WARDER_STEADY_CREST_HEX);
     expect(collapseRing).toBeDefined();
-    for (const bg of bgs) {
-      const m = computeDualCr(collapseRing!.color, collapseRing!.alpha, bg);
-      expect(m.crFloat).toBeGreaterThanOrEqual(3.05);
-      expect(m.cr8Bit).toBeGreaterThanOrEqual(3.05);
+    expect(collapseShard).toBeDefined();
+    expect(collapseShard!.alpha).toBeCloseTo(0.8, 6);
+    expect(gCollapse.triangles.length).toBe(24);
+    const collapseBgs: readonly DualBg[] = [...bgs, solidBg('#416674', BULWARK_2X_ON_HEX)];
+    for (const bg of collapseBgs) {
+      for (const fs of [collapseRing!, collapseShard!]) {
+        const m = computeDualCr(fs.color, fs.alpha, bg);
+        expect(
+          m.crFloat,
+          `collapse 0x${fs.color.toString(16)}@${fs.alpha} over ${bg.label} (float)`,
+        ).toBeGreaterThanOrEqual(3.05);
+        expect(
+          m.cr8Bit,
+          `collapse 0x${fs.color.toString(16)}@${fs.alpha} over ${bg.label} (8-bit)`,
+        ).toBeGreaterThanOrEqual(3.05);
+      }
+      for (const tri of gCollapse.triangles) {
+        const m = computeDualCr(tri.color, tri.alpha, bg);
+        expect(
+          m.crFloat,
+          `collapse tri 0x${tri.color.toString(16)}@${tri.alpha} over ${bg.label} (float)`,
+        ).toBeGreaterThanOrEqual(3.05);
+        expect(
+          m.cr8Bit,
+          `collapse tri 0x${tri.color.toString(16)}@${tri.alpha} over ${bg.label} (8-bit)`,
+        ).toBeGreaterThanOrEqual(3.05);
+      }
     }
 
     // 4. AshtideScene synced #9 ash-warder hull, shield rim, shield bar border, and protected ally crowns (full & swarm_lod)
@@ -942,6 +966,26 @@ describe('Recent Render Commits Audit — 5 Live Defect Fixes (P1-1..P2-2)', () 
       },
     ] as const;
 
+    // Exact documented dark-backing / structural-outline / opaque-metallic-chassis hexes from src/render/turretVisuals.ts:
+    // - 0x11151d (COLOR_CHASSIS_DARK): recessed dark accelerator channel, nose collar, thermal groove, arbor hole, mortar drop shadow
+    // - 0x181c24 (COLOR_CHASSIS_OUTLINE): dark structural casing outline around mortar shell & sawblade disc
+    // - 0x5d6775 (COLOR_CHASSIS_MID): opaque cast-iron mortar shell body wrapped inside 0x181c24 outline
+    // - 0x7e8896 (COLOR_CHASSIS_STEEL) & 0xb7a87a (lerp 45% heated steel): opaque sawblade disc hub wrapped inside 0x181c24 outline
+    // - 0x9aa4b2 (COLOR_CHASSIS_BRIGHT): opaque tungsten dart body flanking recessed 0x11151d channel
+    const STRUCTURAL_PROJECTILE_HEXES = new Set<number>([
+      0x11151d,
+      0x181c24,
+      0x5d6775,
+      0x7e8896,
+      0x9aa4b2,
+      0xb7a87a,
+    ]);
+    const ZERO_BACKING_DELIVERIES = new Set<TurretDelivery>([
+      'rapid_stream',
+      'breach_scatter',
+      'escalating_lance',
+    ]);
+
     let rapidNormalSteadyLum = -1;
     let rapidRedlineSteadyLum = -1;
     for (const c of wakeProjs) {
@@ -952,49 +996,118 @@ describe('Recent Render Commits Audit — 5 Live Defect Fixes (P1-1..P2-2)', () 
       drawDeliveryProjectile(g50, c.proj, true, 0.5, 250);
       drawDeliveryProjectile(g100, c.proj, true, 1.0, 250);
 
+      expect(g0.triangles.length).toBeGreaterThan(0);
+      expect(g50.triangles.length).toBe(g0.triangles.length);
+      expect(g100.triangles.length).toBe(g0.triangles.length);
+
       const t0 = g0.triangles[0]!;
-      const t50 = g50.triangles[0]!;
-      const t100 = g100.triangles[0]!;
       if (c.label === 'rapid_normal_steady') {
         rapidNormalSteadyLum = rgbLum(unpackHex(t0.color));
       } else if (c.label === 'rapid_redline_steady') {
         rapidRedlineSteadyLum = rgbLum(unpackHex(t0.color));
       }
 
-      // For delayed_mortar check BOTH outer reticle (fillStyles[0]) and inner countdown reticle (fillStyles[1])
-      const stylesToCheck0 =
-        c.proj.delivery === 'delayed_mortar' ? [g0.fillStyles[0]!, g0.fillStyles[1]!] : [t0];
-      for (const bg of surfaces) {
-        for (const st0 of stylesToCheck0) {
-          const m0 = computeDualCr(st0.color, st0.alpha, bg);
-          expect(m0.crFloat, `${c.label} 0% 0x${st0.color.toString(16)}@${st0.alpha} over ${bg.label} float`).toBeGreaterThanOrEqual(3.05);
-          expect(m0.cr8Bit, `${c.label} 0% 0x${st0.color.toString(16)}@${st0.alpha} over ${bg.label} 8-bit`).toBeGreaterThanOrEqual(3.05);
+      // Inspect ALL drawn triangles (not only triangles[0]) across all 6 deliveries:
+      // exclude ONLY exact documented dark-backing/outline/metallic-chassis hexes above; NEVER skip luminous/accent primitives.
+      let checkedLuminousTris = 0;
+      for (let i = 0; i < g0.triangles.length; i += 1) {
+        const tri0 = g0.triangles[i]!;
+        const tri50 = g50.triangles[i]!;
+        const tri100 = g100.triangles[i]!;
+        if (STRUCTURAL_PROJECTILE_HEXES.has(tri0.color)) {
+          // Only mortar ground drop-shadow (0x11151d @ 0.42) is semi-transparent; all other structural fills are opaque (alpha === 1)
+          if (tri0.color !== 0x11151d) {
+            expect(tri0.alpha).toBe(1);
+          }
+          continue;
         }
-        const m0 = computeDualCr(t0.color, t0.alpha, bg);
-        const m50 = computeDualCr(t50.color, t50.alpha, bg);
-        const m100 = computeDualCr(t100.color, t100.alpha, bg);
-        expect(m0.lumFloat).toBeLessThanOrEqual(m50.lumFloat + 1e-9);
-        expect(m50.lumFloat).toBeLessThanOrEqual(m100.lumFloat + 1e-9);
-        expect(m0.lum8Bit).toBeLessThanOrEqual(m50.lum8Bit + 1e-9);
-        expect(m50.lum8Bit).toBeLessThanOrEqual(m100.lum8Bit + 1e-9);
+        checkedLuminousTris += 1;
+        for (const bg of surfaces) {
+          const m0 = computeDualCr(tri0.color, tri0.alpha, bg);
+          const m50 = computeDualCr(tri50.color, tri50.alpha, bg);
+          const m100 = computeDualCr(tri100.color, tri100.alpha, bg);
+          expect(
+            m0.crFloat,
+            `${c.label} tri[${i}] 0% 0x${tri0.color.toString(16)}@${tri0.alpha} over ${bg.label} float`,
+          ).toBeGreaterThanOrEqual(3.05);
+          expect(
+            m0.cr8Bit,
+            `${c.label} tri[${i}] 0% 0x${tri0.color.toString(16)}@${tri0.alpha} over ${bg.label} 8-bit`,
+          ).toBeGreaterThanOrEqual(3.05);
+          expect(m0.lumFloat).toBeLessThanOrEqual(m50.lumFloat + 1e-9);
+          expect(m50.lumFloat).toBeLessThanOrEqual(m100.lumFloat + 1e-9);
+          expect(m0.lum8Bit).toBeLessThanOrEqual(m50.lum8Bit + 1e-9);
+          expect(m50.lum8Bit).toBeLessThanOrEqual(m100.lum8Bit + 1e-9);
+        }
+      }
+      expect(checkedLuminousTris, `${c.label} luminous triangle count`).toBeGreaterThan(0);
+      if (ZERO_BACKING_DELIVERIES.has(c.proj.delivery)) {
+        expect(checkedLuminousTris, `${c.label} must verify 100% of triangles`).toBe(g0.triangles.length);
       }
     }
 
     // Flash-OFF redline rapid_stream bolt must be strictly brighter than normal warm bolt
     expect(rapidRedlineSteadyLum).toBeGreaterThan(rapidNormalSteadyLum);
 
-    // drawBurnZone rim & rising flecks steady contrast over #685434, #33485a, and #416674
-    const burnTone0 = resolveBurnZoneVisualTone(100, 156, false, 0, 0);
-    const gBurn = new SpyGraphics();
-    drawBurnZone(gBurn, { x: 270, y: 380, radius: 70, remainingTicks: 100, maxTicks: 156 }, false, 0, 0);
-    expect(gBurn.triangles.length).toBeGreaterThan(20);
-    for (const bg of surfaces) {
-      const mRim = computeDualCr(burnTone0.rimColor, burnTone0.rimAlpha, bg);
-      const mFleck = computeDualCr(burnTone0.fleckColor, burnTone0.fleckAlpha, bg);
-      expect(mRim.crFloat, `burnZone rim over ${bg.label} float`).toBeGreaterThanOrEqual(3.05);
-      expect(mRim.cr8Bit, `burnZone rim over ${bg.label} 8-bit`).toBeGreaterThanOrEqual(3.05);
-      expect(mFleck.crFloat, `burnZone fleck over ${bg.label} float`).toBeGreaterThanOrEqual(3.05);
-      expect(mFleck.cr8Bit, `burnZone fleck over ${bg.label} 8-bit`).toBeGreaterThanOrEqual(3.05);
+    // drawBurnZone actual rendered gBurn.fillStyles & gBurn.triangles (not just resolver constants)
+    // must clear >= 3.05:1 over #25282f, #685434, #33485a & #416674 across timestamps (including low-env rising flecks).
+    // Documented exclusions: dark charred crater backing (BURN_CHAR_OUTER 0x141316, BURN_CHAR_INNER 0x221714)
+    // and the low-alpha soft inner molten wash ring (rimColor @ <= 0.14 Flash-OFF, explicitly capped by R24 Flaw #3).
+    const BURN_DARK_CHAR_HEXES = new Set<number>([0x141316, 0x221714]);
+    for (const sampleTimeMs of [0, 320, 740, 1280]) {
+      const burnTone0 = resolveBurnZoneVisualTone(100, 156, false, 0, sampleTimeMs);
+      const gBurn = new SpyGraphics();
+      drawBurnZone(
+        gBurn,
+        { x: 270, y: 380, radius: 70, remainingTicks: 100, maxTicks: 156 },
+        false,
+        0,
+        sampleTimeMs,
+      );
+      expect(gBurn.triangles.length).toBeGreaterThan(20);
+      const luminousBurnStyles = gBurn.fillStyles.filter(
+        (fs) =>
+          !BURN_DARK_CHAR_HEXES.has(fs.color) &&
+          !(fs.color === burnTone0.rimColor && fs.alpha <= 0.14 + 1e-6),
+      );
+      // 4 vein cores + 4 vein tips + outer rim + inner rim + 5 orbiting sparks + 6 rising flecks = 21 luminous fillStyles
+      expect(luminousBurnStyles.length).toBeGreaterThanOrEqual(21);
+      for (const bg of surfaces) {
+        const mRim = computeDualCr(burnTone0.rimColor, burnTone0.rimAlpha, bg);
+        const mFleck = computeDualCr(burnTone0.fleckColor, burnTone0.fleckAlpha, bg);
+        expect(mRim.crFloat, `burnZone rim over ${bg.label} float`).toBeGreaterThanOrEqual(3.05);
+        expect(mRim.cr8Bit, `burnZone rim over ${bg.label} 8-bit`).toBeGreaterThanOrEqual(3.05);
+        expect(mFleck.crFloat, `burnZone fleck over ${bg.label} float`).toBeGreaterThanOrEqual(3.05);
+        expect(mFleck.cr8Bit, `burnZone fleck over ${bg.label} 8-bit`).toBeGreaterThanOrEqual(3.05);
+        for (const fs of luminousBurnStyles) {
+          const m = computeDualCr(fs.color, fs.alpha, bg);
+          expect(
+            m.crFloat,
+            `burnZone t=${sampleTimeMs} fillStyle 0x${fs.color.toString(16)}@${fs.alpha.toFixed(4)} over ${bg.label} float`,
+          ).toBeGreaterThanOrEqual(3.05);
+          expect(
+            m.cr8Bit,
+            `burnZone t=${sampleTimeMs} fillStyle 0x${fs.color.toString(16)}@${fs.alpha.toFixed(4)} over ${bg.label} 8-bit`,
+          ).toBeGreaterThanOrEqual(3.05);
+        }
+        for (const tri of gBurn.triangles) {
+          if (
+            BURN_DARK_CHAR_HEXES.has(tri.color) ||
+            (tri.color === burnTone0.rimColor && tri.alpha <= 0.14 + 1e-6)
+          ) {
+            continue;
+          }
+          const m = computeDualCr(tri.color, tri.alpha, bg);
+          expect(
+            m.crFloat,
+            `burnZone t=${sampleTimeMs} tri 0x${tri.color.toString(16)}@${tri.alpha.toFixed(4)} over ${bg.label} float`,
+          ).toBeGreaterThanOrEqual(3.05);
+          expect(
+            m.cr8Bit,
+            `burnZone t=${sampleTimeMs} tri 0x${tri.color.toString(16)}@${tri.alpha.toFixed(4)} over ${bg.label} 8-bit`,
+          ).toBeGreaterThanOrEqual(3.05);
+        }
+      }
     }
 
     // 2. All 6 turretAimPreview deliveries across cool / warm / redline / overheated states

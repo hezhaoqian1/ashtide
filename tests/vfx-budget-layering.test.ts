@@ -559,7 +559,7 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene } from '../src/game/AshtideScene.ts';
+import { AshtideScene, drawPrecomputedRingFast } from '../src/game/AshtideScene.ts';
 
 interface MutableSceneParticle {
   active: boolean;
@@ -2949,33 +2949,114 @@ describe('AshtideScene VFX budget enforcement & strict fxGfx layering', () => {
     rHealthy.elapsedMs = 40;
     rHealthy.lifeMs = 200;
 
-    fxGfx.clear();
-    s.renderWorld(1);
-    expect(fxGfx.triangles.length).toBeGreaterThan(0);
-    const hasNanTri = fxGfx.triangles.some(
-      (t) =>
-        !Number.isFinite(t.x0) ||
-        !Number.isFinite(t.y0) ||
-        !Number.isFinite(t.x1) ||
-        !Number.isFinite(t.y1) ||
-        !Number.isFinite(t.x2) ||
-        !Number.isFinite(t.y2) ||
-        !Number.isFinite(t.alpha),
-    );
-    expect(hasNanTri).toBe(false);
-    // Zero triangles emitted from corrupted r0/r1/r2 around x = 160..200, y = 260
-    const corruptedTris = fxGfx.triangles.filter((t) => {
-      const cx = (t.x0 + t.x1 + t.x2) / 3;
-      const cy = (t.y0 + t.y1 + t.y2) / 3;
-      return cx >= 120 && cx <= 240 && cy >= 220 && cy <= 300;
-    });
-    expect(corruptedTris.length).toBe(0);
+    // P1-3: non-finite ring.color (NaN), ring.lifeMs (+Infinity), and ring.elapsedMs (-Infinity)
+    const rNanColor = s.impactRings[4]!;
+    rNanColor.active = true;
+    rNanColor.x = 150;
+    rNanColor.y = 260;
+    rNanColor.startRadius = 10;
+    rNanColor.endRadius = 28;
+    rNanColor.color = Number.NaN;
+    rNanColor.alpha = 0.8;
+    rNanColor.bright = true;
+    rNanColor.highPriority = false;
+    rNanColor.elapsedMs = 10;
+    rNanColor.lifeMs = 200;
+
+    const rInfLife = s.impactRings[5]!;
+    rInfLife.active = true;
+    rInfLife.x = 170;
+    rInfLife.y = 260;
+    rInfLife.startRadius = 10;
+    rInfLife.endRadius = 28;
+    rInfLife.color = 0xfbbf24;
+    rInfLife.alpha = 0.8;
+    rInfLife.bright = true;
+    rInfLife.highPriority = false;
+    rInfLife.elapsedMs = 10;
+    rInfLife.lifeMs = Number.POSITIVE_INFINITY;
+
+    const rNegInfElapsed = s.impactRings[6]!;
+    rNegInfElapsed.active = true;
+    rNegInfElapsed.x = 190;
+    rNegInfElapsed.y = 260;
+    rNegInfElapsed.startRadius = 10;
+    rNegInfElapsed.endRadius = 28;
+    rNegInfElapsed.color = 0xfbbf24;
+    rNegInfElapsed.alpha = 0.8;
+    rNegInfElapsed.bright = true;
+    rNegInfElapsed.highPriority = true;
+    rNegInfElapsed.elapsedMs = Number.NEGATIVE_INFINITY;
+    rNegInfElapsed.lifeMs = 200;
+
+    // Check BOTH flashEnabled=true (where ring.color=NaN would pass through to drawPrecomputedRingFast)
+    // AND flashEnabled=false (where drawImpactRingLayer must still skip !Number.isFinite(ring.color))
+    for (const flashEnabled of [true, false]) {
+      s.accessibility.flashEnabled = flashEnabled;
+      s.accessibility.flashIntensity = flashEnabled ? 1 : 0;
+      fxGfx.clear();
+      s.renderWorld(1);
+      expect(fxGfx.triangles.length).toBeGreaterThan(0);
+      const hasNanTri = fxGfx.triangles.some(
+        (t) =>
+          !Number.isFinite(t.x0) ||
+          !Number.isFinite(t.y0) ||
+          !Number.isFinite(t.x1) ||
+          !Number.isFinite(t.y1) ||
+          !Number.isFinite(t.x2) ||
+          !Number.isFinite(t.y2) ||
+          !Number.isFinite(t.color) ||
+          !Number.isFinite(t.alpha),
+      );
+      expect(hasNanTri, `flashEnabled=${flashEnabled} must emit zero NaN/non-finite tri verts, color, or alpha`).toBe(
+        false,
+      );
+      // Zero triangles emitted from corrupted r0/r1/r2/rNanColor/rInfLife/rNegInfElapsed around x = 150..200, y = 260
+      const corruptedTris = fxGfx.triangles.filter((t) => {
+        const cx = (t.x0 + t.x1 + t.x2) / 3;
+        const cy = (t.y0 + t.y1 + t.y2) / 3;
+        return cx >= 110 && cx <= 240 && cy >= 220 && cy <= 300;
+      });
+      expect(corruptedTris.length, `flashEnabled=${flashEnabled} must emit 0 corrupted ring tris`).toBe(0);
+    }
 
     s.updateVisualEffects(16, 16, 0);
     expect(r0.active).toBe(false);
     expect(r1.active).toBe(false);
     expect(r2.active).toBe(false);
+    expect(rInfLife.active).toBe(false);
+    expect(rNegInfElapsed.active).toBe(false);
     expect(rHealthy.active).toBe(true);
+
+    // Direct drawPrecomputedRingFast guard against non-finite color (NaN / +-Infinity) on both WebGL & Canvas2D
+    for (const badColor of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const directWebgl = new LayerRecordingMockGraphics();
+      drawPrecomputedRingFast(
+        directWebgl as unknown as Parameters<typeof drawPrecomputedRingFast>[0],
+        270,
+        320,
+        24,
+        14,
+        3,
+        badColor,
+        0.8,
+      );
+      expect(directWebgl.triangles.length, `WebGL drawPrecomputedRingFast(${badColor}) emits 0 tris`).toBe(0);
+      expect(directWebgl.strokePathCount).toBe(0);
+
+      const directCanvas = new Canvas2DLayerRecordingMockGraphics();
+      drawPrecomputedRingFast(
+        directCanvas as unknown as Parameters<typeof drawPrecomputedRingFast>[0],
+        270,
+        320,
+        24,
+        14,
+        3,
+        badColor,
+        0.8,
+      );
+      expect(directCanvas.draws.length, `Canvas2D drawPrecomputedRingFast(${badColor}) emits 0 draws`).toBe(0);
+    }
   });
 
   it('marks Boss kill rings highPriority=true in dispatchKillClusters (single & sweep/collapse) and renders them in Layer 5 above sparks (P1-4)', () => {

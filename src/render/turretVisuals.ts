@@ -207,7 +207,7 @@ const BURN_CHAR_OUTER = 0x141316;
 const BURN_CHAR_INNER = 0x221714;
 const BURN_RIM_STEADY = 0xf8c245;
 const BURN_RIM_FLASH = 0xfde047;
-const BURN_FLECK_STEADY = 0xf9c44c;
+const BURN_FLECK_STEADY = 0xfde078;
 const BURN_FLECK_FLASH = 0xfef08a;
 
 function buildUnitCircleTable(segs: number): Float32Array {
@@ -1888,7 +1888,7 @@ export function drawBurnZone(
 
     // 3. Four staggered asymmetric kinked 2-segment slag fracture veins (r * 0.15..0.68, dark recess + molten ember core)
     const recessAlpha = 0.86 * tone.fade;
-    const veinCoreAlpha = tone.rimAlpha * 0.92;
+    const veinCoreAlpha = tone.rimAlpha * 0.97;
     const veinTipAlpha = tone.rimAlpha * 0.86;
     const maxVeinW = radius * 0.62;
     for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
@@ -1989,7 +1989,7 @@ export function drawBurnZone(
         y - radius + padTop,
         y + radius - padBottom,
       );
-      const fleckAlpha = tone.fleckAlpha * (0.74 + 0.26 * env);
+      const fleckAlpha = tone.fleckAlpha * (0.84 + 0.16 * env);
 
       g.fillStyle(tone.fleckColor, fleckAlpha);
       emitTriangle(
