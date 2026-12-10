@@ -13943,19 +13943,6 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           }),
         },
         {
-          label: 'T10 Veilcaster P3',
-          tide: 10,
-          boss: makeVeilcasterAsher({
-            id: 6202,
-            formIndex: 3,
-            hp: 400,
-            maxHp: 1500,
-            shield: 0,
-            maxShield: 0,
-            chargeInterruptStaggerTicks: DEFAULT_INTERRUPT_STAGGER_TICKS,
-          }),
-        },
-        {
           label: 'Synthetic non-phaseCi Warden',
           tide: 5,
           boss: makeIronspineAsher({
@@ -14044,6 +14031,25 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         chargeInterruptStaggerTicks: bfP3Total,
       });
       expect(internals.resolveBossStaggerRatio(bfP3), 'Breachfang P3 full stagger').toBeCloseTo(1, 6);
+
+      // Commit #89A: T10 Veilcaster P3 uses explicit phase.chargeInterrupt.staggerSec (0.75s = 45 ticks) from SSOT
+      const veilDef = TIDEBRINGER_BY_ID['tidebringer-veilcaster'];
+      const veilP3Total = Math.round(veilDef.phases[2]!.chargeInterrupt!.staggerSec * 60);
+      const veilP3 = makeVeilcasterAsher({
+        id: 6202,
+        formIndex: 3,
+        hp: 400,
+        maxHp: 1500,
+        shield: 0,
+        maxShield: 0,
+        chargeInterruptStaggerTicks: veilP3Total,
+      });
+      expect(internals.resolveBossStaggerRatio(veilP3), 'Veilcaster P3 full stagger (45t)').toBeCloseTo(1, 6);
+      veilP3.chargeInterruptStaggerTicks = Math.floor(veilP3Total / 2);
+      expect(internals.resolveBossStaggerRatio(veilP3), 'Veilcaster P3 half stagger').toBeCloseTo(
+        Math.floor(veilP3Total / 2) / veilP3Total,
+        6,
+      );
 
       // Commit #74B: T5 Ironspine P3 uses explicit phase.chargeInterrupt.staggerSec (0.75s = 45 ticks) from SSOT
       const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine'];

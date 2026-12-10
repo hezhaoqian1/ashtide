@@ -1067,20 +1067,20 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     expect(tetherRes.errors.some((e) => e.includes('maxLinks'))).toBe(true);
     expect(tetherRes.errors.some((e) => e.includes('requires phase.summon'))).toBe(true);
 
-    // Invalid chargeInterrupt: threshold > 0.35, staggerSec <= 0, pushback < 0, and non-lunge_surge pressure
+    // Invalid chargeInterrupt: threshold > 0.35, staggerSec <= 0, pushback < 0, and non-interruptible pressure (escort_bulwark)
     const badInterrupt = cloneValidBundle();
     badInterrupt.tidebringers[1] = {
       ...veil,
       phases: [
-        veil.phases[0],
         {
-          ...veil.phases[1],
+          ...veil.phases[0],
           chargeInterrupt: {
             damageThresholdRatio: 0.5,
             staggerSec: 0,
             pushbackRoadUnits: -10,
           },
         },
+        veil.phases[1],
         veil.phases[2],
       ],
     };
