@@ -1291,6 +1291,8 @@ export function readMetaSaveRawPair(storage: StorageLike | null): MetaSaveRawPai
 
 export interface MetaSaveRawTripleReadResult extends MetaSaveRawPairReadResult {
   readonly futureBackupRaw: string | null;
+  readonly primaryReadOk: boolean;
+  readonly backupReadOk: boolean;
 }
 
 /**
@@ -1309,6 +1311,8 @@ export function readMetaSaveRawTriple(
       primaryRaw: null,
       backupRaw: null,
       futureBackupRaw: null,
+      primaryReadOk: false,
+      backupReadOk: false,
       error: primaryRead.error ?? 'storage_read_failed',
     };
   }
@@ -1319,6 +1323,8 @@ export function readMetaSaveRawTriple(
       primaryRaw: primaryRead.value,
       backupRaw: null,
       futureBackupRaw: null,
+      primaryReadOk: true,
+      backupReadOk: false,
       error: backupRead.error ?? 'storage_read_failed',
     };
   }
@@ -1328,6 +1334,8 @@ export function readMetaSaveRawTriple(
       primaryRaw: primaryRead.value,
       backupRaw: backupRead.value,
       futureBackupRaw: null,
+      primaryReadOk: true,
+      backupReadOk: true,
     };
   }
   const futureRead = tryGetItem(storage, META_SAVE_FUTURE_BACKUP_KEY);
@@ -1337,6 +1345,8 @@ export function readMetaSaveRawTriple(
       primaryRaw: primaryRead.value,
       backupRaw: backupRead.value,
       futureBackupRaw: null,
+      primaryReadOk: true,
+      backupReadOk: true,
       error: futureRead.error ?? 'storage_read_failed',
     };
   }
@@ -1345,6 +1355,8 @@ export function readMetaSaveRawTriple(
     primaryRaw: primaryRead.value,
     backupRaw: backupRead.value,
     futureBackupRaw: futureRead.value,
+    primaryReadOk: true,
+    backupReadOk: true,
   };
 }
 
@@ -1737,11 +1749,29 @@ export interface MetaSaveOptions {
    * Optional raw save string previously produced or verified by `storage.ts` as a
    * current-schema (`effectiveVersion <= META_SAVE_SCHEMA_VERSION`) checksummed envelope.
    * Only strings verified by `storage.ts` trigger the 0-parse fast path when
-   * `rawPrimary === knownCurrentRaw`, `rawBackup === knownCurrentRaw`, and
+   * `rawPrimary === knownCurrentRaw`, `rawBackup` is also null or verified current-schema, and
    * `rawFutureArchive === null`; any unverified or future-schema string safely falls
    * back to `selectFutureArchivePayload()`.
    */
   readonly knownCurrentRaw?: string | null;
+  /**
+   * When `true` and `META_SAVE_KEY` already matches the newly encoded envelope byte-for-byte
+   * (`rawPrimary === encoded`), skips the redundant primary `setItem` write and proceeds
+   * directly to mirroring `.bak` (after any required `future.bak` archive).
+   * Strictly byte-exact; never treats a non-matching primary raw string as intact on write
+   * failure unless `existingPrimaryMatchesData` is also explicitly set to `true`.
+   */
+  readonly skipPrimaryIfUnchanged?: boolean;
+  /**
+   * Explicit caller attestation that `knownCurrentRaw` (when verified by `storage.ts` as a
+   * current-schema envelope and still equal to the on-disk `META_SAVE_KEY`) already semantically
+   * represents `data` (e.g., retrying `.bak` heal on a valid non-canonical/pretty-printed v2
+   * primary). When `true` and archive or primary write fails, `saveMetaSaveWithRaw` preserves
+   * `primarySaved: true` because the on-disk primary already holds `data`.
+   * Must remain unset/`false` after merging divergent external saves, reading unmigrated v1/v0
+   * saves, or while unpersisted local mutations exist.
+   */
+  readonly existingPrimaryMatchesData?: boolean;
 }
 
 export interface MetaSaveWithRawResult {
@@ -1804,8 +1834,18 @@ export function saveMetaSaveWithRaw(
     knownCurrentRaw.length > 0 &&
     VERIFIED_CURRENT_SCHEMA_RAWS.has(knownCurrentRaw) &&
     rawPrimary === knownCurrentRaw &&
-    rawBackup === knownCurrentRaw &&
+    (rawBackup === knownCurrentRaw ||
+      rawBackup === null ||
+      VERIFIED_CURRENT_SCHEMA_RAWS.has(rawBackup)) &&
     rawFutureArchive === null;
+
+  const primaryAlreadyMatches = options?.skipPrimaryIfUnchanged === true && rawPrimary === encoded;
+  const existingPrimaryIntact =
+    primaryAlreadyMatches ||
+    (options?.existingPrimaryMatchesData === true &&
+      typeof knownCurrentRaw === 'string' &&
+      rawPrimary === knownCurrentRaw &&
+      VERIFIED_CURRENT_SCHEMA_RAWS.has(knownCurrentRaw));
 
   const futurePayloadToArchive = skipFutureArchiveScan
     ? null
@@ -1822,27 +1862,29 @@ export function saveMetaSaveWithRaw(
         result: {
           ok: false,
           error: archiveWrite.error,
-          primarySaved: false,
+          primarySaved: existingPrimaryIntact,
           backupSaved: false,
         },
-        encoded,
+        encoded: existingPrimaryIntact && rawPrimary !== null ? rawPrimary : encoded,
         backupRaw: rawBackup,
       };
     }
   }
 
-  const primaryWrite = trySetItem(storage, META_SAVE_KEY, encoded, 'storage_write_failed');
-  if (!primaryWrite.ok) {
-    return {
-      result: {
-        ok: false,
-        error: primaryWrite.error,
-        primarySaved: false,
-        backupSaved: false,
-      },
-      encoded,
-      backupRaw: rawBackup,
-    };
+  if (!primaryAlreadyMatches) {
+    const primaryWrite = trySetItem(storage, META_SAVE_KEY, encoded, 'storage_write_failed');
+    if (!primaryWrite.ok) {
+      return {
+        result: {
+          ok: false,
+          error: primaryWrite.error,
+          primarySaved: existingPrimaryIntact,
+          backupSaved: false,
+        },
+        encoded: existingPrimaryIntact && rawPrimary !== null ? rawPrimary : encoded,
+        backupRaw: rawBackup,
+      };
+    }
   }
   const backupWrite = trySetItem(storage, META_SAVE_BACKUP_KEY, encoded, 'backup_write_failed');
   if (!backupWrite.ok) {
@@ -1862,6 +1904,46 @@ export function saveMetaSaveWithRaw(
     encoded,
     backupRaw: encoded,
   };
+}
+
+export interface PendingFutureSlotHeal {
+  readonly target: 'primary' | 'backup';
+  readonly raw: string;
+}
+
+/**
+ * Mirrors an already-persisted raw future-schema payload verbatim to the specified
+ * storage slot (`primary` or `backup`) without re-encoding or downgrading. Never throws.
+ */
+export function mirrorMetaSaveSlotRaw(
+  storage: StorageLike | null,
+  target: 'primary' | 'backup',
+  rawPayload: string,
+): MetaSaveResult {
+  const isPrimary = target === 'primary';
+  if (storage === null) {
+    return {
+      ok: false,
+      error: 'no_storage',
+      primarySaved: !isPrimary,
+      backupSaved: isPrimary,
+    };
+  }
+  const mirrorWrite = trySetItem(
+    storage,
+    isPrimary ? META_SAVE_KEY : META_SAVE_BACKUP_KEY,
+    rawPayload,
+    isPrimary ? 'storage_write_failed' : 'backup_write_failed',
+  );
+  if (!mirrorWrite.ok) {
+    return {
+      ok: false,
+      error: mirrorWrite.error,
+      primarySaved: !isPrimary,
+      backupSaved: isPrimary,
+    };
+  }
+  return { ok: true, primarySaved: true, backupSaved: true };
 }
 
 /**
@@ -1888,6 +1970,7 @@ export interface MetaLoadWithRawResult {
   readonly primaryReadOk: boolean;
   readonly backupReadOk: boolean;
   readonly primaryEnvelopeVerified: boolean;
+  readonly pendingFutureSlotHeal?: PendingFutureSlotHeal;
 }
 
 export function loadMetaSaveWithRaw(
@@ -2035,39 +2118,51 @@ export function loadMetaSaveWithRaw(
       }
       let healPersistResult: MetaSaveResult | undefined;
       let nextBackupRaw: string | null = rawBackup;
-      if (!readOnly && partialReadError === undefined && rawPrimary !== null && rawBackup !== rawPrimary) {
-        const backupFuture = inspectFutureSaveParsed(parsedBackup, getBackupEnv());
+      let pendingFutureSlotHeal: PendingFutureSlotHeal | undefined;
+      if (!readOnly && rawPrimary !== null && rawBackup !== rawPrimary) {
         if (primaryEffectiveVersion > META_SAVE_SCHEMA_VERSION) {
-          if (
-            shouldMirrorFutureToBackup(
-              {
-                isFuture: true,
-                version: primaryEffectiveVersion,
-                enveloped: true,
-                isValidEnvelope: true,
-              },
-              backupFuture,
-              backupFuture.isValidEnvelope,
-            )
-          ) {
-            const healRes = trySetItem(
-              storage,
-              META_SAVE_BACKUP_KEY,
-              rawPrimary,
-              'backup_write_failed',
-            );
-            if (healRes.ok) {
-              nextBackupRaw = rawPrimary;
-            } else {
-              healPersistResult = {
-                ok: false,
-                error: healRes.error,
-                primarySaved: true,
-                backupSaved: false,
-              };
+          if (primaryRead.ok && backupRead.ok) {
+            const backupFuture = inspectFutureSaveParsed(parsedBackup, getBackupEnv());
+            if (
+              shouldMirrorFutureToBackup(
+                {
+                  isFuture: true,
+                  version: primaryEffectiveVersion,
+                  enveloped: true,
+                  isValidEnvelope: true,
+                },
+                backupFuture,
+                backupFuture.isValidEnvelope,
+              )
+            ) {
+              if (partialReadError !== undefined) {
+                pendingFutureSlotHeal = { target: 'backup', raw: rawPrimary };
+              } else {
+                const healRes = trySetItem(
+                  storage,
+                  META_SAVE_BACKUP_KEY,
+                  rawPrimary,
+                  'backup_write_failed',
+                );
+                if (healRes.ok) {
+                  nextBackupRaw = rawPrimary;
+                } else {
+                  healPersistResult = {
+                    ok: false,
+                    error: healRes.error,
+                    primarySaved: true,
+                    backupSaved: false,
+                  };
+                  pendingFutureSlotHeal = { target: 'backup', raw: rawPrimary };
+                }
+              }
             }
           }
-        } else {
+        } else if (partialReadError === undefined) {
+          const backupFuture = inspectFutureSaveParsed(parsedBackup, getBackupEnv());
+          if (backupFuture.isValidEnvelope && !backupFuture.isFuture) {
+            recordVerifiedCurrentSchemaRaw(rawBackup);
+          }
           // Primary is verified current-schema (v2): archive any trusted (enveloped) future .bak
           // into META_SAVE_FUTURE_BACKUP_KEY first, then always heal .bak to match primary.
           let canHealBackup = true;
@@ -2132,6 +2227,7 @@ export function loadMetaSaveWithRaw(
         primaryReadOk: primaryRead.ok,
         backupReadOk: backupRead.ok,
         primaryEnvelopeVerified: true,
+        ...(pendingFutureSlotHeal !== undefined ? { pendingFutureSlotHeal } : {}),
       };
     }
 
@@ -2148,9 +2244,11 @@ export function loadMetaSaveWithRaw(
         if (detectedVersion > META_SAVE_SCHEMA_VERSION) {
           let healPersistResult: MetaSaveResult | undefined;
           let nextBackupRaw: string | null = rawBackup;
+          let pendingFutureSlotHeal: PendingFutureSlotHeal | undefined;
           if (
             !readOnly &&
-            partialReadError === undefined &&
+            primaryRead.ok &&
+            backupRead.ok &&
             rawPrimary !== null &&
             rawBackup !== rawPrimary &&
             shouldMirrorFutureToBackup(
@@ -2164,21 +2262,26 @@ export function loadMetaSaveWithRaw(
               false,
             )
           ) {
-            const healRes = trySetItem(
-              storage,
-              META_SAVE_BACKUP_KEY,
-              rawPrimary,
-              'backup_write_failed',
-            );
-            if (healRes.ok) {
-              nextBackupRaw = rawPrimary;
+            if (partialReadError !== undefined) {
+              pendingFutureSlotHeal = { target: 'backup', raw: rawPrimary };
             } else {
-              healPersistResult = {
-                ok: false,
-                error: healRes.error,
-                primarySaved: true,
-                backupSaved: false,
-              };
+              const healRes = trySetItem(
+                storage,
+                META_SAVE_BACKUP_KEY,
+                rawPrimary,
+                'backup_write_failed',
+              );
+              if (healRes.ok) {
+                nextBackupRaw = rawPrimary;
+              } else {
+                healPersistResult = {
+                  ok: false,
+                  error: healRes.error,
+                  primarySaved: true,
+                  backupSaved: false,
+                };
+                pendingFutureSlotHeal = { target: 'backup', raw: rawPrimary };
+              }
             }
           }
           return {
@@ -2194,6 +2297,7 @@ export function loadMetaSaveWithRaw(
             primaryReadOk: primaryRead.ok,
             backupReadOk: backupRead.ok,
             primaryEnvelopeVerified: false,
+            ...(pendingFutureSlotHeal !== undefined ? { pendingFutureSlotHeal } : {}),
           };
         }
         const {
@@ -2236,6 +2340,7 @@ export function loadMetaSaveWithRaw(
       let persistResult: MetaSaveResult | undefined;
       let nextPrimaryRaw: string | null = rawPrimary;
       let nextBackupRaw: string | null = rawBackup;
+      let pendingFutureSlotHeal: PendingFutureSlotHeal | undefined;
       if (backupEffectiveVersion > META_SAVE_SCHEMA_VERSION) {
         // Preserve future schema fields verbatim without downgrading .bak to v2
         if (!readOnly) {
@@ -2246,6 +2351,9 @@ export function loadMetaSaveWithRaw(
               primarySaved: false,
               backupSaved: true,
             };
+            if (primaryRead.ok && backupRead.ok && rawBackup !== null && rawPrimary !== rawBackup) {
+              pendingFutureSlotHeal = { target: 'primary', raw: rawBackup };
+            }
           } else if (rawBackup !== null) {
             const restoreRes = trySetItem(
               storage,
@@ -2263,6 +2371,9 @@ export function loadMetaSaveWithRaw(
                 primarySaved: false,
                 backupSaved: true,
               };
+              if (rawPrimary !== rawBackup) {
+                pendingFutureSlotHeal = { target: 'primary', raw: rawBackup };
+              }
             }
           } else {
             persistResult = {
@@ -2292,6 +2403,7 @@ export function loadMetaSaveWithRaw(
         primaryReadOk: primaryRead.ok,
         backupReadOk: backupRead.ok,
         primaryEnvelopeVerified: false,
+        ...(pendingFutureSlotHeal !== undefined ? { pendingFutureSlotHeal } : {}),
       };
     }
     if (
@@ -2304,6 +2416,7 @@ export function loadMetaSaveWithRaw(
         let persistResult: MetaSaveResult | undefined;
         let nextPrimaryRaw: string | null = rawPrimary;
         let nextBackupRaw: string | null = rawBackup;
+        let pendingFutureSlotHeal: PendingFutureSlotHeal | undefined;
         if (restored.sourceVersion > META_SAVE_SCHEMA_VERSION) {
           if (!readOnly) {
             if (partialReadError !== undefined) {
@@ -2313,6 +2426,9 @@ export function loadMetaSaveWithRaw(
                 primarySaved: false,
                 backupSaved: true,
               };
+              if (primaryRead.ok && backupRead.ok && rawBackup !== null && rawPrimary !== rawBackup) {
+                pendingFutureSlotHeal = { target: 'primary', raw: rawBackup };
+              }
             } else if (rawBackup !== null) {
               const restoreRes = trySetItem(
                 storage,
@@ -2330,6 +2446,9 @@ export function loadMetaSaveWithRaw(
                   primarySaved: false,
                   backupSaved: true,
                 };
+                if (rawPrimary !== rawBackup) {
+                  pendingFutureSlotHeal = { target: 'primary', raw: rawBackup };
+                }
               }
             } else {
               persistResult = {
@@ -2359,6 +2478,7 @@ export function loadMetaSaveWithRaw(
           primaryReadOk: primaryRead.ok,
           backupReadOk: backupRead.ok,
           primaryEnvelopeVerified: false,
+          ...(pendingFutureSlotHeal !== undefined ? { pendingFutureSlotHeal } : {}),
         };
       }
     }
