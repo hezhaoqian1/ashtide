@@ -209,29 +209,22 @@ export function drawOnboardingCue(g: GraphicsLike, input: OnboardingCueRenderInp
     return;
   }
 
-  // 3. Step 2: Bottom-bar throttle/redline highlight bracket + downward indicator
-  if (view.cueTarget === 'throttle_bar') {
-    const rect = input.throttleHighlightRect ?? DEFAULT_THROTTLE_HIGHLIGHT_RECT;
-    if (!isValidRect(rect)) return;
-    const bracketColor = lerpColorHex(c.throttleBracketSteady, c.throttleBracketFlash, accentMix);
-    const bracketAlpha = clamp(0.88 + 0.12 * accentMix, 0.88, 1);
-    drawRectBorder(g, rect.x, rect.y, rect.w, rect.h, 2, bracketColor, bracketAlpha);
-
-    if (rect.y >= 12 && rect.y <= WORLD_HEIGHT) {
-      const tipX = clamp(rect.x + rect.w * 0.5, 8, WORLD_WIDTH - 8);
-      const tipY = rect.y - 2;
-      g.fillStyle(bracketColor, bracketAlpha);
-      g.fillTriangle(tipX, tipY, tipX - 7, tipY - 8, tipX + 7, tipY - 8);
-    }
-    return;
-  }
-
-  // 4. Step 3: Upgrade card focus rim (when finite/positive card bounds are provided)
-  if (view.cueTarget === 'upgrade_cards') {
-    const rect = input.upgradeHighlightRect;
+  // 3/4. Step 2 (throttle_bar) & Step 3 (upgrade_cards): viewport-clipped highlight rim (+ Step 2 arrow)
+  if (view.cueTarget === 'throttle_bar' || view.cueTarget === 'upgrade_cards') {
+    const isThrottle = view.cueTarget === 'throttle_bar';
+    const rect = isThrottle ? (input.throttleHighlightRect ?? DEFAULT_THROTTLE_HIGHLIGHT_RECT) : input.upgradeHighlightRect;
     if (rect === undefined || !isValidRect(rect)) return;
-    const rimColor = lerpColorHex(c.upgradeRimSteady, c.upgradeRimFlash, accentMix);
-    drawRectBorder(g, rect.x, rect.y, rect.w, rect.h, 2, rimColor, clamp(0.88 + 0.12 * accentMix, 0.88, 1));
+    const cx = clamp(rect.x, 0, WORLD_WIDTH), cy = clamp(rect.y, 0, WORLD_HEIGHT);
+    const cw = clamp(rect.x + rect.w, 0, WORLD_WIDTH) - cx, ch = clamp(rect.y + rect.h, 0, WORLD_HEIGHT) - cy;
+    if (!(cw > 0) || !(ch > 0)) return;
+    const col = lerpColorHex(isThrottle ? c.throttleBracketSteady : c.upgradeRimSteady, isThrottle ? c.throttleBracketFlash : c.upgradeRimFlash, accentMix);
+    const alpha = clamp(0.88 + 0.12 * accentMix, 0.88, 1);
+    drawRectBorder(g, cx, cy, cw, ch, 2, col, alpha);
+    if (isThrottle && cy >= 12 && cy <= WORLD_HEIGHT) {
+      const tipX = clamp(cx + cw * 0.5, 8, WORLD_WIDTH - 8);
+      g.fillStyle(col, alpha);
+      g.fillTriangle(tipX, cy - 2, tipX - 7, cy - 10, tipX + 7, cy - 10);
+    }
   }
 }
 

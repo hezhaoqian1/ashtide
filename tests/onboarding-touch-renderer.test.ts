@@ -1609,6 +1609,108 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
     expect(audioTouchLeftX).toBeGreaterThanOrEqual(388);
     expect(audioTouchLeftX - gsRightX).toBeGreaterThanOrEqual(6.25);
   });
+
+  it('Wave-10 P2-2: clips custom throttleHighlightRect and upgradeHighlightRect to [0,540]x[0,960] and suppresses off-screen borders & floating arrows', () => {
+    const step2View = new OnboardingFlowController({
+      initialProgress: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    }).getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 300,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(step2View.cueTarget).toBe('throttle_bar');
+
+    const step3View = new OnboardingFlowController({
+      initialProgress: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    }).getViewState({
+      phase: 'upgrade',
+      isTouchMode: false,
+      visualTimeMs: 300,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(step3View.cueTarget).toBe('upgrade_cards');
+
+    const offScreenRects: readonly TouchRect[] = [
+      { x: -200, y: 500, w: 100, h: 40 },
+      { x: WORLD_WIDTH, y: 500, w: 100, h: 40 },
+      { x: 100, y: -100, w: 80, h: 50 },
+      { x: 100, y: WORLD_HEIGHT, w: 80, h: 50 },
+    ];
+    for (const offRect of offScreenRects) {
+      const recStep2 = createStrictRecorder();
+      drawOnboardingCue(recStep2.g, {
+        view: step2View,
+        bossBarActive: false,
+        flashEnabled: true,
+        flashIntensity: 1,
+        throttleHighlightRect: offRect,
+        deferBanner: true,
+      });
+      assertCleanRecorder(recStep2);
+      expect(recStep2.rects).toHaveLength(0);
+      expect(recStep2.tris).toHaveLength(0);
+
+      const recStep3 = createStrictRecorder();
+      drawOnboardingCue(recStep3.g, {
+        view: step3View,
+        bossBarActive: false,
+        flashEnabled: true,
+        flashIntensity: 1,
+        upgradeHighlightRect: offRect,
+        deferBanner: true,
+      });
+      assertCleanRecorder(recStep3);
+      expect(recStep3.rects).toHaveLength(0);
+      expect(recStep3.tris).toHaveLength(0);
+    }
+
+    // Partially off-screen Step 2 (bottom/horizontal overflow) -> clipped border + 1 in-viewport arrow
+    const recPart2 = createStrictRecorder();
+    drawOnboardingCue(recPart2.g, {
+      view: step2View,
+      bossBarActive: false,
+      flashEnabled: true,
+      flashIntensity: 1,
+      throttleHighlightRect: { x: -20, y: 900, w: 600, h: 100 },
+      deferBanner: true,
+    });
+    assertCleanRecorder(recPart2);
+    assertInsideViewport(recPart2);
+    expect(recPart2.rects.length).toBeGreaterThan(0);
+    expect(recPart2.tris).toHaveLength(1);
+
+    // Partially off-screen Step 2 (top overflow -> cy = 0 < 12) -> clipped border + 0 off-top arrows
+    const recTopClip2 = createStrictRecorder();
+    drawOnboardingCue(recTopClip2.g, {
+      view: step2View,
+      bossBarActive: false,
+      flashEnabled: true,
+      flashIntensity: 1,
+      throttleHighlightRect: { x: 20, y: -30, w: 100, h: 50 },
+      deferBanner: true,
+    });
+    assertCleanRecorder(recTopClip2);
+    assertInsideViewport(recTopClip2);
+    expect(recTopClip2.rects.length).toBeGreaterThan(0);
+    expect(recTopClip2.tris).toHaveLength(0);
+
+    // Partially off-screen Step 3 -> clipped border strictly inside viewport
+    const recPart3 = createStrictRecorder();
+    drawOnboardingCue(recPart3.g, {
+      view: step3View,
+      bossBarActive: false,
+      flashEnabled: true,
+      flashIntensity: 1,
+      upgradeHighlightRect: { x: -20, y: 900, w: 600, h: 100 },
+      deferBanner: true,
+    });
+    assertCleanRecorder(recPart3);
+    assertInsideViewport(recPart3);
+    expect(recPart3.rects.length).toBeGreaterThan(0);
+  });
 });
 
 // ---------------------------------------------------------------------------
