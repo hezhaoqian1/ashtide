@@ -7316,11 +7316,13 @@ export class AshtideScene extends Phaser.Scene {
     flashIntensity: number;
     clipBounds: ClipBoundsRect;
     alpha: number;
+    reducedMotion: boolean;
   } = {
     flashEnabled: true,
     flashIntensity: 1,
     clipBounds: WORLD_HIGHWAY_CLIP_BOUNDS,
     alpha: 1,
+    reducedMotion: false,
   };
   private readonly furnaceOptScratch: {
     x: number; y: number; radiusPx: number; stacks: number; progress: number;
@@ -27421,12 +27423,14 @@ export class AshtideScene extends Phaser.Scene {
     const painShackles = this.sim.painShackles;
     if (Array.isArray(painShackles) && painShackles.length > 0 && activeCount > 0) {
       this.ensureAsherByIdIndex();
-      const shackleTimeSec = this.visualTimeMs * 0.001;
+      const shackleReducedMotion = this.isReducedMotionActive();
+      const shackleTimeSec = shackleReducedMotion ? 0 : this.visualTimeMs * 0.001;
       const shackleBossHudActive =
         this.bossLawBadgeVisible || this.bossBarBoundsApplied || bossBarActive;
       const shackleBossClip = this.getBossHudClipBounds(bossBarActive);
       this.shackleOptScratch.flashEnabled = this.accessibility.flashEnabled;
       this.shackleOptScratch.flashIntensity = worldFlashIntensity;
+      this.shackleOptScratch.reducedMotion = shackleReducedMotion;
       const rawBreakDistRoad = this.sim.expansionMods?.shackleBreakDistRoadUnits;
       const shackleBreakDistPx =
         Math.max(
@@ -37904,9 +37908,15 @@ export class AshtideScene extends Phaser.Scene {
     const rlWidth = Math.max(2, rlMaxX - rlMinX);
 
     const hasCryoHudCue = this.sim.expansionMods?.hasCryoInversion === true;
-    const cryoFlashVisible =
-      this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-    const cryoBracketColor = cryoFlashVisible ? 0x9be6ff : 0x5ec6f2;
+    const cryoFlashFi =
+      this.accessibility.flashEnabled &&
+      this.accessibility.flashIntensity > 0 &&
+      !hudReducedMotion
+        ? clamp(this.accessibility.flashIntensity, 0, 1)
+        : 0;
+    const cryoBracketColor = redlineState.inRedlineZone
+      ? lerpColorMonotonic(0x5ec6f2, 0x9be6ff, cryoFlashFi)
+      : 0x5ec6f2;
     // Paint active redline outer glow halo BEFORE the heat bar trough so bar interior contrast (6.09:1) is never washed out
     if (redlineState.inRedlineZone && redlineState.redlineGlowAlpha > 0.01) {
       g.fillStyle(
@@ -38021,9 +38031,11 @@ export class AshtideScene extends Phaser.Scene {
       const flashVisibleNow =
         this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
       const borderColor = hasCryoHudCue
-        ? flashVisibleNow ? 0x9be6ff : 0x5ec6f2
+        ? cryoBracketColor
         : flashVisibleNow ? 0xfbbf24 : redlineState.redlineBracketColor;
-      const borderAlpha = flashVisibleNow ? 0.82 : 0.78;
+      const borderAlpha = hasCryoHudCue
+        ? 0.78 + 0.04 * cryoFlashFi
+        : flashVisibleNow ? 0.82 : 0.78;
       g.fillStyle(borderColor, borderAlpha);
       g.fillRect(rlMinX - 1, heatBarY - 2, rlWidth + 2, 1.5);
       g.fillRect(rlMinX - 1, heatBarY + heatBarH + 0.5, rlWidth + 2, 1.5);
