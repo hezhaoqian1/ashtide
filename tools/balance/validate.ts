@@ -3147,9 +3147,12 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           ) {
             errors.push(`${pCtx}.chargeInterrupt: pushbackRoadUnits must be in [0, 300]`);
           }
-          if (phase.pressure?.kind !== 'lunge_surge') {
+          if (
+            phase.pressure?.kind !== 'lunge_surge' &&
+            phase.pressure?.kind !== 'ranged_barrage'
+          ) {
             errors.push(
-              `${pCtx}.chargeInterrupt: requires phase.pressure.kind === "lunge_surge"`,
+              `${pCtx}.chargeInterrupt: requires phase.pressure.kind === "lunge_surge" or "ranged_barrage"`,
             );
           }
         }

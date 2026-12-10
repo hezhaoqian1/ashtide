@@ -102,6 +102,7 @@ export interface DeployableDrawOptions {
   readonly flashEnabled: boolean;
   readonly flashIntensity: number;
   readonly visualTimeMs: number;
+  readonly reducedMotion?: boolean | undefined;
 }
 
 export interface ArcChainBoltOptions {
@@ -207,6 +208,7 @@ export interface VacuumSlipstreamLaneOptions {
   readonly flashIntensity: number;
   readonly bounds?: ClipBoundsRect | undefined;
   readonly alphaScale?: number | undefined;
+  readonly reducedMotion?: boolean | undefined;
 }
 
 export type ResonanceCraterMode = 'anchor' | 'detonate';
@@ -249,6 +251,7 @@ export interface SlagMineStakeOptions {
   readonly flashIntensity: number;
   readonly timeSec?: number | undefined;
   readonly bounds?: ClipBoundsRect | undefined;
+  readonly reducedMotion?: boolean | undefined;
 }
 
 export interface CryoInversionHaloOptions {
@@ -529,6 +532,7 @@ export const RARITY_VISUAL_STYLES: Readonly<Record<VisualCardRarity, RarityVisua
   });
 
 const TWO_PI = Math.PI * 2;
+const HEX_APOTHEM_INV = 2 / Math.sqrt(3);
 const RELIC_BREATH_HZ = 0.85; // Strictly below 2.0 Hz (WCAG 2.1 SC 2.3.1)
 const PYLON_PULSE_HZ = 1.25; // Strictly below 2.0 Hz
 const RELIC_WATERMARK_ALPHA = 0.06; // Strictly <= 0.08 per docs/CARDS.md §1.2
@@ -3254,16 +3258,46 @@ export function drawWorldDeployable(
   const timeSec = Number.isFinite(opts.visualTimeMs) ? opts.visualTimeMs * 0.001 : 0;
 
   if (dep.kind === 'shoulder_autocannon') {
-    // #55 路肩自律哨炮: Pass-0 dark backing (+1.6px outer halo) + concrete shoulder pad + rotating steel body + inward twin light barrels + status LED
+    // #55 路肩自律哨炮: Pass-0 dark backing (+1.6px outer halo on pad & protruding barrels) + concrete shoulder pad + rotating steel body + inward twin light barrels + dark-bezeled status LED
     const padHalf = r * 0.92;
     const padCut = r * 0.24;
     const borderHalfW = 0.75;
     const backExpand = borderHalfW + 1.6;
     const backHalf = padHalf + backExpand;
     const backCut = padCut + backExpand * (2 - Math.SQRT2);
-    // [R86-F7a · P2] Pass-0 dark backing strictly before Pass-1 0x758192 border (WCAG >= 3.05:1 over #4e5460 / #bc8025 / #FFFDF7)
+
+    // Aim vector oriented inward onto the highway
+    const aimAngle =
+      dep.side < 0 ? -Math.PI * 0.34 : dep.side > 0 ? -Math.PI * 0.66 : -Math.PI * 0.5;
+    const cosA = Math.cos(aimAngle);
+    const sinA = Math.sin(aimAngle);
+    const perpX = -sinA;
+    const perpY = cosA;
+
+    // Twin light autocannon barrel geometry (shared across Pass-0 dark backing & Pass-1 barrels)
+    const sep = r * 0.24;
+    const bStart = r * 0.25;
+    const bEnd = r * 1.18;
+    const barrelW = Math.max(2.0, r * 0.16);
+    const barrelBackStart = bStart - 1.6;
+    const barrelBackEnd = bEnd + 1.6;
+    const barrelBackHalfW = barrelW * 0.5 + 1.6;
+    const bWx = perpX * barrelBackHalfW;
+    const bWy = perpY * barrelBackHalfW;
+
+    // [R86-F7a / R89-F5 · P1] Pass-0 dark backing strictly before concrete pad, 0x758192 border & protruding twin barrels (1 shared fillStyle, WCAG >= 3.05:1 over #25282f / #4e5460 / #bc8025 / #FFFDF7)
     g.fillStyle(0x0d1015, 0.90);
     fillChamferedPill(g, dep.x - backHalf, dep.y - backHalf, backHalf * 2, backHalf * 2, backCut);
+    for (let s = 0; s < 2; s += 1) {
+      const sideSign = s === 0 ? 1 : -1;
+      const offX = perpX * sep * sideSign;
+      const offY = perpY * sep * sideSign;
+      const sx = dep.x + cosA * barrelBackStart + offX;
+      const sy = dep.y + sinA * barrelBackStart + offY;
+      const ex = dep.x + cosA * barrelBackEnd + offX;
+      const ey = dep.y + sinA * barrelBackEnd + offY;
+      fillConvexQuad(g, sx + bWx, sy + bWy, ex + bWx, ey + bWy, ex - bWx, ey - bWy, sx - bWx, sy - bWy);
+    }
 
     // Concrete shoulder bunker pad inset inside border inner edge so it never occludes Pass-0 dark backing beneath 0x758192 border
     const innerPadHalf = Math.max(1, padHalf - borderHalfW);
@@ -3298,18 +3332,7 @@ export function drawWorldDeployable(
     g.fillRect(dep.x - boltOff - 1, dep.y + boltOff - 1, 2, 2);
     g.fillRect(dep.x + boltOff - 1, dep.y + boltOff - 1, 2, 2);
 
-    // Aim vector oriented inward onto the highway
-    const aimAngle =
-      dep.side < 0 ? -Math.PI * 0.34 : dep.side > 0 ? -Math.PI * 0.66 : -Math.PI * 0.5;
-    const cosA = Math.cos(aimAngle);
-    const sinA = Math.sin(aimAngle);
-    const perpX = -sinA;
-    const perpY = cosA;
-
     // Twin light autocannon barrels pointing inward toward road
-    const sep = r * 0.24;
-    const bStart = r * 0.25;
-    const bEnd = r * 1.18;
     let barrelSegs = 0;
     barrelSegs = appendClippedSeg(
       BATCH2A_SEG_SCRATCH,
@@ -3337,7 +3360,7 @@ export function drawWorldDeployable(
       -Infinity,
       Infinity,
     );
-    strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, barrelSegs, Math.max(2.0, r * 0.16), 0x8e99a8, 0.98);
+    strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, barrelSegs, barrelW, 0x8e99a8, 0.98);
 
     // Transverse barrel stabilizer collar
     const collarR = r * 0.78;
@@ -3367,8 +3390,12 @@ export function drawWorldDeployable(
     const ledAlpha = lerp(0.84, 1.0, effFlash);
     const ledX = dep.x - cosA * r * 0.22;
     const ledY = dep.y - sinA * r * 0.22;
+    const ledR = Math.max(2.4, r * 0.19);
+    // [R89-F5 · P1] Dark bezel disk (0x0d1015 @ 0.90, +1.85px radial / >= +1.6px edge halo) strictly before LED foreground (CR >= 4.5:1 over 0x4a525d)
+    g.fillStyle(0x0d1015, 0.90);
+    fillPolyDisk(g, ledX, ledY, ledR + 1.85, 6);
     g.fillStyle(ledColor, ledAlpha);
-    fillPolyDisk(g, ledX, ledY, Math.max(2.4, r * 0.19), 6);
+    fillPolyDisk(g, ledX, ledY, ledR, 6);
 
     if (effFlash > 0) {
       drawRingOutlineFast(g, ledX, ledY, Math.max(3.6, r * 0.30), 6, 1.1, ledColor, effFlash * 0.42);
@@ -3454,10 +3481,35 @@ export function drawWorldDeployable(
     const lifeRatio = hasFiniteLife ? clamp01(dep.remainingTicks / dep.maxTicks) : 1;
     const relayReady = dep.relayCooldownTicks <= 0;
 
-    // 0. Pass-0 dark backing behind outer life ring & progress arc (clears >= 3.05:1 for track & low-life 0xd1545c over #4e5460 / #bc8025 / 2x Warder-ON / #FFFDF7)
+    // 0. Pass-0 dark backing behind outer life ring, hex base rim & 3 grounding struts
+    // (clears >= 3.05:1 float & 8-bit over #25282f / #4e5460 / #bc8025 / 2x Warder-ON / #FFFDF7)
     const lifeRingR = r * 1.14;
     const lifeBackAlpha = lerp(0.92, 0.94, effFlash);
     drawRingOutlineFast(g, dep.x, dep.y, lifeRingR, 16, 4.2, 0x0d1015, lifeBackAlpha);
+
+    // [R89-F5 · P1] Pass-0 0x0d1015 @ 0.90 backing beneath hex base rim (>= +1.6px edge & vertex halo) and all 3 protruding grounding struts (+1.6px tip & lateral halo)
+    const hexR = r * 0.88;
+    const hexRimHalfW = 0.8;
+    const hexBackR = hexR + (hexRimHalfW + 1.6) * HEX_APOTHEM_INV;
+    const strutIn = r * 0.45;
+    const strutOut = r * 0.94;
+    const strutBackIn = Math.max(0, strutIn - 1.6);
+    const strutBackOut = strutOut + 1.6;
+    const strutBackHalfW = 0.7 + 1.6;
+    g.fillStyle(0x0d1015, 0.90);
+    fillFlatHex(g, dep.x, dep.y, hexBackR);
+    for (let i = 0; i < 3; i += 1) {
+      const a = -Math.PI * 0.5 + i * (TWO_PI / 3);
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const px = -sa * strutBackHalfW;
+      const py = ca * strutBackHalfW;
+      const sx = dep.x + ca * strutBackIn;
+      const sy = dep.y + sa * strutBackIn;
+      const ex = dep.x + ca * strutBackOut;
+      const ey = dep.y + sa * strutBackOut;
+      fillConvexQuad(g, sx + px, sy + py, ex + px, ey + py, ex - px, ey - py, sx - px, sy - py);
+    }
 
     // 1. Outer remaining-lifetime arc track (lifted 0x6a7485 @ 0.96 clears >= 3.2:1 on 0x0d1015 while keeping charged/uncharged hierarchy) + progress ring
     drawRingOutlineFast(g, dep.x, dep.y, lifeRingR, 16, 2.0, 0x6a7485, 0.96);
@@ -3482,10 +3534,11 @@ export function drawWorldDeployable(
       );
     }
 
-    // 2. Hexagonal steel highway base + 3 grounding struts
+    // 2. Hexagonal steel highway base (inset inside hex rim inner edge so it never occludes Pass-0 dark backing beneath 0x7a8697 rim) + 3 grounding struts
+    const innerHexR = Math.max(1, hexR - hexRimHalfW);
     g.fillStyle(0x252b34, 0.96);
-    fillFlatHex(g, dep.x, dep.y, r * 0.88);
-    drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6_FLAT, dep.x, dep.y, r * 0.88, 1.6, 0x7a8697, 0.95);
+    fillFlatHex(g, dep.x, dep.y, innerHexR);
+    drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6_FLAT, dep.x, dep.y, hexR, 1.6, 0x7a8697, 0.95);
 
     let strutSegs = 0;
     for (let i = 0; i < 3; i += 1) {
@@ -3493,10 +3546,10 @@ export function drawWorldDeployable(
       strutSegs = appendClippedSeg(
         BATCH2A_SEG_SCRATCH,
         strutSegs,
-        dep.x + Math.cos(a) * r * 0.45,
-        dep.y + Math.sin(a) * r * 0.45,
-        dep.x + Math.cos(a) * r * 0.94,
-        dep.y + Math.sin(a) * r * 0.94,
+        dep.x + Math.cos(a) * strutIn,
+        dep.y + Math.sin(a) * strutIn,
+        dep.x + Math.cos(a) * strutOut,
+        dep.y + Math.sin(a) * strutOut,
         false,
         -Infinity,
         Infinity,
@@ -3536,9 +3589,9 @@ export function drawWorldDeployable(
     g.fillStyle(electrodeColor, electrodeAlpha);
     fillPolyDisk(g, dep.x, dep.y - r * 0.14, r * 0.22, 6);
 
-    // Subtle high-voltage pulse ring strictly gated by Flash-ON and relay readiness (< 2.0 Hz)
+    // Subtle high-voltage pulse ring strictly gated by Flash-ON and relay readiness (< 2.0 Hz; [R89-F6] frozen at steady baseline when reducedMotion)
     if (relayReady && effFlash > 0) {
-      const pulse01 = 0.5 + 0.5 * Math.sin(timeSec * PYLON_PULSE_HZ * TWO_PI);
+      const pulse01 = opts.reducedMotion === true ? 0 : 0.5 + 0.5 * Math.sin(timeSec * PYLON_PULSE_HZ * TWO_PI);
       const auraR = r * (0.76 + 0.18 * pulse01);
       drawRingOutlineFast(
         g,
@@ -6293,6 +6346,7 @@ export function drawFurnaceOverpressureBlast(
 export function drawVacuumSlipstreamLane(
   g: ProceduralGraphicsLike,
   opts: VacuumSlipstreamLaneOptions,
+  reducedMotion = false,
 ): void {
   if (!Number.isFinite(opts.x0) || !Number.isFinite(opts.y0) || !Number.isFinite(opts.x1) || !Number.isFinite(opts.y1) || !Number.isFinite(opts.halfWidthPx) || opts.halfWidthPx <= 0) {
     return;
@@ -6354,7 +6408,8 @@ export function drawVacuumSlipstreamLane(
   const centerW = lerp(1.1, 1.7, effFlash);
 
   const pairCount = clamp(Math.floor(len / 44), 2, 6);
-  const pullPhase = ((safeTimeSec * 1.15) % 1 + 1) % 1;
+  const isReducedMotion = reducedMotion === true || opts.reducedMotion === true;
+  const pullPhase = isReducedMotion ? 0 : ((safeTimeSec * 1.15) % 1 + 1) % 1;
   const wingBack = Math.min(len / (pairCount * 2.6), Math.max(4.0, hw * 0.34));
   let chevSegs = 0;
   for (let i = 0; i < pairCount; i += 1) {
@@ -6708,6 +6763,7 @@ export function drawCapacitorStrikeBolt(
 export function drawSlagMineStake(
   g: ProceduralGraphicsLike,
   opts: SlagMineStakeOptions,
+  reducedMotion = false,
 ): void {
   if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.stakeRadiusPx) || opts.stakeRadiusPx <= 0 || !Number.isFinite(opts.triggerRadiusPx) || opts.triggerRadiusPx <= 0) {
     return;
@@ -6716,7 +6772,8 @@ export function drawSlagMineStake(
   const trig = Number.isFinite(opts.triggeredFlash) ? clamp01(opts.triggeredFlash) : 0;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const safeTimeSec = opts.timeSec !== undefined && Number.isFinite(opts.timeSec) ? opts.timeSec : 0;
-  const pulse01 = 0.5 + 0.5 * Math.sin(safeTimeSec * 1.35 * TWO_PI); // Strictly < 2.0 Hz; Flash-OFF stays steady-state
+  const isReducedMotion = reducedMotion === true || opts.reducedMotion === true;
+  const pulse01 = isReducedMotion ? 0 : 0.5 + 0.5 * Math.sin(safeTimeSec * 1.35 * TWO_PI); // Strictly < 2.0 Hz; Flash-OFF & reducedMotion stay steady-state
   const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
 
   const hasClip = hasValidBounds(opts.bounds);

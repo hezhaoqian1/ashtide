@@ -102,7 +102,7 @@ const IRONSPINE_TIDEBRINGER: TidebringerDef = {
  * Tests target-switching discipline and ranged crossfire control:
  *   Phase 1 (灰幕织盾): summons twin fissure-husk anchors linked by shield tether (-45% unshreddable DR until anchors fall).
  *   Phase 2 (交叉火力): halts at mid-road (380), calls ember-spitters, and fires telegraphed 3-bolt ranged barrages.
- *   Phase 3 (孤幕崩压): abandons standoff (stopRange 0) and advances steadily with cinder-dart flankers while firing heavier 3-bolt barrages.
+ *   Phase 3 (孤幕崩压): abandons standoff (stopRange 0) and advances steadily with cinder-dart flankers while firing heavier 3-bolt barrages with explicit chargeInterrupt (4% / 0.75s / 65u pushback).
  */
 const VEILCASTER_TIDEBRINGER: TidebringerDef = {
   id: 'tidebringer-veilcaster',
@@ -201,6 +201,11 @@ const VEILCASTER_TIDEBRINGER: TidebringerDef = {
         telegraphSec: 0.85,
         projectileCount: 3,
         damagePerHit: 3,
+      },
+      chargeInterrupt: {
+        damageThresholdRatio: 0.04,
+        staggerSec: 0.75,
+        pushbackRoadUnits: 65,
       },
     },
   ],

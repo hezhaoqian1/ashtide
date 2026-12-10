@@ -10,6 +10,7 @@ import {
   BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
   DEFAULT_TURRET_SPEC,
+  FIXED_DT,
   MIN_BOSS_ENTRANCE_SPEED,
   MIN_MOVING_ASHER_SPEED,
   REDLINE_MAX_RATIO,
@@ -1628,7 +1629,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
   }
 
   // Interrupting a ranged_barrage channels misfired barrage energy back into the Boss's own barrier (30% maxShield shatter),
-  // or — for an unshielded T20 Ashencrown bare core — inflicts a phase-gated 3.5% maxHp overload backfire.
+  // or — for an unshielded / sub-meaningful-sliver T20 Ashencrown core interrupted at full damageThreshold — inflicts a phase-gated 3.5% maxHp overload backfire.
   let actualBackfireShieldDamage = 0;
   let actualBackfireHpDamage = 0;
   if (interruptedKind === 'ranged_barrage') {
@@ -1650,9 +1651,9 @@ export function maybeTriggerTidebringerChargeInterrupt(
     } else if (
       isBarrageCoreExposureBoss(asher) &&
       Number.isFinite(prevShield) &&
-      prevShield <= 0 &&
       Number.isFinite(asher.shield) &&
-      asher.shield <= 0
+      asher.shield <= 0 &&
+      !meaningfulShieldBreak
     ) {
       const rawBackfireHp = Math.round(
         safeMaxHp * BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO,
@@ -2151,6 +2152,8 @@ export function stepTidebringerAbilities(
       } else if (pressure?.kind === 'ranged_barrage') {
         asher.vy = asher.speed;
         const rangeWorld = pressure.range * ROAD_TO_WORLD_SCALE;
+        const barrageWallLimitY = state.world.defenseLineY - 2;
+        const safeAdvanceStepY = sanitizeFinite(asher.speed, 0, 0, 5_000) * FIXED_DT;
         if (asher.telegraphKind === 'ranged_barrage') {
           const nextTele = Math.max(0, (asher.telegraphTicksLeft ?? 0) - 1);
           asher.telegraphTicksLeft = nextTele;
@@ -2162,7 +2165,7 @@ export function stepTidebringerAbilities(
             asher.telegraphShieldDamageTaken = 0;
             restoreTidebringerPhaseDefenseStats(asher, phase);
             if (
-              ((asher.stopRange ?? 0) > 0 || asher.y < state.world.defenseLineY - 2) &&
+              ((asher.stopRange ?? 0) > 0 || asher.y < barrageWallLimitY) &&
               state.world.defenseLineY - asher.y <= rangeWorld + 1e-6
             ) {
               asher.pressureCooldownTicks = Math.max(
@@ -2197,6 +2200,15 @@ export function stepTidebringerAbilities(
               );
             }
           } else {
+            // [R54-C5-2] Stop-range-0 barrage bosses (Veilcaster P3) keep marching mid-road during
+            // telegraph, but brace before defenseLineY - 2 so a started telegraph never walks onto
+            // the defense line mid-charge and silently self-aborts at completion.
+            if (
+              (asher.stopRange ?? 0) <= 0 &&
+              asher.y + safeAdvanceStepY >= barrageWallLimitY - 1e-6
+            ) {
+              asher.vy = 0;
+            }
             applyBarrageCoreExposure(asher, phase);
           }
         } else {
@@ -2204,7 +2216,7 @@ export function stepTidebringerAbilities(
           asher.pressureCooldownTicks = nextCd;
           if (
             nextCd <= 0 &&
-            ((asher.stopRange ?? 0) > 0 || asher.y < state.world.defenseLineY - 2) &&
+            ((asher.stopRange ?? 0) > 0 || asher.y < barrageWallLimitY) &&
             state.world.defenseLineY - asher.y <= rangeWorld + 1e-6
           ) {
             const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));
@@ -2213,6 +2225,12 @@ export function stepTidebringerAbilities(
             asher.telegraphTotalTicks = totalTicks;
             asher.telegraphDamageTaken = 0;
             asher.telegraphShieldDamageTaken = 0;
+            if (
+              (asher.stopRange ?? 0) <= 0 &&
+              asher.y + safeAdvanceStepY >= barrageWallLimitY - 1e-6
+            ) {
+              asher.vy = 0;
+            }
             applyBarrageCoreExposure(asher, phase);
             events.push({
               type: 'boss_ability',

@@ -5338,11 +5338,18 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           };
         }
 
-        // Composite Stage 0 coreFlash (0xffb454) + central 0xfef08a coreGlow over #25282f
+        // Composite Stage 0 coreFlash (smoothly interpolated 0xd4a56a->0xffb454) + central 0xfef08a coreGlow over #25282f
+        const stage0CoreColor = s.bossDeathFx.getActiveExplosionsView()[0]!.coreColor;
+        const stage0InnerRingAlpha = s.bossDeathFx.getActiveRingsView()[0]!.alpha * 0.75;
+        if (fi === 1) {
+          expect(stage0CoreColor, 'Stage 0 100% coreColor preserves 0xffb454').toBe(0xffb454);
+        }
         const coreDiskOps = s.fxGfx.ops.filter(
           (o) =>
             o.op === 'tri' &&
-            (o.color === 0xffb454 || o.color === 0xfef08a) &&
+            ((o.color === stage0CoreColor && Math.abs(o.alpha - stage0InnerRingAlpha) > 1e-4) ||
+              o.color === 0xfef08a) &&
+            o.alpha <= 0.63 &&
             o.x !== undefined &&
             Math.abs(o.x - 270) <= 60,
         );
@@ -13943,19 +13950,6 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           }),
         },
         {
-          label: 'T10 Veilcaster P3',
-          tide: 10,
-          boss: makeVeilcasterAsher({
-            id: 6202,
-            formIndex: 3,
-            hp: 400,
-            maxHp: 1500,
-            shield: 0,
-            maxShield: 0,
-            chargeInterruptStaggerTicks: DEFAULT_INTERRUPT_STAGGER_TICKS,
-          }),
-        },
-        {
           label: 'Synthetic non-phaseCi Warden',
           tide: 5,
           boss: makeIronspineAsher({
@@ -14044,6 +14038,25 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         chargeInterruptStaggerTicks: bfP3Total,
       });
       expect(internals.resolveBossStaggerRatio(bfP3), 'Breachfang P3 full stagger').toBeCloseTo(1, 6);
+
+      // Commit #89A: T10 Veilcaster P3 uses explicit phase.chargeInterrupt.staggerSec (0.75s = 45 ticks) from SSOT
+      const veilDef = TIDEBRINGER_BY_ID['tidebringer-veilcaster'];
+      const veilP3Total = Math.round(veilDef.phases[2]!.chargeInterrupt!.staggerSec * 60);
+      const veilP3 = makeVeilcasterAsher({
+        id: 6202,
+        formIndex: 3,
+        hp: 400,
+        maxHp: 1500,
+        shield: 0,
+        maxShield: 0,
+        chargeInterruptStaggerTicks: veilP3Total,
+      });
+      expect(internals.resolveBossStaggerRatio(veilP3), 'Veilcaster P3 full stagger (45t)').toBeCloseTo(1, 6);
+      veilP3.chargeInterruptStaggerTicks = Math.floor(veilP3Total / 2);
+      expect(internals.resolveBossStaggerRatio(veilP3), 'Veilcaster P3 half stagger').toBeCloseTo(
+        Math.floor(veilP3Total / 2) / veilP3Total,
+        6,
+      );
 
       // Commit #74B: T5 Ironspine P3 uses explicit phase.chargeInterrupt.staggerSec (0.75s = 45 ticks) from SSOT
       const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
@@ -14389,7 +14402,14 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           score: 2400,
         },
       ]);
-      expect(startSpy).toHaveBeenCalledWith(true, s.accessibility);
+      expect(startSpy).toHaveBeenCalledWith(
+        true,
+        expect.objectContaining({
+          flashEnabled: s.accessibility.flashEnabled,
+          flashIntensity: s.accessibility.flashIntensity,
+          reducedMotion: false,
+        }),
+      );
       expect(s.climaxVictoryOutro.getSnapshot().flashFactor).toBe(0);
       expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
       expect(s.bossPresentation.getState().bar.visible, 'bar stays visible during Act 1 kill-drain before skip').toBe(true);
