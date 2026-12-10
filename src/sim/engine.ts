@@ -208,7 +208,7 @@ export function computeFlareSkitterPounceSpeedMult(
   );
 }
 
-function resolveEffectiveKnockbackResist(
+export function resolveEffectiveKnockbackResist(
   asher: Pick<Asher, 'kbResist' | 'isBoss' | 'selfDestructOnAttack' | 'y'>,
 ): number {
   const baseResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
