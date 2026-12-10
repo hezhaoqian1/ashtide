@@ -1567,7 +1567,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     let hasBossInterruptTelegraph = false;
     let asherHeatThreat = 0;
     let maxAsherSimY = 0;
-    let maxAsherSimX = TURRET_X;
+    let maxAnyAsherDistPx = -1;
+    let furthestAnyAsherSimX = TURRET_X;
+    let furthestAnyAsherSimY = TURRET_Y;
     let maxEngageableDistPx = -1;
     let furthestEngageableSimY = TURRET_Y;
     let furthestEngageableSimX = TURRET_X;
@@ -1587,9 +1589,17 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (!a || !(a.hp > 0)) {
           continue;
         }
-        if (Number.isFinite(a.simY) && a.simY > maxAsherSimY) {
-          maxAsherSimY = a.simY;
-          maxAsherSimX = Number.isFinite(a.simX) ? a.simX : TURRET_X;
+        if (Number.isFinite(a.simY)) {
+          if (a.simY > maxAsherSimY) {
+            maxAsherSimY = a.simY;
+          }
+          const anyX = Number.isFinite(a.simX) ? a.simX : TURRET_X;
+          const anyDist = Math.hypot(anyX - TURRET_X, Math.max(0, TURRET_Y - a.simY));
+          if (anyDist > maxAnyAsherDistPx) {
+            maxAnyAsherDistPx = anyDist;
+            furthestAnyAsherSimX = anyX;
+            furthestAnyAsherSimY = a.simY;
+          }
         }
         if (isEngageableAsher(a) && Number.isFinite(a.simY)) {
           const engX = Number.isFinite(a.simX) ? a.simX : TURRET_X;
@@ -2729,24 +2739,24 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     // travel along the Euclidean ray to the aimed/engageable target.
     const useExplicitForgeAim =
       hasExplicitAim &&
-      (snapshot.aimY! < TURRET_Y || (maxEngageableDistPx < 0 && maxAsherSimY <= 0));
+      (snapshot.aimY! < TURRET_Y || (maxEngageableDistPx < 0 && maxAnyAsherDistPx < 0));
     const aegisForgeTargetX = useExplicitForgeAim
       ? snapshot.aimX!
       : maxEngageableDistPx >= 0
         ? furthestEngageableSimX
-        : maxAsherSimX;
+        : furthestAnyAsherSimX;
     const aegisForgeTargetY = useExplicitForgeAim
       ? snapshot.aimY!
       : maxEngageableDistPx >= 0
         ? furthestEngageableSimY
-        : maxAsherSimY;
+        : furthestAnyAsherSimY;
     const aegisForgeFlightTicks =
       controller.aegisBarrierBudget < 10 &&
       controller.aegisForgeCooldownUntilTick > 0 &&
       (turretId === 'cinderlob' ||
         useExplicitForgeAim ||
         maxEngageableDistPx >= 0 ||
-        maxAsherSimY > 0)
+        maxAnyAsherDistPx >= 0)
         ? turretId === 'cinderlob'
           ? 36
           : Math.min(

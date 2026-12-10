@@ -12923,6 +12923,81 @@ describe('Playtest Harness Regression Suite', () => {
         bot.isEngageableAsher(posInfTarget),
         '[Audit-4eab85a · P1] isEngageableAsher must reject simY=+Infinity',
       ).toBe(false);
+
+      // (8) [Audit-fb919e4 · P1] Non-engageable fallback must handle simY <= 0 (entering off top edge) AND
+      // select the FURTHEST non-engageable target (e.g. entering Boss at simY=110) rather than closest (invulnerable at simY=850)!
+      const negSimYEntering = makeAsher({ id: 9510, kind: 'slag-carapace', simX: 270, simY: -10, radius: 16 });
+      const negSimYDownwardAim = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 110, // +10t: must hold for 48t flight, NOT collapse to 6t!
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          aimX: 270,
+          aimY: 910,
+          hasEngageable: true,
+          ashers: [negSimYEntering],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        makeForgeCtrl(),
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        negSimYDownwardAim.action,
+        '[Audit-fb919e4 · P1] simY<=0 entering enemy + downward aim must NOT collapse aegisForgeFlightTicks to 6t',
+      ).not.toBe('up');
+
+      const negSimYNoAim = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 110, // +10t: must hold for 48t flight, NOT collapse to 0t!
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [negSimYEntering],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        makeForgeCtrl(),
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        negSimYNoAim.action,
+        '[Audit-fb919e4 · P1] simY<=0 entering enemy without explicit aim must NOT collapse aegisForgeFlightTicks to 0t',
+      ).not.toBe('up');
+
+      const invulnerableNear = makeAsher({
+        id: 9511,
+        kind: 'slag-carapace',
+        simX: 270,
+        simY: 850,
+        invulnerable: true,
+      });
+      const mixedNonEngageable = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 110, // +10t: enteringBoss (simY=110 -> 48t) must NOT be shadowed by invulnerableNear (simY=850 -> 7t)!
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [enteringBoss, invulnerableNear],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        makeForgeCtrl(),
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        mixedNonEngageable.action,
+        '[Audit-fb919e4 · P1] non-engageable fallback must select furthest Euclidean target (48t), not closest simY=850 (7t)',
+      ).not.toBe('up');
     });
   });
 });

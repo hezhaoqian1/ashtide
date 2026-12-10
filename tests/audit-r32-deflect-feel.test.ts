@@ -39,7 +39,7 @@ import {
   type SimEvent,
   type SimState,
 } from '../src/sim/index.ts';
-import { onMainHitAsherExpansion } from '../src/sim/cardsExpansion.ts';
+import { onMainHitAsherExpansion, stepTurretPostFireExpansion } from '../src/sim/cardsExpansion.ts';
 
 // ── WCAG & Color Math Helpers ──────────────────────────────────────────────
 const SURFACE_ASPHALT_HEX = HORDE_FX_ASPHALT_HEX; // 0x25282f
@@ -8811,6 +8811,63 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
           60,
         );
         expect(offScreenTarget.emberChargeCount, 'Sub-case A3(iii): off-screen pre-hit target at exact TOP_ENGAGE_Y boundary must remain rejected').toBe(0);
+
+        // (iv) [Audit-fb919e4 · P1] Cease-fire 30-tick mass detonation on a top-edge carrier knocked back above TOP_ENGAGE_Y
+        // MUST pass guaranteedCarrierId so the carrier still receives its own mass detonation damage (never hitCount === 0)!
+        const massCarrier: Asher = {
+          ...makeSlagAegis(3223, 270, 50, 0, 400),
+          radius: 14,
+          speed: 0,
+          vy: 0,
+          armor: 0,
+          emberChargeCount: 0,
+          emberChargeTicksLeft: 0,
+          emberLastAttachTick: -100,
+        };
+        s.sim.ashers = [massCarrier];
+        s.sim.expansionMods!.globalEmberChargeCount = 0;
+        s.sim.expansionMods!.emberHoldFireTicks = 29;
+        const evsMassSetup: SimEvent[] = [];
+        onMainHitAsherExpansion(
+          s.sim,
+          massCarrier,
+          false,
+          40,
+          0,
+          true,
+          evsMassSetup,
+          { applyDamage: () => {} },
+          0,
+          false,
+          false,
+          false,
+          false,
+          undefined,
+          270,
+          64,
+        );
+        expect(massCarrier.emberChargeCount).toBe(1);
+
+        const evsMassDet: SimEvent[] = [];
+        stepTurretPostFireExpansion(
+          s.sim,
+          { aimX: 270, aimY: 400, holdFire: false },
+          false,
+          false,
+          false,
+          evsMassDet,
+          {
+            applyDamage: (_state, target, params) => {
+              target.hp = Math.max(0, target.hp - params.rawDamage);
+            },
+          },
+        );
+        const massDetEvs = evsMassDet.filter(
+          (e): e is Extract<SimEvent, { type: 'ember_detonate' }> => e.type === 'ember_detonate',
+        );
+        expect(massDetEvs, 'Sub-case A3(iv): 30-tick cease-fire mass detonation must emit ember_detonate').toHaveLength(1);
+        expect(massDetEvs[0]!.hitCount, 'Sub-case A3(iv): mass detonation must hit its own top-edge pushed-back carrier').toBeGreaterThanOrEqual(1);
+        expect(massCarrier.hp, 'Sub-case A3(iv): top-edge pushed-back carrier must take mass detonation damage').toBeLessThan(400);
       }
 
       // Sub-case B: Lethal-hit ember transfer (findEmberTransferTarget) selects nearest neighbor

@@ -413,6 +413,7 @@ const emberMassQueueScratch: Asher[] = [];
 const emberMassXScratch: number[] = [];
 const emberMassYScratch: number[] = [];
 const emberMassChargesScratch: number[] = [];
+const emberMassCarrierIdScratch: number[] = [];
 const arcVisitedAsherIdsScratch: number[] = [];
 const arcVisitedPylonIdsScratch: number[] = [];
 const pylonPulseCandidatesScratch: Asher[] = [];
@@ -2675,6 +2676,7 @@ export function stepTurretPostFireExpansion(
         emberMassXScratch.length = 0;
         emberMassYScratch.length = 0;
         emberMassChargesScratch.length = 0;
+        emberMassCarrierIdScratch.length = 0;
         emberTargetBlastCountScratch.clear();
         let anyKilled = false;
         try {
@@ -2703,6 +2705,7 @@ export function stepTurretPostFireExpansion(
             emberMassXScratch.push(carrier.x);
             emberMassYScratch.push(carrier.y);
             emberMassChargesScratch.push(charges);
+            emberMassCarrierIdScratch.push(carrier.id);
           }
           if (totalDetonatedCharges > 0) {
             em.globalEmberChargeCount = Math.max(
@@ -2724,6 +2727,7 @@ export function stepTurretPostFireExpansion(
                 isOverheatOverload,
                 emberTargetBlastCountScratch,
                 burnZonesSpawnedThisBurst < EMBER_MAX_BURN_ZONES_PER_DETONATION,
+                emberMassCarrierIdScratch[i],
               )
             ) {
               anyKilled = true;
@@ -2737,6 +2741,7 @@ export function stepTurretPostFireExpansion(
           emberMassXScratch.length = 0;
           emberMassYScratch.length = 0;
           emberMassChargesScratch.length = 0;
+          emberMassCarrierIdScratch.length = 0;
           emberTargetBlastCountScratch.clear();
         }
         em.emberHoldFireTicks = 0;
