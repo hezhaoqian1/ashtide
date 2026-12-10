@@ -5331,6 +5331,271 @@ describe('Playtest Harness Regression Suite', () => {
         { key: 'peak-horde-late', tide: 14, frame: 3 },
       ]);
     });
+
+    it('[R60-3] prevents warmup defeat/victory settlement linger frames crossing warmupFrames from inflating overheatCount or overheatsInTide while preserving lethal-frame overheats', () => {
+      const makeMeta = (settlementRollComplete: boolean): TelemetrySnapshot['meta'] => ({
+        ash: 0,
+        totalAshEarned: 0,
+        selectedTurretId: 'ashrain',
+        unlockedTurretCount: 6,
+        unlockedCardCount: 6,
+        loadStatus: 'ok',
+        armoryOpen: false,
+        lastRunAshEarned: settlementRollComplete ? 40 : 0,
+        settlementOpen: true,
+        settlementRollMs: settlementRollComplete ? 900 : 120,
+        settlementRollComplete,
+      });
+
+      const makeTurret = (overheated: boolean): TelemetrySnapshot['turret'] => ({
+        heat: overheated ? 95 : 35,
+        maxHeat: 100,
+        overheated,
+        throttleTier: overheated ? 0 : 1,
+        throttleLabel: overheated ? '0档' : '1档',
+        inRedlineZone: false,
+        redlineDamageBonus: 0,
+      });
+
+      const pumpToDone = (box: HarnessSandbox): void => {
+        let handled = 0;
+        for (let i = 0; i < 40; i += 1) {
+          if (!box.pumpOneNativeRaf()) break;
+          while (handled < box.notifications.length) {
+            const n = box.notifications[handled]!;
+            handled += 1;
+            if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+              box.resumeFromScreenshot();
+            }
+          }
+          if (box.notifications.some((n) => n['type'] === 'done')) break;
+        }
+      };
+
+      // (a) Warmup overheat + defeat, then settlement linger frames cross warmupFrames=3:
+      //     measuredFrames=0 & overheatedFrames=0 => overheatCount and tl.overheatsInTide MUST stay 0!
+      const boxDefeat = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 20,
+        warmupFrames: 3,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+      });
+      let stepDefeat = 0;
+      boxDefeat.setTelemetry(makeTelemetrySnapshot({ tick: 0, tide: 1, phase: 'combat', turret: makeTurret(false) }));
+      const loopDefeat = (): void => {
+        stepDefeat += 1;
+        boxDefeat.advanceWallMs(2);
+        if (stepDefeat === 1) {
+          boxDefeat.setTelemetry(
+            makeTelemetrySnapshot({ tick: 1, tide: 1, phase: 'combat', hp: 50, turret: makeTurret(false) }),
+          );
+        } else {
+          // Step 2 (warmup) overheats + dies; step 3 (warmup) settles; step 4 crosses warmupFrames=3 while lingering in defeat
+          boxDefeat.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 2,
+              tide: 1,
+              phase: 'defeat',
+              hp: 0,
+              turret: makeTurret(true),
+              meta: makeMeta(stepDefeat >= 4),
+            }),
+          );
+        }
+        boxDefeat.registerGameRaf(loopDefeat);
+      };
+      boxDefeat.registerGameRaf(loopDefeat);
+      pumpToDone(boxDefeat);
+
+      const resDefeat = boxDefeat.getResult();
+      expect(resDefeat.outcome).toBe('defeat');
+      expect(resDefeat.measuredFrames).toBe(0);
+      expect(resDefeat.combatFrames).toBe(0);
+      expect(resDefeat.overheatedFrames).toBe(0);
+      expect(
+        resDefeat.overheatCount,
+        '[R60-3] defeat settlement linger crossing warmupFrames must NOT inflate overheatCount',
+      ).toBe(0);
+      for (const tl of resDefeat.tideTimeline) {
+        expect(
+          tl.overheatsInTide,
+          '[R60-3] defeat settlement linger crossing warmupFrames must NOT inflate tl.overheatsInTide',
+        ).toBe(0);
+      }
+
+      // (b) Warmup overheat + victory settlement linger crossing warmupFrames=3: MUST stay 0!
+      const boxVictory = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 20,
+        warmupFrames: 3,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+      });
+      let stepVictory = 0;
+      boxVictory.setTelemetry(makeTelemetrySnapshot({ tick: 0, tide: 20, phase: 'combat', turret: makeTurret(false) }));
+      const loopVictory = (): void => {
+        stepVictory += 1;
+        boxVictory.advanceWallMs(2);
+        if (stepVictory === 1) {
+          boxVictory.setTelemetry(
+            makeTelemetrySnapshot({ tick: 1, tide: 20, phase: 'combat', hp: 80, turret: makeTurret(false) }),
+          );
+        } else {
+          boxVictory.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 2,
+              tide: 20,
+              phase: 'victory',
+              hp: 80,
+              turret: makeTurret(true),
+              meta: makeMeta(stepVictory >= 4),
+            }),
+          );
+        }
+        boxVictory.registerGameRaf(loopVictory);
+      };
+      boxVictory.registerGameRaf(loopVictory);
+      pumpToDone(boxVictory);
+
+      const resVictory = boxVictory.getResult();
+      expect(resVictory.outcome).toBe('victory');
+      expect(resVictory.measuredFrames).toBe(0);
+      expect(resVictory.overheatedFrames).toBe(0);
+      expect(
+        resVictory.overheatCount,
+        '[R60-3] victory settlement linger crossing warmupFrames must NOT inflate overheatCount',
+      ).toBe(0);
+      for (const tl of resVictory.tideTimeline) {
+        expect(tl.overheatsInTide).toBe(0);
+      }
+
+      // (c) Warmup overheat (alive on last warmup frame 3) -> dies on first post-warmup frame 4 while STILL overheated:
+      //     overheat originated in warmup and 0 measured/combat frames ran -> overheatCount MUST stay 0!
+      const boxCarryDefeat = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 20,
+        warmupFrames: 3,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+      });
+      let stepCarry = 0;
+      boxCarryDefeat.setTelemetry(
+        makeTelemetrySnapshot({ tick: 0, tide: 1, phase: 'combat', turret: makeTurret(false) }),
+      );
+      const loopCarry = (): void => {
+        stepCarry += 1;
+        boxCarryDefeat.advanceWallMs(2);
+        if (stepCarry <= 3) {
+          boxCarryDefeat.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: stepCarry,
+              tide: 1,
+              phase: 'combat',
+              hp: 20,
+              turret: makeTurret(stepCarry === 3),
+            }),
+          );
+        } else {
+          boxCarryDefeat.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 4,
+              tide: 1,
+              phase: 'defeat',
+              hp: 0,
+              turret: makeTurret(true),
+              meta: makeMeta(stepCarry >= 5),
+            }),
+          );
+        }
+        boxCarryDefeat.registerGameRaf(loopCarry);
+      };
+      boxCarryDefeat.registerGameRaf(loopCarry);
+      pumpToDone(boxCarryDefeat);
+
+      const resCarry = boxCarryDefeat.getResult();
+      expect(resCarry.outcome).toBe('defeat');
+      expect(resCarry.measuredFrames).toBe(0);
+      expect(resCarry.overheatedFrames).toBe(0);
+      expect(resCarry.overheatCount).toBe(0);
+      for (const tl of resCarry.tideTimeline) {
+        expect(tl.overheatsInTide).toBe(0);
+      }
+
+      // (d) Normal post-warmup run: fresh overheat (false -> true) occurring on exact lethal combat->defeat frame
+      //     MUST still count once (and NOT double-count during subsequent settlement frames)
+      const boxLethal = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 20,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+      });
+      let stepLethal = 0;
+      boxLethal.setTelemetry(makeTelemetrySnapshot({ tick: 0, tide: 1, phase: 'combat', turret: makeTurret(false) }));
+      const loopLethal = (): void => {
+        stepLethal += 1;
+        boxLethal.advanceWallMs(2);
+        if (stepLethal <= 2) {
+          boxLethal.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: stepLethal,
+              tide: 1,
+              phase: 'combat',
+              hp: 30,
+              turret: makeTurret(false),
+            }),
+          );
+        } else {
+          boxLethal.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 3,
+              tide: 1,
+              phase: 'defeat',
+              hp: 0,
+              turret: makeTurret(true),
+              meta: makeMeta(stepLethal >= 4),
+            }),
+          );
+        }
+        boxLethal.registerGameRaf(loopLethal);
+      };
+      boxLethal.registerGameRaf(loopLethal);
+      pumpToDone(boxLethal);
+
+      const resLethal = boxLethal.getResult();
+      expect(resLethal.outcome).toBe('defeat');
+      expect(resLethal.measuredFrames).toBe(2);
+      expect(resLethal.overheatCount).toBe(1);
+      expect(resLethal.tideTimeline[0]?.overheatsInTide).toBe(1);
+
+      // (e) Blank-VM zero-closure compile parity for embedded bot policy + browser harness script
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      expect(typeof vmFactory(readLiveBotCardConstants()).decideThrottleAction).toBe('function');
+      const compiledHarness = new Script(
+        buildBrowserHarnessScript({
+          mode: 'normal',
+          turretId: 'ashrain',
+          policy: 'dumb',
+          maxFrames: 10,
+          warmupFrames: 3,
+          ticksPerFrame: 1,
+          screenshotsEnabled: false,
+          metaSeed: buildPlaytestMetaStoragePayload('ashrain'),
+        }),
+      );
+      expect(compiledHarness).toBeInstanceOf(Script);
+    });
   });
 
   describe('10. Deep Bot Policy, Node Type-Stripping, In-Flight Abort & B3 Cleanup', () => {
@@ -25427,6 +25692,613 @@ describe('Playtest Harness Regression Suite', () => {
       const vmChokeAim = vmBot.decideAim('tactical', 'ashrain', field, ['chassis-choke-bore-sabot']);
       expect(vmChokeAim.aimX).toBeCloseTo(330, 1);
       expect(vmChokeAim.aimY).toBeCloseTo(500, 1);
+    });
+  });
+
+  describe('48. R60 Hitstop Reload-Lock & #16/#07 Abort Parity (R60-1..R60-2)', () => {
+    it('[R60-1] skips phantom RMB holdFire and post-unfreeze 4-tick dwell during hitstop while barrelLockedInReload (T1+ overheat guard & #25 slag-bleed), while still guarding near-ready reloads', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const midTarget = [
+        makeAsher({ id: 8401, kind: 'ash-dragger', simX: TURRET_X, simY: 450, hp: 600, maxHp: 600 }),
+      ];
+
+      // (a) Heavy cannon cinderlob fires in T1 (shotsFired 3 -> 4 at tick 200 -> reload ~51t >> minBarrelLockMargin 6t)
+      //     and triggers kill hitstop at heat=82 (82 + 22.5 >= 97.5). While barrelLockedInReload === true,
+      //     hitstop MUST NOT emit phantom RMB or initialize a 4-tick dwell that forces holdFire=true after unfreeze.
+      const lockedCtrl = bot.createControllerState();
+      lockedCtrl.lastSeenTick = 199;
+      lockedCtrl.lastShotsFired = 3;
+      lockedCtrl.detectedShotCount = 3;
+      lockedCtrl.lastObservedTier = 1;
+      lockedCtrl.lastHeatRatio = 0.6;
+      const lockedHitstop = bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 200,
+          tide: 8,
+          hitstopMs: 32,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: midTarget,
+          turret: {
+            heat: 82,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: true,
+            shotsFired: 4,
+          },
+        },
+        lockedCtrl,
+        [],
+      );
+      expect(lockedHitstop.action).toBe('none');
+      expect(
+        lockedHitstop.holdFire,
+        '[R60-1] T1+ hitstop while barrelLockedInReload must NOT emit phantom RMB',
+      ).toBe(false);
+      expect(
+        lockedCtrl.lastThrottleHoldFire,
+        '[R60-1] T1+ hitstop while barrelLockedInReload must NOT initialize 4-tick RMB dwell',
+      ).toBe(false);
+      expect(lockedCtrl.holdFireStartTick).toBe(-1000);
+
+      // Unfreeze next tick (tick=201): normal mid-reload path returns rawHoldFire=false and MUST NOT be overridden by dwell
+      const lockedUnfreeze = bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 201,
+          tide: 8,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: midTarget,
+          turret: {
+            heat: 81,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: true,
+            shotsFired: 4,
+          },
+        },
+        lockedCtrl,
+        [],
+      );
+      expect(
+        lockedUnfreeze.holdFire,
+        '[R60-1] unfreeze after locked-reload hitstop must NOT be hard-locked to holdFire=true by phantom dwell',
+      ).toBe(false);
+
+      // (b) #25 chassis-slag-bleed-cooler active cool cycle during hitstop while barrelLockedInReload === true
+      //     must match normal #25 (!barrelLockedInReload) and skip phantom RMB + post-unfreeze dwell
+      const slagLockedCtrl = bot.createControllerState();
+      slagLockedCtrl.lastSeenTick = 199;
+      slagLockedCtrl.lastShotTick = 200;
+      slagLockedCtrl.lastShotTier = 1;
+      slagLockedCtrl.lastShotsFired = 4;
+      slagLockedCtrl.detectedShotCount = 4;
+      slagLockedCtrl.lastObservedTier = 1;
+      slagLockedCtrl.lastHeatRatio = 0.65;
+      slagLockedCtrl.slagBleedCoolCycleActive = true;
+      slagLockedCtrl.slagBleedCoolStartTick = 198;
+      const slagLockedHitstop = bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 200,
+          tide: 8,
+          hitstopMs: 24,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: midTarget,
+          turret: {
+            heat: 65,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+            shotsFired: 4,
+          },
+        },
+        slagLockedCtrl,
+        ['chassis-slag-bleed-cooler'],
+      );
+      expect(
+        slagLockedHitstop.holdFire,
+        '[R60-1] #25 slag-bleed hitstop while barrelLockedInReload must NOT emit phantom RMB',
+      ).toBe(false);
+      expect(slagLockedCtrl.lastThrottleHoldFire).toBe(false);
+
+      const slagLockedUnfreeze = bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 201,
+          tide: 8,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: midTarget,
+          turret: {
+            heat: 64,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+            shotsFired: 4,
+          },
+        },
+        slagLockedCtrl,
+        ['chassis-slag-bleed-cooler'],
+      );
+      expect(slagLockedUnfreeze.holdFire).toBe(false);
+
+      // (c) Positive guard: when reload is nearly finished (estRemCdTicks=3 < 6 => barrelLockedInReload === false),
+      //     BOTH T1+ overheat guard and #25 slag-bleed MUST still hold fire across hitstop!
+      const nearReadyCtrl = bot.createControllerState();
+      nearReadyCtrl.lastSeenTick = 199;
+      nearReadyCtrl.lastShotTick = 152;
+      nearReadyCtrl.lastShotTier = 1;
+      nearReadyCtrl.lastShotsFired = 4;
+      nearReadyCtrl.detectedShotCount = 4;
+      nearReadyCtrl.lastObservedTier = 1;
+      nearReadyCtrl.lastHeatRatio = 0.82;
+      const nearReadyHitstop = bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 200,
+          tide: 8,
+          hitstopMs: 24,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: midTarget,
+          turret: {
+            heat: 82,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: true,
+            shotsFired: 4,
+          },
+        },
+        nearReadyCtrl,
+        [],
+      );
+      expect(
+        nearReadyHitstop.holdFire,
+        '[R60-1] near-ready reload (barrelLockedInReload === false) must STILL holdFire during T1+ overheat hitstop',
+      ).toBe(true);
+
+      const slagNearReadyCtrl = bot.createControllerState();
+      slagNearReadyCtrl.lastSeenTick = 199;
+      slagNearReadyCtrl.lastShotTick = 152;
+      slagNearReadyCtrl.lastShotTier = 1;
+      slagNearReadyCtrl.lastShotsFired = 4;
+      slagNearReadyCtrl.detectedShotCount = 4;
+      slagNearReadyCtrl.lastObservedTier = 1;
+      slagNearReadyCtrl.lastHeatRatio = 0.65;
+      slagNearReadyCtrl.slagBleedCoolCycleActive = true;
+      slagNearReadyCtrl.slagBleedCoolStartTick = 185;
+      const slagNearReadyHitstop = bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 200,
+          tide: 8,
+          hitstopMs: 24,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: midTarget,
+          turret: {
+            heat: 65,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+            shotsFired: 4,
+          },
+        },
+        slagNearReadyCtrl,
+        ['chassis-slag-bleed-cooler'],
+      );
+      expect(
+        slagNearReadyHitstop.holdFire,
+        '[R60-1] near-ready reload (barrelLockedInReload === false) must STILL holdFire for active #25 slag-bleed during hitstop',
+      ).toBe(true);
+
+      // (d) Blank-VM zero-closure parity
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory(liveConsts);
+      const vmCtrl = vmBot.createControllerState();
+      vmCtrl.lastSeenTick = 199;
+      vmCtrl.lastShotsFired = 3;
+      vmCtrl.detectedShotCount = 3;
+      vmCtrl.lastObservedTier = 1;
+      vmCtrl.lastHeatRatio = 0.6;
+      expect(
+        vmBot.decideThrottleAction(
+          'tactical',
+          'cinderlob',
+          {
+            tick: 200,
+            tide: 8,
+            hitstopMs: 32,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: midTarget,
+            turret: {
+              heat: 82,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: true,
+              shotsFired: 4,
+            },
+          },
+          vmCtrl,
+          [],
+        ).holdFire,
+      ).toBe(false);
+    });
+
+    it('[R60-2] aligns #16 ventBarrierCycleActive and #07 cold-bore-chamber hitstop (and active #07) with wall-breach (simY >= 740), Boss interrupt, and #16 abort conditions', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const wallBreachTarget = [
+        makeAsher({ id: 8501, kind: 'ash-dragger', simX: TURRET_X, simY: 750, hp: 500, maxHp: 500 }),
+      ];
+      const closeTarget620 = [
+        makeAsher({ id: 8502, kind: 'ash-dragger', simX: TURRET_X, simY: 620, hp: 500, maxHp: 500 }),
+      ];
+      const quietTarget320 = [
+        makeAsher({ id: 8503, kind: 'ash-dragger', simX: TURRET_X, simY: 320, hp: 500, maxHp: 500 }),
+      ];
+      const parkedHexer = [
+        makeAsher({ id: 8504, kind: 'scorch-hexer', simX: TURRET_X, simY: 415, hp: 1000, maxHp: 1000 }),
+      ];
+      const earlyFlareBoss: TelemetryAsherSnapshot[] = [
+        {
+          ...makeAsher({
+            id: 8505,
+            kind: 'tidebringer-ironspine',
+            name: '执潮者 · 铁脊',
+            isBoss: true,
+            formIndex: 2,
+            telegraphKind: 'heat_flare',
+            simX: TURRET_X,
+            simY: 420,
+            hp: 4000,
+            maxHp: 4000,
+          }),
+          telegraphTicksLeft: 40,
+        } as TelemetryAsherSnapshot,
+      ];
+      const barrageBoss = [
+        makeAsher({
+          id: 8506,
+          kind: 'tidebringer-ironspine',
+          name: '执潮者 · 铁脊',
+          isBoss: true,
+          formIndex: 2,
+          telegraphKind: 'ranged_barrage',
+          simX: TURRET_X,
+          simY: 500,
+          hp: 4000,
+          maxHp: 4000,
+        }),
+      ];
+
+      // (a1) #16 ventBarrierCycleActive + prior RMB hold during hitstop with enemy at wall breach (simY=750 >= 740):
+      //      MUST release holdFire and clear dwell state!
+      const ventBreachCtrl = bot.createControllerState();
+      ventBreachCtrl.lastVentTide = 6;
+      ventBreachCtrl.ventBarrierArmed = true;
+      ventBreachCtrl.ventBarrierCycleActive = true;
+      ventBreachCtrl.lastThrottleHoldFire = true;
+      ventBreachCtrl.lastHoldFire = true;
+      ventBreachCtrl.holdFireStartTick = 299;
+      ventBreachCtrl.holdFireStartHeatRatio = 0.6;
+      ventBreachCtrl.holdFireStartMaxAsherSimY = 450;
+      const ventBreachDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 6,
+          hitstopMs: 24,
+          hp: 70,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: wallBreachTarget,
+          turret: { heat: 58, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        ventBreachCtrl,
+        ['survival-emergency-purge-shield'],
+      );
+      expect(
+        ventBreachDec.holdFire,
+        '[R60-2] #16 vent hitstop at wall breach (simY=750) must release RMB',
+      ).toBe(false);
+      expect(ventBreachCtrl.lastThrottleHoldFire).toBe(false);
+      expect(ventBreachCtrl.holdFireStartTick).toBe(-1000);
+
+      // (a2) #16 hitstop abort parity: simY=620 (>= 600), early heat_flare, and asherHeatMargin > 0 (scorch-hexer)
+      //      must NOT engage RMB on a fresh hitstop frame, while quiet road (simY=320) still holds RMB.
+      for (const [label, ashers] of [
+        ['simY=620 (>= 600)', closeTarget620],
+        ['active heat_flare telegraph (rem=40t)', earlyFlareBoss],
+        ['asherHeatMargin > 0 (scorch-hexer)', parkedHexer],
+      ] as const) {
+        const c = bot.createControllerState();
+        c.lastVentTide = 6;
+        c.ventBarrierArmed = true;
+        c.ventBarrierCycleActive = true;
+        const d = bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 305,
+            tide: 6,
+            hitstopMs: 24,
+            hp: 70,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: [...ashers],
+            turret: { heat: 58, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+          },
+          c,
+          ['survival-emergency-purge-shield'],
+        );
+        expect(d.holdFire, `[R60-2] #16 hitstop under ${label} must NOT hold fire`).toBe(false);
+      }
+
+      const ventQuietCtrl = bot.createControllerState();
+      ventQuietCtrl.lastVentTide = 6;
+      ventQuietCtrl.ventBarrierArmed = true;
+      ventQuietCtrl.ventBarrierCycleActive = true;
+      expect(
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 310,
+            tide: 6,
+            hitstopMs: 24,
+            hp: 70,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: quietTarget320,
+            turret: { heat: 58, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+          },
+          ventQuietCtrl,
+          ['survival-emergency-purge-shield'],
+        ).holdFire,
+        '[R60-2] #16 hitstop on quiet road (simY=320) must preserve holdFire=true',
+      ).toBe(true);
+
+      // (b1) #07 cold-bore-chamber above emergency ceiling (heat = liveHotThreshold + 4, well below overheat):
+      //      wall breach (simY=750 >= 740) MUST bypass #07 holdFire in BOTH hitstop (clearing dwell) and active path!
+      const hotAboveCeiling = liveConsts.coldBoreHotThreshold + 4;
+      const coldBreachCtrl = bot.createControllerState();
+      coldBreachCtrl.lastThrottleHoldFire = true;
+      coldBreachCtrl.lastHoldFire = true;
+      coldBreachCtrl.holdFireStartTick = 399;
+      coldBreachCtrl.holdFireStartHeatRatio = hotAboveCeiling / 100;
+      coldBreachCtrl.holdFireStartMaxAsherSimY = 500;
+      const coldBreachHs = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 400,
+          tide: 8,
+          hitstopMs: 24,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: wallBreachTarget,
+          turret: {
+            heat: hotAboveCeiling,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 0,
+            inRedlineZone: false,
+          },
+        },
+        coldBreachCtrl,
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(
+        coldBreachHs.holdFire,
+        '[R60-2] #07 cold-bore hitstop at wall breach (simY=750 >= 740) must release RMB',
+      ).toBe(false);
+      expect(coldBreachCtrl.lastThrottleHoldFire).toBe(false);
+      expect(coldBreachCtrl.holdFireStartTick).toBe(-1000);
+
+      const coldBreachActive = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 401,
+          tide: 8,
+          hitstopMs: 0,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: wallBreachTarget,
+          turret: {
+            heat: hotAboveCeiling - 1,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 0,
+            inRedlineZone: false,
+          },
+        },
+        coldBreachCtrl,
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(
+        coldBreachActive.holdFire,
+        '[R60-2] #07 cold-bore active path at wall breach (simY=750 >= 740) must also fire',
+      ).toBe(false);
+
+      // (b2) #07 cold-bore-chamber during Boss interrupt telegraph (ranged_barrage at simY=500):
+      //      MUST bypass #07 holdFire in BOTH hitstop (clearing dwell) and active path!
+      const coldBossCtrl = bot.createControllerState();
+      coldBossCtrl.lastThrottleHoldFire = true;
+      coldBossCtrl.lastHoldFire = true;
+      coldBossCtrl.holdFireStartTick = 499;
+      coldBossCtrl.holdFireStartHeatRatio = hotAboveCeiling / 100;
+      coldBossCtrl.holdFireStartMaxAsherSimY = 500;
+      const coldBossHs = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 500,
+          tide: 10,
+          hitstopMs: 24,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: barrageBoss,
+          turret: {
+            heat: hotAboveCeiling,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 0,
+            inRedlineZone: false,
+          },
+        },
+        coldBossCtrl,
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(
+        coldBossHs.holdFire,
+        '[R60-2] #07 cold-bore hitstop during Boss interrupt telegraph must release RMB',
+      ).toBe(false);
+      expect(coldBossCtrl.lastThrottleHoldFire).toBe(false);
+      expect(coldBossCtrl.holdFireStartTick).toBe(-1000);
+
+      const coldBossActive = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 501,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: barrageBoss,
+          turret: {
+            heat: hotAboveCeiling - 1,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 0,
+            inRedlineZone: false,
+          },
+        },
+        coldBossCtrl,
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(
+        coldBossActive.holdFire,
+        '[R60-2] #07 cold-bore active path during Boss interrupt telegraph must also fire',
+      ).toBe(false);
+
+      // (b3) Positive guard preserving [R46-5 / R47-D]: simY=720 (< 740) without Boss interrupt at heat >= ceiling still holds fire
+      const subBreach720 = [
+        makeAsher({ id: 8507, kind: 'ash-dragger', simX: TURRET_X, simY: 720, hp: 500, maxHp: 500 }),
+      ];
+      expect(
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 510,
+            tide: 8,
+            hitstopMs: 24,
+            hp: 116,
+            maxHp: 116,
+            hasEngageable: true,
+            ashers: subBreach720,
+            turret: {
+              heat: hotAboveCeiling,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 0,
+              inRedlineZone: false,
+            },
+          },
+          bot.createControllerState(),
+          ['chassis-cold-bore-chamber'],
+        ).holdFire,
+        '[R60-2] #07 cold-bore at simY=720 (< 740) above emergency ceiling must still hold fire',
+      ).toBe(true);
+
+      // (c) Blank-VM zero-closure parity
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory(liveConsts);
+      const vmVentCtrl = vmBot.createControllerState();
+      vmVentCtrl.lastVentTide = 6;
+      vmVentCtrl.ventBarrierCycleActive = true;
+      expect(
+        vmBot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 300,
+            tide: 6,
+            hitstopMs: 24,
+            hp: 70,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: wallBreachTarget,
+            turret: { heat: 58, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+          },
+          vmVentCtrl,
+          ['survival-emergency-purge-shield'],
+        ).holdFire,
+      ).toBe(false);
+      expect(
+        vmBot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 500,
+            tide: 10,
+            hitstopMs: 24,
+            hp: 116,
+            maxHp: 116,
+            hasEngageable: true,
+            ashers: barrageBoss,
+            turret: {
+              heat: hotAboveCeiling,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 0,
+              inRedlineZone: false,
+            },
+          },
+          vmBot.createControllerState(),
+          ['chassis-cold-bore-chamber'],
+        ).holdFire,
+      ).toBe(false);
     });
   });
 });

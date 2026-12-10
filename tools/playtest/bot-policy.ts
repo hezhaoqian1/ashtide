@@ -4091,21 +4091,31 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         heatRatio >= tier0RedlineCap &&
         heatRatio + nextShot0 > t0UpperBound);
 
-    // [R32-1 / R46-5 / R49-1 / R49-4 / R49-A R2 Note #3 / R51-1 / R51-3 / R57-1] Preserve RMB holdFire across hitstop on ALL tiers (0..3)
-    // when unfreezing would trigger a 1-tick overheat, abort an active #16 vent / #25 slag-bleed cool cycle, break #07/#26 thermal discipline,
-    // break R73-D1/R76-D1 heat_flare cease-fire vent-deflect, or prematurely release an active prior throttle RMB hold —
-    // honoring !hasBossInterruptTelegraph and maxAsherSimY < WALL_BREACH_BYPASS_Y consistently with the active thermal path.
+    // [R32-1 / R46-5 / R49-1 / R49-4 / R49-A R2 Note #3 / R51-1 / R51-3 / R57-1 / R60-1 / R60-2]
+    // Preserve RMB holdFire across hitstop on ALL tiers (0..3) when unfreezing would trigger a 1-tick overheat
+    // (skipping phantom RMB while barrelLockedInReload), abort an active #16 vent / #25 slag-bleed cool cycle,
+    // break #07/#26 thermal discipline, break R73-D1/R76-D1 heat_flare cease-fire vent-deflect, or prematurely
+    // release an active prior throttle RMB hold — honoring !hasBossInterruptTelegraph, maxAsherSimY < WALL_BREACH_BYPASS_Y,
+    // and each branch's active-path abort conditions consistently.
     const holdFireDuringHitstop =
       !turret.overheated &&
       (holdFireAtT0 ||
-        (currentTier > 0 &&
+        (!barrelLockedInReload &&
+          currentTier > 0 &&
           heatRatio + nextShotCurrentCliffGuard + flareMargin >= overheatLimit - 0.025) ||
-        (controller.ventBarrierCycleActive && !hasBossInterruptTelegraph) ||
-        (controller.slagBleedCoolCycleActive &&
+        (controller.ventBarrierCycleActive &&
+          !hasBossInterruptTelegraph &&
+          maxAsherSimY < 600 &&
+          !hasHeatFlareTelegraph &&
+          asherHeatMargin === 0) ||
+        (!barrelLockedInReload &&
+          controller.slagBleedCoolCycleActive &&
           !hasBossInterruptTelegraph &&
           maxAsherSimY < 720) ||
         (canHeatFlareVentDeflect && heatFlareRemTicks <= ventCeaseFireWindow) ||
         (hasColdBoreActive &&
+          !hasBossInterruptTelegraph &&
+          maxAsherSimY < WALL_BREACH_BYPASS_Y &&
           heatRatio >= coldBoreTarget &&
           (heatRatio >= coldBoreEmergencyCeiling || maxAsherSimY < 680)) ||
         (hasCryoInversion &&
@@ -4613,6 +4623,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         return finish('up', shouldHoldFireOnUpshift(2));
       }
       const holdForColdBore =
+        !hasBossInterruptTelegraph &&
+        maxAsherSimY < WALL_BREACH_BYPASS_Y &&
         heatRatio >= coldBoreHoldStart &&
         (heatRatio >= coldBoreEmergencyCeiling || maxAsherSimY < 680);
       return finish(
