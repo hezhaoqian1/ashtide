@@ -668,7 +668,9 @@ export function drawDefenseLineProximityCue(
   const useWebGL = isWebGLTriangleGraphics(g);
   const maxAllowedHalfW = (clipMaxX - clipMinX) * 0.5;
 
-  for (let i = 0; i < drawCount; i += 1) {
+  // Reverse priority painter's order: paint lower-priority slots first so Boss / highest-urgency
+  // backing, rail, end-caps & chevrons always render strictly on top of overlapping mob segments.
+  for (let i = drawCount - 1; i >= 0; i -= 1) {
     const slot = state.slots[i];
     if (
       !slot ||

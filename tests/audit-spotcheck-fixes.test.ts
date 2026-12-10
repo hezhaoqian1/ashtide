@@ -759,6 +759,103 @@ describe('Spot-Check Recent Stack Audit Fixes (#3, #4, #5, #6)', () => {
         s.events.emit('shutdown');
       }
     });
+
+    it('[Audit F4] clips 100% of WebGL vertices AND Canvas2D radial ray stroke ink (±width*0.5) strictly inside [ROAD_LEFT, ROAD_RIGHT] x [TOP_ENGAGE_Y, DEFENSE_LINE_Y] for edge Boss deaths', () => {
+      const edgeSpots = [
+        { label: 'top-left edge (55, 95)', x: 55, y: 95 },
+        { label: 'bottom-right edge (485, 805)', x: 485, y: 805 },
+      ] as const;
+      const flashModes = [
+        { label: 'Flash ON', flashEnabled: true, flashIntensity: 1.0 },
+        { label: 'Flash OFF', flashEnabled: false, flashIntensity: 0 },
+      ] as const;
+
+      for (const spot of edgeSpots) {
+        for (const mode of flashModes) {
+          const scene = new AshtideScene();
+          scene.create();
+          const s = scene as unknown as SceneProbe;
+          const a11y: AccessibilitySettings = {
+            ...DEFAULT_ACCESSIBILITY,
+            flashEnabled: mode.flashEnabled,
+            flashIntensity: mode.flashIntensity,
+          };
+          s.accessibility = a11y;
+          s.bossDeathFx.triggerBossDeath(
+            spot.x,
+            spot.y,
+            44,
+            { left: ROAD_LEFT, right: ROAD_RIGHT, top: TOP_ENGAGE_Y, bottom: DEFENSE_LINE_Y },
+            2026,
+            a11y,
+          );
+          s.lastBossDeathFeedback = s.bossDeathFx.syncAccessibility(a11y);
+
+          const flashVisible = mode.flashEnabled && mode.flashIntensity > 0;
+
+          // WebGL: 100% of vertices strictly inside [ROAD_LEFT, ROAD_RIGHT] x [TOP_ENGAGE_Y, DEFENSE_LINE_Y]
+          const webglFx = new SpotCheckGraphics();
+          s.drawBossDeathExplosions(webglFx, flashVisible);
+          expect(webglFx.strokePathCalls, `WebGL ${spot.label} ${mode.label}: 0 strokePath`).toBe(0);
+          expect(webglFx.triangles.length, `WebGL ${spot.label} ${mode.label}: non-empty geometry`).toBeGreaterThan(0);
+          for (const t of webglFx.triangles) {
+            for (const x of [t.x0, t.x1, t.x2]) {
+              expect(x, `WebGL ${spot.label} ${mode.label} x>=ROAD_LEFT`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+              expect(x, `WebGL ${spot.label} ${mode.label} x<=ROAD_RIGHT`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+            }
+            for (const y of [t.y0, t.y1, t.y2]) {
+              expect(y, `WebGL ${spot.label} ${mode.label} y>=TOP_ENGAGE_Y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+              expect(y, `WebGL ${spot.label} ${mode.label} y<=DEFENSE_LINE_Y`).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+            }
+          }
+
+          // Canvas2D: 100% of stroke endpoints expanded by ±width*0.5 AND Pass 1 strictly backed by Pass 0 (exact same clipped endpoints!)
+          const c2dFx = makeCanvas2DGraphics();
+          s.drawBossDeathExplosions(c2dFx, flashVisible);
+          const backingSegs = c2dFx.strokeSegments.filter((seg) => Math.abs(seg.width - 4.0) < 0.01);
+          const fgSegs = c2dFx.strokeSegments.filter((seg) => Math.abs(seg.width - 2.2) < 0.01);
+          expect(backingSegs.length, `Canvas2D ${spot.label} ${mode.label}: emits backing rays`).toBeGreaterThan(0);
+          expect(fgSegs.length, `Canvas2D ${spot.label} ${mode.label}: 1:1 Pass 1 backed by Pass 0`).toBe(backingSegs.length);
+          for (let i = 0; i < fgSegs.length; i += 1) {
+            const bk = backingSegs[i]!;
+            const fg = fgSegs[i]!;
+            expect(fg.x0, `R1 P2-2 ${spot.label} fg.x0 matches backing`).toBeCloseTo(bk.x0, 5);
+            expect(fg.y0, `R1 P2-2 ${spot.label} fg.y0 matches backing`).toBeCloseTo(bk.y0, 5);
+            expect(fg.x1, `R1 P2-2 ${spot.label} fg.x1 matches backing`).toBeCloseTo(bk.x1, 5);
+            expect(fg.y1, `R1 P2-2 ${spot.label} fg.y1 matches backing`).toBeCloseTo(bk.y1, 5);
+          }
+          for (const seg of c2dFx.strokeSegments) {
+            const halfW = seg.width * 0.5;
+            expect(
+              Math.min(seg.x0, seg.x1) - halfW,
+              `Canvas2D ${spot.label} ${mode.label} w=${seg.width} minX-halfW>=ROAD_LEFT`,
+            ).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+            expect(
+              Math.max(seg.x0, seg.x1) + halfW,
+              `Canvas2D ${spot.label} ${mode.label} w=${seg.width} maxX+halfW<=ROAD_RIGHT`,
+            ).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+            expect(
+              Math.min(seg.y0, seg.y1) - halfW,
+              `Canvas2D ${spot.label} ${mode.label} w=${seg.width} minY-halfW>=TOP_ENGAGE_Y`,
+            ).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+            expect(
+              Math.max(seg.y0, seg.y1) + halfW,
+              `Canvas2D ${spot.label} ${mode.label} w=${seg.width} maxY+halfW<=DEFENSE_LINE_Y`,
+            ).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+          }
+          for (const poly of c2dFx.fillPolys) {
+            for (const pt of poly.points) {
+              expect(pt.x, `Canvas2D poly ${spot.label} x>=ROAD_LEFT`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+              expect(pt.x, `Canvas2D poly ${spot.label} x<=ROAD_RIGHT`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+              expect(pt.y, `Canvas2D poly ${spot.label} y>=TOP_ENGAGE_Y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+              expect(pt.y, `Canvas2D poly ${spot.label} y<=DEFENSE_LINE_Y`).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+            }
+          }
+
+          s.events.emit('shutdown');
+        }
+      }
+    });
   });
 
   describe('[Spot-Check #4] Boss-side heat_flare danger ring parity & Top Boss HP Bar / Law Badge clipping', () => {

@@ -863,6 +863,20 @@ interface ImpactRing {
   lifeMs: number;
 }
 
+function isCorruptedImpactRing(r: ImpactRing): boolean {
+  return (
+    !Number.isFinite(r.lifeMs) ||
+    r.lifeMs <= 0 ||
+    !Number.isFinite(r.elapsedMs) ||
+    !Number.isFinite(r.x) ||
+    !Number.isFinite(r.y) ||
+    !Number.isFinite(r.startRadius) ||
+    !Number.isFinite(r.endRadius) ||
+    !Number.isFinite(r.color) ||
+    !Number.isFinite(r.alpha)
+  );
+}
+
 interface BlastBandEffect {
   active: boolean;
   leftX: number;
@@ -8265,6 +8279,35 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
+      if (anyMouseButtonDown) {
+        this.pointerDownRight = pointer.rightButtonDown();
+        if (this.pointerDownRight || !allowModalConfirm) {
+          this.leftClickBuffered = false;
+        }
+        const leftDown = pointer.leftButtonDown();
+        if (!leftDown) {
+          this.suppressLeftFireUntilRelease = false;
+          if (this.touchTracker.getAimPointerId() === pointerId) {
+            this.touchTracker.onPointerUp(pointerId, nowMs);
+          }
+        }
+        const activeAimId = this.touchTracker.getAimPointerId();
+        if (activeAimId !== null && activeAimId !== pointerId) {
+          const pt = this.touchTracker.getLastAimPoint();
+          this.aimX = pt.x;
+          this.aimY = pt.y;
+          this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
+        } else {
+          this.pointerDownLeft =
+            leftDown &&
+            !this.suppressLeftFireUntilRelease &&
+            !this.pillPointerCaptured &&
+            !this.touchTracker.isUiPointerCaptured(pointerId) &&
+            !this.touchTracker.isPointerSuppressed(pointerId);
+        }
+        return;
+      }
+
       if (wasCanceled) {
         if (nowMs - this.lastPhaserCancelMs > 100) {
           this.pendingWindowCancelDedupeCount = 0;
@@ -10466,6 +10509,7 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
     if (target === null) {
+      let corruptedVictimIdx = -1;
       let routineVictimIdx = -1;
       let routineMaxProgress = Number.NEGATIVE_INFINITY;
       let highVictimIdx = -1;
@@ -10473,17 +10517,11 @@ export class AshtideScene extends Phaser.Scene {
       for (let step = 0; step < len; step += 1) {
         const idx = (this.impactRingCursor + step) % len;
         const r = this.impactRings[idx]!;
-        let progress: number;
-        if (
-          Number.isNaN(r.elapsedMs) ||
-          r.elapsedMs === Number.POSITIVE_INFINITY ||
-          !Number.isFinite(r.lifeMs) ||
-          r.lifeMs <= 0
-        ) {
-          progress = Number.POSITIVE_INFINITY;
-        } else {
-          progress = (r.elapsedMs > 0 ? r.elapsedMs : 0) / r.lifeMs;
+        if (isCorruptedImpactRing(r)) {
+          corruptedVictimIdx = idx;
+          break;
         }
+        const progress = (r.elapsedMs > 0 ? r.elapsedMs : 0) / r.lifeMs;
         if (!r.highPriority) {
           if (routineVictimIdx === -1 || progress > routineMaxProgress) {
             routineVictimIdx = idx;
@@ -10494,7 +10532,10 @@ export class AshtideScene extends Phaser.Scene {
           highMaxProgress = progress;
         }
       }
-      if (routineVictimIdx >= 0) {
+      if (corruptedVictimIdx >= 0) {
+        target = this.impactRings[corruptedVictimIdx]!;
+        this.impactRingCursor = (corruptedVictimIdx + 1) % len;
+      } else if (routineVictimIdx >= 0) {
         target = this.impactRings[routineVictimIdx]!;
         this.impactRingCursor = (routineVictimIdx + 1) % len;
       } else if (highPriority && highVictimIdx >= 0) {
@@ -14877,15 +14918,7 @@ export class AshtideScene extends Phaser.Scene {
       if (
         !ring.active ||
         Boolean(ring.highPriority) !== highPriorityOnly ||
-        !Number.isFinite(ring.lifeMs) ||
-        ring.lifeMs <= 0 ||
-        !Number.isFinite(ring.elapsedMs) ||
-        !Number.isFinite(ring.x) ||
-        !Number.isFinite(ring.y) ||
-        !Number.isFinite(ring.startRadius) ||
-        !Number.isFinite(ring.endRadius) ||
-        !Number.isFinite(ring.color) ||
-        !Number.isFinite(ring.alpha)
+        isCorruptedImpactRing(ring)
       ) {
         continue;
       }
@@ -15884,11 +15917,7 @@ export class AshtideScene extends Phaser.Scene {
         if (!ring.active) {
           continue;
         }
-        if (
-          !Number.isFinite(ring.lifeMs) ||
-          ring.lifeMs <= 0 ||
-          !Number.isFinite(ring.elapsedMs)
-        ) {
+        if (isCorruptedImpactRing(ring)) {
           ring.active = false;
           continue;
         }
@@ -26743,11 +26772,17 @@ export class AshtideScene extends Phaser.Scene {
             );
           }
         } else {
-          const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
-          const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
-          const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
-          const clipMaxY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
           for (let pass = 0; pass < 2; pass += 1) {
+            // Use the 4.0px backing half-width (2.0px) on BOTH passes so Pass 0 strictly backs 100% of Pass 1 ink
+            // with zero 0.9px unbacked overhang and zero stroke bleed outside WORLD_HIGHWAY_CLIP_BOUNDS
+            const halfWidth = 2.0;
+            const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX + halfWidth;
+            const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX - halfWidth;
+            const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY + halfWidth;
+            const clipMaxY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY - halfWidth;
+            if (clipMaxX <= clipMinX || clipMaxY <= clipMinY) {
+              continue;
+            }
             let styledRay = false;
             for (let s = 0; s < sparkRays; s += 1) {
               const c = BOSS_DEATH_RAY_COS_SIN_SCRATCH[s * 2]!;

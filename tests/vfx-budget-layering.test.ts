@@ -3024,6 +3024,7 @@ describe('AshtideScene VFX budget enforcement & strict fxGfx layering', () => {
     expect(r0.active).toBe(false);
     expect(r1.active).toBe(false);
     expect(r2.active).toBe(false);
+    expect(rNanColor.active).toBe(false);
     expect(rInfLife.active).toBe(false);
     expect(rNegInfElapsed.active).toBe(false);
     expect(rHealthy.active).toBe(true);
@@ -3057,6 +3058,63 @@ describe('AshtideScene VFX budget enforcement & strict fxGfx layering', () => {
       );
       expect(directCanvas.draws.length, `Canvas2D drawPrecomputedRingFast(${badColor}) emits 0 draws`).toBe(0);
     }
+  });
+
+  it('evicts corrupted elapsedMs=-Infinity and color=NaN Boss impactRings FIRST ahead of healthy highPriority Boss rings in a full pool (Audit F3)', () => {
+    const { s } = createSceneHarness();
+    for (let i = 0; i < s.impactRings.length; i += 1) {
+      const r = s.impactRings[i]!;
+      r.active = true;
+      r.x = 100 + i;
+      r.y = 260;
+      r.startRadius = 12;
+      r.endRadius = 40;
+      r.color = 0xf87171;
+      r.alpha = 0.85;
+      r.bright = true;
+      r.highPriority = true;
+      r.elapsedMs = 40;
+      r.lifeMs = 200;
+    }
+    s.impactRings[11]!.elapsedMs = Number.NEGATIVE_INFINITY;
+    s.impactRings[17]!.color = Number.NaN;
+    s.impactRings[17]!.elapsedMs = 10; // younger than healthy Boss rings (40ms) but corrupted!
+    s.impactRingCursor = 0;
+
+    s.spawnImpactRing(310, 350, 14, 48, 0xf87171, 240, 0.9, true, true);
+    expect(s.impactRings[11]!.x, 'elapsedMs=-Infinity Boss slot evicted first').toBe(310);
+    expect(s.impactRings[11]!.elapsedMs).toBe(0);
+    expect(s.impactRings[0]!.x, 'healthy Boss slot 0 preserved').toBe(100);
+    expect(s.impactRings[0]!.elapsedMs).toBe(40);
+
+    s.spawnImpactRing(320, 360, 14, 48, 0xf87171, 240, 0.9, true, true);
+    expect(s.impactRings[17]!.x, 'color=NaN Boss slot evicted ahead of healthy Boss rings').toBe(320);
+    expect(s.impactRings[17]!.color).toBe(0xf87171);
+    expect(s.impactRings[17]!.elapsedMs).toBe(0);
+    expect(s.impactRings[0]!.x, 'healthy Boss slot 0 still preserved').toBe(100);
+    expect(s.impactRings[0]!.elapsedMs).toBe(40);
+
+    // R1 P1-1(a): routine (highPriority=false) spawn MUST reclaim a corrupted highPriority=true Boss slot instead of dropping
+    s.impactRings[11]!.elapsedMs = Number.NEGATIVE_INFINITY;
+    s.impactRings[11]!.highPriority = true;
+    s.impactRingCursor = 0;
+    s.spawnImpactRing(330, 370, 10, 28, 0xfbbf24, 180, 0.75, false, false);
+    expect(s.impactRings[11]!.x, 'routine spawn reclaims corrupted highPriority Boss slot').toBe(330);
+    expect(s.impactRings[11]!.highPriority).toBe(false);
+    expect(s.impactRings[11]!.elapsedMs).toBe(0);
+
+    // R1 P1-1(b): corrupted highPriority=true Boss slot MUST be evicted ahead of a healthy routine (highPriority=false) slot
+    s.impactRings[5]!.highPriority = false;
+    s.impactRings[5]!.x = 155;
+    s.impactRings[5]!.elapsedMs = 10;
+    s.impactRings[5]!.lifeMs = 200;
+    s.impactRings[17]!.highPriority = true;
+    s.impactRings[17]!.color = Number.NaN;
+    s.impactRings[17]!.elapsedMs = 10;
+    s.impactRingCursor = 0;
+    s.spawnImpactRing(340, 380, 14, 48, 0xf87171, 240, 0.9, true, true);
+    expect(s.impactRings[17]!.x, 'corrupted Boss slot reclaimed before healthy routine slot').toBe(340);
+    expect(s.impactRings[5]!.x, 'healthy routine slot preserved when corrupted Boss slot exists').toBe(155);
   });
 
   it('marks Boss kill rings highPriority=true in dispatchKillClusters (single & sweep/collapse) and renders them in Layer 5 above sparks (P1-4)', () => {

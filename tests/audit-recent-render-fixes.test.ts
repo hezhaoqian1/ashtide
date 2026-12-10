@@ -600,6 +600,8 @@ import {
 interface SceneProbe {
   sim: SimState;
   armoryOpen: boolean;
+  aimX: number;
+  aimY: number;
   pointerDownLeft: boolean;
   pointerDownRight: boolean;
   leftClickBuffered: boolean;
@@ -648,6 +650,12 @@ interface SceneProbe {
   };
   touchTracker: {
     isTouchModeActive(): boolean;
+    isUiPointerCaptured(pointerId: number): boolean;
+    isPointerSuppressed(pointerId: number): boolean;
+    beginModalSession(nowMs: number): void;
+    isAimPointerActive(): boolean;
+    getAimPointerId(): number | null;
+    getLastAimPoint(): { readonly x: number; readonly y: number };
   };
   events: { emit(event: string, ...args: unknown[]): void };
   input: { emit(event: string, ...args: unknown[]): void };
@@ -1758,6 +1766,168 @@ describe('Recent Render Commits Audit — 5 Live Defect Fixes (P1-1..P2-2)', () 
       expect(s.pointerDownLeft).toBe(true);
       emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 1 });
       expect(s.pointerDownLeft).toBe(false);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('Audit F2: partial chorded RMB click+release while LMB is held preserves HUD pill / Top HUD UI capture (no live fire or aim-snap) AND keeps combat touchTracker aim tracking intact', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+    const makeChordPointer = (
+      id: number,
+      x: number,
+      y: number,
+      button: 0 | 2,
+      leftDown: boolean,
+      rightDown: boolean,
+    ) => ({
+      id,
+      x,
+      y,
+      button,
+      wasTouch: false,
+      wasCanceled: false,
+      pointerType: 'mouse',
+      isDown: leftDown || rightDown,
+      leftButtonDown: () => leftDown,
+      rightButtonDown: () => rightDown,
+    });
+    try {
+      s.startNewRun(20261210);
+      expect(s.touchTracker.isTouchModeActive()).toBe(false);
+
+      // --- Case A: Hold LMB on FLASH_PILL (509, 933), click+release RMB while LMB stays held ---
+      s.input.emit('pointermove', makeChordPointer(0, 270, 420, 0, false, false));
+      expect(s.aimX).toBe(270);
+      expect(s.aimY).toBe(420);
+
+      s.input.emit('pointerdown', makeChordPointer(0, 509, 933, 0, true, false));
+      expect(s.pillPointerCaptured).toBe(true);
+      expect(s.touchTracker.isUiPointerCaptured(0)).toBe(true);
+      expect(s.pointerDownLeft).toBe(false);
+
+      // Click & release RMB while LMB stays held on FLASH_PILL
+      s.input.emit('pointerdown', makeChordPointer(0, 509, 933, 2, true, true));
+      s.input.emit('pointerup', makeChordPointer(0, 509, 933, 2, true, false));
+      expect(s.pillPointerCaptured, 'FLASH_PILL: pillPointerCaptured stays true on RMB release').toBe(true);
+      expect(s.touchTracker.isUiPointerCaptured(0), 'FLASH_PILL: UI capture stays true on RMB release').toBe(true);
+      expect(s.pointerDownLeft, 'FLASH_PILL: must NOT hijack into live turret fire').toBe(false);
+      expect(s.pointerDownRight).toBe(false);
+      expect(s.activePointerIds.has(0)).toBe(true);
+
+      // Hover/drag move while LMB stays held MUST NOT aim-snap to pill or start firing
+      s.input.emit('pointermove', makeChordPointer(0, 509, 933, 0, true, false));
+      s.input.emit('pointermove', makeChordPointer(0, 460, 880, 0, true, false));
+      expect(s.aimX, 'FLASH_PILL: no aimX snap').toBe(270);
+      expect(s.aimY, 'FLASH_PILL: no aimY snap').toBe(420);
+      expect(s.pointerDownLeft, 'FLASH_PILL: still no fire during held drag').toBe(false);
+      expect(s.pillPointerCaptured).toBe(true);
+
+      // Final LMB release cleanly clears UI capture
+      s.input.emit('pointerup', makeChordPointer(0, 460, 880, 0, false, false));
+      expect(s.pillPointerCaptured).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(0)).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.activePointerIds.has(0)).toBe(false);
+
+      // --- Case B: Hold LMB on Top HUD (200, 30), click+release RMB while LMB stays held ---
+      s.input.emit('pointermove', makeChordPointer(0, 270, 420, 0, false, false));
+      expect(s.aimX).toBe(270);
+      expect(s.aimY).toBe(420);
+
+      s.input.emit('pointerdown', makeChordPointer(0, 200, 30, 0, true, false));
+      expect(s.pillPointerCaptured).toBe(true);
+      expect(s.touchTracker.isUiPointerCaptured(0)).toBe(true);
+      expect(s.pointerDownLeft).toBe(false);
+
+      s.input.emit('pointerdown', makeChordPointer(0, 200, 30, 2, true, true));
+      s.input.emit('pointerup', makeChordPointer(0, 200, 30, 2, true, false));
+      expect(s.pillPointerCaptured, 'Top HUD: pillPointerCaptured stays true on RMB release').toBe(true);
+      expect(s.touchTracker.isUiPointerCaptured(0), 'Top HUD: UI capture stays true on RMB release').toBe(true);
+      expect(s.pointerDownLeft, 'Top HUD: must NOT hijack into live turret fire').toBe(false);
+      expect(s.activePointerIds.has(0)).toBe(true);
+
+      s.input.emit('pointermove', makeChordPointer(0, 200, 30, 0, true, false));
+      s.input.emit('pointermove', makeChordPointer(0, 220, 48, 0, true, false));
+      expect(s.aimX, 'Top HUD: no aimX snap').toBe(270);
+      expect(s.aimY, 'Top HUD: no aimY snap').toBe(420);
+      expect(s.pointerDownLeft).toBe(false);
+
+      s.input.emit('pointerup', makeChordPointer(0, 220, 48, 0, false, false));
+      expect(s.pillPointerCaptured).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(0)).toBe(false);
+      expect(s.activePointerIds.has(0)).toBe(false);
+
+      // --- Case C: Hold LMB in combat (270, 420), click+release RMB while LMB stays held ---
+      s.input.emit('pointerdown', makeChordPointer(0, 270, 420, 0, true, false));
+      expect(s.pointerDownLeft).toBe(true);
+      expect(s.activePointerIds.has(0)).toBe(true);
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.touchTracker.getAimPointerId()).toBe(0);
+
+      s.input.emit('pointerdown', makeChordPointer(0, 270, 420, 2, true, true));
+      expect(s.pointerDownRight).toBe(true);
+      s.input.emit('pointerup', makeChordPointer(0, 270, 420, 2, true, false));
+      expect(s.pointerDownLeft, 'Combat chord RMB release keeps LMB fire active').toBe(true);
+      expect(s.pointerDownRight).toBe(false);
+      expect(s.activePointerIds.has(0), 'Combat chord RMB release keeps activePointerIds(0)').toBe(true);
+      expect(s.touchTracker.isAimPointerActive(), 'Combat chord RMB release keeps touchTracker aim active').toBe(true);
+      expect(s.touchTracker.getAimPointerId(), 'Combat chord RMB release keeps touchTracker aimPointerId=0').toBe(0);
+
+      // Subsequent combat drag updates touchTracker aim point smoothly
+      s.input.emit('pointermove', makeChordPointer(0, 315, 360, 0, true, false));
+      expect(s.pointerDownLeft).toBe(true);
+      expect(s.touchTracker.getAimPointerId()).toBe(0);
+      expect(s.touchTracker.getLastAimPoint()).toEqual({ x: 315, y: 360 });
+      expect(s.aimX).toBe(315);
+      expect(s.aimY).toBe(360);
+
+      // Releasing LMB FIRST while holding RMB must stop firing and NOT phantom-refire on subsequent RMB drag
+      s.input.emit('pointerdown', makeChordPointer(0, 315, 360, 2, true, true));
+      s.input.emit('pointerup', makeChordPointer(0, 315, 360, 0, false, true));
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.pointerDownRight).toBe(true);
+      expect(s.activePointerIds.has(0)).toBe(true);
+      s.input.emit('pointermove', makeChordPointer(0, 330, 350, 2, false, true));
+      expect(s.pointerDownLeft, 'RMB-only drag after LMB release must stay non-firing').toBe(false);
+      expect(s.pointerDownRight).toBe(true);
+
+      // Final RMB release clears all state
+      s.input.emit('pointerup', makeChordPointer(0, 330, 350, 2, false, false));
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.pointerDownRight).toBe(false);
+      expect(s.activePointerIds.has(0)).toBe(false);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+
+      // --- Case D (R1 P1-2): Modal-suppressed chorded LMB+RMB MUST stay suppressed on partial RMB release ---
+      s.input.emit('pointerdown', makeChordPointer(0, 270, 420, 0, true, false));
+      s.input.emit('pointerdown', makeChordPointer(0, 270, 420, 2, true, true));
+      expect(s.pointerDownLeft).toBe(true);
+      expect(s.pointerDownRight).toBe(true);
+      s.touchTracker.beginModalSession(nowClockMs);
+      s.pointerDownLeft = false;
+      expect(s.touchTracker.isPointerSuppressed(0)).toBe(true);
+      s.input.emit('pointerup', makeChordPointer(0, 270, 420, 2, true, false));
+      expect(s.pointerDownLeft, 'R1 P1-2: partial RMB release must respect isPointerSuppressed(0)').toBe(false);
+      s.input.emit('pointerup', makeChordPointer(0, 270, 420, 0, false, false));
+      expect(s.touchTracker.isPointerSuppressed(0)).toBe(false);
+
+      // --- Case E (R1 P2-1): Hybrid mouse LMB+RMB + Touch Finger #1 -> releasing mouse LMB while holding RMB promotes Touch Finger #1 aim & keeps firing ---
+      s.input.emit('pointerdown', makeChordPointer(0, 270, 420, 0, true, false));
+      s.input.emit('pointerdown', makeChordPointer(0, 270, 420, 2, true, true));
+      s.input.emit('pointerdown', makePointer(11, 180, 390, true, true, 11));
+      s.input.emit('pointerup', makeChordPointer(0, 270, 420, 0, false, true));
+      expect(s.touchTracker.getAimPointerId(), 'R1 P2-1: touch finger 11 promoted to aim').toBe(11);
+      expect(s.pointerDownLeft, 'R1 P2-1: promoted touch aim keeps firing').toBe(true);
+      const promotedPt = s.touchTracker.getLastAimPoint();
+      expect(s.aimX).toBe(promotedPt.x);
+      expect(s.aimY).toBe(promotedPt.y);
+      expect(s.aimX).toBe(180);
+      expect(s.aimY).toBeLessThan(390);
+      s.input.emit('pointerup', makePointer(11, 180, 390, true, false, 11));
+      s.input.emit('pointerup', makeChordPointer(0, 270, 420, 2, false, false));
     } finally {
       s.events.emit('shutdown');
     }

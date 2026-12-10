@@ -1917,6 +1917,158 @@ describe('Defense-Line Proximity Renderer (WCAG, Monotonicity, WebGL/Canvas2D Pa
       }
     }
   });
+
+  it('[Audit F1] paints higher-priority Boss segments strictly AFTER overlapping lower-priority mob backing, rail, end-caps & chevrons on both WebGL and Canvas2D', () => {
+    const assertBossDrawnStrictlyAfterMobs = (
+      label: string,
+      ashers: readonly DefenseLineThreatAsherLike[],
+      flashVisible: boolean,
+      flashIntensity: number,
+      timeMs: number,
+    ): void => {
+      const scratch = createDefenseLineThreatScratch();
+      collectDefenseLineThreats(
+        scratch,
+        ashers,
+        ROAD_LEFT,
+        ROAD_RIGHT,
+        TOP_ENGAGE_Y,
+        DEFENSE_LINE_Y,
+      );
+      expect(scratch.count, `${label}: at least Boss + 1 mob slot`).toBeGreaterThanOrEqual(2);
+      const bossSlot = scratch.slots[0]!;
+      const mobSlot = scratch.slots[1]!;
+      expect(bossSlot.isBoss, `${label}: slots[0] is Boss`).toBe(true);
+      expect(mobSlot.isBoss, `${label}: slots[1] is mob`).toBe(false);
+      // Confirm horizontal overlap between Boss slot and adjacent mob slot
+      const bossRight = bossSlot.x + bossSlot.halfWidth;
+      const mobLeft = mobSlot.x - mobSlot.halfWidth;
+      expect(mobLeft, `${label}: mob slot overlaps Boss slot`).toBeLessThan(bossRight);
+
+      const bossTone = fillDefenseLineCueTone(
+        createDefenseLineCueToneScratch(),
+        bossSlot.urgency,
+        true,
+        flashVisible,
+        flashIntensity,
+        timeMs,
+      );
+      const isBossAlpha = (alpha: number, isBacking: boolean): boolean =>
+        Math.abs(alpha - (isBacking ? bossTone.backingAlpha : bossTone.fgAlpha)) < 1e-4;
+
+      const wg = new WebGLRecordingGraphics();
+      const c2d = new Canvas2DRecordingGraphics();
+      drawDefenseLineProximityCue(
+        wg,
+        scratch,
+        ROAD_LEFT,
+        ROAD_RIGHT,
+        TOP_ENGAGE_Y,
+        DEFENSE_LINE_Y,
+        flashVisible,
+        flashIntensity,
+        timeMs,
+      );
+      drawDefenseLineProximityCue(
+        c2d,
+        scratch,
+        ROAD_LEFT,
+        ROAD_RIGHT,
+        TOP_ENGAGE_Y,
+        DEFENSE_LINE_Y,
+        flashVisible,
+        flashIntensity,
+        timeMs,
+      );
+
+      expect(wg.strokePathCalls, `${label} WebGL 0 strokePath`).toBe(0);
+
+      // Partition WebGL primitives into Boss vs Mob (exact backingAlpha / fgAlpha distinctness)
+      const wgBossFgOrders: number[] = [];
+      const wgBossAllOrders: number[] = [];
+      const wgMobAllOrders: number[] = [];
+      for (const r of wg.rects) {
+        const isBk = r.color === DEFENSE_LINE_BACKING_HEX;
+        if (isBossAlpha(r.alpha, isBk)) {
+          wgBossAllOrders.push(r.order);
+          if (!isBk) wgBossFgOrders.push(r.order);
+        } else {
+          wgMobAllOrders.push(r.order);
+        }
+      }
+      for (const t of wg.triangles) {
+        const isBk = t.color === DEFENSE_LINE_BACKING_HEX;
+        if (isBossAlpha(t.alpha, isBk)) {
+          wgBossAllOrders.push(t.order);
+          if (!isBk) wgBossFgOrders.push(t.order);
+        } else {
+          wgMobAllOrders.push(t.order);
+        }
+      }
+      expect(wgBossFgOrders.length, `${label} WebGL Boss rail/caps/chevrons`).toBeGreaterThan(0);
+      expect(wgMobAllOrders.length, `${label} WebGL mob primitives`).toBeGreaterThan(0);
+      expect(
+        Math.min(...wgBossFgOrders),
+        `${label} WebGL: Boss rail/end-caps/chevrons draw strictly AFTER every mob primitive`,
+      ).toBeGreaterThan(Math.max(...wgMobAllOrders));
+      expect(
+        Math.min(...wgBossAllOrders),
+        `${label} WebGL: Boss backing+foreground draw strictly AFTER every mob primitive`,
+      ).toBeGreaterThan(Math.max(...wgMobAllOrders));
+
+      // Partition Canvas2D primitives into Boss vs Mob
+      const c2dBossFgOrders: number[] = [];
+      const c2dBossAllOrders: number[] = [];
+      const c2dMobAllOrders: number[] = [];
+      for (const r of c2d.rects) {
+        const isBk = r.color === DEFENSE_LINE_BACKING_HEX;
+        if (isBossAlpha(r.alpha, isBk)) {
+          c2dBossAllOrders.push(r.order);
+          if (!isBk) c2dBossFgOrders.push(r.order);
+        } else {
+          c2dMobAllOrders.push(r.order);
+        }
+      }
+      for (const s of c2d.strokes) {
+        const isBk = s.color === DEFENSE_LINE_BACKING_HEX;
+        if (isBossAlpha(s.alpha, isBk)) {
+          c2dBossAllOrders.push(s.order);
+          if (!isBk) c2dBossFgOrders.push(s.order);
+        } else {
+          c2dMobAllOrders.push(s.order);
+        }
+      }
+      expect(c2dBossFgOrders.length, `${label} Canvas2D Boss rail/caps/chevrons`).toBeGreaterThan(0);
+      expect(c2dMobAllOrders.length, `${label} Canvas2D mob primitives`).toBeGreaterThan(0);
+      expect(
+        Math.min(...c2dBossFgOrders),
+        `${label} Canvas2D: Boss rail/end-caps/chevrons draw strictly AFTER every mob primitive`,
+      ).toBeGreaterThan(Math.max(...c2dMobAllOrders));
+      expect(
+        Math.min(...c2dBossAllOrders),
+        `${label} Canvas2D: Boss backing+foreground draw strictly AFTER every mob primitive`,
+      ).toBeGreaterThan(Math.max(...c2dMobAllOrders));
+    };
+
+    // Case 1: Boss [135, 265] + overlapping mob [223.2, 296.8] (unmerged since union halfW=80.9 > 76)
+    const directOverlapAshers: DefenseLineThreatAsherLike[] = [
+      { x: 200, y: 740, radius: 44, hp: 1200, isBoss: true, entranceComplete: true },
+      { x: 260, y: 720, radius: 22, hp: 60, isBoss: false },
+    ];
+    assertBossDrawnStrictlyAfterMobs('Boss+mob overlap (Flash ON)', directOverlapAshers, true, 1, 166);
+    assertBossDrawnStrictlyAfterMobs('Boss+mob overlap (Flash OFF)', directOverlapAshers, false, 0, 0);
+
+    // Case 2: res1 from [P1-1] (Boss x=120 [55, 185] + 4 adjacent mobs marching rightward)
+    const res1Ashers: DefenseLineThreatAsherLike[] = [
+      { x: 120, y: 740, radius: 44, hp: 1200, isBoss: true, entranceComplete: true },
+      { x: 195, y: 785, radius: 16, hp: 40, isBoss: false },
+      { x: 245, y: 785, radius: 16, hp: 40, isBoss: false },
+      { x: 295, y: 785, radius: 16, hp: 40, isBoss: false },
+      { x: 345, y: 785, radius: 16, hp: 40, isBoss: false },
+    ];
+    assertBossDrawnStrictlyAfterMobs('res1 Boss+4mobs (Flash ON)', res1Ashers, true, 1, 166);
+    assertBossDrawnStrictlyAfterMobs('res1 Boss+4mobs (Flash OFF)', res1Ashers, false, 0, 0);
+  });
 });
 
 // ---------------------------------------------------------------------------
