@@ -1,7 +1,22 @@
 import type Phaser from 'phaser';
 import { DEFAULT_FEEL_CONFIG, clamp01 } from './config';
 import type { DamageNumberItem, DamageNumberTier, PendingImpactSlash } from './damageNumbers';
+import { installFastWebGLGraphicsBatch } from './fastGraphicsBatch';
 import { PALETTE } from './palette';
+
+// Phaser 3.90 CONST.WEBGL === 2 (verified against node_modules/phaser/src/const.js).
+// Keep `import type Phaser` type-only so Node unit tests without vi.mock('phaser')
+// and the render-audio bundle stay free of runtime Phaser imports.
+const PHASER_WEBGL_RENDERER_TYPE = 2;
+
+function isWebGLRendererScene(scene: Phaser.Scene): boolean {
+  const rendererType = (
+    scene as unknown as {
+      readonly game?: { readonly renderer?: { readonly type?: unknown } };
+    }
+  ).game?.renderer?.type;
+  return typeof rendererType === 'number' && rendererType === PHASER_WEBGL_RENDERER_TYPE;
+}
 
 const NUMBER_FONT_FAMILY =
   '"Bahnschrift", "DIN Alternate", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif';
@@ -347,6 +362,7 @@ export class PhaserDamageNumberRenderer {
     );
     this.baseGfx = scene.add.graphics().setDepth(36);
     this.critGfx = scene.add.graphics().setDepth(38);
+    this.installFastGraphicsOnWebGL();
     this.bakedBadgeTexKey = ensureBakedCritBadgeTexture(scene, this.textResolution);
     if (this.bakedBadgeTexKey !== null) {
       this.ownedCritBadgeKeys.add(this.bakedBadgeTexKey);
@@ -471,6 +487,20 @@ export class PhaserDamageNumberRenderer {
         });
       }
     }
+  }
+
+  private installFastGraphicsOnWebGL(): number {
+    if (!isWebGLRendererScene(this.scene)) {
+      return 0;
+    }
+    let installed = 0;
+    if (installFastWebGLGraphicsBatch(this.baseGfx)) {
+      installed += 1;
+    }
+    if (installFastWebGLGraphicsBatch(this.critGfx)) {
+      installed += 1;
+    }
+    return installed;
   }
 
   private syncBadgeResolution(badge: PooledCritBadge): void {
