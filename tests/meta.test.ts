@@ -10756,6 +10756,66 @@ describe('R4-A: First-defeat Ash floor compensation (>= 20 Ash) & Settlement bre
       }),
     ).toBe(false);
   });
+
+  it('[Audit 68776967 P1-2] blocks firstDefeatSupplyAsh when store repaired un-salvageable corruption (even after loadStatus becomes ok or after readError recovery), and clears flag on resetForTesting', () => {
+    // 1. Un-salvageable corruption on both primary & backup -> repaired_corrupt with clean default state
+    const corruptStorage = createMemoryStorage({
+      [META_SAVE_KEY]: '{corrupt',
+      [META_SAVE_BACKUP_KEY]: '{also-corrupt',
+    });
+    const repairedStore = new MetaProgressionStore(corruptStorage);
+    expect(repairedStore.getLoadStatus()).toBe('repaired_corrupt');
+    expect(isCleanFreshAccount(repairedStore.getState())).toBe(true);
+
+    // Even after a Tide-1 onboarding write transitions loadStatus -> 'ok', corruption provenance stays sticky
+    repairedStore.markOnboardingProgress({ aimed: true });
+    expect(repairedStore.getLoadStatus()).toBe('ok');
+    const settAfterRepair = repairedStore.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 5 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(settAfterRepair.firstDefeatSupplyAsh).toBeUndefined();
+    expect(settAfterRepair.totalAshEarned).toBe(4);
+
+    // 2. Boot SecurityError that later recovers into un-salvageable corrupted storage also blocks supply
+    let throwRead = true;
+    const backing = new Map<string, string>([
+      [META_SAVE_KEY, '{bad-json'],
+      [META_SAVE_BACKUP_KEY, '{bad-bak'],
+    ]);
+    const flakyReadStorage: StorageLike = {
+      getItem: (k) => {
+        if (throwRead) {
+          throw new Error('SecurityError: storage blocked');
+        }
+        return backing.get(k) ?? null;
+      },
+      setItem: (k, v) => {
+        backing.set(k, v);
+      },
+      removeItem: (k) => {
+        backing.delete(k);
+      },
+    };
+    const recoveredStore = new MetaProgressionStore(flakyReadStorage);
+    throwRead = false;
+    recoveredStore.syncFromStorage();
+    const settAfterRecover = recoveredStore.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 5 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(settAfterRecover.firstDefeatSupplyAsh).toBeUndefined();
+    expect(settAfterRecover.totalAshEarned).toBe(4);
+
+    // 3. resetForTesting() clears corruption provenance so a fresh test account receives supply normally
+    repairedStore.resetForTesting();
+    const freshSett = repairedStore.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 5 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(freshSett.firstDefeatSupplyAsh).toBe(16);
+    expect(freshSett.totalAshEarned).toBe(20);
+  });
 });
 
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID

@@ -9338,4 +9338,121 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(pollScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(true);
     ps.events.emit('shutdown');
   });
+
+  it('52. [Audit 68776967 P1-3 & P1-4] pendingStorageHeal after repaired_corrupt preserves non-fresh funnel/supply guard, and cross-tab supply strip reconciles lastRunSettlement UI', () => {
+    const win = globalThis.window as unknown as {
+      localStorage: StorageLike;
+    };
+    const origStorage = win.localStorage;
+    const readFunnel = () => window.__ashtideTelemetry?.()?.onboardingFunnel;
+
+    try {
+      // Part A [P1-4]: Corrupt save + transient QuotaExceededError during boot heal -> create() syncs & flushes heal ->
+      // isFreshProfile MUST remain false and Run-1 defeat MUST NOT grant firstDefeatSupplyAsh
+      const backingA = new Map<string, string>([
+        [META_SAVE_KEY, '{corrupt-primary'],
+        [META_SAVE_BACKUP_KEY, '{corrupt-backup'],
+      ]);
+      let failWriteA = true;
+      win.localStorage = {
+        getItem: (k) => backingA.get(k) ?? null,
+        setItem: (k, v) => {
+          if (failWriteA) {
+            throw new Error('QuotaExceededError: transient boot quota');
+          }
+          backingA.set(k, v);
+        },
+        removeItem: (k) => {
+          backingA.delete(k);
+        },
+      };
+      const corruptHealScene = new AshtideScene();
+      const preStore = corruptHealScene.getMetaStore();
+      expect(preStore.getLoadStatus()).toBe('repaired_corrupt');
+      expect(preStore.getLastSaveResult().ok).toBe(false);
+
+      // Clear transient write fault before create() calls store.syncFromStorage()
+      failWriteA = false;
+      corruptHealScene.create();
+      const csA = corruptHealScene as unknown as SceneTestAccess;
+      expect(readFunnel()?.enabled).toBe(true);
+      expect(readFunnel()?.isFreshProfile).toBe(false);
+
+      // Defeat on Tide 1 must NOT award firstDefeatSupplyAsh
+      csA.sim.phase = 'defeat';
+      csA.consumeSimEvents([
+        { type: 'run_end', tick: 20, outcome: 'defeat', finalTide: 1, kills: 5, score: 100 },
+      ]);
+      const viewA = corruptHealScene.getRunSettlementViewState()!;
+      expect(viewA).not.toBeNull();
+      expect(viewA.settlement?.firstDefeatSupplyAsh).toBeUndefined();
+      expect(viewA.roll.targetAshEarned).toBe(4);
+      expect(viewA.ashBreakdownText).not.toContain('首次探索补给');
+      expect(readFunnel()?.firstDefeatSupplyGranted).toBe(false);
+      csA.events.emit('shutdown');
+
+      // Part B [P1-3]: Tab A settles Run 1 under QuotaExceededError (optimistic +20 Ash w/ +16 supply),
+      // Tab B settles Run 1 & spends 20 Ash on hull_reinforce Lv.1 -> Tab A syncs -> replay strips 16 supply ->
+      // Tab A's Settlement UI MUST reconcile from (+20 / 首次探索补给 +16) to (+4 / 累计 4 / no supply text)
+      const backingB = new Map<string, string>();
+      let failWriteB = false;
+      win.localStorage = {
+        getItem: (k) => backingB.get(k) ?? null,
+        setItem: (k, v) => {
+          if (failWriteB) {
+            throw new Error('QuotaExceededError: Tab A offline');
+          }
+          backingB.set(k, v);
+        },
+        removeItem: (k) => {
+          backingB.delete(k);
+        },
+      };
+
+      const tabAScene = new AshtideScene();
+      tabAScene.create();
+      const tabA = tabAScene as unknown as SceneTestAccess;
+      failWriteB = true;
+      tabA.sim.phase = 'defeat';
+      tabA.consumeSimEvents([
+        { type: 'run_end', tick: 30, outcome: 'defeat', finalTide: 1, kills: 5, score: 100 },
+      ]);
+      const beforeSyncView = tabAScene.getRunSettlementViewState()!;
+      expect(beforeSyncView).not.toBeNull();
+      expect(beforeSyncView.settlement?.firstDefeatSupplyAsh).toBe(16);
+      expect(beforeSyncView.roll.targetAshEarned).toBe(20);
+      expect(beforeSyncView.ashBreakdownText).toContain('首次探索补给 +16');
+
+      // Tab B completes Run 1 (+20 Ash) and buys hull_reinforce Lv.1 (20 Ash -> 0 Ash left)
+      failWriteB = false;
+      saveMetaSave(
+        win.localStorage,
+        migrateAndSanitizeMetaSave({
+          ash: 0,
+          totalAshEarned: 20,
+          bonusLevels: {
+            hull_reinforce: 1,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          stats: { runsCompleted: 1, bestTide: 1, totalKills: 5, victories: 0 },
+        }),
+      );
+
+      // Tab A syncs external storage -> replayPendingMutations strips duplicate 16 supply -> live ash = 4
+      tabAScene.getMetaStore().syncFromStorage();
+      expect(tabAScene.getMetaStore().getState().ash).toBe(4);
+
+      const afterSyncView = tabAScene.getRunSettlementViewState()!;
+      expect(afterSyncView).not.toBeNull();
+      expect(afterSyncView.settlement?.firstDefeatSupplyAsh).toBeUndefined();
+      expect(afterSyncView.roll.targetAshEarned).toBe(4);
+      expect(afterSyncView.roll.targetAshBalance).toBe(4);
+      expect(afterSyncView.ashBreakdownText).not.toContain('首次探索补给');
+      tabA.events.emit('shutdown');
+    } finally {
+      win.localStorage = origStorage;
+    }
+  });
 });

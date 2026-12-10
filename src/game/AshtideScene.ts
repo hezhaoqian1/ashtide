@@ -3401,6 +3401,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastShowcaseTitleTurretId: TurretId | null = null;
   private hasSettledCurrentRun = false;
   private lastRunSettlement: RunAshSettlement | null = null;
+  private settledSupplyStripCount = 0;
   private settlementRollMs = 0;
   private settlementRollTickMs = 0;
   private settlementRollChimePlayed = false;
@@ -4335,6 +4336,23 @@ export class AshtideScene extends Phaser.Scene {
     this.cachedMetaSaveFailedRevision = -1;
     this.unsubscribeMetaStore = store.subscribe((nextState) => {
       this.metaStoreRevision += 1;
+      const settlement = this.lastRunSettlement;
+      if (
+        settlement !== null &&
+        settlement.firstDefeatSupplyAsh !== undefined &&
+        settlement.firstDefeatSupplyAsh > 0 &&
+        store.getFirstDefeatSupplyStripCount() > this.settledSupplyStripCount
+      ) {
+        const strippedSupply = settlement.firstDefeatSupplyAsh;
+        const { firstDefeatSupplyAsh: _stripped, ...restSettlement } = settlement;
+        this.lastRunSettlement = {
+          ...restSettlement,
+          totalAshEarned: Math.max(0, settlement.totalAshEarned - strippedSupply),
+          newAshBalance: Math.max(0, settlement.newAshBalance - strippedSupply),
+        };
+        this.settledSupplyStripCount = store.getFirstDefeatSupplyStripCount();
+        this.resetSettlementOverlayCache();
+      }
       if (
         this.devCardsMode === null ||
         (this.devCardsSelectedTurretId !== null &&
@@ -4367,6 +4385,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastShowcaseTitleTurretId = null;
     this.hasSettledCurrentRun = false;
     this.lastRunSettlement = null;
+    this.settledSupplyStripCount = 0;
     this.settlementRollMs = 0;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
@@ -4427,6 +4446,7 @@ export class AshtideScene extends Phaser.Scene {
         !isMetaDisabled &&
         !hasInitReadOrConflictError &&
         store.getLoadStatus() !== 'repaired_corrupt' &&
+        !store.wasRepairedFromCorruption() &&
         !metaInitState.onboarding.completed &&
         isCleanFreshAccount(metaInitState),
       disabled: isMetaDisabled,
@@ -8776,6 +8796,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryUnlockPulseRect = null;
       this.hasSettledCurrentRun = false;
       this.lastRunSettlement = null;
+      this.settledSupplyStripCount = 0;
       this.settlementRollMs = 0;
       this.settlementRollTickMs = 0;
       this.settlementRollChimePlayed = false;
@@ -9127,6 +9148,7 @@ export class AshtideScene extends Phaser.Scene {
     const isStressMode = this.stressTargetCount > 0;
     this.hasSettledCurrentRun = false;
     this.lastRunSettlement = null;
+    this.settledSupplyStripCount = 0;
     this.settlementRollMs = 0;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
@@ -28024,9 +28046,11 @@ export class AshtideScene extends Phaser.Scene {
     this.hasSettledCurrentRun = true;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
-    this.lastRunSettlement = this.getMetaStore().settleRun(summary, {
+    const store = this.getMetaStore();
+    this.lastRunSettlement = store.settleRun(summary, {
       enableFirstDefeatSupply: true,
     });
+    this.settledSupplyStripCount = store.getFirstDefeatSupplyStripCount();
     return this.lastRunSettlement;
   }
 
