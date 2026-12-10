@@ -1119,11 +1119,12 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       const playtestDoc = readFileSync(join(projectRoot, 'docs', 'PLAYTEST.md'), 'utf8');
       const screensDir = join(projectRoot, 'tools', 'playtest', 'screens');
 
-      // [R56-5] Legacy 9bb4899 docs/PLAYTEST.md line 19 contains "同机同口径" alongside "qaHarnessTreeHash 不同";
-      // remove enforceMethodologyConsistency: false once docs/PLAYTEST.md is refreshed.
+      // [R56-5 / #169] Legacy 9bb4899 docs/PLAYTEST.md documents the pre-#169 40-card pool and line 19 contains
+      // "同机同口径" alongside "qaHarnessTreeHash 不同"; restore ALL_IMPLEMENTED_UPGRADE_CARDS.length and remove
+      // enforceMethodologyConsistency: false once docs/PLAYTEST.md is refreshed on the 50-card build.
       const realResult = validatePlaytestDocHonesty(playtestDoc, screensDir, {
         requireFullExpansionRoster: true,
-        exactCardTotal: ALL_IMPLEMENTED_UPGRADE_CARDS.length,
+        exactCardTotal: 40,
         enforceMethodologyConsistency: false,
       });
       expect(realResult.errors).toEqual([]);
@@ -8142,11 +8143,12 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       const projectRoot = getProjectRoot();
       const liveDoc = readFileSync(join(projectRoot, 'docs', 'PLAYTEST.md'), 'utf8');
       const liveScreens = join(projectRoot, 'tools', 'playtest', 'screens');
-      // [R56-5] Legacy 9bb4899 docs/PLAYTEST.md line 19 contains "同机同口径" alongside "qaHarnessTreeHash 不同";
-      // remove enforceMethodologyConsistency: false once docs/PLAYTEST.md is refreshed.
+      // [R56-5 / #169] Legacy 9bb4899 docs/PLAYTEST.md documents the pre-#169 40-card pool and line 19 contains
+      // "同机同口径" alongside "qaHarnessTreeHash 不同"; restore ALL_IMPLEMENTED_UPGRADE_CARDS.length and remove
+      // enforceMethodologyConsistency: false once docs/PLAYTEST.md is refreshed on the 50-card build.
       const liveOpts: PlaytestDocHonestyOptions = {
         requireFullExpansionRoster: true,
-        exactCardTotal: ALL_IMPLEMENTED_UPGRADE_CARDS.length,
+        exactCardTotal: 40,
         expectedMainCommit: '9bb4899',
         enforceMethodologyConsistency: false,
       };

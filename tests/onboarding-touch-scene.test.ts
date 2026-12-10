@@ -2041,12 +2041,12 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
           r.w === ONBOARDING_BANNER_RECT.w,
       ),
     ).toBe(false);
-    // Spatial road_aim chevrons STILL render at ONBOARDING_ROAD_GUIDE_Y with zero earcut
+    // Spatial road_aim chevrons (2 Pass-0 dark backing + 2 fg) STILL render at ONBOARDING_ROAD_GUIDE_Y with zero earcut
     const roadAimChevrons = ds.hudGfx.fillTriangles.filter(
       (t) => t.y0 === ONBOARDING_ROAD_GUIDE_Y,
     );
-    expect(ds.hudGfx.fillTriangles.length).toBeGreaterThanOrEqual(2);
-    expect(roadAimChevrons.length).toBe(2);
+    expect(ds.hudGfx.fillTriangles.length).toBeGreaterThanOrEqual(4);
+    expect(roadAimChevrons.length).toBe(4);
     expect(ds.hudGfx.fillRoundedRectCalls).toBe(0);
     expect(ds.hudGfx.strokeRoundedRectCalls).toBe(0);
     expect(ds.hudGfx.fillCircleCalls).toBe(0);
@@ -3655,12 +3655,12 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.damageNumberPool.bounds?.top).toBe(140);
     s.bannerTimerMs = 0;
 
-    // 5. Deferred via debutBottom > 0 (Ashling Debut banner on non-Boss Tide 6): onboarding returns 0 -> debut floor >= 132
+    // 5. Deferred via debutBottom > 0 (Ashling Debut banner on non-Boss Tide 6): onboarding returns 0 -> debut floor >= 128 (plateBottom <= 120 after #167 R86-F7b + 8px clearance)
     s.syncDamageNumberTopBound(false, 0, false);
     expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
     expect(s.getCombatOnboardingBannerBottomY(false)).toBe(0);
     s.syncDamageNumberTopBound(false, 0, false);
-    expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(132);
+    expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(128);
     s.ashlingDebutBanner.dismiss();
     // Dismissing debut restores active onboarding clearance cleanly (110)
     s.syncDamageNumberTopBound(false, 0, false);

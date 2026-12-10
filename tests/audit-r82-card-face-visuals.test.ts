@@ -913,7 +913,7 @@ describe('[R82-F3 · P1] [R58-F1b] Throttled single-layer Flash-OFF cap on drawF
 
         for (const op of gThrot.ops) {
           expect(op.color, `${tag} locked to Flash-OFF outer color 0x${tc.lockedOffHex.toString(16)}`).toBe(tc.lockedOffHex);
-          expect(op.alpha, `${tag} alpha capped <= 0.160`).toBeLessThanOrEqual(0.160 + 1e-9);
+          expect(op.alpha, `${tag} alpha capped <= 0.050 (R86-F2 #FFFDF7 cap)`).toBeLessThanOrEqual(0.050 + 1e-9);
         }
 
         // Exact pairwise 2D triangle-triangle overlap check -> ZERO self-overlap!
@@ -957,15 +957,21 @@ describe('[R82-F3 · P1] [R58-F1b] Throttled single-layer Flash-OFF cap on drawF
         }
       }
 
-      // 3. AshtideScene R44 compatibility: sceneAlphaScale (0.17 / 0.18), Flash-OFF, progress = 0 -> >16 tris, peakAlpha >= 0.14, |ΔL| < 0.09
+      // 3. AshtideScene R44/R86-F2 compatibility: sceneAlphaScale (0.17 / 0.18), Flash-OFF, progress = 0 -> >16 tris,
+      //    subtle visibility >= 0.03 while capped <= 0.050 so 1x |ΔL| < 0.045 across all 57 surfaces + #FFFDF7
       const gScene = new AuditGraphicsSpy(true);
       tc.render(gScene, false, 0, tc.sceneAlphaScale, 0);
       expect(gScene.ops.length, `${tc.name} scene throttled > 16 tris`).toBeGreaterThan(16);
       const peakAlpha = gScene.ops.reduce((m, op) => Math.max(m, op.alpha), 0);
-      expect(peakAlpha, `${tc.name} scene throttled peakAlpha >= 0.14`).toBeGreaterThanOrEqual(0.14);
-      const sceneAudit = measureMaxRasterDeltaL(gScene.ops, all57Surfaces, 1.0);
-      expect(sceneAudit.maxFloat, `${tc.name} scene throttled float |ΔL| < 0.09`).toBeLessThan(0.09);
-      expect(sceneAudit.max8Bit, `${tc.name} scene throttled 8-bit |ΔL| < 0.09`).toBeLessThan(0.09);
+      expect(peakAlpha, `${tc.name} scene throttled peakAlpha >= 0.03`).toBeGreaterThanOrEqual(0.03);
+      expect(peakAlpha, `${tc.name} scene throttled peakAlpha <= 0.050`).toBeLessThanOrEqual(0.050 + 1e-9);
+      const sceneAudit = measureMaxRasterDeltaL(
+        gScene.ops,
+        [...all57Surfaces, { label: '#FFFDF7', f: unpackHex(0xfffdf7), b8: unpackHex(0xfffdf7) }],
+        1.0,
+      );
+      expect(sceneAudit.maxFloat, `${tc.name} scene throttled float |ΔL| < 0.045`).toBeLessThan(0.045);
+      expect(sceneAudit.max8Bit, `${tc.name} scene throttled 8-bit |ΔL| < 0.045`).toBeLessThan(0.045);
 
       // 4. 8-level Flash monotonicity in throttled mode (alphaScale = 0.24)
       const wSums = EIGHT_FLASH_LEVELS.map((lvl) => {
@@ -988,7 +994,7 @@ describe('[R82-F3 · P1] [R58-F1b] Throttled single-layer Flash-OFF cap on drawF
       expect(gC2d.ops.filter((op) => op.color === DARK_BACKING_HEX)).toHaveLength(0);
       for (const op of gC2d.ops) {
         expect(op.color, `${tc.name} Canvas2D throttled locked Flash-OFF color`).toBe(tc.lockedOffHex);
-        expect(op.alpha, `${tc.name} Canvas2D throttled alpha <= 0.160`).toBeLessThanOrEqual(0.160 + 1e-9);
+        expect(op.alpha, `${tc.name} Canvas2D throttled alpha <= 0.050`).toBeLessThanOrEqual(0.050 + 1e-9);
       }
     }
   });

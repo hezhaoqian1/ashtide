@@ -398,6 +398,8 @@ export interface Projectile {
   hasDetonatedSlagMine?: boolean;
   /** Count of #33 terminal-pierce kill refunds already used by this projectile (conditionally hashed when > 0). */
   terminalRefundsUsed?: number;
+  /** Actual shot heat share paid per projectile when #32 choke_bore_sabot is active (conditionally hashed when > 0). */
+  shotHeatPerProjectile?: number;
   /**
    * Offspring entity IDs spawned by lone non-native fission kills from this projectile
    * that are exempt from being hit by this same straight-line/hover pass (never copied into
@@ -825,7 +827,7 @@ export interface ExpansionCardModifiers {
   slagMineBurnDurationTicks?: number; slagMineBurnDps?: number; slagMineDirectDamageMult?: number;
   // Batch 3A optional fields (all undefined when unowned -> zero impact on baseline 20-card hashes)
   hasCryoInversion?: boolean; cryoHotPenaltyStartRatio?: number; cryoHotPenaltyPer10Pct?: number;
-  cryoOverheatLockReductionRatio?: number;
+  cryoOverheatLockReductionRatio?: number; cryoRedlineFireRateMult?: number; cryoRedlineArmorShredBonus?: number;
   hasTerminalExecution?: boolean; terminalInitialPierceDelta?: number; terminalDamageMult?: number;
   terminalGuaranteedCrit?: boolean; terminalKillPierceRefund?: number; terminalMaxRefundsPerProj?: number;
   hasClusterCinderlets?: boolean; cinderletCount?: number; cinderletCooldownResetTicks?: number;
@@ -844,10 +846,13 @@ export interface ExpansionCardModifiers {
   weldBarrierGrantedInTide?: number; weldHullRepairedInTide?: number; weldPulseSeq?: number;
   // Batch 3B optional fields (all undefined when unowned -> zero impact on baseline 20-card hashes)
   hasSlagBleedCooler?: boolean; slagBleedDelayTicks?: number; slagBleedBandDepthRoadUnits?: number;
+  slagBleedFiringCoolMult?: number; slagBleedVentingCoolMult?: number;
   slagBleedDpsPerCoolRate?: number; slagBleedMaxBandDps?: number; slagBleedArmorShred?: number;
   slagBleedSlowSpeedMult?: number; slagBleedCeaseTicks?: number; slagBleedActive?: boolean;
   slagBleedHeatRatio?: number; slagBleedCurrentDps?: number;
   hasChokeBoreSabot?: boolean; chokeBoreSpreadMult?: number;
+  chokeBorePierceDamageBonusPerStack?: number; chokeBorePierceDamageMaxStacks?: number;
+  chokeBoreFirstPierceHeatRefundRatio?: number;
   hasSlagContagion?: boolean; slagContagionRadiusRoadUnits?: number; slagContagionMaxTargets?: number;
   slagContagionBlightDamage?: number; slagContagionArmorShred?: number; slagContagionMaxBaseCapMult?: number;
   slagContagionMaxChainDepth?: number; slagContagionMaxTriggersPerTick?: number;

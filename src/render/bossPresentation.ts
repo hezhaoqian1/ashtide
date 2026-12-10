@@ -113,6 +113,7 @@ interface MutablePendingIncomingShift {
   fromForm: BossFormIndex;
   toForm: BossFormIndex;
   tidebringerId: string | undefined;
+  seq: number;
 }
 
 export type BossFormIndex = 1 | 2 | 3;
@@ -1174,6 +1175,9 @@ export class BossPresentationController {
   private elapsedMs = 0;
 
   private warningHornFiredForTide: number | null = null;
+  private warningHornFiredSpawnTick = -1;
+  private warningHornFiredBossId: number | null = null;
+  private activeWarningPendingSpawnTick: number | null = null;
   private wasWarningActive = false;
   private warningElapsedMs = 0;
   private warningTimeMs = 0;
@@ -1198,7 +1202,7 @@ export class BossPresentationController {
   private explicitShiftLatch = false;
   private awaitingSnapshotPhaseForm: BossFormIndex | null = null;
   private readonly pendingIncomingShifts: readonly MutablePendingIncomingShift[];
-  private pendingIncomingShiftCursor = 0;
+  private pendingIncomingShiftSeq = 0;
 
   private lastFlashEnabled = true;
   private lastFlashIntensity = 1;
@@ -1216,6 +1220,7 @@ export class BossPresentationController {
         fromForm: 1,
         toForm: 1,
         tidebringerId: undefined,
+        seq: 0,
       });
     }
     this.pendingIncomingShifts = pendingIncomingShifts;
@@ -1312,6 +1317,9 @@ export class BossPresentationController {
     this.elapsedMs = 0;
 
     this.warningHornFiredForTide = null;
+    this.warningHornFiredSpawnTick = -1;
+    this.warningHornFiredBossId = null;
+    this.activeWarningPendingSpawnTick = null;
     this.wasWarningActive = false;
     this.warningElapsedMs = 0;
     this.warningTimeMs = 0;
@@ -1404,8 +1412,9 @@ export class BossPresentationController {
       slot.fromForm = 1;
       slot.toForm = 1;
       slot.tidebringerId = undefined;
+      slot.seq = 0;
     }
-    this.pendingIncomingShiftCursor = 0;
+    this.pendingIncomingShiftSeq = 0;
   }
 
   /**
@@ -1428,10 +1437,11 @@ export class BossPresentationController {
     const scopedBossId = typeof bossId === 'number' && Number.isFinite(bossId) ? bossId : null;
     const isDistinctIncomingBoss = scopedBossId !== null && scopedBossId !== this.trackedBossId;
     if (isDistinctIncomingBoss) {
-      // [R45-P1-3 / R47-C2-1] Stage distinct incoming Boss shifts in a fixed 4-slot zero-GC pool
-      // without mutating live tracked-Boss bar/VFX or kill-drain state, and without same-tick overwrites.
+      // [R45-P1-3 / R47-C2-1 / R90-D1] Stage distinct incoming Boss shifts in a fixed 4-slot zero-GC pool
+      // with monotonic oldest-first eviction (surviving arbitrary per-slot consumption without cursor drift).
       let matchedSlot: MutablePendingIncomingShift | null = null;
       let freeSlot: MutablePendingIncomingShift | null = null;
+      let oldestSlot: MutablePendingIncomingShift | null = null;
       for (let i = 0; i < MAX_PENDING_INCOMING_SHIFTS; i += 1) {
         const slot = this.pendingIncomingShifts[i];
         if (slot === undefined) {
@@ -1444,6 +1454,9 @@ export class BossPresentationController {
         if (freeSlot === null && slot.bossId === null) {
           freeSlot = slot;
         }
+        if (slot.bossId !== null && (oldestSlot === null || slot.seq < oldestSlot.seq)) {
+          oldestSlot = slot;
+        }
       }
 
       if (matchedSlot !== null) {
@@ -1454,20 +1467,19 @@ export class BossPresentationController {
         if (tidebringerId !== undefined) {
           matchedSlot.tidebringerId = tidebringerId;
         }
+        this.pendingIncomingShiftSeq += 1;
+        matchedSlot.seq = this.pendingIncomingShiftSeq;
         return this.barState;
       }
 
-      let targetSlot = freeSlot;
-      if (targetSlot === null) {
-        targetSlot = this.pendingIncomingShifts[this.pendingIncomingShiftCursor] ?? null;
-        this.pendingIncomingShiftCursor =
-          (this.pendingIncomingShiftCursor + 1) % MAX_PENDING_INCOMING_SHIFTS;
-      }
+      const targetSlot = freeSlot ?? oldestSlot;
       if (targetSlot !== null) {
+        this.pendingIncomingShiftSeq += 1;
         targetSlot.bossId = scopedBossId;
         targetSlot.fromForm = normalizedFrom;
         targetSlot.toForm = normalizedTo;
         targetSlot.tidebringerId = tidebringerId;
+        targetSlot.seq = this.pendingIncomingShiftSeq;
       }
       return this.barState;
     }
@@ -1618,18 +1630,52 @@ export class BossPresentationController {
     warning.justTriggeredWarningHorn = false;
 
     if (warningActive) {
+      const nextPendingSpawnTick = pendingWarning ? incomingPending.spawnAtTick : null;
+      const isNewPendingBoss =
+        nextPendingSpawnTick !== null &&
+        nextPendingSpawnTick !== this.activeWarningPendingSpawnTick;
+
       if (!this.wasWarningActive) {
         this.warningElapsedMs = 0;
         this.warningTimeMs = 0;
       } else {
         this.warningTimeMs += effectiveDtMs;
+        if (isNewPendingBoss) {
+          this.warningElapsedMs = 0;
+        }
       }
       this.warningElapsedMs += effectiveDtMs;
       this.wasWarningActive = true;
+      if (nextPendingSpawnTick !== null) {
+        this.activeWarningPendingSpawnTick = nextPendingSpawnTick;
+      }
 
-      if (this.warningHornFiredForTide !== safeTide) {
-        this.warningHornFiredForTide = safeTide;
-        warning.justTriggeredWarningHorn = true;
+      // [R49-C2-2] Key warning horn deduplication on (tide, spawnAtTick) for pending Bosses
+      // (and distinct Boss id for direct walk-in) so a second Boss on the same tide triggers its horn once
+      // while single-Boss walk-in handoff never double-fires.
+      if (pendingWarning) {
+        if (
+          this.warningHornFiredForTide !== safeTide ||
+          this.warningHornFiredSpawnTick !== incomingPending.spawnAtTick
+        ) {
+          this.warningHornFiredForTide = safeTide;
+          this.warningHornFiredSpawnTick = incomingPending.spawnAtTick;
+          this.warningHornFiredBossId = null;
+          warning.justTriggeredWarningHorn = true;
+        }
+      } else if (bossAlive) {
+        if (this.warningHornFiredForTide !== safeTide) {
+          this.warningHornFiredForTide = safeTide;
+          this.warningHornFiredSpawnTick = -1;
+          this.warningHornFiredBossId = activeBoss.id;
+          warning.justTriggeredWarningHorn = true;
+        } else if (this.warningHornFiredBossId === null) {
+          this.warningHornFiredBossId = activeBoss.id;
+        } else if (this.warningHornFiredBossId !== activeBoss.id) {
+          this.warningHornFiredSpawnTick = -1;
+          this.warningHornFiredBossId = activeBoss.id;
+          warning.justTriggeredWarningHorn = true;
+        }
       }
 
       const rawName = pendingWarning ? incomingPending.spec.name : activeBoss!.name;
@@ -1658,6 +1704,7 @@ export class BossPresentationController {
 
       let warningProgress: number;
       let ticksUntilSpawn: number;
+      let ticksSinceWarningStart: number;
       let walkInTaper: number;
       let bannerWalkInTaper: number;
       let warningIntensity: number;
@@ -1665,7 +1712,14 @@ export class BossPresentationController {
 
       if (pendingWarning) {
         ticksUntilSpawn = Math.max(1, incomingPending.spawnAtTick - safeTideTick);
-        warningProgress = clamp01(1 - ticksUntilSpawn / WARNING_LEAD_TICKS);
+        // [R49-C2-2] Clamp lead denominator to spawnAtTick for short-lead Bosses (e.g. T20 Ashencrown spawnAtTick=90 < 120)
+        // so tick 0 begins at progress=0 and plays the full 120ms banner slide/fade-in envelope cleanly.
+        const effectiveLeadTicks = Math.min(
+          WARNING_LEAD_TICKS,
+          Math.max(1, incomingPending.spawnAtTick),
+        );
+        warningProgress = clamp01(1 - ticksUntilSpawn / effectiveLeadTicks);
+        ticksSinceWarningStart = Math.max(0, effectiveLeadTicks - ticksUntilSpawn);
         walkInTaper = 1;
         bannerWalkInTaper = 1;
         warningIntensity = smoothstep01(clamp01(0.25 + warningProgress * 0.95));
@@ -1673,6 +1727,7 @@ export class BossPresentationController {
       } else {
         ticksUntilSpawn = 0;
         warningProgress = 1;
+        ticksSinceWarningStart = WARNING_LEAD_TICKS;
         const entryProgress = this.walkInState.entryProgress;
         walkInTaper = entryProgress <= 0.65 ? 1 : clamp01((1 - entryProgress) / 0.35);
         bannerWalkInTaper = clamp01((0.55 - entryProgress) / 0.4);
@@ -1683,7 +1738,7 @@ export class BossPresentationController {
       // Banner slide/fade envelope: >= 1.8s full readability across the 2.0s pre-arrival span,
       // tapering smoothly across entryProgress [0.15, 0.55] before Boss descends into mid-screen.
       const fadeInT =
-        warningProgress > 0.08
+        ticksSinceWarningStart > WARNING_LEAD_TICKS * 0.08
           ? 1
           : clamp01(this.warningElapsedMs / WARNING_BANNER_FADE_IN_MS);
       const bannerAlpha = easeOutCubic(fadeInT) * bannerWalkInTaper;
@@ -1713,6 +1768,7 @@ export class BossPresentationController {
       warning.ticksUntilSpawn = ticksUntilSpawn;
     } else {
       this.wasWarningActive = false;
+      this.activeWarningPendingSpawnTick = null;
       this.warningElapsedMs = 0;
       this.warningTimeMs = 0;
       this.resetWarningOutputs(this.lastCorridorLaneX);
@@ -1822,13 +1878,17 @@ export class BossPresentationController {
 
     if (this.phaseFlashRemainingMs > 0) {
       const flashRatio = clamp01(this.phaseFlashRemainingMs / PHASE_FLASH_DURATION_MS);
+      // [R49-C3-2] Smoothly decay steady baseline with flashRatio and ramp monotonically across 0%..100%
+      // to eliminate the 64.7x 0%->1% cliff, 0%>50% inversion, and 420ms hard snap.
+      const steadyAlpha = PHASE_FLASH_STEADY_ALPHA * flashRatio;
       if (flashVisible) {
-        // [R26-R2] Floor >= 0.002 while active so 5% Flash at the 415ms tail never drops out before 420ms
-        bar.phaseFlashAlpha = Math.max(0.002, PHASE_FLASH_MAX_ALPHA * flashRatio * flashIntensity);
-        bar.phaseBarFlashT = flashRatio * flashIntensity;
+        const fi = clamp01(flashIntensity);
+        bar.phaseFlashAlpha =
+          steadyAlpha + (PHASE_FLASH_MAX_ALPHA - PHASE_FLASH_STEADY_ALPHA) * flashRatio * fi;
+        bar.phaseBarFlashT = flashRatio * fi;
         bar.phaseFlashIsSteady = false;
       } else {
-        bar.phaseFlashAlpha = PHASE_FLASH_STEADY_ALPHA;
+        bar.phaseFlashAlpha = steadyAlpha;
         bar.phaseBarFlashT = 0;
         bar.phaseFlashIsSteady = true;
       }
@@ -1894,10 +1954,15 @@ export class BossPresentationController {
             pendingFrom = slot.fromForm;
             pendingTo = slot.toForm;
             pendingTbId = slot.tidebringerId;
+            // [R90-D1] Consume ONLY the matched slot so concurrent Boss #3's staged shift survives
+            slot.bossId = null;
+            slot.fromForm = 1;
+            slot.toForm = 1;
+            slot.tidebringerId = undefined;
+            slot.seq = 0;
             break;
           }
         }
-        this.clearPendingIncomingShift();
 
         this.trackedBossId = activeBoss.id;
         this.hadAliveBoss = true;
@@ -1934,7 +1999,7 @@ export class BossPresentationController {
           this.shatteredNotchRemainingMs = 0;
         }
       } else {
-        this.clearPendingIncomingShift();
+        // [R90-D1] Keep pendingIncomingShifts intact while tracked Boss A stays alive so concurrent Boss B's staged shift survives until takeover
         consumeExplicitShift = this.explicitShiftLatch;
         this.explicitShiftLatch = false;
         bar.justShiftedPhase = consumeExplicitShift;
@@ -2143,6 +2208,9 @@ export class BossPresentationController {
 
   private resetForNewTide(roadCenterX: number): void {
     this.warningHornFiredForTide = null;
+    this.warningHornFiredSpawnTick = -1;
+    this.warningHornFiredBossId = null;
+    this.activeWarningPendingSpawnTick = null;
     this.wasWarningActive = false;
     this.warningElapsedMs = 0;
     this.warningTimeMs = 0;

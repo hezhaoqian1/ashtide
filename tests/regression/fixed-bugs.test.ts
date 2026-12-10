@@ -2623,7 +2623,15 @@ describe('Regression Guardian 8: Authoritative appliedHeat headroom cap & #53 Em
       sim.ashers.some((a) => a.id === phase2Flare.id),
       'phase-2 flare-skitter must breach and despawn',
     ).toBe(false);
-    expect(invulnEvs.some((e) => e.type === 'turret_hit')).toBe(false);
+    // Commit Q10E (#177 / b4c067e): #10 self-destruct breaches during #53 bulkhead invulnerability emit
+    // a zero-damage, zero-heat blockedByAegis deflect cue (matching #14 Aegis feedback) and zero unblocked hits.
+    const invulnTurretHits = invulnEvs.filter((e): e is TurretHitEvent => e.type === 'turret_hit');
+    expect(invulnTurretHits).toHaveLength(1);
+    expect(invulnTurretHits[0]!.targetId).toBe(phase2Flare.id);
+    expect(invulnTurretHits[0]!.damage).toBe(0);
+    expect(invulnTurretHits[0]!.remainingHp).toBe(1);
+    expect(invulnTurretHits[0]!.blockedByAegis).toBe(true);
+    expect(invulnTurretHits[0]!.appliedHeat).toBe(0);
     expect(sim.turret.heat, '0 breach heat and 0 near-death heat during bulkhead invulnerability').toBe(0);
     expect(sim.turret.overheated).toBe(false);
 

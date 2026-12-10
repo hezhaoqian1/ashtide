@@ -23,7 +23,7 @@ const BATCH3A_IDS = [
   'survival-trench-baffle', 'survival-weld-drone-bay',
 ] as const;
 
-const FULL_POOL_WITH_3A: readonly AnyUpgradeCardDef[] = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS];
+const FULL_POOL_WITH_3A: readonly AnyUpgradeCardDef[] = ALL_UPGRADE_CARDS;
 
 const emptyTideProvider = (tide: number): TideConfig => ({
   tide,
@@ -72,10 +72,13 @@ function fireOnce(s: SimState, aimX: number, aimY: number, ticks = 45, throttleT
 }
 
 describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
-  it('enforces staged export separation, copy redlines, conflicts/exclusions, 96-key CardModifiers, and sim purity', () => {
-    expect(EXPANSION_UPGRADE_CARDS.length).toBe(20); expect(EXPANSION_IMPLEMENTED_CARDS.length).toBe(20);
-    expect(ALL_UPGRADE_CARDS.length).toBe(UPGRADE_CARDS.length + 20); expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(40);
+  it('enforces promoted live registration (30/50), backward-compat Batch 3A exports, copy redlines, conflicts/exclusions, 96-key CardModifiers, and sim purity', () => {
+    expect(EXPANSION_UPGRADE_CARDS.length).toBe(30); expect(EXPANSION_IMPLEMENTED_CARDS.length).toBe(30);
+    expect(ALL_UPGRADE_CARDS.length).toBe(UPGRADE_CARDS.length + 30); expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(50);
     expect(BATCH3A_EXPANSION_CARDS.map((c) => c.id)).toEqual([...BATCH3A_IDS]);
+    for (const id of BATCH3A_IDS) {
+      expect(EXPANSION_CARD_BY_ID[id]).toBe(BATCH3A_CARD_BY_ID[id]);
+    }
 
     const base = createSimState(300001);
     expect(Object.keys(base.cardMods).length).toBe(96); expect(base.expansionMods).toBeUndefined();
@@ -148,8 +151,8 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
 
     const [at0, at20, at33, at44, at65, at80, at95, at100] = [0, 20, 33, 44, 65, 80, 95, 100].map(probe) as ReturnType<typeof probe>[];
     expect(at0!.inRedline).toBe(false); expect(at0!.dmg).toBeCloseTo(100, 1); expect(at0!.cd).toBeCloseTo(1 / 5, 4);
-    expect(at20!.inRedline).toBe(true); expect(at20!.dmg).toBeCloseTo(145, 1); expect(at20!.cd).toBeCloseTo(1 / (5 * 1.35), 4);
-    expect(at33!.inRedline).toBe(true); expect(at33!.dmg).toBeCloseTo(145, 1); expect(at33!.cd).toBeCloseTo(1 / (5 * 1.35), 4);
+    expect(at20!.inRedline).toBe(true); expect(at20!.dmg).toBeCloseTo(145, 1); expect(at20!.cd).toBeCloseTo(1 / (5 * 1.1), 4);
+    expect(at33!.inRedline).toBe(true); expect(at33!.dmg).toBeCloseTo(145, 1); expect(at33!.cd).toBeCloseTo(1 / (5 * 1.1), 4);
     expect(at44!.inRedline).toBe(false); expect(at44!.dmg).toBeCloseTo(100, 1); expect(at44!.cd).toBeCloseTo(1 / 5, 4);
     expect(at65!.cd).toBeCloseTo(1 / (5 * 0.88), 4);
     expect(at80!.inRedline).toBe(false); expect(at80!.dmg).toBeCloseTo(100, 1); expect(at80!.cd).toBeCloseTo(1 / (5 * 0.79), 4);
@@ -901,14 +904,14 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(card26.oneLiner).toContain('45%');
     expect(card26.oneLiner).toContain('25%');
     expect(card26.ruleHook.ruleChangeSummary).toContain('10%–35%');
-    expect(card26.ruleHook.ruleChangeSummary).toContain('+35% 射速');
+    expect(card26.ruleHook.ruleChangeSummary).toContain('+10% 射速');
     expect(card26.ruleHook.ruleChangeSummary).toContain('+12% 破甲');
     expect(card26.ruleHook.ruleChangeSummary).toContain('45%');
     expect(card26.ruleHook.ruleChangeSummary).toContain('67%');
     expect(card26.ruleHook.ruleChangeSummary).toContain('25%');
     expect(card26.ruleHook.ruleChangeSummary).toContain('余烬');
     expect(meta26.detailSummary).toContain('10%–35%');
-    expect(meta26.detailSummary).toContain('+35% 射速');
+    expect(meta26.detailSummary).toContain('+10% 射速');
     expect(meta26.detailSummary).toContain('+12% 破甲');
     expect(meta26.detailSummary).toContain('67%');
     expect(meta26.detailSummary).toContain('25%');
@@ -917,9 +920,94 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     const doc26 = doc.slice(doc.indexOf('#### #26 `chassis-cryo-inversion-core`'), doc.indexOf('#### #27'));
     expect(doc26).toContain("excludedTurrets: ['cinderlob']");
     expect(doc26).toContain('10%–35%');
-    expect(doc26).toContain('+35%');
+    expect(doc26).toContain('+10%');
     expect(doc26).toContain('+12%');
     expect(doc26).toContain('67%');
     expect(doc26).toContain('25%');
+  });
+
+  it('[Q10D · R32-FYI-1 & R48-C5-1] #26 caps combined survival+cryo FR <=2.5x, tightens cryo FR to 1.10x, enters damage soft-cap, and triggers T20 Law 3 in cryo band', () => {
+    const fullPool50: readonly AnyUpgradeCardDef[] = ALL_UPGRADE_CARDS;
+    // 1. Combined #26 + #03 + #53 at 1 HP + invuln + cryo redline MUST NOT exceed SURVIVAL_FIRE_RATE_MULT_CAP (2.5x)
+    const combo = createSimState(109101, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ashlance),
+      enableUpgrades: false, upgradeCards: fullPool50, tideProvider: emptyTideProvider,
+    });
+    initSim(combo, 6);
+    expect(applyUpgradeCard(combo, 'chassis-cryo-inversion-core', fullPool50)).toBe(true);
+    expect(applyUpgradeCard(combo, 'survival-redline-adrenaline', fullPool50)).toBe(true);
+    expect(applyUpgradeCard(combo, 'survival-emergency-bulkhead', fullPool50)).toBe(true);
+    combo.hp = 1;
+    combo.expansionMods!.bulkheadInvulnTicksLeft = 120;
+    combo.turret.heat = 20;
+    stepSim(combo, { aimX: TURRET_X, aimY: 200, holdFire: true, throttleTier: 1 });
+    // After firing tick, fireCooldown = 1 / effFR; with effFR <= 2.5 * baseFR, fireCooldown >= 1/(2.5*baseFR) - 1e-4
+    const maxAllowedFr = TURRET_BY_ID.ashlance.stats.fireRate * 2.5;
+    expect(combo.turret.fireCooldown).toBeGreaterThanOrEqual(1 / maxAllowedFr - 1e-4);
+
+    // 2. Solo #26 in [10%,35%] uses 1.10x cryo FR (not 1.35x)
+    const solo = createSimState(109102, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ashlance),
+      enableUpgrades: false, upgradeCards: fullPool50, tideProvider: emptyTideProvider,
+    });
+    initSim(solo, 5);
+    expect(applyUpgradeCard(solo, 'chassis-cryo-inversion-core', fullPool50)).toBe(true);
+    solo.turret.heat = 20;
+    stepSim(solo, { aimX: TURRET_X, aimY: 200, holdFire: true, throttleTier: 1 });
+    expect(solo.turret.fireCooldown).toBeCloseTo(1 / (TURRET_BY_ID.ashlance.stats.fireRate * 1.1), 4);
+
+    // 3. #26 enters applyExpansionConditionalDamageSoftCap
+    const capSim = makeSim(109103, { damage: 100 }, 5);
+    expect(applyUpgradeCard(capSim, 'chassis-cryo-inversion-core', fullPool50)).toBe(true);
+    const dummyTarget = makeAsher({ id: 9103, x: TURRET_X, y: 400, hp: 5000, maxHp: 5000 });
+    expect(applyExpansionConditionalDamageSoftCap(capSim, dummyTarget, 600, false, 1, 1)).toBeLessThan(550);
+
+    // 4. [R48-C5-1] T20 Ashencrown Phase 3 redline_brinkmanship triggers in cryo band (<=35%) and NOT at 60%
+    const lawSim = makeSim(109104, { damage: 100, fireRate: 2, heatPerShot: 2, coolRate: 0, pierce: 0 }, 20);
+    expect(applyUpgradeCard(lawSim, 'chassis-cryo-inversion-core', fullPool50)).toBe(true);
+    const boss = makeAsher({
+      id: 9104, kind: 'tidebringer-ashencrown', tidebringerId: 'tidebringer-ashencrown',
+      isBoss: true, entranceComplete: true, formIndex: 3, x: TURRET_X, y: 380, hp: 5000, maxHp: 5000,
+    });
+    lawSim.ashers.push(boss);
+    lawSim.turret.heat = 25;
+    const evLow = stepSim(lawSim, { aimX: TURRET_X, aimY: 380, holdFire: true, throttleTier: 1 });
+    const fireLow = evLow.find((e) => e.type === 'fire');
+    expect(fireLow && fireLow.type === 'fire' && fireLow.inLaw3Hot).toBe(true);
+
+    lawSim.turret.fireCooldown = 0;
+    lawSim.turret.heat = 60;
+    const evHigh = stepSim(lawSim, { aimX: TURRET_X, aimY: 380, holdFire: true, throttleTier: 1 });
+    const fireHigh = evHigh.find((e) => e.type === 'fire');
+    expect(fireHigh && fireHigh.type === 'fire' && fireHigh.inLaw3Hot).toBe(false);
+  });
+
+  it('[Q10D · #53+#03+#59] counts #59 barrier toward #03 effective vitality and halves weld progress during #53 low-cool penalty', () => {
+    const fullPool50: readonly AnyUpgradeCardDef[] = ALL_UPGRADE_CARDS;
+    const s = createSimState(109201, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+      maxHp: 100, enableUpgrades: false, upgradeCards: fullPool50, tideProvider: emptyTideProvider,
+    });
+    initSim(s, 5);
+    expect(applyUpgradeCard(s, 'survival-redline-adrenaline', fullPool50)).toBe(true);
+    expect(applyUpgradeCard(s, 'survival-weld-drone-bay', fullPool50)).toBe(true);
+    expect(applyUpgradeCard(s, 'survival-emergency-bulkhead', fullPool50)).toBe(true);
+    // maxHp is 85 after #53 (0.85x). At hp=1 + barrier=24 -> effectiveHp=25 -> missing=(60/85)*10=7.0588 -> FR mult = 1 + 7.0588*0.13 = 1.9176x (NOT 2.2847x!)
+    s.hp = 1;
+    s.cardMods.ventBarrierHp = 24;
+    s.turret.heat = 0;
+    stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: true, throttleTier: 1 });
+    const effHpRatio = (s.maxHp - Math.min(s.maxHp, 1 + 24)) / s.maxHp;
+    const expectedFr = TURRET_BY_ID.ridgebreaker.stats.fireRate * (1 + effHpRatio * 10 * 0.13);
+    expect(s.turret.fireCooldown).toBeCloseTo(1 / expectedFr, 4);
+
+    // During bulkheadCoolPenaltyActive === true, #59 weld progress runs at 0.5x (0.5/t on T1, 0.75/t on T0)
+    s.expansionMods!.bulkheadCoolPenaltyActive = true;
+    s.expansionMods!.weldTimerTicks = 0;
+    s.expansionMods!.weldLastFireTick = s.tick;
+    stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false, throttleTier: 1 });
+    expect(s.expansionMods!.weldTimerTicks).toBeCloseTo(0.5, 4);
+    stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false, throttleTier: 0 });
+    expect(s.expansionMods!.weldTimerTicks).toBeCloseTo(1.25, 4);
   });
 });

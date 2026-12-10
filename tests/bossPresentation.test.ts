@@ -36,6 +36,8 @@ import {
   PHASE_FLASH_DURATION_MS,
   PHASE_FLASH_MAX_ALPHA,
   PHASE_FLASH_STEADY_ALPHA,
+  WARNING_BANNER_FADE_IN_MS,
+  WARNING_BANNER_SLIDE_PX,
   WARNING_CORRIDOR_FLASH_COLOR,
   WARNING_CORRIDOR_STEADY_COLOR,
   WARNING_EDGE_FLASH_COLOR,
@@ -592,6 +594,217 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
         }
       }
     });
+
+    it('[R49-C2-2] executes full 120ms warning banner slide/fade-in on short-lead T20 Ashencrown (spawnAtTick=90 < 120) without skipping Frame 0', () => {
+      const ashencrown = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+      expect(ashencrown.spawnDelaySec).toBe(1.5);
+      const shortSpawnTick = Math.round(ashencrown.spawnDelaySec * 60);
+      expect(shortSpawnTick).toBe(90);
+      expect(shortSpawnTick).toBeLessThan(WARNING_LEAD_TICKS);
+
+      const pending: readonly BossPendingSpawnInput[] = [
+        {
+          spawnAtTick: shortSpawnTick,
+          laneX: 270,
+          spec: {
+            isBoss: true,
+            name: ashencrown.name,
+            tidebringerId: ashencrown.id,
+          },
+        },
+      ];
+
+      // 1. Step across the 120ms intro envelope from tick 0 (dt=0 frame-0 resync -> 20..120ms):
+      // banner MUST start at alpha=0, slideOffsetY=-18px and smoothly ease to alpha=1, slideOffsetY=0.
+      const ctrl = new BossPresentationController();
+      const frame0 = ctrl.update(
+        makeInput({ tide: 20, tideTick: 0, pendingSpawns: pending }),
+        0,
+      );
+      expect(frame0.warning.warningActive).toBe(true);
+      expect(frame0.warning.justTriggeredWarningHorn).toBe(true);
+      expect(frame0.warning.warningProgress).toBeCloseTo(0, 6);
+      expect(frame0.warning.bannerAlpha).toBe(0);
+      expect(frame0.warning.bannerSlideOffsetY).toBeCloseTo(-WARNING_BANNER_SLIDE_PX, 6);
+
+      let prevAlpha = frame0.warning.bannerAlpha;
+      let prevSlideY = frame0.warning.bannerSlideOffsetY;
+      for (let step = 1; step <= 6; step += 1) {
+        const dtStep = WARNING_BANNER_FADE_IN_MS / 6; // 20ms
+        const snap = ctrl.update(
+          makeInput({ tide: 20, tideTick: step, pendingSpawns: pending }),
+          dtStep,
+        );
+        expect(snap.warning.warningActive).toBe(true);
+        expect(snap.warning.justTriggeredWarningHorn).toBe(false);
+        expect(snap.warning.bannerAlpha).toBeGreaterThan(prevAlpha);
+        expect(snap.warning.bannerSlideOffsetY).toBeGreaterThan(prevSlideY);
+        if (step < 6) {
+          expect(snap.warning.bannerAlpha).toBeLessThan(1);
+          expect(snap.warning.bannerSlideOffsetY).toBeLessThan(0);
+        } else {
+          expect(snap.warning.bannerAlpha).toBeCloseTo(1, 6);
+          expect(snap.warning.bannerSlideOffsetY).toBeCloseTo(0, 6);
+        }
+        prevAlpha = snap.warning.bannerAlpha;
+        prevSlideY = snap.warning.bannerSlideOffsetY;
+      }
+
+      // 2. Full 60Hz run across ticks 0..89 stays readable (>= 0.8) for >= 1350ms of the 1500ms lead
+      const ctrl60 = new BossPresentationController();
+      let readableMs = 0;
+      for (let tick = 0; tick < shortSpawnTick; tick += 1) {
+        const snap = ctrl60.update(
+          makeInput({ tide: 20, tideTick: tick, pendingSpawns: pending }),
+          BOSS_FIXED_DT_MS,
+        );
+        expect(snap.warning.warningActive).toBe(true);
+        expect(snap.warning.warningProgress).toBeLessThan(1);
+        if (tick === 0) {
+          expect(snap.warning.bannerAlpha).toBeGreaterThan(0);
+          expect(snap.warning.bannerAlpha).toBeLessThan(0.5);
+          expect(snap.warning.bannerSlideOffsetY).toBeLessThan(-8);
+        }
+        if (snap.warning.bannerAlpha >= 0.8) {
+          readableMs += BOSS_FIXED_DT_MS;
+        }
+      }
+      expect(readableMs).toBeGreaterThanOrEqual(1350);
+
+      // 3. Mid-warning join on normal-lead Boss (spawnAtTick >= 120) still renders at full bannerAlpha=1 immediately
+      const midCtrl = new BossPresentationController();
+      const midSnap = midCtrl.update(
+        makeInput({ tide: 5, tideTick: 940, pendingSpawns: [makeIronspinePendingSpawn(1000, 270)] }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(midSnap.warning.bannerAlpha).toBeCloseTo(1, 6);
+      expect(midSnap.warning.bannerSlideOffsetY).toBeCloseTo(0, 6);
+    });
+
+    it('[R49-C2-2] fires warning horn once per distinct Boss on the same tide while deduplicating each Boss and walk-in handoff', () => {
+      const boss1Pending = makeIronspinePendingSpawn(180, 270);
+      const boss2Pending: BossPendingSpawnInput = {
+        spawnAtTick: 900,
+        laneX: 270,
+        spec: {
+          isBoss: true,
+          name: '蔽光执潮者',
+          tidebringerId: 'tidebringer-veilcaster',
+        },
+      };
+
+      const ctrl = new BossPresentationController();
+
+      // Boss #1 enters warning at tick 60 -> horn fires once
+      const b1Start = ctrl.update(
+        makeInput({ tide: 5, tideTick: 60, pendingSpawns: [boss1Pending, boss2Pending] }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(b1Start.warning.warningActive).toBe(true);
+      expect(b1Start.warning.justTriggeredWarningHorn).toBe(true);
+      expect(b1Start.warning.bannerTitle).toBe('执潮者 · 铁脊');
+
+      // Boss #1 subsequent pending ticks deduplicate horn
+      const b1Mid = ctrl.update(
+        makeInput({ tide: 5, tideTick: 120, pendingSpawns: [boss1Pending, boss2Pending] }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(b1Mid.warning.justTriggeredWarningHorn).toBe(false);
+
+      // Boss #1 spawns & enters walk-in -> no duplicate horn on walk-in handoff
+      const b1Walk = ctrl.update(
+        makeInput({
+          tide: 5,
+          tideTick: 180,
+          pendingSpawns: [boss2Pending],
+          activeBoss: makeIronspineBoss({ id: 501, y: 30 }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(b1Walk.warning.warningActive).toBe(true);
+      expect(b1Walk.warning.justTriggeredWarningHorn).toBe(false);
+
+      // Boss #1 completes walk-in -> warning turns off cleanly
+      const b1Arrived = ctrl.update(
+        makeInput({
+          tide: 5,
+          tideTick: 240,
+          pendingSpawns: [boss2Pending],
+          activeBoss: makeIronspineBoss({ id: 501, y: 152 }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(b1Arrived.warning.warningActive).toBe(false);
+      expect(b1Arrived.warning.justTriggeredWarningHorn).toBe(false);
+
+      // Boss #2 enters warning on the SAME Tide 5 at tick 780 -> horn MUST fire once for Boss #2!
+      const b2Start = ctrl.update(
+        makeInput({ tide: 5, tideTick: 780, pendingSpawns: [boss2Pending], activeBoss: null }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(b2Start.warning.warningActive).toBe(true);
+      expect(b2Start.warning.justTriggeredWarningHorn).toBe(true);
+      expect(b2Start.warning.bannerTitle).toBe('执潮者 · 蔽光');
+
+      // Boss #2 subsequent ticks and walk-in handoff deduplicate cleanly
+      const b2Next = ctrl.update(
+        makeInput({ tide: 5, tideTick: 781, pendingSpawns: [boss2Pending], activeBoss: null }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(b2Next.warning.justTriggeredWarningHorn).toBe(false);
+
+      const b2Walk = ctrl.update(
+        makeInput({
+          tide: 5,
+          tideTick: 900,
+          pendingSpawns: [],
+          activeBoss: makeIronspineBoss({
+            id: 502,
+            name: '蔽光执潮者',
+            tidebringerId: 'tidebringer-veilcaster',
+            y: 30,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(b2Walk.warning.warningActive).toBe(true);
+      expect(b2Walk.warning.justTriggeredWarningHorn).toBe(false);
+
+      // Back-to-back overlapping Boss #2 entering warning at tick 180 while Boss #1 walks in:
+      // Boss #2 fires its own horn AND restarts the 120ms banner intro envelope!
+      const overlapCtrl = new BossPresentationController();
+      const backToBack2: BossPendingSpawnInput = {
+        spawnAtTick: 300,
+        laneX: 270,
+        spec: {
+          isBoss: true,
+          name: '蔽光执潮者',
+          tidebringerId: 'tidebringer-veilcaster',
+        },
+      };
+      const ov1 = overlapCtrl.update(
+        makeInput({ tide: 15, tideTick: 60, pendingSpawns: [boss1Pending, backToBack2] }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(ov1.warning.justTriggeredWarningHorn).toBe(true);
+      overlapCtrl.update(
+        makeInput({ tide: 15, tideTick: 179, pendingSpawns: [boss1Pending, backToBack2] }),
+        200,
+      );
+      const ov2 = overlapCtrl.update(
+        makeInput({
+          tide: 15,
+          tideTick: 180,
+          pendingSpawns: [backToBack2],
+          activeBoss: makeIronspineBoss({ id: 601, y: 30 }),
+        }),
+        0,
+      );
+      expect(ov2.warning.justTriggeredWarningHorn).toBe(true);
+      expect(ov2.warning.bannerTitle).toBe('执潮者 · 蔽光');
+      expect(ov2.warning.bannerAlpha).toBe(0);
+      expect(ov2.warning.bannerSlideOffsetY).toBeCloseTo(-WARNING_BANNER_SLIDE_PX, 6);
+    });
   });
 
   describe('2. Visual corridor parting (computePartingVisualOffsetX)', () => {
@@ -1050,14 +1263,17 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       expect(sameFrame.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_STEADY_ALPHA, 6);
       expect(sameFrame.bar.phaseBarFlashT).toBe(0);
 
-      // Next frame clears single-tick latch while keeping steady highlight until 420ms elapses
+      // Next frame clears single-tick latch while smoothly decaying steady highlight over 420ms
       const nextFrame = controller.update(
         makeInput({ tideTick: 202, activeBoss: makeIronspineBoss({ hp: 495, formIndex: 2 }) }),
         100,
         { flashEnabled: false, flashIntensity: 1 },
       );
       expect(nextFrame.bar.justShiftedPhase).toBe(false);
-      expect(nextFrame.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_STEADY_ALPHA, 6);
+      expect(nextFrame.bar.phaseFlashAlpha).toBeCloseTo(
+        PHASE_FLASH_STEADY_ALPHA * ((PHASE_FLASH_DURATION_MS - 100) / PHASE_FLASH_DURATION_MS),
+        6,
+      );
 
       // After 420ms total -> steady highlight ends cleanly
       const expired = controller.update(
@@ -1068,7 +1284,7 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       expect(expired.bar.phaseFlashAlpha).toBe(0);
       expect(expired.bar.phaseFlashIsSteady).toBe(false);
 
-      // Half flashIntensity scales phase flash alpha & bar flash proportionally on 2 -> 3 shift
+      // Half flashIntensity ramps monotonically between steady baseline (0.55) and peak (0.85) on 2 -> 3 shift
       const halfFlashShift = controller.update(
         makeInput({ tideTick: 226, activeBoss: makeIronspineBoss({ hp: 200, formIndex: 3 }) }),
         BOSS_FIXED_DT_MS,
@@ -1076,9 +1292,134 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       );
       expect(halfFlashShift.bar.justShiftedPhase).toBe(true);
       expect(halfFlashShift.bar.phaseFlashIsSteady).toBe(false);
-      expect(halfFlashShift.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA * 0.5, 6);
+      expect(halfFlashShift.bar.phaseFlashAlpha).toBeCloseTo(
+        PHASE_FLASH_STEADY_ALPHA + (PHASE_FLASH_MAX_ALPHA - PHASE_FLASH_STEADY_ALPHA) * 0.5,
+        6,
+      );
       expect(halfFlashShift.bar.phaseBarFlashT).toBeCloseTo(0.5, 6);
       expect(halfFlashShift.bar.shatteredNotchRatio).toBe(0.3);
+    });
+
+    it('[R49-C3-2] ramps bar.phaseFlashAlpha continuously across 0%..100% with zero 0%->1% cliff, zero 0%>50% inversion, and smooth decay to 0 at 420ms', () => {
+      const sampleTimesMs = [0, 100, 210, 350, 415, PHASE_FLASH_DURATION_MS] as const;
+
+      const sampleAt = (elapsedMs: number, flashEnabled: boolean, flashIntensity: number) => {
+        const ctrl = new BossPresentationController();
+        const a11y = { flashEnabled, flashIntensity };
+        ctrl.update(
+          makeInput({ tideTick: 200, activeBoss: makeIronspineBoss({ hp: 700, formIndex: 1 }) }),
+          BOSS_FIXED_DT_MS,
+          a11y,
+        );
+        const shift = ctrl.update(
+          makeInput({ tideTick: 201, activeBoss: makeIronspineBoss({ hp: 500, shield: 0, formIndex: 2 }) }),
+          BOSS_FIXED_DT_MS,
+          a11y,
+        );
+        if (elapsedMs === 0) {
+          return {
+            alpha: shift.bar.phaseFlashAlpha,
+            steady: shift.bar.phaseFlashIsSteady,
+            barFlashT: shift.bar.phaseBarFlashT,
+          };
+        }
+        const later = ctrl.update(
+          makeInput({ tideTick: 202, activeBoss: makeIronspineBoss({ hp: 480, shield: 0, formIndex: 2 }) }),
+          elapsedMs,
+          a11y,
+        );
+        return {
+          alpha: later.bar.phaseFlashAlpha,
+          steady: later.bar.phaseFlashIsSteady,
+          barFlashT: later.bar.phaseBarFlashT,
+        };
+      };
+
+      // 1. Key anchor values at t=0: 0%=0.55, 1%=0.553, 50%=0.70, 100%=0.85
+      expect(sampleAt(0, false, 1).alpha).toBeCloseTo(PHASE_FLASH_STEADY_ALPHA, 8);
+      expect(sampleAt(0, true, 0).alpha).toBeCloseTo(PHASE_FLASH_STEADY_ALPHA, 8);
+      expect(sampleAt(0, true, 0.01).alpha).toBeCloseTo(0.553, 8);
+      expect(sampleAt(0, true, 0.5).alpha).toBeCloseTo(0.7, 8);
+      expect(sampleAt(0, true, 1).alpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 8);
+
+      // 2. All 101 flashIntensity steps (0%..100%) across t = 0, 100, 210, 350, 415, 420ms
+      for (const elapsedMs of sampleTimesMs) {
+        const expectedRatio = Math.max(0, (PHASE_FLASH_DURATION_MS - elapsedMs) / PHASE_FLASH_DURATION_MS);
+        const off = sampleAt(elapsedMs, false, 1);
+        const zero = sampleAt(elapsedMs, true, 0);
+
+        expect(off.alpha).toBeCloseTo(PHASE_FLASH_STEADY_ALPHA * expectedRatio, 8);
+        expect(zero.alpha).toBeCloseTo(off.alpha, 8);
+        expect(off.steady).toBe(elapsedMs < PHASE_FLASH_DURATION_MS);
+        expect(zero.steady).toBe(elapsedMs < PHASE_FLASH_DURATION_MS);
+
+        let prevAlpha = zero.alpha;
+        for (let pct = 1; pct <= 100; pct += 1) {
+          const fi = pct / 100;
+          const cur = sampleAt(elapsedMs, true, fi);
+          const expected =
+            PHASE_FLASH_STEADY_ALPHA * expectedRatio +
+            (PHASE_FLASH_MAX_ALPHA - PHASE_FLASH_STEADY_ALPHA) * expectedRatio * fi;
+          expect(cur.alpha, `t=${elapsedMs}ms pct=${pct}%`).toBeCloseTo(expected, 8);
+          expect(cur.steady).toBe(false);
+
+          if (elapsedMs < PHASE_FLASH_DURATION_MS) {
+            expect(cur.alpha, `t=${elapsedMs}ms pct=${pct}% monotonic > prev`).toBeGreaterThan(prevAlpha);
+            expect(cur.alpha - prevAlpha, `t=${elapsedMs}ms pct=${pct}% no cliff`).toBeLessThanOrEqual(0.004);
+          } else {
+            expect(cur.alpha).toBe(0);
+          }
+          prevAlpha = cur.alpha;
+        }
+      }
+
+      // 3. Smooth monotonic time decay to 0 at 420ms for 0%, 1%, 50%, 100% (no 0.55 -> 0 hard snap)
+      for (const [label, flashEnabled, fi] of [
+        ['0% off', false, 1],
+        ['0% zero', true, 0],
+        ['1%', true, 0.01],
+        ['50%', true, 0.5],
+        ['100%', true, 1],
+      ] as const) {
+        let prevTimeAlpha = Number.POSITIVE_INFINITY;
+        for (const elapsedMs of sampleTimesMs) {
+          const s = sampleAt(elapsedMs, flashEnabled, fi);
+          expect(s.alpha, `${label} t=${elapsedMs}ms strictly decays`).toBeLessThan(prevTimeAlpha);
+          prevTimeAlpha = s.alpha;
+        }
+        expect(prevTimeAlpha, `${label} reaches 0 at 420ms`).toBe(0);
+      }
+
+      // 4. Mid-flight syncAccessibility() matches update() bit-for-bit across tiers
+      for (const targetA11y of [
+        { flashEnabled: false, flashIntensity: 1 },
+        { flashEnabled: true, flashIntensity: 0 },
+        { flashEnabled: true, flashIntensity: 0.01 },
+        { flashEnabled: true, flashIntensity: 0.5 },
+        { flashEnabled: true, flashIntensity: 1 },
+      ] as const) {
+        const ctrl = new BossPresentationController();
+        ctrl.update(
+          makeInput({ tideTick: 200, activeBoss: makeIronspineBoss({ hp: 700, formIndex: 1 }) }),
+          BOSS_FIXED_DT_MS,
+          { flashEnabled: true, flashIntensity: 1 },
+        );
+        ctrl.update(
+          makeInput({ tideTick: 201, activeBoss: makeIronspineBoss({ hp: 500, shield: 0, formIndex: 2 }) }),
+          BOSS_FIXED_DT_MS,
+          { flashEnabled: true, flashIntensity: 1 },
+        );
+        ctrl.update(
+          makeInput({ tideTick: 214, activeBoss: makeIronspineBoss({ hp: 480, shield: 0, formIndex: 2 }) }),
+          PHASE_FLASH_DURATION_MS / 2,
+          { flashEnabled: true, flashIntensity: 1 },
+        );
+        const synced = ctrl.syncAccessibility(targetA11y);
+        const direct = sampleAt(PHASE_FLASH_DURATION_MS / 2, targetA11y.flashEnabled, targetA11y.flashIntensity);
+        expect(synced.bar.phaseFlashAlpha).toBeCloseTo(direct.alpha, 8);
+        expect(synced.bar.phaseFlashIsSteady).toBe(direct.steady);
+        expect(synced.bar.phaseBarFlashT).toBeCloseTo(direct.barFlashT, 8);
+      }
     });
 
     it('[R45-P1-3] scopes onPhaseChange() by bossId across first-frame bind, multi-Boss kill-drain takeover, and negative controls', () => {
@@ -1568,8 +1909,9 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       expect(bindDirectB.bar.phaseCalloutText).toBe('形态三 · 灼核碾线');
       expect(bindDirectB.bar.shatteredNotchRatio).toBe(0.3);
 
-      // After Boss B bound, Boss C's old staged shift was cleared and cannot leak onto a later bind
-      const bindLateC = ctrlDirect.update(
+      // [R90-D1] After Boss B binds and consumes ONLY its own slot, Boss C's staged shift survives
+      // for immediate takeover (and is cleared only on idle / kill-drain completion / reset()).
+      const bindTakeoverC = ctrlDirect.update(
         makeInput({
           tide: 15,
           tideTick: 302,
@@ -1585,11 +1927,35 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
         BOSS_FIXED_DT_MS,
         fullA11y,
       );
-      expect(bindLateC.bar.justShiftedPhase).toBe(false);
-      expect(bindLateC.bar.formIndex).toBe(1);
-      expect(bindLateC.bar.phaseFlashAlpha).toBe(0);
-      expect(bindLateC.bar.phaseCalloutAlpha).toBe(0);
-      expect(bindLateC.bar.shatteredNotchRatio).toBeNull();
+      expect(bindTakeoverC.bar.justShiftedPhase).toBe(true);
+      expect(bindTakeoverC.bar.formIndex).toBe(2);
+      expect(bindTakeoverC.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+      expect(bindTakeoverC.bar.shatteredNotchRatio).toBe(0.66);
+
+      // Staging an unconsumed Boss (401) and calling reset() clears all pending slots with zero stale leak
+      ctrlDirect.onPhaseChange(1, 2, fullA11y, 'tidebringer-ashencrown', 401);
+      ctrlDirect.reset();
+      const bindAfterReset = ctrlDirect.update(
+        makeInput({
+          tide: 15,
+          tideTick: 303,
+          activeBoss: makeIronspineBoss({
+            id: 401,
+            name: '终烬执潮者',
+            tidebringerId: 'tidebringer-ashencrown',
+            hp: 1500,
+            maxHp: 1600,
+            formIndex: 1,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bindAfterReset.bar.justShiftedPhase).toBe(false);
+      expect(bindAfterReset.bar.formIndex).toBe(1);
+      expect(bindAfterReset.bar.phaseFlashAlpha).toBe(0);
+      expect(bindAfterReset.bar.phaseCalloutAlpha).toBe(0);
+      expect(bindAfterReset.bar.shatteredNotchRatio).toBeNull();
     });
 
     it('[R47-C2-1] E2: keeps bar formIndex, formLabel, profile, lawTelegraph, and syncAccessibility consistent under lagging snapshots', () => {
@@ -1762,12 +2128,26 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
         expect(bound.bar.formIndex).toBe(2);
         expect(bound.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
 
-        // Pool array & all 4 slot references are reused in-place and cleared to null with zero leak
+        // [R90-D1] Pool array & all 4 slot references are reused in-place; ONLY the matched slot clears all fields
+        // while the remaining concurrent incoming Boss slots survive for subsequent takeover.
         expect(internals.pendingIncomingShifts).toBe(poolArrayRef);
         for (let i = 0; i < 4; i += 1) {
           expect(internals.pendingIncomingShifts[i]).toBe(slotRefs[i]);
-          expect(internals.pendingIncomingShifts[i]?.bossId).toBeNull();
+          if (i === slotIndex) {
+            expect(internals.pendingIncomingShifts[i]?.bossId).toBeNull();
+            expect(internals.pendingIncomingShifts[i]?.fromForm).toBe(1);
+            expect(internals.pendingIncomingShifts[i]?.toForm).toBe(1);
+            expect(internals.pendingIncomingShifts[i]?.tidebringerId).toBeUndefined();
+          } else {
+            expect(internals.pendingIncomingShifts[i]?.bossId).toBe(baseId + i);
+          }
         }
+        ctrl.reset();
+        ctrl.update(
+          makeInput({ tide: 10, tideTick: 100, activeBoss: makeIronspineBoss({ id: 1, formIndex: 1 }) }),
+          BOSS_FIXED_DT_MS,
+          fullA11y,
+        );
       }
 
       // Extreme 5-Boss concurrent staging: slots 0..3 filled by 201..204, 5th Boss (205) wraps cursor to overwrite slot 0
@@ -1921,6 +2301,154 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       );
       expect(lateBind.bar.justShiftedPhase).toBe(false);
       expect(lateBind.bar.phaseFlashAlpha).toBe(0);
+    });
+
+    it('[R90-D1 · E5] preserves concurrent Boss B & C staged incoming shifts while Boss A stays alive and consumes ONLY the bound slot on takeover', () => {
+      const fullA11y = { flashEnabled: true, flashIntensity: 1 } as const;
+      const ctrl = new BossPresentationController();
+      const bossA = makeIronspineBoss({ id: 101, hp: 700, maxHp: 780, formIndex: 1 });
+      const bossB = makeIronspineBoss({
+        id: 102,
+        name: '灰幕铸潮者',
+        tidebringerId: 'tidebringer-veilcaster',
+        hp: 700,
+        maxHp: 1140,
+        formIndex: 2,
+      });
+      const bossC = makeIronspineBoss({
+        id: 103,
+        name: '蚀壁冲潮者',
+        tidebringerId: 'tidebringer-breachfang',
+        hp: 800,
+        maxHp: 1500,
+        formIndex: 3,
+      });
+
+      // Frame 1: bind Boss A
+      ctrl.update(makeInput({ tide: 15, tideTick: 300, activeBoss: bossA }), BOSS_FIXED_DT_MS, fullA11y);
+
+      // Concurrent Boss B & Boss C both stage incoming phase shifts while Boss A is alive
+      ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', bossB.id);
+      ctrl.onPhaseChange(2, 3, fullA11y, 'tidebringer-breachfang', bossC.id);
+
+      // Frames 2..4: Boss A stays alive (isNewBoss === false) — MUST NOT wipe Boss B or Boss C staged slots
+      for (let t = 301; t <= 303; t += 1) {
+        const aliveA = ctrl.update(
+          makeInput({
+            tide: 15,
+            tideTick: t,
+            activeBoss: makeIronspineBoss({ id: 101, hp: 650 - (t - 301) * 40, maxHp: 780, formIndex: 1 }),
+          }),
+          BOSS_FIXED_DT_MS,
+          fullA11y,
+        );
+        expect(aliveA.bar.formIndex).toBe(1);
+        expect(aliveA.bar.justShiftedPhase).toBe(false);
+        expect(aliveA.bar.phaseFlashAlpha).toBe(0);
+      }
+
+      // Frame 5: Boss A exits and Boss B takes over (isNewBoss === true) -> Boss B fires its staged Form 2 reaction
+      const bindB = ctrl.update(
+        makeInput({ tide: 15, tideTick: 304, activeBoss: bossB }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bindB.bar.justShiftedPhase).toBe(true);
+      expect(bindB.bar.formIndex).toBe(2);
+      expect(bindB.bar.phaseCalloutText).toBe('形态二 · 交叉火力');
+      expect(bindB.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+
+      // Frame 6: Boss B stays alive one more tick -> MUST NOT wipe Boss C's staged slot
+      ctrl.update(makeInput({ tide: 15, tideTick: 305, activeBoss: bossB }), BOSS_FIXED_DT_MS, fullA11y);
+
+      // Frame 7: Boss B exits and Boss C takes over -> Boss C STILL fires its staged Form 3 reaction
+      const bindC = ctrl.update(
+        makeInput({ tide: 15, tideTick: 306, activeBoss: bossC }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bindC.bar.justShiftedPhase).toBe(true);
+      expect(bindC.bar.formIndex).toBe(3);
+      expect(bindC.bar.phaseCalloutText).toBe('形态三 · 终段碾壁');
+      expect(bindC.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+
+      // Oldest-first eviction after per-slot consumption:
+      // Stage [202, 203, 204, 205] -> consume 202 (slot 0) -> stage 206 (fills slot 0) -> stage 207 (pool full):
+      // MUST evict oldest (203), NEVER the freshly staged 206!
+      const ctrlEvict = new BossPresentationController();
+      ctrlEvict.update(
+        makeInput({ tide: 15, tideTick: 400, activeBoss: makeIronspineBoss({ id: 201, formIndex: 1 }) }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      ctrlEvict.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', 202);
+      ctrlEvict.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', 203);
+      ctrlEvict.onPhaseChange(1, 2, fullA11y, 'tidebringer-breachfang', 204);
+      ctrlEvict.onPhaseChange(1, 2, fullA11y, 'tidebringer-ashencrown', 205);
+
+      // Consume slot 0 (Boss 202)
+      const bind202 = ctrlEvict.update(
+        makeInput({ tide: 15, tideTick: 401, activeBoss: makeIronspineBoss({ id: 202, formIndex: 2 }) }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bind202.bar.justShiftedPhase).toBe(true);
+
+      // Stage Boss 206 (refills freed slot 0), then stage Boss 207 (triggers overflow eviction)
+      ctrlEvict.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', 206);
+      ctrlEvict.onPhaseChange(2, 3, fullA11y, 'tidebringer-breachfang', 207);
+
+      // Both 206 (freshly staged) and 207 (overflow) MUST survive while oldest 203 was evicted
+      const bind206 = ctrlEvict.update(
+        makeInput({
+          tide: 15,
+          tideTick: 402,
+          activeBoss: makeIronspineBoss({
+            id: 206,
+            name: '灰幕铸潮者',
+            tidebringerId: 'tidebringer-veilcaster',
+            formIndex: 2,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bind206.bar.justShiftedPhase).toBe(true);
+      expect(bind206.bar.phaseCalloutText).toBe('形态二 · 交叉火力');
+
+      const bind207 = ctrlEvict.update(
+        makeInput({
+          tide: 15,
+          tideTick: 403,
+          activeBoss: makeIronspineBoss({
+            id: 207,
+            name: '蚀壁冲潮者',
+            tidebringerId: 'tidebringer-breachfang',
+            formIndex: 3,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bind207.bar.justShiftedPhase).toBe(true);
+      expect(bind207.bar.phaseCalloutText).toBe('形态三 · 终段碾壁');
+
+      // Evicted oldest Boss 203 does not fire a stale shift
+      const bind203 = ctrlEvict.update(
+        makeInput({
+          tide: 15,
+          tideTick: 404,
+          activeBoss: makeIronspineBoss({
+            id: 203,
+            name: '灰幕铸潮者',
+            tidebringerId: 'tidebringer-veilcaster',
+            formIndex: 2,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bind203.bar.justShiftedPhase).toBe(false);
     });
   });
 

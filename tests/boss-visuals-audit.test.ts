@@ -11794,12 +11794,13 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
               `t=${elapsedMs}ms fi=${fi} webgl=${useWebGl} panel outer border drawn`,
             ).toBeDefined();
 
-            // Screen edge border
+            // Screen edge border (continuous 0xd97706 -> 0xfbbf24 amber-gold across 0%..100% [R49-C3-2])
             const screenBorder = s.hudGfx.ops.find(
               (o) =>
                 ((o.op === 'rect' && (o.w ?? 0) > 500) ||
-                  (o.op === 'strokeRect' && (o.x === 2 || o.x === 3))) &&
-                (o.color === 0xd97706 || o.color === 0xfbbf24),
+                  (o.op === 'strokeRect' && (o.x ?? -1) >= 2 && (o.x ?? 99) <= 3)) &&
+                (o.color ?? 0) >= 0xd97706 &&
+                (o.color ?? 0) <= 0xfbbf24,
             );
             expect(
               screenBorder,
@@ -11834,6 +11835,177 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
             }
           }
         }
+      }
+    });
+
+    it('2b. [R49-C3-2 · P1] keeps drawBossHudAndWarning phase-flash screen border, panel border, and gold overlay cliff-free (|ΔL(0%->1%)| <= 0.02) and strictly monotonic across 0%..100% at t=0ms & t=415ms', () => {
+      const tiers = [0, 0.01, 0.05, 0.25, 0.5, 0.75, 1] as const;
+      const bgs = [0x0b0e14, BOSS_ASPHALT_HEX] as const;
+
+      for (const elapsedMs of [0, 210, 415] as const) {
+        const samples: Array<{
+          fi: number;
+          screenColor: number;
+          screenAlpha: number;
+          panelColor: number;
+          panelAlpha: number;
+          overlayAlpha: number;
+        }> = [];
+
+        for (const fi of tiers) {
+          const a11y: AccessibilitySettings = {
+            ...DEFAULT_ACCESSIBILITY,
+            flashEnabled: fi > 0,
+            flashIntensity: fi,
+          };
+          const s = attachSceneMocks(new AshtideScene(), true);
+          s.sim.phase = 'combat';
+          s.accessibility = a11y;
+          const boss = makeIronspineAsher({ id: 5525, formIndex: 1, hp: 700, y: 240 });
+          s.sim.ashers = [boss];
+          s.bossPresentation.update({ tide: 5, tideTick: 200, pendingSpawns: [], activeBoss: boss }, 16, a11y);
+          boss.hp = 450;
+          boss.formIndex = 2;
+          s.bossPresentation.update({ tide: 5, tideTick: 201, pendingSpawns: [], activeBoss: boss }, 16, a11y);
+          if (elapsedMs > 0) {
+            s.bossPresentation.update({ tide: 5, tideTick: 226, pendingSpawns: [], activeBoss: boss }, elapsedMs, a11y);
+          }
+
+          const bar = s.bossPresentation.getState().bar;
+          const panelX = 52;
+          const panelY = bar.panelY;
+          const panelW = 540 - 104;
+          s.hudGfx.clear();
+          s.drawBossHudAndWarning(s.hudGfx);
+
+          const screenBorder = s.hudGfx.ops.find(
+            (o) =>
+              o.op === 'rect' &&
+              (o.w ?? 0) > 500 &&
+              (o.color ?? 0) >= 0xd97706 &&
+              (o.color ?? 0) <= 0xfbbf24,
+          );
+          const panelOuterBorder = s.hudGfx.ops.find(
+            (o) =>
+              o.op === 'rect' &&
+              o.x === panelX - 2 &&
+              o.y === panelY - 2 &&
+              o.w === panelW + 4 &&
+              o.h === 3,
+          );
+          const panelOverlay = s.hudGfx.ops.find(
+            (o) =>
+              o.op === 'rect' &&
+              o.color === 0xfbbf24 &&
+              o.x === panelX &&
+              o.y === panelY &&
+              o.w === panelW &&
+              o.h === bar.panelHeight,
+          );
+
+          expect(screenBorder, `t=${elapsedMs}ms fi=${fi} screen border`).toBeDefined();
+          expect(panelOuterBorder, `t=${elapsedMs}ms fi=${fi} panel outer border`).toBeDefined();
+          if (fi === 0) {
+            expect(panelOverlay, `t=${elapsedMs}ms fi=0 has no gold flash overlay`).toBeUndefined();
+          } else {
+            expect(panelOverlay, `t=${elapsedMs}ms fi=${fi} gold flash overlay`).toBeDefined();
+          }
+
+          for (const bg of bgs) {
+            expect(
+              blendedContrastRatio(screenBorder!.color, screenBorder!.alpha, bg),
+              `t=${elapsedMs}ms fi=${fi} bg=0x${bg.toString(16)} screen border CR >= 3.0:1`,
+            ).toBeGreaterThanOrEqual(3.0);
+          }
+          expect(
+            blendedContrastRatio(panelOuterBorder!.color, panelOuterBorder!.alpha, BOSS_BAR_TROUGH_HEX),
+            `t=${elapsedMs}ms fi=${fi} panel border CR >= 3.0:1`,
+          ).toBeGreaterThanOrEqual(3.0);
+
+          samples.push({
+            fi,
+            screenColor: screenBorder!.color,
+            screenAlpha: screenBorder!.alpha,
+            panelColor: panelOuterBorder!.color,
+            panelAlpha: panelOuterBorder!.alpha,
+            overlayAlpha: panelOverlay?.alpha ?? 0,
+          });
+        }
+
+        // Verify 0% -> 1% cliff-free (|ΔL| <= 0.02 on all surfaces) & zero 65x panel overlay jump
+        const s0 = samples[0]!;
+        const s1 = samples[1]!;
+        for (const bg of bgs) {
+          const dScreen = Math.abs(
+            relativeLuminance(blendOverBg(s1.screenColor, s1.screenAlpha, bg)) -
+              relativeLuminance(blendOverBg(s0.screenColor, s0.screenAlpha, bg)),
+          );
+          const dPanel = Math.abs(
+            relativeLuminance(blendOverBg(s1.panelColor, s1.panelAlpha, bg)) -
+              relativeLuminance(blendOverBg(s0.panelColor, s0.panelAlpha, bg)),
+          );
+          const dOverlay = Math.abs(
+            relativeLuminance(blendOverBg(0xfbbf24, s1.overlayAlpha, bg)) - relativeLuminance(bg),
+          );
+          expect(dScreen, `t=${elapsedMs}ms bg=0x${bg.toString(16)} screen 0%->1% ΔL <= 0.02`).toBeLessThanOrEqual(0.02);
+          expect(dPanel, `t=${elapsedMs}ms bg=0x${bg.toString(16)} panel 0%->1% ΔL <= 0.02`).toBeLessThanOrEqual(0.02);
+          expect(dOverlay, `t=${elapsedMs}ms bg=0x${bg.toString(16)} overlay 0%->1% ΔL <= 0.02`).toBeLessThanOrEqual(0.02);
+        }
+        expect(s1.overlayAlpha, `t=${elapsedMs}ms fi=1% overlay alpha stays subtle`).toBeLessThanOrEqual(0.005);
+
+        // Verify strict monotonicity across 0% <= 1% <= 5% <= 25% <= 50% <= 75% <= 100%
+        for (let i = 1; i < samples.length; i += 1) {
+          const prev = samples[i - 1]!;
+          const curr = samples[i]!;
+          expect(curr.overlayAlpha, `t=${elapsedMs}ms overlay monotonic ${prev.fi}->${curr.fi}`).toBeGreaterThanOrEqual(
+            prev.overlayAlpha - 1e-6,
+          );
+          for (const bg of bgs) {
+            const prevScreenL = relativeLuminance(blendOverBg(prev.screenColor, prev.screenAlpha, bg));
+            const currScreenL = relativeLuminance(blendOverBg(curr.screenColor, curr.screenAlpha, bg));
+            expect(currScreenL, `t=${elapsedMs}ms screen L monotonic ${prev.fi}->${curr.fi}`).toBeGreaterThanOrEqual(
+              prevScreenL - 1e-6,
+            );
+            const prevPanelL = relativeLuminance(blendOverBg(prev.panelColor, prev.panelAlpha, bg));
+            const currPanelL = relativeLuminance(blendOverBg(curr.panelColor, curr.panelAlpha, bg));
+            expect(currPanelL, `t=${elapsedMs}ms panel L monotonic ${prev.fi}->${curr.fi}`).toBeGreaterThanOrEqual(
+              prevPanelL - 1e-6,
+            );
+          }
+        }
+      }
+
+      // Degenerate flashIntensity > 1 / Infinity must clamp safely to 100% bounds (inset=3, stroke=5, overlay<=0.204)
+      for (const degenerateFi of [2, Number.POSITIVE_INFINITY] as const) {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        s.sim.phase = 'combat';
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: degenerateFi };
+        const bar = s.bossPresentation.getState().bar;
+        bar.visible = true;
+        bar.alpha = 1;
+        bar.phaseFlashAlpha = 0.85;
+        bar.phaseFlashIsSteady = false;
+        const panelX = 52;
+        const panelY = bar.panelY;
+        const panelW = 540 - 104;
+        s.hudGfx.clear();
+        s.drawBossHudAndWarning(s.hudGfx);
+        const topEdge = s.hudGfx.ops.find(
+          (o) => o.op === 'rect' && o.x === 3 && o.y === 69 && o.w === 534 && o.h === 5 && o.color === 0xfbbf24,
+        );
+        const overlay = s.hudGfx.ops.find(
+          (o) =>
+            o.op === 'rect' &&
+            o.color === 0xfbbf24 &&
+            o.x === panelX &&
+            o.y === panelY &&
+            o.w === panelW &&
+            o.h === bar.panelHeight,
+        );
+        expect(topEdge, `fi=${degenerateFi} clamps screen frame to x=3,w=534,h=5`).toBeDefined();
+        expect(topEdge!.alpha).toBeCloseTo(0.9, 5);
+        expect(overlay, `fi=${degenerateFi} clamps overlay`).toBeDefined();
+        expect(overlay!.alpha).toBeCloseTo(0.85 * 0.24, 5);
       }
     });
 
@@ -20689,7 +20861,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(subT15, 'T15 P2 phase banner matches cease-fire vent hint').toBe(subT5);
     });
 
-    it('7. [heat_flare counterplayBreak] distinguishes counterplayBreak=true (cool-cyan vent rings, 8 upward sparks, 停火泄压 -12/-8 callout, playHeatVent(true), suppresses punitive scorch blastBand & SFX) vs counterplayBreak=false (unchanged hit feedback)', () => {
+    it('7. [heat_flare counterplayBreak] distinguishes counterplayBreak=true (cool-cyan vent rings, 8 upward sparks, 停火泄压 -12/-8 callout, playBossHeatFlareDeflect(), suppresses punitive scorch blastBand & SFX) vs counterplayBreak=false (unchanged hit feedback)', () => {
       const s = attachSceneMocks(new AshtideScene(), true);
       const internals = s as unknown as {
         sweepCalloutLabel: AuditMockText;
@@ -20698,6 +20870,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         particles: Array<{ active: boolean; x: number; y: number; vy: number; kind: string; color: number }>;
         blastBands: Array<{ active: boolean }>;
         soundEngine: {
+          playBossHeatFlareDeflect: () => boolean;
           playHeatVent: (isKillVent?: boolean) => boolean;
           playBossAbility: (abilityKind: string, phase: string, value?: number) => boolean;
           consumeSimEvents: (events: readonly SimEvent[]) => void;
@@ -20743,7 +20916,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         for (const p of internals.particles) p.active = false;
         for (const b of internals.blastBands) b.active = false;
 
-        const ventSpy = vi.spyOn(internals.soundEngine, 'playHeatVent');
+        const deflectSpy = vi.spyOn(internals.soundEngine, 'playBossHeatFlareDeflect');
         const consumeAudioSpy = vi.spyOn(internals.soundEngine, 'consumeSimEvents');
 
         s.consumeSimEvents([
@@ -20761,8 +20934,9 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           } as SimEvent,
         ]);
 
-        // Positive crisp vent audio + suppressed punitive scorch audio (filtered out of soundEngine.consumeSimEvents)
-        expect(ventSpy, `${tc.label}: plays bright positive playHeatVent(true)`).toHaveBeenCalledWith(true);
+        // Dedicated Boss deflect audio + suppressed punitive scorch audio (filtered out of soundEngine.consumeSimEvents)
+        expect(deflectSpy, `${tc.label}: plays dedicated playBossHeatFlareDeflect()`).toHaveBeenCalledTimes(1);
+        expect(deflectSpy).toHaveBeenCalledWith();
         const passedToAudio = consumeAudioSpy.mock.calls.flatMap((call) => call[0] ?? []);
         expect(
           passedToAudio.some(
@@ -20770,7 +20944,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           ),
           `${tc.label}: suppresses punitive heat_flare scorch event from soundEngine.consumeSimEvents`,
         ).toBe(false);
-        ventSpy.mockRestore();
+        deflectSpy.mockRestore();
         consumeAudioSpy.mockRestore();
 
         // Positive callout text matches SSOT computeHeatFlareVentCoolAmount
@@ -20823,6 +20997,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       for (const p of internals.particles) p.active = false;
       for (const b of internals.blastBands) b.active = false;
 
+      const deflectSpyFail = vi.spyOn(internals.soundEngine, 'playBossHeatFlareDeflect');
       const ventSpyFail = vi.spyOn(internals.soundEngine, 'playHeatVent');
       const consumeAudioSpyFail = vi.spyOn(internals.soundEngine, 'consumeSimEvents');
       s.consumeSimEvents([
@@ -20839,6 +21014,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           counterplayBreak: false,
         } as SimEvent,
       ]);
+      expect(deflectSpyFail, 'counterplayBreak=false overheated: 0 playBossHeatFlareDeflect').toHaveBeenCalledTimes(0);
       expect(ventSpyFail, 'counterplayBreak=false overheated: 0 playHeatVent').toHaveBeenCalledTimes(0);
       const passedToAudioFail = consumeAudioSpyFail.mock.calls.flatMap((call) => call[0] ?? []);
       expect(
@@ -23925,7 +24101,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         bossBarActive?: boolean,
       ) => void;
       soundEngine: {
-        playHeatVent: (isKillVent?: boolean) => boolean;
+        playBossHeatFlareDeflect: () => boolean;
       };
     }
 
@@ -24078,7 +24254,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         for (const p of s.particles) p.active = false;
         for (const b of internals.blastBands) b.active = false;
 
-        const ventSpy = vi.spyOn(internals.soundEngine, 'playHeatVent');
+        const deflectSpy = vi.spyOn(internals.soundEngine, 'playBossHeatFlareDeflect');
         s.consumeSimEvents([
           {
             type: 'boss_ability',
@@ -24102,8 +24278,9 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           `${tc.label}: arms 340ms anti-strobe cooldown`,
         ).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
         expect(internals.sceneBrightOpenedThisFrame, `${tc.label}: flags R76-D2 forward lockstep`).toBe(true);
-        expect(ventSpy, `${tc.label}: preserves playHeatVent(true)`).toHaveBeenCalledWith(true);
-        ventSpy.mockRestore();
+        expect(deflectSpy, `${tc.label}: calls playBossHeatFlareDeflect()`).toHaveBeenCalledTimes(1);
+        expect(deflectSpy).toHaveBeenCalledWith();
+        deflectSpy.mockRestore();
 
         expect(internals.sweepCalloutLabel.visible, `${tc.label}: preserves callout visibility`).toBe(true);
         expect(internals.sweepCalloutLabel.text, `${tc.label}: preserves exact #79A callout text`).toBe(tc.expectedCallout);
@@ -25767,7 +25944,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         coolantBackwashSweepBright: boolean;
         coolantBackwashSweepBrightCooldownMs: number;
         soundEngine: {
-          playHeatVent: (isKillVent?: boolean) => boolean;
+          playBossHeatFlareDeflect: () => boolean;
           playCoolantBackwashSnap: (snaredCount?: number) => boolean;
         };
       };
@@ -25814,7 +25991,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         }) as SimEvent;
 
       const snapSpy = vi.spyOn(internals.soundEngine, 'playCoolantBackwashSnap');
-      const ventSpy = vi.spyOn(internals.soundEngine, 'playHeatVent');
+      const deflectSpy = vi.spyOn(internals.soundEngine, 'playBossHeatFlareDeflect');
 
       try {
         // 3A. Exact filtering: counts ONLY living engageable non-Boss ashers with snareTicksLeft >= 77 (78-1)
@@ -25855,13 +26032,13 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         ];
 
         s.consumeSimEvents([makeVentEv(3201, true)]);
-        expect(ventSpy, '3A: preserves playHeatVent(true)').toHaveBeenCalledWith(true);
+        expect(deflectSpy, '3A: calls playBossHeatFlareDeflect()').toHaveBeenCalledWith();
         expect(snapSpy, '3A: calls playCoolantBackwashSnap once').toHaveBeenCalledTimes(1);
         expect(snapSpy, '3A: passes exact snaredCount=3').toHaveBeenCalledWith(3);
 
         // 3B. Live stepSim -> consumeSimEvents integration (snare decrements 78 -> 77 inside stepAshersAndBreaches!)
         snapSpy.mockClear();
-        ventSpy.mockClear();
+        deflectSpy.mockClear();
         const liveState = createSimState(8440);
         liveState.phase = 'combat';
         liveState.tide = 5;
@@ -25897,20 +26074,20 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(liveOccluded.snareTicksLeft).toBeUndefined();
         s.sim = liveState;
         s.consumeSimEvents(liveEvs);
-        expect(ventSpy, '3B: live stepSim calls playHeatVent(true)').toHaveBeenCalledWith(true);
+        expect(deflectSpy, '3B: live stepSim calls playBossHeatFlareDeflect()').toHaveBeenCalledWith();
         expect(snapSpy, '3B: live stepSim calls playCoolantBackwashSnap(2)').toHaveBeenCalledTimes(1);
         expect(snapSpy).toHaveBeenCalledWith(2);
 
         // 3C. Negative controls: snaredCount === 0 skips playCoolantBackwashSnap; counterplayBreak !== true skips
         snapSpy.mockClear();
-        ventSpy.mockClear();
+        deflectSpy.mockClear();
         s.sim.ashers = [boss, makeMob(8460, { snareTicksLeft: 0 })];
         s.consumeSimEvents([makeVentEv(3202, true)]);
-        expect(ventSpy, '3C-0: playHeatVent(true) still fires with 0 snared').toHaveBeenCalledWith(true);
+        expect(deflectSpy, '3C-0: playBossHeatFlareDeflect() still fires with 0 snared').toHaveBeenCalledWith();
         expect(snapSpy, '3C-0: snaredCount=0 skips playCoolantBackwashSnap').toHaveBeenCalledTimes(0);
 
         snapSpy.mockClear();
-        ventSpy.mockClear();
+        deflectSpy.mockClear();
         s.sim.ashers = [
           boss,
           makeMob(8461, { snareTicksLeft: HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS }),
@@ -25922,7 +26099,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
 
         // 3D. Still fires even when #82B visual sweep is throttled by R76-D2 cooldown
         snapSpy.mockClear();
-        ventSpy.mockClear();
+        deflectSpy.mockClear();
         internals.coolantBackwashSweepBrightCooldownMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
         s.sim.ashers = [
           boss,
@@ -25931,12 +26108,12 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         ];
         s.consumeSimEvents([makeVentEv(3205, true)]);
         expect(internals.coolantBackwashSweepBright, '3D: visual sweep is throttled').toBe(false);
-        expect(ventSpy).toHaveBeenCalledWith(true);
+        expect(deflectSpy).toHaveBeenCalledWith();
         expect(snapSpy, '3D: audio snap still plays while visual sweep is throttled').toHaveBeenCalledTimes(1);
         expect(snapSpy).toHaveBeenCalledWith(2);
       } finally {
         snapSpy.mockRestore();
-        ventSpy.mockRestore();
+        deflectSpy.mockRestore();
       }
     });
 
@@ -26349,7 +26526,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           renderColorHint?: number;
         }>;
         soundEngine: {
-          playHeatVent: (isKillVent?: boolean) => boolean;
+          playBossHeatFlareDeflect: () => boolean;
           playCoolantBackwashSnap: (snaredCount?: number) => boolean;
         };
       };
@@ -26386,7 +26563,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
 
         const ringSpy = vi.spyOn(internals, 'spawnImpactRing');
         const sparkSpy = vi.spyOn(internals, 'spawnParticle');
-        const ventSpy = vi.spyOn(internals.soundEngine, 'playHeatVent');
+        const deflectSpy = vi.spyOn(internals.soundEngine, 'playBossHeatFlareDeflect');
         const snapSpy = vi.spyOn(internals.soundEngine, 'playCoolantBackwashSnap');
         s.consumeSimEvents([makeVentEv(opts.tick)]);
 
@@ -26394,11 +26571,11 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         const sparkCalls = sparkSpy.mock.calls.slice();
         const activeRings = internals.impactRings.filter((r) => r.active);
         const activeSparks = internals.particles.filter((p) => p.active && p.kind === 'spark');
-        const ventCalls = ventSpy.mock.calls.slice();
+        const deflectCalls = deflectSpy.mock.calls.slice();
         const snapCalls = snapSpy.mock.calls.slice();
         ringSpy.mockRestore();
         sparkSpy.mockRestore();
-        ventSpy.mockRestore();
+        deflectSpy.mockRestore();
         snapSpy.mockRestore();
 
         // Render baseline with rings & sparks inactive, then rings active, to measure exact backing & foreground tris emitted by rings
@@ -26455,7 +26632,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           sparkCalls,
           activeRings,
           activeSparks,
-          ventCalls,
+          deflectCalls,
           snapCalls,
           ringBackingTris,
           addedRingFxCount,
@@ -26510,7 +26687,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           0.02,
         );
       }
-      expect(throttled.ventCalls, '5A: playHeatVent(true) still fires').toEqual([[true]]);
+      expect(throttled.deflectCalls, '5A: playBossHeatFlareDeflect() still fires').toEqual([[]]);
       expect(throttled.snapCalls, '5A: playCoolantBackwashSnap(2) still fires').toEqual([[2]]);
 
       // 5B. isReducedMotionActive() (both prefersReducedMotion AND accessibility.reducedMotion) even with cooldown=0 & Flash-ON 100%:
@@ -26563,7 +26740,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           ).toBe(true);
           expect(tri.alpha, `5B ${rm.label}: rendered spark low throttled alpha`).toBeLessThanOrEqual(0.02);
         }
-        expect(res.ventCalls, `5B ${rm.label}: playHeatVent(true) still fires`).toEqual([[true]]);
+        expect(res.deflectCalls, `5B ${rm.label}: playBossHeatFlareDeflect() still fires`).toEqual([[]]);
         expect(res.snapCalls, `5B ${rm.label}: playCoolantBackwashSnap(2) still fires`).toEqual([[2]]);
       }
 
@@ -26641,6 +26818,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         impactRings: Array<{ active: boolean; color: number }>;
         particles: Array<{ active: boolean; kind: string }>;
         soundEngine: {
+          playBossHeatFlareDeflect: () => boolean;
           playHeatVent: (isKillVent?: boolean) => boolean;
           playCoolantBackwashSnap: (snaredCount?: number) => boolean;
           consumeSimEvents: (events: readonly SimEvent[]) => void;
@@ -26678,6 +26856,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         for (const p of internals.particles) p.active = false;
         for (const b of internals.blastBands) b.active = false;
 
+        const deflectSpy = vi.spyOn(internals.soundEngine, 'playBossHeatFlareDeflect');
         const ventSpy = vi.spyOn(internals.soundEngine, 'playHeatVent');
         const snapSpy = vi.spyOn(internals.soundEngine, 'playCoolantBackwashSnap');
         const consumeAudioSpy = vi.spyOn(internals.soundEngine, 'consumeSimEvents');
@@ -26701,6 +26880,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(internals.coolantBackwashSweepBright, `6A ${tc.label}: sweepBright stays false`).toBe(false);
         expect(internals.reticleCounterplayBreakKind, `6A ${tc.label}: does NOT arm reticle Kind 2`).toBe(0);
         expect(internals.reticleCounterplayBreakMs, `6A ${tc.label}: reticle break ms stays 0`).toBe(0);
+        expect(deflectSpy, `6A ${tc.label}: does NOT call playBossHeatFlareDeflect`).toHaveBeenCalledTimes(0);
         expect(ventSpy, `6A ${tc.label}: does NOT call playHeatVent`).toHaveBeenCalledTimes(0);
         expect(snapSpy, `6A ${tc.label}: does NOT call playCoolantBackwashSnap`).toHaveBeenCalledTimes(0);
         const forwarded = consumeAudioSpy.mock.calls.flatMap((c) => c[0] ?? []);
@@ -26722,6 +26902,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           `6A ${tc.label}: spawns punitive overheated crimson turret ring`,
         ).toBe(true);
 
+        deflectSpy.mockRestore();
         ventSpy.mockRestore();
         snapSpy.mockRestore();
         consumeAudioSpy.mockRestore();
@@ -26750,6 +26931,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         for (const p of internals.particles) p.active = false;
         for (const b of internals.blastBands) b.active = false;
 
+        const deflectSpy = vi.spyOn(internals.soundEngine, 'playBossHeatFlareDeflect');
         const ventSpy = vi.spyOn(internals.soundEngine, 'playHeatVent');
         const snapSpy = vi.spyOn(internals.soundEngine, 'playCoolantBackwashSnap');
         const consumeAudioSpy = vi.spyOn(internals.soundEngine, 'consumeSimEvents');
@@ -26788,7 +26970,9 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         );
         expect(internals.coolantBackwashSweepBright, `6B ${pos.label}: opens bright sweep`).toBe(true);
         expect(internals.reticleCounterplayBreakKind, `6B ${pos.label}: arms reticle Kind 2`).toBe(2);
-        expect(ventSpy, `6B ${pos.label}: calls playHeatVent(true)`).toHaveBeenCalledWith(true);
+        expect(deflectSpy, `6B ${pos.label}: calls playBossHeatFlareDeflect()`).toHaveBeenCalledTimes(1);
+        expect(deflectSpy).toHaveBeenCalledWith();
+        expect(ventSpy, `6B ${pos.label}: does not collide with playHeatVent`).toHaveBeenCalledTimes(0);
         expect(snapSpy, `6B ${pos.label}: calls playCoolantBackwashSnap(2)`).toHaveBeenCalledWith(2);
         const forwarded = consumeAudioSpy.mock.calls.flatMap((c) => c[0] ?? []);
         expect(
@@ -26802,6 +26986,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           `6B ${pos.label}: spawns 8 cyan sparks`,
         ).toHaveLength(8);
 
+        deflectSpy.mockRestore();
         ventSpy.mockRestore();
         snapSpy.mockRestore();
         consumeAudioSpy.mockRestore();

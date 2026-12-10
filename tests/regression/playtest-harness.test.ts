@@ -18595,6 +18595,7 @@ describe('Playtest Harness Regression Suite', () => {
       if (cryoEff?.kind === 'cryo_inversion_redline') {
         expect(liveConsts.cryoLowRedlineMinRatio).toBeCloseTo(cryoEff.lowRedlineMinRatio, 6);
         expect(liveConsts.cryoLowRedlineMaxRatio).toBeCloseTo(cryoEff.lowRedlineMaxRatio, 6);
+        expect(liveConsts.cryoColdFireRateMult).toBeCloseTo(cryoEff.coldFireRateMultiplier, 6);
         expect(liveConsts.cryoHotPenaltyStartRatio).toBeCloseTo(
           cryoEff.hotFireRatePenaltyStartRatio,
           6,
@@ -18644,6 +18645,29 @@ describe('Playtest Harness Regression Suite', () => {
         0.05,
       );
       expect(botFrBelowBand).toBeCloseTo(TURRET_BY_ID.ridgebreaker.stats.fireRate, 5);
+      // Commit Q10D: #26 coldFireRateMultiplier shares the 2.5x combined survival cap with #03/#53,
+      // while hot-zone penalty multiplies post-cap.
+      const botFrCapped = bot.computeEffectiveFireRate(
+        'ridgebreaker',
+        ['chassis-cryo-inversion-core', 'survival-redline-adrenaline', 'survival-emergency-bulkhead'],
+        1,
+        114,
+        0.2,
+        true,
+      );
+      expect(botFrCapped).toBeCloseTo(TURRET_BY_ID.ridgebreaker.stats.fireRate * 2.5, 5);
+      const botFrHotPostCap = bot.computeEffectiveFireRate(
+        'ridgebreaker',
+        ['chassis-cryo-inversion-core', 'survival-redline-adrenaline', 'survival-emergency-bulkhead'],
+        1,
+        114,
+        0.78,
+        true,
+      );
+      expect(botFrHotPostCap).toBeCloseTo(
+        TURRET_BY_ID.ridgebreaker.stats.fireRate * 2.5 * ssotMultAt78,
+        5,
+      );
 
       const runCryoTrial = (
         turretId: TurretId,
@@ -21474,7 +21498,7 @@ describe('Playtest Harness Regression Suite', () => {
       ).toBe(0);
     });
 
-    it('[R51-1 / R52-2b / Q10B] models #32 chassis-choke-bore-sabot (0.86x FR, 1.24x heat, extended mawbore range & tight spread) with 0 overheats under 1-tick lag', () => {
+    it('[R51-1 / R52-2b / Q10D] models #32 chassis-choke-bore-sabot (0.86x FR, 1.28x heat, extended mawbore range & tight spread) with 0 overheats under 1-tick lag', () => {
       const bot = createBotPolicyRuntime(readLiveBotCardConstants());
       // mawbore mid-range enemy at dist=520, simY=340: cardless holds fire, #32 engages immediately!
       const midTarget = [makeAsher({ id: 5101, kind: 'ash-dragger', simX: TURRET_X, simY: 340 })];

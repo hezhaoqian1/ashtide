@@ -102,6 +102,7 @@ export interface BotCardConstants {
   readonly aegisMinMaxBarrier?: number;
   readonly cryoLowRedlineMinRatio?: number;
   readonly cryoLowRedlineMaxRatio?: number;
+  readonly cryoColdFireRateMult?: number;
   readonly cryoHotPenaltyStartRatio?: number;
   readonly cryoHotPenaltyPer10Pct?: number;
   readonly cryoHotFireRateFloor?: number;
@@ -555,7 +556,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     Number.isFinite(cardConstants.aegisMinMaxBarrier)
       ? Math.min(1000, Math.max(1, cardConstants.aegisMinMaxBarrier))
       : 36;
-  // [R49-1 / Commit Q10B] Batch 3A #26 chassis-cryo-inversion-core SSOT defaults (10%-35% redline, >45% -6%/10% FR, 0.55 floor, 0.90x cool)
+  // [R49-1 / Commit Q10D] Batch 3A #26 chassis-cryo-inversion-core SSOT defaults (10%-35% redline +1.10x cold FR, >45% -6%/10% FR, 0.55 floor, 0.90x cool)
   const CRYO_LOW_REDLINE_MIN_RATIO =
     typeof cardConstants?.cryoLowRedlineMinRatio === 'number' &&
     Number.isFinite(cardConstants.cryoLowRedlineMinRatio)
@@ -566,6 +567,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     Number.isFinite(cardConstants.cryoLowRedlineMaxRatio)
       ? Math.min(0.95, Math.max(CRYO_LOW_REDLINE_MIN_RATIO + 0.05, cardConstants.cryoLowRedlineMaxRatio))
       : 0.35;
+  const CRYO_COLD_FIRE_RATE_MULT =
+    typeof cardConstants?.cryoColdFireRateMult === 'number' &&
+    Number.isFinite(cardConstants.cryoColdFireRateMult)
+      ? Math.min(10, Math.max(0.1, cardConstants.cryoColdFireRateMult))
+      : 1.1;
   const CRYO_HOT_PENALTY_START_RATIO =
     typeof cardConstants?.cryoHotPenaltyStartRatio === 'number' &&
     Number.isFinite(cardConstants.cryoHotPenaltyStartRatio)
@@ -613,7 +619,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     typeof cardConstants?.chokeBoreHeatPerShotMult === 'number' &&
     Number.isFinite(cardConstants.chokeBoreHeatPerShotMult)
       ? Math.min(10, Math.max(0.05, cardConstants.chokeBoreHeatPerShotMult))
-      : 1.24;
+      : 1.28;
   const CHOKE_BORE_OPT_RANGE_ROAD_UNITS =
     typeof cardConstants?.chokeBoreOptimalRangeMinRoadUnits === 'number' &&
     Number.isFinite(cardConstants.chokeBoreOptimalRangeMinRoadUnits)
@@ -1441,9 +1447,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           hp > 0 &&
           hp <= 1.01));
     const bulkheadMult = isBulkheadBoosted ? EMERGENCY_BULKHEAD_FR_BOOST_MULT : 1;
-    fireRate *= Math.min(2.5, adrenalineMult * bulkheadMult);
-    // [R49-1 / Commit Q10B] Batch 3A #26 chassis-cryo-inversion-core: 1.35x superconducting fire rate inside [10%, 35%],
-    // hot fire-rate penalty (>45%: -6%/10%, floor 0.55x)
+    // [R49-1 / Commit Q10D] Batch 3A #26 chassis-cryo-inversion-core: coldFireRateMultiplier (1.10x in Q10D) inside
+    // [10%, 35%] shares the combined 2.5x survival FR cap with #03/#53, while hot FR penalty (>45%: -6%/10%, floor 0.55x)
+    // multiplies post-cap (exact 1:1 parity with computeSurvivalAndCryoFireRateMultExpansion).
+    let cryoMult = 1;
     if (
       hasCard(appliedCardIds, 'chassis-cryo-inversion-core') &&
       Number.isFinite(currentHeatRatio) &&
@@ -1454,15 +1461,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         clampedRatio >= CRYO_LOW_REDLINE_MIN_RATIO - 1e-9 &&
         clampedRatio <= CRYO_LOW_REDLINE_MAX_RATIO + 1e-9
       ) {
-        fireRate *= 1.35;
+        cryoMult = CRYO_COLD_FIRE_RATE_MULT;
       } else if (clampedRatio > CRYO_HOT_PENALTY_START_RATIO + 1e-9) {
-        const cryoMult = Math.max(
+        cryoMult = Math.max(
           CRYO_HOT_FIRE_RATE_FLOOR,
           1 - (clampedRatio - CRYO_HOT_PENALTY_START_RATIO) * 10 * CRYO_HOT_PENALTY_PER_10_PCT,
         );
-        fireRate *= cryoMult;
       }
     }
+    const cappedBoost = Math.min(2.5, adrenalineMult * bulkheadMult * Math.max(1, cryoMult));
+    fireRate *= cappedBoost * Math.min(1, cryoMult);
     return fireRate;
   }
 
@@ -1480,7 +1488,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     if (hasCard(appliedCardIds, 'chassis-charge-capacitor')) {
       heatPerShot *= CHARGE_CAP_HEAT_MULT;
     }
-    // [R51-1 / Commit Q10B] Batch 3B #32 chassis-choke-bore-sabot applies live SSOT heatPerShotMultiplier (1.24x in Q10B)
+    // [R51-1 / Commit Q10D] Batch 3B #32 chassis-choke-bore-sabot applies live SSOT heatPerShotMultiplier (1.28x in Q10D)
     if (hasCard(appliedCardIds, 'chassis-choke-bore-sabot')) {
       heatPerShot *= CHOKE_BORE_HEAT_MULT;
     }
@@ -5712,6 +5720,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       aegisMinMaxBarrier: AEGIS_MIN_MAX_BARRIER,
       cryoLowRedlineMinRatio: CRYO_LOW_REDLINE_MIN_RATIO,
       cryoLowRedlineMaxRatio: CRYO_LOW_REDLINE_MAX_RATIO,
+      cryoColdFireRateMult: CRYO_COLD_FIRE_RATE_MULT,
       cryoHotPenaltyStartRatio: CRYO_HOT_PENALTY_START_RATIO,
       cryoHotPenaltyPer10Pct: CRYO_HOT_PENALTY_PER_10_PCT,
       cryoHotFireRateFloor: CRYO_HOT_FIRE_RATE_FLOOR,

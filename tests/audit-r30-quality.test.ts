@@ -657,11 +657,11 @@ describe('R30-A 5-Category Quality Audit Regressions (D1..D5)', () => {
       `overheatReticleLabel.y=${s.overheatReticleLabel.y} must clear Ashling debut plate bottom (${debutBottomHold} + 12 = ${debutBottomHold + 12})`,
     ).toBeGreaterThanOrEqual(debutBottomHold + 12);
 
-    // Fade-in state (plateY=80..126 -> debutBottom=126 -> labelY >= 138)
+    // Fade-in state (R86-F7b: plateY=68..114 -> debutBottom=Math.max(120, 114)=120 -> labelY >= 132)
     s.ashlingDebutBanner.reset();
     expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
     const debutBottomFadeIn = s.getAshlingDebutPlateBottomY();
-    expect(debutBottomFadeIn).toBeGreaterThanOrEqual(126);
+    expect(debutBottomFadeIn).toBe(120);
 
     s.renderWorld(1);
     expect(s.overheatReticleLabel.visible).toBe(true);

@@ -83,11 +83,13 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   );
   const scorchWakeAffix = ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'];
   const surgeAffix = ASHLING_ELITE_AFFIX_BY_ID.surge;
-  const fullCardCatalog = [
-    ...ALL_UPGRADE_CARDS,
-    ...BATCH3A_EXPANSION_CARDS,
-    ...BATCH3B_EXPANSION_CARDS,
-  ];
+  const fullCardCatalog = Array.from(
+    new Map(
+      [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS].map(
+        (card) => [card.id, card] as const,
+      ),
+    ).values(),
+  );
   return {
     adrenalineFireRatePer10PctMissing:
       adr?.kind === 'missing_hp_overdrive' ? adr.fireRatePer10PctMissing : 0.13,
@@ -143,6 +145,8 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       cryo?.kind === 'cryo_inversion_redline' ? cryo.lowRedlineMinRatio : 0.1,
     cryoLowRedlineMaxRatio:
       cryo?.kind === 'cryo_inversion_redline' ? cryo.lowRedlineMaxRatio : 0.35,
+    cryoColdFireRateMult:
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.coldFireRateMultiplier : 1.1,
     cryoHotPenaltyStartRatio:
       cryo?.kind === 'cryo_inversion_redline' ? cryo.hotFireRatePenaltyStartRatio : 0.45,
     cryoHotPenaltyPer10Pct:
@@ -159,7 +163,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     chokeBoreFireRateMult:
       chokeBore?.kind === 'choke_bore_sabot' ? chokeBore.fireRateMultiplier : 0.86,
     chokeBoreHeatPerShotMult:
-      chokeBore?.kind === 'choke_bore_sabot' ? chokeBore.heatPerShotMultiplier : 1.24,
+      chokeBore?.kind === 'choke_bore_sabot' ? chokeBore.heatPerShotMultiplier : 1.28,
     chokeBoreOptimalRangeMinRoadUnits:
       chokeBore?.kind === 'choke_bore_sabot' ? chokeBore.optimalRangeMinRoadUnits : 460,
     emergencyBulkheadPostTriggerCoolMult:

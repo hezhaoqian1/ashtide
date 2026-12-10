@@ -196,6 +196,9 @@ export function drawOnboardingCue(g: GraphicsLike, input: OnboardingCueRenderInp
     g.fillRect(trackLeft - 1, cy - 2, trackW + 2, 4);
     g.fillRect(trackLeft - 1, cy - 5, 4, 10);
     g.fillRect(trackLeft + trackW - 3, cy - 5, 4, 10);
+    g.fillRect(cx - 4, cy - 7, 8, 14);
+    g.fillTriangle(cx - 27.5, cy, cx - 10.2, cy - 11.5, cx - 10.2, cy + 11.5);
+    g.fillTriangle(cx + 27.5, cy, cx + 10.2, cy - 11.5, cx + 10.2, cy + 11.5);
 
     g.fillStyle(c.aimTrack, clamp(0.55 + 0.25 * accentMix, 0.55, 0.85));
     g.fillRect(trackLeft, cy - 1, trackW, 2);

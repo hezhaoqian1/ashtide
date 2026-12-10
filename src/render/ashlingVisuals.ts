@@ -3227,6 +3227,7 @@ export function drawSlagAegisDetailOverlay(
   flashIntensity: number,
   visualTimeMs: number,
   clipBounds?: TurretClipBounds,
+  reducedMotion = false,
 ): void {
   if (!Number.isFinite(r) || r <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) {
     return;
@@ -3354,7 +3355,9 @@ export function drawSlagAegisDetailOverlay(
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
   const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
   const pulse01 =
-    effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SLAG_AEGIS_CORE_PULSE_HZ) : 0;
+    effFlash > 0 && !reducedMotion
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SLAG_AEGIS_CORE_PULSE_HZ)
+      : 0;
 
   // Exposed dark furnace cavity inside slender hull
   POLY_SCRATCH[0] = cx;
@@ -3544,6 +3547,7 @@ export function drawScorchHexerDetailOverlay(
   flashIntensity: number,
   visualTimeMs: number,
   clipBounds?: TurretClipBounds,
+  reducedMotion = false,
 ): void {
   if (!Number.isFinite(r) || r <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) {
     return;
@@ -3735,7 +3739,7 @@ export function drawScorchHexerDetailOverlay(
   // 4. Expanding dorsal thermal sac (2 x fillDiskFast with HEX_UNIT_6 => 12 tris)
   const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
   const idlePulse =
-    effFlash > 0 && charge <= 0.01
+    effFlash > 0 && !reducedMotion && charge <= 0.01
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SCORCH_HEXER_IDLE_PULSE_HZ)
       : 0;
   const sacScale = 1 + 0.48 * charge + 0.05 * idlePulse * effFlash;
@@ -4703,6 +4707,7 @@ export function drawAshWarderBulwarkField(
   flashIntensity: number,
   visualTimeMs: number,
   clipBounds?: TurretClipBounds,
+  reducedMotion = false,
 ): void {
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(auraR) || auraR <= 0) {
     return;
@@ -4728,7 +4733,9 @@ export function drawAshWarderBulwarkField(
   const qDiscFlash = quantizeAshWarderLowAlphaFlash(effFlash);
   const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
   const pulse01 =
-    effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ASH_WARDER_AURA_PULSE_HZ) : 0;
+    effFlash > 0 && !reducedMotion
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ASH_WARDER_AURA_PULSE_HZ)
+      : 0;
 
   // 1a. [R49-X2 / R71-F3 / AUD4-C3-02] Pass-1 pre-disc dark contour backing (0x0d1015 @ 0.78) for the outer
   //     containment ring (+2px) & 6 vertex diamonds (+1.4px). Emitted strictly before the soft ground disc so
@@ -4817,10 +4824,10 @@ export function drawAshWarderBulwarkField(
 
   // 4. Six vertex diamonds at HEX_UNIT_6 * auraR (12 tris, CR >= 3.71:1 over #bc8025)
   const diamondColor =
-    effFlash > 0
-      ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, effFlash)
+    qWarderFlash > 0
+      ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, qWarderFlash)
       : ASH_WARDER_STEADY_CREST_HEX;
-  const diamondAlpha = clamp(0.74 + (0.1 + 0.08 * pulse01) * effFlash, 0, 0.96);
+  const diamondAlpha = clamp(0.74 + (0.1 + 0.08 * pulse01) * qWarderFlash, 0, 0.96);
   const activeTealStyled = hexRingStyled || outerRingStyled;
   const activeTealAlpha = hexRingStyled ? hexAlpha : ringAlpha;
   if (!activeTealStyled || diamondColor !== ringColor || diamondAlpha !== activeTealAlpha) {
@@ -4867,6 +4874,7 @@ export function drawAshWarderDetailOverlay(
   flashIntensity: number,
   visualTimeMs: number,
   clipBounds?: TurretClipBounds,
+  reducedMotion = false,
 ): void {
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
     return;
@@ -4893,7 +4901,9 @@ export function drawAshWarderDetailOverlay(
   const qWarderFlash = quantizeAshWarderFlash(effFlash);
   const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
   const pulse01 =
-    effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ASH_WARDER_AURA_PULSE_HZ) : 0;
+    effFlash > 0 && !reducedMotion
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ASH_WARDER_AURA_PULSE_HZ)
+      : 0;
 
   const wingTealColor =
     qWarderFlash > 0
@@ -6044,6 +6054,7 @@ export function drawCinderBroodDetailOverlay(
   flashIntensity: number,
   visualTimeMs: number,
   clipBounds?: TurretClipBounds,
+  reducedMotion = false,
 ): void {
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
     return;
@@ -6072,9 +6083,12 @@ export function drawCinderBroodDetailOverlay(
   const hasShield = Number.isFinite(asher.shield) && asher.shield > 0;
   const resolvedPodCount = Number.isFinite(podCount) && Math.trunc(podCount) >= 3 ? 3 : 2;
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+  const qBroodFlash = quantizeAshWarderFlash(effFlash);
   const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
   const pulse01 =
-    effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * CINDER_BROOD_PULSE_HZ) : 0;
+    effFlash > 0 && !reducedMotion
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * CINDER_BROOD_PULSE_HZ)
+      : 0;
 
   // 1. Recessed dark dorsal incubator cradle (6-vert convex CW poly => 4 tris) + dark spine ridge (0 tris)
   POLY_SCRATCH[0] = cx - r * 0.52;
@@ -6097,23 +6111,25 @@ export function drawCinderBroodDetailOverlay(
   fillClippedRectFast(g, cx - ridgeW * 0.5, cy - r * 0.72, ridgeW, r * 1.18, clipBounds);
 
   // 2. 2 (or 3 for tide-split-harvest) amber-gold diamond brood pods
+  //    Synchronized 20-step macro-quantized ramp preserves exact 0/5/25/50/75/100% endpoints
+  //    while eliminating 1-LSB raw/8-bit inversions (e.g., 0xd99226 -> 0xfbbf24 dB = -2 at 75%->76%).
   const podOuterColor = hasShield
-    ? effFlash > 0
-      ? lerpColorHex(CINDER_BROOD_POD_STEADY_HEX, CINDER_BROOD_POD_SHIELDED_FLASH_HEX, effFlash)
+    ? qBroodFlash > 0
+      ? lerpColorHex(CINDER_BROOD_POD_STEADY_HEX, CINDER_BROOD_POD_SHIELDED_FLASH_HEX, qBroodFlash)
       : CINDER_BROOD_POD_STEADY_HEX
-    : effFlash > 0
-      ? lerpColorHex(CINDER_BROOD_POD_BROKEN_STEADY_HEX, CINDER_BROOD_POD_BROKEN_FLASH_HEX, effFlash)
+    : qBroodFlash > 0
+      ? lerpColorHex(CINDER_BROOD_POD_BROKEN_STEADY_HEX, CINDER_BROOD_POD_BROKEN_FLASH_HEX, qBroodFlash)
       : CINDER_BROOD_POD_BROKEN_STEADY_HEX;
   const podOuterAlpha = hasShield
-    ? clamp(0.88 + (0.06 + 0.04 * pulse01) * effFlash, 0.88, 0.98)
-    : clamp(0.9 + (0.06 + 0.03 * pulse01) * effFlash, 0.9, 0.99);
+    ? clamp(0.88 + (0.06 + 0.04 * pulse01) * qBroodFlash, 0.88, 0.98)
+    : clamp(0.9 + (0.06 + 0.03 * pulse01) * qBroodFlash, 0.9, 0.99);
   const podCoreColor =
-    effFlash > 0
-      ? lerpColorHex(CINDER_BROOD_POD_CORE_STEADY_HEX, CINDER_BROOD_POD_CORE_FLASH_HEX, effFlash)
+    qBroodFlash > 0
+      ? lerpColorHex(CINDER_BROOD_POD_CORE_STEADY_HEX, CINDER_BROOD_POD_CORE_FLASH_HEX, qBroodFlash)
       : CINDER_BROOD_POD_CORE_STEADY_HEX;
   const podCoreAlpha = hasShield
-    ? clamp(0.9 + (0.05 + 0.03 * pulse01) * effFlash, 0.9, 0.98)
-    : clamp(0.92 + (0.05 + 0.03 * pulse01) * effFlash, 0.92, 1);
+    ? clamp(0.9 + (0.05 + 0.03 * pulse01) * qBroodFlash, 0.9, 0.98)
+    : clamp(0.92 + (0.05 + 0.03 * pulse01) * qBroodFlash, 0.92, 1);
   const podScale = hasShield
     ? 1 + (0.03 + 0.06 * pulse01) * effFlash
     : 1.14 + (0.06 + 0.14 * pulse01) * effFlash;
@@ -6220,10 +6236,10 @@ export function drawCinderBroodDetailOverlay(
   let lastFillKnown = true;
   if (hasShield) {
     const shieldRimColor =
-      effFlash > 0
-        ? lerpColorHex(CINDER_BROOD_SHIELD_STEADY_HEX, CINDER_BROOD_SHIELD_FLASH_HEX, effFlash)
+      qBroodFlash > 0
+        ? lerpColorHex(CINDER_BROOD_SHIELD_STEADY_HEX, CINDER_BROOD_SHIELD_FLASH_HEX, qBroodFlash)
         : CINDER_BROOD_SHIELD_STEADY_HEX;
-    const shieldRimAlpha = clamp(0.9 + 0.08 * effFlash, 0.9, 0.98);
+    const shieldRimAlpha = clamp(0.9 + 0.08 * qBroodFlash, 0.9, 0.98);
     drawBarricadeStripFast(
       g,
       cx,
@@ -6253,7 +6269,7 @@ export function drawCinderBroodDetailOverlay(
     lastFillKnown = false;
   } else {
     // [AUD4-C3-02] Batch both prow fracture cracks onto a single fillStyle call (skipFillStyle on 2nd crack).
-    const crackAlpha = clamp(0.9 + 0.08 * effFlash, 0.9, 0.98);
+    const crackAlpha = clamp(0.9 + 0.08 * qBroodFlash, 0.9, 0.98);
     const crackUsesFill = isFastTriangleGraphics(g) || clipBounds !== undefined;
     const leftCrackSkip = crackUsesFill && podOuterColor === podCoreColor && crackAlpha === podCoreAlpha;
     const leftCrackStyled = fillThickLineFast(
@@ -6288,10 +6304,10 @@ export function drawCinderBroodDetailOverlay(
 
   // 4. Fierce amber-gold twin eyes (clipped rects, 0 tris)
   const eyeColor =
-    effFlash > 0
-      ? lerpColorHex(CINDER_BROOD_EYE_STEADY_HEX, CINDER_BROOD_EYE_FLASH_HEX, effFlash)
+    qBroodFlash > 0
+      ? lerpColorHex(CINDER_BROOD_EYE_STEADY_HEX, CINDER_BROOD_EYE_FLASH_HEX, qBroodFlash)
       : CINDER_BROOD_EYE_STEADY_HEX;
-  const eyeAlpha = clamp(0.9 + 0.1 * effFlash, 0.9, 1);
+  const eyeAlpha = clamp(0.9 + 0.1 * qBroodFlash, 0.9, 1);
   const eyeW = Math.max(3.2, r * 0.22);
   const eyeH = Math.max(2.6, r * 0.17);
   if (!lastFillKnown || eyeColor !== lastFillColor || eyeAlpha !== lastFillAlpha) {
@@ -6439,6 +6455,7 @@ export function drawKilnRamDetailOverlay(
   flashIntensity: number,
   visualTimeMs: number,
   clipBounds?: TurretClipBounds,
+  reducedMotion = false,
 ): void {
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
     return;
@@ -6472,7 +6489,7 @@ export function drawKilnRamDetailOverlay(
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
   const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
   const pulse01 =
-    isEnraged && effFlash > 0
+    isEnraged && effFlash > 0 && !reducedMotion
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * KILN_RAM_ENRAGE_PULSE_HZ)
       : 0;
 
@@ -7676,6 +7693,7 @@ export function drawScorchWakeNearDeathCorePulse(
   flashIntensity: number,
   timeMs: number,
   clipBounds?: TurretClipBounds,
+  reducedMotion = false,
 ): void {
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
     return;
@@ -7683,7 +7701,7 @@ export function drawScorchWakeNearDeathCorePulse(
   const effFlash = resolveEffectiveFlash(flashEnabled, flashIntensity);
   const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
   const pulse01 =
-    effFlash > 0
+    effFlash > 0 && !reducedMotion
       ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * SCORCH_WAKE_NEAR_ZONE_PULSE_HZ)
       : 0;
   const pulseScale = 1 + 0.08 * pulse01 * effFlash;
