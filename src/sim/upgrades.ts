@@ -13,6 +13,7 @@ import type {
   CardCategory,
   CardEffect,
   FieldTuningDef,
+  FieldTuningEffect,
   TideDraftKind,
   UpgradeCardDef,
 } from '../data/types.ts';
@@ -300,6 +301,165 @@ function clearStoredCardPool(state: SimState): void {
   }
 }
 
+function readArrayElementSafe<T>(arr: readonly T[], index: number): unknown {
+  try {
+    return arr[index];
+  } catch {
+    return undefined;
+  }
+}
+
+function isSafeRecordKey(key: string): boolean {
+  if (key.length === 0 || key === '__proto__' || key === 'prototype' || key === 'constructor') {
+    return false;
+  }
+  return !(key in Object.prototype);
+}
+
+function isFiniteNonNegativeNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function readCardExclusiveGroupSafe(card: AnyUpgradeCardDef): string | undefined {
+  try {
+    const group = card.draftPolicy.exclusiveGroup;
+    return typeof group === 'string' ? group : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizeFieldTuningEntry(entry: unknown): FieldTuningDef | null {
+  try {
+    if (entry === null || entry === undefined || typeof entry !== 'object') {
+      return null;
+    }
+    if (!Object.prototype.hasOwnProperty.call(entry, 'id')) {
+      return null;
+    }
+    const candidate = entry as Record<string, unknown>;
+    const id = candidate.id;
+    if (typeof id !== 'string' || !isSafeRecordKey(id)) {
+      return null;
+    }
+    const name = candidate.name;
+    if (typeof name !== 'string') {
+      return null;
+    }
+    const summary = candidate.summary;
+    if (typeof summary !== 'string') {
+      return null;
+    }
+    const rawMinTide = candidate.minTide;
+    let minTide: number | undefined;
+    if (rawMinTide !== undefined) {
+      if (typeof rawMinTide !== 'number' || !Number.isFinite(rawMinTide) || rawMinTide < 1) {
+        return null;
+      }
+      minTide = Math.trunc(rawMinTide);
+    }
+    const rawMaxStacks = candidate.maxStacks;
+    let maxStacks: number | undefined;
+    if (rawMaxStacks !== undefined) {
+      if (
+        typeof rawMaxStacks !== 'number' ||
+        !Number.isFinite(rawMaxStacks) ||
+        rawMaxStacks < 1
+      ) {
+        return null;
+      }
+      maxStacks = Math.trunc(rawMaxStacks);
+    }
+    const rawEffect = candidate.effect;
+    if (rawEffect === null || rawEffect === undefined || typeof rawEffect !== 'object') {
+      return null;
+    }
+    const effObj = rawEffect as Record<string, unknown>;
+    const kind = effObj.kind;
+    let effect: FieldTuningEffect;
+    switch (kind) {
+      case 'barrel_damage': {
+        const damageBonusRatio = effObj.damageBonusRatio;
+        if (!isFiniteNonNegativeNumber(damageBonusRatio)) {
+          return null;
+        }
+        effect = { kind: 'barrel_damage', damageBonusRatio };
+        break;
+      }
+      case 'fire_cadence': {
+        const fireRateBonusRatio = effObj.fireRateBonusRatio;
+        const heatPerShotMultiplier = effObj.heatPerShotMultiplier;
+        if (
+          !isFiniteNonNegativeNumber(fireRateBonusRatio) ||
+          (heatPerShotMultiplier !== undefined &&
+            !isFiniteNonNegativeNumber(heatPerShotMultiplier))
+        ) {
+          return null;
+        }
+        effect =
+          heatPerShotMultiplier !== undefined
+            ? { kind: 'fire_cadence', fireRateBonusRatio, heatPerShotMultiplier }
+            : { kind: 'fire_cadence', fireRateBonusRatio };
+        break;
+      }
+      case 'cooling_capacity': {
+        const coolRateBonusRatio = effObj.coolRateBonusRatio;
+        const heatCapacityBonus = effObj.heatCapacityBonus;
+        if (
+          !isFiniteNonNegativeNumber(coolRateBonusRatio) ||
+          !isFiniteNonNegativeNumber(heatCapacityBonus)
+        ) {
+          return null;
+        }
+        effect = { kind: 'cooling_capacity', coolRateBonusRatio, heatCapacityBonus };
+        break;
+      }
+      case 'hull_repair': {
+        const instantRepair = effObj.instantRepair;
+        if (!isFiniteNonNegativeNumber(instantRepair)) {
+          return null;
+        }
+        effect = { kind: 'hull_repair', instantRepair };
+        break;
+      }
+      case 'hull_plating': {
+        const maxHpBonus = effObj.maxHpBonus;
+        const instantRepair = effObj.instantRepair;
+        if (!isFiniteNonNegativeNumber(maxHpBonus) || !isFiniteNonNegativeNumber(instantRepair)) {
+          return null;
+        }
+        effect = { kind: 'hull_plating', maxHpBonus, instantRepair };
+        break;
+      }
+      case 'armor_penetration': {
+        const armorShredBonus = effObj.armorShredBonus;
+        if (!isFiniteNonNegativeNumber(armorShredBonus)) {
+          return null;
+        }
+        effect = { kind: 'armor_penetration', armorShredBonus };
+        break;
+      }
+      default:
+        return null;
+    }
+
+    return {
+      id,
+      name,
+      summary,
+      ...(minTide !== undefined ? { minTide } : {}),
+      ...(maxStacks !== undefined ? { maxStacks } : {}),
+      effect,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function isValidFieldTuningEntry(entry: unknown): entry is FieldTuningDef {
+  return sanitizeFieldTuningEntry(entry) !== null;
+}
+
 export function isValidUpgradeCardEntry(card: unknown): card is AnyUpgradeCardDef {
   try {
     if (card === null || card === undefined || typeof card !== 'object') {
@@ -360,6 +520,10 @@ export function isValidUpgradeCardEntry(card: unknown): card is AnyUpgradeCardDe
     }
     const draftPolicy = candidate.draftPolicy;
     if (draftPolicy === null || draftPolicy === undefined || typeof draftPolicy !== 'object') {
+      return false;
+    }
+    const exclusiveGroup = (draftPolicy as { exclusiveGroup?: unknown }).exclusiveGroup;
+    if (exclusiveGroup !== undefined && typeof exclusiveGroup !== 'string') {
       return false;
     }
     const excludedTurrets = (draftPolicy as { excludedTurrets?: unknown }).excludedTurrets;
@@ -436,7 +600,25 @@ export function registerFieldTunings(
   state: SimState,
   tunings: readonly FieldTuningDef[],
 ): void {
-  fieldTuningsRegistry.set(state, tunings);
+  if (tunings === FIELD_TUNINGS) {
+    fieldTuningsRegistry.set(state, tunings);
+    return;
+  }
+  if (!Array.isArray(tunings)) {
+    fieldTuningsRegistry.set(state, []);
+    return;
+  }
+  const sanitized: FieldTuningDef[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < tunings.length; i += 1) {
+    const entry = sanitizeFieldTuningEntry(readArrayElementSafe(tunings, i));
+    if (entry === null || seen.has(entry.id)) {
+      continue;
+    }
+    seen.add(entry.id);
+    sanitized.push(entry);
+  }
+  fieldTuningsRegistry.set(state, sanitized);
 }
 
 export function resolveRegisteredCardPool(
@@ -489,7 +671,10 @@ function resolveTuningPool(
   state: SimState,
   tuningPool?: readonly FieldTuningDef[],
 ): readonly FieldTuningDef[] {
-  return tuningPool ?? fieldTuningsRegistry.get(state) ?? FIELD_TUNINGS;
+  if (tuningPool !== undefined) {
+    return Array.isArray(tuningPool) ? tuningPool : [];
+  }
+  return fieldTuningsRegistry.get(state) ?? FIELD_TUNINGS;
 }
 
 export function mapCardCategory(category: CardCategory): UpgradeCategory {
@@ -516,11 +701,27 @@ export function getUpgradeStackCount(state: SimState, cardId: string): number {
 }
 
 export function getOwnedTuningCount(state: SimState, tuningId: string): number {
-  if (!Object.prototype.hasOwnProperty.call(state.ownedTuningCounts, tuningId)) {
+  if (typeof tuningId !== 'string' || !isSafeRecordKey(tuningId)) {
     return 0;
   }
-  const raw = state.ownedTuningCounts[tuningId];
-  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
+  try {
+    const counts: unknown = state.ownedTuningCounts;
+    if (
+      counts === null ||
+      counts === undefined ||
+      typeof counts !== 'object' ||
+      Array.isArray(counts)
+    ) {
+      return 0;
+    }
+    if (!Object.prototype.hasOwnProperty.call(counts, tuningId)) {
+      return 0;
+    }
+    const raw = (counts as Record<string, unknown>)[tuningId];
+    return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
+  } catch {
+    return 0;
+  }
 }
 
 function isCardEligible(
@@ -562,17 +763,44 @@ function isCardEligible(
     return false;
   }
 
-  if (policy.exclusiveGroup !== undefined) {
+  const exclusiveGroup = readCardExclusiveGroupSafe(card);
+  if (
+    exclusiveGroup !== undefined &&
+    Array.isArray(state.appliedUpgrades) &&
+    state.appliedUpgrades.length > 0
+  ) {
+    const checkedPoolIds = new Set<string>();
     for (let i = 0; i < pool.length; i += 1) {
-      const other = pool[i];
+      const other = readArrayElementSafe(pool, i);
       if (!isValidUpgradeCardEntry(other)) {
         continue;
       }
+      const otherId = other.id;
+      if (checkedPoolIds.has(otherId)) {
+        continue;
+      }
+      checkedPoolIds.add(otherId);
       if (
-        other.id !== card.id &&
-        other.draftPolicy.exclusiveGroup === policy.exclusiveGroup &&
-        getUpgradeStackCount(state, other.id) > 0
+        otherId !== card.id &&
+        readCardExclusiveGroupSafe(other) === exclusiveGroup &&
+        getUpgradeStackCount(state, otherId) > 0
       ) {
+        return false;
+      }
+    }
+    for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
+      const appliedId = state.appliedUpgrades[i];
+      if (
+        typeof appliedId !== 'string' ||
+        appliedId === card.id ||
+        checkedPoolIds.has(appliedId)
+      ) {
+        continue;
+      }
+      const def = Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, appliedId)
+        ? ALL_CARD_BY_ID[appliedId]
+        : undefined;
+      if (def !== undefined && def.draftPolicy.exclusiveGroup === exclusiveGroup) {
         return false;
       }
     }
@@ -833,7 +1061,7 @@ export function countEligibleFieldTunings(
 ): number {
   const pool = resolveTuningPool(state, tuningPool);
   const upcomingTide = state.tide + 1;
-  if (!Number.isFinite(upcomingTide) || upcomingTide < 1) {
+  if (!Number.isFinite(state.tide) || !Number.isFinite(upcomingTide) || upcomingTide < 1) {
     return 0;
   }
   const isFullHp =
@@ -847,13 +1075,16 @@ export function countEligibleFieldTunings(
   const seen = new Set<string>();
   let count = 0;
   for (let i = 0; i < pool.length; i += 1) {
-    const tuning = pool[i]!;
+    const tuning = sanitizeFieldTuningEntry(readArrayElementSafe(pool, i));
+    if (tuning === null) {
+      continue;
+    }
     if (seen.has(tuning.id)) {
       continue;
     }
     seen.add(tuning.id);
 
-    const minTide = Math.trunc(sanitizeFinite(tuning.minTide ?? 1, 1, 1, 1_000));
+    const minTide = tuning.minTide ?? 1;
     if (upcomingTide < minTide) {
       continue;
     }
@@ -881,20 +1112,42 @@ export function rollFieldTuningChoices(
   tuningPool?: readonly FieldTuningDef[],
 ): UpgradeChoiceView[] {
   const targetCount = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 3;
-  if (targetCount === 0) {
+  const upcomingTide = state.tide + 1;
+  if (
+    targetCount === 0 ||
+    !Number.isFinite(state.tide) ||
+    !Number.isFinite(upcomingTide) ||
+    upcomingTide < 1
+  ) {
     return [];
   }
 
-  const pool = resolveTuningPool(state, tuningPool);
+  const rawPool = resolveTuningPool(state, tuningPool);
+  const validPool: FieldTuningDef[] = [];
+  const seen = new Set<string>();
+  const safeOwnedCounts = new Map<string, number>();
+  for (let i = 0; i < rawPool.length; i += 1) {
+    const tuning = sanitizeFieldTuningEntry(readArrayElementSafe(rawPool, i));
+    if (tuning === null || seen.has(tuning.id)) {
+      continue;
+    }
+    seen.add(tuning.id);
+    validPool.push(tuning);
+    safeOwnedCounts.set(tuning.id, getOwnedTuningCount(state, tuning.id));
+  }
+  if (validPool.length === 0) {
+    return [];
+  }
+
   const offered = generateFieldTuningOffer({
-    tunings: pool,
+    tunings: validPool,
     offerCount: targetCount,
     rng: { next: () => nextFloat(state) },
-    tideNumber: state.tide + 1,
+    tideNumber: upcomingTide,
     currentHp: state.hp,
     maxHp: state.maxHp,
     currentArmorShred: state.cardMods.baseArmorShred,
-    ownedTuningCounts: state.ownedTuningCounts,
+    ownedTuningCounts: safeOwnedCounts,
   });
 
   const choices: UpgradeChoiceView[] = [];
@@ -1649,11 +1902,20 @@ export function applyFieldTuning(
   tuningId: string,
   tuningPool?: readonly FieldTuningDef[],
 ): boolean {
+  if (
+    typeof tuningId !== 'string' ||
+    !isSafeRecordKey(tuningId) ||
+    !Number.isFinite(state.tide)
+  ) {
+    return false;
+  }
+
   const pool = resolveTuningPool(state, tuningPool);
   let tuning: FieldTuningDef | undefined;
   for (let i = 0; i < pool.length; i += 1) {
-    if (pool[i]!.id === tuningId) {
-      tuning = pool[i]!;
+    const candidate = sanitizeFieldTuningEntry(readArrayElementSafe(pool, i));
+    if (candidate !== null && candidate.id === tuningId) {
+      tuning = candidate;
       break;
     }
   }
@@ -1777,7 +2039,37 @@ export function applyFieldTuning(
     }
   }
 
-  state.ownedTuningCounts[tuning.id] = currentCount + 1;
+  const rawCounts: unknown = state.ownedTuningCounts;
+  if (
+    rawCounts === null ||
+    rawCounts === undefined ||
+    typeof rawCounts !== 'object' ||
+    Array.isArray(rawCounts)
+  ) {
+    state.ownedTuningCounts = {};
+  }
+  try {
+    state.ownedTuningCounts[tuning.id] = currentCount + 1;
+  } catch {
+    const cleanCounts: Record<string, number> = {};
+    const prevCounts = state.ownedTuningCounts;
+    try {
+      const keys = Object.keys(prevCounts);
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i]!;
+        if (key !== tuning.id && isSafeRecordKey(key)) {
+          const val = getOwnedTuningCount(state, key);
+          if (val > 0) {
+            cleanCounts[key] = val;
+          }
+        }
+      }
+    } catch {
+      // Ignore if enumerating corrupted ownedTuningCounts keys throws.
+    }
+    cleanCounts[tuning.id] = currentCount + 1;
+    state.ownedTuningCounts = cleanCounts;
+  }
   state.appliedUpgrades.push(tuning.id);
   return true;
 }

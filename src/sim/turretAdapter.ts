@@ -19,6 +19,31 @@ export interface AdaptedTurretSimOptions
   readonly baseArmorShred: number;
 }
 
+const MIN_FIRE_RATE = 0.01;
+const MAX_FIRE_RATE = 1_000;
+const MAX_DAMAGE = 1_000_000_000;
+const MAX_CRIT_MULTIPLIER = 100;
+const MIN_PROJECTILE_SPEED = 1;
+const MAX_PROJECTILE_SPEED = 100_000;
+const MAX_SPREAD_DEG = 180;
+const MAX_SPREAD_RAD = Math.PI / 2;
+const MAX_PROJECTILE_COUNT = 64;
+const MAX_PIERCE = 1_000;
+const MAX_HEAT_PER_SHOT = 1_000_000;
+const MAX_COOL_RATE = 1_000_000;
+const MAX_OVERHEAT_COOL_RATE = 1_000_000;
+const MAX_KNOCKBACK = 10_000;
+const MAX_RANGE = 100_000;
+const MAX_PIERCE_DAMAGE_RAMP = 100;
+const MAX_FUSE_SEC = 60;
+const MAX_BLAST_RADIUS = 10_000;
+const MAX_RETURN_DAMAGE_MULT = 100;
+const MAX_BURN_DPS = 1_000_000;
+const MAX_BURN_DURATION_SEC = 120;
+const MAX_HITSTOP_MS = 1_000;
+const MAX_HULL_HP = 1_000_000_000;
+const MAX_CLEAR_HEAL_AMOUNT = 1_000_000_000;
+
 function round2(value: number): number {
   const rounded = Number(value.toFixed(2));
   return rounded === 0 ? 0 : rounded;
@@ -29,6 +54,20 @@ function sanitizeNonNegativeFinite(value: number | undefined, fallback = 0): num
     return fallback;
   }
   return value === 0 ? 0 : value;
+}
+
+function scaleAndRound2(base: number, bonusRatio: number, max: number): number {
+  if (base <= 0) {
+    return 0;
+  }
+  if (base >= max) {
+    return max;
+  }
+  const scaled = base * (1 + bonusRatio);
+  if (!Number.isFinite(scaled) || scaled >= max) {
+    return max;
+  }
+  return Math.min(max, round2(scaled));
 }
 
 function resolveProjectileRadius(delivery: TurretDelivery): number {
@@ -45,6 +84,11 @@ function resolveProjectileRadius(delivery: TurretDelivery): number {
       return 4.5;
     case 'returning_blade':
       return 7.5;
+    default: {
+      const _exhaustive: never = delivery;
+      void _exhaustive;
+      return DEFAULT_TURRET_SPEC.projectileRadius;
+    }
   }
 }
 
@@ -70,71 +114,102 @@ export function turretDefToSimSpec(
   const baseDamage = sanitizeNonNegativeFinite(def.stats.damage, DEFAULT_TURRET_SPEC.damage);
   const baseFireRate = sanitizeNonNegativeFinite(def.stats.fireRate, DEFAULT_TURRET_SPEC.fireRate);
   const baseCool = sanitizeNonNegativeFinite(def.stats.coolPerSec, DEFAULT_TURRET_SPEC.coolRate);
-  const baseHeatPerShot = sanitizeNonNegativeFinite(
-    def.stats.heatPerShot,
-    DEFAULT_TURRET_SPEC.heatPerShot,
+  const baseHeatPerShot = Math.min(
+    MAX_HEAT_PER_SHOT,
+    sanitizeNonNegativeFinite(def.stats.heatPerShot, DEFAULT_TURRET_SPEC.heatPerShot),
   );
   const baseSpeed = sanitizeNonNegativeFinite(
     def.stats.projectileSpeed,
     DEFAULT_TURRET_SPEC.projectileSpeed,
   );
-  const baseSpreadDeg = sanitizeNonNegativeFinite(def.stats.spreadDeg, 0);
-  const baseHeatSpreadDeg = sanitizeNonNegativeFinite(def.stats.heatSpreadDeg, 0);
+  const baseSpreadDeg = Math.min(MAX_SPREAD_DEG, sanitizeNonNegativeFinite(def.stats.spreadDeg, 0));
+  const baseHeatSpreadDeg = Math.min(
+    MAX_SPREAD_DEG,
+    sanitizeNonNegativeFinite(def.stats.heatSpreadDeg, 0),
+  );
   const basePierce = Number.isFinite(def.stats.pierce) ? Math.trunc(def.stats.pierce) : 1;
   const baseCount = Number.isFinite(def.stats.projectileCount)
-    ? Math.max(1, Math.trunc(def.stats.projectileCount))
+    ? Math.min(MAX_PROJECTILE_COUNT, Math.max(1, Math.trunc(def.stats.projectileCount)))
     : 1;
   const lockSec = sanitizeNonNegativeFinite(def.stats.overheatLockSec, 0);
-  const overheatCoolRate =
-    lockSec > 0
-      ? round2((HEAT_MAX * (1 - unlockRatio)) / lockSec)
-      : DEFAULT_TURRET_SPEC.overheatCoolRate;
+  let overheatCoolRate = DEFAULT_TURRET_SPEC.overheatCoolRate;
+  if (lockSec > 0) {
+    const rawRate = (HEAT_MAX * (1 - unlockRatio)) / lockSec;
+    overheatCoolRate =
+      !Number.isFinite(rawRate) || rawRate >= MAX_OVERHEAT_COOL_RATE
+        ? MAX_OVERHEAT_COOL_RATE
+        : Math.min(MAX_OVERHEAT_COOL_RATE, round2(rawRate));
+  }
 
   const critChance = Math.min(1, sanitizeNonNegativeFinite(def.stats.critChance, 0));
-  const critMultiplier = Math.max(
-    1,
-    sanitizeNonNegativeFinite(def.stats.critMultiplier, DEFAULT_TURRET_SPEC.critMultiplier),
+  const critMultiplier = Math.min(
+    MAX_CRIT_MULTIPLIER,
+    Math.max(
+      1,
+      sanitizeNonNegativeFinite(def.stats.critMultiplier, DEFAULT_TURRET_SPEC.critMultiplier),
+    ),
   );
 
-  const knockback = sanitizeNonNegativeFinite(def.stats.knockback, 0);
-  const range = sanitizeNonNegativeFinite(def.stats.range, 0);
-  const optimalRangeMax = sanitizeNonNegativeFinite(def.stats.optimalRangeMax, range);
+  const knockback = Math.min(MAX_KNOCKBACK, sanitizeNonNegativeFinite(def.stats.knockback, 0));
+  const range = Math.min(MAX_RANGE, sanitizeNonNegativeFinite(def.stats.range, 0));
+  const optimalRangeMax = Math.min(
+    MAX_RANGE,
+    sanitizeNonNegativeFinite(def.stats.optimalRangeMax, range),
+  );
   const farRangeDamageMult = Math.min(
     1,
     sanitizeNonNegativeFinite(def.stats.farRangeDamageMult, 1),
   );
-  const pierceDamageRamp = sanitizeNonNegativeFinite(def.stats.pierceDamageRamp, 0);
+  const pierceDamageRamp = Math.min(
+    MAX_PIERCE_DAMAGE_RAMP,
+    sanitizeNonNegativeFinite(def.stats.pierceDamageRamp, 0),
+  );
   const pierceArmorShredRamp = Math.min(
     1,
     sanitizeNonNegativeFinite(def.stats.pierceArmorShredRamp, 0),
   );
-  const fuseSec = sanitizeNonNegativeFinite(def.stats.fuseSec, 0);
-  const blastRadius = sanitizeNonNegativeFinite(def.stats.blastRadius, 0);
-  const returnDamageMult = sanitizeNonNegativeFinite(def.stats.returnDamageMult, 0);
+  const fuseSec = Math.min(MAX_FUSE_SEC, sanitizeNonNegativeFinite(def.stats.fuseSec, 0));
+  const blastRadius = Math.min(
+    MAX_BLAST_RADIUS,
+    sanitizeNonNegativeFinite(def.stats.blastRadius, 0),
+  );
+  const returnDamageMult = Math.min(
+    MAX_RETURN_DAMAGE_MULT,
+    sanitizeNonNegativeFinite(def.stats.returnDamageMult, 0),
+  );
   const baseBurnDps = sanitizeNonNegativeFinite(def.stats.burnDps, 0);
-  const burnDurationSec = sanitizeNonNegativeFinite(def.stats.burnDurationSec, 0);
-  const hitstopMs = sanitizeNonNegativeFinite(def.feel.hitstopMs, 40);
+  const burnDurationSec = Math.min(
+    MAX_BURN_DURATION_SEC,
+    sanitizeNonNegativeFinite(def.stats.burnDurationSec, 0),
+  );
+  const hitstopMs = Math.min(MAX_HITSTOP_MS, sanitizeNonNegativeFinite(def.feel.hitstopMs, 40));
 
   return {
     id: def.id,
     name: def.name,
-    fireRate: baseFireRate > 0 ? baseFireRate : DEFAULT_TURRET_SPEC.fireRate,
-    damage: round2(baseDamage * (1 + damageBonus)),
+    fireRate:
+      baseFireRate > 0
+        ? Math.min(MAX_FIRE_RATE, Math.max(MIN_FIRE_RATE, baseFireRate))
+        : DEFAULT_TURRET_SPEC.fireRate,
+    damage: scaleAndRound2(baseDamage, damageBonus, MAX_DAMAGE),
     critChance,
     critMultiplier,
-    projectileSpeed: baseSpeed > 0 ? baseSpeed : DEFAULT_TURRET_SPEC.projectileSpeed,
+    projectileSpeed:
+      baseSpeed > 0
+        ? Math.min(MAX_PROJECTILE_SPEED, Math.max(MIN_PROJECTILE_SPEED, baseSpeed))
+        : DEFAULT_TURRET_SPEC.projectileSpeed,
     projectileRadius: resolveProjectileRadius(def.delivery),
-    spreadRad: (baseSpreadDeg * Math.PI) / 180 / 2,
+    spreadRad: Math.min(MAX_SPREAD_RAD, (baseSpreadDeg * Math.PI) / 180 / 2),
     projectileCount: baseCount,
-    pierce: Math.max(0, basePierce - 1),
+    pierce: Math.min(MAX_PIERCE, Math.max(0, basePierce - 1)),
     maxHeat: HEAT_MAX,
     heatPerShot: baseHeatPerShot,
-    coolRate: round2(baseCool * (1 + coolBonus)),
+    coolRate: scaleAndRound2(baseCool, coolBonus, MAX_COOL_RATE),
     overheatCoolRate,
     overheatUnlockRatio: unlockRatio,
     delivery: def.delivery,
     knockback,
-    heatSpreadRad: (baseHeatSpreadDeg * Math.PI) / 180 / 2,
+    heatSpreadRad: Math.min(MAX_SPREAD_RAD, (baseHeatSpreadDeg * Math.PI) / 180 / 2),
     range,
     optimalRangeMax,
     farRangeDamageMult,
@@ -143,7 +218,7 @@ export function turretDefToSimSpec(
     fuseSec,
     blastRadius,
     returnDamageMult,
-    burnDps: baseBurnDps > 0 ? round2(baseBurnDps * (1 + damageBonus)) : 0,
+    burnDps: baseBurnDps > 0 ? scaleAndRound2(baseBurnDps, damageBonus, MAX_BURN_DPS) : 0,
     burnDurationSec,
     feel: {
       hitstopMs,
@@ -162,18 +237,21 @@ export function turretDefToCreateSimOptions(
   def: TurretDef,
   bonuses?: TurretAdapterBonuses,
 ): AdaptedTurretSimOptions {
-  const maxHpBonus = sanitizeNonNegativeFinite(bonuses?.maxHpBonus, 0);
-  const baseMaxHp = sanitizeNonNegativeFinite(def.hull.maxHp, 100);
-  const baseClearRepair = sanitizeNonNegativeFinite(
-    def.hull.tideClearRepair,
-    DEFAULT_TIDE_CLEAR_REPAIR,
+  const maxHpBonus = Math.min(MAX_HULL_HP, sanitizeNonNegativeFinite(bonuses?.maxHpBonus, 0));
+  const baseMaxHp = Math.min(MAX_HULL_HP, sanitizeNonNegativeFinite(def.hull.maxHp, 100));
+  const baseClearRepair = Math.min(
+    MAX_CLEAR_HEAL_AMOUNT + DEFAULT_TIDE_CLEAR_REPAIR,
+    sanitizeNonNegativeFinite(def.hull.tideClearRepair, DEFAULT_TIDE_CLEAR_REPAIR),
   );
   const baseArmorShred = Math.min(1, sanitizeNonNegativeFinite(def.stats.armorShred, 0));
 
   return {
     turretSpec: turretDefToSimSpec(def, bonuses),
-    maxHp: Math.max(1, Math.round(baseMaxHp + maxHpBonus)),
-    clearHealAmount: Math.max(0, Math.round(baseClearRepair - DEFAULT_TIDE_CLEAR_REPAIR)),
+    maxHp: Math.min(MAX_HULL_HP, Math.max(1, Math.round(baseMaxHp + maxHpBonus))),
+    clearHealAmount: Math.min(
+      MAX_CLEAR_HEAL_AMOUNT,
+      Math.max(0, Math.round(baseClearRepair - DEFAULT_TIDE_CLEAR_REPAIR)),
+    ),
     baseArmorShred,
   };
 }

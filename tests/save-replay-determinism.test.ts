@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TURRETS, type TurretId } from '../src/data/index.ts';
+import { TURRETS, type FieldTuningDef, type TurretDef, type TurretDelivery, type TurretId } from '../src/data/index.ts';
 import {
   META_BONUS_BY_ID,
   META_GATED_CARD_IDS,
@@ -18,29 +18,40 @@ import {
   DEFAULT_TURRET_SPEC,
   EXPANSION_IMPLEMENTED_CARDS,
   EXPANSION_UPGRADE_CARDS,
+  FIELD_TUNINGS,
+  FIELD_TUNING_BY_ID,
   IMPLEMENTED_UPGRADE_CARDS,
   ROAD_LEFT,
   ROAD_RIGHT,
   UPGRADE_CARDS,
+  applyFieldTuning,
   applyUpgradeCard,
+  countEligibleFieldTunings,
   countEligibleUpgrades,
   createSimState,
   getActiveSynergyPartners,
   getCardVisualMeta,
   getEffectiveTurretBlastRadius,
+  getOwnedTuningCount,
   hashSimState,
   isCardImplemented,
+  isValidFieldTuningEntry,
   isValidUpgradeCardEntry,
+  registerFieldTunings,
   registerUpgradeCards,
   resolveDraftOfferKind,
   resolveRegisteredCardPool,
+  rollFieldTuningChoices,
   rollUpgradeChoices,
   stepSim,
+  turretDefToCreateSimOptions,
+  turretDefToSimSpec,
   type CreateSimOptions,
   type SimInput,
   type SimState,
   type ThrottleTier,
 } from '../src/sim/index.ts';
+import type { AnyUpgradeCardDef } from '../src/data/cardsExpansion.ts';
 import type { UpgradeCardDef } from '../src/data/types.ts';
 
 interface MemoryStorage extends StorageLike {
@@ -2647,5 +2658,932 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
       mergedHash = hashSimState(mergedSim);
     }).not.toThrow();
     expect(mergedHash).toBe(hashSimState(mergedClone));
+  });
+
+  it('Wave-9 Finding 3: enforces exclusiveGroup across subpools/override pools via ALL_CARD_BY_ID fallback while keeping self-stacking, pool overrides, and prototype keys safe', () => {
+    const overheatBlast = ALL_CARD_BY_ID['chassis-overheat-blast']!;
+    const purgeShield = ALL_CARD_BY_ID['survival-emergency-purge-shield']!;
+    const trifurcatePrism = ALL_CARD_BY_ID['ballistics-trifurcate-prism']!;
+    const narrowChoke = ALL_CARD_BY_ID['tide-narrow-choke']!;
+
+    expect(overheatBlast.draftPolicy.exclusiveGroup).toBe('overheat_stance');
+    expect(purgeShield.draftPolicy.exclusiveGroup).toBe('overheat_stance');
+    expect(trifurcatePrism.draftPolicy.exclusiveGroup).toBe('corridor_geometry');
+    expect(narrowChoke.draftPolicy.exclusiveGroup).toBe('corridor_geometry');
+
+    // 1. Equip overheat_blast, then query/apply purge_shield using a subpool that EXCLUDES overheat_blast
+    const stanceState = createSimState(90301, { totalTides: 6 });
+    stanceState.tide = 4; // upcoming = 5
+    expect(applyUpgradeCard(stanceState, overheatBlast.id)).toBe(true);
+
+    const purgeOnlyPool: readonly AnyUpgradeCardDef[] = [purgeShield];
+    expect(countEligibleUpgrades(stanceState, purgeOnlyPool)).toBe(0);
+    expect(rollUpgradeChoices(stanceState, 3, purgeOnlyPool)).toEqual([]);
+    expect(applyUpgradeCard(stanceState, purgeShield.id, purgeOnlyPool)).toBe(false);
+    expect(stanceState.appliedUpgrades).toEqual([overheatBlast.id]);
+
+    // Switching registered pool to purgeOnlyPool must also block exclusiveGroup partner
+    registerUpgradeCards(stanceState, purgeOnlyPool);
+    expect(countEligibleUpgrades(stanceState)).toBe(0);
+    expect(rollUpgradeChoices(stanceState, 3)).toEqual([]);
+    expect(applyUpgradeCard(stanceState, purgeShield.id)).toBe(false);
+
+    // 2. Reverse direction & second canonical exclusiveGroup pair (corridor_geometry)
+    const corridorState = createSimState(90302, { totalTides: 6 });
+    corridorState.tide = 4;
+    expect(applyUpgradeCard(corridorState, narrowChoke.id)).toBe(true);
+    const prismOnlyPool: readonly AnyUpgradeCardDef[] = [trifurcatePrism];
+    expect(countEligibleUpgrades(corridorState, prismOnlyPool)).toBe(0);
+    expect(rollUpgradeChoices(corridorState, 3, prismOnlyPool)).toEqual([]);
+    expect(applyUpgradeCard(corridorState, trifurcatePrism.id, prismOnlyPool)).toBe(false);
+
+    // 3. Prototype keys in appliedUpgrades must not throw or poison lookup;
+    //    self-stacking override & explicit pool override removing exclusiveGroup still work
+    const edgeState = createSimState(90303, { totalTides: 6 });
+    edgeState.tide = 4;
+    edgeState.appliedUpgrades.push('__proto__', 'constructor', 'toString');
+    expect(countEligibleUpgrades(edgeState, [purgeShield])).toBe(1);
+
+    const stackableBlast: AnyUpgradeCardDef = {
+      ...overheatBlast,
+      draftPolicy: { ...overheatBlast.draftPolicy, maxStacks: 2 },
+    };
+    expect(applyUpgradeCard(edgeState, stackableBlast.id, [stackableBlast])).toBe(true);
+    // Same card can stack to 2 without conflicting with its own exclusiveGroup
+    expect(countEligibleUpgrades(edgeState, [stackableBlast])).toBe(1);
+    expect(applyUpgradeCard(edgeState, stackableBlast.id, [stackableBlast])).toBe(true);
+    // Pool override explicitly dropping exclusiveGroup on the equipped card takes precedence over ALL_CARD_BY_ID
+    const ungroupedBlast: AnyUpgradeCardDef = {
+      ...overheatBlast,
+      draftPolicy: {
+        minTide: overheatBlast.draftPolicy.minTide,
+        maxStacks: overheatBlast.draftPolicy.maxStacks,
+        powerBudget: overheatBlast.draftPolicy.powerBudget,
+      },
+    };
+    expect(countEligibleUpgrades(edgeState, [ungroupedBlast, purgeShield])).toBe(1);
+
+    // 4. Throwing getter on draftPolicy.exclusiveGroup is safely rejected without crashing
+    let exclusiveGroupGetterHits = 0;
+    const throwingExclusiveGroupCard = {
+      ...purgeShield,
+      id: 'throw-exclusive-group-w9',
+      draftPolicy: Object.defineProperty(
+        { ...purgeShield.draftPolicy },
+        'exclusiveGroup',
+        {
+          enumerable: true,
+          get() {
+            exclusiveGroupGetterHits += 1;
+            throw new Error('boom:exclusiveGroup');
+          },
+        },
+      ),
+    } as unknown as UpgradeCardDef;
+    expect(isValidUpgradeCardEntry(throwingExclusiveGroupCard)).toBe(false);
+    expect(countEligibleUpgrades(stanceState, [throwingExclusiveGroupCard, purgeShield])).toBe(0);
+    expect(exclusiveGroupGetterHits).toBeGreaterThanOrEqual(2);
+  });
+
+  it('Wave-9 Finding 4: hardens field tuning pool against malformed/sparse/throwing-getter entries, prototype-pollution keys, and non-finite state.tide without breaking valid direct injection', () => {
+    const rifling = FIELD_TUNING_BY_ID['tuning-barrel-rifling']!;
+    const slag = FIELD_TUNING_BY_ID['tuning-slag-coating']!;
+
+    const getterHits = {
+      id: 0,
+      name: 0,
+      summary: 0,
+      minTide: 0,
+      maxStacks: 0,
+      effect: 0,
+      effectKind: 0,
+      effectParam: 0,
+      secondReadEffect: 0,
+    };
+
+    const throwingId = Object.defineProperty({ ...rifling }, 'id', {
+      enumerable: true,
+      get() {
+        getterHits.id += 1;
+        throw new Error('boom:tuning-id');
+      },
+    }) as unknown as FieldTuningDef;
+
+    const throwingName = Object.defineProperty({ ...rifling, id: 'throw-name-t' }, 'name', {
+      enumerable: true,
+      get() {
+        getterHits.name += 1;
+        throw new Error('boom:tuning-name');
+      },
+    }) as unknown as FieldTuningDef;
+
+    const throwingSummary = Object.defineProperty(
+      { ...rifling, id: 'throw-summary-t' },
+      'summary',
+      {
+        enumerable: true,
+        get() {
+          getterHits.summary += 1;
+          throw new Error('boom:tuning-summary');
+        },
+      },
+    ) as unknown as FieldTuningDef;
+
+    const throwingMinTide = Object.defineProperty(
+      { ...rifling, id: 'throw-mintide-t' },
+      'minTide',
+      {
+        enumerable: true,
+        get() {
+          getterHits.minTide += 1;
+          throw new Error('boom:tuning-minTide');
+        },
+      },
+    ) as unknown as FieldTuningDef;
+
+    const throwingMaxStacks = Object.defineProperty(
+      { ...rifling, id: 'throw-maxstacks-t' },
+      'maxStacks',
+      {
+        enumerable: true,
+        get() {
+          getterHits.maxStacks += 1;
+          throw new Error('boom:tuning-maxStacks');
+        },
+      },
+    ) as unknown as FieldTuningDef;
+
+    const throwingEffect = Object.defineProperty(
+      { ...rifling, id: 'throw-effect-t' },
+      'effect',
+      {
+        enumerable: true,
+        get() {
+          getterHits.effect += 1;
+          throw new Error('boom:tuning-effect');
+        },
+      },
+    ) as unknown as FieldTuningDef;
+
+    const throwingEffectKind = {
+      ...rifling,
+      id: 'throw-effect-kind-t',
+      effect: Object.defineProperty({}, 'kind', {
+        enumerable: true,
+        get() {
+          getterHits.effectKind += 1;
+          throw new Error('boom:tuning-effect-kind');
+        },
+      }),
+    } as unknown as FieldTuningDef;
+
+    const throwingEffectParam = {
+      ...rifling,
+      id: 'throw-effect-param-t',
+      effect: Object.defineProperty({ kind: 'barrel_damage' }, 'damageBonusRatio', {
+        enumerable: true,
+        get() {
+          getterHits.effectParam += 1;
+          throw new Error('boom:tuning-effect-param');
+        },
+      }),
+    } as unknown as FieldTuningDef;
+
+    // Stateful getter: succeeds on 1st read, throws on 2nd read (verifies single-read snapshotting)
+    let secondReadCount = 0;
+    const secondReadThrowingTuning = Object.defineProperty(
+      { ...rifling, id: 'stateful-single-read-t' },
+      'effect',
+      {
+        enumerable: true,
+        get() {
+          secondReadCount += 1;
+          getterHits.secondReadEffect += 1;
+          if (secondReadCount > 1) {
+            throw new Error('boom:second-read-effect');
+          }
+          return rifling.effect;
+        },
+      },
+    ) as unknown as FieldTuningDef;
+
+    const protoKeyTunings: readonly FieldTuningDef[] = [
+      { ...rifling, id: '__proto__' },
+      { ...rifling, id: 'prototype' },
+      { ...rifling, id: 'constructor' },
+      { ...rifling, id: 'toString' },
+      { ...rifling, id: 'hasOwnProperty' },
+      { ...rifling, id: '' },
+    ];
+
+    const inheritedIdTuning = Object.create(rifling) as FieldTuningDef;
+    const missingEffectTuning = {
+      id: 'missing-effect-t',
+      name: '坏调校',
+      summary: '缺少 effect',
+    } as unknown as FieldTuningDef;
+    const badEffectKindTuning = {
+      ...rifling,
+      id: 'bad-kind-t',
+      effect: { kind: 'bogus_tuning_kind' },
+    } as unknown as FieldTuningDef;
+    // Dirty twin sharing rifling.id before the real rifling entry must NOT shadow the valid entry
+    const shadowedRiflingDirty = {
+      id: rifling.id,
+      name: rifling.name,
+      summary: rifling.summary,
+      effect: null,
+    } as unknown as FieldTuningDef;
+
+    // Build sparse + dirty array with real holes
+    const dirtyPool = new Array<FieldTuningDef>(4);
+    dirtyPool[1] = null as unknown as FieldTuningDef;
+    dirtyPool[3] = undefined as unknown as FieldTuningDef;
+    dirtyPool.push(
+      42 as unknown as FieldTuningDef,
+      inheritedIdTuning,
+      missingEffectTuning,
+      badEffectKindTuning,
+      shadowedRiflingDirty,
+      ...protoKeyTunings,
+      throwingId,
+      throwingName,
+      throwingSummary,
+      throwingMinTide,
+      throwingMaxStacks,
+      throwingEffect,
+      throwingEffectKind,
+      throwingEffectParam,
+      rifling,
+    );
+
+    const state = createSimState(90401, { totalTides: 6 });
+    state.tide = 2;
+
+    // 0. Direct isValidFieldTuningEntry checks across all canonical FIELD_TUNINGS and malformed entries
+    for (const canonical of FIELD_TUNINGS) {
+      expect(isValidFieldTuningEntry(canonical)).toBe(true);
+    }
+    expect(isValidFieldTuningEntry(null)).toBe(false);
+    expect(isValidFieldTuningEntry(undefined)).toBe(false);
+    expect(isValidFieldTuningEntry(inheritedIdTuning)).toBe(false);
+    expect(isValidFieldTuningEntry(missingEffectTuning)).toBe(false);
+    expect(isValidFieldTuningEntry(badEffectKindTuning)).toBe(false);
+    for (const protoEntry of protoKeyTunings) {
+      expect(isValidFieldTuningEntry(protoEntry)).toBe(false);
+    }
+    for (const throwingEntry of [
+      throwingId,
+      throwingName,
+      throwingSummary,
+      throwingMinTide,
+      throwingMaxStacks,
+      throwingEffect,
+      throwingEffectKind,
+      throwingEffectParam,
+    ]) {
+      expect(() => isValidFieldTuningEntry(throwingEntry)).not.toThrow();
+      expect(isValidFieldTuningEntry(throwingEntry)).toBe(false);
+    }
+
+    // 1. countEligibleFieldTunings, rollFieldTuningChoices, applyFieldTuning, registerFieldTunings must not throw
+    expect(() => countEligibleFieldTunings(state, dirtyPool)).not.toThrow();
+    expect(countEligibleFieldTunings(state, dirtyPool)).toBe(1);
+
+    let rolled: ReturnType<typeof rollFieldTuningChoices> = [];
+    expect(() => {
+      rolled = rollFieldTuningChoices(state, 3, dirtyPool);
+    }).not.toThrow();
+    expect(rolled.map((c) => c.id)).toEqual([rifling.id]);
+
+    // Non-array tuningPool overrides fail closed without throwing
+    const nonArrayPool = {} as unknown as FieldTuningDef[];
+    expect(countEligibleFieldTunings(state, nonArrayPool)).toBe(0);
+    expect(rollFieldTuningChoices(state, 3, nonArrayPool)).toEqual([]);
+    expect(applyFieldTuning(state, rifling.id, nonArrayPool)).toBe(false);
+
+    // registerFieldTunings with dirtyPool and nonArrayPool must sanitize & fail closed without throwing
+    const regDirtyState = createSimState(90410, { totalTides: 6 });
+    regDirtyState.tide = 2;
+    expect(() => registerFieldTunings(regDirtyState, dirtyPool)).not.toThrow();
+    expect(countEligibleFieldTunings(regDirtyState)).toBe(1);
+    expect(rollFieldTuningChoices(regDirtyState, 3).map((c) => c.id)).toEqual([rifling.id]);
+    expect(applyFieldTuning(regDirtyState, rifling.id)).toBe(true);
+    expect(getOwnedTuningCount(regDirtyState, rifling.id)).toBe(1);
+
+    expect(() => registerFieldTunings(regDirtyState, nonArrayPool)).not.toThrow();
+    expect(countEligibleFieldTunings(regDirtyState)).toBe(0);
+    expect(rollFieldTuningChoices(regDirtyState, 3)).toEqual([]);
+    expect(applyFieldTuning(regDirtyState, rifling.id)).toBe(false);
+
+    // Throwing array element getter (Object.defineProperty on array index) is caught and skipped cleanly
+    let throwingElemHits = 0;
+    const throwingElemPool: FieldTuningDef[] = [rifling, rifling];
+    Object.defineProperty(throwingElemPool, 0, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throwingElemHits += 1;
+        throw new Error('boom:tuning-array-elem-0');
+      },
+    });
+    const elemGetterState = createSimState(90411, { totalTides: 6 });
+    elemGetterState.tide = 2;
+    expect(() => countEligibleFieldTunings(elemGetterState, throwingElemPool)).not.toThrow();
+    expect(countEligibleFieldTunings(elemGetterState, throwingElemPool)).toBe(1);
+    expect(rollFieldTuningChoices(elemGetterState, 3, throwingElemPool).map((c) => c.id)).toEqual([
+      rifling.id,
+    ]);
+    expect(applyFieldTuning(elemGetterState, rifling.id, throwingElemPool)).toBe(true);
+    expect(() => registerFieldTunings(elemGetterState, throwingElemPool)).not.toThrow();
+    expect(countEligibleFieldTunings(elemGetterState)).toBe(1);
+    expect(throwingElemHits).toBeGreaterThanOrEqual(4);
+
+    // Every throwing getter fixture must have been genuinely hit (non-vacuous)
+    expect(getterHits.id).toBeGreaterThanOrEqual(4);
+    expect(getterHits.name).toBeGreaterThanOrEqual(4);
+    expect(getterHits.summary).toBeGreaterThanOrEqual(4);
+    expect(getterHits.minTide).toBeGreaterThanOrEqual(4);
+    expect(getterHits.maxStacks).toBeGreaterThanOrEqual(4);
+    expect(getterHits.effect).toBeGreaterThanOrEqual(4);
+    expect(getterHits.effectKind).toBeGreaterThanOrEqual(4);
+    expect(getterHits.effectParam).toBeGreaterThanOrEqual(4);
+
+    // 2. Prototype-pollution keys must be rejected and never mutate ownedTuningCounts or Object.prototype
+    for (const badKey of ['__proto__', 'prototype', 'constructor', 'toString', 'hasOwnProperty', '']) {
+      expect(applyFieldTuning(state, badKey, dirtyPool)).toBe(false);
+    }
+    expect(Object.prototype.hasOwnProperty.call(state.ownedTuningCounts, '__proto__')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(state.ownedTuningCounts, 'constructor')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(state.ownedTuningCounts, 'toString')).toBe(false);
+    expect(Object.getPrototypeOf(state.ownedTuningCounts)).toBe(Object.prototype);
+    expect(state.appliedUpgrades).toEqual([]);
+
+    // 3. Valid entry behind dirty entries & same-id dirty twin applies cleanly
+    expect(applyFieldTuning(state, rifling.id, dirtyPool)).toBe(true);
+    expect(getOwnedTuningCount(state, rifling.id)).toBe(1);
+
+    // 4. Single-read snapshotting protects rollFieldTuningChoices & applyFieldTuning against 2nd-read throwing getters
+    const statefulPool: readonly FieldTuningDef[] = [secondReadThrowingTuning];
+    let rolledStateful: ReturnType<typeof rollFieldTuningChoices> = [];
+    expect(() => {
+      rolledStateful = rollFieldTuningChoices(state, 3, statefulPool);
+    }).not.toThrow();
+    expect(rolledStateful.map((c) => c.id)).toEqual(['stateful-single-read-t']);
+    expect(getterHits.secondReadEffect).toBe(1);
+
+    secondReadCount = 0;
+    expect(() => {
+      expect(applyFieldTuning(state, 'stateful-single-read-t', statefulPool)).toBe(true);
+    }).not.toThrow();
+    expect(secondReadCount).toBe(1);
+
+    secondReadCount = 0;
+    expect(() => registerFieldTunings(state, statefulPool)).not.toThrow();
+    expect(secondReadCount).toBe(1);
+    expect(applyFieldTuning(state, 'stateful-single-read-t')).toBe(true);
+    expect(secondReadCount).toBe(1);
+    expect(getOwnedTuningCount(state, 'stateful-single-read-t')).toBe(2);
+
+    // 5. Non-finite state.tide fails closed across count, roll, and applyFieldTuning
+    const nonFiniteState = createSimState(90402, { totalTides: 6 });
+    for (const badTide of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      nonFiniteState.tide = badTide;
+      expect(countEligibleFieldTunings(nonFiniteState)).toBe(0);
+      expect(rollFieldTuningChoices(nonFiniteState, 3)).toEqual([]);
+      expect(applyFieldTuning(nonFiniteState, rifling.id)).toBe(false);
+      expect(applyFieldTuning(nonFiniteState, slag.id)).toBe(false);
+    }
+    expect(nonFiniteState.appliedUpgrades).toEqual([]);
+    expect(Object.keys(nonFiniteState.ownedTuningCounts)).toEqual([]);
+
+    // 6. Valid finite tide keeps direct injection contract for applyFieldTuning while draft filtering still honors minTide
+    const validLowTideState = createSimState(90403, { totalTides: 6 });
+    validLowTideState.tide = 1; // upcoming = 2 < slag.minTide (5)
+    expect(rollFieldTuningChoices(validLowTideState, 6).some((c) => c.id === slag.id)).toBe(false);
+    expect(applyFieldTuning(validLowTideState, slag.id)).toBe(true);
+    expect(getOwnedTuningCount(validLowTideState, slag.id)).toBe(1);
+  });
+
+  it('Wave-9 R2 [P1-1]: hardens state.ownedTuningCounts (null/undefined/array/prototype/NaN/throwing-getter) with strict count/roll parity and safe applyFieldTuning initialization', () => {
+    const rifling = FIELD_TUNING_BY_ID['tuning-barrel-rifling']!;
+    const singlePool: readonly FieldTuningDef[] = [rifling];
+
+    // Prototype keys and non-string tuningId must fail closed in getOwnedTuningCount
+    const probeState = createSimState(91100, { totalTides: 6 });
+    probeState.tide = 2;
+    expect(getOwnedTuningCount(probeState, '__proto__')).toBe(0);
+    expect(getOwnedTuningCount(probeState, 'constructor')).toBe(0);
+    expect(getOwnedTuningCount(probeState, 'toString')).toBe(0);
+    expect(getOwnedTuningCount(probeState, '')).toBe(0);
+    expect(getOwnedTuningCount(probeState, 123 as unknown as string)).toBe(0);
+
+    let throwingCountsGetterHits = 0;
+    const makeThrowingCounts = (): Record<string, number> =>
+      Object.defineProperty({}, rifling.id, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throwingCountsGetterHits += 1;
+          throw new Error('boom:ownedTuningCounts-getter');
+        },
+      }) as Record<string, number>;
+
+    const abnormalCases: readonly { readonly label: string; readonly makeCounts: () => unknown }[] = [
+      { label: 'null', makeCounts: () => null },
+      { label: 'undefined', makeCounts: () => undefined },
+      { label: 'array', makeCounts: () => [] },
+      {
+        label: 'prototype-inherited',
+        makeCounts: () => Object.create({ [rifling.id]: 99 }),
+      },
+      {
+        label: 'NaN-entry',
+        makeCounts: () => ({ [rifling.id]: Number.NaN }),
+      },
+      {
+        label: 'negative-entry',
+        makeCounts: () => ({ [rifling.id]: -5 }),
+      },
+      {
+        label: 'throwing-getter',
+        makeCounts: () => makeThrowingCounts(),
+      },
+    ];
+
+    for (let idx = 0; idx < abnormalCases.length; idx += 1) {
+      const testCase = abnormalCases[idx]!;
+      const sim = createSimState(91101 + idx, { totalTides: 6 });
+      sim.tide = 2;
+      sim.ownedTuningCounts = testCase.makeCounts() as Record<string, number>;
+
+      expect(() => getOwnedTuningCount(sim, rifling.id), testCase.label).not.toThrow();
+      expect(getOwnedTuningCount(sim, rifling.id), testCase.label).toBe(0);
+
+      let eligibleCount = -1;
+      expect(() => {
+        eligibleCount = countEligibleFieldTunings(sim, singlePool);
+      }, testCase.label).not.toThrow();
+      expect(eligibleCount, testCase.label).toBe(1);
+
+      let rolled: ReturnType<typeof rollFieldTuningChoices> = [];
+      expect(() => {
+        rolled = rollFieldTuningChoices(sim, 3, singlePool);
+      }, testCase.label).not.toThrow();
+      expect(rolled.length, `${testCase.label}: count/roll parity`).toBe(eligibleCount);
+      expect(rolled.map((c) => c.id), testCase.label).toEqual([rifling.id]);
+
+      let applied = false;
+      expect(() => {
+        applied = applyFieldTuning(sim, rifling.id, singlePool);
+      }, testCase.label).not.toThrow();
+      expect(applied, testCase.label).toBe(true);
+      expect(getOwnedTuningCount(sim, rifling.id), testCase.label).toBe(1);
+    }
+
+    // Throwing getter must have been genuinely hit across getOwnedTuningCount / count / roll / apply
+    expect(throwingCountsGetterHits).toBeGreaterThanOrEqual(4);
+  });
+
+  it('Wave-9 R2 [P1-2]: rejects NaN/Infinity/negative/invalid-bound minTide, maxStacks, and all 6 effect.kind params, normalizes fractional bounds consistently, and prevents dirty twins from poisoning seen', () => {
+    const rifling = FIELD_TUNING_BY_ID['tuning-barrel-rifling']!;
+    const servo = FIELD_TUNING_BY_ID['tuning-feed-servo']!;
+    const fins = FIELD_TUNING_BY_ID['tuning-cooling-fins']!;
+    const patch = FIELD_TUNING_BY_ID['tuning-hull-patch']!;
+    const brace = FIELD_TUNING_BY_ID['tuning-bulkhead-brace']!;
+    const slag = FIELD_TUNING_BY_ID['tuning-slag-coating']!;
+
+    const badNonNegativeNums = [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      -0.01,
+      -1,
+    ];
+
+    // 1. Invalid minTide values rejected; fractional >= 1 normalized with Math.trunc and count/roll consistent
+    for (const badMinTide of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      0,
+      0.5,
+      -1,
+    ]) {
+      expect(
+        isValidFieldTuningEntry({ ...rifling, id: `bad-mintide-${String(badMinTide)}`, minTide: badMinTide }),
+      ).toBe(false);
+    }
+
+    const fractionalMinTideTuning: FieldTuningDef = {
+      ...rifling,
+      id: 'fractional-mintide-2-5',
+      minTide: 2.5,
+    };
+    expect(isValidFieldTuningEntry(fractionalMinTideTuning)).toBe(true);
+
+    const tideState = createSimState(91201, { totalTides: 20 });
+    tideState.tide = 0; // upcoming = 1 < trunc(2.5) = 2
+    expect(countEligibleFieldTunings(tideState, [fractionalMinTideTuning])).toBe(0);
+    expect(rollFieldTuningChoices(tideState, 3, [fractionalMinTideTuning])).toEqual([]);
+
+    tideState.tide = 1; // upcoming = 2 >= trunc(2.5) = 2
+    expect(countEligibleFieldTunings(tideState, [fractionalMinTideTuning])).toBe(1);
+    expect(rollFieldTuningChoices(tideState, 3, [fractionalMinTideTuning]).map((c) => c.id)).toEqual([
+      fractionalMinTideTuning.id,
+    ]);
+
+    // High finite minTide (> 1_000) must not be truncated to 1_000 in countEligibleFieldTunings
+    const highMinTideTuning: FieldTuningDef = {
+      ...rifling,
+      id: 'high-mintide-2000',
+      minTide: 2000,
+    };
+    expect(isValidFieldTuningEntry(highMinTideTuning)).toBe(true);
+    tideState.tide = 1000; // upcoming = 1001 < 2000
+    expect(countEligibleFieldTunings(tideState, [highMinTideTuning])).toBe(0);
+    expect(rollFieldTuningChoices(tideState, 3, [highMinTideTuning])).toEqual([]);
+
+    // 2. Invalid maxStacks values rejected; fractional >= 1 normalized with Math.trunc
+    for (const badMaxStacks of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      0,
+      0.5,
+      -1,
+    ]) {
+      expect(
+        isValidFieldTuningEntry({
+          ...rifling,
+          id: `bad-maxstacks-${String(badMaxStacks)}`,
+          maxStacks: badMaxStacks,
+        }),
+      ).toBe(false);
+    }
+
+    const fractionalMaxStacksTuning: FieldTuningDef = {
+      ...rifling,
+      id: 'fractional-maxstacks-2-5',
+      maxStacks: 2.5,
+    };
+    expect(isValidFieldTuningEntry(fractionalMaxStacksTuning)).toBe(true);
+    const stackState = createSimState(91202, { totalTides: 6 });
+    stackState.tide = 2;
+    stackState.ownedTuningCounts[fractionalMaxStacksTuning.id] = 2;
+    expect(countEligibleFieldTunings(stackState, [fractionalMaxStacksTuning])).toBe(0);
+    expect(rollFieldTuningChoices(stackState, 3, [fractionalMaxStacksTuning])).toEqual([]);
+    expect(applyFieldTuning(stackState, fractionalMaxStacksTuning.id, [fractionalMaxStacksTuning])).toBe(
+      false,
+    );
+
+    // 3. All 6 effect.kind numeric parameters reject NaN / ±Infinity / negative while accepting valid 0
+    for (const bad of badNonNegativeNums) {
+      expect(
+        isValidFieldTuningEntry({
+          ...rifling,
+          id: 'bad-barrel',
+          effect: { kind: 'barrel_damage', damageBonusRatio: bad },
+        }),
+      ).toBe(false);
+
+      expect(
+        isValidFieldTuningEntry({
+          ...servo,
+          id: 'bad-cadence-rate',
+          effect: { kind: 'fire_cadence', fireRateBonusRatio: bad },
+        }),
+      ).toBe(false);
+
+      expect(
+        isValidFieldTuningEntry({
+          ...servo,
+          id: 'bad-cadence-heat',
+          effect: { kind: 'fire_cadence', fireRateBonusRatio: 0.01, heatPerShotMultiplier: bad },
+        }),
+      ).toBe(false);
+
+      expect(
+        isValidFieldTuningEntry({
+          ...fins,
+          id: 'bad-cool-rate',
+          effect: { kind: 'cooling_capacity', coolRateBonusRatio: bad, heatCapacityBonus: 4 },
+        }),
+      ).toBe(false);
+
+      expect(
+        isValidFieldTuningEntry({
+          ...fins,
+          id: 'bad-cool-cap',
+          effect: { kind: 'cooling_capacity', coolRateBonusRatio: 0.01, heatCapacityBonus: bad },
+        }),
+      ).toBe(false);
+
+      expect(
+        isValidFieldTuningEntry({
+          ...patch,
+          id: 'bad-repair',
+          effect: { kind: 'hull_repair', instantRepair: bad },
+        }),
+      ).toBe(false);
+
+      expect(
+        isValidFieldTuningEntry({
+          ...brace,
+          id: 'bad-plating-hp',
+          effect: { kind: 'hull_plating', maxHpBonus: bad, instantRepair: 4 },
+        }),
+      ).toBe(false);
+
+      expect(
+        isValidFieldTuningEntry({
+          ...brace,
+          id: 'bad-plating-repair',
+          effect: { kind: 'hull_plating', maxHpBonus: 8, instantRepair: bad },
+        }),
+      ).toBe(false);
+
+      expect(
+        isValidFieldTuningEntry({
+          ...slag,
+          id: 'bad-shred',
+          effect: { kind: 'armor_penetration', armorShredBonus: bad },
+        }),
+      ).toBe(false);
+    }
+
+    // Valid 0 values across all 6 effect kinds remain accepted
+    const zeroValidEntries: readonly FieldTuningDef[] = [
+      { ...rifling, id: 'zero-barrel', effect: { kind: 'barrel_damage', damageBonusRatio: 0 } },
+      {
+        ...servo,
+        id: 'zero-cadence',
+        effect: { kind: 'fire_cadence', fireRateBonusRatio: 0, heatPerShotMultiplier: 0 },
+      },
+      {
+        ...fins,
+        id: 'zero-cooling',
+        effect: { kind: 'cooling_capacity', coolRateBonusRatio: 0, heatCapacityBonus: 0 },
+      },
+      { ...patch, id: 'zero-repair', effect: { kind: 'hull_repair', instantRepair: 0 } },
+      {
+        ...brace,
+        id: 'zero-plating',
+        effect: { kind: 'hull_plating', maxHpBonus: 0, instantRepair: 0 },
+      },
+      { ...slag, id: 'zero-shred', effect: { kind: 'armor_penetration', armorShredBonus: 0 } },
+    ];
+    for (const zeroEntry of zeroValidEntries) {
+      expect(isValidFieldTuningEntry(zeroEntry), zeroEntry.id).toBe(true);
+    }
+
+    // 4. Dirty twins (maxStacks: NaN, damageBonusRatio: NaN) placed BEFORE valid rifling must NOT poison seen
+    const dirtyMaxStacksTwin: FieldTuningDef = { ...rifling, maxStacks: Number.NaN };
+    const dirtyDamageTwin: FieldTuningDef = {
+      ...rifling,
+      effect: { kind: 'barrel_damage', damageBonusRatio: Number.NaN },
+    };
+    const shadowedPool: readonly FieldTuningDef[] = [dirtyMaxStacksTwin, dirtyDamageTwin, rifling];
+
+    const twinState = createSimState(91203, { totalTides: 6 });
+    twinState.tide = 2;
+    expect(countEligibleFieldTunings(twinState, shadowedPool)).toBe(1);
+    expect(rollFieldTuningChoices(twinState, 3, shadowedPool).map((c) => c.id)).toEqual([rifling.id]);
+    expect(applyFieldTuning(twinState, rifling.id, shadowedPool)).toBe(true);
+    const riflingBonus =
+      rifling.effect.kind === 'barrel_damage' ? rifling.effect.damageBonusRatio : 0;
+    expect(twinState.cardMods.tuningDamageBonus).toBeCloseTo(riflingBonus, 4);
+    expect(getOwnedTuningCount(twinState, rifling.id)).toBe(1);
+
+    const regTwinState = createSimState(91204, { totalTides: 6 });
+    regTwinState.tide = 2;
+    registerFieldTunings(regTwinState, shadowedPool);
+    expect(countEligibleFieldTunings(regTwinState)).toBe(1);
+    expect(rollFieldTuningChoices(regTwinState, 3).map((c) => c.id)).toEqual([rifling.id]);
+    expect(applyFieldTuning(regTwinState, rifling.id)).toBe(true);
+    expect(regTwinState.cardMods.tuningDamageBonus).toBeCloseTo(riflingBonus, 4);
+  });
+
+  it('Wave-9 R2 [P2-1 / Finding 3]: honors leading same-ID pool override [ungroupedBlast, ...UPGRADE_CARDS] and safely handles non-string appliedUpgrades / exclusiveGroup', () => {
+    const overheatBlast = ALL_CARD_BY_ID['chassis-overheat-blast']!;
+    const purgeShield = ALL_CARD_BY_ID['survival-emergency-purge-shield']!;
+
+    const ungroupedBlast: AnyUpgradeCardDef = {
+      ...overheatBlast,
+      draftPolicy: {
+        minTide: overheatBlast.draftPolicy.minTide,
+        maxStacks: overheatBlast.draftPolicy.maxStacks,
+        powerBudget: overheatBlast.draftPolicy.powerBudget,
+      },
+    };
+
+    // 1. Leading override [ungroupedBlast, ...UPGRADE_CARDS] must win over trailing original overheatBlast
+    const overrideState = createSimState(91301, { totalTides: 6 });
+    overrideState.tide = 4;
+    expect(applyUpgradeCard(overrideState, overheatBlast.id)).toBe(true);
+
+    const leadingOverridePool: readonly AnyUpgradeCardDef[] = [ungroupedBlast, ...UPGRADE_CARDS];
+    const compactOverridePool: readonly AnyUpgradeCardDef[] = [
+      ungroupedBlast,
+      overheatBlast,
+      purgeShield,
+    ];
+    expect(countEligibleUpgrades(overrideState, compactOverridePool)).toBe(1);
+    expect(rollUpgradeChoices(overrideState, 3, compactOverridePool).map((c) => c.id)).toEqual([
+      purgeShield.id,
+    ]);
+    expect(
+      rollUpgradeChoices(overrideState, UPGRADE_CARDS.length, leadingOverridePool).some(
+        (c) => c.id === purgeShield.id,
+      ),
+    ).toBe(true);
+    expect(applyUpgradeCard(overrideState, purgeShield.id, leadingOverridePool)).toBe(true);
+
+    // 2. Non-string entries (null, 42) in state.appliedUpgrades must not throw or poison exclusiveGroup checks
+    const nonStringAppliedState = createSimState(91302, { totalTides: 6 });
+    nonStringAppliedState.tide = 4;
+    nonStringAppliedState.appliedUpgrades.push(
+      null as unknown as string,
+      42 as unknown as string,
+    );
+    expect(() => countEligibleUpgrades(nonStringAppliedState, [purgeShield])).not.toThrow();
+    expect(countEligibleUpgrades(nonStringAppliedState, [purgeShield])).toBe(1);
+    expect(rollUpgradeChoices(nonStringAppliedState, 3, [purgeShield]).map((c) => c.id)).toEqual([
+      purgeShield.id,
+    ]);
+    expect(applyUpgradeCard(nonStringAppliedState, overheatBlast.id)).toBe(true);
+    // After equipping overheatBlast alongside non-string appliedUpgrades, purgeShield is still blocked cleanly
+    expect(countEligibleUpgrades(nonStringAppliedState, [purgeShield])).toBe(0);
+    expect(rollUpgradeChoices(nonStringAppliedState, 3, [purgeShield])).toEqual([]);
+    expect(applyUpgradeCard(nonStringAppliedState, purgeShield.id, [purgeShield])).toBe(false);
+
+    // 3. Non-string draftPolicy.exclusiveGroup (123, null) rejected safely without crashing
+    const numericGroupCard = {
+      ...purgeShield,
+      id: 'bad-exclusive-group-num',
+      draftPolicy: { ...purgeShield.draftPolicy, exclusiveGroup: 123 },
+    } as unknown as UpgradeCardDef;
+    const nullGroupCard = {
+      ...purgeShield,
+      id: 'bad-exclusive-group-null',
+      draftPolicy: { ...purgeShield.draftPolicy, exclusiveGroup: null },
+    } as unknown as UpgradeCardDef;
+
+    expect(isValidUpgradeCardEntry(numericGroupCard)).toBe(false);
+    expect(isValidUpgradeCardEntry(nullGroupCard)).toBe(false);
+
+    const groupCheckState = createSimState(91303, { totalTides: 6 });
+    groupCheckState.tide = 4;
+    expect(() =>
+      countEligibleUpgrades(groupCheckState, [numericGroupCard, nullGroupCard, purgeShield]),
+    ).not.toThrow();
+    expect(
+      countEligibleUpgrades(groupCheckState, [numericGroupCard, nullGroupCard, purgeShield]),
+    ).toBe(1);
+    expect(
+      rollUpgradeChoices(groupCheckState, 3, [numericGroupCard, nullGroupCard, purgeShield]).map(
+        (c) => c.id,
+      ),
+    ).toEqual([purgeShield.id]);
+    expect(
+      applyUpgradeCard(groupCheckState, numericGroupCard.id, [numericGroupCard, nullGroupCard]),
+    ).toBe(false);
+    expect(
+      applyUpgradeCard(groupCheckState, nullGroupCard.id, [numericGroupCard, nullGroupCard]),
+    ).toBe(false);
+  });
+
+  it('Wave-9 Finding 5: clamps extreme finite turretAdapter inputs to engine upper bounds (preventing Infinity fallback to defaults) and provides fallback projectileRadius for unknown delivery', () => {
+    const extremeBonuses = {
+      damageBonusRatio: 1e308,
+      coolRateBonusRatio: 1e308,
+      maxHpBonus: 1e308,
+    };
+
+    for (const def of TURRETS) {
+      const opts = turretDefToCreateSimOptions(def, extremeBonuses);
+      expect(Number.isFinite(opts.turretSpec.damage)).toBe(true);
+      expect(Number.isFinite(opts.turretSpec.coolRate)).toBe(true);
+      expect(Number.isFinite(opts.turretSpec.overheatCoolRate)).toBe(true);
+      expect(Number.isFinite(opts.turretSpec.burnDps ?? 0)).toBe(true);
+      expect(Number.isFinite(opts.maxHp)).toBe(true);
+      expect(Number.isFinite(opts.clearHealAmount)).toBe(true);
+
+      expect(opts.turretSpec.damage).toBe(1_000_000_000);
+      expect(opts.turretSpec.coolRate).toBe(1_000_000);
+      expect(opts.maxHp).toBe(1_000_000_000);
+      if (def.stats.burnDps > 0) {
+        expect(opts.turretSpec.burnDps).toBe(1_000_000);
+      } else {
+        expect(opts.turretSpec.burnDps).toBe(0);
+      }
+
+      // Passing adapted options into createSimState must preserve capped values (NEVER fall back to defaults 20/26/100/0)
+      const sim = createSimState(90501, opts);
+      expect(sim.turret.spec.damage).toBe(1_000_000_000);
+      expect(sim.turret.spec.coolRate).toBe(1_000_000);
+      expect(sim.maxHp).toBe(1_000_000_000);
+      if (def.stats.burnDps > 0) {
+        expect(sim.turret.spec.burnDps).toBe(1_000_000);
+      }
+    }
+
+    // Extreme finite TurretDef fields: tiny overheatLockSec (1e-308) and huge finite stats
+    const cinder = TURRETS.find((t) => t.id === 'cinderlob')!;
+    const extremeDef: TurretDef = {
+      ...cinder,
+      stats: {
+        ...cinder.stats,
+        damage: 1e308,
+        fireRate: 1e308,
+        projectileCount: 1e308,
+        projectileSpeed: 1e308,
+        pierce: 1e308,
+        spreadDeg: 1e308,
+        heatSpreadDeg: 1e308,
+        heatPerShot: 1e308,
+        coolPerSec: 1e308,
+        overheatLockSec: 1e-308,
+        knockback: 1e308,
+        critMultiplier: 1e308,
+        range: 1e308,
+        optimalRangeMax: 1e308,
+        pierceDamageRamp: 1e308,
+        fuseSec: 1e308,
+        blastRadius: 1e308,
+        returnDamageMult: 1e308,
+        burnDps: 1e308,
+        burnDurationSec: 1e308,
+      },
+      hull: {
+        maxHp: 1e308,
+        tideClearRepair: 1e308,
+      },
+      feel: {
+        ...cinder.feel,
+        hitstopMs: 1e308,
+      },
+    };
+
+    const extremeOpts = turretDefToCreateSimOptions(extremeDef, extremeBonuses);
+    expect(extremeOpts.turretSpec.overheatCoolRate).toBe(1_000_000);
+    expect(extremeOpts.turretSpec.spreadRad).toBe(Math.PI / 2);
+    expect(extremeOpts.turretSpec.heatSpreadRad).toBe(Math.PI / 2);
+    expect(extremeOpts.turretSpec.damage).toBe(1_000_000_000);
+    expect(extremeOpts.turretSpec.coolRate).toBe(1_000_000);
+    expect(extremeOpts.turretSpec.burnDps).toBe(1_000_000);
+    expect(extremeOpts.turretSpec.fireRate).toBe(1_000);
+    expect(extremeOpts.turretSpec.projectileSpeed).toBe(100_000);
+    expect(extremeOpts.turretSpec.projectileCount).toBe(64);
+    expect(extremeOpts.turretSpec.pierce).toBe(1_000);
+    expect(extremeOpts.maxHp).toBe(1_000_000_000);
+    expect(extremeOpts.clearHealAmount).toBe(1_000_000_000);
+
+    const extremeSim = createSimState(90502, extremeOpts);
+    expect(extremeSim.turret.spec.overheatCoolRate).toBe(1_000_000);
+    expect(extremeSim.turret.spec.spreadRad).toBe(Math.PI / 2);
+    expect(extremeSim.turret.spec.heatSpreadRad).toBe(Math.PI / 2);
+    expect(extremeSim.turret.spec.damage).toBe(1_000_000_000);
+    expect(extremeSim.maxHp).toBe(1_000_000_000);
+    expect(extremeSim.clearHealAmount).toBe(1_000_000_000);
+
+    // Runtime unknown delivery must fall back to DEFAULT_TURRET_SPEC.projectileRadius (never undefined)
+    const unknownDeliveryDef: TurretDef = {
+      ...cinder,
+      delivery: 'unknown_orbital_beam' as unknown as TurretDelivery,
+    };
+    const unknownSpec = turretDefToSimSpec(unknownDeliveryDef);
+    expect(unknownSpec.projectileRadius).toBe(DEFAULT_TURRET_SPEC.projectileRadius);
+    expect(Number.isFinite(unknownSpec.projectileRadius)).toBe(true);
+
+    // Normal turret + normal bonuses preserve exact legacy numeric output
+    const normalOpts = turretDefToCreateSimOptions(cinder, {
+      damageBonusRatio: 0.15,
+      coolRateBonusRatio: 0.12,
+      maxHpBonus: 25,
+    });
+    expect(normalOpts.turretSpec.damage).toBe(Number((cinder.stats.damage * 1.15).toFixed(2)));
+    expect(normalOpts.turretSpec.coolRate).toBe(
+      Number((cinder.stats.coolPerSec * 1.12).toFixed(2)),
+    );
+    expect(normalOpts.turretSpec.burnDps).toBe(Number((cinder.stats.burnDps * 1.15).toFixed(2)));
+    expect(normalOpts.maxHp).toBe(cinder.hull.maxHp + 25);
+
+    // Zero damage with 1e308 bonus stays 0 (never NaN); sub-minimum positive fireRate/speed clamp to engine floors
+    const zeroAndFloorDef: TurretDef = {
+      ...cinder,
+      stats: {
+        ...cinder.stats,
+        damage: 0,
+        burnDps: 0,
+        fireRate: 1e-308,
+        projectileSpeed: 1e-308,
+      },
+    };
+    const floorSpec = turretDefToSimSpec(zeroAndFloorDef, extremeBonuses);
+    expect(floorSpec.damage).toBe(0);
+    expect(floorSpec.burnDps).toBe(0);
+    expect(floorSpec.fireRate).toBe(0.01);
+    expect(floorSpec.projectileSpeed).toBe(1);
   });
 });
