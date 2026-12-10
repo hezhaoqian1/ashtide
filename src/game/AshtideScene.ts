@@ -203,6 +203,7 @@ import {
   drawFlareSkitterDetailOverlay,
   drawKilnRamDetailOverlay,
   drawScorchHexerDetailOverlay,
+  drawScorchHexerThermalSightline,
   drawScorchWakeNearDeathCorePulse,
   drawSlagAegisDetailOverlay,
   drawSlagAegisShieldHitFlash,
@@ -6540,6 +6541,12 @@ export class AshtideScene extends Phaser.Scene {
   private bannerSuppressedByDebut = false;
   private readonly bulwarkEmitterPool: ActiveBulwarkEmitter[] = [];
   private activeBulwarkEmitterCount = 0;
+  private readonly scorchHexerSightlinePool: Array<{
+    drawX: number;
+    drawY: number;
+    radius: number;
+    chargeRatio: number;
+  }> = [];
   private activeLaw2TempoSurge = false;
   private readonly bossEscortAuraPool: Array<{
     id: number;
@@ -13884,6 +13891,7 @@ export class AshtideScene extends Phaser.Scene {
       this.preStepAsherCount = 0;
       this.bulwarkEmitterPool.length = 0;
       this.activeBulwarkEmitterCount = 0;
+      this.scorchHexerSightlinePool.length = 0;
       this.activeBossEscortAuraCount = 0;
       this.hadRedlineProjectileInFlight = false;
       this.breachFlashMs = 0;
@@ -26012,6 +26020,7 @@ export class AshtideScene extends Phaser.Scene {
         : 0;
     let emitterCount = 0;
     let bossEscortAuraCount = 0;
+    let sightlineCount = 0;
     let hasActiveBossInWorld = false;
     let hasAnyVisualShieldTetherBoss = false;
     let firstLivingBossIdx = -1;
@@ -26071,6 +26080,47 @@ export class AshtideScene extends Phaser.Scene {
         }
         if (asher.summonerBossId !== undefined && asher.y + asher.radius > TOP_ENGAGE_Y) {
           this.summonedEscortScratch.push(asher);
+        }
+        if (
+          asher.kind === 'scorch-hexer' ||
+          (asher.archetype === 'spitter' && (asher.turretHeatOnHit ?? 0) > 0)
+        ) {
+          const sightCharge = computeScorchHexerChargeRatio(asher, this.sim.world.defenseLineY);
+          if (sightCharge > 0) {
+            const sPos = this.renderInterp.getAsherPos(asher, renderAlpha, this.interpPosScratch);
+            const sDrawY = sPos.y;
+            if (sDrawY + asher.radius * 1.55 + 16 > WORLD_HIGHWAY_CLIP_BOUNDS.minY) {
+              let sDrawX = sPos.x;
+              if (partingIntensity > 0.01) {
+                sDrawX += computePartingVisualOffsetX(
+                  sPos.x,
+                  sPos.y,
+                  false,
+                  bossWarn.corridorLaneX,
+                  partingIntensity,
+                  this.sim.world.roadLeft,
+                  this.sim.world.roadRight,
+                  asher.radius,
+                );
+              }
+              let sSlot = this.scorchHexerSightlinePool[sightlineCount];
+              if (sSlot === undefined) {
+                sSlot = {
+                  drawX: sDrawX,
+                  drawY: sDrawY,
+                  radius: asher.radius,
+                  chargeRatio: sightCharge,
+                };
+                this.scorchHexerSightlinePool.push(sSlot);
+              } else {
+                sSlot.drawX = sDrawX;
+                sSlot.drawY = sDrawY;
+                sSlot.radius = asher.radius;
+                sSlot.chargeRatio = sightCharge;
+              }
+              sightlineCount += 1;
+            }
+          }
         }
         if (asher.y + asher.radius <= TOP_ENGAGE_Y || asher.bulwarkAura === undefined) {
           continue;
@@ -26151,6 +26201,31 @@ export class AshtideScene extends Phaser.Scene {
               ashlingHudClip,
             );
           }
+        }
+      }
+      // Ground-layer #8 scorch-hexer (including E6 scorch-hexer-bastion) 0.65s Thermal Lock-On
+      // Sightline telegraph drawn strictly BEFORE Boss/non-Boss hulls, shields, bars & crowns
+      // across BOTH full-detail and swarm_lod (zero extra sim.ashers scan, zero GC).
+      if (sightlineCount > 0) {
+        const sightlineHudClip = this.resolveAshlingHudClip();
+        const sightlineReducedMotion = this.isReducedMotionActive();
+        const sightlineTargetY = this.sim.world.defenseLineY - 4;
+        for (let i = 0; i < sightlineCount; i += 1) {
+          const sl = this.scorchHexerSightlinePool[i]!;
+          drawScorchHexerThermalSightline(
+            g,
+            sl.drawX,
+            sl.drawY,
+            sl.radius,
+            TURRET_X,
+            sightlineTargetY,
+            sl.chargeRatio,
+            this.accessibility.flashEnabled,
+            worldFlashIntensity,
+            this.visualTimeMs,
+            sightlineReducedMotion,
+            sightlineHudClip,
+          );
         }
       }
 
