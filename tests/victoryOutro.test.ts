@@ -932,37 +932,68 @@ describe('Resilience against negative, NaN, Infinity, and huge dtMs / inputs', (
       assertSnapshotFinite(snap);
       expect(snap.elapsedMs).toBe(0);
       expect(snap.act).toBe('detonation');
+      expect(snap.flashFactor, '[Audit R6-3] NaN flashIntensity fails closed to 0').toBe(0);
     }
 
-    // Advance into Act 2, then poke with hostile dtMs and out-of-range flashIntensity
+    // Advance into Act 2, then poke with hostile dtMs and out-of-range / non-finite flashIntensity
     ctrl.update(2000, { flashEnabled: true, flashIntensity: -99 });
     assertSnapshotFinite(ctrl.getSnapshot());
     expect(ctrl.getSnapshot().act).toBe('tide_recede');
     expect(ctrl.getSnapshot().flashFactor).toBe(0);
+
+    for (const badFlash of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const sBad = ctrl.update(0, { flashEnabled: true, flashIntensity: badFlash });
+      assertSnapshotFinite(sBad);
+      expect(
+        sBad.flashFactor,
+        `[Audit R6-3] victoryOutro flashIntensity=${String(badFlash)} fails closed to 0`,
+      ).toBe(0);
+    }
 
     ctrl.update(Number.NaN, { flashEnabled: true, flashIntensity: 999 });
     assertSnapshotFinite(ctrl.getSnapshot());
     expect(ctrl.getSnapshot().elapsedMs).toBe(2000);
     expect(ctrl.getSnapshot().flashFactor).toBe(1);
 
-    // Huge finite dtMs advances cleanly into settlement without NaN or Infinity
+    // Huge finite dtMs advances cleanly into settlement without NaN or Infinity; +Infinity flash fails closed to 0
     ctrl.update(Number.MAX_VALUE, {
       flashEnabled: true,
       flashIntensity: Number.POSITIVE_INFINITY,
     });
     const settled = ctrl.getSnapshot();
     assertSnapshotFinite(settled);
+    expect(settled.flashFactor, '[Audit R6-3] +Infinity flashIntensity fails closed to 0').toBe(0);
     expect(settled.act).toBe('settlement');
     expect(settled.settlementReady).toBe(true);
     expect(ctrl.isHoldingSettlement()).toBe(false);
     expect(settled.settlementBackdropAlpha).toBe(1);
 
-    const gfx = createStrictGraphicsMock();
-    drawClimaxTideRecede(gfx, settled, {
-      flashEnabled: true,
-      flashIntensity: Number.NaN,
-    });
-    assertAllCallsInsideViewport(gfx);
+    // Verify drawClimaxTideRecede and drawClimaxVictoryCrest fail closed identically to Flash-OFF on NaN/±Infinity
+    const gfxOff = createStrictGraphicsMock();
+    drawClimaxTideRecede(gfxOff, settled, { flashEnabled: false, flashIntensity: 0 });
+    const crestOff = createStrictGraphicsMock();
+    drawClimaxVictoryCrest(crestOff, { flashEnabled: false, flashIntensity: 0, visualTimeMs: 400 });
+    for (const badFlash of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const gfxBad = createStrictGraphicsMock();
+      drawClimaxTideRecede(gfxBad, settled, { flashEnabled: true, flashIntensity: badFlash });
+      assertAllCallsInsideViewport(gfxBad);
+      expect(
+        gfxBad.calls,
+        `[Audit R6-3] drawClimaxTideRecede bad=${String(badFlash)} matches Flash-OFF`,
+      ).toEqual(gfxOff.calls);
+
+      const crestBad = createStrictGraphicsMock();
+      drawClimaxVictoryCrest(crestBad, {
+        flashEnabled: true,
+        flashIntensity: badFlash,
+        visualTimeMs: 400,
+      });
+      assertAllCallsInsideViewport(crestBad);
+      expect(
+        crestBad.calls,
+        `[Audit R6-3] drawClimaxVictoryCrest bad=${String(badFlash)} matches Flash-OFF`,
+      ).toEqual(crestOff.calls);
+    }
   });
 
   it('keeps drawClimaxVictoryCrest finite and inside 540x960 under hostile inputs', () => {

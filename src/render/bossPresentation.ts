@@ -385,7 +385,17 @@ function resolveSafeFlashIntensity(
 }
 
 function fract(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
   return value - Math.floor(value);
+}
+
+function addFiniteMs(base: number, delta: number): number {
+  const safeBase = Number.isFinite(base) && base >= 0 ? base : 0;
+  const safeDelta = sanitizeDtMs(delta);
+  const sum = safeBase + safeDelta;
+  return Number.isFinite(sum) ? sum : safeBase;
 }
 
 function smoothstep01(t: number): number {
@@ -957,11 +967,13 @@ export class BossPresentationController {
     }
 
     const flashEnabled = accessibility?.flashEnabled ?? this.lastFlashEnabled;
-    const flashIntensity = flashEnabled
-      ? resolveSafeFlashIntensity(accessibility?.flashIntensity, this.lastFlashIntensity)
-      : 0;
+    const safeIntensity = resolveSafeFlashIntensity(
+      accessibility?.flashIntensity,
+      this.lastFlashIntensity,
+    );
+    const flashIntensity = flashEnabled ? safeIntensity : 0;
     this.lastFlashEnabled = flashEnabled;
-    this.lastFlashIntensity = flashIntensity;
+    this.lastFlashIntensity = safeIntensity;
 
     this.triggerPhaseReaction(
       normalizedFrom,
@@ -1009,25 +1021,24 @@ export class BossPresentationController {
     } else if (hasVisualTime) {
       effectiveDtMs =
         this.lastVisualTimeMs !== null
-          ? Math.max(0, (input.visualTimeMs as number) - this.lastVisualTimeMs)
+          ? sanitizeDtMs((input.visualTimeMs as number) - this.lastVisualTimeMs)
           : BOSS_FIXED_DT_MS;
     } else {
       effectiveDtMs = BOSS_FIXED_DT_MS;
     }
     this.lastVisualTimeMs = hasVisualTime ? (input.visualTimeMs as number) : null;
-    this.elapsedMs += effectiveDtMs;
+    this.elapsedMs = addFiniteMs(this.elapsedMs, effectiveDtMs);
 
     const flashEnabled = accessibility?.flashEnabled ?? input.flashEnabled ?? true;
     const rawFlashIntensity =
       accessibility?.flashIntensity !== undefined
         ? accessibility.flashIntensity
         : input.flashIntensity;
-    const flashIntensity = flashEnabled
-      ? resolveSafeFlashIntensity(rawFlashIntensity, 1)
-      : 0;
+    const safeIntensity = resolveSafeFlashIntensity(rawFlashIntensity, 1);
+    const flashIntensity = flashEnabled ? safeIntensity : 0;
     const flashVisible = flashEnabled && flashIntensity > 0;
     this.lastFlashEnabled = flashEnabled;
-    this.lastFlashIntensity = flashIntensity;
+    this.lastFlashIntensity = safeIntensity;
 
     // 1. Evaluate Boss walk-in state (if an alive Boss is active).
     const activeBoss = input.activeBoss;
@@ -1071,9 +1082,9 @@ export class BossPresentationController {
         this.warningElapsedMs = 0;
         this.warningTimeMs = 0;
       } else {
-        this.warningTimeMs += effectiveDtMs;
+        this.warningTimeMs = addFiniteMs(this.warningTimeMs, effectiveDtMs);
       }
-      this.warningElapsedMs += effectiveDtMs;
+      this.warningElapsedMs = addFiniteMs(this.warningElapsedMs, effectiveDtMs);
       this.wasWarningActive = true;
 
       if (this.warningHornFiredForTide !== safeTide) {

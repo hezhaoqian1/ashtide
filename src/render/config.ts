@@ -239,25 +239,33 @@ function positiveIntOr(value: number | undefined, fallback: number, min = 1): nu
   return resolved < min ? min : resolved;
 }
 
+function safeIntensity01(value: number): number {
+  return Number.isFinite(value) && value > 0 ? clamp01(value) : 0;
+}
+
 export function normalizeAccessibility(
   partial?: Partial<AccessibilitySettings>,
   base: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
 ): AccessibilitySettings {
+  const baseShake = safeIntensity01(base.shakeIntensity);
+  const baseFlash = safeIntensity01(base.flashIntensity);
   if (!partial) {
     return {
       shakeEnabled: base.shakeEnabled,
-      shakeIntensity: clamp01(base.shakeIntensity),
+      shakeIntensity: baseShake,
       flashEnabled: base.flashEnabled,
-      flashIntensity: clamp01(base.flashIntensity),
+      flashIntensity: baseFlash,
     };
   }
   return {
     shakeEnabled:
       typeof partial.shakeEnabled === 'boolean' ? partial.shakeEnabled : base.shakeEnabled,
-    shakeIntensity: clamp01(finiteOr(partial.shakeIntensity, base.shakeIntensity)),
+    shakeIntensity:
+      partial.shakeIntensity === undefined ? baseShake : safeIntensity01(partial.shakeIntensity),
     flashEnabled:
       typeof partial.flashEnabled === 'boolean' ? partial.flashEnabled : base.flashEnabled,
-    flashIntensity: clamp01(finiteOr(partial.flashIntensity, base.flashIntensity)),
+    flashIntensity:
+      partial.flashIntensity === undefined ? baseFlash : safeIntensity01(partial.flashIntensity),
   };
 }
 

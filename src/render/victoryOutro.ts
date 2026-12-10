@@ -363,6 +363,13 @@ function lerpColorHex(a: number, b: number, t: number): number {
   return ((r << 16) | (g << 8) | bl) >>> 0;
 }
 
+function resolveSafeFlashIntensity(raw: number | undefined): number {
+  if (raw === undefined) {
+    return 1;
+  }
+  return Number.isFinite(raw) && raw > 0 ? clamp01(raw) : 0;
+}
+
 function resolveFlashFactor(accessibility?: Partial<ClimaxFlashAccessibility>): number {
   if (!accessibility) {
     return 1;
@@ -370,7 +377,7 @@ function resolveFlashFactor(accessibility?: Partial<ClimaxFlashAccessibility>): 
   if (accessibility.flashEnabled === false) {
     return 0;
   }
-  return clamp01(finiteOr(accessibility.flashIntensity, 1));
+  return resolveSafeFlashIntensity(accessibility.flashIntensity);
 }
 
 function resolveCrestFlashFactor(input?: ClimaxVictoryCrestInput): number {
@@ -389,7 +396,7 @@ function resolveCrestFlashFactor(input?: ClimaxVictoryCrestInput): number {
     const rawIntensity = hasExplicitIntensity
       ? input.flashIntensity
       : input.accessibility?.flashIntensity;
-    return clamp01(finiteOr(rawIntensity, 1));
+    return resolveSafeFlashIntensity(rawIntensity);
   }
   return resolveFlashFactor(input.accessibility);
 }

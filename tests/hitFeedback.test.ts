@@ -532,7 +532,8 @@ describe('contracts & config helpers', () => {
       flashIntensity: 5,
     });
     expect(acc.shakeEnabled).toBe(false);
-    expect(acc.shakeIntensity).toBe(1);
+    // [Audit R6-4] Explicit NaN / ±Infinity intensities fail closed to 0 (never escalate to 100%)
+    expect(acc.shakeIntensity).toBe(0);
     expect(acc.flashEnabled).toBe(true);
     expect(acc.flashIntensity).toBe(1);
 

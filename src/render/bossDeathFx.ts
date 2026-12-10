@@ -1509,10 +1509,20 @@ export class BossDeathFxController {
     }
 
     const dt = sanitizeDtMs(dtMs);
-    const flashIntensity = clamp01(accessibility.flashIntensity);
-    const flashAllowed = accessibility.flashEnabled && flashIntensity > 0;
-    const shakeIntensity = clamp01(accessibility.shakeIntensity);
-    const shakeAllowed = accessibility.shakeEnabled && shakeIntensity > 0;
+    const flashIntensity =
+      accessibility.flashEnabled &&
+      Number.isFinite(accessibility.flashIntensity) &&
+      accessibility.flashIntensity > 0
+        ? clamp01(accessibility.flashIntensity)
+        : 0;
+    const flashAllowed = flashIntensity > 0;
+    const shakeIntensity =
+      accessibility.shakeEnabled &&
+      Number.isFinite(accessibility.shakeIntensity) &&
+      accessibility.shakeIntensity > 0
+        ? clamp01(accessibility.shakeIntensity)
+        : 0;
+    const shakeAllowed = shakeIntensity > 0;
 
     // Advance already-active visuals by dt before spawning newly crossed stages
     this.advanceBlasts(dt, flashAllowed, flashIntensity);
@@ -1605,8 +1615,13 @@ export class BossDeathFxController {
       return fb;
     }
 
-    const flashIntensity = clamp01(accessibility.flashIntensity);
-    const flashAllowed = accessibility.flashEnabled && flashIntensity > 0;
+    const flashIntensity =
+      accessibility.flashEnabled &&
+      Number.isFinite(accessibility.flashIntensity) &&
+      accessibility.flashIntensity > 0
+        ? clamp01(accessibility.flashIntensity)
+        : 0;
+    const flashAllowed = flashIntensity > 0;
 
     for (let i = 0; i < BOSS_DEATH_POOL_BLAST_CAPACITY; i += 1) {
       const m = this.blastMeta[i];
@@ -1810,8 +1825,13 @@ export class BossDeathFxController {
     initialElapsedMs: number,
     accessibility: AccessibilitySettings,
   ): void {
-    const flashIntensity = clamp01(accessibility.flashIntensity);
-    const flashAllowed = accessibility.flashEnabled && flashIntensity > 0;
+    const flashIntensity =
+      accessibility.flashEnabled &&
+      Number.isFinite(accessibility.flashIntensity) &&
+      accessibility.flashIntensity > 0
+        ? clamp01(accessibility.flashIntensity)
+        : 0;
+    const flashAllowed = flashIntensity > 0;
 
     this.spawnBlastSlot(stage, initialElapsedMs, flashAllowed, flashIntensity);
     this.spawnRingSlot(stage, initialElapsedMs, flashAllowed, flashIntensity);

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AshlingAuraCollapsePool,
   AshlingShieldShatterPool,
+  BossDeathFxController,
   BossPresentationController,
   DEFAULT_ACCESSIBILITY,
   DamageNumberPool,
@@ -27,6 +28,7 @@ import {
   fillClippedTriangleCanvas2D,
   fillStarPolyFast,
   fillThickLineFast,
+  normalizeAccessibility,
   writeExpansionAshlingHullVerts,
 } from '../src/render/index';
 import { OnboardingFlowController } from '../src/game/onboardingFlow';
@@ -865,5 +867,135 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
     kbPool.render(kbRec.g, { minX: -1e308, maxX: 1e308, minY: -1e308, maxY: 1e308 }, DEFAULT_ACCESSIBILITY);
     expect(kbRec.getFillStyleCalls(), 'KnockbackAfterimagePool huge clipBounds emits 0 fillStyle calls').toBe(0);
     expect(kbRec.getDrawCalls(), 'KnockbackAfterimagePool huge clipBounds emits 0 draws').toBe(0);
+  });
+
+  it('[Audit R6-1..R6-4] BossPresentation preserves lastFlashIntensity & guards visualTimeMs ±1e308 overflow; normalizeAccessibility & BossDeathFx fail closed on NaN/±Infinity', () => {
+    // R6-1: BossPresentationController.update() & onPhaseChange() must NOT clobber lastFlashIntensity to 0 on Flash-OFF
+    const bossActiveInput = {
+      tide: 5,
+      tideTick: 125,
+      pendingSpawns: [],
+      activeBoss: {
+        id: 1,
+        name: '铁脊重械',
+        x: 270,
+        y: 220,
+        radius: 28.5,
+        hp: 600,
+        maxHp: 1000,
+        shield: 0,
+        maxShield: 0,
+        formIndex: 1,
+        tidebringerId: 'ironspine-warden',
+      },
+      roadLeft: 50,
+      roadRight: 490,
+      visualTimeMs: 1000,
+    };
+    const bp1 = new BossPresentationController();
+    bp1.update(bossActiveInput, 16.67, { flashEnabled: false, flashIntensity: 1 });
+    const barAfterUpdateOff = bp1.onPhaseChange(
+      1,
+      2,
+      { flashEnabled: true, flashIntensity: undefined as unknown as number },
+      'ironspine-warden',
+    );
+    expect(
+      barAfterUpdateOff.phaseFlashIsSteady,
+      'R6-1a: update(false, 1) must preserve lastFlashIntensity=1 for subsequent onPhaseChange(true)',
+    ).toBe(false);
+
+    const bp2 = new BossPresentationController();
+    bp2.update(bossActiveInput, 16.67, { flashEnabled: true, flashIntensity: 1 });
+    bp2.onPhaseChange(1, 2, { flashEnabled: false, flashIntensity: 1 }, 'ironspine-warden');
+    const barAfterShiftOff = bp2.onPhaseChange(
+      2,
+      3,
+      { flashEnabled: true, flashIntensity: undefined as unknown as number },
+      'ironspine-warden',
+    );
+    expect(
+      barAfterShiftOff.phaseFlashIsSteady,
+      'R6-1b: onPhaseChange(false, 1) must preserve lastFlashIntensity=1 for subsequent onPhaseChange(true)',
+    ).toBe(false);
+
+    // R6-2: BossPresentationController.update() guards visualTimeMs delta overflow (1e308 - (-1e308) -> +Infinity)
+    const bpOverflow = new BossPresentationController();
+    const warnBase = {
+      tide: 5,
+      tideTick: 60,
+      pendingSpawns: [
+        {
+          spawnAtTick: 120,
+          laneX: 270,
+          spec: { isBoss: true, name: '铁脊重械', tidebringerId: 'ironspine-warden' },
+        },
+      ],
+      activeBoss: null,
+      roadLeft: 50,
+      roadRight: 490,
+    };
+    bpOverflow.update({ ...warnBase, visualTimeMs: -1e308 }, undefined, {
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    bpOverflow.update({ ...warnBase, visualTimeMs: 1e308 }, undefined, {
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    const stAfterOverflow = bpOverflow.update(warnBase, undefined, {
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(
+      Number.isFinite(stAfterOverflow.warning.edgePulseAlpha),
+      'R6-2: edgePulseAlpha stays finite after ±1e308 visualTimeMs delta',
+    ).toBe(true);
+    expect(
+      Number.isFinite(stAfterOverflow.warning.chevronPhase),
+      'R6-2: chevronPhase stays finite after ±1e308 visualTimeMs delta',
+    ).toBe(true);
+
+    // R6-4: normalizeAccessibility & BossDeathFxController fail closed to 0 on NaN / ±Infinity
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const n1 = normalizeAccessibility({
+        shakeEnabled: true,
+        shakeIntensity: bad,
+        flashEnabled: true,
+        flashIntensity: bad,
+      });
+      expect(n1.shakeIntensity, `R6-4a: normalizeAccessibility shake bad=${String(bad)}`).toBe(0);
+      expect(n1.flashIntensity, `R6-4a: normalizeAccessibility flash bad=${String(bad)}`).toBe(0);
+
+      const nBase = normalizeAccessibility(undefined, {
+        shakeEnabled: true,
+        shakeIntensity: bad,
+        flashEnabled: true,
+        flashIntensity: bad,
+      });
+      expect(nBase.shakeIntensity, `R6-4b: normalizeAccessibility base shake bad=${String(bad)}`).toBe(0);
+      expect(nBase.flashIntensity, `R6-4b: normalizeAccessibility base flash bad=${String(bad)}`).toBe(0);
+
+      const deathFx = new BossDeathFxController();
+      const badAcc = {
+        shakeEnabled: true,
+        shakeIntensity: bad,
+        flashEnabled: true,
+        flashIntensity: bad,
+      };
+      deathFx.triggerBossDeath(
+        270,
+        380,
+        44,
+        { left: 50, right: 490, top: 74, bottom: 820 },
+        42,
+        badAcc,
+      );
+      const fb = deathFx.update(16, badAcc);
+      expect(fb.coreGlowAlpha, `R6-4c: BossDeathFx coreGlowAlpha bad=${String(bad)}`).toBe(0);
+      expect(fb.shakeImpulse, `R6-4c: BossDeathFx shakeImpulse bad=${String(bad)}`).toBe(0);
+      const fbSync = deathFx.syncAccessibility(badAcc);
+      expect(fbSync.coreGlowAlpha, `R6-4d: BossDeathFx syncAccessibility bad=${String(bad)}`).toBe(0);
+    }
   });
 });
