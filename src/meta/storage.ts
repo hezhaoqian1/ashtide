@@ -2511,6 +2511,30 @@ export function saveMetaSaveWithRaw(
     // equal-precedence), so promote rawBackup into META_SAVE_FUTURE_BACKUP_KEY cleanly.
     futurePayloadToArchive = rawBackup;
   }
+  if (
+    futurePayloadToArchive === rawPrimary &&
+    primaryFuture.isFuture &&
+    primaryFuture.enveloped &&
+    backupFuture.isFuture &&
+    backupFuture.enveloped &&
+    rawPrimary !== null &&
+    rawBackup !== null &&
+    rawBackup !== rawPrimary &&
+    compareFuturePrecedence(primaryFuture, backupFuture) === 0 &&
+    !isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, rawPrimary) &&
+    isEqualPrecedenceFutureBackupSubsumedByArchive(rawPrimary, rawBackup) &&
+    (rawFutureArchive === null ||
+      !archivedFuture.isFuture ||
+      compareFuturePrecedence(backupFuture, archivedFuture) > 0 ||
+      (archivedFuture.enveloped &&
+        compareFuturePrecedence(backupFuture, archivedFuture) === 0 &&
+        (rawFutureArchive === rawBackup ||
+          isEqualPrecedenceFutureBackupSubsumedByArchive(rawFutureArchive, rawBackup))))
+  ) {
+    // Symmetric promotion: rawBackup strictly subsumes equal-precedence rawPrimary (and any
+    // existing rawFutureArchive), so promote rawBackup into META_SAVE_FUTURE_BACKUP_KEY cleanly.
+    futurePayloadToArchive = rawBackup;
+  }
 
   const effectiveFutureArchive = futurePayloadToArchive ?? rawFutureArchive;
   let hasBackupFutureArchiveConflict = false;
@@ -2695,11 +2719,16 @@ export function loadMetaSaveWithRaw(
         backupRaw: rawBackup,
       };
     }
-    const { result, encoded } = saveMetaSaveWithRaw(storage, data);
+    const { result, encoded, backupRaw: savedBackupRaw } = saveMetaSaveWithRaw(storage, data);
     return {
       persistResult: result,
       primaryRaw: result.ok || result.primarySaved === true ? encoded : rawPrimary,
-      backupRaw: result.ok || result.backupSaved === true ? encoded : rawBackup,
+      backupRaw:
+        result.ok || result.backupSaved === true
+          ? encoded
+          : result.primarySaved === true
+            ? savedBackupRaw
+            : rawBackup,
     };
   };
 
