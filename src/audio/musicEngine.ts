@@ -597,12 +597,13 @@ export class ProceduralMusicEngine {
       this.nextStepTime = -1;
       if (this.isGraphInitialized()) {
         const now = this.resolveNowSec();
-        if (!this.suspended) {
-          this.rampBusGain(0, 0.025, now, false);
-        }
         if (this.ctx !== null && this.ctx.state === 'running') {
+          if (!this.suspended && this.busLastTargetGain > 0) {
+            this.rampBusGain(0, 0.025, now, true);
+          }
           this.stopAllVoicesWithFade(now);
         } else {
+          this.snapBusGainZero(now);
           this.stopAllVoicesImmediate();
         }
       } else {
@@ -637,12 +638,13 @@ export class ProceduralMusicEngine {
       this.nextStepTime = -1;
       if (this.isGraphInitialized()) {
         const now = this.resolveNowSec();
-        if (!this.suspended) {
-          this.rampBusGain(0, 0.025, now, false);
-        }
         if (this.ctx !== null && this.ctx.state === 'running') {
+          if (!this.suspended && this.busLastTargetGain > 0) {
+            this.rampBusGain(0, 0.025, now, true);
+          }
           this.stopAllVoicesWithFade(now);
         } else {
+          this.snapBusGainZero(now);
           this.stopAllVoicesImmediate();
         }
       } else {
@@ -679,10 +681,16 @@ export class ProceduralMusicEngine {
       this.pruneExpiredVoices(pruneNow);
       if (ctx !== null && ctx.state === 'running') {
         this.stopAllVoicesWithFade(safeNow);
+        this.rampBusGain(
+          0,
+          0.025,
+          safeNow,
+          !alreadySuspended || this.busLastTargetGain > 0,
+        );
       } else {
         this.stopAllVoicesImmediate();
+        this.snapBusGainZero(safeNow);
       }
-      this.rampBusGain(0, 0.025, safeNow, !alreadySuspended);
     } else {
       this.stopAllVoicesImmediate();
     }
@@ -690,7 +698,7 @@ export class ProceduralMusicEngine {
 
   reset(keepSuspended = false): void {
     const nextSuspended = Boolean(keepSuspended);
-    const hadNonZeroBusTarget = this.busLastTargetGain > 0.002;
+    const hadNonZeroBusTarget = this.busLastTargetGain > 0;
     const resetNow =
       this.ctx !== null &&
       this.ctx.state !== 'closed' &&
@@ -773,15 +781,16 @@ export class ProceduralMusicEngine {
     const graphActive =
       this.isGraphInitialized() && this.ctx !== null && this.ctx.state !== 'closed';
     const preserveActiveSuspendFade =
-      graphActive &&
-      !clockRegressed &&
+      canFadeLiveGraph &&
       nextSuspended &&
       !hadNonZeroBusTarget &&
       this.busRampEndTime > resetNow &&
       liveBusGain > 0.002;
 
     const shouldRampBusToZero =
-      graphActive && (!nextSuspended || hadNonZeroBusTarget || clockRegressed);
+      canFadeLiveGraph && (!nextSuspended || hadNonZeroBusTarget);
+    const shouldSnapBusZero =
+      graphActive && !canFadeLiveGraph;
 
     if (preserveActiveSuspendFade) {
       this.filterRampStartTime = resetNow;
@@ -832,6 +841,8 @@ export class ProceduralMusicEngine {
       }
       if (shouldRampBusToZero) {
         this.rampBusGain(0, 0.02, resetNow, true);
+      } else if (shouldSnapBusZero) {
+        this.snapBusGainZero(resetNow);
       }
     }
   }
@@ -1378,6 +1389,25 @@ export class ProceduralMusicEngine {
     const ratio =
       (nowSec - this.busRampStartTime) / (this.busRampEndTime - this.busRampStartTime);
     return clamp01(this.busRampStartGain + (this.busRampEndGain - this.busRampStartGain) * ratio);
+  }
+
+  private snapBusGainZero(nowSec: number): void {
+    const safeNow = this.sanitizeTime(nowSec);
+    if (this.musicBus !== null && this.ctx !== null && this.ctx.state !== 'closed') {
+      try {
+        const param = this.musicBus.gain;
+        param.cancelScheduledValues(safeNow);
+        param.setValueAtTime(0, safeNow);
+        param.value = 0;
+      } catch {
+        // Ignore param error on closed or invalid context.
+      }
+    }
+    this.busRampStartTime = safeNow;
+    this.busRampStartGain = 0;
+    this.busRampEndTime = safeNow;
+    this.busRampEndGain = 0;
+    this.busLastTargetGain = 0;
   }
 
   private rampBusGain(targetGain: number, rampSec: number, nowSec: number, force: boolean): void {

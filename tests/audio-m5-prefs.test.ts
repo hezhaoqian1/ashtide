@@ -232,6 +232,33 @@ describe('M5.2-A Audio Mix Preferences Persistence & Volume Stepping', () => {
         musicVolume: 0.18,
         spatialPanEnabled: false,
       });
+
+      // [R5.3 Audit P2-2] Throwing own-property getters on raw or fallback must not throw
+      const throwingRaw: Record<string, unknown> = { musicVolume: 0.56 };
+      Object.defineProperty(throwingRaw, 'muted', {
+        enumerable: true,
+        get() {
+          throw new Error('hostile getter on raw');
+        },
+      });
+      const throwingFallback: Record<string, unknown> = { muted: true, spatialPanEnabled: false };
+      Object.defineProperty(throwingFallback, 'musicEnabled', {
+        enumerable: true,
+        get() {
+          throw new Error('hostile getter on fallback');
+        },
+      });
+      expect(() =>
+        normalizeAudioPreferences(throwingRaw, throwingFallback as unknown as AudioPreferences),
+      ).not.toThrow();
+      expect(
+        normalizeAudioPreferences(throwingRaw, throwingFallback as unknown as AudioPreferences),
+      ).toEqual({
+        muted: true,
+        musicEnabled: true,
+        musicVolume: 0.56,
+        spatialPanEnabled: false,
+      });
     });
   });
 
@@ -460,6 +487,25 @@ describe('M5.2-A Audio Mix Preferences Persistence & Volume Stepping', () => {
         musicVolume: 0,
         spatialPanEnabled: true,
       });
+
+      // [R5.3 Audit P2-1] Unsupported future/foreign/corrupt schema versions MUST fall back to defaults
+      const invalidVersionPayloads: readonly string[] = [
+        JSON.stringify({
+          version: 2,
+          muted: false,
+          musicEnabled: true,
+          musicVolume: 50,
+          spatialPanEnabled: false,
+        }),
+        JSON.stringify({ version: 0, muted: true, musicVolume: 0.78 }),
+        JSON.stringify({ version: '1', muted: true, musicVolume: 0.78 }),
+        JSON.stringify({ version: null, muted: true, musicVolume: 0.78 }),
+        JSON.stringify({ muted: true, musicVolume: 0.78 }),
+      ];
+      for (const raw of invalidVersionPayloads) {
+        const { storage } = createMemoryStorage({ [AUDIO_PREFS_STORAGE_KEY]: raw });
+        expect(loadAudioPreferences(storage)).toEqual(DEFAULT_AUDIO_PREFERENCES);
+      }
     });
 
     it('never throws on QuotaExceededError or SecurityError during load or save', () => {
@@ -654,6 +700,9 @@ describe('M5.2-A Audio Mix Preferences Persistence & Volume Stepping', () => {
       expect(formatAudioPrefsToast('music_volume', { ...base, musicVolume: 0.004 })).toBe(
         '音乐音量 1%',
       );
+
+      // [R5.3 Audit P2-2] Unknown runtime toast kind safely returns '' instead of undefined
+      expect(formatAudioPrefsToast('unknown_kind' as AudioPrefsToastKind, base)).toBe('');
     });
   });
 

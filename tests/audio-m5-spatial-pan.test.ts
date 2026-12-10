@@ -930,6 +930,151 @@ describe('M5.1 Zero-GC Battlefield Stereo Spatial Panning', () => {
     engine.dispose();
   });
 
+  it('[R5.3 Audit P1-2] shouldPromoteCoalescedX preserves finite spatial X when a higher-metric event carries NaN/Infinity across all 5 coalesced combat events', () => {
+    const { ctx, engine } = createSpatialHarness();
+
+    const batches: ReadonlyArray<{
+      readonly label: string;
+      readonly events: readonly SoundEngineEvent[];
+    }> = [
+      {
+        label: 'overkill_blast',
+        events: [
+          {
+            type: 'overkill_blast',
+            tick: 10,
+            x: 60,
+            y: 300,
+            radiusPx: 80,
+            damage: 40,
+            hitCount: 2,
+          },
+          {
+            type: 'overkill_blast',
+            tick: 10,
+            x: Number.NaN,
+            y: 300,
+            radiusPx: 140,
+            damage: 90,
+            hitCount: 5,
+          },
+        ],
+      },
+      {
+        label: 'ember_detonate',
+        events: [
+          {
+            type: 'ember_detonate',
+            tick: 11,
+            x: 60,
+            y: 300,
+            radiusPx: 60,
+            charges: 2,
+            damage: 30,
+            hitCount: 1,
+          },
+          {
+            type: 'ember_detonate',
+            tick: 11,
+            x: Number.POSITIVE_INFINITY,
+            y: 300,
+            radiusPx: 120,
+            charges: 6,
+            damage: 80,
+            hitCount: 4,
+          },
+        ],
+      },
+      {
+        label: 'quench_cone',
+        events: [
+          {
+            type: 'quench_cone',
+            tick: 12,
+            x: 60,
+            y: 300,
+            angle: -Math.PI / 2,
+            rangePx: 180,
+            halfAngleRad: 0.4,
+            ventedHeat: 25,
+            hitCount: 2,
+          },
+          {
+            type: 'quench_cone',
+            tick: 12,
+            x: Number.NaN,
+            y: 300,
+            angle: -Math.PI / 2,
+            rangePx: 220,
+            halfAngleRad: 0.5,
+            ventedHeat: 75,
+            hitCount: 6,
+          },
+        ],
+      },
+      {
+        label: 'fuel_air_blast',
+        events: [
+          {
+            type: 'fuel_air_blast',
+            tick: 13,
+            x: 60,
+            y: 300,
+            radiusPx: 90,
+            damage: 50,
+            hitCount: 2,
+          },
+          {
+            type: 'fuel_air_blast',
+            tick: 13,
+            x: Number.NaN,
+            y: 300,
+            radiusPx: 160,
+            damage: 110,
+            hitCount: 5,
+          },
+        ],
+      },
+      {
+        label: 'bulwark_slam',
+        events: [
+          {
+            type: 'bulwark_slam',
+            tick: 14,
+            x: 60,
+            y: 300,
+            radiusPx: 90,
+            damage: 45,
+            hitCount: 2,
+          },
+          {
+            type: 'bulwark_slam',
+            tick: 14,
+            x: Number.NEGATIVE_INFINITY,
+            y: 300,
+            radiusPx: 150,
+            damage: 95,
+            hitCount: 5,
+          },
+        ],
+      },
+    ];
+
+    for (let i = 0; i < batches.length; i += 1) {
+      const batch = batches[i]!;
+      ctx.advanceTime(0.4);
+      const pBefore = ctx.panners.length;
+      engine.consumeSimEvents(batch.events);
+      expect(ctx.panners.length, `${batch.label}: must preserve finite left panner`).toBe(
+        pBefore + 1,
+      );
+      expect(ctx.panners[pBefore]!.pan.value, `${batch.label}: pan left < -0.5`).toBeLessThan(-0.5);
+    }
+
+    expect(ctx.violations).toEqual([]);
+    engine.dispose();
+  });
+
   it('preserves project hard hygiene invariants across src/audio/types.ts, index.ts & soundEngine.ts', () => {
     for (const relPath of [
       'src/audio/types.ts',

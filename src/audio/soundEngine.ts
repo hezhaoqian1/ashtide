@@ -666,10 +666,13 @@ function shouldPromoteCoalescedX(
   if (!hasPrev) {
     return true;
   }
-  if (Number.isFinite(nextMetric) && (!Number.isFinite(prevMetric) || nextMetric > prevMetric)) {
+  if (!Number.isFinite(nextX)) {
+    return false;
+  }
+  if (!Number.isFinite(prevX)) {
     return true;
   }
-  return !Number.isFinite(prevX) && Number.isFinite(nextX);
+  return Number.isFinite(nextMetric) && (!Number.isFinite(prevMetric) || nextMetric > prevMetric);
 }
 
 function sanitizeThrottleTier(value: number, fallback: 0 | 1 | 2 | 3 = 0): 0 | 1 | 2 | 3 {

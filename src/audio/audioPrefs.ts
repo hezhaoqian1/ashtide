@@ -171,6 +171,13 @@ export function loadAudioPreferences(storage?: AudioStorageLike | null): AudioPr
       return createDefaultPreferencesCopy();
     }
     const parsed: unknown = JSON.parse(rawText);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return createDefaultPreferencesCopy();
+    }
+    const storedVersion = readOwnProperty(parsed as Record<string, unknown>, 'version');
+    if (storedVersion !== AUDIO_PREFS_SCHEMA_VERSION) {
+      return createDefaultPreferencesCopy();
+    }
     return normalizeAudioPreferences(parsed, DEFAULT_AUDIO_PREFERENCES);
   } catch {
     return createDefaultPreferencesCopy();
@@ -253,5 +260,7 @@ export function formatAudioPrefsToast(
         : `音乐音量 ${volumePercent}%`;
     case 'spatial_pan':
       return normalized.spatialPanEnabled ? '空间声像 开启' : '空间声像 关闭';
+    default:
+      return '';
   }
 }

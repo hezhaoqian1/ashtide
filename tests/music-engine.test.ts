@@ -3615,9 +3615,25 @@ describe('ProceduralMusicEngine', () => {
           10.02,
         );
 
-        // At t = 10.04 (20ms into 220ms ramp, live cutoff is ~670Hz, NOT 3200Hz), reset(false) runs
+        // At t = 10.04 (20ms into 220ms ramp, live cutoff is ~670Hz, live Q is ~1.2), reset(false) runs
         ctx.currentTime = 10.04;
+        const freqOpsBeforeReset = musicFilter.frequency.ops.length;
+        const qOpsBeforeReset = musicFilter.Q.ops.length;
         engine.reset(false);
+
+        // [R5.3 Audit P2-3] reset(false) itself must cancel in-flight 3200Hz/Q=2.2 ramps and anchor live values
+        const freqResetOps = musicFilter.frequency.ops.slice(freqOpsBeforeReset);
+        const qResetOps = musicFilter.Q.ops.slice(qOpsBeforeReset);
+        expect(freqResetOps.some((op) => op.op === 'cancelScheduledValues')).toBe(true);
+        const resetFreqAnchor = freqResetOps.find((op) => op.op === 'setValueAtTime');
+        expect(resetFreqAnchor).toBeDefined();
+        expect(resetFreqAnchor!.value).toBeGreaterThan(450);
+        expect(resetFreqAnchor!.value).toBeLessThan(1100);
+        expect(qResetOps.some((op) => op.op === 'cancelScheduledValues')).toBe(true);
+        const resetQAnchor = qResetOps.find((op) => op.op === 'setValueAtTime');
+        expect(resetQAnchor).toBeDefined();
+        expect(resetQAnchor!.value).toBeGreaterThan(1.0);
+        expect(resetQAnchor!.value).toBeLessThan(1.5);
 
         // Next frame (t = 10.056) starts new run Tide 1 combat -> filter anchor MUST stay < 1100Hz (not snap to 3200Hz!)
         ctx.currentTime = 10.056;
@@ -3632,9 +3648,8 @@ describe('ProceduralMusicEngine', () => {
         );
         const newRunFreqOps = musicFilter.frequency.ops.slice(opsBeforeNewRun);
         const anchorOp = newRunFreqOps.find((op) => op.op === 'setValueAtTime');
-        if (anchorOp !== undefined) {
-          expect(anchorOp.value).toBeLessThan(1100);
-        }
+        expect(anchorOp).toBeDefined();
+        expect(anchorOp!.value).toBeLessThan(1100);
         // Also verify no op after reset(false) jumped near 3200Hz
         for (const op of newRunFreqOps) {
           if (op.op === 'setValueAtTime' || op.op === 'linearRampToValueAtTime') {
@@ -3681,11 +3696,136 @@ describe('ProceduralMusicEngine', () => {
         expect(freqResetOps.some((op) => op.op === 'cancelScheduledValues' && op.time <= 0.25)).toBe(
           true,
         );
+        const freqReanchor = freqResetOps.find(
+          (op) => op.op === 'setValueAtTime' && op.time <= 0.25,
+        );
+        expect(freqReanchor).toBeDefined();
+        expect(Number.isFinite(freqReanchor!.value)).toBe(true);
         expect(qResetOps.some((op) => op.op === 'cancelScheduledValues' && op.time <= 0.25)).toBe(
           true,
         );
+        const qReanchor = qResetOps.find((op) => op.op === 'setValueAtTime' && op.time <= 0.25);
+        expect(qReanchor).toBeDefined();
+        expect(Number.isFinite(qReanchor!.value)).toBe(true);
 
         assertAllVoiceEnvelopesValid(ctx);
+        engine.dispose();
+      }
+    });
+
+    it('[R5.3 Audit P1-1] snaps musicBus.gain to 0 immediately on suspended/interrupted silence & reset (zero resume spike) and ramps sub-0.002 live gains to 0', () => {
+      // Case A: suspend(), setEnabled(false), setVolume(0), and suspend()+reset(true) on suspended/interrupted ctx
+      const scenarios: ReadonlyArray<{
+        readonly label: string;
+        readonly state: AudioContextStateLike;
+        readonly trigger: (engine: ProceduralMusicEngine) => void;
+        readonly restore?: (engine: ProceduralMusicEngine) => void;
+      }> = [
+        {
+          label: 'suspend() on suspended ctx',
+          state: 'suspended',
+          trigger: (eng) => eng.suspend(10.0),
+        },
+        {
+          label: 'suspend() + reset(true) on suspended ctx',
+          state: 'suspended',
+          trigger: (eng) => {
+            eng.suspend(10.0);
+            eng.reset(true);
+          },
+        },
+        {
+          label: 'reset(false) on suspended ctx',
+          state: 'suspended',
+          trigger: (eng) => eng.reset(false),
+        },
+        {
+          label: 'setEnabled(false) on suspended ctx',
+          state: 'suspended',
+          trigger: (eng) => eng.setEnabled(false),
+          restore: (eng) => eng.setEnabled(true),
+        },
+        {
+          label: 'setVolume(0) on interrupted ctx',
+          state: 'interrupted',
+          trigger: (eng) => eng.setVolume(0),
+          restore: (eng) => eng.setVolume(0.5),
+        },
+      ];
+
+      for (let i = 0; i < scenarios.length; i += 1) {
+        const sc = scenarios[i]!;
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+        ctx.currentTime = 10.0;
+        stepSimulation(
+          engine,
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 5, combatIntensity: 0.9 }),
+          9.6,
+          0.4,
+        );
+        const musicBus = ctx.gains[1]!;
+
+        // OS/browser suspends or interrupts AudioContext while clock freezes at 10.0
+        ctx.state = sc.state;
+        sc.trigger(engine);
+        expect(musicBus.gain.value, `${sc.label}: immediate zero gain`).toBe(0);
+
+        // Resume 4ms later into quiet armory+showcase (~0.04 target): MUST fade up from 0, NEVER spike to ~0.35!
+        ctx.state = 'running';
+        ctx.currentTime = 10.004;
+        const opsBeforeResume = musicBus.gain.ops.length;
+        sc.restore?.(engine);
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 1, armoryOpen: true, showcaseOpen: true }),
+          10.004,
+        );
+        const resumeOps = musicBus.gain.ops.slice(opsBeforeResume);
+        const firstAnchor = resumeOps.find((op) => op.op === 'setValueAtTime');
+        expect(firstAnchor, `${sc.label}: resume anchor emitted`).toBeDefined();
+        expect(firstAnchor!.value, `${sc.label}: no phantom resume volume spike`).toBeLessThanOrEqual(
+          0.001,
+        );
+
+        assertAllVoiceEnvelopesValid(ctx);
+        engine.dispose();
+      }
+
+      // Case B: Sub-0.002 live bus target (musicVolume=0.02 in armory+showcase => target ~0.0016) MUST still ramp to 0 on setEnabled(false) & setVolume(0)
+      for (const action of ['setEnabled', 'setVolume'] as const) {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.02 });
+        ctx.currentTime = 5.0;
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 1, armoryOpen: true, showcaseOpen: true }),
+          5.0,
+        );
+        const musicBus = ctx.gains[1]!;
+        ctx.currentTime = 5.2;
+        const opsBefore = musicBus.gain.ops.length;
+        if (action === 'setEnabled') {
+          engine.setEnabled(false);
+        } else {
+          engine.setVolume(0);
+        }
+        const muteOps = musicBus.gain.ops.slice(opsBefore);
+        expect(
+          muteOps.some((op) => op.op === 'linearRampToValueAtTime' && op.value === 0),
+          `${action}: sub-0.002 target must still ramp bus gain to 0`,
+        ).toBe(true);
         engine.dispose();
       }
     });
