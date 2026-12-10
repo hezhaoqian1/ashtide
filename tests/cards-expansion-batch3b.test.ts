@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
 import {
-  ALL_UPGRADE_CARDS, BATCH3A_CARD_BY_ID, BATCH3A_EXPANSION_CARDS, BATCH3B_CARD_BY_ID, BATCH3B_EXPANSION_CARDS,
+  ALL_UPGRADE_CARDS, BATCH3A_CARD_BY_ID, BATCH3B_CARD_BY_ID, BATCH3B_EXPANSION_CARDS,
   BATCH3B_VISUAL_META_BY_ID, EXPANSION_CARD_BY_ID, EXPANSION_UPGRADE_CARDS, getCardVisualMeta,
   type AnyUpgradeCardDef,
 } from '../src/data/cardsExpansion.ts';
@@ -22,7 +22,7 @@ const BATCH3B_IDS = [
   'chassis-slag-bleed-cooler', 'chassis-choke-bore-sabot', 'ballistics-slag-contagion',
   'ballistics-shred-resonance', 'survival-emergency-bulkhead',
 ] as const;
-const FULL_POOL_WITH_3B: readonly AnyUpgradeCardDef[] = [...ALL_UPGRADE_CARDS, ...BATCH3B_EXPANSION_CARDS];
+const FULL_POOL_WITH_3B: readonly AnyUpgradeCardDef[] = ALL_UPGRADE_CARDS;
 const emptyTideProvider = (tide: number): TideConfig => ({
   tide, name: `B3B第${tide}潮`, isBossTide: false, intermissionTicks: 0,
   groups: [{ spec: { ...DEFAULT_ASHER_SPEC, maxHp: 1000, speed: 0 }, count: 0, spawnIntervalTicks: 10, startDelayTicks: 0, laneX: [TURRET_X] }],
@@ -56,10 +56,13 @@ function fireOnce(s: SimState, aimX: number, aimY: number, ticks = 45, throttleT
 }
 
 describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
-  it('enforces staged export separation, copy redlines, exclusions/conflicts, 96-key CardModifiers, and purity', () => {
-    expect(EXPANSION_UPGRADE_CARDS.length).toBe(20); expect(EXPANSION_IMPLEMENTED_CARDS.length).toBe(20);
-    expect(ALL_UPGRADE_CARDS.length).toBe(UPGRADE_CARDS.length + 20); expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(40);
+  it('enforces promoted live registration (30/50), backward-compat Batch 3B exports, copy redlines, exclusions/conflicts, 96-key CardModifiers, and purity', () => {
+    expect(EXPANSION_UPGRADE_CARDS.length).toBe(30); expect(EXPANSION_IMPLEMENTED_CARDS.length).toBe(30);
+    expect(ALL_UPGRADE_CARDS.length).toBe(UPGRADE_CARDS.length + 30); expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(50);
     expect(BATCH3B_EXPANSION_CARDS.map((c) => c.id)).toEqual([...BATCH3B_IDS]);
+    for (const id of BATCH3B_IDS) {
+      expect(EXPANSION_CARD_BY_ID[id]).toBe(BATCH3B_CARD_BY_ID[id]);
+    }
     const base = createSimState(350001);
     expect(Object.keys(base.cardMods).length).toBe(96); expect(base.expansionMods).toBeUndefined();
 
@@ -751,7 +754,7 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(getChargeReleaseCooldownProcNorm(p08Cap, 12)).toBeCloseTo(getChargeReleaseCooldownProcNorm(p08Ref, 12), 6);
 
     // 4. #25 <-> #26 bidirectional conflict in 50-card pool & copy/docs parity
-    const FULL_POOL_50: readonly AnyUpgradeCardDef[] = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS];
+    const FULL_POOL_50: readonly AnyUpgradeCardDef[] = ALL_UPGRADE_CARDS;
     const mk50 = (seed: number) => initSim(createSimState(seed, {
       ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
       enableUpgrades: false, upgradeCards: FULL_POOL_50, tideProvider: emptyTideProvider,
@@ -781,7 +784,7 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
   });
 
   it('[Q7 R2] enforces bidirectional #32 <-> #08 and #25 <-> #22/#07 conflicts across rollUpgradeChoices, canDraftCard, and applyUpgradeCard + copy/docs sync', () => {
-    const FULL_POOL_50: readonly AnyUpgradeCardDef[] = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS];
+    const FULL_POOL_50: readonly AnyUpgradeCardDef[] = ALL_UPGRADE_CARDS;
     const mk50 = (seed: number, tid: keyof typeof TURRET_BY_ID, tide = 5) => initSim(createSimState(seed, {
       ...turretDefToCreateSimOptions(TURRET_BY_ID[tid]),
       enableUpgrades: false, upgradeCards: FULL_POOL_50, tideProvider: emptyTideProvider,
@@ -1018,7 +1021,7 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
   });
 
   it('[Q9 · P3] #53 + #52 fires trench_spike melee thorns when lethal melee hit triggers #53 at hp === 1', () => {
-    const FULL_POOL_50: readonly AnyUpgradeCardDef[] = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS];
+    const FULL_POOL_50: readonly AnyUpgradeCardDef[] = ALL_UPGRADE_CARDS;
     const s = initSim(
       createSimState(915352, {
         turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, heatPerShot: 0 },
@@ -1367,7 +1370,7 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
   });
 
   it('[Q10B · D3] replaces remaining English DPS tokens in player-facing copy (#36/#57) with 点/秒 while honoring all copy length caps', () => {
-    const allExpansion30 = [...EXPANSION_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS];
+    const allExpansion30 = EXPANSION_UPGRADE_CARDS;
     for (const card of allExpansion30) {
       const meta = getCardVisualMeta(card.id)!;
       const playerCopy = `${card.oneLiner} ${card.ruleHook.ruleChangeSummary} ${card.ruleHook.playstyleShift} ${card.ruleHook.tradeoffSummary} ${meta.cardSummary} ${meta.detailSummary}`;
@@ -1400,7 +1403,7 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     // 2. Owning staged #26 (Batch 3A) blocks conflicting base #07 chassis-cold-bore-chamber even when pool ONLY contains #07
     const only07: readonly AnyUpgradeCardDef[] = [CARD_BY_ID['chassis-cold-bore-chamber']!];
     const s26 = makeRealTurret(108802, 'ridgebreaker', 5, 5000);
-    const poolWith3A: readonly AnyUpgradeCardDef[] = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS];
+    const poolWith3A: readonly AnyUpgradeCardDef[] = ALL_UPGRADE_CARDS;
     expect(applyUpgradeCard(s26, 'chassis-cryo-inversion-core', poolWith3A)).toBe(true);
     expect(countEligibleUpgrades(s26, only07)).toBe(0);
     expect(rollUpgradeChoices(s26, 3, only07)).toEqual([]);
@@ -1533,7 +1536,7 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
   });
 
   it('[Q10D · P2] staged pool JSON round-trip resolves Batch 3A/3B cards & docs/CARDS.md #52 synergy copy synced', () => {
-    const fullPool50: readonly AnyUpgradeCardDef[] = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS];
+    const fullPool50: readonly AnyUpgradeCardDef[] = ALL_UPGRADE_CARDS;
     const s = createSimState(109501, {
       ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
       enableUpgrades: false, upgradeCards: fullPool50, tideProvider: emptyTideProvider,

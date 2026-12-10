@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
 import {
   ALL_UPGRADE_CARDS, BATCH3A_CARD_BY_ID, BATCH3A_EXPANSION_CARDS, BATCH3A_VISUAL_META_BY_ID,
-  BATCH3B_EXPANSION_CARDS, EXPANSION_CARD_BY_ID, EXPANSION_UPGRADE_CARDS, getCardVisualMeta, type AnyUpgradeCardDef,
+  EXPANSION_CARD_BY_ID, EXPANSION_UPGRADE_CARDS, getCardVisualMeta, type AnyUpgradeCardDef,
 } from '../src/data/cardsExpansion.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
 import { applyExpansionConditionalDamageSoftCap } from '../src/sim/cardsExpansion.ts';
@@ -23,7 +23,7 @@ const BATCH3A_IDS = [
   'survival-trench-baffle', 'survival-weld-drone-bay',
 ] as const;
 
-const FULL_POOL_WITH_3A: readonly AnyUpgradeCardDef[] = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS];
+const FULL_POOL_WITH_3A: readonly AnyUpgradeCardDef[] = ALL_UPGRADE_CARDS;
 
 const emptyTideProvider = (tide: number): TideConfig => ({
   tide,
@@ -72,10 +72,13 @@ function fireOnce(s: SimState, aimX: number, aimY: number, ticks = 45, throttleT
 }
 
 describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
-  it('enforces staged export separation, copy redlines, conflicts/exclusions, 96-key CardModifiers, and sim purity', () => {
-    expect(EXPANSION_UPGRADE_CARDS.length).toBe(20); expect(EXPANSION_IMPLEMENTED_CARDS.length).toBe(20);
-    expect(ALL_UPGRADE_CARDS.length).toBe(UPGRADE_CARDS.length + 20); expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(40);
+  it('enforces promoted live registration (30/50), backward-compat Batch 3A exports, copy redlines, conflicts/exclusions, 96-key CardModifiers, and sim purity', () => {
+    expect(EXPANSION_UPGRADE_CARDS.length).toBe(30); expect(EXPANSION_IMPLEMENTED_CARDS.length).toBe(30);
+    expect(ALL_UPGRADE_CARDS.length).toBe(UPGRADE_CARDS.length + 30); expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(50);
     expect(BATCH3A_EXPANSION_CARDS.map((c) => c.id)).toEqual([...BATCH3A_IDS]);
+    for (const id of BATCH3A_IDS) {
+      expect(EXPANSION_CARD_BY_ID[id]).toBe(BATCH3A_CARD_BY_ID[id]);
+    }
 
     const base = createSimState(300001);
     expect(Object.keys(base.cardMods).length).toBe(96); expect(base.expansionMods).toBeUndefined();
@@ -924,7 +927,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
   });
 
   it('[Q10D · R32-FYI-1 & R48-C5-1] #26 caps combined survival+cryo FR <=2.5x, tightens cryo FR to 1.10x, enters damage soft-cap, and triggers T20 Law 3 in cryo band', () => {
-    const fullPool50: readonly AnyUpgradeCardDef[] = [...FULL_POOL_WITH_3A, ...BATCH3B_EXPANSION_CARDS];
+    const fullPool50: readonly AnyUpgradeCardDef[] = ALL_UPGRADE_CARDS;
     // 1. Combined #26 + #03 + #53 at 1 HP + invuln + cryo redline MUST NOT exceed SURVIVAL_FIRE_RATE_MULT_CAP (2.5x)
     const combo = createSimState(109101, {
       ...turretDefToCreateSimOptions(TURRET_BY_ID.ashlance),
@@ -980,7 +983,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
   });
 
   it('[Q10D · #53+#03+#59] counts #59 barrier toward #03 effective vitality and halves weld progress during #53 low-cool penalty', () => {
-    const fullPool50: readonly AnyUpgradeCardDef[] = [...FULL_POOL_WITH_3A, ...BATCH3B_EXPANSION_CARDS];
+    const fullPool50: readonly AnyUpgradeCardDef[] = ALL_UPGRADE_CARDS;
     const s = createSimState(109201, {
       ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
       maxHp: 100, enableUpgrades: false, upgradeCards: fullPool50, tideProvider: emptyTideProvider,

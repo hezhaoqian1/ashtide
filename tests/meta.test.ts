@@ -810,7 +810,8 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
     for (const expCard of EXPANSION_IMPLEMENTED_CARDS) {
       if (
         !(expCard.draftPolicy.excludedTurrets ?? []).includes('ashrain') &&
-        expCard.draftPolicy.requiresBurnSource !== true
+        expCard.draftPolicy.requiresBurnSource !== true &&
+        expCard.draftPolicy.requiresStatusSource !== true
       ) {
         expect(rolledFreshIds.has(expCard.id)).toBe(true);
       }
