@@ -1946,7 +1946,8 @@ export class HordeSpecialFxController {
       );
       slot.alpha = calmAlpha;
       slot.coreAlpha = 0;
-      slot.heatAlpha = slot.hasHeatSpike ? calmAlpha : 0;
+      // Single-layer outer ring is amortized cross-pool by drawHordeSpecialFx; suppress secondary heatAlpha on !bright.
+      slot.heatAlpha = 0;
       return;
     }
 
