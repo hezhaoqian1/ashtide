@@ -669,14 +669,16 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
     const twoWay = s.hordeSpecialFx.getActiveSplitsView()[0]!;
     expect(twoWay.splitCount).toBe(2);
 
-    // Render 2-way vs 3-way rupture bursts via drawHordeSpecialFx -> 2-way omits middle f1 filament (2 fewer triangles)
+    // Render 2-way vs 3-way dark-backed rupture bursts via drawHordeSpecialFx -> 2-way omits middle f1 filament (2 backing + 2 fg = 4 fewer triangles)
     s.fxGfx.clear();
     s.drawHordeSpecialFx(s.fxGfx, true);
     expect(s.fxGfx.strokePathCount).toBe(0);
     const twoWayTriCount = s.fxGfx.triangles.length;
+    const twoWayBackTriCount = s.fxGfx.triangles.filter((t) => t.color === 0x0d1015).length;
+    const twoWayFgTriCount = twoWayTriCount - twoWayBackTriCount;
     expect(twoWayTriCount).toBeGreaterThan(10);
 
-    // Trigger 3-way fissure-husk rupture and verify exact +2 triangles from the 3rd filament
+    // Trigger 3-way fissure-husk rupture and verify exact +4 triangles (+2 backing +2 fg) from the 3rd dark-backed filament
     s.hordeSpecialFx.reset();
     s.sim.ashers = [
       makeAsher(901, 270, 320, {
@@ -708,7 +710,11 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
     s.fxGfx.clear();
     s.drawHordeSpecialFx(s.fxGfx, true);
     expect(s.fxGfx.strokePathCount).toBe(0);
-    expect(s.fxGfx.triangles.length).toBe(twoWayTriCount + 2);
+    const threeWayBackTriCount = s.fxGfx.triangles.filter((t) => t.color === 0x0d1015).length;
+    const threeWayFgTriCount = s.fxGfx.triangles.length - threeWayBackTriCount;
+    expect(threeWayBackTriCount).toBe(twoWayBackTriCount + 2);
+    expect(threeWayFgTriCount).toBe(twoWayFgTriCount + 2);
+    expect(s.fxGfx.triangles.length).toBe(twoWayTriCount + 4);
 
     // Custom species name with splitIntoId & splitCount=2 works strictly via pre-step snapshot
     s.hordeSpecialFx.reset();
@@ -1020,8 +1026,10 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
       s.drawHordeSpecialFx(s.fxGfx, fOn && fInt > 0);
       expect(s.fxGfx.strokePathCount).toBe(0);
       expect(s.fxGfx.triangles.length).toBeGreaterThan(20);
-      const primaryTris = s.fxGfx.triangles.filter((t) => t.alpha >= 0.55);
-      const coreGlowTris = s.fxGfx.triangles.filter((t) => t.alpha < 0.55);
+      const darkBackingTris = s.fxGfx.triangles.filter((t) => t.color === 0x0d1015);
+      const primaryTris = s.fxGfx.triangles.filter((t) => t.alpha >= 0.55 && t.color !== 0x0d1015);
+      const coreGlowTris = s.fxGfx.triangles.filter((t) => t.alpha < 0.55 && t.color !== 0x0d1015);
+      expect(darkBackingTris.length).toBeGreaterThanOrEqual(40);
       expect(primaryTris.length).toBeGreaterThanOrEqual(24);
       if (!fOn) {
         expect(s.hordeSpecialFx.getActiveEnrageIgnitionsView()[0]!.ringColor).toBe(

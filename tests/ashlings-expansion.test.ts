@@ -7087,9 +7087,11 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       s.drawHordeSpecialFx(s.fxGfx, true);
       expect(s.fxGfx.strokePathCount).toBe(0);
       const twoWayTriCount = s.fxGfx.triangles.length;
+      const twoWayBackTriCount = s.fxGfx.triangles.filter((t) => t.color === 0x0d1015).length;
+      const twoWayFgTriCount = twoWayTriCount - twoWayBackTriCount;
       expect(twoWayTriCount).toBeGreaterThan(10);
 
-      // Case B: tide-split-harvest active (splitterExtraOffspring = 1) -> exact 3 dorsal pods (12 tris) & 3-way rupture (+2 center filament tris)
+      // Case B: tide-split-harvest active (splitterExtraOffspring = 1) -> exact 3 dorsal pods (12 tris) & 3-way dark-backed rupture (+2 backing +2 fg center filament tris = +4)
       s.sim.cardMods.splitterExtraOffspring = 1;
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, brood, brood.x, brood.y, 1, 'standard');
@@ -7107,7 +7109,11 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       s.fxGfx.clear();
       s.drawHordeSpecialFx(s.fxGfx, true);
       expect(s.fxGfx.strokePathCount).toBe(0);
-      expect(s.fxGfx.triangles.length).toBe(twoWayTriCount + 2);
+      const threeWayBackTriCount = s.fxGfx.triangles.filter((t) => t.color === 0x0d1015).length;
+      const threeWayFgTriCount = s.fxGfx.triangles.length - threeWayBackTriCount;
+      expect(threeWayBackTriCount).toBe(twoWayBackTriCount + 2);
+      expect(threeWayFgTriCount).toBe(twoWayFgTriCount + 2);
+      expect(s.fxGfx.triangles.length).toBe(twoWayTriCount + 4);
 
       // Case C: fractional splitCount: 2.4 with splitterExtraOffspring = 0 -> Math.trunc parity => 2 pods & 2-way rupture
       const fractionalBrood: Asher = { ...brood, id: 9703, splitCount: 2.4 };
@@ -12093,7 +12099,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
             );
           }
 
-          // 3. Impact onset (dt = 172ms, right at 171ms onset peak): exact draw order is dark backing ring (-56..-32) -> colored ring (-32..-8) -> 4-edge inner thermal diamond (-8..)
+          // 3. Impact onset (dt = 172ms, right at 171ms onset peak): exact draw order is dark backing ring (-64..-40) -> 4-edge diamond dark backing (-40..-32) -> colored ring (-32..-8) -> 4-edge inner thermal diamond (-8..)
           s.hordeSpecialFx.reset();
           s.hordeSpecialFx.triggerSpitterAttack(270, 415, 270, 760, a11y, 'heat');
           s.hordeSpecialFx.update(172, a11y);
@@ -12103,17 +12109,24 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
           s.fxGfx.clear();
           s.drawHordeSpecialFx(s.fxGfx, flashVisible);
           expect(s.fxGfx.strokePathCount).toBe(0);
-          expect(s.fxGfx.triangles.length).toBeGreaterThanOrEqual(56);
-          const impactBacking = s.fxGfx.triangles.slice(-56, -32);
+          expect(s.fxGfx.triangles.length).toBeGreaterThanOrEqual(64);
+          const impactBacking = s.fxGfx.triangles.slice(-64, -40);
+          const impactDiamondBacking = s.fxGfx.triangles.slice(-40, -32);
           const impactColored = s.fxGfx.triangles.slice(-32, -8);
           const impactDiamond = s.fxGfx.triangles.slice(-8);
           expect(impactBacking.length, `heat impact ring dark backing @ fOn=${fOn},fInt=${fInt}`).toBe(24);
+          expect(impactDiamondBacking.length, `heat impact diamond dark backing @ fOn=${fOn},fInt=${fInt}`).toBe(8);
           expect(impactColored.length).toBe(24);
           expect(impactDiamond.length).toBe(8);
           for (const tri of impactBacking) {
             expect(tri.color).toBe(0x0d1015);
             const d = Math.hypot((tri.x0 + tri.x1 + tri.x2) / 3 - 270, (tri.y0 + tri.y1 + tri.y2) / 3 - 760);
             expect(Math.abs(d - impactBolt.impactRadius)).toBeLessThan(3.5);
+          }
+          for (const tri of impactDiamondBacking) {
+            expect(tri.color).toBe(0x0d1015);
+            const d = Math.hypot((tri.x0 + tri.x1 + tri.x2) / 3 - 270, (tri.y0 + tri.y1 + tri.y2) / 3 - 760);
+            expect(d).toBeLessThan(impactBolt.impactRadius + 3.5);
           }
           for (const tri of impactColored) {
             expect(tri.color).toBe(expectedBoltColor);
