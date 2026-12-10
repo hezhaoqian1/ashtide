@@ -642,11 +642,11 @@ const MAX_TRENCH_SPIKE_FX = 6, TRENCH_SPIKE_FX_LIFE_MS = 340, TRENCH_SPIKE_DEFAU
 const CRYO_INVERSION_HALO_RADIUS_PX = 42, CRYO_INVERSION_HALO_SMOOTH_MS = 180;
 const WELD_DRONE_PULSE_MS = 420, WELD_DRONE_DEFAULT_LEFT_X = 96, WELD_DRONE_DEFAULT_RIGHT_X = 444, WELD_DRONE_DEFAULT_Y = 826, WELD_DRONE_DEFAULT_RADIUS_PX = 12;
 const BATCH3A_BRIGHT_COOLDOWN_MS = 340, BATCH3A_THROTTLED_ALPHA_SCALE = 0.24;
-const MAX_SLAG_CONTAGION_FX = 10, SLAG_CONTAGION_FX_LIFE_MS = 320, SLAG_CONTAGION_DEFAULT_RADIUS_PX = 145 * ROAD_TO_WORLD_SCALE;
+const MAX_SLAG_CONTAGION_FX = 10, SLAG_CONTAGION_FX_LIFE_MS = 320, SLAG_CONTAGION_DEFAULT_RADIUS_PX = 110 * ROAD_TO_WORLD_SCALE;
 const MAX_SHRED_RESONANCE_FX = 12, SHRED_RESONANCE_FX_LIFE_MS = 280, SHRED_RESONANCE_IMPACT_RADIUS_PX = 16;
 const MAX_EMERGENCY_BULKHEAD_FX = 4, EMERGENCY_BULKHEAD_FX_LIFE_MS = 480, EMERGENCY_BULKHEAD_HEIGHT_PX = 24;
 const SLAG_BLEED_BAND_SMOOTH_MS = 180, SLAG_BLEED_DEFAULT_DELAY_TICKS = Math.max(1, Math.round(0.25 * TICK_RATE));
-const SLAG_BLEED_DEFAULT_DEPTH_PX = 190 * ROAD_TO_WORLD_SCALE, EMERGENCY_BULKHEAD_DEFAULT_INVULN_TICKS = Math.max(1, Math.round(2.2 * TICK_RATE));
+const SLAG_BLEED_DEFAULT_DEPTH_PX = 240 * ROAD_TO_WORLD_SCALE, EMERGENCY_BULKHEAD_DEFAULT_INVULN_TICKS = Math.max(1, Math.round(2.2 * TICK_RATE));
 const BATCH3B_BRIGHT_COOLDOWN_MS = 340, BATCH3B_THROTTLED_ALPHA_SCALE = 0.24;
 const DEFAULT_PAIN_SHACKLE_BREAK_DIST_ROAD_UNITS = 300;
 const AEGIS_DISCHARGE_FLASH_MS = 220;
@@ -25686,7 +25686,7 @@ export class AshtideScene extends Phaser.Scene {
     if (this.sim.phase === 'combat' && !this.armoryOpen && Array.isArray(cinderlets) && cinderlets.length > 0) {
       const m = this.cinderletMineOptScratch;
       m.mode = 'armed'; m.radiusPx = CINDERLET_ARMED_RADIUS_PX; m.progress = 0;
-      m.flashEnabled = flashVisible; m.flashIntensity = worldFlashIntensity; m.bounds = WORLD_HIGHWAY_CLIP_BOUNDS; m.alphaScale = 1;
+      m.flashEnabled = b3bSteadyFlash; m.flashIntensity = b3bSteadyFlash ? worldFlashIntensity : 0; m.bounds = WORLD_HIGHWAY_CLIP_BOUNDS; m.alphaScale = 1;
       for (let i = 0; i < cinderlets.length; i += 1) {
         const mine = cinderlets[i]!;
         if (!Number.isFinite(mine.fuseTicksLeft) || mine.fuseTicksLeft <= 0 || !Number.isFinite(mine.x) || !Number.isFinite(mine.y)) continue;

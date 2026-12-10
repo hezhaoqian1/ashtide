@@ -846,6 +846,7 @@ export interface ExpansionCardModifiers {
   slagContagionBlightDamage?: number; slagContagionArmorShred?: number; slagContagionMaxBaseCapMult?: number;
   slagContagionMaxChainDepth?: number; slagContagionMaxTriggersPerTick?: number;
   slagContagionCleanTargetMult?: number; slagContagionTriggersThisTick?: number;
+  slagContagionCooldownTicksLeft?: number;
   hasShredResonance?: boolean; shredResonanceMinHardness?: number; shredResonanceShredPerArc?: number;
   shredResonanceMaxArcs?: number; shredResonanceRadiusRoadUnits?: number; shredResonanceArcDamageRatio?: number;
   shredResonanceMaxBaseCapMult?: number; shredResonanceCooldownResetTicks?: number; shredResonanceCooldownTicks?: number;
