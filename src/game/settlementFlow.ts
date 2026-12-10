@@ -161,13 +161,25 @@ function hasOwn(obj: object, key: PropertyKey): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
+function isUtf16SurrogatePairAt(text: string, index: number): boolean {
+  const code = text.charCodeAt(index);
+  if (code < 0xd800 || code > 0xdbff || index + 1 >= text.length) {
+    return false;
+  }
+  const next = text.charCodeAt(index + 1);
+  return next >= 0xdc00 && next <= 0xdfff;
+}
+
 function estimateCjk11PxTenths(text: string): number {
   if (typeof text !== 'string') {
     return 0;
   }
   let tenths = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    tenths += text.charCodeAt(i) > 0xff ? 110 : 62;
+  for (let i = 0; i < text.length; ) {
+    const code = text.charCodeAt(i);
+    const isSurrogatePair = isUtf16SurrogatePairAt(text, i);
+    tenths += isSurrogatePair || code > 0xff ? 110 : 62;
+    i += isSurrogatePair ? 2 : 1;
   }
   return tenths;
 }
@@ -182,8 +194,11 @@ function estimateCjk12PxTenths(text: string): number {
     return 0;
   }
   let tenths = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    tenths += text.charCodeAt(i) > 0xff ? 120 : 68;
+  for (let i = 0; i < text.length; ) {
+    const code = text.charCodeAt(i);
+    const isSurrogatePair = isUtf16SurrogatePairAt(text, i);
+    tenths += isSurrogatePair || code > 0xff ? 120 : 68;
+    i += isSurrogatePair ? 2 : 1;
   }
   return tenths;
 }
@@ -227,7 +242,7 @@ export function formatArmoryPostPurchaseNotice(
   let suffix = '';
   if (affordableCount > 0) {
     suffix = ` · 还可解锁 ${affordableCount} 项`;
-  } else if (milestones.nextCheapestUnlock !== null) {
+  } else if (milestones.nextCheapestUnlock != null) {
     suffix = options?.isTouchMode === true ? ' · 轻点「出击」开战' : ' · 点「出击」开战';
   } else {
     return baseText;
@@ -283,15 +298,19 @@ function fitTextToWidthTenths(text: string, maxWidthTenths: number): string {
   const contentBudgetTenths = Math.max(0, maxWidthTenths - ellipsisTenths);
   let widthTenths = 0;
   let endIdx = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const charTenths = text.charCodeAt(i) > 0xff ? 110 : 62;
+  for (let i = 0; i < text.length; ) {
+    const code = text.charCodeAt(i);
+    const isSurrogatePair = isUtf16SurrogatePairAt(text, i);
+    const step = isSurrogatePair ? 2 : 1;
+    const charTenths = isSurrogatePair || code > 0xff ? 110 : 62;
     if (widthTenths + charTenths > contentBudgetTenths) {
       break;
     }
     widthTenths += charTenths;
-    endIdx = i + 1;
+    endIdx = i + step;
+    i += step;
   }
-  const trimmed = text.slice(0, endIdx).replace(/[\s，、；：·/]+$/, '');
+  const trimmed = text.slice(0, endIdx).replace(/[\s，、；：·/（《【「([…]+$/, '');
   if (trimmed.length > 0) {
     return `${trimmed}…`;
   }
@@ -433,12 +452,13 @@ export function formatAshBreakdownText(settlement: RunAshSettlement | null): str
     parts.push(`通关 +${victoryBonusAsh}`);
   }
   if (salvageLevel > 0) {
-    const rawMultiplier =
+    const roundedProvided =
       Number.isFinite(settlement.salvageMultiplier) && settlement.salvageMultiplier > 0
-        ? settlement.salvageMultiplier
-        : 1 + salvageLevel * 0.1;
-    const multiplierText = Number(rawMultiplier.toFixed(2)).toString();
-    parts.push(`收集器 ×${multiplierText}`);
+        ? Number(settlement.salvageMultiplier.toFixed(2))
+        : 0;
+    const effectiveMultiplier =
+      roundedProvided > 0 ? roundedProvided : Number((1 + salvageLevel * 0.1).toFixed(2));
+    parts.push(`收集器 ×${effectiveMultiplier.toString()}`);
   }
   if (firstDefeatSupplyAsh > 0) {
     parts.push(`首次探索补给 +${firstDefeatSupplyAsh}`);
@@ -455,29 +475,26 @@ function interpolateCounter(start: number, target: number, easedProgress: number
   return delta >= 0 ? Math.min(target, Math.floor(raw)) : Math.max(target, Math.ceil(raw));
 }
 
-/**
- * Computes deterministic, monotonic rolling-counter values for the Settlement overlay.
- *
- * - `t = 0ms`: starts at `0` for tide/kills/ashEarned and `previousAsh` for ashBalance.
- * - `0 < t < durationMs`: quadratic ease-out (`1 - (1 - p)^2`) with floor stepping so
- *   counters stay strictly monotonic and visibly mid-roll without premature snap or overshoot.
- * - `t >= durationMs`: `complete = true` and every counter equals its exact final target.
- */
-export function computeSettlementRollDisplay(
-  settlement: RunAshSettlement | null,
-  tideReached: number,
-  kills: number,
-  elapsedMs: number,
-  durationMs: number = SETTLEMENT_ROLL_DURATION_MS,
-): RunSettlementRollDisplay {
-  const targetTideReached = sanitizeNonNegInt(tideReached, settlement?.finalTide ?? 0);
-  const targetKills = sanitizeNonNegInt(kills, settlement?.kills ?? 0);
-  const targetAshEarned = settlement ? sanitizeNonNegInt(settlement.totalAshEarned) : 0;
-  const previousAshBalance = settlement ? sanitizeNonNegInt(settlement.previousAsh) : 0;
-  const targetAshBalance = settlement ? sanitizeNonNegInt(settlement.newAshBalance) : 0;
+function sanitizeRollElapsedMs(elapsedMs: number, safeDuration: number): number {
+  if (elapsedMs === Number.POSITIVE_INFINITY) {
+    return safeDuration;
+  }
+  return Number.isFinite(elapsedMs) ? Math.min(safeDuration, Math.max(0, elapsedMs)) : 0;
+}
 
-  const safeDuration = Number.isFinite(durationMs) ? Math.max(0, durationMs) : SETTLEMENT_ROLL_DURATION_MS;
-  const safeElapsed = Number.isFinite(elapsedMs) ? Math.max(0, elapsedMs) : 0;
+function buildSettlementRollDisplay(
+  targetTideReached: number,
+  targetKills: number,
+  targetAshEarned: number,
+  previousAshBalance: number,
+  targetAshBalance: number,
+  elapsedMs: number,
+  durationMs: number,
+): RunSettlementRollDisplay {
+  const safeDuration = Number.isFinite(durationMs)
+    ? Math.max(0, durationMs)
+    : SETTLEMENT_ROLL_DURATION_MS;
+  const safeElapsed = sanitizeRollElapsedMs(elapsedMs, safeDuration);
 
   const linearProgress =
     safeDuration <= 0 ? 1 : Math.min(1, safeElapsed / safeDuration);
@@ -502,69 +519,100 @@ export function computeSettlementRollDisplay(
 }
 
 /**
+ * Computes deterministic, monotonic rolling-counter values for the Settlement overlay.
+ *
+ * - `t = 0ms`: starts at `0` for tide/kills/ashEarned and `previousAsh` for ashBalance.
+ * - `0 < t < durationMs`: quadratic ease-out (`1 - (1 - p)^2`) with floor stepping so
+ *   counters stay strictly monotonic and visibly mid-roll without premature snap or overshoot.
+ * - `t >= durationMs`: `complete = true` and every counter equals its exact final target.
+ */
+export function computeSettlementRollDisplay(
+  settlement: RunAshSettlement | null,
+  tideReached: number,
+  kills: number,
+  elapsedMs: number,
+  durationMs: number = SETTLEMENT_ROLL_DURATION_MS,
+): RunSettlementRollDisplay {
+  const normalizedSettlement = settlement ?? null;
+  const targetTideReached = sanitizeNonNegInt(tideReached, normalizedSettlement?.finalTide ?? 0);
+  const targetKills = sanitizeNonNegInt(kills, normalizedSettlement?.kills ?? 0);
+  const targetAshEarned = normalizedSettlement
+    ? sanitizeNonNegInt(normalizedSettlement.totalAshEarned)
+    : 0;
+  const previousAshBalance = normalizedSettlement
+    ? sanitizeNonNegInt(normalizedSettlement.previousAsh)
+    : 0;
+  const targetAshBalance = normalizedSettlement
+    ? sanitizeNonNegInt(normalizedSettlement.newAshBalance)
+    : 0;
+
+  return buildSettlementRollDisplay(
+    targetTideReached,
+    targetKills,
+    targetAshEarned,
+    previousAshBalance,
+    targetAshBalance,
+    elapsedMs,
+    durationMs,
+  );
+}
+
+/**
  * Builds the canonical `RunSettlementViewState` snapshot used by `AshtideScene`
  * and exposed for downstream visual reskinning (`tide-juice`).
  */
 export function buildRunSettlementViewState(
   input: BuildRunSettlementViewInput,
 ): RunSettlementViewState {
+  const settlement = input.settlement ?? null;
   const durationMs =
     input.durationMs !== undefined && Number.isFinite(input.durationMs)
       ? Math.max(0, input.durationMs)
       : SETTLEMENT_ROLL_DURATION_MS;
-  const elapsedMs = Number.isFinite(input.elapsedMs)
-    ? Math.min(durationMs, Math.max(0, input.elapsedMs))
-    : 0;
-  const rawRoll = computeSettlementRollDisplay(
-    input.settlement,
-    input.tideReached,
-    input.kills,
-    elapsedMs,
-    durationMs,
-  );
-  const fallbackBal = sanitizeNonNegInt(input.fallbackAshBalance ?? 0);
-  let roll: RunSettlementRollDisplay = rawRoll;
+  const elapsedMs = sanitizeRollElapsedMs(input.elapsedMs, durationMs);
+
+  const targetTideReached = sanitizeNonNegInt(input.tideReached, settlement?.finalTide ?? 0);
+  const targetKills = sanitizeNonNegInt(input.kills, settlement?.kills ?? 0);
+  const targetAshEarned = settlement !== null ? sanitizeNonNegInt(settlement.totalAshEarned) : 0;
+  let previousAshBalance = settlement !== null ? sanitizeNonNegInt(settlement.previousAsh) : 0;
+  let targetAshBalance = settlement !== null ? sanitizeNonNegInt(settlement.newAshBalance) : 0;
   let hasExternalLiveSync = false;
-  if (input.settlement === null && !input.isStressMode && fallbackBal > 0) {
-    roll = {
-      ...rawRoll,
-      ashBalance: fallbackBal,
-      previousAshBalance: fallbackBal,
-      targetAshBalance: fallbackBal,
-    };
-  } else if (
-    !input.isStressMode &&
-    input.settlement !== null &&
-    input.liveAshBalance !== undefined &&
-    Number.isFinite(input.liveAshBalance)
-  ) {
-    const liveBal = sanitizeNonNegInt(input.liveAshBalance, rawRoll.targetAshBalance);
-    if (liveBal !== rawRoll.targetAshBalance) {
-      hasExternalLiveSync = true;
-      roll = rawRoll.complete
-        ? {
-            ...rawRoll,
-            ashBalance: liveBal,
-            targetAshBalance: liveBal,
-          }
-        : {
-            ...rawRoll,
-            ashBalance: interpolateCounter(
-              rawRoll.previousAshBalance,
-              liveBal,
-              rawRoll.easedProgress,
-              false,
-            ),
-            targetAshBalance: liveBal,
-          };
+
+  if (!input.isStressMode) {
+    if (settlement === null) {
+      const fallbackBal = sanitizeNonNegInt(input.fallbackAshBalance ?? 0);
+      if (input.liveAshBalance !== undefined && Number.isFinite(input.liveAshBalance)) {
+        const liveBal = sanitizeNonNegInt(input.liveAshBalance);
+        previousAshBalance = liveBal;
+        targetAshBalance = liveBal;
+        hasExternalLiveSync = liveBal !== fallbackBal;
+      } else if (fallbackBal > 0) {
+        previousAshBalance = fallbackBal;
+        targetAshBalance = fallbackBal;
+      }
+    } else if (input.liveAshBalance !== undefined && Number.isFinite(input.liveAshBalance)) {
+      const baseTargetBal = targetAshBalance;
+      const liveBal = sanitizeNonNegInt(input.liveAshBalance, baseTargetBal);
+      if (liveBal !== baseTargetBal) {
+        hasExternalLiveSync = true;
+        targetAshBalance = liveBal;
+      }
     }
   }
 
-  const ashBreakdownText = input.isStressMode
-    ? ''
-    : formatAshBreakdownText(input.settlement);
+  const roll = buildSettlementRollDisplay(
+    targetTideReached,
+    targetKills,
+    targetAshEarned,
+    previousAshBalance,
+    targetAshBalance,
+    elapsedMs,
+    durationMs,
+  );
+
+  const ashBreakdownText = input.isStressMode ? '' : formatAshBreakdownText(settlement);
   const newBestBadgeText =
-    !input.isStressMode && input.settlement?.isNewBestTide === true ? '新纪录！' : '';
+    !input.isStressMode && settlement?.isNewBestTide === true ? '新纪录！' : '';
 
   const milestones = input.isStressMode ? null : (input.milestones ?? null);
   const affordableCount = milestones ? sanitizeNonNegInt(milestones.affordableCount) : 0;
@@ -573,7 +621,7 @@ export function buildRunSettlementViewState(
   let unlockTeaserText = '';
   let unlockProgressRatio = 0;
   if (milestones !== null) {
-    const nextTarget = milestones.nextCheapestUnlock;
+    const nextTarget = milestones.nextCheapestUnlock ?? null;
     const nextCost = nextTarget !== null ? sanitizeNonNegInt(nextTarget.cost) : 0;
     if (
       nextTarget !== null &&
@@ -623,9 +671,8 @@ export function buildRunSettlementViewState(
     input.isClimaxVictory === true &&
     !input.isStressMode &&
     input.outcome === 'victory' &&
-    input.settlement !== null &&
-    input.settlement !== undefined &&
-    input.settlement.outcome === 'victory';
+    settlement !== null &&
+    settlement.outcome === 'victory';
 
   return {
     active: input.active,
@@ -636,7 +683,7 @@ export function buildRunSettlementViewState(
     runDurationMs: Number.isFinite(input.runDurationMs) ? Math.max(0, input.runDurationMs) : 0,
     scrap: sanitizeNonNegInt(input.scrap),
     score: sanitizeNonNegInt(input.score),
-    settlement: input.settlement,
+    settlement,
     roll,
     isClimaxVictory,
     titleText: isClimaxVictory
@@ -662,8 +709,12 @@ export function buildRunSettlementViewState(
   };
 }
 
+const MAX_ARMORY_GUIDANCE_COUNT = 1_000_000_000;
+
 function sanitizeFloorNonNegInt(value: number): number {
-  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+  return Number.isFinite(value) && value > 0
+    ? Math.min(MAX_ARMORY_GUIDANCE_COUNT, Math.floor(value))
+    : 0;
 }
 
 const ARMORY_DEFAULT_TURRETS_HEADER_COLOR = '#93c5fd';
@@ -690,16 +741,18 @@ export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGui
   const defaultCardsHeaderText = '进阶规则卡（解锁后加入局内三选一卡池）';
   const defaultBonusesHeaderText = '永久改装（等级上限封顶）';
 
-  if (input.saveFailed || input.midRunChanged || affordableTotal === 0) {
+  const effectiveMidRunChanged = !input.isFromEndScreen && input.midRunChanged;
+
+  if (input.saveFailed || effectiveMidRunChanged || affordableTotal === 0) {
     const defaultNotice = input.saveFailed
       ? '存档写入失败（可能处于无痕模式或空间不足）'
       : input.isTouchMode
-        ? input.midRunChanged
+        ? effectiveMidRunChanged
           ? '新装备/改装将于下局生效 · 轻点返回战斗'
           : '轻点炮型装配或试射 · 轻点解锁规则卡与改装'
         : input.isFromEndScreen
           ? '1-6/点击装炮 · 点击解锁规则卡与改装 · [Enter / Space / H] 出击'
-          : input.midRunChanged
+          : effectiveMidRunChanged
             ? '新装备/改装将于下局生效 · [Esc] / [H] 返回战斗'
             : input.activeMidRunProgress
               ? '点击或按 1-6 装配炮型 · [Esc] / [H] 返回战斗'

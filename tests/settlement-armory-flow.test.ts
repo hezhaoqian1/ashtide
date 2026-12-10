@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
 import {
@@ -6,6 +8,7 @@ import {
   type CardVisualMeta,
 } from '../src/data/cardsExpansion.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
+import type { TurretId } from '../src/data/types.ts';
 import {
   createDefaultMetaSaveData,
   saveMetaSave,
@@ -25,8 +28,12 @@ import {
   buildRunSettlementViewState,
   computeArmoryGuidanceView,
   computeSettlementRollDisplay,
+  estimateCjk11PxWidth,
   estimateCjk12PxWidth,
+  formatArmoryCardExclusionTag,
+  formatArmoryCardTileSubtext,
   formatArmoryPostPurchaseNotice,
+  formatAshBreakdownText,
   type ArmoryGuidanceInput,
 } from '../src/game/settlementFlow.ts';
 import {
@@ -1818,6 +1825,445 @@ describe('Pure settlement presentation contract (src/game/settlementFlow.ts)', (
       expect(synced50To158DownTo6.unlockProgressRatio).toBeCloseTo(6 / 20, 6);
       expect(synced50To158DownTo6.unlockTeaserText).toBe('距「壁垒补强」还差 14 灰烬');
     }
+  });
+
+  it('resolves elapsedMs === +Infinity to complete roll while NaN / -Infinity / negative clamp to 0', () => {
+    const infRoll = computeSettlementRollDisplay(
+      sampleSettlement,
+      8,
+      120,
+      Number.POSITIVE_INFINITY,
+      SETTLEMENT_ROLL_DURATION_MS,
+    );
+    expect(infRoll.complete).toBe(true);
+    expect(infRoll.linearProgress).toBe(1);
+    expect(infRoll.easedProgress).toBe(1);
+    expect(infRoll.tideReached).toBe(8);
+    expect(infRoll.kills).toBe(120);
+    expect(infRoll.ashEarned).toBe(108);
+    expect(infRoll.ashBalance).toBe(158);
+
+    const negInfRoll = computeSettlementRollDisplay(
+      sampleSettlement,
+      8,
+      120,
+      Number.NEGATIVE_INFINITY,
+      SETTLEMENT_ROLL_DURATION_MS,
+    );
+    expect(negInfRoll.complete).toBe(false);
+    expect(negInfRoll.linearProgress).toBe(0);
+    expect(negInfRoll.easedProgress).toBe(0);
+    expect(negInfRoll.tideReached).toBe(0);
+    expect(negInfRoll.kills).toBe(0);
+    expect(negInfRoll.ashEarned).toBe(0);
+    expect(negInfRoll.ashBalance).toBe(50);
+
+    const nanRoll = computeSettlementRollDisplay(
+      sampleSettlement,
+      8,
+      120,
+      Number.NaN,
+      SETTLEMENT_ROLL_DURATION_MS,
+    );
+    expect(nanRoll.complete).toBe(false);
+    expect(nanRoll.linearProgress).toBe(0);
+    expect(nanRoll.easedProgress).toBe(0);
+
+    const infView = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 8,
+      kills: 120,
+      scrap: 300,
+      score: 1800,
+      runDurationMs: 65_000,
+      settlement: sampleSettlement,
+      elapsedMs: Number.POSITIVE_INFINITY,
+      durationMs: SETTLEMENT_ROLL_DURATION_MS,
+    });
+    expect(infView.elapsedMs).toBe(SETTLEMENT_ROLL_DURATION_MS);
+    expect(infView.roll.complete).toBe(true);
+    expect(infView.roll.linearProgress).toBe(1);
+    expect(infView.roll.easedProgress).toBe(1);
+    expect(infView.roll.tideReached).toBe(8);
+    expect(infView.roll.kills).toBe(120);
+    expect(infView.roll.ashEarned).toBe(108);
+    expect(infView.roll.ashBalance).toBe(158);
+
+    for (const nonProgressElapsed of [Number.NaN, Number.NEGATIVE_INFINITY, -120] as const) {
+      const clampedView = buildRunSettlementViewState({
+        active: true,
+        isStressMode: false,
+        outcome: 'defeat',
+        tideReached: 8,
+        kills: 120,
+        scrap: 300,
+        score: 1800,
+        runDurationMs: 65_000,
+        settlement: sampleSettlement,
+        elapsedMs: nonProgressElapsed,
+        durationMs: SETTLEMENT_ROLL_DURATION_MS,
+      });
+      expect(clampedView.elapsedMs).toBe(0);
+      expect(clampedView.roll.complete).toBe(false);
+      expect(clampedView.roll.linearProgress).toBe(0);
+      expect(clampedView.roll.easedProgress).toBe(0);
+      expect(clampedView.roll.ashBalance).toBe(50);
+    }
+  });
+
+  it('normalizes null/undefined settlement, prefers finite liveAshBalance over fallbackAshBalance, and handles undefined nextCheapestUnlock safely', () => {
+    const baseViewInput = {
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat' as const,
+      tideReached: 4,
+      kills: 50,
+      scrap: 100,
+      score: 600,
+      runDurationMs: 30_000,
+      elapsedMs: 450,
+      durationMs: SETTLEMENT_ROLL_DURATION_MS,
+    };
+
+    // 1. settlement: null prefers finite liveAshBalance (including 0) over fallbackAshBalance
+    const nullWithLive = buildRunSettlementViewState({
+      ...baseViewInput,
+      settlement: null,
+      fallbackAshBalance: 45,
+      liveAshBalance: 120,
+    });
+    expect(nullWithLive.settlement).toBeNull();
+    expect(nullWithLive.roll.previousAshBalance).toBe(120);
+    expect(nullWithLive.roll.targetAshBalance).toBe(120);
+    expect(nullWithLive.roll.ashBalance).toBe(120);
+    expect(nullWithLive.roll.ashEarned).toBe(0);
+
+    const nullWithZeroLive = buildRunSettlementViewState({
+      ...baseViewInput,
+      settlement: null,
+      fallbackAshBalance: 45,
+      liveAshBalance: 0,
+    });
+    expect(nullWithZeroLive.roll.previousAshBalance).toBe(0);
+    expect(nullWithZeroLive.roll.targetAshBalance).toBe(0);
+    expect(nullWithZeroLive.roll.ashBalance).toBe(0);
+
+    const nullWithFallbackOnly = buildRunSettlementViewState({
+      ...baseViewInput,
+      settlement: null,
+      fallbackAshBalance: 45,
+      liveAshBalance: Number.NaN,
+    });
+    expect(nullWithFallbackOnly.roll.previousAshBalance).toBe(45);
+    expect(nullWithFallbackOnly.roll.targetAshBalance).toBe(45);
+    expect(nullWithFallbackOnly.roll.ashBalance).toBe(45);
+
+    // 2. Stress mode with null settlement keeps all balances strictly 0
+    const stressNull = buildRunSettlementViewState({
+      ...baseViewInput,
+      isStressMode: true,
+      settlement: null,
+      fallbackAshBalance: 45,
+      liveAshBalance: 120,
+    });
+    expect(stressNull.roll.previousAshBalance).toBe(0);
+    expect(stressNull.roll.targetAshBalance).toBe(0);
+    expect(stressNull.roll.ashBalance).toBe(0);
+
+    // 3. Runtime undefined settlement is normalized to null (never undefined)
+    const undefinedSettlement = buildRunSettlementViewState({
+      ...baseViewInput,
+      settlement: undefined as unknown as null,
+      fallbackAshBalance: 35,
+      liveAshBalance: 88,
+      isClimaxVictory: true,
+    });
+    expect(undefinedSettlement.settlement).toBeNull();
+    expect(undefinedSettlement.roll.previousAshBalance).toBe(88);
+    expect(undefinedSettlement.roll.targetAshBalance).toBe(88);
+    expect(undefinedSettlement.roll.ashBalance).toBe(88);
+    expect(undefinedSettlement.ashBreakdownText).toBe('');
+    expect(undefinedSettlement.newBestBadgeText).toBe('');
+    expect(undefinedSettlement.isClimaxVictory).toBe(false);
+
+    // 4. Runtime undefined nextCheapestUnlock never throws in buildRunSettlementViewState or formatArmoryPostPurchaseNotice
+    const milestonesWithUndefinedNext = {
+      affordableCount: 0,
+      newlyAffordableCount: 0,
+      affordableTurretNames: [],
+      nextLockedTurret: null,
+      nextCheapestUnlock: undefined as unknown as null,
+      unlockedTurretCount: 6,
+      totalTurretCount: 6,
+      unlockedCardCount: 4,
+      totalUnlockableCardCount: 4,
+      bonusLevelsEarned: 20,
+      bonusLevelsTotal: 20,
+    } satisfies MetaUnlockMilestones;
+
+    for (const elapsedMs of [300, SETTLEMENT_ROLL_DURATION_MS] as const) {
+      const view = buildRunSettlementViewState({
+        ...baseViewInput,
+        settlement: sampleSettlement,
+        milestones: milestonesWithUndefinedNext,
+        elapsedMs,
+      });
+      expect(view.hasAffordableUnlock).toBe(false);
+      expect(view.unlockTeaserText).toBe('军械库全部武装已满级');
+      expect(view.unlockProgressRatio).toBe(1);
+    }
+
+    const noticeBase = '已强化 壁垒补强 至 Lv.5（-120 灰烬）';
+    expect(formatArmoryPostPurchaseNotice(noticeBase, milestonesWithUndefinedNext)).toBe(noticeBase);
+  });
+
+  it('hardens formatArmoryCardTileSubtext, formatArmoryCardExclusionTag, formatAshBreakdownText, and surrogate-safe / bracket-safe truncation', () => {
+    // 1. formatArmoryCardExclusionTag deduplication & prototype-key rejection
+    expect(formatArmoryCardExclusionTag(undefined)).toBe('');
+    expect(formatArmoryCardExclusionTag([])).toBe('');
+    expect(formatArmoryCardExclusionTag(['ridgebreaker', 'ridgebreaker', 'mawbore'])).toBe(
+      '不适断脊/裂口',
+    );
+    expect(
+      formatArmoryCardExclusionTag(['constructor' as TurretId, 'toString' as TurretId]),
+    ).toBe('');
+
+    // 2. formatAshBreakdownText normal, null/undefined, and tiny positive salvageMultiplier fallback (never ×0)
+    expect(formatAshBreakdownText(null)).toBe('');
+    expect(formatAshBreakdownText(undefined as unknown as null)).toBe('');
+    expect(
+      formatAshBreakdownText({
+        ...sampleSettlement,
+        victoryBonusAsh: 75,
+        salvageLevel: 2,
+        salvageMultiplier: 1.2,
+        firstDefeatSupplyAsh: 11,
+      }),
+    ).toBe('潮次 +90 · 击杀 +18 · 通关 +75 · 收集器 ×1.2 · 首次探索补给 +11');
+
+    const tinyMultText = formatAshBreakdownText({
+      ...sampleSettlement,
+      salvageLevel: 2,
+      salvageMultiplier: 0.001,
+    });
+    expect(tinyMultText).toBe('潮次 +90 · 击杀 +18 · 收集器 ×1.2');
+    expect(tinyMultText).not.toContain('×0');
+
+    expect(
+      formatAshBreakdownText({
+        ...sampleSettlement,
+        salvageLevel: 1,
+        salvageMultiplier: 0.004,
+      }),
+    ).toBe('潮次 +90 · 击杀 +18 · 收集器 ×1.1');
+
+    expect(
+      formatAshBreakdownText({
+        ...sampleSettlement,
+        salvageLevel: 1,
+        salvageMultiplier: 0.01,
+      }),
+    ).toBe('潮次 +90 · 击杀 +18 · 收集器 ×0.01');
+
+    // 3. Direct formatArmoryCardTileSubtext canonical locked & unlocked paths
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'chassis-cold-bore-chamber',
+        cost: 65,
+        unlocked: false,
+        summary: CARD_BY_ID['chassis-cold-bore-chamber']!.ruleHook.ruleChangeSummary,
+      }),
+    ).toBe('65灰 · 冷枪首弹增伤');
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'tide-glass-bounty',
+        cost: 95,
+        unlocked: true,
+        summary: CARD_BY_ID['tide-glass-bounty']!.ruleHook.ruleChangeSummary,
+        excludedTurrets: ['ridgebreaker'],
+        selectedTurretId: 'ridgebreaker',
+      }),
+    ).toBe('已入池（当前炮型不抽取）');
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'tide-glass-bounty',
+        cost: 95,
+        unlocked: true,
+        summary: CARD_BY_ID['tide-glass-bounty']!.ruleHook.ruleChangeSummary,
+        excludedTurrets: ['ridgebreaker'],
+        selectedTurretId: 'ashrain',
+      }),
+    ).toBe('已入池 · 不适断脊');
+
+    // 4. UTF-16 surrogate pairs are measured atomically (single wide glyph) and never split on truncation
+    expect(estimateCjk11PxWidth('🔥')).toBe(11);
+    expect(estimateCjk12PxWidth('🔥')).toBe(12);
+    expect(estimateCjk11PxWidth('🔥弹')).toBe(22);
+    expect(estimateCjk12PxWidth('🔥弹')).toBe(24);
+
+    const hasLoneSurrogate = (s: string): boolean => {
+      for (let i = 0; i < s.length; i += 1) {
+        const c = s.charCodeAt(i);
+        if (c >= 0xd800 && c <= 0xdbff) {
+          const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+          if (next < 0xdc00 || next > 0xdfff) {
+            return true;
+          }
+          i += 1;
+        } else if (c >= 0xdc00 && c <= 0xdfff) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    for (let maxWidthPx = 68; maxWidthPx <= 150; maxWidthPx += 1) {
+      const truncatedEmoji = formatArmoryCardTileSubtext({
+        id: 'future-emoji-card',
+        cost: 10,
+        unlocked: false,
+        summary: '🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥',
+        maxWidthPx,
+      });
+      expect(hasLoneSurrogate(truncatedEmoji), `no lone surrogate at ${maxWidthPx}px`).toBe(false);
+      expect(estimateCjk11PxWidth(truncatedEmoji)).toBeLessThanOrEqual(maxWidthPx);
+      expect(truncatedEmoji.endsWith('…')).toBe(true);
+    }
+
+    // 5. Dangling open brackets / ellipsis before '…' are stripped cleanly (never '（…', '「…', or '……')
+    const danglingFullParen = formatArmoryCardTileSubtext({
+      id: 'future-open-paren',
+      cost: 10,
+      unlocked: false,
+      summary: '炽焰弹幕（超长后续补充说明文字',
+      maxWidthPx: 113,
+    });
+    expect(danglingFullParen).toBe('10灰 · 炽焰弹幕…');
+    expect(danglingFullParen).not.toMatch(/[（《【「([\s…]…$/);
+
+    const danglingQuoteBracket = formatArmoryCardTileSubtext({
+      id: 'future-open-quote',
+      cost: 10,
+      unlocked: false,
+      summary: '炽焰弹幕「超长后续补充说明」',
+      maxWidthPx: 113,
+    });
+    expect(danglingQuoteBracket).toBe('10灰 · 炽焰弹幕…');
+
+    const danglingAsciiBracket = formatArmoryCardTileSubtext({
+      id: 'future-open-ascii',
+      cost: 10,
+      unlocked: false,
+      summary: '炽焰弹幕[超长后续补充说明]',
+      maxWidthPx: 108,
+    });
+    expect(danglingAsciiBracket).toBe('10灰 · 炽焰弹幕…');
+
+    const danglingEllipsis = formatArmoryCardTileSubtext({
+      id: 'future-ellipsis-summary',
+      cost: 10,
+      unlocked: false,
+      summary: '炽焰弹幕…超长后续补充说明文字',
+      maxWidthPx: 113,
+    });
+    expect(danglingEllipsis).toBe('10灰 · 炽焰弹幕…');
+    expect(danglingEllipsis.endsWith('……')).toBe(false);
+  });
+
+  it('caps extreme finite counts in computeArmoryGuidanceView and ignores stale midRunChanged when isFromEndScreen is true', () => {
+    const baseGuidance: ArmoryGuidanceInput = {
+      affordableTurrets: 0,
+      affordableCards: 0,
+      affordableBonuses: 0,
+      isTouchMode: false,
+      isFromEndScreen: true,
+      midRunChanged: false,
+      activeMidRunProgress: false,
+      saveFailed: false,
+      devCardsReadOnly: false,
+    };
+
+    // 1. Extreme finite Number.MAX_VALUE inputs never overflow affordableTotal to Infinity
+    const maxFinite = computeArmoryGuidanceView({
+      ...baseGuidance,
+      affordableTurrets: Number.MAX_VALUE,
+      affordableCards: Number.MAX_VALUE,
+      affordableBonuses: Number.MAX_VALUE,
+      isTouchMode: true,
+    });
+    expect(Number.isFinite(maxFinite.affordableTotal)).toBe(true);
+    expect(Number.isSafeInteger(maxFinite.affordableTotal)).toBe(true);
+    expect(maxFinite.affordableTotal).toBe(3_000_000_000);
+    expect(maxFinite.hasActionableGuidance).toBe(true);
+    expect(maxFinite.defaultNotice).not.toContain('Infinity');
+
+    // 2. Stale midRunChanged: true on end-screen Armory does NOT suppress actionable guidance or emit mid-run notice
+    const endScreenDesktopStale = computeArmoryGuidanceView({
+      ...baseGuidance,
+      affordableBonuses: 2,
+      isTouchMode: false,
+      isFromEndScreen: true,
+      midRunChanged: true,
+    });
+    expect(endScreenDesktopStale.hasActionableGuidance).toBe(true);
+    expect(endScreenDesktopStale.noticeIsHighlighted).toBe(true);
+    expect(endScreenDesktopStale.bonusesHeaderColor).toBe('#fbbf24');
+    expect(endScreenDesktopStale.defaultNotice).toBe(
+      '▼ 下方永久改装可解锁 2 项 · [Enter / Space / H] 出击',
+    );
+
+    const endScreenTouchStale = computeArmoryGuidanceView({
+      ...baseGuidance,
+      affordableBonuses: 2,
+      isTouchMode: true,
+      isFromEndScreen: true,
+      midRunChanged: true,
+    });
+    expect(endScreenTouchStale.hasActionableGuidance).toBe(true);
+    expect(endScreenTouchStale.noticeIsHighlighted).toBe(true);
+    expect(endScreenTouchStale.bonusesHeaderColor).toBe('#fbbf24');
+    expect(endScreenTouchStale.defaultNotice).toBe('▼ 下方永久改装可解锁 2 项 · 轻点金框强化');
+
+    const endScreenTouchZeroStale = computeArmoryGuidanceView({
+      ...baseGuidance,
+      affordableBonuses: 0,
+      isTouchMode: true,
+      isFromEndScreen: true,
+      midRunChanged: true,
+    });
+    expect(endScreenTouchZeroStale.hasActionableGuidance).toBe(false);
+    expect(endScreenTouchZeroStale.defaultNotice).toBe('轻点炮型装配或试射 · 轻点解锁规则卡与改装');
+
+    // 3. True mid-run midRunChanged: true (isFromEndScreen: false) preserves calm headers & legacy return-to-battle notice
+    const midRunTouch = computeArmoryGuidanceView({
+      ...baseGuidance,
+      affordableBonuses: 2,
+      isTouchMode: true,
+      isFromEndScreen: false,
+      midRunChanged: true,
+    });
+    expect(midRunTouch.hasActionableGuidance).toBe(false);
+    expect(midRunTouch.noticeIsHighlighted).toBe(false);
+    expect(midRunTouch.bonusesHeaderColor).toBe('#8fb88a');
+    expect(midRunTouch.defaultNotice).toBe('新装备/改装将于下局生效 · 轻点返回战斗');
+  });
+
+  it('enforces strict pure-module source isolation for src/game/settlementFlow.ts', () => {
+    const source = readFileSync(resolve(process.cwd(), 'src/game/settlementFlow.ts'), 'utf8');
+    expect(source).not.toMatch(/\bphaser\b/i);
+    expect(source).not.toMatch(/\bwindow\b/);
+    expect(source).not.toMatch(/\bdocument\b/);
+    expect(source).not.toMatch(/\blocalStorage\b/);
+    expect(source).not.toMatch(/\b(?:HTML|Offscreen)?Canvas(?:RenderingContext2D|Element)?\b/);
+    expect(source).not.toMatch(/\bDate\s*\.\s*now\b/);
+    expect(source).not.toMatch(/\bperformance\s*\.\s*now\b/);
+    expect(source).not.toMatch(/\bMath\s*\.\s*random\b/);
+    expect(source).not.toMatch(/:\s*any\b|\bas\s+any\b/);
+    expect(source).not.toMatch(/@ts-ignore|@ts-expect-error|eslint-disable/);
+    expect(source).not.toMatch(/\bzombies?\b|僵尸|\bwave\b/i);
+    expect(source).not.toMatch(/\{\s*\.\.\.\s*rawRoll\b/);
   });
 });
 
