@@ -22,6 +22,7 @@ import {
   TURRET_X,
   applyFieldTuning,
   applyUpgradeCard,
+  computeSurvivalFireRateMult,
   createSimState,
   getActiveTidebringerRuleOverride,
   getDefaultTideConfig,
@@ -866,9 +867,6 @@ function evaluateBotThermalState(state: SimState): BotThermalEval {
   const missingHpHeatRate = Number.isFinite(state.cardMods.missingHpHeatPer10Pct)
     ? clamp(state.cardMods.missingHpHeatPer10Pct, 0, 100)
     : 0;
-  const missingHpFireRate = Number.isFinite(state.cardMods.missingHpFireRatePer10Pct)
-    ? clamp(state.cardMods.missingHpFireRatePer10Pct, 0, 100)
-    : 0;
   const tuningFireRateMult =
     1 +
     (Number.isFinite(state.cardMods.tuningFireRateBonus)
@@ -905,7 +903,7 @@ function evaluateBotThermalState(state: SimState): BotThermalEval {
     baseFireRate *
     tier0Spec.fireRateMult *
     tuningFireRateMult *
-    (1 + missingTenPct * missingHpFireRate);
+    computeSurvivalFireRateMult(state, missingTenPct);
   const tier0GrossHeatPerSec = tier0FireRate * effectiveBaseHeatPerShot * tier0Spec.heatPerShotMult;
   const effectiveCoolRate = baseCoolRate * tuningCoolMult * lawCoolMult;
 

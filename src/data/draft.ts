@@ -47,6 +47,11 @@ export const STATUS_SOURCE_CARD_IDS: readonly string[] = [
   'ballistics-slag-mine-stake',
 ];
 
+const BURN_SOURCE_CARD_IDS: readonly string[] = [
+  'ballistics-ember-detonator',
+  'ballistics-slag-mine-stake',
+];
+
 const NON_BURN_STATUS_SOURCE_CARD_IDS: readonly string[] = [
   'ballistics-gravity-tether',
   'chassis-quench-discharge',
@@ -427,13 +432,26 @@ export function hasBuildBurnSource(
     return true;
   }
 
+  let catalogIds: Set<string> | undefined;
   if (catalog !== undefined) {
+    catalogIds = new Set<string>();
     for (const card of catalog) {
+      catalogIds.add(card.id);
       const stacks = ownedStacks.get(card.id) ?? 0;
       const isOwned = (Number.isFinite(stacks) && stacks > 0) || (ownedCardIds?.has(card.id) ?? false);
       if (isOwned && cardProvidesBurnSource(card)) {
         return true;
       }
+    }
+  }
+
+  for (const id of BURN_SOURCE_CARD_IDS) {
+    if (catalogIds !== undefined && catalogIds.has(id)) {
+      continue;
+    }
+    const stacks = ownedStacks.get(id) ?? 0;
+    if ((Number.isFinite(stacks) && stacks > 0) || (ownedCardIds?.has(id) ?? false)) {
+      return true;
     }
   }
 
@@ -482,32 +500,10 @@ export function hasBuildStatusSource(
   catalog?: readonly DraftableCardDef[],
   ownedCardIds?: ReadonlySet<string>,
 ): boolean {
-  if (
+  return (
     hasBuildBurnSource(turretId, ownedStacks, catalog, ownedCardIds) ||
     hasBuildNonBurnStatusSource(ownedStacks, catalog, ownedCardIds)
-  ) {
-    return true;
-  }
-
-  // Fallback for burn-only status-source card IDs when caller omits `catalog`
-  let catalogIds: Set<string> | undefined;
-  if (catalog !== undefined) {
-    catalogIds = new Set<string>();
-    for (const card of catalog) {
-      catalogIds.add(card.id);
-    }
-  }
-  for (const id of STATUS_SOURCE_CARD_IDS) {
-    if (catalogIds !== undefined && catalogIds.has(id)) {
-      continue;
-    }
-    const stacks = ownedStacks.get(id) ?? 0;
-    if ((Number.isFinite(stacks) && stacks > 0) || (ownedCardIds?.has(id) ?? false)) {
-      return true;
-    }
-  }
-
-  return false;
+  );
 }
 
 function cardsConflictBidirectionally(a: DraftableCardDef, b: DraftableCardDef): boolean {
@@ -576,9 +572,7 @@ function prepareEligibilityState(
   const hasStatusSource =
     context?.hasStatusSource !== undefined
       ? context.hasStatusSource
-      : context?.hasBurnSource === undefined
-        ? hasBurnSource || hasBuildStatusSource(turretId, ownedStacks, catalog, ownedIds)
-        : hasBurnSource || hasBuildNonBurnStatusSource(ownedStacks, catalog, ownedIds);
+      : hasBurnSource || hasBuildNonBurnStatusSource(ownedStacks, catalog, ownedIds);
 
   return {
     hasBurnSource,

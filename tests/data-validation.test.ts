@@ -8922,4 +8922,33 @@ describe('Ashtide game data validation', () => {
     expect(badBounds.errors.some((e) => e.includes('sigilAccentHex'))).toBe(true);
     expect(badBounds.errors.some((e) => e.includes('sigilSteadyAccentHex'))).toBe(true);
   });
+
+  it('[B7-AUD-3] deduplicates options.cards by card.id inside runDraftAudit so duplicate inputs never distort byCard/offerShare/catStats', () => {
+    const ridgeOnly = TURRETS.filter((t) => t.id === 'ridgebreaker');
+    const uniqueSubset = UPGRADE_CARDS.slice(0, 6);
+    const duplicatedSubset = [...uniqueSubset, ...uniqueSubset];
+
+    const cleanReport = runDraftAudit({
+      data: { ...cloneBundle(), turrets: ridgeOnly },
+      cards: uniqueSubset,
+      offersPerTurret: 25,
+      baseSeed: 20261211,
+    });
+    const dupReport = runDraftAudit({
+      data: { ...cloneBundle(), turrets: ridgeOnly },
+      cards: duplicatedSubset,
+      offersPerTurret: 25,
+      baseSeed: 20261211,
+    });
+
+    expect(dupReport.byCard.length, '[B7-AUD-3] duplicate cards in options.cards must be deduplicated in byCard').toBe(
+      uniqueSubset.length,
+    );
+    expect(new Set(dupReport.byCard.map((c) => c.cardId)).size).toBe(uniqueSubset.length);
+    for (const entry of dupReport.byCard) {
+      expect(entry.offerShare).toBeLessThanOrEqual(1);
+    }
+    expect(dupReport.byCategory).toEqual(cleanReport.byCategory);
+    expect(dupReport.fingerprintHash).toBe(cleanReport.fingerprintHash);
+  });
 });

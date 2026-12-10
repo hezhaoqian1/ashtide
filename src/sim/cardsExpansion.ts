@@ -551,6 +551,8 @@ const SHRED_RES_CFG = readBatch3BEffect('ballistics-shred-resonance', 'shred_res
 const BULKHEAD_CFG = readBatch3BEffect('survival-emergency-bulkhead', 'emergency_bulkhead_last_stand');
 const slagBleedTargetsScratch: Asher[] = [];
 const scorchBurnTargetsScratch: Asher[] = [];
+const deferredScorchDecayAshersScratch: Asher[] = [];
+const deferredScorchDecayPriorTicksScratch: number[] = [];
 const shredArcTargetsScratch: Asher[] = [];
 const shredArcDistSqScratch: number[] = [];
 const contagionTargetsScratch: readonly Asher[][] = [[], [], []];
@@ -5805,6 +5807,7 @@ function collectNearestAshersInRadius(
   if (
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
+    !Number.isFinite(radiusPx) ||
     !Number.isFinite(maxTargets) ||
     maxTargets <= 0 ||
     !(radiusPx > 0)
@@ -5821,7 +5824,7 @@ function collectNearestAshersInRadius(
     if ((excludeAsherId !== undefined && a.id === excludeAsherId) || !isAsherEngageable(a, state.tick)) {
       continue;
     }
-    if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(a.radius)) {
+    if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(a.radius) || a.radius < 0) {
       continue;
     }
     const dx = a.x - cx;
@@ -7906,7 +7909,16 @@ export function hasActiveNegativeStatusExpansion(state: SimState, asher: Asher):
     || (asher.emberChargeCount ?? 0) > 0 || (asher.shredResonanceTicksLeft ?? 0) > 0 || queryBestActiveBurnZoneAtAsher(state, asher);
 }
 
-export function stepAsherScorchBurnsExpansion(state: SimState, events: SimEvent[], callbacks: ExpansionDamageCallbacks): void {
+export function stepAsherScorchBurnsExpansion(
+  state: SimState,
+  events: SimEvent[],
+  callbacks: ExpansionDamageCallbacks,
+  deferDecay = false,
+): void {
+  if (deferDecay) {
+    deferredScorchDecayAshersScratch.length = 0;
+    deferredScorchDecayPriorTicksScratch.length = 0;
+  }
   if (state.phase !== 'combat' || state.ashers.length === 0 || state.expansionMods?.hasSlagContagion !== true) return;
   scorchBurnTargetsScratch.length = 0; let anyKilled = false;
   try {
@@ -7923,14 +7935,36 @@ export function stepAsherScorchBurnsExpansion(state: SimState, events: SimEvent[
       const effectiveDps = Math.max(0, dps - (inZone ? burnZoneQueryDpsScratch : 0));
       if (effectiveDps > 0) invokeExpansionApplyDamage(callbacks, state, a, effectiveDps * FIXED_DT, clamp(sanitizeFinite(a.scorchBurnArmorShred ?? 0.35, 0.35, 0, 1), 0, 1), a.x, a.y, -Math.PI / 2, 'slag_contagion', events, 2, undefined, true);
       if (a.hp <= 0) { anyKilled = true; callbacks.markAsherKilled?.(); }
-      else {
-        const nextTicks = Math.max(0, Math.trunc(a.scorchBurnTicksLeft!) - 1);
+      else if (deferDecay) {
+        deferredScorchDecayAshersScratch.push(a);
+        deferredScorchDecayPriorTicksScratch.push(a.scorchBurnTicksLeft!);
+      } else {
+        const nextTicks = decrementExpansionTickCounter(a.scorchBurnTicksLeft!);
         a.scorchBurnTicksLeft = nextTicks;
         if (nextTicks <= 0) { a.scorchBurnDps = 0; a.scorchBurnArmorShred = 0; }
       }
     }
   } finally { scorchBurnTargetsScratch.length = 0; }
   if (anyKilled) { compactDeadAshersInPlace(state); pruneDeadPainShackles(state); }
+}
+
+export function flushDeferredAsherScorchBurnDecayExpansion(): void {
+  try {
+    for (let i = 0; i < deferredScorchDecayAshersScratch.length; i += 1) {
+      const a = deferredScorchDecayAshersScratch[i]!;
+      if (a.hp <= 0) continue;
+      const priorTicks = deferredScorchDecayPriorTicksScratch[i]!;
+      const curTicks = a.scorchBurnTicksLeft ?? 0;
+      // Preserve contagion refresh applied during same-tick stepBurnZones (e.g. 1 -> 120 ticks)
+      if (curTicks > priorTicks) continue;
+      const nextTicks = decrementExpansionTickCounter(curTicks);
+      a.scorchBurnTicksLeft = nextTicks;
+      if (nextTicks <= 0) { a.scorchBurnDps = 0; a.scorchBurnArmorShred = 0; }
+    }
+  } finally {
+    deferredScorchDecayAshersScratch.length = 0;
+    deferredScorchDecayPriorTicksScratch.length = 0;
+  }
 }
 
 function applyContagionArcAnchor(state: SimState, target: Asher, durationTicks: number): void {
@@ -8112,7 +8146,7 @@ export function getEmergencyBulkheadFireRateMultExpansion(state: SimState): numb
 export function computeSurvivalFireRateMult(state: SimState, missingTenPct: number): number {
   const safeMissingTenPct = clamp(sanitizeFinite(missingTenPct, 0, 0, 10), 0, 10);
   const missingHpFireRateMult =
-    1 + safeMissingTenPct * sanitizeFinite(state.cardMods.missingHpFireRatePer10Pct, 0, 0, 100);
+    1 + safeMissingTenPct * sanitizeFinite(state.cardMods?.missingHpFireRatePer10Pct ?? 0, 0, 0, 100);
   const bulkheadFireRateMult = getEmergencyBulkheadFireRateMultExpansion(state);
   return Math.min(2.5, missingHpFireRateMult * bulkheadFireRateMult);
 }

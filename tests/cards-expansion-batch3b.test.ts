@@ -15,7 +15,7 @@ import {
 import {
   ALL_IMPLEMENTED_UPGRADE_CARDS, DEFAULT_ASHER_SPEC, DEFAULT_TURRET_SPEC, DEFENSE_LINE_Y,
   EXPANSION_IMPLEMENTED_CARDS, TURRET_X, applyExpansionCardEffect, applyFieldTuning, applyUpgradeCard, beginTide,
-  countEligibleUpgrades, createSimState, hasBuildStatusSource, hashSimState, rollUpgradeChoices, stepSim,
+  computeSurvivalFireRateMult, countEligibleUpgrades, createSimState, hasBuildStatusSource, hashSimState, rollUpgradeChoices, stepSim,
   turretDefToCreateSimOptions,
   type ArcChainEvent, type Asher, type EmergencyBulkheadEvent, type HitEvent, type KillEvent,
   type SimEvent, type SimState, type SlagContagionEvent, type TideConfig, type TrenchSpikeEvent, type TurretHitEvent,
@@ -1088,5 +1088,113 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(Number.isFinite(shredAfter1)).toBe(true);
     expect(shredAfter1).toBeGreaterThanOrEqual(1);
     expect(shredAfter1).toBeLessThan(3600);
+  });
+
+  it('[NEW-AUD-4] preserves final-tick #45 scorchBurn strength across same-tick BurnZone kill without clobbering refreshed targets or skipping survivor expiry', () => {
+    // Final-tick high-DPS scorchBurn (scorchBurnTicksLeft=1, dps=240, shred=0.85) overlapping a weaker
+    // BurnZone (dps=120, shred=0.20): scorchBurn tick leaves victim alive (2.5 - (240-120)/60 = 0.5 HP),
+    // then same-tick stepBurnZones kills victim (0.5 - 120/60 <= 0) -> #45 contagion MUST spread 240 DPS / 0.85 shred,
+    // while newly-infected neighbor keeps full 120 ticks, refreshed neighbor keeps full 120 ticks & 240 DPS,
+    // AND surviving untouched scorchBurnTicksLeft=1 asher decays cleanly to 0.
+    const s = makeSim(360401, { heatPerShot: 0 }, 5, 5000);
+    expect(applyUpgradeCard(s, 'ballistics-slag-contagion')).toBe(true);
+    const victim = makeAsher({
+      id: 801,
+      x: TURRET_X,
+      y: 420,
+      hp: 2.5,
+      maxHp: 500,
+      scorchBurnTicksLeft: 1,
+      scorchBurnDps: 240,
+      scorchBurnArmorShred: 0.85,
+    });
+    const neighbor = makeAsher({
+      id: 802,
+      x: TURRET_X + 30,
+      y: 420,
+      hp: 500,
+      maxHp: 500,
+    });
+    const refreshedNeighbor = makeAsher({
+      id: 804,
+      x: TURRET_X - 30,
+      y: 420,
+      hp: 500,
+      maxHp: 500,
+      scorchBurnTicksLeft: 1,
+      scorchBurnDps: 50,
+      scorchBurnArmorShred: 0.25,
+    });
+    const survivor = makeAsher({
+      id: 803,
+      x: TURRET_X + 400,
+      y: 420,
+      hp: 500,
+      maxHp: 500,
+      scorchBurnTicksLeft: 1,
+      scorchBurnDps: 240,
+      scorchBurnArmorShred: 0.85,
+    });
+    s.ashers.push(victim, neighbor, refreshedNeighbor, survivor);
+    s.burnZones.push({
+      id: 1,
+      x: TURRET_X,
+      y: 420,
+      radius: 40,
+      dps: 120,
+      armorShred: 0.2,
+      remainingTicks: 60,
+      maxTicks: 60,
+    });
+
+    const evs = stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(evs.some((e) => e.type === 'slag_contagion'), '[NEW-AUD-4] same-tick BurnZone kill must trigger #45 contagion').toBe(true);
+    expect(neighbor.scorchBurnDps, '[NEW-AUD-4] contagion must inherit final-tick 240 DPS scorchBurn rather than downgrading to 120 DPS BurnZone').toBe(240);
+    expect(neighbor.scorchBurnArmorShred, '[NEW-AUD-4] contagion must inherit final-tick 0.85 shred rather than downgrading to 0.20 BurnZone').toBe(0.85);
+    expect(neighbor.scorchBurnTicksLeft, '[NEW-AUD-4] newly-spread neighbor scorchBurn must retain full 120 ticks').toBe(120);
+    expect(refreshedNeighbor.scorchBurnTicksLeft, '[NEW-AUD-4] contagion-refreshed neighbor must keep full 120 ticks without post-BurnZone decay clobbering').toBe(120);
+    expect(refreshedNeighbor.scorchBurnDps).toBe(240);
+    expect(refreshedNeighbor.scorchBurnArmorShred).toBe(0.85);
+    expect(survivor.scorchBurnTicksLeft, '[NEW-AUD-4] surviving scorchBurnTicksLeft=1 asher must still expire to 0 after stepBurnZones').toBe(0);
+    expect(survivor.scorchBurnDps).toBe(0);
+    expect(survivor.scorchBurnArmorShred).toBe(0);
+  });
+
+  it('[B7-AUD-1] rejects negative-radius targets and non-finite radiusPx in collectNearestAshersInRadius via live stepSim', () => {
+    const negSim = makeSim(360402, { heatPerShot: 0 }, 5, 5000);
+    expect(applyUpgradeCard(negSim, 'ballistics-slag-contagion')).toBe(true);
+    // Default contagion radius is ~120px; place corrupted negative-radius asher 250px away with radius=-400
+    // so radiusPx + (-400) = -280 -> (-280)^2 = 78400 > 250^2 = 62500 if unguarded!
+    // Place both ashers at y=600 so farNegRadius (y + radius = 600 - 400 = 200 > TOP_ENGAGE_Y) passes isAsherEngageable!
+    const dying = makeAsher({
+      id: 811,
+      x: TURRET_X,
+      y: 600,
+      hp: 1,
+      maxHp: 500,
+      scorchBurnTicksLeft: 10,
+      scorchBurnDps: 180,
+      scorchBurnArmorShred: 0.5,
+    });
+    const farNegRadius = makeAsher({
+      id: 812,
+      x: TURRET_X + 250,
+      y: 600,
+      radius: -400,
+      hp: 500,
+      maxHp: 500,
+    });
+    negSim.ashers.push(dying, farNegRadius);
+    const negEvs = stepSim(negSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(negEvs.some((e) => e.type === 'slag_contagion'), '[B7-AUD-1] negative-radius far target must never be selected by collectNearestAshersInRadius').toBe(false);
+    expect(farNegRadius.scorchBurnTicksLeft ?? 0).toBe(0);
+  });
+
+  it('[R6-P2] tolerates missing cardMods in computeSurvivalFireRateMult stubs', () => {
+    const stubState = {
+      expansionMods: undefined,
+    } as unknown as SimState;
+    expect(() => computeSurvivalFireRateMult(stubState, 5)).not.toThrow();
+    expect(computeSurvivalFireRateMult(stubState, 5)).toBe(1);
   });
 });

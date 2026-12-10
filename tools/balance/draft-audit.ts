@@ -86,7 +86,16 @@ const DEFAULT_OFFER_COUNT = 3;
 
 export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
   const { data } = options;
-  const auditCards: readonly DraftableCardDef[] = options.cards ?? data.cards;
+  const rawCards: readonly DraftableCardDef[] = options.cards ?? data.cards;
+  const seenCardIds = new Set<string>();
+  const auditCards: DraftableCardDef[] = [];
+  for (const card of rawCards) {
+    if (seenCardIds.has(card.id)) {
+      continue;
+    }
+    seenCardIds.add(card.id);
+    auditCards.push(card);
+  }
   const offersPerTurret = options.offersPerTurret ?? 500;
   const baseSeed = options.baseSeed ?? 20261129;
 
@@ -471,23 +480,14 @@ async function runCli(): Promise<void> {
     tides: dataModule.TIDES,
   };
 
-  let allCards: readonly DraftableCardDef[] | undefined;
-  if (cardsModule !== undefined) {
-    const seenIds = new Set<string>();
-    const deduped: DraftableCardDef[] = [];
-    for (const card of [
-      ...cardsModule.ALL_UPGRADE_CARDS,
-      ...cardsModule.BATCH3A_EXPANSION_CARDS,
-      ...cardsModule.BATCH3B_EXPANSION_CARDS,
-    ]) {
-      if (seenIds.has(card.id)) {
-        continue;
-      }
-      seenIds.add(card.id);
-      deduped.push(card);
-    }
-    allCards = deduped;
-  }
+  const allCards: readonly DraftableCardDef[] | undefined =
+    cardsModule !== undefined
+      ? [
+          ...cardsModule.ALL_UPGRADE_CARDS,
+          ...cardsModule.BATCH3A_EXPANSION_CARDS,
+          ...cardsModule.BATCH3B_EXPANSION_CARDS,
+        ]
+      : undefined;
 
   const t0 = performance.now();
   const report = runDraftAudit({

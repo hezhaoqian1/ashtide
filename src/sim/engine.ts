@@ -42,6 +42,7 @@ import {
   onThrottleChangeExpansion,
   prepareGuardrailWallContact,
   pruneDeadPainShackles,
+  flushDeferredAsherScorchBurnDecayExpansion,
   releaseAsherEmberCharges,
   shouldTriggerOverheatExpansion,
   stepAsherScorchBurnsExpansion,
@@ -19946,11 +19947,19 @@ export function stepSim(
     const provider = resolveTideProvider(state, tideProviderOverride);
     let finalizedEarlyVictory = false;
     beginDeferredKillVentPhase();
-    if (state.expansionMods?.hasSlagContagion === true && state.phase === 'combat' && state.ashers.length > 0) {
-      const acquiredScorchAuras = collectActiveAuraEmitters(state);
-      try { stepAsherScorchBurnsExpansion(state, events, DEFAULT_EXPANSION_CALLBACKS); } finally { releaseActiveAuraEmitters(acquiredScorchAuras); }
+    let hasDeferredScorchDecay = false;
+    try {
+      if (state.expansionMods?.hasSlagContagion === true && state.phase === 'combat' && state.ashers.length > 0) {
+        const acquiredScorchAuras = collectActiveAuraEmitters(state);
+        hasDeferredScorchDecay = true;
+        try { stepAsherScorchBurnsExpansion(state, events, DEFAULT_EXPANSION_CALLBACKS, true); } finally { releaseActiveAuraEmitters(acquiredScorchAuras); }
+      }
+      stepBurnZones(state, events);
+    } finally {
+      if (hasDeferredScorchDecay) {
+        flushDeferredAsherScorchBurnDecayExpansion();
+      }
     }
-    stepBurnZones(state, events);
     finishDeferredKillVentPhase(state, events);
     if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
       clearStepRuleBossesCache();

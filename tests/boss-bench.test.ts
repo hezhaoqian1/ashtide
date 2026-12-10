@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BATCH3B_EXPANSION_CARDS } from '../src/data/cardsExpansion.ts';
 import {
   CARD_BY_ID,
   FIELD_TUNING_BY_ID,
@@ -32,6 +33,7 @@ import {
   runBossBenchmark,
   runSingleBossEncounter,
   selectBotTarget,
+  shouldBotHoldFire,
 } from '../tools/balance/boss-bench.ts';
 
 function makeManualState(turretId: keyof typeof TURRET_BY_ID = 'ashrain'): SimState {
@@ -1255,5 +1257,47 @@ describe('boss-bench: CLI argument parsing and option validation', () => {
     const detA = runBossBenchmark({ tides: [5], runs: 1, seed: 20261129, turret: 'ashrain', mode: 'scaled', maxTicks: 120 });
     const detB = runBossBenchmark({ tides: [5], runs: 1, seed: 20261129, turret: 'ashrain', mode: 'scaled', maxTicks: 120 });
     expect(detA.fingerprintHash).toBe(detB.fingerprintHash);
+  });
+
+  it('[R7-P2] aligns boss-bench evaluateBotThermalState tier0FireRate with computeSurvivalFireRateMult (#53 bulkhead boost & 2.5x survival cap)', () => {
+    // 1. Active #53 Emergency Bulkhead invuln fire-rate boost (1.6x) pushes tier0GrossHeatPerSec above effectiveCoolRate
+    //    at >= 85% heat, so shouldBotHoldFire(state, 0) MUST release fire instead of assuming tier 0 net-cools.
+    const bhState = makeManualState('ashrain');
+    bhState.turret.spec = {
+      ...bhState.turret.spec,
+      fireRate: 5,
+      heatPerShot: 10,
+      coolRate: 18,
+    };
+    // Tier 0: fireRateMult=0.65, heatPerShotMult=0.45 -> base tier0GrossHeatPerSec = 5*0.65*10*0.45 = 14.625 (< 18)
+    // With #53 bulkhead 1.6x boost -> 14.625 * 1.6 = 23.4 (>= 18) -> must release fire!
+    bhState.tide = 5;
+    bhState.turret.heat = bhState.turret.spec.maxHeat * 0.88;
+    expect(applyUpgradeCard(bhState, 'survival-emergency-bulkhead', BATCH3B_EXPANSION_CARDS)).toBe(true);
+    bhState.expansionMods!.bulkheadInvulnTicksLeft = 60;
+    bhState.expansionMods!.bulkheadFireRateBoostMult = 1.6;
+    expect(
+      shouldBotHoldFire(bhState, 0),
+      '[R7-P2] active #53 bulkhead 1.6x fire-rate boost pushes tier0 heat above coolRate -> bot must release fire',
+    ).toBe(false);
+
+    // 2. Survival fire-rate cap (2.5x SSOT): extreme missingHpFireRatePer10Pct=0.35 at 10% HP (missingTenPct=9 -> uncapped 4.15x vs capped 2.5x)
+    //    With base tier0GrossHeatPerSec = 5*0.65*7*0.45 = 10.2375 and coolRate = 30:
+    //    - capped 2.5x -> 25.59 < 30 (net-cools -> shouldBotHoldFire MUST stay true)
+    //    - uncapped 4.15x -> 42.49 >= 30 (wrongly releases fire!)
+    const capState = makeManualState('ashrain');
+    capState.turret.spec = {
+      ...capState.turret.spec,
+      fireRate: 5,
+      heatPerShot: 7,
+      coolRate: 30,
+    };
+    capState.hp = capState.maxHp * 0.1;
+    capState.cardMods.missingHpFireRatePer10Pct = 0.35;
+    capState.turret.heat = capState.turret.spec.maxHeat * 0.88;
+    expect(
+      shouldBotHoldFire(capState, 0),
+      '[R7-P2] survival fire-rate 2.5x cap keeps tier0GrossHeatPerSec (~25.59) below coolRate (30) -> bot keeps firing',
+    ).toBe(true);
   });
 });

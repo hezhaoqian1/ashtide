@@ -13,6 +13,7 @@ import {
   canDraftCard,
   filterEligibleCards,
   generateDraftOffer,
+  hasBuildBurnSource,
   hasBuildStatusSource,
 } from '../src/data/draft.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
@@ -842,5 +843,61 @@ describe('Core Sim Draft Engine v2 wiring (src/sim/upgrades.ts -> src/data/draft
         { hasBurnSource: false },
       ),
     ).toBe(true);
+  });
+
+  it('12. [B7-AUD-2] recognizes canonical burn-source cards (#36/#57) in hasBuildBurnSource when catalog is omitted or subset while honoring catalog overrides', () => {
+    const fuelAir = EXPANSION_CARD_BY_ID['ballistics-scorch-fuel-air']!;
+    const contagion = BATCH3B_CARD_BY_ID['ballistics-slag-contagion']!;
+    const subsetWithoutSources: readonly AnyUpgradeCardDef[] = [fuelAir, contagion];
+
+    for (const burnCardId of ['ballistics-ember-detonator', 'ballistics-slag-mine-stake'] as const) {
+      const owned = new Map<string, number>([[burnCardId, 1]]);
+      expect(
+        hasBuildBurnSource('ridgebreaker', owned),
+        `hasBuildBurnSource must recognize ${burnCardId} when catalog is omitted`,
+      ).toBe(true);
+      expect(
+        hasBuildBurnSource('ridgebreaker', owned, subsetWithoutSources),
+        `hasBuildBurnSource must recognize ${burnCardId} on subset catalog excluding ${burnCardId}`,
+      ).toBe(true);
+      expect(
+        canDraftCard(fuelAir, subsetWithoutSources, 'ridgebreaker', 5, owned),
+        `canDraftCard must unlock #37 requiresBurnSource when owning ${burnCardId} on subset catalog`,
+      ).toBe(true);
+      expect(
+        canDraftCard(contagion, subsetWithoutSources, 'ridgebreaker', 5, owned),
+        `canDraftCard must consistently unlock #45 requiresStatusSource when owning ${burnCardId} on subset catalog`,
+      ).toBe(true);
+    }
+
+    // Catalog override: if catalog explicitly contains #57 with burn effects stripped, do NOT fall back to canonical ID
+    const stake = EXPANSION_CARD_BY_ID['ballistics-slag-mine-stake']!;
+    const strippedStake: ExpansionUpgradeCardDef = {
+      ...stake,
+      ruleHook: {
+        ...stake.ruleHook,
+        effects: [],
+      },
+    };
+    const ownedStake = new Map<string, number>([['ballistics-slag-mine-stake', 1]]);
+    expect(
+      hasBuildBurnSource('ridgebreaker', ownedStake, [strippedStake, fuelAir]),
+      'explicit catalog card without burn effect must override canonical ID fallback',
+    ).toBe(false);
+    expect(
+      canDraftCard(fuelAir, [strippedStake, fuelAir], 'ridgebreaker', 5, ownedStake),
+    ).toBe(false);
+
+    // Explicit { hasBurnSource: false } still overrides canonical #57 fallback for both #37 and #45
+    expect(
+      canDraftCard(fuelAir, subsetWithoutSources, 'ridgebreaker', 5, ownedStake, undefined, {
+        hasBurnSource: false,
+      }),
+    ).toBe(false);
+    expect(
+      canDraftCard(contagion, subsetWithoutSources, 'ridgebreaker', 5, ownedStake, undefined, {
+        hasBurnSource: false,
+      }),
+    ).toBe(false);
   });
 });
