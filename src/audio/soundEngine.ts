@@ -904,6 +904,10 @@ export class ProceduralSoundEngine {
 
   private isUnlocked = false;
   private unlockAttemptToken = 0;
+  private resumeInFlightToken = 0;
+  private pendingPreviewKind: MixPreviewCueKind | null = null;
+  private pendingPreviewLevel = 1;
+  private pendingPreviewToken = 0;
   private disposed = false;
   private playedCount = 0;
   private throttledCount = 0;
@@ -1203,16 +1207,20 @@ export class ProceduralSoundEngine {
     const attemptToken = (this.unlockAttemptToken += 1);
     if (targetCtx.state === 'running') {
       this.isUnlocked = true;
+      this.resumeInFlightToken = 0;
       return;
     }
 
     // Do not report unlocked or queue voices while context is still suspended/interrupted.
     this.isUnlocked = false;
+    this.resumeInFlightToken = 0;
     if (targetCtx.state === 'suspended' || targetCtx.state === 'interrupted') {
+      this.resumeInFlightToken = attemptToken;
       try {
         const resumeResult = targetCtx.resume();
         if ((targetCtx.state as string) === 'running') {
           this.isUnlocked = true;
+          this.resumeInFlightToken = 0;
         }
         void Promise.resolve(resumeResult)
           .then(() => {
@@ -1223,6 +1231,10 @@ export class ProceduralSoundEngine {
               targetCtx.state === 'running'
             ) {
               this.isUnlocked = true;
+              if (this.resumeInFlightToken === attemptToken) {
+                this.resumeInFlightToken = 0;
+              }
+              this.flushPendingMixPreviewCue(attemptToken);
             }
           })
           .catch(() => {
@@ -1233,11 +1245,19 @@ export class ProceduralSoundEngine {
               targetCtx.state !== 'running'
             ) {
               this.isUnlocked = false;
+              if (this.resumeInFlightToken === attemptToken) {
+                this.resumeInFlightToken = 0;
+              }
+              this.clearPendingMixPreviewCue();
             }
           });
       } catch {
         // Silently swallow synchronous autoplay-policy failure.
         this.isUnlocked = false;
+        if (this.resumeInFlightToken === attemptToken) {
+          this.resumeInFlightToken = 0;
+        }
+        this.clearPendingMixPreviewCue();
       }
     }
   }
@@ -1250,11 +1270,14 @@ export class ProceduralSoundEngine {
     if (prevEffective !== nextEffective) {
       this.applyMasterGainRamp();
     }
-    if (nextEffective <= 0 && this.musicEngine !== null && !this.musicSuspendedByHost) {
-      this.musicSuspendedByHost = true;
-      this.musicHeavyDuckUntilSec = 0;
-      this.musicHeavyDuckRawUntilSec = 0;
-      this.musicEngine.suspend(this.resolveSafeMusicTime());
+    if (nextEffective <= 0) {
+      this.clearPendingMixPreviewCue();
+      if (this.musicEngine !== null && !this.musicSuspendedByHost) {
+        this.musicSuspendedByHost = true;
+        this.musicHeavyDuckUntilSec = 0;
+        this.musicHeavyDuckRawUntilSec = 0;
+        this.musicEngine.suspend(this.resolveSafeMusicTime());
+      }
     }
     return this.getSettings();
   }
@@ -1300,6 +1323,9 @@ export class ProceduralSoundEngine {
     if (this.musicVolume <= 0) {
       this.musicHeavyDuckUntilSec = 0;
       this.musicHeavyDuckRawUntilSec = 0;
+      if (this.pendingPreviewKind === 'music') {
+        this.clearPendingMixPreviewCue();
+      }
     }
     if (this.musicEngine !== null) {
       this.musicEngine.setVolume(this.musicVolume);
@@ -1316,6 +1342,9 @@ export class ProceduralSoundEngine {
     if (!next) {
       this.musicHeavyDuckUntilSec = 0;
       this.musicHeavyDuckRawUntilSec = 0;
+      if (this.pendingPreviewKind === 'music') {
+        this.clearPendingMixPreviewCue();
+      }
     }
     if (this.musicEngine !== null) {
       this.musicEngine.setEnabled(next);
@@ -1520,6 +1549,28 @@ export class ProceduralSoundEngine {
 
   clearNextVoicePan(): void {
     this.nextVoicePan = 0;
+  }
+
+  private clearPendingMixPreviewCue(): void {
+    this.pendingPreviewKind = null;
+    this.pendingPreviewLevel = 1;
+    this.pendingPreviewToken = 0;
+  }
+
+  private flushPendingMixPreviewCue(token: number): void {
+    const kind = this.pendingPreviewKind;
+    if (kind === null || this.pendingPreviewToken !== token) {
+      return;
+    }
+    const level = this.pendingPreviewLevel;
+    this.clearPendingMixPreviewCue();
+    if (this.currentSettings.muted || this.currentSettings.masterVolume <= 0) {
+      return;
+    }
+    if (kind === 'music' && (!this.musicEnabled || this.musicVolume <= 0)) {
+      return;
+    }
+    this.playMixPreviewCue(kind, level);
   }
 
   consumeSimEvents(events: readonly SoundEngineEvent[]): void {
@@ -4811,8 +4862,23 @@ export class ProceduralSoundEngine {
     }
 
     if (!this.canSynthesize()) {
+      if (
+        !this.disposed &&
+        !this.currentSettings.muted &&
+        this.currentSettings.masterVolume > 0 &&
+        this.ctx !== null &&
+        (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted') &&
+        this.resumeInFlightToken !== 0 &&
+        this.resumeInFlightToken === this.unlockAttemptToken
+      ) {
+        this.pendingPreviewKind = kind;
+        this.pendingPreviewLevel = resolvedLevel;
+        this.pendingPreviewToken = this.resumeInFlightToken;
+      }
       return false;
     }
+
+    this.clearPendingMixPreviewCue();
 
     if (kind === 'spatial_left') {
       this.setNextVoicePan(-MIX_PREVIEW_SPATIAL_PAN);
@@ -4825,18 +4891,82 @@ export class ProceduralSoundEngine {
       return false;
     }
 
+    let onsetDelaySec = 0;
+    if (
+      this.lastMasterRampEndTime > slot.nowSec &&
+      this.lastMasterRampEndGain > this.lastMasterRampStartGain &&
+      this.lastMasterRampStartGain < this.lastMasterRampEndGain * 0.5
+    ) {
+      const remainingRamp = this.lastMasterRampEndTime - slot.nowSec;
+      onsetDelaySec = remainingRamp > MUTE_RAMP_SEC ? MUTE_RAMP_SEC : remainingRamp;
+    }
+
     const clampedLevel = clamp01(resolvedLevel);
     const gainScale = 0.25 + 0.75 * clampedLevel;
 
     if (kind === 'master') {
-      this.setScratchTone(0, 'triangle', 440, undefined, 0.085, 0.003, 0.068 * gainScale, 0);
-      this.setScratchTone(1, 'sine', 659.25, undefined, 0.08, 0.003, 0.048 * gainScale, 0.008);
+      this.setScratchTone(
+        0,
+        'triangle',
+        440,
+        undefined,
+        0.085,
+        0.003,
+        0.068 * gainScale,
+        onsetDelaySec,
+      );
+      this.setScratchTone(
+        1,
+        'sine',
+        659.25,
+        undefined,
+        0.08,
+        0.003,
+        0.048 * gainScale,
+        onsetDelaySec + 0.008,
+      );
     } else if (kind === 'music') {
-      this.setScratchTone(0, 'sine', 587.33, undefined, 0.135, 0.004, 0.076 * gainScale, 0);
-      this.setScratchTone(1, 'sine', 880, undefined, 0.125, 0.004, 0.052 * gainScale, 0.012);
+      this.setScratchTone(
+        0,
+        'sine',
+        587.33,
+        undefined,
+        0.135,
+        0.004,
+        0.076 * gainScale,
+        onsetDelaySec,
+      );
+      this.setScratchTone(
+        1,
+        'sine',
+        880,
+        undefined,
+        0.125,
+        0.004,
+        0.052 * gainScale,
+        onsetDelaySec + 0.012,
+      );
     } else {
-      this.setScratchTone(0, 'sine', 739.99, undefined, 0.115, 0.003, 0.072 * gainScale, 0);
-      this.setScratchTone(1, 'triangle', 880, undefined, 0.105, 0.003, 0.048 * gainScale, 0.01);
+      this.setScratchTone(
+        0,
+        'sine',
+        739.99,
+        undefined,
+        0.115,
+        0.003,
+        0.072 * gainScale,
+        onsetDelaySec,
+      );
+      this.setScratchTone(
+        1,
+        'triangle',
+        880,
+        undefined,
+        0.105,
+        0.003,
+        0.048 * gainScale,
+        onsetDelaySec + 0.01,
+      );
     }
 
     return this.renderVoice(this.tonesViews[2], this.noisesViews[0], slot);
@@ -6032,6 +6162,8 @@ export class ProceduralSoundEngine {
     this.disposed = true;
     this.isUnlocked = false;
     this.unlockAttemptToken += 1;
+    this.resumeInFlightToken = 0;
+    this.clearPendingMixPreviewCue();
 
     for (let i = this.activeVoiceHandles.length - 1; i >= 0; i -= 1) {
       const handle = this.activeVoiceHandles[i];

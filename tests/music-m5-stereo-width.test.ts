@@ -1132,6 +1132,16 @@ describe('M5.3-A: Zero-Leak Stereo Width for High-Frequency Music Layers', () =>
           expect(lastOp!.value).toBe(0);
         }
 
+        // [R5.6 Audit P2-1] Redundant setSpatialPanEnabled(false) or rapid false->true->false within 7ms MUST NOT re-cancel in-flight recenter ramp
+        const opsCountsAfterFirstDisable = liveChordPanners.map((p) => p.pan.ops.length);
+        ctx.currentTime += 0.007;
+        engine.setSpatialPanEnabled(false);
+        engine.setSpatialPanEnabled(true);
+        engine.setSpatialPanEnabled(false);
+        for (let i = 0; i < liveChordPanners.length; i += 1) {
+          expect(liveChordPanners[i]!.pan.ops.length).toBe(opsCountsAfterFirstDisable[i]);
+        }
+
         expect(ctx.violations).toEqual([]);
         engine.dispose();
       }

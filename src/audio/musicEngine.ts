@@ -85,6 +85,7 @@ interface ActiveMusicVoice {
   readonly endTimeSec: number;
   expiresAtSec: number;
   released: boolean;
+  panRecentered: boolean;
 }
 
 const DEFAULT_MUSIC_SEED = 0x4d555343;
@@ -726,9 +727,10 @@ export class ProceduralMusicEngine {
     for (let i = 0; i < voices.length; i += 1) {
       const voice = voices[i];
       const panner = voice?.panner;
-      if (voice === undefined || panner === null || panner === undefined) {
+      if (voice === undefined || panner === null || panner === undefined || voice.panRecentered) {
         continue;
       }
+      voice.panRecentered = true;
       try {
         const param = panner.pan;
         param.cancelScheduledValues(nowSec);
@@ -2714,6 +2716,7 @@ export class ProceduralMusicEngine {
       endTimeSec: this.lastAdrEndTime,
       expiresAtSec: stopTime + VOICE_EXPIRY_MARGIN_SEC,
       released: false,
+      panRecentered: false,
     };
 
     this.activeVoices.push(voice);

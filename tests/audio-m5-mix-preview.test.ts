@@ -963,6 +963,80 @@ describe('M5.4-A Zero-GC Audible Mix Preview Cue (playMixPreviewCue)', () => {
     expect(ctx.violations).toEqual([]);
   });
 
+  it('[R5.6 Audit P1-1 & P1-2] flushes deferred preview cue when async AudioContext.resume() resolves (suppressing if re-muted) and offsets onset past active unmute masterGain ramp', async () => {
+    // Case A: Async AudioContext.resume() -> pending preview flushes when resume resolves
+    {
+      let resolveResume!: () => void;
+      const ctx = new PreviewMockAudioContext(48000);
+      ctx.state = 'suspended';
+      ctx.resume = () =>
+        new Promise<void>((res) => {
+          resolveResume = () => {
+            ctx.state = 'running';
+            res();
+          };
+        });
+      const engine = new ProceduralSoundEngine({ contextFactory: () => ctx });
+
+      engine.unlock();
+      expect(engine.playMixPreviewCue('music', 0.56)).toBe(false);
+      expect(ctx.oscs.length).toBe(0);
+
+      // Resolve async resume() -> deferred 'music' preview synthesizes automatically!
+      resolveResume();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(ctx.oscs.length).toBe(2);
+      expect(ctx.oscs[0]!.frequency.value).toBeCloseTo(587.33, 2);
+      expect(ctx.violations).toEqual([]);
+      engine.dispose();
+    }
+
+    // Case B: Re-muting before async resume() settles suppresses deferred preview cue
+    {
+      let resolveResume!: () => void;
+      const ctx = new PreviewMockAudioContext(48000);
+      ctx.state = 'suspended';
+      ctx.resume = () =>
+        new Promise<void>((res) => {
+          resolveResume = () => {
+            ctx.state = 'running';
+            res();
+          };
+        });
+      const engine = new ProceduralSoundEngine({ contextFactory: () => ctx });
+
+      engine.unlock();
+      expect(engine.playMixPreviewCue('music', 0.78)).toBe(false);
+      engine.setMusicEnabled(false);
+      resolveResume();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(ctx.oscs.length).toBe(0);
+      engine.dispose();
+    }
+
+    // Case C: [R5.6 P1-2] In-session setMuted(false) -> playMixPreviewCue('master') offsets tone onset past 15ms masterGain ramp
+    {
+      const { ctx, engine } = createHarness();
+      engine.setMuted(true);
+      ctx.advanceTime(0.1);
+      const unmuteTime = ctx.currentTime;
+      const oscStart = ctx.oscs.length;
+
+      engine.setMuted(false);
+      expect(engine.playMixPreviewCue('master')).toBe(true);
+
+      const oscs = ctx.oscs.slice(oscStart);
+      expect(oscs.length).toBe(2);
+      // Must wait until the 15ms masterGain ramp finishes (>= unmuteTime + 0.015) so attack transient isn't crushed -8.6 dB
+      expect(oscs[0]!.startedAt!).toBeGreaterThanOrEqual(unmuteTime + 0.0149);
+      expect(oscs[1]!.startedAt!).toBeGreaterThan(oscs[0]!.startedAt!);
+      expect(ctx.violations).toEqual([]);
+      engine.dispose();
+    }
+  });
+
   it('enforces static placement ordering, zero-GC synthesis structure, and hard hygiene invariants across src/audio/', () => {
     const soundSrc = readFileSync(resolve(process.cwd(), 'src/audio/soundEngine.ts'), 'utf8');
     const typesSrc = readFileSync(resolve(process.cwd(), 'src/audio/types.ts'), 'utf8');

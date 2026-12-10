@@ -7118,11 +7118,9 @@ export class AshtideScene extends Phaser.Scene {
   private toggleAudioMute(): void {
     this.windowBlurred = false;
     this.audioMuted = !this.audioMuted;
-    if (!this.audioMuted) {
-      this.soundEngine.unlock();
-    }
     this.soundEngine.setMuted(this.audioMuted);
     if (!this.audioMuted) {
+      this.soundEngine.unlock();
       this.soundEngine.playMixPreviewCue?.('master');
     }
     const snapshot = this.getAudioPreferencesSnapshot();
@@ -9410,7 +9408,7 @@ export class AshtideScene extends Phaser.Scene {
       const storageArea = storageEvent?.storageArea;
       if (storageArea !== undefined && storageArea !== null) {
         const local = getBrowserAudioStorage();
-        if (local !== null && storageArea !== local) {
+        if (local === null || storageArea !== local) {
           return;
         }
       }

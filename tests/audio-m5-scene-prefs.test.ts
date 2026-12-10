@@ -4,6 +4,8 @@ import {
   AUDIO_PREFS_STORAGE_KEY,
   DEFAULT_AUDIO_PREFERENCES,
   DEFAULT_MUSIC_VOLUME,
+  ProceduralSoundEngine,
+  type AudioContextLike,
   type AudioPreferences,
   type AudioStorageLike,
   type MusicTelemetrySnapshot,
@@ -1009,5 +1011,183 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
     keyM.emit('down');
     expect(previewSpy).toHaveBeenCalledTimes(1);
     expect(previewSpy).toHaveBeenLastCalledWith('master');
+  });
+
+  it('[R5.6 Audit P1-2 & P2-2] cold-unmute calls setMuted(false) before unlock() and SecurityError-blocked storage rejects foreign storageArea without syncing MetaStore', () => {
+    // 1. Cold unmute from persisted muted: true -> setMuted(false) MUST run BEFORE unlock()
+    {
+      const { s, env: browser } = createScene({
+        [AUDIO_PREFS_STORAGE_KEY]: JSON.stringify({
+          version: AUDIO_PREFS_SCHEMA_VERSION,
+          muted: true,
+          musicEnabled: true,
+          musicVolume: 0.36,
+          spatialPanEnabled: true,
+        }),
+      });
+      const callOrder: string[] = [];
+      const setMutedSpy = vi
+        .spyOn(
+          s.soundEngine as unknown as { setMuted(v: boolean): void },
+          'setMuted',
+        )
+        .mockImplementation(() => {
+          callOrder.push('setMuted');
+        });
+      const unlockSpy = vi.spyOn(s.soundEngine, 'unlock').mockImplementation(() => {
+        callOrder.push('unlock');
+      });
+
+      s.keysByCode.get(77)!.emit('down'); // [M] unmute
+      expect(setMutedSpy).toHaveBeenCalledWith(false);
+      expect(unlockSpy).toHaveBeenCalledTimes(1);
+      expect(callOrder.indexOf('setMuted')).toBeLessThan(callOrder.indexOf('unlock'));
+
+      s.events.emit('shutdown');
+      activeScene = null;
+      browser.cleanup();
+      env = null;
+    }
+
+    // 2. [R5.6 P2-2] Throwing localStorage (getBrowserAudioStorage() === null) + foreign storageArea event MUST NOT sync MetaStore
+    {
+      const { s, env: browser } = createScene();
+      const metaStore = (
+        s as unknown as { getMetaStore(): { syncFromStorage(): boolean } }
+      ).getMetaStore();
+      const metaSyncSpy = vi.spyOn(metaStore, 'syncFromStorage');
+
+      Object.defineProperty(browser.winObj, 'localStorage', {
+        configurable: true,
+        get() {
+          const err = new Error('Access denied');
+          err.name = 'SecurityError';
+          throw err;
+        },
+      });
+
+      const foreignSessionStorage = { getItem: () => null, setItem: () => undefined };
+      browser.emitWindowEvent('storage', { key: null, storageArea: foreignSessionStorage });
+      expect(metaSyncSpy).not.toHaveBeenCalled();
+
+      s.events.emit('shutdown');
+      activeScene = null;
+      browser.cleanup();
+      env = null;
+    }
+
+    // 3. [R5.6 P1-1] Real async-resuming AudioContext wired into AshtideScene synthesizes preview oscillators after resume() settles
+    return (async () => {
+      let resolveResume!: () => void;
+      const createdOscFreqs: number[] = [];
+      const makeParam = (init: number) => ({
+        value: init,
+        setValueAtTime(v: number) {
+          this.value = v;
+        },
+        linearRampToValueAtTime(v: number) {
+          this.value = v;
+        },
+        exponentialRampToValueAtTime(v: number) {
+          this.value = v;
+        },
+        cancelScheduledValues() {},
+      });
+      const asyncCtx: AudioContextLike = {
+        state: 'suspended',
+        currentTime: 1.0,
+        sampleRate: 48000,
+        destination: { connect: (d) => d, disconnect: () => {} },
+        resume() {
+          return new Promise<void>((res) => {
+            resolveResume = () => {
+              (asyncCtx as { state: string }).state = 'running';
+              res();
+            };
+          });
+        },
+        close: async () => {
+          (asyncCtx as { state: string }).state = 'closed';
+        },
+        createOscillator() {
+          const freq = makeParam(440);
+          return {
+            type: 'sine' as OscillatorType,
+            frequency: freq,
+            onended: null,
+            connect: (d) => d,
+            disconnect: () => {},
+            start: () => {
+              createdOscFreqs.push(freq.value);
+            },
+            stop: () => {},
+          };
+        },
+        createGain: () => ({ gain: makeParam(1), connect: (d) => d, disconnect: () => {} }),
+        createBiquadFilter: () => ({
+          type: 'lowpass' as BiquadFilterType,
+          frequency: makeParam(350),
+          Q: makeParam(1),
+          connect: (d) => d,
+          disconnect: () => {},
+        }),
+        createBuffer: (_c, len, sr) => ({
+          length: len,
+          sampleRate: sr,
+          duration: len / sr,
+          getChannelData: () => new Float32Array(len),
+        }),
+        createBufferSource: () => ({
+          buffer: null,
+          loop: false,
+          onended: null,
+          connect: (d) => d,
+          disconnect: () => {},
+          start: () => {},
+          stop: () => {},
+        }),
+        createDynamicsCompressor: () => ({
+          threshold: makeParam(-24),
+          knee: makeParam(30),
+          ratio: makeParam(12),
+          attack: makeParam(0.003),
+          release: makeParam(0.25),
+          connect: (d) => d,
+          disconnect: () => {},
+        }),
+      };
+
+      const { s, env: browser } = createScene({
+        [AUDIO_PREFS_STORAGE_KEY]: JSON.stringify({
+          version: AUDIO_PREFS_SCHEMA_VERSION,
+          muted: true,
+          musicEnabled: true,
+          musicVolume: 0.36,
+          spatialPanEnabled: true,
+        }),
+      });
+      // Replace soundEngine with real ProceduralSoundEngine backed by async-resuming AudioContext
+      const liveEngine = new ProceduralSoundEngine({ contextFactory: () => asyncCtx });
+      liveEngine.setMuted(true);
+      (s as unknown as { soundEngine: ProceduralSoundEngine }).soundEngine = liveEngine;
+
+      // Press [M] to cold-unmute on suspended async AudioContext
+      s.keysByCode.get(77)!.emit('down');
+      expect(createdOscFreqs.length).toBe(0);
+
+      // Once browser resolves AudioContext.resume(), deferred 'master' preview synthesizes!
+      resolveResume();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(createdOscFreqs.length).toBe(2);
+      expect(createdOscFreqs[0]).toBeCloseTo(440, 2);
+      expect(createdOscFreqs[1]).toBeCloseTo(659.25, 2);
+      expect(liveEngine.getTelemetry().playedCount).toBe(1);
+
+      s.events.emit('shutdown');
+      activeScene = null;
+      browser.cleanup();
+      env = null;
+    })();
   });
 });
