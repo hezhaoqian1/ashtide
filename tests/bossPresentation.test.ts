@@ -233,6 +233,7 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       const stepMs = 10;
       const sampleCount = (durationSec * 1000) / stepMs;
       const fullAlphas: number[] = [];
+      const halfAlphas: number[] = [];
 
       for (let s = 0; s <= sampleCount; s += 1) {
         const input = makeInput({
@@ -245,11 +246,17 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
 
         expect(full.warning.edgeIsSteady).toBe(false);
         expect(full.warning.edgeColor).toBe(WARNING_EDGE_FLASH_COLOR);
-        expect(half.warning.edgePulseAlpha).toBeCloseTo(full.warning.edgePulseAlpha * 0.5, 6);
+        expect(half.warning.edgeIsSteady).toBe(false);
+        expect(half.warning.edgePulseAlpha).toBeCloseTo(
+          WARNING_STEADY_ALPHA + (full.warning.edgePulseAlpha - WARNING_STEADY_ALPHA) * 0.5,
+          6,
+        );
         fullAlphas.push(full.warning.edgePulseAlpha);
+        halfAlphas.push(half.warning.edgePulseAlpha);
       }
 
       let localPeaks = 0;
+      let halfLocalPeaks = 0;
       for (let i = 1; i < fullAlphas.length - 1; i += 1) {
         const prev = fullAlphas[i - 1] ?? 0;
         const curr = fullAlphas[i] ?? 0;
@@ -257,12 +264,24 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
         if (curr > prev && curr >= next) {
           localPeaks += 1;
         }
+        const hPrev = halfAlphas[i - 1] ?? 0;
+        const hCurr = halfAlphas[i] ?? 0;
+        const hNext = halfAlphas[i + 1] ?? 0;
+        if (hCurr > hPrev && hCurr >= hNext) {
+          halfLocalPeaks += 1;
+        }
       }
 
       const estimatedHz = localPeaks / durationSec;
+      const halfEstimatedHz = halfLocalPeaks / durationSec;
       expect(estimatedHz).toBeGreaterThanOrEqual(1.25);
       expect(estimatedHz).toBeLessThan(2.0);
-      expect(Math.max(...fullAlphas) - Math.min(...fullAlphas)).toBeGreaterThan(0.4);
+      expect(halfEstimatedHz).toBeGreaterThanOrEqual(1.25);
+      expect(halfEstimatedHz).toBeLessThan(2.0);
+      const fullSpan = Math.max(...fullAlphas) - Math.min(...fullAlphas);
+      const halfSpan = Math.max(...halfAlphas) - Math.min(...halfAlphas);
+      expect(fullSpan).toBeGreaterThan(0.4);
+      expect(halfSpan).toBeCloseTo(fullSpan * 0.5, 6);
     });
 
     it('falls back to steady 0.55 amber-crimson border (0xd97706) with zero oscillation when flashEnabled is false', () => {
@@ -363,6 +382,215 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
         BOSS_FIXED_DT_MS,
       );
       expect(restartedTrigger.warning.justTriggeredWarningHorn).toBe(true);
+    });
+
+    it('[R89-D2] ramps warning edgePulseAlpha, edgeColor, and corridorColor continuously across 0%..100% with zero 0%->1% cliff and WCAG >= 3.0:1', () => {
+      const pending = [makeIronspinePendingSpawn(1000, 270)];
+      const periodMs = 1000 / WARNING_PULSE_HZ;
+      // Sample mid (sin=0), peak (sin=+1), and trough (sin=-1) phases of the 1.65 Hz cycle
+      const sampleTimesMs = [0, periodMs * 0.25, periodMs * 0.75];
+
+      const rgbChannels = (hex: number): readonly [number, number, number] => [
+        (hex >>> 16) & 0xff,
+        (hex >>> 8) & 0xff,
+        hex & 0xff,
+      ];
+
+      for (const visualTimeMs of sampleTimesMs) {
+        const pulse01 = 0.5 + 0.5 * Math.sin(Math.PI * 2 * WARNING_PULSE_HZ * (visualTimeMs * 0.001));
+        const expectedFullAlpha = 0.18 + 0.52 * pulse01;
+
+        const ctrl = new BossPresentationController();
+        const input = makeInput({ tideTick: 940, pendingSpawns: pending, visualTimeMs });
+
+        // 0% endpoints (both flashEnabled=false and flashIntensity=0) are exact steady mode
+        const offSnap = ctrl.update(input, BOSS_FIXED_DT_MS, { flashEnabled: false, flashIntensity: 1 });
+        expect(offSnap.warning.edgeIsSteady).toBe(true);
+        expect(offSnap.warning.edgePulseAlpha).toBe(WARNING_STEADY_ALPHA);
+        expect(offSnap.warning.edgeColor).toBe(WARNING_EDGE_STEADY_COLOR);
+        expect(offSnap.warning.corridorColor).toBe(WARNING_CORRIDOR_STEADY_COLOR);
+
+        const zeroSnap = ctrl.update(input, BOSS_FIXED_DT_MS, { flashEnabled: true, flashIntensity: 0 });
+        expect(zeroSnap.warning.edgeIsSteady).toBe(true);
+        expect(zeroSnap.warning.edgePulseAlpha).toBe(WARNING_STEADY_ALPHA);
+        expect(zeroSnap.warning.edgeColor).toBe(WARNING_EDGE_STEADY_COLOR);
+        expect(zeroSnap.warning.corridorColor).toBe(WARNING_CORRIDOR_STEADY_COLOR);
+
+        // 1% must be continuous with 0% (no -98.7% alpha cliff)
+        const onePct = ctrl.update(input, BOSS_FIXED_DT_MS, { flashEnabled: true, flashIntensity: 0.01 });
+        expect(onePct.warning.edgeIsSteady).toBe(false);
+        expect(Math.abs(onePct.warning.edgePulseAlpha - WARNING_STEADY_ALPHA)).toBeLessThanOrEqual(0.01);
+        expect(onePct.warning.edgePulseAlpha).toBeCloseTo(
+          WARNING_STEADY_ALPHA + (expectedFullAlpha - WARNING_STEADY_ALPHA) * 0.01,
+          8,
+        );
+
+        // 50% intermediate color must smoothly blend between steady and flash endpoints
+        const fiftyPct = ctrl.update(input, BOSS_FIXED_DT_MS, { flashEnabled: true, flashIntensity: 0.5 });
+        expect(fiftyPct.warning.edgeIsSteady).toBe(false);
+        expect(fiftyPct.warning.edgePulseAlpha).toBeCloseTo(
+          WARNING_STEADY_ALPHA + (expectedFullAlpha - WARNING_STEADY_ALPHA) * 0.5,
+          8,
+        );
+        expect(fiftyPct.warning.edgeColor).not.toBe(WARNING_EDGE_STEADY_COLOR);
+        expect(fiftyPct.warning.edgeColor).not.toBe(WARNING_EDGE_FLASH_COLOR);
+        expect(fiftyPct.warning.corridorColor).not.toBe(WARNING_CORRIDOR_STEADY_COLOR);
+        expect(fiftyPct.warning.corridorColor).not.toBe(WARNING_CORRIDOR_FLASH_COLOR);
+
+        // 100% endpoint is bit-exact with full pulse formula and flash palette
+        const fullSnap = ctrl.update(input, BOSS_FIXED_DT_MS, { flashEnabled: true, flashIntensity: 1 });
+        expect(fullSnap.warning.edgeIsSteady).toBe(false);
+        expect(fullSnap.warning.edgePulseAlpha).toBe(expectedFullAlpha);
+        expect(fullSnap.warning.edgeColor).toBe(WARNING_EDGE_FLASH_COLOR);
+        expect(fullSnap.warning.corridorColor).toBe(WARNING_CORRIDOR_FLASH_COLOR);
+
+        // Sweep all 101 steps (0%..100%): adjacent alpha delta <= 0.01, RGB delta <= 1/channel, WCAG >= 3.0:1
+        let prevAlpha = 0;
+        let prevEdgeRgb: readonly [number, number, number] = [0, 0, 0];
+        let prevCorrRgb: readonly [number, number, number] = [0, 0, 0];
+        for (let pct = 0; pct <= 100; pct += 1) {
+          const fi = pct / 100;
+          const snap = ctrl.update(input, BOSS_FIXED_DT_MS, { flashEnabled: true, flashIntensity: fi });
+          const curAlpha = snap.warning.edgePulseAlpha;
+          const curEdgeColor = snap.warning.edgeColor;
+          const curCorrColor = snap.warning.corridorColor;
+          const curEdgeRgb = rgbChannels(curEdgeColor);
+          const curCorrRgb = rgbChannels(curCorrColor);
+
+          expect(wcagContrastRatio(curEdgeColor, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(curEdgeColor, BOSS_BAR_TROUGH_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(curCorrColor, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(curCorrColor, BOSS_BAR_TROUGH_HEX)).toBeGreaterThanOrEqual(3.0);
+
+          if (pct > 0) {
+            expect(Math.abs(curAlpha - prevAlpha)).toBeLessThanOrEqual(0.01);
+            for (let ch = 0; ch < 3; ch += 1) {
+              expect(Math.abs(curEdgeRgb[ch]! - prevEdgeRgb[ch]!)).toBeLessThanOrEqual(1);
+              expect(Math.abs(curCorrRgb[ch]! - prevCorrRgb[ch]!)).toBeLessThanOrEqual(1);
+            }
+          }
+          prevAlpha = curAlpha;
+          prevEdgeRgb = curEdgeRgb;
+          prevCorrRgb = curCorrRgb;
+        }
+      }
+    });
+
+    it('[R89-D2] locks update() and syncAccessibility() bit-for-bit across all flash tiers and walk-in taper with monotonic 1.65 Hz amplitude', () => {
+      const pending = [makeIronspinePendingSpawn(1000, 270)];
+      const tiers = [0, 0.01, 0.1, 0.25, 0.5, 0.75, 1] as const;
+
+      // 1. Pre-arrival warning (walkInTaper = 1), explicit visualTimeMs
+      for (const fi of tiers) {
+        const directCtrl = new BossPresentationController();
+        const syncedCtrl = new BossPresentationController();
+        const input = makeInput({ tideTick: 940, pendingSpawns: pending, visualTimeMs: 420 });
+        const targetA11y = { flashEnabled: true, flashIntensity: fi };
+        const oppositeA11y = { flashEnabled: fi === 0, flashIntensity: fi === 0 ? 1 : 0 };
+
+        const direct = directCtrl.update(input, BOSS_FIXED_DT_MS, targetA11y);
+        syncedCtrl.update(input, BOSS_FIXED_DT_MS, oppositeA11y);
+        const synced = syncedCtrl.syncAccessibility(targetA11y);
+
+        expect(synced.warning.edgeIsSteady).toBe(direct.warning.edgeIsSteady);
+        expect(synced.warning.edgePulseAlpha).toBe(direct.warning.edgePulseAlpha);
+        expect(synced.warning.edgeColor).toBe(direct.warning.edgeColor);
+        expect(synced.warning.corridorColor).toBe(direct.warning.corridorColor);
+      }
+
+      // 2. Pre-arrival warning using internal warningTimeMs clock (no visualTimeMs) + flashEnabled=false
+      for (const targetA11y of [
+        { flashEnabled: false, flashIntensity: 1 },
+        { flashEnabled: true, flashIntensity: 0.01 },
+        { flashEnabled: true, flashIntensity: 0.5 },
+        { flashEnabled: true, flashIntensity: 1 },
+      ]) {
+        const directCtrl = new BossPresentationController();
+        const syncedCtrl = new BossPresentationController();
+        const frame1 = makeInput({ tideTick: 940, pendingSpawns: pending });
+        const frame2 = makeInput({ tideTick: 941, pendingSpawns: pending });
+        const opposite = { flashEnabled: !targetA11y.flashEnabled, flashIntensity: 0.25 };
+
+        directCtrl.update(frame1, BOSS_FIXED_DT_MS, targetA11y);
+        const direct = directCtrl.update(frame2, 120, targetA11y);
+
+        syncedCtrl.update(frame1, BOSS_FIXED_DT_MS, opposite);
+        syncedCtrl.update(frame2, 120, opposite);
+        const synced = syncedCtrl.syncAccessibility(targetA11y);
+
+        expect(synced.warning.edgeIsSteady).toBe(direct.warning.edgeIsSteady);
+        expect(synced.warning.edgePulseAlpha).toBe(direct.warning.edgePulseAlpha);
+        expect(synced.warning.edgeColor).toBe(direct.warning.edgeColor);
+        expect(synced.warning.corridorColor).toBe(direct.warning.corridorColor);
+      }
+
+      // 3. Boss walk-in taper (entryProgress > 0.65 -> 0 < walkInTaper < 1)
+      const walkInBoss = makeIronspineBoss({ y: 130, entranceComplete: false });
+      const walkInInput = makeInput({
+        tideTick: 1000,
+        pendingSpawns: [],
+        activeBoss: walkInBoss,
+        visualTimeMs: 730,
+      });
+      for (const fi of tiers) {
+        const directCtrl = new BossPresentationController();
+        const syncedCtrl = new BossPresentationController();
+        const targetA11y = { flashEnabled: true, flashIntensity: fi };
+        const oppositeA11y = { flashEnabled: fi === 0, flashIntensity: fi === 0 ? 1 : 0 };
+
+        const direct = directCtrl.update(walkInInput, BOSS_FIXED_DT_MS, targetA11y);
+        expect(direct.warning.warningActive).toBe(true);
+        expect(direct.walkIn.entryProgress).toBeGreaterThan(0.65);
+        expect(direct.walkIn.entryProgress).toBeLessThan(1);
+
+        syncedCtrl.update(walkInInput, BOSS_FIXED_DT_MS, oppositeA11y);
+        const synced = syncedCtrl.syncAccessibility(targetA11y);
+
+        expect(synced.warning.edgeIsSteady).toBe(direct.warning.edgeIsSteady);
+        expect(synced.warning.edgePulseAlpha).toBe(direct.warning.edgePulseAlpha);
+        expect(synced.warning.edgeColor).toBe(direct.warning.edgeColor);
+        expect(synced.warning.corridorColor).toBe(direct.warning.corridorColor);
+      }
+
+      // 4. Pulse amplitude scales strictly monotonically with fi at 1.65 Hz (< 2.0 Hz WCAG)
+      const durationSec = 4;
+      const stepMs = 10;
+      const sampleCount = (durationSec * 1000) / stepMs;
+      let prevAmp = -1;
+
+      for (const fi of tiers) {
+        const ctrl = new BossPresentationController();
+        const alphas: number[] = [];
+        for (let s = 0; s <= sampleCount; s += 1) {
+          const snap = ctrl.update(
+            makeInput({ tideTick: 940, pendingSpawns: pending, visualTimeMs: s * stepMs }),
+            stepMs,
+            { flashEnabled: true, flashIntensity: fi },
+          );
+          alphas.push(snap.warning.edgePulseAlpha);
+        }
+        const amp = Math.max(...alphas) - Math.min(...alphas);
+        expect(amp).toBeCloseTo(0.52 * fi, 2);
+        expect(amp).toBeGreaterThan(prevAmp);
+        prevAmp = amp;
+
+        if (fi === 0) {
+          expect(amp).toBe(0);
+        } else {
+          let peaks = 0;
+          for (let i = 1; i < alphas.length - 1; i += 1) {
+            const p = alphas[i - 1] ?? 0;
+            const c = alphas[i] ?? 0;
+            const n = alphas[i + 1] ?? 0;
+            if (c > p && c >= n) {
+              peaks += 1;
+            }
+          }
+          const hz = peaks / durationSec;
+          expect(hz).toBeGreaterThanOrEqual(1.25);
+          expect(hz).toBeLessThan(2.0);
+        }
+      }
     });
   });
 

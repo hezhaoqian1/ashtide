@@ -26784,5 +26784,154 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         consumeAudioSpy.mockRestore();
       }
     });
+
+    it('[R89-D2] drawBossHudAndWarning ramps warning edge border smoothly from 0%->1%->50%->100% with monotonic luminance, WCAG >= 3.0:1, and smooth walk-in tail fade', () => {
+      const measure = (a11y: AccessibilitySettings, visualTimeMs: number, tideTick: number) => {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        s.accessibility = a11y;
+        s.sim.tide = 5;
+        s.sim.tideState.pendingSpawns = [
+          {
+            spawnAtTick: 180,
+            laneX: 270,
+            spec: {
+              id: 'tidebringer-ironspine',
+              name: '铁脊执潮者',
+              archetype: 'warden',
+              maxHp: 780,
+              armor: 15,
+              maxShield: 218,
+              hardness: 0.9,
+              speed: 30,
+              radius: 28.5,
+              contactDamage: 35,
+              reward: 65,
+              isBoss: true,
+              tidebringerId: 'tidebringer-ironspine',
+            },
+          },
+        ];
+        s.bossPresentation.update(
+          {
+            tide: 5,
+            tideTick,
+            pendingSpawns: s.sim.tideState.pendingSpawns,
+            activeBoss: null,
+            visualTimeMs,
+          },
+          16,
+          a11y,
+        );
+        s.hudGfx.clear();
+        s.drawBossHudAndWarning(s.hudGfx);
+        const topEdge = s.hudGfx.ops.find(
+          (o) => o.op === 'rect' && o.x === 2 && o.y === 68 && (o.w ?? 0) === 536 && (o.h ?? 0) <= 5,
+        );
+        expect(topEdge, `border rect drawn at fi=${a11y.flashIntensity}`).toBeDefined();
+        return {
+          color: topEdge!.color,
+          alpha: topEdge!.alpha,
+          h: topEdge!.h ?? 0,
+          lum: relativeLuminance(blendOverBg(topEdge!.color, topEdge!.alpha, BOSS_ASPHALT_HEX)),
+          cr: blendedContrastRatio(topEdge!.color, topEdge!.alpha, BOSS_ASPHALT_HEX),
+        };
+      };
+
+      for (const tideTick of [60, 100]) {
+        for (const sampleMs of [454.5, 0, 151.5]) {
+          const off = measure({ ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 }, sampleMs, tideTick);
+          const onePct = measure({ ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 0.01 }, sampleMs, tideTick);
+          const half = measure({ ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 0.5 }, sampleMs, tideTick);
+          const full = measure({ ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 }, sampleMs, tideTick);
+
+          expect(off.cr).toBeGreaterThanOrEqual(3.0);
+          expect(onePct.cr).toBeGreaterThanOrEqual(3.0);
+          expect(half.cr).toBeGreaterThanOrEqual(3.0);
+          expect(full.cr).toBeGreaterThanOrEqual(3.0);
+
+          // Zero 0% -> 1% cliff in alpha, luminance, width, or color
+          expect(Math.abs(onePct.alpha - off.alpha)).toBeLessThanOrEqual(0.01);
+          expect(Math.abs(onePct.lum - off.lum)).toBeLessThanOrEqual(0.01);
+          expect(onePct.h).toBeCloseTo(3.01, 4);
+          expect(full.h).toBeCloseTo(4.0, 4);
+          expect(full.color).toBe(0xf87171);
+
+          // Strict non-decreasing luminance across 0% <= 1% <= 50% <= 100% even at pulse troughs
+          expect(onePct.lum).toBeGreaterThanOrEqual(off.lum - 1e-6);
+          expect(half.lum).toBeGreaterThanOrEqual(onePct.lum - 1e-6);
+          expect(full.lum).toBeGreaterThanOrEqual(half.lum - 1e-6);
+        }
+      }
+
+      // Full 101-step (0%..100%) monotonic luminance sweep at worst-case trough (454.5ms) with zero 1%-step dips
+      let prevTroughLum = -1;
+      for (let pct = 0; pct <= 100; pct += 1) {
+        const fi = pct / 100;
+        const step = measure({ ...DEFAULT_ACCESSIBILITY, flashEnabled: pct > 0, flashIntensity: fi }, 454.5, 100);
+        expect(step.cr, `trough WCAG at ${pct}%`).toBeGreaterThanOrEqual(3.0);
+        if (pct > 0) {
+          expect(step.lum, `monotonic luminance at trough ${pct - 1}% -> ${pct}%`).toBeGreaterThanOrEqual(
+            prevTroughLum - 1e-6,
+          );
+        }
+        prevTroughLum = step.lum;
+      }
+
+      // Walk-in taper (entryProgress in (0.65, 1.0) -> 0 < walkInTaper < 1): zero 0% -> 1% negative alpha/lum cliff
+      for (const walkInY of [130, 142]) {
+        const measureWalkIn = (a11y: AccessibilitySettings, visualTimeMs: number) => {
+          const s = attachSceneMocks(new AshtideScene(), true);
+          s.accessibility = a11y;
+          s.sim.tide = 5;
+          const boss = makeIronspineAsher({ y: walkInY, entranceComplete: false });
+          s.sim.ashers = [boss];
+          s.bossPresentation.update(
+            { tide: 5, tideTick: 200, pendingSpawns: [], activeBoss: boss, visualTimeMs },
+            16,
+            a11y,
+          );
+          expect(s.bossPresentation.getState().warning.warningActive).toBe(true);
+          expect(s.bossPresentation.getState().warning.warningProgress).toBeGreaterThanOrEqual(1);
+          s.hudGfx.clear();
+          s.drawBossHudAndWarning(s.hudGfx);
+          const topEdge = s.hudGfx.ops.find(
+            (o) => o.op === 'rect' && o.x === 2 && o.y === 68 && (o.w ?? 0) === 536 && (o.h ?? 0) <= 5,
+          );
+          expect(topEdge).toBeDefined();
+          return {
+            alpha: topEdge!.alpha,
+            lum: relativeLuminance(blendOverBg(topEdge!.color, topEdge!.alpha, BOSS_ASPHALT_HEX)),
+          };
+        };
+        for (const sampleMs of [454.5, 0, 151.5]) {
+          const w0 = measureWalkIn({ ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 }, sampleMs);
+          const w1 = measureWalkIn({ ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 0.01 }, sampleMs);
+          const w50 = measureWalkIn({ ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 0.5 }, sampleMs);
+          const w100 = measureWalkIn({ ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 }, sampleMs);
+          expect(Math.abs(w1.alpha - w0.alpha), `walk-in y=${walkInY} 0%->1% alpha continuity`).toBeLessThanOrEqual(0.01);
+          expect(w1.alpha, `walk-in y=${walkInY} 0%->1% no alpha cliff`).toBeGreaterThanOrEqual(w0.alpha - 1e-6);
+          expect(w1.lum, `walk-in y=${walkInY} 0%->1% no lum inversion`).toBeGreaterThanOrEqual(w0.lum - 1e-6);
+          expect(w50.lum, `walk-in y=${walkInY} 1%->50% monotonic`).toBeGreaterThanOrEqual(w1.lum - 1e-6);
+          expect(w100.lum, `walk-in y=${walkInY} 50%->100% monotonic`).toBeGreaterThanOrEqual(w50.lum - 1e-6);
+        }
+      }
+
+      // Walk-in tail taper (warningProgress = 1, warningIntensity = 0.04, edgePulseAlpha = 0.02) stays < 0.15
+      const sTail = attachSceneMocks(new AshtideScene(), true);
+      sTail.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+      const wTail = sTail.bossPresentation.getState().warning;
+      wTail.warningActive = true;
+      wTail.warningProgress = 1;
+      wTail.warningIntensity = 0.04;
+      wTail.edgePulseAlpha = 0.02;
+      wTail.edgeColor = 0xef4444;
+      wTail.edgeIsSteady = false;
+      sTail.hudGfx.clear();
+      sTail.drawBossHudAndWarning(sTail.hudGfx);
+      const tailEdge = sTail.hudGfx.ops.find(
+        (o) => o.op === 'rect' && o.x === 2 && o.y === 68 && (o.w ?? 0) === 536,
+      );
+      expect(tailEdge?.alpha ?? 0).toBeLessThan(0.15);
+    });
   });
 });

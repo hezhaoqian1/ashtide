@@ -1375,19 +1375,8 @@ export class BossPresentationController {
             ? 1
             : clamp01((1 - this.walkInState.entryProgress) / 0.35)
           : 1;
-      if (!flashVisible) {
-        warning.edgeIsSteady = true;
-        warning.edgeColor = WARNING_EDGE_STEADY_COLOR;
-        warning.edgePulseAlpha = WARNING_STEADY_ALPHA * walkInTaper;
-        warning.corridorColor = WARNING_CORRIDOR_STEADY_COLOR;
-      } else {
-        warning.edgeIsSteady = false;
-        warning.edgeColor = WARNING_EDGE_FLASH_COLOR;
-        const pulseTimeSec = (this.lastVisualTimeMs ?? this.warningTimeMs) * 0.001;
-        const pulse01 = 0.5 + 0.5 * Math.sin(TWO_PI * WARNING_PULSE_HZ * pulseTimeSec);
-        warning.edgePulseAlpha = (0.18 + 0.52 * pulse01) * flashIntensity * walkInTaper;
-        warning.corridorColor = WARNING_CORRIDOR_FLASH_COLOR;
-      }
+      const pulseTimeSec = (this.lastVisualTimeMs ?? this.warningTimeMs) * 0.001;
+      this.applyWarningFlashOutputs(walkInTaper, flashVisible, flashIntensity, pulseTimeSec);
     }
 
     const bar = this.barState;
@@ -1700,40 +1689,22 @@ export class BossPresentationController {
       const bannerAlpha = easeOutCubic(fadeInT) * bannerWalkInTaper;
       const bannerSlideOffsetY = -WARNING_BANNER_SLIDE_PX * (1 - easeOutCubic(fadeInT));
 
-      // Red pulsing edge vignette at 1.65 Hz (< 2.0 Hz WCAG 2.1 SC 2.3.1), or steady 0.55 amber-crimson when flash off.
+      // Red pulsing edge vignette at 1.65 Hz (< 2.0 Hz WCAG 2.1 SC 2.3.1), ramping continuously from
+      // steady 0.55 amber-crimson (0%) to full pulsing red (100%) with zero 0% -> 1% cliff.
       const pulseTimeSec = hasVisualTime
         ? (input.visualTimeMs as number) * 0.001
         : this.warningTimeMs * 0.001;
-      let edgePulseAlpha: number;
-      let edgeColor: number;
-      let edgeIsSteady: boolean;
-
-      if (!flashVisible) {
-        edgeIsSteady = true;
-        edgeColor = WARNING_EDGE_STEADY_COLOR;
-        edgePulseAlpha = WARNING_STEADY_ALPHA * walkInTaper;
-      } else {
-        edgeIsSteady = false;
-        edgeColor = WARNING_EDGE_FLASH_COLOR;
-        const pulse01 = 0.5 + 0.5 * Math.sin(TWO_PI * WARNING_PULSE_HZ * pulseTimeSec);
-        edgePulseAlpha = (0.18 + 0.52 * pulse01) * flashIntensity * walkInTaper;
-      }
 
       warning.warningActive = true;
       warning.warningProgress = warningProgress;
       warning.warningIntensity = warningIntensity;
-      warning.edgePulseAlpha = edgePulseAlpha;
-      warning.edgeColor = edgeColor;
-      warning.edgeIsSteady = edgeIsSteady;
+      this.applyWarningFlashOutputs(walkInTaper, flashVisible, flashIntensity, pulseTimeSec);
       warning.bannerTitle = this.cachedDisplayName;
       warning.bannerSubtitle = this.cachedSubtitle;
       warning.bannerAlpha = bannerAlpha;
       warning.bannerSlideOffsetY = bannerSlideOffsetY;
       warning.corridorLaneX = corridorLaneX;
       warning.corridorAlpha = corridorAlpha;
-      warning.corridorColor = flashVisible
-        ? WARNING_CORRIDOR_FLASH_COLOR
-        : WARNING_CORRIDOR_STEADY_COLOR;
       warning.chevronPhase = fract(
         (hasVisualTime ? (input.visualTimeMs as number) : this.elapsedMs) *
           0.001 *
@@ -1762,6 +1733,40 @@ export class BossPresentationController {
     );
 
     return this.state;
+  }
+
+  private applyWarningFlashOutputs(
+    walkInTaper: number,
+    flashVisible: boolean,
+    flashIntensity: number,
+    pulseTimeSec: number,
+  ): void {
+    const warning = this.warningState;
+    if (!flashVisible) {
+      warning.edgeIsSteady = true;
+      warning.edgeColor = WARNING_EDGE_STEADY_COLOR;
+      warning.edgePulseAlpha = WARNING_STEADY_ALPHA * walkInTaper;
+      warning.corridorColor = WARNING_CORRIDOR_STEADY_COLOR;
+      return;
+    }
+
+    const fi = clamp01(flashIntensity);
+    const pulse01 = 0.5 + 0.5 * Math.sin(TWO_PI * WARNING_PULSE_HZ * pulseTimeSec);
+    const fullPulseAlpha = 0.18 + 0.52 * pulse01;
+    const baseAlpha =
+      fi >= 1
+        ? fullPulseAlpha
+        : WARNING_STEADY_ALPHA + (fullPulseAlpha - WARNING_STEADY_ALPHA) * fi;
+    warning.edgeIsSteady = false;
+    warning.edgePulseAlpha = baseAlpha * walkInTaper;
+    warning.edgeColor =
+      fi >= 1
+        ? WARNING_EDGE_FLASH_COLOR
+        : lerpHexRgb(WARNING_EDGE_STEADY_COLOR, WARNING_EDGE_FLASH_COLOR, fi);
+    warning.corridorColor =
+      fi >= 1
+        ? WARNING_CORRIDOR_FLASH_COLOR
+        : lerpHexRgb(WARNING_CORRIDOR_STEADY_COLOR, WARNING_CORRIDOR_FLASH_COLOR, fi);
   }
 
   private updateCachedIdentity(rawName: string, tidebringerId?: string): void {
