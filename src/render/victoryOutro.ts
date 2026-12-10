@@ -1051,7 +1051,7 @@ export function drawClimaxTideRecede(
   const flash =
     accessibility !== undefined
       ? resolveFlashFactor(accessibility)
-      : clamp01(finiteOr(snapshot.flashFactor, 1));
+      : resolveSafeFlashIntensity(snapshot.flashFactor);
   const washAlpha = computeDawnWashAlpha(snapshot.act, snapshot.elapsedMs, flash);
   const washColor = lerpColorHex(CLIMAX_OUTRO_DAWN_STEADY_HEX, CLIMAX_OUTRO_DAWN_FLASH_HEX, flash);
   const peakColor = lerpColorHex(CLIMAX_OUTRO_DAWN_STEADY_HEX, CLIMAX_OUTRO_DAWN_PEAK_HEX, flash);

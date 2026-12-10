@@ -993,6 +993,14 @@ describe('Resilience against negative, NaN, Infinity, and huge dtMs / inputs', (
         crestBad.calls,
         `[Audit R6-3] drawClimaxVictoryCrest bad=${String(badFlash)} matches Flash-OFF`,
       ).toEqual(crestOff.calls);
+
+      const synthBad = createStrictGraphicsMock();
+      drawClimaxTideRecede(synthBad, { ...settled, flashFactor: badFlash });
+      assertAllCallsInsideViewport(synthBad);
+      expect(
+        synthBad.calls,
+        `[Audit R6 P2] drawClimaxTideRecede synthetic snapshot.flashFactor=${String(badFlash)} matches Flash-OFF`,
+      ).toEqual(gfxOff.calls);
     }
   });
 

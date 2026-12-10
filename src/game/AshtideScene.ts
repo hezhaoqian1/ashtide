@@ -2366,10 +2366,30 @@ function drawPolyArcFast(
   clipBounds?: TurretClipBounds,
 ): void {
   const span = endA - startA;
-  if (r <= 0 || Math.abs(span) <= 1e-6 || lineW <= 0 || alpha <= 0) {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    Math.abs(cx) > 1e6 ||
+    Math.abs(cy) > 1e6 ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    r > 1e4 ||
+    !Number.isFinite(startA) ||
+    !Number.isFinite(endA) ||
+    Math.abs(startA) > 1e6 ||
+    Math.abs(endA) > 1e6 ||
+    !Number.isFinite(span) ||
+    Math.abs(span) <= 1e-6 ||
+    !Number.isFinite(segs) ||
+    !Number.isFinite(lineW) ||
+    lineW <= 0 ||
+    lineW > 1e4 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0
+  ) {
     return;
   }
-  const count = Math.max(1, Math.trunc(segs));
+  const count = clamp(Math.trunc(segs), 1, 256);
   const step = span / count;
   const innerR = Math.max(0.5, r - lineW * 0.5);
   const outerR = r + lineW * 0.5;
@@ -2384,6 +2404,14 @@ function drawPolyArcFast(
     minY = clipBounds.minY;
     maxY = clipBounds.maxY;
     if (
+      !Number.isFinite(minX) ||
+      !Number.isFinite(maxX) ||
+      !Number.isFinite(minY) ||
+      !Number.isFinite(maxY) ||
+      Math.abs(minX) > 1e6 ||
+      Math.abs(maxX) > 1e6 ||
+      Math.abs(minY) > 1e6 ||
+      Math.abs(maxY) > 1e6 ||
       !(minX < maxX) ||
       !(minY < maxY) ||
       cx + outerR <= minX ||
@@ -4123,6 +4151,17 @@ export class AshtideScene extends Phaser.Scene {
   private readonly emberSpitterTelegraphScratch: MutableEmberSpitterTelegraphState =
     createEmberSpitterTelegraphScratch();
   private readonly rangedTelegraphClipScratch: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  } = {
+    minX: ROAD_LEFT,
+    maxX: ROAD_RIGHT,
+    minY: TOP_ENGAGE_Y,
+    maxY: DEFENSE_LINE_Y,
+  };
+  private readonly lungeChevClipScratch: {
     minX: number;
     maxX: number;
     minY: number;
@@ -16945,59 +16984,73 @@ export class AshtideScene extends Phaser.Scene {
     const renderAimAngle = this.renderInterp.getTurretAngle(turret.aimAngle, renderAlpha);
     const renderRecoil = this.renderInterp.getTurretRecoil(turret.recoil, renderAlpha);
 
-    // Defense-line world breach cue (full-screen edge frame lives on scrollFactor=0 hudGfx)
-    if (this.breachFlashMs > 0) {
-      const breachRatio = clamp(this.breachFlashMs / Math.max(1, this.breachFlashTotalMs), 0, 1);
-      // Normalize defense-line strip onset to 190ms so Flash-OFF ranged spitter onset stays >= 5.0:1 vs #bc8025 & #25282f
-      const stripRatio = clamp(this.breachFlashMs / 190, 0, 1);
-      const roadLeft = this.sim.world.roadLeft;
-      const roadRight = this.sim.world.roadRight;
-      const roadSpan = roadRight - roadLeft;
-      const defY = this.sim.world.defenseLineY;
-      const backAlpha = 0.95 * stripRatio;
-      if (flashVisible) {
-        const flashIntensity = safeWorldFlashIntensity;
-        const alpha = breachRatio * 0.45 * this.breachFlashPeakScale * flashIntensity;
-        fx.fillStyle(0xef4444, alpha);
-        fx.fillRect(roadLeft, defY - 12, roadSpan, 24);
-        // Dark-backed monotonic crisp defense-line accent strip (>= 5.12:1 over #bc8025 hazard stripes & #25282f asphalt, strictly >= 0% steady lum)
-        const lineAlpha = (0.78 + 0.18 * flashIntensity * this.breachFlashPeakScale) * stripRatio;
-        if (typeof fx.fillTriangle === 'function') {
-          fx.fillStyle(0x0d1015, backAlpha);
-          fx.fillRect(roadLeft, defY - 2.5, roadSpan, 5);
-          fx.fillStyle(0xfb923c, lineAlpha);
-          fx.fillRect(roadLeft, defY - 1.5, roadSpan, 3);
+    // Defense-line world breach cue (full-screen edge frame lives on scrollFactor=0 hudGfx; zero strokePath on WebGL & Canvas2D)
+    if (Number.isFinite(this.breachFlashMs) && this.breachFlashMs > 0) {
+      const rawRoadLeft = this.sim.world.roadLeft;
+      const rawRoadRight = this.sim.world.roadRight;
+      const rawDefY = this.sim.world.defenseLineY;
+      const clipLeft = Math.max(WORLD_HIGHWAY_CLIP_BOUNDS.minX, rawRoadLeft);
+      const clipRight = Math.min(WORLD_HIGHWAY_CLIP_BOUNDS.maxX, rawRoadRight);
+      const roadSpan = clipRight - clipLeft;
+      if (
+        Number.isFinite(rawRoadLeft) &&
+        Number.isFinite(rawRoadRight) &&
+        Number.isFinite(rawDefY) &&
+        roadSpan > 0 &&
+        rawDefY >= WORLD_HIGHWAY_CLIP_BOUNDS.minY &&
+        rawDefY <= WORLD_HIGHWAY_CLIP_BOUNDS.maxY
+      ) {
+        const safeTotalMs =
+          Number.isFinite(this.breachFlashTotalMs) && this.breachFlashTotalMs > 0
+            ? this.breachFlashTotalMs
+            : 0;
+        const breachRatio = safeTotalMs > 0 ? clamp(this.breachFlashMs / safeTotalMs, 0, 1) : 0;
+        // Normalize defense-line strip onset to 190ms so Flash-OFF ranged spitter onset stays >= 5.0:1 vs #bc8025 & #25282f
+        const stripRatio = clamp(this.breachFlashMs / 190, 0, 1);
+        const safePeakScale = Number.isFinite(this.breachFlashPeakScale)
+          ? clamp(this.breachFlashPeakScale, 0, 1)
+          : 0;
+        const defY = rawDefY;
+        const backAlpha = 0.95 * stripRatio;
+        const stripMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
+        const backY0 = Math.max(stripMinY, defY - 2.5);
+        const backY1 = Math.min(BOTTOM_BAR_TOP_Y, defY + 2.5);
+        const backH = backY1 - backY0;
+        const coreY0 = Math.max(stripMinY, defY - 1.5);
+        const coreY1 = Math.min(BOTTOM_BAR_TOP_Y, defY + 1.5);
+        const coreH = coreY1 - coreY0;
+        if (flashVisible) {
+          const flashIntensity = safeWorldFlashIntensity;
+          const alpha = breachRatio * 0.45 * safePeakScale * flashIntensity;
+          if (alpha > 0) {
+            const glowY0 = Math.max(stripMinY, defY - 12);
+            const glowY1 = Math.min(BOTTOM_BAR_TOP_Y, defY + 12);
+            if (glowY1 > glowY0) {
+              fx.fillStyle(0xef4444, alpha);
+              fx.fillRect(clipLeft, glowY0, roadSpan, glowY1 - glowY0);
+            }
+          }
+          // Dark-backed monotonic crisp defense-line accent strip (>= 5.12:1 over #bc8025 hazard stripes & #25282f asphalt, strictly >= 0% steady lum)
+          const lineAlpha = (0.78 + 0.18 * flashIntensity * safePeakScale) * stripRatio;
+          if (backH > 0) {
+            fx.fillStyle(0x0d1015, backAlpha);
+            fx.fillRect(clipLeft, backY0, roadSpan, backH);
+          }
+          if (coreH > 0) {
+            fx.fillStyle(0xfb923c, lineAlpha);
+            fx.fillRect(clipLeft, coreY0, roadSpan, coreH);
+          }
         } else {
-          fx.lineStyle(5, 0x0d1015, backAlpha);
-          fx.beginPath();
-          fx.moveTo(roadLeft, defY);
-          fx.lineTo(roadRight, defY);
-          fx.strokePath();
-          fx.lineStyle(3, 0xfb923c, lineAlpha);
-          fx.beginPath();
-          fx.moveTo(roadLeft, defY);
-          fx.lineTo(roadRight, defY);
-          fx.strokePath();
-        }
-      } else {
-        // Non-flashing dark-backed crimson-coral strip (>= 5.0:1 float & 8-bit over #bc8025 hazard stripes AND #25282f asphalt, monotonic <= Flash-ON 1%)
-        const steadyAlpha = 0.93 * stripRatio;
-        if (typeof fx.fillTriangle === 'function') {
-          fx.fillStyle(0x0d1015, backAlpha);
-          fx.fillRect(roadLeft, defY - 2.5, roadSpan, 5);
-          fx.fillStyle(0xf46060, steadyAlpha);
-          fx.fillRect(roadLeft, defY - 1.5, roadSpan, 3);
-        } else {
-          fx.lineStyle(5, 0x0d1015, backAlpha);
-          fx.beginPath();
-          fx.moveTo(roadLeft, defY);
-          fx.lineTo(roadRight, defY);
-          fx.strokePath();
-          fx.lineStyle(3, 0xf46060, steadyAlpha);
-          fx.beginPath();
-          fx.moveTo(roadLeft, defY);
-          fx.lineTo(roadRight, defY);
-          fx.strokePath();
+          // Non-flashing dark-backed crimson-coral strip (>= 5.0:1 float & 8-bit over #bc8025 hazard stripes AND #25282f asphalt, monotonic <= Flash-ON 1%)
+          const steadyAlpha = 0.93 * stripRatio;
+          if (backH > 0) {
+            fx.fillStyle(0x0d1015, backAlpha);
+            fx.fillRect(clipLeft, backY0, roadSpan, backH);
+          }
+          if (coreH > 0) {
+            fx.fillStyle(0xf46060, steadyAlpha);
+            fx.fillRect(clipLeft, coreY0, roadSpan, coreH);
+          }
         }
       }
     }
@@ -19399,7 +19452,8 @@ export class AshtideScene extends Phaser.Scene {
     partingIntensity = 0,
   ): void {
     const r = computeBossVisualRadius(asher.radius);
-    const stride = Math.sin(this.visualTimeMs * 0.011 + asher.id * 1.7) * 1.8;
+    const safeDrawTimeMs = Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0;
+    const stride = Math.sin(safeDrawTimeMs * 0.011 + asher.id * 1.7) * 1.8;
     const cx = renderX + stride * 0.38;
     const cy = renderY;
 
@@ -20096,7 +20150,8 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
 
-    const stride = Math.sin(this.visualTimeMs * 0.011 + asher.id * 1.7) * 1.8;
+    const safeDrawTimeMs = Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0;
+    const stride = Math.sin(safeDrawTimeMs * 0.011 + asher.id * 1.7) * 1.8;
     const cx = renderX + stride * 0.38;
     const cy = renderY;
 
@@ -20397,11 +20452,12 @@ export class AshtideScene extends Phaser.Scene {
     // Archetype-specific downward-facing armor plates, eyes, and weapons
     if (isWarden) {
       // WCAG 2.1 SC 2.3.1: keep core pulse strictly < 2.0 Hz and monotonic 0% <= 50% <= 100%
+      const corePulseArg = safeDrawTimeMs * OVERHEAT_PULSE_RAD_PER_MS + asher.id;
       const corePulse =
         0.35 +
         0.65 *
-          (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS + asher.id)) *
-          this.resolveSafeFlashIntensity();
+          (Number.isFinite(corePulseArg) ? 0.5 + 0.5 * Math.sin(corePulseArg) : 0.5) *
+          asherFlashIntensity;
 
       if (isVeilcaster) {
         // Veilcaster #2 (灰幕铸潮者): bespoke 3-form hex-altar + floating prism wings + 3-emitter barrage array (100% zero-strokePath on WebGL)
@@ -20838,7 +20894,7 @@ export class AshtideScene extends Phaser.Scene {
         const rimColor = hullStroke;
 
         // 1. Rotating 3-Law Astral Rings encircling the sovereign hull (1 ring F1 -> 2 rings F2 -> 3 rings F3, WCAG >= 3.07:1 even at Flash-OFF, strictly highway-clipped)
-        const rotPhase = this.visualTimeMs * 0.0014;
+        const rotPhase = safeDrawTimeMs * 0.0014;
         const ringAlphaBase = flashVisible ? 0.84 + 0.12 * asherFlashIntensity : 0.82;
         const outerRingR = r + 10;
         for (let seg = 0; seg < 3; seg += 1) {
@@ -21299,9 +21355,17 @@ export class AshtideScene extends Phaser.Scene {
       // Boss ability telegraphs: heat_flare (0.9s), lunge_surge (0.75s), & Veilcaster ranged_barrage (3-laser converging sightlines)
       const teleKind = asher.telegraphKind ?? null;
       const teleTotal = asher.telegraphTotalTicks ?? 0;
-      if (teleKind !== null && teleTotal > 0) {
-        const teleProgress = clamp(1 - (asher.telegraphTicksLeft ?? 0) / teleTotal, 0, 1);
-        const telePhase = 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS);
+      const rawTeleTicksLeft = asher.telegraphTicksLeft ?? 0;
+      if (
+        teleKind !== null &&
+        Number.isFinite(teleTotal) &&
+        teleTotal > 0 &&
+        Number.isFinite(rawTeleTicksLeft)
+      ) {
+        const teleProgress = clamp(1 - rawTeleTicksLeft / teleTotal, 0, 1);
+        const safeTeleTime = Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0;
+        const telePhaseArg = safeTeleTime * OVERHEAT_PULSE_RAD_PER_MS;
+        const telePhase = Number.isFinite(telePhaseArg) ? 0.5 + 0.5 * Math.sin(telePhaseArg) : 0.5;
         const teleFlashIntensity = flashVisible ? asherFlashIntensity : 0;
         const telePulse = teleFlashIntensity > 0 ? telePhase * teleFlashIntensity : 0;
         // Breachfang interrupt progress arc clears Form 1/3 molten pincer fang tips (polar dist <= 1.461*r) & chevrons clear outer rim
@@ -21353,13 +21417,22 @@ export class AshtideScene extends Phaser.Scene {
               bossPressure && bossPressure.kind === 'heat_flare' && Number.isFinite(bossPressure.turretHeatAdd)
                 ? Math.max(0, bossPressure.turretHeatAdd)
                 : this.getActiveBossHeatFlareAdd();
-            const maxHeat = Math.max(1, simTurret.spec.maxHeat);
+            const maxHeat =
+              Number.isFinite(simTurret.spec.maxHeat) && simTurret.spec.maxHeat > 0
+                ? Math.max(1, simTurret.spec.maxHeat)
+                : 0;
+            const curHeat = Number.isFinite(simTurret.heat) ? simTurret.heat : Number.NaN;
             const emGov = this.sim.expansionMods;
             const overheatCap =
               emGov?.hasRedlineGovernor === true && Number.isFinite(emGov.redlineGovForcedOverheatRatio)
                 ? clamp(emGov.redlineGovForcedOverheatRatio, 0.1, 1)
                 : 1;
-            if (flareHeatAdd > 0 && (simTurret.heat + flareHeatAdd) / maxHeat >= overheatCap - 1e-4) {
+            if (
+              maxHeat > 0 &&
+              Number.isFinite(curHeat) &&
+              flareHeatAdd > 0 &&
+              (curHeat + flareHeatAdd) / maxHeat >= overheatCap - 1e-4
+            ) {
               // [R19-1 / R19-2] Place overheat-danger ring cleanly outside BOTH the shrinking amber ring (max r+31.25)
               // and Breachfang P2 molten pincer fangs (polar dist 1.467*r = 71.89px), with dark 0x0d1015@0.88 backing
               // so WCAG CR >= 7.0:1 (backed) & >= 3.0:1 (raw) even directly over the #685434 highway centerline.
@@ -21470,15 +21543,21 @@ export class AshtideScene extends Phaser.Scene {
           // Breachfang shifts chevrons cleanly outside the semicircular interrupt arc and uses WebGL zero-strokePath thick lines;
           // Shift lunge_surge chevrons cleanly below the universal Charge-Interrupt Progress Arc for ALL Bosses ([R9-1])
           const lungeDefY = this.sim.world.defenseLineY;
-          for (let c = 0; c < 3; c += 1) {
-            const cyChev = cy + interruptArcR + 18 + c * 18;
-            if (cyChev - 8 >= lungeDefY) {
-              continue;
-            }
-            const chevAlpha = flashVisible
-              ? clamp(0.82 - c * 0.06 + teleProgress * 0.12 + 0.06 * teleFlashIntensity, 0.72, 0.96)
-              : clamp(0.76 - c * 0.04 + teleProgress * 0.1, 0.68, 0.88);
-            if (hasFastTri) {
+          if (Number.isFinite(lungeDefY) && lungeDefY > WORLD_HIGHWAY_CLIP_BOUNDS.minY) {
+            const chevClip = this.lungeChevClipScratch;
+            chevClip.minX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
+            chevClip.maxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
+            chevClip.minY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
+            chevClip.maxY = Math.min(WORLD_HIGHWAY_CLIP_BOUNDS.maxY, lungeDefY);
+            for (let c = 0; c < 3; c += 1) {
+              const cyChev = cy + interruptArcR + 18 + c * 18;
+              if (cyChev - 8 >= chevClip.maxY) {
+                continue;
+              }
+              const chevAlpha = flashVisible
+                ? clamp(0.82 - c * 0.06 + teleProgress * 0.12 + 0.06 * teleFlashIntensity, 0.72, 0.96)
+                : clamp(0.76 - c * 0.04 + teleProgress * 0.1, 0.68, 0.88);
+              // Zero-strokePath thick-line chevron parity on BOTH WebGL & Canvas2D (strictly clipped to [50,490]x[74,min(820,defenseLineY)])
               fillThickLineFast(
                 g,
                 cx - r * 0.58,
@@ -21488,7 +21567,7 @@ export class AshtideScene extends Phaser.Scene {
                 2.8,
                 chargeColor,
                 chevAlpha,
-                WORLD_HIGHWAY_CLIP_BOUNDS,
+                chevClip,
               );
               fillThickLineFast(
                 g,
@@ -21499,27 +21578,8 @@ export class AshtideScene extends Phaser.Scene {
                 2.8,
                 chargeColor,
                 chevAlpha,
-                WORLD_HIGHWAY_CLIP_BOUNDS,
+                chevClip,
               );
-            } else {
-              const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
-              const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
-              const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
-              const clipMaxY = Math.min(WORLD_HIGHWAY_CLIP_BOUNDS.maxY, lungeDefY);
-              if (cyChev + 4 > clipMaxY || cyChev - 8 < clipMinY) {
-                continue;
-              }
-              const lx = clamp(cx - r * 0.58, clipMinX, clipMaxX);
-              const mx = clamp(cx, clipMinX, clipMaxX);
-              const rx = clamp(cx + r * 0.58, clipMinX, clipMaxX);
-              const topY = clamp(cyChev - 8, clipMinY, clipMaxY);
-              const tipY = clamp(cyChev + 4, clipMinY, clipMaxY);
-              g.lineStyle(2.8, chargeColor, chevAlpha);
-              g.beginPath();
-              g.moveTo(lx, topY);
-              g.lineTo(mx, tipY);
-              g.lineTo(rx, topY);
-              g.strokePath();
             }
           }
         } else if (teleKind === 'ranged_barrage') {
@@ -21569,7 +21629,7 @@ export class AshtideScene extends Phaser.Scene {
         // Semicircular Charge-Interrupt Progress Arc (§6.2): forward-facing prow gauge during all interruptible telegraphs (WebGL zero-strokePath)
         const rawInterruptThreshold = asher.chargeInterruptThresholdRatio ?? 0;
         const effectiveInterruptThreshold =
-          rawInterruptThreshold > 0
+          Number.isFinite(rawInterruptThreshold) && rawInterruptThreshold > 0
             ? rawInterruptThreshold
             : isBreachfang
               ? wardenForm >= 3
@@ -21580,13 +21640,19 @@ export class AshtideScene extends Phaser.Scene {
           (teleKind === 'lunge_surge' || teleKind === 'ranged_barrage') &&
           effectiveInterruptThreshold > 0
         ) {
-          const thresholdHp = Math.max(1, asher.maxHp * effectiveInterruptThreshold);
-          const damageRatio = clamp((asher.telegraphDamageTaken ?? 0) / thresholdHp, 0, 1);
+          const safeMaxHp = Number.isFinite(asher.maxHp) && asher.maxHp > 0 ? asher.maxHp : 1;
+          const thresholdHp = Math.max(1, safeMaxHp * effectiveInterruptThreshold);
+          const rawDmgTaken = asher.telegraphDamageTaken ?? 0;
+          const safeDmgTaken = Number.isFinite(rawDmgTaken) && rawDmgTaken > 0 ? rawDmgTaken : 0;
+          const damageRatio = clamp(safeDmgTaken / thresholdHp, 0, 1);
           let shieldBreakRatio = 0;
-          const shieldTaken = asher.telegraphShieldDamageTaken ?? 0;
-          if (asher.shield > 0 && shieldTaken > 0) {
+          const rawShield = Number.isFinite(asher.shield) && asher.shield > 0 ? asher.shield : 0;
+          const rawShieldTaken = asher.telegraphShieldDamageTaken ?? 0;
+          const shieldTaken =
+            Number.isFinite(rawShieldTaken) && rawShieldTaken > 0 ? rawShieldTaken : 0;
+          if (rawShield > 0 && shieldTaken > 0) {
             const minMeaningfulShield = Math.max(10, thresholdHp * 0.2);
-            const totalTelegraphShield = asher.shield + shieldTaken;
+            const totalTelegraphShield = rawShield + shieldTaken;
             if (totalTelegraphShield >= minMeaningfulShield) {
               shieldBreakRatio = clamp(shieldTaken / Math.max(1, totalTelegraphShield), 0, 1);
             }

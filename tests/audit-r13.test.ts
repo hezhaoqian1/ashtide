@@ -619,8 +619,10 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
       expect(overheatFrame).toBeDefined();
       expect(breachFrame).toBeDefined();
 
-      // World defense-line breach accent line (width === 3 on fxGfx)
-      const worldBreachLine = fxGfx.lineCalls.find((l) => l.width === 3);
+      // World defense-line breach accent strip (3px fillRect on fxGfx — Canvas2D & WebGL parity, 0 strokePath)
+      const worldBreachLine = fxGfx.fillRects.find(
+        (r) => (r.color === 0xf46060 || r.color === 0xfb923c) && Math.abs(r.h - 3) < 0.1,
+      );
       expect(worldBreachLine).toBeDefined();
 
       // Turret overheat halo ring (width 2.2 or 2.5 on fxGfx)
@@ -1041,7 +1043,9 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
       acc.renderHud();
 
       const border = hudGfx.strokeRects.find((r) => (r.x === 1 || r.x === 3) && r.w > 500 && r.h > 900);
-      const worldStrip = fxGfx.lineCalls.find((l) => l.width === 3);
+      const worldStrip = fxGfx.fillRects.find(
+        (r) => (r.color === 0xf46060 || r.color === 0xfb923c) && Math.abs(r.h - 3) < 0.1,
+      );
       expect(border).toBeDefined();
       expect(worldStrip).toBeDefined();
       return {
