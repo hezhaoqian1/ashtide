@@ -8,7 +8,7 @@ import {
   gunzipSync,
   gzipSync,
 } from 'node:zlib';
-import { compareCodePoint } from './repro.ts';
+import { buildGzipCacheKey, compareCodePoint } from './repro.ts';
 
 export type PrecompressEncoding = 'br' | 'gzip';
 
@@ -46,6 +46,7 @@ export interface PrecompressSummary {
   readonly totalGzipSidecarBytes: number;
   readonly totalBrotliSidecarBytes: number;
   readonly skippedCount: number;
+  readonly gzipReusedCount?: number;
 }
 
 export interface PrecompressInputEntry {
@@ -56,6 +57,7 @@ export interface PrecompressInputEntry {
 export interface GeneratePrecompressedSidecarsOptions {
   readonly gzipLevel?: number;
   readonly brotliQuality?: number;
+  readonly reuseGzipBuffers?: ReadonlyMap<string, Uint8Array>;
 }
 
 export interface GeneratePrecompressedSidecarsResult {
@@ -64,6 +66,7 @@ export interface GeneratePrecompressedSidecarsResult {
   readonly totalGzipSidecarBytes: number;
   readonly totalBrotliSidecarBytes: number;
   readonly skippedCount: number;
+  readonly gzipReusedCount: number;
 }
 
 export interface SidecarPayloadVerificationResult {
@@ -86,6 +89,57 @@ export function sidecarSuffixForEncoding(encoding: PrecompressEncoding): '.br' |
   return encoding === 'br' ? '.br' : '.gz';
 }
 
+function normalizeDeterministicGzipHeader(compressed: Uint8Array): Uint8Array {
+  const normalized = new Uint8Array(compressed.byteLength);
+  normalized.set(compressed);
+  if (normalized.byteLength >= 10 && normalized[0] === 0x1f && normalized[1] === 0x8b) {
+    normalized[4] = 0x00;
+    normalized[5] = 0x00;
+    normalized[6] = 0x00;
+    normalized[7] = 0x00;
+    normalized[9] = 0xff;
+  }
+  return normalized;
+}
+
+function isReusableL9GzipBuffer(candidate: Uint8Array, rawData: Uint8Array): boolean {
+  if (candidate.byteLength < 20) {
+    return false;
+  }
+  if (
+    candidate[0] !== 0x1f ||
+    candidate[1] !== 0x8b ||
+    candidate[2] !== 0x08 ||
+    candidate[3] !== 0x00 ||
+    candidate[8] !== 0x02
+  ) {
+    return false;
+  }
+  const trailerIsize =
+    (candidate[candidate.byteLength - 4]! |
+      (candidate[candidate.byteLength - 3]! << 8) |
+      (candidate[candidate.byteLength - 2]! << 16) |
+      (candidate[candidate.byteLength - 1]! << 24)) >>>
+    0;
+  if (trailerIsize !== (rawData.byteLength >>> 0)) {
+    return false;
+  }
+  try {
+    const inflated = gunzipSync(candidate, { maxOutputLength: rawData.byteLength + 1 });
+    if (inflated.byteLength !== rawData.byteLength) {
+      return false;
+    }
+    for (let i = 0; i < rawData.byteLength; i += 1) {
+      if (inflated[i] !== rawData[i]) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Produces RFC 1952 GZIP output with mtime bytes [4..7] zeroed and OS byte [9]
  * normalized to 0xFF (unknown), ensuring byte-for-byte determinism across Windows,
@@ -98,17 +152,7 @@ export function compressDeterministicGzip(
   if (!Number.isInteger(level) || level < 1 || level > 9) {
     throw new Error(`Invalid gzip level=${String(level)}: expected integer in [1, 9]`);
   }
-  const compressed = gzipSync(raw, { level });
-  const normalized = new Uint8Array(compressed.byteLength);
-  normalized.set(compressed);
-  if (normalized.byteLength >= 10 && normalized[0] === 0x1f && normalized[1] === 0x8b) {
-    normalized[4] = 0x00;
-    normalized[5] = 0x00;
-    normalized[6] = 0x00;
-    normalized[7] = 0x00;
-    normalized[9] = 0xff;
-  }
-  return normalized;
+  return normalizeDeterministicGzipHeader(gzipSync(raw, { level }));
 }
 
 /**
@@ -191,9 +235,12 @@ export function generatePrecompressedSidecars(
   const sidecars: GeneratedSidecar[] = [];
   const gzipByteLengths = new Map<string, number>();
   const emittedLower = new Set<string>();
+  const reuseGzipBuffers =
+    gzipLevel === PRECOMPRESS_GZIP_LEVEL ? options.reuseGzipBuffers : undefined;
   let totalGzipSidecarBytes = 0;
   let totalBrotliSidecarBytes = 0;
   let skippedCount = 0;
+  let gzipReusedCount = 0;
 
   for (let i = 0; i < normalizedInputs.length; i += 1) {
     const item = normalizedInputs[i]!;
@@ -225,7 +272,17 @@ export function generatePrecompressedSidecars(
       );
     }
 
-    const gzData = compressDeterministicGzip(item.data, gzipLevel);
+    let gzData: Uint8Array;
+    const cachedGz =
+      reuseGzipBuffers !== undefined
+        ? reuseGzipBuffers.get(buildGzipCacheKey(item.relativePath, sha256Hex(item.data)))
+        : undefined;
+    if (cachedGz !== undefined && isReusableL9GzipBuffer(cachedGz, item.data)) {
+      gzData = normalizeDeterministicGzipHeader(cachedGz);
+      gzipReusedCount += 1;
+    } else {
+      gzData = compressDeterministicGzip(item.data, gzipLevel);
+    }
     gzipByteLengths.set(item.relativePath, gzData.byteLength);
     if (gzData.byteLength < item.data.byteLength) {
       emittedLower.add(gzPath.toLowerCase());
@@ -267,6 +324,7 @@ export function generatePrecompressedSidecars(
     totalGzipSidecarBytes,
     totalBrotliSidecarBytes,
     skippedCount,
+    gzipReusedCount,
   };
 }
 

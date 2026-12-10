@@ -13,8 +13,10 @@ import {
 } from './budget.ts';
 import { validateGitRef } from './changelog.ts';
 import { assembleReleasePackage, type ReleasePackageResult } from './package.ts';
+import { isPrecompressiblePath } from './precompress.ts';
 import {
   buildGzipCacheFromInventory,
+  buildGzipCacheKey,
   compareCodePoint,
   verifyReproducibleBuild,
   type ReproVerificationReport,
@@ -261,12 +263,22 @@ export async function runReleasePipeline(
 
   const buildGateName = args.noRepro ? 'build' : 'reproducible-build';
   const buildStarted = performance.now();
+  const gzipBufferCache = args.precompress ? new Map<string, Uint8Array>() : undefined;
   let reproReport: ReproVerificationReport;
   try {
     reproReport = verifyReproducibleBuild(resolvedRoot, {
       runs: args.noRepro ? 1 : 2,
       ...(args.distDir !== undefined ? { outDir: args.distDir } : {}),
       ...(buildEnv !== undefined ? { env: buildEnv } : {}),
+      ...(gzipBufferCache !== undefined
+        ? {
+            onGzipBuffer: (relativePath: string, sha256: string, gzipData: Uint8Array) => {
+              if (isPrecompressiblePath(relativePath)) {
+                gzipBufferCache.set(buildGzipCacheKey(relativePath, sha256), gzipData);
+              }
+            },
+          }
+        : {}),
     });
   } catch (err) {
     const buildDuration = Math.max(0, Math.round(performance.now() - buildStarted));
@@ -330,6 +342,9 @@ export async function runReleasePipeline(
       ...(args.releaseDir !== undefined ? { releaseDir: args.releaseDir } : {}),
       identity: reproReport.identity,
       ...(reuseGzipFrom !== undefined ? { reuseGzipFrom } : {}),
+      ...(gzipBufferCache !== undefined && gzipBufferCache.size > 0
+        ? { reuseGzipBuffers: gzipBufferCache }
+        : {}),
       ...(args.precompress ? { precompress: true } : {}),
       ...(args.fromRef !== undefined ? { fromRef: args.fromRef } : {}),
       ...(args.toRef !== undefined ? { toRef: args.toRef } : {}),
@@ -356,6 +371,8 @@ export async function runReleasePipeline(
       smokeReport: null,
       errors,
     };
+  } finally {
+    gzipBufferCache?.clear();
   }
   const pkgDuration = Math.max(0, Math.round(performance.now() - pkgStarted));
   const precompressSuffix =

@@ -11,9 +11,10 @@ import {
 } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { brotliDecompressSync, gunzipSync } from 'node:zlib';
+import { join, resolve } from 'node:path';
+import { brotliDecompressSync, gunzipSync, gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
+import { parseReleaseCliArgs, runReleasePipeline } from '../tools/release/cli.ts';
 import {
   assembleReleasePackage,
   BUILD_INFO_FILENAME,
@@ -28,7 +29,12 @@ import {
   isPrecompressiblePath,
   verifyPrecompressedSidecarPayload,
 } from '../tools/release/precompress.ts';
-import { computeInventoryManifestSha256 } from '../tools/release/repro.ts';
+import {
+  buildGzipCacheFromInventory,
+  buildGzipCacheKey,
+  collectDirectoryInventory,
+  computeInventoryManifestSha256,
+} from '../tools/release/repro.ts';
 import { resolveBuildIdentity } from '../tools/release/version.ts';
 import {
   clientAcceptsBrotli,
@@ -361,6 +367,95 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
       expect(pkgA.buildInfo.distTotalBytes).toBe(defaultPkg.buildInfo.distTotalBytes);
       expect(pkgA.buildInfo.distTotalGzipBytes).toBe(defaultPkg.buildInfo.distTotalGzipBytes);
       expect(pkgA.buildInfo.precompressed).toHaveLength(4);
+
+      // [Audit R47 P2-1] Reusing L9 gzip buffers captured during Gate #3 inventory avoids redundant L9 compression
+      // while remaining bit-identical and safely falling back on non-L9 levels or corrupt/mismatched cache entries
+      const capturedBuffers = new Map<string, Uint8Array>();
+      const capturedInv = collectDirectoryInventory(distDir, {
+        computeGzip: true,
+        onGzipBuffer: (rel, sha, buf) => {
+          capturedBuffers.set(buildGzipCacheKey(rel, sha), buf);
+        },
+      });
+      expect(capturedBuffers.size).toBe(capturedInv.length);
+      let secondPassCallbacks = 0;
+      collectDirectoryInventory(distDir, {
+        computeGzip: true,
+        reuseGzipFrom: buildGzipCacheFromInventory(capturedInv),
+        onGzipBuffer: () => {
+          secondPassCallbacks += 1;
+        },
+      });
+      expect(secondPassCallbacks).toBe(0);
+
+      const pkgReused = assembleReleasePackage(repoDir, {
+        distDir,
+        releaseDir: join(repoDir, 'rel-pre-reused'),
+        identity,
+        reuseGzipFrom: buildGzipCacheFromInventory(capturedInv),
+        reuseGzipBuffers: capturedBuffers,
+        precompress: true,
+      });
+      expect(pkgReused.precompressSummary.gzipReusedCount).toBe(2);
+      expect(pkgReused.zipSha256).toBe(pkgA.zipSha256);
+
+      // Non-L9 gzipLevel, non-L9 cached buffer (XFL !== 0x02), non-zero FLG, 18B truncated, or body/CRC-corrupt cached buffers
+      // must safely fall back to fresh L9 compression, and valid cached buffers must never be mutated in place
+      const htmlBytes = readFileSync(join(distDir, 'index.html'));
+      const htmlKey = buildGzipCacheKey('index.html', sha256(htmlBytes));
+      const origCachedSnapshot = new Uint8Array(capturedBuffers.get(htmlKey)!);
+      const validReuseRes = generatePrecompressedSidecars(
+        [{ relativePath: 'index.html', data: htmlBytes }],
+        { reuseGzipBuffers: capturedBuffers },
+      );
+      expect(validReuseRes.gzipReusedCount).toBe(1);
+      expect(bytesEqual(capturedBuffers.get(htmlKey)!, origCachedSnapshot)).toBe(true);
+
+      const nonL9Res = generatePrecompressedSidecars(
+        [{ relativePath: 'index.html', data: htmlBytes }],
+        { gzipLevel: 6, reuseGzipBuffers: capturedBuffers },
+      );
+      expect(nonL9Res.gzipReusedCount).toBe(0);
+
+      const level6Cached = new Uint8Array(gzipSync(htmlBytes, { level: 6 }));
+      const badIsize = new Uint8Array(origCachedSnapshot);
+      badIsize[badIsize.byteLength - 1] = (badIsize[badIsize.byteLength - 1]! ^ 0xff) & 0xff;
+      const badFhcrc = new Uint8Array(origCachedSnapshot);
+      badFhcrc[3] = 0x02;
+      const badFname = new Uint8Array(origCachedSnapshot);
+      badFname[3] = 0x08;
+      const badReservedFlg = new Uint8Array(origCachedSnapshot);
+      badReservedFlg[3] = 0x80;
+      const badCrcBody = new Uint8Array(origCachedSnapshot);
+      badCrcBody[badCrcBody.byteLength - 6] = (badCrcBody[badCrcBody.byteLength - 6]! ^ 0xff) & 0xff;
+      const truncated18 = new Uint8Array(18);
+      truncated18.set([0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x02, 0xff], 0);
+      truncated18[14] = htmlBytes.byteLength & 0xff;
+      truncated18[15] = (htmlBytes.byteLength >>> 8) & 0xff;
+      truncated18[16] = (htmlBytes.byteLength >>> 16) & 0xff;
+      truncated18[17] = (htmlBytes.byteLength >>> 24) & 0xff;
+
+      const expectedFreshGz = compressDeterministicGzip(htmlBytes);
+      for (const badBuf of [
+        level6Cached,
+        badIsize,
+        badFhcrc,
+        badFname,
+        badReservedFlg,
+        badCrcBody,
+        truncated18,
+        new Uint8Array([1, 2, 3]),
+      ]) {
+        const fbRes = generatePrecompressedSidecars(
+          [{ relativePath: 'index.html', data: htmlBytes }],
+          { reuseGzipBuffers: new Map([[htmlKey, badBuf]]) },
+        );
+        expect(fbRes.gzipReusedCount).toBe(0);
+        const gzOut = fbRes.sidecars.find((s) => s.encoding === 'gzip');
+        expect(gzOut).toBeDefined();
+        expect(bytesEqual(gzOut!.data, expectedFreshGz)).toBe(true);
+        expect(bytesEqual(gunzipSync(gzOut!.data), htmlBytes)).toBe(true);
+      }
 
       // [Audit e576ecf1 P3-2] Verify zip.ts ALREADY_COMPRESSED_EXTENSIONS STORE fast-path:
       // .br/.gz/.png use STORE (0) while .js/.html and files inside a .gz-named dir use DEFLATE (8)
@@ -934,4 +1029,30 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
       }
     });
   });
+
+  it('[Audit R47 P2-1] runReleasePipeline --precompress reuses Gate #3 L9 gzip buffers in Gate #4 with zero redundant L9 pass', async () => {
+    await withTempDirAsync('ashtide-rel-cli-precomp-reuse-', async (tmpDir) => {
+      const distOut = join(tmpDir, 'dist');
+      const relOut = join(tmpDir, 'release');
+      const args = parseReleaseCliArgs([
+        '--skip-checks',
+        '--no-repro',
+        '--no-budget',
+        '--precompress',
+        `--dist-dir=${distOut}`,
+        `--out-dir=${relOut}`,
+      ]);
+      const report = await runReleasePipeline(resolve('.'), args);
+      expect(report.ok, `pipeline errors: ${report.errors.join('; ')}`).toBe(true);
+      expect(report.packageResult).not.toBeNull();
+      const preSummary = report.packageResult!.precompressSummary;
+      expect(preSummary.enabled).toBe(true);
+      const expectedPrecompressibleCount = report.packageResult!.buildInfo.files.filter(
+        (f) => isPrecompressiblePath(f.path) && f.bytes > 0,
+      ).length;
+      expect(expectedPrecompressibleCount).toBeGreaterThan(0);
+      expect(preSummary.gzipReusedCount).toBe(expectedPrecompressibleCount);
+      expect(preSummary.sidecars.length).toBeGreaterThanOrEqual(10);
+    });
+  }, 60_000);
 });

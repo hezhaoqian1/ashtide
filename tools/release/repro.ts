@@ -71,6 +71,7 @@ export interface CleanBuildOptions {
   readonly timeoutMs?: number;
   readonly runIndex?: number;
   readonly reuseGzipFrom?: ReadonlyMap<string, number>;
+  readonly onGzipBuffer?: (relativePath: string, sha256: string, gzipData: Uint8Array) => void;
 }
 
 export interface CleanBuildResult {
@@ -92,6 +93,7 @@ export interface VerifyReproducibleBuildOptions {
   readonly outDir?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly timeoutMs?: number;
+  readonly onGzipBuffer?: (relativePath: string, sha256: string, gzipData: Uint8Array) => void;
 }
 
 export interface ReproVerificationReport {
@@ -174,6 +176,7 @@ export interface CollectDirectoryInventoryOptions {
   readonly computeGzip?: boolean;
   readonly reuseGzipFrom?: ReadonlyMap<string, number>;
   readonly onFileContent?: (relativePath: string, content: Uint8Array) => void;
+  readonly onGzipBuffer?: (relativePath: string, sha256: string, gzipData: Uint8Array) => void;
   readonly onUnsupportedEntry?: (relativePath: string, kind: 'symlink' | 'special') => void;
 }
 
@@ -230,8 +233,13 @@ export function collectDirectoryInventory(
         let gzipBytes = 0;
         if (computeGzip) {
           const cachedGzip = reuseGzipFrom?.get(buildGzipCacheKey(relativePath, sha256));
-          gzipBytes =
-            cachedGzip !== undefined ? cachedGzip : gzipSync(content, { level: 9 }).byteLength;
+          if (cachedGzip !== undefined) {
+            gzipBytes = cachedGzip;
+          } else {
+            const gzipData = gzipSync(content, { level: 9 });
+            gzipBytes = gzipData.byteLength;
+            options.onGzipBuffer?.(relativePath, sha256, gzipData);
+          }
         }
         options.onFileContent?.(relativePath, content);
         entries.push({
@@ -1183,6 +1191,7 @@ export function runCleanViteBuild(
       inventory = collectDirectoryInventory(resolvedOutDir, {
         computeGzip: true,
         ...(options.reuseGzipFrom !== undefined ? { reuseGzipFrom: options.reuseGzipFrom } : {}),
+        ...(options.onGzipBuffer !== undefined ? { onGzipBuffer: options.onGzipBuffer } : {}),
       });
       htmlAuditErrors = auditBuiltHtml(resolvedOutDir);
     } else {
@@ -1256,6 +1265,7 @@ export function verifyReproducibleBuild(
       ...(options.env !== undefined ? { env: options.env } : {}),
       ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       ...(sharedGzipCache !== undefined ? { reuseGzipFrom: sharedGzipCache } : {}),
+      ...(options.onGzipBuffer !== undefined ? { onGzipBuffer: options.onGzipBuffer } : {}),
       runIndex: i,
     });
     builds.push(result);

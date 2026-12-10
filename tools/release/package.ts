@@ -137,6 +137,7 @@ export interface AssembleReleasePackageOptions {
   readonly includeMerges?: boolean;
   readonly compressionLevel?: number;
   readonly reuseGzipFrom?: ReadonlyMap<string, number>;
+  readonly reuseGzipBuffers?: ReadonlyMap<string, Uint8Array>;
   readonly precompress?: boolean;
 }
 
@@ -760,7 +761,11 @@ export function assembleReleasePackage(
       }
       preInputs.push({ relativePath: entry.relativePath, data: rawBytes });
     }
-    const generated = generatePrecompressedSidecars(preInputs);
+    const generated = generatePrecompressedSidecars(preInputs, {
+      ...(options.reuseGzipBuffers !== undefined
+        ? { reuseGzipBuffers: options.reuseGzipBuffers }
+        : {}),
+    });
     for (let i = 0; i < generated.sidecars.length; i += 1) {
       const sidecar = generated.sidecars[i]!;
       if (isReservedPackageMetadataFile(sidecar.path)) {
@@ -787,6 +792,7 @@ export function assembleReleasePackage(
       totalGzipSidecarBytes: generated.totalGzipSidecarBytes,
       totalBrotliSidecarBytes: generated.totalBrotliSidecarBytes,
       skippedCount: generated.skippedCount,
+      gzipReusedCount: generated.gzipReusedCount,
     };
   }
 
