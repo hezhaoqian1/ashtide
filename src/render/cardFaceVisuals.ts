@@ -6769,7 +6769,11 @@ export function drawSlagMineStake(
   const collarSegs = armed > 0.01 ? Math.max(4, Math.round(armed * 12)) : 0;
   const coreR = Math.max(2.6, sr * (0.26 + 0.16 * armed + 0.08 * trig));
 
-  // Pass 0 [R82-F2]: Unified 0x0d1015 @ 0.76 dark backing for ring, rim, ticks, clamp fins, armed collar & core (1 fillStyle in WebGL)
+  // Base slab [R89-D1]: Solid dark-steel octagonal stake pedestal (0x282e38 @ 0.96) strictly UNDER Pass-0 dark backing
+  // so the pedestal plate never occludes the 0x0d1015 @ 0.76 dark backing of steel rim, clamp fins, armed collar, or fuse core.
+  fillClippedOctagon(g, opts.x, opts.y, sr, Math.PI / 8, hasClip, loX, hiX, loY, hiY, pedestalFillColor, 0.96);
+
+  // Pass 0 [R82-F2 / R89-D1]: Unified 0x0d1015 @ 0.76 dark backing for ring, rim, ticks, clamp fins, armed collar & core (1 fillStyle in WebGL)
   let backStyle = strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, ringSegs, trigRingW + 2, 0x0d1015, 0.76, opts.bounds, false);
   backStyle = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_8, opts.x, opts.y, sr, rimW + 2, 0x0d1015, 0.76, opts.bounds, false, backStyle);
   backStyle = strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, tickSegs, tickFinW + 1.6, 0x0d1015, 0.76, opts.bounds, backStyle);
@@ -6779,11 +6783,9 @@ export function drawSlagMineStake(
   }
   fillClippedOctagon(g, opts.x, opts.y, coreR + 1.0, Math.PI / 8, hasClip, loX, hiX, loY, hiY, 0x0d1015, 0.76, backStyle);
 
-  // Pass 1: Foreground trigger ring + cardinal ticks, octagonal stake pedestal, steel rim + clamp fins, armed collar & central fuse core
+  // Pass 1: Foreground trigger ring + cardinal ticks, steel rim + clamp fins, armed collar & central fuse core
   const trigFgStyle = strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, ringSegs, trigRingW, triggerRingColor, trigRingAlpha, opts.bounds, false);
   strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, tickSegs, tickFinW, triggerRingColor, trigRingAlpha, opts.bounds, trigFgStyle);
-
-  fillClippedOctagon(g, opts.x, opts.y, sr, Math.PI / 8, hasClip, loX, hiX, loY, hiY, pedestalFillColor, 0.96);
 
   const rimFgStyle = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_8, opts.x, opts.y, sr, rimW, steelRimColor, rimAlpha, opts.bounds, false, false);
   strokeScratchSegs(g, CARD_SEG_SCRATCH, clampSegs, tickFinW, steelRimColor, rimAlpha, opts.bounds, rimFgStyle);
