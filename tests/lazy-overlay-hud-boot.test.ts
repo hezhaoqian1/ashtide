@@ -413,6 +413,7 @@ interface LazyOverlayHudSceneAccess {
   armoryBonusSlots: unknown[];
   showcaseStatLabels: unknown[];
   showcaseHitPopupLabels: StubCreatedText[];
+  showcaseTitleLabel: StubCreatedText;
   events: StubEventEmitter;
   scale: StubEventEmitter & { width: number; height: number };
   textures: { exists(key: string): boolean; remove(key: string): void };
@@ -762,6 +763,18 @@ describe('Commit B3b: Lazy Hidden Overlay HUD Creation (Cold-Boot Phaser.Text De
       scene.turretShowcase.open('ashrain', 'armory_preview');
       scene.renderOverlays();
       expect(scene.showcaseOverlayHudCreated).toBe(true);
+      const initialShowcaseTitle = scene.showcaseTitleLabel.text;
+      expect(initialShowcaseTitle.length, 'Showcase title must populate on first render').toBeGreaterThan(0);
+
+      // [Audit-83914a1 · P2] Re-initializing HUD via createHud() while Showcase remains open on the same turret
+      // MUST reset lastShowcaseTitleTurretId so the recreated showcaseTitleLabel is repopulated (never blank '')!
+      scene.createHud();
+      scene.renderOverlays();
+      expect(scene.showcaseOverlayHudCreated).toBe(true);
+      expect(
+        scene.showcaseTitleLabel.text,
+        '[Audit-83914a1 · P2] recreated showcaseTitleLabel must repopulate title instead of staying blank',
+      ).toBe(initialShowcaseTitle);
     } finally {
       if (origWindow === undefined) {
         delete (globalThis as Record<string, unknown>).window;

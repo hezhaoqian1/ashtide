@@ -16797,6 +16797,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private clearShowcaseOverlayHudRefs(): void {
     this.showcaseOverlayHudCreated = false;
+    this.lastShowcaseTitleTurretId = null;
     this._showcaseBadgeLabel = undefined;
     this._showcaseTitleLabel = undefined;
     this._showcaseDeliveryLabel = undefined;
