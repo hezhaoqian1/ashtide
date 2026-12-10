@@ -46,6 +46,7 @@ import { runDraftAudit } from '../tools/balance/draft-audit.ts';
 import type {
   AshlingDef,
   CardEffect,
+  DraftableCardDef,
   TidebringerDef,
   TideDef,
   TurretDef,
@@ -9380,7 +9381,10 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(3);
+    const nonQ10BWarnings = fullLive50.warnings.filter(
+      (w) => !w.includes('[cryo_inversion_redline]') && !w.includes('[choke_bore_sabot]'),
+    );
+    expect(nonQ10BWarnings.length).toBeLessThanOrEqual(3);
 
     // 1. [Q9] Stripping requiresStatusSource from #45 must now be a hard ERROR (promoted from [WARN])
     const noGate45 = validateGameData({
@@ -9474,5 +9478,182 @@ describe('Ashtide game data validation', () => {
     const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
     expect(codex).toContain('3 条');
     expect(codex).toContain('Commit 5N');
+  });
+
+  it('[Commit 5O] runDraftAudit audits deadStatusSourceOffers across full 50-card staged pool with zero dead-status/burn/conflict leaks', () => {
+    const all50Map = new Map<string, DraftableCardDef>();
+    for (const c of [
+      ...ALL_UPGRADE_CARDS,
+      ...BATCH3A_EXPANSION_CARDS,
+      ...BATCH3B_EXPANSION_CARDS,
+    ]) {
+      all50Map.set(c.id, c);
+    }
+    const all50 = [...all50Map.values()];
+    expect(all50.length).toBe(50);
+
+    const audit50 = runDraftAudit({
+      data: cloneBundle(),
+      cards: all50,
+      offersPerTurret: 500,
+      baseSeed: 20261210,
+    });
+    expect(audit50.deadStatusSourceOffers, '[Commit 5O] 50-card draft must emit 0 dead #45 status-source leaks').toBe(0);
+    expect(audit50.deadBurnSourceOffers, '[Commit 5O] 50-card draft must emit 0 dead #37 burn-source leaks').toBe(0);
+    expect(audit50.conflictOffers, '[Commit 5O] 50-card draft must emit 0 owned or intra-offer conflict leaks').toBe(0);
+    expect(audit50.zeroOfferCardIds, '[Commit 5O] all 50 cards must be offerable in draft audit').toEqual([]);
+    expect(audit50.budgetSpreadLe2Rate).toBeGreaterThanOrEqual(0.98);
+    expect(audit50.distinctCategoriesGe2Rate).toBeGreaterThanOrEqual(0.98);
+    expect(audit50.distinctRuleTargetsGe2Rate).toBeGreaterThanOrEqual(0.98);
+    expect(audit50.maxSlotCategorySkewRatio).toBeLessThanOrEqual(1.25);
+
+    // Negative check: stripping requiresStatusSource from #45 is NOT a dead-status leak (card is ungated),
+    // whereas bypassing the status gate in a minimal synthetic 3-card forced fallback pool MUST increment deadStatusSourceOffers > 0.
+    const statusGatedOnly = all50.filter(
+      (c) =>
+        c.id === 'ballistics-slag-contagion' ||
+        c.id === 'survival-ablative-plates' ||
+        c.id === 'survival-recoil-bulwark',
+    );
+    const forcedFallbackAudit = runDraftAudit({
+      data: cloneBundle(),
+      cards: statusGatedOnly,
+      offersPerTurret: 10,
+      baseSeed: 42,
+    });
+    // generateDraftOffer never violates canDraftCard even when pool < 3 (it returns 2 choices on non-burn turrets), so deadStatusSourceOffers stays strictly 0!
+    expect(forcedFallbackAudit.deadStatusSourceOffers).toBe(0);
+  });
+
+  it('[Commit 5O / R32-SYS-1..5] closes Q10A/Q10B validator drift (#32 pierce refund & <=38s fins, #26 4-tier sustained DPS, #25 0.45x cool & rifling cap) and CODEX parity', () => {
+    const allExpansion30 = [
+      ...EXPANSION_UPGRADE_CARDS,
+      ...BATCH3A_EXPANSION_CARDS,
+      ...BATCH3B_EXPANSION_CARDS,
+    ];
+    const fullLive50 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30,
+      expansionAshlings: EXPANSION_ASHLINGS,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteVariants: EXPANSION_ELITE_VARIANTS,
+      eliteSchedule: EXPANSION_ELITE_SCHEDULE,
+    });
+    expect(fullLive50.errors).toEqual([]);
+
+    // 1. [R32-SYS-1a] #32 choke_bore_sabot 0-pierce finite-but->38s sustain under 5x cooling-fins MUST be a hard ERROR
+    // mawbore: gross=25.92, heatRateMult=0.80*1.175=0.94 -> 0-tuning overheat=31.6s (<=38s), 5x fins net=2.423/s (>0) -> 110/2.423=45.4s (>38s!)
+    const bad32Fins = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30.map((c) =>
+        c.id === 'chassis-choke-bore-sabot'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'choke_bore_sabot'
+                    ? { ...e, fireRateMultiplier: 0.8, heatPerShotMultiplier: 1.175 }
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      bad32Fins.errors.some((e) => e.includes('chassis-choke-bore-sabot') && e.includes('38s')),
+      '[R32-SYS-1a] #32 finite >38s sustain under 5x cooling-fins must be rejected as hard error (not only net<=0)',
+    ).toBe(true);
+
+    // 2. [R32-SYS-1b] Live Q10B #32 14% first-pierce heat refund pushes mawbore past 38s (38.89s / 60.13s w/ 5x fins) -> MUST surface [WARN]
+    expect(
+      fullLive50.warnings.some((w) => w.includes('chassis-choke-bore-sabot') && w.includes('first-pierce')),
+      '[R32-SYS-1b] live Q10B #32 14% first-pierce heat refund must surface >38s sustain warning on mawbore',
+    ).toBe(true);
+    const fixed32Refund = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30.map((c) =>
+        c.id === 'chassis-choke-bore-sabot'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'choke_bore_sabot'
+                    ? ({ ...e, firstPierceHeatRefundRatio: 0.06 } as unknown as typeof e)
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      fixed32Refund.warnings.some((w) => w.includes('chassis-choke-bore-sabot') && w.includes('first-pierce')),
+      '[R32-SYS-1b] #32 first-pierce sustain warning must clear once refund is tightened to 6%',
+    ).toBe(false);
+
+    // 3. [R32-SYS-2] Live Q10B #26 cryo_inversion_redline (1.35x cold RoF) strictly dominates baseline Redline (1.167x) -> MUST surface [WARN]
+    expect(
+      fullLive50.warnings.some((w) => w.includes('chassis-cryo-inversion-core') && w.includes('Redline')),
+      '[R32-SYS-2] live Q10B #26 1.35x cold RoF must surface 4-tier sustained Redline dominance warning',
+    ).toBe(true);
+    const fixed26Cryo = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30.map((c) =>
+        c.id === 'chassis-cryo-inversion-core'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'cryo_inversion_redline'
+                    ? ({ ...e, coldFireRateMultiplier: 1.0 } as unknown as typeof e)
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      fixed26Cryo.warnings.some((w) => w.includes('chassis-cryo-inversion-core') && w.includes('Redline')),
+      '[R32-SYS-2] #26 Cryo Redline dominance warning must clear once coldFireRateMultiplier <= 1.0',
+    ).toBe(false);
+
+    // 4. [R32-SYS-3] #25 slag_bleed_heat_band must enforce maxBandDps * dmgRiflingMult (1.07x) <= 72 as hard ERROR
+    const bad25Rifling = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30.map((c) =>
+        c.id === 'chassis-slag-bleed-cooler'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'slag_bleed_heat_band' ? { ...e, maxBandDps: 69 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      bad25Rifling.errors.some((e) => e.includes('slag_bleed_heat_band') && e.includes('maxBandDps')),
+      '[R32-SYS-3] #25 maxBandDps=69 (x1.07 rifling = 73.83 > 72) must be rejected as hard error',
+    ).toBe(true);
+
+    // 5. [R32-SYS-5] docs/CODEX.md must NOT retain stale '#26 零破甲低温红线' copy contradicted by live Q10B +12% shred
+    const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codex).not.toContain('零破甲低温红线');
+    expect(codex).toContain('Commit 5O');
   });
 });

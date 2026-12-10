@@ -1103,3 +1103,29 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > 2. **`tools/balance/sim.ts` 修复 `#07 冷膛首弹` 应急控热自残（`coldOnlyMode` `emergencyThreat` 分支）**：
 >    - 此前近身非致死 `emergencyThreat` 忽略 `coldOnlyMode` 盲打 2 档冲破 `>48%`（`0.73×` 惩罚断崖，冷膛占比骤降至 `20%`），现改为在非打断/非低血贴脸应急时严守 `hotThreshold` 上沿（1 档/0 档交替吃满 `<=28%` 的 `1.49× + 35% 破甲`）；
 >    - 同 15 种子 CRN 复测：`#07` `tactical Eq10` 均值 `-25.33pp → -18.67pp (+6.66pp)`（`ashrain` `-60.0pp → -26.7pp [+33.3pp]`），`ace` 贯灰 Solo `-1.13T → 0.00T (+1.13T)` / Eq10 `-20.0pp → -13.3pp`、折潮 Eq10 `-13.3pp → -6.7pp`、骤雨 Eq10 `0.0pp`、全 5 炮冷膛率拉升至 `81.5%–97.4%`（骤雨外）；360 局三档基准同步更新为 **`novice 15.6% [6d3f2aeb] < tactical 44.2% [6104ae90] < ace 68.6% [e8bd0b71]`**（全局抓率 `<= 73.90% <= 74%`，单炮最高抓率 `75.44%–81.67% <= 82%`）。
+
+---
+
+## 23. Commit 5O：R32 独立只读四类严审全闭环（`R32-SYS-1..5`）+ 50 卡预晋升发牌审计（`8ebfc052`）与 Post-5N 10 卡 CRN 消融
+
+> 范围：针对 `Commit 5M + Q10A/Q10B` 执行独立只读四类严审（**R32**，`015fcc56`），共挖出 **7 项数学实证真缺陷**（5 项系统组自有 `R32-SYS-1..5` 本提交先红后绿全闭环 + 2 项跨组 P0/P1 `R32-FYI-1/2` 已于 `40 → 50` 晋升前急报 `@tide-cards`）：
+> 1. **`[R32-SYS-1]` `tools/balance/validate.ts` `#32 缩膛收束套` 满叠散热鳍片硬守卫与 `Q10B` 14% 首穿退热监测**：将 0 穿 5 层 `tuning-cooling-fins` 检查由仅判 `net <= 0`（无限）升级为严格 `<= 38s` 硬 **`[ERR]`**；同步新增 `Q10B` 14% 首穿退热监测 `[WARN]`（实时捕获 `mawbore` `38.89s` 0 整备 / `60.13s` 5 层鳍片越线）。
+> 2. **`[R32-SYS-2]` `tools/balance/validate.ts` `#26 逆温淬冷芯` 4 档持续红线 DPS 碾压监测**：引入与 `#07` 同源的 4 档凸组合 `calc4TierFr`，实时捕获 `Q10B` `#26`（`1.35×` 低温射速）在全 5/5 适用炮上持续碾压原生红线（最劣 `ridgebreaker 1.163× > 1.03×`）及 `#03+#53+#26 = 3.375× > 2.50×` 绕过上限告警。
+> 3. **`[R32-SYS-3]` `tools/balance/validate.ts` `#25 沥渣导热管` 对齐 `Q10A` `0.45×` 开火散热与膛线封顶**：`#25 + #04/#24` 60Hz 过热周期扣减实机 `0.45×` 开火被动散热，并硬报错锁定 `maxBandDps * dmgRiflingMult (1.07×) <= 72`。
+> 4. **`[R32-SYS-4]` `tools/balance/draft-audit.ts` 50 卡全池发牌审计就绪**：新增 `deadStatusSourceOffers`（校验 `#45 requiresStatusSource`）、补全持有/同槽 `exclusiveGroup` 互斥越界审计，并新增 `--pool=staged50` 模式；3,000 轮 50 卡全池审计（`--seed=20261210`，指纹 **`8ebfc052`**）：预算差 `<=2` **`100.0%`**（均值 `0.79`）、分类多样性 **`100.0%`**、规则靶点多样性 **`100.0%`**、分类偏斜 **`1.48×`**、槽位偏斜 **`1.08×`**、死燃源 **`0`**、死异常源 **`0`**、冲突漏发 **`0`**、零出现卡 **`0`**。
+> 5. **`[R32-SYS-5]` `docs/CODEX.md:102` 消除与 `Q10B` `+12%` 破甲矛盾文案**（移除过时「`#26 零破甲低温红线`」表述并同步 `Commit 5O` 与 `8ebfc052` 审计指纹）。
+
+### 23.1 Post-5N 10 张核心卡 CRN 胜率贡献复验（`15 seeds × 适用炮`，`--seed=20261206`）
+
+| 卡牌 ID / 中文名 | 适用炮 | `tactical` Solo ΔWR / ΔT | `tactical` Eq10 ΔWR / ΔT | `ace` Solo ΔWR / ΔT | `ace` Eq10 ΔWR / ΔT | 最劣单炮 (Solo ΔT) |
+|---|---:|---:|---:|---:|---:|---|
+| `chassis-charge-capacitor` **蓄压重发** | 2/6 | **+30.00pp** / +0.40T | **+10.00pp** / -0.77T | **+10.00pp** / +0.50T | +0.00pp / -0.40T | `mawbore (-0.93T)` / `ashrain (+0.40T)` |
+| `ballistics-ricochet-edge` **路障跳弹** | 3/6 | +0.00pp / **+3.27T** | **+4.44pp** / +0.62T | +2.22pp / +0.62T | -15.56pp / +0.00T | `ashrain (+1.00T)` / `ashrain (+0.00T)` |
+| `ballistics-sniper-horizon` **远界惯性** | 3/6 | +0.00pp / -0.20T | -2.22pp / +0.00T | -4.44pp / -0.24T | **+4.44pp** / +0.11T | `ridgebreaker (-0.53T / -0.93T)` |
+| `chassis-kill-vent` **杀烬急冷** | 6/6 | +0.00pp / +0.57T | -4.44pp / -0.34T | **+3.33pp** / +0.07T | +0.00pp / -0.06T | `ashlance (-0.73T)` / `cinderlob (-1.53T)` |
+| `ballistics-gravity-tether` **滞灰锚索** | 6/6 | +0.00pp / +0.43T | -4.44pp / -0.14T | **+6.67pp** / -0.16T | -5.56pp / -0.08T | `ashlance (-0.40T)` / `cinderlob (-1.27T)` |
+| `chassis-alternating-barrels` **奇偶双膛** | 4/6 | +0.00pp / +0.07T | +0.00pp / -0.15T | **+5.00pp** / -0.40T | -6.67pp / -0.27T | `mawbore (-1.13T / -0.93T)` |
+| `tide-glass-bounty` **薄壳死斗** | 5/6 | +0.00pp / -0.05T | -5.33pp / -1.29T | -1.33pp / -0.32T | +0.00pp / -0.08T | `cinderlob (-0.80T / -1.47T)` |
+| `survival-reactive-counterbarrage` **受创反倾** | 4/6 | +0.00pp / **+1.57T** | -3.33pp / -0.97T | -1.67pp / +0.07T | -10.00pp / -0.13T | `ridgebreaker (-0.60T / -0.40T)` |
+| `ballistics-trifurcate-prism` **三棱折裂** | 2/6 | +0.00pp / +0.60T | **-13.33pp** / +0.47T | +3.33pp / +0.23T | **-10.00pp** / +0.00T | `ashlance (-3.80T / -0.87T)` |
+| `chassis-cold-bore-chamber` **冷膛首弹** | 5/6 | +0.00pp / **-0.77T** | **-18.67pp** / -0.41T | **-4.00pp** / -0.55T | **-16.00pp** / -0.04T | `ashlance (-2.13T)` / `ridgebreaker (-2.07T)` |

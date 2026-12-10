@@ -4622,24 +4622,31 @@ describe('[R51-X1/R53-D1] Batch 2B alphaScale strobe, [R51-X2] dark-backed WCAG 
       10,
     );
 
-    // First two fillStyle calls are the batched trigger ring dark backing (0x0d1015) + batched trigger ring foreground
-    expect(gFast.fillStyleLog[0]?.color, 'trigger ring dark backing is single fillStyle').toBe(DARK_BACKING_HEX);
-    const triggerRingColor = gFast.fillStyleLog[1]?.color;
+    // [R89-D1] First three fillStyle calls are the dark-steel pedestal base plate (0x282e38),
+    // the unified Pass-0 dark backing (0x0d1015), and the batched trigger ring foreground
+    expect(gFast.fillStyleLog[0]?.color, 'pedestal base plate precedes Pass-0 dark backing').toBe(0x282e38);
+    expect(gFast.fillStyleLog[1]?.color, 'Pass-0 dark backing is single fillStyle').toBe(DARK_BACKING_HEX);
+    const triggerRingColor = gFast.fillStyleLog[2]?.color;
     expect(triggerRingColor).toBeDefined();
     expect(triggerRingColor).not.toBe(DARK_BACKING_HEX);
+    expect(triggerRingColor).not.toBe(0x282e38);
 
     // Trigger ring color switches at most twice total (1 batched 16-chord ring + 1 cardinal tick batch; previously 9!)
     const trigRingSwitches = gFast.fillStyleLog.filter((entry) => entry.color === triggerRingColor).length;
     expect(trigRingSwitches, 'triggerRingColor fillStyle switches <= 2 (down from 9)').toBeLessThanOrEqual(2);
 
-    // [R82-F2] Pass-0 emits ALL 0x0d1015 dark backings contiguously first (starting with 16 ring chords -> 32 tris),
-    // immediately followed in Pass-1 by the 16 foreground trigger ring chords -> 32 triangles
+    // [R82-F2 / R89-D1] Pedestal base slab (6 tris) strictly precedes contiguous Pass-0 0x0d1015 dark backings
+    // (starting with 16 ring chords -> 32 tris), immediately followed in Pass-1 by the 16 foreground trigger ring chords -> 32 tris
+    const pedestalTris = gFast.ops.filter((op) => op.color === 0x282e38).length;
     const totalBackTris = gFast.ops.filter((op) => op.color === DARK_BACKING_HEX).length;
-    const backingTrisBeforeFg = gFast.ops.slice(0, 32).filter((op) => op.color === DARK_BACKING_HEX).length;
-    const allPass0Contiguous = gFast.ops.slice(0, totalBackTris).every((op) => op.color === DARK_BACKING_HEX);
-    const fgRingTris = gFast.ops.slice(totalBackTris, totalBackTris + 32).filter((op) => op.color === triggerRingColor).length;
+    const pedestalContiguousFirst = gFast.ops.slice(0, pedestalTris).every((op) => op.color === 0x282e38);
+    const backingTrisBeforeFg = gFast.ops.slice(pedestalTris, pedestalTris + 32).filter((op) => op.color === DARK_BACKING_HEX).length;
+    const allPass0Contiguous = gFast.ops.slice(pedestalTris, pedestalTris + totalBackTris).every((op) => op.color === DARK_BACKING_HEX);
+    const fgRingTris = gFast.ops.slice(pedestalTris + totalBackTris, pedestalTris + totalBackTris + 32).filter((op) => op.color === triggerRingColor).length;
+    expect(pedestalTris, 'octagonal pedestal base -> 6 triangles').toBe(6);
+    expect(pedestalContiguousFirst, 'pedestal base slab strictly precedes Pass-0 dark backing').toBe(true);
     expect(backingTrisBeforeFg, '16 backing ring chords -> 32 triangles').toBe(32);
-    expect(allPass0Contiguous, 'all Pass-0 dark backings strictly precede Pass-1 foreground').toBe(true);
+    expect(allPass0Contiguous, 'all Pass-0 dark backings are contiguous after pedestal and before Pass-1 foreground').toBe(true);
     expect(fgRingTris, '16 foreground ring chords -> 32 triangles').toBe(32);
 
     // Fallback (Canvas2D without fillTriangle) stays finite, clipped, and uses 0 arc()/roundedRect()
@@ -4921,12 +4928,19 @@ describe('[R51-X1/R53-D1] Batch 2B alphaScale strobe, [R51-X2] dark-backed WCAG 
     expect(g44.arcCalls).toBe(0);
     expect(g44.roundedRectCalls).toBe(0);
 
-    // #57: Pass-0 trigger ring (32) + pedestal rim (16) + 4 cardinal ticks (8) + 4 diagonal clamp fins (8) + armed collar (24) + fuse core (6) = 94 dark backing tris, fillStyleCalls <= 10!
+    // #57: Base pedestal (6) -> Pass-0 trigger ring (32) + pedestal rim (16) + 4 cardinal ticks (8) + 4 diagonal clamp fins (8) + armed collar (24) + fuse core (6) = 94 dark backing tris -> Pass-1 bright fg, fillStyleCalls <= 10!
     const g57 = new RecordingMockGraphics(true);
     drawSlagMineStake(g57, { x: 270, y: 500, stakeRadiusPx: 14, triggerRadiusPx: 34, armedRatio: 1, triggeredFlash: 0.5, flashEnabled: true, flashIntensity: 1.0, timeSec: 0.25, bounds: HIGHWAY_CLIP_BOUNDS });
+    const ped57 = g57.ops.filter((op) => op.color === 0x282e38);
     const back57 = g57.ops.filter((op) => op.color === DARK_BACKING_HEX);
+    const colors57 = g57.ops.map((op) => op.color);
+    const firstBrightFg57 = g57.ops.findIndex((op) => op.color !== DARK_BACKING_HEX && op.color !== 0x282e38);
+    expect(ped57.length, '#57 dark-steel octagonal pedestal base plate -> 6 tris').toBe(6);
     expect(back57.length, '#57 Pass-0 backing covers ring(32) + rim(16) + ticks(8) + fins(8) + collar(24) + core(6)').toBe(94);
-    expect(g57.ops.map((op) => op.color).lastIndexOf(DARK_BACKING_HEX), '#57 Pass-0 strictly before ALL fg').toBe(back57.length - 1);
+    expect(colors57.lastIndexOf(0x282e38), '#57 pedestal strictly before Pass-0 dark backing').toBe(ped57.length - 1);
+    expect(colors57.indexOf(DARK_BACKING_HEX), '#57 Pass-0 immediately follows pedestal').toBe(ped57.length);
+    expect(colors57.lastIndexOf(DARK_BACKING_HEX), '#57 Pass-0 strictly before ALL bright fg').toBe(ped57.length + back57.length - 1);
+    expect(colors57.lastIndexOf(DARK_BACKING_HEX), '#57 Pass-0 max index < first bright fg index').toBeLessThan(firstBrightFg57);
     expect(g57.fillStyleCalls, '#57 fillStyleCalls stays <= 10 with ticks/fins dark backing').toBeLessThanOrEqual(10);
     expect(g57.ops.filter((op) => op.kind === 'strokePath' || op.kind === 'fillPath')).toHaveLength(0);
     expect(g57.arcCalls).toBe(0);

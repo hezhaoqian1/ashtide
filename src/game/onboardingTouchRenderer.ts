@@ -60,6 +60,7 @@ export const COMBAT_A11Y_TOAST_Y = 836;
 
 const ROAD_GUIDE_TRACK_HALF_W = 80;
 const ROAD_GUIDE_MAX_OFFSET_PX = 120;
+const ROAD_GUIDE_BACKING_ALPHA = 0.84;
 const TETHER_MIN_TICK_DIST_PX = 8;
 const TETHER_BACKING_PAD_PX = 1.8;
 const TETHER_BACKING_ALPHA = 0.88;
@@ -190,6 +191,11 @@ export function drawOnboardingCue(g: GraphicsLike, input: OnboardingCueRenderInp
     const cy = ONBOARDING_ROAD_GUIDE_Y;
     const trackLeft = TURRET_X - ROAD_GUIDE_TRACK_HALF_W;
     const trackW = ROAD_GUIDE_TRACK_HALF_W * 2;
+
+    g.fillStyle(c.touchTetherBacking, ROAD_GUIDE_BACKING_ALPHA);
+    g.fillRect(trackLeft - 1, cy - 2, trackW + 2, 4);
+    g.fillRect(trackLeft - 1, cy - 5, 4, 10);
+    g.fillRect(trackLeft + trackW - 3, cy - 5, 4, 10);
 
     g.fillStyle(c.aimTrack, clamp(0.55 + 0.25 * accentMix, 0.55, 0.85));
     g.fillRect(trackLeft, cy - 1, trackW, 2);
