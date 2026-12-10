@@ -19618,8 +19618,8 @@ export class AshtideScene extends Phaser.Scene {
                 ev.value === undefined ||
                 (typeof ev.value === 'number' && Number.isFinite(ev.value) && ev.value === 0);
               if (ev.counterplayBreak === true && isZeroHeatVentValue) {
-                // [Commit #79A] Cease-fire vent-deflect counterplay success: cool-cyan relief rings,
-                // 8 upward coolant sparks, positive callout, bright playHeatVent(true), & suppress punitive scorch blast/SFX.
+                // [Commit #79A / R52-C5-1] Cease-fire vent-deflect counterplay success: cool-cyan relief rings,
+                // 8 upward coolant sparks, positive callout, dedicated playBossHeatFlareDeflect(), & suppress punitive scorch blast/SFX.
                 // Reticle counterplay-break Kind 2 (Crystalline Cyan) strictly requires authoritative counterplayBreak === true
                 // with zero/undefined heat delta (e7fa6dfb #3 / R86-D3) while preserving Kind 1 (charge_interrupt Imperial Gold) priority on the same tick.
                 if (tickCounterplayBreakKind !== 1) {
@@ -19696,7 +19696,7 @@ export class AshtideScene extends Phaser.Scene {
                   );
                 }
                 this.suppressedBossAbilityAudioEventsScratch.push(ev);
-                this.soundEngine.playHeatVent(true);
+                this.soundEngine.playBossHeatFlareDeflect();
                 // [Commit #84 / @tide-core R72 #2] Wire crisp Coolant-Backwash ice-snap SFX 1:1 with #82B
                 // (counts engageable non-Boss ashers snared by the backwash pulse; stepAshersAndBreaches decrements
                 // 78 -> 77 on the same tick while synthetic direct calls may leave 78, so threshold is TICKS - 1).

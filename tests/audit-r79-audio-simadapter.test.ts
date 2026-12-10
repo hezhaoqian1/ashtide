@@ -238,7 +238,7 @@ function makeStateAtTick(tick: number, ashers: Asher[]): SimState {
 }
 
 describe('[R79-F1 · P1] soundEngine heat_flare counterplayBreak fail-closed value guard', () => {
-  it('routes heat_flare counterplayBreak === true with positive, negative, or non-finite value (12, 0.001, +Infinity, -12, NaN, -Infinity) to playBossAbility instead of playHeatVent', () => {
+  it('routes heat_flare counterplayBreak === true with positive, negative, or non-finite value (12, 0.001, +Infinity, -12, NaN, -Infinity) to playBossAbility instead of playBossHeatFlareDeflect / playHeatVent', () => {
     const rejectedValues: readonly number[] = [
       12,
       0.001,
@@ -250,6 +250,7 @@ describe('[R79-F1 · P1] soundEngine heat_flare counterplayBreak fail-closed val
     for (const val of rejectedValues) {
       const { ctx, engine } = createAudioHarness(0x79f101);
       try {
+        const deflectSpy = vi.spyOn(engine, 'playBossHeatFlareDeflect');
         const ventSpy = vi.spyOn(engine, 'playHeatVent');
         const bossSpy = vi.spyOn(engine, 'playBossAbility');
         const ev = makeHeatFlareEvent('trigger', { counterplayBreak: true, value: val });
@@ -261,6 +262,10 @@ describe('[R79-F1 · P1] soundEngine heat_flare counterplayBreak fail-closed val
           `heat_flare counterplayBreak=true value=${String(val)} must call playBossAbility`,
         ).toHaveBeenCalledTimes(1);
         expect(bossSpy).toHaveBeenCalledWith('heat_flare', 'trigger', val);
+        expect(
+          deflectSpy,
+          `heat_flare counterplayBreak=true value=${String(val)} must NOT call playBossHeatFlareDeflect`,
+        ).toHaveBeenCalledTimes(0);
         expect(
           ventSpy,
           `heat_flare counterplayBreak=true value=${String(val)} must NOT call playHeatVent`,
@@ -275,7 +280,7 @@ describe('[R79-F1 · P1] soundEngine heat_flare counterplayBreak fail-closed val
     }
   });
 
-  it('preserves playHeatVent(true) routing and playBossAbility suppression for counterplayBreak === true ONLY with value 0, -0, undefined, or omitted', () => {
+  it('preserves playBossHeatFlareDeflect() routing and playBossAbility suppression for counterplayBreak === true ONLY with value 0, -0, undefined, or omitted', () => {
     const ventCases: ReadonlyArray<{
       readonly label: string;
       readonly ev: BossAbilityEventLike;
@@ -295,17 +300,20 @@ describe('[R79-F1 · P1] soundEngine heat_flare counterplayBreak fail-closed val
     for (const tc of ventCases) {
       const { ctx, engine } = createAudioHarness(0x79f102);
       try {
+        const deflectSpy = vi.spyOn(engine, 'playBossHeatFlareDeflect');
         const ventSpy = vi.spyOn(engine, 'playHeatVent');
         const bossSpy = vi.spyOn(engine, 'playBossAbility');
 
         engine.consumeSimEvents([tc.ev]);
 
-        expect(ventSpy, `${tc.label}: must call playHeatVent(true)`).toHaveBeenCalledTimes(1);
-        expect(ventSpy).toHaveBeenCalledWith(true);
+        expect(deflectSpy, `${tc.label}: must call playBossHeatFlareDeflect()`).toHaveBeenCalledTimes(1);
+        expect(deflectSpy).toHaveBeenCalledWith();
+        expect(ventSpy, `${tc.label}: must not share playHeatVent`).toHaveBeenCalledTimes(0);
         expect(bossSpy, `${tc.label}: must suppress playBossAbility`).toHaveBeenCalledTimes(0);
-        // Counterplay vent synthesizes the triangle pneumatic vent tone
-        expect(ctx.oscs).toHaveLength(1);
+        // Counterplay deflect synthesizes dedicated triangle valve snap + dual ascending confirmation chimes
+        expect(ctx.oscs).toHaveLength(3);
         expect(ctx.oscs[0]!.type).toBe('triangle');
+        expect(ctx.oscs.some((o) => o.type === 'sawtooth')).toBe(false);
       } finally {
         engine.dispose();
       }
@@ -316,7 +324,7 @@ describe('[R79-F1 · P1] soundEngine heat_flare counterplayBreak fail-closed val
     for (const punitiveVal of [12, Number.POSITIVE_INFINITY] as const) {
       const { ctx, engine } = createAudioHarness(0x79f103);
       try {
-        const ventSpy = vi.spyOn(engine, 'playHeatVent');
+        const deflectSpy = vi.spyOn(engine, 'playBossHeatFlareDeflect');
         const bossSpy = vi.spyOn(engine, 'playBossAbility');
         const batch: readonly SoundEngineEvent[] = [
           makeHeatFlareEvent('trigger', { targetId: 1, counterplayBreak: true, value: 0 }),
@@ -329,11 +337,11 @@ describe('[R79-F1 · P1] soundEngine heat_flare counterplayBreak fail-closed val
 
         engine.consumeSimEvents(batch);
 
-        expect(ventSpy).toHaveBeenCalledTimes(1);
-        expect(ventSpy).toHaveBeenCalledWith(true);
+        expect(deflectSpy).toHaveBeenCalledTimes(1);
+        expect(deflectSpy).toHaveBeenCalledWith();
         expect(bossSpy).toHaveBeenCalledTimes(1);
         expect(bossSpy).toHaveBeenCalledWith('heat_flare', 'trigger', punitiveVal);
-        expect(ctx.oscs.map((o) => o.type).sort()).toEqual(['sawtooth', 'triangle']);
+        expect(ctx.oscs.map((o) => o.type).sort()).toEqual(['sawtooth', 'sine', 'sine', 'triangle']);
       } finally {
         engine.dispose();
       }
@@ -350,11 +358,13 @@ describe('[R79-F1 · P1] soundEngine heat_flare counterplayBreak fail-closed val
     for (const ev of nonVentCases) {
       const { engine } = createAudioHarness(0x79f104);
       try {
+        const deflectSpy = vi.spyOn(engine, 'playBossHeatFlareDeflect');
         const ventSpy = vi.spyOn(engine, 'playHeatVent');
         const bossSpy = vi.spyOn(engine, 'playBossAbility');
 
         engine.consumeSimEvents([ev]);
 
+        expect(deflectSpy).toHaveBeenCalledTimes(0);
         expect(ventSpy).toHaveBeenCalledTimes(0);
         expect(bossSpy).toHaveBeenCalledTimes(1);
         expect(bossSpy).toHaveBeenCalledWith('heat_flare', ev.phase, 0);

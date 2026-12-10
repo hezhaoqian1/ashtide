@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  HEAT_VENT_COOLDOWN_MS,
+  BOSS_HEAT_FLARE_DEFLECT_THROTTLE_MS,
   MAX_VOICES,
   ProceduralSoundEngine,
   type BossAbilityEventLike,
@@ -909,7 +909,7 @@ describe('Core Tactile Feel Rank #6 — Boss heat_flare Cease-Fire Reticle Wing-
       ] as const;
 
       let nowMs = 1000;
-      const ventSpy = vi.spyOn(engine, 'playHeatVent');
+      const deflectSpy = vi.spyOn(engine, 'playBossHeatFlareDeflect');
       const abilitySpy = vi.spyOn(engine, 'playBossAbility');
       const consumeAudioSpy = vi.spyOn(engine, 'consumeSimEvents');
 
@@ -935,11 +935,11 @@ describe('Core Tactile Feel Rank #6 — Boss heat_flare Cease-Fire Reticle Wing-
         nowMs += 100;
         scene.update(nowMs, 1);
 
-        ctx.currentTime += 1.0; // advance well past HEAT_VENT_COOLDOWN_MS (260ms)
+        ctx.currentTime += 1.0; // advance well past BOSS_HEAT_FLARE_DEFLECT_THROTTLE_MS (200ms)
         const beforePlayed = engine.getTelemetry().playedCount;
         const beforeThrottled = engine.getTelemetry().throttledCount;
         const oscBefore = ctx.oscs.length;
-        ventSpy.mockClear();
+        deflectSpy.mockClear();
         abilitySpy.mockClear();
         consumeAudioSpy.mockClear();
 
@@ -966,8 +966,8 @@ describe('Core Tactile Feel Rank #6 — Boss heat_flare Cease-Fire Reticle Wing-
         expect(s.reticleCounterplayBreakCooldownMs, `${tc.label}: refractory pinned at 340ms`).toBeCloseTo(340, 2);
 
         // ZERO double-playback & zero punitive scorch blast
-        expect(ventSpy, `${tc.label}: playHeatVent called exactly once`).toHaveBeenCalledTimes(1);
-        expect(ventSpy).toHaveBeenCalledWith(true);
+        expect(deflectSpy, `${tc.label}: playBossHeatFlareDeflect called exactly once`).toHaveBeenCalledTimes(1);
+        expect(deflectSpy).toHaveBeenCalledWith();
         expect(abilitySpy, `${tc.label}: playBossAbility NOT called`).toHaveBeenCalledTimes(0);
         const passedToConsume = consumeAudioSpy.mock.calls.flatMap((c) => c[0] ?? []);
         expect(
@@ -979,9 +979,12 @@ describe('Core Tactile Feel Rank #6 — Boss heat_flare Cease-Fire Reticle Wing-
         expect(engine.getTelemetry().playedCount - beforePlayed, `${tc.label}: exactly 1 audio voice played`).toBe(1);
         expect(engine.getTelemetry().throttledCount - beforeThrottled, `${tc.label}: 0 self-throttled voices`).toBe(0);
         const newOscs = ctx.oscs.slice(oscBefore);
-        expect(newOscs).toHaveLength(1);
-        expect(newOscs[0]!.type, `${tc.label}: bright triangle vent valve pop (not sawtooth scorch)`).toBe('triangle');
-        expect(newOscs[0]!.frequency.ops[0]?.value).toBeCloseTo(2480, 1);
+        expect(newOscs).toHaveLength(3);
+        expect(newOscs[0]!.type, `${tc.label}: bright triangle vent valve snap (not sawtooth scorch)`).toBe('triangle');
+        expect(newOscs.some((o) => o.type === 'sawtooth'), `${tc.label}: zero sawtooth scorch`).toBe(false);
+        const snapStartHz = newOscs[0]!.frequency.ops[0]?.value ?? 0;
+        expect(snapStartHz).toBeGreaterThanOrEqual(2520 * 0.94);
+        expect(snapStartHz).toBeLessThanOrEqual(2520 * 1.06);
 
         // WebGL fast path: 8 dark backing + 8 cyan fg tris, 0 strokePath / 0 fillPath / 0 arc
         s.fxGfx.clear();
@@ -1389,15 +1392,15 @@ describe('Core Tactile Feel Rank #6 — Boss heat_flare Cease-Fire Reticle Wing-
     expect(s.input.listenerCount(), '0 leaked input listeners after shutdown').toBe(0);
   });
 
-  it('6. direct soundEngine.consumeSimEvents() routes heat_flare counterplayBreak === true to playHeatVent(true) (bit-exact vent audio, batch dedup, zero-GC scratch reuse) while preserving punitive scorch & telegraph SFX', () => {
-    // 6a. Direct counterplayBreak === true across valid value = 0, -0, undefined -> playHeatVent(true), 0 playBossAbility
+  it('6. direct soundEngine.consumeSimEvents() routes heat_flare counterplayBreak === true to playBossHeatFlareDeflect() (bit-exact deflect audio, batch dedup, zero-GC scratch reuse) while preserving punitive scorch & telegraph SFX', () => {
+    // 6a. Direct counterplayBreak === true across valid value = 0, -0, undefined -> playBossHeatFlareDeflect(), 0 playBossAbility
     for (const val of [0, -0, undefined] as const) {
       const ref = createAudioHarness(0x6a0660);
       const direct = createAudioHarness(0x6a0660);
       try {
-        expect(ref.engine.playHeatVent(true)).toBe(true);
+        expect(ref.engine.playBossHeatFlareDeflect()).toBe(true);
 
-        const ventSpy = vi.spyOn(direct.engine, 'playHeatVent');
+        const deflectSpy = vi.spyOn(direct.engine, 'playBossHeatFlareDeflect');
         const bossSpy = vi.spyOn(direct.engine, 'playBossAbility');
         const ev: BossAbilityEventLike = {
           type: 'boss_ability',
@@ -1411,11 +1414,11 @@ describe('Core Tactile Feel Rank #6 — Boss heat_flare Cease-Fire Reticle Wing-
         };
         direct.engine.consumeSimEvents([ev]);
 
-        expect(ventSpy, `val=${String(val)}: calls playHeatVent(true) once`).toHaveBeenCalledTimes(1);
-        expect(ventSpy).toHaveBeenCalledWith(true);
+        expect(deflectSpy, `val=${String(val)}: calls playBossHeatFlareDeflect() once`).toHaveBeenCalledTimes(1);
+        expect(deflectSpy).toHaveBeenCalledWith();
         expect(bossSpy, `val=${String(val)}: does NOT call playBossAbility scorch blast`).toHaveBeenCalledTimes(0);
 
-        // Bit-exact synthesis match vs direct playHeatVent(true)
+        // Bit-exact synthesis match vs direct playBossHeatFlareDeflect()
         expect(direct.ctx.oscs).toHaveLength(ref.ctx.oscs.length);
         expect(direct.ctx.oscs[0]!.type).toBe('triangle');
         expect(direct.ctx.oscs[0]!.frequency.ops).toEqual(ref.ctx.oscs[0]!.frequency.ops);
@@ -1429,18 +1432,18 @@ describe('Core Tactile Feel Rank #6 — Boss heat_flare Cease-Fire Reticle Wing-
       }
     }
 
-    // 6b. Same-batch deduplication: 2 heat_flare counterplayBreak === true -> playHeatVent(true) called ONCE, 0 throttled
+    // 6b. Same-batch deduplication: 2 heat_flare counterplayBreak === true -> playBossHeatFlareDeflect() called ONCE, 0 throttled
     {
       const h = createAudioHarness(0x6a0661);
       try {
-        const ventSpy = vi.spyOn(h.engine, 'playHeatVent');
+        const deflectSpy = vi.spyOn(h.engine, 'playBossHeatFlareDeflect');
         const bossSpy = vi.spyOn(h.engine, 'playBossAbility');
         h.engine.consumeSimEvents([
           makeBossAbilityEv('heat_flare', 'trigger', { targetId: 1, value: 0, counterplayBreak: true }),
           makeBossAbilityEv('heat_flare', 'trigger', { targetId: 2, value: 0, counterplayBreak: true }),
         ]);
-        expect(ventSpy, 'batch dedup calls playHeatVent(true) once').toHaveBeenCalledTimes(1);
-        expect(ventSpy).toHaveBeenCalledWith(true);
+        expect(deflectSpy, 'batch dedup calls playBossHeatFlareDeflect() once').toHaveBeenCalledTimes(1);
+        expect(deflectSpy).toHaveBeenCalledWith();
         expect(bossSpy).toHaveBeenCalledTimes(0);
         expect(h.engine.getTelemetry().playedCount).toBe(1);
         expect(h.engine.getTelemetry().throttledCount).toBe(0);
@@ -1453,17 +1456,17 @@ describe('Core Tactile Feel Rank #6 — Boss heat_flare Cease-Fire Reticle Wing-
     {
       const h = createAudioHarness(0x6a0662);
       try {
-        const ventSpy = vi.spyOn(h.engine, 'playHeatVent');
+        const deflectSpy = vi.spyOn(h.engine, 'playBossHeatFlareDeflect');
         const bossSpy = vi.spyOn(h.engine, 'playBossAbility');
         h.engine.consumeSimEvents([
           makeBossAbilityEv('heat_flare', 'trigger', { targetId: 1, value: 0, counterplayBreak: true }),
           makeBossAbilityEv('heat_flare', 'trigger', { targetId: 2, value: 16, counterplayBreak: false }),
         ]);
-        expect(ventSpy).toHaveBeenCalledTimes(1);
-        expect(ventSpy).toHaveBeenCalledWith(true);
+        expect(deflectSpy).toHaveBeenCalledTimes(1);
+        expect(deflectSpy).toHaveBeenCalledWith();
         expect(bossSpy).toHaveBeenCalledTimes(1);
         expect(bossSpy).toHaveBeenCalledWith('heat_flare', 'trigger', 16);
-        expect(h.ctx.oscs.map((o) => o.type).sort()).toEqual(['sawtooth', 'triangle']);
+        expect(h.ctx.oscs.map((o) => o.type).sort()).toEqual(['sawtooth', 'sine', 'sine', 'triangle']);
       } finally {
         h.engine.dispose();
       }
@@ -1524,9 +1527,11 @@ describe('Core Tactile Feel Rank #6 — Boss heat_flare Cease-Fire Reticle Wing-
     for (const tc of negativeCases) {
       const h = createAudioHarness(0x6a0663);
       try {
+        const deflectSpy = vi.spyOn(h.engine, 'playBossHeatFlareDeflect');
         const ventSpy = vi.spyOn(h.engine, 'playHeatVent');
         const bossSpy = vi.spyOn(h.engine, 'playBossAbility');
         h.engine.consumeSimEvents([tc.ev]);
+        expect(deflectSpy, `${tc.label}: 0 playBossHeatFlareDeflect`).toHaveBeenCalledTimes(0);
         expect(ventSpy, `${tc.label}: 0 playHeatVent`).toHaveBeenCalledTimes(0);
         expect(bossSpy, `${tc.label}: 1 playBossAbility`).toHaveBeenCalledTimes(1);
         expect(bossSpy).toHaveBeenCalledWith('heat_flare', tc.expectedPhase, 16);
@@ -1550,13 +1555,13 @@ describe('Core Tactile Feel Rank #6 — Boss heat_flare Cease-Fire Reticle Wing-
         ];
 
         h.engine.consumeSimEvents(batch);
-        h.ctx.currentTime += HEAT_VENT_COOLDOWN_MS / 1000 + 0.05;
+        h.ctx.currentTime += BOSS_HEAT_FLARE_DEFLECT_THROTTLE_MS / 1000 + 0.05;
         h.engine.consumeSimEvents(batch);
 
         expect(renderSpy).toHaveBeenCalledTimes(2);
         const [tones1, noises1] = renderSpy.mock.calls[0]!;
         const [tones2, noises2] = renderSpy.mock.calls[1]!;
-        expect(tones1, 'reuses exact pooled tonesViews[1] reference').toBe(tones2);
+        expect(tones1, 'reuses exact pooled tonesViews[3] reference').toBe(tones2);
         expect(noises1, 'reuses exact pooled noisesViews[1] reference').toBe(noises2);
         expect(tones1[0], 'reuses exact pooled tone scratch element').toBe(tones2[0]);
         expect(noises1[0], 'reuses exact pooled noise scratch element').toBe(noises2[0]);
