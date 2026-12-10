@@ -1409,6 +1409,52 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
           expect(fileParentParsed.errors[0]).toMatch(/Invalid --out path/i);
           expect(fileParentParsed.errors[0]).toMatch(/not a directory/i);
 
+          // [Audit 7f2402d5 P1/P2/P3] Trailing "."/"..", bare/drive-relative dots, filesystem root,
+          // and parent junction traversal MUST fail fast in runBenchCli WITHOUT clobbering existing files!
+          for (const badOut of [
+            'nonexistent-dir/.',
+            'plain-file.txt/.',
+            'plain-file.txt/sub/..',
+            ...(process.platform === 'win32' ? ['Q:', 'Q:.', 'Q:..', 'C:\\'] : ['/']),
+          ]) {
+            stdoutLines.length = 0;
+            stderrLines.length = 0;
+            const badCode = await runBenchCli(
+              ['--dir=does-not-exist', '--json', `--out=${badOut}`],
+              rootDir,
+            );
+            expect(badCode).toBe(1);
+            expect(stdoutLines).toHaveLength(1);
+            expect(stderrLines).toHaveLength(0);
+            const badParsed = JSON.parse(stdoutLines[0]!) as { ok: boolean; errors: string[] };
+            expect(badParsed.ok).toBe(false);
+            expect(badParsed.errors[0]).toMatch(/Invalid --out path/i);
+          }
+          expect(existsSync(join(rootDir, 'nonexistent-dir'))).toBe(false);
+          expect(readFileSync(plainFile, 'utf8')).toBe('data');
+
+          // Parent junction traversal via runBenchCli (both nonexistent target and existing outside file)
+          const outsideBenchExisting = join(targetDir, 'existing.json');
+          writeFileSync(outsideBenchExisting, '{"keep":true}', 'utf8');
+          for (const juncOut of [
+            `${linkOutPath}/new-report.json`,
+            `${linkOutPath}/existing.json`,
+          ]) {
+            stdoutLines.length = 0;
+            stderrLines.length = 0;
+            const juncCode = await runBenchCli(
+              ['--dir=does-not-exist', '--json', `--out=${juncOut}`],
+              rootDir,
+            );
+            expect(juncCode).toBe(1);
+            expect(stdoutLines).toHaveLength(1);
+            const juncParsed = JSON.parse(stdoutLines[0]!) as { ok: boolean; errors: string[] };
+            expect(juncParsed.ok).toBe(false);
+            expect(juncParsed.errors[0]).toMatch(/Invalid --out path/i);
+          }
+          expect(existsSync(join(targetDir, 'new-report.json'))).toBe(false);
+          expect(readFileSync(outsideBenchExisting, 'utf8')).toBe('{"keep":true}');
+
           // Finding #6: relative --chrome-path must resolve against projectRoot (not process.cwd())
           const distFixture = join(rootDir, 'dist-fixture');
           mkdirSync(distFixture, { recursive: true });

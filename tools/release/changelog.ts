@@ -1,6 +1,7 @@
 /// <reference path="./node-env.d.ts" />
 import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   buildIsolatedGitEnv,
@@ -549,6 +550,133 @@ export function parseChangelogCliArgs(argv: readonly string[]): ParsedChangelogC
   };
 }
 
+function isSameOrAncestorPath(ancestor: string, target: string): boolean {
+  const norm = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const a = norm(resolve(ancestor));
+  const t = norm(resolve(target));
+  if (a === t) {
+    return true;
+  }
+  const rel = relative(a, t);
+  return (
+    rel.length > 0 &&
+    rel !== '..' &&
+    !rel.startsWith('../') &&
+    !rel.startsWith('..\\') &&
+    !isAbsolute(rel)
+  );
+}
+
+export function assertSafeChangelogWritePath(
+  rawWritePath: string,
+  ambientBaseDir?: string,
+): string {
+  const trimmed = rawWritePath.trim();
+  if (trimmed.length === 0) {
+    throw new Error('Invalid --write path: expected a non-empty file path');
+  }
+  if (
+    trimmed.endsWith('/') ||
+    trimmed.endsWith('\\') ||
+    /(?:^|[\\/])\.\.?$/.test(trimmed) ||
+    /^[A-Za-z]:(?:\.\.?)?$/.test(trimmed)
+  ) {
+    throw new Error(
+      `Invalid --write path "${rawWritePath}": path must refer to a file, not a directory`,
+    );
+  }
+
+  const resolvedBase =
+    ambientBaseDir !== undefined && ambientBaseDir.trim().length > 0
+      ? resolve(ambientBaseDir)
+      : resolve(process.cwd());
+  const normalizedOut = resolve(resolvedBase, trimmed);
+  const normKey = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
+  if (normKey(dirname(normalizedOut)) === normKey(normalizedOut)) {
+    throw new Error(
+      `Invalid --write path "${rawWritePath}": path must refer to a file, not a filesystem root`,
+    );
+  }
+
+  try {
+    const st = lstatSync(normalizedOut);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      const kind = st.isSymbolicLink()
+        ? 'symbolic link'
+        : st.isDirectory()
+          ? 'directory'
+          : 'non-regular file';
+      throw new Error(
+        `Invalid --write path "${rawWritePath}": target is an existing ${kind}, expected a regular file path`,
+      );
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Invalid --write path')) {
+      throw err;
+    }
+    const code = (err as { readonly code?: unknown } | null)?.code;
+    if (code !== 'ENOENT') {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Invalid --write path "${rawWritePath}": ${msg}`);
+    }
+  }
+
+  // Walk upward through existing ancestors to block symlink/junction traversal and file-as-parent on Windows & POSIX
+  const sysTmp = resolve(tmpdir());
+  const cwdPath = resolve(process.cwd());
+  const darwinSystemLinks =
+    process.platform === 'darwin' ? new Set(['/tmp', '/var', '/etc']) : null;
+  const isAmbientSystemPrefix = (p: string): boolean => {
+    if (darwinSystemLinks !== null && darwinSystemLinks.has(p)) {
+      return true;
+    }
+    return (
+      isSameOrAncestorPath(p, sysTmp) ||
+      isSameOrAncestorPath(p, cwdPath) ||
+      isSameOrAncestorPath(p, resolvedBase)
+    );
+  };
+
+  let probe = dirname(normalizedOut);
+  while (true) {
+    let st: ReturnType<typeof lstatSync> | null = null;
+    try {
+      st = lstatSync(probe);
+    } catch (err) {
+      const code = (err as { readonly code?: unknown } | null)?.code;
+      if (code !== 'ENOENT') {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`Invalid --write path "${rawWritePath}": ${msg}`);
+      }
+    }
+
+    if (st !== null) {
+      if (st.isSymbolicLink()) {
+        if (!isAmbientSystemPrefix(probe)) {
+          throw new Error(
+            `Invalid --write path "${rawWritePath}": parent traverses symbolic link "${probe}"`,
+          );
+        }
+      } else if (!st.isDirectory()) {
+        throw new Error(
+          `Invalid --write path "${rawWritePath}": parent path "${probe}" is not a directory`,
+        );
+      }
+      if (isAmbientSystemPrefix(probe)) {
+        break;
+      }
+    }
+
+    const parent = dirname(probe);
+    if (normKey(parent) === normKey(probe)) {
+      break;
+    }
+    probe = parent;
+  }
+
+  return normalizedOut;
+}
+
 export function runChangelogCli(argv: readonly string[], projectRoot = process.cwd()): number {
   const args = parseChangelogCliArgs(argv);
   if (args.help) {
@@ -557,6 +685,11 @@ export function runChangelogCli(argv: readonly string[], projectRoot = process.c
   }
 
   const resolvedRoot = resolve(projectRoot);
+  const validatedOutPath =
+    args.writePath !== undefined
+      ? assertSafeChangelogWritePath(args.writePath, resolvedRoot)
+      : undefined;
+
   const identity = resolveBuildIdentity(resolvedRoot);
   const commitRange = readGitCommits(resolvedRoot, {
     ...(args.fromRef !== undefined ? { fromRef: args.fromRef } : {}),
@@ -570,25 +703,13 @@ export function runChangelogCli(argv: readonly string[], projectRoot = process.c
       ? renderChangelogMarkdown({ identity, commitRange })
       : renderReleaseNotesMarkdown({ identity, commitRange });
 
-  if (args.writePath !== undefined) {
-    const outPath = resolve(resolvedRoot, args.writePath);
-    try {
-      const st = lstatSync(outPath);
-      if (st.isSymbolicLink() || !st.isFile()) {
-        throw new Error(`Refusing to overwrite symlink or non-regular file: ${outPath}`);
-      }
-    } catch (err) {
-      const code =
-        err !== null && typeof err === 'object' && 'code' in err
-          ? (err as { readonly code?: unknown }).code
-          : undefined;
-      if (code !== 'ENOENT') {
-        throw err;
-      }
-    }
-    mkdirSync(dirname(outPath), { recursive: true });
-    writeFileSync(outPath, markdown, 'utf8');
-    console.log(`[Ashtide Changelog] Wrote ${outPath} (${commitRange.commits.length} commits)`);
+  if (validatedOutPath !== undefined) {
+    mkdirSync(dirname(validatedOutPath), { recursive: true });
+    assertSafeChangelogWritePath(validatedOutPath, resolvedRoot);
+    writeFileSync(validatedOutPath, markdown, 'utf8');
+    console.log(
+      `[Ashtide Changelog] Wrote ${validatedOutPath} (${commitRange.commits.length} commits)`,
+    );
   } else {
     console.log(markdown);
   }

@@ -2195,18 +2195,33 @@ function isSameOrAncestorPath(candidate: string, target: string): boolean {
 }
 
 export function assertSafeOutputFilePath(
-  resolvedOut: string,
+  rawOutPath: string,
   ambientBaseDir?: string,
-): void {
-  const trimmed = resolvedOut.trim();
+): string {
+  const trimmed = rawOutPath.trim();
   if (trimmed.length === 0) {
     throw new Error('Invalid --out path: expected a non-empty file path');
   }
-  if (trimmed.endsWith('/') || trimmed.endsWith('\\')) {
-    throw new Error(`Invalid --out path "${resolvedOut}": path must refer to a file, not a directory`);
+  if (
+    trimmed.endsWith('/') ||
+    trimmed.endsWith('\\') ||
+    /(?:^|[\\/])\.\.?$/.test(trimmed) ||
+    /^[A-Za-z]:(?:\.\.?)?$/.test(trimmed)
+  ) {
+    throw new Error(`Invalid --out path "${rawOutPath}": path must refer to a file, not a directory`);
   }
 
-  const normalizedOut = resolve(trimmed);
+  const resolvedBase =
+    ambientBaseDir !== undefined && ambientBaseDir.trim().length > 0
+      ? resolve(ambientBaseDir)
+      : resolve(process.cwd());
+  const normalizedOut = resolve(resolvedBase, trimmed);
+  const normKey = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
+  if (normKey(dirname(normalizedOut)) === normKey(normalizedOut)) {
+    throw new Error(
+      `Invalid --out path "${rawOutPath}": path must refer to a file, not a filesystem root`,
+    );
+  }
   try {
     const st = lstatSync(normalizedOut);
     if (st.isSymbolicLink() || !st.isFile()) {
@@ -2216,7 +2231,7 @@ export function assertSafeOutputFilePath(
           ? 'directory'
           : 'non-regular file';
       throw new Error(
-        `Invalid --out path "${resolvedOut}": target is an existing ${kind}, expected a regular file path`,
+        `Invalid --out path "${rawOutPath}": target is an existing ${kind}, expected a regular file path`,
       );
     }
   } catch (err) {
@@ -2226,17 +2241,13 @@ export function assertSafeOutputFilePath(
     const code = (err as { readonly code?: unknown } | null)?.code;
     if (code !== 'ENOENT') {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(`Invalid --out path "${resolvedOut}": ${msg}`);
+      throw new Error(`Invalid --out path "${rawOutPath}": ${msg}`);
     }
   }
 
   // Walk upward through existing ancestors to block symlink/junction traversal and file-as-parent on Windows & POSIX
   const sysTmp = resolve(tmpdir());
   const cwdPath = resolve(process.cwd());
-  const resolvedAmbientBase =
-    ambientBaseDir !== undefined && ambientBaseDir.trim().length > 0
-      ? resolve(ambientBaseDir)
-      : undefined;
   const darwinSystemLinks =
     process.platform === 'darwin' ? new Set(['/tmp', '/var', '/etc']) : null;
   const isAmbientSystemPrefix = (p: string): boolean => {
@@ -2246,12 +2257,11 @@ export function assertSafeOutputFilePath(
     return (
       isSameOrAncestorPath(p, sysTmp) ||
       isSameOrAncestorPath(p, cwdPath) ||
-      (resolvedAmbientBase !== undefined && isSameOrAncestorPath(p, resolvedAmbientBase))
+      isSameOrAncestorPath(p, resolvedBase)
     );
   };
 
   let probe = dirname(normalizedOut);
-  const normKey = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
   while (true) {
     let st: ReturnType<typeof lstatSync> | null = null;
     try {
@@ -2260,7 +2270,7 @@ export function assertSafeOutputFilePath(
       const code = (err as { readonly code?: unknown } | null)?.code;
       if (code !== 'ENOENT') {
         const msg = err instanceof Error ? err.message : String(err);
-        throw new Error(`Invalid --out path "${resolvedOut}": ${msg}`);
+        throw new Error(`Invalid --out path "${rawOutPath}": ${msg}`);
       }
     }
 
@@ -2268,12 +2278,12 @@ export function assertSafeOutputFilePath(
       if (st.isSymbolicLink()) {
         if (!isAmbientSystemPrefix(probe)) {
           throw new Error(
-            `Invalid --out path "${resolvedOut}": parent traverses symbolic link "${probe}"`,
+            `Invalid --out path "${rawOutPath}": parent traverses symbolic link "${probe}"`,
           );
         }
       } else if (!st.isDirectory()) {
         throw new Error(
-          `Invalid --out path "${resolvedOut}": parent path "${probe}" is not a directory`,
+          `Invalid --out path "${rawOutPath}": parent path "${probe}" is not a directory`,
         );
       }
       if (isAmbientSystemPrefix(probe)) {
@@ -2287,15 +2297,16 @@ export function assertSafeOutputFilePath(
     }
     probe = parent;
   }
+
+  return normalizedOut;
 }
 
 export function writeBenchJsonFileSafe(
-  resolvedOut: string,
+  rawOutPath: string,
   payload: unknown,
   ambientBaseDir?: string,
 ): void {
-  assertSafeOutputFilePath(resolvedOut, ambientBaseDir);
-  const targetPath = resolve(resolvedOut.trim());
+  const targetPath = assertSafeOutputFilePath(rawOutPath, ambientBaseDir);
   mkdirSync(dirname(targetPath), { recursive: true });
   assertSafeOutputFilePath(targetPath, ambientBaseDir);
   writeFileSync(targetPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
@@ -2326,15 +2337,8 @@ export async function runBenchCli(
 
   try {
     if (args.outPath !== undefined) {
-      if (args.outPath.endsWith('/') || args.outPath.endsWith('\\')) {
-        skipFailureOutWrite = true;
-        throw new Error(
-          `Invalid --out path "${args.outPath}": path must refer to a file, not a directory`,
-        );
-      }
-      resolvedOutPath = resolve(resolvedProjectRoot, args.outPath);
       try {
-        assertSafeOutputFilePath(resolvedOutPath, resolvedProjectRoot);
+        resolvedOutPath = assertSafeOutputFilePath(args.outPath, resolvedProjectRoot);
       } catch (outErr) {
         skipFailureOutWrite = true;
         throw outErr;

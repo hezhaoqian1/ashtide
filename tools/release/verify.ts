@@ -503,16 +503,33 @@ export async function startStaticReleaseServer(
     string,
     { readonly raw: Uint8Array; gzip?: Uint8Array; br?: Uint8Array }
   >();
+  const gzipMagicCache = new Map<string, boolean>();
 
-  const hasValidGzipMagic = (filePath: string): boolean => {
+  const hasValidGzipMagic = (filePath: string, size: number, mtimeMs: number): boolean => {
+    const cacheKey = `${filePath}:${size}:${mtimeMs}`;
+    const cachedAsset = assetCache.get(cacheKey);
+    if (cachedAsset !== undefined) {
+      return (
+        cachedAsset.raw.byteLength >= 2 &&
+        cachedAsset.raw[0] === 0x1f &&
+        cachedAsset.raw[1] === 0x8b
+      );
+    }
+    const cachedMagic = gzipMagicCache.get(cacheKey);
+    if (cachedMagic !== undefined) {
+      return cachedMagic;
+    }
     let fd: number | null = null;
+    let valid = false;
+    let readOk = false;
     try {
       fd = openSync(filePath, 'r');
       const header = new Uint8Array(2);
       const bytesRead = readSync(fd, header, 0, 2, 0);
-      return bytesRead === 2 && header[0] === 0x1f && header[1] === 0x8b;
+      readOk = true;
+      valid = bytesRead === 2 && header[0] === 0x1f && header[1] === 0x8b;
     } catch {
-      return false;
+      valid = false;
     } finally {
       if (fd !== null) {
         try {
@@ -522,6 +539,13 @@ export async function startStaticReleaseServer(
         }
       }
     }
+    if (readOk) {
+      if (gzipMagicCache.size >= MAX_STATIC_CACHE_ENTRIES) {
+        gzipMagicCache.clear();
+      }
+      gzipMagicCache.set(cacheKey, valid);
+    }
+    return valid;
   };
 
   const tryResolveSafeSidecar = (
@@ -562,7 +586,7 @@ export async function startStaticReleaseServer(
     if (!isInsideStrict(realRoot, realSidecar)) {
       return null;
     }
-    if (encoding === 'gzip' && !hasValidGzipMagic(realSidecar)) {
+    if (encoding === 'gzip' && !hasValidGzipMagic(realSidecar, lstat.size, lstat.mtimeMs)) {
       return null;
     }
     return { filePath: realSidecar, size: lstat.size, mtimeMs: lstat.mtimeMs };

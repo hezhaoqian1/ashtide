@@ -424,6 +424,15 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-25.6, 1);
       expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-24.4, 1);
 
+      // [Audit e576ecf1 P3-1] Unconditional Windows junction / dir symlink check on baselinePath
+      expect(() =>
+        evaluateBundleBudget({
+          distDir: realDist,
+          inventory: makeHealthyInventory(),
+          baselinePath: linkedDist,
+        }),
+      ).toThrow(/must be a regular file/);
+
       const fileLinkBase = join(rootDir, 'base-file-link.json');
       let fileSymlinkCreated = false;
       try {

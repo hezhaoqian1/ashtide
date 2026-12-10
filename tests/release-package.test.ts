@@ -1027,6 +1027,68 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       const notesOut = join(repoDir, 'out', 'NOTES.md');
       expect(runChangelogCli(['--mode=release-notes', `--write=${notesOut}`], repoDir)).toBe(0);
       expect(readFileSync(notesOut, 'utf8')).toContain('feat(release): second commit');
+
+      // [Audit e576ecf1 P2-1] runChangelogCli --write MUST reject directories, trailing slashes,
+      // file-as-parent, leaf symlinks/junctions, and parent symlink/junction traversal (both new & existing target)!
+      const existingDir = join(repoDir, 'existing-dir');
+      mkdirSync(existingDir, { recursive: true });
+      expect(() =>
+        runChangelogCli(['--mode=release-notes', `--write=${existingDir}`], repoDir),
+      ).toThrow(/Invalid --write path/i);
+
+      expect(() =>
+        runChangelogCli(['--mode=release-notes', '--write=notes-dir/'], repoDir),
+      ).toThrow(/Invalid --write path/i);
+      expect(existsSync(join(repoDir, 'notes-dir'))).toBe(false);
+
+      // [Audit 91f022d9 P2] Trailing "." / ".." segments and bare Windows drive specs MUST be rejected before resolve()
+      expect(() =>
+        runChangelogCli(['--mode=release-notes', '--write=notes-dir/.'], repoDir),
+      ).toThrow(/Invalid --write path/i);
+      expect(existsSync(join(repoDir, 'notes-dir'))).toBe(false);
+
+      const plainFile = join(repoDir, 'plain.txt');
+      writeFileSync(plainFile, 'not a dir', 'utf8');
+      expect(() =>
+        runChangelogCli(['--mode=release-notes', '--write=plain.txt/NOTES.md'], repoDir),
+      ).toThrow(/Invalid --write path/i);
+      expect(() =>
+        runChangelogCli(['--mode=release-notes', '--write=plain.txt/.'], repoDir),
+      ).toThrow(/Invalid --write path/i);
+      expect(() =>
+        runChangelogCli(['--mode=release-notes', '--write=plain.txt/sub/..'], repoDir),
+      ).toThrow(/Invalid --write path/i);
+      expect(readFileSync(plainFile, 'utf8')).toBe('not a dir');
+      if (process.platform === 'win32') {
+        expect(() =>
+          runChangelogCli(['--mode=release-notes', '--write=Q:'], repoDir),
+        ).toThrow(/Invalid --write path/i);
+      }
+
+      // Unprivileged Windows junction / POSIX dir-symlink parent & leaf tests
+      withTempDir('ashtide-rel-chg-outside-', (outsideDir) => {
+        const outsideExisting = join(outsideDir, 'EXISTING.md');
+        writeFileSync(outsideExisting, 'ORIGINAL_SECRET', 'utf8');
+        const linkPath = join(repoDir, 'out-link');
+        symlinkSync(outsideDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+
+        // Leaf junction
+        expect(() =>
+          runChangelogCli(['--mode=release-notes', '--write=out-link'], repoDir),
+        ).toThrow(/Invalid --write path/i);
+
+        // Parent junction with nonexistent target leaf
+        expect(() =>
+          runChangelogCli(['--mode=release-notes', '--write=out-link/NEW_NOTES.md'], repoDir),
+        ).toThrow(/Invalid --write path/i);
+        expect(existsSync(join(outsideDir, 'NEW_NOTES.md'))).toBe(false);
+
+        // Parent junction with existing target regular file
+        expect(() =>
+          runChangelogCli(['--mode=release-notes', '--write=out-link/EXISTING.md'], repoDir),
+        ).toThrow(/Invalid --write path/i);
+        expect(readFileSync(outsideExisting, 'utf8')).toBe('ORIGINAL_SECRET');
+      });
     });
   });
 
@@ -2078,6 +2140,22 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         skipBrowser: true,
       });
       expect(precompVerify.ok).toBe(true);
+
+      // 8) [Audit e576ecf1 P3-2] assertWritableRegularFilePath rejects directory/junction at zipPath BEFORE wiping existing stageDir
+      const guardRelDir = join(fixtureRoot, 'rel-zip-guard');
+      const guardStageDir = join(guardRelDir, identity.artifactSlug);
+      const guardSentinel = join(guardStageDir, 'keep-me.txt');
+      mkdirSync(guardStageDir, { recursive: true });
+      writeFileSync(guardSentinel, 'preserve', 'utf8');
+      mkdirSync(join(guardRelDir, `${identity.artifactSlug}-playable.zip`), { recursive: true });
+      expect(() =>
+        assembleReleasePackage(fixtureRoot, {
+          distDir: join(fixtureRoot, 'dist'),
+          releaseDir: guardRelDir,
+          identity,
+        }),
+      ).toThrow(/Refusing to overwrite symlink or non-regular file/);
+      expect(existsSync(guardSentinel)).toBe(true);
     });
   }, 30_000);
 });

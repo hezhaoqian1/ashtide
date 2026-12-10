@@ -37,6 +37,7 @@ import {
   startStaticReleaseServer,
   verifyReleaseArtifact,
 } from '../tools/release/verify.ts';
+import { createDeterministicZip, readZipEntries } from '../tools/release/zip.ts';
 
 const TEXT_ENCODER = new TextEncoder();
 
@@ -318,6 +319,12 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
       ].join('');
       writeFileSync(join(distDir, 'index.html'), htmlBody, 'utf8');
       writeFileSync(join(distDir, 'assets', 'index-Ab12Cd34.js'), jsBody, 'utf8');
+      // [01fc7cf7 P3 #2] Include non-precompressible .png and 0-byte .js to exercise deferGzipToPrecompress fallback parity
+      writeFileSync(
+        join(distDir, 'assets', 'icon.png'),
+        new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01, 0x02, 0x03]),
+      );
+      writeFileSync(join(distDir, 'assets', 'empty-Ab12Cd34.js'), new Uint8Array(0));
 
       // 1) Default (precompress omitted) omits buildInfo.precompressed and produces zero sidecars
       const defaultPkg = assembleReleasePackage(repoDir, {
@@ -352,7 +359,33 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
       expect(pkgA.zipSha256).toBe(pkgB.zipSha256);
       expect(pkgA.buildInfo.files).toEqual(defaultPkg.buildInfo.files);
       expect(pkgA.buildInfo.distTotalBytes).toBe(defaultPkg.buildInfo.distTotalBytes);
+      expect(pkgA.buildInfo.distTotalGzipBytes).toBe(defaultPkg.buildInfo.distTotalGzipBytes);
       expect(pkgA.buildInfo.precompressed).toHaveLength(4);
+
+      // [Audit e576ecf1 P3-2] Verify zip.ts ALREADY_COMPRESSED_EXTENSIONS STORE fast-path:
+      // .br/.gz/.png use STORE (0) while .js/.html and files inside a .gz-named dir use DEFLATE (8)
+      const parsedPkgZip = readZipEntries(readFileSync(pkgA.zipPath));
+      const methodByPath = new Map(parsedPkgZip.map((e) => [e.path, e.compressionMethod]));
+      expect(methodByPath.get('assets/index-Ab12Cd34.js.br')).toBe(0);
+      expect(methodByPath.get('assets/index-Ab12Cd34.js.gz')).toBe(0);
+      expect(methodByPath.get('assets/icon.png')).toBe(0);
+      expect(methodByPath.get('assets/index-Ab12Cd34.js')).toBe(8);
+      expect(methodByPath.get('index.html')).toBe(8);
+
+      // Non-vacuous check: identical highly-compressible payload MUST use STORE (0) under .png/.br
+      // (proving ALREADY_COMPRESSED_EXTENSIONS skips deflate) and DEFLATE (8) under assets.gz/readme
+      const repeatable = TEXT_ENCODER.encode('Repeatable text inside a .gz-named folder '.repeat(25));
+      const dirDotGzZip = createDeterministicZip([
+        { path: 'assets.gz/readme', data: repeatable },
+        { path: 'assets/compressible-fake.png', data: repeatable },
+        { path: 'assets/compressible-fake.br', data: repeatable },
+      ]);
+      const dirDotGzMethods = new Map(
+        readZipEntries(dirDotGzZip).map((e) => [e.path, e.compressionMethod]),
+      );
+      expect(dirDotGzMethods.get('assets.gz/readme')).toBe(8);
+      expect(dirDotGzMethods.get('assets/compressible-fake.png')).toBe(0);
+      expect(dirDotGzMethods.get('assets/compressible-fake.br')).toBe(0);
 
       // 3) verifyReleaseArtifact passes cleanly on the precompressed ZIP
       const okReport = await verifyReleaseArtifact({
