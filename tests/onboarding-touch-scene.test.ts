@@ -653,6 +653,7 @@ interface SceneTestAccess {
     isTouchPointerTracked(id: number): boolean;
     beginModalSession(nowMs?: number): void;
     getAimPointerId(): number | null;
+    getActiveAimFinger(): unknown;
   };
   onboardingFlow: {
     getStep(): string;
@@ -736,6 +737,8 @@ interface SceneTestAccess {
   openTurretShowcase(turretId: string, mode: 'unlock' | 'preview'): void;
   toggleArmory(): void;
   isArmoryPillVisible(): boolean;
+  isReducedMotionActive(): boolean;
+  getEffectiveUiFlashIntensity(): number;
   getArmoryTurretSlotRect(index: number): { x: number; y: number; w: number; h: number };
   getArmoryCardSlotRect(index: number): { x: number; y: number; w: number; h: number };
   getArmoryBonusSlotRect(index: number): { x: number; y: number; w: number; h: number };
@@ -12316,6 +12319,154 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
         assertA11yPillIcons(sd.a11yPillsGfx, 'desktop', false);
       } finally {
         sd.events.emit('shutdown');
+      }
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('69. [Wave-31G] Enforces prefers-reduced-motion via getEffectiveUiFlashIntensity() on Touch Cool Pad & Touch Aim Tether (steady low-stimulus colors under reduce, full peak flash when normal)', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    let reducedMotionMatches = true;
+    const mqlListeners = new Set<(ev: { matches: boolean }) => void>();
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => {
+        if (query === '(pointer: coarse)') {
+          return { matches: true };
+        }
+        if (query === '(prefers-reduced-motion: reduce)') {
+          return {
+            get matches() {
+              return reducedMotionMatches;
+            },
+            addEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.add(fn);
+            },
+            removeEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.delete(fn);
+            },
+          };
+        }
+        return { matches: false };
+      };
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      try {
+        expect(s.touchTracker.isTouchModeActive()).toBe(true);
+        expect(s.accessibility.flashEnabled).toBe(true);
+        expect(s.accessibility.flashIntensity).toBe(1);
+        expect(s.isReducedMotionActive()).toBe(true);
+        expect(s.getEffectiveUiFlashIntensity()).toBe(0);
+
+        // Engage touch aim finger on road + hold-to-cool pad simultaneously (multi-touch)
+        const coolCx = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+        const coolCy = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+        nowClockMs += 40;
+        s.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+        s.input.emit('pointerdown', makePointer(2, coolCx, coolCy, true, true));
+        expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+        expect(s.touchTracker.getActiveAimFinger()).not.toBeNull();
+
+        // 1. Under prefers-reduced-motion: reduce -> cool pad active border uses steady 0x7dd3fc (NOT peak 0xbae6fd)
+        //    and touch aim tether diamond uses steady 0x7cc7e8 (NOT peak 0xbae6fd)
+        s.renderHud();
+        const reducedActiveBorders = s.hudGfx.fillRects.filter(
+          (r) =>
+            r.x === TOUCH_COOL_PAD_RECT.x &&
+            r.y === TOUCH_COOL_PAD_RECT.y &&
+            r.w === TOUCH_COOL_PAD_RECT.w &&
+            r.h === 2,
+        );
+        expect(reducedActiveBorders.length).toBeGreaterThanOrEqual(1);
+        expect(reducedActiveBorders[0]!.color).toBe(0x7dd3fc);
+        expect(reducedActiveBorders[0]!.alpha).toBeCloseTo(0.9, 5);
+
+        const reducedTetherTris = s.hudGfx.fillTriangles.filter(
+          (t) => t.color === 0x7cc7e8 || t.color === 0xbae6fd,
+        );
+        expect(reducedTetherTris.length).toBeGreaterThanOrEqual(2);
+        expect(reducedTetherTris.every((t) => t.color === 0x7cc7e8)).toBe(true);
+        expect(reducedTetherTris.every((t) => Math.abs(t.alpha - 0.68) < 1e-4)).toBe(true);
+
+        // 2. Overheated (cool pad released) under reducedMotion -> steady 0xfca5a5 border (NOT peak 0xfee2e2)
+        s.input.emit('pointerup', makePointer(2, coolCx, coolCy, true, false));
+        expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+        s.sim.turret.overheated = true;
+        s.renderHud();
+        const reducedOverheatBorders = s.hudGfx.fillRects.filter(
+          (r) =>
+            r.x === TOUCH_COOL_PAD_RECT.x &&
+            r.y === TOUCH_COOL_PAD_RECT.y &&
+            r.w === TOUCH_COOL_PAD_RECT.w &&
+            r.h === 2,
+        );
+        expect(reducedOverheatBorders.length).toBeGreaterThanOrEqual(1);
+        expect(reducedOverheatBorders[0]!.color).toBe(0xfca5a5);
+        expect(reducedOverheatBorders[0]!.alpha).toBeCloseTo(0.88, 5);
+
+        // 3. Live toggle prefers-reduced-motion -> false: restores full peak flash colors (0xbae6fd / 0xfee2e2)
+        reducedMotionMatches = false;
+        for (const fn of mqlListeners) {
+          fn({ matches: false });
+        }
+        expect(s.isReducedMotionActive()).toBe(false);
+        expect(s.getEffectiveUiFlashIntensity()).toBe(1);
+
+        s.renderHud();
+        const normalOverheatBorders = s.hudGfx.fillRects.filter(
+          (r) =>
+            r.x === TOUCH_COOL_PAD_RECT.x &&
+            r.y === TOUCH_COOL_PAD_RECT.y &&
+            r.w === TOUCH_COOL_PAD_RECT.w &&
+            r.h === 2,
+        );
+        expect(normalOverheatBorders.length).toBeGreaterThanOrEqual(1);
+        expect(normalOverheatBorders[0]!.color).toBe(0xfee2e2);
+        expect(normalOverheatBorders[0]!.alpha).toBeCloseTo(1, 5);
+
+        s.sim.turret.overheated = false;
+        s.input.emit('pointerdown', makePointer(3, coolCx, coolCy, true, true));
+        expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+        s.renderHud();
+        const normalActiveBorders = s.hudGfx.fillRects.filter(
+          (r) =>
+            r.x === TOUCH_COOL_PAD_RECT.x &&
+            r.y === TOUCH_COOL_PAD_RECT.y &&
+            r.w === TOUCH_COOL_PAD_RECT.w &&
+            r.h === 2,
+        );
+        expect(normalActiveBorders.length).toBeGreaterThanOrEqual(1);
+        expect(normalActiveBorders[0]!.color).toBe(0xbae6fd);
+        expect(normalActiveBorders[0]!.alpha).toBeCloseTo(1, 5);
+
+        const normalTetherTris = s.hudGfx.fillTriangles.filter(
+          (t) => t.color === 0x7cc7e8 || t.color === 0xbae6fd,
+        );
+        expect(normalTetherTris.length).toBeGreaterThanOrEqual(2);
+        expect(normalTetherTris.every((t) => t.color === 0xbae6fd)).toBe(true);
+        expect(normalTetherTris.every((t) => Math.abs(t.alpha - 0.92) < 1e-4)).toBe(true);
+      } finally {
+        s.events.emit('shutdown');
       }
     } finally {
       win.matchMedia = prevMatchMedia;
