@@ -623,7 +623,15 @@ describe('Commit #86A — Boss Readability, Multi-Boss Isolation & 200-Entity Pe
     ]);
     expect(bannerSpy, 'Secondary Boss phase change must NOT overwrite primary top HUD banner').not.toHaveBeenCalled();
     expect(presSpy, 'Secondary Boss still forwards onPhaseChange to bossPresentation').toHaveBeenCalledWith(
-      1, 2, s.accessibility, boss2.kind, boss2.id,
+      1,
+      2,
+      {
+        flashEnabled: s.accessibility.flashEnabled,
+        flashIntensity: s.accessibility.flashIntensity,
+        reducedMotion: false,
+      },
+      boss2.kind,
+      boss2.id,
     );
     expect(shakeSpy, 'Secondary Boss phase change still triggers shake').toHaveBeenCalledWith(
       'boss_phase_change', Math.PI / 2,
