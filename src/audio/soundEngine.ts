@@ -33,6 +33,7 @@ import type {
   DynamicsCompressorNodeLike,
   GainNodeLike,
   HitImpactTier,
+  MixPreviewCueKind,
   MortarDetonateEventLike,
   OscillatorNodeLike,
   PlayCardDealOptions,
@@ -336,6 +337,8 @@ export const CARD_DEAL_THROTTLE_MS = 120;
 export const CARD_HOVER_THROTTLE_MS = 45;
 export const ARMORY_ACTION_THROTTLE_MS = 55;
 export const RUN_END_THROTTLE_MS = 220;
+export const MIX_PREVIEW_THROTTLE_MS = 80;
+const MIX_PREVIEW_SPATIAL_PAN = 0.55;
 const THROTTLE_TIER_PITCH_HZ: readonly [number, number, number, number] = [380, 510, 660, 840];
 
 interface AudioContextConstructorLike {
@@ -4785,6 +4788,58 @@ export class ProceduralSoundEngine {
       0.02,
     );
     return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
+  }
+
+  playMixPreviewCue(kind: MixPreviewCueKind, level?: number): boolean {
+    this.nextVoicePan = 0;
+    if (
+      kind !== 'master' &&
+      kind !== 'music' &&
+      kind !== 'spatial_left' &&
+      kind !== 'spatial_right'
+    ) {
+      return false;
+    }
+
+    const resolvedLevel = level === undefined ? (kind === 'music' ? this.musicVolume : 1) : level;
+    if (
+      typeof resolvedLevel !== 'number' ||
+      !Number.isFinite(resolvedLevel) ||
+      resolvedLevel <= 0
+    ) {
+      return false;
+    }
+
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    if (kind === 'spatial_left') {
+      this.setNextVoicePan(-MIX_PREVIEW_SPATIAL_PAN);
+    } else if (kind === 'spatial_right') {
+      this.setNextVoicePan(MIX_PREVIEW_SPATIAL_PAN);
+    }
+
+    const slot = this.prepareVoiceSlot('ui:mix_preview', MIX_PREVIEW_THROTTLE_MS, 2, true);
+    if (!slot) {
+      return false;
+    }
+
+    const clampedLevel = clamp01(resolvedLevel);
+    const gainScale = 0.25 + 0.75 * clampedLevel;
+
+    if (kind === 'master') {
+      this.setScratchTone(0, 'triangle', 440, undefined, 0.085, 0.003, 0.068 * gainScale, 0);
+      this.setScratchTone(1, 'sine', 659.25, undefined, 0.08, 0.003, 0.048 * gainScale, 0.008);
+    } else if (kind === 'music') {
+      this.setScratchTone(0, 'sine', 587.33, undefined, 0.135, 0.004, 0.076 * gainScale, 0);
+      this.setScratchTone(1, 'sine', 880, undefined, 0.125, 0.004, 0.052 * gainScale, 0.012);
+    } else {
+      this.setScratchTone(0, 'sine', 739.99, undefined, 0.115, 0.003, 0.072 * gainScale, 0);
+      this.setScratchTone(1, 'triangle', 880, undefined, 0.105, 0.003, 0.048 * gainScale, 0.01);
+    }
+
+    return this.renderVoice(this.tonesViews[2], this.noisesViews[0], slot);
   }
 
   playThrottleChange(tier: number, prevTier?: number): boolean {

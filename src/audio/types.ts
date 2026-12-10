@@ -181,6 +181,8 @@ export type ArmoryAudioAction =
 
 export type RunEndAudioOutcome = 'victory' | 'defeat';
 
+export type MixPreviewCueKind = 'master' | 'music' | 'spatial_left' | 'spatial_right';
+
 export interface BossWarningEventLike {
   readonly type: 'boss_warning';
   readonly tick?: number | undefined;
