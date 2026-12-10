@@ -138,6 +138,20 @@ const SPECIES_INTERIOR_BROOD = '#1B1222';
 const SPECIES_INTERIOR_FURNACE = '#181312';
 const SPECIES_BACKING_ALPHA = 0.88;
 const ASH_WARDER_AURA_MAX_FILL_ALPHA = 0.14;
+const WARDER_AURA_DISC_FLASH_MACRO_STEPS = 4;
+
+function quantizeWarderAuraDiscFlash(flashIntensity: number): number {
+  if (flashIntensity <= 0) {
+    return 0;
+  }
+  if (flashIntensity >= 1) {
+    return 1;
+  }
+  return (
+    Math.round(flashIntensity * WARDER_AURA_DISC_FLASH_MACRO_STEPS) /
+    WARDER_AURA_DISC_FLASH_MACRO_STEPS
+  );
+}
 
 const WARDER_AURA_HEX_UNIT = new Float32Array(12);
 for (let i = 0; i < 6; i += 1) {
@@ -364,7 +378,13 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.aegisCyan = lerpHexRgb(94, 163, 204, 103, 232, 249, flashIntensity);
     FLASH_PALETTE_CACHE.amberAccent = lerpHexRgb(217, 146, 38, 251, 168, 60, flashIntensity);
     FLASH_PALETTE_CACHE.amberCore = lerpHexRgb(234, 179, 76, 254, 240, 138, flashIntensity);
-    FLASH_PALETTE_CACHE.warderAuraDisc = lerpHexRgb(45, 168, 154, 45, 212, 191, flashIntensity);
+    const qDiscFlash = quantizeWarderAuraDiscFlash(flashIntensity);
+    FLASH_PALETTE_CACHE.warderAuraDisc =
+      qDiscFlash <= 0
+        ? MUTED_WARDER_DISC
+        : qDiscFlash >= 1
+          ? BRIGHT_WARDER_DISC
+          : lerpHexRgb(45, 168, 154, 45, 212, 191, qDiscFlash);
     FLASH_PALETTE_CACHE.warderTeal = lerpHexRgb(45, 168, 157, 45, 212, 191, flashIntensity);
     FLASH_PALETTE_CACHE.warderCrest = lerpHexRgb(116, 207, 196, 204, 251, 241, flashIntensity);
     FLASH_PALETTE_CACHE.broodViolet = lerpHexRgb(212, 130, 236, 245, 194, 255, flashIntensity);
@@ -1063,8 +1083,9 @@ function drawEnemyGroundAuras(
   }
 
   const safeFlash = clamp01(flashIntensity);
+  const qDiscFlash = quantizeWarderAuraDiscFlash(safeFlash);
   const colors = syncFlashPaletteCache(safeFlash);
-  const discAlpha = clamp(0.06 + 0.08 * safeFlash, 0, ASH_WARDER_AURA_MAX_FILL_ALPHA);
+  const discAlpha = clamp(0.06 + 0.08 * qDiscFlash, 0, ASH_WARDER_AURA_MAX_FILL_ALPHA);
   const ringAlpha = clamp(0.94 + 0.06 * safeFlash, 0, 1);
   const hexAlpha = clamp(0.95 + 0.05 * safeFlash, 0, 1);
   const crestAlpha = clamp(0.88 + 0.12 * safeFlash, 0, 1);

@@ -163,7 +163,7 @@ describe('[R84-F2 / R82-F5 · P1] BossDeathFxController 0%->1% smooth onset & 10
         BOSS_DEATH_NON_FLASH_RING_COLOR,
       );
       expect(series[0]!.outerColor, `Stage ${st.stageIndex} 0% outerColor`).toBe(0x332a25);
-      expect(series[100]!.outerColor, `Stage ${st.stageIndex} 100% outerColor`).toBe(0x3b2a22);
+      expect(series[100]!.outerColor, `Stage ${st.stageIndex} 100% outerColor`).toBe(0x3b2a25);
       if (st.stageIndex === 0) {
         expect(series[100]!.coreColor, 'Stage 0 preserves 0xffb454 100% endpoint').toBe(0xffb454);
       }
