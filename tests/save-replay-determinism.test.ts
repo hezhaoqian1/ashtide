@@ -17,6 +17,7 @@ import {
   ALL_IMPLEMENTED_UPGRADE_CARDS,
   DEFAULT_TURRET_SPEC,
   EXPANSION_IMPLEMENTED_CARDS,
+  EXPANSION_UPGRADE_CARDS,
   IMPLEMENTED_UPGRADE_CARDS,
   ROAD_LEFT,
   ROAD_RIGHT,
@@ -28,6 +29,8 @@ import {
   getCardVisualMeta,
   getEffectiveTurretBlastRadius,
   hashSimState,
+  isCardImplemented,
+  isValidUpgradeCardEntry,
   registerUpgradeCards,
   resolveDraftOfferKind,
   resolveRegisteredCardPool,
@@ -1444,7 +1447,8 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
       'ballistics-trifurcate-prism',
     ]);
 
-    // Deserialized clone with ONLY prototype/corrupted entries safely falls back to UPGRADE_CARDS
+    // Deserialized clone with ONLY prototype/corrupted entries safely resolves to [] without throwing,
+    // leaking prototype properties, or leaking locked META_GATED_CARD_IDS via UPGRADE_CARDS fallback
     const allCorrupt = structuredClone(baseWithMods);
     (allCorrupt.expansionMods as unknown as { poolCardIds: unknown[] }).poolCardIds = [
       '__proto__',
@@ -1457,7 +1461,10 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
     expect(() => {
       resolvedFallback = resolveRegisteredCardPool(allCorrupt);
     }).not.toThrow();
-    expect(resolvedFallback.map((c) => c.id)).toEqual(UPGRADE_CARDS.map((c) => c.id));
+    expect(resolvedFallback).toEqual([]);
+    expect(countEligibleUpgrades(allCorrupt)).toBe(0);
+    expect(rollUpgradeChoices(allCorrupt, 3)).toEqual([]);
+    expect(resolveDraftOfferKind(allCorrupt)).toBe('field_tuning');
   });
 
   it('15. [P2-1 Regression] Prototype keys in deserialized appliedUpgrades do not throw TypeError in isCardEligible / countEligibleUpgrades / rollUpgradeChoices / resolveDraftOfferKind', () => {
@@ -1741,5 +1748,368 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
     expect(resolveRegisteredCardPool(mergedClone).map((c) => c.id)).toEqual(expectedMergedIds);
     expect(() => countEligibleUpgrades(mergedSim)).not.toThrow();
     expect(countEligibleUpgrades(mergedSim)).toBe(countEligibleUpgrades(mergedClone));
+  });
+
+  it('19a. [Wave-6 Defect #3] ruleHook.effects containing null does not crash or poison seenIds when merging with includeExpansionCards: true', () => {
+    const SEED = 20261901;
+    const validCard = UPGRADE_CARDS[0]!;
+    const realExpCard = EXPANSION_IMPLEMENTED_CARDS[0]!;
+
+    const nullEffectCard = {
+      ...validCard,
+      id: 'malformed-null-effect',
+      ruleHook: {
+        ...validCard.ruleHook,
+        effects: [null],
+      },
+    } as unknown as UpgradeCardDef;
+
+    const mixedNullEffectSim = createSimState(SEED, {
+      upgradeCards: [nullEffectCard, validCard],
+    });
+    expect(() => countEligibleUpgrades(mixedNullEffectSim)).not.toThrow();
+    expect(countEligibleUpgrades(mixedNullEffectSim)).toBe(1);
+    expect(() => rollUpgradeChoices(mixedNullEffectSim, 3)).not.toThrow();
+    expect(rollUpgradeChoices(mixedNullEffectSim, 3).map((c) => c.id)).toEqual([validCard.id]);
+    expect(resolveRegisteredCardPool(mixedNullEffectSim).map((c) => c.id)).toEqual([validCard.id]);
+
+    // With includeExpansionCards: true and a malformed entry sharing a real expansion card ID:
+    // MUST NOT poison seenIds or block the real expansion card!
+    const poisonedExpCard = {
+      ...realExpCard,
+      ruleHook: {
+        ...realExpCard.ruleHook,
+        effects: [null],
+      },
+    } as unknown as UpgradeCardDef;
+
+    const expMergeSim = createSimState(SEED + 1, {
+      includeExpansionCards: true,
+      upgradeCards: [poisonedExpCard, validCard],
+    });
+    const expMergePool = resolveRegisteredCardPool(expMergeSim);
+    expect(expMergePool.map((c) => c.id)).toEqual([
+      validCard.id,
+      ...EXPANSION_IMPLEMENTED_CARDS.map((c) => c.id),
+    ]);
+    const resolvedRealExp = expMergePool.find((c) => c.id === realExpCard.id);
+    expect(resolvedRealExp).toBe(realExpCard);
+    expect(() => countEligibleUpgrades(expMergeSim)).not.toThrow();
+    expect(countEligibleUpgrades(expMergeSim)).toBeGreaterThan(1);
+    expect(() => rollUpgradeChoices(expMergeSim, 3)).not.toThrow();
+  });
+
+  it('19b. [Wave-6 Defect #3] draftPolicy with non-array excludedTurrets: null and conflictsWithCardIds: null is rejected without crashing', () => {
+    const SEED = 20261902;
+    const validCard = UPGRADE_CARDS[0]!;
+
+    const nullPolicyArraysCard = {
+      ...validCard,
+      id: 'malformed-null-policy-arrays',
+      draftPolicy: {
+        minTide: 1,
+        maxStacks: 1,
+        excludedTurrets: null,
+        conflictsWithCardIds: null,
+      },
+    } as unknown as UpgradeCardDef;
+
+    const policySim = createSimState(SEED, {
+      upgradeCards: [nullPolicyArraysCard, validCard],
+    });
+    expect(resolveRegisteredCardPool(policySim).map((c) => c.id)).toEqual([validCard.id]);
+    expect(() => countEligibleUpgrades(policySim)).not.toThrow();
+    expect(countEligibleUpgrades(policySim)).toBe(1);
+    expect(() => rollUpgradeChoices(policySim, 3)).not.toThrow();
+    expect(rollUpgradeChoices(policySim, 3).map((c) => c.id)).toEqual([validCard.id]);
+  });
+
+  it('19c. [Wave-6 Defect #3] Throwing getters on id / ruleHook / draftPolicy / effects / excludedTurrets / conflictsWithCardIds do not throw uncaught', () => {
+    const SEED = 20261903;
+    const validCard = UPGRADE_CARDS[0]!;
+
+    const throwingIdCard = {
+      get id() {
+        throw new Error('boom:id');
+      },
+    } as unknown as UpgradeCardDef;
+    const throwingRuleHookCard = {
+      id: 'x',
+      get ruleHook() {
+        throw new Error('boom:ruleHook');
+      },
+    } as unknown as UpgradeCardDef;
+    const throwingDraftPolicyCard = {
+      id: 'y',
+      ruleHook: { effects: [] },
+      get draftPolicy() {
+        throw new Error('boom:draftPolicy');
+      },
+    } as unknown as UpgradeCardDef;
+    const throwingEffectsCard = {
+      id: 'e',
+      ruleHook: {
+        get effects() {
+          throw new Error('boom:effects');
+        },
+      },
+      draftPolicy: { minTide: 1, maxStacks: 1 },
+    } as unknown as UpgradeCardDef;
+    const throwingExcludedTurretsCard = {
+      id: 'z',
+      ruleHook: { effects: [] },
+      draftPolicy: {
+        minTide: 1,
+        maxStacks: 1,
+        get excludedTurrets() {
+          throw new Error('boom:excludedTurrets');
+        },
+      },
+    } as unknown as UpgradeCardDef;
+    const throwingConflictsCard = {
+      id: 'c',
+      ruleHook: { effects: [] },
+      draftPolicy: {
+        minTide: 1,
+        maxStacks: 1,
+        get conflictsWithCardIds() {
+          throw new Error('boom:conflictsWithCardIds');
+        },
+      },
+    } as unknown as UpgradeCardDef;
+
+    let throwingSim!: SimState;
+    expect(() => {
+      throwingSim = createSimState(SEED, {
+        upgradeCards: [
+          throwingIdCard,
+          throwingRuleHookCard,
+          throwingDraftPolicyCard,
+          throwingEffectsCard,
+          throwingExcludedTurretsCard,
+          throwingConflictsCard,
+          validCard,
+        ],
+      });
+    }).not.toThrow();
+    expect(resolveRegisteredCardPool(throwingSim).map((c) => c.id)).toEqual([validCard.id]);
+    expect(countEligibleUpgrades(throwingSim)).toBe(1);
+
+    let throwingMergeSim!: SimState;
+    expect(() => {
+      throwingMergeSim = createSimState(SEED + 1, {
+        includeExpansionCards: true,
+        upgradeCards: [throwingIdCard, throwingRuleHookCard, validCard],
+      });
+    }).not.toThrow();
+    expect(resolveRegisteredCardPool(throwingMergeSim).map((c) => c.id)).toEqual([
+      validCard.id,
+      ...EXPANSION_IMPLEMENTED_CARDS.map((c) => c.id),
+    ]);
+  });
+
+  it('19d. [Wave-6 Defect #3] Direct cardPool overrides with null/malformed/throwing entries in countEligibleUpgrades & rollUpgradeChoices safely skip invalid entries', () => {
+    const SEED = 20261904;
+    const validCard = UPGRADE_CARDS[0]!;
+    const realExpCard = EXPANSION_IMPLEMENTED_CARDS[0]!;
+
+    const nullEffectCard = {
+      ...validCard,
+      id: 'malformed-null-effect',
+      ruleHook: {
+        ...validCard.ruleHook,
+        effects: [null],
+      },
+    } as unknown as UpgradeCardDef;
+    const nullPolicyArraysCard = {
+      ...validCard,
+      id: 'malformed-null-policy-arrays',
+      draftPolicy: {
+        minTide: 1,
+        maxStacks: 1,
+        excludedTurrets: null,
+        conflictsWithCardIds: null,
+      },
+    } as unknown as UpgradeCardDef;
+    const throwingIdCard = {
+      get id() {
+        throw new Error('boom:id');
+      },
+    } as unknown as UpgradeCardDef;
+
+    const overrideSim = createSimState(SEED);
+    const dirtyOverridePool = [
+      null as unknown as UpgradeCardDef,
+      throwingIdCard,
+      nullEffectCard,
+      nullPolicyArraysCard,
+      validCard,
+    ];
+    expect(() => countEligibleUpgrades(overrideSim, dirtyOverridePool)).not.toThrow();
+    expect(countEligibleUpgrades(overrideSim, dirtyOverridePool)).toBe(1);
+    expect(() => rollUpgradeChoices(overrideSim, 3, dirtyOverridePool)).not.toThrow();
+    expect(rollUpgradeChoices(overrideSim, 3, dirtyOverridePool).map((c) => c.id)).toEqual([
+      validCard.id,
+    ]);
+
+    // Also verify when state.appliedUpgrades is non-empty and override pool includes an expansion card
+    // (exercises poolHasExpansionCards & conflict loops over pool)
+    overrideSim.appliedUpgrades.push(UPGRADE_CARDS[1]!.id);
+    const dirtyExpOverridePool = [
+      null as unknown as UpgradeCardDef,
+      throwingIdCard,
+      validCard,
+      realExpCard,
+    ];
+    expect(() => countEligibleUpgrades(overrideSim, dirtyExpOverridePool)).not.toThrow();
+    expect(countEligibleUpgrades(overrideSim, dirtyExpOverridePool)).toBeGreaterThanOrEqual(1);
+    expect(() => rollUpgradeChoices(overrideSim, 3, dirtyExpOverridePool)).not.toThrow();
+
+    // Direct cardPool overrides in applyUpgradeCard & getEffectiveTurretBlastRadius also skip invalid entries
+    const applyOverrideSim = createSimState(SEED + 1, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        id: 'test-mortar',
+        delivery: 'delayed_mortar',
+        blastRadius: 100,
+      },
+    });
+    expect(() => applyUpgradeCard(applyOverrideSim, validCard.id, dirtyOverridePool)).not.toThrow();
+    expect(applyOverrideSim.appliedUpgrades).toEqual([validCard.id]);
+    expect(() => getEffectiveTurretBlastRadius(applyOverrideSim, dirtyOverridePool)).not.toThrow();
+    expect(getEffectiveTurretBlastRadius(applyOverrideSim, dirtyOverridePool)).toBe(100);
+  });
+
+  it('19e. [Wave-6 Defect #4] Valid-shaped unimplemented stub card keeps countEligibleUpgrades === 0 & resolveRegisteredCardPool === [] after structuredClone/JSON with zero META_GATED_CARD_IDS leakage', () => {
+    const SEED = 20261905;
+    const validCard = UPGRADE_CARDS[0]!;
+
+    const unimplementedStubCard: UpgradeCardDef = {
+      ...validCard,
+      id: 'future_unimplemented_card',
+      ruleHook: {
+        ...validCard.ruleHook,
+        effects: [],
+      },
+    };
+    const stubSim = createSimState(SEED, {
+      upgradeCards: [unimplementedStubCard],
+    });
+    expect(countEligibleUpgrades(stubSim)).toBe(0);
+    expect(rollUpgradeChoices(stubSim, 3)).toEqual([]);
+    expect(resolveDraftOfferKind(stubSim)).toBe('field_tuning');
+
+    const stubStructClone = structuredClone(stubSim);
+    const stubJsonClone = JSON.parse(JSON.stringify(stubSim)) as SimState;
+    for (const clone of [stubStructClone, stubJsonClone]) {
+      expect(hashSimState(clone)).toBe(hashSimState(stubSim));
+      expect(resolveRegisteredCardPool(clone)).toEqual([]);
+      expect(countEligibleUpgrades(clone)).toBe(0);
+      expect(resolveDraftOfferKind(clone)).toBe('field_tuning');
+
+      const highTideProbe = structuredClone(clone);
+      highTideProbe.tide = 10;
+      const rolled = rollUpgradeChoices(highTideProbe, ALL_IMPLEMENTED_UPGRADE_CARDS.length);
+      expect(rolled).toEqual([]);
+      for (const choice of rolled) {
+        expect(META_GATED_CARD_IDS.has(choice.id)).toBe(false);
+      }
+    }
+  });
+
+  it('19f. [Wave-6 Defect #3] Exported isValidUpgradeCardEntry accepts all 20 base + 15 expansion cards and rejects malformed/inherited/sparse/throwing entries', () => {
+    expect(UPGRADE_CARDS.length).toBe(20);
+    expect(EXPANSION_UPGRADE_CARDS.length).toBe(15);
+    for (const card of UPGRADE_CARDS) {
+      expect(isValidUpgradeCardEntry(card), `base card ${card.id}`).toBe(true);
+    }
+    for (const card of EXPANSION_UPGRADE_CARDS) {
+      expect(isValidUpgradeCardEntry(card), `expansion card ${card.id}`).toBe(true);
+    }
+
+    const sparseEffects = new Array(1);
+    const inheritedIdCard = Object.create(UPGRADE_CARDS[0]!);
+    const invalidCases: readonly unknown[] = [
+      null,
+      undefined,
+      42,
+      'card',
+      {},
+      inheritedIdCard,
+      { id: 123, ruleHook: { effects: [] }, draftPolicy: {} },
+      { id: 'a', ruleHook: null, draftPolicy: {} },
+      { id: 'a', ruleHook: { effects: 'not-array' }, draftPolicy: {} },
+      { id: 'a', ruleHook: { effects: [null] }, draftPolicy: {} },
+      { id: 'a', ruleHook: { effects: [{}] }, draftPolicy: {} },
+      { id: 'a', ruleHook: { effects: [{ kind: 42 }] }, draftPolicy: {} },
+      { id: 'a', ruleHook: { effects: sparseEffects }, draftPolicy: {} },
+      { id: 'a', ruleHook: { effects: [] }, draftPolicy: null },
+      { id: 'a', ruleHook: { effects: [] }, draftPolicy: { excludedTurrets: null } },
+      { id: 'a', ruleHook: { effects: [] }, draftPolicy: { excludedTurrets: 'ashrain' } },
+      { id: 'a', ruleHook: { effects: [] }, draftPolicy: { conflictsWithCardIds: null } },
+      { id: 'a', ruleHook: { effects: [] }, draftPolicy: { conflictsWithCardIds: 'id-1' } },
+      {
+        get id() {
+          throw new Error('boom');
+        },
+      },
+      {
+        id: 'x',
+        get ruleHook() {
+          throw new Error('boom');
+        },
+      },
+      {
+        id: 'x',
+        ruleHook: {
+          effects: [
+            {
+              get kind() {
+                throw new Error('boom');
+              },
+            },
+          ],
+        },
+        draftPolicy: {},
+      },
+      {
+        id: 'x',
+        ruleHook: { effects: [] },
+        get draftPolicy() {
+          throw new Error('boom');
+        },
+      },
+      {
+        id: 'x',
+        ruleHook: { effects: [] },
+        draftPolicy: {
+          get excludedTurrets() {
+            throw new Error('boom');
+          },
+        },
+      },
+      {
+        id: 'x',
+        ruleHook: { effects: [] },
+        draftPolicy: {
+          get conflictsWithCardIds() {
+            throw new Error('boom');
+          },
+        },
+      },
+    ];
+
+    for (const candidate of invalidCases) {
+      expect(() => isValidUpgradeCardEntry(candidate)).not.toThrow();
+      expect(isValidUpgradeCardEntry(candidate)).toBe(false);
+    }
+
+    // isCardImplemented also safely returns false on null-effect & throwing entries
+    expect(
+      isCardImplemented({
+        ...UPGRADE_CARDS[0]!,
+        ruleHook: { ...UPGRADE_CARDS[0]!.ruleHook, effects: [null] },
+      } as unknown as UpgradeCardDef),
+    ).toBe(false);
   });
 });

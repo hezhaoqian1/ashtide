@@ -119,6 +119,7 @@ import {
   applyFieldTuning,
   applyUpgradeCard,
   createDefaultCardModifiers,
+  isValidUpgradeCardEntry,
   normalizeHp,
   registerFieldTunings,
   registerUpgradeCards,
@@ -1316,8 +1317,9 @@ function computeSplitProjectileMods(
     const cardId = state.appliedUpgrades[i]!;
     let card: AnyUpgradeCardDef | undefined;
     for (let p = 0; p < primaryPool.length; p += 1) {
-      if (primaryPool[p]!.id === cardId) {
-        card = primaryPool[p]!;
+      const candidate = primaryPool[p];
+      if (isValidUpgradeCardEntry(candidate) && candidate.id === cardId) {
+        card = candidate;
         break;
       }
     }
@@ -1359,8 +1361,9 @@ export function getEffectiveTurretBlastRadius(
     const cardId = state.appliedUpgrades[i]!;
     let card: AnyUpgradeCardDef | undefined;
     for (let p = 0; p < primaryPool.length; p += 1) {
-      if (primaryPool[p]!.id === cardId) {
-        card = primaryPool[p]!;
+      const candidate = primaryPool[p];
+      if (isValidUpgradeCardEntry(candidate) && candidate.id === cardId) {
+        card = candidate;
         break;
       }
     }
@@ -14216,20 +14219,7 @@ export function createSimState(
     const merged: AnyUpgradeCardDef[] = [];
     for (let i = 0; i < options.upgradeCards.length; i += 1) {
       const card = options.upgradeCards[i];
-      if (
-        card === null ||
-        card === undefined ||
-        typeof card !== 'object' ||
-        !Object.prototype.hasOwnProperty.call(card, 'id') ||
-        typeof card.id !== 'string' ||
-        card.ruleHook === null ||
-        card.ruleHook === undefined ||
-        typeof card.ruleHook !== 'object' ||
-        !Array.isArray(card.ruleHook.effects) ||
-        card.draftPolicy === null ||
-        card.draftPolicy === undefined ||
-        typeof card.draftPolicy !== 'object'
-      ) {
+      if (!isValidUpgradeCardEntry(card)) {
         continue;
       }
       if (!seenIds.has(card.id)) {
