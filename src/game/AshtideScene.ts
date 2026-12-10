@@ -37611,6 +37611,8 @@ export class AshtideScene extends Phaser.Scene {
     this.drawArmoryPill(g);
 
     // Touch hold-to-cool ("按住散热") pad on right bunker flank during live combat/intermission
+    const touchUiFlashIntensity = this.getEffectiveUiFlashIntensity();
+    const touchUiFlashEnabled = touchUiFlashIntensity > 0;
     const showCoolPad =
       this.touchTracker.isTouchModeActive() &&
       !this.armoryOpen &&
@@ -37621,8 +37623,8 @@ export class AshtideScene extends Phaser.Scene {
       this.coolPadRenderScratch.active = coolActive;
       this.coolPadRenderScratch.overheated = coolOverheated;
       this.coolPadRenderScratch.heatRatio = heatRatio;
-      this.coolPadRenderScratch.flashEnabled = this.accessibility.flashEnabled;
-      this.coolPadRenderScratch.flashIntensity = this.accessibility.flashIntensity;
+      this.coolPadRenderScratch.flashEnabled = touchUiFlashEnabled;
+      this.coolPadRenderScratch.flashIntensity = touchUiFlashIntensity;
       drawTouchCoolPad(g, this.coolPadRenderScratch);
       this.setTextIfChanged(this.coolPadLabel, coolActive ? '散热中' : '按住散热');
       this.setColorIfChanged(
@@ -37708,8 +37710,8 @@ export class AshtideScene extends Phaser.Scene {
         drawTouchAimTether(
           g,
           this.touchFingerScratch,
-          this.accessibility.flashEnabled,
-          this.accessibility.flashIntensity,
+          touchUiFlashEnabled,
+          touchUiFlashIntensity,
         );
       }
     }
