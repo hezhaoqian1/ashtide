@@ -11,10 +11,12 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_BUNDLE_BUDGET_LIMITS,
+  DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES,
   evaluateBundleBudget,
   formatBundleBudgetReport,
   normalizeArtifactGroupKey,
   parseBudgetCliArgs,
+  readBaselineBuildInfo,
   resolveBundleBudgetLimits,
   runBudgetCli,
   type BundleBudgetReport,
@@ -446,6 +448,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
     expect(parseBudgetCliArgs([])).toEqual({
       help: false,
       json: false,
+      precompress: false,
       distDir: 'dist',
     });
     expect(
@@ -465,6 +468,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
     ).toEqual({
       help: false,
       json: true,
+      precompress: false,
       distDir: 'out-dist',
       zipPath: 'release/a.zip',
       baselinePath: 'prev/build-info.json',
@@ -495,12 +499,13 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         expect(logs.join('\n')).toContain('Usage:');
         expect(errs).toHaveLength(0);
 
-        // Text PASS path with --zip
+        // Text PASS path with --zip (and --precompress standalone budget flag)
         logs.length = 0;
         expect(runBudgetCli(['--dir=dist', '--zip=pkg.zip'], rootDir)).toBe(0);
         expect(logs.join('\n')).toContain('[Ashtide Bundle Budget] PASS');
         expect(logs.join('\n')).toContain('256 B');
         expect(errs).toHaveLength(0);
+        expect(parseBudgetCliArgs(['--precompress']).precompress).toBe(true);
 
         // Text FAIL path writes to stderr
         logs.length = 0;
@@ -512,7 +517,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         expect(runBudgetCli(['--dir=does-not-exist'], rootDir)).toBe(1);
         expect(errs.join('\n')).toContain('Built dist directory not found');
 
-        // JSON PASS & FAIL & error paths
+        // JSON PASS & FAIL & error paths (including --precompress default maxZipBytes & explicit --max-zip override)
         logs.length = 0;
         errs.length = 0;
         expect(runBudgetCli(['--dir=dist', '--zip=pkg.zip', '--json'], rootDir)).toBe(0);
@@ -521,6 +526,20 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         expect(parsed.ok).toBe(true);
         expect(parsed.distDir).toBe(resolve(rootDir, 'dist'));
         expect(parsed.zipBytes).toBe(256);
+
+        logs.length = 0;
+        expect(runBudgetCli(['--dir=dist', '--zip=pkg.zip', '--precompress', '--json'], rootDir)).toBe(0);
+        const precompParsed = JSON.parse(logs[0]!) as BundleBudgetReport;
+        expect(precompParsed.ok).toBe(true);
+        expect(precompParsed.limits.maxZipBytes).toBe(DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES);
+
+        logs.length = 0;
+        expect(
+          runBudgetCli(['--dir=dist', '--zip=pkg.zip', '--precompress', '--max-zip=512', '--json'], rootDir),
+        ).toBe(0);
+        const overrideParsed = JSON.parse(logs[0]!) as BundleBudgetReport;
+        expect(overrideParsed.ok).toBe(true);
+        expect(overrideParsed.limits.maxZipBytes).toBe(512);
 
         logs.length = 0;
         expect(runBudgetCli(['--dir=does-not-exist', '--json'], rootDir)).toBe(1);
@@ -536,6 +555,44 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(() =>
         evaluateBundleBudget({ distDir, zipBytes: 100, zipPath: '   ' }),
       ).toThrow(/Invalid zipPath/);
+
+      // [3ca048a4 P3 #2] readBaselineBuildInfo + preloadedBaseline parity, mutual exclusion, and malformed manual input rejection
+      const validBasePath = join(rootDir, 'valid-base.json');
+      writeFileSync(
+        validBasePath,
+        JSON.stringify({
+          versionTag: 'v0.1.0+prev123',
+          distTotalBytes: 100,
+          distTotalGzipBytes: 50,
+          files: [{ path: 'index.html', bytes: 100, gzipBytes: 50 }],
+        }),
+        'utf8',
+      );
+      const preloaded = readBaselineBuildInfo(validBasePath);
+      const viaPreloaded = evaluateBundleBudget({ distDir, preloadedBaseline: preloaded });
+      const viaPath = evaluateBundleBudget({ distDir, baselinePath: validBasePath });
+      expect(viaPreloaded.baseline).toEqual(viaPath.baseline);
+      expect(() =>
+        evaluateBundleBudget({ distDir, baselinePath: validBasePath, preloadedBaseline: preloaded }),
+      ).toThrow(/Cannot specify both baselinePath and preloadedBaseline/);
+      expect(() =>
+        evaluateBundleBudget({
+          distDir,
+          preloadedBaseline: {
+            ...preloaded,
+            totalRawBytes: 999,
+          },
+        }),
+      ).toThrow(/Invalid preloadedBaseline/);
+      expect(() =>
+        evaluateBundleBudget({
+          distDir,
+          preloadedBaseline: {
+            ...preloaded,
+            files: [{ path: 'index.html', bytes: Number.NaN, gzipBytes: 10 }],
+          },
+        }),
+      ).toThrow(/Invalid preloadedBaseline/);
 
       // [Finding #1 & #9] Direct subprocess execution with cwd=rootDir (and mixed-case script path on Windows) MUST execute CLI and return exit 1 on violation
       const scriptPath =

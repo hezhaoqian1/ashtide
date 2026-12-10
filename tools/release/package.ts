@@ -19,6 +19,13 @@ import {
   type GitCommitRangeResult,
 } from './changelog.ts';
 import {
+  generatePrecompressedSidecars,
+  stripSidecarBuffers,
+  type GeneratedSidecar,
+  type PrecompressedSidecarEntry,
+  type PrecompressSummary,
+} from './precompress.ts';
+import {
   auditBuiltHtml,
   collectDirectoryInventory,
   compareCodePoint,
@@ -95,6 +102,7 @@ export interface BuildInfoDocument {
   readonly distTotalBytes: number;
   readonly distTotalGzipBytes: number;
   readonly files: readonly BuildInfoFileEntry[];
+  readonly precompressed?: readonly PrecompressedSidecarEntry[];
 }
 
 export interface ChecksumEntry {
@@ -128,6 +136,7 @@ export interface AssembleReleasePackageOptions {
   readonly includeMerges?: boolean;
   readonly compressionLevel?: number;
   readonly reuseGzipFrom?: ReadonlyMap<string, number>;
+  readonly precompress?: boolean;
 }
 
 export interface ReleasePackageResult {
@@ -143,6 +152,7 @@ export interface ReleasePackageResult {
   readonly zipSha256: string;
   readonly packageFileCount: number;
   readonly checksumEntries: readonly ChecksumEntry[];
+  readonly precompressSummary: PrecompressSummary;
 }
 
 function sha256Hex(data: Uint8Array | string): string {
@@ -178,6 +188,7 @@ export function createBuildInfoDocument(params: {
   readonly identity: BuildIdentity;
   readonly distInventory: readonly ArtifactEntry[];
   readonly toolchain?: BuildInfoToolchain;
+  readonly precompressed?: readonly PrecompressedSidecarEntry[];
 }): BuildInfoDocument {
   const sorted = [...params.distInventory].sort((a, b) =>
     compareCodePoint(a.relativePath, b.relativePath),
@@ -202,6 +213,11 @@ export function createBuildInfoDocument(params: {
     vite: readInstalledViteVersion(params.projectRoot),
   };
 
+  const precompressedSorted =
+    params.precompressed !== undefined && params.precompressed.length > 0
+      ? [...params.precompressed].sort((a, b) => compareCodePoint(a.path, b.path))
+      : undefined;
+
   return {
     schemaVersion: BUILD_INFO_SCHEMA_VERSION,
     name: 'ashtide',
@@ -218,6 +234,7 @@ export function createBuildInfoDocument(params: {
     distTotalBytes: totalBytes,
     distTotalGzipBytes: totalGzipBytes,
     files,
+    ...(precompressedSorted !== undefined ? { precompressed: precompressedSorted } : {}),
   };
 }
 
@@ -264,6 +281,7 @@ export function parseChecksumsFile(content: string): readonly ChecksumEntry[] {
 
 export interface VerifyDirectoryChecksumsOptions {
   readonly retainBuffers?: boolean;
+  readonly retainFilter?: (relativePath: string) => boolean;
 }
 
 export interface ChecksumVerificationWithInventoryResult {
@@ -338,13 +356,17 @@ export function verifyDirectoryChecksumsWithInventory(
     return emptyFail(message);
   }
 
-  const retainedBuffers = options.retainBuffers === true ? new Map<string, Uint8Array>() : undefined;
+  const retainFilter = options.retainFilter;
+  const shouldRetainAny = options.retainBuffers === true || retainFilter !== undefined;
+  const retainedBuffers = shouldRetainAny ? new Map<string, Uint8Array>() : undefined;
   const fullInventory = collectDirectoryInventory(realDir, {
     computeGzip: false,
     ...(retainedBuffers !== undefined
       ? {
           onFileContent: (relativePath: string, content: Uint8Array) => {
-            retainedBuffers.set(relativePath, content);
+            if (options.retainBuffers === true || (retainFilter !== undefined && retainFilter(relativePath))) {
+              retainedBuffers.set(relativePath, content);
+            }
           },
         }
       : {}),
@@ -578,9 +600,17 @@ export function assembleReleasePackage(
   }
 
   const unsupportedDistEntries: string[] = [];
+  const distBufferMap = options.precompress === true ? new Map<string, Uint8Array>() : null;
   const distInventory = collectDirectoryInventory(resolvedDistDir, {
     computeGzip: true,
     ...(options.reuseGzipFrom !== undefined ? { reuseGzipFrom: options.reuseGzipFrom } : {}),
+    ...(distBufferMap !== null
+      ? {
+          onFileContent: (relativePath: string, content: Uint8Array) => {
+            distBufferMap.set(relativePath, content);
+          },
+        }
+      : {}),
     onUnsupportedEntry: (relativePath, kind) => {
       unsupportedDistEntries.push(`${kind}: ${relativePath}`);
     },
@@ -593,12 +623,31 @@ export function assembleReleasePackage(
   if (distInventory.length === 0) {
     throw new Error(`Built dist directory contains zero files: ${resolvedDistDir}`);
   }
+  const distLowerSet = new Set<string>();
   for (let i = 0; i < distInventory.length; i += 1) {
     const entry = distInventory[i]!;
     if (isReservedPackageMetadataFile(entry.relativePath)) {
       throw new Error(
         `Built dist artifact "${entry.relativePath}" collides with reserved release metadata file`,
       );
+    }
+    distLowerSet.add(entry.relativePath.toLowerCase());
+  }
+  // Reject pre-existing .br/.gz sidecars paired with a dist source artifact OR reserved root metadata file
+  // even when --precompress is off, so unverified sidecars cannot be smuggled into build-info.json files[].
+  for (let i = 0; i < distInventory.length; i += 1) {
+    const rel = distInventory[i]!.relativePath;
+    const lower = rel.toLowerCase();
+    if (lower.endsWith('.br') || lower.endsWith('.gz')) {
+      const stemLower = lower.slice(0, -3);
+      if (
+        stemLower.length > 0 &&
+        (distLowerSet.has(stemLower) || isReservedPackageMetadataFile(stemLower))
+      ) {
+        throw new Error(
+          `Built dist contains pre-existing sidecar "${rel}" matching source or reserved metadata file; remove it and use --precompress instead`,
+        );
+      }
     }
   }
 
@@ -683,10 +732,51 @@ export function assembleReleasePackage(
     );
   }
 
+  let generatedSidecars: readonly GeneratedSidecar[] = [];
+  let precompressSummary: PrecompressSummary = {
+    enabled: false,
+    sidecars: [],
+    totalGzipSidecarBytes: 0,
+    totalBrotliSidecarBytes: 0,
+    skippedCount: 0,
+  };
+
+  if (options.precompress === true && distBufferMap !== null) {
+    const preInputs: { readonly relativePath: string; readonly data: Uint8Array }[] = [];
+    for (let i = 0; i < distInventory.length; i += 1) {
+      const entry = distInventory[i]!;
+      const rawBytes = distBufferMap.get(entry.relativePath);
+      if (rawBytes === undefined) {
+        throw new Error(`Missing buffered dist content for precompression: "${entry.relativePath}"`);
+      }
+      preInputs.push({ relativePath: entry.relativePath, data: rawBytes });
+    }
+    const generated = generatePrecompressedSidecars(preInputs);
+    for (let i = 0; i < generated.sidecars.length; i += 1) {
+      const sidecar = generated.sidecars[i]!;
+      if (isReservedPackageMetadataFile(sidecar.path)) {
+        throw new Error(
+          `Precompressed sidecar "${sidecar.path}" collides with reserved release metadata file`,
+        );
+      }
+    }
+    generatedSidecars = generated.sidecars;
+    precompressSummary = {
+      enabled: true,
+      sidecars: stripSidecarBuffers(generatedSidecars),
+      totalGzipSidecarBytes: generated.totalGzipSidecarBytes,
+      totalBrotliSidecarBytes: generated.totalBrotliSidecarBytes,
+      skippedCount: generated.skippedCount,
+    };
+  }
+
   const buildInfo = createBuildInfoDocument({
     projectRoot: resolvedRoot,
     identity,
     distInventory,
+    ...(precompressSummary.sidecars.length > 0
+      ? { precompressed: precompressSummary.sidecars }
+      : {}),
   });
 
   const commitRange = readGitCommits(resolvedRoot, {
@@ -716,10 +806,21 @@ export function assembleReleasePackage(
 
   for (let i = 0; i < distInventory.length; i += 1) {
     const entry = distInventory[i]!;
-    const srcPath = join(resolvedDistDir, entry.relativePath);
     const dstPath = join(stageDir, entry.relativePath);
     mkdirSync(dirname(dstPath), { recursive: true });
-    copyFileSync(srcPath, dstPath);
+    const cachedBuf = distBufferMap?.get(entry.relativePath);
+    if (cachedBuf !== undefined) {
+      writeFileSync(dstPath, cachedBuf);
+    } else {
+      copyFileSync(join(resolvedDistDir, entry.relativePath), dstPath);
+    }
+  }
+
+  for (let i = 0; i < generatedSidecars.length; i += 1) {
+    const sidecar = generatedSidecars[i]!;
+    const sidecarDst = join(stageDir, sidecar.path);
+    mkdirSync(dirname(sidecarDst), { recursive: true });
+    writeFileSync(sidecarDst, sidecar.data);
   }
 
   writeFileSync(join(stageDir, BUILD_INFO_FILENAME), buildInfoJson, 'utf8');
@@ -732,6 +833,10 @@ export function assembleReleasePackage(
     ...distInventory.map((entry) => ({
       relativePath: entry.relativePath,
       sha256: entry.sha256,
+    })),
+    ...generatedSidecars.map((sidecar) => ({
+      relativePath: sidecar.path,
+      sha256: sidecar.sha256,
     })),
     { relativePath: BUILD_INFO_FILENAME, sha256: sha256Hex(buildInfoJson) },
     { relativePath: RELEASE_NOTES_FILENAME, sha256: sha256Hex(releaseNotesMd) },
@@ -806,5 +911,6 @@ export function assembleReleasePackage(
     zipSha256,
     packageFileCount: fullStageInventory.length,
     checksumEntries,
+    precompressSummary,
   };
 }

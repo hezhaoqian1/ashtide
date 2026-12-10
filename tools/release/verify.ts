@@ -15,14 +15,24 @@ import { createServer, type HttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
+import {
+  brotliCompressSync,
+  constants as zlibConstants,
+  gzipSync,
+} from 'node:zlib';
 import {
   BUILD_INFO_FILENAME,
   CHECKSUMS_FILENAME,
   isCanonicalPackageMetadataFile,
+  isReservedPackageMetadataFile,
   verifyDirectoryChecksumsWithInventory,
   type BuildInfoDocument,
 } from './package.ts';
+import {
+  sidecarSuffixForEncoding,
+  verifyPrecompressedSidecarPayload,
+  type PrecompressEncoding,
+} from './precompress.ts';
 import {
   auditBuiltHtml,
   compareCodePoint,
@@ -64,6 +74,7 @@ const COMPRESSIBLE_EXTENSIONS = new Set<string>([
   '.txt',
   '.map',
   '.xml',
+  '.wasm',
 ]);
 const MAX_STATIC_CACHE_ENTRIES = 256;
 
@@ -201,6 +212,7 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm',
   '.txt': 'text/plain; charset=utf-8',
   '.md': 'text/markdown; charset=utf-8',
   '.sha256': 'text/plain; charset=utf-8',
@@ -300,19 +312,24 @@ export interface StaticReleaseServerHandle {
 
 export interface StaticReleaseServerOptions {
   readonly enableGzip?: boolean;
+  readonly enableBrotli?: boolean;
+  readonly servePrecompressed?: boolean;
 }
 
-export function clientAcceptsGzip(
+export function negotiateContentEncoding(
   acceptEncodingHeader: string | readonly string[] | undefined,
-): boolean {
-  if (acceptEncodingHeader === undefined) {
-    return false;
+  allowed: { readonly br: boolean; readonly gzip: boolean },
+): PrecompressEncoding | null {
+  if ((!allowed.br && !allowed.gzip) || acceptEncodingHeader === undefined) {
+    return null;
   }
   const raw =
     typeof acceptEncodingHeader === 'string'
       ? acceptEncodingHeader
       : acceptEncodingHeader.join(',');
+  let explicitBrQ: number | null = null;
   let explicitGzipQ: number | null = null;
+  let explicitIdentityQ: number | null = null;
   let wildcardQ: number | null = null;
 
   for (const part of raw.split(',')) {
@@ -325,33 +342,63 @@ export function clientAcceptsGzip(
     }
     const coding = tokens[0]!;
     let q = 1;
+    let seenQ = false;
     let invalidQ = false;
     for (let i = 1; i < tokens.length; i += 1) {
       const param = tokens[i]!;
       const qMatch = /^q\s*=\s*(.*)$/.exec(param);
-      if (qMatch !== null) {
-        const qText = qMatch[1] ?? '';
-        if (!/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(qText)) {
-          invalidQ = true;
-          break;
-        }
-        q = Number(qText);
+      if (qMatch === null || seenQ) {
+        invalidQ = true;
+        break;
       }
+      seenQ = true;
+      const qText = qMatch[1] ?? '';
+      if (!/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(qText)) {
+        invalidQ = true;
+        break;
+      }
+      q = Number(qText);
     }
     if (invalidQ) {
       continue;
     }
-    if (coding === 'gzip' || coding === 'x-gzip') {
+    if (coding === 'br') {
+      explicitBrQ = explicitBrQ === null ? q : Math.max(explicitBrQ, q);
+    } else if (coding === 'gzip' || coding === 'x-gzip') {
       explicitGzipQ = explicitGzipQ === null ? q : Math.max(explicitGzipQ, q);
+    } else if (coding === 'identity') {
+      explicitIdentityQ = explicitIdentityQ === null ? q : Math.max(explicitIdentityQ, q);
     } else if (coding === '*') {
       wildcardQ = wildcardQ === null ? q : Math.max(wildcardQ, q);
     }
   }
 
-  if (explicitGzipQ !== null) {
-    return explicitGzipQ > 0;
+  const brQ = allowed.br ? (explicitBrQ ?? wildcardQ ?? 0) : 0;
+  const gzipQ = allowed.gzip ? (explicitGzipQ ?? wildcardQ ?? 0) : 0;
+  const bestCompressedQ = Math.max(brQ, gzipQ);
+
+  if (bestCompressedQ <= 0) {
+    return null;
   }
-  return wildcardQ !== null && wildcardQ > 0;
+  if (explicitIdentityQ !== null && explicitIdentityQ > bestCompressedQ) {
+    return null;
+  }
+  if (brQ >= gzipQ && brQ > 0) {
+    return 'br';
+  }
+  return gzipQ > 0 ? 'gzip' : null;
+}
+
+export function clientAcceptsGzip(
+  acceptEncodingHeader: string | readonly string[] | undefined,
+): boolean {
+  return negotiateContentEncoding(acceptEncodingHeader, { br: false, gzip: true }) === 'gzip';
+}
+
+export function clientAcceptsBrotli(
+  acceptEncodingHeader: string | readonly string[] | undefined,
+): boolean {
+  return negotiateContentEncoding(acceptEncodingHeader, { br: true, gzip: false }) === 'br';
 }
 
 export function resolveStaticRequestFile(
@@ -442,13 +489,58 @@ export async function startStaticReleaseServer(
   const resolvedRoot = resolve(rootDir);
   const realRoot = realpathSync(resolvedRoot);
   const enableGzip = options.enableGzip ?? false;
-  const assetCache = new Map<string, { readonly raw: Uint8Array; gzip?: Uint8Array }>();
+  const enableBrotli = options.enableBrotli ?? false;
+  const servePrecompressed = options.servePrecompressed ?? (enableGzip || enableBrotli);
+  const assetCache = new Map<
+    string,
+    { readonly raw: Uint8Array; gzip?: Uint8Array; br?: Uint8Array }
+  >();
+
+  const tryResolveSafeSidecar = (
+    sourceFilePath: string,
+    sourceSize: number,
+    encoding: PrecompressEncoding,
+  ): { readonly filePath: string; readonly size: number; readonly mtimeMs: number } | null => {
+    if (sourceSize <= 0) {
+      return null;
+    }
+    const candidate = `${sourceFilePath}${sidecarSuffixForEncoding(encoding)}`;
+    let lstat: ReturnType<typeof lstatSync>;
+    try {
+      lstat = lstatSync(candidate);
+    } catch {
+      return null;
+    }
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      return null;
+    }
+    // Reject empty, truncated (<20B RFC 1952 header+trailer for gzip), or non-shrinking sidecars
+    // so corrupted/placeholder sidecars fall back safely to on-the-fly compression instead of ERR_CONTENT_DECODING_FAILED.
+    if (
+      lstat.size <= 0 ||
+      lstat.size >= sourceSize ||
+      (encoding === 'gzip' && lstat.size < 20)
+    ) {
+      return null;
+    }
+    let realSidecar: string;
+    try {
+      realSidecar = realpathSync(candidate);
+    } catch {
+      return null;
+    }
+    if (!isInsideStrict(realRoot, realSidecar)) {
+      return null;
+    }
+    return { filePath: realSidecar, size: lstat.size, mtimeMs: lstat.mtimeMs };
+  };
 
   const loadCachedAsset = (
     filePath: string,
     size: number,
     mtimeMs: number,
-    wantGzip: boolean,
+    encoding: PrecompressEncoding | null,
+    ext: string,
   ): Uint8Array => {
     const cacheKey = `${filePath}:${size}:${mtimeMs}`;
     let entry = assetCache.get(cacheKey);
@@ -459,13 +551,29 @@ export async function startStaticReleaseServer(
       entry = { raw: readFileSync(filePath) };
       assetCache.set(cacheKey, entry);
     }
-    if (!wantGzip) {
+    if (encoding === null) {
       return entry.raw;
     }
-    if (entry.gzip === undefined) {
-      entry.gzip = gzipSync(entry.raw, { level: 6 });
+    if (encoding === 'gzip') {
+      if (entry.gzip === undefined) {
+        entry.gzip = gzipSync(entry.raw, { level: 6 });
+      }
+      return entry.gzip;
     }
-    return entry.gzip;
+    if (entry.br === undefined) {
+      const mode =
+        ext === '.wasm'
+          ? zlibConstants.BROTLI_MODE_GENERIC
+          : zlibConstants.BROTLI_MODE_TEXT;
+      entry.br = brotliCompressSync(entry.raw, {
+        params: {
+          [zlibConstants.BROTLI_PARAM_QUALITY]: 6,
+          [zlibConstants.BROTLI_PARAM_MODE]: mode,
+          [zlibConstants.BROTLI_PARAM_SIZE_HINT]: entry.raw.byteLength,
+        },
+      });
+    }
+    return entry.br;
   };
 
   const server: HttpServer = createServer((req, res) => {
@@ -508,10 +616,56 @@ export async function startStaticReleaseServer(
 
       const ext = extname(resolved.filePath).toLowerCase();
       const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
-      const isCompressible = enableGzip && COMPRESSIBLE_EXTENSIONS.has(ext);
-      const useGzip = isCompressible && clientAcceptsGzip(req.headers['accept-encoding']);
+      const compressionEnabled = enableBrotli || enableGzip;
+      const isCompressible =
+        compressionEnabled && resolved.size > 0 && COMPRESSIBLE_EXTENSIONS.has(ext);
+      const selectedEncoding = isCompressible
+        ? negotiateContentEncoding(req.headers['accept-encoding'], {
+            br: enableBrotli,
+            gzip: enableGzip,
+          })
+        : null;
 
-      if (method === 'HEAD' && !useGzip) {
+      if (selectedEncoding !== null && servePrecompressed) {
+        const precompressedSidecar = tryResolveSafeSidecar(
+          resolved.filePath,
+          resolved.size,
+          selectedEncoding,
+        );
+        if (precompressedSidecar !== null) {
+          if (method === 'HEAD') {
+            res.writeHead(200, {
+              'content-type': contentType,
+              'content-length': precompressedSidecar.size,
+              'content-encoding': selectedEncoding,
+              vary: 'accept-encoding',
+              'cache-control': 'no-store',
+              'x-content-type-options': 'nosniff',
+            });
+            res.end();
+            return;
+          }
+          const sidecarBody = loadCachedAsset(
+            precompressedSidecar.filePath,
+            precompressedSidecar.size,
+            precompressedSidecar.mtimeMs,
+            null,
+            ext,
+          );
+          res.writeHead(200, {
+            'content-type': contentType,
+            'content-length': sidecarBody.byteLength,
+            'content-encoding': selectedEncoding,
+            vary: 'accept-encoding',
+            'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff',
+          });
+          res.end(sidecarBody);
+          return;
+        }
+      }
+
+      if (method === 'HEAD' && selectedEncoding === null) {
         res.writeHead(200, {
           'content-type': contentType,
           'content-length': resolved.size,
@@ -523,14 +677,20 @@ export async function startStaticReleaseServer(
         return;
       }
 
-      const body = loadCachedAsset(resolved.filePath, resolved.size, resolved.mtimeMs, useGzip);
+      const body = loadCachedAsset(
+        resolved.filePath,
+        resolved.size,
+        resolved.mtimeMs,
+        selectedEncoding,
+        ext,
+      );
       res.writeHead(200, {
         'content-type': contentType,
         'content-length': body.byteLength,
         'cache-control': 'no-store',
         'x-content-type-options': 'nosniff',
         ...(isCompressible ? { vary: 'accept-encoding' } : {}),
-        ...(useGzip ? { 'content-encoding': 'gzip' } : {}),
+        ...(selectedEncoding !== null ? { 'content-encoding': selectedEncoding } : {}),
       });
       if (method === 'HEAD') {
         res.end();
@@ -1265,6 +1425,7 @@ function validateBuildInfoAgainstDir(
   packageDir: string,
   errors: string[],
   actualInventory: readonly ArtifactEntry[] | null,
+  retainedSidecarBuffers?: ReadonlyMap<string, Uint8Array>,
 ): BuildInfoDocument | null {
   const realPkgDir = realpathSync(resolve(packageDir));
   const buildInfoPath = join(realPkgDir, BUILD_INFO_FILENAME);
@@ -1393,6 +1554,7 @@ function validateBuildInfoAgainstDir(
   const verifiedInventory: ArtifactEntry[] = [];
   const seenPaths = new Set<string>();
   const seenExactPaths = new Set<string>();
+  const verifiedSourceMeta = new Map<string, { readonly bytes: number; readonly sha256: string }>();
   let computedTotalBytes = 0;
 
   for (let i = 0; i < rawFiles.length; i += 1) {
@@ -1498,12 +1660,212 @@ function validateBuildInfoAgainstDir(
     }
 
     computedTotalBytes += actualByteLength;
+    verifiedSourceMeta.set(filePath, { bytes: actualByteLength, sha256: actualSha });
     verifiedInventory.push({
       relativePath: filePath,
       bytes: actualByteLength,
       gzipBytes: 0,
       sha256: actualSha,
     });
+  }
+
+  // Reject any precompressed .br/.gz sidecar smuggled inside files[] alongside its source artifact
+  // or targeting a reserved root package metadata file (build-info.json.br, README.txt.gz, etc.).
+  for (const listedPath of seenExactPaths) {
+    const lowerListed = listedPath.toLowerCase();
+    if (lowerListed.endsWith('.br') || lowerListed.endsWith('.gz')) {
+      const stemLower = lowerListed.slice(0, -3);
+      if (
+        stemLower.length > 0 &&
+        (seenPaths.has(stemLower) || isReservedPackageMetadataFile(stemLower))
+      ) {
+        errors.push(
+          `${BUILD_INFO_FILENAME} files[] must not list precompressed sidecar "${listedPath}" alongside a source or reserved metadata file; declare dist sidecars in precompressed[] instead`,
+        );
+      }
+    }
+  }
+
+  const verifiedPrecompressedExact = new Set<string>();
+  const rawPrecompressed = parsed['precompressed'];
+  if (rawPrecompressed !== undefined) {
+    if (!Array.isArray(rawPrecompressed)) {
+      errors.push(`${BUILD_INFO_FILENAME} precompressed field must be an array`);
+      structuralValid = false;
+    } else {
+      for (let i = 0; i < rawPrecompressed.length; i += 1) {
+        const itemRaw: unknown = rawPrecompressed[i];
+        if (!isPlainRecord(itemRaw)) {
+          errors.push(`${BUILD_INFO_FILENAME} precompressed[${i}] must be an object`);
+          structuralValid = false;
+          continue;
+        }
+        const sidecarPath = itemRaw['path'];
+        const sourcePath = itemRaw['sourcePath'];
+        const encoding = itemRaw['encoding'];
+        const sidecarBytes = itemRaw['bytes'];
+        const sidecarSha = itemRaw['sha256'];
+
+        if (typeof sidecarPath !== 'string' || sidecarPath.length === 0) {
+          errors.push(`${BUILD_INFO_FILENAME} precompressed[${i}] missing valid path string`);
+          structuralValid = false;
+          continue;
+        }
+        if (
+          sidecarPath.includes('\\') ||
+          sidecarPath.startsWith('/') ||
+          /^[A-Za-z]:/.test(sidecarPath) ||
+          /[\x00-\x1f\x7f]/.test(sidecarPath) ||
+          sidecarPath.split('/').some((seg) => seg.length === 0 || seg === '.' || seg === '..')
+        ) {
+          errors.push(
+            `${BUILD_INFO_FILENAME} contains unsafe precompressed path: "${sidecarPath}"`,
+          );
+          structuralValid = false;
+          continue;
+        }
+        if (isReservedPackageMetadataFile(sidecarPath)) {
+          errors.push(
+            `${BUILD_INFO_FILENAME} precompressed path collides with metadata file: "${sidecarPath}"`,
+          );
+          structuralValid = false;
+          continue;
+        }
+        const sidecarFold = sidecarPath.toLowerCase();
+        if (seenPaths.has(sidecarFold)) {
+          errors.push(
+            `${BUILD_INFO_FILENAME} contains duplicate/colliding precompressed path: "${sidecarPath}"`,
+          );
+          structuralValid = false;
+          continue;
+        }
+        seenPaths.add(sidecarFold);
+
+        if (encoding !== 'br' && encoding !== 'gzip') {
+          errors.push(
+            `${BUILD_INFO_FILENAME} precompressed[${i}] (${sidecarPath}) has invalid encoding "${String(encoding)}"`,
+          );
+          structuralValid = false;
+          continue;
+        }
+        if (typeof sourcePath !== 'string' || !verifiedSourceMeta.has(sourcePath)) {
+          errors.push(
+            `${BUILD_INFO_FILENAME} precompressed[${i}] (${sidecarPath}) references unknown sourcePath "${String(sourcePath)}"`,
+          );
+          structuralValid = false;
+          continue;
+        }
+        const expectedSidecarPath = `${sourcePath}${sidecarSuffixForEncoding(encoding)}`;
+        if (sidecarPath !== expectedSidecarPath) {
+          errors.push(
+            `${BUILD_INFO_FILENAME} precompressed[${i}] path "${sidecarPath}" must match "${expectedSidecarPath}"`,
+          );
+          structuralValid = false;
+          continue;
+        }
+        if (
+          typeof sidecarBytes !== 'number' ||
+          !Number.isSafeInteger(sidecarBytes) ||
+          sidecarBytes < 0
+        ) {
+          errors.push(
+            `${BUILD_INFO_FILENAME} precompressed[${i}] (${sidecarPath}) has invalid bytes value`,
+          );
+          structuralValid = false;
+          continue;
+        }
+        if (typeof sidecarSha !== 'string' || !/^[0-9a-f]{64}$/.test(sidecarSha)) {
+          errors.push(
+            `${BUILD_INFO_FILENAME} precompressed[${i}] (${sidecarPath}) has invalid sha256 value`,
+          );
+          structuralValid = false;
+          continue;
+        }
+
+        let compressedBytes: Uint8Array;
+        let actualSidecarBytes: number;
+        let actualSha: string;
+
+        const cachedEntry = actualInventory !== null ? actualByExactPath.get(sidecarPath) : undefined;
+        const cachedBuf = retainedSidecarBuffers?.get(sidecarPath);
+
+        if (actualInventory !== null && cachedEntry === undefined) {
+          const caseMatch = actualByLowerPath.get(sidecarFold);
+          if (caseMatch !== undefined) {
+            errors.push(
+              `${BUILD_INFO_FILENAME} precompressed path case mismatch: listed "${sidecarPath}", actual "${caseMatch.relativePath}"`,
+            );
+          } else {
+            errors.push(
+              `${BUILD_INFO_FILENAME} references missing precompressed file: ${sidecarPath}`,
+            );
+          }
+          continue;
+        }
+
+        if (cachedEntry !== undefined && cachedBuf !== undefined) {
+          compressedBytes = cachedBuf;
+          actualSidecarBytes = cachedEntry.bytes;
+          actualSha = cachedEntry.sha256;
+        } else {
+          const targetPath = resolve(realPkgDir, sidecarPath);
+          if (!isInsideStrict(realPkgDir, targetPath)) {
+            errors.push(
+              `${BUILD_INFO_FILENAME} precompressed path escapes package dir: ${sidecarPath}`,
+            );
+            continue;
+          }
+          let targetStat: ReturnType<typeof lstatSync>;
+          try {
+            targetStat = lstatSync(targetPath);
+          } catch {
+            errors.push(
+              `${BUILD_INFO_FILENAME} references missing precompressed file: ${sidecarPath}`,
+            );
+            continue;
+          }
+          if (
+            targetStat.isSymbolicLink() ||
+            !targetStat.isFile() ||
+            !isInsideStrict(realPkgDir, realpathSync(targetPath))
+          ) {
+            errors.push(
+              `${BUILD_INFO_FILENAME} precompressed path is symlink or non-regular file: ${sidecarPath}`,
+            );
+            continue;
+          }
+
+          compressedBytes = readFileSync(targetPath);
+          actualSidecarBytes = compressedBytes.byteLength;
+          actualSha = createHash('sha256').update(compressedBytes).digest('hex');
+        }
+
+        if (actualSidecarBytes !== sidecarBytes) {
+          errors.push(
+            `${BUILD_INFO_FILENAME} precompressed byte size mismatch on ${sidecarPath}: expected ${sidecarBytes}, got ${actualSidecarBytes}`,
+          );
+        }
+        if (actualSha !== sidecarSha) {
+          errors.push(
+            `${BUILD_INFO_FILENAME} precompressed SHA-256 mismatch on ${sidecarPath}: expected ${sidecarSha}, got ${actualSha}`,
+          );
+        }
+
+        const sourceMeta = verifiedSourceMeta.get(sourcePath)!;
+        const payloadCheck = verifyPrecompressedSidecarPayload({
+          encoding,
+          compressed: compressedBytes,
+          expectedSourceSha256: sourceMeta.sha256,
+          expectedSourceBytes: sourceMeta.bytes,
+        });
+        if (!payloadCheck.ok) {
+          errors.push(
+            `${BUILD_INFO_FILENAME} precompressed payload parity failed on ${sidecarPath}: ${payloadCheck.error ?? 'unknown error'}`,
+          );
+        }
+        verifiedPrecompressedExact.add(sidecarPath);
+      }
+    }
   }
 
   if (structuralValid) {
@@ -1516,7 +1878,10 @@ function validateBuildInfoAgainstDir(
         if (isCanonicalPackageMetadataFile(entry.relativePath)) {
           continue;
         }
-        if (!seenExactPaths.has(entry.relativePath)) {
+        if (
+          !seenExactPaths.has(entry.relativePath) &&
+          !verifiedPrecompressedExact.has(entry.relativePath)
+        ) {
           errors.push(
             `${BUILD_INFO_FILENAME} omits dist artifact present in package directory: ${entry.relativePath}`,
           );
@@ -1660,10 +2025,13 @@ export async function verifyReleaseArtifact(
     }
 
     if (targetDir !== null) {
-      const { result: checksumResult, actualFiles } = verifyDirectoryChecksumsWithInventory(
-        targetDir,
-        CHECKSUMS_FILENAME,
-      );
+      const {
+        result: checksumResult,
+        actualFiles,
+        fileContents: retainedSidecarBuffers,
+      } = verifyDirectoryChecksumsWithInventory(targetDir, CHECKSUMS_FILENAME, {
+        retainFilter: (rel) => /\.(?:br|gz)$/i.test(rel),
+      });
       checksumsOk = checksumResult.ok;
       verifiedFileCount = checksumResult.verifiedCount;
       if (!checksumResult.ok) {
@@ -1672,7 +2040,12 @@ export async function verifyReleaseArtifact(
         }
       }
 
-      buildInfo = validateBuildInfoAgainstDir(targetDir, errors, actualFiles);
+      buildInfo = validateBuildInfoAgainstDir(
+        targetDir,
+        errors,
+        actualFiles,
+        retainedSidecarBuffers,
+      );
       htmlAuditErrors = auditBuiltHtml(targetDir);
       for (let i = 0; i < htmlAuditErrors.length; i += 1) {
         errors.push(`HTML audit: ${htmlAuditErrors[i]!}`);
@@ -1699,7 +2072,15 @@ export async function verifyReleaseArtifact(
         if (chromeExecutable !== null) {
           let server: StaticReleaseServerHandle | null = null;
           try {
-            server = await startStaticReleaseServer(targetDir, port, subpath);
+            const hasPrecompressedSidecars = (buildInfo?.precompressed?.length ?? 0) > 0;
+            server = await startStaticReleaseServer(
+              targetDir,
+              port,
+              subpath,
+              hasPrecompressedSidecars
+                ? { enableBrotli: true, enableGzip: true }
+                : {},
+            );
           } catch (err) {
             errors.push(
               `Static verification server failed on port ${port}: ${err instanceof Error ? err.message : String(err)}`,

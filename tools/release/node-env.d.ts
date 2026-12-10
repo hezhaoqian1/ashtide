@@ -220,6 +220,21 @@ declare module 'node:zlib' {
     maxOutputLength?: number;
   }
 
+  export interface BrotliOptions {
+    params?: Readonly<Record<number, number>>;
+    maxOutputLength?: number;
+  }
+
+  export const constants: {
+    readonly BROTLI_PARAM_MODE: number;
+    readonly BROTLI_PARAM_QUALITY: number;
+    readonly BROTLI_PARAM_SIZE_HINT: number;
+    readonly BROTLI_MODE_GENERIC: number;
+    readonly BROTLI_MODE_TEXT: number;
+  };
+
+  export function brotliCompressSync(buf: Uint8Array | string, options?: BrotliOptions): Uint8Array;
+  export function brotliDecompressSync(buf: Uint8Array, options?: BrotliOptions): Uint8Array;
   export function deflateRawSync(buf: Uint8Array | string, options?: ZlibOptions): Uint8Array;
   export function gunzipSync(buf: Uint8Array, options?: ZlibOptions): Uint8Array;
   export function gzipSync(buf: Uint8Array | string, options?: ZlibOptions): Uint8Array;

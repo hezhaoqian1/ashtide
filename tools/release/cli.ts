@@ -4,6 +4,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES,
   evaluateBundleBudget,
   formatBundleBaselineLines,
   readBaselineBuildInfo,
@@ -35,6 +36,7 @@ export interface ParsedReleaseCliArgs {
   readonly skipChecks: boolean;
   readonly noRepro: boolean;
   readonly noBudget: boolean;
+  readonly precompress: boolean;
   readonly smoke: boolean;
   readonly port: number;
   readonly subpath: string;
@@ -155,7 +157,10 @@ export async function runReleasePipeline(
   if (!args.noBudget && args.baselinePath !== undefined) {
     const preloadStarted = performance.now();
     try {
-      preloadedBaseline = readBaselineBuildInfo(resolve(resolvedRoot, args.baselinePath));
+      const trimmedBaseline = args.baselinePath.trim();
+      preloadedBaseline = readBaselineBuildInfo(
+        trimmedBaseline.length > 0 ? resolve(resolvedRoot, trimmedBaseline) : '',
+      );
     } catch (err) {
       const preloadDuration = Math.max(0, Math.round(performance.now() - preloadStarted));
       const message = err instanceof Error ? err.message : String(err);
@@ -325,6 +330,7 @@ export async function runReleasePipeline(
       ...(args.releaseDir !== undefined ? { releaseDir: args.releaseDir } : {}),
       identity: reproReport.identity,
       ...(reuseGzipFrom !== undefined ? { reuseGzipFrom } : {}),
+      ...(args.precompress ? { precompress: true } : {}),
       ...(args.fromRef !== undefined ? { fromRef: args.fromRef } : {}),
       ...(args.toRef !== undefined ? { toRef: args.toRef } : {}),
       ...(args.maxCommits !== undefined ? { maxCommits: args.maxCommits } : {}),
@@ -352,12 +358,16 @@ export async function runReleasePipeline(
     };
   }
   const pkgDuration = Math.max(0, Math.round(performance.now() - pkgStarted));
+  const precompressSuffix =
+    packageResult.precompressSummary.enabled
+      ? `, +${packageResult.precompressSummary.sidecars.length} .gz/.br sidecars`
+      : '';
   gates.push({
     name: 'package',
     ok: true,
     skipped: false,
     durationMs: pkgDuration,
-    detail: `${packageResult.zipFileName} (${packageResult.zipBytes} B, ${packageResult.packageFileCount} files)`,
+    detail: `${packageResult.zipFileName} (${packageResult.zipBytes} B, ${packageResult.packageFileCount} files${precompressSuffix})`,
   });
 
   let budgetReport: BundleBudgetReport | null = null;
@@ -380,6 +390,9 @@ export async function runReleasePipeline(
           : {}),
         zipPath: packageResult.zipPath,
         zipBytes: packageResult.zipBytes,
+        ...(args.precompress && packageResult.precompressSummary.sidecars.length > 0
+          ? { limits: { maxZipBytes: DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES } }
+          : {}),
         ...(preloadedBaseline !== undefined ? { preloadedBaseline } : {}),
       });
     } catch (err) {
@@ -524,6 +537,7 @@ export function formatReleasePipelineUsage(): string {
     '  --no-repro            Run single clean build instead of 2x reproducibility diff',
     '  --no-budget           Skip bundle & ZIP size budget gate (e.g. ASHTIDE_PHASER_MODE=full)',
     '  --baseline=<path>     Optional baseline build-info.json for size-budget delta report',
+    '  --precompress         Emit deterministic .gz (L9) and Brotli .br (Q11) static sidecars',
     '  --skip-checks         Skip typecheck & unit test gates (for fast local packaging)',
     '  --smoke               Also unzip and smoke-verify in real Headless Chrome',
     `  --port=<N>            Port for --smoke Chrome verification (default: ${DEFAULT_VERIFY_PORT})`,
@@ -540,6 +554,7 @@ export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliAr
   let skipChecks = false;
   let noRepro = false;
   let noBudget = false;
+  let precompress = false;
   let smoke = false;
   let port = DEFAULT_VERIFY_PORT;
   let subpath = DEFAULT_VERIFY_SUBPATH;
@@ -572,6 +587,10 @@ export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliAr
     }
     if (arg === '--no-budget') {
       noBudget = true;
+      continue;
+    }
+    if (arg === '--precompress') {
+      precompress = true;
       continue;
     }
     if (arg === '--smoke') {
@@ -667,6 +686,7 @@ export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliAr
     skipChecks,
     noRepro,
     noBudget,
+    precompress,
     smoke,
     port,
     subpath,

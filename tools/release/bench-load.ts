@@ -169,7 +169,7 @@ export type BenchRouteKind = 'root' | 'subpath';
 export type ThrottlePresetName = 'none' | '4g' | 'fast3g';
 export type BenchRendererMode = 'auto' | 'canvas';
 export type BenchRendererKind = 'webgl' | 'canvas' | 'unknown';
-export type BenchCompressionMode = 'gzip' | 'none';
+export type BenchCompressionMode = 'br' | 'gzip' | 'none';
 
 export interface CdpNetworkConditions {
   readonly offline: boolean;
@@ -1765,8 +1765,10 @@ export async function runLoadBenchmark(options: BenchLoadOptions): Promise<Bench
     throw new Error(`Invalid renderer="${String(renderer)}": expected "auto" or "canvas"`);
   }
   const compression: BenchCompressionMode = options.compression ?? DEFAULT_BENCH_COMPRESSION;
-  if (compression !== 'gzip' && compression !== 'none') {
-    throw new Error(`Invalid compression="${String(compression)}": expected "gzip" or "none"`);
+  if (compression !== 'br' && compression !== 'gzip' && compression !== 'none') {
+    throw new Error(
+      `Invalid compression="${String(compression)}": expected "br", "gzip", or "none"`,
+    );
   }
   const timeoutMs = options.browserTimeoutMs ?? resolveDefaultTimeoutMs(throttle.name);
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
@@ -1803,6 +1805,7 @@ export async function runLoadBenchmark(options: BenchLoadOptions): Promise<Bench
     const chromeExecutable = resolveChromeExecutable(options.chromePath);
 
     const server = await startStaticReleaseServer(targetDir, port, subpath, {
+      enableBrotli: compression === 'br',
       enableGzip: compression === 'gzip',
     });
     try {
@@ -2008,7 +2011,7 @@ export function formatBenchCliUsage(): string {
     `  --subpath=<path>          Subpath mount when --route=subpath (default: ${DEFAULT_BENCH_SUBPATH})`,
     `  --throttle=none|4g|fast3g CDP network throttle preset (default: ${DEFAULT_BENCH_THROTTLE})`,
     `  --renderer=auto|canvas    Renderer mode; "canvas" disables WebGL/WebGL2 (default: ${DEFAULT_BENCH_RENDERER})`,
-    `  --compression=gzip|none   HTTP response compression (default: ${DEFAULT_BENCH_COMPRESSION})`,
+    `  --compression=br|gzip|none HTTP response compression (default: ${DEFAULT_BENCH_COMPRESSION})`,
     '  --chrome-path=<path>      Explicit Chrome/Edge executable path',
     '  --out=<path>              Write full structured JSON benchmark report to file',
     '  --json                    Emit structured JSON report to stdout',
@@ -2119,8 +2122,8 @@ export function parseBenchCliArgs(argv: readonly string[]): ParsedBenchCliArgs {
       }
       case '--compression': {
         const val = consumeValue().toLowerCase();
-        if (val !== 'gzip' && val !== 'none') {
-          throw new Error(`Invalid --compression="${val}": expected "gzip" or "none"`);
+        if (val !== 'br' && val !== 'gzip' && val !== 'none') {
+          throw new Error(`Invalid --compression="${val}": expected "br", "gzip", or "none"`);
         }
         compression = val;
         break;

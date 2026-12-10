@@ -471,6 +471,8 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         outPath: 'out/summary.json',
       });
       expect(spaceParsed.dirPath).toBeUndefined();
+      expect(parseBenchCliArgs(['--compression=br']).compression).toBe('br');
+      expect(parseBenchCliArgs(['--compression', 'BR']).compression).toBe('br');
       expect(() => parseBenchCliArgs(['--compression=brotli'])).toThrow(/Invalid --compression/i);
     });
 

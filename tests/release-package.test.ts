@@ -705,6 +705,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       skipChecks: false,
       noRepro: false,
       noBudget: false,
+      precompress: false,
       smoke: false,
       port: 16819,
       subpath: '/ashtide-playtest/',
@@ -725,9 +726,10 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       releaseDir: 'release-tmp',
     });
     expect(
-      parseReleaseCliArgs(['--baseline=prev/build-info.json', '--out-dir=release-tmp']),
+      parseReleaseCliArgs(['--baseline=prev/build-info.json', '--precompress', '--out-dir=release-tmp']),
     ).toMatchObject({
       noBudget: false,
+      precompress: true,
       baselinePath: 'prev/build-info.json',
       releaseDir: 'release-tmp',
     });
@@ -772,6 +774,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
     expect(gateTests).toContain('tests/release-budget.test.ts');
     expect(gateTests).toContain('tests/release-build.test.ts');
     expect(gateTests).toContain('tests/release-package.test.ts');
+    expect(gateTests).toContain('tests/release-precompress.test.ts');
   });
 
   it('[DEF-12] zip.ts rejects unpaired UTF-16 surrogates, accepts DEFLATE empty dirs, and avoids creating destDir on bad archive', () => {
@@ -2036,6 +2039,43 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       expect(
         skipBudgetReport.gates.some((g) => g.name === 'size-budget' && g.skipped && g.ok),
       ).toBe(true);
+
+      // 6) [3ca048a4 P3] Programmatic conflict (noBudget + baselinePath) rejects immediately,
+      //    and whitespace-only programmatic baselinePath fails fast with Invalid baselinePath
+      await expect(
+        runReleasePipeline(fixtureRoot, {
+          ...skipBudgetArgs,
+          baselinePath: sameSlugBaselineRel,
+        }),
+      ).rejects.toThrow(/Cannot combine --no-budget with --baseline/);
+
+      const blankBaselineReport = await runReleasePipeline(fixtureRoot, {
+        ...firstArgs,
+        baselinePath: '   ',
+      });
+      expect(blankBaselineReport.ok).toBe(false);
+      expect(blankBaselineReport.reproReport).toBeNull();
+      expect(blankBaselineReport.errors.some((e) => /Invalid baselinePath/i.test(e))).toBe(true);
+
+      // 7) [Audit Finding #6 & P3 #1] runReleasePipeline --precompress emits .gz/.br sidecars,
+      //    uses DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES when sidecars > 0, and verifies cleanly via verifyReleaseArtifact
+      writeBuildSpec(800);
+      const precompressArgs = parseReleaseCliArgs([
+        '--skip-checks',
+        '--no-repro',
+        '--precompress',
+        '--tag=v0.1.0-test1',
+      ]);
+      const precompressReport = await runReleasePipeline(fixtureRoot, precompressArgs);
+      expect(precompressReport.ok).toBe(true);
+      expect(precompressReport.packageResult?.precompressSummary.enabled).toBe(true);
+      expect(precompressReport.packageResult?.precompressSummary.sidecars.length).toBeGreaterThan(0);
+      expect(precompressReport.budgetReport?.limits.maxZipBytes).toBe(1_650 * 1024);
+      const precompVerify = await verifyReleaseArtifact({
+        zipPath: precompressReport.packageResult!.zipPath,
+        skipBrowser: true,
+      });
+      expect(precompVerify.ok).toBe(true);
     });
   }, 30_000);
 });

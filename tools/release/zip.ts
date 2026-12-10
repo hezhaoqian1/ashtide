@@ -211,6 +211,25 @@ interface PreparedZipEntry {
   readonly localHeaderOffset: number;
 }
 
+const ALREADY_COMPRESSED_EXTENSIONS = new Set<string>([
+  '.br',
+  '.gz',
+  '.png',
+  '.webp',
+  '.jpg',
+  '.jpeg',
+  '.woff2',
+  '.zip',
+]);
+
+function isAlreadyCompressedPath(zipPath: string): boolean {
+  const dotIdx = zipPath.lastIndexOf('.');
+  if (dotIdx < 0) {
+    return false;
+  }
+  return ALREADY_COMPRESSED_EXTENSIONS.has(zipPath.slice(dotIdx).toLowerCase());
+}
+
 export function createDeterministicZip(
   entries: readonly ZipInputEntry[],
   options: CreateDeterministicZipOptions = {},
@@ -258,7 +277,7 @@ export function createDeterministicZip(
     let method = ZIP_METHOD_STORE;
     let payload = item.data;
 
-    if (compressionLevel > 0 && item.data.byteLength > 0) {
+    if (compressionLevel > 0 && item.data.byteLength > 0 && !isAlreadyCompressedPath(item.path)) {
       const deflated = deflateRawSync(item.data, { level: compressionLevel });
       if (deflated.byteLength < item.data.byteLength) {
         method = ZIP_METHOD_DEFLATE;

@@ -18,6 +18,8 @@ export interface BundleBudgetLimits {
   readonly requiredChunkPrefixes: readonly string[];
 }
 
+export const DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES = 1_650 * 1024;
+
 export const DEFAULT_BUNDLE_BUDGET_LIMITS: BundleBudgetLimits = Object.freeze({
   // Guardrails calibrated against Milestone R3 slim 4-chunk build (~1.91 MB raw / ~533 KB gzip / ~547 KB zip):
   // leaves reasonable feature-growth headroom (~15%) while immediately catching regressions such as
@@ -118,6 +120,7 @@ export interface EvaluateBundleBudgetOptions {
 export interface ParsedBudgetCliArgs {
   readonly help: boolean;
   readonly json: boolean;
+  readonly precompress: boolean;
   readonly distDir: string;
   readonly zipPath?: string;
   readonly baselinePath?: string;
@@ -309,6 +312,71 @@ function roundPct(delta: number, baseline: number): number | null {
     return null;
   }
   return Math.round((delta / baseline) * 1000) / 10;
+}
+
+function validatePreloadedBaseline(base: PreloadedBaselineBuildInfo): PreloadedBaselineBuildInfo {
+  if (
+    base === null ||
+    typeof base !== 'object' ||
+    typeof base.baselinePath !== 'string' ||
+    base.baselinePath.trim().length === 0 ||
+    !Array.isArray(base.files) ||
+    typeof base.totalRawBytes !== 'number' ||
+    !Number.isSafeInteger(base.totalRawBytes) ||
+    base.totalRawBytes < 0 ||
+    typeof base.totalGzipBytes !== 'number' ||
+    !Number.isSafeInteger(base.totalGzipBytes) ||
+    base.totalGzipBytes < 0
+  ) {
+    throw new Error('Invalid preloadedBaseline: malformed baseline summary fields');
+  }
+  const seen = new Set<string>();
+  let sumRaw = 0;
+  let sumGzip = 0;
+  const normalizedFiles: PreloadedBaselineFile[] = [];
+  for (let i = 0; i < base.files.length; i += 1) {
+    const f = base.files[i]!;
+    const pathVal = typeof f?.path === 'string' ? f.path.trim().replace(/\\/g, '/') : '';
+    if (
+      pathVal.length === 0 ||
+      typeof f.bytes !== 'number' ||
+      !Number.isSafeInteger(f.bytes) ||
+      f.bytes < 0 ||
+      typeof f.gzipBytes !== 'number' ||
+      !Number.isSafeInteger(f.gzipBytes) ||
+      f.gzipBytes < 0
+    ) {
+      throw new Error(`Invalid preloadedBaseline: malformed file entry at files[${i}]`);
+    }
+    if (seen.has(pathVal)) {
+      throw new Error(`Invalid preloadedBaseline: duplicate file entry "${pathVal}"`);
+    }
+    seen.add(pathVal);
+    sumRaw += f.bytes;
+    sumGzip += f.gzipBytes;
+    normalizedFiles.push({ path: pathVal, bytes: f.bytes, gzipBytes: f.gzipBytes });
+  }
+  if (base.totalRawBytes !== sumRaw) {
+    throw new Error(
+      `Invalid preloadedBaseline: totalRawBytes (${base.totalRawBytes}) does not match sum of files[] (${sumRaw})`,
+    );
+  }
+  if (base.totalGzipBytes !== sumGzip) {
+    throw new Error(
+      `Invalid preloadedBaseline: totalGzipBytes (${base.totalGzipBytes}) does not match sum of files[] (${sumGzip})`,
+    );
+  }
+  const versionTag =
+    typeof base.versionTag === 'string' && base.versionTag.trim().length > 0
+      ? base.versionTag.trim()
+      : null;
+  return {
+    baselinePath: resolve(base.baselinePath.trim()),
+    versionTag,
+    totalRawBytes: sumRaw,
+    totalGzipBytes: sumGzip,
+    files: normalizedFiles,
+  };
 }
 
 function compareAgainstBaseline(
@@ -640,8 +708,11 @@ export function evaluateBundleBudget(options: EvaluateBundleBudgetOptions): Bund
   }
 
   const resolvedBaselineDoc =
-    options.preloadedBaseline ??
-    (options.baselinePath !== undefined ? readBaselineBuildInfo(options.baselinePath) : null);
+    options.preloadedBaseline !== undefined
+      ? validatePreloadedBaseline(options.preloadedBaseline)
+      : options.baselinePath !== undefined
+        ? readBaselineBuildInfo(options.baselinePath)
+        : null;
   const baseline =
     resolvedBaselineDoc !== null
       ? compareAgainstBaseline(resolvedBaselineDoc, inventory, totalRawBytes, totalGzipBytes)
@@ -754,6 +825,7 @@ export function formatBudgetCliUsage(): string {
     `  --max-phaser=<bytes>       Override max phaser-engine chunk bytes (default: ${DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes})`,
     `  --max-html=<bytes>         Override max index.html bytes (default: ${DEFAULT_BUNDLE_BUDGET_LIMITS.maxIndexHtmlBytes})`,
     `  --max-zip=<bytes>          Override max playable .zip bytes (default: ${DEFAULT_BUNDLE_BUDGET_LIMITS.maxZipBytes})`,
+    `  --precompress              Use precompressed .zip budget (${DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES} B) when checking --precompress archives`,
     '  --json                     Emit structured JSON report to stdout',
     '  --help, -h                 Show this message',
   ].join('\n');
@@ -762,6 +834,7 @@ export function formatBudgetCliUsage(): string {
 export function parseBudgetCliArgs(argv: readonly string[]): ParsedBudgetCliArgs {
   let help = false;
   let json = false;
+  let precompress = false;
   let distDir = 'dist';
   let zipPath: string | undefined;
   let baselinePath: string | undefined;
@@ -780,6 +853,10 @@ export function parseBudgetCliArgs(argv: readonly string[]): ParsedBudgetCliArgs
     }
     if (arg === '--json') {
       json = true;
+      continue;
+    }
+    if (arg === '--precompress') {
+      precompress = true;
       continue;
     }
 
@@ -849,6 +926,7 @@ export function parseBudgetCliArgs(argv: readonly string[]): ParsedBudgetCliArgs
   return {
     help,
     json,
+    precompress,
     distDir,
     ...(zipPath !== undefined ? { zipPath } : {}),
     ...(baselinePath !== undefined ? { baselinePath } : {}),
@@ -886,7 +964,11 @@ export function runBudgetCli(argv: readonly string[], projectRoot = process.cwd(
           ? { maxPhaserChunkBytes: args.maxPhaserChunkBytes }
           : {}),
         ...(args.maxIndexHtmlBytes !== undefined ? { maxIndexHtmlBytes: args.maxIndexHtmlBytes } : {}),
-        ...(args.maxZipBytes !== undefined ? { maxZipBytes: args.maxZipBytes } : {}),
+        ...(args.maxZipBytes !== undefined
+          ? { maxZipBytes: args.maxZipBytes }
+          : args.precompress
+            ? { maxZipBytes: DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES }
+            : {}),
       },
     });
 

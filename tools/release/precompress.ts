@@ -1,0 +1,337 @@
+/// <reference path="./node-env.d.ts" />
+import { createHash } from 'node:crypto';
+import { extname } from 'node:path';
+import {
+  brotliCompressSync,
+  brotliDecompressSync,
+  constants as zlibConstants,
+  gunzipSync,
+  gzipSync,
+} from 'node:zlib';
+import { compareCodePoint } from './repro.ts';
+
+export type PrecompressEncoding = 'br' | 'gzip';
+
+export const PRECOMPRESS_GZIP_LEVEL = 9;
+export const PRECOMPRESS_BROTLI_QUALITY = 11;
+export const DEFAULT_PRECOMPRESS_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+
+export const PRECOMPRESS_EXTENSIONS: ReadonlySet<string> = new Set<string>([
+  '.html',
+  '.js',
+  '.mjs',
+  '.css',
+  '.json',
+  '.svg',
+  '.txt',
+  '.xml',
+  '.wasm',
+]);
+
+export interface PrecompressedSidecarEntry {
+  readonly path: string;
+  readonly sourcePath: string;
+  readonly encoding: PrecompressEncoding;
+  readonly bytes: number;
+  readonly sha256: string;
+}
+
+export interface GeneratedSidecar extends PrecompressedSidecarEntry {
+  readonly data: Uint8Array;
+}
+
+export interface PrecompressSummary {
+  readonly enabled: boolean;
+  readonly sidecars: readonly PrecompressedSidecarEntry[];
+  readonly totalGzipSidecarBytes: number;
+  readonly totalBrotliSidecarBytes: number;
+  readonly skippedCount: number;
+}
+
+export interface PrecompressInputEntry {
+  readonly relativePath: string;
+  readonly data: Uint8Array;
+}
+
+export interface GeneratePrecompressedSidecarsOptions {
+  readonly gzipLevel?: number;
+  readonly brotliQuality?: number;
+}
+
+export interface GeneratePrecompressedSidecarsResult {
+  readonly sidecars: readonly GeneratedSidecar[];
+  readonly totalGzipSidecarBytes: number;
+  readonly totalBrotliSidecarBytes: number;
+  readonly skippedCount: number;
+}
+
+export interface SidecarPayloadVerificationResult {
+  readonly ok: boolean;
+  readonly decompressedBytes?: number;
+  readonly actualSha256?: string;
+  readonly error?: string;
+}
+
+function sha256Hex(data: Uint8Array): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+export function isPrecompressiblePath(relativePath: string): boolean {
+  const ext = extname(relativePath).toLowerCase();
+  return PRECOMPRESS_EXTENSIONS.has(ext);
+}
+
+export function sidecarSuffixForEncoding(encoding: PrecompressEncoding): '.br' | '.gz' {
+  return encoding === 'br' ? '.br' : '.gz';
+}
+
+/**
+ * Produces RFC 1952 GZIP output with mtime bytes [4..7] zeroed and OS byte [9]
+ * normalized to 0xFF (unknown), ensuring byte-for-byte determinism across Windows,
+ * Linux, and macOS builds.
+ */
+export function compressDeterministicGzip(
+  raw: Uint8Array,
+  level = PRECOMPRESS_GZIP_LEVEL,
+): Uint8Array {
+  if (!Number.isInteger(level) || level < 1 || level > 9) {
+    throw new Error(`Invalid gzip level=${String(level)}: expected integer in [1, 9]`);
+  }
+  const compressed = gzipSync(raw, { level });
+  const normalized = new Uint8Array(compressed.byteLength);
+  normalized.set(compressed);
+  if (normalized.byteLength >= 10 && normalized[0] === 0x1f && normalized[1] === 0x8b) {
+    normalized[4] = 0x00;
+    normalized[5] = 0x00;
+    normalized[6] = 0x00;
+    normalized[7] = 0x00;
+    normalized[9] = 0xff;
+  }
+  return normalized;
+}
+
+/**
+ * Produces deterministic Brotli output (no timestamp or OS header fields in RFC 7932).
+ * Uses TEXT mode for UTF-8 assets (.js/.html/.css/.svg/.json/.txt/.xml) and GENERIC
+ * mode for binary .wasm payloads.
+ */
+export function compressDeterministicBrotli(
+  raw: Uint8Array,
+  relativePath: string,
+  quality = PRECOMPRESS_BROTLI_QUALITY,
+): Uint8Array {
+  if (!Number.isInteger(quality) || quality < 0 || quality > 11) {
+    throw new Error(`Invalid brotli quality=${String(quality)}: expected integer in [0, 11]`);
+  }
+  const ext = extname(relativePath).toLowerCase();
+  const mode =
+    ext === '.wasm'
+      ? zlibConstants.BROTLI_MODE_GENERIC
+      : zlibConstants.BROTLI_MODE_TEXT;
+
+  const compressed = brotliCompressSync(raw, {
+    params: {
+      [zlibConstants.BROTLI_PARAM_QUALITY]: quality,
+      [zlibConstants.BROTLI_PARAM_MODE]: mode,
+      [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.byteLength,
+    },
+  });
+  const out = new Uint8Array(compressed.byteLength);
+  out.set(compressed);
+  return out;
+}
+
+export function generatePrecompressedSidecars(
+  entries: readonly PrecompressInputEntry[],
+  options: GeneratePrecompressedSidecarsOptions = {},
+): GeneratePrecompressedSidecarsResult {
+  const gzipLevel = options.gzipLevel ?? PRECOMPRESS_GZIP_LEVEL;
+  const brotliQuality = options.brotliQuality ?? PRECOMPRESS_BROTLI_QUALITY;
+  if (!Number.isInteger(gzipLevel) || gzipLevel < 1 || gzipLevel > 9) {
+    throw new Error(`Invalid gzip level=${String(gzipLevel)}: expected integer in [1, 9]`);
+  }
+  if (!Number.isInteger(brotliQuality) || brotliQuality < 0 || brotliQuality > 11) {
+    throw new Error(`Invalid brotli quality=${String(brotliQuality)}: expected integer in [0, 11]`);
+  }
+
+  const existingLower = new Set<string>();
+  const existingDirsLower = new Set<string>();
+  const normalizedInputs: { readonly relativePath: string; readonly data: Uint8Array }[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const item = entries[i]!;
+    const relPath = item.relativePath.replace(/\\/g, '/');
+    const segments = relPath.split('/');
+    if (
+      relPath.length === 0 ||
+      relPath.startsWith('/') ||
+      /^[A-Za-z]:/.test(relPath) ||
+      /[\x00-\x1f\x7f]/.test(relPath) ||
+      segments.some((seg) => seg.length === 0 || seg === '.' || seg === '..')
+    ) {
+      throw new Error(`Unsafe input path for precompression: "${item.relativePath}"`);
+    }
+    const foldKey = relPath.toLowerCase();
+    if (existingLower.has(foldKey) || existingDirsLower.has(foldKey)) {
+      throw new Error(`Duplicate or colliding input path for precompression: "${relPath}"`);
+    }
+    for (let s = 1; s < segments.length; s += 1) {
+      const dirKey = segments.slice(0, s).join('/').toLowerCase();
+      if (existingLower.has(dirKey)) {
+        throw new Error(`Input path "${relPath}" collides with file "${dirKey}"`);
+      }
+      existingDirsLower.add(dirKey);
+    }
+    existingLower.add(foldKey);
+    normalizedInputs.push({ relativePath: relPath, data: item.data });
+  }
+
+  normalizedInputs.sort((a, b) => compareCodePoint(a.relativePath, b.relativePath));
+
+  const sidecars: GeneratedSidecar[] = [];
+  const emittedLower = new Set<string>();
+  let totalGzipSidecarBytes = 0;
+  let totalBrotliSidecarBytes = 0;
+  let skippedCount = 0;
+
+  for (let i = 0; i < normalizedInputs.length; i += 1) {
+    const item = normalizedInputs[i]!;
+    if (!isPrecompressiblePath(item.relativePath) || item.data.byteLength === 0) {
+      skippedCount += 2;
+      continue;
+    }
+
+    const gzPath = `${item.relativePath}.gz`;
+    const brPath = `${item.relativePath}.br`;
+    const gzFold = gzPath.toLowerCase();
+    const brFold = brPath.toLowerCase();
+    if (
+      existingLower.has(gzFold) ||
+      existingDirsLower.has(gzFold) ||
+      emittedLower.has(gzFold)
+    ) {
+      throw new Error(
+        `Precompressed sidecar "${gzPath}" collides with an existing artifact or directory in dist`,
+      );
+    }
+    if (
+      existingLower.has(brFold) ||
+      existingDirsLower.has(brFold) ||
+      emittedLower.has(brFold)
+    ) {
+      throw new Error(
+        `Precompressed sidecar "${brPath}" collides with an existing artifact or directory in dist`,
+      );
+    }
+
+    const gzData = compressDeterministicGzip(item.data, gzipLevel);
+    if (gzData.byteLength < item.data.byteLength) {
+      emittedLower.add(gzPath.toLowerCase());
+      totalGzipSidecarBytes += gzData.byteLength;
+      sidecars.push({
+        path: gzPath,
+        sourcePath: item.relativePath,
+        encoding: 'gzip',
+        bytes: gzData.byteLength,
+        sha256: sha256Hex(gzData),
+        data: gzData,
+      });
+    } else {
+      skippedCount += 1;
+    }
+
+    const brData = compressDeterministicBrotli(item.data, item.relativePath, brotliQuality);
+    if (brData.byteLength < item.data.byteLength) {
+      emittedLower.add(brPath.toLowerCase());
+      totalBrotliSidecarBytes += brData.byteLength;
+      sidecars.push({
+        path: brPath,
+        sourcePath: item.relativePath,
+        encoding: 'br',
+        bytes: brData.byteLength,
+        sha256: sha256Hex(brData),
+        data: brData,
+      });
+    } else {
+      skippedCount += 1;
+    }
+  }
+
+  sidecars.sort((a, b) => compareCodePoint(a.path, b.path));
+
+  return {
+    sidecars,
+    totalGzipSidecarBytes,
+    totalBrotliSidecarBytes,
+    skippedCount,
+  };
+}
+
+export function verifyPrecompressedSidecarPayload(params: {
+  readonly encoding: PrecompressEncoding;
+  readonly compressed: Uint8Array;
+  readonly expectedSourceSha256: string;
+  readonly expectedSourceBytes?: number;
+  readonly maxOutputLength?: number;
+}): SidecarPayloadVerificationResult {
+  const maxOutputLength =
+    params.maxOutputLength ??
+    (params.expectedSourceBytes !== undefined
+      ? Math.max(1024, Math.min(DEFAULT_PRECOMPRESS_MAX_OUTPUT_BYTES, params.expectedSourceBytes + 1024))
+      : DEFAULT_PRECOMPRESS_MAX_OUTPUT_BYTES);
+  if (!Number.isSafeInteger(maxOutputLength) || maxOutputLength < 1) {
+    return { ok: false, error: `Invalid maxOutputLength: ${String(maxOutputLength)}` };
+  }
+
+  let decompressed: Uint8Array;
+  try {
+    decompressed =
+      params.encoding === 'br'
+        ? brotliDecompressSync(params.compressed, { maxOutputLength })
+        : gunzipSync(params.compressed, { maxOutputLength });
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Failed to decompress ${params.encoding} sidecar: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  if (
+    params.expectedSourceBytes !== undefined &&
+    decompressed.byteLength !== params.expectedSourceBytes
+  ) {
+    return {
+      ok: false,
+      decompressedBytes: decompressed.byteLength,
+      error: `Decompressed byte length mismatch: expected ${params.expectedSourceBytes}, got ${decompressed.byteLength}`,
+    };
+  }
+
+  const actualSha256 = sha256Hex(decompressed);
+  const expected = params.expectedSourceSha256.toLowerCase();
+  if (actualSha256 !== expected) {
+    return {
+      ok: false,
+      decompressedBytes: decompressed.byteLength,
+      actualSha256,
+      error: `Decompressed SHA-256 mismatch: expected ${expected}, got ${actualSha256}`,
+    };
+  }
+
+  return {
+    ok: true,
+    decompressedBytes: decompressed.byteLength,
+    actualSha256,
+  };
+}
+
+export function stripSidecarBuffers(
+  sidecars: readonly GeneratedSidecar[],
+): readonly PrecompressedSidecarEntry[] {
+  return sidecars.map((s) => ({
+    path: s.path,
+    sourcePath: s.sourcePath,
+    encoding: s.encoding,
+    bytes: s.bytes,
+    sha256: s.sha256,
+  }));
+}
