@@ -109,7 +109,7 @@ export interface DefenseLineCueTone {
   fgAlpha: number;
   isCritical: boolean;
   visScale: number;
-  pulseWave: number;
+  pulsePhase: number;
   effectiveFlash: number;
 }
 
@@ -139,7 +139,7 @@ export function createDefenseLineCueToneScratch(): DefenseLineCueTone {
     fgAlpha: 0,
     isCritical: false,
     visScale: 0,
-    pulseWave: 0,
+    pulsePhase: 0,
     effectiveFlash: 0,
   };
 }
@@ -165,12 +165,12 @@ export function fillDefenseLineCueTone(
     flashVisible && Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
   const isFlashOn = flashVisible && clampedFlash > 0;
 
-  let pulseWave = 0;
+  let pulsePhase = 0;
   let effectiveFlash = 0;
   if (isFlashOn) {
     const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
-    pulseWave = 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * DEFENSE_PROXIMITY_PULSE_HZ * TWO_PI);
-    effectiveFlash = clampedFlash * (0.45 + 0.55 * pulseWave);
+    pulsePhase = 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * DEFENSE_PROXIMITY_PULSE_HZ * TWO_PI);
+    effectiveFlash = clampedFlash * (0.45 + 0.55 * pulsePhase);
   }
 
   const steadyHex = isCritical ? DEFENSE_LINE_CRITICAL_STEADY_HEX : DEFENSE_LINE_WARN_STEADY_HEX;
@@ -185,7 +185,7 @@ export function fillDefenseLineCueTone(
   out.fgAlpha = fgAlpha;
   out.isCritical = isCritical;
   out.visScale = visScale;
-  out.pulseWave = pulseWave;
+  out.pulsePhase = pulsePhase;
   out.effectiveFlash = effectiveFlash;
   return out;
 }
@@ -791,7 +791,7 @@ export function drawDefenseLineProximityCue(
       spread = 0;
     }
 
-    const bobY = tone.effectiveFlash * 1.4 * tone.pulseWave;
+    const bobY = tone.effectiveFlash * 1.4 * tone.pulsePhase;
     const bkApexVt = (bkLineW * 0.5 * Math.hypot(chevHalfW, chevH)) / chevHalfW;
     const minWingY = clipMinY + strokePad;
     const maxTipY = chevronMaxY - Math.max(strokePad, bkApexVt);

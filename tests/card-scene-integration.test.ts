@@ -2486,8 +2486,10 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         makeTestAsher({ id: 202, x: 270, y: 816, radius: 17 }),
         makeTestAsher({ id: 203, x: 220, y: 58, radius: 17 }),
       ];
+      s.fxGfx.resetStats();
       s.worldGfx.resetStats();
       s.renderWorld(1);
+      const unmarkedBoundaryFxTris = s.fxGfx.triangles.length;
       const unmarkedBoundaryWorldTris = s.worldGfx.triangles.slice();
 
       s.sim.ashers = [
@@ -2526,7 +2528,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.worldGfx.nanCount).toBe(0);
       expect(s.fxGfx.fillPathCalls).toBe(0);
       expect(s.worldGfx.fillPathCalls).toBe(0);
-      expect(s.fxGfx.triangles.length).toBe(baseFxTris);
+      expect(s.fxGfx.triangles.length).toBe(unmarkedBoundaryFxTris);
       const boundaryMarkerTris = extractAddedWorldTris(unmarkedBoundaryWorldTris, s.worldGfx.triangles);
       expect(boundaryMarkerTris.length).toBeGreaterThan(0);
       assertTrisClipped(boundaryMarkerTris, TOP_ENGAGE_Y, 'boundary ashers (worldGfx)');

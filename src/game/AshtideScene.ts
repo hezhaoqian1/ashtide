@@ -20726,7 +20726,7 @@ export class AshtideScene extends Phaser.Scene {
         const bTone = this.bulwarkToneScratch;
         const isWarderSource = lodBulwarkSource === 2;
         const chevW = r * 0.58;
-        const chevY = cy - ro * 0.82 - 5.5;
+        const chevY = cy - Math.max(ro, r + 1.8) * 0.82 - 5.5;
         const chevColor = isWarderSource
           ? asherFlashIntensity > 0
             ? lerpColor(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, asherFlashIntensity)
@@ -20760,7 +20760,7 @@ export class AshtideScene extends Phaser.Scene {
           : 0xd99226;
         const lawAlpha = 0.82 + 0.14 * asherFlashIntensity;
         const chevW = r * 0.56;
-        const chevY = cy - ro * 0.82 - 5.5;
+        const chevY = cy - Math.max(ro, r + 1.8) * 0.82 - 5.5;
         fillThickLineFast(g, cx - chevW, chevY + 3, cx, chevY - 3, 1.8, lawColor, lawAlpha, overlayClip);
         fillThickLineFast(g, cx, chevY - 3, cx + chevW, chevY + 3, 1.8, lawColor, lawAlpha, overlayClip);
       }
