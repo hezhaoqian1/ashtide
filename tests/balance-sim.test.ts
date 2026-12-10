@@ -9310,7 +9310,7 @@ describe('Headless balance simulator', () => {
     });
   });
 
-  describe('[Commit 5R / R34-SYS-1 & R34-SYS-4] #12/#14 2D world-px parity & strict isHoldingFire parity', () => {
+  describe('[Commit 5R / R34-SYS-1 & R34-SYS-4] #12 2D world-px parity & strict isHoldingFire parity', () => {
     it('[R34-SYS-1] evaluates #12 sniper-horizon distance via roadToWorldDistPx / ROAD_TO_WORLD_SCALE (WORLD_LATERAL_SCALE=2.0)', () => {
       const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
       const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;

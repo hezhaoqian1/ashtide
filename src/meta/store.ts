@@ -231,16 +231,10 @@ export class MetaProgressionStore {
       primaryRaw !== null
         ? primaryRaw
         : null;
-    this.pendingFutureArchiveRaw =
-      this.pendingBackupMirrorRaw !== null &&
-      loaded.status === 'ok' &&
-      backupRaw !== null &&
-      !isFutureMetaSaveRaw(this.pendingBackupMirrorRaw) &&
-      isValidChecksummedEnvelopeRaw(this.pendingBackupMirrorRaw) &&
-      isFutureMetaSaveRaw(backupRaw) &&
-      isValidChecksummedEnvelopeRaw(backupRaw)
-        ? backupRaw
-        : null;
+    this.pendingFutureArchiveRaw = MetaProgressionStore.resolvePendingFutureArchiveRaw(
+      this.pendingBackupMirrorRaw,
+      backupRaw,
+    );
   }
 
   public isReadOnly(): boolean {
@@ -281,6 +275,20 @@ export class MetaProgressionStore {
     const sync = this.syncExternalStorage();
     this.finishEarlySync(sync);
     return sync.synced;
+  }
+
+  private static resolvePendingFutureArchiveRaw(
+    targetRaw: string | null,
+    backupRaw: string | null,
+  ): string | null {
+    return targetRaw !== null &&
+      backupRaw !== null &&
+      !isFutureMetaSaveRaw(targetRaw) &&
+      isValidChecksummedEnvelopeRaw(targetRaw) &&
+      isFutureMetaSaveRaw(backupRaw) &&
+      isValidChecksummedEnvelopeRaw(backupRaw)
+      ? backupRaw
+      : null;
   }
 
   private isBackupProtectedFromMirror(targetRaw: string, rawBackup: string | null): boolean {
@@ -899,6 +907,10 @@ export class MetaProgressionStore {
             !result.ok && result.primarySaved === true && result.backupSaved === false
               ? encoded
               : null;
+          this.pendingFutureArchiveRaw = MetaProgressionStore.resolvePendingFutureArchiveRaw(
+            this.pendingBackupMirrorRaw,
+            backupRaw,
+          );
         }
       }
     }
@@ -1426,7 +1438,10 @@ export class MetaProgressionStore {
       this.pendingStorageHeal = false;
       this.pendingBackupMirrorRaw =
         !result.ok && result.primarySaved === true && result.backupSaved === false ? encoded : null;
-      this.pendingFutureArchiveRaw = null;
+      this.pendingFutureArchiveRaw = MetaProgressionStore.resolvePendingFutureArchiveRaw(
+        this.pendingBackupMirrorRaw,
+        backupRaw,
+      );
     }
     return {
       saveStatusChanged:
@@ -1767,7 +1782,10 @@ export class MetaProgressionStore {
       this.pendingStorageHeal = false;
       this.pendingBackupMirrorRaw =
         !result.ok && result.primarySaved === true && result.backupSaved === false ? encoded : null;
-      this.pendingFutureArchiveRaw = null;
+      this.pendingFutureArchiveRaw = MetaProgressionStore.resolvePendingFutureArchiveRaw(
+        this.pendingBackupMirrorRaw,
+        backupRaw,
+      );
     } else if (pendingOp !== undefined) {
       this.recordPendingMutation(pendingOp);
     }

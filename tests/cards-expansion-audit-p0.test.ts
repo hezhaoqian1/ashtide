@@ -1288,8 +1288,9 @@ describe('Post-4G Audit (da8e6dfe) 5-Fix Red-to-Green Suite', () => {
 });
 
 describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
-  it('[6Cat-1 | P0] #08 charge_release_cadence counts inside 5.5x soft-cap, does NOT inflate #35/#36/#37/#42/#43/#56 specDmg caps, and normalizes #08+#43 transfer DPS on ashrain', () => {
-    // A. Soft-cap ceiling stays <= 5.5x UNINFLATED base damage (mawbore base 56 -> <= 308, NOT 90.16 * 5.5 = 495.88!)
+  it('[6Cat-1 | P0] #08 charge_release_cadence preserves per-shot 5.5x soft-cap (Q10G neutral 1.61x/0.62x parity), does NOT inflate #35/#36/#37/#42/#43/#56 specDmg caps, and normalizes #08+#43 transfer DPS on ashrain', () => {
+    // A. [Q10G · 2a587bf2 #2 P1] #08 (1.61x dmg / 0.62x FR = 0.998x DPS neutral conversion) uses real per-shot spec.damage (56 * 1.61 = 90.16) inside conditional soft-cap
+    // so true condMult <= 4.0x is never penalized, while extreme conditional stacks still soft-cap <= 5.5x spec.damage (<= 495.88)
     const mawOpts = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore);
     const softSim = createSimState(99101, {
       ...mawOpts,
@@ -1301,9 +1302,11 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     expect(applyUpgradeCard(softSim, 'chassis-charge-capacitor')).toBe(true); // #08: 56 * 1.61 = 90.16
     expect(applyUpgradeCard(softSim, 'chassis-gearshift-surge')).toBe(true);
     const dummy = makeTestAsher({ id: 9911, x: TURRET_X, y: 500, hp: 10_000, maxHp: 10_000 });
-    const extremeRaw = 56 * 12; // 12x uninflated base
+    const chargedSpec = softSim.turret.spec.damage; // 56 * 1.61 = 90.16
+    const extremeRaw = chargedSpec * 12; // 12x per-shot spec.damage
     const capped = applyExpansionConditionalDamageSoftCap(softSim, dummy, extremeRaw, false, 1, 1);
-    expect(capped).toBeLessThanOrEqual(56 * 5.5 + 1e-6);
+    expect(capped).toBeLessThanOrEqual(chargedSpec * 5.5 + 1e-6);
+    expect(capped).toBeGreaterThan(chargedSpec * 4.0);
 
     // B. #36 ember blast scales off uninflated base (mawbore: 3 + 56*0.14 = 10.84, NOT 3 + 90.16*0.14 = 15.62)
     const emberSim = createSimState(99102, {

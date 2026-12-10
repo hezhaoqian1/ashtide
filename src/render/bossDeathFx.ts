@@ -476,7 +476,7 @@ function easeOutBlast(progress: number): number {
 }
 
 const BOSS_DEATH_NON_FLASH_OUTER_COLOR = 0x332a25;
-const BOSS_DEATH_FLASH_OUTER_COLOR = 0x3b2a22;
+const BOSS_DEATH_FLASH_OUTER_COLOR = 0x3b2a25;
 const BOSS_DEATH_NON_FLASH_EMBER_COLOR = 0xa8743c;
 
 /**
@@ -1562,8 +1562,10 @@ export class BossDeathFxController {
         stage0.flashCoreColor = resolveSafeFlashTargetColor(
           this.activeNonFlashRingColor,
           stage0.flashCoreColor,
-          1,
+          0.72,
           0,
+          0.34,
+          0.1,
         );
         stage0.flashRingColor = resolveSafeFlashTargetColor(
           this.activeNonFlashRingColor,
@@ -1581,8 +1583,10 @@ export class BossDeathFxController {
         stage1.flashCoreColor = resolveSafeFlashTargetColor(
           this.activeNonFlashRingColor,
           stage1.flashCoreColor,
-          1,
+          0.72,
           0,
+          0.34,
+          0.1,
         );
         stage1.flashRingColor = resolveSafeFlashTargetColor(
           this.activeNonFlashRingColor,
@@ -1600,8 +1604,10 @@ export class BossDeathFxController {
         stage2.flashCoreColor = resolveSafeFlashTargetColor(
           this.activeNonFlashRingColor,
           stage2.flashCoreColor,
-          1,
+          0.72,
           0,
+          0.34,
+          0.1,
         );
         stage2.flashRingColor = resolveSafeFlashTargetColor(
           this.activeNonFlashRingColor,
@@ -1619,8 +1625,10 @@ export class BossDeathFxController {
         stage3.flashCoreColor = resolveSafeFlashTargetColor(
           this.activeNonFlashRingColor,
           stage3.flashCoreColor,
-          1,
+          0.72,
           0,
+          0.34,
+          0.1,
         );
         stage3.flashRingColor = resolveSafeFlashTargetColor(
           this.activeNonFlashRingColor,
@@ -1705,8 +1713,10 @@ export class BossDeathFxController {
       stage.flashCoreColor = resolveSafeFlashTargetColor(
         this.activeNonFlashRingColor,
         stage.flashCoreColor,
-        1,
+        0.72,
         0,
+        0.34,
+        0.1,
       );
       stage.flashRingColor = resolveSafeFlashTargetColor(
         this.activeNonFlashRingColor,

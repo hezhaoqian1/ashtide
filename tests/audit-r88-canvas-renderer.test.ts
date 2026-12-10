@@ -892,10 +892,19 @@ describe('[R88-F2 · P1] Strict 2-Pass dark backing on #10/#11/#12, Bastion shie
 
         const plainOps = extractRotatedEnemyOps(plain, flashIntensity);
         const stackedOps = extractRotatedEnemyOps(stacked, flashIntensity);
-        const overlayOps = stackedOps.slice(plainOps.length);
+        const coreColor = PALETTE.enemies[kind].core.toUpperCase();
+        const coreIdx = stackedOps.findIndex(
+          (op) => op.op === 'fill' && op.color.toUpperCase() === coreColor && op.arcs.length === 1,
+        );
+        expect(coreIdx, `base ${kind}@${flashIntensity}: core plate present`).toBeGreaterThanOrEqual(
+          3,
+        );
+        expect(stackedOps.length).toBeGreaterThan(plainOps.length);
+        // Skip only pre-detail hull/rim/corePlate ops so strict 2-Pass is enforced across ALL base + overlay bright details
+        const detailOps = stackedOps.slice(coreIdx + 1);
 
-        const backingOps = overlayOps.filter(isDarkBackingOp);
-        const brightFgOps = overlayOps.filter(isBrightForegroundOp);
+        const backingOps = detailOps.filter(isDarkBackingOp);
+        const brightFgOps = detailOps.filter(isBrightForegroundOp);
 
         // Non-boss: charge(1) + selfDestruct(1) + enraged(2) + shield(1) = 5 dark backings
         // Boss: charge(1) + shield(1) = 2 dark backings (selfDestruct & enraged excluded on boss)

@@ -322,11 +322,18 @@ function makeSampleRunReport(overrides?: {
       measuredFrames: gameplay.measuredFrames,
       hitstopFrozenFrames,
       hitstopFrozenFrameRatio: 0,
-      effectiveFps: 2666.67,
-      combatEffectiveFps: 2711.86,
-      rafDtMs: makeFrameStats(gameplay.measuredFrames),
+      effectiveFps: Math.round(((gameplay.measuredFrames * 1000) / 12000) * 100) / 100,
+      combatEffectiveFps:
+        gameplay.combatFrames > 1
+          ? 500
+          : Math.round(
+              (((gameplay.combatFrames > 0 ? gameplay.combatFrames : gameplay.measuredFrames) * 1000) /
+                11800) *
+                100,
+            ) / 100,
+      rafDtMs: makeFrameStats(Math.max(0, gameplay.measuredFrames - 1)),
       frameWorkMs: makeFrameStats(gameplay.measuredFrames),
-      combatRafDtMs: makeFrameStats(gameplay.combatFrames),
+      combatRafDtMs: makeFrameStats(Math.max(0, gameplay.combatFrames - 1)),
       combatFrameWorkMs: makeFrameStats(gameplay.combatFrames),
       simActiveCombatFrameWorkMs: makeFrameStats(Math.max(0, gameplay.combatFrames - hitstopFrozenFrames)),
       perfByTide: {
@@ -4807,6 +4814,523 @@ describe('Playtest Harness Regression Suite', () => {
       const sumWork = res.combatFrameWorkMs.reduce((a: number, b: number) => a + b, 0);
       expect(sumWork).toBeLessThanOrEqual(res.combatWallDurationMs + 0.01);
     });
+
+    it('[R57-2] same-tick consecutive multi-round upgrade drafts preserve first pick, wait full 300ms for subsequent rounds, and leak zero internal fields', () => {
+      const box = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'tactical',
+        maxFrames: 75,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+      });
+
+      const round1Choices: readonly TelemetryUpgradeChoice[] = [
+        { id: 'chassis-kill-vent', name: '杀烬急冷', kind: 'rule_card' },
+        { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+        { id: 'ballistics-ricochet-shrapnel', name: '跳弹碎片', kind: 'rule_card' },
+      ];
+      const round2Choices: readonly TelemetryUpgradeChoice[] = [
+        { id: 'tuning-cooling-fins', name: '散热鳍片', kind: 'field_tuning' },
+        { id: 'tuning-autoloader-springs', name: '复进簧', kind: 'field_tuning' },
+        { id: 'tuning-capacitor-bank', name: '蓄能电容', kind: 'field_tuning' },
+      ];
+
+      let round: 1 | 2 | 3 | 'combat' = 1;
+      let tick = 500;
+      let tide = 5;
+      const applied: string[] = [];
+      let handledDigitCount = 0;
+      let round1LockedOnce = false;
+      let frameCounter = 0;
+      let round1ConsumedFrame = -1;
+      let round2KeyFrame = -1;
+      let round2ConsumedFrame = -1;
+      let round3KeyFrame = -1;
+      const expectedCardIds: string[] = [];
+
+      const makeCurrentUpgradeTelemetry = (): TelemetrySnapshot => {
+        if (round === 'combat') {
+          return makeTelemetrySnapshot({
+            tick,
+            tide,
+            phase: 'combat',
+            activeDraftKind: null,
+            upgradeChoices: [],
+            appliedUpgrades: applied.slice(),
+          });
+        }
+        const choices = round === 1 ? round1Choices : round2Choices;
+        const activeDraftKind = round === 1 ? 'rule_card' : 'field_tuning';
+        return makeTelemetrySnapshot({
+          tick,
+          tide,
+          phase: 'upgrade',
+          activeDraftKind,
+          upgradeChoices: choices,
+          appliedUpgrades: applied.slice(),
+        });
+      };
+
+      box.setTelemetry(makeCurrentUpgradeTelemetry());
+
+      const loop = (): void => {
+        frameCounter += 1;
+        const digitDowns = box.keyEvents.filter(
+          (ev) => ev.type === 'keydown' && ev.code.startsWith('Digit'),
+        );
+        if (digitDowns.length > handledDigitCount) {
+          const latest = digitDowns[digitDowns.length - 1]!;
+          handledDigitCount = digitDowns.length;
+          const slotIdx = Math.max(0, Math.min(2, Number(latest.key) - 1));
+          if (round === 1) {
+            if (!round1LockedOnce) {
+              // Simulate input lock active on first press: draft stays on Round 1 unchanged
+              round1LockedOnce = true;
+            } else {
+              const chosen = round1Choices[slotIdx]!;
+              applied.push(chosen.id);
+              expectedCardIds.push(chosen.id);
+              round1ConsumedFrame = frameCounter;
+              // Same tick (500), same tide (5), still phase='upgrade' — switches immediately to Round 2
+              round = 2;
+            }
+          } else if (round === 2) {
+            round2KeyFrame = frameCounter;
+            const chosen = round2Choices[slotIdx]!;
+            applied.push(chosen.id);
+            expectedCardIds.push(chosen.id);
+            round2ConsumedFrame = frameCounter;
+            // Same tick (500), same tide (5), identical draftKey choices — only appliedUpgrades.length advances!
+            round = 3;
+          } else if (round === 3) {
+            round3KeyFrame = frameCounter;
+            const chosen = round2Choices[slotIdx]!;
+            applied.push(chosen.id);
+            expectedCardIds.push(chosen.id);
+            round = 'combat';
+            tick = 501;
+            tide = 6;
+          }
+        } else if (round === 'combat') {
+          tick += 1;
+        }
+        box.setTelemetry(makeCurrentUpgradeTelemetry());
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      // Boot & resume frame-0 warmup-complete pause
+      box.pumpOneNativeRaf();
+      expect(box.notifications.some((n) => n['type'] === 'warmup-complete')).toBe(true);
+      box.resumeFromScreenshot();
+
+      for (let i = 0; i < 80; i += 1) {
+        if (box.notifications.some((n) => n['type'] === 'done')) break;
+        if (!box.pumpOneNativeRaf()) break;
+      }
+
+      const res = box.getResult();
+      expect(
+        res.upgradesPicked,
+        '[R57-2] all 3 same-tick upgrade picks (diff draftKey + identical draftKey) must be recorded without dropping Round 1 or Round 2',
+      ).toHaveLength(3);
+      expect(res.upgradesPicked.map((p) => p.cardId)).toEqual(expectedCardIds);
+      expect(res.upgradesPicked.map((p) => p.draftKind)).toEqual([
+        'rule_card',
+        'field_tuning',
+        'field_tuning',
+      ]);
+      expect(
+        round2KeyFrame - round1ConsumedFrame,
+        '[R57-2] Round 2 on same tick must wait full >= 18 frames (300ms) instead of 4-frame (~60ms) input-lock retry grab',
+      ).toBeGreaterThanOrEqual(18);
+      expect(
+        round3KeyFrame - round2ConsumedFrame,
+        '[R57-2] Round 3 with identical same-tick choices must also detect consumption via appliedUpgrades.length and wait full >= 18 frames (300ms)',
+      ).toBeGreaterThanOrEqual(18);
+
+      // Verify zero internal helper properties (draftKey / appliedCount) leak into public UpgradePickRecord entries
+      const expectedKeys = ['cardId', 'cardName', 'draftKind', 'frame', 'slotIndex', 'tick', 'tide'];
+      for (const pick of res.upgradesPicked) {
+        expect(Object.keys(pick).sort()).toEqual(expectedKeys);
+      }
+      expect(res.offeredCardIds['chassis-kill-vent']).toBe(1);
+      expect(res.offeredCardIds['tuning-cooling-fins']).toBe(2);
+    });
+
+    it('[R57-5] overheat spanning warmup->measured boundary counts once in overheatCount/overheatsInTide, avoids cross-tide double-count, and passes validateRunReport', () => {
+      // (a) Overheat begins on last warmup frame and stays active for 2 measured combat frames -> overheatCount MUST be 1 (not 0)
+      const box1 = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 6,
+        warmupFrames: 3,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+      });
+      let step1 = 0;
+      box1.setTelemetry(
+        makeTelemetrySnapshot({
+          tick: 0,
+          tide: 1,
+          phase: 'combat',
+          turret: {
+            heat: 20,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            throttleLabel: '1档',
+            inRedlineZone: false,
+            redlineDamageBonus: 0,
+          },
+        }),
+      );
+      const loop1 = (): void => {
+        step1 += 1;
+        box1.advanceWallMs(2);
+        // step 1..2: warmup normal; step 3: LAST warmup frame enters overheat; step 4..5: measured frames still overheated; step 6..9: cooled
+        const overheated = step1 >= 3 && step1 <= 5;
+        box1.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: step1,
+            tide: 1,
+            phase: 'combat',
+            turret: {
+              heat: overheated ? 85 : 35,
+              maxHeat: 100,
+              overheated,
+              throttleTier: overheated ? 0 : 1,
+              throttleLabel: overheated ? '0档' : '1档',
+              inRedlineZone: false,
+              redlineDamageBonus: 0,
+            },
+          }),
+        );
+        box1.registerGameRaf(loop1);
+      };
+      box1.registerGameRaf(loop1);
+
+      let handled1 = 0;
+      for (let i = 0; i < 30; i += 1) {
+        if (!box1.pumpOneNativeRaf()) break;
+        while (handled1 < box1.notifications.length) {
+          const n = box1.notifications[handled1]!;
+          handled1 += 1;
+          if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+            box1.resumeFromScreenshot();
+          }
+        }
+        if (box1.notifications.some((n) => n['type'] === 'done')) break;
+      }
+
+      const res1 = box1.getResult();
+      expect(res1.overheatedFrames).toBe(2);
+      expect(
+        res1.overheatCount,
+        '[R57-5] active overheat carried from last warmup frame into measured frame 1 must increment overheatCount to 1',
+      ).toBe(1);
+      expect(res1.tideTimeline).toHaveLength(1);
+      expect(res1.tideTimeline[0]?.overheatsInTide).toBe(1);
+      expect(res1.tideTimeline[0]?.overheatedFrames).toBe(2);
+
+      // Cross-check against validateRunReport (stats.ts:916-925 validateThrottleAndRedlineConsistency)
+      const report1 = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          combatFrames: res1.combatFrames,
+          measuredFrames: res1.measuredFrames,
+          renderedFrames: res1.renderedFrames,
+          warmupFrames: res1.warmupFrames,
+          redlineFrames: res1.redlineFrames,
+          redlineFrameRatio: 0,
+          overheatedFrames: res1.overheatedFrames,
+          overheatedFrameRatio: Number((res1.overheatedFrames / res1.combatFrames).toFixed(4)),
+          overheatCount: res1.overheatCount,
+          throttleTierFrames: res1.throttleTierFrames,
+          throttleDownCount: 0,
+          throttleUpCount: 0,
+          observedThrottleChanges: res1.observedThrottleChanges,
+          tideTimeline: res1.tideTimeline,
+        },
+      });
+      const ohIssues = validateRunReport('r57-5', report1).errors.filter((m) =>
+        m.includes('overheat'),
+      );
+      expect(ohIssues).toEqual([]);
+
+      // (b) Cross-tide continuous warmup-boundary overheat does NOT double-count on Tide 2, while a fresh episode in Tide 2 DOES count
+      const box2 = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 7,
+        warmupFrames: 3,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+      });
+      let step2 = 0;
+      box2.setTelemetry(makeTelemetrySnapshot({ tick: 0, tide: 1, phase: 'combat' }));
+      const loop2 = (): void => {
+        step2 += 1;
+        box2.advanceWallMs(2);
+        // Warmup: step 1 overheated, step 2 cooled, step 3 overheated
+        // Measured: step 4 (T1) overheated [episode 1], step 5 (T2) still overheated [same episode 1],
+        // step 6 (T2) cooled, step 7..8 (T2) overheated [episode 2], step 9..10 (T2) cooled
+        const overheated = step2 === 1 || step2 === 3 || step2 === 4 || step2 === 5 || step2 === 7 || step2 === 8;
+        const tide = step2 >= 5 ? 2 : 1;
+        box2.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: step2,
+            tide,
+            phase: 'combat',
+            turret: {
+              heat: overheated ? 85 : 35,
+              maxHeat: 100,
+              overheated,
+              throttleTier: overheated ? 0 : 1,
+              throttleLabel: overheated ? '0档' : '1档',
+              inRedlineZone: false,
+              redlineDamageBonus: 0,
+            },
+          }),
+        );
+        box2.registerGameRaf(loop2);
+      };
+      box2.registerGameRaf(loop2);
+
+      let handled2 = 0;
+      for (let i = 0; i < 30; i += 1) {
+        if (!box2.pumpOneNativeRaf()) break;
+        while (handled2 < box2.notifications.length) {
+          const n = box2.notifications[handled2]!;
+          handled2 += 1;
+          if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+            box2.resumeFromScreenshot();
+          }
+        }
+        if (box2.notifications.some((n) => n['type'] === 'done')) break;
+      }
+
+      const res2 = box2.getResult();
+      expect(res2.overheatedFrames).toBe(4);
+      expect(res2.overheatCount).toBe(2);
+      const t1 = res2.tideTimeline.find((e) => e.tide === 1);
+      const t2 = res2.tideTimeline.find((e) => e.tide === 2);
+      expect(t1?.overheatsInTide).toBe(1);
+      expect(t2?.overheatsInTide).toBe(1);
+
+      // (c) Warmup-only overheat that fully clears before measured frame 1 stays 0
+      const box3 = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 4,
+        warmupFrames: 3,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+      });
+      let step3 = 0;
+      box3.setTelemetry(makeTelemetrySnapshot({ tick: 0, tide: 1, phase: 'combat' }));
+      const loop3 = (): void => {
+        step3 += 1;
+        box3.advanceWallMs(2);
+        const overheated = step3 <= 2;
+        box3.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: step3,
+            tide: 1,
+            phase: 'combat',
+            turret: {
+              heat: overheated ? 85 : 30,
+              maxHeat: 100,
+              overheated,
+              throttleTier: overheated ? 0 : 1,
+              throttleLabel: overheated ? '0档' : '1档',
+              inRedlineZone: false,
+              redlineDamageBonus: 0,
+            },
+          }),
+        );
+        box3.registerGameRaf(loop3);
+      };
+      box3.registerGameRaf(loop3);
+
+      let handled3 = 0;
+      for (let i = 0; i < 20; i += 1) {
+        if (!box3.pumpOneNativeRaf()) break;
+        while (handled3 < box3.notifications.length) {
+          const n = box3.notifications[handled3]!;
+          handled3 += 1;
+          if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+            box3.resumeFromScreenshot();
+          }
+        }
+        if (box3.notifications.some((n) => n['type'] === 'done')) break;
+      }
+
+      const res3 = box3.getResult();
+      expect(res3.overheatCount).toBe(0);
+      expect(res3.overheatedFrames).toBe(0);
+      expect(res3.tideTimeline[0]?.overheatsInTide).toBe(0);
+    });
+
+    it('[R56-6] preserves T8 peak-horde while capturing peak-horde-late once at T14+ >= max(36, ceil(1.5x initial)) with mid-road combat', () => {
+      const makeRoadHorde = (count: number, simY: number): TelemetryAsherSnapshot[] =>
+        Array.from({ length: count }, (_, idx) =>
+          makeAsher({
+            id: 9000 + idx,
+            kind: 'ash-dragger',
+            simX: 120 + (idx % 10) * 30,
+            simY,
+            hp: 50,
+            maxHp: 50,
+          }),
+        );
+
+      // (a) Dynamic 1.5x scaling: T8 peak-horde fires at 25 visible road ashers -> T14 late threshold is max(36, ceil(25*1.5)) = 38
+      const box1 = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 12,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: true,
+      });
+
+      const stages1: ReadonlyArray<{ readonly tide: number; readonly count: number; readonly simY: number }> = [
+        { tide: 8, count: 25, simY: 320 }, // frame 1: triggers peak-horde (peakHordeCapturedRoadCount = 25)
+        { tide: 13, count: 60, simY: 320 }, // frame 2: tide < 14 -> must NOT trigger peak-horde-late
+        { tide: 14, count: 37, simY: 320 }, // frame 3: 37 < ceil(25 * 1.5) = 38 -> must NOT trigger peak-horde-late
+        { tide: 14, count: 44, simY: 200 }, // frame 4: simY=200 -> hasMidRoadCombat=false -> must NOT trigger
+        { tide: 14, count: 38, simY: 320 }, // frame 5: 38 >= 38 & tide >= 14 & mid-road -> triggers peak-horde-late ONCE
+        { tide: 16, count: 95, simY: 320 }, // frame 6: already latched -> no duplicate key
+        { tide: 18, count: 120, simY: 320 }, // frame 7: already latched -> no duplicate key
+      ];
+      let step1 = 0;
+      box1.setTelemetry(makeTelemetrySnapshot({ tick: 0, tide: 8, phase: 'combat', ashers: [] }));
+      const loop1 = (): void => {
+        const stage = stages1[Math.min(step1, stages1.length - 1)]!;
+        step1 += 1;
+        box1.advanceWallMs(2);
+        box1.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: step1,
+            tide: stage.tide,
+            phase: 'combat',
+            ashers: makeRoadHorde(stage.count, stage.simY),
+            horde: {
+              activeCount: stage.count,
+              reserveCount: 0,
+              horizonPressure: 0.5,
+              swarmLodCount: 0,
+              eliteCount: 2,
+              lastKillClusterTier: null,
+              lastKillClusterCount: 0,
+              lastAggregatedHits: 0,
+              lastAggregatedSpawns: 0,
+            },
+          }),
+        );
+        box1.registerGameRaf(loop1);
+      };
+      box1.registerGameRaf(loop1);
+
+      const shots1: Array<{ readonly key: string; readonly tide: number; readonly frame: number }> = [];
+      let handled1 = 0;
+      for (let i = 0; i < 60; i += 1) {
+        if (!box1.pumpOneNativeRaf()) break;
+        while (handled1 < box1.notifications.length) {
+          const n = box1.notifications[handled1]!;
+          handled1 += 1;
+          if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+            box1.resumeFromScreenshot();
+          } else if (n['type'] === 'screenshot') {
+            shots1.push({
+              key: String(n['key']),
+              tide: Number(n['tide']),
+              frame: Number(n['frame']),
+            });
+            box1.resumeFromScreenshot();
+          }
+        }
+        if (box1.notifications.some((n) => n['type'] === 'done')) break;
+      }
+
+      const peakShots1 = shots1.filter((s) => s.key === 'peak-horde');
+      const lateShots1 = shots1.filter((s) => s.key === 'peak-horde-late');
+      expect(peakShots1).toEqual([{ key: 'peak-horde', tide: 8, frame: 1 }]);
+      expect(
+        lateShots1,
+        '[R56-6] peak-horde-late must fire once at frame 5 (T14, 38 >= ceil(25*1.5) with mid-road combat), not earlier at T13/37/no-mid-road and never duplicated',
+      ).toEqual([{ key: 'peak-horde-late', tide: 14, frame: 5 }]);
+
+      // (b) Floor-36 check: T8 peak-horde fires at 18 visible road ashers (ceil(18*1.5)=27 < 36) -> T14 must require >= 36
+      const box2 = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 6,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: true,
+      });
+      const stages2: ReadonlyArray<{ readonly tide: number; readonly count: number }> = [
+        { tide: 8, count: 18 }, // frame 1: triggers peak-horde (peakHordeCapturedRoadCount = 18)
+        { tide: 14, count: 35 }, // frame 2: 35 >= 27 but < 36 floor -> must NOT trigger peak-horde-late
+        { tide: 14, count: 36 }, // frame 3: 36 >= max(36, 27) -> triggers peak-horde-late
+        { tide: 15, count: 80 }, // frame 4: already latched
+      ];
+      let step2 = 0;
+      box2.setTelemetry(makeTelemetrySnapshot({ tick: 0, tide: 8, phase: 'combat', ashers: [] }));
+      const loop2 = (): void => {
+        const stage = stages2[Math.min(step2, stages2.length - 1)]!;
+        step2 += 1;
+        box2.advanceWallMs(2);
+        box2.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: step2,
+            tide: stage.tide,
+            phase: 'combat',
+            ashers: makeRoadHorde(stage.count, 320),
+          }),
+        );
+        box2.registerGameRaf(loop2);
+      };
+      box2.registerGameRaf(loop2);
+
+      const shots2: Array<{ readonly key: string; readonly tide: number; readonly frame: number }> = [];
+      let handled2 = 0;
+      for (let i = 0; i < 40; i += 1) {
+        if (!box2.pumpOneNativeRaf()) break;
+        while (handled2 < box2.notifications.length) {
+          const n = box2.notifications[handled2]!;
+          handled2 += 1;
+          if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+            box2.resumeFromScreenshot();
+          } else if (n['type'] === 'screenshot') {
+            shots2.push({
+              key: String(n['key']),
+              tide: Number(n['tide']),
+              frame: Number(n['frame']),
+            });
+            box2.resumeFromScreenshot();
+          }
+        }
+        if (box2.notifications.some((n) => n['type'] === 'done')) break;
+      }
+
+      expect(shots2.filter((s) => s.key === 'peak-horde')).toEqual([
+        { key: 'peak-horde', tide: 8, frame: 1 },
+      ]);
+      expect(shots2.filter((s) => s.key === 'peak-horde-late')).toEqual([
+        { key: 'peak-horde-late', tide: 14, frame: 3 },
+      ]);
+    });
   });
 
   describe('10. Deep Bot Policy, Node Type-Stripping, In-Flight Abort & B3 Cleanup', () => {
@@ -9023,8 +9547,9 @@ describe('Playtest Harness Regression Suite', () => {
       expect(decSafe.action).toBe('none');
       expect(decSafe.holdFire).toBe(false);
 
-      // (f) Active prior RMB hold (prevHoldFire=true) is preserved across hitstop, while overheated NEVER holds RMB
+      // (f) Active prior throttle RMB hold (lastThrottleHoldFire=true) is preserved across hitstop, while overheated NEVER holds RMB
       const ctlPrior = bot.createControllerState();
+      ctlPrior.lastThrottleHoldFire = true;
       ctlPrior.lastHoldFire = true;
       const decPrior = bot.decideThrottleAction(
         'tactical',
@@ -23976,6 +24501,335 @@ describe('Playtest Harness Regression Suite', () => {
       }
       expect(overheats, 'ashlance+#22+2x cooling-fins tpf=2 live hexer trial must have 0 overheats').toBe(0);
       expect(redlineTicks / 720, 'ashlance+#22+2x cooling-fins must sustain healthy Redline uptime').toBeGreaterThanOrEqual(0.6);
+    });
+  });
+
+  describe('46. R57 Track A Hitstop RMB Hygiene & Dwell Continuity (R57-1)', () => {
+    it('[R57-1] isolates hitstop RMB from aimHoldFire pollution, bypasses on wall breach (>=740), initializes/clears dwell across hitstop transitions, and keeps #26 comment parity', () => {
+      const liveBot = createBotPolicyRuntime(readLiveBotCardConstants());
+      const midRoadTarget = [makeAsher({ id: 7001, kind: 'ash-dragger', simX: TURRET_X, simY: 450 })];
+      const wallBreachTarget = [makeAsher({ id: 7002, kind: 'ash-dragger', simX: TURRET_X, simY: 750 })];
+      const interruptBoss = [
+        makeAsher({
+          id: 7003,
+          kind: 'tidebringer-ironspine',
+          name: '执潮者 · 铁脊',
+          isBoss: true,
+          formIndex: 1,
+          simX: TURRET_X,
+          simY: 480,
+          hp: 3000,
+          maxHp: 3000,
+          telegraphKind: 'lunge_surge',
+        }),
+      ];
+
+      // (a) Aim-only holdFire (e.g., empty road / out-of-range mawbore) pollutes controller.lastHoldFire,
+      //     but MUST NOT leak into hitstop throttle holdFire when controller.lastThrottleHoldFire === false.
+      const aimOnlyCtrl = liveBot.createControllerState();
+      const decAimOnly = liveBot.decideThrottleAction(
+        'tactical',
+        'mawbore',
+        {
+          tick: 100,
+          tide: 6,
+          hitstopMs: 0,
+          hp: 138,
+          maxHp: 138,
+          hasEngageable: false,
+          aimHoldFire: true,
+          ashers: [],
+          turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        aimOnlyCtrl,
+        [],
+      );
+      expect(decAimOnly.holdFire).toBe(false);
+      expect(aimOnlyCtrl.lastThrottleHoldFire).toBe(false);
+      expect(aimOnlyCtrl.lastHoldFire).toBe(true);
+
+      const decHitstopAfterAim = liveBot.decideThrottleAction(
+        'tactical',
+        'mawbore',
+        {
+          tick: 101,
+          tide: 6,
+          hitstopMs: 32,
+          hp: 138,
+          maxHp: 138,
+          hasEngageable: true,
+          aimHoldFire: false,
+          ashers: midRoadTarget,
+          turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        aimOnlyCtrl,
+        [],
+      );
+      expect(decHitstopAfterAim.action).toBe('none');
+      expect(
+        decHitstopAfterAim.holdFire,
+        '[R57-1] aimHoldFire-only lastHoldFire must NOT leak into hitstop throttle holdFire',
+      ).toBe(false);
+      expect(aimOnlyCtrl.lastThrottleHoldFire).toBe(false);
+
+      // (b1) Active throttle holdFire is bypassed & dwell cleared during hitstop when maxAsherSimY >= 740 (started < 740)
+      const breachCtrl1 = liveBot.createControllerState();
+      breachCtrl1.lastThrottleHoldFire = true;
+      breachCtrl1.lastHoldFire = true;
+      breachCtrl1.holdFireStartTick = 200;
+      breachCtrl1.holdFireStartHeatRatio = 0.72;
+      breachCtrl1.holdFireStartMaxAsherSimY = 500;
+      const decBreach1 = liveBot.decideThrottleAction(
+        'tactical',
+        'ridgebreaker',
+        {
+          tick: 201,
+          tide: 8,
+          hitstopMs: 24,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: wallBreachTarget,
+          turret: { heat: 70, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        breachCtrl1,
+        [],
+      );
+      expect(decBreach1.action).toBe('none');
+      expect(
+        decBreach1.holdFire,
+        '[R57-1] wall breach (simY >= 740) during hitstop must release prior throttle holdFire',
+      ).toBe(false);
+      expect(breachCtrl1.lastThrottleHoldFire).toBe(false);
+      expect(breachCtrl1.holdFireStartTick).toBe(-1000);
+
+      // (b2) Even when holdFireStartMaxAsherSimY was ALREADY >= 740 and heldTicks < 4, hitstop wall-breach release
+      //      MUST NOT be pulled back to holdFire=true by dwell, and dwell MUST be cleared for unfreeze!
+      const breachCtrl2 = liveBot.createControllerState();
+      breachCtrl2.lastThrottleHoldFire = true;
+      breachCtrl2.lastHoldFire = true;
+      breachCtrl2.holdFireStartTick = 220;
+      breachCtrl2.holdFireStartHeatRatio = 0.72;
+      breachCtrl2.holdFireStartMaxAsherSimY = 750;
+      const decBreach2 = liveBot.decideThrottleAction(
+        'tactical',
+        'ridgebreaker',
+        {
+          tick: 221,
+          tide: 8,
+          hitstopMs: 24,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: wallBreachTarget,
+          turret: { heat: 70, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        breachCtrl2,
+        [],
+      );
+      expect(
+        decBreach2.holdFire,
+        '[R57-1] hitstop wall-breach release must not be pulled back to true by dwell even when holdFireStartMaxAsherSimY >= 740',
+      ).toBe(false);
+      expect(breachCtrl2.lastThrottleHoldFire).toBe(false);
+      expect(breachCtrl2.holdFireStartTick).toBe(-1000);
+
+      const decBreachUnfreeze = liveBot.decideThrottleAction(
+        'tactical',
+        'ridgebreaker',
+        {
+          tick: 222,
+          tide: 8,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: wallBreachTarget,
+          turret: { heat: 68, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        breachCtrl2,
+        [],
+      );
+      expect(decBreachUnfreeze.holdFire).toBe(false);
+
+      // (c) Newly engaged RMB during hitstop (!lastThrottleHoldFire && hitstopHoldFire) initializes dwell state
+      //     so unfreezing 1 tick later does NOT drop back to holdFire=false (eliminates 1-frame 16.7ms RMB micro-flicker)
+      const newHitstopCtrl = liveBot.createControllerState();
+      const decNewHitstop = liveBot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 300,
+          tide: 10,
+          hitstopMs: 32,
+          hp: 124,
+          maxHp: 124,
+          hasEngageable: true,
+          ashers: midRoadTarget,
+          turret: { heat: 92, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        newHitstopCtrl,
+        [],
+      );
+      expect(decNewHitstop.action).toBe('none');
+      expect(decNewHitstop.holdFire).toBe(true);
+      expect(
+        newHitstopCtrl.lastThrottleHoldFire,
+        '[R57-1] newly engaged hitstop RMB must set lastThrottleHoldFire=true',
+      ).toBe(true);
+      expect(newHitstopCtrl.holdFireStartTick).toBe(300);
+      expect(newHitstopCtrl.holdFireStartHeatRatio).toBeCloseTo(0.92, 6);
+      expect(newHitstopCtrl.holdFireStartMaxAsherSimY).toBe(450);
+
+      // Second consecutive hitstop frame (unchanged active RMB): preserves original start tick/heat/maxY
+      const decHitstopContinue = liveBot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 300,
+          tide: 10,
+          hitstopMs: 16,
+          hp: 124,
+          maxHp: 124,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 7001, kind: 'ash-dragger', simX: TURRET_X, simY: 480 })],
+          turret: { heat: 90, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        newHitstopCtrl,
+        [],
+      );
+      expect(decHitstopContinue.holdFire).toBe(true);
+      expect(newHitstopCtrl.holdFireStartTick).toBe(300);
+      expect(newHitstopCtrl.holdFireStartHeatRatio).toBeCloseTo(0.92, 6);
+      expect(newHitstopCtrl.holdFireStartMaxAsherSimY).toBe(450);
+
+      // Unfreeze next tick (tick=301, heldTicks=1 < 4, heat=84 > safeResumeHeat & < t0UpperBound-nextShot0):
+      // dwell holds RMB instead of 1-frame flicker
+      const decUnfreezeDwell = liveBot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 301,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 124,
+          maxHp: 124,
+          hasEngageable: true,
+          ashers: midRoadTarget,
+          turret: { heat: 84, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: true },
+        },
+        newHitstopCtrl,
+        [],
+      );
+      expect(
+        decUnfreezeDwell.holdFire,
+        '[R57-1] unfreeze frame 1 tick after hitstop-initiated RMB must honor 4-tick dwell (no 16.7ms micro-flicker)',
+      ).toBe(true);
+
+      // (d) Pre-existing RMB released during hitstop by Boss interrupt telegraph or overheat clears dwell so unfreeze does NOT re-lock
+      const bossClearCtrl = liveBot.createControllerState();
+      bossClearCtrl.lastThrottleHoldFire = true;
+      bossClearCtrl.lastHoldFire = true;
+      bossClearCtrl.holdFireStartTick = 400;
+      bossClearCtrl.holdFireStartHeatRatio = 0.75;
+      bossClearCtrl.holdFireStartMaxAsherSimY = 450;
+      const decBossRelease = liveBot.decideThrottleAction(
+        'tactical',
+        'ridgebreaker',
+        {
+          tick: 401,
+          tide: 10,
+          hitstopMs: 24,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: interruptBoss,
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        bossClearCtrl,
+        [],
+      );
+      expect(decBossRelease.holdFire).toBe(false);
+      expect(bossClearCtrl.lastThrottleHoldFire).toBe(false);
+      expect(bossClearCtrl.holdFireStartTick).toBe(-1000);
+
+      // Next unfreeze frame after telegraph clears: stale dwell timer must NOT re-lock holdFire=true!
+      const decBossUnfreeze = liveBot.decideThrottleAction(
+        'tactical',
+        'ridgebreaker',
+        {
+          tick: 402,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: midRoadTarget,
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        bossClearCtrl,
+        [],
+      );
+      expect(
+        decBossUnfreeze.holdFire,
+        '[R57-1] unfreeze after Boss-interrupt hitstop release must not be re-locked by cleared dwell state',
+      ).toBe(false);
+
+      const ohClearCtrl = liveBot.createControllerState();
+      ohClearCtrl.lastThrottleHoldFire = true;
+      ohClearCtrl.lastHoldFire = true;
+      ohClearCtrl.holdFireStartTick = 500;
+      ohClearCtrl.holdFireStartHeatRatio = 0.85;
+      ohClearCtrl.holdFireStartMaxAsherSimY = 450;
+      const decOhRelease = liveBot.decideThrottleAction(
+        'tactical',
+        'ridgebreaker',
+        {
+          tick: 501,
+          tide: 10,
+          hitstopMs: 24,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: midRoadTarget,
+          turret: { heat: 85, maxHeat: 100, overheated: true, throttleTier: 0, inRedlineZone: false },
+        },
+        ohClearCtrl,
+        [],
+      );
+      expect(decOhRelease.holdFire).toBe(false);
+      expect(ohClearCtrl.lastThrottleHoldFire).toBe(false);
+      expect(ohClearCtrl.holdFireStartTick).toBe(-1000);
+
+      // (e) Comment parity check on bot-policy.ts:1452 + zero-closure blank-VM isolation check
+      const botPolicySrc = readFileSync(resolve(process.cwd(), 'tools/playtest/bot-policy.ts'), 'utf8');
+      expect(botPolicySrc).toContain('computeCombinedCardFireRateMultExpansion');
+      expect(botPolicySrc).not.toContain('computeSurvivalAndCryoFireRateMultExpansion');
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory(readLiveBotCardConstants());
+      const vmCtrl = vmBot.createControllerState();
+      vmCtrl.lastHoldFire = true; // aim-only pollution
+      expect(
+        vmBot.decideThrottleAction(
+          'tactical',
+          'mawbore',
+          {
+            tick: 101,
+            tide: 6,
+            hitstopMs: 32,
+            hp: 138,
+            maxHp: 138,
+            hasEngageable: true,
+            aimHoldFire: false,
+            ashers: midRoadTarget,
+            turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+          },
+          vmCtrl,
+          [],
+        ).holdFire,
+      ).toBe(false);
     });
   });
 });

@@ -667,6 +667,42 @@ function buildFullSimEventBatch(): readonly SimEvent[] {
   ];
 }
 
+function assertVoiceGainTailHygiene(gainNode: MockGainNode): void {
+  const ops = gainNode.gain.ops;
+  const cancelIdx = ops.findIndex((op) => op.op === 'cancelScheduledValues');
+  if (cancelIdx === -1) {
+    const last = ops[ops.length - 1];
+    const prev = ops[ops.length - 2];
+    expect(prev?.op).toBe('exponentialRampToValueAtTime');
+    expect(prev?.value).toBeGreaterThanOrEqual(0.0001);
+    expect(last?.op).toBe('linearRampToValueAtTime');
+    expect(last?.value).toBe(0);
+    if (last && prev) {
+      expect(last.time - prev.time).toBeCloseTo(0.005, 5);
+    }
+    return;
+  }
+  // Preempted voice: verify BOTH its original ADR 5ms tail AND its 5ms click-free fade-out!
+  const origLast = ops[cancelIdx - 1];
+  const origPrev = ops[cancelIdx - 2];
+  expect(origPrev?.op).toBe('exponentialRampToValueAtTime');
+  expect(origPrev?.value).toBeGreaterThanOrEqual(0.0001);
+  expect(origLast?.op).toBe('linearRampToValueAtTime');
+  expect(origLast?.value).toBe(0);
+  if (origLast && origPrev) {
+    expect(origLast.time - origPrev.time).toBeCloseTo(0.005, 5);
+  }
+  const fadeAnchor = ops[cancelIdx + 1];
+  const fadeEnd = ops[cancelIdx + 2];
+  expect(fadeAnchor?.op).toBe('setValueAtTime');
+  expect(fadeAnchor?.value).toBeGreaterThanOrEqual(0.0001);
+  expect(fadeEnd?.op).toBe('linearRampToValueAtTime');
+  expect(fadeEnd?.value).toBe(0);
+  if (fadeEnd && fadeAnchor) {
+    expect(fadeEnd.time - fadeAnchor.time).toBeCloseTo(0.005, 5);
+  }
+}
+
 function assertExponentialRampIronLaw(ops: readonly ParamOpRecord[]): void {
   const expOps = ops.filter((op) => op.op === 'exponentialRampToValueAtTime');
   expect(expOps.length).toBeGreaterThan(0);
@@ -1336,6 +1372,10 @@ describe('ProceduralSoundEngine', () => {
     expect(engine.playTideChime()).toBe(true);
     expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(mockCtx.oscillators[chimeOsc0]?.stopCalls ?? 0).toBeGreaterThan(1);
+    expect(mockCtx.oscillators[chimeOsc0]?.stoppedAt).toBeCloseTo(mockCtx.currentTime + 0.006, 5);
+    expect(mockCtx.oscillators[chimeOsc0]?.disconnectCount ?? 0).toBe(0); // 5ms click-free fade in flight
+    mockCtx.advanceTime(0.007);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(mockCtx.oscillators[chimeOsc0]?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
 
     mockCtx.triggerAllEnded();
@@ -1352,6 +1392,10 @@ describe('ProceduralSoundEngine', () => {
     expect(engine.playOverheat(false)).toBe(true);
     expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(mockCtx.bufferSources[overheatBuf0]?.stopCalls ?? 0).toBeGreaterThan(1);
+    expect(mockCtx.bufferSources[overheatBuf0]?.stoppedAt).toBeCloseTo(mockCtx.currentTime + 0.006, 5);
+    expect(mockCtx.bufferSources[overheatBuf0]?.disconnectCount ?? 0).toBe(0);
+    mockCtx.advanceTime(0.007);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(mockCtx.bufferSources[overheatBuf0]?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
 
     // Partial start() rollback: when source #2 throws after source #1 already started,
@@ -1449,30 +1493,45 @@ describe('ProceduralSoundEngine', () => {
     expect(victim1Osc?.stopCalls ?? 0).toBe(victim1StopBeforeFail);
     expect(victim1Osc?.disconnectCount ?? 0).toBe(0);
 
-    // Priority preemption #1: playOverheat(true) (priority 3) cuts through 16 voices and stops/disconnects victim #2.
+    // Priority preemption #1: playOverheat(true) (priority 3) cuts through 16 voices and click-free fades victim #2.
     expect(engine.playOverheat(true)).toBe(true);
     expect(engine.getTelemetry().activeVoices).toBe(MAX_VOICES);
     expect(victim1Osc?.stopCalls ?? 0).toBeGreaterThan(victim1StopBeforeFail);
+    expect(victim1Osc?.stoppedAt).toBeCloseTo(mockCtx.currentTime + 0.006, 5);
+    expect(victim1Osc?.disconnectCount ?? 0).toBe(0);
+    victim1Osc?.triggerEnded();
+    victim1Buf?.triggerEnded();
     expect(victim1Osc?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
     expect(victim1Buf?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
     expect(victim1Gain?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
 
-    // Priority preemption #2: playBossSpawn() (priority 4) cuts through 16 voices and stops/disconnects victim #3.
+    // Priority preemption #2: playBossSpawn() (priority 4) cuts through 16 voices and click-free fades victim #3.
     const victim2Osc = mockCtx.oscillators[victim2OscIdx];
+    const victim2Buf = mockCtx.bufferSources[victim1BufIdx + 1];
     const victim2Gain = mockCtx.gains[victim2GainIdx];
     const victim2StopBefore = victim2Osc?.stopCalls ?? 0;
     const bossPreemptOscStart = mockCtx.oscillators.length;
+    const bossPreemptBufStart = mockCtx.bufferSources.length;
     expect(engine.playBossSpawn()).toBe(true);
     expect(engine.getTelemetry().activeVoices).toBe(MAX_VOICES);
     expect(victim2Osc?.stopCalls ?? 0).toBeGreaterThan(victim2StopBefore);
+    expect(victim2Osc?.stoppedAt).toBeCloseTo(mockCtx.currentTime + 0.006, 5);
+    victim2Osc?.triggerEnded();
+    victim2Buf?.triggerEnded();
     expect(victim2Osc?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
     expect(victim2Gain?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
 
-    // Single-voice boss_spawn replacement stops & disconnects prior horn without exceeding cap.
+    // Single-voice boss_spawn replacement fades prior horn cleanly without exceeding cap.
     const firstHornOsc = mockCtx.oscillators[bossPreemptOscStart];
+    const secondHornOsc = mockCtx.oscillators[bossPreemptOscStart + 1];
+    const firstHornBuf = mockCtx.bufferSources[bossPreemptBufStart];
     const stopCallsBeforeReplace = firstHornOsc?.stopCalls ?? 0;
     expect(engine.playBossSpawn()).toBe(true);
     expect(firstHornOsc?.stopCalls ?? 0).toBeGreaterThan(stopCallsBeforeReplace);
+    expect(firstHornOsc?.stoppedAt).toBeCloseTo(mockCtx.currentTime + 0.006, 5);
+    firstHornOsc?.triggerEnded();
+    secondHornOsc?.triggerEnded();
+    firstHornBuf?.triggerEnded();
     expect(firstHornOsc?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
     expect(engine.getTelemetry().activeVoices).toBe(MAX_VOICES);
 
@@ -1662,6 +1721,10 @@ describe('ProceduralSoundEngine', () => {
     expect(engine.getTelemetry().playedCount - playedBeforeEvent).toBe(1);
     expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(firstHornOsc?.stopCalls ?? 0).toBeGreaterThan(stopsBeforeReplace);
+    expect(firstHornOsc?.stoppedAt).toBeCloseTo(mockCtx.currentTime + 0.006, 5);
+    expect(firstHornOsc?.disconnectCount ?? 0).toBe(0);
+    mockCtx.advanceTime(0.007);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(firstHornOsc?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
 
     // Muted engine skips boss_warning allocation completely.
@@ -1710,15 +1773,7 @@ describe('ProceduralSoundEngine', () => {
 
     assertExponentialRampIronLaw(mockCtx.allParamOps);
     for (const gainNode of mockCtx.gains.slice(2)) {
-      const ops = gainNode.gain.ops;
-      const last = ops[ops.length - 1];
-      const prev = ops[ops.length - 2];
-      expect(prev?.op).toBe('exponentialRampToValueAtTime');
-      expect(last?.op).toBe('linearRampToValueAtTime');
-      expect(last?.value).toBe(0);
-      if (last && prev) {
-        expect(last.time - prev.time).toBeCloseTo(0.005, 5);
-      }
+      assertVoiceGainTailHygiene(gainNode);
     }
   });
 
@@ -2123,15 +2178,7 @@ describe('ProceduralSoundEngine', () => {
 
     assertExponentialRampIronLaw(mockCtx.allParamOps);
     for (const gainNode of mockCtx.gains.slice(2)) {
-      const ops = gainNode.gain.ops;
-      const last = ops[ops.length - 1];
-      const prev = ops[ops.length - 2];
-      expect(prev?.op).toBe('exponentialRampToValueAtTime');
-      expect(last?.op).toBe('linearRampToValueAtTime');
-      expect(last?.value).toBe(0);
-      if (last && prev) {
-        expect(last.time - prev.time).toBeCloseTo(0.005, 5);
-      }
+      assertVoiceGainTailHygiene(gainNode);
     }
   });
 
@@ -2342,6 +2389,12 @@ describe('ProceduralSoundEngine', () => {
     expect(engine.getTelemetry().playedCount).toBe(playedBefore + 1);
     expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(hissBuf?.stopCalls ?? 0).toBeGreaterThan(stopsBeforeReplace);
+    expect(hissBuf?.stoppedAt ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(
+      mockCtx.currentTime + 0.006,
+    );
+    expect(hissBuf?.disconnectCount ?? 0).toBe(0);
+    mockCtx.advanceTime(0.007);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(hissBuf?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
 
     // Voice-budget guard: cannot preempt higher-priority active voice under saturated budget.
@@ -2373,16 +2426,7 @@ describe('ProceduralSoundEngine', () => {
 
     assertExponentialRampIronLaw(mockCtx.allParamOps);
     for (const gainNode of mockCtx.gains.slice(2)) {
-      const ops = gainNode.gain.ops;
-      const last = ops[ops.length - 1];
-      const prev = ops[ops.length - 2];
-      expect(prev?.op).toBe('exponentialRampToValueAtTime');
-      expect(prev?.value).toBeGreaterThanOrEqual(0.0001);
-      expect(last?.op).toBe('linearRampToValueAtTime');
-      expect(last?.value).toBe(0);
-      if (last && prev) {
-        expect(last.time - prev.time).toBeCloseTo(0.005, 5);
-      }
+      assertVoiceGainTailHygiene(gainNode);
     }
   });
 
@@ -2465,6 +2509,12 @@ describe('ProceduralSoundEngine', () => {
     expect(engine.getTelemetry().playedCount).toBe(playedBefore + 1);
     expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(crackleBuf?.stopCalls ?? 0).toBeGreaterThan(stopsBeforeReplace);
+    expect(crackleBuf?.stoppedAt ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(
+      mockCtx.currentTime + 0.006,
+    );
+    expect(crackleBuf?.disconnectCount ?? 0).toBe(0);
+    mockCtx.advanceTime(0.007);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(crackleBuf?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
 
     // Voice-budget guard: cannot preempt higher-priority active voice under saturated budget.
@@ -2496,16 +2546,7 @@ describe('ProceduralSoundEngine', () => {
 
     assertExponentialRampIronLaw(mockCtx.allParamOps);
     for (const gainNode of mockCtx.gains.slice(2)) {
-      const ops = gainNode.gain.ops;
-      const last = ops[ops.length - 1];
-      const prev = ops[ops.length - 2];
-      expect(prev?.op).toBe('exponentialRampToValueAtTime');
-      expect(prev?.value).toBeGreaterThanOrEqual(0.0001);
-      expect(last?.op).toBe('linearRampToValueAtTime');
-      expect(last?.value).toBe(0);
-      if (last && prev) {
-        expect(last.time - prev.time).toBeCloseTo(0.005, 5);
-      }
+      assertVoiceGainTailHygiene(gainNode);
     }
   });
 
@@ -3355,6 +3396,10 @@ describe('ProceduralSoundEngine', () => {
     expect(engine.playOverheat(false)).toBe(true);
     expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(bufs[0]?.stopCalls ?? 0).toBeGreaterThan(steamStopsBefore);
+    expect(bufs[0]?.stoppedAt).toBeCloseTo(mockCtx.currentTime + 0.006, 5);
+    expect(bufs[0]?.disconnectCount ?? 0).toBe(0);
+    mockCtx.advanceTime(0.007);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(bufs[0]?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
     expect(mockCtx.bufferSources.length - exitBufStart).toBe(0);
     const exitOsc = mockCtx.oscillators[exitOscStart];
@@ -3365,16 +3410,7 @@ describe('ProceduralSoundEngine', () => {
 
     assertExponentialRampIronLaw(mockCtx.allParamOps);
     for (const gainNode of mockCtx.gains.slice(2)) {
-      const ops = gainNode.gain.ops;
-      const last = ops[ops.length - 1];
-      const prev = ops[ops.length - 2];
-      expect(prev?.op).toBe('exponentialRampToValueAtTime');
-      expect(prev?.value).toBeGreaterThanOrEqual(0.0001);
-      expect(last?.op).toBe('linearRampToValueAtTime');
-      expect(last?.value).toBe(0);
-      if (last && prev) {
-        expect(last.time - prev.time).toBeCloseTo(0.005, 5);
-      }
+      assertVoiceGainTailHygiene(gainNode);
     }
   });
 
@@ -3505,6 +3541,10 @@ describe('ProceduralSoundEngine', () => {
     const fireStopCallsBefore = fireOsc?.stopCalls ?? 0;
     expect(budgetEngine.playOverheatMisfireClick()).toBe(true); // priority 2 preempts priority 1 cleanly
     expect(fireOsc?.stopCalls ?? 0).toBeGreaterThan(fireStopCallsBefore);
+    expect(fireOsc?.stoppedAt).toBeCloseTo(budgetCtx.currentTime + 0.006, 5);
+    expect(fireOsc?.disconnectCount ?? 0).toBe(0);
+    budgetCtx.advanceTime(0.007);
+    expect(budgetEngine.getTelemetry().activeVoices).toBe(1);
     expect(fireOsc?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
 
     // Mute, zero masterVolume, and dispose guards allocate zero nodes.
@@ -4771,6 +4811,12 @@ describe('ProceduralSoundEngine', () => {
     mockCtx.advanceTime(0.06); // 370ms >= 360ms (previous 638ms trigger tail still active -> singleVoice replaces cleanly)
     expect(engine.playBossAbility('rule_override', 'trigger')).toBe(true);
     expect(firstAnvilOsc?.stopCalls ?? 0).toBeGreaterThan(stopsBeforeReplace);
+    expect(firstAnvilOsc?.stoppedAt ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(
+      mockCtx.currentTime + 0.006,
+    );
+    expect(firstAnvilOsc?.disconnectCount ?? 0).toBe(0);
+    mockCtx.advanceTime(0.007);
+    expect(engine.getTelemetry().activeVoices).toBeGreaterThanOrEqual(1);
     expect(firstAnvilOsc?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
 
     // Priority-4 preemption: rule_override trigger cuts cleanly through a full MAX_VOICES pool of priority-3 voices.
@@ -4845,16 +4891,7 @@ describe('ProceduralSoundEngine', () => {
 
     assertExponentialRampIronLaw(mockCtx.allParamOps);
     for (const gainNode of mockCtx.gains.slice(2)) {
-      const ops = gainNode.gain.ops;
-      const last = ops[ops.length - 1];
-      const prev = ops[ops.length - 2];
-      expect(prev?.op).toBe('exponentialRampToValueAtTime');
-      expect(prev?.value).toBeGreaterThanOrEqual(0.0001);
-      expect(last?.op).toBe('linearRampToValueAtTime');
-      expect(last?.value).toBe(0);
-      if (last && prev) {
-        expect(last.time - prev.time).toBeCloseTo(0.005, 5);
-      }
+      assertVoiceGainTailHygiene(gainNode);
     }
   });
 

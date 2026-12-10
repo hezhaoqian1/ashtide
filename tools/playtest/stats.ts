@@ -108,6 +108,14 @@ export interface ComparableMultiRunSpreadResult {
   readonly issues: readonly string[];
   readonly spread: MultiRunSpreadEvaluation;
   readonly simActiveSpread?: MultiRunSpreadEvaluation;
+  readonly tailSpread?: {
+    readonly p95: MultiRunSpreadEvaluation;
+    readonly p99: MultiRunSpreadEvaluation;
+  };
+  readonly simActiveTailSpread?: {
+    readonly p95: MultiRunSpreadEvaluation;
+    readonly p99: MultiRunSpreadEvaluation;
+  };
 }
 
 /**
@@ -191,12 +199,12 @@ function hasValidViewportBacking(
   if (!isPlainObject(viewport)) {
     return false;
   }
-  const width = viewport['width'];
-  const height = viewport['height'];
-  const dpr = viewport['dpr'];
-  const backingWidth = viewport['backingWidth'];
-  const backingHeight = viewport['backingHeight'];
-  const textResolution = viewport['textResolution'];
+  const width = readOwnField(viewport, 'width');
+  const height = readOwnField(viewport, 'height');
+  const dpr = readOwnField(viewport, 'dpr');
+  const backingWidth = readOwnField(viewport, 'backingWidth');
+  const backingHeight = readOwnField(viewport, 'backingHeight');
+  const textResolution = readOwnField(viewport, 'textResolution');
   return (
     typeof width === 'number' &&
     Number.isFinite(width) &&
@@ -1155,9 +1163,8 @@ export function validateCoreSingleRunProvenance(
     issues.push(`${label}: environment.webglRenderer is missing for ${env.rendererType}`);
   }
   if (!hasValidViewportBacking(env.viewport)) {
-    const vp = isPlainObject(env.viewport) ? env.viewport : null;
     issues.push(
-      `${label}: environment.viewport backing/textResolution must be finite positive numbers (${formatSafeValue(vp?.['backingWidth'])}x${formatSafeValue(vp?.['backingHeight'])}@t${formatSafeValue(vp?.['textResolution'])})`,
+      `${label}: environment.viewport backing/textResolution must be finite positive numbers (${formatSafeValue(readOwnField(env.viewport, 'backingWidth'))}x${formatSafeValue(readOwnField(env.viewport, 'backingHeight'))}@t${formatSafeValue(readOwnField(env.viewport, 'textResolution'))})`,
     );
   }
   if (isPlainObject(env.viewport)) {
@@ -1203,6 +1210,24 @@ export function validateCoreSingleRunProvenance(
     issues.push(
       `${label}: performance.effectiveFps=${formatSafeValue(p.effectiveFps)} (must be finite ${requirePositiveEffectiveFps ? '> 0 when measuredFrames > 0' : '>= 0'})`,
     );
+  } else if (validWallDuration && validPerfMeasuredFrames) {
+    const rawExpectedEffectiveFps = (p.measuredFrames * 1000) / p.wallDurationMs;
+    const expectedEffectiveFps = Number.isFinite(rawExpectedEffectiveFps)
+      ? roundMetric(rawExpectedEffectiveFps, 2)
+      : Number.POSITIVE_INFINITY;
+    if (!Number.isFinite(expectedEffectiveFps)) {
+      issues.push(
+        `${label}: performance.effectiveFps=${p.effectiveFps} cannot be verified because derived FPS overflowed (measuredFrames=${p.measuredFrames}, wallDurationMs=${p.wallDurationMs})`,
+      );
+    } else {
+      const fpsTolerance =
+        expectedEffectiveFps === 0 ? 0 : Math.max(0.25, expectedEffectiveFps * 0.03);
+      if (Math.abs(p.effectiveFps - expectedEffectiveFps) > fpsTolerance) {
+        issues.push(
+          `${label}: performance.effectiveFps=${p.effectiveFps} mismatches derived ${expectedEffectiveFps} (measuredFrames=${p.measuredFrames}, wallDurationMs=${p.wallDurationMs}, tol=${roundMetric(fpsTolerance, 2)})`,
+        );
+      }
+    }
   }
   const requirePositiveCombatFps = validCombatFrames && g.combatFrames > 0;
   if (
@@ -1213,10 +1238,68 @@ export function validateCoreSingleRunProvenance(
     issues.push(
       `${label}: performance.combatEffectiveFps=${formatSafeValue(p.combatEffectiveFps)} (must be finite ${requirePositiveCombatFps ? '> 0 when combatFrames > 0' : '>= 0'})`,
     );
+  } else {
+    const rawCombatRafCount = readOwnField(p.combatRafDtMs, 'count');
+    const rawCombatRafAvg = readOwnField(p.combatRafDtMs, 'avg');
+    const validCombatRafForFps =
+      isValidNonNegativeInt(rawCombatRafCount) &&
+      typeof rawCombatRafAvg === 'number' &&
+      Number.isFinite(rawCombatRafAvg) &&
+      rawCombatRafAvg >= 0;
+    let expectedCombatEffectiveFps: number | null = null;
+    let combatFpsSource = '';
+    if (validCombatRafForFps && rawCombatRafCount > 0 && rawCombatRafAvg > 0) {
+      const rawExpectedCombatFps = 1000 / rawCombatRafAvg;
+      const roundedCombatFps = Number.isFinite(rawExpectedCombatFps)
+        ? roundMetric(rawExpectedCombatFps, 2)
+        : Number.POSITIVE_INFINITY;
+      combatFpsSource = `1000/combatRafDtMs.avg(${rawCombatRafAvg})`;
+      if (!Number.isFinite(roundedCombatFps)) {
+        issues.push(
+          `${label}: performance.combatEffectiveFps=${p.combatEffectiveFps} cannot be verified because derived FPS overflowed (${combatFpsSource})`,
+        );
+      } else {
+        expectedCombatEffectiveFps = roundedCombatFps;
+      }
+    } else if (
+      validCombatRafForFps &&
+      validCombatWallDuration &&
+      validCombatFrames &&
+      validPerfMeasuredFrames
+    ) {
+      const numeratorFrames = g.combatFrames > 0 ? g.combatFrames : p.measuredFrames;
+      if (p.combatWallDurationMs > 0) {
+        const rawExpectedCombatFps = (numeratorFrames * 1000) / p.combatWallDurationMs;
+        const roundedCombatFps = Number.isFinite(rawExpectedCombatFps)
+          ? roundMetric(rawExpectedCombatFps, 2)
+          : Number.POSITIVE_INFINITY;
+        combatFpsSource = `frames(${numeratorFrames})*1000/combatWallDurationMs(${p.combatWallDurationMs})`;
+        if (!Number.isFinite(roundedCombatFps)) {
+          issues.push(
+            `${label}: performance.combatEffectiveFps=${p.combatEffectiveFps} cannot be verified because derived FPS overflowed (${combatFpsSource})`,
+          );
+        } else {
+          expectedCombatEffectiveFps = roundedCombatFps;
+        }
+      } else {
+        expectedCombatEffectiveFps = 0;
+        combatFpsSource = 'combatWallDurationMs(0)';
+      }
+    }
+    if (expectedCombatEffectiveFps !== null) {
+      const combatFpsTolerance =
+        expectedCombatEffectiveFps === 0 ? 0 : Math.max(0.25, expectedCombatEffectiveFps * 0.03);
+      if (Math.abs(p.combatEffectiveFps - expectedCombatEffectiveFps) > combatFpsTolerance) {
+        issues.push(
+          `${label}: performance.combatEffectiveFps=${p.combatEffectiveFps} mismatches derived ${expectedCombatEffectiveFps} (${combatFpsSource}, tol=${roundMetric(combatFpsTolerance, 2)})`,
+        );
+      }
+    }
   }
-  if (!isValidNonNegativeInt(p.combatLongTaskCount)) {
+  const rawCombatLongTaskCount = readOwnField(p, 'combatLongTaskCount');
+  if (!isValidNonNegativeInt(rawCombatLongTaskCount)) {
     issues.push(
-      `${label}: performance.combatLongTaskCount=${formatSafeValue(p.combatLongTaskCount)} (must be finite non-negative integer)`,
+      `${label}: performance.combatLongTaskCount=${formatSafeValue(rawCombatLongTaskCount)} (must be finite non-negative integer)`,
     );
   }
   if (!validPerfMeasuredFrames) {
@@ -1270,10 +1353,14 @@ export function validateCoreSingleRunProvenance(
   }
   const maxRafPauseDrops = envScreenshotsEnabled === true ? shotCount + 2 : 0;
 
+  const maxExpectedRafDtCount = validPerfMeasuredFrames ? Math.max(0, p.measuredFrames - 1) : 0;
+  const minExpectedRafDtCount = validPerfMeasuredFrames
+    ? Math.max(0, p.measuredFrames - 1 - maxRafPauseDrops)
+    : 0;
   const rafDtStats = p.rafDtMs;
   issues.push(
     ...validateFrameWorkStats(rafDtStats, `${label}: performance.rafDtMs`, {
-      requirePositiveCount: validPerfMeasuredFrames && p.measuredFrames > 1 + shotCount,
+      requirePositiveCount: validPerfMeasuredFrames && minExpectedRafDtCount > 0,
       ...(validPerfMeasuredFrames && p.measuredFrames === 0 ? { expectedCount: 0 } : {}),
     }),
   );
@@ -1282,17 +1369,14 @@ export function validateCoreSingleRunProvenance(
       ? (rafDtStats as Readonly<Record<string, unknown>>)['count']
       : undefined;
   if (validPerfMeasuredFrames && p.measuredFrames > 0 && isValidNonNegativeInt(rafDtOwnCount)) {
-    if (rafDtOwnCount > p.measuredFrames) {
+    if (rafDtOwnCount > maxExpectedRafDtCount) {
       issues.push(
-        `${label}: performance.rafDtMs.count=${rafDtOwnCount} exceeds performance.measuredFrames=${p.measuredFrames}`,
+        `${label}: performance.rafDtMs.count=${rafDtOwnCount} exceeds max expected ${maxExpectedRafDtCount} (performance.measuredFrames=${p.measuredFrames} - 1)`,
       );
-    } else if (rafDtOwnCount > 0) {
-      const minExpectedRafDtCount = Math.max(0, p.measuredFrames - 1 - maxRafPauseDrops);
-      if (rafDtOwnCount < minExpectedRafDtCount) {
-        issues.push(
-          `${label}: performance.rafDtMs.count=${rafDtOwnCount} is below minimum expected ${minExpectedRafDtCount} for measuredFrames=${p.measuredFrames}`,
-        );
-      }
+    } else if (rafDtOwnCount > 0 && rafDtOwnCount < minExpectedRafDtCount) {
+      issues.push(
+        `${label}: performance.rafDtMs.count=${rafDtOwnCount} is below minimum expected ${minExpectedRafDtCount} for measuredFrames=${p.measuredFrames}`,
+      );
     }
   }
 
@@ -1327,13 +1411,18 @@ export function validateCoreSingleRunProvenance(
   const boundedUpgradeDrops = isValidNonNegativeInt(g.upgradesPickedCount)
     ? Math.min(g.upgradesPickedCount, Math.max(1, maxTidesUpper) * 2, 40)
     : 0;
-  const combatSegmentMinBound =
-    r.mode === 'stress' ? 1 : maxTidesUpper + boundedUpgradeDrops;
+  const maxCombatRafDrops =
+    r.mode === 'stress'
+      ? 1 + maxRafPauseDrops
+      : 3 * maxTidesUpper + boundedUpgradeDrops + maxRafPauseDrops;
+  const maxExpectedCombatRafDtCount = validCombatFrames ? Math.max(0, g.combatFrames - 1) : 0;
+  const minExpectedCombatRafDtCount = validCombatFrames
+    ? Math.max(0, g.combatFrames - maxCombatRafDrops)
+    : 0;
   const combatRafDtStats = p.combatRafDtMs;
   issues.push(
     ...validateFrameWorkStats(combatRafDtStats, `${label}: performance.combatRafDtMs`, {
-      requirePositiveCount:
-        validCombatFrames && g.combatFrames > combatSegmentMinBound + shotCount,
+      requirePositiveCount: validCombatFrames && minExpectedCombatRafDtCount > 0,
       ...(validCombatFrames && g.combatFrames === 0 ? { expectedCount: 0 } : {}),
     }),
   );
@@ -1342,21 +1431,14 @@ export function validateCoreSingleRunProvenance(
       ? (combatRafDtStats as Readonly<Record<string, unknown>>)['count']
       : undefined;
   if (validCombatFrames && g.combatFrames > 0 && isValidNonNegativeInt(combatRafDtOwnCount)) {
-    if (combatRafDtOwnCount > g.combatFrames) {
+    if (combatRafDtOwnCount > maxExpectedCombatRafDtCount) {
       issues.push(
-        `${label}: performance.combatRafDtMs.count=${combatRafDtOwnCount} exceeds gameplay.combatFrames=${g.combatFrames}`,
+        `${label}: performance.combatRafDtMs.count=${combatRafDtOwnCount} exceeds max expected ${maxExpectedCombatRafDtCount} (gameplay.combatFrames=${g.combatFrames} - 1)`,
       );
-    } else if (combatRafDtOwnCount > 0) {
-      const maxCombatRafDrops =
-        r.mode === 'stress'
-          ? 1 + maxRafPauseDrops
-          : 3 * maxTidesUpper + boundedUpgradeDrops + maxRafPauseDrops;
-      const minExpectedCombatRafDtCount = Math.max(0, g.combatFrames - maxCombatRafDrops);
-      if (combatRafDtOwnCount < minExpectedCombatRafDtCount) {
-        issues.push(
-          `${label}: performance.combatRafDtMs.count=${combatRafDtOwnCount} is below minimum expected ${minExpectedCombatRafDtCount} for combatFrames=${g.combatFrames}`,
-        );
-      }
+    } else if (combatRafDtOwnCount > 0 && combatRafDtOwnCount < minExpectedCombatRafDtCount) {
+      issues.push(
+        `${label}: performance.combatRafDtMs.count=${combatRafDtOwnCount} is below minimum expected ${minExpectedCombatRafDtCount} for combatFrames=${g.combatFrames}`,
+      );
     }
   }
 
@@ -2022,7 +2104,7 @@ export function evaluateComparableMultiRunSpread(
     const mobileLabel = mobileMeta.valid
       ? String(mobileMeta.value)
       : formatSafeValue(mobileMeta.raw);
-    return `${formatSafeValue(vp['width'])}x${formatSafeValue(vp['height'])}@${formatSafeValue(vp['dpr'])}x[mobile=${mobileLabel}](${formatSafeValue(vp['backingWidth'])}x${formatSafeValue(vp['backingHeight'])}@t${formatSafeValue(vp['textResolution'])})`;
+    return `${formatSafeValue(readOwnField(vp, 'width'))}x${formatSafeValue(readOwnField(vp, 'height'))}@${formatSafeValue(readOwnField(vp, 'dpr'))}x[mobile=${mobileLabel}](${formatSafeValue(readOwnField(vp, 'backingWidth'))}x${formatSafeValue(readOwnField(vp, 'backingHeight'))}@t${formatSafeValue(readOwnField(vp, 'textResolution'))})`;
   };
 
   let baseIdx = -1;
@@ -2149,36 +2231,95 @@ export function evaluateComparableMultiRunSpread(
     }
   }
 
+  let hasZeroCombatLongTasks = false;
+  let hasPositiveCombatLongTasks = false;
+  const combatLongTaskSummary: string[] = [];
+  for (let i = 0; i < reports.length; i += 1) {
+    if (!validOwnReportMask[i]) {
+      continue;
+    }
+    const rawLongTasks = readOwnField(reports[i]!.performance, 'combatLongTaskCount');
+    if (!isValidNonNegativeInt(rawLongTasks)) {
+      continue;
+    }
+    combatLongTaskSummary.push(`run[${i}]=${rawLongTasks}`);
+    if (rawLongTasks === 0) {
+      hasZeroCombatLongTasks = true;
+    } else {
+      hasPositiveCombatLongTasks = true;
+    }
+  }
+  if (hasZeroCombatLongTasks && hasPositiveCombatLongTasks) {
+    issues.push(
+      `performance.combatLongTaskCount mismatch across runs (mixes 0 and >0 long tasks: ${combatLongTaskSummary.join(', ')})`,
+    );
+  }
+
   const samples: number[] = [];
+  const p95Samples: number[] = [];
+  const p99Samples: number[] = [];
   const simActiveSamples: number[] = [];
+  const simActiveP95Samples: number[] = [];
+  const simActiveP99Samples: number[] = [];
   for (let i = 0; i < reports.length; i += 1) {
     if (!validOwnReportMask[i]) {
       samples.push(Number.NaN);
+      p95Samples.push(Number.NaN);
+      p99Samples.push(Number.NaN);
       simActiveSamples.push(Number.NaN);
+      simActiveP95Samples.push(Number.NaN);
+      simActiveP99Samples.push(Number.NaN);
       continue;
     }
     const report = reports[i]!;
     const cfw = report.performance.combatFrameWorkMs;
-    const p50 = isPlainObject(cfw) ? cfw['p50'] : undefined;
+    const p50 = readOwnField(cfw, 'p50');
+    const p95 = readOwnField(cfw, 'p95');
+    const p99 = readOwnField(cfw, 'p99');
     samples.push(typeof p50 === 'number' ? p50 : Number.NaN);
+    p95Samples.push(typeof p95 === 'number' ? p95 : Number.NaN);
+    p99Samples.push(typeof p99 === 'number' ? p99 : Number.NaN);
 
     const simActive = report.performance.simActiveCombatFrameWorkMs;
     if (isPlainObject(simActive)) {
-      const simCount = simActive['count'];
+      const simCount = readOwnField(simActive, 'count');
       if (typeof simCount === 'number' && Number.isInteger(simCount) && simCount === 0) {
         // 100% hitstop-frozen run has no sim-active frames; omit rather than pushing 0
       } else {
-        const simP50 = simActive['p50'];
+        const simP50 = readOwnField(simActive, 'p50');
+        const simP95 = readOwnField(simActive, 'p95');
+        const simP99 = readOwnField(simActive, 'p99');
         simActiveSamples.push(typeof simP50 === 'number' ? simP50 : Number.NaN);
+        simActiveP95Samples.push(typeof simP95 === 'number' ? simP95 : Number.NaN);
+        simActiveP99Samples.push(typeof simP99 === 'number' ? simP99 : Number.NaN);
       }
     } else {
       simActiveSamples.push(Number.NaN);
+      simActiveP95Samples.push(Number.NaN);
+      simActiveP99Samples.push(Number.NaN);
     }
   }
   const combatSpread = evaluateMultiRunSpread(samples, warnThresholdRatio);
+  const combatP95Spread = evaluateMultiRunSpread(p95Samples, warnThresholdRatio);
+  const combatP99Spread = evaluateMultiRunSpread(p99Samples, warnThresholdRatio);
   const simActiveSpread = evaluateMultiRunSpread(simActiveSamples, warnThresholdRatio);
+  const simActiveP95Spread = evaluateMultiRunSpread(simActiveP95Samples, warnThresholdRatio);
+  const simActiveP99Spread = evaluateMultiRunSpread(simActiveP99Samples, warnThresholdRatio);
+  const tailP95: MultiRunSpreadEvaluation =
+    simActiveP95Spread.highVarianceWarning && !combatP95Spread.highVarianceWarning
+      ? { ...combatP95Spread, highVarianceWarning: true }
+      : combatP95Spread;
+  const tailP99: MultiRunSpreadEvaluation =
+    simActiveP99Spread.highVarianceWarning && !combatP99Spread.highVarianceWarning
+      ? { ...combatP99Spread, highVarianceWarning: true }
+      : combatP99Spread;
+  const anyHighVariance =
+    combatSpread.highVarianceWarning ||
+    simActiveSpread.highVarianceWarning ||
+    tailP95.highVarianceWarning ||
+    tailP99.highVarianceWarning;
   const spread: MultiRunSpreadEvaluation =
-    simActiveSpread.highVarianceWarning && !combatSpread.highVarianceWarning
+    anyHighVariance && !combatSpread.highVarianceWarning
       ? { ...combatSpread, highVarianceWarning: true }
       : combatSpread;
   return {
@@ -2186,6 +2327,14 @@ export function evaluateComparableMultiRunSpread(
     issues,
     spread,
     simActiveSpread,
+    tailSpread: {
+      p95: tailP95,
+      p99: tailP99,
+    },
+    simActiveTailSpread: {
+      p95: simActiveP95Spread,
+      p99: simActiveP99Spread,
+    },
   };
 }
 

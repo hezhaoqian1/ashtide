@@ -196,11 +196,13 @@ const BOSS_PHASE_PITCH_MULT: Readonly<Record<BossAudioProfile, number>> = {
   finale_brass_choir: 1.08,
 };
 const TAIL_FADE_SEC = 0.005;
+const PREEMPT_STOP_OFFSET_SEC = TAIL_FADE_SEC + 0.001;
+const PREEMPT_EXPIRE_OFFSET_SEC = TAIL_FADE_SEC + 0.002;
 const STOP_PAD_SEC = 0.005;
 const VOICE_EXPIRY_MARGIN_SEC = 0.02;
 const MUTE_RAMP_SEC = 0.015;
 const NOISE_BUFFER_DURATION_SEC = 1.0;
-const VOICE_POOL_SPARE_SLOTS = 2;
+const VOICE_POOL_SPARE_SLOTS = 6;
 const INITIAL_POOLED_SOURCE_CAPACITY = 14;
 const ONENDED_EPOCH_COUNT = 4;
 const ONENDED_EPOCH_MASK = ONENDED_EPOCH_COUNT - 1;
@@ -365,11 +367,16 @@ interface PooledSourceEntry {
   readonly onEndedByEpoch: readonly AudioEndedHandler[];
 }
 
+interface AudioParamWithCancelAndHoldLike extends AudioParamLike {
+  cancelAndHoldAtTime?(cancelTime: number): unknown;
+}
+
 type VoicePriority = 1 | 2 | 3 | 4;
 
 interface PooledVoiceRecord {
   readonly poolIndex: number;
   readonly nodes: AudioNodeLike[];
+  readonly gainNodes: GainNodeLike[];
   readonly scheduledSources: PooledSourceEntry[];
   readonly startedSources: AudioScheduledSourceNodeLike[];
   scheduledCount: number;
@@ -378,6 +385,7 @@ interface PooledVoiceRecord {
   epoch: number;
   inUse: boolean;
   released: boolean;
+  fadingOut: boolean;
   tag: string;
   priority: VoicePriority;
   startedAtSec: number;
@@ -665,6 +673,69 @@ function safeStop(source: { stop(when?: number): void } | null | undefined): voi
   }
 }
 
+function safeStopAt(
+  source: { stop(when?: number): void } | null | undefined,
+  when: number,
+): void {
+  if (!source) {
+    return;
+  }
+  try {
+    source.stop(when);
+  } catch {
+    try {
+      source.stop();
+    } catch {
+      // Ignore sources that have not started or already ended.
+    }
+  }
+}
+
+function rampGainNodeToZero(
+  gainNode: GainNodeLike,
+  fadeStart: number,
+  fadeEnd: number,
+): boolean {
+  const gainParam = gainNode.gain as AudioParamWithCancelAndHoldLike | undefined;
+  if (
+    gainParam === undefined ||
+    gainParam === null ||
+    typeof gainParam.linearRampToValueAtTime !== 'function'
+  ) {
+    return false;
+  }
+  try {
+    let held = false;
+    if (typeof gainParam.cancelAndHoldAtTime === 'function') {
+      try {
+        gainParam.cancelAndHoldAtTime(fadeStart);
+        held = true;
+      } catch {
+        held = false;
+      }
+    }
+    if (!held) {
+      if (
+        typeof gainParam.cancelScheduledValues !== 'function' ||
+        typeof gainParam.setValueAtTime !== 'function'
+      ) {
+        return false;
+      }
+      const rawCurrent = gainParam.value;
+      const anchor =
+        Number.isFinite(rawCurrent) && rawCurrent > MIN_EXP_VALUE
+          ? rawCurrent
+          : MIN_EXP_VALUE;
+      gainParam.cancelScheduledValues(fadeStart);
+      gainParam.setValueAtTime(anchor, fadeStart);
+    }
+    gainParam.linearRampToValueAtTime(0, fadeEnd);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function defaultContextFactory(): AudioContextLike | null {
   const scope = globalThis as unknown as GlobalAudioScope;
   const Ctor = scope.AudioContext ?? scope.webkitAudioContext;
@@ -704,6 +775,7 @@ export class ProceduralSoundEngine {
   private throttledCount = 0;
 
   private readonly activeVoiceHandles: PooledVoiceRecord[] = [];
+  private readonly fadingVoiceHandles: PooledVoiceRecord[] = [];
   private readonly voiceRecordPool: PooledVoiceRecord[];
   private readonly freeVoiceQueue: PooledVoiceRecord[];
   private freeVoiceHead = 0;
@@ -2707,7 +2779,9 @@ export class ProceduralSoundEngine {
 
     const record = this.acquireVoiceRecord();
     if (record === null) {
-      this.throttledCount += 1;
+      if (!this.disposed) {
+        this.throttledCount += 1;
+      }
       return false;
     }
 
@@ -2717,6 +2791,7 @@ export class ProceduralSoundEngine {
     const durationSec = recipe.durationSec;
     const attackSec = recipe.attackSec;
     const nodes = record.nodes;
+    const gainNodes = record.gainNodes;
 
     try {
       const hornFilter = ctx.createBiquadFilter();
@@ -2725,6 +2800,7 @@ export class ProceduralSoundEngine {
 
       const hornGain = ctx.createGain();
       nodes.push(hornGain);
+      gainNodes.push(hornGain);
       const hornEnd = this.scheduleADREnvelope(
         hornGain.gain,
         now,
@@ -2753,6 +2829,7 @@ export class ProceduralSoundEngine {
 
       const airGain = ctx.createGain();
       nodes.push(airGain);
+      gainNodes.push(airGain);
       const airEnd = this.scheduleADREnvelope(
         airGain.gain,
         now,
@@ -2823,7 +2900,9 @@ export class ProceduralSoundEngine {
 
     const record = this.acquireVoiceRecord();
     if (record === null) {
-      this.throttledCount += 1;
+      if (!this.disposed) {
+        this.throttledCount += 1;
+      }
       return false;
     }
 
@@ -2834,6 +2913,7 @@ export class ProceduralSoundEngine {
     const attackSec = 0.22;
     const sustainSec = 0.9;
     const nodes = record.nodes;
+    const gainNodes = record.gainNodes;
 
     try {
       const hornFilter = ctx.createBiquadFilter();
@@ -2842,6 +2922,7 @@ export class ProceduralSoundEngine {
 
       const hornGain = ctx.createGain();
       nodes.push(hornGain);
+      gainNodes.push(hornGain);
       const hornEnd = this.scheduleADREnvelope(
         hornGain.gain,
         now,
@@ -2870,6 +2951,7 @@ export class ProceduralSoundEngine {
 
       const noiseGain = ctx.createGain();
       nodes.push(noiseGain);
+      gainNodes.push(noiseGain);
       const noiseEnd = this.scheduleADREnvelope(
         noiseGain.gain,
         now,
@@ -5666,6 +5748,13 @@ export class ProceduralSoundEngine {
       }
     }
     this.activeVoiceHandles.length = 0;
+    for (let i = this.fadingVoiceHandles.length - 1; i >= 0; i -= 1) {
+      const handle = this.fadingVoiceHandles[i];
+      if (handle !== undefined) {
+        this.releaseVoiceRecord(handle, true);
+      }
+    }
+    this.fadingVoiceHandles.length = 0;
     this.preparedSlotScratch.preemptCandidate = null;
     this.preparedSlotScratch.preemptCandidateGeneration = 0;
     this.lastPlayedMs.clear();
@@ -5749,6 +5838,7 @@ export class ProceduralSoundEngine {
 
   private teardownGraphReferences(): void {
     this.activeVoiceHandles.length = 0;
+    this.fadingVoiceHandles.length = 0;
     this.preparedSlotScratch.preemptCandidate = null;
     this.preparedSlotScratch.preemptCandidateGeneration = 0;
     this.resetVoiceRecordPool(true);
@@ -5899,6 +5989,7 @@ export class ProceduralSoundEngine {
     const record: PooledVoiceRecord = {
       poolIndex,
       nodes: [],
+      gainNodes: [],
       scheduledSources,
       startedSources: [],
       scheduledCount: 0,
@@ -5907,6 +5998,7 @@ export class ProceduralSoundEngine {
       epoch: 0,
       inUse: false,
       released: true,
+      fadingOut: false,
       tag: '',
       priority: 1,
       startedAtSec: 0,
@@ -5994,7 +6086,17 @@ export class ProceduralSoundEngine {
   }
 
   private acquireVoiceRecord(): PooledVoiceRecord | null {
-    if (this.freeVoiceCount === 0) {
+    while (this.freeVoiceCount === 0 && this.fadingVoiceHandles.length > 0 && !this.disposed) {
+      const oldestFading = this.findOldestFadingVoiceHandle();
+      if (oldestFading === null) {
+        break;
+      }
+      this.removeFadingVoiceHandle(oldestFading);
+      if (oldestFading.inUse && !oldestFading.released) {
+        this.releaseVoiceRecord(oldestFading, true);
+      }
+    }
+    if (this.disposed || this.freeVoiceCount === 0) {
       return null;
     }
     const capacity = this.freeVoiceQueue.length;
@@ -6009,9 +6111,11 @@ export class ProceduralSoundEngine {
     record.epoch = (record.epoch + 1) & ONENDED_EPOCH_MASK;
     record.inUse = true;
     record.released = false;
+    record.fadingOut = false;
     record.scheduledCount = 0;
     record.remainingSources = 0;
     record.nodes.length = 0;
+    record.gainNodes.length = 0;
     record.startedSources.length = 0;
     record.tag = '';
     record.priority = 1;
@@ -6026,9 +6130,11 @@ export class ProceduralSoundEngine {
     }
     record.inUse = false;
     record.released = true;
+    record.fadingOut = false;
     record.scheduledCount = 0;
     record.remainingSources = 0;
     record.nodes.length = 0;
+    record.gainNodes.length = 0;
     record.startedSources.length = 0;
     record.tag = '';
 
@@ -6095,8 +6201,10 @@ export class ProceduralSoundEngine {
       return;
     }
     record.released = true;
+    record.fadingOut = false;
     record.generation += 1;
     this.removeActiveVoiceHandle(record);
+    this.removeFadingVoiceHandle(record);
 
     const sources = record.scheduledSources;
     const sourceCount = record.scheduledCount;
@@ -6189,11 +6297,14 @@ export class ProceduralSoundEngine {
       record.scheduledCount = 0;
       record.remainingSources = 0;
       record.nodes.length = 0;
+      record.gainNodes.length = 0;
       record.startedSources.length = 0;
       record.tag = '';
+      record.fadingOut = false;
       record.inUse = false;
       this.freeVoiceQueue[i] = record;
     }
+    this.fadingVoiceHandles.length = 0;
     this.freeVoiceHead = 0;
     this.freeVoiceTail = 0;
     this.freeVoiceCount = capacity;
@@ -6223,12 +6334,116 @@ export class ProceduralSoundEngine {
     return false;
   }
 
+  private removeFadingVoiceHandle(handle: PooledVoiceRecord): boolean {
+    const handles = this.fadingVoiceHandles;
+    for (let i = 0; i < handles.length; i += 1) {
+      if (handles[i] === handle) {
+        const lastHandle = handles.pop();
+        if (lastHandle !== undefined && i < handles.length) {
+          handles[i] = lastHandle;
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private findOldestFadingVoiceHandle(): PooledVoiceRecord | null {
+    const handles = this.fadingVoiceHandles;
+    let oldest: PooledVoiceRecord | null = null;
+    for (let i = 0; i < handles.length; i += 1) {
+      const handle = handles[i];
+      if (handle === undefined) {
+        continue;
+      }
+      if (oldest === null || handle.expiresAtSec < oldest.expiresAtSec) {
+        oldest = handle;
+      }
+    }
+    return oldest;
+  }
+
+  private fadeOutVoiceRecord(record: PooledVoiceRecord, nowSec: number): void {
+    if (record.released || !record.inUse || record.fadingOut) {
+      return;
+    }
+    const safeNow = Number.isFinite(nowSec) && nowSec >= 0 ? nowSec : 0;
+    const currentCtxTime = this.getSafeCurrentTime();
+    const fadeStart = safeNow > currentCtxTime ? safeNow : currentCtxTime;
+    const fadeEnd = fadeStart + TAIL_FADE_SEC;
+    const fadeStopAt = fadeStart + PREEMPT_STOP_OFFSET_SEC;
+    const recordGen = record.generation;
+
+    const gainNodes = record.gainNodes;
+    let rampedGainCount = 0;
+    for (let i = 0; i < gainNodes.length; i += 1) {
+      const gainNode = gainNodes[i];
+      if (gainNode !== undefined && rampGainNodeToZero(gainNode, fadeStart, fadeEnd)) {
+        rampedGainCount += 1;
+      }
+      if (
+        this.disposed ||
+        record.released ||
+        !record.inUse ||
+        record.fadingOut ||
+        record.generation !== recordGen
+      ) {
+        return;
+      }
+    }
+
+    if (gainNodes.length === 0 || rampedGainCount < gainNodes.length) {
+      this.releaseVoiceRecord(record, true);
+      return;
+    }
+
+    record.fadingOut = true;
+    record.expiresAtSec = fadeStart + PREEMPT_EXPIRE_OFFSET_SEC;
+    this.removeActiveVoiceHandle(record);
+    this.fadingVoiceHandles.push(record);
+
+    const sources = record.scheduledSources;
+    const sourceCount = record.scheduledCount;
+    let scheduledSourceCount = 0;
+    for (let i = 0; i < sourceCount; i += 1) {
+      if (this.disposed || record.released || !record.inUse || record.generation !== recordGen) {
+        return;
+      }
+      const entry = sources[i];
+      if (entry === undefined || entry.ended || entry.source === null) {
+        continue;
+      }
+      scheduledSourceCount += 1;
+      const minValidStop = entry.startTime + 0.001;
+      const desiredStop = fadeStopAt > minValidStop ? fadeStopAt : minValidStop;
+      const stopAt = entry.stopTime < desiredStop ? entry.stopTime : desiredStop;
+      safeStopAt(entry.source, stopAt);
+    }
+
+    if (
+      scheduledSourceCount === 0 &&
+      !this.disposed &&
+      record.inUse &&
+      !record.released &&
+      record.generation === recordGen
+    ) {
+      this.releaseVoiceRecord(record, false);
+    }
+  }
+
   private pruneExpiredVoices(nowSec: number): void {
     const handles = this.activeVoiceHandles;
     for (let i = handles.length - 1; i >= 0; i -= 1) {
       const handle = handles[i];
       if (handle !== undefined && nowSec >= handle.expiresAtSec) {
         this.releaseVoiceRecord(handle, false);
+      }
+    }
+    const fading = this.fadingVoiceHandles;
+    for (let i = fading.length - 1; i >= 0; i -= 1) {
+      const handle = fading[i];
+      if (handle !== undefined && nowSec >= handle.expiresAtSec) {
+        this.releaseVoiceRecord(handle, true);
       }
     }
   }
@@ -6497,12 +6712,15 @@ export class ProceduralSoundEngine {
 
     const record = this.acquireVoiceRecord();
     if (record === null) {
-      this.throttledCount += 1;
+      if (!this.disposed) {
+        this.throttledCount += 1;
+      }
       return false;
     }
 
     const acquiredGeneration = record.generation;
     const nodes = record.nodes;
+    const gainNodes = record.gainNodes;
 
     try {
       for (let i = 0; i < tones.length; i += 1) {
@@ -6524,6 +6742,7 @@ export class ProceduralSoundEngine {
 
         const gainNode = ctx.createGain();
         nodes.push(gainNode);
+        gainNodes.push(gainNode);
         const endTime = this.scheduleADREnvelope(
           gainNode.gain,
           startTime,
@@ -6575,6 +6794,7 @@ export class ProceduralSoundEngine {
 
         const gainNode = ctx.createGain();
         nodes.push(gainNode);
+        gainNodes.push(gainNode);
         const endTime = this.scheduleADREnvelope(
           gainNode.gain,
           startTime,
@@ -6634,6 +6854,21 @@ export class ProceduralSoundEngine {
       return false;
     }
 
+    const hasValidPreemptBeforeStart =
+      preemptCandidate !== null &&
+      preemptCandidate.inUse &&
+      !preemptCandidate.released &&
+      !preemptCandidate.fadingOut &&
+      preemptCandidate.generation === preemptCandidateGeneration &&
+      this.hasActiveVoiceHandle(preemptCandidate);
+    if (!hasValidPreemptBeforeStart && this.activeVoiceHandles.length >= this.maxVoices) {
+      this.abortVoiceRecord(record, acquiredGeneration);
+      if (!this.disposed) {
+        this.throttledCount += 1;
+      }
+      return false;
+    }
+
     const scheduledSources = record.scheduledSources;
     const startedSources = record.startedSources;
     startedSources.length = 0;
@@ -6676,10 +6911,12 @@ export class ProceduralSoundEngine {
     if (
       preemptCandidate !== null &&
       preemptCandidate.inUse &&
+      !preemptCandidate.released &&
+      !preemptCandidate.fadingOut &&
       preemptCandidate.generation === preemptCandidateGeneration &&
       this.hasActiveVoiceHandle(preemptCandidate)
     ) {
-      this.releaseVoiceRecord(preemptCandidate, true);
+      this.fadeOutVoiceRecord(preemptCandidate, nowSec);
     }
 
     if (this.disposed) {
