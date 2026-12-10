@@ -537,16 +537,33 @@ function lerp(a: number, b: number, t: number): number {
 const MAX_SAFE_CARD_COORD_ABS = 1e6;
 const MAX_SAFE_CARD_RADIUS = 1e4;
 const MAX_SAFE_CARD_INTENSITY = 1e6;
+const MAX_SAFE_PHASE_TIME_ABS = 1e12;
 
 function isSafeCardCoord(value: number): boolean {
   return Number.isFinite(value) && Math.abs(value) <= MAX_SAFE_CARD_COORD_ABS;
 }
 
+function isSafeCardRadius(value: number): boolean {
+  return Number.isFinite(value) && value > 0 && value <= MAX_SAFE_CARD_RADIUS;
+}
+
+function isSafeCardDimension(value: number): boolean {
+  return Number.isFinite(value) && value > 0 && value <= MAX_SAFE_CARD_COORD_ABS;
+}
+
 function sanitizePhaseTimeSec(timeSec: number | undefined): number {
-  if (timeSec === undefined || !Number.isFinite(timeSec) || Math.abs(timeSec) > 1e12) {
+  if (timeSec === undefined || !Number.isFinite(timeSec) || Math.abs(timeSec) > MAX_SAFE_PHASE_TIME_ABS) {
     return 0;
   }
-  return ((timeSec % 600) + 600) % 600;
+  const wrapped = timeSec % 600;
+  return wrapped < 0 ? wrapped + 600 : wrapped === 0 ? 0 : wrapped;
+}
+
+function sanitizePhaseTimeMsToSec(timeMs: number | undefined): number {
+  if (timeMs === undefined || !Number.isFinite(timeMs) || Math.abs(timeMs) > MAX_SAFE_PHASE_TIME_ABS) {
+    return 0;
+  }
+  return sanitizePhaseTimeSec(timeMs * 0.001);
 }
 
 function resolveEffectiveFlash(flashEnabled: boolean, flashIntensity: number): number {
@@ -805,7 +822,7 @@ export function fillPolyDisk(
   r: number,
   segs: number,
 ): void {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+  if (!g || !isSafeCardCoord(cx) || !isSafeCardCoord(cy) || !isSafeCardRadius(r)) {
     return;
   }
   const table = selectUnitCircle(segs);
@@ -840,7 +857,7 @@ export function strokePolyRing(
   r: number,
   segs: number,
 ): void {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+  if (!g || !isSafeCardCoord(cx) || !isSafeCardCoord(cy) || !isSafeCardRadius(r)) {
     return;
   }
   const table = selectUnitCircle(segs);
@@ -863,15 +880,18 @@ export function strokePolyArc(
   endAngle: number,
   segs: number,
 ): void {
-  const span = endAngle - startAngle;
   if (
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
-    !Number.isFinite(r) ||
-    r <= 0 ||
-    !Number.isFinite(span) ||
-    Math.abs(span) <= 1e-6
+    !g ||
+    !isSafeCardCoord(cx) ||
+    !isSafeCardCoord(cy) ||
+    !isSafeCardRadius(r) ||
+    !isSafeCardCoord(startAngle) ||
+    !isSafeCardCoord(endAngle)
   ) {
+    return;
+  }
+  const span = endAngle - startAngle;
+  if (!Number.isFinite(span) || Math.abs(span) <= 1e-6) {
     return;
   }
   const count = Number.isFinite(segs) ? clamp(Math.trunc(segs), 1, 64) : 8;
@@ -1352,7 +1372,7 @@ export function drawArchetypeVectorIcon(
   size: number,
   colorHex: number,
 ): void {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(size) || size <= 0) {
+  if (!g || !isSafeCardCoord(cx) || !isSafeCardCoord(cy) || !isSafeCardRadius(size)) {
     return;
   }
   const safeColor = Number.isFinite(colorHex) ? Math.trunc(colorHex) & 0xffffff : 0xd9cbb5;
@@ -1830,14 +1850,15 @@ export function drawUpgradeCardChrome(
   g: ProceduralGraphicsLike,
   params: UpgradeCardChromeParams,
 ): void {
+  if (!g || !params) {
+    return;
+  }
   const { x, y, w, h } = params;
   if (
-    !Number.isFinite(x) ||
-    !Number.isFinite(y) ||
-    !Number.isFinite(w) ||
-    !Number.isFinite(h) ||
-    w <= 0 ||
-    h <= 0
+    !isSafeCardCoord(x) ||
+    !isSafeCardCoord(y) ||
+    !isSafeCardDimension(w) ||
+    !isSafeCardDimension(h)
   ) {
     return;
   }
@@ -1847,7 +1868,7 @@ export function drawUpgradeCardChrome(
   const rarity = getRarityVisualStyle(params.rarity);
   const rarityId = rarity.id;
   const effFlash = resolveEffectiveFlash(params.flashEnabled, params.flashIntensity);
-  const timeSec = Number.isFinite(params.visualTimeMs) ? params.visualTimeMs * 0.001 : 0;
+  const timeSec = sanitizePhaseTimeMsToSec(params.visualTimeMs);
 
   // 1. Industrial chamfered card base
   const baseFill = params.isFieldTuning
@@ -2426,6 +2447,9 @@ function drawSegmentQuadFast(
   ) {
     return;
   }
+  if (bounds !== undefined && !hasValidBounds(bounds)) {
+    return;
+  }
   const hasClip = hasValidBounds(bounds);
   const loX = hasClip ? Math.min(bounds.minX, bounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(bounds.minX, bounds.maxX) : Infinity;
@@ -2492,6 +2516,9 @@ function drawPolylineFast(
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
+    return;
+  }
+  if (bounds !== undefined && !hasValidBounds(bounds)) {
     return;
   }
   const hasClip = hasValidBounds(bounds);
@@ -2585,6 +2612,9 @@ function drawPolygonOutlineFast(
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
+    return;
+  }
+  if (bounds !== undefined && !hasValidBounds(bounds)) {
     return;
   }
   const hasClip = hasValidBounds(bounds);
@@ -2717,6 +2747,9 @@ function drawRingOutlineFromTableFast(
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
+    return;
+  }
+  if (bounds !== undefined && !hasValidBounds(bounds)) {
     return;
   }
   const count = table.length >> 1;
@@ -2860,6 +2893,9 @@ function drawArcOutlineFast(
   ) {
     return;
   }
+  if (bounds !== undefined && !hasValidBounds(bounds)) {
+    return;
+  }
   const count = Number.isFinite(segs) ? clamp(Math.trunc(segs), 1, 64) : 8;
   const hasClip = hasValidBounds(bounds);
   const loX = hasClip ? Math.min(bounds.minX, bounds.maxX) : -Infinity;
@@ -2992,12 +3028,19 @@ export function drawWorldDeployable(
   dep: WorldDeployableDrawInput,
   opts: DeployableDrawOptions,
 ): void {
-  if (!Number.isFinite(dep.x) || !Number.isFinite(dep.y)) {
+  if (
+    !g ||
+    !dep ||
+    !opts ||
+    !isSafeCardCoord(dep.x) ||
+    !isSafeCardCoord(dep.y) ||
+    !isSafeCardRadius(dep.radius)
+  ) {
     return;
   }
-  const r = Number.isFinite(dep.radius) && dep.radius > 0 ? dep.radius : 16;
+  const r = dep.radius;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
-  const timeSec = Number.isFinite(opts.visualTimeMs) ? opts.visualTimeMs * 0.001 : 0;
+  const timeSec = sanitizePhaseTimeMsToSec(opts.visualTimeMs);
 
   if (dep.kind === 'shoulder_autocannon') {
     // #55 路肩自律哨炮: concrete shoulder pad + rotating steel body + inward twin light barrels + status LED
@@ -3441,7 +3484,17 @@ export function drawAsherExpansionMarkers(
   markers: AsherExpansionMarkersInput,
   opts: AsherMarkerDrawOptions,
 ): void {
-  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(radius) || radius <= 0) {
+  if (
+    !g ||
+    !markers ||
+    !opts ||
+    !isSafeCardCoord(x) ||
+    !isSafeCardCoord(y) ||
+    !isSafeCardRadius(radius)
+  ) {
+    return;
+  }
+  if (opts.clipBounds !== undefined && !hasValidBounds(opts.clipBounds)) {
     return;
   }
   const emberCount = Number.isFinite(markers.emberCharges)
@@ -3633,6 +3686,9 @@ function strokeClippedPolyArc(
   ) {
     return;
   }
+  if (bounds !== undefined && !hasValidBounds(bounds)) {
+    return;
+  }
   const count = Number.isFinite(segs) ? clamp(Math.trunc(segs), 1, 64) : 8;
   if (!hasValidBounds(bounds)) {
     if (hasLazyStyle) {
@@ -3691,11 +3747,16 @@ export function drawGuardrailBankshotSpark(
   opts: BankshotSparkOptions,
 ): void {
   if (
-    !Number.isFinite(x) ||
-    !Number.isFinite(y) ||
+    !g ||
+    !opts ||
+    !isSafeCardCoord(x) ||
+    !isSafeCardCoord(y) ||
     !Number.isFinite(opts.alpha) ||
     opts.alpha <= 0
   ) {
+    return;
+  }
+  if (opts.clipBounds !== undefined && !hasValidBounds(opts.clipBounds)) {
     return;
   }
   const baseAlpha = clamp01(opts.alpha);
@@ -3767,12 +3828,16 @@ export function drawConcussionShockRing(
   opts: ConcussionRingOptions,
 ): void {
   if (
-    !Number.isFinite(x) ||
-    !Number.isFinite(y) ||
-    !Number.isFinite(radius) ||
-    radius <= 0 ||
+    !g ||
+    !opts ||
+    !isSafeCardCoord(x) ||
+    !isSafeCardCoord(y) ||
+    !isSafeCardRadius(radius) ||
     !Number.isFinite(progress)
   ) {
+    return;
+  }
+  if (opts.clipBounds !== undefined && !hasValidBounds(opts.clipBounds)) {
     return;
   }
   const t = clamp01(progress);
@@ -3789,7 +3854,7 @@ export function drawConcussionShockRing(
   const outerColor = lerpColorHex(0xf88c92, 0xffb4ba, effFlash);
   const innerColor = lerpColorHex(0xee9e50, 0xffd596, effFlash);
 
-  if (opts.angle !== undefined && Number.isFinite(opts.angle)) {
+  if (opts.angle !== undefined && isSafeCardCoord(opts.angle)) {
     const halfCone = Math.PI * 0.25; // 45 deg half-angle => 90 deg total directional cone
     const startAngle = opts.angle - halfCone;
     const endAngle = opts.angle + halfCone;
@@ -3988,12 +4053,16 @@ export function drawEmberDetonationBurst(
   opts: EmberDetonationOptions,
 ): void {
   if (
-    !Number.isFinite(x) ||
-    !Number.isFinite(y) ||
-    !Number.isFinite(radius) ||
-    radius <= 0 ||
+    !g ||
+    !opts ||
+    !isSafeCardCoord(x) ||
+    !isSafeCardCoord(y) ||
+    !isSafeCardRadius(radius) ||
     !Number.isFinite(progress)
   ) {
+    return;
+  }
+  if (opts.clipBounds !== undefined && !hasValidBounds(opts.clipBounds)) {
     return;
   }
   const t = clamp01(progress);
@@ -4117,7 +4186,14 @@ function strokeScratchSegs(
   alpha: number,
   bounds?: ClipBoundsRect | undefined,
 ): void {
-  if (segCount <= 0 || !Number.isFinite(lineWidth) || lineWidth <= 0 || !Number.isFinite(alpha) || alpha <= 0) {
+  if (
+    segCount <= 0 ||
+    !Number.isFinite(lineWidth) ||
+    lineWidth <= 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0 ||
+    (bounds !== undefined && !hasValidBounds(bounds))
+  ) {
     return;
   }
   if (typeof g.fillTriangle === 'function') {
@@ -4321,15 +4397,19 @@ export function drawQuenchCryoCone(
   opts: QuenchCryoConeOptions,
 ): void {
   if (
-    !Number.isFinite(originX) ||
-    !Number.isFinite(originY) ||
-    !Number.isFinite(angle) ||
-    !Number.isFinite(rangePx) ||
-    rangePx <= 0 ||
-    !Number.isFinite(halfAngleRad) ||
+    !g ||
+    !opts ||
+    !isSafeCardCoord(originX) ||
+    !isSafeCardCoord(originY) ||
+    !isSafeCardCoord(angle) ||
+    !isSafeCardRadius(rangePx) ||
+    !isSafeCardCoord(halfAngleRad) ||
     halfAngleRad <= 0 ||
     !Number.isFinite(progress)
   ) {
+    return;
+  }
+  if (opts.clipBounds !== undefined && !hasValidBounds(opts.clipBounds)) {
     return;
   }
   const t = clamp01(progress);
@@ -4675,12 +4755,16 @@ export function drawFuelAirDetonation(
   opts: FuelAirDetonationOptions,
 ): void {
   if (
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
-    !Number.isFinite(radiusPx) ||
-    radiusPx <= 0 ||
+    !g ||
+    !opts ||
+    !isSafeCardCoord(cx) ||
+    !isSafeCardCoord(cy) ||
+    !isSafeCardRadius(radiusPx) ||
     !Number.isFinite(progress)
   ) {
+    return;
+  }
+  if (opts.clipBounds !== undefined && !hasValidBounds(opts.clipBounds)) {
     return;
   }
   const t = clamp01(progress);
@@ -5084,12 +5168,16 @@ export function drawBulwarkSlamRing(
   opts: BulwarkSlamRingOptions,
 ): void {
   if (
-    !Number.isFinite(originX) ||
-    !Number.isFinite(originY) ||
-    !Number.isFinite(maxRadiusPx) ||
-    maxRadiusPx <= 0 ||
+    !g ||
+    !opts ||
+    !isSafeCardCoord(originX) ||
+    !isSafeCardCoord(originY) ||
+    !isSafeCardRadius(maxRadiusPx) ||
     !Number.isFinite(progress)
   ) {
+    return;
+  }
+  if (opts.clipBounds !== undefined && !hasValidBounds(opts.clipBounds)) {
     return;
   }
   const t = clamp01(progress);
@@ -5302,7 +5390,17 @@ export function drawFurnaceOverpressureBlast(
   g: ProceduralGraphicsLike,
   opts: FurnaceOverpressureBlastOptions,
 ): void {
-  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.radiusPx) || opts.radiusPx <= 0 || !Number.isFinite(opts.progress)) {
+  if (
+    !g ||
+    !opts ||
+    !isSafeCardCoord(opts.x) ||
+    !isSafeCardCoord(opts.y) ||
+    !isSafeCardRadius(opts.radiusPx) ||
+    !Number.isFinite(opts.progress)
+  ) {
+    return;
+  }
+  if (opts.bounds !== undefined && !hasValidBounds(opts.bounds)) {
     return;
   }
   const t = clamp01(opts.progress);
@@ -5379,9 +5477,7 @@ export function drawVacuumSlipstreamLane(
     !isSafeCardCoord(opts.y0) ||
     !isSafeCardCoord(opts.x1) ||
     !isSafeCardCoord(opts.y1) ||
-    !Number.isFinite(opts.halfWidthPx) ||
-    opts.halfWidthPx <= 0 ||
-    opts.halfWidthPx > MAX_SAFE_CARD_RADIUS
+    !isSafeCardRadius(opts.halfWidthPx)
   ) {
     return;
   }
@@ -5458,7 +5554,17 @@ export function drawResonanceCraterFx(
   g: ProceduralGraphicsLike,
   opts: ResonanceCraterFxOptions,
 ): void {
-  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.radiusPx) || opts.radiusPx <= 0 || !Number.isFinite(opts.progress)) {
+  if (
+    !g ||
+    !opts ||
+    !isSafeCardCoord(opts.x) ||
+    !isSafeCardCoord(opts.y) ||
+    !isSafeCardRadius(opts.radiusPx) ||
+    !Number.isFinite(opts.progress)
+  ) {
+    return;
+  }
+  if (opts.bounds !== undefined && !hasValidBounds(opts.bounds)) {
     return;
   }
   const t = clamp01(opts.progress);
@@ -5539,10 +5645,20 @@ export function drawCapacitorStrikeBolt(
   g: ProceduralGraphicsLike,
   opts: CapacitorStrikeBoltOptions,
 ): void {
-  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.topY) || !Number.isFinite(opts.progress)) {
+  if (
+    !g ||
+    !opts ||
+    !isSafeCardCoord(opts.x) ||
+    !isSafeCardCoord(opts.y) ||
+    !isSafeCardCoord(opts.topY) ||
+    !Number.isFinite(opts.progress)
+  ) {
     return;
   }
-  if (opts.groundRadiusPx !== undefined && (!Number.isFinite(opts.groundRadiusPx) || opts.groundRadiusPx <= 0)) {
+  if (opts.groundRadiusPx !== undefined && !isSafeCardRadius(opts.groundRadiusPx)) {
+    return;
+  }
+  if (opts.bounds !== undefined && !hasValidBounds(opts.bounds)) {
     return;
   }
   const t = clamp01(opts.progress);
@@ -5629,13 +5745,23 @@ export function drawSlagMineStake(
   g: ProceduralGraphicsLike,
   opts: SlagMineStakeOptions,
 ): void {
-  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.stakeRadiusPx) || opts.stakeRadiusPx <= 0 || !Number.isFinite(opts.triggerRadiusPx) || opts.triggerRadiusPx <= 0) {
+  if (
+    !g ||
+    !opts ||
+    !isSafeCardCoord(opts.x) ||
+    !isSafeCardCoord(opts.y) ||
+    !isSafeCardRadius(opts.stakeRadiusPx) ||
+    !isSafeCardRadius(opts.triggerRadiusPx)
+  ) {
+    return;
+  }
+  if (opts.bounds !== undefined && !hasValidBounds(opts.bounds)) {
     return;
   }
   const armed = Number.isFinite(opts.armedRatio) ? clamp01(opts.armedRatio) : 0;
   const trig = Number.isFinite(opts.triggeredFlash) ? clamp01(opts.triggeredFlash) : 0;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
-  const safeTimeSec = opts.timeSec !== undefined && Number.isFinite(opts.timeSec) ? opts.timeSec : 0;
+  const safeTimeSec = sanitizePhaseTimeSec(opts.timeSec);
   const pulse01 = 0.5 + 0.5 * Math.sin(safeTimeSec * 1.35 * TWO_PI); // Strictly < 2.0 Hz; Flash-OFF stays steady-state
   const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
 

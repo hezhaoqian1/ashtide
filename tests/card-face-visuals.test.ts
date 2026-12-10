@@ -3935,3 +3935,590 @@ describe('[R42-D1 Part 1 · P0] alphaScale, [R42-X2 · P2] 2x Bulwark Aura WCAG 
     expect(avgY42).toBeCloseTo(cy, 1);
   });
 });
+
+// ---------------------------------------------------------------------------
+// 6. [Audit R12 P1-4] Unified Phase-Time, Fail-Closed Bounds, Null & Overflow Guards
+// ---------------------------------------------------------------------------
+
+describe('[Audit R12 P1-4] cardFaceVisuals unified boundary, phase-time & fail-closed clipping hardening', () => {
+  const INVALID_CLIP_BOUNDS: ReadonlyArray<{ readonly label: string; readonly bounds: ClipBoundsRect }> = [
+    { label: '±1e308 X', bounds: { minX: -1e308, maxX: 1e308, minY: 74, maxY: 820 } },
+    { label: '±1e308 Y', bounds: { minX: 50, maxX: 490, minY: -1e308, maxY: 1e308 } },
+    { label: '>1e6 X', bounds: { minX: -2e6, maxX: 2e6, minY: 74, maxY: 820 } },
+    { label: 'NaN minX', bounds: { minX: Number.NaN, maxX: 490, minY: 74, maxY: 820 } },
+    { label: '±Infinity', bounds: { minX: Number.NEGATIVE_INFINITY, maxX: Number.POSITIVE_INFINITY, minY: 74, maxY: 820 } },
+    { label: 'zero-width (minX === maxX)', bounds: { minX: 270, maxX: 270, minY: 74, maxY: 820 } },
+    { label: 'zero-height (minY === maxY)', bounds: { minX: 50, maxX: 490, minY: 420, maxY: 420 } },
+    { label: 'null bounds', bounds: null as unknown as ClipBoundsRect },
+  ];
+
+  const INVERTED_VALID_BOUNDS: ClipBoundsRect = {
+    minX: HIGHWAY_CLIP_BOUNDS.maxX,
+    maxX: HIGHWAY_CLIP_BOUNDS.minX,
+    minY: HIGHWAY_CLIP_BOUNDS.maxY,
+    maxY: HIGHWAY_CLIP_BOUNDS.minY,
+  };
+
+  it('(a) sanitizes extreme/non-finite phase time (Number.MAX_VALUE, ±1e13, NaN, ±Infinity) to match t=0 with 0 NaN and continuous 600s wrap', () => {
+    const badTimes = [
+      Number.MAX_VALUE,
+      -Number.MAX_VALUE,
+      1e13,
+      -1e13,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+    ] as const;
+
+    // 1. drawUpgradeCardChrome (relic + flashEnabled: true)
+    const relicBase: UpgradeCardChromeParams = {
+      x: 48,
+      y: 216,
+      w: 444,
+      h: 164,
+      chamfer: 10,
+      archetype: 'thermal',
+      rarity: 'relic',
+      isHovered: false,
+      isFieldTuning: false,
+      hasSynergy: true,
+      flashEnabled: true,
+      flashIntensity: 1,
+      visualTimeMs: 0,
+    };
+    const gChromeZero = new RecordingMockGraphics(true);
+    drawUpgradeCardChrome(gChromeZero, relicBase);
+    assertAllVerticesFinite(gChromeZero);
+    expect(gChromeZero.ops.length).toBeGreaterThan(0);
+
+    for (const badMs of badTimes) {
+      const gBad = new RecordingMockGraphics(true);
+      drawUpgradeCardChrome(gBad, { ...relicBase, visualTimeMs: badMs });
+      assertAllVerticesFinite(gBad);
+      expect(gBad.ops, `drawUpgradeCardChrome visualTimeMs=${String(badMs)} matches t=0`).toEqual(gChromeZero.ops);
+    }
+    const gChromeWrap = new RecordingMockGraphics(true);
+    drawUpgradeCardChrome(gChromeWrap, { ...relicBase, visualTimeMs: 600_000 });
+    expect(gChromeWrap.ops, 'drawUpgradeCardChrome 600s wrap has zero phase jump').toEqual(gChromeZero.ops);
+
+    // 2. drawWorldDeployable (arc_pylon ready + flashEnabled: true)
+    const pylonDep: WorldDeployableDrawInput = {
+      kind: 'arc_pylon',
+      x: 270,
+      y: 420,
+      radius: 18,
+      side: 0,
+      remainingTicks: 960,
+      maxTicks: 960,
+      relayCooldownTicks: 0,
+    };
+    const gPylonZero = new RecordingMockGraphics(true);
+    drawWorldDeployable(gPylonZero, pylonDep, { flashEnabled: true, flashIntensity: 1, visualTimeMs: 0 });
+    assertAllVerticesFinite(gPylonZero);
+    expect(gPylonZero.ops.length).toBeGreaterThan(0);
+
+    for (const badMs of badTimes) {
+      const gBad = new RecordingMockGraphics(true);
+      drawWorldDeployable(gBad, pylonDep, { flashEnabled: true, flashIntensity: 1, visualTimeMs: badMs });
+      assertAllVerticesFinite(gBad);
+      expect(gBad.ops, `drawWorldDeployable(arc_pylon) visualTimeMs=${String(badMs)} matches t=0`).toEqual(gPylonZero.ops);
+    }
+    const gPylonWrap = new RecordingMockGraphics(true);
+    drawWorldDeployable(gPylonWrap, pylonDep, { flashEnabled: true, flashIntensity: 1, visualTimeMs: 600_000 });
+    expect(gPylonWrap.ops, 'drawWorldDeployable 600s wrap has zero phase jump').toEqual(gPylonZero.ops);
+
+    // 3. drawSlagMineStake (armed + flashEnabled: true, timeSec)
+    const stakeBase = {
+      x: 270,
+      y: 500,
+      stakeRadiusPx: 14,
+      triggerRadiusPx: 34,
+      armedRatio: 1,
+      triggeredFlash: 0.5,
+      flashEnabled: true,
+      flashIntensity: 1,
+      bounds: HIGHWAY_CLIP_BOUNDS,
+    };
+    const gStakeZero = new RecordingMockGraphics(true);
+    drawSlagMineStake(gStakeZero, { ...stakeBase, timeSec: 0 });
+    assertAllVerticesFinite(gStakeZero);
+    expect(gStakeZero.ops.length).toBeGreaterThan(0);
+
+    for (const badSec of badTimes) {
+      const gBad = new RecordingMockGraphics(true);
+      drawSlagMineStake(gBad, { ...stakeBase, timeSec: badSec });
+      assertAllVerticesFinite(gBad);
+      expect(gBad.ops, `drawSlagMineStake timeSec=${String(badSec)} matches t=0`).toEqual(gStakeZero.ops);
+    }
+    const gStakeWrap = new RecordingMockGraphics(true);
+    drawSlagMineStake(gStakeWrap, { ...stakeBase, timeSec: 600 });
+    expect(gStakeWrap.ops, 'drawSlagMineStake 600s wrap has zero phase jump').toEqual(gStakeZero.ops);
+  });
+
+  it('(b) fails closed (0 draws, 0 style calls, 0 NaN) on invalid bounds across all 11 battlefield FX renderers while preserving valid inverted bounds', () => {
+    const fx11: ReadonlyArray<{
+      readonly name: string;
+      readonly run: (g: ProceduralGraphicsLike, bounds: ClipBoundsRect) => void;
+    }> = [
+      {
+        name: 'drawAsherExpansionMarkers',
+        run: (g, clipBounds) =>
+          drawAsherExpansionMarkers(
+            g,
+            270,
+            400,
+            18,
+            { ruptureActive: true, emberCharges: 4, arcAnchorActive: true },
+            { flashEnabled: true, flashIntensity: 1, clipBounds },
+          ),
+      },
+      {
+        name: 'drawGuardrailBankshotSpark',
+        run: (g, clipBounds) =>
+          drawGuardrailBankshotSpark(g, 52, 380, 'left', {
+            alpha: 0.9,
+            flashEnabled: true,
+            flashIntensity: 1,
+            seed: 55,
+            clipBounds,
+          }),
+      },
+      {
+        name: 'drawConcussionShockRing (cone)',
+        run: (g, clipBounds) =>
+          drawConcussionShockRing(g, 270, 420, 72, 0.35, {
+            flashEnabled: true,
+            flashIntensity: 1,
+            angle: -Math.PI * 0.5,
+            clipBounds,
+          }),
+      },
+      {
+        name: 'drawConcussionShockRing (ring)',
+        run: (g, clipBounds) =>
+          drawConcussionShockRing(g, 270, 420, 72, 0.35, {
+            flashEnabled: true,
+            flashIntensity: 1,
+            clipBounds,
+          }),
+      },
+      {
+        name: 'drawEmberDetonationBurst',
+        run: (g, clipBounds) =>
+          drawEmberDetonationBurst(g, 270, 420, 58, 4, 0.35, {
+            flashEnabled: true,
+            flashIntensity: 1,
+            seed: 91,
+            clipBounds,
+          }),
+      },
+      {
+        name: 'drawQuenchCryoCone',
+        run: (g, clipBounds) =>
+          drawQuenchCryoCone(g, 270, 780, -Math.PI * 0.5, 220, Math.PI / 15, 0.35, {
+            flashEnabled: true,
+            flashIntensity: 1,
+            seed: 23,
+            clipBounds,
+          }),
+      },
+      {
+        name: 'drawFuelAirDetonation',
+        run: (g, clipBounds) =>
+          drawFuelAirDetonation(g, 270, 420, 92, 0.35, {
+            flashEnabled: true,
+            flashIntensity: 1,
+            seed: 37,
+            clipBounds,
+          }),
+      },
+      {
+        name: 'drawBulwarkSlamRing',
+        run: (g, clipBounds) =>
+          drawBulwarkSlamRing(g, 270, 820, 210, 0.35, {
+            flashEnabled: true,
+            flashIntensity: 1,
+            clipBounds,
+          }),
+      },
+      {
+        name: 'drawFurnaceOverpressureBlast',
+        run: (g, bounds) =>
+          drawFurnaceOverpressureBlast(g, {
+            x: 270,
+            y: 420,
+            radiusPx: 72,
+            stacks: 4,
+            progress: 0.35,
+            flashEnabled: true,
+            flashIntensity: 1,
+            seed: 24,
+            bounds,
+          }),
+      },
+      {
+        name: 'drawResonanceCraterFx',
+        run: (g, bounds) =>
+          drawResonanceCraterFx(g, {
+            x: 270,
+            y: 420,
+            radiusPx: 64,
+            mode: 'detonate',
+            stacks: 3,
+            progress: 0.35,
+            flashEnabled: true,
+            flashIntensity: 1,
+            seed: 38,
+            bounds,
+          }),
+      },
+      {
+        name: 'drawCapacitorStrikeBolt',
+        run: (g, bounds) =>
+          drawCapacitorStrikeBolt(g, {
+            x: 270,
+            y: 460,
+            topY: 74,
+            groundRadiusPx: 32,
+            progress: 0.35,
+            flashEnabled: true,
+            flashIntensity: 1,
+            seed: 44,
+            bounds,
+          }),
+      },
+      {
+        name: 'drawSlagMineStake',
+        run: (g, bounds) =>
+          drawSlagMineStake(g, {
+            x: 270,
+            y: 500,
+            stakeRadiusPx: 14,
+            triggerRadiusPx: 34,
+            armedRatio: 1,
+            triggeredFlash: 0.5,
+            flashEnabled: true,
+            flashIntensity: 1,
+            timeSec: 0.2,
+            bounds,
+          }),
+      },
+    ];
+
+    for (const fx of fx11) {
+      for (const bad of INVALID_CLIP_BOUNDS) {
+        for (const fastTri of [true, false]) {
+          const g = new RecordingMockGraphics(fastTri);
+          fx.run(g, bad.bounds);
+          assertAllVerticesFinite(g);
+          expect(g.ops, `${fx.name} (fast=${fastTri}) rejects invalid bounds (${bad.label})`).toHaveLength(0);
+          expect(g.styleAndPathCalls, `${fx.name} (fast=${fastTri}) 0 style calls (${bad.label})`).toBe(0);
+        }
+      }
+
+      // Valid finite inverted bounds still normalize & clip cleanly
+      const gInv = new RecordingMockGraphics(true);
+      fx.run(gInv, INVERTED_VALID_BOUNDS);
+      expect(gInv.ops.length, `${fx.name} still renders with inverted finite bounds`).toBeGreaterThan(0);
+      assertVerticesInsideBounds(
+        gInv,
+        HIGHWAY_CLIP_BOUNDS.minX,
+        HIGHWAY_CLIP_BOUNDS.maxX,
+        HIGHWAY_CLIP_BOUNDS.minY,
+        HIGHWAY_CLIP_BOUNDS.maxY,
+      );
+    }
+  });
+
+  it('(c) guards null g / null opts / null inputs without throwing and rejects ±1e308 coords/radii across all exported draw routines (0 draws, 0 NaN)', () => {
+    const nullG = null as unknown as ProceduralGraphicsLike;
+    const gNullSpy = new RecordingMockGraphics(true);
+
+    // 1. Null g / null opts / null required objects must NEVER throw and must emit 0 draws
+    const nullInvocations: ReadonlyArray<{ readonly name: string; readonly call: () => void }> = [
+      { name: 'fillPolyDisk(null g)', call: () => fillPolyDisk(nullG, 200, 300, 16, 12) },
+      { name: 'strokePolyRing(null g)', call: () => strokePolyRing(nullG, 200, 300, 16, 12) },
+      { name: 'strokePolyArc(null g)', call: () => strokePolyArc(nullG, 200, 300, 16, 0, Math.PI, 8) },
+      { name: 'drawArchetypeVectorIcon(null g)', call: () => drawArchetypeVectorIcon(nullG, 'thermal', 120, 120, 24, 0xdb7e2e) },
+      {
+        name: 'drawUpgradeCardChrome(null g)',
+        call: () =>
+          drawUpgradeCardChrome(nullG, {
+            x: 48, y: 216, w: 444, h: 164, chamfer: 10, archetype: 'thermal', rarity: 'relic',
+            isHovered: false, isFieldTuning: false, hasSynergy: false, flashEnabled: false, flashIntensity: 0, visualTimeMs: 0,
+          }),
+      },
+      { name: 'drawUpgradeCardChrome(null params)', call: () => drawUpgradeCardChrome(gNullSpy, null as unknown as UpgradeCardChromeParams) },
+      {
+        name: 'drawWorldDeployable(null g)',
+        call: () =>
+          drawWorldDeployable(
+            nullG,
+            { kind: 'arc_pylon', x: 270, y: 420, radius: 18, side: 0, remainingTicks: 100, maxTicks: 100, relayCooldownTicks: 0 },
+            { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+          ),
+      },
+      {
+        name: 'drawWorldDeployable(null dep)',
+        call: () => drawWorldDeployable(gNullSpy, null as unknown as WorldDeployableDrawInput, { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 }),
+      },
+      {
+        name: 'drawWorldDeployable(null opts)',
+        call: () =>
+          drawWorldDeployable(
+            gNullSpy,
+            { kind: 'arc_pylon', x: 270, y: 420, radius: 18, side: 0, remainingTicks: 100, maxTicks: 100, relayCooldownTicks: 0 },
+            null as never,
+          ),
+      },
+      {
+        name: 'drawArcChainBolt(null g)',
+        call: () => drawArcChainBolt(nullG, 100, 200, 300, 400, { viaPylon: false, alpha: 0.9, flashEnabled: false, flashIntensity: 0, seed: 1 }),
+      },
+      { name: 'drawArcChainBolt(null opts)', call: () => drawArcChainBolt(gNullSpy, 100, 200, 300, 400, null as never) },
+      {
+        name: 'drawAsherExpansionMarkers(null g)',
+        call: () =>
+          drawAsherExpansionMarkers(
+            nullG, 270, 400, 18,
+            { ruptureActive: true, emberCharges: 2, arcAnchorActive: true },
+            { flashEnabled: false, flashIntensity: 0 },
+          ),
+      },
+      {
+        name: 'drawAsherExpansionMarkers(null markers)',
+        call: () => drawAsherExpansionMarkers(gNullSpy, 270, 400, 18, null as never, { flashEnabled: false, flashIntensity: 0 }),
+      },
+      {
+        name: 'drawAsherExpansionMarkers(null opts)',
+        call: () => drawAsherExpansionMarkers(gNullSpy, 270, 400, 18, { ruptureActive: true, emberCharges: 2, arcAnchorActive: true }, null as never),
+      },
+      {
+        name: 'drawGuardrailBankshotSpark(null g)',
+        call: () => drawGuardrailBankshotSpark(nullG, 52, 380, 'left', { alpha: 0.9, flashEnabled: false, flashIntensity: 0, seed: 1 }),
+      },
+      { name: 'drawGuardrailBankshotSpark(null opts)', call: () => drawGuardrailBankshotSpark(gNullSpy, 52, 380, 'left', null as never) },
+      {
+        name: 'drawConcussionShockRing(null g)',
+        call: () => drawConcussionShockRing(nullG, 270, 420, 72, 0.35, { flashEnabled: false, flashIntensity: 0 }),
+      },
+      { name: 'drawConcussionShockRing(null opts)', call: () => drawConcussionShockRing(gNullSpy, 270, 420, 72, 0.35, null as never) },
+      {
+        name: 'drawEmberDetonationBurst(null g)',
+        call: () => drawEmberDetonationBurst(nullG, 270, 420, 58, 3, 0.35, { flashEnabled: false, flashIntensity: 0, seed: 1 }),
+      },
+      { name: 'drawEmberDetonationBurst(null opts)', call: () => drawEmberDetonationBurst(gNullSpy, 270, 420, 58, 3, 0.35, null as never) },
+      {
+        name: 'drawQuenchCryoCone(null g)',
+        call: () => drawQuenchCryoCone(nullG, 270, 780, -Math.PI * 0.5, 220, Math.PI / 15, 0.35, { flashEnabled: false, flashIntensity: 0 }),
+      },
+      { name: 'drawQuenchCryoCone(null opts)', call: () => drawQuenchCryoCone(gNullSpy, 270, 780, -Math.PI * 0.5, 220, Math.PI / 15, 0.35, null as never) },
+      {
+        name: 'drawFuelAirDetonation(null g)',
+        call: () => drawFuelAirDetonation(nullG, 270, 420, 92, 0.35, { flashEnabled: false, flashIntensity: 0 }),
+      },
+      { name: 'drawFuelAirDetonation(null opts)', call: () => drawFuelAirDetonation(gNullSpy, 270, 420, 92, 0.35, null as never) },
+      {
+        name: 'drawPainShackleTether(null g)',
+        call: () => drawPainShackleTether(nullG, 140, 310, 390, 470, 0.5, 0.2, { flashEnabled: false, flashIntensity: 0 }),
+      },
+      { name: 'drawPainShackleTether(null opts)', call: () => drawPainShackleTether(gNullSpy, 140, 310, 390, 470, 0.5, 0.2, null as never) },
+      {
+        name: 'drawBulwarkSlamRing(null g)',
+        call: () => drawBulwarkSlamRing(nullG, 270, 820, 210, 0.35, { flashEnabled: false, flashIntensity: 0 }),
+      },
+      { name: 'drawBulwarkSlamRing(null opts)', call: () => drawBulwarkSlamRing(gNullSpy, 270, 820, 210, 0.35, null as never) },
+      {
+        name: 'drawFurnaceOverpressureBlast(null g)',
+        call: () => drawFurnaceOverpressureBlast(nullG, { x: 270, y: 420, radiusPx: 72, stacks: 3, progress: 0.35, flashEnabled: false, flashIntensity: 0 }),
+      },
+      { name: 'drawFurnaceOverpressureBlast(null opts)', call: () => drawFurnaceOverpressureBlast(gNullSpy, null as never) },
+      {
+        name: 'drawVacuumSlipstreamLane(null g)',
+        call: () => drawVacuumSlipstreamLane(nullG, { x0: 140, y0: 240, x1: 360, y1: 620, halfWidthPx: 24, flashEnabled: false, flashIntensity: 0 }),
+      },
+      { name: 'drawVacuumSlipstreamLane(null opts)', call: () => drawVacuumSlipstreamLane(gNullSpy, null as never) },
+      {
+        name: 'drawResonanceCraterFx(null g)',
+        call: () => drawResonanceCraterFx(nullG, { x: 270, y: 420, radiusPx: 60, mode: 'detonate', stacks: 2, progress: 0.35, flashEnabled: false, flashIntensity: 0 }),
+      },
+      { name: 'drawResonanceCraterFx(null opts)', call: () => drawResonanceCraterFx(gNullSpy, null as never) },
+      {
+        name: 'drawCapacitorStrikeBolt(null g)',
+        call: () => drawCapacitorStrikeBolt(nullG, { x: 270, y: 460, topY: 74, progress: 0.35, flashEnabled: false, flashIntensity: 0 }),
+      },
+      { name: 'drawCapacitorStrikeBolt(null opts)', call: () => drawCapacitorStrikeBolt(gNullSpy, null as never) },
+      {
+        name: 'drawSlagMineStake(null g)',
+        call: () => drawSlagMineStake(nullG, { x: 270, y: 500, stakeRadiusPx: 14, triggerRadiusPx: 34, armedRatio: 1, triggeredFlash: 0, flashEnabled: false, flashIntensity: 0 }),
+      },
+      { name: 'drawSlagMineStake(null opts)', call: () => drawSlagMineStake(gNullSpy, null as never) },
+    ];
+
+    for (const inv of nullInvocations) {
+      expect(inv.call, `${inv.name} does not throw`).not.toThrow();
+    }
+    expect(gNullSpy.ops).toHaveLength(0);
+    expect(gNullSpy.styleAndPathCalls).toBe(0);
+
+    // 2. ±1e308 extreme coordinates & radii/sizes across all exported draw functions emit 0 draws & 0 NaN
+    const extremeProbes: ReadonlyArray<{ readonly name: string; readonly run: (g: ProceduralGraphicsLike) => void }> = [
+      { name: 'fillPolyDisk(±1e308)', run: (g) => { fillPolyDisk(g, 1e308, 300, 16, 12); fillPolyDisk(g, 200, -1e308, 16, 12); fillPolyDisk(g, 200, 300, 1e308, 12); } },
+      { name: 'strokePolyRing(±1e308)', run: (g) => { strokePolyRing(g, 1e308, 300, 16, 12); strokePolyRing(g, 200, 300, 1e308, 12); } },
+      { name: 'strokePolyArc(±1e308)', run: (g) => { strokePolyArc(g, 1e308, 300, 16, 0, Math.PI, 8); strokePolyArc(g, 200, 300, 1e308, 0, Math.PI, 8); strokePolyArc(g, 200, 300, 16, -1e308, 1e308, 8); } },
+      { name: 'drawArchetypeVectorIcon(±1e308)', run: (g) => { drawArchetypeVectorIcon(g, 'blast', 1e308, 120, 24, 0xd1545c); drawArchetypeVectorIcon(g, 'blast', 120, -1e308, 24, 0xd1545c); drawArchetypeVectorIcon(g, 'blast', 120, 120, 1e308, 0xd1545c); } },
+      {
+        name: 'drawUpgradeCardChrome(±1e308)',
+        run: (g) => {
+          const base: UpgradeCardChromeParams = {
+            x: 48, y: 216, w: 444, h: 164, chamfer: 10, archetype: 'thermal', rarity: 'relic',
+            isHovered: false, isFieldTuning: false, hasSynergy: true, flashEnabled: true, flashIntensity: 1, visualTimeMs: 0,
+          };
+          drawUpgradeCardChrome(g, { ...base, x: 1e308 });
+          drawUpgradeCardChrome(g, { ...base, y: -1e308 });
+          drawUpgradeCardChrome(g, { ...base, w: 1e308 });
+          drawUpgradeCardChrome(g, { ...base, h: 1e308 });
+        },
+      },
+      {
+        name: 'drawWorldDeployable(±1e308)',
+        run: (g) => {
+          const depBase: WorldDeployableDrawInput = {
+            kind: 'arc_pylon', x: 270, y: 420, radius: 18, side: 0, remainingTicks: 100, maxTicks: 100, relayCooldownTicks: 0,
+          };
+          const opts = { flashEnabled: true, flashIntensity: 1, visualTimeMs: 0 };
+          drawWorldDeployable(g, { ...depBase, x: 1e308 }, opts);
+          drawWorldDeployable(g, { ...depBase, y: -1e308 }, opts);
+          drawWorldDeployable(g, { ...depBase, radius: 1e308 }, opts);
+          drawWorldDeployable(g, { ...depBase, kind: 'shoulder_autocannon', radius: 1e308 }, opts);
+        },
+      },
+      {
+        name: 'drawArcChainBolt(±1e308)',
+        run: (g) => {
+          drawArcChainBolt(g, -1e308, 200, 1e308, 400, { viaPylon: true, alpha: 0.9, flashEnabled: true, flashIntensity: 1, seed: 1 });
+        },
+      },
+      {
+        name: 'drawAsherExpansionMarkers(±1e308)',
+        run: (g) => {
+          const m = { ruptureActive: true, emberCharges: 4, arcAnchorActive: true };
+          const o = { flashEnabled: true, flashIntensity: 1 };
+          drawAsherExpansionMarkers(g, 1e308, 400, 18, m, o);
+          drawAsherExpansionMarkers(g, 270, -1e308, 18, m, o);
+          drawAsherExpansionMarkers(g, 270, 400, 1e308, m, o);
+        },
+      },
+      {
+        name: 'drawGuardrailBankshotSpark(±1e308)',
+        run: (g) => {
+          const o = { alpha: 0.9, flashEnabled: true, flashIntensity: 1, seed: 1 };
+          drawGuardrailBankshotSpark(g, 1e308, 380, 'left', o);
+          drawGuardrailBankshotSpark(g, 52, -1e308, 'right', o);
+        },
+      },
+      {
+        name: 'drawConcussionShockRing(±1e308)',
+        run: (g) => {
+          const o = { flashEnabled: true, flashIntensity: 1, angle: -Math.PI * 0.5 };
+          drawConcussionShockRing(g, 1e308, 420, 72, 0.35, o);
+          drawConcussionShockRing(g, 270, -1e308, 72, 0.35, o);
+          drawConcussionShockRing(g, 270, 420, 1e308, 0.35, o);
+        },
+      },
+      {
+        name: 'drawEmberDetonationBurst(±1e308)',
+        run: (g) => {
+          const o = { flashEnabled: true, flashIntensity: 1, seed: 1 };
+          drawEmberDetonationBurst(g, 1e308, 420, 58, 4, 0.35, o);
+          drawEmberDetonationBurst(g, 270, -1e308, 58, 4, 0.35, o);
+          drawEmberDetonationBurst(g, 270, 420, 1e308, 4, 0.35, o);
+        },
+      },
+      {
+        name: 'drawQuenchCryoCone(±1e308)',
+        run: (g) => {
+          const o = { flashEnabled: true, flashIntensity: 1, seed: 23 };
+          drawQuenchCryoCone(g, 1e308, 780, -Math.PI * 0.5, 220, Math.PI / 15, 0.35, o);
+          drawQuenchCryoCone(g, 270, -1e308, -Math.PI * 0.5, 220, Math.PI / 15, 0.35, o);
+          drawQuenchCryoCone(g, 270, 780, -Math.PI * 0.5, 1e308, Math.PI / 15, 0.35, o);
+          drawQuenchCryoCone(g, 270, 780, 1e308, 220, Math.PI / 15, 0.35, o);
+        },
+      },
+      {
+        name: 'drawFuelAirDetonation(±1e308)',
+        run: (g) => {
+          const o = { flashEnabled: true, flashIntensity: 1, seed: 37 };
+          drawFuelAirDetonation(g, 1e308, 420, 92, 0.35, o);
+          drawFuelAirDetonation(g, 270, -1e308, 92, 0.35, o);
+          drawFuelAirDetonation(g, 270, 420, 1e308, 0.35, o);
+        },
+      },
+      {
+        name: 'drawPainShackleTether(±1e308)',
+        run: (g) => {
+          drawPainShackleTether(g, -1e308, 200, 1e308, 400, 0.5, 0.2, { flashEnabled: true, flashIntensity: 1 });
+        },
+      },
+      {
+        name: 'drawBulwarkSlamRing(±1e308)',
+        run: (g) => {
+          const o = { flashEnabled: true, flashIntensity: 1 };
+          drawBulwarkSlamRing(g, 1e308, 820, 210, 0.35, o);
+          drawBulwarkSlamRing(g, 270, -1e308, 210, 0.35, o);
+          drawBulwarkSlamRing(g, 270, 820, 1e308, 0.35, o);
+        },
+      },
+      {
+        name: 'drawFurnaceOverpressureBlast(±1e308)',
+        run: (g) => {
+          drawFurnaceOverpressureBlast(g, { x: 1e308, y: 420, radiusPx: 72, stacks: 4, progress: 0.35, flashEnabled: true, flashIntensity: 1 });
+          drawFurnaceOverpressureBlast(g, { x: 270, y: -1e308, radiusPx: 72, stacks: 4, progress: 0.35, flashEnabled: true, flashIntensity: 1 });
+          drawFurnaceOverpressureBlast(g, { x: 270, y: 420, radiusPx: 1e308, stacks: 4, progress: 0.35, flashEnabled: true, flashIntensity: 1 });
+        },
+      },
+      {
+        name: 'drawVacuumSlipstreamLane(±1e308)',
+        run: (g) => {
+          drawVacuumSlipstreamLane(g, { x0: -1e308, y0: 200, x1: 1e308, y1: 400, halfWidthPx: 24, flashEnabled: true, flashIntensity: 1 });
+          drawVacuumSlipstreamLane(g, { x0: 140, y0: 200, x1: 360, y1: 400, halfWidthPx: 1e308, flashEnabled: true, flashIntensity: 1 });
+        },
+      },
+      {
+        name: 'drawResonanceCraterFx(±1e308)',
+        run: (g) => {
+          drawResonanceCraterFx(g, { x: 1e308, y: 420, radiusPx: 64, mode: 'detonate', stacks: 3, progress: 0.35, flashEnabled: true, flashIntensity: 1 });
+          drawResonanceCraterFx(g, { x: 270, y: -1e308, radiusPx: 64, mode: 'anchor', stacks: 2, progress: 0.35, flashEnabled: true, flashIntensity: 1 });
+          drawResonanceCraterFx(g, { x: 270, y: 420, radiusPx: 1e308, mode: 'detonate', stacks: 3, progress: 0.35, flashEnabled: true, flashIntensity: 1 });
+        },
+      },
+      {
+        name: 'drawCapacitorStrikeBolt(±1e308)',
+        run: (g) => {
+          drawCapacitorStrikeBolt(g, { x: 1e308, y: 460, topY: 74, groundRadiusPx: 32, progress: 0.35, flashEnabled: true, flashIntensity: 1 });
+          drawCapacitorStrikeBolt(g, { x: 270, y: 1e308, topY: -1e308, groundRadiusPx: 32, progress: 0.35, flashEnabled: true, flashIntensity: 1 });
+          drawCapacitorStrikeBolt(g, { x: 270, y: 460, topY: 74, groundRadiusPx: 1e308, progress: 0.35, flashEnabled: true, flashIntensity: 1 });
+        },
+      },
+      {
+        name: 'drawSlagMineStake(±1e308)',
+        run: (g) => {
+          drawSlagMineStake(g, { x: 1e308, y: 500, stakeRadiusPx: 14, triggerRadiusPx: 34, armedRatio: 1, triggeredFlash: 0, flashEnabled: true, flashIntensity: 1 });
+          drawSlagMineStake(g, { x: 270, y: -1e308, stakeRadiusPx: 14, triggerRadiusPx: 34, armedRatio: 1, triggeredFlash: 0, flashEnabled: true, flashIntensity: 1 });
+          drawSlagMineStake(g, { x: 270, y: 500, stakeRadiusPx: 1e308, triggerRadiusPx: 34, armedRatio: 1, triggeredFlash: 0, flashEnabled: true, flashIntensity: 1 });
+          drawSlagMineStake(g, { x: 270, y: 500, stakeRadiusPx: 14, triggerRadiusPx: 1e308, armedRatio: 1, triggeredFlash: 0, flashEnabled: true, flashIntensity: 1 });
+        },
+      },
+    ];
+
+    for (const probe of extremeProbes) {
+      for (const fastTri of [true, false]) {
+        const g = new RecordingMockGraphics(fastTri);
+        probe.run(g);
+        assertAllVerticesFinite(g);
+        expect(g.ops, `${probe.name} (fast=${fastTri}) emits 0 draws`).toHaveLength(0);
+        expect(g.styleAndPathCalls, `${probe.name} (fast=${fastTri}) emits 0 style calls`).toBe(0);
+      }
+    }
+  });
+});
