@@ -901,7 +901,7 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
           a11yFull,
         );
 
-        expect(s55.barrelGlowColor).toBe(0xf59e0b);
+        expect(s55.barrelGlowColor).toBe(0xf59e2f);
         expect(s78.barrelGlowColor).toBe(0xff7c48);
         expect(s94.barrelGlowColor).toBe(0xfb923c);
         expect(sOver.barrelGlowColor).toBe(0xff8484);
@@ -1169,7 +1169,7 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
       expect(cool.inDangerZone).toBe(false);
       expect(cool.barrelGlowAlpha).toBe(0);
       expect(cool.dangerBorderAlpha).toBe(0);
-      expect(cool.barrelGlowColor).toBe(0xf59e0b);
+      expect(cool.barrelGlowColor).toBe(0xf59e2f);
     });
   });
 
@@ -1699,7 +1699,7 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
       const rlOn = resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0.8 }), a11y100);
       const rlOff = resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0.8 }), a11yOff);
       expect(rlOn.barrelGlowColor).toBe(0xff7c48);
-      expect(rlOff.barrelGlowColor).toBe(0xf77f4e);
+      expect(rlOff.barrelGlowColor).toBe(0xfc7c48);
       expect((rlOn.barrelGlowColor >> 16) & 0xff).toBeGreaterThanOrEqual(0xf0);
       expect((rlOn.barrelGlowColor >> 8) & 0xff).toBeLessThan(0x90);
       expect(rlOn.barrelGlowColor).not.toBe(0xfbbf24);

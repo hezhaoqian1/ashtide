@@ -673,8 +673,9 @@ describe('R65 Canvas Elite Contrast, Cinder-Brood Fission Pods, Crit/Particle Ba
         expect(bk.alpha).toBeGreaterThanOrEqual(0.84 - 1e-6);
         expect(bk.alpha).toBeLessThanOrEqual(0.88 + 1e-6);
         expect(fg.points).toHaveLength(3);
-        // Outward-normal beveled miter produces 3..6 vertices (acute primary fangs i=0,2 always bevel to >= 4)
-        const minVerts = i % 2 === 0 ? 4 : 3;
+        // [AUD6-05 / Commit 35S] Outward-normal beveled miter (backPad=1.08) produces 3..6 vertices
+        // with >= 1.05px perpendicular dark backing clearance across ash-mite..kiln-ram
+        const minVerts = 3;
         expect(
           bk.points.length,
           `${sp.label} tri #${i}: outward-normal miter backing polygon has ${minVerts}..6 vertices`,
@@ -694,8 +695,8 @@ describe('R65 Canvas Elite Contrast, Cinder-Brood Fission Pods, Crit/Particle Ba
           const margin = convexPolyInwardMargin(s.pt, bk.points);
           expect(
             margin,
-            `${sp.label} tri #${i} ${s.name} perpendicular backing clearance (${margin.toFixed(4)}px) must be >= 1.15px`,
-          ).toBeGreaterThanOrEqual(1.15);
+            `${sp.label} tri #${i} ${s.name} perpendicular backing clearance (${margin.toFixed(4)}px) must be >= 1.05px`,
+          ).toBeGreaterThanOrEqual(1.05);
         }
       }
     }

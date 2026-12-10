@@ -246,7 +246,7 @@ export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): 
     case 'slag_mine_stake_deploy':
       return `持续开火每 ${formatOneLinerNumber(eff.spawnIntervalSec)} 秒在侧翼公路埋 1 枚地桩（预热 ${formatOneLinerNumber(eff.armingDelaySec)} 秒，上限 ${formatOneLinerNumber(eff.maxActiveStakes)} 枚）：靠近炸 ${formatOneLinerNumber(eff.proximityDamage)} 伤（${formatOneLinerPct(eff.proximityArmorShred)} 破甲，留半时 1.25 秒焦区）；手打（单弹限爆 1 枚并耗 1 贯穿）扩爆 ${formatOneLinerNumber(eff.empoweredDamage)} 伤（${formatOneLinerPct(eff.empoweredArmorShred)} 破甲、微击退）并留 ${formatOneLinerNumber(eff.burnDurationSec)} 秒 ${formatOneLinerNumber(eff.burnDps)} DPS 宽焦区（爆伤与焦区均随整备增伤缩放）· 主炮直伤 ${formatOneLinerPct(eff.directDamageMultiplier)} · 弹速 ${formatOneLinerPct(eff.projectileSpeedMultiplier)}`;
     case 'cryo_inversion_redline':
-      return `红线增伤区间移至 ${formatOneLinerPct(eff.lowRedlineMinRatio)}–${formatOneLinerPct(eff.lowRedlineMaxRatio)} · 过热锁死 -${formatOneLinerPct(eff.overheatLockReductionRatio)} · 热量超 ${formatOneLinerPct(eff.hotFireRatePenaltyStartRatio)} 每 +10% 射速 -${formatOneLinerPct(eff.hotFireRatePenaltyPer10Pct)}（最低 46%）· 被动散热 ${formatOneLinerPct(eff.passiveCoolMultiplier)} · 与冷膛/熔芯/窑压/稳压阀/沥渣导热管互斥`;
+      return `红线增伤区间移至 ${formatOneLinerPct(eff.lowRedlineMinRatio)}–${formatOneLinerPct(eff.lowRedlineMaxRatio)} · 过热锁死 -${formatOneLinerPct(eff.overheatLockReductionRatio)} · 热量超 ${formatOneLinerPct(eff.hotFireRatePenaltyStartRatio)} 每 +10% 射速 -${formatOneLinerPct(eff.hotFireRatePenaltyPer10Pct)}（最低 46%）· 被动散热 ${formatOneLinerPct(eff.passiveCoolMultiplier)} · 与冷膛/熔芯/窑压/稳压阀/沥渣导热管/紧急泄压罩/骤冷卸压弹互斥`;
     case 'terminal_pierce_execution':
       return `主炮初始贯穿 ${formatOneLinerNumber(eff.initialPierceDelta)}（最低 1 击）· 非末段贯穿命中与反击齐射暴击率减半（保留 50%）· 末段贯穿命中伤害 ${formatOneLinerPct(eff.terminalDamageMultiplier)} 且必暴 · 末段击杀立即返还 +${formatOneLinerNumber(eff.killPierceRefund)} 贯穿继续推进（每弹至多 ${formatOneLinerNumber(eff.maxRefundsPerProjectile)} 次）`;
     case 'cluster_cinderlets_on_crit':
@@ -425,7 +425,7 @@ export type ExpansionCardEffect =
       readonly kind: 'aegis_shield_discharge';
       /** 每潮开局自动铸造（或保底补足）的临时护罩，默认 14 */
       readonly tideStartShield: number;
-      /** 共享全局临时护罩保底上限，默认 48 */
+      /** 共享全局临时护罩保底上限，默认 36 */
       readonly minMaxBarrier: number;
       /** 仅 0 省热档每累计 N 次主炮命中补铸一次护罩，默认 2 */
       readonly hitsPerShieldRefill: number;
@@ -604,7 +604,7 @@ export type ExpansionCardEffect =
       readonly kind: 'kinetic_bulwark_slam';
       /** 选卡与每潮开局保底补足的临时护罩，默认 10 */
       readonly tideStartShield: number;
-      /** 共享全局临时护罩保底上限（<= 48），默认 48 */
+      /** 共享全局临时护罩保底上限（<= 36），默认 36 */
       readonly minMaxBarrier: number;
       /** 护罩累计吸收此伤害量即触发全额反震，默认 14 */
       readonly absorbTriggerThreshold: number;
@@ -612,7 +612,7 @@ export type ExpansionCardEffect =
       readonly minShatterAbsorb: number;
       /** 触发反震后的内置冷却（秒，168 ticks），默认 2.80 */
       readonly cooldownSec: number;
-      /** 反震伤害封顶计入的周期吸收量上限，默认 48 */
+      /** 反震伤害封顶计入的周期吸收量上限，默认 36 */
       readonly maxCycleAbsorbCap: number;
       /** 反震半径（路距单位，225 * 0.75 = 168.75px），默认 225 */
       readonly slamRadiusRoadUnits: number;
@@ -1061,7 +1061,7 @@ const AEGIS_DISCHARGE: ExpansionUpgradeCardDef = {
     targetRule: 'defense_response',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '选卡叠铸 14 盾、每潮保底补至 14 并跨潮保留（单持限 24，搭泄压罩限 36，池上限 ≥ 48，过热清罩，与破罩反震壁互斥）。0 档每 2 击补 4 盾（0.45 秒冷却、单潮铸盾上限 36）；2/3 档耗 4 盾启 0.40 秒重轰（1–4 发，132% 伤、+18% 破甲、强击退）。未强化直伤 95%，无盾受击 116%。',
+      '选卡叠铸 14 盾、每潮保底补至 14 并跨潮保留（单持限 24，搭泄压罩限 36，池上限 ≥ 36，过热清罩，与破罩反震壁互斥）。0 档每 2 击补 4 盾（0.45 秒冷却、单潮铸盾上限 36）；2/3 档耗 4 盾启 0.40 秒重轰（1–4 发，132% 伤、+18% 破甲、强击退）。未强化直伤 95%，无盾受击 116%。',
     playstyleShift:
       '把节流阀四档改造成「0 档蓄盾、1 档过渡、2/3 档烧盾」的攻防节奏——开潮 14 盾可供 3 轮重轰，0 省热档每 2 击补 4 盾即续一轮，遇重甲波峰或执潮者破防窗切 2/3 档倾泻 132% 破甲重轰。',
     tradeoffSummary:
@@ -1070,7 +1070,7 @@ const AEGIS_DISCHARGE: ExpansionUpgradeCardDef = {
       {
         kind: 'aegis_shield_discharge',
         tideStartShield: 14,
-        minMaxBarrier: 48,
+        minMaxBarrier: 36,
         hitsPerShieldRefill: 2,
         shieldRefillAmount: 4,
         forgeCooldownSec: 0.45,
@@ -1359,7 +1359,7 @@ const KINETIC_BULWARK_SLAM: ExpansionUpgradeCardDef = {
     targetRule: 'defense_response',
     trigger: 'on_player_hit',
     ruleChangeSummary:
-      '选卡叠铸 10 盾、每潮保底补至 10 并跨潮保留（单持限 24，搭泄压罩限 36，池上限 ≥ 48，过热清罩，与蓄盾重轰互斥）；近防 160 距非反震击杀补 2 盾（单潮上限 8）。吸伤 ≥ 14 或 ≥ 10 碎裂（2.80 秒冷却，未触震碎裂保留蓄伤）放半圆反震（40+1.2×吸伤，吸伤封顶 48，未满按比例折算、45% 破甲）并震退；直伤 92%、普攻击退减半。',
+      '选卡叠铸 10 盾、每潮保底补至 10 并跨潮保留（单持限 24，搭泄压罩限 36，池上限 ≥ 36，过热清罩，与蓄盾重轰互斥）；近防 160 距非反震击杀补 2 盾（单潮上限 8）。吸伤 ≥ 14 或 ≥ 10 碎裂（2.80 秒冷却，未触震碎裂保留蓄伤）放半圆反震（40+1.2×吸伤，吸伤封顶 36，未满按比例折算、45% 破甲）并震退；直伤 92%、普攻击退减半。',
     playstyleShift:
       '从「寸步不让死防贴脸」变成「近防击杀续盾并刻意用护罩吃满 14 伤引爆半圆大反震把前排掀回中场」的自循环盾反流。',
     tradeoffSummary:
@@ -1368,11 +1368,11 @@ const KINETIC_BULWARK_SLAM: ExpansionUpgradeCardDef = {
       {
         kind: 'kinetic_bulwark_slam',
         tideStartShield: 10,
-        minMaxBarrier: 48,
+        minMaxBarrier: 36,
         absorbTriggerThreshold: 14,
         minShatterAbsorb: 10,
         cooldownSec: 2.8,
-        maxCycleAbsorbCap: 48,
+        maxCycleAbsorbCap: 36,
         slamRadiusRoadUnits: 225,
         baseDamage: 40,
         damagePerAbsorbed: 1.2,
@@ -1546,14 +1546,14 @@ export const ALL_CARD_BY_ID: Readonly<Record<string, AnyUpgradeCardDef>> = {
 // Exported separately until Commit 5E validation + bot-policy promotion.
 // ---------------------------------------------------------------------------
 
-// #26 conflicts with #22 (redline window), #07 (cold-bore), #04/#24 (15% OH lock cut), and bidirectionally with #25 (declared on #25 until 40->50 promotion so 45-card live+3A validation stays green).
+// #26 conflicts with #22 (redline window), #07 (cold-bore), #04/#24 (15% OH lock cut), #16/#23 (high-heat >=55%/60% triggers vs >35% fire-rate collapse), and bidirectionally with #25 (declared on #25 until 40->50 promotion so 45-card live+3A validation stays green).
 const CRYO_INVERSION_CORE: ExpansionUpgradeCardDef = {
   id: 'chassis-cryo-inversion-core', name: '逆温淬冷芯', category: 'chassis', archetype: 'thermal', rarity: 'relic',
   oneLiner: '红线逆移至10%–30%冷区，超35%降速但缩锁15%',
   tags: ['cryo_redline', 'low_heat_window', 'lock_reduction'],
   ruleHook: {
     targetRule: 'heat_cycle', trigger: 'passive_threshold',
-    ruleChangeSummary: '红线增伤区间由 70%–90% 逆移至 10%–30% 低温段，过热锁死时长缩短 15%；但热量超过 35% 后每升 10% 射速降低 9%（最低降至 46%），且被动散热降至 90%（与冷膛首弹、熔芯泄爆、窑压蓄爆膛、红线稳压阀、沥渣导热管互斥）。',
+    ruleChangeSummary: '红线增伤区间由 70%–90% 逆移至 10%–30% 低温段，过热锁死时长缩短 15%；但热量超过 35% 后每升 10% 射速降低 9%（最低降至 46%），且被动散热降至 90%（与冷膛首弹、熔芯泄爆、窑压蓄爆膛、红线稳压阀、沥渣导热管、紧急泄压罩、骤冷卸压弹互斥）。',
     playstyleShift: '彻底颠倒控热方向——先轻点几发将炮膛微温推入 10%–30% 淬冷红线，随后靠低档与点射悬停低温段维持高伤，严防高温失速。',
     tradeoffSummary: '热量超过 35% 即逐步丢失至多 54% 射速且被动散热下降 10%，连续高档倾泻火力会迅速陷入粘滞泥潭。',
     effects: [{
@@ -1565,7 +1565,7 @@ const CRYO_INVERSION_CORE: ExpansionUpgradeCardDef = {
   draftPolicy: {
     minTide: 5, maxStacks: 1, powerBudget: 7, excludedTurrets: [],
     exclusiveGroup: 'redline_window_override',
-    conflictsWithCardIds: ['chassis-redline-governor', 'chassis-cold-bore-chamber', 'chassis-overheat-blast', 'chassis-furnace-overpressure'],
+    conflictsWithCardIds: ['chassis-redline-governor', 'chassis-cold-bore-chamber', 'chassis-overheat-blast', 'chassis-furnace-overpressure', 'survival-emergency-purge-shield', 'chassis-quench-discharge'],
   },
 };
 
@@ -1635,12 +1635,12 @@ const WELD_DRONE_BAY: ExpansionUpgradeCardDef = {
   tags: ['wall_drone', 'barrier_regen', 'hull_weld'],
   ruleHook: {
     targetRule: 'defense_response', trigger: 'on_tide_start',
-    ruleChangeSummary: '防线常驻 2 架壁挂焊修蜂轮流交替作业（不占公路部署上限）。交战期间（2.8 秒内开火且非过热）每 4.0 秒（0 档 1.5 倍速）赋 4 跨潮护罩（上限 32、单潮限 24），满罩改焊修 2 耐久（单潮限 10）；全局暴击归零、潮间修复降至 60%（与泄压罩/蓄盾重轰/破罩反震壁及五击雷/子雷/末穿/裂殖/远界/脉涌互斥）。',
-    playstyleShift: '放弃暴击爆发转入稳健阵地战——保持低热持续交战并多用 0 省热档加速双蜂循环，先筑满 32 护罩再把后续周期转化为战时耐久焊修。',
+    ruleChangeSummary: '防线常驻 2 架壁挂焊修蜂轮流交替作业（不占公路部署上限）。交战期间（2.8 秒内开火且非过热）每 4.0 秒（0 档 1.5 倍速）赋 4 跨潮护罩（上限 24、单潮限 24），满罩改焊修 2 耐久（单潮限 10）；全局暴击归零、潮间修复降至 60%（与泄压罩/蓄盾重轰/破罩反震壁及五击雷/子雷/末穿/裂殖/远界/脉涌互斥）。',
+    playstyleShift: '放弃暴击爆发转入稳健阵地战——保持低热持续交战并多用 0 省热档加速双蜂循环，先筑满 24 护罩再把后续周期转化为战时耐久焊修。',
     tradeoffSummary: '全局主炮暴击率永久归零且潮间自动修复缩水 40%，停火挂机或失手过热均会立即暂停焊修循环。',
     effects: [{
       kind: 'weld_drone_bay', droneCount: 2, intervalSec: 4.0, tier0SpeedMultiplier: 1.5,
-      activeFireSpanSec: 2.8, barrierGrant: 4, barrierCap: 32, maxBarrierPerTide: 24,
+      activeFireSpanSec: 2.8, barrierGrant: 4, barrierCap: 24, maxBarrierPerTide: 24,
       hullRepairAmount: 2.0, maxHullRepairPerTide: 10, tideRepairMultiplier: 0.6, critChanceOverride: 0,
     }],
   },
@@ -1727,7 +1727,13 @@ const SLAG_CONTAGION: ExpansionUpgradeCardDef = {
       cleanTargetDamageMultiplier: 0.85,
     }],
   },
-  draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 6, excludedTurrets: [] },
+  draftPolicy: {
+    minTide: 3,
+    maxStacks: 1,
+    powerBudget: 6,
+    excludedTurrets: [],
+    requiresStatusSource: true,
+  },
 };
 
 const SHRED_RESONANCE: ExpansionUpgradeCardDef = {

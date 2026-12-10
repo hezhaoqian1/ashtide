@@ -14,7 +14,7 @@ import {
   BATCH3B_CARD_BY_ID,
   BATCH3B_EXPANSION_CARDS,
 } from '../../src/data/cardsExpansion.ts';
-import { TURRETS, TURRET_BY_ID, TURRET_IDS } from '../../src/data/index.ts';
+import { TURRETS, TURRET_BY_ID, TURRET_IDS, hasBuildBurnSource, hasBuildStatusSource } from '../../src/data/index.ts';
 import type { TurretDef, TurretId } from '../../src/data/index.ts';
 import {
   ALL_CARD_BY_ID,
@@ -91,8 +91,10 @@ const RESONANCE_ANCHOR_RADIUS_PX = 80 * ROAD_TO_WORLD_SCALE;
 const SLAG_MINE_EMPOWERED_RADIUS_PX = 115 * ROAD_TO_WORLD_SCALE;
 const SLAG_MINE_FLICK_COOLDOWN_TICKS = 16;
 const SLAG_BLEED_DEFAULT_DEPTH_PX = 190 * ROAD_TO_WORLD_SCALE;
+const SLAG_VENT_REENTRY_COOLDOWN_TICKS = 28;
 const CINDERLET_DEFAULT_CLUSTER_RADIUS_PX = (52 + 40) * ROAD_TO_WORLD_SCALE;
 const CHOKE_BORE_DEFAULT_OPTIMAL_RANGE_PX = 460 * ROAD_TO_WORLD_SCALE;
+const TARGET_SAMPLE_LIMIT = 32;
 
 export const EXPANSION_BOT_FALLBACK_DEFAULTS = {
   redlineGovHeatMult: 0.88,
@@ -258,6 +260,7 @@ export interface ExpansionBotState {
   lastPylonShotTick: number;
   lastSlagMineShotTick: number;
   slagBleedHoldTicksLeft: number;
+  slagVentCooldownTicks: number;
 }
 
 export interface ExpansionEvalOptions {
@@ -481,6 +484,7 @@ export function createExpansionBotState(): ExpansionBotState {
     lastPylonShotTick: -PYLON_RELAY_SHOOT_COOLDOWN_TICKS - 1,
     lastSlagMineShotTick: -SLAG_MINE_FLICK_COOLDOWN_TICKS - 1,
     slagBleedHoldTicksLeft: 0,
+    slagVentCooldownTicks: 0,
   };
 }
 
@@ -1330,6 +1334,8 @@ function findPainShackleTarget(state: SimState): Asher | null {
 
 const terminalColumnScratch: Asher[] = [];
 const terminalProjScratch: number[] = [];
+const slagContagionPickScratch: { target: Asher | null; totalN: number } = { target: null, totalN: 0 };
+const shredResonancePickScratch: { target: Asher | null; nearby: number } = { target: null, nearby: 0 };
 
 function isTrenchRangedThreat(a: Asher): boolean {
   return !a.isBoss && (a.archetype === 'spitter' || a.kind === 'ember-spitter' || a.kind === 'scorch-hexer' || (a.stopRange ?? 0) > 0);
@@ -1337,19 +1343,31 @@ function isTrenchRangedThreat(a: Asher): boolean {
 
 function findSlagContagionTarget(
   state: SimState,
-): { readonly target: Asher; readonly totalN: number } | null {
+): { readonly target: Asher | null; readonly totalN: number } | null {
   const em = state.expansionMods;
   if (em?.hasSlagContagion !== true) return null;
   const radiusPx = (em.slagContagionRadiusRoadUnits ?? 145) * ROAD_TO_WORLD_SCALE;
   const ashers = state.ashers;
+  let qualifying = 0;
+  for (let i = 0; i < ashers.length; i += 1) {
+    if (isAsherEngageable(state, ashers[i]!) && hasActiveNegativeStatusExpansion(state, ashers[i]!)) qualifying += 1;
+  }
+  if (qualifying === 0) return null;
+  const limit = qualifying <= TARGET_SAMPLE_LIMIT ? qualifying : TARGET_SAMPLE_LIMIT;
   let bestWithNeighbors: Asher | null = null;
   let bestWithNeighborsN = 0;
   let bestWithNeighborsScore = Number.NEGATIVE_INFINITY;
   let bestIsolated: Asher | null = null;
   let bestIsolatedScore = Number.NEGATIVE_INFINITY;
-  for (let i = 0; i < ashers.length; i += 1) {
+  let qIdx = 0; let sampled = 0; let nextPick = 0;
+  for (let i = 0; i < ashers.length && sampled < limit; i += 1) {
     const a = ashers[i]!;
     if (!isAsherEngageable(state, a) || !hasActiveNegativeStatusExpansion(state, a)) continue;
+    const picked = qIdx === nextPick;
+    qIdx += 1;
+    if (!picked) continue;
+    sampled += 1;
+    nextPick = limit === qualifying ? sampled : Math.floor((sampled * qualifying) / limit);
     let cleanN = 0;
     let totalN = 0;
     for (let j = 0; j < ashers.length; j += 1) {
@@ -1359,7 +1377,7 @@ function findSlagContagionTarget(
       const dx = b.x - a.x; const dy = b.y - a.y; const reach = radiusPx + b.radius;
       if (dx * dx + dy * dy <= reach * reach) {
         totalN += 1;
-        if (!hasActiveNegativeStatusExpansion(state, b)) cleanN += 1;
+        if (!hasActiveNegativeStatusExpansion(state, b) && (cleanN += 1) >= 3) break;
       }
     }
     const hpRatio = a.maxHp > 0 ? clamp(a.hp / a.maxHp, 0, 1) : 1;
@@ -1383,28 +1401,42 @@ function findSlagContagionTarget(
     }
   }
   if (bestWithNeighbors !== null) {
-    return { target: bestWithNeighbors, totalN: bestWithNeighborsN };
+    slagContagionPickScratch.target = bestWithNeighbors; slagContagionPickScratch.totalN = bestWithNeighborsN;
+    return slagContagionPickScratch;
   }
   if (bestIsolated !== null) {
-    return { target: bestIsolated, totalN: 0 };
+    slagContagionPickScratch.target = bestIsolated; slagContagionPickScratch.totalN = 0;
+    return slagContagionPickScratch;
   }
   return null;
 }
 
 function findShredResonanceTarget(
   state: SimState,
-): { readonly target: Asher; readonly nearby: number } | null {
+): { readonly target: Asher | null; readonly nearby: number } | null {
   const em = state.expansionMods;
   if (em?.hasShredResonance !== true) return null;
   const minHardness = em.shredResonanceMinHardness ?? 0.4;
   const radiusPx = (em.shredResonanceRadiusRoadUnits ?? 110) * ROAD_TO_WORLD_SCALE;
   const ashers = state.ashers;
+  let qualifying = 0;
+  for (let i = 0; i < ashers.length; i += 1) {
+    if (isAsherEngageable(state, ashers[i]!) && (ashers[i]!.shield > 0 || ashers[i]!.hardness >= minHardness - 1e-9)) qualifying += 1;
+  }
+  if (qualifying === 0) return null;
+  const limit = qualifying <= TARGET_SAMPLE_LIMIT ? qualifying : TARGET_SAMPLE_LIMIT;
   let best: Asher | null = null;
   let bestNearby = 0;
   let bestScore = Number.NEGATIVE_INFINITY;
-  for (let i = 0; i < ashers.length; i += 1) {
+  let qIdx = 0; let sampled = 0; let nextPick = 0;
+  for (let i = 0; i < ashers.length && sampled < limit; i += 1) {
     const a = ashers[i]!;
     if (!isAsherEngageable(state, a) || (a.shield <= 0 && a.hardness < minHardness - 1e-9)) continue;
+    const picked = qIdx === nextPick;
+    qIdx += 1;
+    if (!picked) continue;
+    sampled += 1;
+    nextPick = limit === qualifying ? sampled : Math.floor((sampled * qualifying) / limit);
     let nearby = 0;
     let shieldedNearby = 0;
     for (let j = 0; j < ashers.length; j += 1) {
@@ -1414,7 +1446,7 @@ function findShredResonanceTarget(
       const dx = b.x - a.x; const dy = b.y - a.y; const reach = radiusPx + b.radius;
       if (dx * dx + dy * dy <= reach * reach) {
         nearby += 1;
-        if (b.shield > 0) shieldedNearby += 1;
+        if (b.shield > 0 && (shieldedNearby += 1) >= 3) break;
       }
     }
     const score = Math.min(3, nearby) * 4.0 + Math.min(3, shieldedNearby) * 2.0 + (a.shield > 0 ? 2.0 : 1.0) + a.y * 0.002;
@@ -1424,7 +1456,9 @@ function findShredResonanceTarget(
       bestNearby = nearby;
     }
   }
-  return best !== null ? { target: best, nearby: bestNearby } : null;
+  if (best === null) return null;
+  shredResonancePickScratch.target = best; shredResonancePickScratch.nearby = bestNearby;
+  return shredResonancePickScratch;
 }
 
 function findTerminalExecutionTarget(state: SimState): Asher | null {
@@ -1511,15 +1545,28 @@ function findChokeBoreAlignedTarget(state: SimState, turretId: TurretId): Asher 
 function findClusterCinderletTarget(state: SimState): Asher | null {
   const em = state.expansionMods;
   if (em?.hasClusterCinderlets !== true) return null;
+  const ashers = state.ashers;
+  let qualifying = 0;
+  for (let i = 0; i < ashers.length; i += 1) {
+    if (isAsherEngageable(state, ashers[i]!)) qualifying += 1;
+  }
+  if (qualifying < 3) return null;
   const clusterR =
     em.cinderletScatterRadiusRoadUnits !== undefined && em.cinderletBlastRadiusRoadUnits !== undefined
       ? (em.cinderletScatterRadiusRoadUnits + em.cinderletBlastRadiusRoadUnits) * ROAD_TO_WORLD_SCALE
       : CINDERLET_DEFAULT_CLUSTER_RADIUS_PX;
+  const limit = qualifying <= TARGET_SAMPLE_LIMIT ? qualifying : TARGET_SAMPLE_LIMIT;
   let best: Asher | null = null;
   let bestScore = Number.NEGATIVE_INFINITY;
-  for (let i = 0; i < state.ashers.length; i += 1) {
-    const a = state.ashers[i]!;
+  let qIdx = 0; let sampled = 0; let nextPick = 0;
+  for (let i = 0; i < ashers.length && sampled < limit; i += 1) {
+    const a = ashers[i]!;
     if (!isAsherEngageable(state, a)) continue;
+    const picked = qIdx === nextPick;
+    qIdx += 1;
+    if (!picked) continue;
+    sampled += 1;
+    nextPick = limit === qualifying ? sampled : Math.floor((sampled * qualifying) / limit);
     const nearby = countEnemiesNearPoint(state, a.x, a.y, clusterR) - 1;
     if (nearby < 2) continue;
     const score = nearby * 2.0 + a.y * 0.002;
@@ -1954,6 +2001,7 @@ export function chooseExpansionBotInput(
       botState.ventBarrierHoldActive = false;
       botState.shoulderPauseTicks = 0;
       botState.slagBleedHoldTicksLeft = 0;
+      botState.slagVentCooldownTicks = 0;
       botState.cachedHasTarget = false;
       botState.cachedHasUrgent = false;
       botState.cachedTargetProtected = false;
@@ -1964,6 +2012,14 @@ export function chooseExpansionBotInput(
       holdFire: false,
       throttleTier: 0,
     };
+  }
+
+  const slagVentOnCooldown =
+    botState !== null &&
+    botState.slagBleedHoldTicksLeft <= 0 &&
+    botState.slagVentCooldownTicks > 0;
+  if (slagVentOnCooldown) {
+    botState.slagVentCooldownTicks -= 1;
   }
 
   const em = state.expansionMods;
@@ -2025,6 +2081,7 @@ export function chooseExpansionBotInput(
           slagBandEnemyCount += 1;
         }
         if (
+          (a.y >= CRITICAL_BREACH_Y && heatRatio < 0.9) ||
           (a.y >= DEFENSE_LINE_Y - 26 && a.contactDamage >= state.hp) ||
           (a.isBoss && a.telegraphKind === 'lunge_surge')
         ) {
@@ -2052,6 +2109,8 @@ export function chooseExpansionBotInput(
 
   if (shouldRecalc) {
     const selection = selectPrimaryTarget(state, turretId);
+    slagContagionPickScratch.target = null;
+    shredResonancePickScratch.target = null;
     hasUrgent = selection.hasUrgent;
     targetProtected = selection.targetProtected;
     const primary = selection.target;
@@ -2275,14 +2334,19 @@ export function chooseExpansionBotInput(
   }
 
   // #25 Slag Bleed Cooler: firing/recovering pauses passive cooling; ceasing fire >= 0.25s with heat > 0
-  // deploys the 190u (142.5px) defense-line heat+slow band. Deliberately hold cease-fire ~0.55-0.85s (33-51 ticks).
+  // deploys the 190u (142.5px) defense-line heat+slow band. Deliberately hold cease-fire ~0.55-0.85s (33-51 ticks),
+  // followed by a brief reentry cooldown so mid-heat (>=30%) cannot deadlock back-to-back zero-fire windows.
   if (hasSlagBleed && !bulkheadInvulnActive) {
     if (turret.overheated || slagLethalBreach || heat <= 0.5 || (hasWeldDroneBay && weldFireStale)) {
-      if (botState !== null) {
+      if (botState !== null && botState.slagBleedHoldTicksLeft > 0) {
         botState.slagBleedHoldTicksLeft = 0;
+        botState.slagVentCooldownTicks = SLAG_VENT_REENTRY_COOLDOWN_TICKS;
       }
     } else if (botState !== null && botState.slagBleedHoldTicksLeft > 0) {
       botState.slagBleedHoldTicksLeft -= 1;
+      if (botState.slagBleedHoldTicksLeft === 0) {
+        botState.slagVentCooldownTicks = SLAG_VENT_REENTRY_COOLDOWN_TICKS;
+      }
       return {
         aimX,
         aimY,
@@ -2290,9 +2354,10 @@ export function chooseExpansionBotInput(
         throttleTier: ventBarrierPending ? passiveCoolTierForVent : 0,
       };
     } else if (
-      (slagBandEnemyCount >= 2 && heatRatio >= 0.3) ||
-      (heatRatio >= 0.42 && (slagBandEnemyCount >= 1 || !hasUrgent)) ||
-      heatRatio >= 0.74
+      !slagVentOnCooldown &&
+      ((slagBandEnemyCount >= 2 && heatRatio >= 0.3) ||
+        (heatRatio >= 0.42 && (slagBandEnemyCount >= 1 || !hasUrgent)) ||
+        heatRatio >= 0.74)
     ) {
       if (botState !== null) {
         const baseHold = slagBandEnemyCount >= 2 || heatRatio >= 0.65 ? 46 : 36;
@@ -2307,6 +2372,8 @@ export function chooseExpansionBotInput(
         throttleTier: ventBarrierPending ? passiveCoolTierForVent : 0,
       };
     }
+  } else if (hasSlagBleed && bulkheadInvulnActive && botState !== null) {
+    botState.slagBleedHoldTicksLeft = 0;
   }
 
   // #55 Shoulder Autocannon: Tier 1/2/3 charges magazine (heatPerCharge = 10); unloads strictly when
@@ -2874,7 +2941,6 @@ function scoreRuleCardTurretAffinity(
       // #25: defense-line heat band DPS = 0.85 * coolRate; favors high passive cooling & cease-fire synergy cards
       affinity += stats.coolPerSec >= 21.5 ? 0.3 : -0.25;
       if (state.cardMods.hasManualVentBarrier || state.cardMods.fieldRepairPerSec > 0 || state.expansionMods?.hasEmberDetonator === true || state.expansionMods?.hasSlagContagion === true) affinity += 0.35;
-      if (state.expansionMods?.hasCryoInversion === true) affinity -= 0.5;
       break;
     case 'chassis-choke-bore-sabot':
       // #32 (mawbore/ashrain only): offsets low base pierce affinity (0.8) with strong range/beam payoff
@@ -3053,6 +3119,17 @@ function incrementMap(map: Map<string, number>, key: string, delta: number): voi
   map.set(key, (map.get(key) ?? 0) + delta);
 }
 
+const terminalDepthScratch = { mask: 0, largeDepth: -1 };
+function recordTerminalPierceDepths(startDepth: number, refundStep: number, maxRefundsLeft: number): void {
+  for (let k = 0; k <= maxRefundsLeft; k += 1) {
+    const depth = startDepth + k * refundStep;
+    if (depth >= 0 && depth <= 30) terminalDepthScratch.mask |= 1 << depth;
+    else if (depth > 30 && (terminalDepthScratch.largeDepth < 0 || depth < terminalDepthScratch.largeDepth)) {
+      terminalDepthScratch.largeDepth = depth;
+    }
+  }
+}
+
 function recordCardTriggerEvents(
   state: SimState,
   events: readonly SimEvent[],
@@ -3142,6 +3219,9 @@ function recordCardTriggerEvents(
     if (newLanes > 0) incrementMap(counts, 'ballistics-vacuum-slipstream', newLanes);
   }
 
+  const termRefund = hasTerminalExec ? Math.max(1, Math.trunc(em?.terminalKillPierceRefund ?? 2)) : 2;
+  const termMaxRefunds = hasTerminalExec ? Math.max(0, Math.trunc(em?.terminalMaxRefundsPerProj ?? 2)) : 0;
+
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i]!;
     switch (ev.type) {
@@ -3169,6 +3249,11 @@ function recordCardTriggerEvents(
         ) {
           incrementMap(counts, 'chassis-cryo-inversion-core', 1);
         }
+        if (hasTerminalExec && em?.hasTerminalExecution === true) {
+          const govBonus = em.hasRedlineGovernor === true && ev.inRedline === true ? Math.max(0, Math.trunc(em.redlineGovPierceBonus ?? 1)) : 0;
+          const spawnPierce = Math.max(0, Math.trunc(state.turret.spec.pierce) + Math.trunc(em.terminalInitialPierceDelta ?? -1) + govBonus);
+          recordTerminalPierceDepths(spawnPierce, termRefund, termMaxRefunds);
+        }
         break;
       case 'hit':
         if (hasSkewer && ev.piercedCount >= 1) {
@@ -3180,7 +3265,13 @@ function recordCardTriggerEvents(
         if (hasChokeBore && ev.piercedCount >= 1) {
           incrementMap(counts, 'chassis-choke-bore-sabot', 1);
         }
-        if (hasTerminalExec && ev.isCrit === true) {
+        if (
+          hasTerminalExec &&
+          ev.isCrit === true &&
+          ev.isCounterSalvo !== true &&
+          ((ev.piercedCount >= 0 && ev.piercedCount <= 30 && (terminalDepthScratch.mask & (1 << ev.piercedCount)) !== 0) ||
+            (terminalDepthScratch.largeDepth >= 0 && ev.piercedCount >= terminalDepthScratch.largeDepth))
+        ) {
           incrementMap(counts, 'ballistics-terminal-execution', 1);
         }
         break;
@@ -3322,6 +3413,18 @@ export function stepSimWithCardTelemetry(
   }
   const trackSlagBleed = ownedSet.has('chassis-slag-bleed-cooler');
   const prevSlagBleedActive = trackSlagBleed && state.expansionMods?.slagBleedActive === true;
+  terminalDepthScratch.mask = 0;
+  terminalDepthScratch.largeDepth = -1;
+  if (ownedSet.has('ballistics-terminal-execution') && state.expansionMods?.hasTerminalExecution === true) {
+    const emPre = state.expansionMods;
+    const refundStep = Math.max(1, Math.trunc(emPre.terminalKillPierceRefund ?? 2));
+    const maxRefunds = Math.max(0, Math.trunc(emPre.terminalMaxRefundsPerProj ?? 2));
+    for (let i = 0; i < state.projectiles.length; i += 1) {
+      const p = state.projectiles[i]!;
+      if (p.isDeployableShot === true || p.isRicochetShot === true || p.bouncedCount > 0 || p.pierceLeft < 0) continue;
+      recordTerminalPierceDepths(p.piercedCount + p.pierceLeft, refundStep, Math.max(0, maxRefunds - Math.max(0, Math.trunc(p.terminalRefundsUsed ?? 0))));
+    }
+  }
 
   const events = stepSim(state, input);
   const shackleCountIncreased =
@@ -3362,6 +3465,14 @@ function cardRequiresBurnSource(card: AnyUpgradeCardDef): boolean {
   return 'requiresBurnSource' in policy && policy.requiresBurnSource === true;
 }
 
+function cardRequiresStatusSource(card: AnyUpgradeCardDef): boolean {
+  const policy = card.draftPolicy;
+  return (
+    ('requiresStatusSource' in policy && policy.requiresStatusSource === true) ||
+    card.id === 'ballistics-slag-contagion'
+  );
+}
+
 function turretHasNativeBurnSource(turretDef: TurretDef): boolean {
   return turretDef.stats.burnDurationSec > 0;
 }
@@ -3374,7 +3485,10 @@ function isCardSoloEligibleForTurret(
   if (excluded !== undefined && excluded.includes(turretDef.id)) {
     return false;
   }
-  if (cardRequiresBurnSource(card) && !turretHasNativeBurnSource(turretDef)) {
+  if (
+    (cardRequiresBurnSource(card) || cardRequiresStatusSource(card)) &&
+    !turretHasNativeBurnSource(turretDef)
+  ) {
     return false;
   }
   return true;
@@ -3389,9 +3503,10 @@ function isCardSoloEligibleForTurret(
 function applyStartingCards(
   state: SimState,
   cardIds: readonly string[],
+  forceStagedPool = false,
 ): void {
   const pending: AnyUpgradeCardDef[] = [];
-  let hasStagedCard = false;
+  let hasStagedCard = forceStagedPool;
   for (let i = 0; i < cardIds.length; i += 1) {
     const cardId = cardIds[i]!;
     const card = getKnownCardById(cardId);
@@ -3432,7 +3547,7 @@ function applyStartingCards(
   }
 }
 
-function executeSimRun(params: {
+export function executeSimRun(params: {
   readonly turretDef: TurretDef;
   readonly seed: number;
   readonly maxTides: number;
@@ -3451,6 +3566,7 @@ function executeSimRun(params: {
 
   const ownedSet = new Set<string>();
   const deferredCards: AnyUpgradeCardDef[] = [];
+  let runHasStagedCard = false;
   if (params.startingCardIds !== undefined && params.startingCardIds.length > 0) {
     const immediateIds: string[] = [];
     for (let i = 0; i < params.startingCardIds.length; i += 1) {
@@ -3458,6 +3574,9 @@ function executeSimRun(params: {
       const card = getKnownCardById(cardId);
       if (card === undefined) {
         throw new Error(`Unknown starting card ID: ${cardId}`);
+      }
+      if (ALL_CARD_BY_ID[cardId] === undefined) {
+        runHasStagedCard = true;
       }
       const requiredTide = Math.max(1, Math.trunc(card.draftPolicy.minTide));
       if (params.deferMinTide === true && requiredTide > state.tide) {
@@ -3467,20 +3586,95 @@ function executeSimRun(params: {
       }
     }
     if (immediateIds.length > 0) {
-      applyStartingCards(state, immediateIds);
+      applyStartingCards(state, immediateIds, runHasStagedCard);
       for (let i = 0; i < immediateIds.length; i += 1) {
         ownedSet.add(immediateIds[i]!);
       }
     }
   }
 
+  const cardsConflict = (a: AnyUpgradeCardDef, b: AnyUpgradeCardDef): boolean => {
+    if (a.id === b.id) return false;
+    const ap = a.draftPolicy;
+    const bp = b.draftPolicy;
+    if (ap.exclusiveGroup !== undefined && ap.exclusiveGroup === bp.exclusiveGroup) return true;
+    if (ap.conflictsWithCardIds?.includes(b.id) === true) return true;
+    if (bp.conflictsWithCardIds?.includes(a.id) === true) return true;
+    return false;
+  };
+
+  const countOwnedStacks = (cardId: string): number => {
+    let count = 0;
+    for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
+      if (state.appliedUpgrades[i] === cardId) count += 1;
+    }
+    return ownedSet.has(cardId) && count === 0 ? 1 : count;
+  };
+
+  const isCardBlockedByOwnedOrTurret = (
+    card: AnyUpgradeCardDef,
+    tid: TurretId,
+    pool: readonly AnyUpgradeCardDef[],
+  ): boolean => {
+    const policy = card.draftPolicy;
+    if (policy.excludedTurrets?.includes(tid) === true) return true;
+    if (!(countOwnedStacks(card.id) < policy.maxStacks)) return true;
+    if (policy.conflictsWithCardIds !== undefined) {
+      for (let i = 0; i < policy.conflictsWithCardIds.length; i += 1) {
+        const cid = policy.conflictsWithCardIds[i]!;
+        if (cid !== card.id && ownedSet.has(cid)) return true;
+      }
+    }
+    for (let i = 0; i < pool.length; i += 1) {
+      const owned = pool[i]!;
+      if (ownedSet.has(owned.id) && cardsConflict(card, owned)) return true;
+    }
+    return false;
+  };
+
+  const canUnreadyDeferredUnblock = (
+    failedCard: AnyUpgradeCardDef,
+    unreadyCards: readonly AnyUpgradeCardDef[],
+    pool: readonly AnyUpgradeCardDef[],
+  ): boolean => {
+    const tid = state.turret.spec.id as TurretId;
+    if (unreadyCards.length === 0 || isCardBlockedByOwnedOrTurret(failedCard, tid, pool)) {
+      return false;
+    }
+    const needBurn = cardRequiresBurnSource(failedCard);
+    const needStatus = cardRequiresStatusSource(failedCard);
+    if (!needBurn && !needStatus) return false;
+    const unreadyIds = new Set<string>();
+    for (let i = 0; i < unreadyCards.length; i += 1) {
+      const c = unreadyCards[i]!;
+      if (
+        Math.max(1, Math.trunc(c.draftPolicy.minTide)) <= params.maxTides &&
+        !isCardBlockedByOwnedOrTurret(c, tid, pool) &&
+        !cardsConflict(c, failedCard)
+      ) {
+        unreadyIds.add(c.id);
+      }
+    }
+    if (unreadyIds.size === 0) return false;
+    const emptyStacks = new Map<string, number>();
+    const missingBurn = needBurn && !hasBuildBurnSource(tid, emptyStacks, pool, ownedSet);
+    const missingStatus = needStatus && !hasBuildStatusSource(tid, emptyStacks, pool, ownedSet);
+    if (!missingBurn && !missingStatus) return false;
+    if (missingBurn && !hasBuildBurnSource(tid, emptyStacks, pool, unreadyIds)) return false;
+    if (missingStatus && !hasBuildStatusSource(tid, emptyStacks, pool, unreadyIds)) return false;
+    return true;
+  };
+
   const applyReadyDeferredCards = (): void => {
     if (deferredCards.length === 0) {
       return;
     }
+    const deferredPool = runHasStagedCard ? STAGED_AND_IMPLEMENTED_CARDS : ALL_IMPLEMENTED_UPGRADE_CARDS;
     let progressed = true;
+    let anyReadyFailed = false;
     while (progressed && deferredCards.length > 0) {
       progressed = false;
+      anyReadyFailed = false;
       let write = 0;
       for (let i = 0; i < deferredCards.length; i += 1) {
         const card = deferredCards[i]!;
@@ -3493,20 +3687,29 @@ function executeSimRun(params: {
           write += 1;
           continue;
         }
-        const deferredPool =
-          ALL_CARD_BY_ID[card.id] !== undefined
-            ? ALL_IMPLEMENTED_UPGRADE_CARDS
-            : STAGED_AND_IMPLEMENTED_CARDS;
-        const applied = applyUpgradeCard(state, card.id, deferredPool);
-        if (!applied) {
-          throw new Error(
-            `Failed to apply deferred card "${card.id}" on turret "${state.turret.spec.id}" at tide ${state.tide}`,
-          );
+        if (!applyUpgradeCard(state, card.id, deferredPool)) {
+          anyReadyFailed = true;
+          deferredCards[write] = card;
+          write += 1;
+          continue;
         }
         ownedSet.add(card.id);
         progressed = true;
       }
       deferredCards.length = write;
+    }
+    if (anyReadyFailed) {
+      const ready = (c: AnyUpgradeCardDef): boolean => {
+        const req = Math.max(1, Math.trunc(c.draftPolicy.minTide));
+        return state.tide >= req || (state.phase === 'intermission' && state.tide + 1 >= req);
+      };
+      const failedReady = deferredCards.filter(ready);
+      const unready = deferredCards.filter((c) => !ready(c));
+      for (let i = 0; i < failedReady.length; i += 1) {
+        if (!canUnreadyDeferredUnblock(failedReady[i]!, unready, deferredPool)) {
+          throw new Error(`Failed to apply deferred card "${failedReady[i]!.id}" on turret "${state.turret.spec.id}" at tide ${state.tide}`);
+        }
+      }
     }
   };
 
@@ -3558,6 +3761,28 @@ function executeSimRun(params: {
     const input = chooseExpansionBotInput(state, params.turretDef.id, botState);
     stepSimWithCardTelemetry(state, input, ownedSet, eventCounts);
     ticks += 1;
+  }
+
+  if (deferredCards.length > 0) {
+    const deferredPool = runHasStagedCard
+      ? STAGED_AND_IMPLEMENTED_CARDS
+      : ALL_IMPLEMENTED_UPGRADE_CARDS;
+    const unreadyAtEnd = deferredCards.filter(
+      (d) => Math.max(1, Math.trunc(d.draftPolicy.minTide)) > state.tide,
+    );
+    for (let i = 0; i < deferredCards.length; i += 1) {
+      const c = deferredCards[i]!;
+      if (Math.max(1, Math.trunc(c.draftPolicy.minTide)) <= state.tide) {
+        if (
+          state.phase !== 'defeat' ||
+          !canUnreadyDeferredUnblock(c, unreadyAtEnd, deferredPool)
+        ) {
+          throw new Error(
+            `Failed to apply deferred card "${c.id}" on turret "${state.turret.spec.id}" at tide ${state.tide}`,
+          );
+        }
+      }
+    }
   }
 
   const outcome: 'victory' | 'defeat' = state.phase === 'victory' ? 'victory' : 'defeat';

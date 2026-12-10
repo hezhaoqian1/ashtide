@@ -96,11 +96,14 @@ export {
   validateCoreSingleRunProvenance,
   validateFrameWorkStats,
   validateOutcomeHpBounds,
+  validatePlaytestDocHonesty,
   validateRunProvenance,
   validateSimActiveCombatFrameWorkMs,
   validateThrottleAndRedlineConsistency,
   type ComparableMultiRunSpreadResult,
   type MultiRunSpreadEvaluation,
+  type PlaytestDocHonestyOptions,
+  type PlaytestDocHonestyResult,
 } from './stats.ts';
 export { createViteQaConfig, type ViteQaConfig, type ViteQaServerOptions } from './vite-qa.config.ts';
 export type {

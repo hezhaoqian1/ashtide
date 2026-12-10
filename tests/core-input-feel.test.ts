@@ -1337,26 +1337,29 @@ describe('Core Tactile Input-Feel Polish (按下去爽)', () => {
         expect(s.overheatUnlockReticleMs).toBe(180);
         expect(s.overheatUnlockBrightCooldownMs).toBe(340);
 
-        // 7. Lifecycle resets clear both reticle ring and refractory cooldown
+        // 7. [R68-P1-1] Live transitions clear reticle ring while preserving active 340ms refractory cooldown; shutdown zeroes both
         s.enterUpgradePhase();
         expect(s.overheatUnlockReticleMs).toBe(0);
-        expect(s.overheatUnlockBrightCooldownMs).toBe(0);
+        expect(s.overheatUnlockBrightCooldownMs).toBe(340);
 
         s.sim.phase = 'combat';
+        s.overheatUnlockBrightCooldownMs = 0;
         s.consumeSimEvents([{ type: 'overheat', tick: 14, entered: false }]);
         expect(s.overheatUnlockBrightCooldownMs).toBe(340);
         s.freezeEndPhaseVisuals('defeat');
         expect(s.overheatUnlockReticleMs).toBe(0);
-        expect(s.overheatUnlockBrightCooldownMs).toBe(0);
+        expect(s.overheatUnlockBrightCooldownMs).toBe(340);
 
         s.sim.phase = 'combat';
+        s.overheatUnlockBrightCooldownMs = 0;
         s.consumeSimEvents([{ type: 'overheat', tick: 15, entered: false }]);
         expect(s.overheatUnlockBrightCooldownMs).toBe(340);
         s.startNewRun(7131);
         expect(s.overheatUnlockReticleMs).toBe(0);
-        expect(s.overheatUnlockBrightCooldownMs).toBe(0);
+        expect(s.overheatUnlockBrightCooldownMs).toBe(340);
 
         s.sim.phase = 'combat';
+        s.overheatUnlockBrightCooldownMs = 0;
         s.consumeSimEvents([{ type: 'overheat', tick: 16, entered: false }]);
         expect(s.overheatUnlockBrightCooldownMs).toBe(340);
       } finally {

@@ -142,11 +142,11 @@ describe('Audit (bfc2f9e8) P0/P1/P2 Red-to-Green Fix Suite', () => {
   });
 
   it('[P0-2] #49/#50 + #16: drafting #49/#50 preserves newly drafted shield across same-tick beginTide(), #16 keeps 36 cross-tide retention, solo #49/#50 stay 24, and docs/CARDS.md fixed', () => {
-    const setupDraftWith16 = (seed: number, cardId: 'survival-aegis-discharge' | 'survival-kinetic-bulwark-slam') => {
+    const setupDraftWith16 = (seed: number, cardId: 'survival-aegis-discharge' | 'survival-kinetic-bulwark-slam', startBarrier = 20) => {
       const sim = createSimState(seed, { enableUpgrades: true, totalTides: 5, tideProvider: makeTideProvider(1), includeExpansionCards: true });
       sim.tide = 3;
       expect(applyUpgradeCard(sim, 'survival-emergency-purge-shield')).toBe(true);
-      sim.cardMods.ventBarrierHp = 36;
+      sim.cardMods.ventBarrierHp = startBarrier;
       sim.ashers.length = 0;
       sim.tideState.pendingSpawns.length = 0;
       stepAndCollect(sim, 10, { aimX: TURRET_X, aimY: 400, holdFire: false });
@@ -158,15 +158,17 @@ describe('Audit (bfc2f9e8) P0/P1/P2 Red-to-Green Fix Suite', () => {
       return sim;
     };
 
-    const sim49 = setupDraftWith16(8201, 'survival-aegis-discharge');
-    expect(sim49.cardMods.ventBarrierMax).toBe(48);
-    expect(sim49.cardMods.ventBarrierHp).toBe(48); // 36 + 14 clamped to 48, NOT eaten to 24!
+    const sim49 = setupDraftWith16(8201, 'survival-aegis-discharge', 20);
+    expect(sim49.cardMods.ventBarrierMax).toBe(36);
+    expect(sim49.cardMods.ventBarrierHp).toBe(34); // 20 + 14 = 34 (<= 36 cap), NOT eaten to 24!
+    sim49.cardMods.ventBarrierHp = 36;
     onBeginTideExpansion(sim49, []);
     expect(sim49.cardMods.ventBarrierHp).toBe(36); // #16 36 retention preserved!
 
-    const sim50 = setupDraftWith16(8202, 'survival-kinetic-bulwark-slam');
-    expect(sim50.cardMods.ventBarrierMax).toBe(48);
-    expect(sim50.cardMods.ventBarrierHp).toBe(46); // 36 + 10 = 46, NOT eaten to 24!
+    const sim50 = setupDraftWith16(8202, 'survival-kinetic-bulwark-slam', 20);
+    expect(sim50.cardMods.ventBarrierMax).toBe(36);
+    expect(sim50.cardMods.ventBarrierHp).toBe(30); // 20 + 10 = 30 (<= 36 cap), NOT eaten to 24!
+    sim50.cardMods.ventBarrierHp = 36;
     onBeginTideExpansion(sim50, []);
     expect(sim50.cardMods.ventBarrierHp).toBe(36);
 
@@ -1708,7 +1710,7 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     expect(kb49With11).toBeCloseTo(0, 4);
   });
 
-  it('[6Cat-7] Commit 4I base card copy sync (#04/#05/#06/#09/#11/#12/#15), #49 detailSummary (池上限 48 & 1–4 发), and docs/CARDS.md mawbore 220 fix', () => {
+  it('[6Cat-7] Commit 4I base card copy sync (#04/#05/#06/#09/#11/#12/#15), #49 detailSummary (池上限 36 & 1–4 发), and docs/CARDS.md mawbore 220 fix', () => {
     const commit4ICardIds = [
       'chassis-overheat-blast',
       'ballistics-ricochet-edge',
@@ -1755,7 +1757,7 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     expect(getCardVisualMeta('survival-reactive-counterbarrage')!.cardSummary).toContain('明显受扰');
 
     const meta49 = getCardVisualMeta('survival-aegis-discharge')!;
-    expect(meta49.detailSummary).toContain('池上限 48');
+    expect(meta49.detailSummary).toContain('池上限 36');
     expect(meta49.detailSummary).toContain('1–4 发');
 
     const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');

@@ -862,27 +862,40 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
       expect(s.emberBurstBrightCooldownMs).toBe(340);
       expect(s.fuelAirBrightCooldownMs).toBe(340);
     };
-    const expectAllZero = (ctx: string) => {
-      expect(s.bankshotBrightCooldownMs, `${ctx}: bankshot`).toBe(0);
-      expect(s.overkillBrightCooldownMs, `${ctx}: overkill`).toBe(0);
-      expect(s.emberBurstBrightCooldownMs, `${ctx}: ember`).toBe(0);
-      expect(s.fuelAirBrightCooldownMs, `${ctx}: fuelAir`).toBe(0);
+    const expectAll = (ctx: string, expected: number) => {
+      expect(s.bankshotBrightCooldownMs, `${ctx}: bankshot`).toBe(expected);
+      expect(s.overkillBrightCooldownMs, `${ctx}: overkill`).toBe(expected);
+      expect(s.emberBurstBrightCooldownMs, `${ctx}: ember`).toBe(expected);
+      expect(s.fuelAirBrightCooldownMs, `${ctx}: fuelAir`).toBe(expected);
     };
 
+    // [R68-P1-1] Live transitions preserve active 340ms cooldowns; direct reset & shutdown zero all
     s.enterUpgradePhase();
-    expectAllZero('enterUpgradePhase');
+    expectAll('enterUpgradePhase', 340);
 
+    s.bankshotBrightCooldownMs = 0;
+    s.overkillBrightCooldownMs = 0;
+    s.emberBurstBrightCooldownMs = 0;
+    s.fuelAirBrightCooldownMs = 0;
     rearmAll(42);
     s.freezeEndPhaseVisuals('victory');
-    expectAllZero('freezeEndPhaseVisuals');
+    expectAll('freezeEndPhaseVisuals', 340);
 
+    s.bankshotBrightCooldownMs = 0;
+    s.overkillBrightCooldownMs = 0;
+    s.emberBurstBrightCooldownMs = 0;
+    s.fuelAirBrightCooldownMs = 0;
     rearmAll(48);
     s.startNewRun(4242);
-    expectAllZero('startNewRun');
+    expectAll('startNewRun', 340);
 
+    s.bankshotBrightCooldownMs = 0;
+    s.overkillBrightCooldownMs = 0;
+    s.emberBurstBrightCooldownMs = 0;
+    s.fuelAirBrightCooldownMs = 0;
     rearmAll(54);
     s.events.emit('shutdown');
-    expectAllZero('shutdown');
+    expectAll('shutdown', 0);
   });
 
   it('[R38-2 · P0] clamps hit/redline/shield-block impactRings and shield_discharge repeats to <= 2.94 Hz (340ms) with calm ΔL < 0.09 throttled rendering and no mid-decay flashMs re-snap', () => {
@@ -1044,16 +1057,16 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
       }
     }
 
-    // Lifecycle resets clear hitImpactRingBrightCooldownMs
+    // [R68-P1-1] Live transitions preserve hitImpactRingBrightCooldownMs; shutdown zeroes it
     s.hitImpactRingBrightCooldownMs = 200;
     s.enterUpgradePhase();
-    expect(s.hitImpactRingBrightCooldownMs).toBe(0);
+    expect(s.hitImpactRingBrightCooldownMs).toBe(200);
     s.hitImpactRingBrightCooldownMs = 200;
     s.freezeEndPhaseVisuals('defeat');
-    expect(s.hitImpactRingBrightCooldownMs).toBe(0);
+    expect(s.hitImpactRingBrightCooldownMs).toBe(200);
     s.hitImpactRingBrightCooldownMs = 200;
     s.startNewRun(888);
-    expect(s.hitImpactRingBrightCooldownMs).toBe(0);
+    expect(s.hitImpactRingBrightCooldownMs).toBe(200);
     s.hitImpactRingBrightCooldownMs = 200;
     s.events.emit('shutdown');
     expect(s.hitImpactRingBrightCooldownMs).toBe(0);
@@ -1569,13 +1582,17 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
         sw.elapsedMs = Math.round((1 - fade) * sw.lifeMs * 1000) / 1000;
         fxGfx.clear();
         s.renderWorld(1);
-        const tri = fxGfx.triangles.find((t) => t.color === 0xb6c5d6 || t.color === 0xfbbf24)!;
+        const tri = fxGfx.triangles.find((t) => {
+          const cy = (t.y0 + t.y1 + t.y2) / 3;
+          return cy >= 360 && cy <= 420 && t.color !== 0x1f242d && t.color !== 0x0d1015 && t.color !== 0xfef3c7;
+        })!;
         expect(tri, `chainSweep arc fade=${fade} @ ${tier.label}`).toBeDefined();
         sweepSamples.push({ label: tier.label, color: tri.color, alpha: tri.alpha });
       }
       if (fade === 1.0) {
         expect(sweepSamples[0]!.color).toBe(0xb6c5d6);
         expect(sweepSamples[0]!.alpha).toBeCloseTo(0.74, 5);
+        expect(sweepSamples[sweepSamples.length - 1]!.color).toBe(0xfbbf24);
         const bwMetrics = directCompositeMetrics(sweepSamples[0]!.color, sweepSamples[0]!.alpha, SURFACE_BW33_OFF);
         expect(bwMetrics.crFloat, 'chainSweep 0% vs bw#33 float CR >= 3.05').toBeGreaterThanOrEqual(3.05);
         expect(bwMetrics.cr8Bit, 'chainSweep 0% vs bw#33 8-bit CR >= 3.05').toBeGreaterThanOrEqual(3.05);

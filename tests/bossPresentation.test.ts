@@ -852,6 +852,414 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       expect(halfFlashShift.bar.phaseBarFlashT).toBeCloseTo(0.5, 6);
       expect(halfFlashShift.bar.shatteredNotchRatio).toBe(0.3);
     });
+
+    it('[R45-P1-3] scopes onPhaseChange() by bossId across first-frame bind, multi-Boss kill-drain takeover, and negative controls', () => {
+      const fullA11y = { flashEnabled: true, flashIntensity: 1 };
+
+      // Case A (first-frame bind): onPhaseChange(..., bossId=42) BEFORE first update() preserves peak VFX on frame 0
+      const ctrlA = new BossPresentationController();
+      ctrlA.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', 42);
+      const frame0A = ctrlA.update(
+        makeInput({
+          tide: 5,
+          tideTick: 200,
+          activeBoss: makeIronspineBoss({ id: 42, hp: 500, shield: 0, formIndex: 2 }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(frame0A.bar.visible).toBe(true);
+      expect(frame0A.bar.justShiftedPhase).toBe(true);
+      expect(frame0A.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+      expect(frame0A.bar.phaseBarFlashT).toBeCloseTo(1, 6);
+      expect(frame0A.bar.phaseCalloutAlpha).toBeGreaterThan(0);
+      expect(frame0A.bar.phaseCalloutText).toBe('形态二 · 裂脊召潮');
+      expect(frame0A.bar.shatteredNotchRatio).toBe(0.65);
+      expect(frame0A.bar.shatteredNotchAlpha).toBeCloseTo(1, 6);
+
+      // Next frame decays cleanly and clears single-tick latch
+      const frame1A = ctrlA.update(
+        makeInput({
+          tide: 5,
+          tideTick: 213,
+          activeBoss: makeIronspineBoss({ id: 42, hp: 480, shield: 0, formIndex: 2 }),
+        }),
+        PHASE_FLASH_DURATION_MS / 2,
+        fullA11y,
+      );
+      expect(frame1A.bar.justShiftedPhase).toBe(false);
+      expect(frame1A.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA * 0.5, 4);
+
+      // Case B (multi-Boss & kill-drain takeover): Boss #1 (id=10, P3) enters kill-drain, then Boss #2 (id=20) shifts 1 -> 2
+      const ctrlB = new BossPresentationController();
+      const boss1 = makeIronspineBoss({ id: 10, hp: 780, maxHp: 780, formIndex: 1 });
+      ctrlB.update(makeInput({ tide: 10, tideTick: 200, activeBoss: boss1 }), BOSS_FIXED_DT_MS, fullA11y);
+      ctrlB.update(
+        makeInput({ tide: 10, tideTick: 210, activeBoss: { ...boss1, hp: 200, formIndex: 3 } }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      // Boss #1 dies -> killDrainMsLeft > 0 while trackedBossId=10 and lastTriggeredPhaseForm=3
+      const killStart = ctrlB.update(
+        makeInput({ tide: 10, tideTick: 211, activeBoss: null }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(killStart.bar.visible).toBe(true);
+      const midDrain = ctrlB.update(
+        makeInput({ tide: 10, tideTick: 217, activeBoss: null }),
+        100,
+        fullA11y,
+      );
+      expect(midDrain.bar.visible).toBe(true);
+      expect(midDrain.bar.alpha).toBeGreaterThan(0);
+
+      // Boss #2 (id=20, Veilcaster) shifts 1 -> 2 during Boss #1's kill-drain and binds on the same frame
+      ctrlB.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', 20);
+      const boss2 = makeIronspineBoss({
+        id: 20,
+        name: '灰幕铸潮者',
+        tidebringerId: 'tidebringer-veilcaster',
+        hp: 700,
+        maxHp: 1140,
+        shield: 114,
+        maxShield: 285,
+        formIndex: 2,
+      });
+      const boss2Frame0 = ctrlB.update(
+        makeInput({ tide: 10, tideTick: 218, activeBoss: boss2 }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(boss2Frame0.bar.visible).toBe(true);
+      expect(boss2Frame0.bar.alpha).toBe(1);
+      expect(boss2Frame0.bar.justShiftedPhase).toBe(true);
+      expect(boss2Frame0.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+      expect(boss2Frame0.bar.phaseCalloutAlpha).toBeGreaterThan(0);
+      expect(boss2Frame0.bar.phaseCalloutText).toBe('形态二 · 交叉火力');
+      expect(boss2Frame0.bar.shatteredNotchRatio).toBe(0.65);
+      expect(boss2Frame0.bar.shatteredNotchAlpha).toBeCloseTo(1, 6);
+
+      // Direct live takeover from Boss #2 (P3) to Boss #2b (id=21, 1 -> 2) without kill-drain is also never suppressed
+      ctrlB.update(
+        makeInput({ tide: 10, tideTick: 225, activeBoss: { ...boss2, hp: 300, formIndex: 3 } }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      ctrlB.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', 21);
+      const boss2bFrame0 = ctrlB.update(
+        makeInput({
+          tide: 10,
+          tideTick: 226,
+          activeBoss: makeIronspineBoss({ id: 21, hp: 500, maxHp: 780, formIndex: 2 }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(boss2bFrame0.bar.justShiftedPhase).toBe(true);
+      expect(boss2bFrame0.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+      expect(boss2bFrame0.bar.phaseCalloutText).toBe('形态二 · 裂脊召潮');
+      expect(boss2bFrame0.bar.shatteredNotchRatio).toBe(0.65);
+
+      // Case C (negative controls):
+      // C1. Same-Boss duplicate (2->2, 1->2) & downgrade (2->1) remain strictly suppressed
+      const dupSame = ctrlA.onPhaseChange(2, 2, fullA11y, 'tidebringer-ironspine', 42);
+      expect(dupSame.justShiftedPhase).toBe(false);
+      expect(dupSame.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA * 0.5, 4);
+
+      const dupReplay = ctrlA.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', 42);
+      expect(dupReplay.justShiftedPhase).toBe(false);
+      expect(dupReplay.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA * 0.5, 4);
+
+      const downgrade = ctrlA.onPhaseChange(2, 1, fullA11y, 'tidebringer-ironspine', 42);
+      expect(downgrade.justShiftedPhase).toBe(false);
+      expect(downgrade.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA * 0.5, 4);
+
+      // C2. Same-Boss shift during same-Boss kill-drain remains strictly suppressed
+      const ctrlDrain = new BossPresentationController();
+      ctrlDrain.update(
+        makeInput({ tide: 5, tideTick: 200, activeBoss: makeIronspineBoss({ id: 42, formIndex: 1 }) }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      ctrlDrain.update(makeInput({ tide: 5, tideTick: 201, activeBoss: null }), BOSS_FIXED_DT_MS, fullA11y);
+      const sameBossDrainShift = ctrlDrain.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', 42);
+      expect(sameBossDrainShift.justShiftedPhase).toBe(false);
+      expect(sameBossDrainShift.phaseFlashAlpha).toBe(0);
+      expect(sameBossDrainShift.phaseCalloutAlpha).toBe(0);
+      expect(sameBossDrainShift.shatteredNotchRatio).toBeNull();
+
+      // C3. Unrelated Boss #3 (id=30) binding does NOT inherit Boss #2 (id=20)'s explicit shift
+      const ctrlMismatch = new BossPresentationController();
+      ctrlMismatch.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', 20);
+      const boss3Frame0 = ctrlMismatch.update(
+        makeInput({
+          tide: 10,
+          tideTick: 300,
+          activeBoss: makeIronspineBoss({ id: 30, hp: 780, maxHp: 780, formIndex: 1 }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(boss3Frame0.bar.justShiftedPhase).toBe(false);
+      expect(boss3Frame0.bar.phaseFlashAlpha).toBe(0);
+      expect(boss3Frame0.bar.phaseCalloutAlpha).toBe(0);
+      expect(boss3Frame0.bar.shatteredNotchRatio).toBeNull();
+
+      // C4. Already-tracked Boss #3 (id=30, Form 3) remaining active does NOT inherit a stray shift for Boss #20 or auto-retrigger 2 -> 3
+      ctrlMismatch.update(
+        makeInput({
+          tide: 10,
+          tideTick: 305,
+          activeBoss: makeIronspineBoss({ id: 30, hp: 200, maxHp: 780, formIndex: 3 }),
+        }),
+        PHASE_CALLOUT_DURATION_MS,
+        fullA11y,
+      );
+      ctrlMismatch.update(
+        makeInput({
+          tide: 10,
+          tideTick: 350,
+          activeBoss: makeIronspineBoss({ id: 30, hp: 190, maxHp: 780, formIndex: 3 }),
+        }),
+        PHASE_CALLOUT_DURATION_MS,
+        fullA11y,
+      );
+      ctrlMismatch.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', 20);
+      const boss3StillActive = ctrlMismatch.update(
+        makeInput({
+          tide: 10,
+          tideTick: 351,
+          activeBoss: makeIronspineBoss({ id: 30, hp: 185, maxHp: 780, formIndex: 3 }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(boss3StillActive.bar.justShiftedPhase).toBe(false);
+      expect(boss3StillActive.bar.phaseFlashAlpha).toBe(0);
+      expect(boss3StillActive.bar.phaseCalloutAlpha).toBe(0);
+      expect(boss3StillActive.bar.shatteredNotchRatio).toBe(0.3);
+      expect(boss3StillActive.bar.shatteredNotchAlpha).toBe(0);
+
+      // C5. reset() clears pending incoming shift so stale latch cannot survive a run restart
+      ctrlMismatch.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', 42);
+      ctrlMismatch.reset();
+      const postReset = ctrlMismatch.update(
+        makeInput({
+          tide: 5,
+          tideTick: 200,
+          activeBoss: makeIronspineBoss({ id: 42, hp: 500, formIndex: 2 }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(postReset.bar.justShiftedPhase).toBe(false);
+      expect(postReset.bar.phaseFlashAlpha).toBe(0);
+      expect(postReset.bar.phaseCalloutAlpha).toBe(0);
+      expect(postReset.bar.shatteredNotchRatio).toBeNull();
+
+      // Case D (R2 Red-Team multi-Boss isolation & frame-0 reconciliation regressions):
+      // D1. Same-tick shifts from BOTH tracked Boss #1 (id=30) & secondary Boss #2 (id=20) in EITHER order
+      // preserve Boss #1's peak phase reaction without swallowing it.
+      for (const order of ['tracked_first', 'secondary_first'] as const) {
+        const ctrlDual = new BossPresentationController();
+        ctrlDual.update(
+          makeInput({
+            tide: 10,
+            tideTick: 100,
+            activeBoss: makeIronspineBoss({ id: 30, hp: 780, maxHp: 780, formIndex: 1 }),
+          }),
+          BOSS_FIXED_DT_MS,
+          fullA11y,
+        );
+        if (order === 'tracked_first') {
+          ctrlDual.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', 30);
+          ctrlDual.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', 20);
+        } else {
+          ctrlDual.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', 20);
+          ctrlDual.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', 30);
+        }
+        const dualUpdate = ctrlDual.update(
+          makeInput({
+            tide: 10,
+            tideTick: 101,
+            activeBoss: makeIronspineBoss({ id: 30, hp: 500, maxHp: 780, formIndex: 2 }),
+          }),
+          BOSS_FIXED_DT_MS,
+          fullA11y,
+        );
+        expect(dualUpdate.bar.justShiftedPhase, `${order}: tracked Boss #1 shift preserved`).toBe(true);
+        expect(dualUpdate.bar.phaseFlashAlpha, `${order}: peak flash alpha`).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+        expect(dualUpdate.bar.phaseCalloutText, `${order}: Ironspine Form 2 callout`).toBe('形态二 · 裂脊召潮');
+        expect(dualUpdate.bar.shatteredNotchRatio, `${order}: Form 2 notch`).toBe(0.65);
+      }
+
+      // D2. Active mid-flight VFX, bar identity, lawTelegraph & syncAccessibility() on tracked Boss #1
+      // remain 100% untouched when secondary Boss #2 fires onPhaseChange while Boss #1 stays active.
+      const ctrlMid = new BossPresentationController();
+      const ashenBoss1 = makeIronspineBoss({
+        id: 50,
+        name: '终烬执潮者',
+        tidebringerId: 'tidebringer-ashencrown',
+        hp: 1120,
+        maxHp: 1600,
+        formIndex: 1,
+        y: 220,
+        entranceComplete: true,
+        lawCycleTicksLeft: 45,
+        nextLawKind: 'swarm_tempo_surge',
+      });
+      ctrlMid.update(
+        makeInput({ tide: 20, tideTick: 200, activeBoss: ashenBoss1, topHudBottomY: 130 }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      // Boss #1 shifts 1 -> 2 and decays 100ms into its phase flash/callout, while lawTelegraph stays active near P3 threshold
+      ctrlMid.onPhaseChange(1, 2, fullA11y, 'tidebringer-ashencrown', 50);
+      const midBefore = ctrlMid.update(
+        makeInput({
+          tide: 20,
+          tideTick: 201,
+          activeBoss: { ...ashenBoss1, hp: 580, formIndex: 2, lawCycleTicksLeft: 40, nextLawKind: 'redline_brinkmanship' },
+          topHudBottomY: 130,
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(midBefore.bar.lawTelegraph.active).toBe(true);
+      const midFlight = ctrlMid.update(
+        makeInput({
+          tide: 20,
+          tideTick: 207,
+          activeBoss: { ...ashenBoss1, hp: 580, formIndex: 2, lawCycleTicksLeft: 34, nextLawKind: 'redline_brinkmanship' },
+          topHudBottomY: 130,
+        }),
+        100,
+        fullA11y,
+      );
+      const flashBeforeStray = midFlight.bar.phaseFlashAlpha;
+      const calloutBeforeStray = midFlight.bar.phaseCalloutText;
+      const formLabelBeforeStray = midFlight.bar.formLabel;
+      expect(flashBeforeStray).toBeGreaterThan(0.1);
+
+      // Secondary Boss #2 (id=20) fires onPhaseChange(1 -> 2): must NOT mutate Boss #1 bar, lawTelegraph, or syncAccessibility
+      const strayReturn = ctrlMid.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', 20);
+      expect(strayReturn.formIndex).toBe(2);
+      expect(strayReturn.formLabel).toBe(formLabelBeforeStray);
+      expect(strayReturn.phaseCalloutText).toBe(calloutBeforeStray);
+      expect(strayReturn.phaseFlashAlpha).toBeCloseTo(flashBeforeStray, 6);
+      expect(strayReturn.lawTelegraph.active).toBe(true);
+
+      const syncedMid = ctrlMid.syncAccessibility({ flashEnabled: false, flashIntensity: 0 });
+      expect(syncedMid.bar.formLabel).toBe(formLabelBeforeStray);
+      expect(syncedMid.bar.phaseCalloutText).toBe(calloutBeforeStray);
+
+      const afterStrayUpdate = ctrlMid.update(
+        makeInput({
+          tide: 20,
+          tideTick: 208,
+          activeBoss: { ...ashenBoss1, hp: 575, formIndex: 2, lawCycleTicksLeft: 33, nextLawKind: 'redline_brinkmanship' },
+          topHudBottomY: 130,
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(afterStrayUpdate.bar.justShiftedPhase).toBe(false);
+      expect(afterStrayUpdate.bar.phaseCalloutText).toBe(calloutBeforeStray);
+      expect(afterStrayUpdate.bar.phaseFlashAlpha).toBeGreaterThan(0.05);
+      expect(afterStrayUpdate.bar.shatteredNotchRatio).toBe(0.66);
+
+      // D3. Distinct Boss #2 onPhaseChange during Boss #1's kill-drain followed by activeBoss=null
+      // must NOT corrupt dead Boss #1's draining bar or re-ignite phase VFX.
+      const ctrlDrainIso = new BossPresentationController();
+      const ironP3 = makeIronspineBoss({ id: 10, hp: 200, maxHp: 780, formIndex: 3 });
+      ctrlDrainIso.update(makeInput({ tide: 10, tideTick: 200, activeBoss: ironP3 }), BOSS_FIXED_DT_MS, fullA11y);
+      ctrlDrainIso.update(makeInput({ tide: 10, tideTick: 201, activeBoss: null }), BOSS_FIXED_DT_MS, fullA11y);
+      const drainStray = ctrlDrainIso.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', 20);
+      expect(drainStray.formIndex).toBe(3);
+      expect(drainStray.formLabel).toBe('Ⅲ 灼核碾线');
+      expect(drainStray.phaseFlashAlpha).toBe(0);
+      expect(drainStray.phaseCalloutAlpha).toBe(0);
+
+      const drainNextNull = ctrlDrainIso.update(
+        makeInput({ tide: 10, tideTick: 207, activeBoss: null }),
+        100,
+        fullA11y,
+      );
+      expect(drainNextNull.bar.visible).toBe(true);
+      expect(drainNextNull.bar.formIndex).toBe(3);
+      expect(drainNextNull.bar.formLabel).toBe('Ⅲ 灼核碾线');
+      expect(drainNextNull.bar.phaseFlashAlpha).toBe(0);
+      expect(drainNextNull.bar.phaseCalloutAlpha).toBe(0);
+      expect(drainNextNull.bar.shatteredNotchRatio).toBeNull();
+
+      // D4. Frame-0 reconciliation:
+      // (a) Omitted tidebringerId in onPhaseChange uses incoming activeBoss.tidebringerId (never leaks Boss #1's ID)
+      const ctrlOmitId = new BossPresentationController();
+      ctrlOmitId.update(
+        makeInput({ tide: 20, tideTick: 100, activeBoss: makeIronspineBoss({ id: 10, formIndex: 3 }) }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      ctrlOmitId.onPhaseChange(1, 2, fullA11y, undefined, 20);
+      const ashenBind = ctrlOmitId.update(
+        makeInput({
+          tide: 20,
+          tideTick: 101,
+          activeBoss: makeIronspineBoss({
+            id: 20,
+            name: '终烬执潮者',
+            tidebringerId: 'tidebringer-ashencrown',
+            hp: 1000,
+            maxHp: 1600,
+            formIndex: 2,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(ashenBind.bar.justShiftedPhase).toBe(true);
+      expect(ashenBind.bar.shatteredNotchRatio).toBe(0.66);
+      expect(ashenBind.bar.phaseCalloutText).toContain('灰潮沸腾');
+
+      // (b) Lagging formIndex=1 on frame 0 followed by formIndex=2 on frame 1/2 NEVER double-triggers
+      const ctrlLag = new BossPresentationController();
+      ctrlLag.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', 42);
+      const lagF0 = ctrlLag.update(
+        makeInput({ tide: 5, tideTick: 200, activeBoss: makeIronspineBoss({ id: 42, hp: 500, formIndex: 1 }) }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(lagF0.bar.justShiftedPhase).toBe(true);
+      expect(lagF0.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+      const lagF1 = ctrlLag.update(
+        makeInput({ tide: 5, tideTick: 206, activeBoss: makeIronspineBoss({ id: 42, hp: 500, formIndex: 1 }) }),
+        100,
+        fullA11y,
+      );
+      const lagF1FlashAlpha = lagF1.bar.phaseFlashAlpha;
+      expect(lagF1.bar.justShiftedPhase).toBe(false);
+      expect(lagF1FlashAlpha).toBeLessThan(PHASE_FLASH_MAX_ALPHA);
+      const lagF2 = ctrlLag.update(
+        makeInput({ tide: 5, tideTick: 212, activeBoss: makeIronspineBoss({ id: 42, hp: 500, formIndex: 2 }) }),
+        100,
+        fullA11y,
+      );
+      expect(lagF2.bar.justShiftedPhase).toBe(false);
+      expect(lagF2.bar.phaseFlashAlpha).toBeLessThan(lagF1FlashAlpha);
+
+      // (c) Multi-phase jump (staged 1->2, binds directly at formIndex=3) reconciles to Form 3 callout & 0.30 notch
+      const ctrlJump = new BossPresentationController();
+      ctrlJump.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', 77);
+      const jumpF0 = ctrlJump.update(
+        makeInput({ tide: 5, tideTick: 200, activeBoss: makeIronspineBoss({ id: 77, hp: 200, formIndex: 3 }) }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(jumpF0.bar.justShiftedPhase).toBe(true);
+      expect(jumpF0.bar.phaseCalloutText).toBe('形态三 · 灼核碾线');
+      expect(jumpF0.bar.shatteredNotchRatio).toBe(0.3);
+    });
   });
 
   describe('6. WCAG 1.4.11 >= 3.0:1 visual contrast across all Boss forms & warning cues', () => {
