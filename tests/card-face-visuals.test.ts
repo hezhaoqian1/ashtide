@@ -3959,11 +3959,16 @@ describe('[R42-D1 Part 1 · P0] alphaScale, [R42-X2 · P2] 2x Bulwark Aura WCAG 
       expect(gZero.ops.length, `${r.name} alphaScale=0 emits 0 ops`).toBe(0);
       const defaultFgOps = gDefault.ops.filter((op) => op.color !== 0x0d1015);
       expect(gThrottled.ops.filter((op) => op.color === 0x0d1015), `${r.name} alphaScale=0.36 omits dark backing`).toHaveLength(0);
-      expect(gThrottled.ops.length, `${r.name} alphaScale=0.36 matches foreground op count`).toBe(defaultFgOps.length);
-      for (let i = 0; i < defaultFgOps.length; i += 1) {
-        expect(gThrottled.ops[i]!.alpha, `${r.name}[${i}] alpha * 0.36`).toBeCloseTo(defaultFgOps[i]!.alpha * 0.36, 5);
-        const dL = computeRelativeLuminance(compositeOver(gThrottled.ops[i]!.color, gThrottled.ops[i]!.alpha, 0x22262e)) - bgLum22;
-        expect(dL, `${r.name}[${i}] Flash-OFF deltaL < 0.09`).toBeLessThan(0.09);
+      // [R82-F3 / R58-F1b] Throttled (!isBright) collapses multi-layer bursts to a calm single-layer Flash-OFF outer contour
+      expect(gThrottled.ops.length, `${r.name} alphaScale=0.36 renders visible outer contour`).toBeGreaterThan(16);
+      expect(gThrottled.ops.length, `${r.name} alphaScale=0.36 single-layer < full multi-layer fg`).toBeLessThan(defaultFgOps.length);
+      for (let i = 0; i < gThrottled.ops.length; i += 1) {
+        const op = gThrottled.ops[i]!;
+        expect(op.alpha, `${r.name}[${i}] throttled alpha capped <= 0.160`).toBeLessThanOrEqual(0.160 + 1e-9);
+        const comp1 = compositeOver(op.color, op.alpha, 0x22262e);
+        const comp2 = compositeOver(op.color, op.alpha, comp1);
+        expect(computeRelativeLuminance(comp1) - bgLum22, `${r.name}[${i}] 1x Flash-OFF deltaL < 0.045`).toBeLessThan(0.045);
+        expect(computeRelativeLuminance(comp2) - bgLum22, `${r.name}[${i}] 2x Flash-OFF deltaL < 0.085`).toBeLessThan(0.085);
       }
     }
   });
@@ -4627,10 +4632,14 @@ describe('[R51-X1/R53-D1] Batch 2B alphaScale strobe, [R51-X2] dark-backed WCAG 
     const trigRingSwitches = gFast.fillStyleLog.filter((entry) => entry.color === triggerRingColor).length;
     expect(trigRingSwitches, 'triggerRingColor fillStyle switches <= 2 (down from 9)').toBeLessThanOrEqual(2);
 
-    // All 8 segmented arcs (16 chords * 2 triangles = 32 triangles) emitted for both backing and foreground trigger ring
+    // [R82-F2] Pass-0 emits ALL 0x0d1015 dark backings contiguously first (starting with 16 ring chords -> 32 tris),
+    // immediately followed in Pass-1 by the 16 foreground trigger ring chords -> 32 triangles
+    const totalBackTris = gFast.ops.filter((op) => op.color === DARK_BACKING_HEX).length;
     const backingTrisBeforeFg = gFast.ops.slice(0, 32).filter((op) => op.color === DARK_BACKING_HEX).length;
-    const fgRingTris = gFast.ops.slice(32, 64).filter((op) => op.color === triggerRingColor).length;
+    const allPass0Contiguous = gFast.ops.slice(0, totalBackTris).every((op) => op.color === DARK_BACKING_HEX);
+    const fgRingTris = gFast.ops.slice(totalBackTris, totalBackTris + 32).filter((op) => op.color === triggerRingColor).length;
     expect(backingTrisBeforeFg, '16 backing ring chords -> 32 triangles').toBe(32);
+    expect(allPass0Contiguous, 'all Pass-0 dark backings strictly precede Pass-1 foreground').toBe(true);
     expect(fgRingTris, '16 foreground ring chords -> 32 triangles').toBe(32);
 
     // Fallback (Canvas2D without fillTriangle) stays finite, clipped, and uses 0 arc()/roundedRect()
@@ -4903,18 +4912,21 @@ describe('[R51-X1/R53-D1] Batch 2B alphaScale strobe, [R51-X2] dark-backed WCAG 
     const back44 = g44.ops.filter((op) => op.color === DARK_BACKING_HEX);
     // Bolt ribbon has 10 segs (20 tris) + 2 forks (4 tris) + octagram 8 segs (16 tris) + central diamond core (2 tris) = 42 tris
     expect(back44.length, '#44 bright backing covers bolt + forks + octagram + diamond core').toBeGreaterThanOrEqual(42);
-    // Last dark backing op is the central impact diamond core right before the final foreground impact diamond
+    // [R82-F2] Strict Pass-0: ALL dark backing ops (bolt + forks + octagram + central impact diamond core) precede ALL foreground ops
     const lastBack44Idx = g44.ops.map((op) => op.color).lastIndexOf(DARK_BACKING_HEX);
-    expect(lastBack44Idx).toBe(g44.ops.length - 3);
+    const firstFg44Idx = g44.ops.findIndex((op) => op.color !== DARK_BACKING_HEX);
+    expect(lastBack44Idx).toBe(back44.length - 1);
+    expect(lastBack44Idx).toBeLessThan(firstFg44Idx);
     expect(g44.ops.filter((op) => op.kind === 'strokePath' || op.kind === 'fillPath')).toHaveLength(0);
     expect(g44.arcCalls).toBe(0);
     expect(g44.roundedRectCalls).toBe(0);
 
-    // #57: trigger ring (32) + pedestal rim (16) + 4 cardinal ticks (8) + 4 diagonal clamp fins (8) + fuse core (6) = 70 dark backing tris, fillStyleCalls <= 10!
+    // #57: Pass-0 trigger ring (32) + pedestal rim (16) + 4 cardinal ticks (8) + 4 diagonal clamp fins (8) + armed collar (24) + fuse core (6) = 94 dark backing tris, fillStyleCalls <= 10!
     const g57 = new RecordingMockGraphics(true);
     drawSlagMineStake(g57, { x: 270, y: 500, stakeRadiusPx: 14, triggerRadiusPx: 34, armedRatio: 1, triggeredFlash: 0.5, flashEnabled: true, flashIntensity: 1.0, timeSec: 0.25, bounds: HIGHWAY_CLIP_BOUNDS });
     const back57 = g57.ops.filter((op) => op.color === DARK_BACKING_HEX);
-    expect(back57.length, '#57 backing covers ring(32) + rim(16) + ticks(8) + fins(8) + core(6)').toBe(70);
+    expect(back57.length, '#57 Pass-0 backing covers ring(32) + rim(16) + ticks(8) + fins(8) + collar(24) + core(6)').toBe(94);
+    expect(g57.ops.map((op) => op.color).lastIndexOf(DARK_BACKING_HEX), '#57 Pass-0 strictly before ALL fg').toBe(back57.length - 1);
     expect(g57.fillStyleCalls, '#57 fillStyleCalls stays <= 10 with ticks/fins dark backing').toBeLessThanOrEqual(10);
     expect(g57.ops.filter((op) => op.kind === 'strokePath' || op.kind === 'fillPath')).toHaveLength(0);
     expect(g57.arcCalls).toBe(0);
