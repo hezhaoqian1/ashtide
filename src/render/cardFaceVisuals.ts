@@ -3254,12 +3254,29 @@ export function drawWorldDeployable(
   const timeSec = Number.isFinite(opts.visualTimeMs) ? opts.visualTimeMs * 0.001 : 0;
 
   if (dep.kind === 'shoulder_autocannon') {
-    // #55 路肩自律哨炮: concrete shoulder pad + rotating steel body + inward twin light barrels + status LED
+    // #55 路肩自律哨炮: Pass-0 dark backing (+1.6px outer halo) + concrete shoulder pad + rotating steel body + inward twin light barrels + status LED
     const padHalf = r * 0.92;
     const padCut = r * 0.24;
-    // Concrete shoulder bunker pad
+    const borderHalfW = 0.75;
+    const backExpand = borderHalfW + 1.6;
+    const backHalf = padHalf + backExpand;
+    const backCut = padCut + backExpand * (2 - Math.SQRT2);
+    // [R86-F7a · P2] Pass-0 dark backing strictly before Pass-1 0x758192 border (WCAG >= 3.05:1 over #4e5460 / #bc8025 / #FFFDF7)
+    g.fillStyle(0x0d1015, 0.90);
+    fillChamferedPill(g, dep.x - backHalf, dep.y - backHalf, backHalf * 2, backHalf * 2, backCut);
+
+    // Concrete shoulder bunker pad inset inside border inner edge so it never occludes Pass-0 dark backing beneath 0x758192 border
+    const innerPadHalf = Math.max(1, padHalf - borderHalfW);
+    const innerPadCut = Math.max(0, padCut - borderHalfW * (2 - Math.SQRT2));
     g.fillStyle(0x282d35, 0.98);
-    fillChamferedPill(g, dep.x - padHalf, dep.y - padHalf, padHalf * 2, padHalf * 2, padCut);
+    fillChamferedPill(
+      g,
+      dep.x - innerPadHalf,
+      dep.y - innerPadHalf,
+      innerPadHalf * 2,
+      innerPadHalf * 2,
+      innerPadCut,
+    );
 
     drawChamferedPillOutlineFast(
       g,
@@ -3396,7 +3413,7 @@ export function drawWorldDeployable(
         const trayY = bgY + bgPadY;
         const litColor = lerpColorHex(0x36b89e, 0x6ee7cf, effFlash);
         const litAlpha = lerp(0.86, 1.0, effFlash);
-        const emptyColor = 0x3b4452;
+        const emptyColor = 0x748296;
 
         g.fillStyle(0x141820, 0.94);
         g.fillRect(bgX, bgY, bgW, bgH);
@@ -3437,13 +3454,13 @@ export function drawWorldDeployable(
     const lifeRatio = hasFiniteLife ? clamp01(dep.remainingTicks / dep.maxTicks) : 1;
     const relayReady = dep.relayCooldownTicks <= 0;
 
-    // 0. Pass-0 dark backing behind outer life ring & progress arc (clears >= 3.05:1 for low-life 0xd1545c over #4e5460 / #bc8025 / 2x Warder-ON)
+    // 0. Pass-0 dark backing behind outer life ring & progress arc (clears >= 3.05:1 for track & low-life 0xd1545c over #4e5460 / #bc8025 / 2x Warder-ON / #FFFDF7)
     const lifeRingR = r * 1.14;
-    const lifeBackAlpha = lerp(0.86, 0.88, effFlash);
+    const lifeBackAlpha = lerp(0.92, 0.94, effFlash);
     drawRingOutlineFast(g, dep.x, dep.y, lifeRingR, 16, 4.2, 0x0d1015, lifeBackAlpha);
 
-    // 1. Outer remaining-lifetime arc track + progress ring
-    drawRingOutlineFast(g, dep.x, dep.y, lifeRingR, 16, 2.0, 0x2a2f38, 0.68);
+    // 1. Outer remaining-lifetime arc track (lifted 0x6a7485 @ 0.96 clears >= 3.2:1 on 0x0d1015 while keeping charged/uncharged hierarchy) + progress ring
+    drawRingOutlineFast(g, dep.x, dep.y, lifeRingR, 16, 2.0, 0x6a7485, 0.96);
 
     if (lifeRatio > 0.01) {
       const isLowLife = lifeRatio <= 0.25;
@@ -4272,9 +4289,9 @@ export function drawConcussionShockRing(
   const innerColor = lerpColorHex(0xee9e50, 0xffd596, effFlash);
 
   if (!isBright) {
-    // [R58-F1b / R82-F3 · P1] Throttled single-layer outer contour: Flash-OFF locked luminance, zero dark backing,
-    // zero inner arc/spine overlap, keeping 1x < 0.045 & 2x < 0.085 across all 57 surfaces while preserving R44 visibility
-    const throttledAlpha = baseFade * Math.min(lerp(0.152, 0.160, effFlash), alphaScale * lerp(0.84, 0.88, effFlash));
+    // [R58-F1b / R82-F3 / R86-F2 · P1] Throttled single-layer outer contour: Flash-OFF locked luminance, zero dark backing,
+    // zero inner arc/spine overlap, keeping 1x < 0.045 & 2x < 0.085 across all 57 surfaces + #FFFDF7 hit-flash surface
+    const throttledAlpha = baseFade * Math.min(lerp(0.044, 0.050, effFlash), alphaScale * lerp(0.22, 0.25, effFlash));
     const throtOuterW = Math.min(curR * 0.45, lerp(2.0, 2.8, effFlash) * (0.55 + 0.45 * fade));
     if (opts.angle !== undefined && Number.isFinite(opts.angle)) {
       const halfCone = Math.PI * 0.25;
@@ -4626,9 +4643,9 @@ export function drawEmberDetonationBurst(
   const shardColor = lerpColorHex(0xee9c4a, 0xffd28c, effFlash);
 
   if (!isBright) {
-    // [R58-F1b / R82-F3 · P1] Throttled single-layer outer blast contour: Flash-OFF locked luminance, zero dark backing,
-    // zero overlapping shrapnel diamonds, keeping 1x < 0.045 & 2x < 0.085 across all 57 surfaces while preserving R44 visibility
-    const throttledAlpha = baseFade * Math.min(lerp(0.152, 0.160, effFlash), alphaScale * lerp(0.84, 0.88, effFlash));
+    // [R58-F1b / R82-F3 / R86-F2 · P1] Throttled single-layer outer blast contour: Flash-OFF locked luminance, zero dark backing,
+    // zero overlapping shrapnel diamonds, keeping 1x < 0.045 & 2x < 0.085 across all 57 surfaces + #FFFDF7 hit-flash surface
+    const throttledAlpha = baseFade * Math.min(lerp(0.044, 0.050, effFlash), alphaScale * lerp(0.22, 0.25, effFlash));
     const throtRingW = Math.min(ringR * 0.45, lerp(2.0, 2.8, effFlash) * (0.55 + 0.45 * fade));
     drawRingOutlineFast(g, x, y, ringR, 12, throtRingW, ringOffColor, throttledAlpha, opts.clipBounds, true);
     return;
@@ -5013,9 +5030,9 @@ export function drawQuenchCryoCone(
   const coreColor = lerpColorHex(0x68bdd6, 0xe8fbff, effFlash);
 
   if (!isBright) {
-    // [R58-F1b · P0] Throttled single-layer outer cone contour: Flash-OFF locked luminance, zero dark backing,
-    // zero translucent body fill, zero triangle self-overlap, ceiling <= 0.120 keeping 1x < 0.045 & 2x < 0.085 across all 57 surfaces
-    const throttledAlpha = visFade * lerp(0.108, 0.120, effFlash) * clamp01(alphaScale / 0.24);
+    // [R58-F1b / R86-F2 · P1] Throttled single-layer outer cone contour: Flash-OFF locked luminance, zero dark backing,
+    // zero translucent body fill, zero triangle self-overlap, ceiling <= 0.054 keeping 1x < 0.045 & 2x < 0.085 across all 57 surfaces + #FFFDF7
+    const throttledAlpha = visFade * lerp(0.048, 0.054, effFlash) * clamp01(alphaScale / 0.24);
     const throtArcW = Math.min(curRange * 0.45, lerp(1.8, 2.5, effFlash) * (0.55 + 0.45 * fade));
     drawArcOutlineFast(g, originX, originY, curRange, startAngle, endAngle, 6, throtArcW, frostOffColor, throttledAlpha, opts.clipBounds, true);
     const railEndR = curRange > 0.25 + 1e-6 ? Math.max(0.25, curRange - throtArcW) * Math.cos(halfAngle / 6) : 0;
@@ -5446,9 +5463,9 @@ export function drawFuelAirDetonation(
   const innerGlowColor = lerpColorHex(0xdca244, 0xffe082, effFlash);
 
   if (!isBright) {
-    // [R58-F1b / R82-F3 · P1] Throttled single-layer outer shock contour: Flash-OFF locked luminance, zero dark backing,
-    // zero scorched/ember body fill, zero inner ring/streak overlap, keeping 1x < 0.045 & 2x < 0.085 across all 57 surfaces
-    const throttledAlpha = baseFade * Math.min(lerp(0.152, 0.160, effFlash), alphaScale * lerp(0.84, 0.88, effFlash));
+    // [R58-F1b / R82-F3 / R86-F2 · P1] Throttled single-layer outer shock contour: Flash-OFF locked luminance, zero dark backing,
+    // zero scorched/ember body fill, zero inner ring/streak overlap, keeping 1x < 0.045 & 2x < 0.085 across all 57 surfaces + #FFFDF7
+    const throttledAlpha = baseFade * Math.min(lerp(0.042, 0.048, effFlash), alphaScale * lerp(0.21, 0.24, effFlash));
     const throtOuterW = Math.min(outerR * 0.45, lerp(2.2, 3.0, effFlash) * (0.52 + 0.48 * fade));
     drawArcOutlineFast(
       g,
@@ -5917,9 +5934,9 @@ export function drawBulwarkSlamRing(
   const goldColor = lerpColorHex(0xc9a848, 0xf8d264, effFlash);
 
   if (!isBright) {
-    // [R58-F1b · P0] Throttled single-layer outer semicircle ring: Flash-OFF locked luminance, zero dark backing,
-    // zero triangle self-overlap, ceiling <= 0.120 keeping 1x < 0.045 & 2x < 0.085 across all 57 surfaces
-    const throttledAlpha = visFade * lerp(0.108, 0.120, effFlash) * clamp01(alphaScale / 0.24);
+    // [R58-F1b / R86-F2 · P1] Throttled single-layer outer semicircle ring: Flash-OFF locked luminance, zero dark backing,
+    // zero triangle self-overlap, ceiling <= 0.054 keeping 1x < 0.045 & 2x < 0.085 across all 57 surfaces + #FFFDF7
+    const throttledAlpha = visFade * lerp(0.048, 0.054, effFlash) * clamp01(alphaScale / 0.24);
     drawArcOutlineFast(g, originX, originY, leadR, -Math.PI, 0, 16, lerp(2.4, 3.2, effFlash) * (0.55 + 0.45 * fade), tealOffColor, throttledAlpha, opts.clipBounds, true);
     return;
   }
@@ -6185,10 +6202,10 @@ export function drawFurnaceOverpressureBlast(
   const wedgeColor = lerpColorHex(lerpColorHex(0xe8a044, 0xf2b050, stackRatio), lerpColorHex(0xffd47a, 0xffeaa2, stackRatio), effFlash);
 
   if (!isBright) {
-    // [R51-X1/R53-D1/R56-D2] Throttled single-layer contour: Flash-OFF locked luminance, zero dark backing,
-    // tightened ceiling (0.130) keeping 2x-stacked Flash=100% |ΔL| < 0.085 across all 50+ battlefield surfaces
+    // [R51-X1/R53-D1/R56-D2/R86-F2] Throttled single-layer contour: Flash-OFF locked luminance, zero dark backing,
+    // tightened ceiling (0.044) keeping 1x < 0.045 & 2x < 0.085 across all 57 surfaces + #FFFDF7
     const throttleNorm = clamp01(alphaScale / 0.24);
-    const throttledAlpha = visFade * lerp(0.118, 0.130, effFlash) * throttleNorm;
+    const throttledAlpha = visFade * lerp(0.038, 0.044, effFlash) * throttleNorm;
     drawArcOutlineFast(
       g,
       opts.x,
@@ -6314,13 +6331,13 @@ export function drawVacuumSlipstreamLane(
   const chevronColor = lerpColorHex(0x7ecae8, 0xd4f4ff, effFlash);
 
   if (!isBright) {
-    // [R51-X1/R53-D1/R56-D2] Throttled single-layer flanking rail contour: Flash-OFF locked luminance, zero dark backing,
-    // tightened ceiling (0.120) keeping 2x-stacked Flash=100% |ΔL| < 0.085 across all 50+ battlefield surfaces
+    // [R51-X1/R53-D1/R56-D2/R86-F2] Throttled single-layer flanking rail contour: Flash-OFF locked luminance, zero dark backing,
+    // tightened ceiling (0.054) keeping 1x < 0.045 & 2x < 0.085 across all 57 surfaces + #FFFDF7
     let railSegs = 0;
     railSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, railSegs, opts.x0 + nx * hw, opts.y0 + ny * hw, opts.x1 + nx * hw, opts.y1 + ny * hw, hasClip, loX, hiX, loY, hiY);
     railSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, railSegs, opts.x0 - nx * hw, opts.y0 - ny * hw, opts.x1 - nx * hw, opts.y1 - ny * hw, hasClip, loX, hiX, loY, hiY);
     const throttleNorm = clamp01(alphaScale / 0.24);
-    strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, railSegs, lerp(1.6, 2.2, effFlash), railOffColor, visFade * lerp(0.108, 0.120, effFlash) * throttleNorm, opts.bounds);
+    strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, railSegs, lerp(1.6, 2.2, effFlash), railOffColor, visFade * lerp(0.048, 0.054, effFlash) * throttleNorm, opts.bounds);
     return;
   }
 
@@ -6412,10 +6429,10 @@ export function drawResonanceCraterFx(
   const reticleColor = lerpColorHex(lerpColorHex(0xec9e4a, 0xf0aa4e, stackRatio), lerpColorHex(0xffd480, 0xffe8a4, stackRatio), effFlash);
 
   if (!isBright) {
-    // [R51-X1/R53-D1/R56-D2] Throttled single-layer outer seismic contour: Flash-OFF locked luminance, zero dark backing,
-    // tightened ceiling (0.125) keeping 2x-stacked Flash=100% |ΔL| < 0.085 across all 50+ battlefield surfaces
+    // [R51-X1/R53-D1/R56-D2/R86-F2] Throttled single-layer outer seismic contour: Flash-OFF locked luminance, zero dark backing,
+    // tightened ceiling (0.052) keeping 1x < 0.045 & 2x < 0.085 across all 57 surfaces + #FFFDF7
     const throttleNorm = clamp01(alphaScale / 0.24);
-    const throttledAlpha = visFade * lerp(0.112, 0.125, effFlash) * throttleNorm;
+    const throttledAlpha = visFade * lerp(0.046, 0.052, effFlash) * throttleNorm;
     drawRingOutlineFast(
       g,
       opts.x,
@@ -6542,10 +6559,10 @@ export function drawCapacitorStrikeBolt(
   const curGroundR = Math.min(groundR, Math.max(Math.min(6, groundR), groundR * (0.38 + 0.62 * easeOut)));
 
   if (!isBright) {
-    // [R51-X1/R53-D1/R56-D2] Throttled single-layer bolt ribbon + mitered ground diamond: Flash-OFF locked luminance,
-    // zero dark backing, zero elbow/corner self-overlap, tightened ceiling (0.095) keeping 2x-stacked Flash=100% |ΔL| < 0.085
+    // [R51-X1/R53-D1/R56-D2/R86-F2] Throttled single-layer bolt ribbon + mitered ground diamond: Flash-OFF locked luminance,
+    // zero dark backing, zero elbow/corner self-overlap, tightened ceiling (0.056) keeping 1x < 0.045 & 2x < 0.085 across all 57 surfaces + #FFFDF7
     const throttleNorm = clamp01(alphaScale / 0.24);
-    const throttledAlpha = visFade * lerp(0.085, 0.095, effFlash) * throttleNorm;
+    const throttledAlpha = visFade * lerp(0.050, 0.056, effFlash) * throttleNorm;
     const rawSpanY = opts.y - opts.topY;
     if (Math.abs(rawSpanY) > curGroundR + 1e-3) {
       const boltEndY = rawSpanY > 0 ? opts.y - curGroundR : opts.y + curGroundR;
@@ -6866,7 +6883,7 @@ export function drawCryoInversionHalo(g: ProceduralGraphicsLike, opts: CryoInver
   const tickColor = lerpColorHex(0x66ccf2, 0xc2f2ff, flashPulse);
 
   if (alphaScale < 0.99) {
-    const throttledAlpha = visFade * lerp(0.104, 0.116, effFlash) * clamp01(alphaScale / 0.24);
+    const throttledAlpha = visFade * lerp(0.050, 0.056, effFlash) * clamp01(alphaScale / 0.24);
     drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6, opts.x, opts.y, outerR, Math.min(outerR * 0.5, lerp(1.8, 2.5, effFlash)), haloOffColor, throttledAlpha, opts.bounds, true);
     return;
   }
@@ -6920,7 +6937,7 @@ export function drawTerminalExecutionSlash(g: ProceduralGraphicsLike, opts: Term
   const refundOffColor = 0x62c8e8, refundColor = lerpColorHex(refundOffColor, 0xaef0ff, effFlash);
 
   if (alphaScale < 0.99) {
-    const throttledAlpha = visFade * lerp(0.102, 0.115, effFlash) * clamp01(alphaScale / 0.24);
+    const throttledAlpha = visFade * lerp(0.042, 0.048, effFlash) * clamp01(alphaScale / 0.24);
     const throtDiamW = Math.min(curR * 0.45, lerp(1.8, 2.5, effFlash) * (0.55 + 0.45 * fade));
     drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, opts.x, opts.y, curR, throtDiamW, opts.refunded ? refundOffColor : slashOffColor, throttledAlpha, opts.bounds, true);
     // Keep inner cleave bar strictly inside diamond inscribed circle (zero single-draw triangle overlap)
@@ -6991,7 +7008,7 @@ export function drawClusterCinderletMine(g: ProceduralGraphicsLike, opts: Cluste
   const scorchColor = lerpColorHex(0x522212, 0x8e3c1a, effFlash);
 
   if (alphaScale < 0.99) {
-    const throttledAlpha = visFade * lerp(0.106, 0.118, effFlash) * clamp01(alphaScale / 0.24);
+    const throttledAlpha = visFade * lerp(0.038, 0.044, effFlash) * clamp01(alphaScale / 0.24);
     if (isDetonate) {
       drawArcOutlineFast(g, opts.x, opts.y, outerR, phase, phase + TWO_PI, 12, Math.min(outerR * 0.5, lerp(2.0, 2.8, effFlash) * (0.55 + 0.45 * fade)), ringOffColor, throttledAlpha, opts.bounds, true);
     } else {
@@ -7082,7 +7099,7 @@ export function drawTrenchBaffleSpikePulse(g: ProceduralGraphicsLike, opts: Tren
   const spikeColor = lerpColorHex(0xe4b85e, 0xfff0b2, effFlash);
 
   if (alphaScale < 0.99) {
-    const throttledAlpha = visFade * lerp(0.106, 0.118, effFlash) * clamp01(alphaScale / 0.24);
+    const throttledAlpha = visFade * lerp(0.050, 0.056, effFlash) * clamp01(alphaScale / 0.24);
     drawArcOutlineFast(g, opts.x, opts.y, leadR, -Math.PI, 0, 12, Math.min(leadR * 0.45, lerp(2.0, 2.8, effFlash) * (0.55 + 0.45 * fade)), arcOffColor, throttledAlpha, opts.bounds, true);
     return;
   }
@@ -7148,7 +7165,7 @@ export function drawWeldDroneUnit(g: ProceduralGraphicsLike, opts: WeldDroneUnit
   const mintOffColor = 0x5ad4a8, mintColor = lerpColorHex(mintOffColor, 0x9cf5d2, flashPulse);
 
   if (alphaScale < 0.99) {
-    const throttledAlpha = lerp(0.102, 0.114, effFlash) * clamp01(alphaScale / 0.24);
+    const throttledAlpha = lerp(0.050, 0.056, effFlash) * clamp01(alphaScale / 0.24);
     const styleSet = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_8, opts.x, opts.y, r, Math.min(r * 0.5, lerp(1.6, 2.2, effFlash)), mintOffColor, throttledAlpha, opts.bounds, true, false);
     if (pulse > 0.01 && dist > r + 2.5) {
       const startR = r + 1.5;
@@ -7284,7 +7301,7 @@ export function drawSlagBleedHeatBand(g: ProceduralGraphicsLike, opts: SlagBleed
   const louverColor = lerpColorHex(lerpColorHex(0xf4aa50, 0xf8b458, heat), lerpColorHex(0xffdc88, 0xfff0b2, heat), flashPulse);
 
   if (alphaScale < 0.99) {
-    const throttledAlpha = visFade * lerp(0.098, 0.110, effFlash) * clamp01(alphaScale / 0.24);
+    const throttledAlpha = visFade * lerp(0.050, 0.056, effFlash) * clamp01(alphaScale / 0.24);
     drawBandRailsThrottled(g, x0, x1, topY, botY, Math.min(opts.bandDepthPx * 0.4, lerp(1.8, 2.5, effFlash)), railOffColor, throttledAlpha, hasClip, loX, hiX, loY, hiY, opts.bounds);
     return;
   }
@@ -7358,7 +7375,7 @@ export function drawChokeBoreFocusCones(g: ProceduralGraphicsLike, opts: ChokeBo
   const finColor = lerpColorHex(0x7cc8ec, 0xd4f6ff, flashPulse);
 
   if (alphaScale < 0.99) {
-    const throttledAlpha = visFade * lerp(0.104, 0.116, effFlash) * clamp01(alphaScale / 0.24);
+    const throttledAlpha = visFade * lerp(0.048, 0.054, effFlash) * clamp01(alphaScale / 0.24);
     const throtW = lerp(1.6, 2.3, effFlash), minSepStart = (2.3 + 3.0) / (2 * Math.sin(tightHalf));
     let segs = 0;
     if (opts.rangePx > minSepStart + 4.0) {
@@ -7479,7 +7496,7 @@ export function drawSlagContagionLinkBurst(g: ProceduralGraphicsLike, opts: Slag
   }
 
   if (alphaScale < 0.99) {
-    const throttledAlpha = visFade * lerp(0.096, 0.108, effFlash) * clamp01(alphaScale / 0.24);
+    const throttledAlpha = visFade * lerp(0.050, 0.056, effFlash) * clamp01(alphaScale / 0.24);
     drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6, opts.x, opts.y, ringR, Math.min(ringR * 0.45, lerp(1.8, 2.5, effFlash) * (0.55 + 0.45 * fade)), ringOffColor, throttledAlpha, opts.bounds, true);
     return;
   }
@@ -7565,7 +7582,7 @@ export function drawShredResonanceArc(g: ProceduralGraphicsLike, opts: ShredReso
   const tickColor = lerpColorHex(0xd6be50, 0xfffce0, effFlash);
 
   if (alphaScale < 0.99) {
-    const throttledAlpha = visFade * lerp(0.094, 0.106, effFlash) * clamp01(alphaScale / 0.24);
+    const throttledAlpha = visFade * lerp(0.048, 0.054, effFlash) * clamp01(alphaScale / 0.24);
     const throtRingW = Math.min(impactR * 0.45, lerp(1.6 + 0.4 * shred, 2.3 + 0.5 * shred, effFlash) * (0.55 + 0.45 * fade));
     let styleSet = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_8, opts.toX, opts.toY, impactR, throtRingW, boltOffColor, throttledAlpha, opts.bounds, true, false);
     if (dist > impactR + 4.0) {
@@ -7665,7 +7682,7 @@ export function drawEmergencyBulkheadShutter(g: ProceduralGraphicsLike, opts: Em
   const amberColor = lerpColorHex(0xe8a648, 0xffdf86, flashPulse);
 
   if (alphaScale < 0.99) {
-    const throttledAlpha = visFade * lerp(0.100, 0.112, effFlash) * clamp01(alphaScale / 0.24);
+    const throttledAlpha = visFade * lerp(0.050, 0.056, effFlash) * clamp01(alphaScale / 0.24);
     drawBandRailsThrottled(g, x0, x1, topY, botY, Math.min(h * 0.4, lerp(1.8, 2.5, effFlash)), shieldOffColor, throttledAlpha, hasClip, loX, hiX, loY, hiY, opts.bounds);
     return;
   }

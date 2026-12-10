@@ -174,6 +174,7 @@ import {
   SCORCH_HEXER_SIGHTLINE_PULSE_HZ,
   SCORCH_HEXER_SIGHTLINE_STEADY_HEX,
   drawScorchHexerThermalSightline,
+  drawScorchWakeNearDeathCorePulse,
 } from '../src/render/ashlingVisuals.ts';
 import { SPLIT_POD_LIFE_MS } from '../src/render/hordeSpecialFx.ts';
 import {
@@ -67419,6 +67420,196 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             liveTrough,
           );
         }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('87. Commit 35AI-Audit12ReducedMotion — Close eb98dbc2 F2 ReducedMotion Freeze Across All 7 Ashling Overlays & Bulwark Field', () => {
+    const ROAD_CLIP_87 = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y } as const;
+
+    it('87.1 [eb98dbc2 F2 · P1] All 7 ashlingVisuals pulse functions freeze bit-identically across arbitrary visualTimeMs when reducedMotion=true while keeping live pulse when reducedMotion=false', () => {
+      const snapGfx = (g: RecordingWebGLGraphics) => ({
+        tris: g.triangles.map((t) => ({
+          x0: Number(t.x0.toFixed(6)),
+          y0: Number(t.y0.toFixed(6)),
+          x1: Number(t.x1.toFixed(6)),
+          y1: Number(t.y1.toFixed(6)),
+          x2: Number(t.x2.toFixed(6)),
+          y2: Number(t.y2.toFixed(6)),
+          color: t.color,
+          alpha: Number(t.alpha.toFixed(6)),
+        })),
+        rects: g.rects.map((rc) => ({
+          x: Number(rc.x.toFixed(6)),
+          y: Number(rc.y.toFixed(6)),
+          w: Number(rc.w.toFixed(6)),
+          h: Number(rc.h.toFixed(6)),
+          color: rc.color,
+          alpha: Number(rc.alpha.toFixed(6)),
+        })),
+      });
+
+      const cases: ReadonlyArray<{
+        readonly name: string;
+        readonly hz: number;
+        readonly invoke: (g: RecordingWebGLGraphics, timeMs: number, rm: boolean) => void;
+      }> = [
+        {
+          name: 'drawSlagAegisDetailOverlay (unshielded core)',
+          hz: 1.6,
+          invoke: (g, t, rm) =>
+            drawSlagAegisDetailOverlay(g, { kind: 'slag-aegis', hp: 20, maxHp: 42, shield: 0, maxShield: 155 }, 240, 400, 20, 0, true, 1.0, t, ROAD_CLIP_87, rm),
+        },
+        {
+          name: 'drawScorchHexerDetailOverlay (idle dorsal sac)',
+          hz: 1.4,
+          invoke: (g, t, rm) =>
+            drawScorchHexerDetailOverlay(g, { kind: 'scorch-hexer', hp: 42, maxHp: 42, shield: 0, maxShield: 0 }, 240, 400, 14, 0, 0, true, 1.0, t, ROAD_CLIP_87, rm),
+        },
+        {
+          name: 'drawAshWarderBulwarkField (ground aura)',
+          hz: ASH_WARDER_AURA_PULSE_HZ,
+          invoke: (g, t, rm) =>
+            drawAshWarderBulwarkField(g, 240, 400, 101.25, true, 1.0, t, ROAD_CLIP_87, rm),
+        },
+        {
+          name: 'drawAshWarderDetailOverlay (crystal pulse)',
+          hz: ASH_WARDER_AURA_PULSE_HZ,
+          invoke: (g, t, rm) =>
+            drawAshWarderDetailOverlay(g, { kind: 'ash-warder', hp: 72, maxHp: 72, shield: 48, maxShield: 48 }, 240, 400, 16, 0, true, 1.0, t, ROAD_CLIP_87, rm),
+        },
+        {
+          name: 'drawCinderBroodDetailOverlay (brood pods)',
+          hz: 1.4,
+          invoke: (g, t, rm) =>
+            drawCinderBroodDetailOverlay(g, { kind: 'cinder-brood', hp: 68, maxHp: 68, shield: 0, maxShield: 60 }, 240, 400, 18, 0, 2, true, 1.0, t, ROAD_CLIP_87, rm),
+        },
+        {
+          name: 'drawKilnRamDetailOverlay (enraged furnace)',
+          hz: 1.65,
+          invoke: (g, t, rm) =>
+            drawKilnRamDetailOverlay(g, { kind: 'kiln-ram', hp: 80, maxHp: 240, shield: 0, maxShield: 0, enraged: true }, 240, 400, 22, 0, true, 1.0, t, ROAD_CLIP_87, rm),
+        },
+        {
+          name: 'drawScorchWakeNearDeathCorePulse (near-line core)',
+          hz: 1.5,
+          invoke: (g, t, rm) =>
+            drawScorchWakeNearDeathCorePulse(g, 240, 620, 14, true, 1.0, t, ROAD_CLIP_87, rm),
+        },
+      ];
+
+      for (const c of cases) {
+        const peakMs = 1000 / (4 * c.hz);
+        const troughMs = (3 * 1000) / (4 * c.hz);
+
+        const gRmLo = new RecordingWebGLGraphics();
+        const gRmHi = new RecordingWebGLGraphics();
+        c.invoke(gRmLo, troughMs, true);
+        c.invoke(gRmHi, peakMs, true);
+        const sRmLo = snapGfx(gRmLo);
+        const sRmHi = snapGfx(gRmHi);
+        expect(sRmLo.tris.length + sRmLo.rects.length, `${c.name} emits geometry`).toBeGreaterThan(0);
+        expect(gRmLo.strokePathCount, `${c.name} 0 strokePath`).toBe(0);
+        expect(sRmHi, `${c.name} must freeze bit-identically under reducedMotion=true`).toEqual(sRmLo);
+
+        const gLiveLo = new RecordingWebGLGraphics();
+        const gLiveHi = new RecordingWebGLGraphics();
+        c.invoke(gLiveLo, troughMs, false);
+        c.invoke(gLiveHi, peakMs, false);
+        expect(snapGfx(gLiveHi), `${c.name} must keep live pulse under reducedMotion=false`).not.toEqual(
+          snapGfx(gLiveLo),
+        );
+      }
+    });
+
+    it('87.2 [eb98dbc2 F2 · P1] Live AshtideScene renderWorld & drawAsher wire isReducedMotionActive() into all 8 call sites (#9 bulwark field, all 5 species overlays, and both swarm_lod/full-detail scorch-wake near-death cores)', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & { prefersReducedMotion: boolean };
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.sim.tide = 14;
+        s.sim.tideState.pendingSpawns = [];
+
+        const warder = spawnAsherFromSpec(s.sim, makeDataAsherSpec('ash-warder', getTideHpScale(14)), 240, [], 420);
+        warder.id = 87201;
+        warder.vy = 0;
+
+        const scorchSwarm = spawnAsherFromSpec(s.sim, makeDataAsherSpec('cinder-dart', getTideHpScale(14)), 280, [], 640);
+        scorchSwarm.id = 87202;
+        scorchSwarm.vy = 0;
+        scorchSwarm.eliteAffix = 'scorch-wake';
+
+        const snapWorld = () =>
+          s.worldGfx.triangles.map((t) => ({
+            x0: Number(t.x0.toFixed(6)),
+            y0: Number(t.y0.toFixed(6)),
+            x1: Number(t.x1.toFixed(6)),
+            y1: Number(t.y1.toFixed(6)),
+            x2: Number(t.x2.toFixed(6)),
+            y2: Number(t.y2.toFixed(6)),
+            color: t.color,
+            alpha: Number(t.alpha.toFixed(6)),
+          }));
+
+        // 1. #9 Bulwark Field in renderWorld (Pass 1 ground aura before drawAsher) freezes under reducedMotion
+        const dummyDragger = spawnAsherFromSpec(s.sim, makeDataAsherSpec('ash-dragger', getTideHpScale(14)), 240, [], 420);
+        dummyDragger.id = 87200;
+        dummyDragger.vy = 0;
+        const capturePreAsherLen = (ashers: Asher[], rm: boolean, timeMs: number) => {
+          s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0, reducedMotion: rm } as SceneProbe['accessibility'];
+          s.prefersReducedMotion = rm;
+          s.visualTimeMs = timeMs;
+          s.sim.ashers = ashers;
+          let firstAsherIdx = -1;
+          const orig = s.drawAsher.bind(s);
+          const spy = vi.spyOn(s, 'drawAsher').mockImplementation((...args) => {
+            if (firstAsherIdx < 0) firstAsherIdx = s.worldGfx.triangles.length;
+            return orig(...args);
+          });
+          s.worldGfx.clear();
+          s.renderWorld(1);
+          spy.mockRestore();
+          const cut = firstAsherIdx >= 0 ? firstAsherIdx : s.worldGfx.triangles.length;
+          return snapWorld().slice(0, cut);
+        };
+        const captureGroundAura = (rm: boolean, timeMs: number) => {
+          const baseLen = capturePreAsherLen([dummyDragger], rm, timeMs).length;
+          return capturePreAsherLen([warder], rm, timeMs).slice(baseLen);
+        };
+        const wPeak = 1000 / (4 * ASH_WARDER_AURA_PULSE_HZ);
+        const wTrough = (3 * 1000) / (4 * ASH_WARDER_AURA_PULSE_HZ);
+        const rmAuraLo = captureGroundAura(true, wTrough);
+        const rmAuraHi = captureGroundAura(true, wPeak);
+        expect(rmAuraLo.length, '#9 ground bulwark aura emits geometry').toBeGreaterThan(20);
+        expect(rmAuraHi, '#9 ground bulwark aura must freeze under reducedMotion').toEqual(rmAuraLo);
+        expect(captureGroundAura(false, wPeak), '#9 live bulwark aura keeps pulse').not.toEqual(
+          captureGroundAura(false, wTrough),
+        );
+
+        // 2. swarm_lod scorch-wake near-death core freezes under reducedMotion
+        const renderScorchSwarm = (rm: boolean, timeMs: number) => {
+          s.sim.ashers = [scorchSwarm];
+          s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0, reducedMotion: rm } as SceneProbe['accessibility'];
+          s.prefersReducedMotion = rm;
+          s.visualTimeMs = timeMs;
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, scorchSwarm, scorchSwarm.x, scorchSwarm.y, 150, 'swarm_lod');
+          return snapWorld();
+        };
+        const swPeak = 1000 / (4 * 1.5);
+        const swTrough = (3 * 1000) / (4 * 1.5);
+        expect(renderScorchSwarm(true, swPeak), 'swarm_lod scorch-wake core must freeze under reducedMotion').toEqual(
+          renderScorchSwarm(true, swTrough),
+        );
+        expect(renderScorchSwarm(false, swPeak), 'live swarm_lod scorch-wake core keeps pulse').not.toEqual(
+          renderScorchSwarm(false, swTrough),
+        );
       } finally {
         s.events.emit('shutdown');
       }

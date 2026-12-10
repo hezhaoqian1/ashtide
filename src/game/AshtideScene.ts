@@ -26476,6 +26476,7 @@ export class AshtideScene extends Phaser.Scene {
               worldFlashIntensity,
               this.visualTimeMs,
               ashlingHudClip,
+              this.isReducedMotionActive(),
             );
           }
         }
@@ -31701,6 +31702,7 @@ export class AshtideScene extends Phaser.Scene {
           asherFlashIntensity,
           this.visualTimeMs,
           bodyClip,
+          this.isReducedMotionActive(),
         );
       }
       const lodBulwarkSource = !isWarden ? this.classifyBulwarkProtectionSource(asher) : 0;
@@ -34411,6 +34413,7 @@ export class AshtideScene extends Phaser.Scene {
         asherFlashIntensity,
         this.visualTimeMs,
         bodyClip,
+        this.isReducedMotionActive(),
       );
     } else if (asher.kind === 'ash-warder') {
       drawAshWarderDetailOverlay(
@@ -34424,6 +34427,7 @@ export class AshtideScene extends Phaser.Scene {
         asherFlashIntensity,
         this.visualTimeMs,
         bodyClip,
+        this.isReducedMotionActive(),
       );
     } else if (isArmored) {
       // Steel-blue heavy shoulder armor plates (nested highway-clipped fillRects, zero strokeRect/batchLine)
@@ -34529,6 +34533,7 @@ export class AshtideScene extends Phaser.Scene {
         asherFlashIntensity,
         this.visualTimeMs,
         bodyClip,
+        this.isReducedMotionActive(),
       );
     } else if (asher.archetype === 'spitter' || asher.kind === 'ember-spitter') {
       const isHeatHexer = (asher.turretHeatOnHit ?? 0) > 0;
@@ -34603,6 +34608,7 @@ export class AshtideScene extends Phaser.Scene {
         asherFlashIntensity,
         this.visualTimeMs,
         bodyClip,
+        this.isReducedMotionActive(),
       );
     } else if (asher.archetype === 'splitter' || asher.kind === 'fissure-husk') {
       // Fissure-husk / generic splitter: cracked obsidian-violet carapace + pod blisters
@@ -34680,6 +34686,7 @@ export class AshtideScene extends Phaser.Scene {
         asherFlashIntensity,
         this.visualTimeMs,
         bodyClip,
+        this.isReducedMotionActive(),
       );
     } else {
       // Crawler / default: dorsal carapace ridge + downward eyes with white highlights
@@ -34923,6 +34930,7 @@ export class AshtideScene extends Phaser.Scene {
         asherFlashIntensity,
         this.visualTimeMs,
         bodyClip,
+        this.isReducedMotionActive(),
       );
     }
 

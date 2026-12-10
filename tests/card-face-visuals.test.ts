@@ -1160,7 +1160,7 @@ describe('Batch 1 world deployables, arc chain bolts & expansion markers', () =>
     expect(gClamped.ops).toEqual(gFull.ops);
 
     const litPipColorOff = 0x36b89e;
-    const emptyPipColor = 0x3b4452;
+    const emptyPipColor = 0x748296;
     expect(gZero.ops.filter((op) => op.kind === 'fillRect' && op.color === litPipColorOff)).toHaveLength(0);
     expect(gZero.ops.filter((op) => op.kind === 'fillRect' && op.color === emptyPipColor)).toHaveLength(4);
     expect(gTwo.ops.filter((op) => op.kind === 'fillRect' && op.color === litPipColorOff)).toHaveLength(2);
@@ -3115,14 +3115,15 @@ describe('R34-D1 / R34-D4 / P2 combat renderer invariants', () => {
             },
             { flashEnabled, flashIntensity, visualTimeMs: 180 },
           ),
-        // Pad outline, barrels, collar, housing rim, ready LED, lit ammo pips (excluding dark pad/housing/tray fill & empty slot)
+        // Pad outline, barrels, collar, housing rim, ready LED, lit ammo pips (excluding Pass-0 backing, dark pad/housing/tray fill & empty slot)
         selectPrimaryOps: (ops) =>
           ops.filter(
             (op) =>
+              op.color !== 0x0d1015 &&
               op.color !== 0x282d35 &&
               op.color !== 0x4a525d &&
               op.color !== 0x141820 &&
-              op.color !== 0x3b4452 &&
+              op.color !== 0x748296 &&
               op.alpha >= 0.8,
           ),
       },
@@ -3145,7 +3146,7 @@ describe('R34-D1 / R34-D4 / P2 combat renderer invariants', () => {
             { flashEnabled, flashIntensity, visualTimeMs: 180 },
           ),
         selectPrimaryOps: (ops) =>
-          ops.filter((op) => op.color !== 0x282d35 && op.color !== 0x4a525d && op.alpha >= 0.8),
+          ops.filter((op) => op.color !== 0x0d1015 && op.color !== 0x282d35 && op.color !== 0x4a525d && op.alpha >= 0.8),
       },
       {
         name: '#56 arc_pylon (full life, ready)',

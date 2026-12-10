@@ -618,19 +618,25 @@ describe('[R84-F9 · P2] onboardingTouchRenderer Step 1 road_aim horizontal trac
       const chevronPipRects = rec.rects.filter(
         (r) => r.color !== DARK_BACKING_HEX && r.color !== ONBOARDING_TOUCH_COLORS.aimTrack,
       );
+      const backingTris = rec.tris.filter((t) => t.color === DARK_BACKING_HEX);
+      const fgTris = rec.tris.filter((t) => t.color !== DARK_BACKING_HEX);
 
-      // Exact 3 dark backing rects + 3 aimTrack foreground rects + 1 center pip + 2 chevrons
-      expect(backingRects, `${fc.label}: 3 dark backing rects for rail + 2 end caps`).toHaveLength(3);
+      // Exact 4 dark backing rects (3 rail/end-caps + 1 center pip) + 3 aimTrack foreground rects + 1 center pip + 4 tris (2 dark backing + 2 fg chevrons)
+      expect(backingRects, `${fc.label}: 4 dark backing rects for rail, 2 end caps & center pip`).toHaveLength(4);
       expect(trackFgRects, `${fc.label}: 3 aimTrack fg rects`).toHaveLength(3);
       expect(chevronPipRects, `${fc.label}: 1 center pip rect`).toHaveLength(1);
-      expect(rec.tris, `${fc.label}: 2 chevron tris`).toHaveLength(2);
+      expect(backingTris, `${fc.label}: 2 dark backing chevron tris`).toHaveLength(2);
+      expect(fgTris, `${fc.label}: 2 fg chevron tris`).toHaveLength(2);
 
-      // Exact 2-pass painter's order: ALL 3 dark backing rects strictly BEFORE ALL foreground rects & chevrons
-      const maxBackOrder = Math.max(...backingRects.map((r) => r.order));
+      // Exact 2-pass painter's order: ALL Pass-0 dark backing rects & tris strictly BEFORE ALL foreground rects & chevrons
+      const maxBackOrder = Math.max(
+        ...backingRects.map((r) => r.order),
+        ...backingTris.map((t) => t.order),
+      );
       const minFgOrder = Math.min(
         ...trackFgRects.map((r) => r.order),
         ...chevronPipRects.map((r) => r.order),
-        ...rec.tris.map((t) => t.order),
+        ...fgTris.map((t) => t.order),
       );
       expect(maxBackOrder, `${fc.label}: backing before fg`).toBeLessThan(minFgOrder);
 
