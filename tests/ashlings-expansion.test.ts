@@ -70458,4 +70458,97 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
   });
+
+  describe('95. Commit 35AQ-AuditR91PoolMonotonicAndStyle — Close @tide-juice R91-F2 (shardBackAlpha 101-step flash invariance) & R91-F4 (zero redundant/orphan Pass-0 fillStyle)', () => {
+    const ROAD_CLIP_95 = {
+      minX: ROAD_LEFT,
+      maxX: ROAD_RIGHT,
+      minY: TOP_ENGAGE_Y,
+      maxY: DEFENSE_LINE_Y,
+    } as const;
+
+    it('95.1 [@tide-juice R91-F2 · P1] AshlingShieldShatterPool shard dark-contour backing uses flash-invariant 0.86 * shardFade (zero 101-step luminance inversions at elapsedMs=150ms across #25282f/#bc8025/#FFFDF7 for all 3 variants)', () => {
+      const variants = ['aegis', 'brood', 'warder'] as const;
+      const surfaces: ReadonlyArray<readonly [string, number]> = [
+        ['asphalt', 0x25282f],
+        ['hazard', 0xbc8025],
+        ['hitFlash', 0xfffdf7],
+      ];
+      const expectedAlpha150 = 0.86 * Math.pow(1 - 150 / 300, 1.15);
+
+      for (const variant of variants) {
+        const prevLum = surfaces.map(() => -1);
+        for (let pct = 0; pct <= 100; pct += 1) {
+          const fInt = pct / 100;
+          const pool = new AshlingShieldShatterPool();
+          pool.triggerShieldShatter(270, 420, 22, variant);
+          pool.update(150); // mid-life where previous edgeAlpha * 1.15 < 0.86 inverted with effFlash
+
+          const gfx = new RecordingWebGLGraphics();
+          pool.draw(gfx, pct > 0, fInt, ROAD_CLIP_95, 'backing');
+          expect(gfx.strokePathCount).toBe(0);
+          // 32 ring backing tris + 8 shard backing tris = 40 dark tris
+          expect(gfx.triangles).toHaveLength(40);
+          const shardBackTris = gfx.triangles.slice(32);
+          expect(shardBackTris).toHaveLength(8);
+          for (const tri of shardBackTris) {
+            expect(tri.color).toBe(0x0d1015);
+            expect(
+              tri.alpha,
+              `${variant} shardBackAlpha @${pct}% must equal flash-invariant 0.86*shardFade`,
+            ).toBeCloseTo(expectedAlpha150, 6);
+          }
+
+          const a = shardBackTris[0]!.alpha;
+          for (let si = 0; si < surfaces.length; si += 1) {
+            const [sName, bgHex] = surfaces[si]!;
+            const lum = hexRelLum(blendOverBg(0x0d1015, a, bgHex));
+            if (pct > 0) {
+              expect(
+                lum,
+                `${variant} shard dark backing luminance inversion over ${sName} ${pct - 1}%->${pct}%`,
+              ).toBeGreaterThanOrEqual(prevLum[si]! - 1e-12);
+            }
+            prevLum[si] = lum;
+          }
+        }
+      }
+    });
+
+    it('95.2 [@tide-juice R91-F4 · P2] AshlingAuraCollapsePool & AshlingShieldShatterPool Pass-0 dark backing eliminate redundant/orphan fillStyle calls (1 fillStyle when visible, 0 when completely clipped outside bounds)', () => {
+      // 1. Visible AshlingAuraCollapsePool Pass-0: ring + 6 vertex shard backings share ONE single fillStyle(0x0d1015, backAlpha)
+      const collapsePool = new AshlingAuraCollapsePool();
+      collapsePool.triggerAuraCollapse(270, 420, 88);
+      const visCollapseGfx = new RecordingWebGLGraphics();
+      collapsePool.draw(visCollapseGfx, true, 1.0, ROAD_CLIP_95, 'backing');
+      expect(visCollapseGfx.strokePathCount).toBe(0);
+      expect(visCollapseGfx.triangles).toHaveLength(24);
+      expect(
+        visCollapseGfx.fillStyleCallCount,
+        'visible AuraCollapse Pass-0 must reuse drawRingFast fillStyle (1 total, not 2)',
+      ).toBe(1);
+
+      // 2. Completely clipped AshlingAuraCollapsePool Pass-0: 0 triangles AND 0 orphan fillStyle calls
+      const offCollapsePool = new AshlingAuraCollapsePool();
+      offCollapsePool.triggerAuraCollapse(270, -400, 40);
+      const offCollapseGfx = new RecordingWebGLGraphics();
+      offCollapsePool.draw(offCollapseGfx, true, 1.0, ROAD_CLIP_95, 'backing');
+      expect(offCollapseGfx.triangles).toHaveLength(0);
+      expect(
+        offCollapseGfx.fillStyleCallCount,
+        'fully clipped AuraCollapse Pass-0 must emit 0 orphan fillStyle calls',
+      ).toBe(0);
+
+      // 3. Completely clipped AshlingShieldShatterPool Pass-0: 0 triangles AND 0 orphan fillStyle calls
+      const offShatterPool = new AshlingShieldShatterPool();
+      offShatterPool.triggerShieldShatter(270, -400, 20, 'aegis');
+      const offShatterGfx = new RecordingWebGLGraphics();
+      offShatterPool.draw(offShatterGfx, true, 1.0, ROAD_CLIP_95, 'backing');
+      expect(offShatterGfx.triangles).toHaveLength(0);
+      expect(
+        offShatterGfx.fillStyleCallCount,
+        'fully clipped ShieldShatter Pass-0 must emit 0 orphan fillStyle calls',
+      ).toBe(0);
+    });
+  });
 });
