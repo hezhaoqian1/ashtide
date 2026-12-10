@@ -1,4 +1,4 @@
-import { TIDEBRINGER_BY_ID } from '../data/tidebringers';
+import { TIDEBRINGER_BY_ID, getTidebringerWarningLeadTicks } from '../data/tidebringers';
 import { lerpHexColor, type BossExplosionStageKind } from './bossDeathFx';
 import type { BossFormIndex, BossFormVisualProfile } from './bossPresentation';
 import { clamp, clamp01, lerp } from './config';
@@ -480,7 +480,7 @@ export const VEILCASTER_BUNDLE: TidebringerVisualBundle = freezeValue<Tidebringe
   visualRadiusMultiplier: 1.06,
   defaultNotches: VEILCASTER_NOTCHES,
   warning: freezeValue<TidebringerWarningTheme>({
-    warningLeadTicks: 120,
+    warningLeadTicks: getTidebringerWarningLeadTicks('tidebringer-veilcaster'),
     pulseHz: 1.75,
     edgeFlashColor: 0x38bdf8,
     edgeSteadyColor: 0x2fa8dc,
@@ -687,7 +687,7 @@ export const BREACHFANG_BUNDLE: TidebringerVisualBundle = freezeValue<Tidebringe
   visualRadiusMultiplier: 1.12,
   defaultNotches: BREACHFANG_NOTCHES,
   warning: freezeValue<TidebringerWarningTheme>({
-    warningLeadTicks: 135,
+    warningLeadTicks: getTidebringerWarningLeadTicks('tidebringer-breachfang'),
     pulseHz: 1.85,
     edgeFlashColor: 0xf97316,
     edgeSteadyColor: 0xd96b1f,
@@ -901,7 +901,7 @@ export const ASHENCROWN_BUNDLE: TidebringerVisualBundle = freezeValue<Tidebringe
   visualRadiusMultiplier: 1.24,
   defaultNotches: ASHENCROWN_NOTCHES,
   warning: freezeValue<TidebringerWarningTheme>({
-    warningLeadTicks: 90,
+    warningLeadTicks: getTidebringerWarningLeadTicks('tidebringer-ashencrown'),
     pulseHz: 1.92,
     edgeFlashColor: 0xfb7185,
     edgeSteadyColor: 0xd95f70,

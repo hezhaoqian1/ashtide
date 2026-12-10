@@ -2402,8 +2402,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(breach.visualRadiusMultiplier).toBe(1.12);
       expect(breach.defaultNotches).toEqual([0.65, 0.3]);
 
-      // Tier 3 warning/hitstop/ashfall/5-stage death pool counts (46 scrap / 18 smoke)
-      expect(breach.warning.warningLeadTicks).toBe(tier3.warning.warningLeadTicks);
+      // SSOT warning lead ticks (120 = 2.0s sim-render lockstep) & Tier 3 hitstop/ashfall/5-stage death pool counts (46 scrap / 18 smoke)
+      expect(breach.warning.warningLeadTicks).toBe(120);
       expect(breach.warning.pulseHz).toBe(tier3.warning.pulseHz);
       expect(breach.warning.pulseHz).toBeLessThan(2.0);
       expect(breach.warning.doubleCorridorRails).toBe(true);

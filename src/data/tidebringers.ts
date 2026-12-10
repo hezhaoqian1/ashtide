@@ -532,3 +532,37 @@ export function getTidebringerPresentation(def: TidebringerDef): TidebringerPres
     deathTier: def.deathTier ?? 'standard',
   };
 }
+
+/** Default pre-arrival Boss warning lead window in simulation ticks at 60Hz (120 ticks = 2.0s). */
+export const DEFAULT_BOSS_WARNING_LEAD_TICKS = 120;
+
+const WARNING_LEAD_TICKS_BY_ID: Record<string, number> = Object.create(null) as Record<
+  string,
+  number
+>;
+for (const def of TIDEBRINGERS) {
+  WARNING_LEAD_TICKS_BY_ID[def.id] = Math.min(
+    DEFAULT_BOSS_WARNING_LEAD_TICKS,
+    Math.max(1, Math.round(def.spawnDelaySec * 60)),
+  );
+}
+
+/**
+ * Pure-data SSOT warning lead window (in 60Hz ticks) shared by both sim (`src/sim/tide.ts`)
+ * and render (`src/render/bossPresentation.ts`, `src/render/tidebringerRegistry.ts`).
+ * Uses a null-prototype map + `hasOwnProperty` guard so prototype-chain keys (`toString`,
+ * `constructor`, `valueOf`, `hasOwnProperty`, `__proto__`) and unknown IDs safely return `120`.
+ */
+export function getTidebringerWarningLeadTicks(tidebringerId?: string): number {
+  if (
+    typeof tidebringerId === 'string' &&
+    tidebringerId.length > 0 &&
+    Object.prototype.hasOwnProperty.call(WARNING_LEAD_TICKS_BY_ID, tidebringerId)
+  ) {
+    const val = WARNING_LEAD_TICKS_BY_ID[tidebringerId];
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      return val;
+    }
+  }
+  return DEFAULT_BOSS_WARNING_LEAD_TICKS;
+}

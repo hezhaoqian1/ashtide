@@ -8,6 +8,7 @@ import {
   TIDEBRINGER_BY_ID,
   TIDEBRINGER_BY_TIDE,
   TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES,
+  getTidebringerWarningLeadTicks,
 } from '../data/tidebringers.ts';
 import { TIDES } from '../data/tides.ts';
 import {
@@ -36,7 +37,6 @@ import {
   BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
   BOSS_MIN_COLOSSAL_RADIUS,
-  BOSS_WARNING_LEAD_TICKS,
   DEFAULT_ASHER_SPEC,
   DEFAULT_INTERMISSION_TICKS,
   DEFAULT_TIDE_CLEAR_REPAIR,
@@ -1996,7 +1996,10 @@ export function beginTide(
   const spawnRateMult = sanitizeFinite(cm.spawnRateMultiplier, 1, 0.01, 100);
   if (spawnRateMult !== 1 && state.tideState.pendingSpawns.length > 0) {
     const scaled = state.tideState.pendingSpawns.map((entry, index) => ({
-      spawnAtTick: Math.max(0, Math.round(entry.spawnAtTick / spawnRateMult)),
+      spawnAtTick:
+        entry.spec.isBoss === true
+          ? entry.spawnAtTick
+          : Math.max(0, Math.round(entry.spawnAtTick / spawnRateMult)),
       order: index,
       spec: entry.spec,
       laneX: entry.laneX,
@@ -2188,8 +2191,9 @@ function updateBossWarningState(state: SimState, events: SimEvent[]): void {
     return;
   }
 
+  const leadTicks = getTidebringerWarningLeadTicks(nextBoss.spec.tidebringerId);
   const ticksUntil = nextBoss.spawnAtTick - ts.tideTick;
-  if (ticksUntil > BOSS_WARNING_LEAD_TICKS) {
+  if (ticksUntil > leadTicks) {
     ts.bossWarningTicksLeft = 0;
     ts.bossWarningName = '';
     ts.bossWarningEmitted = false;
