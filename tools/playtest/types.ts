@@ -59,10 +59,15 @@ export interface TelemetryAsherSnapshot {
   readonly maxHp: number;
   readonly shield: number;
   readonly telegraphKind: string | null;
+  readonly telegraphTicksLeft?: number;
+  readonly eliteAffix?: string | null;
+  readonly snareTicksLeft?: number;
   readonly flashing: boolean;
   readonly invulnerable?: boolean;
   readonly summonerBossId?: number | null;
   readonly shieldTetherActive?: boolean;
+  readonly effectiveHardness?: number;
+  readonly hasNegativeStatus?: boolean;
 }
 
 export interface TelemetryUpgradeChoice {
@@ -118,6 +123,7 @@ export interface TelemetrySnapshot {
   };
   readonly turret: {
     readonly id?: string;
+    readonly shotsFired?: number;
     readonly heat: number;
     readonly maxHeat: number;
     readonly overheated: boolean;
@@ -125,6 +131,7 @@ export interface TelemetrySnapshot {
     readonly throttleLabel: string;
     readonly inRedlineZone: boolean;
     readonly redlineDamageBonus: number;
+    readonly ventBarrierHp?: number;
   };
   readonly meta: {
     readonly ash: number;
