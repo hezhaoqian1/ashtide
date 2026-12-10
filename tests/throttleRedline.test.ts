@@ -2091,5 +2091,71 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
         TURRET_DANGER_MAX_JITTER_PX + 1e-9,
       );
     });
+
+    it('[R16-AUD-4] bounds huge redlineDamageBonus against Infinity badge formatting and treats +Infinity activeAsherCount as dense', () => {
+      // 1. Huge finite redlineDamageBonus (1e308) must clamp cleanly and never format "+Infinity%"
+      const extremeBonus = resolveThrottleRedlineState(
+        makeRedlineInput({
+          heatRatio: 0.8,
+          throttleTier: 2,
+          redlineDamageBonus: 1e308,
+        }),
+        { flashEnabled: true, flashIntensity: 1 },
+      );
+      expect(extremeBonus.redlineDamageBonus).toBeLessThanOrEqual(100);
+      expect(extremeBonus.redlineDamageBonus).toBe(100);
+      expect(extremeBonus.redlineBadgeText).toBe('红线 +10000%');
+      expect(extremeBonus.redlineBadgeText).not.toContain('Infinity');
+      expect(extremeBonus.redlineBadgeText).not.toContain('NaN');
+
+      const extractedExtreme = readOptionalTurretThrottle({
+        throttleTier: 2,
+        redlineDamageBonus: 1e308,
+      });
+      expect(extractedExtreme?.redlineDamageBonus).toBeLessThanOrEqual(100);
+
+      // 2. +Infinity activeAsherCount must map to dense (>= HORDE_HITSTOP_DENSE_THRESHOLD), suppressing routine hitstop
+      expect(
+        resolveHordeKillHitstopKind(
+          makeKillHitstopInput({
+            activeAsherCount: Number.POSITIVE_INFINITY,
+            isBoss: false,
+            isCrit: false,
+            kind: 'crawler',
+            radius: 15,
+            sameTickKillCount: 1,
+          }),
+        ),
+      ).toBeNull();
+
+      expect(
+        resolveHordeHitHitstopKind(
+          makeHitHitstopInput({
+            activeAsherCount: Number.POSITIVE_INFINITY,
+            isCrit: false,
+            armorMitigated: false,
+            hardness: 0.1,
+          }),
+        ),
+      ).toBeNull();
+
+      // Priority exceptions still trigger even at +Infinity activeAsherCount
+      expect(
+        resolveHordeKillHitstopKind(
+          makeKillHitstopInput({
+            activeAsherCount: Number.POSITIVE_INFINITY,
+            isBoss: true,
+          }),
+        ),
+      ).toBe('boss_kill');
+      expect(
+        resolveHordeHitHitstopKind(
+          makeHitHitstopInput({
+            activeAsherCount: Number.POSITIVE_INFINITY,
+            isCrit: true,
+          }),
+        ),
+      ).toBe('crit');
+    });
   });
 });

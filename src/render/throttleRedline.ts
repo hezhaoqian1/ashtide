@@ -369,13 +369,22 @@ const TURRET_TAG_CACHE: readonly [TurretTagRow, TurretTagRow, TurretTagRow, Turr
   ],
 ];
 
+const MAX_REDLINE_DAMAGE_BONUS = 100;
+
 const REDLINE_BADGE_CACHE: readonly string[] = Array.from(
   { length: 201 },
   (_, pct) => `红线 +${pct}%`,
 );
 
 function formatRedlineBonusBadge(bonusRatio: number): string {
-  const pct = Math.max(0, Math.round(bonusRatio * 100));
+  const safeRatio =
+    Number.isFinite(bonusRatio) && bonusRatio > 0
+      ? Math.min(MAX_REDLINE_DAMAGE_BONUS, bonusRatio)
+      : 0;
+  const pct = Math.round(safeRatio * 100);
+  if (!Number.isFinite(pct) || pct <= 0) {
+    return REDLINE_BADGE_CACHE[0]!;
+  }
   return pct < REDLINE_BADGE_CACHE.length ? REDLINE_BADGE_CACHE[pct]! : `红线 +${pct}%`;
 }
 
@@ -485,9 +494,10 @@ export function resolveThrottleRedlineState(
   const redlineMinRatio = Math.min(rawMin, rawMax);
   const redlineMaxRatio = Math.max(rawMin, rawMax);
 
-  const redlineDamageBonus = Math.max(
-    0,
+  const redlineDamageBonus = clamp(
     sanitizeFinite(input.redlineDamageBonus, DEFAULT_REDLINE_DAMAGE_BONUS),
+    0,
+    MAX_REDLINE_DAMAGE_BONUS,
   );
 
   const inRedlineZone = overheated
@@ -973,7 +983,7 @@ export function readOptionalTurretThrottle(
   const rawBonus = turret['redlineDamageBonus'];
   const redlineDamageBonus =
     typeof rawBonus === 'number' && Number.isFinite(rawBonus)
-      ? Math.max(0, rawBonus)
+      ? clamp(rawBonus, 0, MAX_REDLINE_DAMAGE_BONUS)
       : undefined;
 
   if (out !== undefined) {
@@ -1005,12 +1015,19 @@ export function readOptionalTurretThrottle(
   return extracted;
 }
 
+function sanitizeHordeActiveCount(activeAsherCount: number): number {
+  if (activeAsherCount === Number.POSITIVE_INFINITY) {
+    return HORDE_HITSTOP_DENSE_THRESHOLD;
+  }
+  return Number.isFinite(activeAsherCount) ? activeAsherCount : 0;
+}
+
 export function resolveHordeKillHitstopKind(input: HordeKillHitstopInput): HitstopKind | null {
   if (input.isBoss) {
     return 'boss_kill';
   }
 
-  const activeCount = Number.isFinite(input.activeAsherCount) ? input.activeAsherCount : 0;
+  const activeCount = sanitizeHordeActiveCount(input.activeAsherCount);
   if (activeCount < HORDE_HITSTOP_DENSE_THRESHOLD) {
     return 'kill';
   }
@@ -1050,7 +1067,7 @@ export function resolveHordeHitHitstopKind(input: HordeHitHitstopInput): Hitstop
     return 'armored';
   }
 
-  const activeCount = Number.isFinite(input.activeAsherCount) ? input.activeAsherCount : 0;
+  const activeCount = sanitizeHordeActiveCount(input.activeAsherCount);
   if (activeCount < HORDE_HITSTOP_DENSE_THRESHOLD) {
     return 'normal';
   }

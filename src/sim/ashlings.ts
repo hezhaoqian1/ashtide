@@ -24,7 +24,7 @@ import {
   TICK_RATE,
 } from './constants.ts';
 import type { SimAshlingDef } from './tide.ts';
-import type { Asher, AsherSpec } from './types.ts';
+import type { Asher, AsherSpec, BulwarkAuraSpec, EnrageSpec } from './types.ts';
 
 export type { AshlingDebutMeta } from '../data/ashlingsExpansion.ts';
 
@@ -130,7 +130,11 @@ export function computeAshlingEffectiveHardness(
   if (target.tidebringerId !== undefined) {
     return clampUnit(target.hardness);
   }
-  if (target.shield <= 0 && target.maxShield > 0) {
+  const safeArmor = Number.isFinite(target.armor) && target.armor > 0 ? target.armor : 0;
+  const safeShield = Number.isFinite(target.shield) && target.shield > 0 ? target.shield : 0;
+  const safeMaxShield =
+    Number.isFinite(target.maxShield) && target.maxShield > 0 ? target.maxShield : 0;
+  if (safeShield <= 0 && safeMaxShield > 0) {
     const expansionDef = hasOwn.call(EXPANSION_ASHLING_BY_ID, target.kind)
       ? EXPANSION_ASHLING_BY_ID[target.kind]
       : undefined;
@@ -139,13 +143,13 @@ export function computeAshlingEffectiveHardness(
         ? target.unshieldedHardness
         : expansionDef?.unshieldedHardness;
     if (rawUnshielded !== undefined && Number.isFinite(rawUnshielded)) {
-      return Math.max(clampUnit(rawUnshielded), computeBaseHardness(target.armor, 0));
+      return Math.max(clampUnit(rawUnshielded), clampUnit(computeBaseHardness(safeArmor, 0)));
     }
   }
-  const computed = computeBaseHardness(target.armor, target.shield);
+  const computed = clampUnit(computeBaseHardness(safeArmor, safeShield));
   if (target.baseHardness !== undefined && Number.isFinite(target.baseHardness)) {
     const base = clampUnit(target.baseHardness);
-    const floor = target.shield > 0 ? base : base * 0.75;
+    const floor = safeShield > 0 ? base : base * 0.75;
     return Math.max(floor, computed);
   }
   return computed;
@@ -474,6 +478,7 @@ export function computeScorchHexerChargeRatio(
 export function isHeatRangedChargingBraced(
   asher: {
     readonly isBoss?: boolean;
+    readonly hp?: number;
     readonly turretHeatOnHit?: number;
     readonly stopRange?: number;
     readonly rangedAttackIntervalTicks?: number;
@@ -484,6 +489,9 @@ export function isHeatRangedChargingBraced(
   defenseLineY: number,
 ): boolean {
   if (asher.isBoss) {
+    return false;
+  }
+  if (asher.hp !== undefined && (!Number.isFinite(asher.hp) || asher.hp <= 0)) {
     return false;
   }
   if (
@@ -638,6 +646,18 @@ export function applyEliteAffixToSpec(
     hardness: rawHardness,
     shieldDamageReduction: rawShieldDr,
     unshieldedHardness: rawUnshieldedHardness,
+    formIndex: rawFormIndex,
+    stopRange: rawStopRange,
+    escortAuraRadius: rawEscortAuraRadius,
+    escortDamageReduction: rawEscortDamageReduction,
+    shieldTetherReduction: rawShieldTetherReduction,
+    shieldTetherMaxLinks: rawShieldTetherMaxLinks,
+    chargeInterruptThresholdRatio: rawChargeInterruptThresholdRatio,
+    splitCount: rawSplitCount,
+    attackCooldownSec: rawAttackCooldownSec,
+    turretHeatOnHit: rawTurretHeatOnHit,
+    bulwarkAura: rawBulwarkAura,
+    enrage: rawEnrage,
     ...restSpec
   } = spec;
 
@@ -747,6 +767,82 @@ export function applyEliteAffixToSpec(
     rawUnshieldedHardness !== undefined && Number.isFinite(rawUnshieldedHardness)
       ? clampUnit(rawUnshieldedHardness)
       : undefined;
+  const formIndex: number | undefined =
+    rawFormIndex !== undefined && Number.isFinite(rawFormIndex) && rawFormIndex >= 0
+      ? Math.min(100, Math.trunc(rawFormIndex))
+      : undefined;
+  const stopRange: number | undefined =
+    rawStopRange !== undefined && Number.isFinite(rawStopRange) && rawStopRange >= 0
+      ? Math.min(10_000, rawStopRange)
+      : undefined;
+  const escortAuraRadius: number | undefined =
+    rawEscortAuraRadius !== undefined &&
+    Number.isFinite(rawEscortAuraRadius) &&
+    rawEscortAuraRadius >= 0
+      ? Math.min(10_000, rawEscortAuraRadius)
+      : undefined;
+  const escortDamageReduction: number | undefined =
+    rawEscortDamageReduction !== undefined &&
+    Number.isFinite(rawEscortDamageReduction) &&
+    rawEscortDamageReduction >= 0
+      ? Math.min(0.75, rawEscortDamageReduction)
+      : undefined;
+  const shieldTetherReduction: number | undefined =
+    rawShieldTetherReduction !== undefined &&
+    Number.isFinite(rawShieldTetherReduction) &&
+    rawShieldTetherReduction >= 0
+      ? Math.min(0.75, rawShieldTetherReduction)
+      : undefined;
+  const shieldTetherMaxLinks: number | undefined =
+    rawShieldTetherMaxLinks !== undefined &&
+    Number.isFinite(rawShieldTetherMaxLinks) &&
+    rawShieldTetherMaxLinks >= 0
+      ? Math.min(16, Math.trunc(rawShieldTetherMaxLinks))
+      : undefined;
+  const chargeInterruptThresholdRatio: number | undefined =
+    rawChargeInterruptThresholdRatio !== undefined &&
+    Number.isFinite(rawChargeInterruptThresholdRatio) &&
+    rawChargeInterruptThresholdRatio >= 0
+      ? clampUnit(rawChargeInterruptThresholdRatio)
+      : undefined;
+  const splitCount: number | undefined =
+    rawSplitCount !== undefined && Number.isFinite(rawSplitCount) && rawSplitCount > 0
+      ? Math.min(16, Math.trunc(rawSplitCount))
+      : undefined;
+  const attackCooldownSec: number | undefined =
+    rawAttackCooldownSec !== undefined &&
+    Number.isFinite(rawAttackCooldownSec) &&
+    rawAttackCooldownSec > 0
+      ? Math.min(60, rawAttackCooldownSec)
+      : undefined;
+  const turretHeatOnHit: number | undefined =
+    rawTurretHeatOnHit !== undefined &&
+    Number.isFinite(rawTurretHeatOnHit) &&
+    rawTurretHeatOnHit >= 0
+      ? Math.min(1_000_000, rawTurretHeatOnHit)
+      : undefined;
+  const bulwarkAura: BulwarkAuraSpec | undefined =
+    rawBulwarkAura !== undefined &&
+    Number.isFinite(rawBulwarkAura.radius) &&
+    rawBulwarkAura.radius > 0 &&
+    Number.isFinite(rawBulwarkAura.damageReduction) &&
+    rawBulwarkAura.damageReduction > 0
+      ? {
+          radius: Math.min(10_000, rawBulwarkAura.radius),
+          damageReduction: Math.min(0.75, rawBulwarkAura.damageReduction),
+        }
+      : undefined;
+  const enrage: EnrageSpec | undefined =
+    rawEnrage !== undefined &&
+    Number.isFinite(rawEnrage.hpThresholdRatio) &&
+    rawEnrage.hpThresholdRatio > 0 &&
+    Number.isFinite(rawEnrage.speedMultiplier) &&
+    rawEnrage.speedMultiplier > 0
+      ? {
+          hpThresholdRatio: clampUnit(rawEnrage.hpThresholdRatio),
+          speedMultiplier: Math.min(20, Math.max(0.01, rawEnrage.speedMultiplier)),
+        }
+      : undefined;
 
   const registeredVariant = resolveExpansionEliteVariant(spec.id, affixId);
   const eliteName =
@@ -766,6 +862,18 @@ export function applyEliteAffixToSpec(
     ...(hardness !== undefined ? { hardness } : {}),
     ...(shieldDamageReduction !== undefined ? { shieldDamageReduction } : {}),
     ...(unshieldedHardness !== undefined ? { unshieldedHardness } : {}),
+    ...(formIndex !== undefined ? { formIndex } : {}),
+    ...(stopRange !== undefined ? { stopRange } : {}),
+    ...(escortAuraRadius !== undefined ? { escortAuraRadius } : {}),
+    ...(escortDamageReduction !== undefined ? { escortDamageReduction } : {}),
+    ...(shieldTetherReduction !== undefined ? { shieldTetherReduction } : {}),
+    ...(shieldTetherMaxLinks !== undefined ? { shieldTetherMaxLinks } : {}),
+    ...(chargeInterruptThresholdRatio !== undefined ? { chargeInterruptThresholdRatio } : {}),
+    ...(splitCount !== undefined ? { splitCount } : {}),
+    ...(attackCooldownSec !== undefined ? { attackCooldownSec } : {}),
+    ...(turretHeatOnHit !== undefined ? { turretHeatOnHit } : {}),
+    ...(bulwarkAura !== undefined ? { bulwarkAura } : {}),
+    ...(enrage !== undefined ? { enrage } : {}),
     eliteAffix: affixId,
   };
 }

@@ -9085,4 +9085,41 @@ describe('Ashtide game data validation', () => {
     expect(dupReport.byCategory).toEqual(cleanReport.byCategory);
     expect(dupReport.fingerprintHash).toBe(cleanReport.fingerprintHash);
   });
+
+  it('[R16-AUD-1] rejects base ashling shieldDamageReduction === 1 (invincible shield) with [0, 1) bound', () => {
+    const bundle = cloneBundle();
+    const armoredIdx = bundle.ashlings.findIndex((a) => a.archetype === 'armored');
+    expect(armoredIdx).toBeGreaterThanOrEqual(0);
+    const armored = bundle.ashlings[armoredIdx]!;
+
+    bundle.ashlings[armoredIdx] = {
+      ...armored,
+      shieldDamageReduction: 1,
+    };
+    const invincibleRes = validateGameData(bundle);
+    expect(invincibleRes.ok).toBe(false);
+    expect(
+      invincibleRes.errors.some(
+        (e) => e.includes(armored.id) && e.includes('shieldDamageReduction must be in [0, 1)'),
+      ),
+    ).toBe(true);
+
+    // Non-finite, negative, and > 1 continue to be rejected with [0, 1) message
+    for (const badDr of [-0.1, 1.2, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const badBundle = cloneBundle();
+      badBundle.ashlings[armoredIdx] = { ...armored, shieldDamageReduction: badDr };
+      const res = validateGameData(badBundle);
+      expect(res.ok, `badDr=${String(badDr)}`).toBe(false);
+      expect(
+        res.errors.some(
+          (e) => e.includes(armored.id) && e.includes('shieldDamageReduction must be in [0, 1)'),
+        ),
+      ).toBe(true);
+    }
+
+    // Strictly below 1 remains valid
+    const validBundle = cloneBundle();
+    validBundle.ashlings[armoredIdx] = { ...armored, shieldDamageReduction: 0.95 };
+    expect(validateGameData(validBundle).ok).toBe(true);
+  });
 });

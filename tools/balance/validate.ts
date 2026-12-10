@@ -1697,9 +1697,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     if (
       !isFiniteNum(ash.shieldDamageReduction) ||
       ash.shieldDamageReduction < 0 ||
-      ash.shieldDamageReduction > 1
+      ash.shieldDamageReduction >= 1
     ) {
-      errors.push(`${ctx}: shieldDamageReduction must be in [0, 1]`);
+      errors.push(`${ctx}: shieldDamageReduction must be in [0, 1)`);
     }
     if (!isFiniteNum(ash.speed) || ash.speed <= 0) {
       errors.push(`${ctx}: speed must be > 0`);
