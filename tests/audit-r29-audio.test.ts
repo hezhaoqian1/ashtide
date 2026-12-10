@@ -385,15 +385,35 @@ describe('R29-5 Audio Priority & Escalating Lance Pierce-Ramp Audio', () => {
     ctxHover.advanceTime(0.5);
 
     const hitOscIdx = ctxHover.oscillators.length;
+    const hitGainIdx = ctxHover.gains.length;
     expect(engHover.playHit({ isCrit: false, armorMitigated: false })).toBe(true);
     expect(engHover.getTelemetry().activeVoices).toBe(1);
     const preemptedHitOsc = ctxHover.oscillators[hitOscIdx]!;
+    const preemptedHitGain = ctxHover.gains[hitGainIdx]!;
     const stopsBeforeHover = preemptedHitOsc.stopCalls;
 
     const hoverGainStart = ctxHover.gains.length;
     expect(engHover.playBladeHoverOrReturn('hover')).toBe(true);
     expect(engHover.getTelemetry().activeVoices).toBe(1);
     expect(preemptedHitOsc.stopCalls).toBeGreaterThan(stopsBeforeHover);
+    const hoverPreemptOps = preemptedHitGain.gain.ops;
+    expect(hoverPreemptOps[hoverPreemptOps.length - 4]?.op).toBe('cancelScheduledValues');
+    expect(hoverPreemptOps[hoverPreemptOps.length - 3]?.op).toBe('setValueAtTime');
+    expect(hoverPreemptOps[hoverPreemptOps.length - 3]?.value ?? 0).toBeGreaterThanOrEqual(0.0001);
+    expect(hoverPreemptOps[hoverPreemptOps.length - 2]?.op).toBe('exponentialRampToValueAtTime');
+    expect(hoverPreemptOps[hoverPreemptOps.length - 2]?.value ?? 0).toBeGreaterThanOrEqual(0.0001);
+    expect(
+      hoverPreemptOps[hoverPreemptOps.length - 2]!.time -
+        hoverPreemptOps[hoverPreemptOps.length - 3]!.time,
+    ).toBeCloseTo(0.002, 5);
+    expect(hoverPreemptOps[hoverPreemptOps.length - 1]?.op).toBe('linearRampToValueAtTime');
+    expect(hoverPreemptOps[hoverPreemptOps.length - 1]?.value).toBe(0);
+    expect(
+      hoverPreemptOps[hoverPreemptOps.length - 1]!.time -
+        hoverPreemptOps[hoverPreemptOps.length - 2]!.time,
+    ).toBeCloseTo(0.005, 5);
+    ctxHover.advanceTime(0.015);
+    expect(engHover.getTelemetry().fadingVoices).toBe(0);
     expect(preemptedHitOsc.disconnectCount).toBeGreaterThanOrEqual(1);
 
     const hoverGainSum = sumVoicePeaks(ctxHover.gains.slice(hoverGainStart));
@@ -411,15 +431,39 @@ describe('R29-5 Audio Priority & Escalating Lance Pierce-Ramp Audio', () => {
     ctxReturn.advanceTime(0.5);
 
     const retHitOscIdx = ctxReturn.oscillators.length;
+    const retHitGainIdx = ctxReturn.gains.length;
     expect(engReturn.playHit({ isCrit: false, armorMitigated: false })).toBe(true);
     expect(engReturn.getTelemetry().activeVoices).toBe(1);
     const preemptedRetHitOsc = ctxReturn.oscillators[retHitOscIdx]!;
+    const preemptedRetHitGain = ctxReturn.gains[retHitGainIdx]!;
     const stopsBeforeReturn = preemptedRetHitOsc.stopCalls;
 
     const returnGainStart = ctxReturn.gains.length;
     expect(engReturn.playBladeHoverOrReturn('return')).toBe(true);
     expect(engReturn.getTelemetry().activeVoices).toBe(1);
     expect(preemptedRetHitOsc.stopCalls).toBeGreaterThan(stopsBeforeReturn);
+    const returnPreemptOps = preemptedRetHitGain.gain.ops;
+    expect(returnPreemptOps[returnPreemptOps.length - 4]?.op).toBe('cancelScheduledValues');
+    expect(returnPreemptOps[returnPreemptOps.length - 3]?.op).toBe('setValueAtTime');
+    expect(returnPreemptOps[returnPreemptOps.length - 3]?.value ?? 0).toBeGreaterThanOrEqual(
+      0.0001,
+    );
+    expect(returnPreemptOps[returnPreemptOps.length - 2]?.op).toBe('exponentialRampToValueAtTime');
+    expect(returnPreemptOps[returnPreemptOps.length - 2]?.value ?? 0).toBeGreaterThanOrEqual(
+      0.0001,
+    );
+    expect(
+      returnPreemptOps[returnPreemptOps.length - 2]!.time -
+        returnPreemptOps[returnPreemptOps.length - 3]!.time,
+    ).toBeCloseTo(0.002, 5);
+    expect(returnPreemptOps[returnPreemptOps.length - 1]?.op).toBe('linearRampToValueAtTime');
+    expect(returnPreemptOps[returnPreemptOps.length - 1]?.value).toBe(0);
+    expect(
+      returnPreemptOps[returnPreemptOps.length - 1]!.time -
+        returnPreemptOps[returnPreemptOps.length - 2]!.time,
+    ).toBeCloseTo(0.005, 5);
+    ctxReturn.advanceTime(0.015);
+    expect(engReturn.getTelemetry().fadingVoices).toBe(0);
     expect(preemptedRetHitOsc.disconnectCount).toBeGreaterThanOrEqual(1);
 
     const returnGainSum = sumVoicePeaks(ctxReturn.gains.slice(returnGainStart));

@@ -700,6 +700,27 @@ function assertExponentialRampIronLaw(ops: readonly ParamOpRecord[]): void {
   }
 }
 
+function assertPreemptFadeRamp(gainNode: MockGainNode | undefined): void {
+  expect(gainNode).toBeDefined();
+  const ops = gainNode!.gain.ops;
+  expect(ops.length).toBeGreaterThanOrEqual(8);
+  const cancelOp = ops[ops.length - 4];
+  const anchorOp = ops[ops.length - 3];
+  const expOp = ops[ops.length - 2];
+  const linOp = ops[ops.length - 1];
+  expect(cancelOp?.op).toBe('cancelScheduledValues');
+  expect(anchorOp?.op).toBe('setValueAtTime');
+  expect(anchorOp?.value ?? 0).toBeGreaterThanOrEqual(0.0001);
+  expect(expOp?.op).toBe('exponentialRampToValueAtTime');
+  expect(expOp?.value ?? 0).toBeGreaterThanOrEqual(0.0001);
+  expect(linOp?.op).toBe('linearRampToValueAtTime');
+  expect(linOp?.value).toBe(0);
+  if (anchorOp && expOp && linOp) {
+    expect(expOp.time - anchorOp.time).toBeCloseTo(0.002, 5);
+    expect(linOp.time - expOp.time).toBeCloseTo(0.005, 5);
+  }
+}
+
 describe('ProceduralSoundEngine', () => {
   it('stays structurally compatible with browser DOM AudioContext', () => {
     const assertDomCompatibility = (ctx: AudioContext): AudioContextLike => ctx;
@@ -1350,14 +1371,16 @@ describe('ProceduralSoundEngine', () => {
     mockCtx.triggerAllEnded();
     mockCtx.advanceTime(1.0);
     const chimeOsc0 = mockCtx.oscillators.length;
+    const chimeGain0 = mockCtx.gains.length;
     expect(engine.playTideChime()).toBe(true);
     expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(engine.playTideChime()).toBe(true);
     expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(mockCtx.oscillators[chimeOsc0]?.stopCalls ?? 0).toBeGreaterThan(1);
-    expect(mockCtx.oscillators[chimeOsc0]?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
+    assertPreemptFadeRamp(mockCtx.gains[chimeGain0]);
 
     mockCtx.triggerAllEnded();
+    expect(mockCtx.oscillators[chimeOsc0]?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
     const upgradeOsc0 = mockCtx.oscillators.length;
     expect(engine.playUpgradeSelect()).toBe(true);
     expect(engine.playUpgradeSelect()).toBe(true);
@@ -1366,16 +1389,18 @@ describe('ProceduralSoundEngine', () => {
 
     mockCtx.triggerAllEnded();
     const overheatBuf0 = mockCtx.bufferSources.length;
+    const overheatGain0 = mockCtx.gains.length;
     expect(engine.playOverheat(true)).toBe(true);
     expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(engine.playOverheat(false)).toBe(true);
     expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(mockCtx.bufferSources[overheatBuf0]?.stopCalls ?? 0).toBeGreaterThan(1);
-    expect(mockCtx.bufferSources[overheatBuf0]?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
+    assertPreemptFadeRamp(mockCtx.gains[overheatGain0]);
 
     // Partial start() rollback: when source #2 throws after source #1 already started,
     // source #1 must be stopped & disconnected, intermediate nodes disconnected, and counts unchanged.
     mockCtx.triggerAllEnded();
+    expect(mockCtx.bufferSources[overheatBuf0]?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
     mockCtx.advanceTime(1.0);
     const oscBeforePartial = mockCtx.oscillators.length;
     const gainBeforePartial = mockCtx.gains.length;
@@ -1468,32 +1493,43 @@ describe('ProceduralSoundEngine', () => {
     expect(victim1Osc?.stopCalls ?? 0).toBe(victim1StopBeforeFail);
     expect(victim1Osc?.disconnectCount ?? 0).toBe(0);
 
-    // Priority preemption #1: playOverheat(true) (priority 3) cuts through 16 voices and stops/disconnects victim #2.
+    // Priority preemption #1: playOverheat(true) (priority 3) cuts through 16 voices with click-free 7ms fade on victim #2.
     expect(engine.playOverheat(true)).toBe(true);
     expect(engine.getTelemetry().activeVoices).toBe(MAX_VOICES);
     expect(victim1Osc?.stopCalls ?? 0).toBeGreaterThan(victim1StopBeforeFail);
-    expect(victim1Osc?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
-    expect(victim1Buf?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
-    expect(victim1Gain?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
+    assertPreemptFadeRamp(victim1Gain);
 
-    // Priority preemption #2: playBossSpawn() (priority 4) cuts through 16 voices and stops/disconnects victim #3.
+    // Priority preemption #2: playBossSpawn() (priority 4) cuts through 16 voices with click-free 7ms fade on victim #3.
     const victim2Osc = mockCtx.oscillators[victim2OscIdx];
     const victim2Gain = mockCtx.gains[victim2GainIdx];
     const victim2StopBefore = victim2Osc?.stopCalls ?? 0;
     const bossPreemptOscStart = mockCtx.oscillators.length;
+    const bossPreemptGainStart = mockCtx.gains.length;
     expect(engine.playBossSpawn()).toBe(true);
     expect(engine.getTelemetry().activeVoices).toBe(MAX_VOICES);
     expect(victim2Osc?.stopCalls ?? 0).toBeGreaterThan(victim2StopBefore);
-    expect(victim2Osc?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
-    expect(victim2Gain?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
+    assertPreemptFadeRamp(victim2Gain);
 
-    // Single-voice boss_spawn replacement stops & disconnects prior horn without exceeding cap.
+    // Single-voice boss_spawn replacement schedules click-free fade on prior horn without exceeding cap.
     const firstHornOsc = mockCtx.oscillators[bossPreemptOscStart];
+    const firstHornGain = mockCtx.gains[bossPreemptGainStart];
     const stopCallsBeforeReplace = firstHornOsc?.stopCalls ?? 0;
     expect(engine.playBossSpawn()).toBe(true);
     expect(firstHornOsc?.stopCalls ?? 0).toBeGreaterThan(stopCallsBeforeReplace);
-    expect(firstHornOsc?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
+    assertPreemptFadeRamp(firstHornGain);
     expect(engine.getTelemetry().activeVoices).toBe(MAX_VOICES);
+    expect(engine.getTelemetry().fadingVoices).toBe(3);
+
+    // Post-fade cleanup (+15ms > 12ms fade expiry, still < 190ms earliest active voice) disconnects all 3 fading victims cleanly.
+    mockCtx.advanceTime(0.015);
+    expect(engine.getTelemetry().fadingVoices).toBe(0);
+    expect(engine.getTelemetry().activeVoices).toBe(MAX_VOICES);
+    expect(victim1Osc?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
+    expect(victim1Buf?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
+    expect(victim1Gain?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
+    expect(victim2Osc?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
+    expect(victim2Gain?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
+    expect(firstHornOsc?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
 
     // Fallback expiry cleanup: without firing onended, advancing time reaps all expired voices.
     mockCtx.advanceTime(2.5);
@@ -1681,10 +1717,11 @@ describe('ProceduralSoundEngine', () => {
     expect(engine.getTelemetry().playedCount - playedBeforeEvent).toBe(1);
     expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(firstHornOsc?.stopCalls ?? 0).toBeGreaterThan(stopsBeforeReplace);
-    expect(firstHornOsc?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
+    assertPreemptFadeRamp(createdGains[0]);
 
     // Muted engine skips boss_warning allocation completely.
     mockCtx.triggerAllEnded();
+    expect(firstHornOsc?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
     mockCtx.advanceTime(1.5);
     engine.setMuted(true);
     const mutedNodes = mockCtx.totalVoiceNodeCount();
@@ -2361,6 +2398,9 @@ describe('ProceduralSoundEngine', () => {
     expect(engine.getTelemetry().playedCount).toBe(playedBefore + 1);
     expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(hissBuf?.stopCalls ?? 0).toBeGreaterThan(stopsBeforeReplace);
+    assertPreemptFadeRamp(createdGains[0]);
+    mockCtx.advanceTime(0.015);
+    expect(engine.getTelemetry().fadingVoices).toBe(0);
     expect(hissBuf?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
 
     // Voice-budget guard: cannot preempt higher-priority active voice under saturated budget.
@@ -2484,6 +2524,9 @@ describe('ProceduralSoundEngine', () => {
     expect(engine.getTelemetry().playedCount).toBe(playedBefore + 1);
     expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(crackleBuf?.stopCalls ?? 0).toBeGreaterThan(stopsBeforeReplace);
+    assertPreemptFadeRamp(createdGains[0]);
+    mockCtx.advanceTime(0.015);
+    expect(engine.getTelemetry().fadingVoices).toBe(0);
     expect(crackleBuf?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
 
     // Voice-budget guard: cannot preempt higher-priority active voice under saturated budget.
@@ -3374,6 +3417,9 @@ describe('ProceduralSoundEngine', () => {
     expect(engine.playOverheat(false)).toBe(true);
     expect(engine.getTelemetry().activeVoices).toBe(1);
     expect(bufs[0]?.stopCalls ?? 0).toBeGreaterThan(steamStopsBefore);
+    assertPreemptFadeRamp(gains[0]);
+    mockCtx.advanceTime(0.015);
+    expect(engine.getTelemetry().fadingVoices).toBe(0);
     expect(bufs[0]?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
     expect(mockCtx.bufferSources.length - exitBufStart).toBe(0);
     const exitOsc = mockCtx.oscillators[exitOscStart];
@@ -3519,11 +3565,15 @@ describe('ProceduralSoundEngine', () => {
     budgetCtx.triggerAllEnded();
     budgetCtx.advanceTime(1.0);
     const fireOscIdx = budgetCtx.oscillators.length;
+    const fireGainIdx = budgetCtx.gains.length;
     expect(budgetEngine.playFire('ashrain', 0.95)).toBe(true); // priority 1 occupies sole voice
     const fireOsc = budgetCtx.oscillators[fireOscIdx];
     const fireStopCallsBefore = fireOsc?.stopCalls ?? 0;
     expect(budgetEngine.playOverheatMisfireClick()).toBe(true); // priority 2 preempts priority 1 cleanly
     expect(fireOsc?.stopCalls ?? 0).toBeGreaterThan(fireStopCallsBefore);
+    assertPreemptFadeRamp(budgetCtx.gains[fireGainIdx]);
+    budgetCtx.advanceTime(0.015);
+    expect(budgetEngine.getTelemetry().fadingVoices).toBe(0);
     expect(fireOsc?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
 
     // Mute, zero masterVolume, and dispose guards allocate zero nodes.
@@ -4788,6 +4838,9 @@ describe('ProceduralSoundEngine', () => {
     mockCtx.advanceTime(0.06); // 370ms >= 360ms (previous 638ms trigger tail still active -> singleVoice replaces cleanly)
     expect(engine.playBossAbility('rule_override', 'trigger')).toBe(true);
     expect(firstAnvilOsc?.stopCalls ?? 0).toBeGreaterThan(stopsBeforeReplace);
+    assertPreemptFadeRamp(trigGains[0]);
+    mockCtx.advanceTime(0.015);
+    expect(engine.getTelemetry().fadingVoices).toBe(0);
     expect(firstAnvilOsc?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
 
     // Priority-4 preemption: rule_override trigger cuts cleanly through a full MAX_VOICES pool of priority-3 voices.
@@ -5091,6 +5144,10 @@ describe('ProceduralSoundEngine', () => {
     mockCtx.advanceTime(0.02); // 190ms >= 180ms while previous 1.38s climax is still active -> replaces cleanly
     expect(engine.playBossClimaxDeath()).toBe(true);
     expect(firstClimaxOsc.stopCalls).toBeGreaterThan(stopsBeforeReplace);
+    assertPreemptFadeRamp(climaxGains[0]);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+    mockCtx.advanceTime(0.015);
+    expect(engine.getTelemetry().fadingVoices).toBe(0);
     expect(firstClimaxOsc.disconnectCount).toBeGreaterThanOrEqual(1);
     expect(engine.getTelemetry().activeVoices).toBe(1);
 

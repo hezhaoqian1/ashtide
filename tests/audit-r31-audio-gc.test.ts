@@ -21,6 +21,7 @@ import type { HitEvent } from '../src/sim/types.ts';
 
 class MockAudioParam implements AudioParamLike {
   value: number;
+  readonly ops: Array<{ readonly op: string; readonly value: number; readonly time: number }> = [];
   private lastScheduledValue: number;
   private lastScheduledTime: number | null = null;
 
@@ -36,6 +37,7 @@ class MockAudioParam implements AudioParamLike {
     this.value = value;
     this.lastScheduledValue = value;
     this.lastScheduledTime = startTime;
+    this.ops.push({ op: 'setValueAtTime', value, time: startTime });
   }
 
   linearRampToValueAtTime(value: number, endTime: number): void {
@@ -47,6 +49,7 @@ class MockAudioParam implements AudioParamLike {
     this.value = value;
     this.lastScheduledValue = value;
     this.lastScheduledTime = endTime;
+    this.ops.push({ op: 'linearRampToValueAtTime', value, time: endTime });
   }
 
   exponentialRampToValueAtTime(value: number, endTime: number): void {
@@ -69,6 +72,7 @@ class MockAudioParam implements AudioParamLike {
     this.value = value;
     this.lastScheduledValue = value;
     this.lastScheduledTime = endTime;
+    this.ops.push({ op: 'exponentialRampToValueAtTime', value, time: endTime });
   }
 
   cancelScheduledValues(cancelTime: number): void {
@@ -76,6 +80,7 @@ class MockAudioParam implements AudioParamLike {
       throw new RangeError(`cancelScheduledValues requires finite time >= 0, got ${cancelTime}`);
     }
     this.lastScheduledTime = null;
+    this.ops.push({ op: 'cancelScheduledValues', value: Number.NaN, time: cancelTime });
   }
 }
 
@@ -614,6 +619,7 @@ describe('R31-A SoundEngine Zero-GC Hot Path', () => {
 
       // Priority-2 voice preempts the oldest priority-1 voice (hitOsc0 at t=1.00)
       const bladeIdx = ctx.oscillators.length;
+      const bladeGainIdx = ctx.gains.length;
       playedBladeHover = engine.playBladeHoverOrReturn('hover');
       bladeOsc0 = ctx.oscillators[bladeIdx];
       activeAfterBlade = engine.getTelemetry().activeVoices;
@@ -622,9 +628,31 @@ describe('R31-A SoundEngine Zero-GC Hot Path', () => {
       playedOverheat = engine.playOverheat(true);
       activeAfterOverheat = engine.getTelemetry().activeVoices;
 
-      // singleVoice replacement for blade:hover after cooldown (110ms) replaces bladeOsc0 cleanly
+      // singleVoice replacement for blade:hover after cooldown (110ms) schedules click-free 7ms fade on bladeOsc0
       ctx.currentTime = 1.14;
       playedBladeHover2 = engine.playBladeHoverOrReturn('hover');
+      const bladeGain0 = ctx.gains[bladeGainIdx];
+      expect(bladeGain0).toBeDefined();
+      const fadeOps = bladeGain0!.gain.ops;
+      expect(fadeOps[fadeOps.length - 4]?.op).toBe('cancelScheduledValues');
+      expect(fadeOps[fadeOps.length - 3]?.op).toBe('setValueAtTime');
+      expect(fadeOps[fadeOps.length - 3]?.value ?? 0).toBeGreaterThanOrEqual(0.0001);
+      expect(fadeOps[fadeOps.length - 2]?.op).toBe('exponentialRampToValueAtTime');
+      expect(fadeOps[fadeOps.length - 2]?.value ?? 0).toBeGreaterThanOrEqual(0.0001);
+      expect(fadeOps[fadeOps.length - 2]!.time - fadeOps[fadeOps.length - 3]!.time).toBeCloseTo(
+        0.002,
+        5,
+      );
+      expect(fadeOps[fadeOps.length - 1]?.op).toBe('linearRampToValueAtTime');
+      expect(fadeOps[fadeOps.length - 1]?.value).toBe(0);
+      expect(fadeOps[fadeOps.length - 1]!.time - fadeOps[fadeOps.length - 2]!.time).toBeCloseTo(
+        0.005,
+        5,
+      );
+
+      // Post-fade expiry cleanup (+15ms > 12ms fade window) disconnects bladeOsc0 cleanly with zero Set iteration
+      ctx.currentTime = 1.155;
+      expect(engine.getTelemetry().fadingVoices).toBe(0);
     });
 
     expect(playedHit0).toBe(true);

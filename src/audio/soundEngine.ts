@@ -182,6 +182,11 @@ const BOSS_PHASE_PITCH_MULT: Readonly<Record<BossAudioProfile, number>> = {
 };
 const TAIL_FADE_SEC = 0.005;
 const STOP_PAD_SEC = 0.005;
+const PREEMPT_FADE_EXP_SEC = 0.002;
+const PREEMPT_FADE_TOTAL_SEC = PREEMPT_FADE_EXP_SEC + TAIL_FADE_SEC;
+const PREEMPT_STOP_PAD_SEC = 0.01;
+const PREEMPT_EXPIRY_SEC = 0.012;
+const MAX_FADING_VOICE_HANDLES = 32;
 const VOICE_EXPIRY_MARGIN_SEC = 0.02;
 const MUTE_RAMP_SEC = 0.015;
 const NOISE_BUFFER_DURATION_SEC = 1.0;
@@ -316,13 +321,22 @@ type ScheduledSourceEntry =
     };
 
 type VoicePriority = 1 | 2 | 3 | 4;
+type VoiceCategory = 0 | 1 | 2;
+
+const VOICE_CATEGORY_OTHER: VoiceCategory = 0;
+const VOICE_CATEGORY_FIRE: VoiceCategory = 1;
+const VOICE_CATEGORY_HIT: VoiceCategory = 2;
 
 interface ActiveVoiceHandle {
   readonly tag: string;
+  readonly category: VoiceCategory;
   readonly priority: VoicePriority;
   readonly startedAtSec: number;
   readonly expiresAtSec: number;
+  fadeStartedAtSec: number;
+  fadeExpiresAtSec: number;
   release(stopSources?: boolean): void;
+  fadeOutAndRelease(fadeStartSec: number): boolean;
 }
 
 interface MutablePreparedVoiceSlot {
@@ -609,15 +623,51 @@ function safeDisconnect(node: AudioNodeLike | null | undefined): void {
   }
 }
 
-function safeStop(source: { stop(when?: number): void } | null | undefined): void {
+function safeStop(
+  source: { stop(when?: number): void } | null | undefined,
+  when?: number,
+): void {
   if (!source) {
     return;
   }
   try {
-    source.stop();
+    if (when !== undefined) {
+      source.stop(when);
+    } else {
+      source.stop();
+    }
   } catch {
     // Ignore sources that have not started or already ended.
   }
+}
+
+function isGainNodeLike(node: AudioNodeLike | null | undefined): node is GainNodeLike {
+  return (
+    node !== null &&
+    node !== undefined &&
+    'gain' in node &&
+    !('frequency' in node) &&
+    !('Q' in node)
+  );
+}
+
+function classifyVoiceCategory(throttleKey: string): VoiceCategory {
+  if (
+    throttleKey.startsWith('fire:') ||
+    throttleKey.startsWith('turret_fire:') ||
+    throttleKey.startsWith('deployable_fire:') ||
+    throttleKey === 'card:deployable_fire'
+  ) {
+    return VOICE_CATEGORY_FIRE;
+  }
+  if (
+    throttleKey.startsWith('hit:') &&
+    throttleKey !== 'hit:shield_break' &&
+    throttleKey !== 'hit:shield_break:boss'
+  ) {
+    return VOICE_CATEGORY_HIT;
+  }
+  return VOICE_CATEGORY_OTHER;
 }
 
 function defaultContextFactory(): AudioContextLike | null {
@@ -636,6 +686,8 @@ function defaultContextFactory(): AudioContextLike | null {
 export class ProceduralSoundEngine {
   private readonly contextFactory: () => AudioContextLike | null;
   private readonly maxVoices: number;
+  private readonly fireCategoryBudget: number;
+  private readonly hitCategoryBudget: number;
   private readonly baseSeed: number;
 
   private rngState: number;
@@ -664,8 +716,11 @@ export class ProceduralSoundEngine {
   private disposed = false;
   private playedCount = 0;
   private throttledCount = 0;
+  private peakActiveVoices = 0;
+  private preemptCount = 0;
 
   private readonly activeVoiceHandles: ActiveVoiceHandle[] = [];
+  private readonly fadingVoiceHandles: ActiveVoiceHandle[] = [];
   private activeBossClimaxHandle: ActiveVoiceHandle | null = null;
   private readonly lastPlayedMs = new Map<string, number>();
   private readonly preparedSlotScratch: MutablePreparedVoiceSlot = {
@@ -770,6 +825,8 @@ export class ProceduralSoundEngine {
       rawMaxVoices !== undefined && Number.isFinite(rawMaxVoices) && rawMaxVoices >= 1
         ? Math.floor(rawMaxVoices)
         : MAX_VOICES;
+    this.fireCategoryBudget = Math.max(4, Math.floor(this.maxVoices * 0.35));
+    this.hitCategoryBudget = Math.max(5, Math.floor(this.maxVoices * 0.4));
 
     const rawSeed = opts?.seed ?? DEFAULT_AUDIO_SEED;
     this.baseSeed = hashSeed(rawSeed);
@@ -902,6 +959,9 @@ export class ProceduralSoundEngine {
       playedCount: this.playedCount,
       throttledCount: this.throttledCount,
       settings: this.getSettings(),
+      peakActiveVoices: this.peakActiveVoices,
+      preemptCount: this.preemptCount,
+      fadingVoices: this.fadingVoiceHandles.length,
     };
   }
 
@@ -6102,8 +6162,11 @@ export class ProceduralSoundEngine {
       }
     }
     this.activeVoiceHandles.length = 0;
+    this.releaseAllFadingVoices(true);
     this.activeBossClimaxHandle = null;
     this.preparedSlotScratch.preemptCandidate = null;
+    this.peakActiveVoices = 0;
+    this.preemptCount = 0;
     this.lastPlayedMs.clear();
 
     const ctxToClose = this.ctx;
@@ -6203,6 +6266,7 @@ export class ProceduralSoundEngine {
     this.masterGain = null;
     this.whiteNoiseBuffer = null;
     this.pinkNoiseBuffer = null;
+    this.releaseAllFadingVoices(true);
     this.activeBossClimaxHandle = null;
     this.lastObservedTimeSec = 0;
   }
@@ -6383,6 +6447,68 @@ export class ProceduralSoundEngine {
     return false;
   }
 
+  private removeFadingVoiceHandle(handle: ActiveVoiceHandle): boolean {
+    const handles = this.fadingVoiceHandles;
+    for (let i = 0; i < handles.length; i += 1) {
+      if (handles[i] === handle) {
+        const lastHandle = handles.pop();
+        if (lastHandle !== undefined && i < handles.length) {
+          handles[i] = lastHandle;
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private trackFadingVoiceHandle(handle: ActiveVoiceHandle): void {
+    const fading = this.fadingVoiceHandles;
+    while (fading.length >= MAX_FADING_VOICE_HANDLES) {
+      let evictIdx = 0;
+      let earliestExpiry = fading[0]!.fadeExpiresAtSec;
+      for (let i = 1; i < fading.length; i += 1) {
+        const item = fading[i];
+        if (item !== undefined && item.fadeExpiresAtSec < earliestExpiry) {
+          earliestExpiry = item.fadeExpiresAtSec;
+          evictIdx = i;
+        }
+      }
+      const victim = fading[evictIdx];
+      if (victim !== undefined) {
+        this.removeFadingVoiceHandle(victim);
+        victim.release(true);
+      } else {
+        fading.pop();
+      }
+    }
+    fading.push(handle);
+  }
+
+  private releaseAllFadingVoices(stopSources: boolean): void {
+    const fading = this.fadingVoiceHandles;
+    for (let i = fading.length - 1; i >= 0; i -= 1) {
+      const handle = fading[i];
+      if (handle !== undefined) {
+        handle.release(stopSources);
+      }
+    }
+    fading.length = 0;
+  }
+
+  private preemptActiveVoice(candidate: ActiveVoiceHandle, nowSec: number): void {
+    if (!this.hasActiveVoiceHandle(candidate)) {
+      return;
+    }
+    this.preemptCount += 1;
+    if (!this.disposed && this.ctx !== null && this.ctx.state === 'running') {
+      if (!candidate.fadeOutAndRelease(nowSec)) {
+        candidate.release(true);
+      }
+      return;
+    }
+    candidate.release(true);
+  }
+
   private syncAudioClock(nowSec: number, reanchorMasterGain = true): void {
     if (nowSec < this.lastObservedTimeSec) {
       this.lastPlayedMs.clear();
@@ -6405,6 +6531,7 @@ export class ProceduralSoundEngine {
       } else {
         this.lastMasterRampStartGain = this.lastMasterRampEndGain;
       }
+      this.releaseAllFadingVoices(true);
       this.pruneExpiredVoices(nowSec);
     }
     this.lastObservedTimeSec = nowSec;
@@ -6423,29 +6550,91 @@ export class ProceduralSoundEngine {
         handle.release(false);
       }
     }
+    const fading = this.fadingVoiceHandles;
+    for (let i = fading.length - 1; i >= 0; i -= 1) {
+      const handle = fading[i];
+      if (handle === undefined) {
+        continue;
+      }
+      if (nowSec < handle.fadeStartedAtSec) {
+        handle.release(true);
+      } else if (nowSec >= handle.fadeExpiresAtSec) {
+        handle.release(false);
+      }
+    }
+  }
+
+  private isBetterPreemptionCandidate(
+    handle: ActiveVoiceHandle,
+    current: ActiveVoiceHandle | null,
+  ): boolean {
+    if (current === null) {
+      return true;
+    }
+    if (handle.priority !== current.priority) {
+      return handle.priority < current.priority;
+    }
+    if (handle.startedAtSec !== current.startedAtSec) {
+      return handle.startedAtSec < current.startedAtSec;
+    }
+    return handle.expiresAtSec < current.expiresAtSec;
   }
 
   private findPreemptionCandidate(priority: VoicePriority): ActiveVoiceHandle | null {
-    let candidate: ActiveVoiceHandle | null = null;
     const handles = this.activeVoiceHandles;
+    let fallbackCandidate: ActiveVoiceHandle | null = null;
+
+    if (this.maxVoices >= 8) {
+      let fireCount = 0;
+      let hitCount = 0;
+      for (let i = 0; i < handles.length; i += 1) {
+        const handle = handles[i];
+        if (handle === undefined) {
+          continue;
+        }
+        if (handle.category === VOICE_CATEGORY_FIRE) {
+          fireCount += 1;
+        } else if (handle.category === VOICE_CATEGORY_HIT) {
+          hitCount += 1;
+        }
+      }
+
+      const fireOverBudget = fireCount > this.fireCategoryBudget;
+      const hitOverBudget = hitCount > this.hitCategoryBudget;
+      let overBudgetCandidate: ActiveVoiceHandle | null = null;
+
+      for (let i = 0; i < handles.length; i += 1) {
+        const handle = handles[i];
+        if (handle === undefined || handle.priority >= priority) {
+          continue;
+        }
+        const isOverBudget =
+          (fireOverBudget && handle.category === VOICE_CATEGORY_FIRE) ||
+          (hitOverBudget && handle.category === VOICE_CATEGORY_HIT);
+        if (isOverBudget && this.isBetterPreemptionCandidate(handle, overBudgetCandidate)) {
+          overBudgetCandidate = handle;
+        }
+        if (this.isBetterPreemptionCandidate(handle, fallbackCandidate)) {
+          fallbackCandidate = handle;
+        }
+      }
+
+      return overBudgetCandidate !== null &&
+        (fallbackCandidate === null || overBudgetCandidate.priority <= fallbackCandidate.priority)
+        ? overBudgetCandidate
+        : fallbackCandidate;
+    }
+
     for (let i = 0; i < handles.length; i += 1) {
       const handle = handles[i];
       if (handle === undefined || handle.priority >= priority) {
         continue;
       }
-      if (
-        candidate === null ||
-        handle.priority < candidate.priority ||
-        (handle.priority === candidate.priority &&
-          handle.startedAtSec < candidate.startedAtSec) ||
-        (handle.priority === candidate.priority &&
-          handle.startedAtSec === candidate.startedAtSec &&
-          handle.expiresAtSec < candidate.expiresAtSec)
-      ) {
-        candidate = handle;
+      if (this.isBetterPreemptionCandidate(handle, fallbackCandidate)) {
+        fallbackCandidate = handle;
       }
     }
-    return candidate;
+    return fallbackCandidate;
   }
 
   private prepareVoiceSlot(
@@ -6833,7 +7022,7 @@ export class ProceduralSoundEngine {
     }
 
     if (preemptCandidate !== null && this.hasActiveVoiceHandle(preemptCandidate)) {
-      preemptCandidate.release(true);
+      this.preemptActiveVoice(preemptCandidate, slot.nowSec);
     }
 
     if (this.activeVoiceHandles.length >= this.maxVoices) {
@@ -6859,19 +7048,28 @@ export class ProceduralSoundEngine {
     }
 
     let released = false;
+    let fading = false;
     let remainingSources = scheduledSources.length;
+    const category = classifyVoiceCategory(slot.throttleKey);
 
     const handle: ActiveVoiceHandle = {
       tag: slot.throttleKey,
+      category,
       priority: slot.priority,
       startedAtSec: slot.nowSec,
       expiresAtSec: maxStopTime + VOICE_EXPIRY_MARGIN_SEC,
+      fadeStartedAtSec: 0,
+      fadeExpiresAtSec: 0,
       release: (stopSources = false) => {
         if (released) {
           return;
         }
         released = true;
-        this.removeActiveVoiceHandle(handle);
+        if (fading) {
+          this.removeFadingVoiceHandle(handle);
+        } else {
+          this.removeActiveVoiceHandle(handle);
+        }
         for (let i = 0; i < scheduledSources.length; i += 1) {
           const entry = scheduledSources[i]!;
           entry.source.onended = null;
@@ -6884,9 +7082,63 @@ export class ProceduralSoundEngine {
           safeDisconnect(nodes[i]);
         }
       },
+      fadeOutAndRelease: (fadeStartSec: number): boolean => {
+        if (released || fading) {
+          return false;
+        }
+        fading = true;
+        this.removeActiveVoiceHandle(handle);
+
+        const fadeStart = sanitizeAudioTimeSec(fadeStartSec, MAX_SAFE_SCHEDULE_TIME_SEC);
+        const expEnd = fadeStart + PREEMPT_FADE_EXP_SEC;
+        const linEnd = fadeStart + PREEMPT_FADE_TOTAL_SEC;
+        const targetStopTime = fadeStart + PREEMPT_STOP_PAD_SEC;
+
+        let rampFailed = false;
+        for (let i = 0; i < nodes.length; i += 1) {
+          const node = nodes[i];
+          if (!isGainNodeLike(node)) {
+            continue;
+          }
+          try {
+            const safeGain = safeExpValue(node.gain.value);
+            node.gain.cancelScheduledValues(fadeStart);
+            node.gain.setValueAtTime(safeGain, fadeStart);
+            node.gain.exponentialRampToValueAtTime(MIN_EXP_VALUE, expEnd);
+            node.gain.linearRampToValueAtTime(0, linEnd);
+          } catch {
+            rampFailed = true;
+          }
+        }
+
+        if (rampFailed) {
+          handle.release(true);
+          return false;
+        }
+
+        for (let i = 0; i < scheduledSources.length; i += 1) {
+          const entry = scheduledSources[i]!;
+          if (entry.source.onended !== null) {
+            const stopAt = Math.min(entry.stopTime, Math.max(entry.startTime, targetStopTime));
+            safeStop(entry.source, stopAt);
+          }
+        }
+
+        if (released) {
+          return true;
+        }
+
+        handle.fadeStartedAtSec = fadeStart;
+        handle.fadeExpiresAtSec = fadeStart + PREEMPT_EXPIRY_SEC;
+        this.trackFadingVoiceHandle(handle);
+        return true;
+      },
     };
 
     this.activeVoiceHandles.push(handle);
+    if (this.activeVoiceHandles.length > this.peakActiveVoices) {
+      this.peakActiveVoices = this.activeVoiceHandles.length;
+    }
     this.playedCount += 1;
     if (slot.throttleMs > 0) {
       this.lastPlayedMs.set(slot.throttleKey, slot.nowMs);

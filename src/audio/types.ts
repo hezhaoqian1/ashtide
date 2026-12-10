@@ -43,6 +43,9 @@ export interface AudioTelemetrySnapshot {
   readonly playedCount: number;
   readonly throttledCount: number;
   readonly settings: AudioSettings;
+  readonly peakActiveVoices?: number;
+  readonly preemptCount?: number;
+  readonly fadingVoices?: number;
 }
 
 export interface AudioParamLike {
