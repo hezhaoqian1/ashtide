@@ -8496,7 +8496,7 @@ describe('Ashtide game data validation', () => {
             ruleHook: {
               ...c.ruleHook,
               effects: c.ruleHook.effects.map((e) =>
-                e.kind === 'choke_bore_sabot' ? { ...e, heatPerShotMultiplier: 1.16 } : e,
+                e.kind === 'choke_bore_sabot' ? { ...e, fireRateMultiplier: 0.74, heatPerShotMultiplier: 1.16 } : e,
               ),
             },
           };
@@ -8553,7 +8553,7 @@ describe('Ashtide game data validation', () => {
               ruleHook: {
                 ...c.ruleHook,
                 effects: c.ruleHook.effects.map((e) =>
-                  e.kind === 'choke_bore_sabot' ? { ...e, heatPerShotMultiplier: 1.16 } : e,
+                  e.kind === 'choke_bore_sabot' ? { ...e, fireRateMultiplier: 0.74, heatPerShotMultiplier: 1.16 } : e,
                 ),
               },
             }
@@ -8943,7 +8943,7 @@ describe('Ashtide game data validation', () => {
             ruleHook: {
               ...c.ruleHook,
               effects: c.ruleHook.effects.map((e) =>
-                e.kind === 'choke_bore_sabot' ? { ...e, heatPerShotMultiplier: 1.16 } : e,
+                e.kind === 'choke_bore_sabot' ? { ...e, fireRateMultiplier: 0.74, heatPerShotMultiplier: 1.16 } : e,
               ),
             },
           };

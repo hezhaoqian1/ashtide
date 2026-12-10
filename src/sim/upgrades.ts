@@ -532,6 +532,7 @@ function isCardEligible(
     undefined,
     {
       hasBurnSource: ctx.hasBurnSource,
+      hasStatusSource: hasBuildStatusSource(state, ctx),
       ownedCardIds: ctx.ownedCardIds,
       allCards: ctx.catalog,
       canDraftCard: (candidate) =>
@@ -571,6 +572,7 @@ export function countEligibleUpgrades(
     undefined,
     {
       hasBurnSource: ctx.hasBurnSource,
+      hasStatusSource: hasBuildStatusSource(state, ctx),
       ownedCardIds: ctx.ownedCardIds,
       allCards: ctx.catalog,
       canDraftCard: (candidate) =>
@@ -702,6 +704,7 @@ export function rollUpgradeChoices(
     offerCount: targetCount,
     rng: { next: () => nextFloat(state) },
     hasBurnSource: ctx.hasBurnSource,
+    hasStatusSource: hasBuildStatusSource(state, ctx),
     ownedCardIds: ctx.ownedCardIds,
     allCards: ctx.catalog,
     canDraftCard: (candidate) =>

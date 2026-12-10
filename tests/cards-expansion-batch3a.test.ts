@@ -126,11 +126,11 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(/\bMath\.random\b|\bDate\.now\b|\bperformance\.now\b|\bwindow\b|\bdocument\b|\bphaser\b|\bshockwave\b|\bas\s+any\b/i.test(simSrc)).toBe(false);
   });
 
-  it('#26 chassis-cryo-inversion-core: shifts Redline to [10%,30%], scales >35% fireRate down to 0.46x floor, cuts OH lock 15%, cools at 0.90x', () => {
+  it('#26 chassis-cryo-inversion-core: shifts Redline to [10%,35%], scales >45% fireRate down to 0.67x at 100% (-6%/10%), cuts OH lock 25%, cools at 0.90x, excludes cinderlob', () => {
     const s = makeSim(2601, { damage: 100, fireRate: 5, heatPerShot: 5, coolRate: 20, overheatCoolRate: 25, overheatUnlockRatio: 0.25 }, 5);
     expect(applyUpgradeCard(s, 'chassis-cryo-inversion-core')).toBe(true);
     expect(s.turret.redlineMinRatio).toBe(0.1);
-    expect(s.turret.redlineMaxRatio).toBe(0.3);
+    expect(s.turret.redlineMaxRatio).toBe(0.35);
     expect(s.turret.spec.coolRate).toBeCloseTo(18, 2);
 
     const probe = (heat: number): { dmg: number; cd: number; inRedline: boolean } => {
@@ -146,16 +146,17 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
       return { dmg: 1000 - target.hp, cd, inRedline: fireEv?.type === 'fire' && fireEv.inRedline === true };
     };
 
-    const [at0, at20, at45, at65, at80, at95, at99] = [0, 20, 45, 65, 80, 95, 99].map(probe) as ReturnType<typeof probe>[];
-    expect(at0!.inRedline).toBe(false); expect(at0!.dmg).toBeCloseTo(100, 1);
-    expect(at20!.inRedline).toBe(true); expect(at20!.dmg).toBeCloseTo(145, 1); expect(at20!.cd).toBeCloseTo(1 / 5, 4);
-    expect(at45!.inRedline).toBe(false); expect(at45!.dmg).toBeCloseTo(100, 1); expect(at45!.cd).toBeCloseTo(1 / (5 * 0.91), 4);
-    expect(at65!.cd).toBeCloseTo(1 / (5 * 0.73), 4);
-    expect(at80!.inRedline).toBe(false); expect(at80!.dmg).toBeCloseTo(100, 1);
-    expect(at95!.cd).toBeCloseTo(1 / (5 * 0.46), 4);
-    expect(at99!.cd).toBeCloseTo(1 / (5 * 0.46), 4);
+    const [at0, at20, at33, at44, at65, at80, at95, at100] = [0, 20, 33, 44, 65, 80, 95, 100].map(probe) as ReturnType<typeof probe>[];
+    expect(at0!.inRedline).toBe(false); expect(at0!.dmg).toBeCloseTo(100, 1); expect(at0!.cd).toBeCloseTo(1 / 5, 4);
+    expect(at20!.inRedline).toBe(true); expect(at20!.dmg).toBeCloseTo(145, 1); expect(at20!.cd).toBeCloseTo(1 / (5 * 1.35), 4);
+    expect(at33!.inRedline).toBe(true); expect(at33!.dmg).toBeCloseTo(145, 1); expect(at33!.cd).toBeCloseTo(1 / (5 * 1.35), 4);
+    expect(at44!.inRedline).toBe(false); expect(at44!.dmg).toBeCloseTo(100, 1); expect(at44!.cd).toBeCloseTo(1 / 5, 4);
+    expect(at65!.cd).toBeCloseTo(1 / (5 * 0.88), 4);
+    expect(at80!.inRedline).toBe(false); expect(at80!.dmg).toBeCloseTo(100, 1); expect(at80!.cd).toBeCloseTo(1 / (5 * 0.79), 4);
+    expect(at95!.cd).toBeCloseTo(1 / (5 * 0.7), 4);
+    expect(at100!.cd).toBeCloseTo(1 / (5 * 0.67), 4);
 
-    // Overheat lock 15% shorter (0.85x) & passive cooling 0.90x in real stepSim
+    // Overheat lock 25% shorter (0.75x) & passive cooling 0.90x in real stepSim
     const measureOh = (withCard: boolean): { ticks: number; lockSec: number } => {
       const m = makeSim(2603, { fireRate: 10, heatPerShot: 60, coolRate: 20, overheatCoolRate: 25, overheatUnlockRatio: 0.25 }, 5);
       if (withCard) applyUpgradeCard(m, 'chassis-cryo-inversion-core');
@@ -168,8 +169,8 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     };
     const baseOh = measureOh(false);
     const cryoOh = measureOh(true);
-    expect(cryoOh.lockSec).toBeCloseTo(baseOh.lockSec * 0.85, 4);
-    expect(Math.abs(cryoOh.ticks - baseOh.ticks * 0.85)).toBeLessThanOrEqual(1);
+    expect(cryoOh.lockSec).toBeCloseTo(baseOh.lockSec * 0.75, 4);
+    expect(Math.abs(cryoOh.ticks - baseOh.ticks * 0.75)).toBeLessThanOrEqual(1);
 
     const cBase = makeSim(2604, { coolRate: 20 }, 5);
     const cCryo = makeSim(2604, { coolRate: 20 }, 5);
@@ -337,7 +338,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(combo.cinderlets?.length).toBe(3);
   });
 
-  it('#52 survival-trench-baffle: 0.62x melee/breach/boss-melee, 1.45x spit/boss-barrage, upward semicircle spikes (90px, 36 dmg, 58% shred, 42t CD)', () => {
+  it('#52 survival-trench-baffle: 0.72x hull-only melee/breach/boss-melee, 1.45x spit/boss-barrage, upward semicircle spikes (120px, 26 dmg, 42% shred, 84t CD)', () => {
     const s = makeSim(5201, { damage: 10 }, 3);
     expect(applyUpgradeCard(s, 'survival-trench-baffle')).toBe(true);
     applyFieldTuning(s, 'tuning-heavy-barrels');
@@ -350,24 +351,24 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     s.ashers.push(breacher, inRange, outRange, belowLine);
     const hp0 = s.hp;
     const ev1 = stepSim(s, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
-    expect(hp0 - s.hp).toBeCloseTo(62, 2);
+    expect(hp0 - s.hp).toBeCloseTo(72, 2);
     const spikes = ev1.filter((e): e is TrenchSpikeEvent => e.type === 'trench_spike');
     expect(spikes.length).toBe(1);
     expect(spikes[0]!.radiusPx).toBeCloseTo(160 * ROAD_TO_WORLD_SCALE, 3);
-    expect(spikes[0]!.damage).toBeCloseTo(36 * tuningMult, 2);
+    expect(spikes[0]!.damage).toBeCloseTo(26 * tuningMult, 2);
     expect(spikes[0]!.hitCount).toBe(1);
-    expect(300 - inRange.hp).toBeCloseTo(36 * tuningMult * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100 * (1 - 0.58))), 1);
+    expect(300 - inRange.hp).toBeCloseTo(26 * tuningMult * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100 * (1 - 0.42))), 1);
     expect(outRange.hp).toBe(300); expect(belowLine.hp).toBe(300);
-    expect(s.expansionMods!.trenchSpikeCooldownTicks).toBe(42);
+    expect(s.expansionMods!.trenchSpikeCooldownTicks).toBe(84);
 
-    // Cooldown suppresses spikes while preserving 0.62x; after 42t, spit & boss barrage take 1.45x with NO spikes
+    // Cooldown suppresses spikes while preserving 0.72x; after 84t, spit & boss barrage take 1.45x with NO spikes
     const hp2 = s.hp;
     s.ashers.push(makeAsher({ id: 5, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 50 }));
     const ev2 = stepSim(s, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
-    expect(hp2 - s.hp).toBeCloseTo(31, 2);
+    expect(hp2 - s.hp).toBeCloseTo(36, 2);
     expect(ev2.filter((e) => e.type === 'trench_spike').length).toBe(0);
 
-    for (let t = 0; t < 42; t += 1) stepSim(s, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    for (let t = 0; t < 84; t += 1) stepSim(s, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
     expect(s.expansionMods!.trenchSpikeCooldownTicks).toBe(0);
     s.ashers.push(makeAsher({ id: 6, archetype: 'spitter', x: TURRET_X, y: DEFENSE_LINE_Y - 300, stopRange: 300, contactDamage: 20, rangedAttackIntervalTicks: 60, rangedCooldownTicks: 1 }));
     const hp3 = s.hp;
@@ -376,13 +377,13 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(hp3 - s.hp).toBeCloseTo(29, 2);
     expect(ev3.filter((e) => e.type === 'trench_spike').length).toBe(0);
 
-    // Boss melee (0.62x + spike) vs Boss ranged barrage (1.45x, no spike)
+    // Boss melee (0.72x hull DR + spike) vs Boss ranged barrage (1.45x, no spike)
     const bMelee = makeSim(5202, { damage: 10 }, 5);
     applyUpgradeCard(bMelee, 'survival-trench-baffle');
     bMelee.ashers.push(makeAsher({ id: 10, x: TURRET_X, y: DEFENSE_LINE_Y, isBoss: true, entranceComplete: true, contactDamage: 100, meleeAttackIntervalTicks: 60, meleeAttackCooldownTicks: 1 }));
     const bmHp = bMelee.hp;
     const bmEv = stepSim(bMelee, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
-    expect(bmHp - bMelee.hp).toBeCloseTo(62, 2);
+    expect(bmHp - bMelee.hp).toBeCloseTo(72, 2);
     expect(bmEv.filter((e) => e.type === 'trench_spike').length).toBe(1);
 
     const bBar = makeSim(5203, { damage: 10 }, 10);
@@ -398,14 +399,14 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(bbHp - bBar.hp).toBeCloseTo(8.7, 2);
     expect(bbEv.filter((e) => e.type === 'trench_spike').length).toBe(0);
 
-    // Barrier-absorbed melee contact (0 hull loss) still scales by 0.62x and triggers trench spikes
+    // Barrier-absorbed melee contact (0 hull loss) absorbs 1.0x raw damage (no barrier EHP amplification) and triggers trench spikes
     const bar = makeSim(5204, { damage: 10 }, 3); applyUpgradeCard(bar, 'survival-trench-baffle');
     bar.cardMods.ventBarrierMax = 100; bar.cardMods.ventBarrierHp = 100;
     const barTarget = makeAsher({ id: 21, x: TURRET_X + 35, y: DEFENSE_LINE_Y - 40, hp: 200, maxHp: 200 });
     bar.ashers.push(makeAsher({ id: 20, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 100 }), barTarget);
     const barHp0 = bar.hp; const barEv = stepSim(bar, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
-    expect(bar.hp).toBe(barHp0); expect(bar.cardMods.ventBarrierHp).toBeCloseTo(38, 2);
-    expect(barEv.filter((e) => e.type === 'trench_spike').length).toBe(1); expect(barTarget.hp).toBeCloseTo(164, 1);
+    expect(bar.hp).toBe(barHp0); expect(bar.cardMods.ventBarrierHp).toBeCloseTo(0, 2);
+    expect(barEv.filter((e) => e.type === 'trench_spike').length).toBe(1); expect(barTarget.hp).toBeCloseTo(174, 1);
   });
 
   it('#59 survival-weld-drone-bay: 0% crit, 0.60x tide repair, separate wall drones, active-fire/OH gates, 1.5x Tier 0, 24/tide barrier & 10/tide hull cap', () => {
@@ -591,7 +592,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(tfSpikes).toHaveLength(1);
     expect(tfSpikes[0]!.x).toBeCloseTo(ROAD_LEFT + 30, 2);
     expect(tfSpikes[0]!.radiusPx).toBeCloseTo(160 * ROAD_TO_WORLD_SCALE, 3);
-    expect(flankBuddy.hp).toBeCloseTo(164, 1);
+    expect(flankBuddy.hp).toBeCloseTo(174, 1);
 
     // 3b. Right flank breach at x = ROAD_RIGHT - 10 anchors at ROAD_RIGHT - 30
     const tFlankR = makeSim(55203, { damage: 10 }, 3);
@@ -602,7 +603,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     const tfRSpikes = tfREvs.filter((e): e is TrenchSpikeEvent => e.type === 'trench_spike');
     expect(tfRSpikes).toHaveLength(1);
     expect(tfRSpikes[0]!.x).toBeCloseTo(ROAD_RIGHT - 30, 2);
-    expect(flankBuddyR.hp).toBeCloseTo(164, 1);
+    expect(flankBuddyR.hp).toBeCloseTo(174, 1);
 
     // 5. #39 same-tick overlap decay (1.0 / 0.5 / 0.25 / 0x) & mawbore distance falloff & valid synergyPartnerIds
     const ov = makeSim(53901, { damage: 20 }, 3);
@@ -817,5 +818,108 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(doc26).toContain('chassis-quench-discharge');
     expect(doc26).toContain('紧急泄压罩');
     expect(doc26).toContain('骤冷卸压弹');
+  });
+
+  it('[Q10A · D3] #52 nerfs budget/thorns (powerBudget=6, 0.72x hull-only melee DR, 26 dmg, 42% shred, 1.40s=84t CD) without amplifying barrier EHP', () => {
+    const card52 = BATCH3A_CARD_BY_ID['survival-trench-baffle']!;
+    expect(card52.draftPolicy.powerBudget).toBe(6);
+    const eff52 = card52.ruleHook.effects[0]!;
+    expect(eff52.kind).toBe('trench_baffle_thorns');
+    if (eff52.kind === 'trench_baffle_thorns') {
+      expect(eff52.meleeDamageTakenMultiplier).toBe(0.72);
+      expect(eff52.spikeDamage).toBe(26);
+      expect(eff52.spikeArmorShred).toBe(0.42);
+      expect(eff52.spikeCooldownSec).toBe(1.4);
+    }
+
+    // Full barrier absorption takes 1.0x raw melee damage (zero 1.61x barrier EHP inflation) and still triggers 26-dmg spikes on 84t CD
+    const fullBar = makeSim(105201, { damage: 10 }, 3);
+    expect(applyUpgradeCard(fullBar, 'survival-trench-baffle')).toBe(true);
+    fullBar.cardMods.ventBarrierMax = 100; fullBar.cardMods.ventBarrierHp = 100;
+    const target = makeAsher({ id: 5201, x: TURRET_X + 35, y: DEFENSE_LINE_Y - 40, hp: 200, maxHp: 200 });
+    fullBar.ashers.push(makeAsher({ id: 5200, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 100 }), target);
+    const hp0 = fullBar.hp;
+    const evs = stepSim(fullBar, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(fullBar.cardMods.ventBarrierHp).toBeCloseTo(0, 2);
+    expect(fullBar.hp).toBe(hp0);
+    expect(evs.filter((e) => e.type === 'trench_spike')).toHaveLength(1);
+    expect(target.hp).toBeCloseTo(200 - 26, 1);
+    expect(fullBar.expansionMods!.trenchSpikeCooldownTicks).toBe(84);
+
+    // Partial barrier overflow applies 0.72x ONLY to hull overflow after 1.0x barrier absorption
+    const partBar = makeSim(105202, { damage: 10 }, 3);
+    expect(applyUpgradeCard(partBar, 'survival-trench-baffle')).toBe(true);
+    partBar.cardMods.ventBarrierMax = 100; partBar.cardMods.ventBarrierHp = 40;
+    partBar.ashers.push(makeAsher({ id: 5202, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 100 }));
+    const pHp0 = partBar.hp;
+    stepSim(partBar, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(partBar.cardMods.ventBarrierHp).toBeCloseTo(0, 2);
+    expect(pHp0 - partBar.hp).toBeCloseTo(60 * 0.72, 2);
+
+    // Unshielded melee hit applies 0.72x hull DR
+    const bare = makeSim(105203, { damage: 10 }, 3);
+    expect(applyUpgradeCard(bare, 'survival-trench-baffle')).toBe(true);
+    bare.ashers.push(makeAsher({ id: 5203, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 100 }));
+    const bHp0 = bare.hp;
+    stepSim(bare, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(bHp0 - bare.hp).toBeCloseTo(72, 2);
+  });
+
+  it('[Q10B · D1] #26 rescues cryo parameters ([10%,35%], >45% -6%/10% -> 67% floor, -25% lock, 0.90x cool, excludes cinderlob) + copy/docs sync', () => {
+    const card26 = BATCH3A_CARD_BY_ID['chassis-cryo-inversion-core']!;
+    const eff26 = card26.ruleHook.effects[0]!;
+    expect(eff26.kind).toBe('cryo_inversion_redline');
+    if (eff26.kind === 'cryo_inversion_redline') {
+      expect(eff26.lowRedlineMinRatio).toBe(0.1);
+      expect(eff26.lowRedlineMaxRatio).toBe(0.35);
+      expect(eff26.hotFireRatePenaltyStartRatio).toBe(0.45);
+      expect(eff26.hotFireRatePenaltyPer10Pct).toBe(0.06);
+      expect(eff26.overheatLockReductionRatio).toBe(0.25);
+      expect(eff26.passiveCoolMultiplier).toBe(0.9);
+    }
+    expect(card26.draftPolicy.excludedTurrets).toEqual(['cinderlob']);
+    expect(applyUpgradeCard(makeRealTurret(102601, 'cinderlob', 5), card26.id)).toBe(false);
+    for (const tid of ['ridgebreaker', 'ashrain', 'mawbore', 'ashlance', 'tidereel'] as const) {
+      expect(applyUpgradeCard(makeRealTurret(102602, tid, 5), card26.id)).toBe(true);
+    }
+    // Cryo-Zone superconducting +12% armor shred applies ONLY inside [10%, 35%] while non-overheated
+    const shredProbe = (heat: number): number => {
+      const t = makeSim(102603, { damage: 100, fireRate: 5, heatPerShot: 2, coolRate: 0, pierce: 0 }, 5);
+      applyUpgradeCard(t, card26.id);
+      t.turret.heat = heat;
+      const armored = makeAsher({ id: 2610, x: TURRET_X, y: 500, hp: 1000, maxHp: 1000, armor: 100 });
+      t.ashers.push(armored);
+      fireOnce(t, TURRET_X, 500, 35);
+      return 1000 - armored.hp;
+    };
+    expect(shredProbe(0)).toBeCloseTo(100 * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100)), 1);
+    expect(shredProbe(20)).toBeCloseTo(145 * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100 * (1 - 0.12))), 1);
+    expect(shredProbe(44)).toBeCloseTo(100 * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100)), 1);
+
+    const meta26 = getCardVisualMeta(card26.id)!;
+    expect(card26.oneLiner).toContain('35%');
+    expect(card26.oneLiner).toContain('45%');
+    expect(card26.oneLiner).toContain('25%');
+    expect(card26.ruleHook.ruleChangeSummary).toContain('10%–35%');
+    expect(card26.ruleHook.ruleChangeSummary).toContain('+35% 射速');
+    expect(card26.ruleHook.ruleChangeSummary).toContain('+12% 破甲');
+    expect(card26.ruleHook.ruleChangeSummary).toContain('45%');
+    expect(card26.ruleHook.ruleChangeSummary).toContain('67%');
+    expect(card26.ruleHook.ruleChangeSummary).toContain('25%');
+    expect(card26.ruleHook.ruleChangeSummary).toContain('余烬');
+    expect(meta26.detailSummary).toContain('10%–35%');
+    expect(meta26.detailSummary).toContain('+35% 射速');
+    expect(meta26.detailSummary).toContain('+12% 破甲');
+    expect(meta26.detailSummary).toContain('67%');
+    expect(meta26.detailSummary).toContain('25%');
+    expect(meta26.detailSummary).not.toContain('46%');
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const doc26 = doc.slice(doc.indexOf('#### #26 `chassis-cryo-inversion-core`'), doc.indexOf('#### #27'));
+    expect(doc26).toContain("excludedTurrets: ['cinderlob']");
+    expect(doc26).toContain('10%–35%');
+    expect(doc26).toContain('+35%');
+    expect(doc26).toContain('+12%');
+    expect(doc26).toContain('67%');
+    expect(doc26).toContain('25%');
   });
 });

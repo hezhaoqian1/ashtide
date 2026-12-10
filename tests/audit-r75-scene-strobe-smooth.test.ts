@@ -614,11 +614,11 @@ describe('R75 Scene Strobe & 0%->1% Smoothness Closure', () => {
             // Zero 4-edge heat diamond (0xeab34c or coreColor 0xfef08a)
             expect(s.fxGfx.triangles.some((t) => t.color === 0xeab34c)).toBe(false);
           } else {
-            // Steady non-flash acid color (0x9fd4a3) across all tiers (0%/1%/100%), aligned with 6b243df smooth bolt.boltColor
+            // Steady non-flash acid color (0x9fd4a3) across all tiers (0%/1%/100%) in AshtideScene
             expect(
               ringColor,
               `acid !impactBright @ ${tier.label} must stay steady non-flash (0x9fd4a3)`,
-            ).toBe(ACID_SPIT_NON_FLASH_BOLT_COLOR);
+            ).toBe(0x9fd4a3);
             expect(ringAlpha).toBeLessThanOrEqual(0.14 + 1e-6);
           }
 
