@@ -3487,8 +3487,18 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
             : liveRing!.color === 0xd99226 || liveRing!.color === 0xf59e0b
               ? 0xfbbf24
               : liveRing!.color;
-      const targetColor = flashEnabled && flashIntensity > 0 ? mappedFlashColor : 0xd4a56a;
-      const hit = captured.find((c) => c.color === targetColor);
+      // [Commit #44 / #161] Foreground ring smoothly interpolates 0xd4a56a -> mappedFlashColor
+      // across flashIntensity in [0, 1] strictly above Pass-1 dark backing (0x0d1015 @ 0.88).
+      const backingIdx = captured.findIndex((c) => c.color === 0x0d1015);
+      const hit =
+        !flashEnabled || flashIntensity <= 0
+          ? captured.find((c) => c.color === 0xd4a56a)
+          : flashIntensity >= 1
+            ? captured.find((c) => c.color === mappedFlashColor)
+            : captured.find(
+                (c, idx) =>
+                  idx > backingIdx && c.color !== 0x0d1015 && c.color !== 0x0e1116 && c.alpha >= 0.7,
+              );
       expect(hit).toBeDefined();
       return hit!;
     };
