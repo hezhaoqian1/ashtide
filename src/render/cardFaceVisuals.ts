@@ -945,17 +945,18 @@ function fillClippedDiamond(
   const leftX = clamp(cx - rX, minX, maxX);
   const leftY = clampedCy;
 
+  const rightArea = Math.abs((rightX - topX) * (botY - topY) - (rightY - topY) * (botX - topX));
+  const leftArea = Math.abs((botX - topX) * (leftY - topY) - (botY - topY) * (leftX - topX));
+  if (rightArea <= 1e-6 && leftArea <= 1e-6) {
+    return;
+  }
+
   if (typeof g.fillTriangle === 'function') {
-    const rightArea = Math.abs((rightX - topX) * (botY - topY) - (rightY - topY) * (botX - topX));
-    const leftArea = Math.abs((botX - topX) * (leftY - topY) - (botY - topY) * (leftX - topX));
     if (rightArea > 1e-6) {
       g.fillTriangle(topX, topY, rightX, rightY, botX, botY);
     }
     if (leftArea > 1e-6) {
       g.fillTriangle(topX, topY, botX, botY, leftX, leftY);
-    }
-    if (rightArea <= 1e-6 && leftArea <= 1e-6) {
-      g.fillTriangle(topX, topY, rightX, rightY, botX, botY);
     }
     return;
   }
@@ -2728,25 +2729,40 @@ function drawRingOutlineFromTableFast(
     return;
   }
 
+  let strokeR = r;
+  let strokeW = width;
+  if (innerAligned) {
+    const rIn = Math.max(0.25, r - width);
+    if (r <= rIn + 1e-6) {
+      return;
+    }
+    strokeW = r - rIn;
+    strokeR = (rIn + r) * 0.5;
+  }
+
   if (!hasClip) {
-    g.lineStyle(width, color, alpha);
+    g.lineStyle(strokeW, color, alpha);
     g.beginPath();
-    g.moveTo(cx + table[0]! * r, cy + table[1]! * r);
+    g.moveTo(cx + table[0]! * strokeR, cy + table[1]! * strokeR);
     for (let i = 1; i < count; i += 1) {
-      g.lineTo(cx + table[i * 2]! * r, cy + table[i * 2 + 1]! * r);
+      g.lineTo(cx + table[i * 2]! * strokeR, cy + table[i * 2 + 1]! * strokeR);
     }
     g.closePath();
     g.strokePath();
     return;
   }
 
+  if (cx + strokeR < loX || cx - strokeR > hiX || cy + strokeR < loY || cy - strokeR > hiY) {
+    return;
+  }
+
   let drew = false;
   for (let i = 0; i < count; i += 1) {
     const next = i + 1 < count ? i + 1 : 0;
-    const x0 = cx + table[i * 2]! * r;
-    const y0 = cy + table[i * 2 + 1]! * r;
-    const x1 = cx + table[next * 2]! * r;
-    const y1 = cy + table[next * 2 + 1]! * r;
+    const x0 = cx + table[i * 2]! * strokeR;
+    const y0 = cy + table[i * 2 + 1]! * strokeR;
+    const x1 = cx + table[next * 2]! * strokeR;
+    const y1 = cy + table[next * 2 + 1]! * strokeR;
     if (clipSegmentToRect(x0, y0, x1, y1, loX, hiX, loY, hiY)) {
       const cx0 = CLIP_SEG_SCRATCH[0]!;
       const cy0 = CLIP_SEG_SCRATCH[1]!;
@@ -2754,7 +2770,7 @@ function drawRingOutlineFromTableFast(
       const cy1 = CLIP_SEG_SCRATCH[3]!;
       if (Math.hypot(cx1 - cx0, cy1 - cy0) > 1e-6) {
         if (!drew) {
-          g.lineStyle(width, color, alpha);
+          g.lineStyle(strokeW, color, alpha);
           g.beginPath();
           drew = true;
         }
@@ -3328,11 +3344,15 @@ export function drawArcChainBolt(
 
   if (dist < 1e-3) {
     // Degenerate zero-length discharge: render clipped spark diamond at point
-    g.fillStyle(coreColor, coreAlpha);
     const nodeR = opts.viaPylon ? 3.5 : 2.6;
     if (hasClip) {
+      if (!isDiamondVisibleInRect(sx, sy, nodeR, nodeR, loX, hiX, loY, hiY)) {
+        return;
+      }
+      g.fillStyle(coreColor, coreAlpha);
       fillClippedDiamond(g, sx, sy, nodeR, loX, hiX, loY, hiY);
     } else {
+      g.fillStyle(coreColor, coreAlpha);
       fillDiamond(g, sx, sy, nodeR, nodeR);
     }
     return;
@@ -3374,11 +3394,20 @@ export function drawArcChainBolt(
   // Pass 3: endpoint contact nodes (clamped strictly inside clipBounds)
   const nodeR = opts.viaPylon ? 3.4 : 2.6;
   const nodeAlpha = baseAlpha * lerp(0.74, 0.96, effFlash);
-  g.fillStyle(coreColor, nodeAlpha);
   if (hasClip) {
-    fillClippedDiamond(g, sx, sy, nodeR, loX, hiX, loY, hiY);
-    fillClippedDiamond(g, ex, ey, nodeR, loX, hiX, loY, hiY);
+    const startVis = isDiamondVisibleInRect(sx, sy, nodeR, nodeR, loX, hiX, loY, hiY);
+    const endVis = isDiamondVisibleInRect(ex, ey, nodeR, nodeR, loX, hiX, loY, hiY);
+    if (startVis || endVis) {
+      g.fillStyle(coreColor, nodeAlpha);
+      if (startVis) {
+        fillClippedDiamond(g, sx, sy, nodeR, loX, hiX, loY, hiY);
+      }
+      if (endVis) {
+        fillClippedDiamond(g, ex, ey, nodeR, loX, hiX, loY, hiY);
+      }
+    }
   } else {
+    g.fillStyle(coreColor, nodeAlpha);
     fillDiamond(g, sx, sy, nodeR, nodeR);
     fillDiamond(g, ex, ey, nodeR, nodeR);
   }
@@ -3700,9 +3729,7 @@ export function drawGuardrailBankshotSpark(
   const coreR = lerp(3.0, 4.2, effFlash);
   const coreAlpha = baseAlpha * lerp(0.78, 0.98, effFlash);
   if (hasClip) {
-    const dxOut = Math.abs(x - clamp(x, loX, hiX));
-    const dyOut = Math.abs(y - clamp(y, loY, hiY));
-    if (dxOut + dyOut < coreR) {
+    if (isDiamondVisibleInRect(x, y, coreR, coreR, loX, hiX, loY, hiY)) {
       g.fillStyle(coreColor, coreAlpha);
       fillClippedDiamond(g, x, y, coreR, loX, hiX, loY, hiY);
     }

@@ -64,6 +64,7 @@ class RecordingMockGraphics implements ProceduralGraphicsLike {
   readonly ops: RecordedDrawOp[] = [];
   readonly allVertices: RecordedVertex[] = [];
   styleAndPathCalls = 0;
+  fillStyleCalls = 0;
   arcCalls = 0;
   roundedRectCalls = 0;
 
@@ -99,6 +100,7 @@ class RecordingMockGraphics implements ProceduralGraphicsLike {
 
   fillStyle(color: number, alpha = 1): this {
     this.styleAndPathCalls += 1;
+    this.fillStyleCalls += 1;
     this.fillColor = color;
     this.fillAlpha = alpha;
     return this;
@@ -3933,5 +3935,214 @@ describe('[R42-D1 Part 1 · P0] alphaScale, [R42-X2 · P2] 2x Bulwark Aura WCAG 
     const avgY42 = g42.allVertices.reduce((s, v) => s + v.y, 0) / Math.max(1, g42.allVertices.length);
     expect(avgX42).toBeCloseTo(cx - r - 6.0, 1);
     expect(avgY42).toBeCloseTo(cy, 1);
+  });
+
+  it('[a6be2992 P2-5] drawRingOutlineFromTableFast Canvas2D fallback honors innerAligned=true (outer edge <= r, zero clip bleed)', () => {
+    const assertOuterRingInnerAligned = (
+      mode: 'anchor' | 'detonate',
+      cx: number,
+      cy: number,
+      radiusPx: number,
+      progress: number,
+      bounds?: ClipBoundsRect,
+    ): void => {
+      const gCanvas = new RecordingMockGraphics(false);
+      const gWebGL = new RecordingMockGraphics(true);
+      const opts = {
+        x: cx,
+        y: cy,
+        radiusPx,
+        mode,
+        stacks: 2,
+        progress,
+        flashEnabled: true,
+        flashIntensity: 1,
+        seed: 38,
+        ...(bounds !== undefined ? { bounds } : {}),
+      };
+      drawResonanceCraterFx(gCanvas, opts);
+      drawResonanceCraterFx(gWebGL, opts);
+
+      assertAllVerticesFinite(gCanvas);
+      const fade = 1 - progress;
+      const easeOut = 1 - fade * fade;
+      const expectedOuterR =
+        mode === 'detonate'
+          ? Math.min(radiusPx, Math.max(Math.min(8, radiusPx), radiusPx * (0.30 + 0.70 * easeOut)))
+          : radiusPx;
+
+      // Outer crater ring is the first strokePath emitted by drawResonanceCraterFx on Canvas2D
+      const outerStroke = gCanvas.ops.find((op) => op.kind === 'strokePath');
+      expect(outerStroke, `mode=${mode} r=${radiusPx} outer ring stroke`).toBeDefined();
+      const stroke = outerStroke!;
+      expect(stroke.vertices.length).toBeGreaterThan(0);
+
+      // Every stroked outer ring vertex must keep centerline <= outerR - lineWidth/2 so outer edge <= outerR
+      const maxOuterEdge = Math.max(
+        ...stroke.vertices.map((v) => Math.hypot(v.x - cx, v.y - cy) + stroke.lineWidth * 0.5),
+      );
+      expect(maxOuterEdge).toBeLessThanOrEqual(expectedOuterR + 1e-6);
+
+      // WebGL fast-path outer triangles share the same outerR ceiling
+      const webglOuterTris = gWebGL.ops.filter((op) => op.kind === 'fillTriangle' && op.color === stroke.color);
+      expect(webglOuterTris.length).toBeGreaterThan(0);
+      for (const tri of webglOuterTris) {
+        for (const v of tri.vertices) {
+          expect(Math.hypot(v.x - cx, v.y - cy)).toBeLessThanOrEqual(expectedOuterR + 1e-6);
+        }
+      }
+
+      if (bounds !== undefined) {
+        assertVerticesInsideBounds(gCanvas, bounds.minX, bounds.maxX, bounds.minY, bounds.maxY);
+        // When circle touches left clip border (cx === bounds.minX + expectedOuterR), outer stroke edge stays >= bounds.minX
+        if (Math.abs(cx - (bounds.minX + expectedOuterR)) < 1e-6) {
+          const minStrokeEdgeX = Math.min(...stroke.vertices.map((v) => v.x - stroke.lineWidth * 0.5));
+          expect(minStrokeEdgeX).toBeGreaterThanOrEqual(bounds.minX - 1e-6);
+        }
+      } else {
+        // Unclipped regular 12-gon vertices sit right on centerline r - strokeW/2 -> outer edge equals expectedOuterR
+        expect(maxOuterEdge).toBeCloseTo(expectedOuterR, 5);
+      }
+    };
+
+    // Unclipped anchor & detonate modes
+    assertOuterRingInnerAligned('anchor', 270, 420, 44, 0.2);
+    assertOuterRingInnerAligned('detonate', 270, 420, 84, 0.35);
+
+    // Clipped: tangent to left border & partially crossing border
+    assertOuterRingInnerAligned('anchor', HIGHWAY_CLIP_BOUNDS.minX + 44, 420, 44, 0.2, HIGHWAY_CLIP_BOUNDS);
+    assertOuterRingInnerAligned('anchor', HIGHWAY_CLIP_BOUNDS.minX + 10, 420, 44, 0.2, HIGHWAY_CLIP_BOUNDS);
+
+    // Small radius where r < width + 0.25 still keeps outer edge <= r
+    assertOuterRingInnerAligned('anchor', 270, 420, 1.5, 0.0);
+
+    // Sub-threshold radius (r <= 0.25) skips the outer ring on Canvas2D just like WebGL
+    const gTinyCanvas = new RecordingMockGraphics(false);
+    const gTinyWebGL = new RecordingMockGraphics(true);
+    drawResonanceCraterFx(gTinyCanvas, {
+      x: 270,
+      y: 420,
+      radiusPx: 0.2,
+      mode: 'anchor',
+      stacks: 1,
+      progress: 0.0,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    drawResonanceCraterFx(gTinyWebGL, {
+      x: 270,
+      y: 420,
+      radiusPx: 0.2,
+      mode: 'anchor',
+      stacks: 1,
+      progress: 0.0,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    // Ring color at stacks=1, effFlash=1 is 0xffb6ba
+    expect(gTinyCanvas.ops.filter((op) => op.color === 0xffb6ba)).toHaveLength(0);
+    expect(gTinyWebGL.ops.filter((op) => op.color === 0xffb6ba)).toHaveLength(0);
+  });
+
+  it('[a6be2992 P2-5] drawArcChainBolt & drawGuardrailBankshotSpark emit zero degenerate triangles, zero fillPath, and zero redundant fillStyle on out-of-bounds or zero-area corner clips', () => {
+    const collapsedWidthBounds: ClipBoundsRect = { minX: 50, maxX: 50, minY: 74, maxY: 820 };
+    const collapsedPointBounds: ClipBoundsRect = { minX: 50, maxX: 50, minY: 74, maxY: 74 };
+
+    const assertNoDegenerateTriangles = (g: RecordingMockGraphics, label: string): void => {
+      for (const op of g.ops) {
+        if (op.kind !== 'fillTriangle') continue;
+        const [v0, v1, v2] = op.vertices;
+        const area2 = Math.abs((v1!.x - v0!.x) * (v2!.y - v0!.y) - (v1!.y - v0!.y) * (v2!.x - v0!.x));
+        expect(area2, `${label} non-degenerate triangle`).toBeGreaterThan(1e-6);
+      }
+    };
+
+    for (const fastTri of [true, false]) {
+      const modeLabel = fastTri ? 'WebGL' : 'Canvas2D';
+
+      // 1. drawArcChainBolt: degenerate zero-length discharge outside or on zero-area clipBounds
+      for (const [x, y, bounds] of [
+        [5, 10, HIGHWAY_CLIP_BOUNDS],
+        [50, 400, collapsedWidthBounds],
+        [50, 74, collapsedPointBounds],
+      ] as const) {
+        const gZeroLen = new RecordingMockGraphics(fastTri);
+        drawArcChainBolt(gZeroLen, x, y, x, y, {
+          viaPylon: false,
+          alpha: 0.9,
+          flashEnabled: false,
+          flashIntensity: 0,
+          seed: 42,
+          clipBounds: bounds,
+        });
+        expect(gZeroLen.ops, `${modeLabel} zero-length bolt ops`).toHaveLength(0);
+        expect(gZeroLen.fillStyleCalls, `${modeLabel} zero-length bolt fillStyleCalls`).toBe(0);
+        expect(gZeroLen.styleAndPathCalls, `${modeLabel} zero-length bolt styleAndPathCalls`).toBe(0);
+      }
+
+      // 2. drawArcChainBolt: non-zero bolt along collapsed zero-width bounds emits 0 endpoint nodes & 0 fillStyle
+      const gCollapsedBolt = new RecordingMockGraphics(fastTri);
+      drawArcChainBolt(gCollapsedBolt, 50, 200, 50, 600, {
+        viaPylon: true,
+        alpha: 0.9,
+        flashEnabled: true,
+        flashIntensity: 1,
+        seed: 77,
+        clipBounds: collapsedWidthBounds,
+      });
+      assertNoDegenerateTriangles(gCollapsedBolt, `${modeLabel} collapsed bolt`);
+      expect(gCollapsedBolt.ops.filter((op) => op.kind === 'fillTriangle'), `${modeLabel} collapsed bolt triangles`).toHaveLength(0);
+      expect(gCollapsedBolt.ops.filter((op) => op.kind === 'fillPath'), `${modeLabel} collapsed bolt fillPath`).toHaveLength(0);
+      expect(gCollapsedBolt.fillStyleCalls, `${modeLabel} collapsed bolt fillStyleCalls`).toBe(0);
+      if (fastTri) {
+        expect(gCollapsedBolt.ops).toHaveLength(0);
+        expect(gCollapsedBolt.styleAndPathCalls).toBe(0);
+      }
+
+      // 3. drawGuardrailBankshotSpark: zero-area corner graze (dxOut + dyOut < coreR=3.0, clipped area = 1e-8 <= 1e-6)
+      //    and collapsed point clipBounds must emit 0 ops and 0 fillStyle calls
+      for (const [sx, sy, side, bounds] of [
+        [48.5001, 72.5, 'right', HIGHWAY_CLIP_BOUNDS],
+        [50, 74, 'left', collapsedPointBounds],
+        [50, 380, 'right', collapsedWidthBounds],
+      ] as const) {
+        const gSpark = new RecordingMockGraphics(fastTri);
+        drawGuardrailBankshotSpark(gSpark, sx, sy, side, {
+          alpha: 0.9,
+          flashEnabled: false,
+          flashIntensity: 0,
+          seed: 29,
+          clipBounds: bounds,
+        });
+        assertNoDegenerateTriangles(gSpark, `${modeLabel} spark corner/collapsed`);
+        expect(gSpark.ops, `${modeLabel} spark corner/collapsed ops`).toHaveLength(0);
+        expect(gSpark.fillStyleCalls, `${modeLabel} spark corner/collapsed fillStyleCalls`).toBe(0);
+        expect(gSpark.styleAndPathCalls, `${modeLabel} spark corner/collapsed styleAndPathCalls`).toBe(0);
+      }
+
+      // 4. drawGuardrailBankshotSpark: corner graze where inward rays enter bounds, but core diamond has zero area
+      const gSparkInward = new RecordingMockGraphics(fastTri);
+      drawGuardrailBankshotSpark(gSparkInward, 48.5001, 72.5, 'left', {
+        alpha: 0.9,
+        flashEnabled: false,
+        flashIntensity: 0,
+        seed: 29,
+        clipBounds: HIGHWAY_CLIP_BOUNDS,
+      });
+      assertNoDegenerateTriangles(gSparkInward, `${modeLabel} spark inward corner graze`);
+      assertVerticesInsideBounds(
+        gSparkInward,
+        HIGHWAY_CLIP_BOUNDS.minX,
+        HIGHWAY_CLIP_BOUNDS.maxX,
+        HIGHWAY_CLIP_BOUNDS.minY,
+        HIGHWAY_CLIP_BOUNDS.maxY,
+      );
+      // Core color at Flash-OFF is 0x8ac4e3; outer ray color is 0x72b8de
+      expect(gSparkInward.ops.filter((op) => op.color === 0x8ac4e3), `${modeLabel} zero core diamond ops`).toHaveLength(0);
+      expect(gSparkInward.ops.filter((op) => op.kind === 'fillPath'), `${modeLabel} zero fillPath`).toHaveLength(0);
+      if (!fastTri) {
+        expect(gSparkInward.fillStyleCalls, `${modeLabel} zero redundant fillStyle`).toBe(0);
+      }
+    }
   });
 });

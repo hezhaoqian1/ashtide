@@ -4013,6 +4013,22 @@ describe('Mobile viewport & pure-module contracts', () => {
     expect(hitTestTouchBottomBarPills(433, 933, gap4Pills)).toBe(0);
     expect(hitTestTouchBottomBarPills(434, 933, gap4Pills)).toBe(-1);
     expect(hitTestTouchBottomBarPills(435, 933, gap4Pills)).toBe(1);
+
+    // [Audit a6be2992 P2-6] Overlapping pills sharing an exact left or right edge clamp that shared edge slop to 0
+    const sharedLeft = [
+      { x: 300, y: 917, w: 40, h: 32 },
+      { x: 300, y: 917, w: 80, h: 32 },
+    ] as const;
+    expect(hitTestTouchBottomBarPills(299, 933, sharedLeft)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(300, 933, sharedLeft)).toBe(0);
+    expect(hitTestTouchBottomBarPills(381, 933, sharedLeft)).toBe(1);
+    const sharedRight = [
+      { x: 300, y: 917, w: 80, h: 32 },
+      { x: 340, y: 917, w: 40, h: 32 },
+    ] as const;
+    expect(hitTestTouchBottomBarPills(381, 933, sharedRight)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(380, 933, sharedRight)).toBe(1);
+    expect(hitTestTouchBottomBarPills(299, 933, sharedRight)).toBe(0);
   });
 
   it('Wave-8 BUG-4: TOUCH_COOL_PAD_HIT_RECT & TOUCH_ARMORY_PILL_HIT_RECT cover y=851..905 (h=54) to close the y=901..905 seam while strictly clearing rawY <= 850 and BOTTOM_BAR_TOP_Y = 906', () => {
