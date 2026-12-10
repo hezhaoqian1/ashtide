@@ -741,15 +741,65 @@ export function buildPerfByTide(
   return perfByTide;
 }
 
-export function resolveLiveSimTurretId(
-  rawSimTurretId: string | null | undefined,
-  mode: PlaytestMode,
-  requestedTurret: TurretId,
-): string {
-  if (typeof rawSimTurretId === 'string' && rawSimTurretId.trim().length > 0) {
-    return rawSimTurretId.trim();
+export type DeviceEmulationCommand =
+  | {
+      readonly method: 'Emulation.setDeviceMetricsOverride';
+      readonly params: {
+        readonly width: number;
+        readonly height: number;
+        readonly deviceScaleFactor: number;
+        readonly mobile: boolean;
+      };
+    }
+  | {
+      readonly method: 'Emulation.setTouchEmulationEnabled';
+      readonly params: {
+        readonly enabled: true;
+        readonly maxTouchPoints: number;
+      };
+    };
+
+export function buildDeviceEmulationCommands(
+  viewport: { readonly width: number; readonly height: number },
+  dpr: number,
+  mobile: boolean,
+): readonly DeviceEmulationCommand[] {
+  const isMobile = mobile === true;
+  const commands: DeviceEmulationCommand[] = [
+    {
+      method: 'Emulation.setDeviceMetricsOverride',
+      params: {
+        width: viewport.width,
+        height: viewport.height,
+        deviceScaleFactor: dpr,
+        mobile: isMobile,
+      },
+    },
+  ];
+  if (isMobile) {
+    commands.push({
+      method: 'Emulation.setTouchEmulationEnabled',
+      params: {
+        enabled: true,
+        maxTouchPoints: 5,
+      },
+    });
   }
-  return mode === 'stress' ? 'autocannon' : requestedTurret;
+  return commands;
+}
+
+export function resolveLiveSimTurretId(
+  rawSimTurretId: unknown,
+  _mode?: PlaytestMode,
+  _requestedTurret?: TurretId,
+): string | null {
+  if (typeof rawSimTurretId === 'string') {
+    const trimmed = rawSimTurretId.trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
+  }
+  return null;
 }
 
 export function resolveLiveStressTargetCount(
@@ -1069,12 +1119,15 @@ async function executeIsolatedChromeRun(
     await cdp.send('Log.enable');
     await cdp.send('Network.enable');
     await cdp.send('Performance.enable');
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
-      width: options.viewportWidth,
-      height: options.viewportHeight,
-      deviceScaleFactor: options.dpr,
-      mobile: false,
-    });
+    const emulationCommands = buildDeviceEmulationCommands(
+      { width: options.viewportWidth, height: options.viewportHeight },
+      options.dpr,
+      options.mobile,
+    );
+    for (let i = 0; i < emulationCommands.length; i += 1) {
+      const cmd = emulationCommands[i]!;
+      await cdp.send(cmd.method, { ...cmd.params });
+    }
     await cdp.send('Runtime.addBinding', { name: '__playtestNotify' });
 
     const harnessScript = buildBrowserHarnessScript({
@@ -1505,7 +1558,7 @@ async function executeIsolatedChromeRun(
     const overheatedFrameRatio =
       combatFrames > 0 ? roundMetric(overheatedFrames / combatFrames, 4) : 0;
 
-    const simTurretId = resolveLiveSimTurretId(rawResult.simTurretId, options.mode, options.turret);
+    const simTurretId = resolveLiveSimTurretId(rawResult.simTurretId);
     const stressTargetCount = resolveLiveStressTargetCount(rawResult.stressTargetCount);
 
     const gameplay = {
@@ -1588,6 +1641,7 @@ async function executeIsolatedChromeRun(
           width: options.viewportWidth,
           height: options.viewportHeight,
           dpr: options.dpr,
+          mobile: options.mobile,
           backingWidth: rawResult.viewportBackingWidth ?? null,
           backingHeight: rawResult.viewportBackingHeight ?? null,
           textResolution: rawResult.textResolution ?? null,
@@ -1706,6 +1760,7 @@ export function normalizeRunOptions(
     partial.dpr <= 4
       ? partial.dpr
       : 1;
+  const mobile = partial.mobile === true;
   let startTide: number | null = null;
   if (partial.startTide !== undefined && partial.startTide !== null) {
     if (mode === 'stress') {
@@ -1752,6 +1807,7 @@ export function normalizeRunOptions(
     viewportWidth,
     viewportHeight,
     dpr,
+    mobile,
     ...(partial.screenshotDir !== undefined ? { screenshotDir: partial.screenshotDir } : {}),
     port: partial.port ?? DEFAULT_PLAYTEST_PORT,
     ...(partial.chromePath !== undefined ? { chromePath: partial.chromePath } : {}),
