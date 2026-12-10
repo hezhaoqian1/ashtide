@@ -28,6 +28,10 @@ const config: Phaser.Types.Core.GameConfig = {
   width: initialMetrics.backingWidth,
   height: initialMetrics.backingHeight,
   backgroundColor: '#181a1f',
+  // Ashtide never uses Phaser built-in PreFX/PostFX pipelines; disabling them skips compiling
+  // ~14 FX shaders and allocating ~69 unused WebGL RenderTarget FBOs during cold boot.
+  disablePreFX: true,
+  disablePostFX: true,
   audio: {
     noAudio: true,
     disableWebAudio: true,

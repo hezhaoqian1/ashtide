@@ -98,5 +98,8 @@ describe('Vite QA & production Phaser-slim configuration parity ([Audit-7f82b90 
     const audioBlock = audioBlockMatch![1]!;
     expect(audioBlock).toMatch(/\bnoAudio\s*:\s*true\b/);
     expect(audioBlock).toMatch(/\bdisableWebAudio\s*:\s*true\b/);
+    // [Commit B3a] Ashtide uses zero Phaser PreFX/PostFX pipelines; disabling both skips ~69 unused GPU FBOs & FX shaders at WebGL boot
+    expect(configBlockMatch![1]!).toMatch(/\bdisablePreFX\s*:\s*true\b/);
+    expect(configBlockMatch![1]!).toMatch(/\bdisablePostFX\s*:\s*true\b/);
   });
 });
