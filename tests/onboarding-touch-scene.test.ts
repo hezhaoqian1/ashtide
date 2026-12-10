@@ -9383,13 +9383,17 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(s.sim.turret.throttleTier).toBe(3);
 
       // 6. Drag-off cancellation rules match [-]/[+]:
-      //    6a. Horizontal drag off badge into dead-zone (299) / [-] (270) and back -> cancelled!
+      //    6a. Slight finger jitter inside left half of visible badge (badgeCx -> 295) stays armed,
+      //        while horizontal drag off badge into real inter-pill dead-zone (289) and back -> cancelled!
       s.sim.turret.throttleTier = 1;
       stepOneTick();
       nowClockMs += 40;
       s.input.emit('pointerdown', makePointer(6, badgeCx, badgeCy, true, true));
       expect(s.touchThrottleDownDir).toBe('cycle');
-      s.input.emit('pointermove', makePointer(6, 299, badgeCy, true, true));
+      s.input.emit('pointermove', makePointer(6, 295, badgeCy, true, true));
+      expect(s.touchThrottleDownPointerId).toBe(6);
+      expect(s.touchThrottleDownDir).toBe('cycle');
+      s.input.emit('pointermove', makePointer(6, 289, badgeCy, true, true));
       expect(s.touchThrottleDownPointerId).toBeNull();
       expect(s.touchThrottleDownDir).toBeNull();
       s.input.emit('pointermove', makePointer(6, badgeCx, badgeCy, true, true));

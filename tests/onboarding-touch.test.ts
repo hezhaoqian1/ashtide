@@ -3113,10 +3113,12 @@ describe('Mobile viewport & pure-module contracts', () => {
     expect(hitTestTouchThrottleBadge(311, 916, DEFAULT_THROTTLE_CONTROLS_LAYOUT, false)).toBe(false);
     expect(hitTestTouchThrottleBadge(311, 950, DEFAULT_THROTTLE_CONTROLS_LAYOUT, false)).toBe(false);
 
-    // Touch mode: strict >= 2px clearance from down (240..298) and up (324..376), expanded vertically by TOUCH_SLOP_PX (907..959)
+    // Touch mode: strict >= 2px clearance from down (240..288) and up (334..376), preserving full visible badge (290..332) expanded vertically by TOUCH_SLOP_PX (907..959)
     const throttleRects = getTouchThrottleHitRects(DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
     const touchBadge = getTouchThrottleBadgeHitRect(DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
-    expect(touchBadge).toEqual({ x: 300, y: 907, w: 22, h: 52 });
+    expect(throttleRects.down).toEqual({ x: 240, y: 907, w: 48, h: 52 });
+    expect(throttleRects.up).toEqual({ x: 334, y: 907, w: 42, h: 52 });
+    expect(touchBadge).toEqual({ x: 290, y: 907, w: 42, h: 52 });
     expect(touchBadge.x).toBeGreaterThanOrEqual(throttleRects.down.x + throttleRects.down.w + 2);
     expect(touchBadge.x + touchBadge.w).toBeLessThanOrEqual(throttleRects.up.x - 2);
     expect(touchBadge.y).toBe(throttleRects.down.y);
@@ -3130,14 +3132,14 @@ describe('Mobile viewport & pure-module contracts', () => {
     ).toBeNull();
     expect(hitTestTouchThrottleBadge(311, 930, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(true);
     expect(hitTestTouchThrottleBadge(311, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(true);
-    expect(hitTestTouchThrottleBadge(300, 907, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(true);
-    expect(hitTestTouchThrottleBadge(322, 959, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(true);
+    expect(hitTestTouchThrottleBadge(290, 907, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(true);
+    expect(hitTestTouchThrottleBadge(332, 959, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(true);
 
-    // Strict 2px dead-zones at x=299 and x=323 return null/false for ALL throttle hit-testers
-    expect(hitTestTouchThrottleControl(299, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBeNull();
-    expect(hitTestTouchThrottleBadge(299, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(false);
-    expect(hitTestTouchThrottleControl(323, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBeNull();
-    expect(hitTestTouchThrottleBadge(323, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(false);
+    // Strict 2px visual-gap dead-zones at x=289 and x=333 return null/false for ALL throttle hit-testers
+    expect(hitTestTouchThrottleControl(289, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBeNull();
+    expect(hitTestTouchThrottleBadge(289, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(false);
+    expect(hitTestTouchThrottleControl(333, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBeNull();
+    expect(hitTestTouchThrottleBadge(333, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(false);
 
     // Exhaustive integer grid scan: ZERO overlap between down/up and badge across entire throttle strip
     for (let x = 235; x <= 395; x += 1) {
@@ -3175,16 +3177,27 @@ describe('Mobile viewport & pure-module contracts', () => {
         false,
       ),
     ).toEqual({ x: 0, y: 0, w: 0, h: 0 });
+    // Genuinely squeezed badge (rawLeft=307 >= rawRight=307) returns EMPTY_RECT; tight 8px badge preserves clean 6px center with zero overlap
     expect(
       getTouchThrottleBadgeHitRect(
         {
           down: { x: 260, y: 917, w: 45, h: 32 },
-          badge: { x: 306, y: 917, w: 8, h: 32 },
-          up: { x: 315, y: 917, w: 45, h: 32 },
+          badge: { x: 306, y: 917, w: 2, h: 32 },
+          up: { x: 309, y: 917, w: 45, h: 32 },
         },
         true,
       ),
     ).toEqual({ x: 0, y: 0, w: 0, h: 0 });
+    const tight8pxLayout = {
+      down: { x: 260, y: 917, w: 45, h: 32 },
+      badge: { x: 306, y: 917, w: 8, h: 32 },
+      up: { x: 315, y: 917, w: 45, h: 32 },
+    };
+    const tight8pxRects = getTouchThrottleHitRects(tight8pxLayout, true);
+    const tight8pxBadge = getTouchThrottleBadgeHitRect(tight8pxLayout, true);
+    expect(tight8pxBadge).toEqual({ x: 307, y: 907, w: 6, h: 52 });
+    expect(tight8pxBadge.x).toBeGreaterThanOrEqual(tight8pxRects.down.x + tight8pxRects.down.w + 2);
+    expect(tight8pxBadge.x + tight8pxBadge.w).toBeLessThanOrEqual(tight8pxRects.up.x - 2);
     expect(
       getTouchThrottleBadgeHitRect(
         {
@@ -3195,6 +3208,121 @@ describe('Mobile viewport & pure-module contracts', () => {
         true,
       ),
     ).toEqual({ x: 290, y: 942, w: 42, h: 18 });
+  });
+
+  it('Wave-31B: getTouchThrottleHitRects respects center badge so entire visible badge (290..332) hits badge (>=30 CSS px on 390x844) without flank hijacking', () => {
+    const throttleRects = getTouchThrottleHitRects(DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
+    const touchBadge = getTouchThrottleBadgeHitRect(DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
+
+    expect(throttleRects.down).toEqual({ x: 240, y: 907, w: 48, h: 52 });
+    expect(touchBadge).toEqual({ x: 290, y: 907, w: 42, h: 52 });
+    expect(throttleRects.up).toEqual({ x: 334, y: 907, w: 42, h: 52 });
+
+    // 1. Every logical X across the ENTIRE visible badge (290..332) — including 290..298 ("标") and 324..332 ("准") —
+    //    hits the badge and NEVER fires down/up!
+    for (let x = 290; x <= 332; x += 1) {
+      expect(
+        hitTestTouchThrottleBadge(x, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true),
+        `expected badge hit at x=${x}`,
+      ).toBe(true);
+      expect(
+        hitTestTouchThrottleControl(x, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true),
+        `expected no flank hijack at x=${x}`,
+      ).toBeNull();
+    }
+    // Visual gap dead-zones at x=289 and x=333 stay neutral
+    expect(hitTestTouchThrottleControl(289, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBeNull();
+    expect(hitTestTouchThrottleBadge(289, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(false);
+    expect(hitTestTouchThrottleControl(333, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBeNull();
+    expect(hitTestTouchThrottleBadge(333, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(false);
+
+    // 2. On 390x844@3x portrait, down / badge / up touch targets are ALL >= 30 CSS px wide with 0 integer-grid overlap
+    const mobileViewport = computeViewportScale({
+      viewportWidth: 390,
+      viewportHeight: 844,
+      devicePixelRatio: 3,
+      logicalWidth: WORLD_WIDTH,
+      logicalHeight: WORLD_HEIGHT,
+    });
+    const cssScaleX = mobileViewport.displayWidth / WORLD_WIDTH;
+    expect(touchBadge.w * cssScaleX).toBeGreaterThanOrEqual(30);
+    expect(throttleRects.down.w * cssScaleX).toBeGreaterThanOrEqual(30);
+    expect(throttleRects.up.w * cssScaleX).toBeGreaterThanOrEqual(30);
+
+    for (let x = 235; x <= 395; x += 1) {
+      for (let y = 900; y <= 960; y += 1) {
+        const ctrl = hitTestTouchThrottleControl(x, y, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
+        const badge = hitTestTouchThrottleBadge(x, y, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
+        expect(ctrl !== null && badge, `overlap at (${x}, ${y})`).toBe(false);
+      }
+    }
+
+    // 3. Wide-gap custom layouts preserve inner slop up to min(TOUCH_SLOP_PX, gap - 2); invalid badge falls back to symmetric innerSlop
+    const wideGapLayout = {
+      down: { x: 200, y: 917, w: 38, h: 32 }, // 200..238
+      badge: { x: 254, y: 917, w: 42, h: 32 }, // 254..296 (16px gap on each side -> full 10px slop)
+      up: { x: 312, y: 917, w: 38, h: 32 }, // 312..350
+    };
+    const wideRects = getTouchThrottleHitRects(wideGapLayout, true);
+    expect(wideRects.down).toEqual({ x: 190, y: 907, w: 58, h: 52 }); // 190..248 (+10 right)
+    expect(wideRects.up).toEqual({ x: 302, y: 907, w: 52, h: 52 }); // 302..354 (-10 left, +4 right)
+    expect(getTouchThrottleBadgeHitRect(wideGapLayout, true)).toEqual({
+      x: 254,
+      y: 907,
+      w: 42,
+      h: 52,
+    });
+
+    const mediumGapLayout = {
+      down: { x: 220, y: 917, w: 38, h: 32 }, // 220..258
+      badge: { x: 266, y: 917, w: 42, h: 32 }, // 266..308 (8px gap -> 6px slop, reserving 2px dead-zone)
+      up: { x: 316, y: 917, w: 38, h: 32 }, // 316..354
+    };
+    const mediumRects = getTouchThrottleHitRects(mediumGapLayout, true);
+    expect(mediumRects.down).toEqual({ x: 210, y: 907, w: 54, h: 52 }); // 210..264 (2px clear of 266)
+    expect(mediumRects.up).toEqual({ x: 310, y: 907, w: 48, h: 52 }); // 310..358 (2px clear of 308)
+    expect(getTouchThrottleBadgeHitRect(mediumGapLayout, true)).toEqual({
+      x: 266,
+      y: 907,
+      w: 42,
+      h: 52,
+    });
+
+    const invalidBadgeLayout = {
+      down: DEFAULT_THROTTLE_CONTROLS_LAYOUT.down,
+      badge: { x: 290, y: 917, w: 0, h: 32 },
+      up: DEFAULT_THROTTLE_CONTROLS_LAYOUT.up,
+    };
+    const fallbackRects = getTouchThrottleHitRects(invalidBadgeLayout, true);
+    expect(fallbackRects.down).toEqual({ x: 240, y: 907, w: 58, h: 52 }); // 240..298 (full innerSlop=10)
+    expect(fallbackRects.up).toEqual({ x: 324, y: 907, w: 52, h: 52 }); // 324..376 (full innerSlop=10)
+
+    // 4. Single-flank layouts (invalid up or invalid down + valid badge) still protect badge with >= 2px clearance
+    const downOnlyLayout = {
+      down: DEFAULT_THROTTLE_CONTROLS_LAYOUT.down,
+      badge: DEFAULT_THROTTLE_CONTROLS_LAYOUT.badge,
+      up: { x: 0, y: 0, w: 0, h: 0 },
+    };
+    const downOnlyRects = getTouchThrottleHitRects(downOnlyLayout, true);
+    const downOnlyBadge = getTouchThrottleBadgeHitRect(downOnlyLayout, true);
+    expect(downOnlyRects.down).toEqual({ x: 240, y: 907, w: 48, h: 52 });
+    expect(downOnlyRects.up).toEqual({ x: 0, y: 0, w: 0, h: 0 });
+    expect(downOnlyBadge).toEqual({ x: 290, y: 907, w: 42, h: 52 });
+    expect(downOnlyBadge.x - (downOnlyRects.down.x + downOnlyRects.down.w)).toBeGreaterThanOrEqual(
+      2,
+    );
+
+    const upOnlyLayout = {
+      down: { x: 0, y: 0, w: 0, h: 0 },
+      badge: DEFAULT_THROTTLE_CONTROLS_LAYOUT.badge,
+      up: DEFAULT_THROTTLE_CONTROLS_LAYOUT.up,
+    };
+    const upOnlyRects = getTouchThrottleHitRects(upOnlyLayout, true);
+    const upOnlyBadge = getTouchThrottleBadgeHitRect(upOnlyLayout, true);
+    expect(upOnlyRects.down).toEqual({ x: 0, y: 0, w: 0, h: 0 });
+    expect(upOnlyRects.up).toEqual({ x: 334, y: 907, w: 42, h: 52 });
+    expect(upOnlyBadge).toEqual({ x: 290, y: 907, w: 42, h: 52 });
+    expect(upOnlyRects.up.x - (upOnlyBadge.x + upOnlyBadge.w)).toBeGreaterThanOrEqual(2);
   });
 
   it('Wave-21B: computeThrottleCycleDelta implements full 4-tier 0->1->2->3->0 cycling and sanitizes edge inputs', () => {
