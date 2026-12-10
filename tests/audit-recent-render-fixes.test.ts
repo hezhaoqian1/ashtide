@@ -1928,6 +1928,21 @@ describe('Recent Render Commits Audit — 5 Live Defect Fixes (P1-1..P2-2)', () 
       expect(s.aimY).toBeLessThan(390);
       s.input.emit('pointerup', makePointer(11, 180, 390, true, false, 11));
       s.input.emit('pointerup', makeChordPointer(0, 270, 420, 2, false, false));
+
+      // --- Case F (Stack Audit P1-1): Pen (id=1, non-touch) primary aim + Mouse (id=0, non-touch) secondary aim + chorded LMB release while RMB stays held ---
+      nowClockMs += 600; // clear touch quiet window after Case E
+      s.input.emit('pointerdown', makeChordPointer(1, 220, 400, 0, true, false));
+      expect(s.touchTracker.getAimPointerId()).toBe(1);
+      s.input.emit('pointerdown', makeChordPointer(0, 290, 420, 0, true, false));
+      s.input.emit('pointerdown', makeChordPointer(0, 290, 420, 2, true, true));
+      // Mouse releases LMB while holding RMB -> MUST leave secondaryAimPointers cleanly!
+      s.input.emit('pointerup', makeChordPointer(0, 290, 420, 0, false, true));
+      expect(s.pointerDownRight).toBe(true);
+      // Pen lifts -> stale mouse (with LMB already up!) MUST NOT be promoted to phantom fire!
+      s.input.emit('pointerup', makeChordPointer(1, 220, 400, 0, false, false));
+      expect(s.touchTracker.getAimPointerId(), 'Stack Audit P1-1: stale RMB-only mouse must not be promoted to aim').toBeNull();
+      expect(s.pointerDownLeft, 'Stack Audit P1-1: must NOT phantom-fire when mouse LMB is already up').toBe(false);
+      s.input.emit('pointerup', makeChordPointer(0, 290, 420, 2, false, false));
     } finally {
       s.events.emit('shutdown');
     }

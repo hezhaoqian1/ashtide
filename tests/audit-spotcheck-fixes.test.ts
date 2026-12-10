@@ -427,7 +427,10 @@ interface SceneProbe {
   bossLawBadgeVisible: boolean;
   armoryOpen: boolean;
   armoryInputLockMs: number;
+  aimX: number;
+  aimY: number;
   pointerDownLeft: boolean;
+  pointerDownRight: boolean;
   pillPointerCaptured: boolean;
   suppressLeftFireUntilRelease: boolean;
   activePointerIds: Set<number>;
@@ -438,6 +441,8 @@ interface SceneProbe {
     isAimPointerActive(): boolean;
     hasActiveTouchPointer(): boolean;
     isUiPointerCaptured(id: number): boolean;
+    isPointerSuppressed(id: number): boolean;
+    beginModalSession(nowMs: number): void;
   };
   bossDeathFx: {
     triggerBossDeath(
@@ -854,6 +859,45 @@ describe('Spot-Check Recent Stack Audit Fixes (#3, #4, #5, #6)', () => {
 
           s.events.emit('shutdown');
         }
+      }
+
+      // Non-finite blast center (b.x/b.y = NaN) must skip cleanly on Canvas2D without emitting NaN stroke endpoints
+      const nanScene = new AshtideScene();
+      nanScene.create();
+      const sNan = nanScene as unknown as SceneProbe;
+      const nanA11y: AccessibilitySettings = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+      sNan.accessibility = nanA11y;
+      sNan.bossDeathFx.triggerBossDeath(
+        270,
+        360,
+        44,
+        { left: ROAD_LEFT, right: ROAD_RIGHT, top: TOP_ENGAGE_Y, bottom: DEFENSE_LINE_Y },
+        2026,
+        nanA11y,
+      );
+      sNan.lastBossDeathFeedback = sNan.bossDeathFx.syncAccessibility(nanA11y);
+      const nanBlast = sNan.bossDeathFx.getActiveExplosionsView()[0] as unknown as { x: number; y: number };
+      const origBx = nanBlast.x;
+      const c2dNanFx = makeCanvas2DGraphics();
+      try {
+        nanBlast.x = Number.NaN;
+        sNan.drawBossDeathExplosions(c2dNanFx, true);
+      } finally {
+        nanBlast.x = origBx;
+        sNan.events.emit('shutdown');
+      }
+      const nanRaySegs = c2dNanFx.strokeSegments.filter(
+        (seg) => Math.abs(seg.width - 4.0) < 0.01 || Math.abs(seg.width - 2.2) < 0.01,
+      );
+      expect(
+        nanRaySegs.length,
+        'R2 P2-4: non-finite Boss death explosion center must emit 0 Canvas2D radial ray strokes',
+      ).toBe(0);
+      for (const seg of c2dNanFx.strokeSegments) {
+        expect(
+          Number.isFinite(seg.x0) && Number.isFinite(seg.y0) && Number.isFinite(seg.x1) && Number.isFinite(seg.y1),
+          'R2 P2-4: no Canvas2D stroke may emit NaN coordinates',
+        ).toBe(true);
       }
     });
   });
@@ -1444,6 +1488,71 @@ describe('Spot-Check Recent Stack Audit Fixes (#3, #4, #5, #6)', () => {
       expect(s.pillPointerCaptured).toBe(false);
 
       s.events.emit('shutdown');
+
+      // Scenario C (Stack Audit P1-2): Ghost dropped mouse pointer in Armory / Upgrade / Settlement modals
+      // MUST be cleaned by non-touch hover (!isDown) so it does not block subsequent dropped-touch recovery!
+      const sceneC = new AshtideScene();
+      sceneC.create();
+      const sC = sceneC as unknown as SceneProbe;
+      sC.sim.phase = 'combat';
+      sC.openArmory(0);
+      sC.input.emit('pointerdown', makePointer(0, 270, 420, false, true));
+      expect(sC.activePointerIds.has(0)).toBe(true);
+      // Browser drops mouse pointerup; subsequent mouse hover in open Armory cleans activePointerIds(0),
+      // touchTracker UI-capture, AND suppressLeftFireUntilRelease so closing Armory with Esc/H never freezes RMB aim!
+      sC.input.emit('pointermove', makePointer(0, 275, 425, false, false));
+      expect(sC.activePointerIds.has(0), 'Stack Audit P1-2: Armory mouse hover (!isDown) cleans ghost mouse id').toBe(false);
+      expect(sC.touchTracker.isUiPointerCaptured(0), 'R2 P1-1: Armory mouse hover cleans touchTracker uiCapturedPointerIds(0)').toBe(false);
+      expect(sC.suppressLeftFireUntilRelease, 'R2 P1-1: Armory mouse hover clears suppressLeftFireUntilRelease').toBe(false);
+      // Closing Armory via keyboard (H/Esc) and holding RMB to cool+track must still update aim smoothly
+      sC.closeArmoryResumeRun(false);
+      sC.aimX = 200;
+      sC.aimY = 400;
+      const makeRmbPointer = (x: number, y: number, isDown: boolean, rightDown: boolean) => ({
+        id: 0,
+        x,
+        y,
+        isDown,
+        wasTouch: false,
+        pointerType: 'mouse',
+        button: 2,
+        leftButtonDown: () => false,
+        rightButtonDown: () => rightDown,
+        leftButtonReleased: () => false,
+        rightButtonReleased: () => !rightDown,
+        event: { pointerType: 'mouse', pointerId: 1, buttons: rightDown ? 2 : 0 },
+      });
+      sC.input.emit('pointerdown', makeRmbPointer(260, 360, true, true));
+      sC.input.emit('pointermove', makeRmbPointer(310, 320, true, true));
+      expect(sC.aimX, 'R2 P1-1: RMB hold drag after Armory dropped-mouse hover must not freeze aimX').toBe(310);
+      expect(sC.aimY, 'R2 P1-1: RMB hold drag after Armory dropped-mouse hover must not freeze aimY').toBe(320);
+      sC.input.emit('pointerup', makeRmbPointer(310, 320, false, false));
+
+      // Upgrade modal: mouse held into Upgrade (beginModalSession suppresses id=0) -> dropped pointerup + mouse hover clears suppression!
+      sC.input.emit('pointerdown', makePointer(0, 270, 420, false, true));
+      sC.sim.phase = 'upgrade';
+      sC.touchTracker.beginModalSession(1000);
+      expect(sC.touchTracker.isPointerSuppressed(0)).toBe(true);
+      sC.input.emit('pointermove', makePointer(0, 270, 420, false, false));
+      expect(sC.activePointerIds.has(0), 'Stack Audit P1-2: Upgrade mouse hover (!isDown) cleans ghost mouse id').toBe(false);
+      expect(sC.touchTracker.isPointerSuppressed(0), 'R2 P1-1: Upgrade mouse hover clears suppressedPointerIds(0)').toBe(false);
+      expect(sC.suppressLeftFireUntilRelease, 'R2 P1-1: Upgrade mouse hover clears suppressLeftFireUntilRelease').toBe(false);
+
+      // Re-open Armory and verify touch dropped-pointer recovery still works after mouse ghost cleanup
+      sC.sim.phase = 'combat';
+      sC.openArmory(0);
+      sC.input.emit('pointerdown', makePointer(45, 270, 420, true, true, 805));
+      expect(sC.suppressLeftFireUntilRelease).toBe(true);
+      sC.input.emit('pointermove', makePointer(45, 270, 420, true, false, 805));
+      expect(sC.suppressLeftFireUntilRelease, 'Stack Audit P1-2: ghost mouse does not block Armory dropped-touch recovery').toBe(false);
+      sC.closeArmoryResumeRun(false);
+
+      sC.sim.phase = 'defeat';
+      sC.activePointerIds.add(0);
+      sC.input.emit('pointermove', makePointer(0, 270, 420, false, false));
+      expect(sC.activePointerIds.has(0), 'Stack Audit P1-2: Settlement mouse hover (!isDown) cleans ghost mouse id').toBe(false);
+
+      sC.events.emit('shutdown');
     });
 
     it('[P1-2] renderHud and drawTurret heat_flare previews share #22 Redline Governor 0.90 default, maxHeat<=0/NaN guards, and safe getActiveBossHeatFlareAdd lookup', () => {
@@ -1524,14 +1633,56 @@ describe('Spot-Check Recent Stack Audit Fixes (#3, #4, #5, #6)', () => {
       expect(gNan.triangles.some((t) => t.color === 0xf59e0b), 'drawTurret maxHeat=NaN fallback surge').toBe(true);
       expect(gNan.triangles.some((t) => t.color === 0xf4685e), 'drawTurret maxHeat=NaN fallback cap').toBe(true);
 
-      // (d) getActiveBossHeatFlareAdd guards inherited prototype key & NaN formIndex cleanly
-      s.sim.ashers = [
-        makeBreachfangBoss({
-          tidebringerId: 'toString' as unknown as Asher['tidebringerId'],
-          formIndex: Number.NaN,
-        }),
-      ];
-      expect(s.getActiveBossHeatFlareAdd()).toBe(18);
+      // (d) Stack Audit P1-3: truly discriminating getActiveBossHeatFlareAdd checks:
+      // (d1) Ashencrown phases[0] has heat_flare=8 -> NaN / 0 / +Infinity formIndex MUST sanitize to phase 1 (8, NOT fallback 18!)
+      for (const badForm of [Number.NaN, 0, Number.POSITIVE_INFINITY]) {
+        s.sim.ashers = [
+          makeBreachfangBoss({
+            kind: 'tidebringer-ashencrown',
+            tidebringerId: 'tidebringer-ashencrown',
+            formIndex: badForm,
+          }),
+        ];
+        expect(
+          s.getActiveBossHeatFlareAdd(),
+          `Stack Audit P1-3(d1): Ashencrown formIndex=${String(badForm)} must sanitize to phase 1 heat_flare=8`,
+        ).toBe(8);
+      }
+      // (d2) Inherited prototype property with malicious phases[].turretHeatAdd=99 MUST be ignored via hasOwnProperty (-> 18)
+      const protoKey = '__auditProtoHeatFlareTest__';
+      Object.defineProperty(Object.prototype, protoKey, {
+        value: { phases: [{ pressure: { kind: 'heat_flare', turretHeatAdd: 99 } }] },
+        configurable: true,
+        writable: true,
+      });
+      try {
+        s.sim.ashers = [
+          makeBreachfangBoss({
+            tidebringerId: protoKey as unknown as Asher['tidebringerId'],
+            formIndex: 1,
+          }),
+        ];
+        expect(
+          s.getActiveBossHeatFlareAdd(),
+          'Stack Audit P1-3(d2): inherited prototype key must NOT hijack TIDEBRINGER_BY_ID lookup',
+        ).toBe(18);
+      } finally {
+        delete (Object.prototype as Record<string, unknown>)[protoKey];
+      }
+
+      // (e) Stack Audit P2-2: near-full heat (99.2/100) heat_flare surge rect MUST stay strictly inside [heatBarX, heatBarX + heatBarW] (18..224)
+      s.sim.ashers = [bfP2];
+      s.sim.turret.spec = { ...s.sim.turret.spec, maxHeat: 100 };
+      s.sim.turret.heat = 99.2;
+      s.hudGfx.clear();
+      s.renderHud();
+      const nearFullSurges = s.hudGfx.rects.filter(
+        (r) => r.y >= 934 && r.y <= 944 && r.color === 0xf59e0b,
+      );
+      expect(nearFullSurges.length, 'near-full heat emits amber surge rect').toBe(1);
+      const surgeRect = nearFullSurges[0]!;
+      expect(surgeRect.x, 'Stack Audit P2-2: surgeX >= heatBarX (18)').toBeGreaterThanOrEqual(18 - 1e-6);
+      expect(surgeRect.x + surgeRect.w, 'Stack Audit P2-2: surgeX + surgeW <= heatBarX + heatBarW (224)').toBeLessThanOrEqual(224 + 1e-6);
 
       s.events.emit('shutdown');
     });

@@ -1207,14 +1207,20 @@ describe('hordeVisuals: horizon presence, elite clarity, and 200-entity LOD', ()
       };
     }
 
+    let savedWindow: { existed: boolean; value: unknown } = { existed: false, value: undefined };
+    let savedDocument: { existed: boolean; value: unknown } = { existed: false, value: undefined };
+
     beforeEach(() => {
-      (globalThis as Record<string, unknown>).window = {
+      const g = globalThis as Record<string, unknown>;
+      savedWindow = { existed: Object.prototype.hasOwnProperty.call(g, 'window'), value: g.window };
+      savedDocument = { existed: Object.prototype.hasOwnProperty.call(g, 'document'), value: g.document };
+      g.window = {
         devicePixelRatio: 1,
         location: { search: '' },
         addEventListener: () => {},
         removeEventListener: () => {},
       };
-      (globalThis as Record<string, unknown>).document = {
+      g.document = {
         hidden: false,
         addEventListener: () => {},
         removeEventListener: () => {},
@@ -1222,6 +1228,17 @@ describe('hordeVisuals: horizon presence, elite clarity, and 200-entity LOD', ()
     });
 
     afterEach(() => {
+      const g = globalThis as Record<string, unknown>;
+      if (savedWindow.existed) {
+        g.window = savedWindow.value;
+      } else {
+        delete g.window;
+      }
+      if (savedDocument.existed) {
+        g.document = savedDocument.value;
+      } else {
+        delete g.document;
+      }
       vi.restoreAllMocks();
     });
 
@@ -1598,7 +1615,8 @@ describe('hordeVisuals: horizon presence, elite clarity, and 200-entity LOD', ()
       const scene = new AshtideScene();
       scene.create();
       const s = scene as unknown as SceneProbe;
-      const webglGfx = new OutlineRecordingWebGLGfx();
+      try {
+        const webglGfx = new OutlineRecordingWebGLGfx();
       const canvas2dGfx = new OutlineRecordingCanvas2DGfx();
       s.worldGfx = webglGfx;
       const initialScratchRef = s.swarmLodOutlineScratch;
@@ -1784,8 +1802,72 @@ describe('hordeVisuals: horizon presence, elite clarity, and 200-entity LOD', ()
       s.renderWorld(1);
       expect(webglGfx.strokePathCount).toBe(0);
       expect(s.swarmLodOutlineScratch).toBe(initialScratchRef);
+      expect(webglGfx.triangles.length, 'Part D emits dense-horde triangles').toBeGreaterThan(0);
 
-      s.events.emit('shutdown');
+      // Stack Audit P2-1 + R2 P1-2: verify Part D renders calmed strokes in far zone (y < 600),
+      // ZERO calmed strokes across the ENTIRE [0..1] calmed ramp (explicitly including depthT=1.0 endpoints
+      // SWARM_LOD_CRAWLER_NEAR_STROKE_HEX=0xa5acb5 & SWARM_LOD_SPRINTER_NEAR_STROKE_HEX=0xe79f3c!) in near-breach zone y >= 600,
+      // AND full 0xa9aeb5 / 0xf59e0b outer-hull triangles for ALL 28 near-breach grunts (including the 4 demoted overflow grunts at y=750)!
+      const nearLimitY = DEFAULT_DEFENSE_LINE_Y - NEAR_BREACH_DETAIL_OFFSET_Y;
+      const allCalmedColors = new Set<number>([
+        SWARM_LOD_CRAWLER_FAR_STROKE_HEX,
+        SWARM_LOD_CRAWLER_NEAR_STROKE_HEX,
+        SWARM_LOD_SPRINTER_FAR_STROKE_HEX,
+        SWARM_LOD_SPRINTER_NEAR_STROKE_HEX,
+      ]);
+      for (let y = DEFAULT_HORIZON_Y; y < nearLimitY; y += 2) {
+        const c = resolveSwarmLodHullOutline(
+          makeEntity({ archetype: 'crawler', kind: 'ash-dragger', radius: 17, y }),
+          'swarm_lod',
+          0xa9aeb5,
+          17,
+          y,
+        );
+        const sp = resolveSwarmLodHullOutline(
+          makeEntity({ archetype: 'sprinter', kind: 'cinder-dart', radius: 14, y }),
+          'swarm_lod',
+          0xf59e0b,
+          14,
+          y,
+        );
+        allCalmedColors.add(c.strokeColor);
+        allCalmedColors.add(sp.strokeColor);
+      }
+      const triCentroidY = (t: { readonly y0: number; readonly y1: number; readonly y2: number }): number =>
+        (t.y0 + t.y1 + t.y2) / 3;
+      const farCalmedTris = webglGfx.triangles.filter(
+        (t) => triCentroidY(t) < nearLimitY && allCalmedColors.has(t.color),
+      );
+      const nearCalmedTris = webglGfx.triangles.filter(
+        (t) => triCentroidY(t) >= nearLimitY && allCalmedColors.has(t.color),
+      );
+      const nearFullCrawlerTris = webglGfx.triangles.filter(
+        (t) => triCentroidY(t) >= nearLimitY && t.color === 0xa9aeb5,
+      );
+      const nearFullSprinterTris = webglGfx.triangles.filter(
+        (t) => triCentroidY(t) >= nearLimitY && t.color === 0xf59e0b,
+      );
+      // Overflow row (indices 24..27 -> y = 640 + 2*55 = 750): 2 crawlers + 2 ash-mites demoted to swarm_lod MUST still emit full strokes
+      const overflowRowFullCrawlerTris = webglGfx.triangles.filter(
+        (t) => triCentroidY(t) >= 730 && t.color === 0xa9aeb5,
+      );
+      const overflowRowFullSprinterTris = webglGfx.triangles.filter(
+        (t) => triCentroidY(t) >= 730 && t.color === 0xf59e0b,
+      );
+      expect(farCalmedTris.length, 'Part D: far-back routine grunts emit calmed strokes at y < 600').toBeGreaterThanOrEqual(42 * 3);
+      expect(nearCalmedTris.length, 'Part D (R2 P1-2): ZERO calmed strokes (incl. depthT=1.0 endpoints) in near-breach zone y >= 600').toBe(0);
+      expect(nearFullCrawlerTris.length, 'Part D: all 14 near-breach crawlers keep full 0xa9aeb5 stroke').toBeGreaterThanOrEqual(14 * 3);
+      expect(nearFullSprinterTris.length, 'Part D: all 14 near-breach ash-mites (incl. demoted overflow) keep full 0xf59e0b stroke').toBeGreaterThanOrEqual(14 * 3);
+      expect(overflowRowFullCrawlerTris.length, 'Part D (R2 P1-2): overflow row (y=750) demoted swarm_lod crawlers keep full 0xa9aeb5 outer hull').toBeGreaterThanOrEqual(4 * 3);
+      expect(overflowRowFullSprinterTris.length, 'Part D (R2 P1-2): overflow row (y=750) demoted swarm_lod ash-mites keep full 0xf59e0b outer hull').toBeGreaterThanOrEqual(4 * 3);
+      expect(webglGfx.triangles.some((t) => t.color === 0x94a3b8), 'Part D: slag-aegis hull/rim preserved').toBe(true);
+      expect(
+        webglGfx.triangles.some((t) => t.color === 0x3ed8c6 || t.color === 0x40ecd8),
+        'Part D: ash-warder teal preserved',
+      ).toBe(true);
+      } finally {
+        s.events.emit('shutdown');
+      }
     });
   });
 });

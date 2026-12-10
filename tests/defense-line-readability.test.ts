@@ -2243,4 +2243,70 @@ describe('AshtideScene Defense-Line Proximity Integration (Layer 1 ordering & ga
 
     s.events.emit('shutdown');
   });
+
+  it('[R2 P1-3] WebGL defense-line chevron backing preserves exact V-slope parity so narrow Boss segments never expose unbacked foreground wingtips', () => {
+    const scratch = createDefenseLineThreatScratch();
+    // Narrow 10px Boss segment (halfWidth=5, segW=10, urgency=1.0 -> 1-chevron cascade with fit1=1.875)
+    scratch.count = 1;
+    scratch.maxUrgency = 1.0;
+    scratch.hasBossThreat = true;
+    const slot = scratch.slots[0]!;
+    slot.x = 270;
+    slot.halfWidth = 5;
+    slot.urgency = 1.0;
+    slot.isBoss = true;
+
+    const webgl = new WebGLRecordingGraphics();
+    drawDefenseLineProximityCue(
+      webgl,
+      scratch,
+      ROAD_LEFT,
+      ROAD_RIGHT,
+      TOP_ENGAGE_Y,
+      DEFENSE_LINE_Y,
+      true,
+      1.0,
+      500,
+    );
+    expect(webgl.strokePathCalls).toBe(0);
+
+    const tone = fillDefenseLineCueTone(createDefenseLineCueToneScratch(), 1.0, true, true, 1.0, 500);
+    const bkChevTris = webgl.triangles.filter((t) => t.color === tone.backingColor);
+    const fgChevTris = webgl.triangles.filter((t) => t.color === tone.fgColor);
+    expect(bkChevTris.length, 'narrow Boss segment emits backing chevron tris').toBeGreaterThanOrEqual(4);
+    expect(fgChevTris.length, 'narrow Boss segment emits foreground chevron tris').toBeGreaterThanOrEqual(4);
+
+    // Exact 2D geometric containment: EVERY foreground chevron vertex MUST lie strictly inside the union of backing triangles!
+    // (Bounding-box minY alone would miss slope skew where backing wingtip is lower at x = cx ± chevHalfW.)
+    const pointInTri = (
+      px: number,
+      py: number,
+      t: { readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number; readonly x2: number; readonly y2: number },
+    ): boolean => {
+      const sign = (ax: number, ay: number, bx: number, by: number, cx0: number, cy0: number): number =>
+        (ax - cx0) * (by - cy0) - (bx - cx0) * (ay - cy0);
+      const d1 = sign(px, py, t.x0, t.y0, t.x1, t.y1);
+      const d2 = sign(px, py, t.x1, t.y1, t.x2, t.y2);
+      const d3 = sign(px, py, t.x2, t.y2, t.x0, t.y0);
+      const eps = 1e-4;
+      const hasNeg = d1 < -eps || d2 < -eps || d3 < -eps;
+      const hasPos = d1 > eps || d2 > eps || d3 > eps;
+      return !(hasNeg && hasPos);
+    };
+    const isCoveredByBacking = (px: number, py: number): boolean =>
+      bkChevTris.some((bt) => pointInTri(px, py, bt));
+
+    for (const ft of fgChevTris) {
+      for (const [vx, vy] of [
+        [ft.x0, ft.y0],
+        [ft.x1, ft.y1],
+        [ft.x2, ft.y2],
+      ] as const) {
+        expect(
+          isCoveredByBacking(vx, vy),
+          `R2 P1-3: foreground chevron vertex (${vx.toFixed(3)}, ${vy.toFixed(3)}) must be 100% covered by dark backing triangles (zero unbacked wingtip overhang)`,
+        ).toBe(true);
+      }
+    }
+  });
 });

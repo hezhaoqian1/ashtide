@@ -1649,13 +1649,15 @@ describe('P1-3: Boss Telegraph Visual Grammar & Dark-Backed Readability Unificat
       }
     }
 
-    // Non-finite lungeDefY boundary guard in Canvas2D Liang-Barsky clip (must skip cleanly instead of emitting NaN strokes)
+    // Non-finite lungeDefY boundary guard on BOTH Canvas2D and WebGL (must skip cleanly instead of emitting NaN or unclipped strokes)
     const mutableWorld = s.sim.world as { defenseLineY: number };
     const origDefenseLineY = mutableWorld.defenseLineY;
     const c2dNan = createCanvas2DFallbackGraphics();
+    const wgNanDef = new RecordingGraphics();
     try {
       mutableWorld.defenseLineY = Number.NaN;
       s.drawAsher(c2dNan, midBoss, 270, 260, 1, 'elite', true);
+      s.drawAsher(wgNanDef, midBoss, 270, 260, 1, 'elite', true);
     } finally {
       mutableWorld.defenseLineY = origDefenseLineY;
     }
@@ -1663,6 +1665,53 @@ describe('P1-3: Boss Telegraph Visual Grammar & Dark-Backed Readability Unificat
       (st) => (Math.abs(st.width - 5.0) < 0.05 && st.color === TELEGRAPH_BACKING_HEX) || Math.abs(st.width - 2.8) < 0.05,
     );
     expect(nanChevArms.length, 'Non-finite defenseLineY must not emit Canvas2D chevron strokes').toBe(0);
+    const wgNanChevBacks = reconstructSegmentsFromTriangles(wgNanDef.triangles).filter(
+      (seg) => seg.color === TELEGRAPH_BACKING_HEX && Math.abs(seg.width - 5.0) < 0.15,
+    );
+    expect(wgNanChevBacks.length, 'R2 P1-4: Non-finite defenseLineY must not emit WebGL chevron triangles').toBe(0);
+
+    // Custom tighter defenseLineY (< 820) MUST clip WebGL chevrons just like Canvas2D (no bleed past lungeDefY)
+    const wgCustomDef = new RecordingGraphics();
+    try {
+      mutableWorld.defenseLineY = 760;
+      const customDefBoss = makeBossAsherForTelegraph({
+        x: 270,
+        y: 660,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 25,
+        telegraphTotalTicks: 50,
+      });
+      s.drawAsher(wgCustomDef, customDefBoss, 270, 660, 1, 'elite', true);
+    } finally {
+      mutableWorld.defenseLineY = origDefenseLineY;
+    }
+    const wgCustomChevTris = wgCustomDef.triangles.filter(
+      (t) => t.color === TELEGRAPH_BACKING_HEX && Math.abs(t.alpha - 0.86) < 1e-4,
+    );
+    expect(wgCustomChevTris.length, 'WebGL custom defenseLineY=760 emits clipped chevron backing tris').toBeGreaterThan(0);
+    for (const tri of wgCustomChevTris) {
+      for (const vy of [tri.y0, tri.y1, tri.y2]) {
+        expect(vy, 'R2 P1-4: WebGL lunge_surge chevron must stay <= custom defenseLineY (760)').toBeLessThanOrEqual(760 + 1e-4);
+      }
+    }
+
+    // Non-finite telegraphTicksLeft / telegraphTotalTicks must sanitize teleProgress to finite [0, 1] (zero NaN alpha on Canvas2D!)
+    for (const badTele of [
+      { telegraphTicksLeft: Number.NaN, telegraphTotalTicks: 50 },
+      { telegraphTicksLeft: Number.POSITIVE_INFINITY, telegraphTotalTicks: Number.POSITIVE_INFINITY },
+    ]) {
+      const c2dBadTele = createCanvas2DFallbackGraphics();
+      const badBoss = makeBossAsherForTelegraph({
+        x: 270,
+        y: 260,
+        telegraphKind: 'lunge_surge',
+        ...badTele,
+      });
+      s.drawAsher(c2dBadTele, badBoss, 270, 260, 1, 'elite', true);
+      for (const st of c2dBadTele.strokes) {
+        expect(Number.isFinite(st.alpha), 'R2 P1-4: Canvas2D lunge_surge stroke alpha must always be finite').toBe(true);
+      }
+    }
 
     s.events.emit('shutdown');
   });

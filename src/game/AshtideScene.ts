@@ -4202,6 +4202,17 @@ export class AshtideScene extends Phaser.Scene {
     minY: TOP_ENGAGE_Y,
     maxY: DEFENSE_LINE_Y,
   };
+  private readonly lungeClipBoundsScratch: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  } = {
+    minX: ROAD_LEFT,
+    maxX: ROAD_RIGHT,
+    minY: TOP_ENGAGE_Y,
+    maxY: DEFENSE_LINE_Y,
+  };
   private readonly asherMarkerOptScratch: {
     flashEnabled: boolean;
     flashIntensity: number;
@@ -7149,6 +7160,38 @@ export class AshtideScene extends Phaser.Scene {
       }
     };
 
+    const releaseDroppedNonTouchPointer = (
+      pointer: Phaser.Input.Pointer,
+      pointerId: number,
+      nowMs: number,
+    ): void => {
+      const wasKnownActive = this.activePointerIds.delete(pointerId);
+      if (wasKnownActive) {
+        const domPid = (pointer.event as { readonly pointerId?: number } | undefined)?.pointerId;
+        if (typeof domPid === 'number' && Number.isFinite(domPid)) {
+          this.acceptedNonTouchDomPointerIds.delete(domPid);
+          if (this.pendingCanvasDomPointerId === domPid) {
+            this.pendingCanvasDomPointerId = null;
+          }
+          if (this.fallbackMouseDomPointerId === domPid) {
+            this.fallbackMouseDomPointerId = null;
+          }
+        } else {
+          this.pendingCanvasDomPointerId = null;
+          this.fallbackMouseDomPointerId = null;
+        }
+      }
+      this.touchTracker.onPointerUp(pointerId, nowMs);
+      if (
+        this.activePointerIds.size === 0 &&
+        !this.touchTracker.isAimPointerActive() &&
+        !this.touchTracker.hasActiveTouchPointer()
+      ) {
+        this.pillPointerCaptured = false;
+        this.suppressLeftFireUntilRelease = false;
+      }
+    };
+
     const handlePointerMove = (pointer: Phaser.Input.Pointer): void => {
       const nowMs = this.getMonotonicNowMs();
       const wasTouch = this.isTouchPointer(pointer);
@@ -7307,6 +7350,8 @@ export class AshtideScene extends Phaser.Scene {
         }
         if (wasTouch && !isDown) {
           releaseDroppedTouchPointer(pointer, pointerId, nowMs);
+        } else if (!wasTouch && !isDown && !pointer.leftButtonDown() && !pointer.rightButtonDown()) {
+          releaseDroppedNonTouchPointer(pointer, pointerId, nowMs);
         }
         return;
       }
@@ -7348,6 +7393,8 @@ export class AshtideScene extends Phaser.Scene {
         }
         if (wasTouch && !isDown) {
           releaseDroppedTouchPointer(pointer, pointerId, nowMs);
+        } else if (!wasTouch && !isDown && !pointer.leftButtonDown() && !pointer.rightButtonDown()) {
+          releaseDroppedNonTouchPointer(pointer, pointerId, nowMs);
         }
         return;
       }
@@ -7406,6 +7453,8 @@ export class AshtideScene extends Phaser.Scene {
         }
         if (wasTouch && !isDown) {
           releaseDroppedTouchPointer(pointer, pointerId, nowMs);
+        } else if (!wasTouch && !isDown && !pointer.leftButtonDown() && !pointer.rightButtonDown()) {
+          releaseDroppedNonTouchPointer(pointer, pointerId, nowMs);
         }
         return;
       }
@@ -7455,42 +7504,13 @@ export class AshtideScene extends Phaser.Scene {
         this.touchTracker.isUiPointerCaptured(pointerId) ||
         this.touchTracker.isPointerSuppressed(pointerId)
       ) {
-        if (wasTouch && !isDown) {
-          releaseDroppedTouchPointer(pointer, pointerId, nowMs);
-        } else if (
-          !isDown &&
-          this.activePointerIds.size === 0 &&
-          !this.touchTracker.isAimPointerActive() &&
-          !this.touchTracker.hasActiveTouchPointer()
-        ) {
-          this.pillPointerCaptured = false;
-        }
         return;
       }
 
       if (wasTouch && !isDown) {
         releaseDroppedTouchPointer(pointer, pointerId, nowMs);
       } else if (!wasTouch && !isDown && !pointer.leftButtonDown() && !pointer.rightButtonDown()) {
-        const wasKnownActive = this.activePointerIds.delete(pointerId);
-        if (wasKnownActive) {
-          const domPid = (pointer.event as { readonly pointerId?: number } | undefined)?.pointerId;
-          if (typeof domPid === 'number' && Number.isFinite(domPid)) {
-            this.acceptedNonTouchDomPointerIds.delete(domPid);
-            if (this.fallbackMouseDomPointerId === domPid) {
-              this.fallbackMouseDomPointerId = null;
-            }
-          } else {
-            this.pendingCanvasDomPointerId = null;
-            this.fallbackMouseDomPointerId = null;
-          }
-        }
-        if (
-          this.activePointerIds.size === 0 &&
-          !this.touchTracker.isAimPointerActive() &&
-          !this.touchTracker.hasActiveTouchPointer()
-        ) {
-          this.pillPointerCaptured = false;
-        }
+        releaseDroppedNonTouchPointer(pointer, pointerId, nowMs);
       }
 
       if (
@@ -8292,7 +8312,10 @@ export class AshtideScene extends Phaser.Scene {
         const leftDown = pointer.leftButtonDown();
         if (!leftDown) {
           this.suppressLeftFireUntilRelease = false;
-          if (this.touchTracker.getAimPointerId() === pointerId) {
+          if (
+            !this.touchTracker.isUiPointerCaptured(pointerId) &&
+            !this.touchTracker.isPointerSuppressed(pointerId)
+          ) {
             this.touchTracker.onPointerUp(pointerId, nowMs);
           }
         }
@@ -22002,8 +22025,9 @@ export class AshtideScene extends Phaser.Scene {
       // Boss ability telegraphs: heat_flare (0.9s), lunge_surge (0.75s), & Veilcaster ranged_barrage (3-laser converging sightlines)
       const teleKind = asher.telegraphKind ?? null;
       const teleTotal = asher.telegraphTotalTicks ?? 0;
-      if (teleKind !== null && teleTotal > 0) {
-        const teleProgress = clamp(1 - (asher.telegraphTicksLeft ?? 0) / teleTotal, 0, 1);
+      if (teleKind !== null && Number.isFinite(teleTotal) && teleTotal > 0) {
+        const rawTeleProgress = 1 - (asher.telegraphTicksLeft ?? 0) / teleTotal;
+        const teleProgress = Number.isFinite(rawTeleProgress) ? clamp(rawTeleProgress, 0, 1) : 0;
         const telePhase = 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS);
         const teleFlashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
         const telePulse = teleFlashIntensity > 0 ? telePhase * teleFlashIntensity : 0;
@@ -22206,136 +22230,151 @@ export class AshtideScene extends Phaser.Scene {
           const lungeDefY = this.sim.world.defenseLineY;
           const chevHalfX = r * 0.58;
           const chevBackAlpha = 0.86;
-          for (let c = 0; c < 3; c += 1) {
-            const cyChev = cy + interruptArcR + 18 + c * 18;
-            if (cyChev - 8 >= lungeDefY) {
-              continue;
+          if (Number.isFinite(lungeDefY)) {
+            let lungeClipBounds: {
+              readonly minX: number;
+              readonly maxX: number;
+              readonly minY: number;
+              readonly maxY: number;
+            } = WORLD_HIGHWAY_CLIP_BOUNDS;
+            if (lungeDefY < WORLD_HIGHWAY_CLIP_BOUNDS.maxY) {
+              this.lungeClipBoundsScratch.minX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
+              this.lungeClipBoundsScratch.maxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
+              this.lungeClipBoundsScratch.minY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
+              this.lungeClipBoundsScratch.maxY = lungeDefY;
+              lungeClipBounds = this.lungeClipBoundsScratch;
             }
-            const chevAlpha = clamp(
-              0.84 - c * 0.02 + teleProgress * 0.08 + 0.04 * teleFlashIntensity,
-              0.8,
-              0.96,
-            );
-            const leftX = cx - chevHalfX;
-            const rightX = cx + chevHalfX;
-            const topY = cyChev - 8;
-            const tipY = cyChev + 4;
-            if (hasFastTri) {
-              // Paint both 5.0px dark backing arms strictly before both 2.8px foreground arms (zero apex self-occlusion, 0 strokePath)
-              fillThickLineFast(
-                g,
-                leftX,
-                topY,
-                cx,
-                tipY,
-                5.0,
-                0x0d1015,
-                chevBackAlpha,
-                WORLD_HIGHWAY_CLIP_BOUNDS,
-              );
-              fillThickLineFast(
-                g,
-                cx,
-                tipY,
-                rightX,
-                topY,
-                5.0,
-                0x0d1015,
-                chevBackAlpha,
-                WORLD_HIGHWAY_CLIP_BOUNDS,
-              );
-              fillThickLineFast(
-                g,
-                leftX,
-                topY,
-                cx,
-                tipY,
-                2.8,
-                chargeColor,
-                chevAlpha,
-                WORLD_HIGHWAY_CLIP_BOUNDS,
-              );
-              fillThickLineFast(
-                g,
-                cx,
-                tipY,
-                rightX,
-                topY,
-                2.8,
-                chargeColor,
-                chevAlpha,
-                WORLD_HIGHWAY_CLIP_BOUNDS,
-              );
-            } else {
-              // Canvas2D fallback: inset clip bounds by backingHalfW = 2.5 for BOTH passes and emit two separate 2-point miter-free segments
-              const backingHalfW = 2.5;
-              const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX + backingHalfW;
-              const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX - backingHalfW;
-              const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY + backingHalfW;
-              const clipMaxY = Math.min(WORLD_HIGHWAY_CLIP_BOUNDS.maxY, lungeDefY) - backingHalfW;
-              if (
-                !(clipMinX < clipMaxX) ||
-                !(clipMinY < clipMaxY) ||
-                !Number.isFinite(cx) ||
-                !Number.isFinite(cy) ||
-                !Number.isFinite(r)
-              ) {
+            for (let c = 0; c < 3; c += 1) {
+              const cyChev = cy + interruptArcR + 18 + c * 18;
+              if (cyChev - 8 >= lungeDefY) {
                 continue;
               }
-              for (let pass = 0; pass < 2; pass += 1) {
-                const segWidth = pass === 0 ? 5.0 : 2.8;
-                const segColor = pass === 0 ? 0x0d1015 : chargeColor;
-                const segAlpha = pass === 0 ? chevBackAlpha : chevAlpha;
-                for (let arm = 0; arm < 2; arm += 1) {
-                  const ax0 = arm === 0 ? leftX : cx;
-                  const ay0 = arm === 0 ? topY : tipY;
-                  const ax1 = arm === 0 ? cx : rightX;
-                  const ay1 = arm === 0 ? tipY : topY;
-                  const dx = ax1 - ax0;
-                  const dy = ay1 - ay0;
-                  let t0 = 0;
-                  let t1 = 1;
-                  let visible = true;
-                  for (let edge = 0; edge < 4; edge += 1) {
-                    const p = edge === 0 ? -dx : edge === 1 ? dx : edge === 2 ? -dy : dy;
-                    const q =
-                      edge === 0
-                        ? ax0 - clipMinX
-                        : edge === 1
-                          ? clipMaxX - ax0
-                          : edge === 2
-                            ? ay0 - clipMinY
-                            : clipMaxY - ay0;
-                    if (p === 0) {
-                      if (q < 0) {
-                        visible = false;
-                        break;
-                      }
-                    } else {
-                      const rT = q / p;
-                      if (p < 0) {
-                        if (rT > t1) {
+              const chevAlpha = clamp(
+                0.84 - c * 0.02 + teleProgress * 0.08 + 0.04 * teleFlashIntensity,
+                0.8,
+                0.96,
+              );
+              const leftX = cx - chevHalfX;
+              const rightX = cx + chevHalfX;
+              const topY = cyChev - 8;
+              const tipY = cyChev + 4;
+              if (hasFastTri) {
+                // Paint both 5.0px dark backing arms strictly before both 2.8px foreground arms (zero apex self-occlusion, 0 strokePath)
+                fillThickLineFast(
+                  g,
+                  leftX,
+                  topY,
+                  cx,
+                  tipY,
+                  5.0,
+                  0x0d1015,
+                  chevBackAlpha,
+                  lungeClipBounds,
+                );
+                fillThickLineFast(
+                  g,
+                  cx,
+                  tipY,
+                  rightX,
+                  topY,
+                  5.0,
+                  0x0d1015,
+                  chevBackAlpha,
+                  lungeClipBounds,
+                );
+                fillThickLineFast(
+                  g,
+                  leftX,
+                  topY,
+                  cx,
+                  tipY,
+                  2.8,
+                  chargeColor,
+                  chevAlpha,
+                  lungeClipBounds,
+                );
+                fillThickLineFast(
+                  g,
+                  cx,
+                  tipY,
+                  rightX,
+                  topY,
+                  2.8,
+                  chargeColor,
+                  chevAlpha,
+                  lungeClipBounds,
+                );
+              } else {
+                // Canvas2D fallback: inset clip bounds by backingHalfW = 2.5 for BOTH passes and emit two separate 2-point miter-free segments
+                const backingHalfW = 2.5;
+                const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX + backingHalfW;
+                const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX - backingHalfW;
+                const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY + backingHalfW;
+                const clipMaxY = Math.min(WORLD_HIGHWAY_CLIP_BOUNDS.maxY, lungeDefY) - backingHalfW;
+                if (
+                  !(clipMinX < clipMaxX) ||
+                  !(clipMinY < clipMaxY) ||
+                  !Number.isFinite(cx) ||
+                  !Number.isFinite(cy) ||
+                  !Number.isFinite(r)
+                ) {
+                  continue;
+                }
+                for (let pass = 0; pass < 2; pass += 1) {
+                  const segWidth = pass === 0 ? 5.0 : 2.8;
+                  const segColor = pass === 0 ? 0x0d1015 : chargeColor;
+                  const segAlpha = pass === 0 ? chevBackAlpha : chevAlpha;
+                  for (let arm = 0; arm < 2; arm += 1) {
+                    const ax0 = arm === 0 ? leftX : cx;
+                    const ay0 = arm === 0 ? topY : tipY;
+                    const ax1 = arm === 0 ? cx : rightX;
+                    const ay1 = arm === 0 ? tipY : topY;
+                    const dx = ax1 - ax0;
+                    const dy = ay1 - ay0;
+                    let t0 = 0;
+                    let t1 = 1;
+                    let visible = true;
+                    for (let edge = 0; edge < 4; edge += 1) {
+                      const p = edge === 0 ? -dx : edge === 1 ? dx : edge === 2 ? -dy : dy;
+                      const q =
+                        edge === 0
+                          ? ax0 - clipMinX
+                          : edge === 1
+                            ? clipMaxX - ax0
+                            : edge === 2
+                              ? ay0 - clipMinY
+                              : clipMaxY - ay0;
+                      if (p === 0) {
+                        if (q < 0) {
                           visible = false;
                           break;
                         }
-                        if (rT > t0) t0 = rT;
                       } else {
-                        if (rT < t0) {
-                          visible = false;
-                          break;
+                        const rT = q / p;
+                        if (p < 0) {
+                          if (rT > t1) {
+                            visible = false;
+                            break;
+                          }
+                          if (rT > t0) t0 = rT;
+                        } else {
+                          if (rT < t0) {
+                            visible = false;
+                            break;
+                          }
+                          if (rT < t1) t1 = rT;
                         }
-                        if (rT < t1) t1 = rT;
                       }
                     }
+                    if (!visible || t1 <= t0) {
+                      continue;
+                    }
+                    g.lineStyle(segWidth, segColor, segAlpha);
+                    g.beginPath();
+                    g.moveTo(ax0 + t0 * dx, ay0 + t0 * dy);
+                    g.lineTo(ax0 + t1 * dx, ay0 + t1 * dy);
+                    g.strokePath();
                   }
-                  if (!visible || t1 <= t0) {
-                    continue;
-                  }
-                  g.lineStyle(segWidth, segColor, segAlpha);
-                  g.beginPath();
-                  g.moveTo(ax0 + t0 * dx, ay0 + t0 * dy);
-                  g.lineTo(ax0 + t1 * dx, ay0 + t1 * dy);
-                  g.strokePath();
                 }
               }
             }
@@ -24657,8 +24696,8 @@ export class AshtideScene extends Phaser.Scene {
             : 0;
           const surgeColor = hudFlashVis ? lerpColor(0xf59e0b, 0xfbbf24, hudFi) : 0xf59e0b;
           const surgeAlpha = 0.86 + 0.12 * hudFi * (0.4 + 0.6 * surgePulse);
-          const surgeX = heatBarX + heatBarW * startRatio;
-          const surgeW = Math.max(2, heatBarW * (projRatio - startRatio));
+          const surgeW = Math.min(heatBarW, Math.max(2, heatBarW * (projRatio - startRatio)));
+          const surgeX = Math.min(heatBarX + heatBarW - surgeW, heatBarX + heatBarW * startRatio);
           g.fillStyle(surgeColor, surgeAlpha);
           g.fillRect(surgeX, heatBarY, surgeW, heatBarH);
           const emGov = this.sim.expansionMods;
@@ -26783,7 +26822,13 @@ export class AshtideScene extends Phaser.Scene {
     const blasts = this.bossDeathFx.getActiveExplosionsView();
     for (let i = 0; i < blasts.length; i += 1) {
       const b = blasts[i];
-      if (!b || b.alpha <= 0.01) {
+      if (
+        !b ||
+        b.alpha <= 0.01 ||
+        !Number.isFinite(b.x) ||
+        !Number.isFinite(b.y) ||
+        !Number.isFinite(b.radius)
+      ) {
         continue;
       }
       fx.fillStyle(b.outerColor, b.alpha * 0.42);
@@ -26888,7 +26933,12 @@ export class AshtideScene extends Phaser.Scene {
               true,
             );
           }
-        } else {
+        } else if (
+          Number.isFinite(b.x) &&
+          Number.isFinite(b.y) &&
+          Number.isFinite(rayInner) &&
+          Number.isFinite(rayOuter)
+        ) {
           for (let pass = 0; pass < 2; pass += 1) {
             // Use the 4.0px backing half-width (2.0px) on BOTH passes so Pass 0 strictly backs 100% of Pass 1 ink
             // with zero 0.9px unbacked overhang and zero stroke bleed outside WORLD_HIGHWAY_CLIP_BOUNDS
@@ -26897,7 +26947,7 @@ export class AshtideScene extends Phaser.Scene {
             const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX - halfWidth;
             const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY + halfWidth;
             const clipMaxY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY - halfWidth;
-            if (clipMaxX <= clipMinX || clipMaxY <= clipMinY) {
+            if (!(clipMinX < clipMaxX) || !(clipMinY < clipMaxY)) {
               continue;
             }
             let styledRay = false;

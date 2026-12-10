@@ -792,8 +792,9 @@ export function drawDefenseLineProximityCue(
     }
 
     const bobY = tone.effectiveFlash * 1.4 * tone.pulseWave;
+    const bkApexVt = (bkLineW * 0.5 * Math.hypot(chevHalfW, chevH)) / chevHalfW;
     const minWingY = clipMinY + strokePad;
-    const maxTipY = chevronMaxY - strokePad;
+    const maxTipY = chevronMaxY - Math.max(strokePad, bkApexVt);
     if (maxTipY < minWingY + 2) {
       continue;
     }
@@ -809,14 +810,15 @@ export function drawDefenseLineProximityCue(
     }
 
     if (useWebGL) {
-      // Pass 1: Dark backing chevrons (batched fillStyle)
+      // Pass 1: Dark backing chevrons (batched fillStyle); preserve exact V-slope parity via bkWingY so wingtips stay 100% backed
       g.fillStyle(tone.backingColor, tone.backingAlpha);
       const bkHalfW = chevHalfW + 1.0;
+      const bkWingY = tipY - (bkHalfW / chevHalfW) * (tipY - wingY);
       if (chevronCount === 3) {
         drawChevronWebGL(
           g,
           segCenterX - spread,
-          wingY,
+          bkWingY,
           tipY,
           bkHalfW,
           bkLineW,
@@ -828,7 +830,7 @@ export function drawDefenseLineProximityCue(
         drawChevronWebGL(
           g,
           segCenterX,
-          wingY,
+          bkWingY,
           tipY,
           bkHalfW,
           bkLineW,
@@ -840,7 +842,7 @@ export function drawDefenseLineProximityCue(
         drawChevronWebGL(
           g,
           segCenterX + spread,
-          wingY,
+          bkWingY,
           tipY,
           bkHalfW,
           bkLineW,
@@ -853,7 +855,7 @@ export function drawDefenseLineProximityCue(
         drawChevronWebGL(
           g,
           segCenterX - spread,
-          wingY,
+          bkWingY,
           tipY,
           bkHalfW,
           bkLineW,
@@ -865,7 +867,7 @@ export function drawDefenseLineProximityCue(
         drawChevronWebGL(
           g,
           segCenterX + spread,
-          wingY,
+          bkWingY,
           tipY,
           bkHalfW,
           bkLineW,
@@ -878,7 +880,7 @@ export function drawDefenseLineProximityCue(
         drawChevronWebGL(
           g,
           segCenterX,
-          wingY,
+          bkWingY,
           tipY,
           bkHalfW,
           bkLineW,
