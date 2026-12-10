@@ -304,8 +304,8 @@ describe('onboardingTouchRenderer draw safety & behavioral coverage', () => {
     });
     assertCleanRecorder(recAim);
     assertInsideViewport(recAim);
-    expect(recAim.rects.length).toBeGreaterThanOrEqual(10); // banner + 4 border + badge + track + 2 end ticks + center pip
-    expect(recAim.tris.length).toBe(2); // left & right sweeping chevrons
+    expect(recAim.rects.length).toBeGreaterThanOrEqual(11); // banner + 4 border + badge + 4 Pass-0 dark backing + track + 2 end ticks + center pip
+    expect(recAim.tris.length).toBe(4); // 2 Pass-0 dark backing + 2 sweeping chevrons
 
     // Complete Step 1 -> Step 2 active WITH green confirmation toast active!
     ctrl.recordAimMove(200, 460);
@@ -704,8 +704,12 @@ describe('WCAG 1.4.11 & 1.4.3 contrast verification', () => {
     expect(bannerTopBorder).toBeDefined();
     expect(blendedContrast(bannerTopBorder!.color, bannerTopBorder!.alpha, asphalt)).toBeGreaterThanOrEqual(3.0);
     expect(blendedContrast(bannerTopBorder!.color, bannerTopBorder!.alpha, c.bannerFill)).toBeGreaterThanOrEqual(3.0);
-    expect(recAim.tris.length).toBe(2);
-    for (const tri of recAim.tris) {
+    expect(recAim.tris.length).toBe(4);
+    const aimBackTris = recAim.tris.filter((t) => t.color === c.touchTetherBacking);
+    const aimFgTris = recAim.tris.filter((t) => t.color !== c.touchTetherBacking);
+    expect(aimBackTris.length).toBe(2);
+    expect(aimFgTris.length).toBe(2);
+    for (const tri of aimFgTris) {
       expect(blendedContrast(tri.color, tri.alpha, asphalt)).toBeGreaterThanOrEqual(3.0);
     }
 
@@ -1283,13 +1287,13 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
       assertCleanRecorder(rec);
       assertInsideViewport(rec);
       expect(rec.rects.filter((r) => r.y < 160)).toHaveLength(0);
-      // Mid-highway road_aim dark backing (3 rects) + track & end ticks (3 rects) + pip (1 rect) = 7 rects around y=470, plus deferred road hint pill (1 fill + 4 border rects inside ONBOARDING_ROAD_HINT_RECT) + 2 chevrons
+      // Mid-highway road_aim dark backing (3 track + 1 center pip = 4 rects) + track & end ticks (3 rects) + pip (1 rect) = 8 rects around y=470, plus deferred road hint pill (1 fill + 4 border rects inside ONBOARDING_ROAD_HINT_RECT) + 4 tris (2 dark backing + 2 fg chevrons)
       const guideRects = rec.rects.filter((r) => r.y < ONBOARDING_ROAD_HINT_RECT.y);
       const hintRects = rec.rects.filter((r) => rectContains(ONBOARDING_ROAD_HINT_RECT, r));
-      expect(rec.rects.length).toBe(12);
-      expect(guideRects.length).toBe(7);
+      expect(rec.rects.length).toBe(13);
+      expect(guideRects.length).toBe(8);
       expect(hintRects.length).toBe(5);
-      expect(rec.tris.length).toBe(2);
+      expect(rec.tris.length).toBe(4);
       for (const r of guideRects) {
         expect(Math.abs(r.y + r.h * 0.5 - ONBOARDING_ROAD_GUIDE_Y)).toBeLessThanOrEqual(4);
       }
@@ -1492,7 +1496,7 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
     });
     assertCleanRecorder(recDeferred);
     expect(recDeferred.rects.filter((r) => r.y < 200)).toHaveLength(0);
-    expect(recDeferred.tris).toHaveLength(2);
+    expect(recDeferred.tris).toHaveLength(4);
   });
 
   it('BUG-5B: GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT cleanly frames #21 cap & vertical bars with zero border overlap and clears AUDIO_PILL (x=382)', () => {
@@ -1668,11 +1672,11 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
       expect(recNoPill.rects.filter((r) => rectContains(ONBOARDING_ROAD_HINT_RECT, r))).toHaveLength(0);
     }
 
-    // showRoadHint: false with deferBanner: true suppresses hint pill while preserving the 3 dark-backed + 3 aimTrack + 1 pip road_aim rects (7 total) + 2 chevrons
+    // showRoadHint: false with deferBanner: true suppresses hint pill while preserving the 4 dark-backed + 3 aimTrack + 1 pip road_aim rects (8 total) + 4 tris (2 dark backing + 2 fg chevrons)
     const recSuppressed = renderAim(250, true, 1, true, false);
     expect(recSuppressed.rects.filter((r) => rectContains(ONBOARDING_ROAD_HINT_RECT, r))).toHaveLength(0);
-    expect(recSuppressed.rects).toHaveLength(7);
-    expect(recSuppressed.tris).toHaveLength(2);
+    expect(recSuppressed.rects).toHaveLength(8);
+    expect(recSuppressed.tris).toHaveLength(4);
 
     const offA = renderAim(100, false, 1, true);
     const offB = renderAim(450, false, 0.25, true);
