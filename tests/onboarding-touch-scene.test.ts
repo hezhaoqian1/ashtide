@@ -8116,4 +8116,65 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       win.location.search = prevSearch;
     }
   });
+
+  it('45. [R1-C Deep-Audit Repro] Real natural cooling while holding touch cool pad across 0.55/0.50 thresholds preserves cool-hold confirm toast & mastery, and NaN throttle_change tier never pollutes lastKnownThrottleTier', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // 1. Activate touch mode and trigger near_overheat on Tide 2
+    s.bannerTimerMs = 0;
+    s.sim.tide = 2;
+    s.sim.phase = 'combat';
+    s.input.emit('pointerdown', makePointer(1, 200, 480, true, true));
+    s.input.emit('pointerup', makePointer(1, 200, 480, true, false));
+    s.sim.turret.throttleTier = 2;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.91;
+    s.sim.turret.overheated = false;
+    scene.update(100, 16.67);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+    // 2. Start holding touch cool pad at heatRatio = 0.56 (just above 0.55 early dismiss)
+    // and let real 60Hz cooling drop heat naturally across BOTH 0.55 and 0.50 during the 250ms hold!
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.56;
+    const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+    const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+    s.input.emit('pointerdown', makePointer(2, coolX, coolY, true, true));
+    for (let f = 0; f < 7; f += 1) {
+      scene.update(150 + f * 50, 50);
+    }
+    s.input.emit('pointerup', makePointer(2, coolX, coolY, true, false));
+
+    // Heat genuinely cooled below 0.50 during the hold, yet confirm toast & mastery MUST succeed!
+    expect(s.sim.turret.heat / s.sim.turret.spec.maxHeat).toBeLessThan(0.5);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(true);
+    expect(s.onboardingConfirmLabel.text).toBe('控温生效 · 停火可快冷');
+
+    // Subsequent overheat on Tide 3 must NOT re-trigger rescue (mastery latched)
+    s.sim.tide = 3;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+    s.sim.turret.overheated = true;
+    s.sim.turret.throttleTier = 2;
+    scene.update(2000, 50);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+
+    // 3. Non-finite ev.tier on throttle_change MUST NOT pollute lastKnownThrottleTier
+    const tierProbe = s as unknown as { lastKnownThrottleTier: number | null };
+    tierProbe.lastKnownThrottleTier = 2;
+    s.consumeSimEvents([
+      { type: 'throttle_change', tick: 200, prevTier: 2, tier: Number.NaN },
+    ]);
+    expect(tierProbe.lastKnownThrottleTier).toBe(2);
+
+    s.events.emit('shutdown');
+  });
 });

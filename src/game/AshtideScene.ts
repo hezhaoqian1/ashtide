@@ -12006,14 +12006,17 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'throttle_change': {
           const prevTier = Number.isFinite(ev.prevTier) ? ev.prevTier : this.lastKnownThrottleTier;
-          this.lastKnownThrottleTier = ev.tier;
+          const nextTierFinite = Number.isFinite(ev.tier);
+          if (nextTierFinite) {
+            this.lastKnownThrottleTier = ev.tier;
+          }
           this.throttleSwitchFlashMs = 0;
           if (!this.onboardingFlow.isDisabled()) {
             if (!this.onboardingFlow.isCompleted()) {
               this.onboardingFlow.recordThrottleChange();
               this.flushOnboardingPersistPatch();
             }
-            if (prevTier !== null && ev.tier < prevTier) {
+            if (prevTier !== null && nextTierFinite && ev.tier < prevTier) {
               const maxHeat = this.sim.turret.spec.maxHeat;
               const heatRatio =
                 Number.isFinite(maxHeat) && maxHeat > 0 ? this.sim.turret.heat / maxHeat : 0;
@@ -14655,6 +14658,24 @@ export class AshtideScene extends Phaser.Scene {
       this.soundEngine.playRedlineWarnPulse(redlineState.heatRatio);
     }
 
+    if (!this.isMetaPersistenceDisabled() && !this.onboardingFlow.isDisabled()) {
+      const manualCoolHold = this.touchTracker.isCoolPadHeld() || this.pointerDownRight;
+      const leftHeld = this.pointerDownLeft || this.leftClickBuffered;
+      const manualPause = manualCoolHold || ((this.spaceKey?.isDown ?? false) && !leftHeld);
+      if (manualPause && this.sim.phase === 'combat' && !this.sim.turret.overheated) {
+        if (effDtMs > 0) {
+          this.onboardingFlow.recordManualCoolHold(
+            effDtMs,
+            redlineState.heatRatio,
+            false,
+            this.sim.phase,
+          );
+        }
+      } else {
+        this.onboardingFlow.resetManualCoolHold();
+      }
+    }
+
     if (this.sim.phase === 'combat' || this.sim.phase === 'intermission') {
       const bossWarn = this.bossPresentation.getState().warning;
       const bossWarningActive = bossWarn.warningActive && bossWarn.bannerAlpha > 0.02;
@@ -14687,24 +14708,6 @@ export class AshtideScene extends Phaser.Scene {
       }
     } else {
       this.syncOnboardingThermalRescueState();
-    }
-
-    if (!this.isMetaPersistenceDisabled() && !this.onboardingFlow.isDisabled()) {
-      const manualCoolHold = this.touchTracker.isCoolPadHeld() || this.pointerDownRight;
-      const leftHeld = this.pointerDownLeft || this.leftClickBuffered;
-      const manualPause = manualCoolHold || ((this.spaceKey?.isDown ?? false) && !leftHeld);
-      if (manualPause && this.sim.phase === 'combat' && !this.sim.turret.overheated) {
-        if (effDtMs > 0) {
-          this.onboardingFlow.recordManualCoolHold(
-            effDtMs,
-            redlineState.heatRatio,
-            false,
-            this.sim.phase,
-          );
-        }
-      } else {
-        this.onboardingFlow.resetManualCoolHold();
-      }
     }
 
     // Overheat lockout "哑火" (misfire) feedback when player attempts to fire while jammed (pauses during hitstop freeze)

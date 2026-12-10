@@ -1586,6 +1586,88 @@ describe('OnboardingFlowController', () => {
     expect(holdResetCtrl.recordManualCoolHold(100, 0.75, false, 'combat')).toBe(false);
     expect(holdResetCtrl.recordThermalState(2, 0.91, false, 2, 'combat')).toBe(true);
   });
+
+  it('R1-C deep-audit repros: preserves near_overheat during active manualCoolHold across 0.55/0.50 thresholds, truncates/guards throttleTier bounds, and refreshes confirm toast duration on Tier 2->1->0 upgrade', () => {
+    // [P1] Holding manual cool while heat naturally drops below 0.55 and 0.50 MUST keep near_overheat alive
+    // until 250ms completes, preserving confirm toast, stepCompletedCue, and cooldownMastered
+    const holdCtrl = new OnboardingFlowController({
+      initialProgress: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    expect(holdCtrl.recordThermalState(2, 0.9, false, 2, 'combat')).toBe(true);
+    expect(holdCtrl.isThermalRescueActive()).toBe(true);
+    expect(holdCtrl.recordManualCoolHold(150, 0.58, false, 'combat')).toBe(false);
+    // Heat drops below 0.55 (early dismiss threshold) while still holding
+    expect(holdCtrl.recordThermalState(2, 0.52, false, 2, 'combat')).toBe(false);
+    expect(holdCtrl.isThermalRescueActive()).toBe(true);
+    // Heat drops below 0.50 (manual cool min ratio) while still holding
+    expect(holdCtrl.recordThermalState(2, 0.46, false, 2, 'combat')).toBe(false);
+    expect(holdCtrl.isThermalRescueActive()).toBe(true);
+    // Completing remaining 100ms MUST master cooldown AND emit confirm toast + cue
+    expect(holdCtrl.recordManualCoolHold(100, 0.46, false, 'combat')).toBe(true);
+    expect(holdCtrl.isThermalRescueActive()).toBe(false);
+    expect(holdCtrl.consumeStepCompletedCue()).toBe(true);
+    const holdView = holdCtrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 300,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(holdView.confirmText).toBe('控温生效 · 停火可快冷');
+    expect(holdView.confirmAlpha).toBe(1);
+    expect(holdCtrl.recordThermalState(3, 1.0, true, 2, 'combat')).toBe(false);
+
+    // [P2-1] Fractional tier 0.5 truncates to 0 (no false overheat_lock); near_overheat clears at tier <= 0; negative tier rejected
+    const tierCtrl = new OnboardingFlowController({
+      initialProgress: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    expect(tierCtrl.recordThermalState(2, 1.0, true, 0.5, 'combat')).toBe(false);
+    expect(tierCtrl.isThermalRescueActive()).toBe(false);
+    expect(tierCtrl.recordThrottleDown(0.9, true, -1, 'combat')).toBe(false);
+    expect(tierCtrl.recordThermalState(2, 0.92, false, 2, 'combat')).toBe(true);
+    expect(tierCtrl.isThermalRescueActive()).toBe(true);
+    // Direct state shift to tier 0 without overheat clears stale near_overheat prompt
+    expect(tierCtrl.recordThermalState(2, 0.8, false, 0, 'combat')).toBe(false);
+    expect(tierCtrl.isThermalRescueActive()).toBe(false);
+
+    // [P2-2] Tier 2 -> 1 -> 0 confirm upgrade near end of 1100ms toast refreshes full confirmRemainingMs (alpha back to 1)
+    const upgradeCtrl = new OnboardingFlowController({
+      initialProgress: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    expect(upgradeCtrl.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(true);
+    expect(upgradeCtrl.recordThrottleDown(1.0, true, 1, 'combat')).toBe(true);
+    upgradeCtrl.step(950, 'combat', false);
+    const fadingView = upgradeCtrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 1000,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(fadingView.confirmText).toBe('控温生效 · 再降省热档可边打边冷');
+    expect(fadingView.confirmAlpha).toBeLessThan(0.5);
+    expect(upgradeCtrl.recordThrottleDown(0.95, true, 0, 'combat')).toBe(false);
+    const refreshedView = upgradeCtrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 1050,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(refreshedView.confirmText).toBe('控温生效 · 省热档可边打边冷');
+    expect(refreshedView.confirmAlpha).toBe(1);
+    // Still full opacity 500ms later (would have expired at 1100ms without refresh!)
+    upgradeCtrl.step(500, 'combat', false);
+    const after500View = upgradeCtrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 1550,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(after500View.confirmText).toBe('控温生效 · 省热档可边打边冷');
+    expect(after500View.confirmAlpha).toBe(1);
+  });
 });
 
 describe('TouchControls & TouchInputTracker', () => {

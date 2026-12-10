@@ -575,20 +575,21 @@ export class OnboardingFlowController {
       return false;
     }
 
+    const tier = Math.trunc(throttleTier);
     const deferredByBanner = bannerDeferred === true;
     const deferredByHud = deferredByBanner || this.confirmRemainingMs > 0;
 
     if (this.thermalRescueMode !== 'none') {
-      if (overheated && throttleTier <= 0) {
+      if (tier <= 0) {
         this.thermalRescueMode = 'none';
         this.thermalRescueRemainingMs = 0;
         return false;
       }
-      if (overheated && throttleTier > 0 && this.thermalRescueMode === 'near_overheat') {
+      if (overheated && tier > 0 && this.thermalRescueMode === 'near_overheat') {
         this.thermalRescueMode = 'overheat_lock';
         this.thermalRescueRemainingMs = ONBOARDING_THERMAL_RESCUE_DURATION_MS;
       } else if (this.thermalRescueMode === 'overheat_lock' && !overheated) {
-        if (throttleTier >= 2 && heatRatio >= ONBOARDING_THERMAL_NEAR_OVERHEAT_RATIO) {
+        if (tier >= 2 && heatRatio >= ONBOARDING_THERMAL_NEAR_OVERHEAT_RATIO) {
           this.thermalRescueMode = 'near_overheat';
           this.thermalRescueRemainingMs = ONBOARDING_THERMAL_RESCUE_DURATION_MS;
         } else {
@@ -599,6 +600,7 @@ export class OnboardingFlowController {
         this.thermalRescueMode === 'near_overheat' &&
         !deferredByHud &&
         !overheated &&
+        this.manualCoolHoldMs <= 0 &&
         heatRatio < THERMAL_RESCUE_EARLY_DISMISS_RATIO
       ) {
         this.thermalRescueMode = 'none';
@@ -625,10 +627,10 @@ export class OnboardingFlowController {
     }
 
     const desired: 'none' | 'near_overheat' | 'overheat_lock' = overheated
-      ? throttleTier > 0
+      ? tier > 0
         ? 'overheat_lock'
         : 'none'
-      : throttleTier >= 2 && heatRatio >= ONBOARDING_THERMAL_NEAR_OVERHEAT_RATIO
+      : tier >= 2 && heatRatio >= ONBOARDING_THERMAL_NEAR_OVERHEAT_RATIO
         ? 'near_overheat'
         : 'none';
 
@@ -682,13 +684,16 @@ export class OnboardingFlowController {
       return false;
     }
     const tier = Math.trunc(newTier);
+    if (tier < 0) {
+      return false;
+    }
     if (this.cooldownMastered) {
       if (
-        tier <= 0 &&
+        tier === 0 &&
         this.confirmRemainingMs > 0 &&
         this.confirmText === CONFIRM_THERMAL_DOWNSHIFT_STEP_TEXT
       ) {
-        this.confirmText = CONFIRM_THERMAL_DOWNSHIFT_COOL_TEXT;
+        this.setConfirmToast(CONFIRM_THERMAL_DOWNSHIFT_COOL_TEXT, ONBOARDING_CONFIRM_STEP_MS);
       }
       return false;
     }
