@@ -126,11 +126,11 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(/\bMath\.random\b|\bDate\.now\b|\bperformance\.now\b|\bwindow\b|\bdocument\b|\bphaser\b|\bshockwave\b|\bas\s+any\b/i.test(simSrc)).toBe(false);
   });
 
-  it('#26 chassis-cryo-inversion-core: shifts Redline to [10%,30%], scales >35% fireRate down to 0.46x floor, cuts OH lock 15%, cools at 0.90x', () => {
+  it('#26 chassis-cryo-inversion-core: shifts Redline to [10%,35%], scales >45% fireRate down to 0.67x at 100% (-6%/10%), cuts OH lock 25%, cools at 0.90x, excludes cinderlob', () => {
     const s = makeSim(2601, { damage: 100, fireRate: 5, heatPerShot: 5, coolRate: 20, overheatCoolRate: 25, overheatUnlockRatio: 0.25 }, 5);
     expect(applyUpgradeCard(s, 'chassis-cryo-inversion-core')).toBe(true);
     expect(s.turret.redlineMinRatio).toBe(0.1);
-    expect(s.turret.redlineMaxRatio).toBe(0.3);
+    expect(s.turret.redlineMaxRatio).toBe(0.35);
     expect(s.turret.spec.coolRate).toBeCloseTo(18, 2);
 
     const probe = (heat: number): { dmg: number; cd: number; inRedline: boolean } => {
@@ -146,16 +146,17 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
       return { dmg: 1000 - target.hp, cd, inRedline: fireEv?.type === 'fire' && fireEv.inRedline === true };
     };
 
-    const [at0, at20, at45, at65, at80, at95, at99] = [0, 20, 45, 65, 80, 95, 99].map(probe) as ReturnType<typeof probe>[];
-    expect(at0!.inRedline).toBe(false); expect(at0!.dmg).toBeCloseTo(100, 1);
-    expect(at20!.inRedline).toBe(true); expect(at20!.dmg).toBeCloseTo(145, 1); expect(at20!.cd).toBeCloseTo(1 / 5, 4);
-    expect(at45!.inRedline).toBe(false); expect(at45!.dmg).toBeCloseTo(100, 1); expect(at45!.cd).toBeCloseTo(1 / (5 * 0.91), 4);
-    expect(at65!.cd).toBeCloseTo(1 / (5 * 0.73), 4);
-    expect(at80!.inRedline).toBe(false); expect(at80!.dmg).toBeCloseTo(100, 1);
-    expect(at95!.cd).toBeCloseTo(1 / (5 * 0.46), 4);
-    expect(at99!.cd).toBeCloseTo(1 / (5 * 0.46), 4);
+    const [at0, at20, at33, at44, at65, at80, at95, at100] = [0, 20, 33, 44, 65, 80, 95, 100].map(probe) as ReturnType<typeof probe>[];
+    expect(at0!.inRedline).toBe(false); expect(at0!.dmg).toBeCloseTo(100, 1); expect(at0!.cd).toBeCloseTo(1 / 5, 4);
+    expect(at20!.inRedline).toBe(true); expect(at20!.dmg).toBeCloseTo(145, 1); expect(at20!.cd).toBeCloseTo(1 / (5 * 1.35), 4);
+    expect(at33!.inRedline).toBe(true); expect(at33!.dmg).toBeCloseTo(145, 1); expect(at33!.cd).toBeCloseTo(1 / (5 * 1.35), 4);
+    expect(at44!.inRedline).toBe(false); expect(at44!.dmg).toBeCloseTo(100, 1); expect(at44!.cd).toBeCloseTo(1 / 5, 4);
+    expect(at65!.cd).toBeCloseTo(1 / (5 * 0.88), 4);
+    expect(at80!.inRedline).toBe(false); expect(at80!.dmg).toBeCloseTo(100, 1); expect(at80!.cd).toBeCloseTo(1 / (5 * 0.79), 4);
+    expect(at95!.cd).toBeCloseTo(1 / (5 * 0.7), 4);
+    expect(at100!.cd).toBeCloseTo(1 / (5 * 0.67), 4);
 
-    // Overheat lock 15% shorter (0.85x) & passive cooling 0.90x in real stepSim
+    // Overheat lock 25% shorter (0.75x) & passive cooling 0.90x in real stepSim
     const measureOh = (withCard: boolean): { ticks: number; lockSec: number } => {
       const m = makeSim(2603, { fireRate: 10, heatPerShot: 60, coolRate: 20, overheatCoolRate: 25, overheatUnlockRatio: 0.25 }, 5);
       if (withCard) applyUpgradeCard(m, 'chassis-cryo-inversion-core');
@@ -168,8 +169,8 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     };
     const baseOh = measureOh(false);
     const cryoOh = measureOh(true);
-    expect(cryoOh.lockSec).toBeCloseTo(baseOh.lockSec * 0.85, 4);
-    expect(Math.abs(cryoOh.ticks - baseOh.ticks * 0.85)).toBeLessThanOrEqual(1);
+    expect(cryoOh.lockSec).toBeCloseTo(baseOh.lockSec * 0.75, 4);
+    expect(Math.abs(cryoOh.ticks - baseOh.ticks * 0.75)).toBeLessThanOrEqual(1);
 
     const cBase = makeSim(2604, { coolRate: 20 }, 5);
     const cCryo = makeSim(2604, { coolRate: 20 }, 5);
@@ -862,5 +863,63 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     const bHp0 = bare.hp;
     stepSim(bare, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
     expect(bHp0 - bare.hp).toBeCloseTo(72, 2);
+  });
+
+  it('[Q10B · D1] #26 rescues cryo parameters ([10%,35%], >45% -6%/10% -> 67% floor, -25% lock, 0.90x cool, excludes cinderlob) + copy/docs sync', () => {
+    const card26 = BATCH3A_CARD_BY_ID['chassis-cryo-inversion-core']!;
+    const eff26 = card26.ruleHook.effects[0]!;
+    expect(eff26.kind).toBe('cryo_inversion_redline');
+    if (eff26.kind === 'cryo_inversion_redline') {
+      expect(eff26.lowRedlineMinRatio).toBe(0.1);
+      expect(eff26.lowRedlineMaxRatio).toBe(0.35);
+      expect(eff26.hotFireRatePenaltyStartRatio).toBe(0.45);
+      expect(eff26.hotFireRatePenaltyPer10Pct).toBe(0.06);
+      expect(eff26.overheatLockReductionRatio).toBe(0.25);
+      expect(eff26.passiveCoolMultiplier).toBe(0.9);
+    }
+    expect(card26.draftPolicy.excludedTurrets).toEqual(['cinderlob']);
+    expect(applyUpgradeCard(makeRealTurret(102601, 'cinderlob', 5), card26.id)).toBe(false);
+    for (const tid of ['ridgebreaker', 'ashrain', 'mawbore', 'ashlance', 'tidereel'] as const) {
+      expect(applyUpgradeCard(makeRealTurret(102602, tid, 5), card26.id)).toBe(true);
+    }
+    // Cryo-Zone superconducting +12% armor shred applies ONLY inside [10%, 35%] while non-overheated
+    const shredProbe = (heat: number): number => {
+      const t = makeSim(102603, { damage: 100, fireRate: 5, heatPerShot: 2, coolRate: 0, pierce: 0 }, 5);
+      applyUpgradeCard(t, card26.id);
+      t.turret.heat = heat;
+      const armored = makeAsher({ id: 2610, x: TURRET_X, y: 500, hp: 1000, maxHp: 1000, armor: 100 });
+      t.ashers.push(armored);
+      fireOnce(t, TURRET_X, 500, 35);
+      return 1000 - armored.hp;
+    };
+    expect(shredProbe(0)).toBeCloseTo(100 * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100)), 1);
+    expect(shredProbe(20)).toBeCloseTo(145 * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100 * (1 - 0.12))), 1);
+    expect(shredProbe(44)).toBeCloseTo(100 * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100)), 1);
+
+    const meta26 = getCardVisualMeta(card26.id)!;
+    expect(card26.oneLiner).toContain('35%');
+    expect(card26.oneLiner).toContain('45%');
+    expect(card26.oneLiner).toContain('25%');
+    expect(card26.ruleHook.ruleChangeSummary).toContain('10%–35%');
+    expect(card26.ruleHook.ruleChangeSummary).toContain('+35% 射速');
+    expect(card26.ruleHook.ruleChangeSummary).toContain('+12% 破甲');
+    expect(card26.ruleHook.ruleChangeSummary).toContain('45%');
+    expect(card26.ruleHook.ruleChangeSummary).toContain('67%');
+    expect(card26.ruleHook.ruleChangeSummary).toContain('25%');
+    expect(card26.ruleHook.ruleChangeSummary).toContain('余烬');
+    expect(meta26.detailSummary).toContain('10%–35%');
+    expect(meta26.detailSummary).toContain('+35% 射速');
+    expect(meta26.detailSummary).toContain('+12% 破甲');
+    expect(meta26.detailSummary).toContain('67%');
+    expect(meta26.detailSummary).toContain('25%');
+    expect(meta26.detailSummary).not.toContain('46%');
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const doc26 = doc.slice(doc.indexOf('#### #26 `chassis-cryo-inversion-core`'), doc.indexOf('#### #27'));
+    expect(doc26).toContain("excludedTurrets: ['cinderlob']");
+    expect(doc26).toContain('10%–35%');
+    expect(doc26).toContain('+35%');
+    expect(doc26).toContain('+12%');
+    expect(doc26).toContain('67%');
+    expect(doc26).toContain('25%');
   });
 });

@@ -523,7 +523,9 @@ const SLAG_MINE_CFG = readBatch2BEffect('ballistics-slag-mine-stake', 'slag_mine
 const trenchSpikeTargetsScratch: Asher[] = [];
 const cinderletOverlapIdsScratch: number[] = [];
 const cinderletOverlapCountsScratch: number[] = [];
-const CRYO_FIRE_RATE_MULT_FLOOR = 0.46;
+const CRYO_FIRE_RATE_MULT_FLOOR = 0.55;
+const CRYO_REDLINE_FIRE_RATE_MULT = 1.35;
+const CRYO_REDLINE_ARMOR_SHRED_BONUS = 0.12;
 const WELD_DRONE_LEFT_X = 96;
 const WELD_DRONE_RIGHT_X = 444;
 const WELD_DRONE_Y = 826;
@@ -546,6 +548,9 @@ function readBatch3BEffect<K extends ExpansionCardEffect['kind']>(cardId: string
 }
 const SLAG_BLEED_CFG = readBatch3BEffect('chassis-slag-bleed-cooler', 'slag_bleed_heat_band');
 const CHOKE_BORE_CFG = readBatch3BEffect('chassis-choke-bore-sabot', 'choke_bore_sabot');
+const CHOKE_BORE_PIERCE_DAMAGE_BONUS_PER_STACK = 0.15;
+const CHOKE_BORE_PIERCE_DAMAGE_MAX_STACKS = 2;
+const CHOKE_BORE_PIERCE_HEAT_REFUND_RATIO = 0.14;
 const CONTAGION_CFG = readBatch3BEffect('ballistics-slag-contagion', 'slag_contagion_spread');
 const SHRED_RES_CFG = readBatch3BEffect('ballistics-shred-resonance', 'shred_resonance_arc');
 const BULKHEAD_CFG = readBatch3BEffect('survival-emergency-bulkhead', 'emergency_bulkhead_last_stand');
@@ -731,6 +736,11 @@ export function getCryoHotFireRateMultExpansion(state: SimState, heatRatioOverri
   if (ratio === undefined) {
     const maxHeat = sanitizeFinite(state.turret.spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
     ratio = maxHeat > 0 ? clamp(sanitizeFinite(state.turret.heat, 0, 0, 1_000_000) / maxHeat, 0, 1) : 0;
+  }
+  const lowMin = clamp(sanitizeFinite(state.turret.redlineMinRatio, CRYO_CFG.lowRedlineMinRatio, 0, 1), 0, 1);
+  const lowMax = clamp(sanitizeFinite(state.turret.redlineMaxRatio, CRYO_CFG.lowRedlineMaxRatio, lowMin, 1), lowMin, 1);
+  if (!state.turret.overheated && ratio >= lowMin - 1e-9 && ratio <= lowMax + 1e-9) {
+    return CRYO_REDLINE_FIRE_RATE_MULT;
   }
   const startRatio = clamp(sanitizeFinite(em.cryoHotPenaltyStartRatio ?? CRYO_CFG.hotFireRatePenaltyStartRatio, CRYO_CFG.hotFireRatePenaltyStartRatio, 0, 1), 0, 1);
   if (ratio <= startRatio + 1e-9) return 1;
@@ -3070,6 +3080,18 @@ export function computeExpansionShotMods(
     }
   }
 
+  // #26 逆温淬冷芯: inside Cryo Redline [10%, 35%] while not overheated, superconducting barrel grants +12% armor shred (paired with +35% fire rate)
+  if (em.hasCryoInversion === true && !state.turret.overheated) {
+    const cryoMaxRatio = clamp(
+      sanitizeFinite(state.turret.redlineMaxRatio, CRYO_CFG.lowRedlineMaxRatio, redlineMinRatio, 1),
+      redlineMinRatio,
+      1,
+    );
+    if (heatRatioBeforeShot >= redlineMinRatio - 1e-9 && heatRatioBeforeShot <= cryoMaxRatio + 1e-9) {
+      out.extraArmorShred += CRYO_REDLINE_ARMOR_SHRED_BONUS;
+    }
+  }
+
   // #22 红线稳压阀 (strictly evaluates REAL heatRatioBeforeShot)
   if (em.hasRedlineGovernor === true) {
     const forcedRatio = clamp(
@@ -3801,6 +3823,20 @@ export function computePierceAndBankshotMult(
         : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.72, 0.72, 0.05, 10);
   }
 
+  // #32 缩膛收束套: Sabot Multi-Pierce Kinetic Punch (+15% on 2nd target, +30% cap on 3rd+ target)
+  if (
+    em !== undefined &&
+    em.hasChokeBoreSabot === true &&
+    proj.bouncedCount === 0 &&
+    proj.isRicochetShot !== true &&
+    piercedSoFar >= 1
+  ) {
+    mult *=
+      1 +
+      Math.min(CHOKE_BORE_PIERCE_DAMAGE_MAX_STACKS, piercedSoFar) *
+        CHOKE_BORE_PIERCE_DAMAGE_BONUS_PER_STACK;
+  }
+
   return mult;
 }
 
@@ -3827,7 +3863,8 @@ export function applyExpansionConditionalDamageSoftCap(
       em.hasRedlineGovernor === true ||
       em.hasFurnaceOverpressure === true ||
       em.hasVacuumSlipstream === true ||
-      em.hasTerminalExecution === true);
+      em.hasTerminalExecution === true ||
+      em.hasChokeBoreSabot === true);
   const ruptureBonus =
     (asher.ruptureMarkTicksLeft ?? 0) > 0
       ? clamp(sanitizeFinite(asher.ruptureBonusRatio ?? 0, 0, 0, 10), 0, 10)
@@ -5376,6 +5413,50 @@ export function onMainHitAsherExpansion(
       asher.ruptureBonusRatio ?? 0,
       sanitizeFinite(em.skewerRuptureIncomingBonus ?? 0.18, 0.18, 0, 10),
     );
+  }
+
+  // #32 缩膛收束套: Sabot Multi-Pierce Heat Bleed — on a primary projectile's first pierced hit
+  // (piercedBeforeHit === 1, non-ricochet, non-deployable, non-counter-salvo), bleed 14% of shot heat
+  // divided evenly across projectileCount while not overheated (strictly bounded <= 14% per volley).
+  if (
+    em.hasChokeBoreSabot === true &&
+    isLinearOrBlade &&
+    !isRicochetShot &&
+    piercedBeforeHit === 1 &&
+    !state.turret.overheated
+  ) {
+    const shotHeat = sanitizeFinite(
+      state.turret.spec.heatPerShot,
+      DEFAULT_TURRET_SPEC.heatPerShot,
+      0,
+      1_000_000,
+    );
+    if (shotHeat > 0) {
+      const projCount = Math.max(
+        1,
+        Math.trunc(sanitizeFinite(state.turret.spec.projectileCount, 1, 1, 64)),
+      );
+      const refund = (shotHeat * CHOKE_BORE_PIERCE_HEAT_REFUND_RATIO) / projCount;
+      const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
+      if (refund > 0 && curHeat > 0) {
+        state.turret.heat = Math.max(0, round4(curHeat - refund));
+        const maxHeat = sanitizeFinite(
+          state.turret.spec.maxHeat,
+          DEFAULT_TURRET_SPEC.maxHeat,
+          0,
+          1_000_000,
+        );
+        const rMin = clamp(sanitizeFinite(state.turret.redlineMinRatio, 0.7, 0, 1), 0, 1);
+        const rMax = clamp(sanitizeFinite(state.turret.redlineMaxRatio, 0.9, rMin, 1), rMin, 1);
+        const suppressRedline =
+          em.hasFurnaceOverpressure === true &&
+          (state.turret.throttleTier === 3 ||
+            (em.furnaceOverpressureArmed === true && (em.furnaceStacks ?? 0) > 0));
+        state.turret.inRedlineZone =
+          !suppressRedline &&
+          isInRedlineZone(state.turret.heat, maxHeat, state.turret.overheated, rMin, rMax);
+      }
+    }
   }
 
   // #36 埋信引燃栓: #05 ricochet shots CANNOT attach or transfer ember charges;
