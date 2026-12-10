@@ -8629,6 +8629,68 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         expect(emberEvs[0]!.hitCount, 'Sub-case A: ember overload hits both Boss and escort').toBeGreaterThanOrEqual(2);
       }
 
+      // Sub-case A2 [Audit-c9e9435 · P1-5]: When synchronous pushback displaces a 4-stack carrier further than
+      // emberBlastRadius (42px) + carrier.radius (14px) = 56px from pre-hit (hitX, hitY), the carrier carrying the
+      // 4 stacks on its own body MUST still receive its own overload blast damage (never hitCount === 0)!
+      {
+        const { s } = createSceneHarness('ridgebreaker');
+        expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.tick = 45;
+        s.sim.tide = 5;
+        s.sim.phase = 'combat';
+
+        // Carrier was hit at pre-hit (270, 500) and pushed synchronously 85px away to (270, 415) (> 42 + 14 = 56px)
+        const displacedCarrier: Asher = {
+          ...makeSlagAegis(3219, 270, 415, 0, 400),
+          radius: 14,
+          speed: 0,
+          vy: 0,
+          armor: 0,
+          emberChargeCount: 3,
+          emberChargeTicksLeft: 300,
+          emberLastAttachTick: -100,
+        };
+        s.sim.ashers = [displacedCarrier];
+        s.sim.expansionMods!.globalEmberChargeCount = 3;
+
+        const evs: SimEvent[] = [];
+        onMainHitAsherExpansion(
+          s.sim,
+          displacedCarrier,
+          false,
+          40,
+          0,
+          true,
+          evs,
+          {
+            applyDamage: (_state, target, params) => {
+              target.hp = Math.max(0, target.hp - params.rawDamage);
+            },
+          },
+          0,
+          false,
+          false,
+          false,
+          false,
+          undefined,
+          270,
+          500,
+        );
+        const emberEvs = evs.filter(
+          (e): e is Extract<SimEvent, { type: 'ember_detonate' }> => e.type === 'ember_detonate',
+        );
+        expect(emberEvs).toHaveLength(1);
+        expect(emberEvs[0]!.y).toBeCloseTo(500, 6);
+        expect(
+          emberEvs[0]!.hitCount,
+          'Sub-case A2: 4-stack overload must never miss its own displaced carrier (hitCount >= 1)',
+        ).toBeGreaterThanOrEqual(1);
+        expect(
+          displacedCarrier.hp,
+          'Sub-case A2: displaced carrier must take its own 4-stack ember overload damage',
+        ).toBeLessThan(400);
+      }
+
       // Sub-case B: Lethal-hit ember transfer (findEmberTransferTarget) selects nearest neighbor
       // using pre-hit coords (270, 500) rather than displaced deadAsher coords (270, 432.5),
       // and when that transfer triggers 4-stack overload on transferTarget, detonation occurs at

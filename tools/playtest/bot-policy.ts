@@ -1591,7 +1591,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           maxAsherSimY = a.simY;
           maxAsherSimX = Number.isFinite(a.simX) ? a.simX : TURRET_X;
         }
-        if (isEngageableAsher(a)) {
+        if (isEngageableAsher(a) && Number.isFinite(a.simY)) {
           const engX = Number.isFinite(a.simX) ? a.simX : TURRET_X;
           const engDist = Math.hypot(engX - TURRET_X, Math.max(0, TURRET_Y - a.simY));
           if (engDist > maxEngageableDistPx) {
@@ -2727,12 +2727,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     // just-fired +4 forge shot (budget < 10), wait for projectile flight time before pulsing T1->T2.
     // cinderlob uses a fixed 30-tick (0.50s) mortar fuse (engine.ts:4356-4383); direct/blade turrets
     // travel along the Euclidean ray to the aimed/engageable target.
-    const aegisForgeTargetX = hasExplicitAim
+    const useExplicitForgeAim =
+      hasExplicitAim && (snapshot.aimY! < TURRET_Y || maxEngageableDistPx < 0);
+    const aegisForgeTargetX = useExplicitForgeAim
       ? snapshot.aimX!
       : maxEngageableDistPx >= 0
         ? furthestEngageableSimX
         : maxAsherSimX;
-    const aegisForgeTargetY = hasExplicitAim
+    const aegisForgeTargetY = useExplicitForgeAim
       ? snapshot.aimY!
       : maxEngageableDistPx >= 0
         ? furthestEngageableSimY
@@ -2740,7 +2742,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const aegisForgeFlightTicks =
       controller.aegisBarrierBudget < 10 &&
       controller.aegisForgeCooldownUntilTick > 0 &&
-      (turretId === 'cinderlob' || hasExplicitAim || maxEngageableDistPx >= 0 || maxAsherSimY > 0)
+      (turretId === 'cinderlob' ||
+        useExplicitForgeAim ||
+        maxEngageableDistPx >= 0 ||
+        maxAsherSimY > 0)
         ? turretId === 'cinderlob'
           ? 36
           : Math.min(

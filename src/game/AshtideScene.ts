@@ -7325,6 +7325,14 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     const keyboard = this.input.keyboard;
+    const keyboardManager = (
+      (keyboard as unknown as { readonly manager?: unknown } | null | undefined)?.manager ??
+      (
+        this.game as unknown as {
+          readonly input?: { readonly keyboard?: unknown };
+        } | null | undefined
+      )?.input?.keyboard
+    ) as { readonly removeCapture?: (keycodes: number | number[]) => unknown } | null | undefined;
     const registeredKeys: Array<Phaser.Input.Keyboard.Key> = [];
     const registeredKeyCodes: number[] = [];
     const registerKey = (code: number): Phaser.Input.Keyboard.Key => {
@@ -9219,28 +9227,38 @@ export class AshtideScene extends Phaser.Scene {
           key.reset();
         }
       }
-      // Release all 22 Phaser Keyboard Key objects & global captures across scene restarts.
-      // On real Phaser 3.90 SHUTDOWN, KeyboardPlugin.shutdown() runs before scene SHUTDOWN listeners
-      // and clears keys[] with removeCapture=false, causing removeKey(key, true, true) alone to skip
-      // removeCapture(). Guard manager != null because KeyboardPlugin.destroy() nulls manager on DESTROY.
+      // Release all 22 Phaser Keyboard Key objects & global captures across SHUTDOWN and direct DESTROY.
+      // On real Phaser 3.90 SHUTDOWN, KeyboardPlugin.shutdown() clears keys[] (removeCapture=false) before
+      // scene SHUTDOWN listeners run; on direct DESTROY (scene.remove), KeyboardPlugin.destroy() runs first
+      // and nulls keyboard.manager while leaving captures in global KeyboardManager.captures.
+      // Fall back to snapshotted keyboardManager.removeCapture() when keyboard.manager is null/undefined.
       if (keyboard !== null && keyboard !== undefined) {
         const kbWithManager = keyboard as unknown as {
           readonly manager?: unknown;
           readonly removeCapture?: (keycodes: number | number[]) => unknown;
         };
-        const managerDestroyed = kbWithManager.manager === null;
+        const hasLivePluginManager = kbWithManager.manager != null;
         if (typeof keyboard.removeKey === 'function') {
           for (let i = 0; i < registeredKeys.length; i += 1) {
-            keyboard.removeKey(registeredKeys[i]!, true, !managerDestroyed);
+            keyboard.removeKey(registeredKeys[i]!, true, hasLivePluginManager);
           }
         }
-        if (
-          kbWithManager.manager != null &&
-          typeof kbWithManager.removeCapture === 'function' &&
-          registeredKeyCodes.length > 0
-        ) {
-          kbWithManager.removeCapture(registeredKeyCodes);
+        if (registeredKeyCodes.length > 0) {
+          if (hasLivePluginManager && typeof kbWithManager.removeCapture === 'function') {
+            kbWithManager.removeCapture(registeredKeyCodes);
+          } else if (
+            keyboardManager != null &&
+            typeof keyboardManager.removeCapture === 'function'
+          ) {
+            keyboardManager.removeCapture(registeredKeyCodes);
+          }
         }
+      } else if (
+        registeredKeyCodes.length > 0 &&
+        keyboardManager != null &&
+        typeof keyboardManager.removeCapture === 'function'
+      ) {
+        keyboardManager.removeCapture(registeredKeyCodes);
       }
       registeredKeys.length = 0;
       registeredKeyCodes.length = 0;

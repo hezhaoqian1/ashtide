@@ -268,10 +268,29 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
       expect(eventListeners['destroy']).toHaveLength(1);
       expect(captures.size).toBe(22);
 
-      // (3) Simulate Phaser 3.90 DESTROY order: KeyboardPlugin.destroy() sets keyboard.manager = null
-      // cleanupInputListeners() must NOT throw TypeError on removeCapture/removeKey!
+      // (3) Simulate Phaser 3.90 DESTROY order: KeyboardPlugin.destroy() runs removeAllKeys(true)
+      // (leaving all 22 captures in global KeyboardManager.captures) and sets keyboard.manager = null.
+      // cleanupInputListeners() must NOT throw AND must still release all 22 global captures via snapshotted manager!
+      keysArr.length = 0;
       scene.input.keyboard.manager = null;
       expect(() => scene.cleanupInputListeners!()).not.toThrow();
+      expect(
+        captures.size,
+        '[Audit-83a7ea6 · P1] direct scene DESTROY must clear all 22 global KeyboardManager captures even after KeyboardPlugin.destroy() nulls keyboard.manager',
+      ).toBe(0);
+
+      // (3b) Guard undefined keyboard.manager: removeKey must receive removeCapture=false so real Phaser removeKey cannot throw on undefined manager
+      scene.input.keyboard.manager = manager;
+      scene.bindInput();
+      expect(captures.size).toBe(22);
+      const removedBeforeUndef = removedCalls.length;
+      (scene.input.keyboard as { manager?: unknown }).manager = undefined;
+      expect(() => scene.cleanupInputListeners!()).not.toThrow();
+      expect(removedCalls.length).toBe(removedBeforeUndef + 22);
+      for (let i = removedBeforeUndef; i < removedCalls.length; i += 1) {
+        expect(removedCalls[i]!.removeCapture).toBe(false);
+      }
+      expect(captures.size).toBe(0);
 
       // (4) Minimal mock without removeKey/removeCapture: must still reset held keys (isDown -> false) without throwing
       scene.input.keyboard.manager = manager;

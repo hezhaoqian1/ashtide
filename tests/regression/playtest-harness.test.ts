@@ -12722,14 +12722,14 @@ describe('Playtest Harness Regression Suite', () => {
         '[Audit-a0879b4 · P2] off-axis ashrain must upshift once Euclidean flight time (+20t) elapses',
       ).toBe('up');
 
-      // (4) [Audit-ba06fec · P2-3] Explicit top-edge aim (aimY <= 0) is MAXIMUM lane travel distance (48t),
-      // must NOT collapse aegisForgeFlightTicks to 0 and upshift prematurely at +1t!
+      // (4) [Audit-ba06fec · P2-3 / Audit-2a09c19 · P2-6] Explicit top-edge aim (aimY <= 0) is MAXIMUM lane travel distance (48t):
+      // must hold through tick 147 (+47t) and upshift cleanly at exact boundary tick 148 (+48t)!
       const topTarget = makeAsher({ id: 9504, kind: 'slag-carapace', simX: 270, simY: 0 });
-      const topEdgeEarly = bot.decideThrottleAction(
+      const topEdgeBeforeBoundary = bot.decideThrottleAction(
         'tactical',
         'ashrain',
         {
-          tick: 101,
+          tick: 147,
           tide: 10,
           hitstopMs: 0,
           hp: 100,
@@ -12744,19 +12744,41 @@ describe('Playtest Harness Regression Suite', () => {
         ['survival-aegis-discharge'],
       );
       expect(
-        topEdgeEarly.action,
-        '[Audit-ba06fec · P2-3] explicit aimY<=0 must NOT collapse aegisForgeFlightTicks to 0',
+        topEdgeBeforeBoundary.action,
+        '[Audit-2a09c19 · P2-6] explicit aimY=0 must hold at exact +47t before 48t flight cap',
       ).not.toBe('up');
-
-      // (5) [Audit-ba06fec · P2-3] Without explicit aim, fallback must select the engageable target with
-      // MAXIMUM Euclidean distance (off-axis 241.7px -> 20t), NOT smallest simY (on-axis 160px -> 16t)!
-      const onAxisNear = makeAsher({ id: 9505, kind: 'slag-carapace', simX: 270, simY: 700 });
-      const offAxisFar = makeAsher({ id: 9506, kind: 'slag-carapace', simX: 50, simY: 760 });
-      const fallbackNoAimEarly = bot.decideThrottleAction(
+      const topEdgeAtBoundary = bot.decideThrottleAction(
         'tactical',
         'ashrain',
         {
-          tick: 116,
+          tick: 148,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          aimX: 270,
+          aimY: 0,
+          hasEngageable: true,
+          ashers: [topTarget],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        makeForgeCtrl(),
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        topEdgeAtBoundary.action,
+        '[Audit-2a09c19 · P2-6] explicit aimY=0 must upshift at exact +48t flight cap',
+      ).toBe('up');
+
+      // (5) [Audit-ba06fec · P2-3 / Audit-2a09c19 · P2-6] Without explicit aim, fallback selects engageable target with
+      // MAXIMUM Euclidean distance (off-axis 241.7px -> 20t): hold at +19t (119), upshift at exact +20t (120)!
+      const onAxisNear = makeAsher({ id: 9505, kind: 'slag-carapace', simX: 270, simY: 700 });
+      const offAxisFar = makeAsher({ id: 9506, kind: 'slag-carapace', simX: 50, simY: 760 });
+      const fallbackNoAimBefore = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 119,
           tide: 10,
           hitstopMs: 0,
           hp: 100,
@@ -12769,9 +12791,76 @@ describe('Playtest Harness Regression Suite', () => {
         ['survival-aegis-discharge'],
       );
       expect(
-        fallbackNoAimEarly.action,
-        '[Audit-ba06fec · P2-3] !hasExplicitAim fallback must wait for furthest Euclidean target (20t, not 16t smallest-Y)',
+        fallbackNoAimBefore.action,
+        '[Audit-2a09c19 · P2-6] !hasExplicitAim fallback must still hold at +19t for 20t furthest Euclidean target',
       ).not.toBe('up');
+      const fallbackNoAimAt = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 120,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [onAxisNear, offAxisFar],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        makeForgeCtrl(),
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        fallbackNoAimAt.action,
+        '[Audit-2a09c19 · P2-6] !hasExplicitAim fallback must upshift at exact +20t boundary',
+      ).toBe('up');
+
+      // (6) [Audit-2a09c19 · P2-6] Downward explicit aim (aimY >= TURRET_Y=860) must fall back to engageable target
+      // distance (20t) rather than collapsing dy to 0px (6t), and non-finite simY (-Infinity/NaN) must not poison flight ticks!
+      const downwardAimEarly = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 110,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          aimX: 270,
+          aimY: 910,
+          hasEngageable: true,
+          ashers: [offAxisFar],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        makeForgeCtrl(),
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        downwardAimEarly.action,
+        '[Audit-2a09c19 · P2-6] downward aimY>=TURRET_Y must NOT collapse aegisForgeFlightTicks to 6t',
+      ).not.toBe('up');
+
+      const badSimYTarget = makeAsher({ id: 9507, kind: 'slag-carapace', simX: 270, simY: Number.NEGATIVE_INFINITY });
+      const negInfReady = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 120,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [badSimYTarget, offAxisFar],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        makeForgeCtrl(),
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        negInfReady.action,
+        '[Audit-2a09c19 · P2-6] non-finite simY=-Infinity must NOT lock aegisForgeFlightTicks to 48t',
+      ).toBe('up');
     });
   });
 });

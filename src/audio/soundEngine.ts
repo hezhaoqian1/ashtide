@@ -2660,7 +2660,13 @@ export class ProceduralSoundEngine {
     const ctx = this.ctx;
     const voiceBus = this.voiceBus;
     const pinkBuffer = this.pinkNoiseBuffer;
-    if (!ctx || !voiceBus || !pinkBuffer || this.disposed || this.runEpoch !== runEpochBefore) {
+    if (
+      !ctx ||
+      !voiceBus ||
+      !pinkBuffer ||
+      !this.isAudioOutputActive() ||
+      this.runEpoch !== runEpochBefore
+    ) {
       return false;
     }
 
@@ -2694,7 +2700,7 @@ export class ProceduralSoundEngine {
 
       for (let i = 0; i < recipe.chord.length; i += 1) {
         if (
-          this.disposed ||
+          !this.isAudioOutputActive() ||
           this.runEpoch !== runEpochBefore ||
           this.stopEpoch !== stopEpochBefore
         ) {
@@ -2712,7 +2718,7 @@ export class ProceduralSoundEngine {
       }
 
       if (
-        this.disposed ||
+        !this.isAudioOutputActive() ||
         this.runEpoch !== runEpochBefore ||
         this.stopEpoch !== stopEpochBefore
       ) {
@@ -2794,7 +2800,13 @@ export class ProceduralSoundEngine {
     const ctx = this.ctx;
     const voiceBus = this.voiceBus;
     const pinkBuffer = this.pinkNoiseBuffer;
-    if (!ctx || !voiceBus || !pinkBuffer || this.disposed || this.runEpoch !== runEpochBefore) {
+    if (
+      !ctx ||
+      !voiceBus ||
+      !pinkBuffer ||
+      !this.isAudioOutputActive() ||
+      this.runEpoch !== runEpochBefore
+    ) {
       return false;
     }
 
@@ -2829,7 +2841,7 @@ export class ProceduralSoundEngine {
 
       for (let i = 0; i < recipe.freqs.length; i += 1) {
         if (
-          this.disposed ||
+          !this.isAudioOutputActive() ||
           this.runEpoch !== runEpochBefore ||
           this.stopEpoch !== stopEpochBefore
         ) {
@@ -2847,7 +2859,7 @@ export class ProceduralSoundEngine {
       }
 
       if (
-        this.disposed ||
+        !this.isAudioOutputActive() ||
         this.runEpoch !== runEpochBefore ||
         this.stopEpoch !== stopEpochBefore
       ) {
@@ -5730,7 +5742,7 @@ export class ProceduralSoundEngine {
 
     const ctx = this.ctx;
     const voiceBus = this.voiceBus;
-    if (!ctx || !voiceBus || this.disposed || this.runEpoch !== runEpochBefore) {
+    if (!ctx || !voiceBus || !this.isAudioOutputActive() || this.runEpoch !== runEpochBefore) {
       return false;
     }
 
@@ -5744,7 +5756,7 @@ export class ProceduralSoundEngine {
 
       for (let i = 0; i < tones.length; i += 1) {
         if (
-          this.disposed ||
+          !this.isAudioOutputActive() ||
           this.runEpoch !== runEpochBefore ||
           this.stopEpoch !== stopEpochBefore
         ) {
@@ -5789,7 +5801,7 @@ export class ProceduralSoundEngine {
 
       for (let i = 0; i < noises.length; i += 1) {
         if (
-          this.disposed ||
+          !this.isAudioOutputActive() ||
           this.runEpoch !== runEpochBefore ||
           this.stopEpoch !== stopEpochBefore
         ) {

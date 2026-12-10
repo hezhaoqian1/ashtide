@@ -3318,4 +3318,59 @@ describe('R38-A Complete Audio Zero-GC & Pierce Coalescing ([R41-J1] & [R41-J2])
       testOrphanThrow((eng) => eng.playBossSpawn(1), 0xc81e06, 2);
     }
   });
+
+  it('[Audit-2a09c19 · P1-4] synthesis loops in playBossWarningHorn, playBossSpawn, and renderVoice abort immediately on mid-synthesis suspend/mute without allocating remaining nodes', () => {
+    const verifyMidSynthAbort = (
+      mode: 'suspend' | 'mute',
+      trigger: (eng: ProceduralSoundEngine) => boolean,
+      seed: number,
+    ): void => {
+      const ctx = new CaptureAudioContext(44100);
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        maxVoices: 6,
+        seed,
+      });
+      engine.unlock();
+      ctx.markGraphInitialized();
+      ctx.currentTime = 50.0;
+
+      let oscCreated = 0;
+      const origCreateOsc = ctx.createOscillator.bind(ctx);
+      ctx.createOscillator = () => {
+        oscCreated += 1;
+        const osc = origCreateOsc();
+        if (oscCreated === 1) {
+          if (mode === 'suspend') {
+            ctx.state = 'suspended';
+          } else {
+            engine.setMuted(true);
+          }
+        }
+        return osc;
+      };
+      let bufCreated = 0;
+      const origCreateBuf = ctx.createBufferSource.bind(ctx);
+      ctx.createBufferSource = () => {
+        bufCreated += 1;
+        return origCreateBuf();
+      };
+      const nodesBefore = ctx.allVoiceNodes.length;
+
+      expect(trigger(engine)).toBe(false);
+      // Must abort immediately after the 1st oscillator instead of building chord[1..N] + air/noise buffer source!
+      expect(oscCreated, `${mode} must stop after 1st oscillator`).toBe(1);
+      expect(bufCreated, `${mode} must allocate 0 trailing buffer sources`).toBe(0);
+      expect(engine.getTelemetry().activeVoices).toBe(0);
+      for (let i = nodesBefore; i < ctx.allVoiceNodes.length; i += 1) {
+        expect(ctx.allVoiceNodes[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+      engine.dispose();
+    };
+
+    verifyMidSynthAbort('suspend', (eng) => eng.playBossWarningHorn(1), 0x2a0901);
+    verifyMidSynthAbort('mute', (eng) => eng.playBossWarningHorn(1), 0x2a0902);
+    verifyMidSynthAbort('suspend', (eng) => eng.playBossSpawn(1), 0x2a0903);
+    verifyMidSynthAbort('mute', (eng) => eng.playVolatileDetonate(), 0x2a0904);
+  });
 });

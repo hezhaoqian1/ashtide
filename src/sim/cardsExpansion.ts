@@ -2427,6 +2427,7 @@ function detonateEmberAtPosition(
   isAutoOverload = false,
   overlapCounts?: Map<number, number>,
   allowBurnZone = true,
+  guaranteedCarrierId?: number,
 ): boolean {
   const em = state.expansionMods;
   if (charges <= 0 || em === undefined) {
@@ -2457,7 +2458,7 @@ function detonateEmberAtPosition(
       const dx = other.x - detX;
       const dy = other.y - detY;
       const reach = radiusPx + other.radius;
-      if (dx * dx + dy * dy <= reach * reach) {
+      if (other.id === guaranteedCarrierId || dx * dx + dy * dy <= reach * reach) {
         emberBlastTargetsScratch.push(other);
       }
     }
@@ -2575,7 +2576,18 @@ function detonateEmberTarget(
 
   const originX = Number.isFinite(detX) ? detX : carrier.x;
   const originY = Number.isFinite(detY) ? detY : carrier.y;
-  return detonateEmberAtPosition(state, originX, originY, charges, events, callbacks, true);
+  return detonateEmberAtPosition(
+    state,
+    originX,
+    originY,
+    charges,
+    events,
+    callbacks,
+    true,
+    undefined,
+    true,
+    carrier.id,
+  );
 }
 
 export function stepTurretPostFireExpansion(
