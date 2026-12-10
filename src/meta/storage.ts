@@ -1031,6 +1031,9 @@ function shouldMirrorFutureToBackup(
   primary: FutureSaveInfo,
   backup: FutureSaveInfo,
   backupIsValidEnvelope = false,
+  rawPrimary: string | null = null,
+  rawBackup: string | null = null,
+  rawFutureArchive: string | null = null,
 ): boolean {
   if (!primary.isFuture) {
     return false;
@@ -1038,7 +1041,35 @@ function shouldMirrorFutureToBackup(
   if (!primary.enveloped && backupIsValidEnvelope) {
     return false;
   }
-  return compareFuturePrecedence(primary, backup) >= 0;
+  const precedence = compareFuturePrecedence(primary, backup);
+  if (precedence > 0) {
+    return true;
+  }
+  if (precedence < 0) {
+    return false;
+  }
+  if (!primary.enveloped) {
+    return false;
+  }
+  if (rawBackup !== null && rawPrimary !== null && rawBackup === rawPrimary) {
+    return true;
+  }
+  if (
+    rawBackup !== null &&
+    rawPrimary !== null &&
+    isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, rawPrimary)
+  ) {
+    return true;
+  }
+  if (
+    rawBackup !== null &&
+    rawFutureArchive !== null &&
+    (rawFutureArchive === rawBackup ||
+      isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, rawFutureArchive))
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function isAuthoritativePrimaryRaw(raw: string | null, primaryFuture: FutureSaveInfo): boolean {
@@ -1663,6 +1694,7 @@ export function isFutureMetaSaveRaw(raw: string | null): boolean {
 export function canRetryMirrorOverFutureBackup(
   targetRaw: string,
   rawBackup: string,
+  rawFutureArchive: string | null = null,
 ): boolean {
   const targetFuture = inspectFutureSaveRaw(targetRaw);
   if (!targetFuture.isFuture) {
@@ -1673,6 +1705,9 @@ export function canRetryMirrorOverFutureBackup(
     targetFuture,
     backupFuture,
     isValidChecksummedEnvelopeRaw(rawBackup),
+    targetRaw,
+    rawBackup,
+    rawFutureArchive,
   );
 }
 
@@ -1741,7 +1776,12 @@ export function ensureFutureBackupArchived(
   const archivedFuture = inspectFutureSaveRaw(rawFutureArchive);
   if (
     !archivedFuture.isFuture ||
-    compareFuturePrecedence(backupFuture, archivedFuture) > 0
+    compareFuturePrecedence(backupFuture, archivedFuture) > 0 ||
+    (rawFutureArchive !== null &&
+      archivedFuture.enveloped &&
+      compareFuturePrecedence(backupFuture, archivedFuture) === 0 &&
+      !isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, rawFutureArchive) &&
+      isEqualPrecedenceFutureBackupSubsumedByArchive(rawFutureArchive, rawBackup))
   ) {
     const writeRes = trySetItem(
       storage,
@@ -1758,7 +1798,12 @@ export function ensureFutureBackupArchived(
     }
     return { ok: true, archived: true };
   }
-  if (compareFuturePrecedence(archivedFuture, backupFuture) > 0) {
+  if (
+    compareFuturePrecedence(archivedFuture, backupFuture) > 0 ||
+    (rawFutureArchive !== null &&
+      compareFuturePrecedence(backupFuture, archivedFuture) === 0 &&
+      isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, rawFutureArchive))
+  ) {
     return { ok: true, archived: false };
   }
   return { ok: false, archived: false, error: 'future_archive_conflict' };
@@ -2433,6 +2478,63 @@ export function saveMetaSaveWithRaw(
       };
     }
   }
+  if (
+    futurePayloadToArchive === rawFutureArchive &&
+    backupFuture.isFuture &&
+    backupFuture.enveloped &&
+    archivedFuture.isFuture &&
+    archivedFuture.enveloped &&
+    rawBackup !== null &&
+    rawFutureArchive !== null &&
+    rawBackup !== rawFutureArchive &&
+    compareFuturePrecedence(backupFuture, archivedFuture) === 0 &&
+    !isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, rawFutureArchive) &&
+    isEqualPrecedenceFutureBackupSubsumedByArchive(rawFutureArchive, rawBackup) &&
+    (!primaryFuture.isFuture ||
+      !primaryFuture.enveloped ||
+      rawPrimary === null ||
+      rawPrimary === rawBackup ||
+      compareFuturePrecedence(primaryFuture, backupFuture) !== 0 ||
+      isEqualPrecedenceFutureBackupSubsumedByArchive(rawPrimary, rawBackup))
+  ) {
+    // Symmetric promotion: rawBackup strictly subsumes rawFutureArchive (and rawPrimary when
+    // equal-precedence), so promote rawBackup into META_SAVE_FUTURE_BACKUP_KEY cleanly.
+    futurePayloadToArchive = rawBackup;
+  }
+
+  const effectiveFutureArchive = futurePayloadToArchive ?? rawFutureArchive;
+  let hasBackupFutureArchiveConflict = false;
+  if (
+    backupFuture.isFuture &&
+    backupFuture.enveloped &&
+    rawBackup !== null &&
+    effectiveFutureArchive !== null &&
+    rawBackup !== effectiveFutureArchive
+  ) {
+    const archivedFutureAfter = inspectFutureSaveRaw(effectiveFutureArchive);
+    if (
+      archivedFutureAfter.isFuture &&
+      compareFuturePrecedence(backupFuture, archivedFutureAfter) === 0 &&
+      !isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, effectiveFutureArchive)
+    ) {
+      hasBackupFutureArchiveConflict = true;
+    }
+  }
+  if (primaryFuture.isFuture && primaryFuture.enveloped && hasBackupFutureArchiveConflict) {
+    // Both primary and .bak hold conflicting equal-precedence enveloped future saves:
+    // abort before writing future.bak or META_SAVE_KEY to prevent a 3-way split brain.
+    return {
+      result: {
+        ok: false,
+        error: 'future_archive_conflict',
+        primarySaved: false,
+        backupSaved: false,
+      },
+      encoded,
+      backupRaw: rawBackup,
+    };
+  }
+
   if (futurePayloadToArchive !== null && futurePayloadToArchive !== rawFutureArchive) {
     const archiveWrite = trySetItem(
       storage,
@@ -2468,31 +2570,17 @@ export function saveMetaSaveWithRaw(
     };
   }
 
-  const effectiveFutureArchive = futurePayloadToArchive ?? rawFutureArchive;
-  if (
-    backupFuture.isFuture &&
-    backupFuture.enveloped &&
-    rawBackup !== null &&
-    effectiveFutureArchive !== null &&
-    rawBackup !== effectiveFutureArchive
-  ) {
-    const archivedFutureAfter = inspectFutureSaveRaw(effectiveFutureArchive);
-    if (
-      archivedFutureAfter.isFuture &&
-      compareFuturePrecedence(backupFuture, archivedFutureAfter) === 0 &&
-      !isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, effectiveFutureArchive)
-    ) {
-      return {
-        result: {
-          ok: false,
-          error: 'future_archive_conflict',
-          primarySaved: true,
-          backupSaved: false,
-        },
-        encoded,
-        backupRaw: rawBackup,
-      };
-    }
+  if (hasBackupFutureArchiveConflict) {
+    return {
+      result: {
+        ok: false,
+        error: 'future_archive_conflict',
+        primarySaved: true,
+        backupSaved: false,
+      },
+      encoded,
+      backupRaw: rawBackup,
+    };
   }
 
   const backupWrite = trySetItem(storage, META_SAVE_BACKUP_KEY, encoded, 'backup_write_failed');
@@ -2671,11 +2759,19 @@ export function loadMetaSaveWithRaw(
         const backupFuture = inspectFutureSaveRaw(rawBackup);
         const backupIsValidEnvelope = isValidChecksummedEnvelopeRaw(rawBackup);
         if (isFutureEnvelope) {
+          const primaryFuture: FutureSaveInfo = {
+            isFuture: true,
+            version: effectiveVersion,
+            enveloped: true,
+          };
           if (
             shouldMirrorFutureToBackup(
-              { isFuture: true, version: effectiveVersion, enveloped: true },
+              primaryFuture,
               backupFuture,
               backupIsValidEnvelope,
+              rawPrimary,
+              rawBackup,
+              rawFutureArchive,
             )
           ) {
             const healRes = trySetItem(
@@ -2694,6 +2790,17 @@ export function loadMetaSaveWithRaw(
                 backupSaved: false,
               };
             }
+          } else if (
+            backupFuture.isFuture &&
+            backupFuture.enveloped &&
+            compareFuturePrecedence(primaryFuture, backupFuture) === 0
+          ) {
+            healPersistResult = {
+              ok: false,
+              error: 'future_archive_conflict',
+              primarySaved: true,
+              backupSaved: false,
+            };
           }
         } else {
           // Primary is verified current-schema (v2): archive any trusted (enveloped) future .bak
@@ -2728,13 +2835,34 @@ export function loadMetaSaveWithRaw(
               compareFuturePrecedence(backupFuture, archivedFuture) === 0 &&
               !isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, rawFutureArchive)
             ) {
-              canHealBackup = false;
-              healPersistResult = {
-                ok: false,
-                error: 'future_archive_conflict',
-                primarySaved: true,
-                backupSaved: false,
-              };
+              if (
+                archivedFuture.enveloped &&
+                isEqualPrecedenceFutureBackupSubsumedByArchive(rawFutureArchive, rawBackup)
+              ) {
+                const archiveRes = trySetItem(
+                  storage,
+                  META_SAVE_FUTURE_BACKUP_KEY,
+                  rawBackup,
+                  'backup_write_failed',
+                );
+                if (!archiveRes.ok) {
+                  canHealBackup = false;
+                  healPersistResult = {
+                    ok: false,
+                    error: archiveRes.error,
+                    primarySaved: true,
+                    backupSaved: false,
+                  };
+                }
+              } else {
+                canHealBackup = false;
+                healPersistResult = {
+                  ok: false,
+                  error: 'future_archive_conflict',
+                  primarySaved: true,
+                  backupSaved: false,
+                };
+              }
             }
           }
           if (canHealBackup) {
@@ -2792,6 +2920,9 @@ export function loadMetaSaveWithRaw(
               { isFuture: true, version: detectedVersion, enveloped: false },
               inspectFutureSaveRaw(rawBackup),
               false,
+              rawPrimary,
+              rawBackup,
+              rawFutureArchive,
             )
           ) {
             const healRes = trySetItem(
