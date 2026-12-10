@@ -18,6 +18,7 @@ import {
   loadMetaSave,
   loadMetaSaveWithRaw,
   migrateAndSanitizeMetaSave,
+  resolveUnlockedUpgradeCards,
   salvageCorruptedMetaSavePair,
   saveMetaSave,
   saveMetaSaveWithRaw,
@@ -25,6 +26,12 @@ import {
   type MetaSaveData,
   type StorageLike,
 } from '../src/meta/index.ts';
+import {
+  ALL_IMPLEMENTED_UPGRADE_CARDS,
+  createSimState,
+  resolveRegisteredCardPool,
+  type AnyUpgradeCardDef,
+} from '../src/sim/index.ts';
 
 function createMemoryStorage(initial: Record<string, string> = {}): StorageLike & {
   readonly map: Map<string, string>;
@@ -1654,5 +1661,431 @@ describe('Commit C1f: Fractional Future-Schema Envelope Verification & Mirrored 
       expect(mergedLoaded.data.unlockedTurretIds).toContain('ridgebreaker');
       expect(mergedLoaded.data.stats.bestTide).toBe(11);
     });
+  });
+});
+
+describe('Wave-7 Finding 5 [P2]: resolveUnlockedUpgradeCards & MetaProgressionStore.buildSimOptions Card Pool Guard', () => {
+  const starterCardA = ALL_IMPLEMENTED_UPGRADE_CARDS.find(
+    (card) => card.id === 'ballistics-trifurcate-prism',
+  )!;
+  const starterCardB = ALL_IMPLEMENTED_UPGRADE_CARDS.find(
+    (card) => card.id === 'chassis-kill-vent',
+  )!;
+  const gatedColdBore = ALL_IMPLEMENTED_UPGRADE_CARDS.find(
+    (card) => card.id === 'chassis-cold-bore-chamber',
+  )!;
+  const gatedBulwark = ALL_IMPLEMENTED_UPGRADE_CARDS.find(
+    (card) => card.id === 'survival-recoil-bulwark',
+  )!;
+
+  it('skips null, undefined, sparse holes, throwing getters, missing ruleHook/draftPolicy, and inherited entries while preserving strict META_GATED_CARD_IDS filtering', () => {
+    let throwingIdReads = 0;
+    const throwingIdCard = {};
+    Object.defineProperty(throwingIdCard, 'id', {
+      enumerable: true,
+      get() {
+        throwingIdReads += 1;
+        throw new Error('card_id_getter_boom');
+      },
+    });
+
+    let throwingHookReads = 0;
+    const throwingHookCard = { ...starterCardA, id: 'throwing-rule-hook-card' };
+    Object.defineProperty(throwingHookCard, 'ruleHook', {
+      enumerable: true,
+      get() {
+        throwingHookReads += 1;
+        throw new Error('rule_hook_getter_boom');
+      },
+    });
+
+    let toctouThrowReads = 0;
+    const toctouThrowingIdCard = {
+      ...starterCardA,
+      get id(): string {
+        toctouThrowReads += 1;
+        if (toctouThrowReads === 1) {
+          return 'toctou-throw-card';
+        }
+        throw new Error('toctou_second_id_read_boom');
+      },
+    };
+
+    let toctouTypeReads = 0;
+    const toctouBadTypeIdCard = {
+      ...starterCardA,
+      get id(): unknown {
+        toctouTypeReads += 1;
+        return toctouTypeReads === 1 ? 'toctou-bad-type-card' : 999;
+      },
+    };
+
+    const missingRuleHookCard = {
+      ...starterCardA,
+      id: 'missing-rule-hook-card',
+      ruleHook: undefined,
+    };
+
+    const nullEffectCard = {
+      ...starterCardA,
+      id: 'null-effect-card',
+      ruleHook: { ...starterCardA.ruleHook, effects: [null] },
+    };
+
+    const missingDraftPolicyCard = {
+      ...starterCardA,
+      id: 'missing-draft-policy-card',
+      draftPolicy: null,
+    };
+
+    const inheritedCard = Object.create(starterCardB);
+    const futureCard: AnyUpgradeCardDef = {
+      ...starterCardA,
+      id: 'future-wave7-ungated-card',
+      name: '未来测试卡',
+    };
+
+    // Build dirty pool with sparse holes + throwing array element getter + malformed cards + gated cards
+    const dirtyPool: unknown[] = new Array(16);
+    dirtyPool[0] = null;
+    dirtyPool[1] = undefined;
+    // index 2 intentionally left as a sparse hole
+    dirtyPool[3] = throwingIdCard;
+    dirtyPool[4] = throwingHookCard;
+    dirtyPool[5] = toctouThrowingIdCard;
+    dirtyPool[6] = toctouBadTypeIdCard;
+    dirtyPool[7] = missingRuleHookCard;
+    dirtyPool[8] = nullEffectCard;
+    dirtyPool[9] = missingDraftPolicyCard;
+    dirtyPool[10] = inheritedCard;
+    let arrayElemGetterReads = 0;
+    Object.defineProperty(dirtyPool, 11, {
+      enumerable: true,
+      get() {
+        arrayElemGetterReads += 1;
+        throw new Error('array_element_getter_boom');
+      },
+    });
+    dirtyPool[12] = starterCardA;
+    dirtyPool[13] = gatedColdBore;
+    dirtyPool[14] = gatedBulwark;
+    dirtyPool[15] = futureCard;
+
+    // 1. Starter unlocks only: zero crash, all dirty + locked gated cards filtered out
+    const starterResolved = resolveUnlockedUpgradeCards(
+      STARTER_CARD_IDS,
+      dirtyPool as unknown as readonly AnyUpgradeCardDef[],
+    );
+    expect(starterResolved).toEqual([starterCardA, futureCard]);
+    expect(starterResolved[0]).toBe(starterCardA);
+    expect(starterResolved[1]).toBe(futureCard);
+    expect(throwingIdReads).toBe(1);
+    expect(throwingHookReads).toBe(1);
+    expect(toctouThrowReads).toBe(2);
+    expect(toctouTypeReads).toBe(2);
+    expect(arrayElemGetterReads).toBe(1);
+    for (const card of starterResolved) {
+      expect(META_GATED_CARD_IDS.has(card.id)).toBe(false);
+    }
+
+    // 2. Unlocking one gated card admits ONLY that gated card while keeping others locked
+    toctouThrowReads = 0;
+    toctouTypeReads = 0;
+    const withColdBore = resolveUnlockedUpgradeCards(
+      [...STARTER_CARD_IDS, gatedColdBore.id],
+      dirtyPool as unknown as readonly AnyUpgradeCardDef[],
+    );
+    expect(withColdBore.map((c) => c.id)).toEqual([
+      starterCardA.id,
+      gatedColdBore.id,
+      futureCard.id,
+    ]);
+    expect(withColdBore.map((c) => c.id)).not.toContain(gatedBulwark.id);
+    expect(throwingIdReads).toBe(2);
+    expect(throwingHookReads).toBe(2);
+    expect(toctouThrowReads).toBe(2);
+    expect(toctouTypeReads).toBe(2);
+    expect(arrayElemGetterReads).toBe(2);
+
+    // 3. Pure sparse arrays (Array(2)) & sparse arrays with prototype-inherited cards -> []
+    expect(
+      resolveUnlockedUpgradeCards(
+        STARTER_CARD_IDS,
+        new Array(2) as unknown as readonly AnyUpgradeCardDef[],
+      ),
+    ).toEqual([]);
+    const sparseWithProto = new Array(2);
+    Object.setPrototypeOf(sparseWithProto, [starterCardA, starterCardB]);
+    expect(
+      resolveUnlockedUpgradeCards(
+        STARTER_CARD_IDS,
+        sparseWithProto as unknown as readonly AnyUpgradeCardDef[],
+      ),
+    ).toEqual([]);
+  });
+
+  it('deduplicates cards by id first-come-first-served and does not let invalid cards shadow later valid cards with the same id', () => {
+    const starterFirst: AnyUpgradeCardDef = { ...starterCardA, name: 'FIRST_COPY' };
+    const starterSecond: AnyUpgradeCardDef = { ...starterCardA, name: 'SECOND_COPY' };
+    const invalidSameIdAsB = { ...starterCardB, ruleHook: undefined };
+    const gatedFirst: AnyUpgradeCardDef = { ...gatedColdBore, name: 'GATED_FIRST' };
+    const gatedSecond: AnyUpgradeCardDef = { ...gatedColdBore, name: 'GATED_SECOND' };
+
+    const pool = [
+      starterFirst,
+      starterSecond,
+      invalidSameIdAsB,
+      starterCardB,
+      gatedFirst,
+      gatedSecond,
+    ] as unknown as readonly AnyUpgradeCardDef[];
+
+    // Locked: keeps starterFirst (not starterSecond), keeps starterCardB (not shadowed by invalidSameIdAsB), excludes both gated duplicates
+    const lockedResolved = resolveUnlockedUpgradeCards(STARTER_CARD_IDS, pool);
+    expect(lockedResolved.map((c) => c.id)).toEqual([starterCardA.id, starterCardB.id]);
+    expect(lockedResolved[0]).toBe(starterFirst);
+    expect(lockedResolved[1]).toBe(starterCardB);
+
+    // Unlocked: admits gatedFirst once and drops gatedSecond
+    const unlockedResolved = resolveUnlockedUpgradeCards(
+      [...STARTER_CARD_IDS, gatedColdBore.id],
+      pool,
+    );
+    expect(unlockedResolved.map((c) => c.id)).toEqual([
+      starterCardA.id,
+      starterCardB.id,
+      gatedColdBore.id,
+    ]);
+    expect(unlockedResolved[0]).toBe(starterFirst);
+    expect(unlockedResolved[1]).toBe(starterCardB);
+    expect(unlockedResolved[2]).toBe(gatedFirst);
+  });
+
+  it('handles non-array allCards, non-array or dirty unlockedCardIds, and hostile Proxies without crashing', () => {
+    const validSubset: readonly AnyUpgradeCardDef[] = [starterCardA, gatedColdBore, starterCardB];
+
+    // Non-array allCards -> []
+    const nonArrayAllCards: readonly unknown[] = [
+      null,
+      123,
+      'not-an-array',
+      true,
+      {},
+      { length: 1, 0: starterCardA },
+      new Set([starterCardA]),
+    ];
+    for (const badAllCards of nonArrayAllCards) {
+      expect(() =>
+        resolveUnlockedUpgradeCards(
+          STARTER_CARD_IDS,
+          badAllCards as unknown as readonly AnyUpgradeCardDef[],
+        ),
+      ).not.toThrow();
+      expect(
+        resolveUnlockedUpgradeCards(
+          STARTER_CARD_IDS,
+          badAllCards as unknown as readonly AnyUpgradeCardDef[],
+        ),
+      ).toEqual([]);
+    }
+
+    // Explicit undefined allCards falls back to default ALL_IMPLEMENTED_UPGRADE_CARDS
+    expect(resolveUnlockedUpgradeCards(STARTER_CARD_IDS, undefined)).toEqual(
+      resolveUnlockedUpgradeCards(STARTER_CARD_IDS),
+    );
+
+    // Non-array unlockedCardIds -> treated as empty unlock set (no crash, all gated cards stay locked)
+    const nonArrayUnlockedIds: readonly unknown[] = [
+      null,
+      undefined,
+      42,
+      true,
+      {},
+      gatedColdBore.id, // iterable string must NOT be treated as an array of unlocked IDs
+      new Set([gatedColdBore.id]),
+    ];
+    for (const badUnlocked of nonArrayUnlockedIds) {
+      expect(() =>
+        resolveUnlockedUpgradeCards(badUnlocked as unknown as readonly string[], validSubset),
+      ).not.toThrow();
+      expect(
+        resolveUnlockedUpgradeCards(badUnlocked as unknown as readonly string[], validSubset).map(
+          (c) => c.id,
+        ),
+      ).toEqual([starterCardA.id, starterCardB.id]);
+    }
+
+    // Dirty unlockedCardIds array with non-strings, sparse holes, and throwing element getter -> collects only valid strings
+    const dirtyUnlocked: unknown[] = new Array(7);
+    dirtyUnlocked[0] = null;
+    dirtyUnlocked[1] = undefined;
+    dirtyUnlocked[2] = 123;
+    dirtyUnlocked[3] = { id: gatedBulwark.id };
+    // index 4 intentionally sparse hole
+    Object.defineProperty(dirtyUnlocked, 5, {
+      enumerable: true,
+      get() {
+        throw new Error('unlocked_index_boom');
+      },
+    });
+    dirtyUnlocked[6] = gatedColdBore.id;
+
+    const resolvedFromDirtyUnlocked = resolveUnlockedUpgradeCards(
+      dirtyUnlocked as unknown as readonly string[],
+      [starterCardA, gatedColdBore, gatedBulwark],
+    );
+    expect(resolvedFromDirtyUnlocked.map((c) => c.id)).toEqual([
+      starterCardA.id,
+      gatedColdBore.id,
+    ]);
+
+    // Hostile Proxies wrapping arrays:
+    // (a) throwing on length/get
+    let hostileGetTrapHits = 0;
+    const hostileLengthProxy = new Proxy([] as unknown[], {
+      get() {
+        hostileGetTrapHits += 1;
+        throw new Error('proxy_get_boom');
+      },
+    });
+    expect(() =>
+      resolveUnlockedUpgradeCards(
+        STARTER_CARD_IDS,
+        hostileLengthProxy as unknown as readonly AnyUpgradeCardDef[],
+      ),
+    ).not.toThrow();
+    expect(
+      resolveUnlockedUpgradeCards(
+        STARTER_CARD_IDS,
+        hostileLengthProxy as unknown as readonly AnyUpgradeCardDef[],
+      ),
+    ).toEqual([]);
+    expect(
+      resolveUnlockedUpgradeCards(
+        hostileLengthProxy as unknown as readonly string[],
+        validSubset,
+      ).map((c) => c.id),
+    ).toEqual([starterCardA.id, starterCardB.id]);
+    expect(hostileGetTrapHits).toBe(3);
+
+    // (b) valid length but throwing on getOwnPropertyDescriptor (exercises hasOwnProperty.call try/catch)
+    let descTrapHitsAllCards = 0;
+    const hostileDescAllCardsProxy = new Proxy([starterCardA, starterCardB] as unknown[], {
+      getOwnPropertyDescriptor() {
+        descTrapHitsAllCards += 1;
+        throw new Error('proxy_desc_boom');
+      },
+    });
+    expect(
+      resolveUnlockedUpgradeCards(
+        STARTER_CARD_IDS,
+        hostileDescAllCardsProxy as unknown as readonly AnyUpgradeCardDef[],
+      ),
+    ).toEqual([]);
+    expect(descTrapHitsAllCards).toBe(2);
+
+    let descTrapHitsUnlocked = 0;
+    const hostileDescUnlockedProxy = new Proxy([gatedColdBore.id] as unknown[], {
+      getOwnPropertyDescriptor() {
+        descTrapHitsUnlocked += 1;
+        throw new Error('proxy_unlocked_desc_boom');
+      },
+    });
+    expect(
+      resolveUnlockedUpgradeCards(
+        hostileDescUnlockedProxy as unknown as readonly string[],
+        validSubset,
+      ).map((c) => c.id),
+    ).toEqual([starterCardA.id, starterCardB.id]);
+    expect(descTrapHitsUnlocked).toBe(1);
+
+    // Revoked Proxy (where Array.isArray itself throws TypeError)
+    const revocable = Proxy.revocable([] as unknown[], {});
+    revocable.revoke();
+    expect(() =>
+      resolveUnlockedUpgradeCards(
+        STARTER_CARD_IDS,
+        revocable.proxy as unknown as readonly AnyUpgradeCardDef[],
+      ),
+    ).not.toThrow();
+    expect(
+      resolveUnlockedUpgradeCards(
+        STARTER_CARD_IDS,
+        revocable.proxy as unknown as readonly AnyUpgradeCardDef[],
+      ),
+    ).toEqual([]);
+    expect(
+      resolveUnlockedUpgradeCards(
+        revocable.proxy as unknown as readonly string[],
+        validSubset,
+      ).map((c) => c.id),
+    ).toEqual([starterCardA.id, starterCardB.id]);
+  });
+
+  it('end-to-end MetaProgressionStore.buildSimOptions(dirtyCards) never crashes, filters/deduplicates deterministically, and feeds cleanly into createSimState', () => {
+    const storage = createMemoryStorage();
+    const store = new MetaProgressionStore(storage);
+
+    const starterFirst: AnyUpgradeCardDef = { ...starterCardA, name: 'STORE_FIRST_A' };
+    const starterDuplicate: AnyUpgradeCardDef = { ...starterCardA, name: 'STORE_DUP_A' };
+    const gatedFirst: AnyUpgradeCardDef = { ...gatedColdBore, name: 'STORE_FIRST_GATED' };
+    const gatedDuplicate: AnyUpgradeCardDef = { ...gatedColdBore, name: 'STORE_DUP_GATED' };
+    const throwingCard = {};
+    Object.defineProperty(throwingCard, 'id', {
+      enumerable: true,
+      get() {
+        throw new Error('store_card_id_boom');
+      },
+    });
+
+    const dirtyCards: unknown[] = new Array(10);
+    dirtyCards[0] = null;
+    dirtyCards[1] = undefined;
+    // index 2 intentionally sparse hole
+    dirtyCards[3] = throwingCard;
+    dirtyCards[4] = { ...starterCardA, id: 'missing-rule-hook', ruleHook: undefined };
+    dirtyCards[5] = starterFirst;
+    dirtyCards[6] = starterDuplicate;
+    dirtyCards[7] = gatedFirst;
+    dirtyCards[8] = gatedDuplicate;
+    dirtyCards[9] = gatedBulwark;
+
+    // 1. Fresh store: zero crash, keeps only first valid ungated card, excludes all dirty/duplicate/locked cards
+    const lockedOptsA = store.buildSimOptions(dirtyCards as unknown as readonly AnyUpgradeCardDef[]);
+    const lockedOptsB = store.buildSimOptions(dirtyCards as unknown as readonly AnyUpgradeCardDef[]);
+    expect(lockedOptsA).toEqual(lockedOptsB);
+    expect(lockedOptsA.upgradeCards).toEqual([starterFirst]);
+    expect(lockedOptsA.upgradeCards[0]).toBe(starterFirst);
+
+    // Non-array allCards into buildSimOptions -> zero crash & empty upgradeCards
+    expect(
+      store.buildSimOptions(null as unknown as readonly AnyUpgradeCardDef[]).upgradeCards,
+    ).toEqual([]);
+    expect(
+      store.buildSimOptions({} as unknown as readonly AnyUpgradeCardDef[]).upgradeCards,
+    ).toEqual([]);
+
+    // Feed buildSimOptions(dirtyCards) directly into createSimState -> zero crash & identical pool
+    const simLocked = createSimState(202607, lockedOptsA);
+    expect(resolveRegisteredCardPool(simLocked).map((c) => c.id)).toEqual([starterCardA.id]);
+
+    // 2. Unlock chassis-cold-bore-chamber -> buildSimOptions admits gatedFirst once while keeping gatedBulwark locked
+    store.resetForTesting({ ash: 200, totalAshEarned: 200 });
+    expect(store.purchaseCard(gatedColdBore.id).ok).toBe(true);
+    const unlockedOpts = store.buildSimOptions(
+      dirtyCards as unknown as readonly AnyUpgradeCardDef[],
+    );
+    expect(unlockedOpts.upgradeCards.map((c) => c.id)).toEqual([
+      starterCardA.id,
+      gatedColdBore.id,
+    ]);
+    expect(unlockedOpts.upgradeCards[0]).toBe(starterFirst);
+    expect(unlockedOpts.upgradeCards[1]).toBe(gatedFirst);
+
+    const simUnlocked = createSimState(202607, unlockedOpts);
+    expect(resolveRegisteredCardPool(simUnlocked).map((c) => c.id)).toEqual([
+      starterCardA.id,
+      gatedColdBore.id,
+    ]);
   });
 });

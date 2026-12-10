@@ -2,7 +2,7 @@ import { ALL_CARD_BY_ID } from '../data/cardsExpansion.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
 import type { TurretId } from '../data/types.ts';
 import type { AnyUpgradeCardDef, RunSummary } from '../sim/types.ts';
-import { ALL_IMPLEMENTED_UPGRADE_CARDS } from '../sim/upgrades.ts';
+import { ALL_IMPLEMENTED_UPGRADE_CARDS, isValidUpgradeCardEntry } from '../sim/upgrades.ts';
 import {
   MAX_BEST_TIDE,
   MAX_SAFE_META_INT,
@@ -144,22 +144,93 @@ export function getMetaBonusNextCost(id: MetaBonusId, level: number): number | n
   return def.costs[clamped] ?? null;
 }
 
+function isSafeArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Forward-compatible card pool filter:
- * Returns every card in `allCards` (defaulting to `ALL_IMPLEMENTED_UPGRADE_CARDS`:
- * 20 base cards + 10 Batch-1 expansion cards) that is either NOT gated by an unlockable
+ * Returns every valid, deduplicated (first-come-first-served) card in `allCards`
+ * (defaulting to `ALL_IMPLEMENTED_UPGRADE_CARDS`) that is either NOT gated by an unlockable
  * meta entry OR is present in `unlockedCardIds`.
- * Any future cards added by `tide-sys` / `tide-cards` that are not explicitly gated remain automatically eligible.
+ * Invalid/malformed/sparse entries are skipped via `isValidUpgradeCardEntry` to match
+ * `sim/upgrades.ts` `registerUpgradeCards`, and any future cards added by `tide-sys` / `tide-cards`
+ * that are not explicitly gated remain automatically eligible.
  */
 export function resolveUnlockedUpgradeCards(
   unlockedCardIds: readonly string[],
   allCards: readonly AnyUpgradeCardDef[] = ALL_IMPLEMENTED_UPGRADE_CARDS,
 ): readonly AnyUpgradeCardDef[] {
-  const unlockedSet = new Set(unlockedCardIds);
+  if (!isSafeArray(allCards)) {
+    return [];
+  }
+
+  let cardCount: number;
+  try {
+    cardCount = allCards.length;
+  } catch {
+    return [];
+  }
+  if (!Number.isSafeInteger(cardCount) || cardCount <= 0) {
+    return [];
+  }
+
+  const unlockedSet = new Set<string>();
+  if (isSafeArray(unlockedCardIds)) {
+    let unlockedCount: number;
+    try {
+      unlockedCount = unlockedCardIds.length;
+    } catch {
+      unlockedCount = 0;
+    }
+    if (Number.isSafeInteger(unlockedCount) && unlockedCount > 0) {
+      for (let i = 0; i < unlockedCount; i += 1) {
+        let id: unknown;
+        try {
+          if (!Object.prototype.hasOwnProperty.call(unlockedCardIds, i)) {
+            continue;
+          }
+          id = unlockedCardIds[i];
+        } catch {
+          continue;
+        }
+        if (typeof id === 'string') {
+          unlockedSet.add(id);
+        }
+      }
+    }
+  }
+
+  const seenIds = new Set<string>();
   const resolved: AnyUpgradeCardDef[] = [];
-  for (let i = 0; i < allCards.length; i += 1) {
-    const card = allCards[i]!;
-    if (!META_GATED_CARD_IDS.has(card.id) || unlockedSet.has(card.id)) {
+  for (let i = 0; i < cardCount; i += 1) {
+    let card: unknown;
+    try {
+      if (!Object.prototype.hasOwnProperty.call(allCards, i)) {
+        continue;
+      }
+      card = allCards[i];
+    } catch {
+      continue;
+    }
+    if (!isValidUpgradeCardEntry(card)) {
+      continue;
+    }
+    let id: unknown;
+    try {
+      id = card.id;
+    } catch {
+      continue;
+    }
+    if (typeof id !== 'string' || seenIds.has(id)) {
+      continue;
+    }
+    seenIds.add(id);
+    if (!META_GATED_CARD_IDS.has(id) || unlockedSet.has(id)) {
       resolved.push(card);
     }
   }
