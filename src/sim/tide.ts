@@ -782,12 +782,31 @@ export function resolveExpansionEliteSpawnGroups(
     return baseGroups;
   }
 
+  const availableById = Object.create(null) as Record<string, number>;
+  const eligibleRewardById = Object.create(null) as Record<string, number>;
+  for (let i = 0; i < baseGroups.length; i += 1) {
+    const grp = baseGroups[i]!;
+    if (grp.spec.isBoss || grp.spec.eliteAffix !== undefined) {
+      continue;
+    }
+    const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+    if (safeCount <= 0) {
+      continue;
+    }
+    const id = grp.spec.id;
+    availableById[id] = (availableById[id] ?? 0) + safeCount;
+    const grpReward = Number.isFinite(grp.spec.reward) ? grp.spec.reward : -1;
+    if (eligibleRewardById[id] === undefined) {
+      eligibleRewardById[id] = grpReward;
+    } else if (eligibleRewardById[id] !== grpReward) {
+      eligibleRewardById[id] = -1;
+    }
+  }
+
   const validEntries: AshlingEliteTideSchedule[] = [];
   const validEliteSpecs: AsherSpec[] = [];
-  const remainingReduce = Object.create(null) as Record<string, number>;
-  const matchingGroupCounts = Object.create(null) as Record<string, number>;
-  const targetSlotsById = Object.create(null) as Record<string, number[]>;
-  const EXACT_SLOT_MATCH_TICKS = Math.round(0.35 * TICK_RATE);
+  const validCounts: number[] = [];
+  const validReplaceBaseCounts: number[] = [];
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i]!;
     if (
@@ -815,36 +834,101 @@ export function resolveExpansionEliteSpawnGroups(
     }
     validEntries.push(entry);
     validEliteSpecs.push(eliteSpec);
-    if (
+    validCounts.push(clampedCount);
+    const dec =
       entry.replaceBaseCount !== undefined &&
       Number.isFinite(entry.replaceBaseCount) &&
       entry.replaceBaseCount > 0
-    ) {
-      const dec = Math.trunc(sanitizeFinite(entry.replaceBaseCount, 0, 0, MAX_TOTAL_ASHERS));
-      if (dec > 0) {
-        remainingReduce[entry.ashlingId] = (remainingReduce[entry.ashlingId] ?? 0) + dec;
-        matchingGroupCounts[entry.ashlingId] = 0;
-        if (Number.isFinite(entry.startDelaySec)) {
-          const safeDelayTicks = Math.max(
-            0,
-            Math.round(sanitizeFinite(entry.startDelaySec, 0, 0, 600) * TICK_RATE),
-          );
-          const hasFiniteInterval = Number.isFinite(entry.intervalSec);
-          const safeIntervalTicks = Math.max(
-            3,
-            Math.round(sanitizeFinite(entry.intervalSec, 1, 0.05, 60) * TICK_RATE),
-          );
-          const targetSlots = targetSlotsById[entry.ashlingId] ?? (targetSlotsById[entry.ashlingId] = []);
-          const slotMatches = hasFiniteInterval ? Math.min(clampedCount, dec) : 1;
-          for (let k = 0; k < slotMatches; k += 1) {
-            targetSlots.push(safeDelayTicks + k * safeIntervalTicks);
-          }
+        ? Math.trunc(sanitizeFinite(entry.replaceBaseCount, 0, 0, MAX_TOTAL_ASHERS))
+        : 0;
+    validReplaceBaseCounts.push(dec);
+  }
+
+  if (validEntries.length === 0) {
+    return baseGroups;
+  }
+
+  const remainingReduce = Object.create(null) as Record<string, number>;
+  const matchingGroupCounts = Object.create(null) as Record<string, number>;
+  const targetSlotsById = Object.create(null) as Record<string, number[]>;
+  const EXACT_SLOT_MATCH_TICKS = Math.round(0.35 * TICK_RATE);
+  const replacedByEntry = new Int32Array(validEntries.length);
+
+  // Step 1: Reserve native base-species replacement capacity before any cross-species fallback
+  for (let i = 0; i < validEntries.length; i += 1) {
+    const dec = validReplaceBaseCounts[i]!;
+    if (dec <= 0) {
+      continue;
+    }
+    const entry = validEntries[i]!;
+    const clampedCount = validCounts[i]!;
+    const id = entry.ashlingId;
+    const avail = availableById[id] ?? 0;
+    const primaryTake = Math.min(avail, dec);
+    if (primaryTake > 0) {
+      availableById[id] = avail - primaryTake;
+      replacedByEntry[i] = primaryTake;
+      remainingReduce[id] = (remainingReduce[id] ?? 0) + primaryTake;
+      matchingGroupCounts[id] = 0;
+      if (Number.isFinite(entry.startDelaySec)) {
+        const safeDelayTicks = Math.max(
+          0,
+          Math.round(sanitizeFinite(entry.startDelaySec, 0, 0, 600) * TICK_RATE),
+        );
+        const hasFiniteInterval = Number.isFinite(entry.intervalSec);
+        const safeIntervalTicks = Math.max(
+          3,
+          Math.round(sanitizeFinite(entry.intervalSec, 1, 0.05, 60) * TICK_RATE),
+        );
+        const targetSlots = targetSlotsById[id] ?? (targetSlotsById[id] = []);
+        const slotMatches = hasFiniteInterval ? Math.min(clampedCount, primaryTake) : 1;
+        for (let k = 0; k < slotMatches; k += 1) {
+          targetSlots.push(safeDelayTicks + k * safeIntervalTicks);
         }
       }
     }
   }
 
-  if (validEntries.length === 0) {
+  // Step 2: E12 full-SSOT parity fallback — when ash-mite is absent from full-SSOT T11/14/16/17
+  // baseGroups, deduct shortfall from reward-equivalent ash-dragger (reward 7 === E12 rewardFloor 7),
+  // and cap emitted count to actualReplaced whenever replaceBaseCount > actualReplaced (0 inflation).
+  const emittedCounts = new Int32Array(validEntries.length);
+  let hasAnyEmittedElite = false;
+  let hasAnyReplacement = false;
+  for (let i = 0; i < validEntries.length; i += 1) {
+    const dec = validReplaceBaseCounts[i]!;
+    const clampedCount = validCounts[i]!;
+    let actualReplaced = replacedByEntry[i]!;
+    if (dec > 0 && actualReplaced < dec) {
+      const entry = validEntries[i]!;
+      const eliteSpec = validEliteSpecs[i]!;
+      if (
+        entry.ashlingId === 'ash-mite' &&
+        eliteSpec.reward === (eligibleRewardById['ash-dragger'] ?? -1)
+      ) {
+        const draggerAvail = availableById['ash-dragger'] ?? 0;
+        const fallbackTake = Math.min(draggerAvail, dec - actualReplaced);
+        if (fallbackTake > 0) {
+          availableById['ash-dragger'] = draggerAvail - fallbackTake;
+          remainingReduce['ash-dragger'] = (remainingReduce['ash-dragger'] ?? 0) + fallbackTake;
+          matchingGroupCounts['ash-dragger'] = 0;
+          actualReplaced += fallbackTake;
+          replacedByEntry[i] = actualReplaced;
+        }
+      }
+    }
+    if (actualReplaced > 0) {
+      hasAnyReplacement = true;
+    }
+    const emitted =
+      dec > 0 && actualReplaced < dec ? Math.min(clampedCount, actualReplaced) : clampedCount;
+    emittedCounts[i] = emitted;
+    if (emitted > 0) {
+      hasAnyEmittedElite = true;
+    }
+  }
+
+  if (!hasAnyEmittedElite && !hasAnyReplacement) {
     return baseGroups;
   }
 
@@ -933,28 +1017,104 @@ export function resolveExpansionEliteSpawnGroups(
     }
   }
 
+  // Phase B Pass 1: distribute remaining unmatched deductions evenly across twin symmetric spawn groups
+  const phaseBDeductedByGroup = new Int32Array(baseGroups.length);
+  let hasPhaseBOverflow = false;
+  for (let i = 0; i < baseGroups.length; i += 1) {
+    const grp = baseGroups[i]!;
+    if (grp.spec.isBoss || grp.spec.eliteAffix !== undefined) {
+      continue;
+    }
+    const id = grp.spec.id;
+    const toReduce = remainingReduce[id] ?? 0;
+    if (toReduce <= 0) {
+      continue;
+    }
+    const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+    const availCount = safeCount - preRemovedCountByGroup[i]!;
+    if (availCount <= 0) {
+      continue;
+    }
+    const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
+    const fairShare = Math.ceil(toReduce / remainingMatches);
+    const deducted = Math.min(availCount, fairShare);
+    phaseBDeductedByGroup[i] = deducted;
+    const nextRemaining = toReduce - deducted;
+    remainingReduce[id] = nextRemaining;
+    matchingGroupCounts[id] = remainingMatches - 1;
+    if (remainingMatches - 1 === 0 && nextRemaining > 0) {
+      hasPhaseBOverflow = true;
+    }
+  }
+
+  // Phase B Pass 2+: deterministic overflow sweep runs ONLY when a trailing smaller group
+  // exhausted before absorbing its fairShare, eliminating replaceBaseCount underflow.
+  while (hasPhaseBOverflow) {
+    hasPhaseBOverflow = false;
+    const overflowKeys = Object.keys(remainingReduce);
+    for (let k = 0; k < overflowKeys.length; k += 1) {
+      matchingGroupCounts[overflowKeys[k]!] = 0;
+    }
+    for (let i = 0; i < baseGroups.length; i += 1) {
+      const grp = baseGroups[i]!;
+      const id = grp.spec.id;
+      if (
+        !grp.spec.isBoss &&
+        grp.spec.eliteAffix === undefined &&
+        (remainingReduce[id] ?? 0) > 0
+      ) {
+        const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+        const availCount = safeCount - preRemovedCountByGroup[i]! - phaseBDeductedByGroup[i]!;
+        if (availCount > 0) {
+          matchingGroupCounts[id] = (matchingGroupCounts[id] ?? 0) + 1;
+        }
+      }
+    }
+    let madeProgress = false;
+    for (let i = 0; i < baseGroups.length; i += 1) {
+      const grp = baseGroups[i]!;
+      if (grp.spec.isBoss || grp.spec.eliteAffix !== undefined) {
+        continue;
+      }
+      const id = grp.spec.id;
+      const toReduce = remainingReduce[id] ?? 0;
+      if (toReduce <= 0) {
+        continue;
+      }
+      const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+      const availCount = safeCount - preRemovedCountByGroup[i]! - phaseBDeductedByGroup[i]!;
+      if (availCount <= 0) {
+        continue;
+      }
+      const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
+      const fairShare = Math.ceil(toReduce / remainingMatches);
+      const extra = Math.min(availCount, fairShare);
+      if (extra > 0) {
+        phaseBDeductedByGroup[i] = phaseBDeductedByGroup[i]! + extra;
+        const nextRemaining = toReduce - extra;
+        remainingReduce[id] = nextRemaining;
+        matchingGroupCounts[id] = remainingMatches - 1;
+        madeProgress = true;
+        if (remainingMatches - 1 === 0 && nextRemaining > 0) {
+          hasPhaseBOverflow = true;
+        }
+      }
+    }
+    if (!madeProgress) {
+      break;
+    }
+  }
+
   const resolved: TideSpawnGroup[] = [];
   for (let i = 0; i < baseGroups.length; i += 1) {
     const grp = baseGroups[i]!;
-    const id = grp.spec.id;
-    const isEligible = !grp.spec.isBoss && grp.spec.eliteAffix === undefined;
-    const toReduce = isEligible ? (remainingReduce[id] ?? 0) : 0;
     const preRemoved = preRemovedByGroup[i];
     const preCount = preRemovedCountByGroup[i]!;
-    if (toReduce > 0 || preCount > 0) {
+    const phaseBDeducted = phaseBDeductedByGroup[i]!;
+    if (phaseBDeducted > 0 || preCount > 0) {
       const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
       if (safeCount <= 0) {
         continue;
-      }
-      const availCount = safeCount - preCount;
-      let phaseBDeducted = 0;
-      if (toReduce > 0 && availCount > 0) {
-        const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
-        // Phase B: distribute remaining unmatched deductions evenly across twin symmetric spawn groups
-        const fairShare = Math.ceil(toReduce / remainingMatches);
-        phaseBDeducted = Math.min(availCount, fairShare);
-        remainingReduce[id] = toReduce - phaseBDeducted;
-        matchingGroupCounts[id] = remainingMatches - 1;
       }
       const deducted = preCount + phaseBDeducted;
       const nextCount = safeCount - deducted;
@@ -1038,9 +1198,12 @@ export function resolveExpansionEliteSpawnGroups(
   }
 
   for (let i = 0; i < validEntries.length; i += 1) {
+    const safeCount = emittedCounts[i]!;
+    if (safeCount <= 0) {
+      continue;
+    }
     const entry = validEntries[i]!;
     const eliteSpec = validEliteSpecs[i]!;
-    const safeCount = Math.max(1, Math.trunc(sanitizeFinite(entry.count, 1, 1, MAX_TOTAL_ASHERS)));
     const safeDelaySec = sanitizeFinite(entry.startDelaySec, 0, 0, 600);
     const safeIntervalSec = sanitizeFinite(entry.intervalSec, 1, 0.05, 60);
     resolved.push({

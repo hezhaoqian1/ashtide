@@ -203,14 +203,17 @@ export function resolveExpansionTideSpawnGroups(
   // Per-species filtering of rule.addGroups. Also track expansion species separately from
   // non-expansion helper host slots (e.g. Commit E12 ash-mite:1 on T11/14/16/17) so full
   // expansion SSOT merges yield by exact reference without double-deducting base species
-  // [AUD8-05], while partial multi-species merges with carryover expansion addGroups still
-  // inject the remaining unmerged expansion species.
+  // [AUD8-05], pre-existing non-expansion helper species never trigger false partial-merge
+  // under-deduction [f98a6b61 DEF-3], and partial multi-species merges with carryover
+  // expansion addGroups still inject the remaining unmerged expansion species.
   const filteredAddGroups: DataTideSpawnGroup[] = [];
   const seenAddIds: Record<string, true> = {};
   let totalRuleAddCount = 0;
   let filteredAddCount = 0;
   let totalExpansionAddGroups = 0;
   let unmergedExpansionAddGroups = 0;
+  let totalExpansionAddCount = 0;
+  let filteredExpansionAddCount = 0;
   for (let i = 0; i < rule.addGroups.length; i += 1) {
     const added = rule.addGroups[i]!;
     if (!Number.isFinite(added.count) || added.count <= 0) {
@@ -227,6 +230,7 @@ export function resolveExpansionTideSpawnGroups(
       hasOwn.call(seenIntroduced, added.ashlingId);
     if (isExpansionAddSpecies) {
       totalExpansionAddGroups += 1;
+      totalExpansionAddCount += addCount;
     }
     if (!hasOwn.call(presentIds, added.ashlingId)) {
       filteredAddGroups.push(
@@ -240,6 +244,7 @@ export function resolveExpansionTideSpawnGroups(
       filteredAddCount += addCount;
       if (isExpansionAddSpecies) {
         unmergedExpansionAddGroups += 1;
+        filteredExpansionAddCount += addCount;
       }
     }
   }
@@ -251,9 +256,16 @@ export function resolveExpansionTideSpawnGroups(
     return baseGroups;
   }
 
-  const isPartialMerge = alreadyPresentIntroduced > 0 || filteredAddCount < totalRuleAddCount;
+  const ratioTotalAddCount =
+    totalExpansionAddGroups > 0 ? totalExpansionAddCount : totalRuleAddCount;
+  const ratioFilteredAddCount =
+    totalExpansionAddGroups > 0 ? filteredExpansionAddCount : filteredAddCount;
+  const isPartialMerge =
+    alreadyPresentIntroduced > 0 || ratioFilteredAddCount < ratioTotalAddCount;
   const reduceRatio =
-    isPartialMerge && totalRuleAddCount > 0 ? clampUnit(filteredAddCount / totalRuleAddCount) : 1;
+    isPartialMerge && ratioTotalAddCount > 0
+      ? clampUnit(ratioFilteredAddCount / ratioTotalAddCount)
+      : 1;
 
   const remainingReduce: Record<string, number> = {};
   const matchingGroupCounts: Record<string, number> = {};
@@ -356,7 +368,8 @@ export function resolveExpansionTideSpawnGroups(
     }
   }
 
-  const resolved: DataTideSpawnGroup[] = [];
+  const nextCounts = new Int32Array(baseGroups.length);
+  let hasOverflow = false;
   for (let i = 0; i < baseGroups.length; i += 1) {
     const group = baseGroups[i]!;
     const safeCount =
@@ -368,28 +381,84 @@ export function resolveExpansionTideSpawnGroups(
     const toReduce = hasOwn.call(remainingReduce, id) ? remainingReduce[id]! : 0;
     if (toReduce > 0) {
       const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
-      // Distribute deductions evenly across twin symmetric spawn groups (e.g. T15-T20 twin ash-dragger)
+      // Pass 1: distribute deductions evenly across twin symmetric spawn groups (e.g. T15-T20 twin ash-dragger)
       const fairShare = Math.ceil(toReduce / remainingMatches);
       const deducted = Math.min(safeCount, fairShare);
-      remainingReduce[id] = toReduce - deducted;
+      const nextRemaining = toReduce - deducted;
+      remainingReduce[id] = nextRemaining;
       matchingGroupCounts[id] = remainingMatches - 1;
-      const nextCount = safeCount - deducted;
-      if (nextCount > 0) {
-        resolved.push({
-          ...group,
-          count: nextCount,
-        });
+      nextCounts[i] = safeCount - deducted;
+      if (remainingMatches - 1 === 0 && nextRemaining > 0) {
+        hasOverflow = true;
       }
     } else {
-      resolved.push(
-        safeCount === group.count
-          ? group
-          : {
-              ...group,
-              count: safeCount,
-            },
-      );
+      nextCounts[i] = safeCount;
     }
+  }
+
+  // Pass 2+: deterministic overflow sweep runs ONLY when a smaller trailing group exhausted
+  // before absorbing its fairShare, eliminating deduction underflow on asymmetric group sizes.
+  while (hasOverflow) {
+    hasOverflow = false;
+    const overflowKeys = Object.keys(remainingReduce);
+    for (let k = 0; k < overflowKeys.length; k += 1) {
+      matchingGroupCounts[overflowKeys[k]!] = 0;
+    }
+    for (let i = 0; i < baseGroups.length; i += 1) {
+      const remCount = nextCounts[i]!;
+      if (remCount <= 0) {
+        continue;
+      }
+      const id = baseGroups[i]!.ashlingId;
+      if (hasOwn.call(remainingReduce, id) && remainingReduce[id]! > 0) {
+        matchingGroupCounts[id] = (matchingGroupCounts[id] ?? 0) + 1;
+      }
+    }
+    let madeProgress = false;
+    for (let i = 0; i < baseGroups.length; i += 1) {
+      const remCount = nextCounts[i]!;
+      if (remCount <= 0) {
+        continue;
+      }
+      const id = baseGroups[i]!.ashlingId;
+      const toReduce = hasOwn.call(remainingReduce, id) ? remainingReduce[id]! : 0;
+      if (toReduce <= 0) {
+        continue;
+      }
+      const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
+      const fairShare = Math.ceil(toReduce / remainingMatches);
+      const extra = Math.min(remCount, fairShare);
+      if (extra > 0) {
+        nextCounts[i] = remCount - extra;
+        const nextRemaining = toReduce - extra;
+        remainingReduce[id] = nextRemaining;
+        matchingGroupCounts[id] = remainingMatches - 1;
+        madeProgress = true;
+        if (remainingMatches - 1 === 0 && nextRemaining > 0) {
+          hasOverflow = true;
+        }
+      }
+    }
+    if (!madeProgress) {
+      break;
+    }
+  }
+
+  const resolved: DataTideSpawnGroup[] = [];
+  for (let i = 0; i < baseGroups.length; i += 1) {
+    const nextCount = nextCounts[i]!;
+    if (nextCount <= 0) {
+      continue;
+    }
+    const group = baseGroups[i]!;
+    resolved.push(
+      nextCount === group.count
+        ? group
+        : {
+            ...group,
+            count: nextCount,
+          },
+    );
   }
 
   for (let i = 0; i < filteredAddGroups.length; i += 1) {
