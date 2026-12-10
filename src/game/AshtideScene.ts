@@ -517,6 +517,48 @@ function hasActiveSynergyPartner(cardId: string, appliedUpgrades: readonly strin
 
 const CJK_NO_LINE_START = /^[，。、；：！？）》】」%°]$/;
 const CJK_NO_LINE_END = /^[（《【「]$/;
+const WRAP_ASCII_RUN_GRAPHEME = /^[A-Za-z0-9+\-.%°](?:(?!\uFE0E|\uFE0F|\u20E3)\p{M})*$/u;
+const WRAP_FALLBACK_GRAPHEME_RE =
+  /(?:[\u{1F1E6}-\u{1F1FF}]{2}|[^\u200D])(?:[\uFE0E\uFE0F\u20E3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]|\p{M})*(?:\u200D[^\u200D](?:[\uFE0E\uFE0F\u20E3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]|\p{M})*)*|\u200D/gu;
+let cachedGraphemeSegmenterCtor: typeof Intl.Segmenter | null = null;
+let cachedGraphemeSegmenter: Intl.Segmenter | null = null;
+
+function tokenizeCjkWrapParagraph(paragraph: string): string[] {
+  const segmenterCtor =
+    typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function' ? Intl.Segmenter : null;
+  let graphemes: string[];
+  if (segmenterCtor) {
+    if (cachedGraphemeSegmenterCtor !== segmenterCtor || !cachedGraphemeSegmenter) {
+      cachedGraphemeSegmenterCtor = segmenterCtor;
+      cachedGraphemeSegmenter = new segmenterCtor(undefined, { granularity: 'grapheme' });
+    }
+    graphemes = [];
+    for (const seg of cachedGraphemeSegmenter.segment(paragraph)) {
+      graphemes.push(seg.segment);
+    }
+  } else {
+    graphemes = paragraph.match(WRAP_FALLBACK_GRAPHEME_RE) ?? [paragraph];
+  }
+
+  const rawTokens: string[] = [];
+  let asciiRun = '';
+  for (let i = 0; i < graphemes.length; i += 1) {
+    const g = graphemes[i]!;
+    if (WRAP_ASCII_RUN_GRAPHEME.test(g)) {
+      asciiRun += g;
+    } else {
+      if (asciiRun.length > 0) {
+        rawTokens.push(asciiRun);
+        asciiRun = '';
+      }
+      rawTokens.push(g);
+    }
+  }
+  if (asciiRun.length > 0) {
+    rawTokens.push(asciiRun);
+  }
+  return rawTokens.length > 0 ? rawTokens : [paragraph];
+}
 const EMPTY_PENDING_SPAWNS: SimState['tideState']['pendingSpawns'] = [];
 
 interface AshtideTelemetryAsher {
@@ -3283,7 +3325,9 @@ export class AshtideScene extends Phaser.Scene {
   private touchSettlementPressedTargetId: 'cta' | 'restart' | null = null;
   private readonly armoryPressedRectScratch = { x: 0, y: 0, w: 0, h: 0 };
   private readonly activePointerIds = new Set<number>();
-  private readonly activeDomPointerIds = new Set<number>();
+  private pendingCanvasDomPointerId: number | null = null;
+  private fallbackMouseDomPointerId: number | null = null;
+  private readonly acceptedNonTouchDomPointerIds = new Set<number>();
   private readonly touchIdentifierToPointerId = new Map<number, number>();
   private pendingWindowCancelDedupeCount = 0;
   private lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
@@ -6130,8 +6174,8 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
 
-      // Tokenize keeping ASCII runs (e.g. "1.12x", "+30%", "-1", "12°") atomic while allowing CJK wraps
-      const rawTokens = paragraph.match(/[A-Za-z0-9+\-.%°]+| |./gu) ?? [paragraph];
+      // Tokenize keeping grapheme clusters (VS16, combining marks, skin tones, ZWJ) and ASCII runs (e.g. "1.12x", "+30%", "-1", "12°") atomic while allowing CJK wraps
+      const rawTokens = tokenizeCjkWrapParagraph(paragraph);
       const tokens: string[] = [];
       for (let i = 0; i < rawTokens.length; i += 1) {
         const tok = rawTokens[i]!;
@@ -6462,6 +6506,12 @@ export class AshtideScene extends Phaser.Scene {
     return this.hasEngageableAsher();
   }
 
+  private clearNonTouchDomPointerIds(): void {
+    this.pendingCanvasDomPointerId = null;
+    this.fallbackMouseDomPointerId = null;
+    this.acceptedNonTouchDomPointerIds.clear();
+  }
+
   private resetHeldInputs(): void {
     this.pointerDownLeft = false;
     this.pointerDownRight = false;
@@ -6470,7 +6520,7 @@ export class AshtideScene extends Phaser.Scene {
     this.pillPointerCaptured = false;
     this.clearPendingTouchModalTaps();
     this.activePointerIds.clear();
-    this.activeDomPointerIds.clear();
+    this.clearNonTouchDomPointerIds();
     this.touchIdentifierToPointerId.clear();
     this.pendingWindowCancelDedupeCount = 0;
     this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
@@ -7310,8 +7360,7 @@ export class AshtideScene extends Phaser.Scene {
               ly,
             )
           ) {
-            this.touchSettlementDownTargetId = null;
-            this.touchSettlementPressedTargetId = null;
+            this.clearPendingTouchSettlementTap();
           } else {
             const targetRect =
               targetId === 'cta'
@@ -7429,14 +7478,18 @@ export class AshtideScene extends Phaser.Scene {
       const touchId = wasTouch ? this.getTouchIdentifier(pointer) : null;
       if (!wasTouch) {
         if (hasPendingTouchTap()) {
+          this.pendingCanvasDomPointerId = null;
           return;
         }
         this.touchTracker.exitTouchModeOnMouse(nowMs);
         if (this.touchTracker.isTouchModeActive() || isTouchOwnedPointerId(pointerId)) {
+          this.pendingCanvasDomPointerId = null;
           return;
         }
         this.touchUpgradeDetailIndex = -1;
         this.touchUpgradeLongPressTriggered = false;
+      } else {
+        this.pendingCanvasDomPointerId = null;
       }
       if (this.touchArmoryPillDownPointerId === pointerId) {
         this.clearPendingTouchArmoryPillTap();
@@ -7498,6 +7551,8 @@ export class AshtideScene extends Phaser.Scene {
             role: 'ui',
             nowMs,
           });
+        } else {
+          this.pendingCanvasDomPointerId = null;
         }
         if (!this.touchTracker.isAimPointerActive()) {
           this.leftClickBuffered = false;
@@ -7505,6 +7560,9 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
 
+      const wasAlreadyActive = this.activePointerIds.has(pointerId);
+      const isChordedMousePress =
+        !wasTouch && (wasAlreadyActive || (pointer.leftButtonDown() && pointer.rightButtonDown()));
       if (this.activePointerIds.size >= 32) {
         this.activePointerIds.clear();
       }
@@ -7512,10 +7570,18 @@ export class AshtideScene extends Phaser.Scene {
       if (!wasTouch) {
         const domPid = (pointer.event as { readonly pointerId?: number } | undefined)?.pointerId;
         if (typeof domPid === 'number' && Number.isFinite(domPid)) {
-          if (this.activeDomPointerIds.size >= 32) {
-            this.activeDomPointerIds.clear();
+          if (this.acceptedNonTouchDomPointerIds.size >= 32) {
+            this.acceptedNonTouchDomPointerIds.clear();
           }
-          this.activeDomPointerIds.add(domPid);
+          this.acceptedNonTouchDomPointerIds.add(domPid);
+          if (this.pendingCanvasDomPointerId === domPid) {
+            this.pendingCanvasDomPointerId = null;
+          }
+        } else if (this.pendingCanvasDomPointerId !== null) {
+          if (this.fallbackMouseDomPointerId === null || !isChordedMousePress) {
+            this.fallbackMouseDomPointerId = this.pendingCanvasDomPointerId;
+          }
+          this.pendingCanvasDomPointerId = null;
         }
       }
       if (wasTouch && touchId !== null) {
@@ -7929,13 +7995,11 @@ export class AshtideScene extends Phaser.Scene {
       if (!wasTouch && isTouchOwnedPointerId(pointerId)) {
         return;
       }
-      if (!wasTouch) {
-        const domPid = (pointer.event as { readonly pointerId?: number } | undefined)?.pointerId;
-        if (typeof domPid === 'number' && Number.isFinite(domPid)) {
-          this.activeDomPointerIds.delete(domPid);
-        }
-      }
-      const wasKnownActive = this.activePointerIds.delete(pointerId);
+      const anyMouseButtonDown =
+        !wasTouch && !wasCanceled && (pointer.leftButtonDown() || pointer.rightButtonDown());
+      const wasKnownActive = anyMouseButtonDown
+        ? this.activePointerIds.has(pointerId)
+        : this.activePointerIds.delete(pointerId);
       if (
         !wasTouch &&
         this.touchTracker.isTouchModeActive() &&
@@ -7943,6 +8007,23 @@ export class AshtideScene extends Phaser.Scene {
         !wasSuppressed
       ) {
         return;
+      }
+      if (!wasTouch) {
+        const domPid = (pointer.event as { readonly pointerId?: number } | undefined)?.pointerId;
+        if (typeof domPid === 'number' && Number.isFinite(domPid)) {
+          if (this.pendingCanvasDomPointerId === domPid) {
+            this.pendingCanvasDomPointerId = null;
+          }
+          if (!anyMouseButtonDown) {
+            this.acceptedNonTouchDomPointerIds.delete(domPid);
+            if (this.fallbackMouseDomPointerId === domPid) {
+              this.fallbackMouseDomPointerId = null;
+            }
+          }
+        } else if (!anyMouseButtonDown) {
+          this.pendingCanvasDomPointerId = null;
+          this.fallbackMouseDomPointerId = null;
+        }
       }
       this.removeTouchIdentifierMapping(pointerId, wasTouch ? this.getTouchIdentifier(pointer) : null);
 
@@ -8211,15 +8292,24 @@ export class AshtideScene extends Phaser.Scene {
       if (!wasTouch && isTouchOwnedPointerId(pointerId)) {
         return;
       }
-      if (!wasTouch) {
-        const domPid = (pointer.event as { readonly pointerId?: number } | undefined)?.pointerId;
-        if (typeof domPid === 'number' && Number.isFinite(domPid)) {
-          this.activeDomPointerIds.delete(domPid);
-        }
-      }
       const wasKnownActive = this.activePointerIds.delete(pointerId);
       if (!wasTouch && this.touchTracker.isTouchModeActive() && !wasKnownActive && !wasSuppressed) {
         return;
+      }
+      if (!wasTouch) {
+        const domPid = (pointer.event as { readonly pointerId?: number } | undefined)?.pointerId;
+        if (typeof domPid === 'number' && Number.isFinite(domPid)) {
+          this.acceptedNonTouchDomPointerIds.delete(domPid);
+          if (this.pendingCanvasDomPointerId === domPid) {
+            this.pendingCanvasDomPointerId = null;
+          }
+          if (this.fallbackMouseDomPointerId === domPid) {
+            this.fallbackMouseDomPointerId = null;
+          }
+        } else {
+          this.pendingCanvasDomPointerId = null;
+          this.fallbackMouseDomPointerId = null;
+        }
       }
       this.removeTouchIdentifierMapping(pointerId, wasTouch ? this.getTouchIdentifier(pointer) : null);
       if (nowMs - this.lastPhaserCancelMs > 100) {
@@ -8276,7 +8366,7 @@ export class AshtideScene extends Phaser.Scene {
       this.suppressLeftFireUntilRelease = false;
       this.clearPendingTouchModalTaps();
       this.activePointerIds.clear();
-      this.activeDomPointerIds.clear();
+      this.clearNonTouchDomPointerIds();
       this.touchIdentifierToPointerId.clear();
       this.pendingWindowCancelDedupeCount = 0;
       this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
@@ -8315,7 +8405,7 @@ export class AshtideScene extends Phaser.Scene {
         this.leftClickBuffered = false;
         this.pillPointerCaptured = false;
         this.suppressLeftFireUntilRelease = false;
-        this.activeDomPointerIds.clear();
+        this.clearNonTouchDomPointerIds();
       }
     };
     const handleWindowTouchCancel = (event?: Event): void => {
@@ -8466,13 +8556,24 @@ export class AshtideScene extends Phaser.Scene {
       const nowMs = this.getMonotonicNowMs();
       const rawId = (event as { readonly pointerId?: number } | undefined)?.pointerId;
       if (typeof rawId === 'number' && Number.isFinite(rawId)) {
-        if ((pType === 'mouse' || pType === 'pen') && isTouchOwnedPointerId(rawId)) {
+        const isNonTouchType = pType === 'mouse' || pType === 'pen';
+        if (isNonTouchType && this.pendingCanvasDomPointerId === rawId) {
+          this.pendingCanvasDomPointerId = null;
+        }
+        if (isNonTouchType && isTouchOwnedPointerId(rawId)) {
           return;
         }
-        const matchedDomId =
-          pType === 'mouse' || pType === 'pen' ? this.activeDomPointerIds.delete(rawId) : false;
+        const matchedFallbackDomId =
+          isNonTouchType && this.fallbackMouseDomPointerId === rawId;
+        if (matchedFallbackDomId) {
+          this.fallbackMouseDomPointerId = null;
+        }
+        const matchedAcceptedDomId = isNonTouchType
+          ? this.acceptedNonTouchDomPointerIds.delete(rawId)
+          : false;
+        const matchedDomId = matchedFallbackDomId || matchedAcceptedDomId;
         if (
-          (pType === 'mouse' || pType === 'pen') &&
+          isNonTouchType &&
           !matchedDomId &&
           !this.activePointerIds.has(rawId) &&
           !isTouchOwnedPointerId(rawId) &&
@@ -8482,7 +8583,8 @@ export class AshtideScene extends Phaser.Scene {
           this.touchTracker.getCoolPointerId() !== rawId &&
           (this.touchTracker.isTouchModeActive() ||
             hasPendingTouchTap() ||
-            this.activeDomPointerIds.size > 0 ||
+            this.fallbackMouseDomPointerId !== null ||
+            this.acceptedNonTouchDomPointerIds.size > 0 ||
             (pType === 'pen' && this.activePointerIds.size > 0))
         ) {
           return;
@@ -8552,10 +8654,7 @@ export class AshtideScene extends Phaser.Scene {
           matchedDomId
         ) {
           this.removeTouchIdentifierMapping(rawId, null);
-          if (matchedDomId && !wasKnownActive && this.activeDomPointerIds.size > 0) {
-            return;
-          }
-          if (matchedDomId && !wasKnownActive && !isTouchOwnedPointerId(0)) {
+          if (matchedFallbackDomId && !wasKnownActive && !isTouchOwnedPointerId(0)) {
             this.activePointerIds.delete(0);
             this.touchTracker.onPointerCancel(0, nowMs);
           }
@@ -8728,22 +8827,43 @@ export class AshtideScene extends Phaser.Scene {
       }
     };
     const handleCanvasDomPointerDown = (event: Event): void => {
-      const pe = event as { readonly pointerType?: string; readonly pointerId?: number };
+      const pe = event as {
+        readonly pointerType?: string;
+        readonly pointerId?: number;
+        readonly isPrimary?: boolean;
+      };
       if (
         (pe.pointerType === 'mouse' || pe.pointerType === 'pen') &&
+        pe.isPrimary !== false &&
         typeof pe.pointerId === 'number' &&
         Number.isFinite(pe.pointerId)
       ) {
-        if (this.activeDomPointerIds.size >= 32) {
-          this.activeDomPointerIds.clear();
+        if (hasPendingTouchTap() || this.touchTracker.hasActiveTouchPointer()) {
+          return;
         }
-        this.activeDomPointerIds.add(pe.pointerId);
+        this.pendingCanvasDomPointerId = pe.pointerId;
       }
     };
     const handleWindowDomPointerUp = (event: Event): void => {
-      const pe = event as { readonly pointerId?: number };
+      const pe = event as {
+        readonly pointerType?: string;
+        readonly pointerId?: number;
+        readonly buttons?: number;
+      };
+      if (
+        pe.pointerType === 'touch' ||
+        (typeof pe.buttons === 'number' && Number.isFinite(pe.buttons) && pe.buttons !== 0)
+      ) {
+        return;
+      }
       if (typeof pe.pointerId === 'number' && Number.isFinite(pe.pointerId)) {
-        this.activeDomPointerIds.delete(pe.pointerId);
+        if (this.pendingCanvasDomPointerId === pe.pointerId) {
+          this.pendingCanvasDomPointerId = null;
+        }
+        if (this.fallbackMouseDomPointerId === pe.pointerId) {
+          this.fallbackMouseDomPointerId = null;
+        }
+        this.acceptedNonTouchDomPointerIds.delete(pe.pointerId);
       }
     };
     const canvas = this.game?.canvas ?? null;
@@ -8815,7 +8935,7 @@ export class AshtideScene extends Phaser.Scene {
       this.pillPointerCaptured = false;
       this.clearPendingTouchModalTaps();
       this.activePointerIds.clear();
-      this.activeDomPointerIds.clear();
+      this.clearNonTouchDomPointerIds();
       this.touchIdentifierToPointerId.clear();
       this.pendingWindowCancelDedupeCount = 0;
       this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
@@ -9414,7 +9534,7 @@ export class AshtideScene extends Phaser.Scene {
     this.clearPendingTouchModalTaps();
     if (!preserveSuppressedPointers) {
       this.activePointerIds.clear();
-      this.activeDomPointerIds.clear();
+      this.clearNonTouchDomPointerIds();
       this.touchIdentifierToPointerId.clear();
       this.pendingWindowCancelDedupeCount = 0;
       this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;

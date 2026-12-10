@@ -591,19 +591,31 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene } from '../src/game/AshtideScene.ts';
+import {
+  AshtideScene,
+  SETTLEMENT_CTA_BTN,
+  SETTLEMENT_QUICK_RESTART_BTN,
+} from '../src/game/AshtideScene.ts';
 
 interface SceneProbe {
   sim: SimState;
   armoryOpen: boolean;
   pointerDownLeft: boolean;
+  pointerDownRight: boolean;
+  leftClickBuffered: boolean;
+  pillPointerCaptured: boolean;
+  suppressLeftFireUntilRelease: boolean;
   activePointerIds: Set<number>;
-  activeDomPointerIds?: Set<number>;
   canvasListeners: Map<string, Set<(ev?: unknown) => void>>;
+  touchUpgradeDownPointerId: number | null;
   touchArmoryDownPointerId: number | null;
   touchArmoryDownTargetId: string | null;
   touchArmoryPressedTargetId: string | null;
   touchShowcaseAimPointerId: number | null;
+  touchSettlementDownPointerId: number | null;
+  touchSettlementDownTargetId: 'cta' | 'restart' | 'climax_skip' | null;
+  touchSettlementPressedTargetId: 'cta' | 'restart' | null;
+  consumeSimEvents(events: readonly unknown[]): void;
   accessibility: {
     shakeEnabled: boolean;
     shakeIntensity: number;
@@ -1200,7 +1212,7 @@ describe('Recent Render Commits Audit — 5 Live Defect Fixes (P1-1..P2-2)', () 
       expect(s.pointerDownLeft).toBe(false);
       expect(s.activePointerIds.has(0)).toBe(false);
 
-      // Case B: Headless MouseEvent flow WITHOUT canvas DOM pointerdown (activePointerIds={0}, activeDomPointerIds={}):
+      // Case B: Headless MouseEvent flow WITHOUT canvas DOM pointerdown (activePointerIds={0}, no tracked DOM pointer IDs):
       // stray pen pointercancel (7) must be ignored, while genuine mouse pointercancel (1) MUST NOT get stuck!
       s.input.emit('pointerdown', makePointer(0, 270, 420, false, true));
       expect(s.activePointerIds.has(0)).toBe(true);
@@ -1238,5 +1250,403 @@ describe('Recent Render Commits Audit — 5 Live Defect Fixes (P1-1..P2-2)', () 
     // Listener cleanup check: shutdown removes both canvas pointerdown & window pointerup cleanly
     expect(s.canvasListeners.get('pointerdown')?.size ?? 0).toBe(0);
     expect(windowListeners.get('pointerup')?.size ?? 0).toBe(0);
+  });
+
+  it('Audit P1-1: unaccepted mouse/pen canvas pointerdown during active touch mode or pending touch taps cannot let window.pointercancel bypass touch guards or wipe pillPointerCaptured / suppressLeftFireUntilRelease', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+    const emitCanvasEvent = (eventName: string, ev?: unknown): void => {
+      const set = s.canvasListeners.get(eventName);
+      if (!set) return;
+      for (const fn of [...set]) {
+        fn(ev);
+      }
+    };
+    try {
+      s.startNewRun(20261210);
+
+      // 1a. Active touch UI capture on top HUD band (y < 66) -> pillPointerCaptured=true, touchMode=true
+      s.input.emit('pointerdown', makePointer(10, 270, 30, true, true, 10));
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      expect(s.pillPointerCaptured).toBe(true);
+
+      // Stray pen/mouse canvas pointerdown + window pointercancel while touch is active MUST NOT wipe pillPointerCaptured
+      emitCanvasEvent('pointerdown', { pointerType: 'pen', pointerId: 5 });
+      emitWindowEvent('pointercancel', { pointerType: 'pen', pointerId: 5 });
+      expect(s.pillPointerCaptured).toBe(true);
+
+      emitCanvasEvent('pointerdown', { pointerType: 'mouse', pointerId: 1 });
+      s.input.emit('pointerdown', makePointer(0, 270, 420, false, true)); // ignored by touch mode
+      emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 1 });
+      expect(s.pillPointerCaptured).toBe(true);
+
+      s.input.emit('pointerup', makePointer(10, 270, 30, true, false, 10));
+
+      // 1b. Pending touch tap on Upgrade card -> suppressLeftFireUntilRelease=true, touchUpgradeDownPointerId=11
+      s.sim.phase = 'upgrade';
+      s.sim.upgradeChoices = [
+        {
+          id: 'u1',
+          name: '热熔膛线',
+          category: '炮体改造',
+          summary: '提升伤害',
+          kind: 'rule_card',
+        },
+      ] as unknown as SimState['upgradeChoices'];
+      for (let i = 0; i < 8; i += 1) {
+        nowClockMs += 50;
+        scene.update(nowClockMs, 50);
+      }
+      s.input.emit('pointerdown', makePointer(11, 270, 280, true, true, 11));
+      expect(s.touchUpgradeDownPointerId).toBe(11);
+      expect(s.suppressLeftFireUntilRelease).toBe(true);
+
+      // Stray mouse canvas pointerdown (rejected by hasPendingTouchTap) + window pointercancel MUST NOT wipe suppressLeftFireUntilRelease
+      emitCanvasEvent('pointerdown', { pointerType: 'mouse', pointerId: 2 });
+      s.input.emit('pointerdown', makePointer(0, 270, 420, false, true));
+      emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 2 });
+      expect(s.suppressLeftFireUntilRelease).toBe(true);
+      expect(s.touchUpgradeDownPointerId).toBe(11);
+
+      // Cleanly cancel pending upgrade touch
+      s.input.emit('pointerup', makePointer(11, 480, 280, true, false, 11));
+
+      // 1c. Quiet-window touch mode (no finger down, no pending tap, touchTracker.isTouchModeActive() === true):
+      // unaccepted canvas mouse pointerdown + window pointercancel MUST NOT bypass touch guards or wipe flags
+      s.pillPointerCaptured = true;
+      s.suppressLeftFireUntilRelease = true;
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      emitCanvasEvent('pointerdown', { pointerType: 'mouse', pointerId: 3 });
+      emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 3 });
+      expect(s.pillPointerCaptured).toBe(true);
+      expect(s.suppressLeftFireUntilRelease).toBe(true);
+
+      // 1d. Active touch aim firing in combat: stray mouse/pen canvas pointerdown + window pointercancel MUST NOT stop touch fire
+      s.sim.phase = 'combat';
+      s.pillPointerCaptured = false;
+      s.suppressLeftFireUntilRelease = false;
+      s.input.emit('pointerdown', makePointer(12, 270, 420, true, true, 12));
+      expect(s.pointerDownLeft).toBe(true);
+      emitCanvasEvent('pointerdown', { pointerType: 'pen', pointerId: 4 });
+      emitWindowEvent('pointercancel', { pointerType: 'pen', pointerId: 4 });
+      expect(s.pointerDownLeft).toBe(true);
+      s.input.emit('pointerup', makePointer(12, 270, 420, true, false, 12));
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('Audit P1-2: genuine desktop mouse pointercancel (pointerId=1) is NEVER dropped when a 2nd unaccepted non-touch pointer (letterbox pen 5 or stale canvas pointerdown) is present', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+    const emitCanvasEvent = (eventName: string, ev?: unknown): void => {
+      const set = s.canvasListeners.get(eventName);
+      if (!set) return;
+      for (const fn of [...set]) {
+        fn(ev);
+      }
+    };
+    try {
+      s.startNewRun(20261211);
+      expect(s.touchTracker.isTouchModeActive()).toBe(false);
+
+      // Subcase A: Active desktop mouse (canvas pointerId=1, Phaser MouseEvent id=0),
+      // then letterbox pen (pointerId=5) hits canvas out-of-bounds and is rejected by Phaser.
+      emitCanvasEvent('pointerdown', { pointerType: 'mouse', pointerId: 1 });
+      s.input.emit('pointerdown', makePointer(0, 270, 420, false, true));
+      expect(s.pointerDownLeft).toBe(true);
+      expect(s.activePointerIds.has(0)).toBe(true);
+
+      emitCanvasEvent('pointerdown', { pointerType: 'pen', pointerId: 5 });
+      s.input.emit('pointerdown', makePointer(0, -40, 420, false, true, 5)); // letterbox -> rejected
+
+      // Unaccepted pen 5 cancelling MUST NOT interrupt desktop mouse fire
+      emitWindowEvent('pointercancel', { pointerType: 'pen', pointerId: 5 });
+      expect(s.pointerDownLeft).toBe(true);
+      expect(s.activePointerIds.has(0)).toBe(true);
+
+      // Another unaccepted pen 6 sits down on letterbox (no cancel/up yet) while genuine mouse 1 cancels
+      emitCanvasEvent('pointerdown', { pointerType: 'pen', pointerId: 6 });
+      s.input.emit('pointerdown', makePointer(0, -40, 420, false, true, 6));
+      emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 1 });
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.activePointerIds.has(0)).toBe(false);
+
+      // Subcase B: Stale unaccepted canvas DOM pointerdown (pen 8) precedes desktop mouse 1,
+      // then mouse 1 cancels — MUST clear fire cleanly without getting stuck
+      emitCanvasEvent('pointerdown', { pointerType: 'pen', pointerId: 8 });
+      emitCanvasEvent('pointerdown', { pointerType: 'mouse', pointerId: 1 });
+      s.input.emit('pointerdown', makePointer(0, 270, 420, false, true));
+      expect(s.pointerDownLeft).toBe(true);
+      expect(s.activePointerIds.has(0)).toBe(true);
+
+      emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 1 });
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.activePointerIds.has(0)).toBe(false);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('Audit P1-4: drag-cancelling a touch tap on Settlement modal (defeat/victory) clears touchSettlementDownPointerId so Finger 2 can immediately tap buttons while Finger 1 stays down', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+    try {
+      const ctaCx = SETTLEMENT_CTA_BTN.x + SETTLEMENT_CTA_BTN.w * 0.5;
+      const ctaCy = SETTLEMENT_CTA_BTN.y + SETTLEMENT_CTA_BTN.h * 0.5;
+      const restartCx = SETTLEMENT_QUICK_RESTART_BTN.x + SETTLEMENT_QUICK_RESTART_BTN.w * 0.5;
+      const restartCy = SETTLEMENT_QUICK_RESTART_BTN.y + SETTLEMENT_QUICK_RESTART_BTN.h * 0.5;
+
+      // --- Part A: defeat settlement — Finger 1 drags off CTA, Finger 2 immediately taps Quick Restart ---
+      s.sim.phase = 'defeat';
+      s.consumeSimEvents([
+        { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 100, score: 1200 },
+      ]);
+      for (let i = 0; i < 8; i += 1) {
+        nowClockMs += 50;
+        scene.update(nowClockMs, 50);
+      }
+      const simBefore = s.sim;
+
+      s.input.emit('pointerdown', makePointer(1, ctaCx, ctaCy, true, true, 1));
+      expect(s.touchSettlementDownPointerId).toBe(1);
+      expect(s.touchSettlementDownTargetId).toBe('cta');
+      expect(s.touchSettlementPressedTargetId).toBe('cta');
+
+      // Drag > 28px off while remaining held down -> MUST clear pointerId too
+      s.input.emit('pointermove', makePointer(1, ctaCx + 60, ctaCy, true, true, 1));
+      expect(s.touchSettlementDownPointerId).toBeNull();
+      expect(s.touchSettlementDownTargetId).toBeNull();
+      expect(s.touchSettlementPressedTargetId).toBeNull();
+
+      // While Finger 1 stays held, Finger 2 taps Quick Restart and immediately restarts
+      s.input.emit('pointerdown', makePointer(2, restartCx, restartCy, true, true, 2));
+      expect(s.touchSettlementDownPointerId).toBe(2);
+      expect(s.touchSettlementDownTargetId).toBe('restart');
+      s.input.emit('pointerup', makePointer(2, restartCx, restartCy, true, false, 2));
+      expect(s.sim).not.toBe(simBefore);
+      expect(s.sim.phase).toBe('combat');
+
+      // Finger 1 drifting back & lifting must not open Armory
+      s.input.emit('pointermove', makePointer(1, ctaCx, ctaCy, true, true, 1));
+      s.input.emit('pointerup', makePointer(1, ctaCx, ctaCy, true, false, 1));
+      expect(s.armoryOpen).toBe(false);
+
+      // --- Part B: victory settlement — Finger 3 drags off Quick Restart, Finger 4 taps CTA to open Armory ---
+      s.sim.phase = 'victory';
+      s.consumeSimEvents([
+        { type: 'run_end', tick: 600, outcome: 'victory', finalTide: 8, kills: 240, score: 4200 },
+      ]);
+      // Skip climax victory outro hold into interactive settlement
+      for (let i = 0; i < 80; i += 1) {
+        nowClockMs += 50;
+        scene.update(nowClockMs, 50);
+      }
+      const simVictory = s.sim;
+
+      s.input.emit('pointerdown', makePointer(3, restartCx, restartCy, true, true, 3));
+      expect(s.touchSettlementDownPointerId).toBe(3);
+      expect(s.touchSettlementDownTargetId).toBe('restart');
+
+      s.input.emit('pointermove', makePointer(3, restartCx + 60, restartCy, true, true, 3));
+      expect(s.touchSettlementDownPointerId).toBeNull();
+      expect(s.touchSettlementDownTargetId).toBeNull();
+      expect(s.touchSettlementPressedTargetId).toBeNull();
+
+      s.input.emit('pointerdown', makePointer(4, ctaCx, ctaCy, true, true, 4));
+      expect(s.touchSettlementDownPointerId).toBe(4);
+      expect(s.touchSettlementDownTargetId).toBe('cta');
+      s.input.emit('pointerup', makePointer(4, ctaCx, ctaCy, true, false, 4));
+      expect(s.armoryOpen).toBe(true);
+      expect(s.sim).toBe(simVictory);
+
+      // Finger 3 drifting back & lifting must not restart
+      s.input.emit('pointermove', makePointer(3, restartCx, restartCy, true, true, 3));
+      s.input.emit('pointerup', makePointer(3, restartCx, restartCy, true, false, 3));
+      expect(s.sim).toBe(simVictory);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('Audit P2-2: wrapCjkText() preserves emoji variation selectors (⚠️/🛡️), combining marks, skin-tone modifiers, ZWJ sequences, and atomic ASCII runs in both Intl.Segmenter and fallback modes', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+    try {
+      const wrapCb = s.upgradeDetailBody.style.wordWrap?.callback;
+      const wrapW = s.upgradeDetailBody.style.wordWrap?.width ?? 420;
+      expect(typeof wrapCb).toBe('function');
+
+      const fakeTextObj = {
+        context: {
+          measureText: (str: string) => ({ width: str.length * 10 }),
+        },
+      };
+
+      const runCases = (modeLabel: string): void => {
+        const makePrefix = (leaveCodeUnits: number) =>
+          '灰'.repeat(Math.max(1, Math.floor(wrapW / 10) - leaveCodeUnits));
+
+        const graphemeCases: ReadonlyArray<{ readonly label: string; readonly cluster: string; readonly input: string }> = [
+          { label: 'VS16 warning ⚠️', cluster: '\u26A0\uFE0F', input: `${makePrefix(1)}\u26A0\uFE0F警告触发` },
+          { label: 'astral VS16 shield 🛡️', cluster: '\uD83D\uDEE1\uFE0F', input: `${makePrefix(2)}\uD83D\uDEE1\uFE0F护盾强化` },
+          { label: 'Latin combining mark é', cluster: 'e\u0301', input: `${makePrefix(1)}e\u0301组合音标` },
+          { label: 'CJK combining mark あ゙', cluster: 'あ\u3099', input: `${makePrefix(1)}あ\u3099浊点测试` },
+          { label: 'skin-tone modifier 👍🏽', cluster: '\u{1F44D}\u{1F3FD}', input: `${makePrefix(2)}\u{1F44D}\u{1F3FD}肤色测试` },
+          { label: 'ZWJ sequence 👨‍🚀 (pre-ZWJ boundary)', cluster: '\u{1F468}\u200D\u{1F680}', input: `${makePrefix(2)}\u{1F468}\u200D\u{1F680}太空人` },
+          { label: 'ZWJ sequence 👨‍🚀 (post-ZWJ boundary)', cluster: '\u{1F468}\u200D\u{1F680}', input: `${makePrefix(3)}\u{1F468}\u200D\u{1F680}太空人` },
+          { label: 'VS16+ZWJ rainbow flag 🏳️‍🌈', cluster: '\u{1F3F3}\uFE0F\u200D\u{1F308}', input: `${makePrefix(3)}\u{1F3F3}\uFE0F\u200D\u{1F308}旗帜` },
+        ];
+
+        for (const c of graphemeCases) {
+          const wrapped = wrapCb!(c.input, fakeTextObj);
+          const lines = wrapped.split('\n');
+          expect(lines.length, `${modeLabel} ${c.label} should wrap`).toBeGreaterThanOrEqual(2);
+          expect(wrapped.replace(/\n/g, ''), `${modeLabel} ${c.label} round-trip`).toBe(c.input);
+          expect(
+            lines.some((line) => line.includes(c.cluster)),
+            `${modeLabel} ${c.label} split cluster across lines: ${JSON.stringify(lines)}`,
+          ).toBe(true);
+          for (const line of lines) {
+            expect(hasLoneSurrogate(line), `${modeLabel} ${c.label} lone surrogate`).toBe(false);
+            expect(line.startsWith('\uFE0F'), `${modeLabel} ${c.label} orphan VS16`).toBe(false);
+            expect(line.startsWith('\u200D'), `${modeLabel} ${c.label} leading ZWJ`).toBe(false);
+            expect(line.endsWith('\u200D'), `${modeLabel} ${c.label} trailing ZWJ`).toBe(false);
+          }
+        }
+
+        // Verify atomic ASCII runs (+30%, 1.12x, -1, 12°) remain unbroken across wrap boundary
+        const asciiRuns = ['+30%', '1.12x', '-1', '12°'] as const;
+        for (const run of asciiRuns) {
+          const input = `${makePrefix(Math.max(1, run.length - 1))}${run}射速`;
+          const wrapped = wrapCb!(input, fakeTextObj);
+          const lines = wrapped.split('\n');
+          expect(lines.length, `${modeLabel} ASCII ${run} should wrap`).toBeGreaterThanOrEqual(2);
+          expect(
+            lines.some((line) => line.includes(run)),
+            `${modeLabel} ASCII ${run} split across lines: ${JSON.stringify(lines)}`,
+          ).toBe(true);
+        }
+      };
+
+      // Mode 1: Native Intl.Segmenter
+      runCases('Intl.Segmenter');
+
+      // Mode 2: Fallback path when Intl.Segmenter is unavailable
+      const intlObj = Intl as unknown as { Segmenter?: typeof Intl.Segmenter };
+      const savedSegmenter = intlObj.Segmenter;
+      try {
+        intlObj.Segmenter = undefined;
+        runCases('Fallback');
+      } finally {
+        intlObj.Segmenter = savedSegmenter;
+      }
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('R1 P1-A / P1-B / P2-1: chorded LMB+RMB mouse flows preserve fallbackMouseDomPointerId & activePointerIds across stray pen canvas pointerdown, RMB release, and touch/buttons!=0 DOM pointerup', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+    const emitCanvasEvent = (eventName: string, ev?: unknown): void => {
+      const set = s.canvasListeners.get(eventName);
+      if (!set) return;
+      for (const fn of [...set]) {
+        fn(ev);
+      }
+    };
+    const makeChordPointer = (
+      id: number,
+      x: number,
+      y: number,
+      button: 0 | 2,
+      leftDown: boolean,
+      rightDown: boolean,
+      eventPointerId?: number,
+    ) => ({
+      id,
+      x,
+      y,
+      button,
+      wasTouch: false,
+      wasCanceled: false,
+      pointerType: 'mouse',
+      ...(eventPointerId !== undefined
+        ? { event: { pointerId: eventPointerId, pointerType: 'mouse' } }
+        : {}),
+      isDown: leftDown || rightDown,
+      leftButtonDown: () => leftDown,
+      rightButtonDown: () => rightDown,
+    });
+    try {
+      s.startNewRun(20261210);
+
+      // --- Part A (P1-A): LMB held (DOM id=1) + stray pen canvas pointerdown (id=5) + chorded RMB press ---
+      emitCanvasEvent('pointerdown', { pointerType: 'mouse', pointerId: 1, isPrimary: true });
+      s.input.emit('pointerdown', makeChordPointer(0, 270, 420, 0, true, false));
+      expect(s.pointerDownLeft).toBe(true);
+      expect(s.activePointerIds.has(0)).toBe(true);
+
+      // Stray pen hits canvas while LMB stays held (even if primary), followed by chorded RMB press (no new DOM pointerdown)
+      emitCanvasEvent('pointerdown', { pointerType: 'pen', pointerId: 5, isPrimary: true });
+      s.input.emit('pointerdown', makeChordPointer(0, 270, 420, 2, true, true));
+      expect(s.pointerDownLeft).toBe(true);
+      expect(s.pointerDownRight).toBe(true);
+
+      // Stray pen pointercancel(5) MUST NOT abort active LMB/RMB chord
+      emitWindowEvent('pointercancel', { pointerType: 'pen', pointerId: 5 });
+      expect(s.pointerDownLeft).toBe(true);
+      expect(s.pointerDownRight).toBe(true);
+
+      // --- Part C (P2-1): touch pointerup or buttons !== 0 pointerup with id=1 MUST NOT wipe tracked mouse id=1 ---
+      emitWindowEvent('pointerup', { pointerType: 'touch', pointerId: 1, buttons: 0 });
+      emitWindowEvent('pointerup', { pointerType: 'mouse', pointerId: 1, buttons: 1 });
+
+      // Genuine mouse pointercancel(1) MUST STILL match and clear both LMB & RMB cleanly!
+      emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 1 });
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.pointerDownRight).toBe(false);
+      expect(s.activePointerIds.has(0)).toBe(false);
+
+      // --- Part B (P1-B): Headless LMB held -> RMB down -> RMB up (LMB still held!) preserves activePointerIds(0) ---
+      s.input.emit('pointerdown', makeChordPointer(0, 270, 420, 0, true, false));
+      s.input.emit('pointerdown', makeChordPointer(0, 270, 420, 2, true, true));
+      s.input.emit('pointerup', makeChordPointer(0, 270, 420, 2, true, false));
+      expect(s.pointerDownLeft).toBe(true);
+      expect(s.pointerDownRight).toBe(false);
+      expect(s.activePointerIds.has(0)).toBe(true);
+
+      // Stray pen pointercancel(7) in headless flow MUST be ignored because activePointerIds still has 0
+      emitWindowEvent('pointercancel', { pointerType: 'pen', pointerId: 7 });
+      expect(s.pointerDownLeft).toBe(true);
+      expect(s.activePointerIds.has(0)).toBe(true);
+
+      // Releasing final LMB clears activePointerIds(0)
+      s.input.emit('pointerup', makeChordPointer(0, 270, 420, 0, false, false));
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.activePointerIds.has(0)).toBe(false);
+
+      // Non-primary canvas pointerdown (isPrimary === false) must not even prime pendingCanvasDomPointerId
+      emitCanvasEvent('pointerdown', { pointerType: 'pen', pointerId: 9, isPrimary: false });
+      s.input.emit('pointerdown', makeChordPointer(0, 270, 420, 0, true, false));
+      emitWindowEvent('pointercancel', { pointerType: 'pen', pointerId: 9 });
+      expect(s.pointerDownLeft).toBe(true);
+      emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 1 });
+      expect(s.pointerDownLeft).toBe(false);
+    } finally {
+      s.events.emit('shutdown');
+    }
   });
 });
