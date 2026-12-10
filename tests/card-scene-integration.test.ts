@@ -4760,14 +4760,14 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       s.hudGfx.resetStats(); s.renderHud();
       expect(s.hudGfx.rects.some((r) => r.color === 0x5ec6f2 || r.color === 0x1b4258 || r.color === 0x152c3b || r.color === 0x9be6ff)).toBe(false);
 
-      // #26 Cryo Inversion Core: real card effect sets [0.10, 0.30] redline bounds
+      // #26 Cryo Inversion Core: real card effect sets [0.10, 0.35] redline bounds
       const maxHeat = s.sim.turret.spec.maxHeat;
       applyB3A(s.sim, 'chassis-cryo-inversion-core');
-      expect([s.sim.turret.redlineMinRatio, s.sim.turret.redlineMaxRatio]).toEqual([0.1, 0.3]);
+      expect([s.sim.turret.redlineMinRatio, s.sim.turret.redlineMaxRatio]).toEqual([0.1, 0.35]);
       const reticleMetrics = s.sampleReticleThermalMetrics();
       expect(reticleMetrics.valid).toBe(true);
       expect(reticleMetrics.redlineMin).toBeCloseTo(maxHeat * 0.1, 4);
-      expect(reticleMetrics.redlineMax).toBeCloseTo(maxHeat * 0.3, 4);
+      expect(reticleMetrics.redlineMax).toBeCloseTo(maxHeat * 0.35, 4);
 
       // Outside [10%, 30%] -> halo stays off
       s.sim.turret.heat = maxHeat * 0.02; s.sim.turret.inRedlineZone = false;

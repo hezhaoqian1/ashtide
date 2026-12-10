@@ -846,10 +846,10 @@ describe('R72 Audit Fixes (Strict RED -> GREEN)', () => {
       const sim = makeEmptySim(72041, 'ashlance');
       expect(applyUpgradeCard(sim, 'chassis-cryo-inversion-core')).toBe(true);
       sim.turret.throttleTier = 2;
-      sim.turret.heat = sim.turret.spec.maxHeat * 0.95; // 95% heat -> cryoFireRateMult hits 0.46 floor
+      sim.turret.heat = sim.turret.spec.maxHeat * 0.95; // 95% heat -> cryoFireRateMult = 1 - (0.95 - 0.45) * 10 * 0.06 = 0.70
 
       const cryoMult = getCryoHotFireRateMultExpansion(sim);
-      expect(cryoMult).toBeCloseTo(0.46, 4);
+      expect(cryoMult).toBeCloseTo(0.7, 4);
 
       const { scene, probe } = createSceneProbe(sim);
       try {

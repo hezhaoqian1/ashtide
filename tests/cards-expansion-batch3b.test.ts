@@ -159,7 +159,7 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(capped.expansionMods?.slagBleedCurrentDps).toBe(52); expect(hpStart - dummy.hp).toBeCloseTo(52, 1);
   });
 
-  it('#32 chassis-choke-bore-sabot converges spread/heatSpread to 0.15x, boosts speed 1.4x & pierce +2, extends mawbore range to 345px (460u), with 0.74x rate & 1.40x heat', () => {
+  it('#32 chassis-choke-bore-sabot converges spread/heatSpread to 0.15x, boosts speed 1.4x & pierce +2, extends mawbore range to 345px (460u), with 0.86x rate & 1.24x heat', () => {
     const baseMaw = makeRealTurret(350201, 'mawbore', 3, 5000); const sabotMaw = makeRealTurret(350201, 'mawbore', 3, 5000);
     baseMaw.turret.spec = { ...baseMaw.turret.spec, critChance: 0 }; sabotMaw.turret.spec = { ...sabotMaw.turret.spec, critChance: 0 };
     const { spreadRad: prevSpread, heatSpreadRad: prevHeatSpread = 0, projectileSpeed: prevSpeed, pierce: prevPierce, fireRate: prevRate, heatPerShot: prevHeat } = sabotMaw.turret.spec;
@@ -169,8 +169,8 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(sabotMaw.turret.spec.projectileSpeed).toBeCloseTo(prevSpeed * 1.4, 2);
     expect(sabotMaw.turret.spec.pierce).toBe(prevPierce + 2);
     expect(sabotMaw.turret.spec.optimalRangeMax).toBe(345);
-    expect(sabotMaw.turret.spec.fireRate).toBeCloseTo(prevRate * 0.74, 3);
-    expect(sabotMaw.turret.spec.heatPerShot).toBeCloseTo(prevHeat * 1.4, 3);
+    expect(sabotMaw.turret.spec.fireRate).toBeCloseTo(prevRate * 0.86, 3);
+    expect(sabotMaw.turret.spec.heatPerShot).toBeCloseTo(prevHeat * 1.24, 3);
 
     const targetY = baseMaw.turret.y - 330;
     baseMaw.ashers.push(makeAsher({ id: 201, y: targetY, hp: 5000, maxHp: 5000, radius: 18 }));
@@ -437,9 +437,10 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(s.ashers.length).toBe(0);
   });
 
-  it('[Q6-P0-1] #32 raises heatPerShotMultiplier to 1.40 so mawbore + 3x cooling-fins overheats finitely in < 30s', () => {
+  it('[Q6-P0-1] #32 uses 0.86x rate & 1.24x heat (1.0664x > 1.036x) so mawbore + 3x cooling-fins overheats finitely in < 30s', () => {
     const eff = BATCH3B_CARD_BY_ID['chassis-choke-bore-sabot']!.ruleHook.effects[0]!;
-    expect(eff.kind === 'choke_bore_sabot' && eff.heatPerShotMultiplier).toBe(1.4);
+    expect(eff.kind === 'choke_bore_sabot' && eff.fireRateMultiplier).toBe(0.86);
+    expect(eff.kind === 'choke_bore_sabot' && eff.heatPerShotMultiplier).toBe(1.24);
     const s = makeRealTurret(360101, 'mawbore', 5, 5000);
     expect(applyUpgradeCard(s, 'chassis-choke-bore-sabot')).toBe(true);
     for (let k = 0; k < 3; k += 1) applyFieldTuning(s, 'tuning-cooling-fins');
@@ -1206,5 +1207,184 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(countEligibleUpgrades(sRuntimeSnare, only45)).toBe(1);
     expect(rollUpgradeChoices(sRuntimeSnare, 3, only45).map((c) => c.id)).toEqual(['ballistics-slag-contagion']);
     expect(applyUpgradeCard(sRuntimeSnare, 'ballistics-slag-contagion', only45)).toBe(true);
+  });
+
+  it('[Q10B · D2] #32 adds Sabot Multi-Pierce Kinetic Punch (+15%/+30% cap on piercedCount >= 1) and bounded 14% Heat Bleed (zero on single-target/overheat/ricochet/deployable)', () => {
+    // 1. Ashrain (single projectile): 1.00x / 1.15x / 1.30x / 1.30x across 4-target column + exact 14% shot heat refund ONCE on piercedCount === 1
+    const ashSingle = makeRealTurret(103201, 'ashrain', 3, 5000);
+    ashSingle.turret.spec = { ...ashSingle.turret.spec, critChance: 0, coolRate: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 };
+    expect(applyUpgradeCard(ashSingle, 'chassis-choke-bore-sabot')).toBe(true);
+    const ashShotHeat = ashSingle.turret.spec.heatPerShot;
+    expect(ashShotHeat).toBeCloseTo(3.36 * 1.24, 3);
+    ashSingle.turret.heat = 50;
+    ashSingle.ashers.push(makeAsher({ id: 3201, x: TURRET_X, y: 660, hp: 2000, maxHp: 2000 }));
+    const s1Hits = fireOnce(ashSingle, TURRET_X, 400, 35).filter((e): e is HitEvent => e.type === 'hit');
+    expect(s1Hits.length).toBe(1);
+    expect(s1Hits[0]!.damage).toBeCloseTo(18, 2);
+    // Single target (piercedCount === 0): ZERO heat bleed refund!
+    expect(ashSingle.turret.heat).toBeCloseTo(50 + ashShotHeat, 3);
+
+    const ashCol = makeRealTurret(103202, 'ashrain', 3, 5000);
+    ashCol.turret.spec = { ...ashCol.turret.spec, critChance: 0, coolRate: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 };
+    expect(applyUpgradeCard(ashCol, 'chassis-choke-bore-sabot')).toBe(true);
+    ashCol.turret.heat = 50;
+    for (let i = 0; i < 4; i += 1) {
+      ashCol.ashers.push(makeAsher({ id: 3210 + i, x: TURRET_X, y: 660 - i * 48, hp: 2000, maxHp: 2000 }));
+    }
+    const colHits = fireOnce(ashCol, TURRET_X, 300, 45).filter((e): e is HitEvent => e.type === 'hit');
+    expect(colHits.map((h) => h.targetId)).toEqual([3210, 3211, 3212, 3213]);
+    expect(colHits[0]!.damage).toBeCloseTo(18 * 1.0, 2);
+    expect(colHits[1]!.damage).toBeCloseTo(18 * 1.15, 2);
+    expect(colHits[2]!.damage).toBeCloseTo(18 * 1.3, 2);
+    expect(colHits[3]!.damage).toBeCloseTo(18 * 1.3, 2);
+    // Refunds 14% of shot heat ONCE (on piercedCount === 1, NOT on 2 or 3)
+    expect(ashCol.turret.heat).toBeCloseTo(50 + ashShotHeat - ashShotHeat * 0.14, 3);
+
+    // 2. Mawbore (5 pellets): escalating +15%/+30% per pellet AND volley heat bleed bounded to <= 14% total (divided by projectileCount = 5)
+    const mawCol = makeRealTurret(103203, 'mawbore', 3, 5000);
+    mawCol.turret.spec = { ...mawCol.turret.spec, critChance: 0, coolRate: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 };
+    expect(applyUpgradeCard(mawCol, 'chassis-choke-bore-sabot')).toBe(true);
+    const mawShotHeat = mawCol.turret.spec.heatPerShot;
+    expect(mawShotHeat).toBeCloseTo(16.2 * 1.24, 3);
+    mawCol.turret.heat = 40;
+    for (let i = 0; i < 4; i += 1) {
+      mawCol.ashers.push(makeAsher({ id: 3220 + i, x: TURRET_X, y: 660 - i * 44, hp: 5000, maxHp: 5000 }));
+    }
+    const mawHits = fireOnce(mawCol, TURRET_X, 300, 45).filter((e): e is HitEvent => e.type === 'hit');
+    const dmgByTarget = (tid: number) => mawHits.filter((h) => h.targetId === tid).reduce((acc, h) => acc + h.damage, 0);
+    expect(dmgByTarget(3220)).toBeCloseTo(5 * 56 * 1.0, 1);
+    expect(dmgByTarget(3221)).toBeCloseTo(5 * 56 * 1.15, 1);
+    expect(dmgByTarget(3222)).toBeCloseTo(5 * 56 * 1.3, 1);
+    expect(dmgByTarget(3223)).toBeCloseTo(5 * 56 * 1.3, 1);
+    // All 5 pellets piercing refund EXACTLY 14% of volley heat (5 * 0.14 / 5), strictly <= 24% cap (zero infinite sustain!)
+    expect(mawCol.turret.heat).toBeCloseTo(40 + mawShotHeat - mawShotHeat * 0.14, 3);
+
+    // 3. Overheated guard: projectile in flight piercing a 2nd target while turret.overheated === true yields ZERO heat refund
+    const ohSim = makeRealTurret(103204, 'ashrain', 3, 5000);
+    ohSim.turret.spec = { ...ohSim.turret.spec, critChance: 0, coolRate: 0, overheatCoolRate: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 };
+    expect(applyUpgradeCard(ohSim, 'chassis-choke-bore-sabot')).toBe(true);
+    ohSim.turret.heat = ohSim.turret.spec.maxHeat - 1; // firing pushes straight into overheat!
+    ohSim.ashers.push(
+      makeAsher({ id: 3230, x: TURRET_X, y: 660, hp: 2000, maxHp: 2000 }),
+      makeAsher({ id: 3231, x: TURRET_X, y: 600, hp: 2000, maxHp: 2000 }),
+    );
+    const ohHits = fireOnce(ohSim, TURRET_X, 300, 35).filter((e): e is HitEvent => e.type === 'hit');
+    expect(ohSim.turret.overheated).toBe(true);
+    expect(ohHits.length).toBe(2);
+    expect(ohSim.turret.heat).toBeCloseTo(ohSim.turret.spec.maxHeat, 3);
+
+    // 4. Non-primary guard: #05 ricochet child, #55 shoulder deployable shot, and #15 counter-salvo get ZERO kinetic punch & ZERO heat bleed
+    const ricoSim = makeRealTurret(103205, 'ashrain', 3, 5000);
+    ricoSim.turret.spec = { ...ricoSim.turret.spec, critChance: 0, coolRate: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 };
+    expect(applyUpgradeCard(ricoSim, 'ballistics-ricochet-edge')).toBe(true);
+    expect(applyUpgradeCard(ricoSim, 'chassis-choke-bore-sabot')).toBe(true);
+    ricoSim.turret.spec = { ...ricoSim.turret.spec, pierce: 0 };
+    ricoSim.turret.heat = 50;
+    ricoSim.ashers.push(
+      makeAsher({ id: 3240, x: TURRET_X, y: 640, hp: 2000, maxHp: 2000 }),
+      makeAsher({ id: 3241, x: TURRET_X + 55, y: 620, hp: 2000, maxHp: 2000 }),
+    );
+    const ricoHits = fireOnce(ricoSim, TURRET_X, 640, 40).filter((e): e is HitEvent => e.type === 'hit');
+    expect(ricoHits.some((h) => h.targetId === 3241)).toBe(true);
+    expect(ricoSim.turret.heat).toBeCloseTo(50 + ricoSim.turret.spec.heatPerShot, 3);
+
+    // #15 counter-salvo on mawbore yields ONLY its own vent (ZERO extra #32 heat bleed)
+    const csSim = makeRealTurret(103206, 'mawbore', 5, 5000);
+    csSim.turret.spec = { ...csSim.turret.spec, critChance: 0, coolRate: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 };
+    expect(applyUpgradeCard(csSim, 'survival-reactive-counterbarrage')).toBe(true);
+    expect(applyUpgradeCard(csSim, 'chassis-choke-bore-sabot')).toBe(true);
+    csSim.turret.heat = 50;
+    csSim.ashers.push(
+      makeAsher({ id: 3245, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 20 }),
+      makeAsher({ id: 3246, x: TURRET_X, y: 620, hp: 2000, maxHp: 2000 }),
+    );
+    stepSim(csSim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(csSim.turret.heat).toBeCloseTo(50 - csSim.cardMods.counterSalvoHeatRefund, 3);
+
+    // #55 shoulder deployable shot yields ZERO kinetic punch & ZERO heat bleed even if forced to pierce
+    const depSim = makeRealTurret(103207, 'ashrain', 3, 5000);
+    depSim.turret.spec = { ...depSim.turret.spec, critChance: 0, coolRate: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 };
+    expect(applyUpgradeCard(depSim, 'chassis-choke-bore-sabot')).toBe(true);
+    depSim.turret.heat = 50;
+    depSim.ashers.push(
+      makeAsher({ id: 3250, x: TURRET_X, y: 660, hp: 2000, maxHp: 2000 }),
+      makeAsher({ id: 3251, x: TURRET_X, y: 610, hp: 2000, maxHp: 2000 }),
+    );
+    depSim.projectiles.push({
+      id: 93250, weaponId: 'shoulder-autocannon', x: TURRET_X, y: 700, prevX: TURRET_X, prevY: 700,
+      vx: 0, vy: -2400, radius: 4, damage: 10, baseDamage: 10, isCrit: false,
+      pierceLeft: 2, piercedCount: 0, bouncesLeft: 0, bouncedCount: 0, hitIds: [], lifeTicks: 0,
+      isDeployableShot: true,
+    });
+    const depEvs: HitEvent[] = [];
+    for (let t = 0; t < 8; t += 1) {
+      for (const e of stepSim(depSim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 })) {
+        if (e.type === 'hit') depEvs.push(e);
+      }
+    }
+    expect(depEvs.map((h) => h.targetId)).toEqual([3250, 3251]);
+    expect(depEvs[1]!.damage).toBeCloseTo(10, 2);
+    expect(depSim.turret.heat).toBeCloseTo(50, 3);
+
+    // 5. JSON round-trip determinism mid-flight during multi-pierce heat bleed & kinetic punch
+    const detA = makeRealTurret(103208, 'mawbore', 3, 5000);
+    detA.turret.spec = { ...detA.turret.spec, critChance: 0, coolRate: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 };
+    expect(applyUpgradeCard(detA, 'chassis-choke-bore-sabot')).toBe(true);
+    detA.turret.heat = 40;
+    for (let i = 0; i < 4; i += 1) {
+      detA.ashers.push(makeAsher({ id: 3260 + i, x: TURRET_X, y: 660 - i * 44, hp: 5000, maxHp: 5000 }));
+    }
+    detA.turret.fireCooldown = 0;
+    stepSim(detA, { aimX: TURRET_X, aimY: 300, holdFire: true, throttleTier: 1 });
+    const detB = JSON.parse(JSON.stringify(detA)) as SimState;
+    expect(hashSimState(detA)).toBe(hashSimState(detB));
+    for (let t = 0; t < 40; t += 1) {
+      stepSim(detA, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+      stepSim(detB, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    }
+    expect(hashSimState(detA)).toBe(hashSimState(detB));
+
+    // 6. Copy & docs parity
+    const card32 = BATCH3B_CARD_BY_ID['chassis-choke-bore-sabot']!;
+    const meta32 = getCardVisualMeta(card32.id)!;
+    expect(card32.oneLiner).toContain('86%');
+    expect(card32.oneLiner).toContain('24%');
+    expect(card32.ruleHook.ruleChangeSummary).toContain('+15%/+30%');
+    expect(card32.ruleHook.ruleChangeSummary).toContain('14%');
+    expect(card32.ruleHook.ruleChangeSummary).toContain('86%');
+    expect(card32.ruleHook.ruleChangeSummary).toContain('24%');
+    expect(meta32.detailSummary).toContain('+15%/+30%');
+    expect(meta32.detailSummary).toContain('14%');
+    expect(meta32.detailSummary).toContain('86%');
+    expect(meta32.detailSummary).toContain('124%');
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const doc32 = doc.slice(doc.indexOf('#### #32 `chassis-choke-bore-sabot`'), doc.indexOf('#### #33'));
+    expect(doc32).toContain('86%');
+    expect(doc32).toContain('124%');
+    expect(doc32).toContain('+15%');
+    expect(doc32).toContain('+30%');
+    expect(doc32).toContain('14%');
+  });
+
+  it('[Q10B · D3] replaces remaining English DPS tokens in player-facing copy (#36/#57) with 点/秒 while honoring all copy length caps', () => {
+    const allExpansion30 = [...EXPANSION_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS];
+    for (const card of allExpansion30) {
+      const meta = getCardVisualMeta(card.id)!;
+      const playerCopy = `${card.oneLiner} ${card.ruleHook.ruleChangeSummary} ${card.ruleHook.playstyleShift} ${card.ruleHook.tradeoffSummary} ${meta.cardSummary} ${meta.detailSummary}`;
+      expect(/\bDPS\b/i.test(playerCopy), `${card.id} must not expose English DPS token in player-facing copy`).toBe(false);
+    }
+    const card36 = EXPANSION_CARD_BY_ID['ballistics-ember-detonator']!;
+    const card57 = EXPANSION_CARD_BY_ID['ballistics-slag-mine-stake']!;
+    for (const c of [card36, card57, BATCH3A_CARD_BY_ID['chassis-cryo-inversion-core']!, BATCH3B_CARD_BY_ID['chassis-choke-bore-sabot']!]) {
+      const m = getCardVisualMeta(c.id)!;
+      expect(c.oneLiner.length).toBeLessThanOrEqual(28);
+      expect(m.cardSummary.length).toBeLessThanOrEqual(25);
+      expect(c.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+      expect(m.detailSummary.length).toBeLessThanOrEqual(165);
+    }
+    expect(card36.ruleHook.ruleChangeSummary).toContain('10 点/秒');
+    expect(getCardVisualMeta(card36.id)!.detailSummary).toContain('10 点/秒');
+    expect(card57.ruleHook.ruleChangeSummary).toContain('18 点/秒');
+    expect(getCardVisualMeta(card57.id)!.detailSummary).toContain('18 点/秒');
   });
 });
