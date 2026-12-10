@@ -2626,7 +2626,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     );
 
     // 3) Real 60Hz chooseExpansionBotInput behavioral assertions for Batch 3 cards
-    // #26 Cryo Inversion Core: climbs below 10%, hovers T0 in [10%, 30%], cools down > 33%
+    // #26 Cryo Inversion Core: climbs below 10%, alternates T1/T0 in [10%, 35%] (T1 at 20%, T0 at 32%), cools down > 35%
     const cryoState = makeB3State('ashrain', ['chassis-cryo-inversion-core']);
     cryoState.ashers = [makeAsher({ id: 260, x: TURRET_X, y: 420 })];
     cryoState.turret.heat = 4;
@@ -2634,10 +2634,14 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(cryoCold.holdFire).toBe(true);
     expect(cryoCold.throttleTier).toBeGreaterThanOrEqual(1);
     cryoState.turret.heat = 20;
-    const cryoHover = chooseExpansionBotInput(cryoState, 'ashrain', createExpansionBotState());
-    expect(cryoHover.holdFire).toBe(true);
-    expect(cryoHover.throttleTier).toBe(0);
-    cryoState.turret.heat = 42;
+    const cryoMidBand = chooseExpansionBotInput(cryoState, 'ashrain', createExpansionBotState());
+    expect(cryoMidBand.holdFire).toBe(true);
+    expect(cryoMidBand.throttleTier).toBe(1);
+    cryoState.turret.heat = 32;
+    const cryoTopBand = chooseExpansionBotInput(cryoState, 'ashrain', createExpansionBotState());
+    expect(cryoTopBand.holdFire).toBe(true);
+    expect(cryoTopBand.throttleTier).toBe(0);
+    cryoState.turret.heat = 44;
     const cryoCool = chooseExpansionBotInput(cryoState, 'ashrain', createExpansionBotState());
     expect(cryoCool.holdFire).toBe(false);
     expect(cryoCool.throttleTier).toBe(0);

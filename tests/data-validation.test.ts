@@ -8491,7 +8491,16 @@ describe('Ashtide game data validation', () => {
       tunings: FIELD_TUNINGS,
       expansionCards: allExpansion30.map((c) => {
         if (c.id === 'chassis-slag-bleed-cooler') {
-          return { ...c, draftPolicy: { ...c.draftPolicy, conflictsWithCardIds: undefined } };
+          return {
+            ...c,
+            draftPolicy: { ...c.draftPolicy, conflictsWithCardIds: undefined },
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) =>
+                e.kind === 'slag_bleed_heat_band' ? { ...e, firingCoolMultiplier: 0 } : e,
+              ),
+            },
+          };
         }
         if (c.id === 'chassis-choke-bore-sabot') {
           return {
@@ -8938,7 +8947,16 @@ describe('Ashtide game data validation', () => {
       tunings: FIELD_TUNINGS,
       expansionCards: allExpansion30.map((c) => {
         if (c.id === 'chassis-slag-bleed-cooler') {
-          return { ...c, draftPolicy: { ...c.draftPolicy, conflictsWithCardIds: undefined } };
+          return {
+            ...c,
+            draftPolicy: { ...c.draftPolicy, conflictsWithCardIds: undefined },
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) =>
+                e.kind === 'slag_bleed_heat_band' ? { ...e, firingCoolMultiplier: 0 } : e,
+              ),
+            },
+          };
         }
         if (c.id === 'chassis-choke-bore-sabot') {
           return {
@@ -9570,12 +9588,13 @@ describe('Ashtide game data validation', () => {
       '[R32-SYS-1a] #32 finite >38s sustain under 5x cooling-fins must be rejected as hard error (not only net<=0)',
     ).toBe(true);
 
-    // 2. [R32-SYS-1b] Live Q10B #32 14% first-pierce heat refund pushes mawbore past 38s (38.89s / 60.13s w/ 5x fins) -> MUST surface [WARN]
+    // 2. [R32-SYS-1b / Q10D] Live Q10D #32 (1.28x heat, 8% refund) CLEARS the >38s first-pierce warning,
+    // while regressed Q10B #32 (1.24x heat, 14% refund -> 38.89s / 60.13s w/ 5x fins) MUST surface [WARN]
     expect(
       fullLive50.warnings.some((w) => w.includes('chassis-choke-bore-sabot') && w.includes('first-pierce')),
-      '[R32-SYS-1b] live Q10B #32 14% first-pierce heat refund must surface >38s sustain warning on mawbore',
-    ).toBe(true);
-    const fixed32Refund = validateGameData({
+      '[R32-SYS-1b / Q10D] live Q10D #32 (1.28x heat, 8% refund) must clear first-pierce >38s warning',
+    ).toBe(false);
+    const regressed32Refund = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
       expansionCards: allExpansion30.map((c) =>
@@ -9586,7 +9605,7 @@ describe('Ashtide game data validation', () => {
                 ...c.ruleHook,
                 effects: c.ruleHook.effects.map((e) =>
                   e.kind === 'choke_bore_sabot'
-                    ? ({ ...e, firstPierceHeatRefundRatio: 0.06 } as unknown as typeof e)
+                    ? { ...e, heatPerShotMultiplier: 1.24, firstPierceHeatRefundRatio: 0.14 }
                     : e,
                 ),
               },
@@ -9595,16 +9614,17 @@ describe('Ashtide game data validation', () => {
       ),
     });
     expect(
-      fixed32Refund.warnings.some((w) => w.includes('chassis-choke-bore-sabot') && w.includes('first-pierce')),
-      '[R32-SYS-1b] #32 first-pierce sustain warning must clear once refund is tightened to 6%',
-    ).toBe(false);
+      regressed32Refund.warnings.some((w) => w.includes('chassis-choke-bore-sabot') && w.includes('first-pierce')),
+      '[R32-SYS-1b] regressed Q10B #32 (1.24x heat, 14% refund) must surface >38s sustain warning on mawbore',
+    ).toBe(true);
 
-    // 3. [R32-SYS-2] Live Q10B #26 cryo_inversion_redline (1.35x cold RoF) strictly dominates baseline Redline (1.167x) -> MUST surface [WARN]
+    // 3. [R32-SYS-2 / Q10D] Live Q10D #26 (1.10x cold RoF <= 1.03x sustained) CLEARS the Redline dominance warning,
+    // while regressed Q10B #26 (1.35x cold RoF -> 1.167x) MUST surface [WARN]
     expect(
       fullLive50.warnings.some((w) => w.includes('chassis-cryo-inversion-core') && w.includes('Redline')),
-      '[R32-SYS-2] live Q10B #26 1.35x cold RoF must surface 4-tier sustained Redline dominance warning',
-    ).toBe(true);
-    const fixed26Cryo = validateGameData({
+      '[R32-SYS-2 / Q10D] live Q10D #26 (1.10x cold RoF) must clear 4-tier sustained Redline dominance warning',
+    ).toBe(false);
+    const regressed26Cryo = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
       expansionCards: allExpansion30.map((c) =>
@@ -9615,7 +9635,7 @@ describe('Ashtide game data validation', () => {
                 ...c.ruleHook,
                 effects: c.ruleHook.effects.map((e) =>
                   e.kind === 'cryo_inversion_redline'
-                    ? ({ ...e, coldFireRateMultiplier: 1.0 } as unknown as typeof e)
+                    ? { ...e, coldFireRateMultiplier: 1.35 }
                     : e,
                 ),
               },
@@ -9624,9 +9644,9 @@ describe('Ashtide game data validation', () => {
       ),
     });
     expect(
-      fixed26Cryo.warnings.some((w) => w.includes('chassis-cryo-inversion-core') && w.includes('Redline')),
-      '[R32-SYS-2] #26 Cryo Redline dominance warning must clear once coldFireRateMultiplier <= 1.0',
-    ).toBe(false);
+      regressed26Cryo.warnings.some((w) => w.includes('chassis-cryo-inversion-core') && w.includes('Redline')),
+      '[R32-SYS-2] regressed Q10B #26 (1.35x cold RoF) must surface 4-tier sustained Redline dominance warning',
+    ).toBe(true);
 
     // 4. [R32-SYS-3] #25 slag_bleed_heat_band must enforce maxBandDps * dmgRiflingMult (1.07x) <= 72 as hard ERROR
     const bad25Rifling = validateGameData({

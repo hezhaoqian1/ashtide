@@ -604,6 +604,9 @@ interface SceneInternals {
   ) => void;
   managedTexts: RecTextInstance[];
   hpLabel: RecTextInstance;
+  bossLawBadgeLabel: RecTextInstance;
+  updateVisualEffects: (dtMs: number, rawDtMs: number, simTicksRan: number) => void;
+  drawBossHudAndWarning: (g: RecGfxInstance) => void;
   onboardingHintLabel: RecTextInstance;
   armoryOpen: boolean;
   pointerDownLeft: boolean;
@@ -5921,6 +5924,75 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       s.worldGfx.resetStats(); s.renderWorld(1); expectZeroSlowPath(s.worldGfx);
       expect(s.cinderletMineOptScratch.flashEnabled).toBe(true);
       expect(s.cinderletMineOptScratch.flashIntensity).toBeGreaterThan(0);
+      scene.events.emit('shutdown');
+    });
+
+    it('[Q10D-R2 · P1/P2] mirrors #26 cryo-inverted T20 Law 3 HUD badge (<=35% active, 60% inactive) & caps scene fire-rate HUD/reticle <=2.5x under #26+#03+#53', () => {
+      const scene = mountScene('?cards=expansion&turret=ashlance');
+      const s = asInternals(scene);
+      const fullPool50 = [
+        ...ALL_IMPLEMENTED_UPGRADE_CARDS,
+        ...Object.values(BATCH3A_CARD_BY_ID),
+        ...Object.values(BATCH3B_CARD_BY_ID),
+      ];
+      s.sim.tide = 20;
+      s.sim.phase = 'combat';
+      s.sim.tideState.totalToSpawn = 999;
+      s.sim.tideState.pendingSpawns = keepAliveSpawn();
+      expect(applyUpgradeCard(s.sim, 'chassis-cryo-inversion-core', fullPool50)).toBe(true);
+      expect(applyUpgradeCard(s.sim, 'survival-redline-adrenaline', fullPool50)).toBe(true);
+      expect(applyUpgradeCard(s.sim, 'survival-emergency-bulkhead', fullPool50)).toBe(true);
+
+      // 1. T20 Ashencrown P3 Law 3 HUD badge under #26: active at <=35% (25%), inactive at 60%
+      s.sim.ashers = [
+        makeTestAsher({
+          id: 9920,
+          kind: 'tidebringer-ashencrown',
+          name: '终烬执潮者',
+          tidebringerId: 'tidebringer-ashencrown',
+          isBoss: true,
+          entranceComplete: true,
+          formIndex: 3,
+          x: 270,
+          y: 360,
+          radius: 44,
+          hp: 3000,
+          maxHp: 5000,
+        }),
+      ];
+      s.sim.turret.overheated = false;
+      s.sim.turret.heat = 25;
+      s.updateVisualEffects(16, 16, 0);
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossLawBadgeLabel.visible).toBe(true);
+      expect(s.bossLawBadgeLabel.text).toContain('[+50% 生效]');
+
+      s.sim.turret.heat = 60;
+      s.updateVisualEffects(16, 16, 0);
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossLawBadgeLabel.text).toContain('[未触发]');
+
+      // 2. Scene fire-rate parity under #26 + #03 + #53 at 1 HP + invuln + heat=20: MUST cap <= 2.5x (not 2.75x)
+      s.sim.hp = 1;
+      s.sim.expansionMods!.bulkheadInvulnTicksLeft = 120;
+      s.sim.turret.heat = 20;
+      s.sim.turret.throttleTier = 1;
+      const baseFr = TURRET_BY_ID.ashlance.stats.fireRate;
+      const expectedCappedInterval = 1 / (baseFr * 2.5);
+      const reticle = s.sampleReticleChamberMetrics();
+      expect(reticle.shotIntervalSec).toBeCloseTo(expectedCappedInterval, 5);
+      // computeEffectiveNetHeatPerSec must use capped 2.5x fire rate (not uncapped 2.75x)
+      const netHeat = s.computeEffectiveNetHeatPerSec();
+      const expectedShotRate = baseFr * 2.5;
+      const missingTenPct = ((s.sim.maxHp - 1) / s.sim.maxHp) * 10;
+      const expectedHeatPerShot =
+        s.sim.turret.spec.heatPerShot * (1 + missingTenPct * s.sim.cardMods.missingHpHeatPer10Pct);
+      const expectedNet = expectedShotRate * expectedHeatPerShot - s.sim.turret.spec.coolRate;
+      const uncapped275Net = baseFr * 2.75 * expectedHeatPerShot - s.sim.turret.spec.coolRate;
+      expect(netHeat).toBeCloseTo(expectedNet, 2);
+      expect(netHeat).toBeLessThan(uncapped275Net - 10);
       scene.events.emit('shutdown');
     });
   });
