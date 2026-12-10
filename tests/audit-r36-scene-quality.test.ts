@@ -806,15 +806,16 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
     fxGfx.clear();
     s.renderWorld(1);
     expect(fxGfx.strokePathCalls).toBe(0);
-    // Throttled entries stay visibly rendered in steady Flash-OFF colors with ZERO Flash-ON peak strobe hues!
-    expect(fxGfx.triangles.some((t) => t.color === 0x8ac4e3)).toBe(true); // bankshot steady core
+    // Throttled entries stay visibly rendered in single-layer Flash-OFF colors with ZERO overlapping inner/core or Flash-ON peak strobe hues!
+    expect(fxGfx.triangles.some((t) => t.color === 0x72b8de)).toBe(true); // bankshot single-layer Flash-OFF rays ([R84-F1])
+    expect(fxGfx.triangles.some((t) => t.color === 0x8ac4e3)).toBe(false); // bankshot overlapping core omitted when throttled
     expect(fxGfx.triangles.some((t) => t.color === 0xdff4ff)).toBe(false);
     expect(fxGfx.triangles.some((t) => t.color === 0xf88c92)).toBe(true); // overkill/ember steady ring
     expect(fxGfx.triangles.some((t) => t.color === 0xffb4ba)).toBe(false);
     expect(fxGfx.triangles.some((t) => t.color === 0xffd596)).toBe(false);
     expect(fxGfx.triangles.some((t) => t.color === 0xf69248)).toBe(true); // fuel_air steady outer ring
     expect(fxGfx.triangles.some((t) => t.color === 0xffb86e)).toBe(false);
-    expect(fxGfx.triangles.some((t) => t.color === 0xdca244)).toBe(true); // fuel_air steady inner glow
+    expect(fxGfx.triangles.some((t) => t.color === 0xdca244)).toBe(false); // fuel_air overlapping inner glow omitted when throttled ([R82-F3])
     expect(fxGfx.triangles.some((t) => t.color === 0xffe082)).toBe(false);
 
     // 3. Advance another 200ms (total 400ms >= 340ms): cooldowns hit 0 -> recover bright = true
