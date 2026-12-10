@@ -567,22 +567,66 @@ function isSameOrAncestorPath(ancestor: string, target: string): boolean {
   );
 }
 
+const WINDOWS_DEVICE_PREFIX_REGEX = /^[\\/]{2}[?.][\\/]/;
+const WINDOWS_DRIVE_RELATIVE_REGEX = /^[A-Za-z]:(?![\\/])/;
+const WINDOWS_RESERVED_DEVICE_STEM_REGEX = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+
+function hasWindowsReservedDeviceSegment(pathValue: string): boolean {
+  const withoutDrive = pathValue.replace(/^[A-Za-z]:/, '');
+  const segments = withoutDrive.split(/[\\/]+/);
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!;
+    if (seg.length === 0) {
+      continue;
+    }
+    const stem = seg.split(/[.:]/, 1)[0]!.replace(/ +$/, '');
+    if (stem.length > 0 && WINDOWS_RESERVED_DEVICE_STEM_REGEX.test(stem)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function assertSafeChangelogWritePath(
   rawWritePath: string,
   ambientBaseDir?: string,
 ): string {
+  if (/[\x00-\x1f\x7f]/.test(rawWritePath)) {
+    throw new Error(
+      `Invalid --write path "${rawWritePath}": path must not contain NUL or control characters`,
+    );
+  }
   const trimmed = rawWritePath.trim();
   if (trimmed.length === 0) {
     throw new Error('Invalid --write path: expected a non-empty file path');
   }
+  if (WINDOWS_DEVICE_PREFIX_REGEX.test(trimmed)) {
+    throw new Error(
+      `Invalid --write path "${rawWritePath}": Windows device or verbatim path prefixes are not allowed`,
+    );
+  }
+  if (WINDOWS_DRIVE_RELATIVE_REGEX.test(trimmed)) {
+    throw new Error(
+      `Invalid --write path "${rawWritePath}": Windows drive-relative paths are not allowed`,
+    );
+  }
+  if (trimmed.replace(/^[A-Za-z]:/, '').includes(':')) {
+    throw new Error(
+      `Invalid --write path "${rawWritePath}": colons / NTFS alternate data streams are not allowed`,
+    );
+  }
   if (
     trimmed.endsWith('/') ||
     trimmed.endsWith('\\') ||
-    /(?:^|[\\/])\.\.?$/.test(trimmed) ||
-    /^[A-Za-z]:(?:\.\.?)?$/.test(trimmed)
+    /(?:^|[\\/])\.\.?$/.test(trimmed)
   ) {
     throw new Error(
       `Invalid --write path "${rawWritePath}": path must refer to a file, not a directory`,
+    );
+  }
+  if (hasWindowsReservedDeviceSegment(trimmed)) {
+    throw new Error(
+      `Invalid --write path "${rawWritePath}": path must not contain Windows reserved device names`,
     );
   }
 
@@ -591,6 +635,16 @@ export function assertSafeChangelogWritePath(
       ? resolve(ambientBaseDir)
       : resolve(process.cwd());
   const normalizedOut = resolve(resolvedBase, trimmed);
+  if (normalizedOut.replace(/^[A-Za-z]:/, '').includes(':')) {
+    throw new Error(
+      `Invalid --write path "${rawWritePath}": resolved path contains colons / NTFS alternate data streams`,
+    );
+  }
+  if (hasWindowsReservedDeviceSegment(normalizedOut)) {
+    throw new Error(
+      `Invalid --write path "${rawWritePath}": resolved path contains a Windows reserved device name`,
+    );
+  }
   const normKey = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
   if (normKey(dirname(normalizedOut)) === normKey(normalizedOut)) {
     throw new Error(

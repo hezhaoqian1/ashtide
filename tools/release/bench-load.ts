@@ -2194,21 +2194,66 @@ function isSameOrAncestorPath(candidate: string, target: string): boolean {
   return t.startsWith(withSep);
 }
 
+const BENCH_WINDOWS_DEVICE_PREFIX_REGEX = /^[\\/]{2}[?.][\\/]/;
+const BENCH_WINDOWS_DRIVE_RELATIVE_REGEX = /^[A-Za-z]:(?![\\/])/;
+const BENCH_WINDOWS_RESERVED_DEVICE_STEM_REGEX =
+  /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+
+function hasBenchWindowsReservedDeviceSegment(pathValue: string): boolean {
+  const withoutDrive = pathValue.replace(/^[A-Za-z]:/, '');
+  const segments = withoutDrive.split(/[\\/]+/);
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!;
+    if (seg.length === 0) {
+      continue;
+    }
+    const stem = seg.split(/[.:]/, 1)[0]!.replace(/ +$/, '');
+    if (stem.length > 0 && BENCH_WINDOWS_RESERVED_DEVICE_STEM_REGEX.test(stem)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function assertSafeOutputFilePath(
   rawOutPath: string,
   ambientBaseDir?: string,
 ): string {
+  if (/[\x00-\x1f\x7f]/.test(rawOutPath)) {
+    throw new Error(
+      `Invalid --out path "${rawOutPath}": path must not contain NUL or control characters`,
+    );
+  }
   const trimmed = rawOutPath.trim();
   if (trimmed.length === 0) {
     throw new Error('Invalid --out path: expected a non-empty file path');
   }
+  if (BENCH_WINDOWS_DEVICE_PREFIX_REGEX.test(trimmed)) {
+    throw new Error(
+      `Invalid --out path "${rawOutPath}": Windows device or verbatim path prefixes are not allowed`,
+    );
+  }
+  if (BENCH_WINDOWS_DRIVE_RELATIVE_REGEX.test(trimmed)) {
+    throw new Error(
+      `Invalid --out path "${rawOutPath}": Windows drive-relative paths are not allowed`,
+    );
+  }
+  if (trimmed.replace(/^[A-Za-z]:/, '').includes(':')) {
+    throw new Error(
+      `Invalid --out path "${rawOutPath}": colons / NTFS alternate data streams are not allowed`,
+    );
+  }
   if (
     trimmed.endsWith('/') ||
     trimmed.endsWith('\\') ||
-    /(?:^|[\\/])\.\.?$/.test(trimmed) ||
-    /^[A-Za-z]:(?:\.\.?)?$/.test(trimmed)
+    /(?:^|[\\/])\.\.?$/.test(trimmed)
   ) {
     throw new Error(`Invalid --out path "${rawOutPath}": path must refer to a file, not a directory`);
+  }
+  if (hasBenchWindowsReservedDeviceSegment(trimmed)) {
+    throw new Error(
+      `Invalid --out path "${rawOutPath}": path must not contain Windows reserved device names`,
+    );
   }
 
   const resolvedBase =
@@ -2216,6 +2261,16 @@ export function assertSafeOutputFilePath(
       ? resolve(ambientBaseDir)
       : resolve(process.cwd());
   const normalizedOut = resolve(resolvedBase, trimmed);
+  if (normalizedOut.replace(/^[A-Za-z]:/, '').includes(':')) {
+    throw new Error(
+      `Invalid --out path "${rawOutPath}": resolved path contains colons / NTFS alternate data streams`,
+    );
+  }
+  if (hasBenchWindowsReservedDeviceSegment(normalizedOut)) {
+    throw new Error(
+      `Invalid --out path "${rawOutPath}": resolved path contains a Windows reserved device name`,
+    );
+  }
   const normKey = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
   if (normKey(dirname(normalizedOut)) === normKey(normalizedOut)) {
     throw new Error(

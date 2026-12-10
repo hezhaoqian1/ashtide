@@ -1116,6 +1116,36 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
           /Invalid --out path/i,
         );
         expect(() => assertSafeOutputFilePath(`${existingDir}/`)).toThrow(/Invalid --out path/i);
+        // [Audit R47 P1 & R49 P1/P2] Drive-relative paths, device/verbatim prefixes, NUL/control chars,
+        // colons/NTFS ADS streams, and Windows reserved device names must fail fast with distinct reasons
+        for (const [unsafePath, reasonPattern] of [
+          ['C:bench.json', /drive-relative/i],
+          ['D:sub\\bench.json', /drive-relative/i],
+          ['\\\\?\\C:\\tmp\\bench.json', /device or verbatim/i],
+          ['\\\\.\\pipe\\bench.json', /device or verbatim/i],
+          ['//?/D:/bench.json', /device or verbatim/i],
+          ['bench\0.json', /control characters/i],
+          ['bench\n.json', /control characters/i],
+          ['NUL', /reserved device/i],
+          ['CON.json', /reserved device/i],
+          ['CON .json', /reserved device/i],
+          ['sub/LPT1.json', /reserved device/i],
+          ['COM1/bench.json', /reserved device/i],
+          ['NUL:', /colon|alternate data stream|reserved device/i],
+          ['CON:bench.json', /colon|alternate data stream|reserved device/i],
+          ['plain.txt:ads', /colon|alternate data stream/i],
+          [join(linkPath, 'report.json:stream'), /colon|alternate data stream/i],
+        ] as const) {
+          expect(
+            () => assertSafeOutputFilePath(unsafePath, rootDir),
+            `expected reject for ${JSON.stringify(unsafePath)}`,
+          ).toThrow(/Invalid --out path/i);
+          expect(
+            () => assertSafeOutputFilePath(unsafePath, rootDir),
+            `expected reason ${reasonPattern} for ${JSON.stringify(unsafePath)}`,
+          ).toThrow(reasonPattern);
+        }
+        expect(() => assertSafeOutputFilePath(join(rootDir, 'console.json'), rootDir)).not.toThrow();
         expect(() => writeBenchJsonFileSafe(join(linkPath, 'report.json'), { ok: true })).toThrow(
           /Invalid --out path/i,
         );

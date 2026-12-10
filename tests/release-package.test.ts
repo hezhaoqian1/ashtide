@@ -1064,6 +1064,36 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
           runChangelogCli(['--mode=release-notes', '--write=Q:'], repoDir),
         ).toThrow(/Invalid --write path/i);
       }
+      // [Audit R47 P1 & R49 P1/P2] Drive-relative paths, device/verbatim prefixes, NUL/control chars,
+      // colons/NTFS ADS streams, and Windows reserved device names must fail fast with distinct reasons
+      for (const [unsafeWrite, reasonPattern] of [
+        ['C:notes.md', /drive-relative/i],
+        ['D:sub\\notes.md', /drive-relative/i],
+        ['\\\\?\\C:\\tmp\\notes.md', /device or verbatim/i],
+        ['\\\\.\\pipe\\notes.md', /device or verbatim/i],
+        ['//?/D:/notes.md', /device or verbatim/i],
+        ['notes\0.md', /control characters/i],
+        ['notes\r.md', /control characters/i],
+        ['NUL', /reserved device/i],
+        ['CON.md', /reserved device/i],
+        ['CON .md', /reserved device/i],
+        ['sub/LPT1.md', /reserved device/i],
+        ['COM1/notes.md', /reserved device/i],
+        ['NUL:', /colon|alternate data stream|reserved device/i],
+        ['CON:notes.md', /colon|alternate data stream|reserved device/i],
+        ['notes.md:stream', /colon|alternate data stream/i],
+        ['plain.txt:ads', /colon|alternate data stream/i],
+      ] as const) {
+        expect(
+          () => runChangelogCli(['--mode=release-notes', `--write=${unsafeWrite}`], repoDir),
+          `expected reject for ${JSON.stringify(unsafeWrite)}`,
+        ).toThrow(/Invalid --write path/i);
+        expect(
+          () => runChangelogCli(['--mode=release-notes', `--write=${unsafeWrite}`], repoDir),
+          `expected reason ${reasonPattern} for ${JSON.stringify(unsafeWrite)}`,
+        ).toThrow(reasonPattern);
+      }
+      expect(runChangelogCli(['--mode=release-notes', '--write=CONTEST.md'], repoDir)).toBe(0);
 
       // Unprivileged Windows junction / POSIX dir-symlink parent & leaf tests
       withTempDir('ashtide-rel-chg-outside-', (outsideDir) => {
