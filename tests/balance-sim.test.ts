@@ -1405,7 +1405,7 @@ describe('Headless balance simulator', () => {
     expect(fragOhRes.telemetry.overheats).toBe(1);
     expect(fragOhRes.telemetry.hullDamageTaken).toBeCloseTo(5 * fragEff.incomingDamageMultiplier, 5);
 
-    // 6b. barrier wiped on overheat: earn barrier on target 1 (stop firing while no targets exist), then overheat on target 2
+    // 6b. barrier wiped on overheat: earn barrier on Tide 1->2 intermission cooling (strict isHoldingFire parity: novice does NOT earn mid-combat barrier on !hasTargetInRange), then overheat on Tide 2 target
     const wipeTurret: TurretDef = {
       ...ridgeBase,
       stats: { ...ridgeBase.stats, damage: 10, fireRate: 4, heatPerShot: 55, coolPerSec: 40, critChance: 0, knockback: 0, range: 250, optimalRangeMax: 250 },
@@ -1419,10 +1419,11 @@ describe('Headless balance simulator', () => {
         turrets: replaceTurret(wipeTurret),
         ashlings: ASHLINGS.map((a) => (a.id === 'cinder-dart' ? tinyTarget : a.id === 'ember-spitter' ? hitterTarget : a)),
         tides: [
-          mkTide([
-            { ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 },
-            { ashlingId: 'ember-spitter', count: 1, startDelaySec: 3.0, intervalSec: 1 },
-          ]),
+          mkTide([{ ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 }]),
+          {
+            ...mkTide([{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }]),
+            tideNumber: 2,
+          },
         ],
       },
       turretId: 'ridgebreaker',
@@ -9306,6 +9307,163 @@ describe('Headless balance simulator', () => {
         res.telemetry.shotsFired,
         `[Commit 5P] #01 2D world-px side beams at x=660 (y=±54.4u) must hit multiple highway targets per volley instead of flying off-road at ±134u (shotsFired=${res.telemetry.shotsFired})`,
       ).toBeLessThanOrEqual(9);
+    });
+  });
+
+  describe('[Commit 5R / R34-SYS-1 & R34-SYS-4] #12/#14 2D world-px parity & strict isHoldingFire parity', () => {
+    it('[R34-SYS-1] evaluates #12 sniper-horizon distance via roadToWorldDistPx / ROAD_TO_WORLD_SCALE (WORLD_LATERAL_SCALE=2.0)', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+      // Stationary target at x=575, wide lateral lane:
+      // Legacy unscaled road hypot(575+53.33, y<=95) <= 635.5 < 650 (0 bonus hits);
+      // Exact live 2D world-px/0.75 at |y|=90..95: hypot(40 + 575*0.75, 2.0*95)/0.75 = 677.6 > 650 (>0 bonus hits)!
+      const farFlankTarget: AshlingDef = {
+        ...spitterBase,
+        id: 'ember-spitter',
+        hp: 500,
+        shield: 0,
+        speed: 10000,
+        attackRange: 575,
+        contactDamage: 0,
+        attackCooldownSec: 99,
+        knockbackResist: 1,
+      };
+      let totalBonusHits = 0;
+      for (let seed = 1; seed <= 12; seed += 1) {
+        const res = simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) =>
+              t.id === 'ridgebreaker'
+                ? { ...ridgeBase, stats: { ...ridgeBase.stats, critChance: 0, knockback: 0, range: 1200, optimalRangeMax: 1200 } }
+                : t,
+            ),
+            ashlings: ASHLINGS.map((a) => (a.id === 'ember-spitter' ? farFlankTarget : a)),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·远界横向世界像素距离验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ridgebreaker',
+          seed,
+          profile: 'ace',
+          enableDraft: false,
+          startingCardIds: ['ballistics-sniper-horizon'],
+        });
+        totalBonusHits += res.telemetry.longRangeBonusHits;
+      }
+      expect(
+        totalBonusHits,
+        '[R34-SYS-1] #12 must award long-range bonus on x=575 flank targets whose true 2D world-px/0.75 distance exceeds 650',
+      ).toBeGreaterThan(0);
+    });
+
+    it('[R34-SYS-4] blocks novice mid-combat #15 barrier and Boss heat_flare cease-fire credit when !hasTargetInRange without releasing fire', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const dartBase = ASHLINGS.find((a) => a.id === 'cinder-dart')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+      const ironspine = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ironspine')!;
+
+      // 1. Mid-combat !hasTargetInRange gap on novice MUST yield 0 #15 vent barriers (only post-tide pause grants barrier)
+      const gapTurret: TurretDef = {
+        ...ridgeBase,
+        stats: { ...ridgeBase.stats, damage: 10, fireRate: 4, heatPerShot: 55, coolPerSec: 40, critChance: 0, knockback: 0, range: 250, optimalRangeMax: 250 },
+        hull: { maxHp: 200, tideClearRepair: 0 },
+      };
+      const tinyDart: AshlingDef = { ...dartBase, hp: 5, speed: 1000, attackRange: 0, contactDamage: 1 };
+      const tankSpitter: AshlingDef = { ...spitterBase, hp: 9999, speed: 1000, attackRange: 80, contactDamage: 15, attackCooldownSec: 1.5 };
+      const midGapNovice = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? gapTurret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'cinder-dart' ? tinyDart : a.id === 'ember-spitter' ? tankSpitter : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·战中空窗禁白嫖泄压盾',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: 'ember-spitter', count: 1, startDelaySec: 3.0, intervalSec: 1 },
+              ],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'novice',
+        startingCardIds: ['survival-emergency-purge-shield'],
+        enableDraft: false,
+      });
+      expect(
+        midGapNovice.telemetry.ventBarriersEarned,
+        '[R34-SYS-4] novice holding LMB across a mid-tide !hasTargetInRange gap must earn 0 mid-combat #15 barriers',
+      ).toBe(0);
+
+      // 2. Boss heat_flare arriving while !hasTargetInRange on novice MUST yield 0 cease-fire vent-deflects
+      const shortRangeTurret: TurretDef = {
+        ...ridgeBase,
+        stats: { ...ridgeBase.stats, damage: 1, fireRate: 2, heatPerShot: 10, coolPerSec: 20, critChance: 0, range: 180, optimalRangeMax: 180 },
+        hull: { maxHp: 500, tideClearRepair: 0 },
+      };
+      const flareOutOfRangeBoss: TidebringerDef = {
+        ...ironspine,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 5000,
+        phases: [
+          {
+            ...ironspine.phases[0]!,
+            speed: 1,
+            stopRange: 400, // strictly outside turret range=180 -> !hasTargetInRange!
+            summon: undefined,
+            pressure: {
+              kind: 'heat_flare',
+              intervalSec: 1.5,
+              telegraphSec: 0.4,
+              turretHeatAdd: 16,
+            },
+          },
+          ironspine.phases[1]!,
+          ironspine.phases[2]!,
+        ],
+      };
+      const flareGapNovice = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? shortRangeTurret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'cinder-dart' ? { ...dartBase, hp: 5, speed: 5000, contactDamage: 0 } : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·空窗禁白嫖热涌停火泄压',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [flareOutOfRangeBoss],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'novice',
+        enableDraft: false,
+      });
+      expect(
+        flareGapNovice.telemetry.heatFlareVentDeflects,
+        '[R34-SYS-4] novice holding LMB with out-of-range heat_flare Boss (!hasTargetInRange) must get 0 cease-fire vent-deflects',
+      ).toBe(0);
     });
   });
 });

@@ -68,8 +68,6 @@ import type { ThrottleTier } from '../../src/sim/types.ts';
 export const DT = 0.05;
 export const CORRIDOR_HALF_WIDTH = 110;
 export const SPAWN_Y_LIMIT = LANE_HALF_WIDTH;
-/** [R25-D4] Mirrors live src/sim/constants.ts turret setback behind defenseLineY: (860 - 820) / 0.75 = 53.3333 road units. */
-const TURRET_SETBACK_ROAD = (TURRET_Y - DEFENSE_LINE_Y) / ROAD_TO_WORLD_SCALE;
 /** [R26-D2 / R27-P0-2] Mirrors live src/sim/constants.ts world-pixel geometry (40px setback, 220px half-width vs 110u sim corridor). */
 const TURRET_SETBACK_PX = TURRET_Y - DEFENSE_LINE_Y;
 const WORLD_LATERAL_SCALE = ((ROAD_RIGHT - ROAD_LEFT) * 0.5) / CORRIDOR_HALF_WIDTH;
@@ -1794,7 +1792,7 @@ function enemyThreatScore(
       }
     }
     if (mods.hasLongRangeAccel && !urgentCloseThreat) {
-      const dist = Math.hypot(enemy.x + TURRET_SETBACK_ROAD, enemy.y);
+      const dist = roadToWorldDistPx(enemy.x, enemy.y) / ROAD_TO_WORLD_SCALE;
       if (dist > mods.longRangeFarThreshold) {
         score += profile === 'ace' ? 1.05 : 0.65;
       } else if (dist < mods.longRangeNearThreshold) {
@@ -3689,8 +3687,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         dmg *= mods.corpseHealthyDamageMult;
       }
       if (mods.hasLongRangeAccel) {
-        // [R25-D4] Mirror live src/sim/engine.ts:7701-7703: measure distance from turret origin (TURRET_Y=860, +53.33u behind defense line)
-        const targetDist = Math.hypot(target.x + TURRET_SETBACK_ROAD, target.y);
+        // [R34-SYS-1] Mirror live src/sim/engine.ts:8397-8398: 2D world-px distance (WORLD_LATERAL_SCALE=2.0) / ROAD_TO_WORLD_SCALE (0.75)
+        const targetDist = roadToWorldDistPx(target.x, target.y) / ROAD_TO_WORLD_SCALE;
         if (targetDist > mods.longRangeFarThreshold) {
           dmg *= mods.longRangeFarDamageMult;
           extraCritChance += mods.longRangeFarCritChanceBonus;
@@ -3980,7 +3978,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 counterTarget = attacker;
               }
             } else if (!attacker.alive) {
-              let bestDistSq = Number.POSITIVE_INFINITY;
+              let bestDist = Number.POSITIVE_INFINITY;
               for (const candidate of enemies) {
                 if (
                   !candidate.alive ||
@@ -3990,14 +3988,15 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 ) {
                   continue;
                 }
-                const distSq = candidate.x * candidate.x + candidate.y * candidate.y;
+                // [R34-SYS-1] Mirror live src/sim/engine.ts:18681-18683: 2D world-px distance from turret origin
+                const dist = roadToWorldDistPx(candidate.x, candidate.y);
                 if (
-                  distSq < bestDistSq ||
-                  (distSq === bestDistSq &&
+                  dist < bestDist ||
+                  (dist === bestDist &&
                     counterTarget !== undefined &&
                     candidate.id < counterTarget.id)
                 ) {
-                  bestDistSq = distSq;
+                  bestDist = dist;
                   counterTarget = candidate;
                 }
               }
@@ -5082,13 +5081,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               wantsCloseRangeHold ||
               !hasTargetInRange
             ) {
-              // Never upshift (paying heat surcharge) while intentionally holding fire or idle
+              // Never upshift (paying heat surcharge) while intentionally holding fire or idle;
+              // skilled profiles (tactical/ace) also release fire (!wantsFire) when no target is in range
+              // (novice keeps holding fire; field_repair below still explicitly requires hasTargetInRange).
               desiredTier = throttleTier > 1 ? 1 : throttleTier;
-              isHoldingFire =
-                isManualVenting ||
-                isColdBoreCooling ||
-                wantsFieldRepairHold ||
-                wantsCloseRangeHold;
+              isHoldingFire = true;
             } else if (coldOnlyMode) {
               // Cold-bore policy: maximize shots inside <= coldThreshold using Tier 0-2 cooling efficiency
               const coldHotResume = mods.coldBoreColdThreshold;
@@ -5874,12 +5871,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           }
         }
 
-        // Manual vent barrier rewards cooling down while holding fire OR during a clear-field pause (never mid-spray or on counter-salvo)
+        // [R34-SYS-4] Mirror live src/sim/engine.ts:7549 (!wantsFire): mid-combat vent barrier strictly requires active hold-fire (post-tide pause handled at tide-clear below)
         if (
           overheatLockTimer <= 0 &&
           !firedThisTick &&
           !firedCounterSalvoThisTick &&
-          (isHoldingFire || !hasTargetInRange)
+          isHoldingFire
         ) {
           tryGrantVentBarrier();
         }
@@ -5926,7 +5923,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           heatFlareCeaseFireSec = 0;
         } else {
           turretRecoil = Math.max(0, turretRecoil - DT * 9);
-          if (isHoldingFire || !hasTargetInRange) {
+          // [R34-SYS-4] Mirror live src/sim/engine.ts:7676 (!wantsFire): heat_flare cease-fire strictly requires releasing fire
+          if (isHoldingFire) {
             heatFlareCeaseFireSec += DT;
           } else {
             heatFlareCeaseFireSec = 0;
