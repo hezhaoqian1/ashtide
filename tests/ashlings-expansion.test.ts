@@ -10533,6 +10533,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
             s.renderWorld(1);
             expect(s.fxGfx.strokePathCount).toBe(0);
             const tri = s.fxGfx.triangles.find((t) => {
+              if (t.color === 0x0d1015) return false;
               const cx = (t.x0 + t.x1 + t.x2) / 3;
               const cy = (t.y0 + t.y1 + t.y2) / 3;
               return Math.hypot(cx - 270, cy - 360) < 25;
@@ -10595,6 +10596,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
           s.fxGfx.clear();
           s.renderWorld(1);
           const tri = s.fxGfx.triangles.find((t) => {
+            if (t.color === 0x0d1015) return false;
             const cx = (t.x0 + t.x1 + t.x2) / 3;
             const cy = (t.y0 + t.y1 + t.y2) / 3;
             return Math.hypot(cx - 270, cy - 360) < 25;
@@ -67144,6 +67146,281 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             prevHiF.set(surf, lHiF); prevHi8.set(surf, lHi8);
           }
         }
+      }
+    });
+  });
+
+  describe('86. Commit 35AH-Audit11Closure — Close 6b84f6fa D1 Shrapnel Fission Forwarding & D3 Swarm-LOD Hexer ReducedMotion', () => {
+    const getFissionSpec86 = (kind: 'ember-spitter' | 'ash-mite'): AsherSpec =>
+      getDefaultTideConfig(11).groups.find(
+        (g) => g.spec.id === kind && g.spec.eliteAffix === 'fission',
+      )!.spec;
+
+    it('86.1 [6b84f6fa D1 · P1] corpse_shrapnel_burst chain-kills on E10/E12 forward killingProjectile so ashlance pierce & tidereel final-hover blades register fissionExemptIds/fissionExemptUntilTicks and avoid free-kills', () => {
+      const e10Spec = getFissionSpec86('ember-spitter');
+      const e12Spec = getFissionSpec86('ash-mite');
+      const draggerSpec = makeDataAsherSpec('ash-dragger', getTideHpScale(11));
+
+      // Part A: ashlance piercing shot kills front host A -> ballistics-shrapnel-deathburst kills adjacent E10 B ahead on the exact same tick
+      const lance = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
+      const simA = createSimState(86101, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 500,
+        upgradeCards: ALL_UPGRADE_CARDS,
+        turretSpec: {
+          ...lance.turretSpec,
+          damage: 40,
+          fireRate: 0.4,
+          critChance: 0,
+          spreadRad: 0,
+          pierce: 4,
+          projectileSpeed: 900,
+          heatPerShot: 0,
+          coolRate: 60,
+        },
+        tideProvider: makeSoloTide([], 11),
+      });
+      simA.tide = 11;
+      expect(applyUpgradeCard(simA, 'ballistics-shrapnel-deathburst', ALL_UPGRADE_CARDS)).toBe(true);
+      simA.phase = 'combat';
+      simA.tideState.pendingSpawns = [];
+      simA.ashers = [];
+      simA.tideState.totalToSpawn = 3;
+      simA.tideState.spawnedCount = 0;
+
+      // Host A has high maxHp (200) -> 11.5% shrapnel deals 23 dmg within 30 + rA + rB (~57px)
+      const hostA = spawnAsherFromSpec(
+        simA,
+        { ...draggerSpec, speed: 0, maxHp: 200, maxShield: 0 },
+        TURRET_X,
+        [],
+        520,
+      );
+      hostA.vy = 0;
+      hostA.hp = 10; // Dies on direct lance hit while proj is still at y~520
+      const fissionB = spawnAsherFromSpec(
+        simA,
+        { ...e10Spec, speed: 0 },
+        TURRET_X,
+        [],
+        480, // 40px ahead of hostA -> inside shrapnel radius (~57px), ahead of projectile!
+      );
+      fissionB.vy = 0;
+      fissionB.shield = 0;
+      fissionB.hp = 1; // Dies from hostA's corpse_shrapnel_burst on the SAME tick!
+
+      let firedA = false;
+      let bKilledByShrapnel = false;
+      let childAId = -1;
+      let childAHitBySameShot = false;
+      for (let t = 1; t <= 40; t += 1) {
+        const evs = stepSim(simA, { aimX: TURRET_X, aimY: 200, holdFire: !firedA });
+        if (evs.some((e) => e.type === 'fire')) firedA = true;
+        if (!bKilledByShrapnel && evs.some((e) => e.type === 'kill' && e.targetId === fissionB.id)) {
+          expect(
+            evs.some((e) => e.type === 'kill' && e.targetId === hostA.id),
+            'fissionB must die on exact same tick hostA dies (proving shrapnel chain-kill)',
+          ).toBe(true);
+          bKilledByShrapnel = true;
+          const child = simA.ashers.find((a) => a.kind === 'cinder-dart' && a.hp > 0);
+          expect(child, 'shrapnel chain-kill on E10 must spawn cinder-dart').toBeDefined();
+          childAId = child!.id;
+          const liveProj = simA.projectiles[0];
+          expect(liveProj, 'piercing ashlance shot must still be in flight').toBeDefined();
+          expect(
+            liveProj!.fissionExemptIds?.includes(childAId),
+            'shrapnel chain-kill on E10 MUST register child.id in active projectile fissionExemptIds',
+          ).toBe(true);
+          // Place child directly in front of the piercing shot to verify same-shot immunity holds
+          child!.x = liveProj!.x;
+          child!.y = liveProj!.y - 20;
+          child!.speed = 0;
+          child!.vy = 0;
+        } else if (childAId > 0) {
+          if (evs.some((e) => (e.type === 'hit' || e.type === 'kill') && e.targetId === childAId)) {
+            childAHitBySameShot = true;
+          }
+        }
+      }
+      expect(bKilledByShrapnel, 'fissionB must be killed by corpse_shrapnel_burst').toBe(true);
+      expect(childAHitBySameShot, 'same piercing shot must NOT free-kill shrapnel fission child').toBe(false);
+
+      // Part B: tidereel blade on final hover tick (hoverTicksLeft === 1) kills host C -> shrapnel kills E12 D -> dt=1..5 return sweep must NOT free-kill spawned cinder-dart
+      const reel = turretDefToCreateSimOptions(TURRET_BY_ID.tidereel);
+      const simB = createSimState(86102, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 500,
+        upgradeCards: ALL_UPGRADE_CARDS,
+        turretSpec: {
+          ...reel.turretSpec,
+          damage: 35,
+          fireRate: 0.35,
+          critChance: 0,
+          spreadRad: 0,
+          heatPerShot: 0,
+          coolRate: 60,
+        },
+        tideProvider: makeSoloTide([], 11),
+      });
+      simB.tide = 11;
+      expect(applyUpgradeCard(simB, 'ballistics-shrapnel-deathburst', ALL_UPGRADE_CARDS)).toBe(true);
+      simB.phase = 'combat';
+      simB.tideState.pendingSpawns = [];
+      simB.ashers = [];
+      simB.tideState.totalToSpawn = 3;
+      simB.tideState.spawnedCount = 0;
+
+      // Far-corner anchor keeps tide alive during outbound->hover->return
+      const anchorB = spawnAsherFromSpec(
+        simB,
+        { ...draggerSpec, speed: 0, maxHp: 50_000 },
+        ROAD_RIGHT - 18,
+        [],
+        120,
+      );
+      anchorB.vy = 0;
+
+      let firedB = false;
+      for (let t = 1; t <= 160; t += 1) {
+        const evs = stepSim(simB, { aimX: TURRET_X, aimY: 340, holdFire: !firedB });
+        if (evs.some((e) => e.type === 'fire')) firedB = true;
+        const b = simB.projectiles.find((p) => p.delivery === 'returning_blade');
+        if (b && b.bladePhase === 'hover' && b.hoverTicksLeft === 1) break;
+      }
+      const blade = simB.projectiles.find((p) => p.delivery === 'returning_blade')!;
+      expect(blade.bladePhase).toBe('hover');
+      expect(blade.hoverTicksLeft).toBe(1);
+
+      const hostC = spawnAsherFromSpec(
+        simB,
+        { ...draggerSpec, speed: 0, maxHp: 200, maxShield: 0 },
+        blade.x,
+        [],
+        blade.y,
+      );
+      hostC.vy = 0;
+      hostC.hp = 5;
+      const fissionD = spawnAsherFromSpec(
+        simB,
+        { ...e12Spec, speed: 0 },
+        blade.x + 36, // Outside blade direct hover tick? Even if inside or beside, place just outside hoverRadius or at 44px!
+        [],
+        blade.y + 8,
+      );
+      // Place fissionD outside blade hover hit radius (~26px) yet inside hostC shrapnel blast radius (30 + rC + rD ~53px)
+      fissionD.x = blade.x + 42;
+      fissionD.y = blade.y;
+      fissionD.vy = 0;
+      fissionD.shield = 0;
+      fissionD.hp = 1;
+
+      const evsFinalHover = stepSim(simB, { aimX: TURRET_X, aimY: 360, holdFire: false });
+      expect(evsFinalHover.some((e) => e.type === 'kill' && e.targetId === hostC.id)).toBe(true);
+      expect(evsFinalHover.some((e) => e.type === 'kill' && e.targetId === fissionD.id)).toBe(true);
+      expect(blade.bladePhase).toBe('return');
+      const childD = simB.ashers.find((a) => a.kind === 'cinder-dart' && a.hp > 0);
+      expect(childD, 'tidereel shrapnel chain-kill on E12 must spawn cinder-dart').toBeDefined();
+      expect(
+        blade.fissionExemptIds?.includes(childD!.id),
+        'tidereel final-hover shrapnel chain-kill MUST register childD in blade.fissionExemptIds',
+      ).toBe(true);
+      expect(blade.fissionExemptUntilTicks, 'blade must record per-ID fissionExemptUntilTicks').toHaveLength(1);
+      expect(blade.fissionExemptUntilTicks![0]).toBe(simB.tick + 5);
+
+      // Put childD right under returning blade for dt=1..5 -> must stay unhit!
+      childD!.x = blade.x;
+      childD!.y = blade.y + 12;
+      childD!.speed = 0;
+      childD!.vy = 0;
+      let childDHitEarly = false;
+      for (let dt = 1; dt <= 5; dt += 1) {
+        const evs = stepSim(simB, { aimX: TURRET_X, aimY: 360, holdFire: false });
+        if (evs.some((e) => (e.type === 'hit' || e.type === 'kill') && e.targetId === childD!.id)) {
+          childDHitEarly = true;
+        }
+      }
+      expect(childDHitEarly, 'fresh final-hover shrapnel childD must NOT be free-killed during dt=1..5').toBe(false);
+    });
+
+    it('86.2 [6b84f6fa D3 · P2] swarm_lod #8 scorch-hexer (base & E6) charging throat-sac freezes bit-identically under reducedMotion while keeping live 1.5Hz pulse when reducedMotion=false', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & { prefersReducedMotion: boolean };
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.sim.tide = 12;
+        s.sim.tideState.pendingSpawns = [];
+
+        const hexSpec = makeDataAsherSpec('scorch-hexer', getTideHpScale(12));
+        const mkChargingHex = (id: number, elite: boolean): Asher => {
+          const a = spawnAsherFromSpec(s.sim, hexSpec, 220, [], 415);
+          a.id = id;
+          a.vy = 0;
+          a.rangedCooldownTicks = 10; // Actively inside 0.65s charge window
+          if (elite) {
+            a.eliteAffix = 'bastion';
+            a.shield = 40;
+            a.maxShield = 40;
+          }
+          return a;
+        };
+
+        // 1.5 Hz peak (sin = +1) vs trough (sin = -1)
+        const peakMs = 1000 / (4 * 1.5);
+        const troughMs = (3 * 1000) / (4 * 1.5);
+
+        for (const [label, isElite] of [
+          ['base #8', false],
+          ['E6 scorch-hexer-bastion', true],
+        ] as const) {
+          const hex = mkChargingHex(isElite ? 86202 : 86201, isElite);
+          // Populate >70 units or invoke drawAsher(..., true) directly in swarm_lod mode
+          const renderSwarm = (reducedMotion: boolean, timeMs: number) => {
+            s.sim.ashers = [hex];
+            s.accessibility = {
+              ...s.accessibility,
+              flashEnabled: true,
+              flashIntensity: 1.0,
+              reducedMotion,
+            } as SceneProbe['accessibility'];
+            s.prefersReducedMotion = reducedMotion;
+            s.visualTimeMs = timeMs;
+            s.worldGfx.clear();
+            s.drawAsher(s.worldGfx, hex, hex.x, hex.y, 150, 'swarm_lod');
+            return s.worldGfx.triangles.map((t) => ({
+              x0: Number(t.x0.toFixed(6)),
+              y0: Number(t.y0.toFixed(6)),
+              x1: Number(t.x1.toFixed(6)),
+              y1: Number(t.y1.toFixed(6)),
+              x2: Number(t.x2.toFixed(6)),
+              y2: Number(t.y2.toFixed(6)),
+              color: t.color,
+              alpha: Number(t.alpha.toFixed(6)),
+            }));
+          };
+
+          // Under reducedMotion=true: peakMs and troughMs MUST be bit-identical (zero 1.5Hz throat-sac pulse)
+          const rmTrough = renderSwarm(true, troughMs);
+          const rmPeak = renderSwarm(true, peakMs);
+          expect(rmTrough.length, `${label} swarm_lod emits geometry`).toBeGreaterThan(4);
+          expect(rmPeak, `${label} swarm_lod throat-sac must freeze bit-identically under reducedMotion`).toEqual(
+            rmTrough,
+          );
+
+          // Under reducedMotion=false & flashIntensity=1.0: 1.5Hz pulse remains active (peak differs from trough)
+          const liveTrough = renderSwarm(false, troughMs);
+          const livePeak = renderSwarm(false, peakMs);
+          expect(livePeak, `${label} live swarm_lod 1.5Hz pulse must remain active when reducedMotion=false`).not.toEqual(
+            liveTrough,
+          );
+        }
+      } finally {
+        s.events.emit('shutdown');
       }
     });
   });

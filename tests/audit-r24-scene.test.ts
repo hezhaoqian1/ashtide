@@ -697,6 +697,7 @@ describe('R24 In-Run Scene Combat Audit (R24-5, R24-6c, R24-7, SweepCallout-vs-P
       s.renderWorld(1);
 
       const sparkTris = fxGfx.triangles.filter((t) => {
+        if (t.color === 0x0d1015) return false;
         const cx = (t.x0 + t.x1 + t.x2) / 3;
         const cy = (t.y0 + t.y1 + t.y2) / 3;
         return Math.abs(cx - 270) < 12 && Math.abs(cy - 420) < 12;
