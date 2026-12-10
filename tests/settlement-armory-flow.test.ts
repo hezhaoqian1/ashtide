@@ -145,6 +145,7 @@ const { MockSceneBase } = vi.hoisted(() => {
       alpha: number;
     }> = [];
     public clearCalls = 0;
+    public depth = 0;
     public totalFillRectCalls = 0;
     public fillTriangleCalls = 0;
     public fillPathCalls = 0;
@@ -157,7 +158,8 @@ const { MockSceneBase } = vi.hoisted(() => {
     private fillColor = 0;
     private fillAlpha = 1;
 
-    public setDepth(): this {
+    public setDepth(depth = 0): this {
+      this.depth = depth;
       return this;
     }
     public setScrollFactor(): this {
@@ -17025,6 +17027,484 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     } finally {
       win.location.search = prevSearch;
       win.localStorage = prevStorage;
+    }
+  });
+
+  it('75. [Wave-32C] End-screen Armory veil covers top HUD (y=0..906) while mid-run preserves y=66..906 with phase cache invalidation, and isNextTarget top-edge 0xbae6fd beacon distinguishes next target from owned hasLevels bonuses across all 3 card types & suppressors', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => { matches: boolean };
+      innerWidth?: number;
+      navigator?: { maxTouchPoints: number };
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+    const prevInnerWidth = win.innerWidth;
+    const prevNavigator = win.navigator;
+
+    type SlotRect = {
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+    };
+    type TextLike = {
+      readonly x: number;
+      readonly y: number;
+      readonly text: string;
+      readonly visible: boolean;
+      readonly depth: number;
+      readonly fontSizePx: number;
+      readonly style: { readonly color: string };
+    };
+    type GfxWithDepth = SceneTestAccess['overlayGfx'] & { readonly depth: number };
+    type ClaritySceneAccess = Omit<SceneTestAccess, 'armoryCardSlots' | 'overlayGfx'> & {
+      overlayGfx: GfxWithDepth;
+      hudGfx: GfxWithDepth;
+      tideLabel: TextLike;
+      remainLabel: TextLike;
+      statsLabel: TextLike;
+      hpLabel: TextLike;
+      armoryHeaderTitle: TextLike;
+      armoryNotice: string;
+      armoryTurretSlots: Array<{ titleText: TextLike; subText: TextLike }>;
+      armoryCardSlots: Array<{ titleText: TextLike; subText: TextLike }>;
+      armoryBonusSlots: Array<{ titleText: TextLike; subText: TextLike }>;
+      getArmoryTurretSlotRect: (index: number) => SlotRect;
+      getArmoryCardSlotRect: (index: number) => SlotRect;
+      getArmoryBonusSlotRect: (index: number) => SlotRect;
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      closeTurretShowcase: () => void;
+      isMetaSaveFailed: () => boolean;
+      hasMidRunLoadoutChanged: () => boolean;
+    };
+
+    const ALL_META_CARD_IDS = [
+      'ballistics-trifurcate-prism',
+      'chassis-kill-vent',
+      'survival-redline-adrenaline',
+      'chassis-overheat-blast',
+      'ballistics-ricochet-edge',
+      'tide-blood-surge',
+      'chassis-cold-bore-chamber',
+      'survival-recoil-bulwark',
+      'ballistics-shrapnel-deathburst',
+      'tide-glass-bounty',
+    ];
+    const ALL_MAXED_BONUSES = {
+      hull_reinforce: 5,
+      barrel_calibration: 5,
+      cooling_manifold: 5,
+      ash_salvage: 4,
+    };
+
+    const getArmoryVeilRects = (gfx: GfxWithDepth) =>
+      gfx.fillRects.filter(
+        (r) =>
+          r.x === 0 &&
+          r.w === 540 &&
+          r.color === 0x07090d &&
+          Math.abs(r.alpha - 0.88) < 1e-3,
+      );
+
+    const getBeaconStripsInRect = (gfx: GfxWithDepth, rect: SlotRect) =>
+      gfx.fillRects.filter(
+        (r) =>
+          r.color === 0xbae6fd &&
+          r.alpha === 1 &&
+          r.x === rect.x + 2 &&
+          r.y === rect.y + 1.5 &&
+          r.w === rect.w - 4 &&
+          r.h === 2,
+      );
+
+    const getAllSlotRects = (sa: ClaritySceneAccess): readonly SlotRect[] => [
+      ...Array.from({ length: 6 }, (_, i) => sa.getArmoryTurretSlotRect(i)),
+      ...Array.from({ length: 4 }, (_, i) => sa.getArmoryCardSlotRect(i)),
+      ...Array.from({ length: 4 }, (_, i) => sa.getArmoryBonusSlotRect(i)),
+    ];
+
+    const getAnyTopBeaconInSlots = (sa: ClaritySceneAccess, gfx: GfxWithDepth) => {
+      const slots = getAllSlotRects(sa);
+      return gfx.fillRects.filter(
+        (r) =>
+          r.color === 0xbae6fd &&
+          r.h === 2 &&
+          slots.some(
+            (slot) =>
+              r.x >= slot.x &&
+              r.y >= slot.y &&
+              r.x + r.w <= slot.x + slot.w &&
+              r.y + r.h <= slot.y + slot.h,
+          ),
+      );
+    };
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => ({ matches: query === '(pointer: coarse)' });
+      win.innerWidth = 390;
+      win.navigator = { maxTouchPoints: 5 };
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 8,
+        totalAshEarned: 28,
+        bonusLevels: {
+          hull_reinforce: 1,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as ClaritySceneAccess;
+
+      try {
+        // WCAG 1.4.11 >= 3.0:1 for 0xbae6fd top-edge beacon against all Armory card & panel backgrounds
+        expect(contrastRatioHex(0xbae6fd, 1, 0x14222b)).toBeGreaterThanOrEqual(3.0);
+        expect(contrastRatioHex(0xbae6fd, 1, 0x13202b)).toBeGreaterThanOrEqual(3.0);
+        expect(contrastRatioHex(0xbae6fd, 1, 0x11151d)).toBeGreaterThanOrEqual(3.0);
+
+        // Depth invariant: overlayGfx (60) sits cleanly above top HUD (hudGfx=40, top texts=45) and below Armory texts (65)
+        expect(s.overlayGfx.depth).toBeGreaterThan(s.hudGfx.depth);
+        expect(s.overlayGfx.depth).toBeGreaterThan(s.hpLabel.depth);
+        expect(s.overlayGfx.depth).toBeGreaterThan(s.tideLabel.depth);
+        expect(s.overlayGfx.depth).toBeGreaterThan(s.remainLabel.depth);
+        expect(s.overlayGfx.depth).toBeGreaterThan(s.statsLabel.depth);
+        expect(s.armoryHeaderTitle.depth).toBeGreaterThan(s.overlayGfx.depth);
+
+        // --- Part 1: End-screen veil covers y=0..BOTTOM_BAR_TOP_Y (906), mid-run preserves y=66..906, live phase transition invalidates cache ---
+        // 1a. Defeat -> Open Armory: veil starts at y=0 and spans full 906px to BOTTOM_BAR_TOP_Y
+        s.sim.phase = 'defeat';
+        s.openArmory(0);
+        s.renderOverlays();
+        const defeatVeils = getArmoryVeilRects(s.overlayGfx);
+        expect(defeatVeils).toHaveLength(1);
+        expect(defeatVeils[0]).toMatchObject({ x: 0, y: 0, w: 540, h: 906 });
+
+        // 1b. Victory -> Armory: veil also starts at y=0..906
+        s.sim.phase = 'victory';
+        s.renderOverlays();
+        const victoryVeils = getArmoryVeilRects(s.overlayGfx);
+        expect(victoryVeils).toHaveLength(1);
+        expect(victoryVeils[0]).toMatchObject({ x: 0, y: 0, w: 540, h: 906 });
+
+        // 1c. Mid-run combat -> Open Armory: veil preserves top HUD band (y=66..906, h=840)
+        s.armoryOpen = false;
+        s.startNewRun(75);
+        s.sim.phase = 'combat';
+        s.sim.tide = 2;
+        s.openArmory(0);
+        scene.update(1000, 16.67);
+        const combatVeils = getArmoryVeilRects(s.overlayGfx);
+        expect(combatVeils).toHaveLength(1);
+        expect(combatVeils[0]).toMatchObject({ x: 0, y: 66, w: 540, h: 840 });
+
+        // 1d. Intermission -> Armory: also preserves top HUD band (y=66..906)
+        const clearsBeforeIntermission = s.overlayGfx.clearCalls;
+        s.sim.phase = 'intermission';
+        scene.update(1016.67, 16.67);
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeIntermission + 1);
+        const intermissionVeils = getArmoryVeilRects(s.overlayGfx);
+        expect(intermissionVeils).toHaveLength(1);
+        expect(intermissionVeils[0]).toMatchObject({ x: 0, y: 66, w: 540, h: 840 });
+
+        // 1e. Live cache invalidation: combat -> defeat with identical Ash (8) & metaRevision must redraw veil from y=66 to y=0
+        s.sim.phase = 'combat';
+        scene.update(1033.34, 16.67);
+        expect(getArmoryVeilRects(s.overlayGfx)[0]).toMatchObject({ x: 0, y: 66, w: 540, h: 840 });
+        const clearsAtCombatSteady = s.overlayGfx.clearCalls;
+        scene.update(1050, 16.67);
+        expect(s.overlayGfx.clearCalls).toBe(clearsAtCombatSteady);
+
+        s.sim.phase = 'defeat';
+        scene.update(1066.67, 16.67);
+        expect(s.overlayGfx.clearCalls).toBe(clearsAtCombatSteady + 1);
+        const transitionedDefeatVeils = getArmoryVeilRects(s.overlayGfx);
+        expect(transitionedDefeatVeils).toHaveLength(1);
+        expect(transitionedDefeatVeils[0]).toMatchObject({ x: 0, y: 0, w: 540, h: 906 });
+
+        // 60 steady frames in defeat Armory: 0 idle redraws & 0 earcut
+        const clearsBeforeIdle60 = s.overlayGfx.clearCalls;
+        for (let f = 0; f < 60; f += 1) {
+          scene.update(2000 + f * 16.67, 16.67);
+        }
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeIdle60);
+        expect(s.overlayGfx.fillPathCalls).toBe(0);
+        expect(s.overlayGfx.strokePathCalls).toBe(0);
+        expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+        expect(s.overlayGfx.strokeRectCalls).toBe(0);
+
+        // --- Part 2: isNextTarget top-edge 0xbae6fd beacon vs owned hasLevels bonus disambiguation ---
+        // 2a. Real 05-armory-first-unlock state: hull_reinforce Lv.1/5 (hasLevels=true, non-target) + cooling_manifold Lv.0/5 (isNextTarget=true) at 8 Ash
+        const bonus0Rect = s.getArmoryBonusSlotRect(0);
+        const bonus2Rect = s.getArmoryBonusSlotRect(2);
+        expect(s.armoryNoticeLabel.text).toBe('距「散热歧管」还差 12 灰烬 · 轻点未解锁炮型试射');
+
+        // Owned non-target bonus (slot 0) keeps its locked 0x14222b + 0x38bdf8 frame/rail but draws ZERO top-edge beacon strips
+        expect(
+          s.overlayGfx.fillRects.some(
+            (r) =>
+              r.x === bonus0Rect.x &&
+              r.y === bonus0Rect.y &&
+              r.w === bonus0Rect.w &&
+              r.h === bonus0Rect.h &&
+              r.color === 0x14222b,
+          ),
+        ).toBe(true);
+        expect(
+          s.overlayGfx.fillRects.some(
+            (r) =>
+              r.x === bonus0Rect.x + 1.5 &&
+              r.y === bonus0Rect.y + 1.5 &&
+              r.w === 2 &&
+              r.h === bonus0Rect.h - 3 &&
+              r.color === 0x38bdf8,
+          ),
+        ).toBe(true);
+        expect(getBeaconStripsInRect(s.overlayGfx, bonus0Rect)).toHaveLength(0);
+
+        // Target bonus (slot 2) draws exactly 1 top-edge 0xbae6fd beacon strip clearing titleText by >= 5px
+        const bonus2Beacons = getBeaconStripsInRect(s.overlayGfx, bonus2Rect);
+        expect(bonus2Beacons).toHaveLength(1);
+        expect(getAnyTopBeaconInSlots(s, s.overlayGfx)).toHaveLength(1);
+        const bonus2TitleTop =
+          s.armoryBonusSlots[2]!.titleText.y - s.armoryBonusSlots[2]!.titleText.fontSizePx * 0.6;
+        expect(bonus2TitleTop - (bonus2Beacons[0]!.y + bonus2Beacons[0]!.h)).toBeGreaterThanOrEqual(5);
+
+        // 2b. Owned target bonus (hull_reinforce Lv.1/5 IS isNextTarget at 42 Ash when others maxed) gets exact 1 beacon strip
+        scene.getMetaStore().resetForTesting({
+          ash: 42,
+          totalAshEarned: 1500,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker', 'mawbore', 'ashlance', 'cinderlob', 'tidereel'],
+          unlockedCardIds: ALL_META_CARD_IDS,
+          bonusLevels: {
+            hull_reinforce: 1,
+            barrel_calibration: 5,
+            cooling_manifold: 5,
+            ash_salvage: 4,
+          },
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.renderOverlays();
+        expect(getBeaconStripsInRect(s.overlayGfx, bonus0Rect)).toHaveLength(1);
+        expect(getAnyTopBeaconInSlots(s, s.overlayGfx)).toHaveLength(1);
+
+        // 2c. Rule Card target (50 Ash, all bonuses maxed -> 冷膛首弹 slot 0): exact 1 top beacon clearing titleText by >= 5px
+        scene.getMetaStore().resetForTesting({
+          ash: 50,
+          totalAshEarned: 2500,
+          bonusLevels: ALL_MAXED_BONUSES,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.renderOverlays();
+        const card0Rect = s.getArmoryCardSlotRect(0);
+        const card0Beacons = getBeaconStripsInRect(s.overlayGfx, card0Rect);
+        expect(card0Beacons).toHaveLength(1);
+        expect(getAnyTopBeaconInSlots(s, s.overlayGfx)).toHaveLength(1);
+        const card0TitleTop =
+          s.armoryCardSlots[0]!.titleText.y - s.armoryCardSlots[0]!.titleText.fontSizePx * 0.6;
+        expect(card0TitleTop - (card0Beacons[0]!.y + card0Beacons[0]!.h)).toBeGreaterThanOrEqual(5);
+
+        // 2d. Turret target (65 Ash, all cards & bonuses maxed -> 断脊 slot 1): exact 1 top beacon clearing titleText by >= 5px
+        scene.getMetaStore().resetForTesting({
+          ash: 65,
+          totalAshEarned: 3000,
+          unlockedCardIds: ALL_META_CARD_IDS,
+          bonusLevels: ALL_MAXED_BONUSES,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.renderOverlays();
+        const turret1Rect = s.getArmoryTurretSlotRect(1);
+        const turret1Beacons = getBeaconStripsInRect(s.overlayGfx, turret1Rect);
+        expect(turret1Beacons).toHaveLength(1);
+        expect(getAnyTopBeaconInSlots(s, s.overlayGfx)).toHaveLength(1);
+        const turret1TitleTop =
+          s.armoryTurretSlots[1]!.titleText.y - s.armoryTurretSlots[1]!.titleText.fontSizePx * 0.6;
+        expect(turret1TitleTop - (turret1Beacons[0]!.y + turret1Beacons[0]!.h)).toBeGreaterThanOrEqual(5);
+
+        // --- Part 3: All suppressors strictly draw 0 top-edge beacon strips across all 14 slots ---
+        // Suppressor 1: ash === 0
+        scene.getMetaStore().resetForTesting({
+          ash: 0,
+          totalAshEarned: 0,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.renderOverlays();
+        expect(getAnyTopBeaconInSlots(s, s.overlayGfx)).toHaveLength(0);
+
+        // Suppressor 2: affordableTotal > 0 (20 Ash -> gold spotlight)
+        scene.getMetaStore().resetForTesting({
+          ash: 20,
+          totalAshEarned: 20,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.renderOverlays();
+        expect(getAnyTopBeaconInSlots(s, s.overlayGfx)).toHaveLength(0);
+
+        // Suppressor 3: fully maxed save (nextCheapestUnlock === null, 50 Ash)
+        scene.getMetaStore().resetForTesting({
+          ash: 50,
+          totalAshEarned: 5000,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker', 'mawbore', 'ashlance', 'cinderlob', 'tidereel'],
+          unlockedCardIds: ALL_META_CARD_IDS,
+          bonusLevels: ALL_MAXED_BONUSES,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.renderOverlays();
+        expect(getAnyTopBeaconInSlots(s, s.overlayGfx)).toHaveLength(0);
+
+        // Suppressor 4: Turret Showcase open (试射开启, 16 Ash) -> 0 slot beacons;
+        // also verifies end-screen Showcase covers top HUD (y=0..66) while mid-run Showcase leaves y=0..66 unobstructed
+        scene.getMetaStore().resetForTesting({
+          ash: 16,
+          totalAshEarned: 16,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.sim.phase = 'defeat';
+        s.renderOverlays();
+        expect(getAnyTopBeaconInSlots(s, s.overlayGfx)).toHaveLength(1);
+        s.openTurretShowcase('ridgebreaker', 'preview', false);
+        s.renderOverlays();
+        expect(getAnyTopBeaconInSlots(s, s.overlayGfx)).toHaveLength(0);
+        const endScreenShowcaseTopVeils = s.overlayGfx.fillRects.filter(
+          (r) =>
+            r.x === 0 &&
+            r.y === 0 &&
+            r.w === 540 &&
+            r.h === 66 &&
+            r.color === 0x07090d &&
+            Math.abs(r.alpha - 0.88) < 1e-3,
+        );
+        expect(endScreenShowcaseTopVeils).toHaveLength(1);
+
+        // Victory Showcase also covers top HUD (y=0..66)
+        s.sim.phase = 'victory';
+        s.renderOverlays();
+        expect(
+          s.overlayGfx.fillRects.filter(
+            (r) =>
+              r.x === 0 &&
+              r.y === 0 &&
+              r.w === 540 &&
+              r.h === 66 &&
+              r.color === 0x07090d &&
+              Math.abs(r.alpha - 0.88) < 1e-3,
+          ),
+        ).toHaveLength(1);
+
+        // Mid-run combat Showcase keeps top HUD unobstructed (zero y=0..66 veil)
+        s.sim.phase = 'combat';
+        s.renderOverlays();
+        expect(
+          s.overlayGfx.fillRects.filter(
+            (r) => r.x === 0 && r.y === 0 && r.w === 540 && r.h === 66 && r.color === 0x07090d,
+          ),
+        ).toHaveLength(0);
+        expect(getAnyTopBeaconInSlots(s, s.overlayGfx)).toHaveLength(0);
+
+        s.sim.phase = 'defeat';
+        s.closeTurretShowcase();
+        s.renderOverlays();
+        expect(getAnyTopBeaconInSlots(s, s.overlayGfx)).toHaveLength(1);
+
+        // Suppressor 5: midRunChanged (换装确认, 16 Ash) -> 0 slot beacons
+        s.armoryOpen = false;
+        scene.getMetaStore().resetForTesting({
+          ash: 16,
+          totalAshEarned: 100,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ashrain',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.startNewRun(76);
+        s.sim.phase = 'combat';
+        s.sim.tide = 2;
+        s.openArmory(0);
+        s.renderOverlays();
+        expect(getAnyTopBeaconInSlots(s, s.overlayGfx)).toHaveLength(1);
+        s.handleArmoryClick(
+          turret1Rect.x + turret1Rect.w * 0.5,
+          turret1Rect.y + turret1Rect.h * 0.5,
+          true,
+        );
+        expect(s.hasMidRunLoadoutChanged()).toBe(true);
+        s.armoryNotice = '';
+        s.renderOverlays();
+        expect(getAnyTopBeaconInSlots(s, s.overlayGfx)).toHaveLength(0);
+      } finally {
+        s.events.emit('shutdown');
+      }
+
+      // Suppressor 6: saveFailed (QuotaExceededError, 16 Ash) -> 0 slot beacons
+      {
+        const backing = createMemoryStorage();
+        let failWrites = false;
+        win.localStorage = {
+          getItem: (k) => backing.getItem(k),
+          setItem: (k, v) => {
+            if (failWrites) {
+              throw new DOMException('Quota exceeded', 'QuotaExceededError');
+            }
+            backing.setItem(k, v);
+          },
+          removeItem: (k) => backing.removeItem(k),
+        };
+        saveMetaSave(backing, {
+          ...createDefaultMetaSaveData(),
+          ash: 0,
+          totalAshEarned: 0,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        failWrites = true;
+        const failScene = new AshtideScene();
+        failScene.create();
+        const fs = failScene as unknown as ClaritySceneAccess;
+        try {
+          failScene.getMetaStore().settleRun({ outcome: 'defeat', finalTide: 3, kills: 100 });
+          expect(fs.isMetaSaveFailed()).toBe(true);
+          fs.sim.phase = 'defeat';
+          fs.openArmory(0);
+          fs.renderOverlays();
+          expect(getAnyTopBeaconInSlots(fs, fs.overlayGfx)).toHaveLength(0);
+        } finally {
+          fs.events.emit('shutdown');
+        }
+      }
+
+      // Suppressor 7: devCardsReadOnly (?cards=all, 16 Ash) -> 0 slot beacons
+      {
+        win.location.search = '?cards=all';
+        win.localStorage = createMemoryStorage();
+        saveMetaSave(win.localStorage, {
+          ...createDefaultMetaSaveData(),
+          ash: 16,
+          totalAshEarned: 16,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        const devScene = new AshtideScene();
+        devScene.create();
+        const ds = devScene as unknown as ClaritySceneAccess;
+        try {
+          ds.sim.phase = 'defeat';
+          ds.openArmory(0);
+          ds.renderOverlays();
+          expect(getAnyTopBeaconInSlots(ds, ds.overlayGfx)).toHaveLength(0);
+        } finally {
+          ds.events.emit('shutdown');
+        }
+      }
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+      win.matchMedia = prevMatchMedia;
+      win.innerWidth = prevInnerWidth;
+      win.navigator = prevNavigator;
     }
   });
 });
