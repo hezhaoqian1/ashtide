@@ -421,7 +421,8 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
       if (effFlash > 0 && brightBoost > 0) {
         const diskAlpha = clamp(0.78 * effFlash * hitAlpha * brightBoost, 0, 0.85);
         if (diskAlpha > 0.01) {
-          g.fillStyle(lerpColorHex(0xf59e0b, 0xfffbeb, effFlash), diskAlpha);
+          // Warm ivory-white (255,251,235) >= all dummy hull/plate/center-pip RGB channels (max 209,217,228): 0 float/8-bit inversions across 0%..100%.
+          g.fillStyle(0xfffbeb, diskAlpha);
           fillPolyDisk(g, dx, dy, r * 0.94, UNIT_CIRCLE_8);
         }
       }

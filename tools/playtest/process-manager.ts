@@ -196,8 +196,13 @@ function probeTcpPortState(
   });
 }
 
-export function isPortListening(port: number, host = '127.0.0.1', timeoutMs = 400): Promise<boolean> {
-  return probeTcpPortState(port, host, timeoutMs).then((state) => state === 'listening');
+export function isPortListening(
+  port: number,
+  host = '127.0.0.1',
+  timeoutMs = 400,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  return probeTcpPortState(port, host, timeoutMs, signal).then((state) => state === 'listening');
 }
 
 export function killProcessTree(pid: number | undefined): void {
@@ -322,7 +327,7 @@ export async function probeAshtideHttp(
 const WARMING_GRACE_WINDOW_MS = 2_500;
 const WARMING_PROBE_TIMEOUT_MS = 500;
 const WARMING_POLL_INTERVAL_MS = 90;
-const WARMING_PORT_CHECK_TIMEOUT_MS = 150;
+const WARMING_PORT_CHECK_TIMEOUT_MS = 400;
 
 function isMatchingQaServerProbe(
   probe: AshtideHttpProbeResult,
@@ -454,7 +459,7 @@ export async function ensureViteServer(
 
   if (port > 0) {
     const baseUrl = `http://127.0.0.1:${port}`;
-    const alreadyListening = await isPortListening(port);
+    const alreadyListening = await isPortListening(port, '127.0.0.1', 400, signal);
     if (signal?.aborted) {
       throw createAbortError(signal);
     }
