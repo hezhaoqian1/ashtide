@@ -641,18 +641,18 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(hit1).toBeDefined();
     expect(hit1.bypassedShield).toBe(true);
     expect(hit1.hpDamage).toBeCloseTo(28, 2);
-    expect(hit1.shieldDamage).toBeCloseTo(72 * (1 - 0.6 * 0.75), 2); // 39.6
+    expect(hit1.shieldDamage).toBeCloseTo(72 * (1 - 0.6 * 0.65), 2); // 43.92
     expect(shielded.hp).toBeCloseTo(52, 2);
-    expect(shielded.shield).toBeCloseTo(160.4, 2);
+    expect(shielded.shield).toBeCloseTo(156.08, 2);
 
-    // 3. Subsequent Tier-2 shots kill the normal shielded asher DIRECTLY through its remaining >80 shield (3 shots: 84 >= 80 HP, 200 - 3*39.6 = 81.2 shield)!
+    // 3. Subsequent Tier-2 shots kill the normal shielded asher DIRECTLY through its remaining >60 shield (3 shots: 84 >= 80 HP, 200 - 3*43.92 = 68.24 shield)!
     sim.turret.fireCooldown = 0;
     stepAndCollect(sim, 30, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
     sim.turret.fireCooldown = 0;
     const evs2 = stepAndCollect(sim, 30, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
     expect(evs2.some((e) => e.type === 'kill' && e.targetId === 311)).toBe(true);
     expect(shielded.hp).toBe(0);
-    expect(shielded.shield).toBeGreaterThan(80); // died while shield still intact!
+    expect(shielded.shield).toBeGreaterThan(60); // died while shield still intact!
 
     // 4. Unmet condition (Tier 1, piercedCount=0) vs shielded target: NO bypass, NO bypassedShield flag, and shielded target is EXEMPT from 0.94x unshielded tax (full 100 into shield)!
     const shieldedT1 = makeTestAsher({
@@ -780,7 +780,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(backHit.hpDamage).toBeCloseTo(28, 2);
     expect(backHit.shieldDamage).toBeCloseTo(72, 2);
 
-    // 6. Armored-only target (shield=0, armor=100) at Tier 2: NO 0.94x penalty, gains +25% armor shred, and bypassedShield stays undefined!
+    // 6. Armored-only target (shield=0, armor=100) at Tier 2: NO unshielded penalty, gains +35% armor shred, and bypassedShield stays undefined!
     const armoredOnly = makeTestAsher({
       id: 3123,
       x: TURRET_X,
@@ -796,11 +796,11 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const evsArmored = stepAndCollect(sim, 30, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
     const armHit = evsArmored.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 3123)!;
     expect(armHit.bypassedShield).toBeUndefined();
-    const expectedArmDmg = 100 * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100 * (1 - 0.25)));
+    const expectedArmDmg = 100 * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100 * (1 - 0.35)));
     expect(armHit.damage).toBeCloseTo(expectedArmDmg, 2);
     sim.ashers.length = 0;
 
-    // 7. Hard Tradeoff (Q3 P1-5 stance switch): Tier 0/1 first hit stays full 1.00x (100) on unshielded regular ashers, while Tier 2/3 (active stance) takes 0.90x (90), and BurnZone DoT is unaffected!
+    // 7. Hard Tradeoff (Q3 P1-5 stance switch): Tier 0/1 first hit stays full 1.00x (100) on unshielded regular ashers, while Tier 2/3 (active stance) takes 0.95x (95), and BurnZone DoT is unaffected!
     const unshielded = makeTestAsher({
       id: 312,
       x: TURRET_X,
@@ -820,7 +820,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     sim.turret.fireCooldown = 0;
     const evs3Tier2 = stepAndCollect(sim, 30, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
     const unshHitTier2 = evs3Tier2.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 312)!;
-    expect(unshHitTier2.damage).toBeCloseTo(100 * 0.9, 2);
+    expect(unshHitTier2.damage).toBeCloseTo(100 * 0.95, 2);
 
     // BurnZone DoT on unshielded target is NOT reduced by 0.94x!
     const hpBeforeBurn = unshielded.hp;
@@ -1958,9 +1958,11 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     expect(card31.draftPolicy.minTide).toBe(5);
     expect(card31.draftPolicy.excludedTurrets).toContain('cinderlob');
     expect(eff31.shieldBypassRatio).toBe(0.28);
-    expect(eff31.unshieldedDamageMultiplier).toBe(0.9);
+    expect(eff31.heavyArmorShredBonus).toBe(0.35);
+    expect(eff31.unshieldedDamageMultiplier).toBe(0.95);
     expect(meta31.detailSummary).toContain('28%');
-    expect(meta31.detailSummary).toContain('打无盾常怪降至 90%');
+    expect(meta31.detailSummary).toContain('+35% 破甲');
+    expect(meta31.detailSummary).toContain('打无盾常怪降至 95%');
     expect(meta31.detailSummary).not.toContain('无盾无甲');
     expect(/\d/.test(meta31.cardSummary)).toBe(false);
 
@@ -2041,7 +2043,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     sim.turret.fireCooldown = 0;
     const crEvsT2 = stepAndCollect(sim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
     const crHitT2 = crEvsT2.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 95154)!;
-    expect(crHitT2.damage).toBeCloseTo(90, 2);
+    expect(crHitT2.damage).toBeCloseTo(95, 2);
   });
 
   it('[bbbbfd95 · Fix 6] #43 pain-shackle: excludes ridgebreaker+cinderlob+mawbore, enforces max 1 active link per enemy (no hub), enforces 9-tick (0.15s) per-link transfer cooldown, and hashes cooldownTicksLeft', () => {

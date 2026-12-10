@@ -1699,10 +1699,10 @@ export function applyExpansionCardEffect(
         clamp(sanitizeFinite(effect.shieldBypassRatio, 0.28, 0, 1), 0, 1),
       );
       em.casingHeavyArmorShredBonus = round4(
-        clamp(sanitizeFinite(effect.heavyArmorShredBonus, 0.25, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.heavyArmorShredBonus, 0.35, 0, 1), 0, 1),
       );
       em.casingUnshieldedDamageMult = round4(
-        sanitizeFinite(effect.unshieldedDamageMultiplier, 0.9, 0.05, 10),
+        sanitizeFinite(effect.unshieldedDamageMultiplier, 0.95, 0.05, 10),
       );
       em.casingSuppressShieldBreak = effect.suppressShieldBreakTriggers !== false;
       break;
@@ -1894,7 +1894,7 @@ export function applyExpansionCardEffect(
       em.vacuumKnockbackMult = round4(sanitizeFinite(effect.knockbackMultiplier, VACUUM_CFG.knockbackMultiplier, 0, 10));
       const spec = state.turret.spec;
       const baseHeat = sanitizeFinite(spec.heatPerShot, DEFAULT_TURRET_SPEC.heatPerShot, 0, 1_000_000);
-      state.turret.spec = { ...spec, heatPerShot: round4(baseHeat * round4(sanitizeFinite(effect.heatPerShotMultiplier, 1.12, 0.05, 10))) };
+      state.turret.spec = { ...spec, heatPerShot: round4(baseHeat * round4(sanitizeFinite(effect.heatPerShotMultiplier, VACUUM_CFG.heatPerShotMultiplier, 0.05, 10))) };
       break;
     }
 

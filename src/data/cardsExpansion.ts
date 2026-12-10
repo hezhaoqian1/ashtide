@@ -543,9 +543,9 @@ export type ExpansionCardEffect =
       readonly kind: 'casing_bypass_core';
       /** 2/3档或贯穿命中带护盾灰者时绕过护盾与护盾减伤直切本体 HP 的伤害比例，默认 0.28 */
       readonly shieldBypassRatio: number;
-      /** 满足高档(2/3档)或贯穿(>=1)条件时附加的额外破甲值，默认 0.25 */
+      /** 满足高档(2/3档)或贯穿(>=1)条件时附加的额外破甲值，默认 0.35 */
       readonly heavyArmorShredBonus: number;
-      /** 穿芯态（2/3档或贯穿>=1）命中无盾常规灰者（非重甲非执潮者）时的直击伤害倍率（0/1档首击保持 1.00），默认 0.90 */
+      /** 穿芯态（2/3档或贯穿>=1）命中无盾常规灰者（非重甲非执潮者）时的直击伤害倍率（0/1档首击保持 1.00），默认 0.95 */
       readonly unshieldedDamageMultiplier: number;
       /** 持有期间是否禁用一切击碎护盾联动收益（防御性兜底，主防线为与 #17 互斥），默认 true */
       readonly suppressShieldBreakTriggers: boolean;
@@ -1237,23 +1237,23 @@ const CASING_BYPASS: ExpansionUpgradeCardDef = {
   category: 'ballistics',
   archetype: 'pierce',
   rarity: 'relic',
-  oneLiner: '高档/贯穿透盾28%+25%破甲常怪90%，低档满伤',
+  oneLiner: '高档/贯穿透盾28%+35%破甲常怪95%，低档满伤',
   tags: ['shield_bypass', 'anti_armor', 'no_shield_break'],
   ruleHook: {
     targetRule: 'damage_scaling_condition',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '主炮非跳弹直击/回旋在 2/3 档或已贯穿(≥1)命中时切入穿芯态：附加 +25% 破甲、28% 伤害透盾直扣本体（执潮者仍遵守换相锁血），但穿芯态打无盾常规灰者直伤降至 90%（重甲/高硬/曾带盾精英/执潮者免降）；0/1 档首击不启穿芯，打无盾常规灰者保持 100% 满伤（焦区与跳弹不受影响），与破甲熔炉互斥（排除燃雷迫炮）。',
+      '主炮非跳弹直击/回旋在 2/3 档或已贯穿(≥1)命中时切入穿芯态：附加 +35% 破甲、28% 伤害透盾直扣本体（执潮者仍遵守换相锁血），但穿芯态打无盾常规灰者直伤降至 95%（重甲/高硬/曾带盾精英/执潮者免降）；0/1 档首击不启穿芯，打无盾常规灰者保持 100% 满伤（焦区与跳弹不受影响），与破甲熔炉互斥（排除燃雷迫炮）。',
     playstyleShift:
       '在「0/1 档首击满伤清群」与「2/3 档或贯穿切穿芯态透盾点杀重甲/执潮者」间主动换档切态，不再无脑锁死单一档位。',
     tradeoffSummary:
-      '切入 2/3 档或贯穿穿芯态后命中无盾常规灰者直伤降至 90%，且与破甲熔炉双向互斥，需要按目标类型在低档清群与高档穿芯间切换。',
+      '切入 2/3 档或贯穿穿芯态后命中无盾常规灰者直伤降至 95%，且与破甲熔炉双向互斥，需要按目标类型在低档清群与高档穿芯间切换。',
     effects: [
       {
         kind: 'casing_bypass_core',
         shieldBypassRatio: 0.28,
-        heavyArmorShredBonus: 0.25,
-        unshieldedDamageMultiplier: 0.9,
+        heavyArmorShredBonus: 0.35,
+        unshieldedDamageMultiplier: 0.95,
         suppressShieldBreakTriggers: true,
       },
     ],
@@ -1417,17 +1417,17 @@ const FURNACE_OVERPRESSURE: ExpansionUpgradeCardDef = {
 
 const VACUUM_SLIPSTREAM: ExpansionUpgradeCardDef = {
   id: 'ballistics-vacuum-slipstream', name: '穿幕真空槽', category: 'ballistics', archetype: 'pierce', rarity: 'rare',
-  oneLiner: '2穿开槽聚怪，槽内贯穿与执潮+16%伤；零击退增热',
+  oneLiner: '2穿开槽聚怪，槽内贯穿与执潮+24%伤；零击退增热',
   tags: ['pierce_pull', 'vacuum_lane', 'funnel'],
   ruleHook: {
     targetRule: 'impact_trigger', trigger: 'on_hit',
-    ruleChangeSummary: '单发弹体命中 ≥ 2 名不同灰者或命中执潮者时，沿弹道撕开持续 1.80 秒的宽幅真空槽（上限 3 条，超出覆盖最旧）：每帧将槽内推进中非执潮者横向吸拢向中轴（跳过停驻与麻痹，重甲抗性减半抵消）；槽内贯穿命中与执潮者所受直伤 +16%；但全局正向击退归零且单发产热 +12%（排除余烬/骤雨/裂口/断脊）。',
-    playstyleShift: '打造自循环纵列串烧阵——先用 2 穿或直击执潮者撕开宽幅真空槽把两侧散怪吸成一线，下一发顺中轴贯穿享 +16% 增伤并重创槽内执潮者。',
-    tradeoffSummary: '彻底丧失正向击退救场能力且单发产热永久 +12%，且不会牵引已停驻的远吐灰者。',
+    ruleChangeSummary: '单发弹体命中 ≥ 2 名不同灰者或命中执潮者时，沿弹道撕开持续 1.80 秒的宽幅真空槽（上限 3 条，超出覆盖最旧）：每帧将槽内推进中非执潮者横向吸拢向中轴（跳过停驻与麻痹，重甲抗性减半抵消）；槽内贯穿命中与执潮者所受直伤 +24%；但全局正向击退归零且单发产热 +6%（排除余烬/骤雨/裂口/断脊）。',
+    playstyleShift: '打造自循环纵列串烧阵——先用 2 穿或直击执潮者撕开宽幅真空槽把两侧散怪吸成一线，下一发顺中轴贯穿享 +24% 增伤并重创槽内执潮者。',
+    tradeoffSummary: '彻底丧失正向击退救场能力且单发产热永久 +6%，且不会牵引已停驻的远吐灰者。',
     effects: [{
       kind: 'vacuum_slipstream_lane', minDistinctHits: 2, laneDurationSec: 1.8, laneWidthRoadUnits: 96,
-      maxActiveLanes: 3, pullSpeedRoadUnitsPerSec: 124, bossInLaneDamageBonus: 0.16,
-      knockbackMultiplier: 0, heatPerShotMultiplier: 1.12,
+      maxActiveLanes: 3, pullSpeedRoadUnitsPerSec: 124, bossInLaneDamageBonus: 0.24,
+      knockbackMultiplier: 0, heatPerShotMultiplier: 1.06,
     }],
   },
   draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 6, excludedTurrets: ['cinderlob', 'ashrain', 'mawbore', 'ridgebreaker'] },

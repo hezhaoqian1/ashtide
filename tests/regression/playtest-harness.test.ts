@@ -12518,7 +12518,7 @@ describe('Playtest Harness Regression Suite', () => {
         'zero-overheat tactical ridgebreaker must not prioritize #24 furnace-overpressure (10) over tide-blood-surge (40)',
       ).toBe(0);
 
-      // #30 vacuum-slipstream: 1.12x heat multiplier + 72 on clean ashlance/tidereel, 5 on excluded turrets
+      // #30 vacuum-slipstream: 1.06x heat multiplier + 72 on clean ashlance/tidereel, 5 on excluded turrets
       const baseHeat = bot.computeEffectiveHeatPerShot('ashlance', [], 124, 124, 0, 0.75);
       const slipHeat = bot.computeEffectiveHeatPerShot(
         'ashlance',
@@ -12528,8 +12528,8 @@ describe('Playtest Harness Regression Suite', () => {
         0,
         0.75,
       );
-      expect(slipHeat, '#30 vacuum-slipstream must apply 1.12x shot heat multiplier').toBeCloseTo(
-        baseHeat * 1.12,
+      expect(slipHeat, '#30 vacuum-slipstream must apply 1.06x shot heat multiplier').toBeCloseTo(
+        baseHeat * 1.06,
         4,
       );
       expect(
@@ -13799,7 +13799,7 @@ describe('Playtest Harness Regression Suite', () => {
     it('[R43-2] injects #57 slagMineMortarFuseAddSec & #30 vacuumSlipstreamHeatMult from SSOT and propagates mortarFuseAddSec across all 3 cinderlob lead paths', () => {
       const liveConsts = readLiveBotCardConstants();
       expect(liveConsts.slagMineMortarFuseAddSec).toBeCloseTo(0, 4);
-      expect(liveConsts.vacuumSlipstreamHeatMult).toBeCloseTo(1.12, 4);
+      expect(liveConsts.vacuumSlipstreamHeatMult).toBeCloseTo(1.06, 4);
 
       const bot = createBotPolicyRuntime(liveConsts);
       // Verify a50952f SSOT excludes cinderlob from #57 slag-mine-stake (mortarFuseAddSec=0)

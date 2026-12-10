@@ -112,7 +112,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     slagMineMortarFuseAddSec:
       slagMine?.kind === 'slag_mine_stake_deploy' ? slagMine.mortarFuseAddSec : 0,
     vacuumSlipstreamHeatMult:
-      vacuumSlip?.kind === 'vacuum_slipstream_lane' ? vacuumSlip.heatPerShotMultiplier : 1.12,
+      vacuumSlip?.kind === 'vacuum_slipstream_lane' ? vacuumSlip.heatPerShotMultiplier : 1.06,
     coldBoreColdThreshold:
       coldBore?.kind === 'cold_bore_burst' ? coldBore.coldThreshold : 25,
     coldBoreHotThreshold:

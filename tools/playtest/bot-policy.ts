@@ -508,7 +508,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     typeof cardConstants?.vacuumSlipstreamHeatMult === 'number' &&
     Number.isFinite(cardConstants.vacuumSlipstreamHeatMult)
       ? cardConstants.vacuumSlipstreamHeatMult
-      : 1.12;
+      : 1.06;
   // [R46-5 / R47-A / R76-D6] Commit 5I #07 chassis-cold-bore-chamber SSOT defaults (25% cold, 50% hot, 0.90x passive cool)
   const COLD_BORE_COLD_THRESHOLD =
     typeof cardConstants?.coldBoreColdThreshold === 'number' &&
@@ -1285,7 +1285,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     if (hasCard(appliedCardIds, 'ballistics-scorch-fuel-air')) {
       heatPerShot *= FUEL_AIR_HEAT_MULT;
     }
-    // [R40-4 / R43-2] Batch 2B #30 ballistics-vacuum-slipstream applies live SSOT shot heat multiplier (1.12x)
+    // [R40-4 / R43-2] Batch 2B #30 ballistics-vacuum-slipstream applies live SSOT shot heat multiplier (1.06x)
     if (hasCard(appliedCardIds, 'ballistics-vacuum-slipstream')) {
       heatPerShot *= VACUUM_SLIPSTREAM_HEAT_MULT;
     }

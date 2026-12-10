@@ -37180,7 +37180,7 @@ export class AshtideScene extends Phaser.Scene {
     const em = this.sim.expansionMods;
     if (em !== undefined) {
       // Note: #37 焦域油气爆 (hasScorchFuelAir / fuelAirHeatMult) permanently scales spec.heatPerShot
-      // on card acquisition (like #55 & #30 穿幕真空槽 +12%), so baseHeatPerShot already includes its +8% heat tax (and #30 +12%) without double-counting.
+      // on card acquisition (like #55 & #30 穿幕真空槽 +6%), so baseHeatPerShot already includes its +8% heat tax (and #30 +6%) without double-counting.
       if (em.hasRedlineGovernor === true) {
         const heatRatio = clamp(Number.isFinite(turret.heat) ? turret.heat / spec.maxHeat : 0, 0, 1);
         const redlineMin = Number.isFinite(turret.redlineMinRatio)

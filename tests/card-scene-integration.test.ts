@@ -4226,14 +4226,14 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.furnaceBlastFxPool.some((e) => e.active)).toBe(false);
       expect(s.furnaceBlastBrightCooldownMs).toBe(0);
 
-      // 4. #30 Vacuum Slipstream +12% heatPerShot parity without double-counting (eligible ashlance; ridgebreaker excluded)
+      // 4. #30 Vacuum Slipstream +6% heatPerShot parity without double-counting (eligible ashlance; ridgebreaker excluded)
       const vacScene = mountScene('?cards=expansion&turret=ashlance');
       const vs = asInternals(vacScene);
       vs.sim.tide = 3;
       const baseCool = vs.sim.turret.spec.coolRate * (1 + vs.sim.cardMods.tuningCoolRateBonus);
       const preVacuumGen = vs.computeEffectiveNetHeatPerSec() + baseCool;
       expect(applyUpgradeCard(vs.sim, 'ballistics-vacuum-slipstream')).toBe(true);
-      expect(vs.computeEffectiveNetHeatPerSec() + baseCool).toBeCloseTo(preVacuumGen * 1.12, 4);
+      expect(vs.computeEffectiveNetHeatPerSec() + baseCool).toBeCloseTo(preVacuumGen * 1.06, 4);
       vacScene.events.emit('shutdown');
 
       scene.events.emit('shutdown');

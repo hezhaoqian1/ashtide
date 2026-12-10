@@ -3483,7 +3483,7 @@ function applyDamageToAsher(
   let armorShred = clamp(sanitizeFinite(params.armorShred, 0, 0, 1), 0, 1);
   if (casingConditionActive && armorShredMult > 0) {
     const heavyShredBonus = clamp(
-      sanitizeFinite(em.casingHeavyArmorShredBonus ?? 0.25, 0.25, 0, 1),
+      sanitizeFinite(em.casingHeavyArmorShredBonus ?? 0.35, 0.35, 0, 1),
       0,
       1,
     );
@@ -8038,7 +8038,7 @@ function resolveProjectileImpact(
 
   // #31 破壳穿芯弹: Tier 0/1 unpierced shots deal full 1.00x to unshielded mobs (no bypass/shred);
   // only when casing bypass stance is active (Tier 2/3 or pierced >= 1) do non-ricochet main hits
-  // targeting unshielded, non-armored, low-hardness, non-Boss ashers take 0.90x direct damage
+  // targeting unshielded, non-armored, low-hardness, non-Boss ashers take 0.95x direct damage
   // (#05 ricochet excluded; heavy-hardness brutes like #12 kiln-ram and broken-shield elites like #11 cinder-brood are exempt)
   const em = state.expansionMods;
   const casingConditionActive = _isHighThrottleShot === true || _piercedCount >= 1;
@@ -8051,7 +8051,7 @@ function resolveProjectileImpact(
       asher.archetype === 'armored' ||
       (asher.baseHardness ?? asher.hardness) >= 0.7;
     if (!targetProtected) {
-      dmg *= sanitizeFinite(em.casingUnshieldedDamageMult ?? 0.9, 0.9, 0.05, 10);
+      dmg *= sanitizeFinite(em.casingUnshieldedDamageMult ?? 0.95, 0.95, 0.05, 10);
     }
   }
   if (hitX !== undefined && hitY !== undefined) {

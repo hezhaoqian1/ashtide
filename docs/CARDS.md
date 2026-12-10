@@ -178,17 +178,17 @@
 
 #### #30 `ballistics-vacuum-slipstream` — 穿幕真空槽 ★ Batch 2B
 - **基础属性**：`category: ballistics` ｜ `archetype: pierce` ｜ `rarity: rare` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['cinderlob', 'ashrain', 'mawbore', 'ridgebreaker']` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 2B（已实装）`
-- **它改变什么（25字）**：2穿开槽聚怪，槽内贯穿与执潮+16%伤；零击退增热
-- **核心规则与精确数值**：单发非跳弹弹体在同一次飞行（含 `tidereel` 去回程跨段按敌方 ID 去重）累计命中 ≥ 2 名不同灰者或命中执潮者时，沿其弹道段（最小保底延伸 180px）撕开持续 1.80 秒（108 ticks）、宽 96 路距的「负压真空槽」（同屏上限 3 条，超出覆盖最旧）：每帧将槽内 `y > TOP_ENGAGE_Y` 推进中（`vy > 0` 且未麻痹）的非执潮者（跳过停驻远吐、贴墙近战与 `#44` 麻痹目标防横向叠怪）按 124 路距/秒（`1.55 px/tick × (1 - 0.5 × kbResist)`，严守公路边界与 Commit B v11 `preMoveXScratch` 4px 横移上限）横向牵引向弹道中轴；槽内执潮者及已贯穿目标（`piercedCount >= 1`）所受非跳弹主炮直伤 +16%；但全局正向击退归零且单发产热 +12%（排除余烬/骤雨/裂口/断脊）。
+- **它改变什么（25字）**：2穿开槽聚怪，槽内贯穿与执潮+24%伤；零击退增热
+- **核心规则与精确数值**：单发非跳弹弹体在同一次飞行（含 `tidereel` 去回程跨段按敌方 ID 去重）累计命中 ≥ 2 名不同灰者或命中执潮者时，沿其弹道段（最小保底延伸 180px）撕开持续 1.80 秒（108 ticks）、宽 96 路距的「负压真空槽」（同屏上限 3 条，超出覆盖最旧）：每帧将槽内 `y > TOP_ENGAGE_Y` 推进中（`vy > 0` 且未麻痹）的非执潮者（跳过停驻远吐、贴墙近战与 `#44` 麻痹目标防横向叠怪）按 124 路距/秒（`1.55 px/tick × (1 - 0.5 × kbResist)`，严守公路边界与 Commit B v11 `preMoveXScratch` 4px 横移上限）横向牵引向弹道中轴；槽内执潮者及已贯穿目标（`piercedCount >= 1`）所受非跳弹主炮直伤 +24%；但全局正向击退归零且单发产热 +6%（排除余烬/骤雨/裂口/断脊）。
 - **打法转向**：打造自循环「排队串烧机」——先用 2 穿或直击执潮者撕开宽幅真空槽把两侧散怪吸成笔直长龙，下一发顺着同一根中轴线一穿到底并重创槽内执潮者。
-- **硬代价**：彻底丧失正向击退救场能力且单发多吃 12% 产热，且无法牵引已停驻的远吐灰者。
+- **硬代价**：彻底丧失正向击退救场能力且单发多吃 6% 产热，且无法牵引已停驻的远吐灰者。
 
 #### #31 `ballistics-casing-bypass` — 破壳穿芯弹 ★ Batch 2A
 - **基础属性**：`category: ballistics` ｜ `archetype: pierce` ｜ `rarity: relic` ｜ `minTide: 5` ｜ `powerBudget: 7` ｜ `excludedTurrets: ['cinderlob']` ｜ `exclusiveGroup: 无` ｜ `conflictsWithCardIds: ['tide-armor-salvage-bounty']` ｜ `批次: Batch 2A（已实装）`
-- **它改变什么（26字）**：高档/贯穿透盾28%+25%破甲常怪90%，低档满伤
-- **核心规则与精确数值**：主炮非跳弹直击与回旋（排除 `cinderlob`、`#05` 跳弹与哨炮）在 **高档位（`2/3 档`）或已贯穿命中（`piercedCount >= 1`）** 时切入穿芯态：附加 **+25% 破甲**，命中带护盾灰者（含熔甲重灰、炉盾前卫、灰巢重母与执潮者护盾期）时 **28%** 伤害无视护盾与护盾减伤直接扣除本体 HP（发出 `HitEvent.bypassedShield = true`；执潮者仍严格遵守换相锁血阈值与无敌帧），其余 72% 正常结算护盾；仅在穿芯态激活时，命中**无盾常规灰者**（`!(shield > 0 || maxShield > 0 || armor > 0 || isBoss || archetype === 'armored' || (baseHardness ?? hardness) >= 0.70)`）直伤降至 **90%**（重甲、高硬 `#12 焦炉撞角`、破盾 `#11 灰巢重母`、带盾与执潮者免受降伤），而在 `0/1 档` 首击（未贯穿）时关闭穿芯，对无盾常规灰者保持 **100% 满伤**（焦区与 `#05` 跳弹不受影响），并与 `#17 破甲熔炉` 双向抽牌互斥（代码保留 `suppressShieldBreakTriggers: true` 防御兜底）。
+- **它改变什么（26字）**：高档/贯穿透盾28%+35%破甲常怪95%，低档满伤
+- **核心规则与精确数值**：主炮非跳弹直击与回旋（排除 `cinderlob`、`#05` 跳弹与哨炮）在 **高档位（`2/3 档`）或已贯穿命中（`piercedCount >= 1`）** 时切入穿芯态：附加 **+35% 破甲**，命中带护盾灰者（含熔甲重灰、炉盾前卫、灰巢重母与执潮者护盾期）时 **28%** 伤害无视护盾与护盾减伤直接扣除本体 HP（发出 `HitEvent.bypassedShield = true`；执潮者仍严格遵守换相锁血阈值与无敌帧），其余 72% 正常结算护盾；仅在穿芯态激活时，命中**无盾常规灰者**（`!(shield > 0 || maxShield > 0 || armor > 0 || isBoss || archetype === 'armored' || (baseHardness ?? hardness) >= 0.70)`）直伤降至 **95%**（重甲、高硬 `#12 焦炉撞角`、破盾 `#11 灰巢重母`、带盾与执潮者免受降伤），而在 `0/1 档` 首击（未贯穿）时关闭穿芯，对无盾常规灰者保持 **100% 满伤**（焦区与 `#05` 跳弹不受影响），并与 `#17 破甲熔炉` 双向抽牌互斥（代码保留 `suppressShieldBreakTriggers: true` 防御兜底）。
 - **打法转向**：在「0/1 档首击满伤清群」与「2/3 档或贯穿切穿芯态透盾点杀 T5+ 熔甲重灰、炉盾前卫与执潮者护盾期」间主动换档切态。
-- **硬代价**：切入 2/3 档或贯穿穿芯态后命中无盾常规灰者直伤降至 90%，且与破甲熔炉互斥（与 `#17 破甲熔炉` 双向抽牌互斥），要求玩家按目标类型在低档清群与高档穿芯间切换。
+- **硬代价**：切入 2/3 档或贯穿穿芯态后命中无盾常规灰者直伤降至 95%，且与破甲熔炉互斥（与 `#17 破甲熔炉` 双向抽牌互斥），要求玩家按目标类型在低档清群与高档穿芯间切换。
 
 #### #32 `chassis-choke-bore-sabot` — 缩膛收束套
 - **基础属性**：`category: chassis` ｜ `archetype: pierce` ｜ `rarity: rare` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['ridgebreaker', 'ashlance', 'cinderlob', 'tidereel']` ｜ `exclusiveGroup: projectile_geometry_override` ｜ `批次: Batch 3B（暂存）`
