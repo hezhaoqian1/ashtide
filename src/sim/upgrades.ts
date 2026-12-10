@@ -5,6 +5,7 @@ import {
   EXPANSION_UPGRADE_CARDS,
   getCardVisualMeta,
   type AnyUpgradeCardDef,
+  type ExpansionCardEffect,
   type ExpansionUpgradeCardDef,
 } from '../data/cardsExpansion.ts';
 import { generateFieldTuningOffer, getTideDraftKind } from '../data/draft.ts';
@@ -50,6 +51,12 @@ export { getTideDraftKind } from '../data/draft.ts';
 export const UPGRADE_POOL: readonly UpgradeCardDef[] = UPGRADE_CARDS;
 export const FIELD_TUNING_CATEGORY = '野战整备' as const;
 
+const MAX_POLICY_ARRAY_LENGTH = 4_096;
+const MAX_DENSE_ARRAY_SCAN = 4_096;
+const MAX_SPARSE_KEY_SCAN = 4_096;
+const MAX_ARRAY_INDEX = 0xfffffffe;
+const MAX_ARRAY_LENGTH = 0xffffffff;
+
 const IMPLEMENTED_CARD_EFFECT_KIND_LIST = [
   'split_projectile',
   'kill_heat_vent',
@@ -89,27 +96,40 @@ function isImplementedCardEffect(
   if (!effect || typeof effect !== 'object') {
     return false;
   }
-  return typeof effect.kind === 'string' && IMPLEMENTED_CARD_EFFECT_KINDS.has(effect.kind);
+  const kind: unknown = effect.kind;
+  return typeof kind === 'string' && IMPLEMENTED_CARD_EFFECT_KINDS.has(kind);
 }
 
 export function isCardImplemented(card: AnyUpgradeCardDef): boolean {
   if (!isValidUpgradeCardEntry(card)) {
     return false;
   }
-  const effects = card.ruleHook.effects;
-  if (effects.length === 0) {
+  try {
+    const effects = card.ruleHook.effects;
+    if (!isSafeArray(effects)) {
+      return false;
+    }
+    const len = readArrayLengthSafe(effects);
+    if (len === null || len === 0 || len > MAX_POLICY_ARRAY_LENGTH) {
+      return false;
+    }
+    for (let i = 0; i < len; i += 1) {
+      const eff = effects[i];
+      if (!eff || typeof eff !== 'object') {
+        return false;
+      }
+      const kind: unknown = (eff as { readonly kind?: unknown }).kind;
+      if (
+        typeof kind !== 'string' ||
+        (!isImplementedCardEffect({ kind }) && !isImplementedExpansionEffect({ kind }))
+      ) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
     return false;
   }
-  for (let i = 0; i < effects.length; i += 1) {
-    const eff = effects[i];
-    if (!eff || typeof eff !== 'object') {
-      return false;
-    }
-    if (!isImplementedCardEffect(eff) && !isImplementedExpansionEffect(eff)) {
-      return false;
-    }
-  }
-  return true;
 }
 
 export const IMPLEMENTED_UPGRADE_CARDS: readonly UpgradeCardDef[] =
@@ -301,12 +321,135 @@ function clearStoredCardPool(state: SimState): void {
   }
 }
 
+function isSafeArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function readArrayLengthSafe(arr: readonly unknown[]): number | null {
+  try {
+    const len = arr.length;
+    if (
+      typeof len !== 'number' ||
+      !Number.isSafeInteger(len) ||
+      len < 0 ||
+      len > MAX_ARRAY_LENGTH
+    ) {
+      return null;
+    }
+    return len;
+  } catch {
+    return null;
+  }
+}
+
 function readArrayElementSafe<T>(arr: readonly T[], index: number): unknown {
   try {
     return arr[index];
   } catch {
     return undefined;
   }
+}
+
+export function forEachSafeArrayElement(
+  arr: unknown,
+  visitor: (value: unknown) => boolean | void,
+): void {
+  if (!isSafeArray(arr)) {
+    return;
+  }
+  const len = readArrayLengthSafe(arr);
+  if (len === null || len === 0) {
+    return;
+  }
+  if (len <= MAX_DENSE_ARRAY_SCAN) {
+    for (let i = 0; i < len; i += 1) {
+      if (visitor(readArrayElementSafe(arr, i)) === false) {
+        return;
+      }
+    }
+    return;
+  }
+  let rawKeys: string[];
+  try {
+    rawKeys = Object.getOwnPropertyNames(arr);
+  } catch {
+    return;
+  }
+  const indices: number[] = [];
+  const rawKeyLimit = Math.min(rawKeys.length, MAX_SPARSE_KEY_SCAN);
+  for (let i = 0; i < rawKeyLimit; i += 1) {
+    const key = rawKeys[i]!;
+    const idx = Number(key);
+    if (
+      Number.isSafeInteger(idx) &&
+      idx >= 0 &&
+      idx <= MAX_ARRAY_INDEX &&
+      idx < len &&
+      String(idx) === key
+    ) {
+      indices.push(idx);
+    }
+  }
+  indices.sort((a, b) => a - b);
+  for (let i = 0; i < indices.length; i += 1) {
+    if (visitor(readArrayElementSafe(arr, indices[i]!)) === false) {
+      return;
+    }
+  }
+}
+
+function isValidPolicyStringArray(value: unknown): boolean {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  const len = value.length;
+  if (!Number.isSafeInteger(len) || len < 0 || len > MAX_POLICY_ARRAY_LENGTH) {
+    return false;
+  }
+  for (let i = 0; i < len; i += 1) {
+    const item: unknown = value[i];
+    if (typeof item !== 'string' || !Object.prototype.hasOwnProperty.call(value, i)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+interface ValidUpgradeCardEntry {
+  readonly card: AnyUpgradeCardDef;
+  readonly id: string;
+}
+
+function readValidUpgradeCardEntry(entry: unknown): ValidUpgradeCardEntry | null {
+  if (!isValidUpgradeCardEntry(entry)) {
+    return null;
+  }
+  try {
+    const id: unknown = entry.id;
+    if (typeof id !== 'string') {
+      return null;
+    }
+    return { card: entry, id };
+  } catch {
+    return null;
+  }
+}
+
+export function forEachValidUpgradeCard(
+  pool: unknown,
+  visitor: (card: AnyUpgradeCardDef, id: string) => boolean | void,
+): void {
+  forEachSafeArrayElement(pool, (raw) => {
+    const valid = readValidUpgradeCardEntry(raw);
+    if (valid === null) {
+      return true;
+    }
+    return visitor(valid.card, valid.id);
+  });
 }
 
 function isSafeRecordKey(key: string): boolean {
@@ -501,18 +644,30 @@ export function isValidUpgradeCardEntry(card: unknown): card is AnyUpgradeCardDe
       ruleHook === null ||
       ruleHook === undefined ||
       typeof ruleHook !== 'object' ||
-      typeof (ruleHook as { ruleChangeSummary?: unknown }).ruleChangeSummary !== 'string' ||
-      !Array.isArray(ruleHook.effects)
+      typeof (ruleHook as { ruleChangeSummary?: unknown }).ruleChangeSummary !== 'string'
     ) {
       return false;
     }
-    const effects = ruleHook.effects as readonly unknown[];
-    for (let i = 0; i < effects.length; i += 1) {
+    const rawEffects: unknown = (ruleHook as { effects?: unknown }).effects;
+    if (!Array.isArray(rawEffects)) {
+      return false;
+    }
+    const effects = rawEffects as readonly unknown[];
+    const effectsLen = effects.length;
+    if (
+      !Number.isSafeInteger(effectsLen) ||
+      effectsLen < 0 ||
+      effectsLen > MAX_POLICY_ARRAY_LENGTH
+    ) {
+      return false;
+    }
+    for (let i = 0; i < effectsLen; i += 1) {
       const eff = effects[i];
       if (
         eff === null ||
         eff === undefined ||
         typeof eff !== 'object' ||
+        !Object.prototype.hasOwnProperty.call(effects, i) ||
         typeof (eff as { kind?: unknown }).kind !== 'string'
       ) {
         return false;
@@ -522,17 +677,36 @@ export function isValidUpgradeCardEntry(card: unknown): card is AnyUpgradeCardDe
     if (draftPolicy === null || draftPolicy === undefined || typeof draftPolicy !== 'object') {
       return false;
     }
-    const exclusiveGroup = (draftPolicy as { exclusiveGroup?: unknown }).exclusiveGroup;
+    const policyRecord = draftPolicy as {
+      minTide?: unknown;
+      maxStacks?: unknown;
+      requiresBurnSource?: unknown;
+      exclusiveGroup?: unknown;
+      excludedTurrets?: unknown;
+      conflictsWithCardIds?: unknown;
+    };
+    const minTide = policyRecord.minTide;
+    if (minTide !== undefined && typeof minTide !== 'number') {
+      return false;
+    }
+    const maxStacks = policyRecord.maxStacks;
+    if (maxStacks !== undefined && typeof maxStacks !== 'number') {
+      return false;
+    }
+    const requiresBurnSource = policyRecord.requiresBurnSource;
+    if (requiresBurnSource !== undefined && typeof requiresBurnSource !== 'boolean') {
+      return false;
+    }
+    const exclusiveGroup = policyRecord.exclusiveGroup;
     if (exclusiveGroup !== undefined && typeof exclusiveGroup !== 'string') {
       return false;
     }
-    const excludedTurrets = (draftPolicy as { excludedTurrets?: unknown }).excludedTurrets;
-    if (excludedTurrets !== undefined && !Array.isArray(excludedTurrets)) {
+    const excludedTurrets = policyRecord.excludedTurrets;
+    if (excludedTurrets !== undefined && !isValidPolicyStringArray(excludedTurrets)) {
       return false;
     }
-    const conflictsWithCardIds = (draftPolicy as { conflictsWithCardIds?: unknown })
-      .conflictsWithCardIds;
-    if (conflictsWithCardIds !== undefined && !Array.isArray(conflictsWithCardIds)) {
+    const conflictsWithCardIds = policyRecord.conflictsWithCardIds;
+    if (conflictsWithCardIds !== undefined && !isValidPolicyStringArray(conflictsWithCardIds)) {
       return false;
     }
     return true;
@@ -551,7 +725,17 @@ export function registerUpgradeCards(
     return;
   }
 
-  if (cards.length === 0) {
+  if (!isSafeArray(cards)) {
+    const empty: readonly AnyUpgradeCardDef[] = [];
+    upgradeCardsRegistry.set(state, empty);
+    const em = getOrCreateExpansionMods(state);
+    em.poolCardIds = [];
+    em.emptyCardPool = true;
+    return;
+  }
+
+  const len = readArrayLengthSafe(cards);
+  if (len === null || len === 0) {
     const empty: readonly AnyUpgradeCardDef[] = [];
     upgradeCardsRegistry.set(state, empty);
     const em = getOrCreateExpansionMods(state);
@@ -563,18 +747,13 @@ export function registerUpgradeCards(
   const seen = new Set<string>();
   const uniqueIds: string[] = [];
   const uniqueCards: AnyUpgradeCardDef[] = [];
-  for (let i = 0; i < cards.length; i += 1) {
-    const card = cards[i];
-    if (!isValidUpgradeCardEntry(card)) {
-      continue;
-    }
-    const id = card.id;
+  forEachValidUpgradeCard(cards, (card, id) => {
     if (!seen.has(id)) {
       seen.add(id);
       uniqueIds.push(id);
       uniqueCards.push(card);
     }
-  }
+  });
 
   if (uniqueIds.length === 0) {
     const empty: readonly AnyUpgradeCardDef[] = [];
@@ -604,20 +783,20 @@ export function registerFieldTunings(
     fieldTuningsRegistry.set(state, tunings);
     return;
   }
-  if (!Array.isArray(tunings)) {
+  if (!isSafeArray(tunings)) {
     fieldTuningsRegistry.set(state, []);
     return;
   }
   const sanitized: FieldTuningDef[] = [];
   const seen = new Set<string>();
-  for (let i = 0; i < tunings.length; i += 1) {
-    const entry = sanitizeFieldTuningEntry(readArrayElementSafe(tunings, i));
+  forEachSafeArrayElement(tunings, (raw) => {
+    const entry = sanitizeFieldTuningEntry(raw);
     if (entry === null || seen.has(entry.id)) {
-      continue;
+      return;
     }
     seen.add(entry.id);
     sanitized.push(entry);
-  }
+  });
   fieldTuningsRegistry.set(state, sanitized);
 }
 
@@ -626,7 +805,7 @@ export function resolveRegisteredCardPool(
   cardPool?: readonly AnyUpgradeCardDef[],
 ): readonly AnyUpgradeCardDef[] {
   if (cardPool !== undefined) {
-    return cardPool;
+    return isSafeArray(cardPool) ? cardPool : [];
   }
   const cached = upgradeCardsRegistry.get(state);
   if (cached !== undefined) {
@@ -660,6 +839,16 @@ export function resolveRegisteredCardPool(
   return UPGRADE_CARDS;
 }
 
+export function resolveRegisteredTuningPool(
+  state: SimState,
+  tuningPool?: readonly FieldTuningDef[],
+): readonly FieldTuningDef[] {
+  if (tuningPool !== undefined) {
+    return isSafeArray(tuningPool) ? tuningPool : [];
+  }
+  return fieldTuningsRegistry.get(state) ?? FIELD_TUNINGS;
+}
+
 function resolveCardPool(
   state: SimState,
   cardPool?: readonly AnyUpgradeCardDef[],
@@ -671,10 +860,7 @@ function resolveTuningPool(
   state: SimState,
   tuningPool?: readonly FieldTuningDef[],
 ): readonly FieldTuningDef[] {
-  if (tuningPool !== undefined) {
-    return Array.isArray(tuningPool) ? tuningPool : [];
-  }
-  return fieldTuningsRegistry.get(state) ?? FIELD_TUNINGS;
+  return resolveRegisteredTuningPool(state, tuningPool);
 }
 
 export function mapCardCategory(category: CardCategory): UpgradeCategory {
@@ -728,148 +914,189 @@ function isCardEligible(
   state: SimState,
   card: AnyUpgradeCardDef,
   pool: readonly AnyUpgradeCardDef[],
+  knownCardId?: string,
 ): boolean {
-  if (!isCardImplemented(card)) {
-    return false;
-  }
-
-  const policy = card.draftPolicy;
-  const upcomingTide = state.tide + 1;
-  const minTide = Math.trunc(sanitizeFinite(policy.minTide, 1, 1, 1_000));
-  if (!Number.isFinite(upcomingTide) || upcomingTide < minTide) {
-    return false;
-  }
-
-  const maxStacks = Math.trunc(sanitizeFinite(policy.maxStacks, 1, 0, 1_000));
-  if (getUpgradeStackCount(state, card.id) >= maxStacks) {
-    return false;
-  }
-
-  if (
-    Array.isArray(policy.excludedTurrets) &&
-    policy.excludedTurrets.some((tid) => tid === state.turret.spec.id)
-  ) {
-    return false;
-  }
-
-  if (
-    'requiresBurnSource' in policy &&
-    policy.requiresBurnSource === true &&
-    !(
-      (state.turret.spec.burnDurationSec ?? 0) > 0 ||
-      state.expansionMods?.hasEmberDetonator === true
-    )
-  ) {
-    return false;
-  }
-
-  const exclusiveGroup = readCardExclusiveGroupSafe(card);
-  if (
-    exclusiveGroup !== undefined &&
-    Array.isArray(state.appliedUpgrades) &&
-    state.appliedUpgrades.length > 0
-  ) {
-    const checkedPoolIds = new Set<string>();
-    for (let i = 0; i < pool.length; i += 1) {
-      const other = readArrayElementSafe(pool, i);
-      if (!isValidUpgradeCardEntry(other)) {
-        continue;
-      }
-      const otherId = other.id;
-      if (checkedPoolIds.has(otherId)) {
-        continue;
-      }
-      checkedPoolIds.add(otherId);
-      if (
-        otherId !== card.id &&
-        readCardExclusiveGroupSafe(other) === exclusiveGroup &&
-        getUpgradeStackCount(state, otherId) > 0
-      ) {
-        return false;
-      }
+  try {
+    if (!isCardImplemented(card)) {
+      return false;
     }
-    for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
-      const appliedId = state.appliedUpgrades[i];
-      if (
-        typeof appliedId !== 'string' ||
-        appliedId === card.id ||
-        checkedPoolIds.has(appliedId)
-      ) {
-        continue;
-      }
-      const def = Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, appliedId)
-        ? ALL_CARD_BY_ID[appliedId]
-        : undefined;
-      if (def !== undefined && def.draftPolicy.exclusiveGroup === exclusiveGroup) {
-        return false;
-      }
-    }
-  }
 
-  if (
-    'conflictsWithCardIds' in policy &&
-    Array.isArray(policy.conflictsWithCardIds) &&
-    policy.conflictsWithCardIds.length > 0
-  ) {
-    for (let i = 0; i < policy.conflictsWithCardIds.length; i += 1) {
-      const conflictId = policy.conflictsWithCardIds[i]!;
-      if (conflictId !== card.id && getUpgradeStackCount(state, conflictId) > 0) {
-        return false;
-      }
+    const cardId = knownCardId ?? card.id;
+    if (typeof cardId !== 'string') {
+      return false;
     }
-  }
 
-  if (state.appliedUpgrades.length > 0) {
-    for (let i = 0; i < pool.length; i += 1) {
-      const other = pool[i];
-      if (!isValidUpgradeCardEntry(other)) {
-        continue;
-      }
-      if (other.id === card.id || getUpgradeStackCount(state, other.id) <= 0) {
-        continue;
-      }
-      const otherPolicy = other.draftPolicy;
-      if (
-        'conflictsWithCardIds' in otherPolicy &&
-        Array.isArray(otherPolicy.conflictsWithCardIds) &&
-        otherPolicy.conflictsWithCardIds.includes(card.id)
-      ) {
-        return false;
-      }
+    const policy = card.draftPolicy;
+    const upcomingTide = state.tide + 1;
+    const minTide = Math.trunc(sanitizeFinite(policy.minTide, 1, 1, 1_000));
+    if (!Number.isFinite(upcomingTide) || upcomingTide < minTide) {
+      return false;
     }
-    for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
-      const appliedId = state.appliedUpgrades[i]!;
-      if (appliedId === card.id) {
-        continue;
-      }
-      let inPool = false;
-      for (let j = 0; j < pool.length; j += 1) {
-        const poolCard = pool[j];
-        if (isValidUpgradeCardEntry(poolCard) && poolCard.id === appliedId) {
-          inPool = true;
-          break;
+
+    const maxStacks = Math.trunc(sanitizeFinite(policy.maxStacks, 1, 0, 1_000));
+    if (getUpgradeStackCount(state, cardId) >= maxStacks) {
+      return false;
+    }
+
+    const excludedTurrets = policy.excludedTurrets;
+    if (isSafeArray(excludedTurrets)) {
+      let excluded = false;
+      forEachSafeArrayElement(excludedTurrets, (tid) => {
+        if (tid === state.turret.spec.id) {
+          excluded = true;
+          return false;
         }
+        return true;
+      });
+      if (excluded) {
+        return false;
       }
-      if (inPool) {
-        continue;
+    }
+
+    if (
+      'requiresBurnSource' in policy &&
+      policy.requiresBurnSource === true &&
+      !(
+        (state.turret.spec.burnDurationSec ?? 0) > 0 ||
+        state.expansionMods?.hasEmberDetonator === true
+      )
+    ) {
+      return false;
+    }
+
+    const exclusiveGroup = readCardExclusiveGroupSafe(card);
+    if (
+      exclusiveGroup !== undefined &&
+      Array.isArray(state.appliedUpgrades) &&
+      state.appliedUpgrades.length > 0
+    ) {
+      const checkedPoolIds = new Set<string>();
+      let hasExclusiveConflict = false;
+      forEachValidUpgradeCard(pool, (other, otherId) => {
+        if (checkedPoolIds.has(otherId)) {
+          return true;
+        }
+        checkedPoolIds.add(otherId);
+        if (
+          otherId !== cardId &&
+          readCardExclusiveGroupSafe(other) === exclusiveGroup &&
+          getUpgradeStackCount(state, otherId) > 0
+        ) {
+          hasExclusiveConflict = true;
+          return false;
+        }
+        return true;
+      });
+      if (hasExclusiveConflict) {
+        return false;
       }
-      const def =
-        typeof appliedId === 'string' &&
-        Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, appliedId)
+      for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
+        const appliedId = state.appliedUpgrades[i];
+        if (
+          typeof appliedId !== 'string' ||
+          appliedId === cardId ||
+          checkedPoolIds.has(appliedId)
+        ) {
+          continue;
+        }
+        const def = Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, appliedId)
           ? ALL_CARD_BY_ID[appliedId]
           : undefined;
-      if (
-        def !== undefined &&
-        'conflictsWithCardIds' in def.draftPolicy &&
-        Array.isArray(def.draftPolicy.conflictsWithCardIds) &&
-        def.draftPolicy.conflictsWithCardIds.includes(card.id)
-      ) {
-        return false;
+        if (def !== undefined && def.draftPolicy.exclusiveGroup === exclusiveGroup) {
+          return false;
+        }
       }
     }
-  }
 
-  return true;
+    if ('conflictsWithCardIds' in policy) {
+      const ownConflicts: unknown = policy.conflictsWithCardIds;
+      if (isSafeArray(ownConflicts)) {
+        let hasDirectConflict = false;
+        forEachSafeArrayElement(ownConflicts, (conflictId) => {
+          if (
+            typeof conflictId === 'string' &&
+            conflictId !== cardId &&
+            getUpgradeStackCount(state, conflictId) > 0
+          ) {
+            hasDirectConflict = true;
+            return false;
+          }
+          return true;
+        });
+        if (hasDirectConflict) {
+          return false;
+        }
+      }
+    }
+
+    if (Array.isArray(state.appliedUpgrades) && state.appliedUpgrades.length > 0) {
+      const checkedPoolIds = new Set<string>();
+      let hasReverseConflict = false;
+      forEachValidUpgradeCard(pool, (other, otherId) => {
+        if (checkedPoolIds.has(otherId)) {
+          return true;
+        }
+        checkedPoolIds.add(otherId);
+        if (otherId === cardId || getUpgradeStackCount(state, otherId) <= 0) {
+          return true;
+        }
+        try {
+          const otherPolicy = other.draftPolicy;
+          if (
+            otherPolicy !== null &&
+            otherPolicy !== undefined &&
+            typeof otherPolicy === 'object' &&
+            'conflictsWithCardIds' in otherPolicy
+          ) {
+            const otherConflicts: unknown = otherPolicy.conflictsWithCardIds;
+            if (isSafeArray(otherConflicts)) {
+              forEachSafeArrayElement(otherConflicts, (cid) => {
+                if (cid === cardId) {
+                  hasReverseConflict = true;
+                  return false;
+                }
+                return true;
+              });
+              if (hasReverseConflict) {
+                return false;
+              }
+            }
+          }
+        } catch {
+          // Ignore malformed/throwing otherPolicy on TOCTOU read.
+        }
+        return true;
+      });
+      if (hasReverseConflict) {
+        return false;
+      }
+      for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
+        const appliedId = state.appliedUpgrades[i];
+        if (
+          typeof appliedId !== 'string' ||
+          appliedId === cardId ||
+          checkedPoolIds.has(appliedId)
+        ) {
+          continue;
+        }
+        const def = Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, appliedId)
+          ? ALL_CARD_BY_ID[appliedId]
+          : undefined;
+        if (
+          def !== undefined &&
+          'conflictsWithCardIds' in def.draftPolicy &&
+          Array.isArray(def.draftPolicy.conflictsWithCardIds) &&
+          def.draftPolicy.conflictsWithCardIds.includes(cardId)
+        ) {
+          return false;
+        }
+      }
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function countEligibleUpgrades(
@@ -879,19 +1106,15 @@ export function countEligibleUpgrades(
   const pool = resolveCardPool(state, cardPool);
   const seen = new Set<string>();
   let count = 0;
-  for (let i = 0; i < pool.length; i += 1) {
-    const card = pool[i];
-    if (!isValidUpgradeCardEntry(card)) {
-      continue;
+  forEachValidUpgradeCard(pool, (card, id) => {
+    if (seen.has(id)) {
+      return;
     }
-    if (seen.has(card.id)) {
-      continue;
-    }
-    seen.add(card.id);
-    if (isCardEligible(state, card, pool)) {
+    seen.add(id);
+    if (isCardEligible(state, card, pool, id)) {
       count += 1;
     }
-  }
+  });
   return count;
 }
 
@@ -900,16 +1123,18 @@ function isExpansionCardId(cardId: string): boolean {
 }
 
 function poolHasExpansionCards(pool: readonly AnyUpgradeCardDef[]): boolean {
-  for (let i = 0; i < pool.length; i += 1) {
-    const card = pool[i];
-    if (isValidUpgradeCardEntry(card) && isExpansionCardId(card.id)) {
-      return true;
+  let found = false;
+  forEachValidUpgradeCard(pool, (_card, id) => {
+    if (isExpansionCardId(id)) {
+      found = true;
+      return false;
     }
-  }
-  return false;
+    return true;
+  });
+  return found;
 }
 
-function shuffleDeterministic(state: SimState, items: AnyUpgradeCardDef[]): void {
+function shuffleDeterministic<T>(state: SimState, items: T[]): void {
   for (let i = items.length - 1; i > 0; i -= 1) {
     const j = Math.floor(nextFloat(state) * (i + 1));
     const tmp = items[i]!;
@@ -958,42 +1183,38 @@ export function rollUpgradeChoices(
   }
 
   const pool = resolveCardPool(state, cardPool);
-  const eligible: AnyUpgradeCardDef[] = [];
+  const eligible: ValidUpgradeCardEntry[] = [];
   const seenIds = new Set<string>();
-  for (let i = 0; i < pool.length; i += 1) {
-    const card = pool[i];
-    if (!isValidUpgradeCardEntry(card)) {
-      continue;
+  forEachValidUpgradeCard(pool, (card, id) => {
+    if (seenIds.has(id)) {
+      return;
     }
-    if (seenIds.has(card.id)) {
-      continue;
+    seenIds.add(id);
+    if (isCardEligible(state, card, pool, id)) {
+      eligible.push({ card, id });
     }
-    seenIds.add(card.id);
-    if (isCardEligible(state, card, pool)) {
-      eligible.push(card);
-    }
-  }
+  });
 
   if (eligible.length === 0) {
     return [];
   }
 
   const take = Math.min(targetCount, eligible.length);
-  let ordered: AnyUpgradeCardDef[];
+  let ordered: ValidUpgradeCardEntry[];
 
   if (take < eligible.length && poolHasExpansionCards(pool)) {
     const em = state.expansionMods;
     const recentIds = em !== undefined && Array.isArray(em.lastOfferedRuleCardIds)
       ? em.lastOfferedRuleCardIds
       : [];
-    const fresh: AnyUpgradeCardDef[] = [];
-    const recent: AnyUpgradeCardDef[] = [];
+    const fresh: ValidUpgradeCardEntry[] = [];
+    const recent: ValidUpgradeCardEntry[] = [];
     for (let i = 0; i < eligible.length; i += 1) {
-      const card = eligible[i]!;
-      if (recentIds.includes(card.id)) {
-        recent.push(card);
+      const entry = eligible[i]!;
+      if (recentIds.includes(entry.id)) {
+        recent.push(entry);
       } else {
-        fresh.push(card);
+        fresh.push(entry);
       }
     }
     shuffleDeterministic(state, fresh);
@@ -1031,26 +1252,62 @@ export function rollUpgradeChoices(
 
   const choices: UpgradeChoiceView[] = [];
   for (let i = 0; i < take; i += 1) {
-    const card = ordered[i]!;
-    const visualMeta = getCardVisualMeta(card.id);
-    choices.push({
-      id: card.id,
-      name: card.name,
-      category: mapCardCategory(card.category),
-      summary: card.ruleHook.ruleChangeSummary,
-      kind: 'rule_card',
-      ...(visualMeta !== undefined
-        ? {
-            archetype: visualMeta.archetype,
-            rarity: visualMeta.rarity,
-            oneLiner: visualMeta.oneLiner,
-          }
-        : {
-            rarity: card.rarity,
-            ...('archetype' in card ? { archetype: card.archetype } : {}),
-            ...('oneLiner' in card ? { oneLiner: card.oneLiner } : {}),
-          }),
-    });
+    const entry = ordered[i]!;
+    const card = entry.card;
+    const cardId = entry.id;
+    const visualMeta = getCardVisualMeta(cardId);
+    try {
+      const name = card.name;
+      const category = card.category;
+      const summary = card.ruleHook.ruleChangeSummary;
+      if (
+        typeof name !== 'string' ||
+        (category !== 'chassis' &&
+          category !== 'ballistics' &&
+          category !== 'survival' &&
+          category !== 'tide') ||
+        typeof summary !== 'string'
+      ) {
+        continue;
+      }
+      if (visualMeta !== undefined) {
+        choices.push({
+          id: cardId,
+          name,
+          category: mapCardCategory(category),
+          summary,
+          kind: 'rule_card',
+          archetype: visualMeta.archetype,
+          rarity: visualMeta.rarity,
+          oneLiner: visualMeta.oneLiner,
+        });
+      } else {
+        const rarity = card.rarity;
+        const hasArchetype = 'archetype' in card;
+        const archetype = hasArchetype ? card.archetype : undefined;
+        const hasOneLiner = 'oneLiner' in card;
+        const oneLiner = hasOneLiner ? card.oneLiner : undefined;
+        if (
+          (rarity !== undefined && typeof rarity !== 'string') ||
+          (archetype !== undefined && typeof archetype !== 'string') ||
+          (oneLiner !== undefined && typeof oneLiner !== 'string')
+        ) {
+          continue;
+        }
+        choices.push({
+          id: cardId,
+          name,
+          category: mapCardCategory(category),
+          summary,
+          kind: 'rule_card',
+          rarity,
+          ...(hasArchetype ? { archetype } : {}),
+          ...(hasOneLiner ? { oneLiner } : {}),
+        });
+      }
+    } catch {
+      // Skip card if TOCTOU getter throws while materializing choice view.
+    }
   }
   return choices;
 }
@@ -1074,35 +1331,35 @@ export function countEligibleFieldTunings(
 
   const seen = new Set<string>();
   let count = 0;
-  for (let i = 0; i < pool.length; i += 1) {
-    const tuning = sanitizeFieldTuningEntry(readArrayElementSafe(pool, i));
+  forEachSafeArrayElement(pool, (raw) => {
+    const tuning = sanitizeFieldTuningEntry(raw);
     if (tuning === null) {
-      continue;
+      return;
     }
     if (seen.has(tuning.id)) {
-      continue;
+      return;
     }
     seen.add(tuning.id);
 
     const minTide = tuning.minTide ?? 1;
     if (upcomingTide < minTide) {
-      continue;
+      return;
     }
     if (
       tuning.maxStacks !== undefined &&
       (!Number.isFinite(tuning.maxStacks) ||
         getOwnedTuningCount(state, tuning.id) >= tuning.maxStacks)
     ) {
-      continue;
+      return;
     }
     if (isFullHp && tuning.effect.kind === 'hull_repair') {
-      continue;
+      return;
     }
     if (isShredCapped && tuning.effect.kind === 'armor_penetration') {
-      continue;
+      return;
     }
     count += 1;
-  }
+  });
   return count;
 }
 
@@ -1126,15 +1383,15 @@ export function rollFieldTuningChoices(
   const validPool: FieldTuningDef[] = [];
   const seen = new Set<string>();
   const safeOwnedCounts = new Map<string, number>();
-  for (let i = 0; i < rawPool.length; i += 1) {
-    const tuning = sanitizeFieldTuningEntry(readArrayElementSafe(rawPool, i));
+  forEachSafeArrayElement(rawPool, (raw) => {
+    const tuning = sanitizeFieldTuningEntry(raw);
     if (tuning === null || seen.has(tuning.id)) {
-      continue;
+      return;
     }
     seen.add(tuning.id);
     validPool.push(tuning);
     safeOwnedCounts.set(tuning.id, getOwnedTuningCount(state, tuning.id));
-  }
+  });
   if (validPool.length === 0) {
     return [];
   }
@@ -1872,28 +2129,94 @@ export function applyUpgradeCard(
   cardId: string,
   cardPool?: readonly AnyUpgradeCardDef[],
 ): boolean {
-  const pool = resolveCardPool(state, cardPool);
-  let card: AnyUpgradeCardDef | undefined;
-  for (let i = 0; i < pool.length; i += 1) {
-    const candidate = pool[i];
-    if (isValidUpgradeCardEntry(candidate) && candidate.id === cardId) {
-      card = candidate;
-      break;
-    }
+  if (typeof cardId !== 'string') {
+    return false;
   }
-  if (!card || !isCardEligible(state, card, pool)) {
+  const pool = resolveCardPool(state, cardPool);
+  let matched: ValidUpgradeCardEntry | undefined;
+  forEachValidUpgradeCard(pool, (candidate, id) => {
+    if (id === cardId) {
+      matched = { card: candidate, id };
+      return false;
+    }
+    return true;
+  });
+  if (!matched || !isCardEligible(state, matched.card, pool, matched.id)) {
     return false;
   }
 
-  for (let i = 0; i < card.ruleHook.effects.length; i += 1) {
-    const effect = card.ruleHook.effects[i]!;
-    if (isImplementedCardEffect(effect)) {
-      applyCardEffect(state, effect);
-    } else if (isImplementedExpansionEffect(effect)) {
-      applyExpansionCardEffect(state, effect);
+  type SnapshottedUpgradeEffect =
+    | { readonly target: 'base'; readonly effect: ImplementedCardEffect }
+    | { readonly target: 'expansion'; readonly effect: ExpansionCardEffect };
+
+  let effectsSnapshot: readonly SnapshottedUpgradeEffect[];
+  try {
+    const rawEffects = matched.card.ruleHook.effects;
+    if (!isSafeArray(rawEffects)) {
+      return false;
+    }
+    const rawLen = readArrayLengthSafe(rawEffects);
+    if (rawLen === null || rawLen === 0 || rawLen > MAX_POLICY_ARRAY_LENGTH) {
+      return false;
+    }
+    const collected: SnapshottedUpgradeEffect[] = [];
+    let valid = true;
+    forEachSafeArrayElement(rawEffects, (eff) => {
+      if (eff === null || eff === undefined || typeof eff !== 'object') {
+        valid = false;
+        return false;
+      }
+      const cloned: Record<string, unknown> = {};
+      const keys = Object.getOwnPropertyNames(eff);
+      const keyLimit = Math.min(keys.length, 64);
+      for (let k = 0; k < keyLimit; k += 1) {
+        const prop = keys[k]!;
+        if (prop === '__proto__' || prop === 'constructor' || prop === 'prototype') {
+          continue;
+        }
+        cloned[prop] = (eff as Record<string, unknown>)[prop];
+      }
+      const kind: unknown = Object.prototype.hasOwnProperty.call(cloned, 'kind')
+        ? cloned.kind
+        : (eff as { readonly kind?: unknown }).kind;
+      if (typeof kind !== 'string') {
+        valid = false;
+        return false;
+      }
+      cloned.kind = kind;
+      if (isImplementedCardEffect({ kind })) {
+        collected.push({
+          target: 'base',
+          effect: cloned as unknown as ImplementedCardEffect,
+        });
+      } else if (isImplementedExpansionEffect({ kind })) {
+        collected.push({
+          target: 'expansion',
+          effect: cloned as unknown as ExpansionCardEffect,
+        });
+      } else {
+        valid = false;
+        return false;
+      }
+      return true;
+    });
+    if (!valid || collected.length === 0) {
+      return false;
+    }
+    effectsSnapshot = collected;
+  } catch {
+    return false;
+  }
+
+  for (let i = 0; i < effectsSnapshot.length; i += 1) {
+    const entry = effectsSnapshot[i]!;
+    if (entry.target === 'base') {
+      applyCardEffect(state, entry.effect);
+    } else {
+      applyExpansionCardEffect(state, entry.effect);
     }
   }
-  state.appliedUpgrades.push(card.id);
+  state.appliedUpgrades.push(matched.id);
   return true;
 }
 
@@ -1912,13 +2235,14 @@ export function applyFieldTuning(
 
   const pool = resolveTuningPool(state, tuningPool);
   let tuning: FieldTuningDef | undefined;
-  for (let i = 0; i < pool.length; i += 1) {
-    const candidate = sanitizeFieldTuningEntry(readArrayElementSafe(pool, i));
+  forEachSafeArrayElement(pool, (raw) => {
+    const candidate = sanitizeFieldTuningEntry(raw);
     if (candidate !== null && candidate.id === tuningId) {
       tuning = candidate;
-      break;
+      return false;
     }
-  }
+    return true;
+  });
   if (!tuning) {
     return false;
   }

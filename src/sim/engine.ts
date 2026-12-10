@@ -119,11 +119,13 @@ import {
   applyFieldTuning,
   applyUpgradeCard,
   createDefaultCardModifiers,
-  isValidUpgradeCardEntry,
+  forEachSafeArrayElement,
+  forEachValidUpgradeCard,
   normalizeHp,
   registerFieldTunings,
   registerUpgradeCards,
   resolveRegisteredCardPool,
+  resolveRegisteredTuningPool,
 } from './upgrades.ts';
 import type {
   Asher,
@@ -1316,13 +1318,13 @@ function computeSplitProjectileMods(
   for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
     const cardId = state.appliedUpgrades[i]!;
     let card: AnyUpgradeCardDef | undefined;
-    for (let p = 0; p < primaryPool.length; p += 1) {
-      const candidate = primaryPool[p];
-      if (isValidUpgradeCardEntry(candidate) && candidate.id === cardId) {
+    forEachValidUpgradeCard(primaryPool, (candidate, id) => {
+      if (id === cardId) {
         card = candidate;
-        break;
+        return false;
       }
-    }
+      return true;
+    });
     if (card === undefined && primaryPool !== UPGRADE_CARDS) {
       for (let p = 0; p < UPGRADE_CARDS.length; p += 1) {
         if (UPGRADE_CARDS[p]!.id === cardId) {
@@ -1334,12 +1336,43 @@ function computeSplitProjectileMods(
     if (card === undefined) {
       continue;
     }
-    for (let e = 0; e < card.ruleHook.effects.length; e += 1) {
-      const eff = card.ruleHook.effects[e]!;
-      if (eff.kind === 'split_projectile') {
-        damageMult *= sanitizeFinite(eff.damageMultiplier, 1, 0, 100);
-        blastRadiusMult *= sanitizeFinite(eff.blastRadiusMultiplier, 1, 0.05, 10);
+    try {
+      const ruleHook = card.ruleHook;
+      if (ruleHook === null || ruleHook === undefined || typeof ruleHook !== 'object') {
+        continue;
       }
+      forEachSafeArrayElement(ruleHook.effects, (eff) => {
+        if (eff === null || eff === undefined || typeof eff !== 'object') {
+          return;
+        }
+        try {
+          const splitEff = eff as Partial<{
+            readonly kind: unknown;
+            readonly damageMultiplier: unknown;
+            readonly blastRadiusMultiplier: unknown;
+          }>;
+          if (splitEff.kind === 'split_projectile') {
+            const rawDamageMult = splitEff.damageMultiplier;
+            const rawBlastMult = splitEff.blastRadiusMultiplier;
+            damageMult *= sanitizeFinite(
+              typeof rawDamageMult === 'number' ? rawDamageMult : 1,
+              1,
+              0,
+              100,
+            );
+            blastRadiusMult *= sanitizeFinite(
+              typeof rawBlastMult === 'number' ? rawBlastMult : 1,
+              1,
+              0.05,
+              10,
+            );
+          }
+        } catch {
+          // Ignore malformed/throwing effect entry on TOCTOU read.
+        }
+      });
+    } catch {
+      // Ignore malformed/throwing ruleHook/effects on TOCTOU read.
     }
   }
   splitProjModsScratch.damageMult = damageMult;
@@ -1360,13 +1393,13 @@ export function getEffectiveTurretBlastRadius(
   for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
     const cardId = state.appliedUpgrades[i]!;
     let card: AnyUpgradeCardDef | undefined;
-    for (let p = 0; p < primaryPool.length; p += 1) {
-      const candidate = primaryPool[p];
-      if (isValidUpgradeCardEntry(candidate) && candidate.id === cardId) {
+    forEachValidUpgradeCard(primaryPool, (candidate, id) => {
+      if (id === cardId) {
         card = candidate;
-        break;
+        return false;
       }
-    }
+      return true;
+    });
     if (card === undefined && primaryPool !== UPGRADE_CARDS) {
       for (let p = 0; p < UPGRADE_CARDS.length; p += 1) {
         if (UPGRADE_CARDS[p]!.id === cardId) {
@@ -1378,11 +1411,35 @@ export function getEffectiveTurretBlastRadius(
     if (card === undefined) {
       continue;
     }
-    for (let e = 0; e < card.ruleHook.effects.length; e += 1) {
-      const eff = card.ruleHook.effects[e]!;
-      if (eff.kind === 'split_projectile') {
-        blastRadiusMult *= sanitizeFinite(eff.blastRadiusMultiplier, 1, 0.05, 10);
+    try {
+      const ruleHook = card.ruleHook;
+      if (ruleHook === null || ruleHook === undefined || typeof ruleHook !== 'object') {
+        continue;
       }
+      forEachSafeArrayElement(ruleHook.effects, (eff) => {
+        if (eff === null || eff === undefined || typeof eff !== 'object') {
+          return;
+        }
+        try {
+          const splitEff = eff as Partial<{
+            readonly kind: unknown;
+            readonly blastRadiusMultiplier: unknown;
+          }>;
+          if (splitEff.kind === 'split_projectile') {
+            const rawBlastMult = splitEff.blastRadiusMultiplier;
+            blastRadiusMult *= sanitizeFinite(
+              typeof rawBlastMult === 'number' ? rawBlastMult : 1,
+              1,
+              0.05,
+              10,
+            );
+          }
+        } catch {
+          // Ignore malformed/throwing effect entry on TOCTOU read.
+        }
+      });
+    } catch {
+      // Ignore malformed/throwing ruleHook/effects on TOCTOU read.
     }
   }
   const em = state.expansionMods;
@@ -14032,9 +14089,18 @@ function stepAshersAndBreaches(
 }
 
 function sanitizeTurretSpec(raw: TurretSpec): TurretSpec {
+  const rawId: unknown = raw.id;
+  const safeId =
+    typeof rawId === 'string' && rawId.trim().length > 0 ? rawId : DEFAULT_TURRET_SPEC.id;
+  const rawName: unknown = raw.name;
+  const safeName =
+    typeof rawName === 'string' && rawName.trim().length > 0
+      ? rawName
+      : DEFAULT_TURRET_SPEC.name;
+  const rawFeel = raw.feel;
   return {
-    id: raw.id,
-    name: raw.name,
+    id: safeId,
+    name: safeName,
     fireRate: sanitizeFinite(raw.fireRate, DEFAULT_TURRET_SPEC.fireRate, 0.01, 1_000),
     damage: sanitizeFinite(raw.damage, DEFAULT_TURRET_SPEC.damage, 0, 1_000_000_000),
     critChance: sanitizeFinite(raw.critChance, DEFAULT_TURRET_SPEC.critChance, 0, 1),
@@ -14111,11 +14177,14 @@ function sanitizeTurretSpec(raw: TurretSpec): TurretSpec {
     ...(raw.burnDurationSec !== undefined
       ? { burnDurationSec: sanitizeFinite(raw.burnDurationSec, 0, 0, 120) }
       : {}),
-    ...(raw.feel !== undefined
+    ...(rawFeel !== undefined &&
+    rawFeel !== null &&
+    typeof rawFeel === 'object' &&
+    !Array.isArray(rawFeel)
       ? {
           feel: {
-            hitstopMs: sanitizeFinite(raw.feel.hitstopMs, 40, 0, 1_000),
-            recoilTier: isValidRecoilTier(raw.feel.recoilTier) ? raw.feel.recoilTier : 'medium',
+            hitstopMs: sanitizeFinite(rawFeel.hitstopMs, 40, 0, 1_000),
+            recoilTier: isValidRecoilTier(rawFeel.recoilTier) ? rawFeel.recoilTier : 'medium',
           },
         }
       : {}),
@@ -14131,9 +14200,13 @@ export function createSimState(
   const totalTides = Math.trunc(
     sanitizeFinite(options.totalTides ?? DEFAULT_MAX_TIDES, DEFAULT_MAX_TIDES, 1, 1_000),
   );
-  const turretSpec = options.turretSpec
-    ? sanitizeTurretSpec(options.turretSpec)
-    : { ...DEFAULT_TURRET_SPEC };
+  const turretSpec =
+    options.turretSpec !== undefined &&
+    options.turretSpec !== null &&
+    typeof options.turretSpec === 'object' &&
+    !Array.isArray(options.turretSpec)
+      ? sanitizeTurretSpec(options.turretSpec)
+      : { ...DEFAULT_TURRET_SPEC };
   const clearHealAmount = sanitizeFinite(options.clearHealAmount ?? 0, 0, 0, 1_000_000_000);
   const cardMods = createDefaultCardModifiers();
   if (options.baseArmorShred !== undefined) {
@@ -14217,16 +14290,12 @@ export function createSimState(
   if (options.upgradeCards !== undefined && options.includeExpansionCards === true) {
     const seenIds = new Set<string>();
     const merged: AnyUpgradeCardDef[] = [];
-    for (let i = 0; i < options.upgradeCards.length; i += 1) {
-      const card = options.upgradeCards[i];
-      if (!isValidUpgradeCardEntry(card)) {
-        continue;
-      }
-      if (!seenIds.has(card.id)) {
-        seenIds.add(card.id);
+    forEachValidUpgradeCard(options.upgradeCards, (card, id) => {
+      if (!seenIds.has(id)) {
+        seenIds.add(id);
         merged.push(card);
       }
-    }
+    });
     for (let i = 0; i < EXPANSION_IMPLEMENTED_CARDS.length; i += 1) {
       const card = EXPANSION_IMPLEMENTED_CARDS[i]!;
       if (!seenIds.has(card.id)) {
@@ -14258,7 +14327,8 @@ export function createSimState(
       tideProvider,
       upgradeCards:
         effectiveUpgradeCards !== undefined ? resolveRegisteredCardPool(state) : undefined,
-      fieldTunings: options.fieldTunings,
+      fieldTunings:
+        options.fieldTunings !== undefined ? resolveRegisteredTuningPool(state) : undefined,
     });
   } else {
     const initEvents: SimEvent[] = [];

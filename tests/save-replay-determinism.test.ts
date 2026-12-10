@@ -41,6 +41,7 @@ import {
   registerUpgradeCards,
   resolveDraftOfferKind,
   resolveRegisteredCardPool,
+  resolveRegisteredTuningPool,
   rollFieldTuningChoices,
   rollUpgradeChoices,
   stepSim,
@@ -50,6 +51,7 @@ import {
   type SimInput,
   type SimState,
   type ThrottleTier,
+  type TurretSpec,
 } from '../src/sim/index.ts';
 import type { AnyUpgradeCardDef } from '../src/data/cardsExpansion.ts';
 import type { UpgradeCardDef } from '../src/data/types.ts';
@@ -3585,5 +3587,1171 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
     expect(floorSpec.burnDps).toBe(0);
     expect(floorSpec.fireRate).toBe(0.01);
     expect(floorSpec.projectileSpeed).toBe(1);
+  });
+
+  it('Retro P1-1: isValidUpgradeCardEntry hardens draftPolicy scalar fields and Proxy/sparse/non-string excludedTurrets & conflictsWithCardIds without crashing eligibility/roll pipeline', () => {
+    const SEED = 20261101;
+    const validCard = UPGRADE_CARDS[0]!;
+    const validCard2 = UPGRADE_CARDS[1]!;
+
+    const hits = {
+      excludedLen: 0,
+      excludedElem0: 0,
+      conflictsLen: 0,
+      conflictsElem0: 0,
+      minTide: 0,
+      maxStacks: 0,
+      requiresBurnSource: 0,
+      exclusiveGroup: 0,
+    };
+
+    const throwingExcludedLenProxy = new Proxy(['ashrain'], {
+      get(target, prop, receiver) {
+        if (prop === 'length') {
+          hits.excludedLen += 1;
+          throw new Error('boom:excludedTurrets.length');
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const throwingExcludedElem0Proxy = new Proxy(['ashrain'], {
+      get(target, prop, receiver) {
+        if (prop === '0') {
+          hits.excludedElem0 += 1;
+          throw new Error('boom:excludedTurrets.0');
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const throwingConflictsLenProxy = new Proxy([validCard.id], {
+      get(target, prop, receiver) {
+        if (prop === 'length') {
+          hits.conflictsLen += 1;
+          throw new Error('boom:conflictsWithCardIds.length');
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const throwingConflictsElem0Proxy = new Proxy([validCard.id], {
+      get(target, prop, receiver) {
+        if (prop === '0') {
+          hits.conflictsElem0 += 1;
+          throw new Error('boom:conflictsWithCardIds.0');
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    const sparseArr = new Array(2);
+    sparseArr[1] = 'ashrain';
+    const hugeSparseArr: string[] = [];
+    hugeSparseArr[50_000] = 'ashrain';
+
+    const throwingExcludedLenCard = {
+      ...validCard,
+      id: 'p1-1-proxy-excl-len',
+      draftPolicy: { minTide: 1, maxStacks: 1, excludedTurrets: throwingExcludedLenProxy },
+    } as unknown as AnyUpgradeCardDef;
+    const throwingExcludedElem0Card = {
+      ...validCard,
+      id: 'p1-1-proxy-excl-0',
+      draftPolicy: { minTide: 1, maxStacks: 1, excludedTurrets: throwingExcludedElem0Proxy },
+    } as unknown as AnyUpgradeCardDef;
+    const throwingConflictsLenCard = {
+      ...validCard,
+      id: 'p1-1-proxy-conf-len',
+      draftPolicy: { minTide: 1, maxStacks: 1, conflictsWithCardIds: throwingConflictsLenProxy },
+    } as unknown as AnyUpgradeCardDef;
+    const throwingConflictsElem0Card = {
+      ...validCard,
+      id: 'p1-1-proxy-conf-0',
+      draftPolicy: { minTide: 1, maxStacks: 1, conflictsWithCardIds: throwingConflictsElem0Proxy },
+    } as unknown as AnyUpgradeCardDef;
+
+    const throwingMinTideCard = {
+      ...validCard,
+      id: 'p1-1-throw-mintide',
+      draftPolicy: Object.defineProperty({ maxStacks: 1 }, 'minTide', {
+        enumerable: true,
+        get() {
+          hits.minTide += 1;
+          throw new Error('boom:minTide');
+        },
+      }),
+    } as unknown as AnyUpgradeCardDef;
+    const throwingMaxStacksCard = {
+      ...validCard,
+      id: 'p1-1-throw-maxstacks',
+      draftPolicy: Object.defineProperty({ minTide: 1 }, 'maxStacks', {
+        enumerable: true,
+        get() {
+          hits.maxStacks += 1;
+          throw new Error('boom:maxStacks');
+        },
+      }),
+    } as unknown as AnyUpgradeCardDef;
+    const throwingRequiresBurnCard = {
+      ...validCard,
+      id: 'p1-1-throw-burn',
+      draftPolicy: Object.defineProperty({ minTide: 1, maxStacks: 1 }, 'requiresBurnSource', {
+        enumerable: true,
+        get() {
+          hits.requiresBurnSource += 1;
+          throw new Error('boom:requiresBurnSource');
+        },
+      }),
+    } as unknown as AnyUpgradeCardDef;
+    const throwingExclusiveGroupCard = {
+      ...validCard,
+      id: 'p1-1-throw-excl-group',
+      draftPolicy: Object.defineProperty({ minTide: 1, maxStacks: 1 }, 'exclusiveGroup', {
+        enumerable: true,
+        get() {
+          hits.exclusiveGroup += 1;
+          throw new Error('boom:exclusiveGroup');
+        },
+      }),
+    } as unknown as AnyUpgradeCardDef;
+
+    const malformedPolicyCards: readonly AnyUpgradeCardDef[] = [
+      throwingExcludedLenCard,
+      throwingExcludedElem0Card,
+      throwingConflictsLenCard,
+      throwingConflictsElem0Card,
+      throwingMinTideCard,
+      throwingMaxStacksCard,
+      throwingRequiresBurnCard,
+      throwingExclusiveGroupCard,
+      {
+        ...validCard,
+        id: 'p1-1-sparse-excl',
+        draftPolicy: { minTide: 1, maxStacks: 1, excludedTurrets: sparseArr },
+      } as unknown as AnyUpgradeCardDef,
+      {
+        ...validCard,
+        id: 'p1-1-nonstring-excl',
+        draftPolicy: { minTide: 1, maxStacks: 1, excludedTurrets: [123, null] },
+      } as unknown as AnyUpgradeCardDef,
+      {
+        ...validCard,
+        id: 'p1-1-huge-sparse-excl',
+        draftPolicy: { minTide: 1, maxStacks: 1, excludedTurrets: hugeSparseArr },
+      } as unknown as AnyUpgradeCardDef,
+      {
+        ...validCard,
+        id: 'p1-1-sparse-conf',
+        draftPolicy: { minTide: 1, maxStacks: 1, conflictsWithCardIds: sparseArr },
+      } as unknown as AnyUpgradeCardDef,
+      {
+        ...validCard,
+        id: 'p1-1-nonstring-conf',
+        draftPolicy: { minTide: 1, maxStacks: 1, conflictsWithCardIds: [42] },
+      } as unknown as AnyUpgradeCardDef,
+      {
+        ...validCard,
+        id: 'p1-1-bad-mintide',
+        draftPolicy: { minTide: '1', maxStacks: 1 },
+      } as unknown as AnyUpgradeCardDef,
+      {
+        ...validCard,
+        id: 'p1-1-bad-maxstacks',
+        draftPolicy: { minTide: 1, maxStacks: null },
+      } as unknown as AnyUpgradeCardDef,
+      {
+        ...validCard,
+        id: 'p1-1-bad-requires-burn',
+        draftPolicy: { minTide: 1, maxStacks: 1, requiresBurnSource: 'true' },
+      } as unknown as AnyUpgradeCardDef,
+      {
+        ...validCard,
+        id: 'p1-1-bad-excl-group',
+        draftPolicy: { minTide: 1, maxStacks: 1, exclusiveGroup: 99 },
+      } as unknown as AnyUpgradeCardDef,
+    ];
+
+    for (const bad of malformedPolicyCards) {
+      expect(() => isValidUpgradeCardEntry(bad), `no throw for ${bad.id}`).not.toThrow();
+      expect(isValidUpgradeCardEntry(bad), `reject ${bad.id}`).toBe(false);
+    }
+
+    expect(hits).toEqual({
+      excludedLen: 2,
+      excludedElem0: 2,
+      conflictsLen: 2,
+      conflictsElem0: 2,
+      minTide: 2,
+      maxStacks: 2,
+      requiresBurnSource: 2,
+      exclusiveGroup: 2,
+    });
+
+    // Pipeline resilience: createSimState, countEligibleUpgrades, rollUpgradeChoices, applyUpgradeCard
+    const mixedPool: readonly AnyUpgradeCardDef[] = [...malformedPolicyCards, validCard, validCard2];
+    const sim = createSimState(SEED, { upgradeCards: mixedPool });
+    expect(resolveRegisteredCardPool(sim).map((c) => c.id)).toEqual([validCard.id, validCard2.id]);
+    expect(countEligibleUpgrades(sim)).toBe(2);
+    expect(rollUpgradeChoices(sim, 3).map((c) => c.id).sort()).toEqual(
+      [validCard.id, validCard2.id].sort(),
+    );
+
+    // Direct cardPool override with non-empty appliedUpgrades exercises reverse-conflict & eligibility paths
+    const directSim = createSimState(SEED + 1);
+    directSim.appliedUpgrades.push(validCard2.id);
+    expect(() => countEligibleUpgrades(directSim, mixedPool)).not.toThrow();
+    expect(countEligibleUpgrades(directSim, mixedPool)).toBe(1);
+    expect(() => rollUpgradeChoices(directSim, 3, mixedPool)).not.toThrow();
+    expect(rollUpgradeChoices(directSim, 3, mixedPool).map((c) => c.id)).toEqual([validCard.id]);
+    expect(applyUpgradeCard(directSim, 'p1-1-proxy-excl-len', mixedPool)).toBe(false);
+    expect(applyUpgradeCard(directSim, validCard.id, mixedPool)).toBe(true);
+  });
+
+  it('Retro P1-2: hardens sim card/tuning pool entries against null/non-array, throwing element getters, huge sparse arrays, and TOCTOU card.id across full pipeline + hashSimState', () => {
+    const SEED = 20261102;
+    const validCard = UPGRADE_CARDS[0]!;
+    const validTuning = FIELD_TUNINGS[0]!;
+
+    // 1. upgradeCards: null in createSimState & registerUpgradeCards & direct overrides
+    let nullPoolSim!: SimState;
+    expect(() => {
+      nullPoolSim = createSimState(SEED, {
+        upgradeCards: null as unknown as AnyUpgradeCardDef[],
+      });
+    }).not.toThrow();
+    expect(resolveRegisteredCardPool(nullPoolSim)).toEqual([]);
+    expect(countEligibleUpgrades(nullPoolSim)).toBe(0);
+    expect(rollUpgradeChoices(nullPoolSim, 3)).toEqual([]);
+    expect(() => hashSimState(nullPoolSim)).not.toThrow();
+
+    let nullMergeSim!: SimState;
+    expect(() => {
+      nullMergeSim = createSimState(SEED + 1, {
+        upgradeCards: null as unknown as AnyUpgradeCardDef[],
+        includeExpansionCards: true,
+      });
+    }).not.toThrow();
+    expect(resolveRegisteredCardPool(nullMergeSim).map((c) => c.id)).toEqual(
+      EXPANSION_IMPLEMENTED_CARDS.map((c) => c.id),
+    );
+    expect(() => hashSimState(nullMergeSim)).not.toThrow();
+
+    const regNullSim = createSimState(SEED + 2);
+    expect(() =>
+      registerUpgradeCards(regNullSim, null as unknown as AnyUpgradeCardDef[]),
+    ).not.toThrow();
+    expect(resolveRegisteredCardPool(regNullSim)).toEqual([]);
+    expect(() => hashSimState(regNullSim)).not.toThrow();
+
+    const directNullSim = createSimState(SEED + 3);
+    expect(() =>
+      countEligibleUpgrades(directNullSim, null as unknown as AnyUpgradeCardDef[]),
+    ).not.toThrow();
+    expect(countEligibleUpgrades(directNullSim, null as unknown as AnyUpgradeCardDef[])).toBe(0);
+    expect(rollUpgradeChoices(directNullSim, 3, null as unknown as AnyUpgradeCardDef[])).toEqual(
+      [],
+    );
+    expect(
+      applyUpgradeCard(directNullSim, validCard.id, null as unknown as AnyUpgradeCardDef[]),
+    ).toBe(false);
+
+    // 2. Throwing array element getter in cardPool
+    const throwingElemPool: AnyUpgradeCardDef[] = [];
+    Object.defineProperty(throwingElemPool, 0, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom:pool[0]');
+      },
+    });
+    throwingElemPool[1] = validCard;
+
+    let elemSim!: SimState;
+    expect(() => {
+      elemSim = createSimState(SEED + 4, { upgradeCards: throwingElemPool });
+    }).not.toThrow();
+    expect(resolveRegisteredCardPool(elemSim).map((c) => c.id)).toEqual([validCard.id]);
+    expect(countEligibleUpgrades(elemSim, throwingElemPool)).toBe(1);
+    expect(rollUpgradeChoices(elemSim, 3, throwingElemPool).map((c) => c.id)).toEqual([
+      validCard.id,
+    ]);
+    expect(applyUpgradeCard(elemSim, validCard.id, throwingElemPool)).toBe(true);
+    expect(() => hashSimState(elemSim)).not.toThrow();
+
+    // 3. Huge sparse card pool & field tuning pool (sparse[200_000_000]) must complete immediately without hanging
+    const sparseCardPool: AnyUpgradeCardDef[] = [];
+    sparseCardPool[200_000_000] = validCard;
+    const sparseTuningPool: FieldTuningDef[] = [];
+    sparseTuningPool[200_000_000] = validTuning;
+
+    const sparseSim = createSimState(SEED + 5, {
+      upgradeCards: sparseCardPool,
+      fieldTunings: sparseTuningPool,
+    });
+    expect(resolveRegisteredCardPool(sparseSim).map((c) => c.id)).toEqual([validCard.id]);
+    expect(countEligibleUpgrades(sparseSim, sparseCardPool)).toBe(1);
+    expect(rollUpgradeChoices(sparseSim, 3, sparseCardPool).map((c) => c.id)).toEqual([
+      validCard.id,
+    ]);
+    expect(countEligibleFieldTunings(sparseSim)).toBe(1);
+    expect(() => hashSimState(sparseSim)).not.toThrow();
+
+    // 4. TOCTOU card.id (1st read returns valid string, 2nd read returns 999 or throws)
+    const makeToctouNumIdCard = (): AnyUpgradeCardDef => {
+      let reads = 0;
+      const card = { ...validCard };
+      Object.defineProperty(card, 'id', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          reads += 1;
+          return reads === 1 ? 'toctou-num-999' : (999 as unknown as string);
+        },
+      });
+      return card as unknown as AnyUpgradeCardDef;
+    };
+    const makeToctouThrowIdCard = (): AnyUpgradeCardDef => {
+      let reads = 0;
+      const card = { ...validCard };
+      Object.defineProperty(card, 'id', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          reads += 1;
+          if (reads === 1) {
+            return 'toctou-throw-id';
+          }
+          throw new Error('boom:toctou-2nd-id');
+        },
+      });
+      return card as unknown as AnyUpgradeCardDef;
+    };
+
+    const toctouSim = createSimState(SEED + 6, {
+      upgradeCards: [makeToctouNumIdCard(), makeToctouThrowIdCard(), validCard],
+    });
+    expect(resolveRegisteredCardPool(toctouSim).map((c) => c.id)).toEqual([validCard.id]);
+    expect(toctouSim.expansionMods?.poolCardIds).toEqual([validCard.id]);
+    expect(() => hashSimState(toctouSim)).not.toThrow();
+
+    const toctouMergeSim = createSimState(SEED + 7, {
+      includeExpansionCards: true,
+      upgradeCards: [makeToctouNumIdCard(), makeToctouThrowIdCard(), validCard],
+    });
+    expect(resolveRegisteredCardPool(toctouMergeSim).map((c) => c.id)).toEqual([
+      validCard.id,
+      ...EXPANSION_IMPLEMENTED_CARDS.map((c) => c.id),
+    ]);
+    expect(toctouMergeSim.expansionMods?.poolCardIds?.includes(999 as unknown as string)).toBe(
+      false,
+    );
+    expect(() => hashSimState(toctouMergeSim)).not.toThrow();
+
+    const toctouRegSim = createSimState(SEED + 8);
+    expect(() =>
+      registerUpgradeCards(toctouRegSim, [makeToctouNumIdCard(), makeToctouThrowIdCard()]),
+    ).not.toThrow();
+    expect(resolveRegisteredCardPool(toctouRegSim)).toEqual([]);
+    expect(toctouRegSim.expansionMods?.poolCardIds).toEqual([]);
+    expect(() => hashSimState(toctouRegSim)).not.toThrow();
+
+    const toctouOverrideSim = createSimState(SEED + 9);
+    expect(() =>
+      countEligibleUpgrades(toctouOverrideSim, [
+        makeToctouNumIdCard(),
+        makeToctouThrowIdCard(),
+        validCard,
+      ]),
+    ).not.toThrow();
+    expect(
+      countEligibleUpgrades(toctouOverrideSim, [
+        makeToctouNumIdCard(),
+        makeToctouThrowIdCard(),
+        validCard,
+      ]),
+    ).toBe(1);
+    expect(
+      rollUpgradeChoices(toctouOverrideSim, 3, [
+        makeToctouNumIdCard(),
+        makeToctouThrowIdCard(),
+        validCard,
+      ]).map((c) => c.id),
+    ).toEqual([validCard.id]);
+    expect(
+      applyUpgradeCard(toctouOverrideSim, 'toctou-num-999', [
+        makeToctouNumIdCard(),
+        makeToctouThrowIdCard(),
+        validCard,
+      ]),
+    ).toBe(false);
+    expect(
+      applyUpgradeCard(toctouOverrideSim, 'toctou-throw-id', [
+        makeToctouNumIdCard(),
+        makeToctouThrowIdCard(),
+        validCard,
+      ]),
+    ).toBe(false);
+    expect(
+      applyUpgradeCard(toctouOverrideSim, validCard.id, [
+        makeToctouNumIdCard(),
+        makeToctouThrowIdCard(),
+        validCard,
+      ]),
+    ).toBe(true);
+    expect(() => hashSimState(toctouOverrideSim)).not.toThrow();
+  });
+
+  it('Wave-11 P1-3: sanitizeTurretSpec handles feel: null and missing/empty/non-string id/name safely with fallback defaults and valid hashSimState', () => {
+    const SEED = 20261103;
+
+    // 1. feel: null (e.g. JSON-deserialized TurretSpec)
+    let nullFeelSim!: SimState;
+    expect(() => {
+      nullFeelSim = createSimState(SEED, {
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          feel: null as unknown as TurretSpec['feel'],
+        },
+      });
+    }).not.toThrow();
+    expect(nullFeelSim.turret.spec.feel).toBeUndefined();
+    expect(nullFeelSim.turret.spec.id).toBe(DEFAULT_TURRET_SPEC.id);
+    expect(nullFeelSim.turret.spec.name).toBe(DEFAULT_TURRET_SPEC.name);
+    const nullFeelHash = hashSimState(nullFeelSim);
+    expect(nullFeelHash).toBe(hashSimState(structuredClone(nullFeelSim)));
+    expect(nullFeelHash).toBe(hashSimState(JSON.parse(JSON.stringify(nullFeelSim)) as SimState));
+
+    // 2. Missing / empty / non-string id & name fall back to DEFAULT_TURRET_SPEC defaults
+    const badIdentityCases: readonly Partial<Record<'id' | 'name', unknown>>[] = [
+      { id: undefined, name: undefined },
+      { id: null, name: null },
+      { id: '', name: '' },
+      { id: 123, name: 456 },
+      { id: { bad: true }, name: ['bad'] },
+    ];
+
+    for (let i = 0; i < badIdentityCases.length; i += 1) {
+      const bad = badIdentityCases[i]!;
+      let sim!: SimState;
+      expect(() => {
+        sim = createSimState(SEED + 10 + i, {
+          turretSpec: {
+            ...DEFAULT_TURRET_SPEC,
+            id: bad.id as unknown as string,
+            name: bad.name as unknown as string,
+            feel: null as unknown as TurretSpec['feel'],
+          },
+        });
+      }).not.toThrow();
+      expect(sim.turret.spec.id).toBe(DEFAULT_TURRET_SPEC.id);
+      expect(sim.turret.spec.name).toBe(DEFAULT_TURRET_SPEC.name);
+      expect(() => hashSimState(sim)).not.toThrow();
+    }
+
+    // 3. Valid custom id/name/feel preserved intact
+    const validSim = createSimState(SEED + 99, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        id: 'custom-turret-w11',
+        name: '定制炮台',
+        feel: { hitstopMs: 32, recoilTier: 'heavy' },
+      },
+    });
+    expect(validSim.turret.spec.id).toBe('custom-turret-w11');
+    expect(validSim.turret.spec.name).toBe('定制炮台');
+    expect(validSim.turret.spec.feel).toEqual({ hitstopMs: 32, recoilTier: 'heavy' });
+    expect(() => hashSimState(validSim)).not.toThrow();
+  });
+
+  it('Wave-11 P2-5: createSimState with startTide: 10 reuses resolveRegisteredTuningPool(state) so custom options.fieldTunings entries are read exactly once (zero fast-forward rereads & zero TOCTOU)', () => {
+    const SEED = 20261104;
+    const baseTunings = FIELD_TUNINGS.slice(0, 3);
+    const readCounts = baseTunings.map(() => ({
+      id: 0,
+      name: 0,
+      summary: 0,
+      effect: 0,
+    }));
+
+    const trackedTunings: FieldTuningDef[] = baseTunings.map((src, idx) => {
+      const counts = readCounts[idx]!;
+      const tracked: Record<string, unknown> = {
+        ...(src.minTide !== undefined ? { minTide: src.minTide } : {}),
+        ...(src.maxStacks !== undefined ? { maxStacks: src.maxStacks } : {}),
+      };
+      Object.defineProperty(tracked, 'id', {
+        enumerable: true,
+        get() {
+          counts.id += 1;
+          if (counts.id > 1) {
+            throw new Error(`toctou:tuning[${idx}].id reread #${counts.id}`);
+          }
+          return src.id;
+        },
+      });
+      Object.defineProperty(tracked, 'name', {
+        enumerable: true,
+        get() {
+          counts.name += 1;
+          return src.name;
+        },
+      });
+      Object.defineProperty(tracked, 'summary', {
+        enumerable: true,
+        get() {
+          counts.summary += 1;
+          return src.summary;
+        },
+      });
+      Object.defineProperty(tracked, 'effect', {
+        enumerable: true,
+        get() {
+          counts.effect += 1;
+          if (counts.effect > 1) {
+            throw new Error(`toctou:tuning[${idx}].effect reread #${counts.effect}`);
+          }
+          return src.effect;
+        },
+      });
+      return tracked as unknown as FieldTuningDef;
+    });
+
+    const sim = createSimState(SEED, {
+      startTide: 10,
+      totalTides: 10,
+      fieldTunings: trackedTunings,
+    });
+
+    expect(sim.tide).toBe(10);
+    // Every custom tuning entry property must have been read exactly once during registerFieldTunings (0 rereads during fast-forward!)
+    for (let i = 0; i < readCounts.length; i += 1) {
+      expect(readCounts[i], `entry[${i}] read counts`).toEqual({
+        id: 1,
+        name: 1,
+        summary: 1,
+        effect: 1,
+      });
+    }
+
+    // resolveRegisteredTuningPool must be exported and return the exact cached sanitized pool
+    const registeredPool = resolveRegisteredTuningPool(sim);
+    expect(registeredPool.map((t) => t.id)).toEqual(baseTunings.map((t) => t.id));
+
+    // Post-fast-forward draft/apply operations continue using the cached sanitized pool with zero rereads
+    expect(countEligibleFieldTunings(sim)).toBeGreaterThan(0);
+    const rolled = rollFieldTuningChoices(sim, 3);
+    expect(rolled.length).toBeGreaterThan(0);
+    for (const choice of rolled) {
+      expect(registeredPool.some((t) => t.id === choice.id)).toBe(true);
+    }
+    expect(applyFieldTuning(sim, rolled[0]!.id)).toBe(true);
+    for (let i = 0; i < readCounts.length; i += 1) {
+      expect(readCounts[i], `entry[${i}] post-combat read counts`).toEqual({
+        id: 1,
+        name: 1,
+        summary: 1,
+        effect: 1,
+      });
+    }
+
+    // Fast-forward must have applied field tunings exclusively from the custom pool (identical to a clean copy)
+    const refSim = createSimState(SEED, {
+      startTide: 10,
+      totalTides: 10,
+      fieldTunings: baseTunings,
+    });
+    const refRolled = rollFieldTuningChoices(refSim, 3);
+    expect(refRolled).toEqual(rolled);
+    expect(applyFieldTuning(refSim, refRolled[0]!.id)).toBe(true);
+    expect(hashSimState(sim)).toBe(hashSimState(refSim));
+  });
+
+  it('Retro-R2 P1-1: readArrayLengthSafe and forEachSafeArrayElement enforce ECMA-262 max array length (0xffffffff) and index (0xfffffffe), rejecting forged length > 0xffffffff and expando key 4294967295', () => {
+    const SEED = 20261111;
+    const validCard = UPGRADE_CARDS[0]!;
+
+    // 1. Proxy forging length = 0x100000000 (4294967296 > 0xffffffff) with expando key '4294967295'
+    const overMaxTarget: AnyUpgradeCardDef[] = [];
+    (overMaxTarget as unknown as Record<string, unknown>)['4294967295'] = validCard;
+    const forgedOverMaxPool = new Proxy(overMaxTarget, {
+      get(target, prop, receiver) {
+        if (prop === 'length') {
+          return 0x100000000;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    const sim = createSimState(SEED);
+    expect(countEligibleUpgrades(sim, forgedOverMaxPool)).toBe(0);
+    expect(rollUpgradeChoices(sim, 3, forgedOverMaxPool)).toEqual([]);
+    expect(applyUpgradeCard(sim, validCard.id, forgedOverMaxPool)).toBe(false);
+    const regOverMaxSim = createSimState(SEED + 1, { upgradeCards: forgedOverMaxPool });
+    expect(resolveRegisteredCardPool(regOverMaxSim)).toEqual([]);
+    expect(regOverMaxSim.expansionMods?.emptyCardPool).toBe(true);
+
+    // 2. Proxy forging length = Number.MAX_SAFE_INTEGER with expando key '4294967295'
+    const safeIntMaxPool = new Proxy(overMaxTarget as unknown as AnyUpgradeCardDef[], {
+      get(target, prop, receiver) {
+        if (prop === 'length') {
+          return Number.MAX_SAFE_INTEGER;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    expect(countEligibleUpgrades(sim, safeIntMaxPool)).toBe(0);
+    expect(rollUpgradeChoices(sim, 3, safeIntMaxPool)).toEqual([]);
+
+    // 3. Valid ECMA-262 max length (0xffffffff) with expando key '4294967295' (must NOT leak) and valid max index '4294967294' (accepted)
+    const boundaryTarget: AnyUpgradeCardDef[] = [];
+    (boundaryTarget as unknown as Record<string, unknown>)['4294967295'] = UPGRADE_CARDS[1]!;
+    const boundaryOnlyExpandoPool = new Proxy(boundaryTarget, {
+      get(target, prop, receiver) {
+        if (prop === 'length') {
+          return 0xffffffff;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    expect(countEligibleUpgrades(sim, boundaryOnlyExpandoPool)).toBe(0);
+
+    const validMaxIdxArr: AnyUpgradeCardDef[] = [];
+    validMaxIdxArr[0xfffffffe] = validCard;
+    (validMaxIdxArr as unknown as Record<string, unknown>)['4294967295'] = UPGRADE_CARDS[1]!;
+    expect(countEligibleUpgrades(sim, validMaxIdxArr)).toBe(1);
+    expect(rollUpgradeChoices(sim, 3, validMaxIdxArr).map((c) => c.id)).toEqual([validCard.id]);
+  });
+
+  it('Retro-R2 P1-2: forEachSafeArrayElement slow path uses Object.getOwnPropertyNames with bounded raw key scan (zero getOwnPropertyDescriptor trap amplification, constant time under 50k non-index/ownKeys flood, unified non-enumerable index)', () => {
+    const SEED = 20261112;
+    const validCard = UPGRADE_CARDS[0]!;
+    const sim = createSimState(SEED);
+
+    // 1. Sparse array (length > 4096) with 50,000 non-index properties + 1 valid card at high index
+    const floodArr: AnyUpgradeCardDef[] = [];
+    floodArr[200_000] = validCard;
+    const floodRecord = floodArr as unknown as Record<string, unknown>;
+    for (let i = 0; i < 50_000; i += 1) {
+      floodRecord[`nonIdx_${i}`] = i;
+    }
+    let realArrGopdCalls = 0;
+    const trackedFloodArr = new Proxy(floodArr, {
+      getOwnPropertyDescriptor(target, prop) {
+        realArrGopdCalls += 1;
+        return Reflect.getOwnPropertyDescriptor(target, prop);
+      },
+    });
+    expect(countEligibleUpgrades(sim, trackedFloodArr)).toBe(1);
+    expect(realArrGopdCalls).toBe(0);
+
+    // 2. Hostile Proxy ownKeys flood: 50,000 non-index keys BEFORE a trailing index '49999'
+    const proxyBase: AnyUpgradeCardDef[] = [];
+    proxyBase.length = 50_000;
+    const floodKeys: string[] = ['length'];
+    for (let i = 0; i < 50_000; i += 1) {
+      floodKeys.push(`k_${i}`);
+    }
+    floodKeys.push('49999');
+
+    let gopdTrapCalls = 0;
+    let trailingIndexGetCalls = 0;
+    const hostileOwnKeysProxy = new Proxy(proxyBase, {
+      ownKeys() {
+        return floodKeys;
+      },
+      getOwnPropertyDescriptor(target, prop) {
+        gopdTrapCalls += 1;
+        if (prop === '49999') {
+          return { configurable: true, enumerable: true, value: validCard };
+        }
+        return Reflect.getOwnPropertyDescriptor(target, prop);
+      },
+      get(target, prop, receiver) {
+        if (prop === '49999') {
+          trailingIndexGetCalls += 1;
+          return validCard;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    expect(countEligibleUpgrades(sim, hostileOwnKeysProxy)).toBe(0);
+    expect(gopdTrapCalls).toBe(0);
+    expect(trailingIndexGetCalls).toBe(0);
+
+    // 3. Non-enumerable array index in sparse slow path (> 4096) matches dense path semantics
+    const nonEnumSparse: AnyUpgradeCardDef[] = [];
+    nonEnumSparse.length = 10_000;
+    Object.defineProperty(nonEnumSparse, 5_000, {
+      value: validCard,
+      enumerable: false,
+      configurable: true,
+    });
+    expect(countEligibleUpgrades(sim, nonEnumSparse)).toBe(1);
+    expect(rollUpgradeChoices(sim, 3, nonEnumSparse).map((c) => c.id)).toEqual([validCard.id]);
+  });
+
+  it('Retro-R2 P2-4: upgradeCards: null matches upgradeCards: [] across emptyCardPool, hashSimState, and structuredClone persistence', () => {
+    const SEED = 20261113;
+    const nullSim = createSimState(SEED, {
+      upgradeCards: null as unknown as AnyUpgradeCardDef[],
+    });
+    const emptySim = createSimState(SEED, {
+      upgradeCards: [],
+    });
+
+    expect(nullSim.expansionMods?.emptyCardPool).toBe(true);
+    expect(emptySim.expansionMods?.emptyCardPool).toBe(true);
+    expect(nullSim.expansionMods?.poolCardIds).toEqual([]);
+    expect(emptySim.expansionMods?.poolCardIds).toEqual([]);
+    expect(hashSimState(nullSim)).toBe(hashSimState(emptySim));
+
+    const clonedNull = structuredClone(nullSim);
+    const clonedEmpty = structuredClone(emptySim);
+    expect(resolveRegisteredCardPool(clonedNull)).toEqual([]);
+    expect(resolveRegisteredCardPool(clonedEmpty)).toEqual([]);
+    expect(countEligibleUpgrades(clonedNull)).toBe(0);
+    expect(hashSimState(clonedNull)).toBe(hashSimState(clonedEmpty));
+    expect(hashSimState(clonedNull)).toBe(hashSimState(nullSim));
+
+    // Direct registerUpgradeCards(state, null) also matches registerUpgradeCards(state, [])
+    const regNull = createSimState(SEED + 1);
+    const regEmpty = createSimState(SEED + 1);
+    registerUpgradeCards(regNull, null as unknown as AnyUpgradeCardDef[]);
+    registerUpgradeCards(regEmpty, []);
+    expect(regNull.expansionMods?.emptyCardPool).toBe(true);
+    expect(hashSimState(regNull)).toBe(hashSimState(regEmpty));
+    expect(resolveRegisteredCardPool(structuredClone(regNull))).toEqual([]);
+  });
+
+  it('Retro-R2 P2-1: getEffectiveTurretBlastRadius and computeSplitProjectileMods harden against non-array, throwing element, sparse pool, and TOCTOU ruleHook/effects 2nd-read errors', () => {
+    const SEED = 20261114;
+    const mortarBaseSpec: TurretSpec = {
+      ...DEFAULT_TURRET_SPEC,
+      id: 'mortar-p2-1',
+      name: '迫炮测试',
+      delivery: 'delayed_mortar',
+      blastRadius: 100,
+      fuseSec: 0.5,
+    };
+    const customSplitCard: UpgradeCardDef = {
+      ...UPGRADE_CARDS[0]!,
+      id: 'custom-split-p2-1',
+      ruleHook: {
+        ...UPGRADE_CARDS[0]!.ruleHook,
+        effects: [
+          {
+            kind: 'split_projectile',
+            countMultiplier: 2,
+            spreadAddDeg: 12,
+            damageMultiplier: 0.75,
+            pierceDelta: 0,
+            blastRadiusMultiplier: 0.7,
+          },
+        ],
+      },
+      draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 5 },
+    };
+
+    const sim = createSimState(SEED, { turretSpec: mortarBaseSpec });
+    sim.appliedUpgrades.push(customSplitCard.id);
+
+    // 1. Non-array badPool inputs
+    for (const badPool of [null, 123, 'pool', {}]) {
+      expect(() =>
+        getEffectiveTurretBlastRadius(sim, badPool as unknown as AnyUpgradeCardDef[]),
+      ).not.toThrow();
+      expect(
+        getEffectiveTurretBlastRadius(sim, badPool as unknown as AnyUpgradeCardDef[]),
+      ).toBe(100);
+    }
+
+    // 2. Throwing element getter at [0] + valid custom split card at [1]
+    const throwingPool: AnyUpgradeCardDef[] = [];
+    Object.defineProperty(throwingPool, 0, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom:blastPool[0]');
+      },
+    });
+    throwingPool[1] = customSplitCard;
+    expect(() => getEffectiveTurretBlastRadius(sim, throwingPool)).not.toThrow();
+    expect(getEffectiveTurretBlastRadius(sim, throwingPool)).toBeCloseTo(70, 6);
+
+    // 3. Huge sparse pool
+    const sparsePool: AnyUpgradeCardDef[] = [];
+    sparsePool[200_000_000] = customSplitCard;
+    expect(() => getEffectiveTurretBlastRadius(sim, sparsePool)).not.toThrow();
+    expect(getEffectiveTurretBlastRadius(sim, sparsePool)).toBeCloseTo(70, 6);
+
+    // 4. TOCTOU ruleHook.effects throws or returns null on 2nd / 3rd read (passing isValidUpgradeCardEntry, failing in engine)
+    const makeToctouEffectsCard = (
+      mode: 'throw' | 'null',
+      failOnRead: number,
+    ): AnyUpgradeCardDef => {
+      let effectsReads = 0;
+      const hook: Record<string, unknown> = {
+        ...customSplitCard.ruleHook,
+      };
+      Object.defineProperty(hook, 'effects', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          effectsReads += 1;
+          if (effectsReads < failOnRead) {
+            return customSplitCard.ruleHook.effects;
+          }
+          if (mode === 'null') {
+            return null;
+          }
+          throw new Error(`boom:toctou-effects-read-${effectsReads}`);
+        },
+      });
+      return {
+        ...customSplitCard,
+        ruleHook: hook as unknown as UpgradeCardDef['ruleHook'],
+      };
+    };
+
+    for (const failOnRead of [2, 3]) {
+      const expectedRadius = failOnRead === 2 ? 100 : 70;
+      expect(
+        () => getEffectiveTurretBlastRadius(sim, [makeToctouEffectsCard('throw', failOnRead)]),
+        `blastRadius throw on read ${failOnRead}`,
+      ).not.toThrow();
+      expect(
+        getEffectiveTurretBlastRadius(sim, [makeToctouEffectsCard('throw', failOnRead)]),
+      ).toBeCloseTo(expectedRadius, 6);
+      expect(
+        () => getEffectiveTurretBlastRadius(sim, [makeToctouEffectsCard('null', failOnRead)]),
+        `blastRadius null on read ${failOnRead}`,
+      ).not.toThrow();
+      expect(
+        getEffectiveTurretBlastRadius(sim, [makeToctouEffectsCard('null', failOnRead)]),
+      ).toBeCloseTo(expectedRadius, 6);
+    }
+
+    // 5. TOCTOU ruleHook itself throws on 2nd read
+    const makeToctouRuleHookCard = (): AnyUpgradeCardDef => {
+      let ruleHookReads = 0;
+      const card: AnyUpgradeCardDef = { ...customSplitCard };
+      Object.defineProperty(card, 'ruleHook', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          ruleHookReads += 1;
+          if (ruleHookReads === 1) {
+            return customSplitCard.ruleHook;
+          }
+          throw new Error('boom:toctou-ruleHook-2nd-read');
+        },
+      });
+      return card;
+    };
+    expect(() => getEffectiveTurretBlastRadius(sim, [makeToctouRuleHookCard()])).not.toThrow();
+    expect(getEffectiveTurretBlastRadius(sim, [makeToctouRuleHookCard()])).toBe(100);
+
+    // 6. Firing path exercises computeSplitProjectileMods with TOCTOU ruleHook.effects throwing on 2nd & 3rd read
+    for (const failOnRead of [2, 3]) {
+      const fireSim = createSimState(SEED + failOnRead, { turretSpec: mortarBaseSpec });
+      fireSim.appliedUpgrades.push(customSplitCard.id);
+      expect(
+        () =>
+          stepSim(
+            fireSim,
+            { aimX: 270, aimY: 400, holdFire: true, throttleTier: 1 },
+            undefined,
+            [makeToctouEffectsCard('throw', failOnRead)],
+          ),
+        `stepSim computeSplitProjectileMods throw on read ${failOnRead}`,
+      ).not.toThrow();
+      expect(fireSim.turret.shotsFired).toBeGreaterThan(0);
+      expect(() => hashSimState(fireSim)).not.toThrow();
+    }
+  });
+
+  it('Retro-R2 P2-2: applyUpgradeCard snapshots effect.kind and fields inside try/catch so throwing effect.kind on 3rd+ read never crashes or partially mutates state', () => {
+    const SEED = 20261115;
+    const baseSplitEffect = {
+      kind: 'split_projectile' as const,
+      countMultiplier: 2,
+      spreadAddDeg: 10,
+      damageMultiplier: 0.8,
+      pierceDelta: 0,
+      blastRadiusMultiplier: 0.9,
+    };
+
+    // Sweep failAt = 1..8 (explicitly covering 3rd read AND post-eligibility reads 5..7) on a 2-effect card
+    for (let failAt = 1; failAt <= 8; failAt += 1) {
+      let kindReads = 0;
+      const toctouEffect: Record<string, unknown> = {
+        heatRefund: 5,
+        overheatLockCutSec: 0.5,
+        passiveCoolMultiplier: 0.85,
+      };
+      Object.defineProperty(toctouEffect, 'kind', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          kindReads += 1;
+          if (kindReads >= failAt) {
+            throw new Error(`boom:effect.kind-read-${kindReads}`);
+          }
+          return 'kill_heat_vent';
+        },
+      });
+      const twoEffectCard: UpgradeCardDef = {
+        ...UPGRADE_CARDS[0]!,
+        id: `toctou-kind-card-${failAt}`,
+        ruleHook: {
+          ...UPGRADE_CARDS[0]!.ruleHook,
+          effects: [
+            baseSplitEffect,
+            toctouEffect as unknown as UpgradeCardDef['ruleHook']['effects'][number],
+          ],
+        },
+        draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 5 },
+      };
+
+      const sim = createSimState(SEED + failAt);
+      const beforeHash = hashSimState(sim);
+      const beforeProjCount = sim.turret.spec.projectileCount;
+
+      let applied = false;
+      expect(() => {
+        applied = applyUpgradeCard(sim, twoEffectCard.id, [twoEffectCard]);
+      }, `no throw for failAt=${failAt}`).not.toThrow();
+
+      if (!applied) {
+        // Must have ZERO partial mutation (first effect must NOT have altered turret.spec)
+        expect(sim.turret.spec.projectileCount, `no partial turret mutation for failAt=${failAt}`).toBe(
+          beforeProjCount,
+        );
+        expect(sim.appliedUpgrades, `no appliedUpgrades push for failAt=${failAt}`).toEqual([]);
+        expect(hashSimState(sim), `identical hash on reject for failAt=${failAt}`).toBe(beforeHash);
+      } else {
+        expect(sim.appliedUpgrades).toEqual([twoEffectCard.id]);
+        expect(sim.turret.spec.projectileCount).toBe(beforeProjCount * 2);
+      }
+    }
+
+    // Also verify throwing numeric field getter on 2nd effect prevents partial mutation of 1st effect
+    const throwingFieldEffect: Record<string, unknown> = {
+      kind: 'kill_heat_vent',
+      overheatLockCutSec: 0.5,
+      passiveCoolMultiplier: 0.85,
+    };
+    Object.defineProperty(throwingFieldEffect, 'heatRefund', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom:heatRefund');
+      },
+    });
+    const throwingFieldCard: UpgradeCardDef = {
+      ...UPGRADE_CARDS[0]!,
+      id: 'toctou-field-card',
+      ruleHook: {
+        ...UPGRADE_CARDS[0]!.ruleHook,
+        effects: [
+          baseSplitEffect,
+          throwingFieldEffect as unknown as UpgradeCardDef['ruleHook']['effects'][number],
+        ],
+      },
+      draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 5 },
+    };
+    const fieldSim = createSimState(SEED + 99);
+    const fieldBeforeHash = hashSimState(fieldSim);
+    expect(() => applyUpgradeCard(fieldSim, throwingFieldCard.id, [throwingFieldCard])).not.toThrow();
+    expect(applyUpgradeCard(fieldSim, throwingFieldCard.id, [throwingFieldCard])).toBe(false);
+    expect(hashSimState(fieldSim)).toBe(fieldBeforeHash);
+  });
+
+  it('Retro-R2 P2-2 + Wave-12 P2-2: isCardEligible caches conflictsWithCardIds on single read and honors leading-override [unconflictedCardA, cardA, cardB] deduplication', () => {
+    const SEED = 20261116;
+    const cardA = ALL_CARD_BY_ID['ballistics-casing-bypass']!;
+    const cardB = ALL_CARD_BY_ID['tide-armor-salvage-bounty']!;
+
+    const unconflictedCardA: AnyUpgradeCardDef = {
+      ...cardA,
+      draftPolicy: {
+        minTide: 1,
+        maxStacks: 1,
+        powerBudget: cardA.draftPolicy.powerBudget,
+      },
+    };
+
+    // 1. Wave-12 P2-2: leading-override pool [unconflictedCardA, cardA, cardB] unlocks cardB even though trailing cardA & ALL_CARD_BY_ID[cardA.id] conflict with cardB
+    const simOverride = createSimState(SEED);
+    simOverride.tide = 6;
+    simOverride.appliedUpgrades.push(cardA.id);
+    const overridePool: readonly AnyUpgradeCardDef[] = [unconflictedCardA, cardA, cardB];
+
+    expect(countEligibleUpgrades(simOverride, overridePool)).toBe(1);
+    expect(rollUpgradeChoices(simOverride, 3, overridePool).map((c) => c.id)).toEqual([cardB.id]);
+    expect(applyUpgradeCard(simOverride, cardB.id, overridePool)).toBe(true);
+
+    // Control: when conflicting cardA leads [cardA, unconflictedCardA, cardB], cardB remains blocked
+    const simControl = createSimState(SEED + 1);
+    simControl.tide = 6;
+    simControl.appliedUpgrades.push(cardA.id);
+    const controlPool: readonly AnyUpgradeCardDef[] = [cardA, unconflictedCardA, cardB];
+    expect(countEligibleUpgrades(simControl, controlPool)).toBe(0);
+    expect(applyUpgradeCard(simControl, cardB.id, controlPool)).toBe(false);
+
+    // Invalid leading entry with cardA.id is ignored, so first VALID entry (cardA) wins and blocks cardB
+    const invalidLeadCardA = {
+      id: cardA.id,
+      name: 123,
+    } as unknown as AnyUpgradeCardDef;
+    expect(countEligibleUpgrades(simControl, [invalidLeadCardA, cardA, cardB])).toBe(0);
+
+    // 2. P2-2: single-read caching of policy.conflictsWithCardIds (direct conflict)
+    const simDirect = createSimState(SEED + 2);
+    simDirect.tide = 6;
+    simDirect.appliedUpgrades.push(cardA.id);
+    let ownConflictReads = 0;
+    const toctouDirectPolicy: Record<string, unknown> = {
+      minTide: 1,
+      maxStacks: 1,
+      powerBudget: 5,
+    };
+    Object.defineProperty(toctouDirectPolicy, 'conflictsWithCardIds', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        ownConflictReads += 1;
+        // Read #1: isValidUpgradeCardEntry in forEachValidUpgradeCard
+        // Read #2: isValidUpgradeCardEntry in isCardImplemented
+        // Read #3: isCardEligible ownConflicts single-read
+        // Read #4+: returns [] to catch uncached double-read inside isCardEligible!
+        return ownConflictReads <= 3 ? [cardA.id] : [];
+      },
+    });
+    const toctouDirectCardB: AnyUpgradeCardDef = {
+      ...cardB,
+      id: 'toctou-direct-conflict-card-b',
+      draftPolicy: toctouDirectPolicy as unknown as AnyUpgradeCardDef['draftPolicy'],
+    };
+    expect(countEligibleUpgrades(simDirect, [toctouDirectCardB])).toBe(0);
+    expect(ownConflictReads).toBe(3);
+
+    // 3. P2-2: single-read caching of otherPolicy.conflictsWithCardIds (reverse conflict)
+    const simReverse = createSimState(SEED + 3);
+    simReverse.tide = 6;
+    const customAppliedId = 'toctou-reverse-conflict-card-a';
+    simReverse.appliedUpgrades.push(customAppliedId);
+    let otherConflictReads = 0;
+    const toctouOtherPolicy: Record<string, unknown> = {
+      minTide: 1,
+      maxStacks: 1,
+      powerBudget: 5,
+    };
+    Object.defineProperty(toctouOtherPolicy, 'conflictsWithCardIds', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        otherConflictReads += 1;
+        // Pool order [cleanCardB, toctouOtherCardA]:
+        // Read #1: isValidUpgradeCardEntry in isCardEligible's forEachValidUpgradeCard scan
+        // Read #2: isCardEligible otherConflicts single-read
+        // Read #3+: returns [] to catch uncached double-read inside isCardEligible!
+        return otherConflictReads <= 2 ? [cardB.id] : [];
+      },
+    });
+    const toctouOtherCardA: AnyUpgradeCardDef = {
+      ...unconflictedCardA,
+      id: customAppliedId,
+      draftPolicy: toctouOtherPolicy as unknown as AnyUpgradeCardDef['draftPolicy'],
+    };
+    expect(countEligibleUpgrades(simReverse, [cardB, toctouOtherCardA])).toBe(0);
+  });
+
+  it('Retro-R2 P2-3: createSimState rejects null/primitive/array options.turretSpec and sanitizeTurretSpec caches raw.id/raw.name on single read and handles feel: []/string and whitespace identity', () => {
+    const SEED = 20261117;
+    const defaultSim = createSimState(SEED);
+    const defaultHash = hashSimState(defaultSim);
+
+    // 1. options.turretSpec: null, primitives, and Array (even with expando properties) fall back to DEFAULT_TURRET_SPEC
+    const arrayWithExpando = Object.assign([], {
+      id: 'array-turret-leak',
+      name: '数组泄漏炮',
+      damage: 999,
+    });
+    for (const badSpec of [null, 42, 'ashrain', true, arrayWithExpando]) {
+      let sim!: SimState;
+      expect(() => {
+        sim = createSimState(SEED, {
+          turretSpec: badSpec as unknown as TurretSpec,
+        });
+      }).not.toThrow();
+      expect(sim.turret.spec).toEqual(DEFAULT_TURRET_SPEC);
+      expect(hashSimState(sim)).toBe(defaultHash);
+    }
+
+    // 2. feel: [] and feel: 'heavy' sanitize to undefined without throwing
+    for (const badFeel of [[], 'heavy']) {
+      let sim!: SimState;
+      expect(() => {
+        sim = createSimState(SEED + 1, {
+          turretSpec: {
+            ...DEFAULT_TURRET_SPEC,
+            feel: badFeel as unknown as TurretSpec['feel'],
+          },
+        });
+      }).not.toThrow();
+      expect(sim.turret.spec.feel).toBeUndefined();
+      expect(() => hashSimState(sim)).not.toThrow();
+    }
+
+    // 3. Pure whitespace id/name fall back to DEFAULT_TURRET_SPEC defaults
+    for (const ws of ['   ', '\t\n ']) {
+      const wsSim = createSimState(SEED + 2, {
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          id: ws,
+          name: ws,
+        },
+      });
+      expect(wsSim.turret.spec.id).toBe(DEFAULT_TURRET_SPEC.id);
+      expect(wsSim.turret.spec.name).toBe(DEFAULT_TURRET_SPEC.name);
+      expect(() => hashSimState(wsSim)).not.toThrow();
+    }
+
+    // 4. Single-read caching of raw.id and raw.name in sanitizeTurretSpec (2nd read throws)
+    let idReads = 0;
+    let nameReads = 0;
+    const trackedSpec: Record<string, unknown> = { ...DEFAULT_TURRET_SPEC };
+    Object.defineProperty(trackedSpec, 'id', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        idReads += 1;
+        if (idReads > 1) {
+          throw new Error(`toctou:turretSpec.id-read-${idReads}`);
+        }
+        return 'single-read-turret';
+      },
+    });
+    Object.defineProperty(trackedSpec, 'name', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        nameReads += 1;
+        if (nameReads > 1) {
+          throw new Error(`toctou:turretSpec.name-read-${nameReads}`);
+        }
+        return '单次读取炮';
+      },
+    });
+
+    let singleReadSim!: SimState;
+    expect(() => {
+      singleReadSim = createSimState(SEED + 3, {
+        turretSpec: trackedSpec as unknown as TurretSpec,
+      });
+    }).not.toThrow();
+    expect(idReads).toBe(1);
+    expect(nameReads).toBe(1);
+    expect(singleReadSim.turret.spec.id).toBe('single-read-turret');
+    expect(singleReadSim.turret.spec.name).toBe('单次读取炮');
   });
 });
