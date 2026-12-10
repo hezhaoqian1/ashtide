@@ -4122,7 +4122,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('ruptureIncomingBonus: 0.18');
     expect(doc).toContain('首击94%，每穿+18%伤，贯穿目标刻18%易伤');
     expect(doc).toContain('未触发新脉涌且连续开火超 2.20 秒');
-    expect(doc).toContain("excludedTurrets: ['cinderlob', 'tidereel', 'ashrain']");
+    expect(doc).toContain("excludedTurrets: ['cinderlob', 'tidereel', 'ashrain', 'mawbore']");
     expect(doc).toContain('bankedDamageMultiplier: 1.01');
     expect(doc).toContain('bankedPierceBonus: 1');
     expect(doc).toContain('bankedArmorShredBonus: 0');
