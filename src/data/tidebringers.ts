@@ -432,7 +432,7 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
       pressure: {
         kind: 'lunge_surge',
         intervalSec: 6.2,
-        telegraphSec: 1.0,
+        telegraphSec: 1.2,
         durationSec: 1.0,
         speedMultiplier: 2.2,
         surgeKnockbackResist: 0.96,

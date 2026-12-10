@@ -834,7 +834,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     // Verify P3 lunge_surge fires with surgeKbResist = 0.96
     boss.pressureCooldownTicks = 2;
     let surgeEv: BossAbilityEvent | undefined;
-    for (let t = 0; t < 70 && !surgeEv; t += 1) {
+    for (let t = 0; t < 85 && !surgeEv; t += 1) {
       const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       surgeEv ??= evs.find(
         (e): e is BossAbilityEvent =>
@@ -4206,5 +4206,127 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       false,
     );
     expect(infWarnSnap.bossWarningProgress).toBe(0);
+  });
+
+  it('[Player-Feel Commit A] widens Ashencrown P3 lunge_surge telegraph to 1.20s (72 ticks) while keeping 4.5% interrupt threshold so cinderlob 0.50s-fuse mortars land and interrupt inside the window', () => {
+    const def = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+    const p3 = def.phases[2]!;
+    expect(p3.pressure?.kind).toBe('lunge_surge');
+    if (p3.pressure?.kind === 'lunge_surge') {
+      expect(p3.pressure.telegraphSec).toBe(1.2);
+      expect(Math.round(p3.pressure.telegraphSec * TICK_RATE)).toBe(72);
+      expect(p3.pressure.intervalSec).toBe(6.2);
+      expect(p3.pressure.durationSec).toBe(1.0);
+    }
+    expect(p3.chargeInterrupt?.damageThresholdRatio).toBe(0.045);
+
+    // Real 60Hz cinderlob (0.50s fuse = 30 ticks, zero crit, zero spread) fighting Ashencrown P3 in Redline + Law 3:
+    // Shot 1 fires at tick 0 -> detonates at tick 30 (~194 dmg < 324 threshold);
+    // Shot 2 at Tier 3 (fireRate 1.16 * 1.55 = 1.798/s, ~34t cooldown) fires around tick 34 -> detonates around tick 64.
+    // Under the old 1.0s (60-tick) telegraph, Shot 2 missed after lunge triggered; under 1.2s (72-tick), Shot 2 lands
+    // inside the telegraph window, registers interrupt damage, and cleanly triggers charge_interrupt.
+    const cinderDef = TURRET_BY_ID.cinderlob;
+    const baseCinderSpec = turretDefToSimSpec(cinderDef);
+    const state = createSimState(20261210, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      baseArmorShred: cinderDef.stats.armorShred,
+      turretSpec: {
+        ...baseCinderSpec,
+        critChance: 0,
+        spreadRad: 0,
+        heatPerShot: 0,
+        coolRate: 0,
+      },
+      tideProvider: makeAshencrownSoloTide(),
+    });
+
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 380;
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    state.ashers = [boss];
+    boss.shield = 0;
+    boss.pressureCooldownTicks = 500;
+    boss.summonCooldownTicks = 500;
+
+    // Transition P1 -> P2 -> P3 cleanly via precision damage bursts, then restore cinderlob spec
+    state.turret.spec = makePrecisionTurret({ damage: 15_000, heatPerShot: 0 });
+    for (let t = 0; t < 15 && boss.formIndex < 2; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+    }
+    expect(boss.formIndex).toBe(2);
+    for (let t = 0; t < 40; t += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    state.ashers = [boss];
+    boss.shield = 0;
+    state.turret.fireCooldown = 0;
+    for (let t = 0; t < 15 && boss.formIndex < 3; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+    }
+    expect(boss.formIndex).toBe(3);
+    for (let t = 0; t < 40; t += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    state.ashers = [boss];
+    boss.shield = 0;
+    boss.summonCooldownTicks = 500;
+    boss.pressureCooldownTicks = 1;
+
+    // Restore cinderlob spec in Redline (heat = 75 -> 1.45 * 1.50 = 2.175x with Law 3)
+    state.turret.spec = {
+      ...baseCinderSpec,
+      critChance: 0,
+      spreadRad: 0,
+      heatPerShot: 0,
+      coolRate: 0,
+    };
+    state.turret.heat = 75;
+    state.turret.overheated = false;
+    state.turret.fireCooldown = 0;
+    state.burnZones = [];
+
+    // Trigger P3 lunge_surge telegraph
+    stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+    expect(boss.telegraphKind).toBe('lunge_surge');
+    expect(boss.telegraphTotalTicks).toBe(72);
+
+    // Fire cinderlob at Tier 3 during the 72-tick window -> 2nd mortar lands after tick 60 and before tick 72,
+    // registering interrupt damage and breaking the lunge before surge starts
+    let interruptedAtTick = -1;
+    let sawPeakTelegraphDmg = 0;
+    for (let t = 0; t < 72; t += 1) {
+      const evs = stepSim(state, {
+        aimX: boss.x,
+        aimY: boss.y,
+        holdFire: true,
+        throttleTier: 3,
+      });
+      if ((boss.telegraphDamageTaken ?? 0) > sawPeakTelegraphDmg) {
+        sawPeakTelegraphDmg = boss.telegraphDamageTaken ?? 0;
+      }
+      if (
+        evs.some(
+          (e) =>
+            e.type === 'boss_ability' &&
+            e.abilityKind === 'charge_interrupt' &&
+            e.phase === 'trigger' &&
+            e.targetId === boss.id,
+        )
+      ) {
+        interruptedAtTick = t;
+        break;
+      }
+    }
+    expect(sawPeakTelegraphDmg).toBeGreaterThan(0);
+    expect(
+      interruptedAtTick,
+      '2nd 0.50s-fuse cinderlob mortar lands inside the widened 72-tick window (>= 60t) and interrupts',
+    ).toBeGreaterThanOrEqual(60);
+    expect(interruptedAtTick).toBeLessThan(72);
+    expect(boss.surgeTicksLeft ?? 0).toBe(0);
   });
 });

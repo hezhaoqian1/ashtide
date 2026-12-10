@@ -1364,4 +1364,18 @@ describe('boss-bench: CLI argument parsing and option validation', () => {
       '[R7-P2] survival fire-rate 2.5x cap keeps tier0GrossHeatPerSec (~25.59) below coolRate (30) -> bot keeps firing',
     ).toBe(true);
   });
+
+  it('[Player-Feel Commit A] equips tide-split-harvest in cinderlob T20 8-card loadout and drops self-nerfing chassis-alternating-barrels', () => {
+    const cinderCards = getRuleCardLoadoutForTide(20, 'scaled', 'cinderlob');
+    expect(cinderCards.length).toBe(8);
+    expect(
+      cinderCards,
+      'cinderlob T20 loadout promotes tide-split-harvest into the active 8-card set',
+    ).toContain('tide-split-harvest');
+    expect(
+      cinderCards,
+      'cinderlob T20 loadout excludes self-nerfing chassis-alternating-barrels (even-shot 0x shred with gravity-tether 0x KB)',
+    ).not.toContain('chassis-alternating-barrels');
+    expect(cinderCards[3]).toBe('tide-split-harvest');
+  });
 });
