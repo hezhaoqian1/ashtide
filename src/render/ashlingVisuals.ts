@@ -6066,6 +6066,9 @@ export function drawFlareSkitterDetailOverlay(
 /**
  * Draws full-detail `#11 cinder-brood` twin-incubator heavy brood overlay:
  * 1. Recessed dark dorsal incubator cradle (`0x1b1222`, 4 tris) + dark dorsal spine ridge (`fillClippedRectFast`, 0 tris)
+ * 1b. Broken-shield low-HP imminent-rupture telegraph (`!hasShield && hp/maxHp <= 0.45`): strict 2-Pass diagonal
+ *     dorsal fissures inside `[cx ± 0.56r] × [cy - 0.58r, cy + 0.46r]` (`0x0d1015 @ 0.86` 4-tri dark backing strictly
+ *     before `0xf59e0b -> 0xfef08a` 20-step quantized molten-gold 4-tri cracks) + pod core expansion (`0.60 -> 0.72`)
  * 2. 2 (or 3 when `podCount >= 3` for `tide-split-harvest` parity) amber-gold diamond brood pods
  *    (outer diamond + bright inner core diamond: 8 tris for 2 pods / 12 tris for 3 pods),
  *    pulsing gently (`1.6 Hz < 2.0 Hz`) while shielded and flaring brightly & swelling when shield breaks (`shield <= 0`)
@@ -6073,7 +6076,7 @@ export function drawFlareSkitterDetailOverlay(
  *    (`0x1e1629` backing 8 tris + `0xd482ec -> 0xf5c2ff` high-contrast bevel 8 tris = 16 tris);
  *    vanishes completely when `shield <= 0`, replaced by twin glowing exposed prow fracture cracks (4 tris)
  * 4. Fierce Flash-modulated amber-gold twin eyes (`0xd99226 -> 0xfde047`, `fillClippedRectFast`, 0 tris)
- * Total: 28 tris (shielded, 2 pods) / 32 tris (shielded, 3 pods) / 16 tris (broken, 2 pods) / 20 tris (broken, 3 pods) — all `<= 34` tris.
+ * Total: 28/32 tris (shielded, 2/3 pods) / 16/20 tris (broken, 2/3 pods) / 24/28 tris (imminent rupture, 2/3 pods) — all `<= 34` tris.
  * Zero WebGL strokePath, zero per-frame allocations, 100% WebGL & Canvas2D highway clipping parity,
  * WCAG >= 3.01:1 across ALL 4 dark road surfaces + 1x & 2x `#9 ash-warder` peak teal aura at matching flash levels,
  * time-invariant at Flash-OFF, strictly per-layer monotonic across `{0, 5, 25, 50, 75, 100}%`.
@@ -6117,6 +6120,15 @@ export function drawCinderBroodDetailOverlay(
   const safeStride = Number.isFinite(stride) ? stride : 0;
   const podSway = clamp(safeStride * 0.1, -r * 0.08, r * 0.08) * 0.4;
   const hasShield = Number.isFinite(asher.shield) && asher.shield > 0;
+  const maxHpSafe =
+    asher.maxHp !== undefined && Number.isFinite(asher.maxHp) && asher.maxHp > 0
+      ? asher.maxHp
+      : 0;
+  const hpRatio =
+    maxHpSafe > 0 && asher.hp !== undefined && Number.isFinite(asher.hp)
+      ? clamp01(asher.hp / maxHpSafe)
+      : 1;
+  const imminentRupture = !hasShield && maxHpSafe > 0 && hpRatio <= 0.45;
   const resolvedPodCount = Number.isFinite(podCount) && Math.trunc(podCount) >= 3 ? 3 : 2;
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
   const qBroodFlash = quantizeAshWarderFlash(effFlash);
@@ -6146,6 +6158,106 @@ export function drawCinderBroodDetailOverlay(
   g.fillStyle(CINDER_BROOD_SPINE_HEX, 1);
   fillClippedRectFast(g, cx - ridgeW * 0.5, cy - r * 0.72, ridgeW, r * 1.18, clipBounds);
 
+  // 1b. Broken-shield low-HP imminent-rupture dorsal fissure telegraph (<= 45% HP):
+  //     Strict 2-Pass: Pass-1 0x0d1015@0.86 dark backing (4 tris) strictly precedes Pass-2 20-step quantized
+  //     molten-gold fissures (0xf59e0b -> 0xfef08a, 4 tris) connecting left/right pods to the central dorsal cleft,
+  //     strictly bounded within [cx ± 0.56r] × [cy - 0.58r, cy + 0.46r] (0 SAT overlap with bars/crowns/sigils).
+  let ruptureFgDrawn = false;
+  let ruptureFgColor = 0xf59e0b;
+  let ruptureFgAlpha = 0.92;
+  if (imminentRupture) {
+    const rupOuterOffX = r * 0.4;
+    const rupOuterY = cy - r * 0.24;
+    const rupCenterY = cy + r * 0.22;
+    const rupTx = 0.6561787266586369; // 0.40 / hypot(0.40, 0.46)
+    const rupTy = 0.7546055356574325; // 0.46 / hypot(0.40, 0.46)
+    const rupFgW = r * 0.115;
+    const rupBackW = r * 0.255;
+    const rupCapPad = r * 0.075;
+
+    let ruptureBackStyled = false;
+    if (
+      fillAffixDirectedSegmentNoStroke(
+        g,
+        cx - rupOuterOffX,
+        rupOuterY,
+        cx,
+        rupCenterY,
+        rupTx,
+        rupTy,
+        rupBackW,
+        rupCapPad,
+        0x0d1015,
+        0.86,
+        clipBounds,
+        ruptureBackStyled,
+      )
+    ) {
+      ruptureBackStyled = true;
+    }
+    if (
+      fillAffixDirectedSegmentNoStroke(
+        g,
+        cx + rupOuterOffX,
+        rupOuterY,
+        cx,
+        rupCenterY,
+        -rupTx,
+        rupTy,
+        rupBackW,
+        rupCapPad,
+        0x0d1015,
+        0.86,
+        clipBounds,
+        ruptureBackStyled,
+      )
+    ) {
+      ruptureBackStyled = true;
+    }
+
+    ruptureFgColor =
+      qBroodFlash > 0 ? lerpColorHex(0xf59e0b, 0xfef08a, qBroodFlash) : 0xf59e0b;
+    ruptureFgAlpha = clamp(0.92 + (0.05 + 0.03 * pulse01) * qBroodFlash, 0.92, 1);
+    if (
+      fillAffixDirectedSegmentNoStroke(
+        g,
+        cx - rupOuterOffX,
+        rupOuterY,
+        cx,
+        rupCenterY,
+        rupTx,
+        rupTy,
+        rupFgW,
+        0,
+        ruptureFgColor,
+        ruptureFgAlpha,
+        clipBounds,
+        ruptureFgDrawn,
+      )
+    ) {
+      ruptureFgDrawn = true;
+    }
+    if (
+      fillAffixDirectedSegmentNoStroke(
+        g,
+        cx + rupOuterOffX,
+        rupOuterY,
+        cx,
+        rupCenterY,
+        -rupTx,
+        rupTy,
+        rupFgW,
+        0,
+        ruptureFgColor,
+        ruptureFgAlpha,
+        clipBounds,
+        ruptureFgDrawn,
+      )
+    ) {
+      ruptureFgDrawn = true;
+    }
+  }
+
   // 2. 2 (or 3 for tide-split-harvest) amber-gold diamond brood pods
   //    Synchronized 20-step macro-quantized ramp preserves exact 0/5/25/50/75/100% endpoints
   //    while eliminating 1-LSB raw/8-bit inversions (e.g., 0xd99226 -> 0xfbbf24 dB = -2 at 75%->76%).
@@ -6172,7 +6284,7 @@ export function drawCinderBroodDetailOverlay(
 
   const basePodR = resolvedPodCount === 3 ? Math.max(3.2, r * 0.22) : Math.max(3.6, r * 0.25);
   const podR = basePodR * podScale;
-  const coreR = podR * (hasShield ? 0.52 : 0.6);
+  const coreR = podR * (hasShield ? 0.52 : imminentRupture ? 0.72 : 0.6);
 
   const leftPodX = cx - r * 0.54;
   const rightPodX = cx + r * 0.54;
@@ -6182,7 +6294,9 @@ export function drawCinderBroodDetailOverlay(
   const centerPodY = cy + r * 0.04;
 
   // Batched outer amber-gold pod diamonds (4 tris for 2 pods / 6 tris for 3 pods)
-  g.fillStyle(podOuterColor, podOuterAlpha);
+  if (!ruptureFgDrawn || podOuterColor !== ruptureFgColor || podOuterAlpha !== ruptureFgAlpha) {
+    g.fillStyle(podOuterColor, podOuterAlpha);
+  }
   fillQuadFast(
     g,
     leftPodX,
