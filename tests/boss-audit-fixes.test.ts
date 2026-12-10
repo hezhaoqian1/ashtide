@@ -16,6 +16,7 @@ import type {
   TurretDef,
 } from '../src/data/types.ts';
 import {
+  ALL_IMPLEMENTED_UPGRADE_CARDS,
   BOSS_CORRIDOR_HALF_WIDTH,
   BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
@@ -29,6 +30,7 @@ import {
   TICK_RATE,
   TOP_ENGAGE_Y,
   TURRET_X,
+  applyUpgradeCard,
   computeShieldTetherReduction,
   countLiveShieldTethers,
   createDefaultExpansionCardModifiers,
@@ -4994,7 +4996,38 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(wallParkRes.telemetry.hullDamageTaken).toBeLessThan(50);
   });
 
-  it('[R20-2] cardsExpansion.isAsherInvulnerable matches getBossEngageY(boss) across T5/T10/T15/T20 (no secondary card leaks above opaque Top Boss HP Bar)', () => {
+  it('[R20-2] cardsExpansion.isAsherInvulnerable matches getBossEngageY(boss) across T5/T10/T15/T20 (no direct or secondary card leaks above opaque Top Boss HP Bar)', () => {
+    const makeStationaryFodder = (
+      id: number,
+      x: number,
+      y: number,
+      hp: number,
+      overrides: Partial<Asher> = {},
+    ): Asher => ({
+      id,
+      kind: 'ash-crawler',
+      name: '测试灰者',
+      archetype: 'crawler',
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      speed: 0,
+      radius: 17,
+      hp,
+      maxHp: hp,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      contactDamage: 0,
+      reward: 1,
+      isBoss: false,
+      formIndex: 1,
+      hitFlashMs: 0,
+      ...overrides,
+    });
+
     for (const { tideNumber, expectedEngageY } of [
       { tideNumber: 5, expectedEngageY: 152 },
       { tideNumber: 10, expectedEngageY: 154 },
@@ -5004,33 +5037,207 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       const st = createSimState(9200 + tideNumber, {
         maxHp: 500,
         enableUpgrades: false,
+        upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
         tideProvider: makeSingleGroupProvider(makeWardenSpec(tideNumber), tideNumber, true, TURRET_X),
       });
+      // Apply real expansion secondary-damage cards: #36 Ember Detonator, #37 Scorch Fuel-Air, #42 Arc Conductor, #35 Overkill Concussion
+      expect(applyUpgradeCard(st, 'ballistics-ember-detonator')).toBe(true);
+      expect(applyUpgradeCard(st, 'ballistics-scorch-fuel-air')).toBe(true);
+      expect(applyUpgradeCard(st, 'ballistics-arc-conductor')).toBe(true);
+      expect(applyUpgradeCard(st, 'ballistics-overkill-concussion')).toBe(true);
+
       stepSim(st, IDLE_INPUT);
       const b = st.ashers.find((a) => a.isBoss)!;
       expect(getBossEngageY(b)).toBe(expectedEngageY);
 
-      // At y = expectedEngageY - 1 (even past legacy BOSS_ENGAGE_Y=148!), Boss hull still overlaps HUD bar and must remain invulnerable & unengageable
+      // Phase A: Boss pinned at y = expectedEngageY - 1 (even past legacy BOSS_ENGAGE_Y=148!), entranceComplete = false
       b.entranceComplete = false;
       b.y = expectedEngageY - 1;
+      b.emberChargeCount = 0;
+      b.arcAnchorTicksLeft = 0;
+      b.ruptureMarkTicksLeft = 0;
       expect(isBossEntering(b)).toBe(true);
       expect(isAsherEngageable(b, st.tick)).toBe(false);
       const hpBefore = b.hp;
       const shBefore = b.shield;
-      // Fire directly at Boss during last pixel under Top Boss HP Bar -> 0 HP/shield loss
-      st.turret.fireCooldown = 0;
-      stepSim(st, { aimX: b.x, aimY: b.y, holdFire: true });
-      if (b.y < expectedEngageY) {
-        expect(b.hp).toBe(hpBefore);
-        expect(b.shield).toBe(shBefore);
-      }
 
-      // Crossing expectedEngageY immediately engages and exposes Boss hull clear of HUD bar
+      // A1. Direct main barrage flying right across Boss hitbox at y = expectedEngageY - 1 -> 0 HP/shield/marks
+      let sawProjectileCrossBoss = false;
+      for (let step = 0; step < 90; step += 1) {
+        b.y = expectedEngageY - 1;
+        b.entranceComplete = false;
+        st.turret.heat = 0;
+        st.turret.overheated = false;
+        st.turret.fireCooldown = 0;
+        stepSim(st, { aimX: b.x, aimY: b.y, holdFire: true });
+        if (st.projectiles.some((p) => p.y < expectedEngageY - b.radius)) {
+          sawProjectileCrossBoss = true;
+          break;
+        }
+      }
+      expect(sawProjectileCrossBoss, `T${tideNumber}: main bullets must actually traverse Boss hull`).toBe(true);
+      expect(b.hp).toBe(hpBefore);
+      expect(b.shield).toBe(shBefore);
+      expect(b.emberChargeCount ?? 0).toBe(0);
+      expect(b.arcAnchorTicksLeft ?? 0).toBe(0);
+      expect(b.ruptureMarkTicksLeft ?? 0).toBe(0);
+
+      // A2. Secondary expansion damage right beneath Boss (overkill_blast + ember_detonate + fuel_air_blast + death mark transfers)
+      st.projectiles.length = 0;
+      const triggerGruntY = expectedEngageY + b.radius + 20;
+      const overkillGrunt = makeStationaryFodder(920_000 + tideNumber * 10 + 1, b.x, expectedEngageY + b.radius + 42, 1, {
+        radius: 10,
+        emberChargeCount: 0,
+        arcAnchorTicksLeft: 0,
+      });
+      const detonateGrunt = makeStationaryFodder(920_000 + tideNumber * 10 + 2, b.x, triggerGruntY, 600, {
+        radius: 10,
+        emberChargeCount: 3,
+        emberChargeTicksLeft: 360,
+        emberLastAttachTick: -999,
+        arcAnchorTicksLeft: 300,
+      });
+      st.ashers.push(overkillGrunt, detonateGrunt);
+      st.expansionMods!.globalEmberChargeCount = 3;
+      st.expansionMods!.arcDischargeCooldownTicks = 0;
+      st.burnZones.push({
+        id: st.nextEntityId++,
+        x: b.x,
+        y: triggerGruntY,
+        radius: 80,
+        dps: 40,
+        armorShred: 0.5,
+        remainingTicks: 240,
+        maxTicks: 240,
+        createdAtTick: st.tick - 60,
+      });
+
+      let sawOverkillBlast = false;
+      let sawEmberDetonate = false;
+      let sawFuelAirBlast = false;
+      for (let step = 0; step < 90; step += 1) {
+        b.y = expectedEngageY - 1;
+        b.entranceComplete = false;
+        st.turret.heat = 0;
+        st.turret.overheated = false;
+        st.turret.fireCooldown = 0;
+        const events = stepSim(st, { aimX: b.x, aimY: triggerGruntY, holdFire: true });
+        for (const ev of events) {
+          if (ev.type === 'overkill_blast') sawOverkillBlast = true;
+          if (ev.type === 'ember_detonate') sawEmberDetonate = true;
+          if (ev.type === 'fuel_air_blast') sawFuelAirBlast = true;
+        }
+        if (sawOverkillBlast && sawEmberDetonate && sawFuelAirBlast) {
+          break;
+        }
+      }
+      expect(sawOverkillBlast, `T${tideNumber}: overkill_blast must actually fire`).toBe(true);
+      expect(sawEmberDetonate, `T${tideNumber}: ember_detonate must actually fire`).toBe(true);
+      expect(sawFuelAirBlast, `T${tideNumber}: fuel_air_blast must actually fire`).toBe(true);
+      expect(b.hp).toBe(hpBefore);
+      expect(b.shield).toBe(shBefore);
+      expect(b.emberChargeCount ?? 0).toBe(0);
+      expect(b.arcAnchorTicksLeft ?? 0).toBe(0);
+      expect(b.ruptureMarkTicksLeft ?? 0).toBe(0);
+
+      // A3. Even if Boss carried an arc anchor while y = expectedEngageY - 1, arc_chain must still refuse to hop to Boss
+      st.projectiles.length = 0;
+      st.burnZones.length = 0;
+      const arcTriggerGruntA3 = makeStationaryFodder(920_000 + tideNumber * 10 + 3, b.x, triggerGruntY, 600, {
+        radius: 10,
+        arcAnchorTicksLeft: 300,
+      });
+      st.ashers = [b, arcTriggerGruntA3];
+      b.arcAnchorTicksLeft = 300;
+      st.expansionMods!.arcDischargeCooldownTicks = 0;
+      let sawGruntHitA3 = false;
+      let sawArcHopToInvulnBoss = false;
+      for (let step = 0; step < 90; step += 1) {
+        b.y = expectedEngageY - 1;
+        b.entranceComplete = false;
+        b.arcAnchorTicksLeft = 300;
+        st.turret.heat = 0;
+        st.turret.overheated = false;
+        st.turret.fireCooldown = 0;
+        const events = stepSim(st, { aimX: arcTriggerGruntA3.x, aimY: arcTriggerGruntA3.y, holdFire: true });
+        for (const ev of events) {
+          if (ev.type === 'hit' && ev.targetId === arcTriggerGruntA3.id) sawGruntHitA3 = true;
+          if (ev.type === 'arc_chain' && Math.hypot(ev.toX - b.x, ev.toY - (expectedEngageY - 1)) < 1) {
+            sawArcHopToInvulnBoss = true;
+          }
+        }
+        if (sawGruntHitA3) {
+          break;
+        }
+      }
+      expect(sawGruntHitA3, `T${tideNumber}: A3 trigger shot must hit anchored grunt`).toBe(true);
+      expect(sawArcHopToInvulnBoss, `T${tideNumber}: arc_chain must not hop onto Boss at y=expectedEngageY-1`).toBe(false);
+      expect(b.hp).toBe(hpBefore);
+      expect(b.shield).toBe(shBefore);
+
+      // Phase B: Crossing expectedEngageY immediately engages and exposes Boss hull clear of HUD bar,
+      // and the exact same secondary expansion damage paths (ember_detonate / fuel_air_blast / arc_chain) now land!
+      st.projectiles.length = 0;
+      st.burnZones.length = 0;
       b.y = expectedEngageY;
       b.entranceComplete = true;
+      b.arcAnchorTicksLeft = 300;
       expect(isBossEntering(b)).toBe(false);
       expect(isAsherEngageable(b, st.tick)).toBe(true);
       expect(b.y - b.radius).toBeGreaterThanOrEqual(tideNumber === 20 ? 130 : 108);
+
+      const phaseBGrunt = makeStationaryFodder(920_000 + tideNumber * 10 + 4, b.x, triggerGruntY, 600, {
+        radius: 10,
+        emberChargeCount: 3,
+        emberChargeTicksLeft: 360,
+        emberLastAttachTick: -999,
+        arcAnchorTicksLeft: 300,
+      });
+      st.ashers = [b, phaseBGrunt];
+      st.expansionMods!.globalEmberChargeCount = 3;
+      st.expansionMods!.arcDischargeCooldownTicks = 0;
+      st.burnZones.push({
+        id: st.nextEntityId++,
+        x: b.x,
+        y: triggerGruntY,
+        radius: 80,
+        dps: 40,
+        armorShred: 0.5,
+        remainingTicks: 240,
+        maxTicks: 240,
+        createdAtTick: st.tick - 60,
+      });
+
+      let sawPhaseBArcToBoss = false;
+      let sawPhaseBEmber = false;
+      let sawPhaseBFuelAir = false;
+      let bossSecondaryHitsPhaseB = 0;
+      for (let step = 0; step < 90; step += 1) {
+        b.y = expectedEngageY;
+        b.entranceComplete = true;
+        st.turret.heat = 0;
+        st.turret.overheated = false;
+        st.turret.fireCooldown = 0;
+        const events = stepSim(st, { aimX: phaseBGrunt.x, aimY: phaseBGrunt.y, holdFire: true });
+        for (const ev of events) {
+          if (ev.type === 'hit' && ev.targetId === b.id) bossSecondaryHitsPhaseB += 1;
+          if (ev.type === 'ember_detonate') sawPhaseBEmber = true;
+          if (ev.type === 'fuel_air_blast') sawPhaseBFuelAir = true;
+          if (ev.type === 'arc_chain' && Math.hypot(ev.toX - b.x, ev.toY - expectedEngageY) < 1) {
+            sawPhaseBArcToBoss = true;
+          }
+        }
+        if (sawPhaseBArcToBoss && sawPhaseBEmber && sawPhaseBFuelAir) {
+          break;
+        }
+      }
+      expect(sawPhaseBEmber, `T${tideNumber}: Phase B ember_detonate must fire`).toBe(true);
+      expect(sawPhaseBFuelAir, `T${tideNumber}: Phase B fuel_air_blast must fire`).toBe(true);
+      expect(sawPhaseBArcToBoss, `T${tideNumber}: Phase B arc_chain must hop onto engaged Boss`).toBe(true);
+      expect(bossSecondaryHitsPhaseB, `T${tideNumber}: all 3 secondary damage paths must hit engaged Boss`).toBeGreaterThanOrEqual(3);
+      expect(b.hp + b.shield, `T${tideNumber}: engaged Boss must take real secondary expansion damage`).toBeLessThan(
+        hpBefore + shBefore,
+      );
     }
   });
 });

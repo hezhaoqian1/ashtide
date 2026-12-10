@@ -152,12 +152,24 @@ interface DrawRecord {
   h?: number;
 }
 
+interface StrokeBoundRecord {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly lineWidth: number;
+  readonly color: number;
+}
+
 class AuditMockGraphics {
   public ops: DrawRecord[] = [];
   public strokePathCount = 0;
   public strokeRectCount = 0;
   public pathYs: number[] = [];
   public pathXs: number[] = [];
+  public strokeBounds: StrokeBoundRecord[] = [];
+  private curPathXs: number[] = [];
+  private curPathYs: number[] = [];
   public lastFillColor = 0;
   public lastFillAlpha = 1;
   public lastLineWidth = 1;
@@ -197,6 +209,9 @@ class AuditMockGraphics {
     this.strokeRectCount = 0;
     this.pathYs = [];
     this.pathXs = [];
+    this.strokeBounds = [];
+    this.curPathXs = [];
+    this.curPathYs = [];
     return this;
   }
 
@@ -225,23 +240,29 @@ class AuditMockGraphics {
   }
 
   public beginPath(): this {
+    this.curPathXs = [];
+    this.curPathYs = [];
     return this;
   }
   public moveTo(x?: number, y?: number): this {
     if (x !== undefined) {
       this.pathXs.push(x);
+      this.curPathXs.push(x);
     }
     if (y !== undefined) {
       this.pathYs.push(y);
+      this.curPathYs.push(y);
     }
     return this;
   }
   public lineTo(x?: number, y?: number): this {
     if (x !== undefined) {
       this.pathXs.push(x);
+      this.curPathXs.push(x);
     }
     if (y !== undefined) {
       this.pathYs.push(y);
+      this.curPathYs.push(y);
     }
     return this;
   }
@@ -254,6 +275,30 @@ class AuditMockGraphics {
   public strokePath(): this {
     this.strokePathCount += 1;
     this.ops.push({ op: 'strokePath', color: this.lastLineColor, alpha: this.lastLineAlpha });
+    if (this.curPathXs.length > 0 && this.curPathYs.length > 0) {
+      let minX = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+      for (let i = 0; i < this.curPathXs.length; i += 1) {
+        const x = this.curPathXs[i]!;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+      for (let i = 0; i < this.curPathYs.length; i += 1) {
+        const y = this.curPathYs[i]!;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      this.strokeBounds.push({
+        minX,
+        maxX,
+        minY,
+        maxY,
+        lineWidth: this.lastLineWidth,
+        color: this.lastLineColor,
+      });
+    }
     return this;
   }
   public setDepth(): this {
@@ -469,6 +514,10 @@ interface SceneAccess {
   tetheredEscortScratch: Asher[];
   tetheredEscortDrawXScratch: number[];
   tetheredEscortDrawYScratch: number[];
+  nonBossMarkerAsherScratch: Asher[];
+  nonBossMarkerDrawXScratch: number[];
+  nonBossMarkerDrawYScratch: number[];
+  visualTimeMs: number;
   filteredAudioEventsScratch: SimEvent[];
   bossWarningPlateBottomY: number;
   lastBossBarHpCeil: number;
@@ -10193,6 +10242,191 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(py, 'Canvas2D lunge_surge chevron & dorsal spike Y >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
         expect(py, 'Canvas2D lunge_surge chevron & dorsal spike Y <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
       }
+    });
+
+    it('3. [6e8d695 P1-1] defers Pass 2 non-Boss drawAsherExpansionMarkers until AFTER all Pass 2 fodder bodies and BEFORE Pass 3 Boss body, with zero-GC scratch cleanup', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const taggedGrunt = makeIronspineAsher({
+        id: 4411,
+        isBoss: false,
+        kind: 'cinder-dart',
+        archetype: 'sprinter',
+        x: 270,
+        y: 360,
+        radius: 17,
+        hp: 40,
+        maxHp: 40,
+        shield: 0,
+        maxShield: 0,
+        emberChargeCount: 3,
+        ruptureMarkTicksLeft: 30,
+        arcAnchorTicksLeft: 30,
+      });
+      const overlappingLaterGrunt: Asher = {
+        id: 4412,
+        kind: 'ash-crawler',
+        name: '灰行者',
+        archetype: 'crawler',
+        x: 272,
+        y: 362,
+        vx: 0,
+        vy: 30,
+        speed: 30,
+        radius: 17,
+        hp: 40,
+        maxHp: 40,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        contactDamage: 10,
+        reward: 1,
+        isBoss: false,
+        formIndex: 1,
+        hitFlashMs: 0,
+        emberChargeCount: 0,
+        ruptureMarkTicksLeft: 0,
+        arcAnchorTicksLeft: 0,
+      };
+      const overlappingBoss = makeBreachfangAsher({
+        id: 4413,
+        formIndex: 1,
+        x: 270,
+        y: 360,
+        entranceComplete: true,
+        emberChargeCount: 0,
+        ruptureMarkTicksLeft: 0,
+        arcAnchorTicksLeft: 0,
+      });
+      s.aimX = 270;
+      s.aimY = 760;
+      s.sim.ashers = [taggedGrunt, overlappingLaterGrunt, overlappingBoss];
+      (s as unknown as { renderInterp: { snap: (sim: unknown) => void } }).renderInterp.snap(s.sim);
+      s.worldGfx.clear();
+      s.fxGfx.clear();
+      s.renderWorld(1);
+
+      const ops = s.worldGfx.ops;
+      const taggedBodyIdx = ops.findIndex((o) => o.color === 0x2c313c);
+      let laterBodyLastIdx = -1;
+      for (let i = 0; i < ops.length; i += 1) {
+        if (ops[i]!.color === 0x4e5460) {
+          laterBodyLastIdx = i;
+        }
+      }
+      // drawAsherExpansionMarkers distinctive backing colors: rupture 0x13222a, ember 0x2a1618, arc anchor 0x262111
+      const markerColors = new Set([0x13222a, 0x2a1618, 0x262111]);
+      const markerIndices: number[] = [];
+      for (let i = 0; i < ops.length; i += 1) {
+        if (markerColors.has(ops[i]!.color)) {
+          markerIndices.push(i);
+        }
+      }
+      const bossBodyFirstIdx = ops.findIndex((o) => o.color === 0x3a2018);
+
+      expect(taggedBodyIdx).toBeGreaterThanOrEqual(0);
+      expect(laterBodyLastIdx).toBeGreaterThan(taggedBodyIdx);
+      expect(markerIndices.length).toBeGreaterThanOrEqual(3);
+      expect(bossBodyFirstIdx).toBeGreaterThan(laterBodyLastIdx);
+      for (const mIdx of markerIndices) {
+        expect(
+          mIdx,
+          'Pass 2 non-Boss expansion markers must render AFTER all Pass 2 fodder bodies',
+        ).toBeGreaterThan(laterBodyLastIdx);
+        expect(
+          mIdx,
+          'Pass 2 non-Boss expansion markers must render BEFORE Pass 3 Boss body',
+        ).toBeLessThan(bossBodyFirstIdx);
+      }
+
+      // Scratch arrays must be emptied after renderWorld and cleared on scene cleanup
+      expect(s.nonBossMarkerAsherScratch.length).toBe(0);
+      expect(s.nonBossMarkerDrawXScratch.length).toBe(0);
+      expect(s.nonBossMarkerDrawYScratch.length).toBe(0);
+      s.nonBossMarkerAsherScratch.push(taggedGrunt);
+      s.nonBossMarkerDrawXScratch.push(270);
+      s.nonBossMarkerDrawYScratch.push(360);
+      expect(typeof s.cleanupSceneLifecycle).toBe('function');
+      s.cleanupSceneLifecycle?.();
+      expect(s.nonBossMarkerAsherScratch.length).toBe(0);
+      expect(s.nonBossMarkerDrawXScratch.length).toBe(0);
+      expect(s.nonBossMarkerDrawYScratch.length).toBe(0);
+    });
+
+    it('4. [6e8d695 P1-2] Canvas2D bracketNeedsClip & bossHullNeedsClip account for stroke half-widths and outer Boss polygon vertices', () => {
+      const s = attachSceneMocks(new AshtideScene(), false);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      const eps = 1e-4;
+
+      const assertCanvas2DClipped = (label: string): void => {
+        for (const px of s.worldGfx.pathXs) {
+          expect(px, `${label}: pathX >= ROAD_LEFT`).toBeGreaterThanOrEqual(ROAD_LEFT - eps);
+          expect(px, `${label}: pathX <= ROAD_RIGHT`).toBeLessThanOrEqual(ROAD_RIGHT + eps);
+        }
+        for (const py of s.worldGfx.pathYs) {
+          expect(py, `${label}: pathY >= TOP_ENGAGE_Y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - eps);
+          expect(py, `${label}: pathY <= DEFENSE_LINE_Y`).toBeLessThanOrEqual(DEFENSE_LINE_Y + eps);
+        }
+        for (const sb of s.worldGfx.strokeBounds) {
+          const halfW = sb.lineWidth * 0.5;
+          expect(sb.minX - halfW, `${label}: stroke left >= ROAD_LEFT`).toBeGreaterThanOrEqual(ROAD_LEFT - eps);
+          expect(sb.maxX + halfW, `${label}: stroke right <= ROAD_RIGHT`).toBeLessThanOrEqual(ROAD_RIGHT + eps);
+          expect(sb.minY - halfW, `${label}: stroke top >= TOP_ENGAGE_Y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - eps);
+          expect(sb.maxY + halfW, `${label}: stroke bottom <= DEFENSE_LINE_Y`).toBeLessThanOrEqual(DEFENSE_LINE_Y + eps);
+        }
+      };
+
+      // 4A. Ashencrown near right guardrail: cx + (r + 2.5) <= ROAD_RIGHT, yet outer pauldron cx + 1.12*r > ROAD_RIGHT
+      const ashRight = makeAshencrownAsher({
+        id: 4421,
+        formIndex: 1,
+        shield: 0,
+        maxShield: 0,
+      });
+      const rAsh = computeBossVisualRadius(ashRight.radius);
+      const strideAsh = Math.sin(s.visualTimeMs * 0.011 + ashRight.id * 1.7) * 1.8;
+      const rxAshRight = ROAD_RIGHT - (rAsh + 3.0) - strideAsh * 0.38;
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, ashRight, rxAshRight, 320, 1, 'elite');
+      expect(s.worldGfx.pathXs.length).toBeGreaterThan(0);
+      assertCanvas2DClipped('Ashencrown right-edge hull');
+
+      // 4B. Ashencrown near top line: cy - (r + 2.5) >= TOP_ENGAGE_Y, yet crown apex cy - 1.08*r < TOP_ENGAGE_Y
+      const ryAshTop = TOP_ENGAGE_Y + rAsh + 3.0;
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, ashRight, 270, ryAshTop, 1, 'elite');
+      expect(s.worldGfx.pathYs.length).toBeGreaterThan(0);
+      assertCanvas2DClipped('Ashencrown top-edge hull');
+
+      // 4C. Ironspine near defense line: cy + (r + 2.5) <= DEFENSE_LINE_Y, yet prow cy + 1.18*r > DEFENSE_LINE_Y
+      const ironBottom = makeIronspineAsher({
+        id: 4422,
+        formIndex: 1,
+        shield: 0,
+        maxShield: 0,
+      });
+      const rIron = computeBossVisualRadius(ironBottom.radius);
+      const ryIronBottom = DEFENSE_LINE_Y - (rIron + 3.5);
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, ironBottom, 270, ryIronBottom, 1, 'elite');
+      expect(s.worldGfx.pathYs.length).toBeGreaterThan(0);
+      assertCanvas2DClipped('Ironspine bottom-edge hull');
+
+      // 4D. Ironspine elite brackets hugging left edge: cx - b = ROAD_LEFT + 1.0 (>= minX), yet cx - b - bracketBackW*0.5 < minX
+      const strideIron = Math.sin(s.visualTimeMs * 0.011 + ironBottom.id * 1.7) * 1.8;
+      const bIron = rIron * 1.28 * 0.96;
+      const rxIronBracketLeft = ROAD_LEFT + bIron + 1.0 - strideIron * 0.38;
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, ironBottom, rxIronBracketLeft, 360, 1, 'elite');
+      expect(s.worldGfx.pathXs.length).toBeGreaterThan(0);
+      assertCanvas2DClipped('Ironspine left-edge elite bracket half-width');
+
+      // 4E. Ironspine elite top chevron hugging top line: cy - r*1.28 = TOP_ENGAGE_Y + 1.0 (>= minY), yet cy - r*1.28 - 1.9 < minY
+      const ryIronChevronTop = TOP_ENGAGE_Y + rIron * 1.28 + 1.0;
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, ironBottom, 270, ryIronChevronTop, 1, 'elite');
+      expect(s.worldGfx.pathYs.length).toBeGreaterThan(0);
+      assertCanvas2DClipped('Ironspine top-edge elite chevron half-width');
     });
   });
 });

@@ -1319,6 +1319,34 @@ function drawAshencrownSpire(
       g.fillStyle(accentColor, accentAlpha);
       g.fillTriangle(mxL, myL, tx, ty, mxR, myR);
     }
+  } else if (clipBounds !== undefined) {
+    fillClippedTriangleCanvas2D(
+      g,
+      bxL,
+      byL,
+      tx,
+      ty,
+      bxR,
+      byR,
+      clipBounds.minX,
+      clipBounds.maxX,
+      clipBounds.minY,
+      clipBounds.maxY,
+    );
+    g.fillStyle(accentColor, accentAlpha);
+    fillClippedTriangleCanvas2D(
+      g,
+      mxL,
+      myL,
+      tx,
+      ty,
+      mxR,
+      myR,
+      clipBounds.minX,
+      clipBounds.maxX,
+      clipBounds.minY,
+      clipBounds.maxY,
+    );
   } else {
     g.beginPath();
     g.moveTo(bxL, byL);
@@ -3078,6 +3106,9 @@ export class AshtideScene extends Phaser.Scene {
   private readonly tetheredEscortScratch: Asher[] = [];
   private readonly tetheredEscortDrawXScratch: number[] = [];
   private readonly tetheredEscortDrawYScratch: number[] = [];
+  private readonly nonBossMarkerAsherScratch: Asher[] = [];
+  private readonly nonBossMarkerDrawXScratch: number[] = [];
+  private readonly nonBossMarkerDrawYScratch: number[] = [];
   private readonly filteredAudioEventsScratch: SimEvent[] = [];
   private readonly handledTurretHitAudioEventsScratch: SimEvent[] = [];
   private readonly handledHitAudioEventsScratch: SimEvent[] = [];
@@ -8808,6 +8839,9 @@ export class AshtideScene extends Phaser.Scene {
       this.tetheredEscortScratch.length = 0;
       this.tetheredEscortDrawXScratch.length = 0;
       this.tetheredEscortDrawYScratch.length = 0;
+      this.nonBossMarkerAsherScratch.length = 0;
+      this.nonBossMarkerDrawXScratch.length = 0;
+      this.nonBossMarkerDrawYScratch.length = 0;
       this.lastBossBarTetherCount = -1;
       this.resetBossHudCache();
       this.sweepCalloutTimerMs = 0;
@@ -8939,6 +8973,9 @@ export class AshtideScene extends Phaser.Scene {
     this.tetheredEscortScratch.length = 0;
     this.tetheredEscortDrawXScratch.length = 0;
     this.tetheredEscortDrawYScratch.length = 0;
+    this.nonBossMarkerAsherScratch.length = 0;
+    this.nonBossMarkerDrawXScratch.length = 0;
+    this.nonBossMarkerDrawYScratch.length = 0;
   }
 
   private clearBanishedAsherPhantoms(): void {
@@ -17362,7 +17399,7 @@ export class AshtideScene extends Phaser.Scene {
     this.bossInputScratch.tide = this.sim.tide;
     this.bossCacheAshersRef = this.sim.ashers;
 
-    // Pass 2 (Non-Boss Ashers; collect tethered escorts into reusable scratch arrays so halos draw AFTER all fodder)
+    // Pass 2 (Non-Boss Ashers; defer tethered escort halos & expansion markers into reusable scratch arrays so they draw AFTER all fodder and BEFORE Pass 3 Boss bodies)
     this.asherMarkerClipScratch.minX = this.sim.world.roadLeft;
     this.asherMarkerClipScratch.maxX = this.sim.world.roadRight;
     this.asherMarkerClipScratch.minY = bossBarActive
@@ -17377,88 +17414,82 @@ export class AshtideScene extends Phaser.Scene {
     this.tetheredEscortScratch.length = 0;
     this.tetheredEscortDrawXScratch.length = 0;
     this.tetheredEscortDrawYScratch.length = 0;
-    for (let i = 0; i < activeCount; i += 1) {
-      const asher = this.sim.ashers[i]!;
-      if (asher.isBoss) {
-        continue;
-      }
-      const pos = this.renderInterp.getAsherPos(asher, renderAlpha, this.interpPosScratch);
-      let drawX = pos.x;
-      const drawY = pos.y;
-      if (partingIntensity > 0.01) {
-        drawX += computePartingVisualOffsetX(
-          pos.x,
-          pos.y,
-          false,
-          bossWarn.corridorLaneX,
-          partingIntensity,
-          this.sim.world.roadLeft,
-          this.sim.world.roadRight,
-          asher.radius,
-        );
-      }
-      let lodTier = classifyHordeEntityLod(asher, activeCount, this.sim.world.defenseLineY);
-      // Prevent 200-entity near-breach LOD cliff: keep at most 24 grunts full-detail when >60 active
-      if (lodTier === 'standard' && activeCount > 60) {
-        if (nearStandardGruntBudget > 0) {
-          nearStandardGruntBudget -= 1;
-        } else {
-          lodTier = 'swarm_lod';
+    this.nonBossMarkerAsherScratch.length = 0;
+    this.nonBossMarkerDrawXScratch.length = 0;
+    this.nonBossMarkerDrawYScratch.length = 0;
+    try {
+      for (let i = 0; i < activeCount; i += 1) {
+        const asher = this.sim.ashers[i]!;
+        if (asher.isBoss) {
+          continue;
         }
-      }
-      if (lodTier === 'swarm_lod') {
-        swarmLodCount += 1;
-      } else if (lodTier === 'elite') {
-        eliteCount += 1;
-      }
-      this.drawAsher(g, asher, drawX, drawY, activeCount, lodTier);
-
-      if (asher.hp > 0 && asher.y + asher.radius > TOP_ENGAGE_Y) {
-        const emberCharges = asher.emberChargeCount ?? 0;
-        const ruptureActive = (asher.ruptureMarkTicksLeft ?? 0) > 0;
-        const arcAnchorActive = (asher.arcAnchorTicksLeft ?? 0) > 0;
-        if (emberCharges > 0 || ruptureActive || arcAnchorActive) {
-          this.asherMarkerScratch.ruptureActive = ruptureActive;
-          this.asherMarkerScratch.emberCharges = emberCharges;
-          this.asherMarkerScratch.arcAnchorActive = arcAnchorActive;
-          this.asherMarkerOptScratch.flashEnabled = this.accessibility.flashEnabled;
-          this.asherMarkerOptScratch.flashIntensity = worldFlashIntensity;
-          drawAsherExpansionMarkers(
-            g,
-            drawX,
-            drawY,
+        const pos = this.renderInterp.getAsherPos(asher, renderAlpha, this.interpPosScratch);
+        let drawX = pos.x;
+        const drawY = pos.y;
+        if (partingIntensity > 0.01) {
+          drawX += computePartingVisualOffsetX(
+            pos.x,
+            pos.y,
+            false,
+            bossWarn.corridorLaneX,
+            partingIntensity,
+            this.sim.world.roadLeft,
+            this.sim.world.roadRight,
             asher.radius,
-            this.asherMarkerScratch as AsherExpansionMarkersInput,
-            this.asherMarkerOptScratch as AsherMarkerDrawOptions,
           );
         }
-      }
-
-      if (
-        asher.summonerBossId !== undefined &&
-        asher.hp > 0 &&
-        asher.y + asher.radius > TOP_ENGAGE_Y
-      ) {
-        const summoner = this.findLivingShieldTetherBoss(asher.summonerBossId);
-        if (summoner !== null) {
-          const maxLinks = this.resolveShieldTetherMaxLinks(summoner);
-          let collectedForSummoner = 0;
-          for (let k = 0; k < this.tetheredEscortScratch.length; k += 1) {
-            if (this.tetheredEscortScratch[k]!.summonerBossId === summoner.id) {
-              collectedForSummoner += 1;
-            }
+        let lodTier = classifyHordeEntityLod(asher, activeCount, this.sim.world.defenseLineY);
+        // Prevent 200-entity near-breach LOD cliff: keep at most 24 grunts full-detail when >60 active
+        if (lodTier === 'standard' && activeCount > 60) {
+          if (nearStandardGruntBudget > 0) {
+            nearStandardGruntBudget -= 1;
+          } else {
+            lodTier = 'swarm_lod';
           }
-          if (collectedForSummoner < maxLinks) {
-            this.tetheredEscortScratch.push(asher);
-            this.tetheredEscortDrawXScratch.push(drawX);
-            this.tetheredEscortDrawYScratch.push(drawY);
+        }
+        if (lodTier === 'swarm_lod') {
+          swarmLodCount += 1;
+        } else if (lodTier === 'elite') {
+          eliteCount += 1;
+        }
+        this.drawAsher(g, asher, drawX, drawY, activeCount, lodTier);
+
+        if (
+          asher.hp > 0 &&
+          asher.y + asher.radius > TOP_ENGAGE_Y &&
+          ((asher.emberChargeCount ?? 0) > 0 ||
+            (asher.ruptureMarkTicksLeft ?? 0) > 0 ||
+            (asher.arcAnchorTicksLeft ?? 0) > 0)
+        ) {
+          this.nonBossMarkerAsherScratch.push(asher);
+          this.nonBossMarkerDrawXScratch.push(drawX);
+          this.nonBossMarkerDrawYScratch.push(drawY);
+        }
+
+        if (
+          asher.summonerBossId !== undefined &&
+          asher.hp > 0 &&
+          asher.y + asher.radius > TOP_ENGAGE_Y
+        ) {
+          const summoner = this.findLivingShieldTetherBoss(asher.summonerBossId);
+          if (summoner !== null) {
+            const maxLinks = this.resolveShieldTetherMaxLinks(summoner);
+            let collectedForSummoner = 0;
+            for (let k = 0; k < this.tetheredEscortScratch.length; k += 1) {
+              if (this.tetheredEscortScratch[k]!.summonerBossId === summoner.id) {
+                collectedForSummoner += 1;
+              }
+            }
+            if (collectedForSummoner < maxLinks) {
+              this.tetheredEscortScratch.push(asher);
+              this.tetheredEscortDrawXScratch.push(drawX);
+              this.tetheredEscortDrawYScratch.push(drawY);
+            }
           }
         }
       }
-    }
 
-    // Pass 2.5 (Tether Anchor Halos): drawn AFTER all Pass 2 fodder and BEFORE Pass 3 Boss bodies
-    try {
+      // Pass 2.5 (Tether Anchor Halos & Non-Boss Expansion Markers): drawn AFTER all Pass 2 fodder and BEFORE Pass 3 Boss bodies
       for (let i = 0; i < this.tetheredEscortScratch.length; i += 1) {
         this.drawTetherAnchorHalo(
           g,
@@ -17468,10 +17499,29 @@ export class AshtideScene extends Phaser.Scene {
           flashVisible,
         );
       }
+      for (let i = 0; i < this.nonBossMarkerAsherScratch.length; i += 1) {
+        const markerAsher = this.nonBossMarkerAsherScratch[i]!;
+        this.asherMarkerScratch.ruptureActive = (markerAsher.ruptureMarkTicksLeft ?? 0) > 0;
+        this.asherMarkerScratch.emberCharges = markerAsher.emberChargeCount ?? 0;
+        this.asherMarkerScratch.arcAnchorActive = (markerAsher.arcAnchorTicksLeft ?? 0) > 0;
+        this.asherMarkerOptScratch.flashEnabled = this.accessibility.flashEnabled;
+        this.asherMarkerOptScratch.flashIntensity = worldFlashIntensity;
+        drawAsherExpansionMarkers(
+          g,
+          this.nonBossMarkerDrawXScratch[i]!,
+          this.nonBossMarkerDrawYScratch[i]!,
+          markerAsher.radius,
+          this.asherMarkerScratch as AsherExpansionMarkersInput,
+          this.asherMarkerOptScratch as AsherMarkerDrawOptions,
+        );
+      }
     } finally {
       this.tetheredEscortScratch.length = 0;
       this.tetheredEscortDrawXScratch.length = 0;
       this.tetheredEscortDrawYScratch.length = 0;
+      this.nonBossMarkerAsherScratch.length = 0;
+      this.nonBossMarkerDrawXScratch.length = 0;
+      this.nonBossMarkerDrawYScratch.length = 0;
     }
 
     // Pass 3 (Boss Bodies, Crowns, Shields, Telegraphs): ALWAYS ON TOP of overlapping grunts & escorts
@@ -19958,11 +20008,14 @@ export class AshtideScene extends Phaser.Scene {
         const bracketBackW = bracketW + 2.0;
         const b = ringR * 0.96;
         const arm = Math.max(5, ringR * 0.34);
+        const bracketPad = bracketBackW * 0.5;
+        // 3.8 * 0.5 = 1.9px half-width; 2.2px also clears Canvas2D apex miter overshoot (2.11px)
+        const chevronPad = 2.2;
         const bracketNeedsClip =
-          cx - b < WORLD_HIGHWAY_CLIP_BOUNDS.minX ||
-          cx + b > WORLD_HIGHWAY_CLIP_BOUNDS.maxX ||
-          Math.min(cy - b, cy - r * 1.28) < WORLD_HIGHWAY_CLIP_BOUNDS.minY ||
-          cy + b > WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
+          cx - b - bracketPad < WORLD_HIGHWAY_CLIP_BOUNDS.minX ||
+          cx + b + bracketPad > WORLD_HIGHWAY_CLIP_BOUNDS.maxX ||
+          Math.min(cy - b - bracketPad, cy - r * 1.28 - chevronPad) < WORLD_HIGHWAY_CLIP_BOUNDS.minY ||
+          cy + b + bracketPad > WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
         if (hasFastTri || !isWarden || bracketNeedsClip) {
           // Dark backing pass (0x0d1015 @ 0.88, +2.0px wider) lifts WCAG 1.4.11 >= 3.8:1 over bare/1x/2x Bulwark aura (batched fillStyle on WebGL; clipped quads on Canvas2D non-Boss)
           if (hasFastTri) g.fillStyle(0x0d1015, 0.88);
@@ -20043,12 +20096,17 @@ export class AshtideScene extends Phaser.Scene {
 
     // Crisp hull outline + inner hull fill (zero strokePath/batchLine/earcut on WebGL and clipped Canvas2D non-Bosses / wall-hugging Bosses)
     let vCount: number;
+    const bossHullOuterR = r + hullStrokeWidth;
+    // Account for outer Boss hull vertex multipliers (Ashencrown X ±1.12 / top -1.08, Ironspine bottom +1.18 & side-tooth stride * 0.45) + stroke/miter margin
+    const bossHullPadX = bossHullOuterR * 1.12;
+    const bossHullPadTop = bossHullOuterR * 1.08;
+    const bossHullPadBottom = bossHullOuterR * 1.18 + Math.abs(stride) * 0.45;
     const bossHullNeedsClip =
       isWarden &&
-      (cx - (r + hullStrokeWidth) < WORLD_HIGHWAY_CLIP_BOUNDS.minX ||
-        cx + (r + hullStrokeWidth) > WORLD_HIGHWAY_CLIP_BOUNDS.maxX ||
-        cy - (r + hullStrokeWidth) < WORLD_HIGHWAY_CLIP_BOUNDS.minY ||
-        cy + (r + hullStrokeWidth) > WORLD_HIGHWAY_CLIP_BOUNDS.maxY);
+      (cx - bossHullPadX < WORLD_HIGHWAY_CLIP_BOUNDS.minX ||
+        cx + bossHullPadX > WORLD_HIGHWAY_CLIP_BOUNDS.maxX ||
+        cy - bossHullPadTop < WORLD_HIGHWAY_CLIP_BOUNDS.minY ||
+        cy + bossHullPadBottom > WORLD_HIGHWAY_CLIP_BOUNDS.maxY);
     if (hasFastTri || !isWarden || bossHullNeedsClip) {
       vCount = this.writeAsherHullVerts(
         asher,
