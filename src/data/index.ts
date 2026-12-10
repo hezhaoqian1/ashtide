@@ -75,9 +75,11 @@ export {
 } from './draft.ts';
 export { ASHLINGS, ASHLING_BY_ID } from './enemies.ts';
 export {
+  DEFAULT_BOSS_WARNING_LEAD_TICKS,
   TIDEBRINGERS,
   TIDEBRINGER_BY_ID,
   TIDEBRINGER_BY_TIDE,
   getTidebringerPresentation,
+  getTidebringerWarningLeadTicks,
 } from './tidebringers.ts';
 export { TIDES } from './tides.ts';
