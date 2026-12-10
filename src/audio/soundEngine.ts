@@ -711,16 +711,6 @@ function sampleScheduledGainEnvelope(env: ScheduledGainEnvelope, t: number): num
   return MIN_EXP_VALUE * (1 - tailRatio);
 }
 
-function isGainNodeLike(node: AudioNodeLike | null | undefined): node is GainNodeLike {
-  return (
-    node !== null &&
-    node !== undefined &&
-    'gain' in node &&
-    !('frequency' in node) &&
-    !('Q' in node)
-  );
-}
-
 function classifyVoiceCategory(throttleKey: string): VoiceCategory {
   if (
     throttleKey.startsWith('fire:') ||
@@ -1290,6 +1280,7 @@ export class ProceduralSoundEngine {
 
   resetMusic(): void {
     const shouldStaySuspended =
+      this.musicSuspendedByHost ||
       this.currentSettings.muted ||
       this.currentSettings.masterVolume <= 0 ||
       !this.isUnlocked ||
@@ -1297,10 +1288,7 @@ export class ProceduralSoundEngine {
     this.musicSuspendedByHost = shouldStaySuspended;
     this.musicHeavyDuckUntilSec = 0;
     if (this.musicEngine !== null) {
-      this.musicEngine.reset();
-      if (shouldStaySuspended) {
-        this.musicEngine.suspend(this.resolveSafeMusicTime());
-      }
+      this.musicEngine.reset(shouldStaySuspended);
     }
   }
 
@@ -6432,7 +6420,7 @@ export class ProceduralSoundEngine {
     scheduledSources: readonly ScheduledSourceEntry[],
     nodes: readonly AudioNodeLike[],
     slot: PreparedVoiceSlot,
-    gainEnvelopes: readonly ScheduledGainEnvelope[] = [],
+    gainEnvelopes: readonly ScheduledGainEnvelope[],
   ): boolean {
     const preemptCandidate = slot.preemptCandidate;
     this.preparedSlotScratch.preemptCandidate = null;
@@ -6548,40 +6536,22 @@ export class ProceduralSoundEngine {
         const targetStopTime = fadeStart + PREEMPT_STOP_PAD_SEC;
 
         let rampFailed = false;
-        if (gainEnvelopes.length > 0) {
-          for (let i = 0; i < gainEnvelopes.length; i += 1) {
-            const env = gainEnvelopes[i]!;
-            const gainParam = env.gainNode.gain;
-            try {
-              if (env.startTime > fadeStart) {
-                gainParam.cancelScheduledValues(fadeStart);
-                gainParam.setValueAtTime(0, fadeStart);
-              } else {
-                const liveGain = safeExpValue(sampleScheduledGainEnvelope(env, fadeStart));
-                gainParam.cancelScheduledValues(fadeStart);
-                gainParam.setValueAtTime(liveGain, fadeStart);
-                gainParam.exponentialRampToValueAtTime(MIN_EXP_VALUE, expEnd);
-                gainParam.linearRampToValueAtTime(0, linEnd);
-              }
-            } catch {
-              rampFailed = true;
+        for (let i = 0; i < gainEnvelopes.length; i += 1) {
+          const env = gainEnvelopes[i]!;
+          const gainParam = env.gainNode.gain;
+          try {
+            if (env.startTime > fadeStart) {
+              gainParam.cancelScheduledValues(fadeStart);
+              gainParam.setValueAtTime(0, fadeStart);
+            } else {
+              const liveGain = safeExpValue(sampleScheduledGainEnvelope(env, fadeStart));
+              gainParam.cancelScheduledValues(fadeStart);
+              gainParam.setValueAtTime(liveGain, fadeStart);
+              gainParam.exponentialRampToValueAtTime(MIN_EXP_VALUE, expEnd);
+              gainParam.linearRampToValueAtTime(0, linEnd);
             }
-          }
-        } else {
-          for (let i = 0; i < nodes.length; i += 1) {
-            const node = nodes[i];
-            if (!isGainNodeLike(node)) {
-              continue;
-            }
-            try {
-              const safeGain = safeExpValue(node.gain.value);
-              node.gain.cancelScheduledValues(fadeStart);
-              node.gain.setValueAtTime(safeGain, fadeStart);
-              node.gain.exponentialRampToValueAtTime(MIN_EXP_VALUE, expEnd);
-              node.gain.linearRampToValueAtTime(0, linEnd);
-            } catch {
-              rampFailed = true;
-            }
+          } catch {
+            rampFailed = true;
           }
         }
 

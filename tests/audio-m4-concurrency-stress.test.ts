@@ -896,8 +896,8 @@ describe('M4.2 Click-Free Preemption Fade-Out, Category-Budget-Aware Preemption 
       expect(ctx.sourceViolations).toEqual([]);
     });
 
-    it('[Red-Team R1 | P2-2] clamps poisoned gain.value (NaN, +-Infinity, negative) cleanly via safeExpValue and preserves strict fade invariants at near-ceiling ctx.currentTime = 1e9', () => {
-      // (a) Poisoned node.gain.value values clamp to 0.0001 and smoothly fade (no hard-release fallback, zero paramViolations)
+    it('[Red-Team R1 | P2-2] stays immune to poisoned gain.value (NaN, +-Infinity, negative) via analytical ADR sampling and preserves strict fade invariants at near-ceiling ctx.currentTime = 1e9', () => {
+      // (a) Poisoned node.gain.value values are bypassed by analytical ADR sampling (smooth live fade > 0.05, zero paramViolations)
       const poisonedValues = [
         Number.NaN,
         Number.POSITIVE_INFINITY,

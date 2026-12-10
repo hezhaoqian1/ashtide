@@ -3023,6 +3023,246 @@ describe('ProceduralMusicEngine', () => {
       assertAllVoiceEnvelopesValid(ctx);
       engine.dispose();
     });
+
+    it('[R3 Audit P1-2] syncs highWaterNowSec in attachGraphInternal() so pre-init triggerDuck survives attach(0) and ctx1->ctx2 switch catches cumulative drift', () => {
+      // Repro A: pre-init triggerDuck(..., 5.0) -> attachGraphIfNeeded(..., 0) -> update(..., 0.02)
+      {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+        engine.triggerDuck(0.25, 0.05, 0.2, 0.4, 5.0);
+        ctx.currentTime = 0;
+        expect(engine.attachGraphIfNeeded(ctx, masterGain, whiteBuf, pinkBuf, 0)).toBe(true);
+        ctx.currentTime = 0.02;
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 4, combatIntensity: 0.6 }),
+          0.02,
+        );
+        // Must NOT trigger spurious backwards jump from stale highWaterNowSec=5.0 -> pre-init duck scheduled at t=5.0..5.65 must survive intact!
+        ctx.currentTime = 5.05;
+        expect(engine.getTelemetry().duckGain).toBeCloseTo(0.25, 2);
+        engine.dispose();
+      }
+
+      // Repro B: ctx1 -> ctx2 switch at t = 10.0 followed by 30ms backwards drift (9.97 -> 9.94)
+      {
+        const h1 = createHarness();
+        const h2 = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+        h1.ctx.currentTime = 1.0;
+        engine.update(
+          h1.ctx,
+          h1.masterGain,
+          h1.whiteBuf,
+          h1.pinkBuf,
+          makeState({ phase: 'combat', tide: 4 }),
+          1.0,
+        );
+
+        // Switch directly to ctx2 at t = 10.0
+        h2.ctx.currentTime = 10.0;
+        engine.update(
+          h2.ctx,
+          h2.masterGain,
+          h2.whiteBuf,
+          h2.pinkBuf,
+          makeState({ phase: 'combat', tide: 6, combatIntensity: 0.8 }),
+          10.0,
+        );
+        expect(engine.getTelemetry().activeMusicVoices).toBeGreaterThan(0);
+        const staleOscs = [...h2.ctx.oscillators];
+        expect(staleOscs.length).toBeGreaterThan(0);
+
+        // Drift backwards in two 30ms steps (9.97 -> 9.94 = -60ms below 10.0 > 50ms threshold)
+        h2.ctx.currentTime = 9.97;
+        engine.update(
+          h2.ctx,
+          h2.masterGain,
+          h2.whiteBuf,
+          h2.pinkBuf,
+          makeState({ phase: 'combat', tide: 6, combatIntensity: 0.8 }),
+          9.97,
+        );
+        h2.ctx.currentTime = 9.94;
+        engine.update(
+          h2.ctx,
+          h2.masterGain,
+          h2.whiteBuf,
+          h2.pinkBuf,
+          makeState({ phase: 'combat', tide: 6, combatIntensity: 0.8 }),
+          9.94,
+        );
+
+        for (const osc of staleOscs) {
+          expect(osc.disconnectCount).toBeGreaterThanOrEqual(1);
+        }
+        assertAllVoiceEnvelopesValid(h2.ctx);
+        engine.dispose();
+      }
+    });
+
+    it('[R3 Audit P1-3] honors highWaterNowSec in resolveNowSec() so getTelemetry()/setVolume() never ratchet lastUpdateNowSec backwards without clearing stale voices', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      // Spawn voices ending cleanly at lastUpdateNowSec = 10.00
+      ctx.currentTime = 10.0;
+      engine.update(
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ phase: 'combat', tide: 6, combatIntensity: 0.8 }),
+        10.0,
+      );
+      expect(engine.getTelemetry().activeMusicVoices).toBeGreaterThan(0);
+      const staleOscs = [...ctx.oscillators];
+      expect(staleOscs.length).toBeGreaterThan(0);
+
+      // Advance ctx.currentTime to 10.03 via getTelemetry(), then jump back to 9.96 (-70ms vs 10.03, only -40ms vs lastUpdateNowSec=10.00) and call setVolume(0.6)
+      ctx.currentTime = 10.03;
+      engine.getTelemetry();
+
+      ctx.currentTime = 9.96;
+      engine.setVolume(0.6);
+
+      // Repeat ratcheting: 9.99 -> getTelemetry() -> 9.92 (-80ms below original 10.00!) -> setVolume(0.5)
+      ctx.currentTime = 9.99;
+      engine.getTelemetry();
+      ctx.currentTime = 9.92;
+      engine.setVolume(0.5);
+
+      // Regression exceeds 50ms from highWater (10.03 -> 9.96 / 9.92): MUST have triggered handleBackwardsClockJump & cleared stale 10.x oscillators!
+      for (const osc of staleOscs) {
+        expect(osc.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+
+      // Cumulative 30ms ctx.currentTime drift via setVolume() (10.00 -> 9.97 -> 9.94 = -60ms > 50ms) MUST also clear stale 10.x voices!
+      {
+        const hDrift = createHarness();
+        const engDrift = new ProceduralMusicEngine({ musicVolume: 0.5 });
+        hDrift.ctx.currentTime = 10.0;
+        engDrift.update(
+          hDrift.ctx,
+          hDrift.masterGain,
+          hDrift.whiteBuf,
+          hDrift.pinkBuf,
+          makeState({ phase: 'combat', tide: 6, combatIntensity: 0.8 }),
+          10.0,
+        );
+        const driftOscs = [...hDrift.ctx.oscillators];
+        expect(driftOscs.length).toBeGreaterThan(0);
+
+        hDrift.ctx.currentTime = 9.97;
+        engDrift.setVolume(0.6);
+        hDrift.ctx.currentTime = 9.94;
+        engDrift.setVolume(0.5);
+
+        for (const osc of driftOscs) {
+          expect(osc.disconnectCount).toBeGreaterThanOrEqual(1);
+        }
+        assertAllVoiceEnvelopesValid(hDrift.ctx);
+        engDrift.dispose();
+      }
+
+      // Repro A: valid lookahead triggerDuck(1.2) at unchanged ctx.currentTime=1.0 -> read-only getTelemetry() MUST preserve active voices and future duck!
+      {
+        const hA = createHarness();
+        const engA = new ProceduralMusicEngine({ musicVolume: 0.5 });
+        hA.ctx.currentTime = 1.0;
+        engA.update(
+          hA.ctx,
+          hA.masterGain,
+          hA.whiteBuf,
+          hA.pinkBuf,
+          makeState({ phase: 'combat', tide: 6, combatIntensity: 0.8 }),
+          1.0,
+        );
+        expect(engA.getTelemetry().activeMusicVoices).toBeGreaterThan(0);
+        engA.triggerDuck(0.3, 0.02, 0.2, 0.4, 1.2);
+        // ctx.currentTime is STILL 1.0 -> getTelemetry() MUST NOT kill voices or wipe the t=1.2 duck!
+        const telA = engA.getTelemetry();
+        expect(telA.activeMusicVoices).toBeGreaterThan(0);
+        hA.ctx.currentTime = 1.25;
+        expect(engA.getTelemetry().duckGain).toBeCloseTo(0.3, 2);
+        assertAllVoiceEnvelopesValid(hA.ctx);
+        engA.dispose();
+      }
+
+      // Repro B: caller-driven virtual time (ctx.currentTime = 0, update(..., 1.0)) -> getTelemetry()/setVolume() MUST preserve active voices!
+      {
+        const hB = createHarness();
+        const engB = new ProceduralMusicEngine({ musicVolume: 0.5 });
+        hB.ctx.currentTime = 0;
+        engB.update(
+          hB.ctx,
+          hB.masterGain,
+          hB.whiteBuf,
+          hB.pinkBuf,
+          makeState({ phase: 'combat', tide: 5, combatIntensity: 0.7 }),
+          1.0,
+        );
+        expect(engB.getTelemetry().activeMusicVoices).toBeGreaterThan(0);
+        engB.setVolume(0.6);
+        expect(engB.getTelemetry().activeMusicVoices).toBeGreaterThan(0);
+        assertAllVoiceEnvelopesValid(hB.ctx);
+        engB.dispose();
+      }
+
+      assertAllVoiceEnvelopesValid(ctx);
+      engine.dispose();
+    });
+
+    it('[R3 Audit P2-1] prevents setVolume(0) and setEnabled(false) from emitting spurious ops while suspended or Zeno-restarting active fade-to-0 ramps', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      ctx.currentTime = 1.0;
+      engine.update(
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ phase: 'combat', tide: 5, combatIntensity: 0.7 }),
+        1.0,
+      );
+      const busGain = ctx.gains[1]!.gain;
+
+      // 1. Repeated setVolume(0) across consecutive frames MUST NOT cancel & Zeno-restart the 25ms fade-to-0
+      ctx.currentTime = 1.1;
+      engine.setVolume(0);
+      const opsAfterFirstZero = busGain.ops.length;
+      ctx.currentTime = 1.11;
+      engine.setVolume(0);
+      ctx.currentTime = 1.12;
+      engine.setVolume(0);
+      expect(busGain.ops.length).toBe(opsAfterFirstZero);
+
+      // 2. While suspended (busLastTargetGain === 0), setVolume(0) and setEnabled(false) emit 0 spurious bus ops
+      ctx.currentTime = 1.3;
+      engine.setVolume(0.5);
+      engine.update(
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ phase: 'combat', tide: 5, combatIntensity: 0.7 }),
+        1.3,
+      );
+      ctx.currentTime = 1.4;
+      engine.suspend(1.4);
+      const opsAfterSuspend = busGain.ops.length;
+      ctx.currentTime = 1.41;
+      engine.setVolume(0);
+      engine.setEnabled(false);
+      expect(busGain.ops.length).toBe(opsAfterSuspend);
+
+      assertAllVoiceEnvelopesValid(ctx);
+      engine.dispose();
+    });
   });
 
   describe('static hygiene invariants on src/audio/musicEngine.ts', () => {

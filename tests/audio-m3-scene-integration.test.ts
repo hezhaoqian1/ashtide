@@ -2214,6 +2214,98 @@ describe('M3.3 Adaptive Music Integration & R2 Polish', () => {
 
       s.events.emit('shutdown');
     });
+
+    it('[R3 Audit P1-1] preserves host-suspended music state across suspendMusic()/tabHidden/Phaser pause -> resetMusic()/startNewRun() with zero spurious duck or bus ramp ops', () => {
+      // (a) suspendMusic() -> resetMusic() on unmuted running context
+      {
+        const ctx = new MockAudioContext();
+        const engine = new ProceduralSoundEngine({
+          contextFactory: () => ctx,
+          seed: 0x33211,
+        });
+        engine.unlock();
+        ctx.currentTime = 1.0;
+        engine.updateMusic(makeMusicState({ phase: 'combat', tide: 5 }), 1.0);
+        expect(engine.getMusicTelemetry().playing).toBe(true);
+        const duckGainNode = ctx.gains[2]!;
+        const musicBus = ctx.gains[3]!;
+
+        ctx.currentTime = 1.1;
+        engine.suspendMusic(1.1);
+        const busOpsAfterSuspend = musicBus.gain.ops.length;
+
+        // resetMusic() while host-suspended MUST NOT clear musicSuspendedByHost or spam duplicate bus ramps
+        engine.resetMusic();
+        expect(musicBus.gain.ops.length).toBe(busOpsAfterSuspend);
+        const duckOpsAfterReset = duckGainNode.gain.ops.length;
+
+        ctx.currentTime = 1.2;
+        expect(engine.playTurretHit()).toBe(true);
+        expect(engine.playBossSpawn('铁脊执潮者')).toBe(true);
+        expect(duckGainNode.gain.ops.length).toBe(duckOpsAfterReset);
+        expect(engine.getMusicTelemetry().duckGain).toBe(1);
+
+        // setMusicVolume(0.6) while still suspended MUST emit 0 bus ops
+        engine.setMusicVolume(0.6);
+        expect(musicBus.gain.ops.length).toBe(busOpsAfterSuspend);
+
+        // Next active updateMusic() cleanly resumes
+        ctx.currentTime = 1.5;
+        engine.updateMusic(makeMusicState({ phase: 'combat', tide: 5 }), 1.5);
+        expect(engine.getMusicTelemetry().playing).toBe(true);
+        engine.dispose();
+      }
+
+      // (b) updateMusic({ tabHidden: true }) -> resetMusic()
+      {
+        const ctx = new MockAudioContext();
+        const engine = new ProceduralSoundEngine({
+          contextFactory: () => ctx,
+          seed: 0x33212,
+        });
+        engine.unlock();
+        ctx.currentTime = 1.0;
+        engine.updateMusic(makeMusicState({ phase: 'combat', tide: 5 }), 1.0);
+        const duckGainNode = ctx.gains[2]!;
+        const musicBus = ctx.gains[3]!;
+
+        ctx.currentTime = 1.1;
+        engine.updateMusic(makeMusicState({ phase: 'combat', tide: 5, tabHidden: true }), 1.1);
+        const busOpsAfterHide = musicBus.gain.ops.length;
+
+        engine.resetMusic();
+        const duckOpsAfterReset = duckGainNode.gain.ops.length;
+        ctx.currentTime = 1.2;
+        expect(engine.playTurretHit()).toBe(true);
+        engine.setMusicVolume(0.5);
+        expect(duckGainNode.gain.ops.length).toBe(duckOpsAfterReset);
+        expect(musicBus.gain.ops.length).toBe(busOpsAfterHide);
+        engine.dispose();
+      }
+
+      // (c) Phaser PAUSE -> startNewRun() (on unblurred visible tab) keeps music suspended until next update()
+      {
+        const { scene, s, audioCtx, soundEngine } = createLiveSceneHarness();
+        audioCtx.currentTime = 1.0;
+        scene.update(16, 16);
+        expect(soundEngine.getMusicTelemetry().playing).toBe(true);
+        const duckGain = audioCtx.gains[2]!;
+        const musicBus = audioCtx.gains[3]!;
+
+        s.events.emit('pause');
+        const busOpsAfterPause = musicBus.gain.ops.length;
+
+        s.startNewRun(303);
+        const duckOpsAfterRestart = duckGain.gain.ops.length;
+        audioCtx.currentTime = 1.25;
+        expect(soundEngine.playTurretHit()).toBe(true);
+        soundEngine.setMusicVolume(0.55);
+        expect(duckGain.gain.ops.length).toBe(duckOpsAfterRestart);
+        expect(musicBus.gain.ops.length).toBe(busOpsAfterPause);
+
+        s.events.emit('shutdown');
+      }
+    });
   });
 
   // ==========================================================================

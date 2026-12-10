@@ -185,17 +185,49 @@ class CaptureOscillatorNode
   stoppedAt: number | null = null;
   private endedFired = false;
 
+  private readonly onViolation?: ((msg: string) => void) | undefined;
+
   constructor(onViolation?: (msg: string) => void) {
     super();
+    this.onViolation = onViolation;
     this.frequency = new CaptureAudioParam(440, onViolation);
   }
 
   start(when = 0): void {
+    if (this.startedAt !== null) {
+      const msg = 'OscillatorNode.start() cannot be called more than once';
+      this.onViolation?.(msg);
+      throw new Error(msg);
+    }
+    if (!Number.isFinite(when) || when < 0) {
+      const msg = `OscillatorNode.start requires finite when >= 0, got ${when}`;
+      this.onViolation?.(msg);
+      throw new RangeError(msg);
+    }
     this.startedAt = when;
   }
 
-  stop(when = 0): void {
-    this.stoppedAt = when;
+  stop(when?: number): void {
+    if (this.startedAt === null) {
+      const msg = 'OscillatorNode.stop() called before start()';
+      this.onViolation?.(msg);
+      throw new Error(msg);
+    }
+    if (when !== undefined) {
+      if (!Number.isFinite(when) || when < 0) {
+        const msg = `OscillatorNode.stop requires finite when >= 0, got ${when}`;
+        this.onViolation?.(msg);
+        throw new RangeError(msg);
+      }
+      if (when < this.startedAt) {
+        const msg = `OscillatorNode.stop (${when}) cannot precede start (${this.startedAt})`;
+        this.onViolation?.(msg);
+        throw new RangeError(msg);
+      }
+      this.stoppedAt = when;
+    } else {
+      this.stoppedAt = this.startedAt;
+    }
   }
 
   triggerEnded(): void {
@@ -221,14 +253,64 @@ class CaptureBufferSourceNode
   startedOffset: number | undefined = undefined;
   stoppedAt: number | null = null;
   private endedFired = false;
+  private readonly onViolation?: ((msg: string) => void) | undefined;
+
+  constructor(onViolation?: (msg: string) => void) {
+    super();
+    this.onViolation = onViolation;
+  }
 
   start(when = 0, offset?: number): void {
+    if (this.startedAt !== null) {
+      const msg = 'AudioBufferSourceNode.start() cannot be called more than once';
+      this.onViolation?.(msg);
+      throw new Error(msg);
+    }
+    if (!Number.isFinite(when) || when < 0) {
+      const msg = `AudioBufferSourceNode.start requires finite when >= 0, got ${when}`;
+      this.onViolation?.(msg);
+      throw new RangeError(msg);
+    }
+    if (offset !== undefined) {
+      if (!Number.isFinite(offset) || offset < 0) {
+        const msg = `AudioBufferSourceNode.start requires finite offset >= 0, got ${offset}`;
+        this.onViolation?.(msg);
+        throw new RangeError(msg);
+      }
+      if (this.buffer !== null && this.buffer.sampleRate > 0 && this.buffer.length > 0) {
+        const durationSec = this.buffer.length / this.buffer.sampleRate;
+        if (offset >= durationSec) {
+          const msg = `AudioBufferSourceNode.start offset (${offset}) >= bufferDuration (${durationSec})`;
+          this.onViolation?.(msg);
+          throw new RangeError(msg);
+        }
+      }
+    }
     this.startedAt = when;
     this.startedOffset = offset;
   }
 
-  stop(when = 0): void {
-    this.stoppedAt = when;
+  stop(when?: number): void {
+    if (this.startedAt === null) {
+      const msg = 'AudioBufferSourceNode.stop() called before start()';
+      this.onViolation?.(msg);
+      throw new Error(msg);
+    }
+    if (when !== undefined) {
+      if (!Number.isFinite(when) || when < 0) {
+        const msg = `AudioBufferSourceNode.stop requires finite when >= 0, got ${when}`;
+        this.onViolation?.(msg);
+        throw new RangeError(msg);
+      }
+      if (when < this.startedAt) {
+        const msg = `AudioBufferSourceNode.stop (${when}) cannot precede start (${this.startedAt})`;
+        this.onViolation?.(msg);
+        throw new RangeError(msg);
+      }
+      this.stoppedAt = when;
+    } else {
+      this.stoppedAt = this.startedAt;
+    }
   }
 
   triggerEnded(): void {
@@ -311,7 +393,7 @@ class CaptureAudioContext implements AudioContextLike {
   }
 
   createBufferSource(): CaptureBufferSourceNode {
-    const n = new CaptureBufferSourceNode();
+    const n = new CaptureBufferSourceNode(this.onViolation);
     this.bufs.push(n);
     this.allSources.push(n);
     this.allVoiceNodes.push(n);

@@ -502,6 +502,7 @@ export class ProceduralMusicEngine {
   private lastUpdateNowSec = 0;
   private highWaterNowSec = 0;
   private lastCtxTime = 0;
+  private highWaterCtxTime = 0;
 
   // Scratch fields populated by scheduleADREnvelope (zero per-voice heap allocation)
   private lastAdrPeak = MIN_EXP_VALUE;
@@ -596,7 +597,9 @@ export class ProceduralMusicEngine {
       this.nextStepTime = -1;
       if (this.isGraphInitialized()) {
         const now = this.resolveNowSec();
-        this.rampBusGain(0, 0.025, now, true);
+        if (!this.suspended) {
+          this.rampBusGain(0, 0.025, now, false);
+        }
         this.stopAllVoicesWithFade(now);
       } else {
         this.stopAllVoicesImmediate();
@@ -630,7 +633,9 @@ export class ProceduralMusicEngine {
       this.nextStepTime = -1;
       if (this.isGraphInitialized()) {
         const now = this.resolveNowSec();
-        this.rampBusGain(0, 0.025, now, true);
+        if (!this.suspended) {
+          this.rampBusGain(0, 0.025, now, false);
+        }
         this.stopAllVoicesWithFade(now);
       } else {
         this.stopAllVoicesImmediate();
@@ -671,7 +676,9 @@ export class ProceduralMusicEngine {
     }
   }
 
-  reset(): void {
+  reset(keepSuspended = false): void {
+    const nextSuspended = Boolean(keepSuspended);
+    const hadNonZeroBusTarget = this.busLastTargetGain > 0.002;
     this.stopAllVoicesImmediate();
     this.rngState = this.baseSeed;
     this.currentMode = 'silent';
@@ -681,7 +688,7 @@ export class ProceduralMusicEngine {
     this.currentBpm = 0;
     this.currentModeMixGain = 0;
     this.playing = false;
-    this.suspended = false;
+    this.suspended = nextSuspended;
     this.defeatPadTriggered = false;
     this.nextStepTime = -1;
     this.stepIndex = 0;
@@ -697,6 +704,7 @@ export class ProceduralMusicEngine {
     this.lastUpdateNowSec = resetNow;
     this.highWaterNowSec = resetNow;
     this.lastCtxTime = resetNow;
+    this.highWaterCtxTime = resetNow;
 
     this.resetDuckTracker(resetNow);
     this.resetRampTrackers(resetNow, 0, this.filterLastTargetHz, this.qLastTargetVal);
@@ -711,7 +719,9 @@ export class ProceduralMusicEngine {
       } catch {
         // Ignore closed or invalid context state.
       }
-      this.rampBusGain(0, 0.02, resetNow, true);
+      if (!nextSuspended || hadNonZeroBusTarget) {
+        this.rampBusGain(0, 0.02, resetNow, true);
+      }
     }
   }
 
@@ -1228,10 +1238,13 @@ export class ProceduralMusicEngine {
       this.musicBus = bus;
 
       this.lastUpdateNowSec = safeNow;
-      this.lastCtxTime =
+      this.highWaterNowSec = safeNow;
+      const clampedAttachCtx =
         Number.isFinite(ctx.currentTime) && ctx.currentTime >= 0
           ? Math.min(ctx.currentTime, MAX_SAFE_INPUT_TIME_SEC)
           : safeNow;
+      this.lastCtxTime = clampedAttachCtx;
+      this.highWaterCtxTime = clampedAttachCtx;
 
       this.resetRampTrackers(safeNow, initBus, initHz, initQ);
 
@@ -2557,6 +2570,7 @@ export class ProceduralMusicEngine {
     this.lastUpdateNowSec = 0;
     this.highWaterNowSec = 0;
     this.lastCtxTime = 0;
+    this.highWaterCtxTime = 0;
     this.resetDuckTracker(0);
     this.resetRampTrackers(0, 0, 1200, 1.0);
   }
@@ -2610,7 +2624,11 @@ export class ProceduralMusicEngine {
       Number.isFinite(targetCtx.currentTime) &&
       targetCtx.currentTime >= 0
     ) {
-      this.lastCtxTime = Math.min(targetCtx.currentTime, MAX_SAFE_INPUT_TIME_SEC);
+      const clampedTargetCtx = Math.min(targetCtx.currentTime, MAX_SAFE_INPUT_TIME_SEC);
+      this.lastCtxTime = clampedTargetCtx;
+      if (clampedTargetCtx > this.highWaterCtxTime) {
+        this.highWaterCtxTime = clampedTargetCtx;
+      }
     }
   }
 
@@ -2622,6 +2640,20 @@ export class ProceduralMusicEngine {
 
     this.lastUpdateNowSec = safeNow;
     this.highWaterNowSec = safeNow;
+    const ctx = this.ctx;
+    if (
+      ctx !== null &&
+      ctx.state !== 'closed' &&
+      Number.isFinite(ctx.currentTime) &&
+      ctx.currentTime >= 0
+    ) {
+      const clampedCtx = Math.min(ctx.currentTime, MAX_SAFE_INPUT_TIME_SEC);
+      this.lastCtxTime = clampedCtx;
+      this.highWaterCtxTime = clampedCtx;
+    } else {
+      this.lastCtxTime = 0;
+      this.highWaterCtxTime = 0;
+    }
     this.nextStepTime = -1;
 
     // Clear voices from the prior clock domain so stale future timestamps cannot linger.
@@ -2702,23 +2734,33 @@ export class ProceduralMusicEngine {
       ctx.currentTime >= 0
     ) {
       const clampedCtxTime = Math.min(ctx.currentTime, MAX_SAFE_INPUT_TIME_SEC);
-      const clockRegressed = clampedCtxTime < this.lastCtxTime - BACKWARDS_CLOCK_THRESHOLD_SEC;
+      const highRef = Math.max(this.lastUpdateNowSec, this.highWaterNowSec);
+      const highCtxRef = Math.max(this.lastCtxTime, this.highWaterCtxTime);
+      const clockRegressed = clampedCtxTime < highCtxRef - BACKWARDS_CLOCK_THRESHOLD_SEC;
       const pinnedAtCeiling =
-        this.lastUpdateNowSec >= MAX_SAFE_INPUT_TIME_SEC - 1 &&
-        clampedCtxTime < this.lastUpdateNowSec - BACKWARDS_CLOCK_THRESHOLD_SEC;
+        highRef >= MAX_SAFE_INPUT_TIME_SEC - 1 &&
+        clampedCtxTime < highRef - BACKWARDS_CLOCK_THRESHOLD_SEC;
       if (clockRegressed || pinnedAtCeiling) {
-        const prevNow = this.lastUpdateNowSec;
         this.lastCtxTime = clampedCtxTime;
-        if (clampedCtxTime < prevNow - BACKWARDS_CLOCK_THRESHOLD_SEC) {
-          this.handleBackwardsClockJump(clampedCtxTime, prevNow);
-        } else {
-          this.lastUpdateNowSec = clampedCtxTime;
+        this.highWaterCtxTime = clampedCtxTime;
+        if (clampedCtxTime < highRef - BACKWARDS_CLOCK_THRESHOLD_SEC) {
+          this.handleBackwardsClockJump(clampedCtxTime, highRef);
+          return clampedCtxTime;
         }
-        return clampedCtxTime;
+        return Math.max(clampedCtxTime, this.lastUpdateNowSec);
       }
       if (clampedCtxTime >= this.lastUpdateNowSec) {
         this.lastCtxTime = clampedCtxTime;
+        if (clampedCtxTime > this.highWaterCtxTime) {
+          this.highWaterCtxTime = clampedCtxTime;
+        }
+        if (clampedCtxTime > this.highWaterNowSec) {
+          this.highWaterNowSec = clampedCtxTime;
+        }
         return clampedCtxTime;
+      }
+      if (clampedCtxTime > this.highWaterCtxTime) {
+        this.highWaterCtxTime = clampedCtxTime;
       }
     }
     return this.lastUpdateNowSec;
