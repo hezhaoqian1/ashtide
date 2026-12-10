@@ -1002,6 +1002,59 @@ describe('Resilience against negative, NaN, Infinity, and huge dtMs / inputs', (
         `[Audit R6 P2] drawClimaxTideRecede synthetic snapshot.flashFactor=${String(badFlash)} matches Flash-OFF`,
       ).toEqual(gfxOff.calls);
     }
+
+    // [Audit R7 P2] Unmasked synthetic Flash-ON snapshot test: construct active Flash-ON snapshots in
+    // BOTH Act 2 (2200ms, active shimmering motes + banner + curtain) and Act 3 (4000ms, lingering motes)
+    // so corrupted snapshot.flashFactor (NaN/±Infinity) cannot leak Flash-ON mote.alpha or shimmer.
+    const ctrlOn = new ClimaxVictoryOutroController();
+    ctrlOn.start(true);
+    const snapOnAct2 = ctrlOn.update(2200, { flashEnabled: true, flashIntensity: 1 });
+    expect(snapOnAct2.act).toBe('tide_recede');
+    expect(snapOnAct2.flashFactor).toBe(1);
+    expect(snapOnAct2.motes.some((m) => m.visible)).toBe(true);
+
+    const gfxOnAct2 = createStrictGraphicsMock();
+    drawClimaxTideRecede(gfxOnAct2, snapOnAct2);
+    const gfxOffAct2 = createStrictGraphicsMock();
+    drawClimaxTideRecede(gfxOffAct2, snapOnAct2, { flashEnabled: false, flashIntensity: 0 });
+    expect(
+      gfxOnAct2.calls,
+      '[Audit R7 P2] sanity: Act 2 Flash-ON draw must differ from Flash-OFF draw (unmasked)',
+    ).not.toEqual(gfxOffAct2.calls);
+
+    for (const badFlash of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const synthBadAct2 = createStrictGraphicsMock();
+      drawClimaxTideRecede(synthBadAct2, { ...snapOnAct2, flashFactor: badFlash });
+      assertAllCallsInsideViewport(synthBadAct2);
+      expect(
+        synthBadAct2.calls,
+        `[Audit R7 P2] Act 2 Flash-ON snapshot with flashFactor=${String(badFlash)} must match Flash-OFF identically`,
+      ).toEqual(gfxOffAct2.calls);
+    }
+
+    const snapOnAct3 = ctrlOn.update(1800, { flashEnabled: true, flashIntensity: 1 });
+    expect(snapOnAct3.act).toBe('settlement');
+    expect(snapOnAct3.flashFactor).toBe(1);
+    expect(snapOnAct3.motes.some((m) => m.visible)).toBe(true);
+
+    const gfxOnAct3 = createStrictGraphicsMock();
+    drawClimaxTideRecede(gfxOnAct3, snapOnAct3);
+    const gfxOffAct3 = createStrictGraphicsMock();
+    drawClimaxTideRecede(gfxOffAct3, snapOnAct3, { flashEnabled: false, flashIntensity: 0 });
+    expect(
+      gfxOnAct3.calls,
+      '[Audit R7 P2] sanity: Act 3 Flash-ON draw must differ from Flash-OFF draw (unmasked)',
+    ).not.toEqual(gfxOffAct3.calls);
+
+    for (const badFlash of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const synthBadAct3 = createStrictGraphicsMock();
+      drawClimaxTideRecede(synthBadAct3, { ...snapOnAct3, flashFactor: badFlash });
+      assertAllCallsInsideViewport(synthBadAct3);
+      expect(
+        synthBadAct3.calls,
+        `[Audit R7 P2] Act 3 Flash-ON snapshot with flashFactor=${String(badFlash)} must match Flash-OFF identically`,
+      ).toEqual(gfxOffAct3.calls);
+    }
   });
 
   it('keeps drawClimaxVictoryCrest finite and inside 540x960 under hostile inputs', () => {

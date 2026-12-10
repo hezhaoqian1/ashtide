@@ -14112,8 +14112,11 @@ function triggerHitCounterSalvo(
     const currentShotInterval = 1 / Math.max(0.05, effectiveFireRateNow);
     const staggerCap = currentShotInterval + fireStaggerSec;
     const curCd = sanitizeFinite(turret.fireCooldown, 0, 0, 1_000);
-    turret.fireCooldown = Math.min(Math.max(curCd, staggerCap), curCd + fireStaggerSec);
-    didApplyFireStagger = true;
+    const nextCd = Math.min(Math.max(curCd, staggerCap), curCd + fireStaggerSec);
+    if (nextCd > curCd) {
+      turret.fireCooldown = nextCd;
+      didApplyFireStagger = true;
+    }
   }
 
   if (counterCooldownSec > 0 && (firedCounterShot || didRefundHeat || didApplyFireStagger)) {

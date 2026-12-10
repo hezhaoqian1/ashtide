@@ -1150,6 +1150,10 @@ export function drawClimaxTideRecede(
   const recedeSec =
     Math.max(0, finiteOr(snapshot.elapsedMs, 0) - CLIMAX_OUTRO_DETONATION_END_MS) * 0.001;
   const wrappedSec = recedeSec % 600;
+  const recomputeMoteAlpha =
+    accessibility !== undefined ||
+    !Number.isFinite(snapshot.flashFactor) ||
+    snapshot.flashFactor !== flash;
   for (let i = 0; i < moteCount; i += 1) {
     const mote = motes[i];
     if (!mote || !mote.visible) {
@@ -1162,10 +1166,9 @@ export function drawClimaxTideRecede(
     const topFade = clamp01((my - MOTE_MIN_Y) / 44);
     const bottomFade = clamp01((MOTE_MAX_Y - my) / 44);
     const edgeTaper = Math.min(topFade, bottomFade);
-    const moteAlpha =
-      accessibility !== undefined
-        ? computeMoteAlpha(i, snapshot.act, snapshot.actElapsedMs, wrappedSec, flash) * edgeTaper
-        : clamp(finiteOr(mote.alpha, 0), 0, CLIMAX_OUTRO_MAX_WASH_ALPHA);
+    const moteAlpha = recomputeMoteAlpha
+      ? computeMoteAlpha(i, snapshot.act, snapshot.actElapsedMs, wrappedSec, flash) * edgeTaper
+      : clamp(finiteOr(mote.alpha, 0), 0, CLIMAX_OUTRO_MAX_WASH_ALPHA);
 
     if (moteAlpha <= 0.002) {
       continue;

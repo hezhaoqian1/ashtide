@@ -998,4 +998,155 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
       expect(fbSync.coreGlowAlpha, `R6-4d: BossDeathFx syncAccessibility bad=${String(bad)}`).toBe(0);
     }
   });
+
+  it('[Audit R8 P1-1] bounds extreme 1e308 coords/radius/roadBounds/timestamps and repeated 1e308 dtMs in BossDeathFxController', () => {
+    // R8-P1-1a: BossDeathFxController.triggerBossDeath rejects/caps extreme 1e308 coords, visualRadius, and roadBounds
+    const fxCoords = new BossDeathFxController();
+    fxCoords.triggerBossDeath(
+      1.5e308,
+      1.7e308,
+      1e308,
+      { left: 50, right: 490, top: 74, bottom: 820 },
+      77,
+      DEFAULT_ACCESSIBILITY,
+    );
+    // Advance past stage 2 (triggerAtMs=265) where safeX + safeRadius*0.52 would overflow to +Infinity
+    const fbCoords = fxCoords.update(300, DEFAULT_ACCESSIBILITY);
+    expect(Number.isFinite(fbCoords.triggeredBlastX), 'R8-P1-1a: triggeredBlastX finite').toBe(true);
+    expect(Number.isFinite(fbCoords.triggeredBlastY), 'R8-P1-1a: triggeredBlastY finite').toBe(true);
+    expect(Number.isFinite(fbCoords.coreGlowX), 'R8-P1-1a: coreGlowX finite').toBe(true);
+    expect(Number.isFinite(fbCoords.coreGlowY), 'R8-P1-1a: coreGlowY finite').toBe(true);
+    for (const blast of fxCoords.getActiveExplosionsView()) {
+      expect(Number.isFinite(blast.x), 'R8-P1-1a: blast.x finite').toBe(true);
+      expect(Number.isFinite(blast.y), 'R8-P1-1a: blast.y finite').toBe(true);
+    }
+    for (const ring of fxCoords.getActiveRingsView()) {
+      expect(Number.isFinite(ring.x), 'R8-P1-1a: ring.x finite').toBe(true);
+      expect(Number.isFinite(ring.y), 'R8-P1-1a: ring.y finite').toBe(true);
+    }
+
+    // R8-P1-1b: BossDeathFxController.update() caps stage.triggerAtMs and saturates sequenceElapsedMs across repeated 1e308 dtMs
+    const fxHugeTs = new BossDeathFxController();
+    fxHugeTs.triggerBossDeath(
+      270,
+      380,
+      40,
+      { left: 50, right: 490, top: 74, bottom: 820 },
+      78,
+      DEFAULT_ACCESSIBILITY,
+      { detonationTimestampsMs: [0, 1.5e308] },
+    );
+    fxHugeTs.update(1e308, DEFAULT_ACCESSIBILITY);
+    const fbHugeTs = fxHugeTs.update(1e308, DEFAULT_ACCESSIBILITY);
+    expect(
+      Number.isFinite(fxHugeTs.getSequenceElapsedMs()),
+      'R8-P1-1b: sequenceElapsedMs stays finite after repeated 1e308 updates',
+    ).toBe(true);
+    expect(
+      fxHugeTs.isActive(),
+      'R8-P1-1b: sequence completes cleanly even with huge detonationTimestampsMs',
+    ).toBe(false);
+    expect(Number.isFinite(fbHugeTs.coreGlowAlpha), 'R8-P1-1b: coreGlowAlpha finite').toBe(true);
+  });
+
+  it('[Audit R8 P1-2] guards (roadLeft + roadRight) * 0.5 overflow on 1e308 road bounds in BossPresentationController', () => {
+    const bpRoad = new BossPresentationController();
+    bpRoad.update(
+      {
+        tide: 1,
+        tideTick: 0,
+        pendingSpawns: [],
+        activeBoss: null,
+        roadLeft: 50,
+        roadRight: 490,
+        visualTimeMs: 0,
+      },
+      16,
+    );
+    const stRoad = bpRoad.update(
+      {
+        tide: 2,
+        tideTick: 0,
+        pendingSpawns: [],
+        activeBoss: null,
+        roadLeft: 1e308,
+        roadRight: 1.5e308,
+        visualTimeMs: 16,
+      },
+      16,
+    );
+    expect(
+      Number.isFinite(stRoad.warning.corridorLaneX),
+      'R8-P1-2: corridorLaneX stays finite on 1e308 roadLeft/roadRight',
+    ).toBe(true);
+    expect(
+      stRoad.warning.corridorLaneX,
+      'R8-P1-2: corridorLaneX falls back cleanly to default road center (270)',
+    ).toBe(270);
+  });
+
+  it('[Audit R8 P2-2] falls back to (0, -1) instead of (0, 0) in drawDeliveryProjectile when Math.hypot(vx, vy) overflows', () => {
+    const recordTris = () => {
+      const tris: number[][] = [];
+      let nonFinite = 0;
+      const g = {
+        fillStyle: () => {},
+        lineStyle: () => {},
+        fillRect: (...args: number[]) => {
+          for (const a of args) if (!Number.isFinite(a)) nonFinite += 1;
+        },
+        fillTriangle: (...args: number[]) => {
+          for (const a of args) if (!Number.isFinite(a)) nonFinite += 1;
+          tris.push(args);
+        },
+        fillCircle: (...args: number[]) => {
+          for (const a of args) if (!Number.isFinite(a)) nonFinite += 1;
+        },
+        strokeCircle: () => {},
+        fillEllipse: () => {},
+        beginPath: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        closePath: () => {},
+        fillPath: () => {},
+        strokePath: () => {},
+      };
+      return { g, tris, getNonFinite: () => nonFinite };
+    };
+    const recFallback = recordTris();
+    drawDeliveryProjectile(
+      recFallback.g as never,
+      {
+        x: 270,
+        y: 500,
+        vx: 0,
+        vy: -1,
+        radius: 5,
+        delivery: 'rapid_stream',
+      },
+      true,
+      1,
+      1000,
+    );
+    const recOverflow = recordTris();
+    drawDeliveryProjectile(
+      recOverflow.g as never,
+      {
+        x: 270,
+        y: 500,
+        vx: 1.5e308,
+        vy: 1.5e308,
+        radius: 5,
+        delivery: 'rapid_stream',
+      },
+      true,
+      1,
+      1000,
+    );
+    expect(recOverflow.getNonFinite(), 'R8-P2-2: zero non-finite args').toBe(0);
+    expect(
+      recOverflow.tris,
+      'R8-P2-2: overflowing vx/vy=1.5e308 matches canonical (0,-1) fallback geometry instead of collapsing to (0,0)',
+    ).toEqual(recFallback.tris);
+  });
 });

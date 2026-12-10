@@ -99,6 +99,9 @@ class FastIdMap {
   }
 
   set(id: number, value: number): void {
+    if (!Number.isInteger(id) || id < 0 || id > 1_048_576) {
+      throw new RangeError(`FastIdMap invalid entity id: ${String(id)}`);
+    }
     if (id >= this.values.length) {
       let cap = this.values.length;
       while (cap <= id) cap *= 2;
@@ -140,7 +143,7 @@ function updateMinPairRatioSq(
       const ax = a.x;
       const ay = a.y;
       const ar = a.radius;
-      if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(ar) || ar < 0) {
+      if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(ar) || ar <= 0) {
         return Number.NaN;
       }
       xs[count] = ax;
@@ -155,7 +158,7 @@ function updateMinPairRatioSq(
       const ax = a.x;
       const ay = a.y;
       const ar = a.radius;
-      if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(ar) || ar < 0) {
+      if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(ar) || ar <= 0) {
         return Number.NaN;
       }
       xs[count] = ax;

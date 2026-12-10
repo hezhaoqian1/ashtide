@@ -1648,6 +1648,42 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
       '0-shot / 0-heat-refund / 0-stagger counterbarrage must NOT burn cooldown',
     ).toBe(0);
 
+    // R8-P2-3: fireCooldown already >= staggerCap with 0 counterShots and 0 heat is a 0-delta stagger no-op
+    // and must NOT burn counterSalvoCooldownTicks either.
+    const staggerNoopState = createSimState(5104, {
+      maxHp: 200,
+      enableUpgrades: false,
+      tideProvider: makeStaticTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0 },
+        { count: 0 },
+      ),
+    });
+    staggerNoopState.cardMods.counterSalvoShots = 0;
+    staggerNoopState.cardMods.counterSalvoCooldownSec = 2.0;
+    staggerNoopState.cardMods.counterSalvoHeatRefund = 10;
+    staggerNoopState.cardMods.counterSalvoFireStaggerSec = 0.25;
+    staggerNoopState.cardMods.counterSalvoCooldownTicks = 0;
+    staggerNoopState.turret.heat = 0;
+    staggerNoopState.turret.overheated = false;
+    staggerNoopState.turret.fireCooldown = 10;
+    staggerNoopState.ashers.push(
+      makeTestAsher({
+        id: 985,
+        x: TURRET_X,
+        y: DEFENSE_LINE_Y,
+        radius: 14,
+        hp: 500,
+        maxHp: 500,
+        speed: 40,
+        contactDamage: 10,
+      }),
+    );
+    stepSim(staggerNoopState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(
+      staggerNoopState.cardMods.counterSalvoCooldownTicks,
+      'R8-P2-3: 0-delta fireStagger when fireCooldown >= staggerCap must NOT burn counterSalvoCooldownTicks',
+    ).toBe(0);
+
     // R5-1: Boss melee at DEFENSE_LINE_Y triggers #50 bulwark_slam knocking BOTH an earlier mover (k < i)
     // and the Boss itself (k === i) backward cleanly with preY resynced and zero forward teleport on separation.
     const ashrainOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);

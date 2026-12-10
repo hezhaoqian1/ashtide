@@ -1136,7 +1136,7 @@ const ENRAGE_VENT_DIRS_4 = new Float32Array([
 ]);
 
 function getUnitCircleTable(segs: number): Float32Array {
-  const count = Math.max(3, Math.trunc(segs));
+  const count = clamp(Number.isFinite(segs) ? Math.trunc(segs) : 3, 3, 256);
   let table = UNIT_CIRCLE_CACHE.get(count);
   if (table === undefined) {
     table = new Float32Array(count * 2);
@@ -1588,8 +1588,13 @@ export function fillThickLineFast(
     !Number.isFinite(y0) ||
     !Number.isFinite(x1) ||
     !Number.isFinite(y1) ||
+    Math.abs(x0) > 1e6 ||
+    Math.abs(y0) > 1e6 ||
+    Math.abs(x1) > 1e6 ||
+    Math.abs(y1) > 1e6 ||
     !Number.isFinite(width) ||
     width <= 0 ||
+    width > 1e4 ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -1601,6 +1606,10 @@ export function fillThickLineFast(
       !Number.isFinite(clipBounds.maxX) ||
       !Number.isFinite(clipBounds.minY) ||
       !Number.isFinite(clipBounds.maxY) ||
+      Math.abs(clipBounds.minX) > 1e6 ||
+      Math.abs(clipBounds.maxX) > 1e6 ||
+      Math.abs(clipBounds.minY) > 1e6 ||
+      Math.abs(clipBounds.maxY) > 1e6 ||
       !(clipBounds.minX < clipBounds.maxX) ||
       !(clipBounds.minY < clipBounds.maxY)
     ) {
@@ -1700,10 +1709,14 @@ export function drawPrecomputedArcFast(
     pts < 2 ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
+    Math.abs(cx) > 1e6 ||
+    Math.abs(cy) > 1e6 ||
     !Number.isFinite(r) ||
     r <= 0 ||
+    r > 1e4 ||
     !Number.isFinite(width) ||
     width <= 0 ||
+    width > 1e4 ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -1728,6 +1741,10 @@ export function drawPrecomputedArcFast(
       !Number.isFinite(maxX) ||
       !Number.isFinite(minY) ||
       !Number.isFinite(maxY) ||
+      Math.abs(minX) > 1e6 ||
+      Math.abs(maxX) > 1e6 ||
+      Math.abs(minY) > 1e6 ||
+      Math.abs(maxY) > 1e6 ||
       !(minX < maxX) ||
       !(minY < maxY) ||
       cx + boundR <= minX ||
@@ -1742,6 +1759,13 @@ export function drawPrecomputedArcFast(
       cx + boundR > maxX ||
       cy - boundR < minY ||
       cy + boundR > maxY;
+  }
+  for (let i = 0; i < pts; i += 1) {
+    const ux = table[i * 2]!;
+    const uy = table[i * 2 + 1]!;
+    if (!Number.isFinite(ux) || !Number.isFinite(uy) || Math.abs(ux) > 1e2 || Math.abs(uy) > 1e2) {
+      return;
+    }
   }
   if (typeof g.fillTriangle === 'function') {
     g.fillStyle(color, alpha);
@@ -1847,17 +1871,22 @@ export function drawPrecomputedRingFast(
   if (
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
+    Math.abs(cx) > 1e6 ||
+    Math.abs(cy) > 1e6 ||
     !Number.isFinite(r) ||
     r <= 0 ||
+    r > 1e4 ||
     !Number.isFinite(segs) ||
     !Number.isFinite(width) ||
     width <= 0 ||
+    width > 1e4 ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
     return;
   }
-  const table = getUnitCircleTable(segs);
+  const safeSegs = clamp(Math.trunc(segs), 3, 256);
+  const table = getUnitCircleTable(safeSegs);
   const count = table.length >> 1;
   const halfW = width * 0.5;
   const innerR = Math.max(0.5, r - halfW);
@@ -1878,6 +1907,10 @@ export function drawPrecomputedRingFast(
       !Number.isFinite(maxX) ||
       !Number.isFinite(minY) ||
       !Number.isFinite(maxY) ||
+      Math.abs(minX) > 1e6 ||
+      Math.abs(maxX) > 1e6 ||
+      Math.abs(minY) > 1e6 ||
+      Math.abs(maxY) > 1e6 ||
       !(minX < maxX) ||
       !(minY < maxY) ||
       cx + boundR <= minX ||
@@ -2005,7 +2038,7 @@ export function drawPrecomputedRingFast(
     return;
   }
   g.lineStyle(width, color, alpha);
-  strokePolyRing(g, cx, cy, r, segs);
+  strokePolyRing(g, cx, cy, r, safeSegs);
 }
 
 function fillClippedRectFast(
@@ -2041,7 +2074,7 @@ function fillClippedRectFast(
   }
 }
 
-function strokeClosedPolyFast(
+export function strokeClosedPolyFast(
   g: Phaser.GameObjects.Graphics,
   verts: Float64Array,
   vCount: number,
@@ -2056,6 +2089,7 @@ function strokeClosedPolyFast(
     verts.length < vCount * 2 ||
     !Number.isFinite(width) ||
     width <= 0 ||
+    width > 1e4 ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -2077,6 +2111,10 @@ function strokeClosedPolyFast(
       !Number.isFinite(maxX) ||
       !Number.isFinite(minY) ||
       !Number.isFinite(maxY) ||
+      Math.abs(minX) > 1e6 ||
+      Math.abs(maxX) > 1e6 ||
+      Math.abs(minY) > 1e6 ||
+      Math.abs(maxY) > 1e6 ||
       !(minX < maxX) ||
       !(minY < maxY)
     ) {
@@ -2087,13 +2125,23 @@ function strokeClosedPolyFast(
   let pMaxX = pMinX;
   let pMinY = verts[1]!;
   let pMaxY = pMinY;
-  if (!Number.isFinite(pMinX) || !Number.isFinite(pMinY)) {
+  if (
+    !Number.isFinite(pMinX) ||
+    !Number.isFinite(pMinY) ||
+    Math.abs(pMinX) > 1e6 ||
+    Math.abs(pMinY) > 1e6
+  ) {
     return;
   }
   for (let i = 1; i < vCount; i += 1) {
     const vx = verts[i * 2]!;
     const vy = verts[i * 2 + 1]!;
-    if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+    if (
+      !Number.isFinite(vx) ||
+      !Number.isFinite(vy) ||
+      Math.abs(vx) > 1e6 ||
+      Math.abs(vy) > 1e6
+    ) {
       return;
     }
     if (vx < pMinX) pMinX = vx;
@@ -2204,13 +2252,16 @@ export function fillPolyDisk(
   if (
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
+    Math.abs(cx) > 1e6 ||
+    Math.abs(cy) > 1e6 ||
     !Number.isFinite(r) ||
     r <= 0 ||
+    r > 1e4 ||
     !Number.isFinite(segs)
   ) {
     return;
   }
-  const table = getUnitCircleTable(segs);
+  const table = getUnitCircleTable(clamp(Math.trunc(segs), 3, 256));
   const count = table.length >> 1;
   let useClip = false;
   let minX = 0;
@@ -2227,6 +2278,10 @@ export function fillPolyDisk(
       !Number.isFinite(maxX) ||
       !Number.isFinite(minY) ||
       !Number.isFinite(maxY) ||
+      Math.abs(minX) > 1e6 ||
+      Math.abs(maxX) > 1e6 ||
+      Math.abs(minY) > 1e6 ||
+      Math.abs(maxY) > 1e6 ||
       !(minX < maxX) ||
       !(minY < maxY) ||
       cx + r <= minX ||
@@ -2303,13 +2358,16 @@ function strokePolyRing(
   if (
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
+    Math.abs(cx) > 1e6 ||
+    Math.abs(cy) > 1e6 ||
     !Number.isFinite(r) ||
     r <= 0 ||
+    r > 1e4 ||
     !Number.isFinite(segs)
   ) {
     return;
   }
-  const table = getUnitCircleTable(segs);
+  const table = getUnitCircleTable(clamp(Math.trunc(segs), 3, 256));
   const count = table.length >> 1;
   g.beginPath();
   g.moveTo(cx + table[0]! * r, cy + table[1]! * r);
@@ -19421,9 +19479,9 @@ export class AshtideScene extends Phaser.Scene {
   ): void {
     const r = asher.radius;
     const flashIntensity = flashVisible ? this.resolveSafeFlashIntensity() : 0;
-    const pulse = flashVisible
-      ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS + asher.id)
-      : 0;
+    const safeDrawTimeMs = Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0;
+    const pulseArg = safeDrawTimeMs * OVERHEAT_PULSE_RAD_PER_MS + asher.id;
+    const pulse = flashVisible && Number.isFinite(pulseArg) ? 0.5 + 0.5 * Math.sin(pulseArg) : 0;
     // WCAG >= 3.0:1 vs #25282f asphalt & strict 0% <= 50% <= 100% luminance
     const haloColor = flashVisible ? 0x7dd3fc : 0x5ea3cc;
     const haloAlpha = flashVisible
@@ -19453,7 +19511,8 @@ export class AshtideScene extends Phaser.Scene {
   ): void {
     const r = computeBossVisualRadius(asher.radius);
     const safeDrawTimeMs = Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0;
-    const stride = Math.sin(safeDrawTimeMs * 0.011 + asher.id * 1.7) * 1.8;
+    const strideArg = safeDrawTimeMs * 0.011 + asher.id * 1.7;
+    const stride = Number.isFinite(strideArg) ? Math.sin(strideArg) * 1.8 : 0;
     const cx = renderX + stride * 0.38;
     const cy = renderY;
 
@@ -19576,15 +19635,16 @@ export class AshtideScene extends Phaser.Scene {
       const maxLinks = this.resolveShieldTetherMaxLinks(asher);
       if (maxLinks > 0) {
         const flashIntensity = flashVisible ? this.resolveSafeFlashIntensity() : 0;
-        const pulse = flashVisible
-          ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
-          : 0;
+        const pulseArg = safeDrawTimeMs * OVERHEAT_PULSE_RAD_PER_MS;
+        const pulse =
+          flashVisible && Number.isFinite(pulseArg) ? 0.5 + 0.5 * Math.sin(pulseArg) : 0;
         // Steady #5ea3cc @ 0.78 (CR 3.81:1) <= 50% #7dd3fc @ 0.84 (CR 6.7:1) <= 100% #7dd3fc @ 0.94 (CR 8.0:1)
         const beamColor = flashVisible ? 0x7dd3fc : 0x5ea3cc;
         const beamAlpha = flashVisible
           ? clamp(0.8 + 0.14 * flashIntensity * (0.4 + 0.6 * pulse), 0.8, 0.96)
           : 0.78;
-        const nodeShift = flashVisible ? ((this.visualTimeMs * 0.0009) % 0.25) : 0;
+        const rawNodeShift = flashVisible ? (safeDrawTimeMs * 0.0009) % 0.25 : 0;
+        const nodeShift = Number.isFinite(rawNodeShift) ? rawNodeShift : 0;
         let drawnLinks = 0;
 
         for (let i = 0; i < this.sim.ashers.length; i += 1) {
@@ -20151,7 +20211,8 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     const safeDrawTimeMs = Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0;
-    const stride = Math.sin(safeDrawTimeMs * 0.011 + asher.id * 1.7) * 1.8;
+    const strideArg = safeDrawTimeMs * 0.011 + asher.id * 1.7;
+    const stride = Number.isFinite(strideArg) ? Math.sin(strideArg) * 1.8 : 0;
     const cx = renderX + stride * 0.38;
     const cy = renderY;
 
@@ -20894,7 +20955,8 @@ export class AshtideScene extends Phaser.Scene {
         const rimColor = hullStroke;
 
         // 1. Rotating 3-Law Astral Rings encircling the sovereign hull (1 ring F1 -> 2 rings F2 -> 3 rings F3, WCAG >= 3.07:1 even at Flash-OFF, strictly highway-clipped)
-        const rotPhase = safeDrawTimeMs * 0.0014;
+        const rawRotPhase = safeDrawTimeMs * 0.0014;
+        const rotPhase = Number.isFinite(rawRotPhase) ? rawRotPhase % (Math.PI * 2) : 0;
         const ringAlphaBase = flashVisible ? 0.84 + 0.12 * asherFlashIntensity : 0.82;
         const outerRingR = r + 10;
         for (let seg = 0; seg < 3; seg += 1) {

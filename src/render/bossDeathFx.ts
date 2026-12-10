@@ -77,6 +77,10 @@ const DEFAULT_ROAD_BOUNDS: BossDeathRoadBounds = {
 };
 
 const DEFAULT_VISUAL_RADIUS = 36;
+const MAX_FINITE_COORD_ABS = 1e6;
+const MAX_FINITE_RADIUS = 1e4;
+const MAX_STAGE_TRIGGER_MS = 60_000;
+const MAX_SEQUENCE_ELAPSED_MS = 1e12;
 const DEFAULT_PRNG_SEED = 0x9e3779b9;
 const MAX_PHYSICS_SUBSTEP_MS = 16;
 const MAX_SCRAP_UPDATE_SUBSTEPS = Math.ceil(SCRAP_FADE_END_MS / MAX_PHYSICS_SUBSTEP_MS) + 2;
@@ -434,13 +438,13 @@ function sanitizeSeed(seed: number | undefined, x: number, y: number): number {
 }
 
 function sanitizeRoadBounds(raw: BossDeathRoadBounds, out: MutableRoadBounds): void {
-  const leftFinite = Number.isFinite(raw.left);
-  const rightFinite = Number.isFinite(raw.right);
-  const topFinite = Number.isFinite(raw.top);
-  const bottomFinite = Number.isFinite(raw.bottom);
+  const leftValid = Number.isFinite(raw.left) && Math.abs(raw.left) <= MAX_FINITE_COORD_ABS;
+  const rightValid = Number.isFinite(raw.right) && Math.abs(raw.right) <= MAX_FINITE_COORD_ABS;
+  const topValid = Number.isFinite(raw.top) && Math.abs(raw.top) <= MAX_FINITE_COORD_ABS;
+  const bottomValid = Number.isFinite(raw.bottom) && Math.abs(raw.bottom) <= MAX_FINITE_COORD_ABS;
 
-  const validX = leftFinite && rightFinite && raw.right > raw.left;
-  const validY = topFinite && bottomFinite && raw.bottom > raw.top;
+  const validX = leftValid && rightValid && raw.right > raw.left;
+  const validY = topValid && bottomValid && raw.bottom > raw.top;
 
   out.left = validX ? raw.left : DEFAULT_ROAD_BOUNDS.left;
   out.right = validX ? raw.right : DEFAULT_ROAD_BOUNDS.right;
@@ -844,13 +848,17 @@ export class ScrapDebrisPool {
     const maxX = this.roadBounds.right - SCRAP_ROAD_MARGIN_X;
     const minY = this.roadBounds.top + SCRAP_ROAD_MARGIN_TOP;
     const maxY = this.roadBounds.bottom - SCRAP_ROAD_MARGIN_BOTTOM;
-    const centerX = (this.roadBounds.left + this.roadBounds.right) * 0.5;
-    const centerY = (this.roadBounds.top + this.roadBounds.bottom) * 0.5;
+    const centerX = this.roadBounds.left + (this.roadBounds.right - this.roadBounds.left) * 0.5;
+    const centerY = this.roadBounds.top + (this.roadBounds.bottom - this.roadBounds.top) * 0.5;
 
-    const safeOriginX = Number.isFinite(originX) ? originX : centerX;
-    const safeOriginY = Number.isFinite(originY) ? originY : centerY;
+    const safeOriginX =
+      Number.isFinite(originX) && Math.abs(originX) <= MAX_FINITE_COORD_ABS ? originX : centerX;
+    const safeOriginY =
+      Number.isFinite(originY) && Math.abs(originY) <= MAX_FINITE_COORD_ABS ? originY : centerY;
     const safeRadius =
-      Number.isFinite(visualRadius) && visualRadius > 0 ? visualRadius : DEFAULT_VISUAL_RADIUS;
+      Number.isFinite(visualRadius) && visualRadius > 0 && visualRadius <= MAX_FINITE_RADIUS
+        ? visualRadius
+        : DEFAULT_VISUAL_RADIUS;
 
     const count =
       requestedCount !== undefined && Number.isFinite(requestedCount)
@@ -967,7 +975,7 @@ export class ScrapDebrisPool {
   }
 
   update(dtMs: number): void {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = Math.min(sanitizeDtMs(dtMs), MAX_SEQUENCE_ELAPSED_MS);
     if (dt === 0 || this.activeCount === 0) {
       return;
     }
@@ -1322,12 +1330,14 @@ export class BossDeathFxController {
     sanitizeRoadBounds(roadBounds, this.roadBounds);
     const safeA11y = normalizeAccessibility(accessibility, DEFAULT_ACCESSIBILITY);
 
-    const centerX = (this.roadBounds.left + this.roadBounds.right) * 0.5;
-    const centerY = (this.roadBounds.top + this.roadBounds.bottom) * 0.5;
-    const safeX = Number.isFinite(x) ? x : centerX;
-    const safeY = Number.isFinite(y) ? y : centerY;
+    const centerX = this.roadBounds.left + (this.roadBounds.right - this.roadBounds.left) * 0.5;
+    const centerY = this.roadBounds.top + (this.roadBounds.bottom - this.roadBounds.top) * 0.5;
+    const safeX = Number.isFinite(x) && Math.abs(x) <= MAX_FINITE_COORD_ABS ? x : centerX;
+    const safeY = Number.isFinite(y) && Math.abs(y) <= MAX_FINITE_COORD_ABS ? y : centerY;
     const safeRadius =
-      Number.isFinite(visualRadius) && visualRadius > 0 ? visualRadius : DEFAULT_VISUAL_RADIUS;
+      Number.isFinite(visualRadius) && visualRadius > 0 && visualRadius <= MAX_FINITE_RADIUS
+        ? visualRadius
+        : DEFAULT_VISUAL_RADIUS;
 
     this.prng.reseed(sanitizeSeed(seed, safeX, safeY));
     this.originX = safeX;
@@ -1431,7 +1441,10 @@ export class BossDeathFxController {
         continue;
       }
       const ts = rawTimestamps[i];
-      stage.triggerAtMs = ts !== undefined && Number.isFinite(ts) && ts >= 0 ? ts : stage.triggerAtMs;
+      stage.triggerAtMs =
+        ts !== undefined && Number.isFinite(ts) && ts >= 0
+          ? Math.min(ts, MAX_STAGE_TRIGGER_MS)
+          : stage.triggerAtMs;
       const customKind = deathProfile.detonationStageKinds?.[i];
       if (customKind !== undefined) {
         stage.stageKind = customKind;
@@ -1508,7 +1521,7 @@ export class BossDeathFxController {
       return fb;
     }
 
-    const dt = sanitizeDtMs(dtMs);
+    const dt = Math.min(sanitizeDtMs(dtMs), MAX_SEQUENCE_ELAPSED_MS);
     const flashIntensity =
       accessibility.flashEnabled &&
       Number.isFinite(accessibility.flashIntensity) &&
@@ -1530,7 +1543,7 @@ export class BossDeathFxController {
     this.advanceSmoke(dt, flashAllowed, flashIntensity);
     this.scrapPool.update(dt);
 
-    this.sequenceElapsedMs += dt;
+    this.sequenceElapsedMs = Math.min(MAX_SEQUENCE_ELAPSED_MS, this.sequenceElapsedMs + dt);
 
     // Evaluate staggered multi-stage detonations (4..6 stages depending on Boss tier)
     let triggeredCount = 0;

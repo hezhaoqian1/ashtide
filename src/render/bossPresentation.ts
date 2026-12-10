@@ -996,9 +996,11 @@ export class BossPresentationController {
 
     const rawRoadLeft = sanitizeFinite(input.roadLeft, DEFAULT_BOSS_ROAD_LEFT);
     const rawRoadRight = sanitizeFinite(input.roadRight, DEFAULT_BOSS_ROAD_RIGHT);
-    const roadLeft = rawRoadRight > rawRoadLeft ? rawRoadLeft : DEFAULT_BOSS_ROAD_LEFT;
-    const roadRight = rawRoadRight > rawRoadLeft ? rawRoadRight : DEFAULT_BOSS_ROAD_RIGHT;
-    const roadCenterX = (roadLeft + roadRight) * 0.5;
+    const roadBoundsValid =
+      Math.abs(rawRoadLeft) <= 1e6 && Math.abs(rawRoadRight) <= 1e6 && rawRoadRight > rawRoadLeft;
+    const roadLeft = roadBoundsValid ? rawRoadLeft : DEFAULT_BOSS_ROAD_LEFT;
+    const roadRight = roadBoundsValid ? rawRoadRight : DEFAULT_BOSS_ROAD_RIGHT;
+    const roadCenterX = roadLeft + (roadRight - roadLeft) * 0.5;
     const topClearY = sanitizeFinite(input.topHudBottomY, DEFAULT_BOSS_TOP_CLEAR_Y);
 
     // Detect tide changes or run restarts (tideTick rewound) and reset per-tide latches cleanly.

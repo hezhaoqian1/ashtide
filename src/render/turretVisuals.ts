@@ -1495,8 +1495,9 @@ export function drawDeliveryProjectile(
     const isCrit = Boolean(proj.isCrit);
 
     const speed = Math.hypot(vx, vy);
-    const dirX = speed > 1e-4 ? vx / speed : 0;
-    const dirY = speed > 1e-4 ? vy / speed : -1;
+    const hasDir = Number.isFinite(speed) && speed > 1e-4;
+    const dirX = hasDir ? vx / speed : 0;
+    const dirY = hasDir ? vy / speed : -1;
     const perpX = -dirY;
     const perpY = dirX;
 

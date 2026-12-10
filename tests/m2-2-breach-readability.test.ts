@@ -217,6 +217,14 @@ class RecordingCanvas2DGraphics {
 }
 
 class RecordingWebGLGraphics extends RecordingCanvas2DGraphics {
+  public fillTriangleCalls = 0;
+
+  public override clear(): this {
+    super.clear();
+    this.fillTriangleCalls = 0;
+    return this;
+  }
+
   public fillTriangle(
     x0: number,
     y0: number,
@@ -225,6 +233,7 @@ class RecordingWebGLGraphics extends RecordingCanvas2DGraphics {
     x2: number,
     y2: number,
   ): this {
+    this.fillTriangleCalls += 1;
     if (
       !Number.isFinite(x0) ||
       !Number.isFinite(y0) ||
@@ -518,7 +527,14 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene } from '../src/game/AshtideScene.ts';
+import {
+  AshtideScene,
+  drawPrecomputedArcFast,
+  drawPrecomputedRingFast,
+  fillPolyDisk,
+  fillThickLineFast,
+  strokeClosedPolyFast,
+} from '../src/game/AshtideScene.ts';
 
 interface BreachSceneAccess {
   sim: SimState;
@@ -539,6 +555,20 @@ interface BreachSceneAccess {
   onboardingFlow: { syncExternalProgress: (p: { completed: boolean }) => boolean };
   renderInterp: { snap: (sim: SimState) => void };
   renderWorld: (alpha?: number) => void;
+  drawTetherAnchorHalo: (
+    g: unknown,
+    asher: Asher,
+    drawX: number,
+    drawY: number,
+    flashVisible: boolean,
+  ) => void;
+  drawBossGroundLayer: (
+    g: unknown,
+    asher: Asher,
+    renderX: number,
+    renderY: number,
+    flashVisible: boolean,
+  ) => void;
   drawAsher: (
     g: unknown,
     asher: Asher,
@@ -1047,6 +1077,233 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
       s.drawAsher(c2dWorld, badBoss, 270, 340, 1, 'elite');
       expect(c2dWorld.nonFiniteArgs, `corrupted ${String(badBoss.telegraphKind)} emits 0 non-finite args`).toBe(0);
     }
+
+    s.events.emit('shutdown');
+  });
+
+  it('3. [Audit R7 P1] guards all 5 fast-draw primitives against huge finite (±1e308) coords, radii, lineWidths, clipBounds, and huge segs across WebGL & Canvas2D', () => {
+    type SceneGfx = Parameters<typeof fillThickLineFast>[0];
+    const clip = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y };
+    const hugeClip = { minX: -1e308, maxX: 1e308, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y };
+    const arcTable = new Float32Array([1, 0, 0, 1, -1, 0]);
+    const badArcTable = new Float32Array([1e38, 0, Number.NaN, 1, -1, 0]);
+    const hugePoly = new Float64Array([-1e308, 0, 1e308, 0, 0, 100]);
+    const validPoly = new Float64Array([240, 320, 300, 320, 270, 380]);
+
+    const assertZeroDraws = (
+      label: string,
+      gWebGL: RecordingWebGLGraphics,
+      gC2D: RecordingCanvas2DGraphics,
+    ): void => {
+      expect(gWebGL.fillTriangleCalls, `${label} WebGL fillTriangleCalls`).toBe(0);
+      expect(gWebGL.fillRects.length, `${label} WebGL fillRects`).toBe(0);
+      expect(gWebGL.fillPolys.length, `${label} WebGL fillPolys`).toBe(0);
+      expect(gWebGL.strokePathCalls, `${label} WebGL strokePathCalls`).toBe(0);
+      expect(gWebGL.nonFiniteArgs, `${label} WebGL nonFiniteArgs`).toBe(0);
+
+      expect(gC2D.fillRects.length, `${label} C2D fillRects`).toBe(0);
+      expect(gC2D.fillPolys.length, `${label} C2D fillPolys`).toBe(0);
+      expect(gC2D.strokePathCalls, `${label} C2D strokePathCalls`).toBe(0);
+      expect(gC2D.nonFiniteArgs, `${label} C2D nonFiniteArgs`).toBe(0);
+    };
+
+    const runBoth = (label: string, fn: (g: SceneGfx) => void): void => {
+      const gWebGL = new RecordingWebGLGraphics();
+      const gC2D = new RecordingCanvas2DGraphics();
+      fn(gWebGL as unknown as SceneGfx);
+      fn(gC2D as unknown as SceneGfx);
+      assertZeroDraws(label, gWebGL, gC2D);
+    };
+
+    // 1. fillThickLineFast
+    runBoth('fillThickLineFast huge coords', (g) => {
+      fillThickLineFast(g, -1e308, 0, 1e308, 0, 4, 0xffffff, 0.9);
+      fillThickLineFast(g, -1e308, 0, 1e308, 0, 4, 0xffffff, 0.9, clip);
+      fillThickLineFast(g, 200, 300, 300, 300, 1e308, 0xffffff, 0.9);
+      fillThickLineFast(g, 200, 300, 300, 300, 1e308, 0xffffff, 0.9, clip);
+      fillThickLineFast(g, 200, 300, 300, 300, 4, 0xffffff, 0.9, hugeClip);
+    });
+
+    // 2. drawPrecomputedArcFast
+    runBoth('drawPrecomputedArcFast huge coords/r/w/clip/table', (g) => {
+      drawPrecomputedArcFast(g, 1e308, 300, 40, arcTable, 4, 0x38bdf8, 0.9);
+      drawPrecomputedArcFast(g, 270, 300, 1.2e308, arcTable, 1.2e308, 0x38bdf8, 0.9);
+      drawPrecomputedArcFast(g, 270, 300, 1.2e308, arcTable, 4, 0x38bdf8, 0.9, clip);
+      drawPrecomputedArcFast(g, 270, 300, 40, arcTable, 4, 0x38bdf8, 0.9, hugeClip);
+      drawPrecomputedArcFast(g, 270, 300, 40, badArcTable, 4, 0x38bdf8, 0.9);
+      drawPrecomputedArcFast(g, 270, 300, 40, badArcTable, 4, 0x38bdf8, 0.9, clip);
+    });
+
+    // 3. drawPrecomputedRingFast
+    runBoth('drawPrecomputedRingFast huge coords/r/w/clip', (g) => {
+      drawPrecomputedRingFast(g, 270, 300, 1.2e308, 12, 1.2e308, 0x38bdf8, 0.9);
+      drawPrecomputedRingFast(g, 270, 300, 1.2e308, 12, 1.2e308, 0x38bdf8, 0.9, clip);
+      drawPrecomputedRingFast(g, 1e308, 300, 40, 12, 4, 0x38bdf8, 0.9);
+      drawPrecomputedRingFast(g, 270, 300, 40, 12, 4, 0x38bdf8, 0.9, hugeClip);
+    });
+    // Huge finite segs must clamp cleanly to <= 256 without OOM
+    const segWebGL = new RecordingWebGLGraphics();
+    drawPrecomputedRingFast(segWebGL as unknown as SceneGfx, 270, 300, 20, 1e9, 2, 0x38bdf8, 0.9, clip);
+    expect(segWebGL.fillTriangleCalls).toBeLessThanOrEqual(512);
+    expect(segWebGL.nonFiniteArgs).toBe(0);
+
+    // 4. strokeClosedPolyFast (exported and rejects huge vertices/width/clipBounds)
+    runBoth('strokeClosedPolyFast huge verts/w/clip', (g) => {
+      strokeClosedPolyFast(g, hugePoly, 3, 4, 0x38bdf8, 0.9);
+      strokeClosedPolyFast(g, hugePoly, 3, 4, 0x38bdf8, 0.9, clip);
+      strokeClosedPolyFast(g, validPoly, 3, 1e308, 0x38bdf8, 0.9);
+      strokeClosedPolyFast(g, validPoly, 3, 4, 0x38bdf8, 0.9, hugeClip);
+    });
+
+    // 5. fillPolyDisk
+    runBoth('fillPolyDisk huge coords/r/clip', (g) => {
+      fillPolyDisk(g, 1e308, 200, 1e308, 12, clip);
+      fillPolyDisk(g, 1e308, 200, 1e308, 12);
+      fillPolyDisk(g, 270, 200, 1.2e308, 12, clip);
+      fillPolyDisk(g, 270, 200, 24, 12, hugeClip);
+    });
+    const diskSegWebGL = new RecordingWebGLGraphics();
+    fillPolyDisk(diskSegWebGL as unknown as SceneGfx, 270, 300, 20, 1e9, clip);
+    expect(diskSegWebGL.fillTriangleCalls).toBeLessThanOrEqual(256);
+    expect(diskSegWebGL.nonFiniteArgs).toBe(0);
+  });
+
+  it('4. [Audit R7 P2] sanitizes visualTimeMs and asher.id / strideArg in drawTetherAnchorHalo, drawBossGroundLayer, and drawAsher', () => {
+    const { s, c2dWorld } = createHarness();
+    const wglWorld = new RecordingWebGLGraphics();
+
+    const veilBoss = makeBossAsher({
+      id: 9100,
+      kind: 'tidebringer-veilcaster',
+      name: '织幕圣使',
+      tidebringerId: 'tidebringer-veilcaster',
+      x: 270,
+      y: 260,
+      shield: 400,
+      maxShield: 400,
+      shieldTetherReduction: 0.4,
+      activeTetherCount: 1,
+      shieldTetherMaxLinks: 2,
+    });
+    const escort = {
+      ...makeBossAsher({
+        id: 9101,
+        kind: 'ember-hound',
+        name: '燃烬猎犬',
+        archetype: 'sprinter',
+        x: 190,
+        y: 340,
+        radius: 14,
+        hp: 100,
+        maxHp: 100,
+        isBoss: false,
+        tidebringerId: undefined,
+        summonerBossId: 9100,
+      }),
+    } as Asher;
+
+    s.sim.ashers = [veilBoss, escort];
+    s.renderInterp.snap(s.sim);
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+    // A. Non-finite visualTimeMs in drawBossGroundLayer (Veilcaster tether beams + traveling nodes) & drawTetherAnchorHalo
+    for (const badTime of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      s.visualTimeMs = badTime;
+      for (const gfx of [wglWorld, c2dWorld]) {
+        gfx.clear();
+        s.drawBossGroundLayer(gfx, veilBoss, veilBoss.x, veilBoss.y, true);
+        expect(
+          gfx.nonFiniteArgs,
+          `drawBossGroundLayer with visualTimeMs=${String(badTime)} emits 0 non-finite args`,
+        ).toBe(0);
+
+        gfx.clear();
+        s.drawTetherAnchorHalo(gfx, escort, escort.x, escort.y, true);
+        expect(
+          gfx.nonFiniteArgs,
+          `drawTetherAnchorHalo with visualTimeMs=${String(badTime)} emits 0 non-finite args`,
+        ).toBe(0);
+      }
+    }
+
+    // B. Corrupted/overflowing asher.id (NaN, ±Infinity, 1e308) in drawTetherAnchorHalo, drawBossGroundLayer, drawAsher
+    s.visualTimeMs = 1e308;
+    for (const badId of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1e308]) {
+      const badEscort = { ...escort, id: badId } as Asher;
+      const badBoss = { ...veilBoss, id: badId } as Asher;
+      for (const gfx of [wglWorld, c2dWorld]) {
+        gfx.clear();
+        s.drawTetherAnchorHalo(gfx, badEscort, badEscort.x, badEscort.y, true);
+        expect(
+          gfx.nonFiniteArgs,
+          `drawTetherAnchorHalo with asher.id=${String(badId)} emits 0 non-finite args`,
+        ).toBe(0);
+
+        gfx.clear();
+        s.drawBossGroundLayer(gfx, badBoss, badBoss.x, badBoss.y, true);
+        expect(
+          gfx.nonFiniteArgs,
+          `drawBossGroundLayer with asher.id=${String(badId)} emits 0 non-finite args`,
+        ).toBe(0);
+
+        gfx.clear();
+        s.drawAsher(gfx, badBoss, badBoss.x, badBoss.y, 1, 'elite');
+        expect(
+          gfx.nonFiniteArgs,
+          `drawAsher with asher.id=${String(badId)} emits 0 non-finite args`,
+        ).toBe(0);
+      }
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('5. [Audit R8 P2-1] Ashencrown 3-Law Astral Rings stay visible at huge finite visualTimeMs (1e10)', () => {
+    const { s, c2dWorld } = createHarness();
+    const wglWorld = new RecordingWebGLGraphics();
+    const ashencrown = makeBossAsher({
+      id: 9200,
+      kind: 'tidebringer-ashencrown',
+      name: '灰冠主宰',
+      tidebringerId: 'tidebringer-ashencrown',
+      x: 270,
+      y: 260,
+      radius: 34,
+      hp: 4000,
+      maxHp: 4000,
+      formIndex: 3,
+    });
+    s.sim.ashers = [ashencrown];
+    s.renderInterp.snap(s.sim);
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+    // Baseline triangle / fillPoly count at normal visualTimeMs (3-Law Astral Rings drawn)
+    s.visualTimeMs = 1000;
+    wglWorld.clear();
+    c2dWorld.clear();
+    s.drawAsher(wglWorld, ashencrown, ashencrown.x, ashencrown.y, 1, 'elite');
+    s.drawAsher(c2dWorld, ashencrown, ashencrown.x, ashencrown.y, 1, 'elite');
+    const baselineWglTris = wglWorld.fillTriangleCalls;
+    const baselineC2dPolys = c2dWorld.fillPolys.length + c2dWorld.fillRects.length;
+    expect(baselineWglTris).toBeGreaterThan(80);
+    expect(baselineC2dPolys).toBeGreaterThan(40);
+
+    // At huge finite visualTimeMs = 1e10 (where un-wrapped rotPhase = 1.4e7 > 1e6), 3-Law Astral Rings MUST NOT silently vanish
+    s.visualTimeMs = 1e10;
+    wglWorld.clear();
+    c2dWorld.clear();
+    s.drawAsher(wglWorld, ashencrown, ashencrown.x, ashencrown.y, 1, 'elite');
+    s.drawAsher(c2dWorld, ashencrown, ashencrown.x, ashencrown.y, 1, 'elite');
+    expect(wglWorld.nonFiniteArgs).toBe(0);
+    expect(c2dWorld.nonFiniteArgs).toBe(0);
+    expect(
+      wglWorld.fillTriangleCalls,
+      'WebGL Ashencrown at visualTimeMs=1e10 must retain 3-Law Astral Rings geometry',
+    ).toBeGreaterThanOrEqual(baselineWglTris - 12);
+    expect(
+      c2dWorld.fillPolys.length + c2dWorld.fillRects.length,
+      'Canvas2D Ashencrown at visualTimeMs=1e10 must retain 3-Law Astral Rings geometry',
+    ).toBeGreaterThanOrEqual(baselineC2dPolys - 12);
 
     s.events.emit('shutdown');
   });
