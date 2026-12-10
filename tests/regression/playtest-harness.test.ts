@@ -4859,6 +4859,82 @@ describe('Playtest Harness Regression Suite', () => {
       expect(shotBox.pumpOneNativeRaf()).toBe(false);
       expect(shotLoopCalls).toBe(5);
     });
+
+    it('[Audit-d95925d · P3] clears pendingCallbacks on terminal done and keeps done notification idempotent across extra __playtestResume()', () => {
+      // Non-screenshot done path: extra __playtestResume() must NOT emit a duplicate 'done' or wake stale rAF callbacks
+      const noShotBox = createHarnessSandbox({
+        mode: 'stress',
+        maxFrames: 3,
+        warmupFrames: 0,
+        screenshotsEnabled: false,
+      });
+      let loopCalls = 0;
+      noShotBox.setTelemetry(makeTelemetrySnapshot({ tick: 0, tide: 1, phase: 'combat' }));
+      const loop = (): void => {
+        loopCalls += 1;
+        noShotBox.advanceWallMs(2);
+        noShotBox.setTelemetry(makeTelemetrySnapshot({ tick: loopCalls, tide: 1, phase: 'combat' }));
+        noShotBox.registerGameRaf(loop);
+      };
+      noShotBox.registerGameRaf(loop);
+      let warmupResumed = false;
+      for (let i = 0; i < 16; i += 1) {
+        if (!noShotBox.pumpOneNativeRaf()) break;
+        if (!warmupResumed && noShotBox.notifications.some((n) => n['type'] === 'warmup-complete')) {
+          warmupResumed = true;
+          noShotBox.resumeFromScreenshot();
+        }
+        if (noShotBox.notifications.some((n) => n['type'] === 'done')) break;
+      }
+      expect(noShotBox.notifications.filter((n) => n['type'] === 'done')).toHaveLength(1);
+      expect(loopCalls).toBe(3);
+
+      // Extra __playtestResume() after done must be a strict no-op (no duplicate 'done', no re-queued rAF)
+      noShotBox.resumeFromScreenshot();
+      expect(
+        noShotBox.notifications.filter((n) => n['type'] === 'done'),
+        '[Audit-d95925d · P3] non-screenshot done must remain idempotent after extra __playtestResume()',
+      ).toHaveLength(1);
+      expect(noShotBox.pumpOneNativeRaf()).toBe(false);
+      expect(loopCalls).toBe(3);
+
+      // Screenshot-enabled path: first resume after 'final' emits 1 'done', second extra resume emits 0 more
+      const shotBox = createHarnessSandbox({
+        mode: 'stress',
+        maxFrames: 3,
+        warmupFrames: 0,
+        screenshotsEnabled: true,
+      });
+      let shotCalls = 0;
+      shotBox.setTelemetry(makeTelemetrySnapshot({ tick: 0, tide: 1, phase: 'combat' }));
+      const shotLoop = (): void => {
+        shotCalls += 1;
+        shotBox.advanceWallMs(2);
+        shotBox.setTelemetry(makeTelemetrySnapshot({ tick: shotCalls, tide: 1, phase: 'combat' }));
+        shotBox.registerGameRaf(shotLoop);
+      };
+      shotBox.registerGameRaf(shotLoop);
+      let cursor = 0;
+      for (let i = 0; i < 20; i += 1) {
+        if (!shotBox.pumpOneNativeRaf()) break;
+        while (cursor < shotBox.notifications.length) {
+          const n = shotBox.notifications[cursor]!;
+          cursor += 1;
+          if (n['type'] === 'warmup-complete' || n['type'] === 'screenshot') {
+            shotBox.resumeFromScreenshot();
+          }
+        }
+        if (shotBox.notifications.some((n) => n['type'] === 'done')) break;
+      }
+      expect(shotBox.notifications.filter((n) => n['type'] === 'done')).toHaveLength(1);
+      shotBox.resumeFromScreenshot();
+      expect(
+        shotBox.notifications.filter((n) => n['type'] === 'done'),
+        '[Audit-d95925d · P3] screenshot-enabled done must also remain idempotent on duplicate __playtestResume()',
+      ).toHaveLength(1);
+      expect(shotBox.pumpOneNativeRaf()).toBe(false);
+      expect(shotCalls).toBe(3);
+    });
   });
 
   describe('10. Deep Bot Policy, Node Type-Stripping, In-Flight Abort & B3 Cleanup', () => {
@@ -12072,6 +12148,256 @@ describe('Playtest Harness Regression Suite', () => {
         rainCtrl.aegisBarrierBudget,
         'shot 5 at +20t (after 4-shot cap & 18t cooldown) must start a new discharge and deduct 6 (8->2)',
       ).toBe(2);
+    });
+
+    it('[Audit-d95925d · P2] holds T2 during #49 24t/4-shot free empowered window, resets aegisTide/gearshiftTide across runs & unequip, and guards NaN tick', () => {
+      const bot = createBotPolicyRuntime(readLiveBotCardConstants());
+      const target = makeAsher({ id: 9301, kind: 'slag-carapace', simX: 270, simY: 320 });
+
+      // (1) Active #49 24t / 3-remaining-shot free empowered window must hold Tier 2 against #21 proactive downshift
+      const holdCtrl = bot.createControllerState();
+      const comboCards = ['survival-aegis-discharge', 'chassis-gearshift-surge'];
+      holdCtrl.aegisTide = 10;
+      holdCtrl.aegisBarrierBudget = 14;
+      holdCtrl.aegisForgedShots = 2;
+      holdCtrl.gearshiftTide = 10;
+      holdCtrl.gearshiftStaleStartTick = 100;
+      holdCtrl.gearshiftSameTierFireTicks = 120;
+      holdCtrl.gearshiftCooldownUntilTick = 304;
+      holdCtrl.lastSeenTick = 299;
+      holdCtrl.lastObservedTier = 2;
+      holdCtrl.lastHeatRatio = 0.7;
+      // Shot 1 at tick 300 (inside Redline, above Fast-Climb 0.68) enters 24t / 3-shot free empowered window and clears aegisForgedShots -> 0
+      const shot1Decision = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 74.03, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: true },
+        },
+        holdCtrl,
+        comboCards,
+      );
+      expect(shot1Decision.action).toBe('none');
+      expect(holdCtrl.aegisForgedShots).toBe(0);
+      expect(holdCtrl.aegisEmpoweredShotsLeft).toBe(3);
+      expect(holdCtrl.aegisEmpoweredEndTick).toBe(324);
+
+      // Tick 305: reload elapsed (5t) so inSafeMidReload=false, still inside 24t window (305 < 324, shotsLeft=3):
+      // #21 proactive beat wants to downshift T2->T1, but holdTier2ForAegisDischarge MUST retain T2!
+      const holdDecision = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 305,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 73.5, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: true },
+        },
+        holdCtrl,
+        comboCards,
+      );
+      expect(
+        holdDecision.action,
+        '[Audit-d95925d · P2] active #49 24t/4-shot free empowered window must hold Tier 2 against #21 proactive downshift',
+      ).not.toBe('down');
+
+      // (2) Cross-run Tide regression (Tide 10 -> Tide 1) must reset barrier budget to 14, and unequip must reset tide fields to -1
+      const reuseCtrl = bot.createControllerState();
+      reuseCtrl.aegisTide = 10;
+      reuseCtrl.aegisBarrierBudget = 48;
+      reuseCtrl.gearshiftTide = 10;
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 10,
+          tide: 1,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 20, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        reuseCtrl,
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        reuseCtrl.aegisBarrierBudget,
+        '[Audit-d95925d · P2] new run Tide 1 (< prevAegisTide 10) must reset barrier budget to 14 instead of inheriting 24',
+      ).toBe(14);
+
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 11,
+          tide: 1,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 20, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        reuseCtrl,
+        [],
+      );
+      expect(reuseCtrl.aegisTide).toBe(-1);
+      expect(reuseCtrl.lastObservedHp).toBe(-1);
+      expect(reuseCtrl.gearshiftTide).toBe(-1);
+
+      // (3) Non-finite (NaN / Infinity) snapshot.tick must never overwrite lastSeenTick, emit shifts, resurrect expired timers, or jump tickDelta to +12
+      // (3a) First-tick NaN leaves lastSeenTick=-1, gearshiftSameTierFireTicks=0, action='none'; real tick=0 then advances cleanly to 0 / 1
+      const freshNanCtrl = bot.createControllerState();
+      const firstNanDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: Number.NaN,
+          tide: 2,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        freshNanCtrl,
+        ['chassis-gearshift-surge'],
+      );
+      expect(firstNanDec.action).toBe('none');
+      expect(freshNanCtrl.lastSeenTick).toBe(-1);
+      expect(freshNanCtrl.gearshiftSameTierFireTicks).toBe(0);
+
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 0,
+          tide: 2,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        freshNanCtrl,
+        ['chassis-gearshift-surge'],
+      );
+      expect(freshNanCtrl.lastSeenTick).toBe(0);
+      expect(freshNanCtrl.gearshiftSameTierFireTicks).toBe(1);
+
+      // (3b) Mid-run NaN / +Infinity must preserve lastSeenTick=500, keep expired surge/aegis windows expired, and let tick=501 advance +1 (not +12)
+      const midNanCtrl = bot.createControllerState();
+      midNanCtrl.lastSeenTick = 500;
+      midNanCtrl.lastObservedTier = 1;
+      midNanCtrl.lastHeatRatio = 0.72;
+      midNanCtrl.gearshiftTide = 2;
+      midNanCtrl.gearshiftStaleStartTick = 450;
+      midNanCtrl.gearshiftSameTierFireTicks = 50;
+      midNanCtrl.gearshiftSurgeEndTick = 348; // expired at tick 500, would resurrect if coerced to tick=0!
+      midNanCtrl.gearshiftSurgeShotsUsed = 0;
+      midNanCtrl.aegisTide = 2;
+      midNanCtrl.aegisEmpoweredEndTick = 324; // expired at tick 500
+      midNanCtrl.aegisEmpoweredShotsLeft = 3;
+
+      // Capture baseline safeCeiling on a normal tick=500 with expired surge (1.0x heat)
+      const normalBaseDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 500,
+          tide: 2,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        midNanCtrl,
+        ['chassis-gearshift-surge', 'survival-aegis-discharge'],
+      );
+      for (const badTick of [Number.NaN, Number.POSITIVE_INFINITY]) {
+        const badDec = bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: badTick,
+            tide: 2,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: [target],
+            turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+          },
+          midNanCtrl,
+          ['chassis-gearshift-surge', 'survival-aegis-discharge'],
+        );
+        expect(badDec.action).toBe('none');
+        expect(badDec.safeCeiling).toBeCloseTo(normalBaseDec.safeCeiling, 6);
+        expect(midNanCtrl.lastSeenTick).toBe(500);
+        expect(midNanCtrl.gearshiftSameTierFireTicks).toBe(50);
+      }
+
+      midNanCtrl.lastHoldFire = false;
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 501,
+          tide: 2,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        midNanCtrl,
+        ['chassis-gearshift-surge', 'survival-aegis-discharge'],
+      );
+      expect(midNanCtrl.lastSeenTick).toBe(501);
+      expect(
+        midNanCtrl.gearshiftSameTierFireTicks,
+        '[Audit-d95925d · P1] tick 501 after mid-run NaN/Infinity must advance +1 (50->51), not +12',
+      ).toBe(51);
+
+      // (3c) Externally poisoned controller.lastSeenTick = NaN self-heals on next finite tick
+      const dirtyCtrl = bot.createControllerState();
+      dirtyCtrl.lastSeenTick = Number.NaN;
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 10,
+          tide: 2,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [target],
+          turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        dirtyCtrl,
+        ['chassis-gearshift-surge'],
+      );
+      expect(dirtyCtrl.lastSeenTick).toBe(10);
+      expect(dirtyCtrl.gearshiftSameTierFireTicks).toBe(1);
     });
   });
 });

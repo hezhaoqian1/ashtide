@@ -304,6 +304,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let screenshotPauseStartMs = null;
   let totalScreenshotPauseMs = 0;
   let finished = false;
+  let doneNotified = false;
   let outcome = cfg.mode === 'stress' ? 'stress_complete' : 'timeout';
   let endPhaseSettleFrames = 0;
   let pausedForScreenshot = null;
@@ -1323,14 +1324,18 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         requestScreenshotPause('final', t);
       } else {
         pausedForScreenshot = 'done';
-        notifyHost({
-          type: 'done',
-          outcome,
-          frame: renderedFrames,
-          tick: t.tick,
-          tide: t.tide,
-          phase: t.phase,
-        });
+        pendingCallbacks.clear();
+        if (!doneNotified) {
+          doneNotified = true;
+          notifyHost({
+            type: 'done',
+            outcome,
+            frame: renderedFrames,
+            tick: t.tick,
+            tide: t.tide,
+            phase: t.phase,
+          });
+        }
       }
       return;
     }
@@ -1786,14 +1791,19 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     prevRealRafMs = null;
     prevCombatEndWallMs = null;
     if (wasFinished) {
-      notifyHost({
-        type: 'done',
-        outcome,
-        frame: renderedFrames,
-        tick: last ? last.tick : 0,
-        tide: last ? last.tide : 0,
-        phase: last ? last.phase : 'defeat',
-      });
+      pausedForScreenshot = 'done';
+      pendingCallbacks.clear();
+      if (!doneNotified) {
+        doneNotified = true;
+        notifyHost({
+          type: 'done',
+          outcome,
+          frame: renderedFrames,
+          tick: last ? last.tick : 0,
+          tide: last ? last.tide : 0,
+          phase: last ? last.phase : 'defeat',
+        });
+      }
       return;
     }
     scheduleNativeRafIfNeeded();

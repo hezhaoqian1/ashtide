@@ -1538,7 +1538,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const currentTier = clampTier(turret.throttleTier);
     const maxHeatSafe = turret.maxHeat > 0 && Number.isFinite(turret.maxHeat) ? turret.maxHeat : 100;
     const heatRatio = clamp(turret.heat / maxHeatSafe, 0, 1.5);
-    const tick = Number.isFinite(snapshot.tick) ? snapshot.tick : 0;
+    const tickIsFinite = Number.isFinite(snapshot.tick);
+    const prevLastSeenTick = Number.isFinite(controller.lastSeenTick)
+      ? controller.lastSeenTick
+      : -1;
+    const tick = tickIsFinite
+      ? snapshot.tick
+      : prevLastSeenTick >= 0
+        ? prevLastSeenTick
+        : 0;
     const currentTide =
       typeof snapshot.tide === 'number' && Number.isFinite(snapshot.tide)
         ? Math.trunc(snapshot.tide)
@@ -1651,16 +1659,20 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const prevObservedTier = controller.lastObservedTier;
     const prevHadHeatFlare = controller.hadHeatFlarePrevTick;
     const isHitstopNow = Number.isFinite(snapshot.hitstopMs) && snapshot.hitstopMs > 0;
-    const prevLastSeenTick = controller.lastSeenTick;
-    const tickDelta =
-      prevLastSeenTick < 0
+    const tickDelta = !tickIsFinite
+      ? 0
+      : prevLastSeenTick < 0
         ? isHitstopNow
           ? 0
           : 1
         : tick > prevLastSeenTick
           ? Math.min(tick - prevLastSeenTick, 12)
           : 0;
-    controller.lastSeenTick = tick;
+    if (tickIsFinite) {
+      controller.lastSeenTick = tick;
+    } else if (!Number.isFinite(controller.lastSeenTick)) {
+      controller.lastSeenTick = -1;
+    }
     const hasGearshiftSurge = hasCard(appliedCardIds, 'chassis-gearshift-surge');
     const hasQuenchDischarge = hasCard(appliedCardIds, 'chassis-quench-discharge');
     const hasAegisDischarge = hasCard(appliedCardIds, 'survival-aegis-discharge');
@@ -1678,7 +1690,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.aegisForgedInTide = 0;
         const retentionCap = hasCard(appliedCardIds, 'survival-emergency-purge-shield') ? 36 : 24;
         controller.aegisBarrierBudget =
-          prevAegisTide < 0
+          prevAegisTide < 0 || currentTide < prevAegisTide
             ? 14
             : Math.min(48, Math.min(Math.max(controller.aegisBarrierBudget, 14), retentionCap));
         controller.aegisDischargeCooldownUntilTick = -1000;
@@ -1693,6 +1705,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.lastObservedHp = snapshot.hp;
       }
     } else {
+      controller.aegisTide = -1;
+      controller.lastObservedHp = -1;
       controller.aegisForgedShots = 0;
       controller.aegisForgeCooldownUntilTick = -1000;
       controller.aegisForgedInTide = 0;
@@ -1755,6 +1769,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.gearshiftSameTierFireTicks = 0;
         controller.gearshiftHoldReleaseTicks = 0;
       } else if (
+        tickIsFinite &&
         !isNewGearshiftTide &&
         prevHeatRatio >= 0 &&
         currentTier !== prevObservedTier &&
@@ -1767,6 +1782,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.gearshiftSameTierFireTicks = 0;
         controller.gearshiftHoldReleaseTicks = 0;
       } else if (
+        tickIsFinite &&
         prevLastSeenTick < 0 &&
         !isNewGearshiftTide &&
         controller.gearshiftStaleStartTick >= 0 &&
@@ -1796,6 +1812,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
       }
     } else {
+      controller.gearshiftTide = -1;
       controller.gearshiftCooldownUntilTick = -1000;
       controller.gearshiftSurgeEndTick = -1000;
       controller.gearshiftSurgeShotsUsed = 0;
@@ -1887,6 +1904,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const minBarrelDelta = Math.max(0.001, nextShotMinForDetect * 0.68 - 0.006);
     const maxBarrelDelta = nextShotCurrentForDetect * 1.25 + 0.008;
     const detectedBarrelShot =
+      tickIsFinite &&
       prevHeatRatio >= 0 &&
       !prevHoldFire &&
       !prevHadHeatFlare &&
@@ -2067,7 +2085,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     }
 
     // Check if an unacknowledged throttle shift is still in flight
-    let canEmitShift = true;
+    let canEmitShift = tickIsFinite;
     const ticksSinceLast = tick - controller.lastThrottleTick;
     if (ticksSinceLast <= 0) {
       canEmitShift = false;
@@ -2481,6 +2499,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.aegisBarrierBudget >= 6 &&
       currentTier === 2 &&
       heatRatio + nextShotCurrent + flareMargin < overheatLimit - aegisHoldBuf;
+    const holdTier2ForAegisEmpoweredWindow =
+      hasAegisDischarge &&
+      tick < controller.aegisEmpoweredEndTick &&
+      controller.aegisEmpoweredShotsLeft > 0 &&
+      currentTier === 2 &&
+      heatRatio + nextShotCurrent + flareMargin < overheatLimit - aegisHoldBuf;
 
     // [R31-2 / R35-2 / R36-1 / R37-2 / R39-1] Proactive #21 chassis-gearshift-surge beat: trigger fresh 0.80s surge
     // (0.65x heat, 1.18x dmg, +25% crit) as cooldown finishes and before 2.20s (132t) stale tax kicks in.
@@ -2521,7 +2545,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 1;
         return finish('up', shouldHoldFireOnUpshift(1, 0.65));
-      } else if (currentTier >= 2 && !holdTier2ForAegisDischarge) {
+      } else if (
+        currentTier >= 2 &&
+        !holdTier2ForAegisDischarge &&
+        !holdTier2ForAegisEmpoweredWindow
+      ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = currentTier - 1;
         return finish('down', shouldHoldFireOnDownshift());
@@ -2574,6 +2602,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           currentTier === 2 &&
           desiredTier === 1 &&
           (holdTier2ForAegisDischarge ||
+            holdTier2ForAegisEmpoweredWindow ||
             (heatRatio < safeCeiling - 0.03 &&
               heatRatio + nextShotCurrent + flareMargin < overheatLimit - 0.04))
         ) {
