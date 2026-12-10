@@ -5629,12 +5629,12 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         s.sim.turret.overheated = false;
         s.pointerDownLeft = false;
 
-        // BurnZone & hovering blade at (270, 520), zone radius=100 -> blastRadius=145.
+        // BurnZone & hovering blade at (270, 520), zone radius=120 -> blastRadius=144 (120 * 1.20).
         // #06 world shrapnel radius = 48 * 0.75 = 36.
         // T0 (1900) at (270, 560) [dist from blade=40 <= 36+51=87, dist from T1=110 > 36+12+51=99] on #37 cooldown.
-        // T1 (1901) at (270, 450, r=12) [dist from blade=70 > 36+12=48, inside blast=145+12].
+        // T1 (1901) at (270, 450, r=12) [dist from blade=70 > 36+12=48, inside blast=144+12].
         // S1 (1902) at (270, 420, r=12) [dist from T1=30 <= 36+12+12=60 -> killed by T1 depth-1 shrapnel -> depth-2 emits 0].
-        // T2 (1903) at (270, 380, r=12) [dist from T1=70 > 60, dist from S1=40 <= 60, dist from zone=140 <= 145+12 -> direct #37 hit #2].
+        // T2 (1903) at (270, 380, r=12) [dist from T1=70 > 60, dist from S1=40 <= 60, dist from zone=140 <= 144+12 -> direct #37 hit #2].
         const t0 = { ...makeAshencrownLaw3(1900, 270, 560), lastFuelAirHitTick: 39 };
         const t1 = { ...makeSlagAegis(1901, 270, 450, 0, 5), maxHp: 200, armor: 0, radius: 12, kbResist: 1 };
         const s1 = { ...makeSlagAegis(1902, 270, 420, 0, 5), maxHp: 200, armor: 0, radius: 12, kbResist: 1 };
@@ -5645,7 +5645,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
             id: 9201,
             x: 270,
             y: 520,
-            radius: 100,
+            radius: 120,
             dps: 20,
             armorShred: 0.25,
             remainingTicks: 180,

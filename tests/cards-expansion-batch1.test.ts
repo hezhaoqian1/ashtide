@@ -269,9 +269,9 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     expect(card.ruleHook.ruleChangeSummary).toContain('65%');
     expect(card.ruleHook.ruleChangeSummary).toContain('112%');
     expect(card.ruleHook.ruleChangeSummary).toContain('+14%');
-    expect(card.ruleHook.ruleChangeSummary).toContain('未启新脉涌连射超 2.20 秒');
-    expect(card.ruleHook.ruleChangeSummary).not.toContain('同档连续开火超 2.20 秒');
-    expect(card.ruleHook.ruleChangeSummary).toContain('130%');
+    expect(card.ruleHook.ruleChangeSummary).toContain('未启新脉涌连射超 1.80 秒');
+    expect(card.ruleHook.ruleChangeSummary).not.toContain('同档连续开火超 1.80 秒');
+    expect(card.ruleHook.ruleChangeSummary).toContain('135%');
 
     const baseSpec = {
       ...DEFAULT_TURRET_SPEC,
@@ -3106,8 +3106,8 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(eff.windowSec).toBe(0.8);
     expect(eff.surgeHeatMultiplier).toBe(0.65);
     expect(eff.surgeDamageMultiplier).toBe(1.12);
-    expect(eff.staleTierThresholdSec).toBe(2.2);
-    expect(eff.staleTierHeatMultiplier).toBe(1.3);
+    expect(eff.staleTierThresholdSec).toBe(1.8);
+    expect(eff.staleTierHeatMultiplier).toBe(1.35);
     expect(eff.staleTierThresholdSec).toBeLessThan(eff.triggerCooldownSec);
     expect(eff.minShots).toBe(1);
     expect(eff.maxShots).toBe(4);
@@ -3123,21 +3123,21 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     keepCombatOpen(taxSim);
     applyUpgradeCard(taxSim, 'chassis-gearshift-surge');
 
-    // Shift 1 -> 2 triggers surge (cooldown = 156 ticks, stale threshold = 132 ticks)
+    // Shift 1 -> 2 triggers surge (cooldown = 156 ticks, stale threshold = 108 ticks)
     stepSim(taxSim, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 2 });
     expect(taxSim.expansionMods!.gearshiftCooldownTicks).toBe(156);
 
-    // Hold fire for 135 ticks (> 132 stale threshold, cooldown still > 0 ticks left!)
-    stepAndCollect(taxSim, 135, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 2 });
+    // Hold fire for 112 ticks (> 108 stale threshold, cooldown still > 0 ticks left!)
+    stepAndCollect(taxSim, 112, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 2 });
     const staleBeforeMidCdShift = taxSim.expansionMods!.sameTierFiringTicks;
-    expect(staleBeforeMidCdShift).toBeGreaterThanOrEqual(132);
+    expect(staleBeforeMidCdShift).toBeGreaterThanOrEqual(108);
     expect(taxSim.expansionMods!.gearshiftCooldownTicks).toBeGreaterThan(0);
 
     // Attempt to cheese stale tax by toggling tier 2 -> 1 while on cooldown
     stepSim(taxSim, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 1 });
     expect(taxSim.expansionMods!.sameTierFiringTicks).toBeGreaterThanOrEqual(staleBeforeMidCdShift);
 
-    // Verify next shot during cooldown still pays 1.30x stale tax (Tier 1 heatPerShotMult = 1.0 -> 13.0)
+    // Verify next shot during cooldown still pays 1.35x stale tax (Tier 1 heatPerShotMult = 1.0 -> 13.5)
     let staleShotHeat = 0;
     for (let t = 0; t < 20; t += 1) {
       const prevHeat = taxSim.turret.heat;
@@ -3147,7 +3147,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
         break;
       }
     }
-    expect(staleShotHeat).toBeCloseTo(13.0, 2);
+    expect(staleShotHeat).toBeCloseTo(13.5, 2);
 
     // 2. Slow mortar (cinderlob) ALWAYS generates positive heat (0.55x surge heat, NEVER zero-heat loop!)
     const cinderOpts = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);
@@ -3769,9 +3769,9 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(pC.hp).toBe(5000);
   });
 
-  it('[Audit #7] #49 aegis-discharge: minMaxBarrier=48, 14 start shield, Tier 0 only 2-hit -> +4 shield (0.25s cd), Tier 1 no-forge & 0.92x unempowered, Tier 2/3 spend 6 shield for 0.40s/4-shot 1.32x/+18% shred/+15*0.75 kb window, and 1.22x unshielded', () => {
+  it('[Audit #7] #49 aegis-discharge: minMaxBarrier=36, 14 start shield, Tier 0 only 2-hit -> +4 shield (0.45s cd), Tier 1 no-forge & 0.95x unempowered, Tier 2/3 spend 4 shield for 0.40s/4-shot 1.32x/+18% shred/+15*0.75 kb window, and 1.16x unshielded', () => {
     const eff = getExpansionEffect('survival-aegis-discharge', 'aegis_shield_discharge');
-    expect(eff.minMaxBarrier).toBe(48);
+    expect(eff.minMaxBarrier).toBe(36);
     expect(eff.tideStartShield).toBe(14);
     expect(eff.hitsPerShieldRefill).toBe(2);
     expect(eff.shieldRefillAmount).toBe(4);
@@ -3795,7 +3795,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     });
     keepCombatOpen(sim);
     applyUpgradeCard(sim, 'survival-aegis-discharge');
-    expect(sim.cardMods.ventBarrierMax).toBe(48);
+    expect(sim.cardMods.ventBarrierMax).toBe(36);
     expect(sim.cardMods.ventBarrierHp).toBe(14);
 
     // 1. Tier 1 firing does NOT spend shield, does NOT forge shield, and deals 0.95x unempowered damage!
@@ -4110,8 +4110,8 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('windowSec: 0.8');
     expect(doc).toContain('surgeHeatMultiplier: 0.65');
     expect(doc).toContain('surgeDamageMultiplier: 1.12');
-    expect(doc).toContain('staleTierThresholdSec: 2.2');
-    expect(doc).toContain('staleTierHeatMultiplier: 1.3');
+    expect(doc).toContain('staleTierThresholdSec: 1.8');
+    expect(doc).toContain('staleTierHeatMultiplier: 1.35');
     expect(doc).toContain('maxShots: 4');
     expect(doc).toContain('redlineHeatMultiplier: 0.88');
     expect(doc).toContain('redlineArmorShredBonus: 0.04');
@@ -4121,7 +4121,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('totalPierceRampHardCap: 2.75');
     expect(doc).toContain('ruptureIncomingBonus: 0.18');
     expect(doc).toContain('首击94%，每穿+18%伤，贯穿目标刻18%易伤');
-    expect(doc).toContain('未触发新脉涌且连续开火超 2.20 秒');
+    expect(doc).toContain('未触发新脉涌且连续开火超 1.80 秒');
     expect(doc).toContain("excludedTurrets: ['cinderlob', 'tidereel', 'ashrain']");
     expect(doc).toContain('bankedDamageMultiplier: 1.01');
     expect(doc).toContain('bankedPierceBonus: 1');
@@ -4136,7 +4136,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('baseDamageScale: 0.14');
     expect(doc).toContain('blastRadiusRoadUnits: 56');
     expect(doc).toContain('arcDamageRatio: 0.5');
-    expect(doc).toContain('minMaxBarrier: 48');
+    expect(doc).toContain('minMaxBarrier: 36');
     expect(doc).toContain('tideStartShield: 14');
     expect(doc).toContain('迫炮引爆焦区时不留新火区');
     expect(doc).toContain("excludedTurrets: ['cinderlob', 'ridgebreaker', 'mawbore']");
@@ -4507,7 +4507,7 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
     });
     keepCombatOpen(sim);
     applyUpgradeCard(sim, 'survival-aegis-discharge');
-    expect(sim.cardMods.ventBarrierMax).toBe(48);
+    expect(sim.cardMods.ventBarrierMax).toBe(36);
 
     // Pre-existing cross-tide barrier clamps at 24 (36 -> 24), mid barrier 20 (> 14) is preserved, and 10 (< 14) tops up to 14!
     sim.cardMods.ventBarrierHp = 36;
@@ -5158,7 +5158,7 @@ describe('Independent 6-Category Audit (77b3510f) Red-to-Green suite', () => {
     keepCombatOpen(aegisPurgeSim);
     expect(applyUpgradeCard(aegisPurgeSim, 'survival-emergency-purge-shield')).toBe(true);
     expect(applyUpgradeCard(aegisPurgeSim, 'survival-aegis-discharge')).toBe(true);
-    expect(aegisPurgeSim.cardMods.ventBarrierMax).toBe(48);
+    expect(aegisPurgeSim.cardMods.ventBarrierMax).toBe(36);
     aegisPurgeSim.cardMods.ventBarrierHp = 96;
     onBeginTideExpansion(aegisPurgeSim, []);
     expect(aegisPurgeSim.cardMods.ventBarrierHp).toBe(36);
@@ -5172,7 +5172,7 @@ describe('Independent 6-Category Audit (77b3510f) Red-to-Green suite', () => {
     bulwarkPurgeSim.tide = 2;
     expect(applyUpgradeCard(bulwarkPurgeSim, 'survival-emergency-purge-shield')).toBe(true);
     expect(applyUpgradeCard(bulwarkPurgeSim, 'survival-kinetic-bulwark-slam')).toBe(true);
-    expect(bulwarkPurgeSim.cardMods.ventBarrierMax).toBe(48);
+    expect(bulwarkPurgeSim.cardMods.ventBarrierMax).toBe(36);
     bulwarkPurgeSim.cardMods.ventBarrierHp = 96;
     onBeginTideExpansion(bulwarkPurgeSim, []);
     expect(bulwarkPurgeSim.cardMods.ventBarrierHp).toBe(36);

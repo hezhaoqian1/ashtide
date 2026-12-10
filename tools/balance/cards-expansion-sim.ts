@@ -77,7 +77,7 @@ const MAX_TICKS_PER_TIDE = 180 * TICK_RATE;
 const QUENCH_DEFAULT_MIN_HEAT_RATIO = 0.6;
 const QUENCH_DEFAULT_RANGE_ROAD_UNITS = 340;
 const QUENCH_DEFAULT_HALF_ANGLE_DEG = 12;
-const QUENCH_DEFAULT_MAX_VENT_HEAT = 22;
+const QUENCH_DEFAULT_MAX_VENT_HEAT = 19;
 const FUEL_AIR_DEFAULT_ARMING_GRACE_TICKS = 15;
 const SHACKLE_DEFAULT_LINK_TIMEOUT_TICKS = 150;
 const SHACKLE_DEFAULT_LINK_MAX_DIST_ROAD_UNITS = 240;
@@ -1618,9 +1618,9 @@ function predictNextShotHeat(
     if (surgeActive) {
       expansionHeatMult *= em.gearshiftSurgeHeatMult ?? 0.65;
     } else if (
-      (em.sameTierFiringTicks ?? 0) >= (em.gearshiftStaleThresholdTicks ?? 132)
+      (em.sameTierFiringTicks ?? 0) >= (em.gearshiftStaleThresholdTicks ?? 108)
     ) {
-      expansionHeatMult *= em.gearshiftStaleHeatMult ?? 1.3;
+      expansionHeatMult *= em.gearshiftStaleHeatMult ?? 1.35;
     }
   }
 

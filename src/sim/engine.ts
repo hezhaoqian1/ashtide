@@ -3529,7 +3529,7 @@ function applyDamageToAsher(
     const effectiveShieldDr =
       debuffedShieldDr > 0 ? clamp(debuffedShieldDr * (1 - armorShred), 0, 0.95) : 0;
     if (applyCasingBypass) {
-      const bypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.48, 0.48, 0, 1), 0, 1);
+      const bypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.28, 0.28, 0, 1), 0, 1);
       const bypassHpPart = afterArmorDamage * bypassRatio;
       if (bypassHpPart > 0) {
         bypassedShield = true;

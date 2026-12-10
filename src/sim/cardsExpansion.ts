@@ -1270,10 +1270,10 @@ export function applyExpansionCardEffect(
       );
       em.gearshiftStaleThresholdTicks = Math.max(
         1,
-        Math.round(sanitizeFinite(effect.staleTierThresholdSec, 2.2, 0.05, 60) * TICK_RATE),
+        Math.round(sanitizeFinite(effect.staleTierThresholdSec, 1.8, 0.05, 60) * TICK_RATE),
       );
       em.gearshiftStaleHeatMult = round4(
-        sanitizeFinite(effect.staleTierHeatMultiplier, 1.3, 1, 10),
+        sanitizeFinite(effect.staleTierHeatMultiplier, 1.35, 1, 10),
       );
       em.gearshiftCooldownTicks = 0;
       em.gearshiftSurgeActive = false;
@@ -1479,7 +1479,7 @@ export function applyExpansionCardEffect(
 
     case 'aegis_shield_discharge': {
       em.hasAegisDischarge = true;
-      const minMax = round2(sanitizeFinite(effect.minMaxBarrier, 48, 1, 1_000_000));
+      const minMax = round2(sanitizeFinite(effect.minMaxBarrier, 36, 1, 1_000_000));
       em.aegisMinMaxBarrier = minMax;
       cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), minMax);
       const tideStart = round2(sanitizeFinite(effect.tideStartShield, 14, 0, 1_000_000));
@@ -1660,7 +1660,7 @@ export function applyExpansionCardEffect(
         Math.round(sanitizeFinite(effect.cooldownSec, 4.8, 0.05, 120) * TICK_RATE),
       );
       em.quenchCooldownTicks = 0;
-      em.quenchMaxVentHeat = round2(sanitizeFinite(effect.maxVentHeat, 22, 0, 1_000_000));
+      em.quenchMaxVentHeat = round2(sanitizeFinite(effect.maxVentHeat, 19, 0, 1_000_000));
       em.quenchMinVentHeat = round2(clamp(sanitizeFinite(effect.minVentHeat, 10, 0, em.quenchMaxVentHeat), 0, em.quenchMaxVentHeat));
       em.quenchRangeRoadUnits = round2(
         sanitizeFinite(effect.rangeRoadUnits, 340, 1, 10_000),
@@ -1687,7 +1687,7 @@ export function applyExpansionCardEffect(
       );
       em.quenchRecoveryDurationTicks = Math.max(
         1,
-        Math.round(sanitizeFinite(effect.recoveryDurationSec, 0.7, 0.05, 60) * TICK_RATE),
+        Math.round(sanitizeFinite(effect.recoveryDurationSec, 2.1, 0.05, 60) * TICK_RATE),
       );
       em.quenchRecoveryTicks = 0;
       break;
@@ -1696,7 +1696,7 @@ export function applyExpansionCardEffect(
     case 'casing_bypass_core': {
       em.hasCasingBypass = true;
       em.casingBypassRatio = round4(
-        clamp(sanitizeFinite(effect.shieldBypassRatio, 0.48, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.shieldBypassRatio, 0.28, 0, 1), 0, 1),
       );
       em.casingHeavyArmorShredBonus = round4(
         clamp(sanitizeFinite(effect.heavyArmorShredBonus, 0.25, 0, 1), 0, 1),
@@ -1715,7 +1715,7 @@ export function applyExpansionCardEffect(
         Math.round(sanitizeFinite(effect.armingGraceSec, 0.25, 0, 60) * TICK_RATE),
       );
       em.fuelAirBlastRadiusMult = round4(
-        sanitizeFinite(effect.blastRadiusMultiplier, 1.45, 0.1, 10),
+        sanitizeFinite(effect.blastRadiusMultiplier, 1.2, 0.1, 10),
       );
       em.fuelAirMaxBlastRadiusPx = round2(
         sanitizeFinite(effect.maxBlastRadiusPx, 165, 1, 10_000),
@@ -1808,7 +1808,7 @@ export function applyExpansionCardEffect(
 
     case 'kinetic_bulwark_slam': {
       em.hasBulwarkSlam = true;
-      const minMax = round2(sanitizeFinite(effect.minMaxBarrier, 48, 1, 1_000_000));
+      const minMax = round2(sanitizeFinite(effect.minMaxBarrier, 36, 1, 1_000_000));
       em.bulwarkMinMaxBarrier = minMax;
       const tideStart = round2(sanitizeFinite(effect.tideStartShield, 10, 0, 1_000_000));
       em.bulwarkTideStartShield = tideStart;
@@ -1824,7 +1824,7 @@ export function applyExpansionCardEffect(
       );
       em.bulwarkCooldownTicks = 0;
       em.bulwarkMaxCycleAbsorbCap = round2(
-        sanitizeFinite(effect.maxCycleAbsorbCap, 48, 0, 1_000_000),
+        sanitizeFinite(effect.maxCycleAbsorbCap, 36, 0, 1_000_000),
       );
       em.bulwarkSlamRadiusRoadUnits = round2(
         sanitizeFinite(effect.slamRadiusRoadUnits, 225, 1, 10_000),
@@ -2177,7 +2177,7 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
     em.aegisEmpoweredShotsLeft = 0;
     em.aegisHitCounter = 0;
     em.aegisForgedInTide = 0;
-    const minMax = sanitizeFinite(em.aegisMinMaxBarrier ?? 48, 48, 1, 1_000_000);
+    const minMax = sanitizeFinite(em.aegisMinMaxBarrier ?? 36, 36, 1, 1_000_000);
     cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), minMax);
     const tideStart = sanitizeFinite(em.aegisTideStartShield ?? 14, 14, 0, 1_000_000);
     const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, cm.ventBarrierMax);
@@ -2218,7 +2218,7 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
     em.bulwarkCooldownTicks = 0;
     em.bulwarkAbsorbedAccum = 0;
     em.bulwarkRebuiltInTide = 0;
-    const minMax = sanitizeFinite(em.bulwarkMinMaxBarrier ?? 48, 48, 1, 1_000_000);
+    const minMax = sanitizeFinite(em.bulwarkMinMaxBarrier ?? 36, 36, 1, 1_000_000);
     cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), minMax);
     const tideStart = sanitizeFinite(em.bulwarkTideStartShield ?? 10, 10, 0, 1_000_000);
     const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, cm.ventBarrierMax);
@@ -2689,7 +2689,7 @@ export function onThrottleChangeExpansion(
     em.furnaceStacks = 0; em.furnaceHeatAccum = 0; em.furnaceIdleTicks = 0;
   }
 
-  // #23 骤冷卸压弹: high heat (>=60%) active shift into Tier 0 from Tier >= 1 vents 10–22 heat by excess above 45% and fires 340u/24deg cryo cone
+  // #23 骤冷卸压弹: high heat (>=60%) active shift into Tier 0 from Tier >= 1 vents 10–19 heat by excess above 45% and fires 340u/24deg cryo cone
   if (
     em.hasQuenchDischarge === true &&
     nextTier === 0 &&
@@ -2714,12 +2714,12 @@ export function onThrottleChangeExpansion(
       em.quenchRecoveryTicks = Math.max(
         1,
         Math.trunc(
-          em.quenchRecoveryDurationTicks > 0 ? em.quenchRecoveryDurationTicks : 42,
+          em.quenchRecoveryDurationTicks > 0 ? em.quenchRecoveryDurationTicks : 126,
         ),
       );
       // Disarm #16 passive vent barrier so instant quench dump cannot complete passive +62 shield loop
       state.cardMods.ventBarrierArmed = false;
-      const maxVent = sanitizeFinite(em.quenchMaxVentHeat ?? 22, 22, 0, 1_000_000);
+      const maxVent = sanitizeFinite(em.quenchMaxVentHeat ?? 19, 19, 0, 1_000_000);
       const minVent = clamp(sanitizeFinite(em.quenchMinVentHeat ?? 10, 10, 0, maxVent), 0, maxVent);
       const ventedHeat = round4(Math.min(curHeat, Math.min(maxVent, Math.max(minVent, Math.max(0, curHeat - maxHeat * 0.45) * 0.72))));
       turret.heat = Math.max(0, round4(curHeat - ventedHeat));
@@ -3071,9 +3071,9 @@ export function computeExpansionShotMods(
         em.gearshiftSurgeStartedDownshift = false;
       }
     } else if (
-      (em.sameTierFiringTicks ?? 0) >= (em.gearshiftStaleThresholdTicks ?? 132)
+      (em.sameTierFiringTicks ?? 0) >= (em.gearshiftStaleThresholdTicks ?? 108)
     ) {
-      out.heatMult *= sanitizeFinite(em.gearshiftStaleHeatMult ?? 1.3, 1.3, 1, 10);
+      out.heatMult *= sanitizeFinite(em.gearshiftStaleHeatMult ?? 1.35, 1.35, 1, 10);
     }
   }
 
@@ -4519,7 +4519,7 @@ function detonateFuelAirBurnZone(
 
   const remainingSec = Math.max(0, zone.remainingTicks) / TICK_RATE;
   const remainingTotalBurn = Math.max(0, zone.dps) * remainingSec;
-  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? 1.45, 1.45, 0.1, 10);
+  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? 1.2, 1.2, 0.1, 10);
   const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? 165, 165, 1, 10_000);
   const blastRadius = Math.min(maxRadiusPx, Math.max(0, zone.radius) * radiusMult);
 
@@ -4660,7 +4660,7 @@ function triggerFuelAirForCircleOverlap(
   }
 
   const graceTicks = Math.max(0, Math.trunc(em.fuelAirArmingGraceTicks ?? 15));
-  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? 1.45, 1.45, 0.1, 10);
+  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? 1.2, 1.2, 0.1, 10);
   const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? 165, 165, 1, 10_000);
   let bestIdx = -1;
   let bestId = Number.POSITIVE_INFINITY;
@@ -5117,7 +5117,7 @@ export function onBarrierAbsorbedExpansion(
     return false;
   }
 
-  const cap = sanitizeFinite(em.bulwarkMaxCycleAbsorbCap ?? 48, 48, 0, 1_000_000);
+  const cap = sanitizeFinite(em.bulwarkMaxCycleAbsorbCap ?? 36, 36, 0, 1_000_000);
   const nextAccum = Math.min(
     cap,
     round2(sanitizeFinite(em.bulwarkAbsorbedAccum ?? 0, 0, 0, 1_000_000) + absorbed),
@@ -5347,7 +5347,7 @@ export function onMainHitAsherExpansion(
       const cm = state.cardMods;
       const hitsPerRefill = Math.max(1, Math.trunc(em.aegisHitsPerRefill ?? 2));
       const refillAmount = sanitizeFinite(em.aegisShieldRefillAmount ?? 4, 4, 0, 1_000_000);
-      const minMax = sanitizeFinite(em.aegisMinMaxBarrier ?? 48, 48, 1, 1_000_000);
+      const minMax = sanitizeFinite(em.aegisMinMaxBarrier ?? 36, 36, 1, 1_000_000);
       const forgeResetTicks = Math.max(1, Math.trunc(em.aegisForgeCooldownResetTicks ?? 27));
       const counter = Math.max(0, Math.trunc(em.aegisHitCounter ?? 0)) + 1;
       if (counter >= hitsPerRefill) {
@@ -5607,7 +5607,7 @@ export function onAsherKilledExpansion(
     const rebuilt = sanitizeFinite(em.bulwarkRebuiltInTide ?? 0, 0, 0, 1_000_000);
     const remainingBudget = Math.max(0, round2(BULWARK_MAX_REBUILD_PER_TIDE - rebuilt));
     if (remainingBudget > 0) {
-      const minMax = sanitizeFinite(em.bulwarkMinMaxBarrier ?? 48, 48, 1, 1_000_000);
+      const minMax = sanitizeFinite(em.bulwarkMinMaxBarrier ?? 36, 36, 1, 1_000_000);
       cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), minMax);
       const prevBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, cm.ventBarrierMax);
       const allowed = Math.min(BULWARK_REBUILD_AMOUNT, remainingBudget);

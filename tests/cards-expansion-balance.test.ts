@@ -1464,7 +1464,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(quenchCounts.get('chassis-quench-discharge')).toBe(1);
     expect(quenchState.turret.heat).toBeLessThan(55);
     expect(quenchState.expansionMods!.quenchCooldownTicks).toBeGreaterThan(0);
-    expect(quenchState.expansionMods!.quenchRecoveryTicks).toBe(42);
+    expect(quenchState.expansionMods!.quenchRecoveryTicks).toBe(126);
 
     // While quenchRecoveryTicks > 0 (all tiers locked to 0.65x fire rate), bot stays in Tier 0
     // (0.45x heat) instead of flickering up to Tier 3 (1.9x heat)

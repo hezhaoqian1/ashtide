@@ -277,16 +277,16 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(forbiddenTerm.test(simExpSrc)).toBe(false);
   });
 
-  it('#23 chassis-quench-discharge: high-heat shift into Tier 0 dynamically vents 10–22 heat, scales cryo cone (~42–70) with slow & 35% shred, enforces 4.80s cooldown, and sets Tier 0 & 0.70s recovery to 0.55x', () => {
+  it('#23 chassis-quench-discharge: high-heat shift into Tier 0 dynamically vents 10–19 heat, scales cryo cone (~42–63) with slow & 35% shred, enforces 4.80s cooldown, and sets Tier 0 & 2.10s recovery to 0.55x', () => {
     const eff = getExpansionEffect('chassis-quench-discharge', 'quench_discharge_cone');
     expect(eff).toMatchObject({
-      minHeatRatio: 0.6, minVentHeat: 10, maxVentHeat: 22, baseDamage: 18,
+      minHeatRatio: 0.6, minVentHeat: 10, maxVentHeat: 19, baseDamage: 18,
       damagePerVentedHeat: 2.35, slowSpeedMultiplier: 0.62, slowDurationSec: 1.6,
-      cooldownSec: 4.8, coolTierFireRateMultiplier: 0.55, recoveryDurationSec: 0.7,
+      cooldownSec: 4.8, coolTierFireRateMultiplier: 0.55, recoveryDurationSec: 2.1,
     });
     const meta23 = getCardVisualMeta('chassis-quench-discharge')!;
-    expect(meta23.detailSummary).toContain('0 档与卸压后 0.7 秒射速降为 55%');
-    expect(meta23.detailSummary).toContain('泄热 10–22 点并按泄热量造成约 42–70 锥形伤害');
+    expect(meta23.detailSummary).toContain('0 档与卸压后 2.1 秒射速降为 55%');
+    expect(meta23.detailSummary).toContain('泄热 10–19 点并按泄热量造成约 42–63 锥形伤害');
     expect(/\d/.test(meta23.cardSummary)).toBe(false);
 
     const baseSpec = {
@@ -406,14 +406,14 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(coneEv.y).toBe(TURRET_Y);
     expect(coneEv.rangePx).toBeCloseTo(340 * ROAD_TO_WORLD_SCALE, 4); // 255
     expect(coneEv.halfAngleRad).toBeCloseTo((12 * Math.PI) / 180, 6);
-    expect(coneEv.ventedHeat).toBeCloseTo(21.6, 4); // (75 - 45) * 0.72 = 21.6
+    expect(coneEv.ventedHeat).toBeCloseTo(19, 4); // min(19, (75 - 45) * 0.72 = 21.6) = 19
     expect(coneEv.hitCount).toBe(3); // inConeArmor, inConeResist, stationarySpitter
-    expect(sim.turret.heat).toBeCloseTo(53.4, 4); // 75 - 21.6
-    expect(sim.expansionMods!.quenchCooldownTicks).toBe(Math.round(eff.cooldownSec * TICK_RATE)); // 240
-    expect(sim.expansionMods!.quenchRecoveryTicks).toBe(Math.round(eff.recoveryDurationSec * TICK_RATE)); // 42 (0.7s)
+    expect(sim.turret.heat).toBeCloseTo(56, 4); // 75 - 19
+    expect(sim.expansionMods!.quenchCooldownTicks).toBe(Math.round(eff.cooldownSec * TICK_RATE)); // 288
+    expect(sim.expansionMods!.quenchRecoveryTicks).toBe(Math.round(eff.recoveryDurationSec * TICK_RATE)); // 126 (2.1s)
 
-    // Verify exact damage = 18 + 21.6 * 2.35 = 68.76 with 35% armor shred
-    const expectedRaw = 18 + 21.6 * 2.35; // 68.76
+    // Verify exact damage = 18 + 19 * 2.35 = 62.65 with 35% armor shred
+    const expectedRaw = 18 + 19 * 2.35; // 62.65
     const effArmor = 100 * (1 - 0.35); // 65
     const expectedArmoredDmg = expectedRaw * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + effArmor));
     expect(500 - inConeArmor.hp).toBeCloseTo(expectedArmoredDmg, 2);
@@ -467,7 +467,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
 
     // Verify onBeginTideExpansion & onLeaveCombatExpansion reset quenchCooldownTicks and quenchRecoveryTicks
     expect(sim.expansionMods!.quenchCooldownTicks).toBe(288);
-    expect(sim.expansionMods!.quenchRecoveryTicks).toBe(42);
+    expect(sim.expansionMods!.quenchRecoveryTicks).toBe(126);
     onBeginTideExpansion(sim, []);
     expect(sim.expansionMods!.quenchCooldownTicks).toBe(0);
     expect(sim.expansionMods!.quenchRecoveryTicks).toBe(0);
@@ -488,7 +488,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const [q60, q70, q85] = [runQuenchAtHeat(60), runQuenchAtHeat(70), runQuenchAtHeat(85)] as const;
     expect(q60).toEqual({ vented: 10.8, dmg: expect.closeTo(43.38, 2), endHeat: 49.2 });
     expect(q70).toEqual({ vented: 18, dmg: expect.closeTo(60.3, 2), endHeat: 52 });
-    expect(q85).toEqual({ vented: 22, dmg: expect.closeTo(69.7, 2), endHeat: 63 });
+    expect(q85).toEqual({ vented: 19, dmg: expect.closeTo(62.65, 2), endHeat: 66 });
     expect(q85.vented > q70.vented && q70.vented > q60.vented && q85.dmg > q60.dmg).toBe(true);
 
     // 5. Balanced Tier 0 fire-rate tradeoff: Tier 0 drops from baseline 0.65x to 0.55x (11 shots vs 13 in 2.0s), while Tier 1/2/3 stay untouched outside recovery!
@@ -525,7 +525,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
       expect(rateQuench.turret.shotsFired).toBe(rateBaseline.turret.shotsFired);
     }
 
-    // 6. [P0-2] Anti-exploit: 1-tick T0 flicker STILL enforces 0.55x fire rate for full 0.70s (42-tick) recovery even after shifting right back to Tier 2, then resumes normal 1.28x Tier 2 rate!
+    // 6. [P0-2] Anti-exploit: 1-tick T0 flicker STILL enforces 0.55x fire rate for full 2.10s (126-tick) recovery even after shifting right back to Tier 2, then resumes normal 1.28x Tier 2 rate!
     const flickerSim = createSimState(2304, {
       turretSpec: { ...baseSpec, fireRate: 10, maxHeat: 100, heatPerShot: 0, coolRate: 0 },
       enableUpgrades: false,
@@ -536,15 +536,15 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     applyUpgradeCard(flickerSim, 'chassis-quench-discharge');
     flickerSim.turret.throttleTier = 2;
     flickerSim.turret.heat = 75;
-    // Tick 0: shift 2 -> 0 (fires quench_cone, arms 42-tick cryo-purge recovery); Tick 1..42: immediately flick back to Tier 2!
+    // Tick 0: shift 2 -> 0 (fires quench_cone, arms 126-tick cryo-purge recovery); Tick 1..126: immediately flick back to Tier 2!
     const flickTrigger = stepSim(flickerSim, { aimX: TURRET_X, aimY: 400, holdFire: false, throttleTier: 0 });
     expect(flickTrigger.some((e) => e.type === 'quench_cone')).toBe(true);
-    expect(flickerSim.expansionMods!.quenchRecoveryTicks).toBe(42);
+    expect(flickerSim.expansionMods!.quenchRecoveryTicks).toBe(126);
     flickerSim.turret.shotsFired = 0;
     flickerSim.turret.fireCooldown = 0;
-    stepAndCollect(flickerSim, 42, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 2 });
-    // Even in Tier 2, fire rate was held to 0.55x (4 shots in 0.70s, vs normal Tier 2 ~9 shots)!
-    expect(flickerSim.turret.shotsFired).toBe(4);
+    stepAndCollect(flickerSim, 126, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 2 });
+    // Even in Tier 2, fire rate was held to 0.55x (12 shots in 2.10s, vs normal Tier 2 ~27 shots)!
+    expect(flickerSim.turret.shotsFired).toBe(12);
     expect(flickerSim.expansionMods!.quenchRecoveryTicks).toBe(0);
     // After recovery ends, Tier 2 immediately resumes full 1.28x fire rate (~13 shots in 1.0s)!
     flickerSim.turret.shotsFired = 0;
@@ -640,17 +640,19 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const hit1 = evs1.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 311)!;
     expect(hit1).toBeDefined();
     expect(hit1.bypassedShield).toBe(true);
-    expect(hit1.hpDamage).toBeCloseTo(48, 2);
-    expect(hit1.shieldDamage).toBeCloseTo(52 * (1 - 0.6 * 0.75), 2); // 28.6
-    expect(shielded.hp).toBeCloseTo(32, 2);
-    expect(shielded.shield).toBeCloseTo(171.4, 2);
+    expect(hit1.hpDamage).toBeCloseTo(28, 2);
+    expect(hit1.shieldDamage).toBeCloseTo(72 * (1 - 0.6 * 0.75), 2); // 39.6
+    expect(shielded.hp).toBeCloseTo(52, 2);
+    expect(shielded.shield).toBeCloseTo(160.4, 2);
 
-    // 3. Subsequent Tier-2 shot kills the normal shielded asher DIRECTLY through its remaining >130 shield!
+    // 3. Subsequent Tier-2 shots kill the normal shielded asher DIRECTLY through its remaining >80 shield (3 shots: 84 >= 80 HP, 200 - 3*39.6 = 81.2 shield)!
+    sim.turret.fireCooldown = 0;
+    stepAndCollect(sim, 30, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
     sim.turret.fireCooldown = 0;
     const evs2 = stepAndCollect(sim, 30, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
     expect(evs2.some((e) => e.type === 'kill' && e.targetId === 311)).toBe(true);
     expect(shielded.hp).toBe(0);
-    expect(shielded.shield).toBeGreaterThan(130); // died while shield still intact!
+    expect(shielded.shield).toBeGreaterThan(80); // died while shield still intact!
 
     // 4. Unmet condition (Tier 1, piercedCount=0) vs shielded target: NO bypass, NO bypassedShield flag, and shielded target is EXEMPT from 0.94x unshielded tax (full 100 into shield)!
     const shieldedT1 = makeTestAsher({
@@ -753,7 +755,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     )!;
     expect(honestHit).toBeDefined();
     expect(honestHit.bypassedShield).toBe(true);
-    expect(honestHit.hpDamage).toBeCloseTo(48, 2);
+    expect(honestHit.hpDamage).toBeCloseTo(28, 2);
 
     // 5. Active condition via pierce (Tier 1, piercedCount >= 1): 1st hit vs shielded gets no bypass (exempt from 0.94x), 2nd pierced hit gets full 42% shield bypass & bypassedShield=true!
     const pierceSim = createSimState(3104, {
@@ -775,8 +777,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(frontHit.hpDamage).toBeCloseTo(0, 4);
     expect(frontHit.shieldDamage).toBeCloseTo(100, 2);
     expect(backHit.bypassedShield).toBe(true);
-    expect(backHit.hpDamage).toBeCloseTo(48, 2);
-    expect(backHit.shieldDamage).toBeCloseTo(52, 2);
+    expect(backHit.hpDamage).toBeCloseTo(28, 2);
+    expect(backHit.shieldDamage).toBeCloseTo(72, 2);
 
     // 6. Armored-only target (shield=0, armor=100) at Tier 2: NO 0.94x penalty, gains +25% armor shred, and bypassedShield stays undefined!
     const armoredOnly = makeTestAsher({
@@ -1024,8 +1026,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
       id: 8002,
       x: TURRET_X,
       y: 620,
-      radius: 130, // 130 * 1.45 = 188.5 -> capped at 165px!
-      dps: 500, // huge remaining burn -> capped at max(140, 40*2) = 140!
+      radius: 145, // 145 * 1.20 = 174 -> capped at 165px!
+      dps: 500, // huge remaining burn -> capped at max(95, 40*2) = 95!
       remainingTicks: 300,
       maxTicks: 300,
       createdAtTick: 0,
@@ -1034,7 +1036,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     stepAndCollect(sim, 6, { aimX: TURRET_X, aimY: 620, holdFire: false });
     const bystander = makeTestAsher({
       id: 372,
-      x: TURRET_X + 65, // within 50 * 1.45 = 72.5px + 14px
+      x: TURRET_X + 65, // within 50 * 1.20 = 60px + 14px = 74px
       y: 620,
       hp: 5000,
       maxHp: 5000,
@@ -1046,8 +1048,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const armedEvs = stepAndCollect(sim, 20, (t) => ({ aimX: TURRET_X, aimY: 620, holdFire: t === 0 }));
     const blasts = armedEvs.filter((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast');
     expect(blasts.length).toBe(1);
-    // Must have chosen oldest zone 8001 (radius 50 -> blastRadius 72.5), leaving 8002 still present!
-    expect(blasts[0]!.radiusPx).toBeCloseTo(50 * 1.45, 2);
+    // Must have chosen oldest zone 8001 (radius 50 -> blastRadius 60), leaving 8002 still present!
+    expect(blasts[0]!.radiusPx).toBeCloseTo(50 * 1.2, 2);
     expect(sim.burnZones.length).toBe(1);
     expect(sim.burnZones[0]!.id).toBe(8002);
     // Anti-nuke cap: spec.damage=40 -> cap = min(130, max(95, 80)) = 95
@@ -1381,7 +1383,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     keepCombatOpen(sim);
     sim.tide = 2;
     expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam')).toBe(true);
-    expect(sim.cardMods.ventBarrierMax).toBe(48);
+    expect(sim.cardMods.ventBarrierMax).toBe(36);
     expect(sim.cardMods.ventBarrierHp).toBe(10);
     expect(sim.turret.spec.knockback).toBeCloseTo(10, 4); // 20 * 0.50
     expect(sim.expansionMods!.bulwarkDirectDamageMult).toBeCloseTo(0.92, 4);
@@ -1613,8 +1615,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const evs2321 = stepSim(syn2321, { aimX: TURRET_X, aimY: 680, holdFire: true, throttleTier: 0 });
     expect(evs2321.some((e) => e.type === 'quench_cone')).toBe(true);
     expect(syn2321.expansionMods!.gearshiftCooldownTicks).toBeGreaterThan(0);
-    // Heat vented 75 -> 53.4 ((75-45)*0.72 = 21.6), then 1 Tier-0 surge shot added 10 * 0.45 * 0.65 = 2.925 -> 56.325
-    expect(syn2321.turret.heat).toBeCloseTo(75 - 21.6 + 10 * 0.45 * 0.65, 2);
+    // Heat vented 75 -> 56 (min(19, (75-45)*0.72) = 19), then 1 Tier-0 surge shot added 10 * 0.45 * 0.65 = 2.925 -> 58.925
+    expect(syn2321.turret.heat).toBeCloseTo(75 - 19 + 10 * 0.45 * 0.65, 2);
 
     // Synergy 2: #37 + #36 -> ember detonation spawns burn zone -> wait 15 ticks -> direct hit triggers fuel_air_blast!
     const syn3736 = createSimState(6002, {
@@ -1955,9 +1957,9 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const meta31 = getCardVisualMeta('ballistics-casing-bypass')!;
     expect(card31.draftPolicy.minTide).toBe(5);
     expect(card31.draftPolicy.excludedTurrets).toContain('cinderlob');
-    expect(eff31.shieldBypassRatio).toBe(0.48);
+    expect(eff31.shieldBypassRatio).toBe(0.28);
     expect(eff31.unshieldedDamageMultiplier).toBe(0.9);
-    expect(meta31.detailSummary).toContain('48%');
+    expect(meta31.detailSummary).toContain('28%');
     expect(meta31.detailSummary).toContain('打无盾常怪降至 90%');
     expect(meta31.detailSummary).not.toContain('无盾无甲');
     expect(/\d/.test(meta31.cardSummary)).toBe(false);

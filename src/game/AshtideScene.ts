@@ -37223,7 +37223,7 @@ export class AshtideScene extends Phaser.Scene {
         const staleThreshold =
           Number.isFinite(em.gearshiftStaleThresholdTicks) && em.gearshiftStaleThresholdTicks > 0
             ? em.gearshiftStaleThresholdTicks
-            : 132;
+            : 108;
         const sameTierTicks = Number.isFinite(em.sameTierFiringTicks)
           ? Math.max(0, em.sameTierFiringTicks)
           : 0;
@@ -37240,7 +37240,7 @@ export class AshtideScene extends Phaser.Scene {
         } else if (sameTierTicks >= staleThreshold) {
           const staleMult = Number.isFinite(em.gearshiftStaleHeatMult)
             ? clamp(em.gearshiftStaleHeatMult, 1, 10)
-            : 1.3;
+            : 1.35;
           expansionHeatMult *= staleMult;
         }
       }
@@ -37781,7 +37781,7 @@ export class AshtideScene extends Phaser.Scene {
       const staleThreshold =
         Number.isFinite(gsEm.gearshiftStaleThresholdTicks) && gsEm.gearshiftStaleThresholdTicks > 0
           ? gsEm.gearshiftStaleThresholdTicks
-          : 132;
+          : 108;
       const sameTierTicks = Number.isFinite(gsEm.sameTierFiringTicks)
         ? Math.max(0, gsEm.sameTierFiringTicks)
         : 0;

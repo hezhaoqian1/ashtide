@@ -463,7 +463,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     typeof cardConstants?.quenchRecoveryTicks === 'number' &&
     Number.isFinite(cardConstants.quenchRecoveryTicks)
       ? Math.max(1, Math.round(cardConstants.quenchRecoveryTicks))
-      : 42;
+      : 126;
   const FUEL_AIR_HEAT_MULT =
     typeof cardConstants?.fuelAirHeatMult === 'number' &&
     Number.isFinite(cardConstants.fuelAirHeatMult)
@@ -529,7 +529,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
   const AEGIS_SHIELD_COST =
     typeof cardConstants?.aegisShieldCost === 'number' &&
     Number.isFinite(cardConstants.aegisShieldCost)
-      ? Math.min(48, Math.max(1, cardConstants.aegisShieldCost))
+      ? Math.min(36, Math.max(1, cardConstants.aegisShieldCost))
       : 4;
   // [R49-1] Batch 3A #26 chassis-cryo-inversion-core SSOT defaults (10%-30% redline, >35% -9%/10% FR, 0.46 floor, 0.90x cool)
   const CRYO_LOW_REDLINE_MIN_RATIO =
@@ -1295,8 +1295,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     if (ashencrownForm === 3) {
       heatPerShot *= 1.18;
     }
-    // [R30-2 / R31-2 / R33-1] Mirror src/sim/cardsExpansion.ts:242,2103-2142:
-    // combine #21 gearshift-surge (0.65x surge / 1.0x fresh / 1.30x stale) and #22 redline-governor
+    // [R30-2 / R31-2 / R33-1 / Pkg-2] Mirror src/sim/cardsExpansion.ts:242,2103-2142:
+    // combine #21 gearshift-surge (0.65x surge / 1.0x fresh / 1.35x stale) and #22 redline-governor
     // (0.88x inside [0.70, 0.90)) with EXPANSION_HEAT_MULT_FLOOR = 0.65 before applying #43 surcharge.
     let expHeatMult = 1.0;
     let expHeatReduced = false;
@@ -1304,7 +1304,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       const mult =
         typeof gearshiftHeatMult === 'number' && Number.isFinite(gearshiftHeatMult)
           ? gearshiftHeatMult
-          : 1.3;
+          : 1.35;
       expHeatMult *= mult;
       if (mult < 1.0) {
         expHeatReduced = true;
@@ -2705,7 +2705,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     const hasAegisDischarge = hasCard(appliedCardIds, 'survival-aegis-discharge');
 
     // [R39-2 / R40-2 / R47-A] Mirror live #49 survival-aegis-discharge: tideStartShield=14 with cross-tide carryover
-    // up to 24 (36 with #16 purge), in-tide barrier cap 48, 0.45s (27t) forge cooldown, maxShieldForgedPerTide=36,
+    // up to 24 (36 with #16 purge), in-tide barrier cap 36, 0.45s (27t) forge cooldown, maxShieldForgedPerTide=36,
     // shieldCostPerTrigger=4 (AEGIS_SHIELD_COST), 0.30s (18t) discharge interval, and 24t (0.40s) / 4-shot empowered window.
     if (hasAegisDischarge) {
       if (currentTide !== null && controller.aegisTide !== currentTide) {
@@ -2753,7 +2753,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     }
 
     // [R33-2 / R34-1B / R36-5 / R41-1 / R41-A1] Track #23 chassis-quench-discharge cooldown (live SSOT QUENCH_COOLDOWN_TICKS = 288t / 4.8s)
-    // & 0.70s (42t) 0.55x fire-rate recovery; cardsExpansion.ts skips quench when overheated, clears ventBarrierArmed, and ignores cross-tide resets.
+    // & 2.10s (126t) 0.55x fire-rate recovery; cardsExpansion.ts skips quench when overheated, clears ventBarrierArmed, and ignores cross-tide resets.
     let quenchTriggeredThisTick = false;
     if (hasQuenchDischarge) {
       const isCrossTideQuench =
@@ -2791,7 +2791,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         : (TIER_RATE_MULT[tier] ?? 1.0);
 
     // [R31-2 / R33-6 / R39-1 / R41-1 / R47-B5] Mirror src/sim/cardsExpansion.ts:2598-2607 & 3227-3236 #21 chassis-gearshift-surge timers
-    // (156t cooldown, 48t surge window, 132t sameTierFiringTicks stale-tier tax with 30t hold-release decay)
+    // (156t cooldown, 48t surge window, 108t sameTierFiringTicks stale-tier tax with 30t hold-release decay)
     // gated on snapshot.hasEngageable && !holdFire && !overheated (matching AshtideScene.computeHoldFire() & engine.ts),
     // and ignoring cross-tide automatic tier resets (!isCrossTideGearshift) so Tide N->N+1 never starts a phantom cooldown.
     if (hasGearshiftSurge) {
@@ -2852,7 +2852,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         }
         // [R47-B5] Mirror src/game/AshtideScene.ts computeHoldFire() & src/sim/cardsExpansion.ts:3227-3236:
         // empty-road / Boss-entry ticks (hasEngageable=false) set wantsFire=false so sameTierFiringTicks decays
-        // after 30t instead of accumulating phantom 1.30x stale-tier tax; frozen hitstop frames have tickDelta===0.
+        // after 30t instead of accumulating phantom 1.35x stale-tier tax; frozen hitstop frames have tickDelta===0.
         const gsTickDelta = isNewGearshiftTide ? Math.min(tickDelta, 1) : tickDelta;
         const gsHoldFire = !isNewGearshiftTide && prevHoldFire;
         const gsActivelyFiring = snapshot.hasEngageable && !gsHoldFire && !turret.overheated;
@@ -2869,7 +2869,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
               0,
               controller.gearshiftSameTierFireTicks - 2 * gsTickDelta,
             );
-            if (controller.gearshiftSameTierFireTicks < 110) {
+            if (controller.gearshiftSameTierFireTicks < 86) {
               controller.gearshiftStaleStartTick = -1;
             }
           }
@@ -2891,14 +2891,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     }
 
     const isGearshiftStale =
-      controller.gearshiftSameTierFireTicks >= 124 ||
-      (controller.gearshiftStaleStartTick >= 0 && tick - controller.gearshiftStaleStartTick >= 124);
+      controller.gearshiftSameTierFireTicks >= 100 ||
+      (controller.gearshiftStaleStartTick >= 0 && tick - controller.gearshiftStaleStartTick >= 100);
     const activeGearshiftMult = !hasGearshiftSurge
       ? 1.0
       : tick <= controller.gearshiftSurgeEndTick - 6 && controller.gearshiftSurgeShotsUsed < 4
         ? 0.65
         : isGearshiftStale
-          ? 1.3
+          ? 1.35
           : 1.0;
 
     const nextShotCurrentForDetect = computeNextShotHeatRatio(
@@ -3169,7 +3169,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
               controller.aegisForgedShots += 1;
               if (controller.aegisForgedShots >= 2 && controller.aegisForgedShots % 2 === 0) {
                 const refill = Math.min(4, 36 - controller.aegisForgedInTide);
-                const nextBudget = Math.min(48, controller.aegisBarrierBudget + refill);
+                const nextBudget = Math.min(36, controller.aegisBarrierBudget + refill);
                 const realized = Math.max(0, nextBudget - controller.aegisBarrierBudget);
                 controller.aegisBarrierBudget = nextBudget;
                 controller.aegisForgedInTide += realized;
@@ -3598,7 +3598,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     const ticksSinceShot =
       tick >= controller.lastShotTick ? tick - controller.lastShotTick : reloadTicks;
     // [R25-1.2 / R34-1E] Mirror src/sim/cardsExpansion.ts:1958-2012 computeExpansionUpshiftHeatMult:
-    // upshift surcharge uses live heatRatio (#22 0.88x) and #21 surge (0.65x), excluding #21 stale 1.3x & #43 1.12x.
+    // upshift surcharge uses live heatRatio (#22 0.88x) and #21 surge (0.65x), excluding #21 stale 1.35x & #43 1.12x.
     const effHeatPerShot = computeEffectiveHeatPerShot(
       turretId,
       appliedCardIds,
@@ -4063,7 +4063,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     }
 
     // [R33-2 / R34-1B / R35-3 / R36-5] Under #23 chassis-quench-discharge, shifting 1->0 at >=60% heat off cooldown
-    // dumps dynamic 10-28 heat out of Redline and locks all tiers to 0.55x fire rate for 0.70s (42t). Unless an
+    // dumps dynamic 10-19 heat out of Redline and locks all tiers to 0.55x fire rate for 2.10s (126t). Unless an
     // engageable enemy lies inside the directional +-12 deg 255px cryo cone or a flare/heat threat requires emergency
     // vent, stay in Tier 1 & feather RMB.
     const avoidBlindQuenchDump =
@@ -4093,7 +4093,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     ) {
       if (currentTier > 0) {
         // [R45-1] When Tier 1 hits its stale/1.0x safeCeiling while #21 gearshift-surge is off cooldown,
-        // upshifting 1->2 clears stale 1.30x tax into 0.65x surge heat and stays inside Redline instead of
+        // upshifting 1->2 clears stale 1.35x tax into 0.65x surge heat and stays inside Redline instead of
         // dumping heavy cannons (cinderlob) down to Tier 0 below 0.70.
         if (
           currentTier === 1 &&
@@ -4109,6 +4109,26 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           controller.lastThrottleTick = tick;
           controller.pendingTargetTier = 2;
           return finish('up', shouldHoldFireOnUpshift(2, 0.65, true));
+        }
+        // [Pkg-2] When Tier 1 hits stale 1.35x ceiling within <=12t of #21 cooldown ready (no external heat),
+        // briefly pause fire in Tier 1 instead of dumping 1->0 so [R45-1] can surge 1->2 into Redline cleanly.
+        if (
+          currentTier === 1 &&
+          hasGearshiftSurge &&
+          isGearshiftStale &&
+          snapshot.hasEngageable &&
+          !hasHeatFlareTelegraph &&
+          !hasBossInterruptTelegraph &&
+          maxAsherSimY < 680 &&
+          asherHeatMargin === 0 &&
+          controller.gearshiftCooldownUntilTick > tick &&
+          controller.gearshiftCooldownUntilTick - tick <= 12 &&
+          !imminentOverheatAtT0 &&
+          heatRatio + imminentExternalHeat < overheatLimit - 0.08 &&
+          rescaledT2RemReloadTicks < 40 &&
+          canSafelyUpshiftTo(2, 0.65)
+        ) {
+          return finish('none', true);
         }
         if (avoidBlindQuenchDump) {
           return finish('none', true);
@@ -4183,14 +4203,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       currentTier === 2 &&
       heatRatio + nextShotCurrent + flareMargin < overheatLimit - aegisHoldBuf;
 
-    // [R31-2 / R35-2 / R36-1 / R37-2 / R39-1 / R45-1] Proactive #21 chassis-gearshift-surge beat: trigger fresh 0.80s surge
-    // (0.65x heat, 1.12x dmg, +14% crit) as cooldown finishes and before 2.20s (132t) stale tax kicks in.
+    // [R31-2 / R35-2 / R36-1 / R37-2 / R39-1 / R45-1 / Pkg-2] Proactive #21 chassis-gearshift-surge beat: trigger fresh 0.80s surge
+    // (0.65x heat, 1.12x dmg, +14% crit) as cooldown finishes and before 1.80s (108t) stale tax kicks in.
     // Guard T1->T2 by rescaled Tier-2 remaining reload (< 40t) so long-reload combos (#21+charge-capacitor) never
     // upshift only for surge to expire before a Tier-2 shot can fire.
     const wantProactiveGearshiftBeat =
       (controller.gearshiftStaleStartTick < 0 && controller.gearshiftSameTierFireTicks === 0) ||
-      controller.gearshiftSameTierFireTicks >= 110 ||
-      (controller.gearshiftStaleStartTick >= 0 && tick - controller.gearshiftStaleStartTick >= 110);
+      controller.gearshiftSameTierFireTicks >= 86 ||
+      (controller.gearshiftStaleStartTick >= 0 && tick - controller.gearshiftStaleStartTick >= 86);
     if (
       hasGearshiftSurge &&
       !inSafeMidReload &&
@@ -4222,7 +4242,23 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       } else if (
         currentTier === 0 &&
         !isBlockedByShiftDwell('up') &&
-        heatRatio <= Math.min(0.82, safeCeilingTier1 - (hasRedlineGov ? 0.035 : 0.025)) &&
+        heatRatio <=
+          Math.min(
+            0.82,
+            computeSafeCeiling(
+              turretId,
+              1,
+              turret.maxHeat,
+              appliedCardIds,
+              snapshot.hp,
+              snapshot.maxHp,
+              hasHeatFlareTelegraph,
+              ashencrownForm,
+              flareMargin,
+              heatRatio,
+              1.0,
+            ) - (hasRedlineGov ? 0.035 : 0.025),
+          ) &&
         canSafelyUpshiftTo(1, 0.65)
       ) {
         controller.lastThrottleTick = tick;

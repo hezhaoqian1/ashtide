@@ -304,9 +304,9 @@ export type ExpansionCardEffect =
       readonly surgeDamageMultiplier: number;
       /** 窗口内暴击率加成，默认 0.14 */
       readonly bonusCritChance: number;
-      /** 未触发新脉涌且连续开火超此时长（秒）触发滞档增热税，默认 2.20 */
+      /** 未触发新脉涌且连续开火超此时长（秒）触发滞档增热税，默认 1.80 */
       readonly staleTierThresholdSec: number;
-      /** 滞档产热倍率，默认 1.30 */
+      /** 滞档产热倍率，默认 1.35 */
       readonly staleTierHeatMultiplier: number;
     }
   | {
@@ -425,7 +425,7 @@ export type ExpansionCardEffect =
       readonly kind: 'aegis_shield_discharge';
       /** 每潮开局自动铸造（或保底补足）的临时护罩，默认 14 */
       readonly tideStartShield: number;
-      /** 共享全局临时护罩保底上限，默认 48 */
+      /** 共享全局临时护罩保底上限，默认 36 */
       readonly minMaxBarrier: number;
       /** 仅 0 省热档每累计 N 次主炮命中补铸一次护罩，默认 2 */
       readonly hitsPerShieldRefill: number;
@@ -518,7 +518,7 @@ export type ExpansionCardEffect =
       readonly cooldownSec: number;
       /** 触发骤冷卸压时单次保底排出的最低热量值，默认 10 */
       readonly minVentHeat: number;
-      /** 触发骤冷卸压时单次排出的最大热量值，默认 22 */
+      /** 触发骤冷卸压时单次排出的最大热量值，默认 19 */
       readonly maxVentHeat: number;
       /** 急冻汽锥长度（路距单位，sim 内乘 ROAD_TO_WORLD_SCALE = 255px），默认 340 */
       readonly rangeRoadUnits: number;
@@ -536,12 +536,12 @@ export type ExpansionCardEffect =
       readonly slowDurationSec: number;
       /** 触发骤冷卸压后全档位回冷期内的射击射速倍率（0 档同为 0.55x），默认 0.55 */
       readonly coolTierFireRateMultiplier: number;
-      /** 触发骤冷卸压后全档位保持低射速的回冷时长（秒，42 ticks），默认 0.70 */
+      /** 触发骤冷卸压后全档位保持低射速的回冷时长（秒，126 ticks），默认 2.10 */
       readonly recoveryDurationSec: number;
     }
   | {
       readonly kind: 'casing_bypass_core';
-      /** 2/3档或贯穿命中带护盾灰者时绕过护盾与护盾减伤直切本体 HP 的伤害比例，默认 0.48 */
+      /** 2/3档或贯穿命中带护盾灰者时绕过护盾与护盾减伤直切本体 HP 的伤害比例，默认 0.28 */
       readonly shieldBypassRatio: number;
       /** 满足高档(2/3档)或贯穿(>=1)条件时附加的额外破甲值，默认 0.25 */
       readonly heavyArmorShredBonus: number;
@@ -554,7 +554,7 @@ export type ExpansionCardEffect =
       readonly kind: 'scorch_fuel_air_blast';
       /** 焦区生成后防同帧自爆的最小起爆预热时间（秒，15 ticks），默认 0.25 */
       readonly armingGraceSec: number;
-      /** 油气扩爆半径相对原焦区半径的倍率，默认 1.45 */
+      /** 油气扩爆半径相对原焦区半径的倍率，默认 1.20 */
       readonly blastRadiusMultiplier: number;
       /** 油气扩爆最大半径封顶（px），默认 165 */
       readonly maxBlastRadiusPx: number;
@@ -604,7 +604,7 @@ export type ExpansionCardEffect =
       readonly kind: 'kinetic_bulwark_slam';
       /** 选卡与每潮开局保底补足的临时护罩，默认 10 */
       readonly tideStartShield: number;
-      /** 共享全局临时护罩保底上限（<= 48），默认 48 */
+      /** 共享全局临时护罩保底上限（<= 36），默认 36 */
       readonly minMaxBarrier: number;
       /** 护罩累计吸收此伤害量即触发全额反震，默认 14 */
       readonly absorbTriggerThreshold: number;
@@ -612,7 +612,7 @@ export type ExpansionCardEffect =
       readonly minShatterAbsorb: number;
       /** 触发反震后的内置冷却（秒，168 ticks），默认 2.80 */
       readonly cooldownSec: number;
-      /** 反震伤害封顶计入的周期吸收量上限，默认 48 */
+      /** 反震伤害封顶计入的周期吸收量上限，默认 36 */
       readonly maxCycleAbsorbCap: number;
       /** 反震半径（路距单位，225 * 0.75 = 168.75px），默认 225 */
       readonly slamRadiusRoadUnits: number;
@@ -793,11 +793,11 @@ const GEARSHIFT_SURGE: ExpansionUpgradeCardDef = {
     targetRule: 'heat_cycle',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '非过热战斗中主动切至不同档位（冷却 2.60 秒），开启 0.80 秒「换档脉涌」（1–4 发，未开火或降档 0.30 秒内单发切回原档剥离增伤与暴击）：窗内单发产热 65%、伤害 112%、暴击 +14%；未启新脉涌连射超 2.20 秒，后续产热提至 130%（仅下次触发脉涌或停火衰减清除，冷却中切档不清除）。',
+      '非过热战斗中主动切至不同档位（冷却 2.60 秒），开启 0.80 秒「换档脉涌」（1–4 发，未开火或降档 0.30 秒内单发切回原档剥离增伤与暴击）：窗内单发产热 65%、伤害 112%、暴击 +14%；未启新脉涌连射超 1.80 秒，后续产热提至 135%（仅下次触发脉涌或停火衰减清除，冷却中切档不清除）。',
     playstyleShift:
       '从「挂死标准或急射档一路按到底」变成「四档拉杆节拍器」——每 2.6 秒踩拍切档并留驻新档倾泻 0.80 秒低热增伤高暴脉涌，避开高额滞档热税。',
     tradeoffSummary:
-      '连续开火超过 2.20 秒即背负 +30% 滞档产热重税（冷却期切档无法清除），且未开火或降档 0.30 秒内单发即切回原档将剥离增伤与暴击收益，不停火贪枪热槽会比基线更快炸膛。',
+      '连续开火超过 1.80 秒即背负 +35% 滞档产热重税（冷却期切档无法清除），且未开火或降档 0.30 秒内单发即切回原档将剥离增伤与暴击收益，不停火贪枪热槽会比基线更快炸膛。',
     effects: [
       {
         kind: 'throttle_gearshift_surge',
@@ -808,8 +808,8 @@ const GEARSHIFT_SURGE: ExpansionUpgradeCardDef = {
         surgeHeatMultiplier: 0.65,
         surgeDamageMultiplier: 1.12,
         bonusCritChance: 0.14,
-        staleTierThresholdSec: 2.2,
-        staleTierHeatMultiplier: 1.3,
+        staleTierThresholdSec: 1.8,
+        staleTierHeatMultiplier: 1.35,
       },
     ],
   },
@@ -1065,7 +1065,7 @@ const AEGIS_DISCHARGE: ExpansionUpgradeCardDef = {
     targetRule: 'defense_response',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '选卡叠铸 14 盾、每潮保底补至 14 并跨潮保留（单持限 24，搭泄压罩限 36，池上限 ≥ 48，过热清罩，与破罩反震壁互斥）。0 档每 2 击补 4 盾（0.45 秒冷却、单潮铸盾上限 36）；2/3 档耗 4 盾启 0.40 秒重轰（1–4 发，132% 伤、+18% 破甲、强击退）。未强化直伤 95%，无盾受击 116%。',
+      '选卡叠铸 14 盾、每潮保底补至 14 并跨潮保留（单持限 24，搭泄压罩限 36，池上限 36，过热清罩，与破罩反震壁互斥）。0 档每 2 击补 4 盾（0.45 秒冷却、单潮铸盾上限 36）；2/3 档耗 4 盾启 0.40 秒重轰（1–4 发，132% 伤、+18% 破甲、强击退）。未强化直伤 95%，无盾受击 116%。',
     playstyleShift:
       '把节流阀四档改造成「0 档蓄盾、1 档过渡、2/3 档烧盾」的攻防节奏——开潮 14 盾可供 3 轮重轰，0 省热档每 2 击补 4 盾即续一轮，遇重甲波峰或执潮者破防窗切 2/3 档倾泻 132% 破甲重轰。',
     tradeoffSummary:
@@ -1074,7 +1074,7 @@ const AEGIS_DISCHARGE: ExpansionUpgradeCardDef = {
       {
         kind: 'aegis_shield_discharge',
         tideStartShield: 14,
-        minMaxBarrier: 48,
+        minMaxBarrier: 36,
         hitsPerShieldRefill: 2,
         shieldRefillAmount: 4,
         forgeCooldownSec: 0.45,
@@ -1200,18 +1200,18 @@ const QUENCH_DISCHARGE: ExpansionUpgradeCardDef = {
     targetRule: 'heat_cycle',
     trigger: 'passive_threshold',
     ruleChangeSummary:
-      '非过热且热量 ≥ 60% 时，主动切入 0 省热档（冷却 4.80 秒）按超出 45% 的余热比例泄热 10–22 点，并沿瞄准线喷出 24° 急冻汽锥，造成 18 + 实排热量 × 2.35 伤（约 42–70，35% 破甲）及 1.60 秒 62% 移速减速（重甲抗性减半抵消）；本次瞬时排热解除被动泄压护罩武装；0 省热档及卸压后 0.70 秒回冷期内全档位射速降为 55%。',
+      '非过热且热量 ≥ 60% 时，主动切入 0 省热档（冷却 4.80 秒）按超出 45% 的余热比例泄热 10–19 点，并沿瞄准线喷出 24° 急冻汽锥，造成 18 + 实排热量 × 2.35 伤（约 42–63，35% 破甲）及 1.60 秒 62% 移速减速（重甲抗性减半抵消）；本次瞬时排热解除被动泄压护罩武装；0 省热档及卸压后 2.10 秒回冷期内全档位射速降为 55%。',
     playstyleShift:
-      '把 0 档省热改造成按压热深度缩放的战术主动技——敢把热量顶到 76%–95% 再一键切 0 档泄压，就能换出满额 22 点排热与急冻锥控场，熬过 0.70 秒短暂回冷后立刻重开猛火。',
+      '把 0 档省热改造成按压热深度缩放的战术主动技——敢把热量顶到 72%–95% 再一键切 0 档泄压，就能换出满额 19 点排热与急冻锥控场，熬过 2.10 秒回冷后立刻重开猛火。',
     tradeoffSummary:
-      '0 省热档与卸压后 0.70 秒回冷期内射速锁定为 55%（秒切回高档无法跳过回冷），60% 浅热急放仅泄热约 10–11 点并造成约 42–43 锥伤，冷却达 4.80 秒且瞬时排热会解除被动泄压护罩武装。',
+      '0 省热档与卸压后 2.10 秒回冷期内射速锁定为 55%（秒切回高档无法跳过回冷），60% 浅热急放仅泄热约 10–11 点并造成约 42–43 锥伤，冷却达 4.80 秒且瞬时排热会解除被动泄压护罩武装。',
     effects: [
       {
         kind: 'quench_discharge_cone',
         minHeatRatio: 0.6,
         cooldownSec: 4.8,
         minVentHeat: 10,
-        maxVentHeat: 22,
+        maxVentHeat: 19,
         rangeRoadUnits: 340,
         coneHalfAngleDeg: 12,
         baseDamage: 18,
@@ -1220,7 +1220,7 @@ const QUENCH_DISCHARGE: ExpansionUpgradeCardDef = {
         slowSpeedMultiplier: 0.62,
         slowDurationSec: 1.6,
         coolTierFireRateMultiplier: 0.55,
-        recoveryDurationSec: 0.7,
+        recoveryDurationSec: 2.1,
       },
     ],
   },
@@ -1237,13 +1237,13 @@ const CASING_BYPASS: ExpansionUpgradeCardDef = {
   category: 'ballistics',
   archetype: 'pierce',
   rarity: 'relic',
-  oneLiner: '高档/贯穿透盾48%+25%破甲常怪90%，低档满伤',
+  oneLiner: '高档/贯穿透盾28%+25%破甲常怪90%，低档满伤',
   tags: ['shield_bypass', 'anti_armor', 'no_shield_break'],
   ruleHook: {
     targetRule: 'damage_scaling_condition',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '主炮非跳弹直击/回旋在 2/3 档或已贯穿(≥1)命中时切入穿芯态：附加 +25% 破甲、48% 伤害透盾直扣本体（执潮者仍遵守换相锁血），但穿芯态打无盾常规灰者直伤降至 90%（重甲/高硬/曾带盾精英/执潮者免降）；0/1 档首击不启穿芯，打无盾常规灰者保持 100% 满伤（焦区与跳弹不受影响），与破甲熔炉互斥（排除燃雷迫炮）。',
+      '主炮非跳弹直击/回旋在 2/3 档或已贯穿(≥1)命中时切入穿芯态：附加 +25% 破甲、28% 伤害透盾直扣本体（执潮者仍遵守换相锁血），但穿芯态打无盾常规灰者直伤降至 90%（重甲/高硬/曾带盾精英/执潮者免降）；0/1 档首击不启穿芯，打无盾常规灰者保持 100% 满伤（焦区与跳弹不受影响），与破甲熔炉互斥（排除燃雷迫炮）。',
     playstyleShift:
       '在「0/1 档首击满伤清群」与「2/3 档或贯穿切穿芯态透盾点杀重甲/执潮者」间主动换档切态，不再无脑锁死单一档位。',
     tradeoffSummary:
@@ -1251,7 +1251,7 @@ const CASING_BYPASS: ExpansionUpgradeCardDef = {
     effects: [
       {
         kind: 'casing_bypass_core',
-        shieldBypassRatio: 0.48,
+        shieldBypassRatio: 0.28,
         heavyArmorShredBonus: 0.25,
         unshieldedDamageMultiplier: 0.9,
         suppressShieldBreakTriggers: true,
@@ -1279,7 +1279,7 @@ const SCORCH_FUEL_AIR: ExpansionUpgradeCardDef = {
     targetRule: 'impact_trigger',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '仅在有焦区来源（燃雷迫炮/埋信引燃栓/震雷地桩）时入池。主炮命中预热 ≥ 0.25 秒焦区内灰者或迫炮覆盖已预热焦区时，吞噬最旧焦区（迫炮引爆焦区时不留新火区）：以 145% 范围炸出随整备缩放的油气爆伤（剩余灼烧 ×3.00 + 附 62 伤按余时缩放，迫炮保底 70%，上限 95–175，50% 破甲，同帧限 2 爆、同目标 0.25 秒冷却）；产热 +8%、迫炮爆径 95%。',
+      '仅在有焦区来源（燃雷迫炮/埋信引燃栓/震雷地桩）时入池。主炮命中预热 ≥ 0.25 秒焦区内灰者或迫炮覆盖已预热焦区时，吞噬最旧焦区（迫炮引爆焦区时不留新火区）：以 120% 范围炸出随整备缩放的油气爆伤（剩余灼烧 ×3.00 + 附 62 伤按余时缩放，迫炮保底 70%，上限 95–175，50% 破甲，同帧限 2 爆、同目标 0.25 秒冷却）；产热 +8%、迫炮爆径 95%。',
     playstyleShift:
       '把「留地焦区慢烤」升级为「先铺火、等 0.25 秒立刻点爆清屏」的瞬时高爆二段连招，迫炮引爆焦区后需重新铺火形成节拍循环。',
     tradeoffSummary:
@@ -1288,7 +1288,7 @@ const SCORCH_FUEL_AIR: ExpansionUpgradeCardDef = {
       {
         kind: 'scorch_fuel_air_blast',
         armingGraceSec: 0.25,
-        blastRadiusMultiplier: 1.45,
+        blastRadiusMultiplier: 1.2,
         maxBlastRadiusPx: 165,
         remainingBurnDamageRatio: 3.0,
         flatBonusDamage: 62,
@@ -1363,7 +1363,7 @@ const KINETIC_BULWARK_SLAM: ExpansionUpgradeCardDef = {
     targetRule: 'defense_response',
     trigger: 'on_player_hit',
     ruleChangeSummary:
-      '选卡叠铸 10 盾、每潮保底补至 10 并跨潮保留（单持限 24，搭泄压罩限 36，池上限 ≥ 48，过热清罩，与蓄盾重轰互斥）；近防 160 距非反震击杀补 2 盾（单潮上限 8）。吸伤 ≥ 14 或 ≥ 10 碎裂（2.80 秒冷却，未触震碎裂保留蓄伤）放半圆反震（40+1.2×吸伤，吸伤封顶 48，未满按比例折算、45% 破甲）并震退；直伤 92%、普攻击退减半。',
+      '选卡叠铸 10 盾、每潮保底补至 10 并跨潮保留（单持限 24，搭泄压罩限 36，池上限 36，过热清罩，与蓄盾重轰互斥）；近防 160 距非反震击杀补 2 盾（单潮上限 8）。吸伤 ≥ 14 或 ≥ 10 碎裂（2.80 秒冷却，未触震碎裂保留蓄伤）放半圆反震（40+1.2×吸伤，吸伤封顶 36，未满按比例折算、45% 破甲）并震退；直伤 92%、普攻击退减半。',
     playstyleShift:
       '从「寸步不让死防贴脸」变成「近防击杀续盾并刻意用护罩吃满 14 伤引爆半圆大反震把前排掀回中场」的自循环盾反流。',
     tradeoffSummary:
@@ -1372,11 +1372,11 @@ const KINETIC_BULWARK_SLAM: ExpansionUpgradeCardDef = {
       {
         kind: 'kinetic_bulwark_slam',
         tideStartShield: 10,
-        minMaxBarrier: 48,
+        minMaxBarrier: 36,
         absorbTriggerThreshold: 14,
         minShatterAbsorb: 10,
         cooldownSec: 2.8,
-        maxCycleAbsorbCap: 48,
+        maxCycleAbsorbCap: 36,
         slamRadiusRoadUnits: 225,
         baseDamage: 40,
         damagePerAbsorbed: 1.2,

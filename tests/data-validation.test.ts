@@ -6453,14 +6453,36 @@ describe('Ashtide game data validation', () => {
       '[R19-A1] must reject out-of-bounds flankOffset in tidebringerExpansionSummonOverrides',
     ).toBe(true);
 
-    // 7. [A1-7] Non-blocking warnings surface cinderlob 5-stack cooling-fins Tier-1 sustain (>38s) & ungrouped barrier stacking (>36)
+    // 7. [A1-7 / Pkg-2] Non-blocking warnings surface cinderlob 5-stack cooling-fins Tier-1 sustain (>38s);
+    //    live #49/#50 unified cap=36 clears cross-card barrier stacking warning while legacy cap=48 fixture still triggers it
     expect(
       liveWithOverrides.warnings.some((w) => w.includes('tuning-cooling-fins') && w.includes('cinderlob')),
       '[R19-A1] must surface non-blocking warning for cinderlob 5x cooling-fins Tier-1 sustain (>38s)',
     ).toBe(true);
     expect(
       liveWithOverrides.warnings.some((w) => w.includes('barrier') && w.includes('survival-aegis-discharge')),
-      '[R19-A1] must surface non-blocking warning for ungrouped cross-card barrier stacking',
+      '[Pkg-2] live #49 (minMaxBarrier=36) must clear #16+#49 cross-card barrier stacking warning',
+    ).toBe(false);
+    const legacyAegisCap48Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'survival-aegis-discharge'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'aegis_shield_discharge' ? { ...e, minMaxBarrier: 48 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      legacyAegisCap48Res.warnings.some((w) => w.includes('barrier') && w.includes('survival-aegis-discharge') && w.includes('combined cap=48 > 36')),
+      '[R19-A1] legacy #49 (minMaxBarrier=48) must still trigger ungrouped cross-card barrier stacking warning',
     ).toBe(true);
 
     // 8. [A4/A5] #13 ablative-plates tide-start reset copy & CODEX §4 / §5.3 parity
@@ -8159,21 +8181,121 @@ describe('Ashtide game data validation', () => {
       '[Q5 / R27-P1-1] live #24 (56/280) clears 5x barrel-rifling 60Hz AoE DPS warning across all eligible turrets',
     ).toBe(false);
 
-    // 3. [R26-D5] #31 eliteVariants TTK collapse (slag-aegis-bastion), independent #16+#50 barrier warning, and #59 full partner per-tide caps
+    // 3. [R26-D5 / Pkg-2] Live calibrated bundle clears ALL 7 card-balance warnings (#21, #23, #31x2, #37, #16+#49, #16+#50),
+    //    leaving ONLY the 3 intentional tuning-cooling-fins warnings, while synthetic legacy fixtures preserve 100% monitor alarm coverage
     expect(
-      liveWith3ARes.warnings.some(
-        (w) => w.includes('casing_bypass_core') && w.includes('slag-aegis-bastion'),
-      ),
-      '[R26-D5] #31 casing_bypass_core TTK-collapse monitor must scan resolved eliteVariants (slag-aegis-bastion)',
+      liveWith3ARes.warnings.length,
+      `[Pkg-2] live bundle + Batch 3A must emit ONLY the 3 intentional tuning-cooling-fins warnings; got: ${liveWith3ARes.warnings.join(' | ')}`,
+    ).toBe(3);
+    expect(
+      liveWith3ARes.warnings.every((w) => w.includes('tuning[tuning-cooling-fins]')),
+      '[Pkg-2] every remaining live warning must be tuning-cooling-fins',
+    ).toBe(true);
+
+    const legacyPkg2WarnRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [
+        ...EXPANSION_UPGRADE_CARDS.map((c) => {
+          if (c.id === 'chassis-gearshift-surge') {
+            return {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'throttle_gearshift_surge'
+                    ? { ...e, staleTierThresholdSec: 2.2, staleTierHeatMultiplier: 1.3 }
+                    : e,
+                ),
+              },
+            };
+          }
+          if (c.id === 'chassis-quench-discharge') {
+            return {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'quench_discharge_cone'
+                    ? { ...e, maxVentHeat: 22, recoveryDurationSec: 0.7 }
+                    : e,
+                ),
+              },
+            };
+          }
+          if (c.id === 'ballistics-casing-bypass') {
+            return {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'casing_bypass_core' ? { ...e, shieldBypassRatio: 0.48 } : e,
+                ),
+              },
+            };
+          }
+          if (c.id === 'ballistics-scorch-fuel-air') {
+            return {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'scorch_fuel_air_blast' ? { ...e, blastRadiusMultiplier: 1.45 } : e,
+                ),
+              },
+            };
+          }
+          if (c.id === 'survival-kinetic-bulwark-slam') {
+            return {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'kinetic_bulwark_slam'
+                    ? { ...e, minMaxBarrier: 48, maxCycleAbsorbCap: 48 }
+                    : e,
+                ),
+              },
+            };
+          }
+          return c;
+        }),
+        ...BATCH3A_EXPANSION_CARDS,
+      ],
+      expansionAshlings: EXPANSION_ASHLINGS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      tidebringerExpansionSummonOverrides: TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES,
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteVariants: EXPANSION_ELITE_VARIANTS,
+      eliteSchedule: EXPANSION_ELITE_SCHEDULE,
+    });
+    expect(
+      legacyPkg2WarnRes.warnings.some((w) => w.includes('throttle_gearshift_surge') && w.includes('< 1.0x')),
+      '[Pkg-2] legacy #21 (2.2s/1.30x) must still trigger < 1.0x cycle-heat warning',
     ).toBe(true);
     expect(
-      liveWith3ARes.warnings.some(
+      legacyPkg2WarnRes.warnings.some((w) => w.includes('quench_discharge_cone') && w.includes('exceeds recovery firing loss')),
+      '[Pkg-2] legacy #23 (22/0.7s) must still trigger vent payback warning',
+    ).toBe(true);
+    expect(
+      legacyPkg2WarnRes.warnings.some(
+        (w) => w.includes('casing_bypass_core') && w.includes('slag-aegis-bastion'),
+      ),
+      '[R26-D5] legacy #31 (0.48) casing_bypass_core TTK-collapse monitor must scan resolved eliteVariants (slag-aegis-bastion)',
+    ).toBe(true);
+    expect(
+      legacyPkg2WarnRes.warnings.some((w) => w.includes('scorch_fuel_air_blast') && w.includes('exceeds 1.15x')),
+      '[Pkg-2] legacy #37 (1.45x*0.95x) must still trigger chained blast ratio warning',
+    ).toBe(true);
+    expect(
+      legacyPkg2WarnRes.warnings.some(
         (w) =>
           w.includes('cross-card barrier stacking') &&
           w.includes('survival-emergency-purge-shield') &&
           w.includes('survival-kinetic-bulwark-slam'),
       ),
-      '[R26-D5] #16 + #50 barrier stacking (cap=48 > 36) must be warned independently of #49 mutual exclusion',
+      '[R26-D5] legacy #16 + #50 barrier stacking (cap=48 > 36) must be warned independently of #49 mutual exclusion',
     ).toBe(true);
 
     const weldAegisFullBudgetRes = validateGameData({

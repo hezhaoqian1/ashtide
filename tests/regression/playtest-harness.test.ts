@@ -11981,7 +11981,7 @@ describe('Playtest Harness Regression Suite', () => {
       kbResist: 1,
     };
 
-    it('[R40-2] #49 survival-aegis-discharge holds Tier 2 across 24t/4-shot empowered window, uses 48 in-tide cap, and carries over 24/36 cross-tide', () => {
+    it('[R40-2] #49 survival-aegis-discharge holds Tier 2 across 24t/4-shot empowered window, uses 36 in-tide cap, and carries over 24/36 cross-tide', () => {
       const bot = createBotPolicyRuntime(readLiveBotCardConstants());
 
       // (a) Live 2,400-tick 60Hz trials: ashrain + #49 and ashrain + #49 + #22 must capture >= 3 empowered shots per discharge with 0 overheats
@@ -12108,9 +12108,9 @@ describe('Playtest Harness Regression Suite', () => {
         capCtrl,
         ['survival-aegis-discharge'],
       );
-      expect(capCtrl.aegisBarrierBudget, 'in-tide #49 forging must allow barrier > 24 up to 48').toBe(28);
+      expect(capCtrl.aegisBarrierBudget, 'in-tide #49 forging must allow barrier > 24 up to 36').toBe(28);
 
-      capCtrl.aegisBarrierBudget = 46;
+      capCtrl.aegisBarrierBudget = 34;
       capCtrl.aegisForgedShots = 1;
       capCtrl.aegisForgeCooldownUntilTick = -1000;
       capCtrl.lastObservedTier = 0;
@@ -12133,7 +12133,8 @@ describe('Playtest Harness Regression Suite', () => {
         capCtrl,
         ['survival-aegis-discharge'],
       );
-      expect(capCtrl.aegisBarrierBudget, 'in-tide #49 barrier budget must cap at 48').toBe(48);
+      expect(capCtrl.aegisBarrierBudget, 'in-tide #49 barrier budget must cap at 36').toBe(36);
+      expect(capCtrl.aegisForgedInTide, 'in-tide #49 forged count must only charge realized +2 delta at cap 36').toBe(6);
 
       // (c) Unit check: cross-tide carryover retains up to 24 (solo) or 36 (with #16 purge shield), flooring at 14
       const carrySoloCtrl = bot.createControllerState();
