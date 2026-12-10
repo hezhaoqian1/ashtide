@@ -3844,7 +3844,10 @@ describe('Ashtide game data validation', () => {
           ],
         },
       })),
-      expansionAshlings: EXPANSION_ASHLINGS,
+      // Post-Q7 [R31A-1]: slag-aegis (shieldBlocksPierce=true) halves bypass & applies (1-effDr); simulate non-tower shield to verify >2.5x collapse monitor
+      expansionAshlings: EXPANSION_ASHLINGS.map((a) =>
+        a.id === 'slag-aegis' ? { ...a, shieldBlocksPierce: false } : a,
+      ),
     });
     expect(
       warnBypassRes.warnings.some((w) => w.includes('ballistics-casing-bypass') && w.includes('slag-aegis')),
@@ -6732,8 +6735,8 @@ describe('Ashtide game data validation', () => {
     if (coldBoreEff.kind === 'cold_bore_burst') {
       expect(coldBoreEff.coldThreshold).toBeGreaterThanOrEqual(25);
       expect(coldBoreEff.coldArmorShredBonus).toBeGreaterThanOrEqual(0.35);
-      expect(coldBoreEff.hotThreshold).toBeGreaterThanOrEqual(50);
-      expect(coldBoreEff.hotDamageMultiplier).toBeGreaterThanOrEqual(0.78);
+      expect(coldBoreEff.hotThreshold).toBeGreaterThanOrEqual(48);
+      expect(coldBoreEff.hotDamageMultiplier).toBeGreaterThanOrEqual(0.73);
     }
     const glassCard = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')!;
     const glassEff = glassCard.ruleHook.effects[0]!;
@@ -7471,12 +7474,12 @@ describe('Ashtide game data validation', () => {
     const coldEff = coldCard.ruleHook.effects[0]!;
     expect(coldEff.kind).toBe('cold_bore_burst');
     if (coldEff.kind === 'cold_bore_burst') {
-      expect(coldEff.coldThreshold).toBe(25);
-      expect(coldEff.coldDamageMultiplier).toBeCloseTo(1.44, 6);
+      expect(coldEff.coldThreshold).toBe(28);
+      expect(coldEff.coldDamageMultiplier).toBeCloseTo(1.49, 6);
       expect(coldEff.coldArmorShredBonus).toBeCloseTo(0.35, 6);
-      expect(coldEff.hotThreshold).toBe(50);
-      expect(coldEff.hotDamageMultiplier).toBeCloseTo(0.78, 6);
-      expect(coldEff.passiveCoolMultiplier).toBeCloseTo(0.9, 6);
+      expect(coldEff.hotThreshold).toBe(48);
+      expect(coldEff.hotDamageMultiplier).toBeCloseTo(0.73, 6);
+      expect(coldEff.passiveCoolMultiplier).toBeCloseTo(0.92, 6);
     }
 
     const sniperCard = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')!;
@@ -7496,7 +7499,7 @@ describe('Ashtide game data validation', () => {
     const glassEff = glassCard.ruleHook.effects[0]!;
     expect(glassEff.kind).toBe('mutual_fragility_pact');
     if (glassEff.kind === 'mutual_fragility_pact') {
-      expect(glassEff.enemyHpMultiplier).toBeCloseTo(0.79, 6);
+      expect(glassEff.enemyHpMultiplier).toBeCloseTo(0.78, 6);
       expect(glassEff.incomingDamageMultiplier).toBeCloseTo(1.25, 6);
       expect(glassEff.enemySpeedMultiplier).toBeCloseTo(1.1, 6);
     }
@@ -8194,9 +8197,22 @@ describe('Ashtide game data validation', () => {
       '[Q5 / R27-P1-1] live #24 (56/280) clears 5x barrel-rifling 60Hz AoE DPS warning across all eligible turrets',
     ).toBe(false);
 
-    // 3. [R26-D5] #31 eliteVariants TTK collapse (slag-aegis-bastion), independent #16+#50 barrier warning, and #59 full partner per-tide caps
+    // 3. [R26-D5 / R31A-1] #31 eliteVariants TTK collapse (post-Q7 non-tower synthetic bastion), independent #16+#50 barrier warning, and #59 full partner per-tide caps
+    const nonTowerEliteBypassRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [...EXPANSION_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS],
+      expansionAshlings: EXPANSION_ASHLINGS.map((a) =>
+        a.id === 'slag-aegis' ? { ...a, shieldBlocksPierce: false } : a,
+      ),
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteVariants: EXPANSION_ELITE_VARIANTS,
+      eliteSchedule: EXPANSION_ELITE_SCHEDULE,
+    });
     expect(
-      liveWith3ARes.warnings.some(
+      nonTowerEliteBypassRes.warnings.some(
         (w) => w.includes('casing_bypass_core') && w.includes('slag-aegis-bastion'),
       ),
       '[R26-D5] #31 casing_bypass_core TTK-collapse monitor must scan resolved eliteVariants (slag-aegis-bastion)',
@@ -8354,11 +8370,20 @@ describe('Ashtide game data validation', () => {
       liveWith3ARes.warnings.some((w) => w.includes('survival-trench-baffle') && w.includes('coverage')),
       '[Q5 / R27-P1-5] live #52 (160u = 120px) clears < 50% defense-line coverage warning',
     ).toBe(false);
+    // Post-Q7 [R31A-2]: #33 retains 50% non-terminal crit (live ridgebreaker 0.937x >= 0.90x); verify synthetic extreme-crit turret still triggers < 0.90x monitor
+    const highCrit33Res = validateGameData({
+      ...cloneBundle(),
+      turrets: TURRETS.map((t) =>
+        t.id === 'ridgebreaker' ? { ...t, stats: { ...t.stats, critChance: 0.5, critMultiplier: 2.0 } } : t,
+      ),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [...EXPANSION_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS],
+    });
     expect(
-      liveWith3ARes.warnings.some(
+      highCrit33Res.warnings.some(
         (w) => w.includes('ballistics-terminal-execution') && w.includes('ridgebreaker'),
       ),
-      '[R27-P1-5] must warn that #33 single-target EV on ridgebreaker drops below 0.90x',
+      '[R27-P1-5 / R31A-2] must warn when #33 single-target EV drops below 0.90x even with 50% crit retention',
     ).toBe(true);
 
     // 5. [R26-D6 / R27-P1-7 / R28-D7] docs/CODEX.md elite affix & #24 Q2 parity (synced with live 35F/35L/35P)
@@ -8388,13 +8413,13 @@ describe('Ashtide game data validation', () => {
         100;
       expect(blindEv).toBeLessThanOrEqual(1 + 1e-9);
       expect(coldEff.coldArmorShredBonus).toBeCloseTo(0.35, 6);
-      expect(coldEff.hotDamageMultiplier).toBeCloseTo(0.78, 6);
+      expect(coldEff.hotDamageMultiplier).toBeCloseTo(0.73, 6);
       // T20 Ashencrown P3 Law 3 pivot: 1.45 * 1.50 * hotDmg > coldDmg
       expect(1.45 * 1.5 * coldEff.hotDamageMultiplier).toBeGreaterThan(coldEff.coldDamageMultiplier);
-      expect(cold.ruleHook.ruleChangeSummary).toContain('144%');
+      expect(cold.ruleHook.ruleChangeSummary).toContain('149%');
       expect(cold.ruleHook.ruleChangeSummary).toContain('+35%');
-      expect(cold.ruleHook.ruleChangeSummary).toContain('50%');
-      expect(cold.ruleHook.ruleChangeSummary).toContain('78%');
+      expect(cold.ruleHook.ruleChangeSummary).toContain('48%');
+      expect(cold.ruleHook.ruleChangeSummary).toContain('73%');
       expect(cold.ruleHook.ruleChangeSummary).toContain('余烬');
     }
 
@@ -8411,9 +8436,9 @@ describe('Ashtide game data validation', () => {
     }
 
     const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
-    expect(codex, '[Commit 5I] CODEX.md #07 row must document 1.44x').toContain('1.44x');
-    expect(codex, '[Commit 5I] CODEX.md #07 row must document +35% armor shred').toContain('+35%');
-    expect(codex, '[Commit 5I] CODEX.md #07 row must document > 50% / 0.78x').toContain('0.78x');
+    expect(codex, '[Commit 5I->5M] CODEX.md #07 row must document 1.49x').toContain('1.49x');
+    expect(codex, '[Commit 5I->5M] CODEX.md #07 row must document +35% armor shred').toContain('+35%');
+    expect(codex, '[Commit 5I->5M] CODEX.md #07 row must document > 48% / 0.73x').toContain('0.73x');
     expect(codex, '[Commit 5I] CODEX.md #07 row must exclude cinderlob').toContain('排除 `cinderlob`');
     expect(codex, '[Commit 5I] CODEX.md §3.6 must have no stale +30% cold-bore shred').not.toContain(
       '`+30%` 破甲',
@@ -9111,5 +9136,227 @@ describe('Ashtide game data validation', () => {
         `[R30-A6] validate.ts reachability must recognize ${soleSourceId} as a valid status source`,
       ).toBe(false);
     }
+  });
+
+  it('[Commit 5M / R31A-1..5 & R31B] aligns validate.ts with Q7 #31/#33/#29/#32/#25/#53, rescues #07/#20 inside anti-stat-stick bounds, and syncs CODEX.md (35U/35V/35X)', () => {
+    const allExpansion30: readonly ExpansionUpgradeCardDef[] = [
+      ...EXPANSION_UPGRADE_CARDS,
+      ...BATCH3A_EXPANSION_CARDS,
+      ...BATCH3B_EXPANSION_CARDS,
+    ];
+    const fullLive50 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30,
+      expansionAshlings: EXPANSION_ASHLINGS,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteVariants: EXPANSION_ELITE_VARIANTS,
+      eliteSchedule: EXPANSION_ELITE_SCHEDULE,
+    });
+    expect(fullLive50.errors).toEqual([]);
+
+    // 1. [R31A-1] Post-Q7 #31 casing_bypass_core tower-shield (24% * (1 - effDr)) formula clears stale slag-aegis / slag-aegis-bastion warnings while still catching non-tower bypass collapse
+    expect(
+      fullLive50.warnings.some((w) => w.includes('casing_bypass_core') && w.includes('TTK collapse')),
+      `[R31A-1] post-Q7 #31 tower-shield formula must clear stale slag-aegis/bastion warnings (got: ${fullLive50.warnings.join(' | ')})`,
+    ).toBe(false);
+    const badNonTowerBypass = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30.map((c) =>
+        c.id === 'ballistics-casing-bypass'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'casing_bypass_core' ? { ...e, shieldBypassRatio: 0.72 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+      expansionAshlings: EXPANSION_ASHLINGS.map((a) =>
+        a.id === 'slag-aegis' ? { ...a, shieldBlocksPierce: false } : a,
+      ),
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteVariants: EXPANSION_ELITE_VARIANTS,
+    });
+    expect(
+      badNonTowerBypass.warnings.some((w) => w.includes('casing_bypass_core') && w.includes('slag-aegis')),
+      '[R31A-1] #31 must still warn on unmitigated non-tower-shield TTK collapse',
+    ).toBe(true);
+
+    // 2. [R31A-2] Post-Q7 #33 terminal_pierce_execution 50% non-terminal crit retention clears stale ridgebreaker/ashlance warnings while still flagging extreme high-crit EV traps
+    expect(
+      fullLive50.warnings.some((w) => w.includes('terminal_pierce_execution') && w.includes('single-target')),
+      `[R31A-2] post-Q7 #33 50% crit retention must clear stale ridgebreaker/ashlance warnings`,
+    ).toBe(false);
+    const highCritTrapRes = validateGameData({
+      ...cloneBundle(),
+      turrets: TURRETS.map((t) =>
+        t.id === 'ridgebreaker'
+          ? { ...t, stats: { ...t.stats, critChance: 0.5, critMultiplier: 2.0 } }
+          : t,
+      ),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30,
+    });
+    expect(
+      highCritTrapRes.warnings.some((w) => w.includes('terminal_pierce_execution') && w.includes('ridgebreaker')),
+      '[R31A-2] #33 must still warn when even 50% crit retention drops single-target EV below 0.90x',
+    ).toBe(true);
+
+    // 3. [R31A-3] Live 50-card warning count dropped to <= 6 (zero tide-sys & zero Q7-stale warnings) + #53+#03 uncapped runaway guard intact
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(6);
+    const runaway53 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30.map((c) =>
+        c.id === 'survival-emergency-bulkhead'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'emergency_bulkhead_last_stand' ? { ...e, fireRateBoostMultiplier: 1.35 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      runaway53.errors.some((e) => e.includes('survival-emergency-bulkhead') && e.includes('fire rate')),
+      '[R31A-3] #53+#03 guard must still reject uncapped >= 3.0x fire rate runaway',
+    ).toBe(true);
+
+    // 4. [R31A-4] Post-Q7 structural anti-bypass guards (#29 mawbore exclusion, #32<->#08, #25<->#26/#22/#07, #22<->#24)
+    const unexcluded29 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30.map((c) =>
+        c.id === 'ballistics-guardrail-bankshot'
+          ? {
+              ...c,
+              draftPolicy: {
+                ...c.draftPolicy,
+                excludedTurrets: (c.draftPolicy.excludedTurrets ?? []).filter((id) => id !== 'mawbore'),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      unexcluded29.errors.some((e) => e.includes('guardrail_bankshot_ricochet') && e.includes('mawbore')),
+      '[R31A-4] #29 must enforce excluding breach_scatter turret mawbore',
+    ).toBe(true);
+
+    const unconflicted32 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30.map((c) =>
+        c.id === 'chassis-choke-bore-sabot'
+          ? { ...c, draftPolicy: { ...c.draftPolicy, conflictsWithCardIds: [] } }
+          : c,
+      ),
+    });
+    expect(
+      unconflicted32.errors.some((e) => e.includes('chassis-choke-bore-sabot') && e.includes('chassis-charge-capacitor')),
+      '[R31A-4] #32 choke_bore_sabot must enforce mutual exclusion with #08 chassis-charge-capacitor',
+    ).toBe(true);
+
+    const unconflicted25 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30.map((c) =>
+        c.id === 'chassis-slag-bleed-cooler'
+          ? {
+              ...c,
+              draftPolicy: {
+                ...c.draftPolicy,
+                conflictsWithCardIds: (c.draftPolicy.conflictsWithCardIds ?? []).filter(
+                  (id) => id !== 'chassis-cold-bore-chamber',
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      unconflicted25.errors.some((e) => e.includes('chassis-slag-bleed-cooler') && e.includes('chassis-cold-bore-chamber')),
+      '[R31A-4] #25 slag_bleed_heat_band must enforce mutual exclusion with #07 cold-bore-chamber',
+    ).toBe(true);
+
+    const unconflicted22 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30.map((c) =>
+        c.id === 'chassis-redline-governor'
+          ? {
+              ...c,
+              draftPolicy: {
+                ...c.draftPolicy,
+                conflictsWithCardIds: (c.draftPolicy.conflictsWithCardIds ?? []).filter(
+                  (id) => id !== 'chassis-furnace-overpressure',
+                ),
+              },
+            }
+          : c.id === 'chassis-furnace-overpressure'
+            ? {
+                ...c,
+                draftPolicy: {
+                  ...c.draftPolicy,
+                  conflictsWithCardIds: (c.draftPolicy.conflictsWithCardIds ?? []).filter(
+                    (id) => id !== 'chassis-redline-governor',
+                  ),
+                },
+              }
+            : c,
+      ),
+    });
+    expect(
+      unconflicted22.errors.some((e) => e.includes('chassis-redline-governor') && e.includes('chassis-furnace-overpressure')),
+      '[R31A-4] #22 redline_governor_valve must enforce mutual exclusion with #24 furnace-overpressure',
+    ).toBe(true);
+
+    // 5. [R31B] #07 cold-bore-chamber & #20 tide-glass-bounty rescued strictly inside all anti-stat-stick bounds
+    const cbCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
+    const cbEff = cbCard.ruleHook.effects[0] as Extract<CardEffect, { kind: 'cold_bore_burst' }>;
+    expect(cbEff.coldThreshold).toBe(28);
+    expect(cbEff.coldDamageMultiplier).toBeCloseTo(1.49, 6);
+    expect(cbEff.coldArmorShredBonus).toBeCloseTo(0.35, 6);
+    expect(cbEff.hotThreshold).toBe(48);
+    expect(cbEff.hotDamageMultiplier).toBeCloseTo(0.73, 6);
+    expect(cbEff.passiveCoolMultiplier).toBeCloseTo(0.92, 6);
+    expect(cbCard.ruleHook.ruleChangeSummary).toContain('28%');
+    expect(cbCard.ruleHook.ruleChangeSummary).toContain('149%');
+    expect(cbCard.ruleHook.ruleChangeSummary).toContain('92%');
+    expect(cbCard.ruleHook.ruleChangeSummary).toContain('48%');
+    expect(cbCard.ruleHook.ruleChangeSummary).toContain('73%');
+
+    const gbCard = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')!;
+    const gbEff = gbCard.ruleHook.effects[0] as Extract<CardEffect, { kind: 'mutual_fragility_pact' }>;
+    expect(gbEff.enemyHpMultiplier).toBeCloseTo(0.78, 6);
+    expect(gbEff.enemySpeedMultiplier).toBeCloseTo(1.1, 6);
+    expect(gbEff.incomingDamageMultiplier).toBeCloseTo(1.25, 6);
+    expect(gbEff.enemyHpMultiplier * gbEff.enemySpeedMultiplier).toBeGreaterThanOrEqual(0.85);
+    expect(gbCard.ruleHook.ruleChangeSummary).toContain('78%');
+    expect(gbCard.ruleHook.ruleChangeSummary).toContain('110%');
+
+    // 6. [R31A-5] CODEX.md syncs 35U (#10 red-zone pounce), 35V (fission B4 thin shield), 35X (fission >=28px + hitIds), T10 tether backfire, and #07/#20 numbers
+    const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codex).toContain('y >= 600');
+    expect(codex).toContain('1.35×');
+    expect(codex).toContain('0.60');
+    expect(codex).toContain('0.45');
+    expect(codex).toContain('hitIds');
+    expect(codex).toContain('28px');
+    expect(codex).toContain('18t');
+    expect(codex).toContain('1.49x');
+    expect(codex).toContain('92%');
+    expect(codex).toContain('78%');
   });
 });
