@@ -8033,7 +8033,6 @@ export class AshtideScene extends Phaser.Scene {
         this.lastPausedBackdropMuted !== this.audioMuted ||
         this.lastPausedBackdropFlash !== backdropFlash ||
         this.lastPausedBackdropShake !== backdropShake ||
-        this.lastPausedBackdropA11yPillsKey !== backdropA11yPillsKey ||
         this.lastPausedBackdropMetaRevision !== this.metaStoreRevision
       ) {
         this.lastPausedBackdropMode = 1;
@@ -8047,6 +8046,9 @@ export class AshtideScene extends Phaser.Scene {
         this.lastPausedBackdropMetaRevision = this.metaStoreRevision;
         this.renderWorld(1);
         this.renderHud();
+      } else if (this.lastPausedBackdropA11yPillsKey !== backdropA11yPillsKey) {
+        this.lastPausedBackdropA11yPillsKey = backdropA11yPillsKey;
+        this.syncAccessibilityIconPills();
       }
       this.renderOverlays();
       return;
@@ -8654,8 +8656,7 @@ export class AshtideScene extends Phaser.Scene {
         this.lastPausedBackdropKills !== this.sim.kills ||
         this.lastPausedBackdropMuted !== this.audioMuted ||
         this.lastPausedBackdropFlash !== backdropFlash ||
-        this.lastPausedBackdropShake !== backdropShake ||
-        this.lastPausedBackdropA11yPillsKey !== backdropA11yPillsKey
+        this.lastPausedBackdropShake !== backdropShake
       ) {
         this.lastPausedBackdropMode = 2;
         this.lastPausedBackdropPhase = phaseNow;
@@ -8668,6 +8669,10 @@ export class AshtideScene extends Phaser.Scene {
         this.renderWorld(this.currentRenderAlpha);
         this.renderHud();
       } else {
+        if (this.lastPausedBackdropA11yPillsKey !== backdropA11yPillsKey) {
+          this.lastPausedBackdropA11yPillsKey = backdropA11yPillsKey;
+          this.syncAccessibilityIconPills();
+        }
         const pendingDnDecay = this.frameDamageNumberStrobeDtMs > 0;
         this.frameDamageNumberStrobeDtMs = 0;
         this.sceneBrightOpenedThisFrame = false;
@@ -10708,9 +10713,19 @@ export class AshtideScene extends Phaser.Scene {
   private syncAccessibilityKeyColors(): void {
     const shakeActive = this.accessibility.shakeEnabled && this.accessibility.shakeIntensity > 0;
     const flashActive = this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-    this.setColorIfChanged(this.audioKeyLabel, this.audioMuted ? '#8490a3' : '#9fb0c2');
-    this.setColorIfChanged(this.shakeKeyLabel, shakeActive ? '#9fb0c2' : '#8490a3');
-    this.setColorIfChanged(this.flashKeyLabel, flashActive ? '#9fb0c2' : '#8490a3');
+    const showDesktopKeys = !this.touchTracker.isTouchModeActive();
+    if (this.audioKeyLabel) {
+      this.setColorIfChanged(this.audioKeyLabel, this.audioMuted ? '#8490a3' : '#9fb0c2');
+      this.audioKeyLabel.setVisible(showDesktopKeys);
+    }
+    if (this.shakeKeyLabel) {
+      this.setColorIfChanged(this.shakeKeyLabel, shakeActive ? '#9fb0c2' : '#8490a3');
+      this.shakeKeyLabel.setVisible(showDesktopKeys);
+    }
+    if (this.flashKeyLabel) {
+      this.setColorIfChanged(this.flashKeyLabel, flashActive ? '#9fb0c2' : '#8490a3');
+      this.flashKeyLabel.setVisible(showDesktopKeys);
+    }
   }
 
   private toggleAudioMute(): void {
@@ -42366,6 +42381,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private computeAccessibilityPillsKey(): number {
+    const touchBit = this.touchTracker.isTouchModeActive() ? 1 : 0;
     const audioMuted = this.audioMuted ? 1 : 0;
     const shakeTier = this.resolveAccessibilityTier(
       this.accessibility.shakeEnabled,
@@ -42375,7 +42391,7 @@ export class AshtideScene extends Phaser.Scene {
       this.accessibility.flashEnabled,
       this.accessibility.flashIntensity,
     );
-    return (audioMuted << 4) | (shakeTier << 2) | flashTier;
+    return (touchBit << 5) | (audioMuted << 4) | (shakeTier << 2) | flashTier;
   }
 
   private syncAccessibilityIconPills(): void {
@@ -42384,11 +42400,16 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     this.lastA11yPillsKey = key;
+    const showDesktopKeys = !this.touchTracker.isTouchModeActive();
+    this.audioKeyLabel?.setVisible(showDesktopKeys);
+    this.shakeKeyLabel?.setVisible(showDesktopKeys);
+    this.flashKeyLabel?.setVisible(showDesktopKeys);
     this.a11yPillsGfx.clear();
     this.drawAccessibilityIconPills(this.a11yPillsGfx);
   }
 
   private drawAccessibilityIconPills(g: Phaser.GameObjects.Graphics): void {
+    const isTouchMode = this.touchTracker.isTouchModeActive();
     const audioMuted = this.audioMuted;
     const shakeTier = this.resolveAccessibilityTier(
       this.accessibility.shakeEnabled,
@@ -42410,7 +42431,7 @@ export class AshtideScene extends Phaser.Scene {
     g.lineStyle(1.2, audioMuted ? 0x606c80 : 0x6a7380, 1);
     strokePolyRoundedRect(g, ax, ay, aw, ah, 6);
 
-    const acx = ax + 12.5;
+    const acx = isTouchMode ? ax + aw * 0.5 - 1.5 : ax + 12.5;
     const acy = ay + 16;
     g.fillStyle(audioIconColor, 1);
     g.fillRect(acx - 7, acy - 3, 4, 6);
@@ -42446,7 +42467,7 @@ export class AshtideScene extends Phaser.Scene {
     g.lineStyle(1.2, shakeTier > 0 ? 0x6a7380 : 0x606c80, 1);
     strokePolyRoundedRect(g, sx, sy, sw, sh, 6);
 
-    const scx = sx + 15;
+    const scx = isTouchMode ? sx + sw * 0.5 : sx + 15;
     const scy = sy + 13;
     // Central vibration diamond
     g.fillStyle(shakeIconColor, 1);
@@ -42491,7 +42512,7 @@ export class AshtideScene extends Phaser.Scene {
     g.lineStyle(1.2, flashTier > 0 ? 0x6a7380 : 0x606c80, 1);
     strokePolyRoundedRect(g, fx, fy, fw, fh, 6);
 
-    const fcx = fx + 15;
+    const fcx = isTouchMode ? fx + fw * 0.5 : fx + 15;
     const fcy = fy + 13;
     // Crisp 8-vertex 4-point vector starburst
     const outerR = 7;
@@ -43479,7 +43500,7 @@ export class AshtideScene extends Phaser.Scene {
         metrics,
       );
 
-      // Top header bar left: [i+1] hotkey (clear of top-left archetype icon) + archetype label
+      // Top header bar left: [i+1] hotkey (desktop only, clear of top-left archetype icon) + archetype label
       const badgeX = Math.max(UPGRADE_CARD_X + layout.badgeOffsetX, Math.ceil(metrics.iconRightEdge + 7));
       slot.badgeText.setPosition(badgeX, metrics.headerCy);
       this.setTextIfChanged(slot.badgeText, `[${i + 1}]`);
@@ -43487,10 +43508,12 @@ export class AshtideScene extends Phaser.Scene {
         slot.badgeText,
         isHovered ? '#fff5c0' : rarity === 'relic' ? '#f6d98e' : '#e89b3c',
       );
-      slot.badgeText.setVisible(true);
+      slot.badgeText.setVisible(!isTouchMode);
 
       slot.categoryText.setPosition(
-        Math.max(UPGRADE_CARD_X + layout.categoryOffsetX, badgeX + (layout.compact ? 30 : 34)),
+        isTouchMode
+          ? badgeX
+          : Math.max(UPGRADE_CARD_X + layout.categoryOffsetX, badgeX + (layout.compact ? 30 : 34)),
         metrics.headerCy,
       );
       this.setTextIfChanged(
