@@ -679,6 +679,8 @@ interface MutableRenderAsherSnapshot {
   bulwarkAuraRadius: number | undefined;
   enraged: boolean | undefined;
   chargeRatio: number | undefined;
+  stopRange: number | undefined;
+  stunTicksLeft: number | undefined;
   selfDestructOnAttack: boolean | undefined;
   shieldBlocksPierce: boolean | undefined;
   phaseTransitionActive: boolean | undefined;
@@ -736,6 +738,7 @@ interface MutableSimRenderWorldSnapshot {
   elapsedMs: number;
   width: number;
   height: number;
+  defenseLineY: number;
   road: MutableRenderRoadBounds;
   phase: BattlePhase;
   tide: number;
@@ -779,6 +782,8 @@ function createEnemySnapshotSlot(): MutableRenderAsherSnapshot {
     bulwarkAuraRadius: undefined,
     enraged: undefined,
     chargeRatio: undefined,
+    stopRange: undefined,
+    stunTicksLeft: undefined,
     selfDestructOnAttack: undefined,
     shieldBlocksPierce: undefined,
     phaseTransitionActive: undefined,
@@ -899,6 +904,7 @@ const SNAPSHOT_WORLD_SCRATCH: MutableSimRenderWorldSnapshot = {
   elapsedMs: 0,
   width: 0,
   height: 0,
+  defenseLineY: 820,
   road: SNAPSHOT_ROAD_SCRATCH,
   phase: 'combat',
   tide: 1,
@@ -1023,6 +1029,16 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
     slot.bulwarkAuraRadius = bulwarkAuraRadius > 0 ? bulwarkAuraRadius : undefined;
     slot.enraged = asher.enraged === true ? true : undefined;
     slot.chargeRatio = rawChargeRatio > 0 ? rawChargeRatio : undefined;
+    slot.stopRange =
+      asher.stopRange !== undefined && Number.isFinite(asher.stopRange) && asher.stopRange > 0
+        ? asher.stopRange
+        : undefined;
+    slot.stunTicksLeft =
+      asher.stunTicksLeft !== undefined &&
+      Number.isFinite(asher.stunTicksLeft) &&
+      asher.stunTicksLeft > 0
+        ? asher.stunTicksLeft
+        : undefined;
     slot.selfDestructOnAttack = asher.selfDestructOnAttack === true ? true : undefined;
     slot.shieldBlocksPierce = asher.shieldBlocksPierce === true ? true : undefined;
     slot.phaseTransitionActive =
@@ -1105,6 +1121,7 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
   SNAPSHOT_WORLD_SCRATCH.elapsedMs = state.elapsedMs;
   SNAPSHOT_WORLD_SCRATCH.width = state.world.width;
   SNAPSHOT_WORLD_SCRATCH.height = state.world.height;
+  SNAPSHOT_WORLD_SCRATCH.defenseLineY = defenseLineY;
   SNAPSHOT_WORLD_SCRATCH.phase = mapBattlePhase(state.phase);
   SNAPSHOT_WORLD_SCRATCH.tide = state.tide;
   SNAPSHOT_WORLD_SCRATCH.totalTides = state.totalTides;
