@@ -2870,7 +2870,7 @@ function drawEnemy(
     ctx.restore();
   }
 
-  // Base shell fill + crisp rim (species-differentiated dark-backed rim for #7..#12)
+  // Base shell fill + crisp dark-backed rim (base #1..#6 and species-differentiated #7..#12)
   traceEnemySilhouette(ctx, enemy.kind, r, species);
   if (isExpansion) {
     let hullFill = palette.shell;
@@ -2910,9 +2910,16 @@ function drawEnemy(
   } else {
     ctx.fillStyle = palette.shell;
     ctx.fill();
+    ctx.save();
+    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+    ctx.lineWidth = isBoss ? 4.6 : 3.8;
+    ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
     ctx.lineWidth = isBoss ? 2.6 : 1.9;
     ctx.strokeStyle = palette.rim;
     ctx.stroke();
+    ctx.restore();
   }
 
   drawEnemyDetails(ctx, enemy, r, safeFlash);
@@ -2992,35 +2999,37 @@ function drawEnemy(
 
     ctx.save();
     ctx.globalAlpha = cueAlpha;
-    ctx.strokeStyle = cueColor;
-    ctx.lineWidth = 2;
 
-    // 2px crisp perimeter silhouette ring (non-flashing) with dark outer backing on unthrottled hits;
-    // omit dark backing & interior shrinkR ring when suppressedStrobe === true to keep |ΔL| < 0.09 (<= 0.06 on bright cores/rims).
-    ctx.save();
-    ctx.rotate(heading);
+    // Strict 2-Pass ordering on unthrottled hits: ALL #0E1116 dark backings (rotated perimeter
+    // silhouette + unrotated shrinkR ring) strictly precede ALL bright cueColor foregrounds so
+    // shrinkR dark backing never slices the bright perimeter ring on small enemies (r < 11.5).
+    // Omit dark backings & interior shrinkR ring when suppressedStrobe === true to keep |ΔL| < 0.09.
     if (!suppressed) {
       ctx.strokeStyle = PALETTE.damageNumber.stroke;
       ctx.lineWidth = 3.4;
+
+      ctx.save();
+      ctx.rotate(heading);
       traceEnemySilhouette(ctx, enemy.kind, r + 2.5, species);
       ctx.stroke();
+      ctx.restore();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, shrinkR, 0, Math.PI * 2);
+      ctx.stroke();
     }
+
     ctx.strokeStyle = cueColor;
+
+    ctx.save();
+    ctx.rotate(heading);
     ctx.lineWidth = 2;
     traceEnemySilhouette(ctx, enemy.kind, r + 2.5, species);
     ctx.stroke();
     ctx.restore();
 
     if (!suppressed) {
-      // Instant shrinking hit confirmation ring with dark outer backing for >= 3:1 contrast over armored plates
-      ctx.lineWidth = 3.4;
-      ctx.strokeStyle = PALETTE.damageNumber.stroke;
-      ctx.beginPath();
-      ctx.arc(0, 0, shrinkR, 0, Math.PI * 2);
-      ctx.stroke();
-
       ctx.lineWidth = 1.8;
-      ctx.strokeStyle = cueColor;
       ctx.beginPath();
       ctx.arc(0, 0, shrinkR, 0, Math.PI * 2);
       ctx.stroke();
@@ -4367,10 +4376,11 @@ function drawMinimalHud(
     const heatRatio = safeMaxHeat > 0 ? clamp01(safeHeat / safeMaxHeat) : 0;
     const barX = pad + 40;
     const barW = Math.max(24, leftW - 50);
+    const labelMaxW = barX - (pad + 10) - 4;
 
     ctx.fillStyle = PALETTE.hud.textMuted;
     ctx.font = '700 12px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.fillText('耐久', pad + 10, pad + 13);
+    ctx.fillText('耐久', pad + 10, pad + 13, labelMaxW);
     ctx.fillStyle = PALETTE.road.void;
     ctx.fillRect(barX, pad + 15, barW, 10);
     ctx.fillStyle = hpRatio < 0.3 ? PALETTE.hud.hpLow : PALETTE.hud.hpFill;
@@ -4380,7 +4390,7 @@ function drawMinimalHud(
     strokeRectPath(ctx, barX, pad + 15, barW, 10);
 
     ctx.fillStyle = PALETTE.hud.textMuted;
-    ctx.fillText('热量', pad + 10, pad + 40);
+    ctx.fillText('热量', pad + 10, pad + 40, labelMaxW);
     ctx.fillStyle = PALETTE.road.void;
     ctx.fillRect(barX, pad + 42, barW, 10);
     ctx.fillStyle = resolveHeatColor(heatRatio, snapshot.turret.overheated);
@@ -4393,12 +4403,13 @@ function drawMinimalHud(
     ctx.fillRect(barX + barW * 0.75, pad + 40, 1.5, 14);
 
     if (snapshot.turret.overheated) {
-      traceRoundedRect(ctx, pad + 8, pad + 52, 62, 14, 3);
+      const badgeW = Math.min(62, leftW - 16);
+      traceRoundedRect(ctx, pad + 8, pad + 52, badgeW, 14, 3);
       ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
       ctx.fill();
       ctx.fillStyle = '#FF6347';
       ctx.font = '800 11px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-      ctx.fillText('过热锁定', pad + 14, pad + 54);
+      ctx.fillText('过热锁定', pad + 14, pad + 54, Math.max(16, badgeW - 12));
     }
   }
 
@@ -4414,35 +4425,74 @@ function drawMinimalHud(
     const safeTide = Math.max(0, Math.round(finiteOr(snapshot.tide, 0)));
     const safeTotalTides = Math.max(0, Math.round(finiteOr(snapshot.totalTides, 0)));
     const safeKills = Math.max(0, Math.round(finiteOr(snapshot.kills, 0)));
+    const hitstopFrozen = pipeline.hitstop.isFrozen;
+    const hitstopFitsBelow = !isHorizontal || pad + 74 + 14 + 4 <= road.top;
+    const inlineHitstop = hitstopFrozen && !hitstopFitsBelow;
+    const inlineRow1Hitstop = inlineHitstop && rightW >= 184;
+    const isWideRight = rightW >= 164;
+    const safeHitstopMs = hitstopFrozen
+      ? Math.max(0, Math.round(finiteOr(pipeline.hitstop.remainingMs, 0)))
+      : 0;
 
-    ctx.fillStyle = PALETTE.hud.textPrimary;
-    ctx.font = '800 16px "Bahnschrift", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.fillText(`第 ${safeTide} / ${safeTotalTides} 潮`, rx + 12, pad + 10);
+    let progX: number;
+    let progY: number;
+    let progW: number;
 
-    ctx.fillStyle = PALETTE.hud.textMuted;
-    ctx.font = '700 12px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.fillText(`击破 ${safeKills}`, rx + 12, pad + 38);
+    if (isWideRight) {
+      const tideMaxW = inlineRow1Hitstop ? Math.max(48, rightW - 90) : rightW - 24;
+      ctx.fillStyle = PALETTE.hud.textPrimary;
+      ctx.font = '800 16px "Bahnschrift", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`第 ${safeTide} / ${safeTotalTides} 潮`, rx + 12, pad + 10, tideMaxW);
 
-    const progOffset = Math.min(82, Math.max(58, Math.floor(rightW * 0.56)));
-    const progX = rx + progOffset;
-    const progW = Math.max(16, rightW - progOffset - 10);
+      const progOffset = Math.min(104, Math.max(90, Math.floor(rightW * 0.48)));
+      progX = rx + progOffset;
+      progY = pad + 42;
+      progW = Math.max(24, rightW - progOffset - 10);
+
+      ctx.fillStyle = PALETTE.hud.textMuted;
+      ctx.font = '700 12px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`击破 ${safeKills}`, rx + 12, pad + 38, progOffset - 18);
+    } else {
+      const compactMaxW = Math.max(16, rightW - 20);
+      ctx.fillStyle = PALETTE.hud.textPrimary;
+      ctx.font = '800 13px "Bahnschrift", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`第 ${safeTide}/${safeTotalTides} 潮`, rx + 10, pad + 8, compactMaxW);
+
+      ctx.fillStyle = PALETTE.hud.textMuted;
+      ctx.font = '700 11px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`击破 ${safeKills}`, rx + 10, pad + 27, compactMaxW);
+
+      progX = rx + 10;
+      progY = inlineHitstop ? pad + 42 : pad + 47;
+      progW = Math.max(16, rightW - 20);
+    }
+
     ctx.fillStyle = PALETTE.road.void;
-    ctx.fillRect(progX, pad + 42, progW, 7);
+    ctx.fillRect(progX, progY, progW, 7);
     ctx.fillStyle = PALETTE.turret.trim;
-    ctx.fillRect(progX, pad + 42, progW * clamp01(snapshot.tideProgress), 7);
+    ctx.fillRect(progX, progY, progW * clamp01(snapshot.tideProgress), 7);
     ctx.strokeStyle = PALETTE.hud.panelBorder;
     ctx.lineWidth = 1;
-    strokeRectPath(ctx, progX, pad + 42, progW, 7);
+    strokeRectPath(ctx, progX, progY, progW, 7);
 
-    if (pipeline.hitstop.isFrozen) {
+    if (hitstopFrozen) {
       ctx.fillStyle = PALETTE.damageNumber.crit;
-      ctx.font = '700 12px "Bahnschrift", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
       ctx.textAlign = 'right';
-      ctx.fillText(
-        `顿帧 ${Math.round(pipeline.hitstop.remainingMs)}ms`,
-        width - pad,
-        pad + 74,
-      );
+      if (hitstopFitsBelow) {
+        ctx.font = '700 12px "Bahnschrift", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`顿帧 ${safeHitstopMs}ms`, width - pad, pad + 74, rightW);
+      } else if (inlineRow1Hitstop) {
+        ctx.font = '700 11px "Bahnschrift", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`顿帧 ${safeHitstopMs}ms`, rx + rightW - 10, pad + 12, 64);
+      } else {
+        ctx.font = '700 10px "Bahnschrift", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+        ctx.fillText(
+          `顿帧 ${safeHitstopMs}ms`,
+          rx + rightW - 10,
+          pad + 53,
+          Math.max(16, rightW - 20),
+        );
+      }
     }
   }
 
@@ -5341,7 +5391,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
       snapshot.phase === 'upgrade' ||
       snapshot.phase === 'victory' ||
       snapshot.phase === 'defeat';
-    const suppressShake = suppressOverlayShake || pipeline.hitstop.isFrozen;
+    const suppressShake = suppressOverlayShake || pipeline.hitstop.isFrozen || reducedMotion;
     const shake = suppressShake
       ? CANVAS_ZERO_SHAKE
       : options.shakeOverride !== undefined
