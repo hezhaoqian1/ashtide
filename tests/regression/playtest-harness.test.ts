@@ -322,11 +322,18 @@ function makeSampleRunReport(overrides?: {
       measuredFrames: gameplay.measuredFrames,
       hitstopFrozenFrames,
       hitstopFrozenFrameRatio: 0,
-      effectiveFps: 2666.67,
-      combatEffectiveFps: 2711.86,
-      rafDtMs: makeFrameStats(gameplay.measuredFrames),
+      effectiveFps: Math.round(((gameplay.measuredFrames * 1000) / 12000) * 100) / 100,
+      combatEffectiveFps:
+        gameplay.combatFrames > 1
+          ? 500
+          : Math.round(
+              (((gameplay.combatFrames > 0 ? gameplay.combatFrames : gameplay.measuredFrames) * 1000) /
+                11800) *
+                100,
+            ) / 100,
+      rafDtMs: makeFrameStats(Math.max(0, gameplay.measuredFrames - 1)),
       frameWorkMs: makeFrameStats(gameplay.measuredFrames),
-      combatRafDtMs: makeFrameStats(gameplay.combatFrames),
+      combatRafDtMs: makeFrameStats(Math.max(0, gameplay.combatFrames - 1)),
       combatFrameWorkMs: makeFrameStats(gameplay.combatFrames),
       simActiveCombatFrameWorkMs: makeFrameStats(Math.max(0, gameplay.combatFrames - hitstopFrozenFrames)),
       perfByTide: {
