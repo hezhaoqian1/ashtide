@@ -10533,6 +10533,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
             s.renderWorld(1);
             expect(s.fxGfx.strokePathCount).toBe(0);
             const tri = s.fxGfx.triangles.find((t) => {
+              if (t.color === 0x0d1015) return false;
               const cx = (t.x0 + t.x1 + t.x2) / 3;
               const cy = (t.y0 + t.y1 + t.y2) / 3;
               return Math.hypot(cx - 270, cy - 360) < 25;
@@ -10595,6 +10596,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
           s.fxGfx.clear();
           s.renderWorld(1);
           const tri = s.fxGfx.triangles.find((t) => {
+            if (t.color === 0x0d1015) return false;
             const cx = (t.x0 + t.x1 + t.x2) / 3;
             const cy = (t.y0 + t.y1 + t.y2) / 3;
             return Math.hypot(cx - 270, cy - 360) < 25;
