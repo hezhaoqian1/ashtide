@@ -83,23 +83,106 @@ describe('Vite QA & production Phaser-slim configuration parity ([Audit-7f82b90 
     expect(testConfig.resolve).toBeUndefined();
   });
 
-  it('[Audit-7f82b90 · P3 / Audit-1ae443d · P3] strips comments and verifies src/main.ts Phaser GameConfig audio disables Phaser audio cleanly', () => {
+  it('[Audit-7f82b90 · P3 / Audit-1ae443d · P3 / Audit-a0879b4 · P3] strips block & trailing inline comments and verifies top-level GameConfig audio & PreFX/PostFX flags in src/main.ts', () => {
+    const stripJsComments = (source: string): string => {
+      let out = '';
+      let inStr: string | null = null;
+      for (let i = 0; i < source.length; i += 1) {
+        const ch = source[i]!;
+        const next = source[i + 1];
+        if (inStr !== null) {
+          out += ch;
+          if (ch === '\\' && next !== undefined) {
+            out += next;
+            i += 1;
+          } else if (ch === inStr) {
+            inStr = null;
+          }
+          continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') {
+          inStr = ch;
+          out += ch;
+          continue;
+        }
+        if (ch === '/' && next === '/') {
+          while (i < source.length && source[i] !== '\n') {
+            i += 1;
+          }
+          if (i < source.length) {
+            out += '\n';
+          }
+          continue;
+        }
+        if (ch === '/' && next === '*') {
+          i += 2;
+          while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
+            i += 1;
+          }
+          i += 1;
+          continue;
+        }
+        out += ch;
+      }
+      return out;
+    };
+
+    const extractTopLevelEntries = (objectBody: string): string => {
+      let out = '';
+      let depth = 0;
+      let inStr: string | null = null;
+      for (let i = 0; i < objectBody.length; i += 1) {
+        const ch = objectBody[i]!;
+        if (inStr !== null) {
+          if (depth === 0) out += ch;
+          if (ch === '\\' && i + 1 < objectBody.length) {
+            i += 1;
+            if (depth === 0) out += objectBody[i]!;
+          } else if (ch === inStr) {
+            inStr = null;
+          }
+          continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') {
+          inStr = ch;
+          if (depth === 0) out += ch;
+          continue;
+        }
+        if (ch === '{' || ch === '[' || ch === '(') {
+          depth += 1;
+          continue;
+        }
+        if (ch === '}' || ch === ']' || ch === ')') {
+          depth = Math.max(0, depth - 1);
+          continue;
+        }
+        if (depth === 0) {
+          out += ch;
+        }
+      }
+      return out;
+    };
+
     const rawMainSource = readFileSync(resolve(process.cwd(), 'src/main.ts'), 'utf8');
-    // Strip block and line comments so comment text can never spoof the config match
-    const strippedMainSource = rawMainSource
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/^\s*\/\/.*$/gm, '');
+    const strippedMainSource = stripJsComments(rawMainSource);
     const configBlockMatch = /const\s+config\s*:\s*Phaser\.Types\.Core\.GameConfig\s*=\s*\{([\s\S]*?)\n\};/.exec(
       strippedMainSource,
     );
     expect(configBlockMatch).not.toBeNull();
-    const audioBlockMatch = /\baudio\s*:\s*\{([\s\S]*?)\}/.exec(configBlockMatch![1]!);
+    const configBody = configBlockMatch![1]!;
+    const audioBlockMatch = /\baudio\s*:\s*\{([\s\S]*?)\}/.exec(configBody);
     expect(audioBlockMatch).not.toBeNull();
     const audioBlock = audioBlockMatch![1]!;
     expect(audioBlock).toMatch(/\bnoAudio\s*:\s*true\b/);
     expect(audioBlock).toMatch(/\bdisableWebAudio\s*:\s*true\b/);
-    // [Commit B3a] Ashtide uses zero Phaser PreFX/PostFX pipelines; disabling both skips ~69 unused GPU FBOs & FX shaders at WebGL boot
-    expect(configBlockMatch![1]!).toMatch(/\bdisablePreFX\s*:\s*true\b/);
-    expect(configBlockMatch![1]!).toMatch(/\bdisablePostFX\s*:\s*true\b/);
+    // [Commit B3a / Audit-a0879b4 · P3] Verify disablePreFX/disablePostFX sit strictly at GameConfig top level (never nested inside render:{})
+    const topLevelConfigText = extractTopLevelEntries(configBody);
+    expect(topLevelConfigText).toMatch(/\bdisablePreFX\s*:\s*true\b/);
+    expect(topLevelConfigText).toMatch(/\bdisablePostFX\s*:\s*true\b/);
+    // Self-check stripper rejects inline trailing comments & nested keys
+    expect(stripJsComments('noAudio: false, // noAudio: true\n')).not.toMatch(/\bnoAudio\s*:\s*true\b/);
+    expect(extractTopLevelEntries('render: { disablePreFX: true }, type: 0')).not.toMatch(
+      /\bdisablePreFX\s*:\s*true\b/,
+    );
   });
 });

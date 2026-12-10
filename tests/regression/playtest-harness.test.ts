@@ -12608,5 +12608,119 @@ describe('Playtest Harness Regression Suite', () => {
       expect(restartCtrl.gearshiftCooldownUntilTick).toBe(-1000);
       expect(restartCtrl.ventBarrierGrantedTide).toBe(-1);
     });
+
+    it('[Audit-a0879b4 · P2] aegisForgeFlightTicks uses fixed 30t mortar fuse for cinderlob and Euclidean distance for off-axis direct turrets', () => {
+      const bot = createBotPolicyRuntime(readLiveBotCardConstants());
+      const makeForgeCtrl = () => {
+        const ctrl = bot.createControllerState();
+        ctrl.aegisTide = 10;
+        ctrl.aegisBarrierBudget = 8; // needs the just-fired +4 forge shot to cross >= 6
+        ctrl.aegisForgedShots = 2;
+        ctrl.aegisForgeCooldownUntilTick = 127; // 2nd T0 forge shot left barrel at tick=100 (100+27)
+        ctrl.lastSeenTick = 100;
+        ctrl.lastObservedTier = 1;
+        ctrl.lastHeatRatio = 0.72;
+        return ctrl;
+      };
+
+      // (1) cinderlob near target (aimY=760): fixed 30t mortar fuse + 6t margin = 36t (NOT linear dist/640 = 16t!)
+      // Use maxHeat=135 (e.g. with heat-capacity meta/tuning) so Redline T1->T2 upshift is heat-safe at 69%
+      const nearTarget = makeAsher({ id: 9501, kind: 'slag-carapace', simX: 270, simY: 760 });
+      const nearMortarEarly = bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 116,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          aimX: 270,
+          aimY: 760,
+          hasEngageable: true,
+          ashers: [nearTarget],
+          turret: { heat: 93, maxHeat: 135, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        makeForgeCtrl(),
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        nearMortarEarly.action,
+        '[Audit-a0879b4 · P2] cinderlob near target at +16t must NOT upshift before 30t mortar fuse lands',
+      ).not.toBe('up');
+
+      // (2) cinderlob far target (aimY=200): fixed 30t+6t=36t (NOT stalled to 48t by dist/640!)
+      const farTarget = makeAsher({ id: 9502, kind: 'slag-carapace', simX: 270, simY: 200 });
+      const farMortarReady = bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 136,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          aimX: 270,
+          aimY: 200,
+          hasEngageable: true,
+          ashers: [farTarget],
+          turret: { heat: 93, maxHeat: 135, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        makeForgeCtrl(),
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        farMortarReady.action,
+        '[Audit-a0879b4 · P2] cinderlob far target at +36t must upshift without stalling to 48t',
+      ).toBe('up');
+
+      // (3) Off-axis direct turret (ashrain, aimX=50, aimY=760 -> dx=-220, dy=-100, hypot=241.7px -> ceil(241.7*60/1050)+6=20t vs vertical-only 12t)
+      const sideTarget = makeAsher({ id: 9503, kind: 'slag-carapace', simX: 50, simY: 760 });
+      const offAxisEarly = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 115,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          aimX: 50,
+          aimY: 760,
+          hasEngageable: true,
+          ashers: [sideTarget],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        makeForgeCtrl(),
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        offAxisEarly.action,
+        '[Audit-a0879b4 · P2] off-axis ashrain at +15t must account for horizontal dx (20t Euclidean flight, not 12t vertical)',
+      ).not.toBe('up');
+
+      const offAxisReady = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 120,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          aimX: 50,
+          aimY: 760,
+          hasEngageable: true,
+          ashers: [sideTarget],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        makeForgeCtrl(),
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        offAxisReady.action,
+        '[Audit-a0879b4 · P2] off-axis ashrain must upshift once Euclidean flight time (+20t) elapses',
+      ).toBe('up');
+    });
   });
 });

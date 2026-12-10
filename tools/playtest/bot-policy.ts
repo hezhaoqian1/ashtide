@@ -1567,7 +1567,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     let hasBossInterruptTelegraph = false;
     let asherHeatThreat = 0;
     let maxAsherSimY = 0;
+    let maxAsherSimX = TURRET_X;
     let minEngageableSimY = TURRET_Y;
+    let minEngageableSimX = TURRET_X;
     let hasEnemyInQuenchCone = false;
     const hasExplicitAim =
       typeof snapshot.aimX === 'number' &&
@@ -1586,9 +1588,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
         if (a.simY > maxAsherSimY) {
           maxAsherSimY = a.simY;
+          maxAsherSimX = Number.isFinite(a.simX) ? a.simX : TURRET_X;
         }
         if (isEngageableAsher(a) && a.simY < minEngageableSimY) {
           minEngageableSimY = a.simY;
+          minEngageableSimX = Number.isFinite(a.simX) ? a.simX : TURRET_X;
         }
         // [R34-1B / R35-3] True directional +-12 deg cryo-cone check for #23 quench-discharge
         // (cardsExpansion.ts:1825-1870: engageable only, live a.radius, dist <= 255 + r, within aim cone)
@@ -2712,10 +2716,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
             postSurchargeHeatT2,
             aegisT2Mult,
           );
-    // [Audit-6034c99 · P1] #49 Tier-0 forge grants +4 shield ON PROJECTILE HIT (cardsExpansion.ts:4133-4161),
-    // not at muzzle fire: if our barrier only crosses >=6 via the just-fired +4 forge shot (budget < 10),
-    // wait for projectile flight time to the aimed/engageable target before pulsing T1->T2 so we never
-    // fire unempowered T2 shots while the forge bullet is still in mid-air.
+    // [Audit-6034c99 · P1 / Audit-a0879b4 · P2] #49 Tier-0 forge grants +4 shield ON PROJECTILE HIT
+    // (cardsExpansion.ts:4133-4161), not at muzzle fire: if our barrier only crosses >=6 via the
+    // just-fired +4 forge shot (budget < 10), wait for projectile flight time before pulsing T1->T2.
+    // cinderlob uses a fixed 30-tick (0.50s) mortar fuse (engine.ts:4356-4383); direct/blade turrets
+    // travel along the Euclidean ray to the aimed/engageable target.
+    const aegisForgeTargetX = hasExplicitAim
+      ? snapshot.aimX!
+      : minEngageableSimY < TURRET_Y
+        ? minEngageableSimX
+        : maxAsherSimX;
     const aegisForgeTargetY = hasExplicitAim
       ? snapshot.aimY!
       : minEngageableSimY < TURRET_Y
@@ -2724,14 +2734,20 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const aegisForgeFlightTicks =
       controller.aegisBarrierBudget < 10 &&
       controller.aegisForgeCooldownUntilTick > 0 &&
-      aegisForgeTargetY > 0
-        ? Math.min(
-            48,
-            Math.ceil(
-              (Math.max(0, TURRET_Y - aegisForgeTargetY) * 60) /
-                Math.max(400, BASE_PROJ_SPEED[turretId] ?? 1050),
-            ) + 6,
-          )
+      (turretId === 'cinderlob' || aegisForgeTargetY > 0)
+        ? turretId === 'cinderlob'
+          ? 36
+          : Math.min(
+              48,
+              Math.ceil(
+                (Math.hypot(
+                  aegisForgeTargetX - TURRET_X,
+                  Math.max(0, TURRET_Y - aegisForgeTargetY),
+                ) *
+                  60) /
+                  Math.max(400, BASE_PROJ_SPEED[turretId] ?? 1050),
+              ) + 6,
+            )
         : 0;
     const aegisBarrierLanded =
       controller.aegisBarrierBudget >= 10 ||

@@ -489,7 +489,7 @@ describe('PhaserDamageNumberRenderer FastGraphicsBatch WebGL wiring', () => {
     for (let v = 0; v < baseVertCount; v += 1) {
       baseRgbs.add(pipeline.vertexViewU32[v * 7 + 6]! & 0x00ffffff);
     }
-    expect(pipeline.vertexViewU32[6]! & 0x00ffffff).toBe(packPhaserTint(strokeRgb, 1) & 0x00ffffff);
+    expect(pipeline.vertexViewU32[6]! & 0x00ffffff).toBe(strokeRgb);
     expect((pipeline.vertexViewU32[6]! >>> 24) & 0xff).toBeGreaterThan(0);
     expect(baseRgbs.has(strokeRgb)).toBe(true);
     expect(baseRgbs.has(armoredTickRgb)).toBe(true);
@@ -506,16 +506,25 @@ describe('PhaserDamageNumberRenderer FastGraphicsBatch WebGL wiring', () => {
     }
     const critFirstVertOffset = baseVertCount * 7;
     const firstCritTint = pipeline.vertexViewU32[critFirstVertOffset + 6]!;
-    expect(firstCritTint & 0x00ffffff).toBe(packPhaserTint(critPlateBgRgb, 1) & 0x00ffffff);
+    expect(firstCritTint & 0x00ffffff).toBe(critPlateBgRgb);
     expect((firstCritTint >>> 24) & 0xff).toBeGreaterThan(0);
     const critBorderTint = pipeline.vertexViewU32[(baseVertCount + 18) * 7 + 6]!;
-    expect(critBorderTint & 0x00ffffff).toBe(packPhaserTint(critGoldRgb, 1) & 0x00ffffff);
+    expect(critBorderTint & 0x00ffffff).toBe(critGoldRgb);
     expect((critBorderTint >>> 24) & 0xff).toBeGreaterThan(0);
     expect(critRgbs.has(critPlateBgRgb)).toBe(true);
     expect(critRgbs.has(critGoldRgb)).toBe(true);
     expect(critRgbs.has(critAccentRgb)).toBe(true);
     expect(Math.abs(pipeline.vertexViewF32[critFirstVertOffset]! - critItem.x)).toBeLessThan(120);
     expect(Math.abs(pipeline.vertexViewF32[critFirstVertOffset + 1]! - critItem.y)).toBeLessThan(120);
+
+    // [Audit-a0879b4 · P2] Verify FULL 32-bit packed tint (RGB + exact alpha byte = ((runAlpha * camera.alpha * 255) | 0))
+    // under non-unit camera.alpha = 0.5 so alpha-channel packing & camera.alpha multiplication are non-vacuously validated.
+    pipeline.flush();
+    const halfAlphaCamera = { ...camera, alpha: 0.5 };
+    critGfx.renderWebGL(webglRenderer, critGfx, halfAlphaCamera);
+    // drawCritBackdrop uses alpha=1.0 for ageMs=25ms (< fade start): plate=0.72 * 0.5 = 0.36, border=1.0 * 0.5 = 0.50
+    expect(pipeline.vertexViewU32[6]!).toBe(packPhaserTint(critPlateBgRgb, 0.72 * 0.5));
+    expect(pipeline.vertexViewU32[18 * 7 + 6]!).toBe(packPhaserTint(critGoldRgb, 1.0 * 0.5));
 
     // Frame 2: expiring crit & aging normal past 100ms clears previous frame geometry with zero commandBuffer growth
     pipeline.flush();
