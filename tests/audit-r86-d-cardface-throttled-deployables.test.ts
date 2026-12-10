@@ -1107,21 +1107,38 @@ describe('[R86-F7a · P2] #55 shoulder_autocannon empty slot/border backing & #5
           ).toBeGreaterThanOrEqual(3.55);
         }
 
-        // 2. Pass-0 0x0d1015 dark backing strictly precedes Pass-1 0x758192 border
+        // 2. Pass-0 0x0d1015 dark backing strictly precedes Pass-1 0x758192 border;
+        //    [R89-F5] turret-deck LED bezel 0x0d1015 sits strictly after 0x4a525d housing & strictly before LED foreground
         const darkOps = g.ops.filter((op) => op.color === DARK_BACKING_HEX);
         const borderOps = g.ops.filter((op) => op.color === PAD_BORDER_HEX);
-        expect(darkOps.length, `${tag} Pass-0 0x0d1015 dark backing present`).toBeGreaterThan(0);
+        const housingOps = g.ops.filter((op) => op.color === 0x4a525d);
+        const ledOps = g.ops.filter((op) => op.color === 0x4fa384);
+        expect(darkOps.length, `${tag} 0x0d1015 dark backing present`).toBeGreaterThan(0);
         expect(borderOps.length, `${tag} Pass-1 0x758192 border present`).toBeGreaterThan(0);
+        expect(housingOps.length, `${tag} 0x4a525d turret housing present`).toBeGreaterThan(0);
+        expect(ledOps.length, `${tag} ready LED present`).toBeGreaterThan(0);
 
-        const maxDarkOrder = Math.max(...darkOps.map((op) => op.order));
+        const maxHousingOrder = Math.max(...housingOps.map((op) => op.order));
+        const minLedOrder = Math.min(...ledOps.map((op) => op.order));
+        const pass0DarkOps = darkOps.filter((op) => op.order < maxHousingOrder);
+        const ledBezelOps = darkOps.filter((op) => op.order > maxHousingOrder);
+        expect(pass0DarkOps.length, `${tag} Pass-0 outer dark backing present`).toBeGreaterThan(0);
+        expect(ledBezelOps.length, `${tag} R89-F5 LED bezel dark backing present`).toBeGreaterThan(0);
+        expect(pass0DarkOps.length + ledBezelOps.length, `${tag} no stray 0x0d1015 ops`).toBe(darkOps.length);
+
+        const maxPass0DarkOrder = Math.max(...pass0DarkOps.map((op) => op.order));
         const minBorderOrder = Math.min(...borderOps.map((op) => op.order));
         expect(
-          maxDarkOrder,
-          `${tag} Pass-0 dark backing (${maxDarkOrder}) strictly precedes Pass-1 border (${minBorderOrder})`,
+          maxPass0DarkOrder,
+          `${tag} Pass-0 dark backing (${maxPass0DarkOrder}) strictly precedes Pass-1 border (${minBorderOrder})`,
         ).toBeLessThan(minBorderOrder);
+        expect(
+          Math.max(...ledBezelOps.map((op) => op.order)),
+          `${tag} R89-F5 LED bezel strictly precedes LED foreground (${minLedOrder})`,
+        ).toBeLessThan(minLedOrder);
 
         // Border composited over Pass-0 0x0d1015 achieves CR >= 3.05:1 across all surfaces incl. #4e5460, #bc8025, #FFFDF7
-        const darkAlpha = darkOps[0]!.alpha;
+        const darkAlpha = pass0DarkOps[0]!.alpha;
         const borderAlpha = borderOps[0]!.alpha;
         const darkRgb = unpackHex(DARK_BACKING_HEX);
         const borderRgb = unpackHex(PAD_BORDER_HEX);
@@ -1171,7 +1188,7 @@ describe('[R86-F7a · P2] #55 shoulder_autocannon empty slot/border backing & #5
           ];
           for (const [px, py] of cardinalProbes) {
             expect(
-              darkOps.some((op) => pointInTri(px, py, op)),
+              pass0DarkOps.some((op) => pointInTri(px, py, op)),
               `${tag} Pass-0 dark halo covers +1.6px outer probe (${px.toFixed(1)},${py.toFixed(1)})`,
             ).toBe(true);
           }
