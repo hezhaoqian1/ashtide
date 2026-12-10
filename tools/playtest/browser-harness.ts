@@ -466,7 +466,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   const appliedCardIds = [];
   const preAppliedUpgrades = [];
 
-  let prevOverheated = false;
+  let measuredOverheatEpisodeCounted = false;
   let prevThrottleTier = null;
   let prevKills = 0;
   let overheatCount = 0;
@@ -605,11 +605,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     earlyCombat: false,
     redlineOrOverheat: false,
     peakHorde: false,
+    peakHordeLate: false,
     lowHp: false,
     upgrade: false,
     boss: false,
     final: false,
   };
+  let peakHordeCapturedRoadCount = 0;
 
   function round2(v) {
     if (!Number.isFinite(v)) return 0;
@@ -871,6 +873,19 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
   }
 
+  function buildUpgradeDraftKey(t) {
+    let key = String(t.tide) + ':' + String(t.tick) + ':' + String(t.activeDraftKind ?? '');
+    if (Array.isArray(t.upgradeChoices)) {
+      for (let i = 0; i < t.upgradeChoices.length; i += 1) {
+        const c = t.upgradeChoices[i];
+        if (c && typeof c.id === 'string' && c.id.length > 0) {
+          key += ':' + c.id;
+        }
+      }
+    }
+    return key;
+  }
+
   function applyBotPolicy(t) {
     if (cfg.mode !== 'normal' || !t) {
       return;
@@ -899,6 +914,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           draftKind: t.activeDraftKind ?? (chosen && chosen.kind ? chosen.kind : null),
           cardId: chosen && typeof chosen.id === 'string' ? chosen.id : null,
           cardName: chosen && typeof chosen.name === 'string' ? chosen.name : null,
+          draftKey: buildUpgradeDraftKey(t),
+          appliedCount: Array.isArray(t.appliedUpgrades)
+            ? t.appliedUpgrades.length
+            : appliedCardIds.length,
         };
         const digit = String(safeSlot + 1);
         dispatchKeyTap(digit, 'Digit' + digit, 49 + safeSlot);
@@ -1192,14 +1211,29 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
 
     if (pendingUpgradePick !== null) {
-      const consumed = t.phase !== 'upgrade' || t.tick !== pendingUpgradePick.tick;
+      const currentDraftKey = t.phase === 'upgrade' ? buildUpgradeDraftKey(t) : null;
+      const consumed =
+        t.phase !== 'upgrade' ||
+        t.tick !== pendingUpgradePick.tick ||
+        currentDraftKey !== pendingUpgradePick.draftKey ||
+        (Array.isArray(t.appliedUpgrades) &&
+          t.appliedUpgrades.length > pendingUpgradePick.appliedCount);
       if (consumed) {
-        upgradesPicked.push(pendingUpgradePick);
+        upgradesPicked.push({
+          frame: pendingUpgradePick.frame,
+          tick: pendingUpgradePick.tick,
+          tide: pendingUpgradePick.tide,
+          slotIndex: pendingUpgradePick.slotIndex,
+          draftKind: pendingUpgradePick.draftKind,
+          cardId: pendingUpgradePick.cardId,
+          cardName: pendingUpgradePick.cardName,
+        });
         if (typeof pendingUpgradePick.cardId === 'string' && pendingUpgradePick.cardId.length > 0) {
           appliedCardIds.push(pendingUpgradePick.cardId);
         }
         if (t.phase === 'upgrade') {
           upgradePhaseElapsedMs = 0;
+          lastRecordedDraftKey = null;
         }
       } else {
         // Input lock still active; retry after ~60ms virtual time
@@ -1229,13 +1263,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
 
     if (t.phase === 'upgrade' && Array.isArray(t.upgradeChoices) && t.upgradeChoices.length > 0) {
-      let draftKey = String(t.tide) + ':' + String(t.tick) + ':' + String(t.activeDraftKind ?? '');
-      for (let i = 0; i < t.upgradeChoices.length; i += 1) {
-        const c = t.upgradeChoices[i];
-        if (c && typeof c.id === 'string' && c.id.length > 0) {
-          draftKey += ':' + c.id;
-        }
-      }
+      const draftKey = buildUpgradeDraftKey(t);
       if (draftKey !== lastRecordedDraftKey) {
         lastRecordedDraftKey = draftKey;
         for (let i = 0; i < t.upgradeChoices.length; i += 1) {
@@ -1265,12 +1293,15 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       Array.isArray(t.ashers) ? t.ashers.length : 0,
     );
 
-    const isOverheatEdge = Boolean(t.turret && !prevOverheated && t.turret.overheated);
+    let countedMeasuredOverheatThisFrame = false;
     if (t.turret) {
-      if (isOverheatEdge && !isWarmupFrame) {
+      if (!t.turret.overheated) {
+        measuredOverheatEpisodeCounted = false;
+      } else if (!isWarmupFrame && !measuredOverheatEpisodeCounted) {
         overheatCount += 1;
+        measuredOverheatEpisodeCounted = true;
+        countedMeasuredOverheatThisFrame = true;
       }
-      prevOverheated = Boolean(t.turret.overheated);
 
       if (prevThrottleTier !== null && t.turret.throttleTier !== prevThrottleTier && !isWarmupFrame) {
         observedThrottleChanges += 1;
@@ -1296,7 +1327,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
       tl.prevHp = finiteHp;
       tl.killsInTide += killDelta;
-      if (isOverheatEdge) {
+      if (countedMeasuredOverheatThisFrame) {
         tl.overheatsInTide += 1;
       }
       if (activeNow > tl.peakConcurrent) {
@@ -1566,7 +1597,21 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           hasMidRoadCombat
         ) {
           capturedScreenshots.peakHorde = true;
+          peakHordeCapturedRoadCount = visibleRoadAshers;
           requestScreenshotPause('peak-horde', t);
+          return;
+        }
+        // [R56-6] Keep T8+ peak-horde for early deaths while also capturing late-game peak-horde-late
+        // once T14+ road density reaches >= max(36, ceil(1.5x initial peak)) with active mid-road combat.
+        if (
+          !capturedScreenshots.peakHordeLate &&
+          t.phase === 'combat' &&
+          t.tide >= 14 &&
+          visibleRoadAshers >= Math.max(36, Math.ceil(peakHordeCapturedRoadCount * 1.5)) &&
+          hasMidRoadCombat
+        ) {
+          capturedScreenshots.peakHordeLate = true;
+          requestScreenshotPause('peak-horde-late', t);
           return;
         }
         if (
@@ -1687,7 +1732,6 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         if (typeof bootTelemetry.turret.id === 'string' && bootTelemetry.turret.id.length > 0) {
           reportedSimTurretId = bootTelemetry.turret.id;
         }
-        prevOverheated = Boolean(bootTelemetry.turret.overheated);
         if (
           typeof bootTelemetry.turret.throttleTier === 'number' &&
           Number.isFinite(bootTelemetry.turret.throttleTier)
