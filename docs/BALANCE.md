@@ -1188,7 +1188,7 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 | `tide-blood-surge` **催潮赌注** | 6/6 | +0.00pp / -1.04T | **+1.11pp** / -0.22T | -4.44pp / -0.68T | +0.00pp / -0.14T | `mawbore (-3.07T)` / `ridgebreaker (-2.40T)` | 纪律赌局中性 |
 | `tide-split-harvest` **裂殖悬赏** | 4/6 | +0.00pp / -0.75T | -1.67pp / +0.00T | -1.67pp / +0.00T | **+8.33pp** / -0.17T | `tidereel (-3.00T)` / `cinderlob (-0.20T)` | 暴击发育高收益 |
 
-> **Post-5P 结论**：10 张复验核心卡中 **`9/10` 在 `ace Eq10` 上为正或中性正收益（`+0.00pp` 至 `+11.67pp`）**，`#01 三棱折裂` 彻底翻正（`ashlance` 亏损清零至 `+0.00T`），全池 **0 张死卡/无用卡**；唯一轻度偏负为 `#07 冷膛首弹`（`tac Eq10 -10.67pp`、`ace Eq10 -6.67pp`，较 5N 已收窄逾半，主因严守 `<= 1.00×` 原生红线多胞体与 T20 三律高温互斥）。
+> **Post-5P 结论**：10 张复验核心卡中 **`9/10` 在 `ace Eq10` 上为正或中性正收益（`+0.00pp` 至 `+11.67pp`）**，`#01 三棱折裂` 彻底翻正（`ashlance` 亏损清零至 `+0.00T`），9/10 健康非死卡；唯一仍显著偏负的核心卡为 `#07 冷膛首弹`（Post-5P `tac Eq10 -10.67pp`、`ace Eq10 -6.67pp`，`ridgebreaker -2.13T`，主因严守 `<= 1.00×` 原生红线多胞体与 T20 三律高温互斥，已由独立隔离调优验证 `P3 25/1.49/45/0.77` 方案待与 QA 协同落地）。
 
 ---
 
@@ -1228,7 +1228,23 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 
 > 范围：零改动 `src/data/`（对跨组金标零扰动），严格先红后绿（`DV_5S_RED_EXIT=1` → 全绿）闭环独立 60Hz 只读深审 `R35` 全部 4 项系统组真问题及 `Commit 5R` 非阻塞 P2 细节：
 > 1. **`[R35-SYS-1]` `tools/balance/validate.ts` `#21` 离散射窗与 `#21 + #22` 红线悬停守卫**：补齐 `#21 throttle_gearshift_surge` 离散切档射窗打包的 1 档 `<= 38s` 校验（识别 `tidereel` 0 整备 `> 38s` 与 5 鳍 `> 80s`，并在 `< 0.70×` 极端失控时硬报错），并新增 `#21 + #22` 跨卡 0 整备红线悬停守卫（直接捕捉 `tidereel` 无限红线悬停 `Inf > 38s`）；
-> 2. **`[R35-SYS-2]` `tools/balance/validate.ts` 跨卡全单潮造盾守卫与 `#59` 硬报错升格**：`#16 + #49/#50` 补算 `#49` `36/潮` 锻盾与 `#50` `8/潮` 重铸预算（暴露 `#16+#49 = 70 > 36` 与 `#16+#50 = 38 > 36`），并将已全绿清零的 `#59 weld_drone_bay` 跨卡堆盾越线正式由 `[WARN]` 升格为硬 **`[ERR]`**；
+> 2. **`[R35-SYS-2]` `tools/balance/validate.ts` 跨卡全单潮造盾守卫与 `#59` 硬报错升格**：`#15 + #49/#50` 补算 `#49` `36/潮` 锻盾与 `#50` `8/潮` 重铸预算（暴露 `#15+#49 = 70 > 36` 与 `#15+#50 = 38 > 36`），并将已全绿清零的 `#59 weld_drone_bay` 跨卡堆盾越线正式由 `[WARN]` 升格为硬 **`[ERR]`**；
 > 3. **`[R35-SYS-3]` `tools/balance/validate.ts` `#23` 全 6 炮回报与 `#46` 单炮负收益陷阱守卫**：移除 `#23` 首炮提前 `break` 改为一次汇报全部 6 门越线炮型及倍率，并新增 `> 4.0×` 硬报错上限；新增 `#46 shred_resonance_arc` 单炮弹片/冷却回本占比守卫（`> 30%` 告警精确暴露 `mawbore 48.4%` 与 `ashrain 37.5%`，`> 65%` 硬报错）；
-> 4. **`[R35-SYS-4]` `docs/CODEX.md` 实机对齐与 `tools/balance/draft-audit.ts` 冲突压制诊断**：补齐 `CODEX.md` 对 `#26` 翻转 T20 三律（`<= 35%`）及 `#53` 无敌窗豁免 `#16` 过热自灼的说明；在不改动任何随机数与既有指纹（`3bff820e` / `b747dea6` / `8ebfc052` 零漂移）前提下，新增池化 `peerStarvedCards` 诊断（统计双向冲突与互斥组伙伴数），自动暴露多冲突卡 `#59` 低于全池同策略均值 `< 0.75×`（`0.651×` / `0.631×`）的发牌压制，且 20 卡基线零误报；
+> 4. **`[R35-SYS-4]` `docs/CODEX.md` 实机对齐与 `tools/balance/draft-audit.ts` 冲突压制诊断**：补齐 `CODEX.md` 对 `#26` 翻转 T20 三律（`<= 35%`）及 `#53` 无敌窗豁免 `#15` 过热自灼的说明；在不改动任何随机数与既有指纹（`3bff820e` / `b747dea6` / `8ebfc052` 零漂移）前提下，新增池化 `peerStarvedCards` 诊断（统计双向冲突与互斥组伙伴数），自动暴露多冲突卡 `#59` 低于全池同策略均值 `< 0.75×`（`0.651×` / `0.631×`）的发牌压制，且 20 卡基线零误报；
 > 5. **`[5R-P2]` 文档与描述校准**：修正 `§26` 常量名 `WORLD_LATERAL_SCALE` 与精确行号，并收紧 `tests/balance-sim.test.ts` `[Commit 5R]` 分组标题与实际断言 1:1 对齐。
+
+---
+
+## 28. Commit 5T：`R36-SYS-1/2/3` `#32/#26/#24` 校验器硬边界与 60Hz 供弹耦合 + 首领 `#89A` 无头模拟对齐
+
+> 范围：零改动 `src/data/`（对跨组金标零扰动），严格先红后绿（`DV_5T_RED_EXIT=1`、`SIM_5T_RED_EXIT=1 [2/2 FAIL]` → 全绿）闭环独立只读严审 `R36` 全部 3 项系统组真问题及首领组 `#89A`（`#192`）无头模拟器对齐建议：
+> 1. **`[R36-SYS-1]` `tools/balance/validate.ts` `#32/#26` 隐式回退封堵与载荷硬边界**：
+>    - `case 'choke_bore_sabot'` 新增显式 fail-closed 硬 `[ERR]` 边界守卫：`pierceDamageBonusPerStack ∈ [0, 0.25]`、`pierceDamageMaxStacks` 整型 `∈ [0, 4]`、`firstPierceHeatRefundRatio ∈ [0, 0.20]`；跨卡 `#32` 守卫彻底废除对越界值（`<0` / `>=1` / 非有限数）静默回退 `0.14` 的绕过，直接硬报错并按 `0` 兜底；
+>    - `case 'cryo_inversion_redline'` 新增 `coldFireRateMultiplier` / `cryoRedlineFireRateMultiplier ∈ [1.0, 1.25]` 与 `cryoRedlineArmorShredBonus ∈ [0, 0.20]` fail-closed 硬 `[ERR]` 边界；
+> 2. **`[R36-SYS-2]` `tools/balance/validate.ts` `#24` 池化膛线升格硬 `[ERR]` 与 60Hz 供弹整备耦合**：将 `#24 furnace_overpressure_chamber` 池化膛线 `scaledAoeDps > 72` 由 `[WARN]` 正式升格为硬 **`[ERR]`**（与 `#25` 一致），并在 60Hz 再升温周期中计入 9 整备预算内可叠满的 `fire_cadence`（`9 - 5 = 4` 层 `tuning-feed-servo`：`1.052×` 射速 / `0.9684×` 单发热），实时 `#24`（`ashlance = 71.79 <= 72`）零报错，`blastDamageCap 280→282/290` 立即硬拦截；
+> 3. **`[R36-SYS-3]` `docs/BALANCE.md` 口径诚实校准**：修正 `§24.2` 结论句中「全池 0 张死卡」表述，如实标明 `#07 冷膛首弹` 为核心 20 卡唯一偏负待协同救援卡；
+> 4. **`[@tide-boss #89A]` & `#01` 世界像素宽度对齐**（`tools/balance/sim.ts`）：
+>    - 终烬 P2 裸核反噬门控由 `prevBossShield <= 0` 改为 `!meaningfulShieldBreak`（消除 `0 < prevShield < minMeaningfulShield` 残盾死区，且有意义碎盾绝不双触发）；
+>    - 新增 `BARRAGE_TELEGRAPH_HOLD_X`（`2 / ROAD_TO_WORLD_SCALE + 1e-4`）与 `getEffectiveEnemyStopRange`，令 `stopRange === 0` 执潮者（T10 灰幕 P3）在活跃 `ranged_barrage` 前摇期间于近壁顿足、完整打出齐射后再恢复近战贴壁；
+>    - 修复 `Commit 5P` 遗留的 `pierce_slug` `#01` 2D 扇面束宽过放（此前 `11.7 × 2.0 = 23.4px` 较实机 `src/sim/turretAdapter.ts:34-37` `6.0px + 11.4px = 17.4px` 偏宽 `+34%`，在 `#89A` 上线后把 `[C3]` 断脊 `#01+#10` 2 卡胜率推高至 `86.7%`；对齐至 `PIERCE_SLUG_WORLD_PX_HIT_RADIUS = 17.4` 后不松任何阈值原样恢复 `[C3]` 与 `[R7-C2]` 全绿）；
+> 5. **`[R37-SYS-4]` 文档实机校准**：同步 `docs/CODEX.md:243, 253` 至首领 `#192 (#89A)`（灰幕 P3 显式 `chargeInterrupt` 与近壁顿足、终烬 P2 残盾 `!meaningfulShieldBreak`）与 `#200 (#87A)`（终烬 P2 保留玩家破甲层数），并修正 `§27` 紧急泄压罩编号 `#16 → #15`。

@@ -1869,6 +1869,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
   let maxCoolTuningBonus = 0;
   let maxCoolHeatCapBonus = 0;
   let maxBarrelDamageBonus = 0;
+  let maxBarrelDamageStacks = 0;
+  const furnaceFeedCandidates: Array<{ id: string; rateBonus: number; heatMult: number; stacks: number }> = [];
+  const furnaceRateCandidates: Array<{ id: string; rateBonus: number; heatMult: number; stacks: number }> = [];
   const heatReducingFeeds: Array<{ rateBonus: number; heatMult: number; stacks: number }> = [];
   for (const tuning of bundle.tunings ?? []) {
     const stacks = resolveTuningStacks(tuning);
@@ -1885,23 +1888,79 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       tuning.effect.damageBonusRatio > 0
     ) {
       maxBarrelDamageBonus += tuning.effect.damageBonusRatio * stacks;
-    } else if (
-      tuning.effect.kind === 'fire_cadence' &&
-      tuning.effect.heatPerShotMultiplier !== undefined &&
-      isFiniteNum(tuning.effect.heatPerShotMultiplier) &&
-      tuning.effect.heatPerShotMultiplier > 0 &&
-      tuning.effect.heatPerShotMultiplier < 1
-    ) {
+      maxBarrelDamageStacks += stacks;
+    } else if (tuning.effect.kind === 'fire_cadence') {
       const rateBonus =
         isFiniteNum(tuning.effect.fireRateBonusRatio) && tuning.effect.fireRateBonusRatio > 0
           ? tuning.effect.fireRateBonusRatio
           : 0;
-      heatReducingFeeds.push({
-        rateBonus,
-        heatMult: tuning.effect.heatPerShotMultiplier,
-        stacks,
-      });
+      const heatMult =
+        tuning.effect.heatPerShotMultiplier !== undefined &&
+        isFiniteNum(tuning.effect.heatPerShotMultiplier) &&
+        tuning.effect.heatPerShotMultiplier > 0
+          ? tuning.effect.heatPerShotMultiplier
+          : 1;
+      if (rateBonus > 0) {
+        furnaceRateCandidates.push({ id: tuning.id, rateBonus, heatMult, stacks });
+        if ((1 + rateBonus) * heatMult > 1 + 1e-9) {
+          furnaceFeedCandidates.push({ id: tuning.id, rateBonus, heatMult, stacks });
+        }
+      }
+      if (
+        tuning.effect.heatPerShotMultiplier !== undefined &&
+        isFiniteNum(tuning.effect.heatPerShotMultiplier) &&
+        tuning.effect.heatPerShotMultiplier > 0 &&
+        tuning.effect.heatPerShotMultiplier < 1
+      ) {
+        heatReducingFeeds.push({
+          rateBonus,
+          heatMult: tuning.effect.heatPerShotMultiplier,
+          stacks,
+        });
+      }
     }
+  }
+  // [Commit 5T / R36-SYS-2 & R2 P2-1] Achievable fire_cadence bundles remaining after max barrel_damage slots (e.g., 9 - 5 = 4x tuning-feed-servo):
+  // evaluate both gross-heat-sorted ((1+r)*m > 1) and rate-sorted (all rateBonus > 0, catching discrete 60Hz reheat speedup even when (1+r)*m <= 1).
+  interface FurnaceFeedBundle {
+    readonly stacks: number;
+    readonly frMult: number;
+    readonly heatMult: number;
+    readonly label: string;
+  }
+  const buildFurnaceFeedBundle = (
+    candidates: ReadonlyArray<{ id: string; rateBonus: number; heatMult: number; stacks: number }>,
+  ): FurnaceFeedBundle => {
+    let remaining = Math.max(0, tuningTideCount - maxBarrelDamageStacks);
+    let totalStacks = 0;
+    let rateBonusSum = 0;
+    let heatProd = 1;
+    let label = 'fire_cadence';
+    for (const fc of candidates) {
+      if (remaining <= 0) break;
+      const take = Math.min(fc.stacks, remaining);
+      if (take <= 0) continue;
+      if (totalStacks === 0) label = fc.id;
+      totalStacks += take;
+      rateBonusSum += fc.rateBonus * take;
+      heatProd *= Math.pow(fc.heatMult, take);
+      remaining -= take;
+    }
+    return { stacks: totalStacks, frMult: 1 + rateBonusSum, heatMult: heatProd, label };
+  };
+  furnaceFeedCandidates.sort((a, b) => (1 + b.rateBonus) * b.heatMult - (1 + a.rateBonus) * a.heatMult);
+  furnaceRateCandidates.sort((a, b) => b.rateBonus - a.rateBonus || b.heatMult - a.heatMult);
+  const furnaceFeedBundles: FurnaceFeedBundle[] = [];
+  const grossHeatBundle = buildFurnaceFeedBundle(furnaceFeedCandidates);
+  if (grossHeatBundle.stacks > 0) furnaceFeedBundles.push(grossHeatBundle);
+  const rateSortedBundle = buildFurnaceFeedBundle(furnaceRateCandidates);
+  if (
+    rateSortedBundle.stacks > 0 &&
+    (grossHeatBundle.stacks === 0 ||
+      Math.abs(rateSortedBundle.frMult - grossHeatBundle.frMult) > 1e-9 ||
+      Math.abs(rateSortedBundle.heatMult - grossHeatBundle.heatMult) > 1e-9)
+  ) {
+    furnaceFeedBundles.push(rateSortedBundle);
   }
   // Because ln((1 + sum r_i*s_i) * prod m_i^s_i) is concave in s_i and m_i >= 1 tunings can never reduce gross heat,
   // the worst-case gross-heat multiplier over achievable stacks <= uncappedTuningStacks occurs at a vertex subset of m_i < 1 tunings.
@@ -4625,56 +4684,77 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             isFiniteNum(t.stats.coolPerSec) &&
             t.stats.coolPerSec >= 0
           ) {
-            const dt = 1 / 60;
-            const t3ShotHeat = t.stats.heatPerShot * 1.9;
-            const t3Interval = 1 / (t.stats.fireRate * 1.55);
-            const coolPerTick = t.stats.coolPerSec * dt;
-            // [R26-D1 / R27-P1-1] Mirror live Commit Q2 src/sim/cardsExpansion.ts:702-715: armed zero-heat shot interval before reheat resumes + 3-tier overheat-lock cut (2->0.80x, 3-4->0.75x, >=5->0.70x)
-            let simHeat = HEAT_MAX * 0.25;
-            let cdSec = t3Interval;
-            let heatSpent = 0;
-            let reheatTicks = 0;
-            while (simHeat < HEAT_MAX - 1e-9 && reheatTicks < 60 * 60) {
-              if (cdSec > 0) cdSec -= dt;
-              let shotsInTick = 0;
-              while (cdSec <= 1e-9 && simHeat < HEAT_MAX - 1e-9 && shotsInTick < 8) {
-                simHeat += t3ShotHeat;
-                heatSpent += t3ShotHeat;
-                cdSec += t3Interval;
-                shotsInTick += 1;
+            // [R26-D1 / R27-P1-1 / Commit 5T R36-SYS-2] Mirror live Commit Q2 src/sim/cardsExpansion.ts:702-715: armed zero-heat shot interval before reheat resumes + 3-tier overheat-lock cut (2->0.80x, 3-4->0.75x, >=5->0.70x)
+            const runFurnaceCycle = (
+              frMult: number,
+              heatMult: number,
+            ): { readonly achievedStacks: number; readonly effectiveLockSec: number; readonly cycleAoeDps: number } => {
+              const dt = 1 / 60;
+              const t3ShotHeat = t.stats.heatPerShot * heatMult * 1.9;
+              const t3Interval = 1 / (t.stats.fireRate * frMult * 1.55);
+              const coolPerTick = t.stats.coolPerSec * dt;
+              let simHeat = HEAT_MAX * 0.25;
+              let cdSec = t3Interval;
+              let heatSpent = 0;
+              let reheatTicks = 0;
+              while (simHeat < HEAT_MAX - 1e-9 && reheatTicks < 60 * 60) {
+                if (cdSec > 0) cdSec -= dt;
+                let shotsInTick = 0;
+                while (cdSec <= 1e-9 && simHeat < HEAT_MAX - 1e-9 && shotsInTick < 8) {
+                  simHeat += t3ShotHeat;
+                  heatSpent += t3ShotHeat;
+                  cdSec += t3Interval;
+                  shotsInTick += 1;
+                }
+                if (simHeat < HEAT_MAX - 1e-9) {
+                  simHeat = Math.max(0, simHeat - coolPerTick);
+                }
+                reheatTicks += 1;
               }
-              if (simHeat < HEAT_MAX - 1e-9) {
-                simHeat = Math.max(0, simHeat - coolPerTick);
-              }
-              reheatTicks += 1;
-            }
-            const achievedStacks =
-              isFiniteNum(heatPerStack) && heatPerStack > 0 && isFiniteNum(maxStacks)
-                ? Math.min(maxStacks, Math.floor(heatSpent / heatPerStack + 1e-9))
-                : 0;
-            const lockScale =
-              achievedStacks >= 5
-                ? 0.7
-                : achievedStacks >= 3
-                  ? 0.75
-                  : achievedStacks >= 2
-                    ? 0.8
-                    : 1;
-            const effectiveLockSec = t.stats.overheatLockSec * lockScale;
-            const cycleSec = (reheatTicks + 1) / 60 + effectiveLockSec;
-            const cycleAoeDps = maxFurnaceBlast / cycleSec;
-            if (cycleAoeDps > 72 + 1e-9) {
+              const achievedStacks =
+                isFiniteNum(heatPerStack) && heatPerStack > 0 && isFiniteNum(maxStacks)
+                  ? Math.min(maxStacks, Math.floor(heatSpent / heatPerStack + 1e-9))
+                  : 0;
+              const lockScale =
+                achievedStacks >= 5
+                  ? 0.7
+                  : achievedStacks >= 3
+                    ? 0.75
+                    : achievedStacks >= 2
+                      ? 0.8
+                      : 1;
+              const effectiveLockSec = t.stats.overheatLockSec * lockScale;
+              const cycleSec = (reheatTicks + 1) / 60 + effectiveLockSec;
+              return { achievedStacks, effectiveLockSec, cycleAoeDps: maxFurnaceBlast / cycleSec };
+            };
+            const baseCycle = runFurnaceCycle(1, 1);
+            if (baseCycle.cycleAoeDps > 72 + 1e-9) {
               errors.push(
-                `${cardContext}[furnace_overpressure_chamber]: turret[${t.id}] discrete 60Hz overheat-cycle AoE DPS (${cycleAoeDps.toFixed(2)}, stacks=${achievedStacks}, effectiveLock=${effectiveLockSec.toFixed(2)}s) exceeds 72; exclude fast-unlock turrets`,
+                `${cardContext}[furnace_overpressure_chamber]: turret[${t.id}] discrete 60Hz overheat-cycle AoE DPS (${baseCycle.cycleAoeDps.toFixed(2)}, stacks=${baseCycle.achievedStacks}, effectiveLock=${baseCycle.effectiveLockSec.toFixed(2)}s) exceeds 72; exclude fast-unlock turrets`,
               );
-            } else if (maxBarrelDamageBonus > 0) {
+            } else if (maxBarrelDamageBonus > 0 || furnaceFeedBundles.length > 0) {
               const dmgTuningLabel =
                 (bundle.tunings ?? []).find((tn) => tn.effect.kind === 'barrel_damage')?.id ?? 'barrel_damage';
               const riflingMult = 1 + maxBarrelDamageBonus;
-              const scaledAoeDps = cycleAoeDps * riflingMult;
+              let scaledAoeDps = baseCycle.cycleAoeDps * riflingMult;
+              let winningFeed: FurnaceFeedBundle | undefined;
+              for (const fb of furnaceFeedBundles) {
+                const tunedScaledDps = runFurnaceCycle(fb.frMult, fb.heatMult).cycleAoeDps * riflingMult;
+                if (tunedScaledDps > scaledAoeDps - 1e-9 && (winningFeed === undefined || tunedScaledDps > scaledAoeDps + 1e-9)) {
+                  if (tunedScaledDps > scaledAoeDps) {
+                    scaledAoeDps = tunedScaledDps;
+                  }
+                  winningFeed = fb;
+                }
+              }
               if (scaledAoeDps > 72 + 1e-9) {
-                warnings.push(
-                  `${cardContext}[furnace_overpressure_chamber]: turret[${t.id}] with pooled ${dmgTuningLabel} (${riflingMult.toFixed(2)}x rifling) pushes 60Hz AoE DPS to ${scaledAoeDps.toFixed(2)} > 72 (0-rifling=${cycleAoeDps.toFixed(2)})`,
+                const feedDesc =
+                  winningFeed !== undefined
+                    ? ` + ${winningFeed.stacks}x ${winningFeed.label} (${winningFeed.frMult.toFixed(3)}x RoF, ${winningFeed.heatMult.toFixed(3)}x heat)`
+                    : '';
+                // [Commit 5T / R36-SYS-2] Promoted from [WARN] to hard [ERR] (matching #25 and #25+#24)
+                errors.push(
+                  `${cardContext}[furnace_overpressure_chamber]: turret[${t.id}] with pooled ${dmgTuningLabel} (${riflingMult.toFixed(2)}x rifling${feedDesc}) pushes 60Hz AoE DPS to ${scaledAoeDps.toFixed(2)} > 72 (0-rifling=${baseCycle.cycleAoeDps.toFixed(2)})`,
                 );
               }
             }
@@ -5003,6 +5083,35 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         if (!validCoolTax) {
           errors.push(`${cardContext}[cryo_inversion_redline]: passiveCoolMultiplier must be in [0.75, 0.90]`);
         }
+        // [Commit 5T / R36-SYS-1 & R2 P1-2] Explicit fail-closed range guards on cryo cold RoF & armor-shred bonuses + reject mismatched alias duplicates
+        const rawCryo = effect as unknown as Readonly<Record<string, unknown>>;
+        const optCryoNum = (key: string): number | undefined =>
+          rawCryo[key] === undefined ? undefined : typeof rawCryo[key] === 'number' ? rawCryo[key] : Number.NaN;
+        const coldFrVal = optCryoNum('coldFireRateMultiplier');
+        const aliasFrVal = optCryoNum('cryoRedlineFireRateMultiplier');
+        for (const [frKey, frVal] of [
+          ['coldFireRateMultiplier', coldFrVal],
+          ['cryoRedlineFireRateMultiplier', aliasFrVal],
+        ] as const) {
+          if (frVal !== undefined && (!isFiniteNum(frVal) || frVal < 1.0 - 1e-9 || frVal > 1.25 + 1e-9)) {
+            errors.push(`${cardContext}[cryo_inversion_redline]: ${frKey} must be in [1.0, 1.25]`);
+          }
+        }
+        if (
+          coldFrVal !== undefined &&
+          aliasFrVal !== undefined &&
+          isFiniteNum(coldFrVal) &&
+          isFiniteNum(aliasFrVal) &&
+          Math.abs(coldFrVal - aliasFrVal) > 1e-9
+        ) {
+          errors.push(
+            `${cardContext}[cryo_inversion_redline]: coldFireRateMultiplier (${coldFrVal}) and cryoRedlineFireRateMultiplier (${aliasFrVal}) must match when both are provided`,
+          );
+        }
+        const cryoShred = optCryoNum('cryoRedlineArmorShredBonus');
+        if (cryoShred !== undefined && (!isFiniteNum(cryoShred) || cryoShred < 0 || cryoShred > 0.2 + 1e-9)) {
+          errors.push(`${cardContext}[cryo_inversion_redline]: cryoRedlineArmorShredBonus must be in [0, 0.20]`);
+        }
         if (!isNonEmptyString(cardPolicy.exclusiveGroup)) {
           errors.push(
             `${cardContext}[cryo_inversion_redline]: draftPolicy.exclusiveGroup must be set to prevent stacking redline overrides`,
@@ -5330,6 +5439,34 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           effect.heatPerShotMultiplier <= 1.5 + 1e-9;
         if (!validHeatTax) {
           errors.push(`${cardContext}[choke_bore_sabot]: heatPerShotMultiplier must be in [1.05, 1.50]`);
+        }
+        // [Commit 5T / R36-SYS-1] Explicit fail-closed range guards on pierce damage ramp & first-pierce heat refund
+        const rawSabot = effect as unknown as Readonly<Record<string, unknown>>;
+        const optSabotNum = (key: string): number | undefined =>
+          rawSabot[key] === undefined ? undefined : typeof rawSabot[key] === 'number' ? rawSabot[key] : Number.NaN;
+        const pierceDmgBonus = optSabotNum('pierceDamageBonusPerStack');
+        if (
+          pierceDmgBonus !== undefined &&
+          (!isFiniteNum(pierceDmgBonus) || pierceDmgBonus < 0 || pierceDmgBonus > 0.25 + 1e-9)
+        ) {
+          errors.push(`${cardContext}[choke_bore_sabot]: pierceDamageBonusPerStack must be in [0, 0.25]`);
+        }
+        const pierceMaxStacks = optSabotNum('pierceDamageMaxStacks');
+        if (
+          pierceMaxStacks !== undefined &&
+          (!isFiniteNum(pierceMaxStacks) ||
+            !Number.isInteger(pierceMaxStacks) ||
+            pierceMaxStacks < 0 ||
+            pierceMaxStacks > 4)
+        ) {
+          errors.push(`${cardContext}[choke_bore_sabot]: pierceDamageMaxStacks must be an integer in [0, 4]`);
+        }
+        const firstPierceRefund = optSabotNum('firstPierceHeatRefundRatio');
+        if (
+          firstPierceRefund !== undefined &&
+          (!isFiniteNum(firstPierceRefund) || firstPierceRefund < 0 || firstPierceRefund > 0.2 + 1e-9)
+        ) {
+          errors.push(`${cardContext}[choke_bore_sabot]: firstPierceHeatRefundRatio must be in [0, 0.20]`);
         }
         return { hasDownside: validFireRateTax && validHeatTax };
       }
@@ -5943,10 +6080,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           );
         }
       }
-      // [R32-SYS-2 / R33-SYS-1] 4-tier sustained Cryo Redline DPS vs baseline Redline monitor + independent #03+#53+#26 >2.50x cap-bypass monitor
+      // [R32-SYS-2 / R33-SYS-1 / Commit 5T R2 P1-2] 4-tier sustained Cryo Redline DPS vs baseline Redline monitor + independent #03+#53+#26 >2.50x cap-bypass monitor (canonical live coldFireRateMultiplier first)
       const cryoCoolMult = Number(cryoEff['passiveCoolMultiplier']);
       const rawCryoFrMult = Number(
-        cryoEff['cryoRedlineFireRateMultiplier'] ?? cryoEff['coldFireRateMultiplier'],
+        cryoEff['coldFireRateMultiplier'] ?? cryoEff['cryoRedlineFireRateMultiplier'],
       );
       const cryoFrMult = isFiniteNum(rawCryoFrMult) && rawCryoFrMult > 0 ? rawCryoFrMult : 1.35;
       if (isFiniteNum(cryoCoolMult) && cryoCoolMult > 0 && cryoFrMult > 1 + 1e-9) {
@@ -6314,8 +6451,20 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           }
         }
         const heatRateMult = eff.fireRateMultiplier * eff.heatPerShotMultiplier;
-        const rawPierceRefund = Number((eff as unknown as Record<string, unknown>).firstPierceHeatRefundRatio);
-        const pierceRefund = isFiniteNum(rawPierceRefund) && rawPierceRefund >= 0 && rawPierceRefund < 1 ? rawPierceRefund : 0.14;
+        // [Commit 5T / R36-SYS-1] Fail closed when firstPierceHeatRefundRatio is explicitly present and out-of-range (<0, >=1, or non-finite) instead of silently substituting 0.14
+        const rawPierceRefundVal = (eff as unknown as Record<string, unknown>).firstPierceHeatRefundRatio;
+        let pierceRefund = 0.14;
+        if (rawPierceRefundVal !== undefined) {
+          const parsedRefund = typeof rawPierceRefundVal === 'number' ? rawPierceRefundVal : Number.NaN;
+          if (!isFiniteNum(parsedRefund) || parsedRefund < 0 || parsedRefund >= 1) {
+            errors.push(
+              `expansionCard[${expCard.id}][choke_bore_sabot]: firstPierceHeatRefundRatio (${String(rawPierceRefundVal)}) must be a finite number in [0, 1)`,
+            );
+            pierceRefund = 0;
+          } else {
+            pierceRefund = parsedRefund;
+          }
+        }
         const pierceSustainBreaches: string[] = [];
         const hasPooledCooling = maxCoolTuningBonus > 0 || maxCoolHeatCapBonus > 0;
         const coolingLabel = coolingTuning?.id ?? 'cooling_capacity';

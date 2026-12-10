@@ -72,8 +72,9 @@ export const SPAWN_Y_LIMIT = LANE_HALF_WIDTH;
 const TURRET_SETBACK_PX = TURRET_Y - DEFENSE_LINE_Y;
 const WORLD_LATERAL_SCALE = ((ROAD_RIGHT - ROAD_LEFT) * 0.5) / CORRIDOR_HALF_WIDTH;
 export const RAY_HIT_RADIUS = 22;
-/** Slightly tighter lateral swath for pierce_slug (accounts for zero unit separation in 1D sim vs 440px highway). */
+/** Tighter lateral swath for pierce_slug (accounts for zero unit separation in 1D sim vs 440px highway); in exact 2D world-px #01 fan mode, mirrors live src/sim/turretAdapter.ts:34-37 6.0px projectileRadius + 11.4px fodder mean radius = 17.4px. */
 const PIERCE_SLUG_HIT_RADIUS = 11.7;
+const PIERCE_SLUG_WORLD_PX_HIT_RADIUS = 17.4;
 /** Tighter lateral swath for escalating_lance (mirrors src/sim 4.5px lance + 11.4px fodder mean radius / 2.0 WORLD_LATERAL_SCALE = 7.95u on 440px highway). */
 const LANCE_HIT_RADIUS = 7.95;
 /** Mirrors src/sim/cardsExpansion.ts ASHLANCE_NATIVE_RAMP_MAX_STACKS = 6. */
@@ -1671,16 +1672,32 @@ function getEffectiveSnareMult(e: ActiveEnemy): number {
   return 1 - (1 - e.snareSpeedMult) * (1 - snareResist);
 }
 
+// [Commit 5T / Boss #89A] Mirror live defenseLineY - 2px hold-line while stopRange=0 Boss telegraphs ranged_barrage (+1e-4 ensures x > 2/ROAD_TO_WORLD_SCALE on expiry)
+const BARRAGE_TELEGRAPH_HOLD_X = 2 / ROAD_TO_WORLD_SCALE + 1e-4;
+
+function getEffectiveEnemyStopRange(e: ActiveEnemy): number {
+  if (
+    e.tidebringer !== undefined &&
+    e.stopRange <= 0 &&
+    e.tbTelegraphTimer > 0 &&
+    e.tidebringer.phases[e.tbPhaseIdx]?.pressure?.kind === 'ranged_barrage'
+  ) {
+    return BARRAGE_TELEGRAPH_HOLD_X;
+  }
+  return e.stopRange;
+}
+
 /**
  * Predict enemy road position after dtSec while respecting halted state when already inside stopRange
  * (e.g. a Tidebringer that walked to x < 440 in Phase 1 before entering Phase 2 stopRange = 440).
  */
 function predictEnemyX(e: ActiveEnemy, enemySpeedMult: number, dtSec: number): number {
-  if (e.x <= e.stopRange) {
+  const effectiveStop = getEffectiveEnemyStopRange(e);
+  if (e.x <= effectiveStop) {
     return e.x;
   }
   const speed = getLiveEnemySpeed(e) * enemySpeedMult * getEffectiveSnareMult(e);
-  return Math.max(e.stopRange, e.x - speed * dtSec);
+  return Math.max(effectiveStop, e.x - speed * dtSec);
 }
 
 function getLiveEnemySpeed(e: ActiveEnemy): number {
@@ -1696,6 +1713,13 @@ function getLiveEnemySpeed(e: ActiveEnemy): number {
       if (e.tbSurgeTimer > 0) {
         return e.moveSpeedBase * pr.speedMultiplier;
       }
+    } else if (
+      pr?.kind === 'ranged_barrage' &&
+      e.stopRange <= 0 &&
+      e.tbTelegraphTimer > 0 &&
+      e.x <= BARRAGE_TELEGRAPH_HOLD_X
+    ) {
+      return 0;
     }
   }
   return e.moveSpeedBase;
@@ -1866,7 +1890,7 @@ function selectTargetForTurret(
           : bestEnemy;
     const mortarLeadX =
       turret.delivery === 'delayed_mortar' && chosen.x > chosen.stopRange + 30
-        ? Math.max(chosen.stopRange, chosen.x - getLiveEnemySpeed(chosen) * turret.stats.fuseSec * 0.85)
+        ? Math.max(getEffectiveEnemyStopRange(chosen), chosen.x - getLiveEnemySpeed(chosen) * turret.stats.fuseSec * 0.85)
         : chosen.x;
     return { target: chosen, aimX: mortarLeadX, aimY: chosen.y };
   }
@@ -2104,7 +2128,7 @@ function selectTargetForTurret(
           const candAimY = useWorldPxFan ? cand.y * WORLD_LATERAL_SCALE : cand.y;
           const len = Math.hypot(candAimX, candAimY);
           const baseAngle = len <= 1e-6 ? 0 : Math.atan2(candAimY, candAimX);
-          const slugHitR = useWorldPxFan ? PIERCE_SLUG_HIT_RADIUS * WORLD_LATERAL_SCALE : PIERCE_SLUG_HIT_RADIUS;
+          const slugHitR = useWorldPxFan ? PIERCE_SLUG_WORLD_PX_HIT_RADIUS : PIERCE_SLUG_HIT_RADIUS;
           let lineScore = 0;
           for (let b = 0; b < beamCount; b++) {
             const offsetRad = beamCount > 1 ? (b / (beamCount - 1) - 0.5) * fanSpanRad : 0;
@@ -3264,10 +3288,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             }
           } else if (
             boss.tidebringer.id === 'tidebringer-ashencrown' &&
-            prevBossShield <= 0 &&
+            !meaningfulShieldBreak &&
             boss.shield <= 0
           ) {
-            // [Commit #79B / R28-D6] Mirror src/sim/tidebringer.ts:1605-1636: phase-gated 3.5% maxHp bare-core overload backfire (requires prevShield <= 0)
+            // [Commit #79B / #89A R54-C5-1] Mirror live bare-core overload backfire: gated on !meaningfulShieldBreak so 0 < prevShield < minMeaningfulShield triggers 3.5% maxHp backfire without double-firing on meaningful shield breaks
             const rawBackfireHp = Math.round(
               boss.maxHp * BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO,
             );
@@ -4323,7 +4347,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             e.snareSpeedMult = 1;
           }
         }
-        const effectiveStopRange = e.stopRange;
+        const effectiveStopRange = getEffectiveEnemyStopRange(e);
         if (e.x > effectiveStopRange) {
           e.x = Math.max(effectiveStopRange, e.x - moveSpeed * DT);
         } else if (e.tidebringer === undefined || effectiveStopRange === 0) {
@@ -5757,7 +5781,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                       : turret.delivery === 'pierce_slug'
                         ? PIERCE_SLUG_HIT_RADIUS
                         : RAY_HIT_RADIUS;
-                  const effBaseRayR = useWorldPxFan ? baseRayR * WORLD_LATERAL_SCALE : baseRayR;
+                  const effBaseRayR = useWorldPxFan
+                    ? turret.delivery === 'pierce_slug'
+                      ? PIERCE_SLUG_WORLD_PX_HIT_RADIUS
+                      : baseRayR * WORLD_LATERAL_SCALE
+                    : baseRayR;
                   rayHitsScratch.length = 0;
                   for (let j = 0; j < enemies.length; j++) {
                     const e = enemies[j];
