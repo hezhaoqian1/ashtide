@@ -65721,4 +65721,150 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
   });
+
+  describe('81. Commit 35AB-SSOTSpawnParity — Close f98a6b61 DEF-1/2/3', () => {
+    it('81.1 [f98a6b61 DEF-1 · P1] full-SSOT T11/T14/T16/T17 retain E12 ash-mite-fission with exact 0 entity-count & 0 book-scrap drift via ash-dragger fallback host, and unmatched 1:1 replaceBaseCount never inflates counts', () => {
+      const expectedParity: Readonly<Record<number, { readonly count: number; readonly scrap: number; readonly draggerDelta: number }>> = {
+        11: { count: 126, scrap: 1343, draggerDelta: 1 },
+        14: { count: 153, scrap: 1736, draggerDelta: 2 },
+        16: { count: 174, scrap: 1900, draggerDelta: 2 },
+        17: { count: 176, scrap: 1944, draggerDelta: 2 },
+      };
+      for (const tide of [11, 14, 16, 17] as const) {
+        const base = TIDES.find((t) => t.tideNumber === tide)!;
+        const rule = EXPANSION_TIDE_REPLACEMENTS[tide]!;
+        const fullMerged = [
+          ...base.groups,
+          ...rule.addGroups.filter((g) => rule.introducedIds.includes(g.ashlingId)),
+        ];
+        const resolvedData = resolveExpansionTideSpawnGroups(tide, fullMerged);
+        expect(resolvedData, `T${tide} full-SSOT must yield by reference`).toBe(fullMerged);
+
+        const hpScale = getTideHpScale(tide);
+        const baseSimGroups = resolvedData.map((g) => ({
+          spec: makeDataAsherSpec(g.ashlingId, hpScale),
+          count: Math.max(1, Math.trunc(g.count)),
+          spawnIntervalTicks: Math.max(3, Math.round(g.intervalSec * 60)),
+          startDelayTicks: Math.max(0, Math.round(g.startDelaySec * 60)),
+        }));
+        const preCount = baseSimGroups.reduce((s, g) => s + g.count, 0);
+        const preScrap = baseSimGroups.reduce((s, g) => s + g.count * g.spec.reward, 0);
+        const preDraggers = baseSimGroups.filter((g) => g.spec.id === 'ash-dragger').reduce((s, g) => s + g.count, 0);
+
+        const withElites = resolveExpansionEliteSpawnGroups(tide, baseSimGroups, hpScale);
+        const postCount = withElites.reduce((s, g) => s + g.count, 0);
+        const postScrap = withElites.reduce((s, g) => s + g.count * g.spec.reward, 0);
+        const postBaseDraggers = withElites
+          .filter((g) => g.spec.id === 'ash-dragger' && g.spec.eliteAffix === undefined)
+          .reduce((s, g) => s + g.count, 0);
+        const miteElites = withElites.filter((g) => g.spec.id === 'ash-mite' && g.spec.eliteAffix === 'fission');
+
+        const exp = expectedParity[tide]!;
+        expect(miteElites.reduce((s, g) => s + g.count, 0), `T${tide} full-SSOT E12 ash-mite-fission`).toBe(1);
+        expect(miteElites[0]!.spec.reward).toBe(7);
+        expect(preCount, `T${tide} preCount`).toBe(exp.count);
+        expect(postCount, `T${tide} postCount exact 0 drift`).toBe(exp.count);
+        expect(preScrap, `T${tide} preScrap`).toBe(exp.scrap);
+        expect(postScrap, `T${tide} postScrap exact 0 drift`).toBe(exp.scrap);
+        expect(preDraggers - postBaseDraggers, `T${tide} ash-dragger deduction`).toBe(exp.draggerDelta);
+      }
+
+      // Synthetic zero-host & partial-host guards: replaceBaseCount > 0 never inflates total entity count
+      const noHostBase = [
+        { spec: makeDataAsherSpec('slag-carapace', 1), count: 2, spawnIntervalTicks: 60, startDelayTicks: 0 },
+      ];
+      const noHostResolved = resolveExpansionEliteSpawnGroups(11, noHostBase, 1, {
+        11: [
+          { ashlingId: 'ash-mite', affixId: 'fission', count: 1, startDelaySec: 2, intervalSec: 1, replaceBaseCount: 1 },
+          { ashlingId: 'cinder-dart', affixId: 'scorch-wake', count: 2, startDelaySec: 3, intervalSec: 1, replaceBaseCount: 2 },
+        ],
+      });
+      expect(noHostResolved).toBe(noHostBase);
+      expect(noHostResolved.reduce((s, g) => s + g.count, 0)).toBe(2);
+
+      const partialHostBase = [
+        { spec: makeDataAsherSpec('ash-dragger', 1), count: 1, spawnIntervalTicks: 60, startDelayTicks: 0 },
+      ];
+      const partialHostResolved = resolveExpansionEliteSpawnGroups(11, partialHostBase, 1, {
+        11: [{ ashlingId: 'ash-mite', affixId: 'fission', count: 2, startDelaySec: 2, intervalSec: 1, replaceBaseCount: 2 }],
+      });
+      expect(partialHostResolved.reduce((s, g) => s + g.count, 0)).toBe(1);
+      expect(
+        partialHostResolved.filter((g) => g.spec.id === 'ash-mite' && g.spec.eliteAffix === 'fission').reduce((s, g) => s + g.count, 0),
+      ).toBe(1);
+    });
+
+    it('81.2 [f98a6b61 DEF-2 · P2] fairShare overflow sweep eliminates deduction underflow on asymmetric group sizes in both expansion & elite spawn resolvers', () => {
+      const syntheticTide = 95;
+      const asymRule: AshlingTideReplacementRule = {
+        tideNumber: syntheticTide,
+        introducedIds: ['flare-skitter'],
+        reduceCounts: { 'ash-dragger': 6, 'cinder-dart': 16, 'ember-spitter': 10 },
+        addGroups: [{ ashlingId: 'flare-skitter', count: 2, startDelaySec: 1, intervalSec: 1 }],
+      };
+      Reflect.set(EXPANSION_TIDE_REPLACEMENTS, syntheticTide, asymRule);
+      try {
+        const asymBase = [
+          // [10, 1] reduce 6 -> 5 rem (single-pass leaked +2 -> 7); [10, 6, 1] reduce 16 -> 1 rem; [3, 1] reduce 10 -> 0 rem
+          { ashlingId: 'ash-dragger', count: 10, startDelaySec: 0, intervalSec: 0.2 },
+          { ashlingId: 'ash-dragger', count: 1, startDelaySec: 4, intervalSec: 0.2 },
+          { ashlingId: 'cinder-dart', count: 10, startDelaySec: 0, intervalSec: 0.3 },
+          { ashlingId: 'cinder-dart', count: 6, startDelaySec: 3, intervalSec: 0.3 },
+          { ashlingId: 'cinder-dart', count: 1, startDelaySec: 6, intervalSec: 0.3 },
+          { ashlingId: 'ember-spitter', count: 3, startDelaySec: 1, intervalSec: 0.5 },
+          { ashlingId: 'ember-spitter', count: 1, startDelaySec: 4, intervalSec: 0.5 },
+        ] as const;
+        const resolved = resolveExpansionTideSpawnGroups(syntheticTide, asymBase);
+        expect(resolved.filter((g) => g.ashlingId === 'ash-dragger').reduce((s, g) => s + g.count, 0)).toBe(5);
+        expect(resolved.filter((g) => g.ashlingId === 'cinder-dart').reduce((s, g) => s + g.count, 0)).toBe(1);
+        expect(resolved.filter((g) => g.ashlingId === 'ember-spitter').reduce((s, g) => s + g.count, 0)).toBe(0);
+      } finally {
+        Reflect.deleteProperty(EXPANSION_TIDE_REPLACEMENTS, syntheticTide);
+      }
+
+      // Elite resolver Phase B overflow sweep: [5, 1] replaceBaseCount=4 -> baseRem=2; [6, 4, 1] replace=10 -> baseRem=1
+      const asymEliteBase = [
+        { spec: makeDataAsherSpec('ember-spitter', 1), count: 5, spawnIntervalTicks: 60, startDelayTicks: 0 },
+        { spec: makeDataAsherSpec('ember-spitter', 1), count: 1, spawnIntervalTicks: 60, startDelayTicks: 600 },
+        { spec: makeDataAsherSpec('cinder-dart', 1), count: 6, spawnIntervalTicks: 60, startDelayTicks: 0 },
+        { spec: makeDataAsherSpec('cinder-dart', 1), count: 4, spawnIntervalTicks: 60, startDelayTicks: 500 },
+        { spec: makeDataAsherSpec('cinder-dart', 1), count: 1, spawnIntervalTicks: 60, startDelayTicks: 900 },
+      ];
+      const asymEliteResolved = resolveExpansionEliteSpawnGroups(11, asymEliteBase, 1, {
+        11: [
+          { ashlingId: 'ember-spitter', affixId: 'fission', count: 4, startDelaySec: 20, intervalSec: 2, replaceBaseCount: 4 },
+          { ashlingId: 'cinder-dart', affixId: 'scorch-wake', count: 10, startDelaySec: 30, intervalSec: 2, replaceBaseCount: 10 },
+        ],
+      });
+      expect(
+        asymEliteResolved.filter((g) => g.spec.id === 'ember-spitter' && g.spec.eliteAffix === undefined).reduce((s, g) => s + g.count, 0),
+      ).toBe(2);
+      expect(
+        asymEliteResolved.filter((g) => g.spec.id === 'cinder-dart' && g.spec.eliteAffix === undefined).reduce((s, g) => s + g.count, 0),
+      ).toBe(1);
+    });
+
+    it('81.3 [f98a6b61 DEF-3 · P2] pre-existing non-expansion ash-mite on unmerged T11/T14/T16/T17 does not trigger false partial-merge under-deduction', () => {
+      for (const tide of [11, 14, 16, 17] as const) {
+        const base = TIDES.find((t) => t.tideNumber === tide)!;
+        const rule = EXPANSION_TIDE_REPLACEMENTS[tide]!;
+        const baseWithMite = [
+          ...base.groups,
+          { ashlingId: 'ash-mite', count: 2, startDelaySec: 2.0, intervalSec: 0.8 },
+        ] as const;
+
+        const resolved = resolveExpansionTideSpawnGroups(tide, baseWithMite);
+        expect(resolved).not.toBe(baseWithMite);
+        expect(resolved.filter((g) => g.ashlingId === 'ash-mite').reduce((s, g) => s + g.count, 0)).toBe(2);
+        for (const [key, expectedDeduct] of Object.entries(rule.reduceCounts ?? {})) {
+          const before = baseWithMite.filter((g) => g.ashlingId === key).reduce((s, g) => s + g.count, 0);
+          const after = resolved.filter((g) => g.ashlingId === key).reduce((s, g) => s + g.count, 0);
+          expect(before - after, `T${tide} ${key} full deduction`).toBe(expectedDeduct);
+        }
+        for (const id of rule.introducedIds) {
+          expect(resolved.some((g) => g.ashlingId === id && g.count > 0), `T${tide} injects ${id}`).toBe(true);
+        }
+      }
+    });
+  });
 });
