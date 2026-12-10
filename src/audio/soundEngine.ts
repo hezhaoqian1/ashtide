@@ -320,6 +320,16 @@ type ScheduledSourceEntry =
       readonly bufferOffset: number;
     };
 
+interface ScheduledGainEnvelope {
+  readonly gainNode: GainNodeLike;
+  readonly startTime: number;
+  readonly attackEnd: number;
+  readonly sustainEnd: number;
+  readonly expEnd: number;
+  readonly endTime: number;
+  readonly peakGain: number;
+}
+
 type VoicePriority = 1 | 2 | 3 | 4;
 type VoiceCategory = 0 | 1 | 2;
 
@@ -639,6 +649,34 @@ function safeStop(
   } catch {
     // Ignore sources that have not started or already ended.
   }
+}
+
+function sampleScheduledGainEnvelope(env: ScheduledGainEnvelope, t: number): number {
+  if (!Number.isFinite(t) || t <= env.startTime || t >= env.endTime) {
+    return 0;
+  }
+  if (t < env.attackEnd) {
+    const span = env.attackEnd - env.startTime;
+    const ratio = span > 0 ? (t - env.startTime) / span : 1;
+    return env.peakGain * Math.max(0, Math.min(1, ratio));
+  }
+  if (t <= env.sustainEnd) {
+    return env.peakGain;
+  }
+  if (t < env.expEnd) {
+    const span = env.expEnd - env.sustainEnd;
+    if (span <= 0) {
+      return MIN_EXP_VALUE;
+    }
+    const ratio = Math.max(0, Math.min(1, (t - env.sustainEnd) / span));
+    return env.peakGain * Math.pow(MIN_EXP_VALUE / env.peakGain, ratio);
+  }
+  const tailSpan = env.endTime - env.expEnd;
+  if (tailSpan <= 0) {
+    return 0;
+  }
+  const tailRatio = Math.max(0, Math.min(1, (t - env.expEnd) / tailSpan));
+  return MIN_EXP_VALUE * (1 - tailRatio);
 }
 
 function isGainNodeLike(node: AudioNodeLike | null | undefined): node is GainNodeLike {
@@ -1095,10 +1133,18 @@ export class ProceduralSoundEngine {
   }
 
   resetMusic(): void {
-    this.musicSuspendedByHost = false;
+    const shouldStaySuspended =
+      this.currentSettings.muted ||
+      this.currentSettings.masterVolume <= 0 ||
+      !this.isUnlocked ||
+      (this.ctx !== null && this.ctx.state !== 'running');
+    this.musicSuspendedByHost = shouldStaySuspended;
     this.musicHeavyDuckUntilSec = 0;
     if (this.musicEngine !== null) {
       this.musicEngine.reset();
+      if (shouldStaySuspended) {
+        this.musicEngine.suspend(this.resolveSafeMusicTime());
+      }
     }
   }
 
@@ -3074,6 +3120,7 @@ export class ProceduralSoundEngine {
 
     const nodes: AudioNodeLike[] = [];
     const scheduledSources: ScheduledSourceEntry[] = [];
+    const gainEnvelopes: ScheduledGainEnvelope[] = [];
     let pendingSource: AudioNodeLike | null = null;
 
     try {
@@ -3090,6 +3137,8 @@ export class ProceduralSoundEngine {
         attackSec,
         durationSec,
         0,
+        gainEnvelopes,
+        hornGain,
       );
       hornFilter.connect(hornGain);
       hornGain.connect(voiceBus);
@@ -3125,6 +3174,8 @@ export class ProceduralSoundEngine {
         attackSec,
         durationSec,
         0,
+        gainEnvelopes,
+        airGain,
       );
 
       const airSource = ctx.createBufferSource();
@@ -3144,7 +3195,7 @@ export class ProceduralSoundEngine {
       });
       pendingSource = null;
 
-      return this.commitVoice(scheduledSources, nodes, slot);
+      return this.commitVoice(scheduledSources, nodes, slot, gainEnvelopes);
     } catch {
       this.preparedSlotScratch.preemptCandidate = null;
       safeDisconnect(pendingSource);
@@ -3185,6 +3236,7 @@ export class ProceduralSoundEngine {
 
     const nodes: AudioNodeLike[] = [];
     const scheduledSources: ScheduledSourceEntry[] = [];
+    const gainEnvelopes: ScheduledGainEnvelope[] = [];
     let pendingSource: AudioNodeLike | null = null;
 
     try {
@@ -3201,6 +3253,8 @@ export class ProceduralSoundEngine {
         attackSec,
         durationSec,
         sustainSec,
+        gainEnvelopes,
+        hornGain,
       );
       hornFilter.connect(hornGain);
       hornGain.connect(voiceBus);
@@ -3240,6 +3294,8 @@ export class ProceduralSoundEngine {
         attackSec,
         durationSec,
         sustainSec,
+        gainEnvelopes,
+        noiseGain,
       );
 
       const noiseSource = ctx.createBufferSource();
@@ -3259,7 +3315,7 @@ export class ProceduralSoundEngine {
       });
       pendingSource = null;
 
-      return this.commitVoice(scheduledSources, nodes, slot);
+      return this.commitVoice(scheduledSources, nodes, slot, gainEnvelopes);
     } catch {
       this.preparedSlotScratch.preemptCandidate = null;
       safeDisconnect(pendingSource);
@@ -6693,6 +6749,8 @@ export class ProceduralSoundEngine {
     attackSec: number,
     totalDurationSec: number,
     sustainSec = 0,
+    outEnvelopes?: ScheduledGainEnvelope[],
+    gainNode?: GainNodeLike,
   ): number {
     const safeStart = sanitizeAudioTimeSec(startTime, MAX_SAFE_SCHEDULE_TIME_SEC);
     const finiteDuration = Number.isFinite(totalDurationSec) ? totalDurationSec : 0.05;
@@ -6717,6 +6775,18 @@ export class ProceduralSoundEngine {
     }
     gainParam.exponentialRampToValueAtTime(MIN_EXP_VALUE, expEnd);
     gainParam.linearRampToValueAtTime(0, endTime);
+
+    if (outEnvelopes !== undefined && gainNode !== undefined) {
+      outEnvelopes.push({
+        gainNode,
+        startTime: safeStart,
+        attackEnd,
+        sustainEnd,
+        expEnd,
+        endTime,
+        peakGain: safePeak,
+      });
+    }
 
     return endTime;
   }
@@ -6871,6 +6941,7 @@ export class ProceduralSoundEngine {
     const baseTime = slot.nowSec;
     const nodes: AudioNodeLike[] = [];
     const scheduledSources: ScheduledSourceEntry[] = [];
+    const gainEnvelopes: ScheduledGainEnvelope[] = [];
     let pendingSource: AudioNodeLike | null = null;
 
     try {
@@ -6895,6 +6966,8 @@ export class ProceduralSoundEngine {
           tone.attackSec,
           tone.durationSec,
           tone.sustainSec ?? 0,
+          gainEnvelopes,
+          gainNode,
         );
 
         if (tone.filter) {
@@ -6946,6 +7019,8 @@ export class ProceduralSoundEngine {
           noise.attackSec,
           noise.durationSec,
           noise.sustainSec ?? 0,
+          gainEnvelopes,
+          gainNode,
         );
 
         source.connect(filter);
@@ -6962,7 +7037,7 @@ export class ProceduralSoundEngine {
         pendingSource = null;
       }
 
-      return this.commitVoice(scheduledSources, nodes, slot);
+      return this.commitVoice(scheduledSources, nodes, slot, gainEnvelopes);
     } catch {
       this.preparedSlotScratch.preemptCandidate = null;
       safeDisconnect(pendingSource);
@@ -6980,6 +7055,7 @@ export class ProceduralSoundEngine {
     scheduledSources: readonly ScheduledSourceEntry[],
     nodes: readonly AudioNodeLike[],
     slot: PreparedVoiceSlot,
+    gainEnvelopes: readonly ScheduledGainEnvelope[] = [],
   ): boolean {
     const preemptCandidate = slot.preemptCandidate;
     this.preparedSlotScratch.preemptCandidate = null;
@@ -7095,19 +7171,40 @@ export class ProceduralSoundEngine {
         const targetStopTime = fadeStart + PREEMPT_STOP_PAD_SEC;
 
         let rampFailed = false;
-        for (let i = 0; i < nodes.length; i += 1) {
-          const node = nodes[i];
-          if (!isGainNodeLike(node)) {
-            continue;
+        if (gainEnvelopes.length > 0) {
+          for (let i = 0; i < gainEnvelopes.length; i += 1) {
+            const env = gainEnvelopes[i]!;
+            const gainParam = env.gainNode.gain;
+            try {
+              if (env.startTime > fadeStart) {
+                gainParam.cancelScheduledValues(fadeStart);
+                gainParam.setValueAtTime(0, fadeStart);
+              } else {
+                const liveGain = safeExpValue(sampleScheduledGainEnvelope(env, fadeStart));
+                gainParam.cancelScheduledValues(fadeStart);
+                gainParam.setValueAtTime(liveGain, fadeStart);
+                gainParam.exponentialRampToValueAtTime(MIN_EXP_VALUE, expEnd);
+                gainParam.linearRampToValueAtTime(0, linEnd);
+              }
+            } catch {
+              rampFailed = true;
+            }
           }
-          try {
-            const safeGain = safeExpValue(node.gain.value);
-            node.gain.cancelScheduledValues(fadeStart);
-            node.gain.setValueAtTime(safeGain, fadeStart);
-            node.gain.exponentialRampToValueAtTime(MIN_EXP_VALUE, expEnd);
-            node.gain.linearRampToValueAtTime(0, linEnd);
-          } catch {
-            rampFailed = true;
+        } else {
+          for (let i = 0; i < nodes.length; i += 1) {
+            const node = nodes[i];
+            if (!isGainNodeLike(node)) {
+              continue;
+            }
+            try {
+              const safeGain = safeExpValue(node.gain.value);
+              node.gain.cancelScheduledValues(fadeStart);
+              node.gain.setValueAtTime(safeGain, fadeStart);
+              node.gain.exponentialRampToValueAtTime(MIN_EXP_VALUE, expEnd);
+              node.gain.linearRampToValueAtTime(0, linEnd);
+            } catch {
+              rampFailed = true;
+            }
           }
         }
 
@@ -7119,9 +7216,20 @@ export class ProceduralSoundEngine {
         for (let i = 0; i < scheduledSources.length; i += 1) {
           const entry = scheduledSources[i]!;
           if (entry.source.onended !== null) {
-            const stopAt = Math.min(entry.stopTime, Math.max(entry.startTime, targetStopTime));
-            safeStop(entry.source, stopAt);
+            if (entry.startTime > fadeStart) {
+              entry.source.onended = null;
+              safeStop(entry.source, entry.startTime);
+              safeDisconnect(entry.source);
+              remainingSources -= 1;
+            } else {
+              const stopAt = Math.min(entry.stopTime, Math.max(entry.startTime, targetStopTime));
+              safeStop(entry.source, stopAt);
+            }
           }
+        }
+
+        if (remainingSources <= 0) {
+          handle.release(false);
         }
 
         if (released) {

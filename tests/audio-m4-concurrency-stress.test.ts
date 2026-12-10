@@ -546,11 +546,7 @@ describe('M4.2 Click-Free Preemption Fade-Out, Category-Budget-Aware Preemption 
       const voiceGains = ctx.gains.slice(gainStart);
       expect(voiceGains.length).toBe(2);
 
-      // Simulate real-browser live instantaneous gain values mid-envelope before preemption
-      voiceGains[0]!.gain.value = 0.42;
-      voiceGains[1]!.gain.value = 0.27;
-
-      // Advance 25ms and preempt with Priority 3 overheat
+      // Advance 25ms and preempt with Priority 3 overheat (NO manual gain.value hack: must sample live ADR envelope analytically!)
       ctx.advanceTime(0.025);
       const fadeStart = ctx.currentTime;
       expect(engine.playOverheat(true)).toBe(true);
@@ -561,9 +557,15 @@ describe('M4.2 Click-Free Preemption Fade-Out, Category-Budget-Aware Preemption 
       expect(midSnap.fadingVoices).toBe(1);
       expect(midSnap.preemptCount).toBe(1);
 
-      // Both voice GainNodes received the exact 7ms anti-click fade anchored from live gain
-      assertClickFreeFadeEnvelope(voiceGains[0]!, fadeStart, 0.42);
-      assertClickFreeFadeEnvelope(voiceGains[1]!, fadeStart, 0.27);
+      // Both voice GainNodes received the exact 7ms anti-click fade anchored from real live analytical gain (> 0.05)
+      assertClickFreeFadeEnvelope(voiceGains[0]!, fadeStart);
+      assertClickFreeFadeEnvelope(voiceGains[1]!, fadeStart);
+      expect(voiceGains[0]!.gain.ops[voiceGains[0]!.gain.ops.length - 3]!.value).toBeGreaterThan(
+        0.05,
+      );
+      expect(voiceGains[1]!.gain.ops[voiceGains[1]!.gain.ops.length - 3]!.value).toBeGreaterThan(
+        0.05,
+      );
 
       // Both sources received scheduled stop at fadeStart + 0.010 (>= startTime) and stay connected during fade
       const osc = ctx.oscs[oscIdx]!;
@@ -601,7 +603,16 @@ describe('M4.2 Click-Free Preemption Fade-Out, Category-Budget-Aware Preemption 
       expect(ctx.sourceViolations).toEqual([]);
       expect(ctx.paramViolations).toEqual([]);
       for (const g of climaxGains) {
-        assertClickFreeFadeEnvelope(g, climaxFadeStart);
+        const firstOpTime = g.gain.ops[0]?.time ?? 0;
+        if (firstOpTime > climaxFadeStart) {
+          // Future unstarted layers must be silenced cleanly to pure 0 without turning on early
+          const last = g.gain.ops[g.gain.ops.length - 1]!;
+          expect(last.op).toBe('set');
+          expect(last.value).toBe(0);
+          expect(last.time).toBeCloseTo(climaxFadeStart, 5);
+        } else {
+          assertClickFreeFadeEnvelope(g, climaxFadeStart);
+        }
       }
       for (const o of climaxOscs) {
         expect(o.stoppedAt).toBeGreaterThanOrEqual(o.startedAt ?? 0);
@@ -752,6 +763,104 @@ describe('M4.2 Click-Free Preemption Fade-Out, Category-Budget-Aware Preemption 
       expect(ctx.sourceViolations).toEqual([]);
     });
 
+    it('[Audit P1-1 & P1-2] analytically samples live ADR gain without relying on AudioParam.value (no 0.0001 click snap) and silences/detaches future-offset layers without orphaning oscillators', () => {
+      // [P1-1] Un-mutated StrictAudioParam (gain.value === 0 after scheduleADREnvelope) must STILL fade from real live envelope amplitude (> 0.05), NOT snap to 0.0001!
+      {
+        const { ctx, engine } = createStrictHarness({ maxVoices: 1, seed: 0x42901 });
+        const gainStart = ctx.gains.length;
+        expect(engine.playFire('ridgebreaker')).toBe(true);
+        const voiceGains = ctx.gains.slice(gainStart);
+        expect(voiceGains.length).toBe(2);
+        // Confirm mock AudioParam.value is 0 (matching scheduleADREnvelope tail / real browser lag)
+        expect(voiceGains[0]!.gain.value).toBe(0);
+        expect(voiceGains[1]!.gain.value).toBe(0);
+
+        ctx.advanceTime(0.025);
+        const fadeStart = ctx.currentTime;
+        expect(engine.playOverheat(true)).toBe(true);
+        expect(engine.getTelemetry().fadingVoices).toBe(1);
+
+        // Both active layers MUST anchor at real analytical mid-envelope gain (> 0.05), NOT degenerate 0.0001 snap!
+        for (const g of voiceGains) {
+          const ops = g.gain.ops;
+          const anchor = ops[ops.length - 3]!;
+          const expOp = ops[ops.length - 2]!;
+          const linOp = ops[ops.length - 1]!;
+          expect(anchor.op).toBe('set');
+          expect(anchor.time).toBeCloseTo(fadeStart, 5);
+          expect(anchor.value).toBeGreaterThan(0.05);
+          expect(expOp.op).toBe('exp');
+          expect(expOp.value).toBeCloseTo(0.0001, 6);
+          expect(expOp.time - anchor.time).toBeCloseTo(0.002, 5);
+          expect(linOp.op).toBe('lin');
+          expect(linOp.value).toBe(0);
+          expect(linOp.time - expOp.time).toBeCloseTo(0.005, 5);
+        }
+
+        ctx.advanceTime(0.015);
+        expect(engine.getTelemetry().fadingVoices).toBe(0);
+        engine.dispose();
+        expect(ctx.paramViolations).toEqual([]);
+        expect(ctx.sourceViolations).toEqual([]);
+      }
+
+      // [P1-2] Multi-stage playBossClimaxDeath preempted at +190ms: future layers (+245ms..+580ms) must be silenced to pure 0, stopped at startedAt, and immediately detached (never turned on early or orphaned)
+      {
+        const { ctx, engine } = createStrictHarness({ maxVoices: 1, seed: 0x42902 });
+        const oscStart = ctx.oscs.length;
+        const gainStart = ctx.gains.length;
+        expect(engine.playBossClimaxDeath()).toBe(true);
+        const climaxOscs = ctx.oscs.slice(oscStart);
+        const climaxGains = ctx.gains.slice(gainStart);
+
+        ctx.advanceTime(0.19);
+        const fadeStart = ctx.currentTime;
+        expect(engine.playBossClimaxDeath()).toBe(true);
+
+        const futureOscs = climaxOscs.filter((o) => (o.startedAt ?? 0) > fadeStart);
+        expect(futureOscs.length).toBeGreaterThan(0);
+        for (const o of futureOscs) {
+          expect(o.stoppedAt).toBeCloseTo(o.startedAt ?? 0, 6);
+          expect(o.onended).toBeNull();
+          expect(o.disconnectCount).toBeGreaterThanOrEqual(1);
+        }
+
+        // Future gains (first scheduled setValueAtTime time > fadeStart) must end with setValueAtTime(0, fadeStart), NOT raised to >= 0.0001!
+        const futureGains = climaxGains.filter((g) => (g.gain.ops[0]?.time ?? 0) > fadeStart);
+        expect(futureGains.length).toBeGreaterThan(0);
+        for (const g of futureGains) {
+          const ops = g.gain.ops;
+          const cancel = ops[ops.length - 2]!;
+          const zeroAnchor = ops[ops.length - 1]!;
+          expect(cancel.op).toBe('cancel');
+          expect(cancel.time).toBeCloseTo(fadeStart, 5);
+          expect(zeroAnchor.op).toBe('set');
+          expect(zeroAnchor.value).toBe(0);
+          expect(zeroAnchor.time).toBeCloseTo(fadeStart, 5);
+        }
+
+        // Started gains (first op time <= fadeStart) must receive exact 7ms click-free fade; live active layers fade from real analytical amplitude (not snapped to 0.0001)
+        const startedGains = climaxGains.filter((g) => (g.gain.ops[0]?.time ?? 0) <= fadeStart);
+        expect(startedGains.length).toBeGreaterThan(0);
+        let maxStartedAnchor = 0;
+        for (const g of startedGains) {
+          assertClickFreeFadeEnvelope(g, fadeStart);
+          const anchor = g.gain.ops[g.gain.ops.length - 3]!;
+          if (anchor.value > maxStartedAnchor) {
+            maxStartedAnchor = anchor.value;
+          }
+        }
+        // Sustained furnace rumble & Stage 2 layers at +190ms are still loudly active (> 0.05)
+        expect(maxStartedAnchor).toBeGreaterThan(0.05);
+
+        ctx.advanceTime(0.015);
+        expect(engine.getTelemetry().fadingVoices).toBe(0);
+        engine.dispose();
+        expect(ctx.paramViolations).toEqual([]);
+        expect(ctx.sourceViolations).toEqual([]);
+      }
+    });
+
     it('[Red-Team R1 | P1-1] does not leak a dead handle into fadingVoiceHandles when safeStop() triggers onended synchronously during the VOICE_EXPIRY_MARGIN_SEC window', () => {
       const { ctx, engine } = createStrictHarness({ maxVoices: 1, seed: 0x42107 });
       ctx.syncEndOnPastStop = true;
@@ -809,8 +918,15 @@ describe('M4.2 Click-Free Preemption Fade-Out, Category-Budget-Aware Preemption 
         const fadeStart = ctx.currentTime;
         expect(engine.playOverheat(true)).toBe(true);
         expect(engine.getTelemetry().fadingVoices).toBe(1);
-        assertClickFreeFadeEnvelope(voiceGains[0]!, fadeStart, 0.0001);
-        assertClickFreeFadeEnvelope(voiceGains[1]!, fadeStart, 0.0001);
+        // Analytical ADR sampling is completely immune to poisoned AudioParam.value (still fades smoothly from live gain > 0.05!)
+        assertClickFreeFadeEnvelope(voiceGains[0]!, fadeStart);
+        assertClickFreeFadeEnvelope(voiceGains[1]!, fadeStart);
+        expect(voiceGains[0]!.gain.ops[voiceGains[0]!.gain.ops.length - 3]!.value).toBeGreaterThan(
+          0.05,
+        );
+        expect(voiceGains[1]!.gain.ops[voiceGains[1]!.gain.ops.length - 3]!.value).toBeGreaterThan(
+          0.05,
+        );
 
         ctx.advanceTime(0.015);
         expect(engine.getTelemetry().fadingVoices).toBe(0);
@@ -1182,7 +1298,7 @@ describe('M4.2 Click-Free Preemption Fade-Out, Category-Budget-Aware Preemption 
       // Pre-allocate reusable tick event batch & music state to benchmark pure engine hot-path cost
       const tickEvents: SoundEngineEvent[] = [];
       const musicState = {
-        phase: 'playing' as MusicStateInput['phase'],
+        phase: 'combat' as MusicStateInput['phase'],
         tide: 5,
         armoryOpen: false,
         showcaseOpen: false,

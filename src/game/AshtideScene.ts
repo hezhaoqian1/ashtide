@@ -9825,6 +9825,12 @@ export class AshtideScene extends Phaser.Scene {
     this.bossDeathFx.reset();
     this.resetClimaxVictoryOutroState();
     this.soundEngine?.resetMusic?.();
+    if (
+      this.windowBlurred ||
+      (typeof document !== 'undefined' && document !== null && document.hidden === true)
+    ) {
+      this.soundEngine?.suspendMusic?.();
+    }
     this.hordeSpecialFx.reset();
     this.preStepAsherById.releaseReferences();
     this.preStepAsherCount = 0;

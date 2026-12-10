@@ -2960,6 +2960,69 @@ describe('ProceduralMusicEngine', () => {
       }
       assertAllVoiceEnvelopesValid(ctx);
     });
+
+    it('[Audit P1-4] maps stress Boss 重甲执潮者 / 执潮者 · 重甲 to tidebringer-ironspine boss mode while keeping unknown IDs null', () => {
+      for (const alias of ['重甲执潮者', '执潮者 · 重甲']) {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.45 });
+        ctx.currentTime = 1.0;
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 1, activeBossId: alias, activeBossForm: 1 }),
+          1.0,
+        );
+        const tel = engine.getTelemetry();
+        expect(tel.mode, alias).toBe('boss');
+        expect(tel.bossId, alias).toBe('tidebringer-ironspine');
+        expect(tel.bpm, alias).toBe(118);
+        engine.dispose();
+      }
+    });
+
+    it('[Audit P2-1] catches cumulative sub-threshold backwards clock drift (< 50ms per step) and clears stale future voices instead of ratcheting lastUpdateNowSec down', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+      // Spawn active voices at t = 10.0s (expiring around ~10.4s..10.8s)
+      stepSimulation(
+        engine,
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({ phase: 'combat', tide: 6, combatIntensity: 0.8 }),
+        10.0,
+        0.1,
+        0.02,
+      );
+      expect(engine.getTelemetry().activeMusicVoices).toBeGreaterThan(0);
+      const staleOscs = [...ctx.oscillators];
+      expect(staleOscs.length).toBeGreaterThan(0);
+
+      // Drift backwards by 0.03s per step (< 0.05s single-step threshold) across 10 steps (10.10 -> 9.80s)
+      for (let step = 1; step <= 10; step += 1) {
+        const t = 10.1 - step * 0.03;
+        ctx.currentTime = t;
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 6, combatIntensity: 0.8 }),
+          t,
+        );
+      }
+
+      // Cumulative drift (> 0.05s below high-water 10.10s) MUST have triggered handleBackwardsClockJump and disconnected all stale 10.x oscillators!
+      for (const osc of staleOscs) {
+        expect(osc.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+      assertAllVoiceEnvelopesValid(ctx);
+      engine.dispose();
+    });
   });
 
   describe('static hygiene invariants on src/audio/musicEngine.ts', () => {

@@ -2167,6 +2167,53 @@ describe('M3.3 Adaptive Music Integration & R2 Polish', () => {
       expect(s.events.listenerCount('shutdown')).toBe(0);
       expect(s.events.listenerCount('destroy')).toBe(0);
     });
+
+    it('[Audit P1-3] preserves host-suspended music state across resetMusic() while muted and across AshtideScene.startNewRun() while windowBlurred/tabHidden so P3/P4 SFX emit 0 duck ops', () => {
+      // (a) Engine level: setMuted(true) -> resetMusic() must keep musicSuspendedByHost=true
+      const ctx = new MockAudioContext();
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        seed: 0x33210,
+      });
+      engine.unlock();
+      ctx.currentTime = 1.0;
+      engine.updateMusic(makeMusicState({ phase: 'combat', tide: 5 }), 1.0);
+      expect(engine.getMusicTelemetry().playing).toBe(true);
+
+      engine.setMuted(true);
+      engine.resetMusic();
+      const internals = engine as unknown as { musicSuspendedByHost: boolean };
+      expect(internals.musicSuspendedByHost).toBe(true);
+      engine.dispose();
+
+      // (b) Scene level: windowBlurred=true -> startNewRun() (which calls resetMusic()) -> P3/P4 SFX BEFORE next update() MUST NOT write duck ops!
+      const { scene, s, audioCtx, soundEngine } = createLiveSceneHarness();
+      audioCtx.currentTime = 1.0;
+      scene.update(16, 16);
+      expect(soundEngine.getMusicTelemetry().playing).toBe(true);
+      const sceneDuckGain = audioCtx.gains[2]!;
+
+      env.winObj.dispatch('blur');
+      expect(soundEngine.getMusicTelemetry().playing).toBe(false);
+
+      // startNewRun() calls resetMusic() while window is STILL blurred
+      s.startNewRun(202);
+      const opsBeforeP3WhileBlurred = sceneDuckGain.gain.ops.length;
+      audioCtx.currentTime = 1.3;
+      expect(soundEngine.playTurretHit()).toBe(true);
+      audioCtx.currentTime = 1.4;
+      expect(soundEngine.playBossSpawn('铁脊执潮者')).toBe(true);
+      expect(sceneDuckGain.gain.ops.length).toBe(opsBeforeP3WhileBlurred);
+      expect(soundEngine.getMusicTelemetry().duckGain).toBe(1);
+
+      // Focus returns -> next update() resumes music cleanly
+      env.winObj.dispatch('focus');
+      audioCtx.currentTime = 1.6;
+      scene.update(64, 16);
+      expect(soundEngine.getMusicTelemetry().playing).toBe(true);
+
+      s.events.emit('shutdown');
+    });
   });
 
   // ==========================================================================

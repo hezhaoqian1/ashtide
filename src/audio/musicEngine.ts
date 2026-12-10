@@ -380,7 +380,8 @@ function sanitizeBossId(id: TidebringerId | string | null | undefined): Tidebrin
     normalized === 'tidebringer-ironspine' ||
     normalized === 'ash_warden_1' ||
     normalized.includes('铁脊') ||
-    normalized.includes('裂灰')
+    normalized.includes('裂灰') ||
+    normalized.includes('重甲')
   ) {
     return 'tidebringer-ironspine';
   }
@@ -499,6 +500,7 @@ export class ProceduralMusicEngine {
   private stepIndex = 0;
   private barIndex = 0;
   private lastUpdateNowSec = 0;
+  private highWaterNowSec = 0;
   private lastCtxTime = 0;
 
   // Scratch fields populated by scheduleADREnvelope (zero per-voice heap allocation)
@@ -693,6 +695,7 @@ export class ProceduralMusicEngine {
         ? Math.min(this.ctx.currentTime, MAX_SAFE_INPUT_TIME_SEC)
         : 0;
     this.lastUpdateNowSec = resetNow;
+    this.highWaterNowSec = resetNow;
     this.lastCtxTime = resetNow;
 
     this.resetDuckTracker(resetNow);
@@ -2552,6 +2555,7 @@ export class ProceduralMusicEngine {
     this.stepIndex = 0;
     this.barIndex = 0;
     this.lastUpdateNowSec = 0;
+    this.highWaterNowSec = 0;
     this.lastCtxTime = 0;
     this.resetDuckTracker(0);
     this.resetRampTrackers(0, 0, 1200, 1.0);
@@ -2588,8 +2592,14 @@ export class ProceduralMusicEngine {
 
   private observeTimeline(safeNow: number, ctx?: AudioContextLike | null): void {
     const prevNow = this.lastUpdateNowSec;
-    if (safeNow < prevNow - BACKWARDS_CLOCK_THRESHOLD_SEC) {
-      this.handleBackwardsClockJump(safeNow, prevNow);
+    if (safeNow > this.highWaterNowSec) {
+      this.highWaterNowSec = safeNow;
+    }
+    if (
+      safeNow < prevNow - BACKWARDS_CLOCK_THRESHOLD_SEC ||
+      safeNow < this.highWaterNowSec - BACKWARDS_CLOCK_THRESHOLD_SEC
+    ) {
+      this.handleBackwardsClockJump(safeNow, Math.max(prevNow, this.highWaterNowSec));
     } else {
       this.lastUpdateNowSec = safeNow;
     }
@@ -2611,6 +2621,7 @@ export class ProceduralMusicEngine {
     const curQ = this.sampleFilterQ(prevNow);
 
     this.lastUpdateNowSec = safeNow;
+    this.highWaterNowSec = safeNow;
     this.nextStepTime = -1;
 
     // Clear voices from the prior clock domain so stale future timestamps cannot linger.
