@@ -485,6 +485,7 @@ const CJK_NO_LINE_END = /^[（《【「]$/;
 const CJK_WRAP_TOKEN_RE = /[A-Za-z0-9+\-.%°]+| |./gu;
 const CJK_WRAP_CACHE_MAX_ENTRIES = 256;
 const TEXT_FONT_METRICS_CACHE_MAX_ENTRIES = 64;
+const TEXT_FONT_SIZE_CSS_RE = /^(\d+(?:\.\d+)?)(?:px|pt|em|rem|ex|ch|vw|vh|%)$/i;
 
 interface CjkWrapTextHost {
   fontSizePx?: number;
@@ -496,7 +497,9 @@ interface CjkWrapTextHost {
     readonly fontFamily?: string;
     readonly fontStyle?: string;
     readonly strokeThickness?: number;
-    readonly testString?: string;
+    readonly testString?: unknown;
+    readonly baselineX?: unknown;
+    readonly baselineY?: unknown;
     readonly setStyle?: (
       style: Phaser.Types.GameObjects.Text.TextStyle,
       updateText?: boolean,
@@ -4568,7 +4571,9 @@ export class AshtideScene extends Phaser.Scene {
     key: string,
     metrics: Phaser.Types.GameObjects.Text.TextMetrics,
   ): void {
-    if (this.textFontMetricsCache.size >= TEXT_FONT_METRICS_CACHE_MAX_ENTRIES) {
+    if (this.textFontMetricsCache.has(key)) {
+      this.textFontMetricsCache.delete(key);
+    } else if (this.textFontMetricsCache.size >= TEXT_FONT_METRICS_CACHE_MAX_ENTRIES) {
       const oldestKey = this.textFontMetricsCache.keys().next().value;
       if (oldestKey !== undefined) {
         this.textFontMetricsCache.delete(oldestKey);
@@ -4577,15 +4582,24 @@ export class AshtideScene extends Phaser.Scene {
     this.textFontMetricsCache.set(key, metrics);
   }
 
-  private normalizeMetricsTestStringKey(testString: unknown, allowEmptyAsDefault: boolean): string | null {
+  private getTextFontMetricsCacheHit(
+    key: string,
+  ): Phaser.Types.GameObjects.Text.TextMetrics | undefined {
+    const cached = this.textFontMetricsCache.get(key);
+    if (cached !== undefined) {
+      // O(1) LRU promotion so hot boot UI fonts are never evicted by transient sizes
+      this.textFontMetricsCache.delete(key);
+      this.textFontMetricsCache.set(key, cached);
+    }
+    return cached;
+  }
+
+  private normalizeMetricsTestStringKey(testString: unknown): string | null {
     if (testString === undefined) {
       return 'd';
     }
-    if (typeof testString !== 'string') {
+    if (typeof testString !== 'string' || testString.length === 0) {
       return null;
-    }
-    if (testString.length === 0) {
-      return allowEmptyAsDefault ? 'd' : null;
     }
     if (testString === '|MÃ‰qgy') {
       return 'd';
@@ -4611,14 +4625,20 @@ export class AshtideScene extends Phaser.Scene {
     }
     let fontSizeStr = '16px';
     if (hasOwn.call(style, 'fontSize')) {
-      if (typeof style.fontSize === 'number') {
-        if (!Number.isFinite(style.fontSize) || style.fontSize <= 0) {
+      const rawFontSize = style.fontSize;
+      if (typeof rawFontSize === 'number') {
+        if (!Number.isFinite(rawFontSize) || rawFontSize <= 0) {
           return null;
         }
-        fontSizeStr = `${style.fontSize}px`;
-      } else if (typeof style.fontSize === 'string') {
-        const trimmed = style.fontSize.trim();
-        if (trimmed.length === 0) {
+        fontSizeStr = `${rawFontSize}px`;
+      } else if (typeof rawFontSize === 'string') {
+        const trimmed = rawFontSize.trim();
+        const match = TEXT_FONT_SIZE_CSS_RE.exec(trimmed);
+        if (match === null) {
+          return null;
+        }
+        const parsedPx = Number.parseFloat(match[1]!);
+        if (!Number.isFinite(parsedPx) || parsedPx <= 0) {
           return null;
         }
         fontSizeStr = trimmed;
@@ -4629,24 +4649,27 @@ export class AshtideScene extends Phaser.Scene {
     }
     let fontFamily = 'Courier';
     if (hasOwn.call(style, 'fontFamily')) {
-      if (typeof style.fontFamily !== 'string') {
+      const rawFontFamily = style.fontFamily;
+      if (typeof rawFontFamily !== 'string' || rawFontFamily.indexOf('\0') >= 0) {
         return null;
       }
-      fontFamily = style.fontFamily;
+      fontFamily = rawFontFamily;
     }
     let fontStyle = '';
     if (hasOwn.call(style, 'fontStyle')) {
-      if (typeof style.fontStyle !== 'string') {
+      const rawFontStyle = style.fontStyle;
+      if (typeof rawFontStyle !== 'string' || rawFontStyle.indexOf('\0') >= 0) {
         return null;
       }
-      fontStyle = style.fontStyle;
+      fontStyle = rawFontStyle;
     }
     let testStringKey = 'd';
     if (hasOwn.call(style, 'testString')) {
-      if (typeof style.testString !== 'string') {
+      const rawTestString = style.testString;
+      if (typeof rawTestString !== 'string') {
         return null;
       }
-      const normalized = this.normalizeMetricsTestStringKey(style.testString, false);
+      const normalized = this.normalizeMetricsTestStringKey(rawTestString);
       if (normalized === null) {
         return null;
       }
@@ -4661,24 +4684,19 @@ export class AshtideScene extends Phaser.Scene {
     text: string,
     style: Phaser.Types.GameObjects.Text.TextStyle,
   ): Phaser.GameObjects.Text {
-    const cacheKey = this.resolveManagedTextMetricsCacheKey(style);
+    // Spread once into a plain object so cache key calculation matches enumerable own properties passed to Phaser
+    // and never invokes style getters more than once.
+    const mergedStyle: Phaser.Types.GameObjects.Text.TextStyle = {
+      ...style,
+      resolution: this.textResolution,
+    };
+    const cacheKey = this.resolveManagedTextMetricsCacheKey(mergedStyle);
     const cachedMetrics =
-      cacheKey !== null ? this.textFontMetricsCache.get(cacheKey) : undefined;
-    const obj = this.add.text(
-      x,
-      y,
-      text,
-      cachedMetrics !== undefined
-        ? {
-            ...style,
-            resolution: this.textResolution,
-            metrics: cachedMetrics,
-          }
-        : {
-            ...style,
-            resolution: this.textResolution,
-          },
-    );
+      cacheKey !== null ? this.getTextFontMetricsCacheHit(cacheKey) : undefined;
+    if (cachedMetrics !== undefined) {
+      mergedStyle.metrics = cachedMetrics;
+    }
+    const obj = this.add.text(x, y, text, mergedStyle);
     if (cacheKey !== null && cachedMetrics === undefined) {
       const rawMetrics = (
         obj as unknown as {
@@ -4687,12 +4705,14 @@ export class AshtideScene extends Phaser.Scene {
               readonly ascent?: unknown;
               readonly descent?: unknown;
               readonly fontSize?: unknown;
-            };
-          };
+            } | null;
+          } | null;
         }
       )?.style?.metrics;
       if (
+        rawMetrics !== null &&
         rawMetrics !== undefined &&
+        typeof rawMetrics === 'object' &&
         typeof rawMetrics.ascent === 'number' &&
         typeof rawMetrics.descent === 'number' &&
         typeof rawMetrics.fontSize === 'number' &&
@@ -6414,22 +6434,35 @@ export class AshtideScene extends Phaser.Scene {
       !ctx ||
       typeof ctx.measureText !== 'function' ||
       typeof style?.setStyle !== 'function' ||
-      typeof style.fontFamily !== 'string'
+      typeof style.fontFamily !== 'string' ||
+      style.fontFamily.indexOf('\0') >= 0
     ) {
       return undefined;
     }
+    const fontStyleStr = typeof style.fontStyle === 'string' ? style.fontStyle : '';
+    if (fontStyleStr.indexOf('\0') >= 0) {
+      return undefined;
+    }
+    // Fail-closed on custom Phaser TextStyle baselineX / baselineY (defaults 1.2 / 1.4 in TextStyle.js:35-36)
+    if (
+      (style.baselineX !== undefined && style.baselineX !== 1.2) ||
+      (style.baselineY !== undefined && style.baselineY !== 1.4)
+    ) {
+      return undefined;
+    }
+    const testStringKey = this.normalizeMetricsTestStringKey(style.testString);
+    if (testStringKey === null) {
+      return undefined;
+    }
+    const testString =
+      typeof style.testString === 'string' ? style.testString : '|MÃ‰qgy';
     const fontStr = this.buildPhaserFontString(
-      typeof style.fontStyle === 'string' ? style.fontStyle : '',
+      fontStyleStr,
       `${fontSize}px`,
       style.fontFamily,
     );
-    const testString =
-      typeof style.testString === 'string' && style.testString.length > 0
-        ? style.testString
-        : '|MÃ‰qgy';
-    const testStringKey = this.normalizeMetricsTestStringKey(testString, true) ?? `c:${testString}`;
     const metricsCacheKey = `${fontStr}\0${testStringKey}`;
-    const cached = this.textFontMetricsCache.get(metricsCacheKey);
+    const cached = this.getTextFontMetricsCacheHit(metricsCacheKey);
     if (cached !== undefined) {
       return cached;
     }
@@ -27576,36 +27609,6 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       const summaryOffsetY = layout.summaryOffsetYNoOneLiner;
-      const availSummaryH = Math.max(
-        36,
-        layout.cardH - layout.safeBottomInset - summaryOffsetY,
-      );
-
-      // Estimate realistic CJK Canvas wrapped height (1.32x fontSize per line + lineSpacing);
-      // all 30 real cards use <= 2-line cardSummary at crisp 14px/13px harmonious with the title.
-      let summaryWidthUnits = 0;
-      const summaryStr = cardFaceSummary;
-      for (let c = 0; c < summaryStr.length; c += 1) {
-        const code = summaryStr.charCodeAt(c);
-        summaryWidthUnits += code > 0xff ? 1 : code === 32 ? 0.34 : 0.6;
-      }
-      let pickedTierIdx = summaryTiers.length - 1;
-      for (let tIdx = 0; tIdx < summaryTiers.length; tIdx += 1) {
-        const tier = summaryTiers[tIdx]!;
-        const fs = tier[0];
-        const ls = tier[1];
-        const charsPerLine = (UPGRADE_SUMMARY_WRAP_W * 0.9) / fs;
-        const estLines = Math.max(1, Math.ceil(summaryWidthUnits / charsPerLine));
-        const estHeight =
-          estLines * (fs * UPGRADE_SUMMARY_CJK_LINE_HEIGHT_RATIO) +
-          Math.max(0, estLines - 1) * ls;
-        if (estHeight <= availSummaryH) {
-          pickedTierIdx = tIdx;
-          break;
-        }
-      }
-      let targetSummaryFs = summaryTiers[pickedTierIdx]![0];
-      let targetSummaryLs = summaryTiers[pickedTierIdx]![1];
 
       // Procedural industrial card chrome: chamfered dark-steel surface, 6-archetype vector icon,
       // 3-tier rarity armor frame, rarity & synergy badge pills (zero arc / roundedRect / fillPath).
@@ -27713,6 +27716,35 @@ export class AshtideScene extends Phaser.Scene {
         slot.summaryAppliedCompact !== layout.compact ||
         slot.summaryText.text !== cardFaceSummary
       ) {
+        const availSummaryH = Math.max(
+          36,
+          layout.cardH - layout.safeBottomInset - summaryOffsetY,
+        );
+        // Estimate realistic CJK Canvas wrapped height (1.32x fontSize per line + lineSpacing);
+        // all 30 real cards use <= 2-line cardSummary at crisp 14px/13px harmonious with the title.
+        let summaryWidthUnits = 0;
+        const summaryStr = cardFaceSummary;
+        for (let c = 0; c < summaryStr.length; c += 1) {
+          const code = summaryStr.charCodeAt(c);
+          summaryWidthUnits += code > 0xff ? 1 : code === 32 ? 0.34 : 0.6;
+        }
+        let pickedTierIdx = summaryTiers.length - 1;
+        for (let tIdx = 0; tIdx < summaryTiers.length; tIdx += 1) {
+          const tier = summaryTiers[tIdx]!;
+          const fs = tier[0];
+          const ls = tier[1];
+          const charsPerLine = (UPGRADE_SUMMARY_WRAP_W * 0.9) / fs;
+          const estLines = Math.max(1, Math.ceil(summaryWidthUnits / charsPerLine));
+          const estHeight =
+            estLines * (fs * UPGRADE_SUMMARY_CJK_LINE_HEIGHT_RATIO) +
+            Math.max(0, estLines - 1) * ls;
+          if (estHeight <= availSummaryH) {
+            pickedTierIdx = tIdx;
+            break;
+          }
+        }
+        let targetSummaryFs = summaryTiers[pickedTierIdx]![0];
+        let targetSummaryLs = summaryTiers[pickedTierIdx]![1];
         // Pre-compute fitting tier purely via cached wrap & exact line metrics so we commit ONCE (0 redundant GPU uploads)
         let summaryMetrics = this.resolvePhaserTextMetrics(slot.summaryText, targetSummaryFs);
         let estSummaryH = this.measureWrappedTextHeight(

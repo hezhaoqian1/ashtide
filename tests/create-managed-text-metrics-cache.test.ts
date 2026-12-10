@@ -235,11 +235,172 @@ describe('Commit B2: AshtideScene.createManagedText style.metrics cache & P3 har
     expect(sharedHit!.ascent).toBeCloseTo(12 * 0.8, 6);
     expect(resolveMeasureCalls).toBe(0);
 
-    // Bounded capacity (<= 64) under 80 distinct font sizes
+    // Bounded capacity (exact 64) under 80 distinct font sizes
     for (let px = 20; px < 100; px += 1) {
       scene.createManagedText(0, 0, '', { fontFamily: uiFont, fontSize: `${px}px` });
     }
-    expect(scene.textFontMetricsCache.size).toBeLessThanOrEqual(64);
+    expect(scene.textFontMetricsCache.size).toBe(64);
+  });
+
+  it('[Audit-1080066 · P1-3 / P2-1 / P2-2] handles style.metrics===null without throwing, aligns with {...style} enumerability & single-read getters, rejects bad CSS fontSize / NUL injection / empty testString & custom baselines, and preserves exact 64-entry LRU', () => {
+    const scene = new AshtideScene() as unknown as ManagedTextAccess & {
+      storeTextFontMetricsCache(
+        key: string,
+        metrics: { ascent: number; descent: number; fontSize: number },
+      ): void;
+    };
+    const uiFont = 'system-ui, sans-serif';
+    let measureCalls = 0;
+    let returnNullMetrics = false;
+
+    (
+      scene as unknown as {
+        add: {
+          text: (
+            _x: number,
+            _y: number,
+            _text: string,
+            passedStyle: {
+              fontFamily?: string;
+              fontSize?: string | number;
+              fontStyle?: string;
+              testString?: string;
+              metrics?: { ascent: number; descent: number; fontSize: number };
+            },
+          ) => unknown;
+        };
+      }
+    ).add = {
+      text: (
+        _x: number,
+        _y: number,
+        _text: string,
+        passedStyle: {
+          fontFamily?: string;
+          fontSize?: string | number;
+          fontStyle?: string;
+          testString?: string;
+          metrics?: { ascent: number; descent: number; fontSize: number };
+        },
+      ) => {
+        if (returnNullMetrics) {
+          measureCalls += 1;
+          return { style: { metrics: null } };
+        }
+        let metrics = passedStyle.metrics;
+        if (!metrics) {
+          measureCalls += 1;
+          const rawFs = passedStyle.fontSize ?? '16px';
+          const px = typeof rawFs === 'number' ? rawFs : Number.parseFloat(String(rawFs)) || 16;
+          metrics = { ascent: px * 0.8, descent: px * 0.2, fontSize: px };
+        }
+        return { style: { metrics: { ...metrics } } };
+      },
+    };
+
+    // (1) [P1-3] obj.style.metrics === null must NOT throw TypeError or write into cache
+    returnNullMetrics = true;
+    expect(() =>
+      scene.createManagedText(0, 0, '', { fontFamily: uiFont, fontSize: '14px' }),
+    ).not.toThrow();
+    expect(scene.textFontMetricsCache.size).toBe(0);
+    returnNullMetrics = false;
+
+    // (2a) [P2-1] Non-enumerable own fontSize on style is NOT copied by {...style}: must NOT poison '32px Courier' with 16px metrics
+    const nonEnumStyle = {} as Phaser.Types.GameObjects.Text.TextStyle;
+    Object.defineProperty(nonEnumStyle, 'fontSize', {
+      value: '32px',
+      enumerable: false,
+      configurable: true,
+    });
+    scene.createManagedText(0, 0, '', nonEnumStyle);
+    const legit32 = scene.createManagedText(0, 0, '', { fontSize: '32px' }) as unknown as {
+      style: { metrics: { fontSize: number } };
+    };
+    expect(
+      legit32.style.metrics.fontSize,
+      '[Audit-1080066 · P2-1] non-enumerable fontSize must not poison 32px Courier cache entry with 16px metrics',
+    ).toBeCloseTo(32, 6);
+
+    // (2b) [P2-1] Getter on style.fontSize must be read at most ONCE (during {...style}), never multiple times
+    let getterReads = 0;
+    const getterStyle: Phaser.Types.GameObjects.Text.TextStyle = {
+      fontFamily: uiFont,
+      get fontSize() {
+        getterReads += 1;
+        return '19px';
+      },
+    };
+    scene.createManagedText(0, 0, '', getterStyle);
+    expect(getterReads, '[Audit-1080066 · P2-1] style getter must be read only once').toBe(1);
+
+    // (2c) [P2-1] Non-positive / invalid CSS fontSize strings & NUL delimiter injection must fail-closed
+    const beforeBadCss = measureCalls;
+    for (const badFs of ['0px', '-12px', 'NaNpx', 'invalid', '12px\0bad']) {
+      scene.createManagedText(0, 0, '', { fontFamily: uiFont, fontSize: badFs });
+    }
+    expect(measureCalls).toBe(beforeBadCss + 5);
+    // Re-calling '-12px' must STILL fail-closed (never cached)
+    scene.createManagedText(0, 0, '', { fontFamily: uiFont, fontSize: '-12px' });
+    expect(measureCalls).toBe(beforeBadCss + 6);
+
+    // NUL byte in fontFamily/fontStyle must fail-closed and never collide with normal keys
+    const beforeNul = measureCalls;
+    scene.createManagedText(0, 0, '', { fontFamily: 'Arial\0c:X', fontSize: '16px' });
+    scene.createManagedText(0, 0, '', { fontFamily: 'Arial', fontSize: '16px', testString: 'X\0d' });
+    scene.createManagedText(0, 0, '', { fontFamily: 'Arial\0c:X', fontSize: '16px' });
+    expect(measureCalls).toBe(beforeNul + 3);
+
+    // (2d) [P2-1] resolvePhaserTextMetrics must fail-closed on style.testString==='' and custom baselineX/baselineY
+    scene.textFontMetricsCache.clear();
+    scene.createManagedText(0, 0, '', { fontFamily: uiFont, fontSize: '15px' });
+    expect(scene.textFontMetricsCache.size).toBe(1);
+    const makeResolveText = (styleOverrides: Record<string, unknown>) =>
+      ({
+        context: {
+          font: '15px system-ui, sans-serif',
+          textBaseline: 'alphabetic',
+          measureText: () => ({ actualBoundingBoxAscent: 12, actualBoundingBoxDescent: 3 }),
+        },
+        style: {
+          fontFamily: uiFont,
+          fontStyle: '',
+          testString: '|MÃ‰qgy',
+          baselineX: 1.2,
+          baselineY: 1.4,
+          setStyle: () => undefined,
+          ...styleOverrides,
+        },
+      }) as unknown as Phaser.GameObjects.Text;
+    expect(scene.resolvePhaserTextMetrics(makeResolveText({ testString: '' }), 15)).toBeUndefined();
+    expect(scene.resolvePhaserTextMetrics(makeResolveText({ baselineX: 1.5 }), 15)).toBeUndefined();
+    expect(scene.resolvePhaserTextMetrics(makeResolveText({ baselineY: 1.8 }), 15)).toBeUndefined();
+    expect(scene.resolvePhaserTextMetrics(makeResolveText({ fontFamily: 'Arial\0x' }), 15)).toBeUndefined();
+    // Valid default baseline & testString hits shared cache cleanly
+    expect(scene.resolvePhaserTextMetrics(makeResolveText({}), 15)).toBeDefined();
+
+    // (3) [P2-2] Exact 64-entry cache: overwriting existing key at capacity 64 must NOT evict oldest key,
+    // and hitting oldest key refreshes LRU order so the 2nd-oldest entry is evicted on the 65th unique key.
+    scene.textFontMetricsCache.clear();
+    for (let i = 0; i < 64; i += 1) {
+      scene.createManagedText(0, 0, '', { fontFamily: `Font${i}`, fontSize: '12px' });
+    }
+    expect(scene.textFontMetricsCache.size).toBe(64);
+    const firstKey = '12px Font0\0d';
+    const secondKey = '12px Font1\0d';
+    expect(scene.textFontMetricsCache.has(firstKey)).toBe(true);
+    // Overwriting an existing key at full capacity must keep size===64 and retain firstKey
+    scene.storeTextFontMetricsCache(secondKey, { ascent: 10, descent: 2, fontSize: 12 });
+    expect(scene.textFontMetricsCache.size).toBe(64);
+    expect(scene.textFontMetricsCache.has(firstKey)).toBe(true);
+    // Touch firstKey via createManagedText cache hit -> LRU promotes firstKey ahead of Font2
+    scene.createManagedText(0, 0, '', { fontFamily: 'Font0', fontSize: '12px' });
+    // Insert 65th unique font -> evicts Font2 (oldest untouched), keeping Font0 & Font1 alive!
+    scene.createManagedText(0, 0, '', { fontFamily: 'Font64', fontSize: '12px' });
+    expect(scene.textFontMetricsCache.size).toBe(64);
+    expect(scene.textFontMetricsCache.has(firstKey)).toBe(true);
+    expect(scene.textFontMetricsCache.has(secondKey)).toBe(true);
+    expect(scene.textFontMetricsCache.has('12px Font2\0d')).toBe(false);
   });
 
   it('[Audit-b2826ae · P3-2 & R1 P2-4] resolvePhaserTextMetrics guards nullish textObj, bad fontSize, zero-height metrics, and restores ctx on throw', () => {

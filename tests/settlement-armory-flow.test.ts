@@ -6275,27 +6275,66 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       ).toBeLessThanOrEqual(panelBottom - 5 + 1e-4);
 
       // Subsequent animated frame (advancing visualTimeMs so renderUpgradeOverlay actually redraws)
-      // performs 0 extra setText calls on the cached truncated detail text!
+      // performs 0 extra setText calls on the cached truncated detail text AND 0 card summary wrap/metrics recomputes!
       const clearCallsBeforeRedraw = s.overlayGfx.clearCalls;
       const setTextCallsAfterFit = s.upgradeDetailBody.setTextCalls;
-      (s as unknown as { visualTimeMs: number }).visualTimeMs += 200;
-      s.renderOverlays();
-      expect(s.overlayGfx.clearCalls).toBeGreaterThan(clearCallsBeforeRedraw);
-      expect(s.upgradeDetailBody.setTextCalls).toBe(setTextCallsAfterFit);
+      const measureSpy = vi.spyOn(
+        s as unknown as { measureWrappedTextHeight: (...args: unknown[]) => number },
+        'measureWrappedTextHeight',
+      );
+      const metricsSpy = vi.spyOn(
+        s as unknown as { resolvePhaserTextMetrics: (...args: unknown[]) => unknown },
+        'resolvePhaserTextMetrics',
+      );
+      try {
+        (s as unknown as { visualTimeMs: number }).visualTimeMs += 200;
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBeGreaterThan(clearCallsBeforeRedraw);
+        expect(s.upgradeDetailBody.setTextCalls).toBe(setTextCallsAfterFit);
+        // [Audit-1080066 · P2-2 / P2-3] 12Hz relic sheen redraw must perform 0 UpgradeCardSlot summary wrap/metrics calls
+        expect(measureSpy).toHaveBeenCalledTimes(0);
+        expect(metricsSpy).toHaveBeenCalledTimes(0);
+
+        // Calling resetUpgradeOverlayCache() invalidates summaryAppliedText/Compact -> next render recomputes all 4 slots
+        (s as unknown as { resetUpgradeOverlayCache: () => void }).resetUpgradeOverlayCache();
+        s.renderOverlays();
+        expect(measureSpy.mock.calls.length).toBeGreaterThanOrEqual(4);
+        measureSpy.mockClear();
+        metricsSpy.mockClear();
+
+        // Next 12Hz redraw after cache repopulation is again 0 calls
+        (s as unknown as { visualTimeMs: number }).visualTimeMs += 200;
+        s.renderOverlays();
+        expect(measureSpy).toHaveBeenCalledTimes(0);
+        expect(metricsSpy).toHaveBeenCalledTimes(0);
+      } finally {
+        measureSpy.mockRestore();
+        metricsSpy.mockRestore();
+      }
 
       // Switching the SAME card from 4-card compact -> 3-card standard invalidates upgradeDetailAppliedCompact & refits in taller 118px box
-      s.sim.upgradeChoices = [
-        makeChoice(syntheticId, '超压溢出压测卡', syntheticSummary),
-        longest4[1]!,
-        longest4[2]!,
-      ];
-      const standardLayout = s.getUpgradeCardLayout(3);
-      expect(standardLayout.compact).toBe(false);
-      s.aimX = 270;
-      s.aimY = standardLayout.startY + standardLayout.cardH * 0.5;
-      s.renderOverlays();
-      expect(s.upgradeDetailBody.setTextCalls).toBeGreaterThan(setTextCallsAfterFit);
-      expect(s.upgradeDetailBody.y + s.upgradeDetailBody.height).toBeLessThanOrEqual(754 + 118 - 6 + 1e-4);
+      const compactFlipMeasureSpy = vi.spyOn(
+        s as unknown as { measureWrappedTextHeight: (...args: unknown[]) => number },
+        'measureWrappedTextHeight',
+      );
+      try {
+        s.sim.upgradeChoices = [
+          makeChoice(syntheticId, '超压溢出压测卡', syntheticSummary),
+          longest4[1]!,
+          longest4[2]!,
+        ];
+        const standardLayout = s.getUpgradeCardLayout(3);
+        expect(standardLayout.compact).toBe(false);
+        s.aimX = 270;
+        s.aimY = standardLayout.startY + standardLayout.cardH * 0.5;
+        s.renderOverlays();
+        expect(s.upgradeDetailBody.setTextCalls).toBeGreaterThan(setTextCallsAfterFit);
+        expect(s.upgradeDetailBody.y + s.upgradeDetailBody.height).toBeLessThanOrEqual(754 + 118 - 6 + 1e-4);
+        // Compact flip (4->3 cards) must recompute all 3 UpgradeCardSlot summaries
+        expect(compactFlipMeasureSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+      } finally {
+        compactFlipMeasureSpy.mockRestore();
+      }
 
       // UTF-16 surrogate pair safety + double-ellipsis strip on compact 4-card overflow
       const surrogateId = 'synthetic-wave10-surrogate-overflow';
