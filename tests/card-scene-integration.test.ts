@@ -3291,7 +3291,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         (r) => Math.abs(r.x - leftWing.x) < 20 && Math.abs(r.y - leftWing.y) < 20,
       );
       expect(nearWingRects.filter((r) => r.color === 0x36b89e).length).toBe(3);
-      expect(nearWingRects.filter((r) => r.color === 0x3b4452).length).toBe(1);
+      expect(nearWingRects.filter((r) => r.color === 0x748296).length).toBe(1);
 
       em.shoulderAmmoCharges = 0;
       s.worldGfx.resetStats();
@@ -3300,7 +3300,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         (r) => Math.abs(r.x - leftWing.x) < 20 && Math.abs(r.y - leftWing.y) < 20,
       );
       expect(nearWingEmpty.filter((r) => r.color === 0x36b89e).length).toBe(0);
-      expect(nearWingEmpty.filter((r) => r.color === 0x3b4452).length).toBe(4);
+      expect(nearWingEmpty.filter((r) => r.color === 0x748296).length).toBe(4);
 
       // 12-charge high-capacity continuous bar mode stays strictly inside chamfered pedestal octagon
       em.shoulderMaxAmmoCharges = 12;
@@ -3311,10 +3311,10 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         (r) =>
           Math.abs(r.x - leftWing.x) < 20 &&
           Math.abs(r.y - leftWing.y) < 20 &&
-          (r.color === 0x141820 || r.color === 0x3b4452 || r.color === 0x36b89e),
+          (r.color === 0x141820 || r.color === 0x748296 || r.color === 0x36b89e),
       );
       const barBgRects = nearWingBar.filter((r) => r.color === 0x141820);
-      const barEmptyRects = nearWingBar.filter((r) => r.color === 0x3b4452);
+      const barEmptyRects = nearWingBar.filter((r) => r.color === 0x748296);
       const barLitRects = nearWingBar.filter((r) => r.color === 0x36b89e);
       expect(barBgRects).toHaveLength(1);
       expect(barEmptyRects).toHaveLength(1);

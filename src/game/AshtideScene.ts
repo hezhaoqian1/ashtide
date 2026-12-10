@@ -26487,6 +26487,7 @@ export class AshtideScene extends Phaser.Scene {
               worldFlashIntensity,
               this.visualTimeMs,
               ashlingHudClip,
+              this.isReducedMotionActive(),
             );
           }
         }
@@ -31712,6 +31713,7 @@ export class AshtideScene extends Phaser.Scene {
           asherFlashIntensity,
           this.visualTimeMs,
           bodyClip,
+          this.isReducedMotionActive(),
         );
       }
       const lodBulwarkSource = !isWarden ? this.classifyBulwarkProtectionSource(asher) : 0;
@@ -34422,6 +34424,7 @@ export class AshtideScene extends Phaser.Scene {
         asherFlashIntensity,
         this.visualTimeMs,
         bodyClip,
+        this.isReducedMotionActive(),
       );
     } else if (asher.kind === 'ash-warder') {
       drawAshWarderDetailOverlay(
@@ -34435,6 +34438,7 @@ export class AshtideScene extends Phaser.Scene {
         asherFlashIntensity,
         this.visualTimeMs,
         bodyClip,
+        this.isReducedMotionActive(),
       );
     } else if (isArmored) {
       // Steel-blue heavy shoulder armor plates (nested highway-clipped fillRects, zero strokeRect/batchLine)
@@ -34540,6 +34544,7 @@ export class AshtideScene extends Phaser.Scene {
         asherFlashIntensity,
         this.visualTimeMs,
         bodyClip,
+        this.isReducedMotionActive(),
       );
     } else if (asher.archetype === 'spitter' || asher.kind === 'ember-spitter') {
       const isHeatHexer = (asher.turretHeatOnHit ?? 0) > 0;
@@ -34614,6 +34619,7 @@ export class AshtideScene extends Phaser.Scene {
         asherFlashIntensity,
         this.visualTimeMs,
         bodyClip,
+        this.isReducedMotionActive(),
       );
     } else if (asher.archetype === 'splitter' || asher.kind === 'fissure-husk') {
       // Fissure-husk / generic splitter: cracked obsidian-violet carapace + pod blisters
@@ -34691,6 +34697,7 @@ export class AshtideScene extends Phaser.Scene {
         asherFlashIntensity,
         this.visualTimeMs,
         bodyClip,
+        this.isReducedMotionActive(),
       );
     } else {
       // Crawler / default: dorsal carapace ridge + downward eyes with white highlights
@@ -34934,6 +34941,7 @@ export class AshtideScene extends Phaser.Scene {
         asherFlashIntensity,
         this.visualTimeMs,
         bodyClip,
+        this.isReducedMotionActive(),
       );
     }
 
@@ -41506,11 +41514,12 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
-      // Phase-switch edge flash burst (monotonic 0% <= 5% <= ... <= 100% luminance across entire 0..420ms lifetime, WCAG >= 3.0:1, scaled by bar.alpha [R26-R2, R26-R4])
+      // Phase-switch edge flash burst (monotonic 0% <= 1% <= ... <= 100% luminance across entire 0..420ms lifetime, WCAG >= 3.0:1, scaled by bar.alpha [R26-R2, R26-R4, R49-C3-2])
       if (bar.phaseFlashAlpha > 0) {
         const pfa = bar.phaseFlashAlpha;
         if (bar.phaseFlashIsSteady || !flashVisible) {
-          const steadyPhaseAlpha = clamp(pfa * 1.32, 0, 0.72) * a;
+          // [R49-C3-2] Maintain WCAG >= 3.0:1 across the smoothly decaying 0..420ms steady phase-flash tail (0.71..0.72 * a)
+          const steadyPhaseAlpha = clamp(0.71 + pfa * 0.0182, 0.71, 0.72) * a;
           if (hudFastPath) {
             drawRectTrimFast(g, panelX - 2, panelY - 2, panelW + 4, panelH + 4, 3, 0xd97706, steadyPhaseAlpha);
             drawRectTrimFast(g, 2, 68, WORLD_WIDTH - 4, BOTTOM_BAR_TOP_Y - 70, 3, 0xd97706, steadyPhaseAlpha);
@@ -41520,12 +41529,17 @@ export class AshtideScene extends Phaser.Scene {
             g.strokeRect(2, 68, WORLD_WIDTH - 4, BOTTOM_BAR_TOP_Y - 70);
           }
         } else {
-          // Floor 0.52 with 0xfbbf24 yields strictly brighter screen border than 0% steady across 0..415ms,
-          // and matching 3px HP panel outer border (0xd97706 -> 0xfbbf24 @ 0.72..0.90 * a) keeps panel frame strictly monotonic across all 8 tiers
-          const flashPhaseStroke = clamp(0.52 + 0.04 * flashIntensity + pfa * 0.4, 0.52, 0.9) * a;
-          const flashPhasePanelColor = lerpColor(0xd97706, 0xfbbf24, flashIntensity);
-          const flashPhasePanelStroke = clamp(0.72 + 0.04 * flashIntensity + pfa * 0.18, 0.72, 0.9) * a;
-          g.fillStyle(0xfbbf24, pfa * 0.24 * a);
+          // [R49-C3-2] Scale flash-delta terms by clamped fi in [0, 1] so 0% -> 1% stays cliff-free (<= 0.02 ΔL)
+          // across screen border, panel border, and gold overlay fill while preserving exact 100% Flash-ON output.
+          const fi = clamp(flashIntensity, 0, 1);
+          const pfaFlash = pfa * fi;
+          const steadyPhaseBase = clamp(0.71 + Math.min(pfa, 0.55) * 0.0182, 0.71, 0.72);
+          const flashPhaseColor = fi >= 1 ? 0xfbbf24 : lerpColorMonotonic(0xd97706, 0xfbbf24, fi);
+          const flashPhasePanelStroke = clamp(steadyPhaseBase + 0.04 * fi + pfaFlash * 0.18, 0.71, 0.9) * a;
+          const flashPhaseStroke = flashPhasePanelStroke;
+          const screenInset = 2 + fi;
+          const screenStrokeW = 3 + 2 * fi;
+          g.fillStyle(0xfbbf24, clamp(pfaFlash * 0.24, 0, 1) * a);
           g.fillRect(panelX, panelY, panelW, panelH);
           drawRectTrimFast(
             g,
@@ -41534,14 +41548,28 @@ export class AshtideScene extends Phaser.Scene {
             panelW + 4,
             panelH + 4,
             3,
-            flashPhasePanelColor,
+            flashPhaseColor,
             flashPhasePanelStroke,
           );
           if (hudFastPath) {
-            drawRectTrimFast(g, 3, 69, WORLD_WIDTH - 6, BOTTOM_BAR_TOP_Y - 72, 5, 0xfbbf24, flashPhaseStroke);
+            drawRectTrimFast(
+              g,
+              screenInset,
+              66 + screenInset,
+              WORLD_WIDTH - screenInset * 2,
+              BOTTOM_BAR_TOP_Y - 66 - screenInset * 2,
+              screenStrokeW,
+              flashPhaseColor,
+              flashPhaseStroke,
+            );
           } else {
-            g.lineStyle(5, 0xfbbf24, flashPhaseStroke);
-            g.strokeRect(3, 69, WORLD_WIDTH - 6, BOTTOM_BAR_TOP_Y - 72);
+            g.lineStyle(screenStrokeW, flashPhaseColor, flashPhaseStroke);
+            g.strokeRect(
+              screenInset,
+              66 + screenInset,
+              WORLD_WIDTH - screenInset * 2,
+              BOTTOM_BAR_TOP_Y - 66 - screenInset * 2,
+            );
           }
         }
       }

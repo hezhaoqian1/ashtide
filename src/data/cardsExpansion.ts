@@ -242,7 +242,7 @@ export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): 
     case 'resonance_crater_anchor':
       return `${formatOneLinerNumber(eff.anchorDurationSec)} 秒内于落点附近连中 ${formatOneLinerNumber(eff.requiredStacks)} 发（单轮限 +${formatOneLinerNumber(eff.maxStacksPerVolley)} 层，冷却 ${formatOneLinerNumber(eff.cooldownSec)} 秒内不叠层）炸震荡坑：${formatOneLinerNumber(eff.requiredStacks)} × 基伤 × ${formatOneLinerPct(eff.damageScalePerStack)}（上限 ${formatOneLinerNumber(eff.maxDamageCap)}）、${formatOneLinerPct(eff.armorShred)} 破甲并击退 · 偏离锚点直伤 ${formatOneLinerPct(eff.offAnchorDamageMultiplier)} 并重置`;
     case 'capacitor_five_hit_strike':
-      return `蓄满 ${formatOneLinerNumber(eff.hitsRequired)} 层蓄荷（首击换靶 +2、同靶/贯穿次击 +1，单轮限 ${formatOneLinerNumber(eff.maxHitsPerVolley)} 击，冷却 ${formatOneLinerNumber(eff.cooldownSec)} 秒内不计层，2.0 秒未命中每 1.0 秒衰 1 层）降 1 道落雷并链跳 ${formatOneLinerNumber(eff.maxHops - 1)} 名近邻（共 ${formatOneLinerNumber(eff.maxHops)} 击）：每击 ${formatOneLinerNumber(eff.baseDamage)}+${formatOneLinerPct(eff.baseDamageScale)} 基伤按原暴率与暴伤倍率转化（基础上限 ${formatOneLinerNumber(eff.damageCap)} 随整备增伤缩放、${formatOneLinerPct(eff.armorShred)} 破甲）并麻痹 ${formatOneLinerNumber(eff.stunDurationSec)} 秒（抗性折减，单目标 ${formatOneLinerNumber(eff.stunImmunitySec)} 秒免疫）· 常规暴击归零`;
+      return `蓄满 ${formatOneLinerNumber(eff.hitsRequired)} 层蓄荷（换靶 +2、同靶/贯穿 +1，单轮限 ${formatOneLinerNumber(eff.maxHitsPerVolley)}，冷 ${formatOneLinerNumber(eff.cooldownSec)} 秒不计层，断击 2 秒每秒衰 1）降 ${formatOneLinerNumber(eff.maxHops)} 跳链雷：每击 ${formatOneLinerNumber(eff.baseDamage)}+${formatOneLinerPct(eff.baseDamageScale)} 基伤按原暴率与暴伤转化（限 ${formatOneLinerNumber(eff.damageCap)} 吃整备、${formatOneLinerPct(eff.armorShred)} 破甲）并麻痹 ${formatOneLinerNumber(eff.stunDurationSec)} 秒（抗性折减，${formatOneLinerNumber(eff.stunImmunitySec)} 秒免疫）· 常规暴击归零`;
     case 'slag_mine_stake_deploy':
       return `持续开火每 ${formatOneLinerNumber(eff.spawnIntervalSec)} 秒在侧翼公路埋 1 枚地桩（预热 ${formatOneLinerNumber(eff.armingDelaySec)} 秒，上限 ${formatOneLinerNumber(eff.maxActiveStakes)} 枚）：靠近炸 ${formatOneLinerNumber(eff.proximityDamage)} 伤（${formatOneLinerPct(eff.proximityArmorShred)} 破甲，留半时 1.25 秒焦区）；手打（单弹限爆 1 枚并耗 1 贯穿）扩爆 ${formatOneLinerNumber(eff.empoweredDamage)} 伤（${formatOneLinerPct(eff.empoweredArmorShred)} 破甲、微击退）并留 ${formatOneLinerNumber(eff.burnDurationSec)} 秒 ${formatOneLinerNumber(eff.burnDps)} 点/秒 宽焦区（爆伤与焦区均随整备增伤缩放）· 主炮直伤 ${formatOneLinerPct(eff.directDamageMultiplier)} · 弹速 ${formatOneLinerPct(eff.projectileSpeedMultiplier)}`;
     case 'cryo_inversion_redline': {
@@ -1465,7 +1465,7 @@ const CAPACITOR_STRIKE: ExpansionUpgradeCardDef = {
   tags: ['hit_counter', 'chain_stun', 'crit_convert'],
   ruleHook: {
     targetRule: 'impact_trigger', trigger: 'on_hit',
-    ruleChangeSummary: '有效命中满 5 层蓄荷（首击换靶 +2、同靶/贯穿次击 +1，单轮限 2 击，0.85 秒冷却内不计层，2 秒无命中每秒衰 1 层，空劈保 4 层）降链雷 3 击：每击按原暴率与暴伤转破甲雷伤（8+22% 基伤×暴击转化，基础上限 120 随整备增伤、35% 破甲）并麻痹 0.35 秒（1.8 秒免疫）；常规暴击归零（排除余烬/裂口）。',
+    ruleChangeSummary: '命中满 5 层蓄荷（换靶 +2、同靶/贯穿 +1，单轮限 2，0.85 秒冷却内不计层，断击 2 秒每秒衰 1，空劈保 4）降 3 跳链雷：每跳按原暴率与暴伤转雷伤（8+22% 基伤×暴击转化，限 120 随整备增伤、35% 破甲）并麻痹 0.35 秒（1.8 秒免疫）；常规暴击归零（排除余烬/裂口）。',
     playstyleShift: '舍弃随机暴击波动并打破站桩单点——主动左右换靶甩枪每 3 击速发破甲链雷麻痹，单挑执潮者则稳打五击一雷。',
     tradeoffSummary: '常规射击暴击率永久归零，单点同靶蓄能慢且 0.85 秒冷却不计层、2.0 秒断击逐步衰减，单体慢速集火时失去暴击爆发。',
     effects: [{
@@ -1929,7 +1929,7 @@ export const BASE_CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta
     archetype: 'shield',
     rarity: CARD_BY_ID['survival-reactive-counterbarrage']?.rarity ?? 'rare',
     oneLiner: getDynamicBaseOneLiner('survival-reactive-counterbarrage'),
-    cardSummary: '防线挨打零热反击并微排热，但常规开火节奏会明显受扰。',
+    cardSummary: '防线挨打零热反击并微排热，常规开火节奏会明显受扰。',
     detailSummary: getDynamicBaseDetailSummary('survival-reactive-counterbarrage'),
     synergyPartnerIds: ['survival-redline-adrenaline', 'ballistics-ricochet-edge'],
   },
@@ -2055,7 +2055,7 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     archetype: REDLINE_GOVERNOR.archetype,
     rarity: REDLINE_GOVERNOR.rarity,
     oneLiner: REDLINE_GOVERNOR.oneLiner,
-    cardSummary: '压红线开火降热增贯穿，但低于红线变弱、触顶立刻强锁。',
+    cardSummary: '压红线开火降热增贯穿，低于红线变弱且触顶即强锁。',
     detailSummary: buildExpansionCardDetailSummary(REDLINE_GOVERNOR),
     synergyPartnerIds: ['chassis-gearshift-surge', 'ballistics-skewer-rupture'],
   },
@@ -2090,7 +2090,7 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     archetype: OVERKILL_CONCUSSION.archetype,
     rarity: OVERKILL_CONCUSSION.rarity,
     oneLiner: OVERKILL_CONCUSSION.oneLiner,
-    cardSummary: '击杀溢伤沿弹道轰出扇形冲击波击退后排；常规直伤略弱。',
+    cardSummary: '击杀溢伤沿弹道轰扇形震波击退后排；常规直伤略弱。',
     detailSummary: buildExpansionCardDetailSummary(OVERKILL_CONCUSSION),
     synergyPartnerIds: [
       'ballistics-guardrail-bankshot',
@@ -2116,7 +2116,7 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     archetype: ARC_CONDUCTOR.archetype,
     rarity: ARC_CONDUCTOR.rarity,
     oneLiner: ARC_CONDUCTOR.oneLiner,
-    cardSummary: '命中挂导弧磁锚，再击带锚目标拉出破甲电网；直伤下降。',
+    cardSummary: '命中挂导弧磁锚，再击带锚目标拉破甲电网；直伤下降。',
     detailSummary: buildExpansionCardDetailSummary(ARC_CONDUCTOR),
     synergyPartnerIds: [
       'ballistics-arc-pylon-beacon',
@@ -2150,7 +2150,7 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     archetype: ARC_PYLON_BEACON.archetype,
     rarity: ARC_PYLON_BEACON.rarity,
     oneLiner: ARC_PYLON_BEACON.oneLiner,
-    cardSummary: '累产热在路中立导电塔电击，子弹穿塔折电弧；主伤略弱。',
+    cardSummary: '累热在路中立导电塔电击，子弹穿塔折电弧；主伤略弱。',
     detailSummary: buildExpansionCardDetailSummary(ARC_PYLON_BEACON),
     synergyPartnerIds: [
       'ballistics-arc-conductor',
@@ -2185,7 +2185,7 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     archetype: PAIN_SHACKLE.archetype,
     rarity: PAIN_SHACKLE.rarity,
     oneLiner: PAIN_SHACKLE.oneLiner,
-    cardSummary: '连击两怪拴痛链传电伤，每怪限链；直伤略降且挂链增热。',
+    cardSummary: '连击两怪拴痛链传电伤，每怪限链；直伤降且挂链增热。',
     detailSummary: buildExpansionCardDetailSummary(PAIN_SHACKLE),
     synergyPartnerIds: ['ballistics-arc-conductor', 'ballistics-arc-pylon-beacon'],
   },

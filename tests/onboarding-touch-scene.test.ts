@@ -2041,12 +2041,12 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
           r.w === ONBOARDING_BANNER_RECT.w,
       ),
     ).toBe(false);
-    // Spatial road_aim chevrons STILL render at ONBOARDING_ROAD_GUIDE_Y with zero earcut
+    // Spatial road_aim chevrons (2 Pass-0 dark backing + 2 fg) STILL render at ONBOARDING_ROAD_GUIDE_Y with zero earcut
     const roadAimChevrons = ds.hudGfx.fillTriangles.filter(
       (t) => t.y0 === ONBOARDING_ROAD_GUIDE_Y,
     );
-    expect(ds.hudGfx.fillTriangles.length).toBeGreaterThanOrEqual(2);
-    expect(roadAimChevrons.length).toBe(2);
+    expect(ds.hudGfx.fillTriangles.length).toBeGreaterThanOrEqual(4);
+    expect(roadAimChevrons.length).toBe(4);
     expect(ds.hudGfx.fillRoundedRectCalls).toBe(0);
     expect(ds.hudGfx.strokeRoundedRectCalls).toBe(0);
     expect(ds.hudGfx.fillCircleCalls).toBe(0);
