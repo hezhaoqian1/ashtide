@@ -3949,15 +3949,28 @@ export function applyExpansionConditionalDamageSoftCap(
 
   const ruptureMult = 1 + ruptureBonus;
   const condMult = (rawDamage * ruptureMult) / refUnit;
-  if (condMult <= EXPANSION_COND_MULT_SOFT_START) {
-    return rawDamage;
+  let outDmg = rawDamage;
+  if (condMult > EXPANSION_COND_MULT_SOFT_START) {
+    const headroom = EXPANSION_COND_MULT_HARD_CEILING - EXPANSION_COND_MULT_SOFT_START;
+    const excess = condMult - EXPANSION_COND_MULT_SOFT_START;
+    const cappedCondMult =
+      EXPANSION_COND_MULT_SOFT_START + headroom * (excess / (excess + headroom));
+    outDmg = (cappedCondMult * refUnit) / ruptureMult;
   }
-
-  const headroom = EXPANSION_COND_MULT_HARD_CEILING - EXPANSION_COND_MULT_SOFT_START;
-  const excess = condMult - EXPANSION_COND_MULT_SOFT_START;
-  const cappedCondMult =
-    EXPANSION_COND_MULT_SOFT_START + headroom * (excess / (excess + headroom));
-  return (cappedCondMult * refUnit) / ruptureMult;
+  // Combined return-blade + guaranteed-crit anti-nuke guardrail (6.5x -> <= 8.0x of specDmg*tuningMult)
+  if (hasExpansionBoost && safeBladeMult > 1 && critMult > 1) {
+    const baseUnit = specDmg * tuningMult;
+    if (baseUnit > 0) {
+      const totalMult = (outDmg * ruptureMult) / baseUnit;
+      if (totalMult > 6.5) {
+        const totalHeadroom = 1.5;
+        const totalExcess = totalMult - 6.5;
+        const cappedTotalMult = 6.5 + totalHeadroom * (totalExcess / (totalExcess + totalHeadroom));
+        outDmg = (cappedTotalMult * baseUnit) / ruptureMult;
+      }
+    }
+  }
+  return outDmg;
 }
 
 /**
@@ -5715,6 +5728,7 @@ export function onAsherKilledExpansion(
 ): void {
   // Snapshot ember/arc statuses BEFORE releaseAsherEmberCharges clears them so #45 contagion sees them
   const deadEmberCount = Math.max(0, Math.trunc(deadAsher.emberChargeCount ?? 0));
+  const deadEmberTicks = Math.max(0, Math.trunc(deadAsher.emberChargeTicksLeft ?? 0));
   const deadArcTicks = Math.max(0, Math.trunc(deadAsher.arcAnchorTicksLeft ?? 0));
   // Always deduct non-detonated ember charges on death without exploding
   releaseAsherEmberCharges(state, deadAsher);
@@ -5727,7 +5741,7 @@ export function onAsherKilledExpansion(
 
   // #45 灰疫传裂: spread active negative statuses + ash-blight damage on death (before #35 early returns)
   if (em.hasSlagContagion === true && state.phase === 'combat') {
-    handleSlagContagionOnKill(state, deadAsher, deadEmberCount, deadArcTicks, events, callbacks);
+    handleSlagContagionOnKill(state, deadAsher, deadEmberCount, deadEmberTicks, deadArcTicks, events, callbacks);
   }
 
   // #50 破罩反震壁: close-defense kill (excluding #50's own bulwark_slam) within 160 road units (120px) of defenseLineY rebuilds +2 barrier (capped at 8/tide)
@@ -8103,7 +8117,7 @@ function applyContagionEmberCharge(state: SimState, target: Asher, durationTicks
 }
 
 function handleSlagContagionOnKill(
-  state: SimState, deadAsher: Asher, deadEmberCount: number, deadArcTicks: number, events: SimEvent[], callbacks: ExpansionDamageCallbacks,
+  state: SimState, deadAsher: Asher, deadEmberCount: number, deadEmberTicks: number, deadArcTicks: number, events: SimEvent[], callbacks: ExpansionDamageCallbacks,
 ): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasSlagContagion !== true) return;
@@ -8135,11 +8149,13 @@ function handleSlagContagionOnKill(
     : 0;
   const rawDeadSnareMult = Number.isFinite(deadAsher.snareSpeedMult) ? deadAsher.snareSpeedMult! : cm.snareSlowSpeedMult;
   const snareMult = hasSnare ? clamp(sanitizeFinite(rawDeadSnareMult, 0.7, 0.05, 1), 0.05, 1) : 1;
-  const quenchDur = hasQuench ? Math.max(Math.trunc(deadAsher.quenchSlowTicksLeft ?? 0), em.quenchSlowDurationTicks > 0 ? Math.trunc(em.quenchSlowDurationTicks) : 96) : 0;
+  const maxQuenchDur = em.quenchSlowDurationTicks > 0 ? Math.trunc(em.quenchSlowDurationTicks) : 96;
+  const quenchDur = hasQuench ? Math.min(maxQuenchDur, Math.max(1, Math.trunc(deadAsher.quenchSlowTicksLeft ?? 0))) : 0;
   const quenchMult = hasQuench ? clamp(sanitizeFinite(deadAsher.quenchSlowSpeedMult ?? em.quenchSlowSpeedMult, 0.62, 0.05, 1), 0.05, 1) : 1;
-  const slagSlowDur = hasSlagSlow ? Math.max(12, Math.trunc(deadAsher.slagBleedSlowTicksLeft ?? 0)) : 0;
+  const slagSlowDur = hasSlagSlow ? Math.min(90, Math.max(1, Math.trunc(deadAsher.slagBleedSlowTicksLeft ?? 0))) : 0;
   const slagSlowMult = hasSlagSlow ? clamp(sanitizeFinite(deadAsher.slagBleedSlowSpeedMult ?? em.slagBleedSlowSpeedMult ?? SLAG_BLEED_CFG.slowSpeedMultiplier, SLAG_BLEED_CFG.slowSpeedMultiplier, 0.1, 1), 0.1, 1) : 1;
-  const ruptureDur = hasRupture ? Math.max(Math.trunc(deadAsher.ruptureMarkTicksLeft ?? 0), em.skewerRuptureDurationTicks > 0 ? Math.trunc(em.skewerRuptureDurationTicks) : 240) : 0;
+  const maxRuptureDur = em.skewerRuptureDurationTicks > 0 ? Math.trunc(em.skewerRuptureDurationTicks) : 240;
+  const ruptureDur = hasRupture ? Math.min(maxRuptureDur, Math.max(1, Math.trunc(deadAsher.ruptureMarkTicksLeft ?? 0))) : 0;
   const ruptureBonus = hasRupture ? clamp(sanitizeFinite(deadAsher.ruptureBonusRatio ?? em.skewerRuptureIncomingBonus, 0.18, 0, 10), 0, 10) : 0;
   const burnDur = hasBurn
     ? Math.max(
@@ -8149,9 +8165,11 @@ function handleSlagContagionOnKill(
     : 0;
   const burnDps = hasBurn ? Math.max(sanitizeFinite(deadAsher.scorchBurnDps ?? 0, 0, 0, 1_000_000), inBurnZone ? burnZoneQueryDpsScratch : 0) : 0;
   const burnShred = hasBurn ? Math.max(clamp(sanitizeFinite(deadAsher.scorchBurnArmorShred ?? 0, 0, 0, 1), 0, 1), inBurnZone ? burnZoneQueryShredScratch : 0.35) : 0.35;
-  const arcDur = hasArc ? Math.max(deadArcTicks, em.arcAnchorDurationTicks > 0 ? Math.trunc(em.arcAnchorDurationTicks) : 270) : 0;
-  const emberDur = hasEmber ? (em.emberChargeDurationTicks > 0 ? Math.trunc(em.emberChargeDurationTicks) : 360) : 0;
-  const shredDebuffDur = hasShredDebuff ? Math.max(Math.trunc(deadAsher.shredResonanceTicksLeft ?? 0), (em.shredResonanceDebuffTicks ?? 0) > 0 ? Math.trunc(em.shredResonanceDebuffTicks!) : 180) : 0;
+  const maxArcDur = em.arcAnchorDurationTicks > 0 ? Math.trunc(em.arcAnchorDurationTicks) : 270;
+  const arcDur = hasArc ? Math.min(maxArcDur, Math.max(1, deadArcTicks)) : 0;
+  const emberDur = hasEmber ? Math.min(180, Math.max(1, deadEmberTicks > 0 ? deadEmberTicks : 180)) : 0;
+  const maxShredDebuffDur = (em.shredResonanceDebuffTicks ?? 0) > 0 ? Math.trunc(em.shredResonanceDebuffTicks!) : 180;
+  const shredDebuffDur = hasShredDebuff ? Math.min(maxShredDebuffDur, Math.max(1, Math.trunc(deadAsher.shredResonanceTicksLeft ?? 0))) : 0;
   const shredDebuffRed = hasShredDebuff ? clamp(sanitizeFinite(deadAsher.shredResonanceReduction ?? em.shredResonanceMitigationReduction ?? 0.25, 0.25, 0, 1), 0, 1) : 0;
 
   try {
@@ -8190,14 +8208,22 @@ function handleSlagContagionOnKill(
           }
         }
         if (hasQuench) {
-          const curTicks = Number.isFinite(target.quenchSlowTicksLeft) && target.quenchSlowTicksLeft! > 0 ? target.quenchSlowTicksLeft! : 0;
-          target.quenchSlowTicksLeft = Math.max(curTicks, quenchDur);
-          target.quenchSlowSpeedMult = curTicks > 0 && Number.isFinite(target.quenchSlowSpeedMult) && target.quenchSlowSpeedMult! > 0 ? Math.min(target.quenchSlowSpeedMult!, quenchMult) : quenchMult;
+          const isBossTarget = target.isBoss || target.tidebringerId !== undefined;
+          const appliedQuenchDur = isBossTarget ? Math.floor(quenchDur * 0.5) : quenchDur;
+          if (appliedQuenchDur > 0) {
+            const curTicks = Number.isFinite(target.quenchSlowTicksLeft) && target.quenchSlowTicksLeft! > 0 ? target.quenchSlowTicksLeft! : 0;
+            target.quenchSlowTicksLeft = Math.max(curTicks, appliedQuenchDur);
+            target.quenchSlowSpeedMult = curTicks > 0 && Number.isFinite(target.quenchSlowSpeedMult) && target.quenchSlowSpeedMult! > 0 ? Math.min(target.quenchSlowSpeedMult!, quenchMult) : quenchMult;
+          }
         }
         if (hasSlagSlow) {
-          const curTicks = Number.isFinite(target.slagBleedSlowTicksLeft) && target.slagBleedSlowTicksLeft! > 0 ? target.slagBleedSlowTicksLeft! : 0;
-          target.slagBleedSlowTicksLeft = Math.max(curTicks, slagSlowDur);
-          target.slagBleedSlowSpeedMult = curTicks > 0 && Number.isFinite(target.slagBleedSlowSpeedMult) && target.slagBleedSlowSpeedMult! > 0 ? Math.min(target.slagBleedSlowSpeedMult!, slagSlowMult) : slagSlowMult;
+          const isBossTarget = target.isBoss || target.tidebringerId !== undefined;
+          const appliedSlagSlowDur = isBossTarget ? Math.floor(slagSlowDur * 0.5) : slagSlowDur;
+          if (appliedSlagSlowDur > 0) {
+            const curTicks = Number.isFinite(target.slagBleedSlowTicksLeft) && target.slagBleedSlowTicksLeft! > 0 ? target.slagBleedSlowTicksLeft! : 0;
+            target.slagBleedSlowTicksLeft = Math.max(curTicks, appliedSlagSlowDur);
+            target.slagBleedSlowSpeedMult = curTicks > 0 && Number.isFinite(target.slagBleedSlowSpeedMult) && target.slagBleedSlowSpeedMult! > 0 ? Math.min(target.slagBleedSlowSpeedMult!, slagSlowMult) : slagSlowMult;
+          }
         }
         if (hasRupture) {
           const curTicks = Number.isFinite(target.ruptureMarkTicksLeft) && target.ruptureMarkTicksLeft! > 0 ? target.ruptureMarkTicksLeft! : 0;
@@ -8298,13 +8324,12 @@ export function getEmergencyBulkheadFireRateMultExpansion(state: SimState): numb
   return sanitizeFinite(em.bulkheadFireRateBoostMult ?? BULKHEAD_CFG.fireRateBoostMultiplier, BULKHEAD_CFG.fireRateBoostMultiplier, 0.1, 10);
 }
 
-export function computeSurvivalFireRateMultExpansion(
+export function computeEffectiveMissingTenPctForAdrenaline(
   state: SimState,
-  missingTenPct: number,
+  rawMissingTenPct: number,
 ): number {
-  let effectiveMissingTenPct = missingTenPct;
   // When #59 weld_drone_bay is active, count active regenerating barrier toward #03 effective vitality
-  // so 1-HP barrier-camping behind #59+#53 cannot sustain full ~2.29x adrenaline overdrive.
+  // symmetrically for BOTH fire-rate overdrive AND missing-HP heat surcharge (zero baseline drift).
   if (state.expansionMods?.hasWeldDroneBay === true) {
     const barHp = sanitizeFinite(state.cardMods?.ventBarrierHp, 0, 0, 1_000_000_000);
     if (barHp > 0) {
@@ -8312,10 +8337,18 @@ export function computeSurvivalFireRateMultExpansion(
       const safeHp = sanitizeFinite(state.hp, safeMaxHp, 0, safeMaxHp);
       if (safeMaxHp > 0) {
         const effectiveHp = Math.min(safeMaxHp, safeHp + barHp);
-        effectiveMissingTenPct = clamp(((safeMaxHp - effectiveHp) / safeMaxHp) * 10, 0, 10);
+        return clamp(((safeMaxHp - effectiveHp) / safeMaxHp) * 10, 0, 10);
       }
     }
   }
+  return rawMissingTenPct;
+}
+
+export function computeSurvivalFireRateMultExpansion(
+  state: SimState,
+  missingTenPct: number,
+): number {
+  const effectiveMissingTenPct = computeEffectiveMissingTenPctForAdrenaline(state, missingTenPct);
   const missingHpFireRateMult =
     1 + effectiveMissingTenPct * sanitizeFinite(state.cardMods?.missingHpFireRatePer10Pct, 0, 0, 100);
   const bulkheadFireRateMult = getEmergencyBulkheadFireRateMultExpansion(state);

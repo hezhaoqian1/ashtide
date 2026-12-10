@@ -369,6 +369,7 @@ import {
   WORLD_WIDTH,
   clampThrottleTier,
   computeCombinedCardFireRateMultExpansion,
+  computeEffectiveMissingTenPctForAdrenaline,
   computeExpansionPassiveCoolMult,
   computeExpansionThrottleFireRateMult,
   computeHeatFlareVentCoolAmount,
@@ -39334,10 +39335,14 @@ export class AshtideScene extends Phaser.Scene {
         expansionHeatMult *= shackleHeatMult;
       }
     }
+    const effectiveMissingTenPct = computeEffectiveMissingTenPctForAdrenaline(
+      this.sim,
+      missingTenPct,
+    );
     const effectiveHeatPerShot = clamp(
       baseHeatPerShot *
         tierSpec.heatPerShotMult *
-        (1 + missingTenPct * missingHeatBonus) *
+        (1 + effectiveMissingTenPct * missingHeatBonus) *
         expansionHeatMult,
       0,
       1_000_000,
