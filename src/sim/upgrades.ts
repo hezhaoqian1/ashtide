@@ -291,6 +291,26 @@ function clearStoredCardPool(state: SimState): void {
   }
 }
 
+function isValidUpgradeCardEntry(card: unknown): card is AnyUpgradeCardDef {
+  if (card === null || card === undefined || typeof card !== 'object') {
+    return false;
+  }
+  if (!Object.prototype.hasOwnProperty.call(card, 'id')) {
+    return false;
+  }
+  const candidate = card as Partial<AnyUpgradeCardDef>;
+  return (
+    typeof candidate.id === 'string' &&
+    candidate.ruleHook !== null &&
+    candidate.ruleHook !== undefined &&
+    typeof candidate.ruleHook === 'object' &&
+    Array.isArray(candidate.ruleHook.effects) &&
+    candidate.draftPolicy !== null &&
+    candidate.draftPolicy !== undefined &&
+    typeof candidate.draftPolicy === 'object'
+  );
+}
+
 export function registerUpgradeCards(
   state: SimState,
   cards: readonly AnyUpgradeCardDef[],
@@ -312,11 +332,17 @@ export function registerUpgradeCards(
 
   const seen = new Set<string>();
   const uniqueIds: string[] = [];
+  const uniqueCards: AnyUpgradeCardDef[] = [];
   for (let i = 0; i < cards.length; i += 1) {
-    const id = cards[i]?.id;
-    if (typeof id === 'string' && !seen.has(id)) {
+    const card = cards[i];
+    if (!isValidUpgradeCardEntry(card)) {
+      continue;
+    }
+    const id = card.id;
+    if (!seen.has(id)) {
       seen.add(id);
       uniqueIds.push(id);
+      uniqueCards.push(card);
     }
   }
 
@@ -329,7 +355,7 @@ export function registerUpgradeCards(
     return;
   }
 
-  upgradeCardsRegistry.set(state, cards);
+  upgradeCardsRegistry.set(state, uniqueCards);
   if (isDefaultBaseCardIds(uniqueIds)) {
     clearStoredCardPool(state);
     return;

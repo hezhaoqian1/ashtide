@@ -1382,6 +1382,7 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
     const dupSim = createSimState(SEED, { upgradeCards: dupBasePool });
     expect(dupSim.expansionMods).toBeUndefined();
     expect(hashSimState(dupSim)).toBe(defaultHash);
+    expect(resolveRegisteredCardPool(dupSim).map((c) => c.id)).toEqual(defaultIds);
 
     // Idempotent across structuredClone -> re-register
     const dupClone = structuredClone(dupSim);
@@ -1592,5 +1593,153 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
     expect(choices[0]!.rarity).toBe('rare');
     expect(choices[0]!.archetype).toBe('blast');
     expect(choices[0]!.oneLiner).toBe('x');
+  });
+
+  it('18. [Wave-5 P2 & NIT Regression] registerUpgradeCards & createSimState cache a sanitized, deduplicated, caller-isolated snapshot across mixed invalid pools, caller mutation, duplicate IDs, includeExpansionCards merge, and startTide fast-forward', () => {
+    const SEED = 20261818;
+    const validCard = UPGRADE_CARDS[0]!;
+    const defaultIds = UPGRADE_CARDS.map((c) => c.id);
+
+    // 18A. Mixed [null, {}, malformed-id-only, validCard] does not crash live sim or startTide: 2 fast-forward
+    const mixedInput = [
+      null as unknown as UpgradeCardDef,
+      {} as unknown as UpgradeCardDef,
+      { id: 'malformed-missing-fields' } as unknown as UpgradeCardDef,
+      validCard,
+    ];
+    const mixedSim = createSimState(SEED, { upgradeCards: mixedInput });
+    const mixedClone = structuredClone(mixedSim);
+    expect(resolveRegisteredCardPool(mixedSim).map((c) => c.id)).toEqual([validCard.id]);
+    expect(resolveRegisteredCardPool(mixedClone).map((c) => c.id)).toEqual([validCard.id]);
+    expect(() => countEligibleUpgrades(mixedSim)).not.toThrow();
+    expect(countEligibleUpgrades(mixedSim)).toBe(1);
+    expect(countEligibleUpgrades(mixedClone)).toBe(1);
+    expect(() => rollUpgradeChoices(mixedSim, 3)).not.toThrow();
+    expect(rollUpgradeChoices(mixedSim, 3).map((c) => c.id)).toEqual([validCard.id]);
+    expect(rollUpgradeChoices(mixedClone, 3).map((c) => c.id)).toEqual([validCard.id]);
+
+    let ffMixedSim!: SimState;
+    expect(() => {
+      ffMixedSim = createSimState(SEED, {
+        startTide: 2,
+        totalTides: 3,
+        upgradeCards: [
+          null as unknown as UpgradeCardDef,
+          {} as unknown as UpgradeCardDef,
+          validCard,
+        ],
+      });
+    }).not.toThrow();
+    expect(ffMixedSim.tide).toBe(2);
+    expect(resolveRegisteredCardPool(ffMixedSim).map((c) => c.id)).toEqual([validCard.id]);
+    expect(ffMixedSim.appliedUpgrades).toEqual([validCard.id]);
+
+    // 18B. Caller-array mutation after createSimState (push gated cards / truncate to empty) cannot diverge live sim from structuredClone or leak gated cards
+    const starterPool = UPGRADE_CARDS.filter((c) => !META_GATED_CARD_IDS.has(c.id));
+    const gatedCards = UPGRADE_CARDS.filter((c) => META_GATED_CARD_IDS.has(c.id));
+    expect(gatedCards.length).toBe(META_GATED_CARD_IDS.size);
+    const expectedStarterIds = starterPool.map((c) => c.id);
+
+    const mutatedPushSim = createSimState(SEED + 1, {
+      upgradeCards: starterPool,
+      totalTides: 2,
+    });
+    const mutatedPushClone = structuredClone(mutatedPushSim);
+    expect(hashSimState(mutatedPushSim)).toBe(hashSimState(mutatedPushClone));
+
+    // Mutate caller array by pushing locked gated cards AFTER createSimState
+    starterPool.push(...gatedCards);
+    expect(resolveRegisteredCardPool(mutatedPushSim).map((c) => c.id)).toEqual(expectedStarterIds);
+    expect(resolveRegisteredCardPool(mutatedPushClone).map((c) => c.id)).toEqual(
+      expectedStarterIds,
+    );
+
+    let sawRuleDraft = false;
+    let postDraftTicks = 0;
+    for (let t = 0; t < 2400; t += 1) {
+      if (mutatedPushSim.phase === 'upgrade' && mutatedPushSim.activeDraftKind === 'rule_card') {
+        sawRuleDraft = true;
+        for (const choice of mutatedPushSim.upgradeChoices) {
+          expect(META_GATED_CARD_IDS.has(choice.id)).toBe(false);
+        }
+        for (const choice of mutatedPushClone.upgradeChoices) {
+          expect(META_GATED_CARD_IDS.has(choice.id)).toBe(false);
+        }
+      }
+      const input = scriptedInputForState(mutatedPushSim, t);
+      stepSim(mutatedPushSim, input);
+      stepSim(mutatedPushClone, input);
+      expect(hashSimState(mutatedPushSim), `caller-push replay tick ${t + 1}`).toBe(
+        hashSimState(mutatedPushClone),
+      );
+      if (mutatedPushSim.phase === 'victory' || mutatedPushSim.phase === 'defeat') {
+        break;
+      }
+      if (sawRuleDraft && mutatedPushSim.phase === 'combat') {
+        postDraftTicks += 1;
+        if (postDraftTicks >= 120) {
+          break;
+        }
+      }
+    }
+    expect(sawRuleDraft).toBe(true);
+
+    // Also test truncating caller array to length 0 (both subset and default-ID copy)
+    const shrinkablePool = [...UPGRADE_CARDS.slice(0, 5)];
+    const expectedShrinkIds = shrinkablePool.map((c) => c.id);
+    const shrinkSim = createSimState(SEED + 2, { upgradeCards: shrinkablePool });
+    const shrinkClone = structuredClone(shrinkSim);
+    shrinkablePool.length = 0;
+    expect(resolveRegisteredCardPool(shrinkSim).map((c) => c.id)).toEqual(expectedShrinkIds);
+    expect(countEligibleUpgrades(shrinkSim)).toBe(countEligibleUpgrades(shrinkClone));
+    expect(countEligibleUpgrades(shrinkSim)).toBeGreaterThan(0);
+
+    const baseCopy = [...UPGRADE_CARDS];
+    const baseCopySim = createSimState(SEED + 3, { upgradeCards: baseCopy });
+    baseCopy.length = 0;
+    expect(resolveRegisteredCardPool(baseCopySim).map((c) => c.id)).toEqual(defaultIds);
+
+    // 18C. Duplicate-ID base & custom pools return deduplicated snapshots on both live sim and structuredClone
+    const dupBasePool = [...UPGRADE_CARDS, validCard];
+    const dupBaseSim = createSimState(SEED + 4, { upgradeCards: dupBasePool });
+    const dupBaseClone = structuredClone(dupBaseSim);
+    expect(resolveRegisteredCardPool(dupBaseSim)).toHaveLength(UPGRADE_CARDS.length);
+    expect(resolveRegisteredCardPool(dupBaseSim).map((c) => c.id)).toEqual(defaultIds);
+    expect(resolveRegisteredCardPool(dupBaseClone).map((c) => c.id)).toEqual(defaultIds);
+
+    const dupCustomPool = [UPGRADE_CARDS[0]!, UPGRADE_CARDS[1]!, UPGRADE_CARDS[0]!];
+    const dupCustomSim = createSimState(SEED + 5, { upgradeCards: dupCustomPool });
+    const dupCustomClone = structuredClone(dupCustomSim);
+    expect(resolveRegisteredCardPool(dupCustomSim).map((c) => c.id)).toEqual([
+      UPGRADE_CARDS[0]!.id,
+      UPGRADE_CARDS[1]!.id,
+    ]);
+    expect(resolveRegisteredCardPool(dupCustomClone).map((c) => c.id)).toEqual([
+      UPGRADE_CARDS[0]!.id,
+      UPGRADE_CARDS[1]!.id,
+    ]);
+
+    // 18D. Mixed invalid entries with includeExpansionCards: true + startTide: 2 merge cleanly without throwing or blocking real expansion cards
+    let mergedSim!: SimState;
+    expect(() => {
+      mergedSim = createSimState(SEED + 6, {
+        includeExpansionCards: true,
+        startTide: 2,
+        totalTides: 3,
+        upgradeCards: [
+          null as unknown as UpgradeCardDef,
+          {} as unknown as UpgradeCardDef,
+          { id: EXPANSION_IMPLEMENTED_CARDS[0]!.id } as unknown as UpgradeCardDef,
+          validCard,
+          validCard,
+        ],
+      });
+    }).not.toThrow();
+    const expectedMergedIds = [validCard.id, ...EXPANSION_IMPLEMENTED_CARDS.map((c) => c.id)];
+    const mergedClone = structuredClone(mergedSim);
+    expect(resolveRegisteredCardPool(mergedSim).map((c) => c.id)).toEqual(expectedMergedIds);
+    expect(resolveRegisteredCardPool(mergedClone).map((c) => c.id)).toEqual(expectedMergedIds);
+    expect(() => countEligibleUpgrades(mergedSim)).not.toThrow();
+    expect(countEligibleUpgrades(mergedSim)).toBe(countEligibleUpgrades(mergedClone));
   });
 });

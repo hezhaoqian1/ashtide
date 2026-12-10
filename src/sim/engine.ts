@@ -14215,7 +14215,23 @@ export function createSimState(
     const seenIds = new Set<string>();
     const merged: AnyUpgradeCardDef[] = [];
     for (let i = 0; i < options.upgradeCards.length; i += 1) {
-      const card = options.upgradeCards[i]!;
+      const card = options.upgradeCards[i];
+      if (
+        card === null ||
+        card === undefined ||
+        typeof card !== 'object' ||
+        !Object.prototype.hasOwnProperty.call(card, 'id') ||
+        typeof card.id !== 'string' ||
+        card.ruleHook === null ||
+        card.ruleHook === undefined ||
+        typeof card.ruleHook !== 'object' ||
+        !Array.isArray(card.ruleHook.effects) ||
+        card.draftPolicy === null ||
+        card.draftPolicy === undefined ||
+        typeof card.draftPolicy !== 'object'
+      ) {
+        continue;
+      }
       if (!seenIds.has(card.id)) {
         seenIds.add(card.id);
         merged.push(card);
@@ -14250,7 +14266,8 @@ export function createSimState(
   ) {
     fastForwardSimToTide(state, rawStartTide, {
       tideProvider,
-      upgradeCards: effectiveUpgradeCards,
+      upgradeCards:
+        effectiveUpgradeCards !== undefined ? resolveRegisteredCardPool(state) : undefined,
       fieldTunings: options.fieldTunings,
     });
   } else {
