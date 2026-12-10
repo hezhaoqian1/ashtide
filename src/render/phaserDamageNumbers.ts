@@ -965,8 +965,9 @@ export class PhaserDamageNumberRenderer {
       this.drawCritImpactSlash(ox, oy, cx, cy, slashAlpha, flashIntensity);
     }
 
-    // 2. Slim translucent 45-degree chamfered obsidian plate (#120D0A, 0.72 alpha)
-    //    backed by +2.0px expanded #0E1116 fill-only outer dark contour (zero strokePath, WCAG >= 3.05:1)
+    // 2. Strict 2-Pass crit plate + corner gleams + protruding '暴击' tab:
+    //    Pass 1 paints ALL #0E1116 dark contours/backings and #120D0A obsidian plate fill
+    //    BEFORE Pass 2 paints ANY #FFE066 gold or #FF6B2B orange foregrounds (zero cutouts, zero strokePath).
     const cSmall = 4;
     const cBig = 7.5;
     const borderW = Math.max(1.5, 1.8 * Math.min(scale, 1.25));
@@ -976,6 +977,9 @@ export class PhaserDamageNumberRenderer {
     const oHalfH = halfH + plateBackPad;
     const oCSmall = cSmall + chamferPad;
     const oCBig = cBig + chamferPad;
+    const hasFastTri = typeof g.fillTriangle === 'function';
+
+    // Pass 1A: +2.0px expanded #0E1116 fill-only outer plate dark contour (WCAG >= 3.05:1)
     buf[0] = -oHalfW + oCSmall;
     buf[1] = -oHalfH;
     buf[2] = oHalfW - oCBig;
@@ -995,6 +999,7 @@ export class PhaserDamageNumberRenderer {
     g.fillStyle(COLOR_STROKE, 0.9 * alpha);
     fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
 
+    // Pass 1B: Slim translucent 45-degree chamfered obsidian plate fill (#120D0A, 0.72 alpha)
     buf[0] = -halfW + cSmall;
     buf[1] = -halfH;
     buf[2] = halfW - cBig;
@@ -1012,8 +1017,8 @@ export class PhaserDamageNumberRenderer {
     buf[14] = -halfW;
     buf[15] = -halfH + cSmall;
 
-    if (typeof g.fillTriangle === 'function') {
-      const proj = this.projScratch;
+    const proj = this.projScratch;
+    if (hasFastTri) {
       for (let i = 0; i < 8; i += 1) {
         const sx = buf[i * 2]! * scale;
         const sy = buf[i * 2 + 1]! * scale;
@@ -1021,7 +1026,7 @@ export class PhaserDamageNumberRenderer {
         proj[i * 2 + 1] = cy + sx * sin + sy * cos;
       }
 
-      // Plate fill via 6 convex triangles (already projected once)
+      // Plate fill via 6 convex triangles (projected once into projScratch, reused in Pass 2)
       g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha);
       const p0x = proj[0]!;
       const p0y = proj[1]!;
@@ -1035,8 +1040,48 @@ export class PhaserDamageNumberRenderer {
           proj[(i + 1) * 2 + 1]!,
         );
       }
+    } else {
+      g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha);
+      fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
+    }
 
-      // Outer scorching gold border (#FFE066) under a single fillStyle call
+    // Pass 1C: Diagonal corner gleam dark backings (WCAG >= 4.1:1 over Bulwark aura)
+    const gleamBackAlpha = alpha * 0.88;
+    projectLocal(cx, cy, halfW - 3.5, -halfH + 3.5, cos, sin, scale, this.ptA);
+    projectLocal(cx, cy, halfW + 4.5, -halfH - 3, cos, sin, scale, this.ptB);
+    const trX0 = this.ptA.x;
+    const trY0 = this.ptA.y;
+    const trX1 = this.ptB.x;
+    const trY1 = this.ptB.y;
+    fillThickSegment(g, trX0, trY0, trX1, trY1, 3.6, COLOR_STROKE, gleamBackAlpha);
+
+    projectLocal(cx, cy, -halfW + 3.5, halfH - 3.5, cos, sin, scale, this.ptA);
+    projectLocal(cx, cy, -halfW - 4.5, halfH + 3, cos, sin, scale, this.ptB);
+    const blX0 = this.ptA.x;
+    const blY0 = this.ptA.y;
+    const blX1 = this.ptB.x;
+    const blY1 = this.ptB.y;
+    fillThickSegment(g, blX0, blY0, blX1, blY1, 3.6, COLOR_STROKE, gleamBackAlpha);
+
+    // Pass 1D: Protruding '暴击' tab +2.0px expanded #0E1116 fill-only outer dark contour
+    const tabLeft = -halfW + 3;
+    const tabRight = -halfW + 39;
+    const tabTop = -halfH - 11;
+    const tabBottom = -halfH + 1.5;
+    const tabBackPad = Math.max(2.0, 1.7 / scale);
+    buf[0] = tabLeft + 3 - tabBackPad;
+    buf[1] = tabTop - tabBackPad;
+    buf[2] = tabRight + tabBackPad;
+    buf[3] = tabTop - tabBackPad;
+    buf[4] = tabRight - 3 + tabBackPad;
+    buf[5] = tabBottom + tabBackPad;
+    buf[6] = tabLeft - tabBackPad;
+    buf[7] = tabBottom + tabBackPad;
+    g.fillStyle(COLOR_STROKE, 0.9 * alpha);
+    fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
+
+    // Pass 2A: Outer scorching gold border (#FFE066) strictly after all Pass-1 dark backings
+    if (hasFastTri) {
       const halfBorder = borderW * 0.5;
       g.fillStyle(COLOR_CRIT_GOLD, alpha);
       for (let i = 0; i < 8; i += 1) {
@@ -1058,14 +1103,28 @@ export class PhaserDamageNumberRenderer {
         g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
       }
     } else {
-      g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha);
-      fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
+      buf[0] = -halfW + cSmall;
+      buf[1] = -halfH;
+      buf[2] = halfW - cBig;
+      buf[3] = -halfH;
+      buf[4] = halfW;
+      buf[5] = -halfH + cBig;
+      buf[6] = halfW;
+      buf[7] = halfH - cSmall;
+      buf[8] = halfW - cSmall;
+      buf[9] = halfH;
+      buf[10] = -halfW + cBig;
+      buf[11] = halfH;
+      buf[12] = -halfW;
+      buf[13] = halfH - cBig;
+      buf[14] = -halfW;
+      buf[15] = -halfH + cSmall;
       g.lineStyle(borderW, COLOR_CRIT_GOLD, alpha);
       traceFlatPoly(g, cx, cy, cos, sin, scale, buf, 8, this.ptScratch);
       g.strokePath();
     }
 
-    // Left 2.8px incandescent orange energy bar (#FF6B2B)
+    // Pass 2B: Left 2.8px incandescent orange energy bar (#FF6B2B)
     buf[0] = -halfW + 2.5;
     buf[1] = -halfH + 4.5;
     buf[2] = -halfW + 5.3;
@@ -1077,36 +1136,11 @@ export class PhaserDamageNumberRenderer {
     g.fillStyle(COLOR_CRIT_ACCENT, alpha);
     fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
 
-    // Crisp diagonal corner gleams with dark backing (compact, zero clutter, WCAG >= 4.1:1 over Bulwark aura)
-    const gleamBackAlpha = alpha * 0.88;
-    projectLocal(cx, cy, halfW - 3.5, -halfH + 3.5, cos, sin, scale, this.ptA);
-    projectLocal(cx, cy, halfW + 4.5, -halfH - 3, cos, sin, scale, this.ptB);
-    fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 3.6, COLOR_STROKE, gleamBackAlpha);
-    fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 1.6, COLOR_CRIT_GOLD, alpha * 0.88);
+    // Pass 2C: Crisp diagonal corner gleam foreground strokes
+    fillThickSegment(g, trX0, trY0, trX1, trY1, 1.6, COLOR_CRIT_GOLD, alpha * 0.88);
+    fillThickSegment(g, blX0, blY0, blX1, blY1, 1.6, COLOR_CRIT_ACCENT, alpha * 0.88);
 
-    projectLocal(cx, cy, -halfW + 3.5, halfH - 3.5, cos, sin, scale, this.ptA);
-    projectLocal(cx, cy, -halfW - 4.5, halfH + 3, cos, sin, scale, this.ptB);
-    fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 3.6, COLOR_STROKE, gleamBackAlpha);
-    fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 1.6, COLOR_CRIT_ACCENT, alpha * 0.88);
-
-    // 3. Top-left slanted '暴击' orange-red micro-tab + gold top edge (WCAG AA dark ink)
-    //    backed by +2.0px expanded #0E1116 fill-only outer dark contour (zero strokePath)
-    const tabLeft = -halfW + 3;
-    const tabRight = -halfW + 39;
-    const tabTop = -halfH - 11;
-    const tabBottom = -halfH + 1.5;
-    const tabBackPad = Math.max(2.0, 1.7 / scale);
-    buf[0] = tabLeft + 3 - tabBackPad;
-    buf[1] = tabTop - tabBackPad;
-    buf[2] = tabRight + tabBackPad;
-    buf[3] = tabTop - tabBackPad;
-    buf[4] = tabRight - 3 + tabBackPad;
-    buf[5] = tabBottom + tabBackPad;
-    buf[6] = tabLeft - tabBackPad;
-    buf[7] = tabBottom + tabBackPad;
-    g.fillStyle(COLOR_STROKE, 0.9 * alpha);
-    fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
-
+    // Pass 2D: Top-left slanted '暴击' orange-red micro-tab + gold top edge (WCAG AA dark ink)
     buf[0] = tabLeft + 3;
     buf[1] = tabTop;
     buf[2] = tabRight;

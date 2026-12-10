@@ -106,6 +106,14 @@ const BREACHFANG_SUBTITLE = '熔牙高频冲锋 · 趁蓄力前摇红线集火�
 const ASHENCROWN_SUBTITLE = '终潮降临 · 三律改写全局规则';
 const GENERIC_BOSS_SUBTITLE = '重甲执潮单位压境 · 清理中路防线';
 const EMPTY_NOTCHES: readonly number[] = [];
+const MAX_PENDING_INCOMING_SHIFTS = 4;
+
+interface MutablePendingIncomingShift {
+  bossId: number | null;
+  fromForm: BossFormIndex;
+  toForm: BossFormIndex;
+  tidebringerId: string | undefined;
+}
 
 export type BossFormIndex = 1 | 2 | 3;
 export type AshencrownLawKind = TidebringerRuleOverride['kind'];
@@ -1188,10 +1196,9 @@ export class BossPresentationController {
   private shatteredNotchRatio: number | null = null;
   private shatteredNotchRemainingMs = 0;
   private explicitShiftLatch = false;
-  private pendingIncomingShiftBossId: number | null = null;
-  private pendingIncomingShiftFromForm: BossFormIndex = 1;
-  private pendingIncomingShiftToForm: BossFormIndex = 1;
-  private pendingIncomingShiftTidebringerId: string | undefined = undefined;
+  private awaitingSnapshotPhaseForm: BossFormIndex | null = null;
+  private readonly pendingIncomingShifts: readonly MutablePendingIncomingShift[];
+  private pendingIncomingShiftCursor = 0;
 
   private lastFlashEnabled = true;
   private lastFlashIntensity = 1;
@@ -1202,6 +1209,17 @@ export class BossPresentationController {
   private cachedSubtitle = GENERIC_BOSS_SUBTITLE;
 
   constructor() {
+    const pendingIncomingShifts: MutablePendingIncomingShift[] = [];
+    for (let i = 0; i < MAX_PENDING_INCOMING_SHIFTS; i += 1) {
+      pendingIncomingShifts.push({
+        bossId: null,
+        fromForm: 1,
+        toForm: 1,
+        tidebringerId: undefined,
+      });
+    }
+    this.pendingIncomingShifts = pendingIncomingShifts;
+
     this.walkInScratch = {
       renderY: 0,
       entryProgress: 0,
@@ -1316,6 +1334,7 @@ export class BossPresentationController {
     this.shatteredNotchRatio = null;
     this.shatteredNotchRemainingMs = 0;
     this.explicitShiftLatch = false;
+    this.awaitingSnapshotPhaseForm = null;
     this.clearPendingIncomingShift();
 
     this.cachedRawBossName = '';
@@ -1387,10 +1406,17 @@ export class BossPresentationController {
   }
 
   private clearPendingIncomingShift(): void {
-    this.pendingIncomingShiftBossId = null;
-    this.pendingIncomingShiftFromForm = 1;
-    this.pendingIncomingShiftToForm = 1;
-    this.pendingIncomingShiftTidebringerId = undefined;
+    for (let i = 0; i < MAX_PENDING_INCOMING_SHIFTS; i += 1) {
+      const slot = this.pendingIncomingShifts[i];
+      if (slot === undefined) {
+        continue;
+      }
+      slot.bossId = null;
+      slot.fromForm = 1;
+      slot.toForm = 1;
+      slot.tidebringerId = undefined;
+    }
+    this.pendingIncomingShiftCursor = 0;
   }
 
   /**
@@ -1413,25 +1439,47 @@ export class BossPresentationController {
     const scopedBossId = typeof bossId === 'number' && Number.isFinite(bossId) ? bossId : null;
     const isDistinctIncomingBoss = scopedBossId !== null && scopedBossId !== this.trackedBossId;
     if (isDistinctIncomingBoss) {
-      // [R45-P1-3] Stage distinct incoming Boss shifts without mutating live tracked-Boss bar/VFX or kill-drain state
-      if (
-        this.pendingIncomingShiftBossId === scopedBossId &&
-        normalizedTo <= this.pendingIncomingShiftToForm
-      ) {
+      // [R45-P1-3 / R47-C2-1] Stage distinct incoming Boss shifts in a fixed 4-slot zero-GC pool
+      // without mutating live tracked-Boss bar/VFX or kill-drain state, and without same-tick overwrites.
+      let matchedSlot: MutablePendingIncomingShift | null = null;
+      let freeSlot: MutablePendingIncomingShift | null = null;
+      for (let i = 0; i < MAX_PENDING_INCOMING_SHIFTS; i += 1) {
+        const slot = this.pendingIncomingShifts[i];
+        if (slot === undefined) {
+          continue;
+        }
+        if (slot.bossId === scopedBossId) {
+          matchedSlot = slot;
+          break;
+        }
+        if (freeSlot === null && slot.bossId === null) {
+          freeSlot = slot;
+        }
+      }
+
+      if (matchedSlot !== null) {
+        if (normalizedTo <= matchedSlot.toForm) {
+          return this.barState;
+        }
+        matchedSlot.toForm = normalizedTo;
+        if (tidebringerId !== undefined) {
+          matchedSlot.tidebringerId = tidebringerId;
+        }
         return this.barState;
       }
-      const isEscalatingSamePending = this.pendingIncomingShiftBossId === scopedBossId;
-      this.pendingIncomingShiftBossId = scopedBossId;
-      this.pendingIncomingShiftFromForm = isEscalatingSamePending
-        ? this.pendingIncomingShiftFromForm
-        : normalizedFrom;
-      this.pendingIncomingShiftToForm = normalizedTo;
-      this.pendingIncomingShiftTidebringerId =
-        tidebringerId !== undefined
-          ? tidebringerId
-          : isEscalatingSamePending
-            ? this.pendingIncomingShiftTidebringerId
-            : undefined;
+
+      let targetSlot = freeSlot;
+      if (targetSlot === null) {
+        targetSlot = this.pendingIncomingShifts[this.pendingIncomingShiftCursor] ?? null;
+        this.pendingIncomingShiftCursor =
+          (this.pendingIncomingShiftCursor + 1) % MAX_PENDING_INCOMING_SHIFTS;
+      }
+      if (targetSlot !== null) {
+        targetSlot.bossId = scopedBossId;
+        targetSlot.fromForm = normalizedFrom;
+        targetSlot.toForm = normalizedTo;
+        targetSlot.tidebringerId = tidebringerId;
+      }
       return this.barState;
     }
 
@@ -1458,6 +1506,7 @@ export class BossPresentationController {
       flashIntensity,
     );
     this.explicitShiftLatch = true;
+    this.awaitingSnapshotPhaseForm = normalizedTo;
     return this.barState;
   }
 
@@ -1829,10 +1878,20 @@ export class BossPresentationController {
       let shiftedThisTick = false;
 
       if (isNewBoss) {
-        const matchedPendingIncoming = this.pendingIncomingShiftBossId === activeBoss.id;
-        const pendingFrom = this.pendingIncomingShiftFromForm;
-        const pendingTo = this.pendingIncomingShiftToForm;
-        const pendingTbId = this.pendingIncomingShiftTidebringerId;
+        let matchedPendingIncoming = false;
+        let pendingFrom: BossFormIndex = 1;
+        let pendingTo: BossFormIndex = 1;
+        let pendingTbId: string | undefined = undefined;
+        for (let i = 0; i < MAX_PENDING_INCOMING_SHIFTS; i += 1) {
+          const slot = this.pendingIncomingShifts[i];
+          if (slot !== undefined && slot.bossId === activeBoss.id) {
+            matchedPendingIncoming = true;
+            pendingFrom = slot.fromForm;
+            pendingTo = slot.toForm;
+            pendingTbId = slot.tidebringerId;
+            break;
+          }
+        }
         this.clearPendingIncomingShift();
 
         this.trackedBossId = activeBoss.id;
@@ -1856,11 +1915,13 @@ export class BossPresentationController {
             flashEnabled,
             flashIntensity,
           );
+          this.awaitingSnapshotPhaseForm = formIndex < effectiveToForm ? effectiveToForm : null;
           shiftedThisTick = true;
         } else {
           // [R29-R3] Unconditionally clear stale/late phase-switch latch & VFX whenever a new Boss binds (even after kill-drain trackedBossId === null)
           bar.justShiftedPhase = false;
           this.lastTriggeredPhaseForm = formIndex;
+          this.awaitingSnapshotPhaseForm = null;
           this.phaseFlashRemainingMs = 0;
           this.phaseCalloutRemainingMs = 0;
           this.phaseCalloutTextCache = '';
@@ -1916,8 +1977,6 @@ export class BossPresentationController {
             flashIntensity,
           );
           shiftedThisTick = true;
-        } else {
-          this.lastBossFormIndex = formIndex;
         }
       }
 
@@ -1928,12 +1987,24 @@ export class BossPresentationController {
         this.shatteredNotchRemainingMs = Math.max(0, this.shatteredNotchRemainingMs - dtMs);
       }
 
+      // [R47-C2-1] While awaiting a lagging snapshot to catch up to an explicitly triggered phase shift,
+      // keep HUD form, label, profile, accessibility cache, and law telegraph aligned to that triggered form;
+      // clear the floor as soon as activeBoss.formIndex catches up so subsequent explicit snapshot form changes stay honored.
+      if (this.awaitingSnapshotPhaseForm !== null && formIndex >= this.awaitingSnapshotPhaseForm) {
+        this.awaitingSnapshotPhaseForm = null;
+      }
+      const effectiveFormIndex: BossFormIndex =
+        this.awaitingSnapshotPhaseForm !== null && this.awaitingSnapshotPhaseForm > formIndex
+          ? this.awaitingSnapshotPhaseForm
+          : formIndex;
+      this.lastBossFormIndex = effectiveFormIndex;
+
       bar.visible = true;
       bar.alpha = 1;
       bar.displayName = this.cachedDisplayName;
-      bar.formIndex = formIndex;
-      bar.formLabel = getBossFormLabel(formIndex, tbId);
-      bar.profile = getBossFormVisualProfile(formIndex, flashVisible, tbId);
+      bar.formIndex = effectiveFormIndex;
+      bar.formLabel = getBossFormLabel(effectiveFormIndex, tbId);
+      bar.profile = getBossFormVisualProfile(effectiveFormIndex, flashVisible, tbId);
       bar.hpRatio = hpRatio;
       bar.hpTrailRatio = clamp(this.hpTrailRatio, hpRatio, 1);
       bar.shieldRatio = shieldRatio;
@@ -1944,7 +2015,7 @@ export class BossPresentationController {
       bar.notches = getBossPhaseNotches(tbId);
       const ltIn = this.lawTelegraphInputScratch;
       ltIn.tidebringerId = tbId;
-      ltIn.formIndex = formIndex;
+      ltIn.formIndex = effectiveFormIndex;
       ltIn.hpRatio = hpRatio;
       ltIn.bossAlive = true;
       // [R34-4 / R35-C1-1] walkInState.fullyInFrame already reconciles entranceComplete with simEngageY
@@ -1960,8 +2031,10 @@ export class BossPresentationController {
     }
 
     // Boss defeated or absent: perform brief 350ms drain-out if a Boss was just killed.
+    // [R84-F6] Preserve staged incoming-Boss phase shifts across active kill-drain frames so an incoming Boss
+    // binding mid-drain still triggers its frame-0 phase reaction; clear once kill-drain completes or when idle.
     this.explicitShiftLatch = false;
-    this.clearPendingIncomingShift();
+    this.awaitingSnapshotPhaseForm = null;
     bar.justShiftedPhase = false;
     if (this.hadAliveBoss) {
       this.hadAliveBoss = false;
@@ -2036,6 +2109,7 @@ export class BossPresentationController {
       this.lastBossFormIndex = 1;
       this.lastTriggeredPhaseForm = 1;
       this.explicitShiftLatch = false;
+      this.awaitingSnapshotPhaseForm = null;
       this.clearPendingIncomingShift();
       this.lastBossTidebringerId = undefined;
       this.shatteredNotchRatio = null;
@@ -2047,6 +2121,7 @@ export class BossPresentationController {
       return;
     }
 
+    this.clearPendingIncomingShift();
     this.resetBarOutputs();
     if (upcomingBossPending !== null) {
       const tbId = upcomingBossPending.spec.tidebringerId;
@@ -2085,6 +2160,7 @@ export class BossPresentationController {
     this.shatteredNotchRatio = null;
     this.shatteredNotchRemainingMs = 0;
     this.explicitShiftLatch = false;
+    this.awaitingSnapshotPhaseForm = null;
     this.clearPendingIncomingShift();
 
     this.cachedRawBossName = '';
