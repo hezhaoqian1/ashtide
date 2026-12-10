@@ -272,6 +272,7 @@
           window.removeEventListener('error', onBootError, true);
           window.removeEventListener('unhandledrejection', onBootError);
           window.removeEventListener('ashtide:ready', onAppReady);
+          window.removeEventListener('resize', onLayoutCheck);
           document.removeEventListener('visibilitychange', onVisibilityChange);
         }
 
@@ -375,6 +376,12 @@
           }
         }
 
+        function onLayoutCheck() {
+          if (!dismissed && !errored && !canvasMounted && isCanvasReady()) {
+            scheduleDismiss();
+          }
+        }
+
         function onAppReady() {
           scheduleDismiss();
         }
@@ -382,6 +389,7 @@
         window.addEventListener('error', onBootError, true);
         window.addEventListener('unhandledrejection', onBootError);
         window.addEventListener('ashtide:ready', onAppReady);
+        window.addEventListener('resize', onLayoutCheck, { passive: true });
         document.addEventListener('visibilitychange', onVisibilityChange);
 
         if (isCanvasReady()) {
@@ -390,7 +398,13 @@
         }
 
         watchdogTimer = window.setTimeout(function () {
-          if (!canvasMounted && !isCanvasReady()) {
+          watchdogTimer = 0;
+          if (dismissed || errored || canvasMounted) {
+            return;
+          }
+          if (isCanvasReady()) {
+            scheduleDismiss();
+          } else {
             showError('渲染引擎加载超时，请检查网络后刷新重试。');
           }
         }, BOOT_WATCHDOG_MS);
@@ -405,7 +419,7 @@
             childList: true,
             subtree: true,
             attributes: true,
-            attributeFilter: ['width', 'height'],
+            attributeFilter: ['width', 'height', 'style'],
           });
         }
       })();

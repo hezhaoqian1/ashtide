@@ -4,8 +4,10 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -431,26 +433,138 @@ describe('vite.config.ts build hardening & determinism', () => {
       expect(slimSource, `phaser-slim.js must import ${requiredImport}`).toContain(requiredImport);
     }
 
-    // Cross-check runtime Phaser.* namespaces used in src/main.ts and src/game/AshtideScene.ts
-    const srcPhaserFiles = [
-      join(CONFIG_ROOT, 'src/main.ts'),
-      join(CONFIG_ROOT, 'src/game/AshtideScene.ts'),
-    ];
-    const usedTopNamespaces = new Set<string>();
-    for (const filePath of srcPhaserFiles) {
-      const content = readFileSync(filePath, 'utf8');
-      for (const m of content.matchAll(/\bPhaser\.([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
-        const sym = m[1]!;
-        if (sym !== 'Types' && sym !== 'AUTO' && sym !== 'WEBGL' && sym !== 'CANVAS') {
-          usedTopNamespaces.add(sym);
+    // Cross-check ACTUAL exported Phaser object (stripped of comments/imports) against ALL dotted runtime Phaser.* paths across src/**/*.ts
+    const stripJsComments = (src: string): string =>
+      src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    const cjsCache = new Map<string, unknown>();
+    const loadPureCjs = (absFile: string): unknown => {
+      const candidates = [absFile, `${absFile}.js`, join(absFile, 'index.js')];
+      const resolvedFile = candidates.find((p) => existsSync(p) && statSync(p).isFile());
+      if (!resolvedFile) {
+        return {};
+      }
+      if (cjsCache.has(resolvedFile)) {
+        return cjsCache.get(resolvedFile);
+      }
+      const mod: { exports: unknown } = { exports: {} };
+      cjsCache.set(resolvedFile, mod.exports);
+      const code = readFileSync(resolvedFile, 'utf8');
+      const dir = resolve(resolvedFile, '..');
+      const req = (spec: string): unknown => {
+        if (spec.startsWith('.')) {
+          return loadPureCjs(resolve(dir, spec));
         }
+        return {};
+      };
+      const ctx = createContext({ module: mod, exports: mod.exports, require: req });
+      runInContext(code, ctx);
+      cjsCache.set(resolvedFile, mod.exports);
+      return mod.exports;
+    };
+
+    const strippedSlim = stripJsComments(slimSource);
+    const pureConstantSpecs = new Set([
+      'phaser/src/const.js',
+      'phaser/src/utils/object/Extend.js',
+      'phaser/src/core/events/index.js',
+      'phaser/src/scene/events/index.js',
+      'phaser/src/cameras/2d/events/index.js',
+      'phaser/src/input/events/index.js',
+      'phaser/src/input/keyboard/keys/KeyCodes.js',
+      'phaser/src/renderer/BlendModes.js',
+      'phaser/src/renderer/ScaleModes.js',
+    ]);
+    const evalBindings: Record<string, unknown> = {};
+    for (const m of strippedSlim.matchAll(
+      /^\s*import\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+['"]([^'"]+)['"]\s*;/gm,
+    )) {
+      const ident = m[1]!;
+      const spec = m[2]!;
+      if (pureConstantSpecs.has(spec)) {
+        evalBindings[ident] = loadPureCjs(join(CONFIG_ROOT, 'node_modules', spec));
+      } else if (spec === 'phaser/src/scale/index.js') {
+        // Scale index merges ScaleManager + pure constants/events; load its pure constants + events directly
+        const scaleConst = loadPureCjs(
+          join(CONFIG_ROOT, 'node_modules/phaser/src/scale/const/index.js'),
+        ) as Record<string, Record<string, unknown>>;
+        const scaleEvents = loadPureCjs(
+          join(CONFIG_ROOT, 'node_modules/phaser/src/scale/events/index.js'),
+        );
+        evalBindings[ident] = {
+          Events: scaleEvents,
+          ScaleManager: function ScaleManager() {},
+          ...(scaleConst['CENTER'] ?? {}),
+          ...(scaleConst['ORIENTATION'] ?? {}),
+          ...(scaleConst['SCALE_MODE'] ?? {}),
+          ...(scaleConst['ZOOM'] ?? {}),
+        };
+      } else {
+        evalBindings[ident] = function StubCtor() {};
       }
     }
-    expect(usedTopNamespaces.size).toBeGreaterThan(0);
-    for (const ns of usedTopNamespaces) {
-      expect(slimSource, `phaser-slim.js must export Phaser.${ns}`).toMatch(
-        new RegExp(`\\b${ns}\\b`),
-      );
+
+    const exportBodyMatch = /const\s+Phaser\s*=\s*([\s\S]+?);\s*export\s+default\s+Phaser\s*;/.exec(
+      strippedSlim,
+    );
+    expect(exportBodyMatch, 'phaser-slim.js must assign const Phaser = ...; export default Phaser;').not.toBeNull();
+    const exportedPhaser = runInContext(
+      `(${exportBodyMatch![1]!})`,
+      createContext(evalBindings),
+    ) as Record<string, unknown>;
+
+    // Excluded subsystems mentioned in header comments MUST NOT exist on the real exported Phaser object
+    for (const excluded of ['Tweens', 'Physics', 'Tilemaps', 'Sound', 'Loader', 'Time', 'Actions', 'Curves', 'FX']) {
+      expect(exportedPhaser[excluded], `excluded Phaser.${excluded} must be undefined`).toBeUndefined();
+    }
+
+    // Recursively walk all src/**/*.ts files and verify every runtime dotted Phaser.* access resolves on exportedPhaser
+    const collectSrcTsFiles = (dir: string, out: string[] = []): string[] => {
+      for (const name of readdirSync(dir)) {
+        const full = join(dir, name);
+        const st = statSync(full);
+        if (st.isDirectory()) {
+          collectSrcTsFiles(full, out);
+        } else if (name.endsWith('.ts') && !name.endsWith('.d.ts')) {
+          out.push(full);
+        }
+      }
+      return out;
+    };
+    const runtimePaths = new Set<string>();
+    for (const tsFile of collectSrcTsFiles(join(CONFIG_ROOT, 'src'))) {
+      const content = stripJsComments(readFileSync(tsFile, 'utf8'));
+      // Only scan files that actually import runtime Phaser (not `import type Phaser`)
+      if (!/^\s*import\s+Phaser\s+from\s+['"]phaser['"]/m.test(content)) {
+        continue;
+      }
+      for (const m of content.matchAll(/\bPhaser((?:\.[A-Za-z_][A-Za-z0-9_]*)+)\b/g)) {
+        const fullChain = m[1]!.slice(1);
+        const firstSeg = fullChain.split('.')[0]!;
+        if (firstSeg === 'Types') {
+          continue;
+        }
+        runtimePaths.add(fullChain);
+      }
+    }
+    expect(runtimePaths.size).toBeGreaterThanOrEqual(8);
+    expect(runtimePaths.has('AUTO')).toBe(true);
+    expect(runtimePaths.has('Game')).toBe(true);
+    expect(runtimePaths.has('Scene')).toBe(true);
+    expect(runtimePaths.has('Scale.FIT')).toBe(true);
+    expect(runtimePaths.has('Scale.NO_CENTER')).toBe(true);
+    expect(runtimePaths.has('Core.Events.DESTROY')).toBe(true);
+    expect(runtimePaths.has('Scenes.Events.SHUTDOWN')).toBe(true);
+    expect(runtimePaths.has('Input.Keyboard.KeyCodes.SPACE')).toBe(true);
+    for (const dotted of runtimePaths) {
+      let cur: unknown = exportedPhaser;
+      for (const seg of dotted.split('.')) {
+        expect(
+          cur !== null && cur !== undefined && (typeof cur === 'object' || typeof cur === 'function'),
+          `Phaser.${dotted} failed resolving parent before "${seg}"`,
+        ).toBe(true);
+        cur = (cur as Record<string, unknown>)[seg];
+      }
+      expect(cur, `Phaser.${dotted} must be exported by phaser-slim.js`).toBeDefined();
     }
 
     // Source index.html must include instant inline FCP boot shell with clean dismissal, error fallback, and file:// hint
@@ -495,7 +609,10 @@ describe('vite.config.ts build hardening & determinism', () => {
       let hasCanvas = opts.initialCanvas ?? false;
       let canvasWidth = hasCanvas ? 540 : 0;
       let canvasHeight = hasCanvas ? 960 : 0;
+      let rectWidth = canvasWidth;
+      let rectHeight = canvasHeight;
       let docHidden = opts.hidden ?? false;
+      let observedAttributeFilter: readonly string[] = [];
 
       const addMapListener = (
         map: Map<string, Set<(ev: unknown) => void>>,
@@ -539,7 +656,7 @@ describe('vite.config.ts build hardening & determinism', () => {
             isConnected: true,
             width: canvasWidth,
             height: canvasHeight,
-            getBoundingClientRect: () => ({ width: canvasWidth, height: canvasHeight }),
+            getBoundingClientRect: () => ({ width: rectWidth, height: rectHeight }),
           };
         },
       };
@@ -551,7 +668,9 @@ describe('vite.config.ts build hardening & determinism', () => {
           observerCreates += 1;
           observerCallbacks.push(cb);
         }
-        observe(): void {}
+        observe(_target: unknown, init?: { readonly attributeFilter?: readonly string[] }): void {
+          observedAttributeFilter = init?.attributeFilter ?? [];
+        }
         disconnect(): void {
           observerDisconnects += 1;
           observerCallbacks = observerCallbacks.filter((c) => c !== this.cb);
@@ -622,12 +741,19 @@ describe('vite.config.ts build hardening & determinism', () => {
         docListeners,
         getObserverCreates: () => observerCreates,
         getObserverDisconnects: () => observerDisconnects,
+        getObservedAttributeFilter: () => observedAttributeFilter,
         getReloadCount: () => reloadCount,
-        mountCanvas: (w = 540, h = 960) => {
+        mountCanvas: (w = 540, h = 960, rW = w, rH = h) => {
           hasCanvas = true;
           canvasWidth = w;
           canvasHeight = h;
+          rectWidth = rW;
+          rectHeight = rH;
           for (const cb of [...observerCallbacks]) cb();
+        },
+        setCanvasLayoutRect: (rW: number, rH: number) => {
+          rectWidth = rW;
+          rectHeight = rH;
         },
         setHidden: (next: boolean) => {
           docHidden = next;
@@ -702,6 +828,7 @@ describe('vite.config.ts build hardening & determinism', () => {
 
     // 5. Foreground reduced-motion dismisses & removes #boot-loader immediately after rAFs and cleans all listeners
     const fgReduced = createHarness({ reducedMotion: true });
+    expect(fgReduced.getObservedAttributeFilter()).toContain('style');
     fgReduced.mountCanvas(540, 960);
     fgReduced.flushRafs();
     fgReduced.flushRafs();
@@ -709,6 +836,30 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(fgReduced.loader.isConnected).toBe(false);
     expect(fgReduced.activeWindowListenerCount()).toBe(0);
     expect(fgReduced.activeDocListenerCount()).toBe(0);
+
+    // 6. [R2-1] Canvas initially mounts at 0x0 layout rect, then layout expands -> resize triggers dismissal cleanly
+    const zeroRectResize = createHarness({ reducedMotion: true });
+    zeroRectResize.mountCanvas(540, 960, 0, 0);
+    expect(zeroRectResize.classes.has('is-dismissed')).toBe(false);
+    zeroRectResize.setCanvasLayoutRect(540, 960);
+    zeroRectResize.emitWindow('resize', {});
+    zeroRectResize.flushRafs();
+    zeroRectResize.flushRafs();
+    expect(zeroRectResize.classes.has('is-dismissed')).toBe(true);
+    expect(zeroRectResize.loader.isConnected).toBe(false);
+    expect(zeroRectResize.activeWindowListenerCount()).toBe(0);
+
+    // 7. [R2-1] Canvas mounts at 0x0 layout rect and expands silently before watchdog fires -> watchdog MUST dismiss instead of wedging forever
+    const zeroRectWatchdog = createHarness({ reducedMotion: true });
+    zeroRectWatchdog.mountCanvas(540, 960, 0, 0);
+    zeroRectWatchdog.setCanvasLayoutRect(540, 960);
+    zeroRectWatchdog.flushTimersUpTo(20_000);
+    zeroRectWatchdog.flushRafs();
+    zeroRectWatchdog.flushRafs();
+    expect(zeroRectWatchdog.classes.has('is-error')).toBe(false);
+    expect(zeroRectWatchdog.classes.has('is-dismissed')).toBe(true);
+    expect(zeroRectWatchdog.loader.isConnected).toBe(false);
+    expect(zeroRectWatchdog.activeWindowListenerCount()).toBe(0);
   });
 });
 

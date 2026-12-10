@@ -28,6 +28,7 @@ import {
   DEFAULT_BENCH_RUNS,
   DEFAULT_BENCH_SUBPATH,
   DEFAULT_BENCH_THROTTLE,
+  FINAL_METRICS_RESERVE_MS,
   formatBenchReport,
   getThrottlePreset,
   isLeakedSameOriginSubpathRequest,
@@ -884,6 +885,7 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
           readonly display: string;
           readonly visibility: string;
           readonly opacity: string;
+          readonly pointerEvents?: string;
         };
         readonly rects: readonly { readonly width: number; readonly height: number }[];
       }
@@ -955,10 +957,18 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
           rects: nonEmptyRects,
         }),
       ).toBe(true);
+      // Opacity <= 0.01 is ONLY dismissed when pointerEvents is also 'none' (invisible click-blocking overlay stays NOT dismissed)
       expect(
         evalDismissed({
           hidden: false,
-          style: { display: 'flex', visibility: 'visible', opacity: '0.01' },
+          style: { display: 'flex', visibility: 'visible', opacity: '0.01', pointerEvents: 'auto' },
+          rects: nonEmptyRects,
+        }),
+      ).toBe(false);
+      expect(
+        evalDismissed({
+          hidden: false,
+          style: { display: 'flex', visibility: 'visible', opacity: '0.01', pointerEvents: 'none' },
           rects: nonEmptyRects,
         }),
       ).toBe(true);
@@ -1483,9 +1493,33 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         jsRequestCount: 1,
         transferBytes: 143_380, // 180 + 3200 + 140000
       });
+
+      // [R2-3] redirectResponse: null on both fresh and existing requestId must NOT throw TypeError
+      const nullTracker = new BenchNetworkTracker();
+      expect(() =>
+        nullTracker.onRequestWillBeSent({
+          requestId: 'r-null',
+          type: 'Script',
+          request: { url: 'http://127.0.0.1:16819/a.js' },
+          redirectResponse: null,
+        }),
+      ).not.toThrow();
+      expect(() =>
+        nullTracker.onRequestWillBeSent({
+          requestId: 'r-null',
+          type: 'Script',
+          request: { url: 'http://127.0.0.1:16819/a.js' },
+          redirectResponse: null,
+        }),
+      ).not.toThrow();
+      expect(nullTracker.getTotals()).toEqual({
+        requestCount: 1,
+        jsRequestCount: 1,
+        transferBytes: 0,
+      });
     });
 
-    it('skips settle/sleep/final-metrics on canvas timeout, closed CDP socket, or expired deadline', () => {
+    it('skips settle/sleep/final-metrics on canvas timeout, closed CDP socket, or expired deadline and reserves final-metrics budget', () => {
       // Closed CDP socket -> must NOT run settle or FINAL_METRICS_EXPRESSION
       expect(
         decideBenchPostCanvasStep({ canvasReady: true, cdpClosed: true, remainingBudgetMs: 5_000 }),
@@ -1505,6 +1539,21 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         runPostLoadSleep: false,
         evaluateFinalMetrics: false,
         finalMetricsTimeoutMs: 0,
+        abortReason: null,
+      });
+
+      // [R2-2] Tight remaining budget (<= FINAL_METRICS_RESERVE_MS) skips settle & post-load sleep so FINAL_METRICS_EXPRESSION is never starved
+      expect(
+        decideBenchPostCanvasStep({
+          canvasReady: true,
+          cdpClosed: false,
+          remainingBudgetMs: Math.min(200, FINAL_METRICS_RESERVE_MS),
+        }),
+      ).toEqual({
+        runSettleLoop: false,
+        runPostLoadSleep: false,
+        evaluateFinalMetrics: true,
+        finalMetricsTimeoutMs: Math.min(200, FINAL_METRICS_RESERVE_MS),
         abortReason: null,
       });
 

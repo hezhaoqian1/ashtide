@@ -49,7 +49,7 @@ export const BOOT_SHELL_DISMISSED_SNIPPET = `
     bootShellDismissed = Boolean(
       style.display === 'none' ||
       style.visibility === 'hidden' ||
-      (Number.isFinite(opacity) && opacity <= 0.01) ||
+      (Number.isFinite(opacity) && opacity <= 0.01 && style.pointerEvents === 'none') ||
       loader.getClientRects().length === 0
     );
   }`;
@@ -328,13 +328,14 @@ export function clientAcceptsGzip(
     let invalidQ = false;
     for (let i = 1; i < tokens.length; i += 1) {
       const param = tokens[i]!;
-      if (param.startsWith('q=')) {
-        const parsed = Number(param.slice(2));
-        if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+      const qMatch = /^q\s*=\s*(.*)$/.exec(param);
+      if (qMatch !== null) {
+        const qText = qMatch[1] ?? '';
+        if (!/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(qText)) {
           invalidQ = true;
           break;
         }
-        q = parsed;
+        q = Number(qText);
       }
     }
     if (invalidQ) {
@@ -1135,8 +1136,13 @@ async function runSingleBrowserRouteCheck(params: {
         }
       }
 
-      // Settle briefly to catch deferred exceptions or late failed requests
-      await new Promise<void>((r) => setTimeout(r, 400));
+      // Settle briefly within remaining deadline to catch deferred exceptions or late failed requests
+      if (probe.canvasReady) {
+        const settleSleepMs = Math.min(400, Math.max(0, routeDeadline - Date.now()));
+        if (settleSleepMs > 0) {
+          await new Promise<void>((r) => setTimeout(r, settleSleepMs));
+        }
+      }
     }
 
     const jsLoadedFromExpectedPrefix = loadedUrls.some(
@@ -1156,8 +1162,7 @@ async function runSingleBrowserRouteCheck(params: {
 
     if (!probe.canvasReady) {
       routeErrors.push(`${params.label}: #app canvas did not mount with positive dimensions`);
-    }
-    if (!probe.bootShellDismissed) {
+    } else if (!probe.bootShellDismissed) {
       routeErrors.push(`${params.label}: #boot-loader remained visible after canvas mount`);
     }
     if (!jsLoadedFromExpectedPrefix) {
@@ -1562,7 +1567,7 @@ export async function verifyReleaseArtifact(
   }
 
   const sourceKind: 'zip' | 'dir' = options.zipPath !== undefined ? 'zip' : 'dir';
-  const sourcePath = resolve(options.zipPath ?? options.dirPath!);
+  const sourcePath = resolve((options.zipPath ?? options.dirPath!).trim());
   const errors: string[] = [];
   let zipSha256Verified: boolean | null = null;
   let tempExtractDir: string | null = null;

@@ -950,7 +950,11 @@ export class BenchNetworkTracker {
 
     const existing = this.requestsById.get(requestId);
     if (existing !== undefined) {
-      if (redirectResponse !== undefined && typeof redirectResponse === 'object') {
+      if (
+        redirectResponse !== undefined &&
+        redirectResponse !== null &&
+        typeof redirectResponse === 'object'
+      ) {
         const redirUrl =
           typeof redirectResponse.url === 'string' && isHttpUrl(redirectResponse.url)
             ? redirectResponse.url
@@ -983,7 +987,11 @@ export class BenchNetworkTracker {
         existing.resourceType = resourceType;
       }
     } else {
-      if (redirectResponse !== undefined && typeof redirectResponse === 'object') {
+      if (
+        redirectResponse !== undefined &&
+        redirectResponse !== null &&
+        typeof redirectResponse === 'object'
+      ) {
         const redirUrl =
           typeof redirectResponse.url === 'string' && isHttpUrl(redirectResponse.url)
             ? redirectResponse.url
@@ -1102,6 +1110,8 @@ export class BenchNetworkTracker {
   }
 }
 
+export const FINAL_METRICS_RESERVE_MS = 500;
+
 export interface BenchPostCanvasDecision {
   readonly runSettleLoop: boolean;
   readonly runPostLoadSleep: boolean;
@@ -1142,9 +1152,10 @@ export function decideBenchPostCanvasStep(state: {
       abortReason: 'benchmark deadline expired before final metrics collection',
     };
   }
+  const hasSettleHeadroom = state.remainingBudgetMs > FINAL_METRICS_RESERVE_MS;
   return {
-    runSettleLoop: true,
-    runPostLoadSleep: true,
+    runSettleLoop: hasSettleHeadroom,
+    runPostLoadSleep: hasSettleHeadroom,
     evaluateFinalMetrics: true,
     finalMetricsTimeoutMs: Math.min(state.remainingBudgetMs, 10_000),
     abortReason: null,
@@ -1417,8 +1428,8 @@ async function runSingleBenchRun(params: {
     });
 
     if (preSettleDecision.runSettleLoop) {
-      // Wait briefly for loadEventEnd and any #boot-loader fade-out without inflating canvasReadyMs
-      const settleDeadline = Math.min(runDeadline, Date.now() + 2_000);
+      // Reserve FINAL_METRICS_RESERVE_MS so settle/post-load sleep never starve FINAL_METRICS_EXPRESSION
+      const settleDeadline = Math.min(runDeadline - FINAL_METRICS_RESERVE_MS, Date.now() + 2_000);
       while (Date.now() < settleDeadline) {
         const settleLeft = settleDeadline - Date.now();
         if (settleLeft <= 0) {
@@ -1448,8 +1459,11 @@ async function runSingleBenchRun(params: {
         }
       }
 
-      if (!cdpClosed) {
-        const postLoadSleepMs = Math.min(250, Math.max(0, runDeadline - Date.now()));
+      if (preSettleDecision.runPostLoadSleep && !cdpClosed) {
+        const postLoadSleepMs = Math.min(
+          250,
+          Math.max(0, runDeadline - Date.now() - FINAL_METRICS_RESERVE_MS),
+        );
         if (postLoadSleepMs > 0) {
           await new Promise<void>((r) => setTimeout(r, postLoadSleepMs));
         }
@@ -1465,7 +1479,10 @@ async function runSingleBenchRun(params: {
     let metrics: FinalMetricsSnapshot | undefined;
     if (postSettleDecision.evaluateFinalMetrics) {
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const attemptBudgetMs = Math.min(runDeadline - Date.now(), 10_000);
+        const attemptBudgetMs = Math.min(
+          postSettleDecision.finalMetricsTimeoutMs,
+          runDeadline - Date.now(),
+        );
         if (attemptBudgetMs <= 0) {
           break;
         }
@@ -1515,7 +1532,7 @@ async function runSingleBenchRun(params: {
     appendSubpathLeakErrors();
 
     if (metrics === undefined) {
-      if (!canvasReady && !canvasPollTimedOut) {
+      if (!canvasReady && !canvasPollTimedOut && !cdpClosed) {
         runErrors.push(
           `run #${params.runIndex}: #app canvas did not mount with positive dimensions within ${params.timeoutMs}ms`,
         );
@@ -1733,8 +1750,8 @@ export async function runLoadBenchmark(options: BenchLoadOptions): Promise<Bench
   }
 
   const port = options.port ?? DEFAULT_BENCH_PORT;
-  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
-    throw new Error(`Invalid port=${String(port)}: expected integer in [1, 65535]`);
+  if (!Number.isInteger(port) || port < 0 || port > 65_535) {
+    throw new Error(`Invalid port=${String(port)}: expected integer in [0, 65535]`);
   }
 
   const route: BenchRouteKind = options.route ?? DEFAULT_BENCH_ROUTE;
@@ -1757,7 +1774,7 @@ export async function runLoadBenchmark(options: BenchLoadOptions): Promise<Bench
   }
 
   const sourceKind: 'dir' | 'zip' = options.zipPath !== undefined ? 'zip' : 'dir';
-  const sourcePath = resolve(options.zipPath ?? options.dirPath!);
+  const sourcePath = resolve((options.zipPath ?? options.dirPath!).trim());
 
   let tempExtractDir: string | null = null;
 

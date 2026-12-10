@@ -46,6 +46,8 @@ import {
 import { computeInventoryManifestSha256 } from '../tools/release/repro.ts';
 import { resolveBuildIdentity } from '../tools/release/version.ts';
 import {
+  BOOT_SHELL_DISMISSED_SNIPPET,
+  clientAcceptsGzip,
   createChromeStderrTracker,
   findLatestReleaseZip,
   isExpectedJsBundleUrl,
@@ -1719,6 +1721,22 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       } finally {
         await gzipServer.close();
       }
+
+      // [R2-5] RFC 9110 §12.4.2 strict qvalue unit tests for clientAcceptsGzip
+      expect(clientAcceptsGzip(undefined)).toBe(false);
+      expect(clientAcceptsGzip('')).toBe(false);
+      expect(clientAcceptsGzip('gzip;q=0, *')).toBe(false);
+      expect(clientAcceptsGzip('*;q=1')).toBe(true);
+      expect(clientAcceptsGzip('*;q=0')).toBe(false);
+      expect(clientAcceptsGzip('x-gzip;q=0.5')).toBe(true);
+      expect(clientAcceptsGzip('gzip;q=, *')).toBe(true);
+      expect(clientAcceptsGzip('gzip; q = 0')).toBe(false);
+      expect(clientAcceptsGzip('gzip;q=0x1')).toBe(false);
+      expect(clientAcceptsGzip('gzip;q=0b1')).toBe(false);
+      expect(clientAcceptsGzip('gzip;q=1e-2')).toBe(false);
+      expect(clientAcceptsGzip('gzip;q=1.5')).toBe(false);
+      expect(clientAcceptsGzip(['deflate', 'gzip;q=0.5'])).toBe(true);
+      expect(BOOT_SHELL_DISMISSED_SNIPPET).toContain("pointerEvents === 'none'");
     });
 
     // Finding #6: verifyReleaseArtifact rejects empty/whitespace dirPath/zipPath, invalid port/browserTimeoutMs, and runVerifyCli resolves relative --chrome-path against projectRoot
@@ -1822,7 +1840,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         dirPath: pkg.stageDir,
         port: 0,
         skipBrowser: false,
-        browserTimeoutMs: 2_500,
+        browserTimeoutMs: 6_000,
       });
       expect(report.ok).toBe(false);
       expect(report.browserRoutes.length).toBeGreaterThanOrEqual(1);
