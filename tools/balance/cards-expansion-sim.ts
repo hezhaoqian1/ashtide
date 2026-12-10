@@ -116,6 +116,50 @@ export interface SynergyPresetDef {
   readonly turrets: readonly TurretId[];
 }
 
+/** Batch 3 synergy presets (#25/#26/#32/#33/#39/#45/#46/#52/#53/#59), promoted into EXPANSION_SYNERGY_PRESETS (preserved export for backward compatibility). */
+export const BATCH3_SYNERGY_PRESETS: readonly SynergyPresetDef[] = [
+  {
+    id: 'cryo-choke-cinderlets',
+    name: '冷域束流子雷 (#26+#32+#39)',
+    cardIds: [
+      'chassis-cryo-inversion-core',
+      'chassis-choke-bore-sabot',
+      'ballistics-cluster-cinderlets',
+    ],
+    turrets: ['ashrain', 'mawbore'],
+  },
+  {
+    id: 'shred-contagion-slag-bleed',
+    name: '蚀甲灰疫灼带 (#46+#45+#25)',
+    cardIds: [
+      'ballistics-shred-resonance',
+      'ballistics-slag-contagion',
+      'chassis-slag-bleed-cooler',
+    ],
+    turrets: ['ridgebreaker', 'cinderlob', 'tidereel'],
+  },
+  {
+    id: 'terminal-skewer-trench',
+    name: '末穿贯脊战壕 (#33+#28+#52)',
+    cardIds: [
+      'ballistics-terminal-execution',
+      'ballistics-skewer-rupture',
+      'survival-trench-baffle',
+    ],
+    turrets: ['ridgebreaker', 'ashlance', 'tidereel'],
+  },
+  {
+    id: 'weld-bulkhead-adrenaline',
+    name: '焊蜂铁闸绝境 (#59+#53+#03)',
+    cardIds: [
+      'survival-weld-drone-bay',
+      'survival-emergency-bulkhead',
+      'survival-redline-adrenaline',
+    ],
+    turrets: ['ashrain', 'tidereel'],
+  },
+];
+
 export const EXPANSION_SYNERGY_PRESETS: readonly SynergyPresetDef[] = [
   {
     id: 'redline-gearshift-skewer',
@@ -188,54 +232,11 @@ export const EXPANSION_SYNERGY_PRESETS: readonly SynergyPresetDef[] = [
     cardIds: ['ballistics-vacuum-slipstream', 'ballistics-skewer-rupture'],
     turrets: ['ashlance', 'tidereel'],
   },
+  ...BATCH3_SYNERGY_PRESETS,
 ];
 
 /** Backward-compatible alias exporting the full expansion synergy preset list. */
 export const BATCH1_SYNERGY_PRESETS: readonly SynergyPresetDef[] = EXPANSION_SYNERGY_PRESETS;
-
-/** Staged Batch 3 synergy presets (#25/#26/#32/#33/#39/#45/#46/#52/#53/#59), ready for 40->50 promotion. */
-export const BATCH3_SYNERGY_PRESETS: readonly SynergyPresetDef[] = [
-  {
-    id: 'cryo-choke-cinderlets',
-    name: '冷域束流子雷 (#26+#32+#39)',
-    cardIds: [
-      'chassis-cryo-inversion-core',
-      'chassis-choke-bore-sabot',
-      'ballistics-cluster-cinderlets',
-    ],
-    turrets: ['ashrain', 'mawbore'],
-  },
-  {
-    id: 'shred-contagion-slag-bleed',
-    name: '蚀甲灰疫灼带 (#46+#45+#25)',
-    cardIds: [
-      'ballistics-shred-resonance',
-      'ballistics-slag-contagion',
-      'chassis-slag-bleed-cooler',
-    ],
-    turrets: ['ridgebreaker', 'cinderlob', 'tidereel'],
-  },
-  {
-    id: 'terminal-skewer-trench',
-    name: '末穿贯脊战壕 (#33+#28+#52)',
-    cardIds: [
-      'ballistics-terminal-execution',
-      'ballistics-skewer-rupture',
-      'survival-trench-baffle',
-    ],
-    turrets: ['ridgebreaker', 'ashlance', 'tidereel'],
-  },
-  {
-    id: 'weld-bulkhead-adrenaline',
-    name: '焊蜂铁闸绝境 (#59+#53+#03)',
-    cardIds: [
-      'survival-weld-drone-bay',
-      'survival-emergency-bulkhead',
-      'survival-redline-adrenaline',
-    ],
-    turrets: ['ashrain', 'tidereel'],
-  },
-];
 
 const STAGED_AND_IMPLEMENTED_CARDS: readonly AnyUpgradeCardDef[] = [
   ...ALL_IMPLEMENTED_UPGRADE_CARDS,

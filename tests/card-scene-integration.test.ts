@@ -1056,13 +1056,24 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         (sim.turret.spec.burnDurationSec ?? 0) > 0 ||
         sim.expansionMods?.hasEmberDetonator === true ||
         sim.expansionMods?.hasSlagMineStake === true;
+      const cardRequiresStatus = (c: (typeof ALL_IMPLEMENTED_UPGRADE_CARDS)[number]): boolean =>
+        'requiresStatusSource' in c.draftPolicy && c.draftPolicy.requiresStatusSource === true;
+      const simHasStatusSource = (sim: SimState): boolean =>
+        simHasBurnSource(sim) ||
+        sim.cardMods.snareDurationSec > 0 ||
+        sim.expansionMods?.hasQuenchDischarge === true ||
+        sim.expansionMods?.hasSlagBleedCooler === true ||
+        sim.expansionMods?.hasSkewerRupture === true ||
+        sim.expansionMods?.hasArcConductor === true ||
+        sim.expansionMods?.hasShredResonance === true;
 
       allInt.sim.tide = DEFAULT_MAX_TIDES - 1;
       const allRolled = rollUpgradeChoices(allInt.sim, ALL_IMPLEMENTED_UPGRADE_CARDS.length + 5);
       const expectedAllForAshrain = ALL_IMPLEMENTED_UPGRADE_CARDS.filter(
         (c) =>
           !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain') &&
-          (!cardRequiresBurn(c) || simHasBurnSource(allInt.sim)),
+          (!cardRequiresBurn(c) || simHasBurnSource(allInt.sim)) &&
+          (!cardRequiresStatus(c) || simHasStatusSource(allInt.sim)),
       );
       expect(allRolled.length).toBe(expectedAllForAshrain.length);
       const allRolledIds = new Set(allRolled.map((c) => c.id));
@@ -1098,13 +1109,14 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         (c) =>
           !(c.draftPolicy.excludedTurrets ?? []).includes('ashlance') &&
           (!cardRequiresBurn(c) || simHasBurnSource(expInt.sim) || expPoolIds.has(c.id)) &&
+          (!cardRequiresStatus(c) || simHasStatusSource(expInt.sim) || expPoolIds.has(c.id)) &&
           (appliedExpSet.has(c.id) ||
             ((c.draftPolicy.exclusiveGroup === undefined ||
               !appliedExclusiveGroups.has(c.draftPolicy.exclusiveGroup)) &&
               !appliedConflictIds.has(c.id) &&
               !(c.draftPolicy.conflictsWithCardIds ?? []).some((cid) => appliedExpSet.has(cid)))),
       );
-      expect(EXPANSION_UPGRADE_CARDS.length).toBe(20);
+      expect(EXPANSION_UPGRADE_CARDS.length).toBe(30);
       expect(Object.keys(TURRET_BY_ID).length).toBeGreaterThanOrEqual(6);
       expect(expPoolIds.size).toBe(expectedExpForAshlance.length);
       for (const id of expPoolIds) {
@@ -1128,7 +1140,8 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         expectedNormalPool.filter(
           (c) =>
             !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain') &&
-            (!cardRequiresBurn(c) || simHasBurnSource(normalInt.sim)),
+            (!cardRequiresBurn(c) || simHasBurnSource(normalInt.sim)) &&
+            (!cardRequiresStatus(c) || simHasStatusSource(normalInt.sim)),
         ).length,
       );
       const normalRolled = rollUpgradeChoices(normalInt.sim, ALL_IMPLEMENTED_UPGRADE_CARDS.length);
@@ -1136,7 +1149,8 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       for (const expCard of EXPANSION_IMPLEMENTED_CARDS) {
         const excludedOnAshrain =
           (expCard.draftPolicy.excludedTurrets ?? []).includes('ashrain') ||
-          (cardRequiresBurn(expCard) && !simHasBurnSource(normalInt.sim));
+          (cardRequiresBurn(expCard) && !simHasBurnSource(normalInt.sim)) ||
+          (cardRequiresStatus(expCard) && !simHasStatusSource(normalInt.sim));
         expect(normalRolledIds.has(expCard.id)).toBe(!excludedOnAshrain);
       }
       // Applying #36 unlocks #37 on ashrain immediately!
@@ -1186,6 +1200,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         (c) =>
           !(c.draftPolicy.excludedTurrets ?? []).includes('tidereel') &&
           (!cardRequiresBurn(c) || simHasBurnSource(bareDevInt.sim) || bareDevUnion.has(c.id)) &&
+          (!cardRequiresStatus(c) || simHasStatusSource(bareDevInt.sim) || bareDevUnion.has(c.id)) &&
           (bareDevUnion.has(c.id) ||
             ((!c.draftPolicy.exclusiveGroup || !appliedExclGroups.has(c.draftPolicy.exclusiveGroup)) &&
               !conflictsWithApplied(c))),
@@ -1677,7 +1692,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       // every card face renders <= 2 lines at crisp 14px (3-choice) / 13px (4-choice) with ZERO coordinates or internal formulas
       const forbiddenDevCopyRe =
         /\(\s*\d+\s*,\s*\d+\s*\)|x\s*[∈=]|y\s*[∈=]|单位|路宽|路距|距内|距近邻|距击退|距震爆|max\(|min\(|√|1\/0\.5\/0\.25|\bO\(/i;
-      expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(40);
+      expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(50);
       for (const card of ALL_IMPLEMENTED_UPGRADE_CARDS) {
         const meta = getCardVisualMeta(card.id);
         expect(meta, `${card.id} must have CardVisualMeta`).toBeDefined();

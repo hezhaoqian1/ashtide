@@ -51,6 +51,10 @@ import {
   triggerTrenchBaffleSpikesExpansion,
   tryRefundTerminalPierceExpansion,
   tryTriggerEmergencyBulkheadExpansion,
+  clearPendingBossArrivalIds,
+  hasPendingBossArrivalIds,
+  isBossPendingPhase1ArrivalSync,
+  recordPendingBossArrivalId,
   updateSlagBleedCeaseStateExpansion,
   type ExpansionDamageCallbacks,
   type ExpansionDamageSource,
@@ -244,7 +248,10 @@ function isValidRecoilTier(value: unknown): value is RecoilTier {
 }
 
 function isAsherInvulnerable(asher: Asher): boolean {
-  return (asher.phaseTransitionTicks ?? 0) > 0 || (asher.isBoss && isBossEntering(asher));
+  return (
+    (asher.phaseTransitionTicks ?? 0) > 0 ||
+    (asher.isBoss && (isBossEntering(asher) || isBossPendingPhase1ArrivalSync(asher)))
+  );
 }
 
 function isOffspringInSpawnGrace(asher: Asher, currentTick: number): boolean {
@@ -3966,7 +3973,12 @@ function applyDamageToAsher(
       asher.archetype === 'splitter' ||
       (asher.splitIntoId !== undefined && (asher.splitCount ?? 0) > 0);
     const killEventIdx = events.length;
-    const killEvent: Extract<SimEvent, { type: 'kill' }> = {
+    const killEvent: {
+      -readonly [K in keyof Extract<SimEvent, { type: 'kill' }>]: Extract<
+        SimEvent,
+        { type: 'kill' }
+      >[K];
+    } = {
       type: 'kill',
       tick: state.tick,
       targetId: asher.id,
@@ -4234,9 +4246,9 @@ function applyDamageToAsher(
     }
     const spawnedAny = splitSpawned + fissionSpawned > 0;
     if (spawnedAny && !nativeIsSplit) {
-      events[killEventIdx] = { ...killEvent, isSplit: true };
+      killEvent.isSplit = true;
     } else if (!spawnedAny && nativeIsSplit && attemptedNativeSplit) {
-      events[killEventIdx] = { ...killEvent, isSplit: false };
+      killEvent.isSplit = false;
     }
     if (!asher.isBoss && asher.eliteAffix === 'scorch-wake') {
       recordScorchWakeNearDeathHeat(asher, killEventIdx);
@@ -13661,6 +13673,12 @@ function shuntStunnedStationaryForMovingBosses(
       }
     }
 
+    // [R46-C1-1] Entering Bosses part stunned units laterally above, but must NEVER be vertically braked
+    // or laterally nudged off their entrance corridor before reaching bossEngageY.
+    if (entering) {
+      continue;
+    }
+
     const preTbY = movingPreYScratch[bIdx]!;
     let clampedTbY = tb.y;
     let nudgeDir = 0;
@@ -13874,6 +13892,12 @@ function shuntStunnedStationaryForMovingBosses(
           }
         }
       }
+    }
+
+    // [R46-C1-1] Never roll a reached Boss back behind its engage floor (HUD / Live Law Badge clearance).
+    const bossFloorY = getBossEngageY(tb);
+    if (tb.y >= bossFloorY && clampedTbY < bossFloorY) {
+      clampedTbY = bossFloorY;
     }
 
     if (clampedTbY < tb.y) {
@@ -17259,6 +17283,8 @@ function clampBrakeMinYAgainstStationaryUnderside(
   return floorY;
 }
 
+const BRAKE_SWEEP_SHELL_GAPS = [132, 57, 23, 10, 4, 1] as const;
+
 function runPostPassTrafficBrakeSweep(
   movingLen: number,
   stationaryLen: number,
@@ -17272,41 +17298,50 @@ function runPostPassTrafficBrakeSweep(
     movingOrderScratch[i] = i;
   }
 
-  for (let oi = 1; oi < movingLen; oi += 1) {
-    const keyIdx = movingOrderScratch[oi]!;
-    const keyY = mYScratch[keyIdx]!;
-    const keyId = mIdScratch[keyIdx]!;
-    const keyPreY = movingPreYScratch[keyIdx]!;
-    const keyOffscreen = enableOffscreenBrake && (keyPreY <= 0 || keyY <= 0);
-    const keyAtEntry = enableOffscreenBrake ? !keyOffscreen && keyY <= 3.0 : keyY <= 3.0;
-    let k = oi - 1;
-    while (k >= 0) {
-      const prevIdx = movingOrderScratch[k]!;
-      const prevY = mYScratch[prevIdx]!;
-      const prevId = mIdScratch[prevIdx]!;
-      const prevPreY = movingPreYScratch[prevIdx]!;
-      const prevOffscreen = enableOffscreenBrake && (prevPreY <= 0 || prevY <= 0);
-      const prevAtEntry = enableOffscreenBrake ? !prevOffscreen && prevY <= 3.0 : prevY <= 3.0;
-      let keyBeforePrev: boolean;
-      if (keyOffscreen || prevOffscreen) {
-        keyBeforePrev =
-          keyOffscreen !== prevOffscreen
-            ? !keyOffscreen
-            : prevPreY < keyPreY || (prevPreY === keyPreY && prevId > keyId);
-      } else {
-        keyBeforePrev =
-          prevAtEntry && keyAtEntry
-            ? keyId < prevId
-            : prevY < keyY || (prevY === keyY && prevId > keyId);
-      }
-      if (keyBeforePrev) {
-        movingOrderScratch[k + 1] = prevIdx;
-        k -= 1;
-      } else {
-        break;
-      }
+  // [R47-C4-3] Zero-GC Ciura Shell sort for dense crowds (>32 movers), falling straight to gap=1
+  // insertion sort for small crowds; preserves the exact strict total order (bit-identical permutation).
+  const startGapIdx = movingLen <= 32 ? 5 : 0;
+  for (let gi = startGapIdx; gi < BRAKE_SWEEP_SHELL_GAPS.length; gi += 1) {
+    const gap = BRAKE_SWEEP_SHELL_GAPS[gi]!;
+    if (gap >= movingLen) {
+      continue;
     }
-    movingOrderScratch[k + 1] = keyIdx;
+    for (let oi = gap; oi < movingLen; oi += 1) {
+      const keyIdx = movingOrderScratch[oi]!;
+      const keyY = mYScratch[keyIdx]!;
+      const keyId = mIdScratch[keyIdx]!;
+      const keyPreY = movingPreYScratch[keyIdx]!;
+      const keyOffscreen = enableOffscreenBrake && (keyPreY <= 0 || keyY <= 0);
+      const keyAtEntry = enableOffscreenBrake ? !keyOffscreen && keyY <= 3.0 : keyY <= 3.0;
+      let k = oi - gap;
+      while (k >= 0) {
+        const prevIdx = movingOrderScratch[k]!;
+        const prevY = mYScratch[prevIdx]!;
+        const prevId = mIdScratch[prevIdx]!;
+        const prevPreY = movingPreYScratch[prevIdx]!;
+        const prevOffscreen = enableOffscreenBrake && (prevPreY <= 0 || prevY <= 0);
+        const prevAtEntry = enableOffscreenBrake ? !prevOffscreen && prevY <= 3.0 : prevY <= 3.0;
+        let keyBeforePrev: boolean;
+        if (keyOffscreen || prevOffscreen) {
+          keyBeforePrev =
+            keyOffscreen !== prevOffscreen
+              ? !keyOffscreen
+              : prevPreY < keyPreY || (prevPreY === keyPreY && prevId > keyId);
+        } else {
+          keyBeforePrev =
+            prevAtEntry && keyAtEntry
+              ? keyId < prevId
+              : prevY < keyY || (prevY === keyY && prevId > keyId);
+        }
+        if (keyBeforePrev) {
+          movingOrderScratch[k + gap] = prevIdx;
+          k -= gap;
+        } else {
+          break;
+        }
+      }
+      movingOrderScratch[k + gap] = keyIdx;
+    }
   }
 
   // Reuse gridHead/gridNext already built before sepPass (with +marginX/Y coverage) — zero extra grid rebuild!
@@ -19409,8 +19444,9 @@ function stepAshersAndBreaches(
             const nextEntranceY = asher.y + entranceStep;
             if (nextCombatY >= bossEngageY) {
               asher.y = bossEngageY;
-              asher.entranceComplete = true;
               asher.vy = safeBossSpeed;
+              preY = bossEngageY;
+              recordPendingBossArrivalId(asher.id);
             } else if (nextEntranceY >= bossEngageY) {
               // Smooth deceleration into bossEngageY so the final arrival step never exceeds 1.0x combat speed
               asher.vy = entranceVy;
@@ -19778,6 +19814,17 @@ function stepAshersAndBreaches(
         deferKillVentInAsherStep = false;
         pendingKillVentRemainderScratch = 0;
         pendingHeatRefundRemainderScratch = 0;
+        if (hasPendingBossArrivalIds()) {
+          if (state.hp > 0 && state.phase === 'combat') {
+            for (let i = 0; i < ashers.length; i += 1) {
+              const a = ashers[i]!;
+              if (a.hp > 0 && isBossPendingPhase1ArrivalSync(a)) {
+                a.entranceComplete = true;
+              }
+            }
+          }
+          clearPendingBossArrivalIds();
+        }
         if (
           state.hp > 0 &&
           state.phase === 'combat' &&
@@ -19797,6 +19844,7 @@ function stepAshersAndBreaches(
       }
     }
   } finally {
+    clearPendingBossArrivalIds();
     deferKillVentInAsherStep = false;
     pendingKillVentRemainderScratch = 0;
     pendingHeatRefundRemainderScratch = 0;
@@ -20412,6 +20460,7 @@ export function stepSim(
     state.lastEvents = events;
     return events;
   } finally {
+    clearPendingBossArrivalIds();
     deferKillVentInAsherStep = false;
     pendingKillVentRemainderScratch = 0;
     pendingHeatRefundRemainderScratch = 0;

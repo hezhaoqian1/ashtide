@@ -108,42 +108,42 @@
 深度围绕 **4 档手动节流阀、`[70%, 90%]` 红线区、换档脉冲、主动降档泄压、热能外放与逆温区间** 构建，零重复基线 4 张控温卡机制。
 
 #### #21 `chassis-gearshift-surge` — 换档脉涌 ★ Batch 1
-- **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: rare` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 1`
+- **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: rare` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: 无` ｜ `conflictsWithCardIds: ['survival-weld-drone-bay']` ｜ `批次: Batch 1`
 - **它改变什么（27字）**：主动切档启0.8秒脉涌，产热65%伤112%暴+14%
 - **核心规则与精确数值**：非过热战斗中主动将节流阀切至不同档位（冷却 2.60 秒），开启 0.80 秒「换档脉涌」（保底 1 发、最多 4 发，**未开火或降档 0.30 秒内单发即切回原档将剥离增伤与暴击仅保留降热**防闪切）：窗内单发产热降至 65%、直击/回旋/迫炮主爆伤害提至 112%（不强制触发红线）且暴击率 +14%（与 `#22` 叠加产热倍率下限钳制 `>= 0.65`）；未触发新脉涌且连续开火超 2.20 秒，后续单发产热提至 130%（仅下次成功触发脉涌或停火衰减清除，冷却中切档不清除）。
 - **打法转向**：从「挂死标准或急射档一路按到底」变成「四档拉杆节拍器」——每 2.6 秒踩拍切档并留驻新档倾泻 0.80 秒低热增伤高暴脉涌，并在 2.2 秒税窗内主动切档或停火控热，避开高额滞档热税。
 - **硬代价**：连续开火超过 2.20 秒即背负 +30% 滞档产热重税（持续至 2.60 秒脉涌冷却结束且冷却期切档无法清除），且未开火或降档 0.30 秒内单发即切回原档将剥离增伤与暴击，不停火贪枪热槽会比基线更快炸膛。
 
 #### #22 `chassis-redline-governor` — 红线稳压阀 ★ Batch 1
-- **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: relic` ｜ `minTide: 3` ｜ `powerBudget: 7` ｜ `excludedTurrets: ['cinderlob', 'mawbore', 'ridgebreaker']` ｜ `exclusiveGroup: redline_window_override` ｜ `conflictsWithCardIds: ['chassis-cold-bore-chamber', 'chassis-furnace-overpressure']` ｜ `批次: Batch 1`
+- **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: relic` ｜ `minTide: 3` ｜ `powerBudget: 7` ｜ `excludedTurrets: ['cinderlob', 'mawbore', 'ridgebreaker']` ｜ `exclusiveGroup: redline_window_override` ｜ `conflictsWithCardIds: ['chassis-cold-bore-chamber', 'chassis-furnace-overpressure', 'chassis-cryo-inversion-core', 'chassis-slag-bleed-cooler']` ｜ `批次: Batch 1`
 - **它改变什么（26字）**：70%红线内降热12%且射穿+1，触及90%立刻强锁
 - **核心规则与精确数值**：热量处于红线区 `[70%, 90%)` 时，单发产热降至 88%（红线内被动散热锁定基础 `coolRate`，整备 `tuning-cooling-fins` 散热加成仅在红线外生效，确保全适用炮型即便叠满 5× 散热扩容，1 档红线净温升仍严格为正，与 `#21` 叠加产热钳制 `>= 0.65`）、弹体贯穿 +1（骤雨机炮 `rapid_stream` 隔发触发）且附加 +4% 破甲；但热量触及 ≥ 90%（含执潮者热涌与热蚀/爆燃灰者灌热）立刻强制触发过热锁死（此时触发 `#04 熔芯泄爆` 爆伤降至 72% 以防 90% 提前炸膛循环破限），且热量低于 70% 时所有武器直击伤害降至 70%（排除单发温升过高难以悬停的 `cinderlob`、`mawbore` 与 `ridgebreaker`）。
 - **打法转向**：把热量管理升格为极致钢丝术——开潮先挂 3 档急拉进 70% 红线，随即在 1 档与 0 档间精密控热「悬停」在 70%–89% 黄金狭缝倾泻高穿重火，严守 90% 死线。
 - **硬代价**：90% 触即强锁彻底剥夺最后 10% 容错空间且令熔芯泄爆伤害降至 72%，低于 70% 热量的冷膛起步输出大跌 30%，面对执潮者热涌脉冲与热蚀/爆燃灰者灌热极其危险。
 
 #### #23 `chassis-quench-discharge` — 骤冷卸压弹 ★ Batch 2A
-- **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: common` ｜ `minTide: 1` ｜ `powerBudget: 5` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 2A（已实装）`
+- **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: common` ｜ `minTide: 1` ｜ `powerBudget: 5` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: 无` ｜ `conflictsWithCardIds: ['chassis-cryo-inversion-core']` ｜ `批次: Batch 2A（已实装）`
 - **它改变什么（25字）**：高热切0档按余热喷急冻锥，0档与回冷射速55%
 - **核心规则与精确数值**：非过热且热量 ≥ 60% 时，主动将节流阀自 1/2/3 档切入 `0 省热` 档（内置冷却 4.80 秒 = 288 ticks），按超出 45% 阈值的余热比例立即泄热 `min(22, max(10, (当前热量 - 0.45 × 上限) × 0.72))` 点（即 10–22 点：60% 热量排 10.8 点、70% 排 18.0 点、≥ 76% 封顶 22 点）并沿当前瞄准线喷出一道长 340 路距（255 px）、顶角 24°（半角 ±12°）的急冻汽锥，造成 `18 + 实排热量 × 2.35` 范围伤害（约 42–70 锥形伤害，35% 破甲、非暴击、`shrapnelDepth = 2` 防殉爆风暴）并令命中灰者移速降至 62% 持续 1.60 秒（96 ticks，按 `1 - 0.38 × (1 - 0.5 × kbResist)` 折抵）；本次瞬时骤冷排热立刻解除 `#16` 被动泄压护罩武装（不触发 `#16` 临时护罩）；`0 省热` 档及触发卸压后 `0.70 秒`（42 ticks）骤冷回冷期内，全档位射速倍率均降为 `0.55x`（回冷结束自动按新档位重缩残余冷却，避免慢射炮台双倍卡膛，同时杜绝 1 帧闪切回高档跳过回冷）。
 - **打法转向**：把 0 档省热改造成按压热深度缩放的战术主动技能——刻意挂 2/3 档把热量压到 76%–95% 边缘，等疾足或重甲压线时一键切 0 档喷出满额 22 点排热与急冻锥控场，熬过 0.70 秒回冷后再全力收割。
 - **硬代价**：0 省热档与卸压后 0.70 秒回冷期全档位射速锁定为 0.55x（秒切回高档无法跳过回冷），60% 浅热急放仅能泄热约 10.8 点并造成约 43 锥伤，冷却达 4.80 秒且瞬时排热会解除被动泄压护罩武装，必须二选一。
 
 #### #24 `chassis-furnace-overpressure` — 窑压蓄爆膛 ★ Batch 2B
-- **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: rare` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['cinderlob', 'mawbore', 'ashrain', 'tidereel']` ｜ `exclusiveGroup: overheat_stance` ｜ `conflictsWithCardIds: ['chassis-redline-governor']` ｜ `批次: Batch 2B（已实装）`
+- **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: rare` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['cinderlob', 'mawbore', 'ashrain', 'tidereel']` ｜ `exclusiveGroup: overheat_stance` ｜ `conflictsWithCardIds: ['chassis-redline-governor', 'chassis-cryo-inversion-core', 'chassis-slag-bleed-cooler']` ｜ `批次: Batch 2B（已实装）`
 - **它改变什么（26字）**：超频蓄压，≥2层缩锁20–30%且首击命中炸破甲熔渣
 - **核心规则与精确数值**：在 `3 超频` 档开火每累计消耗 10 点实际热量叠加 1 层「熔压」（上限 5 层 = 50 热量，切离 3 档或未上膛时主动停火 2.00 秒清零；触发过热时完整保留并上膛，且带 2 / 3–4 / 5 层熔压进入过热时过热锁死冷却分别加速至 `1.25x` / `4/3x` / `10/7x` 即**锁死时长 -20% / -25% / -30%**）；过热锁死结束后的首发射击**零产热**、免受 3 档 +3° 散射惩罚（**上膛首击固定不吃红线增伤**）并清空全部熔压层数，每层赋予本发 +7% 直击伤害（满 5 层 +35%）并在**首击命中**目标位置炸出半径 155 路距的破甲熔渣震爆（`min(280, 56 × 层数) × (1 + 整备增伤)`、55% 破甲、对存活灰者施加击退 35 路距并遵守 `kbResist` 与执潮者击退规则、`shrapnelDepth = 2`、多弹片单发仅爆 1 次），且解锁后连续 3 档连射每循环均可稳满 5 层；但处于 `3 超频` 档时失去固有红线 +45% 增伤（同步关闭 `inRedlineZone` 与红线 HUD 徽标）且非上膛射击散射额外 +3°（半角 ±1.5°），且与 `#04 熔芯泄爆` / `#16 紧急泄压罩` / `#22 红线稳压阀` 互斥（仅适配重轨 `ridgebreaker` 与磁针 `ashlance`，排除余烬/裂口/骤雨/折潮）。
 - **打法转向**：把过热从灾难重写为蓄能巅峰——主动挂 3 档狂喷叠满 5 层熔压强行过热，硬吃锁死后借解锁 25% 低温顺带触发 `#07 冷膛首弹`，把满载零热精准首发射向重甲与执潮者核心，并无缝开启下一轮 5 层蓄压循环。
 - **硬代价**：3 档失去红线增伤并额外增加 +3° 扩散，每次兑现爆发前须硬扛过热哑火真空（2/3–4/5 层锁死 -20%/25%/30%），且与熔芯泄爆/紧急泄压罩/红线稳压阀互斥。
 
 #### #25 `chassis-slag-bleed-cooler` — 沥渣导热管
-- **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: common` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: cooling_rule_override` ｜ `conflictsWithCardIds: ['chassis-overheat-blast', 'chassis-furnace-overpressure', 'chassis-cryo-inversion-core', 'chassis-redline-governor', 'chassis-cold-bore-chamber']` ｜ `批次: Batch 3B（暂存）`
+- **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: common` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: cooling_rule_override` ｜ `conflictsWithCardIds: ['chassis-overheat-blast', 'chassis-furnace-overpressure', 'chassis-cryo-inversion-core', 'chassis-redline-governor', 'chassis-cold-bore-chamber']` ｜ `批次: Batch 3B（已实装）`
 - **它改变什么（25字）**：停火0.15秒展开灼烧缓速带并增冷，开火散热85%
 - **核心规则与精确数值**：非过热且存在余热时，射击回膛（`fireCooldown <= 0`）后主动停火满 0.15 秒被动散热提至 **185%** 并在防线前 **280 路距**全宽区域展开「热浪灼带」，对区内灰者造成每秒 `当前被动散热速率 × 1.50` 的独立灼带伤害（上限 **64 点/秒**，随整备增伤缩放，45% 破甲）并附加持续 0.20 秒（12 ticks）的 **32% 缓速**（`0.68x` 移速，重甲抗性折抵）；但交战阶段持续开火、回膛与停火后前 0.15 秒内被动散热降至 **85%**（潮间休整正常散热，且与 `#04 熔芯泄爆`、`#24 窑压蓄爆膛`、`#26 逆温淬冷芯`、`#22 红线稳压阀`、`#07 冷膛首弹` 双向互斥）。
 - **打法转向**：把「边打边散热」拆成鲜明的双相操作：先高档倾泻把热槽顶起，再刻意松手回膛停火 0.15 秒让炮口导热灼带加速泄热并把贴线灰群烤化拖慢。
 - **硬代价**：交战开火、回膛与停火初段 0.15 秒被动散热降至 85% 令连射温升加速，零余热挂机无法白嫖灼带，且 280 路距外远吐无法触及。
 
 #### #26 `chassis-cryo-inversion-core` — 逆温淬冷芯
-- **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: relic` ｜ `minTide: 5` ｜ `powerBudget: 7` ｜ `excludedTurrets: ['cinderlob']` ｜ `exclusiveGroup: redline_window_override` ｜ `conflictsWithCardIds: ['chassis-redline-governor', 'chassis-cold-bore-chamber', 'chassis-overheat-blast', 'chassis-furnace-overpressure', 'survival-emergency-purge-shield', 'chassis-quench-discharge']` ｜ `批次: Batch 3A（暂存）`
+- **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: relic` ｜ `minTide: 5` ｜ `powerBudget: 7` ｜ `excludedTurrets: ['cinderlob']` ｜ `exclusiveGroup: redline_window_override` ｜ `conflictsWithCardIds: ['chassis-redline-governor', 'chassis-cold-bore-chamber', 'chassis-overheat-blast', 'chassis-furnace-overpressure', 'survival-emergency-purge-shield', 'chassis-quench-discharge', 'chassis-slag-bleed-cooler']` ｜ `批次: Batch 3A（已实装）`
 - **它改变什么（26字）**：10%–35%冷红线提速破甲；超45%降速缩锁25%
 - **核心规则与精确数值**：将红线区从 `[70%, 90%]` 永久翻转迁移至低温带 `[10%, 35%]`（非过热且处于 `[10%, 35%]` 时，除 +45% 红线增伤外额外获得 **+10% 冷区超导射速**（`1.10x`，与 `#03/#53` 叠速合并封顶 `2.5x`）与 **+12% 破甲**，并纳入条件倍伤软上限；低于 10% 或高于 35% 均失去增益）；触发过热锁死时锁死总时长缩短 25%；但热量超过 45% 后，每额外升高 10% 热量令当前射速递减 6%（满热 100% 时降至 67%），且被动散热速率降至 90%（排除 `cinderlob` 余烬迫炮，与 `#07 冷膛首弹`、`#04 熔芯泄爆`、`#24 窑压蓄爆膛`、`#22 红线稳压阀`、`#25 沥渣导热管`、`#16 紧急泄压罩`、`#23 骤冷卸压弹` 双向互斥）。
 - **打法转向**：把控温重心从高热悬崖彻底倒转为「冰线超导微操」——先轻点推入 10%–35% 低温区间，再在 0 档与 1 档间点射悬停吃满 +45% 伤、+10% 射速与 +12% 破甲。
@@ -191,14 +191,14 @@
 - **硬代价**：切入 2/3 档或贯穿穿芯态后命中无盾常规灰者直伤降至 90%，且与破甲熔炉互斥（与 `#17 破甲熔炉` 双向抽牌互斥），要求玩家按目标类型在低档清群与高档穿芯间切换。
 
 #### #32 `chassis-choke-bore-sabot` — 缩膛收束套
-- **基础属性**：`category: chassis` ｜ `archetype: pierce` ｜ `rarity: rare` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['ridgebreaker', 'ashlance', 'cinderlob', 'tidereel']` ｜ `exclusiveGroup: projectile_geometry_override` ｜ `conflictsWithCardIds: ['chassis-charge-capacitor']` ｜ `批次: Batch 3B（暂存）`
+- **基础属性**：`category: chassis` ｜ `archetype: pierce` ｜ `rarity: rare` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['ridgebreaker', 'ashlance', 'cinderlob', 'tidereel']` ｜ `exclusiveGroup: projectile_geometry_override` ｜ `conflictsWithCardIds: ['chassis-charge-capacitor']` ｜ `批次: Batch 3B（已实装）`
 - **它改变什么（26字）**：缩散15%增2穿，贯穿增伤泄热；射速86%热+28%
 - **核心规则与精确数值**：将炮台基础散射与满热扩散同步收束至原值的 15%（裂口霰炮 19° 宽扇缩成 2.85° 窄束、骤雨机炮近乎零热散），弹速 ×1.40、贯穿 +2，并将裂口霰炮满伤最佳射程从 220 px 延伸至 460 路距（`345 px` 世界距离）；**运行时纵列穿甲机制**：主炮非跳弹、非哨炮、非反击齐射弹体贯穿命中第 2 名及以上目标（`piercedCount >= 1`）时触发「动能贯冲」，按 `1 + min(2, piercedCount) × 0.15` 递增伤害（第 2 名 `+15%`、第 3 名起封顶 `+30%`，纳入全局条件倍伤软上限），且每发弹体首次贯穿命中（`piercedCount === 1`，非过热态、未护栏反弹）按该弹实耗热量返还 **8%**（多弹丸自然按实耗份额均摊，严禁无限续射）；但基础射速降至 86% 且单发产热提至 128%（+28%）（仅适用于裂口霰炮 `mawbore` 与骤雨机炮 `ashrain`，与 `#08 蓄压重发` 双向互斥）。
 - **打法转向**：把近距宽扇霰炮或高热散机炮改铸为中远距穿甲束流炮，主动寻找纵列敌群一穿到底——借 `+15%/+30%` 贯穿增伤与首次贯穿 8% 实耗退热抵消高热与低射速代价。
 - **硬代价**：基础射速降至 86% 叠加单发产热 +28%，同时剥离宽扇近防面积容错；孤立单目标既无贯穿增伤也无泄热返还，面对多线分散贴脸快冲极度考验瞄准与排队，且与 `#08 蓄压重发` 双向互斥。
 
 #### #33 `ballistics-terminal-execution` — 末穿断头刃
-- **基础属性**：`category: ballistics` ｜ `archetype: pierce` ｜ `rarity: rare` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['cinderlob', 'ashrain', 'mawbore']` ｜ `exclusiveGroup: 无` ｜ `conflictsWithCardIds: ['ballistics-capacitor-strike', 'survival-weld-drone-bay']` ｜ `批次: Batch 3A（暂存）`
+- **基础属性**：`category: ballistics` ｜ `archetype: pierce` ｜ `rarity: rare` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['cinderlob', 'ashrain', 'mawbore']` ｜ `exclusiveGroup: 无` ｜ `conflictsWithCardIds: ['ballistics-capacitor-strike', 'survival-weld-drone-bay']` ｜ `批次: Batch 3A（已实装）`
 - **它改变什么（27字）**：初始少1穿且非末穿暴率减半，末穿135%必暴击杀返2穿
 - **核心规则与精确数值**：主炮初始贯穿 `-1`（最低保底命中 1 名），非末段贯穿命中与 `#15 受创反倾` 反击齐射暴击率减半（保留 **50%**，含 `#12 远界惯性`、`#21 换档脉涌` 暴击增益）；弹体最后 1 层贯穿命中（`pierceLeft === 0`，非跳弹）伤害提至 **135%** 且必定暴击（纳入全局 `4.0x..5.5x` 防核爆条件增伤软上限）；若该末段命中击杀目标且未被塔盾阻穿（`!shieldBlockedPierce`），弹体立即返还 **+2 贯穿**继续推进（每发弹体至多返还 2 次；排除 `cinderlob`、`ashrain`、`mawbore`，与 `#44 蓄荷五击雷`、`#59 焊修机蜂坞` 互斥）。
 - **打法转向**：精算纵列排布人数——让前排杂兵恰好耗尽前段贯穿，把 135% 必暴末穿精准落到残血节点上触发连环返穿再斩后排。
@@ -246,7 +246,7 @@
 - **硬代价**：多线应急转火救场时几乎每发都在重置锚点并白吃 18% 减伤（排除余烬迫炮、裂口霰炮与骤雨机炮）。
 
 #### #39 `ballistics-cluster-cinderlets` — 集束裂渣子雷
-- **基础属性**：`category: ballistics` ｜ `archetype: blast` ｜ `rarity: rare` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: 无` ｜ `conflictsWithCardIds: ['ballistics-capacitor-strike', 'survival-weld-drone-bay']` ｜ `批次: Batch 3A（暂存）`
+- **基础属性**：`category: ballistics` ｜ `archetype: blast` ｜ `rarity: rare` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: 无` ｜ `conflictsWithCardIds: ['ballistics-capacitor-strike', 'survival-weld-drone-bay']` ｜ `批次: Batch 3A（已实装）`
 - **它改变什么（25字）**：主炮暴击散3枚延时子雷破甲爆，全局暴伤封顶128%
 - **核心规则与精确数值**：主炮非跳弹暴击命中时（冷却 0.40 秒 = 24 ticks），在目标周围 52 路距内以确定性 RNG 撒出 3 枚延时 0.55 秒的裂渣子雷（全屏上限 18 枚顶旧，换潮清空），每枚起爆半径 40 路距、造成 `min(28, 6 + 0.22 × 未通胀整轮基伤) × 距离衰减 × (1 + 整备增伤)` 范围伤（`mawbore` `breach_scatter` 按触发弹片距离衰减缩放，同帧叠炸单目标按 `100% / 50% / 25% / 0%` 递减、3 雷叠炸封顶 `1.75x`）、25% 破甲、不暴击不递归；全局暴击伤害倍率硬封顶于 **`1.28x`（128%）**（与 `#44 蓄荷五击雷`、`#59 焊修机蜂坞` 互斥）。
 - **打法转向**：把暴击从单体爆发改写为范围布雷——堆高暴击频次（如配 `#12 远界惯性`、`#21 换档脉涌`）在灰潮集群脚下持续撒布子雷阵。
@@ -287,21 +287,21 @@
 - **硬代价**：主炮常规直伤永久 -2%、场上挂链期间单发产热 +12%，每名灰者至多拴 1 条链且单链有 0.07 秒传导冷却，面对孤立执潮者无链可拴时纯亏直伤。
 
 #### #44 `ballistics-capacitor-strike` — 蓄荷五击雷 ★ Batch 2B
-- **基础属性**：`category: ballistics` ｜ `archetype: chain` ｜ `rarity: rare` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['cinderlob', 'mawbore']` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 2B（已实装）`
+- **基础属性**：`category: ballistics` ｜ `archetype: chain` ｜ `rarity: rare` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['cinderlob', 'mawbore']` ｜ `exclusiveGroup: 无` ｜ `conflictsWithCardIds: ['ballistics-terminal-execution', 'ballistics-cluster-cinderlets', 'survival-weld-drone-bay']` ｜ `批次: Batch 2B（已实装）`
 - **它改变什么（24字）**：换靶+2同靶+1满5层降链雷麻痹，暴击归零转雷伤
 - **核心规则与精确数值**：主炮有效命中（`shrapnelDepth = 0`、非跳弹）累计满 5 层蓄荷（**首击 `pierceIndex === 0 && volleyHitOrdinal === 1` 切换新目标 +2 层、同目标/贯穿次击 `pierceIndex >= 1`/同轮 `#01` 折裂次束 +1 层且仅首击更新上次靶点**，单轮齐射至多计 2 击，内置冷却 0.85 秒 = 51 ticks 内**不计层**防无脑连劈，**2.0 秒无命中每 1.0 秒衰减 1 层**，衰至 0 或降雷后清零上次靶点奖励持续换靶节奏；若满层击杀孤立目标且周围无存活近邻则保留 4/5 层、不进冷却、不放空劈特效）时，在受击灰者处降下 1 道落雷并向 135 路距内至多 2 名未雷击近邻链跳（共 3 击链雷），每击造成 `min(120, (8 + 0.22 × 未通胀整轮基伤) × (1 + 原总暴击率 × (有效暴伤倍率 - 1) × 1.45)) × (1 + 整备增伤)` 伤害（基础上限 120 且随整备增伤缩放，不受 `#01` 0.42× 折裂腰斩，35% 破甲、`shrapnelDepth = 2`，完整吸收 `#19` 暴率与暴伤倍率、开火时烙印于弹体的 `#21` 脉涌 +14% 暴率以及 `#12` 远距实距暴率）并施加 `0.35 × (1 - 0.6 × kbResist)` 秒麻痹停顿（单目标 1.80 秒免疫，停顿结束次帧立即恢复推进，执潮者免疫停顿）；主炮常规暴击率强制归零。
 - **打法转向**：放弃暴击随机波动并打破站桩单点——主动左右换靶甩枪每 3 击速发破甲三击链雷与麻痹控场，单挑执潮者则稳打五击一雷。
 - **硬代价**：彻底失去常规单目标随机暴击爆发，单点同靶蓄能慢且 0.85 秒冷却内不累计层数（排除余烬迫炮与裂口霰炮）。
 
 #### #45 `ballistics-slag-contagion` — 灰疫传裂
-- **基础属性**：`category: ballistics` ｜ `archetype: chain` ｜ `rarity: rare` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: 无` ｜ `抽选前置: 需已具备异常来源（cinderlob 或已持有 #11/#23/#25/#28/#36/#42/#46/#57）` ｜ `批次: Batch 3B（暂存）`
+- **基础属性**：`category: ballistics` ｜ `archetype: chain` ｜ `rarity: rare` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: 无` ｜ `抽选前置: 需已具备异常来源（cinderlob 或已持有 #11/#23/#25/#28/#36/#42/#46/#57）` ｜ `批次: Batch 3B（已实装）`
 - **它改变什么（24字）**：带异常灰者死时传染近邻3怪并蚀伤，打无异常伤85%
 - **核心规则与精确数值**：需已具备异常来源方可抽选。任意携带 6 大负面状态家族（缓速 `#11/#23/#25`、贯裂易伤 `#28`、灼烧/焦区、导弧锚 `#42`、延时灰雷 `#36` 或蚀甲共鸣 `#46`）的灰者死亡时（1 层触发冷却 **0.25 秒 = 15 ticks**，单帧限 **1** 次），立刻向 **110 路距**内最多 3 名存活灰者传染全部状态（`#11` 锚索缓速仅继承剩余时长且上限 **2.0 秒 = 120 ticks**、对执潮者再减半至 **<= 1.0 秒 = 60 ticks**；传染灼烧与留地焦区取最高 DPS 不叠加双灼），附带 **12 点**蚀灰伤（随整备增伤缩放、35% 破甲、封顶 2 倍基伤；至多连锁 **2 层**，2 层蚀灰伤减半为 **6 点**基伤）；但主炮对**身上无任何负面状态**的灰者直击伤害降至 85%。
 - **打法转向**：状态流构筑的终极扩音器——只需开潮先点死第一只挂满减速、易伤、灼烧、灰雷或蚀甲共鸣的前排，整条公路的异常状态便如灰疫般自主向前滚雪球铺满。
 - **硬代价**：主炮直击无任何负面状态的灰者永久损失 15% 伤害，须配合异常来源先手铺底方能放大收益。
 
 #### #46 `ballistics-shred-resonance` — 蚀甲共鸣链
-- **基础属性**：`category: ballistics` ｜ `archetype: chain` ｜ `rarity: common` ｜ `minTide: 5` ｜ `powerBudget: 5` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 3B（暂存）`
+- **基础属性**：`category: ballistics` ｜ `archetype: chain` ｜ `rarity: common` ｜ `minTide: 5` ｜ `powerBudget: 5` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 3B（已实装）`
 - **它改变什么（25字）**：击盾或硬壳按破甲拉至多3弧削盾减伤，打软壳伤88%
 - **核心规则与精确数值**：主炮非跳弹命中带护盾或硬壳灰者（实时有效硬度 `computeEffectiveHardness >= 0.40`，破盾后露脆核如 `#7 炉盾前卫` 降至 `0.15` 不再触发）时，每拥有 20% 当前生效破甲便向 110 路距内 1 名邻近灰者拉出 1 道蚀甲细弧（最多 3 道，冷却 0.15 秒），每道**继承当前破甲**造成折算直伤的 32%（单弧封顶 `0.65` 倍整轮基伤，3 弧总封顶 `1.95x`）并令受弧目标 3.00 秒内护盾减伤按**乘法削弱 25%**（`shieldDR × 0.75`）；但对非执潮者无盾软壳杂兵（实时硬度 `< 0.40`）的直接命中伤害降至 88%（执潮者本体免降）。
 - **打法转向**：反常规集火逻辑——重甲混在杂兵堆中时不再先清小怪，而是直接猛轰最硬的带盾重甲，借高破甲共鸣细弧顺手电穿周边并削弱邻盾。
@@ -349,14 +349,14 @@
 - **硬代价**：本体真血近乎不可逆损耗，一旦护罩被砸穿或吃进穿透护罩的过热自灼真伤，极难将本体血线救回。
 
 #### #52 `survival-trench-baffle` — 战壕近防闸
-- **基础属性**：`category: survival` ｜ `archetype: shield` ｜ `rarity: common` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 3A（暂存）`
+- **基础属性**：`category: survival` ｜ `archetype: shield` ｜ `rarity: common` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 3A（已实装）`
 - **它改变什么（26字）**：近战扣血72%并反爆破甲尖刺，但远程承伤提至145%
 - **核心规则与精确数值**：防线承受近战与破防伤害时，临时护罩先按原伤吸收（不放大护罩等效血量），穿透护罩后的**本体扣血降至 72%**；受近战命中时（含护罩吸收，内置冷却 **1.40 秒 = 84 ticks**）以攻击者 `x` 钳制至公路 `[roadLeft + 30, roadRight - 30]`（默认 `turret.x`）为圆心沿防线上方半圆震出半径 **160 路距（120.0px）** 的反制尖刺（先扫描目标，半圆内无存活可交战灰者则跳过空震、不耗冷却、不发空事件），对近线灰者造成 `26 × (1 + 整备增伤)` 范围伤（**42% 破甲**、不暴击不递归）；但承受远程吐射与执潮者弹幕伤害提至 **145%**。
 - **打法转向**：改写目标清除优先级——容忍少量贴脸近战换取高破甲尖刺反清近线（含左右侧翼破防），全部火力优先点杀后排烬喉远吐与执潮者弹幕。
 - **硬代价**：远程吐射与执潮者弹幕伤害暴涨 45%，一旦漏杀后排远吐或未打断弹幕蓄力，防线耐久将被迅速打穿。
 
 #### #53 `survival-emergency-bulkhead` — 绝境铁闸
-- **基础属性**：`category: survival` ｜ `archetype: shield` ｜ `rarity: relic` ｜ `minTide: 5` ｜ `powerBudget: 7` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 3B（暂存）`
+- **基础属性**：`category: survival` ｜ `archetype: shield` ｜ `rarity: relic` ｜ `minTide: 5` ｜ `powerBudget: 7` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 3B（已实装）`
 - **它改变什么（24字）**：每潮1次免死锁1血清热无敌2.2秒提速，上限85%
 - **核心规则与精确数值**：整局最大耐久永久降至 85%。每潮具备 1 次「绝境闭闸」：炮体 HP 即将跌至 ≤ 0 时免疫该次致命伤害并将 HP 锁定在 1（无论来自敌方破防还是 `#16` 过热自灼，本潮累计耐久损失 `hullLossInTide` 均按钳制前原伤与 `10% 最大耐久` 较大值计账，防止借锁 1 血白嫖 `#06 催潮赌注` 微损赏金）。仅当致命伤来自**敌方攻击**时立刻清零热量与过热锁死，并于交战阶段进入 2.20 秒绝对无敌（免疫伤害与灼尾灌热，潮间触发无敌帧为 0）且射速提至 125%（与 `#03 濒死狂振`、`#26 逆温淬冷芯` 合并射速上限封顶 `2.50x`）；若由 `#16` 主动过热自灼触发，则仅锁 1 血并耗尽本潮次数（**不清除热量/过热，不赋予无敌与射速加成**）。闭闸后本潮剩余时间被动散热速率降至 65%，且 `#59 焊修机蜂坞` 焊修进度减半。
 - **打法转向**：为卖血超频流（如《濒死狂振》）提供每潮一次的底牌护航，敢把血线压进极危线搏极限 DPS，触发铁闸后在 2.2 秒无敌窗内一轮清屏。
@@ -404,7 +404,7 @@
 - **硬代价**：热容上限缩水 12% 令单轮爆发余地变窄，一旦在 9 秒冷却空窗内贪枪极易直接炸膛。
 
 #### #59 `survival-weld-drone-bay` — 焊修机蜂坞
-- **基础属性**：`category: survival` ｜ `archetype: shield` ｜ `rarity: rare` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: barrier_engine` ｜ `conflictsWithCardIds: ['survival-emergency-purge-shield', 'ballistics-capacitor-strike', 'ballistics-cluster-cinderlets', 'ballistics-terminal-execution', 'tide-split-harvest', 'ballistics-sniper-horizon', 'chassis-gearshift-surge']` ｜ `批次: Batch 3A（暂存）`
+- **基础属性**：`category: survival` ｜ `archetype: shield` ｜ `rarity: rare` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: barrier_engine` ｜ `conflictsWithCardIds: ['survival-emergency-purge-shield', 'ballistics-capacitor-strike', 'ballistics-cluster-cinderlets', 'ballistics-terminal-execution', 'tide-split-harvest', 'ballistics-sniper-horizon', 'chassis-gearshift-surge']` ｜ `批次: Batch 3A（已实装）`
 - **它改变什么（25字）**：交战双蜂周期叠盾满盾修甲，0档提速但零暴潮修60%
 - **核心规则与精确数值**：防线常驻 2 架不可摧毁的壁挂「焊修机蜂」**轮流交替**作业（独立壁挂位，不占公路 `MAX_DEPLOYABLES = 6` 上限）。交战连射期间（2.80 秒内曾开火且非过热）每 **4.00 秒**（`0 省热` 档 `1.5x` 速；`#53 绝境铁闸` 触发后低冷期速率减半）赋 **4** 点跨潮护罩（上限 **24**、单潮限 **24**），满罩改焊修 **2.0** 点本体耐久（单潮限 **10**）；持有本卡时活跃护罩计入 `#03 濒死狂振` 有效生命（`min(maxHp, hp + barrier)`），全局暴击率强制归零、潮间自动修复降至 **60%**（与 `#16 紧急泄压罩`、`#49 蓄盾重轰`、`#50 破罩反震壁`、`#44 蓄荷五击雷`、`#39 集束裂渣子雷`、`#33 末穿断头刃`、`#19 裂殖悬赏`、`#12 远界惯性`、`#21 换档脉涌` 互斥）。
 - **打法转向**：放弃暴击爆发转入稳健阵地战——保持低热持续交战并多用 0 省热档加速双蜂交替循环，先筑满 24 护罩再把后续周期转化为战时耐久焊修。

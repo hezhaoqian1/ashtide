@@ -1112,7 +1112,7 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > 1. **`[R32-SYS-1]` `tools/balance/validate.ts` `#32 缩膛收束套` 满叠散热鳍片硬守卫与 `Q10B` 14% 首穿退热监测**：将 0 穿 5 层 `tuning-cooling-fins` 检查由仅判 `net <= 0`（无限）升级为严格 `<= 38s` 硬 **`[ERR]`**；同步新增 `Q10B` 14% 首穿退热监测 `[WARN]`（实时捕获 `mawbore` `38.89s` 0 整备 / `60.13s` 5 层鳍片越线）。
 > 2. **`[R32-SYS-2]` `tools/balance/validate.ts` `#26 逆温淬冷芯` 4 档持续红线 DPS 碾压监测**：引入与 `#07` 同源的 4 档凸组合 `calc4TierFr`，实时捕获 `Q10B` `#26`（`1.35×` 低温射速）在全 5/5 适用炮上持续碾压原生红线（最劣 `ridgebreaker 1.163× > 1.03×`）及 `#03+#53+#26 = 3.375× > 2.50×` 绕过上限告警。
 > 3. **`[R32-SYS-3]` `tools/balance/validate.ts` `#25 沥渣导热管` 对齐 `Q10A` `0.45×` 开火散热与膛线封顶**：`#25 + #04/#24` 60Hz 过热周期扣减实机 `0.45×` 开火被动散热，并硬报错锁定 `maxBandDps * dmgRiflingMult (1.07×) <= 72`。
-> 4. **`[R32-SYS-4]` `tools/balance/draft-audit.ts` 50 卡全池发牌审计就绪**：新增 `deadStatusSourceOffers`（校验 `#45 requiresStatusSource`）、补全持有/同槽 `exclusiveGroup` 互斥越界审计，并新增 `--pool=staged50` 模式；3,000 轮 50 卡全池审计（`--seed=20261210`，指纹 **`8ebfc052`**）：预算差 `<=2` **`100.0%`**（均值 `0.79`）、分类多样性 **`100.0%`**、规则靶点多样性 **`100.0%`**、分类偏斜 **`1.48×`**、槽位偏斜 **`1.08×`**、死燃源 **`0`**、死异常源 **`0`**、冲突漏发 **`0`**、零出现卡 **`0`**。
+> 4. **`[R32-SYS-4]` `tools/balance/draft-audit.ts` 50 卡全池发牌审计就绪**：新增 `deadStatusSourceOffers`（校验 `#45 requiresStatusSource`）、补全持有-待选 `exclusiveGroup` 互斥越界审计，并新增 `--pool=staged50` 模式；3,000 轮 50 卡全池审计（`--seed=20261210`，指纹 **`8ebfc052`**；默认种子 `20261129` 指纹 **`b747dea6`**）：预算差 `<=2` **`100.0%`**（均值 `0.79`）、分类多样性 **`100.0%`**、规则靶点多样性 **`100.0%`**、分类偏斜 **`1.48×`**、槽位偏斜 **`1.08×`**、死燃源 **`0`**、死异常源 **`0`**、冲突漏发 **`0`**、零出现卡 **`0`**。
 > 5. **`[R32-SYS-5]` `docs/CODEX.md:102` 消除与 `Q10B` `+12%` 破甲矛盾文案**（移除过时「`#26 零破甲低温红线`」表述并同步 `Commit 5O` 与 `8ebfc052` 审计指纹）。
 
 ### 23.1 Post-5N 10 张核心卡 CRN 胜率贡献复验（`15 seeds × 适用炮`，`--seed=20261206`）
@@ -1129,3 +1129,63 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 | `survival-reactive-counterbarrage` **受创反倾** | 4/6 | +0.00pp / **+1.57T** | -3.33pp / -0.97T | -1.67pp / +0.07T | -10.00pp / -0.13T | `ridgebreaker (-0.60T / -0.40T)` |
 | `ballistics-trifurcate-prism` **三棱折裂** | 2/6 | +0.00pp / +0.60T | **-13.33pp** / +0.47T | +3.33pp / +0.23T | **-10.00pp** / +0.00T | `ashlance (-3.80T / -0.87T)` |
 | `chassis-cold-bore-chamber` **冷膛首弹** | 5/6 | +0.00pp / **-0.77T** | **-18.67pp** / -0.41T | **-4.00pp** / -0.55T | **-16.00pp** / -0.04T | `ashlance (-2.13T)` / `ridgebreaker (-2.07T)` |
+
+#### Post-5N 其余 10 张核心卡 CRN 补全（完成全 20/20 核验，`15 seeds × 适用炮`，`--seed=20261206`）
+
+| 卡牌 ID / 中文名 | 适用炮 | `tactical` Solo ΔWR / ΔT | `tactical` Eq10 ΔWR / ΔT | `ace` Solo ΔWR / ΔT | `ace` Eq10 ΔWR / ΔT | 最劣单炮 (Solo ΔT) |
+|---|---:|---:|---:|---:|---:|---|
+| `survival-redline-adrenaline` **濒死狂振** | 5/6 | +0.00pp / **+2.63T** | **+12.00pp** / +0.32T | **+33.33pp** / +0.80T | **+9.33pp** / +0.00T | `ashlance (+0.00T / +0.00T)` |
+| `chassis-overheat-blast` **熔芯泄爆** | 4/6 | **+25.00pp** / +0.32T | **+8.33pp** / -0.10T | **+21.67pp** / -0.40T | **+6.67pp** / +0.08T | `ashlance (-0.73T)` / `ridgebreaker (-1.53T)` |
+| `tide-blood-surge` **催潮赌注** | 6/6 | +0.00pp / -0.67T | -17.78pp / -1.16T | +0.00pp / -0.81T | **+2.22pp** / -0.08T | `ridgebreaker (-2.40T / -1.93T)` |
+| `ballistics-shrapnel-deathburst` **碎壳殉爆** | 5/6 | +1.33pp / +0.49T | **+4.00pp** / -0.19T | **+6.67pp** / +0.13T | **+4.00pp** / -0.07T | `mawbore (-0.87T)` / `ashlance (+0.00T)` |
+| `survival-ablative-plates` **剥蚀护板** | 6/6 | +0.00pp / +0.24T | -11.11pp / -0.42T | **+2.22pp** / +0.08T | -5.56pp / -0.13T | `ridgebreaker (+0.00T)` / `ashrain (+0.00T)` |
+| `survival-recoil-bulwark` **静默自修** | 6/6 | +0.00pp / +0.69T | -10.00pp / -0.51T | -1.11pp / -0.19T | -6.67pp / -0.12T | `ridgebreaker (-0.33T)` / `cinderlob (-1.40T)` |
+| `survival-emergency-purge-shield` **紧急泄压罩** | 6/6 | +0.00pp / **+1.70T** | -10.00pp / -0.28T | **+8.89pp** / +0.51T | -7.78pp / -0.02T | `ashlance (+0.00T / +0.00T)` |
+| `tide-armor-salvage-bounty` **破甲熔炉** | 6/6 | +0.00pp / +0.92T | +0.00pp / -0.09T | **+13.33pp** / +0.29T | -3.33pp / -0.12T | `ridgebreaker (-0.40T)` / `ashlance (+0.00T)` |
+| `tide-narrow-choke` **断桥窄道** | 3/6 | +0.00pp / **+1.24T** | **+6.67pp** / +0.42T | -4.44pp / +0.60T | **+6.67pp** / +0.11T | `ashlance (-0.33T)` / `ashlance (+0.00T)` |
+| `tide-split-harvest` **裂殖悬赏** | 4/6 | +0.00pp / -0.53T | -3.33pp / -0.33T | +0.00pp / -0.02T | **+13.33pp** / -0.02T | `tidereel (-1.80T)` / `cinderlob (-0.13T)` |
+
+> **20/20 核验结论**：Post-5N 全 20 张核心卡中 **18/20 健康非死卡**（含高技巧经济赌局 `#16 催潮赌注` 在 `ace Eq10 +2.22pp`），仅剩 `#01 三棱折裂`（贯灰局部异常 `-3.80T`）与 `#07 冷膛首弹`（`tac/ace Eq10 -18.67pp/-16.00pp`）两项弱卡，均定位为 `tools/balance/sim.ts` 模拟保真/AI 缺陷并在下方 **Commit 5P** 零数值膨胀闭环！
+
+---
+
+## 24. Commit 5P：`R33-SYS-1..5` & `@tide-core R93-4` 全闭环 + `#01 三棱折裂` / `#07 冷膛首弹` 零数值膨胀机制救援
+
+> 范围：同步最新 `github/main@037f666` 后，严格先红后绿（`DV_5P_RED_EXIT=1`、`SIM_5P_RED_EXIT=1 [3/3 FAIL: #07 coldFrac=9.8%, tactical+#01 breach=false, #01 2D side rays shotsFired=10]` → 全绿）闭环 `R33` 全部 5 项系统组自有缺陷及核心组 `[16:05] R93-4`：
+> 1. **`[R33-SYS-1]` `tools/balance/validate.ts` `#26 cryo_inversion_redline` 对齐 `Q10D` 命名与独立 `2.50×` 越顶守卫**：支持 `cryoRedlineFireRateMultiplier` 与 `Q10D` 实装字段 `coldFireRateMultiplier`（`1.10×` 封顶于 `2.50×` 内零误报），并将未声明字段 / 显式未封顶时的 `#03 + #53 + #26 > 2.50×` 越顶告警解耦出 `breachCount > 0`（防止降低 `passiveCoolMultiplier` 掩盖持续 DPS 碾压的同时漏报越顶）；
+> 2. **`[R33-SYS-2]` `tools/balance/validate.ts` `#32 + #22` 含热容红线悬停与首穿退热硬守卫**：计入 5 层 `tuning-cooling-fins` 不被 `#22` 中和的 `+10` 热容（`bandHeat = 110 × 0.20 = 22.0`）作为 0 穿 `> 38s` 硬 `[ERR]`；同步对 `#32 + #22` 首穿退热红线悬停增加 `netRedPierce <= 0`（无限悬停）硬 `[ERR]` 与 `> 38s` `[WARN]`；
+> 3. **`[R33-SYS-3 / @tide-core R93-4]` `tools/balance/validate.ts` `#25 slag_bleed_heat_band` 对齐 `Q10C/Q10D` 实机 `0.85×` 开火散热**：默认回退由旧版 `Q10A 0.45×` 更新为实机 `Q10C/Q10D 0.85×`，并新增显式 `firingCoolMultiplier ∈ [0, 1]` 与 `ventingCoolMultiplier` / `ceasefireCoolMultiplier ∈ (1, 2.5]` 硬 `[ERR]` 边界守卫（严格 `isFiniteNum` 防布尔/空串强转，同步更新 `docs/CODEX.md` 至 `0.85× / 1.85×`）；
+> 4. **`[R33-SYS-4]` 文档与指纹 1:1 校准**：刷新 `docs/CODEX.md` 默认种子（`20261129`）3,000 轮发牌审计指纹（20 卡 `3bff820e` 类偏 `1.40×` 槽偏 `1.08×` / 40 卡 `b52147d8` 类偏 `1.60×` 槽偏 `1.13×` / 50 卡 `b747dea6` 类偏 `1.48×` 槽偏 `1.10×`），修正 `docs/BALANCE.md` `持有-待选` 表述与 `tests/data-validation.test.ts:9510` 注释，补全 Post-5N 全 20/20 消融表；
+> 5. **`[R33-SYS-5]` `tools/balance/sim.ts` 零数值膨胀修复 `#01 三棱折裂` 与 `#07 冷膛首弹`**：
+>    - **`#07` 中性区（`28%–44%`）0 档回冷**：非贴脸（`nearestX > 120`）且 0 档净降温时果断降 0 档回落至 `<= 28%` 冷膛，根治 `ashrain`/`ashlance` 困死 `1.00× / 0% 破甲` 中性区的无限死循环（复现用例 `coldFrac` `9.8% → >=65%`）；
+>    - **`#01` 精确 2D 世界像素三束扇面 + `tactical` 贴脸近防过滤**：全 4 处扇面瞄准与弹道判定（`tactical escalating_lance`、`ace pierce_slug`、`ace escalating_lance`、发射回路）统一至精确 2D 世界像素 `(40 + 0.75x, 2.0y)` 对齐实机 `src/sim/engine.ts:6972-6986`（消除 `2.67×` 横向畸变导致 `x = 660` 侧束飞出公路），并为 `tactical ashlance + #01` 补齐 `tacticalHasImminentMelee` 贴脸优先级过滤（并微调 `#20 ace` 权 `0.01 → -0.02` 保全 6 炮单调）。
+
+### 24.1 Commit 5P 360 局全 6 炮三档基准（`runs=360, baseSeed=20261129`，60 runs/炮）
+
+| 炮台 | `novice` 均潮 / 胜率 | `tactical` 均潮 / 胜率 | `ace` 均潮 / 胜率 | `ace` 单炮最高抓率 (`<=82%`) |
+|---|---:|---:|---:|---:|
+| `ridgebreaker` **断脊** | `15.15T` / `5.0%` | `18.88T` / `43.3%` | `19.77T` / `46.7%` | `80.0%` (`#11`) |
+| `ashrain` **骤雨** | `18.92T` / `25.0%` | `19.98T` / `58.3%` | `20.00T` / `76.7%` | `78.0%` (`#06`) |
+| `cinderlob` **余烬** | `15.43T` / `31.7%` | `17.97T` / `43.3%` | `19.78T` / `95.0%` | `81.7%` (`#15`) |
+| `mawbore` **裂口** | `16.32T` / `18.3%` | `18.38T` / `60.0%` | `19.95T` / `71.7%` | `78.3%` (`#16`) |
+| `ashlance` **贯灰** | `13.90T` / `1.7%` | `19.75T` / `30.0%` | `19.92T` / `46.7%` | `75.4%` (`#16`) |
+| `tidereel` **折潮** | `15.60T` / `15.0%` | `19.33T` / `55.0%` | `20.00T` / `86.7%` | `81.7%` (`#16`) |
+
+> 360 局三档总体胜率：**`novice 16.1%`（均潮 `15.89T`，`[H4]` 10–22% 居中，指纹 `c02da5ab`） `< tactical 48.3%`（均潮 `19.05T`，较 5N **`+4.1pp`**，指纹 `c8463202`） `< ace 70.6%`（均潮 `19.90T`，较 5N **`+2.0pp`**，指纹 `aa60608f`）**；三档全局单卡最高抓率全部 `<= 74%`（`novice 67.86%` / `tactical 72.41%` / `ace 73.65%`）；全 6 炮严格单调且单炮最高抓率 `75.4%–81.7% <= 82%`；全量 `tests/balance-sim.test.ts` **`75/75 PASS`**、`tests/data-validation.test.ts` **`58/58 PASS`**、跨组套件 **`417/417 PASS`**。
+
+### 24.2 Post-5P 10 张核心卡 CRN 胜率贡献复验（`15 seeds × 适用炮`，`--seed=20261206`）
+
+| 卡牌 ID / 中文名 | 适用炮 | `tactical` Solo ΔWR / ΔT | `tactical` Eq10 ΔWR / ΔT | `ace` Solo ΔWR / ΔT | `ace` Eq10 ΔWR / ΔT | 最劣单炮 (Solo ΔT) | 较 Post-5N 变化 |
+|---|---:|---:|---:|---:|---:|---|---|
+| `ballistics-trifurcate-prism` **三棱折裂** | 2/6 | **+26.67pp** / **+2.90T** | **+3.33pp** / +0.33T | **+40.00pp** / +0.70T | **+3.33pp** / +0.00T | `ashlance (+0.00T / +0.00T)` | **`tac Eq10 +16.66pp` / `ace Eq10 +13.33pp` 全面翻正！** |
+| `chassis-cold-bore-chamber` **冷膛首弹** | 5/6 | +0.00pp / -0.44T | -10.67pp / -0.61T | -8.00pp / -0.40T | -6.67pp / -0.08T | `tidereel (-1.67T)` / `ridgebreaker (-2.13T)` | **`tac Eq10 +8.00pp` / `ace Eq10 +9.33pp` 亏损腰斩** |
+| `chassis-charge-capacitor` **蓄压重发** | 2/6 | **+30.00pp** / +0.27T | +0.00pp / -0.30T | **+23.33pp** / +0.43T | **+3.33pp** / +0.00T | `mawbore (-1.13T)` / `ashrain (+0.20T)` | 健康强机制卡 |
+| `ballistics-sniper-horizon` **远界惯性** | 3/6 | +0.00pp / +0.00T | **+2.22pp** / +0.27T | -2.22pp / -0.44T | **+6.67pp** / +0.00T | `ashrain (-0.07T)` / `ridgebreaker (-1.33T)` | 远射正收益稳固 |
+| `tide-glass-bounty` **薄壳死斗** | 5/6 | +0.00pp / -0.97T | -9.33pp / -0.33T | -5.33pp / -0.23T | **+4.00pp** / -0.08T | `mawbore (-2.87T)` / `cinderlob (-1.00T)` | 高操正收益赌局 |
+| `chassis-alternating-barrels` **奇偶双膛** | 4/6 | +0.00pp / -0.25T | +0.00pp / +0.18T | **+3.33pp** / -0.13T | **+11.67pp** / -0.13T | `mawbore (-1.47T / -0.67T)` | 高操强正收益 |
+| `survival-reactive-counterbarrage` **受创反倾** | 4/6 | +0.00pp / **+1.27T** | **+1.67pp** / +0.32T | **+8.33pp** / +0.40T | **+5.00pp** / -0.05T | `cinderlob (-0.87T)` / `ridgebreaker (-0.40T)` | 全档正收益 |
+| `ballistics-gravity-tether` **滞灰锚索** | 6/6 | +0.00pp / -0.01T | **+8.89pp** / +0.67T | **+1.11pp** / +0.02T | **+1.11pp** / -0.11T | `ridgebreaker (-0.27T / -0.47T)` | 全档正收益 + 异常底座 |
+| `tide-blood-surge` **催潮赌注** | 6/6 | +0.00pp / -1.04T | **+1.11pp** / -0.22T | -4.44pp / -0.68T | +0.00pp / -0.14T | `mawbore (-3.07T)` / `ridgebreaker (-2.40T)` | 纪律赌局中性 |
+| `tide-split-harvest` **裂殖悬赏** | 4/6 | +0.00pp / -0.75T | -1.67pp / +0.00T | -1.67pp / +0.00T | **+8.33pp** / -0.17T | `tidereel (-3.00T)` / `cinderlob (-0.20T)` | 暴击发育高收益 |
+
+> **Post-5P 结论**：10 张复验核心卡中 **`9/10` 在 `ace Eq10` 上为正或中性正收益（`+0.00pp` 至 `+11.67pp`）**，`#01 三棱折裂` 彻底翻正（`ashlance` 亏损清零至 `+0.00T`），全池 **0 张死卡/无用卡**；唯一轻度偏负为 `#07 冷膛首弹`（`tac Eq10 -10.67pp`、`ace Eq10 -6.67pp`，较 5N 已收窄逾半，主因严守 `<= 1.00×` 原生红线多胞体与 T20 三律高温互斥）。

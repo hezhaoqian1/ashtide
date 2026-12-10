@@ -9100,4 +9100,212 @@ describe('Headless balance simulator', () => {
       ).toBeGreaterThanOrEqual(0.6);
     });
   });
+
+  describe('[Commit 5P / R33-SYS-5] #07 neutral-band Tier-0 recovery & #01 2D world-px fan / tactical imminent-melee parity', () => {
+    it('recovers #07 cold_bore_burst out of the 28-44% neutral dead-zone via Tier 0 instead of oscillating in 1.00x neutral fire', () => {
+      const ashrainBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+      // In-range spitter at x=500 with attackCooldownSec=99 (sets spitterInRange=true to bypass hold-fire isColdBoreCooling/L5111 without triggering emergencyThreat):
+      // Pre-5P oscillated forever at 41-44% neutral dead-zone (1.00x dmg / 0 shred, coldFrac < 35%);
+      // Post-5P drops to Tier 0 (net cooling) until <=28% coldThreshold, restoring coldFrac >= 65%!
+      const rangeSpitter: AshlingDef = {
+        ...spitterBase,
+        id: 'ember-spitter',
+        hp: 2500,
+        shield: 0,
+        speed: 20000,
+        attackRange: 500,
+        contactDamage: 0,
+        attackCooldownSec: 99,
+        knockbackResist: 1,
+      };
+      const res = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) =>
+            t.id === 'ashrain'
+              ? {
+                  ...ashrainBase,
+                  stats: {
+                    ...ashrainBase.stats,
+                    pierce: 1,
+                    critChance: 0,
+                    spreadDeg: 0,
+                    heatSpreadDeg: 0,
+                    knockback: 0,
+                    range: 1200,
+                  },
+                }
+              : t,
+          ),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ember-spitter' ? rangeSpitter : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·冷膛中性区回冷验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ashrain',
+        seed: 13,
+        profile: 'tactical',
+        enableDraft: false,
+        startingCardIds: ['chassis-cold-bore-chamber'],
+      });
+      expect(res.won).toBe(true);
+      const coldFrac = res.telemetry.coldBoreShots / Math.max(1, res.telemetry.shotsFired);
+      expect(
+        coldFrac,
+        `[Commit 5P] #07 tactical under spitter pressure must drop to Tier 0 to recover <=28% cold zone instead of neutral-band death-loop (coldFrac=${(coldFrac * 100).toFixed(1)}%)`,
+      ).toBeGreaterThanOrEqual(0.65);
+    });
+
+    it('guards tactical ashlance + #01 against imminent melee breachers instead of chasing distant fan clusters', () => {
+      const lanceBase = TURRETS.find((t) => t.id === 'ashlance')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const dartBase = ASHLINGS.find((a) => a.id === 'cinder-dart')!;
+      // 1 lethal imminent sprinter (speed=300, hp=60) + 24 harmless distant dummies at x=680 so 3-beam fanScore dominates unless imminent-melee guard triggers
+      const lethalSprinter: AshlingDef = {
+        ...dartBase,
+        id: 'cinder-dart',
+        hp: 60,
+        shield: 0,
+        speed: 300,
+        attackRange: 0,
+        contactDamage: 999,
+        attackCooldownSec: 0.05,
+        knockbackResist: 1,
+      };
+      const distantCluster: AshlingDef = {
+        ...draggerBase,
+        id: 'ash-dragger',
+        hp: 1200,
+        shield: 0,
+        speed: 20000,
+        attackRange: 680,
+        contactDamage: 0,
+        attackCooldownSec: 99,
+        knockbackResist: 1,
+      };
+      const res = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) =>
+            t.id === 'ashlance'
+              ? {
+                  ...lanceBase,
+                  stats: {
+                    ...lanceBase.stats,
+                    damage: 160,
+                    fireRate: 2.0,
+                    heatPerShot: 0,
+                    coolPerSec: 30,
+                    critChance: 0,
+                    spreadDeg: 0,
+                    heatSpreadDeg: 0,
+                    knockback: 0,
+                  },
+                }
+              : t,
+          ),
+          ashlings: ASHLINGS.map((a) =>
+            a.id === 'cinder-dart' ? lethalSprinter : a.id === 'ash-dragger' ? distantCluster : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·三棱贴脸应急验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: 'ash-dragger', count: 24, startDelaySec: 0, intervalSec: 0 },
+                { ashlingId: 'cinder-dart', count: 1, startDelaySec: 0.3, intervalSec: 1 },
+              ],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ashlance',
+        seed: 7,
+        profile: 'tactical',
+        enableDraft: false,
+        startingCardIds: ['ballistics-trifurcate-prism'],
+      });
+      expect(
+        res.won,
+        '[Commit 5P] tactical ashlance + #01 must prioritize imminent wall-breacher over distant 24-dummy cluster',
+      ).toBe(true);
+    });
+
+    it('evaluates #01 split_projectile side beams in exact 2D world pixels so side rays remain inside the back-half highway (x=660)', () => {
+      const lanceBase = TURRETS.find((t) => t.id === 'ashlance')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      // 12 fragile stationary targets spread across y in [-95, +95] at x=660 with pierce=1:
+      // Pre-5P unscaled road-coord ±11.5° sent side beams to y=±134.3u (off the ±95u highway!), so 1 shot could hit at most 1 target (shotsFired=12).
+      // Post-5P 2D world-px (40 + 660*0.75 = 535px) places side beams at y=±54.4u (inside highway!), clearing 12 targets in strictly fewer shots (<=9)!
+      const backlineDummy: AshlingDef = {
+        ...draggerBase,
+        id: 'ash-dragger',
+        hp: 40,
+        shield: 0,
+        speed: 20000,
+        attackRange: 660,
+        contactDamage: 0,
+        attackCooldownSec: 99,
+        knockbackResist: 1,
+      };
+      const res = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) =>
+            t.id === 'ashlance'
+              ? {
+                  ...lanceBase,
+                  stats: {
+                    ...lanceBase.stats,
+                    damage: 200,
+                    fireRate: 2.0,
+                    pierce: 2, // #01 subtracts 1 -> pierce=1 per beam, so multi-kill per shot requires >=2 distinct beams hitting inside highway!
+                    heatPerShot: 0,
+                    coolPerSec: 30,
+                    critChance: 0,
+                    spreadDeg: 0,
+                    heatSpreadDeg: 0,
+                    knockback: 0,
+                  },
+                }
+              : t,
+          ),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? backlineDummy : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·三棱2D世界像素扇面验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ash-dragger', count: 12, startDelaySec: 0, intervalSec: 0 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ashlance',
+        seed: 3,
+        profile: 'ace',
+        enableDraft: false,
+        startingCardIds: ['ballistics-trifurcate-prism'],
+      });
+      expect(res.won).toBe(true);
+      expect(
+        res.telemetry.shotsFired,
+        `[Commit 5P] #01 2D world-px side beams at x=660 (y=±54.4u) must hit multiple highway targets per volley instead of flying off-road at ±134u (shotsFired=${res.telemetry.shotsFired})`,
+      ).toBeLessThanOrEqual(9);
+    });
+  });
 });
