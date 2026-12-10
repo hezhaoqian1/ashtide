@@ -1378,4 +1378,83 @@ describe('boss-bench: CLI argument parsing and option validation', () => {
     ).not.toContain('chassis-alternating-barrels');
     expect(cinderCards[3]).toBe('tide-split-harvest');
   });
+
+  it('[R17-AUD-3] fails closed in isAsherEngageable on non-finite/negative entity fields and ignores +Infinity turretHeatOnHit in evaluateBotThermalState', () => {
+    // 1. Corrupted non-finite hp/x/y/radius or negative radius or overflowing distance must NOT be engageable
+    const corruptedCases: readonly (Partial<Asher> & { readonly id: number })[] = [
+      { id: 17301, hp: Number.NaN, x: TURRET_X, y: 400, radius: 17 },
+      { id: 17302, hp: Number.POSITIVE_INFINITY, x: TURRET_X, y: 400, radius: 17 },
+      { id: 17303, hp: 100, x: Number.NaN, y: 400, radius: 17 },
+      { id: 17304, hp: 100, x: TURRET_X, y: Number.POSITIVE_INFINITY, radius: 17 },
+      { id: 17305, hp: 100, x: TURRET_X, y: 400, radius: Number.NaN },
+      { id: 17306, hp: 100, x: TURRET_X, y: 400, radius: -5 },
+      { id: 17307, hp: 100, x: 1e308, y: 1e308, radius: 17 },
+    ];
+    for (const patch of corruptedCases) {
+      const state = makeManualState('ashrain');
+      state.turret.spec = { ...state.turret.spec, range: 900 };
+      state.ashers = [makeAsher(patch)];
+      expect(
+        selectBotTarget(state),
+        `[R17-AUD-3] corrupted asher id=${patch.id} must fail closed as non-engageable`,
+      ).toBeNull();
+    }
+
+    // Valid target alongside corrupted non-finite target must be picked cleanly
+    const mixedState = makeManualState('ashrain');
+    mixedState.turret.spec = { ...mixedState.turret.spec, range: 0 };
+    const badAsher = makeAsher({ id: 17308, hp: Number.NaN, x: TURRET_X, y: 700, radius: Number.NaN });
+    const goodAsher = makeAsher({ id: 17309, hp: 120, x: TURRET_X, y: 420, radius: 17 });
+    mixedState.ashers = [badAsher, goodAsher];
+    expect(selectBotTarget(mixedState)?.id).toBe(goodAsher.id);
+
+    // 2. +Infinity turretHeatOnHit on approaching skitter must NOT collapse safeHeatCeiling to 0 at heat=20
+    const thermalState = makeManualState('ashrain');
+    const bossFlare = makeAsher({
+      id: 17310,
+      kind: 'tidebringer-breachfang',
+      tidebringerId: 'tidebringer-breachfang',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 360,
+      radius: 49,
+      hp: 1500,
+      maxHp: 3520,
+      isBoss: true,
+      formIndex: 2,
+      entranceComplete: true,
+      telegraphKind: 'heat_flare',
+      telegraphTicksLeft: 30,
+    });
+    const infSkitter = makeAsher({
+      id: 17311,
+      kind: 'flare-skitter',
+      archetype: 'sprinter',
+      x: TURRET_X + 40,
+      y: 600,
+      radius: 14,
+      hp: 80,
+      maxHp: 80,
+      selfDestructOnAttack: true,
+      turretHeatOnHit: Number.POSITIVE_INFINITY,
+    });
+    thermalState.ashers = [bossFlare, infSkitter];
+    thermalState.turret.heat = 20;
+    expect(
+      shouldBotHoldFire(thermalState, 0),
+      '[R17-AUD-3] +Infinity turretHeatOnHit must not collapse safeHeatCeiling to 0 at heat=20',
+    ).toBe(true);
+    expect(
+      chooseBotThrottleTier(thermalState),
+      '[R17-AUD-3] +Infinity turretHeatOnHit must not force Tier 0 at heat=20',
+    ).toBeGreaterThan(0);
+
+    // Finite huge turretHeatOnHit is capped cleanly to maxHeat (remains finite)
+    const capSkitterState = makeManualState('ashrain');
+    capSkitterState.ashers = [{ ...infSkitter, id: 17312, turretHeatOnHit: 1e308 }];
+    capSkitterState.turret.heat = 20;
+    const capInput = chooseBotInput(capSkitterState);
+    expect(Number.isFinite(capInput.aimX)).toBe(true);
+    expect(Number.isFinite(capInput.aimY)).toBe(true);
+  });
 });

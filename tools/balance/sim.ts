@@ -2867,6 +2867,14 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
   const enableDraft = options.enableDraft ?? true;
   const maxDrafts = options.maxDrafts ?? Number.POSITIVE_INFINITY;
   const maxRuleCardDrafts = options.maxRuleCardDrafts ?? Number.POSITIVE_INFINITY;
+  if (Number.isNaN(maxDrafts) || maxDrafts < 0) {
+    throw new RangeError(`simulateRun: maxDrafts must be >= 0 or Infinity, got ${maxDrafts}`);
+  }
+  if (Number.isNaN(maxRuleCardDrafts) || maxRuleCardDrafts < 0) {
+    throw new RangeError(
+      `simulateRun: maxRuleCardDrafts must be >= 0 or Infinity, got ${maxRuleCardDrafts}`,
+    );
+  }
   const skipFirstRuleCardDraft = options.skipFirstRuleCardDraft ?? false;
 
   const turret = data.turrets.find((t) => t.id === turretId);
@@ -6194,6 +6202,9 @@ export function runBatch(options: RunBatchOptions): BatchSummary {
   const { data, runs, baseSeed } = options;
   if (!Number.isInteger(runs) || runs < 1) {
     throw new RangeError(`runBatch: runs must be an integer >= 1, got ${runs}`);
+  }
+  if (!Number.isFinite(baseSeed)) {
+    throw new RangeError(`runBatch: baseSeed must be finite, got ${baseSeed}`);
   }
   const profile: SkillProfile = options.profile ?? 'tactical';
   const turretFilter: TurretId | 'all' = options.turretFilter ?? 'all';

@@ -22,8 +22,15 @@ export function roundMetric(value: number, decimals = 3): number {
   if (!Number.isFinite(value)) {
     return 0;
   }
-  const factor = 10 ** decimals;
-  const rounded = Math.round(value * factor) / factor;
+  const safeDecimals = Number.isFinite(decimals)
+    ? Math.min(12, Math.max(0, Math.trunc(decimals)))
+    : 3;
+  const factor = 10 ** safeDecimals;
+  const scaled = value * factor;
+  if (!Number.isFinite(scaled)) {
+    return value === 0 ? 0 : value;
+  }
+  const rounded = Math.round(scaled) / factor;
   return rounded === 0 ? 0 : rounded;
 }
 
@@ -36,11 +43,16 @@ function pickPercentile(sorted: readonly number[], percentile: number): number {
   const highIndex = Math.ceil(rank);
   const low = sorted[lowIndex] ?? 0;
   const high = sorted[highIndex] ?? low;
-  if (lowIndex === highIndex) {
+  if (lowIndex === highIndex || low === high) {
     return low;
   }
   const weight = rank - lowIndex;
-  return low + (high - low) * weight;
+  const diff = high - low;
+  if (Number.isFinite(diff)) {
+    return low + diff * weight;
+  }
+  const blended = low * (1 - weight) + high * weight;
+  return blended < low ? low : blended > high ? high : blended;
 }
 
 export function computePercentiles(samples: readonly number[]): PercentileStats {
@@ -68,14 +80,16 @@ export function computePercentiles(samples: readonly number[]): PercentileStats 
     };
   }
   finite.sort((a, b) => a - b);
-  let sum = 0;
+  let mean = 0;
   for (let i = 0; i < finite.length; i += 1) {
-    sum += finite[i] ?? 0;
+    const v = finite[i] ?? 0;
+    const delta = v - mean;
+    mean += Number.isFinite(delta) ? delta / (i + 1) : v / (i + 1) - mean / (i + 1);
   }
   return {
     count: finite.length,
     min: roundMetric(finite[0] ?? 0),
-    avg: roundMetric(sum / finite.length),
+    avg: roundMetric(mean),
     p50: roundMetric(pickPercentile(finite, 50)),
     p95: roundMetric(pickPercentile(finite, 95)),
     p99: roundMetric(pickPercentile(finite, 99)),
@@ -136,7 +150,11 @@ export function evaluateMultiRunSpread(
   const hasNonPositive = minRaw <= 0;
   let spreadRatio: number;
   if (medianRaw > 0) {
-    spreadRatio = roundMetric((maxRaw - minRaw) / medianRaw, 4);
+    const diff = maxRaw - minRaw;
+    const rawRatio = Number.isFinite(diff)
+      ? diff / medianRaw
+      : maxRaw / medianRaw - minRaw / medianRaw;
+    spreadRatio = Number.isFinite(rawRatio) ? roundMetric(rawRatio, 4) : Number.POSITIVE_INFINITY;
   } else if (finite.length >= 2 && maxRaw > minRaw) {
     spreadRatio = Number.POSITIVE_INFINITY;
   } else {

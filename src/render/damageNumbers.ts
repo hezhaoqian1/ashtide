@@ -116,6 +116,15 @@ const CRIT_TILT_START_RAD = -0.08;
 const CRIT_TILT_REST_RAD = -0.019;
 const CRIT_SLASH_DURATION_MS = 130;
 const EMPTY_PENDING_SLASHES: readonly PendingImpactSlash[] = [];
+const MAX_DAMAGE_COORD_PX = 1_000_000;
+
+function clampDamageCoord(v: number): number {
+  return v > MAX_DAMAGE_COORD_PX
+    ? MAX_DAMAGE_COORD_PX
+    : v < -MAX_DAMAGE_COORD_PX
+      ? -MAX_DAMAGE_COORD_PX
+      : v;
+}
 
 interface SafeRect {
   readonly minX: number;
@@ -5461,8 +5470,8 @@ export class DamageNumberPool {
   }
 
   private spawnInternal(params: DamageNumberSpawnParams): DamageNumberSlot {
-    const safeX = Number.isFinite(params.x) ? params.x : 0;
-    const safeY = Number.isFinite(params.y) ? params.y : 0;
+    const safeX = Number.isFinite(params.x) ? clampDamageCoord(params.x) : 0;
+    const safeY = Number.isFinite(params.y) ? clampDamageCoord(params.y) : 0;
     const safeDamage = Number.isFinite(params.damage) && params.damage > 0 ? params.damage : 0;
     const roundedDamage = safeDamage > 0 ? Math.max(1, Math.round(safeDamage)) : 0;
 
@@ -5484,7 +5493,7 @@ export class DamageNumberPool {
       Number.isFinite(rawEntityY);
     const safeEntityRadius =
       params.entityRadius !== undefined && Number.isFinite(params.entityRadius)
-        ? Math.max(0, params.entityRadius)
+        ? Math.min(100_000, Math.max(0, params.entityRadius))
         : 0;
     const isLargeBoss = safeEntityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX;
     const safeTopClearancePx =
@@ -5500,8 +5509,8 @@ export class DamageNumberPool {
         ? sanitizeEntityBarClearancePx(params.entityBarHalfWidthPx)
         : 0;
 
-    const anchorEntityX = hasEntityAnchor ? rawEntityX : safeX;
-    const anchorEntityY = hasEntityAnchor ? rawEntityY : safeY;
+    const anchorEntityX = hasEntityAnchor ? clampDamageCoord(rawEntityX) : safeX;
+    const anchorEntityY = hasEntityAnchor ? clampDamageCoord(rawEntityY) : safeY;
     const originX = anchorEntityX;
     const originY = hasEntityAnchor ? anchorEntityY - safeEntityRadius : safeY;
     const baseAnchorX = anchorEntityX;
@@ -10393,12 +10402,17 @@ export class DamageNumberPool {
   }
 
   update(dtMs: number): void {
-    const dt = sanitizeDtMs(dtMs);
-    if (dt === 0) {
+    const rawDt = sanitizeDtMs(dtMs);
+    if (rawDt === 0) {
       return;
     }
-
-    this.clockMs += dt;
+    const dt = Math.min(rawDt, 60_000);
+    if (!Number.isFinite(this.clockMs + dt)) {
+      this.clockMs = 0;
+      this.targetComboMap.clear();
+    } else {
+      this.clockMs += dt;
+    }
     this.purgeStaleCombos();
 
     const baseFadeStart = clamp01(this.config.fadeOutStartRatio);

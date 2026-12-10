@@ -8158,5 +8158,72 @@ describe('Headless balance simulator', () => {
         '[R14-AUD-5] tideSynergyLift must compare pair against best single on shared eligible turrets only',
       ).toBeCloseTo(expectedTideLift, 6);
     });
+
+    it('[R17-AUD-5] validates runBatch baseSeed, simulateRun maxDrafts/maxRuleCardDrafts, and overflow-free wide-span rng.range/rng.int', () => {
+      // 1. runBatch throws RangeError on non-finite baseSeed
+      for (const badSeed of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        expect(() =>
+          runBatch({
+            data: DATA,
+            runs: 1,
+            baseSeed: badSeed,
+            profile: 'tactical',
+            turretFilter: 'ashrain',
+          }),
+        ).toThrow(RangeError);
+      }
+
+      // 2. simulateRun rejects NaN or negative maxDrafts / maxRuleCardDrafts while accepting undefined, >= 0, and +Infinity
+      const oneTideData: GameDataBundle = { ...DATA, tides: [TIDES[0]!] };
+      for (const badLimit of [Number.NaN, -1, Number.NEGATIVE_INFINITY]) {
+        expect(() =>
+          simulateRun({
+            data: oneTideData,
+            turretId: 'ashrain',
+            seed: 1705,
+            maxDrafts: badLimit,
+          }),
+        ).toThrow(RangeError);
+        expect(() =>
+          simulateRun({
+            data: oneTideData,
+            turretId: 'ashrain',
+            seed: 1705,
+            maxRuleCardDrafts: badLimit,
+          }),
+        ).toThrow(RangeError);
+      }
+      for (const validLimit of [undefined, 0, 2, Number.POSITIVE_INFINITY]) {
+        const res = simulateRun({
+          data: oneTideData,
+          turretId: 'ashrain',
+          seed: 1705,
+          maxDrafts: validLimit,
+          maxRuleCardDrafts: validLimit,
+        });
+        expect(res.tideReached).toBeGreaterThanOrEqual(1);
+      }
+
+      // 3. Wide finite spans [-1e308, 1e308] in rng.range and rng.int stay finite and in-bounds
+      const rng = createRng(20261705);
+      for (let i = 0; i < 50; i += 1) {
+        const r = rng.range(-1e308, 1e308);
+        expect(Number.isFinite(r), '[R17-AUD-5] rng.range(-1e308, 1e308) must be finite').toBe(true);
+        expect(r).toBeGreaterThanOrEqual(-1e308);
+        expect(r).toBeLessThan(1e308);
+
+        const n = rng.int(-1e308, 1e308);
+        expect(Number.isFinite(n), '[R17-AUD-5] rng.int(-1e308, 1e308) must be finite').toBe(true);
+        expect(Number.isInteger(n), '[R17-AUD-5] rng.int(-1e308, 1e308) must be an integer').toBe(true);
+        expect(n).toBeGreaterThanOrEqual(-1e308);
+        expect(n).toBeLessThanOrEqual(1e308);
+      }
+
+      // Normal-span RNG draws stay bit-exact
+      const normalA = createRng(20261129);
+      const normalB = createRng(20261129);
+      expect(normalA.range(10, 20)).toBe(normalB.range(10, 20));
+      expect(normalA.int(-50, 50)).toBe(normalB.int(-50, 50));
+    });
   });
 });

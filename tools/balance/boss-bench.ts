@@ -400,10 +400,15 @@ export function deriveEncounterSeed(
 }
 
 function isAsherEngageable(state: SimState, asher: Asher): boolean {
-  if (asher.hp <= 0) {
+  if (
+    !Number.isFinite(asher.hp) ||
+    asher.hp <= 0 ||
+    !Number.isFinite(asher.radius) ||
+    asher.radius < 0
+  ) {
     return false;
   }
-  if (asher.y + asher.radius <= TOP_ENGAGE_Y) {
+  if (!(asher.y + asher.radius > TOP_ENGAGE_Y)) {
     return false;
   }
   if (asher.isBoss) {
@@ -412,7 +417,7 @@ function isAsherEngageable(state: SimState, asher: Asher): boolean {
     }
   }
   const specRange = state.turret.spec.range ?? 0;
-  if (specRange > 0) {
+  if (Number.isFinite(specRange) && specRange > 0) {
     const dist = Math.hypot(asher.x - state.turret.x, asher.y - state.turret.y);
     const delivery = state.turret.spec.delivery;
     const hitAllowance =
@@ -422,7 +427,7 @@ function isAsherEngageable(state: SimState, asher: Asher): boolean {
           ? Math.max(state.turret.spec.projectileRadius, state.turret.spec.blastRadius ?? 0)
           : state.turret.spec.projectileRadius;
     const maxReach = specRange + hitAllowance + asher.radius;
-    if (dist > maxReach) {
+    if (!Number.isFinite(dist) || !Number.isFinite(maxReach) || dist > maxReach) {
       return false;
     }
   }
@@ -559,7 +564,7 @@ function countCollinearPierceTargets(state: SimState, candidate: Asher): number 
   const dx = candidate.x - tx;
   const dy = candidate.y - ty;
   const len = Math.hypot(dx, dy);
-  if (len < 1e-6) {
+  if (!Number.isFinite(len) || len < 1e-6) {
     return 0;
   }
   const ux = dx / len;
@@ -807,7 +812,7 @@ function evaluateBotThermalState(state: SimState): BotThermalEval {
 
   for (let i = 0; i < state.ashers.length; i += 1) {
     const a = state.ashers[i]!;
-    if (a.hp <= 0) {
+    if (!Number.isFinite(a.hp) || a.hp <= 0) {
       continue;
     }
     if (a.isBoss) {
@@ -829,10 +834,12 @@ function evaluateBotThermalState(state: SimState): BotThermalEval {
       }
     } else if (
       a.selfDestructOnAttack === true &&
-      (a.turretHeatOnHit ?? 0) > 0 &&
+      Number.isFinite(a.turretHeatOnHit) &&
+      a.turretHeatOnHit! > 0 &&
+      Number.isFinite(a.y) &&
       a.y >= SKITTER_HEAT_RESERVE_Y
     ) {
-      const spike = a.turretHeatOnHit!;
+      const spike = maxHeat > 0 ? Math.min(maxHeat, a.turretHeatOnHit!) : a.turretHeatOnHit!;
       if (spike > imminentHeatReserve) {
         imminentHeatReserve = spike;
       }

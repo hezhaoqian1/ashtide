@@ -3409,4 +3409,81 @@ describe('Quality Red-Team Reproduction Suite (震屏/光敏闪白/重叠/对比
     hs.setConfig({ scale: 0.5 });
     expect(hs.remainingMs).toBeCloseTo(41.5, 4);
   });
+
+  it('[R17-AUD-2] guards DamageNumberPool clockMs overflow, extreme entity anchor coordinates, and maxActive/maxParticles array caps', () => {
+    // 1. Huge dtMs (1e308) must not overflow clockMs to +Infinity or freeze comboIndex at 0
+    const clockPool = new DamageNumberPool({ handoffEnabled: false }, 20261702);
+    clockPool.update(1e308);
+    clockPool.update(1e308);
+    const c0 = clockPool.spawn({
+      x: 240,
+      y: 360,
+      damage: 25,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'r17-combo',
+      entityX: 240,
+      entityY: 360,
+      entityRadius: 17,
+    });
+    clockPool.update(16);
+    const c1 = clockPool.spawn({
+      x: 240,
+      y: 360,
+      damage: 25,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'r17-combo',
+      entityX: 240,
+      entityY: 360,
+      entityRadius: 17,
+    });
+    expect(c0.comboIndex, '[R17-AUD-2] first hit starts combo at 0').toBe(0);
+    expect(c1.comboIndex, '[R17-AUD-2] rapid follow-up hit after update(1e308) must advance comboIndex to 1').toBe(1);
+    clockPool.update(600);
+    const cReset = clockPool.spawn({
+      x: 240,
+      y: 360,
+      damage: 25,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'r17-combo',
+      entityX: 240,
+      entityY: 360,
+      entityRadius: 17,
+    });
+    expect(cReset.comboIndex, '[R17-AUD-2] combo window still expires normally after 600ms').toBe(0);
+
+    // 2. Extreme finite entityY/entityRadius must never leak -Infinity into item.y or item.originY
+    const unboundedPool = new DamageNumberPool({ handoffEnabled: false }, 20261703, null);
+    const extremeItem = unboundedPool.spawn({
+      x: 200,
+      y: 200,
+      damage: 50,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'r17-extreme',
+      entityX: 200,
+      entityY: -1e308,
+      entityRadius: 1e308,
+    });
+    expect(Number.isFinite(extremeItem.x), '[R17-AUD-2] extremeItem.x must be finite').toBe(true);
+    expect(Number.isFinite(extremeItem.y), '[R17-AUD-2] extremeItem.y must be finite').toBe(true);
+    expect(Number.isFinite(extremeItem.originX), '[R17-AUD-2] extremeItem.originX must be finite').toBe(true);
+    expect(Number.isFinite(extremeItem.originY), '[R17-AUD-2] extremeItem.originY must be finite').toBe(true);
+
+    // 3. normalizeFeelConfig caps maxActive (<= 512) and maxParticles (<= 4096) so setConfig never throws RangeError
+    const normalized = normalizeFeelConfig({
+      damageNumbers: { maxActive: 1e308 },
+      particles: { maxParticles: 1e308 },
+    });
+    expect(normalized.damageNumbers.maxActive).toBeGreaterThanOrEqual(1);
+    expect(normalized.damageNumbers.maxActive).toBeLessThanOrEqual(512);
+    expect(normalized.particles.maxParticles).toBeGreaterThanOrEqual(1);
+    expect(normalized.particles.maxParticles).toBeLessThanOrEqual(4096);
+
+    const resizePool = new DamageNumberPool({ maxActive: 16 }, 20261704);
+    expect(() => resizePool.setConfig({ maxActive: 1e308 })).not.toThrow();
+    expect(() => new ParticleBudgetPool({ maxParticles: 1e308 })).not.toThrow();
+  });
 });

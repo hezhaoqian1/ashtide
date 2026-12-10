@@ -234,9 +234,20 @@ function nonNegativeOr(value: number | undefined, fallback: number): number {
   return resolved < 0 ? 0 : resolved;
 }
 
-function positiveIntOr(value: number | undefined, fallback: number, min = 1): number {
+const MAX_DAMAGE_NUMBERS_ACTIVE = 512;
+const MAX_PARTICLES_BUDGET = 4096;
+
+function positiveIntOr(
+  value: number | undefined,
+  fallback: number,
+  min = 1,
+  max = Number.POSITIVE_INFINITY,
+): number {
   const resolved = Math.floor(finiteOr(value, fallback));
-  return resolved < min ? min : resolved;
+  if (resolved < min) {
+    return min;
+  }
+  return resolved > max ? max : resolved;
 }
 
 export function normalizeAccessibility(
@@ -331,7 +342,12 @@ export function normalizeFeelConfig(
             ),
     },
     damageNumbers: {
-      maxActive: positiveIntOr(dn?.maxActive, base.damageNumbers.maxActive, 1),
+      maxActive: positiveIntOr(
+        dn?.maxActive,
+        base.damageNumbers.maxActive,
+        1,
+        MAX_DAMAGE_NUMBERS_ACTIVE,
+      ),
       jitterX: nonNegativeOr(dn?.jitterX, base.damageNumbers.jitterX),
       jitterY: nonNegativeOr(dn?.jitterY, base.damageNumbers.jitterY),
       minSpacingX: nonNegativeOr(dn?.minSpacingX, base.damageNumbers.minSpacingX),
@@ -365,7 +381,12 @@ export function normalizeFeelConfig(
       turretHitTrauma: clamp01(finiteOr(ss?.turretHitTrauma, base.screenShake.turretHitTrauma)),
     },
     particles: {
-      maxParticles: positiveIntOr(pt?.maxParticles, base.particles.maxParticles, 1),
+      maxParticles: positiveIntOr(
+        pt?.maxParticles,
+        base.particles.maxParticles,
+        1,
+        MAX_PARTICLES_BUDGET,
+      ),
       muzzleSparksCount: positiveIntOr(pt?.muzzleSparksCount, base.particles.muzzleSparksCount, 0),
       hitSparksNormal: positiveIntOr(pt?.hitSparksNormal, base.particles.hitSparksNormal, 0),
       hitSparksArmored: positiveIntOr(pt?.hitSparksArmored, base.particles.hitSparksArmored, 0),
