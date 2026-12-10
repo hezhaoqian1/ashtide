@@ -1,4 +1,4 @@
-import { TIDEBRINGER_BY_ID } from '../data/tidebringers';
+import { TIDEBRINGER_BY_ID, getTidebringerWarningLeadTicks } from '../data/tidebringers';
 import type { TidebringerId, TidebringerRuleOverride } from '../data/types';
 import { BOSS_ENGAGE_Y } from '../sim/constants';
 import { clamp, clamp01, sanitizeDtMs, type AccessibilitySettings } from './config';
@@ -407,18 +407,28 @@ const ROMAN_PREFIXES: readonly [string, string, string] = ['Ⅰ', 'Ⅱ', 'Ⅲ'];
 const CN_FORM_PREFIXES: readonly [string, string, string] = ['形态一', '形态二', '形态三'];
 
 // Precompute data-driven notch ratios, labels, callouts, and form visual profiles once at module load (zero 60Hz allocations).
-const NOTCHES_BY_TIDEBRINGER_ID: Record<string, readonly number[]> = {};
-const HAS_RULE_OVERRIDE_BY_TIDEBRINGER_ID: Record<string, boolean> = {};
-const FORM_LABELS_BY_TIDEBRINGER_ID: Record<string, readonly [string, string, string]> = {};
-const PHASE_CALLOUTS_BY_TIDEBRINGER_ID: Record<string, readonly [string, string, string]> = {};
+// Null-prototype records ensure prototype-chain keys (`toString`, `constructor`, `valueOf`, `hasOwnProperty`, `__proto__`)
+// never resolve to inherited Object.prototype members.
+const NOTCHES_BY_TIDEBRINGER_ID: Record<string, readonly number[]> = Object.create(null) as Record<
+  string,
+  readonly number[]
+>;
+const HAS_RULE_OVERRIDE_BY_TIDEBRINGER_ID: Record<string, boolean> = Object.create(null) as Record<
+  string,
+  boolean
+>;
+const FORM_LABELS_BY_TIDEBRINGER_ID: Record<string, readonly [string, string, string]> =
+  Object.create(null) as Record<string, readonly [string, string, string]>;
+const PHASE_CALLOUTS_BY_TIDEBRINGER_ID: Record<string, readonly [string, string, string]> =
+  Object.create(null) as Record<string, readonly [string, string, string]>;
 const FORM_PROFILES_FLASH_BY_ID: Record<
   string,
   Readonly<Record<BossFormIndex, BossFormVisualProfile>>
-> = {};
+> = Object.create(null) as Record<string, Readonly<Record<BossFormIndex, BossFormVisualProfile>>>;
 const FORM_PROFILES_STEADY_BY_ID: Record<
   string,
   Readonly<Record<BossFormIndex, BossFormVisualProfile>>
-> = {};
+> = Object.create(null) as Record<string, Readonly<Record<BossFormIndex, BossFormVisualProfile>>>;
 const BOSS_NAME_SUFFIXES = [GENERIC_BOSS_TITLE, '铸潮者', '冲潮者'] as const;
 
 for (const id of Object.keys(TIDEBRINGER_BY_ID) as TidebringerId[]) {
@@ -453,16 +463,16 @@ for (const id of Object.keys(TIDEBRINGER_BY_ID) as TidebringerId[]) {
     FORM_PROFILES_FLASH_BY_ID[id] = FORM_PROFILES_FLASH;
     FORM_PROFILES_STEADY_BY_ID[id] = FORM_PROFILES_STEADY;
   } else {
-    const bundle = getTidebringerVisualBundle(def.tideNumber, id);
+    const visualBundle = getTidebringerVisualBundle(def.tideNumber, id);
     FORM_PROFILES_FLASH_BY_ID[id] = Object.freeze<Record<BossFormIndex, BossFormVisualProfile>>({
-      1: getTidebringerFormProfile(bundle, 1, true, p0),
-      2: getTidebringerFormProfile(bundle, 2, true, p1),
-      3: getTidebringerFormProfile(bundle, 3, true, p2),
+      1: getTidebringerFormProfile(visualBundle, 1, true, p0),
+      2: getTidebringerFormProfile(visualBundle, 2, true, p1),
+      3: getTidebringerFormProfile(visualBundle, 3, true, p2),
     });
     FORM_PROFILES_STEADY_BY_ID[id] = Object.freeze<Record<BossFormIndex, BossFormVisualProfile>>({
-      1: getTidebringerFormProfile(bundle, 1, false, p0),
-      2: getTidebringerFormProfile(bundle, 2, false, p1),
-      3: getTidebringerFormProfile(bundle, 3, false, p2),
+      1: getTidebringerFormProfile(visualBundle, 1, false, p0),
+      2: getTidebringerFormProfile(visualBundle, 2, false, p1),
+      3: getTidebringerFormProfile(visualBundle, 3, false, p2),
     });
   }
 }
@@ -1255,9 +1265,14 @@ export function computePartingVisualOffsetX(
   return finalOffset === 0 ? 0 : finalOffset;
 }
 
+export function getBossWarningLeadTicks(tidebringerId?: string, _tide = 5): number {
+  return getTidebringerWarningLeadTicks(tidebringerId);
+}
+
 function findIncomingBossPendingSpawn(
   pendingSpawns: readonly BossPendingSpawnInput[],
   tideTick: number,
+  tide: number,
 ): BossPendingSpawnInput | null {
   let best: BossPendingSpawnInput | null = null;
   let bestDelta = Number.POSITIVE_INFINITY;
@@ -1268,12 +1283,16 @@ function findIncomingBossPendingSpawn(
       continue;
     }
     const delta = entry.spawnAtTick - tideTick;
-    if (delta > 0 && delta <= WARNING_LEAD_TICKS && delta < bestDelta) {
+    if (delta > 0 && delta < bestDelta) {
       best = entry;
       bestDelta = delta;
     }
   }
-  return best;
+  if (best === null) {
+    return null;
+  }
+  const leadTicks = getBossWarningLeadTicks(best.spec.tidebringerId, tide);
+  return bestDelta <= leadTicks ? best : null;
 }
 
 function findUpcomingBossPendingSpawn(
@@ -1875,7 +1894,11 @@ export class BossPresentationController {
     }
 
     // 2. Evaluate Pre-Arrival Warning & Center-Corridor Parting Cue.
-    const incomingPending = findIncomingBossPendingSpawn(input.pendingSpawns, safeTideTick);
+    const incomingPending = findIncomingBossPendingSpawn(
+      input.pendingSpawns,
+      safeTideTick,
+      safeTide,
+    );
     const pendingWarning = incomingPending !== null;
     const walkInWarning =
       walkInBossAlive &&
@@ -1976,14 +1999,20 @@ export class BossPresentationController {
       let warningIntensity: number;
       let corridorAlpha: number;
 
+      let activeLeadTicks = WARNING_LEAD_TICKS;
       if (pendingWarning) {
         ticksUntilSpawn = Math.max(1, incomingPending.spawnAtTick - safeTideTick);
-        // [R49-C2-2] Clamp lead denominator to spawnAtTick for short-lead Bosses (e.g. T20 Ashencrown spawnAtTick=90 < 120)
-        // so tick 0 begins at progress=0 and plays the full 120ms banner slide/fade-in envelope cleanly.
+        // [R49-C2-2 / R57-C1-1] Honor pure-data SSOT warningLeadTicks (T5/T10/T15=120, T20=90)
+        // in strict lockstep with src/sim/tide.ts, and clamp denominator to spawnAtTick for short-lead Bosses.
+        const resolvedLeadTicks = getBossWarningLeadTicks(
+          incomingPending.spec.tidebringerId,
+          safeTide,
+        );
         const effectiveLeadTicks = Math.min(
-          WARNING_LEAD_TICKS,
+          resolvedLeadTicks,
           Math.max(1, incomingPending.spawnAtTick),
         );
+        activeLeadTicks = effectiveLeadTicks;
         warningProgress = clamp01(1 - ticksUntilSpawn / effectiveLeadTicks);
         ticksSinceWarningStart = Math.max(0, effectiveLeadTicks - ticksUntilSpawn);
         walkInTaper = 1;
@@ -1993,7 +2022,10 @@ export class BossPresentationController {
       } else {
         ticksUntilSpawn = 0;
         warningProgress = 1;
-        ticksSinceWarningStart = WARNING_LEAD_TICKS;
+        activeLeadTicks = walkInBossAlive
+          ? getBossWarningLeadTicks(walkInBoss.tidebringerId, safeTide)
+          : WARNING_LEAD_TICKS;
+        ticksSinceWarningStart = activeLeadTicks;
         const entryProgress = this.walkInState.entryProgress;
         walkInTaper = entryProgress <= 0.65 ? 1 : clamp01((1 - entryProgress) / 0.35);
         bannerWalkInTaper = clamp01((0.55 - entryProgress) / 0.4);
@@ -2004,7 +2036,7 @@ export class BossPresentationController {
       // Banner slide/fade envelope: >= 1.8s full readability across the 2.0s pre-arrival span,
       // tapering smoothly across entryProgress [0.15, 0.55] before Boss descends into mid-screen.
       const fadeInT =
-        ticksSinceWarningStart > WARNING_LEAD_TICKS * 0.08
+        ticksSinceWarningStart > activeLeadTicks * 0.08
           ? 1
           : clamp01(this.warningElapsedMs / WARNING_BANNER_FADE_IN_MS);
       const bannerAlpha = easeOutCubic(fadeInT) * bannerWalkInTaper;
