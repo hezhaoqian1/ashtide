@@ -102,6 +102,11 @@ const MAX_STD_FRAME_DISP_SQ = MAX_STD_FRAME_DISP * MAX_STD_FRAME_DISP;
 // preserving <=145px single-frame cap (NEVER applied to standard popups boxWidth <= 125).
 const MAX_WIDE_WALL_DIAG_DISP = 141;
 const MAX_WIDE_WALL_DIAG_DISP_SQ = MAX_WIDE_WALL_DIAG_DISP * MAX_WIDE_WALL_DIAG_DISP;
+const MAX_RESIDUAL_WIDE_PASS1_CALLS = 6;
+const MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS = 16;
+const MAX_RESIDUAL_WIDE_SWAP_TRIALS = 24;
+const MAX_RESIDUAL_WIDE_PAIR_CHECKS = 24;
+const MAX_RESIDUAL_WIDE_EDGE_SAMPLES = 16;
 // Minimum pre-collision frame-sync displacement leaving <= 20px of MAX_STD_FRAME_DISP (136px)
 // budget so only genuinely deadlocked >=116px setBounds/sync shifts can fire the scoped escape
 // hatch (moderate 48..115px follow shifts into saturation keep single-budget <=145px cap).
@@ -667,6 +672,8 @@ export class DamageNumberPool {
   private colHasRect: Uint8Array;
   private setBoundsNeedsDodge: Uint8Array;
   private failedRelocMask: Uint8Array;
+  private readonly residualPartnerTriedX = new Float64Array(6);
+  private readonly residualPartnerTriedY = new Float64Array(6);
   private relocatedThisFrame: Uint8Array;
   private relocBackoffFrames: Uint8Array;
   private corridorBackoffFrames: Uint8Array;
@@ -9534,6 +9541,48 @@ export class DamageNumberPool {
     }
   }
 
+  private violatesResidualWideExclusions(
+    slot: DamageNumberSlot,
+    x: number,
+    y: number,
+    avoidCorridor: boolean,
+  ): boolean {
+    const halfW = slot.boxWidth * 0.5;
+    const halfH = slot.boxHeight * 0.5;
+    if (avoidCorridor && this.corridorActive && this.overlapsCorridor(x, y, halfW, halfH)) {
+      return true;
+    }
+    if (
+      this.isBossSilhouetteSubject(slot) &&
+      this.overlapsBossSilhouetteStrict(x, y, halfW, halfH)
+    ) {
+      return true;
+    }
+    if (slot.hasEntityAnchor && slot.entityRadius > 0) {
+      const isBossAnchor = slot.entityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX;
+      if (
+        this.overlapsEntityBody(
+          x,
+          y,
+          halfW,
+          halfH,
+          slot.lastTargetX,
+          slot.lastTargetY,
+          slot.entityRadius,
+          isBossAnchor ? 0 : slot.entityTopClearancePx,
+          isBossAnchor ? 0 : slot.entityBottomClearancePx,
+          isBossAnchor ? 0 : slot.entityBarHalfWidthPx,
+        )
+      ) {
+        return true;
+      }
+    }
+    if (this.nonBossFlippedBarCount > 0 && this.overlapsNonBossFlippedBar(x, y, halfW, halfH)) {
+      return true;
+    }
+    return false;
+  }
+
   private tryPlaceUnrenderedWideInFlightRect(
     activeLen: number,
     uOrderIdx: number,
@@ -9548,8 +9597,7 @@ export class DamageNumberPool {
     const rMaxX = hasRect ? this.colMaxX[uOrderIdx]! : u.x + 240;
     const rMinY = hasRect ? this.colMinY[uOrderIdx]! : u.y - 240;
     const rMaxY = hasRect ? this.colMaxY[uOrderIdx]! : u.y + 240;
-    const halfW = u.boxWidth * 0.5;
-    const halfH = u.boxHeight * 0.5;
+    const checkCorridor = avoidCorridor && this.corridorActive;
     const refX = u.originX;
     const refY = u.originY;
 
@@ -9558,11 +9606,20 @@ export class DamageNumberPool {
     let bestDistSq = Number.POSITIVE_INFINITY;
 
     const midX = (rMinX + rMaxX) * 0.5;
-    const colCount = rMaxX - rMinX > 2 ? 3 : 2;
+    const spanX = rMaxX - rMinX;
+    const colCount = spanX > 2 ? 3 : spanX > 1e-4 ? 2 : 1;
+    const edgeSampleCount =
+      activeLen > MAX_RESIDUAL_WIDE_EDGE_SAMPLES ? MAX_RESIDUAL_WIDE_EDGE_SAMPLES : activeLen;
+    const spanY = rMaxY - rMinY;
+
     for (let ci = 0; ci < colCount; ci += 1) {
       const cx = ci === 0 ? rMinX : ci === 1 ? rMaxX : midX;
-      // Edge-hugging rows derived from all active slots + flight rect boundaries + 9-row sweep
-      for (let oi = 0; oi < activeLen; oi += 1) {
+      // Bounded edge-hugging rows (<= 16 strided samples when activeLen > 16) + 9-row flight sweep
+      for (let si = 0; si < edgeSampleCount; si += 1) {
+        const oi =
+          edgeSampleCount === activeLen
+            ? si
+            : Math.floor((si * activeLen) / edgeSampleCount);
         if (oi === uOrderIdx) {
           continue;
         }
@@ -9571,7 +9628,7 @@ export class DamageNumberPool {
         const reqY = (minY > rawReqY ? minY : rawReqY) + 0.5;
         for (let dir = -1; dir <= 1; dir += 2) {
           const cy = hasRect ? clamp(other.y + dir * reqY, rMinY, rMaxY) : other.y + dir * reqY;
-          if (avoidCorridor && this.overlapsCorridor(cx, cy, halfW, halfH)) {
+          if (this.violatesResidualWideExclusions(u, cx, cy, checkCorridor)) {
             continue;
           }
           const dx = cx - refX;
@@ -9587,10 +9644,9 @@ export class DamageNumberPool {
           }
         }
       }
-      const spanY = rMaxY - rMinY;
       for (let r = 0; r <= 8; r += 1) {
         const cy = rMinY + spanY * (r * 0.125);
-        if (avoidCorridor && this.overlapsCorridor(cx, cy, halfW, halfH)) {
+        if (this.violatesResidualWideExclusions(u, cx, cy, checkCorridor)) {
           continue;
         }
         const dx = cx - refX;
@@ -9636,9 +9692,19 @@ export class DamageNumberPool {
       return;
     }
 
+    const preferCorridorNow = preferOutsideCorridor && this.corridorActive;
+    let pass1Calls = 0;
+    let totalPlacementCalls = 0;
+
     // Pass 1: Directly place any still-overlapping unrendered wide plate into an open pocket
-    // across its full flight rect (0 visible jump since !rendered).
-    for (let k = 0; k < activeLen; k += 1) {
+    // across its full flight rect (0 visible jump since !rendered), under strict per-frame budget.
+    for (
+      let k = 0;
+      k < activeLen &&
+      pass1Calls < MAX_RESIDUAL_WIDE_PASS1_CALLS &&
+      totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS;
+      k += 1
+    ) {
       const s = this.slots[activeIndices[k]!]!;
       if (s.rendered || s.boxWidth <= STD_POPUP_MAX_WIDTH) {
         continue;
@@ -9648,22 +9714,42 @@ export class DamageNumberPool {
       ) {
         continue;
       }
-      const placed =
-        (preferOutsideCorridor && this.tryPlaceUnrenderedWideInFlightRect(activeLen, k, minX, minY, true)) ||
-        this.tryPlaceUnrenderedWideInFlightRect(activeLen, k, minX, minY, false);
+      let placed = false;
+      if (
+        preferCorridorNow &&
+        pass1Calls < MAX_RESIDUAL_WIDE_PASS1_CALLS &&
+        totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS
+      ) {
+        pass1Calls += 1;
+        totalPlacementCalls += 1;
+        placed = this.tryPlaceUnrenderedWideInFlightRect(activeLen, k, minX, minY, true);
+      }
+      if (
+        !placed &&
+        pass1Calls < MAX_RESIDUAL_WIDE_PASS1_CALLS &&
+        totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS
+      ) {
+        pass1Calls += 1;
+        totalPlacementCalls += 1;
+        placed = this.tryPlaceUnrenderedWideInFlightRect(activeLen, k, minX, minY, false);
+      }
       if (placed && !this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
         return;
       }
     }
 
-    if (!this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
+    if (
+      totalPlacementCalls >= MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS ||
+      !this.hasAnyRevealedOverlap(activeLen, minX, minY)
+    ) {
       return;
     }
 
     // Pass 2: If a newly spawned/unrendered wide plate displaced rendered wide plates into a
     // <=136px deadlock (e.g. [R26-3] Test A frame 5), vacate the unrendered wide plate into an
     // open flight-rect pocket while letting an overlapping rendered wide plate take its vacated
-    // spot strictly within MAX_STD_FRAME_DISP (136px) of colStartX/Y (zero >136px rendered jumps).
+    // spot strictly within MAX_STD_FRAME_DISP (136px) of colStartX/Y and active exclusions,
+    // strictly bounded by per-frame pair/swap/placement budgets to prevent O(N^5) stalls.
     const colStartX = this.colStartX;
     const colStartY = this.colStartY;
     const colHasRect = this.colHasRect;
@@ -9671,10 +9757,29 @@ export class DamageNumberPool {
     const colMaxX = this.colMaxX;
     const colMinY = this.colMinY;
     const colMaxY = this.colMaxY;
+    const triedX = this.residualPartnerTriedX;
+    const triedY = this.residualPartnerTriedY;
 
-    for (let ai = activeLen - 1; ai >= 1; ai -= 1) {
+    let pairChecks = 0;
+    let swapTrials = 0;
+
+    for (
+      let ai = activeLen - 1;
+      ai >= 1 &&
+      pairChecks < MAX_RESIDUAL_WIDE_PAIR_CHECKS &&
+      swapTrials < MAX_RESIDUAL_WIDE_SWAP_TRIALS &&
+      totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS;
+      ai -= 1
+    ) {
       const a = this.slots[activeIndices[ai]!]!;
-      for (let bi = ai - 1; bi >= 0; bi -= 1) {
+      for (
+        let bi = ai - 1;
+        bi >= 0 &&
+        pairChecks < MAX_RESIDUAL_WIDE_PAIR_CHECKS &&
+        swapTrials < MAX_RESIDUAL_WIDE_SWAP_TRIALS &&
+        totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS;
+        bi -= 1
+      ) {
         const b = this.slots[activeIndices[bi]!]!;
         if (a.boxWidth <= STD_POPUP_MAX_WIDTH && b.boxWidth <= STD_POPUP_MAX_WIDTH) {
           continue;
@@ -9691,9 +9796,17 @@ export class DamageNumberPool {
         if ((dy < 0 ? -dy : dy) >= reqY - 1e-4) {
           continue;
         }
+        pairChecks += 1;
 
         let resolvedPair = false;
-        for (let ui = activeLen - 1; ui >= 0 && !resolvedPair; ui -= 1) {
+        for (
+          let ui = activeLen - 1;
+          ui >= 0 &&
+          !resolvedPair &&
+          swapTrials < MAX_RESIDUAL_WIDE_SWAP_TRIALS &&
+          totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS;
+          ui -= 1
+        ) {
           if (ui === ai || ui === bi) {
             continue;
           }
@@ -9706,7 +9819,14 @@ export class DamageNumberPool {
           const origUsepX = u.sepOffsetX;
           const origUsepY = u.sepOffsetY;
 
-          for (let role = 0; role < 2 && !resolvedPair; role += 1) {
+          for (
+            let role = 0;
+            role < 2 &&
+            !resolvedPair &&
+            swapTrials < MAX_RESIDUAL_WIDE_SWAP_TRIALS &&
+            totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS;
+            role += 1
+          ) {
             const moverIdx = role === 0 ? ai : bi;
             const partnerIdx = role === 0 ? bi : ai;
             const mover = role === 0 ? a : b;
@@ -9720,6 +9840,9 @@ export class DamageNumberPool {
             const mFdx = mTargetX - colStartX[moverIdx]!;
             const mFdy = mTargetY - colStartY[moverIdx]!;
             if (mFdx * mFdx + mFdy * mFdy > MAX_STD_FRAME_DISP_SQ) {
+              continue;
+            }
+            if (this.violatesResidualWideExclusions(mover, mTargetX, mTargetY, preferCorridorNow)) {
               continue;
             }
             if (
@@ -9759,8 +9882,16 @@ export class DamageNumberPool {
             const pMaxY = pHasRect ? colMaxY[partnerIdx]! : origPy + 180;
             const pStartX = colStartX[partnerIdx]!;
             const pStartY = colStartY[partnerIdx]!;
+            let triedCount = 0;
 
-            for (let pc = 0; pc < 6 && !resolvedPair; pc += 1) {
+            for (
+              let pc = 0;
+              pc < 6 &&
+              !resolvedPair &&
+              swapTrials < MAX_RESIDUAL_WIDE_SWAP_TRIALS &&
+              totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS;
+              pc += 1
+            ) {
               let rawPx = origPx;
               let rawPy = origPy;
               switch (pc) {
@@ -9773,9 +9904,30 @@ export class DamageNumberPool {
               }
               const candPx = pHasRect ? clamp(rawPx, pMinX, pMaxX) : rawPx;
               const candPy = pHasRect ? clamp(rawPy, pMinY, pMaxY) : rawPy;
+              let isDuplicate = false;
+              for (let ti = 0; ti < triedCount; ti += 1) {
+                if (triedX[ti] === candPx && triedY[ti] === candPy) {
+                  isDuplicate = true;
+                  break;
+                }
+              }
+              if (isDuplicate) {
+                continue;
+              }
+              triedX[triedCount] = candPx;
+              triedY[triedCount] = candPy;
+              triedCount += 1;
+
               const pFdx = candPx - pStartX;
               const pFdy = candPy - pStartY;
               if (pFdx * pFdx + pFdy * pFdy > MAX_STD_FRAME_DISP_SQ) {
+                continue;
+              }
+              const partnerMoved = candPx !== origPx || candPy !== origPy;
+              if (
+                partnerMoved &&
+                this.violatesResidualWideExclusions(partner, candPx, candPy, preferCorridorNow)
+              ) {
                 continue;
               }
               if (
@@ -9793,15 +9945,28 @@ export class DamageNumberPool {
               ) {
                 continue;
               }
+
+              swapTrials += 1;
               partner.sepOffsetX = origPsepX + (candPx - origPx);
               partner.sepOffsetY = origPsepY + (candPy - origPy);
               partner.x = candPx;
               partner.y = candPy;
 
-              const placedU =
-                (preferOutsideCorridor &&
-                  this.tryPlaceUnrenderedWideInFlightRect(activeLen, ui, minX, minY, true)) ||
-                this.tryPlaceUnrenderedWideInFlightRect(activeLen, ui, minX, minY, false);
+              let placedU = false;
+              if (
+                preferCorridorNow &&
+                totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS
+              ) {
+                totalPlacementCalls += 1;
+                placedU = this.tryPlaceUnrenderedWideInFlightRect(activeLen, ui, minX, minY, true);
+              }
+              if (
+                !placedU &&
+                totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS
+              ) {
+                totalPlacementCalls += 1;
+                placedU = this.tryPlaceUnrenderedWideInFlightRect(activeLen, ui, minX, minY, false);
+              }
               if (placedU) {
                 resolvedPair = true;
               } else {
@@ -10831,6 +10996,12 @@ export class DamageNumberPool {
 
       const prevX = slot.x;
       const prevY = slot.y;
+      if (slot.rendered && this.hasFrameSyncOrigin[slotIdx] === 0) {
+        this.frameSyncOriginX[slotIdx] = prevX;
+        this.frameSyncOriginY[slotIdx] = prevY;
+        this.hasFrameSyncOrigin[slotIdx] = 1;
+        this.largeFrameSyncOrigin[slotIdx] = 0;
+      }
       const rawX = slot.startX + driftDist + slot.sepOffsetX;
       const rawY = slot.startY - slot.risePx * easedRise + slot.sepOffsetY;
       const rect = this.fillSlotFlightRect(slot, this.flightRectScratchA);
