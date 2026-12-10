@@ -91,12 +91,27 @@ export interface BundleBudgetReport {
   readonly violations: readonly string[];
 }
 
+export interface PreloadedBaselineFile {
+  readonly path: string;
+  readonly bytes: number;
+  readonly gzipBytes: number;
+}
+
+export interface PreloadedBaselineBuildInfo {
+  readonly baselinePath: string;
+  readonly versionTag: string | null;
+  readonly totalRawBytes: number;
+  readonly totalGzipBytes: number;
+  readonly files: readonly PreloadedBaselineFile[];
+}
+
 export interface EvaluateBundleBudgetOptions {
   readonly distDir: string;
   readonly inventory?: readonly ArtifactEntry[];
   readonly zipPath?: string;
   readonly zipBytes?: number;
   readonly baselinePath?: string;
+  readonly preloadedBaseline?: PreloadedBaselineBuildInfo;
   readonly limits?: Partial<BundleBudgetLimits>;
 }
 
@@ -179,28 +194,18 @@ export function normalizeArtifactGroupKey(relativePath: string): string {
     hashedMatch[1] !== undefined &&
     hashedMatch[2] !== undefined &&
     hashedMatch[3] !== undefined &&
-    /[A-Z0-9_-]/.test(hashedMatch[2])
+    /[A-Z0-9]/.test(hashedMatch[2])
   ) {
     return `${hashedMatch[1]}-*${hashedMatch[3].toLowerCase()}`;
   }
   return normalized;
 }
 
-interface ParsedBaselineFile {
-  readonly path: string;
-  readonly bytes: number;
-  readonly gzipBytes: number;
-}
-
-interface ParsedBaselineDoc {
-  readonly versionTag: string | null;
-  readonly totalRawBytes: number;
-  readonly totalGzipBytes: number;
-  readonly files: readonly ParsedBaselineFile[];
-}
-
-function readBaselineBuildInfo(baselinePath: string): ParsedBaselineDoc {
-  const resolved = resolve(baselinePath);
+export function readBaselineBuildInfo(baselinePath: string): PreloadedBaselineBuildInfo {
+  if (typeof baselinePath !== 'string' || baselinePath.trim().length === 0) {
+    throw new Error('Invalid baselinePath: expected non-empty file path');
+  }
+  const resolved = resolve(baselinePath.trim());
   if (!existsSync(resolved)) {
     throw new Error(`Baseline build-info.json not found: ${resolved}`);
   }
@@ -224,7 +229,7 @@ function readBaselineBuildInfo(baselinePath: string): ParsedBaselineDoc {
   if (!Array.isArray(rawFiles)) {
     throw new Error(`Invalid baseline JSON ${resolved}: missing "files" array`);
   }
-  const files: ParsedBaselineFile[] = [];
+  const files: PreloadedBaselineFile[] = [];
   const seenPaths = new Set<string>();
   let sumRaw = 0;
   let sumGzip = 0;
@@ -296,7 +301,7 @@ function readBaselineBuildInfo(baselinePath: string): ParsedBaselineDoc {
       ? obj['versionTag'].trim()
       : null;
 
-  return { versionTag, totalRawBytes, totalGzipBytes, files };
+  return { baselinePath: resolved, versionTag, totalRawBytes, totalGzipBytes, files };
 }
 
 function roundPct(delta: number, baseline: number): number | null {
@@ -307,14 +312,11 @@ function roundPct(delta: number, baseline: number): number | null {
 }
 
 function compareAgainstBaseline(
-  baselinePath: string,
+  base: PreloadedBaselineBuildInfo,
   currentInventory: readonly ArtifactEntry[],
   currentTotalRawBytes: number,
   currentTotalGzipBytes: number,
 ): BundleBaselineComparison {
-  const resolved = resolve(baselinePath);
-  const base = readBaselineBuildInfo(resolved);
-
   const baseGroups = new Map<string, { bytes: number; gzipBytes: number }>();
   for (let i = 0; i < base.files.length; i += 1) {
     const f = base.files[i]!;
@@ -350,7 +352,7 @@ function compareAgainstBaseline(
   const deltaTotalGzipBytes = currentTotalGzipBytes - base.totalGzipBytes;
 
   return {
-    baselinePath: resolved,
+    baselinePath: base.baselinePath,
     baselineVersionTag: base.versionTag,
     baselineTotalRawBytes: base.totalRawBytes,
     baselineTotalGzipBytes: base.totalGzipBytes,
@@ -403,15 +405,21 @@ function isDirectJsChunkWithPrefix(relativePath: string, prefix: string): boolea
     return false;
   }
   const rest = relativePath.slice(prefix.length);
-  return rest.length > 0 && !rest.includes('/') && /\.m?js$/i.test(rest);
+  return /^[^/]+\.m?js$/i.test(rest);
 }
 
 export function evaluateBundleBudget(options: EvaluateBundleBudgetOptions): BundleBudgetReport {
   if (typeof options.distDir !== 'string' || options.distDir.trim().length === 0) {
     throw new Error('Invalid distDir: expected non-empty directory path');
   }
+  if (options.baselinePath !== undefined && options.preloadedBaseline !== undefined) {
+    throw new Error('Cannot specify both baselinePath and preloadedBaseline');
+  }
   if (options.baselinePath !== undefined && options.baselinePath.trim().length === 0) {
     throw new Error('Invalid baselinePath: expected non-empty file path');
+  }
+  if (options.zipPath !== undefined && options.zipPath.trim().length === 0) {
+    throw new Error('Invalid zipPath: expected non-empty ZIP archive path');
   }
   const resolvedDistDir = resolve(options.distDir.trim());
   const limits = resolveBundleBudgetLimits(options.limits);
@@ -450,14 +458,8 @@ export function evaluateBundleBudget(options: EvaluateBundleBudgetOptions): Bund
       throw new Error(`Invalid zipBytes=${String(options.zipBytes)}: expected non-negative safe integer`);
     }
     zipBytes = options.zipBytes;
-    resolvedZipPath =
-      options.zipPath !== undefined && options.zipPath.trim().length > 0
-        ? resolve(options.zipPath.trim())
-        : null;
+    resolvedZipPath = options.zipPath !== undefined ? resolve(options.zipPath.trim()) : null;
   } else if (options.zipPath !== undefined) {
-    if (options.zipPath.trim().length === 0) {
-      throw new Error('Invalid zipPath: expected non-empty ZIP archive path');
-    }
     resolvedZipPath = resolve(options.zipPath.trim());
     if (!existsSync(resolvedZipPath)) {
       throw new Error(`ZIP archive not found for budget check: ${resolvedZipPath}`);
@@ -637,9 +639,12 @@ export function evaluateBundleBudget(options: EvaluateBundleBudgetOptions): Bund
     });
   }
 
+  const resolvedBaselineDoc =
+    options.preloadedBaseline ??
+    (options.baselinePath !== undefined ? readBaselineBuildInfo(options.baselinePath) : null);
   const baseline =
-    options.baselinePath !== undefined
-      ? compareAgainstBaseline(options.baselinePath.trim(), inventory, totalRawBytes, totalGzipBytes)
+    resolvedBaselineDoc !== null
+      ? compareAgainstBaseline(resolvedBaselineDoc, inventory, totalRawBytes, totalGzipBytes)
       : null;
 
   return {
@@ -670,6 +675,35 @@ function formatSignedBytes(delta: number): string {
   return `${sign}${delta} B (${sign}${(delta / 1024).toFixed(1)} KiB)`;
 }
 
+export function formatBundleBaselineLines(
+  baseline: BundleBaselineComparison,
+  indent = '    ',
+): string[] {
+  const rawPct =
+    baseline.deltaTotalRawPct !== null
+      ? ` (${baseline.deltaTotalRawPct >= 0 ? '+' : ''}${baseline.deltaTotalRawPct}%)`
+      : '';
+  const gzPct =
+    baseline.deltaTotalGzipPct !== null
+      ? ` (${baseline.deltaTotalGzipPct >= 0 ? '+' : ''}${baseline.deltaTotalGzipPct}%)`
+      : '';
+  const lines: string[] = [
+    `${indent}total raw:  ${formatSignedBytes(baseline.deltaTotalRawBytes)}${rawPct}`,
+    `${indent}total gzip: ${formatSignedBytes(baseline.deltaTotalGzipBytes)}${gzPct}`,
+  ];
+  for (let i = 0; i < baseline.chunks.length; i += 1) {
+    const ch = baseline.chunks[i]!;
+    const deltaStr =
+      ch.deltaBytes !== null
+        ? formatSignedBytes(ch.deltaBytes)
+        : ch.currentBytes !== null
+          ? `NEW (${ch.currentBytes} B)`
+          : `REMOVED (was ${ch.baselineBytes ?? 0} B)`;
+    lines.push(`${indent}- ${ch.group}: ${deltaStr}`);
+  }
+  return lines;
+}
+
 export function formatBundleBudgetReport(report: BundleBudgetReport): string {
   const lines: string[] = [];
   lines.push(`[Ashtide Bundle Budget] ${report.ok ? 'PASS' : 'FAIL'}`);
@@ -689,24 +723,9 @@ export function formatBundleBudgetReport(report: BundleBudgetReport): string {
   }
   if (report.baseline !== null) {
     const b = report.baseline;
-    const rawPct =
-      b.deltaTotalRawPct !== null ? ` (${b.deltaTotalRawPct >= 0 ? '+' : ''}${b.deltaTotalRawPct}%)` : '';
-    const gzPct =
-      b.deltaTotalGzipPct !== null ? ` (${b.deltaTotalGzipPct >= 0 ? '+' : ''}${b.deltaTotalGzipPct}%)` : '';
     lines.push('');
     lines.push(`  Baseline diff (${b.baselineVersionTag ?? b.baselinePath}):`);
-    lines.push(`    total raw:  ${formatSignedBytes(b.deltaTotalRawBytes)}${rawPct}`);
-    lines.push(`    total gzip: ${formatSignedBytes(b.deltaTotalGzipBytes)}${gzPct}`);
-    for (let i = 0; i < b.chunks.length; i += 1) {
-      const ch = b.chunks[i]!;
-      const deltaStr =
-        ch.deltaBytes !== null
-          ? formatSignedBytes(ch.deltaBytes)
-          : ch.currentBytes !== null
-            ? `NEW (${ch.currentBytes} B)`
-            : `REMOVED (was ${ch.baselineBytes ?? 0} B)`;
-      lines.push(`    - ${ch.group}: ${deltaStr}`);
-    }
+    lines.push(...formatBundleBaselineLines(b, '    '));
   }
   if (report.violations.length > 0) {
     lines.push('');

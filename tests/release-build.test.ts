@@ -614,21 +614,35 @@ describe('vite.config.ts build hardening & determinism', () => {
       let docHidden = opts.hidden ?? false;
       let observedAttributeFilter: readonly string[] = [];
 
+      const listenerKey = (type: string, optionsOrCapture?: unknown): string => {
+        const capture =
+          typeof optionsOrCapture === 'boolean'
+            ? optionsOrCapture
+            : Boolean(
+                optionsOrCapture &&
+                  typeof optionsOrCapture === 'object' &&
+                  (optionsOrCapture as { readonly capture?: unknown }).capture,
+              );
+        return `${type}:${capture ? '1' : '0'}`;
+      };
       const addMapListener = (
         map: Map<string, Set<(ev: unknown) => void>>,
         type: string,
         fn: (ev: unknown) => void,
+        optionsOrCapture?: unknown,
       ) => {
-        const set = map.get(type) ?? new Set();
+        const key = listenerKey(type, optionsOrCapture);
+        const set = map.get(key) ?? new Set();
         set.add(fn);
-        map.set(type, set);
+        map.set(key, set);
       };
       const removeMapListener = (
         map: Map<string, Set<(ev: unknown) => void>>,
         type: string,
         fn: (ev: unknown) => void,
+        optionsOrCapture?: unknown,
       ) => {
-        map.get(type)?.delete(fn);
+        map.get(listenerKey(type, optionsOrCapture))?.delete(fn);
       };
 
       const statusEl = { textContent: '正在点燃炉心，加载渲染引擎…' };
@@ -702,8 +716,10 @@ describe('vite.config.ts build hardening & determinism', () => {
         matchMedia: (q: string) => ({
           matches: q.includes('prefers-reduced-motion') ? Boolean(opts.reducedMotion) : false,
         }),
-        addEventListener: (t: string, fn: (ev: unknown) => void) => addMapListener(windowListeners, t, fn),
-        removeEventListener: (t: string, fn: (ev: unknown) => void) => removeMapListener(windowListeners, t, fn),
+        addEventListener: (t: string, fn: (ev: unknown) => void, opt?: unknown) =>
+          addMapListener(windowListeners, t, fn, opt),
+        removeEventListener: (t: string, fn: (ev: unknown) => void, opt?: unknown) =>
+          removeMapListener(windowListeners, t, fn, opt),
         setTimeout: (fn: () => void, delay = 0) => {
           const id = nextTimerId++;
           timers.set(id, { fn, delay });
@@ -757,13 +773,28 @@ describe('vite.config.ts build hardening & determinism', () => {
         },
         setHidden: (next: boolean) => {
           docHidden = next;
-          for (const fn of [...(docListeners.get('visibilitychange') ?? [])]) fn({});
+          for (const key of ['visibilitychange:0', 'visibilitychange:1']) {
+            for (const fn of [...(docListeners.get(key) ?? [])]) fn({});
+          }
         },
         emitWindow: (type: string, ev: unknown) => {
-          for (const fn of [...(windowListeners.get(type) ?? [])]) fn(ev);
+          // Match real DOM behavior: resource load errors on non-window targets (e.g. <script>/<img>)
+          // fire only during capture phase on window and do not bubble.
+          const hasElementTarget =
+            type === 'error' &&
+            ev !== null &&
+            typeof ev === 'object' &&
+            'target' in (ev as Record<string, unknown>) &&
+            (ev as Record<string, unknown>)['target'] !== undefined;
+          const keys = hasElementTarget ? [`${type}:1`] : [`${type}:1`, `${type}:0`];
+          for (const key of keys) {
+            for (const fn of [...(windowListeners.get(key) ?? [])]) fn(ev);
+          }
         },
         clickRetry: () => {
-          for (const fn of [...(retryListeners.get('click') ?? [])]) fn({});
+          for (const key of ['click:0', 'click:1']) {
+            for (const fn of [...(retryListeners.get(key) ?? [])]) fn({});
+          }
         },
         flushRafs: () => {
           const batch = [...rafs.entries()];
@@ -882,6 +913,40 @@ describe('vite.config.ts build hardening & determinism', () => {
     fgPreRafErr.flushRafs();
     expect(fgPreRafErr.classes.has('is-error')).toBe(false);
     expect(fgPreRafErr.classes.has('is-dismissed')).toBe(true);
+    expect(fgPreRafErr.activeWindowListenerCount()).toBe(0);
+
+    // 9. [P3 polish] Positive pre-mount <script> capture error MUST trigger .is-error, and background-tab watchdog (>15s while hidden) MUST defer until tab focuses
+    const scriptErrCase = createHarness();
+    scriptErrCase.emitWindow('error', { target: { tagName: 'SCRIPT' } });
+    expect(scriptErrCase.classes.has('is-error')).toBe(true);
+    expect(scriptErrCase.activeWindowListenerCount()).toBe(0);
+
+    const bgDeferredWatchdog = createHarness({ hidden: true, reducedMotion: true });
+    bgDeferredWatchdog.flushTimersUpTo(20_000);
+    expect(bgDeferredWatchdog.classes.has('is-error')).toBe(false);
+    // Returning to foreground before canvas mounts re-arms watchdog, then mounting canvas dismisses cleanly
+    bgDeferredWatchdog.setHidden(false);
+    expect(bgDeferredWatchdog.classes.has('is-error')).toBe(false);
+    expect(bgDeferredWatchdog.timers.size).toBe(1);
+    bgDeferredWatchdog.mountCanvas(540, 960);
+    bgDeferredWatchdog.flushRafs();
+    bgDeferredWatchdog.flushRafs();
+    expect(bgDeferredWatchdog.classes.has('is-dismissed')).toBe(true);
+    expect(bgDeferredWatchdog.activeWindowListenerCount()).toBe(0);
+    expect(bgDeferredWatchdog.activeDocListenerCount()).toBe(0);
+
+    // Negative path: if tab returns to foreground after deferral and canvas STILL never mounts,
+    // the re-armed watchdog MUST expire into .is-error and disconnect observer.
+    const bgDeferredTimeout = createHarness({ hidden: true });
+    bgDeferredTimeout.flushTimersUpTo(20_000);
+    expect(bgDeferredTimeout.classes.has('is-error')).toBe(false);
+    bgDeferredTimeout.setHidden(false);
+    expect(bgDeferredTimeout.classes.has('is-error')).toBe(false);
+    bgDeferredTimeout.flushTimersUpTo(20_000);
+    expect(bgDeferredTimeout.classes.has('is-error')).toBe(true);
+    expect(bgDeferredTimeout.getObserverDisconnects()).toBe(1);
+    expect(bgDeferredTimeout.activeWindowListenerCount()).toBe(0);
+    expect(bgDeferredTimeout.activeDocListenerCount()).toBe(0);
   });
 });
 

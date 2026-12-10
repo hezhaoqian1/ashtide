@@ -13,7 +13,7 @@
 
 | 命令 | 对应入口 | 核心用途 |
 | --- | --- | --- |
-| `npm run release` | `node tools/release/cli.ts` | **标准交付入口**：串联 `typecheck` → 核心/发布单测 → 2× 干净构建可复现比对 → 确定性试玩包目录 + `.zip` + `CHECKSUMS.sha256` + 往返自检 |
+| `npm run release` | `node tools/release/cli.ts` | **标准交付入口**：串联 `typecheck` → 核心/发布单测 → 2× 干净构建可复现比对 → 确定性试玩包目录 + `.zip` + `CHECKSUMS.sha256` + 往返自检 → `size-budget` 产物体积预算守卫 |
 | `npm run release -- --smoke` | `node tools/release/cli.ts --smoke` | **完整交付 + 浏览器冒烟**：在 `npm run release` 基础上，自动解压 `.zip` 并在 `127.0.0.1:16819` 启动 Headless Chrome 验收根路径 `/` 与子路径 `/ashtide-playtest/` |
 | `npm run release:verify` | `node tools/release/verify.ts` | **独立验收试玩包**：自动定位 `release/` 下最新的 `*-playable.zip`（或指定 `--zip`/`--dir`），校验 `.zip.sha256`、`CHECKSUMS.sha256`、`build-info.json`、HTML 审计、真实 Chrome 双路径启动与 `#boot-loader` 卸载 |
 | `npm run release:bench` | `node tools/release/bench-load.ts` | **真实浏览器首屏与弱网基准**：同机多次冷启采集 FP/FCP/DCL/Load/`canvasReadyMs`/传输字节/`bootShellDismissed`，支持 `none`/`4g`/`fast3g` CDP 限速、`gzip`/`none` 压缩与 `auto`/`canvas` 双渲染器 |
@@ -26,7 +26,7 @@
 
 > 提示：通过 `npm run <script>` 向底层脚本传递参数时，必须使用 `--` 分隔符，例如 `npm run release -- --smoke --port=16819`。
 
-### 1.2 `npm run release` 五道发布闸门
+### 1.2 `npm run release` 六道发布闸门
 
 `npm run release` 按顺序执行以下闸门；**任意一道闸门失败即立即中止并返回非零退出码 `1`**，全绿返回 `0`：
 
@@ -44,7 +44,9 @@
    - 立即对暂存目录执行 `verifyDirectoryChecksums` 完整性自检。
    - 调用纯 Node PKZIP 2.0 写入器（`tools/release/zip.ts`）生成 `release/<slug>-playable.zip`（`index.html` 位于归档根目录）及侧车校验文件 `release/<slug>-playable.zip.sha256`。
    - 对写盘后的 `.zip` 执行 **往返自检（Round-Trip Verification）**：重新解析 `.zip` 验证条目总数、POSIX 字典序路径顺序与逐文件 SHA-256 与暂存目录 100% 吻合。
-5. **`browser-smoke`（可选 `--smoke` 或独立 `npm run release:verify`）**
+5. **`size-budget`（产物体积预算与基线差分守卫）**
+   - 复用第 3 步已采集的 `dist/` 清单与第 4 步 `.zip` 字节数调用 `tools/release/budget.ts`，校验 `dist/` 总 raw/gzip、单 JS 分块、`phaser-engine` 引擎块、`index.html`、4 个分块分组及 `.zip` 体积上限（可通过 `--baseline=<build-info.json>` 附带逐块字节差分；在 `ASHTIDE_PHASER_MODE=full` 等显式调试场景可用 `--no-budget` 跳过）。
+6. **`browser-smoke`（可选 `--smoke` 或独立 `npm run release:verify`）**
    - 校对 `.zip.sha256`（若存在）→ 安全解压 `.zip` 至系统临时目录 → 复验 `CHECKSUMS.sha256`、`build-info.json` 与 HTML 审计。
    - 在 `127.0.0.1:16819` 启动内置零依赖静态 HTTP 服务器，拉起真实 Headless Chrome（或 Edge）分别访问：
      - 根路径：`http://127.0.0.1:16819/?seed=20261207`
@@ -64,6 +66,8 @@
 --to=<ref>            变更说明结束 Git 引用（默认：HEAD）
 --max-commits=<N>     变更说明最大提交条数（1..500，默认：60）
 --no-repro            仅执行 1 次干净构建，不做 2× 可复现比对
+--no-budget           跳过产物体积预算闸门（例如显式调试 ASHTIDE_PHASER_MODE=full 时）
+--baseline=<path>     可选：传入历史 build-info.json 输出 size-budget 字节差分
 --skip-checks         跳过 typecheck 与单测闸门（仅限本地快速调试，正式交付严禁使用）
 --smoke               打包完成后立即解压并在 Headless Chrome 执行根路径 + 子路径冒烟验收
 --port=<N>            --smoke 本地 HTTP 验收端口（1..65535，默认：16819）
@@ -331,7 +335,7 @@ npm run release:verify -- --subpath=/ashtide-playtest/
 - [ ] **工作区洁净**：`git status` 无未提交修改与无关临时文件，确保生成的 `versionTag` 不含 `-dirty`（`git.dirty === false`）。
 - [ ] **依赖锁定同步**：在洁净依赖环境下执行 `npm ci --no-audit --no-fund`，确认未引入未经审批的第三方 npm 依赖。
 - [ ] **版本与已知问题核对**：确认 `package.json` 的 `version` 与 `docs/KNOWN_ISSUES.md` 内容为最新准确状态（打包时会自动嵌入 `docs/KNOWN_ISSUES.md`）。
-- [ ] **全闸门通过**：执行 `npm run release -- --smoke`，确认 `typecheck`、`tests`、`reproducible-build`、`package`、`browser-smoke` 全部 `PASS`。
+- [ ] **全闸门通过**：执行 `npm run release -- --smoke`，确认 `typecheck`、`tests`、`reproducible-build`、`package`、`size-budget`、`browser-smoke` 六道闸门全部 `PASS`。
 - [ ] **归档与哈希留存**：保留 `release/<slug>-playable.zip` 与 `release/<slug>-playable.zip.sha256` 到归档渠道（不提交二进制 ZIP 至 Git 源码库）。
 - [ ] **变更说明复核**：抽查包内 `RELEASE_NOTES.md`、`README.txt` 与 `build-info.json` 字段是否与本次发布一致；如需更新仓库根目录日志，可执行 `npm run release:changelog -- --mode=changelog --write=CHANGELOG.md`。
 - [ ] **环境清理**：确认测试用静态服务器与无头浏览器进程均已退出，端口 `16819` 保持空闲。
@@ -351,6 +355,7 @@ npm run release:verify -- --subpath=/ashtide-playtest/
 | `tests` | 核心守卫或发布单测回归 | 执行 `npx vitest run tests/determinism.test.ts tests/architecture.test.ts tests/release-*.test.ts` 定位单测；若全量 `npm test` 出现上游基线失败，请核对 `docs/KNOWN_ISSUES.md` |
 | `reproducible-build` | 两次构建哈希漂移或 HTML 审计报错 | 执行 `npm run build:verify -- --json` 查看具体漂移文件；检查是否误设根绝对 `ASHTIDE_BASE`、构建期引入非确定性内容或并发修改了工作区 |
 | `package` | `dist/` 缺失、文件与保留元数据名冲突或归档自检异常 | 确认先经由 `vite build` 产出干净 `dist/`，且 `dist/` 根目录不含 `build-info.json`/`CHECKSUMS.sha256` 等保留文件名 |
+| `size-budget` | 产物体积超上限、缺失 4 个必需分块、或 `--baseline` 路径无效/与 `--no-budget` 冲突 | 执行 `npm run release:budget -- --dir=dist --baseline=<旧 build-info.json>` 定位膨胀分块；确认未误设 `ASHTIDE_PHASER_MODE=full`（仅排查全量引擎时可显式加 `--no-budget`） |
 | `browser-smoke` / `release:verify` | `16819` 端口被占用 | 关闭占用 `16819` 的旧进程，或临时传入 `--port=<空闲端口>` |
 | `browser-smoke` / `release:verify` | 未探测到 Chrome/Edge | 设置环境变量 `CHROME_PATH` 或传入 `--chrome-path=<浏览器可执行文件路径>`；无浏览器 CI 节点先运行 `--skip-browser` 完成离线校验 |
 | `browser-smoke`（`subpath`） | 报 `leaked same-origin request outside subpath` | 页面发起了越出子路径前缀的根绝对请求；检查 `index.html` 或静态资源路径是否绕过了相对 `base: './'` |

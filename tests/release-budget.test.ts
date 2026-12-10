@@ -90,10 +90,12 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
     expect(normalizeArtifactGroupKey('assets/phaser-engine--7xK9mPq.js')).toBe(
       'assets/phaser-engine-*.js',
     );
-    // Unhashed hyphenated filenames and 8-letter lowercase English words must remain untouched
+    // Unhashed hyphenated filenames (including multi-hyphen 8-char lowercase words) must remain untouched
     expect(normalizeArtifactGroupKey('assets/phaser-engine.js')).toBe('assets/phaser-engine.js');
     expect(normalizeArtifactGroupKey('assets/game-render.js')).toBe('assets/game-render.js');
     expect(normalizeArtifactGroupKey('assets/foo-renderer.js')).toBe('assets/foo-renderer.js');
+    expect(normalizeArtifactGroupKey('assets/ui-top-menu.js')).toBe('assets/ui-top-menu.js');
+    expect(normalizeArtifactGroupKey('assets/game-sub-view.js')).toBe('assets/game-sub-view.js');
     expect(normalizeArtifactGroupKey('index.html')).toBe('index.html');
     expect(normalizeArtifactGroupKey('assets/unhashed.js')).toBe('assets/unhashed.js');
   });
@@ -203,16 +205,24 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(formatted).toContain('[Ashtide Bundle Budget] FAIL');
       expect(formatted).toContain('Violations (7)');
 
-      // 2. [Finding #2a] Non-JS decoy (.js.map / subdir txt) MUST NOT satisfy required-chunks or silently omit phaser-engine-chunk
+      // 2. [Finding #2a & P3] Non-JS decoy (.js.map) and empty-hash (phaser-engine-.js) MUST NOT satisfy required-chunks or phaser-engine-chunk
       const decoyInventory = makeHealthyInventory().filter(
         (e) => !e.relativePath.startsWith('assets/phaser-engine-'),
       );
-      decoyInventory.push({
-        relativePath: 'assets/phaser-engine-Ab12Cd34.js.map',
-        bytes: 1_000,
-        gzipBytes: 500,
-        sha256: '9'.repeat(64),
-      });
+      decoyInventory.push(
+        {
+          relativePath: 'assets/phaser-engine-Ab12Cd34.js.map',
+          bytes: 1_000,
+          gzipBytes: 500,
+          sha256: '9'.repeat(64),
+        },
+        {
+          relativePath: 'assets/phaser-engine-.js',
+          bytes: 1_000,
+          gzipBytes: 500,
+          sha256: 'e'.repeat(64),
+        },
+      );
       const decoyReport = evaluateBundleBudget({
         distDir: join(rootDir, 'dist'),
         inventory: decoyInventory,
@@ -521,6 +531,11 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         logSpy.mockRestore();
         errSpy.mockRestore();
       }
+
+      // [Audit P3 #2] Whitespace-only zipPath MUST throw consistently even when zipBytes is provided
+      expect(() =>
+        evaluateBundleBudget({ distDir, zipBytes: 100, zipPath: '   ' }),
+      ).toThrow(/Invalid zipPath/);
 
       // [Finding #1 & #9] Direct subprocess execution with cwd=rootDir (and mixed-case script path on Windows) MUST execute CLI and return exit 1 on violation
       const scriptPath =

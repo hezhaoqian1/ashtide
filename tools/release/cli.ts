@@ -3,6 +3,13 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  evaluateBundleBudget,
+  formatBundleBaselineLines,
+  readBaselineBuildInfo,
+  type BundleBudgetReport,
+  type PreloadedBaselineBuildInfo,
+} from './budget.ts';
 import { validateGitRef } from './changelog.ts';
 import { assembleReleasePackage, type ReleasePackageResult } from './package.ts';
 import {
@@ -27,11 +34,13 @@ export interface ParsedReleaseCliArgs {
   readonly json: boolean;
   readonly skipChecks: boolean;
   readonly noRepro: boolean;
+  readonly noBudget: boolean;
   readonly smoke: boolean;
   readonly port: number;
   readonly subpath: string;
   readonly releaseDir?: string;
   readonly distDir?: string;
+  readonly baselinePath?: string;
   readonly tag?: string;
   readonly fromRef?: string;
   readonly toRef?: string;
@@ -53,6 +62,7 @@ export interface ReleasePipelineReport {
   readonly gates: readonly GateStepReport[];
   readonly reproReport: ReproVerificationReport | null;
   readonly packageResult: ReleasePackageResult | null;
+  readonly budgetReport: BundleBudgetReport | null;
   readonly smokeReport: ReleaseVerificationReport | null;
   readonly errors: readonly string[];
 }
@@ -134,6 +144,42 @@ export async function runReleasePipeline(
   const gates: GateStepReport[] = [];
   const errors: string[] = [];
 
+  if (args.noBudget && args.baselinePath !== undefined) {
+    throw new Error('Cannot combine --no-budget with --baseline');
+  }
+
+  // Validate and snapshot --baseline BEFORE Gate #1 / Gate #4 so:
+  // (1) nonexistent/malformed baselines fail fast without running builds, and
+  // (2) a same-slug baseline inside release/<slug>/build-info.json is preserved before Gate #4 wipes stageDir.
+  let preloadedBaseline: PreloadedBaselineBuildInfo | undefined;
+  if (!args.noBudget && args.baselinePath !== undefined) {
+    const preloadStarted = performance.now();
+    try {
+      preloadedBaseline = readBaselineBuildInfo(resolve(resolvedRoot, args.baselinePath));
+    } catch (err) {
+      const preloadDuration = Math.max(0, Math.round(performance.now() - preloadStarted));
+      const message = err instanceof Error ? err.message : String(err);
+      gates.push({
+        name: 'size-budget',
+        ok: false,
+        skipped: false,
+        durationMs: preloadDuration,
+        detail: message,
+      });
+      errors.push(`Size budget baseline failed: ${message}`);
+      return {
+        ok: false,
+        projectRoot: resolvedRoot,
+        gates,
+        reproReport: null,
+        packageResult: null,
+        budgetReport: null,
+        smokeReport: null,
+        errors,
+      };
+    }
+  }
+
   if (args.skipChecks) {
     gates.push({ name: 'typecheck', ok: true, skipped: true, durationMs: 0, detail: 'skipped' });
     gates.push({ name: 'tests', ok: true, skipped: true, durationMs: 0, detail: 'skipped' });
@@ -154,6 +200,7 @@ export async function runReleasePipeline(
         gates,
         reproReport: null,
         packageResult: null,
+        budgetReport: null,
         smokeReport: null,
         errors,
       };
@@ -176,6 +223,7 @@ export async function runReleasePipeline(
         gates,
         reproReport: null,
         packageResult: null,
+        budgetReport: null,
         smokeReport: null,
         errors,
       };
@@ -196,6 +244,7 @@ export async function runReleasePipeline(
         gates,
         reproReport: null,
         packageResult: null,
+        budgetReport: null,
         smokeReport: null,
         errors,
       };
@@ -231,6 +280,7 @@ export async function runReleasePipeline(
       gates,
       reproReport: null,
       packageResult: null,
+      budgetReport: null,
       smokeReport: null,
       errors,
     };
@@ -256,6 +306,7 @@ export async function runReleasePipeline(
       gates,
       reproReport,
       packageResult: null,
+      budgetReport: null,
       smokeReport: null,
       errors,
     };
@@ -295,6 +346,7 @@ export async function runReleasePipeline(
       gates,
       reproReport,
       packageResult: null,
+      budgetReport: null,
       smokeReport: null,
       errors,
     };
@@ -307,6 +359,81 @@ export async function runReleasePipeline(
     durationMs: pkgDuration,
     detail: `${packageResult.zipFileName} (${packageResult.zipBytes} B, ${packageResult.packageFileCount} files)`,
   });
+
+  let budgetReport: BundleBudgetReport | null = null;
+  if (args.noBudget) {
+    gates.push({
+      name: 'size-budget',
+      ok: true,
+      skipped: true,
+      durationMs: 0,
+      detail: 'skipped (--no-budget)',
+    });
+  } else {
+    const budgetStarted = performance.now();
+    try {
+      const firstBuild = reproReport.builds[0];
+      budgetReport = evaluateBundleBudget({
+        distDir: reproReport.outDir,
+        ...(firstBuild !== undefined && firstBuild.inventory.length > 0
+          ? { inventory: firstBuild.inventory }
+          : {}),
+        zipPath: packageResult.zipPath,
+        zipBytes: packageResult.zipBytes,
+        ...(preloadedBaseline !== undefined ? { preloadedBaseline } : {}),
+      });
+    } catch (err) {
+      const budgetDuration = Math.max(0, Math.round(performance.now() - budgetStarted));
+      const message = err instanceof Error ? err.message : String(err);
+      gates.push({
+        name: 'size-budget',
+        ok: false,
+        skipped: false,
+        durationMs: budgetDuration,
+        detail: message,
+      });
+      errors.push(`Size budget check failed: ${message}`);
+      return {
+        ok: false,
+        projectRoot: resolvedRoot,
+        gates,
+        reproReport,
+        packageResult,
+        budgetReport: null,
+        smokeReport: null,
+        errors,
+      };
+    }
+    const budgetDuration = Math.max(0, Math.round(performance.now() - budgetStarted));
+    const baseSuffix =
+      budgetReport.baseline !== null
+        ? `, delta=${budgetReport.baseline.deltaTotalRawBytes >= 0 ? '+' : ''}${budgetReport.baseline.deltaTotalRawBytes} B raw / ${budgetReport.baseline.deltaTotalGzipBytes >= 0 ? '+' : ''}${budgetReport.baseline.deltaTotalGzipBytes} B gzip`
+        : '';
+    gates.push({
+      name: 'size-budget',
+      ok: budgetReport.ok,
+      skipped: false,
+      durationMs: budgetDuration,
+      detail: budgetReport.ok
+        ? `raw=${(budgetReport.totalRawBytes / 1024).toFixed(1)} KiB, gzip=${(budgetReport.totalGzipBytes / 1024).toFixed(1)} KiB, zip=${(packageResult.zipBytes / 1024).toFixed(1)} KiB${baseSuffix}`
+        : `${budgetReport.violations.join('; ')}${baseSuffix}`,
+    });
+    if (!budgetReport.ok) {
+      for (let i = 0; i < budgetReport.violations.length; i += 1) {
+        errors.push(`Budget: ${budgetReport.violations[i]!}`);
+      }
+      return {
+        ok: false,
+        projectRoot: resolvedRoot,
+        gates,
+        reproReport,
+        packageResult,
+        budgetReport,
+        smokeReport: null,
+        errors,
+      };
+    }
+  }
 
   let smokeReport: ReleaseVerificationReport | null = null;
   if (args.smoke) {
@@ -338,6 +465,7 @@ export async function runReleasePipeline(
         gates,
         reproReport,
         packageResult,
+        budgetReport,
         smokeReport: null,
         errors,
       };
@@ -373,6 +501,7 @@ export async function runReleasePipeline(
     gates,
     reproReport,
     packageResult,
+    budgetReport,
     smokeReport,
     errors,
   };
@@ -393,6 +522,8 @@ export function formatReleasePipelineUsage(): string {
     '  --to=<ref>            Git end ref for release notes (default: HEAD)',
     '  --max-commits=<N>     Max commits in release notes (1..500, default: 60)',
     '  --no-repro            Run single clean build instead of 2x reproducibility diff',
+    '  --no-budget           Skip bundle & ZIP size budget gate (e.g. ASHTIDE_PHASER_MODE=full)',
+    '  --baseline=<path>     Optional baseline build-info.json for size-budget delta report',
     '  --skip-checks         Skip typecheck & unit test gates (for fast local packaging)',
     '  --smoke               Also unzip and smoke-verify in real Headless Chrome',
     `  --port=<N>            Port for --smoke Chrome verification (default: ${DEFAULT_VERIFY_PORT})`,
@@ -408,11 +539,13 @@ export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliAr
   let json = false;
   let skipChecks = false;
   let noRepro = false;
+  let noBudget = false;
   let smoke = false;
   let port = DEFAULT_VERIFY_PORT;
   let subpath = DEFAULT_VERIFY_SUBPATH;
   let releaseDir: string | undefined;
   let distDir: string | undefined;
+  let baselinePath: string | undefined;
   let tag: string | undefined;
   let fromRef: string | undefined;
   let toRef: string | undefined;
@@ -435,6 +568,10 @@ export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliAr
     }
     if (arg === '--no-repro') {
       noRepro = true;
+      continue;
+    }
+    if (arg === '--no-budget') {
+      noBudget = true;
       continue;
     }
     if (arg === '--smoke') {
@@ -466,6 +603,9 @@ export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliAr
         break;
       case '--dist-dir':
         distDir = consumeValue();
+        break;
+      case '--baseline':
+        baselinePath = consumeValue();
         break;
       case '--tag': {
         const val = consumeValue();
@@ -517,16 +657,22 @@ export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliAr
     }
   }
 
+  if (noBudget && baselinePath !== undefined) {
+    throw new Error('Cannot combine --no-budget with --baseline');
+  }
+
   return {
     help,
     json,
     skipChecks,
     noRepro,
+    noBudget,
     smoke,
     port,
     subpath,
     ...(releaseDir !== undefined ? { releaseDir } : {}),
     ...(distDir !== undefined ? { distDir } : {}),
+    ...(baselinePath !== undefined ? { baselinePath } : {}),
     ...(tag !== undefined ? { tag } : {}),
     ...(fromRef !== undefined ? { fromRef } : {}),
     ...(toRef !== undefined ? { toRef } : {}),
@@ -551,6 +697,11 @@ export function formatReleasePipelineReport(report: ReleasePipelineReport): stri
       `  zipArchive:  ${pkg.zipPath} (${pkg.zipBytes} B / ${(pkg.zipBytes / 1024).toFixed(2)} KiB)`,
     );
     lines.push(`  zipSha256:   ${pkg.zipSha256}`);
+  }
+  if (report.budgetReport?.baseline != null) {
+    const b = report.budgetReport.baseline;
+    lines.push(`  baseline:    ${b.baselineVersionTag ?? b.baselinePath}`);
+    lines.push(...formatBundleBaselineLines(b, '    '));
   }
   if (report.errors.length > 0) {
     lines.push(`  errors (${report.errors.length}):`);

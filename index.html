@@ -240,6 +240,7 @@
         var dismissed = false;
         var errored = false;
         var canvasMounted = false;
+        var watchdogDeferred = false;
         var rafScheduled = false;
         var raf1 = 0;
         var raf2 = 0;
@@ -376,9 +377,35 @@
           }
         }
 
+        function armWatchdog(delayMs) {
+          if (watchdogTimer) {
+            window.clearTimeout(watchdogTimer);
+            watchdogTimer = 0;
+          }
+          watchdogTimer = window.setTimeout(function () {
+            watchdogTimer = 0;
+            if (dismissed || errored || canvasMounted) {
+              return;
+            }
+            if (isCanvasReady()) {
+              scheduleDismiss();
+            } else if (document.hidden) {
+              watchdogDeferred = true;
+            } else {
+              showError('渲染引擎加载超时，请检查网络后刷新重试。');
+            }
+          }, delayMs);
+        }
+
         function onVisibilityChange() {
-          if (!document.hidden && (canvasMounted || isCanvasReady())) {
+          if (document.hidden) {
+            return;
+          }
+          if (canvasMounted || isCanvasReady()) {
             scheduleDismiss();
+          } else if (watchdogDeferred && !dismissed && !errored) {
+            watchdogDeferred = false;
+            armWatchdog(BOOT_WATCHDOG_MS);
           }
         }
 
@@ -403,17 +430,7 @@
           return;
         }
 
-        watchdogTimer = window.setTimeout(function () {
-          watchdogTimer = 0;
-          if (dismissed || errored || canvasMounted) {
-            return;
-          }
-          if (isCanvasReady()) {
-            scheduleDismiss();
-          } else {
-            showError('渲染引擎加载超时，请检查网络后刷新重试。');
-          }
-        }, BOOT_WATCHDOG_MS);
+        armWatchdog(BOOT_WATCHDOG_MS);
 
         if (typeof MutationObserver === 'function') {
           observer = new MutationObserver(function () {

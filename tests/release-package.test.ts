@@ -704,18 +704,49 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       json: false,
       skipChecks: false,
       noRepro: false,
+      noBudget: false,
       smoke: false,
       port: 16819,
       subpath: '/ashtide-playtest/',
     });
     expect(
-      parseReleaseCliArgs(['--tag=v0.2.0', '--smoke', '--port=16819', '--out-dir=release-tmp']),
+      parseReleaseCliArgs([
+        '--tag=v0.2.0',
+        '--smoke',
+        '--no-budget',
+        '--port=16819',
+        '--out-dir=release-tmp',
+      ]),
     ).toMatchObject({
       tag: 'v0.2.0',
       smoke: true,
+      noBudget: true,
       port: 16819,
       releaseDir: 'release-tmp',
     });
+    expect(
+      parseReleaseCliArgs(['--baseline=prev/build-info.json', '--out-dir=release-tmp']),
+    ).toMatchObject({
+      noBudget: false,
+      baselinePath: 'prev/build-info.json',
+      releaseDir: 'release-tmp',
+    });
+    expect(
+      parseReleaseCliArgs(['--baseline', 'prev/build-info.json']),
+    ).toMatchObject({
+      noBudget: false,
+      baselinePath: 'prev/build-info.json',
+    });
+    expect(() => parseReleaseCliArgs(['--no-budget', '--baseline=prev/build-info.json'])).toThrow(
+      /Cannot combine --no-budget with --baseline/,
+    );
+    expect(() => parseReleaseCliArgs(['--baseline'])).toThrow(/Missing value for flag --baseline/);
+    expect(() => parseReleaseCliArgs(['--baseline', '--smoke'])).toThrow(
+      /Missing value for flag --baseline/,
+    );
+    expect(() => parseReleaseCliArgs(['--baseline='])).toThrow(
+      /Missing value for flag --baseline/,
+    );
     expect(() => parseReleaseCliArgs(['--port=0'])).toThrow(/Invalid --port/);
     expect(() => parseReleaseCliArgs(['--tag=../evil'])).toThrow(/Invalid release tag/);
     expect(() => parseReleaseCliArgs(['--from=--exec=bad'])).toThrow(/Invalid git from ref/);
@@ -737,6 +768,8 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
     const gateTests = discoverReleaseGateTestFiles(CONFIG_ROOT);
     expect(gateTests).toContain('tests/determinism.test.ts');
     expect(gateTests).toContain('tests/architecture.test.ts');
+    expect(gateTests).toContain('tests/release-bench.test.ts');
+    expect(gateTests).toContain('tests/release-budget.test.ts');
     expect(gateTests).toContain('tests/release-build.test.ts');
     expect(gateTests).toContain('tests/release-package.test.ts');
   });
@@ -1848,4 +1881,161 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       expect(report.errors.some((e) => e.includes('#boot-loader'))).toBe(true);
     });
   }, 45_000);
+
+  // [Audit Findings #1-#4] Full runtime coverage of cli.ts Gate #5 (size-budget):
+  //   1. Preloads --baseline BEFORE Gate #4 deletes stageDir (same-slug self-baseline stays intact and reports real delta)
+  //   2. Fails fast on nonexistent/corrupt --baseline BEFORE running build/package gates
+  //   3. Enforces budget violations with budgetReport populated, smokeReport null, exit code 1, and baseline chunk diffs rendered on both PASS & FAIL
+  //   4. Honors --no-budget by skipping Gate #5 cleanly
+  it('runReleasePipeline executes Gate #5 size-budget cleanly with same-slug baseline snapshot, fail-fast baseline validation, violation diff rendering, and --no-budget', async () => {
+    await withTempDirAsync('ashtide-rel-gate5-', async (fixtureRoot) => {
+      writeFileSync(
+        join(fixtureRoot, 'package.json'),
+        JSON.stringify({ name: 'ashtide-gate5-fixture', version: '0.1.0', type: 'module' }),
+        'utf8',
+      );
+      const fakeViteDir = join(fixtureRoot, 'node_modules', 'vite', 'bin');
+      mkdirSync(fakeViteDir, { recursive: true });
+      writeFileSync(
+        join(fixtureRoot, 'node_modules', 'vite', 'package.json'),
+        JSON.stringify({ name: 'vite', version: '8.4.0' }),
+        'utf8',
+      );
+      writeFileSync(
+        join(fakeViteDir, 'vite.js'),
+        [
+          "import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';",
+          "import { join, resolve } from 'node:path';",
+          "const args = process.argv.slice(2);",
+          "const outIdx = args.indexOf('--outDir');",
+          "const outDir = outIdx >= 0 && args[outIdx + 1] ? resolve(args[outIdx + 1]) : resolve(process.cwd(), 'dist');",
+          "const spec = JSON.parse(readFileSync(join(process.cwd(), 'fixture-build-spec.json'), 'utf8'));",
+          "mkdirSync(join(outDir, 'assets'), { recursive: true });",
+          "for (const [rel, body] of Object.entries(spec.assets)) {",
+          "  writeFileSync(join(outDir, rel), String(body), 'utf8');",
+          "}",
+          "const html = [",
+          "  '<!doctype html><html><head>',",
+          "  '<meta name=\"ashtide-version\" content=\"' + spec.versionTag + '\" />',",
+          "  '<meta name=\"ashtide-commit\" content=\"' + spec.shortSha + '\" />',",
+          "  '<meta name=\"ashtide-build-epoch\" content=\"' + spec.buildDateIso + '\" />',",
+          "  '<script type=\"module\" src=\"./' + spec.entryAsset + '\"></script>',",
+          "  '</head><body><div id=\"app\"></div></body></html>',",
+          "].join('');",
+          "writeFileSync(join(outDir, 'index.html'), html, 'utf8');",
+        ].join('\n'),
+        'utf8',
+      );
+
+      const identity = resolveBuildIdentity(fixtureRoot, {
+        releaseTagOverride: 'v0.1.0-test1',
+      });
+      const writeBuildSpec = (extraSimBytes: number, omitPhaser = false): void => {
+        const assets: Record<string, string> = {
+          'assets/index-Ab12Cd34.js': 'export const entry = "ok";\n',
+          'assets/game-sim-Ef56Gh78.js': `export const sim = "${'S'.repeat(extraSimBytes)}";\n`,
+          'assets/game-render-Ij90Kl12.js': 'export const render = "ok";\n',
+        };
+        if (!omitPhaser) {
+          assets['assets/phaser-engine-Mn34Op56.js'] = 'export const phaser = "slim";\n';
+        }
+        writeFileSync(
+          join(fixtureRoot, 'fixture-build-spec.json'),
+          JSON.stringify({
+            versionTag: identity.versionTag,
+            shortSha: identity.git.shortSha,
+            buildDateIso: identity.buildDateIso,
+            entryAsset: 'assets/index-Ab12Cd34.js',
+            assets,
+          }),
+          'utf8',
+        );
+      };
+
+      // 1) Initial clean run produces baseline build-info.json inside release/<slug>/
+      writeBuildSpec(20);
+      const firstArgs = parseReleaseCliArgs([
+        '--skip-checks',
+        '--no-repro',
+        '--tag=v0.1.0-test1',
+      ]);
+      const firstReport = await runReleasePipeline(fixtureRoot, firstArgs);
+      expect(firstReport.ok).toBe(true);
+      expect(firstReport.budgetReport?.ok).toBe(true);
+      expect(firstReport.packageResult).not.toBeNull();
+      const sameSlugBaselineRel = `release/${firstReport.packageResult!.identity.artifactSlug}/${BUILD_INFO_FILENAME}`;
+      expect(existsSync(join(fixtureRoot, sameSlugBaselineRel))).toBe(true);
+
+      // 2) Second run grows game-sim by +500 bytes AND passes --baseline pointing INSIDE the same stageDir!
+      //    Preloading before Gate #4 MUST preserve the old baseline rather than clobbering it into a 0 B self-diff.
+      writeBuildSpec(520);
+      const secondArgs = parseReleaseCliArgs([
+        '--skip-checks',
+        '--no-repro',
+        '--tag=v0.1.0-test1',
+        `--baseline=${sameSlugBaselineRel}`,
+      ]);
+      const secondReport = await runReleasePipeline(fixtureRoot, secondArgs);
+      expect(secondReport.ok).toBe(true);
+      expect(secondReport.budgetReport?.ok).toBe(true);
+      expect(secondReport.budgetReport?.baseline?.deltaTotalRawBytes).toBe(500);
+      const simChunkDelta = secondReport.budgetReport?.baseline?.chunks.find(
+        (c) => c.group === 'assets/game-sim-*.js',
+      );
+      expect(simChunkDelta?.deltaBytes).toBe(500);
+      const passText = formatReleasePipelineReport(secondReport);
+      expect(passText).toContain('[PASS] size-budget');
+      expect(passText).toContain('baseline:');
+      expect(passText).toContain('assets/game-sim-*.js');
+      expect(passText).toContain('+500 B');
+
+      // 3) Budget violation run (missing required phaser-engine chunk) with --baseline MUST fail Gate #5,
+      //    keep packageResult & budgetReport, skip browser-smoke (null), AND still render baseline chunk diffs!
+      writeBuildSpec(520, true);
+      const failArgs = parseReleaseCliArgs([
+        '--skip-checks',
+        '--no-repro',
+        '--tag=v0.1.0-test1',
+        `--baseline=${sameSlugBaselineRel}`,
+      ]);
+      const failReport = await runReleasePipeline(fixtureRoot, failArgs);
+      expect(failReport.ok).toBe(false);
+      expect(failReport.packageResult).not.toBeNull();
+      expect(failReport.budgetReport?.ok).toBe(false);
+      expect(failReport.smokeReport).toBeNull();
+      expect(failReport.errors.some((e) => e.startsWith('Budget:'))).toBe(true);
+      const failText = formatReleasePipelineReport(failReport);
+      expect(failText).toContain('[FAIL] size-budget');
+      expect(failText).toContain('baseline:');
+      expect(failText).toContain('assets/phaser-engine-*.js');
+
+      // 4) Nonexistent --baseline MUST fail fast BEFORE running build/package gates!
+      const badBaselineArgs = parseReleaseCliArgs([
+        '--skip-checks',
+        '--no-repro',
+        '--tag=v0.1.0-test1',
+        '--baseline=release/does-not-exist/build-info.json',
+      ]);
+      const badBaselineReport = await runReleasePipeline(fixtureRoot, badBaselineArgs);
+      expect(badBaselineReport.ok).toBe(false);
+      expect(badBaselineReport.reproReport).toBeNull();
+      expect(badBaselineReport.packageResult).toBeNull();
+      expect(badBaselineReport.gates.some((g) => g.name === 'size-budget' && !g.ok)).toBe(true);
+      expect(badBaselineReport.errors.some((e) => /not found/i.test(e))).toBe(true);
+
+      // 5) --no-budget skips Gate #5 cleanly even when required chunks are omitted
+      const skipBudgetArgs = parseReleaseCliArgs([
+        '--skip-checks',
+        '--no-repro',
+        '--tag=v0.1.0-test1',
+        '--no-budget',
+      ]);
+      const skipBudgetReport = await runReleasePipeline(fixtureRoot, skipBudgetArgs);
+      expect(skipBudgetReport.ok).toBe(true);
+      expect(skipBudgetReport.budgetReport).toBeNull();
+      expect(
+        skipBudgetReport.gates.some((g) => g.name === 'size-budget' && g.skipped && g.ok),
+      ).toBe(true);
+    });
+  }, 30_000);
 });
