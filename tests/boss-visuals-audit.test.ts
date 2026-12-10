@@ -161,6 +161,16 @@ interface StrokeBoundRecord {
   readonly color: number;
 }
 
+interface FillPathRecord {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly vertCount: number;
+  readonly color: number;
+  readonly alpha: number;
+}
+
 class AuditMockGraphics {
   public ops: DrawRecord[] = [];
   public strokePathCount = 0;
@@ -168,6 +178,7 @@ class AuditMockGraphics {
   public pathYs: number[] = [];
   public pathXs: number[] = [];
   public strokeBounds: StrokeBoundRecord[] = [];
+  public fillPaths: FillPathRecord[] = [];
   private curPathXs: number[] = [];
   private curPathYs: number[] = [];
   public lastFillColor = 0;
@@ -210,6 +221,7 @@ class AuditMockGraphics {
     this.pathYs = [];
     this.pathXs = [];
     this.strokeBounds = [];
+    this.fillPaths = [];
     this.curPathXs = [];
     this.curPathYs = [];
     return this;
@@ -270,6 +282,31 @@ class AuditMockGraphics {
     return this;
   }
   public fillPath(): this {
+    if (this.curPathXs.length > 0 && this.curPathYs.length > 0) {
+      let minX = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+      for (let i = 0; i < this.curPathXs.length; i += 1) {
+        const x = this.curPathXs[i]!;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+      for (let i = 0; i < this.curPathYs.length; i += 1) {
+        const y = this.curPathYs[i]!;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      this.fillPaths.push({
+        minX,
+        maxX,
+        minY,
+        maxY,
+        vertCount: Math.min(this.curPathXs.length, this.curPathYs.length),
+        color: this.lastFillColor,
+        alpha: this.lastFillAlpha,
+      });
+    }
     return this;
   }
   public strokePath(): this {
@@ -10218,6 +10255,23 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(px, 'Canvas2D lunge_surge streak X >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
         expect(px, 'Canvas2D lunge_surge streak X <= ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
       }
+      for (const sb of s.worldGfx.strokeBounds) {
+        const halfW = sb.lineWidth * 0.5;
+        expect(sb.minX - halfW, '2A surgeTop: stroke left >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(sb.maxX + halfW, '2A surgeTop: stroke right <= ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+        expect(sb.minY - halfW, '2A surgeTop: stroke top >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(sb.maxY + halfW, '2A surgeTop: stroke bottom <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+      for (const op of s.worldGfx.ops) {
+        if (op.op === 'rect' && op.x !== undefined && op.y !== undefined && op.w !== undefined && op.h !== undefined) {
+          expect(op.w, '2A surgeTop: rect w > 0').toBeGreaterThan(0);
+          expect(op.h, '2A surgeTop: rect h > 0').toBeGreaterThan(0);
+          expect(op.x, '2A surgeTop: rect left >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+          expect(op.x + op.w, '2A surgeTop: rect right <= ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+          expect(op.y, '2A surgeTop: rect top >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+          expect(op.y + op.h, '2A surgeTop: rect bottom <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+        }
+      }
 
       // 2B. lunge_surge chevrons hugging left highway wall (cx = ROAD_LEFT + 12 -> cx - r*0.58 would exit left guardrail!)
       const wallLunge = makeIronspineAsher({
@@ -10241,6 +10295,23 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       for (const py of s.worldGfx.pathYs) {
         expect(py, 'Canvas2D lunge_surge chevron & dorsal spike Y >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
         expect(py, 'Canvas2D lunge_surge chevron & dorsal spike Y <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+      for (const sb of s.worldGfx.strokeBounds) {
+        const halfW = sb.lineWidth * 0.5;
+        expect(sb.minX - halfW, '2B wallLunge: stroke left >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(sb.maxX + halfW, '2B wallLunge: stroke right <= ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+        expect(sb.minY - halfW, '2B wallLunge: stroke top >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(sb.maxY + halfW, '2B wallLunge: stroke bottom <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+      for (const op of s.worldGfx.ops) {
+        if (op.op === 'rect' && op.x !== undefined && op.y !== undefined && op.w !== undefined && op.h !== undefined) {
+          expect(op.w, '2B wallLunge: rect w > 0').toBeGreaterThan(0);
+          expect(op.h, '2B wallLunge: rect h > 0').toBeGreaterThan(0);
+          expect(op.x, '2B wallLunge: rect left >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+          expect(op.x + op.w, '2B wallLunge: rect right <= ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+          expect(op.y, '2B wallLunge: rect top >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+          expect(op.y + op.h, '2B wallLunge: rect bottom <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+        }
       }
     });
 
@@ -10374,6 +10445,16 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           expect(sb.minY - halfW, `${label}: stroke top >= TOP_ENGAGE_Y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - eps);
           expect(sb.maxY + halfW, `${label}: stroke bottom <= DEFENSE_LINE_Y`).toBeLessThanOrEqual(DEFENSE_LINE_Y + eps);
         }
+        for (const op of s.worldGfx.ops) {
+          if (op.op === 'rect' && op.x !== undefined && op.y !== undefined && op.w !== undefined && op.h !== undefined) {
+            expect(op.w, `${label}: rect w > 0`).toBeGreaterThan(0);
+            expect(op.h, `${label}: rect h > 0`).toBeGreaterThan(0);
+            expect(op.x, `${label}: rect left >= ROAD_LEFT`).toBeGreaterThanOrEqual(ROAD_LEFT - eps);
+            expect(op.x + op.w, `${label}: rect right <= ROAD_RIGHT`).toBeLessThanOrEqual(ROAD_RIGHT + eps);
+            expect(op.y, `${label}: rect top >= TOP_ENGAGE_Y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - eps);
+            expect(op.y + op.h, `${label}: rect bottom <= DEFENSE_LINE_Y`).toBeLessThanOrEqual(DEFENSE_LINE_Y + eps);
+          }
+        }
       };
 
       // 4A. Ashencrown near right guardrail: cx + (r + 2.5) <= ROAD_RIGHT, yet outer pauldron cx + 1.12*r > ROAD_RIGHT
@@ -10383,6 +10464,14 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         shield: 0,
         maxShield: 0,
       });
+      // Activate Top Boss HP Bar (matching live Boss combat) so drawAsher omits the standalone non-Boss overhead HP bar (TOP_BAR_SAFE_Y=70)
+      // and every emitted rect/path/stroke belongs strictly to highway-clipped Boss geometry.
+      s.bossPresentation.update(
+        { tide: 20, tideTick: 300, pendingSpawns: [], activeBoss: ashRight },
+        16,
+        s.accessibility,
+      );
+      expect(s.bossPresentation.getState().bar.visible).toBe(true);
       const rAsh = computeBossVisualRadius(ashRight.radius);
       const strideAsh = Math.sin(s.visualTimeMs * 0.011 + ashRight.id * 1.7) * 1.8;
       const rxAshRight = ROAD_RIGHT - (rAsh + 3.0) - strideAsh * 0.38;
@@ -10427,6 +10516,113 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.drawAsher(s.worldGfx, ironBottom, 270, ryIronChevronTop, 1, 'elite');
       expect(s.worldGfx.pathYs.length).toBeGreaterThan(0);
       assertCanvas2DClipped('Ironspine top-edge elite chevron half-width');
+
+      // 4F. [bc5cb97 P1-1] Breachfang Form 2 at right guardrail (cx = ROAD_RIGHT - r) & Form 3 near/at defense line:
+      // Canvas2D molten pincer fangs must clip strictly inside WORLD_HIGHWAY_CLIP_BOUNDS AND render the inner molten blade (fangInnerColor @ 0.88, WebGL parity)
+      const breachF2 = makeBreachfangAsher({
+        id: 4423,
+        formIndex: 2,
+        shield: 0,
+        maxShield: 0,
+      });
+      const rBreach = computeBossVisualRadius(breachF2.radius);
+      const strideBreachF2 = Math.sin(s.visualTimeMs * 0.011 + breachF2.id * 1.7) * 1.8;
+      const rxBreachF2Right = ROAD_RIGHT - rBreach - strideBreachF2 * 0.38;
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, breachF2, rxBreachF2Right, 340, 1, 'elite');
+      expect(s.worldGfx.pathXs.length).toBeGreaterThan(0);
+      assertCanvas2DClipped('Breachfang F2 right-guardrail molten pincer fangs');
+      const f2InnerFangBlades = s.worldGfx.fillPaths.filter(
+        (fp) => fp.color === 0xffedd5 && Math.abs(fp.alpha - 0.88) < 1e-4 && fp.minY >= 340 + rBreach * 0.72 - 1e-3,
+      );
+      expect(
+        f2InnerFangBlades.length,
+        'Breachfang F2 Canvas2D renders both left & right inner molten blade triangles (fangInnerColor 0xffedd5 @ 0.88)',
+      ).toBe(2);
+
+      const breachF3 = makeBreachfangAsher({
+        id: 4424,
+        formIndex: 3,
+        shield: 0,
+        maxShield: 0,
+      });
+      const ryBreachF3NearDef = DEFENSE_LINE_Y - rBreach;
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, breachF3, 270, ryBreachF3NearDef, 1, 'elite');
+      expect(s.worldGfx.pathYs.length).toBeGreaterThan(0);
+      assertCanvas2DClipped('Breachfang F3 near-defense-line molten pincer fangs');
+      const f3InnerFangBlades = s.worldGfx.fillPaths.filter(
+        (fp) => fp.color === 0xfef08a && Math.abs(fp.alpha - 0.88) < 1e-4 && fp.minY >= ryBreachF3NearDef + rBreach * 0.72 - 1e-3,
+      );
+      expect(
+        f3InnerFangBlades.length,
+        'Breachfang F3 Canvas2D renders both clipped inner molten blade triangles (fangInnerColor 0xfef08a @ 0.88)',
+      ).toBe(2);
+
+      // Form 3 lunging directly on DEFENSE_LINE_Y (fangs lie completely below DEFENSE_LINE_Y and must clip to empty)
+      const breachF3LungeAtDef = makeBreachfangAsher({
+        id: 4425,
+        formIndex: 3,
+        shield: 0,
+        maxShield: 0,
+        surgeTicksLeft: 20,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, breachF3LungeAtDef, 270, DEFENSE_LINE_Y, 1, 'elite');
+      expect(s.worldGfx.pathYs.length).toBeGreaterThan(0);
+      assertCanvas2DClipped('Breachfang F3 lunging at DEFENSE_LINE_Y');
+
+      // 4G. [bc5cb97 P1-2c] Ironspine Form 3 top-edge dorsal crown spikes (cy = TOP_ENGAGE_Y + r*1.15 -> spTipY < TOP_ENGAGE_Y):
+      // Strictly clipped including stroke half-widths, and Sutherland-Hodgman clips spikes into 4-vertex trapezoids (no clamped triangle distortion)
+      const ironF3Top = makeIronspineAsher({
+        id: 4426,
+        formIndex: 3,
+        shield: 0,
+        maxShield: 0,
+        escortAuraRadius: 0,
+      });
+      const rIronF3 = computeBossVisualRadius(ironF3Top.radius);
+      const ryIronF3Top = TOP_ENGAGE_Y + rIronF3 * 1.15;
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, ironF3Top, 270, ryIronF3Top, 1, 'elite');
+      expect(s.worldGfx.pathYs.length).toBeGreaterThan(0);
+      assertCanvas2DClipped('Ironspine F3 top-edge dorsal crown spikes');
+      const clippedCrownSpikes = s.worldGfx.fillPaths.filter(
+        (fp) => fp.color === 0x3f0c0c && Math.abs(fp.alpha - 1) < 1e-4 && fp.minY <= TOP_ENGAGE_Y + 1e-3,
+      );
+      expect(clippedCrownSpikes.length, 'Ironspine F3 emits all 3 top-clipped dorsal crown spikes').toBe(3);
+      for (const sp of clippedCrownSpikes) {
+        expect(sp.vertCount, 'Top-clipped dorsal spike must be a true 4-vertex clipped trapezoid (no vertex clamping distortion)').toBe(4);
+      }
+
+      // 4H. [bc5cb97 P1-2a] drawBossGroundLayer escort bulwark aura ticks near right guardrail & top edge on Canvas2D:
+      // Must clip strictly inside WORLD_HIGHWAY_CLIP_BOUNDS via fillClippedRectFast with zero stroke bleed
+      const auraBoss = makeIronspineAsher({
+        id: 4427,
+        formIndex: 1,
+        escortAuraRadius: 140,
+        entranceComplete: true,
+      });
+      const auraR = auraBoss.escortAuraRadius!;
+      const strideAura = Math.sin(s.visualTimeMs * 0.011 + auraBoss.id * 1.7) * 1.8;
+
+      // Right guardrail: right tick sits 0.4px inside ROAD_RIGHT (old 2.2px stroke bled 0.7px past ROAD_RIGHT!)
+      const rxAuraRight = ROAD_RIGHT - auraR - 0.4 - strideAura * 0.38;
+      s.worldGfx.clear();
+      s.drawBossGroundLayer(s.worldGfx, auraBoss, rxAuraRight, 340, true);
+      assertCanvas2DClipped('drawBossGroundLayer escort bulwark aura ticks near right guardrail');
+      expect(s.worldGfx.strokePathCount, 'Canvas2D drawBossGroundLayer right-edge emits zero strokePath').toBe(0);
+      const rightTickRects = s.worldGfx.ops.filter((op) => op.op === 'rect' && op.color === 0xa5f3fc);
+      expect(rightTickRects.length, 'Canvas2D drawBossGroundLayer right-edge emits clipped tick rects').toBeGreaterThanOrEqual(3);
+
+      // Top edge: top tick sits 0.4px inside TOP_ENGAGE_Y (old 2.2px stroke bled 0.7px above TOP_ENGAGE_Y!)
+      const ryAuraTop = TOP_ENGAGE_Y + auraR + 0.4;
+      s.worldGfx.clear();
+      s.drawBossGroundLayer(s.worldGfx, auraBoss, 270, ryAuraTop, true);
+      assertCanvas2DClipped('drawBossGroundLayer escort bulwark aura ticks near top edge');
+      expect(s.worldGfx.strokePathCount, 'Canvas2D drawBossGroundLayer top-edge emits zero strokePath').toBe(0);
+      const topTickRects = s.worldGfx.ops.filter((op) => op.op === 'rect' && op.color === 0xa5f3fc);
+      expect(topTickRects.length, 'Canvas2D drawBossGroundLayer top-edge emits clipped tick rects').toBeGreaterThanOrEqual(3);
     });
   });
 });
