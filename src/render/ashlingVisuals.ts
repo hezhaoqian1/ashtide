@@ -127,6 +127,9 @@ export const CINDER_BROOD_EYE_STEADY_HEX = 0xd99226;
 export const CINDER_BROOD_EYE_FLASH_HEX = 0xfde047;
 
 export const KILN_RAM_ENRAGE_PULSE_HZ = 1.8;
+export const KILN_RAM_PRE_ENRAGE_UPPER_RATIO = 0.65;
+export const KILN_RAM_PRE_ENRAGE_LOWER_RATIO = 0.5;
+export const KILN_RAM_PRE_ENRAGE_PULSE_HZ = 1.5;
 export const KILN_RAM_HULL_CALM_HEX = 0x261d1b;
 export const KILN_RAM_HULL_ENRAGED_HEX = 0x381c18;
 export const KILN_RAM_PROW_BACK_HEX = 0x181312;
@@ -6744,19 +6747,54 @@ export function drawCinderBroodShieldNonFlashCue(
 }
 
 /**
+ * Pure read-only pre-boil / approaching-enrage anticipation ratio `[0, 1]` for `#12 kiln-ram`
+ * as its HP falls across `(50%, 65%]` right before crossing the `50%` HP `2.2x` Berserk threshold.
+ * Returns `0` when already enraged, calm (`hp / maxHp > 0.65`), at/below `50%`, dead,
+ * non-`kiln-ram`, non-finite, or missing `hp`/`maxHp` (preserving 100% backward-compatible
+ * bit-identical rendering for bare visual snapshots).
+ */
+export function computeKilnRamPreEnrageRatio(asher: AshlingVisualSnapshot): number {
+  if (asher.kind !== 'kiln-ram' || asher.enraged === true) {
+    return 0;
+  }
+  const hp = asher.hp;
+  const maxHp = asher.maxHp;
+  if (
+    hp === undefined ||
+    maxHp === undefined ||
+    !Number.isFinite(hp) ||
+    !Number.isFinite(maxHp) ||
+    maxHp <= 0 ||
+    hp <= 0
+  ) {
+    return 0;
+  }
+  const ratio = hp / maxHp;
+  if (ratio <= KILN_RAM_PRE_ENRAGE_LOWER_RATIO || ratio > KILN_RAM_PRE_ENRAGE_UPPER_RATIO) {
+    return 0;
+  }
+  return clamp01(
+    (KILN_RAM_PRE_ENRAGE_UPPER_RATIO - ratio) /
+      (KILN_RAM_PRE_ENRAGE_UPPER_RATIO - KILN_RAM_PRE_ENRAGE_LOWER_RATIO),
+  );
+}
+
+/**
  * Draws full-detail `#12 kiln-ram` cast-iron blast-furnace battering-ram overlay:
  * 1. Armored dark cast-iron prow battering plate (`0x181312`, 6 tris) + high-contrast prow bevel highlight edge
- *    (calm forged steel `0x94a3b8 -> 0xcbd5e1`, enraged incandescent orange-gold `0xe5a432 -> 0xfde68a`, 6 tris)
+ *    (calm/pre-boil forged steel `0x94a3b8 -> 0xcbd5e1`, enraged incandescent orange-gold `0xe5a432 -> 0xfde68a`, 6 tris)
  * 2. Twin dark cast-iron anvil shoulder cheek gussets (`0x181312`, 4 tris) + recessed dorsal furnace chamber (`fillClippedRectFast`, 0 tris)
  * 3. 3 horizontal furnace slag grate bars across the torso:
- *    - Calm (`!enraged`): 3 smoldering amber bars (`0xd99226 -> 0xfba83c`, 6 tris)
+ *    - Calm (`!enraged`, `hp/maxHp > 0.65`): 3 smoldering amber bars (`0xd99226 -> 0xfba83c`, 6 tris)
+ *    - Pre-boil (`!enraged`, `hp/maxHp ∈ (0.50, 0.65]`): 3 calm amber bars + 1 widening molten inner core bar on `gY1`
+ *      (`0xead87a -> 0xfde68a`, +2 tris via `fillStyledQuadFast`, pulsing at `1.5 Hz < 2.0 Hz` when Flash-ON, steady at Flash-OFF)
  *    - Enraged (`enraged === true`): 3 swollen incandescent orange-gold outer bars (`0xe5a432 -> 0xfba83c`, 6 tris) +
  *      3 white-hot inner furnace core bars (`0xead87a -> 0xfde68a`, 6 tris), pulsing at `1.8 Hz < 2.0 Hz` when Flash-ON
  *      and strictly steady when Flash-OFF
  * 4. Twin rear furnace vent slits strictly terminating at `y >= cy - 0.82 * r` (0-tri housings + 4-tri glowing slits,
  *    leaving the `y < cy - 1.05 * r` enraged wake-chevron zone 100% isolated)
  * 5. Forward furnace ocular visors (`fillClippedRectFast`, 0 tris; calm `0xd99226 -> 0xfb923c`, enraged `0xe5a432 -> 0xfde047`)
- * Total: 26 tris calm / 32 tris enraged (`<= 34` tris), zero WebGL strokePath, zero per-frame allocations,
+ * Total: 26 tris calm / 28 tris pre-boil / 32 tris enraged (`<= 34` tris), zero WebGL strokePath, zero per-frame allocations,
  * 100% WebGL & Canvas2D highway clipping parity, WCAG >= 3.01:1 across ALL 4 dark road surfaces + 1x & 2x `#9` aura,
  * time-invariant at Flash-OFF, strictly per-layer monotonic across `{0, 5, 25, 50, 75, 100}%`.
  */
@@ -6803,6 +6841,7 @@ export function drawKilnRamDetailOverlay(
       asher.maxHp > 0 &&
       asher.hp <= asher.maxHp * 0.5);
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+  const preEnrage = isEnraged ? 0 : computeKilnRamPreEnrageRatio(asher);
   const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
   const pulse01 =
     isEnraged && effFlash > 0 && !reducedMotion
@@ -7001,6 +7040,38 @@ export function drawKilnRamDetailOverlay(
       cx - coreHalfW,
       gY2 + coreHalfH,
       clipBounds,
+    );
+  } else if (preEnrage > 0.01) {
+    const prePulse01 =
+      effFlash > 0 && !reducedMotion
+        ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * KILN_RAM_PRE_ENRAGE_PULSE_HZ)
+        : 0;
+    const preCoreHalfW =
+      grateHalfW * (0.36 + 0.22 * preEnrage) * (1 + 0.04 * prePulse01 * effFlash);
+    const preCoreHalfH = Math.max(1.0, grateHalfH * (0.38 + 0.08 * preEnrage));
+    const preCoreColor =
+      effFlash > 0
+        ? lerpColorHex(
+            KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX,
+            KILN_RAM_GRATE_ENRAGED_CORE_FLASH_HEX,
+            effFlash,
+          )
+        : KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX;
+    const preCoreAlpha = clamp(0.88 + (0.06 + 0.04 * prePulse01) * effFlash, 0.88, 0.98);
+    fillStyledQuadFast(
+      g,
+      cx - preCoreHalfW,
+      gY1 - preCoreHalfH,
+      cx + preCoreHalfW,
+      gY1 - preCoreHalfH,
+      cx + preCoreHalfW,
+      gY1 + preCoreHalfH,
+      cx - preCoreHalfW,
+      gY1 + preCoreHalfH,
+      preCoreColor,
+      preCoreAlpha,
+      clipBounds,
+      false,
     );
   }
 
