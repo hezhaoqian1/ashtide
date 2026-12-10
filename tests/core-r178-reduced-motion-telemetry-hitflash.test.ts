@@ -758,10 +758,15 @@ describe('Core #178: R90-D2, R93-3, R96-3, R96-4, R56-4/7 & R50-C3-2', () => {
     // Toggle OS prefers-reduced-motion ON at the EXACT SAME visualTimeMs (cache key must miss!)
     mediaQuery.trigger(true);
     const frozen = s.sampleThrottleRedlineState();
-    // REDLINE_GLOW_BASE_ALPHA steady baseline without sine swing is 0.18
+    // REDLINE_GLOW_BASE_ALPHA = 0.18, OVERDRIVE_SHIMMER_BASE_ALPHA = 0.1 (steady, zero oscillation!)
     expect(frozen.redlineGlowAlpha).toBeCloseTo(0.18, 4);
-    expect(frozen.overdriveShimmerAlpha).toBe(0);
+    expect(frozen.overdriveShimmerAlpha).toBeCloseTo(0.1, 4);
     expect(frozen.dangerUrgentPulseAlpha).toBe(0);
+    // Advance visualTimeMs to trough (~429ms): must remain strictly constant under reducedMotion
+    s.visualTimeMs = 429;
+    const frozenLater = s.sampleThrottleRedlineState();
+    expect(frozenLater.redlineGlowAlpha).toBeCloseTo(0.18, 4);
+    expect(frozenLater.overdriveShimmerAlpha).toBeCloseTo(0.1, 4);
   });
 
   it('[R96-4 · P1] freezes #12 kiln-ram enraged speed-wake & generic enraged vents under OS prefers-reduced-motion with flash ON', () => {

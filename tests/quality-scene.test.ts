@@ -3488,17 +3488,21 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
               ? 0xfbbf24
               : liveRing!.color;
       // [Commit #44 / #161] Foreground ring smoothly interpolates 0xd4a56a -> mappedFlashColor
-      // across flashIntensity in [0, 1] strictly above Pass-1 dark backing (0x0d1015 @ 0.88).
-      const backingIdx = captured.findIndex((c) => c.color === 0x0d1015);
+      // across flashIntensity in [0, 1] strictly above Pass-1 dark backing (last 0x0d1015 on fxGfx).
+      // Note: single-kill 0xf8fafc rings taper alpha down to 0.61 at 25%..50%, so pick the immediate Pass-2 fill!
+      let lastBackingIdx = -1;
+      for (let i = captured.length - 1; i >= 0; i -= 1) {
+        if (captured[i]!.color === 0x0d1015) {
+          lastBackingIdx = i;
+          break;
+        }
+      }
       const hit =
         !flashEnabled || flashIntensity <= 0
-          ? captured.find((c) => c.color === 0xd4a56a)
+          ? captured.find((c, idx) => idx > lastBackingIdx && c.color === 0xd4a56a)
           : flashIntensity >= 1
-            ? captured.find((c) => c.color === mappedFlashColor)
-            : captured.find(
-                (c, idx) =>
-                  idx > backingIdx && c.color !== 0x0d1015 && c.color !== 0x0e1116 && c.alpha >= 0.7,
-              );
+            ? captured.find((c, idx) => idx > lastBackingIdx && c.color === mappedFlashColor)
+            : captured.find((c, idx) => idx > lastBackingIdx && c.color !== 0x0d1015);
       expect(hit).toBeDefined();
       return hit!;
     };
