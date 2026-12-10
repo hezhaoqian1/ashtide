@@ -876,9 +876,16 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
     const slotIndexA = activeSlotA!.poolIndex;
     const generationA = activeSlotA!.generation;
 
-    // 2. Preempt Voice A and cycle voices until a NEW live voice reuses the EXACT same slotIndexA!
+    // 2. Preempt Voice A (click-free 5ms fade-out), finish its fade, and cycle voices until a NEW live voice reuses slotIndexA!
     ctx.currentTime = 1.01;
-    expect(engine.playKill(false)).toBe(true); // priority 2 preempts Voice A
+    expect(engine.playKill(false)).toBe(true); // priority 2 preempts Voice A via 5ms fade-out
+    for (const srcA of voiceASrcs) {
+      expect(srcA.stopCalls).toBeGreaterThanOrEqual(2);
+      expect(srcA.disconnectCount).toBe(0); // mid-5ms fade-out at t=1.01
+    }
+    // Complete Voice A's 5ms fade-out -> disconnects cleanly and clears onended
+    ctx.currentTime = 1.018;
+    expect(engine.getTelemetry().activeVoices).toBe(1);
     for (const srcA of voiceASrcs) {
       expect(srcA.onended).toBeNull();
       expect(srcA.disconnectCount).toBeGreaterThanOrEqual(1);
@@ -1194,7 +1201,7 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
 
     let syncPreemptCallbacks = 0;
     ctxPreempt.onStopAttemptCallback = (node, when) => {
-      if (when !== undefined) {
+      if (when === undefined || !voiceASrcs.includes(node)) {
         return;
       }
       node.triggerEnded();
@@ -1296,10 +1303,11 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
       }),
     ).toBe(true);
     expect(enginePreemptDispose.getTelemetry().activeVoices).toBe(1);
+    const preemptDisposeVoice1Srcs = ctxPreemptDispose.allSources.slice(0);
 
     let preemptDisposeTriggered = false;
-    ctxPreemptDispose.onStopAttemptCallback = (_node, when) => {
-      if (when === undefined && !preemptDisposeTriggered) {
+    ctxPreemptDispose.onStopAttemptCallback = (node, when) => {
+      if (when !== undefined && preemptDisposeVoice1Srcs.includes(node) && !preemptDisposeTriggered) {
         preemptDisposeTriggered = true;
         enginePreemptDispose.dispose();
       }
@@ -1357,8 +1365,8 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
       expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
     }
 
-    // Part C: >= maxVoices abort ordering sets record.released & bumps generation BEFORE safeStop/safeDisconnect
-    // and skips throttledCount increment if dispose() occurs inside the abort loop
+    // Part C: >= maxVoices pre-start abort ordering sets record.released & bumps generation BEFORE safeDisconnect,
+    // NEVER calls src.start()/src.stop(), and skips throttledCount increment if dispose() occurs inside the abort loop
     const ctxAbortDispose = new CaptureAudioContext(44100);
     const engineAbortDispose = new ProceduralSoundEngine({
       contextFactory: () => ctxAbortDispose,
@@ -1372,15 +1380,17 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
     let voice1AcquiredGen = 0;
     let reentrantFillTriggered = false;
     let reentrantVoice2Played = false;
-    let abortStopObserved = false;
-    let releasedBeforeAbortStop = false;
-    let genDeltaBeforeAbortStop = 0;
+    let abortDisconnectObserved = false;
+    let releasedBeforeAbortDisconnect = false;
+    let genDeltaBeforeAbortDisconnect = 0;
+    const voice1CapturedOscs: CaptureOscillatorNode[] = [];
 
-    ctxAbortDispose.onCreateOscillatorCallback = () => {
+    ctxAbortDispose.onCreateOscillatorCallback = (osc) => {
       if (reentrantFillTriggered) {
         return;
       }
       reentrantFillTriggered = true;
+      voice1CapturedOscs.push(osc);
       const inFlight = inspectVoiceRecordPool(engineAbortDispose).find((r) => r.inUse);
       if (inFlight !== undefined) {
         voice1SlotIndex = inFlight.poolIndex;
@@ -1391,13 +1401,13 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
       ctxAbortDispose.currentTime += 0.01;
       reentrantVoice2Played = engineAbortDispose.playKill(false);
 
-      // Arm stop hook for Voice 1's >= maxVoices abort loop
-      ctxAbortDispose.onStopAttemptCallback = (_node, when) => {
-        if (when === undefined && !abortStopObserved && voice1SlotIndex >= 0) {
-          abortStopObserved = true;
+      // Arm disconnect hook for Voice 1's pre-start >= maxVoices abort loop
+      osc.onDisconnectHook = () => {
+        if (!abortDisconnectObserved && voice1SlotIndex >= 0) {
+          abortDisconnectObserved = true;
           const rec1 = inspectVoiceRecordPool(engineAbortDispose)[voice1SlotIndex]!;
-          releasedBeforeAbortStop = rec1.released;
-          genDeltaBeforeAbortStop = rec1.generation - voice1AcquiredGen;
+          releasedBeforeAbortDisconnect = rec1.released;
+          genDeltaBeforeAbortDisconnect = rec1.generation - voice1AcquiredGen;
           engineAbortDispose.dispose();
         }
       };
@@ -1413,10 +1423,13 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
     expect(reentrantFillTriggered).toBe(true);
     expect(voice1SlotIndex).toBeGreaterThanOrEqual(0);
     expect(reentrantVoice2Played).toBe(true);
-    expect(abortStopObserved).toBe(true);
+    expect(abortDisconnectObserved).toBe(true);
     expect(playedVoice1).toBe(false);
-    expect(releasedBeforeAbortStop).toBe(true);
-    expect(genDeltaBeforeAbortStop).toBeGreaterThanOrEqual(1);
+    expect(voice1CapturedOscs.length).toBe(1);
+    expect(voice1CapturedOscs[0]!.startedAt).toBeNull();
+    expect(voice1CapturedOscs[0]!.stopCalls).toBe(0);
+    expect(releasedBeforeAbortDisconnect).toBe(true);
+    expect(genDeltaBeforeAbortDisconnect).toBeGreaterThanOrEqual(1);
     expect(engineAbortDispose.getTelemetry().throttledCount).toBe(0);
     expect(engineAbortDispose.getTelemetry().activeVoices).toBe(0);
     assertPoolCompletelyClean(engineAbortDispose);
@@ -1458,6 +1471,14 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
     voiceASrcs[0]!.triggerEnded();
     expect(preemptInDisconnectFired).toBe(true);
     expect(engine.getTelemetry().activeVoices).toBe(1);
+    // Voice A entered click-free 5ms fade-out with 1 remaining source (never negative!)
+    const slotAMidFade = inspectVoiceRecordPool(engine)[slotIndexA]!;
+    expect(slotAMidFade.inUse).toBe(true);
+    expect(slotAMidFade.released).toBe(false);
+    expect(slotAMidFade.remainingSources).toBe(1);
+
+    // Completing remaining fading source releases slotIndexA cleanly with remainingSources === 0
+    voiceASrcs[1]!.triggerEnded();
     const slotAAfter = inspectVoiceRecordPool(engine)[slotIndexA]!;
     expect(slotAAfter.inUse).toBe(false);
     expect(slotAAfter.released).toBe(true);
@@ -1642,7 +1663,7 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
     expect(ctxFail.state).toBe('closed');
     expect(engineRecover.getTelemetry().unlocked).toBe(false);
     expect(engineRecover.getTelemetry().activeVoices).toBe(0);
-    expect(Reflect.get(engineRecover, 'freeVoiceCount')).toBe(5);
+    expect(Reflect.get(engineRecover, 'freeVoiceCount')).toBe(9);
     assertPoolCompletelyClean(engineRecover);
 
     // Re-unlock with healthy context and exercise full maxVoices = 3 capacity
@@ -1650,7 +1671,7 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
     ctxGood.markGraphInitialized();
     expect(factoryCalls).toBe(2);
     expect(engineRecover.getTelemetry().unlocked).toBe(true);
-    expect(Reflect.get(engineRecover, 'freeVoiceCount')).toBe(5);
+    expect(Reflect.get(engineRecover, 'freeVoiceCount')).toBe(9);
 
     ctxGood.currentTime = 1.0;
     expect(
@@ -1662,7 +1683,7 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
 
     ctxGood.triggerAllEnded();
     expect(engineRecover.getTelemetry().activeVoices).toBe(0);
-    expect(Reflect.get(engineRecover, 'freeVoiceCount')).toBe(5);
+    expect(Reflect.get(engineRecover, 'freeVoiceCount')).toBe(9);
     assertPoolCompletelyClean(engineRecover);
     engineRecover.dispose();
 
@@ -1676,16 +1697,16 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
     engineExhaust.unlock();
     ctxExhaust.markGraphInitialized();
 
-    // Occupy slot 0 (1 active voice -> freeVoiceCount = 2)
+    // Occupy slot 0 (1 active voice -> freeVoiceCount = 6 out of 1 + 6 = 7 pool slots)
     ctxExhaust.currentTime = 1.0;
     expect(
       engineExhaust.playHit({ isCrit: false, armorMitigated: false, hardness: 0.4, piercedCount: 0 }),
     ).toBe(true);
-    expect(Reflect.get(engineExhaust, 'freeVoiceCount')).toBe(2);
+    expect(Reflect.get(engineExhaust, 'freeVoiceCount')).toBe(6);
 
     let nestStage = 0;
     let freeAtStage0 = -1;
-    let freeAtStage1 = -1;
+    let freeAtExhaustion = -1;
     const exhaustionResults: Array<{
       readonly label: string;
       readonly returned: boolean;
@@ -1694,17 +1715,25 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
     }> = [];
 
     ctxExhaust.onCreateOscillatorCallback = () => {
-      if (nestStage === 0) {
-        nestStage = 1;
-        // Slot 1 is currently held by playKill(false) -> acquire slot 2 with playBossDeathExplosion()
-        freeAtStage0 = Reflect.get(engineExhaust, 'freeVoiceCount') as number;
+      if (nestStage < 4) {
+        if (nestStage === 0) {
+          freeAtStage0 = Reflect.get(engineExhaust, 'freeVoiceCount') as number;
+        }
+        nestStage += 1;
+        // Acquire nested in-flight slots 2..5 with priority-3 playOverheatBlast() (0ms throttle)
+        engineExhaust.playOverheatBlast();
+        return;
+      }
+      if (nestStage === 4) {
+        nestStage = 5;
+        // Acquire final pool slot 6 with priority-4 playBossDeathExplosion()
         engineExhaust.playBossDeathExplosion();
         return;
       }
-      if (nestStage === 1) {
-        nestStage = 2;
-        // All 3 pool slots (0, 1, 2) are now held -> freeVoiceCount === 0!
-        freeAtStage1 = Reflect.get(engineExhaust, 'freeVoiceCount') as number;
+      if (nestStage === 5) {
+        nestStage = 6;
+        // All 7 pool slots (0..6) are now held -> freeVoiceCount === 0 (and 0 fading voices)!
+        freeAtExhaustion = Reflect.get(engineExhaust, 'freeVoiceCount') as number;
 
         const cases: ReadonlyArray<{ readonly label: string; readonly fn: () => boolean }> = [
           { label: 'renderVoice', fn: () => engineExhaust.playOverheatBlast() },
@@ -1733,8 +1762,8 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
 
     ctxExhaust.currentTime = 1.01;
     expect(() => engineExhaust.playKill(false)).not.toThrow();
-    expect(freeAtStage0).toBe(1);
-    expect(freeAtStage1).toBe(0);
+    expect(freeAtStage0).toBe(5);
+    expect(freeAtExhaustion).toBe(0);
     expect(exhaustionResults).toEqual([
       { label: 'renderVoice', returned: false, throttledDelta: 1, threw: false },
       { label: 'playBossWarningHorn', returned: false, throttledDelta: 1, threw: false },
@@ -1744,7 +1773,7 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
     ctxExhaust.onCreateOscillatorCallback = null;
     ctxExhaust.triggerAllEnded();
     expect(engineExhaust.getTelemetry().activeVoices).toBe(0);
-    expect(Reflect.get(engineExhaust, 'freeVoiceCount')).toBe(3);
+    expect(Reflect.get(engineExhaust, 'freeVoiceCount')).toBe(7);
     assertPoolCompletelyClean(engineExhaust);
     engineExhaust.dispose();
   });
@@ -1764,11 +1793,12 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
     ctxSingle.currentTime = 1.0;
     expect(engineSingle.playAsherEnrage()).toBe(true);
     expect(engineSingle.getTelemetry().activeVoices).toBe(1);
+    const singleVoice1Srcs = ctxSingle.allSources.slice(0);
 
     let singleReentrantFired = false;
     let singleInnerPlayed = false;
-    ctxSingle.onStopAttemptCallback = (_node, when) => {
-      if (when === undefined && !singleReentrantFired) {
+    ctxSingle.onStopAttemptCallback = (node, when) => {
+      if (when !== undefined && singleVoice1Srcs.includes(node) && !singleReentrantFired) {
         singleReentrantFired = true;
         ctxSingle.currentTime = 1.65;
         singleInnerPlayed = engineSingle.playBossPhaseChange(2);
@@ -1820,13 +1850,14 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
     expect(
       enginePrio.playHit({ isCrit: false, armorMitigated: false, hardness: 0.4, piercedCount: 0 }),
     ).toBe(true);
+    const prioVoice1Srcs = ctxPrio.allSources.slice(0);
     expect(enginePrio.playBossPhaseChange(2)).toBe(true);
     expect(enginePrio.getTelemetry().activeVoices).toBe(2);
 
     let prioReentrantFired = false;
     let prioInnerPlayed = false;
-    ctxPrio.onStopAttemptCallback = (_node, when) => {
-      if (when === undefined && !prioReentrantFired) {
+    ctxPrio.onStopAttemptCallback = (node, when) => {
+      if (when !== undefined && prioVoice1Srcs.includes(node) && !prioReentrantFired) {
         prioReentrantFired = true;
         ctxPrio.currentTime = 1.25;
         prioInnerPlayed = enginePrio.playBossPhaseChange(3);
@@ -1994,10 +2025,9 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
     expect(case1InnerPlayed).toBe(true);
     ctx.onCreateOscillatorCallback = null;
 
-    // Voice 1 must have been preempted (stopped + disconnected), leaving exactly 2 active voices
+    // Voice 1 must have been click-free preempted (5ms fade stop scheduled), leaving exactly 2 active voices
     for (const s of case1Voice1Srcs) {
       expect(s.stopCalls).toBeGreaterThanOrEqual(2);
-      expect(s.disconnectCount).toBeGreaterThanOrEqual(1);
     }
     const activeCase1 = inspectActiveVoiceRecords(engine);
     expect(activeCase1.length).toBe(2);
@@ -2011,6 +2041,9 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
     expect(inspectLastPlayedMs(engine).get('boss_phase_change')).toBe(4280);
 
     ctx.triggerAllEnded();
+    for (const s of case1Voice1Srcs) {
+      expect(s.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
     assertPoolCompletelyClean(engine);
 
     // Case 2: playBossWarningHorn (singleVoice boss_warning, dur=1.05s, throttle=1000ms) re-entered mid-createOscillator by playKill(false)
@@ -2037,7 +2070,6 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
 
     for (const s of case2Voice1Srcs) {
       expect(s.stopCalls).toBeGreaterThanOrEqual(2);
-      expect(s.disconnectCount).toBeGreaterThanOrEqual(1);
     }
     const activeCase2 = inspectActiveVoiceRecords(engine);
     expect(activeCase2.length).toBe(2);
@@ -2053,6 +2085,9 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
     expect(inspectLastPlayedMs(engine).get('kill:normal')).toBe(11050);
 
     ctx.triggerAllEnded();
+    for (const s of case2Voice1Srcs) {
+      expect(s.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
     assertPoolCompletelyClean(engine);
 
     // Case 3: playBossSpawn (singleVoice boss_spawn, dur=1.67s, throttle=0ms) re-entered mid-createOscillator by playKill(false)
@@ -2079,7 +2114,6 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
 
     for (const s of case3Voice1Srcs) {
       expect(s.stopCalls).toBeGreaterThanOrEqual(2);
-      expect(s.disconnectCount).toBeGreaterThanOrEqual(1);
     }
     const activeCase3 = inspectActiveVoiceRecords(engine);
     expect(activeCase3.length).toBe(2);
@@ -2094,6 +2128,9 @@ describe('R41-B / [R45-J8] Zero-GC Audio Voice Record & Callback Pool', () => {
     expect(inspectLastPlayedMs(engine).get('kill:normal')).toBe(21550);
 
     ctx.triggerAllEnded();
+    for (const s of case3Voice1Srcs) {
+      expect(s.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
     expect(engine.getTelemetry().activeVoices).toBe(0);
     assertPoolCompletelyClean(engine);
     engine.dispose();

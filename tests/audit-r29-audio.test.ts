@@ -394,6 +394,10 @@ describe('R29-5 Audio Priority & Escalating Lance Pierce-Ramp Audio', () => {
     expect(engHover.playBladeHoverOrReturn('hover')).toBe(true);
     expect(engHover.getTelemetry().activeVoices).toBe(1);
     expect(preemptedHitOsc.stopCalls).toBeGreaterThan(stopsBeforeHover);
+    expect(preemptedHitOsc.stoppedAt).toBeCloseTo(0.5 + 0.006, 5);
+    expect(preemptedHitOsc.disconnectCount).toBe(0); // 5ms click-free fade in flight
+    ctxHover.advanceTime(0.007);
+    expect(engHover.getTelemetry().activeVoices).toBe(1);
     expect(preemptedHitOsc.disconnectCount).toBeGreaterThanOrEqual(1);
 
     const hoverGainSum = sumVoicePeaks(ctxHover.gains.slice(hoverGainStart));
@@ -420,6 +424,10 @@ describe('R29-5 Audio Priority & Escalating Lance Pierce-Ramp Audio', () => {
     expect(engReturn.playBladeHoverOrReturn('return')).toBe(true);
     expect(engReturn.getTelemetry().activeVoices).toBe(1);
     expect(preemptedRetHitOsc.stopCalls).toBeGreaterThan(stopsBeforeReturn);
+    expect(preemptedRetHitOsc.stoppedAt).toBeCloseTo(0.5 + 0.006, 5);
+    expect(preemptedRetHitOsc.disconnectCount).toBe(0); // 5ms click-free fade in flight
+    ctxReturn.advanceTime(0.007);
+    expect(engReturn.getTelemetry().activeVoices).toBe(1);
     expect(preemptedRetHitOsc.disconnectCount).toBeGreaterThanOrEqual(1);
 
     const returnGainSum = sumVoicePeaks(ctxReturn.gains.slice(returnGainStart));

@@ -640,7 +640,7 @@ function inspectLastPlayedMs(engine: ProceduralSoundEngine): ReadonlyMap<string,
 
 function assertPoolCompletelyClean(
   engine: ProceduralSoundEngine,
-  expectedPoolLength = MAX_VOICES + 2,
+  expectedPoolLength = MAX_VOICES + 6,
 ): void {
   const pool = inspectVoiceRecordPool(engine);
   expect(pool.length).toBe(expectedPoolLength);
@@ -921,10 +921,10 @@ describe('R52 Batch 2B Cards + Boss Counterplay Pooled Procedural SFX', () => {
     expect(engine.playSlagMineDetonate(false)).toBe(true);
     engine.dispose();
 
-    // 2. Rapid burst stress across 180 interleaved procs on default 18-record pool (MAX_VOICES=16 + 2 spare)
+    // 2. Rapid burst stress across 180 interleaved procs on default 22-record pool (MAX_VOICES=16 + 6 spare)
     const burst = createHarness({ seed: 0x52a31, maxVoices: MAX_VOICES });
     const pool = inspectVoiceRecordPool(burst.engine);
-    expect(pool.length).toBe(18);
+    expect(pool.length).toBe(MAX_VOICES + 6);
     let minFree = pool.length;
     let maxActive = 0;
 
@@ -959,11 +959,11 @@ describe('R52 Batch 2B Cards + Boss Counterplay Pooled Procedural SFX', () => {
         maxActive = activeNow;
       }
       expect(activeNow).toBeLessThanOrEqual(MAX_VOICES);
-      expect(freeNow).toBeGreaterThanOrEqual(2);
+      expect(freeNow).toBeGreaterThanOrEqual(6);
     }
 
     expect(maxActive).toBeLessThanOrEqual(6);
-    expect(minFree).toBeGreaterThanOrEqual(12);
+    expect(minFree).toBeGreaterThanOrEqual(15); // 22 pool - 6 active - 1 in-flight 5ms fade = 15
     burst.ctx.triggerAllEnded();
     expect(burst.engine.getTelemetry().activeVoices).toBe(0);
     assertPoolCompletelyClean(burst.engine);
@@ -1089,7 +1089,7 @@ describe('R52 Batch 2B Cards + Boss Counterplay Pooled Procedural SFX', () => {
     // 2. Runtime steady-state zero-GC: 0 Array/Set churn & 100% preallocated onended handler reuse
     const rt = createHarness({ seed: 0x52a50, maxVoices: 4 });
     const seenWarmup = new Set<AudioEndedHandler>();
-    const warmupCycles = (4 + 2) * 4 + 6;
+    const warmupCycles = (4 + 6) * 4 + 6;
     for (let i = 0; i < warmupCycles; i += 1) {
       rt.ctx.currentTime = 1.0 + i * 0.35;
       const srcStart = rt.ctx.allSources.length;
@@ -1172,7 +1172,7 @@ describe('R52 Batch 2B Cards + Boss Counterplay Pooled Procedural SFX', () => {
     expect(inspectLastPlayedMs(re.engine).get('card:furnace_blast')).toBe(2150);
     expect(inspectLastPlayedMs(re.engine).get('boss:interrupt_stagger')).toBe(2180);
     re.ctx.triggerAllEnded();
-    assertPoolCompletelyClean(re.engine, 6);
+    assertPoolCompletelyClean(re.engine, 4 + 6);
     re.engine.dispose();
 
     // 4. Bit-exact determinism across two independent runs of an 18-step interleaved sequence
