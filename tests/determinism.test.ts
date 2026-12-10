@@ -372,4 +372,39 @@ describe('Wave-8 hashSimState hardening', () => {
     expect(() => hashSimState(stateMissingArrays)).not.toThrow();
     expect(hashSimState(stateMissingArrays)).toBe(baseHash);
   });
+
+  it('distinguishes NaN and ±Infinity from 0 in uint32 fields (tick, rngState) and canonicalizes NaN payloads (Retro P2-7)', () => {
+    const base = createSimState(304);
+    expect(base.tick).toBe(0);
+
+    const negPayloadNan = makeNanFromBits(0xfff80000, 0x00000001);
+    const customPayloadNan = makeNanFromBits(0x7ff8abcd, 0x12345678);
+
+    for (const field of ['tick', 'rngState'] as const) {
+      const zeroState = structuredClone(base);
+      zeroState[field] = 0;
+      const zeroHash = hashSimState(zeroState);
+
+      const seen = new Set<string>([zeroHash]);
+      for (const value of [
+        1,
+        0xffffffff,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+      ]) {
+        const mutated = structuredClone(zeroState);
+        mutated[field] = value;
+        const hash = hashSimState(mutated);
+        expect(seen.has(hash), `${field}=${String(value)} must be distinct`).toBe(false);
+        seen.add(hash);
+      }
+
+      const nanA = structuredClone(zeroState);
+      const nanB = structuredClone(zeroState);
+      nanA[field] = negPayloadNan;
+      nanB[field] = customPayloadNan;
+      expect(hashSimState(nanA), `${field} NaN payload canonicalization`).toBe(hashSimState(nanB));
+    }
+  });
 });

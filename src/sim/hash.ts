@@ -20,6 +20,14 @@ function hashUint32(h: number, value: number): number {
   return h;
 }
 
+function hashUint32Field(h: number, value: number): number {
+  if (!Number.isFinite(value)) {
+    h = hashByte(h, 0xff);
+    return hashFloat64(h, value);
+  }
+  return hashUint32(h, value);
+}
+
 function hashInt32(h: number, value: number): number {
   if (!Number.isFinite(value)) {
     h = hashByte(h, 0xff);
@@ -56,8 +64,8 @@ export function hashSimState(state: SimState): string {
   let h = FNV_OFFSET_BASIS;
 
   h = hashInt32(h, state.seed);
-  h = hashUint32(h, state.rngState);
-  h = hashUint32(h, state.tick);
+  h = hashUint32Field(h, state.rngState);
+  h = hashUint32Field(h, state.tick);
   h = hashFloat64(h, state.elapsedMs);
   h = hashString(h, state.phase);
   h = hashFloat64(h, state.hp);
