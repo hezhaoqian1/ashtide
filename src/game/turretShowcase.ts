@@ -27,6 +27,11 @@ export const SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS = 350;
 
 const SHOWCASE_MUZZLE_COOLDOWN_FLASH_ALPHA = 0.25;
 const SHOWCASE_HIT_COOLDOWN_FLASH_ALPHA = 0.22;
+// Showcase-wide WCAG 2.1 SC 2.3.1 sliding 1100ms span (<= 3 merged muzzle+hit bright onsets => < 3.0 Hz).
+const SHOWCASE_BRIGHT_SPAN_MS = 1100;
+const SHOWCASE_BRIGHT_SPAN_EPS_MS = 1e-6;
+const SHOWCASE_BRIGHT_ONSET_INIT_MS = -10000;
+const SHOWCASE_MAX_BRIGHT_PER_SPAN = 3;
 const POPUP_TEXT_CACHE_MAX = 512;
 const POPUP_TEXT_NORMAL: readonly string[] = Array.from({ length: POPUP_TEXT_CACHE_MAX + 1 }, (_, i) => `${i}`);
 const POPUP_TEXT_CRIT: readonly string[] = Array.from({ length: POPUP_TEXT_CACHE_MAX + 1 }, (_, i) => `${i}!`);
@@ -881,6 +886,10 @@ export class TurretShowcaseController {
   private muzzleBrightCooldownMs = 0;
   private hitBrightCooldownFloorMs = 0;
   private hitBrightBurstThisStep = false;
+  private brightClockMs = 0;
+  private readonly brightOnsetTimesMs = new Float64Array(SHOWCASE_MAX_BRIGHT_PER_SPAN).fill(
+    SHOWCASE_BRIGHT_ONSET_INIT_MS,
+  );
   private elapsedMs = 0;
   private fireCooldownMs = INITIAL_FIRE_COOLDOWN_MS;
   private burnTickAccumMs = 0;
@@ -1072,12 +1081,40 @@ export class TurretShowcaseController {
   }
 
   private decayControllerBrightCooldowns(clampedDtMs: number): void {
+    this.brightClockMs += clampedDtMs;
     if (this.muzzleBrightCooldownMs > 0) {
       this.muzzleBrightCooldownMs = Math.max(0, this.muzzleBrightCooldownMs - clampedDtMs);
     }
     if (this.hitBrightCooldownFloorMs > 0) {
       this.hitBrightCooldownFloorMs = Math.max(0, this.hitBrightCooldownFloorMs - clampedDtMs);
     }
+  }
+
+  private canOpenShowcaseBrightOnset(): boolean {
+    const times = this.brightOnsetTimesMs;
+    const now = this.brightClockMs;
+    const spanMs = SHOWCASE_BRIGHT_SPAN_MS + SHOWCASE_BRIGHT_SPAN_EPS_MS;
+    let recent = 0;
+    for (let i = 0; i < times.length; i += 1) {
+      if (now - times[i]! <= spanMs) {
+        recent += 1;
+      }
+    }
+    return recent < SHOWCASE_MAX_BRIGHT_PER_SPAN;
+  }
+
+  private recordShowcaseBrightOnset(): void {
+    const times = this.brightOnsetTimesMs;
+    let oldestIdx = 0;
+    let oldestTime = times[0]!;
+    for (let i = 1; i < times.length; i += 1) {
+      const t = times[i]!;
+      if (t < oldestTime) {
+        oldestTime = t;
+        oldestIdx = i;
+      }
+    }
+    times[oldestIdx] = this.brightClockMs;
   }
 
   /**
@@ -1354,9 +1391,15 @@ export class TurretShowcaseController {
     const delivery = def.delivery;
     const recoilImpulse = getTurretFeelProfile(delivery).recoilImpulsePx;
     this.recoilPx = Math.min(14, Math.max(this.recoilPx * 0.45, recoilImpulse));
-    if (this.muzzleBrightCooldownMs <= 0) {
+    if (
+      this.muzzleBrightCooldownMs <= 0 &&
+      (this.hitBrightBurstThisStep || this.canOpenShowcaseBrightOnset())
+    ) {
       this.muzzleFlashAlpha = 1;
       this.muzzleBrightCooldownMs = SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS;
+      if (!this.hitBrightBurstThisStep) {
+        this.recordShowcaseBrightOnset();
+      }
     } else {
       this.muzzleFlashAlpha = Math.max(this.muzzleFlashAlpha, SHOWCASE_MUZZLE_COOLDOWN_FLASH_ALPHA);
     }
@@ -1801,14 +1844,24 @@ export class TurretShowcaseController {
       dummy.hp = Math.max(0, dummy.hp - appliedDamage);
     }
 
+    const coalescedWithActiveMuzzle =
+      this.muzzleFlashAlpha > SHOWCASE_MUZZLE_COOLDOWN_FLASH_ALPHA;
     const canFlashBright =
       dummy.hitBrightCooldownMs <= 0 &&
-      (this.hitBrightCooldownFloorMs <= 0 || this.hitBrightBurstThisStep);
+      (this.hitBrightCooldownFloorMs <= 0 || this.hitBrightBurstThisStep) &&
+      (this.hitBrightBurstThisStep ||
+        coalescedWithActiveMuzzle ||
+        this.canOpenShowcaseBrightOnset());
     if (canFlashBright) {
       dummy.flashAlpha = isBurn ? Math.max(dummy.flashAlpha, 0.55) : 1;
       dummy.hitBrightCooldownMs = SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS;
       this.hitBrightCooldownFloorMs = SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS;
-      this.hitBrightBurstThisStep = true;
+      if (!this.hitBrightBurstThisStep) {
+        this.hitBrightBurstThisStep = true;
+        if (!coalescedWithActiveMuzzle) {
+          this.recordShowcaseBrightOnset();
+        }
+      }
     } else {
       dummy.flashAlpha = Math.max(dummy.flashAlpha, SHOWCASE_HIT_COOLDOWN_FLASH_ALPHA);
     }
@@ -1943,7 +1996,7 @@ export class TurretShowcaseController {
     return false;
   }
 
-  private prepareLiveDummyBarBounds(popupHalfW: number, popupHalfH: number): void {
+  private prepareLiveDummyBarBounds(popupHalfW: number, popupHalfH: number, maxRisePx: number): void {
     const bounds = this.liveDummyBarBounds;
     const dummies = this.dummies;
     const limit = dummies.length < MAX_CACHED_DUMMY_BARS ? dummies.length : MAX_CACHED_DUMMY_BARS;
@@ -1960,24 +2013,35 @@ export class TurretShowcaseController {
       const minDx = LANE_LEFT + margin;
       const maxDx = LANE_RIGHT - margin;
       const dx = d.x < minDx ? minDx : d.x > maxDx ? maxDx : d.x;
+      const ax = d.anchorX < minDx ? minDx : d.anchorX > maxDx ? maxDx : d.anchorX;
+      const leftDx = dx < ax ? dx : ax;
+      const rightDx = dx > ax ? dx : ax;
       const minDy = LANE_TOP + margin;
       const maxDy = LANE_BOTTOM - margin;
       const dy = d.y < minDy ? minDy : d.y > maxDy ? maxDy : d.y;
+      const ay = d.anchorY < minDy ? minDy : d.anchorY > maxDy ? maxDy : d.anchorY;
+      const topDy = dy < ay ? dy : ay;
+      const botDy = dy > ay ? dy : ay;
       const rawBarW = r * 2.1;
       const barW = rawBarW < 24 ? 24 : rawBarW > maxBarW ? maxBarW : rawBarW;
-      const rawBarX = dx - barW * 0.5;
       const maxBarX = LANE_RIGHT - 5 - barW;
-      const barX = rawBarX < minBarX ? minBarX : rawBarX > maxBarX ? maxBarX : rawBarX;
+      const rawBarLeft = leftDx - barW * 0.5;
+      const barLeft = rawBarLeft < minBarX ? minBarX : rawBarLeft > maxBarX ? maxBarX : rawBarLeft;
+      const rawBarRight = rightDx - barW * 0.5;
+      const barRight = rawBarRight < minBarX ? minBarX : rawBarRight > maxBarX ? maxBarX : rawBarRight;
       const hasShield = d.shield > 0 && d.maxShield > 0;
-      const rawHpY = dy - r - (hasShield ? 11 : 9);
+      const barYOffset = hasShield ? 11 : 9;
       const minHpY = LANE_TOP + (hasShield ? 8 : 3);
-      const hpBarY = rawHpY < minHpY ? minHpY : rawHpY > maxHpY ? maxHpY : rawHpY;
-      const shieldY = hpBarY - 5 > LANE_TOP + 3 ? hpBarY - 5 : LANE_TOP + 3;
-      const barTop = (hasShield ? shieldY : hpBarY) - 1;
-      bounds[write] = barX - 1 - popupHalfW;
-      bounds[write + 1] = barX + barW + 1 + popupHalfW;
+      const rawTopHpY = topDy - r - barYOffset;
+      const topHpBarY = rawTopHpY < minHpY ? minHpY : rawTopHpY > maxHpY ? maxHpY : rawTopHpY;
+      const rawBotHpY = botDy - r - barYOffset;
+      const botHpBarY = rawBotHpY < minHpY ? minHpY : rawBotHpY > maxHpY ? maxHpY : rawBotHpY;
+      const shieldY = topHpBarY - 5 > LANE_TOP + 3 ? topHpBarY - 5 : LANE_TOP + 3;
+      const barTop = (hasShield ? shieldY : topHpBarY) - 1;
+      bounds[write] = barLeft - 1 - popupHalfW;
+      bounds[write + 1] = barRight + barW + 1 + popupHalfW;
       bounds[write + 2] = barTop - popupHalfH;
-      bounds[write + 3] = hpBarY + 5 + popupHalfH;
+      bounds[write + 3] = botHpBarY + 5 + popupHalfH + maxRisePx;
       write += 4;
     }
     this.liveBarCount = write >> 2;
@@ -2015,7 +2079,9 @@ export class TurretShowcaseController {
     const sepHalfTerm = textLen * 5 + (isCrit ? 3 : 0);
     const candSepTerm = sepHalfTerm + 8;
 
-    this.prepareLiveDummyBarBounds(popupHalfW, popupHalfH);
+    const durationMs = isBurn ? 420 : 520;
+    const maxRisePx = Math.ceil(28 * (durationMs * 0.001));
+    this.prepareLiveDummyBarBounds(popupHalfW, popupHalfH, maxRisePx);
 
     let resolvedX = baseX;
     let resolvedY = baseY;
@@ -2065,7 +2131,6 @@ export class TurretShowcaseController {
       }
     }
 
-    const durationMs = isBurn ? 420 : 520;
     let slot: ShowcaseHitPopup;
     if (full) {
       slot = this.hitPopups[evictIdx]!;
