@@ -1475,6 +1475,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       const driftBuildInfo = {
         ...pkg.buildInfo,
         distTotalBytes: driftFiles[0]!.bytes + driftFiles[1]!.bytes,
+        distTotalGzipBytes: 0,
         distManifestSha256: computeInventoryManifestSha256(driftFiles),
         files: driftFiles.map((f) => ({ path: f.relativePath, bytes: f.bytes, gzipBytes: 0, sha256: f.sha256 })),
       };
@@ -1509,6 +1510,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       const partialBuildInfo = {
         ...pkg.buildInfo,
         distTotalBytes: partialFiles[0]!.bytes + partialFiles[1]!.bytes,
+        distTotalGzipBytes: 0,
         distManifestSha256: computeInventoryManifestSha256(partialFiles),
         files: partialFiles.map((f) => ({ path: f.relativePath, bytes: f.bytes, gzipBytes: 0, sha256: f.sha256 })),
       };
@@ -1571,6 +1573,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       const caseWrongBuildInfo = {
         ...pkg.buildInfo,
         distTotalBytes: caseWrongFiles[0]!.bytes + caseWrongFiles[1]!.bytes,
+        distTotalGzipBytes: 0,
         distManifestSha256: computeInventoryManifestSha256(caseWrongFiles),
         files: caseWrongFiles.map((f) => ({ path: f.relativePath, bytes: f.bytes, gzipBytes: 0, sha256: f.sha256 })),
       };

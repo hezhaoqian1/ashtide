@@ -574,6 +574,7 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
         {
           ...smuggleInfo,
           distTotalBytes: smuggleInfo.distTotalBytes + bogusBr.byteLength,
+          distTotalGzipBytes: smuggleInfo.distTotalGzipBytes + bogusBr.byteLength,
           distManifestSha256: smuggledManifestSha,
           files: smuggledFiles,
         },
@@ -763,6 +764,7 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
         {
           ...metaBaseInfo,
           distTotalBytes: metaBaseInfo.distTotalBytes + spoofedMetaBr.byteLength,
+          distTotalGzipBytes: metaBaseInfo.distTotalGzipBytes + spoofedMetaBr.byteLength,
           distManifestSha256: metaManifestSha,
           files: metaSmuggledFiles,
         },
@@ -825,6 +827,65 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
       });
       expect(malformedReport.ok).toBe(false);
       expect(malformedReport.errors.some((e) => e.includes('precompressed field must be an array'))).toBe(true);
+
+      // 8) [Audit R47 P2-2] Corrupt distTotalGzipBytes, files[i].gzipBytes, sum mismatch, or .gz sidecar byte mismatch
+      //    MUST fail verifyReleaseArtifact so corrupt baselines cannot slip through to budget.ts --baseline
+      const gzPkg = assembleReleasePackage(repoDir, {
+        distDir,
+        releaseDir: join(repoDir, 'rel-gz-schema-check'),
+        identity,
+        precompress: true,
+      });
+      const writeTamperedGzInfo = (doc: Record<string, unknown>) => {
+        const text = `${JSON.stringify(doc, null, 2)}\n`;
+        writeFileSync(join(gzPkg.stageDir, BUILD_INFO_FILENAME), text, 'utf8');
+        const updatedChecksums = gzPkg.checksumEntries.map((e) =>
+          e.relativePath === BUILD_INFO_FILENAME
+            ? { relativePath: e.relativePath, sha256: sha256(text) }
+            : e,
+        );
+        writeFileSync(join(gzPkg.stageDir, CHECKSUMS_FILENAME), formatChecksumsFile(updatedChecksums), 'utf8');
+      };
+
+      // 8a) Negative / non-integer distTotalGzipBytes
+      writeTamperedGzInfo({ ...gzPkg.buildInfo, distTotalGzipBytes: -1 });
+      const negTotalGzReport = await verifyReleaseArtifact({ dirPath: gzPkg.stageDir, skipBrowser: true });
+      expect(negTotalGzReport.ok).toBe(false);
+      expect(negTotalGzReport.buildInfo).toBeNull();
+      expect(negTotalGzReport.errors.some((e) => e.includes('distTotalGzipBytes'))).toBe(true);
+
+      // 8b) Non-integer files[i].gzipBytes
+      writeTamperedGzInfo({
+        ...gzPkg.buildInfo,
+        files: gzPkg.buildInfo.files.map((f, idx) => (idx === 0 ? { ...f, gzipBytes: 'bad' } : f)),
+      });
+      const badFileGzReport = await verifyReleaseArtifact({ dirPath: gzPkg.stageDir, skipBrowser: true });
+      expect(badFileGzReport.ok).toBe(false);
+      expect(badFileGzReport.buildInfo).toBeNull();
+      expect(badFileGzReport.errors.some((e) => e.includes('gzipBytes'))).toBe(true);
+
+      // 8c) Sum of files[i].gzipBytes mismatches distTotalGzipBytes
+      writeTamperedGzInfo({
+        ...gzPkg.buildInfo,
+        distTotalGzipBytes: gzPkg.buildInfo.distTotalGzipBytes + 11,
+      });
+      const sumMismatchGzReport = await verifyReleaseArtifact({ dirPath: gzPkg.stageDir, skipBrowser: true });
+      expect(sumMismatchGzReport.ok).toBe(false);
+      expect(sumMismatchGzReport.errors.some((e) => e.includes('distTotalGzipBytes mismatch'))).toBe(true);
+
+      // 8d) Valid integer files[i].gzipBytes & matching sum, BUT contradicting verified .gz sidecar byte length
+      const jsFileIdx = gzPkg.buildInfo.files.findIndex((f) => f.path === 'assets/index-Ab12Cd34.js');
+      expect(jsFileIdx).toBeGreaterThanOrEqual(0);
+      writeTamperedGzInfo({
+        ...gzPkg.buildInfo,
+        distTotalGzipBytes: gzPkg.buildInfo.distTotalGzipBytes + 17,
+        files: gzPkg.buildInfo.files.map((f, idx) =>
+          idx === jsFileIdx ? { ...f, gzipBytes: f.gzipBytes + 17 } : f,
+        ),
+      });
+      const sidecarGzMismatchReport = await verifyReleaseArtifact({ dirPath: gzPkg.stageDir, skipBrowser: true });
+      expect(sidecarGzMismatchReport.ok).toBe(false);
+      expect(sidecarGzMismatchReport.errors.some((e) => e.includes('gzip sidecar byte size mismatch'))).toBe(true);
     });
   });
 

@@ -1566,6 +1566,14 @@ function validateBuildInfoAgainstDir(
     errors.push(`${BUILD_INFO_FILENAME} missing valid distTotalBytes`);
     structuralValid = false;
   }
+  if (
+    typeof parsed['distTotalGzipBytes'] !== 'number' ||
+    !Number.isSafeInteger(parsed['distTotalGzipBytes']) ||
+    parsed['distTotalGzipBytes'] < 0
+  ) {
+    errors.push(`${BUILD_INFO_FILENAME} missing valid distTotalGzipBytes`);
+    structuralValid = false;
+  }
 
   const gitRaw = parsed['git'];
   if (!isPlainRecord(gitRaw)) {
@@ -1612,8 +1620,12 @@ function validateBuildInfoAgainstDir(
   const verifiedInventory: ArtifactEntry[] = [];
   const seenPaths = new Set<string>();
   const seenExactPaths = new Set<string>();
-  const verifiedSourceMeta = new Map<string, { readonly bytes: number; readonly sha256: string }>();
+  const verifiedSourceMeta = new Map<
+    string,
+    { readonly bytes: number; readonly gzipBytes: number; readonly sha256: string }
+  >();
   let computedTotalBytes = 0;
+  let computedTotalGzipBytes = 0;
 
   for (let i = 0; i < rawFiles.length; i += 1) {
     const fileRaw: unknown = rawFiles[i];
@@ -1624,6 +1636,7 @@ function validateBuildInfoAgainstDir(
     }
     const filePath = fileRaw['path'];
     const fileBytes = fileRaw['bytes'];
+    const fileGzipBytes = fileRaw['gzipBytes'];
     const fileSha = fileRaw['sha256'];
     if (typeof filePath !== 'string' || filePath.length === 0) {
       errors.push(`${BUILD_INFO_FILENAME} files[${i}] missing valid path string`);
@@ -1659,6 +1672,15 @@ function validateBuildInfoAgainstDir(
 
     if (typeof fileBytes !== 'number' || !Number.isSafeInteger(fileBytes) || fileBytes < 0) {
       errors.push(`${BUILD_INFO_FILENAME} files[${i}] (${filePath}) has invalid bytes value`);
+      structuralValid = false;
+      continue;
+    }
+    if (
+      typeof fileGzipBytes !== 'number' ||
+      !Number.isSafeInteger(fileGzipBytes) ||
+      fileGzipBytes < 0
+    ) {
+      errors.push(`${BUILD_INFO_FILENAME} files[${i}] (${filePath}) has invalid gzipBytes value`);
       structuralValid = false;
       continue;
     }
@@ -1725,11 +1747,16 @@ function validateBuildInfoAgainstDir(
     }
 
     computedTotalBytes += actualByteLength;
-    verifiedSourceMeta.set(filePath, { bytes: actualByteLength, sha256: actualSha });
+    computedTotalGzipBytes += fileGzipBytes;
+    verifiedSourceMeta.set(filePath, {
+      bytes: actualByteLength,
+      gzipBytes: fileGzipBytes,
+      sha256: actualSha,
+    });
     verifiedInventory.push({
       relativePath: filePath,
       bytes: actualByteLength,
-      gzipBytes: 0,
+      gzipBytes: fileGzipBytes,
       sha256: actualSha,
     });
   }
@@ -1929,6 +1956,11 @@ function validateBuildInfoAgainstDir(
             `${BUILD_INFO_FILENAME} precompressed payload parity failed on ${sidecarPath}: ${payloadCheck.error ?? 'unknown error'}`,
           );
         }
+        if (encoding === 'gzip' && actualSidecarBytes !== sourceMeta.gzipBytes) {
+          errors.push(
+            `${BUILD_INFO_FILENAME} gzip sidecar byte size mismatch on ${sidecarPath}: files[] gzipBytes=${sourceMeta.gzipBytes}, sidecar=${actualSidecarBytes}`,
+          );
+        }
         verifiedPrecompressedExact.add(sidecarPath);
       }
     }
@@ -1957,6 +1989,11 @@ function validateBuildInfoAgainstDir(
     if (computedTotalBytes !== parsed['distTotalBytes']) {
       errors.push(
         `${BUILD_INFO_FILENAME} distTotalBytes mismatch: expected ${String(parsed['distTotalBytes'])}, got ${computedTotalBytes}`,
+      );
+    }
+    if (computedTotalGzipBytes !== parsed['distTotalGzipBytes']) {
+      errors.push(
+        `${BUILD_INFO_FILENAME} distTotalGzipBytes mismatch: expected ${String(parsed['distTotalGzipBytes'])}, got ${computedTotalGzipBytes}`,
       );
     }
     const actualManifestSha = computeInventoryManifestSha256(verifiedInventory);
