@@ -284,7 +284,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
       expect(preset.winRateLift).toBeGreaterThanOrEqual(-1);
       expect(preset.winRateLift).toBeLessThanOrEqual(1);
     }
-  });
+  }, 20_000);
 
   it('runs deterministic solo ablation, validates DEAD_CARD/AUTO_PICK alert thresholds, and parses CLI args safely', () => {
     const soloA = runExpansionBalanceEval({

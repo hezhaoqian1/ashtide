@@ -8,7 +8,11 @@ import {
   type AnyUpgradeCardDef,
 } from '../src/data/cardsExpansion.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
-import { applyExpansionConditionalDamageSoftCap, getChargeReleaseCooldownProcNorm } from '../src/sim/cardsExpansion.ts';
+import {
+  applyExpansionConditionalDamageSoftCap,
+  computeCombinedCardFireRateMultExpansion,
+  getChargeReleaseCooldownProcNorm,
+} from '../src/sim/cardsExpansion.ts';
 import {
   ALL_IMPLEMENTED_UPGRADE_CARDS, DEFAULT_ASHER_SPEC, DEFAULT_TURRET_SPEC, DEFENSE_LINE_Y,
   EXPANSION_IMPLEMENTED_CARDS, TURRET_X, applyFieldTuning, applyUpgradeCard, beginTide, canDraftCard,
@@ -1877,5 +1881,114 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     }
     expect(realNonCritShotsChecked).toBeGreaterThanOrEqual(15);
     expect(farCritSpillCount).toBe(0);
+  });
+
+  it('[Q10H · 6d8aeed2 #1 P1] refunds #33 pierce when tidereel return leg shatters a tower shield & kills, keeps unbroken #31 bypass blocked, and syncs #33 copy', () => {
+    const s = makeRealTurret(109901, 'tidereel', 5);
+    s.turret.spec = { ...s.turret.spec, damage: 120, critChance: 0, coolRate: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 };
+    expect(applyUpgradeCard(s, 'ballistics-terminal-execution', ALL_UPGRADE_CARDS)).toBe(true);
+    // Low-shield tower-shielded target (shield=1, hp=1): return leg SHATTERS shield (asher.shield===0) AND kills -> MUST refund +2 pierce into behind!
+    const fragileTower = makeAsher({
+      id: 9910, kind: 'slag-aegis', archetype: 'armored', x: TURRET_X, y: 500,
+      hp: 1, maxHp: 500, shield: 1, maxShield: 300, shieldDamageReduction: 0.78, shieldBlocksPierce: true,
+    });
+    const behind = makeAsher({ id: 9911, x: TURRET_X, y: 560, hp: 500, maxHp: 500 });
+    s.ashers.push(fragileTower, behind);
+    s.projectiles.push({
+      id: 99910, weaponId: 'tidereel', x: TURRET_X, y: 470, prevX: TURRET_X, prevY: 470,
+      vx: 0, vy: 1800, radius: 14, damage: 120, baseDamage: 120, isCrit: false,
+      pierceLeft: 0, piercedCount: 1, bouncesLeft: 0, bouncedCount: 0, hitIds: [], lifeTicks: 20,
+      delivery: 'returning_blade', bladePhase: 'return',
+      bladeMaxPierce: 2, returnDamageMult: 1.4, isHighThrottleShot: false,
+    });
+    const evs: HitEvent[] = [];
+    for (let t = 0; t < 12; t += 1) {
+      for (const e of stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false, throttleTier: 1 })) {
+        if (e.type === 'hit') evs.push(e);
+      }
+    }
+    expect(fragileTower.shield).toBe(0);
+    expect(fragileTower.hp).toBeLessThanOrEqual(0);
+    expect(evs.some((h) => h.targetId === 9910)).toBe(true);
+    expect(evs.some((h) => h.targetId === 9911)).toBe(true);
+    expect(behind.hp).toBeLessThan(500);
+
+    // #33 in-game copy discloses tower-shield pierce-refund restriction
+    const c33 = ALL_UPGRADE_CARDS.find((c) => c.id === 'ballistics-terminal-execution')!;
+    const m33 = getCardVisualMeta('ballistics-terminal-execution')!;
+    expect(c33.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(c33.ruleHook.ruleChangeSummary).toContain('塔盾');
+    expect(m33.detailSummary.length).toBeLessThanOrEqual(165);
+    expect(m33.detailSummary).toContain('塔盾');
+  });
+
+  it('[Q10H · 6d8aeed2 #2 P1 & R36-FYI-2] extends #03 effective-vitality barrier accounting to #49/#50 (preserving baseline #16+#03) and syncs #49/#50 copy', () => {
+    for (const cardId of ['survival-aegis-discharge', 'survival-kinetic-bulwark-slam'] as const) {
+      const s = makeRealTurret(109902, 'ridgebreaker', 6);
+      expect(applyUpgradeCard(s, cardId, ALL_UPGRADE_CARDS)).toBe(true);
+      expect(applyUpgradeCard(s, 'survival-emergency-bulkhead', ALL_UPGRADE_CARDS)).toBe(true);
+      expect(applyUpgradeCard(s, 'survival-redline-adrenaline', ALL_UPGRADE_CARDS)).toBe(true);
+      s.hp = 1;
+      s.cardMods.ventBarrierHp = 36;
+      const rawMissingTenPct = ((s.maxHp - 1) / s.maxHp) * 10;
+      const effMissingTenPct = ((s.maxHp - Math.min(s.maxHp, 1 + 36)) / s.maxHp) * 10;
+      const expectedFrMult = 1 + effMissingTenPct * s.cardMods.missingHpFireRatePer10Pct;
+      const uncappedRawFrMult = 1 + rawMissingTenPct * s.cardMods.missingHpFireRatePer10Pct;
+      const actualFrMult = computeCombinedCardFireRateMultExpansion(s, rawMissingTenPct);
+      expect(actualFrMult).toBeCloseTo(expectedFrMult, 4);
+      expect(actualFrMult).toBeLessThan(uncappedRawFrMult - 0.35);
+
+      // Copy discloses 护盾计入濒死有效生命 within caps
+      const c = ALL_UPGRADE_CARDS.find((card) => card.id === cardId)!;
+      const m = getCardVisualMeta(cardId)!;
+      expect(c.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+      expect(c.ruleHook.ruleChangeSummary).toContain('濒死有效生命');
+      expect(m.detailSummary.length).toBeLessThanOrEqual(165);
+      expect(m.detailSummary).toContain('濒死有效生命');
+    }
+
+    // Pure baseline 20-card (#16 + #03 without expansion barrier engine) MUST remain untouched
+    const base = makeRealTurret(109903, 'ridgebreaker', 6);
+    expect(applyUpgradeCard(base, 'survival-emergency-purge-shield', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(applyUpgradeCard(base, 'survival-redline-adrenaline', ALL_UPGRADE_CARDS)).toBe(true);
+    base.hp = 1;
+    base.cardMods.ventBarrierHp = 36;
+    const baseRawMissing = ((base.maxHp - 1) / base.maxHp) * 10;
+    const baseExpected = 1 + baseRawMissing * base.cardMods.missingHpFireRatePer10Pct;
+    expect(computeCombinedCardFireRateMultExpansion(base, baseRawMissing)).toBeCloseTo(baseExpected, 4);
+  });
+
+  it('[Q10H · 6d8aeed2 #3 P1] bounds #08 charge-release crit-inclusive anti-nuke cap <=8.0x uninflated base while preserving <=4.0x non-crit neutral parity', () => {
+    const maw = makeRealTurret(109904, 'mawbore', 6);
+    expect(applyUpgradeCard(maw, 'chassis-charge-capacitor', ALL_UPGRADE_CARDS)).toBe(true); // 56 * 1.61 = 90.16
+    expect(applyUpgradeCard(maw, 'survival-aegis-discharge', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(applyUpgradeCard(maw, 'chassis-cryo-inversion-core', ALL_UPGRADE_CARDS)).toBe(true);
+    const dummy = makeAsher({ id: 9920, x: TURRET_X, y: 500, hp: 20_000, maxHp: 20_000 });
+    maw.ashers.push(dummy);
+    const uninflatedBase = TURRET_BY_ID.mawbore.stats.damage; // 56
+    const chargedSpec = maw.turret.spec.damage; // 90.16
+    // 1. Non-crit <= 4.0x of chargedSpec stays 100% unmodified
+    expect(applyExpansionConditionalDamageSoftCap(maw, dummy, chargedSpec * 3.5, false, 1, 1)).toBeCloseTo(chargedSpec * 3.5, 4);
+    // 2. Stacked #08 + #49 + #26 + #21 + #06 + Law3 crit (6.355x of chargedSpec = 10.23x uninflated!) MUST cap <= 8.0x uninflatedBase!
+    const rawStackedCrit = chargedSpec * 1.32 * 1.45 * 1.12 * 1.22 * 1.5 * 1.62;
+    const cappedCrit = applyExpansionConditionalDamageSoftCap(maw, dummy, rawStackedCrit, true, 1.62, 1);
+    expect(cappedCrit).toBeLessThanOrEqual(uninflatedBase * 8.0 + 1e-4);
+    expect(cappedCrit).toBeGreaterThan(uninflatedBase * 6.5);
+  });
+
+  it('[Q10H · 6d8aeed2 #5 P2] syncs #26 (终烬三律≤35% + 濒死/绝境 2.5x) and #53 (承伤计≥10%上限) in-game copy within strict length caps', () => {
+    const c26 = ALL_UPGRADE_CARDS.find((c) => c.id === 'chassis-cryo-inversion-core')!;
+    const m26 = getCardVisualMeta('chassis-cryo-inversion-core')!;
+    expect(c26.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(c26.ruleHook.ruleChangeSummary).toContain('濒死/绝境');
+    expect(c26.ruleHook.ruleChangeSummary).toContain('35%');
+    expect(c26.ruleHook.ruleChangeSummary).toContain('终烬');
+    expect(m26.detailSummary.length).toBeLessThanOrEqual(165);
+    expect(m26.detailSummary).toContain('终烬');
+
+    const m53 = getCardVisualMeta('survival-emergency-bulkhead')!;
+    expect(m53.detailSummary.length).toBeLessThanOrEqual(165);
+    expect(m53.detailSummary).toContain('10%');
+    expect(m53.detailSummary).toContain('承伤');
   });
 });

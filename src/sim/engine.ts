@@ -10001,9 +10001,10 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 candCount = revalidateRemainingSweptCandidates(proj, k + 1, state.tick);
               }
               // Preserve canonical tidereel behind-shield return-leg flanking pierce (do NOT zero proj.pierceLeft),
-              // while still preventing #33+#31 from refunding extra terminal pierce through an unbroken tower shield.
-              const shieldBlockedPierce = shouldShieldBlockPierce(asher, shieldBeforeHit);
-              if (!shieldBlockedPierce && isBladeRetTerminal && asher.hp <= 0) {
+              // blocking #33+#31 extra pierce refund ONLY when the tower shield remains unbroken (asher.shield > 0).
+              const unbrokenTowerShield =
+                shouldShieldBlockPierce(asher, shieldBeforeHit) && asher.shield > 0;
+              if (!unbrokenTowerShield && isBladeRetTerminal && asher.hp <= 0) {
                 tryRefundTerminalPierceExpansion(state, proj);
               }
 

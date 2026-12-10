@@ -3805,7 +3805,7 @@ export function stepTurretPostFireExpansion(
     }
   }
 
-  // #25 沥渣导热管: deploy defense-line heat band while cooling with non-zero heat after >= 0.25s cease-fire
+  // #25 沥渣导热管: deploy defense-line heat band while cooling with non-zero heat after >= 0.15s cease-fire
   if (em.hasSlagBleedCooler === true) {
     stepSlagBleedHeatBand(
       state,
@@ -3962,9 +3962,9 @@ export function applyExpansionConditionalDamageSoftCap(
       EXPANSION_COND_MULT_SOFT_START + headroom * (excess / (excess + headroom));
     outDmg = (cappedCondMult * refUnit) / ruptureMult;
   }
-  // Universal crit-inclusive anti-nuke guardrail (6.5x -> <= 8.0x of specDmg*tuningMult across all turrets)
+  // Universal crit-inclusive anti-nuke guardrail (6.5x -> <= 8.0x of uninflated base*tuningMult across all turrets, incl. #08)
   if (hasExpansionBoost && critMult > 1) {
-    const baseUnit = specDmg * tuningMult;
+    const baseUnit = getUninflatedTurretBaseDamage(state) * tuningMult;
     if (baseUnit > 0) {
       const totalMult = (outDmg * ruptureMult) / baseUnit;
       if (totalMult > 6.5) {
@@ -8339,9 +8339,14 @@ export function computeEffectiveMissingTenPctForAdrenaline(
   state: SimState,
   rawMissingTenPct: number,
 ): number {
-  // When #59 weld_drone_bay is active, count active regenerating barrier toward #03 effective vitality
-  // symmetrically for BOTH fire-rate overdrive AND missing-HP heat surcharge (zero baseline drift).
-  if (state.expansionMods?.hasWeldDroneBay === true) {
+  // When any expansion barrier_engine (#49/#50/#59) is active, count active barrier toward #03 effective
+  // vitality symmetrically for BOTH fire-rate overdrive AND missing-HP heat surcharge (zero baseline drift).
+  const em = state.expansionMods;
+  if (
+    em?.hasWeldDroneBay === true ||
+    em?.hasAegisDischarge === true ||
+    em?.hasBulwarkSlam === true
+  ) {
     const barHp = sanitizeFinite(state.cardMods?.ventBarrierHp, 0, 0, 1_000_000_000);
     if (barHp > 0) {
       const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 0, 1_000_000_000);
