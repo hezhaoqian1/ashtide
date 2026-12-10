@@ -676,19 +676,24 @@ function isSafeHordeRadius(v: number): boolean {
   return Number.isFinite(v) && Math.abs(v) <= MAX_SAFE_HORDE_RADIUS;
 }
 
-function resolveFlashIntensity(accessibility: AccessibilitySettings): number {
-  if (!accessibility.flashEnabled) {
+function resolveFlashIntensity(accessibility: AccessibilitySettings | null | undefined): number {
+  if (!accessibility || !accessibility.flashEnabled) {
     return 0;
   }
   const raw = accessibility.flashIntensity;
-  if (!Number.isFinite(raw)) {
+  if (!Number.isFinite(raw) || raw <= 0 || raw > MAX_SAFE_HORDE_COORD_ABS) {
     return 0;
   }
   return clamp01(raw);
 }
 
 function resolveEffectiveFlash(flashVisible: boolean, flashIntensity: number): number {
-  if (!flashVisible || !Number.isFinite(flashIntensity) || flashIntensity <= 0) {
+  if (
+    !flashVisible ||
+    !Number.isFinite(flashIntensity) ||
+    flashIntensity <= 0 ||
+    flashIntensity > MAX_SAFE_HORDE_COORD_ABS
+  ) {
     return 0;
   }
   return clamp01(flashIntensity);

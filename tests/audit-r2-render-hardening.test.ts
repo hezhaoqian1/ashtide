@@ -1,6 +1,50 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => {
+  class MockScene {
+    public constructor(_cfg?: unknown) {}
+  }
+  return {
+    default: {
+      Scene: MockScene,
+      Scale: { Events: { RESIZE: 'resize' } },
+      Input: {
+        Events: { GAME_OUT: 'gameout' },
+        Keyboard: {
+          KeyCodes: {
+            SPACE: 32,
+            R: 82,
+            M: 77,
+            V: 86,
+            B: 66,
+            Q: 81,
+            E: 69,
+            H: 72,
+            ESC: 27,
+            ENTER: 13,
+            ONE: 49,
+            TWO: 50,
+            THREE: 51,
+            FOUR: 52,
+            FIVE: 53,
+            SIX: 54,
+            NUMPAD_ONE: 97,
+            NUMPAD_TWO: 98,
+            NUMPAD_THREE: 99,
+            NUMPAD_FOUR: 100,
+          },
+        },
+      },
+      Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+    },
+  };
+});
+
 import {
+  ASHLING_DEBUT_PLATE_BASE_Y,
+  ASHLING_DEBUT_PLATE_HEIGHT,
   AshlingAuraCollapsePool,
+  AshlingDebutBannerController,
   AshlingShieldShatterPool,
   BossDeathFxController,
   BossPresentationController,
@@ -9,10 +53,13 @@ import {
   HitFlashController,
   HordeSpecialFxController,
   KnockbackAfterimagePool,
+  ParticleBudgetPool,
   ScreenShakeController,
   computeHorizonHordeState,
+  createBulwarkAuraToneScratch,
   drawAshWarderBulwarkField,
   drawAshWarderDetailOverlay,
+  drawAshlingDebutBannerPlate,
   drawBurnZone,
   drawDeliveryProjectile,
   drawFlareSkitterDetailOverlay,
@@ -21,6 +68,7 @@ import {
   drawSlagAegisShieldHitFlash,
   drawSlagAegisShieldNonFlashCue,
   drawTurretBarrelProfile,
+  fillBulwarkAuraVisualTone,
   fillClippedConvexPolyCanvas2D,
   fillClippedQuadCanvas2D,
   fillClippedStyledQuadCanvas2D,
@@ -29,8 +77,19 @@ import {
   fillStarPolyFast,
   fillThickLineFast,
   normalizeAccessibility,
+  resolveThrottleRedlineState,
   writeExpansionAshlingHullVerts,
 } from '../src/render/index';
+import {
+  drawArcChainBolt,
+  drawPainShackleTether,
+  drawVacuumSlipstreamLane,
+} from '../src/render/cardFaceVisuals';
+import {
+  AshtideScene,
+  computeAsherBarLayout,
+  type MutableAsherBarLayout,
+} from '../src/game/AshtideScene';
 import {
   computeBossVisualRadius,
   computeBossWalkInRenderY,
@@ -1215,5 +1274,550 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
       view[0]!.x,
       'R9-P2-2: right-side originX=1.49e308 in [1e308, 1.5e308] corridor must project to right flank (>= 1.5e308), not left flank',
     ).toBeGreaterThanOrEqual(1.5e308);
+  });
+
+  describe('[Audit R11-B] P1/P2 Render Hardening Regression Suite', () => {
+    function makeAuditGraphicsSpy() {
+      const fills: Array<{ color: number; alpha: number }> = [];
+      const rects: Array<{ x: number; y: number; w: number; h: number; color: number; alpha: number }> = [];
+      const tris: Array<{ coords: number[]; color: number; alpha: number }> = [];
+      let currentColor = 0;
+      let currentAlpha = 1;
+      let nonFiniteCalls = 0;
+      let totalDrawCalls = 0;
+      const checkArgs = (args: number[]) => {
+        for (const a of args) {
+          if (!Number.isFinite(a)) nonFiniteCalls += 1;
+        }
+      };
+      const g = {
+        fillStyle: (color: number, alpha = 1) => {
+          checkArgs([color, alpha]);
+          currentColor = color;
+          currentAlpha = alpha;
+          fills.push({ color, alpha });
+        },
+        lineStyle: (w: number, color: number, alpha = 1) => {
+          checkArgs([w, color, alpha]);
+        },
+        fillRect: (x: number, y: number, w: number, h: number) => {
+          checkArgs([x, y, w, h]);
+          totalDrawCalls += 1;
+          rects.push({ x, y, w, h, color: currentColor, alpha: currentAlpha });
+        },
+        fillTriangle: (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) => {
+          checkArgs([x0, y0, x1, y1, x2, y2]);
+          totalDrawCalls += 1;
+          tris.push({ coords: [x0, y0, x1, y1, x2, y2], color: currentColor, alpha: currentAlpha });
+        },
+        fillCircle: (x: number, y: number, r: number) => {
+          checkArgs([x, y, r]);
+          totalDrawCalls += 1;
+        },
+        strokeCircle: (x: number, y: number, r: number) => {
+          checkArgs([x, y, r]);
+          totalDrawCalls += 1;
+        },
+        fillEllipse: (x: number, y: number, w: number, h: number) => {
+          checkArgs([x, y, w, h]);
+          totalDrawCalls += 1;
+        },
+        beginPath: () => {},
+        moveTo: (x: number, y: number) => {
+          checkArgs([x, y]);
+        },
+        lineTo: (x: number, y: number) => {
+          checkArgs([x, y]);
+        },
+        closePath: () => {},
+        fillPath: () => {
+          totalDrawCalls += 1;
+        },
+        strokePath: () => {
+          totalDrawCalls += 1;
+        },
+        fillPoints: (pts: ReadonlyArray<{ x: number; y: number }>) => {
+          for (const p of pts) checkArgs([p.x, p.y]);
+          totalDrawCalls += 1;
+        },
+      };
+      return {
+        g,
+        fills,
+        rects,
+        tris,
+        getNonFiniteCalls: () => nonFiniteCalls,
+        getTotalDrawCalls: () => totalDrawCalls,
+      };
+    }
+
+    it('[R11-B P1-1] guards timeSec overflow, null/extreme coords, and invalid bounds in cardFaceVisuals', () => {
+      const bounds = { minX: 50, maxX: 490, minY: 74, maxY: 820 };
+
+      // 1. drawVacuumSlipstreamLane: timeSec = Number.MAX_VALUE must NOT overflow timeSec * 1.15 -> +Inf -> NaN
+      const recZeroTime = makeAuditGraphicsSpy();
+      const recMaxTime = makeAuditGraphicsSpy();
+      drawVacuumSlipstreamLane(recZeroTime.g as never, {
+        x0: 160,
+        y0: 220,
+        x1: 360,
+        y1: 580,
+        halfWidthPx: 28,
+        remainingRatio: 0.9,
+        timeSec: 0,
+        flashEnabled: true,
+        flashIntensity: 0.8,
+      });
+      drawVacuumSlipstreamLane(recMaxTime.g as never, {
+        x0: 160,
+        y0: 220,
+        x1: 360,
+        y1: 580,
+        halfWidthPx: 28,
+        remainingRatio: 0.9,
+        timeSec: Number.MAX_VALUE,
+        flashEnabled: true,
+        flashIntensity: 0.8,
+      });
+      expect(recMaxTime.getTotalDrawCalls(), 'R11-B P1-1a: valid geometry still renders').toBeGreaterThan(0);
+      expect(recMaxTime.getNonFiniteCalls(), 'R11-B P1-1a: zero non-finite vertices for timeSec=MAX_VALUE').toBe(0);
+      expect(recMaxTime.tris, 'R11-B P1-1a: timeSec=MAX_VALUE matches safe fallback timeSec=0').toEqual(
+        recZeroTime.tris,
+      );
+
+      // 2. Null g / null opts must not throw
+      expect(() =>
+        drawVacuumSlipstreamLane(null as never, {
+          x0: 160,
+          y0: 220,
+          x1: 360,
+          y1: 580,
+          halfWidthPx: 24,
+          flashEnabled: false,
+          flashIntensity: 0,
+        }),
+      ).not.toThrow();
+      expect(() => drawVacuumSlipstreamLane(makeAuditGraphicsSpy().g as never, null as never)).not.toThrow();
+      expect(() =>
+        drawPainShackleTether(null as never, 160, 220, 360, 580, 0.5, 0.2, {
+          flashEnabled: false,
+          flashIntensity: 0,
+        }),
+      ).not.toThrow();
+      expect(() =>
+        drawPainShackleTether(makeAuditGraphicsSpy().g as never, 160, 220, 360, 580, 0.5, 0.2, null as never),
+      ).not.toThrow();
+
+      // 3. Extreme ±1e308 coords, huge halfWidthPx, and >1e6 bounds fail closed with 0 draws & 0 NaNs
+      const recBadLane = makeAuditGraphicsSpy();
+      drawVacuumSlipstreamLane(recBadLane.g as never, {
+        x0: -1e308,
+        y0: 200,
+        x1: 1e308,
+        y1: 400,
+        halfWidthPx: 24,
+        flashEnabled: true,
+        flashIntensity: 1,
+        bounds,
+      });
+      drawVacuumSlipstreamLane(recBadLane.g as never, {
+        x0: 160,
+        y0: 200,
+        x1: 360,
+        y1: 400,
+        halfWidthPx: 1e308,
+        flashEnabled: true,
+        flashIntensity: 1,
+        bounds,
+      });
+      drawVacuumSlipstreamLane(recBadLane.g as never, {
+        x0: 160,
+        y0: 200,
+        x1: 360,
+        y1: 400,
+        halfWidthPx: 24,
+        flashEnabled: true,
+        flashIntensity: 1,
+        bounds: { minX: -1e308, maxX: 1e308, minY: 74, maxY: 820 },
+      });
+      expect(recBadLane.getTotalDrawCalls(), 'R11-B P1-1b: extreme lane inputs draw 0 ops').toBe(0);
+      expect(recBadLane.getNonFiniteCalls(), 'R11-B P1-1b: extreme lane inputs emit 0 NaN').toBe(0);
+
+      const recBadTether = makeAuditGraphicsSpy();
+      drawPainShackleTether(recBadTether.g as never, -1e308, 200, 1e308, 400, 0.5, 0.2, {
+        flashEnabled: true,
+        flashIntensity: 1,
+        clipBounds: bounds,
+      });
+      drawPainShackleTether(recBadTether.g as never, 160, 200, 360, 400, 0.5, 0.2, {
+        flashEnabled: true,
+        flashIntensity: 1,
+        clipBounds: { minX: -1e308, maxX: 1e308, minY: 74, maxY: 820 },
+      });
+      expect(recBadTether.getTotalDrawCalls(), 'R11-B P1-1c: extreme tether inputs draw 0 ops').toBe(0);
+      expect(recBadTether.getNonFiniteCalls(), 'R11-B P1-1c: extreme tether inputs emit 0 NaN').toBe(0);
+
+      // 3b. drawArcChainBolt null/extreme coords and >1e6 clipBounds fail closed cleanly
+      const recBadArc = makeAuditGraphicsSpy();
+      expect(() =>
+        drawArcChainBolt(null as never, 160, 200, 360, 400, {
+          alpha: 0.9,
+          seed: 1,
+          viaPylon: false,
+          flashEnabled: true,
+          flashIntensity: 1,
+        }),
+      ).not.toThrow();
+      expect(() => drawArcChainBolt(recBadArc.g as never, 160, 200, 360, 400, null as never)).not.toThrow();
+      drawArcChainBolt(recBadArc.g as never, -1e308, 200, 1e308, 400, {
+        alpha: 0.9,
+        seed: 1,
+        viaPylon: false,
+        flashEnabled: true,
+        flashIntensity: 1,
+        clipBounds: bounds,
+      });
+      drawArcChainBolt(recBadArc.g as never, 160, 200, 360, 400, {
+        alpha: 0.9,
+        seed: 1,
+        viaPylon: false,
+        flashEnabled: true,
+        flashIntensity: 1,
+        clipBounds: { minX: -1e308, maxX: 1e308, minY: 74, maxY: 820 },
+      });
+      expect(recBadArc.getTotalDrawCalls(), 'R11-B P1-1c2: extreme arc inputs draw 0 ops').toBe(0);
+      expect(recBadArc.getNonFiniteCalls(), 'R11-B P1-1c2: extreme arc inputs emit 0 NaN').toBe(0);
+
+      // 4. Inverted finite bounds (<=1e6) preserve existing test contract (still clipped inside [50,490]x[74,820])
+      const recInv = makeAuditGraphicsSpy();
+      drawVacuumSlipstreamLane(recInv.g as never, {
+        x0: 160,
+        y0: 220,
+        x1: 360,
+        y1: 580,
+        halfWidthPx: 24,
+        flashEnabled: false,
+        flashIntensity: 0,
+        bounds: { minX: 490, maxX: 50, minY: 820, maxY: 74 },
+      });
+      expect(recInv.getTotalDrawCalls(), 'R11-B P1-1d: inverted finite bounds still render').toBeGreaterThan(0);
+      expect(recInv.getNonFiniteCalls()).toBe(0);
+    });
+
+    it('[R11-B P1-2] guards null/non-finite/extreme inputs and narrow viewports in drawAshlingDebutBannerPlate', () => {
+      const baseView = {
+        active: true,
+        alpha: 0.9,
+        slideOffsetY: 0,
+        ashlingId: 'slag-aegis',
+        title: 'TEST',
+        cue: 'CUE',
+        accentHex: 0x67e8f9,
+        steadyAccentHex: 0x5ea3cc,
+        plateY: ASHLING_DEBUT_PLATE_BASE_Y,
+        plateHeight: ASHLING_DEBUT_PLATE_HEIGHT,
+      };
+
+      // Null g / null view must not throw
+      expect(() => drawAshlingDebutBannerPlate(null as never, baseView, 540, true, 1)).not.toThrow();
+      expect(() =>
+        drawAshlingDebutBannerPlate(makeAuditGraphicsSpy().g as never, null as never, 540, true, 1),
+      ).not.toThrow();
+
+      // Invalid alpha / plateY / plateHeight emit 0 draw calls
+      const badViews = [
+        { ...baseView, alpha: Number.NaN },
+        { ...baseView, plateY: Number.NaN },
+        { ...baseView, plateY: 1e308 },
+        { ...baseView, plateHeight: Number.NaN },
+        { ...baseView, plateHeight: 0 },
+        { ...baseView, plateHeight: -10 },
+        { ...baseView, plateHeight: 1e308 },
+      ];
+      for (const v of badViews) {
+        const rec = makeAuditGraphicsSpy();
+        drawAshlingDebutBannerPlate(rec.g as never, v, 540, true, 1);
+        expect(rec.getTotalDrawCalls(), `R11-B P1-2a: bad view emits 0 rects`).toBe(0);
+        expect(rec.getNonFiniteCalls()).toBe(0);
+      }
+
+      // Narrow viewports (100px, 150px, 4px) stay strictly inside [0, worldWidth]
+      for (const narrowW of [100, 150, 4]) {
+        const rec = makeAuditGraphicsSpy();
+        drawAshlingDebutBannerPlate(rec.g as never, baseView, narrowW, false, 0);
+        expect(rec.rects.length, `R11-B P1-2b: narrow width ${narrowW} renders`).toBeGreaterThanOrEqual(5);
+        expect(rec.getNonFiniteCalls()).toBe(0);
+        for (const r of rec.rects) {
+          expect(r.x, `R11-B P1-2b: rx >= 0 for w=${narrowW}`).toBeGreaterThanOrEqual(0);
+          expect(r.x + r.w, `R11-B P1-2b: rx+rw <= ${narrowW}`).toBeLessThanOrEqual(narrowW + 1e-6);
+        }
+      }
+
+      // Invalid worldWidth (-50, 0, NaN, 1e308) falls back cleanly to 540
+      for (const badW of [-50, 0, Number.NaN, 1e308]) {
+        const rec = makeAuditGraphicsSpy();
+        drawAshlingDebutBannerPlate(rec.g as never, baseView, badW, false, 0);
+        expect(rec.rects.length).toBeGreaterThanOrEqual(5);
+        expect(rec.getNonFiniteCalls()).toBe(0);
+        for (const r of rec.rects) {
+          expect(r.x).toBeGreaterThanOrEqual(0);
+          expect(r.x + r.w).toBeLessThanOrEqual(540 + 1e-6);
+        }
+      }
+    });
+
+    it('[R11-B P1-3] fails closed on >1e6 flashIntensity/shakeIntensity (1e308/MAX_VALUE -> 0) across all 10 render modules while preserving 2.5 -> 1.0 clamp', () => {
+      const extremes = [1e308, Number.MAX_VALUE] as const;
+
+      for (const extreme of extremes) {
+        // 1. config.ts: normalizeAccessibility
+        const normExt = normalizeAccessibility({
+          flashEnabled: true,
+          flashIntensity: extreme,
+          shakeEnabled: true,
+          shakeIntensity: extreme,
+        });
+        expect(normExt.flashIntensity, `P1-3(1) config flash=${extreme}`).toBe(0);
+        expect(normExt.shakeIntensity, `P1-3(1) config shake=${extreme}`).toBe(0);
+
+        // 2. knockbackFeedback.ts: KnockbackAfterimagePool.render
+        const kbPool = new KnockbackAfterimagePool();
+        kbPool.recordKnockback({ fromX: 270, fromY: 400, toX: 270, toY: 380, radius: 14, isCrit: true });
+        const kbClip = { minX: 50, maxX: 490, minY: 74, maxY: 820 };
+        const kbOff = makeAuditGraphicsSpy();
+        const kbExt = makeAuditGraphicsSpy();
+        kbPool.render(kbOff.g as never, kbClip, { shakeEnabled: true, shakeIntensity: 1, flashEnabled: false, flashIntensity: 0 });
+        kbPool.render(kbExt.g as never, kbClip, { shakeEnabled: true, shakeIntensity: 1, flashEnabled: true, flashIntensity: extreme });
+        expect(kbExt.tris, `P1-3(2) knockbackFeedback flash=${extreme} equals Flash-OFF`).toEqual(kbOff.tris);
+
+        // 3. hitFlash.ts: HitFlashController.getFlashState
+        const hf = new HitFlashController();
+        hf.trigger('target-1', 0.2, false);
+        const hfExt = hf.getFlashState('target-1', {
+          shakeEnabled: true,
+          shakeIntensity: 1,
+          flashEnabled: true,
+          flashIntensity: extreme,
+        });
+        expect(hfExt.alpha, `P1-3(3) hitFlash alpha=${extreme}`).toBe(0);
+
+        // 4. screenShake.ts: ScreenShakeController.sample
+        const ss = new ScreenShakeController();
+        ss.addTrauma(0.8, 0.5, 0.5, true);
+        const ssExt = ss.sample({
+          shakeEnabled: true,
+          shakeIntensity: extreme,
+          flashEnabled: true,
+          flashIntensity: 1,
+        });
+        expect(ssExt.offsetX, `P1-3(4) screenShake offsetX=${extreme}`).toBe(0);
+        expect(ssExt.offsetY, `P1-3(4) screenShake offsetY=${extreme}`).toBe(0);
+        expect(ssExt.rotationRad, `P1-3(4) screenShake rotationRad=${extreme}`).toBe(0);
+
+        // 5. throttleRedline.ts: flashIntensity & shakeIntensity
+        const trExt = resolveThrottleRedlineState(
+          {
+            heatRatio: 0.96,
+            overheated: false,
+            visualTimeMs: 250,
+            throttleTier: 3,
+            shakeEnabled: true,
+            shakeIntensity: extreme,
+          },
+          { flashEnabled: true, flashIntensity: extreme },
+        );
+        expect(trExt.redlineGlowAlpha, `P1-3(5) throttleRedline flash=${extreme}`).toBe(0);
+        expect(trExt.turretJitterX, `P1-3(5) throttleRedline jitterX=${extreme}`).toBe(0);
+        expect(trExt.turretJitterY, `P1-3(5) throttleRedline jitterY=${extreme}`).toBe(0);
+
+        // 6. ashlingDebut.ts: drawAshlingDebutBannerPlate
+        const debutCtrl = new AshlingDebutBannerController();
+        debutCtrl.onTideEntered(2, false);
+        debutCtrl.update(200);
+        const debutOff = makeAuditGraphicsSpy();
+        const debutExt = makeAuditGraphicsSpy();
+        drawAshlingDebutBannerPlate(debutOff.g as never, debutCtrl.getViewState(), 540, false, 0);
+        drawAshlingDebutBannerPlate(debutExt.g as never, debutCtrl.getViewState(), 540, true, extreme);
+        expect(debutExt.rects, `P1-3(6) ashlingDebut flash=${extreme} equals Flash-OFF`).toEqual(debutOff.rects);
+
+        // 7. ashlingVisuals.ts: drawFlareSkitterDetailOverlay
+        const ashOff = makeAuditGraphicsSpy();
+        const ashExt = makeAuditGraphicsSpy();
+        drawFlareSkitterDetailOverlay(ashOff.g as never, 270, 360, 14, false, 0, 1000);
+        drawFlareSkitterDetailOverlay(ashExt.g as never, 270, 360, 14, true, extreme, 1000);
+        expect(ashExt.tris, `P1-3(7) ashlingVisuals flash=${extreme} equals Flash-OFF`).toEqual(ashOff.tris);
+        expect(ashExt.fills, `P1-3(7) ashlingVisuals fills=${extreme} equals Flash-OFF`).toEqual(ashOff.fills);
+
+        // 8. turretVisuals.ts: drawTurretBarrelProfile
+        const turOff = makeAuditGraphicsSpy();
+        const turExt = makeAuditGraphicsSpy();
+        drawTurretBarrelProfile(turOff.g as never, 270, 820, -Math.PI / 2, 1, 'pierce_slug', 0.8, true, false, 0);
+        drawTurretBarrelProfile(turExt.g as never, 270, 820, -Math.PI / 2, 1, 'pierce_slug', 0.8, true, true, extreme);
+        expect(turExt.fills, `P1-3(8) turretVisuals flash=${extreme} equals Flash-OFF`).toEqual(turOff.fills);
+
+        // 9. hordeSpecialFx.ts: resolveFlashIntensity (Controller) & resolveEffectiveFlash (fillBulwarkAuraVisualTone)
+        const hfx = new HordeSpecialFxController();
+        hfx.triggerVolatileDetonation(
+          270,
+          360,
+          48,
+          {
+            shakeEnabled: true,
+            shakeIntensity: 1,
+            flashEnabled: true,
+            flashIntensity: extreme,
+          },
+          0,
+        );
+        expect(
+          hfx.getActiveVolatileDetonationsView()[0]!.coreAlpha,
+          `P1-3(9a) hordeSpecialFx controller flash=${extreme}`,
+        ).toBe(0);
+        const auraOff = fillBulwarkAuraVisualTone(createBulwarkAuraToneScratch(), false, 0, 500);
+        const auraExt = fillBulwarkAuraVisualTone(createBulwarkAuraToneScratch(), true, extreme, 500);
+        expect(auraExt, `P1-3(9b) hordeSpecialFx tone flash=${extreme} equals Flash-OFF`).toEqual(auraOff);
+
+        // 10. cardFaceVisuals.ts: drawVacuumSlipstreamLane
+        const cfOff = makeAuditGraphicsSpy();
+        const cfExt = makeAuditGraphicsSpy();
+        const laneBase = { x0: 160, y0: 220, x1: 360, y1: 580, halfWidthPx: 24, remainingRatio: 0.9, timeSec: 0.25 };
+        drawVacuumSlipstreamLane(cfOff.g as never, { ...laneBase, flashEnabled: false, flashIntensity: 0 });
+        drawVacuumSlipstreamLane(cfExt.g as never, { ...laneBase, flashEnabled: true, flashIntensity: extreme });
+        expect(cfExt.fills, `P1-3(10) cardFaceVisuals flash=${extreme} equals Flash-OFF`).toEqual(cfOff.fills);
+      }
+
+      // Mild out-of-range 2.5 MUST still clamp gently to 1.0 (preserving existing contract)
+      const normMild = normalizeAccessibility({
+        flashEnabled: true,
+        flashIntensity: 2.5,
+        shakeEnabled: true,
+        shakeIntensity: 2.5,
+      });
+      expect(normMild.flashIntensity).toBe(1);
+      expect(normMild.shakeIntensity).toBe(1);
+
+      const hfMild = new HitFlashController();
+      hfMild.trigger('target-mild', 0.2, false);
+      const hf25 = hfMild.getFlashState('target-mild', {
+        shakeEnabled: true,
+        shakeIntensity: 1,
+        flashEnabled: true,
+        flashIntensity: 2.5,
+      });
+      const hf10 = hfMild.getFlashState('target-mild', DEFAULT_ACCESSIBILITY);
+      expect(hf25.alpha).toBeCloseTo(hf10.alpha, 6);
+    });
+
+    it('[R11-B P2-1] rejects >1e6 coordinates and clamps extreme radius in ParticleBudgetPool', () => {
+      const pool = new ParticleBudgetPool();
+
+      // Reject >1e6 coords across emit entry points
+      pool.emitKillBurst(1e308, 300, 20, 0);
+      pool.emitKillBurst(270, -2e6, 20, 0);
+      pool.emitOverPenTrail(-1e308, 300, 1e308, 300, 3);
+      pool.emitMuzzleFlash(2e6, 400, 0);
+      pool.emitHitSparks(270, -1e308, 0);
+      expect(pool.getActive().length, 'R11-B P2-1a: extreme coords emit 0 particles').toBe(0);
+
+      // Extreme radius=1e308 / Number.MAX_VALUE must clamp to [1, 1e4] without Infinity/NaN after update
+      pool.emitKillBurst(270, 360, Number.MAX_VALUE, 0, { isBoss: true });
+      pool.update(16);
+      const active = pool.getActive();
+      expect(active.length, 'R11-B P2-1b: valid center + huge radius emits finite burst').toBeGreaterThan(0);
+      for (const p of active) {
+        expect(Number.isFinite(p.x), 'p.x finite').toBe(true);
+        expect(Number.isFinite(p.y), 'p.y finite').toBe(true);
+        expect(Number.isFinite(p.size), 'p.size finite').toBe(true);
+        expect(Number.isFinite(p.endSize), 'p.endSize finite').toBe(true);
+        expect(Number.isFinite(p.length), 'p.length finite').toBe(true);
+        expect(p.endSize).toBeLessThanOrEqual(1e4 * 2.6 + 1e-6);
+      }
+    });
+
+    it('[R11-B P2-2] prevents clamp/lerpColor NaN black-collapse and fail-closes computeAsherBarLayout in AshtideScene', () => {
+      // 1. clamp(NaN, 0, 1) -> 0 so lerpColor(..., NaN) stays steady warm amber (0xd99226), NEVER 0x000000
+      const boltSpy = makeAuditGraphicsSpy();
+      const fakeScene = {
+        barrageBoltPool: [
+          { active: true, sx: 270, sy: 220, tx: 270, ty: 420, elapsedMs: 60, lifeMs: 200 },
+        ],
+      };
+      (
+        AshtideScene.prototype as unknown as {
+          drawBarrageBolts: (fx: unknown, flashVisible: boolean, flashIntensity: number) => void;
+        }
+      ).drawBarrageBolts.call(fakeScene, boltSpy.g, true, Number.NaN);
+      expect(boltSpy.getNonFiniteCalls(), 'R11-B P2-2a: zero NaN args on NaN flashIntensity').toBe(0);
+      expect(
+        boltSpy.fills.some((f) => f.color === 0x000000),
+        'R11-B P2-2a: lerpColor(0xd99226, 0xfbbf24, NaN) must NEVER collapse to 0x000000',
+      ).toBe(false);
+      expect(
+        boltSpy.fills.some((f) => f.color === 0xd99226),
+        'R11-B P2-2a: falls back cleanly to steady amber 0xd99226',
+      ).toBe(true);
+
+      // 2. computeAsherBarLayout fail-closes on non-finite / negative radius / extreme coords
+      const scratch: MutableAsherBarLayout = {
+        visible: true,
+        barY: 999,
+        shY: 990,
+        topEdge: 989,
+        flippedBelow: true,
+      };
+      const badCases: Array<readonly [number, number]> = [
+        [Number.NaN, 14],
+        [Number.POSITIVE_INFINITY, 14],
+        [1e308, 14],
+        [-2e6, 14],
+        [300, Number.NaN],
+        [300, -1],
+        [300, 1e308],
+        [300, 2e4],
+      ];
+      for (const [y, r] of badCases) {
+        const res = computeAsherBarLayout(y, r, false, true, undefined, 8, 92);
+        expect(res, `R11-B P2-2b: fresh fail-closed for y=${y}, r=${r}`).toEqual({
+          visible: false,
+          barY: 92,
+          shY: null,
+          topEdge: 92,
+          flippedBelow: false,
+        });
+        const reused = computeAsherBarLayout(y, r, true, true, scratch, 8, 92);
+        expect(reused).toBe(scratch);
+        expect(reused).toEqual({
+          visible: false,
+          barY: 92,
+          shY: null,
+          topEdge: 92,
+          flippedBelow: false,
+        });
+      }
+    });
+
+    it('[R11-B P2-3] guards null g, clipBounds, and accessibility in KnockbackAfterimagePool.render', () => {
+      const pool = new KnockbackAfterimagePool();
+      pool.recordKnockback({ fromX: 270, fromY: 400, toX: 270, toY: 380, radius: 14, isCrit: true });
+      const clip = { minX: 50, maxX: 490, minY: 74, maxY: 820 };
+
+      expect(() => pool.render(null as never, clip, DEFAULT_ACCESSIBILITY)).not.toThrow();
+      expect(() => pool.render(undefined as never, clip, DEFAULT_ACCESSIBILITY)).not.toThrow();
+      const recNullBounds = makeAuditGraphicsSpy();
+      expect(() => pool.render(recNullBounds.g as never, null as never, DEFAULT_ACCESSIBILITY)).not.toThrow();
+      expect(recNullBounds.getTotalDrawCalls()).toBe(0);
+
+      const recNullAcc = makeAuditGraphicsSpy();
+      const recFlashOff = makeAuditGraphicsSpy();
+      expect(() => pool.render(recNullAcc.g as never, clip, null as never)).not.toThrow();
+      pool.render(recFlashOff.g as never, clip, {
+        shakeEnabled: true,
+        shakeIntensity: 1,
+        flashEnabled: false,
+        flashIntensity: 0,
+      });
+      expect(recNullAcc.getNonFiniteCalls()).toBe(0);
+      expect(recNullAcc.tris).toEqual(recFlashOff.tris);
+    });
   });
 });

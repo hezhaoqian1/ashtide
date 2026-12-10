@@ -70,8 +70,17 @@ function lerpColorHex(a: number, b: number, t: number): number {
   return ((r << 16) | (g << 8) | bl) >>> 0;
 }
 
+const MAX_SAFE_DEBUT_COORD_ABS = 1e6;
+const MAX_SAFE_DEBUT_SIZE = 1e4;
+const DEFAULT_WORLD_WIDTH = 540;
+
 function resolveEffectiveFlash(flashVisible: boolean, flashIntensity: number): number {
-  if (!flashVisible || !Number.isFinite(flashIntensity) || flashIntensity <= 0) {
+  if (
+    !flashVisible ||
+    !Number.isFinite(flashIntensity) ||
+    flashIntensity <= 0 ||
+    flashIntensity > MAX_SAFE_DEBUT_COORD_ABS
+  ) {
     return 0;
   }
   return clamp01(flashIntensity);
@@ -270,15 +279,40 @@ export function drawAshlingDebutBannerPlate(
   flashVisible: boolean,
   flashIntensity: number,
 ): void {
-  if (!view.active || view.alpha <= 0.01) {
+  if (!g || !view || !view.active || !Number.isFinite(view.alpha) || view.alpha <= 0.01) {
+    return;
+  }
+  if (
+    !Number.isFinite(view.plateY) ||
+    !Number.isFinite(view.plateHeight) ||
+    Math.abs(view.plateY) > MAX_SAFE_DEBUT_COORD_ABS ||
+    view.plateHeight <= 0 ||
+    view.plateHeight > MAX_SAFE_DEBUT_SIZE
+  ) {
     return;
   }
 
   const alpha = clamp01(view.alpha);
-  const safeWidth = Number.isFinite(worldWidth) ? worldWidth : 540;
-  const boxX = ASHLING_DEBUT_PLATE_MARGIN_X;
+  const safeWidth =
+    Number.isFinite(worldWidth) && worldWidth > 0 && worldWidth <= MAX_SAFE_DEBUT_COORD_ABS
+      ? worldWidth
+      : DEFAULT_WORLD_WIDTH;
+  let boxX: number;
+  let boxW: number;
+  if (safeWidth <= ASHLING_DEBUT_PLATE_MARGIN_X * 2) {
+    boxX = 0;
+    boxW = safeWidth;
+  } else {
+    const innerW = safeWidth - ASHLING_DEBUT_PLATE_MARGIN_X * 2;
+    if (innerW >= 120) {
+      boxX = ASHLING_DEBUT_PLATE_MARGIN_X;
+      boxW = innerW;
+    } else {
+      boxW = Math.min(safeWidth, 120);
+      boxX = (safeWidth - boxW) * 0.5;
+    }
+  }
   const boxY = view.plateY;
-  const boxW = Math.max(120, safeWidth - ASHLING_DEBUT_PLATE_MARGIN_X * 2);
   const boxH = view.plateHeight;
 
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
@@ -293,11 +327,13 @@ export function drawAshlingDebutBannerPlate(
 
   // Left 5px species accent vertical bar
   g.fillStyle(accentColor, barAlpha);
-  g.fillRect(boxX, boxY, 5, boxH);
+  g.fillRect(boxX, boxY, Math.min(5, boxW), boxH);
 
   // Top & bottom 1.5px high-contrast border lines + 2px right end cap
+  const borderH = Math.min(1.5, boxH);
+  const capW = Math.min(2, boxW);
   g.fillStyle(accentColor, borderAlpha);
-  g.fillRect(boxX, boxY, boxW, 1.5);
-  g.fillRect(boxX, boxY + boxH - 1.5, boxW, 1.5);
-  g.fillRect(boxX + boxW - 2, boxY, 2, boxH);
+  g.fillRect(boxX, boxY, boxW, borderH);
+  g.fillRect(boxX, boxY + boxH - borderH, boxW, borderH);
+  g.fillRect(boxX + boxW - capW, boxY, capW, boxH);
 }

@@ -534,8 +534,28 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
+const MAX_SAFE_CARD_COORD_ABS = 1e6;
+const MAX_SAFE_CARD_RADIUS = 1e4;
+const MAX_SAFE_CARD_INTENSITY = 1e6;
+
+function isSafeCardCoord(value: number): boolean {
+  return Number.isFinite(value) && Math.abs(value) <= MAX_SAFE_CARD_COORD_ABS;
+}
+
+function sanitizePhaseTimeSec(timeSec: number | undefined): number {
+  if (timeSec === undefined || !Number.isFinite(timeSec) || Math.abs(timeSec) > 1e12) {
+    return 0;
+  }
+  return ((timeSec % 600) + 600) % 600;
+}
+
 function resolveEffectiveFlash(flashEnabled: boolean, flashIntensity: number): number {
-  if (!flashEnabled || !Number.isFinite(flashIntensity) || flashIntensity <= 0) {
+  if (
+    !flashEnabled ||
+    !Number.isFinite(flashIntensity) ||
+    flashIntensity <= 0 ||
+    flashIntensity > MAX_SAFE_CARD_INTENSITY
+  ) {
     return 0;
   }
   return clamp01(flashIntensity);
@@ -654,6 +674,20 @@ function clipSegmentToRect(
   minY: number,
   maxY: number,
 ): boolean {
+  if (
+    !isSafeCardCoord(x0) ||
+    !isSafeCardCoord(y0) ||
+    !isSafeCardCoord(x1) ||
+    !isSafeCardCoord(y1) ||
+    !isSafeCardCoord(minX) ||
+    !isSafeCardCoord(maxX) ||
+    !isSafeCardCoord(minY) ||
+    !isSafeCardCoord(maxY) ||
+    minX > maxX ||
+    minY > maxY
+  ) {
+    return false;
+  }
   const dx = x1 - x0;
   const dy = y1 - y0;
   let t0 = 0;
@@ -709,10 +743,13 @@ function clipSegmentToRect(
 function hasValidBounds(bounds: ClipBoundsRect | undefined): bounds is ClipBoundsRect {
   return (
     bounds !== undefined &&
-    Number.isFinite(bounds.minX) &&
-    Number.isFinite(bounds.maxX) &&
-    Number.isFinite(bounds.minY) &&
-    Number.isFinite(bounds.maxY)
+    bounds !== null &&
+    isSafeCardCoord(bounds.minX) &&
+    isSafeCardCoord(bounds.maxX) &&
+    isSafeCardCoord(bounds.minY) &&
+    isSafeCardCoord(bounds.maxY) &&
+    bounds.minX !== bounds.maxX &&
+    bounds.minY !== bounds.maxY
   );
 }
 
@@ -3274,13 +3311,18 @@ export function drawArcChainBolt(
   opts: ArcChainBoltOptions,
 ): void {
   if (
-    !Number.isFinite(fromX) ||
-    !Number.isFinite(fromY) ||
-    !Number.isFinite(toX) ||
-    !Number.isFinite(toY) ||
+    !g ||
+    !opts ||
+    !isSafeCardCoord(fromX) ||
+    !isSafeCardCoord(fromY) ||
+    !isSafeCardCoord(toX) ||
+    !isSafeCardCoord(toY) ||
     !Number.isFinite(opts.alpha) ||
     opts.alpha <= 0
   ) {
+    return;
+  }
+  if (opts.clipBounds !== undefined && !hasValidBounds(opts.clipBounds)) {
     return;
   }
 
@@ -3325,6 +3367,9 @@ export function drawArcChainBolt(
   const dx = ex - sx;
   const dy = ey - sy;
   const dist = Math.hypot(dx, dy);
+  if (!Number.isFinite(dist)) {
+    return;
+  }
 
   if (dist < 1e-3) {
     // Degenerate zero-length discharge: render clipped spark diamond at point
@@ -4807,11 +4852,16 @@ export function drawPainShackleTether(
   opts: PainShackleTetherOptions,
 ): void {
   if (
-    !Number.isFinite(ax) ||
-    !Number.isFinite(ay) ||
-    !Number.isFinite(bx) ||
-    !Number.isFinite(by)
+    !g ||
+    !opts ||
+    !isSafeCardCoord(ax) ||
+    !isSafeCardCoord(ay) ||
+    !isSafeCardCoord(bx) ||
+    !isSafeCardCoord(by)
   ) {
+    return;
+  }
+  if (opts.clipBounds !== undefined && !hasValidBounds(opts.clipBounds)) {
     return;
   }
   const baseAlpha =
@@ -4821,7 +4871,7 @@ export function drawPainShackleTether(
   }
 
   const tension = Number.isFinite(tensionRatio) ? clamp01(tensionRatio) : 0;
-  const safeTimeSec = Number.isFinite(timeSec) ? timeSec : 0;
+  const safeTimeSec = sanitizePhaseTimeSec(timeSec);
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
 
   const hasClip = hasValidBounds(opts.clipBounds);
@@ -4873,6 +4923,9 @@ export function drawPainShackleTether(
   const dx = ex - sx;
   const dy = ey - sy;
   const dist = Math.hypot(dx, dy);
+  if (!Number.isFinite(dist)) {
+    return;
+  }
 
   if (dist < 1e-3) {
     // Only render single anchor point when input endpoints were genuinely coincident inside clipBounds
@@ -5319,19 +5372,30 @@ export function drawVacuumSlipstreamLane(
   g: ProceduralGraphicsLike,
   opts: VacuumSlipstreamLaneOptions,
 ): void {
-  if (!Number.isFinite(opts.x0) || !Number.isFinite(opts.y0) || !Number.isFinite(opts.x1) || !Number.isFinite(opts.y1) || !Number.isFinite(opts.halfWidthPx) || opts.halfWidthPx <= 0) {
+  if (
+    !g ||
+    !opts ||
+    !isSafeCardCoord(opts.x0) ||
+    !isSafeCardCoord(opts.y0) ||
+    !isSafeCardCoord(opts.x1) ||
+    !isSafeCardCoord(opts.y1) ||
+    !Number.isFinite(opts.halfWidthPx) ||
+    opts.halfWidthPx <= 0 ||
+    opts.halfWidthPx > MAX_SAFE_CARD_RADIUS
+  ) {
     return;
   }
+  if (opts.bounds !== undefined && !hasValidBounds(opts.bounds)) return;
   if (opts.remainingRatio !== undefined && !Number.isFinite(opts.remainingRatio)) return;
   const rem = opts.remainingRatio === undefined ? 1 : clamp01(opts.remainingRatio);
   if (rem <= 0.001) return;
   const dx = opts.x1 - opts.x0;
   const dy = opts.y1 - opts.y0;
   const len = Math.hypot(dx, dy);
-  if (len <= 1e-3) return;
+  if (!Number.isFinite(len) || len <= 1e-3) return;
 
   const visFade = 1 - (1 - rem) * (1 - rem);
-  const safeTimeSec = opts.timeSec !== undefined && Number.isFinite(opts.timeSec) ? opts.timeSec : 0;
+  const safeTimeSec = sanitizePhaseTimeSec(opts.timeSec);
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
 
   const hasClip = hasValidBounds(opts.bounds);

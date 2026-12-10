@@ -239,8 +239,10 @@ function positiveIntOr(value: number | undefined, fallback: number, min = 1): nu
   return resolved < min ? min : resolved;
 }
 
+const MAX_SAFE_INTENSITY = 1e6;
+
 function safeIntensity01(value: number): number {
-  return Number.isFinite(value) && value > 0 ? clamp01(value) : 0;
+  return Number.isFinite(value) && value > 0 && value <= MAX_SAFE_INTENSITY ? clamp01(value) : 0;
 }
 
 export function normalizeAccessibility(

@@ -202,8 +202,15 @@ function lerpColorHex(a: number, b: number, t: number): number {
   return ((r << 16) | (g << 8) | bl) >>> 0;
 }
 
+const MAX_SAFE_ASHLING_INTENSITY = 1e6;
+
 function resolveEffectiveFlash(flashVisible: boolean, flashIntensity: number): number {
-  if (!flashVisible || !Number.isFinite(flashIntensity) || flashIntensity <= 0) {
+  if (
+    !flashVisible ||
+    !Number.isFinite(flashIntensity) ||
+    flashIntensity <= 0 ||
+    flashIntensity > MAX_SAFE_ASHLING_INTENSITY
+  ) {
     return 0;
   }
   return clamp01(flashIntensity);

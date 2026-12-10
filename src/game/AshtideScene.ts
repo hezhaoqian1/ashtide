@@ -928,7 +928,7 @@ export interface MutableAsherBarLayout {
 }
 
 function clamp(value: number, min: number, max: number): number {
-  if (value < min) {
+  if (!Number.isFinite(value) || value < min) {
     return min;
   }
   if (value > max) {
@@ -968,9 +968,36 @@ export function computeAsherBarLayout(
 ): AsherBarLayout {
   const shH = 4;
   const safeBelowOffsetPx =
-    Number.isFinite(belowOffsetPx) && belowOffsetPx >= 0 ? belowOffsetPx : 8;
+    Number.isFinite(belowOffsetPx) && belowOffsetPx >= 0 && belowOffsetPx <= 1e4
+      ? belowOffsetPx
+      : 8;
   const effectiveSafeTopY =
-    Number.isFinite(safeTopY) && safeTopY >= TOP_BAR_SAFE_Y ? safeTopY : TOP_BAR_SAFE_Y;
+    Number.isFinite(safeTopY) && safeTopY >= TOP_BAR_SAFE_Y && safeTopY <= 1e6
+      ? safeTopY
+      : TOP_BAR_SAFE_Y;
+  if (
+    !Number.isFinite(asherY) ||
+    !Number.isFinite(radius) ||
+    radius < 0 ||
+    Math.abs(asherY) > 1e6 ||
+    radius > 1e4
+  ) {
+    if (out !== undefined) {
+      out.visible = false;
+      out.barY = effectiveSafeTopY;
+      out.shY = null;
+      out.topEdge = effectiveSafeTopY;
+      out.flippedBelow = false;
+      return out;
+    }
+    return {
+      visible: false,
+      barY: effectiveSafeTopY,
+      shY: null,
+      topEdge: effectiveSafeTopY,
+      flippedBelow: false,
+    };
+  }
   const overheadBarY = asherY - radius - (isBoss ? 20 : 15);
   const overheadShY = hasShield ? overheadBarY - shH - 2.5 : null;
   const overheadTopEdge = overheadShY !== null ? overheadShY - 1 : overheadBarY - 1.5;

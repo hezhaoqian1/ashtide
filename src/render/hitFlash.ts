@@ -277,10 +277,12 @@ export class HitFlashController {
 
     const progress = clamp01(entry.elapsedMs / entry.durationMs);
     const falloff = Math.pow(1 - progress, 1.35);
-    const rawIntensity = accessibility.flashIntensity;
+    const rawIntensity = accessibility ? accessibility.flashIntensity : 0;
     const intensity =
-      Number.isFinite(rawIntensity) && rawIntensity > 0 ? clamp01(rawIntensity) : 0;
-    const flashAllowed = accessibility.flashEnabled && intensity > 0;
+      Number.isFinite(rawIntensity) && rawIntensity > 0 && rawIntensity <= 1e6
+        ? clamp01(rawIntensity)
+        : 0;
+    const flashAllowed = Boolean(accessibility?.flashEnabled) && intensity > 0;
     const alpha = flashAllowed
       ? this.config.maxAlpha * entry.peakScale * intensity * falloff
       : 0;

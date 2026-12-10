@@ -260,19 +260,27 @@ function sanitizeColorHex(value: number | undefined): number | undefined {
   return Math.trunc(value) >>> 0;
 }
 
-function resolveEffectiveFlash(accessibility: AccessibilitySettings): number {
+function resolveEffectiveFlash(
+  accessibility: AccessibilitySettings | null | undefined,
+): number {
   if (
+    !accessibility ||
     !accessibility.flashEnabled ||
     !Number.isFinite(accessibility.flashIntensity) ||
-    accessibility.flashIntensity <= 0
+    accessibility.flashIntensity <= 0 ||
+    accessibility.flashIntensity > MAX_SAFE_KNOCKBACK_COORD_ABS
   ) {
     return 0;
   }
   return clamp01(accessibility.flashIntensity);
 }
 
-function isValidClipBounds(bounds: TurretClipBounds): boolean {
+function isValidClipBounds(
+  bounds: TurretClipBounds | null | undefined,
+): bounds is TurretClipBounds {
   return (
+    bounds !== null &&
+    bounds !== undefined &&
     Number.isFinite(bounds.minX) &&
     Number.isFinite(bounds.maxX) &&
     Number.isFinite(bounds.minY) &&
@@ -661,7 +669,7 @@ export class KnockbackAfterimagePool {
     clipBounds: TurretClipBounds,
     accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
   ): void {
-    if (this.count === 0 || !isValidClipBounds(clipBounds)) {
+    if (!g || !clipBounds || this.count === 0 || !isValidClipBounds(clipBounds)) {
       return;
     }
 

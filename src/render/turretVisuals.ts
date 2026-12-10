@@ -380,8 +380,15 @@ function finiteOr(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) ? value : fallback;
 }
 
+const MAX_SAFE_TURRET_INTENSITY = 1e6;
+
 function effectiveFlash(flashVisible: boolean, flashIntensity: number): number {
-  if (!flashVisible || !Number.isFinite(flashIntensity) || flashIntensity <= 0) {
+  if (
+    !flashVisible ||
+    !Number.isFinite(flashIntensity) ||
+    flashIntensity <= 0 ||
+    flashIntensity > MAX_SAFE_TURRET_INTENSITY
+  ) {
     return 0;
   }
   return clamp01(flashIntensity);

@@ -515,7 +515,7 @@ export function resolveThrottleRedlineState(
   const flashIntensity =
     rawFlashIntensity === undefined
       ? 1
-      : Number.isFinite(rawFlashIntensity) && rawFlashIntensity > 0
+      : Number.isFinite(rawFlashIntensity) && rawFlashIntensity > 0 && rawFlashIntensity <= 1e6
         ? clamp01(rawFlashIntensity)
         : 0;
   const flashVisible = Boolean(accessibility.flashEnabled) && flashIntensity > 0;
@@ -680,7 +680,7 @@ export function resolveThrottleRedlineState(
   const shakeIntensity =
     rawShakeIntensity === undefined
       ? 1
-      : Number.isFinite(rawShakeIntensity) && rawShakeIntensity > 0
+      : Number.isFinite(rawShakeIntensity) && rawShakeIntensity > 0 && rawShakeIntensity <= 1e6
         ? clamp01(rawShakeIntensity)
         : 0;
   let turretJitterX = 0;
