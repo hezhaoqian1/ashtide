@@ -124,6 +124,7 @@ import {
   computeHorizonHordeState,
   computePartingVisualOffsetX,
   computeTextResolution,
+  computeVolatileBreachTelegraph,
   countDamageNumberOverlaps,
   createBulwarkAuraToneScratch,
   createEmberSpitterTelegraphScratch,
@@ -131,6 +132,7 @@ import {
   createHitRecoilOffsetScratch,
   createHorizonHordeScratch,
   createThrottleRedlineScratch,
+  createVolatileBreachTelegraphScratch,
   createVolatileCoreToneScratch,
   drawAshWarderBulwarkField,
   drawAshWarderDetailOverlay,
@@ -147,6 +149,7 @@ import {
   drawSlagAegisShieldNonFlashCue,
   drawTurretAimPreview,
   drawTurretBarrelProfile,
+  drawVolatileBreachTelegraph,
   fillBulwarkAuraVisualTone,
   fillClippedConvexPolyCanvas2D,
   fillClippedQuadCanvas2D,
@@ -185,6 +188,7 @@ import {
   type MutableBossWalkInLayout,
   type MutableEliteMarkerSpec,
   type MutableEmberSpitterTelegraphState,
+  type MutableVolatileBreachTelegraphState,
   type MutableHitFlashState,
   type MutableHitRecoilOffset,
   type MutableOptionalSimThrottleFields,
@@ -4214,6 +4218,8 @@ export class AshtideScene extends Phaser.Scene {
   };
   private readonly emberSpitterTelegraphScratch: MutableEmberSpitterTelegraphState =
     createEmberSpitterTelegraphScratch();
+  private readonly volatileTelegraphScratch: MutableVolatileBreachTelegraphState =
+    createVolatileBreachTelegraphScratch();
   private readonly rangedTelegraphClipScratch: {
     minX: number;
     maxX: number;
@@ -22181,6 +22187,62 @@ export class AshtideScene extends Phaser.Scene {
         vTone.outerAlpha,
         WORLD_HIGHWAY_CLIP_BOUNDS,
       );
+    }
+
+    // M2-3: Read-only 2.2s breach-proximity countdown telegraph for `flare-skitter` & volatile self-destruct rushers (zero-GC, zero strokePath, HUD/highway clipped)
+    if (!isWarden && (asher.selfDestructOnAttack === true || asher.kind === 'flare-skitter')) {
+      const defY = this.sim.world.defenseLineY;
+      const volatileTelegraph = computeVolatileBreachTelegraph(
+        asher,
+        defY,
+        this.volatileTelegraphScratch,
+        TOP_ENGAGE_Y,
+      );
+      if (volatileTelegraph.active) {
+        const telegraphClip = this.rangedTelegraphClipScratch;
+        const hudMinY = this.bossBarBoundsApplied
+          ? Math.max(TOP_ENGAGE_Y, this.bossLawBadgeVisible ? 134 : 114)
+          : this.bossLawBadgeVisible
+            ? Math.max(TOP_ENGAGE_Y, 131)
+            : TOP_ENGAGE_Y;
+        telegraphClip.minX = Math.max(
+          WORLD_HIGHWAY_CLIP_BOUNDS.minX,
+          Number.isFinite(this.asherMarkerClipScratch.minX)
+            ? this.asherMarkerClipScratch.minX
+            : WORLD_HIGHWAY_CLIP_BOUNDS.minX,
+        );
+        telegraphClip.maxX = Math.min(
+          WORLD_HIGHWAY_CLIP_BOUNDS.maxX,
+          Number.isFinite(this.asherMarkerClipScratch.maxX)
+            ? this.asherMarkerClipScratch.maxX
+            : WORLD_HIGHWAY_CLIP_BOUNDS.maxX,
+        );
+        telegraphClip.minY = Math.max(
+          WORLD_HIGHWAY_CLIP_BOUNDS.minY,
+          hudMinY,
+          Number.isFinite(this.asherMarkerClipScratch.minY)
+            ? this.asherMarkerClipScratch.minY
+            : WORLD_HIGHWAY_CLIP_BOUNDS.minY,
+        );
+        telegraphClip.maxY = Math.min(
+          WORLD_HIGHWAY_CLIP_BOUNDS.maxY,
+          defY,
+          Number.isFinite(this.asherMarkerClipScratch.maxY)
+            ? this.asherMarkerClipScratch.maxY
+            : WORLD_HIGHWAY_CLIP_BOUNDS.maxY,
+        );
+        drawVolatileBreachTelegraph(
+          g,
+          cx,
+          cy,
+          r,
+          defY,
+          volatileTelegraph,
+          this.visualTimeMs,
+          telegraphClip,
+          this.getSafeAccessibility(),
+        );
+      }
     }
 
     // Non-Boss enraged dorsal furnace exhaust vents & heated crimson flank rims (kiln-ram <= 50% HP, zero strokePath)

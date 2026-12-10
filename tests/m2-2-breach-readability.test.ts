@@ -1448,4 +1448,86 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
 
     s.events.emit('shutdown');
   });
+
+  it('8. [M2-3] AshtideScene draws read-only 2.2s breach-proximity countdown telegraph for approaching flare-skitter with 0 strokePath on WebGL & Canvas2D, strict clip, and zero SimState mutation', () => {
+    const { s, c2dWorld } = createHarness();
+    const wglWorld = new RecordingWebGLGraphics();
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+    const skitterFar = {
+      ...makeBossAsher({
+        id: 9401,
+        kind: 'flare-skitter',
+        name: '燃爆疾虫',
+        archetype: 'sprinter',
+        x: 270,
+        y: 300,
+        radius: 11,
+        hp: 32,
+        maxHp: 32,
+        speed: 112,
+        isBoss: false,
+        tidebringerId: undefined,
+        selfDestructOnAttack: true,
+      }),
+    } as Asher;
+    const skitterImminent = {
+      ...skitterFar,
+      id: 9402,
+      y: 775, // dist=45px <= 246px window -> urgency ~0.82 (imminent + forward dashes + landing diamond)
+    } as Asher;
+
+    const snapBefore = JSON.stringify(skitterImminent);
+    wglWorld.clear();
+    c2dWorld.clear();
+    s.drawAsher(wglWorld, skitterFar, skitterFar.x, skitterFar.y, 1, 'elite');
+    s.drawAsher(c2dWorld, skitterFar, skitterFar.x, skitterFar.y, 1, 'elite');
+    const farWglTris = wglWorld.fillTriangleCalls;
+    const farC2dPolys = c2dWorld.fillPolys.length;
+
+    // Approaching imminent flare-skitter adds countdown brackets + lane dashes + landing diamond + imminent ring with 0 strokePath
+    wglWorld.clear();
+    c2dWorld.clear();
+    s.drawAsher(wglWorld, skitterImminent, skitterImminent.x, skitterImminent.y, 1, 'elite');
+    s.drawAsher(c2dWorld, skitterImminent, skitterImminent.x, skitterImminent.y, 1, 'elite');
+    expect(JSON.stringify(skitterImminent), 'M2-3 must be 100% read-only (zero SimState mutation)').toBe(snapBefore);
+    expect(wglWorld.strokePathCalls, 'WebGL flare-skitter breach telegraph emits 0 strokePath').toBe(0);
+    expect(c2dWorld.strokePathCalls, 'Canvas2D flare-skitter breach telegraph emits 0 strokePath').toBe(0);
+    expect(wglWorld.nonFiniteArgs).toBe(0);
+    expect(c2dWorld.nonFiniteArgs).toBe(0);
+    expect(wglWorld.fillTriangleCalls, 'WebGL imminent skitter emits countdown telegraph triangles beyond base beetle').toBeGreaterThan(farWglTris + 20);
+    expect(c2dWorld.fillPolys.length, 'Canvas2D imminent skitter emits countdown telegraph polys beyond base beetle').toBeGreaterThan(farC2dPolys + 10);
+
+    // Every Canvas2D vertex stays strictly inside [ROAD_LEFT, ROAD_RIGHT] x [TOP_ENGAGE_Y, DEFENSE_LINE_Y]
+    for (const poly of c2dWorld.fillPolys) {
+      for (const [vx, vy] of poly.points) {
+        expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+        expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+    }
+
+    // Flash-OFF color/alpha invariance across timestamps (stride shifts cx only) & exact NaN fail-closed parity
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+    s.visualTimeMs = 100;
+    c2dWorld.clear();
+    s.drawAsher(c2dWorld, skitterImminent, skitterImminent.x, skitterImminent.y, 1, 'elite');
+    const offPolysAt100 = JSON.stringify(c2dWorld.fillPolys);
+    const offStylesAt100 = c2dWorld.fillPolys.map((p) => [p.color, Math.round(p.alpha * 1e6)]);
+
+    s.visualTimeMs = 735;
+    c2dWorld.clear();
+    s.drawAsher(c2dWorld, skitterImminent, skitterImminent.x, skitterImminent.y, 1, 'elite');
+    const offStylesAt735 = c2dWorld.fillPolys.map((p) => [p.color, Math.round(p.alpha * 1e6)]);
+    expect(offStylesAt735, 'M2-3 Flash-OFF colors & alphas are strictly time-invariant').toEqual(offStylesAt100);
+
+    s.visualTimeMs = 100;
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: Number.NaN };
+    c2dWorld.clear();
+    s.drawAsher(c2dWorld, skitterImminent, skitterImminent.x, skitterImminent.y, 1, 'elite');
+    expect(JSON.stringify(c2dWorld.fillPolys), 'M2-3 NaN flashIntensity fails closed to Flash-OFF').toBe(offPolysAt100);
+
+    s.events.emit('shutdown');
+  });
 });
