@@ -247,6 +247,19 @@ export interface BossFormVisualProfile {
   readonly flashBurstColor: number;
 }
 
+export interface MutableBossFormVisualProfile {
+  formIndex: BossFormIndex;
+  phaseBanner: string;
+  phaseCallout: string;
+  barFill: number;
+  barTrim: number;
+  hullFill: number;
+  hullRim: number;
+  coreColor: number;
+  shieldColor: number;
+  flashBurstColor: number;
+}
+
 export interface BossWalkInLayout {
   readonly renderY: number;
   readonly entryProgress: number;
@@ -704,6 +717,9 @@ export function lerpHexRgbMonotonic(fromHex: number, toHex: number, t: number): 
     return base;
   }
   const target = toHex >>> 0;
+  if (base === target) {
+    return base;
+  }
   const k = clamp01(t);
   if (k <= 0) {
     return base;
@@ -723,6 +739,62 @@ export function lerpHexRgbMonotonic(fromHex: number, toHex: number, t: number): 
     return lerpHexRgbMonotonicAsc(target, base, 1 - k);
   }
   return lerpHexRgbMonotonicAsc(base, target, k);
+}
+
+const ASHENCROWN_LAW_TEXT_RAMP_STEPS = 25;
+
+function parseCssHex6(css: string): number {
+  return Number.parseInt(css.slice(1), 16) >>> 0;
+}
+
+function formatCssHex6(hex: number): string {
+  return `#${(hex >>> 0).toString(16).padStart(6, '0')}`;
+}
+
+function buildAshencrownLawTextRamp(steadyCss: string, flashCss: string): readonly string[] {
+  const steadyHex = parseCssHex6(steadyCss);
+  const flashHex = parseCssHex6(flashCss);
+  const ramp: string[] = [];
+  for (let step = 0; step <= ASHENCROWN_LAW_TEXT_RAMP_STEPS; step += 1) {
+    if (step === 0) {
+      ramp.push(steadyCss);
+    } else if (step === ASHENCROWN_LAW_TEXT_RAMP_STEPS) {
+      ramp.push(flashCss);
+    } else {
+      const blended = lerpHexRgbMonotonic(
+        steadyHex,
+        flashHex,
+        step / ASHENCROWN_LAW_TEXT_RAMP_STEPS,
+      );
+      ramp.push(formatCssHex6(blended));
+    }
+  }
+  return Object.freeze(ramp);
+}
+
+const ASHENCROWN_LAW_TEXT_RAMP_BY_KIND: Readonly<Record<AshencrownLawKind, readonly string[]>> =
+  Object.freeze<Record<AshencrownLawKind, readonly string[]>>({
+    thermal_suppression: buildAshencrownLawTextRamp(
+      ASHENCROWN_LAW_PALETTE.thermal_suppression.steadyTextCss,
+      ASHENCROWN_LAW_PALETTE.thermal_suppression.flashTextCss,
+    ),
+    swarm_tempo_surge: buildAshencrownLawTextRamp(
+      ASHENCROWN_LAW_PALETTE.swarm_tempo_surge.steadyTextCss,
+      ASHENCROWN_LAW_PALETTE.swarm_tempo_surge.flashTextCss,
+    ),
+    redline_brinkmanship: buildAshencrownLawTextRamp(
+      ASHENCROWN_LAW_PALETTE.redline_brinkmanship.steadyTextCss,
+      ASHENCROWN_LAW_PALETTE.redline_brinkmanship.flashTextCss,
+    ),
+  });
+
+function resolveAshencrownLawTextColorCss(
+  lawKind: AshencrownLawKind,
+  flashIntensity: number,
+): string {
+  const ramp = ASHENCROWN_LAW_TEXT_RAMP_BY_KIND[lawKind];
+  const idx = Math.round(clamp01(flashIntensity) * ASHENCROWN_LAW_TEXT_RAMP_STEPS);
+  return ramp[idx] ?? ASHENCROWN_LAW_PALETTE[lawKind].steadyTextCss;
 }
 
 export function createAshencrownLawTelegraphScratch(): AshencrownLawTelegraphState {
@@ -937,9 +1009,9 @@ export function fillAshencrownLawTelegraphTone(
       out.accentAlpha = 0.96;
       out.textColorCss = pal.flashTextCss;
     } else if (reducedMotion && flashVisible) {
-      out.accentColor = lerpHexRgb(pal.steadyHex, pal.flashPeakHex, safeIntensity);
+      out.accentColor = lerpHexRgbMonotonic(pal.steadyHex, pal.flashPeakHex, safeIntensity);
       out.accentAlpha = clamp(pal.steadyAlpha + pal.flashAlphaSpan * safeIntensity * 0.85, 0, 0.96);
-      out.textColorCss = pal.flashTextCss;
+      out.textColorCss = resolveAshencrownLawTextColorCss(lawKind, safeIntensity);
     } else {
       out.accentColor = pal.steadyHex;
       out.accentAlpha = pal.steadyAlpha;
@@ -953,9 +1025,9 @@ export function fillAshencrownLawTelegraphTone(
   const urgencyLift = 0.65 + 0.35 * pulse01 * (0.7 + 0.3 * safeUrgency);
   out.isSteady = false;
   out.pulse01 = pulse01;
-  out.accentColor = lerpHexRgb(pal.steadyHex, pal.flashPeakHex, safeIntensity);
+  out.accentColor = lerpHexRgbMonotonic(pal.steadyHex, pal.flashPeakHex, safeIntensity);
   out.accentAlpha = clamp(pal.steadyAlpha + pal.flashAlphaSpan * safeIntensity * urgencyLift, 0, 0.96);
-  out.textColorCss = pal.flashTextCss;
+  out.textColorCss = resolveAshencrownLawTextColorCss(lawKind, safeIntensity);
   return out;
 }
 
@@ -1058,12 +1130,11 @@ export function formatBossWarningSubtitle(rawName?: string, tidebringerId?: stri
   return GENERIC_BOSS_SUBTITLE;
 }
 
-export function getBossFormVisualProfile(
-  formIndex: BossFormIndex | number,
+function lookupFrozenBossFormVisualProfile(
+  normalized: BossFormIndex,
   flashVisible: boolean,
   tidebringerId?: string,
 ): BossFormVisualProfile {
-  const normalized = normalizeBossFormIndex(formIndex);
   if (tidebringerId === undefined || tidebringerId === 'tidebringer-ironspine') {
     return flashVisible ? FORM_PROFILES_FLASH[normalized] : FORM_PROFILES_STEADY[normalized];
   }
@@ -1075,6 +1146,106 @@ export function getBossFormVisualProfile(
   }
   const bundle = getTidebringerVisualBundle(5, tidebringerId);
   return getTidebringerFormProfile(bundle, normalized, flashVisible);
+}
+
+export function createBossFormVisualProfileScratch(): MutableBossFormVisualProfile {
+  const base = FORM_PROFILES_STEADY[1];
+  return {
+    formIndex: base.formIndex,
+    phaseBanner: base.phaseBanner,
+    phaseCallout: base.phaseCallout,
+    barFill: base.barFill,
+    barTrim: base.barTrim,
+    hullFill: base.hullFill,
+    hullRim: base.hullRim,
+    coreColor: base.coreColor,
+    shieldColor: base.shieldColor,
+    flashBurstColor: base.flashBurstColor,
+  };
+}
+
+/**
+ * Zero-GC monotonic Boss form visual profile resolver across the 0%..100% Flash ramp.
+ * Copies exact STEADY (t <= 0) or FLASH (t >= 1) endpoints and applies `lerpHexRgbMonotonic`
+ * across all 7 color channels for intermediate `0 < t < 1` intensities.
+ */
+export function fillBossFormVisualProfile(
+  out: MutableBossFormVisualProfile,
+  formIndex: BossFormIndex | number,
+  flashIntensity: number,
+  tidebringerId?: string,
+): BossFormVisualProfile {
+  const normalized = normalizeBossFormIndex(formIndex);
+  const t = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
+  if (t <= 0) {
+    const steady = lookupFrozenBossFormVisualProfile(normalized, false, tidebringerId);
+    out.formIndex = steady.formIndex;
+    out.phaseBanner = steady.phaseBanner;
+    out.phaseCallout = steady.phaseCallout;
+    out.barFill = steady.barFill;
+    out.barTrim = steady.barTrim;
+    out.hullFill = steady.hullFill;
+    out.hullRim = steady.hullRim;
+    out.coreColor = steady.coreColor;
+    out.shieldColor = steady.shieldColor;
+    out.flashBurstColor = steady.flashBurstColor;
+    return out;
+  }
+  if (t >= 1) {
+    const flash = lookupFrozenBossFormVisualProfile(normalized, true, tidebringerId);
+    out.formIndex = flash.formIndex;
+    out.phaseBanner = flash.phaseBanner;
+    out.phaseCallout = flash.phaseCallout;
+    out.barFill = flash.barFill;
+    out.barTrim = flash.barTrim;
+    out.hullFill = flash.hullFill;
+    out.hullRim = flash.hullRim;
+    out.coreColor = flash.coreColor;
+    out.shieldColor = flash.shieldColor;
+    out.flashBurstColor = flash.flashBurstColor;
+    return out;
+  }
+  const steady = lookupFrozenBossFormVisualProfile(normalized, false, tidebringerId);
+  const flash = lookupFrozenBossFormVisualProfile(normalized, true, tidebringerId);
+  out.formIndex = flash.formIndex;
+  out.phaseBanner = flash.phaseBanner;
+  out.phaseCallout = flash.phaseCallout;
+  out.barFill = lerpHexRgbMonotonic(steady.barFill, flash.barFill, t);
+  out.barTrim = lerpHexRgbMonotonic(steady.barTrim, flash.barTrim, t);
+  out.hullFill = lerpHexRgbMonotonic(steady.hullFill, flash.hullFill, t);
+  out.hullRim = lerpHexRgbMonotonic(steady.hullRim, flash.hullRim, t);
+  out.coreColor = lerpHexRgbMonotonic(steady.coreColor, flash.coreColor, t);
+  out.shieldColor = lerpHexRgbMonotonic(steady.shieldColor, flash.shieldColor, t);
+  out.flashBurstColor = lerpHexRgbMonotonic(steady.flashBurstColor, flash.flashBurstColor, t);
+  return out;
+}
+
+export function getBossFormVisualProfile(
+  formIndex: BossFormIndex | number,
+  flashVisible: boolean,
+  tidebringerId?: string,
+  flashIntensity?: number,
+): BossFormVisualProfile {
+  const normalized = normalizeBossFormIndex(formIndex);
+  if (!flashVisible) {
+    return lookupFrozenBossFormVisualProfile(normalized, false, tidebringerId);
+  }
+  if (flashIntensity === undefined) {
+    return lookupFrozenBossFormVisualProfile(normalized, true, tidebringerId);
+  }
+  const t = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 1;
+  if (t <= 0) {
+    return lookupFrozenBossFormVisualProfile(normalized, false, tidebringerId);
+  }
+  if (t >= 1) {
+    return lookupFrozenBossFormVisualProfile(normalized, true, tidebringerId);
+  }
+  return fillBossFormVisualProfile(
+    createBossFormVisualProfileScratch(),
+    normalized,
+    t,
+    tidebringerId,
+  );
 }
 
 export function getBossPhaseNotches(tidebringerId?: string): readonly number[] {
@@ -1320,6 +1491,7 @@ export class BossPresentationController {
   private readonly state: BossPresentationState;
   private readonly walkInScratch: MutableBossWalkInLayout;
   private readonly lawTelegraphInputScratch: MutableAshencrownLawTelegraphInput;
+  private readonly barProfileScratch: MutableBossFormVisualProfile;
 
   private lastTide: number | null = null;
   private lastTideTick = -1;
@@ -1398,6 +1570,8 @@ export class BossPresentationController {
       lawCycleRemainingSec: undefined,
       nextLawKind: null,
     };
+
+    this.barProfileScratch = createBossFormVisualProfileScratch();
 
     this.warningState = {
       warningActive: false,
@@ -1564,15 +1738,34 @@ export class BossPresentationController {
     if (bar.visible) {
       bar.formIndex = this.lastBossFormIndex;
       bar.formLabel = getBossFormLabel(this.lastBossFormIndex, this.lastBossTidebringerId);
-      bar.profile = getBossFormVisualProfile(
+      bar.profile = this.resolveBarProfile(
         this.lastBossFormIndex,
-        effectiveFlashVisible,
+        effectiveFlashVisible ? flashIntensity : 0,
         this.lastBossTidebringerId,
       );
       this.syncPhaseOutputs(flashEnabled, flashIntensity);
     }
 
     return this.state;
+  }
+
+  private resolveBarProfile(
+    formIndex: BossFormIndex,
+    effectiveFlashIntensity: number,
+    tidebringerId: string | undefined,
+  ): BossFormVisualProfile {
+    if (effectiveFlashIntensity <= 0) {
+      return lookupFrozenBossFormVisualProfile(formIndex, false, tidebringerId);
+    }
+    if (effectiveFlashIntensity >= 1) {
+      return lookupFrozenBossFormVisualProfile(formIndex, true, tidebringerId);
+    }
+    return fillBossFormVisualProfile(
+      this.barProfileScratch,
+      formIndex,
+      effectiveFlashIntensity,
+      tidebringerId,
+    );
   }
 
   private clearFiredHornBossIds(): void {
@@ -2155,7 +2348,11 @@ export class BossPresentationController {
     const bar = this.barState;
     bar.formIndex = toForm;
     bar.formLabel = getBossFormLabel(toForm, tidebringerId);
-    bar.profile = getBossFormVisualProfile(toForm, flashVisible, tidebringerId);
+    bar.profile = this.resolveBarProfile(
+      toForm,
+      flashVisible ? clamp01(flashIntensity) : 0,
+      tidebringerId,
+    );
     bar.justShiftedPhase = true;
     resetAshencrownLawTelegraphState(bar.lawTelegraph);
     this.syncPhaseOutputs(flashEnabled, flashIntensity);
@@ -2213,6 +2410,7 @@ export class BossPresentationController {
   ): void {
     const bar = this.barState;
     const flashVisible = flashEnabled && flashIntensity > 0 && !this.lastReducedMotion;
+    const effectiveFlashIntensity = flashVisible ? clamp01(flashIntensity) : 0;
 
     if (bossAlive && activeBoss !== null) {
       const hpMax = Math.max(1, sanitizeFinite(activeBoss.maxHp, 1));
@@ -2365,7 +2563,7 @@ export class BossPresentationController {
       bar.displayName = this.cachedDisplayName;
       bar.formIndex = effectiveFormIndex;
       bar.formLabel = getBossFormLabel(effectiveFormIndex, tbId);
-      bar.profile = getBossFormVisualProfile(effectiveFormIndex, flashVisible, tbId);
+      bar.profile = this.resolveBarProfile(effectiveFormIndex, effectiveFlashIntensity, tbId);
       bar.hpRatio = hpRatio;
       bar.hpTrailRatio = clamp(this.hpTrailRatio, hpRatio, 1);
       bar.shieldRatio = shieldRatio;
@@ -2424,9 +2622,9 @@ export class BossPresentationController {
       bar.hpTrailRatio = clamp01(this.hpTrailRatio);
       bar.shieldRatio = 0;
       bar.shieldCurrent = 0;
-      bar.profile = getBossFormVisualProfile(
+      bar.profile = this.resolveBarProfile(
         this.lastBossFormIndex,
-        flashVisible,
+        effectiveFlashIntensity,
         this.lastBossTidebringerId,
       );
       resetAshencrownLawTelegraphState(bar.lawTelegraph);
@@ -2456,9 +2654,9 @@ export class BossPresentationController {
         bar.hpTrailRatio = clamp01(this.hpTrailRatio);
         bar.shieldRatio = 0;
         bar.shieldCurrent = 0;
-        bar.profile = getBossFormVisualProfile(
+        bar.profile = this.resolveBarProfile(
           this.lastBossFormIndex,
-          flashVisible,
+          effectiveFlashIntensity,
           this.lastBossTidebringerId,
         );
         resetAshencrownLawTelegraphState(bar.lawTelegraph);
@@ -2492,7 +2690,7 @@ export class BossPresentationController {
       bar.displayName = this.cachedDisplayName;
       bar.formIndex = 1;
       bar.formLabel = getBossFormLabel(1, tbId);
-      bar.profile = getBossFormVisualProfile(1, flashVisible, tbId);
+      bar.profile = this.resolveBarProfile(1, effectiveFlashIntensity, tbId);
       bar.notches = getBossPhaseNotches(tbId);
     } else {
       bar.displayName = GENERIC_BOSS_TITLE;
