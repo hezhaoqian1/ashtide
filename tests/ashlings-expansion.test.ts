@@ -72372,4 +72372,473 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
   });
+
+  describe('98. [Commit 35AT] 41d8bbd0 #3 non-flash hit-cue global 2-Pass & #6 heat-bolt trail projHudClip', () => {
+    it('98.1 [41d8bbd0 #3 · P1] drawAsher non-flash hit-cue emits strict global 2-Pass (all 0x0d1015 dark backings < all bright foregrounds) for #7 slag-aegis, #11 cinder-brood & #10 flare-skitter, plus direct passMode backing/core/both unit coverage', () => {
+      const hwClip = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y };
+
+      // 1A. Direct unit coverage for passMode ('backing' | 'core' | 'both' | omitted) on both shield non-flash helpers
+      for (const [fnName, drawFn, expectedTrisPerPass] of [
+        ['drawSlagAegisShieldNonFlashCue', drawSlagAegisShieldNonFlashCue, 12],
+        ['drawCinderBroodShieldNonFlashCue', drawCinderBroodShieldNonFlashCue, 8],
+      ] as const) {
+        const gDefault = new RecordingWebGLGraphics();
+        const gBoth = new RecordingWebGLGraphics();
+        const gBack = new RecordingWebGLGraphics();
+        const gCore = new RecordingWebGLGraphics();
+
+        drawFn(gDefault, 270, 400, 20, 0.85, hwClip);
+        drawFn(gBoth, 270, 400, 20, 0.85, hwClip, 'both');
+        drawFn(gBack, 270, 400, 20, 0.85, hwClip, 'backing');
+        drawFn(gCore, 270, 400, 20, 0.85, hwClip, 'core');
+
+        expect(gDefault.strokePathCount, `${fnName} default: 0 strokePath`).toBe(0);
+        expect(gBoth.strokePathCount, `${fnName} both: 0 strokePath`).toBe(0);
+        expect(gBack.strokePathCount, `${fnName} backing: 0 strokePath`).toBe(0);
+        expect(gCore.strokePathCount, `${fnName} core: 0 strokePath`).toBe(0);
+
+        expect(gBack.triangles, `${fnName} backing tri count`).toHaveLength(expectedTrisPerPass);
+        expect(gCore.triangles, `${fnName} core tri count`).toHaveLength(expectedTrisPerPass);
+        expect(gBoth.triangles, `${fnName} both tri count`).toHaveLength(expectedTrisPerPass * 2);
+        expect(gDefault.triangles, `${fnName} default === both`).toEqual(gBoth.triangles);
+        expect([...gBack.triangles, ...gCore.triangles], `${fnName} backing + core === both`).toEqual(gBoth.triangles);
+
+        for (const tri of gBack.triangles) {
+          expect(tri.color, `${fnName} backing emits only 0x0d1015`).toBe(0x0d1015);
+          expect(tri.alpha).toBeCloseTo(0.85 * 0.72, 6);
+        }
+        for (const tri of gCore.triangles) {
+          expect(tri.color, `${fnName} core emits only SLAG_AEGIS_NON_FLASH_CUE_HEX`).toBe(
+            SLAG_AEGIS_NON_FLASH_CUE_HEX,
+          );
+          expect(tri.alpha).toBeCloseTo(0.85, 6);
+        }
+
+        // Strict clip bounds check near highway walls & defense line for all pass modes
+        for (const mode of ['backing', 'core', 'both'] as const) {
+          for (const [ex, ey] of [
+            [ROAD_LEFT + 12, 400],
+            [ROAD_RIGHT - 12, 400],
+            [270, DEFENSE_LINE_Y - 20],
+          ] as const) {
+            const gClip = new RecordingWebGLGraphics();
+            drawFn(gClip, ex, ey, 20, 0.85, hwClip, mode);
+            expect(gClip.strokePathCount).toBe(0);
+            expect(gClip.triangles.length, `${fnName} (${mode}) @(${ex},${ey}) emits clipped tris`).toBeGreaterThan(0);
+            for (const tri of gClip.triangles) {
+              for (const x of [tri.x0, tri.x1, tri.x2]) {
+                expect(x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+                expect(x).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+              }
+              for (const y of [tri.y0, tri.y1, tri.y2]) {
+                expect(y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+                expect(y).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+              }
+            }
+          }
+        }
+      }
+
+      // 1B. Full AshtideScene.drawAsher global 2-Pass verification across #7 slag-aegis, #11 cinder-brood & #10 flare-skitter
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Omit<SceneProbe, 'hitFlashController'> & {
+        hitFlashController: HitFlashController;
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+      };
+
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0 };
+
+        const makeSceneAsher = (
+          id: number,
+          kind: 'slag-aegis' | 'cinder-brood' | 'flare-skitter',
+          archetype: Asher['archetype'],
+          radius: number,
+          shield: number,
+        ): Asher => ({
+          id,
+          kind,
+          name: kind,
+          archetype,
+          x: 270,
+          y: 420,
+          vx: 0,
+          vy: 36,
+          speed: 36,
+          radius,
+          hp: 40,
+          maxHp: 40,
+          armor: 0,
+          shield,
+          maxShield: shield,
+          shieldDamageReduction: shield > 0 ? 0.78 : 0,
+          hardness: shield > 0 ? 0.95 : 0.2,
+          baseHardness: shield > 0 ? 0.95 : 0.2,
+          unshieldedHardness: 0.15,
+          shieldBlocksPierce: shield > 0,
+          kbResist: 0.3,
+          contactDamage: 10,
+          reward: 20,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+        });
+
+        const cases: ReadonlyArray<{
+          readonly label: string;
+          readonly asher: Asher;
+          readonly hasShieldCue: boolean;
+          readonly expectShieldCueTris: number;
+        }> = [
+          {
+            label: '#7 slag-aegis (shielded)',
+            asher: makeSceneAsher(98101, 'slag-aegis', 'armored', 20, 155),
+            hasShieldCue: true,
+            expectShieldCueTris: 12,
+          },
+          {
+            label: '#11 cinder-brood (shielded)',
+            asher: makeSceneAsher(98102, 'cinder-brood', 'armored', 20, 120),
+            hasShieldCue: true,
+            expectShieldCueTris: 8,
+          },
+          {
+            label: '#10 flare-skitter (small r=12)',
+            asher: makeSceneAsher(98103, 'flare-skitter', 'sprinter', 12, 0),
+            hasShieldCue: false,
+            expectShieldCueTris: 0,
+          },
+        ];
+
+        for (const cfg of cases) {
+          const key = s.getEntityIdKey(cfg.asher.id);
+          for (const isHardHit of [true, false] as const) {
+            const expectedCueColor = isHardHit ? 0x9fd4e8 : 0xe6e8ec;
+            s.hitFlashController.reset();
+
+            // Baseline render with no active hitFlash -> exact pre-cue triangle prefix count
+            s.worldGfx.clear();
+            s.drawAsher(s.worldGfx, cfg.asher, 270, 420, 1, 'elite');
+            const baselineLen = s.worldGfx.triangles.length;
+
+            // Trigger fresh non-flash hit cue & advance to progress ≈ 0.05 (suppressedStrobe === false)
+            const durMs = s.hitFlashController.trigger(key, isHardHit ? 0.95 : 0.2, isHardHit);
+            s.hitFlashController.update(Math.max(1, Math.round(durMs * 0.05)));
+            const flashState = s.hitFlashController.getFlashState(key, s.accessibility);
+            expect(flashState.active, `${cfg.label} hard=${isHardHit}: active`).toBe(true);
+            expect(flashState.suppressedStrobe, `${cfg.label} hard=${isHardHit}: suppressedStrobe=false`).toBe(false);
+            expect(flashState.nonFlashCueAlpha, `${cfg.label} hard=${isHardHit}: cueAlpha > 0.01`).toBeGreaterThan(0.01);
+            expect(flashState.progress, `${cfg.label} hard=${isHardHit}: progress ≈ 0.05`).toBeGreaterThan(0.01);
+            expect(flashState.progress, `${cfg.label} hard=${isHardHit}: progress < 0.15`).toBeLessThan(0.15);
+
+            s.worldGfx.clear();
+            s.drawAsher(s.worldGfx, cfg.asher, 270, 420, 1, 'elite');
+            expect(s.worldGfx.strokePathCount, `${cfg.label} hard=${isHardHit}: 0 strokePath`).toBe(0);
+
+            const cueTris = s.worldGfx.triangles.slice(baselineLen);
+            expect(cueTris.length, `${cfg.label} hard=${isHardHit}: non-empty cue triangles`).toBeGreaterThan(24);
+
+            let maxBackIdx = -1;
+            let minFgIdx = Number.POSITIVE_INFINITY;
+            let backCount = 0;
+            let cueColorCount = 0;
+            let shieldCueCount = 0;
+
+            for (let i = 0; i < cueTris.length; i += 1) {
+              const tri = cueTris[i]!;
+              if (tri.color === 0x0d1015) {
+                maxBackIdx = i;
+                backCount += 1;
+              } else {
+                if (i < minFgIdx) minFgIdx = i;
+                if (tri.color === expectedCueColor) {
+                  cueColorCount += 1;
+                } else if (tri.color === SLAG_AEGIS_NON_FLASH_CUE_HEX) {
+                  shieldCueCount += 1;
+                } else {
+                  expect.fail(
+                    `${cfg.label} hard=${isHardHit}: unexpected cue tri color 0x${tri.color.toString(16)}`,
+                  );
+                }
+              }
+              for (const x of [tri.x0, tri.x1, tri.x2]) {
+                expect(x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+                expect(x).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+              }
+              for (const y of [tri.y0, tri.y1, tri.y2]) {
+                expect(y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+                expect(y).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+              }
+            }
+
+            expect(backCount, `${cfg.label} hard=${isHardHit}: dark backing tris present`).toBeGreaterThan(24);
+            expect(cueColorCount, `${cfg.label} hard=${isHardHit}: body+ring foreground tris present`).toBeGreaterThan(24);
+            expect(shieldCueCount, `${cfg.label} hard=${isHardHit}: shield cue foreground tris`).toBe(
+              cfg.expectShieldCueTris,
+            );
+            expect(backCount, `${cfg.label} hard=${isHardHit}: backing tri count matches foreground tri count`).toBe(
+              cueColorCount + shieldCueCount,
+            );
+            expect(
+              maxBackIdx,
+              `${cfg.label} hard=${isHardHit}: strict global 2-Pass maxBackIdx (${maxBackIdx}) < minFgIdx (${minFgIdx})`,
+            ).toBeLessThan(minFgIdx);
+          }
+
+          // 1C. Suppressed-strobe control (rapid 2nd hit within 20ms -> suppressedStrobe === true):
+          //     emits ONLY cueColor hull outline foreground (0 dark backings, 0 shield cue, 0 shrink ring)
+          s.hitFlashController.reset();
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, cfg.asher, 270, 420, 1, 'elite');
+          const supBaselineLen = s.worldGfx.triangles.length;
+
+          s.hitFlashController.trigger(key, 0.95, true);
+          s.hitFlashController.update(20);
+          s.hitFlashController.trigger(key, 0.95, true);
+          const supState = s.hitFlashController.getFlashState(key, s.accessibility);
+          expect(supState.suppressedStrobe, `${cfg.label}: rapid 2nd hit triggers suppressedStrobe`).toBe(true);
+          expect(supState.nonFlashCueAlpha).toBeGreaterThan(0.01);
+
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, cfg.asher, 270, 420, 1, 'elite');
+          const supCueTris = s.worldGfx.triangles.slice(supBaselineLen);
+          expect(supCueTris.length, `${cfg.label}: suppressedStrobe still emits hull outline foreground`).toBeGreaterThan(0);
+          expect(
+            supCueTris.filter((t) => t.color === 0x0d1015).length,
+            `${cfg.label}: suppressedStrobe emits 0 dark backings`,
+          ).toBe(0);
+          expect(
+            supCueTris.filter((t) => t.color === SLAG_AEGIS_NON_FLASH_CUE_HEX).length,
+            `${cfg.label}: suppressedStrobe emits 0 shield non-flash cues`,
+          ).toBe(0);
+          for (const tri of supCueTris) {
+            expect(tri.color, `${cfg.label}: suppressedStrobe emits only cueColor hull outline`).toBe(0x9fd4e8);
+          }
+        }
+      } finally {
+        s.hitFlashController.reset();
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('98.2 [41d8bbd0 #6 · P2] drawHordeSpecialFx switches #8 heat-bolt trail (Pass-1 backing 5.2px, Pass-2 bright/throttled 3.0px & core 1.6px) to projHudClip when targetY >= DEFENSE_LINE_Y while keeping <= 906 and keeping acid / targetY < 820 on ashlingHudClip', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Omit<SceneProbe, 'hordeSpecialFx'> & {
+        hordeSpecialFx: Omit<SceneProbe['hordeSpecialFx'], 'getActiveSpitsView'> & {
+          getActiveSpitsView: () => ReadonlyArray<{
+            readonly sourceX: number;
+            readonly sourceY: number;
+            readonly targetX: number;
+            readonly targetY: number;
+            readonly headY: number;
+            readonly travelProgress: number;
+            readonly muzzleAlpha: number;
+            readonly impactAlpha: number;
+            readonly coreAlpha: number;
+            readonly boltColor: number;
+            readonly coreColor: number;
+            readonly variant: 'acid' | 'heat';
+            readonly bright: boolean;
+          }>;
+        };
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+      };
+      const BOTTOM_BAR_TOP_Y_98 = 906;
+
+      const maxTriY = (tris: readonly RecordedTri[]): number => {
+        let m = Number.NEGATIVE_INFINITY;
+        for (const tri of tris) {
+          m = Math.max(m, tri.y0, tri.y1, tri.y2);
+        }
+        return m;
+      };
+
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+
+        // 2A. Diagonal #8 heat bolt to DEFENSE_LINE_Y (820) at headY ≈ 819.9 (t=189.6ms < 190ms) AND arrival (t=190ms)
+        for (const [fLabel, flashEnabled, flashIntensity] of [
+          ['Flash-ON 100%', true, 1.0],
+          ['Flash-OFF 0%', false, 0],
+        ] as const) {
+          const a11y: AccessibilitySettings = { ...s.accessibility, flashEnabled, flashIntensity };
+          s.accessibility = a11y;
+          const flashVisible = flashEnabled && flashIntensity > 0;
+
+          // At t = 189.6ms: headY ≈ 819.90, travelProgress < 1, muzzleAlpha === 0 (elapsed >= 140ms)
+          s.hordeSpecialFx.reset();
+          s.hordeSpecialFx.triggerSpitterAttack(120, 420, 270, DEFENSE_LINE_Y, a11y, 'heat');
+          s.hordeSpecialFx.update(189.6, a11y);
+          const boltNear = s.hordeSpecialFx.getActiveSpitsView()[0]!;
+          expect(boltNear.variant).toBe('heat');
+          expect(boltNear.bright).toBe(true);
+          expect(boltNear.travelProgress).toBeLessThan(1);
+          expect(boltNear.muzzleAlpha).toBe(0);
+          expect(boltNear.headY).toBeGreaterThan(819.8);
+          expect(boltNear.headY).toBeLessThan(DEFENSE_LINE_Y);
+
+          s.fxGfx.clear();
+          s.drawHordeSpecialFx(s.fxGfx, flashVisible);
+          expect(s.fxGfx.strokePathCount, `2A ${fLabel} t=189.6: 0 strokePath`).toBe(0);
+
+          let maxBackIdx = -1;
+          let minFgIdx = Number.POSITIVE_INFINITY;
+          for (let i = 0; i < s.fxGfx.triangles.length; i += 1) {
+            const tri = s.fxGfx.triangles[i]!;
+            if (tri.color === 0x0d1015) {
+              maxBackIdx = i;
+            } else if (i < minFgIdx) {
+              minFgIdx = i;
+            }
+            for (const x of [tri.x0, tri.x1, tri.x2]) {
+              expect(x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+              expect(x).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+            }
+            for (const y of [tri.y0, tri.y1, tri.y2]) {
+              expect(y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+              expect(y).toBeLessThanOrEqual(BOTTOM_BAR_TOP_Y_98 + 1e-6);
+            }
+          }
+          expect(maxBackIdx).toBeGreaterThanOrEqual(0);
+          expect(maxBackIdx).toBeLessThan(minFgIdx);
+
+          const backTris = s.fxGfx.triangles.filter((t) => t.color === 0x0d1015);
+          const fgTris = s.fxGfx.triangles.filter((t) => t.color !== 0x0d1015);
+          // Pass-1 dark trail backing (5.2px) is exact tris[0..1] (since muzzleAlpha === 0)
+          const pass1TrailMaxY = maxTriY(backTris.slice(0, 2));
+          expect(
+            pass1TrailMaxY,
+            `2A ${fLabel} t=189.6: Pass-1 5.2px dark trail backing extends naturally past 820.5 (got ${pass1TrailMaxY.toFixed(3)})`,
+          ).toBeGreaterThan(820.5);
+          expect(pass1TrailMaxY).toBeLessThanOrEqual(BOTTOM_BAR_TOP_Y_98 + 1e-6);
+
+          // Pass-2 main trail (3.0px) is exact fgTris[0..1]
+          const pass2TrailMaxY = maxTriY(fgTris.slice(0, 2));
+          expect(
+            pass2TrailMaxY,
+            `2A ${fLabel} t=189.6: Pass-2 3.0px trail extends smoothly past 820.3 (got ${pass2TrailMaxY.toFixed(3)})`,
+          ).toBeGreaterThan(820.3);
+          expect(pass2TrailMaxY).toBeLessThanOrEqual(BOTTOM_BAR_TOP_Y_98 + 1e-6);
+
+          if (flashVisible) {
+            // Pass-2 core (1.6px) is exact fgTris[2..3] when flashVisible
+            const pass2CoreMaxY = maxTriY(fgTris.slice(2, 4));
+            expect(
+              pass2CoreMaxY,
+              `2A ${fLabel} t=189.6: Pass-2 1.6px core extends smoothly past 820.15 (got ${pass2CoreMaxY.toFixed(3)})`,
+            ).toBeGreaterThan(820.15);
+            expect(pass2CoreMaxY).toBeLessThanOrEqual(BOTTOM_BAR_TOP_Y_98 + 1e-6);
+          }
+
+          // At t = 190ms (headY === 820.0, travelProgress === 1): Pass-2 bright trail > 820.5 & core > 820.25
+          s.hordeSpecialFx.update(0.4, a11y);
+          s.fxGfx.clear();
+          s.drawHordeSpecialFx(s.fxGfx, flashVisible);
+          const backArr = s.fxGfx.triangles.filter((t) => t.color === 0x0d1015);
+          const fgArr = s.fxGfx.triangles.filter((t) => t.color !== 0x0d1015);
+          expect(maxTriY(backArr.slice(0, 2)), `2A ${fLabel} t=190: Pass-1 backing > 820.8`).toBeGreaterThan(820.8);
+          expect(maxTriY(fgArr.slice(0, 2)), `2A ${fLabel} t=190: Pass-2 trail > 820.5`).toBeGreaterThan(820.5);
+          if (flashVisible) {
+            expect(maxTriY(fgArr.slice(2, 4)), `2A ${fLabel} t=190: Pass-2 core > 820.25`).toBeGreaterThan(820.25);
+          }
+        }
+
+        // 2B. Heat bolt with targetY = DEFENSE_LINE_Y + 15 (835): bright Pass-1/Pass-2/Core AND throttled (!bright) trail all reach > 825 & <= 906
+        {
+          const a11yOn: AccessibilitySettings = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+          s.accessibility = a11yOn;
+
+          // Bright heat bolt to y = 835
+          s.hordeSpecialFx.reset();
+          s.hordeSpecialFx.triggerSpitterAttack(120, 420, 270, DEFENSE_LINE_Y + 15, a11yOn, 'heat');
+          s.hordeSpecialFx.update(189.6, a11yOn);
+          s.fxGfx.clear();
+          s.drawHordeSpecialFx(s.fxGfx, true);
+          expect(s.fxGfx.strokePathCount).toBe(0);
+          const brightBack = s.fxGfx.triangles.filter((t) => t.color === 0x0d1015);
+          const brightFg = s.fxGfx.triangles.filter((t) => t.color !== 0x0d1015);
+          expect(maxTriY(brightBack.slice(0, 2)), '2B bright y=835 Pass-1 dark trail > 825').toBeGreaterThan(825);
+          expect(maxTriY(brightFg.slice(0, 2)), '2B bright y=835 Pass-2 bright trail > 825').toBeGreaterThan(825);
+          expect(maxTriY(brightFg.slice(2, 4)), '2B bright y=835 Pass-2 core > 825').toBeGreaterThan(825);
+          expect(maxTriY(s.fxGfx.triangles), '2B bright y=835 stays <= 906').toBeLessThanOrEqual(
+            BOTTOM_BAR_TOP_Y_98 + 1e-6,
+          );
+
+          // Throttled (!bright) heat bolt to y = 835 (1st bolt upper lane consumes bright cooldown, 2nd bolt at y=835 is throttled)
+          s.hordeSpecialFx.reset();
+          s.hordeSpecialFx.triggerSpitterAttack(200, 300, 200, 420, a11yOn, 'heat');
+          s.hordeSpecialFx.update(10, a11yOn);
+          s.hordeSpecialFx.triggerSpitterAttack(120, 420, 270, DEFENSE_LINE_Y + 15, a11yOn, 'heat');
+          const spits = s.hordeSpecialFx.getActiveSpitsView();
+          expect(spits).toHaveLength(2);
+          expect(spits[0]!.bright).toBe(true);
+          expect(spits[1]!.bright, '2B: 2nd rapid heat bolt is throttled (!bright)').toBe(false);
+
+          s.hordeSpecialFx.update(189.6, a11yOn);
+          s.fxGfx.clear();
+          s.drawHordeSpecialFx(s.fxGfx, true);
+          expect(s.fxGfx.strokePathCount).toBe(0);
+          // 1st bolt is strictly <= 460, so any triangle crossing y > 820 belongs exclusively to the throttled 2nd bolt's Pass-2 trail
+          const throttledTrailTris = s.fxGfx.triangles.filter(
+            (t) => t.color !== 0x0d1015 && Math.max(t.y0, t.y1, t.y2) > DEFENSE_LINE_Y,
+          );
+          expect(throttledTrailTris, '2B throttled !bright trail emits 2 unclipped quad tris past 820').toHaveLength(2);
+          const throttledMaxY = maxTriY(throttledTrailTris);
+          expect(throttledMaxY, '2B throttled !bright trail reaches > 825').toBeGreaterThan(825);
+          expect(throttledMaxY, '2B throttled !bright trail stays <= 906').toBeLessThanOrEqual(
+            BOTTOM_BAR_TOP_Y_98 + 1e-6,
+          );
+
+          // Bottom-bar hard clamp check: heat bolt targeting below 906 stays strictly <= 906
+          s.hordeSpecialFx.reset();
+          s.hordeSpecialFx.triggerSpitterAttack(120, 420, 270, 950, a11yOn, 'heat');
+          s.hordeSpecialFx.update(189.6, a11yOn);
+          s.fxGfx.clear();
+          s.drawHordeSpecialFx(s.fxGfx, true);
+          expect(maxTriY(s.fxGfx.triangles), '2B heat bolt targeting y=950 clamped strictly <= 906').toBeLessThanOrEqual(
+            BOTTOM_BAR_TOP_Y_98 + 1e-6,
+          );
+        }
+
+        // 2C. Controls: non-heat 'acid' spitter bolts (even at targetY >= 820) AND heat bolts with targetY < 820 stay strictly clipped to ashlingHudClip (<= 820)
+        {
+          const a11yOn: AccessibilitySettings = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+          s.accessibility = a11yOn;
+
+          for (const [label, variant, targetY] of [
+            ['acid at targetY=820', 'acid', DEFENSE_LINE_Y],
+            ['acid at targetY=835', 'acid', DEFENSE_LINE_Y + 15],
+            ['heat at targetY=819', 'heat', DEFENSE_LINE_Y - 1],
+          ] as const) {
+            s.hordeSpecialFx.reset();
+            s.hordeSpecialFx.triggerSpitterAttack(120, 420, 270, targetY, a11yOn, variant);
+            s.hordeSpecialFx.update(189.6, a11yOn);
+            s.fxGfx.clear();
+            s.drawHordeSpecialFx(s.fxGfx, true);
+            expect(s.fxGfx.triangles.length, `2C ${label}: emits triangles`).toBeGreaterThan(0);
+            expect(
+              maxTriY(s.fxGfx.triangles),
+              `2C ${label}: stays strictly <= ashlingHudClip.maxY (${DEFENSE_LINE_Y})`,
+            ).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+          }
+        }
+      } finally {
+        s.hordeSpecialFx.reset();
+        s.events.emit('shutdown');
+      }
+    });
+  });
 });

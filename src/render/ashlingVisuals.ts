@@ -3493,6 +3493,7 @@ export function drawSlagAegisShieldNonFlashCue(
   r: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
+  passMode: AshlingFxPoolPassMode = 'both',
 ): void {
   if (
     !Number.isFinite(cx) ||
@@ -3508,32 +3509,36 @@ export function drawSlagAegisShieldNonFlashCue(
     return;
   }
   const safeAlpha = clamp01(alpha);
-  drawBarricadeStripFast(
-    g,
-    cx,
-    cy,
-    r,
-    BARRICADE_PROW_POS_7,
-    BARRICADE_PROW_NORM_7,
-    3.2,
-    7.4,
-    0x0d1015,
-    safeAlpha * 0.72,
-    clipBounds,
-  );
-  drawBarricadeStripFast(
-    g,
-    cx,
-    cy,
-    r,
-    BARRICADE_PROW_POS_7,
-    BARRICADE_PROW_NORM_7,
-    4.2,
-    6.4,
-    SLAG_AEGIS_NON_FLASH_CUE_HEX,
-    safeAlpha,
-    clipBounds,
-  );
+  if (passMode !== 'core') {
+    drawBarricadeStripFast(
+      g,
+      cx,
+      cy,
+      r,
+      BARRICADE_PROW_POS_7,
+      BARRICADE_PROW_NORM_7,
+      3.2,
+      7.4,
+      0x0d1015,
+      safeAlpha * 0.72,
+      clipBounds,
+    );
+  }
+  if (passMode !== 'backing') {
+    drawBarricadeStripFast(
+      g,
+      cx,
+      cy,
+      r,
+      BARRICADE_PROW_POS_7,
+      BARRICADE_PROW_NORM_7,
+      4.2,
+      6.4,
+      SLAG_AEGIS_NON_FLASH_CUE_HEX,
+      safeAlpha,
+      clipBounds,
+    );
+  }
 }
 
 /**
@@ -6690,6 +6695,7 @@ export function drawCinderBroodShieldNonFlashCue(
   r: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
+  passMode: AshlingFxPoolPassMode = 'both',
 ): void {
   if (
     !Number.isFinite(cx) ||
@@ -6705,32 +6711,36 @@ export function drawCinderBroodShieldNonFlashCue(
     return;
   }
   const safeAlpha = clamp01(alpha);
-  drawBarricadeStripFast(
-    g,
-    cx,
-    cy,
-    r,
-    CINDER_BROOD_PROW_POS_5,
-    CINDER_BROOD_PROW_NORM_5,
-    2.2,
-    6.4,
-    0x0d1015,
-    safeAlpha * 0.72,
-    clipBounds,
-  );
-  drawBarricadeStripFast(
-    g,
-    cx,
-    cy,
-    r,
-    CINDER_BROOD_PROW_POS_5,
-    CINDER_BROOD_PROW_NORM_5,
-    3.2,
-    5.4,
-    SLAG_AEGIS_NON_FLASH_CUE_HEX,
-    safeAlpha,
-    clipBounds,
-  );
+  if (passMode !== 'core') {
+    drawBarricadeStripFast(
+      g,
+      cx,
+      cy,
+      r,
+      CINDER_BROOD_PROW_POS_5,
+      CINDER_BROOD_PROW_NORM_5,
+      2.2,
+      6.4,
+      0x0d1015,
+      safeAlpha * 0.72,
+      clipBounds,
+    );
+  }
+  if (passMode !== 'backing') {
+    drawBarricadeStripFast(
+      g,
+      cx,
+      cy,
+      r,
+      CINDER_BROOD_PROW_POS_5,
+      CINDER_BROOD_PROW_NORM_5,
+      3.2,
+      5.4,
+      SLAG_AEGIS_NON_FLASH_CUE_HEX,
+      safeAlpha,
+      clipBounds,
+    );
+  }
 }
 
 /**

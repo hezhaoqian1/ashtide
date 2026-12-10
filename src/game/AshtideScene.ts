@@ -35777,17 +35777,27 @@ export class AshtideScene extends Phaser.Scene {
             HULL_VERTS_SCRATCH,
           );
           const cueClipBounds = bodyClip;
+          const hasSlagNonFlashShield = isArmored && asher.kind === 'slag-aegis' && asher.shield > 0;
+          const hasBroodNonFlashShield =
+            !hasSlagNonFlashShield && asher.kind === 'cinder-brood' && asher.shield > 0;
           if (!controlledFlash.suppressedStrobe) {
+            // Pass 1: ALL 0x0d1015 dark backings strictly before ANY bright foreground
             strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, cueCount, 3.2, 0x0d1015, cueAlpha * 0.72, cueClipBounds);
-          }
-          strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, cueCount, 2, cueColor, cueAlpha, cueClipBounds);
-          if (!controlledFlash.suppressedStrobe) {
-            if (isArmored && asher.kind === 'slag-aegis' && asher.shield > 0) {
-              drawSlagAegisShieldNonFlashCue(g, cx, cy, r, cueAlpha, cueClipBounds);
-            } else if (asher.kind === 'cinder-brood' && asher.shield > 0) {
-              drawCinderBroodShieldNonFlashCue(g, cx, cy, r, cueAlpha, cueClipBounds);
+            if (hasSlagNonFlashShield) {
+              drawSlagAegisShieldNonFlashCue(g, cx, cy, r, cueAlpha, cueClipBounds, 'backing');
+            } else if (hasBroodNonFlashShield) {
+              drawCinderBroodShieldNonFlashCue(g, cx, cy, r, cueAlpha, cueClipBounds, 'backing');
             }
             drawPrecomputedRingFast(g, cx, cy, shrinkRadius, 12, 3, 0x0d1015, cueAlpha * 0.72, cueClipBounds);
+          }
+          // Pass 2: ALL bright foreground cues strictly after Pass 1
+          strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, cueCount, 2, cueColor, cueAlpha, cueClipBounds);
+          if (!controlledFlash.suppressedStrobe) {
+            if (hasSlagNonFlashShield) {
+              drawSlagAegisShieldNonFlashCue(g, cx, cy, r, cueAlpha, cueClipBounds, 'core');
+            } else if (hasBroodNonFlashShield) {
+              drawCinderBroodShieldNonFlashCue(g, cx, cy, r, cueAlpha, cueClipBounds, 'core');
+            }
             drawPrecomputedRingFast(g, cx, cy, shrinkRadius, 12, 1.6, cueColor, cueAlpha, cueClipBounds);
           }
         }
@@ -38976,6 +38986,10 @@ export class AshtideScene extends Phaser.Scene {
         );
       }
       if (bolt.trailAlpha > 0.01) {
+        const boltTrailClip =
+          isHeatBolt && bolt.targetY >= DEFENSE_LINE_Y
+            ? projHudClip
+            : ashlingHudClip;
         const drawTrailAlpha = isHeatBolt ? boostHeatBoltAlpha(bolt.trailAlpha) : bolt.trailAlpha;
         const trailBackAlpha = clamp(drawTrailAlpha * 1.65, 0, 0.88);
         fillThickLineFast(
@@ -38987,15 +39001,11 @@ export class AshtideScene extends Phaser.Scene {
           5.2,
           0x0d1015,
           trailBackAlpha,
-          ashlingHudClip,
+          boltTrailClip,
         );
         if (bolt.travelProgress < 1) {
-          const headClip =
-            isHeatBolt && bolt.targetY >= DEFENSE_LINE_Y
-              ? projHudClip
-              : ashlingHudClip;
           fx.fillStyle(0x0d1015, trailBackAlpha);
-          fillPolyDisk(fx, bolt.headX, bolt.headY, 6.4, 8, headClip);
+          fillPolyDisk(fx, bolt.headX, bolt.headY, 6.4, 8, boltTrailClip);
         }
       }
       if (impactBright && bolt.impactAlpha > 0.01) {
@@ -39271,6 +39281,10 @@ export class AshtideScene extends Phaser.Scene {
         );
       }
       if (bolt.trailAlpha > 0.01) {
+        const boltTrailClip =
+          isHeatBolt && bolt.targetY >= DEFENSE_LINE_Y
+            ? projHudClip
+            : ashlingHudClip;
         const drawTrailAlpha = boostHeat
           ? boostHeatBoltAlpha(bolt.trailAlpha)
           : boltBright
@@ -39285,7 +39299,7 @@ export class AshtideScene extends Phaser.Scene {
           3.0,
           drawBoltColor,
           drawTrailAlpha,
-          ashlingHudClip,
+          boltTrailClip,
         );
         if (boltBright && effFlash > 0 && bolt.coreAlpha > 0.01) {
           fillThickLineFast(
@@ -39297,19 +39311,15 @@ export class AshtideScene extends Phaser.Scene {
             1.6,
             bolt.coreColor,
             bolt.coreAlpha,
-            ashlingHudClip,
+            boltTrailClip,
           );
         }
         if (boltBright && bolt.travelProgress < 1) {
-          const headClip =
-            isHeatBolt && bolt.targetY >= DEFENSE_LINE_Y
-              ? projHudClip
-              : ashlingHudClip;
           fx.fillStyle(drawBoltColor, drawTrailAlpha);
-          fillPolyDisk(fx, bolt.headX, bolt.headY, 4.4, 8, headClip);
+          fillPolyDisk(fx, bolt.headX, bolt.headY, 4.4, 8, boltTrailClip);
           if (effFlash > 0 && bolt.coreAlpha > 0.01) {
             fx.fillStyle(bolt.coreColor, bolt.coreAlpha);
-            fillPolyDisk(fx, bolt.headX, bolt.headY, 2.2, 6, headClip);
+            fillPolyDisk(fx, bolt.headX, bolt.headY, 2.2, 6, boltTrailClip);
           }
         }
       }
