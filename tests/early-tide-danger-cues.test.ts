@@ -416,16 +416,27 @@ interface SceneProbe {
   drawAshlingDebutBanner(g: unknown): void;
 }
 
-function makeFakeAsher(kind: string, y: number, radius: number, hp = 30) {
+function makeFakeAsher(kind: string, y: number, radius: number, hp = 30, x = 270) {
   return {
-    id: 9000 + Math.trunc(y),
+    id: 9000 + Math.trunc(y) + Math.trunc(x),
     kind,
     hp,
     maxHp: hp,
     shield: 0,
     maxShield: 0,
-    x: 270,
+    x,
     y,
+    vx: 0,
+    vy: 12,
+    speed: 12,
+    armor: 0,
+    reward: 12,
+    contactDamage: 8,
+    archetype: kind === 'ember-spitter' ? 'spitter' : kind === 'cinder-dart' ? 'sprinter' : 'crawler',
+    isBoss: false,
+    isSplit: false,
+    rangedCooldown: 600,
+    stopY: 260,
     radius,
   } as unknown as SimState['ashers'][number];
 }
@@ -988,6 +999,322 @@ describe('R3-A Early-Tide (T1-T3) Danger Micro-Cues (zero modal, isolated from e
     expect(seenOrder).toEqual(['ember-spitter', 'fissure-husk']);
     expect(s.ashlingDebutTitleLabel.visible).toBe(true);
     expect(s.ashlingDebutTitleLabel.text).toBe('危险灰者 · 裂腔母灰');
+
+    s.events.emit('shutdown');
+  });
+
+  it('7. [Repro R3-A x R1-B P1-A] Opening tide banner expiry same-frame race: R1-B near-overheat rescue wins over R3-A early cue, and R3-A plays cleanly after cooldown', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: {
+        completed: false,
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: false,
+      },
+    });
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+
+    // Complete 3-step onboarding within Run 1 so startedAsNewPlayer stays true for T2-T3 thermal rescue
+    s.onboardingFlow.recordAimMove(200, 400);
+    s.onboardingFlow.recordAimMove(320, 400);
+    s.onboardingFlow.recordHit(1);
+    s.onboardingFlow.recordThrottleChange();
+    s.onboardingFlow.recordCardPicked();
+    s.onboardingFlow.step(1500, 'combat', false); // expire '✓ 上手完成' toast
+
+    // Enter Tide 2 combat with opening banner about to expire (20ms left), turret already near-overheat at Tier 2,
+    // and live cinder-dart already below clearY.
+    s.sim.tide = 2;
+    s.sim.phase = 'combat';
+    s.sim.turret.throttleTier = 2;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+    s.sim.turret.overheated = false;
+    s.sim.ashers = [makeFakeAsher('cinder-dart', ASHLING_DEBUT_CLEAR_Y + 28, 11, 500, 120)];
+    s.bannerTimerMs = 20;
+
+    // One real scene.update() expires bannerTimerMs -> R1-B MUST beat R3-A on the exact same frame!
+    scene.update(1050, 50);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(false);
+
+    // Downshift resolves thermal rescue -> after confirm toast clears, cinder-dart danger cue plays cleanly
+    s.sim.turret.throttleTier = 0;
+    s.onboardingFlow.recordThrottleDown(0.92, false, 0, 'combat');
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+    advanceSceneMs(scene, 1400, 50);
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(true);
+    expect(s.ashlingDebutBanner.getViewState().ashlingId).toBe('cinder-dart');
+
+    s.events.emit('shutdown');
+  });
+
+  it('8. [Repro R3-A x R1-B P1-B] Same-tick race inside fixed sim loop: turret crossing >=88% heat on the exact tick ember-spitter clears clearY lets R1-B win before R3-A', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: {
+        completed: false,
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: false,
+      },
+    });
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+
+    s.onboardingFlow.recordAimMove(200, 400);
+    s.onboardingFlow.recordAimMove(320, 400);
+    s.onboardingFlow.recordHit(1);
+    s.onboardingFlow.recordThrottleChange();
+    s.onboardingFlow.recordCardPicked();
+    s.onboardingFlow.step(1500, 'combat', false);
+
+    // Clear opening banner first while heat is low and no early species is present
+    s.sim.tide = 3;
+    s.sim.phase = 'combat';
+    s.sim.ashers = [];
+    s.sim.tideState.pendingSpawns = [];
+    s.bannerTimerMs = 0;
+    scene.update(1000, 16);
+
+    // Set up exact same-tick crossing:
+    // - Heat starts just below 88% (0.875) at Tier 2 with fireCooldown=0 so the upcoming sim tick fires & crosses >=88%
+    // - An ember-spitter starts just above clearY (y - r = 123.5 < 124) with downward speed so the same tick crosses clearY
+    s.sim.turret.throttleTier = 2;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.875;
+    s.sim.turret.overheated = false;
+    s.sim.turret.fireCooldown = 0;
+    const spitter = {
+      ...makeFakeAsher('ember-spitter', ASHLING_DEBUT_CLEAR_Y + 13.5, 14, 30),
+      vx: 0,
+      vy: 60,
+      speed: 60,
+      armor: 0,
+      reward: 12,
+      contactDamage: 8,
+      archetype: 'spitter',
+      isBoss: false,
+      isSplit: false,
+      rangedCooldown: 120,
+      stopY: 260,
+    } as unknown as SimState['ashers'][number];
+    s.sim.ashers = [spitter];
+
+    // One real frame (20ms => 1 fixed 16.67ms tick)
+    scene.update(1020, 20);
+    expect(s.sim.turret.heat / s.sim.turret.spec.maxHeat).toBeGreaterThanOrEqual(0.88);
+    expect(spitter.y - spitter.radius).toBeGreaterThanOrEqual(ASHLING_DEBUT_CLEAR_Y);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(false);
+
+    s.events.emit('shutdown');
+  });
+
+  it('9. [Repro R3-A x R1-B P1-C & P2] Urgent T2-T3 overheat lockout preempts active early-tide cue without 3.6s starvation, requeues early cue if interrupted before half-hold, leaves veteran & T6+ debuts untouched, and clears pending masks on tide_clear', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: {
+        completed: false,
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: false,
+      },
+    });
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+
+    s.onboardingFlow.recordAimMove(200, 400);
+    s.onboardingFlow.recordAimMove(320, 400);
+    s.onboardingFlow.recordHit(1);
+    s.onboardingFlow.recordThrottleChange();
+    s.onboardingFlow.recordCardPicked();
+    s.onboardingFlow.step(1500, 'combat', false);
+
+    // 1. Trigger ember-spitter early-tide danger cue cleanly on Tide 3
+    s.sim.tide = 3;
+    s.sim.phase = 'combat';
+    s.bannerTimerMs = 0;
+    s.sim.turret.throttleTier = 2;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.4;
+    s.sim.turret.overheated = false;
+    s.sim.ashers = [makeFakeAsher('ember-spitter', ASHLING_DEBUT_CLEAR_Y + 26, 14, 30)];
+    s.sim.tideState.pendingSpawns = [];
+
+    scene.update(1050, 50);
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(true);
+    expect(s.ashlingDebutBanner.getViewState().ashlingId).toBe('ember-spitter');
+    expect(s.ashlingDebutTitleLabel.visible).toBe(true);
+
+    // 2. 250ms into the 3.6s early cue, new player enters overheat lockout at Tier 2 ->
+    // R1-B overheat rescue MUST immediately preempt instead of starving for 3.35s!
+    scene.update(1300, 250);
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(true);
+    s.sim.turret.overheated = true;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+    s.sim.turret.throttleTier = 2;
+    scene.update(1350, 50);
+
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(false);
+    expect(s.ashlingDebutTitleLabel.visible).toBe(false);
+    expect(s.onboardingPromptLabel.visible).toBe(true);
+    expect(s.onboardingPromptLabel.text).toContain('过热锁死');
+
+    // 3. Even if all ember-spitters die while overheat rescue is active (only an unrelated crawler remains),
+    // the requeued fallback bit delivers the ember-spitter cue cleanly once player cools down & confirm toast expires
+    s.sim.ashers = [makeFakeAsher('ash-crawler', 260, 14, 500, 120)];
+    s.sim.turret.throttleTier = 0;
+    s.sim.turret.overheated = false;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.3;
+    s.onboardingFlow.recordThrottleDown(0.3, false, 0, 'combat');
+    advanceSceneMs(scene, 1400, 50);
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(true);
+    expect(s.ashlingDebutBanner.getViewState().ashlingId).toBe('ember-spitter');
+
+    // 4. P2: tide_clear clears both pendingDebutFallbackKind & pendingEarlyDebutFallbackMask
+    s.pendingDebutFallbackKind = 'slag-aegis';
+    s.pendingEarlyDebutFallbackMask = 1 | 2;
+    s.consumeSimEvents([{ type: 'tide_clear', tick: 200, tide: 3 }]);
+    expect(s.pendingDebutFallbackKind).toBe('');
+    expect(s.pendingEarlyDebutFallbackMask).toBe(0);
+
+    // 5. T6+ expansion debut (slag-aegis) is NEVER preempted by overheat lockout
+    s.sim.tide = 6;
+    s.sim.phase = 'combat';
+    s.bannerTimerMs = 0;
+    s.sim.ashers = [makeFakeAsher('slag-aegis', ASHLING_DEBUT_CLEAR_Y + 26, 20, 42)];
+    s.checkAshlingDebutEmergence();
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(true);
+    expect(s.ashlingDebutBanner.getViewState().ashlingId).toBe('slag-aegis');
+    s.sim.turret.overheated = true;
+    s.sim.turret.throttleTier = 2;
+    scene.update(3000, 50);
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(true);
+    expect(s.ashlingDebutBanner.getViewState().ashlingId).toBe('slag-aegis');
+
+    s.events.emit('shutdown');
+
+    // 6. Veteran player (completed=true at run start) overheating during early cue does NOT dismiss early cue
+    const vetScene = new AshtideScene();
+    vetScene.getMetaStore().resetForTesting({
+      onboarding: {
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      },
+    });
+    vetScene.create();
+    const v = vetScene as unknown as SceneProbe;
+    v.sim.tide = 3;
+    v.sim.phase = 'combat';
+    v.bannerTimerMs = 0;
+    v.sim.ashers = [makeFakeAsher('ember-spitter', ASHLING_DEBUT_CLEAR_Y + 26, 14, 30)];
+    v.sim.tideState.pendingSpawns = [];
+    vetScene.update(1050, 50);
+    expect(v.ashlingDebutBanner.getViewState().active).toBe(true);
+    expect(v.ashlingDebutBanner.getViewState().ashlingId).toBe('ember-spitter');
+    v.sim.turret.overheated = true;
+    v.sim.turret.throttleTier = 2;
+    vetScene.update(1100, 50);
+    expect(v.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(v.ashlingDebutBanner.getViewState().active).toBe(true);
+    expect(v.ashlingDebutBanner.getViewState().ashlingId).toBe('ember-spitter');
+    v.events.emit('shutdown');
+  });
+
+  it('10. [R2 Audit P1/P2] Fallback tier-0 downshift during overheat_lock preserves confirm toast & defers early cue, and controller preemptEarlyTideBanner enforces T6+ immunity and half-hold requeue boundary', () => {
+    // 1. Direct controller unit verification: T6+ expansion debut immunity & <1690ms vs >=1690ms requeue boundary
+    const ctrl = new AshlingDebutBannerController();
+    expect(
+      ctrl.onSpeciesEmerged(
+        6,
+        [{ kind: 'slag-aegis', hp: 42, y: ASHLING_DEBUT_CLEAR_Y + 25, radius: 20 }],
+        ASHLING_DEBUT_CLEAR_Y,
+        false,
+      ),
+    ).toBe(true);
+    expect(ctrl.isEarlyTideActive()).toBe(false);
+    expect(ctrl.preemptEarlyTideBanner()).toBeNull();
+    expect(ctrl.getViewState().active).toBe(true);
+    expect(ctrl.getViewState().ashlingId).toBe('slag-aegis');
+
+    // Early-tide cue interrupted before half-hold (< 1690ms) returns species ID & allows re-trigger
+    ctrl.reset();
+    expect(ctrl.onEarlySpeciesEngaged(3, 'ember-spitter', false)).toBe(true);
+    expect(ctrl.isEarlyTideActive()).toBe(true);
+    ctrl.update(ASHLING_DEBUT_FADE_IN_MS + ASHLING_DEBUT_HOLD_MS * 0.5 - 10);
+    expect(ctrl.preemptEarlyTideBanner()).toBe('ember-spitter');
+    expect(ctrl.getViewState().active).toBe(false);
+    expect(ctrl.isEarlyTideActive()).toBe(false);
+    expect(ctrl.onEarlySpeciesEngaged(3, 'ember-spitter', false)).toBe(true);
+
+    // Early-tide cue interrupted at/after half-hold (>= 1690ms) returns null & stays deduplicated
+    ctrl.update(ASHLING_DEBUT_FADE_IN_MS + ASHLING_DEBUT_HOLD_MS * 0.5);
+    expect(ctrl.preemptEarlyTideBanner()).toBeNull();
+    expect(ctrl.getViewState().active).toBe(false);
+    expect(ctrl.onEarlySpeciesEngaged(3, 'ember-spitter', false)).toBe(false);
+    expect(
+      ctrl.onEarlySpeciesEmerged(
+        3,
+        [{ kind: 'ember-spitter', hp: 30, y: ASHLING_DEBUT_CLEAR_Y + 24, radius: 14 }],
+        ASHLING_DEBUT_CLEAR_Y,
+        false,
+      ),
+    ).toBe(false);
+
+    // 2. Scene P1 regression: overheat_lock active -> external/fallback sim.turret.throttleTier=0 ->
+    // updateVisualEffects runs recordThrottleDown BEFORE syncOnboardingThermalRescueState so confirm toast is NOT swallowed
+    // and waiting ember-spitter stays deferred until the confirm toast finishes!
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: {
+        completed: false,
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: false,
+      },
+    });
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+
+    s.onboardingFlow.recordAimMove(200, 400);
+    s.onboardingFlow.recordAimMove(320, 400);
+    s.onboardingFlow.recordHit(1);
+    s.onboardingFlow.recordThrottleChange();
+    s.onboardingFlow.recordCardPicked();
+    s.onboardingFlow.step(1500, 'combat', false);
+
+    s.sim.tide = 3;
+    s.sim.phase = 'combat';
+    s.bannerTimerMs = 0;
+    s.sim.tideState.pendingSpawns = [];
+    s.sim.ashers = [makeFakeAsher('ash-crawler', 260, 14, 500, 120)];
+    s.sim.turret.throttleTier = 2;
+    s.sim.turret.overheated = true;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+
+    // Seed lastKnownThrottleTier = 2 and activate overheat_lock rescue
+    scene.update(1050, 50);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+    expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(110);
+
+    // Now place a live ember-spitter below clearY and mutate throttleTier directly to 0 (non-event fallback path)
+    s.sim.ashers.push(makeFakeAsher('ember-spitter', ASHLING_DEBUT_CLEAR_Y + 26, 14, 500, 140));
+    s.sim.turret.throttleTier = 0;
+    scene.update(1100, 50);
+
+    // Confirm toast MUST appear (not swallowed!) and ember-spitter MUST remain deferred
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(true);
+    expect(s.onboardingConfirmLabel.text).toBe('控温生效 · 省热档可边打边冷');
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(false);
+
+    // After confirm toast expires (1100ms), ember-spitter danger cue fires cleanly
+    advanceSceneMs(scene, 1300, 50);
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(true);
+    expect(s.ashlingDebutBanner.getViewState().ashlingId).toBe('ember-spitter');
 
     s.events.emit('shutdown');
   });

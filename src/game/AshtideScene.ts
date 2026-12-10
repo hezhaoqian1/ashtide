@@ -4876,6 +4876,7 @@ export class AshtideScene extends Phaser.Scene {
           }
           const triggeredHitstop = this.consumeSimEvents(events);
           this.detectAshlingShieldShatters();
+          this.syncOnboardingThermalRescueState();
           this.checkAshlingDebutEmergence();
           this.seedHpTrails();
           const phaseAfterTick = this.getSimPhase();
@@ -12300,6 +12301,8 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'tide_clear': {
+          this.pendingDebutFallbackKind = '';
+          this.pendingEarlyDebutFallbackMask = 0;
           if (this.ashlingDebutBanner.getViewState().active) {
             this.ashlingDebutBanner.dismiss();
             this.hideAshlingDebutLabels();
@@ -14486,36 +14489,6 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    if (this.sim.phase === 'combat' || this.sim.phase === 'intermission') {
-      const bossWarn = this.bossPresentation.getState().warning;
-      const bossWarningActive = bossWarn.warningActive && bossWarn.bannerAlpha > 0.02;
-      const debutWasActive = this.ashlingDebutBanner.getViewState().active;
-      if (debutWasActive) {
-        this.ashlingDebutBanner.update(rawDtMs);
-        if (!this.ashlingDebutBanner.getViewState().active) {
-          this.hideAshlingDebutLabels();
-          if (this.bannerSuppressedByDebut) {
-            if (this.bannerTimerMs > 0 && !bossWarningActive) {
-              this.bannerLabel?.setVisible(true);
-            }
-            this.bannerSuppressedByDebut = false;
-          }
-          this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
-        }
-      } else {
-        if (this.bannerSuppressedByDebut) {
-          if (this.bannerTimerMs > 0 && !bossWarningActive) {
-            this.bannerLabel?.setVisible(true);
-          }
-          this.bannerSuppressedByDebut = false;
-          this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
-        }
-        if (this.bannerTimerMs <= 0) {
-          this.checkAshlingDebutEmergence();
-        }
-      }
-    }
-
     if (this.sweepCalloutTimerMs > 0) {
       this.sweepCalloutTimerMs = Math.max(0, this.sweepCalloutTimerMs - rawDtMs);
       const fade = this.sweepCalloutTimerMs < 240 ? this.sweepCalloutTimerMs / 240 : 1;
@@ -14682,17 +14655,41 @@ export class AshtideScene extends Phaser.Scene {
       this.soundEngine.playRedlineWarnPulse(redlineState.heatRatio);
     }
 
+    if (this.sim.phase === 'combat' || this.sim.phase === 'intermission') {
+      const bossWarn = this.bossPresentation.getState().warning;
+      const bossWarningActive = bossWarn.warningActive && bossWarn.bannerAlpha > 0.02;
+      const debutWasActive = this.ashlingDebutBanner.getViewState().active;
+      if (debutWasActive) {
+        this.ashlingDebutBanner.update(rawDtMs);
+        if (!this.ashlingDebutBanner.getViewState().active) {
+          this.hideAshlingDebutLabels();
+          if (this.bannerSuppressedByDebut) {
+            if (this.bannerTimerMs > 0 && !bossWarningActive) {
+              this.bannerLabel?.setVisible(true);
+            }
+            this.bannerSuppressedByDebut = false;
+          }
+          this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
+        }
+        this.syncOnboardingThermalRescueState();
+      } else {
+        if (this.bannerSuppressedByDebut) {
+          if (this.bannerTimerMs > 0 && !bossWarningActive) {
+            this.bannerLabel?.setVisible(true);
+          }
+          this.bannerSuppressedByDebut = false;
+          this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
+        }
+        this.syncOnboardingThermalRescueState();
+        if (this.bannerTimerMs <= 0) {
+          this.checkAshlingDebutEmergence();
+        }
+      }
+    } else {
+      this.syncOnboardingThermalRescueState();
+    }
+
     if (!this.isMetaPersistenceDisabled() && !this.onboardingFlow.isDisabled()) {
-      const thermalBannerDeferred =
-        shouldDeferOnboardingBanner(this.bannerTimerMs) || this.getAshlingDebutPlateBottomY() > 0;
-      this.onboardingFlow.recordThermalState(
-        this.sim.tide,
-        redlineState.heatRatio,
-        this.sim.turret.overheated,
-        redlineState.tier,
-        this.sim.phase,
-        thermalBannerDeferred,
-      );
       const manualCoolHold = this.touchTracker.isCoolPadHeld() || this.pointerDownRight;
       const leftHeld = this.pointerDownLeft || this.leftClickBuffered;
       const manualPause = manualCoolHold || ((this.spaceKey?.isDown ?? false) && !leftHeld);
@@ -24952,6 +24949,50 @@ export class AshtideScene extends Phaser.Scene {
       bossBarVisible && this.bossLawBadgeVisible,
     );
     return rect.y + rect.h;
+  }
+
+  private syncOnboardingThermalRescueState(): void {
+    if (this.isMetaPersistenceDisabled() || this.onboardingFlow.isDisabled()) {
+      return;
+    }
+    const turret = this.sim.turret;
+    const maxHeat = turret.spec.maxHeat;
+    const heatRatio =
+      Number.isFinite(maxHeat) && maxHeat > 0 ? clamp(turret.heat / maxHeat, 0, 1) : 0;
+    const simThrottle = readOptionalTurretThrottle(turret, this.throttleReadScratch);
+    const tier = simThrottle?.throttleTier ?? 1;
+    const overheated = turret.overheated;
+
+    const debutActive = this.getAshlingDebutPlateBottomY() > 0;
+    const earlyDebutActive = debutActive && this.ashlingDebutBanner.isEarlyTideActive();
+    // Urgent T2-T3 overheat lockout rescue preempts active R3-A early-tide danger cues
+    // (never T6+ expansion debuts) so new players are never starved of cooldown guidance for 3.6s.
+    const deferForDebut = debutActive && !(earlyDebutActive && overheated && tier > 0);
+    const thermalBannerDeferred =
+      shouldDeferOnboardingBanner(this.bannerTimerMs) || deferForDebut;
+
+    const triggeredRescue = this.onboardingFlow.recordThermalState(
+      this.sim.tide,
+      heatRatio,
+      overheated,
+      tier,
+      this.sim.phase,
+      thermalBannerDeferred,
+    );
+    if (triggeredRescue) {
+      if (earlyDebutActive) {
+        const requeuedId = this.ashlingDebutBanner.preemptEarlyTideBanner();
+        this.hideAshlingDebutLabels();
+        this.bannerSuppressedByDebut = false;
+        if (requeuedId !== null) {
+          const bit = resolveEarlyAshlingDebutMaskBit(this.sim.tide, requeuedId);
+          if (bit !== 0) {
+            this.pendingEarlyDebutFallbackMask |= bit;
+          }
+        }
+      }
+      this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
+    }
   }
 
   private hasActiveCombatOnboardingBanner(): boolean {

@@ -154,6 +154,7 @@ function resolveEffectiveFlash(flashVisible: boolean, flashIntensity: number): n
 export class AshlingDebutBannerController {
   private readonly shownAshlingIds = new Set<string>();
   private active = false;
+  private activeIsEarlyTide = false;
   private elapsedMs = 0;
   private readonly viewScratch: MutableAshlingDebutBannerViewState = {
     active: false,
@@ -285,7 +286,7 @@ export class AshlingDebutBannerController {
           asher.radius >= 0 &&
           asher.y - asher.radius >= clearY
         ) {
-          this.activateMeta(meta);
+          this.activateMeta(meta, true);
           return true;
         }
       }
@@ -317,16 +318,43 @@ export class AshlingDebutBannerController {
         if (this.shownAshlingIds.has(meta.ashlingId)) {
           return false;
         }
-        this.activateMeta(meta);
+        this.activateMeta(meta, true);
         return true;
       }
     }
     return false;
   }
 
-  private activateMeta(meta: AshlingDebutMeta): void {
+  /** Returns true only when an active banner belongs to the T1-T3 early-tide danger micro-cue set. */
+  public isEarlyTideActive(): boolean {
+    return this.active && this.activeIsEarlyTide;
+  }
+
+  /**
+   * Preempts an active T1-T3 early-tide danger cue (never T6+ expansion debuts) so an urgent
+   * onboarding overheat-lockout rescue cue can claim the top slot without 3.6s starvation.
+   * If interrupted before half of its readable hold duration, un-marks the species in
+   * `shownAshlingIds` and returns its ID so the caller can re-deliver the cue after cooldown.
+   */
+  public preemptEarlyTideBanner(): string | null {
+    if (!this.active || !this.activeIsEarlyTide) {
+      return null;
+    }
+    const interruptedId = this.viewScratch.ashlingId;
+    const shouldRequeue =
+      interruptedId.length > 0 &&
+      this.elapsedMs < ASHLING_DEBUT_FADE_IN_MS + ASHLING_DEBUT_HOLD_MS * 0.5;
+    if (shouldRequeue) {
+      this.shownAshlingIds.delete(interruptedId);
+    }
+    this.dismiss();
+    return shouldRequeue ? interruptedId : null;
+  }
+
+  private activateMeta(meta: AshlingDebutMeta, isEarlyTide = false): void {
     this.shownAshlingIds.add(meta.ashlingId);
     this.active = true;
+    this.activeIsEarlyTide = isEarlyTide;
     this.elapsedMs = 0;
     this.viewScratch.ashlingId = meta.ashlingId;
     this.viewScratch.title = meta.title;
@@ -354,6 +382,7 @@ export class AshlingDebutBannerController {
 
   public dismiss(): void {
     this.active = false;
+    this.activeIsEarlyTide = false;
     this.elapsedMs = 0;
     this.viewScratch.active = false;
     this.viewScratch.alpha = 0;
