@@ -157,30 +157,34 @@ export function normalizeAudioPreferences(
   };
 }
 
-export function loadAudioPreferences(storage?: AudioStorageLike | null): AudioPreferences {
+export function loadAudioPreferences(
+  storage?: AudioStorageLike | null,
+  fallback?: AudioPreferences,
+): AudioPreferences {
+  const base = resolveFallbackPreferences(fallback);
   const resolvedStorage = storage === undefined ? getBrowserAudioStorage() : storage;
   if (resolvedStorage === null) {
-    return createDefaultPreferencesCopy();
+    return base;
   }
   try {
     if (typeof resolvedStorage.getItem !== 'function') {
-      return createDefaultPreferencesCopy();
+      return base;
     }
     const rawText = resolvedStorage.getItem(AUDIO_PREFS_STORAGE_KEY);
     if (typeof rawText !== 'string' || rawText.trim().length === 0) {
-      return createDefaultPreferencesCopy();
+      return base;
     }
     const parsed: unknown = JSON.parse(rawText);
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return createDefaultPreferencesCopy();
+      return base;
     }
     const storedVersion = readOwnProperty(parsed as Record<string, unknown>, 'version');
     if (storedVersion !== AUDIO_PREFS_SCHEMA_VERSION) {
-      return createDefaultPreferencesCopy();
+      return base;
     }
-    return normalizeAudioPreferences(parsed, DEFAULT_AUDIO_PREFERENCES);
+    return normalizeAudioPreferences(parsed, base);
   } catch {
-    return createDefaultPreferencesCopy();
+    return base;
   }
 }
 

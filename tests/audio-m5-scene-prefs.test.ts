@@ -1,0 +1,803 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  AUDIO_PREFS_SCHEMA_VERSION,
+  AUDIO_PREFS_STORAGE_KEY,
+  DEFAULT_AUDIO_PREFERENCES,
+  DEFAULT_MUSIC_VOLUME,
+  type AudioPreferences,
+  type AudioStorageLike,
+  type MusicTelemetrySnapshot,
+} from '../src/audio/index.ts';
+
+// ── Headless Phaser Mock (tracks every registered KeyCode in exact order) ──
+
+interface StubKeyLike {
+  isDown: boolean;
+  on(event: string, fn: (...args: unknown[]) => void): StubKeyLike;
+  off(event: string, fn: (...args: unknown[]) => void): StubKeyLike;
+  emit(event: string, ...args: unknown[]): void;
+  listenerCount(event: string): number;
+}
+
+interface StubTextLike {
+  text: string;
+  visible: boolean;
+  alpha: number;
+  readonly style: { color: string };
+}
+
+const { MockSceneBase } = vi.hoisted(() => {
+  type Listener = (...args: unknown[]) => void;
+
+  class Emitter {
+    private readonly map = new Map<string, Set<Listener>>();
+
+    public on(event: string, fn: Listener): this {
+      let set = this.map.get(event);
+      if (!set) {
+        set = new Set();
+        this.map.set(event, set);
+      }
+      set.add(fn);
+      return this;
+    }
+
+    public once(event: string, fn: Listener): this {
+      const wrapped: Listener = (...args: unknown[]) => {
+        this.map.get(event)?.delete(wrapped);
+        fn(...args);
+      };
+      return this.on(event, wrapped);
+    }
+
+    public off(event: string, fn: Listener): this {
+      this.map.get(event)?.delete(fn);
+      return this;
+    }
+
+    public listenerCount(event: string): number {
+      return this.map.get(event)?.size ?? 0;
+    }
+
+    public emit(event: string, ...args: unknown[]): void {
+      const set = this.map.get(event);
+      if (!set) {
+        return;
+      }
+      for (const fn of [...set]) {
+        fn(...args);
+      }
+    }
+  }
+
+  class StubKey extends Emitter {
+    public isDown = false;
+  }
+
+  class StubGraphics {
+    public clear(): this { return this; }
+    public setDepth(): this { return this; }
+    public setScrollFactor(): this { return this; }
+    public fillStyle(): this { return this; }
+    public lineStyle(): this { return this; }
+    public fillRect(): this { return this; }
+    public strokeRect(): this { return this; }
+    public fillRoundedRect(): this { return this; }
+    public strokeRoundedRect(): this { return this; }
+    public fillTriangle(): this { return this; }
+    public strokeTriangle(): this { return this; }
+    public fillCircle(): this { return this; }
+    public strokeCircle(): this { return this; }
+    public fillEllipse(): this { return this; }
+    public strokeEllipse(): this { return this; }
+    public lineBetween(): this { return this; }
+    public beginPath(): this { return this; }
+    public moveTo(): this { return this; }
+    public lineTo(): this { return this; }
+    public arc(): this { return this; }
+    public closePath(): this { return this; }
+    public fillPath(): this { return this; }
+    public strokePath(): this { return this; }
+    public fillPoints(): this { return this; }
+    public strokePoints(): this { return this; }
+    public setScale(): this { return this; }
+    public generateTexture(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class StubImage {
+    public setOrigin(): this { return this; }
+    public setDepth(): this { return this; }
+    public setScrollFactor(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class StubText {
+    public x = 0;
+    public y = 0;
+    public text = '';
+    public visible = true;
+    public alpha = 1;
+    public width = 64;
+    public height = 16;
+    public readonly style: { color: string } = { color: '#ffffff' };
+
+    public constructor(x: number, y: number, text: string, style?: { color?: string }) {
+      this.x = x;
+      this.y = y;
+      this.text = text;
+      if (style?.color) {
+        this.style.color = style.color;
+      }
+    }
+
+    public setOrigin(): this { return this; }
+    public setDepth(): this { return this; }
+    public setScrollFactor(): this { return this; }
+    public setResolution(): this { return this; }
+    public setWordWrapWidth(): this { return this; }
+    public setVisible(v: boolean): this { this.visible = v; return this; }
+    public setAlpha(a: number): this { this.alpha = a; return this; }
+    public setText(t: string): this { this.text = t; return this; }
+    public setColor(c: string): this { this.style.color = c; return this; }
+    public setPosition(x: number, y: number): this { this.x = x; this.y = y; return this; }
+    public setFontSize(): this { return this; }
+    public setLineSpacing(): this { return this; }
+    public setScale(): this { return this; }
+    public setStroke(): this { return this; }
+    public setRotation(): this { return this; }
+    public setStyle(next?: { color?: string }): this {
+      if (next?.color) {
+        this.style.color = next.color;
+      }
+      return this;
+    }
+    public destroy(): void {}
+  }
+
+  class BaseScene {
+    public readonly events = new Emitter();
+    public readonly scale = Object.assign(new Emitter(), {
+      displaySize: { width: 1280, height: 720 },
+      parentSize: { width: 1280, height: 720 },
+    });
+    public readonly cameras = {
+      main: {
+        setBackgroundColor: () => {},
+        setScroll: () => {},
+        scrollX: 0,
+        scrollY: 0,
+      },
+    };
+    public readonly textures = {
+      exists: () => true,
+      remove: () => {},
+    };
+    public readonly make = {
+      graphics: () => new StubGraphics(),
+    };
+    public readonly add = {
+      image: () => new StubImage(),
+      graphics: () => new StubGraphics(),
+      text: (x: number, y: number, text: string, style?: { color?: string }) =>
+        new StubText(x, y, text, style),
+    };
+    public readonly keysByCode = new Map<number, StubKey>();
+    public readonly addedKeyOrder: number[] = [];
+    public readonly input = Object.assign(new Emitter(), {
+      mouse: { disableContextMenu: () => {} },
+      keyboard: {
+        addKey: (code: number) => {
+          this.addedKeyOrder.push(code);
+          let key = this.keysByCode.get(code);
+          if (!key) {
+            key = new StubKey();
+            this.keysByCode.set(code, key);
+          }
+          return key;
+        },
+        resetKeys: () => {},
+      },
+    });
+    public readonly game = {
+      canvas: {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+      },
+    };
+
+    public constructor(_key: string) {}
+    public update(_time: number, _delta: number): void {}
+  }
+
+  return { MockSceneBase: BaseScene };
+});
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: MockSceneBase,
+    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy', PAUSE: 'pause' } },
+    Scale: { Events: { RESIZE: 'resize' } },
+    Input: {
+      Events: { GAME_OUT: 'gameout' },
+      Keyboard: {
+        KeyCodes: {
+          SPACE: 32,
+          R: 82,
+          M: 77,
+          N: 78,
+          V: 86,
+          B: 66,
+          H: 72,
+          Q: 81,
+          E: 69,
+          ESC: 27,
+          ENTER: 13,
+          OPEN_BRACKET: 219,
+          CLOSED_BRACKET: 221,
+          ONE: 49,
+          TWO: 50,
+          THREE: 51,
+          FOUR: 52,
+          FIVE: 53,
+          SIX: 54,
+          NUMPAD_ONE: 97,
+          NUMPAD_TWO: 98,
+          NUMPAD_THREE: 99,
+          NUMPAD_FOUR: 100,
+          NUMPAD_FIVE: 101,
+          NUMPAD_SIX: 102,
+        },
+      },
+    },
+  },
+}));
+
+import { AshtideScene } from '../src/game/AshtideScene.ts';
+
+interface SceneInternals {
+  audioMuted: boolean;
+  audioKeyLabel: StubTextLike;
+  a11yToastLabel: StubTextLike;
+  keysByCode: Map<number, StubKeyLike>;
+  addedKeyOrder: number[];
+  events: { emit(event: string, ...args: unknown[]): void };
+  soundEngine: {
+    getSettings(): { readonly masterVolume: number; readonly muted: boolean };
+    isMusicEnabled(): boolean;
+    getMusicVolume(): number;
+    isSpatialPanEnabled(): boolean;
+    unlock(): void;
+  };
+  armoryOpen: boolean;
+  sim: { phase: string };
+}
+
+interface TelemetryView {
+  readonly audioMuted: boolean;
+  readonly audioPrefs?: AudioPreferences;
+  readonly music?: MusicTelemetrySnapshot;
+}
+
+interface MockBrowserEnv {
+  readonly storage: AudioStorageLike;
+  readonly entries: Map<string, string>;
+  readonly setCalls: Array<{ readonly key: string; readonly value: string }>;
+  readonly winObj: {
+    location: { search: string };
+    localStorage: AudioStorageLike;
+    __ashtideTelemetry?: () => TelemetryView;
+    addEventListener(event: string, fn: (ev?: unknown) => void): void;
+    removeEventListener(event: string, fn: (ev?: unknown) => void): void;
+  };
+  emitWindowEvent(event: string, payload?: unknown): void;
+  cleanup(): void;
+}
+
+function createMockBrowserEnv(initialEntries?: Record<string, string>): MockBrowserEnv {
+  const savedWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const savedDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+
+  const entries = new Map<string, string>(initialEntries ? Object.entries(initialEntries) : []);
+  const setCalls: Array<{ readonly key: string; readonly value: string }> = [];
+  const storage: AudioStorageLike = {
+    getItem(key: string): string | null {
+      return entries.has(key) ? (entries.get(key) ?? null) : null;
+    },
+    setItem(key: string, value: string): void {
+      setCalls.push({ key, value });
+      entries.set(key, value);
+    },
+  };
+
+  const listeners = new Map<string, Set<(ev?: unknown) => void>>();
+  const winObj = {
+    location: { search: '' },
+    localStorage: storage,
+    __ashtideTelemetry: undefined as (() => TelemetryView) | undefined,
+    addEventListener(event: string, fn: (ev?: unknown) => void): void {
+      let set = listeners.get(event);
+      if (!set) {
+        set = new Set();
+        listeners.set(event, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(event: string, fn: (ev?: unknown) => void): void {
+      listeners.get(event)?.delete(fn);
+    },
+  };
+
+  const docObj = {
+    hidden: false,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  Object.defineProperty(globalThis, 'window', {
+    value: winObj,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'document', {
+    value: docObj,
+    configurable: true,
+    writable: true,
+  });
+
+  return {
+    storage,
+    entries,
+    setCalls,
+    winObj,
+    emitWindowEvent(event: string, payload?: unknown): void {
+      const set = listeners.get(event);
+      if (!set) {
+        return;
+      }
+      for (const fn of [...set]) {
+        fn(payload);
+      }
+    },
+    cleanup(): void {
+      if (savedWindow) {
+        Object.defineProperty(globalThis, 'window', savedWindow);
+      } else {
+        Reflect.deleteProperty(globalThis, 'window');
+      }
+      if (savedDocument) {
+        Object.defineProperty(globalThis, 'document', savedDocument);
+      } else {
+        Reflect.deleteProperty(globalThis, 'document');
+      }
+    },
+  };
+}
+
+describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
+  let env: MockBrowserEnv | null = null;
+  let activeScene: AshtideScene | null = null;
+
+  beforeEach(() => {
+    env = null;
+    activeScene = null;
+  });
+
+  afterEach(() => {
+    if (activeScene) {
+      (activeScene as unknown as SceneInternals).events.emit('shutdown');
+      activeScene = null;
+    }
+    env?.cleanup();
+    env = null;
+  });
+
+  function createScene(initialEntries?: Record<string, string>): {
+    readonly scene: AshtideScene;
+    readonly s: SceneInternals;
+    readonly env: MockBrowserEnv;
+  } {
+    env = createMockBrowserEnv(initialEntries);
+    const scene = new AshtideScene();
+    activeScene = scene;
+    scene.create();
+    return { scene, s: scene as unknown as SceneInternals, env };
+  }
+
+  it('hydrates persisted AudioPreferences in create() without writing storage and survives SHUTDOWN -> create() re-entry', () => {
+    const persisted = {
+      version: AUDIO_PREFS_SCHEMA_VERSION,
+      muted: true,
+      musicEnabled: false,
+      musicVolume: 0.78,
+      spatialPanEnabled: false,
+    };
+    const { scene, s, env: browser } = createScene({
+      [AUDIO_PREFS_STORAGE_KEY]: JSON.stringify(persisted),
+    });
+
+    // Strictly read-only hydration during create()
+    expect(browser.setCalls.filter((c) => c.key === AUDIO_PREFS_STORAGE_KEY)).toHaveLength(0);
+
+    expect(s.audioMuted).toBe(true);
+    expect(s.soundEngine.getSettings().muted).toBe(true);
+    expect(s.soundEngine.isMusicEnabled()).toBe(false);
+    expect(s.soundEngine.getMusicVolume()).toBeCloseTo(0.78, 5);
+    expect(s.soundEngine.isSpatialPanEnabled()).toBe(false);
+    expect(s.audioKeyLabel.style.color).toBe('#8490a3');
+
+    const tel = browser.winObj.__ashtideTelemetry?.();
+    expect(tel?.audioMuted).toBe(true);
+    expect(tel?.audioPrefs).toEqual({
+      muted: true,
+      musicEnabled: false,
+      musicVolume: 0.78,
+      spatialPanEnabled: false,
+    });
+
+    // After SHUTDOWN disposes soundEngine, re-entering create() re-applies persisted prefs to the fresh engine
+    s.events.emit('shutdown');
+    scene.create();
+
+    expect(s.audioMuted).toBe(true);
+    expect(s.soundEngine.getSettings().muted).toBe(true);
+    expect(s.soundEngine.isMusicEnabled()).toBe(false);
+    expect(s.soundEngine.getMusicVolume()).toBeCloseTo(0.78, 5);
+    expect(s.soundEngine.isSpatialPanEnabled()).toBe(false);
+  });
+
+  it('persists [M] master mute toggles while preserving BGM/spatial preferences and ignoring repeat/modifiers', () => {
+    const { s, env: browser } = createScene({
+      [AUDIO_PREFS_STORAGE_KEY]: JSON.stringify({
+        version: 1,
+        muted: false,
+        musicEnabled: true,
+        musicVolume: 0.56,
+        spatialPanEnabled: false,
+      }),
+    });
+
+    const keyM = s.keysByCode.get(77)!;
+    expect(keyM).toBeDefined();
+
+    // Repeat and modifier combos must be ignored
+    keyM.emit('down', keyM, { repeat: true });
+    keyM.emit('down', keyM, { ctrlKey: true });
+    keyM.emit('down', keyM, { metaKey: true });
+    keyM.emit('down', keyM, { altKey: true });
+    expect(s.audioMuted).toBe(false);
+    expect(browser.setCalls.filter((c) => c.key === AUDIO_PREFS_STORAGE_KEY)).toHaveLength(0);
+
+    // Normal press mutes master and persists without clobbering musicVolume or spatialPanEnabled
+    keyM.emit('down');
+    expect(s.audioMuted).toBe(true);
+    expect(s.a11yToastLabel.text).toBe('音效 静音');
+    expect(JSON.parse(browser.entries.get(AUDIO_PREFS_STORAGE_KEY)!)).toEqual({
+      version: AUDIO_PREFS_SCHEMA_VERSION,
+      muted: true,
+      musicEnabled: true,
+      musicVolume: 0.56,
+      spatialPanEnabled: false,
+    });
+
+    // Second press unmutes master and persists
+    keyM.emit('down');
+    expect(s.audioMuted).toBe(false);
+    expect(s.a11yToastLabel.text).toBe('音效 开启');
+    expect(JSON.parse(browser.entries.get(AUDIO_PREFS_STORAGE_KEY)!).muted).toBe(false);
+  });
+
+  it('toggles independent BGM mute via [N], restores remembered or default volume, persists, and leaves SFX unmuted', () => {
+    const { s, env: browser } = createScene();
+    const keyN = s.keysByCode.get(78)!;
+    const keyVolDown = s.keysByCode.get(219)!;
+    const keyVolUp = s.keysByCode.get(221)!;
+    expect(keyN).toBeDefined();
+    expect(keyVolDown).toBeDefined();
+    expect(keyVolUp).toBeDefined();
+
+    // Raise BGM volume to 56% first
+    keyVolUp.emit('down');
+    expect(s.soundEngine.getMusicVolume()).toBeCloseTo(0.56, 5);
+    expect(s.a11yToastLabel.text).toBe('音乐音量 56%');
+
+    // Repeat/modifiers on [N] ignored
+    keyN.emit('down', keyN, { repeat: true });
+    keyN.emit('down', keyN, { ctrlKey: true });
+    expect(s.soundEngine.isMusicEnabled()).toBe(true);
+
+    // Press [N]: mutes BGM only, remembers 56% volume, keeps master SFX unmuted
+    keyN.emit('down');
+    expect(s.audioMuted).toBe(false);
+    expect(s.soundEngine.getSettings().muted).toBe(false);
+    expect(s.soundEngine.isMusicEnabled()).toBe(false);
+    expect(s.a11yToastLabel.text).toBe('音乐 静音');
+    expect(JSON.parse(browser.entries.get(AUDIO_PREFS_STORAGE_KEY)!)).toEqual({
+      version: AUDIO_PREFS_SCHEMA_VERSION,
+      muted: false,
+      musicEnabled: false,
+      musicVolume: 0.56,
+      spatialPanEnabled: true,
+    });
+
+    // Press [N] again: re-enables BGM at remembered 56%
+    keyN.emit('down');
+    expect(s.soundEngine.isMusicEnabled()).toBe(true);
+    expect(s.soundEngine.getMusicVolume()).toBeCloseTo(0.56, 5);
+    expect(s.a11yToastLabel.text).toBe('音乐 开启 · 56%');
+
+    // Step volume all the way down to 0% using '['
+    keyVolDown.emit('down'); // 36%
+    keyVolDown.emit('down'); // 18%
+    keyVolDown.emit('down'); // 0%
+    expect(s.soundEngine.getMusicVolume()).toBe(0);
+    expect(s.a11yToastLabel.text).toBe('音乐音量 0%（静音）');
+
+    // Pressing [N] while volume is 0% MUST unmute AND restore DEFAULT_MUSIC_VOLUME (36%)!
+    keyN.emit('down');
+    expect(s.soundEngine.isMusicEnabled()).toBe(true);
+    expect(s.soundEngine.getMusicVolume()).toBeCloseTo(DEFAULT_MUSIC_VOLUME, 5);
+    expect(s.a11yToastLabel.text).toBe('音乐 开启 · 36%');
+    expect(JSON.parse(browser.entries.get(AUDIO_PREFS_STORAGE_KEY)!)).toEqual({
+      version: AUDIO_PREFS_SCHEMA_VERSION,
+      muted: false,
+      musicEnabled: true,
+      musicVolume: DEFAULT_MUSIC_VOLUME,
+      spatialPanEnabled: true,
+    });
+  });
+
+  it('steps BGM volume monotonically across [ / ] presets, auto-enables BGM when raised above 0, and stays muted at 0 floor', () => {
+    const { s, env: browser } = createScene({
+      [AUDIO_PREFS_STORAGE_KEY]: JSON.stringify({
+        version: 1,
+        muted: false,
+        musicEnabled: false,
+        musicVolume: 0,
+        spatialPanEnabled: true,
+      }),
+    });
+
+    const keyVolDown = s.keysByCode.get(219)!;
+    const keyVolUp = s.keysByCode.get(221)!;
+
+    // Pressing '[' at floor (0% & muted) stays at 0% & disabled
+    keyVolDown.emit('down');
+    expect(s.soundEngine.isMusicEnabled()).toBe(false);
+    expect(s.soundEngine.getMusicVolume()).toBe(0);
+    expect(s.a11yToastLabel.text).toBe('音乐音量 0%（静音）');
+
+    // Pressing ']' steps 0 -> 18% and auto-enables music
+    keyVolUp.emit('down');
+    expect(s.soundEngine.isMusicEnabled()).toBe(true);
+    expect(s.soundEngine.getMusicVolume()).toBeCloseTo(0.18, 5);
+    expect(s.a11yToastLabel.text).toBe('音乐音量 18%');
+
+    // Step through remaining presets up to 100% and verify ceiling clamp
+    const expectedUp = [
+      { vol: 0.36, toast: '音乐音量 36%' },
+      { vol: 0.56, toast: '音乐音量 56%' },
+      { vol: 0.78, toast: '音乐音量 78%' },
+      { vol: 1.0, toast: '音乐音量 100%' },
+      { vol: 1.0, toast: '音乐音量 100%' },
+    ];
+    for (const step of expectedUp) {
+      keyVolUp.emit('down');
+      expect(s.soundEngine.getMusicVolume()).toBeCloseTo(step.vol, 5);
+      expect(s.a11yToastLabel.text).toBe(step.toast);
+    }
+
+    // Ignore repeat / modifiers on '[' and ']'
+    keyVolDown.emit('down', keyVolDown, { repeat: true });
+    keyVolDown.emit('down', keyVolDown, { altKey: true });
+    expect(s.soundEngine.getMusicVolume()).toBeCloseTo(1.0, 5);
+
+    // Reloading a brand new scene reads persisted 100% cleanly
+    const rawSaved = browser.entries.get(AUDIO_PREFS_STORAGE_KEY)!;
+    expect(JSON.parse(rawSaved)).toEqual({
+      version: AUDIO_PREFS_SCHEMA_VERSION,
+      muted: false,
+      musicEnabled: true,
+      musicVolume: 1,
+      spatialPanEnabled: true,
+    });
+  });
+
+  it('syncs cross-tab window storage events for AUDIO_PREFS_STORAGE_KEY without re-writing storage', () => {
+    const { s, env: browser } = createScene();
+    const writesBefore = browser.setCalls.length;
+
+    // Simulate another browser tab updating audio preferences in localStorage
+    browser.entries.set(
+      AUDIO_PREFS_STORAGE_KEY,
+      JSON.stringify({
+        version: AUDIO_PREFS_SCHEMA_VERSION,
+        muted: true,
+        musicEnabled: false,
+        musicVolume: 0.18,
+        spatialPanEnabled: false,
+      }),
+    );
+
+    // Unrelated storage key must not alter prefs
+    browser.emitWindowEvent('storage', { key: 'unrelated_other_key' });
+    expect(s.audioMuted).toBe(false);
+    expect(s.soundEngine.getMusicVolume()).toBeCloseTo(DEFAULT_AUDIO_PREFERENCES.musicVolume, 5);
+
+    // Matching AUDIO_PREFS_STORAGE_KEY syncs live scene + engine + HUD pill color with 0 storage writes
+    browser.emitWindowEvent('storage', { key: AUDIO_PREFS_STORAGE_KEY });
+    expect(s.audioMuted).toBe(true);
+    expect(s.soundEngine.getSettings().muted).toBe(true);
+    expect(s.soundEngine.isMusicEnabled()).toBe(false);
+    expect(s.soundEngine.getMusicVolume()).toBeCloseTo(0.18, 5);
+    expect(s.soundEngine.isSpatialPanEnabled()).toBe(false);
+    expect(s.audioKeyLabel.style.color).toBe('#8490a3');
+    expect(browser.setCalls.length).toBe(writesBefore);
+  });
+
+  it('preserves Q/E as the final two keys in bindInput() and detaches N/[ / ] listeners cleanly on SHUTDOWN and re-entrant create()', () => {
+    const { scene, s } = createScene();
+
+    // Critical contract: Q (81) and E (69) MUST remain the last two keys registered in bindInput()
+    const order = s.addedKeyOrder;
+    expect(order[order.length - 2]).toBe(81);
+    expect(order[order.length - 1]).toBe(69);
+
+    const keyN = s.keysByCode.get(78)!;
+    const keyOpen = s.keysByCode.get(219)!;
+    const keyClose = s.keysByCode.get(221)!;
+    expect(keyN.listenerCount('down')).toBe(1);
+    expect(keyOpen.listenerCount('down')).toBe(1);
+    expect(keyClose.listenerCount('down')).toBe(1);
+
+    // Re-entrant create() without prior SHUTDOWN must NOT leak duplicate listeners
+    scene.create();
+    expect(keyN.listenerCount('down')).toBe(1);
+    expect(keyOpen.listenerCount('down')).toBe(1);
+    expect(keyClose.listenerCount('down')).toBe(1);
+
+    // SHUTDOWN must cleanly remove all down listeners
+    s.events.emit('shutdown');
+    expect(keyN.listenerCount('down')).toBe(0);
+    expect(keyOpen.listenerCount('down')).toBe(0);
+    expect(keyClose.listenerCount('down')).toBe(0);
+  });
+
+  it('[M5.2-B Audit P1-1] pressing Volume Down ([) while BGM is muted steps remembered volume without unmuting, while ] auto-enables', () => {
+    const { s, env: browser } = createScene({
+      [AUDIO_PREFS_STORAGE_KEY]: JSON.stringify({
+        version: AUDIO_PREFS_SCHEMA_VERSION,
+        muted: false,
+        musicEnabled: false,
+        musicVolume: 0.78,
+        spatialPanEnabled: true,
+      }),
+    });
+
+    const keyVolDown = s.keysByCode.get(219)!;
+    const keyVolUp = s.keysByCode.get(221)!;
+
+    // Pressing '[' while muted MUST step volume 0.78 -> 0.56 while keeping BGM muted!
+    keyVolDown.emit('down');
+    expect(s.soundEngine.getMusicVolume()).toBeCloseTo(0.56, 5);
+    expect(s.soundEngine.isMusicEnabled()).toBe(false);
+    expect(JSON.parse(browser.entries.get(AUDIO_PREFS_STORAGE_KEY)!)).toEqual({
+      version: AUDIO_PREFS_SCHEMA_VERSION,
+      muted: false,
+      musicEnabled: false,
+      musicVolume: 0.56,
+      spatialPanEnabled: true,
+    });
+
+    // Pressing ']' steps volume 0.56 -> 0.78 and auto-enables BGM
+    keyVolUp.emit('down');
+    expect(s.soundEngine.getMusicVolume()).toBeCloseTo(0.78, 5);
+    expect(s.soundEngine.isMusicEnabled()).toBe(true);
+    expect(JSON.parse(browser.entries.get(AUDIO_PREFS_STORAGE_KEY)!).musicEnabled).toBe(true);
+  });
+
+  it('[M5.2-B Audit P1-2] preserves in-session audio prefs across SHUTDOWN -> create() when localStorage throws SecurityError or QuotaExceededError', () => {
+    // Case A: localStorage getter throws SecurityError (private/restricted browser)
+    {
+      const { scene, s, env: browser } = createScene();
+      Object.defineProperty(browser.winObj, 'localStorage', {
+        configurable: true,
+        get() {
+          const err = new Error('Storage denied');
+          err.name = 'SecurityError';
+          throw err;
+        },
+      });
+
+      const keyM = s.keysByCode.get(77)!;
+      const keyN = s.keysByCode.get(78)!;
+      const keyVolUp = s.keysByCode.get(221)!;
+
+      keyVolUp.emit('down'); // 0.56
+      keyN.emit('down'); // musicEnabled = false
+      keyM.emit('down'); // audioMuted = true
+
+      expect(s.audioMuted).toBe(true);
+      expect(s.soundEngine.isMusicEnabled()).toBe(false);
+      expect(s.soundEngine.getMusicVolume()).toBeCloseTo(0.56, 5);
+
+      s.events.emit('shutdown');
+      scene.create();
+
+      expect(s.audioMuted).toBe(true);
+      expect(s.soundEngine.getSettings().muted).toBe(true);
+      expect(s.soundEngine.isMusicEnabled()).toBe(false);
+      expect(s.soundEngine.getMusicVolume()).toBeCloseTo(0.56, 5);
+
+      s.events.emit('shutdown');
+      activeScene = null;
+      browser.cleanup();
+      env = null;
+    }
+
+    // Case B: localStorage.setItem throws QuotaExceededError (writes fail, storage stays empty)
+    {
+      const { scene, s, env: browser } = createScene();
+      browser.winObj.localStorage = {
+        getItem: () => null,
+        setItem() {
+          const err = new Error('Quota exceeded');
+          err.name = 'QuotaExceededError';
+          throw err;
+        },
+      };
+
+      const keyM = s.keysByCode.get(77)!;
+      const keyVolUp = s.keysByCode.get(221)!;
+      keyVolUp.emit('down'); // 0.56
+      keyM.emit('down'); // audioMuted = true
+
+      s.events.emit('shutdown');
+      scene.create();
+
+      expect(s.audioMuted).toBe(true);
+      expect(s.soundEngine.getSettings().muted).toBe(true);
+      expect(s.soundEngine.getMusicVolume()).toBeCloseTo(0.56, 5);
+    }
+  });
+
+  it('[M5.2-B Audit P2-1] never calls soundEngine.unlock() when muting BGM, stepping down to 0 or while muted, or adjusting BGM while master-muted', () => {
+    const { s } = createScene();
+    const unlockSpy = vi.spyOn(s.soundEngine, 'unlock');
+    const keyM = s.keysByCode.get(77)!;
+    const keyN = s.keysByCode.get(78)!;
+    const keyVolDown = s.keysByCode.get(219)!;
+    const keyVolUp = s.keysByCode.get(221)!;
+
+    // 1. Pressing [N] to MUTE music must NOT unlock audio
+    keyN.emit('down');
+    expect(s.soundEngine.isMusicEnabled()).toBe(false);
+    expect(unlockSpy).not.toHaveBeenCalled();
+
+    // 2. Pressing '[' while music is muted must NOT unlock audio
+    keyVolDown.emit('down');
+    expect(s.soundEngine.isMusicEnabled()).toBe(false);
+    expect(unlockSpy).not.toHaveBeenCalled();
+
+    // 3. Pressing [N] to UNMUTE music while !audioMuted DOES unlock audio
+    keyN.emit('down');
+    expect(s.soundEngine.isMusicEnabled()).toBe(true);
+    expect(unlockSpy).toHaveBeenCalledTimes(1);
+
+    // 4. Stepping '[' down to 0% must NOT call unlock()
+    unlockSpy.mockClear();
+    keyVolDown.emit('down'); // 0.18 -> 0%
+    expect(s.soundEngine.getMusicVolume()).toBe(0);
+    expect(unlockSpy).not.toHaveBeenCalled();
+
+    // 5. While master-muted ([M]), pressing ']' or [N] must NOT unlock audio
+    keyM.emit('down');
+    expect(s.audioMuted).toBe(true);
+    unlockSpy.mockClear();
+    keyVolUp.emit('down'); // 0 -> 0.18 while master-muted
+    keyN.emit('down'); // mute while master-muted
+    keyN.emit('down'); // unmute while master-muted
+    expect(unlockSpy).not.toHaveBeenCalled();
+  });
+});

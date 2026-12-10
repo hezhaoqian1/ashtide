@@ -1,6 +1,15 @@
 import Phaser from 'phaser';
 import {
+  AUDIO_PREFS_STORAGE_KEY,
+  DEFAULT_AUDIO_PREFERENCES,
+  DEFAULT_MUSIC_VOLUME,
   ProceduralSoundEngine,
+  formatAudioPrefsToast,
+  getBrowserAudioStorage,
+  loadAudioPreferences,
+  saveAudioPreferences,
+  stepMusicVolume,
+  type AudioPreferences,
   type AudioTelemetrySnapshot,
   type CardAudioCategory,
   type CardAudioRarity,
@@ -541,6 +550,7 @@ interface AshtidePresentationTelemetry {
   readonly hitstopMs: number;
   readonly renderAlpha: number;
   readonly audioMuted: boolean;
+  readonly audioPrefs?: AudioPreferences;
   readonly audio: AudioTelemetrySnapshot;
   readonly music?: MusicTelemetrySnapshot | undefined;
   readonly viewport: {
@@ -3151,6 +3161,9 @@ export class AshtideScene extends Phaser.Scene {
   private soundEngine = new ProceduralSoundEngine();
   private soundEngineDisposed = false;
   private audioMuted = false;
+  private musicEnabled: boolean = DEFAULT_AUDIO_PREFERENCES.musicEnabled;
+  private musicVolume: number = DEFAULT_AUDIO_PREFERENCES.musicVolume;
+  private spatialPanEnabled: boolean = DEFAULT_AUDIO_PREFERENCES.spatialPanEnabled;
   private windowBlurred = false;
   private readonly musicStateScratch: MutableMusicStateScratch = {
     phase: 'combat',
@@ -4311,7 +4324,10 @@ export class AshtideScene extends Phaser.Scene {
       this.soundEngineDisposed = false;
     }
     this.windowBlurred = false;
-    this.soundEngine.setMuted(this.audioMuted);
+    this.applyAudioPreferences(
+      loadAudioPreferences(undefined, this.getAudioPreferencesSnapshot()),
+      false,
+    );
     this.readStressQueryConfig();
     this.stressQueryConfigRead = true;
     if (
@@ -7040,6 +7056,37 @@ export class AshtideScene extends Phaser.Scene {
     this.setColorIfChanged(this.flashKeyLabel, flashActive ? '#9fb0c2' : '#8490a3');
   }
 
+  private getAudioPreferencesSnapshot(): AudioPreferences {
+    return {
+      muted: this.audioMuted,
+      musicEnabled: this.musicEnabled,
+      musicVolume: this.musicVolume,
+      spatialPanEnabled: this.spatialPanEnabled,
+    };
+  }
+
+  private applyAudioPreferences(prefs: AudioPreferences, syncHudColors: boolean): void {
+    this.audioMuted = prefs.muted;
+    this.musicEnabled = prefs.musicEnabled;
+    this.musicVolume = prefs.musicVolume;
+    this.spatialPanEnabled = prefs.spatialPanEnabled;
+    this.soundEngine.setMuted(this.audioMuted);
+    this.soundEngine.setMusicVolume?.(this.musicVolume);
+    this.soundEngine.setMusicEnabled?.(this.musicEnabled);
+    this.soundEngine.setSpatialPanEnabled?.(this.spatialPanEnabled);
+    if (syncHudColors && this.audioKeyLabel) {
+      this.syncAccessibilityKeyColors();
+    }
+  }
+
+  private syncAudioPreferencesFromStorage(): void {
+    const storage = getBrowserAudioStorage();
+    if (storage === null) {
+      return;
+    }
+    this.applyAudioPreferences(loadAudioPreferences(storage), true);
+  }
+
   private toggleAudioMute(): void {
     this.windowBlurred = false;
     this.audioMuted = !this.audioMuted;
@@ -7047,8 +7094,49 @@ export class AshtideScene extends Phaser.Scene {
       this.soundEngine.unlock();
     }
     this.soundEngine.setMuted(this.audioMuted);
+    const snapshot = this.getAudioPreferencesSnapshot();
+    saveAudioPreferences(snapshot);
     this.syncAccessibilityKeyColors();
-    this.showA11yToast(this.audioMuted ? '音效 静音' : '音效 开启');
+    this.showA11yToast(formatAudioPrefsToast('master_mute', snapshot));
+  }
+
+  private toggleMusicMute(): void {
+    this.windowBlurred = false;
+    const effectivelyMuted = !this.musicEnabled || this.musicVolume <= 0;
+    if (effectivelyMuted) {
+      this.musicEnabled = true;
+      if (this.musicVolume <= 0) {
+        this.musicVolume = DEFAULT_MUSIC_VOLUME;
+      }
+      if (!this.audioMuted && this.musicVolume > 0) {
+        this.soundEngine.unlock();
+      }
+      this.soundEngine.setMusicVolume?.(this.musicVolume);
+      this.soundEngine.setMusicEnabled?.(true);
+    } else {
+      this.musicEnabled = false;
+      this.soundEngine.setMusicEnabled?.(false);
+    }
+    const snapshot = this.getAudioPreferencesSnapshot();
+    saveAudioPreferences(snapshot);
+    this.showA11yToast(formatAudioPrefsToast('music_mute', snapshot));
+  }
+
+  private adjustMusicVolume(direction: -1 | 1): void {
+    this.windowBlurred = false;
+    const nextVolume = stepMusicVolume(this.musicVolume, direction);
+    this.musicVolume = nextVolume;
+    if (direction > 0 && nextVolume > 0 && !this.musicEnabled) {
+      this.musicEnabled = true;
+    }
+    if (!this.audioMuted && this.musicEnabled && this.musicVolume > 0) {
+      this.soundEngine.unlock();
+    }
+    this.soundEngine.setMusicVolume?.(this.musicVolume);
+    this.soundEngine.setMusicEnabled?.(this.musicEnabled);
+    const snapshot = this.getAudioPreferencesSnapshot();
+    saveAudioPreferences(snapshot);
+    this.showA11yToast(formatAudioPrefsToast('music_volume', snapshot));
   }
 
   private cycleShakeAccessibility(): void {
@@ -7243,6 +7331,7 @@ export class AshtideScene extends Phaser.Scene {
         hitstopMs: this.hitstopController.remainingMs,
         renderAlpha: this.currentRenderAlpha,
         audioMuted: this.audioMuted,
+        audioPrefs: this.getAudioPreferencesSnapshot(),
         audio: this.soundEngine.getTelemetry(),
         music: this.soundEngine.getMusicTelemetry?.(),
         viewport: {
@@ -7551,6 +7640,71 @@ export class AshtideScene extends Phaser.Scene {
           key.off('down', onUpgradeNavDown);
         });
       }
+
+      // Independent BGM controls ([N] mute toggle, '[' / ']' 6-step volume; registered before Q/E so E remains last key in bindInput)
+      const musicMuteKey = keyboard.addKey(keyCodes.N ?? 78, false);
+      const musicVolDownKey = keyboard.addKey(keyCodes.OPEN_BRACKET ?? 219, false);
+      const musicVolUpKey = keyboard.addKey(keyCodes.CLOSED_BRACKET ?? 221, false);
+      const isIgnoredMixKeyEvent = (event?: {
+        readonly repeat?: boolean;
+        readonly ctrlKey?: boolean;
+        readonly metaKey?: boolean;
+        readonly altKey?: boolean;
+      }): boolean =>
+        event?.repeat === true ||
+        event?.ctrlKey === true ||
+        event?.metaKey === true ||
+        event?.altKey === true;
+      const onMusicMuteDown = (
+        _key?: unknown,
+        event?: {
+          readonly repeat?: boolean;
+          readonly ctrlKey?: boolean;
+          readonly metaKey?: boolean;
+          readonly altKey?: boolean;
+        },
+      ): void => {
+        if (isIgnoredMixKeyEvent(event)) {
+          return;
+        }
+        this.toggleMusicMute();
+      };
+      const onMusicVolDown = (
+        _key?: unknown,
+        event?: {
+          readonly repeat?: boolean;
+          readonly ctrlKey?: boolean;
+          readonly metaKey?: boolean;
+          readonly altKey?: boolean;
+        },
+      ): void => {
+        if (isIgnoredMixKeyEvent(event)) {
+          return;
+        }
+        this.adjustMusicVolume(-1);
+      };
+      const onMusicVolUp = (
+        _key?: unknown,
+        event?: {
+          readonly repeat?: boolean;
+          readonly ctrlKey?: boolean;
+          readonly metaKey?: boolean;
+          readonly altKey?: boolean;
+        },
+      ): void => {
+        if (isIgnoredMixKeyEvent(event)) {
+          return;
+        }
+        this.adjustMusicVolume(1);
+      };
+      musicMuteKey.on('down', onMusicMuteDown);
+      musicVolDownKey.on('down', onMusicVolDown);
+      musicVolUpKey.on('down', onMusicVolUp);
+      keyDownCleanups.push(() => {
+        musicMuteKey.off('down', onMusicMuteDown);
+        musicVolDownKey.off('down', onMusicVolDown);
+        musicVolUpKey.off('down', onMusicVolUp);
+      });
 
       // PC Q (-1) / E (+1) manual fire-rate throttle tier bindings
       const throttleDownKey = keyboard.addKey(keyCodes.Q ?? 81);
@@ -9162,7 +9316,23 @@ export class AshtideScene extends Phaser.Scene {
         this.startNewRun(this.runSeed);
       }
     };
-    const handleMuteToggleDown = (): void => {
+    const handleMuteToggleDown = (
+      _key?: unknown,
+      event?: {
+        readonly repeat?: boolean;
+        readonly ctrlKey?: boolean;
+        readonly metaKey?: boolean;
+        readonly altKey?: boolean;
+      },
+    ): void => {
+      if (
+        event?.repeat === true ||
+        event?.ctrlKey === true ||
+        event?.metaKey === true ||
+        event?.altKey === true
+      ) {
+        return;
+      }
       this.toggleAudioMute();
     };
     const handleShakeToggleDown = (): void => {
@@ -9195,12 +9365,16 @@ export class AshtideScene extends Phaser.Scene {
     };
     const handleWindowStorage = (event?: Event): void => {
       const key = (event as { readonly key?: string | null } | undefined)?.key;
-      if (
-        key !== null &&
-        key !== undefined &&
-        key !== META_SAVE_KEY &&
-        key !== META_SAVE_BACKUP_KEY
-      ) {
+      if (key === AUDIO_PREFS_STORAGE_KEY) {
+        this.syncAudioPreferencesFromStorage();
+        return;
+      }
+      if (key === null || key === undefined) {
+        this.syncAudioPreferencesFromStorage();
+        this.getMetaStore().syncFromStorage();
+        return;
+      }
+      if (key !== META_SAVE_KEY && key !== META_SAVE_BACKUP_KEY) {
         return;
       }
       this.getMetaStore().syncFromStorage();
@@ -9301,7 +9475,7 @@ export class AshtideScene extends Phaser.Scene {
     };
 
     const handleSceneCleanup = (): void => {
-      this.events.off(pauseEvent, handleScenePause);
+      this.events.off?.(pauseEvent, handleScenePause);
       this.events.off(Phaser.Scenes.Events.SHUTDOWN, handleSceneCleanup);
       this.events.off(Phaser.Scenes.Events.DESTROY, handleSceneCleanup);
       this.cleanupSceneLifecycle = null;
@@ -9510,7 +9684,7 @@ export class AshtideScene extends Phaser.Scene {
     };
 
     this.cleanupSceneLifecycle = handleSceneCleanup;
-    this.events.on(pauseEvent, handleScenePause);
+    this.events.on?.(pauseEvent, handleScenePause);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, handleSceneCleanup);
     this.events.once(Phaser.Scenes.Events.DESTROY, handleSceneCleanup);
   }

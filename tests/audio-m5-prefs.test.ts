@@ -506,6 +506,25 @@ describe('M5.2-A Audio Mix Preferences Persistence & Volume Stepping', () => {
         const { storage } = createMemoryStorage({ [AUDIO_PREFS_STORAGE_KEY]: raw });
         expect(loadAudioPreferences(storage)).toEqual(DEFAULT_AUDIO_PREFERENCES);
       }
+
+      // Optional custom fallback is preserved when storage is null, empty, corrupt, or version-mismatched
+      const customFallback: AudioPreferences = {
+        muted: true,
+        musicEnabled: false,
+        musicVolume: 0.56,
+        spatialPanEnabled: false,
+      };
+      expect(loadAudioPreferences(null, customFallback)).toEqual(customFallback);
+      const { storage: emptyStorage } = createMemoryStorage();
+      expect(loadAudioPreferences(emptyStorage, customFallback)).toEqual(customFallback);
+      const { storage: corruptStorage } = createMemoryStorage({
+        [AUDIO_PREFS_STORAGE_KEY]: '{broken',
+      });
+      expect(loadAudioPreferences(corruptStorage, customFallback)).toEqual(customFallback);
+      const { storage: futureStorage } = createMemoryStorage({
+        [AUDIO_PREFS_STORAGE_KEY]: JSON.stringify({ version: 99, muted: false }),
+      });
+      expect(loadAudioPreferences(futureStorage, customFallback)).toEqual(customFallback);
     });
 
     it('never throws on QuotaExceededError or SecurityError during load or save', () => {
