@@ -370,6 +370,7 @@ import {
   WORLD_WIDTH,
   clampThrottleTier,
   computeCombinedCardFireRateMultExpansion,
+  computeEffectiveHardness,
   computeEffectiveMissingTenPctForAdrenaline,
   computeExpansionPassiveCoolMult,
   computeExpansionThrottleFireRateMult,
@@ -383,6 +384,7 @@ import {
   getCardVisualMeta,
   getEffectiveTurretBlastRadius,
   getThrottleTierSpec,
+  hasActiveNegativeStatusExpansion,
   hasActivePainShackle,
   hasTidebringerRuleOverride,
   isBossCorridorActive,
@@ -913,6 +915,8 @@ interface AshtideTelemetryAsher {
   readonly invulnerable: boolean;
   readonly summonerBossId: number | null;
   readonly shieldTetherActive: boolean;
+  readonly effectiveHardness: number;
+  readonly hasNegativeStatus: boolean;
 }
 
 interface AshtideTelemetryUpgradeChoice {
@@ -11176,6 +11180,8 @@ export class AshtideScene extends Phaser.Scene {
           invulnerable: (a.phaseTransitionTicks ?? 0) > 0 || isBossEntering(a),
           summonerBossId: a.summonerBossId ?? null,
           shieldTetherActive: a.hp > 0 && computeShieldTetherReduction(this.sim, a) > 0,
+          effectiveHardness: computeEffectiveHardness(a),
+          hasNegativeStatus: hasActiveNegativeStatusExpansion(this.sim, a),
         });
       }
       const upgradeChoices: readonly AshtideTelemetryUpgradeChoice[] =

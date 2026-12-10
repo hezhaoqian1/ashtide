@@ -8053,10 +8053,22 @@ function queryBestActiveBurnZoneAtAsher(state: SimState, asher: Asher): boolean 
   return found;
 }
 
+function isAsherInActiveBurnZone(state: SimState, asher: Asher): boolean {
+  const zones = state.burnZones;
+  if (!Array.isArray(zones) || zones.length === 0) return false;
+  for (let i = 0; i < zones.length; i += 1) {
+    const z = zones[i]!;
+    if (z.remainingTicks <= 0 || z.dps <= 0 || z.radius <= 0) continue;
+    const dx = asher.x - z.x; const dy = asher.y - z.y; const reach = z.radius + asher.radius;
+    if (dx * dx + dy * dy <= reach * reach + 1e-9) return true;
+  }
+  return false;
+}
+
 export function hasActiveNegativeStatusExpansion(state: SimState, asher: Asher): boolean {
   return (asher.snareTicksLeft ?? 0) > 0 || (asher.quenchSlowTicksLeft ?? 0) > 0 || (asher.slagBleedSlowTicksLeft ?? 0) > 0
     || (asher.ruptureMarkTicksLeft ?? 0) > 0 || (asher.scorchBurnTicksLeft ?? 0) > 0 || (asher.arcAnchorTicksLeft ?? 0) > 0
-    || (asher.emberChargeCount ?? 0) > 0 || (asher.shredResonanceTicksLeft ?? 0) > 0 || queryBestActiveBurnZoneAtAsher(state, asher);
+    || (asher.emberChargeCount ?? 0) > 0 || (asher.shredResonanceTicksLeft ?? 0) > 0 || isAsherInActiveBurnZone(state, asher);
 }
 
 export function stepAsherScorchBurnsExpansion(state: SimState, events: SimEvent[], callbacks: ExpansionDamageCallbacks): void {
