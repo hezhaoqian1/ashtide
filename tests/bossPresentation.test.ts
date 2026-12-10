@@ -2406,5 +2406,32 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
         expect(omittedEv.counterplayBreak).toBeUndefined();
       }
     });
+
+    it('[R18-AUD-1] ignores Object.prototype keys in tidebringer visual/notch/label dictionaries', () => {
+      for (const protoKey of ['toString', 'constructor', '__proto__', 'valueOf']) {
+        const flashProfile = getBossFormVisualProfile(1, true, protoKey);
+        const steadyProfile = getBossFormVisualProfile(2, false, protoKey);
+        expect(flashProfile, `${protoKey} flash profile must be defined`).toBeDefined();
+        expect(Number.isFinite(flashProfile.barFill)).toBe(true);
+        expect(steadyProfile, `${protoKey} steady profile must be defined`).toBeDefined();
+        expect(Number.isFinite(steadyProfile.barFill)).toBe(true);
+
+        const notches = getBossPhaseNotches(protoKey);
+        expect(Array.isArray(notches), `${protoKey} notches must be an array`).toBe(true);
+        expect(notches).toEqual([]);
+
+        const ctrl = new BossPresentationController();
+        const st = ctrl.update(
+          makeInput({
+            tide: 5,
+            tideTick: 120,
+            activeBoss: makeIronspineBoss({ tidebringerId: protoKey, formIndex: 1 }),
+          }),
+          BOSS_FIXED_DT_MS,
+        );
+        expect(typeof st.bar.formLabel).toBe('string');
+        expect(st.bar.formLabel.length).toBeGreaterThan(0);
+      }
+    });
   });
 });

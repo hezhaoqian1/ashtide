@@ -3486,4 +3486,21 @@ describe('Quality Red-Team Reproduction Suite (震屏/光敏闪白/重叠/对比
     expect(() => resizePool.setConfig({ maxActive: 1e308 })).not.toThrow();
     expect(() => new ParticleBudgetPool({ maxParticles: 1e308 })).not.toThrow();
   });
+
+  it('[R18-AUD-5b] FeedbackPipeline fire recoil ignores Object.prototype weaponId keys and uses autocannon fallback', () => {
+    const pipeline = new FeedbackPipeline({ seed: 1852 });
+    pipeline.ingest([
+      {
+        type: 'fire',
+        weaponId: 'toString' as unknown as 'autocannon',
+        x: 270,
+        y: 800,
+        angle: -Math.PI / 2,
+      },
+    ]);
+    expect(
+      pipeline.recoilOffset,
+      '[R18-AUD-5b] prototype weaponId must fall back to autocannon recoil (3px), not NaN -> 0',
+    ).toBe(3);
+  });
 });

@@ -364,4 +364,49 @@ describe('KillClusterer', () => {
     expect(Number.isFinite(sanitizedOut[0]?.ringAlpha)).toBe(true);
     expect(Number.isFinite(sanitizedOut[0]?.shakePower)).toBe(true);
   });
+
+  it('[R18-AUD-3] conserves all kills and keeps pendingCount synced when extreme finite coordinates overflow distSq', () => {
+    const kc = new KillClusterer({ maxClusters: 2, clusterRadiusPx: 40 });
+    kc.push(makeKill({ x: -1e200, y: 0 }));
+    kc.push(makeKill({ x: 0, y: 0 }));
+    kc.push(makeKill({ x: 1e200, y: 0 }));
+    expect(kc.pendingCount).toBe(3);
+
+    const emitted = kc.flushNow();
+    expect(emitted.length).toBeLessThanOrEqual(2);
+    const killSum = emitted.reduce((sum, c) => sum + c.count, 0);
+    expect(killSum, '[R18-AUD-3] emitted kill sum must equal pendingCount (3)').toBe(3);
+
+    // consolidatePool Pass 2 (shrinking maxClusters after pushing) must still coalesce overflowing distSq pairs
+    const shrinkKc = new KillClusterer({ maxClusters: 4, clusterRadiusPx: 40 });
+    shrinkKc.push(makeKill({ x: -1e200, y: 0 }));
+    shrinkKc.push(makeKill({ x: 0, y: 0 }));
+    shrinkKc.push(makeKill({ x: 1e200, y: 0 }));
+    shrinkKc.setConfig({ maxClusters: 2 });
+    const shrunk = shrinkKc.flushNow();
+    expect(shrunk.length).toBeLessThanOrEqual(2);
+    expect(shrunk.reduce((sum, c) => sum + c.count, 0)).toBe(3);
+
+    // [RedTeam P1] Extreme +-1e308 kills must keep centroids finite across appendSample & mergeClustersInPool
+    const maxCoordKc = new KillClusterer({ maxClusters: 1, clusterRadiusPx: 40 });
+    maxCoordKc.push(makeKill({ x: 1e308, y: 1e308 }));
+    maxCoordKc.push(makeKill({ x: 1e308, y: 1e308 }));
+    maxCoordKc.push(makeKill({ x: -1e308, y: -1e308 }));
+    const maxOut = maxCoordKc.flushNow();
+    expect(maxOut).toHaveLength(1);
+    expect(maxOut[0]?.count).toBe(3);
+    expect(Number.isFinite(maxOut[0]?.x), '[RedTeam P1] merged +-1e308 kill centroid x must be finite').toBe(true);
+    expect(Number.isFinite(maxOut[0]?.y), '[RedTeam P1] merged +-1e308 kill centroid y must be finite').toBe(true);
+
+    const mergeMaxKc = new KillClusterer({ maxClusters: 3, clusterRadiusPx: 40 });
+    mergeMaxKc.push(makeKill({ x: 1e308, y: 1e308 }));
+    mergeMaxKc.push(makeKill({ x: 1e308, y: 1e308 }));
+    mergeMaxKc.push(makeKill({ x: -1e308, y: -1e308 }));
+    mergeMaxKc.setConfig({ maxClusters: 1 });
+    const mergeMaxOut = mergeMaxKc.flushNow();
+    expect(mergeMaxOut).toHaveLength(1);
+    expect(mergeMaxOut[0]?.count).toBe(3);
+    expect(Number.isFinite(mergeMaxOut[0]?.x), '[RedTeam P1] consolidatePool +-1e308 x must be finite').toBe(true);
+    expect(Number.isFinite(mergeMaxOut[0]?.y), '[RedTeam P1] consolidatePool +-1e308 y must be finite').toBe(true);
+  });
 });

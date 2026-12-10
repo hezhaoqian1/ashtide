@@ -512,7 +512,7 @@ export class KillClusterer {
       const dx = x - cluster.centroidX;
       const dy = y - cluster.centroidY;
       const distSq = dx * dx + dy * dy;
-      if (distSq < nearestDistSq) {
+      if (nearestIndex === -1 || distSq < nearestDistSq) {
         nearestDistSq = distSq;
         nearestIndex = i;
       }
@@ -609,8 +609,15 @@ export class KillClusterer {
     }
     cluster.sumX += x;
     cluster.sumY += y;
-    cluster.centroidX = cluster.sumX / nextCount;
-    cluster.centroidY = cluster.sumY / nextCount;
+    const cx = cluster.sumX / nextCount;
+    const cy = cluster.sumY / nextCount;
+    const invNext = 1 / nextCount;
+    cluster.centroidX = Number.isFinite(cx)
+      ? cx
+      : cluster.centroidX * ((nextCount - 1) * invNext) + x * invNext;
+    cluster.centroidY = Number.isFinite(cy)
+      ? cy
+      : cluster.centroidY * ((nextCount - 1) * invNext) + y * invNext;
 
     if (x < cluster.minX) {
       cluster.minX = x;
@@ -722,7 +729,7 @@ export class KillClusterer {
             const dx = a.centroidX - b.centroidX;
             const dy = a.centroidY - b.centroidY;
             const distSq = dx * dx + dy * dy;
-            if (distSq < bestDistSq) {
+            if (bestA === -1 || distSq < bestDistSq) {
               bestDistSq = distSq;
               bestA = i;
               bestB = j;
@@ -752,12 +759,20 @@ export class KillClusterer {
       return activeCount;
     }
 
-    const totalCount = a.count + b.count;
+    const prevCountA = a.count;
+    const totalCount = prevCountA + b.count;
     a.count = totalCount;
     a.sumX += b.sumX;
     a.sumY += b.sumY;
-    a.centroidX = a.sumX / totalCount;
-    a.centroidY = a.sumY / totalCount;
+    const cx = a.sumX / totalCount;
+    const cy = a.sumY / totalCount;
+    const invTotal = 1 / totalCount;
+    a.centroidX = Number.isFinite(cx)
+      ? cx
+      : a.centroidX * (prevCountA * invTotal) + b.centroidX * (b.count * invTotal);
+    a.centroidY = Number.isFinite(cy)
+      ? cy
+      : a.centroidY * (prevCountA * invTotal) + b.centroidY * (b.count * invTotal);
 
     if (b.minX < a.minX) {
       a.minX = b.minX;

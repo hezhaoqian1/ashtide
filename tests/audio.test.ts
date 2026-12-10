@@ -5131,4 +5131,50 @@ describe('ProceduralSoundEngine', () => {
     assertExponentialRampIronLaw(mockCtx.allParamOps);
     expect(engine.getTelemetry().activeVoices).toBeLessThanOrEqual(MAX_VOICES);
   });
+
+  it('[R18-AUD-5] playBossAbility returns strict boolean false on unknown/prototype abilityKind without poisoning slots', () => {
+    const mockCtx = new MockAudioContext();
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => mockCtx,
+      seed: 1805,
+    });
+    engine.unlock();
+
+    expect(engine.playBossAbility('heat_flare', 'telegraph')).toBe(true);
+    mockCtx.advanceTime(0.5);
+
+    const unknownResult = engine.playBossAbility(
+      'unknown_ability' as Parameters<ProceduralSoundEngine['playBossAbility']>[0],
+      'trigger',
+    );
+    expect(unknownResult, '[R18-AUD-5] unrecognized abilityKind must return false, not undefined').toBe(false);
+
+    const protoResult = engine.playBossAbility(
+      'toString' as Parameters<ProceduralSoundEngine['playBossAbility']>[0],
+      'trigger',
+    );
+    expect(protoResult, '[R18-AUD-5] Object.prototype key abilityKind must return false').toBe(false);
+
+    // [RedTeam P2] Prototype phase key must not resolve Object.prototype.toString as throttleMs/key,
+    // and unrecognized abilityKind must not inflate throttledCount under voice saturation.
+    const throttledBefore = engine.getTelemetry().throttledCount;
+    expect(
+      engine.playBossAbility(
+        'unknown_ability' as Parameters<ProceduralSoundEngine['playBossAbility']>[0],
+        'trigger',
+      ),
+    ).toBe(false);
+    expect(engine.getTelemetry().throttledCount).toBe(throttledBefore);
+
+    mockCtx.advanceTime(0.5);
+    expect(
+      engine.playBossAbility(
+        'heat_flare',
+        'toString' as Parameters<ProceduralSoundEngine['playBossAbility']>[1],
+      ),
+    ).toBe(true);
+
+    mockCtx.advanceTime(0.5);
+    expect(engine.playBossAbility('heat_flare', 'trigger')).toBe(true);
+  });
 });

@@ -394,18 +394,26 @@ const ROMAN_PREFIXES: readonly [string, string, string] = ['Ⅰ', 'Ⅱ', 'Ⅲ'];
 const CN_FORM_PREFIXES: readonly [string, string, string] = ['形态一', '形态二', '形态三'];
 
 // Precompute data-driven notch ratios, labels, callouts, and form visual profiles once at module load (zero 60Hz allocations).
-const NOTCHES_BY_TIDEBRINGER_ID: Record<string, readonly number[]> = {};
-const HAS_RULE_OVERRIDE_BY_TIDEBRINGER_ID: Record<string, boolean> = {};
-const FORM_LABELS_BY_TIDEBRINGER_ID: Record<string, readonly [string, string, string]> = {};
-const PHASE_CALLOUTS_BY_TIDEBRINGER_ID: Record<string, readonly [string, string, string]> = {};
+const NOTCHES_BY_TIDEBRINGER_ID: Record<string, readonly number[]> = Object.create(null) as Record<
+  string,
+  readonly number[]
+>;
+const HAS_RULE_OVERRIDE_BY_TIDEBRINGER_ID: Record<string, boolean> = Object.create(null) as Record<
+  string,
+  boolean
+>;
+const FORM_LABELS_BY_TIDEBRINGER_ID: Record<string, readonly [string, string, string]> =
+  Object.create(null) as Record<string, readonly [string, string, string]>;
+const PHASE_CALLOUTS_BY_TIDEBRINGER_ID: Record<string, readonly [string, string, string]> =
+  Object.create(null) as Record<string, readonly [string, string, string]>;
 const FORM_PROFILES_FLASH_BY_ID: Record<
   string,
   Readonly<Record<BossFormIndex, BossFormVisualProfile>>
-> = {};
+> = Object.create(null) as Record<string, Readonly<Record<BossFormIndex, BossFormVisualProfile>>>;
 const FORM_PROFILES_STEADY_BY_ID: Record<
   string,
   Readonly<Record<BossFormIndex, BossFormVisualProfile>>
-> = {};
+> = Object.create(null) as Record<string, Readonly<Record<BossFormIndex, BossFormVisualProfile>>>;
 const BOSS_NAME_SUFFIXES = [GENERIC_BOSS_TITLE, '铸潮者', '冲潮者'] as const;
 
 for (const id of Object.keys(TIDEBRINGER_BY_ID) as TidebringerId[]) {
