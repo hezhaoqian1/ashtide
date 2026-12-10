@@ -50,6 +50,7 @@ import { getOrCreateExpansionMods } from '../src/sim/cardsExpansion';
 import {
   BARRAGE_CORE_EXPOSED_HARDNESS,
   DEFAULT_INTERRUPT_STAGGER_TICKS,
+  HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS,
   IRONSPINE_P1_SHIELD_SHATTER_STAGGER_TICKS,
   TETHER_BREAK_STAGGER_TICKS,
   computeHeatFlareVentCoolAmount,
@@ -9045,9 +9046,14 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(clangSpy, `fi=${lv.flashIntensity}: layers shield shatter clang SFX`).toHaveBeenCalledTimes(1);
         clangSpy.mockRestore();
 
-        // Extra wide cyan shield-shatter ring (endRadius > 110 vs standard 96)
+        // Extra wide cyan shield-shatter ring (endRadius > 110 vs standard 96; Commit #84 R44 AUD8-01 smooth 0%..100% lerp)
+        const expectedCyanFi = lv.flashEnabled && lv.flashIntensity > 0 ? lv.flashIntensity : 0;
+        const expectedShatterCyan =
+          (Math.round(0x5e + (0x7d - 0x5e) * expectedCyanFi) << 16) |
+          (Math.round(0xa3 + (0xd3 - 0xa3) * expectedCyanFi) << 8) |
+          Math.round(0xcc + (0xfc - 0xcc) * expectedCyanFi);
         const shatterRing = internals.impactRings.find(
-          (r) => r.active && r.endRadius > 110 && (r.color === 0x7dd3fc || r.color === 0x5ea3cc),
+          (r) => r.active && r.endRadius > 110 && r.color === expectedShatterCyan,
         );
         expect(shatterRing, `fi=${lv.flashIntensity}: emits wide cyan shield-shatter outer ring`).toBeDefined();
 
@@ -9207,7 +9213,11 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         ventSpy.mockRestore();
         expect(internals.sweepCalloutLabel.visible, 'heat_flare relief adds 0 callout clutter').toBe(false);
 
-        const expectedCyan = lv.flashEnabled && lv.flashIntensity > 0 ? 0x7dd3fc : 0x5ea3cc;
+        const expectedReliefFi = lv.flashEnabled && lv.flashIntensity > 0 ? lv.flashIntensity : 0;
+        const expectedCyan =
+          (Math.round(0x5e + (0x7d - 0x5e) * expectedReliefFi) << 16) |
+          (Math.round(0xa3 + (0xd3 - 0xa3) * expectedReliefFi) << 8) |
+          Math.round(0xcc + (0xfc - 0xcc) * expectedReliefFi);
         const turretRing = internals.impactRings.find(
           (r) => r.active && Math.abs(r.x - s.sim.turret.x) < 1 && Math.abs(r.y - s.sim.turret.y) < 1,
         );
@@ -17843,7 +17853,20 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           (o.w ?? 0) >= 40,
       );
       expect(snaredBackBar, 'snared T15 P3 renders terminus bar').toBeDefined();
-      expect((snaredBackBar!.y ?? 0) + (snaredBackBar!.h ?? 0)).toBeCloseTo(expectedSnaredCenterY + 49, 3);
+      const expectedSceneSnareMult = computeBossLungeSnareMult(bfSnared, 0.96, 30, 0.9, 0.86);
+      const expectedSceneSnaredCenterY = computeBossLungeTerminusY(
+        260,
+        49,
+        36,
+        2.25,
+        0.9,
+        DEFENSE_LINE_Y,
+        expectedSceneSnareMult,
+      );
+      expect((snaredBackBar!.y ?? 0) + (snaredBackBar!.h ?? 0)).toBeCloseTo(
+        expectedSceneSnaredCenterY + 49,
+        3,
+      );
 
       // Verify Pass-3 lunge_surge chevrons also respect snared terminus (0 vertices past snaredTerminusFrontY - 4)
       s.worldGfx.clear();
@@ -25212,6 +25235,1553 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(spy).toHaveBeenCalledTimes(0);
         spy.mockRestore();
         expect(s.worldGfx.ops.length).toBe(0);
+      }
+    });
+  });
+
+  describe('Commit #84 — Boss Audio-Visual Feel & R83-D3/R44 Closure', () => {
+    it('1. [R83-D3 · P2] computeBossLungeSnareMult final-tick kbResist parity matches 1-tick synthetic surges and live stepSim T15 P3 / T5 P3 surges within < 0.01px (and threads through Scene callers)', () => {
+      const invokeFiveArg = computeBossLungeSnareMult as (
+        asher: Parameters<typeof computeBossLungeSnareMult>[0],
+        surgeKbResist?: number,
+        telegraphTicksLeft?: number,
+        durationSec?: number,
+        finalTickKbResist?: number,
+      ) => number;
+
+      // 1A. 1-tick synthetic surge: final tick IMMEDIATELY uses finalTickKbResist instead of surgeKbResist
+      const oneTickDur = 1 / TICK_RATE;
+      const expectedOneTickSnare = 1 - (1 - 0.35) * (1 - 0.5 * 0.75); // 0.59375 (vs 0.65875 under 0.95)
+      const oneTickSnare = invokeFiveArg(
+        { snareTicksLeft: 10, snareSpeedMult: 0.35, kbResist: 0.75 },
+        0.95,
+        1,
+        oneTickDur,
+        0.75,
+      );
+      expect(oneTickSnare, '1-tick surge snare uses finalTickKbResist=0.75').toBeCloseTo(
+        expectedOneTickSnare,
+        8,
+      );
+      expect(
+        computeBossLungeSnareMult(
+          { snareTicksLeft: 10, snareSpeedMult: 0.35, kbResist: 0.75 },
+          0.95,
+          1,
+          oneTickDur,
+        ),
+        '4-arg backward compatibility preserves surgeKbResist=0.95 when 5th arg omitted',
+      ).toBeCloseTo(1 - (1 - 0.35) * (1 - 0.5 * 0.95), 8);
+      expect(
+        invokeFiveArg(
+          { snareTicksLeft: 10, snareSpeedMult: 0.35, kbResist: 0.75 },
+          0.95,
+          1,
+          oneTickDur,
+          Number.NaN,
+        ),
+        'non-finite finalTickKbResist falls back to 4-arg surgeKbResist',
+      ).toBeCloseTo(1 - (1 - 0.35) * (1 - 0.5 * 0.95), 8);
+
+      // 1-tick quench & slag-bleed (heavyResist = max(finalKb, hardness * 0.5))
+      const oneTickQuench = invokeFiveArg(
+        { quenchSlowTicksLeft: 10, quenchSlowSpeedMult: 0.62, kbResist: 0.75 },
+        0.95,
+        1,
+        oneTickDur,
+        0.75,
+      );
+      expect(oneTickQuench, '1-tick quench uses finalTickKbResist=0.75').toBeCloseTo(
+        1 - (1 - 0.62) * (1 - 0.5 * 0.75),
+        8,
+      );
+      const oneTickSlag = invokeFiveArg(
+        { slagBleedSlowTicksLeft: 10, slagBleedSlowSpeedMult: 0.5, kbResist: 0.2, hardness: 0.8 },
+        0.95,
+        1,
+        oneTickDur,
+        0.2,
+      );
+      expect(oneTickSlag, '1-tick slag bleed uses max(finalKb=0.2, hardness*0.5=0.4)=0.4').toBeCloseTo(
+        1 - (1 - 0.5) * (1 - 0.5 * 0.4),
+        8,
+      );
+      expect(
+        invokeFiveArg(
+          { quenchSlowTicksLeft: 1, quenchSlowSpeedMult: 0.62, kbResist: 0.75 },
+          0.95,
+          1,
+          oneTickDur,
+          0.75,
+        ),
+        '1-tick quench expired before tick 1 returns 1',
+      ).toBe(1);
+
+      // 1B. Live stepSim parity for T15 Breachfang P3 & T5 Ironspine P3 across snare / quench / slag / dual slows
+      const runLiveParity = (opts: {
+        readonly label: string;
+        readonly bossKind: 'breachfang' | 'ironspine';
+        readonly startY: number;
+        readonly teleTicks: number;
+        readonly snareTicksLeft?: number;
+        readonly snareSpeedMult?: number;
+        readonly quenchSlowTicksLeft?: number;
+        readonly quenchSlowSpeedMult?: number;
+        readonly slagBleedSlowTicksLeft?: number;
+        readonly slagBleedSlowSpeedMult?: number;
+      }) => {
+        const isBreach = opts.bossKind === 'breachfang';
+        const def = isBreach
+          ? TIDEBRINGER_BY_ID['tidebringer-breachfang']
+          : TIDEBRINGER_BY_ID['tidebringer-ironspine'];
+        const phase = def.phases[2]!;
+        const pressure = phase.pressure!;
+        if (pressure.kind !== 'lunge_surge') {
+          throw new Error('Expected lunge_surge pressure on P3');
+        }
+        const state = createSimState(8401);
+        getOrCreateExpansionMods(state);
+        state.phase = 'combat';
+        state.tide = isBreach ? 15 : 5;
+        state.tideState.pendingSpawns = [];
+        state.tideState.totalToSpawn = 1;
+        state.tideState.spawnedCount = 1;
+
+        const baseFields: Partial<Asher> = {
+          id: isBreach ? 8401 : 8402,
+          formIndex: 3,
+          x: 270,
+          y: opts.startY,
+          vx: 0,
+          vy: 0,
+          radius: def.bodyRadius,
+          hp: 500,
+          maxHp: def.baseHp,
+          shield: 0,
+          maxShield: 100,
+          shieldDamageReduction: phase.shieldDamageReduction,
+          armor: 0,
+          hardness: phase.armorHardness,
+          baseHardness: phase.armorHardness,
+          speed: phase.speed,
+          contactDamage: def.contactDamage,
+          kbResist: phase.knockbackResist,
+          entranceComplete: true,
+          telegraphKind: 'lunge_surge',
+          telegraphTicksLeft: opts.teleTicks,
+          telegraphTotalTicks: Math.round(pressure.telegraphSec * TICK_RATE),
+          telegraphDamageTaken: 0,
+          telegraphShieldDamageTaken: 0,
+          surgeTicksLeft: 0,
+          pressureCooldownTicks: 270,
+          snareTicksLeft: opts.snareTicksLeft ?? 0,
+          snareSpeedMult: opts.snareSpeedMult ?? 1,
+          quenchSlowTicksLeft: opts.quenchSlowTicksLeft ?? 0,
+          quenchSlowSpeedMult: opts.quenchSlowSpeedMult ?? 1,
+          slagBleedSlowTicksLeft: opts.slagBleedSlowTicksLeft ?? 0,
+          slagBleedSlowSpeedMult: opts.slagBleedSlowSpeedMult ?? 1,
+        };
+        const boss: Asher = isBreach ? makeBreachfangAsher(baseFields) : makeIronspineAsher(baseFields);
+        const bossSnap: Asher = { ...boss };
+
+        const legacy4ArgMult = computeBossLungeSnareMult(
+          boss,
+          pressure.surgeKnockbackResist,
+          boss.telegraphTicksLeft,
+          pressure.durationSec,
+        );
+        const legacy4ArgY = computeBossLungeTerminusY(
+          opts.startY,
+          boss.radius,
+          boss.speed,
+          pressure.speedMultiplier,
+          pressure.durationSec,
+          state.world.defenseLineY,
+          legacy4ArgMult,
+        );
+        const exact5ArgMult = invokeFiveArg(
+          boss,
+          pressure.surgeKnockbackResist,
+          boss.telegraphTicksLeft,
+          pressure.durationSec,
+          phase.knockbackResist,
+        );
+        const exact5ArgY = computeBossLungeTerminusY(
+          opts.startY,
+          boss.radius,
+          boss.speed,
+          pressure.speedMultiplier,
+          pressure.durationSec,
+          state.world.defenseLineY,
+          exact5ArgMult,
+        );
+
+        state.ashers.push(boss);
+        const idleInput = { aimX: 270, aimY: 100, holdFire: false, throttleTier: 0 as const };
+        let triggered = false;
+        let finished = false;
+        for (let t = 1; t <= 160; t += 1) {
+          const prevSurge = boss.surgeTicksLeft ?? 0;
+          const prevTele = boss.telegraphKind;
+          const evs = stepSim(state, idleInput);
+          if (
+            evs.some(
+              (e) => e.type === 'boss_ability' && e.abilityKind === 'lunge_surge' && e.phase === 'trigger',
+            )
+          ) {
+            triggered = true;
+          }
+          if (
+            triggered &&
+            (boss.surgeTicksLeft ?? 0) === 0 &&
+            (prevSurge > 0 || (prevTele === 'lunge_surge' && boss.telegraphKind === null))
+          ) {
+            finished = true;
+            break;
+          }
+        }
+        expect(finished, `${opts.label}: live stepSim lunge_surge completed`).toBe(true);
+        const actualY = boss.y;
+        const legacyDeltaPx = Math.abs(legacy4ArgY - actualY);
+        const exactDeltaPx = Math.abs(exact5ArgY - actualY);
+        expect(legacyDeltaPx, `${opts.label}: proves pre-fix 4-arg had > 0.02px final-tick drift`).toBeGreaterThan(
+          0.02,
+        );
+        expect(exactDeltaPx, `${opts.label}: 5-arg finalTickKbResist matches live stepSim < 0.01px`).toBeLessThan(
+          0.01,
+        );
+        return { bossSnap, actualY };
+      };
+
+      const t15Case = runLiveParity({
+        label: 'T15 Breachfang P3 full snare',
+        bossKind: 'breachfang',
+        startY: 260,
+        teleTicks: 20,
+        snareTicksLeft: 120,
+        snareSpeedMult: 0.35,
+      });
+      const t5Case = runLiveParity({
+        label: 'T5 Ironspine P3 full snare',
+        bossKind: 'ironspine',
+        startY: 260,
+        teleTicks: 25,
+        snareTicksLeft: 130,
+        snareSpeedMult: 0.35,
+      });
+      runLiveParity({
+        label: 'T5 Ironspine P3 dual snare + quench crossing final tick',
+        bossKind: 'ironspine',
+        startY: 260,
+        teleTicks: 15,
+        snareTicksLeft: 40,
+        snareSpeedMult: 0.35,
+        quenchSlowTicksLeft: 140,
+        quenchSlowSpeedMult: 0.55,
+      });
+      runLiveParity({
+        label: 'T15 Breachfang P3 full slag bleed',
+        bossKind: 'breachfang',
+        startY: 260,
+        teleTicks: 12,
+        slagBleedSlowTicksLeft: 120,
+        slagBleedSlowSpeedMult: 0.45,
+      });
+
+      // 1C. Scene drawBossGroundLayer & drawAsher both thread finalTickKbResist to match live stepSim < 0.01px
+      const s = attachSceneMocks(new AshtideScene(), true);
+      s.sim.phase = 'combat';
+      for (const tc of [
+        { label: 'T5 P3 ground bar', snap: t5Case.bossSnap, actualY: t5Case.actualY },
+        { label: 'T15 P3 ground bar', snap: t15Case.bossSnap, actualY: t15Case.actualY },
+      ]) {
+        s.worldGfx.clear();
+        s.drawBossGroundLayer(s.worldGfx, tc.snap, tc.snap.x, tc.snap.y, true);
+        const backBar = s.worldGfx.ops.find(
+          (o) =>
+            o.op === 'rect' &&
+            o.color === BOSS_RING_BACKING_COLOR &&
+            Math.abs(o.alpha - BOSS_RING_BACKING_ALPHA) < 1e-4 &&
+            Math.abs((o.h ?? 0) - 4.5) < 1e-4 &&
+            (o.w ?? 0) >= 40,
+        );
+        expect(backBar, `${tc.label}: rendered terminus bar`).toBeDefined();
+        const renderedFrontY = (backBar!.y ?? 0) + (backBar!.h ?? 0);
+        expect(
+          Math.abs(renderedFrontY - (tc.actualY + tc.snap.radius)),
+          `${tc.label}: rendered terminus bar matches live stepSim within < 0.01px`,
+        ).toBeLessThan(0.01);
+      }
+    });
+
+    it('2. [@tide-core R72 #1 + R44 AUD8-02] T5 Ironspine P1 破甲崩裂! plays shield_shatter audio (without barrage clang/shards) and non-barrage counterplayBreak:true never mis-plays bare_core_backfire', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        capturePreStepAsherSnapshots: () => void;
+        preStepAsherById: Map<number, unknown>;
+        sweepCalloutLabel: AuditMockText;
+        particles: Array<{ active: boolean; kind: string }>;
+        soundEngine: {
+          canSynthesize: () => boolean;
+          playBossAbility: (
+            abilityKind: string,
+            phase: string,
+            value?: number,
+            backfireShieldDamage?: number,
+            counterplayBreak?: boolean,
+          ) => boolean;
+          playBossInterruptStagger: (variant?: string, backfireShieldDamage?: number) => boolean;
+          playShieldBlockClang: () => boolean;
+        };
+      };
+      s.sim.phase = 'combat';
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      // Enable audio delegation path inside real ProceduralSoundEngine without real AudioContext
+      const canSynthSpy = vi.spyOn(internals.soundEngine, 'canSynthesize').mockReturnValue(true);
+      const staggerSpy = vi
+        .spyOn(internals.soundEngine, 'playBossInterruptStagger')
+        .mockReturnValue(true);
+      const clangSpy = vi.spyOn(internals.soundEngine, 'playShieldBlockClang').mockReturnValue(true);
+
+      const makeInterruptEv = (
+        targetId: number,
+        kind: string,
+        tick: number,
+        extra: Partial<{ backfireShieldDamage: number; counterplayBreak: boolean; value: number }> = {},
+      ): SimEvent =>
+        ({
+          type: 'boss_ability',
+          tick,
+          targetId,
+          kind,
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: 270,
+          y: 360,
+          value: extra.value ?? 180,
+          ...(extra.backfireShieldDamage !== undefined
+            ? { backfireShieldDamage: extra.backfireShieldDamage }
+            : {}),
+          ...(extra.counterplayBreak !== undefined ? { counterplayBreak: extra.counterplayBreak } : {}),
+        }) as SimEvent;
+
+      const clearTransient = () => {
+        internals.preStepAsherById.clear();
+        for (const p of internals.particles) p.active = false;
+        staggerSpy.mockClear();
+        clangSpy.mockClear();
+      };
+
+      try {
+        // 2A-1. T5 Ironspine P1 shield shatter with preStep captured (and same-tick P1 -> P2 maxShield reset to 0)
+        clearTransient();
+        const ironP1 = makeIronspineAsher({
+          id: 8421,
+          formIndex: 1,
+          x: 270,
+          y: 360,
+          shield: 120,
+          maxShield: 260,
+          entranceComplete: true,
+          telegraphKind: null,
+        });
+        s.sim.tide = 5;
+        s.sim.ashers = [ironP1];
+        internals.capturePreStepAsherSnapshots();
+        ironP1.formIndex = 2;
+        ironP1.shield = 0;
+        ironP1.maxShield = 0;
+        s.consumeSimEvents([makeInterruptEv(ironP1.id, ironP1.kind, 3101)]);
+        expect(internals.sweepCalloutLabel.text, '2A-1: callout text stays 破甲崩裂!').toBe('破甲崩裂!');
+        expect(staggerSpy, '2A-1: Ironspine P1 shatter plays shield_shatter with preStep.maxShield=260').toHaveBeenCalledTimes(1);
+        expect(staggerSpy).toHaveBeenCalledWith('shield_shatter', 260);
+        expect(clangSpy, '2A-1: does NOT trigger barrage playShieldBlockClang').toHaveBeenCalledTimes(0);
+        expect(
+          internals.particles.filter((p) => p.active && p.kind === 'shard').length,
+          '2A-1: does NOT emit barrage shield-backfire radial shards',
+        ).toBe(0);
+
+        // 2A-2. T5 Ironspine P1 shatter with NO preStep -> falls back to livingBoss.maxShield (195)
+        clearTransient();
+        const ironNoPre = makeIronspineAsher({
+          id: 8422,
+          formIndex: 1,
+          x: 270,
+          y: 360,
+          shield: 0,
+          maxShield: 195,
+          entranceComplete: true,
+          telegraphKind: null,
+        });
+        s.sim.ashers = [ironNoPre];
+        s.consumeSimEvents([makeInterruptEv(ironNoPre.id, ironNoPre.kind, 3102)]);
+        expect(internals.sweepCalloutLabel.text).toBe('破甲崩裂!');
+        expect(staggerSpy).toHaveBeenCalledWith('shield_shatter', 195);
+
+        // 2A-3. Synthetic no-preStep/no-livingBoss Ironspine -> falls back to positive finite 120
+        clearTransient();
+        s.sim.ashers = [];
+        s.consumeSimEvents([makeInterruptEv(8423, 'tidebringer-ironspine', 3103)]);
+        expect(internals.sweepCalloutLabel.text).toBe('破甲崩裂!');
+        expect(staggerSpy).toHaveBeenCalledWith('shield_shatter', 120);
+
+        // 2B. [R44 AUD8-02] Non-barrage charge_interrupt with counterplayBreak: true MUST NOT mis-play bare_core_backfire
+        const nonBarrageCases = [
+          {
+            label: 'Breachfang P1 lunge_surge + counterplayBreak:true',
+            boss: makeBreachfangAsher({
+              id: 8424,
+              formIndex: 1,
+              x: 270,
+              y: 360,
+              entranceComplete: true,
+              telegraphKind: 'lunge_surge',
+            }),
+            kind: 'tidebringer-breachfang',
+            tick: 3104,
+          },
+          {
+            label: 'Ironspine P3 lunge_surge + counterplayBreak:true',
+            boss: makeIronspineAsher({
+              id: 8425,
+              formIndex: 3,
+              x: 270,
+              y: 360,
+              entranceComplete: true,
+              telegraphKind: 'lunge_surge',
+            }),
+            kind: 'tidebringer-ironspine',
+            tick: 3105,
+          },
+          {
+            label: 'Ashencrown P3 lunge_surge + counterplayBreak:true',
+            boss: makeAshencrownAsher({
+              id: 8426,
+              formIndex: 3,
+              x: 270,
+              y: 360,
+              entranceComplete: true,
+              telegraphKind: 'lunge_surge',
+            }),
+            kind: 'tidebringer-ashencrown',
+            tick: 3106,
+          },
+        ] as const;
+        for (const tc of nonBarrageCases) {
+          clearTransient();
+          s.sim.ashers = [tc.boss];
+          internals.capturePreStepAsherSnapshots();
+          tc.boss.telegraphKind = null;
+          s.consumeSimEvents([makeInterruptEv(tc.boss.id, tc.kind, tc.tick, { counterplayBreak: true })]);
+          expect(staggerSpy, `${tc.label}: plays standard (0-arg), NEVER bare_core_backfire`).toHaveBeenCalledTimes(1);
+          expect(staggerSpy, `${tc.label}: exact 0-arg standard call`).toHaveBeenCalledWith();
+        }
+        // Also synthetic no-entity non-barrage boss (tidebringer-breachfang) with counterplayBreak: true
+        clearTransient();
+        s.sim.ashers = [];
+        s.consumeSimEvents([makeInterruptEv(8427, 'tidebringer-breachfang', 3107, { counterplayBreak: true })]);
+        expect(staggerSpy, 'synthetic Breachfang + counterplayBreak:true -> standard').toHaveBeenCalledWith();
+
+        // 2C. T20 Ashencrown P2 barrage bare-core still plays bare_core_backfire
+        clearTransient();
+        const crownBare = makeAshencrownAsher({
+          id: 8428,
+          formIndex: 2,
+          x: 270,
+          y: 360,
+          shield: 0,
+          maxShield: 720,
+          entranceComplete: true,
+          telegraphKind: 'ranged_barrage',
+        });
+        s.sim.ashers = [crownBare];
+        internals.capturePreStepAsherSnapshots();
+        crownBare.telegraphKind = null;
+        s.consumeSimEvents([makeInterruptEv(crownBare.id, crownBare.kind, 3108, { counterplayBreak: true })]);
+        expect(internals.sweepCalloutLabel.text).toBe('裸核反噬!');
+        expect(staggerSpy, '2C: T20 P2 barrage bare-core still plays bare_core_backfire').toHaveBeenCalledWith(
+          'bare_core_backfire',
+        );
+        expect(clangSpy).toHaveBeenCalledTimes(0);
+
+        // 2D. Barrage shield backfire still plays shield_shatter + playShieldBlockClang + radial shards
+        clearTransient();
+        const crownShield = makeAshencrownAsher({
+          id: 8429,
+          formIndex: 2,
+          x: 270,
+          y: 360,
+          shield: 720,
+          maxShield: 720,
+          entranceComplete: true,
+          telegraphKind: 'ranged_barrage',
+        });
+        s.sim.ashers = [crownShield];
+        internals.capturePreStepAsherSnapshots();
+        crownShield.shield = 504;
+        crownShield.telegraphKind = null;
+        s.consumeSimEvents([
+          makeInterruptEv(crownShield.id, crownShield.kind, 3109, {
+            backfireShieldDamage: 216,
+            counterplayBreak: true,
+          }),
+        ]);
+        expect(internals.sweepCalloutLabel.text).toBe('齐射反噬!');
+        expect(staggerSpy).toHaveBeenCalledWith('shield_shatter', 216);
+        expect(clangSpy).toHaveBeenCalledTimes(1);
+        expect(internals.particles.filter((p) => p.active && p.kind === 'shard').length).toBeGreaterThanOrEqual(8);
+      } finally {
+        canSynthSpy.mockRestore();
+        staggerSpy.mockRestore();
+        clangSpy.mockRestore();
+      }
+    });
+
+    it('3. [@tide-core R72 #2] heat_flare counterplayBreak:true calls playCoolantBackwashSnap(snaredCount) with exact engageable non-Boss count (live stepSim + synthetic), skips at 0 / non-break, and fires even when #82B visual is throttled', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        coolantBackwashSweepBright: boolean;
+        coolantBackwashSweepBrightCooldownMs: number;
+        soundEngine: {
+          playHeatVent: (isKillVent?: boolean) => boolean;
+          playCoolantBackwashSnap: (snaredCount?: number) => boolean;
+        };
+      };
+      s.sim.phase = 'combat';
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      const makeMob = (id: number, overrides: Partial<Asher> = {}): Asher => ({
+        id,
+        kind: 'ash-mite',
+        name: '灰虱',
+        archetype: 'crawler',
+        x: 200,
+        y: 260,
+        vx: 0,
+        vy: 50,
+        radius: 12,
+        hp: 40,
+        maxHp: 40,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 50,
+        contactDamage: 6,
+        reward: 3,
+        isBoss: false,
+        formIndex: 1,
+        hitFlashMs: 0,
+        ...overrides,
+      });
+
+      const makeVentEv = (tick: number, counterplayBreak?: boolean): SimEvent =>
+        ({
+          type: 'boss_ability',
+          tick,
+          targetId: 8430,
+          kind: 'tidebringer-ironspine',
+          abilityKind: 'heat_flare',
+          phase: 'trigger',
+          x: 270,
+          y: 280,
+          value: counterplayBreak === true ? 0 : 16,
+          ...(counterplayBreak !== undefined ? { counterplayBreak } : {}),
+        }) as SimEvent;
+
+      const snapSpy = vi.spyOn(internals.soundEngine, 'playCoolantBackwashSnap');
+      const ventSpy = vi.spyOn(internals.soundEngine, 'playHeatVent');
+
+      try {
+        // 3A. Exact filtering: counts ONLY living engageable non-Boss ashers with snareTicksLeft >= 77 (78-1)
+        const boss = makeIronspineAsher({
+          id: 8430,
+          formIndex: 2,
+          x: 270,
+          y: 280,
+          snareTicksLeft: HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS,
+        });
+        s.sim.ashers = [
+          boss,
+          // 3 counted engageable non-Boss snared units
+          makeMob(8431, { y: 260, radius: 12, snareTicksLeft: HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS - 1 }),
+          makeMob(8432, { y: 310, radius: 14, snareTicksLeft: HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS }),
+          makeMob(8433, { y: 400, radius: 12, snareTicksLeft: 120 }),
+          // Excluded: tidebringerId set even if isBoss=false
+          makeMob(8434, {
+            tidebringerId: 'tidebringer-ironspine',
+            snareTicksLeft: HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS,
+          }),
+          // Excluded: dead (hp=0 / hp=-5 / hp=NaN)
+          makeMob(8435, { hp: 0, snareTicksLeft: HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS }),
+          makeMob(8436, { hp: -5, snareTicksLeft: HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS }),
+          makeMob(8437, { hp: Number.NaN, snareTicksLeft: HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS }),
+          // Excluded: HUD-occluded / offscreen (y + radius <= TOP_ENGAGE_Y) & non-finite y/radius
+          makeMob(8438, {
+            y: TOP_ENGAGE_Y - 12,
+            radius: 12,
+            snareTicksLeft: HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS,
+          }),
+          makeMob(8439, { y: -40, radius: 12, snareTicksLeft: HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS }),
+          makeMob(8440, { y: Number.NaN, radius: 12, snareTicksLeft: HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS }),
+          makeMob(8441, { y: 260, radius: Number.NaN, snareTicksLeft: HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS }),
+          // Excluded: unsnared / short-snare (< 77)
+          makeMob(8442, { y: 260, radius: 12, snareTicksLeft: 0 }),
+          makeMob(8443, { y: 260, radius: 12, snareTicksLeft: 25 }),
+        ];
+
+        s.consumeSimEvents([makeVentEv(3201, true)]);
+        expect(ventSpy, '3A: preserves playHeatVent(true)').toHaveBeenCalledWith(true);
+        expect(snapSpy, '3A: calls playCoolantBackwashSnap once').toHaveBeenCalledTimes(1);
+        expect(snapSpy, '3A: passes exact snaredCount=3').toHaveBeenCalledWith(3);
+
+        // 3B. Live stepSim -> consumeSimEvents integration (snare decrements 78 -> 77 inside stepAshersAndBreaches!)
+        snapSpy.mockClear();
+        ventSpy.mockClear();
+        const liveState = createSimState(8440);
+        liveState.phase = 'combat';
+        liveState.tide = 5;
+        liveState.tideState.pendingSpawns = [];
+        liveState.tideState.totalToSpawn = 4;
+        liveState.tideState.spawnedCount = 4;
+        liveState.turret.shotsFired = 4;
+        liveState.turret.heat = 36;
+        liveState.turret.overheated = false;
+        liveState.turret.recoil = 0;
+        liveState.turret.fireCooldown = 0;
+        const liveBoss = makeIronspineAsher({
+          id: 8450,
+          formIndex: 2,
+          x: 270,
+          y: 280,
+          entranceComplete: true,
+          telegraphKind: 'heat_flare',
+          telegraphTicksLeft: 1,
+          telegraphTotalTicks: 54,
+          summonCooldownTicks: 9999,
+          pressureCooldownTicks: 9999,
+        });
+        const liveEngagedA = makeMob(8451, { x: 140, y: 260, radius: 12, speed: 40, vy: 40 });
+        const liveEngagedB = makeMob(8452, { x: 400, y: 340, radius: 12, speed: 40, vy: 40 });
+        const liveOccluded = makeMob(8453, { x: 200, y: TOP_ENGAGE_Y - 30, radius: 12, speed: 40, vy: 40 });
+        liveState.ashers = [liveBoss, liveEngagedA, liveEngagedB, liveOccluded];
+        const liveEvs = stepSim(liveState, { aimX: 270, aimY: 200, holdFire: false });
+        expect(liveEngagedA.snareTicksLeft, 'live stepSim decremented backwash snare 78 -> 77').toBe(
+          HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS - 1,
+        );
+        expect(liveEngagedB.snareTicksLeft).toBe(HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS - 1);
+        expect(liveOccluded.snareTicksLeft).toBeUndefined();
+        s.sim = liveState;
+        s.consumeSimEvents(liveEvs);
+        expect(ventSpy, '3B: live stepSim calls playHeatVent(true)').toHaveBeenCalledWith(true);
+        expect(snapSpy, '3B: live stepSim calls playCoolantBackwashSnap(2)').toHaveBeenCalledTimes(1);
+        expect(snapSpy).toHaveBeenCalledWith(2);
+
+        // 3C. Negative controls: snaredCount === 0 skips playCoolantBackwashSnap; counterplayBreak !== true skips
+        snapSpy.mockClear();
+        ventSpy.mockClear();
+        s.sim.ashers = [boss, makeMob(8460, { snareTicksLeft: 0 })];
+        s.consumeSimEvents([makeVentEv(3202, true)]);
+        expect(ventSpy, '3C-0: playHeatVent(true) still fires with 0 snared').toHaveBeenCalledWith(true);
+        expect(snapSpy, '3C-0: snaredCount=0 skips playCoolantBackwashSnap').toHaveBeenCalledTimes(0);
+
+        snapSpy.mockClear();
+        ventSpy.mockClear();
+        s.sim.ashers = [
+          boss,
+          makeMob(8461, { snareTicksLeft: HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS }),
+        ];
+        s.consumeSimEvents([makeVentEv(3203, false)]);
+        expect(snapSpy, '3C-false: counterplayBreak=false skips playCoolantBackwashSnap').toHaveBeenCalledTimes(0);
+        s.consumeSimEvents([makeVentEv(3204, undefined)]);
+        expect(snapSpy, '3C-undef: counterplayBreak=undefined skips playCoolantBackwashSnap').toHaveBeenCalledTimes(0);
+
+        // 3D. Still fires even when #82B visual sweep is throttled by R76-D2 cooldown
+        snapSpy.mockClear();
+        ventSpy.mockClear();
+        internals.coolantBackwashSweepBrightCooldownMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+        s.sim.ashers = [
+          boss,
+          makeMob(8470, { y: 260, radius: 12, snareTicksLeft: HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS - 1 }),
+          makeMob(8471, { y: 300, radius: 12, snareTicksLeft: HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS - 1 }),
+        ];
+        s.consumeSimEvents([makeVentEv(3205, true)]);
+        expect(internals.coolantBackwashSweepBright, '3D: visual sweep is throttled').toBe(false);
+        expect(ventSpy).toHaveBeenCalledWith(true);
+        expect(snapSpy, '3D: audio snap still plays while visual sweep is throttled').toHaveBeenCalledTimes(1);
+        expect(snapSpy).toHaveBeenCalledWith(2);
+      } finally {
+        snapSpy.mockRestore();
+        ventSpy.mockRestore();
+      }
+    });
+
+    it('4. [R44 AUD8-01 · P2] Boss trigger VFX smoothly interpolate 0% -> 1% -> 100% with |ΔL(0% -> 1%)| <= 0.02, exact 0%/100% endpoints, and strict monotonicity', () => {
+      const parseCssHex = (css: string): number => Number.parseInt(css.replace('#', ''), 16);
+      const rgbChannelMonotonic = (colors: readonly number[]): boolean => {
+        if (colors.length < 2) return true;
+        const first = colors[0]!;
+        const last = colors[colors.length - 1]!;
+        for (const shift of [16, 8, 0] as const) {
+          const dir = ((last >>> shift) & 0xff) - ((first >>> shift) & 0xff);
+          for (let i = 1; i < colors.length; i += 1) {
+            const prev = (colors[i - 1]! >>> shift) & 0xff;
+            const cur = (colors[i]! >>> shift) & 0xff;
+            if (dir >= 0 && cur < prev) return false;
+            if (dir <= 0 && cur > prev) return false;
+          }
+        }
+        return true;
+      };
+
+      const tiers = [0, 0.01, 0.25, 0.5, 0.75, 1] as const;
+
+      const runBossTriggerAtTier = (
+        fi: number,
+        setup: (s: SceneAccess) => void,
+        events: readonly SimEvent[],
+      ) => {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        const internals = s as unknown as {
+          sweepCalloutLabel: AuditMockText;
+        };
+        s.sim.phase = 'combat';
+        s.accessibility = {
+          ...DEFAULT_ACCESSIBILITY,
+          flashEnabled: fi > 0,
+          flashIntensity: fi,
+        };
+        setup(s);
+        for (const r of s.impactRings) r.active = false;
+        for (const p of s.particles) p.active = false;
+        s.consumeSimEvents(events);
+        return {
+          rings: s.impactRings.filter((r) => r.active).map((r) => r.color),
+          sparks: s.particles.filter((p) => p.active && p.kind === 'spark').map((p) => p.color),
+          calloutColor: internals.sweepCalloutLabel.visible ? internals.sweepCalloutLabel.style.color : '',
+        };
+      };
+
+      const assertSmoothSeries = (
+        label: string,
+        series: readonly number[],
+        expectedOff: number,
+        expectedOn: number,
+        lumAscending: boolean,
+      ) => {
+        expect(series[0], `${label}: exact 0% OFF endpoint`).toBe(expectedOff);
+        expect(series[series.length - 1], `${label}: exact 100% ON endpoint`).toBe(expectedOn);
+        const l0 = relativeLuminance(series[0]!);
+        const l01 = relativeLuminance(series[1]!);
+        const l100 = relativeLuminance(series[series.length - 1]!);
+        expect(Math.abs(l01 - l0), `${label}: |ΔL(0% -> 1%)| <= 0.02`).toBeLessThanOrEqual(0.02);
+        expect(rgbChannelMonotonic(series), `${label}: RGB channels strictly monotonic across 0%..100%`).toBe(
+          true,
+        );
+        if (lumAscending) {
+          expect(l01, `${label}: L(1%) >= L(0%)`).toBeGreaterThanOrEqual(l0 - 1e-6);
+          expect(l100, `${label}: L(100%) >= L(1%)`).toBeGreaterThanOrEqual(l01 - 1e-6);
+        } else {
+          expect(l01, `${label}: L(1%) <= L(0%)`).toBeLessThanOrEqual(l0 + 1e-6);
+          expect(l100, `${label}: L(100%) <= L(1%)`).toBeLessThanOrEqual(l01 + 1e-6);
+        }
+      };
+
+      // 4A. heat_flare counterplayBreak: true (reliefCyan + ventCoreCyan rings, 8 sparks, callout hex)
+      {
+        const iron = makeIronspineAsher({ id: 8481, formIndex: 2, x: 270, y: 280 });
+        const ev: SimEvent = {
+          type: 'boss_ability',
+          tick: 3301,
+          targetId: iron.id,
+          kind: iron.kind,
+          abilityKind: 'heat_flare',
+          phase: 'trigger',
+          x: iron.x,
+          y: iron.y,
+          value: 0,
+          counterplayBreak: true,
+        } as SimEvent;
+        const sampled = tiers.map((fi) =>
+          runBossTriggerAtTier(
+            fi,
+            (s) => {
+              s.sim.tide = 5;
+              s.sim.ashers = [iron];
+            },
+            [ev],
+          ),
+        );
+        assertSmoothSeries('heat_flare vent relief ring', sampled.map((x) => x.rings[0]!), 0x5ea3cc, 0x7dd3fc, true);
+        assertSmoothSeries('heat_flare vent core ring', sampled.map((x) => x.rings[2]!), 0x8ec5df, 0xbae6fd, true);
+        assertSmoothSeries('heat_flare vent spark0', sampled.map((x) => x.sparks[0]!), 0x5ea3cc, 0x7dd3fc, true);
+        assertSmoothSeries('heat_flare vent spark1', sampled.map((x) => x.sparks[1]!), 0x8ec5df, 0xbae6fd, true);
+        assertSmoothSeries(
+          'heat_flare vent callout',
+          sampled.map((x) => parseCssHex(x.calloutColor)),
+          0x9ccce3,
+          0x7dd3fc,
+          true,
+        );
+      }
+
+      // 4B. heat_flare counterplayBreak: false (overheated: Boss orange + turret red; cool: Boss orange + relief cyan ring & sparks)
+      {
+        const iron = makeIronspineAsher({ id: 8482, formIndex: 2, x: 270, y: 280 });
+        const ev: SimEvent = {
+          type: 'boss_ability',
+          tick: 3302,
+          targetId: iron.id,
+          kind: iron.kind,
+          abilityKind: 'heat_flare',
+          phase: 'trigger',
+          x: iron.x,
+          y: iron.y,
+          value: 16,
+          counterplayBreak: false,
+        } as SimEvent;
+        const sampledHot = tiers.map((fi) =>
+          runBossTriggerAtTier(
+            fi,
+            (s) => {
+              s.sim.ashers = [iron];
+              s.sim.turret.overheated = true;
+            },
+            [ev],
+          ),
+        );
+        assertSmoothSeries('heat_flare hot boss ring', sampledHot.map((x) => x.rings[0]!), 0xb8864b, 0xf97316, true);
+        assertSmoothSeries('heat_flare hot turret ring', sampledHot.map((x) => x.rings[1]!), 0xb8864b, 0xef4444, false);
+
+        const sampledCool = tiers.map((fi) =>
+          runBossTriggerAtTier(
+            fi,
+            (s) => {
+              s.sim.ashers = [iron];
+              s.sim.turret.overheated = false;
+            },
+            [ev],
+          ),
+        );
+        assertSmoothSeries('heat_flare cool relief ring', sampledCool.map((x) => x.rings[1]!), 0x5ea3cc, 0x7dd3fc, true);
+        assertSmoothSeries('heat_flare cool relief spark', sampledCool.map((x) => x.sparks[0]!), 0x5ea3cc, 0x7dd3fc, true);
+      }
+
+      // 4C. charge_interrupt (cyan & amber rings + sparks + callout hex)
+      {
+        const bf = makeBreachfangAsher({ id: 8483, formIndex: 1, x: 270, y: 360 });
+        const ev: SimEvent = {
+          type: 'boss_ability',
+          tick: 3303,
+          targetId: bf.id,
+          kind: bf.kind,
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: bf.x,
+          y: bf.y,
+          value: 120,
+        };
+        const sampled = tiers.map((fi) =>
+          runBossTriggerAtTier(
+            fi,
+            (s) => {
+              s.sim.ashers = [bf];
+            },
+            [ev],
+          ),
+        );
+        assertSmoothSeries('charge_interrupt cyan ring', sampled.map((x) => x.rings[0]!), 0x5ea3cc, 0x7dd3fc, true);
+        assertSmoothSeries('charge_interrupt amber ring', sampled.map((x) => x.rings[1]!), 0xd99226, 0xfbbf24, true);
+        assertSmoothSeries('charge_interrupt cyan spark', sampled.map((x) => x.sparks[0]!), 0x5ea3cc, 0x7dd3fc, true);
+        assertSmoothSeries('charge_interrupt amber spark', sampled.map((x) => x.sparks[1]!), 0xd99226, 0xfbbf24, true);
+        expect(sampled[0]!.calloutColor, 'charge_interrupt callout 0% exact #e0c98a').toBe('#e0c98a');
+        expect(sampled[sampled.length - 1]!.calloutColor, 'charge_interrupt callout 100% exact #fde047').toBe(
+          '#fde047',
+        );
+        expect(
+          Math.abs(
+            relativeLuminance(parseCssHex(sampled[1]!.calloutColor)) -
+              relativeLuminance(parseCssHex(sampled[0]!.calloutColor)),
+          ),
+          'charge_interrupt callout |ΔL(0% -> 1%)| <= 0.02',
+        ).toBeLessThanOrEqual(0.02);
+      }
+
+      // 4D. lunge_surge, boss_phase_change, and summon impact rings
+      {
+        const bf = makeBreachfangAsher({ id: 8484, formIndex: 3, x: 270, y: 360 });
+        const lungeEv: SimEvent = {
+          type: 'boss_ability',
+          tick: 3304,
+          targetId: bf.id,
+          kind: bf.kind,
+          abilityKind: 'lunge_surge',
+          phase: 'trigger',
+          x: bf.x,
+          y: bf.y,
+          value: 2.25,
+        };
+        const lungeSampled = tiers.map((fi) => runBossTriggerAtTier(fi, (s) => { s.sim.ashers = [bf]; }, [lungeEv]));
+        assertSmoothSeries('lunge_surge ring', lungeSampled.map((x) => x.rings[0]!), 0xb8864b, 0xef4444, false);
+
+        const phaseEv: SimEvent = {
+          type: 'boss_phase_change',
+          tick: 3305,
+          targetId: bf.id,
+          kind: bf.kind,
+          name: bf.name,
+          phaseName: '炽喉裂锋',
+          fromForm: 1,
+          toForm: 2,
+          shieldGranted: 0,
+        };
+        const phaseSampled = tiers.map((fi) => runBossTriggerAtTier(fi, (s) => { s.sim.ashers = [bf]; }, [phaseEv]));
+        assertSmoothSeries('boss_phase_change ring', phaseSampled.map((x) => x.rings[0]!), 0xd99226, 0xfbbf24, true);
+
+        const summonEv: SimEvent = {
+          type: 'boss_ability',
+          tick: 3306,
+          targetId: bf.id,
+          kind: bf.kind,
+          abilityKind: 'summon',
+          phase: 'trigger',
+          x: bf.x,
+          y: bf.y,
+          value: 2,
+        };
+        const summonSampled = tiers.map((fi) => runBossTriggerAtTier(fi, (s) => { s.sim.ashers = [bf]; }, [summonEv]));
+        assertSmoothSeries('summon ring', summonSampled.map((x) => x.rings[0]!), 0xb8864b, 0xf59e0b, true);
+
+        // Fail-closed NaN flashIntensity -> exact 0% OFF color
+        const nanPhase = runBossTriggerAtTier(
+          Number.NaN,
+          (s) => {
+            s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: Number.NaN };
+            s.sim.ashers = [bf];
+          },
+          [phaseEv],
+        );
+        expect(nanPhase.rings[0], 'NaN flashIntensity fails closed to 0% OFF 0xd99226').toBe(0xd99226);
+      }
+
+      // 4E. Rendered drawImpactRings & drawParticles draw-op smoothness across 0% -> 1% -> 100%
+      {
+        const iron = makeIronspineAsher({ id: 8485, formIndex: 2, x: 270, y: 280 });
+        const ventEv: SimEvent = {
+          type: 'boss_ability',
+          tick: 3307,
+          targetId: iron.id,
+          kind: iron.kind,
+          abilityKind: 'heat_flare',
+          phase: 'trigger',
+          x: iron.x,
+          y: iron.y,
+          value: 0,
+          counterplayBreak: true,
+        } as SimEvent;
+
+        const renderRingAndSparkOps = (fi: number, mode: 'ring_boss' | 'ring_core' | 'spark_even' | 'spark_odd') => {
+          const s = attachSceneMocks(new AshtideScene(), true);
+          const internals = s as unknown as {
+            coolantBackwashSweepBrightCooldownMs: number;
+            impactRings: Array<{ active: boolean; x: number; y: number; endRadius: number }>;
+            particles: Array<{ active: boolean; kind: string }>;
+          };
+          s.sim.phase = 'combat';
+          s.sim.tide = 5;
+          s.sim.ashers = [iron];
+          s.sim.turret.overheated = false;
+          internals.coolantBackwashSweepBrightCooldownMs = 0;
+          s.accessibility = {
+            ...DEFAULT_ACCESSIBILITY,
+            flashEnabled: fi > 0,
+            flashIntensity: fi,
+          };
+          for (const r of internals.impactRings) r.active = false;
+          for (const p of internals.particles) p.active = false;
+          s.consumeSimEvents([ventEv]);
+
+          // Isolate the exact ring or spark so fxGfx ops are unambiguous
+          const activeRings = internals.impactRings.filter((r) => r.active);
+          const activeSparks = internals.particles.filter((p) => p.active && p.kind === 'spark');
+          expect(activeRings).toHaveLength(3);
+          expect(activeSparks).toHaveLength(8);
+          for (const r of activeRings) r.active = false;
+          for (const p of activeSparks) p.active = false;
+          if (mode === 'ring_boss') {
+            activeRings[0]!.active = true;
+          } else if (mode === 'ring_core') {
+            activeRings[2]!.active = true;
+          } else if (mode === 'spark_even') {
+            activeSparks[0]!.active = true;
+          } else {
+            activeSparks[1]!.active = true;
+          }
+          s.worldGfx.clear();
+          s.fxGfx.clear();
+          s.renderWorld(1);
+          const targetY = mode === 'ring_boss' ? iron.y : s.sim.turret.y;
+          const tri = s.fxGfx.ops.find(
+            (o) =>
+              o.op === 'tri' &&
+              o.color !== BOSS_RING_BACKING_COLOR &&
+              o.y !== undefined &&
+              Math.abs(o.y - targetY) <= 110 &&
+              (mode.startsWith('ring_') ? o.alpha >= 0.6 : o.alpha >= 0.8),
+          );
+          expect(tri, `rendered ${mode} tri @ fi=${fi}`).toBeDefined();
+          return {
+            color: tri!.color,
+            alpha: tri!.alpha,
+            lum: relativeLuminance(blendOverBg(tri!.color, tri!.alpha, BOSS_ASPHALT_HEX)),
+          };
+        };
+
+        for (const tc of [
+          { mode: 'ring_boss' as const, offHex: 0xd4a56a, onHex: 0x7dd3fc },
+          { mode: 'ring_core' as const, offHex: 0xd4a56a, onHex: 0xbae6fd },
+          { mode: 'spark_even' as const, offHex: 0x5ea3cc, onHex: 0x7dd3fc },
+          { mode: 'spark_odd' as const, offHex: 0x8ec5df, onHex: 0xbae6fd },
+        ]) {
+          const ops = tiers.map((fi) => renderRingAndSparkOps(fi, tc.mode));
+          expect(ops[0]!.color, `rendered ${tc.mode}: exact 0% OFF color`).toBe(tc.offHex);
+          expect(ops[ops.length - 1]!.color, `rendered ${tc.mode}: exact 100% ON color`).toBe(tc.onHex);
+          expect(
+            Math.abs(ops[1]!.lum - ops[0]!.lum),
+            `rendered ${tc.mode}: |ΔL(0% -> 1%)| <= 0.02`,
+          ).toBeLessThanOrEqual(0.02);
+          for (let i = 1; i < ops.length; i += 1) {
+            expect(
+              ops[i]!.lum,
+              `rendered ${tc.mode}: monotonic lum[${i}] >= lum[${i - 1}]`,
+            ).toBeGreaterThanOrEqual(ops[i - 1]!.lum - 1e-6);
+          }
+        }
+      }
+    });
+
+    it('5. [@tide-core R85-D1 · P1] heat_flare counterplayBreak gates 3 impactRings & 8 sparks by backwashBurstBright (coolantBackwashSweepBright && !isReducedMotionActive) and clamps reducedMotion palette to steady 0x5ea3cc/0x8ec5df while preserving audio', () => {
+      const makeMob = (id: number, y: number): Asher => ({
+        id,
+        kind: 'ash-mite',
+        name: '灰虱',
+        archetype: 'crawler',
+        x: 200,
+        y,
+        vx: 0,
+        vy: 50,
+        radius: 12,
+        hp: 40,
+        maxHp: 40,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 50,
+        contactDamage: 6,
+        reward: 3,
+        isBoss: false,
+        formIndex: 1,
+        hitFlashMs: 0,
+        snareTicksLeft: HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS - 1,
+      });
+
+      const makeVentEv = (tick: number): SimEvent =>
+        ({
+          type: 'boss_ability',
+          tick,
+          targetId: 8510,
+          kind: 'tidebringer-ironspine',
+          abilityKind: 'heat_flare',
+          phase: 'trigger',
+          x: 270,
+          y: 280,
+          value: 0,
+          counterplayBreak: true,
+        }) as SimEvent;
+
+      type BurstInternals = {
+        prefersReducedMotion: boolean;
+        coolantBackwashSweepBright: boolean;
+        coolantBackwashSweepBrightCooldownMs: number;
+        sweepCalloutLabel: AuditMockText;
+        spawnImpactRing: (...args: unknown[]) => void;
+        spawnParticle: (...args: unknown[]) => void;
+        impactRings: Array<{
+          active: boolean;
+          x: number;
+          y: number;
+          color: number;
+          bright?: boolean;
+          renderColorHint?: number;
+        }>;
+        particles: Array<{
+          active: boolean;
+          x: number;
+          y: number;
+          kind: string;
+          color: number;
+          bright?: boolean;
+          renderColorHint?: number;
+        }>;
+        soundEngine: {
+          playHeatVent: (isKillVent?: boolean) => boolean;
+          playCoolantBackwashSnap: (snaredCount?: number) => boolean;
+        };
+      };
+
+      const runBurstCase = (opts: {
+        readonly cooldownMs: number;
+        readonly prefersReducedMotion: boolean;
+        readonly a11yReducedMotion: boolean;
+        readonly flashEnabled: boolean;
+        readonly flashIntensity: number;
+        readonly tick: number;
+      }) => {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        const internals = s as unknown as BurstInternals & { aimX: number; aimY: number };
+        const iron = makeIronspineAsher({ id: 8510, formIndex: 2, x: 270, y: 280 });
+        s.sim.phase = 'combat';
+        s.sim.tide = 5;
+        s.sim.ashers = [iron, makeMob(8511, 260), makeMob(8512, 340)];
+        s.sim.turret.overheated = false;
+        s.sim.turret.heat = 32;
+        internals.aimX = 120;
+        internals.aimY = 540;
+        internals.prefersReducedMotion = opts.prefersReducedMotion;
+        s.accessibility = {
+          ...DEFAULT_ACCESSIBILITY,
+          flashEnabled: opts.flashEnabled,
+          flashIntensity: opts.flashIntensity,
+          ...(opts.a11yReducedMotion ? { reducedMotion: true } : {}),
+        } as AccessibilitySettings;
+        internals.coolantBackwashSweepBright = false;
+        internals.coolantBackwashSweepBrightCooldownMs = opts.cooldownMs;
+        for (const r of internals.impactRings) r.active = false;
+        for (const p of internals.particles) p.active = false;
+
+        const ringSpy = vi.spyOn(internals, 'spawnImpactRing');
+        const sparkSpy = vi.spyOn(internals, 'spawnParticle');
+        const ventSpy = vi.spyOn(internals.soundEngine, 'playHeatVent');
+        const snapSpy = vi.spyOn(internals.soundEngine, 'playCoolantBackwashSnap');
+        s.consumeSimEvents([makeVentEv(opts.tick)]);
+
+        const ringCalls = ringSpy.mock.calls.slice();
+        const sparkCalls = sparkSpy.mock.calls.slice();
+        const activeRings = internals.impactRings.filter((r) => r.active);
+        const activeSparks = internals.particles.filter((p) => p.active && p.kind === 'spark');
+        const ventCalls = ventSpy.mock.calls.slice();
+        const snapCalls = snapSpy.mock.calls.slice();
+        ringSpy.mockRestore();
+        sparkSpy.mockRestore();
+        ventSpy.mockRestore();
+        snapSpy.mockRestore();
+
+        // Render baseline with rings & sparks inactive, then rings active, to measure exact backing & foreground tris emitted by rings
+        for (const p of activeSparks) p.active = false;
+        for (const r of activeRings) r.active = false;
+        s.worldGfx.clear();
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        const baselineWorldOpCount = s.worldGfx.ops.length;
+        const baselineFxOpCount = s.fxGfx.ops.length;
+
+        for (const r of activeRings) r.active = true;
+        s.worldGfx.clear();
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        const ringBackingTris = s.worldGfx.ops
+          .slice(baselineWorldOpCount)
+          .filter((o) => o.op === 'tri' && o.color === BOSS_RING_BACKING_COLOR);
+        const addedRingFxCount = s.fxGfx.ops.length - baselineFxOpCount;
+        const bossRingFgTris = s.fxGfx.ops.filter(
+          (o) =>
+            o.op === 'tri' &&
+            o.y !== undefined &&
+            Math.abs(o.y - 280) <= 50 &&
+            (o.color === 0xd4a56a || o.color === 0x7dd3fc || o.color === 0xbae6fd),
+        );
+        const turretRingFgTris = s.fxGfx.ops.filter(
+          (o) =>
+            o.op === 'tri' &&
+            o.y !== undefined &&
+            Math.abs(o.y - s.sim.turret.y) <= 45 &&
+            (o.color === 0xd4a56a || o.color === 0x7dd3fc || o.color === 0xbae6fd),
+        );
+
+        // Render sparks isolated
+        for (const r of activeRings) r.active = false;
+        for (const p of activeSparks) p.active = true;
+        s.worldGfx.clear();
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        const addedSparkFxCount = s.fxGfx.ops.length - baselineFxOpCount;
+        const sparkTris = s.fxGfx.ops.filter(
+          (o) =>
+            o.op === 'tri' &&
+            o.y !== undefined &&
+            Math.abs(o.y - (s.sim.turret.y - 10)) <= 40 &&
+            (o.color === 0x5ea3cc || o.color === 0x7dd3fc || o.color === 0x8ec5df || o.color === 0xbae6fd),
+        );
+
+        return {
+          sweepBright: internals.coolantBackwashSweepBright,
+          calloutColor: internals.sweepCalloutLabel.style.color,
+          ringCalls,
+          sparkCalls,
+          activeRings,
+          activeSparks,
+          ventCalls,
+          snapCalls,
+          ringBackingTris,
+          addedRingFxCount,
+          addedSparkFxCount,
+          bossRingFgTris,
+          turretRingFgTris,
+          sparkTris,
+        };
+      };
+
+      // 5A. Throttled repeat within 340ms (cooldown > 0) at Flash-ON 100%:
+      //     ALL 3 spawnImpactRing calls & ALL 8 spawnParticle calls pass bright === false,
+      //     concurrent throttled ring pool caps <= 2, renders unbacked at 0.15 / throttledSparkAlphaScale with zero bright flash lift, audio still fires
+      const throttled = runBurstCase({
+        cooldownMs: DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS,
+        prefersReducedMotion: false,
+        a11yReducedMotion: false,
+        flashEnabled: true,
+        flashIntensity: 1,
+        tick: 3401,
+      });
+      expect(throttled.sweepBright, '5A: throttled sweepBright is false').toBe(false);
+      expect(throttled.ringCalls, '5A: invokes 3 spawnImpactRing calls').toHaveLength(3);
+      expect(throttled.sparkCalls, '5A: invokes 8 spawnParticle calls').toHaveLength(8);
+      for (let i = 0; i < throttled.ringCalls.length; i += 1) {
+        expect(throttled.ringCalls[i]![7], `5A: ring call[${i}] passes bright === false`).toBe(false);
+      }
+      for (let i = 0; i < throttled.sparkCalls.length; i += 1) {
+        expect(throttled.sparkCalls[i]![9], `5A: spark call[${i}] passes bright === false`).toBe(false);
+      }
+      expect(throttled.activeRings.length, '5A: active throttled rings capped at <= 2 (anti-strobe slot cap)').toBe(2);
+      expect(throttled.activeSparks, '5A: spawns 8 sparks').toHaveLength(8);
+      for (const r of throttled.activeRings) {
+        expect(r.bright, '5A: every active ring has bright === false').toBe(false);
+      }
+      for (const p of throttled.activeSparks) {
+        expect(p.bright, '5A: every active spark has bright === false').toBe(false);
+      }
+      expect(throttled.ringBackingTris.length, '5A: throttled rings skip 0x0d1015 dark backing').toBe(0);
+      expect(throttled.turretRingFgTris.length, '5A: throttled turret rings render foreground tris').toBeGreaterThan(0);
+      for (const tri of [...throttled.bossRingFgTris, ...throttled.turretRingFgTris]) {
+        expect(tri.color, '5A: throttled ring renders calm steady 0xd4a56a (no bright flash lift)').toBe(0xd4a56a);
+        expect(tri.alpha, '5A: throttled ring renders at unbacked 0.15 alpha').toBeCloseTo(0.15, 5);
+      }
+      expect(throttled.sparkTris.length, '5A: throttled sparks render 16 tris (8 sparks)').toBe(16);
+      for (const tri of throttled.sparkTris) {
+        expect(
+          tri.color === 0x5ea3cc || tri.color === 0x8ec5df,
+          `5A: throttled spark stays calm steady 0x5ea3cc/0x8ec5df (got 0x${tri.color.toString(16)})`,
+        ).toBe(true);
+        expect(tri.alpha, '5A: throttled spark renders at low throttledSparkAlphaScale (<= 0.02)').toBeLessThanOrEqual(
+          0.02,
+        );
+      }
+      expect(throttled.ventCalls, '5A: playHeatVent(true) still fires').toEqual([[true]]);
+      expect(throttled.snapCalls, '5A: playCoolantBackwashSnap(2) still fires').toEqual([[2]]);
+
+      // 5B. isReducedMotionActive() (both prefersReducedMotion AND accessibility.reducedMotion) even with cooldown=0 & Flash-ON 100%:
+      //     reliefCyan/ventCoreCyan clamp to steady 0x5ea3cc/0x8ec5df, callout #9ccce3, all 3 ring calls + 8 spark calls bright === false, audio still fires
+      for (const rm of [
+        { label: 'prefersReducedMotion', prefers: true, a11y: false, tick: 3402 },
+        { label: 'accessibility.reducedMotion', prefers: false, a11y: true, tick: 3403 },
+      ] as const) {
+        const res = runBurstCase({
+          cooldownMs: 0,
+          prefersReducedMotion: rm.prefers,
+          a11yReducedMotion: rm.a11y,
+          flashEnabled: true,
+          flashIntensity: 1,
+          tick: rm.tick,
+        });
+        expect(res.ringCalls, `5B ${rm.label}: invokes 3 spawnImpactRing calls`).toHaveLength(3);
+        expect(res.sparkCalls, `5B ${rm.label}: invokes 8 spawnParticle calls`).toHaveLength(8);
+        expect(res.ringCalls[0]![4], `5B ${rm.label}: boss relief ring clamps to 0x5ea3cc`).toBe(0x5ea3cc);
+        expect(res.ringCalls[1]![4], `5B ${rm.label}: turret relief ring clamps to 0x5ea3cc`).toBe(0x5ea3cc);
+        expect(res.ringCalls[2]![4], `5B ${rm.label}: turret core ring clamps to 0x8ec5df`).toBe(0x8ec5df);
+        expect(res.calloutColor, `5B ${rm.label}: vent callout clamps to calm #9ccce3`).toBe('#9ccce3');
+        for (let i = 0; i < res.ringCalls.length; i += 1) {
+          expect(res.ringCalls[i]![7], `5B ${rm.label}: ring call[${i}] passes bright === false`).toBe(false);
+        }
+        expect(res.activeRings.length, `5B ${rm.label}: active throttled rings capped at 2`).toBe(2);
+        for (let i = 0; i < res.activeRings.length; i += 1) {
+          expect(res.activeRings[i]!.bright, `5B ${rm.label}: active ring[${i}] bright === false`).toBe(false);
+        }
+        expect(res.activeSparks, `5B ${rm.label}: spawns 8 sparks`).toHaveLength(8);
+        for (let i = 0; i < res.activeSparks.length; i += 1) {
+          expect(res.sparkCalls[i]![9], `5B ${rm.label}: spark call[${i}] passes bright === false`).toBe(false);
+          expect(res.activeSparks[i]!.bright, `5B ${rm.label}: spark[${i}] bright === false`).toBe(false);
+          expect(
+            res.activeSparks[i]!.color,
+            `5B ${rm.label}: spark[${i}] color clamps to steady`,
+          ).toBe(i % 2 === 0 ? 0x5ea3cc : 0x8ec5df);
+        }
+        expect(res.ringBackingTris.length, `5B ${rm.label}: unbacked rings skip 0x0d1015 backing`).toBe(0);
+        expect(res.turretRingFgTris.length, `5B ${rm.label}: renders unbacked turret rings`).toBeGreaterThan(0);
+        for (const tri of [...res.bossRingFgTris, ...res.turretRingFgTris]) {
+          expect(tri.color, `5B ${rm.label}: rendered ring calm 0xd4a56a`).toBe(0xd4a56a);
+          expect(tri.alpha, `5B ${rm.label}: rendered ring unbacked alpha 0.15`).toBeCloseTo(0.15, 5);
+        }
+        expect(res.sparkTris.length, `5B ${rm.label}: renders 16 throttled spark tris`).toBe(16);
+        for (const tri of res.sparkTris) {
+          expect(
+            tri.color === 0x5ea3cc || tri.color === 0x8ec5df,
+            `5B ${rm.label}: rendered spark steady`,
+          ).toBe(true);
+          expect(tri.alpha, `5B ${rm.label}: rendered spark low throttled alpha`).toBeLessThanOrEqual(0.02);
+        }
+        expect(res.ventCalls, `5B ${rm.label}: playHeatVent(true) still fires`).toEqual([[true]]);
+        expect(res.snapCalls, `5B ${rm.label}: playCoolantBackwashSnap(2) still fires`).toEqual([[2]]);
+      }
+
+      // 5C. Unthrottled non-RM (cooldown === 0, !isReducedMotionActive()):
+      //     backwashBurstBright === true, rings retain 0x0d1015 backing & full clarity, exact 0% -> 100% colors
+      const brightOn = runBurstCase({
+        cooldownMs: 0,
+        prefersReducedMotion: false,
+        a11yReducedMotion: false,
+        flashEnabled: true,
+        flashIntensity: 1,
+        tick: 3404,
+      });
+      expect(brightOn.sweepBright, '5C: sweepBright === true').toBe(true);
+      expect(brightOn.ringCalls).toHaveLength(3);
+      expect(brightOn.sparkCalls).toHaveLength(8);
+      expect(brightOn.activeRings).toHaveLength(3);
+      expect(brightOn.activeSparks).toHaveLength(8);
+      for (const r of brightOn.activeRings) {
+        expect(r.bright, '5C: every ring has bright === true').toBe(true);
+      }
+      for (const p of brightOn.activeSparks) {
+        expect(p.bright, '5C: every spark has bright === true').toBe(true);
+      }
+      expect(brightOn.activeRings[0]!.color).toBe(0x7dd3fc);
+      expect(brightOn.activeRings[2]!.color).toBe(0xbae6fd);
+      expect(brightOn.ringBackingTris.length, '5C: bright rings keep 0x0d1015 dark backing').toBeGreaterThan(0);
+      expect(brightOn.bossRingFgTris[0]!.color, '5C: bright ring renders 0x7dd3fc').toBe(0x7dd3fc);
+      expect(brightOn.bossRingFgTris[0]!.alpha, '5C: bright ring full clarity alpha >= 0.90').toBeGreaterThanOrEqual(
+        0.9,
+      );
+      expect(brightOn.sparkTris.some((t) => t.color === 0x7dd3fc && t.alpha >= 0.95), '5C: bright even sparks').toBe(
+        true,
+      );
+      expect(brightOn.sparkTris.some((t) => t.color === 0xbae6fd && t.alpha >= 0.95), '5C: bright odd sparks').toBe(
+        true,
+      );
+    });
+
+    it('6. [e7fa6dfb #3 / R86-D3 · P1] heat_flare counterplayBreak:true requires zero/undefined value; malformed/punitive values (12, NaN, -Infinity, +Infinity, -5) fall through to punitive scorch path without #82B sweep, vent/backwash audio, or audio suppression', () => {
+      const makeMob = (id: number, y: number): Asher => ({
+        id,
+        kind: 'ash-mite',
+        name: '灰虱',
+        archetype: 'crawler',
+        x: 200,
+        y,
+        vx: 0,
+        vy: 50,
+        radius: 12,
+        hp: 40,
+        maxHp: 40,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 50,
+        contactDamage: 6,
+        reward: 3,
+        isBoss: false,
+        formIndex: 1,
+        hitFlashMs: 0,
+        snareTicksLeft: HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS - 1,
+      });
+
+      type R86Internals = {
+        coolantBackwashSweepTimerMs: number;
+        coolantBackwashSweepBright: boolean;
+        coolantBackwashSweepBrightCooldownMs: number;
+        reticleCounterplayBreakKind: 0 | 1 | 2;
+        reticleCounterplayBreakMs: number;
+        reticleCounterplayBreakCooldownMs: number;
+        sweepCalloutLabel: AuditMockText;
+        blastBands: Array<{ active: boolean }>;
+        impactRings: Array<{ active: boolean; color: number }>;
+        particles: Array<{ active: boolean; kind: string }>;
+        soundEngine: {
+          playHeatVent: (isKillVent?: boolean) => boolean;
+          playCoolantBackwashSnap: (snaredCount?: number) => boolean;
+          consumeSimEvents: (events: readonly SimEvent[]) => void;
+        };
+      };
+
+      // 6A. Negative controls: counterplayBreak: true with non-zero / non-finite values MUST NOT trigger vent-deflect / #82B / audio suppression
+      const badValues: ReadonlyArray<{ readonly label: string; readonly value: number }> = [
+        { label: 'value=12 (punitive positive)', value: 12 },
+        { label: 'value=NaN', value: Number.NaN },
+        { label: 'value=-Infinity', value: Number.NEGATIVE_INFINITY },
+        { label: 'value=+Infinity', value: Number.POSITIVE_INFINITY },
+        { label: 'value=-5 (malformed negative)', value: -5 },
+      ];
+
+      for (let idx = 0; idx < badValues.length; idx += 1) {
+        const tc = badValues[idx]!;
+        const s = attachSceneMocks(new AshtideScene(), true);
+        const internals = s as unknown as R86Internals;
+        const iron = makeIronspineAsher({ id: 8600 + idx, formIndex: 2, x: 270, y: 280 });
+        s.sim.phase = 'combat';
+        s.sim.tide = 5;
+        s.sim.ashers = [iron, makeMob(8650 + idx, 260)];
+        s.sim.turret.overheated = true;
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+        internals.coolantBackwashSweepTimerMs = 0;
+        internals.coolantBackwashSweepBright = false;
+        internals.coolantBackwashSweepBrightCooldownMs = 0;
+        internals.reticleCounterplayBreakKind = 0;
+        internals.reticleCounterplayBreakMs = 0;
+        internals.reticleCounterplayBreakCooldownMs = 0;
+        internals.sweepCalloutLabel.setVisible(false);
+        internals.sweepCalloutLabel.setText('');
+        for (const r of internals.impactRings) r.active = false;
+        for (const p of internals.particles) p.active = false;
+        for (const b of internals.blastBands) b.active = false;
+
+        const ventSpy = vi.spyOn(internals.soundEngine, 'playHeatVent');
+        const snapSpy = vi.spyOn(internals.soundEngine, 'playCoolantBackwashSnap');
+        const consumeAudioSpy = vi.spyOn(internals.soundEngine, 'consumeSimEvents');
+
+        const malformedEv = {
+          type: 'boss_ability',
+          tick: 3500 + idx,
+          targetId: iron.id,
+          kind: iron.kind,
+          abilityKind: 'heat_flare',
+          phase: 'trigger',
+          x: iron.x,
+          y: iron.y,
+          value: tc.value,
+          counterplayBreak: true,
+        } as SimEvent;
+
+        s.consumeSimEvents([malformedEv]);
+
+        expect(internals.coolantBackwashSweepTimerMs, `6A ${tc.label}: does NOT arm #82B sweep`).toBe(0);
+        expect(internals.coolantBackwashSweepBright, `6A ${tc.label}: sweepBright stays false`).toBe(false);
+        expect(internals.reticleCounterplayBreakKind, `6A ${tc.label}: does NOT arm reticle Kind 2`).toBe(0);
+        expect(internals.reticleCounterplayBreakMs, `6A ${tc.label}: reticle break ms stays 0`).toBe(0);
+        expect(ventSpy, `6A ${tc.label}: does NOT call playHeatVent`).toHaveBeenCalledTimes(0);
+        expect(snapSpy, `6A ${tc.label}: does NOT call playCoolantBackwashSnap`).toHaveBeenCalledTimes(0);
+        const forwarded = consumeAudioSpy.mock.calls.flatMap((c) => c[0] ?? []);
+        expect(
+          forwarded.includes(malformedEv),
+          `6A ${tc.label}: does NOT suppress event from soundEngine.consumeSimEvents`,
+        ).toBe(true);
+        expect(internals.sweepCalloutLabel.visible, `6A ${tc.label}: 0 vent callout`).toBe(false);
+        expect(
+          internals.blastBands.some((b) => b.active),
+          `6A ${tc.label}: falls through to punitive scorch blastBand`,
+        ).toBe(true);
+        expect(
+          internals.impactRings.some((r) => r.active && r.color === 0xf97316),
+          `6A ${tc.label}: spawns punitive Boss orange ring`,
+        ).toBe(true);
+        expect(
+          internals.impactRings.some((r) => r.active && r.color === 0xef4444),
+          `6A ${tc.label}: spawns punitive overheated crimson turret ring`,
+        ).toBe(true);
+
+        ventSpy.mockRestore();
+        snapSpy.mockRestore();
+        consumeAudioSpy.mockRestore();
+      }
+
+      // 6B. Positive controls: counterplayBreak: true with value === 0 AND value === undefined BOTH trigger vent-deflect cleanly
+      for (const pos of [
+        { label: 'value=0', includeValue: true, value: 0, tick: 3520 },
+        { label: 'value=undefined', includeValue: false, value: undefined, tick: 3521 },
+      ] as const) {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        const internals = s as unknown as R86Internals;
+        const iron = makeIronspineAsher({ id: 8680, formIndex: 2, x: 270, y: 280 });
+        s.sim.phase = 'combat';
+        s.sim.tide = 5;
+        s.sim.ashers = [iron, makeMob(8681, 260), makeMob(8682, 320)];
+        s.sim.turret.overheated = false;
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+        internals.coolantBackwashSweepTimerMs = 0;
+        internals.coolantBackwashSweepBright = false;
+        internals.coolantBackwashSweepBrightCooldownMs = 0;
+        internals.reticleCounterplayBreakKind = 0;
+        internals.reticleCounterplayBreakMs = 0;
+        internals.reticleCounterplayBreakCooldownMs = 0;
+        for (const r of internals.impactRings) r.active = false;
+        for (const p of internals.particles) p.active = false;
+        for (const b of internals.blastBands) b.active = false;
+
+        const ventSpy = vi.spyOn(internals.soundEngine, 'playHeatVent');
+        const snapSpy = vi.spyOn(internals.soundEngine, 'playCoolantBackwashSnap');
+        const consumeAudioSpy = vi.spyOn(internals.soundEngine, 'consumeSimEvents');
+
+        const validEv = (
+          pos.includeValue
+            ? {
+                type: 'boss_ability',
+                tick: pos.tick,
+                targetId: iron.id,
+                kind: iron.kind,
+                abilityKind: 'heat_flare',
+                phase: 'trigger',
+                x: iron.x,
+                y: iron.y,
+                value: pos.value,
+                counterplayBreak: true,
+              }
+            : {
+                type: 'boss_ability',
+                tick: pos.tick,
+                targetId: iron.id,
+                kind: iron.kind,
+                abilityKind: 'heat_flare',
+                phase: 'trigger',
+                x: iron.x,
+                y: iron.y,
+                counterplayBreak: true,
+              }
+        ) as SimEvent;
+
+        s.consumeSimEvents([validEv]);
+
+        expect(internals.coolantBackwashSweepTimerMs, `6B ${pos.label}: arms 420ms #82B sweep`).toBe(
+          COOLANT_BACKWASH_SWEEP_MS,
+        );
+        expect(internals.coolantBackwashSweepBright, `6B ${pos.label}: opens bright sweep`).toBe(true);
+        expect(internals.reticleCounterplayBreakKind, `6B ${pos.label}: arms reticle Kind 2`).toBe(2);
+        expect(ventSpy, `6B ${pos.label}: calls playHeatVent(true)`).toHaveBeenCalledWith(true);
+        expect(snapSpy, `6B ${pos.label}: calls playCoolantBackwashSnap(2)`).toHaveBeenCalledWith(2);
+        const forwarded = consumeAudioSpy.mock.calls.flatMap((c) => c[0] ?? []);
+        expect(
+          forwarded.includes(validEv),
+          `6B ${pos.label}: suppresses punitive event from soundEngine.consumeSimEvents`,
+        ).toBe(false);
+        expect(internals.blastBands.some((b) => b.active), `6B ${pos.label}: suppresses scorch blastBand`).toBe(false);
+        expect(internals.impactRings.filter((r) => r.active), `6B ${pos.label}: spawns 3 cyan rings`).toHaveLength(3);
+        expect(
+          internals.particles.filter((p) => p.active && p.kind === 'spark'),
+          `6B ${pos.label}: spawns 8 cyan sparks`,
+        ).toHaveLength(8);
+
+        ventSpy.mockRestore();
+        snapSpy.mockRestore();
+        consumeAudioSpy.mockRestore();
       }
     });
   });

@@ -33,6 +33,8 @@ export const META_SAVE_FUTURE_BACKUP_KEY = 'ashtide.meta.save.future.bak';
 const FNV_OFFSET_BASIS = 0x811c9dc5;
 const FNV_PRIME = 0x01000193;
 const VALID_CARD_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
+const STARTER_TURRET_ID_SET: ReadonlySet<TurretId> = new Set(STARTER_TURRET_IDS);
+const STARTER_CARD_ID_SET: ReadonlySet<string> = new Set(STARTER_CARD_IDS);
 const NON_META_CANONICAL_CARD_COUNT = Object.keys(ALL_CARD_BY_ID).filter(
   (id) => !Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, id),
 ).length;
@@ -105,19 +107,37 @@ function readFirstValidNonNegativeInt(
   return { value: fallback, valid: false };
 }
 
-function collectValidTurrets(rawTurrets: unknown, unlockedTurretSet: Set<TurretId>): boolean {
+function collectValidTurrets(
+  rawTurrets: unknown,
+  unlockedTurretSet: Set<TurretId>,
+): {
+  readonly anyValid: boolean;
+  readonly hasAllStarters: boolean;
+  readonly hasCorruptEntry: boolean;
+} {
   if (!Array.isArray(rawTurrets)) {
-    return false;
+    return { anyValid: false, hasAllStarters: false, hasCorruptEntry: true };
   }
-  let anyValidTurret = false;
+  let anyValid = false;
+  let hasCorruptEntry = false;
+  const seenStarterSet = new Set<TurretId>();
   for (let i = 0; i < rawTurrets.length; i += 1) {
     const candidate = rawTurrets[i];
     if (isValidTurretId(candidate)) {
       unlockedTurretSet.add(candidate);
-      anyValidTurret = true;
+      anyValid = true;
+      if (STARTER_TURRET_ID_SET.has(candidate)) {
+        seenStarterSet.add(candidate);
+      }
+    } else {
+      hasCorruptEntry = true;
     }
   }
-  return anyValidTurret;
+  return {
+    anyValid,
+    hasAllStarters: seenStarterSet.size === STARTER_TURRET_IDS.length,
+    hasCorruptEntry,
+  };
 }
 
 function collectValidCards(
@@ -125,11 +145,17 @@ function collectValidCards(
   knownCardSet: Set<string>,
   canonicalCardSet: Set<string>,
   extraCardSet: Set<string>,
-): boolean {
+): {
+  readonly anyKnown: boolean;
+  readonly hasAllStarters: boolean;
+  readonly hasCorruptEntry: boolean;
+} {
   if (!Array.isArray(rawCards)) {
-    return false;
+    return { anyKnown: false, hasAllStarters: false, hasCorruptEntry: true };
   }
-  let anyKnownCard = false;
+  let anyKnown = false;
+  let hasCorruptEntry = false;
+  const seenStarterSet = new Set<string>();
   for (let i = 0; i < rawCards.length; i += 1) {
     const candidate = rawCards[i];
     if (typeof candidate === 'string') {
@@ -137,12 +163,18 @@ function collectValidCards(
       if (VALID_CARD_ID_PATTERN.test(trimmed)) {
         if (Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, trimmed)) {
           knownCardSet.add(trimmed);
-          anyKnownCard = true;
+          anyKnown = true;
+          if (STARTER_CARD_ID_SET.has(trimmed)) {
+            seenStarterSet.add(trimmed);
+          }
         } else if (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, trimmed)) {
           canonicalCardSet.add(trimmed);
-          anyKnownCard = true;
-        } else if (extraCardSet.size < MAX_UNLOCKED_CARDS) {
-          extraCardSet.add(trimmed);
+          anyKnown = true;
+        } else {
+          hasCorruptEntry = true;
+          if (extraCardSet.size < MAX_UNLOCKED_CARDS) {
+            extraCardSet.add(trimmed);
+          }
         }
         if (
           knownCardSet.size >= META_CARD_UNLOCKS.length &&
@@ -151,10 +183,18 @@ function collectValidCards(
         ) {
           break;
         }
+      } else {
+        hasCorruptEntry = true;
       }
+    } else {
+      hasCorruptEntry = true;
     }
   }
-  return anyKnownCard;
+  return {
+    anyKnown,
+    hasAllStarters: seenStarterSet.size === STARTER_CARD_IDS.length,
+    hasCorruptEntry,
+  };
 }
 
 function readVersionNumber(value: unknown, fallback: number): number {
@@ -287,7 +327,8 @@ interface InternalMigrationResult {
   readonly hasValidVictories: boolean;
   readonly hasValidBestTide: boolean;
   readonly hasValidTotalKills: boolean;
-  readonly hasExplicitCards: boolean;
+  readonly hasIntactTurretList: boolean;
+  readonly hasIntactCardList: boolean;
   readonly hasAllBonusLevels: boolean;
 }
 
@@ -310,7 +351,8 @@ function inspectAndMigrateMetaSave(
       hasValidVictories: false,
       hasValidBestTide: false,
       hasValidTotalKills: false,
-      hasExplicitCards: false,
+      hasIntactTurretList: false,
+      hasIntactCardList: false,
       hasAllBonusLevels: false,
     };
   }
@@ -342,11 +384,23 @@ function inspectAndMigrateMetaSave(
     salvagedAnyField = true;
   }
 
-  const totalAshParsed = readFirstValidNonNegativeInt(
-    src,
-    ['totalAshEarned', 'lifetimeAsh'],
-    ashParsed.value,
-  );
+  const hasPrimaryTotalAshField = hasOwn(src, 'totalAshEarned');
+  const primaryTotalAshParsed = hasPrimaryTotalAshField
+    ? readNonNegativeInt(src.totalAshEarned, ashParsed.value)
+    : { value: ashParsed.value, valid: false };
+  const hasLegacyTotalAshField = hasOwn(src, 'lifetimeAsh');
+  const legacyTotalAshParsed = hasLegacyTotalAshField
+    ? readNonNegativeInt(src.lifetimeAsh, ashParsed.value)
+    : { value: ashParsed.value, valid: false };
+  const totalAshParsed = primaryTotalAshParsed.valid
+    ? primaryTotalAshParsed
+    : legacyTotalAshParsed;
+  const hasReliableTotalAsh = hasPrimaryTotalAshField
+    ? primaryTotalAshParsed.valid &&
+      (!ashParsed.valid || primaryTotalAshParsed.value >= ashParsed.value) &&
+      (!hasLegacyTotalAshField || legacyTotalAshParsed.valid)
+    : legacyTotalAshParsed.valid &&
+      (!ashParsed.valid || legacyTotalAshParsed.value >= ashParsed.value);
   if (totalAshParsed.valid) {
     salvagedAnyField = true;
   }
@@ -354,14 +408,31 @@ function inspectAndMigrateMetaSave(
 
   const unlockedTurretSet = new Set<TurretId>(STARTER_TURRET_IDS);
   let anyValidTurret = false;
+  let anyCorruptTurretField = false;
   if (hasOwn(src, 'unlockedTurretIds')) {
-    if (collectValidTurrets(src.unlockedTurretIds, unlockedTurretSet)) {
+    const primaryTurrets = collectValidTurrets(src.unlockedTurretIds, unlockedTurretSet);
+    if (primaryTurrets.anyValid) {
       anyValidTurret = true;
+    }
+    if (
+      !primaryTurrets.anyValid ||
+      !primaryTurrets.hasAllStarters ||
+      primaryTurrets.hasCorruptEntry
+    ) {
+      anyCorruptTurretField = true;
     }
   }
   if (hasOwn(src, 'unlockedTurrets')) {
-    if (collectValidTurrets(src.unlockedTurrets, unlockedTurretSet)) {
+    const legacyTurrets = collectValidTurrets(src.unlockedTurrets, unlockedTurretSet);
+    if (legacyTurrets.anyValid) {
       anyValidTurret = true;
+    }
+    if (
+      !legacyTurrets.anyValid ||
+      !legacyTurrets.hasAllStarters ||
+      legacyTurrets.hasCorruptEntry
+    ) {
+      anyCorruptTurretField = true;
     }
   }
   if (anyValidTurret) {
@@ -372,6 +443,7 @@ function inspectAndMigrateMetaSave(
   let selectedTurretId: TurretId = STARTER_TURRET_ID;
   let hasValidSelectedTurret = false;
   let rawSelectedTurretId: TurretId | null = null;
+  let anyValidSelectedTurretMissingFromList = false;
   const selectedTurretKeys = ['selectedTurretId', 'selectedTurret'] as const;
   for (let i = 0; i < selectedTurretKeys.length; i += 1) {
     const key = selectedTurretKeys[i]!;
@@ -382,33 +454,69 @@ function inspectAndMigrateMetaSave(
           rawSelectedTurretId = candidate;
         }
         if (unlockedTurretSet.has(candidate)) {
-          selectedTurretId = candidate;
-          hasValidSelectedTurret = true;
-          salvagedAnyField = true;
-          rawSelectedTurretId = candidate;
-          break;
+          if (!hasValidSelectedTurret) {
+            selectedTurretId = candidate;
+            hasValidSelectedTurret = true;
+            salvagedAnyField = true;
+            rawSelectedTurretId = candidate;
+          }
+        } else {
+          anyValidSelectedTurretMissingFromList = true;
         }
       }
     }
   }
+  const hasIntactTurretList =
+    anyValidTurret &&
+    !anyCorruptTurretField &&
+    !anyValidSelectedTurretMissingFromList &&
+    (rawSelectedTurretId === null || hasValidSelectedTurret);
 
   const knownCardSet = new Set<string>(STARTER_CARD_IDS);
   const canonicalCardSet = new Set<string>();
   const extraCardSet = new Set<string>();
   let anyKnownCard = false;
+  let anyCorruptCardField = false;
   if (hasOwn(src, 'unlockedCardIds')) {
-    if (collectValidCards(src.unlockedCardIds, knownCardSet, canonicalCardSet, extraCardSet)) {
+    const primaryCards = collectValidCards(
+      src.unlockedCardIds,
+      knownCardSet,
+      canonicalCardSet,
+      extraCardSet,
+    );
+    if (primaryCards.anyKnown) {
       anyKnownCard = true;
+    }
+    if (
+      !primaryCards.anyKnown ||
+      !primaryCards.hasAllStarters ||
+      primaryCards.hasCorruptEntry
+    ) {
+      anyCorruptCardField = true;
     }
   }
   if (hasOwn(src, 'unlockedCards')) {
-    if (collectValidCards(src.unlockedCards, knownCardSet, canonicalCardSet, extraCardSet)) {
+    const legacyCards = collectValidCards(
+      src.unlockedCards,
+      knownCardSet,
+      canonicalCardSet,
+      extraCardSet,
+    );
+    if (legacyCards.anyKnown) {
       anyKnownCard = true;
+    }
+    if (
+      !legacyCards.anyKnown ||
+      !legacyCards.hasAllStarters ||
+      legacyCards.hasCorruptEntry
+    ) {
+      anyCorruptCardField = true;
     }
   }
   if (anyKnownCard) {
     salvagedAnyField = true;
   }
+  const hasIntactCardList = anyKnownCard && !anyCorruptCardField;
   const unlockedCardIds: string[] = Array.from(knownCardSet);
   if (unlockedCardIds.length > MAX_UNLOCKED_CARDS) {
     unlockedCardIds.length = MAX_UNLOCKED_CARDS;
@@ -433,11 +541,18 @@ function inspectAndMigrateMetaSave(
     cooling_manifold: 0,
     ash_salvage: 0,
   };
+  const hasPrimaryBonusesField = hasOwn(src, 'bonusLevels');
+  const hasLegacyBonusesField = hasOwn(src, 'bonuses');
   const primaryBonuses =
-    hasOwn(src, 'bonusLevels') && isPlainObject(src.bonusLevels) ? src.bonusLevels : null;
+    hasPrimaryBonusesField && isPlainObject(src.bonusLevels) ? src.bonusLevels : null;
   const legacyBonuses =
-    hasOwn(src, 'bonuses') && isPlainObject(src.bonuses) ? src.bonuses : null;
+    hasLegacyBonusesField && isPlainObject(src.bonuses) ? src.bonuses : null;
+  let anyCorruptBonusField =
+    (hasPrimaryBonusesField && primaryBonuses === null) ||
+    (hasLegacyBonusesField && legacyBonuses === null);
   let validBonusLevelCount = 0;
+  let primaryValidBonusCount = 0;
+  let legacyValidBonusCount = 0;
   for (let i = 0; i < META_BONUS_IDS.length; i += 1) {
     const bonusId: MetaBonusId = META_BONUS_IDS[i]!;
     const maxLevel = META_BONUS_BY_ID[bonusId].maxLevel;
@@ -446,10 +561,21 @@ function inspectAndMigrateMetaSave(
       const fromPrimary = readNonNegativeInt(primaryBonuses[bonusId], 0, maxLevel);
       if (fromPrimary.valid) {
         parsed = fromPrimary;
+        primaryValidBonusCount += 1;
+      } else {
+        anyCorruptBonusField = true;
       }
     }
-    if (!parsed.valid && legacyBonuses !== null && hasOwn(legacyBonuses, bonusId)) {
-      parsed = readNonNegativeInt(legacyBonuses[bonusId], 0, maxLevel);
+    if (legacyBonuses !== null && hasOwn(legacyBonuses, bonusId)) {
+      const fromLegacy = readNonNegativeInt(legacyBonuses[bonusId], 0, maxLevel);
+      if (!fromLegacy.valid) {
+        anyCorruptBonusField = true;
+      } else {
+        legacyValidBonusCount += 1;
+        if (!parsed.valid) {
+          parsed = fromLegacy;
+        }
+      }
     }
     bonusLevels[bonusId] = parsed.value;
     if (parsed.valid) {
@@ -458,23 +584,35 @@ function inspectAndMigrateMetaSave(
     }
   }
   const hasValidBonusLevel = validBonusLevelCount > 0;
-  const hasAllBonusLevels = validBonusLevelCount === META_BONUS_IDS.length;
+  const hasAllBonusLevels =
+    !anyCorruptBonusField &&
+    (hasPrimaryBonusesField
+      ? primaryBonuses !== null && primaryValidBonusCount === META_BONUS_IDS.length
+      : legacyBonuses !== null && legacyValidBonusCount === META_BONUS_IDS.length);
 
-  const nestedStats = hasOwn(src, 'stats') && isPlainObject(src.stats) ? src.stats : null;
+  const hasStatsField = hasOwn(src, 'stats');
+  const nestedStats = hasStatsField && isPlainObject(src.stats) ? src.stats : null;
   const readStatInt = (
     key: 'runsCompleted' | 'victories' | 'bestTide' | 'totalKills',
     max = MAX_SAFE_META_INT,
-  ): { readonly value: number; readonly valid: boolean } => {
-    if (nestedStats !== null && hasOwn(nestedStats, key)) {
-      const fromNested = readNonNegativeInt(nestedStats[key], 0, max);
-      if (fromNested.valid) {
-        return fromNested;
-      }
-    }
-    if (hasOwn(src, key)) {
-      return readNonNegativeInt(src[key], 0, max);
-    }
-    return { value: 0, valid: false };
+  ): { readonly value: number; readonly valid: boolean; readonly reliable: boolean } => {
+    const hasNestedKey = nestedStats !== null && hasOwn(nestedStats, key);
+    const fromNested = hasNestedKey
+      ? readNonNegativeInt(nestedStats[key], 0, max)
+      : { value: 0, valid: false };
+    const hasTopLevelKey = hasOwn(src, key);
+    const fromTopLevel = hasTopLevelKey
+      ? readNonNegativeInt(src[key], 0, max)
+      : { value: 0, valid: false };
+    const best = fromNested.valid ? fromNested : fromTopLevel;
+    const reliable = hasStatsField
+      ? nestedStats !== null && fromNested.valid && (!hasTopLevelKey || fromTopLevel.valid)
+      : fromTopLevel.valid;
+    return {
+      value: best.value,
+      valid: best.valid,
+      reliable,
+    };
   };
   const runsParsed = readStatInt('runsCompleted');
   const victoriesParsed = readStatInt('victories');
@@ -580,7 +718,10 @@ function inspectAndMigrateMetaSave(
     }
   }
 
-  const hasExplicitAshAccounting = totalAshParsed.valid || runsParsed.valid;
+  const hasReliableRunsCompleted =
+    runsParsed.reliable &&
+    (!victoriesParsed.valid || runsParsed.value >= victoriesParsed.value);
+  const hasExplicitAshAccounting = hasReliableTotalAsh || hasReliableRunsCompleted;
   const hasExplicitMonotonicFields =
     hasExplicitAshAccounting || hasValidStats || anyValidTurret || anyKnownCard || hasValidBonusLevel;
 
@@ -610,10 +751,11 @@ function inspectAndMigrateMetaSave(
     onboardingSynthesizedFromProgress,
     hasExplicitMonotonicFields,
     hasExplicitAshAccounting,
-    hasValidVictories: victoriesParsed.valid,
-    hasValidBestTide: bestTideParsed.valid,
-    hasValidTotalKills: totalKillsParsed.valid,
-    hasExplicitCards: anyKnownCard,
+    hasValidVictories: victoriesParsed.reliable,
+    hasValidBestTide: bestTideParsed.reliable,
+    hasValidTotalKills: totalKillsParsed.reliable,
+    hasIntactTurretList,
+    hasIntactCardList,
     hasAllBonusLevels,
   };
 }
@@ -1547,10 +1689,12 @@ function hasStrictlyNewerMetaPurchase(
   older: MetaSaveData,
   newer: MetaSaveData,
   options?: {
+    readonly checkTurrets?: boolean;
     readonly checkBonuses?: boolean;
     readonly checkCards?: boolean;
   },
 ): boolean {
+  const checkTurrets = options?.checkTurrets ?? true;
   const checkBonuses = options?.checkBonuses ?? true;
   const checkCards = options?.checkCards ?? true;
   if (
@@ -1562,10 +1706,12 @@ function hasStrictlyNewerMetaPurchase(
   ) {
     return true;
   }
-  const olderTurrets = new Set<string>(older.unlockedTurretIds);
-  for (let i = 0; i < newer.unlockedTurretIds.length; i += 1) {
-    if (!olderTurrets.has(newer.unlockedTurretIds[i]!)) {
-      return true;
+  if (checkTurrets) {
+    const olderTurrets = new Set<string>(older.unlockedTurretIds);
+    for (let i = 0; i < newer.unlockedTurretIds.length; i += 1) {
+      if (!olderTurrets.has(newer.unlockedTurretIds[i]!)) {
+        return true;
+      }
     }
   }
   if (checkCards) {
@@ -1626,11 +1772,11 @@ export function salvageCorruptedMetaSavePair(
       (primaryCandidate.hasValidVictories &&
         primaryCandidate.data.stats.victories < backupCandidate.data.stats.victories) ||
       (primaryCandidate.hasValidBestTide &&
-        primaryCandidate.data.stats.bestTide < backupCandidate.data.stats.bestTide) ||
-      (primaryCandidate.hasValidTotalKills &&
-        primaryCandidate.data.stats.totalKills < backupCandidate.data.stats.totalKills);
+        primaryCandidate.data.stats.bestTide < backupCandidate.data.stats.bestTide);
     const primaryHasReliableHistory =
-      primaryCandidate.hasExplicitAshAccounting || primaryHasStrictExplicitStatLag;
+      primaryCandidate.hasExplicitAshAccounting ||
+      primaryCandidate.hasValidTotalKills ||
+      primaryHasStrictExplicitStatLag;
     const primaryForStaleCheck: MetaSaveData = primaryTruncatedSelectedTurret
       ? {
           ...primaryCandidate.data,
@@ -1647,13 +1793,20 @@ export function salvageCorruptedMetaSavePair(
               : merged.unlockedTurretIds,
         }
       : primaryCandidate.data;
+    const primaryHasReliableTurretList =
+      primaryCandidate.hasIntactTurretList &&
+      !primaryTruncatedSelectedTurret &&
+      (primaryCandidate.data.unlockedTurretIds.length > STARTER_TURRET_IDS.length ||
+        primaryCandidate.hasIntactCardList ||
+        primaryCandidate.hasAllBonusLevels);
     const backupHasStrictlyNewerPurchase = hasStrictlyNewerMetaPurchase(
       primaryForStaleCheck,
       backupCandidate.data,
-      primaryTruncatedSelectedTurret && !primaryHasReliableHistory
+      !primaryHasReliableHistory
         ? {
+            checkTurrets: primaryHasReliableTurretList,
             checkBonuses: primaryCandidate.hasAllBonusLevels,
-            checkCards: primaryCandidate.hasExplicitCards,
+            checkCards: primaryCandidate.hasIntactCardList,
           }
         : undefined,
     );

@@ -7971,9 +7971,9 @@ describe('Headless balance simulator', () => {
       ).toBeLessThanOrEqual(11.0);
 
       // 2b. [R26-D4] #07 cold-bore hold-fire gate must scale passiveCoolPerSec*0.35 by HEAT_MAX/effectiveHeatMax when cooling-fins raises maxHeat to 140
-      // With livingCount=4 (>3 so coldOnlyMode L4880 governs), coolPerSec=25 (*0.90=22.5/s -> 0.35s = 7.875 raw = 5.625% of 140 maxHeat),
-      // heatPerShot=12.6 pushes heatPct into (30.63%, 32.87%) where pre-fix (comparing % <= 7.875 raw) over-held every cycle for coldBore (30/30 cold, >10s),
-      // whereas post-fix (comparing % <= 5.625%) fires immediately at Tier-0 without over-holding (coldBoreShots < shotsFired, <10s).
+      // With livingCount=4 (>3 so coldOnlyMode governs), coolPerSec=25 (*0.92=23.0/s -> 0.35s = 8.05 raw = 5.75% of 140 maxHeat),
+      // heatPerShot=14.0 pushes heatPct into (33.75%, 36.05%) (above 28%+5.75% scaled budget, below 28%+8.05% unscaled raw) where pre-fix over-held every cycle,
+      // whereas post-fix fires immediately without over-holding (coldBoreShots < shotsFired, <10s).
       const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
       const holdProbeTurret: TurretDef = {
         ...ridgeBase,
@@ -7982,7 +7982,7 @@ describe('Headless balance simulator', () => {
           damage: 10,
           fireRate: 10,
           pierce: 1,
-          heatPerShot: 12.6,
+          heatPerShot: 14.0,
           coolPerSec: 25,
           critChance: 0,
           knockback: 0,
@@ -8770,6 +8770,270 @@ describe('Headless balance simulator', () => {
       expect(
         dustRes.telemetry.bareCoreBackfires,
         '[#81C] < 0.5 HP float-dust delta above minHpFloor must NOT increment bareCoreBackfires',
+      ).toBe(0);
+    });
+  });
+
+  describe('[Commit 5M / R31B] AI & card rescues: tactical mortar lead parity, #12 sniper far priority & #07 dead-zone avoidance', () => {
+    it('gives tactical delayed_mortar proper fuse lead (never worse than novice 0.85x), prioritizes far >farThreshold targets for #12 ace, and prevents #07 Tier-0 dead-zone starvation', () => {
+      const cinderBase = TURRETS.find((t) => t.id === 'cinderlob')!;
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const lanceBase = TURRETS.find((t) => t.id === 'ashlance')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const dartBase = ASHLINGS.find((a) => a.id === 'cinder-dart')!;
+
+      // 1. [R31B-1C] tactical delayed_mortar lead must hit a fast runner cleanly (pre-5M 0.45x lead missed while novice 0.85x hit!)
+      const fastTarget: AshlingDef = {
+        ...dartBase,
+        id: 'cinder-dart',
+        hp: 40,
+        shield: 0,
+        speed: 240,
+        contactDamage: 1000,
+        attackCooldownSec: 0.05,
+        knockbackResist: 1,
+      };
+      const mortarLeadBundle = {
+        ...DATA,
+        turrets: TURRETS.map((t) =>
+          t.id === 'cinderlob'
+            ? {
+                ...cinderBase,
+                stats: {
+                  ...cinderBase.stats,
+                  damage: 100,
+                  fireRate: 0.3, // 1 shot before runner crosses highway -> must land on shot 1!
+                  fuseSec: 0.5,
+                  blastRadius: 42, // world px (~56 road units); 0.45x lead errs by 66u (miss!), 0.88x lead errs by 14.4u (direct hit!)
+                  burnDurationSec: 0,
+                  burnDps: 0,
+                  spreadDeg: 0,
+                  heatSpreadDeg: 0,
+                  range: 1200,
+                },
+              }
+            : t,
+        ),
+        ashlings: ASHLINGS.map((a) => (a.id === 'cinder-dart' ? fastTarget : a)),
+        tides: [
+          {
+            tideNumber: 1,
+            label: '第1潮·迫炮提前量验真',
+            phase: 'onboarding' as const,
+            isEliteTide: false,
+            hpScale: 1,
+            groups: [{ ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 }],
+          },
+        ],
+        tidebringers: [],
+      };
+      const tacMortar = simulateRun({
+        data: mortarLeadBundle,
+        turretId: 'cinderlob',
+        seed: 5,
+        profile: 'tactical',
+        enableDraft: false,
+      });
+      expect(
+        tacMortar.won,
+        '[R31B-1C] tactical delayed_mortar lead must land cleanly on fast target (pre-5M 0.45x lead missed)',
+      ).toBe(true);
+
+      // 2. [R31B-1B] #12 sniper-horizon ace must prioritize a far target (>farThreshold) over a non-urgent mid-range decoy (x=450)
+      const midDecoy: AshlingDef = {
+        ...draggerBase,
+        id: 'ash-dragger',
+        hp: 600,
+        shield: 0,
+        speed: 800,
+        attackRange: 450,
+        contactDamage: 0,
+        attackCooldownSec: 99,
+        knockbackResist: 1,
+      };
+      const farWalker: AshlingDef = {
+        ...dartBase,
+        id: 'cinder-dart',
+        hp: 120,
+        shield: 0,
+        speed: 80,
+        attackRange: 0,
+        contactDamage: 0,
+        attackCooldownSec: 99,
+        knockbackResist: 1,
+      };
+      const sniperPriorityBundle = {
+        ...DATA,
+        turrets: TURRETS.map((t) =>
+          t.id === 'ridgebreaker'
+            ? {
+                ...ridgeBase,
+                stats: {
+                  ...ridgeBase.stats,
+                  damage: 100,
+                  fireRate: 1.0,
+                  pierce: 1,
+                  heatPerShot: 0,
+                  coolPerSec: 30,
+                  critChance: 0,
+                  spreadDeg: 0,
+                  heatSpreadDeg: 0,
+                  range: 1200,
+                },
+              }
+            : t,
+        ),
+        ashlings: ASHLINGS.map((a) =>
+          a.id === 'ash-dragger' ? midDecoy : a.id === 'cinder-dart' ? farWalker : a,
+        ),
+        tides: [
+          {
+            tideNumber: 1,
+            label: '第1潮·远界狙击优先验真',
+            phase: 'onboarding' as const,
+            isEliteTide: false,
+            hpScale: 1,
+            groups: [
+              { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 },
+              { ashlingId: 'cinder-dart', count: 1, startDelaySec: 0.7, intervalSec: 1 },
+            ],
+          },
+        ],
+        tidebringers: [],
+      };
+      const aceSniper = simulateRun({
+        data: sniperPriorityBundle,
+        turretId: 'ridgebreaker',
+        seed: 9,
+        profile: 'ace',
+        enableDraft: false,
+        startingCardIds: ['ballistics-sniper-horizon'],
+      });
+      expect(aceSniper.won).toBe(true);
+      expect(
+        aceSniper.telemetry.longRangeBonusHits,
+        '[R31B-1B] #12 ace must prioritize far target (>farThreshold) over non-urgent mid-range decoy (pre-5M +0.45 lost to proximity)',
+      ).toBeGreaterThanOrEqual(1);
+
+      // 3. [R31B-1A] #07 cold-bore ace under wall/spitter pressure in neutral 28-48% band must NOT starve at Tier 0 (0.65x FR)
+      // Construct a tight DPS race where Tier-1 neutral fire clears before breach, while Tier-0 (0.65x FR) breaches
+      const pressureWalker: AshlingDef = {
+        ...draggerBase,
+        id: 'ash-dragger',
+        hp: 460,
+        shield: 0,
+        speed: 100,
+        attackRange: 0,
+        contactDamage: 1000,
+        attackCooldownSec: 0.05,
+        knockbackResist: 1,
+      };
+      const coldPressureBundle = {
+        ...DATA,
+        turrets: TURRETS.map((t) =>
+          t.id === 'ashlance'
+            ? {
+                ...lanceBase,
+                stats: {
+                  ...lanceBase.stats,
+                  damage: 28,
+                  fireRate: 2.0,
+                  pierce: 1,
+                  pierceDamageRamp: 0,
+                  heatPerShot: 15, // 2 shots -> 30% (>28% coldThreshold), staying <48% hotThreshold on T1/T0 weaving; at x<=280 must NOT lock to T0!
+                  coolPerSec: 14,
+                  critChance: 0,
+                  spreadDeg: 0,
+                  heatSpreadDeg: 0,
+                  range: 1200,
+                },
+              }
+            : t,
+        ),
+        ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? pressureWalker : a)),
+        tides: [
+          {
+            tideNumber: 1,
+            label: '第1潮·冷膛中性压线验真',
+            phase: 'onboarding' as const,
+            isEliteTide: false,
+            hpScale: 1,
+            groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }],
+          },
+        ],
+        tidebringers: [],
+      };
+      const aceCold = simulateRun({
+        data: coldPressureBundle,
+        turretId: 'ashlance',
+        seed: 11,
+        profile: 'ace',
+        enableDraft: false,
+        startingCardIds: ['chassis-cold-bore-chamber'],
+      });
+      expect(
+        aceCold.won,
+        '[R31B-1A] #07 ace under pressure in neutral band must sustain Tier 1 instead of starving at Tier 0 (0.65x FR)',
+      ).toBe(true);
+
+      // 4. [Commit 5M / Ricochet 2D world-px parity] On seed 2, two stationary targets at x=400 have |dy|=77.8u (155.6px > 78.2px live searchRadiusPx);
+      // pre-5M unscaled hypot(dx, dy) <= 104.27u falsely bounced laterally across 155.6px (2.67x too wide!)
+      const lateralDummy: AshlingDef = {
+        ...draggerBase,
+        id: 'ash-dragger',
+        hp: 100,
+        shield: 0,
+        speed: 20000,
+        attackRange: 400,
+        contactDamage: 0,
+        attackCooldownSec: 99,
+        knockbackResist: 1,
+      };
+      const lateralRicoRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) =>
+            t.id === 'ridgebreaker'
+              ? {
+                  ...ridgeBase,
+                  stats: {
+                    ...ridgeBase.stats,
+                    damage: 200,
+                    fireRate: 1.0,
+                    pierce: 1,
+                    heatPerShot: 0,
+                    coolPerSec: 30,
+                    critChance: 0,
+                    spreadDeg: 0,
+                    heatSpreadDeg: 0,
+                    range: 1200,
+                  },
+                }
+              : t,
+          ),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? lateralDummy : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·跳弹2D横向像素距离验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ash-dragger', count: 2, startDelaySec: 0, intervalSec: 0 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ridgebreaker',
+        seed: 2,
+        profile: 'ace',
+        enableDraft: false,
+        startingCardIds: ['ballistics-ricochet-edge'],
+      });
+      expect(lateralRicoRes.won).toBe(true);
+      expect(
+        lateralRicoRes.telemetry.ricochetHits,
+        '[Commit 5M] lateral neighbor 77.8u (155.6px > 78.2px) away must NOT falsely receive a ricochet bounce',
       ).toBe(0);
     });
   });

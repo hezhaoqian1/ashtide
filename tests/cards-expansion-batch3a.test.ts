@@ -337,7 +337,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(combo.cinderlets?.length).toBe(3);
   });
 
-  it('#52 survival-trench-baffle: 0.62x melee/breach/boss-melee, 1.45x spit/boss-barrage, upward semicircle spikes (90px, 36 dmg, 58% shred, 42t CD)', () => {
+  it('#52 survival-trench-baffle: 0.72x hull-only melee/breach/boss-melee, 1.45x spit/boss-barrage, upward semicircle spikes (120px, 26 dmg, 42% shred, 84t CD)', () => {
     const s = makeSim(5201, { damage: 10 }, 3);
     expect(applyUpgradeCard(s, 'survival-trench-baffle')).toBe(true);
     applyFieldTuning(s, 'tuning-heavy-barrels');
@@ -350,24 +350,24 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     s.ashers.push(breacher, inRange, outRange, belowLine);
     const hp0 = s.hp;
     const ev1 = stepSim(s, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
-    expect(hp0 - s.hp).toBeCloseTo(62, 2);
+    expect(hp0 - s.hp).toBeCloseTo(72, 2);
     const spikes = ev1.filter((e): e is TrenchSpikeEvent => e.type === 'trench_spike');
     expect(spikes.length).toBe(1);
     expect(spikes[0]!.radiusPx).toBeCloseTo(160 * ROAD_TO_WORLD_SCALE, 3);
-    expect(spikes[0]!.damage).toBeCloseTo(36 * tuningMult, 2);
+    expect(spikes[0]!.damage).toBeCloseTo(26 * tuningMult, 2);
     expect(spikes[0]!.hitCount).toBe(1);
-    expect(300 - inRange.hp).toBeCloseTo(36 * tuningMult * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100 * (1 - 0.58))), 1);
+    expect(300 - inRange.hp).toBeCloseTo(26 * tuningMult * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100 * (1 - 0.42))), 1);
     expect(outRange.hp).toBe(300); expect(belowLine.hp).toBe(300);
-    expect(s.expansionMods!.trenchSpikeCooldownTicks).toBe(42);
+    expect(s.expansionMods!.trenchSpikeCooldownTicks).toBe(84);
 
-    // Cooldown suppresses spikes while preserving 0.62x; after 42t, spit & boss barrage take 1.45x with NO spikes
+    // Cooldown suppresses spikes while preserving 0.72x; after 84t, spit & boss barrage take 1.45x with NO spikes
     const hp2 = s.hp;
     s.ashers.push(makeAsher({ id: 5, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 50 }));
     const ev2 = stepSim(s, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
-    expect(hp2 - s.hp).toBeCloseTo(31, 2);
+    expect(hp2 - s.hp).toBeCloseTo(36, 2);
     expect(ev2.filter((e) => e.type === 'trench_spike').length).toBe(0);
 
-    for (let t = 0; t < 42; t += 1) stepSim(s, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    for (let t = 0; t < 84; t += 1) stepSim(s, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
     expect(s.expansionMods!.trenchSpikeCooldownTicks).toBe(0);
     s.ashers.push(makeAsher({ id: 6, archetype: 'spitter', x: TURRET_X, y: DEFENSE_LINE_Y - 300, stopRange: 300, contactDamage: 20, rangedAttackIntervalTicks: 60, rangedCooldownTicks: 1 }));
     const hp3 = s.hp;
@@ -376,13 +376,13 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(hp3 - s.hp).toBeCloseTo(29, 2);
     expect(ev3.filter((e) => e.type === 'trench_spike').length).toBe(0);
 
-    // Boss melee (0.62x + spike) vs Boss ranged barrage (1.45x, no spike)
+    // Boss melee (0.72x hull DR + spike) vs Boss ranged barrage (1.45x, no spike)
     const bMelee = makeSim(5202, { damage: 10 }, 5);
     applyUpgradeCard(bMelee, 'survival-trench-baffle');
     bMelee.ashers.push(makeAsher({ id: 10, x: TURRET_X, y: DEFENSE_LINE_Y, isBoss: true, entranceComplete: true, contactDamage: 100, meleeAttackIntervalTicks: 60, meleeAttackCooldownTicks: 1 }));
     const bmHp = bMelee.hp;
     const bmEv = stepSim(bMelee, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
-    expect(bmHp - bMelee.hp).toBeCloseTo(62, 2);
+    expect(bmHp - bMelee.hp).toBeCloseTo(72, 2);
     expect(bmEv.filter((e) => e.type === 'trench_spike').length).toBe(1);
 
     const bBar = makeSim(5203, { damage: 10 }, 10);
@@ -398,14 +398,14 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(bbHp - bBar.hp).toBeCloseTo(8.7, 2);
     expect(bbEv.filter((e) => e.type === 'trench_spike').length).toBe(0);
 
-    // Barrier-absorbed melee contact (0 hull loss) still scales by 0.62x and triggers trench spikes
+    // Barrier-absorbed melee contact (0 hull loss) absorbs 1.0x raw damage (no barrier EHP amplification) and triggers trench spikes
     const bar = makeSim(5204, { damage: 10 }, 3); applyUpgradeCard(bar, 'survival-trench-baffle');
     bar.cardMods.ventBarrierMax = 100; bar.cardMods.ventBarrierHp = 100;
     const barTarget = makeAsher({ id: 21, x: TURRET_X + 35, y: DEFENSE_LINE_Y - 40, hp: 200, maxHp: 200 });
     bar.ashers.push(makeAsher({ id: 20, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 100 }), barTarget);
     const barHp0 = bar.hp; const barEv = stepSim(bar, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
-    expect(bar.hp).toBe(barHp0); expect(bar.cardMods.ventBarrierHp).toBeCloseTo(38, 2);
-    expect(barEv.filter((e) => e.type === 'trench_spike').length).toBe(1); expect(barTarget.hp).toBeCloseTo(164, 1);
+    expect(bar.hp).toBe(barHp0); expect(bar.cardMods.ventBarrierHp).toBeCloseTo(0, 2);
+    expect(barEv.filter((e) => e.type === 'trench_spike').length).toBe(1); expect(barTarget.hp).toBeCloseTo(174, 1);
   });
 
   it('#59 survival-weld-drone-bay: 0% crit, 0.60x tide repair, separate wall drones, active-fire/OH gates, 1.5x Tier 0, 24/tide barrier & 10/tide hull cap', () => {
@@ -591,7 +591,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(tfSpikes).toHaveLength(1);
     expect(tfSpikes[0]!.x).toBeCloseTo(ROAD_LEFT + 30, 2);
     expect(tfSpikes[0]!.radiusPx).toBeCloseTo(160 * ROAD_TO_WORLD_SCALE, 3);
-    expect(flankBuddy.hp).toBeCloseTo(164, 1);
+    expect(flankBuddy.hp).toBeCloseTo(174, 1);
 
     // 3b. Right flank breach at x = ROAD_RIGHT - 10 anchors at ROAD_RIGHT - 30
     const tFlankR = makeSim(55203, { damage: 10 }, 3);
@@ -602,7 +602,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     const tfRSpikes = tfREvs.filter((e): e is TrenchSpikeEvent => e.type === 'trench_spike');
     expect(tfRSpikes).toHaveLength(1);
     expect(tfRSpikes[0]!.x).toBeCloseTo(ROAD_RIGHT - 30, 2);
-    expect(flankBuddyR.hp).toBeCloseTo(164, 1);
+    expect(flankBuddyR.hp).toBeCloseTo(174, 1);
 
     // 5. #39 same-tick overlap decay (1.0 / 0.5 / 0.25 / 0x) & mawbore distance falloff & valid synergyPartnerIds
     const ov = makeSim(53901, { damage: 20 }, 3);
@@ -817,5 +817,50 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(doc26).toContain('chassis-quench-discharge');
     expect(doc26).toContain('紧急泄压罩');
     expect(doc26).toContain('骤冷卸压弹');
+  });
+
+  it('[Q10A · D3] #52 nerfs budget/thorns (powerBudget=6, 0.72x hull-only melee DR, 26 dmg, 42% shred, 1.40s=84t CD) without amplifying barrier EHP', () => {
+    const card52 = BATCH3A_CARD_BY_ID['survival-trench-baffle']!;
+    expect(card52.draftPolicy.powerBudget).toBe(6);
+    const eff52 = card52.ruleHook.effects[0]!;
+    expect(eff52.kind).toBe('trench_baffle_thorns');
+    if (eff52.kind === 'trench_baffle_thorns') {
+      expect(eff52.meleeDamageTakenMultiplier).toBe(0.72);
+      expect(eff52.spikeDamage).toBe(26);
+      expect(eff52.spikeArmorShred).toBe(0.42);
+      expect(eff52.spikeCooldownSec).toBe(1.4);
+    }
+
+    // Full barrier absorption takes 1.0x raw melee damage (zero 1.61x barrier EHP inflation) and still triggers 26-dmg spikes on 84t CD
+    const fullBar = makeSim(105201, { damage: 10 }, 3);
+    expect(applyUpgradeCard(fullBar, 'survival-trench-baffle')).toBe(true);
+    fullBar.cardMods.ventBarrierMax = 100; fullBar.cardMods.ventBarrierHp = 100;
+    const target = makeAsher({ id: 5201, x: TURRET_X + 35, y: DEFENSE_LINE_Y - 40, hp: 200, maxHp: 200 });
+    fullBar.ashers.push(makeAsher({ id: 5200, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 100 }), target);
+    const hp0 = fullBar.hp;
+    const evs = stepSim(fullBar, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(fullBar.cardMods.ventBarrierHp).toBeCloseTo(0, 2);
+    expect(fullBar.hp).toBe(hp0);
+    expect(evs.filter((e) => e.type === 'trench_spike')).toHaveLength(1);
+    expect(target.hp).toBeCloseTo(200 - 26, 1);
+    expect(fullBar.expansionMods!.trenchSpikeCooldownTicks).toBe(84);
+
+    // Partial barrier overflow applies 0.72x ONLY to hull overflow after 1.0x barrier absorption
+    const partBar = makeSim(105202, { damage: 10 }, 3);
+    expect(applyUpgradeCard(partBar, 'survival-trench-baffle')).toBe(true);
+    partBar.cardMods.ventBarrierMax = 100; partBar.cardMods.ventBarrierHp = 40;
+    partBar.ashers.push(makeAsher({ id: 5202, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 100 }));
+    const pHp0 = partBar.hp;
+    stepSim(partBar, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(partBar.cardMods.ventBarrierHp).toBeCloseTo(0, 2);
+    expect(pHp0 - partBar.hp).toBeCloseTo(60 * 0.72, 2);
+
+    // Unshielded melee hit applies 0.72x hull DR
+    const bare = makeSim(105203, { damage: 10 }, 3);
+    expect(applyUpgradeCard(bare, 'survival-trench-baffle')).toBe(true);
+    bare.ashers.push(makeAsher({ id: 5203, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 100 }));
+    const bHp0 = bare.hp;
+    stepSim(bare, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(bHp0 - bare.hp).toBeCloseTo(72, 2);
   });
 });
