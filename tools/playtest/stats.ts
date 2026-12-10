@@ -1114,15 +1114,82 @@ export function validateCoreSingleRunProvenance(
     );
   }
 
-  const perfWarmupFrames = p.warmupFrames;
+  const rawGameplayWarmupFrames = readOwnField(g, 'warmupFrames');
+  const rawPerfWarmupFrames = readOwnField(p, 'warmupFrames');
+  const validGameplayWarmupFrames = isValidNonNegativeInt(rawGameplayWarmupFrames);
+  const validPerfWarmupFrames = isValidNonNegativeInt(rawPerfWarmupFrames);
   if (
-    !isValidNonNegativeInt(g.warmupFrames) ||
-    !isValidNonNegativeInt(perfWarmupFrames) ||
-    perfWarmupFrames !== g.warmupFrames
+    !validGameplayWarmupFrames ||
+    !validPerfWarmupFrames ||
+    rawPerfWarmupFrames !== rawGameplayWarmupFrames
   ) {
     issues.push(
-      `${label}: warmupFrames invalid or desynced gameplay=${formatSafeValue(g.warmupFrames)} performance=${formatSafeValue(perfWarmupFrames)}`,
+      `${label}: warmupFrames invalid or desynced gameplay=${formatSafeValue(rawGameplayWarmupFrames)} performance=${formatSafeValue(rawPerfWarmupFrames)}`,
     );
+  }
+  const rawGameplayMeasuredFrames = readOwnField(g, 'measuredFrames');
+  const rawPerfMeasuredFrames = readOwnField(p, 'measuredFrames');
+  const validGameplayMeasuredFrames = isValidNonNegativeInt(rawGameplayMeasuredFrames);
+  const validPerfMeasuredFrames = isValidNonNegativeInt(rawPerfMeasuredFrames);
+  if (!validGameplayMeasuredFrames) {
+    issues.push(
+      `${label}: gameplay.measuredFrames=${formatSafeValue(rawGameplayMeasuredFrames)} (must be finite non-negative integer)`,
+    );
+  } else if (validPerfMeasuredFrames && rawGameplayMeasuredFrames !== rawPerfMeasuredFrames) {
+    issues.push(
+      `${label}: measuredFrames desynced gameplay=${rawGameplayMeasuredFrames} performance=${rawPerfMeasuredFrames}`,
+    );
+  }
+  const rawGameplayRenderedFrames = readOwnField(g, 'renderedFrames');
+  if (!isValidNonNegativeInt(rawGameplayRenderedFrames)) {
+    issues.push(
+      `${label}: gameplay.renderedFrames=${formatSafeValue(rawGameplayRenderedFrames)} (must be finite non-negative integer)`,
+    );
+  } else if (validGameplayWarmupFrames && validGameplayMeasuredFrames) {
+    const expectedRenderedFrames = rawGameplayWarmupFrames + rawGameplayMeasuredFrames;
+    if (
+      !Number.isSafeInteger(rawGameplayRenderedFrames) ||
+      !Number.isSafeInteger(expectedRenderedFrames)
+    ) {
+      issues.push(
+        `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} or warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) exceeds safe integer range`,
+      );
+    } else if (rawGameplayRenderedFrames < expectedRenderedFrames) {
+      issues.push(
+        `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} is below warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames}`,
+      );
+    } else {
+      const renderedDelta = rawGameplayRenderedFrames - expectedRenderedFrames;
+      const rawReportMode = readOwnField(r, 'mode');
+      const rawGameplayOutcome = readOwnField(g, 'outcome');
+      if (
+        rawReportMode === 'stress' ||
+        rawGameplayOutcome === 'stress_complete' ||
+        rawGameplayOutcome === 'timeout'
+      ) {
+        if (renderedDelta !== 0) {
+          issues.push(
+            `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} mismatches warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames} (delta=${renderedDelta} must be 0 for mode=${formatSafeValue(rawReportMode)}, outcome=${formatSafeValue(rawGameplayOutcome)})`,
+          );
+        }
+      } else if (rawReportMode === 'normal' && rawGameplayOutcome === 'victory') {
+        if (renderedDelta > 320) {
+          issues.push(
+            `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} exceeds warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames} by ${renderedDelta} frames (max 320 end-phase settlement frames for mode=normal, outcome=victory)`,
+          );
+        }
+      } else if (rawReportMode === 'normal' && rawGameplayOutcome === 'defeat') {
+        if (renderedDelta > 60) {
+          issues.push(
+            `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} exceeds warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames} by ${renderedDelta} frames (max 60 end-phase settlement frames for mode=normal, outcome=defeat)`,
+          );
+        }
+      } else if (renderedDelta !== 0) {
+        issues.push(
+          `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} mismatches warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames} (delta=${renderedDelta} requires own mode=normal and outcome=victory|defeat)`,
+        );
+      }
+    }
   }
 
   const hitstopFrozen = p.hitstopFrozenFrames;
@@ -1199,9 +1266,8 @@ export function validateCoreSingleRunProvenance(
       `${label}: performance.combatWallDurationMs=${p.combatWallDurationMs} exceeds wallDurationMs=${p.wallDurationMs} (+ 1ms tolerance)`,
     );
   }
-  const validPerfMeasuredFrames = isValidNonNegativeInt(p.measuredFrames);
   const validCombatFrames = isValidNonNegativeInt(g.combatFrames);
-  const requirePositiveEffectiveFps = validPerfMeasuredFrames && p.measuredFrames > 0;
+  const requirePositiveEffectiveFps = validPerfMeasuredFrames && rawPerfMeasuredFrames > 0;
   if (
     typeof p.effectiveFps !== 'number' ||
     !Number.isFinite(p.effectiveFps) ||
@@ -1211,20 +1277,20 @@ export function validateCoreSingleRunProvenance(
       `${label}: performance.effectiveFps=${formatSafeValue(p.effectiveFps)} (must be finite ${requirePositiveEffectiveFps ? '> 0 when measuredFrames > 0' : '>= 0'})`,
     );
   } else if (validWallDuration && validPerfMeasuredFrames) {
-    const rawExpectedEffectiveFps = (p.measuredFrames * 1000) / p.wallDurationMs;
+    const rawExpectedEffectiveFps = (rawPerfMeasuredFrames * 1000) / p.wallDurationMs;
     const expectedEffectiveFps = Number.isFinite(rawExpectedEffectiveFps)
       ? roundMetric(rawExpectedEffectiveFps, 2)
       : Number.POSITIVE_INFINITY;
     if (!Number.isFinite(expectedEffectiveFps)) {
       issues.push(
-        `${label}: performance.effectiveFps=${p.effectiveFps} cannot be verified because derived FPS overflowed (measuredFrames=${p.measuredFrames}, wallDurationMs=${p.wallDurationMs})`,
+        `${label}: performance.effectiveFps=${p.effectiveFps} cannot be verified because derived FPS overflowed (measuredFrames=${rawPerfMeasuredFrames}, wallDurationMs=${p.wallDurationMs})`,
       );
     } else {
       const fpsTolerance =
         expectedEffectiveFps === 0 ? 0 : Math.max(0.25, expectedEffectiveFps * 0.03);
       if (Math.abs(p.effectiveFps - expectedEffectiveFps) > fpsTolerance) {
         issues.push(
-          `${label}: performance.effectiveFps=${p.effectiveFps} mismatches derived ${expectedEffectiveFps} (measuredFrames=${p.measuredFrames}, wallDurationMs=${p.wallDurationMs}, tol=${roundMetric(fpsTolerance, 2)})`,
+          `${label}: performance.effectiveFps=${p.effectiveFps} mismatches derived ${expectedEffectiveFps} (measuredFrames=${rawPerfMeasuredFrames}, wallDurationMs=${p.wallDurationMs}, tol=${roundMetric(fpsTolerance, 2)})`,
         );
       }
     }
@@ -1267,7 +1333,7 @@ export function validateCoreSingleRunProvenance(
       validCombatFrames &&
       validPerfMeasuredFrames
     ) {
-      const numeratorFrames = g.combatFrames > 0 ? g.combatFrames : p.measuredFrames;
+      const numeratorFrames = g.combatFrames > 0 ? g.combatFrames : rawPerfMeasuredFrames;
       if (p.combatWallDurationMs > 0) {
         const rawExpectedCombatFps = (numeratorFrames * 1000) / p.combatWallDurationMs;
         const roundedCombatFps = Number.isFinite(rawExpectedCombatFps)
@@ -1297,20 +1363,248 @@ export function validateCoreSingleRunProvenance(
     }
   }
   const rawCombatLongTaskCount = readOwnField(p, 'combatLongTaskCount');
-  if (!isValidNonNegativeInt(rawCombatLongTaskCount)) {
+  const validCombatLongTaskCount = isValidNonNegativeInt(rawCombatLongTaskCount);
+  if (!validCombatLongTaskCount) {
     issues.push(
       `${label}: performance.combatLongTaskCount=${formatSafeValue(rawCombatLongTaskCount)} (must be finite non-negative integer)`,
     );
   }
+  const rawBootLongTaskCount = readOwnField(p, 'bootLongTaskCount');
+  const validBootLongTaskCount = isValidNonNegativeInt(rawBootLongTaskCount);
+  if (!validBootLongTaskCount) {
+    issues.push(
+      `${label}: performance.bootLongTaskCount=${formatSafeValue(rawBootLongTaskCount)} (must be finite non-negative integer)`,
+    );
+  }
+  const rawLongTaskCount = readOwnField(p, 'longTaskCount');
+  const validLongTaskCount = isValidNonNegativeInt(rawLongTaskCount);
+  if (!validLongTaskCount) {
+    issues.push(
+      `${label}: performance.longTaskCount=${formatSafeValue(rawLongTaskCount)} (must be finite non-negative integer)`,
+    );
+  } else if (validBootLongTaskCount && validCombatLongTaskCount) {
+    const expectedLongTaskCount = rawBootLongTaskCount + rawCombatLongTaskCount;
+    if (
+      !Number.isSafeInteger(expectedLongTaskCount) ||
+      rawLongTaskCount !== expectedLongTaskCount
+    ) {
+      issues.push(
+        `${label}: performance.longTaskCount=${rawLongTaskCount} mismatches bootLongTaskCount(${rawBootLongTaskCount}) + combatLongTaskCount(${rawCombatLongTaskCount}) = ${expectedLongTaskCount}`,
+      );
+    }
+  }
+  const rawBootMaxLongTaskMs = readOwnField(p, 'bootMaxLongTaskMs');
+  const validBootMaxLongTaskMs =
+    typeof rawBootMaxLongTaskMs === 'number' &&
+    Number.isFinite(rawBootMaxLongTaskMs) &&
+    rawBootMaxLongTaskMs >= 0;
+  if (!validBootMaxLongTaskMs) {
+    issues.push(
+      `${label}: performance.bootMaxLongTaskMs=${formatSafeValue(rawBootMaxLongTaskMs)} (must be finite >= 0)`,
+    );
+  }
+  const rawCombatMaxLongTaskMs = readOwnField(p, 'combatMaxLongTaskMs');
+  const validCombatMaxLongTaskMs =
+    typeof rawCombatMaxLongTaskMs === 'number' &&
+    Number.isFinite(rawCombatMaxLongTaskMs) &&
+    rawCombatMaxLongTaskMs >= 0;
+  if (!validCombatMaxLongTaskMs) {
+    issues.push(
+      `${label}: performance.combatMaxLongTaskMs=${formatSafeValue(rawCombatMaxLongTaskMs)} (must be finite >= 0)`,
+    );
+  }
+  const rawMaxLongTaskMs = readOwnField(p, 'maxLongTaskMs');
+  const validMaxLongTaskMs =
+    typeof rawMaxLongTaskMs === 'number' &&
+    Number.isFinite(rawMaxLongTaskMs) &&
+    rawMaxLongTaskMs >= 0;
+  if (!validMaxLongTaskMs) {
+    issues.push(
+      `${label}: performance.maxLongTaskMs=${formatSafeValue(rawMaxLongTaskMs)} (must be finite >= 0)`,
+    );
+  }
+  if (validBootLongTaskCount && validBootMaxLongTaskMs) {
+    if (rawBootLongTaskCount === 0 && rawBootMaxLongTaskMs !== 0) {
+      issues.push(
+        `${label}: performance.bootMaxLongTaskMs=${rawBootMaxLongTaskMs} (must be 0 when bootLongTaskCount=0)`,
+      );
+    } else if (rawBootLongTaskCount > 0 && rawBootMaxLongTaskMs < 50) {
+      issues.push(
+        `${label}: performance.bootMaxLongTaskMs=${rawBootMaxLongTaskMs} (must be >= 50ms when bootLongTaskCount=${rawBootLongTaskCount} > 0)`,
+      );
+    }
+  }
+  if (validCombatLongTaskCount && validCombatMaxLongTaskMs) {
+    if (rawCombatLongTaskCount === 0 && rawCombatMaxLongTaskMs !== 0) {
+      issues.push(
+        `${label}: performance.combatMaxLongTaskMs=${rawCombatMaxLongTaskMs} (must be 0 when combatLongTaskCount=0)`,
+      );
+    } else if (rawCombatLongTaskCount > 0 && rawCombatMaxLongTaskMs < 50) {
+      issues.push(
+        `${label}: performance.combatMaxLongTaskMs=${rawCombatMaxLongTaskMs} (must be >= 50ms when combatLongTaskCount=${rawCombatLongTaskCount} > 0)`,
+      );
+    }
+  }
+  if (validLongTaskCount && validMaxLongTaskMs) {
+    if (rawLongTaskCount === 0 && rawMaxLongTaskMs !== 0) {
+      issues.push(
+        `${label}: performance.maxLongTaskMs=${rawMaxLongTaskMs} (must be 0 when longTaskCount=0)`,
+      );
+    } else if (rawLongTaskCount > 0 && rawMaxLongTaskMs < 50) {
+      issues.push(
+        `${label}: performance.maxLongTaskMs=${rawMaxLongTaskMs} (must be >= 50ms when longTaskCount=${rawLongTaskCount} > 0)`,
+      );
+    }
+  }
+  if (validMaxLongTaskMs && validBootMaxLongTaskMs && validCombatMaxLongTaskMs) {
+    const expectedMaxLongTaskMs = Math.max(rawBootMaxLongTaskMs, rawCombatMaxLongTaskMs);
+    if (roundMetric(Math.abs(rawMaxLongTaskMs - expectedMaxLongTaskMs), 6) > 0.01) {
+      issues.push(
+        `${label}: performance.maxLongTaskMs=${rawMaxLongTaskMs} mismatches max(bootMaxLongTaskMs=${rawBootMaxLongTaskMs}, combatMaxLongTaskMs=${rawCombatMaxLongTaskMs}) = ${expectedMaxLongTaskMs} (tol=0.01ms)`,
+      );
+    }
+  } else if (
+    validMaxLongTaskMs &&
+    validCombatMaxLongTaskMs &&
+    rawMaxLongTaskMs < rawCombatMaxLongTaskMs &&
+    roundMetric(rawCombatMaxLongTaskMs - rawMaxLongTaskMs, 6) > 0.01
+  ) {
+    issues.push(
+      `${label}: performance.maxLongTaskMs=${rawMaxLongTaskMs} is less than combatMaxLongTaskMs=${rawCombatMaxLongTaskMs} (tol=0.01ms)`,
+    );
+  } else if (
+    validMaxLongTaskMs &&
+    validBootMaxLongTaskMs &&
+    rawMaxLongTaskMs < rawBootMaxLongTaskMs &&
+    roundMetric(rawBootMaxLongTaskMs - rawMaxLongTaskMs, 6) > 0.01
+  ) {
+    issues.push(
+      `${label}: performance.maxLongTaskMs=${rawMaxLongTaskMs} is less than bootMaxLongTaskMs=${rawBootMaxLongTaskMs} (tol=0.01ms)`,
+    );
+  }
+  const rawCombatLongTasks = readOwnField(p, 'combatLongTasks');
+  if (!Array.isArray(rawCombatLongTasks)) {
+    issues.push(
+      `${label}: performance.combatLongTasks must be an array (got ${formatSafeValue(rawCombatLongTasks)})`,
+    );
+  } else {
+    const maxCombatLongTasksCap = 50;
+    if (validCombatLongTaskCount) {
+      const expectedEntryCount = Math.min(rawCombatLongTaskCount, maxCombatLongTasksCap);
+      if (rawCombatLongTasks.length !== expectedEntryCount) {
+        issues.push(
+          `${label}: performance.combatLongTasks.length=${rawCombatLongTasks.length} (expected ${expectedEntryCount} for combatLongTaskCount=${rawCombatLongTaskCount}, cap=${maxCombatLongTasksCap})`,
+        );
+      }
+    } else if (rawCombatLongTasks.length > maxCombatLongTasksCap) {
+      issues.push(
+        `${label}: performance.combatLongTasks.length=${rawCombatLongTasks.length} exceeds cap ${maxCombatLongTasksCap}`,
+      );
+    }
+    const scanLen = Math.min(rawCombatLongTasks.length, maxCombatLongTasksCap);
+    let allEntriesValid = true;
+    let maxEntryDurationMs = 0;
+    for (let lti = 0; lti < scanLen; lti += 1) {
+      if (
+        !Object.prototype.hasOwnProperty.call(rawCombatLongTasks, lti) ||
+        !isPlainObject(rawCombatLongTasks[lti])
+      ) {
+        issues.push(
+          `${label}: performance.combatLongTasks[${lti}] must be a plain object entry`,
+        );
+        allEntriesValid = false;
+        break;
+      }
+      const entry = rawCombatLongTasks[lti];
+      let entryInvalid = false;
+      const entryDurationMs = readOwnField(entry, 'durationMs');
+      if (
+        typeof entryDurationMs !== 'number' ||
+        !Number.isFinite(entryDurationMs) ||
+        entryDurationMs < 50
+      ) {
+        issues.push(
+          `${label}: performance.combatLongTasks[${lti}].durationMs=${formatSafeValue(entryDurationMs)} (must be finite >= 50ms)`,
+        );
+        entryInvalid = true;
+      } else {
+        if (entryDurationMs > maxEntryDurationMs) {
+          maxEntryDurationMs = entryDurationMs;
+        }
+        if (
+          validCombatMaxLongTaskMs &&
+          roundMetric(entryDurationMs - rawCombatMaxLongTaskMs, 6) > 0.01
+        ) {
+          issues.push(
+            `${label}: performance.combatLongTasks[${lti}].durationMs=${entryDurationMs} exceeds combatMaxLongTaskMs=${rawCombatMaxLongTaskMs} (tol=0.01ms)`,
+          );
+          entryInvalid = true;
+        }
+      }
+      const entryStartMs = readOwnField(entry, 'startMs');
+      if (typeof entryStartMs !== 'number' || !Number.isFinite(entryStartMs) || entryStartMs < 0) {
+        issues.push(
+          `${label}: performance.combatLongTasks[${lti}].startMs=${formatSafeValue(entryStartMs)} (must be finite >= 0)`,
+        );
+        entryInvalid = true;
+      }
+      const entryFrame = readOwnField(entry, 'frame');
+      if (
+        typeof entryFrame !== 'number' ||
+        !Number.isSafeInteger(entryFrame) ||
+        entryFrame < 0
+      ) {
+        issues.push(
+          `${label}: performance.combatLongTasks[${lti}].frame=${formatSafeValue(entryFrame)} (must be non-negative safe integer)`,
+        );
+        entryInvalid = true;
+      }
+      const entryTide = readOwnField(entry, 'tide');
+      if (
+        typeof entryTide !== 'number' ||
+        !Number.isSafeInteger(entryTide) ||
+        entryTide < 1
+      ) {
+        issues.push(
+          `${label}: performance.combatLongTasks[${lti}].tide=${formatSafeValue(entryTide)} (must be positive safe integer)`,
+        );
+        entryInvalid = true;
+      }
+      const entryPhase = readOwnField(entry, 'phase');
+      if (entryPhase !== 'combat') {
+        issues.push(
+          `${label}: performance.combatLongTasks[${lti}].phase=${formatSafeValue(entryPhase)} (must be "combat")`,
+        );
+        entryInvalid = true;
+      }
+      if (entryInvalid) {
+        allEntriesValid = false;
+        break;
+      }
+    }
+    if (
+      allEntriesValid &&
+      validCombatLongTaskCount &&
+      validCombatMaxLongTaskMs &&
+      rawCombatLongTaskCount > 0 &&
+      rawCombatLongTaskCount <= maxCombatLongTasksCap &&
+      rawCombatLongTasks.length === rawCombatLongTaskCount &&
+      roundMetric(Math.abs(maxEntryDurationMs - rawCombatMaxLongTaskMs), 6) > 0.01
+    ) {
+      issues.push(
+        `${label}: performance.combatLongTasks max durationMs=${maxEntryDurationMs} mismatches combatMaxLongTaskMs=${rawCombatMaxLongTaskMs} (tol=0.01ms)`,
+      );
+    }
+  }
   if (!validPerfMeasuredFrames) {
     issues.push(
-      `${label}: performance.measuredFrames=${formatSafeValue(p.measuredFrames)} (must be finite non-negative integer)`,
+      `${label}: performance.measuredFrames=${formatSafeValue(rawPerfMeasuredFrames)} (must be finite non-negative integer)`,
     );
   }
   issues.push(
     ...validateFrameWorkStats(p.frameWorkMs, `${label}: performance.frameWorkMs`, {
-      requirePositiveCount: validPerfMeasuredFrames && p.measuredFrames > 0,
-      ...(validPerfMeasuredFrames ? { expectedCount: p.measuredFrames } : {}),
+      requirePositiveCount: validPerfMeasuredFrames && rawPerfMeasuredFrames > 0,
+      ...(validPerfMeasuredFrames ? { expectedCount: rawPerfMeasuredFrames } : {}),
     }),
   );
 
@@ -1353,29 +1647,35 @@ export function validateCoreSingleRunProvenance(
   }
   const maxRafPauseDrops = envScreenshotsEnabled === true ? shotCount + 2 : 0;
 
-  const maxExpectedRafDtCount = validPerfMeasuredFrames ? Math.max(0, p.measuredFrames - 1) : 0;
+  const maxExpectedRafDtCount = validPerfMeasuredFrames
+    ? Math.max(0, rawPerfMeasuredFrames - 1)
+    : 0;
   const minExpectedRafDtCount = validPerfMeasuredFrames
-    ? Math.max(0, p.measuredFrames - 1 - maxRafPauseDrops)
+    ? Math.max(0, rawPerfMeasuredFrames - 1 - maxRafPauseDrops)
     : 0;
   const rafDtStats = p.rafDtMs;
   issues.push(
     ...validateFrameWorkStats(rafDtStats, `${label}: performance.rafDtMs`, {
       requirePositiveCount: validPerfMeasuredFrames && minExpectedRafDtCount > 0,
-      ...(validPerfMeasuredFrames && p.measuredFrames === 0 ? { expectedCount: 0 } : {}),
+      ...(validPerfMeasuredFrames && rawPerfMeasuredFrames === 0 ? { expectedCount: 0 } : {}),
     }),
   );
   const rafDtOwnCount =
     isPlainObject(rafDtStats) && Object.prototype.hasOwnProperty.call(rafDtStats, 'count')
       ? (rafDtStats as Readonly<Record<string, unknown>>)['count']
       : undefined;
-  if (validPerfMeasuredFrames && p.measuredFrames > 0 && isValidNonNegativeInt(rafDtOwnCount)) {
+  if (
+    validPerfMeasuredFrames &&
+    rawPerfMeasuredFrames > 0 &&
+    isValidNonNegativeInt(rafDtOwnCount)
+  ) {
     if (rafDtOwnCount > maxExpectedRafDtCount) {
       issues.push(
-        `${label}: performance.rafDtMs.count=${rafDtOwnCount} exceeds max expected ${maxExpectedRafDtCount} (performance.measuredFrames=${p.measuredFrames} - 1)`,
+        `${label}: performance.rafDtMs.count=${rafDtOwnCount} exceeds max expected ${maxExpectedRafDtCount} (performance.measuredFrames=${rawPerfMeasuredFrames} - 1)`,
       );
     } else if (rafDtOwnCount > 0 && rafDtOwnCount < minExpectedRafDtCount) {
       issues.push(
-        `${label}: performance.rafDtMs.count=${rafDtOwnCount} is below minimum expected ${minExpectedRafDtCount} for measuredFrames=${p.measuredFrames}`,
+        `${label}: performance.rafDtMs.count=${rafDtOwnCount} is below minimum expected ${minExpectedRafDtCount} for measuredFrames=${rawPerfMeasuredFrames}`,
       );
     }
   }

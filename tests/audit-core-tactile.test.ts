@@ -291,7 +291,7 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene } from '../src/game/AshtideScene.ts';
+import { AshtideScene, lerpColorMonotonic } from '../src/game/AshtideScene.ts';
 
 function getCardEffect<K extends CardEffect['kind']>(
   cardId: string,
@@ -3415,7 +3415,9 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
             s.accessibility = { ...DEFAULT_ACCESSIBILITY, ...lvl };
             s.fxGfx.clear();
             s.renderWorld(1);
-            const expectedColor = lvl.flashEnabled && lvl.flashIntensity > 0 ? 0x7dd3fc : 0xd4a56a;
+            const fi = lvl.flashEnabled ? lvl.flashIntensity : 0;
+            const expectedColor =
+              fi > 0 ? lerpColorMonotonic(0xd4a56a, 0x7dd3fc, fi) : 0xd4a56a;
             const ringTri = s.fxGfx.triangles.find((tri) => {
               const cx = (tri.x0 + tri.x1 + tri.x2) / 3;
               const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
@@ -3429,6 +3431,9 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
             ).toBeGreaterThanOrEqual(3.0);
             const l8 = blendedLum8(ringTri!.color, ringTri!.alpha, bgHex);
             const lF = blendedLumFloat(ringTri!.color, ringTri!.alpha, bgHex);
+            if (lvl.flashIntensity === 0.01 && prevLumF >= 0) {
+              expect(lF - prevLumF, 'zero 0%->1% flash cliff').toBeLessThanOrEqual(0.01);
+            }
             expect(l8).toBeGreaterThanOrEqual(prevLum8 - 1e-9);
             expect(lF).toBeGreaterThanOrEqual(prevLumF - 1e-9);
             prevLum8 = l8;
