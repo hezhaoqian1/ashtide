@@ -2318,7 +2318,7 @@ export function chooseExpansionBotInput(
   let weldNeedsRefill = false;
   let weldFireStale = false;
   if (hasWeldDroneBay && em !== undefined) {
-    const weldBarrierCap = em.weldBarrierCap ?? 32;
+    const weldBarrierCap = em.weldBarrierCap ?? 24;
     const weldBarrierNeed =
       cm.ventBarrierHp < weldBarrierCap - 0.5 &&
       (em.weldBarrierGrantedInTide ?? 0) < (em.weldMaxBarrierPerTide ?? 24) - 0.5;
@@ -2438,7 +2438,7 @@ export function chooseExpansionBotInput(
   } else if (bulkheadInvulnActive && !turret.overheated) {
     // #53 Emergency Bulkhead: capitalize on 2.2s invuln + 1.25x fire rate with aggressive throttle
     if (hasCryoInversion) {
-      tier = heatRatio < 0.25 ? 2 : heatRatio < 0.33 ? 1 : 0;
+      tier = heatRatio < 0.28 ? 2 : heatRatio < turret.redlineMaxRatio ? 1 : 0;
     } else if (heatRatio < 0.78) {
       tier = 3;
     } else if (heatRatio < 0.88) {
@@ -2458,15 +2458,16 @@ export function chooseExpansionBotInput(
     // #24 Furnace Overpressure: hold Tier 3 when unarmed from low heat to build stacks and arm post-overheat blast
     tier = 3;
   } else if (hasCryoInversion) {
-    // #26 Cryo Inversion Core: redline is inverted to [10%, 30%], and >35% cuts fire rate progressively.
-    // Pulse T1/T2 below 10% to climb in, hover at T0 in [10%, 30%], and cool back down above 30%.
+    // #26 Cryo Inversion Core: redline is inverted to [10%, 35%], and >45% cuts fire rate progressively.
+    // Climb into [10%, 35%] via T2/T1, alternate T1/T0 inside [10%, 35%] to keep continuous fire near 1.0x native redline, and cool at T0 above 35%.
     const cryoMin = turret.redlineMinRatio;
     const cryoMax = turret.redlineMaxRatio;
+    const nextT1 = predictNextShotHeat(state, 1, false);
     if (heatRatio < cryoMin) {
       const nextT2 = predictNextShotHeat(state, 2, false);
       tier = maxHeat > 0 && heat + nextT2 <= maxHeat * cryoMax ? 2 : 1;
     } else if (heatRatio <= cryoMax) {
-      tier = 0;
+      tier = maxHeat > 0 && heat + nextT1 <= maxHeat * cryoMax ? 1 : 0;
     } else if (criticalBreach) {
       tier = heatRatio < 0.6 ? 2 : heatRatio < 0.8 ? 1 : 0;
     } else {
@@ -2653,7 +2654,7 @@ export function chooseExpansionBotInput(
   let holdFire = true;
   if (hasCryoInversion && !turret.overheated && !criticalBreach && !bulkheadInvulnActive) {
     const cryoMax = turret.redlineMaxRatio;
-    const cryoHotStart = em?.cryoHotPenaltyStartRatio ?? 0.35;
+    const cryoHotStart = em?.cryoHotPenaltyStartRatio ?? 0.45;
     if (heatRatio > cryoHotStart - 0.02) {
       holdFire = false;
       tier = 0;

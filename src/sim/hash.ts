@@ -398,6 +398,7 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedBool(h, 0x2b9b, p.hasDetonatedSlagMine === true);
     h = hashTaggedBool(h, 0x2b9c, p.isSplitSideBeam === true);
     h = hashTaggedInt(h, 0x3a91, p.terminalRefundsUsed ?? 0);
+    h = hashTaggedFloat(h, 0x3a95, p.shotHeatPerProjectile ?? 0);
     if (Array.isArray(p.fissionExemptIds) && p.fissionExemptIds.length > 0) {
       h = hashInt32(hashInt32(h, 0x3a92), p.fissionExemptIds.length);
       for (let j = 0; j < p.fissionExemptIds.length; j += 1) {
@@ -938,6 +939,7 @@ export function hashSimState(state: SimState): string {
     // Batch 3A modifiers (conditionally hashed ONLY when active/present -> zero impact on baseline 20-card hashes)
     h = hashTaggedBool(h, 0x3a01, em.hasCryoInversion === true);
     h = hashOptFloat(h, 0x3a02, em.cryoHotPenaltyStartRatio); h = hashOptFloat(h, 0x3a03, em.cryoHotPenaltyPer10Pct); h = hashOptFloat(h, 0x3a04, em.cryoOverheatLockReductionRatio);
+    h = hashOptFloat(h, 0x3a30, em.cryoRedlineFireRateMult); h = hashOptFloat(h, 0x3a31, em.cryoRedlineArmorShredBonus);
     h = hashTaggedBool(h, 0x3a05, em.hasTerminalExecution === true); h = hashOptInt(h, 0x3a06, em.terminalInitialPierceDelta); h = hashOptFloat(h, 0x3a07, em.terminalDamageMult);
     if (em.terminalGuaranteedCrit !== undefined) h = hashBool(hashInt32(h, 0x3a08), em.terminalGuaranteedCrit);
     h = hashOptInt(h, 0x3a09, em.terminalKillPierceRefund); h = hashOptInt(h, 0x3a0a, em.terminalMaxRefundsPerProj);
@@ -956,10 +958,12 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedFloat(h, 0x3a2d, em.weldBarrierGrantedInTide ?? 0); h = hashTaggedFloat(h, 0x3a2e, em.weldHullRepairedInTide ?? 0); h = hashTaggedInt(h, 0x3a2f, em.weldPulseSeq ?? 0);
     // Batch 3B modifiers (conditionally hashed ONLY when active/present -> zero impact on baseline 20-card hashes)
     h = hashTaggedBool(h, 0x3b01, em.hasSlagBleedCooler === true); h = hashOptInt(h, 0x3b02, em.slagBleedDelayTicks); h = hashOptFloat(h, 0x3b03, em.slagBleedBandDepthRoadUnits);
+    h = hashOptFloat(h, 0x3b30, em.slagBleedFiringCoolMult); h = hashOptFloat(h, 0x3b31, em.slagBleedVentingCoolMult);
     h = hashOptFloat(h, 0x3b04, em.slagBleedDpsPerCoolRate); h = hashOptFloat(h, 0x3b05, em.slagBleedMaxBandDps); h = hashOptFloat(h, 0x3b06, em.slagBleedArmorShred);
     h = hashOptFloat(h, 0x3b07, em.slagBleedSlowSpeedMult); h = hashTaggedInt(h, 0x3b08, em.slagBleedCeaseTicks ?? 0); h = hashTaggedBool(h, 0x3b09, em.slagBleedActive === true);
     h = hashTaggedFloat(h, 0x3b0a, em.slagBleedHeatRatio ?? 0); h = hashTaggedFloat(h, 0x3b0b, em.slagBleedCurrentDps ?? 0);
     h = hashTaggedBool(h, 0x3b0c, em.hasChokeBoreSabot === true); h = hashOptFloat(h, 0x3b0d, em.chokeBoreSpreadMult);
+    h = hashOptFloat(h, 0x3b32, em.chokeBorePierceDamageBonusPerStack); h = hashOptInt(h, 0x3b33, em.chokeBorePierceDamageMaxStacks); h = hashOptFloat(h, 0x3b34, em.chokeBoreFirstPierceHeatRefundRatio);
     h = hashTaggedBool(h, 0x3b0e, em.hasSlagContagion === true); h = hashOptFloat(h, 0x3b0f, em.slagContagionRadiusRoadUnits); h = hashOptInt(h, 0x3b10, em.slagContagionMaxTargets);
     h = hashOptFloat(h, 0x3b11, em.slagContagionBlightDamage); h = hashOptFloat(h, 0x3b12, em.slagContagionArmorShred); h = hashOptFloat(h, 0x3b13, em.slagContagionMaxBaseCapMult);
     h = hashOptInt(h, 0x3b14, em.slagContagionMaxChainDepth); h = hashOptInt(h, 0x3b15, em.slagContagionMaxTriggersPerTick); h = hashOptFloat(h, 0x3b16, em.slagContagionCleanTargetMult);

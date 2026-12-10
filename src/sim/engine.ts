@@ -14,6 +14,7 @@ import {
   checkProjectilePylonRelayExpansion,
   checkProjectileSlagMineDetonationExpansion,
   commitGuardrailBounce,
+  computeCombinedCardFireRateMultExpansion,
   computeExpansionPassiveCoolMult,
   computeExpansionShotMods,
   computeExpansionThrottleFireRateMult,
@@ -21,11 +22,9 @@ import {
   computePierceAndBankshotMult,
   computeProjectileRangeFalloffMult,
   computeResonanceDirectDamageMult,
-  computeSurvivalFireRateMultExpansion,
   computeVacuumBossDamageMult,
   expansionShotModsScratch,
   getCrossTideBarrierRetentionCap,
-  getCryoHotFireRateMultExpansion,
   getGlobalKnockbackMultExpansion,
   getOverheatCoolRateMultExpansion,
   getTrenchBaffleIncomingMultExpansion,
@@ -6743,8 +6742,7 @@ function updateTurretThrottle(state: SimState, input: SimInput, events: SimEvent
           const prevFireRateMult =
             prevTierFireRateMult *
             tuningFireRateMult *
-            computeSurvivalFireRateMultExpansion(state, missingTenPct) *
-            getCryoHotFireRateMultExpansion(state);
+            computeCombinedCardFireRateMultExpansion(state, missingTenPct);
           const prevEffectiveFireRate = sanitizeFinite(
             baseFireRate * prevFireRateMult,
             baseFireRate,
@@ -6847,11 +6845,15 @@ function fireTurretVolley(
   const effectiveInRedline = inRedline && !expansionShotModsScratch.suppressRedlineDamageBonus;
   const redlineDamageMult = effectiveInRedline ? 1 + redlineBonus : 1;
   const activeLaw = resolveActiveTidebringerRuleOverride(state);
+  const lawHotQualifies =
+    state.expansionMods?.hasCryoInversion === true
+      ? heatRatioBeforeShot <= redlineMaxRatio + 1e-9
+      : heatRatioBeforeShot >= clamp(sanitizeFinite(activeLaw?.kind === 'redline_brinkmanship' ? activeLaw.heatThresholdRatio : 0.5, 0.5, 0, 1), 0, 1) - 1e-9;
   const lawHotDamageMult =
     activeLaw?.kind === 'redline_brinkmanship' &&
     !turret.overheated &&
     maxHeat > 0 &&
-    heatRatioBeforeShot >= clamp(sanitizeFinite(activeLaw.heatThresholdRatio, 0.5, 0, 1), 0, 1) - 1e-9
+    lawHotQualifies
       ? 1 + clamp(sanitizeFinite(activeLaw.hotDamageBonusRatio, 0, 0, 1.5), 0, 1.5)
       : 1;
   const effectiveInLaw3Hot = lawHotDamageMult > 1;
@@ -6969,6 +6971,7 @@ function fireTurretVolley(
       ? expansionShotModsScratch.bonusCritChance
       : 0;
 
+  const volleyStartProjIdx = state.projectiles.length;
   for (let i = 0; i < count; i += 1) {
     let spreadOffset = 0;
     if (count === 1) {
@@ -7346,12 +7349,10 @@ function fireTurretVolley(
     turret.throttleTier,
     tierSpec.fireRateMult,
   );
-  const survivalFireRateMult = computeSurvivalFireRateMultExpansion(state, missingTenPct);
   const fireRateMult =
     tierFireRateMult *
     tuningFireRateMult *
-    survivalFireRateMult *
-    getCryoHotFireRateMultExpansion(state, heatRatioBeforeShot);
+    computeCombinedCardFireRateMultExpansion(state, missingTenPct, heatRatioBeforeShot);
   const heatPerShotMult =
     tierSpec.heatPerShotMult *
     lawHeatPerShotMult *
@@ -7371,6 +7372,14 @@ function fireTurretVolley(
 
   turret.heat = maxHeat > 0 ? Math.min(maxHeat, baseHeat + effectiveHeatPerShot) : 0;
   const actualHeatAdded = Math.max(0, turret.heat - baseHeat);
+  if (state.expansionMods?.hasChokeBoreSabot === true && actualHeatAdded > 0) {
+    const heatShare = Math.round((actualHeatAdded / count) * 10_000) / 10_000;
+    if (heatShare > 0) {
+      for (let pi = volleyStartProjIdx; pi < state.projectiles.length; pi += 1) {
+        state.projectiles[pi]!.shotHeatPerProjectile = heatShare;
+      }
+    }
+  }
   turret.shotsFired += 1;
   state.tideState.hasFiredInTide = true;
   turret.recoil = 1;
@@ -18844,8 +18853,7 @@ function triggerHitCounterSalvo(
       baseFireRate *
         tierFireRateMultNow *
         tuningFireRateMult *
-        computeSurvivalFireRateMultExpansion(state, missingTenPct) *
-        getCryoHotFireRateMultExpansion(state),
+        computeCombinedCardFireRateMultExpansion(state, missingTenPct),
       baseFireRate,
       0.01,
       1_000,
