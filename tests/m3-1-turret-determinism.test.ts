@@ -166,7 +166,7 @@ interface TurretRunMetrics {
   readonly state: SimState;
   readonly sampledTicks: number[];
   readonly sampledHashes: string[];
-  readonly eventCountsByTick: number[];
+  readonly eventDigestsByTick: string[];
   readonly fireCount: number;
   readonly hitCount: number;
   readonly killCount: number;
@@ -174,6 +174,17 @@ interface TurretRunMetrics {
   readonly upgradePickCount: number;
   readonly observedTiers: Set<ThrottleTier>;
   readonly nonFiniteIssue: string | null;
+}
+
+function digestSimEvents(events: readonly unknown[]): string {
+  // Deterministic 32-bit FNV-1a digest over full serialized SimEvent payload stream
+  const payload = JSON.stringify(events);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < payload.length; i += 1) {
+    h ^= payload.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
 }
 
 function runTurretSimulation(
@@ -185,7 +196,7 @@ function runTurretSimulation(
   const state = createTurretSim(turretId, seed);
   const sampledTicks: number[] = [0];
   const sampledHashes: string[] = [hashSimState(state)];
-  const eventCountsByTick: number[] = [];
+  const eventDigestsByTick: string[] = [];
   const observedTiers = new Set<ThrottleTier>([state.turret.throttleTier]);
 
   let fireCount = 0;
@@ -198,7 +209,7 @@ function runTurretSimulation(
   for (let t = 0; t < totalTicks; t += 1) {
     const input = buildStepInput(state, t);
     const events = stepSim(state, input);
-    eventCountsByTick.push(events.length);
+    eventDigestsByTick.push(digestSimEvents(events));
     observedTiers.add(state.turret.throttleTier);
 
     for (let i = 0; i < events.length; i += 1) {
@@ -231,7 +242,7 @@ function runTurretSimulation(
     state,
     sampledTicks,
     sampledHashes,
-    eventCountsByTick,
+    eventDigestsByTick,
     fireCount,
     hitCount,
     killCount,
@@ -249,8 +260,6 @@ describe('M3-1 all-6-turret multi-seed 3600-tick combat determinism & mid-battle
     expect(canonicalIds).toEqual(testedIds);
     expect(TURRET_CASES.map((c) => c.id)).toEqual(ALL_TURRET_IDS);
   });
-
-  const baselineFinalHashes = new Map<TurretId, string>();
 
   for (const testCase of TURRET_CASES) {
     it(`keeps ${testCase.id} (seed ${testCase.seed}) bit-identical over ${FULL_TICKS} ticks with realistic aim, cooling, throttle, and upgrades`, () => {
@@ -270,18 +279,17 @@ describe('M3-1 all-6-turret multi-seed 3600-tick combat determinism & mid-battle
       expect(runA.nonFiniteIssue).toBeNull();
       expect(runB.nonFiniteIssue).toBeNull();
 
-      // Tick-by-tick sampled hash parity (tick 0, every 60 ticks, and final tick 3600)
+      // Tick-by-tick sampled hash parity & full SimEvent payload stream digest parity (all 3600 ticks)
       expect(runA.sampledTicks.length).toBe(FULL_TICKS / HASH_SAMPLE_STRIDE + 1);
       expect(runA.sampledTicks[runA.sampledTicks.length - 1]).toBe(FULL_TICKS);
       expect(runA.sampledHashes).toEqual(runB.sampledHashes);
-      expect(runA.eventCountsByTick).toEqual(runB.eventCountsByTick);
+      expect(runA.eventDigestsByTick).toEqual(runB.eventDigestsByTick);
 
       // Valid 8-hex FNV hashes
       const initialHash = runA.sampledHashes[0]!;
       const finalHash = runA.sampledHashes[runA.sampledHashes.length - 1]!;
       expect(initialHash).toMatch(HEX_HASH_RE);
       expect(finalHash).toMatch(HEX_HASH_RE);
-      baselineFinalHashes.set(testCase.id, finalHash);
 
       // Scalar & event count parity
       expect(runA.state.kills).toBe(runB.state.kills);
@@ -355,7 +363,7 @@ describe('M3-1 all-6-turret multi-seed 3600-tick combat determinism & mid-battle
 
         const origEvents = stepSim(orig, origInput);
         const restoredEvents = stepSim(restored, restoredInput);
-        expect(restoredEvents.length).toBe(origEvents.length);
+        expect(restoredEvents).toEqual(origEvents);
 
         for (let i = 0; i < origEvents.length; i += 1) {
           const ev = origEvents[i]!;
@@ -430,11 +438,14 @@ describe('M3-1 all-6-turret multi-seed 3600-tick combat determinism & mid-battle
       expect(primaryInit).not.toBe(altInit);
       expect(primaryFinal).not.toBe(altFinal);
 
-      // Must also match the baseline run from the per-turret determinism tests
-      const cachedBaseline = baselineFinalHashes.get(testCase.id);
-      if (cachedBaseline !== undefined) {
-        expect(primaryFinal).toBe(cachedBaseline);
-      }
+      // Standalone repeat parity (no cross-test shared mutable cache)
+      const repeatPrimary = runTurretSimulation(
+        testCase.id,
+        testCase.seed,
+        FULL_TICKS,
+        FULL_TICKS,
+      );
+      expect(repeatPrimary.sampledHashes[repeatPrimary.sampledHashes.length - 1]).toBe(primaryFinal);
       finalHashesByTurret.add(primaryFinal);
 
       // Cross-turret divergence even under an identical seed

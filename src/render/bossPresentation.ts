@@ -893,12 +893,11 @@ export class BossPresentationController {
    */
   syncAccessibility(accessibility: BossFlashAccessibility): BossPresentationState {
     const flashEnabled = accessibility.flashEnabled;
-    const flashIntensity = flashEnabled
-      ? resolveSafeFlashIntensity(accessibility.flashIntensity, 1)
-      : 0;
+    const safeIntensity = resolveSafeFlashIntensity(accessibility.flashIntensity, 1);
+    const flashIntensity = flashEnabled ? safeIntensity : 0;
     const flashVisible = flashEnabled && flashIntensity > 0;
     this.lastFlashEnabled = flashEnabled;
-    this.lastFlashIntensity = flashIntensity;
+    this.lastFlashIntensity = safeIntensity;
 
     const warning = this.warningState;
     if (warning.warningActive) {

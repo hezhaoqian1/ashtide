@@ -810,7 +810,26 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
     shatterPool.triggerShieldShatter(1e308, 300, 20);
     shatterPool.triggerShieldShatter(200, -1e308, 20);
     shatterPool.triggerShieldShatter(200, 300, 1e308);
-    expect(shatterPool.isActive(), 'AshlingShieldShatterPool rejects ±1e308').toBe(false);
+    shatterPool.triggerShieldShatter(200, 300, Number.NaN);
+    shatterPool.triggerShieldShatter(200, 300, 0);
+    expect(shatterPool.isActive(), 'AshlingShieldShatterPool rejects ±1e308, NaN, and <= 0 radius').toBe(false);
+
+    // Scope1-P2: BossPresentationController.syncAccessibility({ flashEnabled: false, flashIntensity: 1 })
+    // preserves lastFlashIntensity = 1 so a subsequent onPhaseChange(1, 2, { flashEnabled: true }) stays Flash-ON,
+    // while non-finite flashIntensity still fails closed to 0.
+    const bpPreserve = new BossPresentationController();
+    bpPreserve.update(bossActiveInput, 16.67, { flashEnabled: true, flashIntensity: 1 });
+    bpPreserve.syncAccessibility({ flashEnabled: false, flashIntensity: 1 });
+    const barAfterReenable = bpPreserve.onPhaseChange(
+      1,
+      2,
+      { flashEnabled: true, flashIntensity: undefined as unknown as number },
+      'ironspine-warden',
+    );
+    expect(
+      barAfterReenable.phaseFlashIsSteady,
+      'syncAccessibility(false, 1) preserves lastFlashIntensity=1 for subsequent flashEnabled=true',
+    ).toBe(false);
 
     const collapsePool = new AshlingAuraCollapsePool();
     collapsePool.triggerAuraCollapse(1e308, 300, 80);

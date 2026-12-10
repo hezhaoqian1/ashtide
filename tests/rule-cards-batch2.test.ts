@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
+import { ALL_UPGRADE_CARDS } from '../src/data/cardsExpansion.ts';
 import { ASHLING_BY_ID } from '../src/data/enemies.ts';
 import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
 import { FIELD_TUNING_BY_ID } from '../src/data/tunings.ts';
@@ -1609,5 +1610,101 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
       }
       expect(hashSimState(runA)).toBe(hashSimState(runB));
     }
+  });
+
+  it('[Audit R5-1 & R5-2] counterbarrage skips burning cooldown on 0-effect no-op and resyncs preY after self-knockback bulwark_slam', () => {
+    // R5-2: turret with 0 heat, 0 fireStaggerSec, and 0 targets in range -> must NOT burn counterSalvoCooldownTicks
+    const noopState = createSimState(5102, {
+      maxHp: 200,
+      enableUpgrades: false,
+      turretSpec: { ...DEFAULT_TURRET_SPEC, range: 10, fireRate: 0.01 },
+      tideProvider: makeStaticTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0 },
+        { count: 0 },
+      ),
+    });
+    expect(applyUpgradeCard(noopState, 'survival-reactive-counterbarrage')).toBe(true);
+    noopState.cardMods.counterSalvoFireStaggerSec = 0;
+    noopState.turret.heat = 0;
+    noopState.turret.fireCooldown = 10;
+    noopState.ashers.push(
+      makeTestAsher({
+        id: 983,
+        x: TURRET_X,
+        y: DEFENSE_LINE_Y,
+        hp: 1000,
+        maxHp: 1000,
+        contactDamage: 10,
+        isBoss: true,
+        entranceComplete: true,
+        meleeAttackIntervalTicks: 60,
+        meleeAttackCooldownTicks: 0,
+      }),
+    );
+    const noopEvs = stepSim(noopState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(noopEvs.some((e) => e.type === 'hit')).toBe(false);
+    expect(
+      noopState.cardMods.counterSalvoCooldownTicks,
+      '0-shot / 0-heat-refund / 0-stagger counterbarrage must NOT burn cooldown',
+    ).toBe(0);
+
+    // R5-1: Boss melee at DEFENSE_LINE_Y triggers #50 bulwark_slam knocking BOTH an earlier mover (k < i)
+    // and the Boss itself (k === i) backward cleanly with preY resynced and zero forward teleport on separation.
+    const ashrainOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
+    const slamState = createSimState(5103, {
+      ...ashrainOpts,
+      maxHp: 200,
+      enableUpgrades: false,
+      turretSpec: { ...ashrainOpts.turretSpec, fireRate: 0.01 },
+      tideProvider: makeStaticTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0 },
+        { count: 0 },
+      ),
+    });
+    slamState.tide = 10;
+    expect(
+      applyUpgradeCard(slamState, 'survival-kinetic-bulwark-slam', ALL_UPGRADE_CARDS),
+    ).toBe(true);
+    slamState.cardMods.ventBarrierHp = 24;
+    slamState.turret.fireCooldown = 10;
+    const frontMover = makeTestAsher({
+      id: 983,
+      x: TURRET_X,
+      y: DEFENSE_LINE_Y - 80,
+      radius: 14,
+      hp: 500,
+      maxHp: 500,
+      speed: 40,
+      vy: 40,
+      contactDamage: 10,
+    });
+    const slamBoss = makeTestAsher({
+      id: 984,
+      x: TURRET_X,
+      y: DEFENSE_LINE_Y,
+      radius: 28.5,
+      hp: 2000,
+      maxHp: 2000,
+      speed: 24,
+      contactDamage: 20,
+      isBoss: true,
+      entranceComplete: true,
+      meleeAttackIntervalTicks: 60,
+      meleeAttackCooldownTicks: 0,
+    });
+    slamState.ashers.push(frontMover, slamBoss);
+    const slamEvs = stepSim(slamState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(
+      slamEvs.some((e) => e.type === 'bulwark_slam'),
+      'precondition: bulwark_slam fired on Boss melee barrier absorb',
+    ).toBe(true);
+    expect(
+      slamBoss.y,
+      'Boss was knocked backward cleanly away from defenseLineY',
+    ).toBeLessThan(DEFENSE_LINE_Y - 40);
+    expect(
+      frontMover.y,
+      'earlier mover knocked back by bulwark_slam must not forward-teleport back toward preY',
+    ).toBeLessThan(DEFENSE_LINE_Y - 120);
   });
 });

@@ -13858,19 +13858,20 @@ function triggerHitCounterSalvo(
   if (counterCooldownSec > 0 && curSalvoCdTicks > 0) {
     return;
   }
-  if (counterCooldownSec > 0) {
-    cm.counterSalvoCooldownTicks = Math.max(1, Math.round(counterCooldownSec * TICK_RATE));
-  }
   const counterDamageMult = sanitizeFinite(cm.counterSalvoDamageMult, 1, 0, 100);
 
   const turret = state.turret;
   const spec = turret.spec;
   const wasNotOverheated = !turret.overheated;
 
+  let didRefundHeat = false;
   if (wasNotOverheated && heatRefund > 0) {
     const curHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
-    turret.heat = Math.max(0, curHeat - heatRefund);
-    syncTurretThrottleDerived(turret);
+    if (curHeat > 0) {
+      turret.heat = Math.max(0, curHeat - heatRefund);
+      syncTurretThrottleDerived(turret);
+      didRefundHeat = true;
+    }
   }
 
   let firedCounterShot = false;
@@ -14081,6 +14082,7 @@ function triggerHitCounterSalvo(
     }
   }
 
+  let didApplyFireStagger = false;
   if (wasNotOverheated && fireStaggerSec > 0 && (firedCounterShot || counterShots <= 0)) {
     const tierSpec = getThrottleTierSpec(turret.throttleTier);
     const baseFireRate = sanitizeFinite(
@@ -14111,6 +14113,11 @@ function triggerHitCounterSalvo(
     const staggerCap = currentShotInterval + fireStaggerSec;
     const curCd = sanitizeFinite(turret.fireCooldown, 0, 0, 1_000);
     turret.fireCooldown = Math.min(Math.max(curCd, staggerCap), curCd + fireStaggerSec);
+    didApplyFireStagger = true;
+  }
+
+  if (counterCooldownSec > 0 && (firedCounterShot || didRefundHeat || didApplyFireStagger)) {
+    cm.counterSalvoCooldownTicks = Math.max(1, Math.round(counterCooldownSec * TICK_RATE));
   }
 }
 
@@ -14272,7 +14279,7 @@ function stepAshersAndBreaches(
             asher.snareSpeedMult = 1;
           }
         }
-        const preY = asher.y;
+        let preY = asher.y;
 
         if (
           (asher.phaseTransitionTicks ?? 0) > 0 ||
@@ -14353,6 +14360,7 @@ function stepAshersAndBreaches(
                       preMoveXScratch[k] = ashers[k]!.x;
                       preMoveYScratch[k] = ashers[k]!.y;
                     }
+                    preY = asher.y;
                     break;
                   }
                 }
@@ -14472,6 +14480,7 @@ function stepAshersAndBreaches(
                   preMoveXScratch[k] = ashers[k]!.x;
                   preMoveYScratch[k] = ashers[k]!.y;
                 }
+                preY = asher.y;
                 break;
               }
             }

@@ -21963,7 +21963,7 @@ export class AshtideScene extends Phaser.Scene {
             spitterTelegraph,
             this.visualTimeMs,
             telegraphClip,
-            this.accessibility,
+            this.getSafeAccessibility(),
           );
         }
       }

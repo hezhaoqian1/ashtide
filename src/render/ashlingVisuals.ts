@@ -2497,11 +2497,13 @@ export class AshlingShieldShatterPool {
     if (
       !isSafeAshlingCoord(x) ||
       !isSafeAshlingCoord(y) ||
-      (Number.isFinite(radius) && Math.abs(radius) > MAX_SAFE_ASHLING_RADIUS)
+      !Number.isFinite(radius) ||
+      radius <= 0 ||
+      radius > MAX_SAFE_ASHLING_RADIUS
     ) {
       return;
     }
-    const safeR = clamp(Number.isFinite(radius) ? radius : 20, 8, 60);
+    const safeR = clamp(radius, 8, 60);
 
     let chosenIdx = 0;
     let oldestElapsed = -1;
