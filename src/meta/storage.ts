@@ -1711,6 +1711,22 @@ export function canRetryMirrorOverFutureBackup(
 }
 
 /**
+ * Pure precedence check returning `true` iff both `rawA` and `rawB` are recognized
+ * future-schema saves with identical precedence (same envelope status and effective schema version).
+ */
+export function isEqualPrecedenceFutureRawPair(
+  rawA: string | null,
+  rawB: string | null,
+): boolean {
+  if (rawA === null || rawB === null) {
+    return false;
+  }
+  const infoA = inspectFutureSaveRaw(rawA);
+  const infoB = inspectFutureSaveRaw(rawB);
+  return infoA.isFuture && infoB.isFuture && compareFuturePrecedence(infoA, infoB) === 0;
+}
+
+/**
  * Pure precedence check verifying whether a future-schema `.bak` payload (`rawBackup`)
  * is already safely archived verbatim in `META_SAVE_FUTURE_BACKUP_KEY` (`rawFutureArchive`),
  * strictly superseded by a higher-precedence future archive, or strictly subsumed by an
@@ -2473,6 +2489,17 @@ export function saveMetaSaveWithRaw(
     } else if (isEqualPrecedenceFutureBackupSubsumedByArchive(rawPrimary, rawFutureArchive)) {
       // rawFutureArchive already subsumes rawPrimary: keep rawFutureArchive intact instead of downgrading it.
       futurePayloadToArchive = rawFutureArchive;
+    } else if (
+      backupFuture.isFuture &&
+      backupFuture.enveloped &&
+      rawBackup !== null &&
+      compareFuturePrecedence(backupFuture, primaryFuture) === 0 &&
+      isEqualPrecedenceFutureBackupSubsumedByArchive(rawPrimary, rawBackup) &&
+      isEqualPrecedenceFutureBackupSubsumedByArchive(rawFutureArchive, rawBackup)
+    ) {
+      // Equal-precedence enveloped rawBackup strictly subsumes BOTH divergent rawPrimary and
+      // rawFutureArchive: promote rawBackup cleanly into META_SAVE_FUTURE_BACKUP_KEY.
+      futurePayloadToArchive = rawBackup;
     } else {
       // Mutually divergent equal-precedence enveloped future saves in primary vs future.bak:
       // abort before any write so neither future save is clobbered.
