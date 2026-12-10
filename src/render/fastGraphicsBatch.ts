@@ -313,12 +313,6 @@ interface FastBatchState {
   mustMaterializeWebGL: boolean;
   canFastWrite: boolean;
 
-  hasZeroAreaRect: boolean;
-  zeroRectX: number;
-  zeroRectY: number;
-  zeroRectW: number;
-  zeroRectH: number;
-
   lowWatermarkFrames: number;
   destroyed: boolean;
 
@@ -410,12 +404,6 @@ function createInitialState(): FastBatchState {
     pathInterruptedByFast: false,
     mustMaterializeWebGL: false,
     canFastWrite: false,
-
-    hasZeroAreaRect: false,
-    zeroRectX: 0,
-    zeroRectY: 0,
-    zeroRectW: 0,
-    zeroRectH: 0,
 
     lowWatermarkFrames: 0,
     destroyed: false,
@@ -1280,13 +1268,14 @@ function emitFastRunRange(
   }
 }
 
-function materializeAllToBuffer(
+function materializeSegmentRangeToBuffer(
   state: FastBatchState,
+  startSeg: number,
+  endSeg: number,
   outBuf: GraphicsCommandBuffer,
 ): void {
   outBuf.length = 0;
 
-  const segCount = state.segCount;
   const segKind = state.segKind;
   const segStart = state.segStart;
   const segEnd = state.segEnd;
@@ -1297,7 +1286,7 @@ function materializeAllToBuffer(
   const triIsRectHead = state.triIsRectHead;
   const legacyCmds = state.legacyCmds;
 
-  for (let s = 0; s < segCount; s += 1) {
+  for (let s = startSeg; s < endSeg; s += 1) {
     const kind = segKind[s]!;
     const start = segStart[s]!;
     const end = segEnd[s]!;
@@ -1341,6 +1330,13 @@ function materializeAllToBuffer(
       }
     }
   }
+}
+
+function materializeAllToBuffer(
+  state: FastBatchState,
+  outBuf: GraphicsCommandBuffer,
+): void {
+  materializeSegmentRangeToBuffer(state, 0, state.segCount, outBuf);
 }
 
 function importExistingCommandBuffer(
@@ -1547,6 +1543,8 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
 
     const fastRectEligible =
       state.canFastWrite &&
+      width !== 0 &&
+      height !== 0 &&
       Number.isFinite(x) &&
       Number.isFinite(y) &&
       Number.isFinite(width) &&
@@ -1557,14 +1555,6 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
       Math.abs(height) <= FAST_RECT_MAX_COORD;
 
     if (fastRectEligible) {
-      if (width === 0 || height === 0) {
-        state.hasZeroAreaRect = true;
-        state.zeroRectX = x;
-        state.zeroRectY = y;
-        state.zeroRectW = width;
-        state.zeroRectH = height;
-        return gfx;
-      }
       const triIdx = state.triCount;
       const nextTriCount = triIdx + 2;
       const hasTriRoom =
@@ -1655,7 +1645,6 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
     state.hasLivePath = false;
     state.pathInterruptedByFast = false;
     state.mustMaterializeWebGL = false;
-    state.hasZeroAreaRect = false;
 
     const defFillColor = gfx.defaultFillColor;
     if (typeof defFillColor === 'number' && defFillColor > -1) {
@@ -1876,7 +1865,22 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
       return gfx;
     }
 
-    if (state.canFastWrite) {
+    const fastTriEligible =
+      state.canFastWrite &&
+      Number.isFinite(x0) &&
+      Number.isFinite(y0) &&
+      Number.isFinite(x1) &&
+      Number.isFinite(y1) &&
+      Number.isFinite(x2) &&
+      Number.isFinite(y2) &&
+      Math.abs(x0) <= FAST_RECT_MAX_COORD &&
+      Math.abs(y0) <= FAST_RECT_MAX_COORD &&
+      Math.abs(x1) <= FAST_RECT_MAX_COORD &&
+      Math.abs(y1) <= FAST_RECT_MAX_COORD &&
+      Math.abs(x2) <= FAST_RECT_MAX_COORD &&
+      Math.abs(y2) <= FAST_RECT_MAX_COORD;
+
+    if (fastTriEligible) {
       const triIdx = state.triCount;
       const nextTriCount = triIdx + 1;
       const hasTriRoom =
@@ -2216,7 +2220,9 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
     return gfx;
   };
 
-  const materializeAndInvokeWebGL = (
+  const materializeRangeAndInvokeWebGL = (
+    startSeg: number,
+    endSeg: number,
     renderer: unknown,
     camera: unknown,
     parentMatrix: unknown,
@@ -2224,7 +2230,7 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
     const prevBuf = gfx.commandBuffer;
     const usePrev = Array.isArray(prevBuf);
     const targetBuf = usePrev ? prevBuf : state.scratchLegacyBuf;
-    materializeAllToBuffer(state, targetBuf);
+    materializeSegmentRangeToBuffer(state, startSeg, endSeg, targetBuf);
     if (!usePrev) {
       gfx.commandBuffer = targetBuf;
     }
@@ -2236,6 +2242,14 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
         gfx.commandBuffer = prevBuf;
       }
     }
+  };
+
+  const materializeAndInvokeWebGL = (
+    renderer: unknown,
+    camera: unknown,
+    parentMatrix: unknown,
+  ): void => {
+    materializeRangeAndInvokeWebGL(0, state.segCount, renderer, camera, parentMatrix);
   };
 
   gfx.renderWebGL = function renderWebGLFast(
@@ -2265,8 +2279,13 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
       return;
     }
 
+    // Post-FX requires Phaser's single preBatch/postBatch bracket for both pure FAST and mixed frames
+    if (gfx.hasPostPipeline) {
+      materializeAndInvokeWebGL(renderer, camera, parentMatrix);
+      return;
+    }
+
     // Mixed FAST + LEGACY: fold into a single origRenderWebGL call when:
-    // - Post-FX requires a single preBatch/postBatch bracket
     // - Cross-FAST path reuse requires one continuous GraphicsWebGLRenderer invocation
     // - High-segment small-geometry mixed graphics (e.g. a11yPillsGfx) would pay net overhead
     //   for repeated pipelines.set / preBatch / postBatch switches
@@ -2275,7 +2294,7 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
         state.triCount < SMALL_MIXED_MIN_TRIS ||
         (state.segCount >= SMALL_MIXED_HIGH_SEG_MIN &&
           state.triCount < state.segCount * SMALL_MIXED_TRIS_PER_SEG);
-      if (gfx.hasPostPipeline || state.mustMaterializeWebGL || shouldFoldSmallMixed) {
+      if (state.mustMaterializeWebGL || shouldFoldSmallMixed) {
         materializeAndInvokeWebGL(renderer, camera, parentMatrix);
         return;
       }
@@ -2290,10 +2309,10 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
       return;
     }
 
-    // Pre-check declared gfx.pipeline BEFORE calling pipelines.set() so incompatible pipelines
-    // fall back to origRenderWebGL without triggering a redundant outer pipelines.set() call.
-    const hasDeclaredPipeline = gfx.pipeline !== null && gfx.pipeline !== undefined;
-    if (hasDeclaredPipeline && !isCompatibleFastPipeline(gfx.pipeline)) {
+    // Pre-check gfx.pipeline BEFORE calling camera.addToRenderList() or pipelines.set()
+    // so nullish or incompatible pipelines fall back to origRenderWebGL without triggering
+    // a redundant outer pipelines.set() call in either pure FAST or mixed paths.
+    if (!isCompatibleFastPipeline(gfx.pipeline)) {
       materializeAndInvokeWebGL(renderer, camera, parentMatrix);
       return;
     }
@@ -2309,62 +2328,54 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
     // Pure FAST frame (hot path): match Phaser GraphicsWebGLRenderer.js:50-54 order:
     // camera.addToRenderList -> pipelines.set -> pipelines.preBatch -> batch -> pipelines.postBatch
     if (!state.hasLegacySeg) {
-      let addedToRenderList = false;
-      if (hasDeclaredPipeline && typeof camLike.addToRenderList === 'function') {
+      if (typeof camLike.addToRenderList === 'function') {
         camLike.addToRenderList(gfx);
-        addedToRenderList = true;
       }
 
       const activePipeline = pipelines.set(gfx.pipeline, gfx);
       if (!isCompatibleFastPipeline(activePipeline)) {
-        if (addedToRenderList) {
-          const proxyCam = state.legacyCamera;
-          proxyCam.alpha = camLike.alpha;
-          proxyCam.scrollX = camLike.scrollX;
-          proxyCam.scrollY = camLike.scrollY;
-          proxyCam.matrix = camLike.matrix;
-          try {
-            materializeAndInvokeWebGL(renderer, proxyCam, parentMatrix);
-          } finally {
-            proxyCam.matrix = null;
-          }
-        } else {
-          materializeAndInvokeWebGL(renderer, camera, parentMatrix);
+        const proxyCam = state.legacyCamera;
+        proxyCam.alpha = camLike.alpha;
+        proxyCam.scrollX = camLike.scrollX;
+        proxyCam.scrollY = camLike.scrollY;
+        proxyCam.matrix = camLike.matrix;
+        try {
+          materializeAndInvokeWebGL(renderer, proxyCam, parentMatrix);
+        } finally {
+          proxyCam.matrix = null;
         }
         return;
       }
 
-      if (!addedToRenderList && typeof camLike.addToRenderList === 'function') {
-        camLike.addToRenderList(gfx);
-      }
       if (typeof pipelines.preBatch === 'function') {
         pipelines.preBatch(gfx);
       }
-
-      computeCalcMatrix(gfx, camLike, parentMat, state.calcMat);
-      emitFastRunRange(
-        activePipeline,
-        state,
-        0,
-        state.runCount,
-        state.calcMat,
-        combinedAlpha,
-      );
-
-      if (typeof pipelines.postBatch === 'function') {
-        pipelines.postBatch(gfx);
+      try {
+        computeCalcMatrix(gfx, camLike, parentMat, state.calcMat);
+        emitFastRunRange(
+          activePipeline,
+          state,
+          0,
+          state.runCount,
+          state.calcMat,
+          combinedAlpha,
+        );
+      } finally {
+        if (typeof pipelines.postBatch === 'function') {
+          pipelines.postBatch(gfx);
+        }
       }
       return;
     }
 
-    const activePipeline = pipelines.set(gfx.pipeline, gfx);
-    if (!isCompatibleFastPipeline(activePipeline)) {
-      materializeAndInvokeWebGL(renderer, camera, parentMatrix);
-      return;
+    // Mixed FAST + LEGACY frame: register gfx once on camera.renderList before segment replay
+    // (aligning with Phaser GraphicsWebGLRenderer.js:50 so s=0 SEG_FAST flushes see gfx in renderList),
+    // pass per-instance legacyCamProxy to every SEG_LEGACY, and re-acquire/re-verify the pipeline
+    // before every SEG_FAST after a SEG_LEGACY so vertices are never written to an incompatible pipeline.
+    if (typeof camLike.addToRenderList === 'function') {
+      camLike.addToRenderList(gfx);
     }
 
-    // Mixed FAST + LEGACY frame: replay segments strictly in Z-order using per-instance
-    // state.calcMat and state.legacyCamera to remain safe across re-entrant nested Graphics renders.
     computeCalcMatrix(gfx, camLike, parentMat, state.calcMat);
     const prevBuf = gfx.commandBuffer;
     const scratch = state.scratchLegacyBuf;
@@ -2374,13 +2385,33 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
     const segStart = state.segStart;
     const segEnd = state.segEnd;
     const legacyCmds = state.legacyCmds;
-    let legacyInvoked = false;
+    let activePipeline: FastWebGLPipeline | null = null;
 
     try {
       for (let s = 0; s < segCount; s += 1) {
         const start = segStart[s]!;
         const end = segEnd[s]!;
         if (segKind[s] === SEG_FAST) {
+          if (activePipeline === null) {
+            if (!isCompatibleFastPipeline(gfx.pipeline)) {
+              legacyCamProxy.alpha = camLike.alpha;
+              legacyCamProxy.scrollX = camLike.scrollX;
+              legacyCamProxy.scrollY = camLike.scrollY;
+              legacyCamProxy.matrix = camLike.matrix;
+              materializeRangeAndInvokeWebGL(s, segCount, renderer, legacyCamProxy, parentMatrix);
+              break;
+            }
+            const nextPipeline = pipelines.set(gfx.pipeline, gfx);
+            if (!isCompatibleFastPipeline(nextPipeline)) {
+              legacyCamProxy.alpha = camLike.alpha;
+              legacyCamProxy.scrollX = camLike.scrollX;
+              legacyCamProxy.scrollY = camLike.scrollY;
+              legacyCamProxy.matrix = camLike.matrix;
+              materializeRangeAndInvokeWebGL(s, segCount, renderer, legacyCamProxy, parentMatrix);
+              break;
+            }
+            activePipeline = nextPipeline;
+          }
           emitFastRunRange(
             activePipeline,
             state,
@@ -2395,19 +2426,13 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
             scratch.push(legacyCmds[i]!);
           }
           gfx.commandBuffer = scratch;
-          let legacyCamera: unknown;
-          if (!legacyInvoked) {
-            legacyCamera = camera;
-            legacyInvoked = true;
-          } else {
-            legacyCamProxy.alpha = camLike.alpha;
-            legacyCamProxy.scrollX = camLike.scrollX;
-            legacyCamProxy.scrollY = camLike.scrollY;
-            legacyCamProxy.matrix = camLike.matrix;
-            legacyCamera = legacyCamProxy;
-          }
-          origRenderWebGL.call(gfx, renderer, gfx, legacyCamera, parentMatrix);
+          legacyCamProxy.alpha = camLike.alpha;
+          legacyCamProxy.scrollX = camLike.scrollX;
+          legacyCamProxy.scrollY = camLike.scrollY;
+          legacyCamProxy.matrix = camLike.matrix;
+          origRenderWebGL.call(gfx, renderer, gfx, legacyCamProxy, parentMatrix);
           gfx.commandBuffer = prevBuf;
+          activePipeline = null;
         }
       }
     } finally {
@@ -2451,15 +2476,6 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
         const usePrev = Array.isArray(prevBuf);
         const targetBuf = usePrev ? prevBuf : state.scratchLegacyBuf;
         targetBuf.length = 0;
-        if (state.hasZeroAreaRect) {
-          targetBuf.push(
-            CMD_FILL_RECT,
-            state.zeroRectX,
-            state.zeroRectY,
-            state.zeroRectW,
-            state.zeroRectH,
-          );
-        }
         if (!usePrev) {
           gfx.commandBuffer = targetBuf;
         }
@@ -2565,7 +2581,6 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
     state.pathInterruptedByFast = false;
     state.mustMaterializeWebGL = false;
     state.canFastWrite = false;
-    state.hasZeroAreaRect = false;
     state.lowWatermarkFrames = 0;
     state.legacyCamera.matrix = null;
 

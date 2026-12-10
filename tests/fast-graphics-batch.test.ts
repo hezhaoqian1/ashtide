@@ -991,7 +991,7 @@ describe('fastGraphicsBatch', () => {
     expect(pipeline100.vertexCount).toBe(3);
   });
 
-  it('4. coalesces redundant fillStyle and same-color runs with exact Float64 alpha (0.3, 0.6*(1/3)=50, NaN) and skips empty fillRect', () => {
+  it('4. coalesces redundant fillStyle and same-color runs with exact Float64 alpha (0.3, 0.6*(1/3)=50, NaN) and preserves zero-area fillRect via LEGACY', () => {
     const materialized: Array<number | boolean> = [];
     const gfx = createFakePhaserGraphics({
       onOrigRenderCanvas(_r, src) {
@@ -1011,11 +1011,6 @@ describe('fastGraphicsBatch', () => {
     // Identical style again -> must coalesce into run 0
     gfx.fillStyle(0xff00aa, 0.3);
     gfx.fillTriangle(2, 0, 3, 0, 2, 1);
-
-    // Empty fillRects (w=0 or h=0) must be skipped completely
-    gfx.fillRect(10, 10, 0, 20);
-    gfx.fillRect(10, 10, 20, 0);
-    gfx.fillRect(10, 10, 0, 0);
 
     // Switch style away and back without drawing -> must STILL coalesce into run 0
     gfx.fillStyle(0x00ff00, 0.9);
@@ -1041,6 +1036,39 @@ describe('fastGraphicsBatch', () => {
     expect(materialized[3]).toBe(CMD_FILL_TRIANGLE);
     expect(materialized[10]).toBe(CMD_FILL_TRIANGLE);
     expect(materialized[17]).toBe(CMD_FILL_TRIANGLE);
+
+    // Zero-area fillRects (w=0 or h=0) must NOT be dropped; they route to LEGACY preserving all 3 rects
+    materialized.length = 0;
+    gfx.clear();
+    gfx.fillStyle(0xff00aa, 0.3);
+    gfx.fillRect(10, 10, 0, 20);
+    gfx.fillRect(10, 10, 20, 0);
+    gfx.fillRect(10, 10, 0, 0);
+    const zeroRectStats = getFastWebGLGraphicsBatchStats(gfx);
+    expect(zeroRectStats?.triCount).toBe(0);
+    expect(zeroRectStats?.hasLegacySeg).toBe(true);
+    gfx.renderCanvas({}, gfx, createMockCamera());
+    expect(countCommandOpcodes(materialized, CMD_FILL_RECT)).toBe(3);
+    expect(materialized).toEqual([
+      CMD_FILL_STYLE,
+      0xff00aa,
+      0.3,
+      CMD_FILL_RECT,
+      10,
+      10,
+      0,
+      20,
+      CMD_FILL_RECT,
+      10,
+      10,
+      20,
+      0,
+      CMD_FILL_RECT,
+      10,
+      10,
+      0,
+      0,
+    ]);
 
     // Float64 alpha precision: 0.6 * (1/3) * 255 = 50.99999999999999 -> |0 = 50 (NOT Float32 51!)
     const pipeline = createMockPipeline(60);
@@ -1919,11 +1947,14 @@ describe('fastGraphicsBatch', () => {
     gfx.renderWebGL(renderer, gfx, camera);
 
     expect(observedCams.length).toBe(3);
-    // Real camera received ONLY on 1st legacy segment -> addToRenderList called EXACTLY ONCE!
-    expect(observedCams[0]!.camRef).toBe(camera);
-    expect(observedCams[1]!.camRef).not.toBe(camera);
-    // 2nd & 3rd legacy segments reuse the same zero-GC scratch camera proxy
-    expect(observedCams[2]!.camRef).toBe(observedCams[1]!.camRef);
+    // camera.addToRenderList(gfx) runs ONCE before segment replay; all 3 legacy segments share zero-GC legacyCamProxy!
+    expect(observedCams[0]!.camRef).not.toBe(camera);
+    expect(observedCams[1]!.camRef).toBe(observedCams[0]!.camRef);
+    expect(observedCams[2]!.camRef).toBe(observedCams[0]!.camRef);
+    expect(observedCams[0]!.alpha).toBe(0.7);
+    expect(observedCams[0]!.scrollX).toBe(40);
+    expect(observedCams[0]!.scrollY).toBe(80);
+    expect(observedCams[0]!.matrix).toBe(camMatrix);
     expect(observedCams[1]!.alpha).toBe(0.7);
     expect(observedCams[1]!.scrollX).toBe(40);
     expect(observedCams[1]!.scrollY).toBe(80);
@@ -1931,7 +1962,7 @@ describe('fastGraphicsBatch', () => {
     expect(camera.addToRenderList).toHaveBeenCalledTimes(1);
     expect(camera.renderList).toEqual([gfx]);
     // Scratch camera matrix must be nulled in finally to avoid retaining stale references
-    expect((observedCams[1]!.camRef as { matrix: unknown }).matrix).toBeNull();
+    expect((observedCams[0]!.camRef as { matrix: unknown }).matrix).toBeNull();
 
     // 12B: Mixed FAST + LEGACY with hasPostPipeline=true must NOT call pipelines.set twice
     const postPipeline = createMockPipeline(128);
@@ -1956,14 +1987,18 @@ describe('fastGraphicsBatch', () => {
     expect(postCamera.addToRenderList).toHaveBeenCalledTimes(1);
     expect(postCamera.renderList).toEqual([postGfx]);
 
-    // 12C: Pure FAST + hasPostPipeline=true stays on FAST path with single preBatch/postBatch
+    // 12C: Pure FAST + hasPostPipeline=true delegates to materializeAndInvokeWebGL (matching mixed path)
     const pureFastPipe = createMockPipeline(128);
     const pureFastRenderer = createMockRenderer(pureFastPipe);
     const pureFastCam = createMockCamera();
-    const origSpy = vi.fn();
+    const origCmdsC: Array<ReadonlyArray<number | boolean>> = [];
     const pureFastGfx = createFakePhaserGraphics({
       pipeline: pureFastPipe,
-      onOrigRenderWebGL: origSpy,
+      onOrigRenderWebGL(r, src, cam) {
+        (cam as MockCamera).addToRenderList(src);
+        (r as MockRenderer).pipelines.set(src.pipeline, src);
+        origCmdsC.push(src.commandBuffer.slice());
+      },
     });
     pureFastGfx.hasPostPipeline = true;
     installFastWebGLGraphicsBatch(pureFastGfx);
@@ -1972,12 +2007,23 @@ describe('fastGraphicsBatch', () => {
     pureFastGfx.fillTriangle(1, 2, 3, 4, 5, 6);
     pureFastGfx.renderWebGL(pureFastRenderer, pureFastGfx, pureFastCam);
 
-    expect(origSpy).not.toHaveBeenCalled();
+    expect(origCmdsC.length).toBe(1);
+    expect(origCmdsC[0]).toEqual([
+      CMD_FILL_STYLE,
+      0xabcdef,
+      1,
+      CMD_FILL_TRIANGLE,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+    ]);
     expect(pureFastRenderer.pipelines.set).toHaveBeenCalledTimes(1);
-    expect(pureFastRenderer.pipelines.preBatch).toHaveBeenCalledTimes(1);
-    expect(pureFastRenderer.pipelines.postBatch).toHaveBeenCalledTimes(1);
     expect(pureFastCam.addToRenderList).toHaveBeenCalledTimes(1);
-    expect(pureFastPipe.vertexCount).toBe(3);
+    expect(pureFastPipe.vertexCount).toBe(0);
+    expect(pureFastGfx.commandBuffer.length).toBe(0);
   });
 
   it('13. [P2-2] covers edge cases: default alpha, negative fillRect, NaN/Infinity inputs, empty frame, src!==gfx, defaultStroke*, importExistingCommandBuffer, path/canvas APIs, arrow onBatch, and post-preDestroy calls', () => {
@@ -2010,17 +2056,23 @@ describe('fastGraphicsBatch', () => {
       expect(canvasBuf).toEqual([CMD_FILL_STYLE, 0x112233, 1, CMD_FILL_RECT, 10, 20, -30, -40]);
     }
 
-    // 13B: NaN / Infinity coordinates & alpha do not throw and clamp tint alpha cleanly
+    // 13B: NaN / Infinity alpha clamps tint alpha cleanly on FAST path, and non-finite triangle coords route safely to LEGACY
     {
       const pipeline = createMockPipeline(128);
       const renderer = createMockRenderer(pipeline);
       const camera = createMockCamera();
-      const gfx = createFakePhaserGraphics({ pipeline });
+      const legacyBufs: Array<ReadonlyArray<number | boolean>> = [];
+      const gfx = createFakePhaserGraphics({
+        pipeline,
+        onOrigRenderWebGL(_r, src) {
+          legacyBufs.push(src.commandBuffer.slice());
+        },
+      });
       installFastWebGLGraphicsBatch(gfx);
       gfx.clear();
 
       gfx.fillStyle(0x123456, Number.NaN);
-      gfx.fillTriangle(Number.NaN, 0, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1, 2);
+      gfx.fillTriangle(0, 0, 1, 0, 0, 1);
       gfx.fillStyle(0x654321, Number.POSITIVE_INFINITY);
       gfx.fillTriangle(0, 0, 1, 0, 0, 1);
       gfx.fillStyle(0xabcdef, Number.NEGATIVE_INFINITY);
@@ -2031,10 +2083,19 @@ describe('fastGraphicsBatch', () => {
       const vNaN = readVertex(pipeline.vertexViewF32, pipeline.vertexViewU32, 0);
       const vPosInf = readVertex(pipeline.vertexViewF32, pipeline.vertexViewU32, 3);
       const vNegInf = readVertex(pipeline.vertexViewF32, pipeline.vertexViewU32, 6);
-      expect(Number.isNaN(vNaN.x)).toBe(true);
       expect(vNaN.tint).toBe(0x00123456);
       expect(vPosInf.tint).toBe(0xff654321);
       expect(vNegInf.tint).toBe(0x00abcdef);
+
+      // Non-finite coordinates route safely to LEGACY without throwing or truncating
+      gfx.clear();
+      gfx.fillStyle(0x123456, Number.NaN);
+      gfx.fillTriangle(Number.NaN, 0, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1, 2);
+      expect(() => gfx.renderWebGL(renderer, gfx, camera)).not.toThrow();
+      expect(legacyBufs.length).toBe(1);
+      expect(Number.isNaN(legacyBufs[0]![4])).toBe(true);
+      expect(legacyBufs[0]![6]).toBe(Number.POSITIVE_INFINITY);
+      expect(legacyBufs[0]![7]).toBe(Number.NEGATIVE_INFINITY);
     }
 
     // 13C: Empty frame (segCount === 0) and src !== gfx passthrough for both WebGL & Canvas
@@ -2644,11 +2705,11 @@ describe('fastGraphicsBatch', () => {
       gfx.renderWebGL(createMockRenderer(pipe), gfx, createMockCamera());
       expect(pipe.vertexCount).toBe(0);
 
-      // Canvas GeometryMask allowClip=true MUST invoke origRenderCanvas with CMD_FILL_RECT so ctx.beginPath()+ctx.rect run
+      // Canvas GeometryMask allowClip=true MUST invoke origRenderCanvas with active FILL_STYLE + CMD_FILL_RECT
       gfx.renderCanvas({}, gfx, createMockCamera(), null, { tag: 'mask' }, true);
       expect(calls.length).toBe(1);
       expect(calls[0]!.allowClip).toBe(true);
-      expect(calls[0]!.cmds).toEqual([CMD_FILL_RECT, 0, 0, 0, 100]);
+      expect(calls[0]!.cmds).toEqual([CMD_FILL_STYLE, 0xffffff, 1, CMD_FILL_RECT, 0, 0, 0, 100]);
     }
 
     // 16C: Completely empty gfx with allowClip=true MUST still call origRenderCanvas to clear stale clip paths
@@ -3045,5 +3106,507 @@ describe('fastGraphicsBatch', () => {
       // alpha = 0.5 * 1 = 0.5 -> 0x7f
       expect(vCam2.tint).toBe(0x7f112233);
     }
+  });
+
+  it('22. [P1] falls back to materializeAndInvokeWebGL for pure FAST hasPostPipeline=true', () => {
+    const pipe = createMockPipeline(128, {
+      topology: 4,
+      vertexSize: 28,
+      attributes: PHASER_MULTI_PIPELINE_ATTRIBUTES,
+    });
+    const renderer = createMockRenderer(pipe);
+    const camera = createMockCamera();
+    const origCmds: Array<ReadonlyArray<number | boolean>> = [];
+    const gfx = createFakePhaserGraphics({
+      pipeline: pipe,
+      onOrigRenderWebGL(r, src, cam) {
+        (cam as MockCamera).addToRenderList(src);
+        (r as MockRenderer).pipelines.set(src.pipeline, src);
+        origCmds.push(src.commandBuffer.slice());
+      },
+    });
+    gfx.hasPostPipeline = true;
+    installFastWebGLGraphicsBatch(gfx);
+    gfx.clear();
+    gfx.fillStyle(0xabcdef, 1);
+    gfx.fillTriangle(1, 2, 3, 4, 5, 6);
+    gfx.renderWebGL(renderer, gfx, camera);
+
+    expect(origCmds.length).toBe(1);
+    expect(origCmds[0]).toEqual([
+      CMD_FILL_STYLE,
+      0xabcdef,
+      1,
+      CMD_FILL_TRIANGLE,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+    ]);
+    expect(pipe.vertexCount).toBe(0);
+    expect(renderer.pipelines.set).toHaveBeenCalledTimes(1);
+    expect(camera.addToRenderList).toHaveBeenCalledTimes(1);
+    expect(gfx.commandBuffer.length).toBe(0);
+  });
+
+  it('23. [P1] guarantees pipelines.postBatch(gfx) via try/finally when pure FAST flush() throws', () => {
+    const pipe = createMockPipeline(9, {
+      topology: 4,
+      vertexSize: 28,
+      attributes: PHASER_MULTI_PIPELINE_ATTRIBUTES,
+    });
+    pipe.flush = () => {
+      throw new Error('simulated WebGL flush failure');
+    };
+    const renderer = createMockRenderer(pipe);
+    const camera = createMockCamera();
+    const gfx = createFakePhaserGraphics({ pipeline: pipe });
+    installFastWebGLGraphicsBatch(gfx);
+    gfx.clear();
+    gfx.fillStyle(0x38bdf8, 1);
+    // 4 tris = 12 verts > vertexCapacity(9) -> forces flush() inside emitFastRunRange
+    for (let i = 0; i < 4; i += 1) {
+      gfx.fillTriangle(i, 0, i + 1, 0, i, 1);
+    }
+
+    expect(() => gfx.renderWebGL(renderer, gfx, camera)).toThrow('simulated WebGL flush failure');
+    expect(renderer.pipelines.preBatch).toHaveBeenCalledTimes(1);
+    expect(renderer.pipelines.preBatch).toHaveBeenCalledWith(gfx);
+    expect(renderer.pipelines.postBatch).toHaveBeenCalledTimes(1);
+    expect(renderer.pipelines.postBatch).toHaveBeenCalledWith(gfx);
+  });
+
+  it('24. [P1] mixed FAST+LEGACY calls camera.addToRenderList before s=0 FAST flush and passes legacyCamProxy to all LEGACY segments', () => {
+    const events: string[] = [];
+    const pipe = createMockPipeline(12, {
+      topology: 4,
+      vertexSize: 28,
+      attributes: PHASER_MULTI_PIPELINE_ATTRIBUTES,
+    });
+    const origFlush = pipe.flush.bind(pipe);
+    pipe.flush = () => {
+      events.push(`flush:inRenderList=${String(camera.renderList.includes(gfx))}`);
+      return origFlush();
+    };
+    const renderer = createMockRenderer(pipe);
+    renderer.pipelines.set.mockImplementation(() => {
+      events.push('pipelines.set');
+      return pipe;
+    });
+    const camMat: Matrix2DPlain = { a: 1.25, b: 0, c: 0, d: 1.25, e: 8, f: -4 };
+    const camera = createMockCamera({ alpha: 0.9, scrollX: 12, scrollY: 34, matrix: camMat });
+    camera.addToRenderList.mockImplementation((child: unknown) => {
+      camera.renderList.push(child);
+      events.push('camera.addToRenderList');
+    });
+
+    const observedCams: Array<{
+      readonly camRef: unknown;
+      readonly alpha: number;
+      readonly scrollX: number;
+      readonly scrollY: number;
+      readonly matrix: unknown;
+    }> = [];
+
+    const gfx = createFakePhaserGraphics({
+      pipeline: pipe,
+      onOrigRenderWebGL(_r, src, cam) {
+        const c = cam as {
+          alpha: number;
+          scrollX: number;
+          scrollY: number;
+          matrix: unknown;
+          addToRenderList?: (child: unknown) => void;
+        };
+        observedCams.push({
+          camRef: cam,
+          alpha: c.alpha,
+          scrollX: c.scrollX,
+          scrollY: c.scrollY,
+          matrix: c.matrix,
+        });
+        events.push(`legacy#${observedCams.length}`);
+        c.addToRenderList?.(src);
+      },
+    });
+    installFastWebGLGraphicsBatch(gfx);
+    gfx.clear();
+    gfx.fillStyle(0xff0000, 1);
+    gfx.lineStyle(2, 0x00ff00, 1);
+
+    // SEG 0 (FAST): 10 rects = 20 tris = 60 verts > capacity 12 -> triggers multiple flushes during s=0
+    for (let i = 0; i < 10; i += 1) {
+      gfx.fillRect(i * 5, 0, 4, 4);
+    }
+    // SEG 1 (LEGACY #1)
+    gfx.strokeTriangle(0, 0, 4, 0, 2, 4);
+    // SEG 2 (FAST): 4 rects = 8 tris
+    for (let i = 0; i < 4; i += 1) {
+      gfx.fillRect(i * 5, 20, 4, 4);
+    }
+    // SEG 3 (LEGACY #2)
+    gfx.strokeTriangle(10, 10, 14, 10, 12, 14);
+
+    gfx.renderWebGL(renderer, gfx, camera);
+
+    expect(events[0]).toBe('camera.addToRenderList');
+    expect(events[1]).toBe('pipelines.set');
+    expect(events[2]).toBe('flush:inRenderList=true');
+    expect(camera.addToRenderList).toHaveBeenCalledTimes(1);
+    expect(camera.renderList).toEqual([gfx]);
+    expect(observedCams.length).toBe(2);
+    // Both 1st and 2nd LEGACY segments use the same legacyCamProxy (never raw camera)
+    expect(observedCams[0]!.camRef).not.toBe(camera);
+    expect(observedCams[1]!.camRef).toBe(observedCams[0]!.camRef);
+    expect(observedCams[0]!.matrix).toBe(camMat);
+    expect(observedCams[0]!.alpha).toBe(0.9);
+    expect(observedCams[0]!.scrollX).toBe(12);
+    expect(observedCams[0]!.scrollY).toBe(34);
+    expect((observedCams[0]!.camRef as { matrix: unknown }).matrix).toBeNull();
+  });
+
+  it('25. [P1] mixed FAST+LEGACY re-acquires and re-validates pipeline after every SEG_LEGACY, falling back only remaining segments on incompatible pipeline', () => {
+    // 25A: SEG_LEGACY causes pipelines.set to return an incompatible pipeline -> next SEG_FAST writes ZERO vertices
+    // to badPipe and materializes ONLY remaining segments [SEG 2, SEG 3].
+    {
+      const goodPipe = createMockPipeline(256, {
+        topology: 4,
+        vertexSize: 28,
+        attributes: PHASER_MULTI_PIPELINE_ATTRIBUTES,
+      });
+      const badPipe = createMockPipeline(256, {
+        topology: 5,
+        vertexSize: 28,
+        attributes: PHASER_MULTI_PIPELINE_ATTRIBUTES,
+      });
+      let switchToBad = false;
+      const renderer = createMockRenderer(goodPipe);
+      renderer.pipelines.set.mockImplementation(() => (switchToBad ? badPipe : goodPipe));
+      const camera = createMockCamera();
+
+      const legacyCalls: Array<ReadonlyArray<number | boolean>> = [];
+      const gfx = createFakePhaserGraphics({
+        pipeline: goodPipe,
+        onOrigRenderWebGL(_r, src, cam) {
+          (cam as { addToRenderList?: (child: unknown) => void }).addToRenderList?.(src);
+          legacyCalls.push(src.commandBuffer.slice());
+          if (legacyCalls.length === 1) {
+            switchToBad = true;
+          }
+        },
+      });
+      installFastWebGLGraphicsBatch(gfx);
+      gfx.clear();
+      gfx.fillStyle(0x111111, 1);
+      gfx.lineStyle(2, 0x222222, 1);
+
+      // SEG 0 (FAST): 10 rects = 20 tris = 60 verts
+      for (let i = 0; i < 10; i += 1) {
+        gfx.fillRect(i * 10, 0, 5, 5);
+      }
+      // SEG 1 (LEGACY): strokeTriangle with marker coord 111
+      gfx.strokeTriangle(111, 0, 112, 0, 111, 1);
+      // SEG 2 (FAST): 2 rects = 4 tris (fillStyle 0x333333)
+      gfx.fillStyle(0x333333, 0.5);
+      gfx.fillRect(200, 10, 6, 6);
+      gfx.fillRect(210, 10, 6, 6);
+      // SEG 3 (LEGACY): strokeTriangle with marker coord 333
+      gfx.strokeTriangle(333, 0, 334, 0, 333, 1);
+
+      gfx.renderWebGL(renderer, gfx, camera);
+
+      // SEG 0 wrote exactly 60 verts to goodPipe; SEG 2 wrote ZERO verts to badPipe or goodPipe!
+      expect(goodPipe.vertexCount).toBe(60);
+      expect(badPipe.vertexCount).toBe(0);
+      // 2 origRenderWebGL calls: call #1 = SEG 1, call #2 = materialized remaining [SEG 2, SEG 3] ONLY!
+      expect(legacyCalls.length).toBe(2);
+      expect(legacyCalls[0]).toContain(111);
+      expect(legacyCalls[1]).not.toContain(111);
+      expect(countCommandOpcodes(legacyCalls[1]!, CMD_FILL_RECT)).toBe(2);
+      expect(legacyCalls[1]).toContain(0x333333);
+      expect(legacyCalls[1]).toContain(200);
+      expect(legacyCalls[1]).toContain(210);
+      expect(legacyCalls[1]).toContain(333);
+      expect(camera.addToRenderList).toHaveBeenCalledTimes(1);
+      expect(gfx.commandBuffer.length).toBe(0);
+    }
+
+    // 25B: SEG_LEGACY mutates gfx.pipeline itself to an incompatible pipeline -> next SEG_FAST falls back
+    // remaining segments without writing to badPipe or calling outer pipelines.set on badPipe.
+    {
+      const goodPipe = createMockPipeline(256, {
+        topology: 4,
+        vertexSize: 28,
+        attributes: PHASER_MULTI_PIPELINE_ATTRIBUTES,
+      });
+      const badPipe = createMockPipeline(256, {
+        topology: 5,
+        vertexSize: 28,
+        attributes: PHASER_MULTI_PIPELINE_ATTRIBUTES,
+      });
+      const renderer = createMockRenderer(goodPipe);
+      const camera = createMockCamera();
+      const legacyCalls: Array<ReadonlyArray<number | boolean>> = [];
+
+      const gfx = createFakePhaserGraphics({
+        pipeline: goodPipe,
+        onOrigRenderWebGL(r, src, cam) {
+          (cam as { addToRenderList?: (child: unknown) => void }).addToRenderList?.(src);
+          (r as MockRenderer).pipelines.set(src.pipeline, src);
+          legacyCalls.push(src.commandBuffer.slice());
+          if (legacyCalls.length === 1) {
+            src.pipeline = badPipe;
+          }
+        },
+      });
+      installFastWebGLGraphicsBatch(gfx);
+      gfx.clear();
+      gfx.fillStyle(0x112233, 1);
+      gfx.lineStyle(1, 0x445566, 1);
+      for (let i = 0; i < 10; i += 1) {
+        gfx.fillRect(i * 4, 0, 3, 3);
+      }
+      gfx.strokeTriangle(11, 0, 12, 0, 11, 1);
+      gfx.fillStyle(0x778899, 1);
+      gfx.fillTriangle(50, 50, 60, 50, 55, 60);
+
+      gfx.renderWebGL(renderer, gfx, camera);
+
+      expect(goodPipe.vertexCount).toBe(60);
+      expect(badPipe.vertexCount).toBe(0);
+      expect(legacyCalls.length).toBe(2);
+      expect(legacyCalls[1]).toEqual([
+        CMD_FILL_STYLE,
+        0x778899,
+        1,
+        CMD_FILL_TRIANGLE,
+        50,
+        50,
+        60,
+        50,
+        55,
+        60,
+      ]);
+      // 1 (SEG 0 FAST) + 1 (inside SEG 1 origRenderWebGL) + 1 (inside fallback origRenderWebGL) = 3 (no extra outer set for badPipe)
+      expect(renderer.pipelines.set).toHaveBeenCalledTimes(3);
+      expect(camera.addToRenderList).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('26. [P1] avoids duplicate pipelines.set when gfx.pipeline is null/undefined and pipeline is incompatible (mixed and pure FAST)', () => {
+    for (const nullishPipeline of [null, undefined] as const) {
+      for (const mixed of [true, false] as const) {
+        const badPipe = createMockPipeline(256, { topology: 5 });
+        const renderer = createMockRenderer(badPipe);
+        const camera = createMockCamera();
+        const origCalls: Array<ReadonlyArray<number | boolean>> = [];
+
+        const gfx = createFakePhaserGraphics({
+          onOrigRenderWebGL(r, src, cam) {
+            (cam as MockCamera).addToRenderList(src);
+            (r as MockRenderer).pipelines.set(src.pipeline, src);
+            origCalls.push(src.commandBuffer.slice());
+          },
+        });
+        gfx.pipeline = nullishPipeline;
+        installFastWebGLGraphicsBatch(gfx);
+        gfx.clear();
+        gfx.fillStyle(0xabcdef, 1);
+        for (let i = 0; i < 10; i += 1) {
+          gfx.fillRect(i * 4, 0, 3, 3);
+        }
+        if (mixed) {
+          gfx.lineStyle(1, 0xffffff, 1);
+          gfx.strokeTriangle(0, 0, 5, 0, 2, 5);
+        }
+
+        gfx.renderWebGL(renderer, gfx, camera);
+
+        expect(origCalls.length).toBe(1);
+        expect(renderer.pipelines.set).toHaveBeenCalledTimes(1);
+        expect(camera.addToRenderList).toHaveBeenCalledTimes(1);
+        expect(badPipe.vertexCount).toBe(0);
+        expect(gfx.commandBuffer.length).toBe(0);
+      }
+    }
+  });
+
+  it('27. [P2] routes zero-area fillRect to LEGACY so consecutive and mixed allowClip=true zero-area rects are 100% preserved', () => {
+    // 27A: Consecutive multiple zero-area fillRects must ALL be preserved in exact order (no single scalar slot loss)
+    {
+      const calls: Array<{ readonly cmds: ReadonlyArray<number | boolean>; readonly allowClip: boolean | undefined }> = [];
+      const gfx = createFakePhaserGraphics({
+        onOrigRenderCanvas(_r, src, _cam, _pm, _ctx, allowClip) {
+          calls.push({ cmds: src.commandBuffer.slice(), allowClip });
+        },
+      });
+      installFastWebGLGraphicsBatch(gfx);
+      gfx.clear();
+      gfx.fillStyle(0xffffff, 1);
+      gfx.fillRect(1, 2, 0, 10);
+      gfx.fillRect(3, 4, 20, 0);
+      gfx.fillRect(5, 6, 0, 0);
+
+      const stats = getFastWebGLGraphicsBatchStats(gfx);
+      expect(stats?.triCount).toBe(0);
+      expect(stats?.hasLegacySeg).toBe(true);
+
+      gfx.renderCanvas({}, gfx, createMockCamera(), null, { tag: 'mask' }, true);
+      expect(calls.length).toBe(1);
+      expect(calls[0]!.allowClip).toBe(true);
+      expect(calls[0]!.cmds).toEqual([
+        CMD_FILL_STYLE,
+        0xffffff,
+        1,
+        CMD_FILL_RECT,
+        1,
+        2,
+        0,
+        10,
+        CMD_FILL_RECT,
+        3,
+        4,
+        20,
+        0,
+        CMD_FILL_RECT,
+        5,
+        6,
+        0,
+        0,
+      ]);
+    }
+
+    // 27B: Mixed non-zero + multiple zero-area fillRects under allowClip=true must preserve EVERY rect in exact Z-order
+    {
+      const calls: Array<ReadonlyArray<number | boolean>> = [];
+      const gfx = createFakePhaserGraphics({
+        onOrigRenderCanvas(_r, src) {
+          calls.push(src.commandBuffer.slice());
+        },
+      });
+      installFastWebGLGraphicsBatch(gfx);
+      gfx.clear();
+      gfx.fillStyle(0x112233, 1);
+      gfx.fillRect(10, 10, 50, 50);
+      gfx.fillRect(20, 20, 0, 30);
+      gfx.fillRect(30, 30, 40, 0);
+      gfx.fillRect(40, 40, 15, 15);
+
+      gfx.renderCanvas({}, gfx, createMockCamera(), null, { tag: 'mask' }, true);
+      expect(calls.length).toBe(1);
+      expect(countCommandOpcodes(calls[0]!, CMD_FILL_RECT)).toBe(4);
+      expect(calls[0]).toEqual([
+        CMD_FILL_STYLE,
+        0x112233,
+        1,
+        CMD_FILL_RECT,
+        10,
+        10,
+        50,
+        50,
+        CMD_FILL_STYLE,
+        0x112233,
+        1,
+        CMD_FILL_RECT,
+        20,
+        20,
+        0,
+        30,
+        CMD_FILL_RECT,
+        30,
+        30,
+        40,
+        0,
+        CMD_FILL_STYLE,
+        0x112233,
+        1,
+        CMD_FILL_RECT,
+        40,
+        40,
+        15,
+        15,
+      ]);
+    }
+  });
+
+  it('28. [P2] routes non-finite and >FAST_RECT_MAX_COORD fillTriangle coords to LEGACY preserving Float64 precision while keeping ±65536 boundary FAST', () => {
+    const pipe = createMockPipeline(128, {
+      topology: 4,
+      vertexSize: 28,
+      attributes: PHASER_MULTI_PIPELINE_ATTRIBUTES,
+    });
+    const renderer = createMockRenderer(pipe);
+    const camera = createMockCamera();
+    const webglCmds: Array<ReadonlyArray<number | boolean>> = [];
+    const canvasCmds: Array<ReadonlyArray<number | boolean>> = [];
+    const gfx = createFakePhaserGraphics({
+      pipeline: pipe,
+      onOrigRenderWebGL(_r, src) {
+        webglCmds.push(src.commandBuffer.slice());
+      },
+      onOrigRenderCanvas(_r, src) {
+        canvasCmds.push(src.commandBuffer.slice());
+      },
+    });
+    installFastWebGLGraphicsBatch(gfx);
+    gfx.clear();
+    gfx.fillStyle(0x445566, 0.8);
+    // 1e6 + 0.01 would truncate to 1000000 in Float32Array; must stay exact Float64 via LEGACY
+    gfx.fillTriangle(1e6, 0, 1e6 + 0.01, 0, 1e6, 10);
+    gfx.fillTriangle(Number.NaN, 0, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1, 2);
+    gfx.fillTriangle(65_536.5, 0, 1, 0, 0, 1);
+
+    const stats = getFastWebGLGraphicsBatchStats(gfx);
+    expect(stats?.triCount).toBe(0);
+    expect(stats?.hasFastSeg).toBe(false);
+    expect(stats?.hasLegacySeg).toBe(true);
+
+    gfx.renderWebGL(renderer, gfx, camera);
+    gfx.renderCanvas({}, gfx, camera);
+    expect(pipe.vertexCount).toBe(0);
+    expect(webglCmds.length).toBe(1);
+    expect(canvasCmds.length).toBe(1);
+    expect(webglCmds[0]).toEqual([
+      CMD_FILL_STYLE,
+      0x445566,
+      0.8,
+      CMD_FILL_TRIANGLE,
+      1e6,
+      0,
+      1e6 + 0.01,
+      0,
+      1e6,
+      10,
+      CMD_FILL_TRIANGLE,
+      Number.NaN,
+      0,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      1,
+      2,
+      CMD_FILL_TRIANGLE,
+      65_536.5,
+      0,
+      1,
+      0,
+      0,
+      1,
+    ]);
+    // Exact Float64 precision check (strict === 1e6 + 0.01, not Math.fround(1e6 + 0.01))
+    expect(webglCmds[0]![6]).toBe(1e6 + 0.01);
+    expect(canvasCmds[0]![6]).toBe(1e6 + 0.01);
+
+    // Exact ±65536 boundary stays on FAST path
+    gfx.clear();
+    gfx.fillStyle(0x22cc88, 1);
+    gfx.fillTriangle(-65_536, 65_536, 65_536, -65_536, 0, 0);
+    const boundaryStats = getFastWebGLGraphicsBatchStats(gfx);
+    expect(boundaryStats?.triCount).toBe(1);
+    expect(boundaryStats?.hasFastSeg).toBe(true);
+    expect(boundaryStats?.hasLegacySeg).toBe(false);
+    gfx.renderWebGL(renderer, gfx, camera);
+    expect(pipe.vertexCount).toBe(3);
   });
 });

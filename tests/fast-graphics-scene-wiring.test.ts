@@ -60,11 +60,31 @@ interface MockBatch {
   count: number;
 }
 
+interface MockPipelineShaderAttribute {
+  readonly name: string;
+  readonly size: number;
+  readonly type: number;
+  readonly normalized: boolean;
+  readonly offset: number;
+}
+
+const PHASER_MULTI_PIPELINE_ATTRIBUTES: ReadonlyArray<MockPipelineShaderAttribute> = [
+  { name: 'inPosition', size: 2, type: 5126, normalized: false, offset: 0 },
+  { name: 'inTexCoord', size: 2, type: 5126, normalized: false, offset: 8 },
+  { name: 'inTexId', size: 1, type: 5126, normalized: false, offset: 16 },
+  { name: 'inTintEffect', size: 1, type: 5126, normalized: false, offset: 20 },
+  { name: 'inTint', size: 4, type: 5121, normalized: true, offset: 24 },
+];
+
 interface MockPipeline {
   readonly vertexCapacity: number;
   readonly vertexViewF32: Float32Array;
   readonly vertexViewU32: Uint32Array;
-  readonly currentShader: { vertexComponentCount: number };
+  readonly currentShader: {
+    vertexComponentCount: number;
+    vertexSize: number;
+    attributes: ReadonlyArray<MockPipelineShaderAttribute>;
+  };
   readonly topology: number;
   vertexCount: number;
   currentBatch: MockBatch | null;
@@ -75,13 +95,23 @@ interface MockPipeline {
   setTexture2D(): number;
 }
 
-function createMockPipeline(vertexCapacity = 256): MockPipeline {
+function createMockPipeline(
+  vertexCapacity = 256,
+  shaderOverrides?: {
+    readonly vertexSize?: number;
+    readonly attributes?: ReadonlyArray<MockPipelineShaderAttribute>;
+  },
+): MockPipeline {
   const buf = new ArrayBuffer(vertexCapacity * 7 * 4);
   const pipeline: MockPipeline = {
     vertexCapacity,
     vertexViewF32: new Float32Array(buf),
     vertexViewU32: new Uint32Array(buf),
-    currentShader: { vertexComponentCount: 7 },
+    currentShader: {
+      vertexComponentCount: 7,
+      vertexSize: shaderOverrides?.vertexSize ?? 28,
+      attributes: shaderOverrides?.attributes ?? PHASER_MULTI_PIPELINE_ATTRIBUTES,
+    },
     topology: 4,
     vertexCount: 0,
     currentBatch: null,
@@ -383,8 +413,36 @@ describe('AshtideScene FastGraphicsBatch wiring', () => {
 
     scene.worldGfx.renderWebGL(renderer, scene.worldGfx, camera);
     expect(origWebGL).not.toHaveBeenCalled();
+    expect(pipeline.currentShader.vertexSize).toBe(28);
+    expect(pipeline.currentShader.attributes).toHaveLength(5);
     expect(pipeline.vertexCount).toBe(9);
     expect(camera.addToRenderList).toHaveBeenCalledTimes(1);
+
+    // Mismatched MultiPipeline attribute layout on a wired scene layer must fail closed via hasCompatibleMultiPipelineAttributes
+    const mismatchedPipeline = createMockPipeline(256, {
+      attributes: [
+        { name: 'inPosition', size: 2, type: 5126, normalized: false, offset: 0 },
+        { name: 'inTexCoord', size: 2, type: 5126, normalized: false, offset: 8 },
+        { name: 'inTexId', size: 1, type: 5126, normalized: false, offset: 16 },
+        { name: 'inCustom', size: 1, type: 5126, normalized: false, offset: 20 },
+        { name: 'inTint', size: 4, type: 5121, normalized: true, offset: 24 },
+      ],
+    });
+    const mismatchedRenderer = {
+      pipelines: {
+        set: vi.fn(() => mismatchedPipeline),
+        preBatch: vi.fn(),
+        postBatch: vi.fn(),
+      },
+    };
+    scene.fxGfx.pipeline = mismatchedPipeline;
+    scene.fxGfx.clear();
+    scene.fxGfx.fillStyle(0xf97316, 1);
+    scene.fxGfx.fillRect(10, 10, 20, 20);
+    scene.fxGfx.renderWebGL(mismatchedRenderer, scene.fxGfx, camera);
+    expect(origWebGL).toHaveBeenCalledTimes(1);
+    expect(mismatchedPipeline.vertexCount).toBe(0);
+    expect(mismatchedRenderer.pipelines.set).not.toHaveBeenCalled();
 
     // Real scene cleanup path destroySceneDisplayObjects() destroys all 4 layers and zeros TypedArray capacities
     scene.destroySceneDisplayObjects();
