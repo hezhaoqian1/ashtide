@@ -21,7 +21,7 @@ function hashUint32(h: number, value: number): number {
 }
 
 function hashUint32Field(h: number, value: number): number {
-  if (!Number.isFinite(value)) {
+  if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
     h = hashByte(h, 0xff);
     return hashFloat64(h, value);
   }
@@ -29,7 +29,7 @@ function hashUint32Field(h: number, value: number): number {
 }
 
 function hashInt32(h: number, value: number): number {
-  if (!Number.isFinite(value)) {
+  if (!Number.isInteger(value) || value < -0x80000000 || value > 0x7fffffff) {
     h = hashByte(h, 0xff);
     return hashFloat64(h, value);
   }

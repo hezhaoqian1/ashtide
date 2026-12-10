@@ -407,4 +407,66 @@ describe('Wave-8 hashSimState hardening', () => {
       expect(hashSimState(nanA), `${field} NaN payload canonicalization`).toBe(hashSimState(nanB));
     }
   });
+
+  it('Wave-13 P1-3: distinguishes fractional, negative, and out-of-range finite numbers in uint32/int32 state fields without folding collisions', () => {
+    const base = createSimState(305);
+    // uint32 fields: tick & rngState
+    for (const field of ['tick', 'rngState'] as const) {
+      const zeroState = structuredClone(base);
+      zeroState[field] = 0;
+      const oneState = structuredClone(base);
+      oneState[field] = 1;
+      const maxU32State = structuredClone(base);
+      maxU32State[field] = 0xffffffff;
+
+      const seen = new Set<string>([
+        hashSimState(zeroState),
+        hashSimState(oneState),
+        hashSimState(maxU32State),
+      ]);
+      expect(seen.size).toBe(3);
+
+      // Fractional (1.5 -> would fold to 1), negative (-1 -> would fold to 0xffffffff),
+      // and >= 2^32 (0x100000000 -> would fold to 0, 0x100000001 -> would fold to 1)
+      for (const value of [1.5, -1, 0x1_0000_0000, 0x1_0000_0001]) {
+        const mutated = structuredClone(zeroState);
+        mutated[field] = value;
+        const hash = hashSimState(mutated);
+        expect(seen.has(hash), `${field}=${String(value)} must not collide with folded uint32`).toBe(
+          false,
+        );
+        seen.add(hash);
+      }
+    }
+
+    // int32 field: kills (and negative boundary -0x80000000 / 0x7fffffff)
+    const killsZero = structuredClone(base);
+    killsZero.kills = 0;
+    const killsOne = structuredClone(base);
+    killsOne.kills = 1;
+    const killsMinI32 = structuredClone(base);
+    killsMinI32.kills = -0x80000000;
+    const killsMaxI32 = structuredClone(base);
+    killsMaxI32.kills = 0x7fffffff;
+
+    const seenInt = new Set<string>([
+      hashSimState(killsZero),
+      hashSimState(killsOne),
+      hashSimState(killsMinI32),
+      hashSimState(killsMaxI32),
+    ]);
+    expect(seenInt.size).toBe(4);
+
+    // 1.5 -> would fold to 1; 0x80000000 -> would fold to -0x80000000;
+    // -0x80000001 -> would fold to 0x7fffffff; 0x100000000 -> would fold to 0
+    for (const value of [1.5, 0x80000000, -0x80000001, 0x1_0000_0000]) {
+      const mutated = structuredClone(killsZero);
+      mutated.kills = value;
+      const hash = hashSimState(mutated);
+      expect(seenInt.has(hash), `kills=${String(value)} must not collide with folded int32`).toBe(
+        false,
+      );
+      seenInt.add(hash);
+    }
+  });
 });
