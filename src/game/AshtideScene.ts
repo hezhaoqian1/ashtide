@@ -4641,6 +4641,7 @@ export class AshtideScene extends Phaser.Scene {
       this,
       this.damageNumberPool.capacity,
       this.textResolution,
+      4,
     );
     this.createParticlePool();
     this.createImpactRingPool();

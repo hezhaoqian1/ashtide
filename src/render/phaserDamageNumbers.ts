@@ -195,13 +195,13 @@ function syncPhaserTextResolution(obj: Phaser.GameObjects.Text, resolution: numb
 function readTextMetrics(
   obj: Phaser.GameObjects.Text,
 ): Phaser.Types.GameObjects.Text.TextMetrics | undefined {
+  let raw: Phaser.Types.GameObjects.Text.TextMetrics | null | undefined;
   if (typeof obj.style?.getTextMetrics === 'function') {
-    return obj.style.getTextMetrics();
+    raw = obj.style.getTextMetrics();
+  } else if (typeof obj.getTextMetrics === 'function') {
+    raw = obj.getTextMetrics();
   }
-  if (typeof obj.getTextMetrics === 'function') {
-    return obj.getTextMetrics();
-  }
-  return undefined;
+  return raw != null && Number.isFinite(raw.fontSize) && raw.fontSize > 0 ? raw : undefined;
 }
 
 interface Point2D {
@@ -340,6 +340,7 @@ export class PhaserDamageNumberRenderer {
   private textResolution: number;
   private bakedBadgeTexKey: string | null = null;
   private bakedBadgeTexRes: number;
+  private sharedBadgeMetrics: Phaser.Types.GameObjects.Text.TextMetrics | undefined;
   private readonly ptA: Point2D = { x: 0, y: 0 };
   private readonly ptB: Point2D = { x: 0, y: 0 };
   private readonly ptScratch: Point2D = { x: 0, y: 0 };
@@ -353,6 +354,7 @@ export class PhaserDamageNumberRenderer {
     scene: Phaser.Scene,
     capacity = DEFAULT_FEEL_CONFIG.damageNumbers.maxActive,
     textResolution = 2,
+    initialPrewarmCount?: number,
   ) {
     this.scene = scene;
     this.capacity = Math.max(1, Math.floor(Number.isFinite(capacity) ? capacity : 64));
@@ -360,133 +362,200 @@ export class PhaserDamageNumberRenderer {
       1,
       Math.min(4, Math.round(Number.isFinite(textResolution) ? textResolution : 2)),
     );
-    this.baseGfx = scene.add.graphics().setDepth(36);
-    this.critGfx = scene.add.graphics().setDepth(38);
-    this.installFastGraphicsOnWebGL();
-    this.bakedBadgeTexKey = ensureBakedCritBadgeTexture(scene, this.textResolution);
-    if (this.bakedBadgeTexKey !== null) {
-      this.ownedCritBadgeKeys.add(this.bakedBadgeTexKey);
-    }
+    const resolvedPrewarm =
+      initialPrewarmCount === undefined
+        ? this.capacity
+        : Number.isFinite(initialPrewarmCount)
+          ? initialPrewarmCount
+          : this.capacity;
+    const prewarmCount = Math.max(0, Math.min(this.capacity, Math.floor(resolvedPrewarm)));
     this.bakedBadgeTexRes = this.textResolution;
-
     this.mainTexts = [];
     this.critBadges = [];
-    let sharedNormalMetrics: Phaser.Types.GameObjects.Text.TextMetrics | undefined;
-    let sharedBadgeMetrics: Phaser.Types.GameObjects.Text.TextMetrics | undefined;
 
-    for (let i = 0; i < this.capacity; i += 1) {
-      const mainStyle: Phaser.Types.GameObjects.Text.TextStyle = {
-        fontFamily: NUMBER_FONT_FAMILY,
-        fontSize: '26px',
-        fontStyle: '800',
-        color: PALETTE.damageNumber.normal,
-        stroke: PALETTE.damageNumber.stroke,
-        strokeThickness: 5,
-        resolution: this.textResolution,
-        padding: { left: 4, right: 4, top: 2, bottom: 2 },
-      };
-      if (sharedNormalMetrics !== undefined) {
-        mainStyle.metrics = sharedNormalMetrics;
+    try {
+      const baseGfx = scene.add.graphics();
+      this.baseGfx = baseGfx;
+      baseGfx.setDepth(36);
+      const critGfx = scene.add.graphics();
+      this.critGfx = critGfx;
+      critGfx.setDepth(38);
+      this.installFastGraphicsOnWebGL();
+      this.bakedBadgeTexKey = ensureBakedCritBadgeTexture(scene, this.textResolution);
+      if (this.bakedBadgeTexKey !== null) {
+        this.ownedCritBadgeKeys.add(this.bakedBadgeTexKey);
       }
-      const mainObj = scene.add
-        .text(0, 0, '', mainStyle)
-        .setOrigin(0.5, 0.5)
-        .setDepth(37)
-        .setVisible(false);
 
-      if (sharedNormalMetrics === undefined) {
-        const measured = readTextMetrics(mainObj);
-        if (measured !== undefined) {
-          sharedNormalMetrics = measured;
-          this.metricsCacheByTier[0].set(26, sharedNormalMetrics);
+      for (let i = 0; i < prewarmCount; i += 1) {
+        this.allocateMainSlot();
+        this.allocateCritBadgeSlot();
+      }
+    } catch (err) {
+      this.destroy();
+      throw err;
+    }
+  }
+
+  private allocateMainSlot(): PooledMainText | null {
+    if (this.destroyed || this.mainTexts.length >= this.capacity) {
+      return null;
+    }
+    const add = this.scene?.add;
+    if (!add || typeof add.text !== 'function') {
+      return null;
+    }
+    const cachedNormalMetrics = this.metricsCacheByTier[0].get(26);
+    const mainStyle: Phaser.Types.GameObjects.Text.TextStyle = {
+      fontFamily: NUMBER_FONT_FAMILY,
+      fontSize: '26px',
+      fontStyle: '800',
+      color: PALETTE.damageNumber.normal,
+      stroke: PALETTE.damageNumber.stroke,
+      strokeThickness: 5,
+      resolution: this.textResolution,
+      padding: { left: 4, right: 4, top: 2, bottom: 2 },
+    };
+    if (cachedNormalMetrics !== undefined) {
+      mainStyle.metrics = cachedNormalMetrics;
+    }
+    const mainObj = add.text(0, 0, '', mainStyle);
+    try {
+      mainObj.setOrigin(0.5, 0.5).setDepth(37).setVisible(false);
+    } catch (err) {
+      try {
+        mainObj?.destroy();
+      } catch {
+        // Ignore partial destroy error on rollback
+      }
+      throw err;
+    }
+
+    let resolvedMetrics = cachedNormalMetrics;
+    if (resolvedMetrics === undefined) {
+      const measured = readTextMetrics(mainObj);
+      if (measured !== undefined && measured.fontSize > 0) {
+        resolvedMetrics = measured;
+        this.metricsCacheByTier[0].set(26, measured);
+      }
+    }
+
+    const slotStylePayload: Phaser.Types.GameObjects.Text.TextStyle = {
+      fontFamily: NUMBER_FONT_FAMILY,
+      fontSize: resolveFontSizeStr(26),
+      fontStyle: '800',
+      color: PALETTE.damageNumber.normal,
+      stroke: PALETTE.damageNumber.stroke,
+      strokeThickness: 5,
+      resolution: this.textResolution,
+      shadow: DEFAULT_TEXT_SHADOW,
+      metrics: resolvedMetrics,
+    };
+
+    const slot: PooledMainText = {
+      obj: mainObj,
+      stylePayload: slotStylePayload,
+      boundItemId: null,
+      text: '',
+      lastTier: 0,
+      lastFontSizePx: 26,
+      color: PALETTE.damageNumber.normal,
+      strokeColor: PALETTE.damageNumber.stroke,
+      depth: 37,
+      appliedResolution: this.textResolution,
+      visible: false,
+      lastX: Number.NaN,
+      lastY: Number.NaN,
+      lastRotation: Number.NaN,
+      lastScale: Number.NaN,
+      lastAlpha: Number.NaN,
+    };
+    this.mainTexts.push(slot);
+    return slot;
+  }
+
+  private allocateCritBadgeSlot(): PooledCritBadge | null {
+    if (this.destroyed || this.critBadges.length >= this.capacity) {
+      return null;
+    }
+    const add = this.scene?.add;
+    if (!add) {
+      return null;
+    }
+    if (this.bakedBadgeTexKey !== null) {
+      if (typeof add.image !== 'function') {
+        return null;
+      }
+      const badgeImg = add.image(0, 0, this.bakedBadgeTexKey);
+      try {
+        badgeImg.setOrigin(0.5, 0.5).setDepth(39).setVisible(false);
+      } catch (err) {
+        try {
+          badgeImg?.destroy();
+        } catch {
+          // Ignore partial destroy error on rollback
         }
+        throw err;
       }
-
-      const slotStylePayload: Phaser.Types.GameObjects.Text.TextStyle = {
-        fontFamily: NUMBER_FONT_FAMILY,
-        fontSize: resolveFontSizeStr(26),
-        fontStyle: '800',
-        color: PALETTE.damageNumber.normal,
-        stroke: PALETTE.damageNumber.stroke,
-        strokeThickness: 5,
-        resolution: this.textResolution,
-        shadow: DEFAULT_TEXT_SHADOW,
-        metrics: sharedNormalMetrics,
-      };
-
-      this.mainTexts.push({
-        obj: mainObj,
-        stylePayload: slotStylePayload,
+      const badge: PooledCritBadge = {
+        obj: badgeImg,
+        isBakedImage: true,
         boundItemId: null,
-        text: '',
-        lastTier: 0,
-        lastFontSizePx: 26,
-        color: PALETTE.damageNumber.normal,
-        strokeColor: PALETTE.damageNumber.stroke,
-        depth: 37,
-        appliedResolution: this.textResolution,
+        appliedResolution: this.bakedBadgeTexRes,
         visible: false,
         lastX: Number.NaN,
         lastY: Number.NaN,
         lastRotation: Number.NaN,
         lastScale: Number.NaN,
         lastAlpha: Number.NaN,
-      });
-
-      if (this.bakedBadgeTexKey !== null) {
-        const badgeImg = scene.add
-          .image(0, 0, this.bakedBadgeTexKey)
-          .setOrigin(0.5, 0.5)
-          .setDepth(39)
-          .setVisible(false);
-        this.critBadges.push({
-          obj: badgeImg,
-          isBakedImage: true,
-          boundItemId: null,
-          appliedResolution: this.textResolution,
-          visible: false,
-          lastX: Number.NaN,
-          lastY: Number.NaN,
-          lastRotation: Number.NaN,
-          lastScale: Number.NaN,
-          lastAlpha: Number.NaN,
-        });
-      } else {
-        const badgeStyle: Phaser.Types.GameObjects.Text.TextStyle = {
-          fontFamily: NUMBER_FONT_FAMILY,
-          fontSize: '11px',
-          fontStyle: 'bold',
-          color: PALETTE.damageNumber.critPlateBg,
-          resolution: this.textResolution,
-          padding: { left: 2, right: 2, top: 1, bottom: 1 },
-        };
-        if (sharedBadgeMetrics !== undefined) {
-          badgeStyle.metrics = sharedBadgeMetrics;
-        }
-        const badgeObj = scene.add
-          .text(0, 0, '暴击', badgeStyle)
-          .setOrigin(0.5, 0.5)
-          .setDepth(39)
-          .setVisible(false);
-
-        if (sharedBadgeMetrics === undefined) {
-          sharedBadgeMetrics = readTextMetrics(badgeObj);
-        }
-
-        this.critBadges.push({
-          obj: badgeObj,
-          isBakedImage: false,
-          boundItemId: null,
-          appliedResolution: this.textResolution,
-          visible: false,
-          lastX: Number.NaN,
-          lastY: Number.NaN,
-          lastRotation: Number.NaN,
-          lastScale: Number.NaN,
-          lastAlpha: Number.NaN,
-        });
+      };
+      this.critBadges.push(badge);
+      return badge;
+    }
+    if (typeof add.text !== 'function') {
+      return null;
+    }
+    const badgeStyle: Phaser.Types.GameObjects.Text.TextStyle = {
+      fontFamily: NUMBER_FONT_FAMILY,
+      fontSize: '11px',
+      fontStyle: 'bold',
+      color: PALETTE.damageNumber.critPlateBg,
+      resolution: this.textResolution,
+      padding: { left: 2, right: 2, top: 1, bottom: 1 },
+    };
+    if (this.sharedBadgeMetrics !== undefined) {
+      badgeStyle.metrics = this.sharedBadgeMetrics;
+    }
+    const badgeObj = add.text(0, 0, '暴击', badgeStyle);
+    try {
+      badgeObj.setOrigin(0.5, 0.5).setDepth(39).setVisible(false);
+    } catch (err) {
+      try {
+        badgeObj?.destroy();
+      } catch {
+        // Ignore partial destroy error on rollback
+      }
+      throw err;
+    }
+    if (this.sharedBadgeMetrics === undefined) {
+      const measured = readTextMetrics(badgeObj);
+      if (measured !== undefined && measured.fontSize > 0) {
+        this.sharedBadgeMetrics = measured;
       }
     }
+    const badge: PooledCritBadge = {
+      obj: badgeObj,
+      isBakedImage: false,
+      boundItemId: null,
+      appliedResolution: this.textResolution,
+      visible: false,
+      lastX: Number.NaN,
+      lastY: Number.NaN,
+      lastRotation: Number.NaN,
+      lastScale: Number.NaN,
+      lastAlpha: Number.NaN,
+    };
+    this.critBadges.push(badge);
+    return badge;
   }
 
   private installFastGraphicsOnWebGL(): number {
@@ -531,6 +600,7 @@ export class PhaserDamageNumberRenderer {
     this.metricsCacheByTier[0].clear();
     this.metricsCacheByTier[1].clear();
     this.metricsCacheByTier[2].clear();
+    this.sharedBadgeMetrics = undefined;
     if (this.bakedBadgeTexKey !== null) {
       const prevKey = this.bakedBadgeTexKey;
       const nextKey = ensureBakedCritBadgeTexture(this.scene, next);
@@ -617,7 +687,7 @@ export class PhaserDamageNumberRenderer {
       }
     }
 
-    const chosenIdx =
+    let chosenIdx =
       exactMatchIdx !== -1
         ? exactMatchIdx
         : emptyStyleMatchIdx !== -1
@@ -628,7 +698,10 @@ export class PhaserDamageNumberRenderer {
               ? emptyFreeIdx
               : firstFreeIdx;
     if (chosenIdx === -1) {
-      return null;
+      if (this.allocateMainSlot() === null) {
+        return null;
+      }
+      chosenIdx = this.mainTexts.length - 1;
     }
     const chosen = this.mainTexts[chosenIdx];
     if (!chosen) {
@@ -667,7 +740,15 @@ export class PhaserDamageNumberRenderer {
         return candidate;
       }
     }
-    return null;
+    const created = this.allocateCritBadgeSlot();
+    if (!created) {
+      return null;
+    }
+    const createdIdx = this.critBadges.length - 1;
+    created.boundItemId = itemId;
+    this.badgeSlotById.set(itemId, createdIdx);
+    this.syncBadgeResolution(created);
+    return created;
   }
 
   private drawArmoredAccent(
@@ -1284,13 +1365,30 @@ export class PhaserDamageNumberRenderer {
     this.metricsCacheByTier[0].clear();
     this.metricsCacheByTier[1].clear();
     this.metricsCacheByTier[2].clear();
-    this.baseGfx.destroy();
-    this.critGfx.destroy();
+    this.sharedBadgeMetrics = undefined;
+    try {
+      this.baseGfx?.destroy();
+    } catch {
+      // Ignore partial destroy failure during teardown/rollback
+    }
+    try {
+      this.critGfx?.destroy();
+    } catch {
+      // Ignore partial destroy failure during teardown/rollback
+    }
     for (let i = 0; i < this.mainTexts.length; i += 1) {
-      this.mainTexts[i]?.obj.destroy();
+      try {
+        this.mainTexts[i]?.obj.destroy();
+      } catch {
+        // Ignore partial destroy failure during teardown/rollback
+      }
     }
     for (let i = 0; i < this.critBadges.length; i += 1) {
-      this.critBadges[i]?.obj.destroy();
+      try {
+        this.critBadges[i]?.obj.destroy();
+      } catch {
+        // Ignore partial destroy failure during teardown/rollback
+      }
     }
     this.mainTexts.length = 0;
     this.critBadges.length = 0;
