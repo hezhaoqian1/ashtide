@@ -21,6 +21,8 @@ export interface TouchCoolPadRenderInput {
   readonly heatRatio: number;
   readonly flashEnabled: boolean;
   readonly flashIntensity: number;
+  readonly inRedlineZone?: boolean;
+  readonly cryoInversion?: boolean;
 }
 
 /** Top onboarding banner clearing HUD (0..66), upgradeHeader (131..165), and Boss warning (166+). */
@@ -78,7 +80,7 @@ export const ONBOARDING_TOUCH_COLORS = Object.freeze({
   coolPadIdleFill: 0x161c26, coolPadIdleBorder: 0x7cc7e8, coolPadIdleText: 0xe2e8f0,
   coolPadActiveFill: 0x17314a, coolPadActiveBorderSteady: 0x7dd3fc, coolPadActiveBorderFlash: 0xbae6fd, coolPadActiveText: 0xf0f9ff,
   coolPadOverheatFill: 0x2a1619, coolPadOverheatBorderSteady: 0xfca5a5, coolPadOverheatBorderFlash: 0xfee2e2, coolPadOverheatText: 0xfee2e2,
-  coolPadHeatTrough: 0x0e1218, coolPadHeatNormal: 0x38bdf8, coolPadHeatRedline: 0xf59e0b, coolPadHeatOverheat: 0xf87171,
+  coolPadHeatTrough: 0x0e1218, coolPadHeatNormal: 0x38bdf8, coolPadHeatCryo: 0x38bdf8, coolPadHeatRedline: 0xf59e0b, coolPadHeatOverheat: 0xf87171,
   touchTetherBacking: 0x0d1015, touchTetherSteady: 0x7cc7e8, touchTetherFlash: 0xbae6fd,
 });
 
@@ -284,7 +286,7 @@ export function drawTouchCoolPad(g: GraphicsLike, input: TouchCoolPadRenderInput
 
   const fillW = stripW * heat;
   if (fillW > 0.5) {
-    const heatColor = input.overheated ? c.coolPadHeatOverheat : heat >= REDLINE_MIN_RATIO ? c.coolPadHeatRedline : c.coolPadHeatNormal;
+    const heatColor = input.overheated ? c.coolPadHeatOverheat : input.cryoInversion === true ? (input.inRedlineZone === true ? c.coolPadHeatCryo : c.coolPadHeatNormal) : (input.inRedlineZone ?? heat >= REDLINE_MIN_RATIO) ? c.coolPadHeatRedline : c.coolPadHeatNormal;
     g.fillStyle(heatColor, 0.96);
     g.fillRect(stripX, stripY, fillW, 4);
   }
