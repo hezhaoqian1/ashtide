@@ -626,8 +626,8 @@ export function applyEliteAffixToSpec(
   }
   if (
     affixId === 'scorch-wake' &&
-    Number.isFinite(spec.stopRange) &&
-    (spec.stopRange ?? 0) > 0
+    spec.stopRange !== undefined &&
+    (!Number.isFinite(spec.stopRange) || spec.stopRange > 0)
   ) {
     return spec;
   }
@@ -643,7 +643,8 @@ export function applyEliteAffixToSpec(
 
   const baseMaxHp = Number.isFinite(spec.maxHp) && spec.maxHp > 0 ? spec.maxHp : 1;
   const hpMult = Number.isFinite(affix.hpMultiplier) && affix.hpMultiplier > 0 ? affix.hpMultiplier : 1;
-  let maxHp = Math.max(1, Math.round(baseMaxHp * hpMult));
+  const scaledHp = baseMaxHp * hpMult;
+  let maxHp = Number.isFinite(scaledHp) ? Math.max(1, Math.round(scaledHp)) : 1_000_000_000;
   if (
     affix.hpFloorAtBaseScale !== undefined &&
     Number.isFinite(affix.hpFloorAtBaseScale) &&
@@ -666,7 +667,10 @@ export function applyEliteAffixToSpec(
       Number.isFinite(affix.shieldMultiplier) &&
       affix.shieldMultiplier > 0
     ) {
-      maxShield = Math.max(1, Math.round(baseMaxShield * affix.shieldMultiplier));
+      const scaledShield = baseMaxShield * affix.shieldMultiplier;
+      maxShield = Number.isFinite(scaledShield)
+        ? Math.max(1, Math.round(scaledShield))
+        : 1_000_000_000;
     }
   } else if (
     affix.grantShieldHpRatio !== undefined &&
@@ -696,7 +700,8 @@ export function applyEliteAffixToSpec(
     affix.speedMultiplier > 0 &&
     speed > 0
   ) {
-    speed = Number((speed * affix.speedMultiplier).toFixed(2));
+    const scaledSpeed = speed * affix.speedMultiplier;
+    speed = Number.isFinite(scaledSpeed) ? Number(scaledSpeed.toFixed(2)) : 10_000;
   }
 
   let kbResist: number | undefined =

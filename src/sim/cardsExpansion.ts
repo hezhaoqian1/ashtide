@@ -2481,14 +2481,15 @@ export function stepExpansionTickTimers(state: SimState): void {
   if (em.hasSlagContagion === true && (em.slagContagionTriggersThisTick ?? 0) !== 0) em.slagContagionTriggersThisTick = 0;
   if (em.hasShredResonance === true && em.shredResonanceCooldownTicks !== undefined && em.shredResonanceCooldownTicks !== 0) em.shredResonanceCooldownTicks = decrementExpansionTickCounter(em.shredResonanceCooldownTicks);
 
+  if (
+    em.hasEmergencyBulkhead === true &&
+    em.bulkheadInvulnTicksLeft !== undefined &&
+    !Number.isFinite(em.bulkheadInvulnTicksLeft)
+  ) {
+    em.bulkheadInvulnTicksLeft = 0;
+  }
+
   if (state.phase !== 'combat') {
-    if (
-      em.hasEmergencyBulkhead === true &&
-      em.bulkheadInvulnTicksLeft !== undefined &&
-      !Number.isFinite(em.bulkheadInvulnTicksLeft)
-    ) {
-      em.bulkheadInvulnTicksLeft = 0;
-    }
     return;
   }
 
@@ -8142,7 +8143,14 @@ function handleShredResonanceHit(
 
 export function isBulkheadInvulnerableExpansion(state: SimState): boolean {
   const em = state.expansionMods;
-  return em !== undefined && em.hasEmergencyBulkhead === true && (em.bulkheadInvulnTicksLeft ?? 0) > 0;
+  const left = em?.bulkheadInvulnTicksLeft;
+  return (
+    em !== undefined &&
+    em.hasEmergencyBulkhead === true &&
+    typeof left === 'number' &&
+    Number.isFinite(left) &&
+    left > 0
+  );
 }
 
 export function getEmergencyBulkheadFireRateMultExpansion(state: SimState): number {

@@ -6540,9 +6540,14 @@ function fireTurretVolley(
     redlineMinRatio,
     redlineMaxRatio,
   );
-  const count = Math.max(1, Math.trunc(spec.projectileCount));
-  const snareKnockbackMult =
-    sanitizeFinite(cm.snareKnockbackMult, 1, 0, 100) * getGlobalKnockbackMultExpansion(state);
+  const count = Math.max(1, Math.trunc(sanitizeFinite(spec.projectileCount, 1, 1, 64)));
+  const specDamage = sanitizeFinite(spec.damage, DEFAULT_TURRET_SPEC.damage, 0, 1_000_000_000);
+  const specSpeed = sanitizeFinite(spec.projectileSpeed, DEFAULT_TURRET_SPEC.projectileSpeed, 1, 100_000);
+  const specPierce = Math.max(0, Math.trunc(sanitizeFinite(spec.pierce, 0, 0, 100)));
+  const specRadius = sanitizeFinite(spec.projectileRadius, DEFAULT_TURRET_SPEC.projectileRadius, 0.5, 500);
+  const baseSnareKnockbackMult = sanitizeFinite(cm.snareKnockbackMult, 1, 0, 100);
+  const globalKbMult = getGlobalKnockbackMultExpansion(state);
+  const snareKnockbackMult = baseSnareKnockbackMult * globalKbMult;
   computeExpansionShotMods(
     state,
     heatRatioBeforeShot,
@@ -6623,12 +6628,15 @@ function fireTurretVolley(
     }
   }
   const polarityAllowExtraKb = polarityKnockbackMult > 0 ? 1 : 0;
+  // Note: expansionShotModsScratch.extraKnockbackPerProj already includes globalKbMult (per Batch 2B #30/#49 contract),
+  // so apply globalKbMult only to base spec knockback and apply baseSnareKnockbackMult once to the combined sum.
   const effectiveKnockback =
     (sanitizeFinite(spec.knockback ?? 0, 0, 0, 10_000) *
       splitMods.damageMult *
-      polarityKnockbackMult +
+      polarityKnockbackMult *
+      globalKbMult +
       expansionShotModsScratch.extraKnockbackPerProj * polarityAllowExtraKb) *
-    snareKnockbackMult;
+    baseSnareKnockbackMult;
   const specRange = sanitizeFinite(spec.range ?? 0, 0, 0, 100_000);
   const specOptimalRange = sanitizeFinite(spec.optimalRangeMax ?? 0, 0, 0, 100_000);
   const specFarMult = sanitizeFinite(spec.farRangeDamageMult ?? 1, 1, 0, 10);
@@ -6687,7 +6695,7 @@ function fireTurretVolley(
 
     const isCrit = nextFloat(state) < effectiveCritChance;
     const rawBaseDamage =
-      (isCrit ? spec.damage * effectiveCritMult : spec.damage) * tuningDamageMult;
+      (isCrit ? specDamage * effectiveCritMult : specDamage) * tuningDamageMult;
     const baseDamage =
       rawBaseDamage *
       activeDamageMult *
@@ -6776,7 +6784,7 @@ function fireTurretVolley(
         prevY: muzzleY,
         vx: (tx - muzzleX) / flightSec,
         vy: (ty - muzzleY) / flightSec,
-        radius: spec.projectileRadius,
+        radius: specRadius,
         damage,
         baseDamage,
         isCrit,
@@ -6875,7 +6883,7 @@ function fireTurretVolley(
       const bladeRadius =
         effectiveBlastRadius > 0
           ? Math.max(7.5, Math.min(18, effectiveBlastRadius * 0.55))
-          : spec.projectileRadius;
+          : specRadius;
       const hoverSec = sanitizeFinite(spec.fuseSec ?? 0.45, 0.45, 0.05, 10);
       const hoverTicks = Math.max(1, Math.round(hoverSec * TICK_RATE));
       const returnMult = sanitizeFinite(spec.returnDamageMult ?? 1.34, 1.34, 0.1, 10);
@@ -6894,15 +6902,15 @@ function fireTurretVolley(
       const fallbackAngle = clamp(turret.aimAngle + spreadOffset, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
       const vx =
         launchDist > 1e-6
-          ? (launchDx / launchDist) * spec.projectileSpeed
-          : Math.cos(fallbackAngle) * spec.projectileSpeed;
+          ? (launchDx / launchDist) * specSpeed
+          : Math.cos(fallbackAngle) * specSpeed;
       const vy =
         launchDist > 1e-6
-          ? (launchDy / launchDist) * spec.projectileSpeed
-          : Math.sin(fallbackAngle) * spec.projectileSpeed;
+          ? (launchDy / launchDist) * specSpeed
+          : Math.sin(fallbackAngle) * specSpeed;
       const bladeMaxPierce = Math.max(
         0,
-        Math.trunc(spec.pierce) + expansionShotModsScratch.extraPierce,
+        specPierce + expansionShotModsScratch.extraPierce,
       );
 
       state.projectiles.push({
@@ -6971,15 +6979,15 @@ function fireTurretVolley(
       y: muzzleY,
       prevX: turret.x,
       prevY: turret.y,
-      vx: Math.cos(shotAngle) * spec.projectileSpeed,
-      vy: Math.sin(shotAngle) * spec.projectileSpeed,
-      radius: spec.projectileRadius,
+      vx: Math.cos(shotAngle) * specSpeed,
+      vy: Math.sin(shotAngle) * specSpeed,
+      radius: specRadius,
       damage,
       baseDamage,
       isCrit,
       inRedline: effectiveInRedline,
       inLaw3Hot: effectiveInLaw3Hot,
-      pierceLeft: Math.max(0, Math.trunc(spec.pierce) + expansionShotModsScratch.extraPierce),
+      pierceLeft: Math.max(0, specPierce + expansionShotModsScratch.extraPierce),
       piercedCount: 0,
       bouncesLeft: ricochetBounces,
       bouncedCount: 0,
@@ -7120,6 +7128,9 @@ function stepTurret(
   const turret = state.turret;
   const spec = turret.spec;
   const overheatedBeforeThrottle = turret.overheated;
+  if (!Number.isFinite(turret.fireCooldown)) {
+    turret.fireCooldown = 0;
+  }
   updateTurretThrottle(state, input, events);
   if (isSimDefeated(state)) {
     return;

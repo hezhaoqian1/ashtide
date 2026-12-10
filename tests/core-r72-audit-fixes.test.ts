@@ -389,6 +389,11 @@ interface SceneProbe {
     spawnBatch: (batch: readonly DamageNumberSpawnParams[], replace?: boolean) => unknown;
   };
   computeEffectiveNetHeatPerSec: () => number;
+  isTurretInCryoInversionBand: () => boolean;
+  sampleReticleThermalMetrics: () => {
+    readonly redlineSuppressed: boolean;
+    readonly valid: boolean;
+  };
   sampleReticleChamberMetrics: () => {
     readonly effectiveFireRate: number;
     readonly shotIntervalSec: number;
@@ -1246,6 +1251,46 @@ describe('R72 Audit Fixes (Strict RED -> GREEN)', () => {
         expect(netP3).toBeGreaterThan(0);
       } finally {
         sceneP3.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('[R11-AUD-4] AshtideScene isTurretInCryoInversionBand honors #24 Furnace Overpressure redline suppression', () => {
+    it('returns false when #26 Cryo Inversion [10%, 30%] is suppressed by #24 Tier-3 or armed furnace stacks, and true when unsuppressed', () => {
+      const sim = makeEmptySim(72081, 'ashlance');
+      expect(applyUpgradeCard(sim, 'chassis-cryo-inversion-core')).toBe(true);
+      // Note: #26 and #24 conflict in normal draft; set synthetic flag to verify Scene parity with sampleReticleThermalMetrics & sim
+      sim.expansionMods!.hasFurnaceOverpressure = true;
+      sim.turret.heat = sim.turret.spec.maxHeat * 0.2; // squarely inside [10%, 30%] Cryo band
+
+      const { scene, probe } = createSceneProbe(sim);
+      try {
+        // Unsuppressed Tier 1 with 0 stacks -> Cryo band active
+        sim.turret.throttleTier = 1;
+        sim.expansionMods!.furnaceOverpressureArmed = false;
+        sim.expansionMods!.furnaceStacks = 0;
+        expect(probe.sampleReticleThermalMetrics().redlineSuppressed).toBe(false);
+        expect(probe.isTurretInCryoInversionBand()).toBe(true);
+
+        // Suppressed via Tier 3 -> Cryo halo must turn OFF to match sim.turret.inRedlineZone === false
+        sim.turret.throttleTier = 3;
+        expect(probe.sampleReticleThermalMetrics().redlineSuppressed).toBe(true);
+        expect(
+          probe.isTurretInCryoInversionBand(),
+          '[R11-AUD-4] #24 Tier-3 suppression must disable isTurretInCryoInversionBand',
+        ).toBe(false);
+
+        // Suppressed via armed furnace stacks at Tier 1 -> Cryo halo must turn OFF
+        sim.turret.throttleTier = 1;
+        sim.expansionMods!.furnaceOverpressureArmed = true;
+        sim.expansionMods!.furnaceStacks = 2;
+        expect(probe.sampleReticleThermalMetrics().redlineSuppressed).toBe(true);
+        expect(
+          probe.isTurretInCryoInversionBand(),
+          '[R11-AUD-4] #24 armed furnace stacks must disable isTurretInCryoInversionBand',
+        ).toBe(false);
+      } finally {
+        scene.events.emit('shutdown');
       }
     });
   });

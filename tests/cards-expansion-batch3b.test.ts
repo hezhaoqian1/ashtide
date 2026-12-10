@@ -17,7 +17,7 @@ import {
 } from '../src/sim/cardsExpansion.ts';
 import {
   ALL_IMPLEMENTED_UPGRADE_CARDS, DEFAULT_ASHER_SPEC, DEFAULT_TURRET_SPEC, DEFENSE_LINE_Y,
-  EXPANSION_IMPLEMENTED_CARDS, TURRET_X, applyExpansionCardEffect, applyFieldTuning, applyUpgradeCard, beginTide,
+  EXPANSION_IMPLEMENTED_CARDS, TURRET_X, applyEliteAffixToSpec, applyExpansionCardEffect, applyFieldTuning, applyUpgradeCard, beginTide,
   computeSurvivalFireRateMult, countEligibleUpgrades, createSimState, hasBuildStatusSource, hashSimState, rollUpgradeChoices, stepSim,
   turretDefToCreateSimOptions,
   type ArcChainEvent, type Asher, type EmergencyBulkheadEvent, type HitEvent, type KillEvent,
@@ -1074,13 +1074,11 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     bhTimerSim.expansionMods!.bulkheadInvulnTicksLeft = Number.POSITIVE_INFINITY;
     bhTimerSim.expansionMods!.shredResonanceCooldownTicks = Number.NaN;
     stepSim(bhTimerSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
-    const bhAfter1 = bhTimerSim.expansionMods!.bulkheadInvulnTicksLeft!;
-    expect(Number.isFinite(bhAfter1), '#53 Infinity bulkheadInvulnTicksLeft must clamp to finite upper bound (never god-mode)').toBe(true);
-    expect(bhAfter1).toBeGreaterThanOrEqual(1);
-    expect(bhAfter1).toBeLessThan(3600);
+    expect(
+      bhTimerSim.expansionMods!.bulkheadInvulnTicksLeft,
+      '#53 Infinity bulkheadInvulnTicksLeft must fail closed to 0 (never god-mode)',
+    ).toBe(0);
     expect(bhTimerSim.expansionMods!.shredResonanceCooldownTicks).toBe(0);
-    stepSim(bhTimerSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
-    expect(bhTimerSim.expansionMods!.bulkheadInvulnTicksLeft).toBe(bhAfter1 - 1);
 
     // Also verify NaN bulkheadInvulnTicksLeft -> 0 and Infinity shredResonanceCooldownTicks -> finite countdown
     bhTimerSim.expansionMods!.bulkheadInvulnTicksLeft = Number.NaN;
@@ -1091,6 +1089,8 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(Number.isFinite(shredAfter1)).toBe(true);
     expect(shredAfter1).toBeGreaterThanOrEqual(1);
     expect(shredAfter1).toBeLessThan(3600);
+    stepSim(bhTimerSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(bhTimerSim.expansionMods!.shredResonanceCooldownTicks).toBe(shredAfter1 - 1);
   });
 
   it('[NEW-AUD-4] preserves final-tick #45 scorchBurn strength across same-tick BurnZone kill without clobbering refreshed targets or skipping survivor expiry', () => {
@@ -1278,5 +1278,117 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
       scorchLoss,
       '[R10-AUD-5] #45 scorchBurn outside BurnZone must scale by #11 snareDirectDamageMult to match BurnZone DPS',
     ).toBeCloseTo(zoneLoss, 5);
+  });
+
+  it('[R11-AUD-1..3 + ashlings] fails closed on +Infinity #53 invuln, guards fireTurretVolley/stepTurret NaN/Infinity, fixes #49 double global KB mult, and guards applyEliteAffixToSpec overflow', () => {
+    // 1. [R11-AUD-1] +Infinity bulkheadInvulnTicksLeft must fail closed (false / 1x fire rate) BEFORE stepping
+    //    and sanitize to 0 in combat stepExpansionTickTimers (never 60s/3599-tick invuln!)
+    const infBh = makeSim(360601, { heatPerShot: 0 }, 5, 5000);
+    expect(applyUpgradeCard(infBh, 'survival-emergency-bulkhead')).toBe(true);
+    infBh.phase = 'combat';
+    infBh.expansionMods!.bulkheadInvulnTicksLeft = Number.POSITIVE_INFINITY;
+    expect(
+      isBulkheadInvulnerableExpansion(infBh),
+      '[R11-AUD-1] +Infinity bulkheadInvulnTicksLeft must fail closed to false',
+    ).toBe(false);
+    expect(
+      getEmergencyBulkheadFireRateMultExpansion(infBh),
+      '[R11-AUD-1] +Infinity bulkheadInvulnTicksLeft must fail closed to 1x fire rate',
+    ).toBe(1);
+    expect(computeSurvivalFireRateMult(infBh, 0)).toBe(1);
+    stepExpansionTickTimers(infBh);
+    expect(
+      infBh.expansionMods!.bulkheadInvulnTicksLeft,
+      '[R11-AUD-1] combat stepExpansionTickTimers must sanitize +Infinity bulkheadInvulnTicksLeft to 0 (never 3599)',
+    ).toBe(0);
+
+    // 2. [R11-AUD-2] fireTurretVolley & stepTurret NaN/±Infinity guards
+    // (a) spec.projectileCount = NaN must still fire 1 finite projectile (not silent 0-projectile volley),
+    //     and spec.damage / spec.projectileSpeed / spec.pierce = NaN must sanitize cleanly
+    const nanShotSim = makeSim(360602, {
+      projectileCount: Number.NaN,
+      damage: Number.NaN,
+      projectileSpeed: Number.NaN,
+      projectileRadius: Number.NaN,
+      pierce: Number.NaN,
+      heatPerShot: 0,
+    }, 5, 5000);
+    nanShotSim.turret.fireCooldown = 0;
+    stepSim(nanShotSim, { aimX: TURRET_X, aimY: 300, holdFire: true, throttleTier: 1 });
+    expect(nanShotSim.projectiles.length, '[R11-AUD-2] NaN projectileCount must fall back to 1 projectile').toBe(1);
+    const pNan = nanShotSim.projectiles[0]!;
+    expect(Number.isFinite(pNan.damage) && pNan.damage > 0, '[R11-AUD-2] NaN spec.damage must sanitize').toBe(true);
+    expect(Number.isFinite(pNan.vx) && Number.isFinite(pNan.vy), '[R11-AUD-2] NaN spec.projectileSpeed must sanitize').toBe(true);
+    expect(Number.isFinite(pNan.radius) && pNan.radius > 0, '[R11-AUD-2] NaN spec.projectileRadius must sanitize on standard shot').toBe(true);
+    expect(Number.isFinite(pNan.pierceLeft) && pNan.pierceLeft >= 0, '[R11-AUD-2] NaN spec.pierce must sanitize').toBe(true);
+
+    // Also verify NaN projectileRadius sanitizes on delayed_mortar and returning_blade (blastRadius=0)
+    const nanMortar = makeSim(360612, { delivery: 'delayed_mortar', projectileRadius: Number.NaN, heatPerShot: 0 }, 5, 5000);
+    nanMortar.turret.fireCooldown = 0;
+    stepSim(nanMortar, { aimX: TURRET_X, aimY: 300, holdFire: true, throttleTier: 1 });
+    expect(nanMortar.projectiles.length).toBe(1);
+    expect(Number.isFinite(nanMortar.projectiles[0]!.radius) && nanMortar.projectiles[0]!.radius > 0).toBe(true);
+
+    const nanBlade = makeSim(360613, { delivery: 'returning_blade', blastRadius: 0, projectileRadius: Number.NaN, pierce: Number.NaN, heatPerShot: 0 }, 5, 5000);
+    nanBlade.turret.fireCooldown = 0;
+    stepSim(nanBlade, { aimX: TURRET_X, aimY: 300, holdFire: true, throttleTier: 1 });
+    expect(nanBlade.projectiles.length).toBe(1);
+    expect(Number.isFinite(nanBlade.projectiles[0]!.radius) && nanBlade.projectiles[0]!.radius > 0).toBe(true);
+    expect(nanBlade.projectiles[0]!.pierceLeft).toBe(0);
+
+    // (b) spec.projectileCount = +Infinity must cap cleanly (never infinite loop / OOM)
+    const infCountSim = makeSim(360603, { projectileCount: Number.POSITIVE_INFINITY, heatPerShot: 0 }, 5, 5000);
+    infCountSim.turret.fireCooldown = 0;
+    stepSim(infCountSim, { aimX: TURRET_X, aimY: 300, holdFire: true, throttleTier: 1 });
+    expect(infCountSim.projectiles.length).toBeGreaterThanOrEqual(1);
+    expect(infCountSim.projectiles.length).toBeLessThanOrEqual(64);
+
+    // (c) stepTurret fireCooldown = NaN / +Infinity must recover and fire (never permanently brick);
+    //     -Infinity must fire 1 shot (not MAX_SHOTS_PER_TICK machine-gun spam)
+    for (const badCd of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const cdSim = makeSim(360604, { fireRate: 2, heatPerShot: 0 }, 5, 5000);
+      cdSim.turret.fireCooldown = badCd;
+      stepSim(cdSim, { aimX: TURRET_X, aimY: 300, holdFire: true, throttleTier: 1 });
+      expect(cdSim.turret.shotsFired, `[R11-AUD-2] fireCooldown=${String(badCd)} must recover and fire exactly 1 shot`).toBe(1);
+      expect(Number.isFinite(cdSim.turret.fireCooldown)).toBe(true);
+    }
+
+    // (d) +Infinity fireCooldown + upshift (1 -> 3) with holdFire=false must sanitize BEFORE updateTurretThrottle
+    //     so zero phantom heatUpgradeDelta / overheat is injected
+    const upshiftInfSim = makeSim(360614, { fireRate: 2, heatPerShot: 25, maxHeat: 100, coolRate: 0 }, 5, 5000);
+    upshiftInfSim.turret.throttleTier = 1;
+    upshiftInfSim.turret.heat = 90;
+    upshiftInfSim.turret.fireCooldown = Number.POSITIVE_INFINITY;
+    stepSim(upshiftInfSim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 3 });
+    expect(upshiftInfSim.turret.heat, '[R11-AUD-2] +Infinity fireCooldown upshift must inject 0 phantom heat').toBe(90);
+    expect(upshiftInfSim.turret.overheated).toBe(false);
+
+    // 3. [R11-AUD-3] #49 Aegis Discharge + #30 Vacuum Slipstream must apply global knockback mult ONCE (0.5x, not 0.25x)
+    const kbSim = makeSim(360605, { knockback: 0, projectileCount: 1, heatPerShot: 0 }, 5, 5000);
+    expect(applyUpgradeCard(kbSim, 'survival-aegis-discharge')).toBe(true);
+    expect(applyUpgradeCard(kbSim, 'ballistics-vacuum-slipstream')).toBe(true);
+    kbSim.expansionMods!.vacuumKnockbackMult = 0.5;
+    kbSim.expansionMods!.aegisEmpoweredRemainingTicks = 30;
+    kbSim.expansionMods!.aegisEmpoweredShotsLeft = 2;
+    kbSim.turret.fireCooldown = 0;
+    stepSim(kbSim, { aimX: TURRET_X, aimY: 300, holdFire: true, throttleTier: 2 });
+    expect(kbSim.projectiles.length).toBe(1);
+    const expectedSingleMultKb = (kbSim.expansionMods!.aegisEmpoweredKnockbackRoadUnits ?? 15) * 0.75 * 0.5;
+    expect(
+      kbSim.projectiles[0]!.knockback,
+      '[R11-AUD-3] #49 empowered knockback must apply vacuumKnockbackMult once (0.5x), not squared (0.25x)',
+    ).toBeCloseTo(expectedSingleMultKb, 5);
+
+    // 4. [ashlings polish] applyEliteAffixToSpec rejects non-finite stopRange on scorch-wake and caps 1e308 maxHp overflow
+    const infRangeSpec = { ...DEFAULT_ASHER_SPEC, stopRange: Number.POSITIVE_INFINITY, maxHp: 100 };
+    const scorchInfRes = applyEliteAffixToSpec(infRangeSpec, 'scorch-wake', 11);
+    expect(scorchInfRes.eliteAffix, 'Infinity stopRange must not bypass scorch-wake ranged guard').toBeUndefined();
+
+    const hugeSpec = { ...DEFAULT_ASHER_SPEC, maxHp: 1e308, maxShield: 1e308, speed: 1e308 };
+    const hugeHpRes = applyEliteAffixToSpec(hugeSpec, 'bastion', 11);
+    expect(Number.isFinite(hugeHpRes.maxHp), 'applyEliteAffixToSpec must keep maxHp finite under 1e308 overflow').toBe(true);
+    expect(Number.isFinite(hugeHpRes.maxShield), 'applyEliteAffixToSpec must keep maxShield finite under 1e308 overflow').toBe(true);
+    const hugeSpdRes = applyEliteAffixToSpec(hugeSpec, 'surge', 11);
+    expect(Number.isFinite(hugeSpdRes.speed), 'applyEliteAffixToSpec must keep speed finite under 1e308 overflow').toBe(true);
   });
 });
