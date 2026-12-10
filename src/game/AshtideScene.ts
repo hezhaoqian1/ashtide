@@ -6216,6 +6216,8 @@ export class AshtideScene extends Phaser.Scene {
   private readonly hpTrailPool: HpTrailEntry[] = [];
   private readonly freshHpTrailIdsScratch = new DenseIntKeySet(64);
   private readonly tickShieldRemainByTargetScratch = new DenseIntKeyMap<number>(32);
+  private tickBypassedShieldTargetIds = new Int32Array(32);
+  private tickBypassedShieldTargetCount = 0;
   private readonly asherById = new DenseIntKeyMap<Asher>(128);
   private asherByIdRef: readonly Asher[] | null = null;
   private asherByIdLen = -1;
@@ -9534,6 +9536,34 @@ export class AshtideScene extends Phaser.Scene {
         variants[i] = variants[lastIdx]!;
         shields[i] = shields[lastIdx]!;
         this.preShieldedAegisCount = lastIdx;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private recordTickBypassedShieldTarget(id: number): void {
+    const ids = this.tickBypassedShieldTargetIds;
+    const count = this.tickBypassedShieldTargetCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        return;
+      }
+    }
+    if (count >= ids.length) {
+      const nextIds = new Int32Array(ids.length * 2);
+      nextIds.set(ids);
+      this.tickBypassedShieldTargetIds = nextIds;
+    }
+    this.tickBypassedShieldTargetIds[count] = id;
+    this.tickBypassedShieldTargetCount = count + 1;
+  }
+
+  private hasTickBypassedShieldTarget(id: number): boolean {
+    const ids = this.tickBypassedShieldTargetIds;
+    const count = this.tickBypassedShieldTargetCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
         return true;
       }
     }
@@ -13939,6 +13969,7 @@ export class AshtideScene extends Phaser.Scene {
       if (this.tickShieldRemainByTargetScratch.size > 0) {
         this.tickShieldRemainByTargetScratch.clear();
       }
+      this.tickBypassedShieldTargetCount = 0;
       this.aliveProjIdScratchValid = false;
       this.clearPreStepProjectiles(true);
       this.preStepProjectiles.length = 0;
@@ -14752,6 +14783,7 @@ export class AshtideScene extends Phaser.Scene {
     if (this.tickShieldRemainByTargetScratch.size > 0) {
       this.tickShieldRemainByTargetScratch.clear();
     }
+    this.tickBypassedShieldTargetCount = 0;
     this.aliveProjIdScratchValid = false;
     this.clearPreStepProjectiles(true);
     this.sameTickFireRayCount = 0;
@@ -17430,6 +17462,7 @@ export class AshtideScene extends Phaser.Scene {
     overheatedBeforeTick = false,
   ): boolean {
     if (events.length === 0) {
+      this.tickBypassedShieldTargetCount = 0;
       this.clearPreStepProjectiles(false);
       this.sameTickFireRayCount = 0;
       this.hasPreStepLaw3Hot = false;
@@ -17445,6 +17478,7 @@ export class AshtideScene extends Phaser.Scene {
     if (this.tickShieldRemainByTargetScratch.size > 0) {
       this.tickShieldRemainByTargetScratch.clear();
     }
+    this.tickBypassedShieldTargetCount = 0;
     this.aliveProjIdScratchValid = false;
     const killedEntities = this.killedEntitiesScratch;
     killedEntities.clear();
@@ -18690,6 +18724,9 @@ export class AshtideScene extends Phaser.Scene {
           let hasTrackedShield = false;
           let brokeTrackedShield = false;
           let trackedShieldAfterHit: number | undefined;
+          if (ev.bypassedShield === true) {
+            this.recordTickBypassedShieldTarget(ev.targetId);
+          }
           if (
             hasConfirmableShieldDamage ||
             explicitShieldBroken ||
@@ -18992,7 +19029,9 @@ export class AshtideScene extends Phaser.Scene {
           if (this.consumePreShieldedAegisId(ev.targetId)) {
             const trackedRemainShield = this.tickShieldRemainByTargetScratch.get(ev.targetId);
             const killedWithShieldIntact =
-              trackedRemainShield !== undefined && trackedRemainShield > 1e-6;
+              trackedRemainShield !== undefined &&
+              trackedRemainShield > 1e-6 &&
+              this.hasTickBypassedShieldTarget(ev.targetId);
             if (!killedWithShieldIntact) {
               this.triggerAshlingShieldShatter(
                 ev.x,
@@ -20889,6 +20928,7 @@ export class AshtideScene extends Phaser.Scene {
     if (this.tickShieldRemainByTargetScratch.size > 0) {
       this.tickShieldRemainByTargetScratch.clear();
     }
+    this.tickBypassedShieldTargetCount = 0;
     this.aliveProjIdScratchValid = false;
     this.sameTickFireRayCount = 0;
     this.hasPreStepLaw3Hot = false;
@@ -38394,6 +38434,8 @@ export class AshtideScene extends Phaser.Scene {
       const trailEnv = fadeProgress <= 0 ? 1 : Math.pow(1 - fadeProgress, envelopeExp);
       const trailAlpha = (0.88 + 0.12 * effFlash) * trailEnv;
       if (trailAlpha > 0.01) {
+        const boltClipBounds =
+          bolt.targetY >= DEFENSE_LINE_Y ? projHudClip : ashlingHudClip;
         fillThickLineFast(
           fx,
           tailX,
@@ -38403,11 +38445,11 @@ export class AshtideScene extends Phaser.Scene {
           5.2,
           0x0d1015,
           trailAlpha * 0.72,
-          ashlingHudClip,
+          boltClipBounds,
         );
         if (travelProgress < 1) {
           fx.fillStyle(0x0d1015, trailAlpha * 0.72);
-          fillPolyDisk(fx, headX, headY, 5.8, 8, ashlingHudClip);
+          fillPolyDisk(fx, headX, headY, 5.8, 8, boltClipBounds);
         }
       }
 
@@ -38478,6 +38520,8 @@ export class AshtideScene extends Phaser.Scene {
           const trailEnv = fadeProgress <= 0 ? 1 : Math.pow(1 - fadeProgress, 1.35);
           const mutedTrailAlpha = 0.14 * trailEnv * aegisMutedTrailInv;
           if (mutedTrailAlpha > 0.005) {
+            const boltClipBounds =
+              bolt.targetY >= DEFENSE_LINE_Y ? projHudClip : ashlingHudClip;
             fillThickLineFast(
               fx,
               tailX,
@@ -38487,7 +38531,7 @@ export class AshtideScene extends Phaser.Scene {
               3.0,
               0xd99226,
               mutedTrailAlpha,
-              ashlingHudClip,
+              boltClipBounds,
             );
           }
         } else {
@@ -38537,6 +38581,8 @@ export class AshtideScene extends Phaser.Scene {
       const trailEnv = fadeProgress <= 0 ? 1 : Math.pow(1 - fadeProgress, envelopeExp);
       const trailAlpha = (0.88 + 0.12 * effFlash) * trailEnv;
       if (trailAlpha > 0.01) {
+        const boltClipBounds =
+          bolt.targetY >= DEFENSE_LINE_Y ? projHudClip : ashlingHudClip;
         fillThickLineFast(
           fx,
           tailX,
@@ -38546,11 +38592,11 @@ export class AshtideScene extends Phaser.Scene {
           3.0,
           boltColor,
           trailAlpha,
-          ashlingHudClip,
+          boltClipBounds,
         );
         if (travelProgress < 1) {
           fx.fillStyle(boltColor, trailAlpha);
-          fillPolyDisk(fx, headX, headY, 4.4, 8, ashlingHudClip);
+          fillPolyDisk(fx, headX, headY, 4.4, 8, boltClipBounds);
         }
       }
 
@@ -38671,9 +38717,9 @@ export class AshtideScene extends Phaser.Scene {
     }
     const hordeThrottledInv = totalThrottledHordeFx > 1 ? 1 / totalThrottledHordeFx : 1;
 
-    // 1. Ranged ember-spitter & scorch-hexer traveling acid/heat bolts + muzzle flares + impact rings
-    //    Strict 2-Pass across all active spits (Pass-1 all 0x0d1015 dark backings -> Pass-2 all glowing foregrounds)
-    //    and preserve R85-F1 25-step monotonic heat bolt.boltColor (0xe8aa48 -> 0xfdba74).
+    // Global Pass-1 (cross-pool strict 2-Pass across all 4 horde FX pools: spits -> splits -> detonations -> enrages):
+    // emit ALL active bright 0x0d1015 dark contour backings strictly BEFORE ANY Pass-2 glowing/throttled foreground.
+    // 1P1. Ranged ember-spitter & scorch-hexer dark backings (preserving inner thermal diamond before 0.95 impact ring backing)
     for (let i = 0; i < spits.length; i += 1) {
       const bolt = spits[i];
       if (!bolt || bolt.bright === false) {
@@ -38792,6 +38838,176 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
+    // 2P1. Splitter 2-way (cinder-brood) & 3-way (fissure-husk) dark backings (bright-only)
+    for (let i = 0; i < splits.length; i += 1) {
+      const burst = splits[i];
+      if (!burst || burst.alpha <= 0.01 || burst.bright === false) {
+        continue;
+      }
+      const splitClip =
+        burst.y < DEFENSE_LINE_Y ? ashlingHudClip : projHudClip;
+      const splitBackAlpha = clamp(burst.alpha * 1.25, 0, 0.86);
+      drawPrecomputedRingFast(
+        fx,
+        burst.x,
+        burst.y,
+        burst.ringRadius,
+        14,
+        4.8,
+        0x0d1015,
+        splitBackAlpha,
+        splitClip,
+        true,
+      );
+      fillThickLineFast(
+        fx,
+        burst.x,
+        burst.y,
+        burst.f0x,
+        burst.f0y,
+        4.6,
+        0x0d1015,
+        splitBackAlpha,
+        splitClip,
+      );
+      if (burst.splitCount !== 2) {
+        if (Math.abs(burst.f1x - burst.x) <= 1e-4) {
+          const topY = Math.min(burst.y, burst.f1y) - 1.1;
+          const botY = Math.max(burst.y, burst.f1y) + 1.1;
+          fx.fillStyle(0x0d1015, splitBackAlpha);
+          fillClippedRectFast(fx, burst.x - 2.3, topY, 4.6, botY - topY, splitClip);
+        } else {
+          fillThickLineFast(
+            fx,
+            burst.x,
+            burst.y,
+            burst.f1x,
+            burst.f1y,
+            4.6,
+            0x0d1015,
+            splitBackAlpha,
+            splitClip,
+          );
+        }
+      }
+      fillThickLineFast(
+        fx,
+        burst.x,
+        burst.y,
+        burst.f2x,
+        burst.f2y,
+        4.6,
+        0x0d1015,
+        splitBackAlpha,
+        splitClip,
+      );
+    }
+
+    // 3P1. Volatile self-destruct detonation dark backings (bright-only: outer ring + inner heat ring + 6 radial shards)
+    for (let i = 0; i < detonations.length; i += 1) {
+      const det = detonations[i];
+      if (!det || det.alpha <= 0.01 || det.bright === false) {
+        continue;
+      }
+      const detClip =
+        det.y < DEFENSE_LINE_Y ? ashlingHudClip : projHudClip;
+      const backingAlpha = clamp(det.alpha * 1.32, 0, 0.95);
+      const detHeatAlpha =
+        det.hasHeatSpike && det.heatAlpha > 0.01
+          ? boostHeatBoltAlpha(det.heatAlpha)
+          : 0;
+      drawPrecomputedRingFast(
+        fx,
+        det.x,
+        det.y,
+        det.ringRadius,
+        16,
+        4.8,
+        0x0d1015,
+        backingAlpha,
+        detClip,
+      );
+      if (detHeatAlpha > 0.01) {
+        drawPrecomputedRingFast(
+          fx,
+          det.x,
+          det.y,
+          det.heatRingRadius,
+          12,
+          4.8,
+          0x0d1015,
+          backingAlpha,
+          detClip,
+        );
+      }
+      const shardInner = Math.max(3, det.ringRadius * 0.45);
+      const shardOuter = det.ringRadius * 1.12;
+      for (let s = 0; s < 6; s += 1) {
+        const ux = VOLATILE_SHARD_UNIT_6[s * 2]!;
+        const uy = VOLATILE_SHARD_UNIT_6[s * 2 + 1]!;
+        fillThickLineFast(
+          fx,
+          det.x + ux * shardInner,
+          det.y + uy * shardInner,
+          det.x + ux * shardOuter,
+          det.y + uy * shardOuter,
+          3.8,
+          0x0d1015,
+          backingAlpha,
+          detClip,
+        );
+      }
+    }
+
+    // 4P1. Kiln-ram enrage ignition dark backings (bright-only: ring + 4 furnace vents)
+    for (let i = 0; i < enrages.length; i += 1) {
+      const pulse = enrages[i];
+      if (!pulse || pulse.alpha <= 0.01) {
+        continue;
+      }
+      const pulseBright = (pulse as { readonly bright?: boolean }).bright ?? true;
+      if (!pulseBright) {
+        continue;
+      }
+      const pulseClip =
+        pulse.y < DEFENSE_LINE_Y ? ashlingHudClip : projHudClip;
+      const drawPulseAlpha = boostHeatBoltAlpha(pulse.alpha);
+      const pulseBackAlpha = clamp(drawPulseAlpha * 1.15, 0, 0.86);
+      const ventStart = Math.max(4, pulse.radius * 0.45);
+      const ventEnd = Math.max(ventStart + 4, pulse.sparkDist);
+      drawPrecomputedRingFast(
+        fx,
+        pulse.x,
+        pulse.y,
+        pulse.ringRadius,
+        16,
+        4.8,
+        0x0d1015,
+        pulseBackAlpha,
+        pulseClip,
+        true,
+      );
+      fx.fillStyle(0x0d1015, pulseBackAlpha);
+      for (let v = 0; v < 4; v += 1) {
+        const ux = ENRAGE_VENT_DIRS_4[v * 2]!;
+        const uy = ENRAGE_VENT_DIRS_4[v * 2 + 1]!;
+        fillThickLineFast(
+          fx,
+          pulse.x + ux * ventStart,
+          pulse.y + uy * ventStart,
+          pulse.x + ux * ventEnd,
+          pulse.y + uy * ventEnd,
+          4.6,
+          0x0d1015,
+          pulseBackAlpha,
+          pulseClip,
+          true,
+        );
+      }
+    }
+
+    // Global Pass-2 (cross-pool glowing & throttled foregrounds: spits -> splits -> detonations -> enrages):
+    // 1P2. Ranged ember-spitter & scorch-hexer foregrounds (preserving R85-F1 25-step monotonic heat bolt.boltColor)
     for (let i = 0; i < spits.length; i += 1) {
       const bolt = spits[i];
       if (!bolt) {
@@ -38958,76 +39174,10 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // 2. Splitter 2-way (cinder-brood) & 3-way (fissure-husk) rupture rings & biological filaments:
-    //    Strict pool-wide 2-Pass (Pass-1 all active bright 0x0d1015 dark backings -> Pass-2 all foregrounds; single unbacked ring on !bright so |ΔL| < 0.09)
+    // 2P2. Splitter 2-way (cinder-brood) & 3-way (fissure-husk) foregrounds (single unbacked ring on !bright so |ΔL| < 0.09)
     if (splits.length > 0) {
       const broodEmberColor =
         effFlash > 0 ? lerpColor(0xd99226, 0xfba83c, effFlash) : 0xd99226;
-      // Pass 1 (pool-wide bright-only): ALL 0x0d1015 dark contour backings strictly BEFORE any Pass-2 foreground
-      for (let i = 0; i < splits.length; i += 1) {
-        const burst = splits[i];
-        if (!burst || burst.alpha <= 0.01 || burst.bright === false) {
-          continue;
-        }
-        const splitClip =
-          burst.y < DEFENSE_LINE_Y ? ashlingHudClip : projHudClip;
-        const splitBackAlpha = clamp(burst.alpha * 1.25, 0, 0.86);
-        drawPrecomputedRingFast(
-          fx,
-          burst.x,
-          burst.y,
-          burst.ringRadius,
-          14,
-          4.8,
-          0x0d1015,
-          splitBackAlpha,
-          splitClip,
-          true,
-        );
-        fillThickLineFast(
-          fx,
-          burst.x,
-          burst.y,
-          burst.f0x,
-          burst.f0y,
-          4.6,
-          0x0d1015,
-          splitBackAlpha,
-          splitClip,
-        );
-        if (burst.splitCount !== 2) {
-          if (Math.abs(burst.f1x - burst.x) <= 1e-4) {
-            const topY = Math.min(burst.y, burst.f1y) - 1.1;
-            const botY = Math.max(burst.y, burst.f1y) + 1.1;
-            fx.fillStyle(0x0d1015, splitBackAlpha);
-            fillClippedRectFast(fx, burst.x - 2.3, topY, 4.6, botY - topY, splitClip);
-          } else {
-            fillThickLineFast(
-              fx,
-              burst.x,
-              burst.y,
-              burst.f1x,
-              burst.f1y,
-              4.6,
-              0x0d1015,
-              splitBackAlpha,
-              splitClip,
-            );
-          }
-        }
-        fillThickLineFast(
-          fx,
-          burst.x,
-          burst.y,
-          burst.f2x,
-          burst.f2y,
-          4.6,
-          0x0d1015,
-          splitBackAlpha,
-          splitClip,
-        );
-      }
-      // Pass 2 (pool-wide): colored rupture rings & (on bright) biological filaments + optional flash core
       for (let i = 0; i < splits.length; i += 1) {
         const burst = splits[i];
         if (!burst || burst.alpha <= 0.01) {
@@ -39098,64 +39248,7 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // 3. Volatile self-destruct detonation bursts (flare-skitter): strict pool-wide 2-Pass
-    //    (Pass-1 all bright 0x0d1015 outer ring + inner heat ring + 6 radial shard backings -> Pass-2 all foregrounds;
-    //    >= 4.0:1 over #bc8025 on bright; single unbacked outer ring on !bright so |ΔL| < 0.09)
-    for (let i = 0; i < detonations.length; i += 1) {
-      const det = detonations[i];
-      if (!det || det.alpha <= 0.01 || det.bright === false) {
-        continue;
-      }
-      const detClip =
-        det.y < DEFENSE_LINE_Y ? ashlingHudClip : projHudClip;
-      const backingAlpha = clamp(det.alpha * 1.32, 0, 0.95);
-      const detHeatAlpha =
-        det.hasHeatSpike && det.heatAlpha > 0.01
-          ? boostHeatBoltAlpha(det.heatAlpha)
-          : 0;
-      drawPrecomputedRingFast(
-        fx,
-        det.x,
-        det.y,
-        det.ringRadius,
-        16,
-        4.8,
-        0x0d1015,
-        backingAlpha,
-        detClip,
-      );
-      if (detHeatAlpha > 0.01) {
-        drawPrecomputedRingFast(
-          fx,
-          det.x,
-          det.y,
-          det.heatRingRadius,
-          12,
-          4.8,
-          0x0d1015,
-          backingAlpha,
-          detClip,
-        );
-      }
-      const shardInner = Math.max(3, det.ringRadius * 0.45);
-      const shardOuter = det.ringRadius * 1.12;
-      for (let s = 0; s < 6; s += 1) {
-        const ux = VOLATILE_SHARD_UNIT_6[s * 2]!;
-        const uy = VOLATILE_SHARD_UNIT_6[s * 2 + 1]!;
-        fillThickLineFast(
-          fx,
-          det.x + ux * shardInner,
-          det.y + uy * shardInner,
-          det.x + ux * shardOuter,
-          det.y + uy * shardOuter,
-          3.8,
-          0x0d1015,
-          backingAlpha,
-          detClip,
-        );
-      }
-    }
-
+    // 3P2. Volatile self-destruct detonation foregrounds (>= 4.0:1 over #bc8025 on bright; single unbacked outer ring on !bright)
     for (let i = 0; i < detonations.length; i += 1) {
       const det = detonations[i];
       if (!det || det.alpha <= 0.01) {
@@ -39225,54 +39318,7 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // 4. Kiln-ram enrage ignition pulses: strict pool-wide 2-Pass
-    //    (Pass-1 all bright 0x0d1015 ring + 4 furnace vent backings -> Pass-2 all foregrounds; single unbacked ring on !bright so |ΔL| < 0.09)
-    for (let i = 0; i < enrages.length; i += 1) {
-      const pulse = enrages[i];
-      if (!pulse || pulse.alpha <= 0.01) {
-        continue;
-      }
-      const pulseBright = (pulse as { readonly bright?: boolean }).bright ?? true;
-      if (!pulseBright) {
-        continue;
-      }
-      const pulseClip =
-        pulse.y < DEFENSE_LINE_Y ? ashlingHudClip : projHudClip;
-      const drawPulseAlpha = boostHeatBoltAlpha(pulse.alpha);
-      const pulseBackAlpha = clamp(drawPulseAlpha * 1.15, 0, 0.86);
-      const ventStart = Math.max(4, pulse.radius * 0.45);
-      const ventEnd = Math.max(ventStart + 4, pulse.sparkDist);
-      drawPrecomputedRingFast(
-        fx,
-        pulse.x,
-        pulse.y,
-        pulse.ringRadius,
-        16,
-        4.8,
-        0x0d1015,
-        pulseBackAlpha,
-        pulseClip,
-        true,
-      );
-      fx.fillStyle(0x0d1015, pulseBackAlpha);
-      for (let v = 0; v < 4; v += 1) {
-        const ux = ENRAGE_VENT_DIRS_4[v * 2]!;
-        const uy = ENRAGE_VENT_DIRS_4[v * 2 + 1]!;
-        fillThickLineFast(
-          fx,
-          pulse.x + ux * ventStart,
-          pulse.y + uy * ventStart,
-          pulse.x + ux * ventEnd,
-          pulse.y + uy * ventEnd,
-          4.6,
-          0x0d1015,
-          pulseBackAlpha,
-          pulseClip,
-          true,
-        );
-      }
-    }
-
+    // 4P2. Kiln-ram enrage ignition foregrounds (single unbacked ring on !bright so |ΔL| < 0.09)
     for (let i = 0; i < enrages.length; i += 1) {
       const pulse = enrages[i];
       if (!pulse || pulse.alpha <= 0.01) {

@@ -70458,4 +70458,636 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
   });
+
+  describe('95. Commit 35AQ-AuditR91PoolMonotonicAndStyle — Close @tide-juice R91-F2 (shardBackAlpha 101-step flash invariance) & R91-F4 (zero redundant/orphan Pass-0 fillStyle)', () => {
+    const ROAD_CLIP_95 = {
+      minX: ROAD_LEFT,
+      maxX: ROAD_RIGHT,
+      minY: TOP_ENGAGE_Y,
+      maxY: DEFENSE_LINE_Y,
+    } as const;
+
+    it('95.1 [@tide-juice R91-F2 · P1] AshlingShieldShatterPool shard dark-contour backing uses flash-invariant 0.86 * shardFade (zero 101-step luminance inversions at elapsedMs=150ms across #25282f/#bc8025/#FFFDF7 for all 3 variants)', () => {
+      const variants = ['aegis', 'brood', 'warder'] as const;
+      const surfaces: ReadonlyArray<readonly [string, number]> = [
+        ['asphalt', 0x25282f],
+        ['hazard', 0xbc8025],
+        ['hitFlash', 0xfffdf7],
+      ];
+      const expectedAlpha150 = 0.86 * Math.pow(1 - 150 / 300, 1.15);
+
+      for (const variant of variants) {
+        const prevLum = surfaces.map(() => -1);
+        for (let pct = 0; pct <= 100; pct += 1) {
+          const fInt = pct / 100;
+          const pool = new AshlingShieldShatterPool();
+          pool.triggerShieldShatter(270, 420, 22, variant);
+          pool.update(150); // mid-life where previous edgeAlpha * 1.15 < 0.86 inverted with effFlash
+
+          const gfx = new RecordingWebGLGraphics();
+          pool.draw(gfx, pct > 0, fInt, ROAD_CLIP_95, 'backing');
+          expect(gfx.strokePathCount).toBe(0);
+          // 32 ring backing tris + 8 shard backing tris = 40 dark tris
+          expect(gfx.triangles).toHaveLength(40);
+          const shardBackTris = gfx.triangles.slice(32);
+          expect(shardBackTris).toHaveLength(8);
+          for (const tri of shardBackTris) {
+            expect(tri.color).toBe(0x0d1015);
+            expect(
+              tri.alpha,
+              `${variant} shardBackAlpha @${pct}% must equal flash-invariant 0.86*shardFade`,
+            ).toBeCloseTo(expectedAlpha150, 6);
+          }
+
+          const a = shardBackTris[0]!.alpha;
+          for (let si = 0; si < surfaces.length; si += 1) {
+            const [sName, bgHex] = surfaces[si]!;
+            const lum = hexRelLum(blendOverBg(0x0d1015, a, bgHex));
+            if (pct > 0) {
+              expect(
+                lum,
+                `${variant} shard dark backing luminance inversion over ${sName} ${pct - 1}%->${pct}%`,
+              ).toBeGreaterThanOrEqual(prevLum[si]! - 1e-12);
+            }
+            prevLum[si] = lum;
+          }
+        }
+      }
+    });
+
+    it('95.2 [@tide-juice R91-F4 · P2] AshlingAuraCollapsePool & AshlingShieldShatterPool Pass-0 dark backing eliminate redundant/orphan fillStyle calls (1 fillStyle when visible, 0 when completely clipped outside bounds)', () => {
+      // 1. Visible AshlingAuraCollapsePool Pass-0: ring + 6 vertex shard backings share ONE single fillStyle(0x0d1015, backAlpha)
+      const collapsePool = new AshlingAuraCollapsePool();
+      collapsePool.triggerAuraCollapse(270, 420, 88);
+      const visCollapseGfx = new RecordingWebGLGraphics();
+      collapsePool.draw(visCollapseGfx, true, 1.0, ROAD_CLIP_95, 'backing');
+      expect(visCollapseGfx.strokePathCount).toBe(0);
+      expect(visCollapseGfx.triangles).toHaveLength(24);
+      expect(
+        visCollapseGfx.fillStyleCallCount,
+        'visible AuraCollapse Pass-0 must reuse drawRingFast fillStyle (1 total, not 2)',
+      ).toBe(1);
+
+      // 2. Completely clipped AshlingAuraCollapsePool Pass-0: 0 triangles AND 0 orphan fillStyle calls
+      const offCollapsePool = new AshlingAuraCollapsePool();
+      offCollapsePool.triggerAuraCollapse(270, -400, 40);
+      const offCollapseGfx = new RecordingWebGLGraphics();
+      offCollapsePool.draw(offCollapseGfx, true, 1.0, ROAD_CLIP_95, 'backing');
+      expect(offCollapseGfx.triangles).toHaveLength(0);
+      expect(
+        offCollapseGfx.fillStyleCallCount,
+        'fully clipped AuraCollapse Pass-0 must emit 0 orphan fillStyle calls',
+      ).toBe(0);
+
+      // 3. Completely clipped AshlingShieldShatterPool Pass-0: 0 triangles AND 0 orphan fillStyle calls
+      const offShatterPool = new AshlingShieldShatterPool();
+      offShatterPool.triggerShieldShatter(270, -400, 20, 'aegis');
+      const offShatterGfx = new RecordingWebGLGraphics();
+      offShatterPool.draw(offShatterGfx, true, 1.0, ROAD_CLIP_95, 'backing');
+      expect(offShatterGfx.triangles).toHaveLength(0);
+      expect(
+        offShatterGfx.fillStyleCallCount,
+        'fully clipped ShieldShatter Pass-0 must emit 0 orphan fillStyle calls',
+      ).toBe(0);
+    });
+  });
+
+  describe('94. Commit 35AP-Audit15DotShatterAndFxOrder — Close 9769dec0 #1 (Non-#38 DoT Break+Kill Shatter), #2 (drawHordeSpecialFx 4-Pool Global 2-Pass) & #3 (drawAegisDeflectedBolts Defense-Line Clip)', () => {
+    it('94.1 [9769dec0 #1 · P1] non-#38 same-tick non-breaking hit + DoT (#45 / #25 / BurnZone) shield-break kill triggers AshlingShieldShatter VFX + playAshlingShieldShatter SFX while #38 bypassedShield intact-shield kill stays 0 shatter', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      const fillerSpec = makeDataAsherSpec('ash-runner', 1);
+
+      const fullCardPool = [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS];
+
+      const makeDotShatterSim = (
+        seed: number,
+        tide: number,
+        damage: number,
+        cardIds: readonly string[],
+      ): SimState => {
+        const st = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 1000,
+          turretSpec: makePrecisionTurret({
+            damage,
+            fireRate: 30,
+            projectileSpeed: 24_000,
+            maxHeat: 100,
+            heatPerShot: 0,
+            coolRate: 20,
+            knockback: 0,
+          }),
+          tideProvider: makeSoloTide([], tide),
+        });
+        for (const cardId of cardIds) {
+          expect(applyUpgradeCard(st, cardId, fullCardPool), `apply card ${cardId}`).toBe(true);
+        }
+        st.phase = 'combat';
+        st.tide = tide;
+        st.tideState.tide = tide;
+        st.tideState.pendingSpawns = [];
+        st.ashers = [];
+        return st;
+      };
+
+      try {
+        let shatterSfxCount = 0;
+        const soundStub = s.soundEngine as unknown as {
+          playAshlingShieldShatter: () => boolean;
+        };
+        soundStub.playAshlingShieldShatter = () => {
+          shatterSfxCount += 1;
+          return true;
+        };
+
+        // 1A. Real-sim non-#38 (#45 ballistics-slag-contagion + BurnZone DoT):
+        //     mobA dies to BurnZone DoT -> #45 blight deals non-breaking hit to shielded target (residual shield > 1e-6) ->
+        //     same-tick BurnZone DoT (isDot=true, no hit event) breaks remaining shield and kills shielded #7/#9/#11/bastion!
+        const dotBreakKillCases = [
+          {
+            label: '#7 slag-aegis',
+            seed: 94101,
+            tide: 6,
+            spec: { ...makeDataAsherSpec('slag-aegis', 1), speed: 0 },
+            shield: 30,
+            hp: 6,
+          },
+          {
+            label: '#9 ash-warder',
+            seed: 94102,
+            tide: 7,
+            spec: { ...makeDataAsherSpec('ash-warder', 1), speed: 0 },
+            shield: 40,
+            hp: 8,
+          },
+          {
+            label: '#11 cinder-brood',
+            seed: 94103,
+            tide: 9,
+            spec: { ...makeDataAsherSpec('cinder-brood', 1), speed: 0 },
+            shield: 35,
+            hp: 8,
+          },
+          {
+            label: 'E11 #1 ash-dragger-bastion',
+            seed: 94104,
+            tide: 14,
+            spec: {
+              ...applyEliteAffixToSpec(makeDataAsherSpec('ash-dragger', getTideHpScale(14)), 'bastion', 14),
+              speed: 0,
+            },
+            shield: 35,
+            hp: 8,
+          },
+        ] as const;
+
+        for (const cfg of dotBreakKillCases) {
+          const st = makeDotShatterSim(cfg.seed, cfg.tide, 100, [
+            'chassis-quench-discharge',
+            'ballistics-slag-contagion',
+          ]);
+          // mobA spawned first (lower ID) with low HP + active snare so BurnZone DoT kills it and triggers #45 blight on target
+          const mobA = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X - 24, [], 520);
+          mobA.hp = 2;
+          mobA.maxHp = 2;
+          mobA.vy = 0;
+          mobA.snareTicksLeft = 30;
+          mobA.snareSpeedMult = 0.7;
+
+          const target = spawnAsherFromSpec(st, cfg.spec, TURRET_X, [], 520);
+          target.shield = cfg.shield;
+          target.maxShield = Math.max(target.maxShield, cfg.shield);
+          target.hp = cfg.hp;
+          target.maxHp = Math.max(target.maxHp, cfg.hp);
+          target.vy = 0;
+
+          const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 140, [], 220);
+          bystander.vy = 0;
+
+          st.burnZones.push({
+            id: cfg.seed,
+            x: TURRET_X,
+            y: 520,
+            radius: 90,
+            dps: 30_000, // 500 dmg/tick (isDot=true) breaks residual shield & kills target cleanly after #45 blight hit
+            remainingTicks: 30,
+            maxTicks: 30,
+          });
+
+          s.sim = st;
+          s.ashlingShatterPool.reset();
+          shatterSfxCount = 0;
+          s.capturePreStepAsherSnapshots();
+          expect(s.hasPreShieldedAegisId(target.id), `1A ${cfg.label}: pre-enrolled`).toBe(true);
+
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+          const targetHits = evs.filter(
+            (e): e is HitEvent => e.type === 'hit' && e.targetId === target.id,
+          );
+          const targetKill = evs.find(
+            (e): e is KillEvent => e.type === 'kill' && e.targetId === target.id,
+          );
+          expect(targetHits, `1A ${cfg.label}: exactly 1 non-breaking #45 blight hit precedes DoT kill`).toHaveLength(1);
+          expect(targetHits[0]!.shieldDamage, `1A ${cfg.label}: blight chips shield without breaking`).toBeGreaterThan(0);
+          expect(targetHits[0]!.shieldDamage, `1A ${cfg.label}: residual shield > 1e-6 after hit`).toBeLessThan(cfg.shield - 1e-3);
+          expect(targetHits[0]!.shieldBroken, `1A ${cfg.label}: hit itself did not break shield`).toBeUndefined();
+          expect(targetHits[0]!.bypassedShield, `1A ${cfg.label}: non-#38 hit has no bypassedShield`).toBeUndefined();
+          expect(targetKill, `1A ${cfg.label}: DoT finished remaining shield & killed target`).toBeDefined();
+
+          s.consumeSimEvents(evs, false);
+          s.detectAshlingShieldShatters();
+          expect(
+            s.ashlingShatterPool.isActive(),
+            `1A [9769dec0 #1] ${cfg.label}: DoT break+kill must activate ashlingShatterPool`,
+          ).toBe(true);
+          expect(
+            s.ashlingShatterPool.getActiveCount(),
+            `1A [9769dec0 #1] ${cfg.label}: exact 1 shatter VFX slot`,
+          ).toBe(1);
+          expect(
+            shatterSfxCount,
+            `1A [9769dec0 #1] ${cfg.label}: playAshlingShieldShatter invoked exactly 1 time`,
+          ).toBe(1);
+        }
+
+        // 1B. Real-sim #25 chassis-slag-bleed-cooler + #45 heat-band DoT break+kill on #7 slag-aegis near defense line
+        {
+          const st = makeDotShatterSim(94105, 6, 100, [
+            'chassis-slag-bleed-cooler',
+            'ballistics-slag-contagion',
+          ]);
+          st.turret.heat = 80;
+          st.turret.spec = { ...st.turret.spec, coolRate: 60 };
+          st.expansionMods!.slagBleedCeaseTicks = 30;
+          st.expansionMods!.slagBleedMaxBandDps = 30_000;
+          st.expansionMods!.slagBleedDpsPerCoolRate = 500;
+
+          const mobA = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X - 24, [], DEFENSE_LINE_Y - 30);
+          mobA.hp = 2;
+          mobA.maxHp = 2;
+          mobA.vy = 0;
+          mobA.snareTicksLeft = 30;
+          mobA.snareSpeedMult = 0.7;
+
+          const aegis = spawnAsherFromSpec(
+            st,
+            { ...makeDataAsherSpec('slag-aegis', 1), speed: 0 },
+            TURRET_X,
+            [],
+            DEFENSE_LINE_Y - 30,
+          );
+          aegis.shield = 30;
+          aegis.hp = 6;
+          aegis.vy = 0;
+
+          const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 140, [], 220);
+          bystander.vy = 0;
+
+          s.sim = st;
+          s.ashlingShatterPool.reset();
+          shatterSfxCount = 0;
+          s.capturePreStepAsherSnapshots();
+
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+          const hitEv = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === aegis.id);
+          const killEv = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === aegis.id);
+          expect(hitEv, '1B: #45 blight non-breaking hit present before #25 DoT kill').toBeDefined();
+          expect(hitEv!.shieldDamage).toBeGreaterThan(0);
+          expect(hitEv!.shieldDamage).toBeLessThan(30 - 1e-3);
+          expect(hitEv!.bypassedShield).toBeUndefined();
+          expect(killEv, '1B: #25 heat-band DoT kills #7 slag-aegis').toBeDefined();
+
+          s.consumeSimEvents(evs, false);
+          s.detectAshlingShieldShatters();
+          expect(s.ashlingShatterPool.isActive(), '1B: #25 DoT break+kill activates ashlingShatterPool').toBe(true);
+          expect(shatterSfxCount, '1B: #25 DoT break+kill plays playAshlingShieldShatter 1x').toBe(1);
+        }
+
+        // 1C. Negative control: #38 ballistics-casing-bypass (ev.bypassedShield === true) intact-shield kill stays 0 shatter
+        {
+          const st = makeDotShatterSim(94106, 6, 440, ['ballistics-casing-bypass']);
+          st.turret.throttleTier = 2;
+          const aegis = spawnAsherFromSpec(
+            st,
+            { ...makeDataAsherSpec('slag-aegis', 1), speed: 0 },
+            TURRET_X,
+            [],
+            620,
+          );
+          aegis.vy = 0;
+          const bystander = spawnAsherFromSpec(st, { ...fillerSpec, speed: 0 }, TURRET_X + 140, [], 220);
+          bystander.vy = 0;
+
+          s.sim = st;
+          s.ashlingShatterPool.reset();
+          shatterSfxCount = 0;
+          s.capturePreStepAsherSnapshots();
+
+          const evs = stepSim(st, { aimX: TURRET_X, aimY: 620, holdFire: true, throttleTier: 2 });
+          const hitEv = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === aegis.id);
+          const killEv = evs.find((e): e is KillEvent => e.type === 'kill' && e.targetId === aegis.id);
+          expect(hitEv?.bypassedShield, '1C: #38 hit sets bypassedShield=true').toBe(true);
+          expect(hitEv?.shieldBroken, '1C: #38 shield stays intact').toBeUndefined();
+          expect(killEv, '1C: #38 bypass kills #7 slag-aegis').toBeDefined();
+
+          s.consumeSimEvents(evs, false);
+          s.detectAshlingShieldShatters();
+          expect(s.ashlingShatterPool.isActive(), '1C: #38 bypass intact-shield kill emits 0 shatter VFX').toBe(false);
+          expect(shatterSfxCount, '1C: #38 bypass intact-shield kill emits 0 shatter SFX').toBe(0);
+        }
+      } finally {
+        s.ashlingShatterPool.reset();
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('94.2 [9769dec0 #2 · P1] drawHordeSpecialFx emits global 2-Pass order across all 4 concurrent pools (spits + splits + detonations + enrages at clockMs=0, bright=true): max 0x0d1015 backing idx < min foreground idx, 0 strokePath & strict clip', () => {
+      class OrderTrackingGraphics94 extends RecordingWebGLGraphics {
+        public drawOrder: Array<{ kind: 'tri' | 'rect'; color: number; alpha: number }> = [];
+        private curColor94 = 0xffffff;
+        private curAlpha94 = 1;
+
+        public override clear(): this {
+          super.clear();
+          this.drawOrder = [];
+          return this;
+        }
+        public override fillStyle(color: number, alpha = 1): this {
+          this.curColor94 = color;
+          this.curAlpha94 = alpha;
+          return super.fillStyle(color, alpha);
+        }
+        public override fillTriangle(
+          x0: number,
+          y0: number,
+          x1: number,
+          y1: number,
+          x2: number,
+          y2: number,
+        ): this {
+          this.drawOrder.push({ kind: 'tri', color: this.curColor94, alpha: this.curAlpha94 });
+          return super.fillTriangle(x0, y0, x1, y1, x2, y2);
+        }
+        public override fillRect(x: number, y: number, w: number, h: number): this {
+          this.drawOrder.push({ kind: 'rect', color: this.curColor94, alpha: this.curAlpha94 });
+          return super.fillRect(x, y, w, h);
+        }
+      }
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+      };
+      const gfx = new OrderTrackingGraphics94();
+
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = gfx;
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+
+        const levels: ReadonlyArray<readonly [boolean, number]> = [
+          [false, 0],
+          [true, 0.5],
+          [true, 1.0],
+        ];
+
+        for (const [flashEnabled, flashIntensity] of levels) {
+          const a11y: AccessibilitySettings = {
+            ...s.accessibility,
+            flashEnabled,
+            flashIntensity,
+          };
+          s.accessibility = a11y;
+          const flashVisible = flashEnabled && flashIntensity > 0;
+
+          // Trigger ALL 4 sub-pools simultaneously at clockMs=0 -> all 4 acquire bright=true
+          s.hordeSpecialFx.reset();
+          s.hordeSpecialFx.triggerSpitterAttack(240, 415, 240, 760, a11y, 'heat');
+          s.hordeSpecialFx.triggerSplitterRupture(260, 425, 16, a11y, 3);
+          s.hordeSpecialFx.triggerVolatileDetonation(280, 435, 16, a11y, 12);
+          s.hordeSpecialFx.triggerEnrageIgnition(300, 445, 18, a11y);
+
+          expect(s.hordeSpecialFx.getActiveSpitsView()).toHaveLength(1);
+          expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(1);
+          expect(s.hordeSpecialFx.getActiveVolatileDetonationsView()).toHaveLength(1);
+          expect(s.hordeSpecialFx.getActiveEnrageIgnitionsView()).toHaveLength(1);
+          expect(s.hordeSpecialFx.getActiveSplitsView()[0]!.bright).toBe(true);
+          expect(s.hordeSpecialFx.getActiveVolatileDetonationsView()[0]!.bright).toBe(true);
+          expect(s.hordeSpecialFx.getActiveEnrageIgnitionsView()[0]!.bright).toBe(true);
+
+          gfx.clear();
+          s.drawHordeSpecialFx(gfx, flashVisible);
+          expect(gfx.strokePathCount, `4-pool concurrent (flash=${flashIntensity}): 0 strokePath`).toBe(0);
+
+          // Check triangle-stream global 2-Pass order
+          let maxBackTriIdx = -1;
+          let minFgTriIdx = Number.POSITIVE_INFINITY;
+          let backTriCount = 0;
+          let fgTriCount = 0;
+          for (let i = 0; i < gfx.triangles.length; i += 1) {
+            const tri = gfx.triangles[i]!;
+            if (tri.color === 0x0d1015) {
+              maxBackTriIdx = i;
+              backTriCount += 1;
+            } else {
+              if (i < minFgTriIdx) minFgTriIdx = i;
+              fgTriCount += 1;
+            }
+            for (const x of [tri.x0, tri.x1, tri.x2]) {
+              expect(x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+              expect(x).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+            }
+            for (const y of [tri.y0, tri.y1, tri.y2]) {
+              expect(y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+              expect(y).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+            }
+          }
+          expect(backTriCount, `4-pool concurrent (flash=${flashIntensity}): all 4 pools emit dark backings`).toBeGreaterThanOrEqual(160);
+          expect(fgTriCount, `4-pool concurrent (flash=${flashIntensity}): all 4 pools emit foregrounds`).toBeGreaterThanOrEqual(160);
+          expect(
+            maxBackTriIdx,
+            `4-pool concurrent (flash=${flashIntensity}): maxBackTriIdx (${maxBackTriIdx}) < minFgTriIdx (${minFgTriIdx})`,
+          ).toBeLessThan(minFgTriIdx);
+
+          // Also check unified draw order (triangles + vertical-filament rects)
+          let maxBackDrawIdx = -1;
+          let minFgDrawIdx = Number.POSITIVE_INFINITY;
+          for (let i = 0; i < gfx.drawOrder.length; i += 1) {
+            if (gfx.drawOrder[i]!.color === 0x0d1015) {
+              maxBackDrawIdx = i;
+            } else if (i < minFgDrawIdx) {
+              minFgDrawIdx = i;
+            }
+          }
+          expect(
+            maxBackDrawIdx,
+            `4-pool unified draw order (flash=${flashIntensity}): maxBackDrawIdx (${maxBackDrawIdx}) < minFgDrawIdx (${minFgDrawIdx})`,
+          ).toBeLessThan(minFgDrawIdx);
+        }
+      } finally {
+        s.hordeSpecialFx.reset();
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('94.3 [9769dec0 #3 · P2] drawAegisDeflectedBolts switches bolt trail & head clip to projHudClip when targetY >= DEFENSE_LINE_Y so head disk at t=180ms (headY≈818.9) crosses DEFENSE_LINE_Y smoothly without flat shear while staying <= 906', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        spawnAegisDeflectedBolt: (sx: number, sy: number, tx: number, ty: number) => boolean;
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+      };
+      const BOTTOM_BAR_TOP_Y_94 = 906;
+
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+
+        for (const [flashEnabled, flashIntensity] of [
+          [true, 1.0],
+          [false, 0],
+        ] as const) {
+          s.accessibility = {
+            ...s.accessibility,
+            flashEnabled,
+            flashIntensity,
+          };
+          const flashVisible = flashEnabled && flashIntensity > 0;
+          const expectedBoltColor = flashVisible ? 0xfb923c : 0xd99226;
+
+          s.resetAegisDeflectedBolts();
+          expect(s.spawnAegisDeflectedBolt(270, 420, 270, DEFENSE_LINE_Y)).toBe(true);
+          s.updateAegisDeflectedBolts(180);
+
+          s.fxGfx.clear();
+          s.drawAegisDeflectedBolts(s.fxGfx, flashVisible);
+          expect(s.fxGfx.strokePathCount, `flash=${flashIntensity}: 0 strokePath`).toBe(0);
+
+          // Verify 2-Pass order & strict [ROAD_LEFT, ROAD_RIGHT] x [TOP_ENGAGE_Y, 906] bounds across all emitted tris
+          let maxBackIdx = -1;
+          let minFgIdx = Number.POSITIVE_INFINITY;
+          for (let i = 0; i < s.fxGfx.triangles.length; i += 1) {
+            const tri = s.fxGfx.triangles[i]!;
+            if (tri.color === 0x0d1015) {
+              maxBackIdx = i;
+            } else if (i < minFgIdx) {
+              minFgIdx = i;
+            }
+            for (const x of [tri.x0, tri.x1, tri.x2]) {
+              expect(x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+              expect(x).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+            }
+            for (const y of [tri.y0, tri.y1, tri.y2]) {
+              expect(y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+              expect(y).toBeLessThanOrEqual(BOTTOM_BAR_TOP_Y_94 + 1e-6);
+            }
+          }
+          expect(maxBackIdx).toBeGreaterThanOrEqual(0);
+          expect(maxBackIdx).toBeLessThan(minFgIdx);
+
+          // At t=180ms (travelMs=190ms): headT = 1 - (10/190)^2 ≈ 0.99723, headY ≈ 818.89.
+          // Pass-2 foreground head disk (r=4.4, color=boltColor) bottom reaches ~823.29 > DEFENSE_LINE_Y (not flat-sheared at 820.0!).
+          const fgBoltTris = s.fxGfx.triangles.filter((t) => t.color === expectedBoltColor);
+          let maxFgHeadY = Number.NEGATIVE_INFINITY;
+          for (const tri of fgBoltTris) {
+            maxFgHeadY = Math.max(maxFgHeadY, tri.y0, tri.y1, tri.y2);
+          }
+          expect(
+            maxFgHeadY,
+            `flash=${flashIntensity}: Pass-2 bolt head disk bottom (${maxFgHeadY.toFixed(2)}) must cross DEFENSE_LINE_Y (${DEFENSE_LINE_Y}) naturally`,
+          ).toBeGreaterThan(DEFENSE_LINE_Y + 3.0);
+          expect(maxFgHeadY).toBeLessThanOrEqual(BOTTOM_BAR_TOP_Y_94 + 1e-6);
+          expect(fgBoltTris.length, `flash=${flashIntensity}: foreground trail(2) + unclipped 8-gon fan(6)`).toBe(8);
+
+          // Pass-1 dark backing head disk (r=5.8, emitted right after the 2 trail backing tris, before impact ring)
+          // bottom reaches ~824.69 > DEFENSE_LINE_Y (not flat-sheared at 820.0!).
+          const backTris = s.fxGfx.triangles.filter((t) => t.color === 0x0d1015);
+          // 2 trail back tris + 6 unclipped 8-gon head fan tris + 24 impact ring back tris = 32
+          expect(backTris.length, `flash=${flashIntensity}: Pass-1 trail(2) + unclipped 8-gon head(6) + impact ring(24)`).toBe(32);
+          const backHeadTris = backTris.slice(2, 8);
+          let maxBackHeadY = Number.NEGATIVE_INFINITY;
+          for (const tri of backHeadTris) {
+            maxBackHeadY = Math.max(maxBackHeadY, tri.y0, tri.y1, tri.y2);
+          }
+          expect(
+            maxBackHeadY,
+            `flash=${flashIntensity}: Pass-1 dark head disk bottom (${maxBackHeadY.toFixed(2)}) must cross DEFENSE_LINE_Y naturally`,
+          ).toBeGreaterThan(DEFENSE_LINE_Y + 4.5);
+          expect(maxBackHeadY).toBeLessThanOrEqual(BOTTOM_BAR_TOP_Y_94 + 1e-6);
+        }
+
+        // Muted (!boltBright) angled trail arriving at DEFENSE_LINE_Y (t=170ms < 171ms) also switches clip to projHudClip
+        {
+          type MutableDeflectedSlot94 = {
+            active: boolean;
+            startX: number;
+            startY: number;
+            targetX: number;
+            targetY: number;
+            elapsedMs: number;
+            durationMs: number;
+            bright: boolean;
+            impactBrightEvaluated: boolean;
+            impactBright: boolean;
+          };
+          const slots = s.aegisDeflectedBolts as unknown as MutableDeflectedSlot94[];
+          s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+          s.resetAegisDeflectedBolts();
+          const mb = slots[0]!;
+          mb.active = true;
+          mb.startX = 250;
+          mb.startY = 810;
+          mb.targetX = 290;
+          mb.targetY = DEFENSE_LINE_Y;
+          mb.elapsedMs = 170;
+          mb.durationMs = 400;
+          mb.bright = false;
+          mb.impactBrightEvaluated = false;
+          mb.impactBright = false;
+
+          s.fxGfx.clear();
+          s.drawAegisDeflectedBolts(s.fxGfx, true);
+          expect(s.fxGfx.strokePathCount).toBe(0);
+          expect(s.fxGfx.triangles.length).toBe(2);
+          let maxMutedY = Number.NEGATIVE_INFINITY;
+          for (const tri of s.fxGfx.triangles) {
+            maxMutedY = Math.max(maxMutedY, tri.y0, tri.y1, tri.y2);
+          }
+          expect(maxMutedY, 'muted trail reaching DEFENSE_LINE_Y crosses 820 smoothly under projHudClip').toBeGreaterThan(
+            DEFENSE_LINE_Y + 0.5,
+          );
+          expect(maxMutedY).toBeLessThanOrEqual(BOTTOM_BAR_TOP_Y_94 + 1e-6);
+        }
+
+        // Control: when targetY < DEFENSE_LINE_Y (e.g. 819), trail & head stay strictly clipped to ashlingHudClip (<= DEFENSE_LINE_Y)
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        s.resetAegisDeflectedBolts();
+        expect(s.spawnAegisDeflectedBolt(270, 420, 270, DEFENSE_LINE_Y - 1)).toBe(true);
+        s.updateAegisDeflectedBolts(180);
+        s.fxGfx.clear();
+        s.drawAegisDeflectedBolts(s.fxGfx, true);
+        for (const tri of s.fxGfx.triangles) {
+          for (const y of [tri.y0, tri.y1, tri.y2]) {
+            expect(y, 'targetY < DEFENSE_LINE_Y keeps ashlingHudClip (<= 820)').toBeLessThanOrEqual(
+              DEFENSE_LINE_Y + 1e-6,
+            );
+          }
+        }
+      } finally {
+        s.resetAegisDeflectedBolts();
+        s.events.emit('shutdown');
+      }
+    });
+  });
 });

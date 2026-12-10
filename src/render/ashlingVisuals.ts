@@ -4318,7 +4318,6 @@ export class AshlingShieldShatterPool {
         const lifeT = clamp01(slot.elapsedMs / SHIELD_SHATTER_LIFE_MS);
         const shardFade = Math.pow(1 - lifeT, 1.15);
         const slotRingPeakAlpha = isWarder ? warderRingPeakAlpha : ringPeakAlpha;
-        const slotEdgePeakAlpha = isWarder ? warderEdgePeakAlpha : edgePeakAlpha;
 
         // 1a. [R84-F5] Pass-0 (bright-only): 0x0d1015 dark contour backing behind shield-shatter impact ring (<= 240ms)
         let ringBackAlpha = 0;
@@ -4344,10 +4343,12 @@ export class AshlingShieldShatterPool {
           }
         }
 
-        // 1b. [R84-F5] Pass-0 (bright-only): 4 flying shards' 0x0d1015 dark contour backing quads
+        // 1b. [R84-F5 / R91-F2 / R91-F4] Pass-0 (bright-only): 4 flying shards' 0x0d1015 dark contour backing quads
+        //     Uses flash-invariant `0.86 * shardFade` (aligned with `ringBackAlpha` & `AshlingAuraCollapsePool`) so
+        //     shard backing never darkens with rising flashIntensity (zero 101-step inversions at 51..286ms), and
+        //     defers fillStyle via fillStyledQuadFast so fully clipped bursts emit 0 orphan fillStyle calls.
         if (shardFade > 0.02) {
-          const edgeAlpha = slotEdgePeakAlpha * shardFade;
-          const shardBackAlpha = clamp01(Math.min(0.86, edgeAlpha * 1.15));
+          const shardBackAlpha = 0.86 * shardFade;
 
           for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
             const shard = slot.shards[s]!;
@@ -4355,9 +4356,7 @@ export class AshlingShieldShatterPool {
             SHARD_TRIG_SCRATCH[s * 2 + 1] = Math.sin(shard.angle);
           }
 
-          if (!ringBackStyled || Math.abs(ringBackAlpha - shardBackAlpha) > 1e-9) {
-            g.fillStyle(0x0d1015, shardBackAlpha);
-          }
+          let shardBackStyled = ringBackStyled && Math.abs(ringBackAlpha - shardBackAlpha) <= 1e-9;
           for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
             const shard = slot.shards[s]!;
             const cos = SHARD_TRIG_SCRATCH[s * 2]!;
@@ -4367,18 +4366,25 @@ export class AshlingShieldShatterPool {
             const bhl = shard.halfLen + 1.2;
             const bInner = -(shard.halfThick + 1.0);
             const bOuter = shard.halfThick + 3.1;
-            fillQuadFast(
-              g,
-              shard.x - tx * bhl + cos * bInner,
-              shard.y - ty * bhl + sin * bInner,
-              shard.x + tx * bhl + cos * bInner,
-              shard.y + ty * bhl + sin * bInner,
-              shard.x + tx * bhl + cos * bOuter,
-              shard.y + ty * bhl + sin * bOuter,
-              shard.x - tx * bhl + cos * bOuter,
-              shard.y - ty * bhl + sin * bOuter,
-              clipBounds,
-            );
+            if (
+              fillStyledQuadFast(
+                g,
+                shard.x - tx * bhl + cos * bInner,
+                shard.y - ty * bhl + sin * bInner,
+                shard.x + tx * bhl + cos * bInner,
+                shard.y + ty * bhl + sin * bInner,
+                shard.x + tx * bhl + cos * bOuter,
+                shard.y + ty * bhl + sin * bOuter,
+                shard.x - tx * bhl + cos * bOuter,
+                shard.y - ty * bhl + sin * bOuter,
+                0x0d1015,
+                shardBackAlpha,
+                clipBounds,
+                shardBackStyled,
+              )
+            ) {
+              shardBackStyled = true;
+            }
           }
         }
       }
@@ -5387,7 +5393,7 @@ export class AshlingAuraCollapsePool {
         const radialLen = slot.shardHalfSize * 1.45;
         const perpHalf = slot.shardHalfSize * 0.62;
         const backAlpha = 0.86 * fade;
-        drawRingFast(
+        let backStyled = drawRingFast(
           g,
           slot.x,
           slot.y,
@@ -5400,7 +5406,6 @@ export class AshlingAuraCollapsePool {
         );
         const backRadialLen = radialLen + 2.6;
         const backPerpHalf = perpHalf + 1.4;
-        g.fillStyle(0x0d1015, backAlpha);
         for (let k = 0; k < 6; k += 1) {
           const ux = HEX_UNIT_6[k * 2]!;
           const uy = HEX_UNIT_6[k * 2 + 1]!;
@@ -5408,18 +5413,25 @@ export class AshlingAuraCollapsePool {
           const sy = slot.y + uy * slot.shardRadius;
           const px = -uy * backPerpHalf;
           const py = ux * backPerpHalf;
-          fillQuadFast(
-            g,
-            sx - ux * backRadialLen,
-            sy - uy * backRadialLen,
-            sx + px,
-            sy + py,
-            sx + ux * backRadialLen,
-            sy + uy * backRadialLen,
-            sx - px,
-            sy - py,
-            clipBounds,
-          );
+          if (
+            fillStyledQuadFast(
+              g,
+              sx - ux * backRadialLen,
+              sy - uy * backRadialLen,
+              sx + px,
+              sy + py,
+              sx + ux * backRadialLen,
+              sy + uy * backRadialLen,
+              sx - px,
+              sy - py,
+              0x0d1015,
+              backAlpha,
+              clipBounds,
+              backStyled,
+            )
+          ) {
+            backStyled = true;
+          }
         }
       }
     }
