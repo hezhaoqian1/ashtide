@@ -137,10 +137,10 @@
 
 #### #25 `chassis-slag-bleed-cooler` — 沥渣导热管
 - **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: common` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: cooling_rule_override` ｜ `conflictsWithCardIds: ['chassis-overheat-blast', 'chassis-furnace-overpressure', 'chassis-cryo-inversion-core', 'chassis-redline-governor', 'chassis-cold-bore-chamber']` ｜ `批次: Batch 3B（暂存）`
-- **它改变什么（25字）**：停火0.25秒展开灼烧缓速带并增冷，开火散热45%
-- **核心规则与精确数值**：非过热且存在余热时，射击回膛（`fireCooldown <= 0`）后主动停火满 0.25 秒被动散热提至 **125%** 并在防线前 **240 路距**全宽区域展开「热浪灼带」，对区内灰者造成每秒 `当前被动散热速率 × 1.50` 的独立灼带伤害（上限 **52 点/秒**，随整备增伤缩放，30% 破甲）并附加持续 0.20 秒（12 ticks）的 **28% 缓速**（`0.72x` 移速，重甲抗性折抵）；但交战阶段持续开火、回膛与停火后前 0.25 秒内被动散热降至 **45%**（潮间休整正常散热，且与 `#04 熔芯泄爆`、`#24 窑压蓄爆膛`、`#26 逆温淬冷芯`、`#22 红线稳压阀`、`#07 冷膛首弹` 双向互斥）。
-- **打法转向**：把「边打边散热」拆成鲜明的双相操作：先高档倾泻把热槽顶起，再刻意松手回膛停火 0.25 秒让炮口导热灼带加速泄热并把贴线灰群烤化拖慢。
-- **硬代价**：交战开火、回膛与停火初段 0.25 秒被动散热骤降至 45% 令连射温升加速，零余热挂机无法白嫖灼带，且 240 路距外远吐无法触及。
+- **它改变什么（25字）**：停火0.15秒展开灼烧缓速带并增冷，开火散热85%
+- **核心规则与精确数值**：非过热且存在余热时，射击回膛（`fireCooldown <= 0`）后主动停火满 0.15 秒被动散热提至 **185%** 并在防线前 **280 路距**全宽区域展开「热浪灼带」，对区内灰者造成每秒 `当前被动散热速率 × 1.50` 的独立灼带伤害（上限 **64 点/秒**，随整备增伤缩放，45% 破甲）并附加持续 0.20 秒（12 ticks）的 **32% 缓速**（`0.68x` 移速，重甲抗性折抵）；但交战阶段持续开火、回膛与停火后前 0.15 秒内被动散热降至 **85%**（潮间休整正常散热，且与 `#04 熔芯泄爆`、`#24 窑压蓄爆膛`、`#26 逆温淬冷芯`、`#22 红线稳压阀`、`#07 冷膛首弹` 双向互斥）。
+- **打法转向**：把「边打边散热」拆成鲜明的双相操作：先高档倾泻把热槽顶起，再刻意松手回膛停火 0.15 秒让炮口导热灼带加速泄热并把贴线灰群烤化拖慢。
+- **硬代价**：交战开火、回膛与停火初段 0.15 秒被动散热降至 85% 令连射温升加速，零余热挂机无法白嫖灼带，且 280 路距外远吐无法触及。
 
 #### #26 `chassis-cryo-inversion-core` — 逆温淬冷芯
 - **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: relic` ｜ `minTide: 5` ｜ `powerBudget: 7` ｜ `excludedTurrets: ['cinderlob']` ｜ `exclusiveGroup: redline_window_override` ｜ `conflictsWithCardIds: ['chassis-redline-governor', 'chassis-cold-bore-chamber', 'chassis-overheat-blast', 'chassis-furnace-overpressure', 'survival-emergency-purge-shield', 'chassis-quench-discharge']` ｜ `批次: Batch 3A（暂存）`

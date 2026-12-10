@@ -1,6 +1,8 @@
 import { UPGRADE_CARDS } from '../data/cards.ts';
 import {
   ALL_CARD_BY_ID,
+  BATCH3A_CARD_BY_ID,
+  BATCH3B_CARD_BY_ID,
   EXPANSION_CARD_BY_ID,
   EXPANSION_UPGRADE_CARDS,
   getCardVisualMeta,
@@ -466,10 +468,16 @@ function buildSimDraftContext(
       if (poolIds.has(appliedId)) {
         continue;
       }
-      if (!Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, appliedId)) {
-        continue;
-      }
-      const def = ALL_CARD_BY_ID[appliedId];
+      const def =
+        (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, appliedId)
+          ? ALL_CARD_BY_ID[appliedId]
+          : undefined) ??
+        (Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, appliedId)
+          ? BATCH3A_CARD_BY_ID[appliedId]
+          : undefined) ??
+        (Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, appliedId)
+          ? BATCH3B_CARD_BY_ID[appliedId]
+          : undefined);
       if (def !== undefined) {
         if (extraDefs === null) {
           extraDefs = [];

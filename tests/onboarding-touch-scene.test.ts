@@ -10178,7 +10178,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       s.fxGfx.clear();
       s.renderWorld(1);
       expect(s.overheatReticleLabel.visible).toBe(true);
-      expect(s.overheatReticleLabel.text).toContain('过热');
+      expect(s.overheatReticleLabel.text).toContain('待冷');
       const combatFx = classifyReticleFx();
       expect(combatFx.outerRing.length).toBeGreaterThan(0);
       expect(combatFx.lockCross.length).toBeGreaterThan(0);
@@ -10233,7 +10233,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       s.fxGfx.clear();
       s.renderWorld(1);
       expect(s.overheatReticleLabel.visible).toBe(true);
-      expect(s.overheatReticleLabel.text).toContain('过热');
+      expect(s.overheatReticleLabel.text).toContain('待冷');
       const resumedFx = classifyReticleFx();
       expect(resumedFx.outerRing.length).toBeGreaterThan(0);
       expect(resumedFx.lockCross.length).toBeGreaterThan(0);
@@ -11569,6 +11569,87 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(s.activePointerIds.size).toBe(0);
     } finally {
       stepSimHookRef.afterStep = null;
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('66. [Wave-30B] Onboarding confirmation toast paints non-duplicated "完成" badge pill alongside "✓ ..." confirm label across aim, throttle, and card completion', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    try {
+      s.bannerTimerMs = 0;
+
+      // Step 1 active: step tag shows '1/3'
+      s.renderHud();
+      expect(s.onboardingStepTagLabel.visible).toBe(true);
+      expect(s.onboardingStepTagLabel.text).toBe('1/3');
+
+      // Complete Step 1 (touch drag >= 48px + hit) -> confirm toast shows '✓ 瞄准就绪' with non-duplicated '完成' badge pill
+      s.input.emit('pointerdown', makePointer(1, 200, 480, true, true));
+      s.input.emit('pointermove', makePointer(1, 290, 480, true, true));
+      s.input.emit('pointerup', makePointer(1, 290, 480, true, false));
+      s.consumeSimEvents([
+        {
+          type: 'hit',
+          tick: 10,
+          targetId: 1,
+          x: 270,
+          y: 300,
+          damage: 15,
+          hpDamage: 15,
+          shieldDamage: 0,
+          armorMitigated: 0,
+          hardness: 0,
+          isCrit: false,
+          angle: -Math.PI / 2,
+        },
+      ]);
+      s.renderHud();
+      expect(s.onboardingConfirmLabel.visible).toBe(true);
+      expect(s.onboardingConfirmLabel.text).toBe('✓ 瞄准就绪');
+      expect(s.onboardingStepTagLabel.visible).toBe(true);
+      expect(s.onboardingStepTagLabel.text).toBe('完成');
+      expect(s.onboardingStepTagLabel.text).not.toContain('✓');
+
+      // Advance past 1100ms Step 1 confirm toast -> Step 2 active shows '2/3'
+      advanceMs(scene, 1200, 50);
+      expect(s.onboardingStepTagLabel.text).toBe('2/3');
+
+      // Complete Step 2 (throttle shift) -> confirm toast shows '✓ 控温掌握' with '完成' badge pill
+      s.consumeSimEvents([{ type: 'throttle_change', tick: 20, tier: 2, prevTier: 1 }]);
+      s.renderHud();
+      expect(s.onboardingConfirmLabel.visible).toBe(true);
+      expect(s.onboardingConfirmLabel.text).toBe('✓ 控温掌握');
+      expect(s.onboardingStepTagLabel.text).toBe('完成');
+      expect(s.onboardingStepTagLabel.text).not.toContain('✓');
+
+      // Also verify Step 2 confirm toast remains non-duplicated when entering upgrade phase mid-toast
+      s.sim.phase = 'upgrade';
+      s.sim.upgradeChoices = [
+        { id: 'c1', name: '测试卡', category: '炮体改造', summary: '说明', kind: 'rule_card' },
+      ];
+      s.enterUpgradePhase();
+      s.renderHud();
+      expect(s.onboardingConfirmLabel.visible).toBe(true);
+      expect(s.onboardingConfirmLabel.text).toBe('✓ 控温掌握');
+      expect(s.onboardingStepTagLabel.text).toBe('完成');
+      expect(s.onboardingStepTagLabel.text).not.toContain('✓');
+
+      // Advance past confirm toast -> Step 3 active shows '3/3'
+      advanceMs(scene, 1200, 50);
+      expect(s.onboardingStepTagLabel.text).toBe('3/3');
+
+      // Complete Step 3 (pick upgrade card) -> confirm toast shows '✓ 上手完成' with '完成' badge pill
+      s.onboardingFlow.recordCardPicked();
+      s.sim.phase = 'combat';
+      s.bannerTimerMs = 0;
+      s.renderHud();
+      expect(s.onboardingConfirmLabel.visible).toBe(true);
+      expect(s.onboardingConfirmLabel.text).toBe('✓ 上手完成');
+      expect(s.onboardingStepTagLabel.text).toBe('完成');
+      expect(s.onboardingStepTagLabel.text).not.toContain('✓');
+    } finally {
       s.events.emit('shutdown');
     }
   });

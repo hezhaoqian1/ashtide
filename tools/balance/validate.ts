@@ -5103,6 +5103,17 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           errors.push(`${cardContext}[weld_drone_bay]: hullRepairAmount must be in [0.5, 6.0]`);
         }
         if (
+          isFiniteNum(bCap) &&
+          isFiniteNum(bPerTide) &&
+          validRepairAmt &&
+          repairAmt > 0 &&
+          bCap > bPerTide + 1e-9
+        ) {
+          errors.push(
+            `${cardContext}[weld_drone_bay]: barrierCap (${bCap}) must be <= maxBarrierPerTide (${bPerTide}) so full-barrier hull repair is reachable within one tide`,
+          );
+        }
+        if (
           !isFiniteNum(maxRepair) ||
           maxRepair < 4 - 1e-9 ||
           maxRepair > 20 + 1e-9 ||
@@ -5763,7 +5774,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               e !== null &&
               e !== undefined &&
               typeof e === 'object' &&
-              (e.kind === 'redline_governor_valve' || e.kind === 'cold_bore_burst'),
+              (e.kind === 'redline_governor_valve' ||
+                e.kind === 'cold_bore_burst' ||
+                e.kind === 'manual_vent_barrier' ||
+                e.kind === 'quench_discharge_cone'),
           ) &&
           canCoDraft(expCard, other)
         ) {
@@ -5785,6 +5799,69 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         ) {
           errors.push(
             `expansionCard[${expCard.id}]: cryo_inversion_redline (overheatLockReductionRatio=${cryoLockCut}) must not be co-draftable with ${other.id} (would breach 72 AoE DPS overheat-cycle redline)`,
+          );
+        }
+      }
+      // [R32-SYS-2] 4-tier sustained Cryo Redline DPS vs baseline Redline monitor (mirrors live Q10B CRYO_REDLINE_FIRE_RATE_MULT=1.35)
+      const cryoCoolMult = Number(cryoEff['passiveCoolMultiplier']);
+      const rawCryoFrMult = Number(cryoEff['coldFireRateMultiplier']);
+      const cryoFrMult = isFiniteNum(rawCryoFrMult) && rawCryoFrMult > 0 ? rawCryoFrMult : 1.35;
+      if (isFiniteNum(cryoCoolMult) && cryoCoolMult > 0 && cryoFrMult > 1 + 1e-9) {
+        const calc4TierFr = (gross: number, cool: number, frScale: number, heatScale: number): number => {
+          const pts: ReadonlyArray<readonly [number, number]> = [
+            [0, 0],
+            [0.65 * frScale, gross * 0.65 * 0.45 * frScale * heatScale],
+            [1.0 * frScale, gross * 1.0 * 1.0 * frScale * heatScale],
+            [1.28 * frScale, gross * 1.28 * 1.2 * frScale * heatScale],
+            [1.55 * frScale, gross * 1.55 * 1.9 * frScale * heatScale],
+          ];
+          let best = 0;
+          for (let a = 0; a < pts.length; a++) {
+            const [frA, hA] = pts[a]!;
+            if (hA <= cool + 1e-9 && frA > best) best = frA;
+            for (let b = a + 1; b < pts.length; b++) {
+              const [frB, hB] = pts[b]!;
+              if ((hA <= cool && hB >= cool) || (hB <= cool && hA >= cool)) {
+                const frac = Math.abs(hB - hA) < 1e-9 ? 0 : (cool - hA) / (hB - hA);
+                const frMix = frA + frac * (frB - frA);
+                if (frMix > best) best = frMix;
+              }
+            }
+          }
+          return best;
+        };
+        const cryoExcl = new Set<string>(expCard.draftPolicy.excludedTurrets ?? []);
+        let worstRatio = 0;
+        let worstTurretId = '';
+        let breachCount = 0;
+        let eligibleCount = 0;
+        for (const t of bundle.turrets) {
+          if (
+            cryoExcl.has(t.id) ||
+            !isFiniteNum(t.stats.fireRate) ||
+            !isFiniteNum(t.stats.heatPerShot) ||
+            !isFiniteNum(t.stats.coolPerSec) ||
+            t.stats.coolPerSec <= 0
+          ) {
+            continue;
+          }
+          eligibleCount += 1;
+          const gross = t.stats.fireRate * t.stats.heatPerShot;
+          const baseRedlineFr = calc4TierFr(gross, t.stats.coolPerSec, 1, 1);
+          const cryoRedlineFr = calc4TierFr(gross, t.stats.coolPerSec * cryoCoolMult, cryoFrMult, 1);
+          const ratio = baseRedlineFr > 0 ? cryoRedlineFr / baseRedlineFr : 0;
+          if (ratio > 1.03 + 1e-9) {
+            breachCount += 1;
+            if (ratio > worstRatio) {
+              worstRatio = ratio;
+              worstTurretId = t.id;
+            }
+          }
+        }
+        if (breachCount > 0) {
+          const uncappedCombined = 2.5 * cryoFrMult;
+          warnings.push(
+            `expansionCard[${expCard.id}][cryo_inversion_redline]: 4-tier sustained Cryo Redline DPS (${cryoFrMult.toFixed(2)}x RoF) strictly dominates baseline Redline on ${breachCount}/${eligibleCount} eligible turrets (worst turret[${worstTurretId}] ${worstRatio.toFixed(3)}x > 1.03x; #03+#53+#26 reaches ${uncappedCombined.toFixed(3)}x > 2.50x cap)`,
           );
         }
       }
@@ -5873,14 +5950,21 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     const expExcl = new Set<string>(expCard.draftPolicy.excludedTurrets ?? []);
     for (const eff of expCard.ruleHook.effects) {
       if (eff === null || typeof eff !== 'object') continue;
-      // [R28-D2 / R31A-4] #25 slag_bleed_heat_band pauses passive cooling while firing (src/sim/cardsExpansion.ts:2856-2858)
+      // [R28-D2 / R31A-4 / R32-SYS-3] #25 slag_bleed_heat_band throttles passive cooling while firing (live Q10A 0.45x, src/sim/cardsExpansion.ts:2872-2886) and scales maxBandDps with barrel_damage
       if (eff.kind === 'slag_bleed_heat_band') {
+        if (isFiniteNum(eff.maxBandDps) && dmgRiflingMult > 1 + 1e-9 && eff.maxBandDps * dmgRiflingMult > 72 + 1e-9) {
+          errors.push(
+            `expansionCard[${expCard.id}][slag_bleed_heat_band]: maxBandDps (${eff.maxBandDps}) x max rifling (${dmgRiflingMult.toFixed(2)}x) = ${(eff.maxBandDps * dmgRiflingMult).toFixed(2)} exceeds 72 DPS ceiling`,
+          );
+        }
+        const rawFiringCoolMult = Number((eff as unknown as Record<string, unknown>).firingCoolMultiplier);
+        const firingCoolMult = isFiniteNum(rawFiringCoolMult) && rawFiringCoolMult >= 0 && rawFiringCoolMult <= 1 ? rawFiringCoolMult : 0.45;
         // [R31A-4] Post-Q7 mutual exclusion guards against thermal rule overrides (#07 cold_bore_burst, #22 redline_governor_valve, #26 cryo_inversion_redline)
         for (const baseCard of bundle.cards) {
           if (!canCoDraft(expCard, baseCard)) continue;
           if (baseCard.ruleHook.effects.some((e) => e !== null && typeof e === 'object' && e.kind === 'cold_bore_burst')) {
             errors.push(
-              `expansionCard[${expCard.id}]: slag_bleed_heat_band (zero-cooling while firing) must be mutually exclusive with ${baseCard.id}`,
+              `expansionCard[${expCard.id}]: slag_bleed_heat_band (throttled cooling while firing) must be mutually exclusive with ${baseCard.id}`,
             );
           }
         }
@@ -5895,7 +5979,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             )
           ) {
             errors.push(
-              `expansionCard[${expCard.id}]: slag_bleed_heat_band (zero-cooling while firing) must be mutually exclusive with ${otherExp.id}`,
+              `expansionCard[${expCard.id}]: slag_bleed_heat_band (throttled cooling while firing) must be mutually exclusive with ${otherExp.id}`,
             );
           }
         }
@@ -5912,6 +5996,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               t.stats.fireRate <= 0 ||
               !isFiniteNum(t.stats.heatPerShot) ||
               t.stats.heatPerShot <= 0 ||
+              !isFiniteNum(t.stats.coolPerSec) ||
               !isFiniteNum(t.stats.overheatLockSec) ||
               !isFiniteNum(obEff.extraLockSec) ||
               !isFiniteNum(obEff.damage)
@@ -5921,6 +6006,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const sh = t.stats.heatPerShot * 1.9 * (isFiniteNum(obEff.heatPerShotMultiplier) ? obEff.heatPerShotMultiplier : 1);
             if (!(sh > 0)) continue;
             const iv = 1 / (t.stats.fireRate * 1.55);
+            const coolPerTick = t.stats.coolPerSec * firingCoolMult * dt;
             let h = HEAT_MAX * 0.25;
             let cd = 0;
             let ticks = 0;
@@ -5932,6 +6018,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
                 cd += iv;
                 s += 1;
               }
+              if (h < HEAT_MAX - 1e-9 && coolPerTick > 0) {
+                h = Math.max(0, h - coolPerTick);
+              }
               ticks += 1;
             }
             const cyc = (ticks + 1) / 60 + t.stats.overheatLockSec + obEff.extraLockSec;
@@ -5939,7 +6028,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const dps = obEff.damage / cyc;
             if (dps > 72 + 1e-9) {
               errors.push(
-                `expansionCard[${expCard.id}]: zero-cooling continuous fire with ${baseCard.id} on turret[${t.id}] pushes discrete 60Hz AoE DPS to ${dps.toFixed(2)} > 72 (cycle ${cyc.toFixed(2)}s)`,
+                `expansionCard[${expCard.id}]: firing-cool(${firingCoolMult}x) continuous fire with ${baseCard.id} on turret[${t.id}] pushes discrete 60Hz AoE DPS to ${dps.toFixed(2)} > 72 (cycle ${cyc.toFixed(2)}s)`,
               );
             }
           }
@@ -5958,12 +6047,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               t.stats.fireRate <= 0 ||
               !isFiniteNum(t.stats.heatPerShot) ||
               t.stats.heatPerShot <= 0 ||
+              !isFiniteNum(t.stats.coolPerSec) ||
               !isFiniteNum(t.stats.overheatLockSec)
             ) {
               continue;
             }
             const sh = t.stats.heatPerShot * 1.9;
             const iv = 1 / (t.stats.fireRate * 1.55);
+            const coolPerTick = t.stats.coolPerSec * firingCoolMult * dt;
             let h = HEAT_MAX * 0.25;
             let cd = iv;
             let spent = 0;
@@ -5977,6 +6068,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
                 cd += iv;
                 s += 1;
               }
+              if (h < HEAT_MAX - 1e-9 && coolPerTick > 0) {
+                h = Math.max(0, h - coolPerTick);
+              }
               ticks += 1;
             }
             const achieved = fEff.heatPerStack > 0 ? Math.min(fEff.maxStacks, Math.floor(spent / fEff.heatPerStack + 1e-9)) : 0;
@@ -5986,7 +6080,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const dps = maxBlast / cyc;
             if (dps > 72 + 1e-9 || (dmgRiflingMult > 1 + 1e-9 && dps * dmgRiflingMult > 72 + 1e-9)) {
               errors.push(
-                `expansionCard[${expCard.id}]: zero-cooling continuous fire with ${otherExp.id} on turret[${t.id}] pushes discrete 60Hz AoE DPS to ${dps.toFixed(2)} (with rifling ${(dps * dmgRiflingMult).toFixed(2)}) > 72`,
+                `expansionCard[${expCard.id}]: firing-cool(${firingCoolMult}x) continuous fire with ${otherExp.id} on turret[${t.id}] pushes discrete 60Hz AoE DPS to ${dps.toFixed(2)} (with rifling ${(dps * dmgRiflingMult).toFixed(2)}) > 72`,
               );
             }
           }
@@ -6009,7 +6103,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
       }
 
-      // [R28-D3 / R31A-4] #32 choke_bore_sabot (fireRate * heatPerShot < 1.0) Tier-1 sustain, cooling-fins infinite sustain, #22 Redline hover & #08 mutex
+      // [R28-D3 / R31A-4 / R32-SYS-1] #32 choke_bore_sabot Tier-1 sustain, cooling-fins <=38s hard cap, live Q10B 14% first-pierce refund monitor, #22 Redline hover & #08 mutex
       if (eff.kind === 'choke_bore_sabot' && isFiniteNum(eff.fireRateMultiplier) && isFiniteNum(eff.heatPerShotMultiplier)) {
         for (const baseCard of bundle.cards) {
           if (!canCoDraft(expCard, baseCard)) continue;
@@ -6020,6 +6114,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           }
         }
         const heatRateMult = eff.fireRateMultiplier * eff.heatPerShotMultiplier;
+        const rawPierceRefund = Number((eff as unknown as Record<string, unknown>).firstPierceHeatRefundRatio);
+        const pierceRefund = isFiniteNum(rawPierceRefund) && rawPierceRefund >= 0 && rawPierceRefund < 1 ? rawPierceRefund : 0.14;
+        const pierceSustainBreaches: string[] = [];
         for (const t of bundle.turrets) {
           if (expExcl.has(t.id) || !isFiniteNum(t.stats.fireRate) || !isFiniteNum(t.stats.heatPerShot) || !isFiniteNum(t.stats.coolPerSec)) continue;
           const grossT1 = t.stats.fireRate * t.stats.heatPerShot * heatRateMult;
@@ -6033,16 +6130,55 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           if (coolingTuning !== undefined && coolingTuning.effect.kind === 'cooling_capacity') {
             const rawMaxSt = coolingTuning.maxStacks;
             const maxSt = isFiniteNum(rawMaxSt) && rawMaxSt > 0 ? Math.min(50, Math.floor(rawMaxSt)) : 5;
+            const heatCapBonus = isFiniteNum(coolingTuning.effect.heatCapacityBonus) ? coolingTuning.effect.heatCapacityBonus : 0;
+            let firstOver38: { readonly st: number; readonly sec: number; readonly net: number } | undefined;
+            let firstInfinite: { readonly st: number; readonly net: number } | undefined;
             for (let st = 1; st <= maxSt; st += 1) {
               const netSt = grossT1 - t.stats.coolPerSec * (1 + coolingTuning.effect.coolRateBonusRatio * st);
               if (netSt <= 0) {
-                errors.push(
-                  `expansionCard[${expCard.id}]: turret[${t.id}] with ${st}x ${coolingTuning.id} reaches infinite Tier-1 sustain (netHeat=${netSt.toFixed(3)}/s <= 0)`,
-                );
+                firstInfinite = { st, net: netSt };
                 break;
               }
+              const maxHeatSt = HEAT_MAX + heatCapBonus * st;
+              const secSt = maxHeatSt / netSt;
+              if (firstOver38 === undefined && secSt > 38 + 1e-9) {
+                firstOver38 = { st, sec: secSt, net: netSt };
+              }
+            }
+            if (firstInfinite !== undefined) {
+              errors.push(
+                `expansionCard[${expCard.id}]: turret[${t.id}] with ${firstInfinite.st}x ${coolingTuning.id} reaches infinite Tier-1 sustain (netHeat=${firstInfinite.net.toFixed(3)}/s <= 0)`,
+              );
+            } else if (firstOver38 !== undefined) {
+              errors.push(
+                `expansionCard[${expCard.id}]: turret[${t.id}] with ${firstOver38.st}x ${coolingTuning.id} pushes 0-pierce Tier-1 overheat to ${firstOver38.sec.toFixed(1)}s (> 38s, netHeat=${firstOver38.net.toFixed(3)}/s)`,
+              );
             }
           }
+          // [R32-SYS-1b] Live Q10B first-pierce heat refund monitor (src/sim/cardsExpansion.ts:5428-5439)
+          if (pierceRefund > 1e-9) {
+            const grossPierce = grossT1 * (1 - pierceRefund);
+            const netP0 = grossPierce - t.stats.coolPerSec;
+            const secP0 = netP0 <= 1e-6 ? Number.POSITIVE_INFINITY : HEAT_MAX / netP0;
+            let secPMax = secP0;
+            if (coolingTuning !== undefined && coolingTuning.effect.kind === 'cooling_capacity') {
+              const rawMaxSt = coolingTuning.maxStacks;
+              const maxSt = isFiniteNum(rawMaxSt) && rawMaxSt > 0 ? Math.min(50, Math.floor(rawMaxSt)) : 5;
+              const heatCapBonus = isFiniteNum(coolingTuning.effect.heatCapacityBonus) ? coolingTuning.effect.heatCapacityBonus : 0;
+              const netPMax = grossPierce - t.stats.coolPerSec * (1 + coolingTuning.effect.coolRateBonusRatio * maxSt);
+              secPMax = netPMax <= 1e-6 ? Number.POSITIVE_INFINITY : (HEAT_MAX + heatCapBonus * maxSt) / netPMax;
+            }
+            if (secP0 > 38 + 1e-9 || secPMax > 38 + 1e-9) {
+              pierceSustainBreaches.push(
+                `turret[${t.id}] 0-tuning=${Number.isFinite(secP0) ? secP0.toFixed(1) + 's' : 'Inf'} / max-fins=${Number.isFinite(secPMax) ? secPMax.toFixed(1) + 's' : 'Inf'}`,
+              );
+            }
+          }
+        }
+        if (pierceSustainBreaches.length > 0) {
+          warnings.push(
+            `expansionCard[${expCard.id}][choke_bore_sabot]: ${(pierceRefund * 100).toFixed(0)}% first-pierce heat refund breaches 38s Tier-1 sustain (${pierceSustainBreaches.join('; ')})`,
+          );
         }
         for (const govCard of expansionCardMap.values()) {
           if (govCard.id === expCard.id || !canCoDraft(expCard, govCard)) continue;
@@ -6074,7 +6210,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             !(isFiniteNum(t.stats.burnDurationSec) && t.stats.burnDurationSec > 0 && isFiniteNum(t.stats.burnDps) && t.stats.burnDps > 0),
         ).length;
         if (!hasStatusGate && nonNativeCount > 0) {
-          warnings.push(
+          errors.push(
             `expansionCard[${expCard.id}]: slag_contagion_spread has no status-source draft prerequisite (${nonNativeCount} eligible turret(s) risk pure ${Math.round((eff.cleanTargetDamageMultiplier - 1) * 100)}% clean-target debuff on cold draft)`,
           );
         }
@@ -6170,7 +6306,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     }
   }
 
-  // [R30-A4] Hard cross-system guard: Tier-1 pooled cooling_capacity max-stack overheat time (<= 38s) & non-blocking ungrouped barrier stacking monitor (> 36)
+  // [R30-A4 / Commit 5N] Hard cross-system guards: Tier-1 pooled cooling_capacity max-stack overheat time (<= 38s) & cross-card barrier stacking (> 36)
   let t1PooledCoolRate = 0;
   let t1PooledHeatCap = 0;
   for (const tuning of bundle.tunings ?? []) {
@@ -6248,7 +6384,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         if (combo.cap > 36 + 1e-9) reasons.push(`combined cap=${combo.cap} > 36`);
         if (combo.startPlusPurge > 36 + 1e-9) reasons.push(`tide-start+purge=${combo.startPlusPurge} > 36`);
         if (reasons.length > 0) {
-          warnings.push(
+          errors.push(
             `cross-card barrier stacking: ${purgeBaseCard.id} + ${combo.partners.join(' + ')} share no exclusiveGroup/conflict (${reasons.join(', ')})`,
           );
         }

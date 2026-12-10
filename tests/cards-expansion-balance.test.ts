@@ -2642,18 +2642,20 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(cryoCool.holdFire).toBe(false);
     expect(cryoCool.throttleTier).toBe(0);
 
-    // #25 Slag Bleed Cooler: intentionally ceases fire when hot with near-line enemies to deploy heat band
+    // #25 Slag Bleed Cooler: intentionally ceases fire when hot with packed near-line enemies to deploy heat band
     const bleedState = makeB3State('ashlance', ['chassis-slag-bleed-cooler']);
     bleedState.ashers = [
       makeAsher({ id: 250, x: TURRET_X - 40, y: DEFENSE_LINE_Y - 110, hp: 180, maxHp: 180 }),
       makeAsher({ id: 251, x: TURRET_X + 40, y: DEFENSE_LINE_Y - 120, hp: 180, maxHp: 180 }),
+      makeAsher({ id: 252, x: TURRET_X - 15, y: DEFENSE_LINE_Y - 130, hp: 180, maxHp: 180 }),
+      makeAsher({ id: 253, x: TURRET_X + 15, y: DEFENSE_LINE_Y - 140, hp: 180, maxHp: 180 }),
     ];
-    bleedState.turret.heat = 36;
+    bleedState.turret.heat = 78;
     const bleedBot = createExpansionBotState();
     const bleedInp = chooseExpansionBotInput(bleedState, 'ashlance', bleedBot);
     expect(bleedInp.holdFire).toBe(false);
     expect(bleedInp.throttleTier).toBe(0);
-    expect(bleedBot.slagBleedHoldTicksLeft).toBeGreaterThanOrEqual(32);
+    expect(bleedBot.slagBleedHoldTicksLeft).toBeGreaterThanOrEqual(17);
 
     // #32 Choke-Bore Sabot: conservative throttle on mawbore & pierce lineup inside 460u (345px) range
     const chokeState = makeB3State('mawbore', ['chassis-choke-bore-sabot']);
@@ -3008,14 +3010,16 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     bleedCinderState.ashers = [
       makeAsher({ id: 6250, x: TURRET_X - 40, y: DEFENSE_LINE_Y - 110, hp: 180, maxHp: 180 }),
       makeAsher({ id: 6251, x: TURRET_X + 40, y: DEFENSE_LINE_Y - 120, hp: 180, maxHp: 180 }),
+      makeAsher({ id: 6253, x: TURRET_X - 10, y: DEFENSE_LINE_Y - 130, hp: 180, maxHp: 180 }),
+      makeAsher({ id: 6254, x: TURRET_X + 10, y: DEFENSE_LINE_Y - 140, hp: 180, maxHp: 180 }),
     ];
-    bleedCinderState.turret.heat = 50;
+    bleedCinderState.turret.heat = 78;
     bleedCinderState.turret.fireCooldown = 0.9;
     const bleedCinderBot = createExpansionBotState();
     const bleedCinderInp = chooseExpansionBotInput(bleedCinderState, 'cinderlob', bleedCinderBot);
     expect(bleedCinderInp.holdFire).toBe(false);
     expect(bleedCinderInp.throttleTier).toBe(0);
-    expect(bleedCinderBot.slagBleedHoldTicksLeft).toBeGreaterThanOrEqual(87);
+    expect(bleedCinderBot.slagBleedHoldTicksLeft).toBeGreaterThanOrEqual(68);
   });
 
   it('[R2 P2] never stalls #25 Slag Bleed Cooler at 89% heat during a lethal defense-line breach', () => {
@@ -3073,10 +3077,11 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     ]);
     bleedWeldState.tick = 200;
     bleedWeldState.expansionMods!.weldLastFireTick = 50; // 150 ticks >= 168 - 36 -> weldFireStale === true
-    bleedWeldState.turret.heat = 50;
+    bleedWeldState.turret.heat = 75;
     bleedWeldState.ashers = [
       makeAsher({ id: 6259, x: TURRET_X - 30, y: DEFENSE_LINE_Y - 110, hp: 180, maxHp: 180 }),
       makeAsher({ id: 6260, x: TURRET_X + 30, y: DEFENSE_LINE_Y - 120, hp: 180, maxHp: 180 }),
+      makeAsher({ id: 6261, x: TURRET_X, y: DEFENSE_LINE_Y - 130, hp: 180, maxHp: 180 }),
     ];
     const bleedWeldStartBot = createExpansionBotState();
     const bleedWeldStartInp = chooseExpansionBotInput(bleedWeldState, 'ashrain', bleedWeldStartBot);
@@ -3211,24 +3216,26 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     s.ashers = [
       makeAsher({ id: 8701, x: TURRET_X - 40, y: DEFENSE_LINE_Y - 110, hp: 200, maxHp: 200 }),
       makeAsher({ id: 8702, x: TURRET_X + 40, y: DEFENSE_LINE_Y - 120, hp: 200, maxHp: 200 }),
+      makeAsher({ id: 8703, x: TURRET_X - 10, y: DEFENSE_LINE_Y - 130, hp: 200, maxHp: 200 }),
+      makeAsher({ id: 8704, x: TURRET_X + 10, y: DEFENSE_LINE_Y - 140, hp: 200, maxHp: 200 }),
     ];
-    s.turret.heat = 52;
+    s.turret.heat = 78;
     const bot = createExpansionBotState();
     expect(chooseExpansionBotInput(s, 'ashlance', bot).holdFire).toBe(false);
     const holdRem = bot.slagBleedHoldTicksLeft;
-    expect(holdRem).toBeGreaterThanOrEqual(32);
+    expect(holdRem).toBeGreaterThanOrEqual(17);
     for (let t = 0; t < holdRem; t += 1) {
-      s.tick += 1; s.turret.heat = 40;
+      s.tick += 1; s.turret.heat = 78;
       expect(chooseExpansionBotInput(s, 'ashlance', bot).holdFire).toBe(false);
     }
     let resumedFire = 0;
     for (let t = 0; t < 24; t += 1) {
-      s.tick += 1; s.turret.heat = 40;
+      s.tick += 1; s.turret.heat = 78;
       if (chooseExpansionBotInput(s, 'ashlance', bot).holdFire) resumedFire += 1;
     }
     expect(resumedFire).toBe(24);
     s.phase = 'intermission'; chooseExpansionBotInput(s, 'ashlance', bot);
-    s.phase = 'combat'; s.tick += 1; s.turret.heat = 52;
+    s.phase = 'combat'; s.tick += 1; s.turret.heat = 78;
     expect(chooseExpansionBotInput(s, 'ashlance', bot).holdFire).toBe(false);
 
     const mb = makeB3R2State('ashlance', ['chassis-slag-bleed-cooler']);
@@ -3242,7 +3249,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     mbBot.slagBleedHoldTicksLeft = 25;
     expect(chooseExpansionBotInput(mb, 'ashlance', mbBot).holdFire).toBe(true);
     expect(mbBot.slagBleedHoldTicksLeft).toBe(0);
-    mb.turret.heat = 92;
+    mb.turret.heat = 95;
     expect(chooseExpansionBotInput(mb, 'ashlance', createExpansionBotState()).holdFire).toBe(false);
   });
 
