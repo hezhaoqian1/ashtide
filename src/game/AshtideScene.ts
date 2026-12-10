@@ -4648,7 +4648,7 @@ export class AshtideScene extends Phaser.Scene {
 
     if (!this.isMetaPersistenceDisabled()) {
       const bannerDeferred =
-        shouldDeferOnboardingBanner(this.bannerTimerMs) || this.getAshlingDebutPlateBottomY() > 0;
+        shouldDeferOnboardingBanner(this.bannerTimerMs) || this.isAshlingDebutBlockingTopSlot();
       if (this.onboardingFlow.step(rawDt, this.sim.phase, bannerDeferred)) {
         this.flushOnboardingPersistPatch();
       }
@@ -14852,7 +14852,8 @@ export class AshtideScene extends Phaser.Scene {
       const debutWasActive = this.ashlingDebutBanner.getViewState().active;
       if (debutWasActive) {
         this.ashlingDebutBanner.update(rawDtMs);
-        if (!this.ashlingDebutBanner.getViewState().active) {
+        const debutEndedThisFrame = !this.ashlingDebutBanner.getViewState().active;
+        if (debutEndedThisFrame) {
           this.hideAshlingDebutLabels();
           if (this.bannerSuppressedByDebut) {
             if (this.bannerTimerMs > 0 && !bossWarningActive) {
@@ -14863,6 +14864,9 @@ export class AshtideScene extends Phaser.Scene {
           this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
         }
         this.syncOnboardingThermalRescueState();
+        if (debutEndedThisFrame && this.bannerTimerMs <= 0) {
+          this.checkAshlingDebutEmergence();
+        }
       } else {
         if (this.bannerSuppressedByDebut) {
           if (this.bannerTimerMs > 0 && !bossWarningActive) {
@@ -23943,7 +23947,7 @@ export class AshtideScene extends Phaser.Scene {
       this.isMetaPersistenceDisabled() ||
       this.onboardingFlow.isDisabled() ||
       shouldDeferOnboardingBanner(this.bannerTimerMs) ||
-      this.getAshlingDebutPlateBottomY() > 0
+      this.isAshlingDebutBlockingTopSlot()
     ) {
       return false;
     }
@@ -23993,7 +23997,7 @@ export class AshtideScene extends Phaser.Scene {
     const bossBarActive = this.bossBarBoundsApplied && this.sim.phase !== 'upgrade';
     const bossLawBadgeActive = bossBarActive && this.bossLawBadgeVisible;
     const deferBanner =
-      shouldDeferOnboardingBanner(this.bannerTimerMs) || this.getAshlingDebutPlateBottomY() > 0;
+      shouldDeferOnboardingBanner(this.bannerTimerMs) || this.isAshlingDebutBlockingTopSlot();
     // During upgrade phase, renderUpgradeOverlay() owns drawing the onboarding cue above the dark veil
     // on overlayGfx so we skip duplicate 60Hz hudGfx geometry while still syncing depth-66 text labels.
     if (hudFastPath && this.sim.phase !== 'upgrade') {
@@ -25118,7 +25122,7 @@ export class AshtideScene extends Phaser.Scene {
       !this.onboardingFlow ||
       this.onboardingFlow.isDisabled() ||
       shouldDeferOnboardingBanner(this.bannerTimerMs) ||
-      this.getAshlingDebutPlateBottomY() > 0
+      this.isAshlingDebutBlockingTopSlot()
     ) {
       return 0;
     }
@@ -25157,11 +25161,7 @@ export class AshtideScene extends Phaser.Scene {
     const tier = simThrottle?.throttleTier ?? 1;
     const overheated = turret.overheated;
 
-    const debutActive =
-      this.ashlingDebutBanner.getViewState().active &&
-      !this.armoryOpen &&
-      !this.bossBarBoundsApplied &&
-      this.bossWarningPlateBottomY <= 0;
+    const debutActive = this.isAshlingDebutBlockingTopSlot();
     const earlyDebutActive = debutActive && this.ashlingDebutBanner.isEarlyTideActive();
     // Urgent T2-T3 overheat lockout rescue preempts active R3-A early-tide danger cues
     // (never T6+ expansion debuts) so new players are never starved of cooldown guidance for 3.6s.
@@ -25301,7 +25301,7 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
-  private getAshlingDebutPlateBottomY(): number {
+  private isAshlingDebutBlockingTopSlot(): boolean {
     const phase = this.sim?.phase;
     if (
       phase === undefined ||
@@ -25312,10 +25312,17 @@ export class AshtideScene extends Phaser.Scene {
       this.bossBarBoundsApplied ||
       this.bossWarningPlateBottomY > 0
     ) {
+      return false;
+    }
+    return this.ashlingDebutBanner.getViewState().active;
+  }
+
+  private getAshlingDebutPlateBottomY(): number {
+    if (!this.isAshlingDebutBlockingTopSlot()) {
       return 0;
     }
     const view = this.ashlingDebutBanner.getViewState();
-    if (!view.active || view.alpha <= 0.01) {
+    if (view.alpha <= 0.01) {
       return 0;
     }
     return Math.max(120, Math.ceil(view.plateY + view.plateHeight));
@@ -28341,6 +28348,7 @@ export class AshtideScene extends Phaser.Scene {
     this.sweepCalloutBossKind = null;
     this.sweepCalloutLabel?.setVisible(false);
     this.hideOnboardingCueLabels();
+    this.onboardingFlow.resetManualCoolHold();
     this.turretShowcase.close();
     this.hideShowcaseOverlayTexts();
     this.hideEndOverlayTexts();
@@ -28376,6 +28384,7 @@ export class AshtideScene extends Phaser.Scene {
     this.clearPendingTouchThrottleTap();
     this.turretShowcase.close();
     this.armoryOpen = false;
+    this.onboardingFlow.resetManualCoolHold();
     this.armoryInputLockMs = 0;
     this.armoryLoadoutChanged = false;
     this.armoryMidRunRestartArmed = false;

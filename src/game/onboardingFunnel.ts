@@ -158,7 +158,7 @@ function countValidCardIds(cardIds: readonly string[]): number {
   let count = 0;
   for (let i = 0; i < cardIds.length; i += 1) {
     const id = cardIds[i];
-    if (typeof id === 'string' && id.length > 0) {
+    if (typeof id === 'string' && id.trim().length > 0) {
       count += 1;
     }
   }
@@ -319,7 +319,7 @@ export class OnboardingFunnelTracker {
    * @param elapsedMs Monotonic session-elapsed ms (never resets on `onNewRun()`, advances across settlement and Armory screens).
    */
   recordAimMove(elapsedMs: number): void {
-    if (!this.enabled || this.firstAimMoveMs !== null) {
+    if (!this.enabled || this.currentRunOutcome !== null || this.firstAimMoveMs !== null) {
       return;
     }
     this.firstAimMoveMs = sanitizeNonNegNumber(elapsedMs);
@@ -330,7 +330,7 @@ export class OnboardingFunnelTracker {
    * @param elapsedMs Monotonic session-elapsed ms (never resets on `onNewRun()`, advances across settlement and Armory screens).
    */
   recordHit(elapsedMs: number): void {
-    if (!this.enabled || this.firstHitMs !== null) {
+    if (!this.enabled || this.currentRunOutcome !== null || this.firstHitMs !== null) {
       return;
     }
     this.firstHitMs = sanitizeNonNegNumber(elapsedMs);
@@ -341,7 +341,7 @@ export class OnboardingFunnelTracker {
    * @param elapsedMs Monotonic session-elapsed ms (never resets on `onNewRun()`, advances across settlement and Armory screens).
    */
   recordKill(elapsedMs: number): void {
-    if (!this.enabled || this.firstKillMs !== null) {
+    if (!this.enabled || this.currentRunOutcome !== null || this.firstKillMs !== null) {
       return;
     }
     this.firstKillMs = sanitizeNonNegNumber(elapsedMs);
@@ -353,7 +353,7 @@ export class OnboardingFunnelTracker {
    * @param elapsedMs Monotonic session-elapsed ms (never resets on `onNewRun()`, advances across settlement and Armory screens).
    */
   recordThrottleShift(elapsedMs: number, isDownshift = false): void {
-    if (!this.enabled) {
+    if (!this.enabled || this.currentRunOutcome !== null) {
       return;
     }
     if (this.firstThrottleShiftMs === null) {
@@ -377,7 +377,7 @@ export class OnboardingFunnelTracker {
    * @param elapsedMs Monotonic session-elapsed ms (never resets on `onNewRun()`, advances across settlement and Armory screens).
    */
   recordOverheat(elapsedMs: number): void {
-    if (!this.enabled) {
+    if (!this.enabled || this.currentRunOutcome !== null) {
       return;
     }
     if (this.firstOverheatMs === null) {
@@ -392,7 +392,7 @@ export class OnboardingFunnelTracker {
    * @param elapsedMs Monotonic session-elapsed ms (never resets on `onNewRun()`, advances across settlement and Armory screens).
    */
   recordThermalRescueShown(elapsedMs: number): void {
-    if (!this.enabled) {
+    if (!this.enabled || this.currentRunOutcome !== null) {
       return;
     }
     if (this.firstThermalRescueShownMs === null) {
@@ -407,7 +407,7 @@ export class OnboardingFunnelTracker {
    * @param elapsedMs Monotonic session-elapsed ms (never resets on `onNewRun()`, advances across settlement and Armory screens).
    */
   recordThermalRescueResolved(elapsedMs: number): void {
-    if (!this.enabled) {
+    if (!this.enabled || this.currentRunOutcome !== null) {
       return;
     }
     if (this.firstThermalRescueResolvedMs === null) {
@@ -422,7 +422,7 @@ export class OnboardingFunnelTracker {
    * @param elapsedMs Monotonic session-elapsed ms (never resets on `onNewRun()`, advances across settlement and Armory screens).
    */
   onTideStart(tide: number, elapsedMs: number): void {
-    if (!this.enabled) {
+    if (!this.enabled || this.currentRunOutcome !== null) {
       return;
     }
     const safeTide = sanitizeTideNumber(tide);
@@ -451,7 +451,7 @@ export class OnboardingFunnelTracker {
     hullDamageTaken: number,
     overheatsInTide: number,
   ): void {
-    if (!this.enabled) {
+    if (!this.enabled || this.currentRunOutcome !== null) {
       return;
     }
     const safeTide = sanitizeTideNumber(tide);
@@ -482,7 +482,7 @@ export class OnboardingFunnelTracker {
    * @param elapsedMs Monotonic session-elapsed ms (never resets on `onNewRun()`, advances across settlement and Armory screens).
    */
   onRuleCardDraftOffered(tide: number, elapsedMs: number, cardIds: readonly string[]): void {
-    if (!this.enabled) {
+    if (!this.enabled || this.currentRunOutcome !== null) {
       return;
     }
     const safeTide = sanitizeTideNumber(tide);
@@ -504,7 +504,7 @@ export class OnboardingFunnelTracker {
    * @param elapsedMs Monotonic session-elapsed ms (never resets on `onNewRun()`, advances across settlement and Armory screens).
    */
   onRuleCardPicked(tide: number, elapsedMs: number, cardId: string): void {
-    if (!this.enabled) {
+    if (!this.enabled || this.currentRunOutcome !== null) {
       return;
     }
     const safeTide = sanitizeTideNumber(tide);
@@ -519,7 +519,8 @@ export class OnboardingFunnelTracker {
     const safeMs = sanitizeNonNegNumber(elapsedMs);
     this.firstDraftPickedMs = safeMs;
     this.firstDraftDecisionMs = offeredMs !== null ? Math.max(0, safeMs - offeredMs) : null;
-    this.firstDraftPickedCardId = typeof cardId === 'string' && cardId.length > 0 ? cardId : null;
+    const trimmedId = typeof cardId === 'string' ? cardId.trim() : '';
+    this.firstDraftPickedCardId = trimmedId.length > 0 ? trimmedId : null;
   }
 
   /**
@@ -527,7 +528,7 @@ export class OnboardingFunnelTracker {
    * @param elapsedMs Monotonic session-elapsed ms (never resets on `onNewRun()`, advances across settlement and Armory screens).
    */
   onEarlyDangerCueShown(ashlingId: string, tide: number, elapsedMs: number): void {
-    if (!this.enabled) {
+    if (!this.enabled || this.currentRunOutcome !== null) {
       return;
     }
     const bit = resolveEarlyDangerCueBit(ashlingId);
@@ -620,7 +621,8 @@ export class OnboardingFunnelTracker {
     const safeMs = sanitizeNonNegNumber(elapsedMs);
     this.firstPurchaseMs = safeMs;
     this.firstPurchaseItemKind = itemKind;
-    this.firstPurchaseItemId = typeof itemId === 'string' && itemId.length > 0 ? itemId : null;
+    const trimmedId = typeof itemId === 'string' ? itemId.trim() : '';
+    this.firstPurchaseItemId = trimmedId.length > 0 ? trimmedId : null;
     this.firstPurchaseCost = sanitizeNonNegInt(cost);
     this.firstPurchaseAfterDefeatMs =
       this.firstDefeatElapsedMs !== null ? Math.max(0, safeMs - this.firstDefeatElapsedMs) : null;

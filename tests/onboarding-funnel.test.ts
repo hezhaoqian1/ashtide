@@ -393,6 +393,19 @@ describe('OnboardingFunnelTracker (R5-A)', () => {
     tracker.onRuleCardDraftOffered(1, 15300, ['c1', 'c2', 'c3']);
     tracker.onRuleCardPicked(1, 17800, 'c2');
     tracker.onTideStart(2, 18000);
+
+    // Repeat every in-run event later in Run 1 (while Run 1 is active) -> must NOT overwrite locked first* fields
+    tracker.recordAimMove(24000);
+    tracker.recordHit(24000);
+    tracker.recordKill(24000);
+    tracker.recordThrottleShift(24000, true);
+    tracker.recordDownshift(24000);
+    tracker.recordOverheat(24000);
+    tracker.recordThermalRescueShown(24000);
+    tracker.recordThermalRescueResolved(24000);
+    tracker.onRuleCardDraftOffered(2, 24000, ['x1']);
+    tracker.onRuleCardPicked(2, 24000, 'x1');
+
     tracker.onRunEnd({
       outcome: 'defeat',
       finalTide: 2,
@@ -405,17 +418,7 @@ describe('OnboardingFunnelTracker (R5-A)', () => {
     tracker.onArmoryOpened(28000);
     tracker.onArmoryPurchase(30500, 'bonus', 'hull-reinforce', 15);
 
-    // Repeat every event later in Run 1 -> must NOT overwrite locked first* fields
-    tracker.recordAimMove(99999);
-    tracker.recordHit(99999);
-    tracker.recordKill(99999);
-    tracker.recordThrottleShift(99999, true);
-    tracker.recordDownshift(99999);
-    tracker.recordOverheat(99999);
-    tracker.recordThermalRescueShown(99999);
-    tracker.recordThermalRescueResolved(99999);
-    tracker.onRuleCardDraftOffered(2, 99999, ['x1']);
-    tracker.onRuleCardPicked(2, 99999, 'x1');
+    // Repeat post-run events after Run 1 ends -> must NOT overwrite locked firstDefeat*/Armory fields
     tracker.onRunEnd({
       outcome: 'defeat',
       finalTide: 9,
@@ -1001,6 +1004,96 @@ describe('OnboardingFunnelTracker (R5-A)', () => {
     assertAllSnapshotNumbersValid(snapBelowOne);
     expect(snapBelowOne.currentRunHighestTide).toBe(0);
     expect(snapBelowOne.firstDefeatTide).toBe(0);
+  });
+
+  it('Audit P1-4: ignores late in-run combat events after onRunEnd() while allowing Armory conversion & onNewRun(), and trims/normalizes whitespace-only IDs', () => {
+    // 1. Late combat events after onRunEnd() must be completely ignored
+    const tracker = new OnboardingFunnelTracker({ isFreshProfile: true });
+    tracker.onTideStart(1, 500);
+    tracker.onRunEnd({
+      outcome: 'defeat',
+      finalTide: 1,
+      elapsedMs: 5000,
+      overheatedAtDeath: false,
+      ashEarned: 15,
+      firstDefeatSupplyAsh: 15,
+    });
+
+    tracker.recordAimMove(5100);
+    tracker.recordHit(5200);
+    tracker.recordKill(5300);
+    tracker.recordThrottleShift(5400, false);
+    tracker.recordDownshift(5500);
+    tracker.recordOverheat(5600);
+    tracker.recordThermalRescueShown(5700);
+    tracker.recordThermalRescueResolved(5800);
+    tracker.onTideStart(2, 5900);
+    tracker.onTideClear(1, 6000, 14, 2);
+    tracker.onRuleCardDraftOffered(2, 6100, ['c1', 'c2', 'c3']);
+    tracker.onRuleCardPicked(2, 6200, 'c1');
+    tracker.onEarlyDangerCueShown('cinder-dart', 1, 6300);
+
+    const afterLateEvents = tracker.getSnapshot();
+    expect(afterLateEvents.currentRunOutcome).toBe('defeat');
+    expect(afterLateEvents.currentRunHighestTide).toBe(1);
+    expect(afterLateEvents.firstAimMoveMs).toBeNull();
+    expect(afterLateEvents.firstHitMs).toBeNull();
+    expect(afterLateEvents.firstKillMs).toBeNull();
+    expect(afterLateEvents.firstThrottleShiftMs).toBeNull();
+    expect(afterLateEvents.firstDownshiftMs).toBeNull();
+    expect(afterLateEvents.firstOverheatMs).toBeNull();
+    expect(afterLateEvents.overheatCount).toBe(0);
+    expect(afterLateEvents.currentRunOverheatCount).toBe(0);
+    expect(afterLateEvents.thermalRescueShownCount).toBe(0);
+    expect(afterLateEvents.currentRunThermalRescueShownCount).toBe(0);
+    expect(afterLateEvents.thermalRescueResolvedCount).toBe(0);
+    expect(afterLateEvents.currentRunThermalRescueResolvedCount).toBe(0);
+    expect(afterLateEvents.earlyTides[0].clearedMs).toBeNull();
+    expect(afterLateEvents.earlyTides[1].enteredMs).toBeNull();
+    expect(afterLateEvents.firstDraftOfferedMs).toBeNull();
+    expect(afterLateEvents.firstDraftPickedMs).toBeNull();
+    expect(afterLateEvents.earlyDangerCuesShownCount).toBe(0);
+
+    // 2. Post-run Armory conversion MUST still work after onRunEnd()
+    tracker.onArmoryOpened(7000);
+    tracker.onArmoryPurchase(8500, 'bonus', '  hull-reinforce  ', 15);
+    const afterArmory = tracker.getSnapshot();
+    expect(afterArmory.firstArmoryOpenMs).toBe(7000);
+    expect(afterArmory.firstPurchaseMs).toBe(8500);
+    expect(afterArmory.firstPurchaseItemKind).toBe('bonus');
+    expect(afterArmory.firstPurchaseItemId).toBe('hull-reinforce');
+    expect(afterArmory.firstPurchaseCost).toBe(15);
+    expect(afterArmory.firstPurchaseAfterDefeatMs).toBe(3500);
+
+    // 3. onNewRun() clears currentRunOutcome and re-enables combat telemetry cleanly
+    tracker.onNewRun();
+    tracker.onTideStart(1, 10000);
+    tracker.recordAimMove(10500);
+    tracker.recordOverheat(12000);
+    const run2Snap = tracker.getSnapshot();
+    expect(run2Snap.runIndex).toBe(2);
+    expect(run2Snap.currentRunOutcome).toBeNull();
+    expect(run2Snap.firstAimMoveMs).toBe(10500);
+    expect(run2Snap.firstOverheatMs).toBe(12000);
+    expect(run2Snap.overheatCount).toBe(1);
+    expect(run2Snap.currentRunOverheatCount).toBe(1);
+
+    // 4. Whitespace-only IDs are ignored in countValidCardIds and normalized to null in picked/purchase IDs
+    const wsTracker = new OnboardingFunnelTracker({ isFreshProfile: true });
+    wsTracker.onRuleCardDraftOffered(1, 1000, ['   ', '\t\n', 'valid-a', '  valid-b  ', '']);
+    wsTracker.onRuleCardPicked(1, 2200, '   \t ');
+    wsTracker.onArmoryPurchase(5000, 'bonus', '   \n ', 15);
+    const wsSnap = wsTracker.getSnapshot();
+    expect(wsSnap.firstDraftCardCount).toBe(2);
+    expect(wsSnap.firstDraftPickedCardId).toBeNull();
+    expect(wsSnap.firstPurchaseMs).toBe(5000);
+    expect(wsSnap.firstPurchaseItemId).toBeNull();
+
+    const trimmedPickTracker = new OnboardingFunnelTracker({ isFreshProfile: true });
+    trimmedPickTracker.onRuleCardDraftOffered(1, 1000, ['  chassis-heat-sink  ']);
+    trimmedPickTracker.onRuleCardPicked(1, 1800, '  chassis-heat-sink  ');
+    expect(trimmedPickTracker.getSnapshot().firstDraftCardCount).toBe(1);
+    expect(trimmedPickTracker.getSnapshot().firstDraftPickedCardId).toBe('chassis-heat-sink');
   });
 
   it('maintains strict source isolation (no Phaser, DOM, storage, implicit clocks, randomness, or forbidden terms)', () => {

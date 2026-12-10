@@ -693,6 +693,7 @@ interface SceneTestAccess {
   consumeSimEvents(events: readonly unknown[]): boolean;
   enterUpgradePhase(): void;
   openArmory(inputLockMs?: number): void;
+  closeArmoryResumeRun(fromPointerClick?: boolean): void;
   openArmoryFromSettlement(): void;
   openTurretShowcase(turretId: string, mode: 'unlock' | 'preview'): void;
   toggleArmory(): void;
@@ -8629,5 +8630,66 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     } finally {
       win.localStorage = origStorage;
     }
+  });
+
+  it('48. [Audit P1-2] openArmory() and closeArmoryResumeRun() reset manualCoolHoldMs so holding cool across Armory modal cannot accumulate false cooldown mastery', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    s.bannerTimerMs = 0;
+    s.sim.ashers.length = 0;
+    s.sim.tide = 2;
+    s.sim.phase = 'combat';
+    s.sim.turret.throttleTier = 2;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+    s.sim.turret.overheated = false;
+
+    // Activate near_overheat rescue on Tide 2
+    scene.update(100, 16.67);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+    // Hold Space to accumulate 180ms (< 250ms threshold)
+    const spaceKey = s.keysByCode.get(32);
+    expect(spaceKey).toBeDefined();
+    spaceKey!.isDown = true;
+    for (let f = 0; f < 4; f += 1) {
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+      s.sim.turret.overheated = false;
+      scene.update(145 + f * 45, 45);
+    }
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+    // Open Armory while Space is still held -> advance paused frame -> close Armory and resume
+    s.openArmory(0);
+    expect(s.armoryOpen).toBe(true);
+    scene.update(400, 50);
+    s.closeArmoryResumeRun(false);
+    expect(s.armoryOpen).toBe(false);
+
+    // Holding Space for only 100ms after closing Armory (180 + 100 = 280ms if leaked!) MUST NOT falsely master cooldown
+    for (let f = 0; f < 2; f += 1) {
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+      s.sim.turret.overheated = false;
+      scene.update(450 + f * 50, 50);
+    }
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+
+    // Continuing to hold for another 150ms (reaching a genuine continuous 250ms post-Armory hold) resolves cleanly
+    for (let f = 0; f < 3; f += 1) {
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+      s.sim.turret.overheated = false;
+      scene.update(550 + f * 50, 50);
+    }
+    spaceKey!.isDown = false;
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(true);
+    expect(s.onboardingConfirmLabel.text).toBe('控温生效 · 停火可快冷');
+
+    s.events.emit('shutdown');
   });
 });

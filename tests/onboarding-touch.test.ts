@@ -1668,6 +1668,138 @@ describe('OnboardingFlowController', () => {
     expect(after500View.confirmText).toBe('控温生效 · 省热档可边打边冷');
     expect(after500View.confirmAlpha).toBe(1);
   });
+
+  it('Audit P1-2: resets manualCoolHoldMs across all thermalRescueMode exits/transitions while preserving Tide 1 proactive cool hold', () => {
+    const newPlayerProgress = {
+      completed: false,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: false,
+    };
+
+    // 1. step() rescue timeout expiry clears partial manualCoolHoldMs
+    const timeoutCtrl = new OnboardingFlowController({ initialProgress: newPlayerProgress });
+    expect(timeoutCtrl.recordThermalState(2, 0.9, false, 2, 'combat')).toBe(true);
+    expect(timeoutCtrl.recordManualCoolHold(180, 0.85, false, 'combat')).toBe(false);
+    timeoutCtrl.step(ONBOARDING_THERMAL_RESCUE_DURATION_MS, 'combat', false);
+    expect(timeoutCtrl.isThermalRescueActive()).toBe(false);
+    // 100ms alone (< 250ms) MUST NOT combine with stale 180ms to falsely master cooldown
+    expect(timeoutCtrl.recordManualCoolHold(100, 0.85, false, 'combat')).toBe(false);
+    expect(timeoutCtrl.recordThermalState(2, 0.5, false, 2, 'combat')).toBe(false);
+    expect(timeoutCtrl.recordThermalState(3, 0.92, false, 2, 'combat')).toBe(true);
+
+    // 2. recordThermalState() leaving canRunThermalRescue (Tide 3 -> Tide 4) clears manualCoolHoldMs
+    const tideExitCtrl = new OnboardingFlowController({ initialProgress: newPlayerProgress });
+    expect(tideExitCtrl.recordThermalState(3, 0.9, false, 2, 'combat')).toBe(true);
+    expect(tideExitCtrl.recordManualCoolHold(180, 0.85, false, 'combat')).toBe(false);
+    expect(tideExitCtrl.recordThermalState(4, 0.85, false, 2, 'combat')).toBe(false);
+    expect(tideExitCtrl.isThermalRescueActive()).toBe(false);
+    expect(tideExitCtrl.recordManualCoolHold(100, 0.85, false, 'combat')).toBe(false);
+
+    // 3. recordThermalState() tier <= 0 dismissal clears manualCoolHoldMs
+    const tierZeroCtrl = new OnboardingFlowController({ initialProgress: newPlayerProgress });
+    expect(tierZeroCtrl.recordThermalState(2, 0.9, false, 2, 'combat')).toBe(true);
+    expect(tierZeroCtrl.recordManualCoolHold(180, 0.85, false, 'combat')).toBe(false);
+    expect(tierZeroCtrl.recordThermalState(2, 0.85, false, 0, 'combat')).toBe(false);
+    expect(tierZeroCtrl.isThermalRescueActive()).toBe(false);
+    expect(tierZeroCtrl.recordManualCoolHold(100, 0.85, false, 'combat')).toBe(false);
+
+    // 4. near_overheat -> overheat_lock escalation -> unlock back to near_overheat clears manualCoolHoldMs
+    const escalateBackCtrl = new OnboardingFlowController({ initialProgress: newPlayerProgress });
+    expect(escalateBackCtrl.recordThermalState(2, 0.9, false, 2, 'combat')).toBe(true);
+    expect(escalateBackCtrl.recordManualCoolHold(180, 0.88, false, 'combat')).toBe(false);
+    expect(escalateBackCtrl.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(false);
+    expect(escalateBackCtrl.recordThermalState(2, 0.9, false, 2, 'combat')).toBe(false);
+    expect(escalateBackCtrl.isThermalRescueActive()).toBe(true);
+    expect(escalateBackCtrl.recordManualCoolHold(100, 0.88, false, 'combat')).toBe(false);
+    expect(escalateBackCtrl.isThermalRescueActive()).toBe(true);
+
+    // 5. near_overheat -> overheat_lock -> unlock to 'none' (heatRatio < 0.88) clears manualCoolHoldMs
+    const unlockNoneCtrl = new OnboardingFlowController({ initialProgress: newPlayerProgress });
+    expect(unlockNoneCtrl.recordThermalState(2, 0.9, false, 2, 'combat')).toBe(true);
+    expect(unlockNoneCtrl.recordManualCoolHold(180, 0.88, false, 'combat')).toBe(false);
+    expect(unlockNoneCtrl.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(false);
+    expect(unlockNoneCtrl.recordThermalState(2, 0.65, false, 2, 'combat')).toBe(false);
+    expect(unlockNoneCtrl.isThermalRescueActive()).toBe(false);
+    expect(unlockNoneCtrl.recordManualCoolHold(100, 0.65, false, 'combat')).toBe(false);
+
+    // 6. Tide 1 proactive manual cool hold (while thermalRescueMode === 'none') still works across recordThermalState(1, ...) ticks
+    const tide1ProactiveCtrl = new OnboardingFlowController({ initialProgress: newPlayerProgress });
+    expect(tide1ProactiveCtrl.recordManualCoolHold(150, 0.75, false, 'combat')).toBe(false);
+    expect(tide1ProactiveCtrl.recordThermalState(1, 0.72, false, 2, 'combat')).toBe(false);
+    expect(
+      tide1ProactiveCtrl.recordManualCoolHold(
+        ONBOARDING_THERMAL_MANUAL_COOL_HOLD_MS - 150,
+        0.7,
+        false,
+        'combat',
+      ),
+    ).toBe(true);
+    expect(tide1ProactiveCtrl.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(false);
+  });
+
+  it('Audit P1-3: enforces strict integer [0..3] throttle tier bounds in recordThrottleDown and recordThermalState', () => {
+    const newPlayerProgress = {
+      completed: false,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: false,
+    };
+
+    // 1. recordThrottleDown rejects -0.5, 0.9, 1.9, -1, 4 without mastering cooldown or dismissing active rescue
+    const downCtrl = new OnboardingFlowController({ initialProgress: newPlayerProgress });
+    expect(downCtrl.recordThermalState(2, 0.92, false, 2, 'combat')).toBe(true);
+    expect(downCtrl.isThermalRescueActive()).toBe(true);
+
+    for (const invalidTier of [-0.5, 0.9, 1.9, -1, 4, 3.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        downCtrl.recordThrottleDown(0.92, true, invalidTier, 'combat'),
+        `recordThrottleDown invalid tier ${String(invalidTier)}`,
+      ).toBe(false);
+      expect(downCtrl.isThermalRescueActive()).toBe(true);
+    }
+
+    // Valid integer -0 normalizes to 0 and resolves cleanly with Tier-0 confirm copy
+    expect(downCtrl.recordThrottleDown(0.92, true, -0, 'combat')).toBe(true);
+    expect(downCtrl.isThermalRescueActive()).toBe(false);
+    expect(
+      downCtrl.getViewState({
+        phase: 'combat',
+        isTouchMode: false,
+        visualTimeMs: 100,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }).confirmText,
+    ).toBe('控温生效 · 省热档可边打边冷');
+
+    // 2. recordThermalState rejects -0.5, 0.9, 1.9, 2.5, -1, 4 both when idle and when rescue is active
+    const stateCtrl = new OnboardingFlowController({ initialProgress: newPlayerProgress });
+    for (const invalidTier of [-0.5, 0.9, 1.9, 2.5, -1, 4]) {
+      expect(
+        stateCtrl.recordThermalState(2, 1.0, true, invalidTier, 'combat'),
+        `recordThermalState idle overheat invalid tier ${String(invalidTier)}`,
+      ).toBe(false);
+      expect(
+        stateCtrl.recordThermalState(2, 0.95, false, invalidTier, 'combat'),
+        `recordThermalState idle near-overheat invalid tier ${String(invalidTier)}`,
+      ).toBe(false);
+      expect(stateCtrl.isThermalRescueActive()).toBe(false);
+    }
+
+    // Activate genuine rescue at Tier 2 -> invalid -0.5 or 0.9 MUST NOT falsely dismiss it as tier <= 0
+    expect(stateCtrl.recordThermalState(2, 0.92, false, 2, 'combat')).toBe(true);
+    expect(stateCtrl.isThermalRescueActive()).toBe(true);
+    for (const invalidTier of [-0.5, 0.9, 1.9, -1, 4]) {
+      expect(
+        stateCtrl.recordThermalState(2, 0.92, false, invalidTier, 'combat'),
+        `recordThermalState active invalid tier ${String(invalidTier)}`,
+      ).toBe(false);
+      expect(stateCtrl.isThermalRescueActive()).toBe(true);
+    }
+    // Genuine Tier 0 integer still clears active rescue
+    expect(stateCtrl.recordThermalState(2, 0.92, false, 0, 'combat')).toBe(false);
+    expect(stateCtrl.isThermalRescueActive()).toBe(false);
+  });
 });
 
 describe('TouchControls & TouchInputTracker', () => {

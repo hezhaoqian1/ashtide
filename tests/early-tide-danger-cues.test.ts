@@ -396,6 +396,7 @@ interface StubTextView {
 interface SceneProbe {
   events: { emit(event: string): void };
   sim: SimState;
+  accumulatorMs: number;
   bannerTimerMs: number;
   bossBarBoundsApplied: boolean;
   bossWarningPlateBottomY: number;
@@ -410,10 +411,13 @@ interface SceneProbe {
   onboardingPromptLabel: StubTextView;
   onboardingConfirmLabel: StubTextView;
   hasActiveCombatOnboardingBanner(): boolean;
+  isBossOnboardingBannerActive(): boolean;
   getCombatOnboardingBannerBottomY(bossBarVisible: boolean): number;
+  syncOnboardingThermalRescueState(): void;
   checkAshlingDebutEmergence(): void;
   consumeSimEvents(events: readonly SimEvent[]): boolean;
   drawAshlingDebutBanner(g: unknown): void;
+  renderHud(): void;
 }
 
 function makeFakeAsher(kind: string, y: number, radius: number, hp = 30, x = 270) {
@@ -1364,5 +1368,150 @@ describe('R3-A Early-Tide (T1-T3) Danger Micro-Cues (zero modal, isolated from e
     expect(ts.ashlingDebutBanner.getViewState().active).toBe(false);
 
     ts.events.emit('shutdown');
+  });
+
+  it('11. [Audit P1-1] Fade-out tail (elapsedMs=3597ms, active=true, alpha<=0.01) unifies update()/renderOnboardingHud()/getCombatOnboardingBannerBottomY()/syncOnboardingThermalRescueState() arbitration, and debutWasActive expiry relays queued early cue on the same frame even when ticksRan===0', () => {
+    // Part A: Fade-out tail arbitration unity at elapsedMs = 3597ms (3ms left, alpha <= 0.01)
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: {
+        completed: false,
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: false,
+      },
+    });
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+
+    // Complete Step 1 so both Step 2 ('throttle_redline') banner AND fading Step 1 confirm toast are active
+    s.sim.tide = 6;
+    s.sim.phase = 'combat';
+    s.sim.ashers = [];
+    s.sim.tideState.pendingSpawns = [];
+    s.bannerTimerMs = 0;
+    s.onboardingFlow.recordAimMove(200, 400);
+    s.onboardingFlow.recordAimMove(300, 400);
+    s.onboardingFlow.recordHit(1);
+    // Advance confirm toast into its fade tail (800ms of 1100ms) so any un-deferred step visibly drains confirmAlpha
+    s.onboardingFlow.step(800, 'combat', false);
+    const confirmAlphaBefore = s.onboardingFlow.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 800,
+      flashEnabled: true,
+      flashIntensity: 1,
+    }).confirmAlpha;
+    expect(confirmAlphaBefore).toBeGreaterThan(0.1);
+    expect(confirmAlphaBefore).toBeLessThan(1);
+
+    // Trigger T6 debut banner and advance into fade-out tail (elapsedMs = 3597ms: active === true, 0 < alpha <= 0.01)
+    expect(s.ashlingDebutBanner.onSpeciesEngaged(6, 'slag-aegis', false)).toBe(true);
+    s.ashlingDebutBanner.update(3597);
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(true);
+    expect(s.ashlingDebutBanner.getViewState().alpha).toBeGreaterThan(0);
+    expect(s.ashlingDebutBanner.getViewState().alpha).toBeLessThanOrEqual(0.01);
+
+    // 1. getCombatOnboardingBannerBottomY & renderHud must BOTH treat the fade-out tail as blocking
+    expect(s.getCombatOnboardingBannerBottomY(false)).toBe(0);
+    s.renderHud();
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+
+    // 2. Real update() advancing 1ms (3597 -> 3598ms, still active & alpha <= 0.01) must freeze onboarding timers & keep HUD hidden
+    s.accumulatorMs = 0;
+    scene.update(1001, 1);
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(true);
+    expect(s.ashlingDebutBanner.getViewState().alpha).toBeLessThanOrEqual(0.01);
+    const confirmAlphaAfter = s.onboardingFlow.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 802,
+      flashEnabled: true,
+      flashIntensity: 1,
+    }).confirmAlpha;
+    expect(confirmAlphaAfter).toBe(confirmAlphaBefore);
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+
+    // 3. Near-overheat thermal rescue also stays deferred at 3598ms on Tide 3
+    s.onboardingFlow.recordThrottleChange();
+    s.onboardingFlow.recordCardPicked();
+    s.onboardingFlow.step(1500, 'combat', false);
+    s.sim.tide = 3;
+    s.sim.turret.throttleTier = 2;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+    s.sim.turret.overheated = false;
+    s.syncOnboardingThermalRescueState();
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+    s.events.emit('shutdown');
+
+    // Part B: debutWasActive expires on a high-refresh frame (ticksRan === 0) -> same-frame relay of pendingEarlyDebutFallbackMask
+    installWindow('?tide=3&seed=20261209');
+    const relayScene = new AshtideScene();
+    relayScene.create();
+    const rs = relayScene as unknown as SceneProbe;
+    rs.bannerTimerMs = 0;
+    rs.sim.tide = 3;
+    rs.sim.phase = 'combat';
+    rs.sim.ashers = [];
+    rs.sim.tideState.pendingSpawns = [];
+    expect(rs.ashlingDebutBanner.onEarlySpeciesEngaged(3, 'ember-spitter', false)).toBe(true);
+    rs.pendingEarlyDebutFallbackMask = 2; // fissure-husk queued
+    rs.ashlingDebutBanner.update(3596);
+    expect(rs.ashlingDebutBanner.getViewState().active).toBe(true);
+
+    rs.accumulatorMs = 0;
+    const tickBefore = rs.sim.tick;
+    // 8ms frame (< 16.67ms fixed step -> ticksRan === 0) finishes ember-spitter (3596 + 8 >= 3600)
+    relayScene.update(2008, 8);
+    expect(rs.sim.tick).toBe(tickBefore);
+    expect(rs.ashlingDebutBanner.getViewState().active).toBe(true);
+    expect(rs.ashlingDebutBanner.getViewState().ashlingId).toBe('fissure-husk');
+    expect(rs.pendingEarlyDebutFallbackMask).toBe(0);
+    expect(rs.ashlingDebutTitleLabel.visible).toBe(true);
+    expect(rs.ashlingDebutTitleLabel.text).toBe('危险灰者 · 裂腔母灰');
+    rs.events.emit('shutdown');
+
+    // Part C: When debutWasActive expires on ticksRan === 0 frame while R1-B near-overheat is waiting, R1-B still beats queued early cue
+    installWindow('');
+    const priorityScene = new AshtideScene();
+    priorityScene.getMetaStore().resetForTesting({
+      onboarding: {
+        completed: false,
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: false,
+      },
+    });
+    priorityScene.create();
+    const ps = priorityScene as unknown as SceneProbe;
+    ps.onboardingFlow.recordAimMove(200, 400);
+    ps.onboardingFlow.recordAimMove(320, 400);
+    ps.onboardingFlow.recordHit(1);
+    ps.onboardingFlow.recordThrottleChange();
+    ps.onboardingFlow.recordCardPicked();
+    ps.onboardingFlow.step(1500, 'combat', false);
+
+    ps.bannerTimerMs = 0;
+    ps.sim.tide = 3;
+    ps.sim.phase = 'combat';
+    ps.sim.ashers = [];
+    ps.sim.tideState.pendingSpawns = [];
+    expect(ps.ashlingDebutBanner.onEarlySpeciesEngaged(3, 'ember-spitter', false)).toBe(true);
+    ps.pendingEarlyDebutFallbackMask = 2; // fissure-husk queued
+    ps.ashlingDebutBanner.update(3596);
+    ps.sim.turret.throttleTier = 2;
+    ps.sim.turret.heat = ps.sim.turret.spec.maxHeat * 0.92;
+    ps.sim.turret.overheated = false;
+    ps.accumulatorMs = 0;
+    const priorityTickBefore = ps.sim.tick;
+
+    priorityScene.update(3008, 8);
+    expect(ps.sim.tick).toBe(priorityTickBefore);
+    expect(ps.onboardingFlow.isThermalRescueActive()).toBe(true);
+    expect(ps.ashlingDebutBanner.getViewState().active).toBe(false);
+    expect(ps.pendingEarlyDebutFallbackMask).toBe(2);
+    ps.events.emit('shutdown');
   });
 });

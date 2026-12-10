@@ -451,6 +451,7 @@ export class OnboardingFlowController {
       if (this.thermalRescueRemainingMs <= 0) {
         this.thermalRescueMode = 'none';
         this.thermalRescueRemainingMs = 0;
+        this.manualCoolHoldMs = 0;
       }
     }
 
@@ -566,16 +567,24 @@ export class OnboardingFlowController {
       this.clearThermalRescueState();
       return false;
     }
-    if (!Number.isFinite(heatRatio) || !Number.isFinite(throttleTier)) {
+    if (
+      !Number.isFinite(heatRatio) ||
+      !Number.isInteger(throttleTier) ||
+      throttleTier < 0 ||
+      throttleTier > 3
+    ) {
       return false;
     }
     if (!this.canRunThermalRescue(tide, phase)) {
-      this.thermalRescueMode = 'none';
-      this.thermalRescueRemainingMs = 0;
+      if (this.thermalRescueMode !== 'none') {
+        this.thermalRescueMode = 'none';
+        this.thermalRescueRemainingMs = 0;
+        this.manualCoolHoldMs = 0;
+      }
       return false;
     }
 
-    const tier = Math.trunc(throttleTier);
+    const tier = throttleTier === 0 ? 0 : throttleTier;
     const deferredByBanner = bannerDeferred === true;
     const deferredByHud = deferredByBanner || this.confirmRemainingMs > 0;
 
@@ -583,12 +592,15 @@ export class OnboardingFlowController {
       if (tier <= 0) {
         this.thermalRescueMode = 'none';
         this.thermalRescueRemainingMs = 0;
+        this.manualCoolHoldMs = 0;
         return false;
       }
       if (overheated && tier > 0 && this.thermalRescueMode === 'near_overheat') {
         this.thermalRescueMode = 'overheat_lock';
         this.thermalRescueRemainingMs = ONBOARDING_THERMAL_RESCUE_DURATION_MS;
+        this.manualCoolHoldMs = 0;
       } else if (this.thermalRescueMode === 'overheat_lock' && !overheated) {
+        this.manualCoolHoldMs = 0;
         if (tier >= 2 && heatRatio >= ONBOARDING_THERMAL_NEAR_OVERHEAT_RATIO) {
           this.thermalRescueMode = 'near_overheat';
           this.thermalRescueRemainingMs = ONBOARDING_THERMAL_RESCUE_DURATION_MS;
@@ -606,6 +618,7 @@ export class OnboardingFlowController {
         this.thermalRescueMode = 'none';
         this.thermalRescueRemainingMs = 0;
         this.thermalRescueEpisodeActive = false;
+        this.manualCoolHoldMs = 0;
       }
       return false;
     }
@@ -680,13 +693,10 @@ export class OnboardingFlowController {
     if (this.disabled || !this.startedAsNewPlayer || phase !== 'combat') {
       return false;
     }
-    if (!Number.isFinite(newTier)) {
+    if (!Number.isInteger(newTier) || newTier < 0 || newTier > 3) {
       return false;
     }
-    const tier = Math.trunc(newTier);
-    if (tier < 0) {
-      return false;
-    }
+    const tier = newTier === 0 ? 0 : newTier;
     if (this.cooldownMastered) {
       if (
         tier === 0 &&
