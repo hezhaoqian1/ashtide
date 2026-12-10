@@ -382,12 +382,15 @@ export async function runReleasePipeline(
   } else {
     const budgetStarted = performance.now();
     try {
-      const firstBuild = reproReport.builds[0];
+      const packagedInventory = packageResult.buildInfo.files.map((f) => ({
+        relativePath: f.path,
+        bytes: f.bytes,
+        gzipBytes: f.gzipBytes,
+        sha256: f.sha256,
+      }));
       budgetReport = evaluateBundleBudget({
         distDir: reproReport.outDir,
-        ...(firstBuild !== undefined && firstBuild.inventory.length > 0
-          ? { inventory: firstBuild.inventory }
-          : {}),
+        ...(packagedInventory.length > 0 ? { inventory: packagedInventory } : {}),
         zipPath: packageResult.zipPath,
         zipBytes: packageResult.zipBytes,
         ...(args.precompress && packageResult.precompressSummary.sidecars.length > 0

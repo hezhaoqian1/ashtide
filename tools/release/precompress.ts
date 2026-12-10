@@ -60,6 +60,7 @@ export interface GeneratePrecompressedSidecarsOptions {
 
 export interface GeneratePrecompressedSidecarsResult {
   readonly sidecars: readonly GeneratedSidecar[];
+  readonly gzipByteLengths: ReadonlyMap<string, number>;
   readonly totalGzipSidecarBytes: number;
   readonly totalBrotliSidecarBytes: number;
   readonly skippedCount: number;
@@ -188,6 +189,7 @@ export function generatePrecompressedSidecars(
   normalizedInputs.sort((a, b) => compareCodePoint(a.relativePath, b.relativePath));
 
   const sidecars: GeneratedSidecar[] = [];
+  const gzipByteLengths = new Map<string, number>();
   const emittedLower = new Set<string>();
   let totalGzipSidecarBytes = 0;
   let totalBrotliSidecarBytes = 0;
@@ -224,6 +226,7 @@ export function generatePrecompressedSidecars(
     }
 
     const gzData = compressDeterministicGzip(item.data, gzipLevel);
+    gzipByteLengths.set(item.relativePath, gzData.byteLength);
     if (gzData.byteLength < item.data.byteLength) {
       emittedLower.add(gzPath.toLowerCase());
       totalGzipSidecarBytes += gzData.byteLength;
@@ -260,6 +263,7 @@ export function generatePrecompressedSidecars(
 
   return {
     sidecars,
+    gzipByteLengths,
     totalGzipSidecarBytes,
     totalBrotliSidecarBytes,
     skippedCount,

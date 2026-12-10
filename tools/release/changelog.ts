@@ -1,5 +1,5 @@
 /// <reference path="./node-env.d.ts" />
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -510,11 +510,11 @@ export function parseChangelogCliArgs(argv: readonly string[]): ParsedChangelogC
         break;
       }
       case '--from': {
-        fromRef = consumeValue();
+        fromRef = validateGitRef(consumeValue(), 'from');
         break;
       }
       case '--to': {
-        toRef = consumeValue();
+        toRef = validateGitRef(consumeValue(), 'to');
         break;
       }
       case '--max-commits': {
@@ -572,6 +572,20 @@ export function runChangelogCli(argv: readonly string[], projectRoot = process.c
 
   if (args.writePath !== undefined) {
     const outPath = resolve(resolvedRoot, args.writePath);
+    try {
+      const st = lstatSync(outPath);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new Error(`Refusing to overwrite symlink or non-regular file: ${outPath}`);
+      }
+    } catch (err) {
+      const code =
+        err !== null && typeof err === 'object' && 'code' in err
+          ? (err as { readonly code?: unknown }).code
+          : undefined;
+      if (code !== 'ENOENT') {
+        throw err;
+      }
+    }
     mkdirSync(dirname(outPath), { recursive: true });
     writeFileSync(outPath, markdown, 'utf8');
     console.log(`[Ashtide Changelog] Wrote ${outPath} (${commitRange.commits.length} commits)`);

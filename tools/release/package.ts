@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import {
   readGitCommits,
   renderReleaseNotesMarkdown,
@@ -539,7 +540,11 @@ function assertWritableRegularFilePath(filePath: string): void {
       throw new Error(`Refusing to overwrite symlink or non-regular file: ${filePath}`);
     }
   } catch (err) {
-    if (err instanceof Error && err.message.startsWith('Refusing to overwrite')) {
+    const code =
+      err !== null && typeof err === 'object' && 'code' in err
+        ? (err as { readonly code?: unknown }).code
+        : undefined;
+    if (code !== 'ENOENT') {
       throw err;
     }
   }
@@ -601,8 +606,12 @@ export function assembleReleasePackage(
 
   const unsupportedDistEntries: string[] = [];
   const distBufferMap = options.precompress === true ? new Map<string, Uint8Array>() : null;
-  const distInventory = collectDirectoryInventory(resolvedDistDir, {
-    computeGzip: true,
+  // When precompress is enabled without a pre-computed reuseGzipFrom cache, skip computing L9 gzip
+  // during collectDirectoryInventory so generatePrecompressedSidecars computes L9 gzip in a single pass.
+  const deferGzipToPrecompress =
+    options.precompress === true && options.reuseGzipFrom === undefined;
+  let distInventory: readonly ArtifactEntry[] = collectDirectoryInventory(resolvedDistDir, {
+    computeGzip: !deferGzipToPrecompress,
     ...(options.reuseGzipFrom !== undefined ? { reuseGzipFrom: options.reuseGzipFrom } : {}),
     ...(distBufferMap !== null
       ? {
@@ -761,6 +770,17 @@ export function assembleReleasePackage(
       }
     }
     generatedSidecars = generated.sidecars;
+    if (deferGzipToPrecompress) {
+      distInventory = distInventory.map((entry) => {
+        const precomputedGzipBytes = generated.gzipByteLengths.get(entry.relativePath);
+        if (precomputedGzipBytes !== undefined) {
+          return { ...entry, gzipBytes: precomputedGzipBytes };
+        }
+        const rawBytes = distBufferMap.get(entry.relativePath);
+        const gzLen = rawBytes !== undefined ? gzipSync(rawBytes, { level: 9 }).byteLength : 0;
+        return { ...entry, gzipBytes: gzLen };
+      });
+    }
     precompressSummary = {
       enabled: true,
       sidecars: stripSidecarBuffers(generatedSidecars),

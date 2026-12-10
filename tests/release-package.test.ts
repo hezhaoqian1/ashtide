@@ -766,6 +766,8 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       maxCommits: 25,
     });
     expect(() => parseChangelogCliArgs(['--mode=bad'])).toThrow(/Invalid --mode/);
+    expect(() => parseChangelogCliArgs(['--from=--exec=bad'])).toThrow(/Invalid git from ref/);
+    expect(() => parseChangelogCliArgs(['--to=--upload-pack=bad'])).toThrow(/Invalid git to ref/);
 
     const gateTests = discoverReleaseGateTestFiles(CONFIG_ROOT);
     expect(gateTests).toContain('tests/determinism.test.ts');

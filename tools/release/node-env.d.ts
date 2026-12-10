@@ -101,20 +101,34 @@ declare module 'node:fs' {
     readonly mtimeMs: number;
   }
 
+  export function closeSync(fd: number): void;
   export function copyFileSync(src: string, dest: string): void;
   export function existsSync(path: string): boolean;
   export function lstatSync(path: string): Stats;
   export function mkdirSync(path: string, options?: { recursive?: boolean }): string | undefined;
   export function mkdtempSync(prefix: string): string;
+  export function openSync(path: string, flags: string | number): number;
   export function readdirSync(path: string): string[];
   export function readFileSync(path: string): Uint8Array;
   export function readFileSync(path: string, encoding: 'utf8'): string;
+  export function readSync(
+    fd: number,
+    buffer: Uint8Array,
+    offset: number,
+    length: number,
+    position: number | null,
+  ): number;
   export function realpathSync(path: string): string;
   export function statSync(path: string): Stats;
   export function symlinkSync(
     target: string,
     path: string,
     type?: 'dir' | 'file' | 'junction',
+  ): void;
+  export function utimesSync(
+    path: string,
+    atime: number | Date,
+    mtime: number | Date,
   ): void;
   export function writeFileSync(path: string, data: string | Uint8Array, encoding?: 'utf8'): void;
   export function rmSync(

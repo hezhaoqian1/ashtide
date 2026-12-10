@@ -6,6 +6,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { request as httpRequest } from 'node:http';
@@ -196,6 +197,13 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
     expect(resA.totalGzipSidecarBytes).toBeGreaterThan(0);
     // Exact mathematical invariant: emitted sidecars + skipped encoding slots === inputs.length * 2
     expect(resA.sidecars.length + resA.skippedCount).toBe(10);
+    // [Audit Finding #4] gzipByteLengths records exact L9 gzip sizes for all compressible assets (including tiny unemitted ones)
+    expect(resA.gzipByteLengths.get('assets/app.js')).toBe(
+      resA.sidecars.find((s) => s.path === 'assets/app.js.gz')!.bytes,
+    );
+    expect(resA.gzipByteLengths.get('assets/tiny.js')).toBe(
+      compressDeterministicGzip(tinyJs).byteLength,
+    );
 
     // Collision with pre-existing .gz/.br (including case-insensitive on Windows AND file-vs-directory ancestor collisions) MUST throw
     expect(() =>
@@ -273,6 +281,11 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
     expect(negotiateContentEncoding('br;q=0;q=1', { br: true, gzip: false })).toBeNull();
     expect(negotiateContentEncoding('br;foo=bar', { br: true, gzip: false })).toBeNull();
     expect(negotiateContentEncoding('br;q=0;q=1, gzip;q=0.5', { br: true, gzip: true })).toBe('gzip');
+    // [Audit 9a1c6afb #3] Wildcard '*' applies to identity ranking & empty semicolon params MUST be discarded
+    expect(negotiateContentEncoding('br;q=0.2, *;q=1.0', { br: true, gzip: false })).toBeNull();
+    expect(clientAcceptsGzip('gzip;q=0.2, *')).toBe(false);
+    expect(negotiateContentEncoding('br;', { br: true, gzip: false })).toBeNull();
+    expect(negotiateContentEncoding('br;;q=0.5', { br: true, gzip: false })).toBeNull();
     expect(clientAcceptsBrotli('gzip, deflate, br')).toBe(true);
     expect(clientAcceptsBrotli('br;q=0, *')).toBe(false);
     expect(clientAcceptsGzip('gzip, deflate, br')).toBe(true);
@@ -455,9 +468,134 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
         skipBrowser: true,
       });
       expect(smuggleReport.ok).toBe(false);
+      expect(smuggleReport.buildInfo).toBeNull();
       expect(smuggleReport.checksumsOk).toBe(true);
       expect(smuggleReport.errors).toHaveLength(1);
       expect(smuggleReport.errors[0]).toMatch(/precompressed/i);
+
+      // 6c) [Audit 9a1c6afb #1] Direct reserved metadata files (README.txt) + README.txt.br in precompressed[]
+      //     AND reserved-name subdirectory substitution (KNOWN_ISSUES.md/injected.js) inside files[] MUST be rejected!
+      {
+        const directMetaPkg = assembleReleasePackage(repoDir, {
+          distDir,
+          releaseDir: join(repoDir, 'rel-direct-meta'),
+          identity,
+        });
+        const dmStage = directMetaPkg.stageDir;
+        const readmeRaw = readFileSync(join(dmStage, 'README.txt'));
+        const readmeBr = compressDeterministicBrotli(readmeRaw, 'README.txt');
+        writeFileSync(join(dmStage, 'README.txt.br'), readmeBr);
+        const dmBaseInfo = JSON.parse(
+          readFileSync(join(dmStage, BUILD_INFO_FILENAME), 'utf8'),
+        ) as BuildInfoDocument;
+        const dmFiles = [
+          ...dmBaseInfo.files,
+          {
+            path: 'README.txt',
+            bytes: readmeRaw.byteLength,
+            gzipBytes: compressDeterministicGzip(readmeRaw).byteLength,
+            sha256: sha256(readmeRaw),
+          },
+        ].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+        const dmInfoText = `${JSON.stringify(
+          {
+            ...dmBaseInfo,
+            distTotalBytes: dmBaseInfo.distTotalBytes + readmeRaw.byteLength,
+            distManifestSha256: computeInventoryManifestSha256(
+              dmFiles.map((f) => ({
+                relativePath: f.path,
+                bytes: f.bytes,
+                gzipBytes: f.gzipBytes,
+                sha256: f.sha256,
+              })),
+            ),
+            files: dmFiles,
+            precompressed: [
+              {
+                path: 'README.txt.br',
+                sourcePath: 'README.txt',
+                encoding: 'br',
+                bytes: readmeBr.byteLength,
+                sha256: sha256(readmeBr),
+              },
+            ],
+          },
+          null,
+          2,
+        )}\n`;
+        writeFileSync(join(dmStage, BUILD_INFO_FILENAME), dmInfoText, 'utf8');
+        const dmChecksums = [
+          ...directMetaPkg.checksumEntries.map((e) =>
+            e.relativePath === BUILD_INFO_FILENAME
+              ? { relativePath: e.relativePath, sha256: sha256(dmInfoText) }
+              : e,
+          ),
+          { relativePath: 'README.txt.br', sha256: sha256(readmeBr) },
+        ];
+        writeFileSync(join(dmStage, CHECKSUMS_FILENAME), formatChecksumsFile(dmChecksums), 'utf8');
+        const dmReport = await verifyReleaseArtifact({ dirPath: dmStage, skipBrowser: true });
+        expect(dmReport.ok).toBe(false);
+        expect(dmReport.buildInfo).toBeNull();
+        expect(dmReport.errors.some((e) => /reserved release metadata/i.test(e))).toBe(true);
+      }
+
+      {
+        const subDirMetaPkg = assembleReleasePackage(repoDir, {
+          distDir,
+          releaseDir: join(repoDir, 'rel-subdir-meta'),
+          identity,
+        });
+        const sdStage = subDirMetaPkg.stageDir;
+        rmSync(join(sdStage, 'KNOWN_ISSUES.md'), { force: true });
+        mkdirSync(join(sdStage, 'KNOWN_ISSUES.md'), { recursive: true });
+        const injectedJs = TEXT_ENCODER.encode('export const injected = 1;\n');
+        writeFileSync(join(sdStage, 'KNOWN_ISSUES.md', 'injected.js'), injectedJs);
+        const sdBaseInfo = JSON.parse(
+          readFileSync(join(sdStage, BUILD_INFO_FILENAME), 'utf8'),
+        ) as BuildInfoDocument;
+        const sdFiles = [
+          ...sdBaseInfo.files,
+          {
+            path: 'KNOWN_ISSUES.md/injected.js',
+            bytes: injectedJs.byteLength,
+            gzipBytes: compressDeterministicGzip(injectedJs).byteLength,
+            sha256: sha256(injectedJs),
+          },
+        ].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+        const sdInfoText = `${JSON.stringify(
+          {
+            ...sdBaseInfo,
+            distTotalBytes: sdBaseInfo.distTotalBytes + injectedJs.byteLength,
+            distManifestSha256: computeInventoryManifestSha256(
+              sdFiles.map((f) => ({
+                relativePath: f.path,
+                bytes: f.bytes,
+                gzipBytes: f.gzipBytes,
+                sha256: f.sha256,
+              })),
+            ),
+            files: sdFiles,
+          },
+          null,
+          2,
+        )}\n`;
+        writeFileSync(join(sdStage, BUILD_INFO_FILENAME), sdInfoText, 'utf8');
+        const sdChecksums = [
+          ...subDirMetaPkg.checksumEntries
+            .filter((e) => e.relativePath !== 'KNOWN_ISSUES.md')
+            .map((e) =>
+              e.relativePath === BUILD_INFO_FILENAME
+                ? { relativePath: e.relativePath, sha256: sha256(sdInfoText) }
+                : e,
+            ),
+          { relativePath: 'KNOWN_ISSUES.md/injected.js', sha256: sha256(injectedJs) },
+        ];
+        writeFileSync(join(sdStage, CHECKSUMS_FILENAME), formatChecksumsFile(sdChecksums), 'utf8');
+        const sdReport = await verifyReleaseArtifact({ dirPath: sdStage, skipBrowser: true });
+        expect(sdReport.ok).toBe(false);
+        expect(sdReport.buildInfo).toBeNull();
+        expect(sdReport.errors.some((e) => /reserved release metadata/i.test(e))).toBe(true);
+      }
 
       // 6b) [Audit B2 P2 #1] Unverified .br/.gz sidecars targeting canonical root metadata files
       //     (build-info.json.br, README.txt.gz) MUST be rejected by BOTH verifyReleaseArtifact and assembleReleasePackage!
@@ -587,6 +725,23 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
         join(siteDir, 'assets', 'oversized.js.br'),
         new Uint8Array(oversizedSidecarJs.byteLength + 128),
       );
+      // [Audit 9a1c6afb #2] Stale-mtime sidecar (older than source) AND 25-byte non-gzip placeholder MUST fall back
+      const staleOldJs = TEXT_ENCODER.encode(`export const v = "${'STALE_OLD_CONTENT_'.repeat(80)}";\n`);
+      const staleNewJs = TEXT_ENCODER.encode(`export const v = "${'FRESH_NEW_CONTENT_'.repeat(80)}";\n`);
+      const staleOldBr = compressDeterministicBrotli(staleOldJs, 'assets/stale.js');
+      const staleSrcPath = join(siteDir, 'assets', 'stale.js');
+      const staleBrPath = join(siteDir, 'assets', 'stale.js.br');
+      writeFileSync(staleSrcPath, staleNewJs);
+      writeFileSync(staleBrPath, staleOldBr);
+      utimesSync(staleBrPath, 1_700_000_000, 1_700_000_000);
+      utimesSync(staleSrcPath, 1_740_000_000, 1_740_000_000);
+
+      const badMagicJs = TEXT_ENCODER.encode(`export const m = "${'BadGzipMagicSource_'.repeat(80)}";\n`);
+      writeFileSync(join(siteDir, 'assets', 'badmagic.js'), badMagicJs);
+      writeFileSync(
+        join(siteDir, 'assets', 'badmagic.js.gz'),
+        TEXT_ENCODER.encode('NOT_A_VALID_GZIP_STREAM_25B'),
+      );
 
       // [Audit Finding #6] Unprivileged Windows junction (or POSIX dir symlink) ALWAYS runs on Windows!
       const outsideDir = join(rootDir, 'external-secret-dir');
@@ -685,6 +840,32 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
         expect(overBr.statusCode).toBe(200);
         expect(overBr.headers['content-encoding']).toBe('br');
         expect(bytesEqual(brotliDecompressSync(overBr.body), oversizedSidecarJs)).toBe(true);
+
+        // 4b) [Audit 9a1c6afb #2] Stale-mtime .br MUST serve fresh content; 25-byte non-gzip .gz MUST fall back cleanly
+        const staleGet = await rawHttpRequest({
+          port: server.port,
+          path: '/assets/stale.js',
+          headers: { 'accept-encoding': 'br' },
+        });
+        expect(staleGet.statusCode).toBe(200);
+        expect(staleGet.headers['content-encoding']).toBe('br');
+        expect(bytesEqual(brotliDecompressSync(staleGet.body), staleNewJs)).toBe(true);
+
+        const badMagicGet = await rawHttpRequest({
+          port: server.port,
+          path: '/assets/badmagic.js',
+          headers: { 'accept-encoding': 'gzip' },
+        });
+        expect(badMagicGet.statusCode).toBe(200);
+        expect(badMagicGet.headers['content-encoding']).toBe('gzip');
+        expect(bytesEqual(gunzipSync(badMagicGet.body), badMagicJs)).toBe(true);
+        const badMagicHead = await rawHttpRequest({
+          port: server.port,
+          path: '/assets/badmagic.js',
+          method: 'HEAD',
+          headers: { 'accept-encoding': 'gzip' },
+        });
+        expect(Number(badMagicHead.headers['content-length'])).toBe(badMagicGet.body.byteLength);
 
         // 5) Junction/symlinked .br sidecar falls back safely to on-the-fly Brotli of real fallback.js
         const fbGet = await rawHttpRequest({

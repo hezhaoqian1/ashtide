@@ -2,11 +2,14 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  closeSync,
   existsSync,
   lstatSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   rmSync,
   statSync,
@@ -333,11 +336,11 @@ export function negotiateContentEncoding(
   let wildcardQ: number | null = null;
 
   for (const part of raw.split(',')) {
-    const tokens = part
-      .split(';')
-      .map((t) => t.trim().toLowerCase())
-      .filter((t) => t.length > 0);
-    if (tokens.length === 0) {
+    if (part.trim().length === 0) {
+      continue;
+    }
+    const tokens = part.split(';').map((t) => t.trim().toLowerCase());
+    if (tokens.length === 0 || tokens[0]!.length === 0) {
       continue;
     }
     const coding = tokens[0]!;
@@ -346,6 +349,10 @@ export function negotiateContentEncoding(
     let invalidQ = false;
     for (let i = 1; i < tokens.length; i += 1) {
       const param = tokens[i]!;
+      if (param.length === 0) {
+        invalidQ = true;
+        break;
+      }
       const qMatch = /^q\s*=\s*(.*)$/.exec(param);
       if (qMatch === null || seenQ) {
         invalidQ = true;
@@ -376,11 +383,12 @@ export function negotiateContentEncoding(
   const brQ = allowed.br ? (explicitBrQ ?? wildcardQ ?? 0) : 0;
   const gzipQ = allowed.gzip ? (explicitGzipQ ?? wildcardQ ?? 0) : 0;
   const bestCompressedQ = Math.max(brQ, gzipQ);
+  const identityQ = explicitIdentityQ ?? wildcardQ;
 
   if (bestCompressedQ <= 0) {
     return null;
   }
-  if (explicitIdentityQ !== null && explicitIdentityQ > bestCompressedQ) {
+  if (identityQ !== null && identityQ > bestCompressedQ) {
     return null;
   }
   if (brQ >= gzipQ && brQ > 0) {
@@ -496,9 +504,30 @@ export async function startStaticReleaseServer(
     { readonly raw: Uint8Array; gzip?: Uint8Array; br?: Uint8Array }
   >();
 
+  const hasValidGzipMagic = (filePath: string): boolean => {
+    let fd: number | null = null;
+    try {
+      fd = openSync(filePath, 'r');
+      const header = new Uint8Array(2);
+      const bytesRead = readSync(fd, header, 0, 2, 0);
+      return bytesRead === 2 && header[0] === 0x1f && header[1] === 0x8b;
+    } catch {
+      return false;
+    } finally {
+      if (fd !== null) {
+        try {
+          closeSync(fd);
+        } catch {
+          // Ignore close errors
+        }
+      }
+    }
+  };
+
   const tryResolveSafeSidecar = (
     sourceFilePath: string,
     sourceSize: number,
+    sourceMtimeMs: number,
     encoding: PrecompressEncoding,
   ): { readonly filePath: string; readonly size: number; readonly mtimeMs: number } | null => {
     if (sourceSize <= 0) {
@@ -514,9 +543,10 @@ export async function startStaticReleaseServer(
     if (lstat.isSymbolicLink() || !lstat.isFile()) {
       return null;
     }
-    // Reject empty, truncated (<20B RFC 1952 header+trailer for gzip), or non-shrinking sidecars
-    // so corrupted/placeholder sidecars fall back safely to on-the-fly compression instead of ERR_CONTENT_DECODING_FAILED.
+    // Reject stale (older than source), empty, truncated (<20B RFC 1952 gzip), or non-shrinking sidecars
+    // so stale or corrupted sidecars fall back safely to on-the-fly compression instead of serving stale bytes or ERR_CONTENT_DECODING_FAILED.
     if (
+      lstat.mtimeMs < sourceMtimeMs ||
       lstat.size <= 0 ||
       lstat.size >= sourceSize ||
       (encoding === 'gzip' && lstat.size < 20)
@@ -530,6 +560,9 @@ export async function startStaticReleaseServer(
       return null;
     }
     if (!isInsideStrict(realRoot, realSidecar)) {
+      return null;
+    }
+    if (encoding === 'gzip' && !hasValidGzipMagic(realSidecar)) {
       return null;
     }
     return { filePath: realSidecar, size: lstat.size, mtimeMs: lstat.mtimeMs };
@@ -630,6 +663,7 @@ export async function startStaticReleaseServer(
         const precompressedSidecar = tryResolveSafeSidecar(
           resolved.filePath,
           resolved.size,
+          resolved.mtimeMs,
           selectedEncoding,
         );
         if (precompressedSidecar !== null) {
@@ -1583,6 +1617,13 @@ function validateBuildInfoAgainstDir(
       structuralValid = false;
       continue;
     }
+    if (isReservedPackageMetadataFile(filePath)) {
+      errors.push(
+        `${BUILD_INFO_FILENAME} files[] path collides with reserved release metadata file: "${filePath}"`,
+      );
+      structuralValid = false;
+      continue;
+    }
     const foldKey = filePath.toLowerCase();
     if (seenPaths.has(foldKey)) {
       errors.push(`${BUILD_INFO_FILENAME} contains duplicate file path: "${filePath}"`);
@@ -1682,6 +1723,7 @@ function validateBuildInfoAgainstDir(
         errors.push(
           `${BUILD_INFO_FILENAME} files[] must not list precompressed sidecar "${listedPath}" alongside a source or reserved metadata file; declare dist sidecars in precompressed[] instead`,
         );
+        structuralValid = false;
       }
     }
   }
