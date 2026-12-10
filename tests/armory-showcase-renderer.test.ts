@@ -1887,6 +1887,275 @@ describe('Wave-7 Finding 4: Showcase lane edge zero-bleed clipping', () => {
     }
   });
 
+  function createStreamingLaneContainmentValidator(): {
+    readonly g: StrictRecorderGraphics;
+    readonly beginFrame: (
+      frameHasStatBars: boolean,
+      turretId: string,
+      isCorner: boolean,
+      tick: number,
+      targetX?: number,
+      targetY?: number,
+    ) => void;
+    readonly endFrame: () => void;
+    readonly getFirstViolation: () => string | null;
+    readonly getNonFiniteArgs: () => number;
+    readonly getInvalidStyleArgs: () => number;
+    readonly getForbiddenTotal: () => number;
+    readonly getStrokePathCalls: () => number;
+    readonly getTotalFrames: () => number;
+    readonly getTotalLaneRects: () => number;
+    readonly getTotalTris: () => number;
+  } {
+    const minAllowedX = lLeft - LANE_EPS;
+    const maxAllowedX = lRight + LANE_EPS;
+    const minAllowedY = lTop - LANE_EPS;
+    const maxAllowedY = lBottom + LANE_EPS;
+    const laneW = SHOWCASE_LANE_RECT.w;
+    const laneH = SHOWCASE_LANE_RECT.h;
+    const laneAsphaltColor = ARMORY_SHOWCASE_COLORS.laneAsphalt;
+    const stat0 = getShowcaseStatBarRect(0);
+    const statCellBgColor = ARMORY_SHOWCASE_COLORS.statCellBg;
+    const launchX = SHOWCASE_LAUNCH_BTN.x;
+    const launchY = SHOWCASE_LAUNCH_BTN.y;
+    const launchW = SHOWCASE_LAUNCH_BTN.w;
+    const launchH = SHOWCASE_LAUNCH_BTN.h;
+    const launchFillColor = ARMORY_SHOWCASE_COLORS.launchFill;
+
+    let currentColor = 0;
+    let hasStatBars = false;
+    let sawLaneAsphalt = false;
+    let sawPostLane = false;
+    let inLaneSection = false;
+    let laneRectCount = 0;
+
+    let frameTurretId = '';
+    let frameIsCorner = false;
+    let frameTick = 0;
+    let frameTargetX = 0;
+    let frameTargetY = 0;
+
+    let nonFiniteArgs = 0;
+    let invalidStyleArgs = 0;
+    let forbiddenCallsTotal = 0;
+    let strokePathCalls = 0;
+    let totalFrames = 0;
+    let totalLaneRects = 0;
+    let totalTris = 0;
+    let firstViolation: string | null = null;
+
+    const recordViolation = (detail: string): void => {
+      if (firstViolation === null) {
+        const label = frameIsCorner
+          ? `${frameTurretId} corner(${frameTargetX},${frameTargetY}) tick=${frameTick}`
+          : `${frameTurretId} auto tick=${frameTick}`;
+        firstViolation = `${label}: ${detail}`;
+      }
+    };
+
+    const recordForbidden = (name: string): void => {
+      forbiddenCallsTotal += 1;
+      if (name === 'strokePath') strokePathCalls += 1;
+      recordViolation(`forbidden earcut/strokePath call ${name}`);
+    };
+
+    const g: StrictRecorderGraphics = {
+      fillStyle(color: number, alpha = 1) {
+        if (
+          alpha >= 0 &&
+          alpha <= 1 &&
+          color >= 0 &&
+          color <= 0xffffff &&
+          Number.isInteger(color)
+        ) {
+          currentColor = color;
+          return;
+        }
+        if (!Number.isFinite(color) || !Number.isFinite(alpha)) {
+          nonFiniteArgs += 1;
+          recordViolation(`non-finite fillStyle(${color}, ${alpha})`);
+        }
+        if (!Number.isInteger(color) || color < 0 || color > 0xffffff || alpha < 0 || alpha > 1) {
+          invalidStyleArgs += 1;
+          recordViolation(`invalid style args fillStyle(${color}, ${alpha})`);
+        }
+        currentColor = color;
+      },
+      lineStyle(lineWidth: number, color: number, alpha = 1) {
+        if (!Number.isFinite(lineWidth) || !Number.isFinite(color) || !Number.isFinite(alpha)) {
+          nonFiniteArgs += 1;
+          recordViolation(`non-finite lineStyle(${lineWidth}, ${color}, ${alpha})`);
+        }
+        recordForbidden('lineStyle');
+      },
+      fillRect(x: number, y: number, w: number, h: number) {
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) {
+          nonFiniteArgs += 1;
+          recordViolation(`non-finite fillRect(${x}, ${y}, ${w}, ${h})`);
+        }
+        const isPostLane = hasStatBars
+          ? x === stat0.x &&
+            y === stat0.y &&
+            w === stat0.w &&
+            h === stat0.h &&
+            currentColor === statCellBgColor
+          : x === launchX &&
+            y === launchY &&
+            w === launchW &&
+            h === launchH &&
+            currentColor === launchFillColor;
+        if (!sawPostLane && isPostLane) {
+          sawPostLane = true;
+          inLaneSection = false;
+        } else if (
+          !sawLaneAsphalt &&
+          x === lLeft &&
+          y === lTop &&
+          w === laneW &&
+          h === laneH &&
+          currentColor === laneAsphaltColor
+        ) {
+          sawLaneAsphalt = true;
+          if (!sawPostLane) {
+            inLaneSection = true;
+          }
+        }
+        if (inLaneSection) {
+          laneRectCount += 1;
+          totalLaneRects += 1;
+          if (
+            !(x >= minAllowedX) ||
+            !(x + w <= maxAllowedX) ||
+            !(y >= minAllowedY) ||
+            !(y + h <= maxAllowedY)
+          ) {
+            if (!(x >= minAllowedX)) recordViolation(`lane rect left < ${lLeft} (got ${x})`);
+            else if (!(x + w <= maxAllowedX)) recordViolation(`lane rect right > ${lRight} (got ${x + w})`);
+            else if (!(y >= minAllowedY)) recordViolation(`lane rect top < ${lTop} (got ${y})`);
+            else recordViolation(`lane rect bottom > ${lBottom} (got ${y + h})`);
+          }
+        }
+      },
+      fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
+        totalTris += 1;
+        if (
+          x0 >= minAllowedX &&
+          x1 >= minAllowedX &&
+          x2 >= minAllowedX &&
+          x0 <= maxAllowedX &&
+          x1 <= maxAllowedX &&
+          x2 <= maxAllowedX &&
+          y0 >= minAllowedY &&
+          y1 >= minAllowedY &&
+          y2 >= minAllowedY &&
+          y0 <= maxAllowedY &&
+          y1 <= maxAllowedY &&
+          y2 <= maxAllowedY
+        ) {
+          return;
+        }
+        if (
+          !Number.isFinite(x0) ||
+          !Number.isFinite(y0) ||
+          !Number.isFinite(x1) ||
+          !Number.isFinite(y1) ||
+          !Number.isFinite(x2) ||
+          !Number.isFinite(y2)
+        ) {
+          nonFiniteArgs += 1;
+          recordViolation(`non-finite fillTriangle(${x0}, ${y0}, ${x1}, ${y1}, ${x2}, ${y2})`);
+          return;
+        }
+        const minX = Math.min(x0, x1, x2);
+        if (minX < minAllowedX) {
+          recordViolation(`tri minX < ${lLeft} (got ${minX})`);
+          return;
+        }
+        const maxX = Math.max(x0, x1, x2);
+        if (maxX > maxAllowedX) {
+          recordViolation(`tri maxX > ${lRight} (got ${maxX})`);
+          return;
+        }
+        const minY = Math.min(y0, y1, y2);
+        if (minY < minAllowedY) {
+          recordViolation(`tri minY < ${lTop} (got ${minY})`);
+          return;
+        }
+        const maxY = Math.max(y0, y1, y2);
+        if (maxY > maxAllowedY) {
+          recordViolation(`tri maxY > ${lBottom} (got ${maxY})`);
+        }
+      },
+      beginPath() { recordForbidden('beginPath'); },
+      moveTo(x: number, y: number) {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          nonFiniteArgs += 1;
+          recordViolation(`non-finite moveTo(${x}, ${y})`);
+        }
+        recordForbidden('moveTo');
+      },
+      lineTo(x: number, y: number) {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          nonFiniteArgs += 1;
+          recordViolation(`non-finite lineTo(${x}, ${y})`);
+        }
+        recordForbidden('lineTo');
+      },
+      strokePath() { recordForbidden('strokePath'); },
+      strokeRect() { recordForbidden('strokeRect'); },
+      fillCircle() { recordForbidden('fillCircle'); },
+      strokeCircle() { recordForbidden('strokeCircle'); },
+      arc() { recordForbidden('arc'); },
+      fillRoundedRect() { recordForbidden('fillRoundedRect'); },
+      strokeRoundedRect() { recordForbidden('strokeRoundedRect'); },
+      fillPath() { recordForbidden('fillPath'); },
+    };
+
+    return {
+      g,
+      beginFrame(
+        frameHasStatBars: boolean,
+        turretId: string,
+        isCorner: boolean,
+        tick: number,
+        targetX = 0,
+        targetY = 0,
+      ) {
+        currentColor = 0;
+        hasStatBars = frameHasStatBars;
+        sawLaneAsphalt = false;
+        sawPostLane = false;
+        inLaneSection = false;
+        laneRectCount = 0;
+        frameTurretId = turretId;
+        frameIsCorner = isCorner;
+        frameTick = tick;
+        frameTargetX = targetX;
+        frameTargetY = targetY;
+      },
+      endFrame() {
+        totalFrames += 1;
+        if (!sawLaneAsphalt) {
+          recordViolation('lane asphalt rect missing');
+        }
+        if (!sawPostLane) {
+          recordViolation('post-lane boundary rect missing');
+        }
+        if (laneRectCount <= 0) {
+          recordViolation(`lane rect count (${laneRectCount}) <= 0`);
+        }
+      },
+      getFirstViolation: () => firstViolation,
+      getNonFiniteArgs: () => nonFiniteArgs,
+      getInvalidStyleArgs: () => invalidStyleArgs,
+      getForbiddenTotal: () => forbiddenCallsTotal,
+      getStrokePathCalls: () => strokePathCalls,
+      getTotalFrames: () => totalFrames,
+      getTotalLaneRects: () => totalLaneRects,
+      getTotalTris: () => totalTris,
+    };
+  }
+
   it('keeps all projectile, burnZone, dummy, turret, ring, and spark geometry strictly inside SHOWCASE_LANE_RECT across multi-frame TurretShowcaseController playback for all 6 turrets', () => {
     const dt = 1000 / 60;
     const cornerTargets: ReadonlyArray<readonly [number, number]> = [
@@ -1895,6 +2164,7 @@ describe('Wave-7 Finding 4: Showcase lane edge zero-bleed clipping', () => {
       [lLeft, SHOWCASE_TURRET_Y - 40],
       [lRight, SHOWCASE_TURRET_Y - 40],
     ];
+    const validator = createStreamingLaneContainmentValidator();
 
     for (const def of TURRETS) {
       // 1. Auto-aim multi-frame playback (2.6s @ 60Hz)
@@ -1909,17 +2179,13 @@ describe('Wave-7 Finding 4: Showcase lane edge zero-bleed clipping', () => {
         if (state.projectiles.length > 0) sawProjectiles = true;
         if (state.burnZones.length > 0) sawBurnZones = true;
 
-        const rec = createStrictRecorder();
-        drawTurretShowcaseModal(rec.g, state, {
+        validator.beginFrame(state.statBars.length > 0, def.id, false, tick);
+        drawTurretShowcaseModal(validator.g, state, {
           flashEnabled: tick % 2 === 0,
           flashIntensity: tick % 2 === 0 ? 1 : 0,
           visualTimeMs: state.elapsedMs,
         });
-        assertLaneLayerStrictlyContained(
-          rec,
-          state.statBars.length > 0,
-          `${def.id} auto tick=${tick}`,
-        );
+        validator.endFrame();
       }
 
       expect(sawProjectiles, `${def.id}: fired projectiles during auto playback`).toBe(true);
@@ -1939,21 +2205,26 @@ describe('Wave-7 Finding 4: Showcase lane edge zero-bleed clipping', () => {
           const state = ctrlCorner.getRenderState();
           if (state.projectiles.length > 0) sawCornerProj = true;
 
-          const rec = createStrictRecorder();
-          drawTurretShowcaseModal(rec.g, state, {
+          validator.beginFrame(state.statBars.length > 0, def.id, true, tick, tx, ty);
+          drawTurretShowcaseModal(validator.g, state, {
             flashEnabled: true,
             flashIntensity: 1,
             visualTimeMs: state.elapsedMs,
           });
-          assertLaneLayerStrictlyContained(
-            rec,
-            state.statBars.length > 0,
-            `${def.id} corner(${tx},${ty}) tick=${tick}`,
-          );
+          validator.endFrame();
         }
 
         expect(sawCornerProj, `${def.id}: fired projectiles at corner (${tx},${ty})`).toBe(true);
       }
     }
+
+    expect(validator.getFirstViolation()).toBeNull();
+    expect(validator.getNonFiniteArgs()).toBe(0);
+    expect(validator.getInvalidStyleArgs()).toBe(0);
+    expect(validator.getForbiddenTotal()).toBe(0);
+    expect(validator.getStrokePathCalls()).toBe(0);
+    expect(validator.getTotalFrames()).toBe(TURRETS.length * (156 + cornerTargets.length * 40));
+    expect(validator.getTotalLaneRects()).toBeGreaterThan(0);
+    expect(validator.getTotalTris()).toBeGreaterThan(0);
   });
 });
