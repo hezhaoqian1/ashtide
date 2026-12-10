@@ -14402,7 +14402,14 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           score: 2400,
         },
       ]);
-      expect(startSpy).toHaveBeenCalledWith(true, s.accessibility);
+      expect(startSpy).toHaveBeenCalledWith(
+        true,
+        expect.objectContaining({
+          flashEnabled: s.accessibility.flashEnabled,
+          flashIntensity: s.accessibility.flashIntensity,
+          reducedMotion: false,
+        }),
+      );
       expect(s.climaxVictoryOutro.getSnapshot().flashFactor).toBe(0);
       expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
       expect(s.bossPresentation.getState().bar.visible, 'bar stays visible during Act 1 kill-drain before skip').toBe(true);

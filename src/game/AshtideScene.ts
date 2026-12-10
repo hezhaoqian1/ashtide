@@ -986,6 +986,7 @@ interface AshtidePresentationTelemetry {
     readonly throttleLabel: string;
     readonly inRedlineZone: boolean;
     readonly redlineDamageBonus: number;
+    readonly ventBarrierHp: number;
   };
   readonly meta: {
     readonly ash: number;
@@ -6115,6 +6116,7 @@ export class AshtideScene extends Phaser.Scene {
   private readonly climaxFlashA11yScratch = {
     flashEnabled: false,
     flashIntensity: 0,
+    reducedMotion: false,
   };
   private readonly climaxCrestInputScratch: {
     centerX: number;
@@ -6123,6 +6125,7 @@ export class AshtideScene extends Phaser.Scene {
     visualTimeMs: number;
     flashEnabled: boolean;
     flashIntensity: number;
+    reducedMotion: boolean;
     accessibility: AccessibilitySettings;
   } = {
     centerX: WORLD_WIDTH / 2,
@@ -6131,6 +6134,7 @@ export class AshtideScene extends Phaser.Scene {
     visualTimeMs: 0,
     flashEnabled: false,
     flashIntensity: 0,
+    reducedMotion: false,
     accessibility: DEFAULT_ACCESSIBILITY,
   };
   private readonly settlementMilestoneScratch = {
@@ -6326,6 +6330,12 @@ export class AshtideScene extends Phaser.Scene {
   private throttleCacheFlashIntensity = Number.NaN;
   private throttleCacheShakeEnabled = true;
   private throttleCacheShakeIntensity = Number.NaN;
+  private throttleCacheReducedMotion = false;
+  private readonly throttleA11yScratch = {
+    flashEnabled: true,
+    flashIntensity: 1,
+    reducedMotion: false,
+  };
   private readonly hordeKillHitstopScratch = {
     activeAsherCount: 0,
     isBoss: false,
@@ -7544,12 +7554,27 @@ export class AshtideScene extends Phaser.Scene {
         const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
         if (reducedMotionQuery) {
           this.prefersReducedMotion = reducedMotionQuery.matches === true;
+          this.ashlingDebutBanner.setReducedMotion(this.isReducedMotionActive());
           const handleReducedMotionChange = (event?: { readonly matches?: boolean }): void => {
             this.prefersReducedMotion =
               typeof event?.matches === 'boolean'
                 ? event.matches
                 : reducedMotionQuery.matches === true;
+            const rm = this.isReducedMotionActive();
+            this.ashlingDebutBanner.setReducedMotion(rm);
             this.bossPresentation?.syncAccessibility(this.syncBossA11yScratch());
+            if (this.climaxVictoryOutro.getSnapshot().active) {
+              this.climaxVictoryOutro.update(
+                0,
+                this.syncClimaxFlashA11yScratch(
+                  this.accessibility.flashEnabled,
+                  this.accessibility.flashIntensity,
+                ),
+              );
+            }
+            this.throttleCacheVisualTimeMs = Number.NaN;
+            this.resetSettlementOverlayCache();
+            this.resetPausedBackdropCache();
           };
           try {
             if (typeof reducedMotionQuery.addEventListener === 'function') {
@@ -8163,8 +8188,8 @@ export class AshtideScene extends Phaser.Scene {
         let remainingBufferDtMs = Math.min(safeBufferDtMs, effDt);
         let pendingChamberReadyThisFrame = false;
 
-        while (this.accumulatorMs >= FIXED_DT_MS && ticksRan < MAX_TICKS_PER_FRAME) {
-          this.accumulatorMs -= FIXED_DT_MS;
+        while (this.accumulatorMs >= FIXED_DT_MS - 1e-9 && ticksRan < MAX_TICKS_PER_FRAME) {
+          this.accumulatorMs = Math.max(0, this.accumulatorMs - FIXED_DT_MS);
           ticksRan += 1;
 
           this.renderInterp.captureBeforeTick(this.sim);
@@ -10723,7 +10748,13 @@ export class AshtideScene extends Phaser.Scene {
       this.lastBossDeathFeedback = this.bossDeathFx.syncAccessibility(this.accessibility);
     }
     this.bossPresentation.syncAccessibility(this.syncBossA11yScratch());
-    this.climaxVictoryOutro.update(0, this.accessibility);
+    this.climaxVictoryOutro.update(
+      0,
+      this.syncClimaxFlashA11yScratch(
+        this.accessibility.flashEnabled,
+        this.accessibility.flashIntensity,
+      ),
+    );
     if (
       this.sweepCalloutTimerMs > 0 &&
       this.sweepCalloutIsBossPriority &&
@@ -11165,6 +11196,7 @@ export class AshtideScene extends Phaser.Scene {
           throttleLabel: this.sim.turret.throttleLabel,
           inRedlineZone: this.sim.turret.inRedlineZone,
           redlineDamageBonus: this.sim.turret.redlineDamageBonus,
+          ventBarrierHp: this.sim.cardMods.ventBarrierHp,
         },
         meta: (() => {
           const store = this.getMetaStore();
@@ -13934,6 +13966,7 @@ export class AshtideScene extends Phaser.Scene {
       this.resetAegisDeflectedBolts();
       this.lastUpdateClockMs = -1;
       this.ashlingDebutBanner.reset();
+      this.ashlingDebutBanner.setReducedMotion(this.isReducedMotionActive());
       this.pendingDebutFallbackKind = '';
       this.bannerSuppressedByDebut = false;
       this.preShieldedAegisCount = 0;
@@ -14014,6 +14047,20 @@ export class AshtideScene extends Phaser.Scene {
       this.prefersReducedMotion ||
       (this.accessibility as { readonly reducedMotion?: boolean }).reducedMotion === true
     );
+  }
+
+  private syncClimaxFlashA11yScratch(
+    flashEnabled: boolean,
+    flashIntensity: number,
+  ): {
+    flashEnabled: boolean;
+    flashIntensity: number;
+    reducedMotion: boolean;
+  } {
+    this.climaxFlashA11yScratch.flashEnabled = flashEnabled;
+    this.climaxFlashA11yScratch.flashIntensity = flashIntensity;
+    this.climaxFlashA11yScratch.reducedMotion = this.isReducedMotionActive();
+    return this.climaxFlashA11yScratch;
   }
 
   private syncBossA11yScratch(): BossFlashAccessibility {
@@ -14382,7 +14429,13 @@ export class AshtideScene extends Phaser.Scene {
 
   private resetClimaxVictoryOutroState(): void {
     this.climaxVictoryOutro.reset();
-    this.climaxVictoryOutro.update(0, this.accessibility);
+    this.climaxVictoryOutro.update(
+      0,
+      this.syncClimaxFlashA11yScratch(
+        this.accessibility.flashEnabled,
+        this.accessibility.flashIntensity,
+      ),
+    );
     this.climaxVictoryTriggeredThisRun = false;
     this.sameTickBarrageBossId = -1;
     this.sameTickBarrageCount = 0;
@@ -14749,6 +14802,7 @@ export class AshtideScene extends Phaser.Scene {
     this.ashlingAuraCollapsePool.reset(true);
     this.resetAegisDeflectedBolts(true);
     this.ashlingDebutBanner.reset();
+    this.ashlingDebutBanner.setReducedMotion(this.isReducedMotionActive());
     this.pendingDebutFallbackKind = '';
     this.bannerSuppressedByDebut = false;
     this.hideAshlingDebutLabels();
@@ -20423,8 +20477,12 @@ export class AshtideScene extends Phaser.Scene {
             this.climaxVictoryTriggeredThisRun &&
             this.stressTargetCount === 0;
           if (startClimaxOutro) {
-            this.climaxVictoryOutro.start(true, this.accessibility);
-            this.climaxVictoryOutro.update(0, this.accessibility);
+            const climaxA11y = this.syncClimaxFlashA11yScratch(
+              this.accessibility.flashEnabled,
+              this.accessibility.flashIntensity,
+            );
+            this.climaxVictoryOutro.start(true, climaxA11y);
+            this.climaxVictoryOutro.update(0, climaxA11y);
             this.captureBanishedAsherPhantoms(killedEntities);
           } else {
             this.climaxVictoryOutro.reset();
@@ -22974,7 +23032,7 @@ export class AshtideScene extends Phaser.Scene {
       const bossWarningActive = bossWarn.warningActive && bossWarn.bannerAlpha > 0.02;
       const debutWasActive = this.ashlingDebutBanner.getViewState().active;
       if (debutWasActive) {
-        this.ashlingDebutBanner.update(rawDtMs);
+        this.ashlingDebutBanner.update(rawDtMs, this.isReducedMotionActive());
         if (!this.ashlingDebutBanner.getViewState().active) {
           this.hideAshlingDebutLabels();
           if (this.bannerSuppressedByDebut) {
@@ -24011,7 +24069,13 @@ export class AshtideScene extends Phaser.Scene {
       // Advance Tide 20 Grand Climax 3-act victory outro timeline (clamped by safeStrobeDtMs so hitches/strobe-freeze never skip Acts 1-2)
       if (this.sim.phase === 'victory' && this.climaxVictoryOutro.getSnapshot().active) {
         const wasHoldingOutro = this.climaxVictoryOutro.isHoldingSettlement();
-        this.climaxVictoryOutro.update(Math.min(rawDtMs, safeStrobeDtMs), this.accessibility);
+        this.climaxVictoryOutro.update(
+          Math.min(rawDtMs, safeStrobeDtMs),
+          this.syncClimaxFlashA11yScratch(
+            this.accessibility.flashEnabled,
+            this.accessibility.flashIntensity,
+          ),
+        );
         if (wasHoldingOutro && !this.climaxVictoryOutro.isHoldingSettlement()) {
           this.onClimaxOutroEnteredSettlement();
         }
@@ -24086,7 +24150,13 @@ export class AshtideScene extends Phaser.Scene {
       // Advance climax outro timeline even during 145ms hitstop freeze (effDtMs === 0), clamped by safeStrobeDtMs
       if (this.sim.phase === 'victory' && this.climaxVictoryOutro.getSnapshot().active) {
         const wasHoldingOutro = this.climaxVictoryOutro.isHoldingSettlement();
-        this.climaxVictoryOutro.update(Math.min(rawDtMs, safeStrobeDtMs), this.accessibility);
+        this.climaxVictoryOutro.update(
+          Math.min(rawDtMs, safeStrobeDtMs),
+          this.syncClimaxFlashA11yScratch(
+            this.accessibility.flashEnabled,
+            this.accessibility.flashIntensity,
+          ),
+        );
         if (wasHoldingOutro && !this.climaxVictoryOutro.isHoldingSettlement()) {
           this.onClimaxOutroEnteredSettlement();
         }
@@ -32329,7 +32399,9 @@ export class AshtideScene extends Phaser.Scene {
     if (isEnragedNonBoss) {
       const wakeTimeSec = Number.isFinite(this.visualTimeMs) ? this.visualTimeMs * 0.001 : 0;
       const wakePulse01 =
-        asherFlashIntensity > 0 ? 0.5 + 0.5 * Math.sin(wakeTimeSec * Math.PI * 2 * 1.75) : 0;
+        asherFlashIntensity > 0 && !this.isReducedMotionActive()
+          ? 0.5 + 0.5 * Math.sin(wakeTimeSec * Math.PI * 2 * 1.75)
+          : 0;
       const wakeColor =
         asherFlashIntensity > 0 ? lerpColor(0xe5a432, 0xfde047, asherFlashIntensity) : 0xe5a432;
       const wakeAlpha = clamp(
@@ -34796,7 +34868,7 @@ export class AshtideScene extends Phaser.Scene {
         this.enragedToneScratch,
         flashVisible,
         asherFlashIntensity,
-        this.visualTimeMs,
+        this.isReducedMotionActive() ? 0 : this.visualTimeMs,
       );
       fillThickLineFast(
         g,
@@ -39667,8 +39739,8 @@ export class AshtideScene extends Phaser.Scene {
     const bonus = simThrottle?.redlineDamageBonus;
     const flashEnabled = this.accessibility.flashEnabled;
     const flashIntensity = this.accessibility.flashIntensity;
-    const effectiveShakeEnabled =
-      this.accessibility.shakeEnabled && !this.isReducedMotionActive();
+    const reducedMotion = this.isReducedMotionActive();
+    const effectiveShakeEnabled = this.accessibility.shakeEnabled && !reducedMotion;
     const shakeIntensity = this.accessibility.shakeIntensity;
     const quantizedHeatDelta = Math.round(this.smoothedHeatDeltaPerSec * 2) * 0.5;
     if (
@@ -39687,7 +39759,8 @@ export class AshtideScene extends Phaser.Scene {
       this.throttleCacheFlashEnabled === flashEnabled &&
       this.throttleCacheFlashIntensity === flashIntensity &&
       this.throttleCacheShakeEnabled === effectiveShakeEnabled &&
-      this.throttleCacheShakeIntensity === shakeIntensity
+      this.throttleCacheShakeIntensity === shakeIntensity &&
+      this.throttleCacheReducedMotion === reducedMotion
     ) {
       return this.throttleStateScratch;
     }
@@ -39707,6 +39780,7 @@ export class AshtideScene extends Phaser.Scene {
     this.throttleCacheFlashIntensity = flashIntensity;
     this.throttleCacheShakeEnabled = effectiveShakeEnabled;
     this.throttleCacheShakeIntensity = shakeIntensity;
+    this.throttleCacheReducedMotion = reducedMotion;
 
     const inp = this.throttleInputScratch;
     inp.heatRatio = heatRatio;
@@ -39723,7 +39797,10 @@ export class AshtideScene extends Phaser.Scene {
     inp.redlineEnterElapsedMs = this.redlineEnterFlashMs;
     inp.shakeEnabled = effectiveShakeEnabled;
     inp.shakeIntensity = shakeIntensity;
-    return resolveThrottleRedlineState(inp, this.accessibility, this.throttleStateScratch);
+    this.throttleA11yScratch.flashEnabled = flashEnabled;
+    this.throttleA11yScratch.flashIntensity = flashIntensity;
+    this.throttleA11yScratch.reducedMotion = reducedMotion;
+    return resolveThrottleRedlineState(inp, this.throttleA11yScratch, this.throttleStateScratch);
   }
 
   private drawBottomBarThrottleControls(
@@ -40038,17 +40115,20 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     const isStress = this.stressTargetCount > 0;
+    const reducedMotion = this.isReducedMotionActive();
     let triggered = this.ashlingDebutBanner.onSpeciesEmerged(
       this.sim.tide,
       this.sim.ashers,
       ASHLING_DEBUT_CLEAR_Y,
       isStress,
+      reducedMotion,
     );
     if (!triggered && this.pendingDebutFallbackKind !== '') {
       triggered = this.ashlingDebutBanner.onSpeciesEngaged(
         this.sim.tide,
         this.pendingDebutFallbackKind,
         isStress,
+        reducedMotion,
       );
       this.pendingDebutFallbackKind = '';
     } else if (triggered) {
@@ -40136,7 +40216,14 @@ export class AshtideScene extends Phaser.Scene {
     const flashVisible =
       this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
     const flashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
-    drawAshlingDebutBannerPlate(g, view, WORLD_WIDTH, flashVisible, flashIntensity);
+    drawAshlingDebutBannerPlate(
+      g,
+      view,
+      WORLD_WIDTH,
+      flashVisible,
+      flashIntensity,
+      this.isReducedMotionActive(),
+    );
 
     if (this.ashlingDebutTitleLabel && this.ashlingDebutCueLabel) {
       this.setTextIfChanged(this.ashlingDebutTitleLabel, view.title);
@@ -42817,9 +42904,11 @@ export class AshtideScene extends Phaser.Scene {
           g.clear();
           const uiFlashIntensity = this.getEffectiveUiFlashIntensity();
           const flashVisible = uiFlashIntensity > 0;
-          this.climaxFlashA11yScratch.flashEnabled = flashVisible;
-          this.climaxFlashA11yScratch.flashIntensity = uiFlashIntensity;
-          drawClimaxTideRecede(g, outroSnap, this.climaxFlashA11yScratch);
+          drawClimaxTideRecede(
+            g,
+            outroSnap,
+            this.syncClimaxFlashA11yScratch(flashVisible, uiFlashIntensity),
+          );
           if (outroSnap.banner.visible && outroSnap.banner.alpha > 0.01) {
             if (this.climaxBannerTitleLabel) {
               this.setTextIfChanged(this.climaxBannerTitleLabel, outroSnap.banner.title);
@@ -43452,15 +43541,14 @@ export class AshtideScene extends Phaser.Scene {
         : 1;
     const flashIntensity = this.getEffectiveUiFlashIntensity();
     const flashVisible = flashIntensity > 0;
-    this.climaxFlashA11yScratch.flashEnabled = flashVisible;
-    this.climaxFlashA11yScratch.flashIntensity = flashIntensity;
+    const climaxA11y = this.syncClimaxFlashA11yScratch(flashVisible, flashIntensity);
 
     // Pure zero-earcut fillRect + drawRectTrimFast Settlement veil, optional Climax dawn glow + crest, card, milestone extras, and CTA buttons
     g.fillStyle(0x07090d, 0.78 * fadeAlpha);
     g.fillRect(0, 0, WORLD_WIDTH, BOTTOM_BAR_TOP_Y);
 
     if (showClimaxSettlementVisuals && outroSnap.active && outroSnap.isClimax) {
-      drawClimaxTideRecede(g, outroSnap, this.climaxFlashA11yScratch);
+      drawClimaxTideRecede(g, outroSnap, climaxA11y);
     }
 
     if (showClimaxSettlementVisuals) {
@@ -43474,6 +43562,7 @@ export class AshtideScene extends Phaser.Scene {
         crestIn.visualTimeMs = this.visualTimeMs;
         crestIn.flashEnabled = flashVisible;
         crestIn.flashIntensity = flashIntensity;
+        crestIn.reducedMotion = this.isReducedMotionActive();
         crestIn.accessibility = this.accessibility;
         drawClimaxVictoryCrest(g, crestIn);
       }
